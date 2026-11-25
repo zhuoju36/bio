@@ -139,6 +139,21 @@ export const store = {
    */
   selectedLink: null,
   /**
+   * 单独选中的支座 id（`null` = 没有选中支座）。
+   *
+   * 支座没有可拾取的三维几何（符号开关默认关，且不是分析实体），选择只能
+   * 从模型树发起。保留这一份是为了让**画布右键菜单**知道"用户选的是支座"，
+   * 从而给出「释放约束…」而不是「删除构件」。
+   */
+  selectedSupport: null,
+  /**
+   * 单独选中的**孤立节点下标**（`null` = 没有选中）。
+   *
+   * 孤立节点没有 id，文档里按 `isolatedNodes` 数组下标标识；下标 0 是合法值，
+   * 因此不能沿用"正整数 id"那套规范化（见 `normalizeIsolatedIndex`）。
+   */
+  selectedIsolatedNode: null,
+  /**
    * 鼠标交互 profile：`'rhino'`（默认：左键拖拽=框选、右键拖=旋转）/
    * `'sap'`（旧方案：左键拖=旋转）。本地界面偏好，见 `persist.js`。
    */
@@ -490,8 +505,10 @@ export const store = {
     }
     this.selectedMembers = nextMembers
     this.selectedNodes = nextNodes
-    // 选构件/结点会清掉连接选中：同一时刻只有一个"主选中"。
+    // 选构件/结点会清掉连接/支座/孤立节点选中：同一时刻只有一个"主选中"。
     this.selectedLink = null
+    this.selectedSupport = null
+    this.selectedIsolatedNode = null
 
     const primaryMember = this.selectedMembers.at(-1)
     const primaryNode = this.selectedNodes.at(-1)
@@ -523,7 +540,52 @@ export const store = {
     this.selectedNodes = []
     this.selection = null
     this.selectedLink = wanted
+    this.selectedSupport = null
+    this.selectedIsolatedNode = null
     this.selectionRef = { kind: 'link', id: wanted }
+    this.emit()
+    broadcastSelectionChanged()
+    return true
+  },
+
+  /**
+   * 选中一个支座（模型树 → 视口反向同步）。
+   *
+   * 为什么支座也要进视口 store：右键菜单按"当前选中的对象类型"决定给哪些项，
+   * 而菜单在视口里。没有这一份时，用户在树里点了支座、再到画布右键，菜单
+   * 只能按"没有选中构件"处理，释放约束的入口又消失了。
+   */
+  selectSupport(id) {
+    const wanted = Number(id)
+    if (!Number.isInteger(wanted) || wanted <= 0) return false
+    this.selectedMembers = []
+    this.selectedNodes = []
+    this.selectedLink = null
+    this.selectedIsolatedNode = null
+    this.selection = null
+    this.selectedSupport = wanted
+    this.selectionRef = { kind: 'support', id: wanted }
+    this.emit()
+    broadcastSelectionChanged()
+    return true
+  },
+
+  /**
+   * 选中一个孤立节点（按 `isolatedNodes` 下标；0 合法）。
+   *
+   * 与支座同一个理由：删除入口在画布右键 / Delete 键，视口必须知道用户选的是
+   * 哪个孤立节点。下标不是持久 id，只用于当前快照。
+   */
+  selectIsolatedNode(index) {
+    const wanted = Number(index)
+    if (!Number.isInteger(wanted) || wanted < 0) return false
+    this.selectedMembers = []
+    this.selectedNodes = []
+    this.selectedLink = null
+    this.selectedSupport = null
+    this.selection = null
+    this.selectedIsolatedNode = wanted
+    this.selectionRef = { kind: 'isolated-node', id: wanted }
     this.emit()
     broadcastSelectionChanged()
     return true
@@ -798,8 +860,12 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
         detail: {
           members: [...store.selectedMembers],
           nodes: [...store.selectedNodes],
-          // 连接单独一条：接收方（工作台 store）据此把主选中设成 `{kind:'link',id}`。
+          // 连接 / 支座 / 孤立节点各一条：接收方（工作台 store）据此把主选中
+          // 设成对应 kind。构件与结点仍是主集合，顺序不变。
           links: store.selectedLink === null ? [] : [store.selectedLink],
+          supports: store.selectedSupport === null ? [] : [store.selectedSupport],
+          isolatedNodes:
+            store.selectedIsolatedNode === null ? [] : [store.selectedIsolatedNode],
           primary: store.selectionRef === null ? null : { ...store.selectionRef },
         },
       }),
@@ -820,6 +886,60 @@ export function broadcastSelectionChanged(targetWindow = globalThis.window) {
  * 后，宿主不需要再广播一次（字段已在 store 里）。
  */
 export const SELECTION_CHANGED_EVENT = 'bio:struct-selection-changed'
+
+/**
+ * 工作台 → 视口：请求在视口里选中某个对象（`detail = { kind, id }`）。
+ *
+ * 这是 `bio:struct-selection-changed` 的**反向通道**。树里点「梁 #2」原本只改
+ * 工作台 store，视口的 `store.selection` 仍是空的，于是画布右键「删除构件」
+ * 报"没有选中构件"——用户看到的是"树里选中了却删不掉"。
+ *
+ * 为什么补反向事件、而不是让视口去读工作台 store：两个客户端插件互不依赖
+ * （换 profile 可能只装一个），视口插件没有可靠途径拿到对方实例；窗口事件
+ * 是本仓库既有的跨包约定（同 `bio:struct-link-delete`）。反向事件落地后
+ * 视口会再发一次 `bio:struct-selection-changed`，工作台按同一份快照重放
+ * 选择——两个方向各自只有一条写入口，不会形成回环（`setViewportSelection`
+ * 不再反向请求）。
+ */
+export const SELECT_REQUEST_EVENT = 'bio:struct-select-request'
+
+/** 只有这些 kind 是视口能表示的选择；其它（截面/材料/工况…）不是几何选择。 */
+const VIEWPORT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-node'])
+
+/**
+ * 应用工作台发来的"选中某个对象"请求。
+ *
+ * 畸形载荷（缺 kind/id、id 非法）一律忽略并返回 false：跨包边界不信任输入，
+ * 也不回退成"清空选择"——那会让树里点一下材料把画布已有选中抹掉。
+ *
+ * @param {{kind?: unknown, id?: unknown} | null | undefined} detail
+ * @returns {boolean} 是否真的落地
+ */
+export function applySelectRequest(detail) {
+  if (detail === null || typeof detail !== 'object') return false
+  const kind = typeof detail.kind === 'string' ? detail.kind : undefined
+  if (kind === undefined || !VIEWPORT_KINDS.has(kind)) return false
+  const id = Number(detail.id)
+  if (kind === 'isolated-node') {
+    if (!Number.isInteger(id) || id < 0) return false
+    store.selectIsolatedNode(id)
+    return true
+  }
+  if (!Number.isInteger(id) || id <= 0) return false
+  if (kind === 'support') {
+    store.selectSupport(id)
+    return true
+  }
+  if (kind === 'link') {
+    store.selectLink(id)
+    return true
+  }
+  store.selectMany(
+    kind === 'node' ? { members: [], nodes: [id] } : { members: [id], nodes: [] },
+    { mode: 'replace' },
+  )
+  return true
+}
 
 /**
  * 把一次 `/api/solve` 响应落到视口状态。
@@ -981,6 +1101,11 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
   // 功能区「求解」/F5 在宿主侧完成求解后广播结果：**直接落地**，不再求解一次
   // （`/api/solve` 已经算完，再 openWorkspace 只会白算一遍并把结果标成新的一次）。
+  // 工作台树/表 → 视口：反向同步选择（见 `SELECT_REQUEST_EVENT` 的注释）。
+  window.addEventListener(SELECT_REQUEST_EVENT, (event) => {
+    applySelectRequest(event?.detail)
+  })
+
   window.addEventListener(SOLVED_EVENT, (event) => {
     if (!applySolutionPayload(event?.detail)) {
       console.warn('[bio-demo] 忽略畸形的求解结果广播（缺 cases 数组）', event?.detail)

@@ -67,6 +67,63 @@ export const STRUCT_EVENTS = {
 }
 
 /**
+ * 工作台 → 视口：请求在视口里选中某个对象（`detail = { kind, id }`）。
+ *
+ * 为什么需要反向通道：视口只从自己的 `store.selection` 读"当前选中"，而树/表
+ * 点击原来只改工作台 store。于是树里点了「梁 #2」、再到画布右键「删除构件」，
+ * 视口仍认为没有选中——用户看到的是"树里选中却删不掉"。补这条事件后，视口
+ * 落地选择并照常回播 `bio:struct-selection-changed`，两边读同一份选中。
+ *
+ * 只对**几何选择**派发：材料/截面/工况不是视口能表示的对象，派发只会把画布
+ * 选择误清掉（视口按未知 kind 忽略）。
+ */
+export const VIEWPORT_SELECT_EVENT = 'bio:struct-select-request'
+
+const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-node'])
+
+/**
+ * 派发"请视口选中这个对象"。
+ *
+ * 畸形载荷不发：跨包边界不信任输入，也不回退成"清空"（那会让点一下材料行
+ * 把画布已有选中抹掉）。视口插件没装配时事件无人接收，返回 false——调用方
+ * 不需要为"没装视口"额外分支，工作台自己的 `state.selection` 已经生效。
+ *
+ * @param {{kind?: unknown, id?: unknown} | null | undefined} selection
+ * @param {Window|undefined|null} targetWindow
+ * @returns {boolean} 是否真的派发
+ */
+export function requestViewportSelection(
+  selection,
+  targetWindow = typeof globalThis === 'object' ? globalThis.window : undefined,
+) {
+  if (selection === null || typeof selection !== 'object') return false
+  const kind = typeof selection.kind === 'string' ? selection.kind : undefined
+  if (kind === undefined || !VIEWPORT_SELECT_KINDS.has(kind)) return false
+  const id = Number(selection.id)
+  if (kind === 'isolated-node') {
+    if (!Number.isInteger(id) || id < 0) return false
+  } else if (!Number.isInteger(id) || id <= 0) {
+    return false
+  }
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function' ||
+    typeof CustomEvent !== 'function'
+  ) {
+    return false
+  }
+  try {
+    targetWindow.dispatchEvent(new CustomEvent(VIEWPORT_SELECT_EVENT, { detail: { kind, id } }))
+    return true
+  } catch (error) {
+    // 派发失败不影响本地选中：属性/树已经按本 store 更新，最多画布晚一拍。
+    console.warn('[bio-workbench-client] 选择请求派发失败', error)
+    return false
+  }
+}
+
+/**
  * 「当前施工阶段变了」→ 视口的构件幽灵集合。
  *
  * 为什么用窗口事件：当前阶段是**工作台的视图状态**，只有本 store 知道；
@@ -251,6 +308,26 @@ function normalizeSelectionIds(value) {
     ids.push(id)
   }
   return ids
+}
+
+/**
+ * 任意输入 → 干净的**下标**数组（非负整数、去重、保持顺序）。
+ *
+ * 孤立节点没有 id，用 `isolatedNodes` 数组下标标识，**0 是合法值**；不能
+ * 沿用 `normalizeSelectionIds`（它要求正整数）。
+ */
+export function normalizeSelectionIndexes(value) {
+  const indexes = []
+  if (value === null || value === undefined || typeof value !== 'object') return indexes
+  if (!(Symbol.iterator in value)) return indexes
+  const seen = new Set()
+  for (const item of value) {
+    const index = Number(item)
+    if (!Number.isInteger(index) || index < 0 || seen.has(index)) continue
+    seen.add(index)
+    indexes.push(index)
+  }
+  return indexes
 }
 
 /** 单选对象 → 集合形态（树/表点击走这条路，保持与视口广播同构）。 */
@@ -564,6 +641,9 @@ export function createWorkbenchStore() {
     state.selection = selection ?? null
     // 树/表点击是单选：同步集合，避免还显示上一次框选的规模。
     state.selectionSet = selectionSetOf(state.selection)
+    // 树里选中的是几何对象时，同步给视口：画布高亮与右键/Delete 删除都读
+    // 视口那份选择（见 VIEWPORT_SELECT_EVENT）。
+    requestViewportSelection(state.selection)
     emit()
   }
 
@@ -574,21 +654,30 @@ export function createWorkbenchStore() {
    * `store.selectMany` 同一规则，两边不会对"属性面板该显示谁"各执一词。
    * 坏载荷收敛成空集合（不抛异常：广播是跨包边界，发方可能来自旧版本）。
    *
-   * @param {{members?: Iterable<number>, nodes?: Iterable<number>} | null | undefined} detail
+   * @param {{members?: Iterable<number>, nodes?: Iterable<number>,
+   *          links?: Iterable<number>, supports?: Iterable<number>,
+   *          isolatedNodes?: Iterable<number>} | null | undefined} detail
    */
   function setViewportSelection(detail) {
     const source = detail !== null && typeof detail === 'object' ? detail : {}
     const members = normalizeSelectionIds(source.members)
     const nodes = normalizeSelectionIds(source.nodes)
-    // `links` 是视口新增的可选字段：旧版视口的广播没有它，按"没有连接"处理。
+    // 以下三个是视口新增的可选字段：旧版视口的广播没有它们，按"没有"处理。
     const links = normalizeSelectionIds(source.links)
+    const supports = normalizeSelectionIds(source.supports)
+    const isolatedNodes = normalizeSelectionIndexes(source.isolatedNodes)
     state.selectionSet = { members, nodes }
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
     const primaryLink = links.at(-1)
+    const primarySupport = supports.at(-1)
+    const primaryIsolated = isolatedNodes.at(-1)
     if (primaryMember !== undefined) state.selection = { kind: 'member', id: primaryMember }
     else if (primaryNode !== undefined) state.selection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) state.selection = { kind: 'link', id: primaryLink }
+    else if (primarySupport !== undefined) state.selection = { kind: 'support', id: primarySupport }
+    else if (primaryIsolated !== undefined)
+      state.selection = { kind: 'isolated-node', id: primaryIsolated }
     else state.selection = null
     emit()
   }
