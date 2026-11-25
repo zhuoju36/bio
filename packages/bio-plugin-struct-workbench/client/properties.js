@@ -418,7 +418,9 @@ export function buildMemberOrientation(view, member) {
     (!isZeroOffset(localI) || !isZeroOffset(localJ))
 
   const unavailable =
-    frame === undefined || local === undefined || (member?.beta !== undefined && !Number.isFinite(member.beta))
+    frame === undefined ||
+    local === undefined ||
+    (member?.beta !== undefined && !Number.isFinite(member.beta))
       ? t('workbench.properties.orientation.unavailable')
       : undefined
 
@@ -428,8 +430,9 @@ export function buildMemberOrientation(view, member) {
     frame,
     beta,
     // 文档里的**当前**值（只读回显）。输入框是草稿；两者分开，用户能对照
-    // "已保存的是什么"与"我正在改成什么"。
-    betaDisplay: toDisplayAngle(beta),
+    // "已保存的是什么"与"我正在改成什么"。几何 / β 不可解释时显示 "—"，
+    // 不拿 0° 冒充"当前就是 0"。
+    betaDisplay: unavailable === undefined ? toDisplayAngle(beta) : '—',
     betaText: angleInputText(beta),
     local,
     localInputs:
@@ -462,7 +465,9 @@ export function buildMemberOrientation(view, member) {
 function renderRows(rows, orientation) {
   return h(
     'dl',
-    { class: 'bio-kv' },
+    // 第二列用 minmax(0,1fr)：默认的 `1fr` 其 min-width 是 auto（min-content），
+    // 长串（全局偏移预览、来源串）会把整张表撑出面板宽度，右边缘被裁掉。
+    { class: 'bio-kv', style: 'grid-template-columns:auto minmax(0,1fr)' },
     ...rows.flatMap((item) => {
       if (item.edit === undefined || orientation === undefined) {
         return [h('dt', null, item.label), h('dd', null, item.value)]
@@ -539,15 +544,28 @@ function createOrientationController(orientation, view) {
     return { ok: true, beta, local }
   }
 
+  /**
+   * 预览/提交用的局部系：**按草稿里的 β** 重算，而不是渲染时的旧 β。
+   *
+   * β 与偏心可以同一次保存：若用旧的 β 换算，用户会看到"β 改了、全局值却按旧
+   * 转角"的错位（实测 β 30°→90° 同改时偏移落在 30° 的方向上）。构件几何没变，
+   * 所以只替换 β 再走同一份 memberLocalFrame。
+   */
+  function draftFrame(draft) {
+    return memberLocalFrame({ ...orientation.member, beta: draft.beta })
+  }
+
   /** 输入变化时刷新"换算后的全局值"预览（纯显示，不写文档）。 */
   function updatePreview() {
     if (orientation.frame === undefined) return
     const draft = readDraft()
     if (!draft.ok) return
+    const frame = draftFrame(draft)
+    if (frame === undefined) return
     for (const end of ['i', 'j']) {
       const target = previews[end]
       if (target === null) continue
-      const global = localOffsetToGlobal(draft.local[end], orientation.frame)
+      const global = localOffsetToGlobal(draft.local[end], frame)
       target.textContent = global === undefined ? '—' : formatGlobalOffsetPreview(global)
     }
   }
@@ -591,6 +609,11 @@ function createOrientationController(orientation, view) {
       setStatus(t('workbench.properties.orientation.unavailable'), 'error')
       return
     }
+    const frame = draftFrame(draft)
+    if (frame === undefined) {
+      setStatus(t('workbench.properties.orientation.unavailable'), 'error')
+      return
+    }
 
     // 只提交**改过**的字段：没动的字段不重发，避免"改 β 也把 offsets 重算一遍"
     // 与"零偏移"被写成显式数据（那会无意义地改变 inputHash）。
@@ -612,8 +635,8 @@ function createOrientationController(orientation, view) {
       patch.offsets = zero
         ? null
         : {
-            i: localOffsetToGlobal(draft.local.i, orientation.frame),
-            j: localOffsetToGlobal(draft.local.j, orientation.frame),
+            i: localOffsetToGlobal(draft.local.i, frame),
+            j: localOffsetToGlobal(draft.local.j, frame),
           }
     }
 
@@ -690,7 +713,7 @@ function renderOrientationBetaRow(item, controller) {
     h('dt', null, item.label),
     h(
       'dd',
-      { class: 'bio-orientation-cell' },
+      { class: 'bio-orientation-cell', style: 'min-width:0' },
       h(
         'span',
         {
@@ -700,6 +723,11 @@ function renderOrientationBetaRow(item, controller) {
           dataset: { role: 'orientation-beta-current' },
         },
         orientation.betaDisplay,
+      ),
+      h(
+        'span',
+        { class: 'bio-orientation-arrow', style: 'margin:0 4px;color:#5f7386;font-size:11px' },
+        '→',
       ),
       h('input', {
         class: 'bio-orientation-input',
@@ -743,6 +771,11 @@ function renderOrientationOffsetsRow(item, controller) {
         }),
       ]),
       h('span', { class: 'bio-orientation-unit' }, 'mm'),
+    )
+  const previewRow = (end) =>
+    h(
+      'div',
+      { class: 'bio-orientation-preview-row' },
       h(
         'span',
         {
@@ -759,17 +792,10 @@ function renderOrientationOffsetsRow(item, controller) {
     h('dt', null, item.label),
     h(
       'dd',
-      { class: 'bio-orientation-cell' },
+      { class: 'bio-orientation-cell', style: 'min-width:0;overflow-wrap:anywhere' },
       h(
         'div',
-        { class: 'bio-orientation-hint', style: ORIENTATION_HINT_STYLE },
-        t('workbench.properties.orientation.axes-hint'),
-      ),
-      endRow('i'),
-      endRow('j'),
-      h(
-        'div',
-        { class: 'bio-orientation-actions' },
+        { class: 'bio-orientation-actions', style: ORIENTATION_ACTIONS_STYLE },
         h(
           'button',
           {
@@ -790,6 +816,15 @@ function renderOrientationOffsetsRow(item, controller) {
           ref: (element) => controller.bindStatus(element),
         }),
       ),
+      h(
+        'div',
+        { class: 'bio-orientation-hint', style: ORIENTATION_HINT_STYLE },
+        t('workbench.properties.orientation.axes-hint'),
+      ),
+      endRow('i'),
+      previewRow('i'),
+      endRow('j'),
+      previewRow('j'),
       orientation.nonlinearWarning === undefined
         ? null
         : h(
@@ -1173,7 +1208,7 @@ const MORE_STYLE =
 
 /** β / 偏心行内输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
 const ORIENTATION_INPUT_STYLE =
-  'width:52px;height:20px;margin:0 1px;padding:0 3px;border:1px solid #2c3a48;border-radius:3px;' +
+  'width:44px;height:19px;margin:0 1px;padding:0 2px;border:1px solid #2c3a48;border-radius:3px;' +
   'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
 
 /** 「保存」按钮：与「编辑刚度…」同一层级，但更紧凑（行内）。 */
@@ -1182,17 +1217,21 @@ const ORIENTATION_SAVE_STYLE =
   'background:#173244;color:#cfe9ff;font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
 
 const ORIENTATION_END_STYLE =
-  'display:flex;align-items:center;gap:3px;margin:2px 0;flex-wrap:wrap;' +
+  'display:flex;align-items:center;gap:2px;margin:0;flex-wrap:wrap;' +
   'font:11.5px ui-sans-serif,system-ui,sans-serif;color:#9fb3c6'
 
+const ORIENTATION_ACTIONS_STYLE =
+  'display:flex;align-items:center;gap:4px;margin-top:2px;text-align:left'
+
 const ORIENTATION_PREVIEW_STYLE =
-  'margin-left:6px;color:#7d8b9a;font:11px ui-monospace,SFMono-Regular,Menlo,monospace'
+  'display:block;margin:0 0 1px 14px;color:#7d8b9a;font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.25;' +
+  'white-space:normal;overflow-wrap:anywhere'
 
 const ORIENTATION_CURRENT_STYLE =
   'margin-right:4px;color:#9fb3c6;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
 
 const ORIENTATION_HINT_STYLE =
-  'margin:0 0 3px;color:#7d8b9a;font-size:11px;line-height:1.4'
+  'margin:0 0 2px;color:#7d8b9a;font-size:11px;line-height:1.35'
 
 const ORIENTATION_WARNING_STYLE =
   'margin:4px 0 0;padding:4px 6px;border:1px solid #7a5a2f;border-radius:3px;' +

@@ -295,7 +295,7 @@ export const workbenchMessages = {
     'workbench.properties.orientation.axis-x': '沿轴 x（i→j）',
     'workbench.properties.orientation.axis-y': '截面横向 y',
     'workbench.properties.orientation.axis-z': '截面竖向 z',
-    'workbench.properties.orientation.axes-hint': '局部坐标（相对构件局部轴）：x 沿轴 i→j，y 截面横向，z 截面竖向',
+    'workbench.properties.orientation.axes-hint': '局部：x 沿轴 · y 横向 · z 竖向',
     'workbench.properties.orientation.global-preview': '全局：X {x} / Y {y} / Z {z} m',
     'workbench.properties.orientation.save': '保存',
     'workbench.properties.orientation.invalid-beta': 'β 必须是度数（有限数值）；空值不会当作 0。',
@@ -1358,7 +1358,7 @@ export const workbenchMessages = {
     'workbench.properties.orientation.axis-x': 'Axis x (i→j)', // needs-review
     'workbench.properties.orientation.axis-y': 'Section transverse y', // needs-review
     'workbench.properties.orientation.axis-z': 'Section vertical z', // needs-review
-    'workbench.properties.orientation.axes-hint': 'Local coordinates (relative to the member local axes): x along i→j, y section transverse, z section vertical', // needs-review
+    'workbench.properties.orientation.axes-hint': 'Local: x axial · y transverse · z vertical', // needs-review
     'workbench.properties.orientation.global-preview': 'Global: X {x} / Y {y} / Z {z} m', // needs-review
     'workbench.properties.orientation.save': 'Save', // needs-review
     'workbench.properties.orientation.invalid-beta': 'β must be a number in degrees; a blank value is not treated as 0.', // needs-review

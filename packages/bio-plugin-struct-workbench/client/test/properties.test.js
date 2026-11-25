@@ -386,7 +386,7 @@ test('属性：板 / 墙不出现 β / 偏心两行（schema 对它们报错）'
   }
 })
 
-test('属性：β 30° + 局部偏心 i z = −100 mm → 提交体是弧度与全局米', async () => {
+test('属性：β 30° + 局部偏心 i x = 100 mm → 提交体是弧度与全局米', async () => {
   const document = sampleDocument()
   const { calls, fetch } = recordingFetch()
   const view = {
@@ -397,8 +397,8 @@ test('属性：β 30° + 局部偏心 i z = −100 mm → 提交体是弧度与�
   }
   const root = renderDom(renderProperties(view), createStubDocument())
   fieldElement(root, 'orientation-beta').value = '30'
-  fieldElement(root, 'orientation-i-z').value = '-100'
-  fieldElement(root, 'orientation-i-x').value = '0'
+  fieldElement(root, 'orientation-i-z').value = '0'
+  fieldElement(root, 'orientation-i-x').value = '100'
   fieldElement(root, 'orientation-i-y').value = '0'
   fieldElement(root, 'orientation-j-x').value = '0'
   fieldElement(root, 'orientation-j-y').value = '0'
@@ -413,9 +413,10 @@ test('属性：β 30° + 局部偏心 i z = −100 mm → 提交体是弧度与�
   assert.equal(body.action, 'update')
   assert.equal(body.id, 3)
   assert.ok(Math.abs(body.member.beta - Math.PI / 6) < 1e-12, `β 应是弧度：${body.member.beta}`)
-  // 水平梁：局部 z 沿全局 +Z，所以 −100 mm → (0, 0, −0.1) m。
-  assert.ok(Math.abs(body.member.offsets.i[2] + 0.1) < 1e-12, JSON.stringify(body.member.offsets.i))
-  assert.ok(Math.abs(body.member.offsets.i[0]) < 1e-12)
+  // 水平梁：局部 x 沿全局 +X，所以 100 mm → (0.1, 0, 0) m（β 不改轴向分量）。
+  assert.ok(Math.abs(body.member.offsets.i[0] - 0.1) < 1e-12, JSON.stringify(body.member.offsets.i))
+  assert.ok(Math.abs(body.member.offsets.i[1]) < 1e-12)
+  assert.ok(Math.abs(body.member.offsets.i[2]) < 1e-12)
   assert.deepEqual(body.member.offsets.j.map((value) => Math.abs(value) < 1e-12), [true, true, true])
 })
 
@@ -470,6 +471,45 @@ test('属性：几何非线性下提前警告并阻止保存（不发请求）',
   assert.equal(calls.length, 0, '被阻止的保存不得发请求')
   assert.match(roleElement(root, 'orientation-status').textContent, /非线性|弧长法/)
   assert.equal(fieldElement(root, 'orientation-beta').value, '30', '被阻止时输入保留')
+})
+
+test('属性：β 与偏移同一次保存时按**新 β** 换算全局值', async () => {
+  // 旧实现用渲染时的 β 换算：β 30°→90° 同改时，局部 z 会落到 30° 的方向上
+  // （实测 +Y 0.05 而不是 0.1）。这条用例钉住"草稿 β 参与换算"。
+  const document = sampleDocument()
+  const { calls, fetch } = recordingFetch()
+  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  fieldElement(root, 'orientation-beta').value = '90'
+  fieldElement(root, 'orientation-i-z').value = '-100'
+  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
+    'click',
+  )
+  await flush()
+  assert.equal(calls.length, 1)
+  const body = JSON.parse(calls[0].init.body)
+  assert.ok(Math.abs(body.member.beta - Math.PI / 2) < 1e-12)
+  // 水平梁 β=90°：v = −Y，所以局部 z=−100 mm → 全局 +Y 0.1 m。
+  assert.ok(Math.abs(body.member.offsets.i[1] - 0.1) < 1e-12, JSON.stringify(body.member.offsets.i))
+  assert.ok(Math.abs(body.member.offsets.i[0]) < 1e-12)
+  assert.ok(Math.abs(body.member.offsets.i[2]) < 1e-12)
+})
+
+test('属性：几何非线性下非零偏心同样阻止保存（beta=0 也不放行）', async () => {
+  const document = sampleDocument({
+    analysisConfig: { ...sampleDocument().analysisConfig, type: 'nonlinear-static' },
+  })
+  const { calls, fetch } = recordingFetch()
+  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  fieldElement(root, 'orientation-i-x').value = '100'
+  collectElements(root, (element) => element.dataset?.action === 'save-member-orientation')[0].dispatch(
+    'click',
+  )
+  await flush()
+  assert.equal(calls.length, 0, '非零偏心在非线性下不得发请求')
+  assert.match(roleElement(root, 'orientation-status').textContent, /几何非线性|弧长法/)
+  assert.equal(fieldElement(root, 'orientation-i-x').value, '100', '被阻止时输入保留')
 })
 
 test('属性：几何 / β 变化后反算按当前局部轴显示并给出说明（不显示 0）', () => {
