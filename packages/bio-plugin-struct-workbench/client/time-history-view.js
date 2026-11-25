@@ -120,6 +120,17 @@ export function axisTitleOf(component) {
  * }
  * ```
  */
+/** 读 `groundMotion` 摘要；形状不认识返回 `undefined`（不抛、不猜默认方向）。 */
+function groundMotionOf(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const dof = value.dof
+  const kind = value.kind
+  if (dof !== 'UX' && dof !== 'UY' && dof !== 'UZ') return undefined
+  if (kind !== 'const' && kind !== 'linear' && kind !== 'trig' && kind !== 'table') return undefined
+  const pointCount = Number.isInteger(value.pointCount) && value.pointCount >= 0 ? value.pointCount : undefined
+  return pointCount === undefined ? { dof, kind } : { dof, kind, pointCount }
+}
+
 export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
   const problems = []
   const notes = []
@@ -141,6 +152,9 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
       onSelect,
     }
   }
+
+  // 地面运动摘要：缺省 = 不含。形状坏掉不猜（宁可不显示，也不编一个方向）。
+  const groundMotion = groundMotionOf(timeHistory.groundMotion)
 
   const caseName =
     typeof timeHistory.caseName === 'string' ? timeHistory.caseName : t('workbench.th.unnamed-case')
@@ -251,6 +265,7 @@ export function buildTimeHistoryView(timeHistory, dofs, options = {}) {
     notes,
     emptyText: t('workbench.th.empty-peaks'),
     history: timeHistory,
+    ...(groundMotion === undefined ? {} : { groundMotion }),
     onSelect,
   }
 }

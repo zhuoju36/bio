@@ -349,3 +349,40 @@ test('solveRequest：两条时程工况都进响应（第二条不再被丢弃�
     ['恒载'],
   )
 })
+
+test('serializeTimeHistory：地面运动摘要带出方向/波形/点数，坏形状显式报错', () => {
+  const base = {
+    dt: 0.01,
+    steps: 4,
+    peak: [
+      { dof: 0, value: 1 },
+      { dof: 1, value: 2 },
+      { dof: 2, value: 3 },
+    ],
+  }
+  const withGround = serializeTimeHistory({
+    caseName: '地震',
+    outcome: { ...base, groundMotion: { dof: 'UZ', kind: 'table', pointCount: 2001 } },
+  })
+  assert.deepEqual(withGround?.groundMotion, { dof: 'UZ', kind: 'table', pointCount: 2001 })
+
+  const withoutGround = serializeTimeHistory({ caseName: '恒载时程', outcome: base })
+  assert.equal(Object.hasOwn(withoutGround ?? {}, 'groundMotion'), false)
+
+  assert.throws(
+    () =>
+      serializeTimeHistory({
+        caseName: '坏方向',
+        outcome: { ...base, groundMotion: { dof: 'RX', kind: 'table' } },
+      }),
+    /groundMotion.dof=RX 非法/,
+  )
+  assert.throws(
+    () =>
+      serializeTimeHistory({
+        caseName: '坏点数',
+        outcome: { ...base, groundMotion: { dof: 'UZ', kind: 'table', pointCount: -1 } },
+      }),
+    /pointCount=-1 非法/,
+  )
+})

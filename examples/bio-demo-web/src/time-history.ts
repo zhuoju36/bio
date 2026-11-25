@@ -71,6 +71,16 @@ export interface SerializedTimeHistoryPeak {
 }
 
 /** 时程结果的可序列化形状。 */
+/** 地面运动摘要（方向 + 波形 + 点数），供界面说明"这条响应的激励里有什么"。 */
+export interface SerializedGroundMotion {
+  /** `UX` / `UY` / `UZ`：基底加速度方向（只支持平动）。 */
+  readonly dof: 'UX' | 'UY' | 'UZ'
+  /** 波形种类。 */
+  readonly kind: 'const' | 'linear' | 'trig' | 'table'
+  /** `table` 波形的采样点数；闭式波形缺省。 */
+  readonly pointCount?: number
+}
+
 export interface SerializedTimeHistory {
   /** 产出这份结果的工况名（时程一次只跑一条工况）。 */
   readonly caseName: string
@@ -88,6 +98,14 @@ export interface SerializedTimeHistory {
   readonly displacements?: readonly (readonly number[])[]
   /** 逐自由度峰值摘要；始终存在（体积保护只裁历史，不裁峰值）。 */
   readonly peak: SerializedTimeHistoryPeak
+  /**
+   * 这条工况的激励里是否含**地面运动**（基底加速度）。
+   *
+   * 缺省 = 不含。有地面运动时荷载向量是 `f_nodal − M·r·a_g`，与纯荷载时程
+   * 的物理意义不同；界面必须显示它，否则用户无法解释"为什么没有外载也有响应"。
+   * 只带摘要（方向/波形/点数），不带整条记录——历史已在 `displacements` 里。
+   */
+  readonly groundMotion?: SerializedGroundMotion
   /** `true` = 求解器给了整条历史，但本次响应因体积限制没有传。 */
   readonly truncated?: boolean
   /** 为什么没传历史（只在 `truncated: true` 时出现，可直接显示给用户）。 */
@@ -189,6 +207,31 @@ function readPeak(raw: unknown, label: string): number[] {
  *         可操作错误。序列化不是"尽量拼一个能用的对象"：一份错位的位移历史
  *         会让界面把 A 自由度的曲线画成 B 的，且看起来完全正常。
  */
+/**
+ * 读地面运动摘要；形状不对返回 `undefined`（不猜、不补默认方向）。
+ *
+ * 宁可少显示一行，也不显示一个编造的 "UX"。
+ */
+function readGroundMotion(value: unknown, label: string): SerializedGroundMotion | undefined {
+  if (value === null || value === undefined) return undefined
+  if (typeof value !== 'object') return undefined
+  const record = value as { readonly dof?: unknown; readonly kind?: unknown; readonly pointCount?: unknown }
+  const dof = record.dof
+  if (dof !== 'UX' && dof !== 'UY' && dof !== 'UZ') {
+    throw new Error(`${label} 的 groundMotion.dof=${String(dof)} 非法：必须是 UX / UY / UZ。`)
+  }
+  const kind = record.kind
+  if (kind !== 'const' && kind !== 'linear' && kind !== 'trig' && kind !== 'table') {
+    throw new Error(`${label} 的 groundMotion.kind=${String(kind)} 非法：必须是 const / linear / trig / table。`)
+  }
+  const pointCount = record.pointCount
+  if (pointCount === undefined) return { dof, kind }
+  if (typeof pointCount !== 'number' || !Number.isInteger(pointCount) || pointCount < 0) {
+    throw new Error(`${label} 的 groundMotion.pointCount=${String(pointCount)} 非法：必须是非负整数。`)
+  }
+  return { dof, kind, pointCount }
+}
+
 export function serializeTimeHistory(
   found: FoundTimeHistory | undefined,
   options: { readonly maxScalars?: number } = {},
@@ -246,10 +289,13 @@ export function serializeTimeHistory(
   const scalars = (steps + 1) * dofs
   const truncated = frames.length > 0 && scalars > maxScalars
 
+  const groundMotion = readGroundMotion(outcome.groundMotion, label)
+
   return {
     caseName,
     dt,
     steps,
+    ...(groundMotion === undefined ? {} : { groundMotion }),
     ...(truncated ? {} : frames.length === 0 ? {} : { displacements: frames }),
     peak: { displacements: peak },
     ...(truncated

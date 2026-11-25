@@ -1142,6 +1142,23 @@ function renderTimeHistory(analysis) {
       dataset: { analysis: 'time-history', caseName: analysis.caseName },
     },
     h('h4', { style: SUBHEADING_STYLE }, t('workbench.results.th-title', { case: analysis.caseName })),
+    // 地面运动：必须显示——否则"没有外载也有响应"无法解释。
+    analysis.groundMotion === undefined
+      ? null
+      : h(
+          'p',
+          { style: NOTE_STYLE, class: 'bio-th-ground-motion' },
+          t('workbench.results.th-ground-motion', {
+            dof: analysis.groundMotion.dof,
+            kind: t(`workbench.results.th-wave-${analysis.groundMotion.kind}`),
+            points:
+              analysis.groundMotion.pointCount === undefined
+                ? ''
+                : t('workbench.results.th-ground-motion-points', {
+                    count: String(analysis.groundMotion.pointCount),
+                  }),
+          }),
+        ),
     rows.length === 0
       ? h('p', { style: NOTE_STYLE }, analysis.emptyText)
       : h(

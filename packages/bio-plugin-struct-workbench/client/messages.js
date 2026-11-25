@@ -410,6 +410,12 @@ export const workbenchMessages = {
     'workbench.results.curve-unavailable': '时间-位移曲线不可用：结果里没有该自由度的整条位移历史（见下方说明）。',
     'workbench.results.curve-caption': '时间-位移曲线：{location}（{axis}）',
     'workbench.results.th-title': '时程结果（工况「{case}」）',
+    'workbench.results.th-ground-motion': '地面运动：{dof} · {kind}{points}',
+    'workbench.results.th-ground-motion-points': '（{count} 点）',
+    'workbench.results.th-wave-const': '常数',
+    'workbench.results.th-wave-linear': '线性',
+    'workbench.results.th-wave-trig': '简谐',
+    'workbench.results.th-wave-table': '表格',
     'workbench.results.th-peaks-note': '峰值表（点一行切换曲线）：dt = {dt} s，steps = {steps}，按绝对值降序最多 20 行。',
     'workbench.results.peak-column': '峰值位移 / 转角',
     'workbench.results.frequency-column': '频率 f (Hz)',
@@ -1444,6 +1450,12 @@ export const workbenchMessages = {
     'workbench.results.curve-unavailable': 'Time-displacement curve unavailable: the result has no full displacement history for this DOF (see notes below).', // needs-review
     'workbench.results.curve-caption': 'Time-displacement curve: {location} ({axis})', // needs-review
     'workbench.results.th-title': 'Time-history results (case "{case}")', // needs-review
+    'workbench.results.th-ground-motion': 'Ground motion: {dof} · {kind}{points}', // needs-review
+    'workbench.results.th-ground-motion-points': ' ({count} points)', // needs-review
+    'workbench.results.th-wave-const': 'constant', // needs-review
+    'workbench.results.th-wave-linear': 'linear', // needs-review
+    'workbench.results.th-wave-trig': 'harmonic', // needs-review
+    'workbench.results.th-wave-table': 'table', // needs-review
     'workbench.results.th-peaks-note': 'Peak table (click a row to switch curves): dt = {dt} s, steps = {steps}, up to 20 rows in descending absolute value.', // needs-review
     'workbench.results.peak-column': 'Peak displacement / rotation', // needs-review
     'workbench.results.frequency-column': 'Frequency f (Hz)', // needs-review
