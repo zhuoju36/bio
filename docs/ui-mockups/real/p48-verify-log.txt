@@ -1,0 +1,20 @@
+⓪ 打开 SDOF 文档：HTTP 200 {"ok":true,"issues":[],"analysisBlocked":false}
+⓪ 工作台当前文档：SDOF 地面运动（p48 验收）
+① 表格波形：a 输入隐藏=true，编辑器出现=true，状态="11 点 / 上限 10000"
+① 保存后的 spec：{"type":"time-history","linearity":"linear","method":"direct","dt":0.0015707963267948967,"steps":400,"loads":[{"target":{"member":1,"end":"i"},"dof":2,"kind":"table","points":[{"t":0,"a":1000},{"t":0.01,"a":1000},{"t":0.02,"a":1000},{"t":0.03,"a":1000},{"t":0.04,"a":1000},{"t":0.05,"a":1000},{"t":0.
+① 荷载表格点数=11，有 a/b/c=false，groundMotion=undefined
+② 求解状态：{"地震时程":"finished"}；峰值最大 |u| = 0 m
+③ 地面运动：方向下拉=["UX","UY","UZ"]，单位=["s","UX / UY / UZ"]
+③ 地面运动表格状态="2001 点 / 上限 10000"；密度提示="材料密度已给出：地面运动按 −M·r·a_g 施加惯性效应。"
+③ 保存后的 groundMotion：dof=UZ kind=table points=2001 a/b/c=false
+③ 荷载行仍保留："table"
+③ 地面运动求解：max|u| = -3.926184238e-3 m；后端 SDOF 基准 3.926183e-3 m；相对差 3.154e-7
+③ 界面峰值表里的 3.9x 片段：["3.92618"]
+④ 重载语言=en-US：打开文档 HTTP 200
+④ 英文文案：{"caption":"Ground motion (base acceleration, m/s²)","enable":"Enable ground motion","dofValues":["UX","UY","UZ"],"kindTable":"Table (time–amplitude points)","units":["s","UX / UY / UZ"],"tableStatus":"2001 points / limit 10000","superpose":"Loads and ground motion superimpose: f_eff(t) = f_nodal(t) − M·r·a_g(t) (external force + inertia), not an either/or choice."}
+④ 单位保持=true（units=["s","UX / UY / UZ","m/s²"]，a 占位符=m/s²）；方向符号保持=true；superpose 含 f_eff=true
+④ 重载语言=zh-CN：打开文档 HTTP 200
+⑤ t 逆序：确定禁用=true；报错="第 2 行的时间 t=0 不大于上一行 0：时间必须严格递增（不能逆序或重复）。"；格子红框=rgb(224, 92, 92)
+⑤ 1 点：确定禁用=true；报错="表格至少需要 2 个数据点（当前 1 个）：表格波形按 t 线性插值，单点无法定义随时间的变化。"
+⑤ 非法表格未保存：对话框仍在=true；文档里荷载表格仍=11 点、地面运动仍=2001 点
+⑥ 控制台错误数：0
