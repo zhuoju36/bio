@@ -29,9 +29,8 @@
  * 就能选"）。禁用原因按优先级给：`modesOmitted` 的服务端原因 → 没有模态
  * 数据 → 没有可选项。
  */
-import { formatReadout } from './display-number.js'
 import { t } from './i18n.js'
-import { modeAvailability, modeFrequency, modeOptions, modeUnavailablePrompt } from './mode.js'
+import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
 /** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
@@ -65,23 +64,20 @@ const MODE_ICON =
  * 为什么不再把 `modePromptText()` 的完整说明写进回声：结果页回声已经改走
  * 顶部居中的单行 pill（`toast.js`，最宽 360px），完整说明会被省略号截掉，
  * 反而看不到阶次与频率。归一化说明仍由画布图例（`struct.viewport.legend.mode`）
- * 与色标标题承担，信息没有丢；未收敛时补一句短警告（它在截图里必须能看到）。
+ * 与色标标题承担；未收敛警告由工作台结果面板的
+ * `workbench.results.modal-unconverged` 承担，信息没有丢。
  *
- * 没有频率时不编造 0 Hz，只写 `第 k 阶振型`（与 `modeOrderLabel` 同一口径）。
+ * 实现上从完整文案**截到第一个逗号**，不另写一套阶次/频率拼接：避免与
+ * `modePromptText()` 的口径（缺频率不编造 Hz）漂移，也不再新增中文字面量。
  *
  * @param {unknown} modal
  * @param {number} order 1 起的阶次
  * @returns {string}
  */
 export function modeToastText(modal, order) {
-  const frequency = modeFrequency(modal, order)
-  const frequencyText =
-    frequency === undefined ? '' : `：f = ${formatReadout(frequency, { digits: 3 })} Hz`
-  const base = `第 ${String(order)} 阶振型${frequencyText}`
-  const converged =
-    modal !== null && typeof modal === 'object' && modal.converged === true
-  // 与 mode.js 同一口径：converged 缺失按"未收敛"处理，不把 undefined 说成收敛。
-  return converged ? base : `${base}；未收敛，仅供参考`
+  const full = modePromptText(modal, order)
+  const cut = full.indexOf('，')
+  return cut === -1 ? full : full.slice(0, cut)
 }
 
 /**

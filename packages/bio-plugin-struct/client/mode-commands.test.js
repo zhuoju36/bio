@@ -8,8 +8,8 @@
  *  2. **数据依赖**：没有 modal / `modesOmitted` 时下拉禁用、选项为空，tooltip
  *     是验收要求的原文（不是"没有可选项"这种笼统提示）；
  *  3. **切换**：选阶次落到 `store.setModeOrder(数字)`，并把"第 k 阶 + 频率"
- *     的**短文案**写进顶部 toast（完整归一化说明在画布图例，不塞进单行 pill）；
- *     未收敛时短文案补一句"未收敛，仅供参考"；
+ *     的**短文案**写进顶部 toast（完整归一化说明在画布图例、未收敛警告在
+ *     工作台结果面板，不塞进单行 pill）；
  *  4. **禁用 vs 可点**：视图按钮不禁用（与其它结果视图一致），点击后无数据也
  *     明确说原因；下拉必须禁用（点开空菜单比灰掉更糟）；
  *  5. **刷新时机**：只在 modal 引用 / modeOrder 真的变了时刷新功能区。
@@ -197,15 +197,16 @@ test('有模态数据：选项是 `第 k 阶 · f Hz`，默认第 1 阶', () => 
   assert.equal(order.disabledReason(), null)
 })
 
-test('modeToastText：短文案只保留阶次与频率；未收敛/缺频率不编造', () => {
+test('modeToastText：短文案只保留阶次与频率（未收敛警告留给结果面板）', () => {
   assert.equal(modeToastText(MODAL, 1), '第 1 阶振型：f = 8.200 Hz')
   assert.equal(
     modeToastText({ frequencies: [8.2], modes: [[]] }, 1),
-    '第 1 阶振型：f = 8.200 Hz；未收敛，仅供参考',
+    '第 1 阶振型：f = 8.200 Hz',
+    '未收敛警告由工作台结果面板承担，短回声不重复',
   )
   assert.equal(
     modeToastText({ frequencies: [], modes: [[1]] }, 1),
-    '第 1 阶振型；未收敛，仅供参考',
+    '第 1 阶振型',
     '没有频率时不写 Hz，也不编造 0 Hz',
   )
 })
