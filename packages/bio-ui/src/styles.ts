@@ -168,6 +168,29 @@ export const SHELL_STYLES = `
   border-top: 1px solid var(--bio-line);
 }
 
+/* ── 顶部槽位（平台功能区专用） ─────────────────────────────
+ *
+ * 高度归功能区自己（「.bio-shell-ribbon」展开 122px / 折叠 28px）：槽位只做
+ * "通宽、不参与三栏高度分配"的容器，不能再给高度——否则会与功能区抢。
+ * body 要能纵向容纳功能区（flex column）、不加内边距（功能区自己贴边画
+ * 选项卡条与边框），也不滚动（功能区内部已有横向滚动容器）。
+ *
+ * 「.bio-ribbon-host」是历史类名，仍挂在同一个节点上（见 shell.ts 的
+ * 「makeSlot」），宿主与既有选择器不用改。
+ */
+.bio-slot-top {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.bio-slot-top > .bio-slot-body {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* ── AI 条（38px 常驻；输入框与上下文 chip 由 AI 插件渲染） ── */
 
 .bio-slot-ai {

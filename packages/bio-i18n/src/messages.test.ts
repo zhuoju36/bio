@@ -15,6 +15,7 @@ const EXPECTED_KEYS = ([
   'file.saveAs',
   'panel.bottom',
   'panel.left',
+  'panel.ribbon',
   'panel.right',
   'ribbon.tab.analyze',
   'ribbon.tab.define',
