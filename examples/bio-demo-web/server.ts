@@ -850,10 +850,21 @@ const server = createServer(async (request, response) => {
     // ── AI 助手：密钥只在服务端，浏览器拿不到 ──
     if (url.pathname === '/api/ai/status') {
       if (!capabilities.ai) {
-        json(response, 200, { configured: false, model: null, reason: `当前 profile（${profile.id}）没有装配 AI 插件。` })
+        json(response, 200, {
+          configured: false,
+          provider: null,
+          providerLabel: null,
+          model: null,
+          reason: `当前 profile（${profile.id}）没有装配 AI 插件。`,
+        })
         return
       }
-      json(response, 200, { configured: host.ctx.ai.configured, model: host.ctx.ai.model })
+      json(response, 200, {
+        configured: host.ctx.ai.configured,
+        provider: host.ctx.ai.provider,
+        providerLabel: host.ctx.ai.providerLabel,
+        model: host.ctx.ai.model,
+      })
       return
     }
 
