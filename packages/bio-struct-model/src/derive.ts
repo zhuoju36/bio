@@ -38,6 +38,7 @@ import {
   isNotImplementedCaseType,
   isShellElementType,
   isShellMemberKind,
+  isSupportAxesShape,
   isTaperKind,
   isTimeSeriesKind,
   isValidPrincipalAngle,
@@ -2573,9 +2574,16 @@ function isSupportPreset(value: unknown): value is SupportPreset {
  *    弹簧是**机械量**，派生是求解器无关的：适配层能把 6 个分量逐分量交给内核
  *    `addSpring`（0 = 不连接），换求解器也能复用同一份 IR。
  *  - `settlement` 原样转进 `Restraint.settlement`（长度必须等于模型自由度）。
- *    **符号不翻转**：文档层与 IR 都约定"沿该分量的全局正方向"，
- *    向下沉降 δ（全局 Z 向上）由用户写成 `-δ`。派生替用户翻转会让同一份文档
- *    在"改过派生规则"前后得到相反方向的沉降，且不报错。
+ *    **符号不翻转**：缺省（无 `axes`）时约定"沿该分量的全局正方向"，给了
+ *    `axes` 时沿对应**局部轴的正方向**；向下沉降 δ（全局 Z 向上、无 axes）
+ *    由用户写成 `-δ`。派生替用户翻转会让同一份文档在"改过派生规则"前后得到
+ *    相反方向的沉降，且不报错。
+ *  - `axes` **原样透传**进 `Restraint.axes`（ADR-0027）：不归一化、不重新构造
+ *    正交基——重新构造会让"文档里的基"与"算出来的基"差一次舍入，却仍能算出
+ *    结果。单位性 / 正交性 / 右手性是文档校验器的职责（`support-axes-*`），
+ *    派生只拒绝形状不对（三个三分量有限向量），否则 IR 里会多出无法解释的值。
+ *    缺省时**不输出该字段**：保持现有 JSON 与 `inputHash` 形态，旧结果不因
+ *    "新增一个空键"而全部失效。
  *
  * 同一物理结点上的第二个支座（不论预设是否相同）一律失败：ADR-0017 §七 要求
  * 冲突必须报告、不能静默取其一。
@@ -2676,7 +2684,8 @@ function deriveRestraints(
           `${label} 的沉降 settlement 必须是 ${dofs} 个有限数值（平动 m、转动 rad），` +
             `实际 ${describeValue(settlement)}；长度必须与模型自由度一致，` +
             'NaN / Infinity 会让整条位移向量变成 NaN。' +
-            '注意符号约定：值沿该分量的**全局正方向**，向下沉降 δ（全局 Z 向上）请写 -δ——' +
+            '注意符号约定：缺省（无 axes）时值沿该分量的**全局正方向**，给了 axes 时沿对应' +
+            '**局部轴的正方向**；向下沉降 δ（全局 Z 向上、无 axes）请写 -δ——' +
             '派生不会替你翻转符号。',
         )
       }
@@ -2691,6 +2700,19 @@ function deriveRestraints(
           )
         }
       }
+    }
+
+    // 局部坐标轴只查**形状**：单位性 / 正交性 / 右手性由文档校验器
+    // （`support-axes-*`）裁决，派生不重新裁决——否则"校验说通过、派生说不过"
+    // 会让用户不知道该信哪一层。但形状不对时 `Restraint.axes` 会是
+    // `{x: null}` 之类无法解释的值，必须在进 IR 前拦住。
+    const axes = support.axes
+    if (axes !== undefined && !isSupportAxesShape(axes)) {
+      throw new Error(
+        `${label} 的局部坐标轴 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
+          `（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(axes)}；` +
+          '形状不对无法确定约束方向，请补齐或删掉 axes（缺省 = 全局轴）。',
+      )
     }
 
     // 空支座不会约束任何自由度：它在派生结果里"看起来有个支座"，求解时却等于没有，
@@ -2725,6 +2747,11 @@ function deriveRestraints(
       fixed,
       ...(springs === undefined ? {} : { springs: [...springs] }),
       ...(settlement === undefined ? {} : { settlement: [...settlement] }),
+      // 缺省不输出键：`Restraint` 的规范哈希按"键不存在 ≡ 显式 undefined"处理，
+      // 但现有结果的 JSON 形态要求无 axes 时与改动前逐字节一致。
+      ...(axes === undefined
+        ? {}
+        : { axes: { x: [...axes.x], y: [...axes.y], z: [...axes.z] } }),
     })
   }
 
