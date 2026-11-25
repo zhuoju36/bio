@@ -73,3 +73,10 @@ export const filesMessages = {
 }
 
 registerCatalog('files', filesMessages)
+
+/**
+ * 默认导出同一份表：`scripts/i18n-coverage.mjs` 按 `<插件>/client/messages.js`
+ * 的默认导出（或 `messages` 命名导出）统计词条；缺了它，本包的词条不会进
+ * catalog，界面明明已接线却会被统计成"未收录"。
+ */
+export default filesMessages

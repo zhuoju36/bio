@@ -27,6 +27,7 @@ import {
   truncatedText,
 } from '../client/logic.js'
 import { filesMessages } from '../client/messages.js'
+import filesMessagesDefault from '../client/messages.js'
 
 test('formatSize：0 B / 1023 / 1024 / 1.5 MB / 无效值', () => {
   assert.equal(formatSize(0), '0 B')
@@ -258,6 +259,8 @@ test('客户端插件：注册右栏 files 分组的面板，缺 facade 时显�
 })
 
 test('词条表：中英 key 集合与占位符一致', () => {
+  // i18n-coverage.mjs 按默认导出统计词条；默认导出与命名导出一致才不会被漏算。
+  assert.equal(filesMessagesDefault, filesMessages)
   const zh = filesMessages['zh-CN']
   const en = filesMessages['en-US']
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort())
