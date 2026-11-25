@@ -1,0 +1,44 @@
+首屏工作区：portal-frame
+PASS 首屏是门式刚架（4 根构件）：1,2,3,4
+canvas 874×659 @ 251,122
+PASS 右键拖拽确实转动了相机（画面变化）
+PASS 松手后画面立即停住（1s 后与松手瞬间逐字节一致）
+旋转：initial≠during=true stopped=true
+PASS 线框：树里点构件后视口已选 1 个构件：原始构架  ·  已选 1 个构件
+PASS 线框：选中集合 = [1]
+SHOT p53-01-wire-glow.png
+SHOT p53-01-wire-glow-canvas.png
+线框选中 1 根：青色像素 1023
+PASS 线框选中 1 根有明显发光（青色像素 > 300）：1023
+PASS 显示模式已切到实体：solid
+SHOT p53-02-solid-glow.png
+SHOT p53-02-solid-glow-canvas.png
+实体选中 1 根：青色像素 9799
+PASS 实体选中 1 根有明显发光轮廓（青色像素 > 300）：9799
+PASS 多选 3 根：视口已选 3 个构件：原始构架  ·  已选 3 个构件
+PASS 多选集合 = [1,2,3]
+SHOT p53-03-multi-glow-canvas.png
+SHOT p53-03-multi-glow.png
+实体多选 3 根：青色像素 35473（1 根 = 9799）
+PASS 多选 3 根的发光像素显著多于 1 根（3 根都在发光）：35473 vs 9799
+SHOT p53-04-none.png
+SHOT p53-04-none-canvas.png
+取消选中：青色像素 19（选中 1 根 = 9799）
+PASS 取消选中后选中集合为空
+PASS 取消选中后发光消失（青色像素回落到背景噪声）：19
+PASS 显示模式已切回点线：wire
+SHOT p53-05-box-glow-canvas.png
+SHOT p53-05-box-glow.png
+框选：选中 4 个 · 青色像素 4014 · HUD 原始构架  ·  已选 4 个构件 / 5 个节点窗口选择 · 选中 4 个构件 / 5 个节点
+PASS 框选后选中集合非空：1,2,3,4
+PASS 框选后的选中构件也发光（青色像素 > 300）：4014
+2250 构件选中 1 根：视口口径 ScriptDuration 中位数 8.12 ms（含一帧渲染 13.08 ms，整页含工作台 105.77 ms）；选中 50 根：4 ms / 13.16 ms / 69.88 ms
+进程内 selectMany 中位数：1 根 2.8 ms、50 根 3.4 ms；选中 50 根后空闲 600ms 的 ScriptDuration = 0 ms
+PASS 大模型构件数 = 2250：2250
+PASS 进程内选择同步耗时 < 20 ms（选中 1 / 50 根）：2.8 / 3.4
+PASS 视口口径 ScriptDuration 中位数 < 20 ms（选中 1 / 50 根，不含渲染帧）：8.12 / 4
+PASS 选中 50 根后空闲 600ms 无持续脚本开销（胖线不带来每帧成本）：0 ms
+切换工作区 5 次后：WebGL created=7 lost=6 live=1，DOM canvas=1
+PASS 切换工作区 5 次后 WebGL context 数 = 1（旧上下文已释放）：{"created":7,"lost":6,"live":1}
+PASS 页面上只有 1 个 canvas：1
+断言 22 条，失败 0 条；控制台错误 0 条
