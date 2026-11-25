@@ -89,6 +89,7 @@ import {
   snapDrawPoint,
   toggleDrawMode,
 } from './draw.js'
+import { syncDrawPrompt } from './draw-hint.js'
 import {
   DELETE_FLOW_STATUS,
   deleteKindLabel,
@@ -4685,22 +4686,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 点画提示只写**底部**建模提示条（坐标读数右侧）；顶部提示条保持给
+     * 视图页命令回声与删除/连接反馈，两条通道互不覆盖。路由细节与"成功回执
+     * 期间不抢"的判断收在 `draw-hint.js`（可单测）。
+     */
     const updateDrawPrompt = () => {
-      if (drawNoticeTimer !== 0 && prompt.state === 'command') {
-        // 成功提示还在屏幕上：下一次 pointermove 不抢它。
-        return
-      }
-      if (drawState.mode === null) {
-        prompt.idle()
-        return
-      }
-      const spec = drawPrompt(drawState)
-      if (spec === undefined) return
-      if (drawState.error !== null) {
-        prompt.error(drawState.error, { cancel: cancelDraw })
-        return
-      }
-      prompt.command(spec.message, { hint: spec.hint, cancel: cancelDraw })
+      syncDrawPrompt({
+        state: drawState,
+        top: prompt,
+        bottom: drawPromptBar,
+        noticeTimer: drawNoticeTimer,
+        cancel: cancelDraw,
+      })
     }
 
     /** 橡皮筋 / 吸附标记 / 读数 / 提示条：状态变化的唯一渲染入口。 */
@@ -5569,6 +5567,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 会退回平台通知，而不是继续操作一个正在销毁的相机/提示条/toast。
       detachViewportCommands()
       prompt.destroy()
+      drawPromptBar.destroy()
       toastView.destroy()
       // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
