@@ -4301,11 +4301,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * **不做任何写入**——不知道会级联删什么时，宁可让用户重试，也不能猜着删。
      */
     const deleteMembersByIds = async (ids, { shell = false } = {}) => {
-      if (deletingObjects) return
+      if (deletingObjects) return false
       const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
       if (wanted.length === 0) {
         showToast(t(shell ? 'struct.viewport.delete-shell-none' : 'struct.viewport.delete-none'))
-        return
+        return false
       }
       deletingObjects = true
       try {
@@ -4353,7 +4353,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
         if (outcome.status === DELETE_FLOW_STATUS.cancelled) {
           showToast(t('struct.viewport.delete-cancelled'))
-          return
+          return false
         }
         if (outcome.status === DELETE_FLOW_STATUS.blocked) {
           prompt.error(
@@ -4361,7 +4361,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               list: outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('\n'),
             }),
           )
-          return
+          return false
         }
 
         const removed = outcome.removed
@@ -4393,7 +4393,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
           flashSelection(message)
           showToast(message + suffix)
-          return
+          return true
         }
 
         const list = outcome.failed.map((entry) => `#${entry.id}（${entry.message}）`).join('; ')
@@ -4407,7 +4407,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               list,
             }),
           )
-          return
+          return true
         }
         const suffix = removed.length > 0 ? t('struct.viewport.delete-suffix') : ''
         showToast(
@@ -4418,6 +4418,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             suffix,
           }),
         )
+        return true
       } finally {
         deletingObjects = false
       }
@@ -4533,9 +4534,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       for (const operation of operations) {
         if (operation.action === SELECTION_ACTIONS.deleteMembers) {
-          await deleteMembersByIds(operation.ids, { shell: false })
+          // 取消 / 读引用失败 = 用户不想删或不知道会连带删什么：同一批里后面的
+          // 板墙操作也不能继续，否则"取消"只取消了其中一半。
+          if (!(await deleteMembersByIds(operation.ids, { shell: false }))) return
         } else if (operation.action === SELECTION_ACTIONS.deleteShells) {
-          await deleteMembersByIds(operation.ids, { shell: true })
+          if (!(await deleteMembersByIds(operation.ids, { shell: true }))) return
         } else if (operation.action === SELECTION_ACTIONS.releaseSupports) {
           await releaseSupportsByIds(operation.ids)
         } else if (operation.action === SELECTION_ACTIONS.deleteLink) {
