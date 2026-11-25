@@ -591,3 +591,130 @@ test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link
     else globalThis.confirm = previousConfirm
   }
 })
+
+/** 带支座与孤立节点的文档：节点组里两类行都要出现，且各自可删。 */
+function sampleDocumentWithSupportsAndNodes() {
+  return sampleDocument({
+    supports: [
+      { id: 21, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+    ],
+    isolatedNodes: [
+      [10, 0, 0],
+      [12, 0, 0],
+    ],
+  })
+}
+
+test('模型树：支座行带 id 与删除对象；选中时带 selected 标记', () => {
+  const model = buildModelTree({
+    document: sampleDocumentWithSupportsAndNodes(),
+    selection: { kind: 'support', id: 21 },
+  })
+  const supports = groupOf(model, 'supports').items
+  assert.equal(supports.length, 1)
+  assert.equal(supports[0].kind, 'support')
+  assert.equal(supports[0].id, 21)
+  assert.equal(supports[0].selected, true)
+  assert.equal(supports[0].support.id, 21, '行内删除需要完整支座对象')
+  assert.match(supports[0].detail, /构件 #1/)
+})
+
+test('模型树：孤立节点进「节点」组（下标 0 合法），不冒充派生结点', () => {
+  const model = buildModelTree({
+    document: sampleDocumentWithSupportsAndNodes(),
+    selection: { kind: 'isolated-node', id: 1 },
+  })
+  const nodes = groupOf(model, 'nodes').items
+  const isolated = nodes.filter((item) => item.kind === 'isolated')
+  assert.equal(isolated.length, 2)
+  assert.deepEqual(isolated.map((item) => item.index), [0, 1])
+  assert.equal(isolated[0].label, '孤立节点 #1')
+  assert.equal(isolated[1].selected, true, '下标 1 的孤立节点应高亮')
+  assert.equal(nodes.filter((item) => item.kind === 'isolated')[0].selected, false)
+  // 派生结点仍在，且计数是两者之和。
+  assert.ok(nodes.some((item) => item.kind === 'node'))
+  assert.equal(groupOf(model, 'nodes').count, nodes.length)
+})
+
+test('面板：点击支座行 → 选中支座；行内「删除」→ 二次确认后派发 bio:struct-support-delete', () => {
+  const previousWindow = globalThis.window
+  const previousConfirm = globalThis.confirm
+  const events = []
+  const asked = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  globalThis.confirm = (message) => {
+    asked.push(message)
+    return true
+  }
+  try {
+    const store = createWorkbenchStore()
+    store.setDocument(sampleDocumentWithSupportsAndNodes())
+    const { container, unmount } = mountTree(store)
+    click(findElement(container, 'groupHeader', 'supports'))
+    const row = findElement(container, 'itemKind', 'support')
+    click(row)
+    assert.deepEqual(store.state.selection, { kind: 'support', id: 21 })
+
+    const action = collectElements(row, (element) => element.dataset.action === 'delete-support')[0]
+    assert.ok(action, '支座行右侧应有删除动作')
+    row.dispatch('click', { target: action, stopPropagation() {} })
+    assert.equal(asked.length, 1)
+    assert.match(asked[0], /确定删除支座 #21/)
+    const deletes = events.filter((event) => event.type === 'bio:struct-support-delete')
+    assert.equal(deletes.length, 1)
+    assert.equal(deletes[0].detail.id, 21)
+    unmount()
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+    if (previousConfirm === undefined) delete globalThis.confirm
+    else globalThis.confirm = previousConfirm
+  }
+})
+
+test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（下标 0）', () => {
+  const previousWindow = globalThis.window
+  const previousConfirm = globalThis.confirm
+  const events = []
+  const asked = []
+  globalThis.window = {
+    dispatchEvent(event) {
+      events.push(event)
+      return true
+    },
+  }
+  globalThis.confirm = (message) => {
+    asked.push(message)
+    return true
+  }
+  try {
+    const store = createWorkbenchStore()
+    store.setDocument(sampleDocumentWithSupportsAndNodes())
+    const { container, unmount } = mountTree(store)
+    click(findElement(container, 'groupHeader', 'nodes'))
+    const rows = collectElements(container, (element) => element.dataset.itemKind === 'isolated')
+    assert.equal(rows.length, 2)
+    click(rows[0])
+    assert.deepEqual(store.state.selection, { kind: 'isolated-node', id: 0 })
+
+    const action = collectElements(rows[0], (element) => element.dataset.action === 'delete-isolated')[0]
+    assert.ok(action, '孤立节点行右侧应有删除动作')
+    rows[0].dispatch('click', { target: action, stopPropagation() {} })
+    assert.equal(asked.length, 1)
+    assert.match(asked[0], /确定删除孤立节点 1/)
+    const deletes = events.filter((event) => event.type === 'bio:struct-isolated-node-delete')
+    assert.equal(deletes.length, 1)
+    assert.equal(deletes[0].detail.index, 0)
+    unmount()
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+    if (previousConfirm === undefined) delete globalThis.confirm
+    else globalThis.confirm = previousConfirm
+  }
+})

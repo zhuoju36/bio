@@ -233,6 +233,16 @@ export const workbenchMessages = {
     'workbench.tree.summary-selection-nodes': ' / {count} 个节点',
     'workbench.tree.support-target-missing': '目标缺失',
     'workbench.tree.support-target': '构件 #{member} {end} 端',
+    'workbench.tree.isolated-node': '孤立节点 #{index}',
+    'workbench.tree.isolated-badge': '孤立',
+    'workbench.support.delete': '删除',
+    'workbench.support.delete-title': '删除支座 #{id}（Ctrl+Z 撤销）',
+    'workbench.support.delete-confirm': '确定删除支座 #{id}？删除后可用 Ctrl+Z 撤销。',
+    'workbench.support.delete-unavailable': '当前没有结构视口（bio-plugin-struct 未装配），无法删除支座。',
+    'workbench.isolated.delete': '删除',
+    'workbench.isolated.delete-title': '删除孤立节点 {index}（Ctrl+Z 撤销）',
+    'workbench.isolated.delete-confirm': '确定删除孤立节点 {index}？删除后可用 Ctrl+Z 撤销。',
+    'workbench.isolated.delete-unavailable': '当前没有结构视口（bio-plugin-struct 未装配），无法删除孤立节点。',
     'workbench.tree.support-with-springs': '{preset}（弹簧 {springs}）',
     'workbench.tree.more': '显示更多（还有 {count} 个）…',
     'workbench.tree.stage-banner': '当前阶段：阶段 {index} · {name}',
@@ -1277,6 +1287,16 @@ export const workbenchMessages = {
     'workbench.tree.summary-selection-nodes': ' / {count} nodes', // needs-review
     'workbench.tree.support-target-missing': 'Target missing', // needs-review
     'workbench.tree.support-target': 'Member #{member} {end} end', // needs-review
+    'workbench.tree.isolated-node': 'Isolated node #{index}', // needs-review
+    'workbench.tree.isolated-badge': 'Isolated', // needs-review
+    'workbench.support.delete': 'Delete', // needs-review
+    'workbench.support.delete-title': 'Delete support #{id} (Ctrl+Z to undo)', // needs-review
+    'workbench.support.delete-confirm': 'Delete support #{id}? You can undo it with Ctrl+Z.', // needs-review
+    'workbench.support.delete-unavailable': 'No structural viewport is available (bio-plugin-struct is not assembled); cannot delete the support.', // needs-review
+    'workbench.isolated.delete': 'Delete', // needs-review
+    'workbench.isolated.delete-title': 'Delete isolated node {index} (Ctrl+Z to undo)', // needs-review
+    'workbench.isolated.delete-confirm': 'Delete isolated node {index}? You can undo it with Ctrl+Z.', // needs-review
+    'workbench.isolated.delete-unavailable': 'No structural viewport is available (bio-plugin-struct is not assembled); cannot delete the isolated node.', // needs-review
     'workbench.tree.support-with-springs': '{preset} (springs {springs})', // needs-review
     'workbench.tree.more': 'Show more ({count} remaining)…', // needs-review
     'workbench.tree.stage-banner': 'Current stage: stage {index} · {name}', // needs-review

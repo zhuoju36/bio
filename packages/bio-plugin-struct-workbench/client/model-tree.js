@@ -40,8 +40,9 @@ import {
   requestLinkDelete,
   requestLinkEdit,
 } from './link-model.js'
+import { requestIsolatedNodeDelete, requestSupportDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
-import { deriveNodes } from './nodes.js'
+import { deriveNodes, readPoint } from './nodes.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
 import { HEADING_STYLE, NOTE_STYLE } from './styles.js'
@@ -229,9 +230,29 @@ export function buildModelTree(view) {
     activeIds === null
       ? derivedNodes
       : derivedNodes.filter((node) => node.memberIds.some((id) => activeIds.has(id)))
+  // 孤立节点（`document.isolatedNodes`）没有持久 id，按下标标识；它们不属于
+  // 派生结点表（不连构件），但用户能创建就必须能在同一组里看到并删除。
+  const isolatedNodes = asArray(document.isolatedNodes)
+
   // 惰性数组：10 万结点/构件只在真正显示（或遍历）时构造条目对象。
   // 组行/计数只读 `length`，展开时扁平化也只取前 500 个（见 flattenModelTree）。
-  const nodeItems = createLazyArray(visibleNodes.length, (index) => {
+  // 先派生结点、后孤立节点：派生结点是结构本身，孤立节点是待连的锚点。
+  const nodeItems = createLazyArray(visibleNodes.length + isolatedNodes.length, (index) => {
+    if (index >= visibleNodes.length) {
+      const isolatedIndex = index - visibleNodes.length
+      const point = isolatedNodes[isolatedIndex]
+      const coords = Array.isArray(point) ? readPoint(point) : undefined
+      return {
+        kind: 'isolated',
+        // `id` 只用做行身份；删除走 `index`（下标 0 合法）。
+        id: isolatedIndex,
+        index: isolatedIndex,
+        label: t('workbench.tree.isolated-node', { index: isolatedIndex + 1 }),
+        detail: coords === undefined ? undefined : toDisplayPoint(coords),
+        badge: t('workbench.tree.isolated-badge'),
+        selected: isSelected('isolated-node', isolatedIndex),
+      }
+    }
     const node = visibleNodes[index]
     return {
       kind: 'node',
@@ -269,13 +290,19 @@ export function buildModelTree(view) {
     const memberId = finiteNumber(support?.target?.member)
     return memberId !== undefined && activeIds.has(memberId)
   })
-  const supportItems = supports.map((support) => ({
-    kind: 'support',
-    id: finiteNumber(support?.id) ?? 0,
-    label: `#${String(finiteNumber(support?.id) ?? '?')} ${supportPresetText(support)}`,
-    detail: supportTargetText(support),
-    selected: false,
-  }))
+  const supportItems = supports.map((support) => {
+    const id = finiteNumber(support?.id) ?? 0
+    return {
+      kind: 'support',
+      id,
+      label: `#${String(finiteNumber(support?.id) ?? '?')} ${supportPresetText(support)}`,
+      detail: supportTargetText(support),
+      // 行右侧的「删除」与连接行同一套样式/二次确认；点行本身也能选中，
+      // 让画布右键菜单给出「释放约束…」。
+      support,
+      selected: isSelected('support', id),
+    }
+  })
 
   // ── 约束（刚性楼板假定 + 两结点 Link） ───────────────────────
   const rigidDiaphragm = document?.analysisConfig?.assumptions?.rigidDiaphragm === true
@@ -730,7 +757,9 @@ function handleTreeRowClick(row, view) {
   }
   if (typeof view?.onSelect !== 'function') return
   if (item.kind === 'node') view.onSelect({ kind: 'node', id: item.id })
+  else if (item.kind === 'isolated') view.onSelect({ kind: 'isolated-node', id: item.index })
   else if (item.kind === 'member') view.onSelect({ kind: 'member', id: item.id })
+  else if (item.kind === 'support') view.onSelect({ kind: 'support', id: item.id })
   else if (item.kind === 'link') {
     // 先选中（属性面板显示这条连接），再打开同一个刚度对话框（编辑模式）。
     view.onSelect({ kind: 'link', id: item.id })
@@ -759,6 +788,16 @@ function createTreeRowFactory(ownerDocument, rows, view) {
           // 删除是行内动作：不能同时触发"打开编辑对话框"。
           event.stopPropagation()
           requestLinkDelete(view, row.item.link ?? { id: row.item.id })
+          return
+        }
+        if (action === 'delete-support' && row?.kind === 'item' && row.item?.kind === 'support') {
+          event.stopPropagation()
+          requestSupportDelete(view, row.item.support ?? { id: row.item.id })
+          return
+        }
+        if (action === 'delete-isolated' && row?.kind === 'item' && row.item?.kind === 'isolated') {
+          event.stopPropagation()
+          requestIsolatedNodeDelete(view, row.item)
           return
         }
         handleTreeRowClick(row, view)
@@ -874,7 +913,11 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     const isStage = item.kind === 'stage' || item.kind === 'stage-all'
     const selectable = isStage
       ? typeof view?.onStageChange === 'function'
-      : item.kind === 'node' || item.kind === 'member' || item.kind === 'link'
+      : item.kind === 'node' ||
+        item.kind === 'member' ||
+        item.kind === 'link' ||
+        item.kind === 'support' ||
+        item.kind === 'isolated'
     element.className = `bio-tree-row bio-tree-item${isStage ? ' bio-tree-stage' : ''}`
     element.dataset.itemKind = item.kind
     element.dataset.itemId = String(item.id)
@@ -911,6 +954,25 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       action.dataset.itemId = String(item.id)
       action.title = t('workbench.link.delete-title', { id: String(item.id) })
       element.title = `${label.textContent} · ${item.detail ?? ''}`
+    } else if (item.kind === 'support') {
+      // 与连接行同一套行内删除样式：始终贴右、红色、悬停说明可撤销。
+      badge.style.display = 'none'
+      action.style.display = ''
+      action.style.color = '#ff9a9a'
+      action.textContent = t('workbench.support.delete')
+      action.dataset.action = 'delete-support'
+      action.dataset.itemId = String(item.id)
+      action.title = t('workbench.support.delete-title', { id: String(item.id) })
+      element.title = `${label.textContent}${item.detail === undefined ? '' : ` · ${item.detail}`}`
+    } else if (item.kind === 'isolated') {
+      badge.style.display = 'none'
+      action.style.display = ''
+      action.style.color = '#ff9a9a'
+      action.textContent = t('workbench.isolated.delete')
+      action.dataset.action = 'delete-isolated'
+      action.dataset.itemId = String(item.index)
+      action.title = t('workbench.isolated.delete-title', { index: String(item.index + 1) })
+      element.title = `${label.textContent}${item.detail === undefined ? '' : ` · ${item.detail}`}`
     }
     return element
   }
