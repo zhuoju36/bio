@@ -77,3 +77,11 @@ Esc 取消后左键旋转恢复。控制台 0 error。
 3 s 窗口 167 帧、p50 16.7 / p95 16.8 ms；求解 76.8 s / 8.8 MB、最大位移
 448.2 mm（基本组合）；弯矩 M_z 视图 21.1 s、16.3 s 长任务。截图 01 整体、
 02 树展开（+ 变形云图）、03 弯矩 M_z（+ 04 求解后整体）。明细见验收文档。
+
+`p71-01-right-panels.png` + `p71-02-no-dropdown.png` + `p71-acceptance.md` +
+`p71-acceptance.mjs` + `p71-verify-log.txt` —— 右栏精简验收：注销
+`bio-plugin-struct.members`（构件与截面）与 `struct-workbench.loads`（荷载）后，
+「属性」段只剩工作台属性面板、「分析」段只剩工况树；两段的
+`.bio-stack-section-select` 数量为 0、selector 容器 `display:none`，段标题
+不再出现下拉；「结果」「工作区」两段不受影响。截图 01 整页、02 属性/分析段标题
+特写。明细见验收文档。
