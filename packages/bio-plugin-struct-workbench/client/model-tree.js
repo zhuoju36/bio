@@ -861,6 +861,10 @@ function ensureRowSpans(element, ownerDocument) {
  *
  * 虚拟列表会往同一个元素上写 `position/top/height`；用 cssText 会把它们清掉，
  * 行就叠到 (0,0) 上。逐属性写还有一个好处：复用行时不用先清空。
+ *
+ * 字号 12px：与功能区小按钮标题（`.bio-shell-ribbon-button.is-small` 12px）
+ * 对齐，树行不会再比 ribbon 文字重。缩进 10 / 34 / 56px：一层子项比组头多
+ * 24px，展开后子行与组标题一眼分得开（16px 时两者容易混）。
  */
 function applyRowBox(element, depth) {
   const style = element.style
@@ -872,7 +876,8 @@ function applyRowBox(element, depth) {
   style.whiteSpace = 'nowrap'
   style.fontSize = '12px'
   style.lineHeight = '1.4'
-  style.padding = depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 26px' : '3px 10px 3px 44px'
+  style.padding =
+    depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 34px' : '3px 10px 3px 56px'
 }
 
 function resetSpan(span) {
