@@ -374,6 +374,21 @@ export const workbenchMessages = {
     'workbench.properties.orientation.http-error': '保存被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     'workbench.properties.orientation.unavailable': '构件几何异常，算不出局部系：请先修正端点坐标。',
     'workbench.properties.orientation.reinterpreted': '构件几何或 β 已变化：偏心按当前局部轴重新解释（文档里的全局偏移未变）。',
+    // ── 构件级细分段数（属性面板数字输入）─────────────────────────────
+    'workbench.properties.segments': '细分段数',
+    'workbench.properties.segments.unit': '{count} 段',
+    'workbench.properties.segments.hint':
+      '沿杆长等分 N 段（1 = 不细分，1–64）。中间节点与单元随之增加；端部释放 / 偏心只落首末段，中间段刚接且无偏心。',
+    'workbench.properties.segments.invalid': '细分段数必须是 1–64 的整数（小数 / 负数 / 空值都不行）。',
+    'workbench.properties.segments.taper':
+      '该构件是变截面：变截面已按桩号自动分段，本期不支持再叠加细分段数。请先删除 taper。',
+    'workbench.properties.segments.saved': '已保存。',
+    'workbench.properties.segments.unchanged': '没有改动。',
+    'workbench.properties.segments.multi-different': '多个值',
+    'workbench.properties.segments.multi-hint': '多选时只显示公共值，不在多选状态下编辑细分段数。',
+    'workbench.properties.segments.no-fetch': '当前环境没有 fetch，无法保存细分段数。',
+    'workbench.properties.segments.network-error': '保存失败（网络错误）：{message}',
+    'workbench.properties.segments.http-error': '保存被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     // ── 端部释放（属性面板复选框组 + 模型树"铰"标记）─────────────────
     'workbench.properties.releases.title': '端部释放',
     'workbench.properties.releases.hint':
@@ -1521,6 +1536,21 @@ export const workbenchMessages = {
     'workbench.properties.orientation.http-error': 'Save was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.properties.orientation.unavailable': 'Invalid member geometry: the local frame cannot be computed. Fix the endpoint coordinates first.', // needs-review
     'workbench.properties.orientation.reinterpreted': 'Member geometry or β has changed: the offsets are reinterpreted in the current local axes (the global offsets in the document are unchanged).', // needs-review
+    // ── Member-level subdivision count (property numeric input) ────────
+    'workbench.properties.segments': 'Subdivision segments', // needs-review
+    'workbench.properties.segments.unit': '{count} segments', // needs-review
+    'workbench.properties.segments.hint':
+      'Split the member into N equal segments along its length (1 = no subdivision, 1–64). Intermediate nodes and elements increase; end releases / offsets stay on the first and last segment only.', // needs-review
+    'workbench.properties.segments.invalid': 'Subdivision segments must be an integer from 1 to 64 (decimals, negatives and blanks are rejected).', // needs-review
+    'workbench.properties.segments.taper':
+      'This member is tapered: the taper already subdivides it by stations, so adding subdivision segments is not supported yet. Remove the taper first.', // needs-review
+    'workbench.properties.segments.saved': 'Saved.', // needs-review
+    'workbench.properties.segments.unchanged': 'No changes.', // needs-review
+    'workbench.properties.segments.multi-different': 'Multiple values', // needs-review
+    'workbench.properties.segments.multi-hint': 'With multiple members selected only the common value is shown; editing is disabled.', // needs-review
+    'workbench.properties.segments.no-fetch': 'This environment has no fetch, so the subdivision segments cannot be saved.', // needs-review
+    'workbench.properties.segments.network-error': 'Save failed (network error): {message}', // needs-review
+    'workbench.properties.segments.http-error': 'Save was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     // ── End releases (property checkboxes + tree hinge marker) ─────────
     'workbench.properties.releases.title': 'End releases', // needs-review
     'workbench.properties.releases.hint':

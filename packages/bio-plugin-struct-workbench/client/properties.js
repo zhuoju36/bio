@@ -172,13 +172,30 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
     rows.push(row(t('workbench.common-material'), t('workbench.inconsistent-materials')))
   }
 
-  // 端部释放：只显示**全部选中构件共同**的状态；部分选中用 indeterminate。
-  // 混入板 / 墙 / 已删除构件时整块隐藏——对它们没有可解释的释放语义，
-  // 显示一个永远不能保存的复选框比不显示更糟。
+  // 多选时的共同状态：全部选中构件都是 frame、且都仍在文档里，才谈得上
+  // "释放 / 细分段数"的公共值；混入板 / 墙 / 已删除构件时整块隐藏。
   const allFrameMembers =
     members.length === memberIds.length &&
     members.length > 0 &&
     members.every((member) => isFrameMemberKind(member.kind))
+
+  // 构件级细分段数：多选只显示公共值（不同 → "多个值"），不在多选状态下编辑。
+  // 这是本期的简化（报告里写明）：批量改段数要走脚本 / 后续的批量编辑入口。
+  if (allFrameMembers) {
+    const values = new Set(members.map((member) => effectiveSegments(member)))
+    rows.push(
+      row(
+        t('workbench.properties.segments'),
+        values.size === 1
+          ? t('workbench.properties.segments.unit', {
+              count: String([...values][0]),
+            })
+          : t('workbench.properties.segments.multi-different'),
+      ),
+    )
+  }
+
+  // 端部释放：只显示**全部选中构件共同**的状态；部分选中用 indeterminate。
   const releasesEdit = allFrameMembers
     ? buildMemberReleasesEdit(view, members)
     : undefined
@@ -838,6 +855,128 @@ export async function submitMemberReleases(view, memberId, releases) {
     }
   }
   return { ok: true, payload }
+}
+
+/**
+ * `POST /api/struct/members { action:'update', id, member:{ segments } }`。
+ *
+ * 与 β / 偏心 / 释放走**同一个**编辑命令（可撤销、`struct/document-changed`、
+ * 与求解互斥都在服务端 `edit()` 那一侧）。`segments = 1` 由 store 规范化删除
+ * （与省略等价），客户端照常发送数字即可。
+ *
+ * @param {object} view 面板视图（`view.api.fetch` 可注入测试替身）
+ * @returns {Promise<{ ok: true, payload: object } |
+ *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
+ */
+export async function submitMemberSegments(view, memberId, segments) {
+  // 模型锁：写文档的入口，锁定期间连 fetch 都不发（与 β / 偏心同一道闸）。
+  if (!canEditModel(view, 'property-apply')) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'model-locked', message: blockedNotice('property-apply') },
+    }
+  }
+  const fetchImpl =
+    typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'fetch-unavailable', message: t('workbench.properties.segments.no-fetch') },
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(MEMBER_ORIENTATION_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'update', id: memberId, member: { segments } }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'network-error',
+        message: t('workbench.properties.segments.network-error', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    }
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok || payload?.ok === false) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    const message =
+      issues
+        .map((candidate) => (typeof candidate?.message === 'string' ? candidate.message : ''))
+        .filter((text) => text !== '')
+        .join('\n') ||
+      t('workbench.properties.segments.http-error', { status: String(response.status) })
+    return {
+      ok: false,
+      issues,
+      error: {
+        code: typeof issues[0]?.code === 'string' ? issues[0].code : 'http-error',
+        message,
+      },
+    }
+  }
+  return { ok: true, payload }
+}
+
+/** 细分段数的合法区间（与文档契约 `MEMBER_SEGMENTS_MIN/MAX` 同值，客户端只做行内提示）。 */
+export const MEMBER_SEGMENTS_MIN = 1
+export const MEMBER_SEGMENTS_MAX = 64
+
+/** 输入框文本 → 细分段数；非整数 / 越界 / 空值 → `undefined`（不猜 0 或 1）。 */
+export function parseSegmentsInput(text) {
+  if (typeof text !== 'string') return undefined
+  const trimmed = text.trim()
+  if (!/^[0-9]+$/.test(trimmed)) return undefined
+  const value = Number(trimmed)
+  if (!Number.isInteger(value)) return undefined
+  if (value < MEMBER_SEGMENTS_MIN || value > MEMBER_SEGMENTS_MAX) return undefined
+  return value
+}
+
+/** 构件当前生效的细分段数（缺失 / 非法 → 1，与派生缺省一致）。 */
+function effectiveSegments(member) {
+  const value = member?.segments
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MEMBER_SEGMENTS_MIN &&
+    value <= MEMBER_SEGMENTS_MAX
+    ? value
+    : 1
+}
+
+/**
+ * 构件级细分段数区块的渲染数据（纯函数，不碰 DOM）。
+ *
+ * 只对 frame 出现：面（shell4 / 只导荷）与体块没有"沿杆长"的语义，显示一个
+ * 永远不能保存的输入框比不显示更糟。变截面构件也显示区块，但输入被**禁止**
+ * 并给出原因（本期边界：变截面自带分段，不支持叠加）。
+ *
+ * @returns {object | undefined} 非 frame / 构件缺失 → `undefined`
+ */
+export function buildMemberSegmentsEdit(view, member) {
+  if (member === undefined || member === null || !isFrameMemberKind(member.kind)) {
+    return undefined
+  }
+  const id = finiteNumber(member.id)
+  if (id === undefined) return undefined
+  return {
+    memberId: id,
+    value: effectiveSegments(member),
+    taper: member.taper !== undefined,
+  }
 }
 
 /**
@@ -1522,6 +1661,171 @@ export function renderReleasesEditor(edit, view) {
 }
 
 /**
+ * 细分段数区块的控制器：输入框 + 应用按钮 + 行内状态。
+ *
+ * 与 β / 偏心的控制器同一结构（渲染时新建、不跨渲染持有 DOM 引用）：
+ *  - 提交前检查模型锁与本地非法值（空 / 小数 / 越界），不发请求；
+ *  - 服务端 `edit()` 走既有命令栈，撤销 / 文档事件 / 与求解互斥全部复用；
+ *  - 服务端写入后可能带回文档校验 error（例如双向板虚面导荷冲突）：
+ *    响应 `ok:true` 但 `issues` 里有 `member-segments-*` error 时按失败显示，
+ *    不能让用户以为已经生效。
+ */
+function createSegmentsController(edit, view) {
+  let inputElement = null
+  let statusElement = null
+  let submitting = false
+
+  function setStatus(text, tone = 'info') {
+    if (statusElement === null) return
+    statusElement.textContent = text
+    statusElement.dataset.tone = tone
+    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+  }
+
+  function markInvalid(invalid) {
+    if (inputElement === null) return
+    inputElement.dataset.invalid = invalid ? 'true' : 'false'
+    inputElement.style.borderColor = invalid ? '#c05050' : ''
+  }
+
+  async function submit() {
+    if (submitting) return
+    // 锁定期间按钮仍可点：点下去说明原因，而不是让用户以为功能缺失。
+    if (!canEditModel(view, 'property-apply')) {
+      setStatus(blockedNotice('property-apply'), 'error')
+      return
+    }
+    if (edit.taper) {
+      setStatus(t('workbench.properties.segments.taper'), 'error')
+      return
+    }
+    const parsed = parseSegmentsInput(inputElement === null ? '' : inputElement.value)
+    if (parsed === undefined) {
+      markInvalid(true)
+      setStatus(t('workbench.properties.segments.invalid'), 'error')
+      return
+    }
+    markInvalid(false)
+    if (parsed === edit.value) {
+      // 1 与省略等价：文档里没有这个键时，输入 1 也算"没有改动"。
+      setStatus(t('workbench.properties.segments.unchanged'), 'info')
+      return
+    }
+    submitting = true
+    try {
+      const result = await submitMemberSegments(view, edit.memberId, parsed)
+      if (!result.ok) {
+        setStatus(result.error.message, 'error')
+        return
+      }
+      // 服务端可能已经写入但文档校验报告冲突（例如双向板虚面切分）。
+      // 取第一条与细分相关的 error 原文，按失败显示。
+      const issues = Array.isArray(result.payload?.issues) ? result.payload.issues : []
+      const blocking = issues.find(
+        (candidate) =>
+          typeof candidate?.code === 'string' &&
+          candidate.code.startsWith('member-segments') &&
+          candidate?.severity === 'error',
+      )
+      if (blocking !== undefined) {
+        setStatus(String(blocking.message ?? ''), 'error')
+        view?.refresh?.()
+        return
+      }
+      setStatus(t('workbench.properties.segments.saved'), 'info')
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  return {
+    edit,
+    submit,
+    bindInput(element) {
+      inputElement = element
+      element.value = String(edit.value)
+      element.type = 'text'
+      element.setAttribute('inputmode', 'numeric')
+      element.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault?.()
+          submit()
+        }
+      })
+      element.addEventListener('input', () => {
+        markInvalid(false)
+      })
+    },
+    bindStatus(element) {
+      statusElement = element
+    },
+  }
+}
+
+/** 细分段数输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
+const SEGMENTS_INPUT_STYLE =
+  'width:4.5ch;height:19px;margin:0 2px;padding:0 3px;border:1px solid #2c3a48;border-radius:3px;' +
+  'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
+const SEGMENTS_ROW_STYLE = 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0 0'
+
+/** 构件级细分段数区块（只对 frame 出现；见 `buildMemberSegmentsEdit`）。 */
+export function renderSegmentsEditor(edit, view) {
+  if (edit === undefined || edit === null) return null
+  const controller = createSegmentsController(edit, view)
+  return h(
+    'section',
+    { class: 'bio-properties-segments', dataset: { role: 'segments' } },
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.segments')),
+    h(
+      'div',
+      { class: 'bio-segments-row', style: SEGMENTS_ROW_STYLE },
+      h(
+        'span',
+        { class: 'bio-segments-current', style: ORIENTATION_CURRENT_STYLE },
+        t('workbench.properties.segments.unit', { count: String(edit.value) }),
+      ),
+      h('span', { style: 'color:#5f7386;font-size:11px' }, '→'),
+      h('input', {
+        class: 'bio-segments-input',
+        style: SEGMENTS_INPUT_STYLE,
+        title: t('workbench.properties.segments.hint'),
+        dataset: { field: 'member-segments' },
+        ref: (element) => controller.bindInput(element),
+      }),
+      h('span', { style: 'color:#9fb3c6;font-size:11.5px' }, t('workbench.properties.segments')),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-segments-save',
+          style: ORIENTATION_SAVE_STYLE,
+          dataset: { action: 'save-member-segments' },
+          onClick: () => {
+            void controller.submit()
+          },
+        },
+        t('workbench.properties.orientation.save'),
+      ),
+      h('span', {
+        class: 'bio-segments-status',
+        style: 'margin-left:4px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+        dataset: { role: 'segments-status' },
+        ref: (element) => controller.bindStatus(element),
+      }),
+    ),
+    h('p', { style: ORIENTATION_HINT_STYLE }, t('workbench.properties.segments.hint')),
+    edit.taper
+      ? h(
+          'p',
+          { class: 'bio-segments-warning', dataset: { role: 'segments-taper' }, style: ORIENTATION_WARNING_STYLE },
+          t('workbench.properties.segments.taper'),
+        )
+      : null,
+  )
+}
+
+/**
  * 纯函数：视图状态 → 属性表数据。
  *
  * @returns {{ empty: boolean, message: string, title: string, rows: readonly
@@ -1665,11 +1969,24 @@ export function buildProperties(view) {
       )
     }
 
+    // 构件级细分段数：只对 frame 出现（面 / 体块没有"沿杆长"，见
+    // `buildMemberSegmentsEdit`）。缺省 1 也显式显示，让用户知道它没被细分过。
+    const segmentsEdit = buildMemberSegmentsEdit(view, member)
+    if (segmentsEdit !== undefined) {
+      rows.push(
+        row(
+          t('workbench.properties.segments'),
+          t('workbench.properties.segments.unit', { count: String(segmentsEdit.value) }),
+        ),
+      )
+    }
+
     const highLabels = [
       t('workbench.section'),
       t('workbench.material'),
       'β',
       t('workbench.offset'),
+      t('workbench.properties.segments'),
       t('workbench.surfaceBehavior'),
     ]
     const highRows = highLabels
@@ -1695,6 +2012,7 @@ export function buildProperties(view) {
       highRows,
       moreRows,
       ...(orientation === undefined ? {} : { orientationEdit: orientation }),
+      ...(segmentsEdit === undefined ? {} : { segmentsEdit }),
       ...(releasesEdit === undefined ? {} : { releasesEdit }),
     }
   }
@@ -2426,6 +2744,7 @@ export function renderProperties(view) {
       ),
     ),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
+    renderSegmentsEditor(properties.segmentsEdit, view),
     renderReleasesEditor(properties.releasesEdit, view),
     properties.axesEdit === undefined
       ? null
