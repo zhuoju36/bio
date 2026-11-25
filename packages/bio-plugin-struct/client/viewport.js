@@ -21,6 +21,9 @@
  *    与取消都在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
  *    **idle 态整条隐藏**（用户裁决：画布上方只留 HUD），所以 HUD 从 10px 起、
  *    提示条在它下方 48px 起；没有 46px 工具条了——视图/工作平面都在 Ribbon。
+ *  - 与 HUD 同一行、水平居中的短回声 toast（`.bio-vtoast`，`toast.js`）：
+ *    结果视图 / 振型切换成功这类**不需要取消**的回声，1200ms 保持 + 200ms
+ *    淡出，不再借道满宽提示条。
  *  - 对外命令入口：`viewportCommands`（模块级注册表）。功能区「视图」命令在
  *    `index.js` 里注册，通过它调用当前视口实例，不需要跨包、也不会循环 import。
  *
@@ -129,6 +132,7 @@ import {
 import { createViewportPanel } from './panel-meta.js'
 import { boxMode, isDrag, mouseButtonsFor, selectionModeFor } from './pointer-profile.js'
 import { createPromptBar } from './prompt.js'
+import { createToast } from './toast.js'
 import {
   buildArrowRow,
   buildContourPoints,
@@ -298,6 +302,18 @@ export const viewportCommands = {
     return activeViewportCommands?.prompt ?? null
   },
   /**
+   * 画布顶部居中的短回声 toast（结果视图 / 振型 / 阶次）。
+   *
+   * 与提示条分工：本方法只接"切换成功"这类无需取消的回声；命令下一步、
+   * 求解进度、错误仍走 {@link viewportCommands.prompt}。
+   *
+   * @param {string} message
+   * @returns {boolean} 视口未挂载或消息被忽略时为 false（调用方退回平台通知）
+   */
+  toast(message) {
+    return activeViewportCommands?.toast(message) ?? false
+  },
+  /**
    * 进入 / 退出点画模式（功能区「建模」三条件命令）。
    *
    * @param {'member'|'node'|'support'} mode
@@ -338,7 +354,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string) => boolean}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -512,16 +528,31 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'text-shadow:0 1px 2px rgba(0,0,0,.75);'
     wrapper.append(colorbar)
 
-    /** 顶部临时提示（"未实现"之类）。放在 HUD 下方，不遮结果状态。 */
-    const toast = document.createElement('div')
-    // 稳定类名：验收脚本要读提示条，按内联样式猜 DOM 太脆。
-    toast.className = 'bio-vtoast'
-    toast.style.cssText =
-      'position:absolute;left:50%;top:48px;transform:translateX(-50%);display:none;' +
-      'padding:6px 12px;border-radius:4px;background:rgba(37,29,16,.95);' +
-      'border:1px solid #7a5a25;color:#ffd9a0;font:12px ui-sans-serif,system-ui,sans-serif;' +
-      'z-index:16;'
-    wrapper.append(toast)
+    /**
+     * 顶部居中**短回声 toast**（与 HUD 同一行）。
+     *
+     * 结果视图 / 振型 / 切换成功这类回声不需要取消或撤销，不该占用
+     * `prompt.js` 的 32px 满宽提示条（提示条留给绘制命令、求解进度和错误）。
+     * 位置：`top:10px`（HUD 从 10px 起）、水平居中、`max-width` 同时封顶
+     * 360px 与画布宽度的 40%，长文本单行省略。时序由 `toast.js` 管：
+     * 1200ms 保持 + 200ms 淡出；这里只给外观。
+     *
+     * 稳定类名：验收脚本要读它，按内联样式猜 DOM 太脆。
+     * `box-sizing:border-box` 让 `max-width` 含 padding/border（实测宽 ≤ 360）。
+     * `display:none` 是初始态；淡入淡出只靠 opacity 过渡，不再改 display。
+     */
+    const toastHost = document.createElement('div')
+    toastHost.className = 'bio-vtoast'
+    toastHost.style.cssText =
+      'position:absolute;top:10px;left:50%;transform:translateX(-50%);' +
+      'max-width:min(360px,40%);padding:4px 12px;border-radius:999px;' +
+      'background:rgba(13,18,24,.92);border:1px solid #26313d;color:#d8e2ec;' +
+      'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;' +
+      'overflow:hidden;text-overflow:ellipsis;pointer-events:none;opacity:0;' +
+      'display:none;transition:opacity 180ms ease;box-sizing:border-box;z-index:16;'
+    wrapper.append(toastHost)
+    /** toast 实例：时序在纯模块里，视口只把 `.bio-vtoast` 交给它。 */
+    const toastView = createToast(toastHost)
 
     /**
      * 右键上下文菜单。
@@ -559,20 +590,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     boxOverlay.append(boxLabel)
     wrapper.append(boxOverlay)
 
-    let toastTimer = 0
+    /**
+     * 视口自己的临时回执（删除/释放/模型锁等）。
+     *
+     * 走同一个 `.bio-vtoast`：视口里不再有第二种"浮动提示"，位置与时序只有
+     * 一份实现。连续调用由 `toast.js` 重置计时并替换文本。
+     */
     const showToast = (text) => {
-      toast.textContent = text
-      toast.style.display = 'block'
-      window.clearTimeout(toastTimer)
-      toastTimer = window.setTimeout(() => {
-        toast.style.display = 'none'
-      }, 2600)
+      toastView.show(text)
     }
 
     /**
      * 模型锁：当前动作被拦住时给一句可读原因，并返回 true。
      *
-     * 提示同时写画布顶部提示条与右下 toast：绘制态下提示条可能正被绘制指引
+     * 提示同时写画布顶部提示条与 toast：绘制态下提示条可能正被绘制指引
      * 占用，toast 保证用户一定看到"为什么点不动"。
      */
     const reportLocked = (action) => {
@@ -5465,6 +5496,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       cycleWorkplane: () => cycleWorkplane(),
       workplaneLabel: () => workplaneLabel(),
       prompt,
+      toast: (message) => toastView.show(message),
       toggleDraw: (mode) => toggleDraw(mode),
       drawState: () => drawState,
     })
@@ -5489,10 +5521,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     return () => {
       disposed = true
-      // 先摘命令入口：之后功能区命令拿到的 prompt 为 null，会退回 toast，
-      // 而不是继续操作一个正在销毁的相机/提示条。
+      // 先摘命令入口：之后功能区命令拿到的 prompt / toast 为 null/false，
+      // 会退回平台通知，而不是继续操作一个正在销毁的相机/提示条/toast。
       detachViewportCommands()
       prompt.destroy()
+      toastView.destroy()
       // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
       disposeDraw()
@@ -5509,7 +5542,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       canvas.removeEventListener('dblclick', onDoubleClick)
       canvas.removeEventListener('contextmenu', onContextMenu)
       window.removeEventListener('keydown', onKeyDownWindow)
-      window.clearTimeout(toastTimer)
       window.clearTimeout(selectionFlashTimer)
       selectionFlash = null
       boxSelection = null
