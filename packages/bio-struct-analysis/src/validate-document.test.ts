@@ -16,6 +16,7 @@ import type {
   ProjectDocument,
   SectionDef,
   Support,
+  SupportAxes,
 } from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue, DocumentRegistries } from './validate-document.ts'
@@ -885,6 +886,200 @@ test('沉降落在固定自由度上被允许（指定位移覆盖 0 值约束�
   assert.equal(
     issues.some((issue) => issue.code === 'support-springs-conflict'),
     false,
+  )
+})
+
+/* ─────────── 支座局部坐标轴（ADR-0027）─────────── */
+
+/**
+ * 绕全局 Z 转 45° 的右手单位正交基：局部 x = (1/√2, 1/√2, 0)。
+ *
+ * 这正是"45° 斜面滚动支座"的轴基（ADR-0027 的验收判据用它），
+ * 三行是**局部轴在全局中的方向余弦**（R 的行 = 局部轴）。
+ */
+function r45Axes(): SupportAxes {
+  const c = Math.SQRT1_2
+  return { x: [c, c, 0], y: [-c, c, 0], z: [0, 0, 1] }
+}
+
+test('局部轴：合法 R45 基通过校验（45° 滚动支座可表达）', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  const issues = validateProjectIssues(
+    { ...doc, supports: [{ ...support, axes: r45Axes() }] },
+    baseRegistries(),
+  )
+
+  assert.deepEqual(
+    issues.filter((issue) => issue.code.startsWith('support-axes')),
+    [],
+    '单位、正交、右手的 R45 基不得报任何 support-axes-*',
+  )
+  assert.deepEqual(
+    issues.filter((issue) => issue.severity === 'error'),
+    [],
+    '合法轴基不应引入其它 error',
+  )
+})
+
+test('局部轴：非单位基报 support-axes-not-unit，文案含支座号与判据', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  const axes = r45Axes()
+  // 只把 x 行放大 1e-6：归一化偏差恰好越过 1e-9 的容差。
+  const scaled: SupportAxes = {
+    ...axes,
+    x: [axes.x[0] * (1 + 1e-6), axes.x[1] * (1 + 1e-6), axes.x[2]],
+  }
+  const issues = validateProjectIssues(
+    { ...doc, supports: [{ ...support, axes: scaled }] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'support-axes-not-unit')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /支座 1/)
+  assert.match(issue?.message ?? '', /1e-9/)
+  assert.match(issue?.message ?? '', /x 行长度/)
+  assert.equal(
+    issues.some((candidate) => candidate.code === 'support-axes-not-orthogonal'),
+    false,
+    '等比例放大 x 行不改变与 y 的点积，不应误报非正交',
+  )
+})
+
+test('局部轴：非正交基报 support-axes-not-orthogonal，文案给出点积', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  // y 直接用全局 Y：|y| = 1，但 x·y = 1/√2 ≈ 0.707 > 1e-9。
+  const skewed: SupportAxes = { ...r45Axes(), y: [0, 1, 0] }
+  const issues = validateProjectIssues(
+    { ...doc, supports: [{ ...support, axes: skewed }] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'support-axes-not-orthogonal')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /支座 1/)
+  assert.match(issue?.message ?? '', /x·y/)
+  assert.match(issue?.message ?? '', /1e-9/)
+})
+
+test('局部轴：左手基报 support-axes-left-handed，文案给出 det 与容差', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  // 右手基把 y 取反 → det = −1，但三行仍单位且两两正交：只有"手性"坏了。
+  const leftHanded: SupportAxes = { ...r45Axes(), y: [Math.SQRT1_2, -Math.SQRT1_2, 0] }
+  const issues = validateProjectIssues(
+    { ...doc, supports: [{ ...support, axes: leftHanded }] },
+    baseRegistries(),
+  )
+
+  const issue = issues.find((candidate) => candidate.code === 'support-axes-left-handed')
+  assert.equal(issue?.severity, 'error')
+  assert.equal(issue?.subject, 1)
+  assert.match(issue?.message ?? '', /支座 1/)
+  assert.match(issue?.message ?? '', /det/)
+  assert.match(issue?.message ?? '', /1e-9/)
+  assert.equal(
+    issues.some((candidate) => candidate.code === 'support-axes-not-orthogonal'),
+    false,
+    '取反一个轴不破坏正交性，只应报左手',
+  )
+})
+
+test('局部轴：形状错 / NaN / 缺分量都报 support-axes-invalid 且不抛异常', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  const malformedCases: readonly unknown[] = [
+    { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] },
+    { x: [1, 0, 0], y: [0, 1, 0] },
+    { x: [Number.NaN, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
+    { x: [1, 0, Number.POSITIVE_INFINITY], y: [0, 1, 0], z: [0, 0, 1] },
+    null,
+    'R45',
+  ]
+
+  for (const axes of malformedCases) {
+    const issues = validateProjectIssues(
+      {
+        ...doc,
+        supports: [{ ...support, axes } as unknown as Support],
+      },
+      baseRegistries(),
+    )
+    const issue = issues.find((candidate) => candidate.code === 'support-axes-invalid')
+    assert.equal(issue?.severity, 'error', `形状 ${JSON.stringify(axes)} 必须报 error`)
+    assert.equal(issue?.subject, 1)
+    assert.match(issue?.message ?? '', /支座 1/)
+    assert.equal(
+      issues.some((candidate) => candidate.code === 'support-axes-not-unit'),
+      false,
+      '形状不对时不得继续算几何残差（NaN 比较会静默放行）',
+    )
+  }
+})
+
+test('局部轴：容差边界钉死——偏差 1e-10 通过、1e-6 报错', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  const axes = r45Axes()
+
+  const scaledBy = (factor: number): Support => {
+    const scaledX: [number, number, number] = [
+      axes.x[0] * factor,
+      axes.x[1] * factor,
+      axes.x[2],
+    ]
+    return { ...support, axes: { ...axes, x: scaledX } }
+  }
+
+  const withinTolerance = validateProjectIssues(
+    { ...doc, supports: [scaledBy(1 + 1e-10)] },
+    baseRegistries(),
+  )
+  assert.deepEqual(
+    withinTolerance.filter((issue) => issue.code.startsWith('support-axes')),
+    [],
+    '偏差 1e-10 < 1e-9：在容差内，必须通过',
+  )
+
+  const overTolerance = validateProjectIssues(
+    { ...doc, supports: [scaledBy(1 + 1e-6)] },
+    baseRegistries(),
+  )
+  assert.equal(
+    overTolerance.some((issue) => issue.code === 'support-axes-not-unit'),
+    true,
+    '偏差 1e-6 > 1e-9：必须报非单位基',
+  )
+})
+
+test('局部轴：正交性容差边界——点积 1e-10 通过、1e-6 报错', () => {
+  const doc = baseDocument()
+  const support = first(doc.supports)
+  // 保持单位、破坏正交：y 从与 x 垂直的 135° 偏 1e-10 / 1e-6 rad（x 仍沿 45°）。
+  const skewBy = (angle: number): Support => {
+    const yAngle = (3 * Math.PI) / 4 + angle
+    const y: [number, number, number] = [Math.cos(yAngle), Math.sin(yAngle), 0]
+    // x 沿 45°：与 y 的点积 = cos(45° − yAngle) = −sin(angle)。
+    return { ...support, axes: { x: r45Axes().x, y, z: [0, 0, 1] } }
+  }
+
+  const within = validateProjectIssues({ ...doc, supports: [skewBy(1e-10)] }, baseRegistries())
+  assert.deepEqual(
+    within.filter((issue) => issue.code.startsWith('support-axes')),
+    [],
+    '点积 1e-10 < 1e-9：在容差内，必须通过',
+  )
+
+  const over = validateProjectIssues({ ...doc, supports: [skewBy(1e-6)] }, baseRegistries())
+  assert.equal(
+    over.some((issue) => issue.code === 'support-axes-not-orthogonal'),
+    true,
+    '点积 1e-6 > 1e-9：必须报非正交',
   )
 })
 
