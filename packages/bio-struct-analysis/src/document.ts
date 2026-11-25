@@ -11,9 +11,10 @@
  *
  * **本分支暂不纳入、已明确延后的字段**（数据清单标 ❌ 的项，按
  * [struct-roadmap.md](../../../docs/struct-roadmap.md) 排期）：
- *  - 构件端部释放 / 洞口：T2 已在 IR 落 `releases`；文档层字段随 T4（存储往返）
- *    与 T6（派生接线）落地。构件端面相对节点的**刚臂偏移**已随
- *    `beta`（绕自身轴转角）一起进入本文档层（见 {@link DocumentMember.offsets}）；
+ *  - 构件洞口：T2 已在 IR 落 `releases`；文档层端部释放字段已随 T4 落地
+ *    （见 {@link DocumentMember.releases}），构件端面相对节点的**刚臂偏移**也
+ *    已随 `beta`（绕自身轴转角）一起进入本文档层（见
+ *    {@link DocumentMember.offsets}）。洞口本身仍延后（T5）；
  *  - 半刚性节点：**错开坐标**的半刚性连接已可用 {@link DocumentLink} 表达
  *    （两结点线性弹簧）；同坐标的零长度半刚性节点仍无法用一个 Link 表达
  *    （派生按坐标容差合并结点），等数据清单 Q4 定案后再进文档；
@@ -25,6 +26,7 @@
 import type { Guid } from '@zhuoju36/bio-core'
 
 import type { Vector3 } from './geometry.ts'
+import type { ReleaseDof } from './model.ts'
 
 /**
  * 文档格式版本。
@@ -143,6 +145,23 @@ export const SHELL_MEMBER_KINDS = ['wall', 'slab'] as const
 /** 运行时值是否是需要壳单元的构件种类（外部文档的 `kind` 不受类型约束）。 */
 export function isShellMemberKind(kind: unknown): boolean {
   return typeof kind === 'string' && (SHELL_MEMBER_KINDS as readonly string[]).includes(kind)
+}
+
+/**
+ * 能落到**杆系单元**（`frame3d` / `truss`）的构件种类。
+ *
+ * 端部释放只对这些种类有意义（板 / 墙派生壳、基础派生弹簧/实体，都没有
+ * "构件端部"这种语义）。它**不是**"默认派生规则一定支持"的清单——支撑/桁架杆
+ * 的默认规则目前显式失败，但自定义规则可以映射到带释放入口的单元。
+ *
+ * 术语重构（P1）后这些种类会统一叫 frame；在那之前先集中在这一份清单里，
+ * 文档校验与派生共用，避免两处各写一遍。
+ */
+export const FRAME_MEMBER_KINDS = ['beam', 'column', 'brace', 'truss'] as const
+
+/** 运行时值是否可能是杆系构件（端部释放的适用范围）。 */
+export function isFrameMemberKind(kind: unknown): boolean {
+  return typeof kind === 'string' && (FRAME_MEMBER_KINDS as readonly string[]).includes(kind)
 }
 
 /**
@@ -462,6 +481,18 @@ export interface DocumentMember {
    */
   readonly offsets?: MemberEndOffsets
   /**
+   * 端部释放（每端 6 个分量，共 12 个）；省略 = 两端刚接。
+   *
+   * 语义、禁止组合、适用构件种类与格式兼容策略见 {@link DocumentMemberReleases}。
+   * 只对 frame 类构件（`beam` / `column` / `brace` / `truss`）有意义；板 / 墙 /
+   * 基础写了会被文档校验报 error，派生层也会显式失败——静默忽略会让用户以为
+   * 铰接已经生效，实际仍按刚接计算（多出本不存在的弯矩）。
+   *
+   * 与其它影响结果的字段一样，它最终进入 `AnalysisElement.releases` 并参与
+   * `inputHash`（哈希用规范化序列化，自动覆盖）。
+   */
+  readonly releases?: DocumentMemberReleases
+  /**
    * 集中塑性铰（材料非线性）：两端各自的塑性弯矩容量与硬化比。
    *
    * **只在 `analysisConfig.type === 'nonlinear-static'` 时生效**；
@@ -487,6 +518,59 @@ export interface MemberEndOffsets {
   readonly i?: Point3
   /** j 端端面相对节点（最后一个控制点）的偏移（米，全局坐标）。 */
   readonly j?: Point3
+}
+
+/**
+ * 构件两端的**端部释放**（每端 6 个分量，共 12 个）。
+ *
+ * 「释放」= 该端在该自由度上**不传递**对应的端内力（该自由度端内力为 0）。
+ * 分量名与 `frame3d` 局部自由度 `[u, v, w, rx, ry, rz]` 一一对应，语义与
+ * 分析模型 IR 的 `ElementReleases` **同一份契约**（见 `model.ts` 的同名类型）——
+ * 字符串只定义一次，文档层与 IR 层不会出现两套写法。
+ *
+ * | 分量 | 自由度 | 释放后恒为 0 的端内力 |
+ * |---|---|---|
+ * | `ux` | 沿杆轴平动 | 轴力 `N` |
+ * | `uy` | 局部 y 向平动 | 剪力 `V_y` |
+ * | `uz` | 局部 z 向平动 | 剪力 `V_z` |
+ * | `rx` | 绕杆轴转动 | 扭矩 `T` |
+ * | `ry` | 绕局部 y 转动 | 弯矩 `M_y` |
+ * | `rz` | 绕局部 z 转动 | 弯矩 `M_z` |
+ *
+ * ## 允许 / 禁止组合
+ *
+ *  - ❌ 两端同时释放**同一平动分量**（`ux` / `uy` / `uz`）→ 该方向刚体平移；
+ *  - ❌ 两端同时释放**扭转** `rx` → 绕杆轴刚体转动；
+ *  - ✅ 两端同时释放**弯曲**（`ry` / `rz`）→ 标准两端铰接；
+ *  - ✅ 只释放一端任意分量，或一端平动 + 另一端弯曲。
+ *
+ * 机构组合在文档校验（`member-release-mechanism`）与派生层都会**显式失败**，
+ * 不留给求解器报"矩阵奇异"。
+ *
+ * ## 只允许 frame 类构件
+ *
+ * 当前是 `beam` / `column` / `brace` / `truss`（术语重构后统一为 frame）。
+ * 板 / 墙派生 `shell4`、基础派生弹簧/实体，都没有端部释放入口；写了就是
+ * 文档校验 error（`member-release-type-unsupported`），派生层再失败一次。
+ *
+ * ## 顺序与空值
+ *
+ * 同一端内分量顺序不构成语义，派生时按 `ux、uy、uz、rx、ry、rz` 固定顺序输出
+ * （等价模型要得到同一 `inputHash`）。空数组、只给 `{}`、或整字段省略都表示
+ * **没有释放**；只写一端、另一端省略表示只有该端释放。
+ *
+ * ## 格式兼容
+ *
+ * 本字段是 v4 的**可选字段**：老文档没有 `releases` = 两端刚接，读取行为与引入
+ * 之前逐位一致，因此**不升 `formatVersion`**。写出时只为**确实有释放**的构件写
+ * 这个键（`i` / `j` 各自只在非空时写出），不补空对象 / 空数组——否则"没有释放"
+ * 与"释放了零个分量"在 JSON 里看起来不同，diff 也会被无意义的空字段淹没。
+ */
+export interface DocumentMemberReleases {
+  /** i 端（`points[0]`）释放的自由度；省略 / 空数组 = 该端刚接。 */
+  readonly i?: readonly ReleaseDof[]
+  /** j 端（`points[last]`）释放的自由度；省略 / 空数组 = 该端刚接。 */
+  readonly j?: readonly ReleaseDof[]
 }
 
 /**
@@ -523,8 +607,9 @@ export interface MemberEndOffsets {
  *  - `Iyz ≠ 0`（即 `beta ≠ 0` 或截面主轴倾斜）：内核只做主轴弯曲；
  *  - 端部刚臂偏移 `offsets`：内核报 `NOT_IMPLEMENTED`；
  *  - 同一端的**端部释放**与塑性铰互斥：释放端弯矩恒为零，铰不可能屈服
- *    （内核报 `INVALID_MODEL`）。本项目的文档层目前没有端部释放字段，
- *    该限制在 IR 层与适配层把关；
+ *    （内核报 `INVALID_MODEL`）。塑性铰只在 `nonlinear-static` 下派生
+ *    `frame3d-plastic`，而该路径的端部释放已由文档校验报
+ *    `member-release-in-nonlinear`、派生层也会显式失败；
  *  - 分布荷载 / 自重 / 质量：该单元一律返回 0，非线性路径本来就不施加它们；
  *  - 共旋 / 大位移：本单元是**小位移**材料非线性，不做几何非线性；
  *  - 变截面 `taper`：变截面要切成多段常截面单元，而容量只定义在整根构件两端。

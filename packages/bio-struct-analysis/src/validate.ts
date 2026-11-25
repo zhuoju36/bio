@@ -22,6 +22,7 @@ import type {
   Restraint,
   ReleaseDof,
 } from './model.ts'
+import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
 import type { ElementTypeRegistry, ElementTypeSpec } from './element-types.ts'
 /** 一条校验问题。 */
 export interface ValidationIssue {
@@ -94,32 +95,6 @@ const TIME_SERIES_KINDS = ['const', 'linear', 'trig', 'table'] as const
 
 /** 表格波形的点数上限（与内核 `MAX_TABLE_POINTS` 一致，ADR-0026）。 */
 const MAX_TABLE_POINTS = 10_000
-
-/** 合法的端部释放自由度（每端 6 个，顺序 = 局部 `[u, v, w, rx, ry, rz]`）。 */
-const RELEASE_DOF_ORDER: readonly ReleaseDof[] = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']
-
-/** 释放自由度在 `[u, v, w, rx, ry, rz]` 中的下标。 */
-const RELEASE_DOF_INDEX: Readonly<Record<ReleaseDof, number>> = {
-  ux: 0,
-  uy: 1,
-  uz: 2,
-  rx: 3,
-  ry: 4,
-  rz: 5,
-}
-
-/**
- * 两端同时释放就构成机构的**非弯曲**分量。
- *
- * 两端同名平动 → 该方向刚体平移；两端扭转 → 绕杆轴刚体转动。弯曲（`ry`/`rz`）
- * 两端释放是标准两端铰接，允许。
- */
-const MECHANISM_DOFS: readonly ReleaseDof[] = ['ux', 'uy', 'uz', 'rx']
-
-/** 运行期类型守卫：外部 JSON 里可能是任意值，不能直接喂给下标表。 */
-function isReleaseDof(value: unknown): value is ReleaseDof {
-  return typeof value === 'string' && (RELEASE_DOF_ORDER as readonly string[]).includes(value)
-}
 
 /**
  * 时程结果的内存预算（**经验上限，不是物理限制**）。
@@ -346,60 +321,21 @@ export function validateAnalysisModel(
     // 先逐端查写法（类型/未知分量/重复/自由度位宽），把每个端**合法的**分量
     // 收集起来，再做两道跨端判断：非 frame3d 带释放、两端同名平动/扭转。
     // 后两者依赖前者，不能塞进同一个 for 循环（数组顺序会让漏报取决于元素顺序）。
-    const releasedByEnd = new Map<'i' | 'j', readonly unknown[]>()
+    //
+    // 写法与机构规则住在 `releases.ts`，文档校验与派生共用同一份实现：
+    // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
+    const releaseSubject = { codePrefix: 'element-release', subject: `单元 ${element.id}`, dofs }
+    const releasedByEnd = new Map<'i' | 'j', readonly ReleaseDof[]>()
+    let hasAnyRelease = false
     for (const end of ['i', 'j'] as const) {
-      const released: unknown = element.releases?.[end]
-      if (released === undefined) continue
-      // 外部 JSON 可能把数组写成字符串 / null / 标量。校验器承诺"报问题并继续"，
-      // 不能在这里 `for...of` 一个非可迭代值而抛 TypeError（那会让只读打开直接崩掉）。
-      if (!Array.isArray(released)) {
-        add(
-          'element-release-invalid',
-          `单元 ${element.id} 的 ${end} 端释放必须是数组（实际 ${describeValue(released)}）：` +
-            '可用值 ux/uy/uz（平动：轴力 / 局部 y / 局部 z 剪力）、' +
-            'rx（扭转）、ry/rz（绕局部 y/z 弯曲），例如 ["ry", "rz"]。',
-          element.id,
-        )
-        continue
-      }
-      releasedByEnd.set(end, released as readonly unknown[])
-      const seen = new Set<ReleaseDof>()
-      // `Array.isArray` 只把未知值收窄到 `any[]`；显式转成 `unknown[]`，
-      // 让下面逐个做类型守卫，而不是让 `any` 一路流进 RELEASE_DOF_INDEX 的下标。
-      for (const dof of released as readonly unknown[]) {
-        if (!isReleaseDof(dof)) {
-          add(
-            'element-release-invalid',
-            `单元 ${element.id} 的 ${end} 端释放了未知自由度 ${describeValue(dof)}；` +
-              `可用值：ux/uy/uz（平动）、rx（扭转）、ry（绕局部 y 弯曲）、rz（绕局部 z 弯曲）`,
-            element.id,
-          )
-          continue
-        }
-        if (seen.has(dof)) {
-          add(
-            'element-release-duplicate',
-            `单元 ${element.id} 的 ${end} 端重复释放了 ${dof}`,
-            element.id,
-          )
-          continue
-        }
-        seen.add(dof)
-        if (dofs > 0 && RELEASE_DOF_INDEX[dof] >= dofs) {
-          add(
-            'element-release-dof-unavailable',
-            `单元 ${element.id} 的 ${end} 端释放了 ${dof}，但模型每结点只有 ${dofs} 个自由度，` +
-              `不存在该分量（frame3d 每端有 6 个：ux/uy/uz 平动、rx/ry/rz 转动）。` +
-              `请把 dofs 设为 6，或去掉该端释放。`,
-            element.id,
-          )
-        }
-      }
+      const parsed = parseReleaseEnd(element.releases?.[end], end, releaseSubject)
+      for (const issue of parsed.issues) add(issue.code, issue.message, element.id)
+      releasedByEnd.set(end, parsed.dofs)
+      hasAnyRelease = hasAnyRelease || parsed.present
     }
 
     // 只有 `frame3d` 有释放入口：其它类型带非空释放会让适配层"要么静默忽略、
     // 要么在求解时才失败"，两种都不可接受。空数组（= 不释放）不算"带释放"。
-    const hasAnyRelease = [...releasedByEnd.values()].some((released) => released.length > 0)
     if (hasAnyRelease && element.type !== FRAME3D_ELEMENT_TYPE.id) {
       add(
         'element-release-type-unsupported',
@@ -414,19 +350,12 @@ export function validateAnalysisModel(
     // 弯曲允许（两端铰接是标准做法）。只对 frame3d 判——其它类型已经在上面报过
     // "类型不支持"，再报一条机构只会把用户引到错误的方向。
     if (element.type === FRAME3D_ELEMENT_TYPE.id) {
-      const iDofs = releasedByEnd.get('i') ?? []
-      const jDofs = releasedByEnd.get('j') ?? []
-      for (const dof of MECHANISM_DOFS) {
-        if (!iDofs.includes(dof) || !jDofs.includes(dof)) continue
-        add(
-          'element-release-mechanism',
-          `单元 ${element.id} 的 i、j 两端都释放了 ${dof}：` +
-            `两端同名平动（ux/uy/uz）或扭转（rx）释放后，该方向两端都没有力边界，` +
-            `单元内部构成机构（内核报 INVALID_MODEL 并拒绝求解）。` +
-            '请只释放一端，或改用桁架单元 / 拆结点；两端弯曲释放（ry/rz）是允许的。',
-          element.id,
-        )
-      }
+      const mechanismIssues = releaseMechanismIssues(
+        releasedByEnd.get('i') ?? [],
+        releasedByEnd.get('j') ?? [],
+        releaseSubject,
+      )
+      for (const issue of mechanismIssues) add(issue.code, issue.message, element.id)
     }
   }
 
