@@ -1476,6 +1476,9 @@ function renderDefinitionFilterBar(view, table, filter) {
         count: table.rowCount,
       }),
     ),
+    // 分隔符单独一个 span：两段文字在 flex 里各有 gap，但纯文本读取时不会
+    // 自动出现分隔——验收/读屏要看到与设计一致的「 · 」。
+    h('span', { style: 'flex:none;color:#7d8b9a' }, ' · '),
     h(
       'span',
       {

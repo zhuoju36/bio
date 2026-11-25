@@ -1107,6 +1107,17 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (item.badge !== undefined) badge.textContent = item.badge
     // 定义行的悬停提示（完整引用构件清单）由 buildModelTree 预先拼好。
     if (typeof item.title === 'string' && item.title !== '') element.title = item.title
+    if (item.kind === 'section' || item.kind === 'material') {
+      // 定义名/尺寸**不缩**（英文副标题比中文长，默认 flex 会把 `400×400`
+      // 压成 `400×…`）；让副标题吃掉剩余宽度，放不下时省略，完整内容在 title。
+      label.style.flex = '0 0 auto'
+      detail.style.flex = '1 1 auto'
+      detail.style.minWidth = '0'
+      detail.style.overflow = 'hidden'
+      detail.style.textOverflow = 'ellipsis'
+      // 没有计数徽标：隐藏它，右侧弹性位让给副标题。
+      badge.style.display = 'none'
+    }
     if (item.kind === 'link') {
       // 连接条目信息量最大（编号/名称/两端坐标/刚度摘要），默认 248px 左栏
       // 放不下：标签保持完整、副标题可压缩，完整内容另放进 title 悬停提示。
