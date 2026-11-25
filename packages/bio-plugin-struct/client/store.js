@@ -15,6 +15,7 @@
  * 不显示支座，保留网格与坐标轴。
  */
 import { isContourMode } from './deformation-contour.js'
+import { isDeformationScaleMode } from './deformation-scale.js'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
 import { RESULT_VIEWS } from './loads.js'
@@ -31,6 +32,56 @@ const storedDisplay = displayPersistence.load()
 
 /** 结果视图白名单：唯一来源是 `loads.js` 的 `RESULT_VIEWS`（Ribbon/设置同源）。 */
 const VIEWS = new Set(RESULT_VIEWS)
+
+/**
+ * 包围盒对角线缓存：几何**引用**变了才重算。
+ *
+ * 自适应倍数每帧都可能被功能区/图例问一次，遍历全部结点算包围盒在大模型上
+ * 不便宜；几何只在加载/编辑时整份替换（仓库约定），所以按引用缓存足够。
+ * 缓存只存最近一份几何——切工作区后旧几何无人引用，不会占内存。
+ *
+ * @type {{ geometry: unknown, diagonal: number }}
+ */
+let boundingDiagonalCache = { geometry: undefined, diagonal: 0 }
+
+/**
+ * 从 `store.geometry.nodes` 算包围盒对角线（米）。
+ *
+ * 坏坐标（缺 `coords`、`NaN`）**跳过**，不参与包围盒；全部坏/没有结点 → 0，
+ * 由调用方回落到"×1"。几何节点是 `{ id, coords: [x,y,z] }`（与 `/api/state`
+ * 同形，见视口的 `indexNodes`）。
+ *
+ * @param {unknown} geometry
+ * @returns {number}
+ */
+function boundingDiagonal(geometry) {
+  if (geometry === boundingDiagonalCache.geometry) return boundingDiagonalCache.diagonal
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  const nodes = geometry !== null && typeof geometry === 'object' ? geometry.nodes : undefined
+  const list = Array.isArray(nodes) ? nodes : []
+  for (const node of list) {
+    const coords = node !== null && typeof node === 'object' ? node.coords : undefined
+    if (!Array.isArray(coords) || coords.length < 3) continue
+    const [x, y, z] = coords
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (z < minZ) minZ = z
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+    if (z > maxZ) maxZ = z
+  }
+  const diagonal = Number.isFinite(minX)
+    ? Math.hypot(maxX - minX, maxY - minY, maxZ - minZ)
+    : 0
+  boundingDiagonalCache = { geometry, diagonal }
+  return diagonal
+}
 
 /**
  * 任意输入 → 干净的 id 数组（正整数、去重、保持顺序）。
@@ -160,7 +211,20 @@ export const store = {
    */
   pointerProfile: storedDisplay.pointerProfile,
   caseName: null,
-  scale: 150,
+  /**
+   * 变形放大模式：`'auto'` 自适应（默认）/ `'custom'` 用户指定。
+   *
+   * 只有两种模式（用户裁决）：自适应由程序按包围盒与最大位移算；用户指定
+   * 直接使用下面的 `scale`，其中 **1 = 真实位移**，不另设"1× 模式"。
+   */
+  deformationScaleMode: storedDisplay.deformationScaleMode,
+  /**
+   * **用户指定**的放大倍数（默认 1 = 真实位移）。
+   *
+   * 自适应模式下这个值只用于下拉选项文字（「用户指定：×N」的记忆值），
+   * 不参与视口绘制——真正生效的倍数由 `effectiveDeformationScale()` 统一给。
+   */
+  scale: storedDisplay.scale,
   showUndeformed: true,
   /**
    * 显示模式：`'wire'` 点线（默认）/ `'solid'` 实体。
@@ -609,8 +673,30 @@ export const store = {
     this.emit()
   },
 
+  /**
+   * 写用户指定倍数。非法值（非有限、≤0）直接忽略，不把坏值写进偏好。
+   *
+   * 同一值重复设置不 emit：对话框与 URL 参数都可能调它，重复重建没有意义。
+   * 注意：这里**不**自动切到 `custom`——模式是独立的用户选择；对话框确认时
+   * 会同时写倍数与模式（见 `deformation-scale.js` 的 `onConfirm`）。
+   */
   setScale(value) {
-    this.scale = Number(value)
+    const next = Number(value)
+    if (!Number.isFinite(next) || next <= 0) return
+    if (this.scale === next) return
+    this.scale = next
+    this.persistDisplay()
+    this.emit()
+  },
+
+  /**
+   * 切换变形放大模式（自适应 / 用户指定）。非法值直接忽略，同一值不 emit。
+   */
+  setDeformationScaleMode(mode) {
+    if (!isDeformationScaleMode(mode)) return
+    if (this.deformationScaleMode === mode) return
+    this.deformationScaleMode = mode
+    this.persistDisplay()
     this.emit()
   },
 
@@ -692,6 +778,8 @@ export const store = {
       showSupports: this.showSupports,
       showGrid: this.showGrid,
       pointerProfile: this.pointerProfile,
+      deformationScaleMode: this.deformationScaleMode,
+      scale: this.scale,
     })
   },
 
@@ -755,6 +843,39 @@ export const store = {
     if (this.deformationContour === mode) return
     this.deformationContour = mode
     this.emit()
+  },
+
+  /**
+   * 当前**实际生效**的变形放大倍数。
+   *
+   * 自适应（默认）公式：
+   *
+   *   `clamp(0.08 × 包围盒对角线 / 最大结点位移 |u|, 1, 1000)`
+   *
+   * 取包围盒对角线的 **8%** 作为"看得清的变形幅度"：与振型归一化的目标
+   * 幅度（`extent × 0.12`）同一量级，但略小——变形图还要同时显示原构形。
+   * 下限 1 表示**不把真实位移再缩小**（自适应只放大、不缩小）；上限 1000
+   * 防止最大位移接近 0 时算出天文数字把模型放大到相机裁剪面外。
+   *
+   * 没有几何 / 没有结果 / 最大位移为 0 或非有限值 → 1（真实位移）：
+   * 宁可显示"没放大"，也不编造一个倍数。
+   *
+   * 用户指定模式直接返回 `scale`（坏值回落 1）。
+   *
+   * @returns {number}
+   */
+  effectiveDeformationScale() {
+    if (this.deformationScaleMode !== 'custom') {
+      const diagonal = boundingDiagonal(this.geometry)
+      const max = this.maxDisplacement()
+      // `maxDisplacement` 按 mm 报，公式按 SI 米算；换算只在这里做一次。
+      const maxMetres = max === null ? Number.NaN : max.millimetres / 1000
+      if (!(diagonal > 0) || !Number.isFinite(maxMetres) || !(maxMetres > 0)) return 1
+      const raw = (0.08 * diagonal) / maxMetres
+      return Math.min(1000, Math.max(1, raw))
+    }
+    const custom = Number(this.scale)
+    return Number.isFinite(custom) && custom > 0 ? custom : 1
   },
 
   setInactiveMembers(ids) {
