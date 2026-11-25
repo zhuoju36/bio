@@ -15,6 +15,8 @@
  *  - 第二个小场景：右下角三维坐标轴 gizmo。它是**真三维**（独立的 scene +
  *    正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
+ *    选中构件的发光胖线（fat line）直接挂场景根，由 `fat-line.js` 的层自己
+ *    管理几何生命周期（选择变化即重建/释放，不随每帧增长）。
  *  - 画布顶部 32px 状态提示条（`prompt.js`）：命令的下一步/已完成步骤/可选项
  *    与取消都在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
  *    **idle 态整条隐藏**（用户裁决：画布上方只留 HUD），所以 HUD 从 10px 起、
@@ -84,6 +86,11 @@ import {
 } from './draw.js'
 import { buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
+import {
+  createFatLineLayer,
+  mergeFatLineSegments,
+  selectedFatLineSegments,
+} from './fat-line.js'
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
@@ -120,6 +127,7 @@ import {
   buildArrowRow,
   buildContourPoints,
   buildDeformedLine,
+  buildFatLineSelection,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
@@ -697,6 +705,29 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const deformedLineColor = new THREE.Color(0xffb454).toArray()
     /** 内力曲线颜色（线性 RGB，与旧 palette.wireCurve 的浅蓝一致）。 */
     const forceCurveColor = new THREE.Color(0xcfe9ff).toArray()
+
+    /**
+     * 选中构件的**发光胖线**（光晕 + 核心两层），只装选中集合。
+     *
+     * 直接挂 `scene` 而不是 `groups.selection`：这一层的生命周期由它自己管
+     * （`update()` 先摘旧对象再 `dispose()` 几何），避免 `clearGroup()` 与它
+     * 各持有一份引用、对同一份几何 dispose 两次。
+     *
+     * 只在**选择变化/重建模型**时重建，不是每帧；普通构件仍走原来的 1px
+     * 批次，渲染对象数不随 2250/831 构件规模增长。
+     */
+    const selectionGlowLayer = createFatLineLayer({
+      create: (kind, positions) => {
+        const material = kind === 'glow' ? palette.selectionGlow : palette.selectionFat
+        const object = buildFatLineSelection(positions, material)
+        if (object === null) return null
+        // 在普通构件与选中边线之后画；核心层压在光晕之上（additive 光晕在下）。
+        object.renderOrder = kind === 'glow' ? 10 : 11
+        return { object, dispose: () => object.geometry.dispose() }
+      },
+      add: (object) => scene.add(object),
+      remove: (object) => scene.remove(object),
+    })
 
     // ── 状态 ───────────────────────────────────────────────
     let disposed = false
@@ -2555,6 +2586,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 多选时以上全部按**集合**处理：构件颜色写集合、板重建按集合、
      * 端点并集一次画完。恢复时每次都用 `selectedSet` 重算，不缓存"上一次
      * 选中颜色"——缓存一旦漏清，就会串到下一根构件上。
+     *
+     * 颜色之外再叠一层**发光胖线**（`fat-line.js` + `scene.js` 的
+     * `selectionFat`/`selectionGlow`）：1px 的顶点色在密集模型里只亮一个
+     * 像素宽，胖线（5px 核心 + 12px additive 光晕）才是"一眼看出选中"。
+     * 它只含选中集合，选择变化时重建一次。
      */
     const updateWireSelection = () => {
       const selectedIds = selectedMemberSet()
@@ -2581,9 +2617,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
         if (batch !== null) groups.selection.add(batch)
       }
+      // 发光胖线：描述符与建普通线时是**同一份**数组，发光线与普通线逐点
+      // 重合；板用同一份 corners（前 4 个角点闭合）。只含选中集合。
+      const glowEntries = []
+      if (wireObjects.members !== null) glowEntries.push(...wireObjects.members.descriptors)
+      if (wireObjects.plates !== null) glowEntries.push(...wireObjects.plates.descriptors)
+      selectionGlowLayer.update(selectedFatLineSegments(glowEntries, selectedIds))
     }
 
     const updateSelection = () => {
+      // 发光层在 `scene` 上（不挂 groups），由它自己释放旧几何；这里先清，
+      // 再按当前显示模式重建——取消选中/切模式都不该留下上一层的发光线。
+      selectionGlowLayer.clear()
       clearGroup(groups.selection)
       if (store.displayMode === 'wire') {
         updateWireSelection()
@@ -2615,12 +2660,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         handle.position.set(point[0], point[1], point[2])
         groups.selection.add(handle)
       }
+      /** 实体模式也叠同一套胖线：收集每块选中网格的世界坐标棱边（一段 6 个数）。 */
+      const glowChunks = []
       for (const mesh of selectedMeshes()) {
+        mesh.updateWorldMatrix(true, false)
         const edges = new THREE.EdgesGeometry(mesh.geometry, 20)
+        // 直接烘焙到世界坐标：胖线只建一份几何，不能按 mesh 再存一个变换；
+        // 选中边线也用同一份（不再复制 position/quaternion），两者必然重合。
+        edges.applyMatrix4(mesh.matrixWorld)
         const line = new THREE.LineSegments(edges, palette.edge)
-        line.position.copy(mesh.position)
-        line.quaternion.copy(mesh.quaternion)
         groups.selection.add(line)
+        const positions = edges.getAttribute('position')
+        if (positions !== null && positions !== undefined) glowChunks.push(positions.array)
 
         const member = (store.geometry?.members ?? []).find(
           (item) => item.id === mesh.userData.memberId,
@@ -2637,6 +2688,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 只选结点（例如框选没框到构件但框住了结点）：也给出可见的抓手。
       for (const nodeId of nodeIds) addHandle(coordsByNodeId.get(nodeId))
+      selectionGlowLayer.update(mergeFatLineSegments(glowChunks))
       requestRender()
     }
 
@@ -5020,6 +5072,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      // 胖线的 linewidth 口径是 CSS px，`LineMaterial` 靠 resolution 把它
+      // 换算到裁剪空间；窗口/面板尺寸一变必须同步，否则发光粗细会错乱。
+      palette.setLineResolution(width, height)
       // 画布尺寸变了，屏幕索引的像素坐标也变了：丢掉，下次需要时重建。
       snapScreenIndex = null
       snapScreenIndexCameraKey = null
@@ -5297,6 +5352,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       unsubscribeLocale()
       controls.removeEventListener('change', onControlsChange)
       controls.dispose()
+      // 发光层不挂 groups（clearAll 碰不到它）：必须自己释放两层几何，
+      // 材质是共享的 palette 材质，随后 `palette.dispose()` 统一释放。
+      selectionGlowLayer.dispose()
       clearAll()
       palette.dispose()
       gizmo.dispose()
