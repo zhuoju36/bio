@@ -54,7 +54,6 @@ import {
   CONTOUR_MODES,
   contourColor,
   contourRange,
-  deformationLegendText,
   formatContourLegend,
   formatContourValue,
   gradientVertexColors,
@@ -2218,20 +2217,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       if (range !== null) {
         deformationLegend = { range, nodes: drawn.renderedNodes, mode }
-        const renderedNodes = drawn.renderedNodes
-        const symbol = modeInfo.symbol
         if (range.degenerate) {
+          // 数据异常（全为 0）仍然要说：用户需要知道"为什么只有一种颜色"。
+          // 正常情况的描述性长说明已按用户要求移除，右侧色标保留数值范围。
           notes.results.push(() =>
             t('struct.viewport.deformation.degenerate', {
-              mode: mode === 'magnitude' ? t('struct.viewport.deformation.magnitude') : symbol,
+              mode: mode === 'magnitude' ? t('struct.viewport.deformation.magnitude') : modeInfo.symbol,
             }),
-          )
-        } else {
-          const legend = formatContourLegend(range, { mode })
-          // 数值刻度与范围文字都在渲染时拼：语言变了只重画这一行，
-          // 已经在 `deformationLegend` 里的 range 不重算。
-          notes.results.push(() =>
-            deformationLegendText({ nodes: renderedNodes, symbol, mode, legend }),
           )
         }
       }

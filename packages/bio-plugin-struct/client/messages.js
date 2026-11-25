@@ -244,9 +244,10 @@ export const structMessages = {
     'struct.viewport.menu.delete-isolated': "删除孤立节点",
     'struct.viewport.menu.none': "未选中对象：先在画布上点选或框选",
     'struct.viewport.menu.derived-node': "该节点由构件/板派生，不能单独删除；删除相邻构件或板即可",
-    // ── 变形着色（色标 + 视口 HUD 长说明） ────────────────────────────
+    // ── 变形着色（色标 + 数据异常提示） ──────────────────────────────
     // 这些是"用户会读到"的数值说明，必须随语言切换；色标标题/退化说明在
-    // `deformation-contour.js` 里通过 `t()` 求值，HUD 长说明在 `viewport.js`。
+    // `deformation-contour.js` 里通过 `t()` 求值。视口 HUD 不再写变形云图的
+    // 描述性长说明（用户要求），只保留数据异常提示与右侧色标。
     'struct.contour.menu.magnitude': '合位移 |u|',
     'struct.contour.menu.ux': 'Ux',
     'struct.contour.menu.uy': 'Uy',
@@ -268,7 +269,6 @@ export const structMessages = {
     'struct.viewport.deformation.magnitude': '位移',
     'struct.viewport.deformation.range.magnitude': '蓝→绿→黄→红，自适应范围',
     'struct.viewport.deformation.range.component': '负蓝→中性灰→正红，对称范围',
-    'struct.viewport.deformation.contour': '变形云图：{nodes} 个结点按 {symbol} 着色（{min}–{max} mm，{range}，放大倍数不影响颜色）',
     'struct.viewport.results.no-result': '{label}：暂无结果（先求解后显示）',
     'struct.viewport.results.case-missing': '{label}：暂无结果（当前工况「{case}」不在求解结果里；换一个有结果的工况，或重新求解）',
     'struct.viewport.stress.no-values': '应力/利用率云图不可用：求解响应没有 `memberUtilization`。视口已实现顶点着色与色标映射，数据到位即生效。',
@@ -507,7 +507,6 @@ export const structMessages = {
     'struct.viewport.deformation.magnitude': 'displacement', // needs-review
     'struct.viewport.deformation.range.magnitude': 'blue→green→yellow→red, auto range', // needs-review
     'struct.viewport.deformation.range.component': 'negative blue→neutral grey→positive red, symmetric range', // needs-review
-    'struct.viewport.deformation.contour': 'Deformed contour: {nodes} joints colored by {symbol} ({min}–{max} mm, {range}; amplification does not affect color)', // needs-review
     'struct.viewport.results.no-result': '{label}: no results yet (solve first, then display)', // needs-review
     'struct.viewport.results.case-missing': '{label}: no results yet (the current case "{case}" is not in the solve results; choose another case with results or solve again)', // needs-review
     'struct.viewport.stress.no-values': 'Stress/utilization contour unavailable: the solve response has no `memberUtilization`. The viewport already implements vertex colouring and colour-bar mapping; it takes effect once the data arrives.', // needs-review

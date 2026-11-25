@@ -412,42 +412,6 @@ export function formatNormalizedValue(value) {
 }
 
 /**
- * 变形云图的**长说明**（画布左下角 HUD 那句）。
- *
- * 抽成纯函数是为了能单测"文案随 locale 变化"：`viewport.js` 依赖 three/DOM，
- * Node 测试 import 不了；拼句子的逻辑本身不需要 three。
- *
- * 数值刻度（min/max）由 `formatContourLegend` 给出，语言无关；范围描述
- * （自适应 / 对称）按着色模式取词条。
- *
- * @param {{
- *   nodes?: number, symbol?: string, mode?: string,
- *   legend?: {minText?: string, maxText?: string},
- * }} [options]
- * @returns {string}
- */
-export function deformationLegendText(options = {}) {
-  const source = options !== null && typeof options === 'object' ? options : {}
-  const nodes = Number.isInteger(source.nodes) && source.nodes >= 0 ? source.nodes : 0
-  const symbol =
-    typeof source.symbol === 'string' && source.symbol !== '' ? source.symbol : '|u|'
-  const legend = source.legend !== null && typeof source.legend === 'object' ? source.legend : {}
-  const minText = typeof legend.minText === 'string' ? legend.minText : '—'
-  const maxText = typeof legend.maxText === 'string' ? legend.maxText : '—'
-  const rangeKey =
-    source.mode === 'magnitude'
-      ? 'struct.viewport.deformation.range.magnitude'
-      : 'struct.viewport.deformation.range.component'
-  return t('struct.viewport.deformation.contour', {
-    nodes,
-    symbol,
-    min: minText,
-    max: maxText,
-    range: t(rangeKey),
-  })
-}
-
-/**
  * 色标文字（纯数据，DOM 由视口拼）。
  *
  * - 标题区分模式：`位移 |u| (mm)` / `位移 Ux (mm)` / `振型 φ（主方向分量）（归一化）`；
