@@ -58,20 +58,60 @@ tools.call(name, args)   ← window.__draftTools（由另一个插件提供）
 
 ## 配置
 
+设置页由 `AI_CONFIG` 自动生成（`defineConfig`，ADR-0013），四个字段：
+
 | 项 | 缺省 | 说明 |
 |---|---|---|
-| `baseUrl` | `https://api.deepseek.com` | OpenAI 兼容的根地址，路径自动补 `/chat/completions` |
-| `model` | `deepseek-chat` | 模型名 |
-| `apiKey` | 空 | 留空则读 `BIO_AI_API_KEY` |
+| `provider` | `deepseek` | 服务商：`deepseek` / `kimi`。决定下面三项的默认值；显式填写则覆盖 |
+| `baseUrl` | 空（按服务商） | DeepSeek：`https://api.deepseek.com`；Kimi：`https://api.moonshot.cn/v1`。OpenAI 兼容根地址，路径自动补 `/chat/completions` |
+| `model` | 空（按服务商） | DeepSeek：`deepseek-flash`（可换 `deepseek-v4-pro`）；Kimi：`kimi-k3.1-pro`（可换 `kimi-k3.1-pro-highspeed` / `kimi-k3`） |
+| `apiKey` | 空 | 解析顺序：设置里的值 → 服务商环境变量（DeepSeek `DEEPSEEK_API_KEY`；Kimi `MOONSHOT_API_KEY`，也接受 `KIMI_API_KEY`）→ `BIO_AI_API_KEY` |
 
-未配置时 `/api/ai/status` 报 `configured: false`，面板据此提示怎么配；
-`/api/ai/chat` 会返回一条**可操作**的错误，而不是一句 "unauthorized"。
+未配置 key 时 `/api/ai/status` 报 `configured: false`，面板提示「未配置 API Key」；
+`/api/ai/chat` 会返回一条**可操作**的错误，并给出对应服务商的环境变量名
+（DeepSeek `DEEPSEEK_API_KEY`，Kimi `MOONSHOT_API_KEY` / `KIMI_API_KEY`），
+而不是一句 "unauthorized"。
+
+服务端解析在 `resolveAiConnection(config, env)` 里完成（纯函数，可直接单测）：
+`provider` 只认 `kimi`，其余一律按 `deepseek`；`baseUrl` / `model` 留空才用预设；
+显式值永远优先。
+
+### DeepSeek / Kimi 怎么配
+
+两家都走 OpenAI 兼容的 `/chat/completions`，因此只需要换服务商与密钥：
+
+```bash
+# DeepSeek（默认）
+export DEEPSEEK_API_KEY="sk-..."          # 或在设置页填 API Key
+# 设置页：服务商 = deepseek，接口地址 / 模型留空
+#   → https://api.deepseek.com + deepseek-flash
+
+# Kimi（Moonshot 开放平台）
+export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
+# 设置页：服务商 = kimi，接口地址 / 模型留空
+#   → https://api.moonshot.cn/v1 + kimi-k3.1-pro
+```
+
+说明：
+
+- **Kimi 通用 API 与 coding 方案不是同一个产品入口。** 当前
+  [Kimi API 概述](https://platform.kimi.com/docs/api/overview)给出的 OpenAI 兼容
+  地址是 `https://api.moonshot.cn/v1`，密钥环境变量是 `MOONSHOT_API_KEY`。
+  Codex 接入文档
+  （[codex-kimi](https://platform.kimi.com/docs/guide/codex-kimi)）也用同一个
+  base URL，但把环境变量写成 `KIMI_API_KEY`，所以这里两者都接受、按文档优先
+  `MOONSHOT_API_KEY`。社区里流传的 `https://api.kimi.com/coding/v1` 编程端点
+  未出现在当前 platform.kimi.com 的公开文档中；本轮**不把它做成第三预设**，
+  需要时直接在「接口地址」里显式填写即可（显式值优先于服务商默认）。
+- DeepSeek 的 `thinking` / `reasoning_effort` 参数属于调用选项，插件目前
+  **不暴露**它们：这一层只负责转发 `messages` + `tools`，不替用户选推理强度。
 
 ## 测试
 
 ```
-node --test packages/bio-plugin-ai/test/*.test.js   # 12 个：工具调用循环
-node --test packages/bio-plugin-ai/src/*.test.ts    # 7 个：供应商返回体的归一化
+node --test packages/bio-plugin-ai/test/*.test.js       # 17 个：工具调用循环
+node --test packages/bio-plugin-ai/src/*.test.ts        # 17 个：返回体归一化 + 服务商解析
+node --test packages/bio-plugin-ai/client/test/*.test.js # 10 个：面板 DOM 与状态栏
 ```
 
 循环用假模型 + 假工具跑，不需要网络也不需要浏览器；归一化用假 `fetch` 跑，

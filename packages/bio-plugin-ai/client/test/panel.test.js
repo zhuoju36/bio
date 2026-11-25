@@ -201,6 +201,52 @@ test('语言切换：常驻输入条的占位 / 指令 / 能力 chip 跟着变�
   assert.equal(input.placeholder, translate('zh-CN', 'ai.input-placeholder'))
 })
 
+/* ────────────────────────────── 状态栏 ────────────────────────────── */
+
+test('状态：有 key 时显示「服务商 · 模型」，缺 key 时仍提示未配置', async () => {
+  const deepseek = mountPanel({
+    readStatus: async () => ({
+      configured: true,
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+    }),
+  })
+  await flush()
+  assert.equal(
+    findByClass(deepseek.container, 'bio-ai-model')[0].textContent,
+    'DeepSeek · deepseek-flash',
+  )
+  deepseek.unmount()
+
+  const kimi = mountPanel({
+    readStatus: async () => ({
+      configured: true,
+      provider: 'kimi',
+      providerLabel: 'Kimi',
+      model: 'kimi-k3.1-pro',
+    }),
+  })
+  await flush()
+  assert.equal(findByClass(kimi.container, 'bio-ai-model')[0].textContent, 'Kimi · kimi-k3.1-pro')
+  kimi.unmount()
+
+  // 没有 provider 字段的旧状态 / 未配置 key 都按原来的提示走。
+  const legacy = mountPanel({
+    readStatus: async () => ({ configured: true, model: 'deepseek-chat' }),
+  })
+  await flush()
+  assert.equal(findByClass(legacy.container, 'bio-ai-model')[0].textContent, '模型：deepseek-chat')
+  legacy.unmount()
+
+  const missing = mountPanel({
+    readStatus: async () => ({ configured: false, provider: 'kimi', model: 'kimi-k3.1-pro' }),
+  })
+  await flush()
+  assert.equal(findByClass(missing.container, 'bio-ai-model')[0].textContent, '未配置 API Key')
+  missing.unmount()
+})
+
 /* ────────────────────────────── 提案卡 ────────────────────────────── */
 
 test('提案：变更工具只产生提案卡，不调用工具；取消后卡片消失、工具仍未被调用', async () => {

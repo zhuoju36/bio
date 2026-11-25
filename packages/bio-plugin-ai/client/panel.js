@@ -106,7 +106,7 @@ function defaultGetSelection() {
  * @param options.resolveSource `() => 结构数据源 | undefined`
  * @param options.getWorkspace `() => WorkspaceInfo | null`，放进工作区 chip
  * @param options.getSelection `() => 当前选择`，放进"选中 N 构件"chip
- * @param options.readStatus `(signal) => Promise<{configured, model} | null>`
+ * @param options.readStatus `(signal) => Promise<{configured, provider, providerLabel, model} | null>`
  * @param options.storage localStorage 形状的存储（历史命令）
  * @param options.fetch `/api/struct/state` 兜底快照用的 fetch
  * @param options.historyLimit 命令历史条数上限
@@ -813,7 +813,12 @@ export function createAssistantPanel(options = {}) {
           if (status === null || status === undefined) {
             modelLabel.textContent = 'AI 代理不可用'
           } else if (status.configured === true) {
-            modelLabel.textContent = `模型：${status.model ?? '未知'}`
+            // 服务商由服务端解析后下发；旧服务端没有该字段时退回「模型：…」。
+            const provider = status.providerLabel ?? status.provider
+            modelLabel.textContent =
+              typeof provider === 'string' && provider !== ''
+                ? `${provider} · ${status.model ?? '未知'}`
+                : `模型：${status.model ?? '未知'}`
           } else {
             modelLabel.textContent = '未配置 API Key'
           }
