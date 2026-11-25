@@ -869,7 +869,7 @@ function applyRowBox(element, depth) {
   style.boxSizing = 'border-box'
   style.overflow = 'hidden'
   style.whiteSpace = 'nowrap'
-  style.fontSize = '12.5px'
+  style.fontSize = '12px'
   style.lineHeight = '1.4'
   style.padding = depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 26px' : '3px 10px 3px 44px'
 }
@@ -1086,7 +1086,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       element.className = 'bio-tree-row bio-tree-child-header'
       element.dataset.groupChild = model.childKey
       style.color = '#9fb0c0'
-      style.fontSize = '11.5px'
+      style.fontSize = '11px'
       arrow.style.display = 'none'
       label.textContent = `${model.label}（${String(model.count)}）`
       return element
