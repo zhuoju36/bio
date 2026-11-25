@@ -103,3 +103,14 @@ M_z 21.1 s → 6.1 s（16.3 s → 4.9 s 长任务），结果表 29,400 行缓�
 0.16 s（原每次重绘 0.5 s 级），`/api/solve` 8.8 MB → 2.65 MB（gzip 3.32×，
 解压后逐字段一致）；剩余 4.9 s 为 headless SwiftShader 的半透明填充光栅化，
 如实记录未达 3 s 目标。截图 01 结果表 M_z、02 弯矩 M_z、03 求解后整体。
+
+`p76-01-ai-settings-status.png` + `p76-02-ai-test-fail.png` +
+`p76-03-ai-panel-sync.png` + `p76-ai-ux.md` + `p76-acceptance.mjs` +
+`p76-ai-ux-log.txt` —— AI 助手设置的用户反馈 / UX（分支 `feat-ai-ux`）：
+`apiKey` 标 `secret` 后 `/api/settings` 不再回传明文（只给 `secrets.apiKey`
+"已配置"与空的 `value/user`，表单渲染密码框）；设置页 AI 分区底部加真实状态条
+（`已保存 · 服务端已读到 API Key（DeepSeek · deepseek-flash）` ↔ 未检测到）与
+「测试连接」按钮（服务端 `GET /models`，8 s 超时，不扣费；假 key 显示真实 401，
+不伪造成功）；保存/清空后 AI 面板经 `bio:settings-changed` 即时同步、不刷新页面。
+38 项断言全过，控制台 0 错误。
+

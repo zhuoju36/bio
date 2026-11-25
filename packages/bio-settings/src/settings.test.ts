@@ -196,3 +196,98 @@ test('JSON 守卫：非 JSON 值被拒绝而不是静默变形', async () => {
     /JSON 无法无损表示/,
   )
 })
+
+/* ─────────────────── 敏感字段：值不回传，只回传"是否已配置" ─────────────────── */
+
+const AI_SCHEMA = defineConfig({
+  label: 'AI 助手',
+  fields: {
+    provider: { kind: 'select', label: '服务商', default: 'deepseek', values: ['deepseek', 'kimi'] },
+    apiKey: { kind: 'string', label: 'API Key', default: '', secret: true },
+  },
+})
+
+const AI_ENTRIES: SettingsSourceEntry[] = [{ ns: 'bio-plugin-ai', schema: AI_SCHEMA }]
+
+function setupSecret(initial?: Record<string, Record<string, unknown>>) {
+  const applied: { ns: string; config: Record<string, unknown> }[] = []
+  const service = createSettingsService({
+    source: { entries: () => AI_ENTRIES },
+    store: createMemoryStore(initial as never),
+    apply: async (ns, config) => {
+      applied.push({ ns, config })
+    },
+  })
+  return { service, applied }
+}
+
+test('secret：describe 不返回明文，只给 secrets.apiKey=false 与空值', async () => {
+  const { service } = setupSecret({ 'bio-plugin-ai': { apiKey: 'sk-should-not-leak' } })
+  const view = (await service.describe())[0]!
+
+  assert.equal(view.value['apiKey'], '', 'value 里必须是空串')
+  assert.deepEqual(view.secrets, { apiKey: true }, '配置事实单独下发')
+  assert.ok(Object.hasOwn(view.user!, 'apiKey'), '覆盖标记仍要能表达')
+  assert.equal(view.user!['apiKey'], '', 'user 里也不能有明文')
+  assert.ok(
+    !JSON.stringify(view).includes('sk-should-not-leak'),
+    '整个视图（/api/settings 的返回体）不得含明文',
+  )
+  assert.equal(view.schema.fields.find((f) => f.key === 'apiKey')!.field.kind, 'string')
+  assert.equal(
+    (view.schema.fields.find((f) => f.key === 'apiKey')!.field as { secret?: boolean }).secret,
+    true,
+    'secret 标记要透传给浏览器（渲染密码框）',
+  )
+})
+
+test('secret：update 收明文、落盘与生效用真值，但回读仍是空值 + secrets=true', async () => {
+  const { service, applied } = setupSecret()
+  const before = (await service.describe())[0]!
+  assert.deepEqual(before.secrets, { apiKey: false })
+
+  await service.update('bio-plugin-ai', { apiKey: 'sk-live-key' })
+
+  const after = (await service.describe())[0]!
+  assert.equal(after.value['apiKey'], '', '回读不返回明文')
+  assert.deepEqual(after.secrets, { apiKey: true })
+  // 生效路径（插件的 apply）拿到的是真值：密钥确实送达服务端插件
+  assert.deepEqual(applied.at(-1)?.config, { provider: 'deepseek', apiKey: 'sk-live-key' })
+  assert.ok(!JSON.stringify(after).includes('sk-live-key'))
+})
+
+test('secret：reset 后 secrets.apiKey=false，用户层清空', async () => {
+  const { service } = setupSecret()
+  await service.update('bio-plugin-ai', { apiKey: 'sk-live-key' })
+  await service.reset('bio-plugin-ai')
+
+  const view = (await service.describe())[0]!
+  assert.equal(view.user, undefined)
+  assert.deepEqual(view.secrets, { apiKey: false })
+})
+
+test('secret：profile 基线里的明文同样被掩码（base 不回显）', async () => {
+  const service = createSettingsService({
+    source: {
+      entries: () => [
+        { ns: 'bio-plugin-ai', schema: AI_SCHEMA, base: { apiKey: 'sk-from-profile' } },
+      ],
+    },
+    store: createMemoryStore(),
+  })
+
+  const view = (await service.describe())[0]!
+  assert.equal(view.value['apiKey'], '')
+  assert.equal(view.base!['apiKey'], '')
+  assert.deepEqual(view.secrets, { apiKey: true }, '基线配置也要被识别为"已配置"')
+  assert.ok(!JSON.stringify(view).includes('sk-from-profile'))
+})
+
+test('secret：非 secret 字段不受影响（普通字符串照常回传）', async () => {
+  const { service } = setupSecret()
+  await service.update('bio-plugin-ai', { provider: 'kimi' })
+  const view = (await service.describe())[0]!
+  assert.equal(view.value['provider'], 'kimi')
+  assert.equal(view.value['apiKey'], '')
+})
+

@@ -42,6 +42,12 @@ test('配置契约：服务商是 select（deepseek/kimi），其余三项默认
   assert.match(apiKey.description ?? '', /DEEPSEEK_API_KEY/)
   assert.match(apiKey.description ?? '', /MOONSHOT_API_KEY/)
   assert.match(apiKey.description ?? '', /BIO_AI_API_KEY/)
+  // 密钥是敏感字段：设置服务据此不回传明文、表单渲染密码框
+  assert.equal(apiKey.kind === 'string' ? apiKey.secret : undefined, true)
+  for (const key of ['baseUrl', 'model']) {
+    const field = fieldOf(key)
+    assert.equal(field.kind === 'string' ? field.secret : undefined, undefined, `${key} 不是密钥`)
+  }
 })
 
 test('DeepSeek 默认：官方 baseUrl、deepseek-flash、DEEPSEEK_API_KEY', () => {

@@ -1,4 +1,4 @@
-import type { BioConfigSchema } from '@zhuoju36/bio-core'
+import type { BioConfigSchema, ConfigDescribe } from '@zhuoju36/bio-core'
 
 import type { Json } from './json.ts'
 import type {
@@ -120,6 +120,32 @@ function revisionOf(entry: SettingsSourceEntry, user: Record<string, Json> | und
   return hash
 }
 
+/** schema 里声明为敏感（`secret: true`）的字符串字段名。 */
+function secretKeysOf(described: ConfigDescribe): readonly string[] {
+  return described.fields
+    .filter(({ field }) => field.kind === 'string' && field.secret === true)
+    .map(({ key }) => key)
+}
+
+/**
+ * 抹掉一层里的敏感字段**值**，但保留"键是否存在"。
+ *
+ * 保留键是刻意的：设置页用 `user` 的键集合标"已被覆盖"。
+ * 抹成空串而不是删键，既不让明文出服务端，也不丢失覆盖标记。
+ * 空串语义与"未填"一致（插件按服务商回退到环境变量），不会改变行为。
+ */
+function maskSecretValues(
+  layer: Record<string, Json>,
+  keys: readonly string[],
+): Record<string, Json> {
+  if (keys.length === 0) return layer
+  const masked: Record<string, Json> = { ...layer }
+  for (const key of keys) {
+    if (Object.hasOwn(masked, key)) masked[key] = ''
+  }
+  return masked
+}
+
 /** 创建设置服务的选项。 */
 export interface CreateSettingsOptions {
   readonly source: SettingsSource
@@ -154,6 +180,14 @@ export function createSettingsService(options: CreateSettingsOptions): SettingsS
     const revision = revisionOf(entry, user)
     revisions.set(entry.ns, revision)
     const described = (entry.schema as BioConfigSchema).describe()
+    // 明文只留在服务端：回给浏览器之前先把 secret 字段抹掉，
+    // 但保留"是否已配置"（secrets）与覆盖标记（user 的键集合）。
+    const secretKeys = secretKeysOf(described)
+    const secrets: Record<string, boolean> = {}
+    for (const key of secretKeys) {
+      const current = value[key]
+      secrets[key] = typeof current === 'string' && current !== ''
+    }
     return {
       ns: entry.ns,
       label: entry.label ?? described.label ?? entry.ns,
@@ -161,9 +195,12 @@ export function createSettingsService(options: CreateSettingsOptions): SettingsS
         ? { description: entry.description ?? described.description }
         : {}),
       schema: described,
-      value,
-      ...(base !== undefined ? { base } : {}),
-      ...(user !== undefined ? { user: toJson(user) as Record<string, Json> } : {}),
+      value: maskSecretValues(value, secretKeys),
+      ...(secretKeys.length > 0 ? { secrets } : {}),
+      ...(base !== undefined ? { base: maskSecretValues(base, secretKeys) } : {}),
+      ...(user !== undefined
+        ? { user: maskSecretValues(toJson(user) as Record<string, Json>, secretKeys) }
+        : {}),
       revision,
       applies: 'live',
     }

@@ -53,6 +53,7 @@ import {
 import type { BenchPresetId } from './src/bench.ts'
 import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
 import type { GenerateRequestBody } from './src/generate-endpoint.ts'
+import { aiVerifyResponse } from './src/ai-verify.ts'
 import {
   definitionsSnapshot,
   importDefinitionRequest,
@@ -894,6 +895,21 @@ const server = createServer(async (request, response) => {
       } catch (error) {
         json(response, 502, { error: error instanceof Error ? error.message : String(error) })
       }
+      return
+    }
+
+    // 测试连接：真的打一次 `GET {baseUrl}/models`（不调用 /chat，不扣费）
+    if (url.pathname === '/api/ai/verify' && request.method === 'POST') {
+      if (!capabilities.ai) {
+        json(response, 503, {
+          ok: false,
+          latencyMs: 0,
+          error: `当前 profile（${profile.id}）没有装配 AI 插件。`,
+        })
+        return
+      }
+      const result = await aiVerifyResponse(host.ctx.ai)
+      json(response, result.status, result.body)
       return
     }
 

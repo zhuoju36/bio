@@ -243,8 +243,54 @@ test('状态：有 key 时显示「服务商 · 模型」，缺 key 时仍提示
     readStatus: async () => ({ configured: false, provider: 'kimi', model: 'kimi-k3.1-pro' }),
   })
   await flush()
-  assert.equal(findByClass(missing.container, 'bio-ai-model')[0].textContent, '未配置 API Key')
+  const missingLabel = findByClass(missing.container, 'bio-ai-model')[0]
+  assert.equal(missingLabel.textContent, translate('zh-CN', 'ai.status.unconfigured'))
+  assert.match(missingLabel.textContent, /未配置 API Key/, '无 key 时正文必须点明原因')
+  assert.match(missingLabel.textContent, /设置/, '无 key 时正文给出可操作入口（去设置）')
+  assert.equal(missingLabel.title, translate('zh-CN', 'ai.status.unconfigured-hint'))
   missing.unmount()
+})
+
+test('设置保存后：监听 bio:settings-changed 重读状态，不需要刷新页面', async () => {
+  const events = new EventTarget()
+  const statuses = [
+    {
+      configured: true,
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+    },
+    {
+      configured: false,
+      provider: 'deepseek',
+      providerLabel: 'DeepSeek',
+      model: 'deepseek-flash',
+    },
+  ]
+  let calls = 0
+  const { container, unmount } = mountPanel({
+    events,
+    readStatus: async () => statuses[Math.min(calls++, statuses.length - 1)],
+  })
+  await flush()
+  const label = () => findByClass(container, 'bio-ai-model')[0]
+
+  assert.equal(label().textContent, 'DeepSeek · deepseek-flash')
+  const callsBefore = calls
+
+  // 设置页保存成功会派发这个事件（同一个 window）
+  events.dispatchEvent(new Event('bio:settings-changed'))
+  await flush()
+
+  assert.ok(calls > callsBefore, '事件后应重新读 /api/ai/status，而不是沿用挂载时的快照')
+  assert.equal(label().textContent, translate('zh-CN', 'ai.status.unconfigured'))
+
+  // 卸载后不再响应（不把监听留给下一个面板）
+  unmount()
+  const callsAfterUnmount = calls
+  events.dispatchEvent(new Event('bio:settings-changed'))
+  await flush()
+  assert.equal(calls, callsAfterUnmount, '卸载后不该再发状态请求')
 })
 
 /* ────────────────────────────── 提案卡 ────────────────────────────── */

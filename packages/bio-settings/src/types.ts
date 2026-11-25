@@ -33,6 +33,13 @@ export interface SettingsEntryView {
   readonly schema: ConfigDescribe
   /** 三层合并并校验后的**有效值**。 */
   readonly value: Record<string, Json>
+  /**
+   * 敏感字段是否已配置（键 = 字段名，值 = 有效值是否非空）。
+   *
+   * 声明了 `secret: true` 的字段**不会**把明文放进 `value` / `base` / `user`：
+   * 浏览器只拿得到"配没配"这个事实，拿不到真值。只有这里出现键名时才有意义。
+   */
+  readonly secrets?: Readonly<Record<string, boolean>>
   /** 组合基线（profile 前面层给的）。 */
   readonly base?: Record<string, Json>
   /**

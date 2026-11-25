@@ -96,3 +96,27 @@ test('defaults：直接给出默认值', () => {
     includeGrid: false,
   })
 })
+
+test('secret：标记透传到 describe，校验/默认值仍按普通字符串处理', () => {
+  const schema = defineConfig({
+    label: 'AI',
+    fields: {
+      apiKey: { kind: 'string', label: 'API Key', default: '', secret: true },
+      model: { kind: 'string', label: '模型', default: 'demo' },
+    },
+  })
+
+  const described = schema.describe()
+  const apiKey = described.fields.find((entry) => entry.key === 'apiKey')!.field
+  assert.equal(apiKey.kind, 'string')
+  // 标记必须能被浏览器看到（设置页据此渲染密码框 / 掩码占位）
+  assert.equal(apiKey.kind === 'string' ? apiKey.secret : undefined, true)
+  const model = described.fields.find((entry) => entry.key === 'model')!.field
+  assert.equal(model.kind === 'string' ? model.secret : undefined, undefined)
+
+  // 校验不因 secret 改变：明文照常进插件配置
+  const result = schema['~standard'].validate({ apiKey: 'sk-real' })
+  assert.ok(result.issues === undefined)
+  assert.equal(result.value!['apiKey'], 'sk-real')
+})
+

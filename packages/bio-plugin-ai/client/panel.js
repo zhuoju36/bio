@@ -111,6 +111,8 @@ function defaultGetSelection() {
  * @param options.fetch `/api/struct/state` 兜底快照用的 fetch
  * @param options.historyLimit 命令历史条数上限
  * @param options.onWorkspaceChange `(handler) => dispose`，切换工作区时刷新 chip
+ * @param options.events 事件源（默认 `globalThis`）；监听 `bio:settings-changed`，
+ *   设置保存后**不刷新页面**重读 `/api/ai/status`
  */
 export function createAssistantPanel(options = {}) {
   const chatImpl = typeof options.chat === 'function' ? options.chat : postChat
@@ -137,6 +139,19 @@ export function createAssistantPanel(options = {}) {
   const storage = options.storage ?? defaultStorage()
   const subscribeWorkspace =
     typeof options.onWorkspaceChange === 'function' ? options.onWorkspaceChange : null
+  /**
+   * 设置变更事件源。
+   *
+   * 浏览器里就是 `window`（`globalThis`）；测试注入 `EventTarget`，
+   * 这样"保存后面板即时变化"不需要真的起浏览器。没有事件 API 的环境为 null，
+   * 面板退化为"挂载时读一次"（与改造前一致）。
+   */
+  const eventTarget =
+    options.events !== undefined
+      ? options.events
+      : typeof globalThis.addEventListener === 'function'
+        ? globalThis
+        : null
 
   return {
     id: 'bio-plugin-ai.assistant',
@@ -811,20 +826,41 @@ export function createAssistantPanel(options = {}) {
           const status = await readStatus(abort.signal)
           if (disposed) return
           if (status === null || status === undefined) {
-            modelLabel.textContent = 'AI 代理不可用'
+            modelLabel.textContent = t('ai.status.proxy-unavailable')
+            modelLabel.title = ''
           } else if (status.configured === true) {
             // 服务商由服务端解析后下发；旧服务端没有该字段时退回「模型：…」。
             const provider = status.providerLabel ?? status.provider
+            const model = status.model ?? t('ai.model.unknown')
             modelLabel.textContent =
               typeof provider === 'string' && provider !== ''
-                ? `${provider} · ${status.model ?? '未知'}`
-                : `模型：${status.model ?? '未知'}`
+                ? t('ai.model.label', { provider, model })
+                : t('ai.model.fallback', { model })
+            modelLabel.title = ''
           } else {
-            modelLabel.textContent = '未配置 API Key'
+            // 未配置时给出**可操作**的下一步：用户不知道要去哪填、也不知道
+            // 还能用环境变量。完整说明放 title，正文保持一个短句。
+            modelLabel.textContent = t('ai.status.unconfigured')
+            modelLabel.title = t('ai.status.unconfigured-hint')
           }
         } catch {
-          if (!disposed) modelLabel.textContent = '无法读取 AI 状态'
+          if (!disposed) modelLabel.textContent = t('ai.status.read-failed')
         }
+      }
+
+      /**
+       * 设置保存后**不刷新页面**重读状态。
+       *
+       * 设置页保存成功会派发 `bio:settings-changed`；AI 面板只关心
+       * "服务端现在读到的 provider/model/key 是什么"，因此重新问
+       * `/api/ai/status`——不缓存设置页的 detail（它可能没带 secrets）。
+       */
+      const onSettingsChanged = () => {
+        if (disposed) return
+        void loadStatus()
+      }
+      if (eventTarget !== null && typeof eventTarget.addEventListener === 'function') {
+        eventTarget.addEventListener('bio:settings-changed', onSettingsChanged)
       }
 
       subscribeSource()
@@ -854,6 +890,9 @@ export function createAssistantPanel(options = {}) {
           abort.abort()
         } catch {
           // 没有 AbortController 的环境：卸载后 async 回调会因 disposed 自行忽略
+        }
+        if (eventTarget !== null && typeof eventTarget.removeEventListener === 'function') {
+          eventTarget.removeEventListener('bio:settings-changed', onSettingsChanged)
         }
         disposeSource()
         try {
