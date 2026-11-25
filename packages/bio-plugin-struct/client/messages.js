@@ -110,6 +110,7 @@ export const structMessages = {
     'struct.link.deleted': '已删除连接 #{id}（Ctrl+Z 撤销）',
 
     // ── 结果页 ────────────────────────────────────────────────────────
+    'struct.result.none': '原始模型',
     'struct.result.deformation': '变形',
     'struct.result.modeShape': '振型',
     'struct.result.stress': '应力',
@@ -123,6 +124,8 @@ export const structMessages = {
     'struct.result.shearZ': '剪力 V_z',
     'struct.result.axial': '轴力 N',
     'struct.result.torsion': '扭矩 T',
+    // 设置分区「结果视图」下拉的选项文案（与功能区按钮不同：多一句解释）
+    'struct.settings.resultView.none': '原始模型（不显示结果）',
 
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
@@ -147,6 +150,7 @@ export const structMessages = {
     'struct.viewport.not-mounted': "视口尚未挂载，无法开始绘制",
     'struct.viewport.view.deformation': "变形",
     'struct.viewport.view.stress': "应力 / 利用率",
+    'struct.viewport.view.none': "原始模型",
     'struct.viewport.view.mode': "振型",
     'struct.viewport.workplane.title': "工作平面上的世界坐标（mm，吸附前）",
     'struct.viewport.workplane.xz': "世界 XZ（立面）",
@@ -329,6 +333,7 @@ export const structMessages = {
     'struct.link.updated': 'Updated link #{id}', // needs-review
     'struct.link.deleted': 'Deleted link #{id} (Ctrl+Z to undo)', // needs-review
 
+    'struct.result.none': 'Undeformed model', // needs-review
     'struct.result.deformation': 'Deformed', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review
     'struct.result.stress': 'Stress', // needs-review
@@ -341,6 +346,7 @@ export const structMessages = {
     'struct.result.shearZ': 'Shear V_z', // needs-review
     'struct.result.axial': 'Axial N', // needs-review
     'struct.result.torsion': 'Torsion T', // needs-review
+    'struct.settings.resultView.none': 'Undeformed model (no results)', // needs-review
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
     'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review
@@ -363,6 +369,7 @@ export const structMessages = {
     'struct.viewport.not-mounted': "The viewport is not mounted; drawing cannot start", // needs-review
     'struct.viewport.view.deformation': "Deformed", // needs-review
     'struct.viewport.view.stress': "Stress / utilization", // needs-review
+    'struct.viewport.view.none': "Undeformed model", // needs-review
     'struct.viewport.view.mode': "Mode shape", // needs-review
     'struct.viewport.workplane.title': "World coordinates on the work plane (mm, before snapping)", // needs-review
     'struct.viewport.workplane.xz': "World XZ (elevation)", // needs-review

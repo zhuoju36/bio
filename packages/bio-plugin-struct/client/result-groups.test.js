@@ -1,11 +1,12 @@
 /**
  * 「结果」页分组契约的单元测试（node --test）。
  *
- * 用户裁决（2026-11-24）把结果页 10 个命令 + 2 个下拉按**物理量**拆成三组：
+ * 用户裁决（2026-11-24，2026-11-25 增「原始模型」）把结果页 11 个命令 +
+ * 2 个下拉按**物理量**拆成三组：
  *
  * | 分组 | 成员 |
  * |---|---|
- * | 变形与模态 | 变形、振型、阶次下拉 |
+ * | 变形与模态 | 原始模型、变形、振型、阶次下拉 |
  * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T |
  * | 应力 | 应力 |
  * | 输出 | 结果表、报告…（本轮不变） |
@@ -72,6 +73,7 @@ test('结果页分组：三个物理量组 id 与成员集合', () => {
   assert.equal(grouped.names.includes('display'), false)
 
   assert.deepEqual(new Set(grouped.ids('deformation')), new Set([
+    'struct.result.none',
     'struct.result.deformation',
     'struct.result.mode',
     'struct.result.mode-order',
@@ -106,7 +108,8 @@ test('结果页分组顺序：变形与模态 → 内力 → 应力 → 输出�
   const grouped = groupOf(resultCommands())
   assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'stress', 'output'])
   const ranks = grouped.names.map((name) => grouped.rank(name))
-  assert.deepEqual(ranks, [10, 20, 30, 40])
+  // 变形与模态组现在从「原始模型」的 order 9 起（变形是 10）。
+  assert.deepEqual(ranks, [9, 20, 30, 40])
   // 组序必须严格递增；相等/逆序都会让功能区换位置。
   assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b))
   assert.equal(new Set(ranks).size, ranks.length, '组最小 order 不能相同')
