@@ -67,6 +67,13 @@ import {
 } from './load-editor-dialog.js'
 import { MEMBER_KIND_LABELS, labelFor } from './labels.js'
 import { formatNumber } from './units.js'
+import {
+  MAX_TIME_SERIES_TABLE_POINTS,
+  formatTableRowsAsCsv,
+  parseTableCsv,
+  tablePointsFromRows,
+  tableRowsFromPoints,
+} from './time-series-table.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const CASE_DIALOG_ID = 'struct-workbench.case'
@@ -215,8 +222,15 @@ function blankParams() {
     modalCase: '',
     dt: '0.01',
     steps: '100',
-    /** 时程荷载行（结构化编辑）：`{ member, end, dof, kind, a, b, c, node? }`，数值存字符串。 */
+    /** 时程荷载行（结构化编辑）：`{ member, end, dof, kind, a, b, c, points?, node? }`，数值存字符串。 */
     timeLoads: [],
+    /**
+     * 地面运动（ADR-0026 §②）：`{ enabled, dof, kind, a, b, c, points }`。
+     *
+     * `enabled` 是**草稿状态**而不是文档字段：不启用时保存**不写** `spec.groundMotion`，
+     * 既有文档逐位不变。方向值就是 `UX / UY / UZ`（符号不翻译）。
+     */
+    groundMotion: blankGroundMotionDraft(),
     numSteps: '20',
     tolerance: '1e-6',
     maxIterations: '50',
@@ -250,6 +264,28 @@ export function blankCaseDraft(overrides = {}) {
   }
 }
 
+/**
+ * 文档里的 `spec.groundMotion` → 地面运动编辑状态（ADR-0026 §②）。
+ *
+ * 畸形值（不是对象）按**未启用**处理：界面不替用户猜一个方向 / 波形，
+ * 保存时该字段被丢弃（用户看到的"未启用"与即将写出的文档一致）。
+ * 对象但字段非法时**照样回填**并启用，让校验把"哪里坏了"指出来——
+ * 编辑坏工况时最不能做的就是把它悄悄改成一条看起来正常的默认工况。
+ */
+function groundMotionDraftOf(raw) {
+  const draft = blankGroundMotionDraft()
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return draft
+  return {
+    enabled: true,
+    dof: typeof raw.dof === 'string' ? raw.dof : '',
+    kind: typeof raw.kind === 'string' ? raw.kind : draft.kind,
+    a: textOf(raw.a, ''),
+    b: textOf(raw.b, ''),
+    c: textOf(raw.c, ''),
+    points: tableRowsFromPoints(raw.points),
+  }
+}
+
 /** 数字 → 输入框文本；非法值保留缺省（不编造 0）。 */
 function textOf(value, fallback) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
@@ -259,12 +295,39 @@ function textOf(value, fallback) {
 /** 自由度序号 → 编辑框里的标签（与 IR 的分量顺序一致）。 */
 export const TIME_SERIES_DOF_LABELS = Object.freeze(['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ'])
 
-/** 时程类型 → 中文名（下拉用；值仍是 `const` / `linear` / `trig`）。 */
+/** 四种波形的值（与 schema 的 `TIME_SERIES_KINDS` 一致）；界面与校验共用。 */
+export const TIME_SERIES_KINDS = Object.freeze(['const', 'linear', 'trig', 'table'])
+
+/** 时程类型 → 中文名（下拉用；值仍是 `const` / `linear` / `trig` / `table`）。 */
 export const TIME_SERIES_KIND_OPTIONS = Object.freeze([
   { value: 'const', get label() { return t('workbench.case.series.const') } },
   { value: 'linear', get label() { return t('workbench.case.series.linear') } },
   { value: 'trig', get label() { return t('workbench.case.series.trig') } },
+  { value: 'table', get label() { return t('workbench.case.series.table') } },
 ])
+
+/** 地面运动方向（与 schema 的 `GROUND_MOTION_DOFS` 一致）：**只有平动**。 */
+export const GROUND_MOTION_DOF_OPTIONS = Object.freeze(
+  ['UX', 'UY', 'UZ'].map((value) => ({ value, label: value })),
+)
+
+/** 地面运动的空草稿；`enabled: false` = 保存时不写该字段。 */
+export function blankGroundMotionDraft() {
+  return {
+    enabled: false,
+    dof: 'UX',
+    kind: 'const',
+    a: '1',
+    b: '',
+    c: '',
+    points: [],
+  }
+}
+
+/** 运行时值是否是四种波形之一（外部文档的 `kind` 不受类型约束）。 */
+export function isTimeSeriesKindValue(value) {
+  return typeof value === 'string' && TIME_SERIES_KINDS.includes(value)
+}
 
 /** 一个空行：缺省把施加点放在第一根构件上（用户可改），方向 UZ、常数 1000 N。 */
 function blankTimeLoadRow(members) {
@@ -279,6 +342,8 @@ function blankTimeLoadRow(members) {
     a: '1000',
     b: '',
     c: '',
+    /** 表格波形的编辑行（`kind: 'table'` 才用）：`{ t, a }` 字符串数组。 */
+    points: [],
     /** 旧文档的结点号备忘（只读）：保存时原样带回，派生据此报告映射变化。 */
     node: undefined,
   }
@@ -301,16 +366,21 @@ export function timeLoadRowsOf(loads) {
     const memberId = target?.member
     const end = target?.end === 'i' ? 'i' : 'j'
     const node = Number.isInteger(load.node) && load.node > 0 ? String(load.node) : undefined
-    result.push({
+    const kind = isTimeSeriesKindValue(load.kind) ? load.kind : 'const'
+    const row = {
       member: Number.isInteger(memberId) && memberId > 0 ? String(memberId) : '',
       end,
       dof: Number.isInteger(load.dof) ? String(load.dof) : '',
-      kind: load.kind === 'linear' || load.kind === 'trig' ? load.kind : 'const',
+      kind,
       a: typeof load.a === 'number' && Number.isFinite(load.a) ? String(load.a) : '',
       b: typeof load.b === 'number' && Number.isFinite(load.b) ? String(load.b) : '',
       c: typeof load.c === 'number' && Number.isFinite(load.c) ? String(load.c) : '',
       ...(node === undefined ? {} : { node }),
-    })
+    }
+    // `points` 只在表格波形上回填：非表格行多一个空数组会让"这份文档原来是什么形状"
+    // 变得不可判断（const 行本来就没有 points）。
+    if (kind === 'table') row.points = tableRowsFromPoints(load.points)
+    result.push(row)
   }
   return result
 }
@@ -356,6 +426,7 @@ export function draftFromCase(loadCase) {
     dt: textOf(spec.dt, defaults.dt),
     steps: textOf(spec.steps, defaults.steps),
     timeLoads: timeLoadRowsOf(spec.loads),
+    groundMotion: groundMotionDraftOf(spec.groundMotion),
     numSteps: textOf(spec.numSteps, defaults.numSteps),
     tolerance: textOf(spec.tolerance, defaults.tolerance),
     maxIterations: textOf(spec.maxIterations, defaults.maxIterations),
@@ -520,13 +591,36 @@ export function timeLoadFromRow(row) {
   }
   const member = numberFromText(row.member)
   const dof = numberFromText(row.dof)
-  const a = numberFromText(row.a)
-  if (member === undefined || dof === undefined || a === undefined) {
+  if (member === undefined || dof === undefined) {
     throw new Error(
-      'buildCaseDefinition：时程荷载的施加点 / 自由度 / 幅值不完整，调用方必须先跑 caseDraftErrors。',
+      'buildCaseDefinition：时程荷载的施加点 / 自由度不完整，调用方必须先跑 caseDraftErrors。',
     )
   }
-  const kind = row.kind === 'linear' || row.kind === 'trig' ? row.kind : 'const'
+  const kind = isTimeSeriesKindValue(row.kind) ? row.kind : 'const'
+  if (kind === 'table') {
+    // 表格波形不看 a/b/c（schema 会把混填当 error）：只写 points。
+    const parsed = tablePointsFromRows(row.points)
+    if (parsed.error !== undefined) {
+      throw new Error(`buildCaseDefinition：${parsed.error.message}`)
+    }
+    const tableLoad = {
+      target: { member: Math.trunc(member), end: row.end === 'i' ? 'i' : 'j' },
+      dof: Math.trunc(dof),
+      kind,
+      points: parsed.points,
+    }
+    const tableMemo = numberFromText(row.node)
+    if (tableMemo !== undefined && Number.isInteger(tableMemo) && tableMemo > 0) {
+      tableLoad.node = tableMemo
+    }
+    return tableLoad
+  }
+  const a = numberFromText(row.a)
+  if (a === undefined) {
+    throw new Error(
+      'buildCaseDefinition：时程荷载的幅值不完整，调用方必须先跑 caseDraftErrors。',
+    )
+  }
   const load = {
     target: { member: Math.trunc(member), end: row.end === 'i' ? 'i' : 'j' },
     dof: Math.trunc(dof),
@@ -610,11 +704,19 @@ export function timeLoadRowErrors(rows, document) {
         t('workbench.case.time-load.direction', { label }),
       )
     }
-    if (row.kind !== 'const' && row.kind !== 'linear' && row.kind !== 'trig') {
+    if (!isTimeSeriesKindValue(row.kind)) {
       push(
         `spec.timeLoads.${index}.kind`,
         t('workbench.case.time-load.kind', { label, kind: JSON.stringify(row.kind) }),
       )
+    }
+    if (row.kind === 'table') {
+      // 表格波形：不再要求 a/b/c，改为校验 points（≥ 2 点 / 严格递增 / 有限 / 上限）。
+      const parsed = tablePointsFromRows(row.points)
+      if (parsed.error !== undefined) {
+        push(`spec.timeLoads.${index}.points`, parsed.error.message)
+      }
+      continue
     }
     const a = numberFromText(row.a)
     if (a === undefined) {
@@ -693,6 +795,135 @@ function spectrumFromDraft(params) {
     interpolation: params.spectrumInterpolation === 'log-log' ? 'log-log' : 'linear',
     valueKind: params.spectrumKind === 'displacement' ? 'displacement' : 'acceleration',
   }
+}
+
+/**
+ * 地面运动草稿 → 文档的 `spec.groundMotion`（假定已通过校验）。
+ *
+ * **不启用时返回 `undefined`**：调用方据此不写字段，既有文档逐位不变。
+ * 表格波形只写 `points`（不写 a/b/c）；闭式波形只写该波形用到的参数。
+ */
+export function groundMotionFromDraft(params) {
+  const draft = params?.groundMotion
+  if (draft === null || typeof draft !== 'object' || draft.enabled !== true) return undefined
+  const kind = isTimeSeriesKindValue(draft.kind) ? draft.kind : 'const'
+  if (kind === 'table') {
+    const parsed = tablePointsFromRows(draft.points)
+    if (parsed.error !== undefined) {
+      throw new Error(`buildCaseDefinition：${parsed.error.message}`)
+    }
+    return { dof: draft.dof, kind, points: parsed.points }
+  }
+  const a = numberFromText(draft.a)
+  if (a === undefined) {
+    throw new Error(
+      'buildCaseDefinition：地面运动的幅值 a 非法，调用方必须先跑 caseDraftErrors。',
+    )
+  }
+  const groundMotion = { dof: draft.dof, kind, a }
+  const b = numberFromText(draft.b)
+  const c = numberFromText(draft.c)
+  if (kind === 'linear' && b !== undefined) groundMotion.b = b
+  if (kind === 'trig') {
+    if (b !== undefined) groundMotion.b = b
+    if (c !== undefined) groundMotion.c = c
+  }
+  return groundMotion
+}
+
+/**
+ * 地面运动草稿的校验（字段级，供对话框就地标红）。
+ *
+ * 不启用 → 空清单（不写字段就不该有错误）。启用时与 schema 同一套规则；
+ * 表格与时间序列荷载共用 `tablePointsFromRows`（点数上限 / 严格递增 / 有限值）。
+ */
+export function groundMotionErrors(params) {
+  const draft = params?.groundMotion
+  if (draft === null || typeof draft !== 'object' || draft.enabled !== true) return []
+  const errors = []
+  const push = (field, message) => errors.push({ field, message })
+  if (!['UX', 'UY', 'UZ'].includes(draft.dof)) {
+    push(
+      'spec.groundMotion.dof',
+      t('workbench.case.ground-motion.dof-invalid', { dof: JSON.stringify(draft.dof) }),
+    )
+  }
+  if (!isTimeSeriesKindValue(draft.kind)) {
+    push(
+      'spec.groundMotion.kind',
+      t('workbench.case.ground-motion.kind-invalid', { kind: JSON.stringify(draft.kind) }),
+    )
+    return errors
+  }
+  if (draft.kind === 'table') {
+    const parsed = tablePointsFromRows(draft.points)
+    if (parsed.error !== undefined) {
+      push('spec.groundMotion.points', parsed.error.message)
+    }
+    return errors
+  }
+  const a = numberFromText(draft.a)
+  if (a === undefined) {
+    push(
+      'spec.groundMotion.a',
+      t('workbench.case.ground-motion.amplitude-invalid'),
+    )
+  }
+  const b = numberFromText(draft.b)
+  if (draft.kind === 'trig') {
+    if (b === undefined || !(b > 0)) {
+      push(
+        'spec.groundMotion.b',
+        t('workbench.case.ground-motion.period-invalid'),
+      )
+    }
+  } else if (draft.kind === 'linear' && String(draft.b ?? '').trim() !== '') {
+    if (b === undefined) {
+      push(
+        'spec.groundMotion.b',
+        t('workbench.case.ground-motion.slope-invalid'),
+      )
+    }
+  }
+  if (String(draft.c ?? '').trim() !== '' && numberFromText(draft.c) === undefined) {
+    push(
+      'spec.groundMotion.c',
+      t('workbench.case.ground-motion.phase-invalid'),
+    )
+  }
+  return errors
+}
+
+/**
+ * 文档里**缺密度**的材料名（地面运动要乘质量矩阵，缺密度时求解显式失败）。
+ *
+ * 只用于界面 warning，不参与保存拦截：材料可能稍后补，派生层也不在打开时拦
+ * （见 schema 对 `DocumentGroundMotion` 的说明）。没有构件的文档返回空数组。
+ */
+export function missingDensityMaterials(document) {
+  const materials = Array.isArray(document?.materials) ? document.materials : []
+  const byId = new Map()
+  for (const material of materials) {
+    if (material !== null && typeof material === 'object' && Number.isInteger(material.id)) {
+      byId.set(material.id, material)
+    }
+  }
+  const members = Array.isArray(document?.members) ? document.members : []
+  const missing = new Set()
+  for (const member of members) {
+    if (member === null || typeof member !== 'object') continue
+    if (!Number.isInteger(member.materialId)) continue
+    const material = byId.get(member.materialId)
+    const density = material?.density
+    if (typeof density !== 'number' || !Number.isFinite(density) || density <= 0) {
+      missing.add(
+        typeof material?.name === 'string' && material.name !== ''
+          ? material.name
+          : `#${member.materialId}`,
+      )
+    }
+  }
+  return [...missing]
 }
 
 /**
@@ -792,6 +1023,9 @@ function specFromDraft(draft) {
       }
       // 时程荷载行来自结构化编辑器；校验已由 caseDraftErrors 跑过，这里只做转换。
       const timeLoads = timeLoadsFromRows(params.timeLoads)
+      // 不启用地面运动时**不写**该字段（保持既有文档逐位不变）；启用时写
+      // `{ dof, kind, a / points }`，单位是 m/s²（基底加速度）。
+      const groundMotion = groundMotionFromDraft(params)
       return {
         type: 'time-history',
         linearity: params.linearity === 'nonlinear' ? 'nonlinear' : 'linear',
@@ -802,6 +1036,7 @@ function specFromDraft(draft) {
           ? { modalCase: String(params.modalCase).trim() }
           : {}),
         ...(timeLoads.length === 0 ? {} : { loads: timeLoads }),
+        ...(groundMotion === undefined ? {} : { groundMotion }),
         ...preserve(['rayleigh']),
       }
     }
@@ -1109,8 +1344,14 @@ export function caseDraftErrors(draft, document, options = {}) {
         }
       }
       const timeLoadRows = Array.isArray(params.timeLoads) ? params.timeLoads : []
+      const groundMotionEnabled =
+        params.groundMotion !== null &&
+        typeof params.groundMotion === 'object' &&
+        params.groundMotion.enabled === true
       if (timeLoadRows.length === 0) {
-        if (loads.length === 0) {
+        // 地面运动本身就是激励（ADR-0026 §②）：只有它、没有结点力时程是合法的
+        // 地震工况，不能误报"没有外载就解不出"。
+        if (loads.length === 0 && !groundMotionEnabled) {
           push(
             'spec.timeLoads',
             t('workbench.case.time-loads.empty'),
@@ -1120,6 +1361,9 @@ export function caseDraftErrors(draft, document, options = {}) {
         for (const error of timeLoadRowErrors(timeLoadRows, document)) {
           push(error.field, error.message)
         }
+      }
+      for (const error of groundMotionErrors(params)) {
+        push(error.field, error.message)
       }
       break
     }
@@ -1195,6 +1439,217 @@ function radio(doc, className, groupName, labelText, value) {
   const text = el(doc, 'span', `${className}-label`, labelText)
   wrapper.append(input, text)
   return { wrapper, input }
+}
+
+/**
+ * 表格波形编辑器（时间序列荷载与地面运动**共用**）。
+ *
+ * ## 为什么是"编辑行 + 粘贴 / 导入"两条入口
+ *
+ * 真实地震波是几千个点（Δt 0.01–0.02 s）。逐行敲不现实，所以主入口是粘贴
+ * CSV / 导入文件；但首版 / 小表 / 修一两个点又必须能直接改。两条入口最后都落到
+ * `rows`（`{ t, a }` 字符串数组），由 `time-series-table.js` 的同一套规则校验。
+ *
+ * ## 状态为什么放在 `rows` 上
+ *
+ * 表格内容属于**当前草稿的那一行荷载 / 当前地面运动**。切换波形时隐藏编辑器、
+ * 切换工况时整个草稿被换掉——内容跟着 `rows` 走，就不会出现"上一工况的表格
+ * 出现在下一工况里"的串数据。
+ *
+ * @param {Document} doc
+ * @param {{
+ *   prefix: string,            // 稳定 class 前缀（`case-th-table-0` / `case-gm-table`）
+ *   rows: { t: string, a: string }[],
+ *   dtText: () => string,      // 一列 CSV 生成 t 时用的 dt（读当前工况）
+ *   onChange: (rows) => void,  // 增删行 / 粘贴 / 导入成功后替换整张表
+ *   onEdit: () => void,        // 单格编辑后重新校验（不重建 DOM）
+ * }} options
+ */
+function createTableEditor(doc, options) {
+  const { prefix, rows, dtText, onChange, onEdit } = options
+  const block = el(doc, 'div', `${prefix}-editor`)
+  block.style.cssText =
+    'display:flex;flex-direction:column;gap:3px;flex-basis:100%;margin-top:3px;' +
+    'padding:4px 6px;border:1px solid #1f2a35;border-radius:4px;background:#0a0f14'
+  const caption = el(doc, 'span', `${prefix}-caption`, t('workbench.case.table.caption'))
+  caption.style.cssText = 'color:#9fb3c6;font:11px system-ui,sans-serif'
+  const list = el(doc, 'div', `${prefix}-rows`)
+  list.style.cssText =
+    'display:flex;flex-direction:column;gap:2px;max-height:180px;overflow:auto'
+  const rowNodes = []
+  const addRowButton = smallButton(
+    doc,
+    `${prefix}-add`,
+    t('workbench.case.table.add-row'),
+    () => onChange([...rows, { t: '', a: '' }]),
+  )
+  for (let index = 0; index < rows.length; index += 1) {
+    const point = rows[index] ?? { t: '', a: '' }
+    const rowNode = el(doc, 'div', `${prefix}-row-${index}`)
+    rowNode.style.cssText = 'display:flex;align-items:center;gap:4px'
+    const badge = el(
+      doc,
+      'span',
+      `${prefix}-row-index-${index}`,
+      t('workbench.case.table.row-index', { index: index + 1 }),
+    )
+    badge.style.cssText = 'color:#7c8b9a;font:11px ui-monospace,monospace;min-width:32px'
+    const timeInput = numberInput(doc, `${prefix}-t-${index}`, point.t ?? '')
+    timeInput.placeholder = t('workbench.case.table.time-placeholder')
+    timeInput.style.width = '108px'
+    const valueInput = numberInput(doc, `${prefix}-a-${index}`, point.a ?? '')
+    valueInput.placeholder = t('workbench.case.table.value-placeholder')
+    valueInput.style.width = '120px'
+    const update = (key, input) => {
+      input.addEventListener('input', () => {
+        rows[index] = { ...(rows[index] ?? { t: '', a: '' }), [key]: input.value }
+        onEdit()
+      })
+    }
+    update('t', timeInput)
+    update('a', valueInput)
+    const removeButton = smallButton(
+      doc,
+      `${prefix}-remove-${index}`,
+      '×',
+      () => onChange(rows.filter((_item, at) => at !== index)),
+      t('workbench.case.table.delete-row', { index: index + 1 }),
+    )
+    removeButton.style.color = '#ff9d9d'
+    rowNode.append(badge, timeInput, valueInput, removeButton)
+    rowNodes.push({ t: timeInput, a: valueInput })
+    list.append(rowNode)
+  }
+  if (rows.length === 0) {
+    list.append(noteLine(doc, `${prefix}-empty`, t('workbench.case.table.empty')))
+  }
+
+  const status = el(doc, 'span', `${prefix}-status`, '')
+  status.style.cssText = 'color:#7c8b9a;font:11px ui-monospace,monospace'
+  const message = noteLine(doc, `${prefix}-message`, '')
+  message.style.cssText = 'color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
+
+  const pasteArea = el(doc, 'textarea', `${prefix}-paste`)
+  pasteArea.rows = 3
+  pasteArea.value = ''
+  pasteArea.placeholder = t('workbench.case.table.paste-placeholder')
+  pasteArea.style.cssText =
+    'width:100%;min-height:44px;font:11px/1.4 ui-monospace,monospace;' +
+    'background:#0d1218;color:#d8e2ec;border:1px solid #26313d;border-radius:3px'
+  const parseButton = smallButton(
+    doc,
+    `${prefix}-parse`,
+    t('workbench.case.table.parse'),
+    () => {
+      const parsed = parseTableCsv(pasteArea.value, dtText())
+      if (parsed.error !== undefined) {
+        showMessage(parsed.error.message)
+        return
+      }
+      onChange(tableRowsFromPoints(parsed.points))
+    },
+  )
+  const fileInput = el(doc, 'input', `${prefix}-file`)
+  fileInput.type = 'file'
+  fileInput.accept = '.csv,.txt,text/csv,text/plain'
+  fileInput.addEventListener('change', () => {
+    void importFile()
+  })
+  const importHint = noteLine(doc, `${prefix}-import-hint`, t('workbench.case.table.import-hint'))
+  importHint.style.cssText = 'color:#6f8093;font:11px/1.5 system-ui,sans-serif'
+
+  const messageText = { value: '' }
+  function showMessage(text) {
+    messageText.value = text
+    message.textContent = text
+    message.style.color = text === '' ? '#6f8093' : '#ff9d9d'
+  }
+
+  async function importFile() {
+    const file = fileInput.files?.[0]
+    if (!file) return
+    let text
+    try {
+      text = await file.text()
+    } catch (error) {
+      showMessage(
+        t('workbench.case.table.import-unreadable', {
+          name: file.name,
+          error: messageOf(error),
+        }),
+      )
+      fileInput.value = ''
+      return
+    }
+    if (String(text ?? '').trim() === '') {
+      showMessage(t('workbench.case.table.import-empty', { name: file.name }))
+      fileInput.value = ''
+      return
+    }
+    const parsed = parseTableCsv(text, dtText())
+    fileInput.value = ''
+    if (parsed.error !== undefined) {
+      showMessage(parsed.error.message)
+      return
+    }
+    onChange(tableRowsFromPoints(parsed.points))
+  }
+
+  const toolbar = el(doc, 'div', `${prefix}-toolbar`)
+  toolbar.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap'
+  const fileLabel = el(doc, 'label', `${prefix}-import-label`)
+  fileLabel.style.cssText =
+    'display:inline-flex;align-items:center;gap:4px;color:#9fb3c6;font:11px system-ui,sans-serif;cursor:pointer'
+  const fileCaption = el(doc, 'span', `${prefix}-import-caption`, t('workbench.case.table.import'))
+  fileCaption.style.cssText = SMALL_BUTTON_STYLE
+  fileCaption.style.display = 'inline-flex'
+  fileCaption.style.alignItems = 'center'
+  fileLabel.append(fileCaption, fileInput)
+
+  block.append(caption, list, addRowButton, pasteArea, toolbar, status, message, importHint)
+  toolbar.append(parseButton, fileLabel)
+
+  /** 状态行：点数 / 上限；超限变红（保存已被校验拦住，这里只是提前告知）。 */
+  function paintStatus() {
+    const count = rows.length
+    const over = count > MAX_TIME_SERIES_TABLE_POINTS
+    status.textContent = t(
+      over ? 'workbench.case.table.count-over' : 'workbench.case.table.count',
+      { count, max: MAX_TIME_SERIES_TABLE_POINTS },
+    )
+    status.style.color = over ? '#ff9d9d' : '#7c8b9a'
+  }
+
+  /**
+   * 每次 `refresh()` 调用：更新点数，并把第一处问题落到对应格子上。
+   *
+   * `showMessage` 只在 user 显式粘贴 / 导入失败时用；逐格输入时错误来自统一校验，
+   * 这里重算一次 `tablePointsFromRows`（纯函数，成本与行数线性）拿到 `row` 下标。
+   */
+  function repaint() {
+    paintStatus()
+    for (const node of rowNodes) {
+      setInvalid(node.t, false)
+      setInvalid(node.a, false)
+    }
+    const parsed = tablePointsFromRows(rows)
+    if (parsed.error !== undefined) {
+      showMessage(parsed.error.message)
+      const target = rowNodes[parsed.error.row]
+      if (target !== undefined && target !== null) {
+        setInvalid(target.t, true)
+        setInvalid(target.a, true)
+      }
+      return
+    }
+    if (messageText.value !== '') {
+      // 已经修好了：清掉之前粘贴 / 导入留下的报错，而不是让用户以为还错着。
+      showMessage('')
+    }
+  }
+
+  paintStatus()
+  return { block, repaint, showMessage }
 }
 
 /**
@@ -1360,6 +1815,14 @@ export function openCaseDialog(api, options = {}) {
    * "非法行就地标红并说明"不能只靠 footer 的第一条消息。
    */
   let timeLoadRowNodes = []
+  /**
+   * 表格编辑器（时间序列荷载 / 地面运动）的 repaint 句柄。
+   *
+   * 表格内容不是 `paramControls` 里的单值控件：它挂在草稿行的 `points` 上。
+   * `refresh()` 逐个调用 `repaint()` 更新"点数 / 上限"和第一处非法格子，
+   * 这样逐格输入也能即时反馈，而不必每次按键都重建整块参数面板。
+   */
+  let tableEditors = []
 
   /** 从控件里读回草稿（参数部分读已渲染的输入框）。 */
   function readDraft() {
@@ -1567,6 +2030,7 @@ export function openCaseDialog(api, options = {}) {
   function renderParams() {
     paramsHost.replaceChildren()
     paramControls = {}
+    tableEditors = []
     const type = draft.type
     const add = (row) => paramsHost.append(row)
     const paramKey = (field) => field.replace(/^spec\./, '')
@@ -1655,6 +2119,179 @@ export function openCaseDialog(api, options = {}) {
       block.append(caption, area)
       add(block)
       return area
+    }
+
+    /**
+     * 地面运动（基底加速度，ADR-0026 §②）：启用开关 + 方向 + 波形 + 单位。
+     *
+     * 为什么这一段放在「时间序列荷载」**之前**：地面运动是**基底激励**，
+     * 时程荷载是**外载**；先选"这场地震怎么输入"，再看"还有没有附加外力"，
+     * 符合"地震时程"的实际使用顺序。两段各自独立，均可为空/关闭。
+     *
+     * 单位 `m/s²` 必须显眼：地面运动的 `a` 与荷载的 `a`（N / N·m）长得一样，
+     * 但量纲差一个质量矩阵——混起来的算例看起来能跑，结果全错。
+     */
+    const addGroundMotionEditor = () => {
+      const gm =
+        draft.params.groundMotion !== null &&
+        typeof draft.params.groundMotion === 'object'
+          ? draft.params.groundMotion
+          : blankGroundMotionDraft()
+      draft.params.groundMotion = gm
+      const block = el(doc, 'div', 'case-param-block case-gm-block')
+      block.style.cssText =
+        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;border:1px solid #3a3320;' +
+        'border-radius:4px;background:#12100a'
+      const caption = el(
+        doc,
+        'span',
+        'case-gm-caption',
+        t('workbench.case.ground-motion.caption'),
+      )
+      caption.style.cssText = 'color:#e8c97a;font:12px system-ui,sans-serif;font-weight:600'
+      const enableLabel = el(doc, 'label', 'case-gm-enable-label')
+      enableLabel.style.cssText =
+        'display:flex;align-items:center;gap:6px;color:#d8e2ec;font:12px system-ui,sans-serif'
+      const enable = el(doc, 'input', 'case-gm-enabled')
+      enable.type = 'checkbox'
+      enable.checked = gm.enabled === true
+      const enableCaption = el(
+        doc,
+        'span',
+        'case-gm-enable-caption',
+        t('workbench.case.ground-motion.enable'),
+      )
+      enableLabel.append(enable, enableCaption)
+      enable.addEventListener('change', () => {
+        gm.enabled = enable.checked
+        renderParams()
+        refresh()
+      })
+      block.append(caption, enableLabel)
+
+      const translational = noteLine(
+        doc,
+        'case-gm-translational',
+        t('workbench.case.ground-motion.translational-only'),
+      )
+      translational.style.color = '#7c8b9a'
+      block.append(translational)
+
+      if (gm.enabled !== true) {
+        add(block)
+        return
+      }
+
+      const dofChoices = [...GROUND_MOTION_DOF_OPTIONS]
+      if (!['UX', 'UY', 'UZ'].includes(gm.dof)) {
+        dofChoices.unshift({
+          value: gm.dof,
+          label: t('workbench.case.ground-motion.unknown-dof', {
+            dof: JSON.stringify(gm.dof ?? ''),
+          }),
+        })
+      }
+      const dofSelect = select(doc, 'case-gm-dof', dofChoices, gm.dof)
+      dofSelect.style.width = '80px'
+      bindInvalid('spec.groundMotion.dof', dofSelect)
+      dofSelect.addEventListener('change', () => {
+        gm.dof = dofSelect.value
+        refresh()
+      })
+
+      const kindChoices = [...TIME_SERIES_KIND_OPTIONS]
+      if (!isTimeSeriesKindValue(gm.kind)) {
+        kindChoices.unshift({
+          value: gm.kind,
+          label: t('workbench.case.ground-motion.unknown-kind', {
+            kind: JSON.stringify(gm.kind ?? ''),
+          }),
+        })
+      }
+      const kindSelect = select(doc, 'case-gm-kind', kindChoices, gm.kind)
+      kindSelect.style.width = '180px'
+      bindInvalid('spec.groundMotion.kind', kindSelect)
+      kindSelect.addEventListener('change', () => {
+        gm.kind = kindSelect.value
+        renderParams()
+        refresh()
+      })
+
+      block.append(
+        fieldRow(
+          doc,
+          t('workbench.case.ground-motion.direction'),
+          dofSelect,
+          'UX / UY / UZ',
+        ),
+        fieldRow(doc, t('workbench.case.ground-motion.waveform'), kindSelect),
+      )
+
+      const gmNumber = (key, label, unit, placeholder) => {
+        const input = numberInput(doc, `case-gm-${key}`, gm[key] ?? '')
+        input.style.width = '120px'
+        input.placeholder = placeholder
+        bindInvalid(`spec.groundMotion.${key}`, input)
+        input.addEventListener('input', () => {
+          gm[key] = input.value
+          refresh()
+        })
+        block.append(fieldRow(doc, label, input, unit))
+        return input
+      }
+      if (gm.kind === 'table') {
+        if (!Array.isArray(gm.points)) gm.points = []
+        const editor = createTableEditor(doc, {
+          prefix: 'case-gm-table',
+          rows: gm.points,
+          dtText: () => String(draft.params.dt ?? ''),
+          onChange: (nextRows) => {
+            gm.points = nextRows
+            renderParams()
+            refresh()
+          },
+          onEdit: () => refresh(),
+        })
+        block.append(editor.block)
+        tableEditors.push(editor)
+      } else {
+        // 单位 m/s² 写在标签旁的 unit span 与 placeholder 两处：这是最容易与
+        // 荷载 N / N·m 混淆的地方，不能只靠段标题提示。
+        gmNumber(
+          'a',
+          t('workbench.case.ground-motion.amplitude'),
+          'm/s²',
+          'm/s²',
+        )
+        if (gm.kind === 'linear') {
+          gmNumber('b', t('workbench.case.ground-motion.slope'), '1/s', '1/s')
+        }
+        if (gm.kind === 'trig') {
+          gmNumber('b', t('workbench.case.ground-motion.period'), 's', 's')
+          gmNumber('c', t('workbench.case.ground-motion.phase'), 'rad', 'rad')
+        }
+      }
+
+      const missing = missingDensityMaterials(currentDocument)
+      const densityNote = noteLine(
+        doc,
+        'case-gm-density',
+        missing.length === 0
+          ? t('workbench.case.ground-motion.density-ok')
+          : t('workbench.case.ground-motion.density-missing', {
+              materials: missing.join(t('workbench.list-separator')),
+            }),
+      )
+      densityNote.style.color = missing.length === 0 ? '#7c8b9a' : '#e8c97a'
+      block.append(densityNote)
+      const superpose = noteLine(
+        doc,
+        'case-gm-superpose',
+        t('workbench.case.ground-motion.superpose'),
+      )
+      superpose.style.color = '#9fb3c6'
+      block.append(superpose)
+      add(block)
     }
 
     /**
@@ -1751,7 +2388,7 @@ export function openCaseDialog(api, options = {}) {
           doc,
           `case-th-kind case-th-kind-${index}`,
           TIME_SERIES_KIND_OPTIONS,
-          row.kind === 'linear' || row.kind === 'trig' ? row.kind : 'const',
+          isTimeSeriesKindValue(row.kind) ? row.kind : 'const',
         )
         kindSelect.style.width = '150px'
         bindInvalid(`spec.timeLoads.${index}.kind`, kindSelect)
@@ -1783,11 +2420,14 @@ export function openCaseDialog(api, options = {}) {
         }
 
         const parts = [memberSelect, endSelect, dofSelect, kindSelect]
-        parts.push(numberFor('a', '82px', 'a (N)'))
-        if (kind === 'linear') parts.push(numberFor('b', '82px', 'b (1/s)'))
-        if (kind === 'trig') {
-          parts.push(numberFor('b', '92px', t('workbench.case.dialog.period-b')))
-          parts.push(numberFor('c', '82px', t('workbench.case.dialog.phase-c')))
+        // 表格波形不看 a/b/c：只显示表格编辑器（schema 会把混填当 error）。
+        if (kind !== 'table') {
+          parts.push(numberFor('a', '82px', 'a (N)'))
+          if (kind === 'linear') parts.push(numberFor('b', '82px', 'b (1/s)'))
+          if (kind === 'trig') {
+            parts.push(numberFor('b', '92px', t('workbench.case.dialog.period-b')))
+            parts.push(numberFor('c', '82px', t('workbench.case.dialog.phase-c')))
+          }
         }
 
         // 旧文档的结点号备忘：不参与编辑，但要让用户看到"这条荷载原来按结点号施加"。
@@ -1823,6 +2463,26 @@ export function openCaseDialog(api, options = {}) {
         errorNode.style.display = 'none'
         rowNode.append(errorNode)
         timeLoadRowNodes[index] = { root: rowNode, error: errorNode }
+        if (kind === 'table') {
+          if (!Array.isArray(row.points)) row.points = []
+          const editor = createTableEditor(doc, {
+            prefix: `case-th-table-${index}`,
+            rows: row.points,
+            // 一列 CSV 的 t 按**工况的 dt**生成：与求解器的时间网格同源。
+            dtText: () => String(draft.params.dt ?? ''),
+            onChange: (nextRows) => {
+              draft.params.timeLoads[index] = {
+                ...draft.params.timeLoads[index],
+                points: nextRows,
+              }
+              renderParams()
+              refresh()
+            },
+            onEdit: () => refresh(),
+          })
+          rowNode.append(editor.block)
+          tableEditors.push(editor)
+        }
         rowsHost.append(rowNode)
       }
 
@@ -1937,6 +2597,7 @@ export function openCaseDialog(api, options = {}) {
         }
         addNumber('spec.dt', t('workbench.case.dialog.dt'), draft.params.dt, 's')
         addNumber('spec.steps', t('workbench.case.dialog.steps'), draft.params.steps)
+        addGroundMotionEditor()
         addTimeLoadEditor()
         paramsNote.textContent = t('workbench.case.dialog.th-note')
         break
@@ -2069,6 +2730,7 @@ export function openCaseDialog(api, options = {}) {
       for (const element of elements) setInvalid(element, true)
     }
     paintTimeLoadErrors(errors)
+    for (const editor of tableEditors) editor.repaint()
     const first = errors[0]
     errorLine.textContent = first === undefined ? '' : first.message
     errorLine.title = errors.map((error) => error.message).join('\n')
