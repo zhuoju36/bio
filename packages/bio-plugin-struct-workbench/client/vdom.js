@@ -40,8 +40,13 @@ export function nothing() {
  * 把 vnode 挂成真实 DOM。
  *
  * 属性白名单刻意很短：面板只需要 class / style / title / dataset / click /
- * contextmenu / ref。不实现 `innerHTML`——渲染出来的任何字符串都是用户数据，
- * 不能被当 HTML 解释。
+ * contextmenu / ref，以及构件端部释放区块用到的**原生表单态**（`input` 的
+ * type / checked / indeterminate / disabled 与 `change`）。不实现 `innerHTML`
+ * ——渲染出来的任何字符串都是用户数据，不能被当 HTML 解释。
+ *
+ * 表单态为什么按**属性**写而不是靠 `ref` 事后赋值：面板每次重绘都
+ * `replaceChildren`，`ref` 回调只能拿到刚建的节点；把 checked/disabled 写成
+ * vnode 属性，渲染树本身就是"当前文档状态"的完整描述，测试也能直接断言。
  *
  * `props.ref(element)` 在**该元素的子节点都挂完之后**调用：虚拟列表要在自己的
  * 滚动容器里继续挂行，必须先拿到已经建好的容器（表格还需要容器里的 `<tbody>`）。
@@ -65,6 +70,14 @@ export function renderDom(node, document) {
   if (typeof props.class === 'string') element.className = props.class
   if (typeof props.style === 'string') element.style.cssText = props.style
   if (typeof props.title === 'string') element.title = props.title
+  // 原生表单态：复选框的"已选/半选/禁用"直接来自文档，重绘即同步。
+  if (typeof props.type === 'string') element.type = props.type
+  if (props.checked !== undefined) element.checked = props.checked === true
+  if (props.indeterminate !== undefined) element.indeterminate = props.indeterminate === true
+  if (props.disabled !== undefined) element.disabled = props.disabled === true
+  if (typeof props.onChange === 'function') {
+    element.addEventListener('change', props.onChange)
+  }
   if (props.dataset !== undefined && props.dataset !== null) {
     for (const [key, value] of Object.entries(props.dataset)) {
       element.dataset[key] = String(value)

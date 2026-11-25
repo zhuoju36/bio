@@ -370,6 +370,26 @@ export const workbenchMessages = {
     'workbench.properties.orientation.http-error': '保存被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     'workbench.properties.orientation.unavailable': '构件几何异常，算不出局部系：请先修正端点坐标。',
     'workbench.properties.orientation.reinterpreted': '构件几何或 β 已变化：偏心按当前局部轴重新解释（文档里的全局偏移未变）。',
+    // ── 端部释放（属性面板复选框组 + 模型树"铰"标记）─────────────────
+    'workbench.properties.releases.title': '端部释放',
+    'workbench.properties.releases.hint':
+      '勾选 = 该端不传递该分量内力（端力 0）。两端同名平动 / 扭矩 → 机构；ry / rz 两端释放是标准铰。全部取消 = 刚接。',
+    'workbench.properties.releases.end-i': 'i 端',
+    'workbench.properties.releases.end-j': 'j 端',
+    'workbench.properties.releases.dof.ux': 'ux（N）',
+    'workbench.properties.releases.dof.uy': 'uy（Vy）',
+    'workbench.properties.releases.dof.uz': 'uz（Vz）',
+    'workbench.properties.releases.dof.rx': 'rx（T）',
+    'workbench.properties.releases.dof.ry': 'ry（My）',
+    'workbench.properties.releases.dof.rz': 'rz（Mz）',
+    'workbench.properties.releases.mechanism-tip': '两端同时释放会成为机构；请只释放一端',
+    'workbench.properties.releases.multi-note':
+      '多选：勾选 / 取消会应用到全部所选杆件；部分选中的分量显示为半选（indeterminate）。',
+    'workbench.properties.releases.saved': '端部释放已保存。',
+    'workbench.properties.releases.no-fetch': '当前环境没有 fetch，无法保存构件端部释放。',
+    'workbench.properties.releases.network-error': '保存端部释放失败（网络错误）：{message}',
+    'workbench.properties.releases.http-error': '保存端部释放被拒绝（HTTP {status}），但服务端没有给出可读原因。',
+    'workbench.tree.released': '铰',
     // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
     'workbench.entity-support': '支座 #{id}',
     'workbench.properties.support-title': '支座 #{id}',
@@ -1496,6 +1516,26 @@ export const workbenchMessages = {
     'workbench.properties.orientation.http-error': 'Save was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.properties.orientation.unavailable': 'Invalid member geometry: the local frame cannot be computed. Fix the endpoint coordinates first.', // needs-review
     'workbench.properties.orientation.reinterpreted': 'Member geometry or β has changed: the offsets are reinterpreted in the current local axes (the global offsets in the document are unchanged).', // needs-review
+    // ── End releases (property checkboxes + tree hinge marker) ─────────
+    'workbench.properties.releases.title': 'End releases', // needs-review
+    'workbench.properties.releases.hint':
+      'Checked = this end transfers no force in that DOF (end force 0). Same translation / torsion at both ends = mechanism; ry / rz at both ends = standard hinge. Clearing all = rigid.', // needs-review
+    'workbench.properties.releases.end-i': 'End i', // needs-review
+    'workbench.properties.releases.end-j': 'End j', // needs-review
+    'workbench.properties.releases.dof.ux': 'ux (N)', // needs-review
+    'workbench.properties.releases.dof.uy': 'uy (Vy)', // needs-review
+    'workbench.properties.releases.dof.uz': 'uz (Vz)', // needs-review
+    'workbench.properties.releases.dof.rx': 'rx (T)', // needs-review
+    'workbench.properties.releases.dof.ry': 'ry (My)', // needs-review
+    'workbench.properties.releases.dof.rz': 'rz (Mz)', // needs-review
+    'workbench.properties.releases.mechanism-tip': 'Releasing both ends would form a mechanism; release only one end', // needs-review
+    'workbench.properties.releases.multi-note':
+      'Multi-selection: checks apply to every selected member; partially released DOFs show as indeterminate.', // needs-review
+    'workbench.properties.releases.saved': 'End releases saved.', // needs-review
+    'workbench.properties.releases.no-fetch': 'This environment has no fetch, so member end releases cannot be saved.', // needs-review
+    'workbench.properties.releases.network-error': 'Saving end releases failed (network error): {message}', // needs-review
+    'workbench.properties.releases.http-error': 'Saving end releases was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
+    'workbench.tree.released': 'hinge', // needs-review
     // ── Support properties / local axes (ADR-0027) ──────────────────
     'workbench.entity-support': 'Support #{id}', // needs-review
     'workbench.properties.support-title': 'Support #{id}', // needs-review

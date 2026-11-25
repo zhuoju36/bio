@@ -146,3 +146,14 @@ TypeError、「轴网生成」对话框打不开（`a9aa5b7` 引入模型锁时�
 函数）后：未锁定点「轴网生成」对话框打开、预演 200；锁定态对话框中的「生成」被
 兜底闸门拦住并显示解锁路径、零 `POST /api/struct/generate`；解锁后对话框仍正常
 打开。24 / 24 项通过，控制台 0 error。明细见验收文档。
+
+`p79-*.png` + `p79-releases-ui.md` + `p79-acceptance.mjs` + `p79-verify-log.txt`
+—— T4b「端部释放属性编辑 + 变形/内力图改用单元端位移」验收（分支
+`feat-releases-ui`，端口 5166）：属性面板出现 i/j 两端 × 6 分量的释放复选框，
+勾选走 `/api/struct/members` 既有编辑命令（可撤销、锁定零请求），机构规则把
+对端同名平动/扭转项禁用并给 tooltip（ry/rz 两端释放是标准铰）；清空删除文档
+字段。门式刚架 B1 j 端 + B2 i 端同时释放 ry/rz 后求解，响应带
+`elementEndDisplacements`，共享节点两侧端转角不同（Δθ≈4.56e-3 rad → 变形图
+折角）、铰端 My=Mz=0；解锁取消释放再求解，响应没有端位移字段，变形恢复光滑。
+保存下载的 project.json 保留 releases。48 / 48 项通过，控制台 0 error。因门式
+刚架竖向荷载下梁主弯矩是 My、Mz 沿梁恒 0，另附 p79-03b 的 My 图；明细见验收文档。

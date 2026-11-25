@@ -62,8 +62,12 @@ import {
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
+  FRAME_MEMBER_KINDS,
+  isFrameMemberKind,
   isShellMemberKind,
   nodeKey,
+  parseReleaseEnd,
+  releaseMechanismIssues,
   supportAxesResiduals,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -71,11 +75,13 @@ import type {
   DocumentIssue,
   DocumentLink,
   DocumentMember,
+  DocumentMemberReleases,
   MemberEnd,
   MemberEndOffsets,
   MemberKind,
   Point3,
   ProjectDocument,
+  ReleaseDof,
   SixDof,
   Support,
   SupportAxes,
@@ -537,6 +543,88 @@ function parseOffsetsField(
 }
 
 /**
+ * `releases`（端部释放）的形状与适用范围校验。
+ *
+ * 与校验器 `validateProjectDocument` **同一份规则**（`releases.ts` 的
+ * `parseReleaseEnd` / `releaseMechanismIssues`），错误码也一致：
+ *
+ *  - 写法：每端必须是 `ux/uy/uz/rx/ry/rz` 的数组，未知分量 / 重复分量拒绝；
+ *  - 只允许 frame 类构件（板 / 墙 / 基础没有端部释放入口）；
+ *  - 两端同名平动 / 扭转 → 机构（`ry`/`rz` 两端释放是标准铰，允许）。
+ *
+ * 空数组 / 只给 `{}` / 两端都空 = **没有释放**（清空该字段），绝不写出
+ * `{ i: [], j: [] }` 这种"有字段但无释放"的等价异形——`inputHash` 按原样
+ * 哈希数组，空数组与缺字段会得到不同哈希。
+ *
+ * `null` 表示显式清空；缺键 = 保持原值。
+ */
+function parseReleasesField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  issues: StructEditIssue[],
+): FieldOutcome<DocumentMemberReleases> {
+  if (!hasOwn(raw, 'releases')) return { kind: 'absent' }
+  const value = raw['releases']
+  if (value === null) return { kind: 'clear' }
+  const subject = { codePrefix: 'member-release', subject: memberLabel(id, kind) }
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'member-release-invalid',
+        `${subject.subject} 的 releases 必须是对象 ` +
+          '`{ i?: [...], j?: [...] }`（每端 6 个可用分量 ux/uy/uz/rx/ry/rz）；' +
+          `实际 ${describeValue(value)}。请修正该字段，或传 null 清空（缺省 = 两端刚接）。`,
+        'member.releases',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  for (const key of Object.keys(value)) {
+    if (key === 'i' || key === 'j') continue
+    issues.push(
+      issue(
+        'member-release-invalid',
+        `${subject.subject} 的 releases 含未知端 ${JSON.stringify(key)}：只接受 i / j ` +
+          '（i 端 = points 的第一个端点，j 端 = 最后一个端点）。',
+        `member.releases.${key}`,
+      ),
+    )
+  }
+  const parsedI = parseReleaseEnd(value['i'], 'i', subject)
+  const parsedJ = parseReleaseEnd(value['j'], 'j', subject)
+  for (const endIssue of [...parsedI.issues, ...parsedJ.issues]) {
+    issues.push(issue(endIssue.code, endIssue.message, 'member.releases'))
+  }
+  const hasAnyRelease = parsedI.present || parsedJ.present
+  if (hasAnyRelease && kind !== undefined && !isFrameMemberKind(kind)) {
+    issues.push(
+      issue(
+        'member-release-type-unsupported',
+        `${subject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
+          `端部释放只支持杆系构件（${FRAME_MEMBER_KINDS.join(' / ')}——梁 / 柱 / 支撑 / 桁架杆）。` +
+          '板 / 墙派生 shell4，基础派生弹簧或实体单元，都没有"构件端部"这种语义。' +
+          '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
+          '请删除 releases，或把 kind 改为梁 / 柱 / 支撑 / 桁架杆。',
+        'member.releases',
+      ),
+    )
+  }
+  if (hasAnyRelease && isFrameMemberKind(kind)) {
+    for (const mechanism of releaseMechanismIssues(parsedI.dofs, parsedJ.dofs, subject)) {
+      issues.push(issue(mechanism.code, mechanism.message, 'member.releases'))
+    }
+  }
+  if (issues.length > 0) return { kind: 'absent' }
+  // 固定顺序（parseReleaseEnd 已按 ux/uy/uz/rx/ry/rz 输出），只保留**有释放**的端。
+  const normalized: { i?: readonly ReleaseDof[]; j?: readonly ReleaseDof[] } = {}
+  if (parsedI.dofs.length > 0) normalized.i = parsedI.dofs
+  if (parsedJ.dofs.length > 0) normalized.j = parsedJ.dofs
+  if (normalized.i === undefined && normalized.j === undefined) return { kind: 'clear' }
+  return { kind: 'value', value: normalized }
+}
+
+/**
  * 解析并校验 `member` 定义。**一次收集全部问题**，不在第一条就返回。
  *
  * 这是 `action:'create'` 的完整定义入口；`action:'update'` 走
@@ -686,6 +774,7 @@ function parseMemberDefinition(
   // validKind 传进去——校验器对"板/墙 + 这些字段"的那条规则必须只有一处口径。
   const betaField = parseBetaField(raw, undefined, validKind, issues)
   const offsetsField = parseOffsetsField(raw, undefined, validKind, issues)
+  const releasesField = parseReleasesField(raw, undefined, validKind, issues)
   if (
     issues.length > 0 ||
     points === undefined ||
@@ -704,6 +793,7 @@ function parseMemberDefinition(
     ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
     ...(betaField.kind === 'value' ? { beta: betaField.value } : {}),
     ...(offsetsField.kind === 'value' ? { offsets: offsetsField.value } : {}),
+    ...(releasesField.kind === 'value' ? { releases: releasesField.value } : {}),
   }
   return { ok: true, definition, points }
 }
@@ -718,12 +808,15 @@ function parseMemberDefinition(
  * 所以 update 的语义是补丁：
  *
  *  - **缺键** = 保持原值；
- *  - **显式 `null`** = 清空该可选字段（`beta` / `offsets` / `name`）；
+ *  - **显式 `null`** = 清空该可选字段（`beta` / `offsets` / `releases` / `name`）；
  *  - **给了值** = 覆盖。
  *
  * 必填几何（`kind` / `points`）与引用（`sectionId` / `materialId`）在给出时
  * 仍按 create 的口径校验；没给就沿用旧值。返回的补丁交给
  * `store.updateMember(id, patch, 'patch')`，由它合并 + 校验 + 写入一条撤销命令。
+ *
+ * `releases` 两端都空（`{}` / `[]`）时写成"删除字段"，不写 `{ i: [], j: [] }`：
+ * 后者与缺省在物理上等价、在 `inputHash` 上不等价。
  */
 function parseMemberUpdate(
   raw: unknown,
@@ -861,6 +954,9 @@ function parseMemberUpdate(
   const offsetsField = parseOffsetsField(raw, previous.id, effectiveKind, issues)
   if (offsetsField.kind === 'clear') patch.offsets = undefined
   else if (offsetsField.kind === 'value') patch.offsets = offsetsField.value
+  const releasesField = parseReleasesField(raw, previous.id, effectiveKind, issues)
+  if (releasesField.kind === 'clear') patch.releases = undefined
+  else if (releasesField.kind === 'value') patch.releases = releasesField.value
 
   if (issues.length > 0) return { ok: false, issues }
   if (Object.keys(patch).length === 0) {
