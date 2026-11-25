@@ -83,6 +83,10 @@ import {
 } from './src/struct-edit.ts'
 import { undoRequest } from './src/struct-undo.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
+import {
+  WorkspaceFilesError,
+  listWorkspaceDirectory,
+} from './src/workspace-files.ts'
 
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -90,6 +94,14 @@ const PUBLIC = join(HERE, 'public')
 const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
 const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
+/**
+ * 文件管理器展示的工作区根目录。
+ *
+ * `BIO_WORKSPACE_DIR` 优先；未设置时用演示服务的**启动目录**（`process.cwd()`），
+ * 也就是运维/开发者实际站在的那个目录。根目录的绝对路径随每次响应下发，
+ * 界面把它显示在面板头部，用户能确认自己看的是哪个目录。
+ */
+const WORKSPACE_ROOT = resolve(process.env['BIO_WORKSPACE_DIR'] ?? process.cwd())
 const require = createRequire(import.meta.url)
 
 // three 的 exports 不暴露 ./package.json，从入口文件反推包根
@@ -358,6 +370,36 @@ const server = createServer(async (request, response) => {
     // ── API ──────────────────────────────────────────────────
     if (url.pathname === '/api/workspaces') {
       json(response, 200, { workspaces: listWorkspaces() })
+      return
+    }
+
+    /**
+     * 工作区文件列表（**只读**，只认 GET）。
+     *
+     * 这是文件管理器面板的唯一数据端点：没有上传/下载/删除/重命名端点，
+     * 也没有把 `node_modules` 之类目录特殊隐藏——真实内容就是真实内容，
+     * 规模由单目录 500 项上限与界面懒加载控制。
+     *
+     * 非 GET 的请求不匹配这个分支，落到静态文件处理并得到 404；
+     * 不存在"用 POST 触发一次列目录"的入口。
+     */
+    if (url.pathname === '/api/workspace/files' && request.method === 'GET') {
+      try {
+        const listing = await listWorkspaceDirectory({
+          root: WORKSPACE_ROOT,
+          path: url.searchParams.get('path') ?? '',
+        })
+        json(response, 200, { ok: true, ...listing })
+      } catch (error) {
+        if (error instanceof WorkspaceFilesError) {
+          json(response, error.status, {
+            ok: false,
+            error: { code: error.code, message: error.message },
+          })
+          return
+        }
+        throw error
+      }
       return
     }
 
