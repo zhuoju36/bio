@@ -51,6 +51,7 @@ import type {
   CaseResult,
   ChainSolveInput,
   ChainSolveResult,
+  ElementEndDisplacements,
   ElementEndForceBasis,
   ElementLoad,
   ElementLocalEndForces,
@@ -64,6 +65,7 @@ import type {
   NonlinearOutcome,
   PDeltaOutcome,
   Provenance,
+  ReleaseDof,
   Restraint,
   SolveOptions,
   SolveResult,
@@ -271,8 +273,9 @@ function assertNoStagedReleases(element: AnalysisElement): void {
     `单元 ${element.id}（${element.type}）的 ${ends.join(' / ')} 端有释放 [${ends
       .map((end) => (element.releases?.[end] ?? []).join(', '))
       .join(' | ')}]，但阶段化的共旋 / 塑性铰单元没有铰参数：` +
-      '释放会改变单元刚体模式与安装构形 u_act 的采样，内核的阶段建模器没有表达它的地方。' +
-      '请把铰接处拆成两个结点（此时释放为 0，模型完全精确），或改用 linear 分析。',
+      '非线性 / 阶段释放未实现——释放会改变单元刚体模式与安装构形 u_act 的采样，' +
+      '内核的阶段建模器没有表达它的地方。请改用 linear 分析，或把铰接处拆成两个结点' +
+      '（坐标错开，此时释放为 0，模型完全精确）。',
   )
 }
 
@@ -2811,6 +2814,14 @@ export class FemrsSolver implements StructSolverService {
     // 线性表里逐单元带口径：frame3d 是局部 12 元组、shell4 是全局 24 元组。
     const localEndForces = elementEndForcesOf(result, model, 'linear')
 
+    // 端位移**只在模型确实有释放时**取：没有释放时节点位移就是端位移，
+    // 多传一份 12×单元数的数组只会放大响应体积（`/api/solve` 的目标是
+    // 大模型 8.8 MB 量级，必须按需下发）。旧内核产物没有该字段 → 缺省，
+    // 不是"端位移为零"（见 CaseResult.elementEndDisplacements）。
+    const elementEndDisplacements = modelHasReleases(model)
+      ? elementEndDisplacementsOf(result, model)
+      : undefined
+
     // `gravityElements` 只覆盖部分单元时，密度过滤让 mass 变成"被列出单元的质量"；
     // 那不是模型的固有质量，不能冒充（见 #gravityElementFilter 的说明）。
     const massIsComplete =
@@ -2822,6 +2833,7 @@ export class FemrsSolver implements StructSolverService {
       reactions: result.reactions,
       ...(massIsComplete ? { mass: result.mass } : {}),
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
       // 弹簧反力（结构 → 地面，与 reactions 反号）：设计要读"弹簧支座反力"。
       // 旧内核产物没有该字段 → 缺省，而不是补一组 0。
       ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
@@ -3138,9 +3150,12 @@ export class FemrsSolver implements StructSolverService {
         }
         const properties = this.#sectionProperties(element, p1, p2)
         const offsets = frameOffsets(element)
-        const { hinge1, hinge2 } = releaseFlags(element)
+        const { releaseI, releaseJ } = releaseMasks(element)
         const distributed = distributedLoads.get(element.id)
         const density = effectiveDensity(element)
+        // `hinge1/hinge2` 传 false：释放统一由尾部位掩码表达。旧球铰
+        // `['ry','rz']` 的掩码是 0x30，与 `hinge()` 逐位等价；不再同时传两套
+        // （内核虽然取并集，但重复传会让"到底哪套生效"难以排查）。
         femrsModel.addFrame3D(
           element.id,
           n1,
@@ -3150,8 +3165,8 @@ export class FemrsSolver implements StructSolverService {
           properties.Iy,
           properties.Iz,
           properties.J,
-          hinge1,
-          hinge2,
+          false,
+          false,
           // i 端集度先按均布传给 addFrame3D；j 端不同时下面用 setFrameLoad 覆盖。
           distributed?.y1,
           distributed?.z1,
@@ -3171,6 +3186,9 @@ export class FemrsSolver implements StructSolverService {
           offsets.j?.[0],
           offsets.j?.[1],
           offsets.j?.[2],
+          // 每端 6 位释放掩码（bit0..5 = ux,uy,uz,rx,ry,rz）；0 = 刚接。
+          releaseI,
+          releaseJ,
         )
         // 梯形 / 三角形：`setFrameLoad` 在单元加入模型**之后**调用，且会覆盖该
         // 方向此前由 addFrame3D 设的 udl——所以只对"两端不同"的方向调用。
@@ -5381,6 +5399,121 @@ function endForceBasisOf(
   )
 }
 
+/** 模型里是否有任何非空的端部释放。 */
+function modelHasReleases(model: AnalysisModel): boolean {
+  return model.elements.some((element) => {
+    for (const end of ['i', 'j'] as const) {
+      const released = element.releases?.[end]
+      if (Array.isArray(released) && released.length > 0) return true
+    }
+    return false
+  })
+}
+
+/**
+ * femrs 静力结果的**端部位移** → 契约的 {@link ElementEndDisplacements}。
+ *
+ * 只在模型有释放时调用（见 `#solveCase`）：没有释放时节点位移就是端位移，
+ * 不必多传一份 12×单元数的数据。
+ *
+ * 三件套（`elementEndDisplacements` / `elementEndDisplacementOffsets` /
+ * `elementIds`）与端力表同一套 CSR 口径，因此校验同一组不变量：
+ *  - 三者同时出现（部分出现 = 绑定层/替身不一致，显式失败）；
+ *  - 偏移长度 = 单元数 + 1、首元素 0、末元素 = values 长度、单调不越界；
+ *  - 覆盖模型的全部单元（漏一个就是"没算"被当成"这一段不存在"）；
+ *  - 结果里的单元 id 在模型里存在且不重复（口径/类型只能来自模型）。
+ *
+ * 旧内核产物没有字段 → `undefined`（缺省，不是零）。
+ */
+function elementEndDisplacementsOf(
+  result: {
+    readonly elementEndDisplacements?: Float64Array
+    readonly elementEndDisplacementOffsets?: Uint32Array
+    readonly elementIds?: Uint32Array
+  },
+  model: AnalysisModel,
+): ElementEndDisplacements | undefined {
+  const values = result.elementEndDisplacements
+  const offsets = result.elementEndDisplacementOffsets
+  const elementIds = result.elementIds
+
+  const present = [values, offsets].filter((field) => field !== undefined).length
+  if (present === 0) return undefined
+  if (values === undefined || offsets === undefined || elementIds === undefined) {
+    throw new Error(
+      'femrs 结果的端位移字段不完整：elementEndDisplacements / ' +
+        `elementEndDisplacementOffsets / elementIds 必须同时出现（实际给了 ${present + (elementIds === undefined ? 0 : 1)} 个）。` +
+        '缺一个就无法把端位移对应到单元 id。',
+    )
+  }
+
+  const elementCount = elementIds.length
+  if (offsets.length !== elementCount + 1) {
+    throw new Error(
+      `femrs 结果的端位移偏移长度 ${offsets.length} 与单元数 ${elementCount} 不符：` +
+        'CSR 偏移长度必须是「单元数 + 1」。',
+    )
+  }
+  if (offsets[0] !== 0) {
+    throw new Error(`femrs 结果的端位移偏移首元素为 ${String(offsets[0])}，应恒为 0。`)
+  }
+  for (let i = 0; i < elementCount; i++) {
+    const start = offsets[i]!
+    const end = offsets[i + 1]!
+    if (start > end) {
+      throw new Error(
+        `femrs 结果的端位移偏移在单元 ${String(elementIds[i])} 处不单调：${start} > ${end}。`,
+      )
+    }
+    if (end > values.length) {
+      throw new Error(
+        `femrs 结果的端位移在单元 ${String(elementIds[i])} 处越界：` +
+          `偏移 ${end} 超过端位移数组长度 ${values.length}。`,
+      )
+    }
+  }
+  if (offsets[elementCount] !== values.length) {
+    throw new Error(
+      `femrs 结果的端位移数组长度 ${values.length} 与偏移末元素 ` +
+        `${String(offsets[elementCount])} 不符：会有单元读不到端位移或尾部多余数据。`,
+    )
+  }
+
+  const typeByElementId = new Map<number, string>()
+  for (const element of model.elements) {
+    if (typeByElementId.has(element.id)) {
+      throw new Error(
+        `分析模型里单元 id ${element.id} 重复：无法确定该 id 的端位移口径与类型。`,
+      )
+    }
+    typeByElementId.set(element.id, element.type)
+  }
+  if (elementCount !== model.elements.length) {
+    throw new Error(
+      `femrs 结果的端位移表覆盖 ${elementCount} 个单元，与模型单元数 ` +
+        `${model.elements.length} 不符：端位移表必须逐单元覆盖整个模型。`,
+    )
+  }
+
+  const bases: ElementEndForceBasis[] = []
+  const types: string[] = []
+  for (let i = 0; i < elementCount; i++) {
+    const elementId = elementIds[i]!
+    const elementType = typeByElementId.get(elementId)
+    if (elementType === undefined) {
+      throw new Error(
+        `femrs 结果的端位移表引用了模型里不存在的单元 ${String(elementId)}：` +
+          '无法判断该段的单元类型与口径。',
+      )
+    }
+    // 端位移与端力同一套口径：frame3d 局部、壳/Link 全局。
+    bases.push(endForceBasisOf(elementId, elementType, 'linear'))
+    types.push(elementType)
+  }
+
+  return { values, offsets, elementIds, bases, types }
+}
+
 /**
  * 把本工况的单元荷载按单元汇总成 femrs 的两端集度（`y1/y2`、`z1/z2`）。
  *
@@ -5518,37 +5651,76 @@ function elementShellSurfaceLoadByElement(
 }
 
 /**
- * IR 端部释放 → femrs 的 `hinge1` / `hinge2`。
+ * IR 端部释放分量 → femrs `addFrame3D` 尾部的每端位掩码。
  *
- * 内核事实（以只读源码为依据）：
- *  - `addFrame3D` 只接受 `hinge1` / `hinge2` 两个布尔量，分别映射到
- *    `Releases3D::hinge()` 或 `Releases3D::fixed()`
- *    （`femrs/crates/fem-wasm/src/lib.rs:298-310`）；
- *  - `Releases3D::hinge()` **只**释放 `bend_y` 与 `bend_z`，即局部 `ry` 与 `rz`
- *    （`femrs/crates/fem-core/src/element/frame3d.rs:41-49`），轴力与扭转（`rx`）仍然传递；
- *  - 因此 `['ry','rz']` 之外的任何组合（仅 ry、仅 rz、含 rx）**无法表达**，
- *    必须显式失败——否则会给出"看起来铰接了、实际仍传递弯矩"的结果。
+ * 内核事实（`femrs/docs/frame3d-releases.md`、`fem-wasm` 的 `addFrame3D` 尾部参数）：
+ *
+ * | 分量 | 局部 DOF | 释放后为 0 的端力 | 位 |
+ * |---|---|---|---|
+ * | `ux` | 轴向平动 | 轴力 `N` | 0（`1`） |
+ * | `uy` | 局部 y 平动 | 剪力 `V_y` | 1（`2`） |
+ * | `uz` | 局部 z 平动 | 剪力 `V_z` | 2（`4`） |
+ * | `rx` | 扭转 | 扭矩 `T` | 3（`8`） |
+ * | `ry` | 绕局部 y 弯曲 | 弯矩 `M_y` | 4（`16`） |
+ * | `rz` | 绕局部 z 弯曲 | 弯矩 `M_z` | 5（`32`） |
+ *
+ * 旧 `hinge1/hinge2` 语义是"该端球铰 = ry+rz"，正好等于掩码 `0x30`；
+ * 因此本适配层**只传掩码**、`hinge1/hinge2` 一律传 `false`，不会重复施加。
+ *
+ * 机构组合（两端同名平动 / 扭转）已在 IR 校验拦下；`solve` 允许绕过校验被直接
+ * 调用，这里再挡一次并给出单元号 + 分量名，避免把内核的 `INVALID_MODEL` 原文
+ * 原样抛给用户（原文有分量但没有"哪条规则"的上下文）。
  */
-function releaseFlags(element: AnalysisElement): { hinge1: boolean; hinge2: boolean } {
-  return {
-    hinge1: endIsHinge(element, 'i'),
-    hinge2: endIsHinge(element, 'j'),
-  }
+const RELEASE_BITS: Readonly<Record<ReleaseDof, number>> = {
+  ux: 1 << 0,
+  uy: 1 << 1,
+  uz: 1 << 2,
+  rx: 1 << 3,
+  ry: 1 << 4,
+  rz: 1 << 5,
 }
 
-/** 单个端部是否等价于 femrs 的球铰。 */
-function endIsHinge(element: AnalysisElement, end: 'i' | 'j'): boolean {
+/** 两端同时释放就构成机构的分量（与 IR 校验的 `MECHANISM_DOFS` 同一口径）。 */
+const DOUBLE_RELEASE_MECHANISM_DOFS: readonly ReleaseDof[] = ['ux', 'uy', 'uz', 'rx']
+
+/** 单元两端的 femrs 释放位掩码；非法组合显式失败。 */
+function releaseMasks(element: AnalysisElement): { releaseI: number; releaseJ: number } {
+  const releaseI = releaseMaskOf(element, 'i')
+  const releaseJ = releaseMaskOf(element, 'j')
+  for (const dof of DOUBLE_RELEASE_MECHANISM_DOFS) {
+    const bit = RELEASE_BITS[dof]
+    if ((releaseI & bit) !== 0 && (releaseJ & bit) !== 0) {
+      throw new Error(
+        `单元 ${element.id} 的 i、j 两端都释放了 ${dof}：` +
+          '两端同名平动（ux/uy/uz）或扭转（rx）释放使该方向两端都没有力边界，' +
+          '单元内部构成机构（内核报 INVALID_MODEL）。' +
+          '请只释放一端，或改用桁架单元 / 拆结点；两端弯曲释放（ry/rz）是允许的。',
+      )
+    }
+  }
+  return { releaseI, releaseJ }
+}
+
+/** 单个端的位掩码。未知分量显式失败——绝不能悄悄当成"没释放"。 */
+function releaseMaskOf(element: AnalysisElement, end: 'i' | 'j'): number {
   const released = element.releases?.[end]
-  if (released === undefined || released.length === 0) return false
-  const unique = new Set(released)
-  if (unique.size === 2 && unique.has('ry') && unique.has('rz')) return true
-  throw new Error(
-    `单元 ${element.id} 的 ${end} 端释放 [${released.join(', ')}] 无法用 femrs 表达：` +
-      `femrs 的 hinge 只提供「同时释放 ry 与 rz」的球铰（Releases3D::hinge），` +
-      `轴力与扭转 rx 仍传递，也没有只释放 ry 或只释放 rz 的开关。` +
-      `请把该端改成 ['ry', 'rz']（铰接处需要拆分结点），或去掉该端释放；` +
-      `单轴/扭转铰需要内核新增参数，不能在这里悄悄丢掉。`,
-  )
+  if (released === undefined || released.length === 0) return 0
+  let mask = 0
+  for (const dof of released) {
+    // 运行期防御：`releases` 可以来自外部 JSON（绕过类型检查），下标表取不到就是
+    // 未知分量；报出单元号、端与原文，而不是把 NaN 参与位运算变成 0。
+    const bit: number | undefined = (
+      RELEASE_BITS as Readonly<Record<string, number | undefined>>
+    )[dof]
+    if (bit === undefined) {
+      throw new Error(
+        `单元 ${element.id} 的 ${end} 端释放了未知分量 ${JSON.stringify(dof)}；` +
+          '可用值：ux/uy/uz（平动）、rx（扭转）、ry/rz（弯曲）。',
+      )
+    }
+    mask |= bit
+  }
+  return mask
 }
 
 /**

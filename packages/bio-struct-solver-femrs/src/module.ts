@@ -53,6 +53,27 @@ export interface FemrsStaticResult {
   readonly elementForceOffsets?: Uint32Array
   /** 单元编号（`Uint32Array`，顺序与内核 `Model::elements` 一致）。与端力同时出现或同时缺省。 */
   readonly elementIds?: Uint32Array
+  /**
+   * **逐单元端部位移**（CSR 式扁平数组，偏移见 `elementEndDisplacementOffsets`）。
+   *
+   * 与 `elementForces` 共用 `elementIds` 与同一套单元顺序：
+   * - `frame3d`：**局部坐标**下的 12 元组 `[u,v,w,rx,ry,rz] × 2`。被端部释放的
+   *   自由度上是**回代得到的真实端部位移** `u_b`（不是节点位移向量上的 0），
+   *   与"释放端力恒为 0"配套；画变形图/内力图必须用它（铰接节点转角不是物理量）；
+   * - 其它单元（壳 / Link / 桁架）：**全局节点分量**（与 `displacements` 在该单元
+   *   自由度上的分量相同）。
+   *
+   * **可选**：早于该出口的 femrs 产物没有这两个字段；它们与
+   * `elementEndDisplacementOffsets` **同时出现或同时缺省**。
+   */
+  readonly elementEndDisplacements?: Float64Array
+  /**
+   * 端部位移偏移量（`Uint32Array`，长度 = 单元数 + 1，首元素恒为 0）。
+   *
+   * 与 {@link elementEndDisplacements} 同时出现或同时缺省；通常与
+   * `elementForceOffsets` 相同（同一单元的自由度数）。
+   */
+  readonly elementEndDisplacementOffsets?: Uint32Array
 }
 
 /**
@@ -340,11 +361,14 @@ export interface FemrsModel {
    *
    *  - **默认 Timoshenko（含剪切变形）**：剪切面积缺省 `A_s = κ·A`
    *    （矩形 κ = 5/6），剪切模量 `G = E/(2(1+ν))`；扭转刚度 `GJ/L` 用**同一个** G。
-   *  - `hinge1` / `hinge2`：i / j 端是否**球铰**。内核只有
-   *    `Releases3D::hinge()` 一种端部释放形式，它释放 `ry` 与 `rz`
-   *    （绕局部 y / z 的弯曲转动），轴力与扭转仍传递
-   *    （`femrs/crates/fem-core/src/element/frame3d.rs`）。
-   *    没有"只释放 ry / 只释放 rz / 释放 rx"的开关。
+   *  - `hinge1` / `hinge2`：i / j 端是否**球铰**（旧语义）。它等价于释放
+   *    `ry` 与 `rz`（掩码 `0x30`），轴力与扭转仍传递。
+   *  - `releaseI` / `releaseJ`：i / j 端的 **6 位释放掩码**（bit 0..5 =
+   *    `ux,uy,uz,rx,ry,rz`，即轴力、两向剪力、扭矩、两向弯矩）。这是本版新增的
+   *    完整入口；与 `hinge1/hinge2` 同时给出时内核取**并集**。bio 适配层统一用
+   *    掩码表达释放，`hinge1/hinge2` 传 `false`。
+   *  - 机构限制：两端同时释放同名平动（`ux/uy/uz`）或扭转 `rx` → `INVALID_MODEL`；
+   *    两端弯曲释放允许；部分单元释放（梁端铰 + 柱刚接）允许。
    *  - `udlY` / `udlZ`：沿**局部 y / z** 方向的横向均布荷载，单位 **N/m**，
    *    正号沿局部轴正向。等效节点荷载见
    *    `femrs/crates/fem-core/src/element/frame3d.rs` 的 `local_equivalent_load`。
@@ -391,6 +415,8 @@ export interface FemrsModel {
     ojX?: number,
     ojY?: number,
     ojZ?: number,
+    releaseI?: number,
+    releaseJ?: number,
   ): void
   /**
    * 设置**沿杆长线性变化**的横向分布荷载（梯形 / 三角形）。
