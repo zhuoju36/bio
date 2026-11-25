@@ -2482,7 +2482,9 @@ function assertNoReleases(member: StructMember, why: string): void {
   }
   const present = (['i', 'j'] as const).some((end) => {
     const released: unknown = raw[end]
-    return Array.isArray(released) ? released.length > 0 : released !== undefined && released !== null
+    // 非数组（含 null / 字符串）同样算"写了释放"：静默当成没写会把坏字段
+    // 藏到求解阶段，甚至按刚接算完。
+    return Array.isArray(released) ? released.length > 0 : released !== undefined
   })
   if (!present) return
   throw new Error(
