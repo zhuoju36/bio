@@ -102,7 +102,8 @@ await wait(500)
 const deformation = await viewportText()
 note(`变形视图：colorbar=${deformation.colorbarDisplay}，notices=${JSON.stringify(deformation.notices.slice(0, 120))}`)
 expect(deformation.colorbarDisplay === 'block', '变形视图显示色标')
-expect(deformation.notices.includes('变形'), '变形视图 HUD 有结果说明（含「变形」）')
+expect(deformation.hud.includes('变形'), '变形视图 HUD 图例含「变形」（长说明已移除，色标保留）')
+  expect(!deformation.notices.includes('个结点按'), '变形云图不再写 HUD 长说明（P56 移除）')
 
 /* ── 3. 切「原始模型」：只有模型，无结果图层/色标/结果文字 ── */
 await clickPanelButton('原始模型')
@@ -126,7 +127,7 @@ const back = await viewportText()
 const backLabels = await ribbonLabels()
 expect(backLabels.includes('✓ 变形'), '切回后标题带 ✓ 变形', backLabels.join(' | '))
 expect(back.colorbarDisplay === 'block', '切回变形后色标恢复')
-expect(back.notices.includes('变形'), '切回变形后结果说明恢复')
+expect(back.hud.includes('变形'), '切回变形后 HUD 图例恢复')
 
 await page.screenshot({ path: resolve(SHOT, 'p53-02-back-to-deformation.png') })
 note('SHOT p53-02-back-to-deformation.png')
