@@ -1,0 +1,58 @@
+⓪ 轮廓面积 vs registry.compute().A（defaultValue 参数，shoelace 空腔相减）
+形状		轮廓面积		compute A		相对误差
+rect    	1.800000e-1	1.800000e-1	0.0000%
+PASS rect 轮廓面积相对误差 < 0.5%：0.0000%
+circle  	7.057234e-2	7.068583e-2	0.1606%
+PASS circle 轮廓面积相对误差 < 0.5%：0.1606%
+ring    	9.095991e-3	9.110619e-3	0.1606%
+PASS ring 轮廓面积相对误差 < 0.5%：0.1606%
+h       	1.170000e-2	1.170000e-2	0.0000%
+PASS h 轮廓面积相对误差 < 0.5%：0.0000%
+box     	1.160000e-2	1.160000e-2	0.0000%
+PASS box 轮廓面积相对误差 < 0.5%：0.0000%
+tee     	5.850000e-3	5.850000e-3	0.0000%
+PASS tee 轮廓面积相对误差 < 0.5%：0.0000%
+channel 	5.700000e-3	5.700000e-3	0.0000%
+PASS channel 轮廓面积相对误差 < 0.5%：0.0000%
+angle   	1.900000e-3	1.900000e-3	0.0000%
+PASS angle 轮廓面积相对误差 < 0.5%：0.0000%
+zed     	4.608000e-3	4.608000e-3	0.0000%
+PASS zed 轮廓面积相对误差 < 0.5%：0.0000%
+PASS polygon 没有 outline → null（原因码 polygon-needs-3-points）
+PASS composite 分区不足 → null（原因码 composite-needs-2-parts）：composite-needs-2-parts (actual=0)
+PASS 页面渲染出功能区
+PASS 截面定义对话框已打开
+① 新建矩形（blankSectionDraft 预填）
+PASS 矩形 b 预填 0.3 m：0.3
+PASS 矩形 h 预填 0.6 m：0.6
+PASS 矩形 SVG 轮廓已画
+PASS 矩形 1 条 contour：1
+PASS 矩形尺寸标注 b = 300 mm：截面形状预览 / u / v / b = 300 mm / h = 600 mm
+PASS 矩形尺寸标注 h = 600 mm
+PASS 矩形画出形心轴 u/v
+SHOT p55-01-rect-defaults.png
+② 矩形→实心圆→H 型钢（同名参数保留；H 的尺寸用 defaultValue）
+PASS H 的 h/b 预填 0.3 m：{"h":"0.3","b":"0.3","tw":"0.01","tf":"0.015","bb":"0.3","tb":"0.015"}
+PASS H 的 tw/tf 预填 10/15 mm：{"h":"0.3","b":"0.3","tw":"0.01","tf":"0.015","bb":"0.3","tb":"0.015"}
+PASS H 的 bb/tb 预填 300/15 mm：{"h":"0.3","b":"0.3","tw":"0.01","tf":"0.015","bb":"0.3","tb":"0.015"}
+PASS H 型钢 SVG 轮廓已画
+PASS H 型钢 1 条 contour：1
+PASS H 上翼缘标注 b = 300 mm
+PASS H 高度标注 h = 300 mm
+SHOT p55-02-h-defaults.png
+③ H 型钢→圆管（d=300、t=10 mm；外轮廓 + 内轮廓两条 contour）
+PASS 圆管 d 预填 0.3 m：0.3
+PASS 圆管 t 预填 0.01 m：0.01
+PASS 圆管 SVG 轮廓已画
+PASS 圆管 2 条 contour（外 + 内空腔）：2
+PASS 圆管宽/高都标 d = 300 mm
+SHOT p55-03-ring.png
+④ 清空圆管 d：参数不全占位
+PASS 缺参时显示占位
+PASS 占位文案为「参数不全，暂不预览」：参数不全，暂不预览
+PASS 缺参时不再保留一个错形状的 SVG
+SHOT p55-04-incomplete.png
+PASS 填回 d 后轮廓恢复（占位不是永久状态）
+⑤ 控制台错误 0 条
+PASS 浏览器控制台 0 错误
+⑥ 断言 37 条，失败 0 条；轮廓面积对拍 9 个形状全部 < 0.5%
