@@ -76,7 +76,35 @@ const api = {
 // 放在插件装配之前：它不依赖 profile/后端，先把架子画出来；真实命令由各插件
 // 通过同一个 `api.registerRibbonCommand` 陆续补上。接真实命令时删除
 // ribbon-skeleton.js 里对应的占位（或整个文件）。
-registerRibbonSkeleton(api)
+/** 24×24 齿轮图标：与 `ribbon-skeleton.js` 同一套画法（`currentColor` 跟随按钮态）。 */
+const SETTINGS_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
+  'M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>'
+
+/**
+ * 「设置」从左侧 ⚙ 迁到 Ribbon「文件」页最后的独立「系统」组。
+ *
+ * 为什么由宿主注册而不是插件：设置抽屉是平台外壳的能力（`shell.openSettings`），
+ * 不属于任何专业插件；放在「文件」页最后与 Office / SAP2000 的"文件 → 选项"
+ * 位置一致，也比左栏一个小图标更容易被用户找到。
+ *
+ * `group: 'system'` 是稳定 id（切语言不变），`groupLabel` 才负责显示；
+ * `order: 100` 排在导出组（60/70）之后，成为该页最后一个大按钮。
+ */
+api.registerRibbonCommand({
+  id: 'bio.file.settings',
+  title: () => t('settings.title'),
+  tab: 'file',
+  group: 'system',
+  groupLabel: '系统',
+  order: 100,
+  size: 'large',
+  icon: SETTINGS_ICON,
+  run: () => shell.openSettings(),
+})
 
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
 shell.registerSettingsSection(modelSettings)
