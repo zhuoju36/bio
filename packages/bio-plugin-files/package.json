@@ -1,0 +1,29 @@
+{
+  "name": "@zhuoju36/bio-plugin-files",
+  "version": "0.1.0",
+  "private": true,
+  "description": "文件管理器（只读）：右栏展示工作区目录与文件，不做任何写操作",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "client"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-i18n": "workspace:*"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}

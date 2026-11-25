@@ -1,0 +1,75 @@
+/**
+ * 文件管理器的客户端词条（命名空间 `files`）。
+ *
+ * 与 `bio-plugin-struct/client/messages.js` 同样的约定：中文是源、英文逐条
+ * 对应；路径、文件名与服务器返回的具体原因都是**数据**，通过 `{detail}`
+ * 占位符拼进句子，不作为固定词条翻译。
+ *
+ * ## 为什么 500 项上限写在文案里
+ *
+ * 截断提示是用户唯一能看见"这里还有内容没显示"的地方。写成"部分内容未显示"
+ * 会让人不知道上限是多少、也没法判断要不要去别处看；写明"前 500 项"与
+ * 服务端的 `WORKSPACE_FILES_MAX_ENTRIES` 同值，两边一起改。
+ */
+
+import { registerCatalog } from '@zhuoju36/bio-i18n'
+
+/** 文件管理器词条：locale → key → 文案。 */
+export const filesMessages = {
+  'zh-CN': {
+    // ── 面板与操作 ─────────────────────────────────────────────
+    'files.panel.title': '工作区',
+    'files.refresh': '刷新',
+    'files.loading': '加载中…',
+    'files.empty': '空目录',
+    'files.empty-folder': '（空文件夹）',
+    'files.readonly': '只读 · 不创建、不修改、不删除文件',
+    'files.list-label': '工作区文件列表',
+
+    // ── 错误与重试 ─────────────────────────────────────────────
+    'files.error': '读取失败',
+    'files.retry': '重试',
+    'files.error.outside': '路径越出工作区根目录：{detail}',
+    'files.error.not-directory': '这不是文件夹：{detail}',
+    'files.error.read-failed': '读取目录失败：{detail}',
+    'files.error.unknown': '未知错误：{detail}',
+
+    // ── 列表内容 ───────────────────────────────────────────────
+    'files.truncated': '仅显示前 500 项',
+    'files.kind.dir': '文件夹',
+    'files.kind.file': '文件',
+    'files.kind.other': '其它',
+    'files.size-label': '大小',
+    'files.time-label': '修改时间',
+    'files.expand': '展开',
+    'files.collapse': '收起',
+  },
+  'en-US': {
+    // needs-review: 机翻，等译者复核
+    'files.panel.title': 'Workspace',
+    'files.refresh': 'Refresh',
+    'files.loading': 'Loading…',
+    'files.empty': 'Empty folder',
+    'files.empty-folder': '(empty folder)',
+    'files.readonly': 'Read-only · files are never created, changed, or deleted',
+    'files.list-label': 'Workspace files',
+
+    'files.error': 'Read failed',
+    'files.retry': 'Retry',
+    'files.error.outside': 'Path is outside the workspace root: {detail}',
+    'files.error.not-directory': 'This is not a folder: {detail}',
+    'files.error.read-failed': 'Failed to read folder: {detail}',
+    'files.error.unknown': 'Unknown error: {detail}',
+
+    'files.truncated': 'Showing only the first 500 items',
+    'files.kind.dir': 'Folder',
+    'files.kind.file': 'File',
+    'files.kind.other': 'Other',
+    'files.size-label': 'Size',
+    'files.time-label': 'Modified',
+    'files.expand': 'Expand',
+    'files.collapse': 'Collapse',
+  },
+}
+
+registerCatalog('files', filesMessages)
