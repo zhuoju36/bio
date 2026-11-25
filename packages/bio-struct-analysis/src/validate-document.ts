@@ -17,6 +17,11 @@ import { validateValue } from '@zhuoju36/bio-core'
 import type { ValueSpec } from '@zhuoju36/bio-core'
 
 import { CASE_TYPE_LABELS } from './case-graph.ts'
+// 工况类型 → 求解能力类型（`solution: 'p-delta'` 与共旋路径的区分只此一份）。
+// 构件级能力边界（端部释放 / beta / offsets）必须按**实际求解路径**判，
+// 不能笼统地按"工况 type 是 nonlinear-static"一刀切。
+import { caseAnalysisType } from './model.ts'
+import type { AnalysisCase } from './model.ts'
 
 import {
   CASE_TYPES,
@@ -1721,9 +1726,37 @@ export function validateProjectDocument(
   // 构件级"非线性 / 共旋单元"检查需要模型级的代表类型：v4 里类型按工况，
   // 只要**任一**工况是非线性静力，塑性铰 / beta / offsets 的兼容性就按非线性口径查。
   const declaredCaseTypes = new Set<CaseType>()
+  /**
+   * 会把端部释放 fail-closed 的路径（按**实际求解路径**判，不按工况 type 一刀切）：
+   *  - 共旋单元：`solution: 'standard'` 的 nonlinear-static 与 arc-length；
+   *  - 施工阶段：staged 建模器没有铰参数。
+   *
+   * P-Δ（`solution: 'p-delta'`）与位移控制用的是**线性 frame3d**，释放入口存在；
+   * 混合释放由内核 fail-closed（IR 层也有对应说明），文档层不重复拒绝。
+   */
+  let releaseFailClosedPath: 'nonlinear' | 'staged' | undefined
   for (const loadCase of loadCases) {
     const type: unknown = loadCase['type']
-    if (includesValue(CASE_TYPES, type)) declaredCaseTypes.add(type)
+    if (!includesValue(CASE_TYPES, type)) continue
+    declaredCaseTypes.add(type)
+    if (type === 'staged-construction') {
+      releaseFailClosedPath = 'staged'
+      continue
+    }
+    try {
+      // 断言说明：上面已确认 type 是合法 CaseType；这里只读 type/solution，
+      // spec 的完整形状由本函数后面的工况参数检查负责。畸形 spec 会抛，
+      // 落到 catch——不猜"多半是 linear"，静默放行释放才是危险方向。
+      const path = caseAnalysisType(loadCase as unknown as AnalysisCase)
+      if (
+        (path === 'nonlinear-static' || path === 'arc-length') &&
+        releaseFailClosedPath === undefined
+      ) {
+        releaseFailClosedPath = 'nonlinear'
+      }
+    } catch {
+      // spec 畸形：工况参数检查会报 error；这里不抢先失败。
+    }
   }
   const analysisType: string =
     declaredCaseTypes.has('nonlinear-static') ? 'nonlinear-static' : 'linear'
@@ -2632,10 +2665,11 @@ export function validateProjectDocument(
         // 非线性 / 施工阶段：内核的共旋 / 塑性铰 / staged 单元都没有释放参数。
         // 文档层先拦（错误码与 IR 的 `element-release-in-nonlinear` 同义），
         // 派生与适配层再各挡一次——三道闸都保留，任何一道被绕过都不会静默按刚接算。
-        if (hasAnyRelease && (declaredCaseTypes.has('nonlinear-static') || declaredCaseTypes.has('staged-construction'))) {
-          const path = declaredCaseTypes.has('staged-construction')
-            ? '施工阶段分析（staged-construction）'
-            : '几何非线性分析（nonlinear-static / arc-length）'
+        if (hasAnyRelease && releaseFailClosedPath !== undefined) {
+          const path =
+            releaseFailClosedPath === 'staged'
+              ? '施工阶段分析（staged-construction）'
+              : '几何非线性分析（nonlinear-static / arc-length）'
           add(
             'member-release-in-nonlinear',
             `${memberReleaseSubject.subject} 带端部释放，但本次是${path}：` +

@@ -3614,6 +3614,21 @@ test('端部释放：几何非线性 → error（共旋单元没有释放入口�
   assert.match(issue?.message ?? '', /会被派生合并/)
 })
 
+test('端部释放：P-Δ（solution: p-delta）走线性 frame3d，不按共旋路径拒绝', () => {
+  const base = baseDocument()
+  const doc = imported({
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, releases: { i: ['ry', 'rz'] } } : member,
+    ),
+    loadCases: [...base.loadCases, nonlinearAnalysisCase('standard', { solution: 'p-delta' })],
+  })
+  assert.equal(
+    codeCount(doc, 'member-release-in-nonlinear'),
+    0,
+    'P-Δ 用线性 frame3d + K_g，释放入口存在；混合释放由内核 fail-closed，不在文档层一刀切',
+  )
+})
+
 test('端部释放：不升 formatVersion，v4 文档写出 → 读回仍是同一份释放', () => {
   const doc = withFirstMember({ releases: { i: ['ry', 'rz'] } })
   assert.equal(doc.formatVersion, 4, 'releases 是可选字段，不升格式版本')
