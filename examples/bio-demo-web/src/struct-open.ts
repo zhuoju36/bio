@@ -56,6 +56,15 @@ export type OpenMode = 'strict' | 'editable'
 export interface OpenRequestBody {
   readonly document?: unknown
   readonly mode?: unknown
+  /**
+   * 这份文档属于哪个工作区（可选）。
+   *
+   * `openRequest` 不用它做任何判定；HTTP 层读出来交给 `DocumentSession`，
+   * 让 `/api/state` 与 `/api/workspace/save` 知道"工作台里现在打开的是哪个
+   * 工作区"。没有它时旧行为不变（夹具按 guid 认，其它文档沿用上一次归属）。
+   * 类型是 `unknown`：它来自 JSON，由 HTTP 层校验后再用。
+   */
+  readonly workspace?: unknown
 }
 
 /** 打开成功。`ok: true` 让调用方（与测试）不必用 HTTP 状态码做判别。 */

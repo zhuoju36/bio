@@ -48,11 +48,17 @@ import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult } from '@zhuoju36/bio-struct-model'
 
+import { loadProjectDocument } from './document.ts'
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import type { WorkspaceInfo } from './model.ts'
+import {
+  WorkspaceProjectError,
+  isProjectWorkspaceId,
+  readProjectWorkspace,
+} from './workspace-projects.ts'
 
-/** 文档来源：工作台里的文档（生成/编辑而来）或演示夹具。 */
-export type DocumentOrigin = 'workbench' | 'fixture'
+/** 文档来源：工作台里的文档（生成/编辑而来）、演示夹具，或磁盘项目。 */
+export type DocumentOrigin = 'workbench' | 'fixture' | 'workspace'
 
 /**
  * 工作台当前文档的**只读出口**（`ctx.structAnalysis` 的结构子集）。
@@ -88,8 +94,13 @@ export class DocumentUnavailableError extends Error {
 export class UnknownWorkspaceError extends Error {
   override readonly name = 'UnknownWorkspaceError'
 
-  constructor(workspace: string) {
-    super(`未知工作区：${workspace}`)
+  /**
+   * `message` 可选：磁盘工作区有更具体的原因（目录不存在 / 缺 project.json /
+   * 路径非法），直接透出比统一改写成「未知工作区」更可操作；状态码仍是 400
+   * （请求里的 id 不对），所以错误类型保持一致。
+   */
+  constructor(workspace: string, message?: string) {
+    super(message ?? `未知工作区：${workspace}`)
   }
 }
 
@@ -143,6 +154,7 @@ export function readWorkbenchDocument(
 export function currentDocument(
   ctx: WorkbenchDocumentContext | undefined,
   workspace: string | undefined,
+  workspaceRoot?: string,
 ): CurrentDocumentSnapshot {
   const document = readWorkbenchDocument(ctx)
   if (document !== undefined) return { document, origin: 'workbench' }
@@ -154,12 +166,43 @@ export function currentDocument(
     )
   }
 
+  if (isProjectWorkspaceId(workspace)) {
+    return { document: readDiskProjectDocument(workspace, workspaceRoot), origin: 'workspace' }
+  }
+
   // 夹具路径的"未知工作区"由 `buildWorkspace` 给出（消息与既有接口一致）。
   if (!listWorkspaces().some((item) => item.id === workspace)) {
     throw new UnknownWorkspaceError(workspace)
   }
   const fixture = buildWorkspace(workspace)
   return { document: fixture.document, origin: 'fixture' }
+}
+
+/**
+ * 读磁盘项目并过版本门。
+ *
+ * 根目录缺失时把 `WorkspaceProjectError` 翻成 `UnknownWorkspaceError`：从端点
+ * 角度这是"请求里的 id 在当前配置下不可解析"，应转 400 而不是 500。
+ */
+function readDiskProjectDocument(
+  workspace: string,
+  workspaceRoot: string | undefined,
+): ProjectDocument {
+  if (workspaceRoot === undefined) {
+    throw new UnknownWorkspaceError(
+      workspace,
+      '磁盘工作区需要工作区根目录（BIO_WORKSPACE_DIR）；当前调用没有提供根目录。',
+    )
+  }
+  try {
+    const loaded = readProjectWorkspace(workspaceRoot, workspace)
+    return loadProjectDocument(loaded.raw).document
+  } catch (error) {
+    if (error instanceof WorkspaceProjectError) {
+      throw new UnknownWorkspaceError(workspace, error.message)
+    }
+    throw error
+  }
 }
 
 /* ─────────────────────────── 工作区归属 ─────────────────────────── */
@@ -276,9 +319,12 @@ export class DocumentSession {
       this.#active = { workspaceId: fixtureWorkspace, origin: 'fixture' }
       return
     }
+    const resolvedWorkspaceId = workspaceId ?? this.#active?.workspaceId
     this.#active = {
-      workspaceId: workspaceId ?? this.#active?.workspaceId,
-      origin: 'workbench',
+      workspaceId: resolvedWorkspaceId,
+      // 磁盘项目是新的来源值：它既不是演示夹具，也不是"不知道属于哪个工作区的
+      // 工作台文档"。会话里记对，撤销恢复后才能继续被 /api/state 认成同一项目。
+      origin: isProjectWorkspaceId(resolvedWorkspaceId) ? 'workspace' : 'workbench',
     }
   }
 
@@ -290,7 +336,11 @@ export class DocumentSession {
    * - 打开的是**另一份文档** → 把旧文档记成撤销点（生成后 Ctrl+Z 用）；
    * - **同一份文档**被重新打开 → 不动撤销点：重开不该吃掉上一次真正的撤销。
    */
-  recordOpen(previous: ProjectDocument | undefined, opened: ProjectDocument): void {
+  recordOpen(
+    previous: ProjectDocument | undefined,
+    opened: ProjectDocument,
+    workspaceId?: string,
+  ): void {
     if (this.isFixtureDocument(opened)) {
       // 切工作区 = 换场景：两栈都清（旧文档的编辑不能"撤"到新工作区里）。
       this.clearUndo()
@@ -303,7 +353,7 @@ export class DocumentSession {
       this.#editUndo.length = 0
       this.captureUndo(previous)
     }
-    this.noteOpened(opened)
+    this.noteOpened(opened, workspaceId)
   }
 
   /** 把 `previous` 记为撤销点（生成替换前调用）。 */
@@ -413,7 +463,14 @@ export function resolveCurrentDocument(
   workspace: string,
   sections: Readonly<Record<string, string>> = {},
   session?: DocumentSession,
+  workspaceRoot?: string,
 ): ResolvedDocument {
+  // 磁盘项目走单独一条：列表信息来自目录名（发现口径），正文来自 project.json。
+  // 必须放在夹具查表之前——`fs:` 永远不可能出现在夹具列表里。
+  if (isProjectWorkspaceId(workspace)) {
+    return resolveDiskProjectDocument(ctx, workspace, session, workspaceRoot)
+  }
+
   const info = listWorkspaces().find((item) => item.id === workspace)
   if (info === undefined) throw new UnknownWorkspaceError(workspace)
 
@@ -445,5 +502,70 @@ export function resolveCurrentDocument(
     origin: 'fixture',
     info,
     derived: fixture.derived,
+  }
+}
+
+/**
+ * 磁盘项目的"当前文档"：与夹具同一条优先级（工作台当前文档优先，其次磁盘
+ * 文件），但**列表信息**始终来自目录（`name` = 目录名，`description` = 相对
+ * 路径），不从 project.json 的 `name` 猜——否则改文档名会悄悄改左栏文字。
+ *
+ * 工作台里已有这份项目文档时不再读盘：用户在界面上编辑后，画布/面板读的必须
+ * 是内存里的工作台文档，否则每次 `/api/state` 都会把未保存的修改"变回"磁盘
+ * 版本。归属由 `DocumentSession` 判定，规则与夹具完全一致。
+ */
+function resolveDiskProjectDocument(
+  ctx: WorkbenchDocumentContext | undefined,
+  workspace: string,
+  session: DocumentSession | undefined,
+  workspaceRoot: string | undefined,
+): ResolvedDocument {
+  if (workspaceRoot === undefined) {
+    throw new UnknownWorkspaceError(
+      workspace,
+      '磁盘工作区需要工作区根目录（BIO_WORKSPACE_DIR）；当前调用没有提供根目录。',
+    )
+  }
+
+  let loaded
+  try {
+    loaded = readProjectWorkspace(workspaceRoot, workspace)
+  } catch (error) {
+    if (error instanceof WorkspaceProjectError) {
+      throw new UnknownWorkspaceError(workspace, error.message)
+    }
+    throw error
+  }
+  const info: WorkspaceInfo = loaded.info
+
+  const document = readWorkbenchDocument(ctx)
+  if (document !== undefined && (session === undefined || session.originFor(workspace) !== undefined)) {
+    let derived: DerivationResult
+    try {
+      derived = StructModelStore.from(document).derive()
+    } catch (error) {
+      throw new Error(
+        `结构工作台当前文档无法派生，视口几何/求解不可用：${messageOf(error)}`,
+        { cause: error },
+      )
+    }
+    return {
+      document,
+      // 磁盘项目恒报 'workspace'：哪怕正文取自工作台内存，它仍是这个磁盘项目的
+      // 当前状态，不应该被界面当成"来路不明的工作台文档"。
+      origin: 'workspace',
+      info,
+      derived,
+    }
+  }
+
+  const gate = loadProjectDocument(loaded.raw)
+  const derived = StructModelStore.from(gate.document).derive()
+  return {
+    document: gate.document,
+    origin: 'workspace',
+    info,
+    derived,
+    ...(gate.migratedFrom === undefined ? {} : { migratedFrom: gate.migratedFrom }),
   }
 }

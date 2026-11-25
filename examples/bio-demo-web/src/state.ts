@@ -118,6 +118,8 @@ export interface StateResponse {
 export interface StateContext {
   readonly workbench?: WorkbenchDocumentContext
   readonly session?: DocumentSession
+  /** 磁盘工作区根目录（`fs:` id 只能相对它解析）；夹具路径不需要。 */
+  readonly workspaceRoot?: string
 }
 
 /** `props[key]` 读成有限数字；缺失 / 形状不对时用 `fallback`。 */
@@ -226,7 +228,13 @@ export function buildStateResponse(
   sections: Readonly<Record<string, string>> = {},
   context: StateContext = {},
 ): StateResponse {
-  const resolved = resolveCurrentDocument(context.workbench, workspaceId, sections, context.session)
+  const resolved = resolveCurrentDocument(
+    context.workbench,
+    workspaceId,
+    sections,
+    context.session,
+    context.workspaceRoot,
+  )
   const { document, derived, info } = resolved
   const analysis = derived.model
 

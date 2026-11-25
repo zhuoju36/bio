@@ -190,6 +190,10 @@ export interface SolveContext {
    * 达成一致。省略时按"工作台有文档就用它"的简单规则（测试/单进程调用）。
    */
   readonly session?: DocumentSession
+  /**
+   * 磁盘工作区根目录：`fs:<相对路径>` 只能相对它解析。夹具/显式文档不需要。
+   */
+  readonly workspaceRoot?: string
 }
 
 /** 求解前的输入：文档 + 供界面显示的 IR。 */
@@ -258,6 +262,7 @@ function resolveInput(
   service: StructAnalysisService,
   request: SolveRequest,
   session: DocumentSession | undefined,
+  workspaceRoot: string | undefined,
 ): ResolvedInput {
   if (request.document !== undefined) {
     const loaded = loadProjectDocument(request.document)
@@ -280,6 +285,7 @@ function resolveInput(
     workspace,
     request.sections ?? {},
     session,
+    workspaceRoot,
   )
   return {
     workspaceId: resolved.info.id,
@@ -304,7 +310,7 @@ export async function solveRequest(
   request: SolveRequest = {},
   context: SolveContext = {},
 ): Promise<SolveResponse> {
-  const input = resolveInput(service, request, context.session)
+  const input = resolveInput(service, request, context.session, context.workspaceRoot)
 
   // 求解入口**不**支持宽松打开：坏文档在这里就该被拒绝，不能"先打开再算"。
   // 但调用方可能显式传了 `mode: 'editable'`（例如复用了编辑端的请求体）；

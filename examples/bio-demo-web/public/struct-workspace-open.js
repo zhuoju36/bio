@@ -320,14 +320,24 @@ export function createWorkspaceOpener(options) {
     }
   }
 
-  /** POST 打开；返回 `{ opened, issues }` 或 `{ error, issues }`（不抛）。 */
-  async function openDocument(document) {
+  /**
+   * POST 打开；返回 `{ opened, issues }` 或 `{ error, issues }`（不抛）。
+   *
+   * `workspaceId` 一并提交：服务端据此把这份文档登记为"当前工作区"的文档。
+   * 没有它时（旧宿主）旧行为不变——夹具按 guid 认，其它文档沿用上一次归属。
+   * 磁盘项目必须靠它，否则 `/api/workspace/save` 不知道写回哪个目录。
+   */
+  async function openDocument(document, workspaceId) {
     if (typeof fetchImpl !== 'function') return { error: '当前环境没有 fetch，无法打开文档', issues: [] }
     try {
       const response = await fetchImpl(openUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ document, mode }),
+        body: JSON.stringify({
+          document,
+          mode,
+          ...(typeof workspaceId === 'string' && workspaceId !== '' ? { workspace: workspaceId } : {}),
+        }),
       })
       let payload = null
       try {
@@ -387,7 +397,10 @@ export function createWorkspaceOpener(options) {
     }
 
     // ② 交给工作台打开（拿不到正文就跳过：不拿摘要去撞一次注定 400 的请求）
-    const openResult = read.document === undefined ? { error: null, issues: [] } : await openDocument(read.document)
+    const openResult =
+      read.document === undefined
+        ? { error: null, issues: [] }
+        : await openDocument(read.document, workspaceId)
     const openError = openResult.error ?? null
     /** @type {readonly unknown[]} */
     const issues = Array.isArray(openResult.issues) ? openResult.issues : []
