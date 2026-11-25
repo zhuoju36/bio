@@ -330,6 +330,27 @@ export function formatGlobalOffsetPreview(global) {
 export const SUPPORT_EDIT_ENDPOINT = '/api/struct/restraints'
 
 /**
+ * 「模型几何变了」的跨插件窗口事件（工作台 → 结构视口）。
+ *
+ * 视口的节点/构件/支座来自 `/api/state`，与工作台快照是**两条通道**；属性面板
+ * 改完支座轴后如果不广播，树里已经是新值、画布上的三轴箭头却要等下次打开工作区
+ * 才出现。事件只让视口**重拉几何**（`store.refreshGeometry`，不自动重新求解，
+ * 编辑不自动重算的边界不变），与新画构件/删除后视口自己的刷新同一语义。
+ */
+export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
+
+/** 广播几何变化（Node 测试没有 window 时安静跳过）。 */
+function broadcastGeometryChanged() {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  const detail = { reason: 'support-axes' }
+  const event =
+    typeof CustomEvent === 'function'
+      ? new CustomEvent(GEOMETRY_CHANGED_EVENT, { detail })
+      : new Event(GEOMETRY_CHANGED_EVENT)
+  window.dispatchEvent(event)
+}
+
+/**
  * 预设 → 固定掩码的**只读镜像**（浏览器插件是服务端原样下发的 ESM，import 不到
  * `@zhuoju36/bio-struct-analysis`；与 `offsets-local.js` 同一理由）。
  * `test/properties-axes.test.js` 与服务端 `SUPPORT_PRESET_FIXED` 对拍，漂移先红。
@@ -563,7 +584,13 @@ export function buildSupportAxes(support) {
           : t('workbench.properties.axes.invalid'),
     currentRows: custom ? formatSupportAxesRows(axes) : [],
     directionTexts: supportAxesDirectionTexts(axes),
-    alphaText: supportAxesAlphaText(axes),
+    // 无轴 = 全局基，方位角 0°（用户看到的初值就是"当前方向"）；
+    // 轴坏掉时留空，不把"读不出来"装成 0°。
+    alphaText: custom
+      ? supportAxesAlphaText(axes)
+      : axes === undefined
+        ? supportAxesAlphaText(GLOBAL_AXES)
+        : '',
     invalid,
     linearOnlyNote: t('workbench.properties.axes.linear-only'),
   }
@@ -1632,7 +1659,7 @@ const ORIENTATION_NOTE_STYLE =
 
 /** 局部轴编辑器的样式（与 β/偏心行同一视觉密度：窄输入、等宽数字）。 */
 const SUPPORT_AXES_INPUT_STYLE =
-  'width:11ch;margin:0 2px 0 0;padding:1px 4px;border:1px solid #3f5163;border-radius:3px;' +
+  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid #3f5163;border-radius:3px;' +
   'background:#1b2530;color:#d7e2ec;font:11px ui-monospace,monospace;'
 const SUPPORT_AXES_ROW_STYLE = 'display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin:2px 0;'
 const SUPPORT_AXES_PREVIEW_STYLE =
@@ -1805,6 +1832,8 @@ function createSupportAxesController(axesEdit, view) {
         return
       }
       setStatus(t('workbench.properties.axes.saved'), 'info')
+      // 视口的三轴箭头来自 /api/state；通知它重拉几何（不自动重算）。
+      broadcastGeometryChanged()
       view?.refresh?.()
     } finally {
       submitting = false
@@ -1828,6 +1857,7 @@ function createSupportAxesController(axesEdit, view) {
         return
       }
       setStatus(t('workbench.properties.axes.cleared'), 'info')
+      broadcastGeometryChanged()
       view?.refresh?.()
     } finally {
       submitting = false
@@ -1839,10 +1869,13 @@ function createSupportAxesController(axesEdit, view) {
     clear,
     bindDirection(index, element) {
       refs.direction[index] = element
+      // 初值 = 文档当前轴（无轴时全局基），用户能直接看到"现在是什么"。
+      element.value = axesEdit.directionTexts[index]
       bindInput(element, onDirectionInput)
     },
     bindAlpha(element) {
       refs.alpha = element
+      element.value = axesEdit.alphaText
       bindInput(element, onAlphaInput)
     },
     bindPreview(index, element) {
@@ -1863,6 +1896,11 @@ function renderSupportAxesEditor(axesEdit, view) {
   const directionRow = h(
     'div',
     { class: 'bio-support-axes-direction', style: SUPPORT_AXES_ROW_STYLE },
+    h(
+      'span',
+      { style: 'color:#8fa9c0;font-size:10.5px;margin-right:4px' },
+      t('workbench.properties.axes.direction-label'),
+    ),
     ...AXIS_NAMES.flatMap((name, index) => [
       h('span', { class: 'bio-support-axes-axis', style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, name),
       h('input', {
@@ -1904,55 +1942,72 @@ function renderSupportAxesEditor(axesEdit, view) {
     {
       class: 'bio-support-axes',
       dataset: { role: 'support-axes' },
-      style: 'margin-top:10px;padding-top:8px;border-top:1px solid #2c3a48',
+      style: 'margin-top:6px;padding-top:6px;border-top:1px solid #2c3a48',
     },
-    h('p', { style: SUBHEADING_STYLE }, t('workbench.properties.axes.title')),
+    h(
+      'p',
+      { style: 'margin:0 0 2px;color:#cfe0ef;font-size:12px;font-weight:600' },
+      t('workbench.properties.axes.title'),
+    ),
+    // 属性面板分区体的 max-height 是 240px（生物外壳的堆叠布局），所以这里
+    // 刻意用紧凑行距：当前状态三行 + 输入 + 草稿三行 + 提示 + 按钮要**一屏**
+    // 放得下，否则用户滚动才看得到「应用 / 清除」。
     h(
       'div',
-      { class: 'bio-support-axes-current', dataset: { role: 'support-axes-current' } },
+      {
+        class: 'bio-support-axes-current',
+        dataset: { role: 'support-axes-current' },
+        style: 'color:#a9c3d8;font-size:10.5px;line-height:1.3',
+      },
+      // 标签与第一行同一行排（面板分区体只有 240px 高，省一行就能让按钮进视野）。
       h(
-        'span',
-        { style: 'color:#a9c3d8;font-size:11px', dataset: { role: 'axes-current-label' } },
-        axesEdit.currentLabel,
+        'div',
+        null,
+        h('span', { dataset: { role: 'axes-current-label' } }, axesEdit.currentLabel),
+        axesEdit.currentRows.length === 0 ? '' : `  ${axesEdit.currentRows[0]}`,
       ),
-      ...axesEdit.currentRows.map((line) =>
+      ...axesEdit.currentRows.slice(1).map((line) =>
         h(
           'div',
           {
             class: 'bio-support-axes-current-row',
-            style: 'color:#a9c3d8;font:11px ui-monospace,monospace;line-height:1.5',
+            style: 'color:#a9c3d8;font:10.5px ui-monospace,monospace;line-height:1.3',
           },
           line,
         ),
       ),
       axesEdit.invalid
         ? h(
-            'p',
-            { style: ORIENTATION_NOTE_STYLE, dataset: { role: 'axes-current-invalid' } },
+            'div',
+            { style: 'color:#d8b46a', dataset: { role: 'axes-current-invalid' } },
             t('workbench.properties.axes.invalid-stored'),
           )
         : null,
     ),
-    h(
-      'p',
-      { style: ORIENTATION_HINT_STYLE },
-      t('workbench.properties.axes.direction-hint'),
-    ),
     directionRow,
     alphaRow,
     h(
-      'p',
-      { style: ORIENTATION_HINT_STYLE },
+      'div',
+      {
+        style: 'margin:4px 0 1px;color:#8fa9c0;font-size:10.5px;line-height:1.3',
+      },
       t('workbench.properties.axes.generated-hint'),
     ),
     h(
       'div',
-      { class: 'bio-support-axes-preview', style: SUPPORT_AXES_PREVIEW_STYLE, dataset: { role: 'axes-preview' } },
+      {
+        class: 'bio-support-axes-preview',
+        style: SUPPORT_AXES_PREVIEW_STYLE + 'padding:3px 5px;font-size:10.5px;line-height:1.3',
+        dataset: { role: 'axes-preview' },
+      },
       ...previewRows,
     ),
     h(
       'p',
-      { style: ORIENTATION_WARNING_STYLE, dataset: { role: 'axes-linear-only' } },
+      {
+        style: 'margin:3px 0 0;color:#d8b46a;font-size:10.5px;line-height:1.3',
+        dataset: { role: 'axes-linear-only' },
+      },
       axesEdit.linearOnlyNote,
     ),
     h(

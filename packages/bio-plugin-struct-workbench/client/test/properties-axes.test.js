@@ -413,7 +413,12 @@ test('编辑器：与当前值相同（跟随全局 + 默认输入）不写文�
 
 test('编辑器：挂载后区里写出"只支持线性静力"的提示', () => {
   const view = editableView(supportDocument(FIXED_SUPPORT))
-  const { byRole, root } = mountProperties(view)
+  const { byField, byRole, root } = mountProperties(view)
+  // 输入框初值 = 文档当前轴（无轴时全局基），不是空框：否则"应用"会先判非法。
+  assert.equal(byField('support-axes-x').value, '1')
+  assert.equal(byField('support-axes-y').value, '0')
+  assert.equal(byField('support-axes-z').value, '0')
+  assert.equal(byField('support-axes-alpha').value, '0')
   assert.match(byRole('axes-linear-only').textContent, /线性静力/)
   assert.match(vnodeText(renderProperties(view)), /局部坐标轴/)
   // 当前状态必须可见：跟随全局。
