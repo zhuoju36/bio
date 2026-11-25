@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { setLocale, translate } from './i18n.js'
+import { structMessages } from './messages.js'
 import {
   RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_FORCE,
@@ -501,10 +502,11 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
   )
 })
 
-/* ─────────────────────────── 「结果」页 8 条视图命令 ─────────────────────────── */
+/* ─────────────────────────── 「结果」页 9 条视图命令 ─────────────────────────── */
 
-/** 8 个结果视图：[命令 id, store 枚举, 按钮标题]（顺序即 order 10–80）。 */
+/** 9 个结果视图：[命令 id, store 枚举, 按钮标题]（顺序即 order 9–80）。 */
 const RESULT_VIEW_COMMANDS = [
+  ['struct.result.none', 'none', '原始模型'],
   ['struct.result.deformation', 'deformation', '变形'],
   ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
   ['struct.result.moment-mz', 'momentZ', '弯矩 M_z'],
@@ -530,11 +532,12 @@ function createResultStore(initial = 'deformation') {
 
 const resultTitleOf = titleOf
 
-test('结果视图：8 条命令注册，id / tab / group / order 与用户裁决一致', () => {
+test('结果视图：9 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 10, '8 个视图 + 结果表 + 报告占位')
+  assert.equal(byId.size, 11, '9 个视图 + 结果表 + 报告占位')
   const expected = [
+    ['struct.result.none', RESULT_GROUP_DEFORMATION, 9],
     ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],
     ['struct.result.moment-my', RESULT_GROUP_FORCE, 20],
     ['struct.result.moment-mz', RESULT_GROUP_FORCE, 21],
@@ -544,11 +547,13 @@ test('结果视图：8 条命令注册，id / tab / group / order 与用户裁�
     ['struct.result.torsion', RESULT_GROUP_FORCE, 25],
     ['struct.result.stress', RESULT_GROUP_STRESS, 30],
   ]
-  for (const [index, [id, group, order]] of expected.entries()) {
+  for (const [id, group, order] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少结果视图命令 ${id}`)
     // 按钮标题就是用户裁决的文案（分量在视图表里，run 的枚举在下一组测试里钉住）。
-    assert.equal(resultTitleOf(command), order === 10 ? '✓ 变形' : RESULT_VIEW_COMMANDS[index][2])
+    // 夹具 store 初始视图是 deformation，所以只有「变形」带 ✓。
+    const [, view, label] = RESULT_VIEW_COMMANDS.find(([commandId]) => commandId === id)
+    assert.equal(resultTitleOf(command), view === 'deformation' ? `✓ ${label}` : label)
     assert.equal(command.tab, RESULT_TAB)
     assert.equal(command.group, group)
     assert.equal(command.order, order)
@@ -594,6 +599,26 @@ test('结果视图：标题随当前视图变化（✓ 前缀），点击调 set
   assert.equal(store.resultView, 'stress')
 })
 
+test('原始模型：切到 none 后 store.resultView 为 none、标题加 ✓；切回变形恢复', () => {
+  const store = createResultStore('deformation')
+  const commands = createResultCommands({ store })
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  const none = byId.get('struct.result.none')
+  const deformation = byId.get('struct.result.deformation')
+
+  assert.equal(resultTitleOf(none), '原始模型')
+  assert.equal(none.run(), '结果视图：原始模型')
+  assert.equal(store.resultView, 'none', '点「原始模型」必须落到 store 的 none 枚举')
+  assert.equal(resultTitleOf(none), '✓ 原始模型')
+  assert.equal(resultTitleOf(deformation), '变形')
+
+  // 其它视图切回正常：✓ 只会出现在当前视图上。
+  assert.equal(deformation.run(), '结果视图：变形')
+  assert.equal(store.resultView, 'deformation')
+  assert.equal(resultTitleOf(deformation), '✓ 变形')
+  assert.equal(resultTitleOf(none), '原始模型')
+})
+
 test('resultViewTitle：当前视图加 ✓ 前缀，不是禁用态', () => {
   assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'momentZ'), '✓ 弯矩 M_z')
   assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'deformation'), '弯矩 M_z')
@@ -623,17 +648,33 @@ test('i18n：分组标题随语言变化，但 group 稳定 id 不变（切语�
   assert.deepEqual(commands.map((command) => command.group), before)
 })
 
+test('i18n：原始模型的三个词条中英都在（缺英文会让界面漏字）', () => {
+  // 词条 key 与取值同源：messages.js 是唯一来源，功能区/设置/视口都只引 key。
+  for (const key of [
+    'struct.result.none',
+    'struct.settings.resultView.none',
+    'struct.viewport.view.none',
+  ]) {
+    assert.equal(typeof structMessages['zh-CN'][key], 'string', `${key} 缺中文词条`)
+    assert.equal(typeof structMessages['en-US'][key], 'string', `${key} 缺英文词条`)
+    assert.notEqual(structMessages['zh-CN'][key], '')
+    assert.notEqual(structMessages['en-US'][key], '')
+  }
+})
+
 test('i18n：英文下结果视图标题保留 ✓ 与单位符号，切回中文恢复', () => {
   const store = createResultStore('momentY')
   const commands = createResultCommands({ store })
   const byId = new Map(commands.map((command) => [command.id, command]))
   const moment = byId.get('struct.result.moment-my')
   const deformation = byId.get('struct.result.deformation')
+  const none = byId.get('struct.result.none')
 
   setLocale('en-US')
   try {
     assert.equal(titleOf(moment), '✓ Bending M_y', '✓ 勾选态保留，M_y 是符号不翻译')
     assert.equal(titleOf(deformation), 'Deformed')
+    assert.equal(titleOf(none), 'Undeformed model')
   } finally {
     setLocale('zh-CN')
   }

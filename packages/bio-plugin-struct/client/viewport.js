@@ -323,6 +323,7 @@ const GIZMO_MARGIN = 14
  * （`struct.result.momentY` 等）——切语言后 HUD 里的"暂无结果"也要变。
  */
 const VIEW_LABEL_KEYS = Object.freeze({
+  none: 'struct.viewport.view.none',
   deformation: 'struct.viewport.view.deformation',
   stress: 'struct.viewport.view.stress',
   mode: 'struct.viewport.view.mode',
@@ -2478,6 +2479,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // `rebuildModeShape` 自己写「暂无振型数据」并给出原因。
         const drawn = rebuildModeShape()
         wireFrame = drawn?.wire ?? null
+      } else if (!L.hasResultOverlay(store.resultView)) {
+        // 原始模型（`none`）：清空所有结果图层与色标数据，**不写任何提示**。
+        // 用户是主动选择"只看未变形的模型"（SAP2000: Show Undeformed Shape），
+        // 模型本身可看，不需要"暂无结果"来解释。原构形由 updateVisibility
+        // 保持可见（它只会在变形/振型视图里被隐藏），选择/拾取/树联动走几何，
+        // 与本分支无关。屈曲提示也在下面按 hasResultOverlay 跳过。
+        cloudValues = null
       } else if (store.solution === null) {
         // 无结果也允许切视图（Ribbon 不禁用）：明确说"暂无结果"，不画空场景。
         const view = store.resultView
@@ -2518,9 +2526,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       // 屈曲：当前契约 `buckling` 只有因子、没有模态向量，不单独做视图；
-      // 只要数据在就说明"为什么没有屈曲模态图"，不静默。
-      const bucklingText = bucklingNote(store.buckling)
-      if (bucklingText !== null) notes.results.push(bucklingText)
+      // 只要数据在就说明"为什么没有屈曲模态图"，不静默。原始模型视图下
+      // 整条结果说明都该消失（用户不看结果），所以一并跳过。
+      if (L.hasResultOverlay(store.resultView)) {
+        const bucklingText = bucklingNote(store.buckling)
+        if (bucklingText !== null) notes.results.push(bucklingText)
+      }
 
       // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
       if (store.displayMode === 'wire') reusableResult.apply(wireFrame ?? {})

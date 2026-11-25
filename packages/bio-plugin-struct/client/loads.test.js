@@ -14,6 +14,7 @@ import {
   expandCaseLoads,
   forceViewFor,
   formatMagnitude,
+  hasResultOverlay,
   internalForceSamples,
   isForceView,
   localElementEndForces,
@@ -352,8 +353,9 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
   }
   // 扭矩必须在说明里声明"不表示受扭侧"（用户裁决）。
   assert.match(RESULT_FORCE_VIEWS.torsion.note, /不表示受扭侧/)
-  // 视图枚举 = 6 个内力视图 + 变形 + 应力 + 模态振型（`mode`）。
+  // 视图枚举 = 原始模型（`none`）+ 6 个内力视图 + 变形 + 应力 + 模态振型（`mode`）。
   assert.deepEqual([...RESULT_VIEWS], [
+    'none',
     'deformation',
     'momentY',
     'momentZ',
@@ -410,4 +412,31 @@ test('forceViewFor：缺表/缺单元/未知视图都给原因', () => {
   assert.equal(isForceView('deformation'), false)
   assert.equal(isForceView('toString'), false)
   assert.equal(isForceView(null), false)
+})
+
+test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯函数，不依赖 three）', () => {
+  // 「原始模型」是正式视图：选中它时视口必须清空变形线 / 内力图 / 应力云图 /
+  // 色标数据，且不写"暂无结果"——用纯函数钉住，视口只按它清空。
+  assert.equal(hasResultOverlay('none'), false)
+  // 「原始模型」不是内力图：新枚举值不能落进 RESULT_FORCE_VIEWS。
+  assert.equal(isForceView('none'), false)
+  const legacy = RESULT_VIEWS.filter((view) => view !== 'none')
+  assert.deepEqual(legacy, [
+    'deformation',
+    'momentY',
+    'momentZ',
+    'shearY',
+    'shearZ',
+    'axial',
+    'torsion',
+    'stress',
+    'mode',
+  ])
+  for (const view of legacy) {
+    assert.equal(hasResultOverlay(view), true, `${view} 必须有结果图层`)
+  }
+  // store 白名单之外的值不认识：不画（而不是误画上一份结果）。
+  assert.equal(hasResultOverlay('toString'), false)
+  assert.equal(hasResultOverlay(null), false)
+  assert.equal(hasResultOverlay(undefined), false)
 })

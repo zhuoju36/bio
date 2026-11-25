@@ -15,15 +15,21 @@ import { store } from './store.js'
 /**
  * 可切换的结果视图；顺序与 Ribbon / 视口一致。
  *
+ * 第二列是 **i18n key**（不是文案）：设置分区会随语言重新渲染，文案必须在
+ * render 时用 `t()` 现取，不能冻结在模块加载那一刻。第一项「原始模型」与
+ * 功能区 `struct.result.none` 同一语义，但下拉里多一句"不显示结果"，让
+ * 用户知道切过去不是"结果丢了"。
+ *
  * 内力视图的名称与顺序直接取自 `loads.js` 的 `RESULT_FORCE_VIEWS`（对象键
  * 按插入顺序枚举）——设置下拉、Ribbon 按钮、视口图例不能各写一份文案，
  * 否则"弯矩 M_y"在三个地方会出现三种写法。
  */
 const VIEW_OPTIONS = [
-  ['deformation', '变形'],
-  ...Object.entries(RESULT_FORCE_VIEWS).map(([view, spec]) => [view, spec.label]),
-  ['stress', '应力 / 利用率'],
-  ['mode', '振型'],
+  ['none', 'struct.settings.resultView.none'],
+  ['deformation', 'struct.viewport.view.deformation'],
+  ...Object.entries(RESULT_FORCE_VIEWS).map(([view]) => [view, `struct.result.${view}`]),
+  ['stress', 'struct.viewport.view.stress'],
+  ['mode', 'struct.viewport.view.mode'],
 ]
 
 /**
@@ -145,10 +151,11 @@ export const displaySettings = {
 
     // ── 结果视图 ─────────────────────────────────────────
     const viewSelect = document.createElement('select')
-    for (const [value, text] of VIEW_OPTIONS) {
+    for (const [value, key] of VIEW_OPTIONS) {
       const option = document.createElement('option')
       option.value = value
-      option.textContent = text
+      // key 在 render 时现取文案：设置分区随语言重渲染，不能冻结成常量。
+      option.textContent = t(key)
       viewSelect.append(option)
     }
     viewSelect.value = store.resultView

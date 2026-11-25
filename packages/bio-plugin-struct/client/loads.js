@@ -491,12 +491,17 @@ export const RESULT_FORCE_VIEWS = Object.freeze({
 /**
  * 结果视图的完整枚举（顺序即 Ribbon / 设置里的顺序）。
  *
+ * `none` = **原始模型**（只显示未变形的结构本身，不叠加任何结果图元），对应
+ * SAP2000 的 Display → Show Undeformed Shape。它是用户可主动选择的正式视图，
+ * 不是"暂无结果"的别名：求解之后可以完全不看结果，所以放在首位。
+ *
  * `deformation` / `stress` / `mode` 不是内力图，但同属"结果视图"；store 的
  * 白名单、设置下拉、Ribbon 按钮与视口图例都从这一份清单派生，避免四处各写
  * 一份漂移。`mode` 是**模态振型**（第 k 阶）：作为视图它总可以被选中，是否有
  * 图取决于 `modal.modes`——数据缺失时视口显式提示，不靠禁用视图来隐藏。
  */
 export const RESULT_VIEWS = Object.freeze([
+  'none',
   'deformation',
   'momentY',
   'momentZ',
@@ -519,6 +524,23 @@ export const RESULT_VIEWS = Object.freeze([
  */
 export function isForceView(view) {
   return typeof view === 'string' && Object.hasOwn(RESULT_FORCE_VIEWS, view)
+}
+
+/**
+ * 该视图是否**允许有结果叠加图元**（变形线 / 内力图 / 应力云图）。
+ *
+ * `none`（原始模型）没有任何结果图层：切过去时视口要清空结果组、色标数据与
+ * 结果说明行。抽成纯函数（而非在视口里写 `=== 'none'`）是为了让这条判定不依赖
+ * three.js / DOM 就能单测——视口模块 import 了 three，Node 测试根本加载不了。
+ *
+ * 未知视图返回 `false`：store 的白名单已拒绝非法值，这里只兜底"不认识就不画"。
+ *
+ * @param {unknown} view
+ * @returns {boolean}
+ */
+export function hasResultOverlay(view) {
+  if (view === 'none') return false
+  return typeof view === 'string' && RESULT_VIEWS.includes(view)
 }
 
 /**

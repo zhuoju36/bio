@@ -18,6 +18,8 @@ import {
   RESULT_GROUP_OUTPUT,
   RESULT_TABLE_TAB,
   RESULT_TAB,
+  RESULT_VIEW_COMPONENTS,
+  RESULT_VIEW_EVENT,
   SHOW_TABLE_TAB_EVENT,
   createResultCommands,
   createRibbonCommandRegistrar,
@@ -84,8 +86,8 @@ test('requestTableTab：监听器把 handled 置 true 才算切换成功', () =>
 test('结果表 / 报告占位：id / tab / group / order 与结果页布局一致', () => {
   const commands = createResultCommands({ store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  // 8 个视图 + 结果表 + 报告占位。视图命令本身在 view-commands.test.js。
-  assert.equal(byId.size, 10)
+  // 9 个视图 + 结果表 + 报告占位。视图命令本身在 view-commands.test.js。
+  assert.equal(byId.size, 11)
 
   const table = byId.get('struct.result.table')
   assert.ok(table !== undefined)
@@ -132,6 +134,31 @@ test('结果表：宿主切换成功时宣布成功；没有入口时提示用�
   assert.match(unavailable.run(), /请在底栏点「结果表」/)
 })
 
+test('原始模型：RESULT_VIEW_COMPONENTS 没有 none，切过去不派发 component', () => {
+  // 「原始模型」不是某个结果分量的图：点它只清空视口结果图层，**不许**把
+  // 用户当前的结果表分量切走（否则切回来时表已经换了列）。
+  assert.equal(Object.hasOwn(RESULT_VIEW_COMPONENTS, 'none'), false)
+  assert.equal(RESULT_VIEW_COMPONENTS.none, undefined)
+
+  const target = new EventTarget()
+  const events = []
+  target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+  const store = createStore()
+  const none = createResultCommands({ store, target }).find(
+    (command) => command.id === 'struct.result.none',
+  )
+  assert.equal(none.run(), '结果视图：原始模型')
+  assert.equal(store.resultView, 'none')
+  assert.deepEqual(events, [], '切原始模型不得派发结果表分量事件')
+
+  // 对照：切「弯矩 M_z」才派发 M_z（证明上面的空数组不是监听器挂错了）。
+  const momentZ = createResultCommands({ store, target }).find(
+    (command) => command.id === 'struct.result.moment-mz',
+  )
+  momentZ.run()
+  assert.deepEqual(events, [{ component: 'M_z', handled: false }])
+})
+
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
 test('注册器：函数标题按解析后的文本比较，只有标题真的变了才重注册', () => {
@@ -143,18 +170,18 @@ test('注册器：函数标题按解析后的文本比较，只有标题真的�
     label: '「结果」',
   })
   registrar.sync()
-  assert.equal(commands.size, 10)
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 10)
+  assert.equal(commands.size, 11)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 11)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '✓ 变形')
 
   // 状态没变：重复 sync 不重建。
   registrar.sync()
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 10)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 11)
 
   // 切到弯矩 M_z：只有 deformation / moment-mz 两条标题变化。
   store.resultView = 'momentZ'
   registrar.sync()
-  const after = calls.slice(10)
+  const after = calls.slice(11)
   assert.deepEqual(after.sort(), [
     'register:struct.result.deformation',
     'register:struct.result.moment-mz',

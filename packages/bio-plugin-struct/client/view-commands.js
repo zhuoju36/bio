@@ -1,10 +1,10 @@
 /**
- * 「视图」选项卡的 **10 条真命令** 与「结果」选项卡的 **9 条真命令（8 视图 + 结果表）+ 1 个占位**。
+ * 「视图」选项卡的 **10 条真命令** 与「结果」选项卡的 **10 条真命令（9 视图 + 结果表）+ 1 个占位**。
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
  * | 视图 | `struct.view.*` ×10 | 显示模式 / 4 个图层开关 / 3 个相机预设 / 缩放 / 工作平面 |
- * | 结果 | `struct.result.deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `✓ 弯矩 M_z` |
+ * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `✓ 弯矩 M_z`；`none` = 只看原始模型 |
  * | 结果 | `struct.result.table` | 请求底栏切到「结果表」；宿主没入口就明确提示 |
  * | 结果 | `struct.result.report` | **占位**（`planned: '后续阶段'`） |
  *
@@ -42,7 +42,7 @@
  * 视图页 10 条 id 曾与 `examples/bio-demo-web/public/ribbon-skeleton.js` 的占位
  * **故意同 id**；主分支已删掉那批占位（commit `9c7dd39`）。结果页的
  * `struct.result.moment` / `struct.result.shear` 也随本次拆分一并改为新的 8 条
- * 视图命令，**不保留旧 id**。
+ * 视图命令（2026-11-25 又补了「原始模型」`none`），**不保留旧 id**。
  *
  * `createRibbonCommandRegistrar` 仍用 try/catch 兜住重复注册：本分支不能改
  * `examples/**`，合并时若其它分支还留着同 id 占位，会以一条告警点名要删的
@@ -393,19 +393,35 @@ function forceViewCommand(id, view, order, icon) {
  * `store.setResultView(view)` 是**纯视图状态**：无结果时也允许切——视口会显示
  * "暂无结果"，而模型/荷载仍然可看。禁用按钮反而会让用户以为"结果视图坏了"。
  *
- * 分组（用户 2026-11-24 裁决）：
+ * 分组（用户 2026-11-24 裁决；2026-11-25 增「原始模型」于变形之前）：
  *
  * | 分组 | 命令 | order |
  * |---|---|---|
- * | 变形与模态 | 变形 / 振型 / 阶次（后两条在 `mode-commands.js`） | 10–12 |
+ * | 变形与模态 | 原始模型 / 变形 / 振型 / 阶次（后两条在 `mode-commands.js`） | 9–12 |
  * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
  * | 应力 | 应力 | 30 |
  * | 输出 | 结果表 / 报告… | 40–41 |
  * | 工况 | 工况 / 组合下拉（workbench） | 90 |
  *
+ * `struct.result.none`（原始模型）是正式视图，不是"暂无结果"的别名：切过去
+ * 只显示未变形的结构，用户主动选择不看结果。它与「变形」同组、排在前面，
+ * 语义上先"看模型"再"看结果"。
+ *
  * id 与旧骨架占位无关（旧 `struct.result.moment` / `.shear` 已被本组取代）。
  */
 export const RESULT_VIEW_COMMANDS = [
+  {
+    id: 'struct.result.none',
+    view: 'none',
+    label: '原始模型',
+    titleKey: 'struct.result.none',
+    group: RESULT_GROUP_DEFORMATION,
+    groupLabel: () => t('struct.group.deformation'),
+    order: 9,
+    // 现有 ICONS 没有"未变形模型"专用图标；取 grid（线框盒 = 未变形的结构
+    // 模型本身），与「显示工作平面网格」共用同一形状。
+    icon: ICONS.grid,
+  },
   {
     id: 'struct.result.deformation',
     view: 'deformation',
@@ -515,7 +531,7 @@ export function requestTableTab(tab, target = globalThis) {
 }
 
 /**
- * 生成「结果」页命令（8 条视图 + 结果表 + 报告占位）。
+ * 生成「结果」页命令（9 条视图 + 结果表 + 报告占位）。
  *
  * @param {{
  *   store: object,
@@ -552,9 +568,11 @@ export function createResultCommands({ store, report = () => {}, target = global
       run() {
         // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
         store.setResultView(view)
-        // 结果表跟随视图切分量（stress/mode 没有对应分量，不派发）。
+        // 结果表跟随视图切分量。矩阵外的视图（none / stress / mode）不派发：
+        // 「原始模型」尤其不能清空用户当前的分量——它只是"不看结果"，不是"换
+        // 一个结果分量"。target 必须用注入的那个（否则单测/宿主都拿不到事件）。
         const component = RESULT_VIEW_COMPONENTS[view]
-        if (component !== undefined) requestResultView(component)
+        if (component !== undefined) requestResultView(component, target)
         return say(`结果视图：${t(titleKey)}`)
       },
     }),
@@ -623,7 +641,7 @@ export function createResultCommands({ store, report = () => {}, target = global
 /**
  * 标题变了但命令本身没变时，**直接改已注册按钮的文字**，不重注册。
  *
- * `bio-ui` 的 `registerCommand()` 会 `renderAll()` 整条功能区：结果页 8 条命令
+ * `bio-ui` 的 `registerCommand()` 会 `renderAll()` 整条功能区：结果页 9 条命令
  * 里每次切视图只有两条标题变化（旧视图去掉 ✓、新视图加上 ✓），却要重建
  * 全部按钮（实测 60–90 ms，831/2250 构件时与几何重建同一量级）。按钮上有
  * `data-command` 标记，可以直接定位到 label。
