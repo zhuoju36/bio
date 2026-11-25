@@ -65,6 +65,8 @@ export const PLATFORM_MESSAGES = {
     'panel.left': '左栏',
     'panel.right': '右栏',
     'panel.bottom': '底栏',
+    // 平台功能区面板的标题（top 槽位；外壳不画标签栏，保留给辅助技术/诊断）
+    'panel.ribbon': '功能区',
 
     // ── 文件命令（工作台 file-commands） ───────────────────────────────
     'file.open': '打开',
@@ -121,6 +123,7 @@ export const PLATFORM_MESSAGES = {
     'panel.left': 'Left panel', // needs-review
     'panel.right': 'Right panel', // needs-review
     'panel.bottom': 'Bottom panel', // needs-review
+    'panel.ribbon': 'Ribbon', // needs-review
 
     // 文件命令
     'file.open': 'Open', // needs-review

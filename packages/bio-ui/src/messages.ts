@@ -162,6 +162,7 @@ export const bioUiMessages = {
     'bio-ui.shell.26': "设置分区 id 重复：{p0}",
     'bio-ui.shell.27': "未知面板：{p0}",
     'bio-ui.shell.28': "[bio-ui] 设置分区卸载失败",
+    'bio-ui.shell.29': "面板 {p0} 不能注册到 top 槽位：top 槽位保留给平台功能区（platform.ribbon），插件面板请使用 left / right / bottom",
   },
   // 可见文案的机翻；诊断信息仍走 fallback（缺英文回退中文，见文件头）。
   'en-US': {

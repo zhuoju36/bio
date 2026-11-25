@@ -32,7 +32,7 @@ import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
 
 import { t } from './i18n.ts'
 
-const SLOT_IDS = ['left', 'main', 'right', 'bottom', 'ai'] as const satisfies readonly SlotId[]
+const SLOT_IDS = ['top', 'left', 'main', 'right', 'bottom', 'ai'] as const satisfies readonly SlotId[]
 
 /** 可以折叠/拖拽的槽位。 */
 const COLLAPSIBLE_SLOTS = ['left', 'right', 'bottom'] as const satisfies readonly ResizableSlotId[]
@@ -72,6 +72,7 @@ function slotLabel(slotId: ResizableSlotId): string {
  * 其余槽位没有这个需求，保持一次一个面板。
  */
 const DEFAULT_SLOT_LAYOUT: Readonly<Record<SlotId, SlotLayout>> = {
+  top: 'tabs',
   left: 'tabs',
   main: 'tabs',
   right: 'stack',
@@ -82,8 +83,9 @@ const DEFAULT_SLOT_LAYOUT: Readonly<Record<SlotId, SlotLayout>> = {
 /**
  * 能堆叠的槽位。
  *
- * `main`（只有一个画布）与 `ai`（38px 输入条）没有"多段"语义，显式请求
- * `stack` 也忽略：与其画一个没人想要的布局，不如退回 `tabs` 并告警。
+ * `top`（平台功能区）、`main`（只有一个画布）与 `ai`（38px 输入条）没有
+ * "多段"语义，显式请求 `stack` 也忽略：与其画一个没人想要的布局，不如退回
+ * `tabs` 并告警。
  */
 const STACKABLE_SLOTS: ReadonlySet<SlotId> = new Set<SlotId>(['left', 'right', 'bottom'])
 
@@ -276,6 +278,7 @@ export function createShell(options: ShellOptions): Shell {
 
   /** 每个槽位只解析一次：布局模式是创建时定的，运行中不切换。 */
   const slotLayouts: Readonly<Record<SlotId, SlotLayout>> = {
+    top: resolveSlotLayout('top'),
     left: resolveSlotLayout('left'),
     main: resolveSlotLayout('main'),
     right: resolveSlotLayout('right'),
@@ -291,6 +294,9 @@ export function createShell(options: ShellOptions): Shell {
     slotRoot.dataset['slot'] = id
     slotRoot.dataset['layout'] = slotLayouts[id]
     if (slotLayouts[id] === 'stack') slotRoot.classList.add('is-stack')
+    // 顶部是平台功能区槽位：保留 `.bio-ribbon-host` 这个历史类名，宿主与既有
+    // 选择器（以及"功能区在通宽宿主里"的契约测试）不用跟着改。
+    if (id === 'top') slotRoot.classList.add('bio-ribbon-host')
     const header = h('div', 'bio-slot-head')
     const tabs = h('div', 'bio-slot-tabs')
     const actions = h('div', 'bio-slot-actions')
@@ -300,7 +306,10 @@ export function createShell(options: ShellOptions): Shell {
     // 四个标签，再叠一层外壳标签就是两层标签。header 元素仍创建并保留在
     // SlotState 里（折叠/渲染逻辑不区分槽位），只是不挂进 DOM。
     // 底栏仍然可折叠：F10 与状态栏的「底栏」开关都不依赖这个标题行。
-    if (id === 'bottom') slotRoot.append(body)
+    //
+    // 顶部同理不画槽位头：它只有一个平台面板（功能区），标签栏/折叠按钮都
+    // 属于功能区自己（`ribbon.ts`），外壳再画一层就是重复。top 不参与折叠。
+    if (id === 'bottom' || id === 'top') slotRoot.append(body)
     else slotRoot.append(header, body)
 
     // 折叠按钮只在右栏标题行里给：底栏没有标题行，左栏有平台顶行自己的按钮。
@@ -348,6 +357,7 @@ export function createShell(options: ShellOptions): Shell {
     unmount: null,
   }
   const slots: Record<SlotId, SlotState> = {
+    top: makeSlot('top'),
     left: leftSlot,
     main: makeSlot('main'),
     right: makeSlot('right'),
@@ -463,9 +473,9 @@ export function createShell(options: ShellOptions): Shell {
 
   // ── 功能区（通宽，三栏之上） ──────────────────────────────────
   //
-  // `.bio-shell` 是**纵向 flex**：功能区是第一个子项（由自身 118 / 折叠 28px
-  // 高度占位），三栏行 `flex: 1 1 auto`，状态栏是最后一行。三栏的高度因此
-  // 自动是"功能区下沿到状态栏上沿"——不用绝对定位，也不会叠在画布上。
+  // `.bio-shell` 是**纵向 flex**：`top` 槽位是第一个子项（功能区由自身 122 /
+  // 折叠 28px 高度占位），三栏行 `flex: 1 1 auto`，状态栏是最后一行。三栏的
+  // 高度因此自动是"功能区下沿到状态栏上沿"——不用绝对定位，也不会叠在画布上。
   //
   // 通宽后功能区通常不再溢出；窄屏时内容区仍横向滚动（`ribbon.ts` 的
   // `.bio-scroll-x`），不换行、不改高度。选项卡与折叠状态写进同一个布局
@@ -487,9 +497,11 @@ export function createShell(options: ShellOptions): Shell {
     onStateChange: (state) => layout.setRibbonState(state),
   })
 
-  // 外壳的三行：通宽功能区 → 三栏工作行 → 通宽状态栏。
-  const ribbonHost = h('div', 'bio-ribbon-host')
-  ribbonHost.append(ribbon.root)
+  // 外壳的三行：通宽顶部槽位（功能区）→ 三栏工作行 → 通宽状态栏。
+  //
+  // 顶部不再是一个匿名 host div，而是**和别的槽位同构的 `top` 槽位**：功能区
+  // 作为平台内置面板（`platform.ribbon`）挂在它的 body 里。这样"顶部也是槽位"
+  // 的架构统一，但功能区本身仍由 `ribbon.ts` 完整拥有（标签/命令/折叠不变）。
   const statusHost = h('div', 'bio-status-host')
   statusHost.append(statusBar)
 
@@ -498,7 +510,7 @@ export function createShell(options: ShellOptions): Shell {
 
   const workRow = h('div', 'bio-work-row')
   workRow.append(leftColumn, centerColumn, rightColumn)
-  shellEl.append(ribbonHost, workRow, statusHost)
+  shellEl.append(slots.top.root, workRow, statusHost)
   root.append(shellEl)
 
   // ── 设置抽屉 ────────────────────────────────────────────────
@@ -643,6 +655,8 @@ export function createShell(options: ShellOptions): Shell {
    * 槽位当前是否可见。
    *
    * 规则：
+   *  - `top` 是平台功能区：有面板就显示（正常恒有 `platform.ribbon`），
+   *    不参与折叠/临时隐藏；
    *  - `main` 画布常显（没有视口面板时是"空画布"，不是布局坏掉）；
    *  - `ai` 常驻（38px），只有显式 `setSlotVisible('ai', false)` 才隐藏；
    *  - `left`/`right`/`bottom` 没面板时自动隐藏，不留空条（左栏尤其重要：
@@ -650,6 +664,7 @@ export function createShell(options: ShellOptions): Shell {
    */
   const slotVisible = (slotId: SlotId): boolean => {
     if (hiddenSlots.has(slotId)) return false
+    if (slotId === 'top') return slotHasPanels(slotId)
     if (slotId === 'main' || slotId === 'ai') return true
     if (!slotHasPanels(slotId)) return false
     return !layout.state.collapsed[slotId]
@@ -1101,6 +1116,15 @@ export function createShell(options: ShellOptions): Shell {
       slot.header.style.display = 'none'
       return
     }
+    // 顶部是平台功能区专用单面板槽位：不画槽位头/标签栏，body 直接挂
+    // `platform.ribbon`。也不在这里重排 body——功能区是已挂载的活实例，
+    // 语言切换只需 `ribbon.refresh()`，重画外壳标签反而会碰掉它的 DOM。
+    if (slot.id === 'top') {
+      slot.header.style.display = 'none'
+      slot.tabs.textContent = ''
+      slot.tabButtons.clear()
+      return
+    }
     // 底栏外壳标题行不挂进 DOM（面板自带四标签），所以也不为它建不可见的
     // 标签按钮；槽位仍可折叠（F10 / 状态栏开关），面板的 flash() 退化为无操作。
     if (slot.id === 'bottom') {
@@ -1191,6 +1215,23 @@ export function createShell(options: ShellOptions): Shell {
     }
     regions.releaseOwner(panel.id)
     panels.delete(panel.id)
+    renderSlot(slot)
+    ensureActive(slot)
+    applyVisibility()
+  }
+
+  /**
+   * 内部登记平台面板（**不经过** `registerPanel` 的 `top` 拒绝）。
+   *
+   * 只有平台自己用它：目前仅 `platform.ribbon` 一项。它和插件面板走同一套
+   * 槽位/挂载/区域时序，因此 `openPanel('platform.ribbon')`、工作区切换重挂
+   * 等行为天然一致；区别只在"谁能登记"。
+   */
+  const registerPlatformPanel = (panel: PanelDescriptor): void => {
+    panels.set(panel.id, panel)
+    const slot = slots[panel.slot]
+    slot.panels.push(panel)
+    sortSlotPanels(slot)
     renderSlot(slot)
     ensureActive(slot)
     applyVisibility()
@@ -1346,6 +1387,12 @@ export function createShell(options: ShellOptions): Shell {
             t('bio-ui.shell.23', { p0: String(SLOT_IDS.join(' / ')) }),
         )
       }
+      // 顶部槽位只留给平台功能区（`platform.ribbon`，外壳创建时内部登记）。
+      // 功能区是全局命名的平台部件：必须始终可见，不能因为插件注册/切换面板
+      // 被顶掉——所以这里明确拒绝，而不是"允许注册但抢不到显示"。
+      if (panel.slot === 'top') {
+        throw new Error(t('bio-ui.shell.29', { p0: String(panel.id) }))
+      }
       const id = normalizeNamespacedId(panel.id, { kind: t('bio-ui.shell.24') })
       const normalized: PanelDescriptor = id === panel.id ? panel : { ...panel, id }
       if (panels.has(id)) {
@@ -1395,6 +1442,9 @@ export function createShell(options: ShellOptions): Shell {
     },
 
     setSlotVisible(slotId, visible) {
+      // 平台功能区恒常驻：它不参与折叠（没有折叠按钮/快捷键），也不接受
+      // 临时隐藏——否则命令入口会凭空消失，用户无处可点。
+      if (slotId === 'top') return
       if (slotId === 'left' || slotId === 'right' || slotId === 'bottom') {
         layout.setCollapsed(slotId, !visible)
         if (visible) ensureActive(slots[slotId])
@@ -1447,6 +1497,22 @@ export function createShell(options: ShellOptions): Shell {
   }
 
   // ── 初始渲染 ────────────────────────────────────────────────
+  //
+  // 平台功能区面板先于任何插件登记：外壳创建时 `top` 槽位就有唯一面板，
+  // 功能区不会因为"插件还没注册"而闪一下空条。它是内部登记（`top` 对插件
+  // 关闭），但和插件面板共用挂载/区域/可见性时序。
+  registerPlatformPanel({
+    id: 'platform.ribbon',
+    title: t('panel.ribbon'),
+    slot: 'top',
+    order: 0,
+    mount(container) {
+      container.append(ribbon.root)
+      return () => {
+        ribbon.root.remove()
+      }
+    },
+  })
   renderStatusToggles()
   renderWorkspaces()
   if (workspaces.length > 0) {
