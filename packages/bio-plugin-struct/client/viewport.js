@@ -92,7 +92,7 @@ import {
   deletePlanTitle,
 } from './delete-flow.js'
 import { buildModelDisplay } from './display.js'
-import { formatReadout, isNegligible, zeroText } from './display-number.js'
+import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
 import {
   createFatLineLayer,
   mergeFatLineSegments,
@@ -473,15 +473,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。显示的是吸附**前**
      * 的原始交点；点画时的实际落点由 `draw.js` 的吸附结果给出（角标/橡皮筋）。
+     *
+     * 读数必须**定宽**：X/Y/Z 三个数值 span 固定 `9ch`、右对齐、tabular-nums，
+     * `—` 也占同一宽度；平行提示放在**第二行**（block + ellipsis），不参与
+     * 第一行宽度计算。否则鼠标扫过画布时浮层会随位数/hint 出现而跳宽。
+     *
+     * 为什么不是 7ch：实测 11px `ui-sans-serif` 下 7ch ≈ 48.98 px，而
+     * `-2.35e+5`（8 字符）≈ 51.45 px、`1.00e+12` ≈ 54.48 px——7ch 挡不住
+     * 科学计数法，最少要 9ch（≈ 63 px）才能把常见量级（|v| < 1e10 mm，
+     * 含负号）全部收在同一宽度里。
      */
     const cursorReadout = document.createElement('div')
     cursorReadout.className = 'bio-vcursor'
     cursorReadout.title = t('struct.viewport.workplane.title')
     cursorReadout.style.cssText =
-      'position:absolute;left:12px;bottom:12px;display:flex;align-items:baseline;gap:14px;' +
+      'position:absolute;left:12px;bottom:12px;display:flex;flex-direction:column;' +
+      'align-items:flex-start;gap:2px;' +
       'padding:5px 9px;border-radius:4px;background:rgba(13,18,24,.9);border:1px solid #26313d;' +
       'color:#7d8b9a;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
       'font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap;'
+    /** X/Y/Z 一行；浮层宽度只由它决定。 */
+    const readoutRow = document.createElement('span')
+    readoutRow.style.cssText = 'display:flex;align-items:baseline;gap:14px;'
     /** 轴名 → 数值 span；只改 textContent，不为每帧重建 DOM。 */
     const readoutValues = {}
     for (const axis of ['X', 'Y', 'Z']) {
@@ -492,13 +505,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       label.style.cssText = 'color:#5f6d7a;'
       const value = document.createElement('span')
       value.textContent = DASH
-      value.style.cssText = 'color:#d8e2ec;'
+      value.style.cssText =
+        'display:inline-block;min-width:9ch;text-align:right;' +
+        'font-variant-numeric:tabular-nums;white-space:nowrap;color:#d8e2ec;'
       group.append(label, value)
-      cursorReadout.append(group)
+      readoutRow.append(group)
       readoutValues[axis] = value
     }
+    cursorReadout.append(readoutRow)
+    // 第二行：平行提示。block + 单行 ellipsis，且 max-width 小于第一行的最小
+    // 宽度（3×9ch + 轴名 + 间距 ≈ 270px），保证提示长短不撑宽浮层。
     const readoutHint = document.createElement('span')
-    readoutHint.style.cssText = 'color:#c08a45;'
+    readoutHint.style.cssText =
+      'display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;' +
+      'white-space:nowrap;color:#c08a45;line-height:1.4;'
     cursorReadout.append(readoutHint)
     wrapper.append(cursorReadout)
 
@@ -3312,9 +3332,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 左下角落点读数：把鼠标位置还原成射线，与**当前工作平面**求交。
      *
-     * 显示的是**吸附前**的世界坐标（mm，保留 0.1 mm）；吸附后的落点由
-     * 橡皮筋与吸附标记表达。没有交点时给 `—` 和一条可操作提示——Rhino 里
-     * CPlane 侧对视线时用户看到的也是这个状态。
+     * 显示的是**吸附前**的世界坐标（mm，固定 1 位小数 / ≥10 m 用科学计数法）；
+     * 吸附后的落点由橡皮筋与吸附标记表达。没有交点时给 `—` 和一条可操作提示——
+     * Rhino 里 CPlane 侧对视线时用户看到的也是这个状态。
      */
     const updateCursorReadout = () => {
       const point = pointerOnPlane()
@@ -3327,12 +3347,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       readoutHint.textContent = ''
       const axes = ['X', 'Y', 'Z']
       for (let index = 0; index < axes.length; index += 1) {
-        // 0.1 mm 精度足够表达"吸附前"的连续值，又不会让读数一直抖小数。
-        const millimetres = Math.round(point[index] * 10) / 10
-        // 世界坐标是 SI 米：1e-9 m 以下的残差写 0.000（不显示 2.9e-8 这类读数）
-        readoutValues[axes[index]].textContent = isNegligible(point[index])
-          ? zeroText()
-          : String(Object.is(millimetres, -0) ? 0 : millimetres)
+        // 定宽格式化：1 位小数 / 超 10 m 用科学计数法，避免浮层随位数跳宽。
+        readoutValues[axes[index]].textContent = formatCoordinate(point[index])
       }
     }
 
