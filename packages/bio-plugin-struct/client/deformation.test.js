@@ -119,7 +119,7 @@ test('hermiteTangents：转角按 θ×e1 映射（简支梁两端同号转角必
   const from = [0, 0, 0]
   const to = [6, 0, 0]
   const theta = 5.5556e-4
-  const { m0, m1 } = hermiteTangents(from, to, [0, theta, 0], [0, -theta, 0], 150)
+  const { m0, m1 } = hermiteTangents(from, to, [0, theta, 0], [0, -theta, 0], 150, { from, to })
   // 切线沿杆轴分量 = 段长；竖向 = scale × (−θy) × 段长
   assert.ok(Math.abs(m0[0] - 6) < 1e-9, `m0.x 应≈6，实际 ${m0[0]}`)
   assert.ok(m0[2] < 0, `m0.z 应为负（向下），实际 ${m0[2]}`)
@@ -147,11 +147,136 @@ test('hermiteTangents：转角按 θ×e1 映射（简支梁两端同号转角必
 })
 
 test('hermiteTangents：零转角退化为直线（切线 = 段长 × 杆轴）', () => {
-  const { m0, m1 } = hermiteTangents([0, 0, 0], [0, 5, 0], [0, 0, 0], [0, 0, 0], 150)
+  const base = { from: [0, 0, 0], to: [0, 5, 0] }
+  const { m0, m1 } = hermiteTangents([0, 0, 0], [0, 5, 0], [0, 0, 0], [0, 0, 0], 150, base)
   assert.ok(Math.abs(m0[1] - 5) < 1e-12 && Math.abs(m1[1] - 5) < 1e-12)
   assert.ok(Math.abs(m0[0]) < 1e-12 && Math.abs(m0[2]) < 1e-12)
 })
 
 test('hermiteTangents：退化段（零长度）返回 undefined', () => {
-  assert.equal(hermiteTangents([0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], 150), undefined)
+  const zero = [0, 0, 0]
+  assert.equal(
+    hermiteTangents([0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], 150, { from: zero, to: zero }),
+    undefined,
+  )
+})
+
+/**
+ * 门式刚架跨中（结点 3）的实测几何：A(0)→B(3)→C(6) 共线。
+ *
+ * 恒载、auto ×537 下的竖向位移（米）：柱顶（A/C）uz=−2.5e−5、跨中（B）
+ * uz=−1.074e−3；对称荷载下跨中转角 θy=0。**变形后的弦**因此左右斜率相反，
+ * 这正是旧实现把弦当杆轴时在跨中画成尖点的原因。
+ */
+const FRAME_SCALE = 537
+const FRAME_A = [0, 0, 0]
+const FRAME_B = [3, 0, 0]
+const FRAME_C = [6, 0, 0]
+const FRAME_A_DEFORMED = [0, 0, -2.5e-5 * FRAME_SCALE]
+const FRAME_B_DEFORMED = [3, 0, -1.074e-3 * FRAME_SCALE]
+const FRAME_C_DEFORMED = [6, 0, -2.5e-5 * FRAME_SCALE]
+
+/** 单位方向差（越大越不连续）。 */
+function directionGap(left, right) {
+  const leftLength = Math.hypot(...left)
+  const rightLength = Math.hypot(...right)
+  if (!(leftLength > 0) || !(rightLength > 0)) return Number.POSITIVE_INFINITY
+  return Math.hypot(
+    left[0] / leftLength - right[0] / rightLength,
+    left[1] / leftLength - right[1] / rightLength,
+    left[2] / leftLength - right[2] / rightLength,
+  )
+}
+
+test('hermiteTangents：共享结点两侧切线连续（门式刚架跨中不许出现尖点）', () => {
+  // 同一结点 B、同一转角 → 两侧切线必须同向；旧实现按各自变形弦算 axis，
+  // 左半跨 m1.z ≈ −1.126、右半跨 m0.z ≈ +1.126（方向差约 0.376/3 ≈ 0.125）。
+  for (const thetaB of [0, 3.87e-4]) {
+    const rotation = [0, thetaB, 0]
+    const left = hermiteTangents(
+      FRAME_A_DEFORMED,
+      FRAME_B_DEFORMED,
+      [0, 0, 0],
+      rotation,
+      FRAME_SCALE,
+      { from: FRAME_A, to: FRAME_B },
+    )
+    const right = hermiteTangents(
+      FRAME_B_DEFORMED,
+      FRAME_C_DEFORMED,
+      rotation,
+      [0, 0, 0],
+      FRAME_SCALE,
+      { from: FRAME_B, to: FRAME_C },
+    )
+    // B 处：左构件用 m1，右构件用 m0。
+    const gap = directionGap(left.m1, right.m0)
+    assert.ok(
+      gap < 1e-12,
+      `θy=${thetaB} 时跨中两侧切线方向差 ${gap}：左 ${JSON.stringify(left.m1)}，右 ${JSON.stringify(right.m0)}`,
+    )
+    // 两根未变形段长都是 3 m → 切线模长比 = 1。
+    const ratio = Math.hypot(...left.m1) / Math.hypot(...right.m0)
+    assert.ok(Math.abs(ratio - 1) < 1e-12, `切线模长比应等于未变形段长比 1，实际 ${ratio}`)
+  }
+})
+
+test('hermiteTangents：跨中 θ=0 时两侧切线 z 分量为 0（水平、无尖点）', () => {
+  const zero = [0, 0, 0]
+  const left = hermiteTangents(
+    FRAME_A_DEFORMED,
+    FRAME_B_DEFORMED,
+    zero,
+    zero,
+    FRAME_SCALE,
+    { from: FRAME_A, to: FRAME_B },
+  )
+  const right = hermiteTangents(
+    FRAME_B_DEFORMED,
+    FRAME_C_DEFORMED,
+    zero,
+    zero,
+    FRAME_SCALE,
+    { from: FRAME_B, to: FRAME_C },
+  )
+  // 跨中两侧切线的竖向分量都必须为 0；旧实现分别是 ±1.126（斜率 ±0.188）。
+  assert.ok(Math.abs(left.m1[2]) < 1e-12, `左半跨跨中切线 z=${left.m1[2]}，应水平`)
+  assert.ok(Math.abs(right.m0[2]) < 1e-12, `右半跨跨中切线 z=${right.m0[2]}，应水平`)
+  assert.ok(left.m1[0] > 0 && right.m0[0] > 0, '水平切线应沿 +X')
+})
+
+test('hermiteTangents：零转角 + 端点横向位移时，切线沿未变形杆轴而不是变形弦', () => {
+  // 端点被竖向拉开 1.2 m（横向于杆轴），但转角为 0：切线必须仍是 [6,0,0]，
+  // 不能随变形弦指向 [6,0,−1.2]。
+  const base = { from: [0, 0, 0], to: [6, 0, 0] }
+  const { m0, m1 } = hermiteTangents(
+    [0, 0, 0],
+    [6, 0, -1.2],
+    [0, 0, 0],
+    [0, 0, 0],
+    150,
+    base,
+  )
+  for (const [label, tangent] of [
+    ['m0', m0],
+    ['m1', m1],
+  ]) {
+    assert.ok(Math.abs(tangent[0] - 6) < 1e-12, `${label}.x 应为 6，实际 ${tangent[0]}`)
+    assert.ok(Math.abs(tangent[2]) < 1e-12, `${label}.z 应为 0（沿未变形杆轴），实际 ${tangent[2]}`)
+  }
+})
+
+test('hermiteTangents：缺未变形坐标时回退到变形弦 + 只告警一次，不抛', () => {
+  const warnings = []
+  const warn = createWarnOnce((message) => warnings.push(message))
+  const from = [0, 0, 0]
+  const to = [0, 0, 5]
+  // 未变形坐标缺失（只传 5 个几何参数）：按旧行为用变形弦，退化段仍是直线。
+  const fallback = hermiteTangents(from, to, [0, 0, 0], [0, 0, 0], 150, undefined, warn)
+  assert.deepEqual(fallback, { m0: [0, 0, 5], m1: [0, 0, 5] })
+  assert.equal(warnings.length, 1, '缺未变形坐标应告警一次')
+  assert.match(warnings[0], /未变形端点坐标/)
+  // 坏数据也一样回退，而不是把整张图变成 NaN / 抛异常。
+  hermiteTangents([0, 0, 0], [0, 0, 5], [0, 0, 0], [0, 0, 0], 150, { from: [0, 0], to }, warn)
+  assert.equal(warnings.length, 1, '同一原因由 warnOnce 去重')
 })
