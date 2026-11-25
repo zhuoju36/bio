@@ -1089,6 +1089,14 @@ export function applySetCaseRequest(detail, targetWindow = globalThis.window) {
 export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'
 
 /**
+ * 事件名：工作台属性面板**改完模型几何**（例如支座局部轴）后广播。
+ *
+ * 与 {@link DOCUMENT_REPLACED_EVENT} 的区别：文档没有被整份替换，不需要重开
+ * 工作区/重新求解；只需要重拉 `/api/state` 的几何让画布跟上（编辑不自动重算）。
+ */
+export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
+
+/**
  * 串行重载链：两次替换事件挨得很近时，后一次不能与前一次并发抢同一份状态。
  *
  * 这里只负责"排队"，不负责去重——去重由 `workspaceId` 是否变化决定（见下）。
@@ -1128,6 +1136,15 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener(DOCUMENT_REPLACED_EVENT, () => {
     reloadAfterDocumentReplaced().catch((error) => {
       console.error('[bio-demo] 文档替换后刷新视口失败', error)
+    })
+  })
+
+  // 工作台的属性面板改完支座局部轴（或其它"只改文档、不换文档"的几何字段）后
+  // 广播：**只重拉 `/api/state`**，不重新求解。否则树里已是新轴、画布上的
+  // 三轴箭头要等下次打开工作区才出现。
+  window.addEventListener(GEOMETRY_CHANGED_EVENT, () => {
+    store.refreshGeometry().catch((error) => {
+      console.error('[bio-demo] 几何变化后刷新视口失败', error)
     })
   })
 
