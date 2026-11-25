@@ -158,6 +158,15 @@ test('没有模态数据：下拉禁用 + 验收原文 tooltip，选项为空', 
   assert.equal(message, '当前结果没有模态数据（先做模态分析）')
 })
 
+test('无可用模态数据时（store 已弹求解指路 toast）：视图命令不再追加振型提示', () => {
+  const { store, byId, reports } = build()
+  store.hasAvailableResult = () => false
+  const view = byId.get(MODE_VIEW_COMMAND_ID)
+  assert.equal(view.run(), '')
+  assert.deepEqual(reports, [], '报告通道保持安静：store 已经弹了「暂无结果…」')
+  assert.equal(store.resultView, 'mode', '视图状态照常切换')
+})
+
 test('没有模态数据 + 屈曲数据：提示里补"屈曲只有因子、没有模态向量"', () => {
   const { byId, reports } = build({ buckling: { factors: [2.31], referenceCase: '恒载' } })
   const view = byId.get(MODE_VIEW_COMMAND_ID)

@@ -41,18 +41,21 @@
  * 它与 `/api/solve` 用的是同一道版本门（v1 自动升级）。前端**不接受**摘要：
  * 缺 `projectDocument` 时明确报错，而不是拿摘要去 POST 一次注定失败的打开。
  *
- * ## 与客户端插件的求解如何不打架
+ * ## 与客户端插件如何不打架
  *
- * 工作台 `open()` 是"换文档"：它会把上一次求解的结果一起清掉。所以必须先
- * **宿主打开**、后**插件求解**。宿主在 `app.js` 里：
+ * 工作台 `open()` 是"换文档"：它会把上一次求解的结果一起清掉。宿主在
+ * `app.js` 里仍然**先打开文档、再把工作区切换处理器交出去**；但首屏的
+ * **几何**不再等这个打开动作——客户端插件与宿主 open 并行装载，插件的
+ * `openWorkspace()` 只读 `/api/state`、不求解（用户裁决：打开工作区不自动
+ * 求解），所以画布可以在树就绪之前先出来。
  *
- *  - 首屏：在装载客户端插件**之前**打开默认工作区（插件的 `openWorkspace`
- *    随后才求解）；
- *  - 切换：把 `onWorkspaceChange` 的处理器全部包在这个打开动作之后
- *    （见 `app.js` 的 `gateWorkspaceHandlers`）。
+ * 为了不让视口的文档快照读到"打开之前"的空快照，打开成功后会调用
+ * `onWorkbenchOpened`：视口据此（重新）读一次 `/api/struct/state`，
+ * 与树共用同一份文档。
  *
- * 同一份文档已经打开过时**不重开**：重开会清掉刚算出的结果，而界面会退到
- * "尚未求解"——那正是"打开"和"求解"两个动作被混用的后果。
+ * 同一份文档已经打开过时**不重开**：`open()` 自己按工作区去重在飞 promise，
+ * 视口 store 也会抑制"同一工作区已打开"的重复打开，避免首屏两条路径各拉
+ * 一次几何。
  *
  * ## 可测试性
  *
@@ -255,6 +258,8 @@ export function selectStatusText(pluginStatus, workbenchStatus) {
  *   notify?: (message: string, kind?: string) => void,
  *   setStatus?: (text: string) => void,
  *   showBanner?: (text: string | null) => void,  // 持久横幅（null = 隐藏）
+ *   onWorkbenchOpened?: (detail: { workspaceId: string, opened: boolean }) => void,
+ *   prefetchedState?: (workspaceId: string) => Promise<unknown> | null,
  *   stateUrl?: string,
  *   openUrl?: string,
  *   mode?: string,
@@ -266,6 +271,10 @@ export function createWorkspaceOpener(options) {
   const notify = typeof options.notify === 'function' ? options.notify : () => {}
   const setStatus = typeof options.setStatus === 'function' ? options.setStatus : () => {}
   const showBanner = typeof options.showBanner === 'function' ? options.showBanner : () => {}
+  const onWorkbenchOpened =
+    typeof options.onWorkbenchOpened === 'function' ? options.onWorkbenchOpened : () => {}
+  const prefetchedState =
+    typeof options.prefetchedState === 'function' ? options.prefetchedState : () => null
   const stateUrl = typeof options.stateUrl === 'string' ? options.stateUrl : WORKBENCH_OPEN.state
   const openUrl = typeof options.openUrl === 'string' ? options.openUrl : WORKBENCH_OPEN.open
   const mode = typeof options.mode === 'string' ? options.mode : WORKBENCH_OPEN.mode
@@ -287,9 +296,51 @@ export function createWorkspaceOpener(options) {
     return text
   }
 
-  /** 读完整文档；返回 `{ document }` 或 `{ error }`（不抛）。 */
+  /**
+   * 从 `/api/state` 响应体取完整文档；形状不对返回 `{ error }`（不抛）。
+   *
+   * @param {unknown} payload
+   * @returns {{ document: unknown } | { error: string }}
+   */
+  function documentOfStatePayload(payload) {
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { error: `${stateUrl} 的响应不是 JSON 对象` }
+    }
+    const document = /** @type {Record<string, unknown>} */ (payload).projectDocument
+    if (document === undefined || document === null) {
+      return {
+        error:
+          `${stateUrl} 没有 projectDocument 字段：摘要（formatVersion/name/guid）不能当文档打开，` +
+          '宿主无法把完整 ProjectDocument 交给结构工作台。',
+      }
+    }
+    return { document }
+  }
+
+  /**
+   * 读完整文档；返回 `{ document }` 或 `{ error }`（不抛）。
+   *
+   * 首屏由 `app.js` **预取**同一个 `/api/state`（与视口几何共用一次请求）：
+   * `prefetchedState(workspaceId)` 给了 promise 就直接用，不再发第二次；
+   * 预取失败 / 形状不可消费时回落到正常请求，错误口径与原来一致。
+   */
   async function readProjectDocument(workspaceId) {
     if (typeof fetchImpl !== 'function') return { error: '当前环境没有 fetch，无法读取工作区' }
+    let prefetched = null
+    try {
+      prefetched = prefetchedState(workspaceId)
+    } catch {
+      // 预取读取函数本身失败：当作没有预取。
+      prefetched = null
+    }
+    if (prefetched !== null && prefetched !== undefined && typeof prefetched.then === 'function') {
+      try {
+        const fromPrefetch = documentOfStatePayload(await prefetched)
+        if (!('error' in fromPrefetch)) return fromPrefetch
+      } catch {
+        // 预取失败不是打开失败：回落到自己请求。
+      }
+    }
     try {
       const response = await fetchImpl(`${stateUrl}?workspace=${encodeURIComponent(workspaceId)}`, {
         headers: { accept: 'application/json' },
@@ -303,18 +354,7 @@ export function createWorkspaceOpener(options) {
       if (!response.ok) {
         return { error: errorTextOf(payload) ?? `HTTP ${response.status}` }
       }
-      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
-        return { error: `${stateUrl} 的响应不是 JSON 对象` }
-      }
-      const document = /** @type {Record<string, unknown>} */ (payload).projectDocument
-      if (document === undefined || document === null) {
-        return {
-          error:
-            `${stateUrl} 没有 projectDocument 字段：摘要（formatVersion/name/guid）不能当文档打开，` +
-            '宿主无法把完整 ProjectDocument 交给结构工作台。',
-        }
-      }
-      return { document }
+      return documentOfStatePayload(payload)
     } catch (error) {
       return { error: messageOf(error) }
     }
@@ -397,6 +437,17 @@ export function createWorkspaceOpener(options) {
         `结构工作台打不开文档：${openError}${details === '' ? '' : `；${details}`}`,
         'error',
       )
+    }
+
+    // ②′ 文档已经交给工作台：通知视口可以读**同一份**文档的只读快照了。
+    //
+    // 放在 ③ 之前是有意的：视口的 `/api/struct/state` 与这里的 `source.reload()`
+    // 因此落在同一个 25ms 在飞去重窗口内，服务端只构建一次快照。回调不 await
+    // （它是通知，不是打开流程的一步），失败也不影响树/状态栏。
+    try {
+      onWorkbenchOpened({ workspaceId, opened: openResult.opened !== undefined })
+    } catch (error) {
+      console.error('[bio-demo] onWorkbenchOpened 回调失败', error)
     }
 
     // ③ 重读快照：无论 ② 成败都要做。失败时桥会把快照清空，面板显示"读不到"，

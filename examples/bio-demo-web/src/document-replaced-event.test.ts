@@ -1,15 +1,16 @@
 /**
- * 事件驱动的视口刷新：`bio:document-replaced` → 重拉 `/api/state` + 重新求解。
+ * 事件驱动的视口刷新：`bio:document-replaced` → 重拉 `/api/state`（不求解）。
  *
  * 缺陷背景：生成 105 构件后，左树/右栏/底栏都换成了新模型，中间 3D 画布还是
  * 旧的门式刚架——因为视口几何来自 `/api/state`，而它当时读的是夹具。服务端修好
  * 之后，还差最后一米：**生成成功后要有人告诉视口"文档整份换了"**。
  *
- * 这里锁两件事：
+ * 这里锁三件事：
  *
- *  1. 收到事件 → `openWorkspace(当前工作区)`：重拉几何 + 重新求解，画布与面板
- *     读到同一份文档；
- *  2. **事件驱动、不是轮询**：没有事件时一次请求都不发；一条事件恰好一轮刷新。
+ *  1. 收到事件 → `openWorkspace(当前工作区, { force: true })`：重拉几何，画布与
+ *     面板读到同一份文档；
+ *  2. **不自动求解**（用户裁决）：文档替换后结果由用户在「分析」页显式求解；
+ *  3. **事件驱动、不是轮询**：没有事件时一次请求都不发；一条事件恰好一轮刷新。
  *
  * 用假 `window` + 假 `fetch`：这是浏览器模块的接线测试，不需要真浏览器。
  */
@@ -123,7 +124,7 @@ function installFetch(counters: Counters, members: () => number): void {
   ;(globalThis as { fetch?: unknown }).fetch = fakeFetch as unknown as typeof fetch
 }
 
-/** 等异步监听器跑完（openWorkspace = state + solve 两个 await）。 */
+/** 等异步监听器跑完（openWorkspace = state + struct/state 两个 await）。 */
 async function flush(times = 4): Promise<void> {
   for (let index = 0; index < times; index += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -132,17 +133,18 @@ async function flush(times = 4): Promise<void> {
 
 /* ─────────────────────────────── 用例 ─────────────────────────────── */
 
-test('bio:document-replaced：重拉 /api/state 并重新求解（画布换到新文档）', async () => {
+test('bio:document-replaced：重拉 /api/state（画布换到新文档），不自动求解', async () => {
   let count = 4
   const counters: Counters = { state: 0, solve: 0, structState: 0 }
   installFetch(counters, () => count)
 
-  // 首屏：4 根构件的门式刚架。
+  // 首屏：4 根构件的门式刚架。打开工作区只读几何 + 文档，不求解。
   await store.openWorkspace('portal-frame')
   assert.equal(store.geometry?.members.length, 4)
   await flush()
   const afterOpen = { ...counters }
-  assert.ok(counters.state >= 1 && counters.solve >= 1, '首屏本来就要读一次状态与求解')
+  assert.ok(counters.state >= 1, '首屏要读一次几何')
+  assert.equal(counters.solve, 0, '打开工作区不自动求解（用户裁决）')
 
   // 工作台侧生成完成 → 桥接层广播；视口应以**一次**刷新读到 105 构件。
   count = 105
@@ -152,7 +154,7 @@ test('bio:document-replaced：重拉 /api/state 并重新求解（画布换到�
   assert.equal(store.geometry?.members.length, 105, '画布几何必须换成新模型')
   assert.equal(store.documentOrigin, 'workbench', '来源字段随几何一起更新')
   assert.equal(counters.state - afterOpen.state, 1, '一条事件恰好重拉一次 /api/state')
-  assert.equal(counters.solve - afterOpen.solve, 1, '几何变了必须重新求解，否则结果显示旧模型')
+  assert.equal(counters.solve - afterOpen.solve, 0, '文档替换也不自动求解：结果由用户显式点「求解」')
 
   // 没有新事件就没有请求：这是事件驱动，不是轮询。
   const idle = { ...counters }

@@ -612,13 +612,19 @@ export function createResultCommands({
       icon,
       run() {
         // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
+        //
+        // 先问"这个视图有没有可用结果"：没有时 store 会沿注入的通道弹
+        // 「暂无结果：请先在「分析」页点求解」，这里**不再**说一句"结果视图：X"
+        // ——两个提示共用画布顶部同一个 toast，后一句会把指路提示盖掉。
+        const available =
+          typeof store.hasAvailableResult === 'function' ? store.hasAvailableResult(view) : true
         store.setResultView(view)
         // 结果表跟随视图切分量。矩阵外的视图（none / stress / mode）不派发：
         // 「原始模型」尤其不能清空用户当前的分量——它只是"不看结果"，不是"换
         // 一个结果分量"。target 必须用注入的那个（否则单测/宿主都拿不到事件）。
         const component = RESULT_VIEW_COMPONENTS[view]
         if (component !== undefined) requestResultView(component, target)
-        return say(`结果视图：${t(titleKey)}`)
+        return available ? say(`结果视图：${t(titleKey)}`) : ''
       },
     }),
   )

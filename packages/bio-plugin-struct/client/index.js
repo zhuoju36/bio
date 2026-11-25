@@ -60,7 +60,7 @@ import { balanceContribution } from './balance-section.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
-import { store } from './store.js'
+import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { viewportCommands, viewportPanel } from './viewport.js'
@@ -109,6 +109,9 @@ export default {
       toast: (message) => viewportCommands.toast(message),
       notify: (message) => api.notify(message),
     })
+    // 「切到结果视图但没有结果」的提示走同一条画布 toast 通道：store 不依赖
+    // DOM/视口，提示出口由装配层注入（切视图本身永远不触发求解）。
+    installResultNotice(toastResult)
 
     const viewCommands = createViewCommandRegistrar({
       api,
@@ -200,7 +203,17 @@ export default {
         api.setWorkspaces(workspaces)
         const target = workspaces.find((item) => item.id === requested) ?? workspaces[0]
         api.shell.selectWorkspace(target.id)
-        return store.openWorkspace(target.id)
+        // 宿主首屏预取了几何时直接复用：`/api/state` 与宿主 open **并发**发出，
+        // 插件晚一点装载也能立刻拿到已经到达的几何（画布不必再等一次构建）。
+        // 宿主没提供（别的宿主 / 切换工作区）时为 null，store 自己 fetch。
+        const prefetched =
+          typeof api.structInitialGeometry === 'function'
+            ? api.structInitialGeometry(target.id)
+            : null
+        return store.openWorkspace(
+          target.id,
+          prefetched === null ? undefined : { geometry: prefetched },
+        )
       })
       .catch((error) => api.notify(`读取工作区失败：${error.message}`, 'error'))
 

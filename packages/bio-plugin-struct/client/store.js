@@ -22,6 +22,7 @@ import { RESULT_VIEWS } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isPointerProfile } from './pointer-profile.js'
+import { t } from './i18n.js'
 
 const listeners = new Set()
 
@@ -163,6 +164,51 @@ function sameIdList(left, right) {
   return true
 }
 
+/**
+ * 同一工作区正在打开的去重表：`workspaceId → 那次加载的 promise`。
+ *
+ * 首屏并行加载时，宿主 open 的切换闸门与插件自己的首屏打开可能在同一拍落到
+ * `openWorkspace`；共用一次 `/api/state` 比"两次几乎相同的读 + 后到的覆盖"
+ * 更省也更好推理。完成后立即删除，不是缓存（见 `openWorkspace`）。
+ *
+ * @type {Map<string, Promise<void>>}
+ */
+const openInFlight = new Map()
+
+/**
+ * 「切到需要结果的视图但没有可用结果」的提示出口。
+ *
+ * 默认空实现：Node 测试 / 没有视口的宿主里，切视图本身仍然生效，只是没有
+ * toast。客户端插件在 `apply()` 里用画布顶部的短 toast 覆盖它（见
+ * `installResultNotice`），不在这里 import 任何 DOM/three 依赖。
+ *
+ * @type {(message: string) => void}
+ */
+let resultNotice = () => {}
+
+/**
+ * 注入「暂无结果」提示（客户端插件接画布 toast；测试接 fake notify）。
+ *
+ * @param {unknown} fn `(message: string) => void`；非函数重置为空实现。
+ * @returns {void}
+ */
+export function installResultNotice(fn) {
+  resultNotice = typeof fn === 'function' ? fn : () => {}
+}
+
+/**
+ * 这个视图是否需要**求解结果**才画得出东西。
+ *
+ * `none`（原始模型）不需要；其余都是结果视图。与 `loads.js` 的
+ * `hasResultOverlay` 同一口径，但这里多一个 `mode`（模态数据来自另一条通道）。
+ *
+ * @param {string} view
+ * @returns {boolean}
+ */
+export function resultViewNeedsSolution(view) {
+  return view !== 'none'
+}
+
 
 export const store = {
   workspaceId: null,
@@ -243,8 +289,16 @@ export const store = {
   showGrid: storedDisplay.showGrid,
   /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
   showGravity: storedDisplay.showGravity,
-  /** 结果视图：变形 / 弯矩 My·Mz / 剪力 Vy·Vz / 轴力 / 扭矩 / 应力云图 / 振型。 */
-  resultView: 'deformation',
+  /**
+   * 结果视图：原始模型 / 变形 / 弯矩 My·Mz / 剪力 Vy·Vz / 轴力 / 扭矩 /
+   * 应力云图 / 振型。
+   *
+   * 默认 `none`（原始模型）是用户裁决：打开工作区**不自动求解**，也就没有
+   * 结果可画；先显示未变形的构架本身，要看结果由用户到「分析」页点「求解」。
+   * 默认 `deformation` 会让首屏出现一条按空结果画的叠加层（或一个没有结果
+   * 却被勾选的变形视图），与「尚未求解」的事实矛盾。
+   */
+  resultView: 'none',
   /**
    * 模态分析结果（`/api/solve` 或 `/api/struct/state` 的 `modal`，已由
    * `normalizeModal` 收敛）。`null` = 当前结果没有模态数据。
@@ -291,6 +345,8 @@ export const store = {
   documentOrigin: null,
   /** 每次读文档自增；旧响应回来时据此丢弃，避免切工作区串数据。 */
   documentToken: 0,
+  /** 每次读几何自增；旧 `/api/state` 响应回来时据此丢弃（同上，只作用于几何）。 */
+  geometryToken: 0,
   /** 每个工作区各自记住截面覆写：`{ [workspaceId]: { [memberId]: section } }` */
   sectionsByWorkspace: {},
   /**
@@ -328,13 +384,71 @@ export const store = {
     return payload.workspaces
   },
 
-  async openWorkspace(workspaceId) {
+  /**
+   * 打开工作区：**只读几何 + 文档快照，不求解**。
+   *
+   * 用户裁决（2026-11-25）：打开工作区不自动求解。求解是「分析」页的显式命令
+   * （F5 同一条），由用户决定何时算；客户端不再有"打开即算"的路径。首屏因此
+   * 可以只等 `/api/state` 的几何，画布不必等一次求解——树与画布并行加载的
+   * 前提。
+   *
+   * 两条去重：
+   *
+   *  1. **同一工作区已打开**（`geometry` 已经是它的）：直接返回。首屏并行时
+   *     宿主 open 的 `onWorkspaceChange` 闸门与插件自己的首屏打开都会落到
+   *     这里，不去重就会再拉一次 `/api/state`；而真正需要强制重读的
+   *     `reloadAfterDocumentReplaced()` 传 `{ force: true }`。
+   *  2. **同一工作区正在打开**：复用同一个 promise，不并发发两次请求。
+   *
+   * @param {string} workspaceId
+   * @param {{ force?: boolean, geometry?: Promise<unknown> }} [options]
+   *   `force` 只给"文档整份替换后重载"用：工作区没变、但文档换了，必须重新
+   *   读几何。`geometry` 是宿主**首屏预取**的 `/api/state` promise：宿主在
+   *   open 之前就发了同一个请求，这里直接复用，不再重复发一次（服务端 25ms
+   *   在飞去重窗口内两次请求也只构建一次）。
+   * @returns {Promise<void>}
+   */
+  async openWorkspace(workspaceId, options = {}) {
+    const force = options !== null && typeof options === 'object' && options.force === true
+    const prefetched =
+      options !== null && typeof options === 'object' && options.geometry !== undefined
+        ? options.geometry
+        : null
+    if (!force && this.workspaceId === workspaceId && this.geometry !== null) return
+    if (!force) {
+      const existing = openInFlight.get(workspaceId)
+      if (existing !== undefined) return existing
+    }
+    const run = this.loadWorkspace(workspaceId, prefetched)
+    openInFlight.set(workspaceId, run)
+    try {
+      await run
+    } finally {
+      // 只删自己这一条：同一个工作区可能已经被下一条 open 替换（force 重载）。
+      if (openInFlight.get(workspaceId) === run) openInFlight.delete(workspaceId)
+    }
+  },
+
+  /**
+   * 一次真正的打开：清状态 → 读 `/api/state` → 读文档快照。
+   *
+   * 不求解（见 {@link openWorkspace}）。**不直接调用**：并发/重复打开的去重
+   * 在 `openWorkspace` 里，这里假定自己已经是唯一一次加载。
+   *
+   * @param {string} workspaceId
+   * @param {Promise<unknown> | null} [prefetchedGeometry] 宿主首屏预取的响应；
+   *   `null`/拒绝/形状不可消费时回落到自己 fetch，预取只是省一次请求，不是
+   *   新的数据源。
+   */
+  async loadWorkspace(workspaceId, prefetchedGeometry = null) {
     this.workspaceId = workspaceId
     this.workspace = null
     this.document = null
     this.documentError = null
     this.documentOrigin = null
     this.documentToken += 1
+    this.geometryToken += 1
+    const token = this.geometryToken
     this.selection = null
     this.selectionRef = null
     this.selectedMembers = []
@@ -349,56 +463,38 @@ export const store = {
     this.setStatus('正在加载模型…')
     this.emit()
 
-    const response = await fetch(`/api/state?workspace=${encodeURIComponent(workspaceId)}`)
-    if (!response.ok) throw new Error('读取模型失败')
-    this.geometry = await response.json()
+    let payload = null
+    if (
+      prefetchedGeometry !== null &&
+      typeof prefetchedGeometry === 'object' &&
+      typeof prefetchedGeometry.then === 'function'
+    ) {
+      try {
+        payload = await prefetchedGeometry
+      } catch {
+        // 预取失败不是打开失败：回落到下面自己 fetch，错误口径与原来一致。
+        payload = null
+      }
+    }
+    if (payload === null) {
+      const response = await fetch(`/api/state?workspace=${encodeURIComponent(workspaceId)}`)
+      if (!response.ok) throw new Error('读取模型失败')
+      payload = await response.json()
+    }
+    // 请求期间用户切走了：旧响应**不能**覆盖新工作区的几何（宁可少画一帧，
+    // 也不能把 A 的节点画到 B 的画布上）。
+    if (token !== this.geometryToken || workspaceId !== this.workspaceId) return
+    this.geometry = payload
     this.workspace = this.geometry.workspace
     // 几何来源（工作台当前文档 / 夹具）：与 `/api/solve` 同名字段同口径。
     this.documentOrigin =
       typeof this.geometry.origin === 'string' ? this.geometry.origin : null
+    // 没有自动求解：打开后的事实就是「尚未求解」，不能停在「正在加载模型…」。
+    this.setStatus('尚未求解')
     this.emit()
 
-    await this.solve()
-  },
-
-  async solve() {
-    this.setStatus('正在求解…')
-    this.emit()
-    const response = await fetch('/api/solve', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        workspace: this.workspaceId,
-        sections: this.sections(),
-      }),
-    })
-    if (!response.ok) {
-      const payload = await response.json().catch(() => ({}))
-      this.setStatus(`求解失败：${payload.error ?? response.status}`)
-      this.emit()
-      throw new Error(payload.error ?? '求解失败')
-    }
-    this.solution = await response.json()
-    // 每次求解都**整份替换**模态数据：新结果没有 modal 时必须清空，
-    // 否则线性静力结果会沿用上一次模态分析的振型（画出一份不存在的图）。
-    this.setModal(this.solution.modal)
-    this.setBuckling(this.solution.buckling)
-    const names = this.solution.cases.map((c) => c.name)
-    if (!this.caseName || !names.includes(this.caseName)) {
-      this.caseName = names[0] ?? null
-    }
-    // 状态栏只报耗时：求解器名/版本与输入哈希是**排障信息**，右栏结果面板
-    // 已经各给一处（`求解器 femrs` / `输入哈希 …`）。同一条信息在视野里出现
-    // 两次不会更好读，只会把真正会变的耗时挤到角上。
-    const elapsed =
-      typeof this.solution.elapsedMs === 'number' && Number.isFinite(this.solution.elapsedMs)
-        ? Math.round(this.solution.elapsedMs)
-        : undefined
-    this.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms`)
-    this.emit()
-
-    // 求解成功后工作台才"打开"了这份文档（`/api/solve` 内部走 service.open），
-    // 这时才能读到与结果同一份文档的截面/荷载。异步、失败不影求解状态。
+    // 文档快照（截面/荷载样式）与几何是两条通道：读不到不影响画布，读到后由
+    // `refreshDocument` 自己 emit。求解后 `bio:struct-solved` 会再读一次。
     await this.refreshDocument()
   },
 
@@ -791,10 +887,52 @@ export const store = {
     })
   },
 
+  /**
+   * 切换结果视图（纯视图状态，**不求解**）。
+   *
+   * 切到需要结果的视图（变形 / 内力 / 应力 / 振型）但当前**没有可用结果**时，
+   * 不发任何请求，只通过注入的 `resultNotice` 提示去「分析」页点求解——用户
+   * 裁决：永远不懒求解。切回 `none`（原始模型）什么都不做：原始模型本来就不
+   * 依赖结果。
+   *
+   * 有结果时照常落地，同样不求解（结果由 `/api/solve` 或工作台广播落地，
+   * 视图切换只是"看哪一张图"）。
+   *
+   * @param {string} view
+   * @returns {void}
+   */
   setResultView(view) {
     if (!VIEWS.has(view)) return
     this.resultView = view
+    if (resultViewNeedsSolution(view) && !this.hasAvailableResult(view)) {
+      try {
+        resultNotice(t('struct.result.need-solve'))
+      } catch (error) {
+        // 提示通道是界面增强：它坏了不能影响视图切换本身。
+        console.warn('[bio-demo] 结果视图提示失败', error)
+      }
+    }
     this.emit()
+  },
+
+  /**
+   * 当前是否有这个视图可用的结果。
+   *
+   * 「可用」按视口真正会画的判据：
+   *  - `none` 永远可用（原始模型不需要结果）；
+   *  - `mode`（振型）看 `modal` 的阶次数（模态数据与静力结果是两条通道）；
+   *  - 其余（变形 / 内力 / 应力）要求有求解结果且有当前工况。
+   *
+   * 只看 `solution !== null` 不够：求解响应可能没有当前 `caseName` 对应的
+   * 工况，视口同样画不出来，提示"去求解"比按下不动更诚实。
+   *
+   * @param {string} [view] 默认当前视图
+   * @returns {boolean}
+   */
+  hasAvailableResult(view = this.resultView) {
+    if (view === 'none') return true
+    if (view === 'mode') return modeCount(this.modal) > 0
+    return this.solution !== null && this.activeCase() !== null
   },
 
   /**
@@ -1111,7 +1249,7 @@ export function applySelectRequest(detail) {
 export function applySolutionPayload(payload) {
   if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
   store.solution = payload
-  // 与 `store.solve()` 同口径：整份替换模态数据，新结果没有 modal 就清空。
+  // 与求解响应的落地口径一致：整份替换模态数据，新结果没有 modal 就清空。
   store.setModal(payload.modal)
   store.setBuckling(payload.buckling)
   const names = payload.cases
@@ -1269,6 +1407,20 @@ export const DOCUMENT_REPLACED_EVENT = 'bio:document-replaced'
 export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
 
 /**
+ * 事件名：宿主把文档交给工作台之后广播（`struct-workspace-open.js` 的
+ * `onWorkbenchOpened` → `app.js` 派发）。
+ *
+ * 为什么视口需要它：首屏的几何与宿主 open **并行**，视口自己的
+ * `/api/struct/state` 可能在 `POST /api/struct/open` 之前就发出去了——那时
+ * 快照还是"尚未打开文档"。这条事件保证视口在文档真正打开后重读一次，
+ * 与树/表看到同一份文档；它**只读快照**，不发 `/api/solve`。
+ *
+ * 时间点选在宿主重读快照（`source.reload()`）之前，两次
+ * `/api/struct/state` 因此落在服务端同一个 25ms 在飞去重窗口内。
+ */
+export const WORKBENCH_OPENED_EVENT = 'bio:struct-workbench-opened'
+
+/**
  * 串行重载链：两次替换事件挨得很近时，后一次不能与前一次并发抢同一份状态。
  *
  * 这里只负责"排队"，不负责去重——去重由 `workspaceId` 是否变化决定（见下）。
@@ -1276,11 +1428,16 @@ export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
 let reloadChain = Promise.resolve()
 
 /**
- * 文档被整份替换后，重新打开当前工作区：重拉 `/api/state` + 重新求解。
+ * 文档被整份替换后，重新打开当前工作区：重拉 `/api/state` + 文档快照。
  *
  * 为什么是 `openWorkspace` 而不是只 `refreshDocument()`：`refreshDocument()`
- * 只读工作台快照（树/表的文档），**不重拉几何**，也不重新求解；画布需要的正是
- * `/api/state` 的节点/构件与 `/api/solve` 的新结果。
+ * 只读工作台快照（树/表的文档），**不重拉几何**；画布需要的正是 `/api/state`
+ * 的节点/构件。这里**不求解**（打开工作区不自动求解），结果由用户到「分析」
+ * 页显式求解；旧结果在 `loadWorkspace` 里随工作区一起清掉，不会把上一份
+ * 模型的位移画到新几何上。
+ *
+ * `force: true` 是必要的：文档换了但工作区 id 没变，`openWorkspace` 的
+ * "同一工作区已打开"去重会直接返回，那样画布就停在旧几何上。
  *
  * @returns {Promise<boolean>} 是否真的重载了（工作区在这期间被切走时为 false）
  */
@@ -1290,7 +1447,7 @@ export function reloadAfterDocumentReplaced() {
   const run = reloadChain.then(async () => {
     // 排队期间用户可能已经切走工作区：此时不能再把视口拉回旧工作区。
     if (store.workspaceId !== workspaceId) return false
-    await store.openWorkspace(workspaceId)
+    await store.openWorkspace(workspaceId, { force: true })
     return true
   })
   reloadChain = run.then(
@@ -1321,10 +1478,19 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   })
 
   // 功能区「求解」/F5 在宿主侧完成求解后广播结果：**直接落地**，不再求解一次
-  // （`/api/solve` 已经算完，再 openWorkspace 只会白算一遍并把结果标成新的一次）。
+  // （`/api/solve` 已经算完；视口只负责把同一份响应画出来）。
   // 工作台树/表 → 视口：反向同步选择（见 `SELECT_REQUEST_EVENT` 的注释）。
   window.addEventListener(SELECT_REQUEST_EVENT, (event) => {
     applySelectRequest(event?.detail)
+  })
+
+  // 宿主把文档交给工作台后：重读**只读快照**（截面/荷载），不重拉几何、不求解。
+  // 首屏并行时视口可能先于 open 发出了自己的快照请求；这一条把结果收敛到
+  // 与树/表同一份文档。与宿主随后的 source.reload 落在同一个去重窗口内。
+  window.addEventListener(WORKBENCH_OPENED_EVENT, () => {
+    store.refreshDocument().catch((error) => {
+      console.error('[bio-demo] 工作台打开后重读文档失败', error)
+    })
   })
 
   window.addEventListener(SOLVED_EVENT, (event) => {
