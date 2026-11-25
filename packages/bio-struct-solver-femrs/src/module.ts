@@ -683,6 +683,23 @@ export interface FemrsModel {
     k5: number,
     k6: number,
   ): void
+  /**
+   * 设置结点的**局部坐标轴**（ADR-0027；内核 `Model::set_node_axes`）。
+   *
+   * `axes` 是 9 个数、**行优先**：三行分别是局部 `x / y / z` 轴在全局坐标中的
+   * 方向余弦（单位、两两正交、右手系，容差 1e-9）。设置后该结点的
+   * `fixNode` / `setConstraint` 分量与 `addSpring` 刚度都按**局部系**解释；
+   * 位移与反力仍按**全局**分量输出（内核已转回全局，适配层不再二次旋转）。
+   *
+   * **可选**：早于该内核能力的 WASM 产物没有这个导出。适配层据此做
+   * `typeof femrsModel.setNodeAxes === 'function'` 的能力检测——缺导出时保持
+   * 显式拒绝，绝不静默按全局轴求解（见 `solver.ts#applyRestraints`）。
+   *
+   * 错误（内核原文）：长度 ≠ 9 / 非单位 / 非正交 / 左手 / 非有限 → `[INVALID_MODEL]`；
+   * 未知结点 → `[UNKNOWN_NODE]`。v1 只支持线性静力；其余入口一旦检测到任一
+   * 结点有局部轴即 `[NOT_IMPLEMENTED]`。
+   */
+  setNodeAxes?(node: number, axes: Float64Array | number[]): void
   fixNode(node: number, comps: number[]): void
   /**
    * 施加**非零指定位移**（支座沉降 / 强制位移 / 给定位形）。
