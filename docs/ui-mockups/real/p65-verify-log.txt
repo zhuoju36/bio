@@ -1,0 +1,86 @@
+打开演示：http://127.0.0.1:5182/
+视口 1600×1000 CSS px，DPR 2；UA Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/151.0.0.0 Safari/537.36
+PASS 工作区下拉包含「大跨度网架」（space-truss）：门式刚架 | 悬臂梁 | 四边简支方板 | 两层框架（三阶段） | 大跨度网架
+已在下拉中选择「大跨度网架」
+MEASURE 打开到模型树出现 9800（ms）：51623
+MEASURE 3D 画布可见（视口离开「正在加载模型」+ rAF×2，ms）：92233
+MEASURE /api/state?workspace=space-truss 请求耗时（ms，含服务端构文档 + 派生 + 序列化）：39809
+MEASURE /api/state?workspace=space-truss 响应体（bytes）：3377324
+左树摘要：模型 |  | 共 9800 根构件 · 2521 个节点 · 4 个支座 |  | ▸ | 节点 | 2521 | ▾
+PASS 左树「构件」组计数为 9800：▾构件9800
+PASS 左树「节点」组计数为 2521：▸节点2521
+MEASURE /api/struct/state 首次大响应耗时（ms）：4819
+MEASURE /api/struct/state 响应体（bytes）：1496765
+MEASURE 本次打开期间 /api/struct/state 次数（>1 MB）：2
+SHOT p65-01-space-truss.png
+等待当前网络活动空闲（自动求解落地后再测交互）…
+PASS 测量交互前网络已空闲（自动求解已落地）
+PASS 默认只渲染可视行（虚拟列表）：26 行 DOM
+MEASURE 左树折叠「构件」组点击同步耗时（ms）：54.9
+MEASURE 左树折叠后构件行数：0
+MEASURE 左树展开「构件」组：点击同步耗时（ms）：45.2
+MEASURE 左树展开「构件」组：点击到 rAF×2 完成（ms）：1208.9
+MEASURE 左树展开后渲染的构件行数：24
+MEASURE 左树展开后 DOM 总行数：26
+（阶段累计 191827 ms 仅作参考，展开本身见上面两行）
+PASS 折叠后不渲染构件行：0
+PASS 展开后渲染构件行：24
+PASS 展开 9800 行后 DOM 仍只渲染可视行（虚拟列表未退化为 9800 个节点）：26 行
+MEASURE 左树滚动到中段：scrollHeight 12312px、scrollTop 5803px
+中段可见构件：梁 #234 · 下弦X 7-24钢管 Φ180×8 / 梁 #235 · 下弦X 7-25钢管 Φ180×8 / 梁 #236 · 下弦X 7-26钢管 Φ180×8
+SHOT p65-02-tree-10k.png
+PASS 找到 3D 画布
+MEASURE 画布旋转时长（ms，实际拖动）：11897
+MEASURE 3 s 窗口内 rAF 帧数：167
+MEASURE 旋转期间 rAF 帧间隔 p50（ms）：16.7
+MEASURE 旋转期间 rAF 帧间隔 p95（ms）：16.8
+PASS 旋转 3 s 窗口内画布持续出帧：167 帧
+PASS 旋转 p95 帧间隔 < 100 ms（≥10 fps）：16.8 ms
+PASS 点击求解前网络已空闲（无在途 /api/solve、/api/state）
+MEASURE 点击「求解」按钮同步耗时（ms）：4.6
+已点击「求解」，等待 /api/solve 响应…
+MEASURE 点击求解后触发的 /api/solve 请求数：1
+MEASURE /api/solve #1 耗时（ms）：76810
+MEASURE /api/solve #1 响应体（bytes）：8800455
+MEASURE 点击求解到全部响应落地（ms）：77458
+PASS 求解请求全部落地（未超时）
+PASS 求解至少触发 1 次 /api/solve
+MEASURE 求解结果工况：恒载 / 活载 / 基本组合
+MEASURE 服务端 elapsedMs（open→derive→solve，ms）：51870
+MEASURE 最大位移（mm，全部工况取最大）：448.2（基本组合）
+MEASURE 末工况端力表构件数：9800
+SHOT p65-04-solved.png
+MEASURE 切「弯矩 M_z」点击同步耗时（ms）：1605.6
+MEASURE 切「弯矩 M_z」点击到 rAF×2（ms）：21107.2
+SHOT p65-03-mz-result.png
+MEASURE 切「原始模型」点击同步耗时（ms）：15.1
+MEASURE 切「原始模型」点击到 rAF×2（ms）：1565.0
+FAIL 两个结果视图切换均在 5 s 内完成：弯矩 M_z 21107ms / 原始模型 1565ms
+MEASURE 打开阶段（选择→左树）长任务条数：19
+MEASURE 画布阶段（左树→画布可见）长任务条数：9
+  画布阶段长任务：start 107620 ms（相对导航）、dur 2061 ms
+  长任务：start 25637 ms（相对导航）、dur 2859 ms
+  长任务：start 28605 ms（相对导航）、dur 1297 ms
+  长任务：start 66899 ms（相对导航）、dur 2494 ms
+  长任务：start 69394 ms（相对导航）、dur 1844 ms
+  长任务：start 72248 ms（相对导航）、dur 1295 ms
+  长任务：start 76027 ms（相对导航）、dur 1283 ms
+MEASURE 求解阶段长任务条数：33
+  长任务：start 285255 ms（相对导航）、dur 1165 ms
+  长任务：start 286420 ms（相对导航）、dur 8762 ms
+  长任务：start 298562 ms（相对导航）、dur 1018 ms
+  长任务：start 301639 ms（相对导航）、dur 1450 ms
+  长任务：start 307547 ms（相对导航）、dur 1141 ms
+  长任务：start 308689 ms（相对导航）、dur 9835 ms
+  长任务：start 319376 ms（相对导航）、dur 1136 ms
+  长任务：start 321819 ms（相对导航）、dur 1228 ms
+  长任务：start 324877 ms（相对导航）、dur 1649 ms
+  长任务：start 326526 ms（相对导航）、dur 16254 ms
+  长任务：start 343788 ms（相对导航）、dur 2668 ms
+  长任务：start 354079 ms（相对导航）、dur 1517 ms
+FAIL 打开阶段无 >1 s 主线程长任务：实测 6 条
+MEASURE 本次会话 /api/struct/state 响应次数（全部）：12
+PASS 控制台 0 错误
+
+汇总：树就绪 51623 ms、画布可见 92233 ms、左树展开 45.2→rAF 完成、旋转 p50 16.7 / p95 16.8 ms、求解 1 次共 77458 ms、切视图 弯矩 M_z 21107 / 原始模型 1565 ms。
+约束：15/17 条断言通过；控制台错误 0 条
