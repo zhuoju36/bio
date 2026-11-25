@@ -62,6 +62,7 @@ import {
 import { PROFILES, findProfile } from './src/profiles.ts'
 import { solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
+import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import {
   documentJsonResponse,
@@ -362,6 +363,42 @@ interface BenchGeometryCacheEntry {
   readonly serverMs: number
 }
 const benchGeometryCache = new Map<BenchPresetId, BenchGeometryCacheEntry>()
+
+/**
+ * `GET /api/state` 的**在飞去重**：同 URL 的并发请求只构建一次（见
+ * `src/in-flight.ts` 文件头）。打开一个工作区时宿主与视口会各拉一次同一个
+ * `/api/state?workspace=`，并发窗口内共享一份结果；构建完成即删除，
+ * **串行**的两次请求仍各自构建（不是 TTL 缓存，编辑后不会读到旧几何）。
+ *
+ * key 只含 `workspace`：本端点不读 `sections`（恒传 `{}`，与基线一致）。
+ * 若以后加了 `sections` 查询参数，必须把它一起编进 key。
+ *
+ * 日志：每次真正构建打一行（含耗时与累计序号）。p69 验收靠它数"构建了几次"，
+ * 也是现场排查"为什么打开慢"的第一条线索。
+ */
+let stateBuildCount = 0
+const stateResponses = createInFlight((workspaceId: string) => {
+  const started = performance.now()
+  const payload = buildStateResponse(workspaceId, {}, {
+    workbench: host.ctx,
+    session: documentSession,
+  })
+  stateBuildCount += 1
+  console.log(
+    `[bio-demo] /api/state 构建 #${stateBuildCount} workspace=${workspaceId} ` +
+      `${Math.round(performance.now() - started)} ms`,
+  )
+  return payload
+})
+
+/**
+ * `GET /api/struct/state` 的同样去重：快照构造要派生一次（9800 构件约 1–5 s）
+ * 并把 1.5 MB 结果序列化。端点无查询参数，key 恒为一条。
+ *
+ * 语义不变：仍然每次请求返回**当前**文档/结果；只在并发窗口内共享同一份
+ * 快照构造，构建完成即删除（串行请求各建一次，与 `/api/state` 同一条规则）。
+ */
+const structSnapshots = createInFlight(() => buildStructSnapshot(host.ctx.structAnalysis))
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
@@ -994,7 +1031,7 @@ const server = createServer(async (request, response) => {
         })
         return
       }
-      json(response, 200, buildStructSnapshot(host.ctx.structAnalysis))
+      json(response, 200, await structSnapshots('struct/state'))
       return
     }
 
@@ -1473,12 +1510,9 @@ const server = createServer(async (request, response) => {
       //
       // 数据来源是 `src/current-document.ts`：工作台打开了**当前工作区**的文档
       // 就用它（生成后的 105 构件因此会出现在画布上），否则退回该工作区的夹具。
+      // 并发去重见 `stateResponses`（宿主与视口各拉一次同一个 URL）。
       try {
-        json(
-          response,
-          200,
-          buildStateResponse(workspaceId, {}, { workbench: host.ctx, session: documentSession }),
-        )
+        json(response, 200, await stateResponses(workspaceId))
       } catch (error) {
         // 未知工作区是**请求**问题（400）；其余（工作台文档无法派生等）是 500。
         const status = error instanceof UnknownWorkspaceError ? 400 : 500
@@ -1642,14 +1676,6 @@ const server = createServer(async (request, response) => {
         if (imported.ok) json(response, 200, { kind: imported.kind, id: imported.id })
         else json(response, 400, { error: imported.error })
       }
-      return
-    }
-
-    if (url.pathname === '/api/state') {
-      const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
-      // 响应构造放在 `src/state.ts`：完整文档（`projectDocument`）与显示摘要
-      // 各是什么口径、为什么两个都要，注释在那边。这里只负责 HTTP 帧。
-      json(response, 200, buildStateResponse(workspaceId))
       return
     }
 
