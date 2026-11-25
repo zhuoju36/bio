@@ -1,0 +1,45 @@
+PASS 「服务商」是一个下拉：SELECT
+PASS 服务商选项为 deepseek / kimi：["deepseek","kimi"]
+PASS 默认服务商是 deepseek：deepseek
+PASS 服务商有说明（默认值/覆盖）：决定下面接口地址 / 模型 / 密钥环境变量的默认值；显式填写下面三项则覆盖本项。
+PASS 字段「接口地址」存在且是文本输入：INPUT
+PASS 字段「接口地址」默认空串（由服务商预设决定）：""
+PASS 字段「接口地址」有说明：留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（Open
+PASS 字段「模型」存在且是文本输入：INPUT
+PASS 字段「模型」默认空串（由服务商预设决定）：""
+PASS 字段「模型」有说明：留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi
+PASS 字段「API Key」存在且是文本输入：INPUT
+PASS 字段「API Key」默认空串（由服务商预设决定）：""
+PASS 字段「API Key」有说明：留空则按服务商读 DEEPSEEK_API_KEY / MOONSHOT_API_KEY（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_
+PASS 接口地址说明含 DeepSeek 默认
+PASS 接口地址说明含 Kimi 默认
+PASS 模型说明含 deepseek-flash
+PASS 模型说明含 kimi-k3.1-pro
+SHOT p73-ai-provider-settings.png
+CURL /api/ai/status → {"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS 存盘前 status provider=deepseek
+PASS 存盘前 status model=deepseek-flash
+CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS DeepSeek 默认模型仍是 deepseek-flash：deepseek-flash
+PASS 面板显示「DeepSeek · deepseek-flash」：DeepSeek · deepseek-flash
+SHOT p73-ai-provider-panel.png
+CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"demo-model"}
+PASS 显式 model 优先于 DeepSeek 默认：demo-model
+CURL /api/ai/status → {"configured":true,"provider":"kimi","providerLabel":"Kimi","model":"demo-model"}
+PASS 切 provider 后 status provider=kimi
+PASS 切 provider 不清空显式 model（字段独立）：demo-model
+PASS 切 provider 后接口地址保留：https://example.invalid/v1
+PASS 切 provider 后模型保留：demo-model
+PASS 切 provider 后 API Key 保留（不回显到别处）：sk-p73-dummy-not-used
+CURL /api/ai/status → {"configured":true,"provider":"kimi","providerLabel":"Kimi","model":"kimi-k3.1-pro"}
+PASS 清空覆盖后 status provider=kimi：kimi
+PASS Kimi 默认模型 kimi-k3.1-pro：kimi-k3.1-pro
+PASS 设置页服务商切到 kimi：kimi
+PASS 面板显示「Kimi · kimi-k3.1-pro」：Kimi · kimi-k3.1-pro
+CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS 切回 deepseek 后 status provider=deepseek：deepseek
+PASS 切回 deepseek 后默认模型 deepseek-flash：deepseek-flash
+PASS 面板最终回到「DeepSeek · deepseek-flash」：DeepSeek · deepseek-flash
+PASS 控制台 0 错误
+
+TOTAL 35 / PASS 35 / FAIL 0
