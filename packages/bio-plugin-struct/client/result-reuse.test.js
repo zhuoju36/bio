@@ -62,21 +62,25 @@ class FakeObject {
 function makeBatch() {
   const line = new FakeObject()
   const points = new FakeObject()
+  const mesh = new FakeObject()
   const batch = createReusableResultBatch({
     createLine: () => line,
     createPoints: () => points,
+    createMesh: () => mesh,
     attributeFactory: (array, itemSize) => new FakeAttribute(array, itemSize),
   })
-  return { batch, line, points }
+  return { batch, line, points, mesh }
 }
 
-/** 一次结果视图的顶点数据：线段 + 结点云。 */
+/** 一次结果视图的顶点数据：线段 + 结点云 + 填充带（2 个三角形 = 6 顶点）。 */
 function frame(scale) {
   return {
     positions: new Float32Array([0, 0, 0, scale, 0, 0, 1, 1, 1, 2, 2, 2]),
     colors: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1]),
     nodePositions: new Float32Array([0, 0, 0, 1, 1, 1]),
     nodeColors: new Float32Array([1, 0, 0, 0, 1, 0]),
+    fillPositions: new Float32Array([0, 0, 0, scale, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]),
+    fillColors: new Float32Array(18).fill(scale),
   }
 }
 
@@ -109,6 +113,33 @@ test('连续 apply 5 次：three 对象与 geometry 引用不变，attribute 每
   }
   assert.equal(batch.updates, 6)
   assert.equal(line.geometry.setAttributeCalls, 2, '首次建两个 attribute 后不再 setAttribute')
+})
+
+test('填充带 Mesh：连续 5 次 apply 引用不变、非索引 attribute 版本递增、空帧隐藏', () => {
+  const { batch, mesh } = makeBatch()
+  batch.apply(frame(1))
+  const firstMesh = batch.mesh
+  const firstGeometry = mesh.geometry
+  assert.equal(firstMesh, mesh)
+
+  for (let round = 0; round < 5; round += 1) {
+    const result = batch.apply(frame(round + 2))
+    assert.equal(batch.mesh, firstMesh, `第 ${round + 1} 次切换后 Mesh 必须同一引用`)
+    assert.equal(mesh.geometry, firstGeometry, 'BufferGeometry 不能重建')
+    assert.equal(result.fillCount, 6, '6 个顶点 = 2 个三角形')
+    assert.equal(result.fillReused, true, '容量足够时 position/color 都必须复用数组')
+    assert.equal(mesh.geometry.attributes.position.version, round + 1)
+    assert.equal(mesh.geometry.attributes.color.version, round + 1)
+    assert.equal(mesh.geometry.drawRange.count, 6)
+    assert.equal(mesh.visible, true)
+  }
+  assert.equal(mesh.geometry.getAttribute('index'), undefined, '填充带是非索引几何，不能有 index')
+  assert.equal(mesh.geometry.setAttributeCalls, 2)
+
+  // 没有填充数据（变形 / 振型 / 原始模型）：隐藏，且不留上一视图的旗面。
+  batch.apply({ positions: frame(1).positions, colors: frame(1).colors })
+  assert.equal(mesh.visible, false)
+  assert.equal(batch.mesh, firstMesh, '隐藏不等于销毁，下次仍然复用')
 })
 
 test('容量变化：只换 attribute，不换 geometry / 对象', () => {
@@ -144,10 +175,12 @@ test('空帧：隐藏两个对象，但保留引用（下次切换仍然复用�
   batch.hide()
   assert.equal(line.visible, false)
   assert.equal(points.visible, false)
+  assert.equal(batch.mesh.visible, false)
   batch.apply({ positions: [], colors: [], nodePositions: [], nodeColors: [] })
   assert.equal(batch.line, firstLine)
   assert.equal(line.visible, false)
   assert.equal(points.visible, false)
+  assert.equal(batch.mesh.visible, false)
 })
 
 test('畸形输入：null / 长度不齐的数组不抛异常，只是不显示', () => {

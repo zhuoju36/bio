@@ -8,15 +8,22 @@
  * 9–214 ms、831 构件 55–70 ms，且**不随规模下降**——因为成本在下标反复重建，
  * 而不是顶点数。
  *
- * 现在线框模式所有结果图元共用两个对象：
+ * 现在线框模式所有结果图元共用三个对象：
  *
  *  - 一个 `LineSegments`（变形曲线 / 内力曲线都是线段，顶点色区分）；
- *  - 一个 `Points`（变形后的结点云图）。
+ *  - 一个 `Points`（变形后的结点云图）；
+ *  - 一个 `Mesh`（内力旗的三角带填充，顶点色 + 半透明，见 `viewport.js`）。
  *
  * 切换视图只是把新算出的 `Float32Array` 写回**同一份** `BufferGeometry`：
  * 容量够就 `array.set(...)` + `needsUpdate = true`，容量不够才换一个
  * `BufferAttribute`（几何对象与 three 对象仍然不变）。这样 three 的 GPU 缓冲
  * 不再每次重建，材质也始终是同一份。
+ *
+ * 填充带（`createMesh`）走的是**非索引**几何：`geometry.forceFlagQuads()` 已把
+ * 每个四边形摊成 6 个顶点，批次因此不需要 index attribute，也就没有"切视图时
+ * 索引缓冲反复重建"这条老路。顶点量：2250 构件 × 60 = 13.5 万顶点（每个属性
+ * 约 1.6 MB）；10 万构件 = 600 万顶点、每属性约 72 MB——一次上传可接受，但
+ * 每次切换都全量重传并不便宜，所以只在结果视图/工况变化时 `apply`。
  *
  * ## 本模块不 import three
  *
@@ -73,11 +80,15 @@ export function writeBufferAttribute(geometry, name, data, itemSize, attributeFa
  * @param {{
  *   createLine?: () => object,   // 返回带 `.geometry` 的 LineSegments
  *   createPoints?: () => object, // 返回带 `.geometry` 的 Points
+ *   createMesh?: () => object,   // 返回带 `.geometry` 的 Mesh（非索引填充带）
  *   attributeFactory?: (array: Float32Array, itemSize: number) => object,
  * }} [options]
  * @returns {{
- *   line: object|null, points: object|null,
- *   apply: (frame?: object) => {lineCount:number, pointCount:number, lineReused:boolean, pointReused:boolean},
+ *   line: object|null, points: object|null, mesh: object|null,
+ *   apply: (frame?: object) => {
+ *     lineCount:number, pointCount:number, fillCount:number,
+ *     lineReused:boolean, pointReused:boolean, fillReused:boolean,
+ *   },
  *   hide: () => void,
  *   readonly updates: number,
  * }}
@@ -86,13 +97,16 @@ export function createReusableResultBatch(options = {}) {
   const source = options !== null && typeof options === 'object' ? options : {}
   const createLine = typeof source.createLine === 'function' ? source.createLine : null
   const createPoints = typeof source.createPoints === 'function' ? source.createPoints : null
+  const createMesh = typeof source.createMesh === 'function' ? source.createMesh : null
   const attributeFactory =
     typeof source.attributeFactory === 'function' ? source.attributeFactory : null
 
   let line = null
   let points = null
+  let mesh = null
   let lineGeometry = null
   let pointGeometry = null
+  let meshGeometry = null
   let updates = 0
 
   const ensureLine = () => {
@@ -109,6 +123,13 @@ export function createReusableResultBatch(options = {}) {
     pointGeometry = points?.geometry ?? null
     return points
   }
+  const ensureMesh = () => {
+    if (mesh !== null) return mesh
+    if (createMesh === null) return null
+    mesh = createMesh()
+    meshGeometry = mesh?.geometry ?? null
+    return mesh
+  }
 
   const apply = (frame = {}) => {
     const payload = frame !== null && typeof frame === 'object' ? frame : {}
@@ -116,6 +137,8 @@ export function createReusableResultBatch(options = {}) {
     const colors = toFloat32(payload.colors)
     const nodePositions = toFloat32(payload.nodePositions)
     const nodeColors = toFloat32(payload.nodeColors)
+    const fillPositions = toFloat32(payload.fillPositions)
+    const fillColors = toFloat32(payload.fillColors)
     const lineCount = positions !== null && colors !== null && positions.length === colors.length
       ? Math.floor(positions.length / 3)
       : 0
@@ -123,9 +146,15 @@ export function createReusableResultBatch(options = {}) {
       nodePositions !== null && nodeColors !== null && nodePositions.length === nodeColors.length
         ? Math.floor(nodePositions.length / 3)
         : 0
+    // 填充带是**三角形**，每个 3 顶点一组；position/color 必须等长。
+    const fillCount =
+      fillPositions !== null && fillColors !== null && fillPositions.length === fillColors.length
+        ? Math.floor(fillPositions.length / 3)
+        : 0
 
     let lineReused = false
     let pointReused = false
+    let fillReused = false
     const lineObject = ensureLine()
     if (lineObject !== null) {
       if (lineCount > 0) {
@@ -184,13 +213,45 @@ export function createReusableResultBatch(options = {}) {
       }
     }
 
+    const meshObject = ensureMesh()
+    if (meshObject !== null) {
+      if (fillCount > 0) {
+        // 非索引几何：只写 position/color，没有 index 要维护。
+        const positionWrite = writeBufferAttribute(
+          meshGeometry,
+          'position',
+          fillPositions,
+          3,
+          attributeFactory,
+        )
+        const colorWrite = writeBufferAttribute(
+          meshGeometry,
+          'color',
+          fillColors,
+          3,
+          attributeFactory,
+        )
+        if (positionWrite === null || colorWrite === null) {
+          meshObject.visible = false
+        } else {
+          fillReused = positionWrite.reused && colorWrite.reused
+          meshGeometry.setDrawRange?.(0, fillCount)
+          meshObject.visible = true
+        }
+      } else {
+        // 没有填充数据（变形/振型/原始模型视图）就隐藏，不能留上一视图的旗面。
+        meshObject.visible = false
+      }
+    }
+
     updates += 1
-    return { lineCount, pointCount, lineReused, pointReused }
+    return { lineCount, pointCount, fillCount, lineReused, pointReused, fillReused }
   }
 
   const hide = () => {
     if (line !== null) line.visible = false
     if (points !== null) points.visible = false
+    if (mesh !== null) mesh.visible = false
   }
 
   return {
@@ -199,6 +260,9 @@ export function createReusableResultBatch(options = {}) {
     },
     get points() {
       return points
+    },
+    get mesh() {
+      return mesh
     },
     apply,
     hide,
