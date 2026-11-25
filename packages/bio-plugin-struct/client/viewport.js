@@ -57,7 +57,6 @@ import {
   CONTOUR_MODES,
   contourColor,
   contourRange,
-  deformationLegendText,
   formatContourLegend,
   formatContourValue,
   gradientVertexColors,
@@ -236,6 +235,34 @@ function notifyDrawModeChange() {
       console.error('[bio-plugin-struct] 绘制模式变化监听失败', error)
     }
   }
+}
+
+/**
+ * 把每根构件的非索引四边形顶点拼成一个批次数组。
+ *
+ * 为什么在视口里拼而不是让纯函数一次算全模型：`forceFlagQuads()` 的契约是
+ * "一根旗面 → 一组顶点"，它不知道构件列表；视口边收集边拼接，才能做到
+ * "几何失败只跳过那一根"，不因为一根坏构件丢掉整批填充带。
+ *
+ * 2250 构件（60 顶点/根）一次拼接约 1.6 MB/属性，是切换视图时的正常一次性
+ * 成本；10 万构件约 72 MB/属性，见 `result-reuse.js` 的量级说明。
+ *
+ * @param {readonly Float32Array[]} parts
+ * @returns {Float32Array}
+ */
+function concatFloat32(parts) {
+  let length = 0
+  for (const part of parts) {
+    if (part instanceof Float32Array) length += part.length
+  }
+  const output = new Float32Array(length)
+  let offset = 0
+  for (const part of parts) {
+    if (!(part instanceof Float32Array)) continue
+    output.set(part, offset)
+    offset += part.length
+  }
+  return output
 }
 
 export const viewportCommands = {
@@ -704,8 +731,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 线框模式的结果图元批次：**整场只建一次**。
      *
      * 变形曲线与内力曲线都是线段，统一用 `palette.deformedContour`（顶点色 +
-     * depthTest:false）；变形后的结点云图用 `palette.nodeContour`。切换视图只
-     * 写回 attribute，引用不变——见 `result-reuse.js` 与它的单测。
+     * depthTest:false）；变形后的结点云图用 `palette.nodeContour`；内力填充带
+     * 用 `palette.wireFlag`（半透明 + polygonOffset）的**一个** Mesh。切换视图
+     * 只写回 attribute，引用不变——见 `result-reuse.js` 与它的单测。
      */
     const reusableResult = createReusableResultBatch({
       createLine: () => {
@@ -720,6 +748,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       createPoints: () => {
         const object = new THREE.Points(new THREE.BufferGeometry(), palette.nodeContour)
         object.renderOrder = 1000
+        object.frustumCulled = false
+        object.visible = false
+        groups.resultsReuse.add(object)
+        return object
+      },
+      /**
+       * 内力填充带：整场**一个** Mesh（不是每构件一个 Group）。
+       *
+       * 材质 `palette.wireFlag` 半透明 + polygonOffset，renderOrder 5 让填充先于
+       * 曲线批次（999/1000）提交；`depthWrite:false` 保证它不写深度，构件轴线
+       * 与选中高亮仍是骨架。几何非索引，切视图只写 position/color 两个 attribute。
+       */
+      createMesh: () => {
+        const object = new THREE.Mesh(new THREE.BufferGeometry(), palette.wireFlag)
+        object.renderOrder = 5
         object.frustumCulled = false
         object.visible = false
         groups.resultsReuse.add(object)
@@ -2233,20 +2276,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
       if (range !== null) {
         deformationLegend = { range, nodes: drawn.renderedNodes, mode }
-        const renderedNodes = drawn.renderedNodes
-        const symbol = modeInfo.symbol
         if (range.degenerate) {
+          // 数据异常（全为 0）仍然要说：用户需要知道"为什么只有一种颜色"。
+          // 正常情况的描述性长说明已按用户要求移除，右侧色标保留数值范围。
           notes.results.push(() =>
             t('struct.viewport.deformation.degenerate', {
-              mode: mode === 'magnitude' ? t('struct.viewport.deformation.magnitude') : symbol,
+              mode: mode === 'magnitude' ? t('struct.viewport.deformation.magnitude') : modeInfo.symbol,
             }),
-          )
-        } else {
-          const legend = formatContourLegend(range, { mode })
-          // 数值刻度与范围文字都在渲染时拼：语言变了只重画这一行，
-          // 已经在 `deformationLegend` 里的 range 不重算。
-          notes.results.push(() =>
-            deformationLegendText({ nodes: renderedNodes, symbol, mode, legend }),
           )
         }
       }
@@ -2397,9 +2433,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       let zeroMembers = 0
       let firstError = ''
       const maxOffset = Math.max(0.18, extent * 0.12)
-      // 线框模式只画曲线、不画三角带填充：旗帜是"面"，会把线框盖住。
+      // 两种显示模式都画填充带：实体模式每构件一个 Group；点线模式把**全部**
+      // 构件的旗面压进一个非索引 Mesh（1 个 draw call），曲线仍单独进曲线批次。
+      // 点线模式的填充材质更淡、polygonOffset + depthWrite:false，线框骨架
+      // 不会被盖住（见 scene.js 的 `wireFlag` 与 result-reuse.js 的 `createMesh`）。
       const wire = store.displayMode === 'wire'
       const curves = []
+      /** 点线模式的填充带：每根构件 6×(n−1) 个非索引顶点。 */
+      const fillPositions = []
+      const fillColors = []
 
       for (const member of store.geometry?.members ?? []) {
         if (isPlateMember(member)) continue
@@ -2439,11 +2481,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         })
         if (flag === null) continue
         if (flag.zero) zeroMembers += 1
-        if (wire) curves.push(flag.curve)
-        else groups.internalForces.add(buildForceFlag(flag, palette))
+        if (wire) {
+          curves.push(flag.curve)
+          // 曲线与填充来自**同一个** flag：颜色/绕向不会各算一套而漂移。
+          const quads = G.forceFlagQuads(flag)
+          fillPositions.push(quads.positions)
+          fillColors.push(quads.colors)
+        } else {
+          groups.internalForces.add(buildForceFlag(flag, palette))
+        }
         rendered += 1
       }
-      // 线框模式：把曲线摊成线段数组，交给可复用批次上传（不建新几何）。
+      // 线框模式：曲线摊成线段、填充摊成三角形，一起交给**同一对**可复用对象
+      // 上传（不建新几何）。没有可画构件时 wireFrame 为 null，fill 通道随之隐藏，
+      // 原始模型（none）视图因此不会残留上一视图的旗面。
       let wireFrame = null
       if (wire && curves.length > 0) {
         const positions = curveSegments(curves)
@@ -2456,6 +2507,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         wireFrame = {
           positions,
           colors,
+          fillPositions: concatFloat32(fillPositions),
+          fillColors: concatFloat32(fillColors),
           nodePositions: new Float32Array(0),
           nodeColors: new Float32Array(0),
         }
@@ -2487,8 +2540,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             ? '全部为 0：画零线'
             : `最大偏移 ${formatReadout(maxOffset, { digits: 2 })} m`
         notes.results.push(
-          `${spec.label}：${rendered} 根构件（${spec.note}，` +
-            `${wire ? '点线：仅曲线、无填充带' : '正/负两色填充带'}，${offsetText}）`,
+          `${spec.label}：${rendered} 根构件（${spec.note}，正/负两色填充带，${offsetText}）`,
         )
         if (skippedByLoads > 0) {
           notes.results.push(`${skippedByLoads} 根构件带跨间线荷载，${spec.label}已跳过`)

@@ -18,6 +18,7 @@ import {
   fallbackThicknessNote,
   fitDistance,
   forceArrow,
+  forceFlagQuads,
   hermiteCurvePoints,
   internalForceFlag,
   memberBasis,
@@ -368,6 +369,107 @@ test('internalForceFlag：顶点数 = 2×桩号、两色分号、零内力退化
   })
   assert.equal(dirty.positions.length, 12)
   for (const value of dirty.positions) assert.ok(Number.isFinite(value))
+})
+
+test('forceFlagQuads：非索引 6×(n−1)、颜色逐点对应、zero 退化重合', () => {
+  // 三类旗面：两点直线、三点折线、五点正负混合。
+  const cases = [
+    { stations: [{ s: 0, value: 0 }, { s: 1, value: 50 }] },
+    {
+      stations: [
+        { s: 0, value: 0 },
+        { s: 0.5, value: 30 },
+        { s: 1, value: 0 },
+      ],
+    },
+    {
+      stations: [
+        { s: 0, value: 0 },
+        { s: 0.25, value: 30 },
+        { s: 0.5, value: -20 },
+        { s: 0.75, value: 40 },
+        { s: 1, value: 0 },
+      ],
+    },
+  ]
+  for (const { stations } of cases) {
+    const n = stations.length
+    const flag = internalForceFlag({
+      from: [0, 0, 4],
+      to: [6, 0, 4],
+      planeDir: [0, 0, 1],
+      stations,
+      maxOffset: 1.2,
+    })
+    assert.notEqual(flag, null)
+    const quads = forceFlagQuads(flag)
+    // 每个四边形摊成 2 个三角形 = 6 个顶点，非索引。
+    assert.equal(quads.positions.length, 6 * (n - 1) * 3)
+    assert.equal(quads.colors.length, 6 * (n - 1) * 3)
+    // 位置/颜色逐点等于 internalForceFlag 中被索引引用的那个顶点：
+    // 颜色不是"按构件重算"，而是原样搬过来（基线淡、偏移端饱和）。
+    for (let vertex = 0; vertex < quads.positions.length / 3; vertex += 1) {
+      const source = flag.indices[vertex]
+      for (let axis = 0; axis < 3; axis += 1) {
+        close(quads.positions[vertex * 3 + axis], flag.positions[source * 3 + axis])
+        close(quads.colors[vertex * 3 + axis], flag.colors[source * 3 + axis])
+      }
+    }
+    // 正负两色都要出现（正暖 / 负冷），否则说明颜色映射丢了符号。
+    if (stations.some((station) => station.value > 0) && stations.some((station) => station.value < 0)) {
+      const hasColor = (target) => {
+        for (let vertex = 0; vertex < quads.colors.length / 3; vertex += 1) {
+          const offset = vertex * 3
+          if (
+            Math.abs(quads.colors[offset] - target[0]) < 1e-6 &&
+            Math.abs(quads.colors[offset + 1] - target[1]) < 1e-6 &&
+            Math.abs(quads.colors[offset + 2] - target[2]) < 1e-6
+          ) {
+            return true
+          }
+        }
+        return false
+      }
+      assert.ok(hasColor(FLAG_POSITIVE_COLOR), '正号暖色必须出现在填充带顶点里')
+      assert.ok(hasColor(FLAG_NEGATIVE_COLOR), '负号冷色必须出现在填充带顶点里')
+    }
+  }
+
+  // 零内力：顶点数不减少、全部有限；同一桩号的基线/偏移点重合（相对误差 1e-12）。
+  const zero = internalForceFlag({
+    from: [-3, 2, 0],
+    to: [5, 2, 4],
+    planeDir: [0, 0, 1],
+    stations: [
+      { s: 0, value: 0 },
+      { s: 0.5, value: 0 },
+      { s: 1, value: 0 },
+    ],
+    maxOffset: 1,
+  })
+  assert.equal(zero.zero, true)
+  const zeroQuads = forceFlagQuads(zero)
+  assert.equal(zeroQuads.positions.length, 12 * 3)
+  for (const value of zeroQuads.positions) assert.ok(Number.isFinite(value))
+  const closeRel = (a, b, tolerance = 1e-12) => {
+    const scale = Math.max(Math.abs(a), Math.abs(b), 1)
+    assert.ok(Math.abs(a - b) <= tolerance * scale, `相对误差过大：${a} vs ${b}`)
+  }
+  // 每个四边形：v0/v1 是同一桩号的基线/偏移点；v4/v5 是下一桩号的两点。
+  for (let quad = 0; quad < zeroQuads.positions.length / 18; quad += 1) {
+    const base = quad * 18
+    for (let axis = 0; axis < 3; axis += 1) {
+      closeRel(zeroQuads.positions[base + axis], zeroQuads.positions[base + 3 + axis])
+      closeRel(zeroQuads.positions[base + 12 + axis], zeroQuads.positions[base + 15 + axis])
+    }
+  }
+
+  // 畸形输入：返回空数组，不抛。
+  assert.deepEqual(forceFlagQuads(null).positions.length, 0)
+  assert.deepEqual(
+    forceFlagQuads({ positions: new Float32Array(9), colors: new Float32Array(6), indices: [0, 1, 2, 0, 1, 2] }).positions.length,
+    0,
+  )
 })
 
 test('hermiteCurvePoints：端点精确、样点数正确、无 NaN', () => {

@@ -19,7 +19,6 @@ import {
   DIVERGING_STOPS,
   contourColor,
   contourRange,
-  deformationLegendText,
   formatContourLegend,
   formatContourValue,
   formatNormalizedValue,
@@ -391,33 +390,21 @@ test('formatNormalizedValue：无量纲、三位小数、坏值给 —', () => {
 
 /* ───────────────────── 语言切换（R4：图例随 locale 变化） ───────────────────── */
 
-test('图例文案随 locale 变化：色标标题与变形云图长说明', () => {
+test('色标标题随 locale 变化（HUD 长说明已移除，色标保留）', () => {
   const range = { min: 0, max: 0.001074, degenerate: false }
   const legend = formatContourLegend(range)
+  // 已算好的色标对象不回溯改语言；新算的跟随当前 locale。
   assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
-  assert.match(
-    deformationLegendText({ nodes: 5, symbol: '|u|', mode: 'magnitude', legend }),
-    /^变形云图：5 个结点按 \|u\| 着色（0\.000–1\.074 mm，蓝→绿→黄→红，自适应范围，放大倍数不影响颜色）$/,
-  )
 
   setLocale('en-US')
   try {
-    assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'), '已算好的色标对象不回溯改语言')
+    assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
     const enLegend = formatContourLegend(range)
     assert.equal(enLegend.title, 'Displacement |u| (mm)')
-    const en = deformationLegendText({ nodes: 5, symbol: '|u|', mode: 'magnitude', legend: enLegend })
-    assert.match(en, /^Deformed contour: 5 joints colored by \|u\|/)
-    assert.match(en, /0\.000–1\.074 mm/)
-    assert.match(en, /blue→green→yellow→red, auto range/)
-    assert.match(en, /amplification does not affect color/)
-    assert.doesNotMatch(en, /变形云图|着色|放大倍数/)
+    assert.equal(enLegend.minText, '0.000')
+    assert.equal(enLegend.maxText, '1.074')
   } finally {
     setLocale('zh-CN')
   }
-  // 切回中文恢复。
   assert.equal(formatContourLegend(range).title, translate('zh-CN', 'struct.contour.title.magnitude'))
-  assert.match(
-    deformationLegendText({ nodes: 5, symbol: '|u|', mode: 'magnitude', legend }),
-    /^变形云图：/,
-  )
 })

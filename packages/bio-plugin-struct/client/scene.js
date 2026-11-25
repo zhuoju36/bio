@@ -117,6 +117,35 @@ export function createPalette() {
       }),
     ),
     flagCurve: make(new THREE.LineBasicMaterial({ color: 0xcfe9ff, transparent: true, opacity: 0.9 })),
+    /**
+     * 点线模式的**内力填充带**材质（整场一个 Mesh，见 `result-reuse.js`）。
+     *
+     * 与实体模式的 `flag` 分开是有意的：实体模式没有"线框骨架"可挡，0.72
+     * 的填充更易读；点线模式里构件轴线和选中高亮才是骨架，填充必须让位：
+     *  - opacity 0.45（更低）：半透明到能看见线，又不至于淡成没有；
+     *  - depthWrite:false + polygonOffset：把填充往深度后方推一点，同一位置的
+     *    构件轴线/选中线因此赢得深度测试，压在填充带之上；
+     *  - DoubleSide：旗面绕向随构件的基线方向（from→to）变化，单面会让一半
+     *    构件从正面看直接消失；
+     *  - forceSinglePass：three 对「透明 + DoubleSide」默认拆成背面/正面两次
+     *    draw call 来改善排序；填充带是一个批次、构件之间本就不保证严格排序，
+     *    这里要的是 1 个 draw call，所以强制单次提交（否则 2250 构件会多 1 次
+     *    draw call，违背"填充带只许 +1"）；
+     *  - renderOrder 在视口里设为 5（低于曲线批次的 999/1000）。
+     */
+    wireFlag: make(
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+        forceSinglePass: true,
+      }),
+    ),
     cloud: make(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.7 })),
     // ── 点线（wire）模式 ──────────────────────────────────
     // 顶点色写在线框几何里，材质只要一份；整批构件 / 板 / 支座各一次 draw call。
