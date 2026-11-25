@@ -114,6 +114,16 @@ const STRUCT_LAYER = {
       // 软依赖：有 CAD 就从图纸提取，没装也能手工建模
       recommends: ['bio-plugin-cad'],
     },
+    {
+      id: 'bio-plugin-files',
+      entry: '@zhuoju36/bio-plugin-files',
+      name: '文件管理器',
+      trustLevel: 'official' as const,
+      // 纯客户端面板插件：服务端不注册任何能力，数据来自 server.ts 的只读
+      // `/api/workspace/files`。不声明 provides/capabilities——它不向其它插件
+      // 承诺服务面，也不改变任何文档/求解行为。
+      client: './client/index.js',
+    },
   ],
 }
 

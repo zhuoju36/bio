@@ -63,6 +63,9 @@
     },
     {
       "path": "packages/bio-plugin-struct-tools"
+    },
+    {
+      "path": "packages/bio-plugin-files"
     }
   ]
 }

@@ -1,0 +1,275 @@
+/**
+ * 文件管理器纯函数与面板契约测试。
+ *
+ * 这些用例不碰 DOM：`logic.js` 负责排序/格式化/行模型，`index.js` 的 `apply`
+ * 只调用 facade。真机交互（展开懒加载、刷新、错误态、只读 DOM）由 Playwright
+ * 验收覆盖，两层各测各的。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import plugin from '../client/index.js'
+import {
+  buildRows,
+  childPath,
+  compareEntries,
+  decorateEntries,
+  ellipsizePath,
+  entryKindKey,
+  errorText,
+  formatSize,
+  formatTime,
+  parentPathOf,
+  rootStatus,
+  sortEntries,
+  toggleExpanded,
+  truncatedText,
+} from '../client/logic.js'
+import { filesMessages } from '../client/messages.js'
+import filesMessagesDefault from '../client/messages.js'
+
+test('formatSize：0 B / 1023 / 1024 / 1.5 MB / 无效值', () => {
+  assert.equal(formatSize(0), '0 B')
+  assert.equal(formatSize(1023), '1023 B')
+  assert.equal(formatSize(1024), '1 KB')
+  assert.equal(formatSize(1536), '1.5 KB')
+  assert.equal(formatSize(1.5 * 1024 * 1024), '1.5 MB')
+  assert.equal(formatSize(1024 * 1024 * 1024), '1 GB')
+  assert.equal(formatSize(1024 * 1024 * 1024 * 1024), '1 TB')
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, null, undefined, '12']) {
+    assert.equal(formatSize(invalid), '—', `无效大小 ${String(invalid)} 应显示 —`)
+  }
+})
+
+test('formatTime：本地 YYYY-MM-DD HH:mm，无效 mtime 显示 —', () => {
+  const local = new Date(2024, 0, 2, 3, 4, 5).getTime()
+  assert.equal(formatTime(local), '2024-01-02 03:04')
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, null, undefined]) {
+    assert.equal(formatTime(invalid), '—', `无效 mtime ${String(invalid)} 应显示 —`)
+  }
+})
+
+test('sortEntries：目录在前、同类按码位（与 locale 无关），不改入参', () => {
+  const entries = [
+    { name: 'b', kind: 'file' },
+    { name: 'a', kind: 'dir' },
+    { name: 'a', kind: 'file' },
+    { name: 'A', kind: 'file' },
+    { name: 'z', kind: 'other' },
+  ]
+  const sorted = sortEntries(entries)
+  assert.deepEqual(
+    sorted.map((entry) => `${entry.kind}:${entry.name}`),
+    ['dir:a', 'file:A', 'file:a', 'file:b', 'other:z'],
+  )
+  assert.deepEqual(entries.map((entry) => entry.name), ['b', 'a', 'a', 'A', 'z'], '入参顺序不能变')
+  assert.equal(compareEntries({ name: 'x', kind: 'dir' }, { name: 'a', kind: 'file' }), -1)
+  assert.deepEqual(sortEntries(undefined), [])
+})
+
+test('parentPathOf / childPath / decorateEntries：相对 POSIX 路径拼接', () => {
+  assert.equal(parentPathOf('a/b/c'), 'a/b')
+  assert.equal(parentPathOf('a'), '')
+  assert.equal(parentPathOf(''), '')
+  assert.equal(parentPathOf('/'), '')
+  assert.equal(childPath('', 'x'), 'x')
+  assert.equal(childPath('sub', 'x'), 'sub/x')
+  assert.equal(childPath('/sub/', 'x'), 'sub/x')
+
+  const decorated = decorateEntries('sub', [
+    { name: 'dir', kind: 'dir', size: 0, mtimeMs: 1 },
+    { name: 'f.txt', kind: 'file', size: 3, mtimeMs: 2 },
+  ])
+  assert.deepEqual(decorated.map((entry) => entry.path), ['sub/dir', 'sub/f.txt'])
+  assert.deepEqual(decorateEntries('', undefined), [])
+})
+
+test('toggleExpanded：返回新 Set，旧集合不被修改', () => {
+  const before = new Set(['a'])
+  const opened = toggleExpanded(before, 'b')
+  assert.deepEqual([...opened], ['a', 'b'])
+  assert.deepEqual([...before], ['a'], '旧集合保持原样')
+  const closed = toggleExpanded(opened, 'b')
+  assert.deepEqual([...closed], ['a'])
+  assert.deepEqual([...toggleExpanded(undefined, 'x')], ['x'])
+})
+
+test('buildRows：默认收起，只画根条目', () => {
+  const rows = buildRows({
+    entries: decorateEntries('', [
+      { name: 'sub', kind: 'dir', size: 0, mtimeMs: 1 },
+      { name: 'a.txt', kind: 'file', size: 1, mtimeMs: 2 },
+    ]),
+  })
+  assert.deepEqual(
+    rows.map((row) => [row.type, row.path, row.depth]),
+    [
+      ['entry', 'sub', 0],
+      ['entry', 'a.txt', 0],
+    ],
+  )
+  assert.equal(rows[0].expanded, false)
+})
+
+test('buildRows：展开后子项深度 +1，目录先于文件，子项按名字排序', () => {
+  const children = new Map([
+    [
+      'sub',
+      {
+        entries: decorateEntries('sub', [
+          { name: 'b.txt', kind: 'file', size: 2, mtimeMs: 1 },
+          { name: 'a.txt', kind: 'file', size: 1, mtimeMs: 1 },
+          { name: 'inner', kind: 'dir', size: 0, mtimeMs: 1 },
+        ]),
+        truncated: false,
+      },
+    ],
+  ])
+  const rows = buildRows({
+    entries: decorateEntries('', [
+      { name: 'sub', kind: 'dir', size: 0, mtimeMs: 1 },
+      { name: 'z.txt', kind: 'file', size: 9, mtimeMs: 1 },
+    ]),
+    children,
+    expanded: new Set(['sub']),
+  })
+  assert.deepEqual(
+    rows.map((row) => [row.type, row.path, row.depth]),
+    [
+      ['entry', 'sub', 0],
+      ['entry', 'sub/inner', 1],
+      ['entry', 'sub/a.txt', 1],
+      ['entry', 'sub/b.txt', 1],
+      ['entry', 'z.txt', 0],
+    ],
+  )
+  assert.equal(rows[0].expanded, true)
+})
+
+test('buildRows：展开态的加载中 / 失败 / 空文件夹 / 截断各一行', () => {
+  const root = decorateEntries('', [{ name: 'sub', kind: 'dir', size: 0, mtimeMs: 1 }])
+  const expanded = new Set(['sub'])
+
+  const pending = buildRows({ entries: root, expanded, pending: new Set(['sub']) })
+  assert.deepEqual(pending.map((row) => row.type), ['entry', 'loading'])
+  assert.equal(pending[1].depth, 1)
+
+  const failure = new Error('boom')
+  failure.code = 'workspace-read-failed'
+  const errored = buildRows({
+    entries: root,
+    expanded,
+    errors: new Map([['sub', failure]]),
+  })
+  assert.deepEqual(errored.map((row) => row.type), ['entry', 'error'])
+  assert.equal(errored[1].error, failure)
+
+  const empty = buildRows({
+    entries: root,
+    expanded,
+    children: new Map([['sub', { entries: [], truncated: false }]]),
+  })
+  assert.deepEqual(empty.map((row) => row.type), ['entry', 'empty'])
+
+  const truncated = buildRows({
+    entries: root,
+    expanded,
+    children: new Map([
+      ['sub', { entries: decorateEntries('sub', [{ name: 'x', kind: 'file' }]), truncated: true }],
+    ]),
+  })
+  assert.deepEqual(truncated.map((row) => row.type), ['entry', 'entry', 'truncated'])
+})
+
+test('rootStatus：错误 > 加载中 > 空目录 > 可显示', () => {
+  assert.equal(rootStatus({ error: new Error('x'), listing: null }).kind, 'error')
+  assert.equal(rootStatus({ error: null, listing: null }).kind, 'loading')
+  assert.equal(rootStatus({ error: null, listing: { entries: [] } }).kind, 'empty')
+  assert.equal(rootStatus({ error: null, listing: { entries: [{}] } }).kind, 'ready')
+  assert.equal(rootStatus().kind, 'loading', '缺省状态是加载中而不是空')
+})
+
+test('errorText：三个契约错误码各有可读 key，未知码兜底', () => {
+  const calls = []
+  const translate = (key, params) => {
+    calls.push([key, params])
+    return `T:${key}:${params.detail}`
+  }
+  for (const [code, key] of [
+    ['workspace-path-outside', 'files.error.outside'],
+    ['workspace-not-directory', 'files.error.not-directory'],
+    ['workspace-read-failed', 'files.error.read-failed'],
+  ]) {
+    calls.length = 0
+    const text = errorText({ code, message: '原因' }, translate)
+    assert.equal(calls[0][0], key)
+    assert.equal(calls[0][1].detail, '原因')
+    assert.equal(text, `T:${key}:原因`)
+  }
+
+  calls.length = 0
+  assert.equal(errorText({ code: 'other', message: '怪错误' }, translate), 'T:files.error.unknown:怪错误')
+  calls.length = 0
+  assert.equal(errorText(undefined, translate), 'T:files.error.unknown:')
+})
+
+test('truncatedText：true 给截断文案，false 空串', () => {
+  assert.deepEqual(
+    truncatedText(true, (key) => key),
+    'files.truncated',
+  )
+  assert.equal(truncatedText(false, (key) => key), '')
+  assert.equal(truncatedText(undefined, (key) => key), '')
+})
+
+test('ellipsizePath：短路径原样、长路径中段省略且长度不超限', () => {
+  assert.equal(ellipsizePath('/home/user/project', 64), '/home/user/project')
+  const long = '/home/zhuoju36/software-automation/bio-wt/files/examples/bio-demo-web'
+  const clipped = ellipsizePath(long, 24)
+  assert.equal(clipped.length, 24)
+  assert.ok(clipped.includes('…'), '应包含省略号')
+  assert.ok(clipped.startsWith('/home/'), '保留头部')
+  assert.ok(clipped.endsWith('demo-web'), '保留尾部')
+  assert.equal(ellipsizePath(long, 1), '…')
+  assert.equal(ellipsizePath(undefined, 10), '')
+  assert.equal(ellipsizePath(long, 0).length, 64, '非法 maxLength 回退 64')
+})
+
+test('entryKindKey：三种类型各有词条', () => {
+  assert.equal(entryKindKey('dir'), 'files.kind.dir')
+  assert.equal(entryKindKey('file'), 'files.kind.file')
+  assert.equal(entryKindKey('other'), 'files.kind.other')
+  assert.equal(entryKindKey('unknown'), 'files.kind.other')
+})
+
+test('客户端插件：注册右栏 files 分组的面板，缺 facade 时显式失败', () => {
+  const panels = []
+  plugin.apply({ registerPanel: (panel) => panels.push(panel) })
+  assert.equal(panels.length, 1)
+  const panel = panels[0]
+  assert.equal(panel.id, 'bio-plugin-files.workspace')
+  assert.equal(panel.slot, 'right')
+  assert.equal(panel.group, 'files')
+  assert.equal(panel.order, 40)
+  assert.equal(panel.icon, 'F')
+  assert.equal(panel.title, '工作区')
+  assert.equal(typeof panel.mount, 'function')
+  assert.throws(() => plugin.apply({}), /registerPanel/)
+})
+
+test('词条表：中英 key 集合与占位符一致', () => {
+  // i18n-coverage.mjs 按默认导出统计词条；默认导出与命名导出一致才不会被漏算。
+  assert.equal(filesMessagesDefault, filesMessages)
+  const zh = filesMessages['zh-CN']
+  const en = filesMessages['en-US']
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort())
+  const placeholders = (text) =>
+    [...String(text).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((match) => match[1]).sort()
+  for (const key of Object.keys(zh)) {
+    assert.deepEqual(placeholders(zh[key]), placeholders(en[key]), `${key} 占位符不一致`)
+  }
+  // 用户可见的 500 项上限必须与界面文案同值；服务端常量改了这里也要改。
+  assert.match(zh['files.truncated'], /500/)
+  assert.match(en['files.truncated'], /500/)
+})
