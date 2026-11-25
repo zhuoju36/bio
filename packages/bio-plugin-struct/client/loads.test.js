@@ -418,6 +418,8 @@ test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯�
   // 「原始模型」是正式视图：选中它时视口必须清空变形线 / 内力图 / 应力云图 /
   // 色标数据，且不写"暂无结果"——用纯函数钉住，视口只按它清空。
   assert.equal(hasResultOverlay('none'), false)
+  // 「原始模型」不是内力图：新枚举值不能落进 RESULT_FORCE_VIEWS。
+  assert.equal(isForceView('none'), false)
   const legacy = RESULT_VIEWS.filter((view) => view !== 'none')
   assert.deepEqual(legacy, [
     'deformation',
