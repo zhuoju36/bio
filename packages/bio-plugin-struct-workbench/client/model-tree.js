@@ -2,14 +2,15 @@
  * 模型树面板（左栏）：按设计稿分十组，每组可折叠、带计数徽标。
  *
  * ```
- * 节点 / 构件 / 板·墙 / 截面 / 材料 / 支座 / 约束 / 预应力·索 /
+ * 材料 / 截面 / 节点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 /
  * 荷载（样式→工况→组合）/ 施工阶段
  * ```
  *
- * 「截面 / 材料」是**只读定义组**：行不可编辑/删除（编辑仍在功能区「定义」
+ * 「材料 / 截面」是**只读定义组**：行不可编辑/删除（编辑仍在功能区「定义」
  * 对话框），点击行选中引用它的构件并过滤底栏构件表——回答"某个截面被哪些
- * 构件用"。它们紧跟在「构件 / 板·墙」之后：定义是构件的属性，放在支座/约束
- * 等独立实体之前，读起来是连续的。
+ * 构件用"。它们放在**最前**（材料在截面之前：定义截面要先选材料），因为其余
+ * 实体都引用这两类定义，读起来是"先定义、后实例"；节点/构件/板墙紧随其后，
+ * 支座/约束等独立实体再往后。
  *
  * ## 10 万构件：拍平 + 虚拟化 + 懒加载（B4）
  *
@@ -561,6 +562,26 @@ export function buildModelTree(view) {
 
   const groups = [
     {
+      key: 'materials',
+      label: t('workbench.tree.materials'),
+      count: materialItems.length,
+      items: materialItems,
+      empty: materialEmpty.text,
+      emptyAction: materialEmpty.action,
+      // 材料/截面默认展开：定义通常只有几个，折起来就看不出"哪个截面被几根
+      // 引用"，而这两组存在的唯一目的就是回答这个。
+      selectable: true,
+    },
+    {
+      key: 'sections',
+      label: t('workbench.tree.sections'),
+      count: sectionItems.length,
+      items: sectionItems,
+      empty: sectionEmpty.text,
+      emptyAction: sectionEmpty.action,
+      selectable: true,
+    },
+    {
       key: 'nodes',
       label: t('workbench.tree.nodes'),
       count: nodeItems.length,
@@ -595,26 +616,6 @@ export function buildModelTree(view) {
         stage === null
           ? t('workbench.tree.empty-slabs')
           : t('workbench.tree.empty-slabs-stage'),
-      selectable: true,
-    },
-    {
-      key: 'sections',
-      label: t('workbench.tree.sections'),
-      count: sectionItems.length,
-      items: sectionItems,
-      empty: sectionEmpty.text,
-      emptyAction: sectionEmpty.action,
-      // 默认展开：定义通常只有几个，折起来就看不出"哪个截面被几根引用"，
-      // 而这两组存在的唯一目的就是回答这个。
-      selectable: true,
-    },
-    {
-      key: 'materials',
-      label: t('workbench.tree.materials'),
-      count: materialItems.length,
-      items: materialItems,
-      empty: materialEmpty.text,
-      emptyAction: materialEmpty.action,
       selectable: true,
     },
     {
@@ -860,8 +861,14 @@ function ensureRowSpans(element, ownerDocument) {
  *
  * 虚拟列表会往同一个元素上写 `position/top/height`；用 cssText 会把它们清掉，
  * 行就叠到 (0,0) 上。逐属性写还有一个好处：复用行时不用先清空。
+ *
+ * 字号 12px：与功能区小按钮标题（`.bio-shell-ribbon-button.is-small` 12px）
+ * 对齐，树行不会再比 ribbon 文字重。缩进 10 / 34 / 56px：一层子项比组头多
+ * 24px，展开后子行与组标题一眼分得开（16px 时两者容易混）。
+ *
+ * 导出只为单测能直接断言字号/缩进（行工厂内联在虚拟列表回调里，不好单独取行）。
  */
-function applyRowBox(element, depth) {
+export function applyRowBox(element, depth) {
   const style = element.style
   style.display = 'flex'
   style.alignItems = 'center'
@@ -869,9 +876,10 @@ function applyRowBox(element, depth) {
   style.boxSizing = 'border-box'
   style.overflow = 'hidden'
   style.whiteSpace = 'nowrap'
-  style.fontSize = '12.5px'
+  style.fontSize = '12px'
   style.lineHeight = '1.4'
-  style.padding = depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 26px' : '3px 10px 3px 44px'
+  style.padding =
+    depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 34px' : '3px 10px 3px 56px'
 }
 
 function resetSpan(span) {
@@ -1086,7 +1094,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       element.className = 'bio-tree-row bio-tree-child-header'
       element.dataset.groupChild = model.childKey
       style.color = '#9fb0c0'
-      style.fontSize = '11.5px'
+      style.fontSize = '11px'
       arrow.style.display = 'none'
       label.textContent = `${model.label}（${String(model.count)}）`
       return element

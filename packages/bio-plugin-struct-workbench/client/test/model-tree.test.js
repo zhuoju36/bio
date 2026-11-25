@@ -5,6 +5,7 @@ import { t } from '../i18n.js'
 
 import {
   TREE_LIST_LIMIT,
+  applyRowBox,
   buildModelTree,
   createModelTreePanel,
   flattenModelTree,
@@ -51,6 +52,8 @@ test('模型树：默认折叠规则——节点折叠、构件展开、施工�
   const plainGroups = new Map(plain.groups.map((group) => [group.key, group]))
   assert.equal(isCollapsedByDefault(plainGroups.get('nodes')), true, '17 个节点展开会挤掉下半栏')
   assert.equal(isCollapsedByDefault(plainGroups.get('members')), false, '构件默认展开')
+  assert.equal(isCollapsedByDefault(plainGroups.get('materials')), false, '材料默认展开')
+  assert.equal(isCollapsedByDefault(plainGroups.get('sections')), false, '截面默认展开')
   for (const key of ['slabs', 'supports', 'constraints', 'prestress', 'loads']) {
     assert.equal(isCollapsedByDefault(plainGroups.get(key)), true, `${key} 默认折叠`)
   }
@@ -61,15 +64,20 @@ test('模型树：默认折叠规则——节点折叠、构件展开、施工�
   assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
 })
 
-test('模型树：十个分组按设计稿顺序出现，都带计数', () => {
+test('模型树：十个分组按"材料→截面→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['nodes', 'members', 'slabs', 'sections', 'materials', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+  )
+  assert.deepEqual(
+    model.groups.slice(0, 2).map((group) => group.key),
+    ['materials', 'sections'],
+    '材料/截面放最前，且材料在截面之前（截面要选材料）',
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.sections'), t('workbench.tree.materials'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -352,6 +360,62 @@ function emptyDoc() {
   }
 }
 
+/* ─────────── 行样式：字号对齐功能区、子项缩进加大 ─────────── */
+
+/** applyRowBox 只需要一个带 style 的对象；行工厂内联在虚拟列表回调里。 */
+function rowStyleAt(depth) {
+  const element = { style: {} }
+  applyRowBox(element, depth)
+  return element.style
+}
+
+test('模型树行样式：字号 12px（与功能区小按钮标题一致），行高仍 1.4', () => {
+  for (const depth of [0, 1, 2]) {
+    const style = rowStyleAt(depth)
+    assert.equal(style.fontSize, '12px', `depth ${depth} 的行字号与 ribbon 小按钮一致`)
+    assert.equal(style.lineHeight, '1.4', '行高按行盒 24px 配合，不改成别的值')
+  }
+})
+
+test('模型树行样式：depth 0/1/2 左缩进 10/34/56px，子项比组头多 24px', () => {
+  assert.equal(rowStyleAt(0).padding, '3px 10px')
+  assert.equal(rowStyleAt(1).padding, '3px 10px 3px 34px')
+  assert.equal(rowStyleAt(2).padding, '3px 10px 3px 56px')
+  const left = (style) => Number(/(\d+)px$/.exec(style.padding)?.[1])
+  assert.equal(left(rowStyleAt(1)) - left(rowStyleAt(0)), 24, '展开后的第一层比组头多缩进 24px')
+  assert.equal(left(rowStyleAt(2)) - left(rowStyleAt(1)), 22, '第二层继续加深（34→56）')
+})
+
+test('模型树行样式：子标题 11px，树内文字不超过 12px', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocument())
+  const { container, unmount } = mountTree(store)
+
+  // 荷载组默认折叠；展开后才有「样式/工况/组合」子标题（child-header）。
+  click(findElement(container, 'groupHeader', 'loads'))
+  const childHeader = collectElements(
+    container,
+    (element) => element.className === 'bio-tree-row bio-tree-child-header',
+  )[0]
+  assert.ok(childHeader, '展开荷载组后应有 child-header 行')
+  assert.equal(childHeader.style.fontSize, '11px', '子标题比组头小一号')
+
+  const rows = collectElements(
+    container,
+    (element) =>
+      typeof element.className === 'string' &&
+      element.className.split(' ').includes('bio-tree-row'),
+  )
+  assert.ok(rows.length > 0)
+  for (const row of rows) {
+    const size = Number.parseFloat(row.style.fontSize)
+    if (Number.isFinite(size)) {
+      assert.ok(size <= 12, `树内文字不得大于 12px，实测 ${size}px（${row.className}）`)
+    }
+  }
+  unmount()
+})
+
 /* ─────────── B4：拍平 + 虚拟化 + 懒加载 500 ─────────── */
 
 test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组头）', () => {
@@ -361,7 +425,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['nodes', 'members', 'slabs', 'sections', 'materials', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
 })
 

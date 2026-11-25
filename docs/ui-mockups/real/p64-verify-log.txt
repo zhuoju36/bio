@@ -1,0 +1,49 @@
+打开演示：http://127.0.0.1:5183/
+PASS 分组顺序 = 材料→截面→节点→构件→板·墙→支座→约束→预应力/索→荷载→施工阶段：materials → sections → nodes → members → slabs → supports → constraints → prestress → loads → stages
+PASS 前两组是材料、截面（材料在截面之前）：materials / sections
+PASS 材料默认展开
+PASS 截面默认展开
+PASS 材料组展开时可见 1 个子行：1
+PASS 截面组展开时可见 2 个子行：2
+SHOT p64-01-tree-order.png（裁切 255×660 css px @2x）
+PASS 树上量到 17 行：17
+PASS 任一树行 font-size 都不大于 12px：最大 12px
+PASS 组头行 font-size = 12px：12px
+PASS 条目行 font-size = 12px：12px
+PASS 功能区有可对照的小按钮标题：34
+PASS 功能区小按钮标题 font-size = 12px：12px
+PASS 树行字号与 ribbon 小按钮标题一致：12px vs 12px
+PASS 行内箭头/标签/细节/徽标/动作字号都不大于 12px
+SHOT p64-02-tree-font.png（裁切 900×760 css px @2x）
+PASS materials 折叠后子行收起：0
+PASS materials 展开后有子行可量：1
+PASS materials 组头 padding-left = 10px：10px
+PASS materials 子行 padding-left = 34px：34px
+PASS materials 子行比组头多 24px 左内边距：24px
+PASS materials 几何左沿（getBoundingClientRect().left + padding）差 24px：24.00px
+   materials：组头 pad 10px / 子行 pad 34px；contentLeft 24.0 → 48.0
+PASS sections 折叠后子行收起：0
+PASS sections 展开后有子行可量：2
+PASS sections 组头 padding-left = 10px：10px
+PASS sections 子行 padding-left = 34px：34px
+PASS sections 子行比组头多 24px 左内边距：24px
+PASS sections 几何左沿（getBoundingClientRect().left + padding）差 24px：24.00px
+   sections：组头 pad 10px / 子行 pad 34px；contentLeft 24.0 → 48.0
+PASS 滚动后找到荷载组头
+PASS 荷载组展开后有子标题行（depth 1）：样式（2）
+PASS 子标题行 padding-left = 34px（depth 1）：34px
+PASS 荷载组展开后有叶子条目（depth 2）：恒载 #10 · 恒载样式
+PASS 荷载条目 padding-left = 56px（depth 2）：56px
+   loads：组头 pad 10px / 子标题 pad 34px / 条目 pad 56px
+SHOT p64-03-tree-indent.png（裁切 255×560 css px @2x）
+PASS 找到左栏分隔条
+PASS 左栏已拖到最小宽度 180px：180px（列宽 183.0px）
+PASS 窄面板下树行仍渲染：25
+PASS 窄面板下行高仍 24px（不换行）
+PASS 窄面板下行保持 nowrap
+PASS 窄面板下箭头/标签都在树面板内（不出界）
+PASS 窄面板下树没有横向溢出（长文本走省略号）：151 ≤ 151+1
+SHOT p64-04-narrow-180.png（裁切 187×560 css px @2x）
+断言 38 条，失败 0 条；控制台错误 0 条
+字号实测：组头 12px / 条目 12px / ribbon 小按钮标题 12px
+缩进实测：{"materials":{"headerPaddingLeft":"10px","childPaddingLeft":"34px","paddingDelta":24,"geometryDelta":24,"headerContentLeft":24,"childContentLeft":48},"sections":{"headerPaddingLeft":"10px","childPaddingLeft":"34px","paddingDelta":24,"geometryDelta":24,"headerContentLeft":24,"childContentLeft":48}}
