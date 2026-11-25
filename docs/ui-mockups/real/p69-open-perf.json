@@ -1,0 +1,460 @@
+{
+  "metrics": {
+    "workspace": "space-truss",
+    "port": 5179,
+    "base": "http://127.0.0.1:5179/",
+    "loadavg": {
+      "start": [
+        "25.29",
+        "25.77",
+        "24.25"
+      ],
+      "afterOpenOnly": [
+        "24.32",
+        "25.48",
+        "24.26"
+      ],
+      "end": [
+        "27.37",
+        "25.83",
+        "24.53"
+      ]
+    },
+    "probes": {
+      "single": {
+        "ms": 4379,
+        "status": 200,
+        "bytes": 3377324,
+        "builds": 1
+      },
+      "warm": {
+        "samples": [
+          {
+            "ms": 3120,
+            "status": 200,
+            "bytes": 3377324
+          },
+          {
+            "ms": 3218,
+            "status": 200,
+            "bytes": 3377324
+          },
+          {
+            "ms": 3985,
+            "status": 200,
+            "bytes": 3377324
+          }
+        ],
+        "minMs": 3120,
+        "medianMs": 3218,
+        "maxMs": 3985,
+        "builds": 3,
+        "buildMs": [
+          2661,
+          2892,
+          2391
+        ],
+        "buildCpuMs": [
+          2225,
+          2117,
+          1992
+        ]
+      },
+      "concurrent": {
+        "requests": [
+          {
+            "ms": 3950,
+            "status": 200,
+            "bytes": 3377324
+          },
+          {
+            "ms": 4060,
+            "status": 200,
+            "bytes": 3377324
+          }
+        ],
+        "builds": 1
+      },
+      "serial": {
+        "requests": [
+          {
+            "ms": 1964,
+            "status": 200,
+            "bytes": 3377324
+          },
+          {
+            "ms": 1741,
+            "status": 200,
+            "bytes": 3377324
+          }
+        ],
+        "builds": 2
+      },
+      "structState": {
+        "ms": 50,
+        "status": 200,
+        "bytes": 247
+      }
+    },
+    "pages": {
+      "openOnly": {
+        "treeReadyMs": 13392,
+        "canvasReadyMs": 18055,
+        "buildsDuringOpen": 2,
+        "stateCalls": [
+          {
+            "url": "/api/state?workspace=space-truss",
+            "startedAtMs": 624,
+            "durationMs": 5488,
+            "bytes": 3377324,
+            "status": 200
+          },
+          {
+            "url": "/api/state?workspace=space-truss",
+            "startedAtMs": 16291,
+            "durationMs": 8172,
+            "bytes": 3377324,
+            "status": 200
+          }
+        ],
+        "otherCalls": [
+          {
+            "url": "/api/struct/open",
+            "startedAtMs": 4810,
+            "durationMs": 1506,
+            "bytes": 85,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 6307,
+            "durationMs": 7903,
+            "bytes": 1496765,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 10216,
+            "durationMs": 8501,
+            "bytes": 1496765,
+            "status": 200
+          },
+          {
+            "url": "/api/solve",
+            "startedAtMs": 21314,
+            "durationMs": null,
+            "bytes": null,
+            "status": null
+          }
+        ],
+        "treeText": "模型 | ▾ | 材料 | 1 | Q355 | 被 9800 根引用 | ▾ | 截面",
+        "memberHeader": "▾构件9800",
+        "nodeHeader": "▸节点2521",
+        "solve": null,
+        "consoleErrors": [
+          "Failed to load resource: net::ERR_BLOCKED_BY_CLIENT.Inspector",
+          "Failed to load resource: net::ERR_BLOCKED_BY_CLIENT.Inspector"
+        ],
+        "unexpectedConsoleErrors": []
+      },
+      "withAutoSolve": {
+        "treeReadyMs": 17225,
+        "canvasReadyMs": 26177,
+        "buildsDuringOpen": 2,
+        "stateCalls": [
+          {
+            "url": "/api/state?workspace=space-truss",
+            "startedAtMs": 1614,
+            "durationMs": 7960,
+            "bytes": 3377324,
+            "status": 200
+          },
+          {
+            "url": "/api/state?workspace=space-truss",
+            "startedAtMs": 19464,
+            "durationMs": 6696,
+            "bytes": 3377324,
+            "status": 200
+          }
+        ],
+        "otherCalls": [
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 3245,
+            "durationMs": 3799,
+            "bytes": 6589,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 4496,
+            "durationMs": 2548,
+            "bytes": 6589,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 6139,
+            "durationMs": 3449,
+            "bytes": 6589,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/open",
+            "startedAtMs": 8083,
+            "durationMs": 1506,
+            "bytes": 85,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 9578,
+            "durationMs": 7646,
+            "bytes": 1496765,
+            "status": 200
+          },
+          {
+            "url": "/api/struct/state",
+            "startedAtMs": 14312,
+            "durationMs": 8286,
+            "bytes": 1496765,
+            "status": 200
+          },
+          {
+            "url": "/api/solve",
+            "startedAtMs": 23910,
+            "durationMs": 74497,
+            "bytes": 8800455,
+            "status": 200
+          }
+        ],
+        "treeText": "模型 | ▾ | 材料 | 1 | Q355 | 被 9800 根引用 | ▾ | 截面",
+        "memberHeader": "▾构件9800",
+        "nodeHeader": "▸节点2521",
+        "solve": {
+          "ms": 74497,
+          "bytes": 8800455,
+          "status": 200
+        },
+        "consoleErrors": [],
+        "unexpectedConsoleErrors": []
+      }
+    },
+    "builds": [
+      {
+        "index": 1,
+        "workspace": "space-truss",
+        "ms": 3942,
+        "cpuMs": 4358
+      },
+      {
+        "index": 2,
+        "workspace": "space-truss",
+        "ms": 2661,
+        "cpuMs": 2225
+      },
+      {
+        "index": 3,
+        "workspace": "space-truss",
+        "ms": 2892,
+        "cpuMs": 2117
+      },
+      {
+        "index": 4,
+        "workspace": "space-truss",
+        "ms": 2391,
+        "cpuMs": 1992
+      },
+      {
+        "index": 5,
+        "workspace": "space-truss",
+        "ms": 3577,
+        "cpuMs": 3784
+      },
+      {
+        "index": 6,
+        "workspace": "space-truss",
+        "ms": 1713,
+        "cpuMs": 1380
+      },
+      {
+        "index": 7,
+        "workspace": "space-truss",
+        "ms": 1607,
+        "cpuMs": 1795
+      },
+      {
+        "index": 8,
+        "workspace": "portal-frame",
+        "ms": 12,
+        "cpuMs": 9
+      },
+      {
+        "index": 9,
+        "workspace": "portal-frame",
+        "ms": 2,
+        "cpuMs": 2
+      },
+      {
+        "index": 10,
+        "workspace": "space-truss",
+        "ms": 2591,
+        "cpuMs": 2153
+      },
+      {
+        "index": 11,
+        "workspace": "space-truss",
+        "ms": 1600,
+        "cpuMs": 1173
+      },
+      {
+        "index": 12,
+        "workspace": "portal-frame",
+        "ms": 291,
+        "cpuMs": 173
+      },
+      {
+        "index": 13,
+        "workspace": "portal-frame",
+        "ms": 2,
+        "cpuMs": 2
+      },
+      {
+        "index": 14,
+        "workspace": "space-truss",
+        "ms": 2407,
+        "cpuMs": 1813
+      },
+      {
+        "index": 15,
+        "workspace": "space-truss",
+        "ms": 1978,
+        "cpuMs": 2246
+      }
+    ],
+    "serverLines": [
+      "bio 最小 UI 已启动: http://127.0.0.1:5179",
+      "profile: struct（结构设计）",
+      "装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-files",
+      "[stderr]   装配失败 bio-plugin-cad: 插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。",
+      "[bio-demo] /api/state 构建 #1 workspace=space-truss 3942 ms（cpu 4358 ms）",
+      "[bio-demo] /api/state 构建 #2 workspace=space-truss 2661 ms（cpu 2225 ms）",
+      "[bio-demo] /api/state 构建 #3 workspace=space-truss 2892 ms（cpu 2117 ms）",
+      "[bio-demo] /api/state 构建 #4 workspace=space-truss 2391 ms（cpu 1992 ms）",
+      "[bio-demo] /api/state 构建 #5 workspace=space-truss 3577 ms（cpu 3784 ms）",
+      "[bio-demo] /api/state 构建 #6 workspace=space-truss 1713 ms（cpu 1380 ms）",
+      "[bio-demo] /api/state 构建 #7 workspace=space-truss 1607 ms（cpu 1795 ms）",
+      "[bio-demo] /api/state 构建 #8 workspace=portal-frame 12 ms（cpu 9 ms）",
+      "[bio-demo] /api/state 构建 #9 workspace=portal-frame 2 ms（cpu 2 ms）",
+      "[bio-demo] /api/state 构建 #10 workspace=space-truss 2591 ms（cpu 2153 ms）",
+      "[bio-demo] /api/state 构建 #11 workspace=space-truss 1600 ms（cpu 1173 ms）",
+      "[bio-demo] /api/state 构建 #12 workspace=portal-frame 291 ms（cpu 173 ms）",
+      "[bio-demo] /api/state 构建 #13 workspace=portal-frame 2 ms（cpu 2 ms）",
+      "[bio-demo] /api/state 构建 #14 workspace=space-truss 2407 ms（cpu 1813 ms）",
+      "[bio-demo] /api/state 构建 #15 workspace=space-truss 1978 ms（cpu 2246 ms）"
+    ],
+    "consoleErrors": []
+  },
+  "checks": [
+    {
+      "label": "并发两个 /api/state 只构建一次",
+      "pass": true,
+      "detail": "1 次"
+    },
+    {
+      "label": "串行两次 /api/state 各构建一次（不是缓存）",
+      "pass": true,
+      "detail": "2 次"
+    },
+    {
+      "label": "/api/struct/state 返回 200",
+      "pass": true,
+      "detail": "200"
+    },
+    {
+      "label": "纯打开：左树「构件」组 9800",
+      "pass": true,
+      "detail": "▾构件9800"
+    },
+    {
+      "label": "纯打开：左树「节点」组 2521",
+      "pass": true,
+      "detail": "▸节点2521"
+    },
+    {
+      "label": "纯打开：/api/state 被宿主与视口各拉一次（共 2 次，串行）",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "纯打开：/api/state 响应体保持 3,377,324 bytes（内容未变）",
+      "pass": true,
+      "detail": "3377324 / 3377324"
+    },
+    {
+      "label": "纯打开：打开期间服务端构建 2 次（宿主 + 视口各一次，串行）",
+      "pass": true,
+      "detail": "2 次"
+    },
+    {
+      "label": "纯打开：树就绪快于 p65 基线 51,623 ms",
+      "pass": true,
+      "detail": "13392 ms"
+    },
+    {
+      "label": "纯打开：画布可见快于 p65 基线 92,233 ms",
+      "pass": true,
+      "detail": "18055 ms"
+    },
+    {
+      "label": "正常打开：左树「构件」组 9800",
+      "pass": true,
+      "detail": "▾构件9800"
+    },
+    {
+      "label": "正常打开：左树「节点」组 2521",
+      "pass": true,
+      "detail": "▸节点2521"
+    },
+    {
+      "label": "正常打开：/api/state 被宿主与视口各拉一次（共 2 次，串行）",
+      "pass": true,
+      "detail": "2"
+    },
+    {
+      "label": "正常打开：/api/state 响应体保持 3,377,324 bytes（内容未变）",
+      "pass": true,
+      "detail": "3377324 / 3377324"
+    },
+    {
+      "label": "正常打开：打开期间服务端构建 2 次（宿主 + 视口各一次，串行）",
+      "pass": true,
+      "detail": "2 次"
+    },
+    {
+      "label": "正常打开：树就绪快于 p65 基线 51,623 ms",
+      "pass": true,
+      "detail": "17225 ms"
+    },
+    {
+      "label": "正常打开：画布可见快于 p65 基线 92,233 ms",
+      "pass": true,
+      "detail": "26177 ms"
+    },
+    {
+      "label": "单次 /api/state < 2 s（预热后取最快一次，目标）",
+      "pass": false,
+      "detail": "最快 3120 ms、中位 3218 ms、最慢 3985 ms（冷启动 4379 ms）"
+    },
+    {
+      "label": "/api/state 响应体 3,377,324 bytes（单次探针）",
+      "pass": true,
+      "detail": "3377324"
+    },
+    {
+      "label": "两趟页面控制台 0 错误",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

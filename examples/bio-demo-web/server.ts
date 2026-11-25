@@ -379,14 +379,19 @@ const benchGeometryCache = new Map<BenchPresetId, BenchGeometryCacheEntry>()
 let stateBuildCount = 0
 const stateResponses = createInFlight((workspaceId: string) => {
   const started = performance.now()
+  // CPU 时间与墙钟一起记：本机常有其它重任务（loadavg 20+），墙钟会被调度延迟
+  // 放大好几倍；只看墙钟会把"机器忙"误判成"代码慢"，两个数字放在一起才看得清。
+  const cpuStarted = process.cpuUsage()
   const payload = buildStateResponse(workspaceId, {}, {
     workbench: host.ctx,
     session: documentSession,
   })
+  const cpu = process.cpuUsage(cpuStarted)
   stateBuildCount += 1
   console.log(
     `[bio-demo] /api/state 构建 #${stateBuildCount} workspace=${workspaceId} ` +
-      `${Math.round(performance.now() - started)} ms`,
+      `${Math.round(performance.now() - started)} ms` +
+      `（cpu ${Math.round((cpu.user + cpu.system) / 1000)} ms）`,
   )
   return payload
 })
