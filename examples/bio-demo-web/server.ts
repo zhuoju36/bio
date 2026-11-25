@@ -37,6 +37,7 @@ import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { caseResultsRequest } from './src/case-results.ts'
+import { clearResultsRequest } from './src/clear-results.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
   BENCH_PRESET_IDS,
@@ -1516,6 +1517,40 @@ const server = createServer(async (request, response) => {
                 : combinationRequest(host.ctx.structAnalysis, payload)
       if (result.ok) json(response, 200, result)
       else json(response, 400, { error: result.error })
+      return
+    }
+
+    // ── 清空全部求解结果：解锁模型时用户**确认后**调用 ─────────────
+    //
+    // 与 `/api/struct/case-results` 的分工：那条删一条/几条工况结果、保留
+    // run 槽；这条把结果整体丢掉（含模态 / 屈曲 / 阶段结果）。两者都不是文档
+    // 编辑：不清文档、不进撤销栈、不发 document-changed（ADR-0017 §一）。
+    if (url.pathname === '/api/struct/results/clear') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profile.id}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法清空求解结果。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/results/clear 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const attempt = clearResultsRequest(host.ctx.structAnalysis)
+      if (attempt.ok) json(response, 200, attempt)
+      else json(response, 400, { error: attempt.error })
       return
     }
 

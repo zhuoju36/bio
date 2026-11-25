@@ -88,7 +88,7 @@ platform.kimi.com 公开文档**中；当前文档给出的通用 API 是
 
 ## 5. 真机验收结果（35 项全部通过）
 
-完整日志见 [p73-verify-log.txt](p73-verify-log.txt)，脚本
+完整日志见 [p73-ai-provider-log.txt](p73-ai-provider-log.txt)，脚本
 [p73-acceptance.mjs](p73-acceptance.mjs)。演示服务使用隔离数据目录
 `/tmp/p73-bio-data`，不影响用户的 `~/.bio`。
 

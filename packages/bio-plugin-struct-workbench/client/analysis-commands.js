@@ -440,6 +440,10 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       refreshPanels()
       const meta = solveMeta(returned, startedAt)
       const stages = Array.isArray(returned?.stages) ? returned.stages.length : undefined
+      // 逐阶段结果**不发** `struct/result-changed`（阶段结果在另一个缓存槽，
+      // 载荷类型与一次性 run 不同，见 workbench `runStaged` 注释），所以自动锁
+      // 在这里补一次；一次性求解那条路统一由 store 订阅事件完成，这里不重复判。
+      if (stages !== undefined && stages > 0) store?.lockAfterSolve?.()
       // 与单工况求解同口径：耗时 + 阶段数 + 提示数；哈希只放右栏结果面板。
       const parts = [
         t('workbench.analysis.staged-ms', {

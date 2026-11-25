@@ -1136,6 +1136,80 @@ test('run 后 result-changed 带完整 AnalysisRun（含 inputHash）', async ()
   assert.equal(run.ranAt, new Date(1_000).toISOString())
 })
 
+test('clearResults：删掉全部已完成工况结果并丢掉结果槽，幂等', async () => {
+  const { workbench, solvers, resultChanged } = createHarness()
+  const solver = fakeSolver({
+    solve: async () => {
+      const base = fakeResult('fake')
+      return {
+        ...base,
+        cases: {
+          恒载: { kind: 'static', result: { displacements: new Float64Array([0, 0, 0]) } },
+          风载: { kind: 'static', result: { displacements: new Float64Array([0, 0, 0]) } },
+        },
+        statuses: { 恒载: 'finished', 风载: 'finished' },
+      }
+    },
+  })
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+  const run = await workbench.run()
+  assert.equal(workbench.result(), run)
+
+  const eventsBefore = resultChanged.length
+  assert.equal(workbench.clearResults(), 2, '两条已完成工况都应计入 cleared')
+  assert.equal(workbench.result(), undefined, '清空后 result() 必须回到"没有结果"')
+  assert.equal(workbench.stale, false, '从未求解与过期是两件事：清槽后不应再报过期')
+  assert.equal(resultChanged.length, eventsBefore + 1, '删工况结果仍发 result-changed，面板才会刷新')
+  assert.deepEqual(Object.keys(resultChanged.at(-1)!.result.cases), [])
+
+  // 幂等：第二次没有任何东西可删，仍返回 0 而不是抛错。
+  assert.equal(workbench.clearResults(), 0)
+  assert.equal(workbench.clearResults(), 0)
+  assert.throws(() => workbench.runChecks(), /还没有成功求解过/)
+})
+
+test('clearResults：模态结果没有工况名也能清空（丢槽），cleared 0', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(
+    fakeSolver({
+      solverId: 'modal-solver',
+      supportedAnalysisTypes: ['linear', 'modal'],
+      solve: async () => modalResult('modal-solver'),
+    }),
+  )
+  workbench.open(withLegacyAnalysis(beamDocument(), MODAL_ANALYSIS_CONFIG))
+  const run = await workbench.run()
+  assert.ok(outcomeOf(run.result, 'modal', '应缓存模态结果').modal)
+
+  // 模态没有工况结果可数；但"结果全部消失"必须连模态表一起消失。
+  assert.equal(workbench.clearResults(), 0)
+  assert.equal(workbench.result(), undefined)
+})
+
+test('clearResults：过期结果也一并丢掉缓存槽（不再出现"结果已过期"）', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+  await workbench.run()
+
+  // 改文档 → inputHash 不再匹配；result() 当场变成 undefined，但缓存槽还在。
+  workbench.edit((store) =>
+    store.updateSection(2, { name: SECTION.name, shape: SECTION.shape, params: { b: 0.4, h: 0.6 } }),
+  )
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.stale, true)
+
+  assert.equal(workbench.clearResults(), 0, '过期结果没有"可用结果"可数')
+  assert.equal(workbench.stale, false, '缓存槽已丢，锁定/解锁状态不再背着过期提示')
+  assert.equal(workbench.result(), undefined)
+})
+
+test('clearResults：未打开文档时报可操作错误（不是静默 0）', () => {
+  const { workbench } = createHarness()
+  assert.throws(() => workbench.clearResults(), /还没有打开文档/)
+})
+
 test('run 的 caseName 原样透传；未指定时不伪造空选项', async () => {
   const { workbench, solvers } = createHarness()
   const solver = fakeSolver()

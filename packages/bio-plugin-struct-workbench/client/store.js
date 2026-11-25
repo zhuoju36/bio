@@ -65,6 +65,7 @@ import {
   DOCUMENT_REPLACED_EVENT,
   LOCK_CHANGED_EVENT,
 } from './model-lock.js'
+import { hasResultEntries } from './result-presence.js'
 import { inactiveMemberIds, readStages } from './stages.js'
 
 /** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
@@ -604,6 +605,41 @@ export function createWorkbenchStore(options = {}) {
       }
     }
   }
+
+  /**
+   * 锁上并给一条轻提示（自动锁的公共收尾）。
+   *
+   * 已是锁定状态时返回 false 且**不重复提示**（幂等）。提示/状态栏/功能区都是
+   * 可选宿主能力：失败不影响锁已经生效。
+   *
+   * @returns {boolean} 是否真的锁上了
+   */
+  function lockAfterSolve() {
+    if (state.locked === true) return false
+    if (!setLocked(true)) return false
+    try {
+      api?.notify?.(t('workbench.lock.auto-locked-notice'), 'info')
+      api?.setStatus?.(t('workbench.lock.status-locked'))
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      // 提示/刷新是可选宿主能力：锁本身已经生效。
+      console.warn('[bio-workbench-client] 自动锁后的界面刷新失败', error)
+    }
+    return true
+  }
+
+  /**
+   * 求解成功 → 自动锁定（P73，传统结构软件语义）。
+   *
+   * 只认 `struct/result-changed` 事件：编排层**只在成功求解后**发它（失败不发），
+   * 所以"有没有这个事件"就是成功与否的唯一判据。不按"快照里有 run 就锁"
+   * 在 `refresh()` 里做——那样 casetree 等直接 connect 一份带结果的夹具也会被锁，
+   * 而且会把"打开一份已有结果的旧会话"误当成本次求解。
+   *
+   * 事件到达时快照已经由宿主/桥接层重读过（F5 甚至先 `reload()` 再收到 SSE），
+   * 因此这里读 `state.run` 是安全的；仍然要求 `stale !== false` 且结果非空，
+   * 做到"证明不了有结果就不锁"。
+   */
 
   function disconnect() {
     for (const dispose of sourceDisposers.splice(0)) {
@@ -1191,6 +1227,10 @@ export function createWorkbenchStore(options = {}) {
         state.checksError = null
       }
       if (source !== null) refresh()
+      // 成功求解才会发这条事件 → 有可用结果就自动锁定（幂等）。
+      if (state.locked !== true && state.stale !== true && hasResultEntries(state.run)) {
+        lockAfterSolve()
+      }
       emit()
       return
     }
@@ -1269,6 +1309,14 @@ export function createWorkbenchStore(options = {}) {
     setCurrentStage,
     /** 切换模型锁（会话级）；返回值表示状态是否真的变了。 */
     setLocked,
+    /**
+     * 求解成功后的自动锁（幂等）。
+     *
+     * 逐阶段求解**没有** `struct/result-changed`（阶段结果是另一个缓存槽，事件
+     * 载荷类型不同，见 workbench 的 `runStaged` 注释），所以那条路径由分析命令
+     * 在成功后显式调这里；一次性求解走 `applyEvent(result-changed)` 自动完成。
+     */
+    lockAfterSolve,
     setGroupMembersResolver,
     applyEvent,
   }

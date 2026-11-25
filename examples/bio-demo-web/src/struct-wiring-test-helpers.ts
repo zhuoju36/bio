@@ -186,6 +186,8 @@ export function fakeAnalysisService(
     result: () => undefined,
     // P3：删除单条工况结果（不是文档编辑）。替身不打开文档，调用即抛。
     deleteCaseResults: unused('deleteCaseResults'),
+    // P73：清空全部结果缓存（解锁模型时）。替身不打开文档，调用即抛。
+    clearResults: unused('clearResults'),
     stale: false,
     checkSpecs: () => [],
     runChecks: () => [],

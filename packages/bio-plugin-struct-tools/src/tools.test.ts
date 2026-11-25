@@ -323,6 +323,8 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     result: () => run,
     // 服务面新增删除工况结果（P3）：本替身只服务 struct.run，不删结果。
     deleteCaseResults: notUsed('deleteCaseResults'),
+    // P73：解锁模型时清空全部结果缓存；本替身只服务 struct.run，不清结果。
+    clearResults: notUsed('clearResults'),
     stale: false,
     checkSpecs: () => [],
     runChecks: () => [],

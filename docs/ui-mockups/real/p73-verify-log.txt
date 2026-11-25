@@ -1,45 +1,81 @@
-PASS 「服务商」是一个下拉：SELECT
-PASS 服务商选项为 deepseek / kimi：["deepseek","kimi"]
-PASS 默认服务商是 deepseek：deepseek
-PASS 服务商有说明（默认值/覆盖）：决定下面接口地址 / 模型 / 密钥环境变量的默认值；显式填写下面三项则覆盖本项。
-PASS 字段「接口地址」存在且是文本输入：INPUT
-PASS 字段「接口地址」默认空串（由服务商预设决定）：""
-PASS 字段「接口地址」有说明：留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（Open
-PASS 字段「模型」存在且是文本输入：INPUT
-PASS 字段「模型」默认空串（由服务商预设决定）：""
-PASS 字段「模型」有说明：留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi
-PASS 字段「API Key」存在且是文本输入：INPUT
-PASS 字段「API Key」默认空串（由服务商预设决定）：""
-PASS 字段「API Key」有说明：留空则按服务商读 DEEPSEEK_API_KEY / MOONSHOT_API_KEY（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_
-PASS 接口地址说明含 DeepSeek 默认
-PASS 接口地址说明含 Kimi 默认
-PASS 模型说明含 deepseek-flash
-PASS 模型说明含 kimi-k3.1-pro
-SHOT p73-ai-provider-settings.png
-CURL /api/ai/status → {"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
-PASS 存盘前 status provider=deepseek
-PASS 存盘前 status model=deepseek-flash
-CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
-PASS DeepSeek 默认模型仍是 deepseek-flash：deepseek-flash
-PASS 面板显示「DeepSeek · deepseek-flash」：DeepSeek · deepseek-flash
-SHOT p73-ai-provider-panel.png
-CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"demo-model"}
-PASS 显式 model 优先于 DeepSeek 默认：demo-model
-CURL /api/ai/status → {"configured":true,"provider":"kimi","providerLabel":"Kimi","model":"demo-model"}
-PASS 切 provider 后 status provider=kimi
-PASS 切 provider 不清空显式 model（字段独立）：demo-model
-PASS 切 provider 后接口地址保留：https://example.invalid/v1
-PASS 切 provider 后模型保留：demo-model
-PASS 切 provider 后 API Key 保留（不回显到别处）：sk-p73-dummy-not-used
-CURL /api/ai/status → {"configured":true,"provider":"kimi","providerLabel":"Kimi","model":"kimi-k3.1-pro"}
-PASS 清空覆盖后 status provider=kimi：kimi
-PASS Kimi 默认模型 kimi-k3.1-pro：kimi-k3.1-pro
-PASS 设置页服务商切到 kimi：kimi
-PASS 面板显示「Kimi · kimi-k3.1-pro」：Kimi · kimi-k3.1-pro
-CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
-PASS 切回 deepseek 后 status provider=deepseek：deepseek
-PASS 切回 deepseek 后默认模型 deepseek-flash：deepseek-flash
-PASS 面板最终回到「DeepSeek · deepseek-flash」：DeepSeek · deepseek-flash
-PASS 控制台 0 错误
+P73 真机验收日志（模型自动锁 / 解锁确认删结果）
+时间：2026-11-25（Asia/Shanghai）
+地址：http://127.0.0.1:5174/?workspace=portal-frame
+浏览器：Playwright Chromium（/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome，headless 1600×1000）
+脚本：/tmp/p73-accept.mjs（每步断言失败即中止）
 
-TOTAL 35 / PASS 35 / FAIL 0
+[page] {"title": "bio · 结构设计", "url": "http://127.0.0.1:5174/?workspace=portal-frame"}
+[auto-lock-trigger] 视口首屏求解
+[auto-lock] {"ribbon": "解锁模型", "status": "模型已锁定 · 编辑已停用（模型页 → 解锁）"}
+[assert] OK 状态栏显示模型已锁定
+[auto-lock-toast] ["插件装配失败 bio-plugin-cad：插件已装载但构造失败（fiber 未进入 ACTIVE）。请查看 Host 日志。", "求解完成，模型已锁定（解锁将删除结果）。"]
+[blocked-edit-toast] ["模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。"]
+[assert] OK 锁定时应用属性被拦并说明原因
+[snapshot-before] {"run": ["恒载", "风载", "基本组合"], "stale": false}
+[assert] OK 求解后快照带 run
+[assert] OK 快照 run.result.cases 有 3 条结果
+[dialog] {"title": "解锁模型", "text": "解锁模型\n✕\n\n以下求解结果将被删除：\n\n3 条已完成工况：恒载、风载、基本组合\n\n解锁会删除当前全部求解结果，且不可撤销。\n\n取消\n解锁并删除结果", "buttons": ["✕", "取消", "解锁并删除结果"], "modal": 0}
+[assert] OK 确认框标题「解锁模型」
+[assert] OK 正文列出 3 条已完成工况
+[assert] OK 正文列出工况名
+[assert] OK 正文写明不可撤销
+[assert] OK 非模态（没有遮罩）
+[assert] OK 按钮为取消/解锁并删除结果（实际 取消|解锁并删除结果）
+[assert] OK 取消后对话框关闭
+[assert] OK 取消后仍锁定
+[assert] OK 取消后结果仍在
+[cancel] {"locked": true, "cases": ["恒载", "风载", "基本组合"]}
+[assert] OK 确认后对话框关闭
+[after-clear] {"status": "模型已解锁 · 编辑恢复", "toasts": ["结果已清空，模型已解锁。"]}
+[assert] OK 状态栏显示模型已解锁
+[assert] OK 工具栏回到「锁定模型」
+[assert] OK 提示「结果已清空」
+[results-panel] 尚未求解
+
+点「求解」（F5）后这里显示结果。
+[assert] OK 右栏结果区回到「尚未求解」
+[case-tree] 工况树
+2 条工况 · 1 条组合 · 已完成 0 / 未运行 2 / 无法启动 0 / 未完成 0
+状态：已完成 / 未运行 / 无法启动 / 未完成；右键节点可运行、删结果、删工况。
+恒载
+线性静力
+未运行
+风载
+线性静力
+未运行
+基本组合
+组合
+未运行
+↳
+引用：
+恒载
+未运行
+↳
+引用：
+风载
+未运行
+[case-badges] ["未运行", "未运行", "未运行"]
+[assert] OK 工况树显示未运行
+[assert] OK 工况树没有“已完成”徽标
+[snapshot-after] {"run": "undefined", "stale": false}
+[assert] OK /api/struct/state 快照 run.result 已清空
+[assert] OK 清空后不再是"过期"
+[viewport] {"solution": null, "modal": null, "buckling": null, "caseName": null, "resultView": "none"}
+[assert] OK 视口 solution/modal/buckling 已清空
+[assert] OK 视口 caseName 已清空
+[assert] OK 视口结果视图切回原始模型
+[view-buttons] [{"text": "原始模型", "pressed": "true"}, {"text": "变形", "pressed": "false"}, {"text": "振型", "pressed": "false"}]
+[assert] OK 功能区「原始模型」已选中
+[colorbar] none
+[assert] OK 色标已消失
+[edit-after-unlock] {"status": "模型已解锁 · 编辑恢复", "toasts": []}
+[assert] OK 解锁后编辑不再被拦
+[assert] OK 解锁后改模型不再提示"结果已失效"
+[assert] OK 编辑后仍没有结果，也不存在过期结果
+[assert] OK 再求解后自动重新锁定
+[assert] OK 再求解后快照带回结果
+[re-solve-auto-lock] {"status": "模型已锁定 · 编辑已停用（模型页 → 解锁） · 求解 15 ms · ⚠ 0 个提示"}
+[RESULT] PASS
+
+结论：PASS（自动锁 + 锁定拦截属性 + 取消保留结果 + 确认清空 + 解锁后编辑不再提示结果失效 + 再求解重新锁定）
+已知无关噪音：提示条出现“插件装配失败 bio-plugin-cad”（本任务未改 CAD 插件，基线即存在）。
