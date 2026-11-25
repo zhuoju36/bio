@@ -509,7 +509,7 @@ test('自动锁：求解失败（没有结果事件 / 结果为空）不锁', ()
   assert.equal(api.notifications.length, 0)
 })
 
-test('自动锁：删一条工况结果（identity 不变）不会把已解锁的模型反锁', () => {
+test('自动锁：锁定后仍允许求解，且求解成功不会重复提示', () => {
   const win = createWindow()
   const store = createWorkbenchStore({ targetWindow: win })
   const { api } = createDialogApi()
@@ -517,16 +517,28 @@ test('自动锁：删一条工况结果（identity 不变）不会把已解锁�
   const source = createResultSource()
   store.connect(source)
 
-  const run = makeRun()
-  source.current = run
+  source.current = makeRun()
   source.fire('struct/result-changed', {})
   assert.equal(store.state.locked, true)
+  const notes = api.notifications.length
 
-  // 用户手动解锁（这里不经过命令：命令在有结果时会弹确认；单测只验证事件判定）。
-  store.setLocked(false)
-  // deleteCaseResults 发的也是 result-changed，但 inputHash + ranAt 没变。
+  // 锁定不是"禁止求解"：再算一次（新的 ranAt）状态仍是锁定，不弹第二条提示。
+  source.current = makeRun({ ranAt: '2026-01-01T00:00:01.000Z' })
   source.fire('struct/result-changed', {})
-  assert.equal(store.state.locked, false, '删结果不是新求解，不能反锁')
+  assert.equal(store.state.locked, true)
+  assert.equal(api.notifications.length, notes, '已锁时幂等，不重复提示')
+})
+
+test('自动锁：只 connect 一份带结果的快照不锁（锁属于"本次求解"，不是"有旧结果"）', () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  source.current = makeRun()
+  store.connect(source)
+  assert.equal(store.state.locked, false, '没有求解事件就不能替用户锁上')
+  assert.equal(api.notifications.length, 0)
 })
 
 test('解锁：没有可用结果 → 直接解锁，不弹框、不调清结果接口', async () => {

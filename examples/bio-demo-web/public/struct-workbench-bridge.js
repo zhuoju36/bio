@@ -1089,9 +1089,12 @@ export function attachDefinitionCommands(source, options = {}) {
  * 返回 `{ ok:true, cleared }` 或 `{ ok:false, error }`：解锁命令据 `ok` 决定
  * 是否解锁——失败时结果还在，锁必须还在。
  *
- * @param {object} source 数据源
- * @param {{baseUrl?: string, fetch?: typeof fetch}} [options]
- * @returns {object} 同一个数据源（挂在 `clearResults` 上）
+ * 与 `attachLoadCommands` 一样不写 JSDoc 参数类型：数据源是动态挂方法的对象，
+ * 写死形状会让 TS 侧把它收窄成 `object`、测试里读任何属性都报"不存在"。
+ *
+ * @param source 数据源
+ * @param options `{ baseUrl?, fetch? }`
+ * @returns 同一个数据源（挂在 `clearResults` 上）
  */
 export function attachResultCommands(source, options = {}) {
   const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''

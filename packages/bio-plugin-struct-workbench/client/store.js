@@ -392,14 +392,6 @@ export function createWorkbenchStore(options = {}) {
   /** 正在进行中的 usage 请求与"期间又收到刷新"的脏标记（见 scheduleDefinitionUsage）。 */
   let usageRequest = null
   let usageDirty = false
-  /**
-   * 上一次看到的"结果身份"（`inputHash + ranAt`）。
-   *
-   * 自动锁只认**新结果**：求解成功会换身份（ranAt 变），而删单条工况结果
-   * （`deleteCaseResults`）只改结果表、身份不变。用身份而不是"有没有结果"
-   * 可以避免"用户删一条结果 → 模型被反锁"——那会让问题变成"怎么又锁上了"。
-   */
-  let lastResultIdentity = null
 
   const state = {
     connected,
@@ -612,19 +604,6 @@ export function createWorkbenchStore(options = {}) {
         state.checksError = messageOf(error)
       }
     }
-    // 结果身份在**每次刷新**时对齐：首屏与文档事件不该触发自动锁（见 applyEvent）。
-    lastResultIdentity = resultIdentity(state.run)
-  }
-
-  /** 一次求解的稳定身份；`null` = 没有可用结果。 */
-  function resultIdentity(run) {
-    if (run === null || typeof run !== 'object') return null
-    if (!hasResultEntries(run)) return null
-    const inputHash = typeof run.inputHash === 'string' ? run.inputHash : ''
-    const ranAt = typeof run.ranAt === 'string' ? run.ranAt : ''
-    // 两者都缺算不上身份：宁可不锁，也不要拿一个会撞车的空串把两件事当成同一份。
-    if (inputHash === '' && ranAt === '') return null
-    return `${inputHash}\u0000${ranAt}`
   }
 
   /**
@@ -652,28 +631,15 @@ export function createWorkbenchStore(options = {}) {
   /**
    * 求解成功 → 自动锁定（P73，传统结构软件语义）。
    *
-   * 为什么挂在 `struct/result-changed` 上而不是某一集条命令里：这条事件由
-   * 编排层在**每次成功求解**后发出（分析页 / F5 / 视口 `/api/solve` /
-   * 模态 / 屈曲 / 时程都走 `service.run()`），挂在命令上就只能覆盖点按钮那条路。
+   * 只认 `struct/result-changed` 事件：编排层**只在成功求解后**发它（失败不发），
+   * 所以"有没有这个事件"就是成功与否的唯一判据。不按"快照里有 run 就锁"
+   * 在 `refresh()` 里做——那样 casetree 等直接 connect 一份带结果的夹具也会被锁，
+   * 而且会把"打开一份已有结果的旧会话"误当成本次求解。
    *
-   * 为什么用"结果身份变化"而不是"现在有结果"：`deleteCaseResults` 也会发
-   * 同一条事件。按"有结果"判断会在用户删一条工况结果时把模型反锁回去。
-   *
-   * 失败不锁：求解失败时编排层**不发** `result-changed`（见 workbench 的
-   * 状态机注释），所以"没有事件"本身就是失败信号；这里再要求
-   * `stale === false` 且结果非空，读快照失败也不会误锁。
-   *
-   * @param {string|null} previousIdentity 事件到达前的结果身份
-   * @returns {boolean} 是否真的锁上了
+   * 事件到达时快照已经由宿主/桥接层重读过（F5 甚至先 `reload()` 再收到 SSE），
+   * 因此这里读 `state.run` 是安全的；仍然要求 `stale !== false` 且结果非空，
+   * 做到"证明不了有结果就不锁"。
    */
-  function maybeAutoLockAfterResultChange(previousIdentity) {
-    const identity = resultIdentity(state.run)
-    if (identity === null || state.stale === true) return false
-    if (identity === previousIdentity) return false
-    // 先记身份再改锁：`setLocked` 会同步派发事件，重复进入时不该再判一次。
-    lastResultIdentity = identity
-    return lockAfterSolve()
-  }
 
   function disconnect() {
     for (const dispose of sourceDisposers.splice(0)) {
@@ -1253,8 +1219,6 @@ export function createWorkbenchStore(options = {}) {
     if (event === STRUCT_EVENTS.resultChanged) {
       state.lastEvent = event
       recordEvent(event)
-      // 事件到达前的身份：refresh() 会用快照重算，之后才能判断"这是不是一次新求解"。
-      const previousIdentity = lastResultIdentity
       if (payload?.run !== undefined) {
         state.run = payload.run
         state.stale = false
@@ -1263,8 +1227,10 @@ export function createWorkbenchStore(options = {}) {
         state.checksError = null
       }
       if (source !== null) refresh()
-      // 求解成功 → 自动锁定。放在 refresh 之后：快照才是"此刻有没有结果"的真相。
-      maybeAutoLockAfterResultChange(previousIdentity)
+      // 成功求解才会发这条事件 → 有可用结果就自动锁定（幂等）。
+      if (state.locked !== true && state.stale !== true && hasResultEntries(state.run)) {
+        lockAfterSolve()
+      }
       emit()
       return
     }

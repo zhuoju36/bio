@@ -432,10 +432,18 @@ export const store = {
         this.documentError = null
       }
       // 几何变了，按旧结点编号算出的结果一律不再展示。
+      //
+      // 状态文案区分两件事：**结果被这次编辑弄失效**（P73 解锁后清过结果，
+      // 就不该再喊"结果已失效"——那会让用户以为还有一份结果没删掉）。
+      const hadResult = this.solution !== null
       this.solution = null
       this.modal = null
       this.buckling = null
-      this.setStatus('模型已修改：结果已失效，按 F5 重新求解')
+      this.setStatus(
+        hadResult
+          ? '模型已修改：结果已失效，按 F5 重新求解'
+          : '模型已修改：尚未求解，按 F5 求解',
+      )
       this.emit()
       return true
     } catch (error) {

@@ -17,7 +17,7 @@ import { test } from 'node:test'
 import { clearResultsRequest } from './clear-results.ts'
 
 interface FakeService {
-  readonly calls: number
+  calls: number
   clearResults(): number
 }
 

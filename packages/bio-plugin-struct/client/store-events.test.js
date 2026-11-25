@@ -229,3 +229,28 @@ test('applyResultsCleared：畸形载荷也照常清空（语义是"现在没有
 test('事件名与工作台侧在同一套契约上（清空结果）', () => {
   assert.equal(RESULTS_CLEARED_EVENT, 'bio:struct-results-cleared')
 })
+
+test('refreshGeometry：没有结果时改模型不再喊"结果已失效"（解锁后清过结果）', async () => {
+  resetStore()
+  const originalFetch = globalThis.fetch
+  const originalWorkspace = store.workspaceId
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ workspace: { id: 'portal-frame' }, origin: 'workbench' }),
+  })
+  try {
+    store.workspaceId = 'portal-frame'
+    store.solution = null
+    assert.equal(await store.refreshGeometry(), true)
+    assert.doesNotMatch(store.status, /结果已失效/, '没有结果可失效，不能弹"结果失效"')
+    assert.match(store.status, /尚未求解/)
+
+    // 原本有结果时，改模型仍要如实说"结果已失效"。
+    store.solution = solutionPayload()
+    assert.equal(await store.refreshGeometry(), true)
+    assert.match(store.status, /结果已失效/)
+  } finally {
+    store.workspaceId = originalWorkspace
+    globalThis.fetch = originalFetch
+  }
+})

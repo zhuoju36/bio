@@ -189,8 +189,8 @@ export function openUnlockDialog(api, run) {
     handle = api.openDialog({
       id: UNLOCK_DIALOG_ID,
       title: t('workbench.lock.unlock'),
-      width: 480,
-      height: 320,
+      width: 520,
+      height: 340,
       modal: false,
       // Esc / 标题栏 ✕ / 取消按钮都走 close；只要没点确认，一律按"取消"。
       onClose: () => finish(false),
@@ -205,8 +205,15 @@ export function openUnlockDialog(api, run) {
     return done.then((confirmed) => ({ available: true, confirmed }))
   }
 
-  const body = handle.body
-  body.append(noteParagraph(doc, text.lead))
+  // `.bio-dialog-body` 是**横向** flex 容器（平台给"左列表 + 右表单"用的），
+  // 这里只有一个内容块，自己再包一层纵向容器，否则说明、列表、按钮会排成一行。
+  const content = doc.createElement('div')
+  content.className = 'bio-unlock-content'
+  content.style.cssText =
+    'flex:1 1 auto;display:flex;flex-direction:column;min-width:0;' +
+    'box-sizing:border-box;padding:12px 14px'
+  handle.body.append(content)
+  content.append(noteParagraph(doc, text.lead))
   if (text.lines.length > 0) {
     const list = doc.createElement('ul')
     list.style.cssText =
@@ -216,9 +223,9 @@ export function openUnlockDialog(api, run) {
       item.textContent = line
       list.append(item)
     }
-    body.append(list)
+    content.append(list)
   }
-  body.append(warningParagraph(doc, text.warning))
+  content.append(warningParagraph(doc, text.warning))
 
   const actions = actionRow(doc)
   // 取消在前：openDialog 会把初始焦点给正文第一个可聚焦元素，即"取消"。
@@ -230,7 +237,7 @@ export function openUnlockDialog(api, run) {
   cancel.addEventListener('click', () => finish(false))
   confirm.addEventListener('click', () => finish(true))
   actions.append(cancel, confirm)
-  body.append(actions)
+  content.append(actions)
 
   return done.then((confirmed) => ({ available: true, confirmed }))
 }
@@ -256,7 +263,7 @@ function warningParagraph(doc, text) {
 
 function actionRow(doc) {
   const row = doc.createElement('div')
-  row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px'
+  row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:auto'
   return row
 }
 
