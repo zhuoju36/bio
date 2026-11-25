@@ -725,11 +725,293 @@ const TWO_STORY_STAGED: DocumentWorkspaceDefinition = {
   buildDocument: twoStoryStagedDocument,
 }
 
+/* ───────────── space-truss：约一万构件的大跨度网架（前端性能夹具） ───────────── */
+
+/**
+ * 正放四角锥双层网架：35 × 35 个网格，网格 a = 1.5 m，跨度 52.5 m × 52.5 m，
+ * 网架厚度 2.0 m。
+ *
+ * 几何口径（标准正放四角锥）：
+ *
+ *  - 下弦结点落在 (i·a, j·a, 0)，i / j ∈ [0, N] → 36 × 36 = 1296 个；
+ *  - 上弦结点落在每个网格中心正上方 ((i+0.5)·a, (j+0.5)·a, 2.0)，i / j ∈ [0, N−1]
+ *    → 35 × 35 = 1225 个；合计 2521 个结点；
+ *  - 下弦杆：两个方向的网格边，2·N·(N+1) = 2520 根；
+ *  - 上弦杆：上弦结点本身也是一张（错开半个网格的）正交网格，沿两个方向连边，
+ *    2·N·(N−1) = 2380 根。**注意**：任务描述写的是"沿两个对角方向连边"，
+ *    但 35 × 35 的对角网格只有 2·(N−1)² = 2312 条边，凑不出 2380、总数也到不了
+ *    9800。正放四角锥的上弦杆本来就**平行于下弦网格**（"正放"的含义），
+ *    这里按 2380 生成，与总数 9800 一致（见 `space-truss.test.ts` 的精确断言）；
+ *  - 腹杆：每个网格中心的上弦结点连到该网格四角的下弦结点，4·N·N = 4900 根；
+ *  - 合计 2520 + 2380 + 4900 = 9800 根构件。
+ *
+ * ## 为什么全部用 `kind: 'beam'`
+ *
+ * 派生层当前**显式拒绝** `brace` / `truss`（"支撑/桁架杆需要只受轴力的单元，
+ * 当前未接"），见 `derive.ts` 的默认规则说明。本算例是**前端性能夹具**，
+ * 不是工程校核算例：用 `beam` 派生 `frame3d`（结点刚接）可以跑通，
+ * 但会多出真实桁架里不存在的弯矩。这一点必须写进 description，不能假装是桁架。
+ *
+ * ## 荷载与工况
+ *
+ * 只算屋面荷载、**不建自重**（`selfWeightMultiplier` 缺省为 0，文档小、求解快）：
+ *
+ *  - 恒载 1.5 kN/m² × 从属面积 a² = 2.25 m² → 每个上弦结点 −3375 N；
+ *  - 活载 0.5 kN/m² × 2.25 m² → 每个上弦结点 −1125 N；
+ *  - 1225 个上弦结点各一条结点荷载，锚在"该网格第一根腹杆的 i 端"（确定性，
+ *    不用随机；同一工况内一个物理结点只声明一次）。
+ */
+const TRUSS_N = 35
+/** 网格边长（m）。 */
+const TRUSS_A = 1.5
+/** 网架厚度（m）：下弦 z = 0，上弦 z = 2.0。 */
+const TRUSS_DEPTH = 2.0
+
+/** 下弦杆数：两个方向各 N·(N+1)。 */
+const TRUSS_LOWER_MEMBER_COUNT = 2 * TRUSS_N * (TRUSS_N + 1)
+/** 上弦杆数：两个方向各 N·(N−1)。 */
+const TRUSS_UPPER_MEMBER_COUNT = 2 * TRUSS_N * (TRUSS_N - 1)
+/** 腹杆数：每个网格 4 根。 */
+const TRUSS_WEB_MEMBER_COUNT = 4 * TRUSS_N * TRUSS_N
+/** 构件总数 = 9800（测试里另做精确断言，防止改几何时静默漂移）。 */
+const TRUSS_MEMBER_COUNT =
+  TRUSS_LOWER_MEMBER_COUNT + TRUSS_UPPER_MEMBER_COUNT + TRUSS_WEB_MEMBER_COUNT
+
+/**
+ * 网架算例的实体 id：构件已占 1–9800，其余实体接在高水位之后。
+ *
+ * 文档内所有实体（构件 / 截面 / 材料 / 支座 / 样式）共用同一套数字 id，
+ * 因此不能照其它小算例从 5、6、40 开始编号——会和构件 id 撞。
+ */
+const TRUSS_MATERIAL_ID = TRUSS_MEMBER_COUNT + 1
+const TRUSS_SECTION_ID = TRUSS_MEMBER_COUNT + 2
+const TRUSS_SUPPORT_ID = TRUSS_MEMBER_COUNT + 10
+const TRUSS_PATTERN_DEAD_ID = TRUSS_MEMBER_COUNT + 20
+const TRUSS_PATTERN_LIVE_ID = TRUSS_MEMBER_COUNT + 21
+
+/** 钢：Q355 级别的弹性模量 / 泊松比 / 密度 / 线膨胀系数（SI）。 */
+const STEEL_Q355: MaterialDef = {
+  id: TRUSS_MATERIAL_ID,
+  name: 'Q355',
+  kind: 'steel',
+  E: 206e9,
+  nu: 0.3,
+  density: 7850,
+  alphaT: 1.2e-5,
+}
+
+/** 钢管 Φ180×8（米）：正放四角锥的弦杆/腹杆统一用同一种管，够做性能夹具。 */
+const TRUSS_SECTION: SectionDef = {
+  id: TRUSS_SECTION_ID,
+  name: '钢管 Φ180×8',
+  shape: 'ring',
+  params: { d: 0.18, t: 0.008 },
+}
+
+/** 屋面恒载 1.5 kN/m² × a² = 2.25 m² = 3375 N（向下）。 */
+const TRUSS_DEAD_NODE_LOAD = -3375
+/** 屋面活载 0.5 kN/m² × 2.25 m² = 1125 N（向下）。 */
+const TRUSS_LIVE_NODE_LOAD = -1125
+
+/** 下弦结点 (i, j) 的坐标；i / j ∈ [0, N]。 */
+function trussLowerPoint(i: number, j: number): Point3 {
+  return [i * TRUSS_A, j * TRUSS_A, 0]
+}
+
+/** 上弦结点 (i, j) 的坐标（网格中心正上方）；i / j ∈ [0, N−1]。 */
+function trussUpperPoint(i: number, j: number): Point3 {
+  return [(i + 0.5) * TRUSS_A, (j + 0.5) * TRUSS_A, TRUSS_DEPTH]
+}
+
+/** 下弦 X 向杆 id（按 j 外层、i 内层编号）；支撑锚点要用它。 */
+function trussLowerXMemberId(i: number, j: number): number {
+  return 1 + j * TRUSS_N + i
+}
+
+/**
+ * 网格 (i, j) 的第一根腹杆 id（腹杆按 i 外层、j 内层、每格 4 根编号）。
+ *
+ * 第一根是"上弦结点 → 下弦 (i, j)"，因此它的 `i` 端就是该网格的上弦结点：
+ * 结点荷载锚在这里，既确定又不需要额外的结点编号表。
+ */
+function trussWebMemberId(i: number, j: number): number {
+  return (
+    TRUSS_LOWER_MEMBER_COUNT + TRUSS_UPPER_MEMBER_COUNT + 1 + 4 * (i * TRUSS_N + j)
+  )
+}
+
+/**
+ * 双层正放四角锥网架（2521 结点 / 9800 根构件）。
+ *
+ * 结构是**纯几何生成**的，循环顺序固定 ⇒ 同一进程里多次调用得到逐位相同的
+ * 构件 id、坐标与引用（测试里有"连续 build 两次完全一致"的断言）。
+ */
+function spaceTrussModel(): StructModel {
+  const members: StructMember[] = []
+  /** 依次追加一根 `beam`；id 由数组长度决定，顺序即编号。 */
+  const addMember = (name: string, from: Point3, to: Point3): void => {
+    members.push({
+      id: members.length + 1,
+      // 必须用 beam：brace/truss 的派生目前显式失败（见 `spaceTrussModel` 上方注释）。
+      kind: 'beam',
+      name,
+      sectionId: TRUSS_SECTION_ID,
+      materialId: TRUSS_MATERIAL_ID,
+      points: [from, to],
+    })
+  }
+
+  // 1) 下弦：X 向与 Y 向的网格边。
+  for (let j = 0; j <= TRUSS_N; j += 1) {
+    for (let i = 0; i < TRUSS_N; i += 1) {
+      addMember(
+        `下弦X ${j + 1}-${i + 1}`,
+        trussLowerPoint(i, j),
+        trussLowerPoint(i + 1, j),
+      )
+    }
+  }
+  for (let i = 0; i <= TRUSS_N; i += 1) {
+    for (let j = 0; j < TRUSS_N; j += 1) {
+      addMember(
+        `下弦Y ${i + 1}-${j + 1}`,
+        trussLowerPoint(i, j),
+        trussLowerPoint(i, j + 1),
+      )
+    }
+  }
+
+  // 2) 上弦：上弦结点是一张错开半格的 35 × 35 正交网格，沿两个方向连边。
+  for (let j = 0; j < TRUSS_N; j += 1) {
+    for (let i = 0; i < TRUSS_N - 1; i += 1) {
+      addMember(
+        `上弦X ${j + 1}-${i + 1}`,
+        trussUpperPoint(i, j),
+        trussUpperPoint(i + 1, j),
+      )
+    }
+  }
+  for (let i = 0; i < TRUSS_N; i += 1) {
+    for (let j = 0; j < TRUSS_N - 1; j += 1) {
+      addMember(
+        `上弦Y ${i + 1}-${j + 1}`,
+        trussUpperPoint(i, j),
+        trussUpperPoint(i, j + 1),
+      )
+    }
+  }
+
+  // 3) 腹杆：每格上弦结点连到四角下弦结点（顺序固定：左下、右下、右上、左上）。
+  for (let i = 0; i < TRUSS_N; i += 1) {
+    for (let j = 0; j < TRUSS_N; j += 1) {
+      const upper = trussUpperPoint(i, j)
+      const corners: readonly Point3[] = [
+        trussLowerPoint(i, j),
+        trussLowerPoint(i + 1, j),
+        trussLowerPoint(i + 1, j + 1),
+        trussLowerPoint(i, j + 1),
+      ]
+      corners.forEach((corner, cornerIndex) => {
+        addMember(`腹杆 ${i + 1}-${j + 1}-${cornerIndex + 1}`, upper, corner)
+      })
+    }
+  }
+
+  // 4) 支座：4 个角点下弦结点，pinned（三向平动固定、转动自由）。
+  //    锚在该角点所在的下弦 X 向杆端点上（i 端 = 起点，j 端 = 终点）。
+  const supports: Support[] = [
+    {
+      id: TRUSS_SUPPORT_ID,
+      target: { kind: 'member-end', member: trussLowerXMemberId(0, 0), end: 'i' },
+      preset: 'pinned',
+    },
+    {
+      id: TRUSS_SUPPORT_ID + 1,
+      target: { kind: 'member-end', member: trussLowerXMemberId(TRUSS_N - 1, 0), end: 'j' },
+      preset: 'pinned',
+    },
+    {
+      id: TRUSS_SUPPORT_ID + 2,
+      target: { kind: 'member-end', member: trussLowerXMemberId(0, TRUSS_N), end: 'i' },
+      preset: 'pinned',
+    },
+    {
+      id: TRUSS_SUPPORT_ID + 3,
+      target: {
+        kind: 'member-end',
+        member: trussLowerXMemberId(TRUSS_N - 1, TRUSS_N),
+        end: 'j',
+      },
+      preset: 'pinned',
+    },
+  ]
+
+  // 5) 屋面荷载：每个上弦结点一条，锚在该网格第一根腹杆的 i 端（= 上弦结点）。
+  const deadLoads: NodalLoad[] = []
+  const liveLoads: NodalLoad[] = []
+  for (let i = 0; i < TRUSS_N; i += 1) {
+    for (let j = 0; j < TRUSS_N; j += 1) {
+      const member = trussWebMemberId(i, j)
+      deadLoads.push({
+        kind: 'nodal',
+        member,
+        end: 'i',
+        components: { fz: TRUSS_DEAD_NODE_LOAD },
+      })
+      liveLoads.push({
+        kind: 'nodal',
+        member,
+        end: 'i',
+        components: { fz: TRUSS_LIVE_NODE_LOAD },
+      })
+    }
+  }
+
+  return {
+    name: '大跨度网架',
+    members,
+    sections: [TRUSS_SECTION],
+    materials: [STEEL_Q355],
+    supports,
+    patterns: [
+      { id: TRUSS_PATTERN_DEAD_ID, name: '屋面恒载', kind: 'dead', loads: deadLoads },
+      { id: TRUSS_PATTERN_LIVE_ID, name: '屋面活载', kind: 'live', loads: liveLoads },
+    ],
+    loadCases: [
+      linearCase('恒载', [{ pattern: '屋面恒载', factor: 1 }]),
+      linearCase('活载', [{ pattern: '屋面活载', factor: 1 }]),
+    ],
+    loadCombinations: [
+      { name: '基本组合', kind: 'linear-add', factors: { 恒载: 1.2, 活载: 1.4 } },
+    ],
+  }
+}
+
+/**
+ * 大跨度网架：约 9800 根构件的性能夹具（不是工程算例）。
+ *
+ * description 里必须把两件事说死，否则后面看演示的人会误读结果：
+ *  - 杆件按**刚接框架单元**建模（`brace` 派生未接），不是只受轴力的桁架；
+ *  - 只有屋面恒/活载，**不含自重**。
+ */
+const SPACE_TRUSS: DocumentWorkspaceDefinition = {
+  info: {
+    id: 'space-truss',
+    name: '大跨度网架',
+    description:
+      '双层正放四角锥网架：35×35 网格、52.5 m × 52.5 m 跨度、网架厚度 2.0 m；' +
+      '2521 个结点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
+      '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（beam/frame3d）建模，不是只受轴力的桁架单元。',
+  },
+  buildDocument: () => new StructModelStore(spaceTrussModel()).snapshot(),
+}
+
 const DEFINITIONS: readonly DemoWorkspaceDefinition[] = [
   PORTAL_FRAME,
   CANTILEVER,
   PLATE,
   TWO_STORY_STAGED,
+  SPACE_TRUSS,
 ]
 
 /** 全部工作区描述。 */
