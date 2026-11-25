@@ -21,13 +21,26 @@ const SKIP =
     : false
 const PLAN = resolve(HERE, '../../bio-draft/test-fixtures/plan.dxf')
 
+// P1 之后只有 frame 一种维度：梁/柱的区分只能靠几何（竖向 = 柱），不再是 kind。
+// 这里按端点高差判定，断言仍钉住"22 梁 + 15 柱"。
+const isVertical = (m: { points: readonly (readonly [number, number, number])[] }): boolean => {
+  const [a, b] = m.points
+  return (
+    a !== undefined &&
+    b !== undefined &&
+    Math.abs(a[0] - b[0]) < 1e-9 &&
+    Math.abs(a[1] - b[1]) < 1e-9 &&
+    Math.abs(a[2] - b[2]) > 1e-9
+  )
+}
+
 test('端到端：真实结构平面图 → 结构模型', { skip: SKIP }, async () => {
   const service = createDraftService(createDraftNodeBackend({ modulePath: MODULE_PATH! }))
   const document = await service.open(readFileSync(PLAN))
   const result = extractMembers(document)
 
-  const beams = result.members.filter((m) => m.kind === 'frame')
-  const columns = result.members.filter((m) => m.kind === 'frame')
+  const beams = result.members.filter((m) => !isVertical(m))
+  const columns = result.members.filter((m) => isVertical(m))
 
   assert.equal(beams.length, 22, '平面上应有 22 根梁')
   assert.equal(columns.length, 15, '平面上应有 15 根柱')
@@ -59,7 +72,7 @@ test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, a
     name: '来自图纸',
     members: members.map((member) => ({
       ...member,
-      sectionId: member.kind === 'frame' ? 100 : 101,
+      sectionId: isVertical(member) ? 101 : 100,
       materialId: 102,
     })),
     sections: [
