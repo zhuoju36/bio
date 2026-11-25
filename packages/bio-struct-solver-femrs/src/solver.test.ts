@@ -278,6 +278,13 @@ function makeFakeModule(
      * `false` 用来模拟"有温度入口、但没有截面高度入口"的更早一版 femrs 产物。
      */
     readonly withSetFrameSectionDepth?: boolean
+    /**
+     * `setGroundMotion` 抛出的错误文本；缺省不抛。
+     *
+     * 模拟内核 `[INVALID_MODEL]`（例如无密度）：适配层必须**原样透传**，
+     * 不能包装成"求解失败"。
+     */
+    readonly groundMotionError?: string
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -592,6 +599,7 @@ function makeFakeModule(
     }
     setGroundMotion(comp: number, kind: string, a: number, b: number, c: number): void {
       this.groundMotions.push({ comp, kind, a, b, c })
+      if (options.groundMotionError !== undefined) throw new Error(options.groundMotionError)
     }
     setGroundMotionTable(
       comp: number,
@@ -4991,6 +4999,35 @@ test('求解：表格地面运动走 setGroundMotionTable，结果 groundMotion 
     kind: 'table',
     pointCount: 3,
   })
+})
+
+test('求解：内核的地面运动错误原文透传（不改写 [INVALID_MODEL] 文本）', async () => {
+  const kernelMessage = '[INVALID_MODEL] 地面运动：模型没有质量（材料密度缺失），无法形成 -M·r·a_g'
+  const { module } = makeFakeModule({
+    transient: fakeTransient(),
+    groundMotionError: kernelMessage,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        cases: [
+          {
+            name: '地震',
+            type: 'time-history',
+            spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 2 },
+            groundMotion: { dof: 'UX', kind: 'const', a: 1 },
+          },
+        ],
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.message, kernelMessage, '内核错误必须逐字透传，不能被改写成通用文案')
+      return true
+    },
+  )
 })
 
 test('求解：没有地面运动 → 不调用任何地面运动入口（既有行为逐位不变）', async () => {
