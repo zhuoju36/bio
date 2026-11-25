@@ -15,6 +15,7 @@ import {
   StructSpecializationRegistry,
   allocateEntityId,
   isSupportAxesShape,
+  migrateProjectDocument,
   nodeKey,
   supportAxesResiduals,
   validateProjectDocument,
@@ -298,7 +299,7 @@ export const NODES = {
  * 所以不能藏在派生/求解代码里；这里只给一个保守的起点，由界面或特化改写。
  */
 const DEFAULT_ANALYSIS_CONFIG: AnalysisConfig = {
-  discretization: { segmentsPerMember: 1 },
+  discretization: {},
   assumptions: {
     rigidDiaphragm: false,
     planeSection: true,
@@ -680,8 +681,10 @@ export function assertOpenable(document: unknown): asserts document is ProjectDo
   if (document['formatVersion'] !== FORMAT_VERSION) {
     throw new Error(
       `format-version-unsupported: 文档格式版本 ${describeValue(document['formatVersion'])} 不受支持` +
-        `（本程序支持 ${FORMAT_VERSION}）；已拒绝打开，避免按错误结构读取数据后仍然算出结果。` +
-        '请升级程序，或先用对应版本导出为受支持格式。',
+        `（本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5）；已拒绝打开，` +
+        '避免按错误结构读取数据后仍然算出结果。' +
+        'v4 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
+        '更早的版本是破坏性变更（ADR-0024），需要重建。',
     )
   }
   if (document['units'] !== 'SI') {
@@ -727,6 +730,26 @@ const FILE_LEVEL_ERROR_CODES: ReadonlySet<string> = new Set([
  * 版本 / 单位 / 集合形状），这里跑业务自洽。注册表与 `from` 的历史行为一致：
  * 内置特化一个都不装，没装配的项目特化只报 warning（ADR-0017 §五）。
  */
+/**
+ * 打开路径的版本迁移：v4 → v5（ADR-0028），v5 幂等原样返回。
+ *
+ * 迁移错误（非对象 / 版本不在 4 | 5）原样抛给调用方：错误码 / 文案与
+ * `assertOpenable` 的 `document-malformed` / `format-version-unsupported` 同一口径，
+ * 且迁移函数不做业务校验，畸形集合仍由 `validateProjectDocument` 报告。
+ */
+function migrateOpenDocument(document: unknown): {
+  readonly document: unknown
+  readonly issues: readonly DocumentIssue[]
+} {
+  if (!isRecord(document)) return { document, issues: [] }
+  const version: unknown = document['formatVersion']
+  // 只把"可能是 v4 / v5"的输入交给迁移；其余版本（含缺失）保持原样，
+  // 让 `assertOpenable` 报出与既有行为一致的文件层错误。
+  if (version !== 4 && version !== FORMAT_VERSION) return { document, issues: [] }
+  const migrated = migrateProjectDocument(document)
+  return { document: migrated.document, issues: migrated.issues }
+}
+
 function validateForOpen(document: ProjectDocument): readonly DocumentIssue[] {
   return validateProjectDocument(document, {
     specializations: new StructSpecializationRegistry(),
@@ -1085,20 +1108,31 @@ export class StructModelStore {
     rules: DerivationRules,
     mode: 'strict' | 'editable',
   ): OpenResult {
-    assertOpenable(document)
-    const issues = validateForOpen(document)
+    // 版本迁移（ADR-0028）：**工作台打开的唯一入口**也是这里（`Workbench.open`
+    // → `StructModelStore.open`），所以在进 `assertOpenable` 之前先迁移 v4 文档。
+    // v5 幂等原样返回；更早的版本仍由 `assertOpenable` 显式拒绝。
+    // 迁移 issue 并进 `issues`，调用方（打开响应 / 问题面板）能看到哪些构件被
+    // 改名、哪些 brace/truss 补了只受轴力释放、哪些文档因此需要重算。
+    const migrated = migrateOpenDocument(document)
+    const migratedDocument: unknown = migrated.document
+    assertOpenable(migratedDocument)
+    const issues = [...migrated.issues, ...validateForOpen(migratedDocument)]
     const errors = issues.filter((issue) => issue.severity === 'error')
 
     if (mode === 'strict') {
       if (errors.length > 0) throw consistencyError(errors)
-      return { store: new StructModelStore(document, rules), issues, analysisBlocked: false }
+      return {
+        store: new StructModelStore(migratedDocument, rules),
+        issues,
+        analysisBlocked: false,
+      }
     }
 
     // editable：只放宽内容层 error；文件层 error 说明数据不可解释，照样拒绝。
     const fileLevelErrors = errors.filter((issue) => FILE_LEVEL_ERROR_CODES.has(issue.code))
     if (fileLevelErrors.length > 0) throw fileLevelError(fileLevelErrors)
 
-    const store = new StructModelStore(document, rules)
+    const store = new StructModelStore(migratedDocument, rules)
     // 构造函数总会尝试派生一次（新建路径需要），这里把那次派生的残留撤掉，
     // 保证"只能编辑"的仓库不带任何看似可用的分析态。
     if (errors.length > 0) store.#enterAnalysisBlocked(errors)

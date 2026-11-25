@@ -35,9 +35,11 @@ import {
   isCaseType,
   isCombinationKind,
   isGroundMotionDof,
+  isFrameKind,
   isNotImplementedCaseType,
   isShellElementType,
-  isShellMemberKind,
+  isSurfaceBehavior,
+  isSurfaceKind,
   isSupportAxesShape,
   isTaperKind,
   isTimeSeriesKind,
@@ -76,6 +78,7 @@ import type {
   NotImplementedPatternKind,
   Point3,
   ReleaseDof,
+  SurfaceBehavior,
   ResponseSpectrumPoint,
   ResponseSpectrumSpec,
   Restraint,
@@ -464,31 +467,112 @@ function isPositive(value: unknown): value is number {
 }
 
 /**
- * 构件是否声明为 `load-only`（虚面：不参与刚度，只做导荷）。
+ * 面的刚度行为（派生侧的强类型读取）；缺省 `shell`。
  *
- * 派生**不依赖校验器一定跑过**：外部文档可以直接进派生。所以这里对未知
- * `behavior` 与"load-only 用在杆件上"都显式失败，而不是静默按 structural 处理——
- * 后者会让用户以为荷载已经传到周边梁，实际仍派生了一根 frame3d。
+ * 派生**不依赖校验器一定跑过**：外部文档可以直接进派生。所以未知
+ * `surface.behavior` 在这里显式失败，而不是静默按 `shell` 处理——后者会让
+ * 一块本该只导荷（或本该 fail-closed 的板/膜）静默参与刚度。
+ */
+function memberSurfaceBehavior(member: StructMember): SurfaceBehavior {
+  const raw: unknown = member.surface
+  if (raw === undefined) return 'shell'
+  if (!isRecord(raw)) {
+    throw new Error(
+      `member-surface-invalid: 构件 ${member.id}（${member.kind}）的 surface=` +
+        `${describeValue(raw)} 非法：必须是对象 ` +
+        "`{ behavior?: 'shell' | 'plate' | 'membrane' | 'none' }`（省略 = shell）。",
+    )
+  }
+  const behavior: unknown = raw['behavior']
+  if (behavior === undefined) return 'shell'
+  if (!isSurfaceBehavior(behavior)) {
+    throw new Error(
+      `surface-behavior-unknown: 构件 ${member.id}（${member.kind}）的 surface.behavior=` +
+        `${describeValue(behavior)} 不被派生识别；可用值：shell / plate / membrane / none（省略 = shell）。` +
+        'behavior 决定面派生什么单元（或只导荷），未知值不能被静默当成默认值。',
+    )
+  }
+  return behavior
+}
+
+/**
+ * 构件上"只配某种维度"的字段是否用对（派生侧的第一道闸）。
+ *
+ * 文档校验器会报同样的错，但 `deriveAnalysisModel` 是公开入口，演示 / 工具 /
+ * 测试都会绕过校验器。两个必须在这里挡：
+ *  - `surface` 只允许出现在 `kind === 'surface'` 上：框架 / 体块静默忽略它会让
+ *    用户以为"这块体块按壳算了"；
+ *  - v4 的 `DocumentMember.behavior` 已删除：迁移是唯一入口（`load-only` 并入
+ *    `surface.behavior = 'none'`）。运行时仍带该字段说明文档没迁移，静默丢弃
+ *    会丢掉"只导荷"的意图。
+ */
+function assertMemberKindFields(member: StructMember): void {
+  if (member.surface !== undefined && !isSurfaceKind(member.kind)) {
+    throw new Error(
+      `member-surface-behavior-not-applicable: 构件 ${member.id} 的种类是 ${member.kind}，` +
+        '却给出了 surface（面的刚度行为）；surface 只对 kind=surface 有意义。' +
+        '静默忽略会让用户以为壳/板/膜/只导荷已经生效。请删除 surface，或把 kind 改成 surface。',
+    )
+  }
+  const legacyBehavior = (member as unknown as Readonly<Record<string, unknown>>)['behavior']
+  if (legacyBehavior !== undefined) {
+    throw new Error(
+      `member-behavior-removed: 构件 ${member.id}（${member.kind}）仍带 v4 的 behavior=` +
+        `${describeValue(legacyBehavior)}；v5 删除了该字段（` +
+        "load-only 并入 surface.behavior = 'none'）。请先用 migrateProjectDocument 迁移文档，" +
+        '不要手写旧字段——静默丢弃会丢掉"只导荷"的意图。',
+    )
+  }
+}
+
+/**
+ * 构件是否声明为"只导荷的面"（`surface.behavior = 'none'`：不参与刚度，只做导荷）。
+ *
+ * 对标 v4 的 `behavior: 'load-only'`（字段已删除）。只导荷的面不派生单元，
+ * 面荷载按导荷规则折成周边框架线荷载；导荷路径不成立时派生显式失败，
+ * 不会静默丢荷载。
  */
 function isLoadOnlyMember(member: StructMember): boolean {
-  const behavior: unknown = member.behavior
-  if (behavior === undefined) return false
-  if (behavior === 'structural') return false
-  if (behavior === 'load-only') {
-    if (!isShellMemberKind(member.kind)) {
-      throw new Error(
-        `member-behavior-not-applicable: 构件 ${member.id} 的种类是 ${member.kind}，却声明 behavior='load-only'；` +
-          'load-only（虚面）只对板 / 墙（slab / wall）有意义——杆件没有"面"，' +
-          '静默忽略这个字段会让用户以为它的荷载已经按导荷规则传下去了。' +
-          '请把 kind 改成 slab / wall，或删除 behavior（省略 = structural）。',
-      )
-    }
-    return true
+  return isSurfaceKind(member.kind) && memberSurfaceBehavior(member) === 'none'
+}
+
+/** 面行为 `plate` / `membrane` 在 P1 fail-closed 的统一错误（派生两个入口共用）。 */
+function surfaceBehaviorNotImplemented(
+  member: StructMember,
+  behavior: 'plate' | 'membrane',
+): Error {
+  if (behavior === 'plate') {
+    return new Error(
+      `surface-behavior-plate-not-implemented: 构件 ${member.id} 是面，刚度行为 plate` +
+        '（只有板弯曲、没有膜刚度）。femrs 没有纯板单元——shell4 同时含膜与弯；' +
+        '关掉膜会留下无刚度的面内自由度。请改用 surface.behavior = shell，或等 P4 接通。',
+    )
   }
-  throw new Error(
-    `member-behavior-unknown: 构件 ${member.id}（${member.kind}）的 behavior=` +
-      `${describeValue(behavior)} 不被派生识别；可用值：structural / load-only（省略 = structural）。` +
-      'behavior 决定构件是否参与刚度，未知值不能被静默当成默认值。',
+  return new Error(
+    `surface-behavior-membrane-not-implemented: 构件 ${member.id} 是面，刚度行为 membrane` +
+      '（只有膜、没有弯曲）。内核 quad4/tri3 是全局 XY 平面应力单元（2 自由度/结点、' +
+      '平面内定位），不能表示倾斜面上的膜；按它算会静默错。' +
+      '请改用 surface.behavior = shell，或等 P4 的定向膜单元。',
+  )
+}
+
+/** 只导荷的面不该走到单元选型（派生入口已跳过）；被直接调用时显式失败。 */
+function surfaceNoneHasNoElement(member: StructMember): Error {
+  return new Error(
+    `surface-behavior-none-no-element: 构件 ${member.id} 的面刚度行为是 none（只导荷）：` +
+      '它不派生任何单元，不应该走到单元选型 / 属性构造。' +
+      '默认派生死会跳过它并把面荷载折算成周边框架的线荷载；' +
+      '若你看到本错误，说明自定义 DerivationRules 绕过了派生入口的只导荷判定。',
+  )
+}
+
+/** 体块在 P1 只做 fail-closed 占位（几何契约留 P5）。 */
+function solidNotImplemented(member: StructMember): Error {
+  return new Error(
+    `solid-not-implemented: 构件 ${member.id} 是体块（solid）。femrs 有 hex8/tet4，` +
+      '但文档层还没有体块几何、适配层未接线，且 AnalysisModel.dofs 是全模型统一值——' +
+      '框架（6 自由度/结点）与体块（3 平动）混用需要结点自由度映射。' +
+      'P1 不产出体块单元（fail-closed）；请等 P5，或改用面 / 框架。',
   )
 }
 
@@ -973,13 +1057,13 @@ function resolveTaperStations(
   sections: readonly SectionDef[],
 ): { readonly kind: TaperKind; readonly stations: readonly ResolvedTaperStation[] } {
   const label = `构件 ${member.id}（${member.kind}）的 taper`
-  // 板 / 墙派生 shell4、支撑 / 桁架杆需要只受轴力的单元：它们没有"沿杆长变截面"
-  // 的细分语义，硬按梁柱切开会让用户以为变截面生效。
-  if (member.kind !== 'beam' && member.kind !== 'column') {
+  // 面派生 shell4 / 只导荷，体块 P1 fail-closed：它们都没有"沿杆长变截面"
+  // 的细分语义，硬按框架切开会让用户以为变截面生效。
+  if (!isFrameKind(member.kind)) {
     throw new Error(
-      `taper-member-kind-unsupported: ${label}：变截面只对梁 / 柱（beam / column）有意义；` +
-        '板 / 墙派生 shell4（没有沿杆长），支撑 / 桁架杆的变截面本期未接通。' +
-        '请把 kind 改成 beam / column，或删除 taper。',
+      `taper-member-kind-unsupported: ${label}：变截面只对框架（kind=frame）有意义；` +
+        '面派生 shell4（没有沿杆长），体块 P1 fail-closed。' +
+        '请把 kind 改成 frame，或删除 taper。',
     )
   }
   if (!isRecord(taper)) {
@@ -1429,61 +1513,76 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  */
 export const DEFAULT_RULES: DerivationRules = {
   elementTypeFor: (member, analysisType) => {
-    switch (member.kind) {
-      case 'beam':
-      case 'column': {
-        // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
-        // 用它跑非线性求解等价于一根线性 Euler–Bernoulli 梁，大位移下结果无意义。
-        // 两种单元共用同一套 props（E/A/Iu/Iv/J/bDir/hDir/nu），所以只换类型即可。
-        //
-        // 塑性铰是**材料**非线性（小位移），与共旋单元互斥：同一根梁不能既大位移
-        // 又按集中铰屈服（内核没有同时具备两者的单元）。声明了 plasticHinge 的构件
-        // 优先走 frame3d-plastic——它的推导前提是"几何变形足够小，二阶效应可忽略"；
-        // 需要 P-Δ / 大位移时不要设塑性铰（或改用纤维截面）。
-        if (analysisType === 'nonlinear-static' && member.plasticHinge !== undefined) {
-          return FRAME3D_PLASTIC_ELEMENT_TYPE.id
-        }
-        // 弧长法**不**走塑性铰：集中塑性铰是小位移材料非线性，内核只把它接在
-        // solveNonlinear 的 Newton 路径上；弧长入口没有对应的塑性状态量。
-        // 设了铰的构件在 arc-length 下派生普通共旋单元，并由派生/文档校验给 warning
-        // ——不静默忽略，也不擅自换分析路径。
-        return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
-          ? FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
-          : 'frame3d'
+    if (isFrameKind(member.kind)) {
+      // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
+      // 用它跑非线性求解等价于一根线性 Euler–Bernoulli 梁，大位移下结果无意义。
+      // 两种单元共用同一套 props（E/A/Iu/Iv/J/bDir/hDir/nu），所以只换类型即可。
+      //
+      // 塑性铰是**材料**非线性（小位移），与共旋单元互斥：同一根构件不能既大位移
+      // 又按集中铰屈服（内核没有同时具备两者的单元）。声明了 plasticHinge 的构件
+      // 优先走 frame3d-plastic——它的推导前提是"几何变形足够小，二阶效应可忽略"；
+      // 需要 P-Δ / 大位移时不要设塑性铰（或改用纤维截面）。
+      if (analysisType === 'nonlinear-static' && member.plasticHinge !== undefined) {
+        return FRAME3D_PLASTIC_ELEMENT_TYPE.id
       }
-      case 'wall':
-      case 'slab':
-        // 与梁柱同一个立场：几何非线性分析里"只让杆件大位移、板墙仍是小位移"
-        // 会让"板墙大位移"名不副实。内核自 `addShell4Corotational` 起有了共旋
-        // MITC4 壳，两条非线性路径（力控制的 nonlinear-static 与 λ 未知量的
-        // arc-length）都换它。
-        //
-        // p-delta **不**换：它的二阶效应来自线性刚度 + 几何刚度 K_g 迭代，
-        // 共旋壳的切线只对 Newton 大位移路径有意义（内核 P-Δ 也不接受共旋单元）。
-        // 两种壳共用同一套 props（E/ν/t/density）与同一套面荷载分量语义，
-        // 所以"换分析类型只换单元类型"不会改变 props 形状。
-        return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
-          ? SHELL4_COROTATIONAL_ELEMENT_TYPE.id
-          : SHELL4_ELEMENT_TYPE.id
-      default:
-        throw new Error(
-          `默认派生规则不支持构件类型 ${member.kind}（构件 ${member.id}）：` +
-            '支撑 / 桁架杆需要只受轴力的单元，基础需要弹簧或实体单元，' +
-            '当前默认规则不把它们偷偷按 frame3d / shell4 算（那会多出或错配刚度）；' +
-            '几何非线性下也没有把它们映射到 truss-corotational——' +
-            '"什么时候该用只受轴力的杆件"是工程判断。请自定义 DerivationRules 或换求解器。',
-        )
+      // 弧长法**不**走塑性铰：集中塑性铰是小位移材料非线性，内核只把它接在
+      // solveNonlinear 的 Newton 路径上；弧长入口没有对应的塑性状态量。
+      // 设了铰的构件在 arc-length 下派生普通共旋单元，并由派生/文档校验给 warning
+      // ——不静默忽略，也不擅自换分析路径。
+      return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+        ? FRAME3D_COROTATIONAL_ELEMENT_TYPE.id
+        : 'frame3d'
     }
+    if (isSurfaceKind(member.kind)) {
+      switch (memberSurfaceBehavior(member)) {
+        case 'shell':
+          // 与框架同一个立场：几何非线性分析里"只让框架大位移、面仍是小位移"
+          // 会让"面大位移"名不副实。内核自 `addShell4Corotational` 起有了共旋
+          // MITC4 壳，两条非线性路径（力控制的 nonlinear-static 与 λ 未知量的
+          // arc-length）都换它。
+          //
+          // p-delta **不**换：它的二阶效应来自线性刚度 + 几何刚度 K_g 迭代，
+          // 共旋壳的切线只对 Newton 大位移路径有意义（内核 P-Δ 也不接受共旋单元）。
+          // 两种壳共用同一套 props（E/ν/t/density）与同一套面荷载分量语义，
+          // 所以"换分析类型只换单元类型"不会改变 props 形状。
+          return analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+            ? SHELL4_COROTATIONAL_ELEMENT_TYPE.id
+            : SHELL4_ELEMENT_TYPE.id
+        case 'none':
+          throw surfaceNoneHasNoElement(member)
+        case 'plate':
+        case 'membrane':
+          throw surfaceBehaviorNotImplemented(member, memberSurfaceBehavior(member) as 'plate' | 'membrane')
+      }
+    }
+    if (member.kind === 'solid') throw solidNotImplemented(member)
+    throw new Error(
+      `默认派生规则不支持构件种类 ${String(member.kind)}（构件 ${member.id}）：` +
+        '通用层的构件种类只有 frame / surface / solid（ADR-0028）。' +
+        '请升级程序，或自定义 DerivationRules。',
+    )
   },
   propsFor: (member, { section, material, materials, analysisType }) => {
-    // 板/墙走壳分支：只给 E/ν/t，不碰截面特性（壳用不上 A/Iu/Iv/J）。
-    if (isShellMemberKind(member.kind)) {
-      // 校验器已对板/墙的 beta/offsets 报 error；派生是公开入口（见 AGENTS §3），
+    // 面走壳分支：只给 E/ν/t，不碰截面特性（面用不上 A/Iu/Iv/J）。
+    if (isSurfaceKind(member.kind)) {
+      const behavior = memberSurfaceBehavior(member)
+      if (behavior === 'none') throw surfaceNoneHasNoElement(member)
+      if (behavior === 'plate' || behavior === 'membrane') {
+        throw surfaceBehaviorNotImplemented(member, behavior)
+      }
+      // 校验器已对面的 beta/offsets 报 error；派生是公开入口（见 AGENTS §3），
       // 不得不经校验器直接调用，所以这里再拦一次，绝不静默忽略。
       assertNoSectionOrientation(member)
-      // 塑性铰同理：壳没有集中铰，直接调 propsFor 也不能静默吞掉这个字段。
+      // 塑性铰同理：面没有集中铰，直接调 propsFor 也不能静默吞掉这个字段。
       assertNoPlasticHinge(member)
       return shellProps(member, section, material)
+    }
+    if (member.kind === 'solid') throw solidNotImplemented(member)
+    if (!isFrameKind(member.kind)) {
+      throw new Error(
+        `默认派生规则不支持构件种类 ${String(member.kind)}（构件 ${member.id}）：` +
+          '通用层的构件种类只有 frame / surface / solid（ADR-0028）。',
+      )
     }
     const beta = memberBeta(member)
     const offsets = memberOffsets(member)
@@ -1997,41 +2096,41 @@ function plasticHingeProps(
 }
 
 /**
- * 板 / 墙不允许 `beta` / `offsets`（派生侧的最后一道闸）。
+ * 面 / 体块不允许 `beta` / `offsets`（派生侧的最后一道闸）。
  *
  * 文档校验器已报 error，但 `deriveAnalysisModel` 是公开入口，演示与测试会绕过
- * 校验器。板/墙的朝向由四角点顺序决定、也没有"构件端面相对节点"的刚臂，
+ * 校验器。面的朝向由四角点顺序决定、也没有"构件端面相对节点"的刚臂，
  * 静默忽略这两个字段会让用户以为它们生效了。
  */
 function assertNoSectionOrientation(member: StructMember): void {
   if (member.beta !== undefined) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）给出了 beta（绕自身轴转角），但板 / 墙没有这个自由度：` +
-        '壳的朝向由 corners 的角点顺序表达。请改用 corners，或删除 beta。',
+      `构件 ${member.id}（${member.kind}）给出了 beta（绕自身轴转角），但面没有这个自由度：` +
+        '面的朝向由 corners 的角点顺序表达。请改用 corners，或删除 beta。',
     )
   }
   if (member.offsets !== undefined) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）给出了 offsets（端部刚臂偏移），但板 / 墙没有"构件端面相对节点"的语义：` +
-        '请删除 offsets（板 / 墙的几何由 corners 表达）。',
+      `构件 ${member.id}（${member.kind}）给出了 offsets（端部刚臂偏移），但面没有"构件端面相对节点"的语义：` +
+        '请删除 offsets（面的几何由 corners 表达）。',
     )
   }
 }
 
 /**
- * 塑性铰只对梁 / 柱有意义（派生侧的最后一道闸）。
+ * 塑性铰只对框架有意义（派生侧的最后一道闸）。
  *
  * 文档校验器已报 error，但 `deriveAnalysisModel` 是公开入口，演示与测试会绕过
- * 校验器。板 / 墙派生 `shell4`（壳没有集中塑性铰），虚面根本不派生单元；
- * 支撑 / 桁架杆的默认派生规则也不支持。静默忽略会让用户以为那根构件设了铰。
+ * 校验器。面派生 `shell4` 或只导荷（没有集中塑性铰），体块 P1 fail-closed。
+ * 静默忽略会让用户以为那根构件设了铰。
  */
 function assertNoPlasticHinge(member: StructMember): void {
   if (member.plasticHinge === undefined) return
-  if (member.kind === 'beam' || member.kind === 'column') return
+  if (isFrameKind(member.kind)) return
   throw new Error(
     `plastic-hinge-not-applicable: 构件 ${member.id}（${member.kind}）声明了 plasticHinge，` +
-      '但塑性铰只对梁 / 柱有意义（板 / 墙派生 shell4，壳没有集中塑性铰；' +
-      '虚面不派生单元）。请删除 plasticHinge，或把构件改成梁 / 柱。',
+      '但塑性铰只对框架（kind=frame）有意义（面派生 shell4 或只导荷、体块 P1 fail-closed，' +
+      '都没有集中塑性铰）。请删除 plasticHinge，或把构件改成 frame。',
   )
 }
 
@@ -4152,7 +4251,7 @@ function coveringMembersOnEdge(
   const covers: EdgeCover[] = []
 
   for (const candidate of members.values()) {
-    if (candidate.kind !== 'beam' && candidate.kind !== 'column') continue
+    if (!isFrameKind(candidate.kind)) continue
     // 只有已派生为单元的构件才能承受 ElementLoad；load-only 只允许板/墙，这里不会命中。
     if (!hasElements(candidate)) continue
     if (candidate.points.length !== 2) continue
@@ -5294,11 +5393,11 @@ function resolveTimeSeriesTarget(
     )
   }
   const member = members.get(memberId)
-  if (member !== undefined && member.behavior === 'load-only') {
+  if (member !== undefined && isLoadOnlyMember(member)) {
     throw new Error(
       `timeseries-target-load-only: ${label} 的施加点落在构件 ${String(memberId)} 的端点上，` +
-        '但它是 load-only 虚面（不参与刚度、不派生单元）：时程荷载没有可作用的结点。' +
-        '请改到周边梁 / 柱的端点，或把该构件改成 structural。',
+        '但它是只导荷的面（surface.behavior = none，不参与刚度、不派生单元）：时程荷载没有可作用的结点。' +
+        '请改到周边框架的端点，或把该构件的 surface.behavior 改成 shell。',
     )
   }
   const end: unknown = target['end']
@@ -6071,10 +6170,11 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
             '阶段按 id 绑定构件，构件被删除后阶段必须同步修正。',
         )
       }
-      if (member.behavior === 'load-only') {
+      if (isLoadOnlyMember(member)) {
         throw new Error(
           `stage-member-not-structural: ${stageLabel} 试图激活构件 ${rawMemberId}（${member.kind}），` +
-            '但它是 load-only 虚面：虚面没有单元、不参与刚度，不能也不需要被激活。',
+            '但它是只导荷的面（surface.behavior = none）：它没有单元、不参与刚度，' +
+            '不能也不需要被激活。',
         )
       }
       if (stageMembers.includes(rawMemberId)) {
@@ -6089,10 +6189,10 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
             '一个构件只能在一个阶段激活一次。',
         )
       }
-      if (position > 1 && isShellMemberKind(member.kind)) {
+      if (position > 1 && isSurfaceKind(member.kind)) {
         throw new Error(
-          `stage-shell-member: 构件 ${rawMemberId}（${member.kind}）是板 / 墙（壳），却放在第 ${position} 个阶段；` +
-            'v1 不支持壳的阶段化（无应力安装构形需要边界刚体拟合），板 / 墙必须第 1 阶段激活。',
+          `stage-shell-member: 构件 ${rawMemberId}（${member.kind}）是面（壳），却放在第 ${position} 个阶段；` +
+            'v1 不支持面的阶段化（无应力安装构形需要边界刚体拟合），面必须第 1 阶段激活。',
         )
       }
       stageMembers.push(rawMemberId)
@@ -6173,7 +6273,7 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
   // 漏分配的构件在阶段模型里永远不会出现（一次也不进刚度矩阵），
   // 结果里也不会有它——静默漏掉比报错危险。
   for (const [memberId, member] of ctx.members) {
-    if (member.behavior === 'load-only') continue
+    if (isLoadOnlyMember(member)) continue
     if (memberStage.has(memberId)) continue
     throw new Error(
       `stage-member-unassigned: 构件 ${memberId}（${member.kind}）没有被任何施工阶段激活；` +
@@ -6285,7 +6385,7 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       if (elementIds === undefined || elementIds.length === 0) {
         throw new Error(
           `stage-member-missing: 构件 ${memberId} 在完整模型里没有派生任何单元，` +
-            '不能作为施工阶段的激活对象（load-only 虚面没有单元）。',
+            '不能作为施工阶段的激活对象（只导荷的面没有单元）。',
         )
       }
       newElementIds.push(...elementIds)
@@ -6638,8 +6738,12 @@ export function deriveAnalysisModel(
       )
     }
 
-    // 虚面：不派生单元（不参与刚度），但四角点仍落结点——它们若与周边梁端点
-    // 重合会复用同一结点；只属于虚面的孤立结点在下面统一剔除（见 pruneUnusedNodes）。
+    // 维度专属字段用错（surface 出现在框架 / 体块上、v4 的 behavior 残留）：
+    // 派生是公开入口，必须在这里显式失败，而不是静默按缺省解释。
+    assertMemberKindFields(member)
+
+    // 只导荷的面：不派生单元（不参与刚度），但四角点仍落结点——它们若与周边框架
+    // 端点重合会复用同一结点；只属于它的孤立结点在下面统一剔除（见 pruneUnusedNodes）。
     if (isLoadOnlyMember(member)) {
       // 虚面不派生单元，"沿杆长变截面"没有细分语义；静默忽略 taper 会让用户
       // 以为变截面生效，实际这块面既没有刚度、也没有按变截面导荷。
@@ -7292,10 +7396,14 @@ export function deriveAnalysisModel(
 /**
  * 构件种类是否被默认规则支持。
  *
- * 支持 = 能派生出**可用**的单元：梁/柱 → `frame3d`，板/墙 → `shell4`。
- * 板/墙还要求构件带 `corners`、截面带 `params.thickness`——那些是派生时才检查的
- * 数据条件，不影响"这种构件有没有默认离散化路径"这个问题的答案。
+ * 支持 = 这种维度有默认离散化路径：`frame` → `frame3d`，`surface` → `shell4`
+ * （`surface.behavior = shell`）或显式不派生单元（`none`）。`surface` 的
+ * `plate` / `membrane` 与 `solid` 在 P1 fail-closed——那是**行为 / 能力**问题，
+ * 不是"种类不认识"。
+ *
+ * `surface` / `frame` 的具体行为还要求数据条件（`corners`、`params.thickness`），
+ * 那些是派生时才检查的条件，不影响本问题的答案。
  */
 export function isSupportedByDefaultRules(kind: MemberKind): boolean {
-  return kind === 'beam' || kind === 'column' || isShellMemberKind(kind)
+  return isFrameKind(kind) || isSurfaceKind(kind)
 }

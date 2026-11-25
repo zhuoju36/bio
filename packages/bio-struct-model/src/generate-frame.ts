@@ -787,14 +787,18 @@ function planMaterial(document: ProjectDocument, name: string): DefinitionPlan<M
   return createPlan({ name, ...DEFAULT_MATERIAL_PHYSICS })
 }
 
-/** 解析框架截面（梁 / 柱）：同名复用，缺省名不存在时新建，自定义名不存在时报错。 */
+/**
+ * 解析框架截面（梁 / 柱是**生成器的内部角色**，不是 MemberKind）。
+ *
+ * 同名复用，缺省名不存在时新建，自定义名不存在时报错。
+ */
 function planFrameSection(
   document: ProjectDocument,
   name: string,
-  kind: 'column' | 'beam',
+  role: 'column' | 'beam',
 ): DefinitionPlan<SectionDef> {
   const fallback =
-    kind === 'column' ? DEFAULT_COLUMN_SECTION_DEFINITION : DEFAULT_BEAM_SECTION_DEFINITION
+    role === 'column' ? DEFAULT_COLUMN_SECTION_DEFINITION : DEFAULT_BEAM_SECTION_DEFINITION
   const existing = findSection(document, name)
   if (existing !== undefined) {
     let note: string | undefined
@@ -1065,7 +1069,7 @@ export function generateFrame(
         for (let j = 0; j < ny; j++) {
           for (let i = 0; i < nx; i++) {
             definitions.push({
-              kind: 'column',
+              kind: 'frame',
               points: [nodeAt(i, j, k), nodeAt(i, j, k + 1)],
               sectionId: columnSectionId,
               materialId,
@@ -1084,7 +1088,7 @@ export function generateFrame(
         for (let j = 0; j < ny; j++) {
           for (let i = 0; i < nx - 1; i++) {
             definitions.push({
-              kind: 'beam',
+              kind: 'frame',
               points: [nodeAt(i, j, k), nodeAt(i + 1, j, k)],
               sectionId: beamSectionId,
               materialId,
@@ -1096,7 +1100,7 @@ export function generateFrame(
         for (let j = 0; j < ny - 1; j++) {
           for (let i = 0; i < nx; i++) {
             definitions.push({
-              kind: 'beam',
+              kind: 'frame',
               points: [nodeAt(i, j, k), nodeAt(i, j + 1, k)],
               sectionId: beamSectionId,
               materialId,
@@ -1120,7 +1124,7 @@ export function generateFrame(
             const c2 = nodeAt(i + 1, j + 1, k)
             const c3 = nodeAt(i, j + 1, k)
             definitions.push({
-              kind: 'slab',
+              kind: 'surface',
               points: [c0, c2],
               corners: [c0, c1, c2, c3],
               sectionId: slabSectionId,
