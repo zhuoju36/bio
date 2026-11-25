@@ -12,6 +12,7 @@
     "@zhuoju36/bio-i18n": "workspace:*",
     "@zhuoju36/bio-plugin-ai": "workspace:*",
     "@zhuoju36/bio-plugin-cad": "workspace:*",
+    "@zhuoju36/bio-plugin-files": "workspace:*",
     "@zhuoju36/bio-plugin-struct": "workspace:*",
     "@zhuoju36/bio-plugin-struct-multistory": "workspace:*",
     "@zhuoju36/bio-plugin-struct-workbench": "workspace:*",
