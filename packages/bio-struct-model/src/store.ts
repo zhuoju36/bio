@@ -282,6 +282,27 @@ function applyMemberPatch(
   return merged as unknown as Omit<DocumentMember, 'id'>
 }
 
+/**
+ * 构件定义写入前的规范化：`segments: 1` 与省略等价，写出时删除该键。
+ *
+ * 为什么必须在这里做（而不是派生时忽略）：文档是**可保存的输入**。若
+ * `segments: 1` 与省略都留在文档里，同一份物理模型会有两种逐位不同的 JSON，
+ * 保存/比较/diff 会把"等价模型"看成改动过。规范化只在写入路径做一次，
+ * 读取路径（派生）仍把两者当同一件事——所以旧文档里残留 `segments: 1`
+ * 也能正常计算，下一次编辑/保存时自动收敛。
+ *
+ * 只删字面量 `1`：其它值（含非法值）不在这里裁决，交给校验器/派生报错，
+ * 编辑入口不替派生做"猜用户想干嘛"的决定。
+ */
+function normalizeMemberDefinition(
+  definition: Omit<DocumentMember, 'id'>,
+): Omit<DocumentMember, 'id'> {
+  if (definition.segments !== 1) return definition
+  const { segments: _segments, ...rest } = definition
+  void _segments
+  return rest
+}
+
 /** 依赖图中的结点名约定。 */
 export const NODES = {
   /** 构件状态：`member:<id>` */
@@ -819,7 +840,12 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     codes: model.codes ?? [],
     // 新建时把高水位顶到"现有最大 id + 1"，避免第一次分配就撞上已有实体。
     nextId: model.nextId ?? maxEntityId(model) + 1,
-    members: requireCollection(model.members, 'members'),
+    // `segments: 1` 与省略等价：新建最小模型时也按写入路径规范化，保证
+    // `snapshot()` 里不会出现两种"等价的空"。
+    members: requireCollection<StructMember>(model.members, 'members').map((member) => ({
+      ...normalizeMemberDefinition(member),
+      id: member.id,
+    })),
     sections: model.sections === undefined ? [] : requireCollection(model.sections, 'sections'),
     materials:
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
@@ -1390,20 +1416,22 @@ export class StructModelStore {
    *   取代的孤立结点"与新建落在**同一条撤销命令**里（点画流程用）。
    */
   addMember(definition: Omit<DocumentMember, 'id'>, options: AddMemberOptions = {}): number {
-    this.#assertMemberDefinition(definition)
+    // `segments: 1` 与省略等价：写入前规范化删除（见 normalizeMemberDefinition）。
+    const normalized = normalizeMemberDefinition(definition)
+    this.#assertMemberDefinition(normalized)
     this.#assertNextIdFresh()
     // 过滤在命令**之前**算好：命令要可重放，不能在闭包里读可能已变化的文档。
     const consumed =
       options.consumeIsolatedNodes === true
-        ? withoutIsolatedNodesAt(this.#doc.isolatedNodes, definition.points)
+        ? withoutIsolatedNodesAt(this.#doc.isolatedNodes, normalized.points)
         : undefined
     let createdId = 0
     this.#runCommand(
-      defineCommand(`新建构件 ${definition.name ?? definition.kind}`, () => {
+      defineCommand(`新建构件 ${normalized.name ?? normalized.kind}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
         createdId = allocation.id
-        const member: StructMember = { ...definition, id: allocation.id }
+        const member: StructMember = { ...normalized, id: allocation.id }
         this.#doc = {
           ...before,
           nextId: allocation.nextId,
@@ -1461,9 +1489,12 @@ export class StructModelStore {
       )
     }
 
+    // `segments: 1` 与省略等价：先规范化（写出时不保留该键），再统一校验/写入。
+    const normalizedDefinitions = definitions.map(normalizeMemberDefinition)
+
     // ── 1. 全量校验：先收集全部问题，不在第一条就抛 ──────────────────
     const problems: string[] = []
-    for (const [index, definition] of definitions.entries()) {
+    for (const [index, definition] of normalizedDefinitions.entries()) {
       try {
         this.#assertMemberDefinition(definition)
       } catch (error) {
@@ -1485,12 +1516,12 @@ export class StructModelStore {
     // ── 2. 一条命令写入：id 顺序分配、nextId 前移 N、撤销整批回滚 ──────
     let createdIds: readonly number[] = []
     this.#runCommand(
-      defineCommand(`批量新建 ${definitions.length} 根构件`, () => {
+      defineCommand(`批量新建 ${normalizedDefinitions.length} 根构件`, () => {
         const before = this.#doc
         const ids: number[] = []
         const added: StructMember[] = []
         let cursor = before.nextId
-        for (const definition of definitions) {
+        for (const definition of normalizedDefinitions) {
           // 用与单条入口同一个发号函数：编号规则只能有一份实现。
           const allocation = allocateEntityId({ nextId: cursor })
           ids.push(allocation.id)
@@ -1571,10 +1602,11 @@ export class StructModelStore {
           `${describeValue(definitionOrPatch)}）；请传入 { … } 形式的字段集合。`,
       )
     }
-    const definition: Omit<DocumentMember, 'id'> =
+    const definition: Omit<DocumentMember, 'id'> = normalizeMemberDefinition(
       mode === 'patch'
         ? applyMemberPatch(previous, definitionOrPatch as MemberDefinitionPatch)
-        : (definitionOrPatch as Omit<DocumentMember, 'id'>)
+        : (definitionOrPatch as Omit<DocumentMember, 'id'>),
+    )
     this.#assertMemberDefinition(definition)
     const next: StructMember = { ...definition, id }
 
@@ -1640,7 +1672,9 @@ export class StructModelStore {
         continue
       }
       try {
-        this.#assertMemberDefinition(update['definition'] as Omit<DocumentMember, 'id'>)
+        this.#assertMemberDefinition(
+          normalizeMemberDefinition(update['definition'] as Omit<DocumentMember, 'id'>),
+        )
       } catch (error) {
         problems.push(
           `${position}.definition 非法：${error instanceof Error ? error.message : String(error)}`,
@@ -1663,7 +1697,10 @@ export class StructModelStore {
       defineCommand(`批量改 ${updates.length} 个构件`, () => {
         let members = before
         for (const update of updates) {
-          members = replaceById(members, { ...update.definition, id: update.id })
+          members = replaceById(members, {
+            ...normalizeMemberDefinition(update.definition),
+            id: update.id,
+          })
         }
         this.#doc = { ...this.#doc, members }
         this.#refreshAfterMemberEdit(changedIds)
