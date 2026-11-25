@@ -347,7 +347,8 @@ export function createWorkspaceFilesPanel() {
           return
         }
         state.expanded.add(path)
-        if (state.children.has(path)) {
+        // 已经加载过、或首次展开的请求还在飞：不重复发第二次。
+        if (state.children.has(path) || state.pending.has(path)) {
           render()
           return
         }
@@ -446,7 +447,8 @@ export function createWorkspaceFilesPanel() {
         listEl.textContent = ''
         const status = rootStatus({ listing: state.listing, error: state.error })
         if (status.kind === 'error') {
-          listEl.append(errorRow(state.error, 0, () => void loadRoot()))
+          // 根目录重试等同刷新：先中止任何在飞请求，再重新列根目录。
+          listEl.append(errorRow(state.error, 0, () => refresh()))
           return
         }
         if (status.kind === 'loading') {
