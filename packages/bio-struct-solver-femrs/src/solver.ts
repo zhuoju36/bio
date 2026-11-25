@@ -1,4 +1,5 @@
 import {
+  CASE_TYPE_LABELS,
   DEFAULT_ARCLENGTH,
   DEFAULT_MODAL_COUNT,
   DEFAULT_NONLINEAR,
@@ -17,14 +18,17 @@ import {
   SHELL4_MEMBRANE_Q1_COMPONENT,
   SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
+  SUPPORT_AXES_TOLERANCE,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   checkTypeSupport,
   frameAxes,
   hashAnalysisModel,
+  isSupportAxesShape,
   projectPrincipalMoments,
   projectShearAreas,
   sectionAxesProblem,
   isShellElementType,
+  supportAxesResiduals,
   validateAnalysisModel,
   hashStagedAnalysis,
   computeSpectrumResponse,
@@ -68,6 +72,7 @@ import type {
   StagedSolveResult,
   StagedSolveStageOutcome,
   StructSolverService,
+  SupportAxes,
   TimeHistoryOutcome,
   TimeSeriesPoint,
 } from '@zhuoju36/bio-struct-analysis'
@@ -412,6 +417,124 @@ const GROUND_MOTION_COMPONENTS: Readonly<Record<'UX' | 'UY' | 'UZ', number>> = {
  *    弹簧在瞬态装配里是包含的，可以传。
  */
 type RestraintPath = 'linear' | 'nonlinear' | 'arc-length' | 'transient'
+
+/**
+ * 结点局部坐标轴（ADR-0027）在**当前求解路径**上的能力声明。
+ *
+ * 内核 v1 只在线性静力（`solveStatic` / `solveStaticWithGravity`）里装配结点旋转；
+ * 模态 / 屈曲 / 瞬态 / 非线性 / 弧长 / P-Δ / 施工阶段 / 影响线一旦检测到任一结点
+ * 有局部轴就抛 `NOT_IMPLEMENTED`。适配层**在调用内核之前**按这张表拒绝，并且
+ * 错误里带**路径名**——内核对"这是 bio 的哪条业务路径"一无所知，它的
+ * `NOT_IMPLEMENTED` 只能给出一句通用说明。
+ *
+ * 用对象而不是布尔值：`supported` 表达能力，`name` 表达"哪条路径"；两者在
+ * 调用点必须成对给出，漏写路径名会直接是类型错误。
+ */
+interface NodeAxesPath {
+  readonly supported: boolean
+  /** 人读的路径名，进入错误文案。 */
+  readonly name: string
+}
+
+/** 线性静力：唯一接受结点局部坐标轴的路径。 */
+const NODE_AXES_LINEAR_STATIC: NodeAxesPath = { supported: true, name: '线性静力' }
+
+/** 构造一条"不接受结点局部坐标轴"的求解路径声明。 */
+function rejectNodeAxes(pathName: string): NodeAxesPath {
+  return { supported: false, name: pathName }
+}
+
+/**
+ * 结点局部坐标轴不被当前路径支持时的统一错误。
+ *
+ * 文案必须包含三件事（用户才能自己修）：
+ *  1. **结点号**——模型里哪条支座带的轴；
+ *  2. **路径名**——本次是什么分析（模态 / 屈曲 / …）；
+ *  3. **能力边界 + 改法**——v1 只支持线性静力，可以改工况或删 axes。
+ */
+function nodeAxesUnsupportedError(node: number, pathName: string): Error {
+  return new Error(
+    `结点 ${node} 的支座带局部坐标轴（axes），但本次是${pathName}：` +
+      'femrs 内核 v1 的结点局部坐标轴只支持线性静力（solveStatic / solveStaticWithGravity）；' +
+      '模态、屈曲、瞬态、时程（含模态叠加）、非线性、P-Δ、弧长、施工阶段、影响线都会在' +
+      '检测到局部轴时显式 NOT_IMPLEMENTED。半支持（按全局轴或只转一部分）会得到' +
+      '"看起来算完、方向却错了"的结果，所以适配层在调用内核前就拒绝，绝不静默忽略 axes。' +
+      '请把该工况改成 linear-static，或删除该支座的 axes（改用全局方向约束；' +
+      '斜向约束可把方向分解到全局分量，或把构件与支座一起转到目标方向后建模）。',
+  )
+}
+
+/**
+ * 老 WASM 产物缺少 `setNodeAxes` 导出时的统一错误。
+ *
+ * 这是"内核产物过旧"的唯一可操作提示：不重建产物就无法把轴交给内核，而按全局轴
+ * 求解会静默算错，因此必须显式失败（不能因为"导出不存在"就跳过 axes）。
+ */
+function nodeAxesCapabilityMissingError(nodes: readonly number[]): Error {
+  return new Error(
+    `结点 ${nodes.join('、')} 的支座带局部坐标轴（axes），但当前加载的 femrs WASM 产物` +
+      '没有 `setNodeAxes` 导出：适配层无法把局部轴交给内核。继续求解只能按全局轴算，' +
+      '斜向约束会静默错误，因此这里显式拒绝。' +
+      '这通常说明 WASM 产物是旧内核构建的。请重建 femrs 的产物：' +
+      'cd crates/fem-wasm && wasm-pack build --target nodejs --release --no-opt --out-dir pkg --out-name femrs；' +
+      '或用 FEMRS_MODULE 指向上面的新产物。',
+  )
+}
+
+/**
+ * 任何**非线性静力**工况都拒绝结点局部坐标轴（ADR-0027 §②）。
+ *
+ * 为什么在 `solveCase` 入口就判、而不是等各 `#solve*` 走到 `#applyRestraints`：
+ * 一些工况类型在到达约束装配之前就会被别的守卫拦下（施工阶段走 `solveStaged`、
+ * 移动荷载 / 稳态 / PSD 目前 NOT_IMPLEMENTED、时程的模态叠加 / 非线性时程也是），
+ * 那些守卫的文案不包含"局部坐标轴"。用户真正需要先知道的是"带 axes 的模型在
+ * 这条路径上不支持"——否则他会按提示去改一个别的问题，改完仍然算不了。
+ *
+ * 返回 `undefined` = 线性静力（接受）；返回字符串 = 拒绝时的路径名。
+ */
+function nodeAxesPathNameOfCase(loadCase: AnalysisCase): string | undefined {
+  if (loadCase.type === 'linear-static') return undefined
+  if (loadCase.type === 'staged-construction') return '施工阶段（staged-construction）'
+  if (isNotImplementedCaseType(loadCase.type)) {
+    return loadCase.type === 'moving-load'
+      ? '影响线 / 移动荷载（moving-load）'
+      : `${CASE_TYPE_LABELS[loadCase.type]}（${loadCase.type}）`
+  }
+  if (loadCase.type === 'time-history') {
+    if (loadCase.spec.method === 'modal') return '时程分析（method=modal，模态叠加）'
+    if (loadCase.spec.linearity === 'nonlinear') {
+      return '非线性时程分析（time-history，linearity=nonlinear）'
+    }
+    return '时程分析（time-history）'
+  }
+  switch (loadCase.type) {
+    case 'modal':
+      return '模态分析（modal）'
+    case 'response-spectrum':
+      return '反应谱分析（response-spectrum，内部先解模态）'
+    case 'buckling':
+      return '屈曲分析（buckling）'
+    case 'nonlinear-static':
+      switch (loadCase.spec.solution ?? 'standard') {
+        case 'p-delta':
+          return 'P-Δ（二阶）分析（p-delta）'
+        case 'arc-length':
+          return '弧长法（arc-length）'
+        case 'displacement-control':
+          return '位移控制 / pushover（nonlinear-static displacement-control）'
+        case 'standard':
+          return '几何非线性静力（nonlinear-static）'
+      }
+  }
+}
+
+/** 模型里只要有任一支座带 axes 就抛路径不可用的错误（附结点号）。 */
+function assertNoNodeAxes(model: AnalysisModel, pathName: string): void {
+  for (const restraint of model.restraints ?? []) {
+    if (restraint.axes === undefined) continue
+    throw nodeAxesUnsupportedError(restraint.node, pathName)
+  }
+}
 
 /**
  * **单工况求解视图**：把"公共 IR（结点 / 单元 / 约束 / 工况表）"适配成
@@ -1648,7 +1771,7 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     // 模态不需要荷载（传 undefined 表示不施加任何单元荷载）。
     this.#buildGeometry(femrsModel, model, undefined)
-    this.#applyRestraints(femrsModel, model, 'linear')
+    this.#applyRestraints(femrsModel, model, 'linear', rejectNodeAxes('模态分析（modal）'))
 
     const result = femrsModel.solveModal(numModes)
     return modalOutcomeOf(result)
@@ -1702,7 +1825,12 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     // 谱组合不需要荷载（传 undefined 表示不施加任何荷载）。
     this.#buildGeometry(femrsModel, model, undefined)
-    this.#applyRestraints(femrsModel, model, 'linear')
+    this.#applyRestraints(
+      femrsModel,
+      model,
+      'linear',
+      rejectNodeAxes('反应谱分析（response-spectrum，内部先解模态）'),
+    )
 
     const modalResult = femrsModel.solveModal(requestedModes)
     const modal = modalOutcomeOf(modalResult)
@@ -1750,7 +1878,7 @@ export class FemrsSolver implements StructSolverService {
 
     const femrsModel = new module.FemModel(model.dofs)
     this.#buildGeometry(femrsModel, model, reference)
-    this.#applyRestraints(femrsModel, model, 'linear')
+    this.#applyRestraints(femrsModel, model, 'linear', rejectNodeAxes('屈曲分析（buckling）'))
     this.#applyLoads(femrsModel, model, reference)
 
     const result = femrsModel.solveBuckling(numModes)
@@ -1812,7 +1940,12 @@ export class FemrsSolver implements StructSolverService {
     const femrsModel = new module.FemModel(model.dofs)
     // 不施加静力荷载（单元 udl / 静力结点力都不进入瞬态分析）。
     this.#buildGeometry(femrsModel, model, undefined)
-    this.#applyRestraints(femrsModel, model, 'transient')
+    this.#applyRestraints(
+      femrsModel,
+      model,
+      'transient',
+      rejectNodeAxes('时程分析（time-history）'),
+    )
     for (const load of timeSeries) {
       const label = `时程工况「${loadCase.name}」的结点 ${load.node}、dof ${load.dof} 时程荷载`
       // 表格（ADR-0026 §①）：逐点跨 wasm 边界，**不**走 addPattern 的闭式参数。
@@ -1961,7 +2094,12 @@ export class FemrsSolver implements StructSolverService {
     // 单元荷载随几何一次传入：壳走内核原生 pressure / 膜入口，
     // 共旋梁柱与塑性铰的 udl 折算成死荷载节点力（返回给 #applyLoads 合并施加）。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
-    this.#applyRestraints(femrsModel, model, 'nonlinear')
+    this.#applyRestraints(
+      femrsModel,
+      model,
+      'nonlinear',
+      rejectNodeAxes('几何非线性静力（nonlinear-static）'),
+    )
     // 折算出的一致节点力必须与工况的 forces **先合并再 addLoad**（内核 addLoad 是
     // 覆盖语义，逐条施加会静默丢力），见 #applyLoads。
     this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
@@ -2046,7 +2184,12 @@ export class FemrsSolver implements StructSolverService {
     // 与非线性静力同一条装配路径：壳走原生 pressure / 膜入口，
     // 共旋梁柱与塑性铰的 udl 折算成死荷载节点力。
     const deadLoads = this.#buildGeometry(femrsModel, model, loadCase, 'nonlinear')
-    this.#applyRestraints(femrsModel, model, 'arc-length')
+    this.#applyRestraints(
+      femrsModel,
+      model,
+      'arc-length',
+      rejectNodeAxes('弧长法（arc-length）'),
+    )
     this.#applyLoads(femrsModel, model, loadCase, nodalLoadsOfFrameDeadLoads(model, deadLoads))
 
     const result = femrsModel.solveArcLength(
@@ -2129,7 +2272,12 @@ export class FemrsSolver implements StructSolverService {
     // P-Δ 走**线性**装配路径（单元 udl 随 addFrame3D / addShell4 一次传入）；
     // 共旋单元已由 `#assertLinearUnitsForPDelta` 显式拒绝，不会走到这个模式的拒绝分支。
     this.#buildGeometry(femrsModel, model, loadCase, 'linear')
-    this.#applyRestraints(femrsModel, model, 'linear')
+    this.#applyRestraints(
+      femrsModel,
+      model,
+      'linear',
+      rejectNodeAxes('P-Δ（二阶）分析（p-delta）'),
+    )
     this.#applyLoads(femrsModel, model, loadCase)
 
     const result = femrsModel.solvePDelta(parameters.maxIter, parameters.tolerance)
@@ -2615,7 +2763,8 @@ export class FemrsSolver implements StructSolverService {
     // 均布荷载只能随单元一次性传入（见 #buildGeometry 的说明），
     // 因此建几何时必须知道本工况的单元荷载。
     this.#buildGeometry(femrsModel, model, loadCase, 'linear', gravityFilter)
-    this.#applyRestraints(femrsModel, model, 'linear')
+    // 线性静力是 v1 唯一接受结点局部坐标轴（ADR-0027）的路径。
+    this.#applyRestraints(femrsModel, model, 'linear', NODE_AXES_LINEAR_STATIC)
     this.#applyLoads(femrsModel, model, loadCase)
 
     const gravityFactor = loadCase.gravity ?? 0
@@ -3465,9 +3614,131 @@ export class FemrsSolver implements StructSolverService {
   }
 
   /**
-   * 施加约束：固定掩码 → `fixNode`、指定位移 → `setConstraint`、弹簧 → `addSpring`。
+   * 结点局部坐标轴（ADR-0027）的**适配层独立防守校验**。
    *
-   * ## 顺序与覆盖
+   * 文档层（`validateProjectDocument` 的 `support-axes-*`）已经按形状 → 单位 →
+   * 正交 → 右手查过一遍，但这里**必须再查**：`solve` 允许直接解 IR（手写 JSON /
+   * 第三方求解器 / 绕过文档校验的调用），而坏轴基会让内核把约束施在错误方向上，
+   * 且没有另一层会报错。
+   *
+   * 返回 `结点 → 9 个行优先分量`（局部 x/y/z 轴在全局中的方向余弦）。同一结点
+   * 出现**不一致**的轴（含"一条带轴、一条不带轴"）一律拒绝：内核 `setNodeAxes`
+   * 每个结点只存一套，后写覆盖先写——让"最后一次生效"静默决定结果是不可接受的。
+   *
+   * @param path 当前求解路径的能力声明；`supported=false` 时连几何都不查，
+   *             直接拒绝（路径不支持时轴对不对已无关紧要，统一文案更重要）。
+   */
+  #nodeAxesOf(model: AnalysisModel, path: NodeAxesPath): ReadonlyMap<number, readonly number[]> {
+    const byNode = new Map<number, readonly number[]>()
+    const restraints = model.restraints ?? []
+    if (!path.supported) {
+      for (const restraint of restraints) {
+        if (restraint.axes === undefined) continue
+        throw nodeAxesUnsupportedError(restraint.node, path.name)
+      }
+      return byNode
+    }
+    for (const restraint of restraints) {
+      const raw: unknown = restraint.axes
+      if (raw === undefined) continue
+      const node = restraint.node
+      // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
+      // NaN 的比较都是 false——先算几何会把坏轴基"静默放行"。
+      if (!isSupportAxesShape(raw)) {
+        throw new Error(
+          `结点 ${node} 的支座局部坐标轴（axes）形状非法：必须是 { x, y, z } 三个长度为 3 的` +
+            `有限数值向量（局部 x/y/z 轴在全局中的方向余弦），实际 ${describeValue(raw)}。` +
+            '形状不对就无法确定约束方向；请补齐三个分量，或删除 axes（缺省 = 全局轴）。',
+        )
+      }
+      const residuals = supportAxesResiduals(raw)
+      const axisNames = ['x', 'y', 'z'] as const
+      const nonUnit = axisNames
+        .map((name, index) => ({ name, norm: residuals.norms[index] ?? Number.NaN }))
+        .filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+      if (nonUnit.length > 0) {
+        throw new Error(
+          `结点 ${node} 的支座局部坐标轴（axes）不是单位基：` +
+            nonUnit
+              .map(
+                (row) =>
+                  `${row.name} 行长度 ${String(row.norm)}` +
+                  `（判据 |‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）`,
+              )
+              .join('、') +
+            '。方向余弦必须归一化：未归一化的轴会按长度比例放大 / 缩小约束与弹簧刚度，' +
+            '结果看似算完、量值已偏。请把每行除以自身长度（同时保持右手性）。',
+        )
+      }
+      const pairNames = ['x·y', 'y·z', 'z·x'] as const
+      const nonOrthogonal = pairNames
+        .map((pair, index) => ({ pair, dot: residuals.dots[index] ?? Number.NaN }))
+        .filter((row) => Math.abs(row.dot) > SUPPORT_AXES_TOLERANCE)
+      if (nonOrthogonal.length > 0) {
+        throw new Error(
+          `结点 ${node} 的支座局部坐标轴（axes）不是正交基：` +
+            nonOrthogonal
+              .map(
+                (row) =>
+                  `${row.pair} = ${String(row.dot)}（判据 |dot| > ${SUPPORT_AXES_TOLERANCE}）`,
+              )
+              .join('、') +
+            '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，而约束仍逐分量施加，' +
+            '同一组位移在两层解释不同。请重新构造右手正交基。',
+        )
+      }
+      // 右手单位基的行列式必须是 +1（判据 |det−1| > 1e-9）；左手基为 −1、
+      // 退化为 0。左手基会把局部 y 轴翻 180°，转动约束与弯矩反力随之反号。
+      if (Math.abs(residuals.determinant - 1) > SUPPORT_AXES_TOLERANCE) {
+        throw new Error(
+          `结点 ${node} 的支座局部坐标轴（axes）不是右手单位基：` +
+            `det = ${String(residuals.determinant)}` +
+            `（判据 |det−1| > ${SUPPORT_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+            '左手基会把局部 y 轴方向翻 180°，转动约束与弯矩反力的符号随之反号。' +
+            '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
+        )
+      }
+      const flattened: readonly number[] = [...raw.x, ...raw.y, ...raw.z]
+      const existing = byNode.get(node)
+      if (existing !== undefined) {
+        if (existing.some((value, index) => value !== flattened[index])) {
+          throw new Error(
+            `结点 ${node} 的多个支座给出了**不同**的局部坐标轴（axes）：` +
+              `已记录 [${existing.join(', ')}]，本条是 [${flattened.join(', ')}]。` +
+              'v1 一个结点只有一套轴，内核 `setNodeAxes` 会按最后一次调用覆盖——' +
+              '不能让它悄悄"最后一次生效"（结果会取决于施加顺序）。' +
+              '请把这些支座统一成同一套轴，或把不同方向的约束改到不同结点。',
+          )
+        }
+        continue
+      }
+      byNode.set(node, flattened)
+    }
+    // "一条带轴、一条不带轴"同样危险：不带轴的那条本意是全局方向，但内核会把
+    // 该结点的**所有**约束按局部系解释。必须显式拒绝，而不是靠用户察觉。
+    for (const restraint of restraints) {
+      if (restraint.axes !== undefined) continue
+      if (!byNode.has(restraint.node)) continue
+      throw new Error(
+        `结点 ${restraint.node} 同时有带局部坐标轴（axes）与不带 axes 的支座：` +
+          '无轴约束的分量含义是**全局**方向，而内核 `setNodeAxes` 会把该结点的**所有**约束' +
+          '都按局部系解释——两者不能共存。请给它们统一同一套 axes，或把约束拆到不同结点。',
+      )
+    }
+    return byNode
+  }
+
+  /**
+   * 施加约束：固定掩码 → `fixNode`、指定位移 → `setConstraint`、弹簧 → `addSpring`、
+   * 结点局部坐标轴 → `setNodeAxes`（ADR-0027）。
+   *
+   * ## 顺序：轴先于约束
+   *
+   * 先校验并下发 `setNodeAxes`，再 `fixNode` / `setConstraint` / `addSpring`。
+   * 这样任何一条轴非法、或 WASM 产物没有该导出，都会在**第一次约束调用之前**
+   * 失败——不会留下"约束已按全局轴施加、轴却丢了"的半施加状态。
+   *
+   * ## 顺序与覆盖（约束之间）
    *
    * 先 `fixNode`（把掩码里的自由度约束到 0），再 `setConstraint`（把非零沉降
    * 写到同一自由度上）。内核 `setConstraint` **覆盖**旧值（不叠加），所以
@@ -3480,7 +3751,10 @@ export class FemrsSolver implements StructSolverService {
    * - `'transient'`：内核瞬态以零初始构形积分，指定位移只被当作"固定 0"，
    *   非零 `settlement` 会静默丢失，必须显式失败；
    * - `'arc-length'`：指定位移不是单一参考荷载的倍数，内核没有它的位置，
-   *   同样显式失败（见下方 ②）。
+   *   同样显式失败（见下方 ②）；
+   * - 结点局部坐标轴：内核 v1 **只在线性静力里装配**。`axesPath.supported=false`
+   *   时在 `#nodeAxesOf` 里直接拒绝（`solveCase` 的入口守卫会先一步拦下，
+   *   这里是第二道防线，防未来新增路径漏判）。
    *
    * ## 冲突
    *
@@ -3492,19 +3766,22 @@ export class FemrsSolver implements StructSolverService {
     femrsModel: FemrsModel,
     model: AnalysisModel,
     path: RestraintPath,
+    axesPath: NodeAxesPath,
   ): void {
-    // ADR-0027：局部坐标轴在接通内核之前必须 fail-closed。放在方法最前面、且
-    // **在任何 fixNode / setConstraint / addSpring 之前**：否则会留下"约束已按
-    // 全局轴施加、轴却丢了"的半施加状态，内核不报错，结果静默错。
-    for (const restraint of model.restraints ?? []) {
-      if (restraint.axes === undefined) continue
-      throw new Error(
-        `结点 ${restraint.node} 的支座带局部坐标轴（axes），但本适配层尚未接通内核的 setNodeAxes：` +
-          '现在按全局轴求解会静默算错斜向约束，因此这里显式拒绝，绝不忽略 axes。' +
-          '若内核产物过旧，请重建 femrs 的 WASM 产物：' +
-          'cd crates/fem-wasm && wasm-pack build --target nodejs --release --no-opt --out-dir pkg --out-name femrs。',
-      )
+    // ① 局部坐标轴：先校验（含"同一结点一套轴"与能力检测），再下发。
+    //    必须在任何 fixNode / setConstraint / addSpring 之前完成。
+    const nodeAxes = this.#nodeAxesOf(model, axesPath)
+    const setNodeAxes = femrsModel.setNodeAxes
+    if (nodeAxes.size > 0 && typeof setNodeAxes !== 'function') {
+      throw nodeAxesCapabilityMissingError([...nodeAxes.keys()])
     }
+    if (setNodeAxes !== undefined) {
+      for (const [node, axes] of nodeAxes) {
+        // 内核签名是 9 个数行优先（`femModel.setNodeAxes(node, axes9)`）。
+        setNodeAxes.call(femrsModel, node, [...axes])
+      }
+    }
+
     for (const restraint of model.restraints ?? []) {
       const node = restraint.node
       const fixed = restraint.fixed
