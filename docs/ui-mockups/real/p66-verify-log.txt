@@ -1,0 +1,78 @@
+P66 真机验收日志（Playwright + 真实 Chromium，页面 UI 操作）
+
+画布（宽窗口）：{"left":251,"right":1285,"top":122,"bottom":781,"width":1034,"height":659}
+进入点画几何：读数 {"left":263,"right":533.78,"top":737.75,"bottom":768.25,"width":270.78,"height":30.5}；提示 {"left":541.78,"right":1273,"top":737,"bottom":769,"width":731.22,"height":32}
+第一点后几何：读数 {"left":263,"right":533.78,"top":737.75,"bottom":768.25,"width":270.78,"height":30.5}；提示 {"left":541.78,"right":1273,"top":737,"bottom":769,"width":731.22,"height":32}
+退出后：底部提示 none，坐标读数 {"left":263,"right":533.78,"top":738.5,"bottom":769,"width":270.78,"height":30.5}
+窄窗口（1100×800）画布：{"left":251,"right":785,"top":122,"bottom":581,"width":534,"height":459}
+窄窗口几何：读数 {"left":263,"right":533.78,"top":537.75,"bottom":568.25,"width":270.78,"height":30.5}；提示 {"left":541.78,"right":773,"top":537,"bottom":569,"width":231.22,"height":32}
+
+打开演示：http://127.0.0.1:5181/
+基线：坐标读数宽 270.78px（点画前定宽）
+进入点画：底部提示 "点取构件起点（Esc / 右键取消）" / "吸附优先级：节点 > 构件端点 > 网格"
+PASS 进入点画后底部提示条可见（display:flex）：flex
+PASS 底部提示条处于 command 态：command
+PASS 底部提示内容是"点取构件起点"：点取构件起点（Esc / 右键取消）
+PASS 底部提示条带「取消 Esc」：取消 Esc
+PASS 顶部 .bio-vprompt 在点画时不可见（idle）：none/idle
+  几何（进入点画）：读数 {"left":263,"right":533.78,"top":737.75,"bottom":768.25,"width":270.78,"height":30.5}；提示 {"left":541.78,"right":1273,"top":737,"bottom":769,"width":731.22,"height":32}；左沿与读数右沿+8 差 0.00px，右沿与画布右−12 差 0.00px，垂直中心差 0.00px
+PASS 进入点画：提示条左沿 = 坐标读数右沿 + 8px：0.00px
+PASS 进入点画：提示条右沿 = 画布右边缘 − 12px：0.00px
+PASS 进入点画：与坐标读数同一水平中线：0.00px
+PASS 进入点画：坐标读数宽度不随提示条出现/更新而变：270.78 / 基线 270.78
+PASS 进入点画：坐标读数在 .bio-vbottom 内：bio-vbottom
+PASS 进入点画：提示条宿主在 .bio-vbottom 内：bio-vbottom
+PASS 进入点画：X/Y/Z 三个数值 span 仍是 9ch 定宽：3
+SHOT p66-01-draw-hint-bottom.png
+点第一下并移动光标：底部提示 "点取构件终点（Esc / 右键取消）" / "长度 5.831 m"；按钮 取消 Esc
+PASS 第一点后底部提示更新为"点取构件终点"：点取构件终点（Esc / 右键取消）
+PASS 底部行内同时给出实时长度提示（数值 + 单位）：长度 5.831 m
+PASS 第一点后顶部提示条仍不可见：none
+  几何（第一点后）：读数 {"left":263,"right":533.78,"top":737.75,"bottom":768.25,"width":270.78,"height":30.5}；提示 {"left":541.78,"right":1273,"top":737,"bottom":769,"width":731.22,"height":32}；左沿与读数右沿+8 差 0.00px，右沿与画布右−12 差 0.00px，垂直中心差 0.00px
+PASS 第一点后：提示条左沿 = 坐标读数右沿 + 8px：0.00px
+PASS 第一点后：提示条右沿 = 画布右边缘 − 12px：0.00px
+PASS 第一点后：与坐标读数同一水平中线：0.00px
+PASS 第一点后：坐标读数宽度不随提示条出现/更新而变：270.78 / 基线 270.78
+PASS 第一点后：坐标读数在 .bio-vbottom 内：bio-vbottom
+PASS 第一点后：提示条宿主在 .bio-vbottom 内：bio-vbottom
+PASS 第一点后：X/Y/Z 三个数值 span 仍是 9ch 定宽：3
+SHOT p66-02-draw-hint-step2.png
+第二点后构件对话框：{"display":"block","title":"新建构件类型梁（beam）柱（column）截面#6 截面 400×400#7 "}
+PASS 点两下后打开构件参数对话框（长度可改）：block
+PASS 对话框「取消」可点：true
+取消对话框后底部提示："点取构件终点（Esc / 右键取消）"
+PASS 取消对话框后仍留在点画态（底部提示继续可见）：flex
+Esc 退出后：底部提示 display none / state idle；坐标读数文本 "X660.2Y637.7Z0.0"
+PASS Esc 退出后底部提示消失：none
+PASS Esc 退出后坐标读数仍在并显示坐标：X660.2Y637.7Z0.0
+PASS 退出后坐标读数宽度不变：270.78
+SHOT p66-03-exit-clean.png
+结果页视图：toast block "结果视图：原始模型"；底部提示 none，顶部提示 none
+PASS 结果页视图回声走 toast（display:block）：block
+PASS toast 文本是结果视图回声：结果视图：原始模型
+PASS 结果页视图不出现底部建模提示：none
+PASS 结果页视图不再占用顶部提示条：none
+视图页「显示荷载」：顶部提示 flex/command，文本 "▸已显示荷载取消 Esc"；底部提示 none
+PASS 视图页命令仍在顶部显示 32px 提示条：flex
+PASS 顶部提示条处于 command 态：command
+PASS 顶部提示文本是「已显示荷载」：▸已显示荷载取消 Esc
+PASS 视图页命令不写底部建模提示条：none
+SHOT p66-04-view-prompt-top.png
+节点模式回执：创建后 2.4s 顶部 none/idle，底部 flex/command
+PASS 节点创建回执 1.8s 后顶部提示收起（不常驻）：none
+PASS 仍在节点点画态时底部提示继续可见：flex
+窄窗口基线：画布 {"left":251,"right":785,"top":122,"bottom":581,"width":534,"height":459}，坐标读数宽 270.78px
+窄窗口进入点画：底部提示 "点取构件起点（Esc / 右键取消）"；提示宽 231.22px
+PASS 窄窗口下底部提示条仍可见：flex
+  几何（窄窗口）：读数 {"left":263,"right":533.78,"top":537.75,"bottom":568.25,"width":270.78,"height":30.5}；提示 {"left":541.78,"right":773,"top":537,"bottom":569,"width":231.22,"height":32}；左沿与读数右沿+8 差 0.00px，右沿与画布右−12 差 0.00px，垂直中心差 0.00px
+PASS 窄窗口：提示条左沿 = 坐标读数右沿 + 8px：0.00px
+PASS 窄窗口：提示条右沿 = 画布右边缘 − 12px：0.00px
+PASS 窄窗口：与坐标读数同一水平中线：0.00px
+PASS 窄窗口：坐标读数宽度不随提示条出现/更新而变：270.78 / 基线 270.78
+PASS 窄窗口：坐标读数在 .bio-vbottom 内：bio-vbottom
+PASS 窄窗口：提示条宿主在 .bio-vbottom 内：bio-vbottom
+PASS 窄窗口：X/Y/Z 三个数值 span 仍是 9ch 定宽：3
+PASS 窄窗口确实变窄（画布宽度小于宽窗口）：534 < 1034
+PASS 控制台 0 错误
+
+断言：48/48 通过
