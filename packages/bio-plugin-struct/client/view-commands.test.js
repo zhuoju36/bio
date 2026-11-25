@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { setLocale, translate } from './i18n.js'
+import { structMessages } from './messages.js'
 import {
   RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_FORCE,
@@ -647,17 +648,33 @@ test('i18n：分组标题随语言变化，但 group 稳定 id 不变（切语�
   assert.deepEqual(commands.map((command) => command.group), before)
 })
 
+test('i18n：原始模型的三个词条中英都在（缺英文会让界面漏字）', () => {
+  // 词条 key 与取值同源：messages.js 是唯一来源，功能区/设置/视口都只引 key。
+  for (const key of [
+    'struct.result.none',
+    'struct.settings.resultView.none',
+    'struct.viewport.view.none',
+  ]) {
+    assert.equal(typeof structMessages['zh-CN'][key], 'string', `${key} 缺中文词条`)
+    assert.equal(typeof structMessages['en-US'][key], 'string', `${key} 缺英文词条`)
+    assert.notEqual(structMessages['zh-CN'][key], '')
+    assert.notEqual(structMessages['en-US'][key], '')
+  }
+})
+
 test('i18n：英文下结果视图标题保留 ✓ 与单位符号，切回中文恢复', () => {
   const store = createResultStore('momentY')
   const commands = createResultCommands({ store })
   const byId = new Map(commands.map((command) => [command.id, command]))
   const moment = byId.get('struct.result.moment-my')
   const deformation = byId.get('struct.result.deformation')
+  const none = byId.get('struct.result.none')
 
   setLocale('en-US')
   try {
     assert.equal(titleOf(moment), '✓ Bending M_y', '✓ 勾选态保留，M_y 是符号不翻译')
     assert.equal(titleOf(deformation), 'Deformed')
+    assert.equal(titleOf(none), 'Undeformed model')
   } finally {
     setLocale('zh-CN')
   }

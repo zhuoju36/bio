@@ -2,8 +2,8 @@
  * 「结果视图 → 结果表分量」联动测试。
  *
  * 决策点：
- *  - 命令 id 映射只覆盖 8 个结果视图里的 7 个（`stress` / `mode` 不是单分量
- *    内力图，**不能**把表切到一个与画布无关的分量）；
+ *  - 命令 id 映射只覆盖 9 个结果视图里的 7 个（`none` 是原始模型，`stress` /
+ *    `mode` 不是单分量内力图，**不能**把表切到一个与画布无关的分量）；
  *  - 点击委托沿 `parentNode` 上溯（真实浏览器里点到的是按钮里的 svg/span），
  *    不按标题文字猜；
  *  - 两条通道（窗口事件 / 功能区点击）各自独立，卸载后都不再回调；
@@ -144,6 +144,8 @@ test('窗口事件通道：bio:struct-result-view 的 detail 驱动联动；disp
 
   win.dispatchEvent({ type: RESULT_VIEW_EVENT, detail: { command: 'struct.result.moment-mz' } })
   win.dispatchEvent({ type: RESULT_VIEW_EVENT, detail: { view: 'stress' } })
+  // 「原始模型」不联动：结果表保持用户当前分量。
+  win.dispatchEvent({ type: RESULT_VIEW_EVENT, detail: { view: 'none' } })
   win.dispatchEvent({ type: RESULT_VIEW_EVENT, detail: { component: 'N' } })
   assert.deepEqual(changes, ['M_z', 'N'])
 
@@ -164,7 +166,9 @@ test('映射与结构插件的 RESULT_VIEW_COMMANDS 对照：命令 id / 视图�
   // 另一个议程（bio-plugin-struct）新增/改名结果视图命令时，这里会红——
   // 联动映射是"按命令 id"接的，id 变了必须同步，否则点了没反应且没有报错。
   const { RESULT_VIEW_COMMANDS } = structViewCommands
-  const mapped = RESULT_VIEW_COMMANDS.filter((command) => command.view !== 'stress')
+  const mapped = RESULT_VIEW_COMMANDS.filter(
+    (command) => command.view !== 'stress' && command.view !== 'none',
+  )
   for (const command of mapped) {
     assert.equal(
       componentForResultViewCommand(command.id),
@@ -177,7 +181,11 @@ test('映射与结构插件的 RESULT_VIEW_COMMANDS 对照：命令 id / 视图�
       `命令 ${command.id} 的结果视图应在结果表有对应分量`,
     )
   }
-  // 七个结果视图（变形 + 六个内力）全部覆盖，stress 不覆盖。
+  // 七个结果视图（变形 + 六个内力）全部覆盖，none / stress 不覆盖。
   assert.equal(mapped.length, 7)
   assert.equal(componentForResultViewCommand('struct.result.stress'), undefined)
+  // 「原始模型」不是某个结果分量的图：两套映射都必须没有它，否则点一下就会
+  // 把结果表切到某一列（用户只是不想看结果，不是想换分量）。
+  assert.equal(componentForResultViewCommand('struct.result.none'), undefined)
+  assert.equal(componentForResultView('none'), undefined)
 })
