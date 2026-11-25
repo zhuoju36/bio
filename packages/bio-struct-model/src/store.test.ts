@@ -1075,6 +1075,75 @@ test('构件：整体替换几何可撤销，撤销后逐字段恢复', () => {
   assert.deepEqual(store.get(1), before)
 })
 
+test('构件：patch 模式只覆盖给出的键，beta/offsets 不被静默抹掉', () => {
+  const store = createStore()
+  // 先写入一份带转角与偏心的构件（模拟导入文档 / 手工编辑）。
+  store.updateMember(1, {
+    ...store.get(1)!,
+    beta: 0.5236,
+    offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
+  })
+  const withOrientation = store.get(1)!
+  assert.equal(withOrientation.beta, 0.5236)
+  assert.deepEqual(withOrientation.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] })
+
+  // 界面"只改截面"：补丁里没有 beta / offsets。
+  store.updateMember(1, { sectionId: 5 }, 'patch')
+  const patched = store.get(1)!
+  assert.equal(patched.sectionId, 5)
+  // 逐位相等（不是"差不多"）：这正是数据丢失 bug 的判别断言。
+  assert.equal(patched.beta, 0.5236)
+  assert.deepEqual(patched.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] })
+  assert.equal(patched.kind, withOrientation.kind)
+  assert.deepEqual(patched.points, withOrientation.points)
+  assert.equal(patched.name, withOrientation.name)
+
+  // 一次撤销回到 patch 之前（仍带着 beta/offsets），再撤销才回到最初。
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.get(1), withOrientation)
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(1)?.beta, undefined)
+  assert.equal(store.get(1)?.offsets, undefined)
+})
+
+test('构件：patch 模式显式 undefined 删除可选键（不留值为 undefined 的键）', () => {
+  const store = createStore()
+  store.updateMember(1, {
+    ...store.get(1)!,
+    beta: 0.1,
+    offsets: { i: [0, 0.1, 0] },
+    name: 'C1 改名',
+  })
+
+  store.updateMember(1, { beta: undefined, offsets: undefined, name: undefined }, 'patch')
+  const after = store.get(1)!
+  assert.equal(Object.prototype.hasOwnProperty.call(after, 'beta'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(after, 'offsets'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(after, 'name'), false)
+  // 其余字段还在。
+  assert.equal(after.kind, 'column')
+  assert.deepEqual(after.points, [
+    [0, 0, 0],
+    [0, 4, 0],
+  ])
+})
+
+test('构件：patch 模式合并后仍走入口守卫，非法引用拒绝且不改文档', () => {
+  const store = createStore()
+  const before = store.get(1)!
+  assert.throws(
+    () => store.updateMember(1, { sectionId: 999 }, 'patch'),
+    /不存在的截面 999/,
+  )
+  assert.deepEqual(store.get(1), before)
+  // 补丁给出非法几何同样被合并后的守卫拦住。
+  assert.throws(
+    () => store.updateMember(1, { points: [[0, 0, 0]] }, 'patch'),
+    /至少需要 2 个控制点/,
+  )
+  assert.deepEqual(store.get(1), before)
+})
+
 test('批量更新构件：N 个构件共用一个撤销步，撤销后逐字段恢复（含 plasticHinge）', () => {
   const store = createStore()
   const before1 = store.get(1)!

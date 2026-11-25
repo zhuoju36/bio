@@ -17,7 +17,7 @@ import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-core'
 import { CONVENTIONS, FORMAT_VERSION, SUPPORT_PRESET_FIXED } from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { membersRequest, nodesRequest, restraintsRequest } from './struct-edit.ts'
@@ -248,6 +248,213 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
   const remove = membersRequest(service, { action: 'remove', id: 1 })
   expectFailure(remove, 'member-remove-failed')
   if (!remove.ok) assert.match(remove.issues[0]?.message ?? '', /支座/)
+})
+
+/* ──────────────── β / 偏心：数据丢失回归 + 补丁语义 ──────────────── */
+
+const WALL_SECTION = {
+  id: 2,
+  name: '墙 200',
+  shape: 'rect' as const,
+  params: { b: 4, h: 3, thickness: 0.2 },
+}
+
+/** 一块四面墙 + 一根梁的合法文档（墙用来验证"板/墙不接受 β/offsets"）。 */
+function wallDocument(): ProjectDocument {
+  const corners: [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 0, 3],
+    [0, 0, 3],
+  ]
+  return baseDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'beam',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'wall',
+        sectionId: WALL_SECTION.id,
+        materialId: C30.id,
+        points: [corners[0], corners[2]],
+        corners,
+      },
+    ],
+    sections: [SECTION, WALL_SECTION],
+    nextId: 3,
+  })
+}
+
+test('构件 create：beta（弧度）与 offsets（米）写进文档', () => {
+  const { service, store } = createHarness()
+  const result = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'column',
+      points: [
+        [0, 0, 0],
+        [0, 3, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+      beta: 0.5236,
+      offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  const added = store.get(2)
+  assert.equal(added?.beta, 0.5236)
+  assert.deepEqual(added?.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] })
+})
+
+test('构件 update：只改截面时 beta / offsets 逐位仍在（数据丢失回归）', () => {
+  const { service, store } = createHarness(
+    baseDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'beam',
+          sectionId: SECTION.id,
+          materialId: C30.id,
+          points: [
+            [0, 0, 0],
+            [6, 0, 0],
+          ],
+          beta: 0.5236,
+          offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
+        },
+      ],
+    }),
+  )
+  // 界面"改截面"的请求形状：只有 kind/points/sectionId/materialId，没有 beta/offsets。
+  const result = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: {
+      kind: 'beam',
+      points: [
+        [0, 0, 0],
+        [6, 0, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  const member = store.get(1)
+  assert.equal(member?.beta, 0.5236, '未提供的 beta 必须保持原值')
+  assert.deepEqual(member?.offsets, { i: [0.1, 0, 0], j: [0, 0.2, 0] }, '未提供的 offsets 必须保持原值')
+})
+
+test('构件 update：可以只给 beta / offsets（其余字段保持原值）', () => {
+  const { service, store } = createHarness()
+  const result = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { beta: 0.5236, offsets: { i: [0, 0, -0.1] } },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  const member = store.get(1)
+  assert.equal(member?.beta, 0.5236)
+  assert.deepEqual(member?.offsets, { i: [0, 0, -0.1] })
+  // 几何与引用没在补丁里出现，必须原样保留。
+  assert.deepEqual(member?.points, [
+    [0, 0, 0],
+    [6, 0, 0],
+  ])
+  assert.equal(member?.sectionId, SECTION.id)
+  assert.equal(member?.kind, 'beam')
+})
+
+test('构件 update：显式 null 清空 beta / offsets', () => {
+  const { service, store } = createHarness(
+    baseDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'beam',
+          sectionId: SECTION.id,
+          materialId: C30.id,
+          points: [
+            [0, 0, 0],
+            [6, 0, 0],
+          ],
+          beta: 0.5236,
+          offsets: { i: [0.1, 0, 0], j: [0, 0.2, 0] },
+        },
+      ],
+    }),
+  )
+  const result = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { beta: null, offsets: null },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  const member = store.get(1)!
+  assert.equal(Object.prototype.hasOwnProperty.call(member, 'beta'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(member, 'offsets'), false)
+})
+
+test('构件 update：板 / 墙给出 beta 或 offsets → 同一错误码拒绝，文档不变', () => {
+  const { service, store } = createHarness(wallDocument())
+  const before = store.get(2)!
+  for (const [field, code] of [
+    [{ beta: 0.1 }, 'member-beta-on-shell'],
+    [{ offsets: { i: [0.1, 0, 0] } }, 'member-offsets-on-shell'],
+  ] as const) {
+    const result = membersRequest(service, { action: 'update', id: 2, member: field })
+    expectFailure(result, code)
+    assert.deepEqual(store.get(2), before, `${code}：拒绝后墙必须逐字段不变`)
+  }
+})
+
+test('构件 update：非法 beta / offsets 报错且文档不变', () => {
+  const { service, store } = createHarness()
+  const before = store.get(1)!
+  const cases: readonly [Record<string, unknown>, string][] = [
+    [{ beta: Number.NaN }, 'member-beta-invalid'],
+    [{ beta: Number.POSITIVE_INFINITY }, 'member-beta-invalid'],
+    [{ beta: '30' }, 'member-beta-invalid'],
+    [{ offsets: [] }, 'member-offsets-invalid'],
+    [{ offsets: { i: [0, 0] } }, 'member-offsets-invalid'],
+    [{ offsets: { j: [0, 0, 'x'] } }, 'member-offsets-invalid'],
+  ]
+  for (const [member, code] of cases) {
+    const result = membersRequest(service, { action: 'update', id: 1, member })
+    expectFailure(result, code)
+    assert.deepEqual(store.get(1), before, `${code}：拒绝后构件必须逐字段不变`)
+  }
+  // 非法值不能借 create 混进文档。
+  const create = membersRequest(service, {
+    action: 'create',
+    member: {
+      kind: 'column',
+      points: [
+        [0, 0, 0],
+        [0, 3, 0],
+      ],
+      sectionId: SECTION.id,
+      materialId: C30.id,
+      beta: '30',
+    },
+  })
+  expectFailure(create, 'member-beta-invalid')
+  assert.equal(store.snapshot().members.length, 1)
+})
+
+test('构件 update：空补丁明确拒绝（不占用撤销步）', () => {
+  const { service } = createHarness()
+  const result = membersRequest(service, { action: 'update', id: 1, member: {} })
+  expectFailure(result, 'member-update-empty')
 })
 
 test('构件：构建件时被端点取代的孤立节点在同一撤销步里删除，并写进 notes', () => {

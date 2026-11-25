@@ -222,13 +222,59 @@ export interface AddMemberOptions {
  * 批量更新里的**一条**：整体替换同 id 构件的定义（与 {@link StructModelStore.updateMember}
  * 同形，只是把 N 次替换合成一条命令）。
  *
- * 不提供"部分字段补丁"：`DocumentMember` 的字段大多可选（`beta`、`offsets`、
- * `taper`…），补丁语义下"删除某个可选键"与"没给这个键"无法区分，
- * 调用方只能靠 `undefined` 猜。整体替换让"改完的构件是什么"由调用方一次说清。
+ * 本批接口只接受**整体替换**（不提供补丁）：`DocumentMember` 的字段大多可选
+ * （`beta`、`offsets`、`taper`…），补丁语义下"删除某个可选键"与"没给这个键"
+ * 无法区分，调用方只能靠 `undefined` 猜。整体替换让"改完的构件是什么"由
+ * 调用方一次说清；需要单字段补丁时用 {@link StructModelStore.updateMember}
+ * 的 `'patch'` 模式（它用"键是否存在"表达删除）。
  */
 export interface MemberUpdate {
   readonly id: number
   readonly definition: Omit<DocumentMember, 'id'>
+}
+
+/**
+ * 构件的**部分字段补丁**：只写给出的键（`updateMember(..., 'patch')`）。
+ *
+ * 与 {@link MemberUpdate} 的"整体替换"不同，这里必须能区分"没给这个键"与
+ * "把这个键删掉"——否则界面只改 `sectionId` 时，没传的 `beta` / `offsets`
+ * 会被 `{ ...definition }` 静默抹成 `undefined`（数据丢失）。
+ *
+ * 语义：
+ *  - **键不存在** = 保持原值；
+ *  - **键存在且为 `undefined`** = 删除该可选字段（等价于整体替换里的"没这个键"）；
+ *  - 键存在且为值 = 覆盖。
+ *
+ * 为什么允许显式 `undefined`：`exactOptionalPropertyTypes` 下 `{ beta: undefined }`
+ * 与 `{}` 在类型上可区分，而调用方（HTTP 层）更自然的是"把用户清空的那一项
+ * 写成 `undefined`"。合并实现会把这类键真正 `delete`，不把 `undefined` 留在
+ * 文档对象上（JSON / 规范化哈希 / 逐字段比较都不该看到一个值为 `undefined` 的键）。
+ */
+export type MemberDefinitionPatch = {
+  readonly [K in keyof Omit<DocumentMember, 'id'>]?: Omit<DocumentMember, 'id'>[K] | undefined
+}
+
+/**
+ * 把补丁合并到原定义上，产出一份**完整**定义（`id` 除外）。
+ *
+ * 显式 `undefined` 的键被删掉而不是写成 `undefined`：文档对象应当是
+ * "可选字段要么有值、要么没有这个键"，否则 `assert.deepEqual`、`JSON.stringify`
+ * 与规范化哈希会看到三种"空"（缺键 / undefined / null）。
+ */
+function applyMemberPatch(
+  previous: StructMember,
+  patch: MemberDefinitionPatch,
+): Omit<DocumentMember, 'id'> {
+  const merged: Record<string, unknown> = { ...previous }
+  delete merged['id']
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete merged[key]
+    else merged[key] = value
+  }
+  // 安全断言：补丁的键集由 `MemberDefinitionPatch` 限定为 DocumentMember 的字段，
+  // 合并结果的几何/引用随后仍要过 `#assertMemberDefinition`。这里无法在运行时
+  // 重建 TS 的字段集（那会变成一份必然漂移的手写清单），所以只在类型层收口。
+  return merged as unknown as Omit<DocumentMember, 'id'>
 }
 
 /** 依赖图中的结点名约定。 */
@@ -1244,14 +1290,41 @@ export class StructModelStore {
   }
 
   /**
-   * 整体替换一个构件——可撤销。
+   * 更新一个构件——可撤销。
+   *
+   * ## 两种模式
+   *
+   * - `'replace'`（缺省，既有调用方语义）：`definition` 就是改完的**完整**定义；
+   * - `'patch'`：只给出要改的键，其余字段逐字段保留原值；键存在且为 `undefined`
+   *   表示删除该可选字段（见 {@link MemberDefinitionPatch}）。界面"只改截面"
+   *   必须走这条：整条替换会把用户没动的 `beta` / `offsets` 静默抹掉。
    *
    * 几何或截面/材料引用改完后立即重建依赖图（理由同 `addMember`），
    * 并标记该构件失效；结果通过 `member → element → result` 传递。
    */
-  updateMember(id: number, definition: Omit<DocumentMember, 'id'>): void {
+  updateMember(
+    id: number,
+    definition: Omit<DocumentMember, 'id'>,
+    mode?: 'replace',
+  ): void
+  updateMember(id: number, patch: MemberDefinitionPatch, mode: 'patch'): void
+  updateMember(
+    id: number,
+    definitionOrPatch: Omit<DocumentMember, 'id'> | MemberDefinitionPatch,
+    mode: 'replace' | 'patch' = 'replace',
+  ): void {
     const previous = this.get(id)
     if (!previous) throw new Error(`未知构件: ${id}`)
+    if (!isRecord(definitionOrPatch)) {
+      throw new Error(
+        `构件更新${mode === 'patch' ? '补丁' : '定义'}必须是对象（实际 ` +
+          `${describeValue(definitionOrPatch)}）；请传入 { … } 形式的字段集合。`,
+      )
+    }
+    const definition: Omit<DocumentMember, 'id'> =
+      mode === 'patch'
+        ? applyMemberPatch(previous, definitionOrPatch as MemberDefinitionPatch)
+        : (definitionOrPatch as Omit<DocumentMember, 'id'>)
     this.#assertMemberDefinition(definition)
     const next: StructMember = { ...definition, id }
 
