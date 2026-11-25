@@ -40,7 +40,7 @@
  *
  * ## 性能与生命周期
  *
- *  - 只在"需要时"渲染：OrbitControls 交互/阻尼/相机动画/脏标记，空闲不占帧；
+ *  - 只在"需要时"渲染：OrbitControls 的 `change` 事件/相机动画/脏标记，空闲不占帧；
  *  - 每类重建各自独立（模型/荷载/结果/选中），拖动变形倍数不会重建模型；
  *  - 重建时释放旧几何/贴图/非共享材质，卸载时 `renderer.dispose()` 并摘监听。
  */
@@ -48,6 +48,7 @@ import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { normalizeBox, selectInBox } from './box-select.js'
+import { createViewportControlsOptions } from './controls.js'
 import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
 import {
   COMPONENT_CONTOUR_MODE,
@@ -620,10 +621,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.mouseButtons = mouseButtons
     controls.target.set(3, 0, 2)
-    controls.enableDamping = true
-    controls.dampingFactor = 0.08
-    controls.screenSpacePanning = true
-    controls.zoomSpeed = 0.9
+    // 参数本身在 `controls.js`（纯函数，可单测）：用户裁决"三维鼠标操作不要
+    // 阻尼"，松手即停；screenSpacePanning / zoomSpeed 保持既有手感。
+    const controlsOptions = createViewportControlsOptions()
+    controls.enableDamping = controlsOptions.enableDamping
+    controls.screenSpacePanning = controlsOptions.screenSpacePanning
+    controls.zoomSpeed = controlsOptions.zoomSpeed
 
     // ── 光照：环境光 + 主光 + 补光 ──────────────────────────
     // 半球光沿 Y 轴取"天空/地面"，Z-up 下会把顶面照黑；方向光方向显式按 Z-up 摆。
@@ -699,7 +702,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let disposed = false
     let rafId = 0
     let dirty = true
-    let interacting = false
     let tween = null
     let sceneBox = new THREE.Box3(new THREE.Vector3(-5, -5, 0), new THREE.Vector3(5, 5, 4))
     let extent = 6
@@ -907,10 +909,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return true
     }
 
+    /**
+     * 相机是否在**上一次渲染之后**变过。
+     *
+     * 关掉阻尼后不能只靠 `controls.update()` 的返回值驱动重绘：OrbitControls
+     * 的 pointermove / wheel 处理器自己就调 `update()` 并立刻清零旋转/平移
+     * 增量，等下一帧视口再调 `update()` 时已经返回 false——只信返回值的话，
+     * 拖拽过程中画面会停在旧帧，松手也未必补画。`change` 事件是唯一可靠的
+     * "相机真的动了"信号（缩放、平移、旋转、键盘、fit 都会发），由它置脏。
+     */
+    let controlsChanged = false
+    const onControlsChange = () => {
+      controlsChanged = true
+      requestRender()
+    }
+    controls.addEventListener('change', onControlsChange)
+
     function frame() {
       rafId = 0
       if (disposed) return
-      const moved = controls.update()
+      const updated = controls.update()
+      const moved = updated || controlsChanged
+      controlsChanged = false
       const tweening = stepTween()
       const gridMoving = stepGridTween()
       // 相机在动时落点也跟着动：否则旋转过程中读数会停在旧视线的交点上。
@@ -920,17 +940,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         renderGizmo()
         dirty = false
       }
-      if (moved || tweening || gridMoving || interacting) schedule()
+      // 交互期间不再空转 rAF：每次相机变化都会发 `change` → requestRender，
+      // 一帧一次绘制；阻尼关闭后没有"余量衰减"需要连续帧。
+      if (moved || tweening || gridMoving) schedule()
     }
-
-    controls.addEventListener('start', () => {
-      interacting = true
-      schedule()
-    })
-    controls.addEventListener('end', () => {
-      interacting = false
-      requestRender()
-    })
 
     /** 相机过渡（120–200ms）：预设视图与 fit 共用。 */
     const animateCamera = (position, target, duration = 200) => {
@@ -2849,8 +2862,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const cameraProjectionKey = () => {
       camera.updateMatrixWorld()
-      // 量化到 1e-6：OrbitControls 的阻尼会在最后几位制造噪声，不量化就会
-      // 每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
+      // 量化到 1e-6：相机矩阵在交互/过渡后总会带最后几位的舍入噪声，不量化
+      // 就会每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
       const quantize = (value) => Math.round(value * 1e6) / 1e6
       return (
         `${canvas.clientWidth}x${canvas.clientHeight}|` +
@@ -5282,6 +5295,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       lastPointer = null
       unsubscribe()
       unsubscribeLocale()
+      controls.removeEventListener('change', onControlsChange)
       controls.dispose()
       clearAll()
       palette.dispose()
