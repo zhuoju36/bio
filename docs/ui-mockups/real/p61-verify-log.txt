@@ -1,0 +1,154 @@
+打开演示：http://127.0.0.1:5186/
+视口尺寸：1600×1000
+PASS toast / 提示条 / 画布都挂在 DOM 上
+PASS 初始 .bio-vtoast 隐藏：none
+PASS 初始 .bio-vprompt 隐藏（idle）：none
+PASS 初始提示条 data-state=idle：idle
+PASS 已切到 result 页：result
+PASS 按钮存在且可点击：struct.result.none
+PASS struct.result.none toast 挂载
+  struct.result.none：文本="结果视图：原始模型"，宽 125.00px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.none toast 文本正确："结果视图：原始模型"
+PASS struct.result.none toast display:block：block
+PASS struct.result.none toast opacity 1：1.000
+PASS struct.result.none 宽度 ≤ 360px 且 < 画布宽 50%：125.00px
+PASS struct.result.none 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.none 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.none 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.none 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.deformation
+PASS struct.result.deformation toast 挂载
+  struct.result.deformation：文本="结果视图：变形"，宽 103.00px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.deformation toast 文本正确："结果视图：变形"
+PASS struct.result.deformation toast display:block：block
+PASS struct.result.deformation toast opacity 1：1.000
+PASS struct.result.deformation 宽度 ≤ 360px 且 < 画布宽 50%：103.00px
+PASS struct.result.deformation 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.deformation 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.deformation 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.deformation 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.moment-my
+PASS struct.result.moment-my toast 挂载
+  struct.result.moment-my：文本="结果视图：弯矩 M_y"，宽 128.00px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.moment-my toast 文本正确："结果视图：弯矩 M_y"
+PASS struct.result.moment-my toast display:block：block
+PASS struct.result.moment-my toast opacity 1：1.000
+PASS struct.result.moment-my 宽度 ≤ 360px 且 < 画布宽 50%：128.00px
+PASS struct.result.moment-my 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.moment-my 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.moment-my 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.moment-my 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.moment-mz
+PASS struct.result.moment-mz toast 挂载
+  struct.result.moment-mz：文本="结果视图：弯矩 M_z"，宽 127.27px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.moment-mz toast 文本正确："结果视图：弯矩 M_z"
+PASS struct.result.moment-mz toast display:block：block
+PASS struct.result.moment-mz toast opacity 1：1.000
+PASS struct.result.moment-mz 宽度 ≤ 360px 且 < 画布宽 50%：127.27px
+PASS struct.result.moment-mz 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.moment-mz 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.moment-mz 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.moment-mz 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.shear-y
+PASS struct.result.shear-y toast 挂载
+  struct.result.shear-y：文本="结果视图：剪力 V_y"，宽 126.03px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.shear-y toast 文本正确："结果视图：剪力 V_y"
+PASS struct.result.shear-y toast display:block：block
+PASS struct.result.shear-y toast opacity 1：1.000
+PASS struct.result.shear-y 宽度 ≤ 360px 且 < 画布宽 50%：126.03px
+PASS struct.result.shear-y 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.shear-y 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.shear-y 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.shear-y 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.shear-z
+PASS struct.result.shear-z toast 挂载
+  struct.result.shear-z：文本="结果视图：剪力 V_z"，宽 125.30px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.shear-z toast 文本正确："结果视图：剪力 V_z"
+PASS struct.result.shear-z toast display:block：block
+PASS struct.result.shear-z toast opacity 1：1.000
+PASS struct.result.shear-z 宽度 ≤ 360px 且 < 画布宽 50%：125.30px
+PASS struct.result.shear-z 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.shear-z 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.shear-z 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.shear-z 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.axial
+PASS struct.result.axial toast 挂载
+  struct.result.axial：文本="结果视图：轴力 N"，宽 114.73px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.axial toast 文本正确："结果视图：轴力 N"
+PASS struct.result.axial toast display:block：block
+PASS struct.result.axial toast opacity 1：1.000
+PASS struct.result.axial 宽度 ≤ 360px 且 < 画布宽 50%：114.73px
+PASS struct.result.axial 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.axial 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.axial 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.axial 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.torsion
+PASS struct.result.torsion toast 挂载
+  struct.result.torsion：文本="结果视图：扭矩 T"，宽 113.22px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.torsion toast 文本正确："结果视图：扭矩 T"
+PASS struct.result.torsion toast display:block：block
+PASS struct.result.torsion toast opacity 1：1.000
+PASS struct.result.torsion 宽度 ≤ 360px 且 < 画布宽 50%：113.22px
+PASS struct.result.torsion 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.torsion 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.torsion 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.torsion 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.stress
+PASS struct.result.stress toast 挂载
+  struct.result.stress：文本="结果视图：应力"，宽 103.00px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.stress toast 文本正确："结果视图：应力"
+PASS struct.result.stress toast display:block：block
+PASS struct.result.stress toast opacity 1：1.000
+PASS struct.result.stress 宽度 ≤ 360px 且 < 画布宽 50%：103.00px
+PASS struct.result.stress 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.stress 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.stress 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.stress 淡出由 opacity 过渡（180ms）：opacity 0.18s
+PASS 按钮存在且可点击：struct.result.mode
+PASS struct.result.mode toast 挂载
+  struct.result.mode：文本="当前结果没有模态数据（先做模态分析）"，宽 224.00px（画布 1034px），中心偏移 0.00px，top 10.00px，opacity 1.000，prompt none/idle
+PASS struct.result.mode toast 文本正确："当前结果没有模态数据（先做模态分析）"
+PASS struct.result.mode toast display:block：block
+PASS struct.result.mode toast opacity 1：1.000
+PASS struct.result.mode 宽度 ≤ 360px 且 < 画布宽 50%：224.00px
+PASS struct.result.mode 水平中心与画布中心偏差 ≤ 1px：0.00px
+PASS struct.result.mode 与 HUD 同一行（top 10px）：10.00px
+PASS struct.result.mode 不写满宽提示条（.bio-vprompt 保持 idle）：none/idle
+PASS struct.result.mode 淡出由 opacity 过渡（180ms）：opacity 0.18s
+结果页 10 视图：最大宽度 224.00px，最大中心偏移 0.00px，最大 top 偏差 0.00px
+PASS 10 个视图 toast 最大宽度 ≤ 360px：224.00px
+PASS 10 个视图 toast 最大中心偏移 ≤ 1px：0.00px
+  采样 108 帧：首次可见 15ms，opacity=1 15ms，开始淡出 1208.5ms，隐藏 1424.6ms，淡出中间帧 9 个（0.739, 0.532, 0.362, 0.237, 0.148, 0.085）
+PASS 淡入：toast 首次出现：15ms
+PASS 淡入：opacity 到达 1：15ms
+PASS 保持后开始淡出（data-state=fading）：1208.5ms
+PASS 淡出后隐藏（display:none）：1424.6ms
+PASS 约 1.6s 后 opacity=0 且 display:none：1424.6ms
+PASS 隐藏前 opacity 已变为 0：true
+PASS fade 200ms（计时器间隔）：216.0999999999999ms
+PASS 画布上只有一个 .bio-vtoast（不堆叠）：1
+PASS 连点 5 个视图后只剩最后一条文本："结果视图：剪力 V_z"
+PASS 连点后 toast 可见：block
+PASS 连点后提示条仍 idle（结果回声不写提示条）：none/idle
+PASS 连点后同样按时隐藏
+PASS 按钮存在且可点击：struct.result.deformation
+截图 01 前 toast：display block，opacity 0.000，state shown
+SHOT p61-01-toast-fade-in.png
+PASS 按钮存在且可点击：struct.result.moment-mz
+PASS 截图 02 前 toast 处于保持态（opacity 1）：1
+SHOT p61-02-toast-hold.png
+截图 02：宽 127.27px，中心偏移 0.00px，文本 "结果视图：弯矩 M_z"
+PASS 截图 03 前 toast 已隐藏：none/0
+SHOT p61-03-toast-gone.png
+PASS 已切到 view 页：view
+PASS 按钮存在且可点击：struct.view.loads
+  视图页「显示荷载」：提示条 flex/command，文本 "▸已显示荷载取消 Esc"；toast none/idle
+PASS 视图页命令仍显示 32px 提示条（display:flex）：flex
+PASS 提示条处于 command 态：command
+PASS 提示条文本是视图命令回执："▸已显示荷载取消 Esc"
+PASS 视图页命令不写 toast（toast 仍隐藏）：none
+SHOT p61-04-prompt-still-used-by-view.png
+PASS 按钮存在且可点击：struct.view.loads
+PASS 控制台 0 错误
+
+断言：131/131 通过

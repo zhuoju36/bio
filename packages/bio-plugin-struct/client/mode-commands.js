@@ -59,6 +59,28 @@ const MODE_ICON =
   '</svg>'
 
 /**
+ * 振型切换成功的 **toast 短文案**（`第 1 阶振型：f = 8.200 Hz`）。
+ *
+ * 为什么不再把 `modePromptText()` 的完整说明写进回声：结果页回声已经改走
+ * 顶部居中的单行 pill（`toast.js`，最宽 360px），完整说明会被省略号截掉，
+ * 反而看不到阶次与频率。归一化说明仍由画布图例（`struct.viewport.legend.mode`）
+ * 与色标标题承担；未收敛警告由工作台结果面板的
+ * `workbench.results.modal-unconverged` 承担，信息没有丢。
+ *
+ * 实现上从完整文案**截到第一个逗号**，不另写一套阶次/频率拼接：避免与
+ * `modePromptText()` 的口径（缺频率不编造 Hz）漂移，也不再新增中文字面量。
+ *
+ * @param {unknown} modal
+ * @param {number} order 1 起的阶次
+ * @returns {string}
+ */
+export function modeToastText(modal, order) {
+  const full = modePromptText(modal, order)
+  const cut = full.indexOf('，')
+  return cut === -1 ? full : full.slice(0, cut)
+}
+
+/**
  * 生成振型命令组。
  *
  * @param {{
@@ -125,7 +147,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       // 禁用按钮反而会被误读成"振型功能没做"。
       store.setResultView(MODE_RESULT_VIEW)
       const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-      return say(reason === null ? modePromptText(modalOf(), orderOf()) : reason)
+      return say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
     },
   }
 
@@ -155,9 +177,9 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       if (!Number.isInteger(parsed) || parsed < 1) return
       store.setModeOrder(parsed)
       const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-      // 切完立刻把新阶次的说明写进提示条：只换形状不说明"第几阶、频率多少"，
-      // 用户无法确认自己看的是哪一阶。
-      say(reason === null ? modePromptText(modalOf(), orderOf()) : reason)
+      // 切完立刻把新阶次的短说明写进 toast：只换形状不说明"第几阶、频率多少"，
+      // 用户无法确认自己看的是哪一阶（完整归一化说明在画布图例里）。
+      say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
       refreshRibbon()
     },
     enabled: () => unavailableReason() === null && options().length > 0,

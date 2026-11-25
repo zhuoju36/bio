@@ -35,9 +35,16 @@
  *
  * ## 命令反馈
  *
- * 命令结果写进画布顶部 32px 提示条（视口挂载时创建），1.5s 后回 idle——
- * idle 是**整条隐藏**（用户裁决：画布上方只留 HUD），所以命令结果只作短暂
- * 回声。提示条拿不到时（视口还没挂载/被收掉）退回 toast，保持"命令执行了"可见。
+ * 两条通道，按"回声需不需要取消"分工：
+ *
+ *  - **视图页命令 / 建模点画命令** → 画布顶部 32px 提示条（`prompt.js`）；
+ *    `idle` 是整条隐藏，命令结果只作 1.5s 短暂回声，取消按钮可立即收掉。
+ *  - **结果视图 / 振型 / 阶次** → 与 HUD 同一行、水平居中的短回声 toast
+ *    （`toast.js`，1200ms 保持 + 200ms 淡出）。它们只是"切换成功"的回声，
+ *    不需要撤销/取消，不该占用满宽提示条。
+ *
+ * 两条通道都拿不到视口时（还没挂载/被收掉）退回 `api.notify`，保持"命令
+ * 执行了"可见，不静默成功。
  *
  * ## 工作平面标题
  *
@@ -52,6 +59,7 @@ import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
 import { store } from './store.js'
+import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { viewportCommands, viewportPanel } from './viewport.js'
 
@@ -81,7 +89,7 @@ export default {
     const flash = (message) => {
       const prompt = viewportCommands.prompt
       if (prompt === null) {
-        // 视口还没挂载（或面板被收掉）：退回 toast，命令不能"静默成功"。
+        // 视口还没挂载（或面板被收掉）：退回平台通知，命令不能"静默成功"。
         api.notify(message)
         return
       }
@@ -89,6 +97,17 @@ export default {
       prompt.command(message, { cancel: idlePrompt })
       promptTimer = setTimeout(idlePrompt, VIEW_COMMAND_FEEDBACK_MS)
     }
+    /**
+     * 结果页的短回声：有视口走顶部 toast，没有视口退回平台通知。
+     *
+     * 与 `flash` 分开是**有意为之**：结果视图/振型/阶次不需要取消，不能因为
+     * 图省事就复用满宽提示条；视图页命令（显示模式/图层/缩放/预设/工作平面）
+     * 仍走 `flash`，那类"下一步还要点"的命令需要提示条的位置与取消出口。
+     */
+    const toastResult = createResultToast({
+      toast: (message) => viewportCommands.toast(message),
+      notify: (message) => api.notify(message),
+    })
 
     const viewCommands = createViewCommandRegistrar({
       api,
@@ -101,12 +120,12 @@ export default {
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
     const resultCommands = createRibbonCommandRegistrar({
       api,
-      commands: () => createResultCommands({ store, report: flash }),
+      commands: () => createResultCommands({ store, report: toastResult }),
       label: '「结果」',
     })
     // 「结果 · 振型」：振型视图 + 阶次下拉。数据依赖（modal）与静态视图命令
     // 分开注册，见 `mode-commands.js` 文件头。
-    const modeCommands = createModeCommands({ store, report: flash, api })
+    const modeCommands = createModeCommands({ store, report: toastResult, api })
     const modeCommandRegistrar = createRibbonCommandRegistrar({
       api,
       commands: () => modeCommands.commands,
