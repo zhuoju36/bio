@@ -227,7 +227,7 @@ export const DEFAULT_PLATE_THICKNESS = 0.2
  *  1. **壳单元自己的 `props.thickness`**（`element.thickness` / `element.props.thickness`）：
  *     派生层从文档截面算出来的值，若 `/api/state` 的传输投影带上了它，它就是
  *     与求解器实际用的是同一个数；
- *  2. **文档板构件（`kind: 'slab'` / `'wall'`）引用截面的 `params.thickness`**：
+ *  2. **文档面构件（`kind: 'surface'`）引用截面的 `params.thickness`**：
  *     当前 `/api/state` 的传输投影不带 `sectionId`，所以必须靠 `documentMember`
  *     把"这个单元属于哪块板"接回文档，再去 `sections` 里取权威 SI 值；
  *  3. 文档板构件自己的 `params.thickness`（若将来的文档把厚度直接挂在 `Slab` 上）；

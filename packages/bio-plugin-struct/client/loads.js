@@ -352,7 +352,7 @@ export function selfWeightEntries(document, caseName, members) {
   const entries = []
   for (const member of asArray(members)) {
     if (member === null || typeof member !== 'object') continue
-    if (member.kind === 'slab' || member.kind === 'wall') continue
+    if (member.kind === 'surface') continue
     const points = asArray(member.points)
     if (points.length < 2 || !isVec3(points[0]) || !isVec3(points[1])) continue
     const length = norm(sub(points[1], points[0]))

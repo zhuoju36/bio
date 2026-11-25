@@ -1162,7 +1162,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const isPlateMember = (member) => {
       if (member?.type === 'shell4') return true
       const kind = docMemberOf(member)?.kind
-      return kind === 'slab' || kind === 'wall'
+      return kind === 'surface'
     }
 
     /**
@@ -1196,22 +1196,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const thicknessOf = (member) =>
       G.plateThickness(member, store.document?.sections, docMemberOf(member))
     const memberKindOf = (member) => {
-      if (isPlateMember(member)) return 'slab'
+      if (isPlateMember(member)) return 'surface'
       const kind = docMemberOf(member)?.kind
       if (typeof kind === 'string') return kind
-      // 没有文档时按几何近似：竖向（|Δz| 大于水平长度）当柱，其余当梁。
-      // 只是配色/分区用的视觉提示，不参与任何计算。
-      if (Array.isArray(member?.from) && Array.isArray(member?.to)) {
-        const dz = Math.abs(member.to[2] - member.from[2])
-        const horizontal = Math.hypot(member.to[0] - member.from[0], member.to[1] - member.from[1])
-        if (dz > horizontal) return 'column'
-      }
-      return 'beam'
+      // 没有文档时只能按几何判断"是不是一维构件"：这不是角色推断，
+      // 只是配色 / 分区用的视觉提示，不参与任何计算。
+      return 'frame'
     }
 
     const baseMaterialFor = (mesh) => {
       if (mesh.userData.plate) return palette.plate
-      return mesh.userData.kind === 'column' ? palette.column : palette.beam
+      return palette.beam
     }
 
     /** 当前多选的构件 id 集合（`selectMany` 保证是正整数数组）。 */
@@ -1606,7 +1601,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             member,
             corners,
             thickness: thickness.thickness,
-            kindName: 'slab',
+            kindName: 'surface',
           })
         } else {
           const size = sectionSizeOf(member)
@@ -1645,7 +1640,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (built === null) return null
             const { mesh } = built
             mesh.userData.kind = visual.kindName
-            mesh.material = visual.kindName === 'column' ? palette.column : palette.beam
+            mesh.material = palette.beam
             paintCloud(mesh, visual.member.id)
             return mesh
           },
@@ -1658,7 +1653,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             )
             if (mesh === null) return null
             mesh.userData.plate = true
-            mesh.userData.kind = 'slab'
+            mesh.userData.kind = 'surface'
             paintCloud(mesh, visual.member.id)
             return mesh
           },
@@ -3619,10 +3614,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     memberTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
     const memberKind = document.createElement('select')
     memberKind.style.cssText = INPUT_STYLE
-    for (const [value, label] of [
-      ['beam', t('struct.viewport.member.kind-beam')],
-      ['column', t('struct.viewport.member.kind-column')],
-    ]) {
+    // 两点绘制只能造一维构件：通用层只有 frame（ADR-0028）。
+    for (const [value, label] of [['frame', t('struct.viewport.member.kind-frame')]]) {
       const option = document.createElement('option')
       option.value = value
       option.textContent = label
@@ -3682,9 +3675,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const length = distance3(start, end)
       memberLength.value = Number.isFinite(length) ? length.toFixed(3) : ''
-      // 默认类型按几何判断：竖向（|Δz| 明显大于水平长度）当柱。
-      const horizontal = Math.hypot(end[0] - start[0], end[1] - start[1])
-      memberKind.value = Math.abs(end[2] - start[2]) > horizontal ? 'column' : 'beam'
+      // 两点绘制只能造一维构件：类型恒为 frame，不再按几何猜"柱/梁"。
+      memberKind.value = 'frame'
       fillSelect(memberSection, document.sections, (item) => `#${item.id} ${item.name}`)
       fillSelect(memberMaterial, document.materials, (item) => `#${item.id} ${item.name}`)
       memberHint.textContent =
@@ -4531,7 +4523,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 删除一组**构件**（板/墙也走这里：它们是 `kind: 'slab'|'wall'` 的
+     * 删除一组**构件**（面也走这里：它们是 `kind: 'surface'` 的
      * `DocumentMember`，不是独立实体）。
      *
      * ## 先查引用、再确认、最后删

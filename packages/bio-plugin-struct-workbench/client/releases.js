@@ -32,7 +32,8 @@ export const RELEASE_DOFS = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']
 export const RELEASE_MECHANISM_DOFS = ['ux', 'uy', 'uz', 'rx']
 
 /** 允许端部释放的构件种类（与 `FRAME_MEMBER_KINDS` 同一份清单）。 */
-const FRAME_MEMBER_KINDS = new Set(['beam', 'column', 'brace', 'truss'])
+/** 只有框架（`frame`）有端部释放入口；面 / 体块没有"构件端部"语义。 */
+const FRAME_MEMBER_KINDS = new Set(['frame'])
 
 /** 是否 frame 类构件（板 / 墙 / 基础没有端部释放入口）。 */
 export function isFrameMemberKind(kind) {

@@ -14,15 +14,24 @@ import { t } from './i18n.js'
 
 import { millimetreText } from './units.js'
 
-/** 构件种类显示名。未知种类原样显示，不猜。 */
+/**
+ * 构件种类显示名：按**几何维度**（框架 / 面 / 体块，ADR-0028）。
+ *
+ * 梁 / 柱 / 支撑 / 墙 / 板是特化插件里的角色，不出现在通用层标签里。
+ * 未知种类原样显示，不猜。
+ */
 export const MEMBER_KIND_LABELS = {
-  beam: 'workbench.beam',
-  column: 'workbench.column',
-  brace: 'workbench.brace',
-  wall: 'workbench.wall',
-  slab: 'workbench.slab',
-  foundation: 'workbench.foundation',
-  truss: 'workbench.truss',
+  frame: 'workbench.frame',
+  surface: 'workbench.surface',
+  solid: 'workbench.solid',
+}
+
+/** 面的刚度行为显示名（`surface.behavior`；缺省 shell）。 */
+export const SURFACE_BEHAVIOR_LABELS = {
+  shell: 'workbench.surfaceBehavior.shell',
+  plate: 'workbench.surfaceBehavior.plate',
+  membrane: 'workbench.surfaceBehavior.membrane',
+  none: 'workbench.surfaceBehavior.none',
 }
 
 /** 荷载样式的种类（`LoadCaseKind`）。 */
@@ -75,8 +84,29 @@ function finiteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-export function isShellKind(kind) {
-  return kind === 'slab' || kind === 'wall'
+/** 是否是面构件（需要四角点 / 厚度；`surface.behavior` 决定派生什么）。 */
+export function isSurfaceKind(kind) {
+  return kind === 'surface'
+}
+
+/** 是否是框架构件（端部释放 / 截面朝向 / 刚臂偏移只对它有语义）。 */
+export function isFrameKind(kind) {
+  return kind === 'frame'
+}
+
+/**
+ * 构件种类显示名（含面的刚度行为后缀）。
+ *
+ * 缺省 `shell` 只显示"面"；`none` 显示"面（只导荷）"，`plate` / `membrane`
+ * 显示"面（板）/ 面（膜）"。P1 先给最小文案，P2 再做面板重设计。
+ */
+export function memberKindLabel(member) {
+  const kind = labelFor(MEMBER_KIND_LABELS, member?.kind)
+  if (member?.kind !== 'surface') return kind
+  const behavior = member?.surface?.behavior
+  if (behavior === undefined || behavior === 'shell') return kind
+  const behaviorLabel = labelFor(SURFACE_BEHAVIOR_LABELS, behavior)
+  return `${kind}（${behaviorLabel}）`
 }
 
 /** 按 id 找实体；id 非有限或找不到返回 `undefined`。 */
@@ -94,7 +124,7 @@ export function textOf(value) {
 /** 构件的单行名称：`梁 #2 · B1`（种类 + 文档编号 + 可选名称）。 */
 export function memberLabel(member) {
   const id = finiteNumber(member?.id)
-  const kind = labelFor(MEMBER_KIND_LABELS, member?.kind)
+  const kind = memberKindLabel(member)
   const name = textOf(member?.name)
   const head = id === undefined ? `${kind} #?` : `${kind} #${id}`
   return name === undefined ? head : `${head} · ${name}`

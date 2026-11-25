@@ -62,9 +62,7 @@ import {
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
-  FRAME_MEMBER_KINDS,
-  isFrameMemberKind,
-  isShellMemberKind,
+  isFrameKind,
   nodeKey,
   parseReleaseEnd,
   releaseMechanismIssues,
@@ -173,8 +171,13 @@ export type MemberReferencesResult =
     })
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
-/** 点画允许新建的构件种类（对话框只提供梁/柱；桁架留给后续的只受轴力单元）。 */
-export const DRAWABLE_MEMBER_KINDS = ['beam', 'column', 'truss'] as const
+/**
+ * 点画允许新建的构件种类。
+ *
+ * 通用层按维度命名（ADR-0028）：两点绘制只能造一维构件 → 只允许 `frame`。
+ * 梁 / 柱 / 支撑是角色，不再出现在 kind 里；"只受轴力"由两端释放 ry+rz 表达。
+ */
+export const DRAWABLE_MEMBER_KINDS = ['frame'] as const
 
 /** 支座预设的中文名（消息与客户端共用一份措辞）。 */
 const PRESET_LABELS: Readonly<Record<SupportPreset, string>> = {
@@ -438,7 +441,7 @@ function memberLabel(id: number | undefined, kind: MemberKind | undefined): stri
  * `beta`（绕自身轴转角，弧度）的形状/适用范围校验。
  *
  * 与校验器 `validateProjectDocument` **同一错误码、同一口径**：
- *  - 板 / 墙没有"绕杆轴转"的自由度 → `member-beta-on-shell`；
+ *  - 非框架（面 / 体块）没有"绕杆轴转"的自由度 → `member-beta-not-applicable`；
  *  - 非有限数 → `member-beta-invalid`（NaN / Infinity 会让截面刚度变成 NaN）。
  *
  * `null` 表示显式清空，交给调用方写出"删除该键"的补丁；缺键 = 保持原值。
@@ -453,13 +456,13 @@ function parseBetaField(
   const value = raw['beta']
   // 清空是合法操作，即使当前文档里这个字段本来就不该出现（修坏文档）。
   if (value === null) return { kind: 'clear' }
-  if (kind !== undefined && isShellMemberKind(kind)) {
+  if (kind !== undefined && !isFrameKind(kind)) {
     issues.push(
       issue(
-        'member-beta-on-shell',
+        'member-beta-not-applicable',
         `${memberLabel(id, kind)}给出了 beta（绕自身轴转角），` +
-          '但板 / 墙的朝向由四个角点的顺序决定，没有"绕杆轴转"的自由度；' +
-          '静默忽略会让用户以为板已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
+          '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定。' +
+          '静默忽略会让用户以为截面已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
         'member.beta',
       ),
     )
@@ -483,7 +486,7 @@ function parseBetaField(
 /**
  * `offsets`（端部刚臂偏移，米、**全局坐标**）的形状/适用范围校验。
  *
- * 与校验器同一口径：板 / 墙 → `member-offsets-on-shell`；不是对象或某端不是
+ * 与校验器同一口径：非框架（面 / 体块）→ `member-offsets-not-applicable`；不是对象或某端不是
  * 三个有限数 → `member-offsets-invalid`。`offsets: null` 表示整体清空；
  * 端部缺省 = 该端控制点即端面（不是错误）。
  */
@@ -496,13 +499,13 @@ function parseOffsetsField(
   if (!hasOwn(raw, 'offsets')) return { kind: 'absent' }
   const value = raw['offsets']
   if (value === null) return { kind: 'clear' }
-  if (kind !== undefined && isShellMemberKind(kind)) {
+  if (kind !== undefined && !isFrameKind(kind)) {
     issues.push(
       issue(
-        'member-offsets-on-shell',
+        'member-offsets-not-applicable',
         `${memberLabel(id, kind)}给出了 offsets（端部刚臂偏移），` +
-          '但板 / 墙没有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
-          '请删除 offsets（板 / 墙的几何与偏心由 corners 表达）。',
+          '但只有框架有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
+          '请删除 offsets（面的几何与偏心由 corners 表达）。',
         'member.offsets',
       ),
     )
@@ -597,20 +600,20 @@ function parseReleasesField(
     issues.push(issue(endIssue.code, endIssue.message, 'member.releases'))
   }
   const hasAnyRelease = parsedI.present || parsedJ.present
-  if (hasAnyRelease && kind !== undefined && !isFrameMemberKind(kind)) {
+  if (hasAnyRelease && kind !== undefined && !isFrameKind(kind)) {
     issues.push(
       issue(
         'member-release-type-unsupported',
         `${subject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
-          `端部释放只支持杆系构件（${FRAME_MEMBER_KINDS.join(' / ')}——梁 / 柱 / 支撑 / 桁架杆）。` +
-          '板 / 墙派生 shell4，基础派生弹簧或实体单元，都没有"构件端部"这种语义。' +
+          '端部释放只支持框架（kind=frame）：面派生 shell4 或只导荷，体块 P1 fail-closed，' +
+          '都没有"构件端部"这种语义。' +
           '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
-          '请删除 releases，或把 kind 改为梁 / 柱 / 支撑 / 桁架杆。',
+          '请删除 releases，或把 kind 改为 frame。',
         'member.releases',
       ),
     )
   }
-  if (hasAnyRelease && isFrameMemberKind(kind)) {
+  if (hasAnyRelease && isFrameKind(kind)) {
     for (const mechanism of releaseMechanismIssues(parsedI.dofs, parsedJ.dofs, subject)) {
       issues.push(issue(mechanism.code, mechanism.message, 'member.releases'))
     }
@@ -642,7 +645,7 @@ function parseMemberDefinition(
         issue(
           'member-invalid',
           `缺少 member 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
-            '{"action":"create","member":{"kind":"beam","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}。',
+            '{"action":"create","member":{"kind":"frame","points":[[0,0,0],[6,0,0]],"sectionId":1,"materialId":2}}。',
           'member',
         ),
       ],

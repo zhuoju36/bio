@@ -115,7 +115,7 @@ const CONCRETE_C30: MaterialDef = {
 /** 构件模板：截面用**毫米记号**（界面习惯），装配时换算成米的 SectionDef。 */
 interface MemberSpec {
   readonly id: number
-  readonly kind: 'beam' | 'column'
+  readonly kind: 'frame'
   readonly name: string
   /** 默认截面记号（毫米），可被 `build(sections)` 覆写。 */
   readonly section: string
@@ -224,7 +224,7 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
         [
           {
             id: 1,
-            kind: 'column',
+            kind: 'frame',
             name: 'C1',
             section: '400x400',
             points: [
@@ -234,7 +234,7 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
           },
           {
             id: 2,
-            kind: 'beam',
+            kind: 'frame',
             name: 'B1',
             section: '300x600',
             points: [
@@ -244,7 +244,7 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
           },
           {
             id: 3,
-            kind: 'beam',
+            kind: 'frame',
             name: 'B2',
             section: '300x600',
             points: [
@@ -254,7 +254,7 @@ const PORTAL_FRAME: TemplateWorkspaceDefinition = {
           },
           {
             id: 4,
-            kind: 'column',
+            kind: 'frame',
             name: 'C2',
             section: '400x400',
             points: [
@@ -301,7 +301,7 @@ const CANTILEVER: TemplateWorkspaceDefinition = {
         [
           {
             id: 1,
-            kind: 'beam',
+            kind: 'frame',
             name: 'B1',
             section: '300x600',
             points: [
@@ -410,7 +410,7 @@ function plateModel(): StructModel {
       ]
       members.push({
         id,
-        kind: 'slab',
+        kind: 'surface',
         name: `板 ${column + 1}-${row + 1}`,
         sectionId: PLATE_SECTION_ID,
         materialId: PLATE_MATERIAL_ID,
@@ -447,7 +447,7 @@ function plateModel(): StructModel {
   for (const edge of edges) {
     members.push({
       id: members.length + 1,
-      kind: 'beam',
+      kind: 'frame',
       name: edge.name,
       sectionId: EDGE_BEAM_SECTION_ID,
       materialId: PLATE_MATERIAL_ID,
@@ -563,12 +563,13 @@ const STAGED_SLAB_NODE_LOAD = -STAGED_SLAB_WEIGHT / 5
 function twoStoryStagedModel(): StructModel {
   const members: StructMember[] = []
   let nextMemberId = 1
-  const frame = (kind: 'beam' | 'column', name: string, from: Point3, to: Point3): void => {
+  // `role` 只是这个演示的内部命名 / 截面选择（柱 / 梁），通用层只有 frame。
+  const frame = (role: 'vertical' | 'horizontal', name: string, from: Point3, to: Point3): void => {
     members.push({
       id: nextMemberId,
-      kind,
+      kind: 'frame',
       name,
-      sectionId: kind === 'column' ? STAGED_COLUMN_SECTION_ID : STAGED_BEAM_SECTION_ID,
+      sectionId: role === 'vertical' ? STAGED_COLUMN_SECTION_ID : STAGED_BEAM_SECTION_ID,
       materialId: STAGED_MATERIAL_ID,
       points: [from, to],
     })
@@ -584,28 +585,28 @@ function twoStoryStagedModel(): StructModel {
   ]
 
   // 阶段 1：一层柱 + 一层周边梁。
-  plan.forEach(([x, y], index) => frame('column', `C${index + 1}`, [x, y, 0], [x, y, 3]))
-  frame('beam', 'B1', [0, 0, 3], [6, 0, 3])
-  frame('beam', 'B2', [6, 0, 3], [6, 4, 3])
-  frame('beam', 'B3', [6, 4, 3], [0, 4, 3])
-  frame('beam', 'B4', [0, 4, 3], [0, 0, 3])
+  plan.forEach(([x, y], index) => frame('vertical', `C${index + 1}`, [x, y, 0], [x, y, 3]))
+  frame('horizontal', 'B1', [0, 0, 3], [6, 0, 3])
+  frame('horizontal', 'B2', [6, 0, 3], [6, 4, 3])
+  frame('horizontal', 'B3', [6, 4, 3], [0, 4, 3])
+  frame('horizontal', 'B4', [0, 4, 3], [0, 0, 3])
 
   // 阶段 2：二层柱 + 二层周边梁（每边跨中打断）。
-  plan.forEach(([x, y], index) => frame('column', `C${index + 5}`, [x, y, 3], [x, y, 6]))
-  frame('beam', 'B5a', [0, 0, 6], [3, 0, 6])
-  frame('beam', 'B5b', [3, 0, 6], [6, 0, 6])
-  frame('beam', 'B6a', [6, 0, 6], [6, 2, 6])
-  frame('beam', 'B6b', [6, 2, 6], [6, 4, 6])
-  frame('beam', 'B7a', [6, 4, 6], [3, 4, 6])
-  frame('beam', 'B7b', [3, 4, 6], [0, 4, 6])
-  frame('beam', 'B8a', [0, 4, 6], [0, 2, 6])
-  frame('beam', 'B8b', [0, 2, 6], [0, 0, 6])
+  plan.forEach(([x, y], index) => frame('vertical', `C${index + 5}`, [x, y, 3], [x, y, 6]))
+  frame('horizontal', 'B5a', [0, 0, 6], [3, 0, 6])
+  frame('horizontal', 'B5b', [3, 0, 6], [6, 0, 6])
+  frame('horizontal', 'B6a', [6, 0, 6], [6, 2, 6])
+  frame('horizontal', 'B6b', [6, 2, 6], [6, 4, 6])
+  frame('horizontal', 'B7a', [6, 4, 6], [3, 4, 6])
+  frame('horizontal', 'B7b', [3, 4, 6], [0, 4, 6])
+  frame('horizontal', 'B8a', [0, 4, 6], [0, 2, 6])
+  frame('horizontal', 'B8b', [0, 2, 6], [0, 0, 6])
 
   // 阶段 3：楼面梁格（十字次梁）——比"一块板"更贴近内核当前能力，见下。
-  frame('beam', 'G1', [3, 0, 6], [3, 2, 6])
-  frame('beam', 'G2', [3, 2, 6], [3, 4, 6])
-  frame('beam', 'G3', [0, 2, 6], [3, 2, 6])
-  frame('beam', 'G4', [3, 2, 6], [6, 2, 6])
+  frame('horizontal', 'G1', [3, 0, 6], [3, 2, 6])
+  frame('horizontal', 'G2', [3, 2, 6], [3, 4, 6])
+  frame('horizontal', 'G3', [0, 2, 6], [3, 2, 6])
+  frame('horizontal', 'G4', [3, 2, 6], [6, 2, 6])
 
   const supports: Support[] = plan.map((_point, index) => ({
     id: STAGED_SUPPORT_ID + index,
@@ -745,12 +746,13 @@ const TWO_STORY_STAGED: DocumentWorkspaceDefinition = {
  *  - 腹杆：每个网格中心的上弦结点连到该网格四角的下弦结点，4·N·N = 4900 根；
  *  - 合计 2520 + 2380 + 4900 = 9800 根构件。
  *
- * ## 为什么全部用 `kind: 'beam'`
+ * ## 为什么全部用 `kind: 'frame'`
  *
- * 派生层当前**显式拒绝** `brace` / `truss`（"支撑/桁架杆需要只受轴力的单元，
- * 当前未接"），见 `derive.ts` 的默认规则说明。本算例是**前端性能夹具**，
- * 不是工程校核算例：用 `beam` 派生 `frame3d`（结点刚接）可以跑通，
- * 但会多出真实桁架里不存在的弯矩。这一点必须写进 description，不能假装是桁架。
+ * 通用层只有几何维度（ADR-0028）：网架杆件是**一维构件**，所以是 `frame`；
+ * "桁架 / 支撑"是角色，不再进 `kind`。本算例是**前端性能夹具**，不是工程
+ * 校核算例：默认派生 `frame3d`（结点刚接）可以跑通，但会多出真实桁架里
+ * 不存在的弯矩。真正的"只受轴力"用两端释放 `ry`+`rz` 表达；本夹具暂不补
+ * 释放（补了会改变 IR / 验收数值），必须写进 description，不能假装是桁架。
  *
  * ## 荷载与工况
  *
@@ -848,12 +850,12 @@ function trussWebMemberId(i: number, j: number): number {
  */
 function spaceTrussModel(): StructModel {
   const members: StructMember[] = []
-  /** 依次追加一根 `beam`；id 由数组长度决定，顺序即编号。 */
+  /** 依次追加一根 `frame`；id 由数组长度决定，顺序即编号。 */
   const addMember = (name: string, from: Point3, to: Point3): void => {
     members.push({
       id: members.length + 1,
       // 必须用 beam：brace/truss 的派生目前显式失败（见 `spaceTrussModel` 上方注释）。
-      kind: 'beam',
+      kind: 'frame',
       name,
       sectionId: TRUSS_SECTION_ID,
       materialId: TRUSS_MATERIAL_ID,
@@ -1034,7 +1036,7 @@ export interface WorkspaceModel {
    * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
    * 字段保留是响应形状的兼容位，P3 重做入口时删除。
    */
-  readonly migratedFrom?: 1
+  readonly migratedFrom?: 4
   readonly store: StructModelStore
   readonly derived: DerivationResult
   /** 供界面显示用的 IR（`derived.model` 本身）。 */

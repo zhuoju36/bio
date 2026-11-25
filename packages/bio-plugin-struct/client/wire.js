@@ -46,16 +46,15 @@ export const WIRE_NODE_PICK_PIXELS = 9
 /**
  * 线框配色（线性 RGB 0..1）。
  *
- * 柱/梁用**同色系明暗差**：柱暗一档、梁亮一档，一眼能分出竖向与水平构件，
- * 又不会像两套完全不同的颜色那样抢眼。选中一律青色（与实体模式的
- * `palette.selected` 同一色相），未激活压到近黑。
+ * 通用层按**几何维度**配色（ADR-0028）：一维构件（frame）一色、面
+ * （surface）一色。选中一律青色（与实体模式的 `palette.selected` 同一色相），
+ * 未激活压到近黑。梁 / 柱分色属于多高层特化，通用视口不再区分。
  *
- * sRGB 对照：column #7aa2c8、beam #8fb8d8、selected #4cc2ff、
+ * sRGB 对照：frame #8fb8d8、selected #4cc2ff、
  * inactive #2c3947、plate #6f93b5、node #9fc8e8、support #8a97a3。
  */
 export const WIRE_STYLE = Object.freeze({
-  column: Object.freeze([0.195, 0.361, 0.578]),
-  beam: Object.freeze([0.275, 0.479, 0.687]),
+  frame: Object.freeze([0.275, 0.479, 0.687]),
   selected: Object.freeze([0.072, 0.54, 1]),
   inactive: Object.freeze([0.025, 0.041, 0.063]),
   plate: Object.freeze([0.159, 0.292, 0.462]),
@@ -166,7 +165,7 @@ function colorOfMember(member, context) {
   }
 
   const kind = context.kindOf === null ? member.kind : context.kindOf(member)
-  return kind === 'column' ? WIRE_STYLE.column : WIRE_STYLE.beam
+  return kind === 'surface' ? WIRE_STYLE.plate : WIRE_STYLE.frame
 }
 
 /** 把一根构件的两个顶点色写进数组；返回是否写入。 */

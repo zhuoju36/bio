@@ -77,8 +77,8 @@ import { createPanel } from './panel.js'
 import {
   LOAD_CASE_KIND_LABELS,
   LOAD_DIRECTION_LABELS,
-  MEMBER_KIND_LABELS,
-  isShellKind,
+  isSurfaceKind,
+  memberKindLabel,
   labelFor,
   materialDefinitionLabel,
   materialLabel,
@@ -308,7 +308,7 @@ function isFiniteNumber(value) {
 
 /** 构件长度（米）：只有杆件有"杆长"，板/墙的两点是**对角角点**，量它不是长度。 */
 export function memberLength(member) {
-  if (isShellKind(member?.kind)) return undefined
+  if (isSurfaceKind(member?.kind)) return undefined
   const points = asArray(member?.points)
   if (points.length < 2) return undefined
   const first = points[0]
@@ -619,7 +619,7 @@ export function buildMemberTable(view, range) {
       selected: selectedId !== undefined && id === selectedId,
       cells: [
         { text: id === undefined ? '#' : `#${String(id)}` },
-        { text: labelFor(MEMBER_KIND_LABELS, member?.kind) },
+        { text: memberKindLabel(member) },
         { text: sectionLabel(document, member) },
         { text: materialLabel(document, member) },
         { text: betaText(member), numeric: true },
@@ -1350,7 +1350,7 @@ export function buildLoadTable(view, range) {
               ? t('workbench.tables.member-missing', { id: String(memberId ?? '?') })
               : t('workbench.tables.member-named', {
                   id: String(memberId),
-                  kind: labelFor(MEMBER_KIND_LABELS, member.kind),
+                  kind: memberKindLabel(member),
                 }),
         },
         { text: cells.type },

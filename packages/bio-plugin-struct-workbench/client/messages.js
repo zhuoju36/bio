@@ -136,6 +136,7 @@ export const workbenchMessages = {
     'workbench.buckling-factor': "屈曲因子",
     'workbench.elastic-buckling': "弹性屈曲",
     'workbench.members': "构件表",
+    'workbench.selected-members': "构件",
     'workbench.results-table': "结果表",
     'workbench.loads': "荷载表",
     'workbench.checks': "校验问题",
@@ -176,13 +177,14 @@ export const workbenchMessages = {
     'workbench.delete': "删除",
     'workbench.no-loads-yet': "还没有荷载",
     'workbench.table': "表格",
-    'workbench.beam': "梁",
-    'workbench.column': "柱",
-    'workbench.brace': "支撑",
-    'workbench.wall': "墙",
-    'workbench.slab': "板",
-    'workbench.foundation': "基础",
-    'workbench.truss': "桁架杆",
+    'workbench.frame': "框架",
+    'workbench.surface': "面",
+    'workbench.solid': "体块",
+    'workbench.surfaceBehavior': "面行为",
+    'workbench.surfaceBehavior.shell': "壳",
+    'workbench.surfaceBehavior.plate': "板",
+    'workbench.surfaceBehavior.membrane': "膜",
+    'workbench.surfaceBehavior.none': "只导荷",
     'workbench.dead': "恒载",
     'workbench.live': "活载",
     'workbench.wind': "风载",
@@ -227,8 +229,9 @@ export const workbenchMessages = {
     'workbench.tree.title': '模型',
     'workbench.tree.panel': '模型树',
     'workbench.tree.nodes': '节点',
-    'workbench.tree.members': '构件',
-    'workbench.tree.slabs': '板 / 墙',
+    'workbench.tree.members': '框架',
+    'workbench.tree.slabs': '面',
+    'workbench.tree.solids': '体块',
     'workbench.tree.supports': '支座',
     'workbench.tree.constraints': '约束',
     'workbench.tree.prestress': '预应力 / 索',
@@ -239,10 +242,11 @@ export const workbenchMessages = {
     'workbench.tree.no-document': '尚未打开项目文档。',
     'workbench.tree.unnamed': '未命名',
     'workbench.tree.empty-nodes': '文档里没有可显示的节点（构件缺少有效控制点）。',
-    'workbench.tree.empty-members': '文档里没有杆系构件。',
-    'workbench.tree.empty-members-stage': '当前阶段没有活动的杆系构件。',
-    'workbench.tree.empty-slabs': '文档里没有板或墙。',
-    'workbench.tree.empty-slabs-stage': '当前阶段没有活动的板或墙。',
+    'workbench.tree.empty-members': '文档里没有框架构件。',
+    'workbench.tree.empty-members-stage': '当前阶段没有活动的框架构件。',
+    'workbench.tree.empty-slabs': '文档里没有面构件。',
+    'workbench.tree.empty-solids': '文档里没有体块。',
+    'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
     'workbench.tree.empty-supports': '文档里没有支座。',
     'workbench.tree.empty-constraints': '没有刚性楼板假定，也没有两节点连接（按柔性楼板计算）。',
     'workbench.tree.empty-prestress': '当前文档没有预应力样式。',
@@ -420,7 +424,6 @@ export const workbenchMessages = {
     'workbench.properties.axes.saved': '已保存局部轴。',
     'workbench.properties.axes.cleared': '已清除局部轴：约束方向回到全局轴。',
     'workbench.properties.axes.linear-only': 'v1 仅线性静力：模态 / 屈曲 / 时程 / 非线性等会显式报错。',
-    'workbench.behavior': '行为',
     'workbench.coordinates': '坐标',
     'workbench.node-members': '关联构件',
     'workbench.node-supports': '关联支座',
@@ -458,8 +461,6 @@ export const workbenchMessages = {
     'workbench.count-items': '{count} 个',
     'workbench.count-roots': '{count} 根',
     'workbench.list-separator': '、',
-    'workbench.behavior.structural': '参与刚度',
-    'workbench.behavior.load-only': '虚面（只导荷，不参与刚度）',
     'workbench.material.concrete': '混凝土',
     'workbench.material.steel': '钢',
     'workbench.material.composite': '组合',
@@ -1288,6 +1289,7 @@ export const workbenchMessages = {
     'workbench.buckling-factor': "Buckling factor", // needs-review
     'workbench.elastic-buckling': "Elastic buckling", // needs-review
     'workbench.members': "Members", // needs-review
+    'workbench.selected-members': "Members", // needs-review
     'workbench.results-table': "Results table", // needs-review
     'workbench.loads': "Loads", // needs-review
     'workbench.checks': "Checks", // needs-review
@@ -1328,13 +1330,14 @@ export const workbenchMessages = {
     'workbench.delete': "Delete", // needs-review
     'workbench.no-loads-yet': "No loads yet", // needs-review
     'workbench.table': "Table", // needs-review
-    'workbench.beam': "Beam", // needs-review
-    'workbench.column': "Column", // needs-review
-    'workbench.brace': "Brace", // needs-review
-    'workbench.wall': "Wall", // needs-review
-    'workbench.slab': "Slab", // needs-review
-    'workbench.foundation': "Foundation", // needs-review
-    'workbench.truss': "Truss", // needs-review
+    'workbench.frame': "Frame", // needs-review
+    'workbench.surface': "Surface", // needs-review
+    'workbench.solid': "Solid", // needs-review
+    'workbench.surfaceBehavior': "Surface behavior", // needs-review
+    'workbench.surfaceBehavior.shell': "Shell", // needs-review
+    'workbench.surfaceBehavior.plate': "Plate", // needs-review
+    'workbench.surfaceBehavior.membrane': "Membrane", // needs-review
+    'workbench.surfaceBehavior.none': "Loads only", // needs-review
     'workbench.dead': "Dead", // needs-review
     'workbench.live': "Live", // needs-review
     'workbench.wind': "Wind", // needs-review
@@ -1377,8 +1380,9 @@ export const workbenchMessages = {
     'workbench.tree.title': 'Model', // needs-review
     'workbench.tree.panel': 'Model tree', // needs-review
     'workbench.tree.nodes': 'Nodes', // needs-review
-    'workbench.tree.members': 'Members', // needs-review
-    'workbench.tree.slabs': 'Slabs / Walls', // needs-review
+    'workbench.tree.members': 'Frames', // needs-review
+    'workbench.tree.slabs': 'Surfaces', // needs-review
+    'workbench.tree.solids': 'Solids', // needs-review
     'workbench.tree.supports': 'Supports', // needs-review
     'workbench.tree.constraints': 'Constraints', // needs-review
     'workbench.tree.prestress': 'Prestress / Cables', // needs-review
@@ -1391,8 +1395,9 @@ export const workbenchMessages = {
     'workbench.tree.empty-nodes': 'No displayable nodes in the document (members lack valid control points).', // needs-review
     'workbench.tree.empty-members': 'No frame members in the document.', // needs-review
     'workbench.tree.empty-members-stage': 'No active frame members in the current stage.', // needs-review
-    'workbench.tree.empty-slabs': 'No slabs or walls in the document.', // needs-review
-    'workbench.tree.empty-slabs-stage': 'No active slabs or walls in the current stage.', // needs-review
+    'workbench.tree.empty-slabs': 'No surface members in the document.', // needs-review
+    'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
+    'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
     'workbench.tree.empty-supports': 'No supports in the document.', // needs-review
     'workbench.tree.empty-constraints': 'No rigid diaphragm and no two-node links (calculated as a flexible floor).', // needs-review
     'workbench.tree.empty-prestress': 'The current document has no prestress patterns.', // needs-review
@@ -1566,7 +1571,6 @@ export const workbenchMessages = {
     'workbench.properties.axes.saved': 'Local axes saved.', // needs-review
     'workbench.properties.axes.cleared': 'Local axes cleared: constraint directions return to the global axes.', // needs-review
     'workbench.properties.axes.linear-only': 'v1 is linear static only: modal / buckling / time-history / nonlinear analyses report an explicit error.', // needs-review
-    'workbench.behavior': 'Behavior', // needs-review
     'workbench.coordinates': 'Coordinates', // needs-review
     'workbench.node-members': 'Connected members', // needs-review
     'workbench.node-supports': 'Connected supports', // needs-review
@@ -1604,8 +1608,6 @@ export const workbenchMessages = {
     'workbench.count-items': '{count}', // needs-review
     'workbench.count-roots': '{count}', // needs-review
     'workbench.list-separator': ', ', // needs-review
-    'workbench.behavior.structural': 'Contributes stiffness', // needs-review
-    'workbench.behavior.load-only': 'Virtual surface (loads only, no stiffness)', // needs-review
     'workbench.material.concrete': 'Concrete', // needs-review
     'workbench.material.steel': 'Steel', // needs-review
     'workbench.material.composite': 'Composite', // needs-review

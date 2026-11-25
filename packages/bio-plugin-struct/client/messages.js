@@ -168,8 +168,7 @@ export const structMessages = {
     'struct.viewport.workplane.xy': "世界 XY（Z = {z}）",
     'struct.viewport.cursor.parallel': "视线与工作平面平行，旋转视角",
     'struct.viewport.member.dialog-title': "新建构件",
-    'struct.viewport.member.kind-beam': "梁（beam）",
-    'struct.viewport.member.kind-column': "柱（column）",
+    'struct.viewport.member.kind-frame': "框架（frame）",
     'struct.viewport.field.type': "类型",
     'struct.viewport.field.section': "截面",
     'struct.viewport.field.material': "材料",
@@ -428,8 +427,7 @@ export const structMessages = {
     'struct.viewport.workplane.xy': "World XY (Z = {z})", // needs-review
     'struct.viewport.cursor.parallel': "The view direction is parallel to the work plane; rotate the view", // needs-review
     'struct.viewport.member.dialog-title': "New member", // needs-review
-    'struct.viewport.member.kind-beam': "Beam (beam)", // needs-review
-    'struct.viewport.member.kind-column': "Column (column)", // needs-review
+    'struct.viewport.member.kind-frame': "Frame (frame)", // needs-review
     'struct.viewport.field.type': "Type", // needs-review
     'struct.viewport.field.section': "Section", // needs-review
     'struct.viewport.field.material': "Material", // needs-review

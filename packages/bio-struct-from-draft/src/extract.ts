@@ -167,6 +167,10 @@ export function extractMembers(
   const notes: string[] = []
   let used = 0
   let nextId = firstId
+  // 通用层只有 `frame`（ADR-0028）：梁 / 柱是这张图纸规则里的**角色**，
+  // 只用来命名与检查"缺哪些截面 / 材料"，不写进 `kind`。
+  let beamCount = 0
+  let columnCount = 0
 
   for (const entity of document.entities()) {
     // 轴网、标注等不参与结构提取——这不是"丢弃"，是"不适用"
@@ -202,10 +206,11 @@ export function extractMembers(
         })
         continue
       }
+      beamCount += 1
       members.push({
         id: nextId++,
-        kind: 'beam',
-        name: `KL${members.length + 1}`,
+        kind: 'frame',
+        name: `KL${beamCount}`,
         ...references(rules.beams.sectionId, rules.beams.materialId),
         points: [
           [x1, y1, rules.beams.z],
@@ -221,10 +226,11 @@ export function extractMembers(
     if ((entity.kind === 'circle' || entity.kind === 'point') && p.length >= 2) {
       const x = p[0]!
       const y = p[1]!
+      columnCount += 1
       members.push({
         id: nextId++,
-        kind: 'column',
-        name: `KZ${members.filter((m) => m.kind === 'column').length + 1}`,
+        kind: 'frame',
+        name: `KZ${columnCount}`,
         ...references(rules.columns.sectionId, rules.columns.materialId),
         points: [
           [x, y, rules.columns.baseZ],
@@ -246,16 +252,16 @@ export function extractMembers(
   // 图纸能给的只有几何；截面与材料定义必须由调用方在文档里建好再给 id。
   // 缺 id 时如实说明，并明确下一步——不替用户编尺寸。
   const missing: string[] = []
-  if (members.some((member) => member.kind === 'beam') && rules.beams.sectionId === undefined) {
+  if (beamCount > 0 && rules.beams.sectionId === undefined) {
     missing.push('梁截面')
   }
-  if (members.some((member) => member.kind === 'beam') && rules.beams.materialId === undefined) {
+  if (beamCount > 0 && rules.beams.materialId === undefined) {
     missing.push('梁材料')
   }
-  if (members.some((member) => member.kind === 'column') && rules.columns.sectionId === undefined) {
+  if (columnCount > 0 && rules.columns.sectionId === undefined) {
     missing.push('柱截面')
   }
-  if (members.some((member) => member.kind === 'column') && rules.columns.materialId === undefined) {
+  if (columnCount > 0 && rules.columns.materialId === undefined) {
     missing.push('柱材料')
   }
   if (missing.length > 0) {
