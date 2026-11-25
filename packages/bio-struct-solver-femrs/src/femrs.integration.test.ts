@@ -324,8 +324,9 @@ function simplySupportedBeam(options: {
  * 两跨连续梁：每跨 2 个单元，三处支座，跨中结点为 2 与 4。
  *
  * `hingeAtMiddle` 为真时，中间支座两侧的单元端（单元 2 的 j 端、单元 3 的 i 端）
- * 同时释放 ry/rz——femrs 的端部释放只接受"两端球铰"，
- * 且内核要求同一结点上的自由度要么都被释放、要么都不释放（不能部分释放）。
+ * 同时释放 ry/rz。femrs 现在每端支持 6 个独立释放分量；结点上**全部**相邻单元
+ * 都释放该转动分量 = `Released`（铰接语义），部分相邻单元释放也允许（`Conflict`，
+ * 如梁端铰 + 柱刚接），不需要拆结点。
  */
 function twoSpanBeam(options: {
   readonly span: number
