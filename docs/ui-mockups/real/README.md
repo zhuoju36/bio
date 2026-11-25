@@ -103,3 +103,13 @@ M_z 21.1 s → 6.1 s（16.3 s → 4.9 s 长任务），结果表 29,400 行缓�
 0.16 s（原每次重绘 0.5 s 级），`/api/solve` 8.8 MB → 2.65 MB（gzip 3.32×，
 解压后逐字段一致）；剩余 4.9 s 为 headless SwiftShader 的半透明填充光栅化，
 如实记录未达 3 s 目标。截图 01 结果表 M_z、02 弯矩 M_z、03 求解后整体。
+
+`p74-top-slot.png` + `p74-top-slot-collapsed.png` + `p74-ribbon-*.png` +
+`p74-top-slot.md` + `p74-acceptance.mjs` + `p74-top-slot-log.txt` —— 顶部统一
+成平台 `top` 槽位、Ribbon 作为该槽位唯一平台面板的验收（分支 `feat-top-slot`）：
+与基线 `38c2938` 同视口对比，功能区条带 PNG **字节完全相同**（sha256
+`b224125f…`），功能区 122 / 折叠 28px、工作行 851、画布 659、状态栏 27 全部
+一致；top 不画 `.bio-slot-head`；折叠 28px 后画布 659 → 753；F9/F10/F11 与
+选项卡切换正常。插件 `registerPanel({slot:'top'})` 抛错（保留给 `platform.ribbon`）。
+38 / 38 项通过，控制台 0 错误。明细见验收文档。
+

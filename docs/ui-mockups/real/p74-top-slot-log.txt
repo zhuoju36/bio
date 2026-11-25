@@ -1,0 +1,48 @@
+基线功能区：{"x":0,"y":0,"width":1600,"height":122}
+本分支功能区：{"x":0,"y":0,"width":1600,"height":122}
+基线画布：{"x":251,"y":122,"width":1034,"height":659}；本分支画布：{"x":251,"y":122,"width":1034,"height":659}
+滚动位置：基线 0，本分支 0
+PASS `.bio-slot-top` 存在
+PASS `.bio-slot-top` 同时是 `.bio-ribbon-host`
+PASS top 槽位内含唯一功能区根节点 `.bio-shell-ribbon`
+PASS top 槽位第一个子节点是 `.bio-slot-body`
+PASS .bio-shell 第一行是 top 槽位：top
+PASS top 不建 `.bio-slot-head`（不是隐藏，是不存在）
+PASS top 槽位高度 = 功能区高度（没有多余外壳行）：122 vs 122
+PASS 功能区 8 个选项卡仍在：8
+PASS 功能区分组仍在：23
+PASS 勾选槽 `.bio-ribbon-check` 仍在：18
+PASS 品牌字标仍在功能区选项卡条最左：bio
+PASS 功能区折叠按钮仍在
+PASS 默认选项卡仍是「文件」：文件
+功能区条带 sha256：基线 b224125fdb08fe6868a2775ca1309ae9f3c90f0808267b300e63b06afc1f4241；本分支 b224125fdb08fe6868a2775ca1309ae9f3c90f0808267b300e63b06afc1f4241
+PASS 功能区外观与基线逐像素一致（条带 PNG 字节相同）
+PASS 功能区高度与基线一致：122 vs 122
+PASS 工作行高度与基线一致：851 vs 851
+PASS 主画布槽位高度与基线一致：659 vs 659
+PASS canvas 高度与基线一致：659 vs 659
+PASS 状态栏高度与基线一致：27 vs 27
+PASS 功能区展开高度 122px（ribbon.ts 的实际值）：122
+PASS 画布高度 659px：659
+SHOT p74-top-slot.png（565635 字节）
+折叠后：功能区 28px，top 28px，画布 753px
+PASS 折叠后功能区高度 28px：28
+PASS 折叠后 top 槽位高度同步 28px：28
+PASS 折叠后画布增高 94px：659 → 753
+PASS 基线折叠后功能区也是 28px：28
+PASS 折叠态功能区外观与基线逐像素一致
+SHOT p74-top-slot-collapsed.png（579400 字节）
+PASS 再展开恢复 122px：122
+PASS 展开后画布高度恢复 659px：659
+PASS F9 折叠左栏：true
+PASS F9 再按展开左栏：false
+PASS F10 折叠底栏：true
+PASS F10 再按展开底栏：false
+PASS F11 折叠右栏：true
+PASS F11 再按展开右栏：false
+PASS 点「分析」选项卡生效：分析
+PASS 切选项卡不改变功能区高度：122
+PASS 切回「文件」选项卡生效：文件
+PASS 全程控制台 0 错误
+
+结果：38 / 38 通过
