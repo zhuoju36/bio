@@ -120,6 +120,8 @@ export const structMessages = {
     // ── 结果页 ────────────────────────────────────────────────────────
     'struct.result.none': '原始模型',
     'struct.result.deformation': '变形',
+    // 切到需要结果的视图但没有结果时的小 toast：不懒求解，只指路。
+    'struct.result.need-solve': '暂无结果：请先在「分析」页点求解',
     'struct.result.modeShape': '振型',
     'struct.result.stress': '应力',
     'struct.result.order': '阶次',
@@ -383,6 +385,7 @@ export const structMessages = {
 
     'struct.result.none': 'Undeformed model', // needs-review
     'struct.result.deformation': 'Deformed', // needs-review
+    'struct.result.need-solve': 'No results yet: run the solve from the Analysis tab first', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review
     'struct.result.stress': 'Stress', // needs-review
     'struct.result.order': 'Mode', // needs-review

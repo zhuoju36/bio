@@ -60,7 +60,7 @@ import { balanceContribution } from './balance-section.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
-import { store } from './store.js'
+import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
 import { viewportCommands, viewportPanel } from './viewport.js'
@@ -109,6 +109,9 @@ export default {
       toast: (message) => viewportCommands.toast(message),
       notify: (message) => api.notify(message),
     })
+    // 「切到结果视图但没有结果」的提示走同一条画布 toast 通道：store 不依赖
+    // DOM/视口，提示出口由装配层注入（切视图本身永远不触发求解）。
+    installResultNotice(toastResult)
 
     const viewCommands = createViewCommandRegistrar({
       api,
