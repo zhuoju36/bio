@@ -56,6 +56,7 @@
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { t } from './i18n.js'
+import { guardModelEdit } from './model-lock.js'
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
@@ -1487,6 +1488,9 @@ export function createFileCommands({
 
   /** 库导入（`struct.file.import-library`）：选材料库/截面库，打开对应定义对话框。 */
   async function importLibrary() {
+    // 库导入最终是写定义（saveMaterial / saveSection）：锁定期间先拦在入口，
+    // 不弹"选材料库/截面库"的窗口，更不发写请求。
+    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
     try {
       const choice = await chooseLibraryInDialog(api)
       if (choice === undefined) {

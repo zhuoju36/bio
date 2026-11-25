@@ -22,6 +22,7 @@
  */
 
 import { t } from './i18n.js'
+import { blockedNotice, canEditModel } from './model-lock.js'
 
 /** 工作台 → 视口：请求打开连接刚度对话框。`detail = { link, handled }`。 */
 export const LINK_EDIT_EVENT = 'bio:struct-link-edit'
@@ -189,7 +190,22 @@ function defaultWindow() {
  *
  * @returns {boolean} 是否被视口接住
  */
+/** 锁定时的可读提示（树/属性面板共用；删除与编辑都走这里）。 */
+function notifyLocked(view, action) {
+  const message = blockedNotice(action)
+  try {
+    view?.api?.notify?.(message, 'info')
+  } catch {
+    // 通知条不可用：返回值已经告诉调用方"没做"。
+  }
+}
+
 export function requestLinkEdit(view, link, targetWindow = defaultWindow()) {
+  // 编辑连接要保存到文档：锁定期间先拦住，别打开一个永远存不进去的窗口。
+  if (!canEditModel(view, 'dialog-save')) {
+    notifyLocked(view, 'dialog-save')
+    return false
+  }
   const id = finiteNumber(link?.id)
   if (id === undefined || id <= 0) return false
   if (
@@ -211,6 +227,10 @@ export function requestLinkEdit(view, link, targetWindow = defaultWindow()) {
  * `api.confirm` 就用它，否则退回 `globalThis.confirm`；两者都没有时按允许处理）。
  */
 export function requestLinkDelete(view, link, targetWindow = defaultWindow()) {
+  if (!canEditModel(view, 'tree-delete')) {
+    notifyLocked(view, 'tree-delete')
+    return false
+  }
   const id = finiteNumber(link?.id)
   if (id === undefined || id <= 0) return false
   let accepted = true

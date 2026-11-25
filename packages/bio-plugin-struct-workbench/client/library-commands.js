@@ -14,6 +14,7 @@
  */
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { guardModelEdit } from './model-lock.js'
 import { t } from './i18n.js'
 
 /** 24×24 Inline SVG（与骨架的 `library` 图标同形）。 */
@@ -36,9 +37,16 @@ function messageOf(error) {
  * }} options
  * @returns {object[]} `bio-ui` 的 `RibbonCommand` 数组
  */
-export function createLibraryCommands({ api, source, dialogs } = {}) {
+export function createLibraryCommands({ api, source, dialogs, store } = {}) {
   const openMaterial = dialogs?.openMaterialDialog ?? openMaterialDialog
   const openSection = dialogs?.openSectionDialog ?? openSectionDialog
+  const notify = (message, kind = 'info') => {
+    try {
+      api?.notify?.(message, kind)
+    } catch {
+      // 通知条不可用：guard 的返回值仍然阻止打开编辑窗口。
+    }
+  }
 
   const canEditMaterial = () =>
     source !== undefined &&
@@ -65,6 +73,7 @@ export function createLibraryCommands({ api, source, dialogs } = {}) {
       enabled: canEditMaterial,
       disabledReason: () => missingReason,
       run() {
+        if (!guardModelEdit(store?.state ?? {}, 'dialog-save', notify)) return
         try {
           openMaterial(api, { source, openLibrary: true })
         } catch (error) {
@@ -83,6 +92,7 @@ export function createLibraryCommands({ api, source, dialogs } = {}) {
       enabled: canEditSection,
       disabledReason: () => missingReason,
       run() {
+        if (!guardModelEdit(store?.state ?? {}, 'dialog-save', notify)) return
         try {
           openSection(api, { source, openLibrary: true })
         } catch (error) {

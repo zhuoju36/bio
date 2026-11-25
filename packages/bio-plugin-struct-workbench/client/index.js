@@ -41,6 +41,7 @@ import { subscribeLocale, t } from './i18n.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
+import { createModelLockRegistrar, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { loadsPanel } from './loads.js'
 import { modelTreePanel } from './model-tree.js'
@@ -164,6 +165,9 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditMaterial,
       disabledReason: () => missingReason,
       run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
         try {
           openMaterialDialog(api, { source })
         } catch (error) {
@@ -185,6 +189,9 @@ function registerDefinitionCommands(api, source, disposers) {
       enabled: canEditSection,
       disabledReason: () => missingReason,
       run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
         try {
           // 形状注册表按需动态加载（服务端下发的 bio-struct-analysis 构建产物）；
           // 失败时对话框显式报"注册表不可用"，不是弹一个空表单。
@@ -254,6 +261,9 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       disabledReason: () =>
         '当前宿主没有提供工况编辑接口（缺 /api/struct/load-cases），请在宿主桥接该端点。',
       run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
         try {
           openCaseDialog(api, { source, onSaved: () => store.refresh() })
         } catch (error) {
@@ -276,6 +286,9 @@ function registerCaseDefinitionCommands(api, source, disposers) {
       disabledReason: () =>
         '当前宿主没有提供组合编辑接口（缺 /api/struct/load-combinations），请在宿主桥接该端点。',
       run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
         try {
           openCombinationDialog(api, { source, onSaved: () => store.refresh() })
         } catch (error) {
@@ -312,6 +325,11 @@ function registerGenerateCommand(api, source, disposers) {
         size: 'large',
         icon,
         run: () => {
+          if (
+            !guardModelEdit(store.state, 'generate', (message, kind) => api.notify?.(message, kind))
+          ) {
+            return
+          }
           try {
             openGenerateDialog(api, { source })
           } catch (error) {
@@ -371,6 +389,11 @@ function registerApplyLoadCommand(api, source, disposers) {
         enabled: () => canApply,
         disabledReason: () => missingReason,
         run() {
+          if (
+            !guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))
+          ) {
+            return
+          }
           try {
             openLoadEditorDialog(api, {
               source,
@@ -477,8 +500,8 @@ export const workbenchClient = {
     })
     disposers.push(() => resultViewLink.dispose())
 
-    const source = resolveSource(api)
-    if (source === undefined) {
+    const resolvedSource = resolveSource(api)
+    if (resolvedSource === undefined) {
       // "没连上"必须说出来：空白面板会被误读成"模型里没有东西"。
       api.notify?.(
         '结构工作台：未连接数据源，面板只显示等待提示。请宿主桥接 ctx.structAnalysis 与 struct/* 事件。',
@@ -490,6 +513,13 @@ export const workbenchClient = {
       }
     }
 
+    // 模型锁的**兜底闸门**：所有服务面写方法（save* / generate* / undo）经此
+    // 包装；锁定期间它们直接返回失败，原方法一次都不调用（因此零写请求）。
+    // 命令/对话框里的显式检查负责"在入口就解释"，这一层负责"漏了也发不出去"。
+    const source = withModelLock(resolvedSource, {
+      isLocked: () => store.state.locked === true,
+    })
+
     try {
       disposers.push(store.connect(source))
     } catch (error) {
@@ -498,6 +528,15 @@ export const workbenchClient = {
         'error',
       )
     }
+
+    // 「模型 → 编辑 → 锁定模型」：会话级模型锁。放在「模型」页末尾，与
+    // 编辑类命令同组；标题/图标随锁状态重注册（见 model-lock.js）。
+    const modelLock = createModelLockRegistrar({
+      api,
+      store,
+      targetWindow: typeof window === 'undefined' ? undefined : window,
+    })
+    disposers.push(() => modelLock.dispose())
 
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
@@ -517,7 +556,7 @@ export const workbenchClient = {
     const loads = createLoadCommands({ api, source, store })
     registerRibbonCommands(api, loads.commands, { label: '荷载', disposers })
 
-    const libraryCommands = createLibraryCommands({ api, source })
+    const libraryCommands = createLibraryCommands({ api, source, store })
     registerRibbonCommands(api, libraryCommands, { label: '定义库', disposers })
 
     // 「文件」页（打开/保存/另存为/导入/导出）直接对接文件页 HTTP 端点；
