@@ -1,0 +1,58 @@
+BASE http://127.0.0.1:5184/
+EXPECTED_ROOT /tmp/p63-workspace
+NETWORK baseline index=143（此前为页面启动阶段）
+PASS 右栏存在 files 分组段
+PASS 段标题回退为面板标题「工作区」：工作区
+PASS 头部显示绝对根路径：/tmp/p63-workspace
+PASS 根路径 title 悬停为完整路径：/tmp/p63-workspace
+ENTRIES ["locked","models","README.md","solver.log"]
+PASS 目录在前、同类按名字（locked/models 后接文件）：locked,models,README.md,solver.log
+PASS kind 判定与顺序一致
+PASS 文件 README.md 存在
+PASS 文件行显示大小 + YYYY-MM-DD HH:mm：25 B · 2026-11-25 15:10
+SHOT p63-01-files-panel.png
+PASS models 目录行存在
+PASS 展开目录只发 GET ?path=models：GET
+PASS 展开目录响应 200：200
+PASS 子目录内容按名字排序：models/frame-01.bio.json,models/frame-02.bio.json,models/notes.txt
+PASS 子项缩进 +14px（根 8px → 子 22px）：22px
+PASS 目录行 aria-expanded=true：true
+PASS 展开子目录不会重复请求根目录：root 1→1
+SHOT p63-02-expanded-folder.png
+PASS 再次点击收起后子项从 DOM 移除
+PASS 收起后 aria-expanded=false
+PASS 刷新只发 GET
+PASS 刷新新增一次根目录请求：1→2
+PASS 刷新后列表恢复
+PASS 切换前段标题是中文（基线）
+PASS 切到 en-US 后段标题变 Workspace：Workspace
+PASS 切到 en-US 后刷新按钮变 Refresh：Refresh
+PASS 切到 en-US 后只读说明变英文：Read-only · files are never created, changed, or deleted
+PASS 切回 zh-CN 后段标题复原：工作区
+PASS 切回 zh-CN 后刷新按钮复原：刷新
+PASS locked 目录行存在
+PASS 无权限目录返回 404：404
+PASS 错误码 workspace-read-failed：{"code":"workspace-read-failed","message":"无法读取目录（权限不足）：locked"}
+PASS 错误态含「读取目录失败」：读取目录失败：无法读取目录（权限不足）：locked重试
+PASS 错误态含具体原因「权限不足」：读取目录失败：无法读取目录（权限不足）：locked重试
+PASS 错误态提供「重试」按钮
+PASS 重试再次请求并仍得到 404：404
+SHOT p63-03-error-state.png
+PASS 面板内按钮只有「刷新 / 重试」：刷新 / 重试
+PASS 面板内没有输入框/下拉框：0
+PASS 面板内没有 draggable 元素：0
+PASS 面板内没有 contenteditable 元素：0
+PASS 文件行不可聚焦（没有点击目标）：[null,null]
+FILE_REQUESTS 5（全部 GET）
+  GET http://127.0.0.1:5184/api/workspace/files
+  GET http://127.0.0.1:5184/api/workspace/files?path=models
+  GET http://127.0.0.1:5184/api/workspace/files
+  GET http://127.0.0.1:5184/api/workspace/files?path=locked
+  GET http://127.0.0.1:5184/api/workspace/files?path=locked
+PASS 文件管理器至少 4 次请求（根 + 展开 + 刷新 + 错误/重试）：5
+PASS 文件管理器相关请求全部是 GET：GET,GET,GET,GET,GET
+PASS 交互阶段（首屏稳定之后）没有任何非 GET 请求
+BOOT_WRITES 2（页面启动阶段的既有结构工作台请求，与文件管理器无关）：POST /api/struct/open | POST /api/solve
+PASS 启动阶段的非 GET 请求没有一个是文件管理器端点：http://127.0.0.1:5184/api/struct/open | http://127.0.0.1:5184/api/solve
+CONSOLE_ERRORS 0
+SUMMARY 42/42 PASS, 0 FAIL
