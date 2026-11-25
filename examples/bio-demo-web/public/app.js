@@ -650,14 +650,12 @@ async function assemble() {
 /** 同步 URL 里的演示参数（面板切换、设置定位）。 */
 function applyUrlParams() {
   const TAB_ALIASES = {
-    members: 'bio-plugin-struct.members',
     draft: 'draft-viewport',
     layers: 'draft-layers',
     results: 'struct-workbench.results',
     viewport: 'bio-plugin-struct.viewport',
     tree: 'struct-workbench.model-tree',
     properties: 'struct-workbench.properties',
-    loads: 'struct-workbench.loads',
     tables: 'struct-workbench.tables',
     ai: 'bio-plugin-ai.assistant',
   }

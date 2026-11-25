@@ -1459,7 +1459,7 @@ export function openCombinationDialog(api, options = {}) {
   })
 }
 
-/** 给右栏表格用的荷载摘要（与 `loads.js` 的 `describeLoad` 同口径）。 */
+/** 给结果表/对话框用的荷载摘要（旧右栏荷载面板移除后，摘要口径保留在这里）。 */
 export function summarizeLoadForDialog(load) {
   if (load === null || typeof load !== 'object') return '空荷载条目'
   if (load.kind === 'nodal') {
