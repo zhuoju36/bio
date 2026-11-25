@@ -29,8 +29,9 @@
  * 就能选"）。禁用原因按优先级给：`modesOmitted` 的服务端原因 → 没有模态
  * 数据 → 没有可选项。
  */
+import { formatReadout } from './display-number.js'
 import { t } from './i18n.js'
-import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
+import { modeAvailability, modeFrequency, modeOptions, modeUnavailablePrompt } from './mode.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
 /** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
@@ -57,6 +58,31 @@ const MODE_ICON =
   '<circle cx="7" cy="6.2" r="1.3"/><circle cx="12" cy="12" r="1.3"/>' +
   '<circle cx="17" cy="17.8" r="1.3"/>' +
   '</svg>'
+
+/**
+ * 振型切换成功的 **toast 短文案**（`第 1 阶振型：f = 8.200 Hz`）。
+ *
+ * 为什么不再把 `modePromptText()` 的完整说明写进回声：结果页回声已经改走
+ * 顶部居中的单行 pill（`toast.js`，最宽 360px），完整说明会被省略号截掉，
+ * 反而看不到阶次与频率。归一化说明仍由画布图例（`struct.viewport.legend.mode`）
+ * 与色标标题承担，信息没有丢；未收敛时补一句短警告（它在截图里必须能看到）。
+ *
+ * 没有频率时不编造 0 Hz，只写 `第 k 阶振型`（与 `modeOrderLabel` 同一口径）。
+ *
+ * @param {unknown} modal
+ * @param {number} order 1 起的阶次
+ * @returns {string}
+ */
+export function modeToastText(modal, order) {
+  const frequency = modeFrequency(modal, order)
+  const frequencyText =
+    frequency === undefined ? '' : `：f = ${formatReadout(frequency, { digits: 3 })} Hz`
+  const base = `第 ${String(order)} 阶振型${frequencyText}`
+  const converged =
+    modal !== null && typeof modal === 'object' && modal.converged === true
+  // 与 mode.js 同一口径：converged 缺失按"未收敛"处理，不把 undefined 说成收敛。
+  return converged ? base : `${base}；未收敛，仅供参考`
+}
 
 /**
  * 生成振型命令组。
@@ -125,7 +151,7 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       // 禁用按钮反而会被误读成"振型功能没做"。
       store.setResultView(MODE_RESULT_VIEW)
       const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-      return say(reason === null ? modePromptText(modalOf(), orderOf()) : reason)
+      return say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
     },
   }
 
@@ -155,9 +181,9 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
       if (!Number.isInteger(parsed) || parsed < 1) return
       store.setModeOrder(parsed)
       const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-      // 切完立刻把新阶次的说明写进提示条：只换形状不说明"第几阶、频率多少"，
-      // 用户无法确认自己看的是哪一阶。
-      say(reason === null ? modePromptText(modalOf(), orderOf()) : reason)
+      // 切完立刻把新阶次的短说明写进 toast：只换形状不说明"第几阶、频率多少"，
+      // 用户无法确认自己看的是哪一阶（完整归一化说明在画布图例里）。
+      say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
       refreshRibbon()
     },
     enabled: () => unavailableReason() === null && options().length > 0,
