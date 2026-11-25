@@ -59,6 +59,7 @@ export const PLATFORM_MESSAGES = {
     // R1 表里的「仅编辑」只是同义占位，接线时以界面实际用词为准。
     'status.editOnly': '只能编辑',
     'status.warnings': '警告',
+    'status.modelLocked': '模型已锁定 · 编辑已停用（模型页 → 解锁）',
 
     // ── 三栏标题（SLOT_LABELS） ────────────────────────────────────────
     'panel.left': '左栏',
@@ -114,6 +115,7 @@ export const PLATFORM_MESSAGES = {
     'status.solved': 'Solved', // needs-review
     'status.editOnly': 'Edit only', // needs-review
     'status.warnings': 'Warnings', // needs-review
+    'status.modelLocked': 'Model locked · editing disabled (Model tab → Unlock)', // needs-review
 
     // 三栏标题
     'panel.left': 'Left panel', // needs-review
