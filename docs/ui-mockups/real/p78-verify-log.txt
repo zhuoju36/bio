@@ -1,0 +1,33 @@
+演示服务 PID=1593457（端口 5167，数据目录 /tmp/bio-p78-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5167
+SERVER 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-files
+演示服务已启动：http://127.0.0.1:5167/
+PASS 门式刚架打开（4 构件）且「模型」页命令已注册
+PASS 首屏未锁定（未自动求解）：尚未求解
+PASS 锁定命令存在：锁定模型
+PASS 未锁定点「轴网生成」：对话框打开（旧实现在此抛 Proxy TypeError）
+PASS 对话框标题正确：轴网生成
+PASS 打开对话框触发只读预演请求：POST × 1
+PASS 预演 HTTP 200（previewGeneration 未被写闸门影响）：200
+PASS 点「锁定模型」后状态栏显示已锁定：模型已锁定 · 编辑已停用（模型页 → 解锁）
+PASS 锁定后命令标题变「解锁模型」：解锁模型
+PASS 锁定模型不会关闭已打开的轴网生成对话框（非模态）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/lock-proxy/docs/ui-mockups/real/p78-01-locked-grid-dialog.png
+PASS 锁定态生成失败后对话框保持打开（可改参数重试）
+PASS 底部给出锁定原因：模型已锁定：解锁后才能参数化生成（工具栏「模型」页 → 解锁）。
+PASS 原因里写明解锁路径：模型已锁定：解锁后才能参数化生成（工具栏「模型」页 → 解锁）。
+PASS 锁定态点「生成」零写请求：POST × 0
+PASS 锁定态点功能区「轴网生成」不打开窗口（现有锁定语义）
+PASS 锁定态点击得到可操作提示，而不是 Proxy 报错：模型已锁定：解锁后才能参数化生成（工具栏「模型」页 → 解锁）。
+PASS 锁定态全程零 POST /api/struct/generate
+PASS 点「解锁模型」后状态栏显示已解锁：模型已解锁 · 编辑恢复
+PASS 解锁后再点「轴网生成」对话框仍能打开
+PASS 解锁后对话框标题正确：轴网生成
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/lock-proxy/docs/ui-mockups/real/p78-02-unlocked-grid.png
+PASS 控制台无 Proxy 不变量 TypeError
+PASS 全流程控制台 0 error
+PASS 全流程零 POST /api/struct/generate：× 0
+PASS 锁定/解锁两个阶段预演都能发：× 2
+
+结论：PASS（24/24）
+按 PID 停止演示服务：1593457
