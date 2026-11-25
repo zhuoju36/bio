@@ -25,11 +25,17 @@ import {
   requestLinkEdit,
 } from './link-model.js'
 import { deriveNodes, findNode } from './nodes.js'
+import {
+  localOffsetToGlobal,
+  memberLocalFrame,
+  memberLocalOffsets,
+} from './offsets-local.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
 import { HEADING_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
   millimetreText,
+  parseDisplayNumber,
   toDisplayAngle,
   toDisplayDensity,
   toDisplayElevation,
@@ -38,6 +44,16 @@ import {
   toDisplayPoint,
 } from './units.js'
 import { h } from './vdom.js'
+
+/** 属性面板写构件局部朝向/偏心的 HTTP 端点（与点画同一个编辑端点）。 */
+export const MEMBER_ORIENTATION_ENDPOINT = '/api/struct/members'
+
+/** 板 / 墙没有"绕杆轴转"与"端面刚臂"的自由度：这两行根本不出现。 */
+const SHELL_MEMBER_KINDS = new Set(['wall', 'slab'])
+
+function isShellKind(kind) {
+  return typeof kind === 'string' && SHELL_MEMBER_KINDS.has(kind)
+}
 
 const MEMBER_KIND_LABELS = {
   beam: 'workbench.beam',
@@ -251,16 +267,545 @@ export function formatOffsets(offsets) {
   return parts.length === 0 ? '0, 0, 0' : parts.join(' · ')
 }
 
+/* ─────────────── 构件 β / 端部偏心：局部坐标编辑 ─────────────── */
+
+/**
+ * β 输入框里的度数文本：`toDisplayAngle` 的反向格式（去掉单位符号）。
+ *
+ * 面板内部一律弧度；只有输入框的可读文本走这里，避免"面板自己 ×180/π"
+ * 与 units.js 的显示规则各算一份。
+ */
+export function angleInputText(radians) {
+  const display = toDisplayAngle(radians)
+  return display === '—' ? '' : display.replace(/°$/, '')
+}
+
+/** 偏心输入框里的 mm 文本（面板内部一律米）。 */
+export function millimetreInputText(metres) {
+  const text = millimetreText(metres)
+  return text === '—' ? '' : text
+}
+
+/** 输入框的度数文本 → 弧度；空 / 非数字 → `undefined`（不折 0）。 */
+export function parseAngleInput(text) {
+  const degrees = parseDisplayNumber(text)
+  return degrees === undefined ? undefined : (degrees * Math.PI) / 180
+}
+
+/** 输入框的 mm 文本 → 米；空 / 非数字 → `undefined`。 */
+export function parseMillimetreInput(text) {
+  const millimetres = parseDisplayNumber(text)
+  return millimetres === undefined ? undefined : millimetres / 1000
+}
+
+/** 局部偏心（米）的可读写法（沿用 {@link formatOffsets} 的 mm 口径）。 */
+export function formatLocalOffsets(local) {
+  if (local === null || typeof local !== 'object') return '0, 0, 0'
+  return formatOffsets({ i: local.i, j: local.j })
+}
+
+/** 三个分量是否都小于阈值（`1e-12 m` = 1 pm，远低于工程分辨率）。 */
+function isZeroOffset(components) {
+  return (
+    Array.isArray(components) &&
+    components.every((value) => typeof value === 'number' && Math.abs(value) <= 1e-12)
+  )
+}
+
+/** 全局偏移的核对显示：`X 0.000 / Y 0.000 / Z −0.100 m`。 */
+export function formatGlobalOffsetPreview(global) {
+  if (!Array.isArray(global) || global.length !== 3) return '—'
+  const text = global.map((value) => (Math.abs(value) < 1e-12 ? 0 : value).toFixed(3))
+  return t('workbench.properties.orientation.global-preview', {
+    x: text[0],
+    y: text[1],
+    z: text[2],
+  })
+}
+
+/**
+ * `POST /api/struct/members { action:'update', id, member:{ beta?, offsets? } }`。
+ *
+ * 为什么客户端插件直接 fetch：写文档的唯一入口在服务端 `service.edit()`（撤销栈、
+ * `struct/document-changed`、与求解互斥都在那一侧）；工作台插件没有编辑命令
+ * 通道，与 `file-commands.js` 同一做法。失败**不抛**：对话框/行内编辑器要在原地
+ * 显示服务端的中文原因并保留用户输入。
+ *
+ * @param {object} view 面板视图（`view.api.fetch` 可注入测试替身）
+ * @returns {Promise<{ ok: true, payload: object } |
+ *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
+ */
+export async function submitMemberOrientation(view, memberId, patch) {
+  const fetchImpl =
+    typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'fetch-unavailable', message: t('workbench.properties.orientation.no-fetch') },
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(MEMBER_ORIENTATION_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'update', id: memberId, member: patch }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'network-error',
+        message: t('workbench.properties.orientation.network-error', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    }
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok || payload?.ok === false) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    const message =
+      issues
+        .map((candidate) => (typeof candidate?.message === 'string' ? candidate.message : ''))
+        .filter((text) => text !== '')
+        .join('\n') ||
+      t('workbench.properties.orientation.http-error', {
+        status: String(response.status),
+      })
+    return {
+      ok: false,
+      issues,
+      error: {
+        code: typeof issues[0]?.code === 'string' ? issues[0].code : 'http-error',
+        message,
+      },
+    }
+  }
+  return { ok: true, payload }
+}
+
+/**
+ * 选中杆件时的 β / 偏心编辑数据（纯函数，不碰 DOM）。
+ *
+ * - 局部系来自 {@link memberLocalFrame}（与服务端派生同式）；
+ * - 回显值是把文档里的**全局** offsets 反算回局部（`局部 = Rᵀ·全局`），
+ *   所以用户看到的仍是当初填的数；
+ * - 构件几何 / β 变化后反算值与当初提交的不同时，`ui.orientationNote` 给出说明
+ *   ——**照实显示新值**，不折成 0（折 0 会让"偏心丢了"变成看不见的静默错误）。
+ *
+ * @returns {object | undefined} 板 / 墙 / 只读实体没有这个编辑块
+ */
+export function buildMemberOrientation(view, member) {
+  if (isShellKind(member?.kind)) return undefined
+  const frame = memberLocalFrame(member)
+  const local = memberLocalOffsets(member)
+  const analysisType = view?.document?.analysisConfig?.type
+  const nonlinear = analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+  const beta = typeof member?.beta === 'number' && Number.isFinite(member.beta) ? member.beta : 0
+  const localI = local?.i
+  const localJ = local?.j
+  const hasNonzeroOffsets =
+    localI !== undefined &&
+    localJ !== undefined &&
+    (!isZeroOffset(localI) || !isZeroOffset(localJ))
+
+  const unavailable =
+    frame === undefined || local === undefined || (member?.beta !== undefined && !Number.isFinite(member.beta))
+      ? t('workbench.properties.orientation.unavailable')
+      : undefined
+
+  return {
+    memberId: member.id,
+    member,
+    frame,
+    beta,
+    // 文档里的**当前**值（只读回显）。输入框是草稿；两者分开，用户能对照
+    // "已保存的是什么"与"我正在改成什么"。
+    betaDisplay: toDisplayAngle(beta),
+    betaText: angleInputText(beta),
+    local,
+    localInputs:
+      local === undefined
+        ? undefined
+        : {
+            i: local.i.map((value) => millimetreInputText(value)),
+            j: local.j.map((value) => millimetreInputText(value)),
+          },
+    // 按**当前输入**的局部系显示换算后的全局值；输入变化时由输入事件重写。
+    globalPreview:
+      local === undefined || frame === undefined
+        ? undefined
+        : {
+            i: formatGlobalOffsetPreview(localOffsetToGlobal(local.i, frame)),
+            j: formatGlobalOffsetPreview(localOffsetToGlobal(local.j, frame)),
+          },
+    unavailable,
+    nonlinearWarning: nonlinear ? t('workbench.properties.orientation.nonlinear-warning') : undefined,
+    // 只在"文档里已有非零偏心 + 当前反算与上次提交不一致"时出现（跨页面刷新无法
+    // 保留上次提交值，这一点在报告里说明，不假装能检测历史编辑）。
+    staleNote:
+      member?.offsets !== undefined && hasNonzeroOffsets
+        ? view?.ui?.orientationNote?.(member) ?? undefined
+        : undefined,
+  }
+}
+
 /** `dl` 行：值可能是很长的字符串，右对齐交给宿主样式。 */
-function renderRows(rows) {
+function renderRows(rows, orientation) {
   return h(
     'dl',
     { class: 'bio-kv' },
-    ...rows.flatMap((item) => [
-      h('dt', null, item.label),
-      h('dd', null, item.value),
-    ]),
+    ...rows.flatMap((item) => {
+      if (item.edit === undefined || orientation === undefined) {
+        return [h('dt', null, item.label), h('dd', null, item.value)]
+      }
+      if (item.edit === 'beta') return renderOrientationBetaRow(item, orientation)
+      return renderOrientationOffsetsRow(item, orientation)
+    }),
   )
+}
+
+/**
+ * β / 偏心行内编辑器的**控制器**（每次渲染一个）。
+ *
+ * 为什么不是"每个输入各自提交"：β 与两端偏心是同一组字段，逐格失焦提交会把
+ * 用户"从 β 移到偏心"的中途状态当成一次保存。这里统一在**回车或「保存」**时
+ * 提交整组；失败**不重绘**（用户输入原样保留，错误写在行内）。
+ */
+function createOrientationController(orientation, view) {
+  const refs = { beta: null, i: [null, null, null], j: [null, null, null] }
+  const previews = { i: null, j: null }
+  let statusElement = null
+  let submitting = false
+
+  const orientationKeys = {
+    beta: 'workbench.properties.orientation.invalid-beta',
+    offset: 'workbench.properties.orientation.invalid-offset',
+    nonlinearBeta: 'workbench.properties.orientation.nonlinear-beta',
+    nonlinearOffsets: 'workbench.properties.orientation.nonlinear-offsets',
+    unchanged: 'workbench.properties.orientation.unchanged',
+    saved: 'workbench.properties.orientation.saved',
+  }
+
+  function setStatus(text, tone = 'info') {
+    if (statusElement === null) return
+    statusElement.textContent = text
+    statusElement.dataset.tone = tone
+    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+  }
+
+  function markInvalid(element, invalid) {
+    if (element === null || element === undefined) return
+    element.dataset.invalid = invalid ? 'true' : 'false'
+    element.style.borderColor = invalid ? '#c05050' : ''
+  }
+
+  function clearInvalid() {
+    markInvalid(refs.beta, false)
+    for (const end of ['i', 'j']) {
+      for (const element of refs[end]) markInvalid(element, false)
+    }
+  }
+
+  /** 读输入框里的整组值（SI：β 弧度、偏心米）；空/非数字 → 具体字段的错误。 */
+  function readDraft() {
+    const beta = parseAngleInput(refs.beta === null ? '' : refs.beta.value)
+    if (beta === undefined) {
+      return { ok: false, field: 'beta', message: t(orientationKeys.beta) }
+    }
+    const local = { i: [], j: [] }
+    for (const end of ['i', 'j']) {
+      for (const [axisIndex, axis] of ['x', 'y', 'z'].entries()) {
+        const element = refs[end][axisIndex]
+        const value = parseMillimetreInput(element === null ? '' : element.value)
+        if (value === undefined) {
+          return {
+            ok: false,
+            field: `${end}-${axis}`,
+            message: t(orientationKeys.offset, { end, axis }),
+          }
+        }
+        local[end].push(value)
+      }
+    }
+    return { ok: true, beta, local }
+  }
+
+  /** 输入变化时刷新"换算后的全局值"预览（纯显示，不写文档）。 */
+  function updatePreview() {
+    if (orientation.frame === undefined) return
+    const draft = readDraft()
+    if (!draft.ok) return
+    for (const end of ['i', 'j']) {
+      const target = previews[end]
+      if (target === null) continue
+      const global = localOffsetToGlobal(draft.local[end], orientation.frame)
+      target.textContent = global === undefined ? '—' : formatGlobalOffsetPreview(global)
+    }
+  }
+
+  function endIsZero(local, end) {
+    const components = local[end]
+    return isZeroOffset(components)
+  }
+
+  async function submit() {
+    if (submitting) return
+    clearInvalid()
+    const draft = readDraft()
+    if (!draft.ok) {
+      setStatus(draft.message, 'error')
+      if (draft.field === 'beta') markInvalid(refs.beta, true)
+      else {
+        const [end, axis] = draft.field.split('-')
+        const index = ['x', 'y', 'z'].indexOf(axis)
+        if (index >= 0) markInvalid(refs[end][index], true)
+      }
+      return
+    }
+
+    // 与校验器同一条边界：几何非线性（含弧长法）下共旋单元没有 Iyz 耦合、
+    // 也没有刚臂。提前拦住并说明原因，而不是让服务端写进去后文档变 error。
+    const analysisType = view?.document?.analysisConfig?.type
+    if (analysisType === 'nonlinear-static' || analysisType === 'arc-length') {
+      if (draft.beta !== 0) {
+        setStatus(t(orientationKeys.nonlinearBeta), 'error')
+        markInvalid(refs.beta, true)
+        return
+      }
+      if (!endIsZero(draft.local, 'i') || !endIsZero(draft.local, 'j')) {
+        setStatus(t(orientationKeys.nonlinearOffsets), 'error')
+        return
+      }
+    }
+
+    if (orientation.frame === undefined) {
+      setStatus(t('workbench.properties.orientation.unavailable'), 'error')
+      return
+    }
+
+    // 只提交**改过**的字段：没动的字段不重发，避免"改 β 也把 offsets 重算一遍"
+    // 与"零偏移"被写成显式数据（那会无意义地改变 inputHash）。
+    const patch = {}
+    const currentBeta =
+      typeof orientation.member?.beta === 'number' && Number.isFinite(orientation.member.beta)
+        ? orientation.member.beta
+        : 0
+    if (Math.abs(draft.beta - currentBeta) > 1e-12) patch.beta = draft.beta
+
+    const current = orientation.local
+    const offsetsChanged =
+      current === undefined ||
+      !['i', 'j'].every((end) =>
+        [0, 1, 2].every((index) => Math.abs(draft.local[end][index] - current[end][index]) <= 1e-12),
+      )
+    if (offsetsChanged) {
+      const zero = endIsZero(draft.local, 'i') && endIsZero(draft.local, 'j')
+      patch.offsets = zero
+        ? null
+        : {
+            i: localOffsetToGlobal(draft.local.i, orientation.frame),
+            j: localOffsetToGlobal(draft.local.j, orientation.frame),
+          }
+    }
+
+    if (Object.keys(patch).length === 0) {
+      setStatus(t(orientationKeys.unchanged), 'info')
+      return
+    }
+
+    submitting = true
+    try {
+      const result = await submitMemberOrientation(view, orientation.memberId, patch)
+      if (!result.ok) {
+        // 失败：保留输入、显示可操作原因（服务端 issues 的中文原文，一行一条）。
+        setStatus(result.error.message, 'error')
+        return
+      }
+      view?.ui?.rememberOrientation?.(orientation.memberId, draft.local, orientation.frame)
+      setStatus(t(orientationKeys.saved), 'info')
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  /** 给一个输入框绑定初始值、回车提交、输入预览。 */
+  function bindInput(element, valueText) {
+    element.value = valueText
+    element.type = 'text'
+    element.setAttribute('inputmode', 'decimal')
+    element.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault?.()
+        submit()
+      }
+    })
+    element.addEventListener('input', () => {
+      updatePreview()
+      markInvalid(element, false)
+    })
+  }
+
+  return {
+    orientation,
+    submit,
+    bindBeta(element) {
+      refs.beta = element
+      bindInput(element, orientation.betaText)
+    },
+    bindOffset(end, axisIndex, element) {
+      const valueText =
+        orientation.member !== undefined && axisIndex >= 0
+          ? millimetreInputText(
+              orientation.local === undefined || orientation.local[end] === undefined
+                ? 0
+                : orientation.local[end][axisIndex],
+            )
+          : ''
+      refs[end][axisIndex] = element
+      bindInput(element, valueText)
+    },
+    bindPreview(end, element) {
+      previews[end] = element
+    },
+    bindStatus(element) {
+      statusElement = element
+    },
+  }
+}
+
+/** β 行：一个度数输入框。 */
+function renderOrientationBetaRow(item, controller) {
+  const orientation = controller.orientation
+  return [
+    h('dt', null, item.label),
+    h(
+      'dd',
+      { class: 'bio-orientation-cell' },
+      h(
+        'span',
+        {
+          class: 'bio-orientation-current',
+          style: ORIENTATION_CURRENT_STYLE,
+          title: t('workbench.properties.orientation.current-value'),
+          dataset: { role: 'orientation-beta-current' },
+        },
+        orientation.betaDisplay,
+      ),
+      h('input', {
+        class: 'bio-orientation-input',
+        style: ORIENTATION_INPUT_STYLE,
+        title: t('workbench.properties.orientation.beta-hint'),
+        dataset: { field: 'orientation-beta' },
+        ref: (element) => controller.bindBeta(element),
+      }),
+      orientation.unavailable === undefined
+        ? null
+        : h(
+            'span',
+            { class: 'bio-orientation-note', style: ORIENTATION_NOTE_STYLE },
+            orientation.unavailable,
+          ),
+    ),
+  ]
+}
+
+/** 偏心行：i / j 各 3 个 mm 输入框 + 换算后的全局值 + 保存。 */
+function renderOrientationOffsetsRow(item, controller) {
+  const orientation = controller.orientation
+  const axisLabels = [
+    t('workbench.properties.orientation.axis-x'),
+    t('workbench.properties.orientation.axis-y'),
+    t('workbench.properties.orientation.axis-z'),
+  ]
+  const endRow = (end) =>
+    h(
+      'div',
+      { class: 'bio-orientation-end', style: ORIENTATION_END_STYLE },
+      h('span', { class: 'bio-orientation-end-label' }, end),
+      ...axisLabels.flatMap((label, index) => [
+        h('span', { class: 'bio-orientation-axis', title: label }, ['x', 'y', 'z'][index]),
+        h('input', {
+          class: 'bio-orientation-input',
+          style: ORIENTATION_INPUT_STYLE,
+          title: label,
+          dataset: { field: `orientation-${end}-${['x', 'y', 'z'][index]}` },
+          ref: (element) => controller.bindOffset(end, index, element),
+        }),
+      ]),
+      h('span', { class: 'bio-orientation-unit' }, 'mm'),
+      h(
+        'span',
+        {
+          class: 'bio-orientation-preview',
+          style: ORIENTATION_PREVIEW_STYLE,
+          dataset: { role: `orientation-global-${end}` },
+          ref: (element) => controller.bindPreview(end, element),
+        },
+        orientation.globalPreview === undefined ? '—' : orientation.globalPreview[end],
+      ),
+    )
+
+  return [
+    h('dt', null, item.label),
+    h(
+      'dd',
+      { class: 'bio-orientation-cell' },
+      h(
+        'div',
+        { class: 'bio-orientation-hint', style: ORIENTATION_HINT_STYLE },
+        t('workbench.properties.orientation.axes-hint'),
+      ),
+      endRow('i'),
+      endRow('j'),
+      h(
+        'div',
+        { class: 'bio-orientation-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-orientation-save',
+            style: ORIENTATION_SAVE_STYLE,
+            dataset: { action: 'save-member-orientation' },
+            onClick: () => {
+              void controller.submit()
+            },
+          },
+          t('workbench.properties.orientation.save'),
+        ),
+        h('span', {
+          class: 'bio-orientation-status',
+          style: 'margin-left:6px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+          dataset: { role: 'orientation-status' },
+          ref: (element) => controller.bindStatus(element),
+        }),
+      ),
+      orientation.nonlinearWarning === undefined
+        ? null
+        : h(
+            'div',
+            { class: 'bio-orientation-warning', dataset: { role: 'orientation-nonlinear' } },
+            orientation.nonlinearWarning,
+          ),
+      orientation.staleNote === undefined
+        ? null
+        : h(
+            'div',
+            { class: 'bio-orientation-note', dataset: { role: 'orientation-stale' } },
+            orientation.staleNote,
+          ),
+    ),
+  ]
 }
 
 /**
@@ -366,8 +911,31 @@ export function buildProperties(view) {
     // 释放（releases）当前**没有文档字段**（见 `DocumentMember` 注释：随 T4 落地），
     // 所以这里不显示"释放"这一行——显示"两端固接"会把"文档里没有这个字段"
     // 说成一个已知事实。
-    rows.push(row('β', member.beta === undefined ? '0°' : toDisplayAngle(member.beta)))
-    rows.push(row(t('workbench.offset'), formatOffsets(member.offsets)))
+    //
+    // β / 偏心：杆件行内可编辑（局部坐标，mm / 度）；板 / 墙**不出现**这两行
+    // ——schema 对它们报 `member-*-on-shell`，显示一个永远不能保存的输入框
+    // 比不显示更糟。
+    const orientation = buildMemberOrientation(view, member)
+    if (orientation !== undefined) {
+      rows.push({
+        label: 'β',
+        value:
+          orientation.unavailable === undefined
+            ? toDisplayAngle(
+                typeof member.beta === 'number' && Number.isFinite(member.beta) ? member.beta : 0,
+              )
+            : '—',
+        edit: 'beta',
+      })
+      rows.push({
+        label: t('workbench.offset'),
+        value:
+          orientation.unavailable === undefined && orientation.local !== undefined
+            ? formatLocalOffsets(orientation.local)
+            : '—',
+        edit: 'offsets',
+      })
+    }
     rows.push(
       row(t('workbench.behavior'), labelFor(MEMBER_BEHAVIOR_LABELS, member.behavior ?? 'structural')),
     )
@@ -394,6 +962,7 @@ export function buildProperties(view) {
       rows,
       highRows,
       moreRows,
+      ...(orientation === undefined ? {} : { orientationEdit: orientation }),
     }
   }
 
@@ -602,6 +1171,36 @@ const MORE_STYLE =
   'margin:8px 0 0;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;' +
   'color:#7d8b9a;font-size:12px;text-align:center;cursor:pointer'
 
+/** β / 偏心行内输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
+const ORIENTATION_INPUT_STYLE =
+  'width:52px;height:20px;margin:0 1px;padding:0 3px;border:1px solid #2c3a48;border-radius:3px;' +
+  'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
+
+/** 「保存」按钮：与「编辑刚度…」同一层级，但更紧凑（行内）。 */
+const ORIENTATION_SAVE_STYLE =
+  'height:22px;padding:0 10px;border:1px solid #2f6b8a;border-radius:3px;' +
+  'background:#173244;color:#cfe9ff;font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
+
+const ORIENTATION_END_STYLE =
+  'display:flex;align-items:center;gap:3px;margin:2px 0;flex-wrap:wrap;' +
+  'font:11.5px ui-sans-serif,system-ui,sans-serif;color:#9fb3c6'
+
+const ORIENTATION_PREVIEW_STYLE =
+  'margin-left:6px;color:#7d8b9a;font:11px ui-monospace,SFMono-Regular,Menlo,monospace'
+
+const ORIENTATION_CURRENT_STYLE =
+  'margin-right:4px;color:#9fb3c6;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
+
+const ORIENTATION_HINT_STYLE =
+  'margin:0 0 3px;color:#7d8b9a;font-size:11px;line-height:1.4'
+
+const ORIENTATION_WARNING_STYLE =
+  'margin:4px 0 0;padding:4px 6px;border:1px solid #7a5a2f;border-radius:3px;' +
+  'background:rgba(40,32,16,.9);color:#ffd9a0;font-size:11px;line-height:1.5'
+
+const ORIENTATION_NOTE_STYLE =
+  'margin:4px 0 0;color:#9fb3c6;font-size:11px;line-height:1.5'
+
 /**
  * 纯函数：视图状态 → 属性面板 vnode。
  *
@@ -617,6 +1216,11 @@ export function renderProperties(view) {
 
   // 紧凑形态只收"前 5 项"；展开把其余行插在下面，高频项始终在最上面。
   const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
+  // β / 偏心是"一组字段一起提交"：每次渲染建一个控制器，供两行的输入框共享。
+  const orientationController =
+    properties.orientationEdit === undefined
+      ? undefined
+      : createOrientationController(properties.orientationEdit, view)
 
   return h(
     'section',
@@ -644,7 +1248,7 @@ export function renderProperties(view) {
         `${warning.code}\n${warning.message}`,
       ),
     ),
-    visibleRows.length === 0 ? null : renderRows(visibleRows),
+    visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
     properties.editLink === undefined
       ? null
       : h(
@@ -663,7 +1267,7 @@ export function renderProperties(view) {
           'div',
           null,
           h('p', { style: SUBHEADING_STYLE }, t('workbench.properties.more')),
-          renderRows(moreRows),
+          renderRows(moreRows, orientationController),
         )
       : null,
     highRows === undefined || moreRows.length === 0
@@ -683,9 +1287,21 @@ export function renderProperties(view) {
   )
 }
 
-/** 属性面板的界面状态：只记"更多属性"是否展开。 */
-function createPropertiesUi(repaint) {
+/** 偏心局部值变化超过这个量（米）就算"按新的局部轴重新解释"（1 nm）。 */
+const ORIENTATION_RECORD_TOLERANCE = 1e-9
+
+/** 属性面板的界面状态："更多属性"是否展开 + 上次提交的局部偏心（会话内）。 */
+export function createPropertiesUi(repaint) {
   let moreExpanded = false
+  /**
+   * memberId → 上次**成功提交**的局部偏心（米）。
+   *
+   * 为什么需要它：文档只存全局偏移，几何 / β 变了以后，同一个全局值在新的
+   * 局部系里是另一组数。界面对"是否变过"的唯一诚实判据是"和上次提交的比"。
+   * 这是会话内记忆，刷新页面后没有基线——此时只显示反算值，不编造提示。
+   */
+  const lastSubmitted = new Map()
+
   return {
     get moreExpanded() {
       return moreExpanded
@@ -693,6 +1309,32 @@ function createPropertiesUi(repaint) {
     toggleMore() {
       moreExpanded = !moreExpanded
       repaint()
+    },
+    rememberOrientation(memberId, local) {
+      if (local === null || typeof local !== 'object') return
+      lastSubmitted.set(memberId, {
+        i: Array.isArray(local.i) ? [...local.i] : [0, 0, 0],
+        j: Array.isArray(local.j) ? [...local.j] : [0, 0, 0],
+      })
+    },
+    /**
+     * 构件几何 / β 变化后，当前反算的局部偏心与上次提交值不一致 → 一句说明。
+     *
+     * 返回 `undefined` = 没有基线 / 没变 / 算不出局部系（父面板不会显示提示，
+     * 也不会把"不知道"说成"没变"）。
+     */
+    orientationNote(member) {
+      const record = lastSubmitted.get(member?.id)
+      if (record === undefined) return undefined
+      const current = memberLocalOffsets(member)
+      if (current === undefined) return undefined
+      const changed = ['i', 'j'].some((end) =>
+        [0, 1, 2].some(
+          (index) =>
+            Math.abs(current[end][index] - record[end][index]) > ORIENTATION_RECORD_TOLERANCE,
+        ),
+      )
+      return changed ? t('workbench.properties.orientation.reinterpreted') : undefined
     },
   }
 }
