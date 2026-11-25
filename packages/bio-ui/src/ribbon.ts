@@ -114,12 +114,17 @@ export interface RibbonCommand {
   readonly title: string | (() => string)
   /**
    * 勾选态（可选）。声明后按钮里**恒定**有一个勾选槽
-   * `<span class="bio-ribbon-check" aria-hidden="true">`，槽宽固定 `1em`：
-   * 勾选只改槽内文字（`✓` / 空串），**不改按钮宽度**，整组按钮不会随点击位移。
+   * `<span class="bio-ribbon-check" aria-hidden="true">`，槽宽固定 `1em`，
+   * 位置在**图标之前**（DOM 顺序 `check → icon → title`）：
+   * 勾选只切槽的 `is-on` class（CSS 画 6px 实心圆点），**不改按钮宽度**，
+   * 整组按钮不会随点击位移。
    *
    * 为什么不再把 `✓ ` 写进标题：标题参与按钮尺寸计算，小按钮宽度自适应，
    * 加/去前缀会让按钮变宽变窄、整组按钮跟着移位（结果视图最明显）。勾选态是
    * 状态而不是文案，应该由独立的、占位恒定的槽表达。
+   *
+   * 圆点用 CSS 画而不是 `✓`/`●` 字形：字形大小随字体与回退字体变化，
+   * 6px 圆在任何字体下都是 6px。
    *
    * 只对普通按钮生效：下拉命令的文字是"选中值"，勾选槽会与它冲突，声明了也
    * 忽略（注册时告警一次）。
@@ -503,11 +508,6 @@ function resolveChecked(entry: CommandEntry, warn: (message: string) => void): b
     }
     return false
   }
-}
-
-/** 勾选槽里的文字：勾选显示 `✓`，未勾选为空串（槽本身的宽度不变）。 */
-function checkedMark(entry: CommandEntry, warn: (message: string) => void): string {
-  return resolveChecked(entry, warn) ? '✓' : ''
 }
 
 /**
@@ -1367,6 +1367,19 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     return button
   }
 
+  /**
+   * 求值勾选态并同步到槽：只切 `is-on` class（CSS 画圆点），不写文字。
+   *
+   * 槽本身仍是 `aria-hidden` 的纯装饰；开关语义交给按钮的 `aria-pressed`，
+   * 读屏才能听到"已按下/未按下"。只在真的变化时写 DOM（refresh 很频繁）。
+   */
+  const syncCheck = (entry: CommandEntry, button: HTMLButtonElement, check: HTMLElement): void => {
+    const on = resolveChecked(entry, warn)
+    check.classList.toggle('is-on', on)
+    const pressed = on ? 'true' : 'false'
+    if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed)
+  }
+
   const createButton = (entry: CommandEntry): HTMLButtonElement => {
     const command = entry.command
     const size: RibbonButtonSize = command.size === 'small' ? 'small' : 'large'
@@ -1399,13 +1412,15 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       button.append(icon, title)
     } else {
       // 勾选槽：声明了 checked 才渲染。槽宽固定（见 RIBBON_STYLES），所以
-      // ✓/空串互换不会改变按钮宽度——这正是"点击不让整组按钮位移"的关键。
+      // 勾选态切换不会改变按钮宽度——这正是"点击不让整组按钮位移"的关键。
+      // DOM 顺序是**槽 → 图标 → 文字**：圆点（CSS 画的 6px 实心点）出现在
+      // 图标左侧/之前，而不是夹在图标与文字之间。
       const check = doc.createElement('span')
       check.className = 'bio-ribbon-check'
       check.setAttribute('aria-hidden', 'true')
-      check.textContent = checkedMark(entry, warn)
       entry.check = check
-      button.append(icon, check, title)
+      button.append(check, icon, title)
+      syncCheck(entry, button, check)
     }
     button.addEventListener('click', () => handleClick(entry))
     applyButtonState(entry, button)
@@ -1816,16 +1831,13 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       const button = entry.button
       if (button === null) continue
       // 动态标题（"显示模式：点线"）与勾选槽都在这里生效：只在文字真的变了
-      // 才写 DOM，避免每次 refresh 都触发布局。**不重建按钮**——勾选只改槽内
-      // 文字，槽宽恒定，按钮宽度不变。
+      // 才写 DOM，避免每次 refresh 都触发布局。**不重建按钮**——勾选只切槽的
+      // `is-on` class（圆点由 CSS 画），槽宽恒定，按钮宽度不变。
       const next = resolveTitle(entry.command, entry.id, warn)
       const label = entry.label
       if (label !== null && label.textContent !== next) label.textContent = next
       const check = entry.check
-      if (check !== null) {
-        const mark = checkedMark(entry, warn)
-        if (check.textContent !== mark) check.textContent = mark
-      }
+      if (check !== null) syncCheck(entry, button, check)
       applyButtonState(entry, button)
     }
   }
@@ -2121,8 +2133,8 @@ export const RIBBON_STYLES = `
   flex-direction: column;
   gap: 4px;
   padding: 2px;
-  /* 大按钮的勾选槽绝对定位到左上角（见 .bio-ribbon-check）：56×70 的空间
-   * 已经被"图标 22 + 间隙 + 文字"占满，再加一行会把标签挤出按钮。 */
+  /* 大按钮的勾选槽绝对定位到图标左上角（见 .bio-ribbon-check）：56×70 的
+   * 空间已经被"图标 22 + 间隙 + 文字"占满，再加一行会把标签挤出按钮。 */
   position: relative;
 }
 
@@ -2163,11 +2175,15 @@ export const RIBBON_STYLES = `
   line-height: 1;
 }
 
-/* 勾选槽：**恒定占位**，✓/空串只换文字、不换宽度。
+/* 勾选槽：**恒定占位**，只切圆点可见性、不换宽度。
  *
  * 宽度必须是 1em（不是内容宽度、不是 0）：小按钮宽度自适应，槽宽一旦随
- * 勾选态变化，点击就会让本按钮甚至整组按钮位移——这正是本次修复要消灭的问题。
- * 槽放在图标与文字之间，与原先“✓ 前缀在文字前”的视觉顺序一致。 */
+ * 勾选态变化，点击就会让本按钮甚至整组按钮位移——这正是 p60 修复要消灭的问题。
+ * 槽在 DOM 里位于**图标之前**（check → icon → title），圆点因此出现在图标左侧。
+ *
+ * 圆点用 CSS 的 ::before 画（6px 圆、border-radius:50%），不用 ✓/● 字形：
+ * 字形大小随字体与回退字体变化，CSS 圆在任何字体下都是 6px。未勾选时
+ * opacity:0——槽仍占满同样的 1em，所以宽度不变。 */
 .bio-ribbon-check {
   flex: none;
   display: inline-flex;
@@ -2178,13 +2194,26 @@ export const RIBBON_STYLES = `
   color: var(--bio-ribbon-accent);
 }
 
-/* 大按钮（56×70）没有多余的高度：勾选槽改为绝对定位的左上角角标。
+.bio-ribbon-check::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bio-ribbon-accent);
+  opacity: 0;
+}
+
+.bio-ribbon-check.is-on::before {
+  opacity: 1;
+}
+
+/* 大按钮（56×70）没有多余的高度：勾选槽改为绝对定位在**图标左上角**。
  * 绝对定位不参与 flex 排版，标签的 max-width: 52px 预算不会被压缩，
- * 因此不会出现“弯矩…”那种截断。 */
+ * 因此不会出现“弯矩…”那种截断。6px 圆点在 1em 槽里居中，视觉上先于图标。 */
 .bio-shell-ribbon-button.is-large .bio-ribbon-check {
   position: absolute;
   top: 2px;
-  left: 3px;
+  left: 8px;
   height: 1em;
   line-height: 1;
 }
