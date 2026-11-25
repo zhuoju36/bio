@@ -288,6 +288,28 @@ export const workbenchMessages = {
     'workbench.poisson-ratio': '泊松比 ν',
     'workbench.thermal-expansion': '线膨胀系数 αT',
     'workbench.offset': '偏心',
+    // ── 构件 β / 端部偏心：局部坐标行内编辑 ─────────────────────────
+    // β / mm / ° / i / j 是符号，不翻译。
+    'workbench.properties.orientation.beta-hint': '绕构件自身轴转角（度；右手定则，正方向 i→j）',
+    'workbench.properties.orientation.current-value': '文档中的当前值（只读）；右侧输入框是待保存的新值',
+    'workbench.properties.orientation.axis-x': '沿轴 x（i→j）',
+    'workbench.properties.orientation.axis-y': '截面横向 y',
+    'workbench.properties.orientation.axis-z': '截面竖向 z',
+    'workbench.properties.orientation.axes-hint': '局部坐标（相对构件局部轴）：x 沿轴 i→j，y 截面横向，z 截面竖向',
+    'workbench.properties.orientation.global-preview': '全局：X {x} / Y {y} / Z {z} m',
+    'workbench.properties.orientation.save': '保存',
+    'workbench.properties.orientation.invalid-beta': 'β 必须是度数（有限数值）；空值不会当作 0。',
+    'workbench.properties.orientation.invalid-offset': '偏心 {end} 端 {axis} 必须是有限数值（mm）；空值不会当作 0。',
+    'workbench.properties.orientation.nonlinear-beta': '当前为几何非线性分析（或弧长法）：β ≠ 0 会派生 Iyz ≠ 0，共旋单元不支持。请改用线性分析，或把 β 取 0。',
+    'workbench.properties.orientation.nonlinear-offsets': '当前为几何非线性分析（或弧长法）：共旋单元不支持端部刚臂偏移。请在偏移点建节点，或改用线性分析。',
+    'workbench.properties.orientation.nonlinear-warning': '几何非线性（或弧长法）下 β / 偏心不可用：共旋单元不支持 Iyz 耦合与端部刚臂；保存会被阻止。',
+    'workbench.properties.orientation.unchanged': '没有改动。',
+    'workbench.properties.orientation.saved': '已保存。',
+    'workbench.properties.orientation.no-fetch': '当前环境没有 fetch，无法保存构件 β / 偏心。',
+    'workbench.properties.orientation.network-error': '保存失败（网络错误）：{message}',
+    'workbench.properties.orientation.http-error': '保存被拒绝（HTTP {status}），但服务端没有给出可读原因。',
+    'workbench.properties.orientation.unavailable': '构件几何异常，算不出局部系：请先修正端点坐标。',
+    'workbench.properties.orientation.reinterpreted': '构件几何或 β 已变化：偏心按当前局部轴重新解释（文档里的全局偏移未变）。',
     'workbench.behavior': '行为',
     'workbench.coordinates': '坐标',
     'workbench.node-members': '关联构件',
@@ -1330,6 +1352,27 @@ export const workbenchMessages = {
     'workbench.poisson-ratio': "Poisson's ratio ν", // needs-review
     'workbench.thermal-expansion': 'Thermal expansion coefficient αT', // needs-review
     'workbench.offset': 'Offset', // needs-review
+    // ── member β / end offsets: local-coordinate inline editing ──────
+    'workbench.properties.orientation.beta-hint': 'Rotation about the member axis (degrees; right-hand rule, positive i→j)', // needs-review
+    'workbench.properties.orientation.current-value': 'Current value in the document (read-only); the input on the right is the draft to save', // needs-review
+    'workbench.properties.orientation.axis-x': 'Axis x (i→j)', // needs-review
+    'workbench.properties.orientation.axis-y': 'Section transverse y', // needs-review
+    'workbench.properties.orientation.axis-z': 'Section vertical z', // needs-review
+    'workbench.properties.orientation.axes-hint': 'Local coordinates (relative to the member local axes): x along i→j, y section transverse, z section vertical', // needs-review
+    'workbench.properties.orientation.global-preview': 'Global: X {x} / Y {y} / Z {z} m', // needs-review
+    'workbench.properties.orientation.save': 'Save', // needs-review
+    'workbench.properties.orientation.invalid-beta': 'β must be a number in degrees; a blank value is not treated as 0.', // needs-review
+    'workbench.properties.orientation.invalid-offset': 'Offset end {end} {axis} must be a finite number (mm); a blank value is not treated as 0.', // needs-review
+    'workbench.properties.orientation.nonlinear-beta': 'The current analysis is geometrically nonlinear (or arc-length): β ≠ 0 derives Iyz ≠ 0, which corotational elements do not support. Use linear analysis or set β to 0.', // needs-review
+    'workbench.properties.orientation.nonlinear-offsets': 'The current analysis is geometrically nonlinear (or arc-length): corotational elements do not support end rigid offsets. Place a node at the offset point, or use linear analysis.', // needs-review
+    'workbench.properties.orientation.nonlinear-warning': 'β / offsets are unavailable under geometrically nonlinear (or arc-length) analysis: corotational elements do not support Iyz coupling or end rigid offsets; saving is blocked.', // needs-review
+    'workbench.properties.orientation.unchanged': 'No changes.', // needs-review
+    'workbench.properties.orientation.saved': 'Saved.', // needs-review
+    'workbench.properties.orientation.no-fetch': 'This environment has no fetch, so the member β / offsets cannot be saved.', // needs-review
+    'workbench.properties.orientation.network-error': 'Save failed (network error): {message}', // needs-review
+    'workbench.properties.orientation.http-error': 'Save was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
+    'workbench.properties.orientation.unavailable': 'Invalid member geometry: the local frame cannot be computed. Fix the endpoint coordinates first.', // needs-review
+    'workbench.properties.orientation.reinterpreted': 'Member geometry or β has changed: the offsets are reinterpreted in the current local axes (the global offsets in the document are unchanged).', // needs-review
     'workbench.behavior': 'Behavior', // needs-review
     'workbench.coordinates': 'Coordinates', // needs-review
     'workbench.node-members': 'Connected members', // needs-review
