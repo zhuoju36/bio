@@ -182,8 +182,27 @@ function blockedResult(action) {
  * 给工作台数据源套上模型锁：锁定期间**所有写方法直接返回失败**，原方法一次
  * 都不调用（因此不会发出任何写请求）。
  *
- * 为什么用 Proxy 而不是复制对象：数据源的 `stale` / `analysisBlocked` 是
- * getter，展开会冻结成快照；Proxy 只拦截方法读取，其它属性原样透传。
+ * ## 为什么是**普通对象包装**，不是 `new Proxy`
+ *
+ * 桥接源（`examples/bio-demo-web/public/struct-workbench-bridge.js`）用
+ * `Object.defineProperties` 挂 `generate` / `previewGeneration` / `undo`，
+ * 而 `defineProperty` 的 `writable` / `configurable` 默认都是 `false`。Proxy 的
+ * `get` 陷阱对"非可配置、只读的数据属性"有一条强制不变量：**必须返回属性的
+ * 原值**（不能是包装函数）。于是读 `source.generate` 直接抛
+ * `TypeError: 'get' on proxy: property 'generate' is a read-only and
+ * non-configurable data property ...`——「轴网生成」命令在任何工作区都打不开
+ * 对话框。改由普通对象逐属性复制描述符即可：包装对象是**另一份新对象**，
+ * 它的属性怎么定义不受原对象描述符约束，同时还能做到：
+ *
+ *  - **getter/setter 转发原对象**：`stale` / `analysisBlocked` /
+ *    `derivationFingerprint` 每次读都现算，不会冻成打开那一刻的快照；
+ *  - **写方法做成访问器**：锁定时返回守卫函数、解锁时返回原函数（解锁后
+ *    身份就是原函数本身，调用语义不变）；
+ *  - 只读方法、事件订阅等其余数据属性原样复制描述符，可枚举性保持不变。
+ *
+ * 注意：写方法的守卫只在**从包装对象现读**时生效。调用方必须像现有客户端
+ * 代码那样在调用点读 `source.generate(...)`，不要先在解锁时把函数引用缓存
+ * 起来再跨锁使用——那等于绕过兜底闸门（显式入口检查仍会拦住界面操作）。
  *
  * 只在**写方法**上包一层；读方法（`document` / `definitions` / `reload` /
  * `previewGeneration` 等）不受影响——查看与求解在锁定期间照常。
@@ -194,36 +213,75 @@ function blockedResult(action) {
  */
 export function withModelLock(source, options = {}) {
   if (source === null || source === undefined) return source
-  // 数据源在契约里是对象；函数原样返回（包装可调用对象需要 `apply` 陷阱，
+  // 数据源在契约里是对象；函数原样返回（包装可调用对象需要额外处理 `apply`，
   // 当前没有这种数据源，不为想象中的形态增加复杂度）。
   if (typeof source !== 'object') return source
   const isLocked = typeof options.isLocked === 'function' ? options.isLocked : () => false
-  /** 同一个方法只建一个包装（保持引用稳定，重复读取不产生新函数）。 */
-  const wrappers = new Map()
+  /** 同一个方法只建一个守卫（保持引用稳定，重复读取不产生新函数）。 */
+  const guards = new Map()
 
-  return new Proxy(source, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver)
-      if (typeof value !== 'function') return value
-      if (typeof property !== 'string' || !Object.hasOwn(WRITE_METHOD_ACTIONS, property)) {
-        return value
+  const guardFor = (method) => {
+    const cached = guards.get(method)
+    if (cached !== undefined) return cached
+    const guard = async (...args) => {
+      const action = actionOfWrite(method, args[0])
+      if (!canEditModel({ locked: isLocked() === true }, action)) {
+        return blockedResult(action)
       }
-      const cached = wrappers.get(property)
-      if (cached !== undefined) return cached
-      const wrapper = async (...args) => {
-        const action = actionOfWrite(property, args[0])
-        if (!canEditModel({ locked: isLocked() === true }, action)) {
-          return blockedResult(action)
-        }
-        // 现取方法：数据源可能被重连替换，缓存旧函数会把写入发到旧实例上。
-        const current = Reflect.get(target, property)
-        if (typeof current !== 'function') return blockedResult(action)
-        return Reflect.apply(current, target, args)
-      }
-      wrappers.set(property, wrapper)
-      return wrapper
-    },
-  })
+      // 现取方法：数据源可能被重连替换，缓存旧函数会把写入发到旧实例上。
+      const current = source[method]
+      if (typeof current !== 'function') return blockedResult(action)
+      return Reflect.apply(current, source, args)
+    }
+    guards.set(method, guard)
+    return guard
+  }
+
+  const wrapper = {}
+  for (const key of Reflect.ownKeys(source)) {
+    const descriptor = Object.getOwnPropertyDescriptor(source, key)
+    if (descriptor === undefined) continue
+
+    const writeMethod =
+      typeof key === 'string' &&
+      Object.hasOwn(WRITE_METHOD_ACTIONS, key) &&
+      ('value' in descriptor ? typeof descriptor.value === 'function' : true)
+    if (writeMethod) {
+      // 每次读取决定返回守卫还是原函数；属性本身是访问器，所以这里永远不会
+      // 把源上的"非可配置只读数据属性"换成别的值（Proxy 不变量正是在此被违反）。
+      Object.defineProperty(wrapper, key, {
+        get() {
+          const value = source[key]
+          if (typeof value !== 'function') return value
+          return isLocked() === true ? guardFor(key) : value
+        },
+        set(value) {
+          // 与 Proxy 默认 set 转发一致：写回原对象（原属性只读时同样会失败）。
+          source[key] = value
+        },
+        enumerable: descriptor.enumerable === true,
+        configurable: descriptor.configurable === true,
+      })
+      continue
+    }
+
+    if (!('value' in descriptor)) {
+      // 访问器逐次转发到原对象：`stale` / `analysisBlocked` 必须实时读快照，
+      // 复制求值结果会把它冻成打开那一刻的值（这正是当初用 Proxy 的原因）。
+      Object.defineProperty(wrapper, key, {
+        get: descriptor.get === undefined ? undefined : () => descriptor.get.call(source),
+        set:
+          descriptor.set === undefined ? undefined : (value) => descriptor.set.call(source, value),
+        enumerable: descriptor.enumerable === true,
+        configurable: descriptor.configurable === true,
+      })
+      continue
+    }
+
+    // 普通数据属性（读方法、事件订阅等）原样复制描述符。
+    Object.defineProperty(wrapper, key, descriptor)
+  }
+  return wrapper
 }
 
 /* ─────────────── 功能区命令 ─────────────── */

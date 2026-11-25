@@ -135,3 +135,14 @@ network **0 次 `/api/solve`**、`/api/state` 只发 1 次（宿主 open 与视�
 3 次、还会重复 open+求解，且求解尾巴 63–109 s 已消失。截图 01 原始模型、
 02 首屏网络摘要（`/api/solve × 0`）、03 求解指路 toast、04 求解后锁定 + 变形；
 另存 05 网架原始模型整页。明细见验收文档。
+
+`p78-*.png` + `p78-lock-proxy.md` + `p78-acceptance.mjs` + `p78-verify-log.txt` ——
+「模型锁 × 轴网生成」的 Proxy 不变量修复验收（分支 `fix-lock-proxy`，端口 5167）：
+桥接源用 `Object.defineProperties` 挂 `generate` / `previewGeneration` / `undo`
+（默认 non-writable、non-configurable），`withModelLock` 的 Proxy `get` 返回守卫
+函数违反"非可配置只读数据属性必须返回原值"的不变量，读 `source.generate` 抛
+TypeError、「轴网生成」对话框打不开（`a9aa5b7` 引入模型锁时触发）。改为逐属性
+复制描述符的普通对象包装（getter/setter 转发、写方法锁定时返回守卫/解锁透传原
+函数）后：未锁定点「轴网生成」对话框打开、预演 200；锁定态对话框中的「生成」被
+兜底闸门拦住并显示解锁路径、零 `POST /api/struct/generate`；解锁后对话框仍正常
+打开。24 / 24 项通过，控制台 0 error。明细见验收文档。

@@ -447,6 +447,109 @@ test('withModelLock：空数据源原样返回，创建包装不抛异常', () =
   assert.equal(withModelLock(fn), fn)
 })
 
+test('withModelLock：非可配置只读 generate（桥接 defineProperties 形状）可读取、锁定被拦、解锁可用', async () => {
+  const calls = []
+  const raw = {
+    document: () => ({ guid: 'doc-1' }),
+    previewGeneration: async () => ({ ok: true, preview: { members: 4 } }),
+  }
+  // 桥接源挂 generate 的真实形状：`writable` / `configurable` 默认 false。
+  // 旧实现用 Proxy，get 陷阱返回包装函数会违反"非可配置只读数据属性必须返回
+  // 原值"的不变量，读 `guarded.generate` 就抛 TypeError（P78 的既有 bug）。
+  Object.defineProperty(raw, 'generate', {
+    value: async (options) => {
+      calls.push(options)
+      return { ok: true }
+    },
+    writable: false,
+    configurable: false,
+    enumerable: true,
+  })
+  let locked = true
+  const guarded = withModelLock(raw, { isLocked: () => locked })
+
+  assert.doesNotThrow(() => guarded.generate, '读 generate 不能触发 Proxy 不变量 TypeError')
+  assert.equal(typeof guarded.generate, 'function')
+  assert.equal(
+    Object.getOwnPropertyDescriptor(guarded, 'generate')?.enumerable,
+    true,
+    '可枚举性要与源一致（功能区/对话框按方法存在性判断能力）',
+  )
+
+  const blocked = await guarded.generate({ kind: 'grid' })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.code, 'model-locked')
+  assert.match(blocked.error.message, /参数化生成/)
+  assert.deepEqual(calls, [], '锁定期间原 generate 一次都不能调用')
+
+  locked = false
+  assert.equal(guarded.generate, raw.generate, '解锁后应透传原函数')
+  assert.deepEqual(await guarded.generate({ kind: 'grid' }), { ok: true })
+  assert.deepEqual(calls, [{ kind: 'grid' }])
+})
+
+test('withModelLock：桥接源三个 defineProperties 方法锁/解锁来回切换仍可用，getter 保持实时', async () => {
+  const calls = []
+  const raw = { _stale: false, document: () => ({ guid: 'doc-1' }) }
+  Object.defineProperties(raw, {
+    generate: {
+      value: async () => {
+        calls.push('generate')
+        return { ok: true }
+      },
+      enumerable: true,
+    },
+    undo: {
+      value: async () => {
+        calls.push('undo')
+        return { ok: true }
+      },
+      enumerable: true,
+    },
+    previewGeneration: {
+      value: async () => ({ ok: true, preview: {} }),
+      enumerable: true,
+    },
+    // 访问器用 `this` 读原对象，确保包装层确实把 get/set 转发回源，而不是复制值。
+    stale: {
+      get() {
+        return this._stale
+      },
+      set(value) {
+        this._stale = value
+      },
+      enumerable: true,
+      configurable: true,
+    },
+  })
+  let locked = true
+  const guarded = withModelLock(raw, { isLocked: () => locked })
+
+  for (let round = 1; round <= 3; round += 1) {
+    locked = true
+    const generated = await guarded.generate()
+    assert.equal(generated.ok, false, `第 ${round} 轮锁定应拦住 generate`)
+    const undone = await guarded.undo()
+    assert.equal(undone.ok, false, `第 ${round} 轮锁定应拦住 undo`)
+    assert.deepEqual(
+      await guarded.previewGeneration(),
+      { ok: true, preview: {} },
+      '预览是只读方法，锁定期间照常可用',
+    )
+
+    locked = false
+    assert.deepEqual(await guarded.generate(), { ok: true }, `第 ${round} 轮解锁后 generate 应可用`)
+    assert.deepEqual(await guarded.undo(), { ok: true }, `第 ${round} 轮解锁后 undo 应可用`)
+
+    raw._stale = !raw._stale
+    assert.equal(guarded.stale, raw._stale, 'getter 必须实时读原对象，不能冻结成快照')
+  }
+  assert.deepEqual(calls, ['generate', 'undo', 'generate', 'undo', 'generate', 'undo'])
+
+  guarded.stale = false
+  assert.equal(raw._stale, false, 'setter 应转发到原对象')
+})
+
 test('submitMemberOrientation：锁定时零 fetch，并给出解锁路径', async () => {
   let fetches = 0
   const view = {
