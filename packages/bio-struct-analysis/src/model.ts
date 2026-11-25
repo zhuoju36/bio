@@ -16,6 +16,7 @@ import type {
   CaseType,
   DocumentLoadCombination,
   SpectrumCombineOptions,
+  TimeSeriesPoint,
 } from './document.ts'
 
 /**
@@ -182,16 +183,17 @@ export interface LoadEntry {
  * 时程分析的荷载必须给出时间历程，否则"动力分析"只剩一个常量外载，
  * 解出来的是静力题的暂态过程。
  *
- * 三种时程由内核 `TimeSeries` 原样定义（`femrs/crates/fem-core/src/transient.rs`）：
+ * 四种时程由内核 `TimeSeries` 原样定义（`femrs/crates/fem-core/src/transient.rs`）：
  *
  * | `kind` | 含义 | 用到哪些字段 |
  * |---|---|---|
  * | `const` | 常量 `a` | `a` |
  * | `linear` | `a + b·t` | `a`、`b`（缺省 0） |
  * | `trig` | `a·sin(2πt/b + c)` | `a`、`b`（周期，必须 > 0）、`c`（相位，缺省 0） |
+ * | `table` | 离散表格（线性插值、区间外取端点值） | `points` |
  *
  * 正负号沿用 {@link LoadEntry}：沿自由度正向为正。
- * 单位随自由度：平动为 N、转动为 N·m。
+ * 单位随自由度：平动为 N、转动为 N·m（表格点 `a` 同）。
  */
 export interface TimeSeriesLoad {
   /** 作用的结点编号。 */
@@ -199,17 +201,55 @@ export interface TimeSeriesLoad {
   /** 作用的自由度序号，从 0 开始。 */
   readonly dof: number
   /** 时程类型。 */
-  readonly kind: 'const' | 'linear' | 'trig'
+  readonly kind: 'const' | 'linear' | 'trig' | 'table'
   /**
    * `const` 的值 / `linear` 的初值 / `trig` 的幅值。
    *
+   * 闭式波形必填；`table` 缺省（用 {@link points}）。
    * 必须有限；`NaN` / `Infinity` 会让整条时程结果变成 NaN，内核不会报错。
    */
-  readonly a: number
+  readonly a?: number
   /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
   readonly b?: number
   /** `trig` 的相位（rad）；缺省 0。 */
   readonly c?: number
+  /**
+   * 表格采样点（`kind: 'table'`；单位同 {@link a}：N / N·m）。
+   *
+   * 派生负责校验并规范化（≥ 2 点、时间严格递增、≤ 10000 点）；
+   * IR 校验会再查一次，因为 IR 可能由调用方手写。
+   */
+  readonly points?: readonly TimeSeriesPoint[]
+}
+
+/**
+ * 地面运动（基底加速度，一致激励；ADR-0026 §②）。
+ *
+ * 求解时每个时间步的荷载向量是
+ *
+ * ```text
+ * f_eff(t) = f_nodal(t) − M · r · a_g(t)
+ * ```
+ *
+ * 由派生从文档工况的 `spec.groundMotion` 转写而来；缺省 = 没有地面运动，
+ * 适配层**不调用**任何地面运动入口（既有行为逐位不变）。
+ *
+ * ⚠️ 单位：`a` / `points[].a` 是**基底加速度 m/s²**，与 {@link TimeSeriesLoad.a}
+ * 的 N / N·m 不同。`dof` 是激励方向，适配层映射成内核的 `comp: 0|1|2`。
+ */
+export interface GroundMotionLoad {
+  /** 激励方向：只允许平动（转动地面运动没有工程含义）。 */
+  readonly dof: 'UX' | 'UY' | 'UZ'
+  /** 时程类型，与 {@link TimeSeriesLoad.kind} 同一套语义。 */
+  readonly kind: 'const' | 'linear' | 'trig' | 'table'
+  /** 闭式波形的幅值（**m/s²**）。`table` 缺省。 */
+  readonly a?: number
+  /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
+  readonly b?: number
+  /** `trig` 的相位（rad）；缺省 0。 */
+  readonly c?: number
+  /** 表格采样点（`kind: 'table'`；`a` 的单位是 m/s²）。 */
+  readonly points?: readonly TimeSeriesPoint[]
 }
 
 /**
@@ -414,6 +454,14 @@ export interface LoadCase {
    * （时程分析只认时程序列，静态值被忽略）——绝不静默把两者相加。
    */
   readonly timeSeries?: readonly TimeSeriesLoad[]
+  /**
+   * **地面运动**（基底加速度时程）；只在 `type: 'time-history'` 的工况上使用。
+   *
+   * 与 {@link timeSeries} **同时生效**（`f_eff = f_nodal − M·r·a_g`），因此
+   * 只有地面运动、没有结点力时程也是合法的地震工况。缺省 = 没有地面运动，
+   * 适配层不调用任何地面运动入口（既有运动方程的右端项逐位不变）。
+   */
+  readonly groundMotion?: GroundMotionLoad
   /**
    * 自重系数。
    *

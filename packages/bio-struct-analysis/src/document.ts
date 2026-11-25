@@ -1381,19 +1381,43 @@ export interface LoadPatternRef {
 }
 
 /**
+ * 表格波形的一个采样点（ADR-0026 §①）。
+ *
+ * - `t` 严格递增，单位 **s**；
+ * - `a` 的单位取决于用途：结点力时程是 **N / N·m**（随自由度），
+ *   地面运动是 **m/s²**。两者都按 SI 原样交给内核，派生/适配层不换单位。
+ */
+export interface TimeSeriesPoint {
+  readonly t: number
+  readonly a: number
+}
+
+/**
  * 时间序列荷载的时程类型。
  *
- * 三种时程由内核 `TimeSeries` 原样定义（`femrs/crates/fem-core/src/transient.rs`）：
+ * 四种时程由内核 `TimeSeries` 原样定义（`femrs/crates/fem-core/src/transient.rs`）：
  *
  * | `kind` | 含义 | 用到哪些字段 |
  * |---|---|---|
  * | `const` | 常量 `a` | `a` |
  * | `linear` | `a + b·t` | `a`、`b`（缺省 0） |
  * | `trig` | `a·sin(2πt/b + c)` | `a`、`b`（周期，必须 > 0）、`c`（相位，缺省 0） |
+ * | `table` | 离散表格，线性插值、区间外取端点值 | `points`（≥ 2 点，时间严格递增） |
+ *
+ * `table` **不看 `a` / `b` / `c`**：混填会被校验与派生显式拒绝（ADR-0026 §①）。
  */
-export const TIME_SERIES_KINDS = ['const', 'linear', 'trig'] as const
+export const TIME_SERIES_KINDS = ['const', 'linear', 'trig', 'table'] as const
 
 export type TimeSeriesKind = (typeof TIME_SERIES_KINDS)[number]
+
+/**
+ * 表格波形的点数上限。
+ *
+ * 表格逐点跨 wasm 边界传给内核，点数直接决定传参成本；首版取 **10,000** 点
+ * （ADR-0026「后果」）。超出时校验器**显式拒绝并提示重采样**，而不是截断——
+ * 截断会让分析窗内的一段波形静默变成别的东西。
+ */
+export const MAX_TIME_SERIES_POINTS = 10_000
 
 /**
  * 运行时值是否是已登记的时程类型（外部文档的 `kind` 不受类型约束）。
@@ -1461,13 +1485,81 @@ export interface DocumentTimeSeriesLoad {
   /**
    * `const` 的值 / `linear` 的初值 / `trig` 的幅值（N 或 N·m，随自由度）。
    *
+   * **闭式波形（const / linear / trig）必填**；`table` 不看它（用 {@link points}）。
    * 必须有限；`NaN` / `Infinity` 会让整条时程历史变成 NaN，内核不会报错。
    */
-  readonly a: number
+  readonly a?: number
   /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
   readonly b?: number
   /** `trig` 的相位（rad）；缺省 0。 */
   readonly c?: number
+  /**
+   * 表格波形的采样点（**仅 `kind: 'table'` 使用**）。
+   *
+   * 至少 2 点、时间严格递增、至多 {@link MAX_TIME_SERIES_POINTS} 点；
+   * 内核对区间外取端点值（不外推，ADR-0026 §①）。
+   */
+  readonly points?: readonly TimeSeriesPoint[]
+}
+
+/**
+ * 地面运动只允许**平动**方向（ADR-0026 §②）。
+ *
+ * 转动地面运动没有工程含义，内核显式拒绝，文档层同样显式拒绝，
+ * 不让用户在"能存盘但算不了"的状态里猜。
+ */
+export const GROUND_MOTION_DOFS = ['UX', 'UY', 'UZ'] as const
+
+export type GroundMotionDof = (typeof GROUND_MOTION_DOFS)[number]
+
+/** 运行时值是否是合法的地面运动方向（外部文档的 `dof` 不受类型约束）。 */
+export function isGroundMotionDof(value: unknown): value is GroundMotionDof {
+  return typeof value === 'string' && (GROUND_MOTION_DOFS as readonly string[]).includes(value)
+}
+
+/**
+ * 文档层的**地面运动**（基底加速度时程，一致激励；ADR-0026 §②）。
+ *
+ * ## 语义
+ *
+ * 每个时间步的荷载向量是
+ *
+ * ```text
+ * f_eff(t) = f_nodal(t) − M · r · a_g(t)
+ * ```
+ *
+ * 即"结点力时程"与"地面运动"**同时生效**（荷载是外力、地面运动是惯性效应，
+ * 二者含义不同，不互斥）。`dof` 是激励方向（UX/UY/UZ），`r` 是该方向平动
+ * 自由度为 1 的影响向量。
+ *
+ * ## 单位（很容易混）
+ *
+ * `a` / `points[].a` 是**基底加速度**，单位 **m/s²**；
+ * 与结点力时程的 **N / N·m** 不是一回事。派生原样转写（SI），
+ * 不在这里乘质量、也不做任何换算——`−M·r·a_g` 由内核用求解器实际使用的
+ * 质量矩阵完成。
+ *
+ * ## 质量
+ *
+ * 需要质量矩阵（材料密度）。**校验期不拦无密度**（材料可能稍后补），
+ * 由派生/求解期给出与内核同口径的显式错误。
+ *
+ * 波形与 {@link DocumentTimeSeriesLoad} 同一套 `kind` 与参数规则：
+ * 闭式用 `a`（+ `b` / `c`），表格用 `points` 且不看 `a` / `b` / `c`。
+ */
+export interface DocumentGroundMotion {
+  /** 激励方向：只允许平动（{@link GROUND_MOTION_DOFS}）。 */
+  readonly dof: GroundMotionDof
+  /** 时程类型；语义与单位约定见 {@link TIME_SERIES_KINDS}。 */
+  readonly kind: TimeSeriesKind
+  /** 闭式波形的幅值（**m/s²**）。`table` 不看它。 */
+  readonly a?: number
+  /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
+  readonly b?: number
+  /** `trig` 的相位（rad）；缺省 0。 */
+  readonly c?: number
+  /** 表格波形的采样点（**仅 `kind: 'table'`**；`a` 的单位是 m/s²）。 */
+  readonly points?: readonly TimeSeriesPoint[]
 }
 
 /**
@@ -1805,6 +1897,16 @@ export interface TimeHistoryCaseSpec {
   readonly rayleigh?: readonly [number, number]
   /** 结点时间序列荷载（时程分析的外载）。 */
   readonly loads?: readonly DocumentTimeSeriesLoad[]
+  /**
+   * 基底加速度时程（地面运动，一致激励；ADR-0026 §②）。
+   *
+   * 与 {@link loads} **同时生效**：`f_eff(t) = f_nodal(t) − M·r·a_g(t)`。
+   * 因此"只给地面运动、不给结点力"是合法的地震工况；反过来只给结点力
+   * 也仍是既有的时程行为。缺省 = 没有地面运动，求解结果与引入该字段前**逐位一致**。
+   *
+   * ⚠️ `a` / `points[].a` 的单位是 **m/s²**（基底加速度），不是 N / N·m。
+   */
+  readonly groundMotion?: DocumentGroundMotion
 }
 
 /**

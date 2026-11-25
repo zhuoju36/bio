@@ -825,12 +825,48 @@ export interface FemrsModel {
    */
   addPattern(node: number, comp: number, kind: string, a: number, b: number, c: number): void
   /**
+   * 添加**表格时程荷载**（ADR-0026 §①）；对应内核 `femmodel_addPatternTable`。
+   *
+   * `times` / `values` 长度相等、`times` 严格递增；求值为线性插值、区间外取
+   * 端点值（不外推、不报错）。与 {@link addPattern} 一样是**叠加**的模型级模式。
+   *
+   * 长度不等、时间非递增、少于 2 点、含 NaN 时内核返回 `INVALID_MODEL`；
+   * 适配层**不改写**这段文本（用户看到的是内核对同一份数据的判定）。
+   */
+  addPatternTable(
+    node: number,
+    comp: number,
+    times: Float64Array | number[],
+    values: Float64Array | number[],
+  ): void
+  /**
+   * 设置**地面运动**（基底加速度，一致激励；ADR-0026 §②）。
+   *
+   * `comp` 是激励方向 0/1/2（UX/UY/UZ，转动由内核显式拒绝），`kind` 与
+   * `addPattern` 同一套 `"const"` / `"linear"` / `"trig"`。求解时每个时间步的
+   * 荷载向量是 `f_eff(t) = f_nodal(t) − M·r·a_g(t)`，与结点力时程**同时生效**。
+   *
+   * 需要质量矩阵：模型没有材料密度时内核返回 `INVALID_MODEL`（不会当 0 静默算）。
+   */
+  setGroundMotion(comp: number, kind: string, a: number, b: number, c: number): void
+  /**
+   * 设置**表格地面运动**（真实地震波）；对应内核 `femmodel_setGroundMotionTable`。
+   *
+   * 表格语义与 {@link addPatternTable} 相同（线性插值、区间外取端点值）。
+   */
+  setGroundMotionTable(
+    comp: number,
+    times: Float64Array | number[],
+    values: Float64Array | number[],
+  ): void
+  /**
    * **瞬态动力分析**（Newmark-β 平均加速度法 + Rayleigh 阻尼）；
    * 对应内核 `solve_transient_js`（JS 名 `solveTransient`）。
    *
    * 求解 `M ü + C u̇ + K u = F(t)`，`C = rayleighMass·M + rayleighStiffness·K`。
-   * 初位移与初速度均为 0（内核不提供初值入口），外载来自先前 `addPattern`
-   * 添加的时间序列荷载；单元荷载与 `addLoad` 的静力荷载**不参与**。
+   * 初位移与初速度均为 0（内核不提供初值入口），外载来自先前 `addPattern` /
+   * `addPatternTable` 添加的时间序列荷载与 `setGroundMotion` /
+   * `setGroundMotionTable` 设置的地面运动；单元荷载与 `addLoad` 的静力荷载**不参与**。
    *
    * 质量来自材料密度（与 modal 同一套 lumped mass）：缺密度时模型没有质量，
    * 结果无意义——本适配层在调用前显式拒绝。
