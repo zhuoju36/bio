@@ -558,7 +558,7 @@ const resultTitleOf = titleOf
 test('结果视图：9 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 11, '9 个视图 + 结果表 + 报告占位')
+  assert.equal(byId.size, 13, '9 个视图 + 放大/着色 2 个下拉 + 结果表 + 报告占位')
   const expected = [
     ['struct.result.none', RESULT_GROUP_DEFORMATION, 9],
     ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],

@@ -1,8 +1,8 @@
 /**
  * 「结果」页分组契约的单元测试（node --test）。
  *
- * 用户裁决（2026-11-24，2026-11-25 增「原始模型」）把结果页 11 个命令 +
- * 2 个下拉按**物理量**拆成三组：
+ * 用户裁决（2026-11-24，2026-11-25 增「原始模型」，P72 增放大/着色）
+ * 把结果页 13 个命令 + 2 个下拉按**物理量**拆成三组：
  *
  * | 分组 | 成员 |
  * |---|---|
@@ -56,11 +56,20 @@ function groupOf(commands) {
   }
 }
 
-/** 结果页全部命令（静态视图命令 + 振型命令组，两模块合并）。 */
+/**
+ * 结果页全部命令（静态视图命令 + 振型命令组，两模块合并）。
+ *
+ * 按 **order 排序**后再分组：两模块各自 append（放大/着色在
+ * `createResultCommands` 里，振型/阶次在 `createModeCommands` 里），注册数组的
+ * 拼接顺序并不等于功能区真实顺序——bio-ui 的 `orderedGroups` 按 order 排。
+ * 这里按平台规则排一次，断言才钉的是「组内 order 递增」，而不是模块拼接顺序。
+ */
 function resultCommands() {
   const store = createStore()
   const mode = createModeCommands({ store })
-  return [...createResultCommands({ store }), ...mode.commands]
+  return [...createResultCommands({ store }), ...mode.commands].sort(
+    (left, right) => left.order - right.order,
+  )
 }
 
 test('结果页分组：三个物理量组 id 与成员集合', () => {
@@ -77,6 +86,8 @@ test('结果页分组：三个物理量组 id 与成员集合', () => {
     'struct.result.deformation',
     'struct.result.mode',
     'struct.result.mode-order',
+    'struct.result.scale-mode',
+    'struct.result.contour',
   ]))
   assert.deepEqual(new Set(grouped.ids('internal-force')), new Set([
     'struct.result.moment-my',

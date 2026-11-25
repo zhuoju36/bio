@@ -400,7 +400,7 @@ test('色标标题随 locale 变化（HUD 长说明已移除，色标保留）',
   try {
     assert.equal(legend.title, translate('zh-CN', 'struct.contour.title.magnitude'))
     const enLegend = formatContourLegend(range)
-    assert.equal(enLegend.title, 'Displacement |u| (mm)')
+    assert.equal(enLegend.title, 'Displacement vector |u| (mm)')
     assert.equal(enLegend.minText, '0.000')
     assert.equal(enLegend.maxText, '1.074')
   } finally {

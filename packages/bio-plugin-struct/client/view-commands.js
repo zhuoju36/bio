@@ -1,10 +1,12 @@
 /**
- * 「视图」选项卡的 **10 条真命令** 与「结果」选项卡的 **10 条真命令（9 视图 + 结果表）+ 1 个占位**。
+ * 「视图」选项卡的 **10 条真命令** 与「结果」选项卡的 **12 条真命令（9 视图 + 2 下拉 + 结果表）+ 1 个占位**。
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
  * | 视图 | `struct.view.*` ×10 | 显示模式 / 4 个图层开关 / 3 个相机预设 / 缩放 / 工作平面 |
  * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选；`none` = 只看原始模型 |
+ * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
+ * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
  * | 结果 | `struct.result.table` | 请求底栏切到「结果表」；宿主没入口就明确提示 |
  * | 结果 | `struct.result.report` | **占位**（`planned: '后续阶段'`） |
  *
@@ -53,6 +55,8 @@
  * `examples/**`，合并时若其它分支还留着同 id 占位，会以一条告警点名要删的
  * 文件（见该函数的注释），而不是让整个注册流程抛错。
  */
+import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
+import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { DISPLAY_MODE_LABELS } from './display.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
@@ -399,7 +403,7 @@ function forceViewCommand(id, view, order, icon) {
  *
  * | 分组 | 命令 | order |
  * |---|---|---|
- * | 变形与模态 | 原始模型 / 变形 / 振型 / 阶次（后两条在 `mode-commands.js`） | 9–12 |
+ * | 变形与模态 | 原始模型 / 变形 / 振型 / 阶次 / **放大** / **着色** | 9–14 |
  * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
  * | 应力 | 应力 | 30 |
  * | 输出 | 结果表 / 报告… | 40–41 |
@@ -528,16 +532,24 @@ export function requestTableTab(tab, target = globalThis) {
 }
 
 /**
- * 生成「结果」页命令（9 条视图 + 结果表 + 报告占位）。
+ * 生成「结果」页命令（9 条视图 + 放大/着色 2 个下拉 + 结果表 + 报告占位）。
  *
  * @param {{
  *   store: object,
  *   report?: (message: string) => void,
  *   target?: EventTarget,
- * }} options
+ *   api?: { openDialog?: (options: object) => object,
+ *           shell?: { ribbon?: { refresh?: () => void } } },
+ * }} options `api` 只用于两件事：用户指定倍数的非模态对话框
+ *   （`api.openDialog`）与 `select()` 后刷新下拉文字（功能区是可选平台能力）。
  * @returns {object[]} `bio-ui` 的 `RibbonCommand` 数组
  */
-export function createResultCommands({ store, report = () => {}, target = globalThis } = {}) {
+export function createResultCommands({
+  store,
+  report = () => {},
+  target = globalThis,
+  api,
+} = {}) {
   if (store === null || typeof store !== 'object') {
     throw new Error('createResultCommands 需要结构数据层 store（读/写 resultView）')
   }
@@ -546,6 +558,42 @@ export function createResultCommands({ store, report = () => {}, target = global
     report(message)
     return message
   }
+
+  /** 功能区是可选平台能力：没有它只是下拉文字不更新，不影响 store。 */
+  const refreshRibbon = () => {
+    try {
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      console.warn('[bio-plugin-struct] 刷新功能区失败', error)
+    }
+  }
+
+  /** 放大模式：坏值/旧 store 替身按自适应处理（默认值）。 */
+  const scaleModeOf = () => (store.deformationScaleMode === 'custom' ? 'custom' : 'auto')
+  /** 用户指定倍数：坏值回落 1（真实位移）。 */
+  const customScaleOf = () => {
+    const value = Number(store.scale)
+    return Number.isFinite(value) && value > 0 ? value : 1
+  }
+  /**
+   * 实际生效倍数。优先问 store 的 `effectiveDeformationScale()`（唯一口径）；
+   * 旧替身/单测没有该方法时按模式回落到 scale 或 1，绝不让标题抛异常。
+   */
+  const effectiveScaleOf = () => {
+    if (typeof store.effectiveDeformationScale === 'function') {
+      try {
+        const value = Number(store.effectiveDeformationScale())
+        if (Number.isFinite(value) && value > 0) return value
+      } catch {
+        // 落到下面的保守值：标题宁可显示 ×1，也不能让功能区注册失败。
+      }
+    }
+    return scaleModeOf() === 'custom' ? customScaleOf() : 1
+  }
+
+  /** 放大只作用于变形视图；着色变形与振型共用。 */
+  const isDeformationView = () => store.resultView === 'deformation'
+  const isContourView = () => store.resultView === 'deformation' || store.resultView === 'mode'
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(
     ({ id, view, titleKey, group, groupLabel, order, icon }) => ({
@@ -574,6 +622,104 @@ export function createResultCommands({ store, report = () => {}, target = global
       },
     }),
   )
+
+  /**
+   * 「放大」下拉（order 13，紧跟阶次 12）。
+   *
+   * 只有两种模式（用户裁决）：自适应 / 用户指定。`scale` 是**用户指定**的
+   * 倍数，输入 1 即真实位移；自适应倍数由 `store.effectiveDeformationScale()`
+   * 统一算，标题里显示出来供用户核对。
+   *
+   * 为什么禁用而不是隐藏：切到振型/内力时用户仍应看到"放大在这里、只是当前
+   * 不适用"，tooltip 写明原因；隐藏会让用户以为功能被删了。
+   */
+  const scaleMode = {
+    id: 'struct.result.scale-mode',
+    kind: 'dropdown',
+    title: () =>
+      scaleModeOf() === 'custom'
+        ? t('struct.result.scaleMode.title.custom', {
+            scale: formatDeformationScale(customScaleOf()),
+          })
+        : t('struct.result.scaleMode.title.auto', {
+            scale: formatDeformationScale(effectiveScaleOf()),
+          }),
+    tab: RESULT_TAB,
+    group: RESULT_GROUP_DEFORMATION,
+    groupLabel: () => t('struct.group.deformation'),
+    order: 13,
+    size: 'small',
+    options: () => [
+      { value: 'auto', label: t('struct.result.scaleMode.auto') },
+      {
+        value: 'custom',
+        label: t('struct.result.scaleMode.custom', {
+          scale: formatDeformationScale(customScaleOf()),
+        }),
+      },
+    ],
+    selected: () => scaleModeOf(),
+    select(value) {
+      if (value === 'auto') {
+        store.setDeformationScaleMode?.('auto')
+        refreshRibbon()
+        return say(t('struct.result.scaleMode.autoToast'))
+      }
+      if (value !== 'custom') return
+      // 非模态：用户能一边改倍数一边看画布。确定才写 store；取消/关窗不改。
+      const handle = openDeformationScaleDialog({
+        api,
+        value: customScaleOf(),
+        onConfirm: (scale) => {
+          store.setScale?.(scale)
+          store.setDeformationScaleMode?.('custom')
+          refreshRibbon()
+          say(t('struct.result.scaleMode.applied', { scale: formatDeformationScale(scale) }))
+        },
+      })
+      if (handle === null) return say(t('struct.result.scaleMode.no-dialog'))
+    },
+    // 振型按最大幅值归一化，放大倍数没有物理意义（mode.js 的口径）。
+    enabled: () => isDeformationView(),
+    disabledReason: () =>
+      isDeformationView() ? null : t('struct.result.scaleMode.disabled'),
+  }
+
+  /**
+   * 「着色」下拉（order 14）：变形与振型**共用同一套**模式。
+   *
+   * 只有四个选项：位移矢量长度 / 全局 Ux / 全局 Uy / 全局 Uz。**结点局部
+   * X/Y/Z 三个分量暂不出现**——当前数据层没有结点局部轴实体（见 ADR-0017
+   * 与 `docs/struct-data-inventory.md`），做出来只能是伪选项；等局部轴落地
+   * 后再加，不在本轮伪造禁用项。
+   */
+  const contour = {
+    id: 'struct.result.contour',
+    kind: 'dropdown',
+    title: () => {
+      const mode = isContourMode(store.deformationContour) ? store.deformationContour : 'magnitude'
+      const info = CONTOUR_MODES.find((item) => item.id === mode) ?? CONTOUR_MODES[0]
+      return t('struct.result.contour.title', { label: t(info.menuKey) })
+    },
+    tab: RESULT_TAB,
+    group: RESULT_GROUP_DEFORMATION,
+    groupLabel: () => t('struct.group.deformation'),
+    order: 14,
+    size: 'small',
+    options: () =>
+      CONTOUR_MODES.map((item) => ({ value: item.id, label: t(item.menuKey) })),
+    selected: () =>
+      isContourMode(store.deformationContour) ? store.deformationContour : 'magnitude',
+    select(value) {
+      if (!isContourMode(value)) return
+      store.setDeformationContour?.(value)
+      refreshRibbon()
+      const info = CONTOUR_MODES.find((item) => item.id === value) ?? CONTOUR_MODES[0]
+      return say(t('struct.result.contour.toast', { label: t(info.menuKey) }))
+    },
+    enabled: () => isContourView(),
+    disabledReason: () => (isContourView() ? null : t('struct.result.contour.disabled')),
+  }
 
   const table = {
     id: 'struct.result.table',
@@ -611,7 +757,7 @@ export function createResultCommands({ store, report = () => {}, target = global
     planned: '后续阶段',
   }
 
-  return [...viewCommands, table, reportCommand]
+  return [...viewCommands, scaleMode, contour, table, reportCommand]
 }
 
 /**

@@ -121,7 +121,7 @@ export default {
     // （标题变了才重注册；同 id 骨架占位只告警一次）。
     const resultCommands = createRibbonCommandRegistrar({
       api,
-      commands: () => createResultCommands({ store, report: toastResult }),
+      commands: () => createResultCommands({ store, report: toastResult, api }),
       label: '「结果」',
     })
     // 「结果 · 振型」：振型视图 + 阶次下拉。数据依赖（modal）与静态视图命令
@@ -175,8 +175,13 @@ export default {
 
     // 工作区由本插件提供：应用不需要知道"门式刚架"是什么
     const requested = api.params.get('workspace')
+    // URL 的 `?scale=` 是**用户指定倍数**（旧语义就是放大倍数）：写倍数并切到
+    // custom，否则默认的自适应模式会把它忽略掉。
     const requestedScale = api.params.get('scale')
-    if (requestedScale) store.setScale(requestedScale)
+    if (requestedScale) {
+      store.setScale(requestedScale)
+      store.setDeformationScaleMode('custom')
+    }
 
     const offWorkspace = api.onWorkspaceChange((workspace) => {
       store.openWorkspace(workspace.id).catch((error) => {
