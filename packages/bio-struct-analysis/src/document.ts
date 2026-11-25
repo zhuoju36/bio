@@ -49,8 +49,26 @@ import type { ReleaseDof } from './model.ts'
  * 读到旧版本直接显式拒绝，见 `validate-document.ts` 的 `format-version-unsupported`。
  * 迁移会把"我不知道这是什么"（v3 的模型级分析类型）伪装成确定的语义
  * （"全部 linear-static"），那比打不开危险得多——ADR-0024"被否方案"。
+ *
+ * `4 → 5`：**构件按维度命名**（ADR-0028，术语 P1）。`MEMBER_KINDS` 从 7 个行业
+ * 角色（`beam/column/brace/wall/slab/foundation/truss`）收敛为 3 个几何维度
+ * （`frame/surface/solid`）；`surface.behavior` 表达面的刚度行为（壳/板/膜/只导荷）；
+ * 旧的 `DocumentMember.behavior`（`structural` / `load-only`）删除，`load-only`
+ * 并入 `surface.behavior = 'none'`。**v4 → v5 提供机械迁移**
+ * （`migrate-document.ts` 的 `migrateProjectDocument`），因为它不是语义猜测：
+ * `beam/column → frame`、`wall/slab → surface` 的默认派生**IR 逐位不变**；
+ * 只有 `brace/truss → frame` 会补两端 `ry`+`rz` 释放（保留"只受轴力"语义），
+ * 这类文档的 IR 与 `inputHash` 会改变，旧结果必须过期（迁移 issue 会点名）。
  */
-export const FORMAT_VERSION = 4
+export const FORMAT_VERSION = 5
+
+/**
+ * 迁移函数能读取的格式版本：**读 4 | 5，写 5**。
+ *
+ * `4` 由 {@link migrateProjectDocument} 机械迁移；`5` 原样返回（幂等）。
+ * 写出一律 {@link FORMAT_VERSION}，文档里不再出现旧 kind。
+ */
+export const READABLE_FORMAT_VERSIONS = [4, 5] as const
 
 /** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
 function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -116,94 +134,112 @@ export function nodeKey(point: Point3, tolerance: number = NODE_SNAP_TOLERANCE):
 }
 
 /**
- * 构件种类。
+ * 构件种类：**按几何维度**，不是行业角色（ADR-0028）。
  *
- * 取数据清单 §2① 的目标集合（比现有 `bio-struct-model` 多 `brace` / `truss`）。
- * 种类决定派生时的离散化方式，但**不是**分析单元类型——
- * 一根深梁可以派生为 frame、shell 或 solid（ADR-0007）。
+ *  | 值 | 中文 | 默认派生 |
+ *  |---|---|---|
+ *  | `frame` | 框架（一维） | `frame3d`（几何非线性下 `frame3d-corotational`，设铰时 `frame3d-plastic`） |
+ *  | `surface` | 面（二维） | 按 {@link DocumentMember.surface} 的刚度行为：`shell` → `shell4`；`none` 不派生单元 |
+ *  | `solid` | 体块（三维） | P1 fail-closed（`solid-not-implemented`） |
+ *
+ * 梁 / 柱 / 支撑 / 墙 / 板是**多高层等特化的角色**，不出现在通用 `kind` 里。
+ * 种类决定派生时的离散化方式，但**不是**分析单元类型（ADR-0007）。
+ *
+ * 旧值（`beam/column/brace/wall/slab/foundation/truss`）**不保留任何别名**：
+ * 它们唯一的入口是 {@link migrateProjectDocument}（v4 文档先迁移再校验/派生）。
  */
-export const MEMBER_KINDS = [
-  'beam',
-  'column',
-  'brace',
-  'wall',
-  'slab',
-  'foundation',
-  'truss',
-] as const
+export const MEMBER_KINDS = ['frame', 'surface', 'solid'] as const
 
 export type MemberKind = (typeof MEMBER_KINDS)[number]
 
 /**
- * 需要**壳单元**的构件种类：板（`slab`）与墙（`wall`）。
+ * 面构件的**刚度行为**；缺省 `shell`。
  *
- * 默认派生规则把它们离散成 `shell4`（4 结点平壳）。这是唯一一处"种类 → 需要
- * 四个角点"的判定，派生层与文档校验器共用，避免两处各写一份而漂移。
+ *  - `shell`：壳单元（Q4 膜 + MITC4 板弯曲），派生 `shell4`；
+ *  - `plate`：只要板弯曲、不要膜刚度 —— **P1 fail-closed**
+ *    （`surface-behavior-plate-not-implemented`，等内核接通）；
+ *  - `membrane`：只要膜、不要弯曲 —— **P1 fail-closed**
+ *    （`surface-behavior-membrane-not-implemented`，等定向膜单元）；
+ *  - `none`：**不派生任何单元**（不贡献刚度 / 质量），只把面荷载按导荷规则
+ *    传到周边框架与节点上。对标 SAP2000 的 `Area property = None` 与
+ *    3D3S 的"导荷载虚面"。导荷结果必须可用：导荷路径不成立时派生显式失败，
+ *    不会静默丢荷载。
+ *
+ * `none` 取代了 v4 的 `DocumentMember.behavior: 'load-only'`（字段已删除）。
+ * `plate` / `membrane` / `shell` 描述的是**单元刚度构成**，不是结构角色，
+ * 属于通用层合法词汇。
  */
-export const SHELL_MEMBER_KINDS = ['wall', 'slab'] as const
+export const SURFACE_BEHAVIORS = ['shell', 'plate', 'membrane', 'none'] as const
 
-/** 运行时值是否是需要壳单元的构件种类（外部文档的 `kind` 不受类型约束）。 */
-export function isShellMemberKind(kind: unknown): boolean {
-  return typeof kind === 'string' && (SHELL_MEMBER_KINDS as readonly string[]).includes(kind)
+export type SurfaceBehavior = (typeof SURFACE_BEHAVIORS)[number]
+
+/** 面构件没有显式声明行为时的缺省值（不写进文档）。 */
+export const DEFAULT_SURFACE_BEHAVIOR: SurfaceBehavior = 'shell'
+
+/** 运行时值是否是已登记的面刚度行为（外部文档的 `surface.behavior` 不受类型约束）。 */
+export function isSurfaceBehavior(value: unknown): value is SurfaceBehavior {
+  return typeof value === 'string' && (SURFACE_BEHAVIORS as readonly string[]).includes(value)
 }
 
 /**
- * 能落到**杆系单元**（`frame3d` / `truss`）的构件种类。
+ * 面的刚度行为（缺省 `shell`）。
  *
- * 端部释放只对这些种类有意义（板 / 墙派生壳、基础派生弹簧/实体，都没有
- * "构件端部"这种语义）。它**不是**"默认派生规则一定支持"的清单——支撑/桁架杆
- * 的默认规则目前显式失败，但自定义规则可以映射到带释放入口的单元。
- *
- * 术语重构（P1）后这些种类会统一叫 frame；在那之前先集中在这一份清单里，
- * 文档校验与派生共用，避免两处各写一遍。
+ * 对非 `surface` 构件也返回 `shell`——调用方应当先用 {@link isSurfaceKind}
+ * 判断它是不是面；这里不做"非面就抛错"，因为文档校验器要检查畸形文档、
+ * 派生层要给出可操作错误，都不该被一个取值函数抛异常打断。
  */
-export const FRAME_MEMBER_KINDS = ['beam', 'column', 'brace', 'truss'] as const
-
-/** 运行时值是否可能是杆系构件（端部释放的适用范围）。 */
-export function isFrameMemberKind(kind: unknown): boolean {
-  return typeof kind === 'string' && (FRAME_MEMBER_KINDS as readonly string[]).includes(kind)
+export function surfaceBehaviorOf(member: {
+  readonly kind: unknown
+  readonly surface?: unknown
+}): SurfaceBehavior {
+  const raw: unknown = member.surface
+  if (isRecordValue(raw)) {
+    const behavior: unknown = raw['behavior']
+    if (isSurfaceBehavior(behavior)) return behavior
+  }
+  return DEFAULT_SURFACE_BEHAVIOR
 }
 
 /**
- * 板 / 墙截面在 `SectionDef.params` 里表示**壳厚度**的键（米）。
+ * 需要**四个角点与面刚度**的构件种类：只有 `surface`。
  *
- * 为什么单列一个参数键而不是复用形状尺寸：板的厚度与"截面 b/h"不是同一件事，
- * 按 `rect` 的较小尺寸猜厚度会隐含"板是矩形、且薄的边就是厚度"的假设
+ * 默认派生规则把 `surface`（`behavior: shell`）离散成 `shell4`（4 结点平壳）；
+ * `behavior: none` 不派生单元，但导荷同样要靠四个角点定义四条边。这也是唯一一处
+ * "种类 → 需要四个角点"的判定，派生层与文档校验器共用，避免两处各写一份而漂移。
+ */
+export const SURFACE_KINDS = ['surface'] as const
+
+/** 运行时值是否是面构件（外部文档的 `kind` 不受类型约束）。 */
+export function isSurfaceKind(kind: unknown): boolean {
+  return typeof kind === 'string' && (SURFACE_KINDS as readonly string[]).includes(kind)
+}
+
+/**
+ * 能落到**杆系单元**的构件种类：只有 `frame`。
+ *
+ * **所有** frame 构件都可以写端部释放（"只受轴力"由两端释放 `ry`+`rz` 表达，
+ * 不再需要支撑/桁架这种角色）。面 / 体块没有"构件端部"这种语义。
+ */
+export const FRAME_KINDS = ['frame'] as const
+
+/** 运行时值是否是杆系构件（端部释放的适用范围）。 */
+export function isFrameKind(kind: unknown): boolean {
+  return typeof kind === 'string' && (FRAME_KINDS as readonly string[]).includes(kind)
+}
+
+/**
+ * 面构件截面在 `SectionDef.params` 里表示**面厚度**的键（米）。
+ *
+ * 为什么单列一个参数键而不是复用形状尺寸：面的厚度与"截面 b/h"不是同一件事，
+ * 按 `rect` 的较小尺寸猜厚度会隐含"面是矩形、且薄的边就是厚度"的假设
  * （见 `derive.ts` 的 `shellThickness`）。约定是**显式**的：
- * 板/墙引用的截面必须有 `params.thickness`，缺了就报错，不猜。
+ * 面构件引用的截面必须有 `params.thickness`，缺了就报错，不猜。
  *
- * **`behavior: 'load-only'` 的虚面不需要这个键**：它不派生 `shell4`，没有壳厚
- * 可言，它的面荷载按导荷规则换算成周边梁的线荷载（见 {@link DocumentMember.behavior}）。
+ * **`surface.behavior = 'none'` 的面不需要这个键**：它不派生单元，没有厚度
+ * 可言，它的面荷载按导荷规则换算成周边框架的线荷载。
+ * `plate` / `membrane` 将来接通后同样需要厚度。
  */
 export const SHELL_THICKNESS_PARAM = 'thickness'
-
-/**
- * 构件参与**刚度分析**的方式。
- *
- *  - `structural`（缺省）：构件参与刚度。板 / 墙派生为 `shell4`，面荷载由壳自己
- *    承担；
- *  - `load-only`：构件**不参与刚度**，只做荷载传递（"虚面"）。
- *
- * `load-only` 对标 SAP2000 的 `Area property = None`（无刚度的面，荷载仍然存在并
- * 传给周边杆件）与 3D3S 的"导荷载虚面"：楼面本身不建壳，但恒 / 活载按导荷规则
- * 落到周边梁上。
- *
- * **只对 `slab` / `wall` 有意义**：杆件没有"面"、更没有"虚面"的概念。对其它种类
- * 写 `load-only` 会被文档校验器报 error——静默忽略会让用户以为荷载已经传下去了，
- * 实际它仍然派生为 `frame3d`，结果"看起来正常、实际少了一块导荷"。
- *
- * `structural` 与 `load-only` **互斥**：同一块板若既派生壳、又把面荷载换算成梁线
- * 荷载，同一份荷载会在结构里被算两次。需要真实壳刚度时用 `structural`；需要
- * "壳不参与刚度、荷载走周边梁"时用 `load-only`。
- */
-export const MEMBER_BEHAVIORS = ['structural', 'load-only'] as const
-
-export type MemberBehavior = (typeof MEMBER_BEHAVIORS)[number]
-
-/** 运行时值是否是已登记的构件行为（外部文档的 `behavior` 不受类型约束）。 */
-export function isMemberBehavior(value: unknown): value is MemberBehavior {
-  return typeof value === 'string' && (MEMBER_BEHAVIORS as readonly string[]).includes(value)
-}
 
 /**
  * 变截面构件的桩号插值方式。
@@ -294,11 +330,11 @@ export interface TaperStation {
  * `sectionId` 被忽略——文档校验器报 warning 提醒用户删掉那个不生效的引用。
  * 一个构件若只有 `taper` 没有 `sectionId`，是完全合法的（它的截面来自桩号）。
  *
- * ## 只对梁 / 柱有意义
+ * ## 只对框架有意义
  *
- * 板 / 墙派生为 `shell4`，不存在"沿杆长变截面"；支撑 / 桁架杆的变截面还涉及
- * 只受轴力的单元，本期不支持。对其它构件种类写 `taper` 会被校验器报 error，
- * 派生层也会显式拒绝——静默忽略会让用户以为变截面已经生效，实际用的是常截面。
+ * 面派生为 `shell4` 或只导荷，不存在"沿杆长变截面"；体块在 P1 是 fail-closed
+ * 占位。对其它构件种类写 `taper` 会被校验器报 error，派生层也会显式拒绝——
+ * 静默忽略会让用户以为变截面已经生效，实际用的是常截面。
  */
 export interface MemberTaper {
   /** linear：桩号之间线性插值；stepped：取下侧桩号的截面。 */
@@ -317,6 +353,17 @@ export interface MemberTaper {
 }
 
 /**
+ * 面构件的刚度行为（嵌套在 {@link DocumentMember.surface} 上）。
+ *
+ * 只有 `kind === 'surface'` 的构件允许出现；缺省等价于 `{ behavior: 'shell' }`
+ * （不写进文档，避免"显式抄缺省值"与"省略"派生出不同 JSON）。
+ */
+export interface DocumentMemberSurface {
+  /** 刚度行为；缺省 `shell`。见 {@link SURFACE_BEHAVIORS}。 */
+  readonly behavior?: SurfaceBehavior
+}
+
+/**
  * 文档层的构件。
  *
  * 字段与 `bio-struct-model` 的 `StructMember` 同形，但这里必须独立声明：
@@ -331,28 +378,31 @@ export interface MemberTaper {
 export interface DocumentMember {
   /** 构件编号，文档内（同一类实体中）唯一，删除不复用。 */
   readonly id: number
+  /** 几何维度：框架（一维）/ 面（二维）/ 体块（三维）；见 {@link MEMBER_KINDS}。 */
   readonly kind: MemberKind
   readonly name?: string
   /**
    * 控制点（米）。
    *
-   * 梁 / 柱 / 支撑 / 桁架杆：**恰好两个**端点（`frame3d` 的 i / j 结点）。
-   * 板 / 墙：两个**对角角点**——`points[0]` 必须与 `corners[0]` 重合、
+   * 框架（`frame`）：**恰好两个**端点（`frame3d` 的 i / j 结点）。
+   * 面（`surface`）：两个**对角角点**——`points[0]` 必须与 `corners[0]` 重合、
    * `points[last]` 必须与 `corners[2]` 重合（结点合并容差内）。
-   * 壳的四个结点来自 {@link corners}，`points` 只为"构件端点"这类文档层锚点
+   * 面的四个结点来自 {@link corners}，`points` 只为"构件端点"这类文档层锚点
    * （支座 / 结点荷载，ADR-0017 §七）保留可引用的身份，并保证这些锚点落在
-   * **真实存在的壳结点**上，而不是悬空坐标。
+   * **真实存在的面结点**上，而不是悬空坐标。
+   * 体块（`solid`）：P1 只做 fail-closed 占位，不要求体块几何（几何契约留 P5）；
+   * 本字段仍按"至少两个控制点"校验。
    */
   readonly points: readonly Point3[]
   /**
-   * 板 / 墙的**四角点**（米，沿周边顺序 1→2→3→4，不重复首点）。
+   * 面构件的**四角点**（米，沿周边顺序 1→2→3→4，不重复首点）。
    *
    * ## 为什么是显式四角点（而不是两个角点 + 宽度方向）
    *
-   * 壳单元需要 4 个结点，而构件的 `points` 契约只有两个角点。备选方案是用
+   * 面单元需要 4 个结点，而构件的 `points` 契约只有两个角点。备选方案是用
    * "两个角点 + 一个宽度方向 / 宽度值"推出另外两点——那会**隐含矩形假设**，
-   * 并且把"宽度方向"变成一个新的文档字段；一旦板/墙不是矩形（梯形墙、
-   * 缺口处的小板），推出来的角点是错的，而且没有任何地方会报错。
+   * 并且把"宽度方向"变成一个新的文档字段；一旦面不是矩形（梯形面、
+   * 缺口处的小面），推出来的角点是错的，而且没有任何地方会报错。
    * 所以这里选**显式四角点**：几何由用户（或图纸提取）给出，派生不做猜测。
    *
    * ## 顺序与几何要求
@@ -365,39 +415,49 @@ export interface DocumentMember {
    *    （取对角线叉积为法向），翘曲被抹平——这是近似，不是曲面壳。
    *    文档校验对非共面给 `member-corners-non-planar` warning，派生不阻断。
    *
-   * 非板/墙构件**忽略**本字段（校验器报 `member-corners-ignored` warning）：
-   * 让一根梁带着无关的角点静默通过，等于给"它可能是板"留下歧义。
+   * 非面构件**忽略**本字段（校验器报 `member-corners-ignored` warning）：
+   * 让一根框架带着无关的角点静默通过，等于给"它可能是面"留下歧义。
    */
   readonly corners?: readonly [Point3, Point3, Point3, Point3]
   /**
-   * 构件是否参与**刚度**；省略 = `structural`。
+   * 面的**刚度行为**；缺省 `shell`。
    *
-   * - `structural`：照旧。板 / 墙 → `shell4`，面荷载由壳承担；
-   * - `load-only`：**不派生单元**（不参与刚度），面荷载按导荷规则换算成周边
-   *   `beam` / `column` 上的线荷载——即"虚面"。
+   * - `shell`：派生 `shell4`，面荷载由壳承担；
+   * - `plate` / `membrane`：P1 fail-closed（等内核接通纯板 / 定向膜单元）；
+   * - `none`：**不派生任何单元**（不参与刚度），面荷载按导荷规则换算成周边
+   *   `frame` 上的线荷载——即"只导荷的面 / 虚面"。
    *
    * ## 为什么需要这个字段
    *
-   * 楼面导荷是建筑结构设计的关键能力（恒载 / 活载从楼面传到梁）。如果板既派生
-   * `shell4` 又把面荷载换算成梁线荷载，同一份荷载会被算两次；所以两种用法必须
-   * **互斥且显式**。`load-only` 表达"这块板不参与刚度，只做荷载传递"，
+   * 楼面导荷是建筑结构设计的关键能力（恒载 / 活载从楼面传到框架）。如果面既派生
+   * `shell4` 又把面荷载换算成框架线荷载，同一份荷载会被算两次；所以两种用法必须
+   * **互斥且显式**。`none` 表达"这个面不参与刚度，只做荷载传递"，
    * 对标 SAP2000 的 `Area property = None` 与 3D3S 的"导荷载虚面"。
    *
    * ## 约束
    *
-   * - 只对 `slab` / `wall` 有意义。杆件没有"虚面"概念，校验器对其它种类报
-   *   `member-behavior-not-applicable`（error）；
-   * - `load-only` 需要四角点 {@link corners} 来定义四条边（导荷必须知道每条边在
-   *   哪里），但**不要求**截面 `params.thickness`：它不派生壳，不需要壳厚；
-   * - 导荷只支持矩形虚面（45° 屈服线分布按矩形板推导），非矩形会在派生阶段
-   *   显式失败，而不是套一个错的面积公式。
+   * - **只允许出现在 `kind === 'surface'` 上**：框架 / 体块写了会被文档校验报
+   *   `member-surface-behavior-not-applicable`（error），派生也会显式失败；
+   * - `none` 需要四角点 {@link corners} 来定义四条边（导荷必须知道每条边在
+   *   哪里），但**不要求**截面 `params.thickness`：它不派生单元，不需要厚度；
+   * - 导荷只支持矩形面（45° 屈服线分布按矩形面推导），非矩形会在派生阶段
+   *   显式失败，而不是套一个错的面积公式；
+   * - 导荷路径不成立（边上没有框架、覆盖不连续、斜边不受支持等）时派生显式
+   *   失败，**不静默丢荷载**。
    *
    * ## 与自重
    *
-   * `load-only` 不派生单元，因此求解器不会自动施加它的**自重**（没有 `density`
-   * 进入 IR）。若需要把板自重计入，请在荷载样式里以显式面荷载给出。
+   * `none` 不派生单元，因此求解器不会自动施加它的**自重**（没有 `density`
+   * 进入 IR）。若需要把面自重计入，请在荷载样式里以显式面荷载给出。
+   *
+   * ## 命名冲突
+   *
+   * v4 的 `DocumentMember.behavior`（`structural` / `load-only`）已删除，
+   * 面的刚度行为收进本对象。之所以用嵌套对象而不是扁平 `behavior`：
+   * 同一字段不能同时表示"壳/板/膜"与"是否参与刚度"，而 `surface.behavior`
+   * 让"这个字段只对面有意义"在类型上可见。
    */
-  readonly behavior?: MemberBehavior
+  readonly surface?: DocumentMemberSurface
   /** 截面定义 id；缺省表示尚未指定，派生时按默认截面处理。 */
   readonly sectionId?: number
   /** 材料定义 id；缺省表示尚未指定。 */
@@ -411,7 +471,7 @@ export interface DocumentMember {
    * 模态质量都由常截面单元自动算对，且将来有了常截面塑性单元即可免费获得
    * 材料非线性（原生变截面单元在集中塑性铰前提下走不通）。
    *
-   * 只对 `beam` / `column` 有意义；派生层与校验器都会显式拒绝其它种类。
+   * 只对 `frame` 有意义；派生层与校验器都会显式拒绝其它种类。
    */
   readonly taper?: MemberTaper
   /**
@@ -448,8 +508,8 @@ export interface DocumentMember {
    *
    * ## 约束
    *
-   * - 只对杆件（梁 / 柱 / 支撑 / 桁架）有意义；板 / 墙请用 `corners` 的
-   *   角点顺序表达朝向（校验器对板/墙报错）；
+   * - 只对框架（`frame`）有意义；面请用 `corners` 的角点顺序表达朝向
+   *   （校验器对非 frame 报错）；
    * - `beta ≠ 0` 与几何非线性（`nonlinear-static`）**不兼容**：共旋单元没有
    *   惯性积耦合，派生出的 `Iyz ≠ 0` 会被内核报 `NOT_IMPLEMENTED`。校验器在
    *   派生前就拦住，而不是等求解时失败。
@@ -470,7 +530,7 @@ export interface DocumentMember {
    *
    * ## 约束
    *
-   * - 只对杆件有意义；板 / 墙没有"端面"（校验器报错）；
+   * - 只对框架有意义；面 / 体块没有"端面"（校验器报错）；
    * - 与几何非线性（`nonlinear-static`）不兼容（共旋单元显式拒绝偏移）；
    * - **偏移不缩短构件**：构件弹性长度仍是两节点间距，要建真实缩短的构件请在
    *   偏移点建节点；
@@ -484,9 +544,13 @@ export interface DocumentMember {
    * 端部释放（每端 6 个分量，共 12 个）；省略 = 两端刚接。
    *
    * 语义、禁止组合、适用构件种类与格式兼容策略见 {@link DocumentMemberReleases}。
-   * 只对 frame 类构件（`beam` / `column` / `brace` / `truss`）有意义；板 / 墙 /
-   * 基础写了会被文档校验报 error，派生层也会显式失败——静默忽略会让用户以为
-   * 铰接已经生效，实际仍按刚接计算（多出本不存在的弯矩）。
+   * 只对 `frame` 有意义（**所有**框架构件都可写释放）；面 / 体块写了会被文档校验
+   * 报 error，派生层也会显式失败——静默忽略会让用户以为铰接已经生效，
+   * 实际仍按刚接计算（多出本不存在的弯矩）。
+   *
+   * **"只受轴力"用它表达**：两端都释放 `ry` + `rz` 即两端铰接、不传弯矩，
+   * 派生为 `frame3d` 后只承受轴力（规范插件据此不做抗弯验算）。v4 的
+   * `brace` / `truss` 迁移到 v5 时由 {@link migrateProjectDocument} 自动补这两个释放。
    *
    * 与其它影响结果的字段一样，它最终进入 `AnalysisElement.releases` 并参与
    * `inputHash`（哈希用规范化序列化，自动覆盖）。
@@ -499,7 +563,8 @@ export interface DocumentMember {
    * 其它分析类型下派生回普通单元并在派生结果里给出"塑性铰被忽略"的 warning。
    * 语义、容量口径与能力边界见 {@link DocumentPlasticHinge}。
    *
-   * 只对梁 / 柱有意义：板 / 墙派生 `shell4`，壳单元没有集中塑性铰。
+   * 只对框架（`frame`）有意义：面派生 `shell4` 或只导荷，体块 P1 fail-closed，
+   * 它们都没有集中塑性铰。
    *
    * 本字段是**容量**（结果量），不是材料或截面属性：请由规范插件按
    * `W_pl·f_y` 算好后写入，或由用户显式给出。
@@ -547,11 +612,16 @@ export interface MemberEndOffsets {
  * 机构组合在文档校验（`member-release-mechanism`）与派生层都会**显式失败**，
  * 不留给求解器报"矩阵奇异"。
  *
- * ## 只允许 frame 类构件
+ * ## 只允许 frame 构件
  *
- * 当前是 `beam` / `column` / `brace` / `truss`（术语重构后统一为 frame）。
- * 板 / 墙派生 `shell4`、基础派生弹簧/实体，都没有端部释放入口；写了就是
- * 文档校验 error（`member-release-type-unsupported`），派生层再失败一次。
+ * 只有 `kind === 'frame'` 有端部释放入口（**所有**框架构件都可写释放；
+ * 术语重构后不再区分梁 / 柱 / 支撑 / 桁架）。面派生 `shell4` 或只导荷、体块
+ * P1 fail-closed，都没有"构件端部"语义；写了就是文档校验 error
+ * （`member-release-type-unsupported`），派生层再失败一次。
+ *
+ * **"只受轴力"的通用表达**：两端都释放 `ry` + `rz`（两端铰接、不传弯矩）。
+ * v4 的 `brace` / `truss` 迁移到 v5 时由 `migrateProjectDocument` 自动补上，
+ * 规范插件据此把它当作只受轴力构件、不做抗弯验算。
  *
  * ## 顺序与空值
  *
@@ -561,10 +631,11 @@ export interface MemberEndOffsets {
  *
  * ## 格式兼容
  *
- * 本字段是 v4 的**可选字段**：老文档没有 `releases` = 两端刚接，读取行为与引入
- * 之前逐位一致，因此**不升 `formatVersion`**。写出时只为**确实有释放**的构件写
- * 这个键（`i` / `j` 各自只在非空时写出），不补空对象 / 空数组——否则"没有释放"
- * 与"释放了零个分量"在 JSON 里看起来不同，diff 也会被无意义的空字段淹没。
+ * `releases` 自 v4 起是可选字段：老文档没有 `releases` = 两端刚接，读取行为与
+ * 引入之前逐位一致。v5 沿用同一形状（v4 → v5 迁移只可能**新增**它，见
+ * `migrate-document.ts`）。写出时只为**确实有释放**的构件写这个键
+ * （`i` / `j` 各自只在非空时写出），不补空对象 / 空数组——否则"没有释放"与
+ * "释放了零个分量"在 JSON 里看起来不同，diff 也会被无意义的空字段淹没。
  */
 export interface DocumentMemberReleases {
   /** i 端（`points[0]`）释放的自由度；省略 / 空数组 = 该端刚接。 */
@@ -2447,14 +2518,16 @@ export interface BucklingSettings {
 /**
  * 离散化设置。
  *
- * ⚠️ **现状（2026-11）**：`segmentsPerMember` 只被校验、**尚未参与派生**——
- * 每构件仍按 1 段派生（变截面构件按桩号细分）。校验器会对此给出 warning
- * （"当前版本不参与派生，不影响结果"），不让它看起来已经生效。
- * 数据清单 §4.3 的目标（分段数进 inputHash）要等派生层实现细分后才成立。
+ * ⚠️ **`segmentsPerMember` 已从 v5 删除**（2026-11 用户裁决）：构件细分将来是
+ * **构件级**设置，不是模型级。v4 文档若带该字段，迁移时丢弃并给 warning
+ * （见 `migrate-document.ts`）；校验器对 v5 文档里残留的该字段同样给 warning。
+ * **P1 不新增构件级细分字段/派生**——那是有字段但不生效的假功能，
+ * 留到后续任务实现（届时细分真正参与派生与 inputHash）。
+ *
+ * 模型级只保留**与构件无关**的壳网格目标边长：它描述"整个模型的壳离散精度"，
+ * 不按构件各自配置。
  */
 export interface DiscretizationSettings {
-  /** 每构件划分段数，≥1 的整数（**当前版本派生层尚未读取**，见接口注释）。 */
-  readonly segmentsPerMember: number
   /** 壳单元的目标边长（米）；不适用时缺省。 */
   readonly shellTargetSize?: number
 }
