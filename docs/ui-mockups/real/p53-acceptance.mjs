@@ -126,11 +126,13 @@ const screenshotViewport = async (name) => {
   note(`SHOT ${name}.png`)
   return page.screenshot({ clip: await viewport.boundingBox() })
 }
-const screenshotCanvas = async (name) => {
-  await canvas.screenshot({ path: resolve(SHOT, `${name}.png`) })
-  note(`SHOT ${name}.png`)
-  return canvas.screenshot()
-}
+/**
+ * 画布像素分析用的截图：只留在内存里，不落盘。
+ *
+ * 画布元素截图 = `.bio-viewport` 区域（HUD 绝对定位叠在画布上），与
+ * `screenshotViewport` 的产物相同，再存一份只会制造重复文件。
+ */
+const canvasBuffer = () => canvas.screenshot()
 
 /**
  * 截图里的"发光青色"像素数（在页面里解码 PNG 再扫）。
@@ -227,7 +229,7 @@ const wireHud = await hudText()
 expect(/已选 1 个构件/.test(wireHud), '线框：树里点构件后视口已选 1 个构件', wireHud)
 expect((await selectedMembers()).join(',') === '1', '线框：选中集合 = [1]')
 await screenshotViewport('p53-01-wire-glow')
-const wireOneCanvas = await screenshotCanvas('p53-01-wire-glow-canvas')
+const wireOneCanvas = await canvasBuffer()
 const wireOnePixels = await cyanPixels(wireOneCanvas)
 note(`线框选中 1 根：青色像素 ${wireOnePixels}`)
 expect(wireOnePixels > 300, '线框选中 1 根有明显发光（青色像素 > 300）', String(wireOnePixels))
@@ -237,7 +239,7 @@ await clickDisplayMode()
 expect((await displayMode()) === 'solid', '显示模式已切到实体', await displayMode())
 await wait(700)
 await screenshotViewport('p53-02-solid-glow')
-const solidOneCanvas = await screenshotCanvas('p53-02-solid-glow-canvas')
+const solidOneCanvas = await canvasBuffer()
 const solidOnePixels = await cyanPixels(solidOneCanvas)
 note(`实体选中 1 根：青色像素 ${solidOnePixels}`)
 expect(solidOnePixels > 300, '实体选中 1 根有明显发光轮廓（青色像素 > 300）', String(solidOnePixels))
@@ -249,7 +251,7 @@ await wait(800)
 const multiHud = await hudText()
 expect(/已选 3 个构件/.test(multiHud), '多选 3 根：视口已选 3 个构件', multiHud)
 expect((await selectedMembers()).join(',') === three.join(','), '多选集合 = [1,2,3]')
-const multiSolidCanvas = await screenshotCanvas('p53-03-multi-glow-canvas')
+const multiSolidCanvas = await canvasBuffer()
 const solidMultiPixels = await cyanPixels(multiSolidCanvas)
 await screenshotViewport('p53-03-multi-glow')
 note(`实体多选 3 根：青色像素 ${solidMultiPixels}（1 根 = ${solidOnePixels}）`)
@@ -269,7 +271,7 @@ if ((await selectedMembers()).length > 0) {
   await wait(600)
 }
 await screenshotViewport('p53-04-none')
-const noneCanvas = await screenshotCanvas('p53-04-none-canvas')
+const noneCanvas = await canvasBuffer()
 const nonePixels = await cyanPixels(noneCanvas)
 note(`取消选中：青色像素 ${nonePixels}（选中 1 根 = ${solidOnePixels}）`)
 expect((await selectedMembers()).length === 0, '取消选中后选中集合为空')
@@ -291,7 +293,7 @@ await page.mouse.up()
 await wait(900)
 const boxSelected = await selectedMembers()
 const boxHud = await hudText()
-const boxCanvas = await screenshotCanvas('p53-05-box-glow-canvas')
+const boxCanvas = await canvasBuffer()
 const boxPixels = await cyanPixels(boxCanvas)
 await screenshotViewport('p53-05-box-glow')
 note(`框选：选中 ${boxSelected.length} 个 · 青色像素 ${boxPixels} · HUD ${boxHud}`)
