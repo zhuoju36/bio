@@ -89,7 +89,10 @@ export const IMPLEMENTED_ANALYSIS_TYPES = [
 ] as const
 
 /** 合法的时间序列荷载类型（与内核 `TimeSeries` 一一对应）。 */
-const TIME_SERIES_KINDS = ['const', 'linear', 'trig'] as const
+const TIME_SERIES_KINDS = ['const', 'linear', 'trig', 'table'] as const
+
+/** 表格波形的点数上限（与内核 `MAX_TABLE_POINTS` 一致，ADR-0026）。 */
+const MAX_TABLE_POINTS = 10_000
 
 /** 合法的端部释放自由度。 */
 const ROTATION_DOF_ORDER: readonly RotationDof[] = ['rx', 'ry', 'rz']
@@ -1635,27 +1638,31 @@ function checkTimeSeriesLoads(
   add: AddIssue,
 ): void {
   const raw: unknown = loadCase.timeSeries
-  if (raw === undefined) return
+  const groundMotion: unknown = loadCase.groundMotion
+  if (raw === undefined && groundMotion === undefined) return
   const isTimeHistory = declaredType === 'time-history'
   if (!isTimeHistory) {
+    const declaredInputs = [
+      ...(raw === undefined ? [] : ['timeSeries']),
+      ...(groundMotion === undefined ? [] : ['groundMotion']),
+    ]
     add(
       'loadcase-timeseries-ignored',
-      `工况「${loadCase.name}」给了 timeSeries，但分析类型是 ` +
-        `${declaredType ?? 'linear（缺省）'}：时间序列荷载只在 time-history 分析中施加，` +
-        '本次求解不会用到它。若要做时程分析，请把分析类型改成 time-history。',
+      `工况「${loadCase.name}」给了 ${declaredInputs.join(' / ')}，但分析类型是 ` +
+        `${declaredType ?? 'linear（缺省）'}：时间序列荷载与地面运动只在 time-history ` +
+        '分析中施加，本次求解不会用到它们。若要做时程分析，请把分析类型改成 time-history。',
       loadCase.name,
       'warning',
     )
     return
   }
-  if (!Array.isArray(raw)) {
+  if (raw !== undefined && !Array.isArray(raw)) {
     add(
       'loadcase-timeseries-invalid',
       `工况「${loadCase.name}」的 timeSeries 必须是数组（实际 ${describeValue(raw)}）：` +
-        '每一项是 { node, dof, kind: "const" | "linear" | "trig", a, b?, c? }。',
+        '每一项是 { node, dof, kind: "const" | "linear" | "trig" | "table", a?, b?, c?, points? }。',
       loadCase.name,
     )
-    return
   }
 
   if ((loadCase.forces?.length ?? 0) > 0) {
@@ -1690,9 +1697,188 @@ function checkTimeSeriesLoads(
     )
   }
 
-  raw.forEach((entry, index) => {
-    checkTimeSeriesEntry(entry, index, loadCase.name, nodeIds, dofs, add)
-  })
+  if (Array.isArray(raw)) {
+    raw.forEach((entry, index) => {
+      checkTimeSeriesEntry(entry, index, loadCase.name, nodeIds, dofs, add)
+    })
+  }
+  // 地面运动（ADR-0026 §②）：与结点力时程同时生效，字段规则同一套；
+  // 没有密度不在 IR 校验里判（材料可能之后补），由求解期显式失败。
+  if (groundMotion !== undefined) {
+    checkGroundMotionIr(groundMotion, loadCase.name, add)
+  }
+}
+
+/**
+ * IR 层的**地面运动**校验（`LoadCase.groundMotion`）。
+ *
+ * IR 可能由调用方手写（契约允许直接解 IR），所以字段按不可信数据检查：
+ * 方向、波形、表格点与闭式参数都要能给出可操作的错误码。
+ * `−M·r·a_g` 的符号 / 质量由内核负责；这里只拦"送进去就没有定义"的输入。
+ */
+function checkGroundMotionIr(raw: unknown, caseName: string, add: AddIssue): void {
+  const label = `工况「${caseName}」的 groundMotion`
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    add(
+      'groundmotion-invalid',
+      `${label} 必须是对象（实际 ${describeValue(raw)}）：` +
+        "应为 { dof: 'UX' | 'UY' | 'UZ', kind, a?, b?, c?, points? }。",
+      caseName,
+    )
+    return
+  }
+  const record = raw as Readonly<Record<string, unknown>>
+
+  const dof = record['dof']
+  if (dof !== 'UX' && dof !== 'UY' && dof !== 'UZ') {
+    add(
+      'groundmotion-dof-invalid',
+      `${label} 的 dof=${describeValue(dof)} 非法：只支持平动方向 UX / UY / UZ` +
+        '（转动地面运动没有工程含义）。',
+      caseName,
+    )
+  }
+
+  const kind = record['kind']
+  const validKind =
+    typeof kind === 'string' && (TIME_SERIES_KINDS as readonly string[]).includes(kind)
+  if (!validKind) {
+    add(
+      'groundmotion-kind-invalid',
+      `${label} 的 kind=${describeValue(kind)} 非法：可用值 const / linear / trig / table。`,
+      caseName,
+    )
+    return
+  }
+
+  if (kind === 'table') {
+    const mixed = ['a', 'b', 'c'].filter((field) => record[field] !== undefined)
+    if (mixed.length > 0) {
+      add(
+        'groundmotion-table-params',
+        `${label} 是 table（表格）波形，但同时给了 ${mixed.join(' / ')}：` +
+          'table 波形不看 a/b/c，请删除以免误导。',
+        caseName,
+      )
+    }
+    checkTablePointsIr(record['points'], label, caseName, 'groundmotion-points', add)
+    return
+  }
+  if (record['points'] !== undefined) {
+    add(
+      'groundmotion-points-unexpected',
+      `${label} 的 kind=${kind} 不是 table，却给了 points：闭式波形不使用采样点，` +
+        "points 会被忽略。请改用 kind: 'table'，或删除 points。",
+      caseName,
+    )
+  }
+  const a = record['a']
+  if (typeof a !== 'number' || !Number.isFinite(a)) {
+    add(
+      'groundmotion-a-invalid',
+      `${label} 是 ${kind}（闭式波形），但 a=${describeValue(a)} 不是有限数：` +
+        '地面运动的 a 是基底加速度（m/s²），const / linear / trig 都必须给出。',
+      caseName,
+    )
+  }
+  const b = record['b']
+  if (kind === 'trig' && (typeof b !== 'number' || !Number.isFinite(b) || b <= 0)) {
+    add(
+      'groundmotion-period-invalid',
+      `${label} 是 trig（简谐）地面运动，但周期 b=${describeValue(b)} 不是正数：` +
+        '周期必须 > 0（单位 s），否则 a·sin(2πt/b + c) 没有定义。',
+      caseName,
+    )
+  }
+  const c = record['c']
+  if (c !== undefined && (typeof c !== 'number' || !Number.isFinite(c))) {
+    add(
+      'groundmotion-phase-invalid',
+      `${label} 的相位 c=${describeValue(c)} 不是有限数（单位 rad）；缺省为 0。`,
+      caseName,
+    )
+  }
+}
+
+/**
+ * IR 层表格采样点校验（`codePrefix` 决定报 `timeseries-points-*` 还是
+ * `groundmotion-points-*`）。
+ */
+function checkTablePointsIr(
+  points: unknown,
+  label: string,
+  subject: string,
+  codePrefix: string,
+  add: AddIssue,
+): void {
+  if (!Array.isArray(points)) {
+    add(
+      `${codePrefix}-missing`,
+      points === undefined
+        ? `${label} 是 table（表格）波形，但缺少 points：请给出至少 2 个 { t, a } 采样点。`
+        : `${label} 的 points 必须是数组（实际 ${describeValue(points)}）。`,
+      subject,
+    )
+    return
+  }
+  if (points.length < 2) {
+    add(
+      `${codePrefix}-too-few`,
+      `${label} 的 points 只有 ${points.length} 点：表格波形至少需要 2 个采样点。`,
+      subject,
+    )
+    return
+  }
+  if (points.length > MAX_TABLE_POINTS) {
+    add(
+      `${codePrefix}-too-many`,
+      `${label} 的 points 有 ${points.length} 点，超过上限 ${MAX_TABLE_POINTS} 点：` +
+        '请先重采样（首版 wasm 传参上限，ADR-0026）。',
+      subject,
+    )
+    return
+  }
+  let previous: number | undefined
+  for (const [index, point] of points.entries()) {
+    if (typeof point !== 'object' || point === null || Array.isArray(point)) {
+      add(
+        `${codePrefix}-invalid`,
+        `${label} 的 points 第 ${index + 1} 点不是对象（实际 ${describeValue(point)}）：` +
+          '每点应为 { t, a }。',
+        subject,
+      )
+      continue
+    }
+    const record = point as Readonly<Record<string, unknown>>
+    const t = record['t']
+    const a = record['a']
+    if (typeof t !== 'number' || !Number.isFinite(t)) {
+      add(
+        `${codePrefix}-invalid`,
+        `${label} 的 points 第 ${index + 1} 点的 t=${describeValue(t)} 不是有限数（单位 s）。`,
+        subject,
+      )
+      continue
+    }
+    if (typeof a !== 'number' || !Number.isFinite(a)) {
+      add(
+        `${codePrefix}-invalid`,
+        `${label} 的 points 第 ${index + 1} 点的 a=${describeValue(a)} 不是有限数：` +
+          'NaN / Infinity 会让整条位移历史变成 NaN，内核不会报错。',
+        subject,
+      )
+    }
+    if (previous !== undefined && t <= previous) {
+      add(
+        `${codePrefix}-order`,
+        `${label} 的 points 时间必须严格递增：第 ${index + 1} 点 t=${t} ` +
+          `不大于第 ${index} 点 t=${previous}（第一处逆序）。`,
+        subject,
+      )
+      return
+    }
+    previous = t
+  }
 }
 
 /** 单条时间序列荷载的字段校验；`entry` 来自外部 JSON，必须按 unknown 处理。 */
@@ -1709,7 +1895,7 @@ function checkTimeSeriesEntry(
     add(
       'timeseries-invalid',
       `${label} 不是对象（实际 ${describeValue(entry)}）：` +
-        '每项应为 { node, dof, kind, a, b?, c? }。',
+        '每项应为 { node, dof, kind, a?, b?, c?, points? }。',
       caseName,
     )
     return
@@ -1749,7 +1935,30 @@ function checkTimeSeriesEntry(
     add(
       'timeseries-kind-invalid',
       `${label} 的 kind 非法（实际 ${describeValue(kind)}）：可用值 const（常量）、` +
-        'linear（a + b·t）、trig（a·sin(2πt/b + c)）。',
+        'linear（a + b·t）、trig（a·sin(2πt/b + c)）、table（离散表格，用 points）。',
+      caseName,
+    )
+  }
+
+  // 表格波形：只按 points 求值（ADR-0026 §①）。
+  if (kind === 'table') {
+    const mixed = ['a', 'b', 'c'].filter((field) => record[field] !== undefined)
+    if (mixed.length > 0) {
+      add(
+        'timeseries-table-params',
+        `${label} 是 table（表格）波形，但同时给了 ${mixed.join(' / ')}：` +
+          'table 波形不看 a/b/c，请删除以免误导。',
+        caseName,
+      )
+    }
+    checkTablePointsIr(record['points'], label, caseName, 'timeseries-points', add)
+    return
+  }
+  if (record['points'] !== undefined) {
+    add(
+      'timeseries-points-unexpected',
+      `${label} 的 kind=${describeValue(kind)} 不是 table，却给了 points：` +
+        '闭式波形不使用采样点，points 会被忽略。请改用 table，或删除 points。',
       caseName,
     )
   }

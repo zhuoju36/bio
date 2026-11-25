@@ -25,11 +25,13 @@ import {
   isCombinationCategory,
   CONVENTIONS,
   FORMAT_VERSION,
+  GROUND_MOTION_DOFS,
   NONLINEAR_SOLUTIONS,
   LOAD_CASE_KINDS,
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
   MAX_MODAL_COUNT,
+  MAX_TIME_SERIES_POINTS,
   MEMBER_BEHAVIORS,
   MEMBER_ENDS,
   MEMBER_KINDS,
@@ -45,6 +47,7 @@ import {
   TAPER_MIN_SEGMENTS,
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
+  isGroundMotionDof,
   isNotImplementedCaseType,
   isShellMemberKind,
   isTimeSeriesKind,
@@ -3525,21 +3528,35 @@ export function validateProjectDocument(
       type === 'time-history'
         ? checkDocumentTimeSeries(rawTimeSeries, caseLabel, subject, memberById, add)
         : 0
-    if (type === 'time-history' && refCount === 0 && timeSeriesCount === 0) {
+    // 地面运动也是激励（ADR-0026 §②）：只有它、没有结点力时程是合法的地震工况。
+    // 这里只判"声明了没有"；合法性由 checkDocumentGroundMotion 报自己的码。
+    const declaredGroundMotion =
+      type === 'time-history' && isRecord(rawSpec) && rawSpec['groundMotion'] !== undefined
+    if (
+      type === 'time-history' &&
+      refCount === 0 &&
+      timeSeriesCount === 0 &&
+      !declaredGroundMotion
+    ) {
       add(
         'case-loads-empty',
-        `${caseLabel} 是时程工况，但既没有引用荷载样式也没有时间序列荷载（spec.loads）；` +
-          '没有外载就解不出时程响应（自由振动或全零）。请补上 spec.loads 或 loads。',
+        `${caseLabel} 是时程工况，但既没有引用荷载样式、也没有时间序列荷载（spec.loads）、` +
+          '也没有地面运动（spec.groundMotion）；没有外载就解不出时程响应（自由振动或全零）。' +
+          '请补上 spec.loads、spec.groundMotion 或 loads。',
         'error',
         subject,
       )
     }
-    if (type === 'time-history' && refCount > 0 && timeSeriesCount > 0) {
+    if (
+      type === 'time-history' &&
+      refCount > 0 &&
+      (timeSeriesCount > 0 || declaredGroundMotion)
+    ) {
       add(
         'case-patterns-in-time-history',
-        `${caseLabel} 同时给了静态样式引用（loads）与时间序列荷载（spec.loads）：` +
-          '时程分析只按时间序列荷载施加，静态样式展开出的荷载会被**忽略**（不叠加、也不报错）。' +
-          '请删除 loads，或把静态荷载改写成 const 类型的时间序列荷载。',
+        `${caseLabel} 同时给了静态样式引用（loads）与时程输入（spec.loads / spec.groundMotion）：` +
+          '时程分析只按时间序列荷载与地面运动施加，静态样式展开出的荷载会被**忽略**' +
+          '（不叠加、也不报错）。请删除 loads，或把静态荷载改写成 const 类型的时间序列荷载。',
         'warning',
         subject,
       )
@@ -4366,6 +4383,9 @@ function checkCaseSpec(
           )
         }
       }
+      // 地面运动（ADR-0026 §②）：方向、波形、表格规则与时间序列荷载同一套，
+      // 但单位是 m/s²；这里只报字段问题，不判"无密度"（材料可能之后补）。
+      checkDocumentGroundMotion(spec, caseLabel, subject, add)
       return
     }
 
@@ -5106,6 +5126,264 @@ function describeAvailableMembers(memberById: ReadonlyMap<number, DocumentMember
 }
 
 /**
+ * 表格波形各错误码（时程荷载与地面运动共用一套规则、各自的码）。
+ *
+ * 分成两组而不是加前缀拼串：错误码是**机器可读的稳定标识**（工具表 / 测试 /
+ * 界面按它分支），拼接出来的码会在改名时静默失配。
+ */
+interface TablePointCodes {
+  readonly missing: string
+  readonly tooFew: string
+  readonly order: string
+  readonly invalid: string
+  readonly tooMany: string
+}
+
+const TIMESERIES_TABLE_CODES: TablePointCodes = {
+  missing: 'timeseries-points-missing',
+  tooFew: 'timeseries-points-too-few',
+  order: 'timeseries-points-order',
+  invalid: 'timeseries-points-invalid',
+  tooMany: 'timeseries-points-too-many',
+}
+
+const GROUNDMOTION_TABLE_CODES: TablePointCodes = {
+  missing: 'groundmotion-points-missing',
+  tooFew: 'groundmotion-points-too-few',
+  order: 'groundmotion-points-order',
+  invalid: 'groundmotion-points-invalid',
+  tooMany: 'groundmotion-points-too-many',
+}
+
+/**
+ * 表格采样点（`points: { t, a }[]`）的校验（ADR-0026 §①）。
+ *
+ * 返回 `true` 表示形状可用（≥ 2 点、时间严格递增、全部有限、未超上限）。
+ * 逐条规则都单独报码：用户需要知道"是少了点、还是时间没排好"，因为修法不同。
+ *
+ * **时间非递增只报第一处**：后面每一对都会接着逆序，把同一类问题刷屏 100 条
+ * 只会淹没真正要改的那一处。
+ */
+function checkTablePoints(
+  points: unknown,
+  label: string,
+  subject: string,
+  add: AddIssue,
+  codes: TablePointCodes,
+): boolean {
+  if (points === undefined) {
+    add(
+      codes.missing,
+      `${label} 是 table（表格）波形，但缺少 points（采样点）：` +
+        '请给出至少 2 个 { t, a } 采样点，t 单位 s 且严格递增，a 单位随用途。',
+      'error',
+      subject,
+    )
+    return false
+  }
+  if (!Array.isArray(points)) {
+    add(
+      codes.missing,
+      `${label} 的 points 必须是数组（实际 ${describeValue(points)}）：` +
+        '每一项是 { t: 时刻(s), a: 幅值 }。',
+      'error',
+      subject,
+    )
+    return false
+  }
+  if (points.length < 2) {
+    add(
+      codes.tooFew,
+      `${label} 的 points 只有 ${points.length} 点：表格波形至少需要 2 个采样点` +
+        '（少于 2 点无法定义插值区间）。',
+      'error',
+      subject,
+    )
+    return false
+  }
+  if (points.length > MAX_TIME_SERIES_POINTS) {
+    add(
+      codes.tooMany,
+      `${label} 的 points 有 ${points.length} 点，超过上限 ${MAX_TIME_SERIES_POINTS} 点：` +
+        '表格逐点跨 wasm 边界传给内核，请先**重采样**到更少的点（例如按分析步长取包络），' +
+        '而不是截断——截断会让分析窗内的波形静默变成另一段。',
+      'error',
+      subject,
+    )
+    return false
+  }
+  let previous: number | undefined
+  for (const [index, point] of points.entries()) {
+    if (!isRecord(point)) {
+      add(
+        codes.invalid,
+        `${label} 的 points 第 ${index + 1} 点不是对象（实际 ${describeValue(point)}）：` +
+          '每点应为 { t, a }。',
+        'error',
+        subject,
+      )
+      continue
+    }
+    const t: unknown = point['t']
+    const a: unknown = point['a']
+    if (!isFiniteNumber(t)) {
+      add(
+        codes.invalid,
+        `${label} 的 points 第 ${index + 1} 点的 t=${describeValue(t)} 不是有限数` +
+          '（单位 s，必须递增）。',
+        'error',
+        subject,
+      )
+    }
+    if (!isFiniteNumber(a)) {
+      add(
+        codes.invalid,
+        `${label} 的 points 第 ${index + 1} 点的 a=${describeValue(a)} 不是有限数：` +
+          'NaN / Infinity 会让整条位移历史变成 NaN，内核不会报错。',
+        'error',
+        subject,
+      )
+    }
+    if (!isFiniteNumber(t)) continue
+    if (previous !== undefined && t <= previous) {
+      add(
+        codes.order,
+        `${label} 的 points 时间必须严格递增：第 ${index + 1} 点 t=${formatScalar(t)} ` +
+          `不大于第 ${index} 点 t=${formatScalar(previous)}（第一处逆序）。` +
+          '请按 t 升序重排，并删除重复时刻。',
+        'error',
+        subject,
+      )
+      // 只报第一处；后面的点不参与后续比较（否则每个相邻对都报一次）。
+      break
+    }
+    previous = t
+  }
+  return true
+}
+
+/**
+ * 时程工况的**地面运动**（`spec.groundMotion`）校验（ADR-0026 §②）。
+ *
+ * 返回 `true` 表示工况**声明了**地面运动（无论合法性）——调用方用它决定
+ * "没有外载"是否成立：地面运动本身就是激励，合法与否由这里的问题码表达，
+ * 不该再叠一条"没有荷载"的误导性错误。
+ *
+ * 单位固定为 **m/s²**（基底加速度），不是 N / N·m；波形规则与时间序列荷载同一套。
+ */
+function checkDocumentGroundMotion(
+  spec: unknown,
+  caseLabel: string,
+  subject: string,
+  add: AddIssue,
+): boolean {
+  const raw: unknown = isRecord(spec) ? spec['groundMotion'] : undefined
+  if (raw === undefined) return false
+  const label = `${caseLabel} 的 spec.groundMotion`
+  if (!isRecord(raw)) {
+    add(
+      'groundmotion-invalid',
+      `${label} 必须是对象（实际 ${describeValue(raw)}）：` +
+        "应为 { dof: 'UX' | 'UY' | 'UZ', kind: 'const' | 'linear' | 'trig' | 'table', ... }。",
+      'error',
+      subject,
+    )
+    return true
+  }
+
+  const dof: unknown = raw['dof']
+  if (!isGroundMotionDof(dof)) {
+    add(
+      'groundmotion-dof-invalid',
+      `${label} 的 dof=${describeValue(dof)} 非法：只支持平动方向 ` +
+        `${GROUND_MOTION_DOFS.join(' / ')}（X / Y / Z 向基底加速度）。` +
+        '转动地面运动没有工程含义，内核会显式拒绝，文档层也不接受。',
+      'error',
+      subject,
+    )
+  }
+
+  const kind: unknown = raw['kind']
+  if (!isTimeSeriesKind(kind)) {
+    add(
+      'groundmotion-kind-invalid',
+      `${label} 的 kind=${describeValue(kind)} 非法：可用值 const（常量）、` +
+        'linear（a + b·t）、trig（a·sin(2πt/b + c)）、table（离散表格，用 points）。',
+      'error',
+      subject,
+    )
+    return true
+  }
+
+  if (kind === 'table') {
+    const mixed = ['a', 'b', 'c'].filter((field) => raw[field] !== undefined)
+    if (mixed.length > 0) {
+      add(
+        'groundmotion-table-params',
+        `${label} 是 table（表格）波形，但同时给了 ${mixed.join(' / ')}：` +
+          '表格波形只按 points 求值，a/b/c 会被忽略。请删除 a/b/c 以免误导。',
+        'error',
+        subject,
+      )
+    }
+    checkTablePoints(raw['points'], label, subject, add, GROUNDMOTION_TABLE_CODES)
+    return true
+  }
+
+  // 闭式波形：points 没有意义
+  if (raw['points'] !== undefined) {
+    add(
+      'groundmotion-points-unexpected',
+      `${label} 的 kind=${kind} 不是 table，却给了 points：` +
+        "闭式波形（const / linear / trig）不使用采样点，points 会被忽略。" +
+        "请改用 kind: 'table'，或删除 points。",
+      'error',
+      subject,
+    )
+  }
+
+  const a: unknown = raw['a']
+  if (!isFiniteNumber(a)) {
+    add(
+      'groundmotion-a-invalid',
+      `${label} 是 ${kind}（闭式波形），但 a=${describeValue(a)} 不是有限数：` +
+        '地面运动的 a 是**基底加速度（m/s²）**，const / linear / trig 都必须给出。',
+      'error',
+      subject,
+    )
+  }
+  const b: unknown = raw['b']
+  if (kind === 'trig') {
+    if (!isFiniteNumber(b) || b <= 0) {
+      add(
+        'groundmotion-period-invalid',
+        `${label} 是 trig（简谐）地面运动，但周期 b=${describeValue(b)} 不是正数：` +
+          '简谐时程 a·sin(2πt/b + c) 的周期必须 > 0（单位 s），否则没有定义的时程。',
+        'error',
+        subject,
+      )
+    }
+  } else if (b !== undefined && !isFiniteNumber(b)) {
+    add(
+      'groundmotion-slope-invalid',
+      `${label} 是 ${kind} 波形，但 b=${describeValue(b)} 不是有限数；缺省为 0。`,
+      'error',
+      subject,
+    )
+  }
+  const c: unknown = raw['c']
+  if (c !== undefined && !isFiniteNumber(c)) {
+    add(
+      'groundmotion-phase-invalid',
+      `${label} 的相位 c=${describeValue(c)} 不是有限数（单位 rad）；缺省为 0。`,
+      'error',
+      subject,
+    )
+  }
+  return true
+}
+
+/**
  * 时程荷载（`spec.loads`）的校验。
  *
  * **施加点必须是构件端点（`target`）**：`node` 是派生值，增删构件后会指向
@@ -5127,8 +5405,8 @@ function checkDocumentTimeSeries(
     add(
       'document-malformed',
       `${caseLabel} 的 spec.loads 必须是时间序列荷载数组（实际 ${describeValue(raw)}）：` +
-        '每一项是 { target: { member, end }, dof, kind: "const" | "linear" | "trig", a, b?, c? }；' +
-        '已跳过时程荷载检查。',
+        '每一项是 { target: { member, end }, dof, kind: "const" | "linear" | "trig" | "table", ' +
+        'a?, b?, c?, points? }（table 用 points）；已跳过时程荷载检查。',
       'error',
       subject,
     )
@@ -5154,7 +5432,7 @@ function checkDocumentTimeSeriesEntry(
     add(
       'document-malformed',
       `${label} 必须是对象（实际 ${describeValue(entry)}）：` +
-        '每项应为 { target: { member, end }, dof, kind, a, b?, c? }。',
+        '每项应为 { target: { member, end }, dof, kind, a?, b?, c?, points? }。',
       'error',
       subject,
     )
@@ -5255,7 +5533,33 @@ function checkDocumentTimeSeriesEntry(
     add(
       'timeseries-kind-invalid',
       `${label} 的 kind=${describeValue(kind)} 非法：可用值 const（常量）、` +
-        'linear（a + b·t）、trig（a·sin(2πt/b + c)）。',
+        'linear（a + b·t）、trig（a·sin(2πt/b + c)）、table（离散表格，用 points）。',
+      'error',
+      subject,
+    )
+  }
+  // 表格波形（ADR-0026 §①）：只按 points 求值，闭式参数 a/b/c 不参与。
+  if (kind === 'table') {
+    const mixed = ['a', 'b', 'c'].filter((field) => entry[field] !== undefined)
+    if (mixed.length > 0) {
+      add(
+        'timeseries-table-params',
+        `${label} 是 table（表格）波形，但同时给了 ${mixed.join(' / ')}：` +
+          'table 波形不看 a/b/c，请删除以免误导（表格只按 points 线性插值，区间外取端点值）。',
+        'error',
+        subject,
+      )
+    }
+    checkTablePoints(entry['points'], label, subject, add, TIMESERIES_TABLE_CODES)
+    return
+  }
+  // 非 table 却给了 points：闭式波形不使用采样点，静默忽略会让用户以为表格生效了。
+  if (entry['points'] !== undefined) {
+    add(
+      'timeseries-points-unexpected',
+      `${label} 的 kind=${describeValue(kind)} 不是 table，却给了 points：` +
+        '闭式波形（const / linear / trig）不使用采样点，points 会被忽略。' +
+        "请改用 kind: 'table'，或删除 points。",
       'error',
       subject,
     )

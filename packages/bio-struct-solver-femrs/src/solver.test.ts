@@ -197,6 +197,12 @@ interface RecordedModel {
   pDeltaCalls: { maxIter: number; tolerance: number }[]
   /** `addPattern` 收到的时程荷载（按调用顺序）。 */
   patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[]
+  /** `addPatternTable` 收到的表格时程荷载（Float64Array 按值快照）。 */
+  patternTables: { node: number; comp: number; times: number[]; values: number[] }[]
+  /** `setGroundMotion` 收到的闭式地面运动（按调用顺序）。 */
+  groundMotions: { comp: number; kind: string; a: number; b: number; c: number }[]
+  /** `setGroundMotionTable` 收到的表格地面运动（按值快照）。 */
+  groundMotionTables: { comp: number; times: number[]; values: number[] }[]
   /** `solveTransient` 收到的参数（按调用顺序）。 */
   transientCalls: {
     dt: number
@@ -272,6 +278,13 @@ function makeFakeModule(
      * `false` 用来模拟"有温度入口、但没有截面高度入口"的更早一版 femrs 产物。
      */
     readonly withSetFrameSectionDepth?: boolean
+    /**
+     * `setGroundMotion` 抛出的错误文本；缺省不抛。
+     *
+     * 模拟内核 `[INVALID_MODEL]`（例如无密度）：适配层必须**原样透传**，
+     * 不能包装成"求解失败"。
+     */
+    readonly groundMotionError?: string
   } = {},
 ): {
   module: { FemModel: new (ndf: number) => unknown; version(): string }
@@ -305,6 +318,9 @@ function makeFakeModule(
     arcLengthCalls: RecordedArcLengthCall[] = []
     pDeltaCalls: { maxIter: number; tolerance: number }[] = []
     patterns: { node: number; comp: number; kind: string; a: number; b: number; c: number }[] = []
+    patternTables: { node: number; comp: number; times: number[]; values: number[] }[] = []
+    groundMotions: { comp: number; kind: string; a: number; b: number; c: number }[] = []
+    groundMotionTables: { comp: number; times: number[]; values: number[] }[] = []
     transientCalls: {
       dt: number
       steps: number
@@ -567,6 +583,30 @@ function makeFakeModule(
     }
     addPattern(node: number, comp: number, kind: string, a: number, b: number, c: number): void {
       this.patterns.push({ node, comp, kind, a, b, c })
+    }
+    addPatternTable(
+      node: number,
+      comp: number,
+      times: Float64Array | number[],
+      values: Float64Array | number[],
+    ): void {
+      this.patternTables.push({
+        node,
+        comp,
+        times: Array.from(times),
+        values: Array.from(values),
+      })
+    }
+    setGroundMotion(comp: number, kind: string, a: number, b: number, c: number): void {
+      this.groundMotions.push({ comp, kind, a, b, c })
+      if (options.groundMotionError !== undefined) throw new Error(options.groundMotionError)
+    }
+    setGroundMotionTable(
+      comp: number,
+      times: Float64Array | number[],
+      values: Float64Array | number[],
+    ): void {
+      this.groundMotionTables.push({ comp, times: Array.from(times), values: Array.from(values) })
     }
     solveTransient(
       dt: number,
@@ -4837,6 +4877,167 @@ test('求解：peak 逐自由度取绝对值最大，保留带符号值与出现
     expected.push(best)
   }
   assert.deepEqual(timeHistory.peak, expected)
+})
+
+test('求解：表格时程荷载走 addPatternTable（times/values 按值传出），不调 addPattern', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+  await solver.solve({
+    ...base,
+    cases: [
+      {
+        name: '地震',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 2,
+        },
+        timeSeries: [
+          {
+            node: 2,
+            dof: 2,
+            kind: 'table',
+            points: [
+              { t: 0, a: 0 },
+              { t: 0.01, a: 100 },
+              { t: 0.02, a: -100 },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+  assert.deepEqual(models[0]!.patternTables, [
+    { node: 2, comp: 2, times: [0, 0.01, 0.02], values: [0, 100, -100] },
+  ])
+  assert.deepEqual(models[0]!.patterns, [], '表格波形不应再走闭式 addPattern')
+})
+
+test('求解：地面运动方向 UX/UY/UZ → comp 0/1/2，结果里带 groundMotion 字段', async () => {
+  for (const [dof, comp] of [
+    ['UX', 0],
+    ['UY', 1],
+    ['UZ', 2],
+  ] as const) {
+    const { module, models } = makeFakeModule({ transient: fakeTransient() })
+    const solver = new FemrsSolver({ load: () => module as never })
+    const base = timeHistoryModel()
+    const result = await solver.solve({
+      ...base,
+      cases: [
+        {
+          name: '地震',
+          type: 'time-history',
+          spec: {
+            type: 'time-history',
+            linearity: 'linear',
+            method: 'direct',
+            dt: 0.01,
+            steps: 2,
+          },
+          timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -1000 }],
+          groundMotion: { dof, kind: 'trig', a: 1, b: 0.4 },
+        },
+      ],
+    }).then(toLegacyResult)
+    assert.deepEqual(
+      models[0]!.groundMotions,
+      [{ comp, kind: 'trig', a: 1, b: 0.4, c: 0 }],
+      `dof=${dof} 必须映射到 comp=${comp}`,
+    )
+    assert.deepEqual(
+      models[0]!.groundMotionTables,
+      [],
+      '闭式地面运动不应调 setGroundMotionTable',
+    )
+    assert.deepEqual(result.timeHistory?.groundMotion, { dof, kind: 'trig' })
+  }
+})
+
+test('求解：表格地面运动走 setGroundMotionTable，结果 groundMotion 带 pointCount', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+  const result = await solver.solve({
+    ...base,
+    cases: [
+      {
+        name: '地震',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          linearity: 'linear',
+          method: 'direct',
+          dt: 0.01,
+          steps: 2,
+        },
+        groundMotion: {
+          dof: 'UZ',
+          kind: 'table',
+          points: [
+            { t: 0, a: 0 },
+            { t: 0.5, a: 1 },
+            { t: 1, a: 0 },
+          ],
+        },
+      },
+    ],
+  }).then(toLegacyResult)
+  assert.deepEqual(models[0]!.groundMotionTables, [
+    { comp: 2, times: [0, 0.5, 1], values: [0, 1, 0] },
+  ])
+  assert.deepEqual(models[0]!.groundMotions, [], '表格地面运动不应调 setGroundMotion')
+  // 只有地面运动、没有结点力时程：依然是合法的时程工况（不报"没有外载"）。
+  assert.deepEqual(models[0]!.patterns, [])
+  assert.equal(models[0]!.transientCalls.length, 1)
+  assert.deepEqual(result.timeHistory?.groundMotion, {
+    dof: 'UZ',
+    kind: 'table',
+    pointCount: 3,
+  })
+})
+
+test('求解：内核的地面运动错误原文透传（不改写 [INVALID_MODEL] 文本）', async () => {
+  const kernelMessage = '[INVALID_MODEL] 地面运动：模型没有质量（材料密度缺失），无法形成 -M·r·a_g'
+  const { module } = makeFakeModule({
+    transient: fakeTransient(),
+    groundMotionError: kernelMessage,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = timeHistoryModel()
+  await assert.rejects(
+    () =>
+      solver.solve({
+        ...base,
+        cases: [
+          {
+            name: '地震',
+            type: 'time-history',
+            spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 2 },
+            groundMotion: { dof: 'UX', kind: 'const', a: 1 },
+          },
+        ],
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.message, kernelMessage, '内核错误必须逐字透传，不能被改写成通用文案')
+      return true
+    },
+  )
+})
+
+test('求解：没有地面运动 → 不调用任何地面运动入口（既有行为逐位不变）', async () => {
+  const { module, models } = makeFakeModule({ transient: fakeTransient() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(timeHistoryModel()).then(toLegacyResult)
+  assert.deepEqual(models[0]!.patterns.length, 3, '原有三条时程荷载照常施加')
+  assert.deepEqual(models[0]!.groundMotions, [])
+  assert.deepEqual(models[0]!.groundMotionTables, [])
+  assert.equal(result.timeHistory?.groundMotion, undefined, '缺省 ≠ 参与了但为 0')
 })
 
 test('求解：time-history 缺 density 显式失败（说明哪个材料没有密度）', async () => {

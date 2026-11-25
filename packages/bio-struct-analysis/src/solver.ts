@@ -795,6 +795,21 @@ export interface TimeHistoryOutcome {
    * 取决于模型的每结点自由度数与结点顺序。
    */
   readonly peak: readonly { dof: number; value: number; time: number }[]
+  /**
+   * 本次时程**实际参与的地面运动**（ADR-0026 §②）；缺省 = 没有地面运动。
+   *
+   * 界面需要知道"这条时程结果里地面运动是否生效、激励的是哪个方向、什么波形"——
+   * 只看位移历史分不出"地面运动"与"等效结点力"两种输入。
+   * 缺省不是"参与了但为 0"，而是根本没有设置地面运动（结果与引入该特性前一致）。
+   */
+  readonly groundMotion?: {
+    /** 激励方向（IR 的 UX/UY/UZ）。 */
+    readonly dof: 'UX' | 'UY' | 'UZ'
+    /** 波形类型。 */
+    readonly kind: 'const' | 'linear' | 'trig' | 'table'
+    /** 表格点数（仅 `kind: 'table'`；其余波形缺省）。 */
+    readonly pointCount?: number
+  }
 }
 
 /**

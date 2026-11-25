@@ -10,6 +10,7 @@ import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
+  GroundMotionLoad,
   Restraint,
   SectionDef,
   SectionProperties,
@@ -4265,3 +4266,137 @@ test(
     assert.ok(rel <= 1e-9, `弧长末态反力之和 ${reactionSum} 与 −λ·W=${expected} 相对差 ${rel.toExponential(3)}`)
   },
 )
+
+/* ─────────────────── 表格地面运动：SDOF 半正弦脉冲（ADR-0026） ─────────────────── */
+
+/**
+ * SDOF 夹具：悬臂柱 + 柱顶只放开平动（与内核 `transient_table_ground.rs` 同口径）。
+ *
+ * 刚度 `k = 12EI/L³`、集中质量 `m = ρAL/2`（内核把单元质量一半分到柱顶）。
+ * 取 `ω_n = 20 rad/s`（与内核基准 SDOF 相同），于是半正弦地面运动的位移峰值
+ * 可以直接和内核对拍：`max|u| ≈ 3.926991e-3`（解析 / RK4 参考），
+ * `dt = T/200` 时数值解 `≈ 3.926183e-3`。
+ *
+ * 为了让 ω_n 恰好是 20，密度由 `ω² = 24EI/(ρAL⁴)` 反算（≈ 268800 kg/m³）——
+ * 它不是钢材的真实密度，本测试只验证运动方程，不验证材料。
+ */
+const GROUND_SDOF = (() => {
+  const omega = 20
+  const length = 5
+  const b = 0.4
+  const h = 0.4
+  const E = 2.1e11
+  const area = b * h
+  const inertia = (b * h ** 3) / 12
+  const density = (24 * E * inertia) / (omega ** 2 * area * length ** 4)
+  const period = (2 * Math.PI) / omega
+  // 半正弦脉冲：A = 1 m/s²、持续 tp = T/2；末点 ≈ 0 ⇒ 区间外端点钳位为 0。
+  const tp = period / 2
+  const pointCount = 2000
+  const points = Array.from({ length: pointCount + 1 }, (_, index) => {
+    const t = (tp * index) / pointCount
+    return { t, a: Math.sin((Math.PI * t) / tp) }
+  })
+  const dt = period / 200
+  const steps = Math.round((2 * period) / dt)
+  return { omega, length, b, h, E, area, inertia, density, period, points, dt, steps }
+})()
+
+/** 柱顶 Z 平动的全局自由度下标 = (结点 2 − 1) × 6 + 2。 */
+const GROUND_TIP_Z_DOF = 8
+
+function groundMotionSdofModel(groundMotion?: GroundMotionLoad): AnalysisModel {
+  const { length, b, h, E, area, inertia, density, dt, steps, points } = GROUND_SDOF
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [length, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        material: 'SDOF',
+        props: {
+          E,
+          A: area,
+          Iu: inertia,
+          Iv: inertia,
+          J: 0.229 * b * h ** 3,
+          density,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+          // Euler–Bernoulli：剪切面积为无穷大 ⇒ φ = 0，刚度就是 12EI/L³。
+          Asu: Number.POSITIVE_INFINITY,
+          Asv: Number.POSITIVE_INFINITY,
+        },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      // 柱顶只放开 Z 平动，转动固定 ⇒ 单自由度。
+      { node: 2, fixed: 0b111000 },
+    ],
+    cases: [
+      {
+        name: '半正弦地面运动',
+        type: 'time-history',
+        spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt, steps },
+        ...(groundMotion === undefined
+          ? {}
+          : { groundMotion }),
+      },
+    ],
+  }
+}
+
+test('集成：SDOF 表格地面运动（半正弦脉冲）峰值与内核测试同口径', { skip: SKIP }, async (t) => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  const model = groundMotionSdofModel({
+    dof: 'UZ',
+    kind: 'table',
+    points: GROUND_SDOF.points,
+  })
+  const timeHistory = (await solver.solve(model).then(toLegacyResult)).timeHistory
+  assert.ok(timeHistory, '应返回时程结果')
+
+  assert.deepEqual(
+    timeHistory.groundMotion,
+    { dof: 'UZ', kind: 'table', pointCount: GROUND_SDOF.points.length },
+    '结果必须标出地面运动参与了（方向 / 波形 / 点数）',
+  )
+
+  let maxAbs = 0
+  for (const step of timeHistory.displacements) {
+    const value = step[GROUND_TIP_Z_DOF]
+    assert.ok(value !== undefined)
+    maxAbs = Math.max(maxAbs, Math.abs(value))
+  }
+  const peak = timeHistory.peak[GROUND_TIP_Z_DOF]
+  assert.ok(peak !== undefined)
+  assert.equal(Math.abs(peak.value), maxAbs, 'peak 与逐点扫描的最大绝对值必须一致')
+
+  // 内核测试（`transient_table_ground.rs` 第 4 条）的参考值：
+  //   max|u_ref| ≈ 3.926991e-3（RK4 细网格），dt = T/200 时 max|u_fem| ≈ 3.926183e-3。
+  const reference = 3.926991e-3
+  const expectedAtThisDt = 3.926183e-3
+  const relative = Math.abs(maxAbs - expectedAtThisDt) / expectedAtThisDt
+  t.diagnostic(
+    `SDOF 表格地面运动：max|u|=${maxAbs.toExponential(6)} m，` +
+      `内核 dt=T/200 值 ${expectedAtThisDt.toExponential(6)}、解析 ${reference.toExponential(6)}，` +
+      `相对差 ${relative.toExponential(3)}`,
+  )
+  assert.ok(
+    relative < 1e-3,
+    `与内核同口径的峰值相对差 ${relative.toExponential(3)} 超过 1e-3`,
+  )
+  // 与解析参考差 2e-4 量级是 Newmark 平均加速度的离散误差——峰值量级必须一致，
+  // 不能只对到"同一个数量级"就放过（比如符号 / 质量项写错会差 2 倍以上）。
+  const relativeToAnalytic = Math.abs(maxAbs - reference) / reference
+  assert.ok(
+    relativeToAnalytic < 5e-3,
+    `与解析参考峰值相对差 ${relativeToAnalytic.toExponential(3)} 超过 5e-3`,
+  )
+})

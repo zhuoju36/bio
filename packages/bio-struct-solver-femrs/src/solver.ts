@@ -10,6 +10,7 @@ import {
   IYZ_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
+  MAX_TIME_SERIES_POINTS,
   PRINCIPAL_ANGLE_TOLERANCE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
@@ -50,6 +51,7 @@ import type {
   ElementLoad,
   ElementLocalEndForces,
   ElementTemperature,
+  GroundMotionLoad,
   LoadCase,
   LoadEntry,
   LocalEndForcesOmission,
@@ -67,6 +69,7 @@ import type {
   StagedSolveStageOutcome,
   StructSolverService,
   TimeHistoryOutcome,
+  TimeSeriesPoint,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
@@ -366,6 +369,19 @@ export function gravityElementFilterOf(
 
 /** 默认重力加速度（m/s²）；`LoadCase.gravity` 是系数，必须乘上它才是内核要的量。 */
 const DEFAULT_GRAVITY_ACCELERATION = 9.80665
+
+/**
+ * 地面运动方向 → 内核分量下标（`setGroundMotion(comp, …)`）。
+ *
+ * ADR-0026 §② 的方向是 `UX/UY/UZ`，内核要的是 `0/1/2`。映射只写在这里：
+ * 调用点各自写 `dof === 'UX' ? 0 : …` 时，多一个分支就可能把 X 的地震波
+ * 施加到 Y 上——结果"算出来了"，却是另一个方向的响应。
+ */
+const GROUND_MOTION_COMPONENTS: Readonly<Record<'UX' | 'UY' | 'UZ', number>> = {
+  UX: 0,
+  UY: 1,
+  UZ: 2,
+}
 
 /**
  * 施加约束时所处的分析路径。
@@ -1767,16 +1783,19 @@ export class FemrsSolver implements StructSolverService {
           '或把该工况的 gravity 置 0 后重算。',
       )
     }
-    const timeSeries = loadCase.timeSeries
-    if (timeSeries === undefined || timeSeries.length === 0) {
+    const timeSeries = loadCase.timeSeries ?? []
+    const groundMotion = loadCase.groundMotion
+    if (timeSeries.length === 0 && groundMotion === undefined) {
       throw new Error(
-        `时程分析工况「${loadCase.name}」没有时间序列荷载（timeSeries 为空）：` +
-          '没有外载就只是自由振动；请给出至少一条 { node, dof, kind, a } 时程荷载。',
+        `时程分析工况「${loadCase.name}」既没有时间序列荷载（timeSeries 为空）也没有地面运动` +
+          '（groundMotion 缺省）：没有外载就只是自由振动；' +
+          '请给出至少一条 { node, dof, kind, a } 时程荷载，或给 spec.groundMotion 一个基底加速度时程。',
       )
     }
 
     const parameters = this.#timeHistoryParameters(model)
     // 时程需要质量；缺密度时内核按 0 质量算，位移历史会是无意义的 NaN/Inf。
+    // 地面运动本身也要质量（`−M·r·a_g`），同一条检查覆盖两种输入。
     this.#assertMass(model, '时程分析')
 
     const femrsModel = new module.FemModel(model.dofs)
@@ -1784,12 +1803,27 @@ export class FemrsSolver implements StructSolverService {
     this.#buildGeometry(femrsModel, model, undefined)
     this.#applyRestraints(femrsModel, model, 'transient')
     for (const load of timeSeries) {
+      const label = `时程工况「${loadCase.name}」的结点 ${load.node}、dof ${load.dof} 时程荷载`
+      // 表格（ADR-0026 §①）：逐点跨 wasm 边界，**不**走 addPattern 的闭式参数。
+      if (load.kind === 'table') {
+        const table = tableArraysOf(load.points, label)
+        femrsModel.addPatternTable(load.node, load.dof, table.times, table.values)
+        continue
+      }
       // trig 的周期是除数量：0 / 负数会让内核算出 NaN 时程且不报错。
       // IR 校验已拦，这里再兜一层（`solve` 可能被绕过校验直接调用）。
       if (load.kind === 'trig' && (load.b === undefined || !Number.isFinite(load.b) || load.b <= 0)) {
         throw new Error(
           `时程工况「${loadCase.name}」的 trig 荷载周期 b=${String(load.b)} 非法：` +
             '必须是正的有限数（单位 s），否则 a·sin(2πt/b + c) 没有定义。',
+        )
+      }
+      // IR 校验要求闭式波形有有限 a；这里再兜一层，类型上 `a` 可选是因为
+      // `table` 不需要它，闭式缺了会让整条历史变成 NaN 而不报错。
+      if (load.a === undefined || !Number.isFinite(load.a)) {
+        throw new Error(
+          `${label} 是 ${load.kind}（闭式波形）但 a=${String(load.a)} 不是有限数：` +
+            'const / linear / trig 必须给有限的 a（N 或 N·m）；只有 table 用 points。',
         )
       }
       // `addPattern` 是内核 `add_pattern` 的 JS 名；b / c 在内核里是必传 f64。
@@ -1803,13 +1837,71 @@ export class FemrsSolver implements StructSolverService {
       )
     }
 
+    // 地面运动（ADR-0026 §②）：**只在给出时调用**。没有地面运动时不碰任何
+    // 地面运动入口，既有模型的运动方程右端项逐位不变（ADR-0026 验证矩阵第 5 条）。
+    if (groundMotion !== undefined) {
+      this.#applyGroundMotion(femrsModel, groundMotion, loadCase.name)
+    }
+
     const result = femrsModel.solveTransient(
       parameters.dt,
       parameters.steps,
       parameters.rayleighMass,
       parameters.rayleighStiffness,
     )
-    return timeHistoryOutcomeOf(result, parameters, model.dofs, model.nodes.length)
+    return timeHistoryOutcomeOf(result, parameters, model.dofs, model.nodes.length, groundMotion)
+  }
+
+  /**
+   * 把 IR 的地面运动交给内核（`setGroundMotion` / `setGroundMotionTable`）。
+   *
+   * `dof` 是文档/IR 的**方向名**（UX/UY/UZ），内核要的是分量下标 0/1/2；
+   * 映射写在一处，避免调用点各自写 `dof === 'UX' ? 0 : ...` 时接错位。
+   * 转动方向没有映射（文档与 IR 的类型都只允许平动），运行时值坏了也显式失败。
+   *
+   * 错误文本：内核 `[INVALID_MODEL]` 原文**透传**——那是内核对同一份数据
+   * （无密度、表格非法、转动方向）的判定，改写会让用户拿不到内核的原话。
+   */
+  #applyGroundMotion(
+    femrsModel: FemrsModel,
+    groundMotion: NonNullable<LoadCase['groundMotion']>,
+    caseName: string,
+  ): void {
+    const comp = GROUND_MOTION_COMPONENTS[groundMotion.dof]
+    if (comp === undefined) {
+      throw new Error(
+        `时程工况「${caseName}」的地面运动 dof=${String(groundMotion.dof)} 非法：` +
+          '只支持平动方向 UX / UY / UZ（转动地面运动没有工程含义）。',
+      )
+    }
+    if (groundMotion.kind === 'table') {
+      const table = tableArraysOf(groundMotion.points, `时程工况「${caseName}」的地面运动`)
+      femrsModel.setGroundMotionTable(comp, table.times, table.values)
+      return
+    }
+    if (
+      groundMotion.kind === 'trig' &&
+      (groundMotion.b === undefined || !Number.isFinite(groundMotion.b) || groundMotion.b <= 0)
+    ) {
+      throw new Error(
+        `时程工况「${caseName}」的地面运动是 trig（简谐），但周期 b=${String(groundMotion.b)} 非法：` +
+          '必须是正的有限数（单位 s），否则 a·sin(2πt/b + c) 没有定义。',
+      )
+    }
+    if (groundMotion.a === undefined || !Number.isFinite(groundMotion.a)) {
+      throw new Error(
+        `时程工况「${caseName}」的地面运动是 ${groundMotion.kind}（闭式波形）` +
+          `但 a=${String(groundMotion.a)} 不是有限数：` +
+          'const / linear / trig 必须给有限的 a（m/s²，基底加速度）；只有 table 用 points。',
+      )
+    }
+    femrsModel.setGroundMotion(
+      comp,
+      groundMotion.kind,
+      groundMotion.a,
+      groundMotion.b ?? 0,
+      groundMotion.c ?? 0,
+    )
   }
 
   /**
@@ -2275,9 +2367,11 @@ export class FemrsSolver implements StructSolverService {
   /**
    * 时程分析的**唯一**荷载工况。
    *
-   * 与屈曲的"参考工况"规则不同：这里的候选是"声明了 `timeSeries` 的工况"，
-   * 不带时程荷载的工况（恒载、风载……）不参与时程分析，也不参与候选计数。
-   * 这样一份"恒载 + 地震时程"的文档不会因为恒载工况的存在而无法做时程分析。
+   * 与屈曲的"参考工况"规则不同：这里的候选是"声明了 `timeSeries` **或**
+   * `groundMotion` 的工况"，不带任何时程输入的工况（恒载、风载……）不参与
+   * 时程分析，也不参与候选计数。这样一份"恒载 + 地震时程"的文档不会因为
+   * 恒载工况的存在而无法做时程分析；"只有地面运动、没有结点力"的地震工况
+   * 同样是候选（ADR-0026 §②：地面运动本身就是激励）。
    */
   #timeHistoryCase(
     model: CaseSolveView,
@@ -2291,26 +2385,29 @@ export class FemrsSolver implements StructSolverService {
         throw new Error(
           `模型中没有工况 ${JSON.stringify(options.caseName)}，无法作为时程分析工况。` +
             (available.length === 0
-              ? '当前模型没有任何荷载工况；时程分析至少需要一个带 timeSeries 的工况。'
+              ? '当前模型没有任何荷载工况；时程分析至少需要一个带 timeSeries 或 groundMotion 的工况。'
               : `当前模型有：${available.join('、')}。请检查工况名是否拼错。`),
         )
       }
       return found
     }
-    const candidates = cases.filter((candidate) => candidate.timeSeries !== undefined)
+    const candidates = cases.filter(
+      (candidate) => candidate.timeSeries !== undefined || candidate.groundMotion !== undefined,
+    )
     if (candidates.length === 0) {
       throw new Error(
-        '时程分析需要一个带时间序列荷载（timeSeries）的荷载工况，但模型里一个都没有：' +
-          '内核的时程荷载是模型级的 addPattern，没有 timeSeries 就没有外载。' +
-          '请在荷载工况的 timeSeries 里给出 { node, dof, kind, a } 时程荷载。',
+        '时程分析需要一个带时间序列荷载（timeSeries）或地面运动（groundMotion）的荷载工况，' +
+          '但模型里一个都没有：内核的时程荷载是模型级的 addPattern / setGroundMotion，' +
+          '没有任何时程输入就只是自由振动。请在荷载工况的 timeSeries 里给出 ' +
+          '{ node, dof, kind, a } 时程荷载，或给 spec.groundMotion 一个基底加速度时程。',
       )
     }
     if (candidates.length > 1) {
       const names = candidates.map((candidate) => JSON.stringify(candidate.name))
       throw new Error(
-        `时程分析一次只跑一条工况：模型有 ${candidates.length} 个工况带 timeSeries` +
+        `时程分析一次只跑一条工况：模型有 ${candidates.length} 个工况带 timeSeries / groundMotion` +
           `（${names.join('、')}）。请用 options.caseName 指定一个，或只保留一个带 ` +
-          'timeSeries 的工况——内核的时程荷载是模型级的，求解器不会替你挑一条。',
+          '时程输入的工况——内核的时程荷载是模型级的，求解器不会替你挑一条。',
       )
     }
     const only = candidates[0]
@@ -4264,6 +4361,56 @@ function bucklingOutcomeOf(result: FemrsBucklingResult): BucklingOutcome {
 }
 
 /**
+ * 表格采样点 → 内核要的两个 `Float64Array`（跨 wasm 边界只传数值）。
+ *
+ * 适配层**自己再校验一遍**是因为 `solve` 可能被绕过 IR 校验直接调用（契约允许
+ * 外部自己解 IR）。内核也会校验并返回 `INVALID_MODEL`，但那里的文本只说"第几点
+ * 不满足"，这里的 label 能带上"哪条工况 / 哪条荷载 / 哪个方向"；两者都不改写
+ * 对方——内核抛出的错误本适配层不 catch、不包装。
+ */
+function tableArraysOf(
+  points: readonly TimeSeriesPoint[] | undefined,
+  label: string,
+): { readonly times: Float64Array; readonly values: Float64Array } {
+  if (points === undefined || points.length < 2) {
+    throw new Error(
+      `${label} 是表格（kind: 'table'），但 points ` +
+        (points === undefined ? '缺省' : `只有 ${points.length} 点`) +
+        '：表格波形至少需要 2 个采样点。',
+    )
+  }
+  if (points.length > MAX_TIME_SERIES_POINTS) {
+    throw new Error(
+      `${label} 的表格有 ${points.length} 点，超过上限 ${MAX_TIME_SERIES_POINTS} 点：` +
+        '请先重采样（首版 wasm 传参上限，见 ADR-0026「后果」）。',
+    )
+  }
+  const times = new Float64Array(points.length)
+  const values = new Float64Array(points.length)
+  let previous = Number.NEGATIVE_INFINITY
+  for (const [index, point] of points.entries()) {
+    const t = point.t
+    const a = point.a
+    if (!Number.isFinite(t) || !Number.isFinite(a)) {
+      throw new Error(
+        `${label} 的表格第 ${index + 1} 点（t=${String(t)}，a=${String(a)}）不是有限数：` +
+          'NaN / Infinity 会让整条位移历史变成 NaN，内核不会报错。',
+      )
+    }
+    if (t <= previous) {
+      throw new Error(
+        `${label} 的表格时间必须严格递增：第 ${index + 1} 点 t=${String(t)} ` +
+          `不大于前一点 t=${String(previous)}。`,
+      )
+    }
+    times[index] = t
+    values[index] = a
+    previous = t
+  }
+  return { times, values }
+}
+
+/**
  * 内核瞬态结果 → 分析层契约的 {@link TimeHistoryOutcome}。
  *
  * 做三件事：
@@ -4283,6 +4430,7 @@ function timeHistoryOutcomeOf(
   parameters: { readonly dt: number; readonly steps: number },
   dofs: number,
   nodeCount: number,
+  groundMotion?: GroundMotionLoad,
 ): TimeHistoryOutcome {
   const nDofs = dofs * nodeCount
   const expectedSteps = parameters.steps + 1
@@ -4338,6 +4486,18 @@ function timeHistoryOutcomeOf(
     ...(velocities === undefined ? {} : { velocities }),
     ...(accelerations === undefined ? {} : { accelerations }),
     peak,
+    // 只有给出地面运动时才写这个字段（缺省 = 没有地面运动，不是"参与了但为 0"）。
+    ...(groundMotion === undefined
+      ? {}
+      : {
+          groundMotion: {
+            dof: groundMotion.dof,
+            kind: groundMotion.kind,
+            ...(groundMotion.points === undefined
+              ? {}
+              : { pointCount: groundMotion.points.length }),
+          },
+        }),
   }
 }
 

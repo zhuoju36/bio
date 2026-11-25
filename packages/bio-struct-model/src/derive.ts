@@ -11,6 +11,7 @@ import {
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
   MAX_MODAL_COUNT,
+  MAX_TIME_SERIES_POINTS,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   PRINCIPAL_ANGLE_RANGE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
@@ -33,6 +34,7 @@ import {
   hashStagedAnalysis,
   isCaseType,
   isCombinationKind,
+  isGroundMotionDof,
   isNotImplementedCaseType,
   isShellElementType,
   isShellMemberKind,
@@ -58,6 +60,7 @@ import type {
   ElementLoad,
   ElementTemperature,
   FrameAxes,
+  GroundMotionLoad,
   LineLoad,
   Load,
   LoadCase,
@@ -82,6 +85,7 @@ import type {
   TaperKind,
   TemperatureLoad,
   TimeSeriesLoad,
+  TimeSeriesPoint,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { MemberKind, StructMember, StructModel } from './model.ts'
@@ -4778,7 +4782,7 @@ function deriveLoadCases(
       }
     }
 
-    // 时程荷载先解析：它决定"loads 为空"是不是错误。
+    // 时程输入先解析：它们决定"loads 为空"是不是错误。
     const timeSeries = deriveTimeSeries(
       analysisCase,
       name,
@@ -4788,10 +4792,13 @@ function deriveLoadCases(
       dofs,
       infos,
     )
+    // 地面运动与荷载时程**同时生效**（ADR-0026 §②），所以"只有地面运动"也是
+    // 合法的时程工况——不能按"没有 spec.loads"拒绝。
+    const groundMotion = deriveGroundMotion(analysisCase, name)
 
     // 施加载荷的类型：没有荷载的工况算出来是零，却会以"已求解"的身份进结果。
-    // 例外：时程外载来自 spec.loads（允许不带静态样式）；模态 / 屈曲 / 反应谱 /
-    // 施工阶段本来就不施加静力荷载（荷载在 spec.stages 或谱数据里）。
+    // 例外：时程外载来自 spec.loads / spec.groundMotion（允许不带静态样式）；
+    // 模态 / 屈曲 / 反应谱 / 施工阶段本来就不施加静力荷载（荷载在 spec.stages 或谱数据里）。
     const appliesStaticLoads = type === 'linear-static' || type === 'nonlinear-static'
     const rawRefs: unknown = loadCase.loads
     const refs =
@@ -4805,11 +4812,17 @@ function deriveLoadCases(
           '请补上样式引用、或删除该工况。',
       )
     }
-    if (type === 'time-history' && refs.length === 0 && timeSeries === undefined) {
+    if (
+      type === 'time-history' &&
+      refs.length === 0 &&
+      timeSeries === undefined &&
+      groundMotion === undefined
+    ) {
       throw new Error(
-        `case-loads-empty: 时程工况 ${JSON.stringify(name)} 既没有静态样式引用（loads）也没有 ` +
-          '时间序列荷载（spec.loads）；没有外载就只是自由振动。' +
-          '请给出至少一条 { node, dof, kind, a } 时程荷载。',
+        `case-loads-empty: 时程工况 ${JSON.stringify(name)} 既没有静态样式引用（loads）、也没有 ` +
+          '时间序列荷载（spec.loads）、也没有地面运动（spec.groundMotion）；' +
+          '没有外载就只是自由振动。请给出至少一条 { node, dof, kind, a } 时程荷载，' +
+          '或给 spec.groundMotion 一个基底加速度时程。',
       )
     }
 
@@ -5062,6 +5075,9 @@ function deriveLoadCases(
       ...(temperatures.size === 0 ? {} : { temperatureLoads: [...temperatures.values()] }),
       // timeSeries 为 undefined 时不写这个键：IR 的"没有时程荷载"就是缺省。
       ...(timeSeries === undefined ? {} : { timeSeries }),
+      // 地面运动同理：缺省 = 没有地面运动，适配层不会调用任何地面运动入口，
+      // 既有模型（没有该字段）的 inputHash 与求解结果逐位不变。
+      ...(groundMotion === undefined ? {} : { groundMotion }),
       // gravity 为 0 时不写这个键：IR 的"没有自重"就是缺省，
       // 造一个 0 出来只会让零贡献的工况看起来也启用了自重。
       ...(gravityTotal === 0 ? {} : { gravity: gravityTotal }),
@@ -5261,7 +5277,30 @@ function deriveTimeSeries(
     if (!isTimeSeriesKind(kind)) {
       throw new Error(
         `timeseries-kind-invalid: ${label} 的 kind=${describeValue(kind)} 不被识别；` +
-          '可用值：const（常量 a）/ linear（a + b·t）/ trig（a·sin(2πt/b + c)）。',
+          '可用值：const（常量 a）/ linear（a + b·t）/ trig（a·sin(2πt/b + c)）/ ' +
+          'table（离散表格，用 points）。',
+      )
+    }
+    // 表格波形（ADR-0026 §①）：只按 points 求值，闭式参数不参与计算。
+    // 混填在文档校验期已经报过，这里是"直接调派生"时的第二道门。
+    if (kind === 'table') {
+      const mixed = ['a', 'b', 'c'].filter((field) => entry[field] !== undefined)
+      if (mixed.length > 0) {
+        throw new Error(
+          `timeseries-table-params: ${label} 是 table（表格）波形，但同时给了 ${mixed.join(' / ')}；` +
+            'table 波形不看 a/b/c（只按 points 线性插值、区间外取端点值），' +
+            '请删除 a/b/c 以免误导。',
+        )
+      }
+      const points = tablePointsOf(entry['points'], label, TIMESERIES_TABLE_CODES)
+      loads.push({ node, dof, kind, points })
+      return
+    }
+    if (entry['points'] !== undefined) {
+      throw new Error(
+        `timeseries-points-unexpected: ${label} 的 kind=${kind} 不是 table，却给了 points；` +
+          '闭式波形不使用采样点，points 会被静默忽略。' +
+          "请改用 kind: 'table'，或删除 points。",
       )
     }
     const a: unknown = entry['a']
@@ -5300,6 +5339,211 @@ function deriveTimeSeries(
     })
   })
   return loads
+}
+
+/** 表格波形各错误码（时程荷载 / 地面运动共用规则、各自的码）。 */
+interface TablePointCodes {
+  readonly missing: string
+  readonly tooFew: string
+  readonly order: string
+  readonly invalid: string
+  readonly tooMany: string
+}
+
+const TIMESERIES_TABLE_CODES: TablePointCodes = {
+  missing: 'timeseries-points-missing',
+  tooFew: 'timeseries-points-too-few',
+  order: 'timeseries-points-order',
+  invalid: 'timeseries-points-invalid',
+  tooMany: 'timeseries-points-too-many',
+}
+
+const GROUNDMOTION_TABLE_CODES: TablePointCodes = {
+  missing: 'groundmotion-points-missing',
+  tooFew: 'groundmotion-points-too-few',
+  order: 'groundmotion-points-order',
+  invalid: 'groundmotion-points-invalid',
+  tooMany: 'groundmotion-points-too-many',
+}
+
+/**
+ * 表格采样点 → IR 的 `points`（校验 + 规范化一次完成）。
+ *
+ * 文档校验器已按同一套规则报过；派生这里再查一遍，因为"直接调派生"是
+ * 契约允许的入口（`deriveAnalysisModel(doc)` 不要求先跑校验器）。规则与内核
+ * `TimeSeries::table` 一致：**≥ 2 点、时间严格递增、全部有限、≤ 10000 点**。
+ *
+ * 时间非递增只报第一处：后面每一对都会接着逆序，把同一类问题重复 100 次
+ * 只会淹没真正要改的那一处。
+ *
+ * 返回的 `points` 是只含 `{ t, a }` 的**新数组**：外部文档对象可能带别的字段，
+ * 原样塞进 IR 会让 `inputHash` 把无关字段也算进去（改注释就丢缓存）。
+ */
+function tablePointsOf(
+  raw: unknown,
+  label: string,
+  codes: TablePointCodes,
+): readonly TimeSeriesPoint[] {
+  if (raw === undefined) {
+    throw new Error(
+      `${codes.missing}: ${label} 是 table（表格）波形，但缺少 points；` +
+        '请给出至少 2 个 { t, a } 采样点（t 单位 s，严格递增）。',
+    )
+  }
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `${codes.missing}: ${label} 的 points 必须是数组（实际 ${describeValue(raw)}）；` +
+        '每一项是 { t: 时刻(s), a: 幅值 }。',
+    )
+  }
+  if (raw.length < 2) {
+    throw new Error(
+      `${codes.tooFew}: ${label} 的 points 只有 ${raw.length} 点；` +
+        '表格波形至少需要 2 个采样点（少于 2 点无法定义插值区间）。',
+    )
+  }
+  if (raw.length > MAX_TIME_SERIES_POINTS) {
+    throw new Error(
+      `${codes.tooMany}: ${label} 的 points 有 ${raw.length} 点，超过上限 ` +
+        `${MAX_TIME_SERIES_POINTS} 点；表格逐点跨 wasm 边界传给内核，请先**重采样**` +
+        '（而不是截断——截断会让分析窗内的波形静默变成另一段）。',
+    )
+  }
+  const points: TimeSeriesPoint[] = []
+  let previous: number | undefined
+  raw.forEach((point, index) => {
+    const position = `${label} 的 points 第 ${index + 1} 点`
+    if (!isRecord(point)) {
+      throw new Error(
+        `${codes.invalid}: ${position}不是对象（实际 ${describeValue(point)}）；每点应为 { t, a }。`,
+      )
+    }
+    const t: unknown = point['t']
+    const a: unknown = point['a']
+    if (typeof t !== 'number' || !Number.isFinite(t)) {
+      throw new Error(
+        `${codes.invalid}: ${position}的 t=${describeValue(t)} 不是有限数（单位 s，必须递增）。`,
+      )
+    }
+    if (typeof a !== 'number' || !Number.isFinite(a)) {
+      throw new Error(
+        `${codes.invalid}: ${position}的 a=${describeValue(a)} 不是有限数；` +
+          'NaN / Infinity 会让整条位移历史变成 NaN，内核不会报错。',
+      )
+    }
+    if (previous !== undefined && t <= previous) {
+      throw new Error(
+        `${codes.order}: ${label} 的 points 时间必须严格递增：第 ${index + 1} 点 ` +
+          `t=${formatNumber(t)} 不大于第 ${index} 点 t=${formatNumber(previous)}（第一处逆序）；` +
+          '请按 t 升序重排，并删除重复时刻。',
+      )
+    }
+    previous = t
+    points.push({ t, a })
+  })
+  return points
+}
+
+/**
+ * 文档工况的 `spec.groundMotion` → IR 的 `LoadCase.groundMotion`（ADR-0026 §②）。
+ *
+ * ## 单位（很容易混，所以写在这里而不是只写在 schema）
+ *
+ * 地面运动的 `a` / `points[].a` 是**基底加速度，单位 m/s²**；结点力时程的
+ * `a` 是 **N / N·m**。两者含义不同（惯性效应 vs 外力），派生不做任何换算：
+ * 内核按 `f_eff(t) = f_nodal(t) − M·r·a_g(t)` 用求解器实际使用的质量矩阵完成。
+ *
+ * ## 为什么不在这里拦"无密度"
+ *
+ * 材料可能在工况之后补上；在派生期把"暂时没有密度"报成错误，会让"先建模型、
+ * 后补材料"的正常流程卡住。质量缺失由求解期显式失败（与内核 `[INVALID_MODEL]`
+ * 同口径），见 femrs 适配层的 `#assertMass`。
+ *
+ * `dof` 只允许平动（UX/UY/UZ）：转动地面运动没有工程含义，文档与 IR 都不接受。
+ */
+function deriveGroundMotion(
+  loadCase: AnalysisCase,
+  caseName: string,
+): GroundMotionLoad | undefined {
+  // 与 `spec.loads` 同一入口约定：只有 time-history 工况读它。
+  const raw: unknown =
+    loadCase.type === 'time-history' ? loadCase.spec.groundMotion : undefined
+  if (raw === undefined) return undefined
+  const label = `荷载工况 ${JSON.stringify(caseName)} 的地面运动`
+  if (!isRecord(raw)) {
+    throw new Error(
+      `groundmotion-invalid: ${label} 必须是对象（实际 ${describeValue(raw)}）；` +
+        "应为 { dof: 'UX' | 'UY' | 'UZ', kind: 'const' | 'linear' | 'trig' | 'table', ... }。",
+    )
+  }
+  const dof: unknown = raw['dof']
+  if (!isGroundMotionDof(dof)) {
+    throw new Error(
+      `groundmotion-dof-invalid: ${label} 的 dof=${describeValue(dof)} 不被识别；` +
+        '只支持平动方向 UX / UY / UZ（X / Y / Z 向基底加速度），' +
+        '转动地面运动没有工程含义、内核会显式拒绝。',
+    )
+  }
+  const kind: unknown = raw['kind']
+  if (!isTimeSeriesKind(kind)) {
+    throw new Error(
+      `groundmotion-kind-invalid: ${label} 的 kind=${describeValue(kind)} 不被识别；` +
+        '可用值：const（常量 a）/ linear（a + b·t）/ trig（a·sin(2πt/b + c)）/ ' +
+        'table（离散表格，用 points）。',
+    )
+  }
+  if (kind === 'table') {
+    const mixed = ['a', 'b', 'c'].filter((field) => raw[field] !== undefined)
+    if (mixed.length > 0) {
+      throw new Error(
+        `groundmotion-table-params: ${label} 是 table（表格）波形，但同时给了 ` +
+          `${mixed.join(' / ')}；表格波形不看 a/b/c（只按 points 线性插值），` +
+          '请删除 a/b/c 以免误导。',
+      )
+    }
+    const points = tablePointsOf(raw['points'], label, GROUNDMOTION_TABLE_CODES)
+    return { dof, kind, points }
+  }
+  if (raw['points'] !== undefined) {
+    throw new Error(
+      `groundmotion-points-unexpected: ${label} 的 kind=${kind} 不是 table，却给了 points；` +
+        '闭式波形不使用采样点，points 会被静默忽略。请改用 table，或删除 points。',
+    )
+  }
+  const a: unknown = raw['a']
+  if (typeof a !== 'number' || !Number.isFinite(a)) {
+    throw new Error(
+      `groundmotion-a-invalid: ${label} 是 ${kind}（闭式波形），但 a=${describeValue(a)} ` +
+        '不是有限数；地面运动的 a 是**基底加速度（m/s²）**，必须给出。',
+    )
+  }
+  const b: unknown = raw['b']
+  if (kind === 'trig') {
+    if (typeof b !== 'number' || !Number.isFinite(b) || b <= 0) {
+      throw new Error(
+        `groundmotion-period-invalid: ${label} 是 trig（简谐）地面运动，但周期 ` +
+          `b=${describeValue(b)} 不是正数；周期必须 > 0（单位 s）。`,
+      )
+    }
+  } else if (b !== undefined && (typeof b !== 'number' || !Number.isFinite(b))) {
+    throw new Error(
+      `groundmotion-slope-invalid: ${label} 是 ${kind} 波形，但 b=${describeValue(b)} ` +
+        '不是有限数；缺省为 0。',
+    )
+  }
+  const c: unknown = raw['c']
+  if (c !== undefined && (typeof c !== 'number' || !Number.isFinite(c))) {
+    throw new Error(
+      `groundmotion-phase-invalid: ${label} 的相位 c=${describeValue(c)} 不是有限数（单位 rad）；缺省为 0。`,
+    )
+  }
+  return {
+    dof,
+    kind,
+    a,
+    ...(b === undefined ? {} : { b }),
+    ...(c === undefined ? {} : { c }),
+  }
 }
 
 /* ───────────────────────── 组合 → combinations ───────────────────────── */

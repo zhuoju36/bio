@@ -3971,12 +3971,18 @@ test('派生：settlement / springs 参与 inputHash（换沉降必须让旧结�
 
 /* ─────────── 文档层时程输入（timeSeries）→ IR（v15）─────────── */
 
-/** 在门式刚架夹具上挂一条时程工况；`patterns` 为空（时程分析只按 timeSeries 施加）。 */
+/**
+ * 在门式刚架夹具上挂一条时程工况；`patterns` 为空（时程分析只按时程输入施加）。
+ *
+ * `groundMotion` 可选（ADR-0026 §②）：与 `timeSeries` 一样是测试故意构造的
+ * 运行时值，所以按 unknown 塞进 spec。
+ */
 function timeSeriesDocument(
   timeSeries: unknown,
   patch: {
     readonly patterns?: unknown
     readonly settings?: TimeHistorySettings
+    readonly groundMotion?: unknown
   } = {},
 ): StructModel {
   const settings = patch.settings ?? { dt: 0.01, steps: 200 }
@@ -3996,6 +4002,7 @@ function timeSeriesDocument(
           dt: settings.dt,
           steps: settings.steps,
           loads: timeSeries,
+          ...(patch.groundMotion === undefined ? {} : { groundMotion: patch.groundMotion }),
         },
       } as unknown as DocumentLoadCase,
     ],
@@ -4099,6 +4106,289 @@ test('派生：时程荷载引用不存在的结点 / 越界 dof / 非法参数 
   for (const item of cases) {
     assert.throws(
       () => deriveAnalysisModel(timeSeriesDocument(item.timeSeries)),
+      item.pattern,
+      `${item.label} 必须显式失败`,
+    )
+  }
+})
+
+/* ────────── 表格波形 + 地面运动 → IR（ADR-0026）────────── */
+
+test('派生：表格荷载 → IR timeSeries 带 points（不再写 a，逐字段断言）', () => {
+  const result = deriveAnalysisModel(
+    timeSeriesDocument([
+      {
+        node: 2,
+        dof: 2,
+        kind: 'table',
+        points: [
+          { t: 0, a: 0 },
+          { t: 0.1, a: 500 },
+          { t: 0.2, a: -500 },
+        ],
+      },
+    ]),
+  )
+  const loadCase = result.model.cases?.[0]
+  assert.ok(loadCase?.timeSeries, 'IR 必须带 timeSeries')
+  assert.deepEqual(loadCase.timeSeries, [
+    {
+      node: 2,
+      dof: 2,
+      kind: 'table',
+      points: [
+        { t: 0, a: 0 },
+        { t: 0.1, a: 500 },
+        { t: 0.2, a: -500 },
+      ],
+    },
+  ])
+  assert.ok(!('a' in loadCase.timeSeries[0]!), '表格荷载不应凭空写出 a（单位会误导）')
+  // 表格不属于闭式参数：IR 里不应出现 b / c。
+  assert.ok(!('b' in loadCase.timeSeries[0]!) && !('c' in loadCase.timeSeries[0]!))
+})
+
+test('派生：spec.groundMotion（表格）→ IR loadCase.groundMotion（dof / kind / points 逐字段）', () => {
+  const result = deriveAnalysisModel(
+    timeSeriesDocument([{ node: 2, dof: 2, kind: 'const', a: -1000 }], {
+      groundMotion: {
+        dof: 'UZ',
+        kind: 'table',
+        points: [
+          { t: 0, a: 0 },
+          { t: 0.5, a: 1 },
+          { t: 1, a: 0 },
+        ],
+      },
+    }),
+  )
+  const loadCase = result.model.cases?.[0]
+  assert.deepEqual(loadCase?.groundMotion, {
+    dof: 'UZ',
+    kind: 'table',
+    points: [
+      { t: 0, a: 0 },
+      { t: 0.5, a: 1 },
+      { t: 1, a: 0 },
+    ],
+  })
+})
+
+test('派生：spec.groundMotion（闭式）→ IR 保留 a / b / c（地面运动单位是 m/s²）', () => {
+  const result = deriveAnalysisModel(
+    timeSeriesDocument([{ node: 2, dof: 2, kind: 'const', a: -1000 }], {
+      groundMotion: { dof: 'UX', kind: 'trig', a: 1.5, b: 0.4, c: 0.25 },
+    }),
+  )
+  assert.deepEqual(result.model.cases?.[0]?.groundMotion, {
+    dof: 'UX',
+    kind: 'trig',
+    a: 1.5,
+    b: 0.4,
+    c: 0.25,
+  })
+})
+
+test('派生：只有地面运动、没有结点力时程 → 合法（地震工况），timeSeries 缺省', () => {
+  const result = deriveAnalysisModel(
+    timeSeriesDocument(undefined, {
+      groundMotion: { dof: 'UY', kind: 'const', a: 2 },
+    }),
+  )
+  const loadCase = result.model.cases?.[0]
+  assert.equal(loadCase?.timeSeries, undefined, '没有结点力时程时不应造一个空数组')
+  assert.deepEqual(loadCase?.groundMotion, { dof: 'UY', kind: 'const', a: 2 })
+})
+
+test('派生：没有地面运动 → IR 不写 groundMotion 键（既有模型哈希 / 结果逐位不变）', () => {
+  const result = deriveAnalysisModel(
+    timeSeriesDocument([{ node: 2, dof: 2, kind: 'const', a: -1000 }]),
+  )
+  const loadCase = result.model.cases?.[0]
+  assert.ok(loadCase !== undefined)
+  assert.ok(
+    !('groundMotion' in loadCase),
+    'groundMotion 为 undefined 时必须缺省这个键，不能写成 undefined / null',
+  )
+})
+
+test('派生：inputHash 覆盖表格 points 与地面运动（改任一项旧结果必须过期）', () => {
+  const tableLoad = [
+    {
+      node: 2,
+      dof: 2,
+      kind: 'table',
+      points: [
+        { t: 0, a: 0 },
+        { t: 1, a: 1 },
+      ],
+    },
+  ]
+  const baseGroundMotion = { dof: 'UX', kind: 'const', a: 1 }
+  const baseHash = hashAnalysisModel(
+    deriveAnalysisModel(
+      timeSeriesDocument(tableLoad, { groundMotion: baseGroundMotion }),
+    ).model,
+  )
+  const variants: { readonly label: string; readonly doc: StructModel }[] = [
+    {
+      label: '表格幅值变化',
+      doc: timeSeriesDocument([
+        {
+          ...tableLoad[0]!,
+          points: [
+            { t: 0, a: 0 },
+            { t: 1, a: 2 },
+          ],
+        },
+      ], { groundMotion: baseGroundMotion }),
+    },
+    {
+      label: '地面运动方向变化',
+      doc: timeSeriesDocument(tableLoad, {
+        groundMotion: { dof: 'UY', kind: 'const', a: 1 },
+      }),
+    },
+    {
+      label: '地面运动幅值变化',
+      doc: timeSeriesDocument(tableLoad, {
+        groundMotion: { dof: 'UX', kind: 'const', a: 2 },
+      }),
+    },
+    {
+      label: '地面运动改为表格',
+      doc: timeSeriesDocument(tableLoad, {
+        groundMotion: {
+          dof: 'UX',
+          kind: 'table',
+          points: [
+            { t: 0, a: 0 },
+            { t: 1, a: 0 },
+          ],
+        },
+      }),
+    },
+  ]
+  for (const variant of variants) {
+    const hash = hashAnalysisModel(deriveAnalysisModel(variant.doc).model)
+    assert.notEqual(hash, baseHash, `${variant.label} 必须改变 inputHash`)
+  }
+})
+
+test('派生：表格 / 地面运动的非法形态 → 显式失败并带可操作错误码', () => {
+  const cases: {
+    readonly label: string
+    readonly timeSeries: unknown
+    readonly groundMotion?: unknown
+    readonly pattern: RegExp
+  }[] = [
+    {
+      label: '表格点数不足',
+      timeSeries: [{ node: 2, dof: 2, kind: 'table', points: [{ t: 0, a: 1 }] }],
+      pattern: /timeseries-points-too-few/,
+    },
+    {
+      label: '表格时间逆序',
+      timeSeries: [
+        {
+          node: 2,
+          dof: 2,
+          kind: 'table',
+          points: [
+            { t: 0, a: 1 },
+            { t: 1, a: 2 },
+            { t: 0.5, a: 3 },
+          ],
+        },
+      ],
+      pattern: /timeseries-points-order/,
+    },
+    {
+      label: '表格缺 points',
+      timeSeries: [{ node: 2, dof: 2, kind: 'table' }],
+      pattern: /timeseries-points-missing/,
+    },
+    {
+      label: '表格与 a 混填',
+      timeSeries: [
+        {
+          node: 2,
+          dof: 2,
+          kind: 'table',
+          a: 1,
+          points: [
+            { t: 0, a: 0 },
+            { t: 1, a: 1 },
+          ],
+        },
+      ],
+      pattern: /timeseries-table-params/,
+    },
+    {
+      label: '闭式给了 points',
+      timeSeries: [
+        {
+          node: 2,
+          dof: 2,
+          kind: 'const',
+          a: 1,
+          points: [
+            { t: 0, a: 0 },
+            { t: 1, a: 1 },
+          ],
+        },
+      ],
+      pattern: /timeseries-points-unexpected/,
+    },
+    {
+      label: '地面运动方向非法',
+      timeSeries: [{ node: 2, dof: 2, kind: 'const', a: 1 }],
+      groundMotion: { dof: 'RX', kind: 'const', a: 1 },
+      pattern: /groundmotion-dof-invalid/,
+    },
+    {
+      label: '地面运动表格时间逆序',
+      timeSeries: [{ node: 2, dof: 2, kind: 'const', a: 1 }],
+      groundMotion: {
+        dof: 'UX',
+        kind: 'table',
+        points: [
+          { t: 0, a: 0 },
+          { t: 1, a: 1 },
+          { t: 0.5, a: 2 },
+        ],
+      },
+      pattern: /groundmotion-points-order/,
+    },
+    {
+      label: '地面运动闭式缺 a',
+      timeSeries: [{ node: 2, dof: 2, kind: 'const', a: 1 }],
+      groundMotion: { dof: 'UX', kind: 'linear' },
+      pattern: /groundmotion-a-invalid/,
+    },
+    {
+      label: '地面运动与 a 混填表格',
+      timeSeries: [{ node: 2, dof: 2, kind: 'const', a: 1 }],
+      groundMotion: {
+        dof: 'UX',
+        kind: 'table',
+        a: 1,
+        points: [
+          { t: 0, a: 0 },
+          { t: 1, a: 1 },
+        ],
+      },
+      pattern: /groundmotion-table-params/,
+    },
+  ]
+  for (const item of cases) {
+    assert.throws(
+      () =>
+        deriveAnalysisModel(
+          timeSeriesDocument(item.timeSeries, {
+            ...(item.groundMotion === undefined ? {} : { groundMotion: item.groundMotion }),
+          }),
+        ),
       item.pattern,
       `${item.label} 必须显式失败`,
     )
