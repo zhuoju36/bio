@@ -17,10 +17,13 @@
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
  *    选中构件的发光胖线（fat line）直接挂场景根，由 `fat-line.js` 的层自己
  *    管理几何生命周期（选择变化即重建/释放，不随每帧增长）。
- *  - 画布顶部 32px 状态提示条（`prompt.js`）：命令的下一步/已完成步骤/可选项
- *    与取消都在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
+ *  - 画布顶部 32px 状态提示条（`prompt.js`）：视图页命令回声、删除/连接反馈
+ *    这类"一次性回执"在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
  *    **idle 态整条隐藏**（用户裁决：画布上方只留 HUD），所以 HUD 从 10px 起、
  *    提示条在它下方 48px 起；没有 46px 工具条了——视图/工作平面都在 Ribbon。
+ *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 右侧建模提示条
+ *    （`.bio-vhint`，另一个 `prompt.js` 实例）。**点画**的下一步/长度/取消
+ *    只写这里（离鼠标近、不挡 HUD）；顶部那条不被点画覆盖。
  *  - 与 HUD 同一行、水平居中的短回声 toast（`.bio-vtoast`，`toast.js`）：
  *    结果视图 / 振型切换成功这类**不需要取消**的回声，1200ms 保持 + 200ms
  *    淡出，不再借道满宽提示条。
@@ -429,6 +432,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 因此 HUD 从 10px 起，提示条位在它下方的 48px，只在 command / busy /
      * error 时出现。内容由 `createPromptBar` 填：命令下一步、已完成步骤、
      * 可选项、取消/重试。
+     *
+     * 点画的"下一步/长度"不写这里（2026-11-25 起）：它走底部一行的
+     * `.bio-vhint`，见 `bottomRow`。顶部这条只留**非点画**回执。
      */
     const promptBar = document.createElement('div')
     promptBar.className = 'bio-vprompt'
@@ -461,6 +467,40 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.append(notices)
 
     /**
+     * 画布底部一行：坐标读数（左，定宽）+ 建模提示条（右，占满剩余空白）。
+     *
+     * 点画时"下一步/长度/取消"离鼠标更近：鼠标落点通常在画布中下部，底部一行
+     * 比画布顶部 32px 提示条更贴近视线，也不挡图例/HUD。点画之外的提示
+     * （视图页命令回声、删除/连接反馈）仍走顶部提示条，两条通道互不覆盖。
+     *
+     * `pointer-events:none` 让这一行下方的画布仍能拾取鼠标：坐标读数本来就不
+     * 需要点；提示条内部按钮自己会打开 `pointer-events`（见 `prompt.js`）。
+     * 行高由坐标读数决定，提示条 `align-items:center` 与读数同一水平中线。
+     */
+    const bottomRow = document.createElement('div')
+    bottomRow.className = 'bio-vbottom'
+    bottomRow.style.cssText =
+      'position:absolute;left:12px;right:12px;bottom:12px;display:flex;' +
+      'align-items:center;gap:8px;pointer-events:none;z-index:14;'
+    wrapper.append(bottomRow)
+
+    /**
+     * 建模提示条宿主：`flex:1 1 auto` 占满坐标读数右侧的空白，`min-width:0`
+     * 允许窄画布下压缩到 0 而不是把定宽的坐标读数挤小；文案超长由
+     * `prompt.js` 的 message 省略号截断。
+     */
+    const hintHost = document.createElement('div')
+    hintHost.className = 'bio-vhint'
+    hintHost.style.cssText = 'flex:1 1 auto;min-width:0;display:none;height:32px;'
+    /**
+     * 独立的提示条实例：只承接**点画**的下一步/长度/取消。
+     *
+     * 名字不能叫 `drawPrompt`——那是 `draw.js` 导入的纯函数（状态 → 文案）。
+     */
+    const drawPromptBar = createPromptBar(hintHost)
+    drawPromptBar.idle()
+
+    /**
      * 左下角落点读数：鼠标所在**工作平面**上的世界坐标（mm）。显示的是吸附**前**
      * 的原始交点；点画时的实际落点由 `draw.js` 的吸附结果给出（角标/橡皮筋）。
      *
@@ -472,12 +512,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * `-2.35e+5`（8 字符）≈ 51.45 px、`1.00e+12` ≈ 54.48 px——7ch 挡不住
      * 科学计数法，最少要 9ch（≈ 63 px）才能把常见量级（|v| < 1e10 mm，
      * 含负号）全部收在同一宽度里。
+     *
+     * 它现在只是底部行里的普通 flex 项（`flex:0 0 auto`）：定宽由内部 9ch
+     * span 保证，不再自己 absolute 定位；`bottom:12px` 由外层行承担，读数
+     * 位置与改版前一致。
      */
     const cursorReadout = document.createElement('div')
     cursorReadout.className = 'bio-vcursor'
     cursorReadout.title = t('struct.viewport.workplane.title')
     cursorReadout.style.cssText =
-      'position:absolute;left:12px;bottom:12px;display:flex;flex-direction:column;' +
+      'flex:0 0 auto;display:flex;flex-direction:column;' +
       'align-items:flex-start;gap:2px;' +
       'padding:5px 9px;border-radius:4px;background:rgba(13,18,24,.9);border:1px solid #26313d;' +
       'color:#7d8b9a;font:11px/1.5 ui-sans-serif,system-ui,sans-serif;' +
@@ -510,7 +554,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'display:block;max-width:190px;overflow:hidden;text-overflow:ellipsis;' +
       'white-space:nowrap;color:#c08a45;line-height:1.4;'
     cursorReadout.append(readoutHint)
-    wrapper.append(cursorReadout)
+    bottomRow.append(cursorReadout, hintHost)
 
     /**
      * 右边缘**竖直**色标（HTML 图例；模型本身仍是三维）。
