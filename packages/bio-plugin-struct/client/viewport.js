@@ -482,6 +482,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
     /** 顶部临时提示（"未实现"之类）。放在 HUD 下方，不遮结果状态。 */
     const toast = document.createElement('div')
+    // 稳定类名：验收脚本要读提示条，按内联样式猜 DOM 太脆。
+    toast.className = 'bio-vtoast'
     toast.style.cssText =
       'position:absolute;left:50%;top:48px;transform:translateX(-50%);display:none;' +
       'padding:6px 12px;border-radius:4px;background:rgba(37,29,16,.95);' +
@@ -4386,7 +4388,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
 
         if (outcome.failed.length === 0) {
           const message = deleteDoneMessage(removed, cascadedTotal, shell)
-          const suffix = t('struct.viewport.delete-suffix')
+          // 级联提示自己已经写清撤销语义（单步 / 逐根），不再叠加通用后缀，
+          // 否则会出现「…（Ctrl+Z 撤销）（逐根一次撤销，未合并）」这种自相矛盾的句子。
+          const suffix = cascadedTotal > 0 ? '' : t('struct.viewport.delete-suffix')
           flashSelection(message)
           showToast(message + suffix)
           return

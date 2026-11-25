@@ -150,15 +150,14 @@ export type StructEditResult =
 
 /** 查询构件引用的结果：与编辑端点同一套 `issues` 形状，便于客户端统一展示。 */
 export type MemberReferencesResult =
-  | {
+  | (MemberReferenceReport & {
       readonly ok: true
       readonly member: {
         readonly id: number
         readonly kind: string
         readonly name?: string
       }
-      readonly references: MemberReferenceReport
-    }
+    })
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
 /** 点画允许新建的构件种类（对话框只提供梁/柱；桁架留给后续的只受轴力单元）。 */
@@ -1041,7 +1040,11 @@ export function memberReferencesRequest(
     }
   }
   const current = currentDocument(service)
-  if (!current.ok) return current.result
+  if (!current.ok) {
+    // `currentDocument` 的返回类型是 `StructEditResult` 联合，这里只取它的失败分支；
+    // 成功分支在 `!ok` 下不可能出现（防御性写空 issues，不 cast）。
+    return { ok: false, issues: current.result.ok ? [] : current.result.issues }
+  }
   const document = current.document
   const member = document.members.find((candidate) => candidate.id === rawId)
   if (member === undefined) {
@@ -1052,6 +1055,10 @@ export function memberReferencesRequest(
       ],
     }
   }
+  // 引用清单**平铺**在响应顶层（supports / patternLoads / timeSeriesLoads / total）：
+  // 契约就是"我删这根构件会连带删掉什么"，多套一层 references 只会让每个消费方
+  // 多写一次解包；member 是给人看的标签，不参与引用计数。
+  const report = collectMemberReferences(document, rawId)
   return {
     ok: true,
     member: {
@@ -1059,7 +1066,7 @@ export function memberReferencesRequest(
       kind: member.kind,
       ...(member.name === undefined ? {} : { name: member.name }),
     },
-    references: collectMemberReferences(document, rawId),
+    ...report,
   }
 }
 

@@ -1194,10 +1194,12 @@ const server = createServer(async (request, response) => {
         })
         return
       }
-      const result = memberReferencesRequest(
-        host.ctx.structAnalysis,
-        url.searchParams.get('id') ?? Number.NaN,
-      )
+      // query 里的一切都是字符串：纯数字串转成 number（"02" 也接受），
+      // 其余原样交给纯函数，让它给出「实际 "abc"」这种可操作错误。
+      const rawId = url.searchParams.get('id')
+      const idParam =
+        rawId === null ? undefined : /^\d+$/.test(rawId) ? Number(rawId) : rawId
+      const result = memberReferencesRequest(host.ctx.structAnalysis, idParam)
       json(response, result.ok ? 200 : 400, result)
       return
     }

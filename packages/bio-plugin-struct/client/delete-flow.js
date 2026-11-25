@@ -260,7 +260,12 @@ export async function deleteMembersFlow({ ids, readReferences, confirm, remove }
         readFailures.push({ id, stage: 'references', message: textOf(payload.message) })
         continue
       }
-      entries.push({ member: payload?.member ?? { id }, references: payload?.references ?? {} })
+      // `GET /api/struct/member-references` 把清单平铺在顶层；兼容旧一层
+      // `references` 包裹只是防御，不改变流程的决策。
+      entries.push({
+        member: payload?.member ?? { id },
+        references: payload?.references ?? payload ?? {},
+      })
     } catch (error) {
       readFailures.push({
         id,

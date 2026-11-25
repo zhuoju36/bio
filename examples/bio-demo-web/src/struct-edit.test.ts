@@ -721,25 +721,25 @@ test('member-references：支座 / 荷载行 / 时程荷载三类都返回，tot
 
   const result = expectReferencesOk(memberReferencesRequest(service, 2))
   assert.deepEqual(result.member, { id: 2, kind: 'column' })
-  assert.equal(result.references.total, 3)
+  assert.equal(result.total, 3)
   assert.deepEqual(
-    result.references.supports.map((entry) => [entry.supportId, entry.end]),
+    result.supports.map((entry) => [entry.supportId, entry.end]),
     [[3, 'j']],
   )
   assert.deepEqual(
-    result.references.patternLoads.map((entry) => [entry.patternId, entry.loadIndex, entry.kind]),
+    result.patternLoads.map((entry) => [entry.patternId, entry.loadIndex, entry.kind]),
     [[2, 1, 'nodal']],
   )
   assert.deepEqual(
-    result.references.timeSeriesLoads.map((entry) => [entry.caseName, entry.loadIndex, entry.dof]),
+    result.timeSeriesLoads.map((entry) => [entry.caseName, entry.loadIndex, entry.dof]),
     [['地震时程', 0, 0]],
   )
   // 无引用构件返回空清单（不是错误）：界面据此直接删、不弹确认框。
   const empty = expectReferencesOk(memberReferencesRequest(createHarness().service, 1))
-  assert.equal(empty.references.total, 0)
-  assert.deepEqual(empty.references.supports, [])
-  assert.deepEqual(empty.references.patternLoads, [])
-  assert.deepEqual(empty.references.timeSeriesLoads, [])
+  assert.equal(empty.total, 0)
+  assert.deepEqual(empty.supports, [])
+  assert.deepEqual(empty.patternLoads, [])
+  assert.deepEqual(empty.timeSeriesLoads, [])
 })
 
 test('member-references：未知构件 / 非法 id 给出明确错误，不返回空清单', () => {

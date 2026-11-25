@@ -64,9 +64,10 @@ const WHITELIST = [
   },
   {
     file: 'packages/bio-plugin-struct/client/messages.js',
-    lines: [/个结点按/, /个结点的位移/, /结点位移/, /取结点/, /个结点的振型/],
+    lines: [/个结点按/, /个结点的位移/, /结点位移/, /取结点/, /个结点的振型/, /结点荷载/],
     reason:
-      '变形/振型云图的色标与告警文案（R4 从 viewport.js 移入词条）：结点 = 结果自由度位置',
+      '变形/振型云图的色标与告警文案（R4 从 viewport.js 移入词条）：结点 = 结果自由度位置；' +
+      '荷载条目种类名「结点荷载」与 store / 工作台 / 结果表一致，是同一个既有术语（P52 删除确认框复用它）',
   },
   {
     file: 'packages/bio-plugin-struct/client/viewport.js',

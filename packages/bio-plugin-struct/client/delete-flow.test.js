@@ -63,7 +63,8 @@ function fakeDeps({ references = {}, confirmAnswer = true, removeResult = () => 
         calls.references.push(id)
         const report = references[id]
         if (report instanceof Error) throw report
-        return { ok: true, member: { id, kind: 'beam' }, references: report ?? referencesOf() }
+        // 生产响应把引用清单平铺在顶层（`GET /api/struct/member-references`）。
+        return { ok: true, member: { id, kind: 'beam' }, ...(report ?? referencesOf()) }
       },
       confirm: async (plan) => {
         calls.confirm.push(plan)
