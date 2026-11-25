@@ -514,6 +514,10 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
   const body = handle.body
   const doc = body.ownerDocument ?? globalThis.document
   body.textContent = ''
+  // 平台的 `.bio-dialog-body` 是横向 flex（给"左列表 + 右表单"用的）。本对话框
+  // 是单列表单，显式改成纵向，否则位置行/目录列表/项目名会挤成并排的两列。
+  body.style.cssText =
+    'flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:12px'
 
   let currentPath = ''
   let entries = []
@@ -527,8 +531,10 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
     undefined,
     'display:flex;align-items:center;gap:6px;margin:0 0 8px;font:12px system-ui,sans-serif;color:#9fb3c6',
   )
+  locationRow.className = 'bio-file-new-location'
   const locationLabel = elementOf(doc, 'span', t('file.dialog.location'))
   const crumbs = elementOf(doc, 'div', undefined, 'display:flex;flex-wrap:wrap;gap:4px;flex:1 1 auto')
+  crumbs.className = 'bio-file-new-crumbs'
   const upButton = elementOf(
     doc,
     'button',
