@@ -631,6 +631,40 @@ export class StructWorkbench implements StructAnalysisService {
     return nextRun
   }
 
+  /**
+   * 清空全部结果缓存（「解锁模型」确认后调用）。详见
+   * {@link StructAnalysisService.clearResults}。
+   *
+   * 为什么要先 `deleteCaseResults()` 再丢槽：级联规则（`continuesFrom` /
+   * `modalCase` / 组合分项）只在那边实现了一份。这里如果手动清 `cases`，就会
+   * 出现"删了结果、状态表还写着 finished"的第二套口径。
+   */
+  clearResults(): number {
+    this.#assertNotRunning('清空求解结果')
+    this.#requireStore()
+    const run = this.#lastRun
+    let cleared = 0
+    // 过期结果（`result()` 为 undefined）没有可删的"可用结果"，但仍要丢掉缓存槽：
+    // 否则解锁后界面会继续显示"结果已过期"，而用户刚刚才确认过"删除结果"。
+    if (run !== undefined && this.result() !== undefined) {
+      // 只把**已完成**（`finished`）的工况交给单条删除：状态表才是"哪些工况
+      // 真的算完了"的唯一口径（cases 里可能有模态/屈曲等整体结果条目，它们的
+      // 状态名与结果键不一定同名）。状态表缺失/不一致时不硬删——反正下面整个
+      // 结果槽都要丢掉，没必要为一份即将作废的中间状态伪造一次删除。
+      const names = Object.keys(run.result.cases).filter(
+        (name) => run.result.statuses[name] === 'finished',
+      )
+      if (names.length > 0) {
+        this.deleteCaseResults(names)
+        cleared = names.length
+      }
+    }
+    this.#lastRun = undefined
+    this.#lastRunModel = undefined
+    this.#lastStagedRun = undefined
+    return cleared
+  }
+
   /* ─────────────────────────── 规范验算 ─────────────────────────── */
 
   checkSpecs(): readonly CheckSpec[] {

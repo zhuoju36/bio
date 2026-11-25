@@ -175,4 +175,46 @@ test('HTTP 数据源：同一个 api.structWorkbench 同时提供只读快照与
   assert.equal(typeof source.saveCase, 'function')
   assert.equal(typeof source.saveCombination, 'function')
   assert.equal(typeof source.loads, 'function')
+  assert.equal(typeof source.clearResults, 'function', '解锁模型要能清空全部结果')
+})
+
+test('清空结果命令：POST /api/struct/results/clear，成功回 cleared，失败原样透出', async () => {
+  let mode: 'ok' | 'fail' = 'ok'
+  const { fetchImpl, requests } = createFetch((url) => {
+    if (url.endsWith('/api/struct/results/clear')) {
+      return mode === 'ok'
+        ? jsonResponse(200, { ok: true, cleared: 2 })
+        : jsonResponse(400, {
+            error: {
+              code: 'clear-results-failed',
+              message: '正在计算（已 120 ms），请等它结束',
+              field: 'result',
+            },
+          })
+    }
+    return jsonResponse(200, {})
+  })
+  const source = createHttpStructWorkbenchSource({ fetch: fetchImpl })
+
+  const cleared = await source.clearResults()
+  assert.deepEqual(cleared, { ok: true, cleared: 2 })
+  const request = requestAt(requests, 0)
+  assert.match(request.url, /\/api\/struct\/results\/clear$/)
+  assert.equal(request.init?.method, 'POST')
+  assert.deepEqual(bodyOf(request), {})
+
+  // 服务端拒绝（求解进行中 / 未打开文档）要能区分成功：解锁命令据此保持锁定。
+  mode = 'fail'
+  const failed = await source.clearResults()
+  assert.equal(failed.ok, false)
+  if (!failed.ok) {
+    assert.equal(failed.error.code, 'clear-results-failed')
+    assert.match(failed.error.message, /正在计算/)
+  }
+})
+
+test('清空结果命令：响应缺 cleared / 非数字 → 折成 0，不把 NaN 交给界面', async () => {
+  const { fetchImpl } = createFetch(() => jsonResponse(200, { ok: true }))
+  const source = createHttpStructWorkbenchSource({ fetch: fetchImpl })
+  assert.deepEqual(await source.clearResults(), { ok: true, cleared: 0 })
 })

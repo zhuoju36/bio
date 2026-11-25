@@ -22,6 +22,7 @@
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
  * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()` + 广播 `bio:document-replaced`） |
  * | `undo()` | `POST /api/struct/undo`（文档级单步撤销；成功后 `reload()` + 广播同一事件） |
+ * | `clearResults()` | `POST /api/struct/results/clear`（解锁模型确认后清空全部结果；不是文档编辑） |
  *
  * ## 广播 `bio:document-replaced`
  *
@@ -1075,6 +1076,51 @@ export function attachDefinitionCommands(source, options = {}) {
 }
 
 /**
+ * 把**清空求解结果**挂到数据源上（解锁模型确认删除结果后调用）。
+ *
+ * ```
+ * POST /api/struct/results/clear → { ok: true, cleared: N }
+ * ```
+ *
+ * 为什么不做成 `source.deleteCaseResult()` 的循环：一次 HTTP 是一个原子动作，
+ * 中途失败不会留下"删了一半"的结果；而且模态 / 屈曲 / 阶段结果没有工况名，
+ * 客户端根本枚举不出来（服务端才知道哪些槽有东西）。
+ *
+ * 返回 `{ ok:true, cleared }` 或 `{ ok:false, error }`：解锁命令据 `ok` 决定
+ * 是否解锁——失败时结果还在，锁必须还在。
+ *
+ * @param {object} source 数据源
+ * @param {{baseUrl?: string, fetch?: typeof fetch}} [options]
+ * @returns {object} 同一个数据源（挂在 `clearResults` 上）
+ */
+export function attachResultCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+
+  async function clearResults() {
+    const result = await postJson('/api/struct/results/clear', {})
+    if (!result.ok) return result
+    const cleared = result.payload?.cleared
+    return {
+      ok: true,
+      cleared:
+        typeof cleared === 'number' && Number.isFinite(cleared) && cleared >= 0
+          ? Math.floor(cleared)
+          : 0,
+    }
+  }
+
+  Object.defineProperty(source, 'clearResults', {
+    value: clearResults,
+    enumerable: true,
+    configurable: true,
+    writable: false,
+  })
+  return source
+}
+
+/**
  * 面向本演示应用的数据源：`fetch` + `EventSource`。
  *
  * @param {{
@@ -1148,18 +1194,21 @@ export function createHttpStructWorkbenchSource(options = {}) {
   const source = createStructWorkbenchSource({ load, subscribe })
   const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
   const withLoads = attachLoadCommands(withDefinitions, { baseUrl, fetch: fetchImpl })
+  // P73：清空全部结果（解锁模型确认后调用）。与荷载/定义命令分开挂：它们都是
+  // 写命令，但这条不是文档编辑（不清文档、不进撤销栈），语义上与锁更近。
+  const withResults = attachResultCommands(withLoads, { baseUrl, fetch: fetchImpl })
   const generation = createStructGenerationClient({
     fetch: fetchImpl,
     baseUrl,
-    source: withLoads,
+    source: withResults,
   })
-  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withLoads })
+  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withResults })
   // 用 defineProperties 而不是 `{ ...source }`：源上的 `stale` / `analysisBlocked`
   // 是 getter，展开会把它们求值成一帧快照，之后永远不再更新。
-  Object.defineProperties(withLoads, {
+  Object.defineProperties(withResults, {
     previewGeneration: { value: generation.previewGeneration, enumerable: true },
     generate: { value: generation.generate, enumerable: true },
     undo: { value: undoer.undo, enumerable: true },
   })
-  return withLoads
+  return withResults
 }
