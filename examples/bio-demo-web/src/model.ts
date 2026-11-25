@@ -1000,7 +1000,7 @@ const SPACE_TRUSS: DocumentWorkspaceDefinition = {
     name: '大跨度网架',
     description:
       '双层正放四角锥网架：35×35 网格、52.5 m × 52.5 m 跨度、网架厚度 2.0 m；' +
-      '2521 个结点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
+      '2521 个节点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
       '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（beam/frame3d）建模，不是只受轴力的桁架单元。',
   },
   buildDocument: () => new StructModelStore(spaceTrussModel()).snapshot(),
