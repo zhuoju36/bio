@@ -4,7 +4,12 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  StructSpecializationRegistry,
+  validateProjectDocument,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisModel,
@@ -288,7 +293,15 @@ async function rejectionMessage(run: () => Promise<unknown>): Promise<string> {
   assert.fail('应当显式拒绝，但调用成功了')
 }
 
-test('解析对拍：文档链 45° 斜支座 u=(+P/k,−P/k,0)、R=(P,P,0)（< 1e-12）', { skip: SKIP }, async () => {
+test('解析对拍：文档链 45° 斜支座 u=(+P/k,−P/k,0)、R=(P,P,0)（< 1e-12）', { skip: SKIP }, async (t) => {
+  // 夹具必须是可打开的合法文档（不是只有派生能过的畸形输入）：虚面 + Link
+  // 只提供轴向刚度与锚点，不应产生任何 error。
+  const report = validateProjectDocument(axesDocument(), {
+    specializations: new StructSpecializationRegistry(),
+  })
+  const errors = report.issues.filter((issue) => issue.severity === 'error')
+  assert.deepEqual(errors, [], '解析对拍文档必须是合法文档')
+
   const derived = derivedAxesModel()
   assert.equal(derived.restraints?.length, 2, '两个支座都派生进 IR')
   const node2 = derived.restraints?.find((restraint) => restraint.node === 2)
@@ -321,9 +334,22 @@ test('解析对拍：文档链 45° 斜支座 u=(+P/k,−P/k,0)、R=(P,P,0)（< 
     Math.abs(normalDisplacement) / (P / K) < 1e-12,
     `u2 在斜面法向的投影必须为 0，实际 ${normalDisplacement.toExponential(3)}`,
   )
+  const maxRelativeError = Math.max(
+    Math.abs(u2x - P / K) / (P / K),
+    Math.abs(u2y + P / K) / (P / K),
+    Math.abs(u2z) / (P / K),
+    Math.abs(r2x - P) / P,
+    Math.abs(r2y - P) / P,
+    Math.abs(r2z) / P,
+  )
+  t.diagnostic(
+    `文档链：u2=(${u2x.toExponential(17)}, ${u2y.toExponential(17)}, ${u2z.toExponential(17)})，` +
+      `R2=(${r2x.toExponential(17)}, ${r2y.toExponential(17)}, ${r2z.toExponential(17)})，` +
+      `最大相对误差 ${maxRelativeError.toExponential(3)}`,
+  )
 })
 
-test('解析对拍（IR）：fixed 局部 bit0 + x′=(1,1,0)/√2 的 45° 约束，u/R 同判据（< 1e-12）', { skip: SKIP }, async () => {
+test('解析对拍（IR）：fixed 局部 bit0 + x′=(1,1,0)/√2 的 45° 约束，u/R 同判据（< 1e-12）', { skip: SKIP }, async (t) => {
   // 与内核 `node_axes.rs` 的验收算例逐字对应：局部 x′ 被约束（bit0），
   // 局部 y′ / z′ 自由；轴向刚度由 link 的 k1 表达，k3..k6 只钉住无荷载自由度。
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
@@ -348,9 +374,15 @@ test('解析对拍（IR）：fixed 局部 bit0 + x′=(1,1,0)/√2 的 45° 约�
   // 约束方向自洽：u2·x′ = 0。
   const alongX = (displacements[6] ?? 0) * SPRING_AXES.x[0] + (displacements[7] ?? 0) * SPRING_AXES.x[1]
   assert.ok(Math.abs(alongX) / (P / K) < 1e-12, `u2·x′ 必须为 0，实际 ${alongX.toExponential(3)}`)
+  t.diagnostic(
+    `IR bit0：u2=(${(displacements[6] ?? 0).toExponential(17)}, ` +
+      `${(displacements[7] ?? 0).toExponential(17)}, ${(displacements[8] ?? 0).toExponential(17)})，` +
+      `R2=(${(reactions[6] ?? 0).toExponential(17)}, ${(reactions[7] ?? 0).toExponential(17)}, ` +
+      `${(reactions[8] ?? 0).toExponential(17)})`,
+  )
 })
 
-test('解析对拍：局部 x′ 弹簧（其余局部自由度固定）u=(−P/2k,−P/2k,0)（< 1e-12）', { skip: SKIP }, async () => {
+test('解析对拍：局部 x′ 弹簧（其余局部自由度固定）u=(−P/2k,−P/2k,0)（< 1e-12）', { skip: SKIP }, async (t) => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
   const result = toLegacyResult(await solver.solve(localSpringModel(SPRING_AXES)))
   const solved = staticCase(result, '局部弹簧')
@@ -361,6 +393,11 @@ test('解析对拍：局部 x′ 弹簧（其余局部自由度固定）u=(−P/
   assertRelative(displacements[0] ?? Number.NaN, expected, P / K, 'u.x')
   assertRelative(displacements[1] ?? Number.NaN, expected, P / K, 'u.y')
   assertRelative(displacements[2] ?? Number.NaN, 0, P / K, 'u.z')
+  t.diagnostic(
+    `局部弹簧：u=(${(displacements[0] ?? 0).toExponential(17)}, ` +
+      `${(displacements[1] ?? 0).toExponential(17)}, ${(displacements[2] ?? 0).toExponential(17)})，` +
+      `解析 −P/(2k)=${(-P / (2 * K)).toExponential(17)}`,
+  )
 })
 
 test('fail-closed：非线性的各求解路径在调用内核前拒绝并点名结点 / 路径', { skip: SKIP }, async () => {
