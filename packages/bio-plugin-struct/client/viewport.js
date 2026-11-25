@@ -15,6 +15,8 @@
  *  - 第二个小场景：右下角三维坐标轴 gizmo。它是**真三维**（独立的 scene +
  *    正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
+ *    选中构件的发光胖线（fat line）直接挂场景根，由 `fat-line.js` 的层自己
+ *    管理几何生命周期（选择变化即重建/释放，不随每帧增长）。
  *  - 画布顶部 32px 状态提示条（`prompt.js`）：命令的下一步/已完成步骤/可选项
  *    与取消都在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
  *    **idle 态整条隐藏**（用户裁决：画布上方只留 HUD），所以 HUD 从 10px 起、
@@ -40,7 +42,7 @@
  *
  * ## 性能与生命周期
  *
- *  - 只在"需要时"渲染：OrbitControls 交互/阻尼/相机动画/脏标记，空闲不占帧；
+ *  - 只在"需要时"渲染：OrbitControls 的 `change` 事件/相机动画/脏标记，空闲不占帧；
  *  - 每类重建各自独立（模型/荷载/结果/选中），拖动变形倍数不会重建模型；
  *  - 重建时释放旧几何/贴图/非共享材质，卸载时 `renderer.dispose()` 并摘监听。
  */
@@ -48,6 +50,7 @@ import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
 import { normalizeBox, selectInBox } from './box-select.js'
+import { createViewportControlsOptions } from './controls.js'
 import { createWarnOnce, displacedPoint, displacementMismatch, hermiteTangents, rotationAt } from './deformation.js'
 import {
   COMPONENT_CONTOUR_MODE,
@@ -91,6 +94,11 @@ import {
 } from './delete-flow.js'
 import { buildModelDisplay } from './display.js'
 import { formatReadout, isNegligible, zeroText } from './display-number.js'
+import {
+  createFatLineLayer,
+  mergeFatLineSegments,
+  selectedFatLineSegments,
+} from './fat-line.js'
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
@@ -127,6 +135,7 @@ import {
   buildArrowRow,
   buildContourPoints,
   buildDeformedLine,
+  buildFatLineSelection,
   buildForceFlag,
   buildLabel,
   buildMemberMesh,
@@ -631,10 +640,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.mouseButtons = mouseButtons
     controls.target.set(3, 0, 2)
-    controls.enableDamping = true
-    controls.dampingFactor = 0.08
-    controls.screenSpacePanning = true
-    controls.zoomSpeed = 0.9
+    // 参数本身在 `controls.js`（纯函数，可单测）：用户裁决"三维鼠标操作不要
+    // 阻尼"，松手即停；screenSpacePanning / zoomSpeed 保持既有手感。
+    const controlsOptions = createViewportControlsOptions()
+    controls.enableDamping = controlsOptions.enableDamping
+    controls.screenSpacePanning = controlsOptions.screenSpacePanning
+    controls.zoomSpeed = controlsOptions.zoomSpeed
 
     // ── 光照：环境光 + 主光 + 补光 ──────────────────────────
     // 半球光沿 Y 轴取"天空/地面"，Z-up 下会把顶面照黑；方向光方向显式按 Z-up 摆。
@@ -706,11 +717,33 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /** 内力曲线颜色（线性 RGB，与旧 palette.wireCurve 的浅蓝一致）。 */
     const forceCurveColor = new THREE.Color(0xcfe9ff).toArray()
 
+    /**
+     * 选中构件的**发光胖线**（光晕 + 核心两层），只装选中集合。
+     *
+     * 直接挂 `scene` 而不是 `groups.selection`：这一层的生命周期由它自己管
+     * （`update()` 先摘旧对象再 `dispose()` 几何），避免 `clearGroup()` 与它
+     * 各持有一份引用、对同一份几何 dispose 两次。
+     *
+     * 只在**选择变化/重建模型**时重建，不是每帧；普通构件仍走原来的 1px
+     * 批次，渲染对象数不随 2250/831 构件规模增长。
+     */
+    const selectionGlowLayer = createFatLineLayer({
+      create: (kind, positions) => {
+        const material = kind === 'glow' ? palette.selectionGlow : palette.selectionFat
+        const object = buildFatLineSelection(positions, material)
+        if (object === null) return null
+        // 在普通构件与选中边线之后画；核心层压在光晕之上（additive 光晕在下）。
+        object.renderOrder = kind === 'glow' ? 10 : 11
+        return { object, dispose: () => object.geometry.dispose() }
+      },
+      add: (object) => scene.add(object),
+      remove: (object) => scene.remove(object),
+    })
+
     // ── 状态 ───────────────────────────────────────────────
     let disposed = false
     let rafId = 0
     let dirty = true
-    let interacting = false
     let tween = null
     let sceneBox = new THREE.Box3(new THREE.Vector3(-5, -5, 0), new THREE.Vector3(5, 5, 4))
     let extent = 6
@@ -918,10 +951,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return true
     }
 
+    /**
+     * 相机是否在**上一次渲染之后**变过。
+     *
+     * 关掉阻尼后不能只靠 `controls.update()` 的返回值驱动重绘：OrbitControls
+     * 的 pointermove / wheel 处理器自己就调 `update()` 并立刻清零旋转/平移
+     * 增量，等下一帧视口再调 `update()` 时已经返回 false——只信返回值的话，
+     * 拖拽过程中画面会停在旧帧，松手也未必补画。`change` 事件是唯一可靠的
+     * "相机真的动了"信号（缩放、平移、旋转、键盘、fit 都会发），由它置脏。
+     */
+    let controlsChanged = false
+    const onControlsChange = () => {
+      controlsChanged = true
+      requestRender()
+    }
+    controls.addEventListener('change', onControlsChange)
+
     function frame() {
       rafId = 0
       if (disposed) return
-      const moved = controls.update()
+      const updated = controls.update()
+      const moved = updated || controlsChanged
+      controlsChanged = false
       const tweening = stepTween()
       const gridMoving = stepGridTween()
       // 相机在动时落点也跟着动：否则旋转过程中读数会停在旧视线的交点上。
@@ -931,17 +982,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         renderGizmo()
         dirty = false
       }
-      if (moved || tweening || gridMoving || interacting) schedule()
+      // 交互期间不再空转 rAF：每次相机变化都会发 `change` → requestRender，
+      // 一帧一次绘制；阻尼关闭后没有"余量衰减"需要连续帧。
+      if (moved || tweening || gridMoving) schedule()
     }
-
-    controls.addEventListener('start', () => {
-      interacting = true
-      schedule()
-    })
-    controls.addEventListener('end', () => {
-      interacting = false
-      requestRender()
-    })
 
     /** 相机过渡（120–200ms）：预设视图与 fit 共用。 */
     const animateCamera = (position, target, duration = 200) => {
@@ -2563,6 +2607,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 多选时以上全部按**集合**处理：构件颜色写集合、板重建按集合、
      * 端点并集一次画完。恢复时每次都用 `selectedSet` 重算，不缓存"上一次
      * 选中颜色"——缓存一旦漏清，就会串到下一根构件上。
+     *
+     * 颜色之外再叠一层**发光胖线**（`fat-line.js` + `scene.js` 的
+     * `selectionFat`/`selectionGlow`）：1px 的顶点色在密集模型里只亮一个
+     * 像素宽，胖线（5px 核心 + 12px additive 光晕）才是"一眼看出选中"。
+     * 它只含选中集合，选择变化时重建一次。
      */
     const updateWireSelection = () => {
       const selectedIds = selectedMemberSet()
@@ -2589,9 +2638,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
         if (batch !== null) groups.selection.add(batch)
       }
+      // 发光胖线：描述符与建普通线时是**同一份**数组，发光线与普通线逐点
+      // 重合；板用同一份 corners（前 4 个角点闭合）。只含选中集合。
+      const glowEntries = []
+      if (wireObjects.members !== null) glowEntries.push(...wireObjects.members.descriptors)
+      if (wireObjects.plates !== null) glowEntries.push(...wireObjects.plates.descriptors)
+      selectionGlowLayer.update(selectedFatLineSegments(glowEntries, selectedIds))
     }
 
     const updateSelection = () => {
+      // 发光层在 `scene` 上（不挂 groups），由它自己释放旧几何；这里先清，
+      // 再按当前显示模式重建——取消选中/切模式都不该留下上一层的发光线。
+      selectionGlowLayer.clear()
       clearGroup(groups.selection)
       if (store.displayMode === 'wire') {
         updateWireSelection()
@@ -2623,12 +2681,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         handle.position.set(point[0], point[1], point[2])
         groups.selection.add(handle)
       }
+      /** 实体模式也叠同一套胖线：收集每块选中网格的世界坐标棱边（一段 6 个数）。 */
+      const glowChunks = []
       for (const mesh of selectedMeshes()) {
+        mesh.updateWorldMatrix(true, false)
         const edges = new THREE.EdgesGeometry(mesh.geometry, 20)
+        // 直接烘焙到世界坐标：胖线只建一份几何，不能按 mesh 再存一个变换；
+        // 选中边线也用同一份（不再复制 position/quaternion），两者必然重合。
+        edges.applyMatrix4(mesh.matrixWorld)
         const line = new THREE.LineSegments(edges, palette.edge)
-        line.position.copy(mesh.position)
-        line.quaternion.copy(mesh.quaternion)
         groups.selection.add(line)
+        const positions = edges.getAttribute('position')
+        if (positions !== null && positions !== undefined) glowChunks.push(positions.array)
 
         const member = (store.geometry?.members ?? []).find(
           (item) => item.id === mesh.userData.memberId,
@@ -2645,6 +2709,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       // 只选结点（例如框选没框到构件但框住了结点）：也给出可见的抓手。
       for (const nodeId of nodeIds) addHandle(coordsByNodeId.get(nodeId))
+      selectionGlowLayer.update(mergeFatLineSegments(glowChunks))
       requestRender()
     }
 
@@ -2870,8 +2935,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      */
     const cameraProjectionKey = () => {
       camera.updateMatrixWorld()
-      // 量化到 1e-6：OrbitControls 的阻尼会在最后几位制造噪声，不量化就会
-      // 每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
+      // 量化到 1e-6：相机矩阵在交互/过渡后总会带最后几位的舍入噪声，不量化
+      // 就会每次单击都判定"相机变了"、把索引重建一遍（实测 47 ms/次）。
       const quantize = (value) => Math.round(value * 1e6) / 1e6
       return (
         `${canvas.clientWidth}x${canvas.clientHeight}|` +
@@ -5189,6 +5254,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       renderer.setSize(width, height, false)
       camera.aspect = width / height
       camera.updateProjectionMatrix()
+      // 胖线的 linewidth 口径是 CSS px，`LineMaterial` 靠 resolution 把它
+      // 换算到裁剪空间；窗口/面板尺寸一变必须同步，否则发光粗细会错乱。
+      palette.setLineResolution(width, height)
       // 画布尺寸变了，屏幕索引的像素坐标也变了：丢掉，下次需要时重建。
       snapScreenIndex = null
       snapScreenIndexCameraKey = null
@@ -5464,7 +5532,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       lastPointer = null
       unsubscribe()
       unsubscribeLocale()
+      controls.removeEventListener('change', onControlsChange)
       controls.dispose()
+      // 发光层不挂 groups（clearAll 碰不到它）：必须自己释放两层几何，
+      // 材质是共享的 palette 材质，随后 `palette.dispose()` 统一释放。
+      selectionGlowLayer.dispose()
       clearAll()
       palette.dispose()
       gizmo.dispose()
