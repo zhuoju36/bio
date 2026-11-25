@@ -23,26 +23,152 @@ export const AI_CONFIG = defineConfig({
   label: 'AI 助手',
   description: '用对话驱动图纸编辑。需要 OpenAI 兼容接口与一个 API Key。',
   fields: {
+    provider: {
+      kind: 'select',
+      label: '服务商',
+      default: 'deepseek',
+      values: ['deepseek', 'kimi'],
+      description:
+        '决定下面接口地址 / 模型 / 密钥环境变量的默认值；显式填写下面三项则覆盖本项。',
+    },
     baseUrl: {
       kind: 'string',
       label: '接口地址',
-      default: 'https://api.deepseek.com',
-      description: 'OpenAI 兼容的服务根地址；路径会自动补 /chat/completions',
+      default: '',
+      description:
+        '留空 = 按服务商：DeepSeek https://api.deepseek.com；Kimi https://api.moonshot.cn/v1（OpenAI 兼容）。路径会自动补 /chat/completions',
     },
     model: {
       kind: 'string',
       label: '模型',
-      default: 'deepseek-chat',
-      description: '要调用的模型名',
+      default: '',
+      description:
+        '留空 = 按服务商：DeepSeek deepseek-flash（可换 deepseek-v4-pro）；Kimi kimi-k3.1-pro（可换 kimi-k3.1-pro-highspeed / kimi-k3）',
     },
     apiKey: {
       kind: 'string',
       label: 'API Key',
       default: '',
-      description: '留空则读 BIO_AI_API_KEY（推荐，密钥不写进配置文件）',
+      description:
+        '留空则按服务商读 DEEPSEEK_API_KEY / MOONSHOT_API_KEY（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_API_KEY（推荐用环境变量，密钥不写进配置文件）',
     },
   },
 })
+
+/** 当前支持的服务商。 */
+export type AiProvider = 'deepseek' | 'kimi'
+
+/** 一个服务商的默认连接参数（纯数据，便于设置页说明与单测）。 */
+export interface AiProviderPreset {
+  /** 面向界面的名字。 */
+  readonly label: string
+  /** OpenAI 兼容根地址（不含尾部斜杠）。 */
+  readonly baseUrl: string
+  /** 官方默认模型。 */
+  readonly model: string
+  /** 按优先级尝试的密钥环境变量。 */
+  readonly apiKeyEnv: readonly string[]
+}
+
+/**
+ * 服务商预设。
+ *
+ * 出处（2026-11-25 官方文档）：
+ * - DeepSeek：<https://api-docs.deepseek.com/zh-cn/index.html>
+ *   base_url `https://api.deepseek.com`，模型 `deepseek-flash` / `deepseek-v4-pro`，
+ *   密钥环境变量 `DEEPSEEK_API_KEY`。
+ * - Kimi：<https://platform.kimi.com/docs/api/overview>
+ *   OpenAI 兼容 base_url `https://api.moonshot.cn/v1`，模型 `kimi-k3.1-pro`
+ *   （另有 `kimi-k3.1-pro-highspeed`、`kimi-k3`），密钥环境变量
+ *   `MOONSHOT_API_KEY`。Codex 接入文档也用同一 base_url、但环境变量名为
+ *   `KIMI_API_KEY`，因此两者都接受，按文档优先 `MOONSHOT_API_KEY`。
+ */
+export const PROVIDER_PRESETS = {
+  deepseek: {
+    label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-flash',
+    apiKeyEnv: ['DEEPSEEK_API_KEY'],
+  },
+  kimi: {
+    label: 'Kimi',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    model: 'kimi-k3.1-pro',
+    apiKeyEnv: ['MOONSHOT_API_KEY', 'KIMI_API_KEY'],
+  },
+} as const satisfies Record<AiProvider, AiProviderPreset>
+
+/** 配置里与连接有关的部分。 */
+export interface AiConnectionConfig {
+  readonly provider?: string
+  readonly baseUrl?: string
+  readonly model?: string
+  readonly apiKey?: string
+}
+
+/** 环境变量的只读视图（单测传显式对象，生产传 `process.env`）。 */
+export type AiEnvironment = Readonly<Record<string, string | undefined>>
+
+/** 解析后的连接参数。 */
+export interface ResolvedAiConnection {
+  readonly provider: AiProvider
+  readonly providerLabel: string
+  readonly baseUrl: string
+  readonly model: string
+  readonly apiKey: string | undefined
+}
+
+/** 去掉尾部的 `/`，避免拼出 `//chat/completions`。 */
+function trimTrailingSlashes(value: string): string {
+  return value.replace(/\/+$/, '')
+}
+
+/**
+ * 把插件配置 + 环境变量解析成实际连接参数。
+ *
+ * 规则（显式永远优先）：
+ * 1. `provider` 只认 `kimi`，其余一律按 `deepseek`（未配置时保持旧行为）；
+ * 2. `baseUrl` / `model` 留空才用服务商预设；
+ * 3. `apiKey` 显式值 → 服务商环境变量（按预设顺序）→ `BIO_AI_API_KEY`。
+ *
+ * 抽成纯函数是为了能直接测"默认值/覆盖/回退"这些决策点，不必起服务。
+ */
+export function resolveAiConnection(
+  config: AiConnectionConfig = {},
+  env: AiEnvironment = process.env,
+): ResolvedAiConnection {
+  const provider: AiProvider = config.provider === 'kimi' ? 'kimi' : 'deepseek'
+  const preset = PROVIDER_PRESETS[provider]
+
+  const configuredBaseUrl = config.baseUrl?.trim() ?? ''
+  const configuredModel = config.model?.trim() ?? ''
+  const explicitApiKey = config.apiKey === undefined ? '' : config.apiKey
+
+  let apiKey = explicitApiKey !== '' ? explicitApiKey : undefined
+  if (apiKey === undefined) {
+    for (const name of preset.apiKeyEnv) {
+      const value = env[name]
+      if (value !== undefined && value !== '') {
+        apiKey = value
+        break
+      }
+    }
+  }
+  if (apiKey === undefined) {
+    const fallback = env['BIO_AI_API_KEY']
+    if (fallback !== undefined && fallback !== '') apiKey = fallback
+  }
+
+  return {
+    provider,
+    providerLabel: preset.label,
+    baseUrl: trimTrailingSlashes(
+      configuredBaseUrl !== '' ? configuredBaseUrl : preset.baseUrl,
+    ),
+    model: configuredModel !== '' ? configuredModel : preset.model,
+    apiKey,
+  }
+}
 
 /** 对话角色。 */
 export type ChatRole = 'system' | 'user' | 'assistant' | 'tool'
@@ -92,6 +218,10 @@ export interface ChatReply {
 
 /** `ctx.ai` 的服务面。 */
 export interface AiService {
+  /** 解析后的服务商。 */
+  readonly provider: AiProvider
+  /** 服务商显示名（`DeepSeek` / `Kimi`），供状态接口与面板直接展示。 */
+  readonly providerLabel: string
   /** 实际使用的模型名。 */
   readonly model: string
   /** 是否配了可用的密钥。 */
@@ -106,11 +236,7 @@ declare module 'cordis' {
   }
 }
 
-interface AiPluginConfig {
-  readonly baseUrl?: string
-  readonly model?: string
-  readonly apiKey?: string
-}
+interface AiPluginConfig extends AiConnectionConfig {}
 
 /** 供应商返回体的最小形状（只取用到的字段）。 */
 interface ProviderResponse {
@@ -158,6 +284,8 @@ export interface CompletionOptions {
   /** 未配置时为 `undefined`，函数会给出可操作的错误。 */
   readonly apiKey: string | undefined
   readonly model: string
+  /** 缺 key 时用来给出对应服务商的环境变量名。缺省按 DeepSeek。 */
+  readonly provider?: AiProvider
   readonly request: ChatRequest
   /** 测试注入用；缺省用全局 `fetch`。 */
   readonly fetchImpl?: FetchLike
@@ -172,8 +300,9 @@ export interface CompletionOptions {
 export async function requestChatCompletion(options: CompletionOptions): Promise<ChatReply> {
   const { apiKey, model, request } = options
   if (apiKey === undefined) {
+    const preset = PROVIDER_PRESETS[options.provider ?? 'deepseek']
     throw new Error(
-      '缺少模型 API Key：请在设置里填「API Key」，或设置 BIO_AI_API_KEY 环境变量。',
+      `缺少模型 API Key：请在设置里填「API Key」，或设置 ${preset.apiKeyEnv.join(' 或 ')} 环境变量（最后回退 BIO_AI_API_KEY）。`,
     )
   }
   const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
@@ -227,16 +356,22 @@ export default class AiPlugin extends Service implements AiService {
   static inject = ['bio']
   static Config = AI_CONFIG
 
+  readonly provider: AiProvider
+  readonly providerLabel: string
   readonly model: string
   private readonly baseUrl: string
   private readonly apiKey: string | undefined
 
   constructor(ctx: Context, config: AiPluginConfig = {}) {
     super(ctx, 'ai')
-    this.baseUrl = (config.baseUrl || 'https://api.deepseek.com').replace(/\/+$/, '')
-    this.model = config.model || 'deepseek-chat'
-    // 配置里的值优先；空串视为"未设置"，回退到环境变量（与 cad 的 wasm 路径同一套规则）
-    this.apiKey = config.apiKey || process.env['BIO_AI_API_KEY'] || undefined
+    // 配置里的值优先；空串视为"未设置"，再按服务商回退到环境变量
+    // （与 cad 的 wasm 路径同一套规则）。
+    const connection = resolveAiConnection(config, process.env)
+    this.provider = connection.provider
+    this.providerLabel = connection.providerLabel
+    this.baseUrl = connection.baseUrl
+    this.model = connection.model
+    this.apiKey = connection.apiKey
   }
 
   get configured(): boolean {
@@ -248,6 +383,7 @@ export default class AiPlugin extends Service implements AiService {
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       model: this.model,
+      provider: this.provider,
       request,
     })
   }
