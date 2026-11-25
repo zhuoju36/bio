@@ -56,3 +56,43 @@ export function formatReadout(value, { digits = 3, epsilon = DISPLAY_EPSILON } =
   if (isNegligible(value, epsilon)) return zeroText()
   return value.toFixed(places)
 }
+
+/** 坐标读数的固定小数位（mm）。1 位 = 0.1 mm，够表达吸附前的连续值。 */
+export const COORDINATE_DECIMALS = 1
+/** 坐标读数改用科学计数法的量级阈值（mm）：10 m。 */
+export const COORDINATE_SCIENTIFIC_THRESHOLD = 1e4
+/** 科学计数法的固定小数位（尾数）。2 位让 `1.00e+4` 与 `-2.35e+5` 长度可控。 */
+export const COORDINATE_SCIENTIFIC_DECIMALS = 2
+
+/**
+ * 左下角 X/Y/Z 坐标读数的**定宽**格式化（单位 mm）。
+ *
+ * 视口读数每帧刷新，若显示长度随数值变化，浮层宽度会跟着跳（用户报的
+ * "框会抖"）。因此这里把输出限制在几种可预期的长度：
+ *
+ *  - 非有限值（NaN / Infinity / 非数字）→ `—`：数据坏了要显式说明，
+ *    不能伪装成 0；`—` 也占同一固定宽度（样式层 min-width）。
+ *  - `|v| < 1e4`（< 10 m）→ **固定 1 位小数**，如 `12.3`、`9999.9`；
+ *    四舍五入到 0 的负数（`-0.0`）写成 `0.0`，小于阈值的残差同理。
+ *  - `|v| ≥ 1e4` → **科学计数法固定 2 位小数**，如 `1.00e+4`、`-2.35e+5`：
+ *    坐标超过 10 m 后位数会继续增长，固定尾数位数才能让长度可控。
+ *
+ * 定宽的上限：1e4–1e6 量级时，正数科学计数法 7 字符（`1.00e+4`）、
+ * 负数 8 字符（`-2.35e+5`），负号与 `e` 比数字窄，8 字符通常仍落在
+ * 7ch 内；指数到 2 位起会更长（`1.00e+12` 8 字符、`-1.00e+12` 9 字符），
+ * 样式层按 7ch 预留，极端量级仍可能略宽——这是刻意的取舍（不为几乎不会
+ * 出现的 1e12 mm 坐标牺牲常见读数的紧凑）。
+ *
+ * @param {unknown} value 毫米值
+ * @returns {string}
+ */
+export function formatCoordinate(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  if (isNegligible(value)) return '0.0'
+  if (Math.abs(value) >= COORDINATE_SCIENTIFIC_THRESHOLD) {
+    return value.toExponential(COORDINATE_SCIENTIFIC_DECIMALS)
+  }
+  const rounded = Number(value.toFixed(COORDINATE_DECIMALS))
+  // `Number.isFinite` 已排除 NaN；四舍五入可能把负数变成 -0（例如 -0.04）。
+  return rounded === 0 ? '0.0' : rounded.toFixed(COORDINATE_DECIMALS)
+}
