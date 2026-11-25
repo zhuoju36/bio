@@ -23,7 +23,7 @@ PASS 清除后构件表恢复全部 4 行：1,2,3,4
 PASS 过滤条消失
 PASS 清除只撤过滤、不清空选择（仍已选 2 根）
 SHOT p51-03-cleared.png
-PASS 新建一个未被引用的截面：{"status":200,"body":{"kind":"section","action":"create","id":16}}
+PASS 新建一个未被引用的截面：{"status":200,"body":{"kind":"section","action":"create","id":17}}
 PASS 刷新后构件表仍是全部 4 根
 PASS 0 引用点击前已有 2 根选中
 PASS 点 0 引用定义给出提示：该截面没有被任何构件引用

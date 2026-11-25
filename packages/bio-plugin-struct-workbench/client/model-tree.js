@@ -368,7 +368,10 @@ export function buildModelTree(view) {
     const definitions = kind === 'section' ? asArray(document.sections) : asArray(document.materials)
     const references =
       kind === 'section' ? definitionReferences.sections : definitionReferences.materials
-    return definitions.map((definition) => {
+    // 惰性数组：与构件/节点组同一条虚拟列表路径；定义通常只有几个，但形状
+    // 统一后不会再有人为"这组是不是数组"写特判。
+    return createLazyArray(definitions.length, (index) => {
+      const definition = definitions[index]
       const id = finiteNumber(definition?.id) ?? 0
       const label =
         kind === 'section'
