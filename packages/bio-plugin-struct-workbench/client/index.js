@@ -7,9 +7,13 @@
  * |---|---|---|---|
  * | `struct-workbench.model-tree` | left | — | 节点/构件/板墙/支座/约束/预应力/荷载/施工阶段 |
  * | `struct-workbench.properties` | right | properties | 选中实体的字段（5 高频项 + 更多） |
- * | `struct-workbench.loads` | right | analysis | 样式 → 工况 → 组合，含复用关系 |
+ * | `struct-workbench.case-tree` | right | analysis | 工况树 + 状态表 |
  * | `struct-workbench.results` | right | results | 每工况极值 + 验算三态；含两个区域 |
  * | `struct-workbench.tables` | bottom | tables | 构件表/结果表/校验问题/消息 |
+ *
+ * 旧「荷载」面板（`struct-workbench.loads`）按用户裁决移除：右栏「分析」段
+ * 只保留工况树，组内只剩一个面板，段标题下拉自然消失。荷载编辑仍可从
+ * 功能区「施加荷载」与底栏结果表的荷载入口打开。
  *
  * 按 ADR-0017 §十，编排服务不含 UI；本模块也不含编排——
  * 它只订阅编排发出的两条事件（`struct/document-changed` / `struct/result-changed`），
@@ -43,7 +47,6 @@ import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
 import { createModelLockRegistrar, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
-import { loadsPanel } from './loads.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
 import { createResultViewLink } from './result-view-link.js'
@@ -476,11 +479,10 @@ export const workbenchClient = {
     const disposers = [
       api.registerPanel(modelTreePanel),
       api.registerPanel(propertiesPanel),
-      api.registerPanel(loadsPanel),
       api.registerPanel(resultsPanel),
       api.registerPanel(tablesPanel),
-      // 右栏「分析」段的第二块：工况树 + 状态表（P3）。与荷载面板同组，
-      // 段标题下拉里可切换；它不读运行结果以外的任何东西。
+      // 右栏「分析」段唯一的面板：工况树 + 状态表（P3）。旧「荷载」面板已按
+      // 用户裁决移除，组内只剩这一块，段标题下拉自然不再出现。
       api.registerPanel(caseTreePanel),
     ]
 

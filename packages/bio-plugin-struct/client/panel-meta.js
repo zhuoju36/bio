@@ -1,5 +1,5 @@
 /**
- * 两个面板的注册元数据（id / 槽位 / 分组 / 排序）。
+ * 视口面板的注册元数据（id / 槽位 / 分组 / 排序）。
  *
  * 为什么单独一份：描述符里的 `mount` 依赖 three.js 与浏览器 DOM，Node 测试
  * import 不了 `viewport.js`。把**外壳只认的那几个字段**抽出来，测试才能在
@@ -8,18 +8,14 @@
  * ## 命名空间
  *
  * id 必须是 `bio-plugin-struct.<name>`（见 `bio-ui/src/namespace.ts`）。
- * 旧 id（`struct-viewport` / `struct-members`）不带点，外壳会按兼容规则加
- * `legacy.` 前缀并 `console.warn`——那条兜底不该再被本插件触发。
+ * 旧 id（`struct-viewport`）不带点，外壳会按兼容规则加 `legacy.` 前缀并
+ * `console.warn`——那条兜底不该再被本插件触发。
  *
  * ## 与工作台共存（ADR-0017 §十）
  *
- * `bio-plugin-struct-workbench` 已经覆盖了「属性」与「结果」的**展示**；
- * 本插件这两个面板只剩它没有的能力：
- *
- * | 面板 | 独有能力 | 降级方式 |
- * |---|---|---|
- * | viewport | 3D 画布（工作台没有） | `slot:'main'`，本来就是唯一主视图 |
- * | members | 改截面 → 重新派生并求解（工作台面板是只读的） | 同一 `properties` 组、`order: 90`，排在「属性」之后 |
+ * `bio-plugin-struct-workbench` 已经覆盖了「属性」「分析」「结果」的**展示**；
+ * 本插件只剩它没有的 3D 画布（`slot:'main'`，唯一主视图）。旧「构件与截面」
+ * 面板（同 `properties` 组）已按用户裁决移除，右栏属性段因此只有一个面板。
  *
  * 「整体平衡校核」**不在本文件**：它已经不再注册成面板，而是作为区域贡献挂进
  * 工作台「结果」面板的 `results.sections`（见 `balance-section.js`）。
@@ -40,18 +36,6 @@ export const viewportPanelMeta = {
   slot: 'main',
   order: 10,
   icon: '◫',
-}
-
-/** 构件列表 + 改截面重算；放进 `properties` 组，排在工作台「属性」之后。 */
-export const membersPanelMeta = {
-  id: `${PLUGIN_ID}.members`,
-  get title() {
-    return t('struct.panel.members')
-  },
-  slot: 'right',
-  group: 'properties',
-  order: 90,
-  icon: '▤',
 }
 
 /**
