@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   BUILTIN_SECTION_SHAPES,
   SECTION_SHAPE_KINDS,
+  SINGLE_MATERIAL_SECTION_SHAPES,
   createBuiltinSectionShapeRegistry,
   createSectionShapeRegistry,
   isValidPrincipalAngle,
@@ -1423,6 +1424,91 @@ test('形状参数元数据完整：每个内置形状的必填参数都有中�
       assert.ok(meta.label.length > 0, `${spec.kind}.${key} 缺参数名`)
       assert.ok(meta.description.length > 0, `${spec.kind}.${key} 缺说明`)
       assert.ok(meta.unit === 'm' || meta.unit === 'rad', `${spec.kind}.${key} 单位非法`)
+      // defaultValue 是 UI 预填建议（米）：不能是 0/负数/NaN，否则界面会预填
+      // 一个算不出来的尺寸，而用户以为"默认就能算"。
+      if (meta.defaultValue !== undefined) {
+        assert.ok(
+          Number.isFinite(meta.defaultValue) && meta.defaultValue > 0,
+          `${spec.kind}.${key} 的 defaultValue 必须是正的有限数，实际 ${meta.defaultValue}`,
+        )
+      }
     }
+  }
+})
+
+test('参数默认值：十个单材料形状的必填参数都有 defaultValue，polygon/composite 不预填', () => {
+  // 期望值就是任务里给的工程常用量级；写死在这里是为了"有人改小两个数量级"时
+  // 测试能红，而不是让默认值静默漂移。
+  const expected: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+    rect: { b: 0.3, h: 0.6 },
+    circle: { d: 0.3 },
+    ring: { d: 0.3, t: 0.01 },
+    h: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015, bb: 0.3, tb: 0.015 },
+    box: { b: 0.3, h: 0.3, t: 0.01 },
+    tee: { bf: 0.2, tf: 0.015, h: 0.3, tw: 0.01 },
+    channel: { h: 0.3, b: 0.1, tw: 0.01, tf: 0.015 },
+    angle: { a: 0.1, b: 0.1, t: 0.01 },
+    zed: { h: 0.3, b: 0.1, tw: 0.008, tf: 0.012 },
+  }
+  for (const spec of SINGLE_MATERIAL_SECTION_SHAPES) {
+    if (spec.kind === 'polygon') continue
+    const actual = Object.fromEntries(
+      Object.entries(spec.params)
+        .filter(([, meta]) => meta.defaultValue !== undefined)
+        .map(([key, meta]) => [key, meta.defaultValue]),
+    )
+    assert.deepEqual(actual, expected[spec.kind], `${spec.kind} 的预填值与约定不一致`)
+  }
+
+  // 十个形状（含 polygon）的**必填**参数都必须有预填值；polygon 没有必填参数
+  // （轮廓在 outline 上），它的可选壁厚 t 不给建议值。
+  for (const spec of SINGLE_MATERIAL_SECTION_SHAPES) {
+    for (const [key, meta] of Object.entries(spec.params)) {
+      if (meta.required === true) {
+        assert.ok(
+          typeof meta.defaultValue === 'number' && meta.defaultValue > 0,
+          `${spec.kind}.${key} 是必填参数，必须有正的 defaultValue（界面预填）`,
+        )
+      }
+    }
+  }
+  const polygon = registry.get('polygon')
+  assert.ok(polygon !== undefined)
+  assert.equal(polygon.params['t']?.defaultValue, undefined, 'polygon 轮廓必须用户给，不预填')
+  const composite = registry.get('composite')
+  assert.ok(composite !== undefined)
+  assert.deepEqual(composite.params, {}, 'composite 尺寸在 parts，不预填')
+
+  // 可选参数（h 的 bb/tb）也有预填建议，且与 compute() 的派生默认一致：
+  // 预填后结果不变，用户清空后 compute() 仍按 bb=b / tb=tf 算。
+  const h = registry.get('h')
+  assert.ok(h !== undefined)
+  assert.equal(h.params['bb']?.defaultValue, h.params['b']?.defaultValue)
+  assert.equal(h.params['tb']?.defaultValue, h.params['tf']?.defaultValue)
+})
+
+test('注册表：defaultValue 非正的有限数在登记时显式失败', () => {
+  const custom = createSectionShapeRegistry()
+  const invalidDefaults = [0, -0.01, Number.NaN, Number.POSITIVE_INFINITY]
+  for (const defaultValue of invalidDefaults) {
+    assert.throws(
+      () =>
+        custom.register({
+          kind: 'rect',
+          label: '矩形',
+          params: {
+            b: {
+              label: '宽',
+              unit: 'm',
+              required: true,
+              description: '截面宽',
+              defaultValue,
+            },
+          },
+          compute: () => ({ A: 1, Iu: 1, Iv: 1, J: 1 }),
+        }),
+      /defaultValue 必须是正的有限数/u,
+      `defaultValue=${String(defaultValue)} 必须被拒绝`,
+    )
   }
 })

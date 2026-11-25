@@ -127,13 +127,25 @@ export function copyMaterialDraft(draft) {
   return { ...draft, name: base === '' ? '新材料-副本' : `${base}-副本` }
 }
 
-/** 新建截面时的初始草稿：先给第一个可编辑形状的第一组非空参数。 */
+/**
+ * 新建截面时的初始草稿：第一个可编辑形状，参数按 `defaultValue` 预填。
+ *
+ * 预填只是**界面建议值**（见 `SectionParamSpec.defaultValue`）：没有建议值的
+ * 必填参数仍是空串（让校验报"必填"），没有建议值的可选参数不出现（让
+ * `compute()` 的派生默认生效）。预填值不会绕过 `validateSectionDraft`——
+ * 用户改坏它照样红框。
+ */
 export function blankSectionDraft(shapes) {
   const spec = editableShapes(shapes)[0]
   const params = {}
   if (spec !== undefined) {
     for (const [key, meta] of Object.entries(spec.params ?? {})) {
-      if (meta.required === true) params[key] = ''
+      const defaultValue = typeof meta.defaultValue === 'number' ? meta.defaultValue : undefined
+      if (defaultValue !== undefined) {
+        params[key] = String(defaultValue)
+      } else if (meta.required === true) {
+        params[key] = ''
+      }
     }
   }
   return { name: '', shape: spec?.kind ?? '', params }
@@ -226,17 +238,28 @@ export function paramRows(shapeSpec, params = {}) {
 }
 
 /**
- * 切换形状时重建草稿参数：**保留同名参数值**，新形状的必填参数补空串。
+ * 切换形状时重建草稿参数：**保留用户已填的同名参数值**，其余用
+ * `defaultValue` 预填（再没有就空串）。
  *
  * 保留同名（矩形 `b/h` → 箱形 `b/h`）是高频操作：不保留的话，切一次形状就要
- * 重填所有尺寸。不删旧形状独有的键——它们不参与新形状的 compute，服务端也会
+ * 重填所有尺寸。空串/缺失才算"没填"——用户主动清空再切形状会重新拿到建议值，
+ * 而不是把清空意图带到另一种形状上（同名键在两种形状里往往含义不同）。
+ *
+ * 不删旧形状独有的键——它们不参与新形状的 compute，服务端也会
  * 按新形状的参数表忽略/拒绝它们；由 `validateSectionDraft` 明确报出来。
  */
 export function reshapeDraftParams(draft, shapeSpec) {
   const params = {}
   const keys = shapeSpec === undefined ? [] : Object.keys(shapeSpec.params ?? {})
+  const meta = shapeSpec?.params ?? {}
   for (const key of keys) {
-    params[key] = typeof draft.params?.[key] === 'string' ? draft.params[key] : ''
+    const existing = draft.params?.[key]
+    if (typeof existing === 'string' && existing.trim() !== '') {
+      params[key] = existing
+      continue
+    }
+    const defaultValue = typeof meta[key]?.defaultValue === 'number' ? meta[key].defaultValue : undefined
+    params[key] = defaultValue === undefined ? '' : String(defaultValue)
   }
   // 额外契约键（壳厚）与形状无关：切形状不该把它清掉。
   for (const key of EXTRA_SECTION_PARAM_KEYS) {
