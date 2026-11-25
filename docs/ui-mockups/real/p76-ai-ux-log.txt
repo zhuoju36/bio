@@ -1,0 +1,46 @@
+PASS 初始状态条如实体察服务端（未检测到 API Key）：未检测到 API Key（设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY，或在此填写）
+PASS 未配置提示给出可操作的环境变量名：未检测到 API Key（设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY，或在此填写）
+PASS 「API Key」存在且是输入框：INPUT
+PASS 「API Key」渲染成密码框（不回显）：password
+PASS 初始 API Key 输入框为空（服务端不回传明文）
+PASS 未配置时占位「未配置」：未配置
+PASS API Key 字段保留环境变量说明：留空则按服务商读 DEEPSEEK_API_KEY / MOONSHOT_API_KEY（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_API_KEY（推荐用环境变量，密钥不写进配置文件）
+PASS 配置分区底部有「测试连接」按钮
+PASS 按钮文案是「测试连接」：测试连接
+PASS 未配置时按钮禁用（不给假按钮）
+PASS 禁用按钮的 tooltip 说明为什么不能测：未配置 API Key，无法测试连接：先在「API Key」里填写，或设置环境变量。
+PASS AI 面板初始如实显示「未配置 API Key」：未配置 API Key（设置 → AI 助手）
+CURL /api/ai/status → {"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS curl：初始 configured=false
+PASS 状态条文案带服务商与模型：已保存 · 服务端已读到 API Key（DeepSeek · deepseek-flash）
+PASS 已配置状态条是成功色：bio-config-status is-ok
+PASS 状态条不含 key 明文
+PASS 已配置后「测试连接」可点：{"text":"测试连接","disabled":false,"title":""}
+CURL /api/ai/status → {"configured":true,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS curl：保存后 configured=true（服务端真的读到了）
+PASS 保存后面板即时同步（无需刷新）：DeepSeek · deepseek-flash
+SHOT p76-01-ai-settings-status.png
+PASS /api/settings 返回体不含假 key 明文：未发现
+PASS API 视图里 value.apiKey 是空串：{"provider":"deepseek","baseUrl":"","model":"","apiKey":""}
+PASS API 视图用 secrets.apiKey=true 表达已配置：{"apiKey":true}
+PASS user 层保留覆盖标记但值被抹掉：{"apiKey":""}
+PASS 重新打开设置页：密码框为空（不回显明文）
+PASS 重新打开设置页：占位说明「已配置（不显示；输入新值可替换）」：已配置（不显示；输入新值可替换）
+PASS 测试结论不是假成功，而是「连接失败」：连接失败 · API Key 无效或没有权限（HTTP 401）：检查「API Key」是否填错、过期或被吊销。 服务端说明：{"error":{"message":"Authentication Fails, Your api key: ****used is invalid (request_id: 1f019b24-14c7-4f53-b4f6-92f5b7000b2d)","type":"authentication_error","param":null,"code":"invalid_request_error"}}
+PASS 失败原因来自服务端真实 HTTP 401：连接失败 · API Key 无效或没有权限（HTTP 401）：检查「API Key」是否填错、过期或被吊销。 服务端说明：{"error":{"message":"Authentication Fails, Your api key: ****used is invalid (request_id: 1f019b24-14c7-4f53-b4f6-92f5b7000b2d)","type":"authentication_error","param":null,"code":"invalid_request_error"}}
+PASS 失败原因可操作（API Key 无效）：连接失败 · API Key 无效或没有权限（HTTP 401）：检查「API Key」是否填错、过期或被吊销。 服务端说明：{"error":{"message":"Authentication Fails, Your api key: ****used is invalid (request_id: 1f019b24-14c7-4f53-b4f6-92f5b7000b2d)","type":"authentication_error","param":null,"code":"invalid_request_error"}}
+PASS 失败结论是红色：bio-config-status is-error
+PASS 测试结束后按钮文案恢复
+SHOT p76-02-ai-test-fail.png
+PASS 清空后状态条带「已保存 · 」前缀：已保存 · 未检测到 API Key（设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY，或在此填写）
+PASS 未配置状态条不再是成功色：bio-config-status
+PASS 未配置状态条用警告色（--bio-warn）：rgb(255, 180, 84)
+CURL /api/ai/status → {"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS curl：清空后 configured=false
+PASS 面板变回未配置：未配置 API Key（设置 → AI 助手）
+PASS 全程没有发生页面刷新（面板是自己同步的）
+PASS 面板正文给出可操作提示（设置 → AI 助手）：未配置 API Key（设置 → AI 助手）
+SHOT p76-03-ai-panel-sync.png
+PASS 控制台 0 错误
+
+TOTAL 38 / PASS 38 / FAIL 0

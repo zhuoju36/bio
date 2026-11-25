@@ -50,6 +50,14 @@ export type ConfigField =
       readonly pattern?: string
       readonly description?: string
       readonly volatile?: boolean
+      /**
+       * 敏感值（API Key / token 之类）。
+       *
+       * 只影响**展示与回传**：`describe()` 仍带这个标记，但设置服务
+       * 不再把明文放进 `value`（见 `bio-settings`）；表单渲染成密码框。
+       * 校验与持久化仍按普通字符串处理——插件拿到的配置里是真值。
+       */
+      readonly secret?: boolean
     }
   | {
       readonly kind: 'select'

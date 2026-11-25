@@ -18,6 +18,8 @@ export const bioUiMessages = {
     'bio-ui.client-plugin.1': "客户端模块没有默认导出，或缺少 apply()",
     'bio-ui.config-form.1': "已覆盖",
     'bio-ui.config-form.2': "这个值不是默认值，是有人改过",
+    'bio-ui.config-form.3': "未配置",
+    'bio-ui.config-form.4': "已配置（不显示；输入新值可替换）",
     'bio-ui.dialog.1': "openDialog: id 不能为空（它同时是\"同一窗口只开一个\"的键与坐标记忆的键）",
     'bio-ui.dialog.2': "关闭（Esc）",
     'bio-ui.dialog.3': "关闭「{p0}」",
@@ -168,6 +170,8 @@ export const bioUiMessages = {
   'en-US': {
     'bio-ui.config-form.1': 'Overridden', // needs-review
     'bio-ui.config-form.2': 'This value is not the default; someone edited it', // needs-review
+    'bio-ui.config-form.3': 'Not configured', // needs-review
+    'bio-ui.config-form.4': 'Configured (hidden; type a new value to replace)', // needs-review
     'bio-ui.ribbon.25': 'Not selected', // needs-review
     'bio-ui.ribbon.27': 'Coming soon', // needs-review
     'bio-ui.ribbon.39': 'No options', // needs-review

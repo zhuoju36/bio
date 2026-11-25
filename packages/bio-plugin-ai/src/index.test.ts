@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { requestChatCompletion } from './index.ts'
+import { requestChatCompletion, verifyAiConnection } from './index.ts'
 import type { FetchLike } from './index.ts'
 
 /**
@@ -14,8 +14,9 @@ import type { FetchLike } from './index.ts'
 
 interface Recorded {
   url: string
+  method: string
   headers: Record<string, string>
-  body: Record<string, unknown>
+  body: Record<string, unknown> | undefined
 }
 
 function fakeFetch(response: {
@@ -26,7 +27,12 @@ function fakeFetch(response: {
 }): { fetchImpl: FetchLike; calls: Recorded[] } {
   const calls: Recorded[] = []
   const fetchImpl: FetchLike = (url, init) => {
-    calls.push({ url, headers: init.headers, body: JSON.parse(init.body) })
+    calls.push({
+      url,
+      method: init.method,
+      headers: init.headers,
+      body: init.body === undefined ? undefined : (JSON.parse(init.body) as Record<string, unknown>),
+    })
     return Promise.resolve({
       ok: response.ok ?? true,
       status: response.status ?? 200,
@@ -96,9 +102,9 @@ test('请求形状：路径、鉴权头、工具声明一并带上', async () =>
 
   assert.equal(calls[0]?.url, 'https://example.com/v1/chat/completions')
   assert.equal(calls[0]?.headers['authorization'], 'Bearer sk-test')
-  assert.equal(calls[0]?.body['model'], 'demo-model')
-  assert.deepEqual(calls[0]?.body['tools'], tools)
-  assert.equal(calls[0]?.body['tool_choice'], 'auto')
+  assert.equal(calls[0]?.body?.['model'], 'demo-model')
+  assert.deepEqual(calls[0]?.body?.['tools'], tools)
+  assert.equal(calls[0]?.body?.['tool_choice'], 'auto')
 })
 
 test('没有工具时不发 tools / tool_choice', async () => {
@@ -110,8 +116,8 @@ test('没有工具时不发 tools / tool_choice', async () => {
     request: { messages },
     fetchImpl,
   })
-  assert.equal(calls[0]?.body['tools'], undefined)
-  assert.equal(calls[0]?.body['tool_choice'], undefined)
+  assert.equal(calls[0]?.body?.['tools'], undefined)
+  assert.equal(calls[0]?.body?.['tool_choice'], undefined)
 })
 
 test('接口报错时带上状态码与错误体，便于定位', async () => {
@@ -156,3 +162,114 @@ test('没有 API Key 时不发请求，直接给出可操作的错误', async ()
   )
   assert.equal(calls.length, 0)
 })
+
+/* ─────────────────────────── 测试连接：GET /models ─────────────────────────── */
+
+const verifyBase = {
+  baseUrl: 'https://api.deepseek.com///',
+  apiKey: 'sk-test',
+  model: 'deepseek-flash',
+}
+
+test('verify：成功后带回耗时、模型列表与 modelFound，且不调用 /chat', async () => {
+  const { fetchImpl, calls } = fakeFetch({
+    json: {
+      object: 'list',
+      data: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }],
+    },
+  })
+
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, true)
+  assert.ok(result.latencyMs >= 0)
+  assert.deepEqual(result.models, ['deepseek-flash', 'deepseek-v4-pro'])
+  assert.equal(result.modelFound, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.url, 'https://api.deepseek.com/models', '去掉尾部斜杠、走 /models')
+  assert.equal(calls[0]!.method, 'GET')
+  assert.equal(calls[0]!.headers['authorization'], 'Bearer sk-test')
+  assert.equal(calls[0]!.body, undefined, '列表接口不能带对话请求体')
+})
+
+test('verify：模型不在列表里时 ok=true 但 modelFound=false（成功≠模型可用）', async () => {
+  const { fetchImpl } = fakeFetch({ json: { data: [{ id: 'some-other-model' }] } })
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.modelFound, false)
+  assert.deepEqual(result.models, ['some-other-model'])
+})
+
+test('verify：返回体形状不认识时 ok=true，modelFound/models 留空（不猜）', async () => {
+  const { fetchImpl } = fakeFetch({ json: { choices: [] } })
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, true)
+  assert.equal(result.models, undefined)
+  assert.equal(result.modelFound, undefined)
+})
+
+test('verify：401 → 可操作地指出「API Key 无效」', async () => {
+  const { fetchImpl } = fakeFetch({
+    ok: false,
+    status: 401,
+    text: '{"error":{"message":"Authentication Fails"}}',
+  })
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, false)
+  assert.ok(result.latencyMs >= 0)
+  assert.match(result.error ?? '', /API Key 无效/)
+  assert.match(result.error ?? '', /401/)
+  assert.match(result.error ?? '', /Authentication Fails/, '带上服务端原文便于定位')
+})
+
+test('verify：403 同样按 key 无权限处理', async () => {
+  const { fetchImpl } = fakeFetch({ ok: false, status: 403, text: '' })
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /没有权限/)
+})
+
+test('verify：404 → 提示该服务商可能没有 OpenAI 兼容的 /models', async () => {
+  const { fetchImpl } = fakeFetch({ ok: false, status: 404, text: 'Not Found' })
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /接口不支持模型列表/)
+  assert.match(result.error ?? '', /\/models/)
+})
+
+test('verify：超时 → 说清 8 秒与下一步（网络/代理/接口地址）', async () => {
+  const fetchImpl: FetchLike = () => {
+    const error = new Error('The operation was aborted due to timeout')
+    error.name = 'TimeoutError'
+    return Promise.reject(error)
+  }
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /连接超时（8 秒）/)
+  assert.match(result.error ?? '', /网络、代理或「接口地址」/)
+})
+
+test('verify：网络错误 → 带上底层原因，而不是空泛的「失败了」', async () => {
+  const fetchImpl: FetchLike = () => Promise.reject(new Error('getaddrinfo ENOTFOUND'))
+  const result = await verifyAiConnection({ ...verifyBase, fetchImpl })
+
+  assert.equal(result.ok, false)
+  assert.match(result.error ?? '', /无法连接/)
+  assert.match(result.error ?? '', /getaddrinfo ENOTFOUND/)
+})
+
+test('verify：没有 API Key 时不发请求，返回可操作的错误', async () => {
+  const { fetchImpl, calls } = fakeFetch({ json: {} })
+  const result = await verifyAiConnection({ ...verifyBase, apiKey: undefined, fetchImpl })
+
+  assert.equal(result.ok, false)
+  assert.equal(result.latencyMs, 0)
+  assert.match(result.error ?? '', /DEEPSEEK_API_KEY/)
+  assert.equal(calls.length, 0)
+})
+

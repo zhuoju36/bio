@@ -49,6 +49,8 @@ export const AI_CONFIG = defineConfig({
       kind: 'string',
       label: 'API Key',
       default: '',
+      // 敏感值：设置服务不回传明文（/api/settings 只给"已配置"），表单渲染密码框
+      secret: true,
       description:
         '留空则按服务商读 DEEPSEEK_API_KEY / MOONSHOT_API_KEY（Kimi 也接受 KIMI_API_KEY），最后回退 BIO_AI_API_KEY（推荐用环境变量，密钥不写进配置文件）',
     },
@@ -216,6 +218,19 @@ export interface ChatReply {
   }
 }
 
+/** 一次「测试连接」的结果（HTTP 层统一 200，成功与否看 `ok`）。 */
+export interface AiVerifyResult {
+  readonly ok: boolean
+  /** 从发请求到拿到响应/失败的耗时。 */
+  readonly latencyMs: number
+  /** 服务商返回的模型 id 列表（`GET /models`，OpenAI 兼容形状）。 */
+  readonly models?: readonly string[]
+  /** 当前配置的模型是否在列表里；服务商没给列表时为 `undefined`。 */
+  readonly modelFound?: boolean
+  /** 失败原因（可操作：说清是 key、网络还是端点问题）。 */
+  readonly error?: string
+}
+
 /** `ctx.ai` 的服务面。 */
 export interface AiService {
   /** 解析后的服务商。 */
@@ -228,6 +243,12 @@ export interface AiService {
   readonly configured: boolean
   /** 转发一轮对话。 */
   chat(request: ChatRequest): Promise<ChatReply>
+  /**
+   * 校验连接与密钥：`GET {baseUrl}/models`，**不调用 `/chat`**（避免扣费）。
+   *
+   * 永不抛异常：失败也返回 `{ ok:false, error }`，让设置页能显示真实原因。
+   */
+  verify(): Promise<AiVerifyResult>
 }
 
 declare module 'cordis' {
@@ -258,17 +279,27 @@ interface ProviderResponse {
 const TIMEOUT_MS = 120_000
 
 /**
+ * 「测试连接」的超时。
+ *
+ * 比对话短得多：等待验证的用户就在屏幕前，8 秒没有结论就应当告诉他
+ * "网络/地址有问题"，而不是让他盯着「测试中…」转两分钟。
+ */
+const VERIFY_TIMEOUT_MS = 8_000
+
+/**
  * `fetch` 的最小表面。
  *
  * 收窄成这个形状是为了能用假实现单测归一化逻辑——
  * 真正的 `fetch` 结构上满足它。
+ *
+ * `body` 可选：`GET /models`（测试连接）没有请求体。
  */
 export type FetchLike = (
   url: string,
   init: {
     method: string
     headers: Record<string, string>
-    body: string
+    body?: string
     signal?: AbortSignal
   },
 ) => Promise<{
@@ -352,6 +383,121 @@ export async function requestChatCompletion(options: CompletionOptions): Promise
   }
 }
 
+/** 发一次「测试连接」所需的输入。 */
+export interface VerifyOptions {
+  readonly baseUrl: string
+  readonly apiKey: string | undefined
+  /** 配置里实际会用的模型（用于判断它是否在服务商返回的列表里）。 */
+  readonly model: string
+  readonly provider?: AiProvider
+  /** 测试注入用；缺省用全局 `fetch`。 */
+  readonly fetchImpl?: FetchLike
+}
+
+/** 从 `GET /models` 的返回体里取模型 id；形状不认识时返回 `undefined`（不猜）。 */
+function extractModelIds(payload: unknown): string[] | undefined {
+  if (payload === null || typeof payload !== 'object') return undefined
+  const data = (payload as { data?: unknown }).data
+  if (!Array.isArray(data)) return undefined
+  const ids: string[] = []
+  for (const item of data) {
+    if (item === null || typeof item !== 'object') continue
+    const id = (item as { id?: unknown }).id
+    if (typeof id === 'string' && id !== '') ids.push(id)
+  }
+  return ids
+}
+
+/** 超时与网络错误都要说清"下一步能改什么"。 */
+function isTimeoutError(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false
+  const name = (error as { name?: unknown }).name
+  return name === 'TimeoutError' || name === 'AbortError'
+}
+
+/**
+ * 校验连接与密钥：`GET {baseUrl}/models`，带 Bearer，8 秒超时。
+ *
+ * 为什么是 `/models` 而不是发一条对话：
+ * - **不扣费**：列表接口不消耗 tokens，用户点「测试连接」不该产生费用；
+ * - **能定位问题**：401/403 = key 无效，404/405 = 端点不对，超时 = 网络/代理，
+ *   而且成功时还能确认配置的模型是否真的存在。
+ *
+ * 永不抛异常：所有失败都折成 `{ ok:false, error }`——设置页要显示真实原因，
+ * 而不是一个 500。
+ */
+export async function verifyAiConnection(options: VerifyOptions): Promise<AiVerifyResult> {
+  const { apiKey, model } = options
+  if (apiKey === undefined) {
+    const preset = PROVIDER_PRESETS[options.provider ?? 'deepseek']
+    return {
+      ok: false,
+      latencyMs: 0,
+      error: `缺少模型 API Key：请在设置里填「API Key」，或设置 ${preset.apiKeyEnv.join(' 或 ')} 环境变量（最后回退 BIO_AI_API_KEY）。`,
+    }
+  }
+
+  const fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike)
+  const baseUrl = trimTrailingSlashes(options.baseUrl)
+  const url = `${baseUrl}/models`
+  const started = Date.now()
+
+  try {
+    const response = await fetchImpl(url, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+      signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+    })
+    const latencyMs = Date.now() - started
+
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 300)
+      const suffix = detail === '' ? '' : ` 服务端说明：${detail}`
+      if (response.status === 401 || response.status === 403) {
+        return {
+          ok: false,
+          latencyMs,
+          error: `API Key 无效或没有权限（HTTP ${response.status}）：检查「API Key」是否填错、过期或被吊销。${suffix}`,
+        }
+      }
+      if (response.status === 404 || response.status === 405) {
+        return {
+          ok: false,
+          latencyMs,
+          error: `接口不支持模型列表（HTTP ${response.status}：GET ${url}）：该服务商可能没有 OpenAI 兼容的 /models；请检查「接口地址」，或保存后直接发一条对话验证。${suffix}`,
+        }
+      }
+      return {
+        ok: false,
+        latencyMs,
+        error: `模型列表接口返回 HTTP ${response.status}（GET ${url}）：请检查接口地址与网络。${suffix}`,
+      }
+    }
+
+    const models = extractModelIds(await response.json().catch(() => undefined))
+    return {
+      ok: true,
+      latencyMs,
+      ...(models === undefined ? {} : { models, modelFound: models.includes(model) }),
+    }
+  } catch (error) {
+    const latencyMs = Date.now() - started
+    if (isTimeoutError(error)) {
+      return {
+        ok: false,
+        latencyMs,
+        error: `连接超时（8 秒）：无法访问 ${url}；检查网络、代理或「接口地址」是否正确。`,
+      }
+    }
+    const message = error instanceof Error ? error.message : String(error)
+    return {
+      ok: false,
+      latencyMs,
+      error: `无法连接 ${url}：${message}。检查网络、代理或「接口地址」是否正确。`,
+    }
+  }
+}
+
 export default class AiPlugin extends Service implements AiService {
   static inject = ['bio']
   static Config = AI_CONFIG
@@ -385,6 +531,15 @@ export default class AiPlugin extends Service implements AiService {
       model: this.model,
       provider: this.provider,
       request,
+    })
+  }
+
+  async verify(): Promise<AiVerifyResult> {
+    return verifyAiConnection({
+      baseUrl: this.baseUrl,
+      apiKey: this.apiKey,
+      model: this.model,
+      provider: this.provider,
     })
   }
 }
