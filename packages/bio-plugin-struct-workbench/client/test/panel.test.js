@@ -59,7 +59,7 @@ function mountPanel(panel) {
   return { container, unmount, flushes: () => flushes }
 }
 
-test('客户端模块：默认导出 id/apply，apply 注册六个面板并返回卸载函数', () => {
+test('客户端模块：默认导出 id/apply，apply 注册五个面板并返回卸载函数', () => {
   assert.equal(plugin.id, 'bio-plugin-struct-workbench')
   assert.equal(typeof plugin.apply, 'function')
 
@@ -70,7 +70,6 @@ test('客户端模块：默认导出 id/apply，apply 注册六个面板并返�
     [
       'struct-workbench.model-tree',
       'struct-workbench.properties',
-      'struct-workbench.loads',
       'struct-workbench.results',
       'struct-workbench.tables',
       'struct-workbench.case-tree',
@@ -78,15 +77,15 @@ test('客户端模块：默认导出 id/apply，apply 注册六个面板并返�
   )
   assert.deepEqual(
     panels.map((panel) => panel.slot),
-    ['left', 'right', 'right', 'right', 'bottom', 'right'],
+    ['left', 'right', 'right', 'bottom', 'right'],
   )
   assert.deepEqual(
     panels.map((panel) => panel.group),
-    [undefined, 'properties', 'analysis', 'results', 'tables', 'analysis'],
+    [undefined, 'properties', 'results', 'tables', 'analysis'],
   )
   assert.deepEqual(
     panels.map((panel) => panel.order),
-    [10, 10, 20, 30, 10, 21],
+    [10, 10, 30, 10, 21],
   )
   assert.equal(typeof dispose, 'function')
   dispose()
@@ -95,7 +94,7 @@ test('客户端模块：默认导出 id/apply，apply 注册六个面板并返�
 test('客户端模块：没有数据源时如实提示，不假装已加载', () => {
   const { api, panels, notifications, statuses } = makeApi()
   const dispose = plugin.apply(api)
-  assert.equal(panels.length, 6)
+  assert.equal(panels.length, 5)
   assert.equal(notifications.length, 1)
   assert.match(notifications[0].message, /未连接数据源/)
   assert.match(statuses[0], /未连接数据源/)
@@ -345,7 +344,6 @@ test('装配：现有加载器（bio-ui loadClientPlugins）能动态挂载本�
     [
       'struct-workbench.model-tree',
       'struct-workbench.properties',
-      'struct-workbench.loads',
       'struct-workbench.results',
       'struct-workbench.tables',
       'struct-workbench.case-tree',

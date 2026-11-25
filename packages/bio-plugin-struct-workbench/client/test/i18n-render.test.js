@@ -12,7 +12,6 @@ import { test } from 'node:test'
 
 import { buildCaseTree, caseTreePanel, statusBadge } from '../case-tree.js'
 import { setLocale, t, translate } from '../i18n.js'
-import { buildLoads, loadsPanel } from '../loads.js'
 import { buildModelTree, modelTreePanel } from '../model-tree.js'
 import { buildProperties, propertiesPanel } from '../properties.js'
 import { buildResults, resultsPanel } from '../results.js'
@@ -46,7 +45,6 @@ test('英文渲染：面板标题（左栏/右栏/底栏的标签与段下拉）
   const panels = [
     [modelTreePanel, 'workbench.tree.panel'],
     [propertiesPanel, 'workbench.properties.panel'],
-    [loadsPanel, 'workbench.tree.loads'],
     [resultsPanel, 'workbench.results'],
     [caseTreePanel, 'workbench.case-tree.title'],
     [tablesPanel, 'workbench.table'],
@@ -112,23 +110,6 @@ test('英文渲染：属性面板的字段名与标题', () => {
       assert.ok(labels.includes(en(key)), `字段名应是英文 ${key}：${labels.join(' / ')}`)
     }
     assert.ok(properties.title.startsWith(en('workbench.member-title', { id: 1 })))
-  })
-})
-
-test('英文渲染：荷载面板段标题与空态', () => {
-  inEnglish(() => {
-    const document = sampleDocument()
-    const loads = buildLoads({ document })
-    assert.equal(
-      loads.summary,
-      en('workbench.loads.summary', {
-        patterns: document.patterns.length,
-        cases: document.loadCases.length,
-        combinations: document.loadCombinations.length,
-      }),
-    )
-    const empty = buildLoads({ document: null })
-    assert.equal(empty.message, en('workbench.loads.no-document'))
   })
 })
 
