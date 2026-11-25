@@ -1,3 +1,5 @@
+import { gzipSync } from 'node:zlib'
+
 import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,
@@ -375,5 +377,94 @@ export async function solveRequest(
     ...(timeHistories === undefined ? {} : { timeHistories }),
     provenance: run.result.provenance,
     notes,
+  }
+}
+
+/**
+ * `/api/solve` 响应的传输编码：**只压缩传输，不动响应内容**。
+ *
+ * 大跨度网架的求解响应是 8.8 MB 的 JSON（每工况 9800 根构件的端力表），
+ * 其中绝大多数是十进制数字文本——gzip 对这类正文的压缩比通常 3–4 倍。
+ * 浏览器请求自带 `Accept-Encoding: gzip` 并**透明解压**，前端拿到的仍是
+ * 同一份 JSON 字符串（`JSON.parse` 后逐字段一致）；服务端只是少搬几 MB。
+ *
+ * 为什么不做"改契约的瘦身"（端力只发视图需要的分量 / 极值）：那会改变数值
+ * 语义与下游（内力图、按分量结果表、导出）的输入，属于另一类改动；本函数只
+ * 压缩字节，不增删字段。
+ *
+ * 为什么阈值：小响应（错误体、单工况小模型）gzip 后可能更大，且压缩本身
+ * 要花 CPU；64 KiB 是"肯定有收益"的量级。
+ */
+export const SOLVE_GZIP_THRESHOLD_BYTES = 64 * 1024
+
+/** 客户端是否接受 gzip（处理 `gzip;q=0` 与 `*`，大小写不敏感）。 */
+function acceptsGzip(acceptEncoding: string | undefined): boolean {
+  if (typeof acceptEncoding !== 'string' || acceptEncoding === '') return false
+  for (const part of acceptEncoding.split(',')) {
+    const [rawToken, ...params] = part.trim().split(';')
+    const token = rawToken?.trim().toLowerCase()
+    if (token !== 'gzip' && token !== '*') continue
+    const q = params
+      .map((param) => param.trim())
+      .find((param) => param.toLowerCase().startsWith('q='))
+    if (q === undefined) return true
+    const value = Number(q.slice(2))
+    return Number.isFinite(value) ? value > 0 : true
+  }
+  return false
+}
+
+/** `encodeSolveResponse` 的结果：正文 + 响应头 + 可审计的字节数。 */
+export interface EncodedSolveResponse {
+  /** 要写进 HTTP 响应的正文字节（压缩后）或 JSON 字符串（未压缩）。 */
+  readonly body: Buffer | string
+  /** 供 `response.writeHead` 用的响应头（与 `json()` 同口径 + 压缩相关头）。 */
+  readonly headers: Readonly<Record<string, string>>
+  /** 是否真的压缩了。 */
+  readonly compressed: boolean
+  /** `JSON.stringify` 后的原始字节数（UTF-8，未压缩）。 */
+  readonly jsonBytes: number
+  /** 实际要传输的字节数。 */
+  readonly wireBytes: number
+}
+
+/**
+ * 序列化求解响应，并按客户端能力决定是否 gzip。
+ *
+ * 只在 `Accept-Encoding` 接受 gzip **且**正文超过阈值时压缩；其余情况原样
+ * 返回 JSON 字符串。解压后的字节与未压缩响应**逐字节相同**（同一份
+ * `JSON.stringify` 结果），调用方可据此验证内容一致。
+ */
+export function encodeSolveResponse(
+  payload: unknown,
+  acceptEncoding: string | undefined,
+): EncodedSolveResponse {
+  const json = JSON.stringify(payload)
+  const jsonBytes = Buffer.byteLength(json, 'utf8')
+  const baseHeaders: Record<string, string> = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    vary: 'Accept-Encoding',
+  }
+  if (jsonBytes < SOLVE_GZIP_THRESHOLD_BYTES || !acceptsGzip(acceptEncoding)) {
+    return {
+      body: json,
+      headers: { ...baseHeaders, 'content-length': String(jsonBytes) },
+      compressed: false,
+      jsonBytes,
+      wireBytes: jsonBytes,
+    }
+  }
+  const compressed = gzipSync(Buffer.from(json, 'utf8'))
+  return {
+    body: compressed,
+    headers: {
+      ...baseHeaders,
+      'content-encoding': 'gzip',
+      'content-length': String(compressed.length),
+    },
+    compressed: true,
+    jsonBytes,
+    wireBytes: compressed.length,
   }
 }

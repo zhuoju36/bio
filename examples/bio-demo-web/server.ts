@@ -60,7 +60,7 @@ import {
   sectionDefinitionRequest,
 } from './src/definitions.ts'
 import { PROFILES, findProfile } from './src/profiles.ts'
-import { solveRequest } from './src/solve.ts'
+import { encodeSolveResponse, solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
 import {
@@ -1537,7 +1537,11 @@ const server = createServer(async (request, response) => {
           // 正在显示的那份，否则"生成后求解还是旧模型"会从另一条路回来。
           { session: documentSession },
         )
-        json(response, 200, solved)
+        // 求解响应可能很大（网架 8.8 MB）；只在这里做传输压缩，其它端点
+        // 仍走 `json()`——压缩只影响字节，解压后就是同一个 JSON。
+        const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
+        response.writeHead(200, encoded.headers)
+        response.end(encoded.body)
       } catch (error) {
         // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
         // 用 422 而不是笼统的 500，消息原样透给界面。
@@ -1695,7 +1699,10 @@ const server = createServer(async (request, response) => {
             ? { caseName: payload.caseName }
             : {}),
         })
-        json(response, 200, solved)
+        // 与上面那条求解路由同口径：大响应 gzip，小响应/不支持 gzip 原样。
+        const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
+        response.writeHead(200, encoded.headers)
+        response.end(encoded.body)
       } catch (error) {
         // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
         // 用 422 而不是笼统的 500，消息原样透给界面。
