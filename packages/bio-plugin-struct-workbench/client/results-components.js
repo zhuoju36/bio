@@ -118,6 +118,20 @@ function toPlainArray(value) {
 }
 
 /**
+ * 解析结果的缓存：同一份 `localEndForces` 只解析一次。
+ *
+ * 为什么按对象引用缓存：求解结果是**不可变**数据（新结果=新对象，工作台按
+ * inputHash 判定过期），而结果表在每次面板重绘、每个分量切换时都要读同一份
+ * 端力表。9800 段端力解析一次约 20–50 ms（`Array.from` + 9800 次 `slice`），
+ * 29,400 行的表重画几次就白付几次。WeakMap 跟随对象生命周期，不额外持有内存。
+ *
+ * 缓存的是**解析后的纯数据**（段下标/长度已校验）；畸形表的 `{problem}` 也缓存，
+ * 所以坏表也不会每次重扫。调用方不得就地改写传入的端力表——项目里求解结果
+ * 一律整份替换（见 ADR-0017），没有就地改写的路径。
+ */
+const endForceTableCache = new WeakMap()
+
+/**
  * 读一张端力表（`localEndForces`）。
  *
  * 兼容三种来源：进程内的 TypedArray、宿主拍成 JSON 的普通数组、手工夹具。
@@ -131,6 +145,13 @@ function toPlainArray(value) {
  */
 export function readEndForceTable(table) {
   if (table === null || typeof table !== 'object') return undefined
+  if (endForceTableCache.has(table)) return endForceTableCache.get(table)
+  const parsed = parseEndForceTable(table)
+  endForceTableCache.set(table, parsed)
+  return parsed
+}
+
+function parseEndForceTable(table) {
   const elementIds = toPlainArray(table.elementIds)
   const offsets = toPlainArray(table.offsets)
   const values = toPlainArray(table.values)

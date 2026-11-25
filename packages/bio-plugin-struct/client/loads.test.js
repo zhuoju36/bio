@@ -11,6 +11,9 @@ import {
   RESULT_FORCE_VIEWS,
   RESULT_VIEWS,
   arrowLength,
+  buildEndForceIndex,
+  buildMemberForceIndex,
+  compressLinearStations,
   expandCaseLoads,
   forceViewFor,
   formatMagnitude,
@@ -439,4 +442,194 @@ test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯�
   assert.equal(hasResultOverlay('toString'), false)
   assert.equal(hasResultOverlay(null), false)
   assert.equal(hasResultOverlay(undefined), false)
+})
+
+/* ───────────── 端力表 / 显式采样表的一次性索引（O(1) 查表） ───────────── */
+
+/**
+ * 一次线性扫 + 一次索引查表，逐条比对结果。
+ *
+ * 这是这次性能改动的**决策点**：索引允许 O(1) 查表，但报告的错误、重复 id 的
+ * 选择、口径判定必须与原来的 `find` / 线性扫完全一致，否则"快了"是以静默改
+ * 语义为代价。
+ */
+function assertIndexedLookupMatchesScan(table, elementId) {
+  const indexed = localElementEndForces(table, elementId, buildEndForceIndex(table))
+  const scan = localElementEndForces(table, elementId)
+  assert.deepEqual(indexed, scan, `单元 #${elementId} 的索引结果必须与线性扫一致`)
+  return indexed
+}
+
+test('buildEndForceIndex：缺表/缺字段/长度不自洽的报错与线性扫逐字一致', () => {
+  for (const table of [
+    null,
+    {},
+    { ...END_FORCES, values: undefined },
+    { ...END_FORCES, offsets: [0] },
+    { ...END_FORCES, bases: [] },
+    { ...END_FORCES, types: [] },
+  ]) {
+    const index = buildEndForceIndex(table)
+    assert.deepEqual(localElementEndForces(table, 7, index), localElementEndForces(table, 7))
+  }
+})
+
+test('buildEndForceIndex：存在的单元逐根一致，缺的单元报同一句原因', () => {
+  const table = {
+    values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+    offsets: [0, 12, 24],
+    elementIds: [7, 9],
+    bases: ['local', 'local'],
+    types: ['frame3d', 'frame3d'],
+  }
+  const index = buildEndForceIndex(table)
+  assert.equal(index.error, null)
+  assertIndexedLookupMatchesScan(table, 7)
+  assertIndexedLookupMatchesScan(table, 9)
+  const missing = assertIndexedLookupMatchesScan(table, 8)
+  assert.match(missing.error, /没有单元 #8/)
+})
+
+test('buildEndForceIndex：同一 elementId 重复时取第一条（与线性扫到即停一致）', () => {
+  const table = {
+    values: [...new Array(12).fill(1), ...new Array(12).fill(2)],
+    offsets: [0, 12, 24],
+    elementIds: [5, 5],
+    bases: ['local', 'local'],
+    types: ['frame3d', 'frame3d'],
+  }
+  const indexed = localElementEndForces(table, 5, buildEndForceIndex(table))
+  const scan = localElementEndForces(table, 5)
+  assert.deepEqual(indexed, scan)
+  assert.deepEqual(indexed.tuple, new Array(12).fill(1))
+})
+
+test('buildEndForceIndex：口径不对的单元报同一句原因（索引不绕过判定）', () => {
+  const table = { ...END_FORCES, bases: ['global'], types: ['shell4'] }
+  const indexed = localElementEndForces(table, 7, buildEndForceIndex(table))
+  const scan = localElementEndForces(table, 7)
+  assert.deepEqual(indexed, scan)
+  assert.match(indexed.error, /口径/)
+})
+
+test('buildMemberForceIndex：同构件多分量只取当前分量，缺分量保留旧数据', () => {
+  // 旧数据（component 缺省）与新数据（带 component）混在一张表里：
+  //  - memberId 1 同时有 Mz / My 两条 → 只取 Mz，不串味；
+  //  - memberId 2 只有 My → 画 Mz 时找不到（不是拿 My 充数）；
+  //  - memberId 3 的 Mz 缺 stations → 不可用；
+  //  - memberId 4 有两条重复的 Mz → 取第一条（与 find 一致）。
+  const memberForces = [
+    { memberId: 1, component: 'Mz', stations: [{ s: 0, value: 10 }] },
+    { memberId: 1, component: 'My', stations: [{ s: 0, value: 99 }] },
+    { memberId: 2, component: 'My', stations: [{ s: 0, value: 20 }] },
+    { memberId: 3, component: 'Mz', stations: null },
+    { memberId: 4, component: 'Mz', stations: [{ s: 0, value: 40 }] },
+    { memberId: 4, component: 'Mz', stations: [{ s: 0, value: 41 }] },
+    { memberId: 5, stations: [{ s: 0, value: 50 }] },
+    { memberId: 6, component: 'Mz', stations: [{ s: 0, value: 60 }] },
+  ]
+  const index = buildMemberForceIndex(memberForces, 'Mz')
+  const find = (memberId) =>
+    memberForces.find(
+      (item) =>
+        item !== null &&
+        typeof item === 'object' &&
+        item.memberId === memberId &&
+        (item.component === undefined || item.component === 'Mz') &&
+        Array.isArray(item.stations),
+    )
+  for (const memberId of [1, 2, 3, 4, 5, 6, 99]) {
+    assert.deepEqual(index.get(memberId), find(memberId), `构件 #${memberId} 的索引必须与 find 一致`)
+  }
+  assert.equal(index.get(1).component, 'Mz')
+  assert.equal(index.get(4).stations[0].value, 40)
+  assert.equal(index.get(5).component, undefined)
+  assert.equal(index.has(2), false)
+  assert.equal(index.has(3), false)
+})
+
+test('buildMemberForceIndex：缺 stations / null / 非对象条目跳过，不抛异常', () => {
+  const index = buildMemberForceIndex(
+    [null, 7, { memberId: 1 }, { memberId: 2, stations: 'nope' }, { memberId: 3, stations: [] }],
+    'Mz',
+  )
+  assert.equal(index.size, 1)
+  assert.deepEqual(index.get(3).stations, [])
+  // 非数组入参（老数据/坏数据）给空索引，而不是抛 TypeError。
+  assert.equal(buildMemberForceIndex(null, 'Mz').size, 0)
+})
+
+/* ───────────── 线性内力图桩号压缩（外观等价的三角形削减） ───────────── */
+
+function linearStations(first, last, count = 11) {
+  return Array.from({ length: count }, (_, index) => {
+    const s = index / (count - 1)
+    return { s, value: first + (last - first) * s }
+  })
+}
+
+test('compressLinearStations：同号线压成两个端点', () => {
+  const dense = linearStations(-50, -30)
+  const compressed = compressLinearStations(dense)
+  assert.deepEqual(compressed, [dense[0], dense[10]])
+})
+
+test('compressLinearStations：符号翻转保留翻转前后的两个原桩号', () => {
+  // -50 → +50：第 5 个桩号 s=0.5 恰好为 0（“正”），第 6 个为负；翻转在 4→5。
+  const dense = linearStations(-50, 50)
+  const compressed = compressLinearStations(dense)
+  assert.deepEqual(
+    compressed.map((station) => station.s),
+    [0, 0.4, 0.5, 1],
+  )
+  // 端点/翻转点都来自原桩号（不另造 s=0.5 的解析零点之外的顶点）。
+  for (const station of compressed) {
+    assert.ok(dense.some((candidate) => candidate.s === station.s && candidate.value === station.value))
+  }
+})
+
+test('compressLinearStations：零端点按 flagColor 的正号口径处理', () => {
+  // 0 → +30：0 算正，全程同号 → 两端点。
+  assert.deepEqual(
+    compressLinearStations(linearStations(0, 30)).map((station) => station.s),
+    [0, 1],
+  )
+  // 0 → −30：0 算正、之后为负 → 保留 0、0.1 两个原桩号，再压到末端。
+  const compressed = compressLinearStations(linearStations(0, -30))
+  assert.deepEqual(compressed.map((station) => station.s), [0, 0.1, 1])
+})
+
+test('compressLinearStations：不共线的采样原样返回（给非线性分布留退路）', () => {
+  // 二次分布（跨间荷载的真实形状）：压缩会改变外形，必须原样返回。
+  const curved = Array.from({ length: 11 }, (_, index) => {
+    const s = index / 10
+    return { s, value: 40 * (s - 0.5) ** 2 - 20 }
+  })
+  const compressed = compressLinearStations(curved)
+  assert.equal(compressed.length, curved.length)
+  assert.deepEqual(compressed, curved)
+})
+
+test('compressLinearStations：2 个及以下/畸形输入不抛异常', () => {
+  const two = [
+    { s: 0, value: 1 },
+    { s: 1, value: 2 },
+  ]
+  assert.equal(compressLinearStations(two), two)
+  assert.deepEqual(compressLinearStations(null), [])
+  assert.deepEqual(compressLinearStations(undefined), [])
+  const dirty = [{ s: 0, value: 1 }, null, { s: 0.5, value: Number.NaN }, { s: 1, value: 2 }]
+  assert.deepEqual(compressLinearStations(dirty), [
+    { s: 0, value: 1 },
+    { s: 1, value: 2 },
+  ])
+})
+
+test('compressLinearStations：同号 11 桩号的三角带顶点数从 22 降到 4', () => {
+  // 外观等价的直接证据：同一根构件，压缩前后的旗面在两端与所有原桩号处重合，
+  // 三角形数从 20 降到 2。
+  const dense = linearStations(-50, -30)
+  const compressed = compressLinearStations(dense)
+  assert.equal(dense.length, 11)
+  assert.equal(compressed.length, 2)
 })

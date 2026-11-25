@@ -95,3 +95,11 @@ Esc 取消后左键旋转恢复。控制台 0 error。
 `.bio-stack-section-select` 数量为 0、selector 容器 `display:none`，段标题
 不再出现下拉；「结果」「工作区」两段不受影响。截图 01 整页、02 属性/分析段标题
 特写。明细见验收文档。
+
+`p70-*.png` + `p70-result-perf.md` + `p70-acceptance.mjs` + `p70-verify-log.txt` +
+`p70-metrics.json` + `p70-table-bench*.mjs/txt` + `p70-profile-summary.txt` ——
+同一网架的结果视图 / 表格 / 载荷性能优化验收（分支 `feat-perf-result`）：
+M_z 21.1 s → 6.1 s（16.3 s → 4.9 s 长任务），结果表 29,400 行缓存命中
+0.16 s（原每次重绘 0.5 s 级），`/api/solve` 8.8 MB → 2.65 MB（gzip 3.32×，
+解压后逐字段一致）；剩余 4.9 s 为 headless SwiftShader 的半透明填充光栅化，
+如实记录未达 3 s 目标。截图 01 结果表 M_z、02 弯矩 M_z、03 求解后整体。

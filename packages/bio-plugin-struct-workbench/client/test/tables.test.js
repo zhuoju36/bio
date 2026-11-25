@@ -1069,3 +1069,33 @@ test('buildTables：分量只在结果标签下生效；其它标签不会构建
   )
   assert.equal(buildTables(view, 'messages', undefined, 'N').columns.length, 3)
 })
+
+test('荷载表：构件反查用一次性 Map（重复 id 取第一条、缺构件写明不在文档中）', () => {
+  // 决策点：原实现每行 `asArray(document.members).find(...)`，改为建一次 Map 后
+  // 语义必须与 find 完全一致——同 id 重复取第一条，坏 id / 找不到仍报"不在文档中"。
+  const table = buildLoadTable({
+    document: sampleDocument({
+      members: [
+        { id: 1, kind: 'column', name: 'C1' },
+        { id: 1, kind: 'beam', name: '重复 id' },
+        { id: 2, kind: 'beam', name: 'B2' },
+      ],
+      patterns: [
+        {
+          id: 60,
+          name: '样式',
+          kind: 'dead',
+          loads: [
+            { kind: 'nodal', member: 1, components: { fz: -1 } },
+            { kind: 'nodal', member: 99, components: { fz: -1 } },
+            { kind: 'nodal', components: { fz: -1 } },
+          ],
+        },
+      ],
+    }),
+  })
+  assert.equal(table.rowCount, 3)
+  assert.match(table.rowAt(0).cells[1].text, /构件 #1 柱/, '重复 id 取 find 的第一条（柱，不是梁）')
+  assert.equal(table.rowAt(1).cells[1].text, '构件 #99（不在文档中）')
+  assert.equal(table.rowAt(2).cells[1].text, t('workbench.tables.member-missing', { id: '?' }))
+})

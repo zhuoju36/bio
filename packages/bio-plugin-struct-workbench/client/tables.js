@@ -879,6 +879,69 @@ export function componentValueText(value, component) {
 }
 
 /**
+ * 「按分量」结果表的行数据缓存：同一份 results 反复重绘时不重扫 29,400 行。
+ *
+ * 为什么要缓存：底栏面板订阅 store，**任何**状态变化（包括点一行、切选中）
+ * 都会重画整块；而这张表每次要重新解析每工况 9800 段端力、按构件取极值、
+ * 再排序 29,400 行。数据没变时重复做完全是白付。键用 `cases` 对象本身
+ * （WeakMap，新求解=新对象=自动失效），再核对映射引用与 dofs。
+ *
+ * 缓存的是**行数据**（`entries`），不是 DOM；`cells` 仍按需构造，虚拟列表
+ * 与"只渲染可视行"的性质不变。
+ */
+const componentResultRowsCache = new WeakMap()
+
+function componentResultRows(cases, memberToElements, component, dofs) {
+  let byComponent = componentResultRowsCache.get(cases)
+  if (byComponent === undefined) {
+    byComponent = new Map()
+    componentResultRowsCache.set(cases, byComponent)
+  }
+  const cached = byComponent.get(component)
+  if (
+    cached !== undefined &&
+    cached.memberToElements === memberToElements &&
+    cached.dofs === dofs
+  ) {
+    return cached
+  }
+
+  const entries = []
+  let skipped = 0
+  const problems = []
+  for (const [name, caseResult] of Object.entries(cases)) {
+    const report = componentExtremesReport(caseResult, memberToElements, component, { dofs })
+    skipped += report.skipped
+    if (report.problem !== null && !problems.includes(report.problem)) {
+      problems.push(report.problem)
+    }
+    // 行对象归本次构建所有，直接挂上工况名（不再逐行展开复制 29,400 个对象：
+    // 这是内层循环最大的一笔分配，GC 压力比排序本身还高）。
+    for (const row of report.rows) {
+      row.caseName = name
+      entries.push(row)
+    }
+  }
+
+  // 排序的比较器在 29,400 行上是热点。`localeCompare` 每次比较都要走 ICU，
+  // 而工况名只有寥寥几个：先给工况名排一次序（仍按 localeCompare），比较器
+  // 只比序号。语义不变——同 absValue、同构件时仍按工况名的本地排序决定先后。
+  const caseNames = [...new Set(entries.map((entry) => entry.caseName))]
+  caseNames.sort((left, right) => left.localeCompare(right))
+  const caseRank = new Map(caseNames.map((name, index) => [name, index]))
+  entries.sort(
+    (left, right) =>
+      right.absValue - left.absValue ||
+      (left.memberId ?? 0) - (right.memberId ?? 0) ||
+      (caseRank.get(left.caseName) ?? 0) - (caseRank.get(right.caseName) ?? 0),
+  )
+
+  const result = { entries, skipped, problems, memberToElements, dofs }
+  byComponent.set(component, result)
+  return result
+}
+
+/**
  * 纯函数：视图状态 + 分量 → 「按分量」结果表（按需构造行）。
  *
  * 列固定为 `构件 | 工况 | 端 | 值 | 单位`；每个工况调用一次
@@ -887,6 +950,7 @@ export function componentValueText(value, component) {
  *
  * 行集合本身是一次 `O(构件 × 单元)` 扫描（与构件表过滤同一量级）；`cells`
  * 仍按需构造，DOM 侧继续走虚拟列表（千级/十万级构件都不会一次铺满 DOM）。
+ * 行数据本身按 `cases` 对象缓存（见 {@link componentResultRows}）。
  */
 export function buildComponentResultTable(view, component, range) {
   const columns = [
@@ -927,25 +991,11 @@ export function buildComponentResultTable(view, component, range) {
 
   const memberToElements = view?.memberToElements
   const dofs = run?.dofs
-  const entries = []
-  let skipped = 0
-  const problems = []
-  for (const [name, caseResult] of Object.entries(cases)) {
-    const report = componentExtremesReport(caseResult, memberToElements, component, { dofs })
-    skipped += report.skipped
-    if (report.problem !== null && !problems.includes(report.problem)) {
-      problems.push(report.problem)
-    }
-    for (const row of report.rows) {
-      entries.push({ caseName: name, ...row })
-    }
-  }
-
-  entries.sort(
-    (left, right) =>
-      right.absValue - left.absValue ||
-      (left.memberId ?? 0) - (right.memberId ?? 0) ||
-      left.caseName.localeCompare(right.caseName),
+  const { entries, skipped, problems } = componentResultRows(
+    cases,
+    memberToElements,
+    component,
+    dofs,
   )
 
   const unit = componentUnitSymbol(component)
@@ -1254,6 +1304,16 @@ export function buildLoadTable(view, range) {
   }
   const rowCount = entries.length
 
+  // 构件 id → 构件：行里要显示荷载目标的构件种类。原实现每行
+  // `asArray(document.members).find(...)`，2450 条荷载 × 9800 根构件约 2400 万次
+  // 比较（每次重画都重付一遍）。这里一次建表、逐行 O(1)；同 id 重复时取**第一条**
+  // （与 `find` 语义一致），非有限 id 不建索引（原 find 也不可能命中）。
+  const membersById = new Map()
+  for (const candidate of asArray(document.members)) {
+    const id = finiteNumber(candidate?.id)
+    if (id !== undefined && !membersById.has(id)) membersById.set(id, candidate)
+  }
+
   const buildRow = (index) => {
     const entry = entries[index]
     if (entry === undefined) return undefined
@@ -1261,10 +1321,7 @@ export function buildLoadTable(view, range) {
     const patternId = finiteNumber(pattern?.id)
     const load = entry.load
     const memberId = finiteNumber(load?.member)
-    const member =
-      memberId === undefined
-        ? undefined
-        : asArray(document.members).find((candidate) => candidate?.id === memberId)
+    const member = memberId === undefined ? undefined : membersById.get(memberId)
     const cells = loadCells(load)
     // 荷载条目的选中态独立于构件选中（见 workbench store 的 loadSelection）：
     // 高亮"这一行"，删除命令才有确定的目标。

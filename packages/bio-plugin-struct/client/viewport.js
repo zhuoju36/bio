@@ -2479,6 +2479,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const spec = L.RESULT_FORCE_VIEWS[view]
       const localEndForces = caseResult?.localEndForces ?? store.solution?.localEndForces ?? null
       const explicit = Array.isArray(caseResult?.memberForces) ? caseResult.memberForces : null
+      // 两个索引都在进入 9800 根构件的循环**之前**建好：
+      //  - `explicit` 原来是逐构件 `.find`（9800×9800）；
+      //  - 端力表原来是逐构件线性扫 `elementIds`（同样 9800×9800）。
+      // 只建一次、循环里 O(1) 查表；索引构造与查表规则见 loads.js 的
+      // `buildMemberForceIndex` / `buildEndForceIndex`（与 find/线性扫逐条等价）。
+      const explicitIndex =
+        explicit === null ? null : L.buildMemberForceIndex(explicit, spec.component)
+      const endForceIndex = localEndForces === null ? null : L.buildEndForceIndex(localEndForces)
       const lineLoadMembers = memberIdsWithLineLoads()
       const maxOffset = Math.max(0.18, extent * 0.12)
       // 两种显示模式都画填充带：实体模式每构件一个 Group；点线模式把**全部**
@@ -2494,25 +2502,23 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       for (const member of store.geometry?.members ?? []) {
         if (isPlateMember(member)) continue
         let stations = null
-        if (explicit !== null) {
-          const entry = explicit.find(
-            (item) =>
-              item !== null &&
-              typeof item === 'object' &&
-              item.memberId === member.id &&
-              (item.component === undefined || item.component === spec.component) &&
-              Array.isArray(item.stations),
-          )
+        if (explicitIndex !== null) {
+          const entry = explicitIndex.get(member.id)
           // `memberForces` 与端力表是**同一套截面内力口径**，所以同样按视图符号
           // 换算；两条数据通道不能各有一套符号，否则换数据源图就镜像。
           if (entry !== undefined) stations = L.signedStations(entry.stations, spec.sign)
-        } else if (localEndForces !== null && Number.isFinite(member.elementId)) {
+        } else if (localEndForces !== null && endForceIndex !== null && Number.isFinite(member.elementId)) {
           // 跨间线荷载的端力线性插值不成立：不画一条错的直线。
           if (lineLoadMembers.has(member.id)) continue
-          const sampled = L.forceViewFor(localEndForces, member.elementId, view)
+          const sampled = L.forceViewFor(localEndForces, member.elementId, view, 10, endForceIndex)
           if (sampled.stations !== null) stations = sampled.stations
         }
         if (stations === null) continue
+        // 内力沿杆长线性时，11 个桩号的折线与 2 个端点完全重合；压到最少桩号
+        // 可把每构件的三角形数从 20 降到 2（同号）/6（跨零翻转）；9800 构件
+        // = 196k → 约 47k，
+        // 形状/颜色/翻转位置与逐点绘制等价（见 loads.js 的 compressLinearStations）。
+        stations = L.compressLinearStations(stations)
         const basis = G.memberBasis(member.from, member.to, member.bDir)
         const flag = G.internalForceFlag({
           from: member.from,

@@ -1,0 +1,96 @@
+打开演示：http://127.0.0.1:5178/
+已在下拉中选择「大跨度网架」
+MEASURE 打开到模型树出现 9800（ms）：50638
+MEASURE 3D 画布可见（ms）：100812
+等待自动求解落地（网络空闲）…
+PASS 测量交互前网络已空闲（自动求解已落地）
+MEASURE 自动求解 /api/solve 响应体（解码后 bytes）：8800455
+MEASURE 自动求解 /api/solve content-encoding：gzip
+MEASURE 自动求解 /api/solve content-length（线上 bytes）：2651211
+MEASURE 结果表「切结果标签」点击同步耗时（ms）：78.6
+MEASURE 结果表「切结果标签」点击到 rAF×2（ms）：353.6
+MEASURE 结果表「切结果标签」DOM 行数 / 滚动高：5 行 / 108 px
+MEASURE 结果表「首次选 M_z（冷构建）」点击同步耗时（ms）：520.9
+MEASURE 结果表「首次选 M_z（冷构建）」点击到 rAF×2（ms）：641.4
+MEASURE 结果表「首次选 M_z（冷构建）」DOM 行数 / 滚动高：21 行 / 764446 px
+  长任务（首次选 M_z（冷构建））：dur 528 ms
+SHOT p70-01-result-table-mz.png
+MEASURE 结果表「切 V_y（冷构建）」点击同步耗时（ms）：273.2
+MEASURE 结果表「切 V_y（冷构建）」点击到 rAF×2（ms）：368.7
+MEASURE 结果表「切 V_y（冷构建）」DOM 行数 / 滚动高：21 行 / 764446 px
+  长任务（切 V_y（冷构建））：dur 273 ms
+MEASURE 结果表「切回 M_z（缓存命中）」点击同步耗时（ms）：38.6
+MEASURE 结果表「切回 M_z（缓存命中）」点击到 rAF×2（ms）：157.6
+MEASURE 结果表「切回 M_z（缓存命中）」DOM 行数 / 滚动高：21 行 / 764446 px
+MEASURE 结果表「切构件表再回结果表（缓存命中）」点击同步耗时（ms）：3.9
+MEASURE 结果表「切构件表再回结果表（缓存命中）」点击到 rAF×2（ms）：113.7
+MEASURE 结果表「切构件表再回结果表（缓存命中）」DOM 行数 / 滚动高：21 行 / 764446 px
+MEASURE 结果表说明行（行数）：共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。
+PASS 结果表说明行包含 29,400 行：共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。
+PASS 结果表 DOM 只渲染可视行（虚拟列表）：21 行
+MEASURE 结果表滚动到中段：scrollHeight 764442px / clientHeight 55px、scrollTop 382195px、rAF×2 142.3 ms
+MEASURE 切「弯矩 M_z」点击同步耗时（ms）：1253.1
+MEASURE 切「弯矩 M_z」点击到 rAF×2（ms）：6124.8
+  长任务（弯矩 M_z）：dur 1260 ms
+  长任务（弯矩 M_z）：dur 4860 ms
+SHOT p70-02-mz-result.png
+MEASURE 切「原始模型」点击同步耗时（ms）：25.6
+MEASURE 切「原始模型」点击到 rAF×2（ms）：1042.7
+  长任务（原始模型）：dur 947 ms
+FAIL 两个结果视图切换均在 3 s 内完成：弯矩 M_z 6125ms / 原始模型 1043ms
+PASS 点击求解前网络已空闲（无在途 /api/solve、/api/state）
+MEASURE 点击「求解」按钮同步耗时（ms）：20.3
+已点击「求解」，等待 /api/solve 响应（服务端求解约 50 s）…
+MEASURE 点击求解后触发的 /api/solve 请求数：1
+MEASURE /api/solve #1 耗时（ms）：64809
+MEASURE /api/solve #1 解码后响应体（bytes）：8800455
+MEASURE /api/solve #1 content-encoding：gzip
+MEASURE /api/solve #1 content-length（线上 bytes）：2651212
+MEASURE 点击求解到全部响应落地（ms）：65510
+PASS 求解请求全部落地（未超时）
+PASS 求解至少触发 1 次 /api/solve
+MEASURE 求解结果 SHA-256（解码正文）：a2d3c2ff59fdd7287c6fe84d30c874e39330e2674529609615148297f3dc0e98
+MEASURE 解码正文 bytes / gzip 后 content-length bytes：8800455 / 2651212
+MEASURE 压缩比（解码 / 线上）：3.32×
+MEASURE 用同一份解码正文重压的字节数（与 content-length 对照）：2651212
+MEASURE CDP encodedDataLength（XMLHttpRequest/ fetch 整个响应）：2651459
+MEASURE 结果工况：恒载 / 活载 / 基本组合
+MEASURE 末工况端力表构件数：9800
+MEASURE 最大位移（mm）：448.2
+PASS 浏览器收到的 /api/solve 确实带 content-encoding: gzip：gzip
+PASS 线上字节小于解码字节（压缩真的生效）：2651212 < 8800455
+PASS 解码正文重压后字节数 == 响应头 content-length（同一份数据）：2651212 vs 2651212
+PASS 解压后的结果仍是 3 工况 × 9800 构件端力：3 工况 / 9800 构件
+PASS 解压后的最大位移仍是网架量级（>400 mm）：448.2 mm
+SHOT p70-03-solved.png
+MEASURE 本次会话 ≥1 s 长任务条数：26
+  ≥1 s 长任务：start 25275 ms（相对导航）、dur 1423 ms
+  ≥1 s 长任务：start 27381 ms（相对导航）、dur 3096 ms
+  ≥1 s 长任务：start 30653 ms（相对导航）、dur 2425 ms
+  ≥1 s 长任务：start 59744 ms（相对导航）、dur 1117 ms
+  ≥1 s 长任务：start 61085 ms（相对导航）、dur 1416 ms
+  ≥1 s 长任务：start 65036 ms（相对导航）、dur 1086 ms
+  ≥1 s 长任务：start 66982 ms（相对导航）、dur 2467 ms
+  ≥1 s 长任务：start 69450 ms（相对导航）、dur 3144 ms
+  ≥1 s 长任务：start 75449 ms（相对导航）、dur 1383 ms
+  ≥1 s 长任务：start 80845 ms（相对导航）、dur 1680 ms
+  ≥1 s 长任务：start 83123 ms（相对导航）、dur 1071 ms
+  ≥1 s 长任务：start 120025 ms（相对导航）、dur 1418 ms
+  ≥1 s 长任务：start 180229 ms（相对导航）、dur 1140 ms
+  ≥1 s 长任务：start 181369 ms（相对导航）、dur 9680 ms
+  ≥1 s 长任务：start 195645 ms（相对导航）、dur 2639 ms
+  ≥1 s 长任务：start 199929 ms（相对导航）、dur 1036 ms
+  ≥1 s 长任务：start 202485 ms（相对导航）、dur 1033 ms
+  ≥1 s 长任务：start 203519 ms（相对导航）、dur 7999 ms
+  ≥1 s 长任务：start 225744 ms（相对导航）、dur 1260 ms
+  ≥1 s 长任务：start 227005 ms（相对导航）、dur 4860 ms
+  ≥1 s 长任务：start 295217 ms（相对导航）、dur 1438 ms
+  ≥1 s 长任务：start 301325 ms（相对导航）、dur 1008 ms
+  ≥1 s 长任务：start 302487 ms（相对导航）、dur 1199 ms
+  ≥1 s 长任务：start 304094 ms（相对导航）、dur 1376 ms
+  ≥1 s 长任务：start 305530 ms（相对导航）、dur 1315 ms
+  ≥1 s 长任务：start 307829 ms（相对导航）、dur 1055 ms
+PASS 控制台 0 错误
+
+汇总：M_z 视图 6125 ms、原始模型 1043 ms；结果表冷构建 641 ms、缓存命中 158 ms；/api/solve 2651212 / 8800455 bytes（gzip）。
+约束：12/13 条断言通过；控制台错误 0 条

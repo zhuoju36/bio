@@ -1,0 +1,12 @@
+# 表格焦点测量（干净会话：打开网架 → 等自动求解与网络完全空闲 → 连续切）
+# 命令：node /tmp/table-focus.mjs（口径同 p70-acceptance.mjs，单测表格）
+idle
+results tab #1 (cold) click 267 total 2560 tasks [ 271, 267, 445, 374, 661 ]
+members tab click 3 total 117 tasks []
+results tab #2 (warm) click 34 total 123 tasks []
+members tab #2 click 3 total 87 tasks []
+results tab #3 (warm) click 26 total 84 tasks []
+M_z cold click 516 total 643 tasks [ 517 ]
+V_y cold click 341 total 428 tasks [ 344 ]
+M_z warm click 19 total 139 tasks []
+note 共 29400 行（每根构件取绝对值最大的端，按绝对值降序）。

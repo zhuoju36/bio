@@ -377,13 +377,54 @@ export function selfWeightEntries(document, caseName, members) {
 }
 
 /**
+ * 端力表的一次性索引：单元 id → 段下标。
+ *
+ * 为什么要有它：内力图对**每根构件**都要按 `elementId` 求端力，原实现
+ * （{@link localElementEndForces}）每次线性扫 9800 个 `elementIds`，9800 根构件
+ * 就是约 9600 万次比较——「弯矩 M_z」一次点击的 16 s 长任务主要花在这里。
+ * 索引只建一次、之后 O(1) 查表；语义与线性扫**逐条等价**：
+ *
+ *  - 同一个 `elementId` 重复出现时取**第一个**（线性扫到即停）；
+ *  - 表级畸形（缺字段 / 长度不自洽）把原因存进索引，逐条查询照原样报同一句话，
+ *    不因"建索引"把错误洗成"没有单元"。
+ *
+ * @param {object|null} localEndForces `CaseResult.localEndForces`
+ * @returns {{index: Map<number, number>|null, error: string|null}}
+ */
+export function buildEndForceIndex(localEndForces) {
+  if (localEndForces === null || typeof localEndForces !== 'object') {
+    return { index: null, error: '求解结果没有端力表（localEndForces）。' }
+  }
+  const values = localEndForces.values
+  const offsets = localEndForces.offsets
+  const elementIds = localEndForces.elementIds
+  const bases = localEndForces.bases
+  const types = localEndForces.types
+  if (!values || !offsets || !elementIds || !bases || !types) {
+    return { index: null, error: '端力表字段不完整（values/offsets/elementIds/bases/types）。' }
+  }
+  const count = elementIds.length
+  if (offsets.length !== count + 1 || bases.length !== count || types.length !== count) {
+    return { index: null, error: '端力表长度不自洽（offsets/bases/types 与 elementIds 对不上）。' }
+  }
+  const index = new Map()
+  for (let position = 0; position < count; position += 1) {
+    const id = elementIds[position]
+    if (!index.has(id)) index.set(id, position)
+  }
+  return { index, error: null }
+}
+
+/**
  * 端力表里某个单元的 12 元组；找不到/口径不是局部 frame3d 时给原因。
  *
  * @param {object|null} localEndForces `CaseResult.localEndForces`（序列化后的普通数组/类型数组）
  * @param {number} elementId
+ * @param {{index: Map<number, number>|null, error: string|null}|undefined} [tableIndex]
+ *   可选的一次性索引（{@link buildEndForceIndex}）；不传时退回线性扫，行为不变。
  * @returns {{tuple:number[], error:null}|{tuple:null, error:string}}
  */
-export function localElementEndForces(localEndForces, elementId) {
+export function localElementEndForces(localEndForces, elementId, tableIndex) {
   if (localEndForces === null || typeof localEndForces !== 'object') {
     return { tuple: null, error: '求解结果没有端力表（localEndForces）。' }
   }
@@ -399,6 +440,14 @@ export function localElementEndForces(localEndForces, elementId) {
   if (offsets.length !== count + 1 || bases.length !== count || types.length !== count) {
     return { tuple: null, error: '端力表长度不自洽（offsets/bases/types 与 elementIds 对不上）。' }
   }
+  if (tableIndex !== undefined) {
+    if (tableIndex.error !== null) return { tuple: null, error: tableIndex.error }
+    const indexed = tableIndex.index?.get(elementId)
+    if (indexed === undefined) {
+      return { tuple: null, error: `端力表里没有单元 #${String(elementId)}。` }
+    }
+    return tupleAt(localEndForces, indexed, elementId)
+  }
   let index = -1
   for (let position = 0; position < count; position += 1) {
     if (elementIds[position] === elementId) {
@@ -407,6 +456,20 @@ export function localElementEndForces(localEndForces, elementId) {
     }
   }
   if (index < 0) return { tuple: null, error: `端力表里没有单元 #${String(elementId)}。` }
+  return tupleAt(localEndForces, index, elementId)
+}
+
+/**
+ * 把已定位的一段读成 12 元组。
+ *
+ * 口径/长度校验与线性扫走**同一条路径**：索引只负责定位段下标，判定仍在这里，
+ * 两条入口不会各有一套"什么算可用的端力"。
+ */
+function tupleAt(localEndForces, index, elementId) {
+  const values = localEndForces.values
+  const offsets = localEndForces.offsets
+  const bases = localEndForces.bases
+  const types = localEndForces.types
   if (bases[index] !== 'local' || types[index] !== 'frame3d') {
     return {
       tuple: null,
@@ -559,6 +622,34 @@ export function signedStations(stations, sign) {
 }
 
 /**
+ * `memberForces`（显式采样表）的一次性索引：构件 id → 该视图的采样条目。
+ *
+ * 视口逐构件画内力图时，原实现每根构件 `memberForces.find(...)`；9800 根构件
+ * 就是 9800 × 9800 次比较。索引把这一次扫描挪到循环外，并且**语义与 find 逐条
+ * 等价**：
+ *
+ *  - 同一个构件有多条时取数组里**第一条**满足条件的（find 到即停）；
+ *  - `component` 缺省（老数据）或等于当前视图分量的条目才算数——其它分量的条目
+ *    在索引阶段就被排除，不会把 M_z 的图串成 M_y；
+ *  - `stations` 不是数组的条目本来就画不出来，同样在索引阶段排除。
+ *
+ * @param {readonly unknown[]} memberForces `CaseResult.memberForces`
+ * @param {string} component 当前视图分量（`RESULT_FORCE_VIEWS[view].component`）
+ * @returns {Map<number, object>}
+ */
+export function buildMemberForceIndex(memberForces, component) {
+  const index = new Map()
+  if (!Array.isArray(memberForces)) return index
+  for (const item of memberForces) {
+    if (item === null || typeof item !== 'object') continue
+    if (!Array.isArray(item.stations)) continue
+    if (item.component !== undefined && item.component !== component) continue
+    if (!index.has(item.memberId)) index.set(item.memberId, item)
+  }
+  return index
+}
+
+/**
  * 指定内力视图的采样（分量 / 平面 / 符号由 {@link RESULT_FORCE_VIEWS} 决定）。
  *
  * 取代旧 `momentViewFor` 的"控制分量择一"：用户点「弯矩 M_y」就只取 My，
@@ -568,6 +659,8 @@ export function signedStations(stations, sign) {
  * @param {number} elementId
  * @param {string} view `RESULT_FORCE_VIEWS` 的键
  * @param {number} [samples]
+ * @param {{index: Map<number, number>|null, error: string|null}} [tableIndex]
+ *   可选的一次性端力索引（逐构件画图时传，避免 9800 次线性扫）
  * @returns {{
  *   component: string|null,
  *   axis: 'width'|'height'|null,
@@ -577,7 +670,7 @@ export function signedStations(stations, sign) {
  *   error: string|null,
  * }}
  */
-export function forceViewFor(localEndForces, elementId, view, samples = 10) {
+export function forceViewFor(localEndForces, elementId, view, samples = 10, tableIndex) {
   if (!isForceView(view)) {
     return {
       component: null,
@@ -589,7 +682,7 @@ export function forceViewFor(localEndForces, elementId, view, samples = 10) {
     }
   }
   const spec = RESULT_FORCE_VIEWS[view]
-  const sampled = internalForceSamples(localEndForces, elementId, spec.component, samples)
+  const sampled = internalForceSamples(localEndForces, elementId, spec.component, samples, tableIndex)
   if (sampled.stations === null) {
     return {
       component: spec.component,
@@ -621,10 +714,12 @@ export function forceViewFor(localEndForces, elementId, view, samples = 10) {
  * @param {number} elementId 派生后的单元 id（`geometry.members[].elementId`）
  * @param {'N'|'Vy'|'Vz'|'T'|'My'|'Mz'} component 键名与 {@link sectionForcesFromTuple} 一致
  * @param {number} [samples] 分段数（缺省 10 → 11 个桩号）
+ * @param {{index: Map<number, number>|null, error: string|null}} [tableIndex]
+ *   可选的一次性端力索引（{@link buildEndForceIndex}）
  * @returns {{stations:{s:number, value:number}[], error:null, maxAbs:number}|{stations:null, error:string, maxAbs:number}}
  */
-export function internalForceSamples(localEndForces, elementId, component, samples = 10) {
-  const resolved = localElementEndForces(localEndForces, elementId)
+export function internalForceSamples(localEndForces, elementId, component, samples = 10, tableIndex) {
+  const resolved = localElementEndForces(localEndForces, elementId, tableIndex)
   if (resolved.tuple === null) return { stations: null, error: resolved.error, maxAbs: 0 }
   const forces = sectionForcesFromTuple(resolved.tuple)
   if (forces === null) return { stations: null, error: '端力元组不是 12 个有限数。', maxAbs: 0 }
@@ -643,4 +738,66 @@ export function internalForceSamples(localEndForces, elementId, component, sampl
     maxAbs = Math.max(maxAbs, Math.abs(value))
   }
   return { stations, error: null, maxAbs }
+}
+
+/**
+ * 线性内力图桩号 → 只保留**外形等价**的最少桩号。
+ *
+ * 为什么需要：内力图对每根构件默认采 11 个桩号（10 个四边形、20 个三角形）。
+ * 但 frame3d 在无跨间荷载时的内力沿杆长**线性变化**，11 个桩号落在同一条直线
+ * 上——10 段折线画出来与 1 段完全重合，只是三角形数多 10 倍。9800 根构件
+ * 在无 GPU 的验收浏览器里，这 196k 个三角形的光栅化/三角形装配就是切换视图
+ * 十几秒长任务的主体。
+ *
+ * 规则（与 `internalForceFlag` 的绘制口径逐点等价）：
+ *  - 先验证桩号确实共线（用相对容差；不共线 → **原样返回**，给未来带跨间
+ *    荷载的非线性分布留正确退路，不猜）；
+ *  - 颜色只看内力符号（`flagColor` 正/负两色，0 算正），所以同号段可以压成
+ *    两个端点；
+ *  - 若中间发生符号翻转，保留**翻转前后的两个原桩号**：三角带在该段仍是
+ *    原来的颜色渐变，翻转位置与逐点绘制一致（不在解析零点另造顶点）。
+ *
+ * @param {readonly {s:number, value:number}[]|null|undefined} stations
+ * @returns {{s:number, value:number}[]}
+ */
+export function compressLinearStations(stations) {
+  if (!Array.isArray(stations) || stations.length <= 2) return Array.isArray(stations) ? stations : []
+  const valid = []
+  for (const station of stations) {
+    if (station === null || typeof station !== 'object') continue
+    if (!Number.isFinite(station.s) || !Number.isFinite(station.value)) continue
+    valid.push({ s: station.s, value: station.value })
+  }
+  if (valid.length <= 2) return valid
+
+  const first = valid[0]
+  const last = valid[valid.length - 1]
+  const span = last.s - first.s
+  if (!(span > 0)) return valid
+  let maxAbs = 0
+  for (const station of valid) maxAbs = Math.max(maxAbs, Math.abs(station.value))
+  const tolerance = Math.max(1e-12, maxAbs * 1e-9)
+  for (const station of valid) {
+    const expected = first.value + ((last.value - first.value) * (station.s - first.s)) / span
+    if (Math.abs(station.value - expected) > tolerance) return valid
+  }
+
+  // flagColor 的符号：value >= 0 为“正”。沿途最多翻转一次（线性函数）。
+  let previousSign = first.value >= 0 ? 1 : -1
+  let flipAt = -1
+  for (let index = 1; index < valid.length; index += 1) {
+    const sign = valid[index].value >= 0 ? 1 : -1
+    if (sign !== previousSign) {
+      flipAt = index - 1
+      break
+    }
+    previousSign = sign
+  }
+  if (flipAt < 0) return [first, last]
+  const kept = [first, valid[flipAt], valid[flipAt + 1], last]
+  const unique = []
+  for (const station of kept) {
+    if (unique.length === 0 || unique[unique.length - 1].s !== station.s) unique.push(station)
+  }
+  return unique
 }
