@@ -41,6 +41,10 @@ import {
   openPatternDialog,
 } from './load-editor-dialog.js'
 
+/** 定义页：荷载样式与生成组合归到这里（与材料/截面/工况/组合同一页）。 */
+const DEFINE_TAB = 'define'
+
+/** 荷载页：只保留施加/卸载。 */
 const LOAD_TAB = 'load'
 
 /** 生成组合对话框的稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
@@ -428,10 +432,11 @@ export function createLoadCommands({
     {
       id: 'struct.load.style',
       title: () => t('workbench.load.style'),
-      tab: LOAD_TAB,
-      group: 'load-definition',
-      groupLabel: () => t('workbench.group.load-definition'),
-      order: 10,
+      tab: DEFINE_TAB,
+      group: 'load-style',
+      groupLabel: () => t('workbench.group.load-style'),
+      // 32：「分组」占位（30/31）之后、「工况与组合」（40/41/42）之前。
+      order: 32,
       icon: ICONS.load,
       run() {
         openEditor(dialogFns.openPatternDialog)
@@ -464,10 +469,11 @@ export function createLoadCommands({
     {
       id: 'struct.load.generate-combinations',
       title: () => t('workbench.load.generate'),
-      tab: LOAD_TAB,
-      group: 'load-definition',
-      groupLabel: () => t('workbench.group.load-definition'),
-      order: 13,
+      tab: DEFINE_TAB,
+      group: 'cases-combos',
+      groupLabel: () => t('workbench.group.cases-combos'),
+      // 42：紧跟在「工况…」（40）/「组合…」（41）之后，与它们同组。
+      order: 42,
       size: 'small',
       icon: ICONS.settings,
       run() {
