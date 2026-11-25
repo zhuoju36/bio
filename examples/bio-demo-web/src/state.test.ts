@@ -33,9 +33,9 @@ import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
-import { listWorkspaces } from './model.ts'
+import { buildWorkspace, listWorkspaces } from './model.ts'
 import { solveRequest } from './solve.ts'
-import { buildStateResponse } from './state.ts'
+import { buildStateMembers, buildStateResponse, indexMemberByElement } from './state.ts'
 import type { StateResponse } from './state.ts'
 import { openRequest } from './struct-open.ts'
 import { buildStructSnapshot } from './struct-snapshot.ts'
@@ -185,4 +185,108 @@ test('state → open：坏文档 editable 打开 → 200 + analysisBlocked，快
 
 test('state：未知工作区报可操作错误，不返回半份响应', () => {
   assert.throws(() => buildStateResponse('no-such-workspace'), /未知工作区：no-such-workspace/)
+})
+
+/* ───────────── 万构件夹具：O(n²) 反查改为索引（p69 性能验收） ───────────── */
+
+/**
+ * 只包裹映射表的 `entries()` / `[Symbol.iterator]`，用来数"整表被遍历了几次"。
+ *
+ * 这条断言锁的是**决策**而不是耗时：原来的实现对**每个单元**执行一次
+ * `[...memberToElements.entries()].find(… includes …)`（9800 构件 ≈ 25 s）；
+ * 现在只允许一次整表遍历 + 每单元 `Map.get`。耗时阈值会随机器负载抖动，
+ * 遍历次数不会。
+ */
+class CountingMemberMap extends Map<number, readonly number[]> {
+  entriesCalls = 0
+  iteratorCalls = 0
+
+  override entries(): ReturnType<Map<number, readonly number[]>['entries']> {
+    this.entriesCalls += 1
+    return super.entries()
+  }
+
+  override [Symbol.iterator](): ReturnType<Map<number, readonly number[]>['entries']> {
+    this.iteratorCalls += 1
+    return super[Symbol.iterator]()
+  }
+}
+
+test('state：构件→单元反查是同一单元两条声明的"先到先得"（与 .find 语义一致）', () => {
+  const memberToElements = new Map<number, readonly number[]>([
+    [3, [7]],
+    [4, [7, 8]],
+  ])
+  const byElement = indexMemberByElement(memberToElements)
+  assert.equal(byElement.get(7), 3, '单元 7 先由构件 3 声明，取构件 3')
+  assert.equal(byElement.get(8), 4)
+})
+
+test('state：构件行构造只遍历映射表一次，结点按 id 索引（不再逐单元线性扫）', () => {
+  const { model, memberToElements } = buildWorkspace('portal-frame').derived
+  const counted = new CountingMemberMap(memberToElements)
+
+  const rows = buildStateMembers(model, counted)
+
+  assert.equal(rows.length, model.elements.length)
+  assert.equal(
+    counted.entriesCalls + counted.iteratorCalls,
+    1,
+    `构造 ${rows.length} 行只应整表遍历一次，实际 ${counted.entriesCalls + counted.iteratorCalls} 次`,
+  )
+
+  // 行内容与"原实现"（逐单元扫表，取第一个包含该单元的构件）逐条一致。
+  const expectedMemberId = new Map<number, number>()
+  for (const [memberId, elementIds] of memberToElements) {
+    for (const elementId of elementIds) {
+      if (!expectedMemberId.has(elementId)) expectedMemberId.set(elementId, memberId)
+    }
+  }
+  const nodeById = new Map(model.nodes.map((node) => [node.id, node]))
+  for (const row of rows) {
+    assert.equal(row.id, expectedMemberId.get(row.elementId) ?? row.elementId, `单元 ${row.elementId}`)
+    assert.deepEqual(row.from, nodeById.get(row.nodeIds[0]!)?.coords)
+    assert.deepEqual(row.to, nodeById.get(row.nodeIds[1]!)?.coords)
+  }
+})
+
+test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正确的构件与结点坐标', (t) => {
+  const started = performance.now()
+  const response = buildStateResponse('space-truss')
+  // 只报告、不卡阈值：这是性能夹具，耗时受机器负载影响（p69 报告里另记 loadavg）。
+  t.diagnostic(`buildStateResponse('space-truss') = ${Math.round(performance.now() - started)} ms`)
+
+  assert.equal(response.nodes.length, 2521)
+  assert.equal(response.members.length, 9800)
+
+  const nodeById = new Map(response.nodes.map((node) => [node.id, node]))
+  const documentMemberById = new Map(
+    response.projectDocument.members.map((member) => [member.id, member]),
+  )
+  const elementIds = new Set<number>()
+  const memberIds = new Set<number>()
+  for (const row of response.members) {
+    const member = documentMemberById.get(row.id)
+    assert.ok(member !== undefined, `单元 ${row.elementId} 的构件 id ${row.id} 不在文档里`)
+    // 网架每根构件派生一个 frame3d 单元，端点顺序 = 文档控制点顺序。
+    assert.equal(member.points.length, 2, `构件 ${row.id} 不是两结点杆件`)
+    assert.deepEqual(row.from, member.points[0], `构件 ${row.id} 的 i 端坐标`)
+    assert.deepEqual(row.to, member.points[1], `构件 ${row.id} 的 j 端坐标`)
+    assert.equal(row.nodeIds.length, 2)
+    assert.deepEqual(
+      nodeById.get(row.nodeIds[0]!)?.coords,
+      member.points[0],
+      `构件 ${row.id} 的 i 端结点`,
+    )
+    assert.deepEqual(
+      nodeById.get(row.nodeIds[1]!)?.coords,
+      member.points[1],
+      `构件 ${row.id} 的 j 端结点`,
+    )
+    assert.equal(elementIds.has(row.elementId), false, `单元 id ${row.elementId} 重复`)
+    elementIds.add(row.elementId)
+    memberIds.add(row.id)
+  }
+  assert.equal(elementIds.size, 9800, '每个单元只出现一次')
+  assert.equal(memberIds.size, 9800, '9800 根构件各有且只有一个单元（反查是双射）')
 })

@@ -42,7 +42,7 @@
  * 只做版本门 + 派生一次（显示用 IR），打开动作由调用方按用户操作触发。
  */
 
-import type { AnalysisModel, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel, AnalysisNode, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 
 import type {
   DocumentOrigin,
@@ -146,28 +146,58 @@ function propVector(
 }
 
 /**
- * 一个工作区的 `/api/state` 响应。
+ * 单元 id → 构件 id 的反查表。
  *
- * @throws 未知工作区（`UnknownWorkspaceError`）、工作台文档无法派生时抛出；
- *         由 HTTP 层分别转成 400 / 500，消息原样透出（不做笼统包装）。
+ * 原实现是"每个单元扫一遍 `memberToElements` 再对数组 `includes`"，即
+ * O(单元数 × 构件数)：9800 构件的网架一次 `/api/state` 因此要 25 s 以上
+ * （p69 实测；见 `docs/ui-mockups/real/p69-open-perf.md`）。这里一次性反向
+ * 写入，之后每单元 O(1)。
+ *
+ * **先到先得**：同一单元被两根构件声明时，保留映射表插入序里靠前的那个——
+ * 与原先 `.find()` 取第一个命中的语义一致（畸形文档上的既有行为不能变）。
  */
-export function buildStateResponse(
-  workspaceId: string,
-  sections: Readonly<Record<string, string>> = {},
-  context: StateContext = {},
-): StateResponse {
-  const resolved = resolveCurrentDocument(context.workbench, workspaceId, sections, context.session)
-  const { document, derived, info } = resolved
-  const analysis = derived.model
+export function indexMemberByElement(
+  memberToElements: ReadonlyMap<number, readonly number[]>,
+): ReadonlyMap<number, number> {
+  const byElement = new Map<number, number>()
+  for (const [memberId, elementIds] of memberToElements) {
+    for (const elementId of elementIds) {
+      if (!byElement.has(elementId)) byElement.set(elementId, memberId)
+    }
+  }
+  return byElement
+}
 
-  const members = analysis.elements.map((element) => {
+/**
+ * 结点 id → 结点。
+ *
+ * 与上面的构件反查同理：原实现是每单元 `nodes.find(...)`，即
+ * O(单元数 × 结点数)；2521 个结点的网架有 9800 次全表扫描。
+ */
+export function indexNodeById(nodes: readonly AnalysisNode[]): ReadonlyMap<number, AnalysisNode> {
+  const byId = new Map<number, AnalysisNode>()
+  for (const node of nodes) byId.set(node.id, node)
+  return byId
+}
+
+/**
+ * 派生 IR → 传输层的构件行（`/api/state.members` 的唯一构造点）。
+ *
+ * 单独成函数，是为了让"反查只遍历一次映射表"能被测试**确定性地计数**
+ * （见 `state.test.ts`）——退回逐单元扫表的写法不会报错，只会让打开慢几十秒，
+ * 光靠输出断言看不出来。
+ */
+export function buildStateMembers(
+  analysis: AnalysisModel,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
+): readonly StateMember[] {
+  const memberIdByElement = indexMemberByElement(memberToElements)
+  const nodeById = indexNodeById(analysis.nodes)
+  return analysis.elements.map((element) => {
     // 变截面构件按段派生：一根构件对应多个单元，这里反查"这个单元属于哪根构件"。
     // 找不到映射时退回 `element.id`：与既有行为一致，且 `null` 会让底栏整行失去 id。
-    const memberId =
-      [...derived.memberToElements.entries()].find(([, elementIds]) =>
-        elementIds.includes(element.id),
-      )?.[0] ?? element.id
-    const nodes = element.nodes.map((id) => analysis.nodes.find((node) => node.id === id))
+    const memberId = memberIdByElement.get(element.id) ?? element.id
+    const nodes = element.nodes.map((id) => nodeById.get(id))
     const props = element.props ?? {}
     return {
       id: memberId,
@@ -183,6 +213,24 @@ export function buildStateResponse(
       bDir: propVector(props, 'bDir', [1, 0, 0]),
     }
   })
+}
+
+/**
+ * 一个工作区的 `/api/state` 响应。
+ *
+ * @throws 未知工作区（`UnknownWorkspaceError`）、工作台文档无法派生时抛出；
+ *         由 HTTP 层分别转成 400 / 500，消息原样透出（不做笼统包装）。
+ */
+export function buildStateResponse(
+  workspaceId: string,
+  sections: Readonly<Record<string, string>> = {},
+  context: StateContext = {},
+): StateResponse {
+  const resolved = resolveCurrentDocument(context.workbench, workspaceId, sections, context.session)
+  const { document, derived, info } = resolved
+  const analysis = derived.model
+
+  const members = buildStateMembers(analysis, derived.memberToElements)
 
   return {
     workspace: info,
