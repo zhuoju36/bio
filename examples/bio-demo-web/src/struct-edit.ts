@@ -57,6 +57,7 @@ import {
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
+  isShellMemberKind,
   nodeKey,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -65,6 +66,7 @@ import type {
   DocumentLink,
   DocumentMember,
   MemberEnd,
+  MemberEndOffsets,
   MemberKind,
   Point3,
   ProjectDocument,
@@ -72,7 +74,7 @@ import type {
   Support,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { MemberDefinitionPatch, StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import type { DerivedWarning } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'
@@ -373,11 +375,141 @@ function isolatedNodesConsumedAt(
     .length
 }
 
+/** 补丁构造期间可变；对外只以只读的 {@link MemberDefinitionPatch} 返回。 */
+type MutableMemberPatch = {
+  -readonly [K in keyof Omit<DocumentMember, 'id'>]?: Omit<DocumentMember, 'id'>[K] | undefined
+}
+
+/** 一个可选字段在请求里的三种状态：没给 / 显式清空 / 给了值。 */
+type FieldOutcome<T> =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'clear' }
+  | { readonly kind: 'value'; readonly value: T }
+
+/** 是否在 JSON 对象里**显式给出**这个键（`undefined` 也算给了：它与"没给"不同）。 */
+function hasOwn(raw: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(raw, key)
+}
+
+/** 错误文案里的构件称呼；口径与 `validateProjectDocument` 一致。 */
+function memberLabel(id: number | undefined, kind: MemberKind | undefined): string {
+  const kindText = kind === undefined ? '未知种类' : String(kind)
+  return id === undefined ? `新建构件（${kindText}）` : `构件 ${id}（${kindText}）`
+}
+
+/**
+ * `beta`（绕自身轴转角，弧度）的形状/适用范围校验。
+ *
+ * 与校验器 `validateProjectDocument` **同一错误码、同一口径**：
+ *  - 板 / 墙没有"绕杆轴转"的自由度 → `member-beta-on-shell`；
+ *  - 非有限数 → `member-beta-invalid`（NaN / Infinity 会让截面刚度变成 NaN）。
+ *
+ * `null` 表示显式清空，交给调用方写出"删除该键"的补丁；缺键 = 保持原值。
+ */
+function parseBetaField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  issues: StructEditIssue[],
+): FieldOutcome<number> {
+  if (!hasOwn(raw, 'beta')) return { kind: 'absent' }
+  const value = raw['beta']
+  // 清空是合法操作，即使当前文档里这个字段本来就不该出现（修坏文档）。
+  if (value === null) return { kind: 'clear' }
+  if (kind !== undefined && isShellMemberKind(kind)) {
+    issues.push(
+      issue(
+        'member-beta-on-shell',
+        `${memberLabel(id, kind)}给出了 beta（绕自身轴转角），` +
+          '但板 / 墙的朝向由四个角点的顺序决定，没有"绕杆轴转"的自由度；' +
+          '静默忽略会让用户以为板已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
+        'member.beta',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    issues.push(
+      issue(
+        'member-beta-invalid',
+        `${memberLabel(id, kind)}的 beta=${describeValue(value)} 非法：` +
+          '必须是有限数（弧度，右手定则、正方向 i→j）；NaN / Infinity 会让截面刚度变成 NaN。' +
+          '常见错法是把角度当弧度填（90° 应写 1.5707963267948966）。',
+        'member.beta',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value }
+}
+
+/**
+ * `offsets`（端部刚臂偏移，米、**全局坐标**）的形状/适用范围校验。
+ *
+ * 与校验器同一口径：板 / 墙 → `member-offsets-on-shell`；不是对象或某端不是
+ * 三个有限数 → `member-offsets-invalid`。`offsets: null` 表示整体清空；
+ * 端部缺省 = 该端控制点即端面（不是错误）。
+ */
+function parseOffsetsField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  issues: StructEditIssue[],
+): FieldOutcome<MemberEndOffsets> {
+  if (!hasOwn(raw, 'offsets')) return { kind: 'absent' }
+  const value = raw['offsets']
+  if (value === null) return { kind: 'clear' }
+  if (kind !== undefined && isShellMemberKind(kind)) {
+    issues.push(
+      issue(
+        'member-offsets-on-shell',
+        `${memberLabel(id, kind)}给出了 offsets（端部刚臂偏移），` +
+          '但板 / 墙没有"构件端面相对节点"的刚臂语义；静默忽略会让用户以为偏心已经生效。' +
+          '请删除 offsets（板 / 墙的几何与偏心由 corners 表达）。',
+        'member.offsets',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'member-offsets-invalid',
+        `${memberLabel(id, kind)}的 offsets 必须是对象 ` +
+          '`{ i?: [x,y,z], j?: [x,y,z] }`（米，全局坐标）；' +
+          `实际 ${describeValue(value)}。请修正该字段，或删除它（缺省 = 控制点即端面）。`,
+        'member.offsets',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  const normalized: { i?: Point3; j?: Point3 } = {}
+  for (const end of ['i', 'j'] as const) {
+    const endValue: unknown = value[end]
+    if (endValue === undefined) continue
+    if (!isPoint3(endValue)) {
+      issues.push(
+        issue(
+          'member-offsets-invalid',
+          `${memberLabel(id, kind)}的 offsets.${end}=${describeValue(endValue)} 非法：` +
+            '必须是 3 个有限数值（米，全局坐标）；' +
+            '缺分量 / NaN / Infinity 会让刚臂变换矩阵变成 NaN。' +
+            '请补齐该端偏移，或删除该端（缺省 = 该端控制点即端面）。',
+          `member.offsets.${end}`,
+        ),
+      )
+      return { kind: 'absent' }
+    }
+    normalized[end] = [endValue[0], endValue[1], endValue[2]]
+  }
+  return { kind: 'value', value: normalized }
+}
+
 /**
  * 解析并校验 `member` 定义。**一次收集全部问题**，不在第一条就返回。
  *
- * `context.targetId` 是 update 的目标 id：截面/材料引用校验与 delete 语义无关，
- * 这里只用来决定错误里说"新建"还是"更新"。
+ * 这是 `action:'create'` 的完整定义入口；`action:'update'` 走
+ * {@link parseMemberUpdate}（缺键保持原值、`null` 清空）。
  */
 function parseMemberDefinition(
   raw: unknown,
@@ -513,23 +645,207 @@ function parseMemberDefinition(
   // TS 不会把 unknown 收窄到 number；这里用局部常量再判一次，不写非空断言。
   const validSectionId = isEntityId(sectionId) ? sectionId : undefined
   const validMaterialId = isEntityId(materialId) ? materialId : undefined
+  // `kind` 已按 DRAWABLE_MEMBER_KINDS 校验过；类型断言只是把 string 收窄到
+  // MemberKind（校验表与 MemberKind 的同一子集），不是绕过检查。
+  const validKind: MemberKind | undefined =
+    typeof kind === 'string' && (DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)
+      ? (kind as MemberKind)
+      : undefined
+  // beta / offsets 只对杆件有意义；create 的合法种类里没有板 / 墙，但这里仍把
+  // validKind 传进去——校验器对"板/墙 + 这些字段"的那条规则必须只有一处口径。
+  const betaField = parseBetaField(raw, undefined, validKind, issues)
+  const offsetsField = parseOffsetsField(raw, undefined, validKind, issues)
   if (
     issues.length > 0 ||
     points === undefined ||
     validSectionId === undefined ||
-    validMaterialId === undefined
+    validMaterialId === undefined ||
+    validKind === undefined
   ) {
     return { ok: false, issues }
   }
 
   const definition: Omit<DocumentMember, 'id'> = {
-    kind: kind as MemberKind,
+    kind: validKind,
     points,
     sectionId: validSectionId,
     materialId: validMaterialId,
     ...(typeof name === 'string' && name.trim() !== '' ? { name: name.trim() } : {}),
+    ...(betaField.kind === 'value' ? { beta: betaField.value } : {}),
+    ...(offsetsField.kind === 'value' ? { offsets: offsetsField.value } : {}),
   }
   return { ok: true, definition, points }
+}
+
+/**
+ * 解析 `action:'update'` 的构件**补丁**。
+ *
+ * ## 为什么不是"整条定义"
+ *
+ * 界面只改截面时不会把 `beta` / `offsets` 回传；整条替换会把这些没出现的字段
+ * 静默抹成 `undefined`——已导入的偏心 / 转角文档在界面里改一次截面就永久丢数据。
+ * 所以 update 的语义是补丁：
+ *
+ *  - **缺键** = 保持原值；
+ *  - **显式 `null`** = 清空该可选字段（`beta` / `offsets` / `name`）；
+ *  - **给了值** = 覆盖。
+ *
+ * 必填几何（`kind` / `points`）与引用（`sectionId` / `materialId`）在给出时
+ * 仍按 create 的口径校验；没给就沿用旧值。返回的补丁交给
+ * `store.updateMember(id, patch, 'patch')`，由它合并 + 校验 + 写入一条撤销命令。
+ */
+function parseMemberUpdate(
+  raw: unknown,
+  document: ProjectDocument,
+  previous: DocumentMember,
+): { readonly ok: true; readonly patch: MemberDefinitionPatch } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  const issues: StructEditIssue[] = []
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'member-invalid',
+          `缺少 member 对象（实际 ${describeValue(raw)}）：更新请求应形如 ` +
+            '{"action":"update","id":1,"member":{"sectionId":2}}；只给要改的字段即可。',
+          'member',
+        ),
+      ],
+    }
+  }
+
+  const patch: MutableMemberPatch = {}
+
+  // ── kind：给了才改；合法集合与 create 相同 ─────────────────────────
+  if (hasOwn(raw, 'kind')) {
+    const kind = raw['kind']
+    if (typeof kind !== 'string' || !(DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)) {
+      issues.push(
+        issue(
+          'member-kind-invalid',
+          `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
+            '支撑 / 板 / 墙不在点画构件端点里：支撑与桁架需要只受轴力的单元，板墙要四角点。',
+          'member.kind',
+        ),
+      )
+    } else {
+      patch.kind = kind as MemberKind
+    }
+  }
+  const effectiveKind: MemberKind = patch.kind ?? previous.kind
+
+  // ── points：给了必须仍是两个不重合的有限点 ─────────────────────────
+  if (hasOwn(raw, 'points')) {
+    const rawPoints = raw['points']
+    if (!Array.isArray(rawPoints) || rawPoints.length !== 2) {
+      issues.push(
+        issue(
+          'member-points-invalid',
+          `构件必须有**两个**端点坐标（每个 [x, y, z]，米），实际 ${describeValue(rawPoints)}。`,
+          'member.points',
+        ),
+      )
+    } else {
+      const first: unknown = rawPoints[0]
+      const second: unknown = rawPoints[1]
+      if (!isPoint3(first)) {
+        issues.push(
+          issue('member-points-invalid', `起点 ${describeValue(first)} 不是 3 个有限数（米）。`, 'member.points[0]'),
+        )
+      }
+      if (!isPoint3(second)) {
+        issues.push(
+          issue('member-points-invalid', `终点 ${describeValue(second)} 不是 3 个有限数（米）。`, 'member.points[1]'),
+        )
+      }
+      if (isPoint3(first) && isPoint3(second)) {
+        if (nodeKey(first) === nodeKey(second)) {
+          issues.push(
+            issue(
+              'member-zero-length',
+              `两端点重合（长度 0）：(${first.join(', ')}) 与 (${second.join(', ')}) 落在` +
+                `同一结点容差 ${NODE_SNAP_TOLERANCE} m 内。构件必须有非零长度。`,
+              'member.points',
+            ),
+          )
+        } else {
+          patch.points = [first, second]
+        }
+      }
+    }
+  }
+
+  // ── sectionId / materialId：给了必须是存在的正整数；null 不清空 ─────
+  for (const [key, label, collection] of [
+    ['sectionId', '截面', document.sections],
+    ['materialId', '材料', document.materials],
+  ] as const) {
+    if (!hasOwn(raw, key)) continue
+    const value = raw[key]
+    if (!isEntityId(value)) {
+      issues.push(
+        issue(
+          `member-${key === 'sectionId' ? 'section' : 'material'}-invalid`,
+          `${label} id 必须是正整数，实际 ${describeValue(value)}；` +
+            '想保持原值请省略该字段（不要传 null）。',
+          `member.${key}`,
+        ),
+      )
+    } else if (collection.every((candidate) => candidate.id !== value)) {
+      issues.push(
+        issue(
+          `member-${key === 'sectionId' ? 'section' : 'material'}-missing`,
+          `${label} id ${value} 不在当前文档里（可能已被删除）。` +
+            `可用${label}：${collection.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
+          `member.${key}`,
+        ),
+      )
+    } else {
+      patch[key] = value
+    }
+  }
+
+  // ── name：null 清空 / 非空字符串覆盖 ──────────────────────────────
+  if (hasOwn(raw, 'name')) {
+    const name = raw['name']
+    if (name === null) {
+      patch.name = undefined
+    } else if (typeof name !== 'string' || name.trim() === '') {
+      issues.push(
+        issue(
+          'member-name-invalid',
+          `构件名称必须是非空字符串（或 null 清空），实际 ${describeValue(name)}。`,
+          'member.name',
+        ),
+      )
+    } else {
+      patch.name = name.trim()
+    }
+  }
+
+  // ── beta / offsets：本节要修的数据丢失点 ──────────────────────────
+  const betaField = parseBetaField(raw, previous.id, effectiveKind, issues)
+  if (betaField.kind === 'clear') patch.beta = undefined
+  else if (betaField.kind === 'value') patch.beta = betaField.value
+  const offsetsField = parseOffsetsField(raw, previous.id, effectiveKind, issues)
+  if (offsetsField.kind === 'clear') patch.offsets = undefined
+  else if (offsetsField.kind === 'value') patch.offsets = offsetsField.value
+
+  if (issues.length > 0) return { ok: false, issues }
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'member-update-empty',
+          '更新请求没有给出任何要修改的字段：请至少给一个 `member` 字段' +
+            '（如 `{"sectionId":2}`；清空 beta 请写 `{"beta":null}`）。',
+          'member',
+        ),
+      ],
+    }
+  }
+  return { ok: true, patch: patch as MemberDefinitionPatch }
 }
 
 /**
@@ -588,7 +904,11 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     return { ok: true, action, id, issues: documentIssuesAfter(service) }
   }
 
-  let targetId: number | undefined
+  // ── update：补丁语义（缺键保持原值、null 清空）─────────────────────
+  //
+  // 走 `store.updateMember(..., 'patch')` 而不是先读旧定义再整条传：合并 + 校验 +
+  // 写入必须在 store 里一次完成，否则两个入口各自合并，迟早出现"HTTP 保住了
+  // beta、批量更新又抹掉"的第二份语义。
   if (action === 'update') {
     const rawId = payload['id']
     if (!isEntityId(rawId)) {
@@ -596,14 +916,25 @@ export function membersRequest(service: StructEditService, payload: unknown): St
         issue('id-invalid', `更新构件需要正整数 id，实际 ${describeValue(rawId)}。`, 'id'),
       ])
     }
-    if (document.members.every((candidate) => candidate.id !== rawId)) {
+    const previousMember = document.members.find((candidate) => candidate.id === rawId)
+    if (previousMember === undefined) {
       return fail([
         issue('member-not-found', `构件 id ${rawId} 不在当前文档中，可能已被删除。`, 'id'),
       ])
     }
-    targetId = rawId
+    const parsed = parseMemberUpdate(payload['member'], document, previousMember)
+    if (!parsed.ok) return fail(parsed.issues)
+    try {
+      service.edit((store) => {
+        store.updateMember(rawId, parsed.patch, 'patch')
+      })
+    } catch (error) {
+      return fail([issue('member-update-failed', messageOf(error), 'member')])
+    }
+    return { ok: true, action, id: rawId, issues: documentIssuesAfter(service) }
   }
 
+  // ── create：完整定义 ──────────────────────────────────────────────
   const parsed = parseMemberDefinition(payload['member'], document)
   if (!parsed.ok) return fail(parsed.issues)
 
@@ -611,7 +942,7 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   const notes: string[] = []
   let definition = parsed.definition
   let points: readonly [Point3, Point3] = parsed.points
-  if (action === 'create') {
+  {
     const controlPoints = existingControlPoints(document)
     const first = reuseEndpoint(points[0], controlPoints)
     const second = reuseEndpoint(points[1], controlPoints)
@@ -635,29 +966,19 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   }
 
   try {
-    if (action === 'create') {
-      let createdId = 0
-      service.edit((store) => {
-        createdId = store.addMember(definition, { consumeIsolatedNodes: true })
-      })
-      return {
-        ok: true,
-        action,
-        id: createdId,
-        issues: documentIssuesAfter(service),
-        ...(notes.length === 0 ? {} : { notes }),
-      }
-    }
-    if (targetId === undefined) {
-      // 上面的 update 分支已经校验过 id；这里是给类型系统的显式出口。
-      return fail([issue('id-invalid', '更新构件需要正整数 id。', 'id')])
-    }
+    let createdId = 0
     service.edit((store) => {
-      store.updateMember(targetId, definition)
+      createdId = store.addMember(definition, { consumeIsolatedNodes: true })
     })
-    return { ok: true, action, id: targetId, issues: documentIssuesAfter(service) }
+    return {
+      ok: true,
+      action,
+      id: createdId,
+      issues: documentIssuesAfter(service),
+      ...(notes.length === 0 ? {} : { notes }),
+    }
   } catch (error) {
-    return fail([issue(`${action}-member-failed`, messageOf(error), 'member')])
+    return fail([issue('create-member-failed', messageOf(error), 'member')])
   }
 }
 
