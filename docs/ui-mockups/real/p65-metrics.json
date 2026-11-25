@@ -1,0 +1,270 @@
+{
+  "treeReadyMs": 51623,
+  "canvasReadyMs": 92233,
+  "memberGroupCount": "▾构件9800",
+  "nodeGroupCount": "▸节点2521",
+  "expandClickMs": 45.20000001788139,
+  "rotationMs": 11897,
+  "p50": 16.699999999982538,
+  "p95": 16.79999999998836,
+  "solveRequests": 1,
+  "solveResponses": [
+    {
+      "bytes": 8800455
+    }
+  ],
+  "solveTotalMs": 77458,
+  "serverElapsedMs": 51870,
+  "maxDisplacementMm": 448.24585662380514,
+  "maxDisplacementCase": "基本组合",
+  "caseNames": [
+    "恒载",
+    "活载",
+    "基本组合"
+  ],
+  "endForceCount": 9800,
+  "viewTimings": [
+    {
+      "id": "struct.result.moment-mz",
+      "label": "弯矩 M_z",
+      "clickMs": 1605.6000000238419,
+      "total": 21107.20000000595
+    },
+    {
+      "id": "struct.result.none",
+      "label": "原始模型",
+      "clickMs": 15.099999994039536,
+      "total": 1565.0000000059372
+    }
+  ],
+  "diagnostics": [
+    {
+      "label": "打开到模型树出现 9800（ms）",
+      "detail": "51623"
+    },
+    {
+      "label": "3D 画布可见（视口离开「正在加载模型」+ rAF×2，ms）",
+      "detail": "92233"
+    },
+    {
+      "label": "/api/state?workspace=space-truss 请求耗时（ms，含服务端构文档 + 派生 + 序列化）",
+      "detail": "39809"
+    },
+    {
+      "label": "/api/state?workspace=space-truss 响应体（bytes）",
+      "detail": "3377324"
+    },
+    {
+      "label": "/api/struct/state 首次大响应耗时（ms）",
+      "detail": "4819"
+    },
+    {
+      "label": "/api/struct/state 响应体（bytes）",
+      "detail": "1496765"
+    },
+    {
+      "label": "本次打开期间 /api/struct/state 次数（>1 MB）",
+      "detail": "2"
+    },
+    {
+      "label": "左树折叠「构件」组点击同步耗时（ms）",
+      "detail": "54.9"
+    },
+    {
+      "label": "左树折叠后构件行数",
+      "detail": "0"
+    },
+    {
+      "label": "左树展开「构件」组：点击同步耗时（ms）",
+      "detail": "45.2"
+    },
+    {
+      "label": "左树展开「构件」组：点击到 rAF×2 完成（ms）",
+      "detail": "1208.9"
+    },
+    {
+      "label": "左树展开后渲染的构件行数",
+      "detail": "24"
+    },
+    {
+      "label": "左树展开后 DOM 总行数",
+      "detail": "26"
+    },
+    {
+      "label": "左树滚动到中段",
+      "detail": "scrollHeight 12312px、scrollTop 5803px"
+    },
+    {
+      "label": "画布旋转时长（ms，实际拖动）",
+      "detail": "11897"
+    },
+    {
+      "label": "3 s 窗口内 rAF 帧数",
+      "detail": "167"
+    },
+    {
+      "label": "旋转期间 rAF 帧间隔 p50（ms）",
+      "detail": "16.7"
+    },
+    {
+      "label": "旋转期间 rAF 帧间隔 p95（ms）",
+      "detail": "16.8"
+    },
+    {
+      "label": "点击「求解」按钮同步耗时（ms）",
+      "detail": "4.6"
+    },
+    {
+      "label": "点击求解后触发的 /api/solve 请求数",
+      "detail": "1"
+    },
+    {
+      "label": "/api/solve #1 耗时（ms）",
+      "detail": "76810"
+    },
+    {
+      "label": "/api/solve #1 响应体（bytes）",
+      "detail": "8800455"
+    },
+    {
+      "label": "点击求解到全部响应落地（ms）",
+      "detail": "77458"
+    },
+    {
+      "label": "求解结果工况",
+      "detail": "恒载 / 活载 / 基本组合"
+    },
+    {
+      "label": "服务端 elapsedMs（open→derive→solve，ms）",
+      "detail": "51870"
+    },
+    {
+      "label": "最大位移（mm，全部工况取最大）",
+      "detail": "448.2（基本组合）"
+    },
+    {
+      "label": "末工况端力表构件数",
+      "detail": "9800"
+    },
+    {
+      "label": "切「弯矩 M_z」点击同步耗时（ms）",
+      "detail": "1605.6"
+    },
+    {
+      "label": "切「弯矩 M_z」点击到 rAF×2（ms）",
+      "detail": "21107.2"
+    },
+    {
+      "label": "切「原始模型」点击同步耗时（ms）",
+      "detail": "15.1"
+    },
+    {
+      "label": "切「原始模型」点击到 rAF×2（ms）",
+      "detail": "1565.0"
+    },
+    {
+      "label": "打开阶段（选择→左树）长任务条数",
+      "detail": "19"
+    },
+    {
+      "label": "画布阶段（左树→画布可见）长任务条数",
+      "detail": "9"
+    },
+    {
+      "label": "求解阶段长任务条数",
+      "detail": "33"
+    },
+    {
+      "label": "本次会话 /api/struct/state 响应次数（全部）",
+      "detail": "12"
+    }
+  ],
+  "consoleErrors": [],
+  "checks": [
+    {
+      "label": "工作区下拉包含「大跨度网架」（space-truss）",
+      "pass": true,
+      "detail": "门式刚架 | 悬臂梁 | 四边简支方板 | 两层框架（三阶段） | 大跨度网架"
+    },
+    {
+      "label": "左树「构件」组计数为 9800",
+      "pass": true,
+      "detail": "▾构件9800"
+    },
+    {
+      "label": "左树「节点」组计数为 2521",
+      "pass": true,
+      "detail": "▸节点2521"
+    },
+    {
+      "label": "测量交互前网络已空闲（自动求解已落地）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "默认只渲染可视行（虚拟列表）",
+      "pass": true,
+      "detail": "26 行 DOM"
+    },
+    {
+      "label": "折叠后不渲染构件行",
+      "pass": true,
+      "detail": "0"
+    },
+    {
+      "label": "展开后渲染构件行",
+      "pass": true,
+      "detail": "24"
+    },
+    {
+      "label": "展开 9800 行后 DOM 仍只渲染可视行（虚拟列表未退化为 9800 个节点）",
+      "pass": true,
+      "detail": "26 行"
+    },
+    {
+      "label": "找到 3D 画布",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "旋转 3 s 窗口内画布持续出帧",
+      "pass": true,
+      "detail": "167 帧"
+    },
+    {
+      "label": "旋转 p95 帧间隔 < 100 ms（≥10 fps）",
+      "pass": true,
+      "detail": "16.8 ms"
+    },
+    {
+      "label": "点击求解前网络已空闲（无在途 /api/solve、/api/state）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "求解请求全部落地（未超时）",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "求解至少触发 1 次 /api/solve",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "label": "两个结果视图切换均在 5 s 内完成",
+      "pass": false,
+      "detail": "弯矩 M_z 21107ms / 原始模型 1565ms"
+    },
+    {
+      "label": "打开阶段无 >1 s 主线程长任务",
+      "pass": false,
+      "detail": "实测 6 条"
+    },
+    {
+      "label": "控制台 0 错误",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}
