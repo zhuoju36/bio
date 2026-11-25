@@ -324,8 +324,9 @@ function simplySupportedBeam(options: {
  * 两跨连续梁：每跨 2 个单元，三处支座，跨中结点为 2 与 4。
  *
  * `hingeAtMiddle` 为真时，中间支座两侧的单元端（单元 2 的 j 端、单元 3 的 i 端）
- * 同时释放 ry/rz——femrs 的端部释放只接受"两端球铰"，
- * 且内核要求同一结点上的自由度要么都被释放、要么都不释放（不能部分释放）。
+ * 同时释放 ry/rz。femrs 现在每端支持 6 个独立释放分量；结点上**全部**相邻单元
+ * 都释放该转动分量 = `Released`（铰接语义），部分相邻单元释放也允许（`Conflict`，
+ * 如梁端铰 + 柱刚接），不需要拆结点。
  */
 function twoSpanBeam(options: {
   readonly span: number
@@ -481,6 +482,75 @@ test('集成：端部释放对照——中间支座两端铰接 vs 刚接（As=�
     `默认剪切变形对连续梁跨中挠度的影响 ${(shearEffect * 100).toFixed(2)}% 不在预期量级（约 7.4%）：` +
       '内核可能退回了 Euler–Bernoulli（剪切贡献变成 0）。',
   )
+})
+
+test('集成：端部释放的端位移出口与释放端力为 0（简支梁两端铰）', { skip: SKIP }, async (t) => {
+  const span = 6
+  const q = 10_000
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+
+  // 两单元简支梁，**支座端**释放 ry+rz（标准两端铰）：支座转角在节点自由度上
+  // 被剔除（恒 0），真实端部转角只出现在 elementEndDisplacements 里。
+  const base = simplySupportedBeam({ span, q })
+  const model: AnalysisModel = {
+    ...base,
+    elements: [
+      { ...base.elements[0]!, releases: { i: ['ry', 'rz'] } },
+      { ...base.elements[1]!, releases: { j: ['ry', 'rz'] } },
+    ],
+  }
+  const result = await solver.solve(model).then(toLegacyResult)
+  const caseResult = result.cases['均布恒载']!
+
+  // ── 端位移出口：12/单元、与 elementIds/offsets 对齐、frame3d 为局部坐标 ──
+  const endDisplacements = caseResult.elementEndDisplacements
+  assert.ok(endDisplacements, '有释放时内核必须导出 elementEndDisplacements')
+  assert.deepEqual(Array.from(endDisplacements.elementIds), [1, 2])
+  assert.deepEqual(Array.from(endDisplacements.offsets), [0, 12, 24], 'frame3d 每单元 12 个')
+  assert.equal(endDisplacements.values.length, 24)
+  assert.deepEqual(endDisplacements.bases, ['local', 'local'])
+  assert.deepEqual(endDisplacements.types, ['frame3d', 'frame3d'])
+
+  // ── 释放端力为 0：单元 1 的 i 端（下标 4/5）、单元 2 的 j 端（22/23） ──
+  const forces = caseResult.localEndForces
+  assert.ok(forces, '线性静力应有端力表')
+  for (const index of [4, 5, 22, 23]) {
+    assert.equal(forces.values[index], 0, `释放分量的端力 ${index} 必须为 0`)
+  }
+
+  // ── 端位移不同于节点位移：支座转角自由度已被剔除（节点位移恒 0），
+  //    真实端转角只在 elementEndDisplacements 里（画变形图必须用它） ──
+  assert.equal(
+    caseResult.displacements![nodeDof(1, 4)],
+    0,
+    '支座 ry 释放且无转动约束 → Released 自由度，节点位移为 0',
+  )
+  // 沿全局 X 的梁、局部 z 向荷载 → 绕局部 y 弯曲，所以真实转角是 ry。
+  const leftEndRotation = endDisplacements.values[4]! // 单元 1 i 端 ry
+  const rightEndRotation = endDisplacements.values[22]! // 单元 2 j 端 ry（12 + 10）
+  assert.ok(Math.abs(leftEndRotation) > 1e-12, '铰端真实转角不能为 0')
+  assert.ok(
+    Math.abs(leftEndRotation + rightEndRotation) < 1e-9,
+    `对称简支梁的两个支座端转角应等值反号（实际 ${leftEndRotation} / ${rightEndRotation}）`,
+  )
+  // 简支梁端转角解析值 q·L³/(24EI)（L 为全跨）。
+  const analyticRotation = (q * span ** 3) / (24 * SECTION.E * INERTIA)
+  assert.ok(
+    Math.abs(Math.abs(leftEndRotation) - analyticRotation) / analyticRotation < 1e-6,
+    `端转角 ${leftEndRotation} 与解析 ${analyticRotation} 不符`,
+  )
+
+  // ── 凝聚后的荷载没有丢：跨中挠度 = 5qL⁴/(384EI) + qL²/(8G·As) ──
+  const computed = caseResult.displacements![nodeDof(2, 2)]!
+  const bending = (-5 * q * span ** 4) / (384 * SECTION.E * INERTIA)
+  const shear = (-q * span ** 2) / (8 * SHEAR_MODULUS * SHEAR_AREA)
+  const analytic = bending + shear
+  const relativeError = Math.abs((computed - analytic) / analytic)
+  t.diagnostic(
+    `跨中挠度 ${computed.toExponential(6)} m（简支解析 ${analytic.toExponential(6)}），` +
+      `相对误差 ${relativeError.toExponential(3)}；铰端转角 ${leftEndRotation.toExponential(6)} rad`,
+  )
+  assert.ok(relativeError < 1e-6, `跨中挠度相对误差 ${relativeError.toExponential(3)} 超限`)
 })
 
 /** 悬臂梁：1 个单元沿全局 +X，固定端结点 1；用于验证局部 +y 的方向。 */

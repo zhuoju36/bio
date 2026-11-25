@@ -21,7 +21,7 @@
 | 支座：固定/铰/滚动 | ✅ | `SUPPORT_PRESET_FIXED` | |
 | 支座：弹簧 | ✅ | 文档 `Support.springs` → IR → `addSpring`；**线性 / 模态 / 屈曲 / 时程 / P-Δ / 非线性静力 / 弧长法**的装配都包含节点弹簧，反力含 `springForces`（弧长法取末态 `finalSpringForces`）；同自由度约束+弹簧在打开文档时即报错 |
 | 支座：沉降 | ✅ | `Support.settlement` → `setConstraint`；两跨梁中支座沉降反力 `−6EIδ/L³` 误差 `1.6e-16`；时程分析下显式拒绝 |
-| 单元端部释放 | ⚠️ | `hinge1/2` | 只支持球铰（释放 ry+rz） |
+| 单元端部释放 | ✅（IR）/ ❌（文档层） | `addFrame3D(..., release_i, release_j)` | IR 每端 6 个独立分量（`ux/uy/uz/rx/ry/rz`，共 12），线性静力 / 模态 / 瞬态支持；禁止两端同名平动/扭转（机构），两端弯曲允许；非线性 / 阶段 / 弧长 / P-Δ 对混合释放 fail-closed。释放端力恒 0，端位移走 `elementEndDisplacements`。**文档层 `StructMember.releases` 与 UI 未落（T4）** |
 | 单元偏心（刚域） | ❌ | 内核缺口 | 影响组合截面形心偏移 |
 | 线性 Link（零长度 6 自由度弹簧） | ✅ | `DocumentLink`（`positions` + `stiffness.k1..k6`）→ 派生 `link` 单元 → `addLink(id,n1,n2,k1..k6)`；全局坐标对角刚度，`k=0` = 该分量不连接 | 同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点，需把两端坐标错开 ~1 mm）；Gap/Hook 等非线性 Link 另行 |
 | 刚性楼板/隔板 | ❌ | `AnalysisAssumptions.rigidDiaphragm` 有字段无实现 | |

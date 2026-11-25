@@ -69,6 +69,10 @@ interface RecordedFrame {
   offI: readonly [number, number, number] | undefined
   /** j 端刚臂偏移（全局坐标；`undefined` = 没传）。 */
   offJ: readonly [number, number, number] | undefined
+  /** i 端 6 位释放掩码（`undefined` = 旧调用没传该参数）。 */
+  releaseI: number | undefined
+  /** j 端 6 位释放掩码。 */
+  releaseJ: number | undefined
 }
 
 /** 一次 `addFrame3DPlastic` 调用的记录（集中塑性铰）。 */
@@ -240,6 +244,17 @@ function makeFakeModule(
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
     readonly springForces?: Float64Array
     /**
+     * 静力结果的**端部位移**三件套；缺省 = 旧产物没有该字段。
+     *
+     * 与端力表共用 `elementIds`，所以给这个字段时通常也通过 `endForces` 给
+     * 一组同覆盖范围的端力（适配层要求端力表覆盖整个模型）。
+     */
+    readonly endDisplacements?: (caseIndex: number) => {
+      readonly elementEndDisplacements: Float64Array
+      readonly elementEndDisplacementOffsets: Uint32Array
+      readonly elementIds: Uint32Array
+    } | undefined
+    /**
      * 静力结果的集中质量，按**第几个求解的工况**（`caseIndex`）给出。
      *
      * 缺省 = 每次返回全 0 的质量数组（与改造前一致）。
@@ -381,6 +396,8 @@ function makeFakeModule(
       ojX?: number,
       ojY?: number,
       ojZ?: number,
+      releaseI?: number,
+      releaseJ?: number,
     ): void {
       this.frames.push({
         id,
@@ -402,6 +419,8 @@ function makeFakeModule(
         iyz,
         offI: oiX === undefined ? undefined : [oiX, oiY ?? 0, oiZ ?? 0],
         offJ: ojX === undefined ? undefined : [ojX, ojY ?? 0, ojZ ?? 0],
+        releaseI,
+        releaseJ,
       })
     }
     setFrameLoad(id: number, comp: string, q1: number, q2: number): void {
@@ -544,6 +563,7 @@ function makeFakeModule(
     #result(): FemrsStaticResult {
       const n = this.ndf * this.nodes.length
       const endForces = options.endForces?.(this.caseIndex)
+      const endDisplacements = options.endDisplacements?.(this.caseIndex)
       const linear = options.linearResult?.(this.caseIndex)
       const mass =
         options.mass === undefined ? new Float64Array(n) : options.mass(this.caseIndex)
@@ -555,6 +575,7 @@ function makeFakeModule(
         ...(mass === undefined ? {} : { mass }),
         ...(options.springForces === undefined ? {} : { springForces: options.springForces }),
         ...(endForces === undefined ? {} : endForces),
+        ...(endDisplacements === undefined ? {} : endDisplacements),
       }
       // 测试替身故意模拟"旧内核产物没有 mass"：契约里 `FemrsStaticResult.mass` 是
       // 必有字段，但运行时的旧产物没有它。断言只用于构造这个运行时形状。
@@ -2100,54 +2121,158 @@ test('单元均布荷载：非零 qx / 分布力矩显式失败，不静默忽�
   )
 })
 
-test('端部释放：i 端 ["ry", "rz"] 映射为 hinge1', async () => {
+test('端部释放：旧球铰 ["ry","rz"] 映射为掩码 0x30（与 hinge 逐位等价）', async () => {
   const { module, models } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   await solver.solve(beamWithReleases({ i: ['ry', 'rz'] })).then(toLegacyResult)
   const frame = models[0]!.frames[0]!
-  assert.equal(frame.hinge1, true)
-  assert.equal(frame.hinge2, false)
-})
-
-test('端部释放：j 端映射为 hinge2，两端都释放则两个都为 true', async () => {
-  const { module, models } = makeFakeModule()
-  const solver = new FemrsSolver({ load: () => module as never })
-
-  await solver.solve(beamWithReleases({ j: ['ry', 'rz'] })).then(toLegacyResult)
-  assert.deepEqual(
-    [models[0]!.frames[0]!.hinge1, models[0]!.frames[0]!.hinge2],
-    [false, true],
-  )
-
-  await solver.solve(beamWithReleases({ i: ['ry', 'rz'], j: ['rz', 'ry'] })).then(toLegacyResult)
-  assert.deepEqual(
-    [models[1]!.frames[0]!.hinge1, models[1]!.frames[0]!.hinge2],
-    [true, true],
-  )
-})
-
-test('端部释放：没有 releases 时两端都是刚接', async () => {
-  const { module, models } = makeFakeModule()
-  const solver = new FemrsSolver({ load: () => module as never })
-  await solver.solve(beamAlongX()).then(toLegacyResult)
-  const frame = models[0]!.frames[0]!
+  // 内核 `hinge() = bend_y + bend_z = 0x30`；适配层统一传掩码、hinge 传 false，
+  // 避免两套入口重复/歧义。旧调用语义靠掩码 0x30 保持等价。
+  assert.equal(frame.releaseI, 0x30)
+  assert.equal(frame.releaseJ, 0)
   assert.equal(frame.hinge1, false)
   assert.equal(frame.hinge2, false)
 })
 
-test('端部释放：femrs 表达不了的组合显式失败（rx / 单轴铰）', async () => {
+test('端部释放：6 个分量各自映射到正确的位（ux=1 … rz=32）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // 逐个分量单独释放 i 端：单端释放任意分量都合法。
+  const cases = [
+    ['ux', 1],
+    ['uy', 2],
+    ['uz', 4],
+    ['rx', 8],
+    ['ry', 16],
+    ['rz', 32],
+  ] as const
+  for (const [dof, bit] of cases) {
+    await solver.solve(beamWithReleases({ i: [dof] })).then(toLegacyResult)
+    const frame = models[models.length - 1]!.frames[0]!
+    assert.equal(frame.releaseI, bit, `${dof} 应映射到位 ${bit}`)
+    assert.equal(frame.releaseJ, 0, `${dof} 只释放 i 端时 j 端必须为 0`)
+  }
+})
+
+test('端部释放：两端独立映射，弯曲两端释放允许', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  // i 端 ux + ry（1|16 = 17），j 端 rz（32）：一端平动 + 另一端弯曲合法。
+  await solver
+    .solve(beamWithReleases({ i: ['ux', 'ry'], j: ['rz'] }))
+    .then(toLegacyResult)
+  assert.deepEqual(
+    [models[0]!.frames[0]!.releaseI, models[0]!.frames[0]!.releaseJ],
+    [17, 32],
+  )
+
+  // 两端同时释放弯曲（ry/rz）是标准两端铰接：各自掩码为 0x30。
+  await solver
+    .solve(beamWithReleases({ i: ['ry', 'rz'], j: ['rz', 'ry'] }))
+    .then(toLegacyResult)
+  assert.deepEqual(
+    [models[1]!.frames[0]!.releaseI, models[1]!.frames[0]!.releaseJ],
+    [0x30, 0x30],
+  )
+})
+
+test('端部释放：没有 releases 时两端掩码都为 0（刚接）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(beamAlongX()).then(toLegacyResult)
+  const frame = models[0]!.frames[0]!
+  assert.equal(frame.releaseI, 0)
+  assert.equal(frame.releaseJ, 0)
+})
+
+test('端部释放：两端同名平动/扭转由 IR 校验拒绝，消息含单元与分量', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
 
-  // 扭转释放：femrs 的 hinge 不释放 rx
-  await assert.rejects(
-    () => solver.solve(beamWithReleases({ i: ['rx'] })).then(toLegacyResult),
-    /无法用 femrs 表达/,
+  for (const dof of ['ux', 'rx'] as const) {
+    await assert.rejects(
+      () => solver.solve(beamWithReleases({ i: [dof], j: [dof] })).then(toLegacyResult),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        return (
+          /element-release-mechanism/.test(message) &&
+          /单元 1/.test(message) &&
+          new RegExp(dof).test(message) &&
+          /机构/.test(message)
+        )
+      },
+    )
+  }
+})
+
+test('端部位移：模型有释放时映射为 CSR 表（12/单元、与 elementIds 对齐）', async () => {
+  const local = [
+    0.1, 0.2, -0.3, 0.01, 0.02, 0.03,
+    -0.4, 0.5, -0.6, 0.04, 0.05, 0.06,
+  ]
+  const { module } = makeFakeModule({
+    // 适配层要求端力/端位移共用同一套 elementIds，且端力表覆盖整个模型。
+    endForces: () => ({
+      elementForces: new Float64Array(12),
+      elementForceOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    }),
+    endDisplacements: () => ({
+      elementEndDisplacements: Float64Array.from(local),
+      elementEndDisplacementOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(beamWithReleases({ i: ['ry', 'rz'] })).then(toLegacyResult)
+  const table = result.cases['恒载']!.elementEndDisplacements
+  assert.ok(table, '有释放时适配层必须把端位移接进结果')
+  assert.deepEqual(Array.from(table.elementIds), [1], '与 elementIds 对齐')
+  assert.deepEqual(Array.from(table.offsets), [0, 12], 'frame3d 每单元 12 个分量')
+  assert.deepEqual(Array.from(table.values), local)
+  assert.deepEqual(table.bases, ['local'], 'frame3d 的端位移是局部坐标')
+  assert.deepEqual(table.types, ['frame3d'])
+})
+
+test('端部位移：模型没有释放时不下发（即使内核替身给了字段）', async () => {
+  const { module } = makeFakeModule({
+    endForces: () => ({
+      elementForces: new Float64Array(12),
+      elementForceOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    }),
+    endDisplacements: () => ({
+      elementEndDisplacements: new Float64Array(12),
+      elementEndDisplacementOffsets: Uint32Array.from([0, 12]),
+      elementIds: Uint32Array.from([1]),
+    }),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(beamAlongX()).then(toLegacyResult)
+  const caseResult = result.cases['恒载']!
+  // 无释放时节点位移就是端位移，不必多传 12×单元数：键必须真的不在。
+  assert.equal(
+    Object.hasOwn(caseResult, 'elementEndDisplacements'),
+    false,
+    '无释放时不能下发端位移表（控制响应体积）',
   )
-  // 只释放一个弯曲方向：femrs 只有"同时释放 ry+rz"的球铰
-  await assert.rejects(
-    () => solver.solve(beamWithReleases({ i: ['ry'] })).then(toLegacyResult),
-    /无法用 femrs 表达/,
+  assert.equal(
+    'elementEndDisplacements' in JSON.parse(JSON.stringify(caseResult)),
+    false,
+    'JSON 往返后也不能凭空出现这个键',
+  )
+})
+
+test('端部位移：旧内核产物没有该字段时缺省（不补零表）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(beamWithReleases({ i: ['ry'] })).then(toLegacyResult)
+  assert.equal(
+    Object.hasOwn(result.cases['恒载']!, 'elementEndDisplacements'),
+    false,
+    '缺字段 = 求解器没导出，不是"端位移为零"',
   )
 })
 
@@ -7559,8 +7684,9 @@ test('P-Δ：端部释放与 Link 都允许（线性单元的能力边界，按�
   }
   const result = await solver.solve(model).then(toLegacyResult)
 
-  // frame3d 的球铰（只释放 ry+rz）原样传给内核；Link 按全局 6 刚度传入。
-  assert.equal(models[0]!.frames[0]!.hinge1, true)
+  // frame3d 的球铰（只释放 ry+rz）以位掩码 0x30 传给内核；Link 按全局 6 刚度传入。
+  assert.equal(models[0]!.frames[0]!.releaseI, 0x30)
+  assert.equal(models[0]!.frames[0]!.hinge1, false, '释放统一由掩码表达，不再同时传 hinge')
   assert.deepEqual(models[0]!.links, [
     { id: 2, n1: 1, n2: 2, k: [1000, 1000, 1000, 0, 0, 0] },
   ])

@@ -271,6 +271,71 @@ test('求解：求解器没给弹簧反力时 springForces 缺省（不补零数
   assert.equal('springForces' in roundTripped, false, 'JSON 往返后也必须真的没有这个键')
 })
 
+/* ─────────────── 端部位移（elementEndDisplacements）的序列化契约 ─────────────── */
+
+test('求解：elementEndDisplacements 转成普通数组（12/单元、CSR 与 elementIds 对齐）', async () => {
+  const local = [
+    0.1, 0.2, -0.3, 0.01, 0.02, 0.03,
+    -0.4, 0.5, -0.6, 0.04, 0.05, 0.06,
+  ]
+  const run = sampleRun()
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => ({
+      ...run,
+      result: {
+        ...run.result,
+        cases: {
+          恒载: {
+            kind: 'static',
+            result: {
+              ...caseResultOf(run.result, '恒载')!,
+              elementEndDisplacements: {
+                values: Float64Array.from(local),
+                offsets: Uint32Array.from([0, 12]),
+                elementIds: Uint32Array.from([7]),
+                bases: ['local'] as const,
+                types: ['frame3d'] as const,
+              },
+            },
+          },
+        },
+      },
+    }),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const solved = response.cases[0]
+  assert.ok(solved !== undefined)
+  assert.deepEqual(solved.elementEndDisplacements, {
+    values: local,
+    offsets: [0, 12],
+    elementIds: [7],
+    bases: ['local'],
+    types: ['frame3d'],
+  })
+  // 类型数组不能直接进 JSON（会变成 {"0":…}），客户端按普通数组切段。
+  assert.ok(Array.isArray(solved.elementEndDisplacements?.values))
+  assert.ok(Array.isArray(solved.elementEndDisplacements?.offsets))
+  assert.ok(Array.isArray(solved.elementEndDisplacements?.elementIds))
+  const offsets = solved.elementEndDisplacements!.offsets
+  assert.equal(offsets[offsets.length - 1], solved.elementEndDisplacements!.values.length)
+})
+
+test('求解：没有端位移时 elementEndDisplacements 缺省（无释放 / 旧产物都不补空表）', async () => {
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => sampleRun(),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const solved = response.cases[0]
+  assert.ok(solved !== undefined)
+  assert.equal(Object.hasOwn(solved, 'elementEndDisplacements'), false)
+  const roundTripped = JSON.parse(JSON.stringify(solved)) as Record<string, unknown>
+  assert.equal('elementEndDisplacements' in roundTripped, false, 'JSON 往返后也必须真的没有这个键')
+})
+
 test(
   '真机：portal-frame 的求解响应带非空 localEndForces（局部 frame3d）',
   { skip: FEMRS_SKIP },

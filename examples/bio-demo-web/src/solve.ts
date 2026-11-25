@@ -17,6 +17,8 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'
 import { loadProjectDocument } from './document.ts'
+import { endDisplacementsOf } from './end-displacements.ts'
+import type { SolvedElementEndDisplacements } from './end-displacements.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
@@ -96,6 +98,11 @@ export interface SolveRequest {
  * 模型里没有弹簧反力这项"，不是"弹簧反力为零"。它与 `/api/struct/state` 的快照
  * 用同一口径（`struct-snapshot.ts` 的 `SerializedCaseResult.springForces`），
  * 客户端两处都按"键不存在 = 没有这项数据"处理。
+ *
+ * `elementEndDisplacements` 是**按需下发**的第三类可选表：适配层只在模型确实有
+ * 端部释放、且走线性静力路径时填充它（无释放时节点位移就是端位移，不必多传
+ * 12×单元数的数据）。它和端力表同构（`values/offsets/elementIds/bases/types`），
+ * 但 `frame3d` 段是被释放分量回代后的**真实端位移**，画变形图必须用它。
  */
 export interface SolvedCase {
   readonly name: string
@@ -104,6 +111,8 @@ export interface SolvedCase {
   /** 弹簧支座反力（`k·u`，结构→地面，与固定支座 `reactions` 反号）；缺省 = 没导出。 */
   readonly springForces?: readonly number[]
   readonly localEndForces?: SolvedLocalEndForces
+  /** 端部位移（只有有释放的线性静力模型才有）；缺省 = 没有，不是零。 */
+  readonly elementEndDisplacements?: SolvedElementEndDisplacements
 }
 
 /** 响应里关于"算的是哪份文档"的信息。 */
@@ -236,6 +245,9 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
   }
   return Object.entries(staticCases).map(([name, value]) => {
     const localEndForces = endForcesOf(value.localEndForces)
+    // 端位移表由适配层按"模型有释放"决定是否填充（无释放时字段根本不出现），
+    // 这里只负责序列化；缺省 → 键不出现，不补空表。
+    const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
     const springForces = value.springForces
     return {
       name,
@@ -244,6 +256,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
       // 缺省 → 键不出现；`Array.from` 把 `Float64Array` 收在传输边界上。
       ...(springForces === undefined ? {} : { springForces: Array.from(springForces) }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
     }
   })
 }
