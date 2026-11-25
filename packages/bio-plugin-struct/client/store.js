@@ -401,18 +401,25 @@ export const store = {
    *  2. **同一工作区正在打开**：复用同一个 promise，不并发发两次请求。
    *
    * @param {string} workspaceId
-   * @param {{ force?: boolean }} [options] `force` 只给"文档整份替换后重载"用：
-   *   工作区没变、但文档换了，必须重新读几何。
+   * @param {{ force?: boolean, geometry?: Promise<unknown> }} [options]
+   *   `force` 只给"文档整份替换后重载"用：工作区没变、但文档换了，必须重新
+   *   读几何。`geometry` 是宿主**首屏预取**的 `/api/state` promise：宿主在
+   *   open 之前就发了同一个请求，这里直接复用，不再重复发一次（服务端 25ms
+   *   在飞去重窗口内两次请求也只构建一次）。
    * @returns {Promise<void>}
    */
   async openWorkspace(workspaceId, options = {}) {
     const force = options !== null && typeof options === 'object' && options.force === true
+    const prefetched =
+      options !== null && typeof options === 'object' && options.geometry !== undefined
+        ? options.geometry
+        : null
     if (!force && this.workspaceId === workspaceId && this.geometry !== null) return
     if (!force) {
       const existing = openInFlight.get(workspaceId)
       if (existing !== undefined) return existing
     }
-    const run = this.loadWorkspace(workspaceId)
+    const run = this.loadWorkspace(workspaceId, prefetched)
     openInFlight.set(workspaceId, run)
     try {
       await run
@@ -427,8 +434,13 @@ export const store = {
    *
    * 不求解（见 {@link openWorkspace}）。**不直接调用**：并发/重复打开的去重
    * 在 `openWorkspace` 里，这里假定自己已经是唯一一次加载。
+   *
+   * @param {string} workspaceId
+   * @param {Promise<unknown> | null} [prefetchedGeometry] 宿主首屏预取的响应；
+   *   `null`/拒绝/形状不可消费时回落到自己 fetch，预取只是省一次请求，不是
+   *   新的数据源。
    */
-  async loadWorkspace(workspaceId) {
+  async loadWorkspace(workspaceId, prefetchedGeometry = null) {
     this.workspaceId = workspaceId
     this.workspace = null
     this.document = null
@@ -451,9 +463,24 @@ export const store = {
     this.setStatus('正在加载模型…')
     this.emit()
 
-    const response = await fetch(`/api/state?workspace=${encodeURIComponent(workspaceId)}`)
-    if (!response.ok) throw new Error('读取模型失败')
-    const payload = await response.json()
+    let payload = null
+    if (
+      prefetchedGeometry !== null &&
+      typeof prefetchedGeometry === 'object' &&
+      typeof prefetchedGeometry.then === 'function'
+    ) {
+      try {
+        payload = await prefetchedGeometry
+      } catch {
+        // 预取失败不是打开失败：回落到下面自己 fetch，错误口径与原来一致。
+        payload = null
+      }
+    }
+    if (payload === null) {
+      const response = await fetch(`/api/state?workspace=${encodeURIComponent(workspaceId)}`)
+      if (!response.ok) throw new Error('读取模型失败')
+      payload = await response.json()
+    }
     // 请求期间用户切走了：旧响应**不能**覆盖新工作区的几何（宁可少画一帧，
     // 也不能把 A 的节点画到 B 的画布上）。
     if (token !== this.geometryToken || workspaceId !== this.workspaceId) return
@@ -1222,7 +1249,7 @@ export function applySelectRequest(detail) {
 export function applySolutionPayload(payload) {
   if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
   store.solution = payload
-  // 与 `store.solve()` 同口径：整份替换模态数据，新结果没有 modal 就清空。
+  // 与求解响应的落地口径一致：整份替换模态数据，新结果没有 modal 就清空。
   store.setModal(payload.modal)
   store.setBuckling(payload.buckling)
   const names = payload.cases

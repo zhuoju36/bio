@@ -138,6 +138,32 @@ test('openWorkspace：只读 /api/state + /api/struct/state，不 fetch /api/sol
   )
 })
 
+test('openWorkspace：宿主预取的几何直接复用，不再发 /api/state（失败才回落）', async () => {
+  resetStore()
+  const requests = installFetch()
+
+  await store.openWorkspace('portal-frame', {
+    geometry: Promise.resolve(WORKSPACE_STATE('portal-frame')),
+  })
+  assert.equal(store.geometry?.workspace.id, 'portal-frame')
+  assert.equal(
+    requests.filter((item) => item.url.startsWith('/api/state')).length,
+    0,
+    '预取成功时不再发 /api/state',
+  )
+
+  // 预取失败（网络/形状坏）不是打开失败：回落到自己 fetch。
+  resetStore()
+  const fallbackRequests = installFetch()
+  await store.openWorkspace('portal-frame', { geometry: Promise.reject(new Error('boom')) })
+  assert.equal(store.geometry?.workspace.id, 'portal-frame')
+  assert.equal(
+    fallbackRequests.filter((item) => item.url.startsWith('/api/state')).length,
+    1,
+    '预取失败时回落一次 /api/state',
+  )
+})
+
 test('openWorkspace：同一工作区重复打开被抑制；force 才重读几何', async () => {
   resetStore()
   const requests = installFetch()

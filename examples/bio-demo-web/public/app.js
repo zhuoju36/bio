@@ -340,6 +340,34 @@ async function assemble() {
   let opener = null
   /** 结构 profile 下与宿主 open 并行的插件装载 promise；其它 profile 为 null。 */
   let pluginsLoaded = null
+  /**
+   * 首屏 `/api/state` 预取：`{ workspaceId, promise }`；宿主 open 与视口共用
+   * **同一次请求**。只服务第一次装载：宿主与视口各取一次后释放；切到别的
+   * 工作区也立即释放（切回来必须重新读，不能拿旧几何）。
+   */
+  let initialGeometry = null
+  const initialGeometryConsumers = new Set()
+  /**
+   * 取首屏预取；`consumer` 用来判断两个消费者是否都拿到了。
+   *
+   * 为什么不在插件装载完成时就清空：插件 apply 只是**排队**了
+   * `loadWorkspaces().then(openWorkspace)`，真正的取用发生在一次网络之后；
+   * 过早清空会让视口退化成自己再发一次 `/api/state`（预取就白做了）。
+   *
+   * @param {string} workspaceId
+   * @param {'host'|'viewport'} consumer
+   * @returns {Promise<unknown> | null}
+   */
+  const takeInitialGeometry = (workspaceId, consumer) => {
+    if (initialGeometry === null || initialGeometry.workspaceId !== workspaceId) return null
+    const pending = initialGeometry.promise
+    initialGeometryConsumers.add(consumer)
+    // 两个消费者都拿到后释放：几何对象可能几 MB，不留一整个会话。
+    if (initialGeometryConsumers.has('host') && initialGeometryConsumers.has('viewport')) {
+      initialGeometry = null
+    }
+    return pending
+  }
   if (profile.capabilities?.structAnalysis === true) {
     const structWorkbench = createHttpStructWorkbenchSource()
     // facade 的契约是「插件只依赖这些」；structWorkbench 是宿主对它的显式扩展。
@@ -532,6 +560,9 @@ async function assemble() {
           window.dispatchEvent(new CustomEvent('bio:struct-workbench-opened'))
         }
       },
+      // 首屏预取（见下方 `initialGeometry`）：宿主读 projectDocument 不再发
+      // 第二个 /api/state；预取还没就绪/换了工作区时返回 null，走正常请求。
+      prefetchedState: (workspaceId) => takeInitialGeometry(workspaceId, 'host'),
     })
     // 状态栏跟着工作台快照走：派生指纹 / 求解耗时 / 提示数 / 只能编辑。
     // 两条事件都覆盖：document-changed 负责"换了/改了文档"，result-changed 负责
@@ -585,6 +616,29 @@ async function assemble() {
     const initialWorkspaceId = await resolveInitialWorkspace()
     if (initialWorkspaceId !== null) currentWorkspace.id = initialWorkspaceId
 
+    /**
+     * 首屏几何**预取**：与宿主 open 同时发出 `/api/state`。
+     *
+     * 为什么要宿主来发：客户端插件模块（含 three）装载要几秒，等插件 `apply()`
+     * 再发 `/api/state`，几何请求会落到树快照之后——"并行加载"就只剩代码结构
+     * 上的并行。宿主先发、插件装载后复用同一个 promise，请求在 open 一开始就
+     * 并发；服务端 25ms 在飞去重窗口因此只构建一次。
+     *
+     * 宿主 open 与视口（插件首屏）**共用同一个 promise**：只发一次请求。
+     * 只服务首屏，两个消费者各取一次后释放；切换工作区仍由插件的
+     * `openWorkspace` 自己读（那时宿主 open 已先把文档换成新工作区）。
+     */
+    if (initialWorkspaceId !== null) {
+      const promise = fetch(`/api/state?workspace=${encodeURIComponent(initialWorkspaceId)}`)
+        .then((response) => (response.ok ? response.json() : null))
+        // 预取失败不是打开失败：两个消费者都会回落到自己 fetch。
+        .catch(() => null)
+      initialGeometry = { workspaceId: initialWorkspaceId, promise }
+      // facade 的契约是「插件只依赖这些」；这个键与 structWorkbench 同一性质：
+      // 宿主对 api 的显式扩展，插件用 `typeof` 判断，没有就自己读。
+      api.structInitialGeometry = (workspaceId) => takeInitialGeometry(workspaceId, 'viewport')
+    }
+
     const registerWorkspaceHandler = api.onWorkspaceChange
     /**
      * 首屏正在进行的那次宿主 open（没有初始工作区时为 null）。
@@ -598,6 +652,8 @@ async function assemble() {
     api.onWorkspaceChange = (handler) =>
       registerWorkspaceHandler((workspace) => {
         currentWorkspace.id = workspace.id
+        // 换到别的工作区后首屏预取作废：不能拿旧工作区的几何去开新文档。
+        if (workspace.id !== initialWorkspaceId) initialGeometry = null
         const opening =
           initialOpen !== null && workspace.id === initialWorkspaceId
             ? initialOpen
@@ -627,6 +683,11 @@ async function assemble() {
     // 与宿主 open 同时开始：插件的首屏 openWorkspace（只读几何）与树的打开
     // 互不阻塞。`selectWorkspace` 触发的重复打开由 store 的"同一工作区已打开"
     // 抑制与上面的 initialOpen 复用挡掉。
+    //
+    // 这里**不**再把插件之间拆成并发链：实测（loadavg 22、space-truss）拆链会
+    // 把工作台插件推迟——树就绪 9.4–13.0 s → 15.2–18.3 s，画布只快 0–1 s；
+    // 顺序装载树 8.1–9.7 s、画布 14.3–15.6 s。并行只放在"宿主 open ↔ 插件
+    // 装载"这一层，收益确定且不伤树。
     pluginsLoaded = loadClientPlugins(api, profile.clientModules ?? [])
 
     if (initialOpen !== null) {

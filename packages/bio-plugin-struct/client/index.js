@@ -203,7 +203,17 @@ export default {
         api.setWorkspaces(workspaces)
         const target = workspaces.find((item) => item.id === requested) ?? workspaces[0]
         api.shell.selectWorkspace(target.id)
-        return store.openWorkspace(target.id)
+        // 宿主首屏预取了几何时直接复用：`/api/state` 与宿主 open **并发**发出，
+        // 插件晚一点装载也能立刻拿到已经到达的几何（画布不必再等一次构建）。
+        // 宿主没提供（别的宿主 / 切换工作区）时为 null，store 自己 fetch。
+        const prefetched =
+          typeof api.structInitialGeometry === 'function'
+            ? api.structInitialGeometry(target.id)
+            : null
+        return store.openWorkspace(
+          target.id,
+          prefetched === null ? undefined : { geometry: prefetched },
+        )
       })
       .catch((error) => api.notify(`读取工作区失败：${error.message}`, 'error'))
 

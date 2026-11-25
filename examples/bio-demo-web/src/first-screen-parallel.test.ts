@@ -8,7 +8,8 @@
  *  3. 画布的 `/api/state` 与宿主 open **并行**：几何到达即画，树（工作台快照）
  *     随后就绪，两者互不阻塞；
  *  4. 打开成功后 `onWorkbenchOpened` 通知视口重读**同一份**文档快照，收敛
- *     并行期间可能读到的空快照；重复打开同一工作区被抑制。
+ *     并行期间可能读到的空快照；重复打开同一工作区被抑制；
+ *  5. 宿主与视口共用**同一个** `/api/state` 预取：整页只发一次几何请求。
  *
  * 不测 DOM / 不启浏览器：`fetch`、数据源、通知全部注入，和
  * `document-replaced-event.test.ts` 同一套假 `window` 手法。
@@ -169,10 +170,17 @@ test('首屏并行：画布几何先于宿主 open 完成；全程不自动求�
 
   let hostOpenSettled = false
   const source = createSource()
+
+  // app.js 的首屏预取：与宿主 open **同一拍**发出同一个 /api/state。
+  const prefetched = fetch('/api/state?workspace=portal-frame').then((response) =>
+    response.json(),
+  )
   const opener = createWorkspaceOpener({
     source,
     notify: () => {},
     setStatus: () => {},
+    // 与 app.js 相同：宿主读 projectDocument 复用同一个预取，不再发第二次。
+    prefetchedState: (workspaceId) => (workspaceId === 'portal-frame' ? prefetched : null),
     // 与 app.js 相同：文档交给工作台后通知视口重读快照。
     onWorkbenchOpened: () => {
       fakeWindow.dispatchEvent({ type: 'bio:struct-workbench-opened' })
@@ -183,8 +191,8 @@ test('首屏并行：画布几何先于宿主 open 完成；全程不自动求�
     hostOpenSettled = true
     return result
   })
-  // 视口自己（插件首屏）打开同一个工作区：只读几何，与宿主 open 并行。
-  const geometry = view.openWorkspace('portal-frame')
+  // 视口（插件首屏）复用预取，只读几何：不等宿主 open，也不重复发请求。
+  const geometry = view.openWorkspace('portal-frame', { geometry: prefetched })
   // 第二次同一工作区（模拟首屏 selectWorkspace 触发的重复处理器）应被抑制。
   const duplicate = view.openWorkspace('portal-frame')
 
@@ -207,8 +215,8 @@ test('首屏并行：画布几何先于宿主 open 完成；全程不自动求�
   assert.equal(counters.solve, 0, '宿主打开文档也不触发求解')
   assert.equal(
     counters.state,
-    2,
-    '同一个工作区只构建两次 /api/state：宿主读 projectDocument 一次 + 视口画几何一次',
+    1,
+    '整页只有一次 /api/state 请求：宿主读 projectDocument 与视口画几何共用同一个预取',
   )
   assert.ok(view.document !== null, 'onWorkbenchOpened 后视口拿到与树同一份文档')
   assert.equal(view.resultView, 'none')
