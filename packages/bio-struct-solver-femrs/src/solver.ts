@@ -298,6 +298,17 @@ function assertStagedRestraintSupported(restraint: Restraint, where: string): vo
         '请把沉降置 0，或删除施工阶段做一次性分析。',
     )
   }
+  // 局部坐标轴（ADR-0027）：阶段化入口没有 setNodeAxes，静默忽略等于按全局轴求解。
+  // 必须在任何 `fixNode` 之前拒绝，否则阶段模型会留下"半施加"的约束。
+  const axes: unknown = restraint.axes
+  if (axes !== undefined) {
+    throw new Error(
+      `${where}结点 ${restraint.node} 的支座带局部坐标轴（axes），但阶段化分析（施工阶段 / 非线性续算链）` +
+        '只接受零位移约束：内核 `StagedFemModel` 没有 `setNodeAxes` 入口，按全局轴求解会得到' +
+        '"看起来正常、方向却错了"的结果。局部坐标轴 v1 只支持线性静力。' +
+        '请删除该支座的 axes（改用全局方向约束），或改用一次性 linear-static 分析。',
+    )
+  }
 }
 
 /**
@@ -3482,6 +3493,18 @@ export class FemrsSolver implements StructSolverService {
     model: AnalysisModel,
     path: RestraintPath,
   ): void {
+    // ADR-0027：局部坐标轴在接通内核之前必须 fail-closed。放在方法最前面、且
+    // **在任何 fixNode / setConstraint / addSpring 之前**：否则会留下"约束已按
+    // 全局轴施加、轴却丢了"的半施加状态，内核不报错，结果静默错。
+    for (const restraint of model.restraints ?? []) {
+      if (restraint.axes === undefined) continue
+      throw new Error(
+        `结点 ${restraint.node} 的支座带局部坐标轴（axes），但本适配层尚未接通内核的 setNodeAxes：` +
+          '现在按全局轴求解会静默算错斜向约束，因此这里显式拒绝，绝不忽略 axes。' +
+          '若内核产物过旧，请重建 femrs 的 WASM 产物：' +
+          'cd crates/fem-wasm && wasm-pack build --target nodejs --release --no-opt --out-dir pkg --out-name femrs。',
+      )
+    }
     for (const restraint of model.restraints ?? []) {
       const node = restraint.node
       const fixed = restraint.fixed
