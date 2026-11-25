@@ -725,6 +725,7 @@ export const workbenchMessages = {
     'workbench.case.ground-motion.phase-invalid': "地面运动的相位 c 必须是有限数（单位 rad）。",
     'workbench.case.ground-motion.not-object': "地面运动必须是对象（{ dof, kind, a / points }）；当前值无法解释，界面按“未启用”处理。",
     'workbench.case.ground-motion.unknown-dof': "{dof}（不可识别）",
+    'workbench.case.ground-motion.unknown-kind': "{kind}（不可识别）",
     'workbench.case.continue.linear-static': "线性静力从零状态开始，续算没有意义（ADR-0024 §3）。要表达\"先施工后加载\"，请用非线性静力 / 非线性直接积分时程的续算链。",
     'workbench.case.continue.linear-time-history': "线性时程从零状态开始，禁止续算（ADR-0024 §3）。要继承前置状态，请把「线性性」改成非线性（模态叠加时即 FNA）。",
     'workbench.case.continue.unsupported': "{label}没有\"从某工况末态续算\"的语义；只有非线性静力与非线性直接积分时程可以续算（ADR-0024 §3）。",
@@ -1752,6 +1753,7 @@ export const workbenchMessages = {
     'workbench.case.ground-motion.phase-invalid': "The ground-motion phase c must be finite (unit rad).", // needs-review
     'workbench.case.ground-motion.not-object': "Ground motion must be an object ({ dof, kind, a / points }); the current value cannot be interpreted, so the UI treats it as not enabled.", // needs-review
     'workbench.case.ground-motion.unknown-dof': "{dof} (unrecognized)", // needs-review
+    'workbench.case.ground-motion.unknown-kind': "{kind} (unrecognized)", // needs-review
     'workbench.case.continue.linear-static': "A linear-static case starts from the zero state, so continuation is meaningless (ADR-0024 §3). To express \"construct first, load later\", use a continuation chain of nonlinear-static or nonlinear direct-integration time-history cases.", // needs-review
     'workbench.case.continue.linear-time-history': "A linear time-history case starts from the zero state; continuation is forbidden (ADR-0024 §3). To inherit the predecessor state, change \"Linearity\" to nonlinear (FNA for mode superposition).", // needs-review
     'workbench.case.continue.unsupported': "{label} has no \"continue from another case's end state\" semantics; only nonlinear-static and nonlinear direct-integration time-history cases can continue (ADR-0024 §3).", // needs-review
