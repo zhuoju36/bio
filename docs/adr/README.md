@@ -33,3 +33,4 @@
 | [0024](0024-load-cases-as-analysis.md) | 工况即分析——每工况类型、显式续算与依赖图执行 | 已接受 | 2026-11-23 |
 | [0025](0025-triangular-shell-element.md) | 三角形壳单元 Shell3（DKT + CST + 钻孔） | 已接受 | 2026-11-24 |
 | [0026](0026-table-waveform-and-ground-motion.md) | 表格波形与地面运动输入（`-M·a_g` 一致激励） | 已接受 | 2026-11-25 |
+| [0027](0027-node-local-axes.md) | 结点局部坐标轴（斜向支座约束方向；v1 只支持线性静力） | 已接受 | 2026-11-25 |
