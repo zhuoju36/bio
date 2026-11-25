@@ -16,6 +16,7 @@ import type {
   CaseType,
   DocumentLoadCombination,
   SpectrumCombineOptions,
+  SupportAxes,
   TimeSeriesPoint,
 } from './document.ts'
 
@@ -153,11 +154,13 @@ export interface Restraint {
   /**
    * 指定位移（支座沉降 / 强制位移），按自由度给出（长度 = 模型自由度）。
    *
-   * 单位随自由度：平动为 **m**、转动为 **rad**。值的正负沿该分量的
-   * **全局正方向**，派生**不替用户翻转符号**：
+   * 单位随自由度：平动为 **m**、转动为 **rad**。正方向由 {@link Restraint.axes}
+   * 决定：缺省时沿该分量的**全局正方向**，给了 axes 时沿对应的**局部轴正方向**；
+   * 派生**不替用户翻转符号**：
    *
-   * > 全局 Z 向上时，向下沉降 `δ` 应写 `settlement[2] = -δ`；水平沉降沿 +X
-   * > 写正值。文档层 `Support.settlement` 用的是同一约定，派生原样转写。
+   * > 全局 Z 向上、无 axes 时，向下沉降 `δ` 应写 `settlement[2] = -δ`；
+   * > 水平沉降沿 +X 写正值。文档层 `Support.settlement` 用的是同一约定，
+   * > 派生原样转写。
    *
    * 非零分量表示该自由度的位移被**强约束**为该值（等价于 `fixed` 位 + 指定的
    * 约束值）；`0` 表示"该分量没有指定沉降"，是否固定由 `fixed` 位决定。
@@ -166,6 +169,17 @@ export interface Restraint {
    * 所有分量必须有限：`NaN` / `Infinity` 会让整张位移向量变成 NaN。
    */
   readonly settlement?: readonly number[]
+  /**
+   * 约束作用的局部坐标轴（ADR-0027）；缺省 = 全局坐标轴。
+   *
+   * 与文档层 `Support.axes` **同一表示**（不引入第二套）：三行是局部 x/y/z 轴在
+   * 全局中的方向余弦，`fixed` 掩码 / `springs` / `settlement` 的分量随之解释为
+   * 该局部系。派生原样透传、不归一化不重构——重新构造轴基会让"文档里的基"与
+   * "算出来的基"差一次舍入，却仍能算出结果。
+   *
+   * 进 `inputHash`：换轴 = 换输入，旧结果必须失效。
+   */
+  readonly axes?: SupportAxes
 }
 
 /** 结点集中力/力矩。 */

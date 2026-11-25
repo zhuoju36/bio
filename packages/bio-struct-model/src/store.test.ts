@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-core'
-import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  hashAnalysisModel,
+} from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentIssue,
   DocumentLoadCase,
@@ -17,6 +21,7 @@ import type {
   SectionDef,
   SixDof,
   Support,
+  SupportAxes,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -1789,6 +1794,115 @@ test('往返：带支座的 snapshot 经 JSON 往返后 from 仍等价且可派�
   assert.deepEqual(reopened.snapshot(), JSON.parse(JSON.stringify(snapshot)))
   assert.equal(reopened.supports().length, 2)
   assert.equal(restraintsOf(reopened.derive()).length, 2, '重开后支座仍参与派生')
+})
+
+/* ─────────────── 支座局部坐标轴：设置 / 替换 / 清除（ADR-0027）─────────────── */
+
+/** 绕全局 Z 转 `theta` 的右手单位正交基（行 = 局部轴在全局中的方向余弦）。 */
+function axesAboutZ(theta: number): SupportAxes {
+  const c = Math.cos(theta)
+  const s = Math.sin(theta)
+  return { x: [c, s, 0], y: [-s, c, 0], z: [0, 0, 1] }
+}
+
+test('支座 axes：新建可设、更新整体替换、省略即删键（clear），且都可撤销', () => {
+  const store = createStore()
+  const firstAxes = axesAboutZ(Math.PI / 4)
+  const id = store.addSupport(newSupport({ axes: firstAxes }))
+  assert.deepEqual(store.getSupport(id)?.axes, firstAxes, '新建支座必须原样保存 axes')
+
+  // 更新是**整条定义替换**（与 store 现有 patch 约定一致）：换轴 = 给新值，
+  // 不是把两份轴合并；新轴覆盖旧轴。
+  const secondAxes = axesAboutZ(Math.PI / 6)
+  store.updateSupport(id, newSupport({ preset: 'pinned', axes: secondAxes }))
+  assert.deepEqual(store.getSupport(id)?.axes, secondAxes, '换轴必须整体替换')
+  assert.equal(store.getSupport(id)?.preset, 'pinned')
+
+  // 清除 = 定义里**省略 axes**（不是写 `axes: undefined`）：键必须真的消失，
+  // 否则 snapshot 往返会多出一个 `"axes"` 键，与 withSection 的约定不一致。
+  store.updateSupport(id, newSupport({ preset: 'pinned' }))
+  assert.equal(store.getSupport(id)?.axes, undefined)
+  assert.equal(
+    Object.hasOwn(store.getSupport(id)!, 'axes'),
+    false,
+    '清除 axes 必须删掉键，而不是留 axes: undefined',
+  )
+
+  // 撤销清除 → 轴回到上一次的值；再撤销换轴 → 回到初始轴。
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getSupport(id)?.axes, secondAxes)
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getSupport(id)?.axes, firstAxes, '撤销换轴必须逐位恢复旧轴基')
+})
+
+test('支座 axes：非单位 / 非正交 / 左手 / 形状错都拒绝写入，文档不变', () => {
+  const store = createStore()
+  const validAxes = axesAboutZ(Math.PI / 4)
+  const id = store.addSupport(newSupport({ axes: validAxes }))
+  const before = store.getSupport(id)!
+
+  // 非单位：x 行长度 2。
+  assert.throws(
+    () =>
+      store.updateSupport(
+        id,
+        newSupport({ axes: { x: [2, 0, 0], y: [0, 1, 0], z: [0, 0, 1] } }),
+      ),
+    /不是单位基/,
+  )
+  // 非正交：x·y = 1/√2（y 用全局 Y）。
+  assert.throws(
+    () =>
+      store.updateSupport(
+        id,
+        newSupport({ axes: { ...validAxes, y: [0, 1, 0] } }),
+      ),
+    /不是正交基/,
+  )
+  // 左手：右手基把 y 取反。
+  assert.throws(
+    () =>
+      store.updateSupport(
+        id,
+        newSupport({ axes: { ...validAxes, y: [Math.SQRT1_2, -Math.SQRT1_2, 0] } }),
+      ),
+    /不是右手基/,
+  )
+  // 形状：x 只有两个分量。
+  assert.throws(
+    () =>
+      store.updateSupport(
+        id,
+        newSupport({
+          axes: { x: [1, 0], y: [0, 1, 0], z: [0, 0, 1] } as unknown as SupportAxes,
+        }),
+      ),
+    /axes 必须是 \{ x, y, z \} 三个长度为 3 的有限数值向量/,
+  )
+
+  assert.deepEqual(store.getSupport(id), before, '失败的编辑不得改动已存支座')
+  assert.equal(store.supports().length, 1)
+})
+
+test('往返：带 axes 的支座经 JSON 往返后轴保留，派生结果与 inputHash 不漂移', () => {
+  const store = createStore()
+  const axes = axesAboutZ(Math.PI / 3)
+  const id = store.addSupport(newSupport({ axes }))
+  const derived = store.derive()
+  const beforeHash = hashAnalysisModel(derived.model)
+
+  // 走一遍 JSON 文本（存盘的真实形态）再打开。
+  const wire: unknown = JSON.parse(JSON.stringify(store.snapshot()))
+  const reopened = StructModelStore.from(wire)
+
+  assert.deepEqual(reopened.getSupport(id)?.axes, axes, '重开后支座轴必须逐位保留')
+  const reopenedDerived = reopened.derive()
+  assert.deepEqual(restraintsOf(reopenedDerived)[0]?.axes, axes, '重开后派生仍带轴')
+  assert.equal(
+    hashAnalysisModel(reopenedDerived.model),
+    beforeHash,
+    '同一份文档经存盘往返后 inputHash 必须一致',
+  )
 })
 
 /* ─────────────────────────── 组合不变式 ─────────────────────────── */

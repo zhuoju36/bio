@@ -39,6 +39,7 @@ import {
   NOT_IMPLEMENTED_PATTERN_KINDS,
   SHELL_THICKNESS_PARAM,
   SPECTRUM_METHODS,
+  SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   TAPER_DEFAULT_SEGMENTS,
@@ -50,8 +51,10 @@ import {
   isGroundMotionDof,
   isNotImplementedCaseType,
   isShellMemberKind,
+  isSupportAxesShape,
   isTimeSeriesKind,
   nodeKey,
+  supportAxesResiduals,
 } from './document.ts'
 import type {
   CaseType,
@@ -3243,6 +3246,82 @@ export function validateProjectDocument(
       }
     }
 
+    // ── 局部坐标轴（ADR-0027）：形状 → 单位 → 正交 → 右手 ────────
+    // 顺序是判据的一部分：形状不对时长度 / 点积 / 行列式可能是 NaN，而任何与
+    // NaN 的比较都是 false——先算几何会把坏轴基"静默放行"。
+    // 容差见 `SUPPORT_AXES_TOLERANCE`（1e-9，与 femrs 内核同口径）：
+    // 单位 / 正交是 `> 容差` 才报错，行列式是 `≤ 容差` 即视为非右手。
+    // 局部轴改变 `fixed` / `springs` / `settlement` 的解释方向，所以这里的每条
+    // 都是 error：方向错一个角度，反力大小可能看不出异常而方向已经错了。
+    const rawAxes: unknown = support.axes
+    if (rawAxes !== undefined) {
+      if (!isSupportAxesShape(rawAxes)) {
+        add(
+          'support-axes-invalid',
+          `支座 ${formatScalar(support.id)} 的 axes 必须是 { x, y, z } 三个长度为 3 的有限数值向量` +
+            `（局部 x/y/z 轴在全局中的方向余弦）；实际 ${describeValue(rawAxes)}。` +
+            '形状不对就无法确定约束方向，请补齐三个分量或删掉 axes（缺省 = 全局轴）。',
+          'error',
+          support.id,
+        )
+      } else {
+        const residuals = supportAxesResiduals(rawAxes)
+        const axisNames = ['x', 'y', 'z'] as const
+        const nonUnit = axisNames
+          .map((name, index) => ({ name, norm: residuals.norms[index] ?? Number.NaN }))
+          .filter((row) => Math.abs(row.norm - 1) > SUPPORT_AXES_TOLERANCE)
+        if (nonUnit.length > 0) {
+          add(
+            'support-axes-not-unit',
+            `支座 ${formatScalar(support.id)} 的局部轴基不是单位基：` +
+              nonUnit
+                .map(
+                  (row) =>
+                    `${row.name} 行长度 ${formatNumber(row.norm)}（判据 |‖r‖−1| > ${SUPPORT_AXES_TOLERANCE}）`,
+                )
+                .join('、') +
+              '。方向余弦必须归一化：未归一化的轴会把约束 / 弹簧刚度按长度比例' +
+              '放大或缩小，结果看似算完、量值已偏。请把每行除以自身长度（同时保持右手性）。',
+            'error',
+            support.id,
+          )
+        }
+
+        const pairNames = ['x·y', 'y·z', 'z·x'] as const
+        const nonOrthogonal = pairNames
+          .map((pair, index) => ({ pair, dot: residuals.dots[index] ?? Number.NaN }))
+          .filter((row) => Math.abs(row.dot) > SUPPORT_AXES_TOLERANCE)
+        if (nonOrthogonal.length > 0) {
+          add(
+            'support-axes-not-orthogonal',
+            `支座 ${formatScalar(support.id)} 的局部轴基不是正交基：` +
+              nonOrthogonal
+                .map(
+                  (row) =>
+                    `${row.pair} = ${formatNumber(row.dot)}（判据 |dot| > ${SUPPORT_AXES_TOLERANCE}）`,
+                )
+                .join('、') +
+              '。局部轴必须两两垂直：不正交时三个局部自由度会互相耦合，' +
+              '而约束仍逐分量施加，同一组位移在两层解释不同。请重新构造右手正交基。',
+            'error',
+            support.id,
+          )
+        }
+
+        if (residuals.determinant <= SUPPORT_AXES_TOLERANCE) {
+          add(
+            'support-axes-left-handed',
+            `支座 ${formatScalar(support.id)} 的局部轴基不是右手基：det = ${formatNumber(residuals.determinant)}` +
+              `（判据 det ≤ ${SUPPORT_AXES_TOLERANCE}；右手单位基应为 +1，左手为 −1，退化为 0）。` +
+              '左手基会把局部 y 轴方向翻 180°，转动约束与弯矩反力的符号随之反号。' +
+              '请交换 y / z 两行，或把某一行取反后重新核对正交性。',
+            'error',
+            support.id,
+          )
+        }
+      }
+    }
+
     // 有效固定掩码：给了 fixed 以它为准，否则按预设的唯一映射解析。
     // 下面的"约束 + 弹簧"冲突检查要用它——`preset: 'pinned'` 本身就意味着
     // 三个平动被固定，只看 `support.fixed` 会漏掉未显式写掩码的支座。
@@ -3301,7 +3380,8 @@ export function validateProjectDocument(
         'support-settlement-invalid',
         `支座 ${formatScalar(support.id)} 的沉降必须是 6 个有限数值（平动 m、转动 rad）；` +
           '非法值会变成无法解释的强制位移。' +
-          '注意符号：值沿该分量的**全局正方向**——向下沉降 δ（全局 Z 向上）请写 -δ，' +
+          '注意符号：缺省（无 axes）时值沿该分量的**全局正方向**，' +
+          '给了 axes 时沿对应**局部轴的正方向**——向下沉降 δ（全局 Z 向上、无 axes）请写 -δ，' +
           '派生不会替用户翻转符号。',
         'error',
         support.id,

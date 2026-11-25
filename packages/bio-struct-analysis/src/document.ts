@@ -24,6 +24,8 @@
 
 import type { Guid } from '@zhuoju36/bio-core'
 
+import type { Vector3 } from './geometry.ts'
+
 /**
  * 文档格式版本。
  *
@@ -944,17 +946,20 @@ export type SupportPreset = (typeof SUPPORT_PRESETS)[number]
 /**
  * 预设 → 固定自由度掩码的**唯一**映射（文档层与派生层共用）。
  *
- * 位序与 IR 一致：`[uX, uY, uZ, rX, rY, rZ]`。V1 只表达全局坐标下的竖向约束：
+ * 位序与 IR 一致：`[uX, uY, uZ, rX, rY, rZ]`。掩码本身只表达"哪些自由度被约束"，
+ * **方向**由 {@link Support.axes} 决定：缺省时位序对应全局 `uX/uY/uZ/rX/rY/rZ`；
+ * 给了局部轴时对应局部的三个平动 / 三个转动。
+ *
  *  - `fixed` 六个自由度全固定；
  *  - `pinned` 只固定三个平动（转动自由，故掩码是 `0b111` 而非 `0b111111`）；
- *  - `roller` / `one-way` 只约束全局 Z 平动；
+ *  - `roller` / `one-way` 只约束**第 3 个平动分量**（全局轴下是全局 Z；局部轴下
+ *    是局部 z，即"沿斜面的法向"——45° 滚动支座的表达方式，ADR-0027）；
  *  - `spring` 不固定任何自由度，刚度由 `springs` 表达。
  *
- * 方向性支撑（沿局部轴、单向受压、双向滑移）需要额外的方向/符号字段，
- * 数据清单 §2③ 尚未定义；字段落地前派生只能按本表解释，UI 也只应提供竖向预设。
- *
- * TODO(方向性支座): 阻塞原因——`Support` 没有方向/局部轴字段，无法表达非竖向滚动；
- * 解除条件——用户确认方向表示（局部轴 vs 全局分量）并扩展 `Support`。
+ * TODO(方向性支座): **方向表示已由 ADR-0027 定案**（局部轴挂在支座上，
+ * 见 {@link Support.axes}）；此处仍保留 TODO 只为记录未完成部分——单向受压
+ * （`one-way` 的符号 / 受压判定）的数据字段尚未定义，v1 的 `one-way` 仍按
+ * 双向约束解释，解除条件是对应字段进入本文档契约。
  */
 export const SUPPORT_PRESET_FIXED: Readonly<Record<SupportPreset, number>> = {
   fixed: 0b111111,
@@ -970,6 +975,105 @@ export const SUPPORT_PRESET_FIXED: Readonly<Record<SupportPreset, number>> = {
  * 给弹簧刚度（N/m、N·m/rad）与沉降（m、rad）共用。
  */
 export type SixDof = readonly [number, number, number, number, number, number]
+
+/**
+ * 局部轴基的判定容差：单位性、正交性、右手性**共用同一个** 1e-9。
+ *
+ * 1e-9 远大于单次浮点运算的舍入（~1e-16），又远小于工程上有意义的几何偏差；
+ * **与 femrs 内核同口径**——两层用不同容差会出现"文档校验通过、内核拒绝"或
+ * 反过来"内核接受、文档报错"，用户无法判断该信哪一层。
+ *
+ * 边界约定：残差**恰好等于** 1e-9 视为通过（判据写 `> 容差` 才报错）；
+ * 行列式判据是 `≤ 容差`（+1e-9）视为退化 / 左手，因为合法右手基的行列式是 +1。
+ */
+export const SUPPORT_AXES_TOLERANCE = 1e-9
+
+/**
+ * 支座约束方向的局部坐标轴（ADR-0027）。
+ *
+ * 三行分别是**局部 x / y / z 轴在全局中的方向余弦**（旋转矩阵 R 的行 = 局部轴），
+ * 因此三行必须是右手单位正交基：`x × y = z`、`|x| = |y| = |z| = 1`、两两点积为 0。
+ *
+ * 给出后同一个支座里的 `fixed` 掩码、`springs`、`settlement` 的分量含义**全部
+ * 变成该局部系**（位序仍是 `[uX, uY, uZ, rX, rY, rZ]`，但分量沿对应的局部轴）；
+ * 缺省 = 全局坐标轴。例：局部 x 取 45° 方向、`roller` 固定第 3 个平动，
+ * 表达的就是"45° 斜面滚动支座"。
+ *
+ * 本类型**不引入第二套表示**：派生原样透传进 IR 的 `Restraint.axes`，
+ * 适配层交给内核的结点旋转，任何一层都不重新构造 / 归一化轴基。
+ */
+export interface SupportAxes {
+  /** 局部 x 轴在全局中的方向余弦。 */
+  readonly x: Vector3
+  /** 局部 y 轴在全局中的方向余弦。 */
+  readonly y: Vector3
+  /** 局部 z 轴在全局中的方向余弦。 */
+  readonly z: Vector3
+}
+
+/** 三个有限数（长度恰为 3 的数组）。 */
+function isFiniteTriple(value: unknown): value is Vector3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/**
+ * 运行时形状守卫：`{ x, y, z }` 三个键都是长度 3 的有限数。
+ *
+ * **只查形状**，不查单位性 / 正交性 / 右手性——几何判据见
+ * {@link supportAxesResiduals}，两层（校验器与 store 入口守卫）共用同一份判定。
+ */
+export function isSupportAxesShape(value: unknown): value is SupportAxes {
+  return (
+    isRecordValue(value) &&
+    isFiniteTriple(value['x']) &&
+    isFiniteTriple(value['y']) &&
+    isFiniteTriple(value['z'])
+  )
+}
+
+/** 三维叉积。 */
+function crossTriple(a: Vector3, b: Vector3): Vector3 {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+}
+
+/** 三维点积。 */
+function dotTriple(a: Vector3, b: Vector3): number {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/**
+ * 局部轴基的几何残差，供文档校验器写可操作文案、供 store 入口守卫拒绝。
+ *
+ * - `norms`：三行的长度（合法 ≈ 1）；
+ * - `dots`：两两点积 `[x·y, y·z, z·x]`（合法 ≈ 0）；
+ * - `determinant`：`x·(y×z)`（合法右手基 = +1，左手 = −1，退化 ≈ 0）。
+ *
+ * 调用方必须先过 {@link isSupportAxesShape}：非有限数会让残差变成 NaN，
+ * 而 NaN 比较恒假会把坏轴基静默放行。
+ */
+export interface SupportAxesResiduals {
+  readonly norms: Vector3
+  readonly dots: Vector3
+  readonly determinant: number
+}
+
+/** 计算局部轴基的几何残差（判定容差见 {@link SUPPORT_AXES_TOLERANCE}）。 */
+export function supportAxesResiduals(axes: SupportAxes): SupportAxesResiduals {
+  const { x, y, z } = axes
+  return {
+    norms: [Math.hypot(...x), Math.hypot(...y), Math.hypot(...z)],
+    dots: [dotTriple(x, y), dotTriple(y, z), dotTriple(z, x)],
+    determinant: dotTriple(x, crossTriple(y, z)),
+  }
+}
 
 /**
  * 支座。
@@ -996,11 +1100,23 @@ export interface Support {
   /**
    * 支座沉降，6 个分量（m / rad），按 `uX, uY, uZ, θX, θY, θZ` 顺序。
    *
-   * 值沿该分量的**全局正方向**；向下沉降（全局 Z 向上时）请写 `-δ`。
+   * 正方向随 {@link Support.axes}：缺省（无局部轴）时沿该分量的**全局正方向**；
+   * 给了 axes 时沿对应的**局部轴正方向**。向下沉降（全局 Z 向上、无 axes 时）
+   * 请写 `-δ`。
    * 派生原样转写进 IR 的 `Restraint.settlement`，适配层再原样交给内核
-   * `setConstraint`——任何一层翻转符号，反力都会变成反号。
+   * `setConstraint`（内核按结点旋转把局部分量转成全局）——任何一层擅自翻转
+   * 符号，反力都会变成反号。
    */
   readonly settlement?: SixDof
+  /**
+   * 约束方向的局部坐标轴（ADR-0027）；缺省 = 全局坐标轴。
+   *
+   * 给出后本支座的 `fixed` 掩码 / `springs` / `settlement` 分量含义全部变成
+   * 该局部系（位序不变）。三行必须是右手单位正交基，校验器对形状、单位性、
+   * 正交性、右手性分别报 `support-axes-invalid` / `-not-unit` /
+   * `-not-orthogonal` / `-left-handed`，容差见 {@link SUPPORT_AXES_TOLERANCE}。
+   */
+  readonly axes?: SupportAxes
 }
 
 /**
