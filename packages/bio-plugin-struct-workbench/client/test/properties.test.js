@@ -516,8 +516,8 @@ test('属性：几何 / β 变化后反算按当前局部轴显示并给出说�
   const document = sampleDocument()
   const horizontal = { ...document.members[2], offsets: { i: [0, 0, -0.1] } }
   const ui = createPropertiesUi(() => {})
-  ui.rememberOrientation(3, { i: [0, 0, -0.1], j: [0, 0, 0] })
-  assert.equal(ui.orientationNote(horizontal), undefined, '没变时不应编造提示')
+  ui.rememberOrientation(3, { i: [0, 0, -0.1], j: [0, 0, 0] }, 'test-guid')
+  assert.equal(ui.orientationNote(horizontal, 'test-guid'), undefined, '没变时不应编造提示')
 
   // 同一根构件改成竖向：全局 −Z 在当前局部系里是 x = −0.1（照实反算，不是 0）。
   const vertical = { ...horizontal, points: [[0, 0, 0], [0, 0, 4]] }
@@ -525,7 +525,7 @@ test('属性：几何 / β 变化后反算按当前局部轴显示并给出说�
   assert.ok(orientation)
   assert.ok(Math.abs(orientation.local.i[0] + 0.1) < 1e-12, JSON.stringify(orientation.local.i))
   assert.ok(Math.abs(orientation.local.i[2]) < 1e-12)
-  assert.match(ui.orientationNote(vertical) ?? '', /重新解释|unaffected|unchanged/)
+  assert.match(ui.orientationNote(vertical, 'test-guid') ?? '', /重新解释|unaffected|unchanged/)
 
   const root = renderDom(
     renderProperties({

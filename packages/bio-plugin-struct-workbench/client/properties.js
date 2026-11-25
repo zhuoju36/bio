@@ -456,7 +456,7 @@ export function buildMemberOrientation(view, member) {
     // 保留上次提交值，这一点在报告里说明，不假装能检测历史编辑）。
     staleNote:
       member?.offsets !== undefined && hasNonzeroOffsets
-        ? view?.ui?.orientationNote?.(member) ?? undefined
+        ? view?.ui?.orientationNote?.(member, view?.document?.guid) ?? undefined
         : undefined,
   }
 }
@@ -653,7 +653,11 @@ function createOrientationController(orientation, view) {
         setStatus(result.error.message, 'error')
         return
       }
-      view?.ui?.rememberOrientation?.(orientation.memberId, draft.local, orientation.frame)
+      view?.ui?.rememberOrientation?.(
+        orientation.memberId,
+        draft.local,
+        view?.document?.guid,
+      )
       setStatus(t(orientationKeys.saved), 'info')
       view?.refresh?.()
     } finally {
@@ -1349,9 +1353,11 @@ export function createPropertiesUi(repaint) {
       moreExpanded = !moreExpanded
       repaint()
     },
-    rememberOrientation(memberId, local) {
+    rememberOrientation(memberId, local, documentGuid) {
       if (local === null || typeof local !== 'object') return
       lastSubmitted.set(memberId, {
+        // 文档身份一起记：切换工作区后同号构件不是同一根，不能拿旧基线提示"变了"。
+        guid: typeof documentGuid === 'string' ? documentGuid : undefined,
         i: Array.isArray(local.i) ? [...local.i] : [0, 0, 0],
         j: Array.isArray(local.j) ? [...local.j] : [0, 0, 0],
       })
@@ -1362,9 +1368,10 @@ export function createPropertiesUi(repaint) {
      * 返回 `undefined` = 没有基线 / 没变 / 算不出局部系（父面板不会显示提示，
      * 也不会把"不知道"说成"没变"）。
      */
-    orientationNote(member) {
+    orientationNote(member, documentGuid) {
       const record = lastSubmitted.get(member?.id)
       if (record === undefined) return undefined
+      if (record.guid !== documentGuid) return undefined
       const current = memberLocalOffsets(member)
       if (current === undefined) return undefined
       const changed = ['i', 'j'].some((end) =>
