@@ -674,6 +674,57 @@ export const workbenchMessages = {
     'workbench.case.series.const': "常数（a）",
     'workbench.case.series.linear': "线性（a + b·t）",
     'workbench.case.series.trig': "简谐（a·sin(2πt/b + c)）",
+    'workbench.case.series.table': "表格（时间-幅值点）",
+    'workbench.case.table.caption': "表格编辑器（t 单位 s；区间外取端点值，不线性外推）",
+    'workbench.case.table.count': "{count} 点 / 上限 {max}",
+    'workbench.case.table.count-over': "{count} 点 / 上限 {max}（超出，请先重采样）",
+    'workbench.case.table.empty': "尚无数据点：粘贴 CSV、导入文件，或点「添加行」逐点输入。",
+    'workbench.case.table.add-row': "+ 添加行",
+    'workbench.case.table.delete-row': "删除第 {index} 行",
+    'workbench.case.table.row-index': "#{index}",
+    'workbench.case.table.time-placeholder': "t (s)",
+    'workbench.case.table.value-placeholder': "a",
+    'workbench.case.table.paste-placeholder': "粘贴 CSV：每行 t,a（空格 / 逗号分隔），或只有 a（按 dt 均匀生成 t）",
+    'workbench.case.table.parse': "解析并填入",
+    'workbench.case.table.import': "导入文件…",
+    'workbench.case.table.import-hint': "支持 .csv / .txt；解析失败会保留当前表格并说明原因。",
+    'workbench.case.table.import-unreadable': "无法读取文件 {name}：{error}。是不是文件被占用或没有读取权限？",
+    'workbench.case.table.import-empty': "导入的文件 {name} 里没有数据点：请确认它是每行一列（a）或两列（t,a）的文本。",
+    'workbench.case.table.csv-empty': "粘贴内容里没有数据点：每行写一列幅值 a 或两列 t,a；空行与 # 开头的行会被忽略。",
+    'workbench.case.table.csv-columns': "CSV 第 {line} 行有 {count} 列（当前 {text}）：每行只能是 1 列（幅值 a）或 2 列（t,a）。",
+    'workbench.case.table.csv-columns-mismatch': "CSV 第 {line} 行有 {count} 列，但第一行是 {expected} 列（当前 {text}）：整份表格的列数必须一致，混排通常是粘贴串行。",
+    'workbench.case.table.csv-dt': "只有一列幅值 a 时，时间 t 按工况的 dt 均匀生成（0, dt, 2dt …）；当前 dt={dt} 不是 > 0 的有限数，无法生成时间列。请填 2 列 t,a，或先给出有效的时间步长 dt。",
+    'workbench.case.table.csv-invalid-t': "CSV 第 {line} 行的时间 {text} 不是有限数：t 必须是可解析的实数（不允许 NaN / Infinity）。",
+    'workbench.case.table.csv-invalid-a': "CSV 第 {line} 行的幅值 {text} 不是有限数：a 必须是可解析的实数（不允许 NaN / Infinity）。",
+    'workbench.case.table.csv-order': "CSV 第 {line} 行的时间 t={t} 不大于上一行 {previous}：表格波形要求时间严格递增（不能逆序或重复）。请检查是否漏了表头、单位或顺序。",
+    'workbench.case.table.too-few': "表格至少需要 2 个数据点（当前 {count} 个）：表格波形按 t 线性插值，单点无法定义随时间的变化。",
+    'workbench.case.table.too-many': "表格有 {count} 点，超过上限 {max} 点：请先重采样（例如按等间隔 dt 降采样）再保存；截断会让分析窗内的波形静默变成别的东西。",
+    'workbench.case.table.row-shape': "第 {line} 行不是 { t, a } 对象：请删除该行后重新添加。",
+    'workbench.case.table.blank': "第 {line} 行没填完整：t 与 a 都必须给出（表格波形不允许空值）。",
+    'workbench.case.table.invalid-t': "第 {line} 行的时间 t={text} 不是有限数：t 必须是可解析的实数（不允许 NaN / Infinity）。",
+    'workbench.case.table.invalid-a': "第 {line} 行的幅值 a={text} 不是有限数：a 必须是可解析的实数（不允许 NaN / Infinity）。",
+    'workbench.case.table.order': "第 {line} 行的时间 t={t} 不大于上一行 {previous}：时间必须严格递增（不能逆序或重复）。",
+    'workbench.case.ground-motion.caption': "地面运动（基底加速度，m/s²）",
+    'workbench.case.ground-motion.enable': "启用地面运动",
+    'workbench.case.ground-motion.direction': "方向",
+    'workbench.case.ground-motion.waveform': "波形",
+    'workbench.case.ground-motion.amplitude': "幅值 a",
+    'workbench.case.ground-motion.period': "周期 b",
+    'workbench.case.ground-motion.phase': "相位 c",
+    'workbench.case.ground-motion.slope': "斜率 b",
+    'workbench.case.ground-motion.dof-list': "UX / UY / UZ",
+    'workbench.case.ground-motion.translational-only': "方向只支持平动 UX / UY / UZ：转动地面运动没有工程含义，内核与文档层都显式拒绝。",
+    'workbench.case.ground-motion.superpose': "荷载与地面运动会叠加：f_eff(t) = f_nodal(t) − M·r·a_g(t)（外力 + 惯性效应），不是二选一。",
+    'workbench.case.ground-motion.density-missing': "当前模型有材料没有给出密度（density）：地面运动要乘质量矩阵，求解会报 [INVALID_MODEL]。请先补材料密度（模态 / 时程都需要它）。缺少密度的材料：{materials}。",
+    'workbench.case.ground-motion.density-ok': "材料密度已给出：地面运动按 −M·r·a_g 施加惯性效应。",
+    'workbench.case.ground-motion.dof-invalid': "地面运动方向 {dof} 非法：只支持平动方向 UX / UY / UZ。转动地面运动没有工程含义。",
+    'workbench.case.ground-motion.kind-invalid': "地面运动波形 {kind} 非法：必须是 const / linear / trig / table。",
+    'workbench.case.ground-motion.amplitude-invalid': "地面运动的幅值 a 必须是有限数，单位 **m/s²**（基底加速度，不是 N / N·m）。",
+    'workbench.case.ground-motion.period-invalid': "地面运动是简谐波形，周期 b 必须是 > 0 的有限数（单位 s）；没有正周期就没有定义。",
+    'workbench.case.ground-motion.slope-invalid': "地面运动的斜率 b 必须是有限数（缺省 0）。",
+    'workbench.case.ground-motion.phase-invalid': "地面运动的相位 c 必须是有限数（单位 rad）。",
+    'workbench.case.ground-motion.not-object': "地面运动必须是对象（{ dof, kind, a / points }）；当前值无法解释，界面按“未启用”处理。",
+    'workbench.case.ground-motion.unknown-dof': "{dof}（不可识别）",
     'workbench.case.continue.linear-static': "线性静力从零状态开始，续算没有意义（ADR-0024 §3）。要表达\"先施工后加载\"，请用非线性静力 / 非线性直接积分时程的续算链。",
     'workbench.case.continue.linear-time-history': "线性时程从零状态开始，禁止续算（ADR-0024 §3）。要继承前置状态，请把「线性性」改成非线性（模态叠加时即 FNA）。",
     'workbench.case.continue.unsupported': "{label}没有\"从某工况末态续算\"的语义；只有非线性静力与非线性直接积分时程可以续算（ADR-0024 §3）。",
@@ -689,7 +740,7 @@ export const workbenchMessages = {
     'workbench.case.time-load.member-missing': "{label}的施加构件 #{member} 不在当前文档中；可选：{available}。",
     'workbench.case.time-load.end': "{label}的构件端部必须是 i 或 j。",
     'workbench.case.time-load.direction': "{label}的方向必须是 0–5 的整数（UX/UY/UZ/RX/RY/RZ）。",
-    'workbench.case.time-load.kind': "{label}的波形必须是 const / linear / trig（当前 {kind}）。",
+    'workbench.case.time-load.kind': "{label}的波形必须是 const / linear / trig / table（当前 {kind}）。",
     'workbench.case.time-load.amplitude': "{label}的幅值 a 必须是有限数（N 或 N·m）；常数 / 初值 / 简谐幅值都取它。",
     'workbench.case.time-load.period': "{label}是简谐波形，周期 b 必须是 > 0 的有限数（单位 s）；简谐时程 a·sin(2πt/b + c) 没有正周期就没有定义。",
     'workbench.case.time-load.slope': "{label}的斜率 b 必须是有限数（缺省 0）。",
@@ -730,7 +781,7 @@ export const workbenchMessages = {
     'workbench.case.spec.modal-required': "模态叠加法必须指定模态工况。",
     'workbench.case.spec.modal-missing': "模态工况 {case} 不在当前文档中。",
     'workbench.case.spec.modal-type': "工况 {case} 的类型是{type}；模态叠加法要求引用一条**模态**工况。",
-    'workbench.case.time-loads.empty': "时程工况既没有时间序列荷载也没有样式引用：没有外载就解不出时程响应。请在「时间序列荷载」里添加一条（施加点 = 构件端点），或引用一条荷载样式。",
+    'workbench.case.time-loads.empty': "时程工况既没有时间序列荷载、也没有地面运动、也没有样式引用：没有激励就解不出时程响应。请在「时间序列荷载」里添加一条（施加点 = 构件端点）、启用「地面运动」，或引用一条荷载样式。",
     'workbench.case.spec.spectrum-modal-required': "反应谱必须指定提供振型的模态工况。",
     'workbench.case.spec.spectrum-modal-type': "工况 {case} 的类型是{type}；反应谱按模态结果组合，必须引用一条**模态**工况。",
     'workbench.case.spec.damping': "模态阻尼比必须在 [0, 1) 内（例如 0.05 = 5%）。",
@@ -1650,6 +1701,57 @@ export const workbenchMessages = {
     'workbench.case.series.const': "Constant (a)", // needs-review
     'workbench.case.series.linear': "Linear (a + b·t)", // needs-review
     'workbench.case.series.trig': "Harmonic (a·sin(2πt/b + c))", // needs-review
+    'workbench.case.series.table': "Table (time–amplitude points)", // needs-review
+    'workbench.case.table.caption': "Table editor (t in s; values outside the range clamp to the end points, no linear extrapolation)", // needs-review
+    'workbench.case.table.count': "{count} points / limit {max}", // needs-review
+    'workbench.case.table.count-over': "{count} points / limit {max} (over the limit, resample first)", // needs-review
+    'workbench.case.table.empty': "No data points yet: paste CSV, import a file, or click \"Add row\" to enter points one by one.", // needs-review
+    'workbench.case.table.add-row': "+ Add row", // needs-review
+    'workbench.case.table.delete-row': "Delete row {index}", // needs-review
+    'workbench.case.table.row-index': "#{index}", // needs-review
+    'workbench.case.table.time-placeholder': "t (s)", // needs-review
+    'workbench.case.table.value-placeholder': "a", // needs-review
+    'workbench.case.table.paste-placeholder': "Paste CSV: one row per line as t,a (space / comma separated), or a alone (t is generated uniformly from dt)", // needs-review
+    'workbench.case.table.parse': "Parse and fill", // needs-review
+    'workbench.case.table.import': "Import file…", // needs-review
+    'workbench.case.table.import-hint': "Supports .csv / .txt; if parsing fails the current table is kept and the reason is shown.", // needs-review
+    'workbench.case.table.import-unreadable': "Cannot read file {name}: {error}. Is it locked or missing read permission?", // needs-review
+    'workbench.case.table.import-empty': "The imported file {name} has no data points: confirm it is text with one column (a) or two columns (t,a) per line.", // needs-review
+    'workbench.case.table.csv-empty': "No data points in the pasted text: write one amplitude a per line or two columns t,a; blank lines and lines starting with # are ignored.", // needs-review
+    'workbench.case.table.csv-columns': "CSV line {line} has {count} columns (currently {text}): each line must have 1 column (amplitude a) or 2 columns (t,a).", // needs-review
+    'workbench.case.table.csv-columns-mismatch': "CSV line {line} has {count} columns but the first line has {expected} (currently {text}): the whole table must use the same column count; mixing usually means a bad paste.", // needs-review
+    'workbench.case.table.csv-dt': "With only one amplitude column, time t is generated uniformly from the case dt (0, dt, 2dt …); the current dt={dt} is not a finite number > 0, so the time column cannot be generated. Provide two columns t,a, or a valid time step dt.", // needs-review
+    'workbench.case.table.csv-invalid-t': "CSV line {line} time {text} is not finite: t must be a parseable real number (NaN / Infinity are rejected).", // needs-review
+    'workbench.case.table.csv-invalid-a': "CSV line {line} amplitude {text} is not finite: a must be a parseable real number (NaN / Infinity are rejected).", // needs-review
+    'workbench.case.table.csv-order': "CSV line {line} time t={t} is not greater than the previous {previous}: table waveforms require strictly increasing time (no reversal or duplicates). Check for a missing header, unit or row order.", // needs-review
+    'workbench.case.table.too-few': "A table needs at least 2 data points (currently {count}): the waveform is interpolated linearly in t, so a single point cannot define change over time.", // needs-review
+    'workbench.case.table.too-many': "The table has {count} points, over the limit of {max}: resample first (e.g. downsample at a uniform dt); truncation would silently change the waveform inside the analysis window.", // needs-review
+    'workbench.case.table.row-shape': "Row {line} is not a { t, a } object: delete it and add it again.", // needs-review
+    'workbench.case.table.blank': "Row {line} is incomplete: both t and a are required (table waveforms have no blank values).", // needs-review
+    'workbench.case.table.invalid-t': "Row {line} time t={text} is not finite: t must be a parseable real number (NaN / Infinity are rejected).", // needs-review
+    'workbench.case.table.invalid-a': "Row {line} amplitude a={text} is not finite: a must be a parseable real number (NaN / Infinity are rejected).", // needs-review
+    'workbench.case.table.order': "Row {line} time t={t} is not greater than the previous {previous}: time must be strictly increasing (no reversal or duplicates).", // needs-review
+    'workbench.case.ground-motion.caption': "Ground motion (base acceleration, m/s²)", // needs-review
+    'workbench.case.ground-motion.enable': "Enable ground motion", // needs-review
+    'workbench.case.ground-motion.direction': "Direction", // needs-review
+    'workbench.case.ground-motion.waveform': "Waveform", // needs-review
+    'workbench.case.ground-motion.amplitude': "Amplitude a", // needs-review
+    'workbench.case.ground-motion.period': "Period b", // needs-review
+    'workbench.case.ground-motion.phase': "Phase c", // needs-review
+    'workbench.case.ground-motion.slope': "Slope b", // needs-review
+    'workbench.case.ground-motion.dof-list': "UX / UY / UZ", // needs-review
+    'workbench.case.ground-motion.translational-only': "Only translational directions UX / UY / UZ are supported: rotational ground motion has no engineering meaning and is rejected by both the kernel and the document layer.", // needs-review
+    'workbench.case.ground-motion.superpose': "Loads and ground motion superimpose: f_eff(t) = f_nodal(t) − M·r·a_g(t) (external force + inertia), not an either/or choice.", // needs-review
+    'workbench.case.ground-motion.density-missing': "The model has materials without a density: ground motion multiplies the mass matrix and the solve will report [INVALID_MODEL]. Add material density first (modal and time-history analyses both need it). Materials missing density: {materials}.", // needs-review
+    'workbench.case.ground-motion.density-ok': "Material density is available: ground motion applies the inertia effect as −M·r·a_g.", // needs-review
+    'workbench.case.ground-motion.dof-invalid': "Ground-motion direction {dof} is invalid: only translational directions UX / UY / UZ are supported. Rotational ground motion has no engineering meaning.", // needs-review
+    'workbench.case.ground-motion.kind-invalid': "Ground-motion waveform {kind} is invalid: it must be const / linear / trig / table.", // needs-review
+    'workbench.case.ground-motion.amplitude-invalid': "The ground-motion amplitude a must be finite, in **m/s²** (base acceleration, not N / N·m).", // needs-review
+    'workbench.case.ground-motion.period-invalid': "The ground motion is harmonic, so the period b must be a finite number > 0 (unit s); it is undefined without a positive period.", // needs-review
+    'workbench.case.ground-motion.slope-invalid': "The ground-motion slope b must be finite (default 0).", // needs-review
+    'workbench.case.ground-motion.phase-invalid': "The ground-motion phase c must be finite (unit rad).", // needs-review
+    'workbench.case.ground-motion.not-object': "Ground motion must be an object ({ dof, kind, a / points }); the current value cannot be interpreted, so the UI treats it as not enabled.", // needs-review
+    'workbench.case.ground-motion.unknown-dof': "{dof} (unrecognized)", // needs-review
     'workbench.case.continue.linear-static': "A linear-static case starts from the zero state, so continuation is meaningless (ADR-0024 §3). To express \"construct first, load later\", use a continuation chain of nonlinear-static or nonlinear direct-integration time-history cases.", // needs-review
     'workbench.case.continue.linear-time-history': "A linear time-history case starts from the zero state; continuation is forbidden (ADR-0024 §3). To inherit the predecessor state, change \"Linearity\" to nonlinear (FNA for mode superposition).", // needs-review
     'workbench.case.continue.unsupported': "{label} has no \"continue from another case's end state\" semantics; only nonlinear-static and nonlinear direct-integration time-history cases can continue (ADR-0024 §3).", // needs-review
@@ -1665,7 +1767,7 @@ export const workbenchMessages = {
     'workbench.case.time-load.member-missing': "The target member #{member} of {label} is not in the current document; available: {available}.", // needs-review
     'workbench.case.time-load.end': "The member end of {label} must be i or j.", // needs-review
     'workbench.case.time-load.direction': "The direction of {label} must be an integer 0–5 (UX/UY/UZ/RX/RY/RZ).", // needs-review
-    'workbench.case.time-load.kind': "The waveform of {label} must be const / linear / trig (currently {kind}).", // needs-review
+    'workbench.case.time-load.kind': "The waveform of {label} must be const / linear / trig / table (currently {kind}).", // needs-review
     'workbench.case.time-load.amplitude': "The amplitude a of {label} must be finite (N or N·m); it is used as the constant value / initial value / harmonic amplitude.", // needs-review
     'workbench.case.time-load.period': "{label} is harmonic, so the period b must be a finite number > 0 (unit s); a·sin(2πt/b + c) is undefined without a positive period.", // needs-review
     'workbench.case.time-load.slope': "The slope b of {label} must be finite (default 0).", // needs-review
@@ -1706,7 +1808,7 @@ export const workbenchMessages = {
     'workbench.case.spec.modal-required': "The mode-superposition method must name a modal case.", // needs-review
     'workbench.case.spec.modal-missing': "Modal case {case} is not in the current document.", // needs-review
     'workbench.case.spec.modal-type': "Case {case} has type {type}; mode superposition requires a **modal** case.", // needs-review
-    'workbench.case.time-loads.empty': "The time-history case has neither time-series loads nor pattern references: without external loads no time-history response can be solved. Add one under \"Time-series loads\" (load point = member end) or reference a load pattern.", // needs-review
+    'workbench.case.time-loads.empty': "The time-history case has no time-series loads, no ground motion and no pattern references: without excitation no time-history response can be solved. Add one under \"Time-series loads\" (load point = member end), enable \"Ground motion\", or reference a load pattern.", // needs-review
     'workbench.case.spec.spectrum-modal-required': "The response spectrum must name the modal case that provides the mode shapes.", // needs-review
     'workbench.case.spec.spectrum-modal-type': "Case {case} has type {type}; the response spectrum combines modal results and must reference a **modal** case.", // needs-review
     'workbench.case.spec.damping': "The modal damping ratio must be within [0, 1) (e.g. 0.05 = 5%).", // needs-review
