@@ -3506,6 +3506,18 @@ test('变截面（linear 同形状）：按 taperSegments 细分，每段取段�
   }
 })
 
+test('变截面：端部释放只落第一段 i 端与最后一段 j 端，中间段刚接', () => {
+  const result = deriveAnalysisModel(
+    taperedCantilever({ taperSegments: 4, releases: { i: ['ry', 'rz'], j: ['ux'] } }),
+  )
+  assert.equal(result.model.elements.length, 4)
+  const releases = result.model.elements.map((element) => element.releases)
+  assert.deepEqual(releases[0], { i: ['ry', 'rz'] }, '构件 i 端只属于第一段')
+  assert.deepEqual(releases[3], { j: ['ux'] }, '构件 j 端只属于最后一段')
+  assert.equal(releases[1], undefined, '中间段两端刚接')
+  assert.equal(releases[2], undefined, '中间段两端刚接')
+})
+
 test('变截面：缺省 taperSegments = 4；显式 sectionId 与 taper 并存时以 taper 为准', () => {
   // 同时给 sectionId（常截面）也不影响：taper 优先，派生不读 sectionId。
   const result = deriveAnalysisModel(taperedCantilever({ sectionId: 12 }))

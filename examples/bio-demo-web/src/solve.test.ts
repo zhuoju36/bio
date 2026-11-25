@@ -322,6 +322,43 @@ test('求解：elementEndDisplacements 转成普通数组（12/单元、CSR 与 
   assert.equal(offsets[offsets.length - 1], solved.elementEndDisplacements!.values.length)
 })
 
+test('求解：组合结果同样序列化 elementEndDisplacements（有释放模型合成后下发）', async () => {
+  const values = [0.1, 0.2, -0.3, 0.01, 0.02, 0.03, -0.4, 0.5, -0.6, 0.04, 0.05, 0.06]
+  const run = sampleRun()
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => ({
+      ...run,
+      result: {
+        ...run.result,
+        combinations: {
+          基本组合: {
+            ...caseResultOf(run.result, '恒载')!,
+            elementEndDisplacements: {
+              values: Float64Array.from(values),
+              offsets: Uint32Array.from([0, 12]),
+              elementIds: Uint32Array.from([7]),
+              bases: ['local'] as const,
+              types: ['frame3d'] as const,
+            },
+          },
+        },
+      },
+    }),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const combined = response.cases.find((solved) => solved.name === '基本组合')
+  assert.ok(combined, '组合结果应按名字出现在 cases 里')
+  assert.deepEqual(combined.elementEndDisplacements, {
+    values,
+    offsets: [0, 12],
+    elementIds: [7],
+    bases: ['local'],
+    types: ['frame3d'],
+  })
+})
+
 test('求解：没有端位移时 elementEndDisplacements 缺省（无释放 / 旧产物都不补空表）', async () => {
   const service = fakeAnalysisService({
     open: () => {},
