@@ -31,7 +31,7 @@
  */
 import { t } from './i18n.js'
 import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
-import { RESULT_GROUP_DEFORMATION, RESULT_TAB, resultViewTitle } from './view-commands.js'
+import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
 /** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
 export const MODE_RESULT_VIEW = 'mode'
@@ -106,12 +106,14 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   /**
    * 「振型」视图按钮。
    *
-   * 标题用函数：`✓ 振型` 由**当前** `store.resultView` 决定，注册器按解析后的
-   * 文本判断是否需要重注册（与其它结果视图同一套）。
+   * 标题是**纯名称**（`振型`）；勾选态由 `checked()` 现读 `store.resultView`，
+   * bio-ui 用恒定 1em 的勾选槽显示 ✓——不写进标题，切视图不会改变按钮宽度。
+   * 注册器只在标题变化时重注册；勾选变化只调 `refresh()` 就地换槽。
    */
   const view = {
     id: MODE_VIEW_COMMAND_ID,
-    title: () => resultViewTitle(t('struct.result.modeShape'), MODE_RESULT_VIEW, store.resultView),
+    title: () => t('struct.result.modeShape'),
+    checked: () => store.resultView === MODE_RESULT_VIEW,
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
     groupLabel: MODE_COMMAND_GROUP_LABEL,

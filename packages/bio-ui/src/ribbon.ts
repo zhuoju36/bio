@@ -112,6 +112,22 @@ export interface RibbonCommand {
    * "注销 + 用新标题重注册"来换文字——那会在点击瞬间重建按钮、丢焦点。
    */
   readonly title: string | (() => string)
+  /**
+   * 勾选态（可选）。声明后按钮里**恒定**有一个勾选槽
+   * `<span class="bio-ribbon-check" aria-hidden="true">`，槽宽固定 `1em`：
+   * 勾选只改槽内文字（`✓` / 空串），**不改按钮宽度**，整组按钮不会随点击位移。
+   *
+   * 为什么不再把 `✓ ` 写进标题：标题参与按钮尺寸计算，小按钮宽度自适应，
+   * 加/去前缀会让按钮变宽变窄、整组按钮跟着移位（结果视图最明显）。勾选态是
+   * 状态而不是文案，应该由独立的、占位恒定的槽表达。
+   *
+   * 只对普通按钮生效：下拉命令的文字是"选中值"，勾选槽会与它冲突，声明了也
+   * 忽略（注册时告警一次）。
+   *
+   * 求值失败（抛错/返回非布尔）**不拖垮功能区**：按未勾选渲染并告警一次，
+   * 与 `enabled()` 的降级一致。`refresh()` 会重新求值。
+   */
+  readonly checked?: () => boolean
   /** 所属选项卡，例如 `model` | `define` | `load` | `analysis` | `result` | `view` | `tools`。 */
   readonly tab: string
   /**
@@ -325,6 +341,16 @@ interface CommandEntry {
   readonly id: string
   /** 按钮文字节点；`refresh()` 直接改它，不靠 querySelector。 */
   label: HTMLElement | null
+  /**
+   * 勾选槽节点；`null` = 命令没有声明 `checked`（或这是下拉命令）时**不渲染**。
+   *
+   * 槽与标签分开保存：`refresh()` 只改这两个节点的文字，绝不重建按钮。
+   */
+  check: HTMLElement | null
+  /** 勾选态来源；`undefined` = 不渲染勾选槽。 */
+  readonly checkedSource: (() => boolean) | undefined
+  /** 勾选态求值失败是否已告警（同一个命令只告警一次，不随 refresh 刷屏）。 */
+  checkedWarned: boolean
   /** 解析后的选项卡 id；选项卡被注销时会被改到最后一个选项卡。 */
   tab: string
   /** 分组稳定 id（分组键；不随语言变化）。 */
@@ -445,6 +471,43 @@ function resolveTitle(command: RibbonCommand, id: string, warn: (m: string) => v
     warn(t('bio-ui.ribbon.5', { p0: String(id), p1: String(describeError(error)) }))
   }
   return id
+}
+
+/**
+ * 求值一条命令的勾选态。
+ *
+ * 与 `resolveTitle` 的降级不同：**注册时不探**（标题函数抛错该拒注册，勾选态
+ * 只是装饰，不能让一条命令因为状态函数坏了就整个注册失败）。求值时抛错或返回
+ * 非布尔一律按"未勾选"渲染，并**只告警一次**——否则每次 refresh 都刷一条。
+ */
+function resolveChecked(entry: CommandEntry, warn: (message: string) => void): boolean {
+  const source = entry.checkedSource
+  if (source === undefined) return false
+  try {
+    const value: unknown = source()
+    if (typeof value === 'boolean') return value
+    if (!entry.checkedWarned) {
+      entry.checkedWarned = true
+      warn(t('bio-ui.ribbon.76', { p0: String(entry.id) }))
+    }
+    return false
+  } catch (error) {
+    if (!entry.checkedWarned) {
+      entry.checkedWarned = true
+      warn(
+        t('bio-ui.ribbon.75', {
+          p0: String(entry.id),
+          p1: String(describeError(error)),
+        }),
+      )
+    }
+    return false
+  }
+}
+
+/** 勾选槽里的文字：勾选显示 `✓`，未勾选为空串（槽本身的宽度不变）。 */
+function checkedMark(entry: CommandEntry, warn: (message: string) => void): string {
+  return resolveChecked(entry, warn) ? '✓' : ''
 }
 
 /**
@@ -1209,7 +1272,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     button.setAttribute('aria-expanded', 'false')
 
     const label = doc.createElement('span')
-    label.className = 'bio-shell-ribbon-title'
+    label.className = 'bio-shell-ribbon-title bio-ribbon-label'
 
     const caret = doc.createElement('span')
     caret.className = 'bio-shell-ribbon-caret'
@@ -1326,11 +1389,24 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
 
     const title = doc.createElement('span')
-    title.className = 'bio-shell-ribbon-title'
+    // `bio-ribbon-label` 是勾选槽契约里的标签钩子；`bio-shell-ribbon-title`
+    // 是既有样式/插件查询用的类名，两者都保留（改类名会打断 CSS 与插件）。
+    title.className = 'bio-shell-ribbon-title bio-ribbon-label'
     title.textContent = resolveTitle(command, entry.id, warn)
 
     entry.label = title
-    button.append(icon, title)
+    if (entry.checkedSource === undefined) {
+      button.append(icon, title)
+    } else {
+      // 勾选槽：声明了 checked 才渲染。槽宽固定（见 RIBBON_STYLES），所以
+      // ✓/空串互换不会改变按钮宽度——这正是"点击不让整组按钮位移"的关键。
+      const check = doc.createElement('span')
+      check.className = 'bio-ribbon-check'
+      check.setAttribute('aria-hidden', 'true')
+      check.textContent = checkedMark(entry, warn)
+      entry.check = check
+      button.append(icon, check, title)
+    }
     button.addEventListener('click', () => handleClick(entry))
     applyButtonState(entry, button)
     return button
@@ -1366,6 +1442,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     for (const entry of commands.values()) {
       if (entry.dropdown !== null) closeDropdown(entry, false)
       entry.button = null
+      entry.label = null
+      entry.check = null
       entry.dropdown = null
     }
     // 分组节点也是重建的：旧登记一并作废，refresh() 不能再去改已摘掉的节点。
@@ -1561,6 +1639,21 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     // 等用户点开菜单才 TypeError 太晚，而且那时界面里已经有一个假按钮。
     const dropdownSpec = readDropdownSpec(command, warn)
 
+    // 勾选态：**不探一次**（与 title/groupLabel 的 fail-fast 相反）。勾选只是
+    // 状态装饰，函数坏了应该降级为"未勾选"并告警，而不是让整条 Ribbon 起不来。
+    // 下拉命令不支持：它的文字是选中值，槽会与选中值抢位置。
+    let checkedSource: (() => boolean) | undefined
+    const rawChecked: unknown = command.checked
+    if (rawChecked !== undefined) {
+      if (typeof rawChecked !== 'function') {
+        warn(t('bio-ui.ribbon.76', { p0: String(id) }))
+      } else if (dropdownSpec !== null) {
+        warn(t('bio-ui.ribbon.77', { p0: String(id) }))
+      } else {
+        checkedSource = rawChecked as () => boolean
+      }
+    }
+
     // 未知选项卡不静默丢弃：告警后放到最后一个选项卡，命令仍然可见可排查
     const requested = typeof command.tab === 'string' ? command.tab.trim() : ''
     let tabId: string | null = tabs.some((tab) => tab.id === requested) ? requested : null
@@ -1604,6 +1697,9 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       dropdownSpec,
       id,
       label: null,
+      check: null,
+      checkedSource,
+      checkedWarned: false,
       tab: tabId,
       group,
       groupLabelSource,
@@ -1719,11 +1815,17 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       }
       const button = entry.button
       if (button === null) continue
-      // 动态标题（"✓ 显示荷载"、"显示模式：点线"）在这里生效：
-      // 只在文字真的变了才写 DOM，避免每次 refresh 都触发布局。
-      const label = entry.label
+      // 动态标题（"显示模式：点线"）与勾选槽都在这里生效：只在文字真的变了
+      // 才写 DOM，避免每次 refresh 都触发布局。**不重建按钮**——勾选只改槽内
+      // 文字，槽宽恒定，按钮宽度不变。
       const next = resolveTitle(entry.command, entry.id, warn)
+      const label = entry.label
       if (label !== null && label.textContent !== next) label.textContent = next
+      const check = entry.check
+      if (check !== null) {
+        const mark = checkedMark(entry, warn)
+        if (check.textContent !== mark) check.textContent = mark
+      }
       applyButtonState(entry, button)
     }
   }
@@ -2019,6 +2121,9 @@ export const RIBBON_STYLES = `
   flex-direction: column;
   gap: 4px;
   padding: 2px;
+  /* 大按钮的勾选槽绝对定位到左上角（见 .bio-ribbon-check）：56×70 的空间
+   * 已经被"图标 22 + 间隙 + 文字"占满，再加一行会把标签挤出按钮。 */
+  position: relative;
 }
 
 .bio-shell-ribbon-button.is-large .bio-shell-ribbon-icon {
@@ -2055,6 +2160,32 @@ export const RIBBON_STYLES = `
 
 .bio-shell-ribbon-button.is-small .bio-shell-ribbon-title {
   font-size: 12px;
+  line-height: 1;
+}
+
+/* 勾选槽：**恒定占位**，✓/空串只换文字、不换宽度。
+ *
+ * 宽度必须是 1em（不是内容宽度、不是 0）：小按钮宽度自适应，槽宽一旦随
+ * 勾选态变化，点击就会让本按钮甚至整组按钮位移——这正是本次修复要消灭的问题。
+ * 槽放在图标与文字之间，与原先“✓ 前缀在文字前”的视觉顺序一致。 */
+.bio-ribbon-check {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1em;
+  text-align: center;
+  color: var(--bio-ribbon-accent);
+}
+
+/* 大按钮（56×70）没有多余的高度：勾选槽改为绝对定位的左上角角标。
+ * 绝对定位不参与 flex 排版，标签的 max-width: 52px 预算不会被压缩，
+ * 因此不会出现“弯矩…”那种截断。 */
+.bio-shell-ribbon-button.is-large .bio-ribbon-check {
+  position: absolute;
+  top: 2px;
+  left: 3px;
+  height: 1em;
   line-height: 1;
 }
 

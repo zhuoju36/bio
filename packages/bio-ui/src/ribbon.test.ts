@@ -1048,23 +1048,133 @@ test('功能区：同组小按钮保持注册顺序（列由 CSS 填充，测试
 
 test('功能区：标题可以是函数，refresh() 重新求值并更新文字（不重建按钮）', () => {
   const harness = createHarness()
-  let checked = false
+  let mode = '点线'
   harness.ribbon.registerCommand({
-    id: 'p.loads',
-    title: () => (checked ? '✓ 显示荷载' : '显示荷载'),
+    id: 'p.display',
+    title: () => `显示模式：${mode}`,
     tab: 'model',
     group: '显示',
   })
-  const button = commandButton(harness.root, 'p.loads')
+  const button = commandButton(harness.root, 'p.display')
   assert.ok(button !== undefined)
-  assert.equal(button.textContent?.includes('显示荷载'), true)
-  assert.equal(button.textContent?.includes('✓'), false)
+  assert.equal(button.textContent?.includes('显示模式：点线'), true)
 
-  checked = true
+  mode = '实体'
   harness.ribbon.refresh()
-  assert.equal(button.textContent?.includes('✓ 显示荷载'), true)
+  assert.equal(button.textContent?.includes('显示模式：实体'), true)
   // 同一个 DOM 节点：refresh 不该重建按钮（否则点击瞬间丢焦点）
-  assert.equal(commandButton(harness.root, 'p.loads'), button)
+  assert.equal(commandButton(harness.root, 'p.display'), button)
+})
+
+test('功能区：声明 checked 的命令有恒定勾选槽 —— 未勾选空串、勾选 ✓，宽度只由槽的 1em 决定', () => {
+  const harness = createHarness()
+  let active = false
+  harness.ribbon.registerCommand({
+    id: 'p.toggle',
+    title: '显示荷载',
+    checked: () => active,
+    tab: 'model',
+    group: '显示',
+  })
+  const button = commandButton(harness.root, 'p.toggle')
+  assert.ok(button !== undefined)
+  const check = byClassOne(button, 'bio-ribbon-check')
+  assert.ok(check !== undefined, '声明 checked 的命令必须有勾选槽')
+  assert.equal(check.getAttribute('aria-hidden'), 'true')
+  assert.equal(check.textContent, '', '未勾选时槽文本必须是空串（不是省略槽）')
+  assert.equal(byClassOne(button, 'bio-ribbon-label')?.textContent, '显示荷载')
+  // 槽恒定占位：宽度是 1em（与内容无关），所以 ✓/空串互换不改变按钮宽度。
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check \{[^}]*width:\s*1em/)
+  assert.match(RIBBON_STYLES, /\.bio-ribbon-check \{[^}]*text-align:\s*center/)
+  // 大按钮（56×70）把槽绝对定位成左上角标，避免额外一行挤压标签。
+  assert.match(
+    RIBBON_STYLES,
+    /\.bio-shell-ribbon-button\.is-large \.bio-ribbon-check \{[^}]*position:\s*absolute/,
+  )
+
+  active = true
+  harness.ribbon.refresh()
+  assert.equal(check.textContent, '✓')
+  assert.equal(button.textContent?.includes('显示荷载'), true)
+  // 标签节点与按钮节点都不重建，勾选只换槽里的一个字。
+  assert.equal(byClassOne(button, 'bio-ribbon-label')?.textContent, '显示荷载')
+  assert.equal(commandButton(harness.root, 'p.toggle'), button)
+
+  active = false
+  harness.ribbon.refresh()
+  assert.equal(check.textContent, '', '取消勾选必须把槽清空，而不是删掉槽')
+})
+
+test('功能区：未声明 checked 的命令没有勾选槽，渲染与从前一致（图标 + 文字两个节点）', () => {
+  const harness = createHarness()
+  harness.ribbon.registerCommand({
+    id: 'p.plain',
+    title: '显示荷载',
+    tab: 'model',
+    group: '显示',
+  })
+  const button = commandButton(harness.root, 'p.plain')
+  assert.ok(button !== undefined)
+  assert.equal(byClassOne(button, 'bio-ribbon-check'), undefined)
+  assert.equal(button.childNodes.length, 2, '只有图标 + 标签，不多一个占位槽')
+})
+
+test('功能区：refresh() 同时更新标签与勾选槽，且不重建按钮', () => {
+  const harness = createHarness()
+  let label = '显示荷载'
+  let active = false
+  harness.ribbon.registerCommand({
+    id: 'p.both',
+    title: () => label,
+    checked: () => active,
+    tab: 'model',
+    group: '显示',
+  })
+  const button = commandButton(harness.root, 'p.both')
+  assert.ok(button !== undefined)
+  const check = byClassOne(button, 'bio-ribbon-check')
+  assert.ok(check !== undefined)
+
+  label = '隐藏荷载'
+  active = true
+  harness.ribbon.refresh()
+  assert.equal(byClassOne(button, 'bio-ribbon-label')?.textContent, '隐藏荷载')
+  assert.equal(check.textContent, '✓')
+  assert.equal(commandButton(harness.root, 'p.both'), button)
+})
+
+test('功能区：checked() 抛错 → 按未勾选渲染并只告警一次（不拖垮整条 Ribbon）', () => {
+  const harness = createHarness()
+  let broken = false
+  harness.ribbon.registerCommand({
+    id: 'p.checked-boom',
+    title: '显示荷载',
+    checked: () => {
+      if (broken) throw new Error('checked boom')
+      return true
+    },
+    tab: 'model',
+    group: '显示',
+  })
+  const button = commandButton(harness.root, 'p.checked-boom')
+  assert.ok(button !== undefined)
+  const check = byClassOne(button, 'bio-ribbon-check')
+  assert.ok(check !== undefined)
+  assert.equal(check.textContent, '✓')
+
+  broken = true
+  harness.ribbon.refresh()
+  assert.equal(check.textContent, '', '求值失败按未勾选渲染，按钮仍在')
+  const warningsBefore = harness.warnings.filter((message) => message.includes('checked() 抛错')).length
+  assert.equal(warningsBefore, 1)
+
+  harness.ribbon.refresh()
+  assert.equal(
+    harness.warnings.filter((message) => message.includes('checked() 抛错')).length,
+    1,
+    '同一个命令的 checked 错误只告警一次',
+  )
+  assert.equal(commandButton(harness.root, 'p.checked-boom'), button, '坏 checked 不能让按钮消失')
 })
 
 test('功能区：标题函数在注册时抛错 → 直接拒绝注册（fail fast）', () => {

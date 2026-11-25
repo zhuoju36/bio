@@ -4,7 +4,7 @@
  * | 页 | 命令 | 行为 |
  * |---|---|---|
  * | 视图 | `struct.view.*` ×10 | 显示模式 / 4 个图层开关 / 3 个相机预设 / 缩放 / 工作平面 |
- * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `✓ 弯矩 M_z`；`none` = 只看原始模型 |
+ * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选；`none` = 只看原始模型 |
  * | 结果 | `struct.result.table` | 请求底栏切到「结果表」；宿主没入口就明确提示 |
  * | 结果 | `struct.result.report` | **占位**（`planned: '后续阶段'`） |
  *
@@ -19,16 +19,21 @@
  * ## 状态怎么显示
  *
  * 勾选态**不能用 `enabled`** 表达——`enabled: false` 在 bio-ui 里是"禁用"，
- * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为功能坏了。这里的做法是：
+ * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为功能坏了。
+ *
+ * 勾选态也**不再写进标题**（`✓ ` 前缀会让自适应宽度的小按钮变宽，点击时整组
+ * 按钮一起位移）：bio-ui 的 `checked()` 契约给按钮一个恒定的 `1em` 勾选槽，
+ * 勾选只换槽内文字，按钮宽度不变。所以本模块的命令都写成"纯标题 + checked"：
  *
  *  - `display-mode`：标题直接写当前状态 `显示模式：点线` / `显示模式：实体`；
- *  - 4 个图层开关：勾选时标题加 `✓ ` 前缀，例如 `✓ 显示荷载`；
- *  - 结果视图：当前视图标题加 `✓ ` 前缀，例如 `✓ 弯矩 M_z`（无结果也允许切换）；
+ *  - 4 个图层开关：标题是纯名称 `显示荷载`，勾选态由 `checked: () => store.show*`；
+ *  - 结果视图：标题是纯名称 `弯矩 M_z`，勾选态由 `checked: () => store.resultView === view`；
  *  - `work-plane`：标题直接写当前平面 `工作平面：世界 XY（Z = 3.000）`
  *    （画布上方的工具条/下拉已删除，Ribbon 是唯一的状态出口）。
  *
  * 标题用**函数**时 `refresh()` 直接重新求值；用字符串时是注册时快照。注册器
- * 统一按"解析后的标题文本"比较，只有真的变了才注销重注册。
+ * 统一按"解析后的标题文本"比较，标题变了才注销重注册；**只有勾选态变化时
+ * 不重注册**——它调用 `ribbon.refresh()`，让功能区就地更新勾选槽。
  *
  * ## 快捷键
  *
@@ -110,11 +115,6 @@ export function displayModeTitle(mode) {
   return t('struct.display.title', { mode: displayModeLabel(mode) })
 }
 
-/** 勾选态标题：`✓ ` 前缀表示当前已开启（不是禁用）。 */
-export function checkedTitle(label, checked) {
-  return checked ? `✓ ${label}` : label
-}
-
 /**
  * 工作平面的按钮标题：**直接写当前平面**，例 `工作平面：世界 XY（Z = 3.000）`。
  *
@@ -179,11 +179,13 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    * 图层开关的公共壳子。
    *
    * 每次 `run` 都从 store 现读当前值再取反（不缓存注册时的快照），否则连点
-   * 两次会得到同一个值——那正是"勾选态靠缓存"的经典 bug。
+   * 两次会得到同一个值——那正是"勾选态靠缓存"的经典 bug。标题保持纯名称，
+   * 勾选态由 `checked` 现读同一个字段：槽位恒定占位，开关不会改变按钮宽度。
    */
   const toggle = ({ id, labelKey, noun, icon, order, read, write }) => ({
     id,
-    title: () => checkedTitle(t(labelKey), read() === true),
+    title: () => t(labelKey),
+    checked: () => read() === true,
     tab: VIEW_TAB,
     group: 'display',
     groupLabel: () => t('struct.group.display'),
@@ -504,11 +506,6 @@ export function requestResultView(component, target = globalThis) {
   return detail.handled === true
 }
 
-/** 结果视图的勾选态标题：`✓ 弯矩 M_z`（`✓ ` 前缀 = 当前视图，不是禁用）。 */
-export function resultViewTitle(label, view, currentView) {
-  return view === currentView ? `✓ ${label}` : label
-}
-
 /**
  * 请求把底栏切到某个标签。
  *
@@ -551,20 +548,20 @@ export function createResultCommands({ store, report = () => {}, target = global
   }
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(
-    ({ id, view, label, titleKey, group, groupLabel, order, icon }) => ({
+    ({ id, view, titleKey, group, groupLabel, order, icon }) => ({
       id,
-      // 小按钮（图标 + 文字横排，宽度自适应）：标题像 `✓ 弯矩 M_y` 有 7 个字符，
-      // 大按钮固定 56px 宽 + 标题 max-width 52px 会截成 `✓ 弯矩…`。实测过。
+      // 小按钮（图标 + 文字横排，宽度自适应）：标题保持纯名称，不再拼 `✓ `
+      // 前缀——`✓` 由 bio-ui 的恒定 1em 勾选槽表达，切视图时按钮宽度不变。
       size: 'small',
-      // 函数标题：`refresh()` 会在结果视图 / 语言变化后重新求值。
-      title: () => resultViewTitle(t(titleKey), view, store.resultView),
+      // 函数标题：`refresh()` 会在语言变化后重新求值。
+      title: () => t(titleKey),
+      // 勾选态现读 store（当前视图 = 勾选），不缓存注册时的快照。
+      checked: () => store.resultView === view,
       tab: RESULT_TAB,
       group,
       groupLabel,
       order,
       icon,
-      // 切视图只动 ✓ 前缀：就地改 label，不重注册（否则每次切换整条 Ribbon 重建）。
-      refreshInPlace: true,
       run() {
         // 无结果也允许切：视口显示"暂无结果"，模型与荷载仍可查看。
         store.setResultView(view)
@@ -618,17 +615,21 @@ export function createResultCommands({ store, report = () => {}, target = global
 }
 
 /**
- * 把 10 条视图命令注册进功能区，并在显示偏好变化时**重注册改过标题的那几条**。
+ * 把命令注册进功能区，只在**标题真的变了**时重注册。
  *
  * 为什么需要单独一个注册器：
  *
- *  - 标题是注册时快照的（见文件头），勾选态/显示模式变了必须重新注册；
+ *  - `registerRibbonCommand()` 会重建整条功能区（实测 60–90 ms），标题会随
+ *    显示模式/工作平面变化的命令必须换标题，但没变的命令不该跟着重建；
+ *  - 勾选态**不是标题**：命令声明 `checked()` 后，勾选变化只调用
+ *    `api.shell.ribbon.refresh()`，由功能区就地更新恒定 1em 的勾选槽——
+ *    既不重注册按钮，也不会改变按钮宽度/位置；
  *  - 同 id 的骨架占位会抛错。本分支不能改 `examples/**`，所以这里 try/catch：
  *    注册失败的命令记进 `blocked`，**每个 id 只告警一次**，避免每次 store 变化
  *    都刷一条同样的错误；合并主分支删掉占位后自然恢复。
  *
- * 通用版本（`createRibbonCommandRegistrar`）也供「结果」页使用：两页共用
- * "标题变了才重注册 + 同 id 占位只告警一次"这套逻辑。
+ * 通用版本（`createRibbonCommandRegistrar`）也供「结果」页 /「建模」页使用：
+ * 三处共用"标题变了才重注册 + 勾选变化只 refresh + 同 id 占位只告警一次"。
  *
  * @param {{
  *   api: {registerRibbonCommand: (command: object) => () => void},
@@ -638,40 +639,6 @@ export function createResultCommands({ store, report = () => {}, target = global
  * }} options
  * @returns {{sync: () => void, dispose: () => void}}
  */
-/**
- * 标题变了但命令本身没变时，**直接改已注册按钮的文字**，不重注册。
- *
- * `bio-ui` 的 `registerCommand()` 会 `renderAll()` 整条功能区：结果页 9 条命令
- * 里每次切视图只有两条标题变化（旧视图去掉 ✓、新视图加上 ✓），却要重建
- * 全部按钮（实测 60–90 ms，831/2250 构件时与几何重建同一量级）。按钮上有
- * `data-command` 标记，可以直接定位到 label。
- *
- * 只在**真实 DOM** 存在时启用；Node 单测（假 api、无 document）仍走重注册，
- * 原有注册器语义与断言不变。`refreshInPlace` 是命令自己的选择，不是全局
- * 行为——需要重排/换图标/换可用性的命令不要打开它。
- *
- * @param {string} id 命令 id
- * @param {string} title 新的标题文本
- * @returns {boolean} 是否真的找到了按钮并写入
- */
-function updateRegisteredTitle(id, title) {
-  const doc = globalThis.document
-  if (doc === null || doc === undefined || typeof doc.querySelector !== 'function') return false
-  let button = null
-  try {
-    button = doc.querySelector(`button[data-command="${id}"]`)
-  } catch {
-    return false
-  }
-  if (button === null || typeof button.querySelector !== 'function') return false
-  const label = button.querySelector('.bio-shell-ribbon-title')
-  if (label !== null && label.textContent !== title) label.textContent = title
-  // 无图标命令的图标位是首字符：标题变了首字符也可能变，一起更新。
-  const iconText = button.querySelector('.bio-shell-ribbon-icon-text')
-  if (iconText !== null && title !== '') iconText.textContent = title.slice(0, 1)
-  return label !== null
-}
-
 export function createRibbonCommandRegistrar({
   api,
   commands,
@@ -689,6 +656,8 @@ export function createRibbonCommandRegistrar({
   const disposers = new Map()
   /** id → 注册时的**标题文本**；标题没变就不用重注册。 */
   const titles = new Map()
+  /** id → 最近一次看到的勾选态签名（'none' / '1' / '0'）。 */
+  const checkedStates = new Map()
   /** 因同 id 占位而注册失败的 id；不再重试，避免无意义地反复抛错。 */
   const blocked = new Set()
 
@@ -706,22 +675,48 @@ export function createRibbonCommandRegistrar({
     return ''
   }
 
+  /**
+   * 勾选态签名：`'none'` = 没声明 checked；`'1'` / `'0'` = 勾选 / 未勾选。
+   *
+   * 只用来判断"要不要 refresh"，**不参与重注册判断**。求值抛错按未勾选
+   * （与 bio-ui 的降级一致），不让一个坏 checked 打断整个 sync。
+   */
+  const checkedKeyOf = (command) => {
+    if (typeof command.checked !== 'function') return 'none'
+    try {
+      return command.checked() === true ? '1' : '0'
+    } catch {
+      return '0'
+    }
+  }
+
+  /** 勾选态变了但标题没变：让功能区就地改勾选槽，绝不重建按钮。 */
+  const refreshRibbon = () => {
+    try {
+      api.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      warn(
+        `[bio-plugin-struct] 刷新功能区失败：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+
   const sync = () => {
     const list = commands()
     const failed = []
+    /** 有没有命令的勾选态变了（汇总后只 refresh 一次，不按命令刷屏）。 */
+    let checkedChanged = false
     for (const command of list) {
       if (blocked.has(command.id)) continue
       const title = titleOf(command)
-      if (disposers.has(command.id) && titles.get(command.id) === title) continue
+      const checked = checkedKeyOf(command)
 
-      // 只有标题变化、且命令自己声明可以就地更新时，直接改已注册按钮的文字；
-      // 这样不会触发 `renderAll()` 重建整条功能区（见 updateRegisteredTitle）。
-      if (
-        disposers.has(command.id) &&
-        command.refreshInPlace === true &&
-        updateRegisteredTitle(command.id, title)
-      ) {
-        titles.set(command.id, title)
+      // 标题没变：按钮不能重建。只有勾选态变化时标记 refresh，让功能区
+      // 就地换槽内文字（槽宽恒定，按钮宽度不变）。
+      if (disposers.has(command.id) && titles.get(command.id) === title) {
+        const previous = checkedStates.get(command.id)
+        checkedStates.set(command.id, checked)
+        if (previous !== undefined && previous !== checked) checkedChanged = true
         continue
       }
 
@@ -732,12 +727,16 @@ export function createRibbonCommandRegistrar({
       try {
         disposers.set(command.id, api.registerRibbonCommand(command))
         titles.set(command.id, title)
+        checkedStates.set(command.id, checked)
       } catch (error) {
         blocked.add(command.id)
         titles.delete(command.id)
+        checkedStates.delete(command.id)
         failed.push({ id: command.id, error })
       }
     }
+
+    if (checkedChanged) refreshRibbon()
 
     if (failed.length > 0) {
       const first = failed[0]
@@ -755,6 +754,7 @@ export function createRibbonCommandRegistrar({
     for (const unregister of disposers.values()) unregister()
     disposers.clear()
     titles.clear()
+    checkedStates.clear()
     blocked.clear()
   }
 

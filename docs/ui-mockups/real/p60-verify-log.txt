@@ -1,0 +1,200 @@
+打开演示：http://127.0.0.1:5187/
+PASS 已切到 result 页
+PASS 结果页 10 个结果视图按钮都在（9 视图 + 振型）：struct.result.none | struct.result.deformation | struct.result.mode | struct.result.mode-order | struct.result.moment-my | struct.result.moment-mz | struct.result.shear-y | struct.result.shear-z | struct.result.axial | struct.result.torsion | struct.result.stress | struct.result.table | struct.result.report | struct.result.case
+PASS 按钮存在且可点击：struct.result.none
+  结果视图 struct.result.none：宽 98.50 → 98.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.none 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.none 点击前后按钮组总宽不变：0.00px
+PASS struct.result.none 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.none 点击后勾选槽显示 ✓："✓"
+PASS struct.result.none 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.none 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.none 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.none 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.deformation
+  结果视图 struct.result.deformation：宽 98.50 → 98.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.deformation 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.deformation 点击前后按钮组总宽不变：0.00px
+PASS struct.result.deformation 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.deformation 点击后勾选槽显示 ✓："✓"
+PASS struct.result.deformation 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.deformation 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.deformation 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.deformation 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.moment-my
+  结果视图 struct.result.moment-my：宽 100.52 → 100.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.moment-my 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.moment-my 点击前后按钮组总宽不变：0.00px
+PASS struct.result.moment-my 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.moment-my 点击后勾选槽显示 ✓："✓"
+PASS struct.result.moment-my 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.moment-my 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.moment-my 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.moment-my 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.moment-mz
+  结果视图 struct.result.moment-mz：宽 100.52 → 100.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.moment-mz 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.moment-mz 点击前后按钮组总宽不变：0.00px
+PASS struct.result.moment-mz 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.moment-mz 点击后勾选槽显示 ✓："✓"
+PASS struct.result.moment-mz 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.moment-mz 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.moment-mz 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.moment-mz 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.shear-y
+  结果视图 struct.result.shear-y：宽 100.52 → 100.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.shear-y 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.shear-y 点击前后按钮组总宽不变：0.00px
+PASS struct.result.shear-y 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.shear-y 点击后勾选槽显示 ✓："✓"
+PASS struct.result.shear-y 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.shear-y 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.shear-y 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.shear-y 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.shear-z
+  结果视图 struct.result.shear-z：宽 98.52 → 98.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.shear-z 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.shear-z 点击前后按钮组总宽不变：0.00px
+PASS struct.result.shear-z 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.shear-z 点击后勾选槽显示 ✓："✓"
+PASS struct.result.shear-z 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.shear-z 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.shear-z 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.shear-z 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.axial
+  结果视图 struct.result.axial：宽 98.52 → 98.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.axial 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.axial 点击前后按钮组总宽不变：0.00px
+PASS struct.result.axial 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.axial 点击后勾选槽显示 ✓："✓"
+PASS struct.result.axial 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.axial 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.axial 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.axial 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.torsion
+  结果视图 struct.result.torsion：宽 98.52 → 98.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.torsion 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.torsion 点击前后按钮组总宽不变：0.00px
+PASS struct.result.torsion 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.torsion 点击后勾选槽显示 ✓："✓"
+PASS struct.result.torsion 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.torsion 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.torsion 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.torsion 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.stress
+  结果视图 struct.result.stress：宽 74.50 → 74.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.stress 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.stress 点击前后按钮组总宽不变：0.00px
+PASS struct.result.stress 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.stress 点击后勾选槽显示 ✓："✓"
+PASS struct.result.stress 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.stress 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.stress 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.stress 点击后结果页恰好一个勾选：1
+PASS 按钮存在且可点击：struct.result.mode
+  结果视图 struct.result.mode：宽 98.50 → 98.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 18.00 → 18.00（Δ 0.00 px），槽 "" → "✓"（12.5px）
+PASS struct.result.mode 点击前后按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.result.mode 点击前后按钮组总宽不变：0.00px
+PASS struct.result.mode 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.mode 点击后勾选槽显示 ✓："✓"
+PASS struct.result.mode 勾选槽宽恒为 1em（= font-size）：12.5px/12.5px → 12.5px/12.5px
+PASS struct.result.mode 勾选前后槽宽完全相同：12.5px → 12.5px
+PASS struct.result.mode 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.mode 点击后结果页恰好一个勾选：1
+结果页最大按钮宽度差：0.00 px；最大组跨度差：0.00 px；最大组左沿差：0.00 px
+PASS 结果页 10 个按钮的最大宽度差 ≤ 0.5px：0.00px
+PASS 结果页按钮组最大总宽差 ≤ 0.5px：0.00px
+PASS 结果页按钮组最大左沿差 ≤ 0.5px（页面不位移）：0.00px
+PASS 按钮存在且可点击：struct.result.moment-mz
+PASS 已切到 result 页
+截图 01：M_z 勾选槽="✓"，宽=100.52
+PASS 截图 01 的当前视图按钮处于勾选态
+SHOT p60-01-result-checked.png
+PASS 按钮存在且可点击：struct.result.deformation
+截图 02：切到变形后 M_z 勾选槽=""，宽=100.52
+PASS 截图 02 的 M_z 已取消勾选（槽清空但仍占位）
+PASS M_z 勾选/未勾选两种状态宽度一致：100.52 vs 100.52
+SHOT p60-02-result-unchecked.png
+说明：功能区图层只有 显示荷载/标签/支座/网格（+显示模式）；「自重」不是功能区图层，故无此命令。
+PASS 已切到 view 页
+PASS 按钮存在且可点击：struct.view.loads
+  图层 struct.view.loads（开）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "" → "✓"（12.5px）
+PASS struct.view.loads 开：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.loads 开：按钮组总宽不变：0.00px
+PASS struct.view.loads 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.loads 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.loads 开：勾选槽文字翻转正确："" → "✓"
+PASS 按钮存在且可点击：struct.view.loads
+  图层 struct.view.loads（关）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "✓" → ""（12.5px）
+PASS struct.view.loads 关：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.loads 关：按钮组总宽不变：0.00px
+PASS struct.view.loads 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.loads 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.loads 关：勾选槽文字翻转正确："✓" → ""
+PASS 按钮存在且可点击：struct.view.labels
+  图层 struct.view.labels（开）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "" → "✓"（12.5px）
+PASS struct.view.labels 开：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.labels 开：按钮组总宽不变：0.00px
+PASS struct.view.labels 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.labels 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.labels 开：勾选槽文字翻转正确："" → "✓"
+PASS 按钮存在且可点击：struct.view.labels
+  图层 struct.view.labels（关）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "✓" → ""（12.5px）
+PASS struct.view.labels 关：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.labels 关：按钮组总宽不变：0.00px
+PASS struct.view.labels 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.labels 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.labels 关：勾选槽文字翻转正确："✓" → ""
+PASS 按钮存在且可点击：struct.view.supports
+  图层 struct.view.supports（开）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "" → "✓"（12.5px）
+PASS struct.view.supports 开：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.supports 开：按钮组总宽不变：0.00px
+PASS struct.view.supports 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.supports 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.supports 开：勾选槽文字翻转正确："" → "✓"
+PASS 按钮存在且可点击：struct.view.supports
+  图层 struct.view.supports（关）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "✓" → ""（12.5px）
+PASS struct.view.supports 关：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.supports 关：按钮组总宽不变：0.00px
+PASS struct.view.supports 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.supports 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.supports 关：勾选槽文字翻转正确："✓" → ""
+PASS 按钮存在且可点击：struct.view.grid
+  图层 struct.view.grid（开）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "✓" → ""（12.5px）
+PASS struct.view.grid 开：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.grid 开：按钮组总宽不变：0.00px
+PASS struct.view.grid 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.grid 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.grid 开：勾选槽文字翻转正确："✓" → ""
+PASS 按钮存在且可点击：struct.view.grid
+  图层 struct.view.grid（关）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，槽 "" → "✓"（12.5px）
+PASS struct.view.grid 关：按钮宽度差 ≤ 0.5px：0.00px
+PASS struct.view.grid 关：按钮组总宽不变：0.00px
+PASS struct.view.grid 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.grid 勾选槽宽恒为 1em（= font-size，前后不变）：12.5px/12.5px（font 12.5px）
+PASS struct.view.grid 关：勾选槽文字翻转正确："" → "✓"
+图层开关最大按钮宽度差：0.00 px；最大组跨度差：0.00 px；最大组左沿差：0.00 px
+PASS 图层开关最大宽度差 ≤ 0.5px：0.00px
+PASS 图层开关最大组总宽差 ≤ 0.5px：0.00px
+PASS 图层开关最大组左沿差 ≤ 0.5px（页面不位移）：0.00px
+PASS 按钮存在且可点击：struct.view.loads
+截图 03：显示荷载勾选=✓，视图页按钮 10 个
+SHOT p60-03-layer-toggle.png
+PASS 已切到 model 页
+大按钮 struct.model.member：宽=56.00，标签="构件"，槽=""，槽定位=absolute
+PASS 大按钮宽度是 56px：56
+PASS 大按钮勾选槽绝对定位（不占标签宽度）：absolute
+PASS 大按钮标题是纯工具名（无 ✓）：构件
+PASS 大按钮标签未被截断（加槽前）：24 <= 24
+PASS 按钮存在且可点击：struct.model.member
+PASS 进入绘制后勾选槽显示 ✓："✓"
+PASS 进入绘制态按钮宽度不变（56px）：56.00 → 56.00
+PASS 大按钮标签未被截断（加槽后、绘制中）：24 <= 24
+SHOT p60-04-draw-state.png
+PASS 按钮存在且可点击：struct.model.member
+PASS 退出绘制后勾选槽清空：""
+PASS 退出绘制按钮宽度不变：56
+绘制态宽度：56.00 / 56.00 / 56.00 px
+PASS 控制台 0 错误
+
+最大值汇总：结果页按钮 Δ=0.00px、组宽 Δ=0.00px、组左沿 Δ=0.00px；图层开关按钮 Δ=0.00px、组宽 Δ=0.00px、组左沿 Δ=0.00px；绘制大按钮 Δ=0.00px
