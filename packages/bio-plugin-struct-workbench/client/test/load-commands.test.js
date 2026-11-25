@@ -1,14 +1,16 @@
 /**
- * 「荷载」页命令的单元测试（`node --test`，替身对话框 / 数据源）。
+ * 荷载命令的单元测试（`node --test`，替身对话框 / 数据源）。
  *
  * 钉住：
  *
- *  1. 样式/工况/组合命令直接打开对应对话框（传 `source` 与 `onSaved`）；
+ *  1. 荷载样式命令直接打开对应对话框（传 `source` 与 `onSaved`）；
  *  2. 删除荷载**没有选中就什么都不删**，有选中才按 `(patternId, loadIndex)` 删；
  *     服务端拒绝时原文显示；
  *  3. 生成组合：优先从 `source.combinationGenerators()` 列清单并用非模态对话框；
  *     宿主没有清单时退回 prompt；生成后报"已生成 N 个组合"；
- *  4. 畸形清单/选中不猜（`normalizeGenerators` / `selectedLoadOf`）。
+ *  4. 畸形清单/选中不猜（`normalizeGenerators` / `selectedLoadOf`）；
+ *  5. **定义入口唯一性**：整份工作台注册后，打开样式/工况/组合对话框的命令
+ *     各只有一条、全在 `define` 页，`load` 页只剩施加/卸载。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -19,6 +21,7 @@ import {
   readCombinationGenerators,
   selectedLoadOf,
 } from '../load-commands.js'
+import { workbenchClient } from '../index.js'
 import { translate } from '../i18n.js'
 import { click, collectElements, createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
@@ -63,14 +66,6 @@ function createDialogs() {
     dialogs: {
       openPatternDialog(api, options) {
         calls.push({ name: 'pattern', options })
-        return { hold: true }
-      },
-      openCaseDialog(api, options) {
-        calls.push({ name: 'case', options })
-        return { hold: true }
-      },
-      openCombinationDialog(api, options) {
-        calls.push({ name: 'combination', options })
         return { hold: true }
       },
     },
@@ -158,30 +153,33 @@ test('selectedLoadOf：优先读专门的 loadSelection，回退兼容通用 sel
 
 /* ────────────────────────────── 注册与对话框 ────────────────────────────── */
 
-test('命令注册：5 条荷载命令的 id / tab / group / order 与骨架占位一致', () => {
+test('命令注册：3 条（定义页样式/生成组合 + 荷载页删除）的 id / tab / group / order', () => {
   const { api } = createApi()
   const { commands } = createLoadCommands({ api, source: {}, store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 5)
+  assert.equal(byId.size, 3)
   const expected = [
-    ['struct.load.style', 'load-definition', 'workbench.group.load-definition', 10],
-    ['struct.load.case', 'load-definition', 'workbench.group.load-definition', 11],
-    ['struct.load.combination', 'load-definition', 'workbench.group.load-definition', 12],
-    ['struct.load.generate-combinations', 'load-definition', 'workbench.group.load-definition', 13],
-    ['struct.load.remove', 'apply', 'workbench.group.apply', 21],
+    ['struct.load.style', 'define', 'load-style', 'workbench.group.load-style', 32],
+    ['struct.load.generate-combinations', 'define', 'cases-combos', 'workbench.group.cases-combos', 42],
+    ['struct.load.remove', 'load', 'apply', 'workbench.group.apply', 21],
   ]
-  for (const [id, group, labelKey, order] of expected) {
+  for (const [id, tab, group, labelKey, order] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少命令 ${id}`)
-    assert.equal(command.tab, 'load')
+    assert.equal(command.tab, tab)
     assert.equal(command.group, group)
     assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
     assert.equal(typeof command.run, 'function')
   }
+  // 生成组合保持 small（与工况/组合的大按钮同组但不抢视觉重量）。
+  assert.equal(byId.get('struct.load.generate-combinations').size, 'small')
+  // 荷载页不再有"打开定义对话框"的重复入口（唯一入口在 `struct.define.*`）。
+  assert.equal(byId.has('struct.load.case'), false)
+  assert.equal(byId.has('struct.load.combination'), false)
 })
 
-test('样式/工况/组合：直接打开对应对话框并带上数据源与 onSaved', () => {
+test('荷载样式：直接打开对应对话框并带上数据源与 onSaved', () => {
   const { api } = createApi()
   const { calls, dialogs } = createDialogs()
   const store = createStore()
@@ -190,12 +188,10 @@ test('样式/工况/组合：直接打开对应对话框并带上数据源与 on
   const byId = new Map(commands.map((command) => [command.id, command]))
 
   byId.get('struct.load.style').run()
-  byId.get('struct.load.case').run()
-  byId.get('struct.load.combination').run()
 
   assert.deepEqual(
     calls.map((call) => call.name),
-    ['pattern', 'case', 'combination'],
+    ['pattern'],
   )
   for (const call of calls) {
     assert.equal(call.options.source, source)
@@ -221,6 +217,94 @@ test('样式对话框抛错时提示"窗口打不开"，不静默', () => {
   commands.find((command) => command.id === 'struct.load.style').run()
   assert.match(notifications[0].message, /荷载编辑窗口打不开/)
   assert.match(notifications[0].message, /宿主没有 openDialog/)
+})
+
+/* ───────────────────── 定义入口唯一性（整份工作台） ───────────────────── */
+
+/**
+ * 整份工作台的注册替身。
+ *
+ * 同一 id 注册两次直接抛错（钉住"不重复 id"）；`registerRibbonCommands`
+ * 会把抛错收进通知，所以调用方还要断言通知为空——否则重复 id 会被
+ * "一条失败不拖垮其余"的兜底悄悄吞掉。
+ */
+function createWholeRibbonApi() {
+  const commands = new Map()
+  const notifications = []
+  return {
+    commands,
+    notifications,
+    api: {
+      registerPanel: () => () => {},
+      registerRibbonCommand(command) {
+        if (commands.has(command.id)) {
+          throw new Error(`功能区命令 id ${command.id} 重复注册`)
+        }
+        commands.set(command.id, command)
+        return () => commands.delete(command.id)
+      },
+      notify(message, kind) {
+        notifications.push({ message, kind })
+      },
+      setStatus() {},
+      structWorkbench: { document: () => sampleDocument() },
+    },
+  }
+}
+
+test('定义入口唯一性：样式/工况/组合各一条，且都在 define 页；load 页只剩施加/卸载', () => {
+  const { api, commands, notifications } = createWholeRibbonApi()
+  const dispose = workbenchClient.apply(api)
+  try {
+    assert.deepEqual(notifications, [], '装配期间不应有注册失败/连接失败提示')
+
+    const all = [...commands.values()]
+    // 打开定义对话框的三类命令：按 id 判定「恰好一条 + 在 define 页 + 分组正确」。
+    const dialogEntries = [
+      { label: '荷载样式', id: 'struct.load.style', group: 'load-style', order: 32 },
+      { label: '荷载工况', id: 'struct.define.case', group: 'cases-combos', order: 40 },
+      { label: '荷载组合', id: 'struct.define.combination', group: 'cases-combos', order: 41 },
+    ]
+    for (const entry of dialogEntries) {
+      const hits = all.filter((command) => command.id === entry.id)
+      assert.equal(hits.length, 1, `${entry.label}对话框应恰好一个入口`)
+      assert.equal(hits[0].tab, 'define', `${entry.label}入口应在定义页`)
+      assert.equal(hits[0].group, entry.group)
+      assert.equal(hits[0].order, entry.order)
+      // groupLabel 必须是函数（切语言时现算），不能是注册时冻结的字符串。
+      assert.equal(typeof hits[0].groupLabel, 'function')
+      assert.equal(hits[0].groupLabel(), translate('zh-CN', 'workbench.group.' + entry.group))
+    }
+
+    // 被删除的重复 id 不得复活：工况/组合的唯一入口是 struct.define.*。
+    assert.equal(commands.has('struct.load.case'), false)
+    assert.equal(commands.has('struct.load.combination'), false)
+
+    // 荷载页：只剩施加/卸载；没有任何定义入口（id 与 group 双重判定）。
+    const loadCommands = all.filter((command) => command.tab === 'load')
+    assert.deepEqual(
+      loadCommands.map((command) => command.id).sort(),
+      ['struct.load.apply', 'struct.load.remove'],
+    )
+    for (const command of loadCommands) {
+      assert.equal(command.group, 'apply')
+      assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.apply'))
+      assert.ok(
+        !['load-definition', 'load-style', 'cases-combos'].includes(command.group),
+        `荷载页不应有定义组「${command.group}」（${command.id}）`,
+      )
+    }
+
+    // 定义页的「工况与组合」组：工况 40 → 组合 41 → 生成组合 42（small）。
+    const generate = commands.get('struct.load.generate-combinations')
+    assert.ok(generate !== undefined)
+    assert.equal(generate.tab, 'define')
+    assert.equal(generate.group, 'cases-combos')
+    assert.equal(generate.order, 42)
+    assert.equal(generate.size, 'small')
+  } finally {
+    dispose()
+  }
 })
 
 /* ────────────────────────────── 删除荷载 ────────────────────────────── */

@@ -1,0 +1,33 @@
+打开演示：http://127.0.0.1:5189/
+PASS 已切到定义页
+定义页分组：材料 / 截面 / 分组 / 荷载样式 / 工况与组合
+  分组「材料」→ 材料…（1） | 材料库…
+  分组「截面」→ 截面…（2） | 截面库…
+  分组「分组」→ 楼层分组 | 构件组
+  分组「荷载样式」→ 荷载样式…
+  分组「工况与组合」→ 工况…（2） | 组合…（1） | 生成组合
+PASS 定义页分组顺序为 材料 / 截面 / 分组 / 荷载样式 / 工况与组合：材料 / 截面 / 分组 / 荷载样式 / 工况与组合
+PASS 定义页每组按钮清单与目标布局一致（材料 2 / 截面 2 / 分组 2 / 荷载样式 1 / 工况与组合 3）：[["材料…（1）","材料库…"],["截面…（2）","截面库…"],["楼层分组","构件组"],["荷载样式…"],["工况…（2）","组合…（1）","生成组合"]]
+PASS 定义页「荷载样式」命令恰好 1 个：struct.load.style × 1
+PASS 定义页「工况」命令恰好 1 个：struct.define.case × 1
+PASS 定义页「组合」命令恰好 1 个：struct.define.combination × 1
+PASS 定义页「生成组合」命令恰好 1 个：struct.load.generate-combinations × 1
+PASS 定义页没有重复的 struct.load.case / struct.load.combination：struct.define.material | struct.define.material-library | struct.define.section | struct.define.section-library | struct.define.floor-group | struct.define.member-group | struct.load.style | struct.define.case | struct.define.combination | struct.load.generate-combinations
+PASS 荷载样式命令位于独立分组「荷载样式」：荷载样式
+PASS 工况 / 组合 / 生成组合同在「工况与组合」分组
+SHOT p58-01-define-tab.png
+PASS 已切到荷载页
+荷载页分组：施加（施加荷载 / 删除荷载）
+PASS 荷载页只有「施加」一个分组
+PASS 荷载页按钮恰好 施加荷载 / 删除荷载：施加荷载 | 删除荷载
+PASS 荷载页没有任何"打开定义对话框"的按钮（按标题文字）：施加荷载 | 删除荷载
+PASS 荷载页没有任何定义命令（按 data-command）：struct.load.apply | struct.load.remove
+SHOT p58-02-load-tab.png
+样式对话框：{"id":"struct-workbench.loads.pattern","title":"新建荷载样式","body":"名称种类恒载活载风载雪载地震温度预应力（当前无荷载机制）移动荷载（当前无荷载机制）自重系数0 或留空 = 不施加自重该样式还没有荷载：保存后到右栏「分析」段点「施加荷载」逐条添加。样式名称不能为空。","footer":"删除样式取消保存","width":462,"height":362}
+PASS 点「荷载样式…」弹出可见对话框
+PASS 弹出的对话框是荷载样式编辑器（data-dialog-id）：struct-workbench.loads.pattern
+PASS 对话框标题含「荷载样式」：新建荷载样式
+PASS 对话框正文含 名称 / 种类 字段：名称种类恒载活载风载雪载地震温度预应力（当前无荷载机制）移动荷载（当前无荷载机制）自重系数0 或留空 = 不施加自重该样式还没有荷载：保存后到右栏「分析」段点「
+PASS 对话框底部有「保存」按钮：删除样式取消保存
+SHOT p58-03-pattern-dialog.png
+PASS 控制台 0 错误

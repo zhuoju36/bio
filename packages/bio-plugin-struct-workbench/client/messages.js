@@ -32,9 +32,9 @@ export const workbenchMessages = {
     'workbench.group.export': '导出',
     'workbench.group.material': '材料',
     'workbench.group.section': '截面',
+    'workbench.group.load-style': '荷载样式',
     'workbench.group.cases-combos': '工况与组合',
     'workbench.group.generate': '生成',
-    'workbench.group.load-definition': '荷载定义',
     'workbench.group.apply': '施加',
     'workbench.group.solve': '求解',
     'workbench.group.check': '检查',
@@ -80,10 +80,8 @@ export const workbenchMessages = {
     'workbench.library.material': '材料库…',
     'workbench.library.section': '截面库…',
 
-    // ── 荷载页 ────────────────────────────────────────────────────────
+    // ── 荷载命令（定义页：样式/生成组合；荷载页：删除） ─────────────
     'workbench.load.style': '荷载样式…',
-    'workbench.load.case': '工况…',
-    'workbench.load.combination': '组合…',
     'workbench.load.generate': '生成组合',
     'workbench.load.remove': '删除荷载',
 
@@ -1158,9 +1156,9 @@ export const workbenchMessages = {
     'workbench.group.export': 'Export', // needs-review
     'workbench.group.material': 'Materials', // needs-review
     'workbench.group.section': 'Sections', // needs-review
+    'workbench.group.load-style': 'Load styles', // needs-review
     'workbench.group.cases-combos': 'Cases & Combinations', // needs-review
     'workbench.group.generate': 'Generate', // needs-review
-    'workbench.group.load-definition': 'Load Definitions', // needs-review
     'workbench.group.apply': 'Apply', // needs-review
     'workbench.group.solve': 'Solve', // needs-review
     'workbench.group.check': 'Check', // needs-review
@@ -1203,8 +1201,6 @@ export const workbenchMessages = {
     'workbench.library.section': 'Section library…', // needs-review
 
     'workbench.load.style': 'Load pattern…', // needs-review
-    'workbench.load.case': 'Load case…', // needs-review
-    'workbench.load.combination': 'Combination…', // needs-review
     'workbench.load.generate': 'Generate combinations', // needs-review
     'workbench.load.remove': 'Delete loads', // needs-review
 
