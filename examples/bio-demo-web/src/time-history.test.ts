@@ -351,13 +351,17 @@ test('solveRequest：两条时程工况都进响应（第二条不再被丢弃�
 })
 
 test('serializeTimeHistory：地面运动摘要带出方向/波形/点数，坏形状显式报错', () => {
+  // 3 个自由度：位移历史每帧长度必须与峰值摘要的自由度数一致。
+  const zero = () => new Float64Array([0, 0, 0])
   const base = {
     dt: 0.01,
     steps: 4,
+    times: [0, 0.01, 0.02, 0.03, 0.04],
+    displacements: [zero(), zero(), zero(), zero(), zero()],
     peak: [
-      { dof: 0, value: 1 },
-      { dof: 1, value: 2 },
-      { dof: 2, value: 3 },
+      { dof: 0, value: 1, time: 0.01 },
+      { dof: 1, value: 2, time: 0.02 },
+      { dof: 2, value: 3, time: 0.03 },
     ],
   }
   const withGround = serializeTimeHistory({
@@ -373,7 +377,11 @@ test('serializeTimeHistory：地面运动摘要带出方向/波形/点数，坏�
     () =>
       serializeTimeHistory({
         caseName: '坏方向',
-        outcome: { ...base, groundMotion: { dof: 'RX', kind: 'table' } },
+        outcome: {
+          ...base,
+          // 故意造畸形：dof 类型上只有 UX/UY/UZ，这里用运行时非法值验证序列化会显式报错。
+          groundMotion: { dof: 'RX' as unknown as 'UZ', kind: 'table' },
+        },
       }),
     /groundMotion.dof=RX 非法/,
   )
