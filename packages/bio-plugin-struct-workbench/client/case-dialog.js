@@ -2217,15 +2217,15 @@ export function openCaseDialog(api, options = {}) {
         refresh()
       })
 
-      add(
+      block.append(
         fieldRow(
           doc,
           t('workbench.case.ground-motion.direction'),
           dofSelect,
           'UX / UY / UZ',
         ),
+        fieldRow(doc, t('workbench.case.ground-motion.waveform'), kindSelect),
       )
-      add(fieldRow(doc, t('workbench.case.ground-motion.waveform'), kindSelect))
 
       const gmNumber = (key, label, unit, placeholder) => {
         const input = numberInput(doc, `case-gm-${key}`, gm[key] ?? '')
@@ -2236,7 +2236,7 @@ export function openCaseDialog(api, options = {}) {
           gm[key] = input.value
           refresh()
         })
-        add(fieldRow(doc, label, input, unit))
+        block.append(fieldRow(doc, label, input, unit))
         return input
       }
       if (gm.kind === 'table') {
@@ -2252,7 +2252,7 @@ export function openCaseDialog(api, options = {}) {
           },
           onEdit: () => refresh(),
         })
-        add(editor.block)
+        block.append(editor.block)
         tableEditors.push(editor)
       } else {
         // 单位 m/s² 写在标签旁的 unit span 与 placeholder 两处：这是最容易与
