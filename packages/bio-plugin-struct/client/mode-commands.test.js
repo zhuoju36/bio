@@ -219,13 +219,15 @@ test('select：非法值忽略，不写坏阶次', () => {
   assert.equal(store.modeOrder, 1)
 })
 
-test('视图按钮标题：当前视图带 ✓ 前缀（与其它结果视图同一套）', () => {
+test('视图按钮：标题是纯名称，勾选态由 checked() 现读当前视图（与其它结果视图同一套）', () => {
   const { store, byId } = build({ modal: MODAL })
   const view = byId.get(MODE_VIEW_COMMAND_ID)
   assert.equal(titleOf(view), '振型')
+  assert.equal(view.checked(), false)
   view.run()
   assert.equal(store.resultView, MODE_RESULT_VIEW)
-  assert.equal(titleOf(view), '✓ 振型')
+  assert.equal(titleOf(view), '振型', '勾选态不写进标题（否则按钮会变宽）')
+  assert.equal(view.checked(), true)
   // 有数据时点击的提示条写当前阶次的完整说明。
   assert.equal(
     byId.get(MODE_VIEW_COMMAND_ID).run(),

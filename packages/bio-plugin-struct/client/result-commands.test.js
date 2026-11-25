@@ -43,10 +43,20 @@ function createStore(initial = 'deformation') {
 function createApi(existing = new Set()) {
   const commands = new Map()
   const calls = []
+  /** 勾选态变化应走 ribbon.refresh()（就地换槽），不重注册。 */
+  const refreshes = []
   return {
     commands,
     calls,
+    refreshes,
     api: {
+      shell: {
+        ribbon: {
+          refresh() {
+            refreshes.push('refresh')
+          },
+        },
+      },
       registerRibbonCommand(command) {
         if (existing.has(command.id)) {
           throw new Error(`功能区命令 id ${command.id} 已存在（骨架占位仍在）`)
@@ -63,6 +73,10 @@ function createApi(existing = new Set()) {
 }
 
 const titleOf = (command) => (typeof command.title === 'function' ? command.title() : command.title)
+
+/** 取勾选态：没有声明 checked 的命令返回 undefined。 */
+const checkedOf = (command) =>
+  typeof command.checked === 'function' ? command.checked() : undefined
 
 /* ────────────────────────────── 纯函数 ────────────────────────────── */
 
@@ -161,8 +175,8 @@ test('原始模型：RESULT_VIEW_COMPONENTS 没有 none，切过去不派发 com
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：函数标题按解析后的文本比较，只有标题真的变了才重注册', () => {
-  const { api, commands, calls } = createApi()
+test('注册器：切结果视图只 refresh（勾选态就地换槽），标题不变就不重注册', () => {
+  const { api, commands, calls, refreshes } = createApi()
   const store = createStore('deformation')
   const registrar = createRibbonCommandRegistrar({
     api,
@@ -172,24 +186,31 @@ test('注册器：函数标题按解析后的文本比较，只有标题真的�
   registrar.sync()
   assert.equal(commands.size, 11)
   assert.equal(calls.filter((call) => call.startsWith('register:')).length, 11)
-  assert.equal(titleOf(commands.get('struct.result.deformation')), '✓ 变形')
+  assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
+  assert.equal(checkedOf(commands.get('struct.result.deformation')), true)
 
-  // 状态没变：重复 sync 不重建。
+  // 状态没变：重复 sync 不重建，也不刷新。
   registrar.sync()
   assert.equal(calls.filter((call) => call.startsWith('register:')).length, 11)
+  assert.equal(refreshes.length, 0)
 
-  // 切到弯矩 M_z：只有 deformation / moment-mz 两条标题变化。
+  // 切到弯矩 M_z：勾选态转移，但**标题全部不变** → 一条都不重注册；
+  // 只调用一次 ribbon.refresh() 让功能区就地更新勾选槽（不重建按钮 = 不位移）。
   store.resultView = 'momentZ'
   registrar.sync()
-  const after = calls.slice(11)
-  assert.deepEqual(after.sort(), [
-    'register:struct.result.deformation',
-    'register:struct.result.moment-mz',
-    'unregister:struct.result.deformation',
-    'unregister:struct.result.moment-mz',
-  ])
-  assert.equal(titleOf(commands.get('struct.result.moment-mz')), '✓ 弯矩 M_z')
+  assert.deepEqual(calls.slice(11), [], '切视图不应注销/重注册任何命令')
+  assert.equal(refreshes.length, 1)
+  assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
+  assert.equal(checkedOf(commands.get('struct.result.deformation')), false)
+  assert.equal(titleOf(commands.get('struct.result.moment-mz')), '弯矩 M_z')
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
+
+  // 切到没有关联表格的视图（none）同样只 refresh。
+  store.resultView = 'none'
+  registrar.sync()
+  assert.deepEqual(calls.slice(11), [])
+  assert.equal(refreshes.length, 2)
+  assert.equal(checkedOf(commands.get('struct.result.none')), true)
 
   registrar.dispose()
   assert.equal(commands.size, 0)

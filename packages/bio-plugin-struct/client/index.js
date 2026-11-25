@@ -28,9 +28,10 @@
  * ## 「建模」页的点画命令
  *
  * 三条 `struct.model.member|node|support` 由 `model-commands.js` 生成，入口是
- * `viewportCommands.toggleDraw(mode)`：进入绘制态后标题变 `✓ 绘制中`，同 id
- * 再点退出。绘制态是视口会话态，所以由 `viewportCommands.onDrawModeChange`
- * 触发重注册（与工作平面标题同一套机制）。
+ * `viewportCommands.toggleDraw(mode)`：进入绘制态后按钮的**勾选槽**显示 ✓
+ * （标题始终是工具名），同 id 再点退出。绘制态是视口会话态，所以由
+ * `viewportCommands.onDrawModeChange` 触发注册器 sync——勾选态变化只
+ * `refresh()` 功能区就地换槽，不重注册按钮。
  *
  * ## 命令反馈
  *
@@ -112,7 +113,7 @@ export default {
       label: '「结果 · 振型」',
     })
     // 「建模」页三条点画命令（构件 / 节点 / 支座）。标题现读视口绘制态：
-    // 进入绘制后按钮显示 `✓ 绘制中`；同 id 再次点击退出（见 model-commands.js）。
+    // 绘制中按钮的勾选槽显示 ✓；同 id 再次点击退出（见 model-commands.js）。
     const modelCommands = createModelCommandRegistrar({
       api,
       viewport: viewportCommands,
@@ -134,11 +135,13 @@ export default {
     // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
     // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。
     disposers.push(viewportCommands.onWorkplaneChange(() => viewCommands.sync()))
-    // 绘制态同理：`✓ 绘制中` 是视口会话态，store 变化时不会触发重注册。
+    // 绘制态同理：✓ 来自勾选槽，是视口会话态，store 变化时不会触发重注册。
     disposers.push(viewportCommands.onDrawModeChange(() => modelCommands.sync()))
 
     // 标题是**注册时快照**的（字符串标题），所以显示偏好/结果视图一变就重注册
     // 改过标题的那几条。函数标题也能在这里受益：解析后的文本没变就不重建。
+    // 勾选态（图层开关/结果视图）不重注册——注册器发现 checked 变化时只调
+    // ribbon.refresh()，功能区就地更新恒定 1em 的勾选槽，按钮宽度不变。
     disposers.push(
       store.subscribe(() => {
         viewCommands.sync()

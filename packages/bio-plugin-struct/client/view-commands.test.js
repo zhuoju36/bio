@@ -5,8 +5,9 @@
  *
  *  1. **契约**：id 与骨架占位同一套、tab/group/order 与视图页布局一致；
  *  2. **行为**：run 必须调到对应的 store/viewport 函数，并给出提示条文案；
- *  3. **勾选态**：`✓` 前缀来自 store 的**当前值**，不是注册时快照；重注册后
- *     按钮文字才变（bio-ui 的 refresh 不重建按钮文字，见实现文件头）；
+ *  3. **勾选态**：`checked()` 现读 store 的**当前值**（不是注册时快照）；
+ *     标题保持纯名称，勾选态由 bio-ui 的恒定 1em 勾选槽表达——不写进标题、
+ *     不改变按钮宽度（`✓` 前缀会让自适应小按钮变宽、整组按钮位移）；
  *  4. **占位冲突**：同 id 已存在时只告警一次、不打断其它命令注册，并明确写出
  *     "合并后要删 examples 里的 10 条占位"。
  */
@@ -15,6 +16,9 @@ import test from 'node:test'
 
 import { setLocale, translate } from './i18n.js'
 import { structMessages } from './messages.js'
+import { createDrawState } from './draw.js'
+import { createModeCommands } from './mode-commands.js'
+import { createModelCommands } from './model-commands.js'
 import {
   RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_FORCE,
@@ -22,18 +26,20 @@ import {
   RESULT_TAB,
   VIEW_COMMAND_FEEDBACK_MS,
   VIEW_TAB,
-  checkedTitle,
   createResultCommands,
   createViewCommandRegistrar,
   createViewCommands,
   displayModeLabel,
   displayModeTitle,
-  resultViewTitle,
   workplaneTitle,
 } from './view-commands.js'
 
 /** 取按钮标题：R2 起标题可以是函数（切语言/状态变化时重新求值）。 */
 const titleOf = (command) => (typeof command.title === 'function' ? command.title() : command.title)
+
+/** 取勾选态：没有声明 checked 的命令返回 undefined。 */
+const checkedOf = (command) =>
+  typeof command.checked === 'function' ? command.checked() : undefined
 
 /** 中文词条（默认语言的期望值，不把语言写死在断言里）。 */
 const zh = (key, params) => translate('zh-CN', key, params)
@@ -137,10 +143,20 @@ function createViewport({
 function createApi(seeded = []) {
   const registered = new Map()
   const calls = []
+  /** 勾选态变化应走 refresh（就地换槽），不重注册；这里记录次数。 */
+  const refreshes = []
   for (const command of seeded) registered.set(command.id, command)
   return {
     registered,
     calls,
+    refreshes,
+    shell: {
+      ribbon: {
+        refresh() {
+          refreshes.push('refresh')
+        },
+      },
+    },
     registerRibbonCommand(command) {
       if (registered.has(command.id)) throw new Error(`功能区命令 id 重复：${command.id}`)
       registered.set(command.id, command)
@@ -238,14 +254,12 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
   })
 })
 
-test('displayModeTitle / checkedTitle / workplaneTitle：文案是本插件唯一来源', () => {
+test('displayModeTitle / workplaneTitle：文案是本插件唯一来源', () => {
   assert.equal(displayModeLabel('wire'), '点线')
   assert.equal(displayModeLabel('solid'), '实体')
   assert.equal(displayModeLabel('bogus'), '点线')
   assert.equal(displayModeTitle('wire'), '显示模式：点线')
   assert.equal(displayModeTitle('solid'), '显示模式：实体')
-  assert.equal(checkedTitle('显示荷载', true), '✓ 显示荷载')
-  assert.equal(checkedTitle('显示荷载', false), '显示荷载')
   // 工作平面标题直接写当前平面 + 标高（画布上方的下拉已删除）。
   assert.equal(workplaneTitle('世界 XY（Z = 3.000）'), '工作平面：世界 XY（Z = 3.000）')
   assert.equal(workplaneTitle('世界 XZ（立面）'), '工作平面：世界 XZ（立面）')
@@ -283,20 +297,25 @@ const TOGGLES = [
 ]
 
 for (const [id, key, method, labelKey, noun, initial] of TOGGLES) {
-  test(`${id}：切 ${key}，勾选态用 ✓ 前缀而不是 enabled`, () => {
+  test(`${id}：切 ${key}，勾选态走 checked()（标题保持纯名称，不用 enabled）`, () => {
     const { store, reports, commands } = build()
     const command = byId(commands, id)
     const label = zh(labelKey)
-    assert.equal(titleOf(command), initial ? `✓ ${label}` : label)
+    // 标题永远是纯名称：✓ 由 bio-ui 的恒定勾选槽表达，不写进标题。
+    assert.equal(titleOf(command), label)
+    assert.equal(checkedOf(command), initial)
+    assert.equal(command.enabled, undefined, '勾选态不是禁用态')
 
     assert.equal(command.run(), initial ? `已隐藏${noun}` : `已显示${noun}`)
     assert.equal(store[key], !initial)
     assert.deepEqual(store.calls, [`${method}:${String(!initial)}`])
     assert.deepEqual(reports, [initial ? `已隐藏${noun}` : `已显示${noun}`])
 
-    // 重新生成后标题变成相反状态。
+    // checked 现读 store：重新生成后勾选态变成相反值，标题仍不变。
     const next = createViewCommands({ store, viewport: createViewport() })
-    assert.equal(titleOf(byId(next, id)), initial ? label : `✓ ${label}`)
+    assert.equal(checkedOf(byId(next, id)), !initial)
+    assert.equal(titleOf(byId(next, id)), label)
+    assert.equal(checkedOf(command), !initial, '已注册命令的 checked 也现读 store')
   })
 }
 
@@ -397,26 +416,30 @@ test('注册器：首次 sync 注册 10 条；状态没变时重复 sync 不重�
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
 })
 
-test('注册器：显示偏好变化只重注册标题变了的命令，且新标题真的进了 ribbon', () => {
+test('注册器：勾选态变化只 refresh（不重注册），标题真变了才重注册', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({ api, store, viewport: createViewport() })
   registrar.sync()
 
+  // 勾选态（显示荷载）变了：标题没变，不能重建按钮；只让功能区就地换槽。
   store.setShowLoads(true)
   registrar.sync()
 
-  const callsAfter = api.calls.slice(10)
-  assert.deepEqual(callsAfter, [
-    'unregister:struct.view.loads',
-    'register:struct.view.loads',
-  ])
-  assert.equal(titleOf(api.registered.get('struct.view.loads')), `✓ ${zh('struct.view.showLoads')}`)
+  assert.deepEqual(api.calls.slice(10), [], '勾选态变化不应注销/重注册任何命令')
+  assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
+  assert.equal(api.registered.get('struct.view.loads').checked(), true)
+  assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
   assert.equal(api.registered.size, 10)
 
-  // 显示模式也跟着变。
+  // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
   store.toggleDisplayMode()
   registrar.sync()
+  assert.deepEqual(api.calls.slice(10), [
+    'unregister:struct.view.display-mode',
+    'register:struct.view.display-mode',
+  ])
+  assert.equal(api.refreshes.length, 1, '标题变化由重注册完成，不需要额外 refresh')
   assert.equal(
     titleOf(api.registered.get('struct.view.display-mode')),
     zh('struct.display.title', { mode: zh('struct.display.solid') }),
@@ -550,15 +573,16 @@ test('结果视图：9 条命令注册，id / tab / group / order 与用户裁�
   for (const [id, group, order] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少结果视图命令 ${id}`)
-    // 按钮标题就是用户裁决的文案（分量在视图表里，run 的枚举在下一组测试里钉住）。
-    // 夹具 store 初始视图是 deformation，所以只有「变形」带 ✓。
+    // 标题是纯名称（分量在视图表里，run 的枚举在下一组测试里钉住）；勾选态由
+    // checked() 表达：夹具 store 初始视图是 deformation，所以只有「变形」勾选。
     const [, view, label] = RESULT_VIEW_COMMANDS.find(([commandId]) => commandId === id)
-    assert.equal(resultTitleOf(command), view === 'deformation' ? `✓ ${label}` : label)
+    assert.equal(resultTitleOf(command), label)
+    assert.equal(checkedOf(command), view === 'deformation')
     assert.equal(command.tab, RESULT_TAB)
     assert.equal(command.group, group)
     assert.equal(command.order, order)
     assert.equal(typeof command.run, 'function')
-    // 无结果也允许切：勾选态在标题里，不用 enabled 禁用。
+    // 无结果也允许切：勾选态走 checked，不用 enabled 禁用。
     assert.equal(command.enabled, undefined)
     assert.match(command.icon, /^<svg /)
   }
@@ -567,7 +591,7 @@ test('结果视图：9 条命令注册，id / tab / group / order 与用户裁�
   assert.equal(byId.has('struct.result.shear'), false)
 })
 
-test('结果视图：标题随当前视图变化（✓ 前缀），点击调 setResultView 的正确枚举', () => {
+test('结果视图：勾选态随当前视图变化（checked()），点击调 setResultView 的正确枚举', () => {
   const store = createResultStore('deformation')
   const reports = []
   const commands = createResultCommands({
@@ -577,19 +601,21 @@ test('结果视图：标题随当前视图变化（✓ 前缀），点击调 set
   const byId = new Map(commands.map((command) => [command.id, command]))
 
   for (const [id, view, label] of RESULT_VIEW_COMMANDS) {
-    // 点之前：只有当前视图带 ✓。
+    // 点之前：只有当前视图勾选；标题始终是纯名称。
     for (const [otherId, otherView, otherLabel] of RESULT_VIEW_COMMANDS) {
       assert.equal(
-        resultTitleOf(byId.get(otherId)),
-        otherView === store.resultView ? `✓ ${otherLabel}` : otherLabel,
-        `${otherId} 的标题必须反映当前视图 ${store.resultView}`,
+        checkedOf(byId.get(otherId)),
+        otherView === store.resultView,
+        `${otherId} 的勾选态必须反映当前视图 ${store.resultView}`,
       )
+      assert.equal(resultTitleOf(byId.get(otherId)), otherLabel, `${otherId} 的标题不得带勾选前缀`)
     }
 
     assert.equal(byId.get(id).run(), `结果视图：${label}`)
     assert.deepEqual(store.calls, [view], '点击必须落到 store 的枚举，不是按钮文案')
     assert.equal(reports.at(-1), `结果视图：${label}`)
-    assert.equal(resultTitleOf(byId.get(id)), `✓ ${label}`)
+    assert.equal(checkedOf(byId.get(id)), true)
+    assert.equal(resultTitleOf(byId.get(id)), label)
 
     store.calls.length = 0
     reports.length = 0
@@ -599,7 +625,7 @@ test('结果视图：标题随当前视图变化（✓ 前缀），点击调 set
   assert.equal(store.resultView, 'stress')
 })
 
-test('原始模型：切到 none 后 store.resultView 为 none、标题加 ✓；切回变形恢复', () => {
+test('原始模型：切到 none 后 store.resultView 为 none、勾选态转移；切回变形恢复', () => {
   const store = createResultStore('deformation')
   const commands = createResultCommands({ store })
   const byId = new Map(commands.map((command) => [command.id, command]))
@@ -607,22 +633,19 @@ test('原始模型：切到 none 后 store.resultView 为 none、标题加 ✓�
   const deformation = byId.get('struct.result.deformation')
 
   assert.equal(resultTitleOf(none), '原始模型')
+  assert.equal(checkedOf(none), false)
   assert.equal(none.run(), '结果视图：原始模型')
   assert.equal(store.resultView, 'none', '点「原始模型」必须落到 store 的 none 枚举')
-  assert.equal(resultTitleOf(none), '✓ 原始模型')
+  assert.equal(checkedOf(none), true)
+  assert.equal(resultTitleOf(none), '原始模型', '勾选态不写进标题')
+  assert.equal(checkedOf(deformation), false)
   assert.equal(resultTitleOf(deformation), '变形')
 
-  // 其它视图切回正常：✓ 只会出现在当前视图上。
+  // 其它视图切回正常：勾选只会出现在当前视图上。
   assert.equal(deformation.run(), '结果视图：变形')
   assert.equal(store.resultView, 'deformation')
-  assert.equal(resultTitleOf(deformation), '✓ 变形')
-  assert.equal(resultTitleOf(none), '原始模型')
-})
-
-test('resultViewTitle：当前视图加 ✓ 前缀，不是禁用态', () => {
-  assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'momentZ'), '✓ 弯矩 M_z')
-  assert.equal(resultViewTitle('弯矩 M_z', 'momentZ', 'deformation'), '弯矩 M_z')
-  assert.equal(resultViewTitle('变形', 'deformation', null), '变形')
+  assert.equal(checkedOf(deformation), true)
+  assert.equal(checkedOf(none), false)
 })
 
 
@@ -662,7 +685,7 @@ test('i18n：原始模型的三个词条中英都在（缺英文会让界面漏�
   }
 })
 
-test('i18n：英文下结果视图标题保留 ✓ 与单位符号，切回中文恢复', () => {
+test('i18n：英文下结果视图标题是纯名称（无 ✓），勾选态仍现读 store；切回中文恢复', () => {
   const store = createResultStore('momentY')
   const commands = createResultCommands({ store })
   const byId = new Map(commands.map((command) => [command.id, command]))
@@ -672,12 +695,46 @@ test('i18n：英文下结果视图标题保留 ✓ 与单位符号，切回中�
 
   setLocale('en-US')
   try {
-    assert.equal(titleOf(moment), '✓ Bending M_y', '✓ 勾选态保留，M_y 是符号不翻译')
+    assert.equal(titleOf(moment), 'Bending M_y', '标题不带勾选前缀；M_y 是符号不翻译')
+    assert.equal(checkedOf(moment), true, '勾选态与语言无关，仍由当前视图决定')
     assert.equal(titleOf(deformation), 'Deformed')
     assert.equal(titleOf(none), 'Undeformed model')
   } finally {
     setLocale('zh-CN')
   }
-  assert.equal(titleOf(moment), '✓ 弯矩 M_y')
+  assert.equal(titleOf(moment), '弯矩 M_y')
+  assert.equal(checkedOf(moment), true)
   assert.equal(titleOf(deformation), '变形')
+})
+
+test('全局：所有注册命令的标题（字符串或函数求值）都不含 ✓——勾选态只走 checked()', () => {
+  const store = createStore({ showLoads: true })
+  const resultStore = createResultStore('momentZ')
+  const modeStore = createResultStore('mode')
+  // 结果/视图/振型/建模四类命令的**全部**注册来源：标题里出现任何 ✓ 都算违约。
+  const commands = [
+    ...createViewCommands({ store, viewport: createViewport() }),
+    ...createResultCommands({ store: resultStore }),
+    ...createModeCommands({ store: modeStore }).commands,
+    ...createModelCommands({
+      viewport: {
+        drawState: () => createDrawState(),
+        toggleDraw: () => ({ changed: false, active: false, message: '' }),
+      },
+    }),
+  ]
+  assert.ok(commands.length >= 24, '四类命令都应在清单里，别只测一类')
+  for (const command of commands) {
+    const title = titleOf(command)
+    assert.equal(
+      String(title).includes('✓'),
+      false,
+      `${command.id} 的标题「${title}」不得包含 ✓（勾选态由 checked() 表达）`,
+    )
+  }
+  // 反向对照：被勾选的命令确实声明了 checked（不是把状态藏没了）。
+  const loads = commands.find((command) => command.id === 'struct.view.loads')
+  assert.equal(checkedOf(loads), true)
+  const momentZ = commands.find((command) => command.id === 'struct.result.moment-mz')
+  assert.equal(checkedOf(momentZ), true)
 })

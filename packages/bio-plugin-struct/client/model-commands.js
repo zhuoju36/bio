@@ -13,17 +13,21 @@
  * `viewport.drawState()`，模式变化由视口通过 `onDrawModeChange` 通知重注册。
  * 两者状态源不同，混在一个 `commands()` 里会让"重注册条件"变得不可解释。
  *
- * ## `✓ 绘制中` 写在标题里
+ * ## 绘制态：纯标题 + `checked()` 勾选槽
  *
  * 与「显示荷载」等勾选命令同一套约定：`enabled` 表示"能不能点"，不是"当前是否
- * 激活"。绘制态用标题 `✓ 绘制中` + 提示条正文表达，不用禁用（禁用会让用户以为
- * 功能坏了）。再次点击同一命令 = 退出绘制态（`viewport.toggleDraw` 的语义）。
+ * 激活"。绘制态由 bio-ui 的 `checked()` 契约表达——按钮标题始终是工具名
+ * （构件/节点/支座/连接），激活时功能区在恒定 1em 的勾选槽里画 ✓。
+ *
+ * 为什么不再把 `✓ 绘制中` 写进标题：标题参与按钮尺寸计算（大按钮 56px 固定宽、
+ * 标签 max-width 52px），切绘制态时改标题要么截断、要么整组按钮位移。勾选态
+ * 只换槽内文字，按钮宽度恒定；"正在画什么/下一步怎么做"的操作说明仍放在画布
+ * 顶部提示条里（进入绘制态后由视口写入），这是用户裁决的"命令下一步只放提示条"。
  *
  * ## tooltip
  *
- * `bio-ui` 的按钮 tooltip 对普通命令取**标题**（没有单独的 tooltip 字段），所以
- * 标题只有 "构件"/"节点"/"支座" / "✓ 绘制中"。操作说明放在画布顶部提示条里
- * （进入绘制态后由视口写入），这是用户裁决的"命令下一步只放提示条"。
+ * `bio-ui` 的按钮 tooltip 对普通命令取**标题**（没有单独的 tooltip 字段），
+ * 所以 tooltip 是纯工具名，不带 ✓。
  */
 
 import { DRAW_MODES, drawCommandTitle } from './draw.js'
@@ -114,8 +118,14 @@ export function createModelCommands({ viewport, report = () => {} } = {}) {
 
   return MODEL_COMMAND_SPECS.map((spec) => ({
     id: spec.id,
-    // 函数标题：`ribbon.refresh()` 会重新求值；切换绘制态时注册器也会重注册。
-    title: () => drawCommandTitle(spec.mode, viewport.drawState()),
+    // 纯标签：`state = null` 让 drawCommandTitle 走"未激活"分支，只给工具名。
+    // 绘制态不再改标题（改标题会重注册按钮/截断大按钮标签），由 checked 表达。
+    title: () => drawCommandTitle(spec.mode, null),
+    // 勾选态现读视口会话态：当前绘制模式 === 本命令的模式。
+    checked: () => {
+      const state = viewport.drawState()
+      return state !== null && typeof state === 'object' && state.mode === spec.mode
+    },
     tab: spec.tab,
     group: spec.group,
     // 分组标题是函数：不在模块加载/注册时求值，切语言后 refresh() 现算。
