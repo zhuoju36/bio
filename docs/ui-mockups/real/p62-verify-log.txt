@@ -1,0 +1,548 @@
+打开演示：http://127.0.0.1:5185/
+PASS 已切到 result 页
+PASS 结果页 10 个结果视图按钮都在（9 视图 + 振型）：struct.result.none | struct.result.deformation | struct.result.mode | struct.result.mode-order | struct.result.moment-my | struct.result.moment-mz | struct.result.shear-y | struct.result.shear-z | struct.result.axial | struct.result.torsion | struct.result.stress | struct.result.table | struct.result.report | struct.result.case
+PASS 按钮存在且可点击：struct.result.none
+  结果视图 struct.result.none：宽 98.50 → 98.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.none 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.none 点击前后按钮组总宽不变：0.00px
+PASS struct.result.none 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.none 有勾选槽
+PASS struct.result.none 未勾选时没有 is-on：false
+PASS struct.result.none 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.none 未勾选槽内无文字：""
+PASS struct.result.none 有勾选槽
+PASS struct.result.none 槽内没有 ✓/● 字形文字：""
+PASS struct.result.none 圆点实测 6×6px：6×6
+PASS struct.result.none 圆点是圆形：50%
+PASS struct.result.none 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.none 勾选时圆点 opacity=1：1
+PASS struct.result.none 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.none 有图标可比较位置
+PASS struct.result.none 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 32.25 < icon.left 42.50
+PASS struct.result.none 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.none 勾选时 aria-pressed=true：true
+PASS struct.result.none 未勾选时 aria-pressed=false：false
+PASS struct.result.none 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.none 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.none 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.deformation
+  结果视图 struct.result.deformation：宽 98.50 → 98.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.deformation 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.deformation 点击前后按钮组总宽不变：0.00px
+PASS struct.result.deformation 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.deformation 有勾选槽
+PASS struct.result.deformation 未勾选时没有 is-on：false
+PASS struct.result.deformation 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.deformation 未勾选槽内无文字：""
+PASS struct.result.deformation 有勾选槽
+PASS struct.result.deformation 槽内没有 ✓/● 字形文字：""
+PASS struct.result.deformation 圆点实测 6×6px：6×6
+PASS struct.result.deformation 圆点是圆形：50%
+PASS struct.result.deformation 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.deformation 勾选时圆点 opacity=1：1
+PASS struct.result.deformation 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.deformation 有图标可比较位置
+PASS struct.result.deformation 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 32.25 < icon.left 42.50
+PASS struct.result.deformation 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.deformation 勾选时 aria-pressed=true：true
+PASS struct.result.deformation 未勾选时 aria-pressed=false：false
+PASS struct.result.deformation 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.deformation 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.deformation 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.moment-my
+  结果视图 struct.result.moment-my：宽 100.52 → 100.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.moment-my 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.moment-my 点击前后按钮组总宽不变：0.00px
+PASS struct.result.moment-my 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.moment-my 有勾选槽
+PASS struct.result.moment-my 未勾选时没有 is-on：false
+PASS struct.result.moment-my 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.moment-my 未勾选槽内无文字：""
+PASS struct.result.moment-my 有勾选槽
+PASS struct.result.moment-my 槽内没有 ✓/● 字形文字：""
+PASS struct.result.moment-my 圆点实测 6×6px：6×6
+PASS struct.result.moment-my 圆点是圆形：50%
+PASS struct.result.moment-my 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.moment-my 勾选时圆点 opacity=1：1
+PASS struct.result.moment-my 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.moment-my 有图标可比较位置
+PASS struct.result.moment-my 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 202.25 < icon.left 212.50
+PASS struct.result.moment-my 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.moment-my 勾选时 aria-pressed=true：true
+PASS struct.result.moment-my 未勾选时 aria-pressed=false：false
+PASS struct.result.moment-my 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.moment-my 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.moment-my 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.moment-mz
+  结果视图 struct.result.moment-mz：宽 100.52 → 100.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.moment-mz 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.moment-mz 点击前后按钮组总宽不变：0.00px
+PASS struct.result.moment-mz 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.moment-mz 有勾选槽
+PASS struct.result.moment-mz 未勾选时没有 is-on：false
+PASS struct.result.moment-mz 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.moment-mz 未勾选槽内无文字：""
+PASS struct.result.moment-mz 有勾选槽
+PASS struct.result.moment-mz 槽内没有 ✓/● 字形文字：""
+PASS struct.result.moment-mz 圆点实测 6×6px：6×6
+PASS struct.result.moment-mz 圆点是圆形：50%
+PASS struct.result.moment-mz 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.moment-mz 勾选时圆点 opacity=1：1
+PASS struct.result.moment-mz 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.moment-mz 有图标可比较位置
+PASS struct.result.moment-mz 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 202.25 < icon.left 212.50
+PASS struct.result.moment-mz 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.moment-mz 勾选时 aria-pressed=true：true
+PASS struct.result.moment-mz 未勾选时 aria-pressed=false：false
+PASS struct.result.moment-mz 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.moment-mz 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.moment-mz 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.shear-y
+  结果视图 struct.result.shear-y：宽 100.52 → 100.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.shear-y 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.shear-y 点击前后按钮组总宽不变：0.00px
+PASS struct.result.shear-y 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.shear-y 有勾选槽
+PASS struct.result.shear-y 未勾选时没有 is-on：false
+PASS struct.result.shear-y 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.shear-y 未勾选槽内无文字：""
+PASS struct.result.shear-y 有勾选槽
+PASS struct.result.shear-y 槽内没有 ✓/● 字形文字：""
+PASS struct.result.shear-y 圆点实测 6×6px：6×6
+PASS struct.result.shear-y 圆点是圆形：50%
+PASS struct.result.shear-y 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.shear-y 勾选时圆点 opacity=1：1
+PASS struct.result.shear-y 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.shear-y 有图标可比较位置
+PASS struct.result.shear-y 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 202.25 < icon.left 212.50
+PASS struct.result.shear-y 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.shear-y 勾选时 aria-pressed=true：true
+PASS struct.result.shear-y 未勾选时 aria-pressed=false：false
+PASS struct.result.shear-y 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.shear-y 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.shear-y 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.shear-z
+  结果视图 struct.result.shear-z：宽 98.52 → 98.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.shear-z 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.shear-z 点击前后按钮组总宽不变：0.00px
+PASS struct.result.shear-z 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.shear-z 有勾选槽
+PASS struct.result.shear-z 未勾选时没有 is-on：false
+PASS struct.result.shear-z 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.shear-z 未勾选槽内无文字：""
+PASS struct.result.shear-z 有勾选槽
+PASS struct.result.shear-z 槽内没有 ✓/● 字形文字：""
+PASS struct.result.shear-z 圆点实测 6×6px：6×6
+PASS struct.result.shear-z 圆点是圆形：50%
+PASS struct.result.shear-z 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.shear-z 勾选时圆点 opacity=1：1
+PASS struct.result.shear-z 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.shear-z 有图标可比较位置
+PASS struct.result.shear-z 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 304.77 < icon.left 315.02
+PASS struct.result.shear-z 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.shear-z 勾选时 aria-pressed=true：true
+PASS struct.result.shear-z 未勾选时 aria-pressed=false：false
+PASS struct.result.shear-z 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.shear-z 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.shear-z 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.axial
+  结果视图 struct.result.axial：宽 98.52 → 98.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.axial 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.axial 点击前后按钮组总宽不变：0.00px
+PASS struct.result.axial 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.axial 有勾选槽
+PASS struct.result.axial 未勾选时没有 is-on：false
+PASS struct.result.axial 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.axial 未勾选槽内无文字：""
+PASS struct.result.axial 有勾选槽
+PASS struct.result.axial 槽内没有 ✓/● 字形文字：""
+PASS struct.result.axial 圆点实测 6×6px：6×6
+PASS struct.result.axial 圆点是圆形：50%
+PASS struct.result.axial 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.axial 勾选时圆点 opacity=1：1
+PASS struct.result.axial 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.axial 有图标可比较位置
+PASS struct.result.axial 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 304.77 < icon.left 315.02
+PASS struct.result.axial 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.axial 勾选时 aria-pressed=true：true
+PASS struct.result.axial 未勾选时 aria-pressed=false：false
+PASS struct.result.axial 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.axial 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.axial 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.torsion
+  结果视图 struct.result.torsion：宽 98.52 → 98.52（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.torsion 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.torsion 点击前后按钮组总宽不变：0.00px
+PASS struct.result.torsion 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.torsion 有勾选槽
+PASS struct.result.torsion 未勾选时没有 is-on：false
+PASS struct.result.torsion 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.torsion 未勾选槽内无文字：""
+PASS struct.result.torsion 有勾选槽
+PASS struct.result.torsion 槽内没有 ✓/● 字形文字：""
+PASS struct.result.torsion 圆点实测 6×6px：6×6
+PASS struct.result.torsion 圆点是圆形：50%
+PASS struct.result.torsion 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.torsion 勾选时圆点 opacity=1：1
+PASS struct.result.torsion 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.torsion 有图标可比较位置
+PASS struct.result.torsion 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 304.77 < icon.left 315.02
+PASS struct.result.torsion 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.torsion 勾选时 aria-pressed=true：true
+PASS struct.result.torsion 未勾选时 aria-pressed=false：false
+PASS struct.result.torsion 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.torsion 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.torsion 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.stress
+  结果视图 struct.result.stress：宽 74.50 → 74.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.stress 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.stress 点击前后按钮组总宽不变：0.00px
+PASS struct.result.stress 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.stress 有勾选槽
+PASS struct.result.stress 未勾选时没有 is-on：false
+PASS struct.result.stress 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.stress 未勾选槽内无文字：""
+PASS struct.result.stress 有勾选槽
+PASS struct.result.stress 槽内没有 ✓/● 字形文字：""
+PASS struct.result.stress 圆点实测 6×6px：6×6
+PASS struct.result.stress 圆点是圆形：50%
+PASS struct.result.stress 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.stress 勾选时圆点 opacity=1：1
+PASS struct.result.stress 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.stress 有图标可比较位置
+PASS struct.result.stress 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 424.28 < icon.left 434.53
+PASS struct.result.stress 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.stress 勾选时 aria-pressed=true：true
+PASS struct.result.stress 未勾选时 aria-pressed=false：false
+PASS struct.result.stress 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.stress 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.stress 点击后结果页恰好一个圆点显示：1
+PASS 按钮存在且可点击：struct.result.mode
+  结果视图 struct.result.mode：宽 98.50 → 98.50（Δ 0.00 px），组跨度 661.05 → 661.05（Δ 0.00 px），组左沿 19.00 → 19.00（Δ 0.00 px），槽 "" → ""，is-on false → true，圆点 6×6px
+PASS struct.result.mode 点击前后按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.result.mode 点击前后按钮组总宽不变：0.00px
+PASS struct.result.mode 点击前后按钮组不位移（左沿不变）：0.00px
+PASS struct.result.mode 有勾选槽
+PASS struct.result.mode 未勾选时没有 is-on：false
+PASS struct.result.mode 未勾选时圆点不可见（opacity 0）：0
+PASS struct.result.mode 未勾选槽内无文字：""
+PASS struct.result.mode 有勾选槽
+PASS struct.result.mode 槽内没有 ✓/● 字形文字：""
+PASS struct.result.mode 圆点实测 6×6px：6×6
+PASS struct.result.mode 圆点是圆形：50%
+PASS struct.result.mode 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.mode 勾选时圆点 opacity=1：1
+PASS struct.result.mode 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.mode 有图标可比较位置
+PASS struct.result.mode 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 32.25 < icon.left 42.50
+PASS struct.result.mode 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.result.mode 勾选时 aria-pressed=true：true
+PASS struct.result.mode 未勾选时 aria-pressed=false：false
+PASS struct.result.mode 勾选前后槽宽完全相同：12.5 → 12.5
+PASS struct.result.mode 点击后按钮节点未被重建（不重注册）：kept
+PASS struct.result.mode 点击后结果页恰好一个圆点显示：1
+结果页最大按钮宽度差：0.00 px；最大组跨度差：0.00 px；最大组左沿差：0.00 px
+PASS 结果页 10 个按钮的最大宽度差 ≤ 0.01px：0.00px
+PASS 结果页按钮组最大总宽差 ≤ 0.01px：0.00px
+PASS 结果页按钮组最大左沿差 ≤ 0.01px（页面不位移）：0.00px
+PASS 按钮存在且可点击：struct.result.moment-mz
+PASS struct.result.moment-mz（截图） 有勾选槽
+PASS struct.result.moment-mz（截图） 槽内没有 ✓/● 字形文字：""
+PASS struct.result.moment-mz（截图） 圆点实测 6×6px：6×6
+PASS struct.result.moment-mz（截图） 圆点是圆形：50%
+PASS struct.result.moment-mz（截图） 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.result.moment-mz（截图） 勾选时圆点 opacity=1：1
+PASS struct.result.moment-mz（截图） 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.result.moment-mz（截图） 有图标可比较位置
+PASS struct.result.moment-mz（截图） 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 202.25 < icon.left 212.50
+PASS struct.result.moment-mz（截图） 圆点与图标垂直居中对齐：Δy 0.00px
+SHOT p62-01-dot-before-icon.png（M_z 按钮裁切放大 @2x：圆点 6px，槽 left 196.00 < icon left 212.50）
+SHOT p62-04-width-stable.png
+说明：功能区图层只有 显示荷载/标签/支座/网格（+显示模式）；「自重」不是功能区图层，故无此命令。
+PASS 已切到 view 页
+PASS 按钮存在且可点击：struct.view.loads
+  图层 struct.view.loads（开）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on false → true，圆点 6px
+PASS struct.view.loads 开：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.loads 开：按钮组总宽不变：0.00px
+PASS struct.view.loads 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.loads 开：圆点显示状态翻转：false → true
+PASS struct.view.loads 有勾选槽
+PASS struct.view.loads 槽内没有 ✓/● 字形文字：""
+PASS struct.view.loads 圆点实测 6×6px：6×6
+PASS struct.view.loads 圆点是圆形：50%
+PASS struct.view.loads 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.view.loads 勾选时圆点 opacity=1：1
+PASS struct.view.loads 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.view.loads 有图标可比较位置
+PASS struct.view.loads 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 32.25 < icon.left 42.50
+PASS struct.view.loads 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.view.loads 开：aria-pressed 同步：true
+PASS 按钮存在且可点击：struct.view.loads
+  图层 struct.view.loads（关）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on true → false，圆点 6px
+PASS struct.view.loads 关：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.loads 关：按钮组总宽不变：0.00px
+PASS struct.view.loads 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.loads 关：圆点显示状态翻转：true → false
+PASS struct.view.loads 有勾选槽
+PASS struct.view.loads 未勾选时没有 is-on：false
+PASS struct.view.loads 未勾选时圆点不可见（opacity 0）：0
+PASS struct.view.loads 未勾选槽内无文字：""
+PASS struct.view.loads 关：aria-pressed 同步：false
+PASS 按钮存在且可点击：struct.view.labels
+  图层 struct.view.labels（开）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on false → true，圆点 6px
+PASS struct.view.labels 开：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.labels 开：按钮组总宽不变：0.00px
+PASS struct.view.labels 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.labels 开：圆点显示状态翻转：false → true
+PASS struct.view.labels 有勾选槽
+PASS struct.view.labels 槽内没有 ✓/● 字形文字：""
+PASS struct.view.labels 圆点实测 6×6px：6×6
+PASS struct.view.labels 圆点是圆形：50%
+PASS struct.view.labels 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.view.labels 勾选时圆点 opacity=1：1
+PASS struct.view.labels 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.view.labels 有图标可比较位置
+PASS struct.view.labels 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 32.25 < icon.left 42.50
+PASS struct.view.labels 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.view.labels 开：aria-pressed 同步：true
+PASS 按钮存在且可点击：struct.view.labels
+  图层 struct.view.labels（关）：宽 118.00 → 118.00（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on true → false，圆点 6px
+PASS struct.view.labels 关：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.labels 关：按钮组总宽不变：0.00px
+PASS struct.view.labels 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.labels 关：圆点显示状态翻转：true → false
+PASS struct.view.labels 有勾选槽
+PASS struct.view.labels 未勾选时没有 is-on：false
+PASS struct.view.labels 未勾选时圆点不可见（opacity 0）：0
+PASS struct.view.labels 未勾选槽内无文字：""
+PASS struct.view.labels 关：aria-pressed 同步：false
+PASS 按钮存在且可点击：struct.view.supports
+  图层 struct.view.supports（开）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on false → true，圆点 6px
+PASS struct.view.supports 开：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.supports 开：按钮组总宽不变：0.00px
+PASS struct.view.supports 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.supports 开：圆点显示状态翻转：false → true
+PASS struct.view.supports 有勾选槽
+PASS struct.view.supports 槽内没有 ✓/● 字形文字：""
+PASS struct.view.supports 圆点实测 6×6px：6×6
+PASS struct.view.supports 圆点是圆形：50%
+PASS struct.view.supports 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.view.supports 勾选时圆点 opacity=1：1
+PASS struct.view.supports 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.view.supports 有图标可比较位置
+PASS struct.view.supports 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 152.25 < icon.left 162.50
+PASS struct.view.supports 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.view.supports 开：aria-pressed 同步：true
+PASS 按钮存在且可点击：struct.view.supports
+  图层 struct.view.supports（关）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on true → false，圆点 6px
+PASS struct.view.supports 关：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.supports 关：按钮组总宽不变：0.00px
+PASS struct.view.supports 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.supports 关：圆点显示状态翻转：true → false
+PASS struct.view.supports 有勾选槽
+PASS struct.view.supports 未勾选时没有 is-on：false
+PASS struct.view.supports 未勾选时圆点不可见（opacity 0）：0
+PASS struct.view.supports 未勾选槽内无文字：""
+PASS struct.view.supports 关：aria-pressed 同步：false
+PASS 按钮存在且可点击：struct.view.grid
+  图层 struct.view.grid（开）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on true → false，圆点 6px
+PASS struct.view.grid 开：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.grid 开：按钮组总宽不变：0.00px
+PASS struct.view.grid 开：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.grid 开：圆点显示状态翻转：true → false
+PASS struct.view.grid 有勾选槽
+PASS struct.view.grid 未勾选时没有 is-on：false
+PASS struct.view.grid 未勾选时圆点不可见（opacity 0）：0
+PASS struct.view.grid 未勾选槽内无文字：""
+PASS struct.view.grid 开：aria-pressed 同步：false
+PASS 按钮存在且可点击：struct.view.grid
+  图层 struct.view.grid（关）：宽 98.50 → 98.50（Δ 0.00 px），组跨度 Δ 0.00 px，组左沿 Δ 0.00 px，is-on false → true，圆点 6px
+PASS struct.view.grid 关：按钮宽度差 ≤ 0.01px：0.00px
+PASS struct.view.grid 关：按钮组总宽不变：0.00px
+PASS struct.view.grid 关：按钮组不位移（左沿不变）：0.00px
+PASS struct.view.grid 关：圆点显示状态翻转：false → true
+PASS struct.view.grid 有勾选槽
+PASS struct.view.grid 槽内没有 ✓/● 字形文字：""
+PASS struct.view.grid 圆点实测 6×6px：6×6
+PASS struct.view.grid 圆点是圆形：50%
+PASS struct.view.grid 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.view.grid 勾选时圆点 opacity=1：1
+PASS struct.view.grid 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.view.grid 有图标可比较位置
+PASS struct.view.grid 圆点在图标左侧（DOM 顺序在 icon 前）：dot.cx 152.25 < icon.left 162.50
+PASS struct.view.grid 圆点与图标垂直居中对齐：Δy 0.00px
+PASS struct.view.grid 关：aria-pressed 同步：true
+图层开关最大按钮宽度差：0.00 px；最大组跨度差：0.00 px；最大组左沿差：0.00 px
+PASS 图层开关最大宽度差 ≤ 0.01px：0.00px
+PASS 图层开关最大组总宽差 ≤ 0.01px：0.00px
+PASS 图层开关最大组左沿差 ≤ 0.01px（页面不位移）：0.00px
+PASS 按钮存在且可点击：struct.view.loads
+SHOT p62-02-small-toggle.png（功能区 1600×122 css px @2x）
+PASS 已切到 model 页
+PASS struct.model.member 存在
+PASS struct.model.member 大按钮宽度是 56px：56
+PASS struct.model.member 勾选槽绝对定位（不占标签宽度）：absolute
+PASS struct.model.member 标签未被截断（绘制前）：24 <= 24
+PASS 按钮存在且可点击：struct.model.member
+PASS struct.model.member 进入绘制后 is-on：true
+PASS struct.model.member 绘制中 aria-pressed=true：true
+PASS struct.model.member 进入绘制态按钮宽度不变（56px）：56.00 → 56.00
+PASS struct.model.member 标签未被截断（绘制中）：24 <= 24
+PASS struct.model.member 有勾选槽
+PASS struct.model.member 槽内没有 ✓/● 字形文字：""
+PASS struct.model.member 圆点实测 6×6px：6×6
+PASS struct.model.member 圆点是圆形：50%
+PASS struct.model.member 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.model.member 勾选时圆点 opacity=1：1
+PASS struct.model.member 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.model.member 有图标可比较位置
+PASS struct.model.member 大按钮圆点在图标左上角（x）：dot.cx 34.25 < icon.left 36.00
+PASS struct.model.member 大按钮圆点在图标左上角（y）：dot.cy 40.25 < icon.top 45.80
+PASS struct.model.member 大按钮槽绝对定位（不占标签宽度）：absolute
+SHOT p62-03-large-draw.png（功能区 1600×122 css px @2x）
+PASS 按钮存在且可点击：struct.model.member
+PASS struct.model.member 退出绘制后 is-on 去掉：false
+PASS struct.model.member 退出绘制按钮宽度不变：56
+  大按钮 struct.model.member：宽 56.00 → 56.00 → 56.00 px，槽 absolute
+PASS struct.model.node 存在
+PASS struct.model.node 大按钮宽度是 56px：56
+PASS struct.model.node 勾选槽绝对定位（不占标签宽度）：absolute
+PASS struct.model.node 标签未被截断（绘制前）：24 <= 24
+PASS 按钮存在且可点击：struct.model.node
+PASS struct.model.node 进入绘制后 is-on：true
+PASS struct.model.node 绘制中 aria-pressed=true：true
+PASS struct.model.node 进入绘制态按钮宽度不变（56px）：56.00 → 56.00
+PASS struct.model.node 标签未被截断（绘制中）：24 <= 24
+PASS struct.model.node 有勾选槽
+PASS struct.model.node 槽内没有 ✓/● 字形文字：""
+PASS struct.model.node 圆点实测 6×6px：6×6
+PASS struct.model.node 圆点是圆形：50%
+PASS struct.model.node 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.model.node 勾选时圆点 opacity=1：1
+PASS struct.model.node 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.model.node 有图标可比较位置
+PASS struct.model.node 大按钮圆点在图标左上角（x）：dot.cx 227.25 < icon.left 229.00
+PASS struct.model.node 大按钮圆点在图标左上角（y）：dot.cy 40.25 < icon.top 45.80
+PASS struct.model.node 大按钮槽绝对定位（不占标签宽度）：absolute
+PASS 按钮存在且可点击：struct.model.node
+PASS struct.model.node 退出绘制后 is-on 去掉：false
+PASS struct.model.node 退出绘制按钮宽度不变：56
+  大按钮 struct.model.node：宽 56.00 → 56.00 → 56.00 px，槽 absolute
+PASS struct.model.support 存在
+PASS struct.model.support 大按钮宽度是 56px：56
+PASS struct.model.support 勾选槽绝对定位（不占标签宽度）：absolute
+PASS struct.model.support 标签未被截断（绘制前）：24 <= 24
+PASS 按钮存在且可点击：struct.model.support
+PASS struct.model.support 进入绘制后 is-on：true
+PASS struct.model.support 绘制中 aria-pressed=true：true
+PASS struct.model.support 进入绘制态按钮宽度不变（56px）：56.00 → 56.00
+PASS struct.model.support 标签未被截断（绘制中）：24 <= 24
+PASS struct.model.support 有勾选槽
+PASS struct.model.support 槽内没有 ✓/● 字形文字：""
+PASS struct.model.support 圆点实测 6×6px：6×6
+PASS struct.model.support 圆点是圆形：50%
+PASS struct.model.support 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.model.support 勾选时圆点 opacity=1：1
+PASS struct.model.support 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.model.support 有图标可比较位置
+PASS struct.model.support 大按钮圆点在图标左上角（x）：dot.cx 285.25 < icon.left 287.00
+PASS struct.model.support 大按钮圆点在图标左上角（y）：dot.cy 40.25 < icon.top 45.80
+PASS struct.model.support 大按钮槽绝对定位（不占标签宽度）：absolute
+PASS 按钮存在且可点击：struct.model.support
+PASS struct.model.support 退出绘制后 is-on 去掉：false
+PASS struct.model.support 退出绘制按钮宽度不变：56
+  大按钮 struct.model.support：宽 56.00 → 56.00 → 56.00 px，槽 absolute
+PASS struct.model.link 存在
+PASS struct.model.link 大按钮宽度是 56px：56
+PASS struct.model.link 勾选槽绝对定位（不占标签宽度）：absolute
+PASS struct.model.link 标签未被截断（绘制前）：24 <= 24
+PASS 按钮存在且可点击：struct.model.link
+PASS struct.model.link 进入绘制后 is-on：true
+PASS struct.model.link 绘制中 aria-pressed=true：true
+PASS struct.model.link 进入绘制态按钮宽度不变（56px）：56.00 → 56.00
+PASS struct.model.link 标签未被截断（绘制中）：24 <= 24
+PASS struct.model.link 有勾选槽
+PASS struct.model.link 槽内没有 ✓/● 字形文字：""
+PASS struct.model.link 圆点实测 6×6px：6×6
+PASS struct.model.link 圆点是圆形：50%
+PASS struct.model.link 圆点用 --bio-ribbon-accent：rgb(76, 194, 255) vs rgb(76, 194, 255)
+PASS struct.model.link 勾选时圆点 opacity=1：1
+PASS struct.model.link 槽宽恒为 1em（= font-size）：12.5/12.5
+PASS struct.model.link 有图标可比较位置
+PASS struct.model.link 大按钮圆点在图标左上角（x）：dot.cx 343.25 < icon.left 345.00
+PASS struct.model.link 大按钮圆点在图标左上角（y）：dot.cy 40.25 < icon.top 45.80
+PASS struct.model.link 大按钮槽绝对定位（不占标签宽度）：absolute
+PASS 按钮存在且可点击：struct.model.link
+PASS struct.model.link 退出绘制后 is-on 去掉：false
+PASS struct.model.link 退出绘制按钮宽度不变：56
+  大按钮 struct.model.link：宽 56.00 → 56.00 → 56.00 px，槽 absolute
+PASS 建模页 4 条大按钮进入/退出绘制最大宽度差 ≤ 0.01px：0.00px
+PASS 已切到 define 页
+PASS 定义页有分组
+  定义页：5 个分组；首组宽 135.00 → 136.00，末组宽 218.00 → 219.00；面板宽 668.00 → 670.00
+PASS 定义页至少 2 个分组（首/末线才可区分）：5
+PASS 定义页首组左侧有 1px 分隔线：1px
+PASS 定义页末组右侧有 1px 分隔线（不再被 :last-child 抑制）：1px
+PASS 定义页组间线仍是 1px：1px
+PASS 定义页首组左线与组间线同色：rgb(38, 49, 61) vs rgb(38, 49, 61)
+PASS 定义页末组右线与组间线同色：rgb(38, 49, 61) vs rgb(38, 49, 61)
+PASS 定义页所有组的线同高（组高一致）：86.00 / 86.00 / 86.00 / 86.00 / 86.00
+PASS 定义页容器没有左右边框（首/末线不会与容器双线）：0/0
+PASS 定义页首组因左侧线 +1px：135.00 → 136.00
+PASS 定义页末组因右侧线 +1px：218.00 → 219.00
+PASS 定义页首/末组按钮宽度不受外侧线影响：56 / 56
+PASS 定义页面板总宽只因两条外侧线 +2px：668.00 → 670.00
+PASS 定义页首组左线在内容区内：8.00 ∈ [0.00, 1600.00]
+PASS 定义页末组右线在内容区内：678.00 ≤ 1600.00
+  线位置：首组 left 8.00（body left 0.00），末组 right 678.00（body right 1600.00）
+SHOT p62-05-group-outer-separators.png（功能区 1600×122 css px @2x）
+PASS 已切到 result 页
+PASS 结果页有分组
+  结果页：5 个分组；首组宽 170.00 → 171.00，末组宽 102.52 → 103.52；面板宽 681.05 → 683.05
+PASS 结果页至少 2 个分组（首/末线才可区分）：5
+PASS 结果页首组左侧有 1px 分隔线：1px
+PASS 结果页末组右侧有 1px 分隔线（不再被 :last-child 抑制）：1px
+PASS 结果页组间线仍是 1px：1px
+PASS 结果页首组左线与组间线同色：rgb(38, 49, 61) vs rgb(38, 49, 61)
+PASS 结果页末组右线与组间线同色：rgb(38, 49, 61) vs rgb(38, 49, 61)
+PASS 结果页所有组的线同高（组高一致）：86.00 / 86.00 / 86.00 / 86.00 / 86.00
+PASS 结果页容器没有左右边框（首/末线不会与容器双线）：0/0
+PASS 结果页首组因左侧线 +1px：170.00 → 171.00
+PASS 结果页末组因右侧线 +1px：102.52 → 103.52
+PASS 结果页首/末组按钮宽度不受外侧线影响：98.5 / 82.515625
+PASS 结果页面板总宽只因两条外侧线 +2px：681.05 → 683.05
+PASS 结果页首组左线在内容区内：8.00 ∈ [0.00, 1600.00]
+PASS 结果页末组右线在内容区内：691.05 ≤ 1600.00
+  线位置：首组 left 8.00（body left 0.00），末组 right 691.05（body right 1600.00）
+SHOT p62-06-result-separators.png（功能区 1600×122 css px @2x）
+PASS 已切到 model 页
+PASS 建模页有分组
+  建模页：4 个分组；首组宽 193.00 → 194.00，末组宽 76.00 → 77.00；面板宽 635.00 → 637.00
+PASS 建模页至少 2 个分组（首/末线才可区分）：4
+PASS 建模页首组左侧有 1px 分隔线：1px
+PASS 建模页末组右侧有 1px 分隔线（不再被 :last-child 抑制）：1px
+PASS 建模页组间线仍是 1px：1px
+PASS 建模页首组左线与组间线同色：rgb(38, 49, 61) vs rgb(38, 49, 61)
+PASS 建模页末组右线与组间线同色：rgb(38, 49, 61) vs rgb(38, 49, 61)
+PASS 建模页所有组的线同高（组高一致）：86.00 / 86.00 / 86.00 / 86.00
+PASS 建模页容器没有左右边框（首/末线不会与容器双线）：0/0
+PASS 建模页首组因左侧线 +1px：193.00 → 194.00
+PASS 建模页末组因右侧线 +1px：76.00 → 77.00
+PASS 建模页首/末组按钮宽度不受外侧线影响：56 / 56
+PASS 建模页面板总宽只因两条外侧线 +2px：635.00 → 637.00
+PASS 建模页首组左线在内容区内：8.00 ∈ [0.00, 1600.00]
+PASS 建模页末组右线在内容区内：645.00 ≤ 1600.00
+  线位置：首组 left 8.00（body left 0.00），末组 right 645.00（body right 1600.00）
+PASS 已切到 define 页
+PASS 窄窗口下找到内容区
+PASS 640px 窗口下功能区确实横向溢出：686 > 640
+PASS 能读到末组位置
+  横滚到最右：scrollLeft 46.00 / max 46.00；末组 right 632.00，内容区 right 640.00
+PASS 已滚到最右：46/46
+PASS 最右端末组右线仍是 1px：1px
+PASS 最右端末组右线仍可见（在内容区可见范围内）：632.00 vs body right 640.00
+PASS 末组整体在最右端可见：413.00 < 640.00
+SHOT p62-07-ribbon-scrolled-end.png（功能区 640×122 css px @2x）
+PASS 控制台 0 错误
+
+最大值汇总：结果页按钮 Δ=0.00px、组宽 Δ=0.00px、组左沿 Δ=0.00px；图层开关按钮 Δ=0.00px、组宽 Δ=0.00px、组左沿 Δ=0.00px；大按钮绘制态 Δ=0.00px
