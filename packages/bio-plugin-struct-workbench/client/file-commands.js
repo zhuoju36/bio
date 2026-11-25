@@ -68,6 +68,14 @@ export const FILE_ENDPOINTS = {
   resultsCsv: '/api/struct/export/results.csv',
   modelCsv: '/api/struct/export/model.csv',
   state: '/api/struct/state',
+  /**
+   * 把当前文档写回**磁盘项目**的 `project.json`（宿主端点）。
+   *
+   * 非磁盘项目返回 200 + `{saved:false}`（不是错误）；命令据此决定是否走
+   * 既有的 picker/下载回落。为什么先问它再取文档：磁盘项目里"保存"应当直接
+   * 写回项目目录，而不是让用户每次都在浏览器里选一次位置。
+   */
+  workspaceSave: '/api/workspace/save',
 }
 
 /** 文件页的选项卡 id（`bio-ui` 的 `PLATFORM_RIBBON_TABS`）。 */
@@ -628,7 +636,63 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
-  return { getDocument, openDocument, validateDocument, readCaseNames, exportResults, exportModel }
+  /**
+   * `POST /api/workspace/save`：把工作台当前文档写回当前磁盘项目。
+   *
+   * 返回形状三态（与端点契约一致）：
+   *  - `{ ok: true, saved: true, path }`：已写回，命令层直接报"已保存到项目目录"；
+   *  - `{ ok: true, saved: false, reason }`：当前不是磁盘项目，命令层走原有回落；
+   *  - `{ ok: false, message }`：请求/写盘失败，原样显示服务端 message。
+   *
+   * 永远 resolve（与其它方法同一条约定），调用层只有一条失败分支。
+   */
+  async function saveWorkspaceProject() {
+    let response
+    try {
+      response = await requireFetch()(url.workspaceSave, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: '{}',
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error) }
+    }
+    const payload = await readJson(response)
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(payload, response.status),
+      }
+    }
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, message: t('workbench.file.workspace-save-bad-response') }
+    }
+    if (payload.saved === true) {
+      return {
+        ok: true,
+        saved: true,
+        path: typeof payload.path === 'string' ? payload.path : '',
+      }
+    }
+    // saved 缺失也按"不是磁盘项目"处理：端点旧版本不认识这个请求时，回落是
+    // 安全行为（下载一份），绝不能说成"已保存到项目目录"。
+    return {
+      ok: true,
+      saved: false,
+      reason: typeof payload.reason === 'string' ? payload.reason : '',
+    }
+  }
+
+  return {
+    getDocument,
+    openDocument,
+    validateDocument,
+    readCaseNames,
+    exportResults,
+    exportModel,
+    saveWorkspaceProject,
+  }
 }
 
 /* ─────────────────────────── 选文件 / 写盘 / 下载 ─────────────────────────── */
@@ -1357,9 +1421,28 @@ export function createFileCommands({
     }
   }
 
-  /** 保存（`struct.file.save`）：读当前文档 → 写盘/下载。 */
+  /**
+   * 保存（`struct.file.save`）：**先写回磁盘项目**，不是项目才走原有的
+   * picker/下载回落。
+   *
+   * 顺序不能反：先取 `document.json` 再问 workspace/save 也能保存，但用户会
+   * 多等一次大文档下载；更重要的是，磁盘项目必须写回**工作台当前文档**（服务端
+   * 直接读内存里的那份），而不是再取一遍可能已经过期的镜头。
+   *
+   * 失败不降级成"另存一份下载"：写盘失败时用户需要看到原因（权限/磁盘满/
+   * 项目目录被删），静默下载会让"保存成功"变成一个错觉。
+   */
   async function save() {
     try {
+      const project = await fileClient.saveWorkspaceProject()
+      if (project.ok !== true) return fail('保存', project.message)
+      if (project.saved === true) {
+        notify(t('workbench.file.saved-to-project-notify', { path: project.path }), 'info')
+        setStatus(t('workbench.file.saved-to-project'))
+        broadcast(DOCUMENT_SAVED_EVENT, { fileName: project.path })
+        return true
+      }
+
       setStatus(t('workbench.file.reading-document'))
       const document = await fileClient.getDocument()
       if (!document.ok) return fail('保存', document.message)
