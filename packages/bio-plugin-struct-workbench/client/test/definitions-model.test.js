@@ -84,6 +84,68 @@ function hSpec() {
   }
 }
 
+/**
+ * 带 `defaultValue` 的形状替身：验证草稿预填/切形状预填。
+ *
+ * 单独一组而不是给 `rectSpec`/`hSpec` 加默认值：既有用例锁的是"参数行完全由
+ * spec 生成、没有形状分支"，给它们加默认值会让那些断言变成"碰巧对"。
+ */
+function defaultedSpecs() {
+  const param = (label, defaultValue, required = true) => ({
+    label,
+    unit: 'm',
+    required,
+    description: `${label}的说明`,
+    ...(defaultValue === undefined ? {} : { defaultValue }),
+  })
+  const compute = (params) => ({
+    A: (params.b ?? params.d ?? 0.3) * (params.h ?? params.d ?? 0.3),
+    Iu: 1e-3,
+    Iv: 1e-3,
+    J: 1e-4,
+  })
+  return {
+    rect: {
+      kind: 'rect',
+      label: '矩形',
+      params: { b: param('宽', 0.3), h: param('高', 0.6) },
+      compute,
+    },
+    circle: {
+      kind: 'circle',
+      label: '实心圆',
+      params: { d: param('直径', 0.3) },
+      compute,
+    },
+    box: {
+      kind: 'box',
+      label: '箱形',
+      params: { b: param('外廓宽', 0.3), h: param('外廓高', 0.3), t: param('壁厚', 0.01) },
+      compute,
+    },
+    h: {
+      kind: 'h',
+      label: 'H 型钢',
+      params: {
+        h: param('截面高', 0.3),
+        b: param('上翼缘宽', 0.3),
+        tw: param('腹板厚', 0.01),
+        tf: param('上翼缘厚', 0.015),
+        bb: param('下翼缘宽', 0.3, false),
+        tb: param('下翼缘厚', 0.015, false),
+      },
+      compute,
+    },
+    polygon: {
+      kind: 'polygon',
+      label: '任意多边形',
+      params: { t: param('壁厚', undefined, false) },
+      compute,
+    },
+    composite: { kind: 'composite', label: '组合截面', params: {}, compute },
+  }
+}
+
 function materialFixture(overrides = {}) {
   return { id: 5, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500, alphaT: 1e-5, ...overrides }
 }
@@ -352,6 +414,81 @@ test('新建截面草稿：取第一个可编辑形状，只预置必填参数�
   assert.equal(draft.shape, 'h')
   assert.deepEqual(draft.params, { h: '', b: '', tw: '', tf: '' })
   assert.deepEqual(blankSectionDraft([]), { name: '', shape: '', params: {} })
+})
+
+test('新建截面草稿：有 defaultValue 的参数预填成字符串（含可选参数）', () => {
+  const specs = defaultedSpecs()
+  const rect = blankSectionDraft([specs.rect])
+  assert.deepEqual(rect, { name: '', shape: 'rect', params: { b: '0.3', h: '0.6' } })
+
+  const h = blankSectionDraft([specs.h])
+  // 必填参数全部非空；h 的 bb/tb 是可选参数，但有预填建议（= b / tf）。
+  for (const key of ['h', 'b', 'tw', 'tf']) {
+    assert.notEqual(h.params[key], '', `必填参数 ${key} 应已预填`)
+    assert.equal(Number.isFinite(Number(h.params[key])), true)
+  }
+  assert.deepEqual(h.params, { h: '0.3', b: '0.3', tw: '0.01', tf: '0.015', bb: '0.3', tb: '0.015' })
+
+  // polygon / composite 需要额外几何，不在可编辑清单里，也不预填任何值。
+  assert.deepEqual(blankSectionDraft([specs.polygon, specs.composite]), {
+    name: '',
+    shape: '',
+    params: {},
+  })
+})
+
+test('切形状：同名参数保留用户值（矩形→箱形），不同名参数用 defaultValue 预填', () => {
+  const specs = defaultedSpecs()
+  const asRect = { name: '梁', shape: 'rect', params: { b: '0.4', h: '0.5', thickness: '0.2' } }
+  const asBox = reshapeDraftParams(asRect, specs.box)
+  // b/h 是两形状同名参数：保留 0.4 / 0.5，而不是回到 box 的 0.3 / 0.3。
+  assert.deepEqual(asBox, { b: '0.4', h: '0.5', t: '0.01', thickness: '0.2' })
+
+  // 矩形→圆：旧键不保留（不参与新形状 compute），d 用默认值。
+  const asCircle = reshapeDraftParams(asRect, specs.circle)
+  assert.deepEqual(asCircle, { d: '0.3', thickness: '0.2' })
+
+  // 圆→矩形：b/h 在圆草稿里缺失 → 用默认值 0.3 / 0.6，而不是空串。
+  const backToRect = reshapeDraftParams({ ...asRect, params: { d: '0.3' } }, specs.rect)
+  assert.deepEqual(backToRect, { b: '0.3', h: '0.6' })
+})
+
+test('切形状：空串算"没填"，回填 defaultValue；非空串即使非法也保留（交给校验）', () => {
+  const specs = defaultedSpecs()
+  // 用户清空 b 后切形状：空串不应被当成"已填的 0.3 意图不同"。
+  assert.deepEqual(reshapeDraftParams({ params: { b: '', h: '0.5' } }, specs.rect), {
+    b: '0.3',
+    h: '0.5',
+  })
+  // 用户填了非法值：保留原文，让 validateSectionDraft 报"必须为正"——
+  // 预填不能顺手把用户的错误输入改掉。
+  assert.deepEqual(reshapeDraftParams({ params: { b: '0', h: '-1' } }, specs.rect), {
+    b: '0',
+    h: '-1',
+  })
+})
+
+test('切到 polygon / composite：没有 defaultValue 就不预填（轮廓/分区必须用户给）', () => {
+  const specs = defaultedSpecs()
+  assert.deepEqual(reshapeDraftParams({ params: { t: '' } }, specs.polygon), { t: '' })
+  assert.deepEqual(reshapeDraftParams({ params: {} }, specs.composite), {})
+})
+
+test('预填不放宽校验：默认草稿可直接保存，改坏照样红框（必填/正数语义不变）', () => {
+  const specs = defaultedSpecs()
+  const draft = blankSectionDraft([specs.rect])
+  draft.name = '默认矩形'
+  const ok = validateSectionDraft(draft, { shapes: [specs.rect] })
+  assert.deepEqual(ok.errors, [])
+  assert.deepEqual(ok.values, { name: '默认矩形', shape: 'rect', params: { b: 0.3, h: 0.6 } })
+
+  const bad = validateSectionDraft(
+    { ...draft, params: { ...draft.params, b: '0' } },
+    { shapes: [specs.rect] },
+  )
+  assert.equal(bad.values, undefined)
+  assert.equal(bad.errors[0].field, 'params.b')
+  assert.match(bad.errors[0].message, /必须为正/)
 })
 
 test('数值格式：小量级用科学计数法，常规量级用 6 位有效数字，非数显示破折号', () => {
