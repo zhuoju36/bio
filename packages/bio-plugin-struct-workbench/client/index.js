@@ -229,6 +229,11 @@ function registerDefinitionCommands(api, source, disposers) {
 /**
  * 注册「定义 → 工况…」「定义 → 组合…」两条命令（P3）。
  *
+ * 这是工况/组合**唯一的定义入口**：`load-commands.js` 曾注册的
+ * `struct.load.case` / `struct.load.combination`（荷载页）已删除，避免同一
+ * 对话框在两页各有一个入口。定义页的「荷载样式…」「生成组合」由
+ * `registerLoadCommands`（`load-commands.js`）注册，同页不同组。
+ *
  * 与材料 / 截面命令同构：数据源能力检查 → 禁用 + 可操作原因；打开失败只提示，
  * 不影响其它命令装配。id 用 `struct.define.*` 命名空间，骨架里没有同名占位
  * （`ribbon-skeleton.js` 只有 material / section 两条），不会撞 id。
@@ -553,6 +558,8 @@ export const workbenchClient = {
     registerRibbonCommands(api, caseCommands.commands, { label: '结果（工况/组合）', disposers })
     disposers.push(() => caseCommands.dispose())
 
+    // 荷载命令跨两页：定义页的「荷载样式…」「生成组合」，荷载页的「删除荷载」。
+    // 工况/组合的定义入口只在上面 `registerCaseDefinitionCommands` 一处。
     const loads = createLoadCommands({ api, source, store })
     registerRibbonCommands(api, loads.commands, { label: '荷载', disposers })
 

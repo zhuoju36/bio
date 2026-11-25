@@ -1,21 +1,31 @@
 /**
- * 「荷载」选项卡的命令（`struct.load.*`）。
+ * 荷载相关命令：**定义页**的「荷载样式…」「生成组合」，以及**荷载页**的删除。
  *
- * | id | 行为 |
- * |---|---|
- * | `struct.load.style` | 打开「荷载样式」对话框（右栏「分析」段同一份编辑器） |
- * | `struct.load.case` | 打开「荷载工况」对话框 |
- * | `struct.load.combination` | 打开「荷载组合」对话框 |
- * | `struct.load.remove` | 删除**选中的**那条荷载；没有选中就提示去哪选 |
- * | `struct.load.generate-combinations` | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
+ * | id | tab | 行为 |
+ * |---|---|---|
+ * | `struct.load.style` | define | 打开「荷载样式」对话框（右栏「分析」段同一份编辑器） |
+ * | `struct.load.generate-combinations` | define | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
+ * | `struct.load.remove` | load | 删除**选中的**那条荷载；没有选中就提示去哪选 |
  *
- * ## 为什么优先开对话框而不是"滚到右栏分组"
+ * 工况/组合的「定义」入口只有 `index.js` 的 `struct.define.case` /
+ * `struct.define.combination` 两条；这里曾注册过 `struct.load.case` /
+ * `struct.load.combination`，与定义页重复，已删除（定义页每个对话框恰好一个
+ * 入口）。荷载页现在只剩施加/卸载，不再有"打开定义对话框"的命令。
  *
- * 右栏的「分析」段已经把样式/工况/组合做成可编辑的列表，但它的分组标题不是
- * 可定位的锚点；"滚过去 + flash"只能告诉用户"东西在那边"。这三个对话框
- * （`load-editor-dialog.js` 的 `openPatternDialog` / `openCaseDialog` /
- * `openCombinationDialog`）本来就是**新建/编辑的完整入口**，直接打开既少一步，
- * 也不会出现"滚过去了但用户还是得自己找 + 新建 按钮"的半成品体验。
+ * ## 为什么荷载样式留在这个文件（而不是挪去 index.js）
+ *
+ * 样式对话框的控制器与生成组合共用这里的 `guardModelEdit` / `notify` /
+ * 刷新链路；把它挪到 index.js 会让同一个 `struct.load.*` 命令族分居两处、
+ * 注入的 `dialogs` 替身也要跟着拆。**单一来源**优先，只把 tab/group 改成
+ * 定义页即可。
+ *
+ * ## 为什么开着对话框而不是"滚到右栏分组"
+ *
+ * 右栏的「分析」段已经把样式做成可编辑的列表，但它的分组标题不是可定位的
+ * 锚点；"滚过去 + flash"只能告诉用户"东西在那边"。样式对话框
+ * （`load-editor-dialog.js` 的 `openPatternDialog`）本来就是**新建/编辑的完整
+ * 入口**，直接打开既少一步，也不会出现"滚过去了但用户还是得自己找 + 新建
+ * 按钮"的半成品体验。
  *
  * ## 删除荷载为什么要求先选中
  *
@@ -35,11 +45,7 @@
 import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
 
-import {
-  openCaseDialog,
-  openCombinationDialog,
-  openPatternDialog,
-} from './load-editor-dialog.js'
+import { openPatternDialog } from './load-editor-dialog.js'
 
 /** 定义页：荷载样式与生成组合归到这里（与材料/截面/工况/组合同一页）。 */
 const DEFINE_TAB = 'define'
@@ -58,7 +64,6 @@ const svg = (body) =>
 
 const ICONS = {
   load: svg('<path d="M12 3v14M7 12l5 5 5-5M4 21h16"/>'),
-  groups: svg('<path d="M4 20h16M4 15h16M4 10h16M4 5h16"/>'),
   settings: svg(
     '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3' +
       'M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
@@ -165,13 +170,13 @@ function normalizeLoadSelection(selection) {
 }
 
 /**
- * 造「荷载」页命令。
+ * 造荷载相关命令（定义页：样式/生成组合；荷载页：删除）。
  *
  * @param {{
  *   api: object,
  *   source: object,
  *   store: object,
- *   dialogs?: { openPatternDialog?: Function, openCaseDialog?: Function, openCombinationDialog?: Function },
+ *   dialogs?: { openPatternDialog?: Function },
  *   prompt?: (message: string, initial?: string) => unknown,
  * }} options
  * @returns {{ commands: object[], generate: (generatorId?: string) => Promise<boolean> }}
@@ -188,8 +193,6 @@ export function createLoadCommands({
   }
   const dialogFns = {
     openPatternDialog: dialogs?.openPatternDialog ?? openPatternDialog,
-    openCaseDialog: dialogs?.openCaseDialog ?? openCaseDialog,
-    openCombinationDialog: dialogs?.openCombinationDialog ?? openCombinationDialog,
   }
   const promptFn =
     typeof promptOption === 'function'
@@ -440,30 +443,6 @@ export function createLoadCommands({
       icon: ICONS.load,
       run() {
         openEditor(dialogFns.openPatternDialog)
-      },
-    },
-    {
-      id: 'struct.load.case',
-      title: () => t('workbench.load.case'),
-      tab: LOAD_TAB,
-      group: 'load-definition',
-      groupLabel: () => t('workbench.group.load-definition'),
-      order: 11,
-      icon: ICONS.load,
-      run() {
-        openEditor(dialogFns.openCaseDialog)
-      },
-    },
-    {
-      id: 'struct.load.combination',
-      title: () => t('workbench.load.combination'),
-      tab: LOAD_TAB,
-      group: 'load-definition',
-      groupLabel: () => t('workbench.group.load-definition'),
-      order: 12,
-      icon: ICONS.groups,
-      run() {
-        openEditor(dialogFns.openCombinationDialog)
       },
     },
     {
