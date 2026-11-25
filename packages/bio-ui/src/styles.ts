@@ -35,6 +35,13 @@ export const SHELL_STYLES = `
   height: 100%;
   color: var(--bio-text);
   background: var(--bio-bg);
+  /*
+   * 原生控件（select 的选项弹层、复选框、日期选择器）按 color-scheme
+   * 决定配色，**CSS 改不到弹层内部**：不声明时 Chromium 用浅色主题渲染选项，
+   * 于是深色面板上弹出一块白底黑字的列表（实测 case-type 的 select 背景是
+   * rgb(239,239,239)）。
+   */
+  color-scheme: dark;
   font: 12.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -1039,6 +1046,57 @@ export const SHELL_STYLES = `
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+}
+
+/*
+ * 原生控件统一成主题色。
+ *
+ * 为什么写在 .bio-root 的**全局**选择器上而不是逐个面板：对话框、设置抽屉、
+ * 表格过滤器各自造 select，逐个补类名必然漏（实测漏的是工况对话框的
+ * case-type：浅灰底黑字，跟深色对话框完全冲突）。类级规则（.bio-field select
+ * 等）优先级更高，仍然可以覆盖这里的默认值。
+ */
+.bio-root select,
+.bio-root textarea {
+  padding: 4px 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: 4px;
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: inherit;
+  box-sizing: border-box;
+}
+
+.bio-root select:hover:not(:disabled),
+.bio-root textarea:hover:not(:disabled) {
+  border-color: var(--bio-muted);
+}
+
+.bio-root select:focus,
+.bio-root textarea:focus {
+  outline: none;
+  border-color: var(--bio-accent);
+}
+
+.bio-root select:disabled,
+.bio-root textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* 选项列表（弹层）由 color-scheme 决定深浅；这里只保证选中项有对比度。 */
+.bio-root option {
+  background: var(--bio-panel);
+  color: var(--bio-text);
+}
+
+.bio-root input[type="checkbox"],
+.bio-root input[type="radio"] {
+  accent-color: var(--bio-accent);
+}
+
+.bio-root input[type="range"] {
+  accent-color: var(--bio-accent);
 }
 
 .bio-button {
