@@ -498,6 +498,27 @@ test('fail-closed：非线性的各求解路径在调用内核前拒绝并点名
   }
 })
 
+test('fail-closed：畸形 spec 不抛 TypeError，仍给出局部坐标轴的可读拒绝', { skip: SKIP }, async () => {
+  const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+  // 运行时缺 spec 字段的 IR（手写 JSON）：不能因为读 spec.method 抛原生 TypeError。
+  const malformed = {
+    name: '坏时程',
+    type: 'time-history',
+    spec: {},
+  } as unknown as AnalysisCaseLike
+  const model = irModel({
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b100, axes: ROLLER_AXES },
+    ],
+    cases: [malformed],
+  })
+  const message = await rejectionMessage(() => solver.solveCase(model, '坏时程'))
+  for (const fragment of ['局部坐标轴', '只支持线性静力', '结点 2', '时程分析']) {
+    assert.ok(message.includes(fragment), `错误文案必须包含「${fragment}」，实际：${message}`)
+  }
+})
+
 test('fail-closed：施工阶段 solveStaged 入口在构造阶段模型前拒绝 axes', { skip: SKIP }, async () => {
   const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
   const model = irModel({

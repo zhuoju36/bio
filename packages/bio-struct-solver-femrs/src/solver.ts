@@ -482,6 +482,20 @@ function nodeAxesCapabilityMissingError(nodes: readonly number[]): Error {
 }
 
 /**
+ * 从可能是任意运行时值的对象里读字符串字段。
+ *
+ * `solveCase` 接收的是**公共 IR**，可以被手写 JSON / 第三方直接构造：`spec`
+ * 缺字段或不是对象时，直接读 `spec.method` 会抛原生 TypeError，把"该工况不
+ * 支持局部轴"变成"程序崩了"。这里统一返回 `undefined`，让后面的 IR 校验给出
+ * "spec 非法"的可操作说明。
+ */
+function readOptionalString(value: unknown, key: string): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const field = (value as Record<string, unknown>)[key]
+  return typeof field === 'string' ? field : undefined
+}
+
+/**
  * 任何**非线性静力**工况都拒绝结点局部坐标轴（ADR-0027 §②）。
  *
  * 为什么在 `solveCase` 入口就判、而不是等各 `#solve*` 走到 `#applyRestraints`：
@@ -501,8 +515,12 @@ function nodeAxesPathNameOfCase(loadCase: AnalysisCase): string | undefined {
       : `${CASE_TYPE_LABELS[loadCase.type]}（${loadCase.type}）`
   }
   if (loadCase.type === 'time-history') {
-    if (loadCase.spec.method === 'modal') return '时程分析（method=modal，模态叠加）'
-    if (loadCase.spec.linearity === 'nonlinear') {
+    // IR 可被手改：spec 缺字段时这里读坏值不能抛 TypeError，交给后面的 IR
+    // 校验报"spec 非法"才是可操作的错误。
+    if (readOptionalString(loadCase.spec, 'method') === 'modal') {
+      return '时程分析（method=modal，模态叠加）'
+    }
+    if (readOptionalString(loadCase.spec, 'linearity') === 'nonlinear') {
       return '非线性时程分析（time-history，linearity=nonlinear）'
     }
     return '时程分析（time-history）'
@@ -515,7 +533,7 @@ function nodeAxesPathNameOfCase(loadCase: AnalysisCase): string | undefined {
     case 'buckling':
       return '屈曲分析（buckling）'
     case 'nonlinear-static':
-      switch (loadCase.spec.solution ?? 'standard') {
+      switch (readOptionalString(loadCase.spec, 'solution') ?? 'standard') {
         case 'p-delta':
           return 'P-Δ（二阶）分析（p-delta）'
         case 'arc-length':
