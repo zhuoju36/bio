@@ -1,0 +1,48 @@
+PASS 左栏顶行只有 1 个图标按钮（收起）：["−"]
+PASS 左栏那个按钮是「−」收起
+PASS 左栏没有 ⚙ 设置按钮
+PASS 「文件」页最后一个分组是「系统」：["文件","导入","导出","系统"]
+PASS 「系统」组里有设置命令 bio.file.settings
+PASS 设置是 size=large 的大按钮
+PASS 设置按钮文字是「设置」
+PASS 「新建」排在文件页第一个（打开之前）：bio.file.new-project < struct.file.open < struct.file.save < struct.file.save-as < struct.file.import < struct.file.import-library < struct.file.export-results < struct.file.export-model < bio.file.settings
+PASS 「新建」在「打开」之前
+PASS 「新建」是大按钮
+PASS 「新建」按钮文字正确
+PASS 点击「设置」打开设置抽屉
+PASS 点 ✕ 关闭设置抽屉
+PASS 点「新建」弹出新建项目对话框
+PASS 对话框根目录列出磁盘子目录：📁 子目录A
+PASS 进入子目录后预览带父路径：将创建：子目录A/…
+PASS 空子目录里没有下级目录
+PASS 输入项目名后预览显示目标路径：将创建：测试项目
+PASS 左栏工作区下拉出现新项目：["门式刚架","悬臂梁","四边简支方板","两层框架（三阶段）","大跨度网架","测试项目"]
+PASS 新项目被自动选中并打开：active=fs:测试项目
+PASS 磁盘 project.json 是 formatVersion 4
+PASS 磁盘文档 name 是项目名
+PASS 新项目是空模型
+PASS 新项目带默认材料 C30
+PASS 新项目带默认截面 400×400
+PASS 生成前模型处于可编辑（已解锁）状态
+PASS 解锁后「构件」命令可用
+PASS 找得到结构视口画布
+PASS 两次点击后弹出构件参数对话框
+PASS 画构件后工作台文档有构件（真实模型改动）：1 根
+PASS 保存后状态栏显示「已保存到项目目录」：已保存到项目目录左栏右栏底栏
+PASS 磁盘 project.json 已写回生成后的构件：1 根
+PASS 保存不改变文档 guid：0l3wOu_e1EygxCyaEofC9P → 0l3wOu_e1EygxCyaEofC9P
+PASS 保存不改变项目名
+PASS 再建同名项目 → 行内报错含「已存在」：目录已存在：测试项目；请换一个项目名，或进入该目录打开已有项目。
+PASS 失败时对话框保持打开（可改名重试）
+PASS F9 切换左栏折叠状态：false → true
+PASS 左栏再按 F9 恢复：true → false
+PASS F10 切换底栏折叠状态：false → true
+PASS 底栏再按 F10 恢复：true → false
+PASS F11 切换右栏折叠状态：false → true
+PASS 右栏再按 F11 恢复：true → false
+PASS 切选项卡后功能区高度不变：122 → 122
+PASS ?settings=1 仍然直接打开设置抽屉
+PASS 控制台 0 错误（同名 400 为脚本预期）
+PASS 同名创建确实返回 400（预期内）：1
+
+结果：46 / 46 项 PASS
