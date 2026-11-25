@@ -320,7 +320,7 @@ function createHarness(
 /** 无副作用地挂一个面板（正文写 text）。 */
 function textPanel(
   id: string,
-  slot: 'left' | 'main' | 'right' | 'bottom' | 'ai',
+  slot: 'top' | 'left' | 'main' | 'right' | 'bottom' | 'ai',
   text: string,
 ): Parameters<Shell['registerPanel']>[0] {
   return {
@@ -350,7 +350,7 @@ function captureConsole(method: 'warn' | 'error'): { messages: string[]; restore
 
 // ── 槽位 ──────────────────────────────────────────────────────
 
-test('槽位：五个槽位都能注册；没有 left 面板时左栏自动隐藏', () => {
+test('槽位：五个插件槽位都能注册；top 由平台功能区常驻；没有 left 面板时左栏自动隐藏', () => {
   const { root, shell } = createHarness()
   shell.registerPanel(textPanel('plug.main', 'main', '画布'))
   shell.registerPanel(textPanel('plug.right', 'right', '属性'))
@@ -359,6 +359,9 @@ test('槽位：五个槽位都能注册；没有 left 面板时左栏自动隐�
   assert.equal(isHidden(slotRoot(root, 'right')), false)
   assert.equal(isHidden(slotRoot(root, 'bottom')), true, '底栏没有面板也自动隐藏')
   assert.equal(isHidden(slotRoot(root, 'main')), false)
+  // 第六个槽位是 top：插件不能注册，但平台功能区让它恒常驻
+  assert.equal(isHidden(slotRoot(root, 'top')), false)
+  assert.equal(byClass(slotRoot(root, 'top'), 'bio-shell-ribbon').length, 1)
 })
 
 test('槽位：left 面板注册后左栏出现，注销后自动隐藏', () => {
@@ -770,6 +773,26 @@ test('契约：未知槽位抛错；重复面板 id 抛错；重复区域声明�
   )
 })
 
+test('契约：插件注册 top 槽位抛错（保留给平台功能区），已有面板与功能区不受影响', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(textPanel('plug.tree', 'left', '结构树'))
+
+  assert.throws(
+    () => shell.registerPanel(textPanel('plug.top', 'top', '插件的顶部面板')),
+    /保留给平台功能区/,
+  )
+  assert.throws(
+    () => shell.registerPanel(textPanel('plug.top2', 'top', 'x')),
+    /platform\.ribbon/,
+    '错误文案要说清楚 top 归谁：platform.ribbon',
+  )
+
+  // 拒绝是"只拒绝这一个注册"：既有插件面板与平台功能区都不受影响
+  assert.match(slotBody(root, 'left').textContent, /结构树/)
+  assert.equal(byClass(slotRoot(root, 'top'), 'bio-shell-ribbon').length, 1)
+  assert.equal(isHidden(slotRoot(root, 'top')), false)
+})
+
 test('契约：面板 mount 抛错被隔离，槽位显示原因且其他面板不受影响', () => {
   const capture = captureConsole('error')
   try {
@@ -1011,16 +1034,20 @@ test('堆叠：显式 slotLayout 也能让底栏堆叠（布局模式是每槽�
   assert.match(slotBody(root, 'bottom').textContent, /构件表.*结点表/s)
 })
 
-test('堆叠：main/ai 是单面板槽位，显式 stack 被忽略并告警', () => {
+test('堆叠：top/main/ai 是单面板槽位，显式 stack 被忽略并告警', () => {
   const capture = captureConsole('warn')
   try {
-    const { root, shell } = createHarness({ slotLayout: { main: 'stack', ai: 'stack' } })
+    const { root, shell } = createHarness({
+      slotLayout: { top: 'stack', main: 'stack', ai: 'stack' },
+    })
     shell.registerPanel(stackPanel({ id: 'plug.canvas', title: '画布', slot: 'main' }))
     shell.registerPanel(stackPanel({ id: 'plug.assistant', title: 'AI', slot: 'ai' }))
 
+    assert.equal(slotRoot(root, 'top').dataset['layout'], 'tabs', 'top 请求 stack 也退回 tabs')
     assert.equal(slotRoot(root, 'main').dataset['layout'], 'tabs')
     assert.equal(slotRoot(root, 'ai').dataset['layout'], 'tabs')
     assert.equal(byClass(slotRoot(root, 'main'), 'bio-stack-section').length, 0)
+    assert.equal(byClass(slotRoot(root, 'top'), 'bio-stack-section').length, 0)
     assert.match(capture.messages.join(' | '), /不能堆叠/)
   } finally {
     capture.restore()
@@ -1350,21 +1377,58 @@ test('结构：.bio-shell 直接子节点是「通宽功能区 / 三栏工作行
   assert.equal(children[2]!.classList.contains('bio-status-host'), true, '第三行是状态栏宿主')
 })
 
-test('结构：功能区在通宽宿主里，不在三栏工作行里', () => {
+test('结构：功能区在通宽顶部槽位里，不在三栏工作行里', () => {
   const { root, shell } = createHarness()
   const ribbon = byClassOne(root, 'bio-shell-ribbon')
   const host = byClassOne(root, 'bio-ribbon-host')
+  const top = slotRoot(root, 'top')
   const workRow = byClassOne(root, 'bio-work-row')
   assert.ok(ribbon !== undefined, '外壳要创建功能区')
   assert.ok(host !== undefined)
   assert.ok(workRow !== undefined)
-  assert.equal(host.childNodes[0], ribbon, '功能区是通宽宿主的（唯一）子节点')
-  assert.equal(byClass(workRow, 'bio-shell-ribbon').length, 0, '功能区不能夹进三栏行')
+  assert.equal(host, top, '功能区宿主就是 top 槽位（不再是一个匿名 div）')
+  assert.equal(host.classList.contains('bio-slot-top'), true)
+  const body = byClassOne(host, 'bio-slot-body')
+  assert.ok(body !== undefined)
+  assert.equal(body.childNodes[0], ribbon, '功能区挂在 top 槽位的 body 里')
+  assert.equal(byClass(workRow, 'bio-ribbon-host').length, 0, '功能区不能夹进三栏行')
   assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
   assert.deepEqual(
     byClass(ribbon, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
     ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'],
   )
+})
+
+test('结构：top 是平台功能区专用单面板槽位——不画槽位头/标签栏，body 直接挂功能区', () => {
+  const { root, shell } = createHarness()
+  const top = slotRoot(root, 'top')
+  const ribbon = byClassOne(root, 'bio-shell-ribbon')
+
+  assert.equal(top.dataset['slot'], 'top')
+  assert.equal(top.dataset['layout'], 'tabs', 'top 默认 tabs；它不参与堆叠')
+  assert.equal(top.classList.contains('bio-ribbon-host'), true, '保留 .bio-ribbon-host 宿主类名')
+  assert.equal(byClass(top, 'bio-slot-head').length, 0, 'top 不建（也不隐藏）槽位头')
+  assert.equal(byClass(top, 'bio-tab').length, 0, 'top 不画标签栏')
+  assert.equal(byClass(top, 'bio-slot-body').length, 1)
+  assert.equal(byClass(top, 'bio-shell-ribbon').length, 1, '功能区在 top 槽位内')
+  assert.equal(shell.ribbon.root, ribbon as unknown as HTMLElement)
+  assert.equal(shell.ribbon.collapsed, false)
+})
+
+test('结构：top 槽位通宽、恒常驻，不参与折叠/临时隐藏', () => {
+  const { root, shell } = createHarness()
+  const top = slotRoot(root, 'top')
+
+  // 平台面板内置：外壳一创建就有，不依赖任何插件注册
+  assert.equal(isHidden(top), false, '有 platform.ribbon 时 top 可见')
+  shell.setSlotVisible('top', false)
+  assert.equal(isHidden(top), false, '功能区恒常驻：setSlotVisible 对它无效果')
+  shell.setSlotVisible('top', true)
+  assert.equal(isHidden(top), false)
+
+  const shellEl = byClassOne(root, 'bio-shell')
+  assert.ok(shellEl !== undefined)
+  assert.equal(shellEl.childNodes[0], top, 'top 是外壳第一行（通宽）')
 })
 
 test('结构：工作行直接子节点是左列 / 中列 / 右列；分隔条跟随所属列', () => {
