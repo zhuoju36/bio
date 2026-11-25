@@ -31,6 +31,13 @@
  * 职责是把"现在模型/结果是什么"一次说清楚：用户在这里发现"这根梁缺截面"，
  * 点一行就让画布与属性面板跟过去。
  *
+ * ## 「按定义过滤」（P51）
+ *
+ * 点模型树的截面/材料行时，`store.definitionFilter` 记下 `{kind, id}`；构件表
+ * 在**阶段过滤之后**再按 `members[].sectionId/materialId` 取交集，并显示
+ * 「过滤中：截面 400×400（2 根） · 清除」。非过滤态不渲染这一条（底栏只有
+ * 148px）；清除只撤过滤、不动选择集合。
+ *
  * ## 每一行的数据从哪来
  *
  * | 标签 | 数据来源 | 读不到时的口径 |
@@ -72,7 +79,9 @@ import {
   MEMBER_KIND_LABELS,
   isShellKind,
   labelFor,
+  materialDefinitionLabel,
   materialLabel,
+  sectionDefinitionLabel,
   sectionLabel,
 } from './labels.js'
 import { store as defaultStore } from './store.js'
@@ -436,6 +445,22 @@ export function stageFilterOf(view) {
   return { activeIds: active.memberIds, stage: active.stage, problem: null }
 }
 
+/** 当前"按定义过滤"的规范化结果；没有 / 畸形时返回 `null`（不过滤）。 */
+export function definitionFilterOf(view) {
+  const filter = view?.definitionFilter
+  if (filter === null || typeof filter !== 'object') return null
+  const kind = filter.kind === 'section' || filter.kind === 'material' ? filter.kind : undefined
+  const id = finiteNumber(filter.id)
+  if (kind === undefined || id === undefined) return null
+  return { kind, id }
+}
+
+/** 一根构件是否引用过滤中的定义（只看文档层的 `sectionId/materialId`）。 */
+function memberUsesDefinition(member, filter) {
+  const key = filter.kind === 'section' ? 'sectionId' : 'materialId'
+  return finiteNumber(member?.[key]) === filter.id
+}
+
 /**
  * 校验问题按构件 id 预聚合：逐行扫描 10 万条问题会拖慢滚动。
  * `undefined` = 数据源没提供清单（与"空清单"是两件事）。
@@ -544,7 +569,14 @@ export function buildMemberTable(view, range) {
 
   const filter = stageFilterOf(view)
   // 不分阶段时 filterMembersByStage 原样返回（不复制 10 万项数组）。
-  const members = filterMembersByStage(asArray(document.members), filter.activeIds)
+  const stageMembers = filterMembersByStage(asArray(document.members), filter.activeIds)
+  // 「点截面/材料行」的过滤：与阶段过滤**取交集**（两个都是用户显式设的视图
+  // 约束，谁都不是另一个的默认值）。没有过滤时原样返回，不复制数组。
+  const definitionFilter = definitionFilterOf(view)
+  const members =
+    definitionFilter === null
+      ? stageMembers
+      : stageMembers.filter((member) => memberUsesDefinition(member, definitionFilter))
   const rowCount = members.length
 
   const selection = view?.selection
@@ -637,16 +669,23 @@ export function buildMemberTable(view, range) {
     },
     empty:
       rowCount === 0
-        ? filter.activeIds !== null
+        ? definitionFilter !== null
           ? {
-              title: t('workbench.tables.empty-stage-title'),
-              hint: t('workbench.tables.empty-stage-hint'),
+              title: t('workbench.tables.empty-definition-title'),
+              hint: t('workbench.tables.empty-definition-hint'),
             }
-          : {
-              title: t('workbench.no-members-in-the-document'),
-              hint: t('workbench.tables.empty-members-hint'),
-            }
+          : filter.activeIds !== null
+            ? {
+                title: t('workbench.tables.empty-stage-title'),
+                hint: t('workbench.tables.empty-stage-hint'),
+              }
+            : {
+                title: t('workbench.no-members-in-the-document'),
+                hint: t('workbench.tables.empty-members-hint'),
+              }
         : undefined,
+    // 供底栏过滤条读：与阶段过滤不同，定义过滤需要一句话说明"正在过滤什么"。
+    definitionFilter,
   })
 }
 
@@ -1404,6 +1443,61 @@ function renderEmpty(empty) {
   )
 }
 
+/**
+ * 构件表顶部的「过滤中：截面 400×400（2 根） · 清除」条。
+ *
+ * 只在**构件表**下出现，且只在点过截面/材料行后出现——非过滤态不占一行高度
+ * （底栏只有 148px）。计数取**过滤后的行数**（阶段过滤也生效时与表里行数一致，
+ * 不会出现"条上写 2 根、表里 1 行"）。清除只撤过滤、不动选择：画布仍高亮那
+ * N 根，用户还能继续看属性。
+ */
+function renderDefinitionFilterBar(view, table, filter) {
+  const document = view?.document
+  const label =
+    filter.kind === 'section'
+      ? sectionDefinitionLabel(document, filter.id)
+      : materialDefinitionLabel(document, filter.id)
+  const kindLabel = t(
+    filter.kind === 'section'
+      ? 'workbench.tables.definition-kind-section'
+      : 'workbench.tables.definition-kind-material',
+  )
+  return h(
+    'div',
+    {
+      class: 'bio-table-definition-filter',
+      dataset: { definitionFilter: filter.kind },
+      style:
+        'display:flex;align-items:center;gap:8px;margin:2px 8px 0;padding:3px 8px;' +
+        'border:1px solid #2a6a8c;border-radius:4px;background:#17384a;' +
+        'color:#bfe6ff;font-size:11.5px;flex:none',
+    },
+    h(
+      'span',
+      {
+        style: 'flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap',
+      },
+      t('workbench.tables.definition-filter', {
+        kind: kindLabel,
+        label,
+        count: table.rowCount,
+      }),
+    ),
+    // 分隔符单独一个 span：两段文字在 flex 里各有 gap，但纯文本读取时不会
+    // 自动出现分隔——验收/读屏要看到与设计一致的「 · 」。
+    h('span', { style: 'flex:none;color:#7d8b9a' }, ' · '),
+    h(
+      'span',
+      {
+        style: 'flex:none;cursor:pointer;color:#4cc2ff;text-decoration:underline dotted',
+        dataset: { action: 'clear-definition-filter' },
+        onClick: () => view?.onClearDefinitionFilter?.(),
+      },
+      t('workbench.tables.definition-filter-clear'),
+    ),
+  )
+}
+
 /** 在元素子树里按标签名找第一个后代（DOM 替身没有 querySelector）。 */
 function findFirstByTag(element, tagName) {
   if (element === null || element === undefined || element.nodeType !== 1) return undefined
@@ -1614,6 +1708,9 @@ export function renderTables(view) {
     { class: 'bio-bottom-tables', dataset: { tab: activeTab }, style: ROOT_STYLE },
     renderTabStrip(view, activeTab),
     activeTab === 'results' ? renderComponentPicker(view, activeComponent) : null,
+    activeTab === 'members' && table.definitionFilter !== null && table.definitionFilter !== undefined
+      ? renderDefinitionFilterBar(view, table, table.definitionFilter)
+      : null,
     table.note === undefined || table.note === '' ? null : h('p', { style: NOTE_STYLE }, table.note),
     h(
       'div',

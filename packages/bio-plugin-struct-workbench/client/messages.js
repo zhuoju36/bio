@@ -251,6 +251,22 @@ export const workbenchMessages = {
     'workbench.tree.no-groups': '文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。',
     'workbench.tree.extra-groups': '文档里另有 {count} 个分组（{kinds}），成员归属由特化插件在查询时算，树只列实体本身。',
     'workbench.tree.stage-problem': '当前阶段 #{id} 不在当前文档中，已显示全部构件。',
+    // ── 截面 / 材料（只读定义组） ────────────────────────────────────
+    'workbench.tree.sections': '截面',
+    'workbench.tree.materials': '材料',
+    'workbench.tree.empty-sections': '还没有定义截面',
+    'workbench.tree.empty-materials': '还没有定义材料',
+    'workbench.tree.empty-sections-hint': '在「定义 → 截面…」里新建',
+    'workbench.tree.empty-materials-hint': '在「定义 → 材料…」里新建',
+    'workbench.tree.definition-usage': '被 {count} 根引用',
+    'workbench.tree.definition-unused': '未被引用',
+    'workbench.tree.definition-title': '{label} · {usage}：{members}{more}',
+    'workbench.tree.definition-title-empty': '{label} · {usage}',
+    'workbench.tree.definition-member-separator': '、',
+    'workbench.tree.definition-more': '等 {count} 根',
+    'workbench.tree.unused-section-notice': '该截面没有被任何构件引用',
+    'workbench.tree.unused-material-notice': '该材料没有被任何构件引用',
+    'workbench.tree.open-definition-failed': '定义对话框打不开：{message}',
 
     // ── 模型树：分组种类 / 支座预设（属性面板与树共用） ──────────────
     'workbench.group.storey': '楼层',
@@ -600,6 +616,12 @@ export const workbenchMessages = {
     'workbench.tables.empty-stage-title': '当前阶段没有活动构件',
     'workbench.tables.empty-stage-hint': '切回「一次成型（全部构件）」，或在阶段里加入构件后再看。',
     'workbench.tables.empty-members-hint': '在画布中创建构件后，这里会出现每一根构件的几何与属性；内力在结果表。',
+    'workbench.tables.definition-filter': '过滤中：{kind} {label}（{count} 根）',
+    'workbench.tables.definition-filter-clear': '清除',
+    'workbench.tables.definition-kind-section': '截面',
+    'workbench.tables.definition-kind-material': '材料',
+    'workbench.tables.empty-definition-title': '该定义下没有构件',
+    'workbench.tables.empty-definition-hint': '点「清除」恢复全部构件。',
     'workbench.tables.results-stale-hint': '当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。',
     'workbench.tables.results-unsolved-hint': '点「求解」（F5）后，这里按工况列出最大位移、位置、最大弯矩与支座反力。',
     'workbench.tables.results-invalid-hint': '求解器没有返回 cases；没有可显示的数字，请重新运行分析。',
@@ -1327,6 +1349,21 @@ export const workbenchMessages = {
     'workbench.tree.no-groups': 'No groups in the document (storeys/spans are interpreted by specialisation plugins; the tree no longer splits by storey).', // needs-review
     'workbench.tree.extra-groups': 'The document has {count} other groups ({kinds}); membership is computed by specialisation plugins at query time, the tree only lists entities.', // needs-review
     'workbench.tree.stage-problem': 'Current stage #{id} is not in the current document; showing all members.', // needs-review
+    'workbench.tree.sections': 'Sections', // needs-review
+    'workbench.tree.materials': 'Materials', // needs-review
+    'workbench.tree.empty-sections': 'No sections defined yet', // needs-review
+    'workbench.tree.empty-materials': 'No materials defined yet', // needs-review
+    'workbench.tree.empty-sections-hint': 'Create one in Define → Section…', // needs-review
+    'workbench.tree.empty-materials-hint': 'Create one in Define → Material…', // needs-review
+    'workbench.tree.definition-usage': 'Referenced by {count} members', // needs-review
+    'workbench.tree.definition-unused': 'Not referenced', // needs-review
+    'workbench.tree.definition-title': '{label} · {usage}: {members}{more}', // needs-review
+    'workbench.tree.definition-title-empty': '{label} · {usage}', // needs-review
+    'workbench.tree.definition-member-separator': ', ', // needs-review
+    'workbench.tree.definition-more': 'and {count} more', // needs-review
+    'workbench.tree.unused-section-notice': 'This section is not referenced by any member', // needs-review
+    'workbench.tree.unused-material-notice': 'This material is not referenced by any member', // needs-review
+    'workbench.tree.open-definition-failed': 'Cannot open the definition dialog: {message}', // needs-review
 
     'workbench.group.storey': 'Storey', // needs-review
     'workbench.group.span': 'Span', // needs-review
@@ -1667,6 +1704,12 @@ export const workbenchMessages = {
     'workbench.tables.empty-stage-title': 'No active members in the current stage', // needs-review
     'workbench.tables.empty-stage-hint': 'Switch back to "Single pass (all members)", or add members to the stage and look again.', // needs-review
     'workbench.tables.empty-members-hint': 'After creating members on the canvas, each member geometry and its properties will appear here; internal forces are in the result table.', // needs-review
+    'workbench.tables.definition-filter': 'Filtering: {kind} {label} ({count} members)', // needs-review
+    'workbench.tables.definition-filter-clear': 'Clear', // needs-review
+    'workbench.tables.definition-kind-section': 'Section', // needs-review
+    'workbench.tables.definition-kind-material': 'Material', // needs-review
+    'workbench.tables.empty-definition-title': 'No members use this definition', // needs-review
+    'workbench.tables.empty-definition-hint': 'Click "Clear" to show all members.', // needs-review
     'workbench.tables.results-stale-hint': 'The document changed and the old result no longer matches its input hash; the UI shows no old values, recalculate.', // needs-review
     'workbench.tables.results-unsolved-hint': 'After clicking "Solve" (F5), maximum displacement, location, maximum bending moment and support reactions are listed per case here.', // needs-review
     'workbench.tables.results-invalid-hint': 'The solver returned no cases; no numbers to display, run the analysis again.', // needs-review

@@ -1,9 +1,15 @@
 /**
- * 模型树面板（左栏）：按设计稿分八组，每组可折叠、带计数徽标。
+ * 模型树面板（左栏）：按设计稿分十组，每组可折叠、带计数徽标。
  *
  * ```
- * 节点 / 构件 / 板·墙 / 支座 / 约束 / 预应力·索 / 荷载（样式→工况→组合）/ 施工阶段
+ * 节点 / 构件 / 板·墙 / 截面 / 材料 / 支座 / 约束 / 预应力·索 /
+ * 荷载（样式→工况→组合）/ 施工阶段
  * ```
+ *
+ * 「截面 / 材料」是**只读定义组**：行不可编辑/删除（编辑仍在功能区「定义」
+ * 对话框），点击行选中引用它的构件并过滤底栏构件表——回答"某个截面被哪些
+ * 构件用"。它们紧跟在「构件 / 板·墙」之后：定义是构件的属性，放在支座/约束
+ * 等独立实体之前，读起来是连续的。
  *
  * ## 10 万构件：拍平 + 虚拟化 + 懒加载（B4）
  *
@@ -12,7 +18,7 @@
  * 计数）；列表组超过 500 条时只拍前 500 条，末尾一行「显示更多（还有 N 个）…」，
  * 点一次追加 500。行 DOM 只保留 `可见行 + 2×overscan` 个，滚动时原地复用。
  *
- * 组头行也参与虚拟化（滚动时会离开窗口）：左栏高度有限，把 8 个组头全部
+ * 组头行也参与虚拟化（滚动时会离开窗口）：左栏高度有限，把 10 个组头全部
  * 固定在顶部会挤掉真正需要滚动的条目区。这是任务允许的两种实现之一
  * （"把组头行放在扁平数组里参与虚拟化"）。
  *
@@ -32,8 +38,21 @@
  */
 
 import { t } from './i18n.js'
-import { memberLabel, isShellKind, labelFor, sectionLabel } from './labels.js'
+import {
+  materialDefinitionLabel,
+  memberLabel,
+  isShellKind,
+  labelFor,
+  sectionDefinitionLabel,
+  sectionLabel,
+} from './labels.js'
 import { createLazyArray } from './lazy-array.js'
+import { usageCount } from './definitions-model.js'
+import {
+  loadSectionShapesFromVendor,
+  openMaterialDialog,
+  openSectionDialog,
+} from './definitions-dialog.js'
 import {
   linkTreeDetail,
   linkTreeLabel,
@@ -158,12 +177,79 @@ function betaText(member) {
   return toDisplayAngle(member.beta)
 }
 
+/** 引用数的显示：`被 N 根引用` / 未被引用（N=0）。 */
+function definitionUsageText(count) {
+  return count === 0
+    ? t('workbench.tree.definition-unused')
+    : t('workbench.tree.definition-usage', { count })
+}
+
+/**
+ * 每个定义被哪些构件引用（只留前 5 个构件的标签）。
+ *
+ * 为什么单独建索引：悬停提示要列"哪几根"，但 10 万构件时不能对每个定义都
+ * 扫一遍。一次遍历同时填截面/材料两张表，每个定义最多存 5 条标签；
+ * 计数仍以服务端 `usage` 为准（这里只负责"提示里列谁"）。
+ */
+function createReferenceIndex(members) {
+  const sections = new Map()
+  const materials = new Map()
+  const add = (table, definitionId, member) => {
+    const id = finiteNumber(definitionId)
+    if (id === undefined) return
+    const entry = table.get(id) ?? []
+    if (entry.length < 5) entry.push(memberLabel(member))
+    table.set(id, entry)
+  }
+  for (const member of asArray(members)) {
+    add(sections, member?.sectionId, member)
+    add(materials, member?.materialId, member)
+  }
+  return { sections, materials }
+}
+
+/**
+ * 定义行的 `title`：`400×400 · 被 2 根引用：柱 #1、柱 #4`，超过 5 个写
+ * `等 N 根`。零引用时只写使用状态（没有可列的构件）。
+ */
+function definitionTitle(label, count, labels) {
+  const usage = definitionUsageText(count)
+  if (count === 0 || labels.length === 0) {
+    return t('workbench.tree.definition-title-empty', { label, usage })
+  }
+  return t('workbench.tree.definition-title', {
+    label,
+    usage,
+    members: labels.join(t('workbench.tree.definition-member-separator')),
+    more:
+      count > labels.length
+        ? ` ${t('workbench.tree.definition-more', { count })}`
+        : '',
+  })
+}
+
+/**
+ * 空定义组的提示：文案 + "去定义对话框新建"的入口。
+ *
+ * 树本身不提供新建/编辑（定义只能在「定义」里改），但空组不能只留一句
+ * "没有"——把入口指到对话框，用户才知道下一步去哪。有 `openDefinition`
+ * 时才渲染成可点击；没有 facade 的嵌入式装配里仍是一行说明。
+ */
+function emptyDefinitionGroup(emptyKey, hintKey, definitionKind, canOpen) {
+  return {
+    text: `${t(emptyKey)} · ${t(hintKey)}`,
+    action: canOpen ? { kind: 'open-definition', definition: definitionKind } : undefined,
+  }
+}
+
 /**
  * 纯函数：视图状态 → 模型树数据。
  *
  * @param {{ document: object | null, documentError?: string | null,
  *           selection?: { kind: string, id: number } | null,
- *           currentStageId?: number | null }} view
+ *           currentStageId?: number | null,
+ *           definitionsUsage?: object,
+ *           definitionFilter?: { kind: string, id: number } | null }} view
  */
 export function buildModelTree(view) {
   const document = view?.document
@@ -283,6 +369,64 @@ export function buildModelTree(view) {
   }
   const memberItems = createLazyArray(frameMembers.length, (index) => memberItem(frameMembers[index]))
   const shellItems = createLazyArray(shellMembers.length, (index) => memberItem(shellMembers[index]))
+
+  // ── 截面 / 材料（**只读**定义，回答"这个截面被哪些构件用"） ──────
+  //
+  // 这两组列的是文档里的定义实体（`document.sections/materials`），不是派生
+  // 出来的东西；行不可编辑/删除——编辑入口仍在功能区「定义」对话框。
+  // 引用计数以服务端 usage 为准（`GET /api/struct/definitions`）；还没读到时
+  // 先显示"未被引用"，到达后 store 重画（组不会消失）。
+  const definitionReferences = createReferenceIndex(members)
+  const usage = view?.definitionsUsage
+  const activeDefinitionFilter =
+    view?.definitionFilter !== null && typeof view?.definitionFilter === 'object'
+      ? view.definitionFilter
+      : null
+  const isFilteredDefinition = (kind, id) =>
+    activeDefinitionFilter?.kind === kind &&
+    finiteNumber(activeDefinitionFilter?.id) === id
+  const definitionItemsOf = (kind) => {
+    const definitions = kind === 'section' ? asArray(document.sections) : asArray(document.materials)
+    const references =
+      kind === 'section' ? definitionReferences.sections : definitionReferences.materials
+    // 惰性数组：与构件/节点组同一条虚拟列表路径；定义通常只有几个，但形状
+    // 统一后不会再有人为"这组是不是数组"写特判。
+    return createLazyArray(definitions.length, (index) => {
+      const definition = definitions[index]
+      const id = finiteNumber(definition?.id) ?? 0
+      const label =
+        kind === 'section'
+          ? sectionDefinitionLabel(document, id)
+          : materialDefinitionLabel(document, id)
+      const count = usageCount(usage, kind, id)
+      return {
+        kind,
+        id,
+        label,
+        detail: definitionUsageText(count),
+        // 悬停提示列前 5 个引用构件（构件标签复用 memberLabel）。
+        title: definitionTitle(label, count, references.get(id) ?? []),
+        selected: isFilteredDefinition(kind, id),
+        // 只读行：可点击选中，但没有编辑/删除动作（`action` span 保持隐藏）。
+        selectable: true,
+      }
+    })
+  }
+  const sectionItems = definitionItemsOf('section')
+  const materialItems = definitionItemsOf('material')
+  const canOpenDefinitions = typeof view?.api?.openDialog === 'function'
+  const sectionEmpty = emptyDefinitionGroup(
+    'workbench.tree.empty-sections',
+    'workbench.tree.empty-sections-hint',
+    'section',
+    canOpenDefinitions,
+  )
+  const materialEmpty = emptyDefinitionGroup(
+    'workbench.tree.empty-materials',
+    'workbench.tree.empty-materials-hint',
+    'material',
+    canOpenDefinitions,
+  )
 
   // ── 支座 ────────────────────────────────────────────────────
   const supports = asArray(document.supports).filter((support) => {
@@ -454,6 +598,26 @@ export function buildModelTree(view) {
       selectable: true,
     },
     {
+      key: 'sections',
+      label: t('workbench.tree.sections'),
+      count: sectionItems.length,
+      items: sectionItems,
+      empty: sectionEmpty.text,
+      emptyAction: sectionEmpty.action,
+      // 默认展开：定义通常只有几个，折起来就看不出"哪个截面被几根引用"，
+      // 而这两组存在的唯一目的就是回答这个。
+      selectable: true,
+    },
+    {
+      key: 'materials',
+      label: t('workbench.tree.materials'),
+      count: materialItems.length,
+      items: materialItems,
+      empty: materialEmpty.text,
+      emptyAction: materialEmpty.action,
+      selectable: true,
+    },
+    {
       key: 'supports',
       label: t('workbench.tree.supports'),
       count: supportItems.length,
@@ -576,10 +740,10 @@ function groupBadgeText(group) {
  *
  * ## 组行（`group-header`）的取舍
  *
- * 8 个组头行**永远**进入扁平数组（折叠时也保留，只是不带条目），且**不受
+ * 10 个组头行**永远**进入扁平数组（折叠时也保留，只是不带条目），且**不受
  * 500 条懒加载限制影响**——它们是导航骨架，条目被截断时组头仍显示真实计数。
  * 组头本身也参与虚拟化（滚动时和普通行一样离开窗口）：左栏高度有限，
- * 把 8 个组头固定在顶部会挤掉真正可滚的条目区。这是本任务允许的两种实现
+ * 把 10 个组头固定在顶部会挤掉真正可滚的条目区。这是本任务允许的两种实现
  * 之一（"把组头行放在扁平数组里参与虚拟化"）。
  *
  * ## 懒加载
@@ -646,7 +810,15 @@ export function flattenModelTree(model, options = {}) {
     const items = group.items
     const total = items === null || items === undefined ? 0 : items.length
     if (total === 0) {
-      rows.push({ kind: 'note', text: group.empty, depth: 1 })
+      rows.push({
+        kind: 'note',
+        groupKey: group.key,
+        text: group.empty,
+        depth: 1,
+        // 空定义组可以点进「定义 → 截面/材料…」新建（动作是可选元数据，
+        // 渲染时仍按普通说明行显示，只是光标变成可点）。
+        action: group.emptyAction,
+      })
       continue
     }
     const rawLimit = Number(limitFor(group))
@@ -715,6 +887,7 @@ function resetSpan(span) {
   span.style.textOverflow = ''
   span.style.whiteSpace = ''
   span.style.marginLeft = ''
+  span.style.textDecoration = ''
 }
 
 /** 四位以上按三位一组加空格（「还有 99 500 个」比 99500 好读）。 */
@@ -736,6 +909,27 @@ function clearRowDataset(element) {
   for (const key of TREE_DATASET_KEYS) delete element.dataset[key]
 }
 
+/** 打开「定义 → 截面…/材料…」（树的空组提示用；编辑入口不在这里新建）。 */
+function openDefinitionDialog(kind, view) {
+  const api = view?.api
+  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+    return false
+  }
+  try {
+    if (kind === 'material') openMaterialDialog(api, { source: view?.source })
+    else openSectionDialog(api, { source: view?.source, shapes: loadSectionShapesFromVendor })
+    return true
+  } catch (error) {
+    api.notify?.(
+      t('workbench.tree.open-definition-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+      'error',
+    )
+    return false
+  }
+}
+
 /** 一行的点击语义：组头折叠、条目选中/切阶段、"显示更多"追加。 */
 function handleTreeRowClick(row, view) {
   if (row === undefined) return
@@ -747,6 +941,14 @@ function handleTreeRowClick(row, view) {
     view?.ui?.showMore?.(row.groupKey)
     return
   }
+  if (row.kind === 'note') {
+    // 空定义组的说明行可点：直接打开对应的「定义」对话框（树不提供编辑入口，
+    // 但仍要把"去哪新建"变成一次点击）。
+    if (row.action?.kind === 'open-definition') {
+      openDefinitionDialog(row.action.definition, view)
+    }
+    return
+  }
   if (row.kind !== 'item') return
   const item = row.item
   if (item === null || item === undefined) return
@@ -754,6 +956,12 @@ function handleTreeRowClick(row, view) {
     if (typeof view?.onStageChange !== 'function') return
     if (item.kind === 'stage-all') view.onStageChange(null)
     else if (item.selectable !== false) view.onStageChange(item.id)
+    return
+  }
+  if (item.kind === 'section' || item.kind === 'material') {
+    // 只读定义行：点击不打开编辑窗口，而是选中引用它的构件并过滤构件表
+    // （编辑仍在「定义 → 截面…/材料…」）。
+    view?.onDefinitionSelect?.({ kind: item.kind, id: item.id })
     return
   }
   if (typeof view?.onSelect !== 'function') return
@@ -890,6 +1098,12 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       style.fontSize = '11px'
       arrow.style.display = 'none'
       label.textContent = model.text
+      // 空定义组的说明行可点进「定义」对话框（没有动作时仍是普通说明）。
+      if (model.action !== undefined) {
+        style.cursor = 'pointer'
+        label.style.textDecoration = 'underline dotted'
+        element.dataset.action = String(model.action.kind ?? '')
+      }
       return element
     }
 
@@ -919,6 +1133,9 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         item.kind === 'link' ||
         item.kind === 'support' ||
         item.kind === 'isolated'
+        // 截面/材料行只读但可点击（选中引用它的构件），没有编辑/删除动作。
+        item.kind === 'section' ||
+        item.kind === 'material'
     element.className = `bio-tree-row bio-tree-item${isStage ? ' bio-tree-stage' : ''}`
     element.dataset.itemKind = item.kind
     element.dataset.itemId = String(item.id)
@@ -933,6 +1150,19 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     label.textContent = typeof item.label === 'string' ? item.label : ''
     if (item.detail !== undefined) detail.textContent = item.detail
     if (item.badge !== undefined) badge.textContent = item.badge
+    // 定义行的悬停提示（完整引用构件清单）由 buildModelTree 预先拼好。
+    if (typeof item.title === 'string' && item.title !== '') element.title = item.title
+    if (item.kind === 'section' || item.kind === 'material') {
+      // 定义名/尺寸**不缩**（英文副标题比中文长，默认 flex 会把 `400×400`
+      // 压成 `400×…`）；让副标题吃掉剩余宽度，放不下时省略，完整内容在 title。
+      label.style.flex = '0 0 auto'
+      detail.style.flex = '1 1 auto'
+      detail.style.minWidth = '0'
+      detail.style.overflow = 'hidden'
+      detail.style.textOverflow = 'ellipsis'
+      // 没有计数徽标：隐藏它，右侧弹性位让给副标题。
+      badge.style.display = 'none'
+    }
     if (item.kind === 'link') {
       // 连接条目信息量最大（编号/名称/两端坐标/刚度摘要），默认 248px 左栏
       // 放不下：标签保持完整、副标题可压缩，完整内容另放进 title 悬停提示。

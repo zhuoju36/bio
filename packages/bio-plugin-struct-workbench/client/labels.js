@@ -125,3 +125,19 @@ export function materialLabel(document, member) {
   if (material === undefined) return `#${String(materialId)}（不在文档中）`
   return textOf(material?.name) ?? `#${String(material?.id ?? materialId)}`
 }
+
+/**
+ * 一条**定义**（不是构件）的截面短标签。
+ *
+ * 复用 `sectionLabel` 的格式（矩形给 `300×600`、其余给名称）：树里的截面组
+ * 与构件行的截面徽标必须同一写法，两处各拼一份必然漂移。传一个只有
+ * `sectionId` 的临时对象，是在沿用同一个"取标签"入口，不是另造数据形状。
+ */
+export function sectionDefinitionLabel(document, sectionId) {
+  return sectionLabel(document, { sectionId })
+}
+
+/** 一条**定义**（不是构件）的材料短标签；与构件行的材料列同一写法。 */
+export function materialDefinitionLabel(document, materialId) {
+  return materialLabel(document, { materialId })
+}

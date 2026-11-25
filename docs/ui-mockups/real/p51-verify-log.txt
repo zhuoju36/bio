@@ -1,0 +1,41 @@
+PASS 树里有「截面」组
+PASS 树里有「材料」组
+PASS 截面组徽标 = 2（定义数量）：2
+PASS 材料组徽标 = 1（定义数量）：1
+PASS 两组紧随「构件 / 板·墙」（定义是构件的属性）：sections@3 materials@4 slabs@2
+PASS 截面条目 2 行：[{"id":"6","label":"400×400","detail":"被 2 根引用","title":"400×400 · 被 2 根引用：柱 #1 · C1、柱 #4 · C2"},{"id":"7","label":"300×600","detail":"被 2 根引用","title":"300×600 · 被 2 根引用：梁 #2 · B1、梁 #3 · B2"}]
+PASS 材料条目 1 行：[{"id":"5","label":"C30","detail":"被 4 根引用","title":"C30 · 被 4 根引用：柱 #1 · C1、梁 #2 · B1、梁 #3 · B2、柱 #4 · C2"}]
+PASS 截面行显示尺寸 400×400
+PASS 400×400 的副标题是「被 2 根引用」：被 2 根引用
+PASS 悬停提示列出引用构件：400×400 · 被 2 根引用：柱 #1 · C1、柱 #4 · C2
+PASS 材料行显示定义名 C30：C30
+PASS C30 的副标题是「被 4 根引用」：被 4 根引用
+PASS 点之前构件表是全部 4 根：1,2,3,4
+SHOT p51-01-tree-definitions.png
+PASS 派发 bio:struct-select-request，members = 使用该截面的构件 id：[{"kind":"member","id":4,"members":[1,4]}]
+PASS members 数量 = usage 计数：2 / 2
+PASS 反向事件的主选中 = 最后一根构件 #4：4
+PASS 构件表只剩引用截面 6 的两根：1,4
+PASS 出现「过滤中：截面 400×400（2 根） · 清除」条：过滤中：截面 400×400（2 根） · 清除
+PASS 底栏说明已选 2 根
+SHOT p51-02-filtered-members.png
+PASS 清除后构件表恢复全部 4 行：1,2,3,4
+PASS 过滤条消失
+PASS 清除只撤过滤、不清空选择（仍已选 2 根）
+SHOT p51-03-cleared.png
+PASS 新建一个未被引用的截面：{"status":200,"body":{"kind":"section","action":"create","id":17}}
+PASS 刷新后构件表仍是全部 4 根
+PASS 0 引用点击前已有 2 根选中
+PASS 点 0 引用定义给出提示：该截面没有被任何构件引用
+PASS 0 引用时不设置构件表过滤
+PASS 0 引用时不清空当前选择
+SHOT p51-04-zero-ref.png
+PASS 英文组名 Sections：Sections
+PASS 英文组名 Materials：Materials
+PASS 英文下截面尺寸 400×400 不变（数字不翻译）
+PASS 英文副标题 Referenced by N members：Referenced by 2 members
+PASS 英文下材料名 C30 不变
+PASS 英文下零引用写 Not referenced
+PASS 英文过滤条 Filtering: Section 400×400 (2 members) · Clear：Filtering: Section 400×400 (2 members) · Clear
+SHOT p51-05-english.png
+⑥ 断言 35 条，失败 0 条；控制台错误 0 条

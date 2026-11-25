@@ -61,15 +61,15 @@ test('模型树：默认折叠规则——节点折叠、构件展开、施工�
   assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
 })
 
-test('模型树：八个分组按设计稿顺序出现，都带计数', () => {
+test('模型树：十个分组按设计稿顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['nodes', 'members', 'slabs', 'sections', 'materials', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.sections'), t('workbench.tree.materials'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -361,7 +361,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['nodes', 'members', 'slabs', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['nodes', 'members', 'slabs', 'sections', 'materials', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
 })
 
