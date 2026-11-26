@@ -57,10 +57,19 @@ const EXPECTED_KEYS = ([
   'settings.language.description',
   'settings.language.hint',
   'settings.title',
+  // 设置页视觉改版（P95）：header 副标题 / 分组导航 / footer 完成
+  'settings.subtitle',
+  'settings.immediate',
+  'settings.done',
+  'settings.nav',
+  'settings.group.interface',
+  'settings.group.model',
+  'settings.group.plugins',
+  'settings.group.project',
   'workspace.none',
 ] as const).slice().sort()
 
-test('messages：平台外壳 key 清单（23 条 R1 + R2 新增）', () => {
+test('messages：平台外壳 key 清单（23 条 R1 + R2/P95 新增）', () => {
   assert.deepEqual(Object.keys(PLATFORM_MESSAGES['zh-CN']).sort(), EXPECTED_KEYS)
 })
 

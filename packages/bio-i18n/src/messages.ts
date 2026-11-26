@@ -84,6 +84,14 @@ export const PLATFORM_MESSAGES = {
 
     // ── 设置 / 外壳控件 / 状态栏补充 ──────────────────────────────────
     'settings.title': '设置',
+    'settings.subtitle': '改动即时生效，无需保存',
+    'settings.immediate': '设置即时生效',
+    'settings.done': '完成',
+    'settings.nav': '设置导航',
+    'settings.group.interface': '界面',
+    'settings.group.model': '模型与单位',
+    'settings.group.plugins': '插件',
+    'settings.group.project': '项目',
     'settings.language': '界面语言',
     'settings.language.description': '切换后立即生效，并随其它界面设置一起记住。',
     'settings.language.hint': '语言只影响界面文案，不改变文档里的数据与单位。',
@@ -147,6 +155,14 @@ export const PLATFORM_MESSAGES = {
 
     // ── 设置 / 外壳控件 / 状态栏补充 ──────────────────────────────────
     'settings.title': 'Settings', // needs-review
+    'settings.subtitle': 'Changes apply immediately; no save needed', // needs-review
+    'settings.immediate': 'Settings apply immediately', // needs-review
+    'settings.done': 'Done', // needs-review
+    'settings.nav': 'Settings navigation', // needs-review
+    'settings.group.interface': 'Interface', // needs-review
+    'settings.group.model': 'Model & units', // needs-review
+    'settings.group.plugins': 'Plugins', // needs-review
+    'settings.group.project': 'Project', // needs-review
     'settings.language': 'Language', // needs-review
     'settings.language.description': 'Applies immediately and is remembered with other interface settings.', // needs-review
     'settings.language.hint': 'Language only changes interface text; document data and units are unchanged.', // needs-review

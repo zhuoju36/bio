@@ -204,3 +204,52 @@ test('非敏感字段：update 会刷新值（焦点不在该输入框时）', (
   handle.update({ provider: 'deepseek', model: 'deepseek-flash', apiKey: '' })
   assert.equal(model.value, 'deepseek-flash')
 })
+
+test('twoColumn：label 置顶、密钥整行、短字段并排；显示切换只改输入类型', () => {
+  const document = new StubDocument()
+  ;(globalThis as unknown as { document: StubDocument }).document = document
+  const container = document.createElement('div')
+  const handle = renderConfigForm(container as unknown as HTMLElement, SCHEMA, {
+    values: { provider: 'deepseek', model: '', apiKey: '' },
+    secrets: { apiKey: true },
+    twoColumn: true,
+    onChange: () => {},
+  })
+
+  const grid = container.children[0]
+  assert.ok(grid !== undefined, '两列模式应包一层栅格')
+  assert.equal(grid.className, 'bio-config-fields')
+  const fields = grid.children.filter((child) => child.className.startsWith('bio-config-field'))
+  assert.equal(fields.length, 3)
+  const [providerField, modelField, secretField] = fields
+  assert.ok(providerField !== undefined && modelField !== undefined && secretField !== undefined)
+  assert.equal(providerField.className, 'bio-config-field', '服务商是短字段（半列）')
+  assert.equal(modelField.className, 'bio-config-field', '模型是短字段（半列）')
+  assert.equal(secretField.className, 'bio-config-field is-full', 'API Key 整行')
+
+  // label 置顶：第一个子元素是标签行，控件在它后面；说明不会挤进标签行。
+  assert.equal(providerField.children[0]?.className, 'bio-config-label')
+  assert.equal(providerField.textContent.startsWith('服务商'), true)
+  const chip = secretField.children[0]?.children.find(
+    (child) => child.className.includes('bio-config-state') === true,
+  )
+  assert.ok(chip !== undefined, '敏感字段标签行应有状态 chip')
+  assert.equal(chip.textContent, '已配置')
+  assert.equal(chip.className, 'bio-config-state is-on')
+
+  const secretRow = secretField.children[1]
+  assert.ok(secretRow !== undefined)
+  assert.equal(secretRow.className, 'bio-config-secret')
+  const input = secretRow.children[0] as StubElement
+  const toggle = secretRow.children[1] as StubElement
+  assert.equal(input.type, 'password')
+  assert.equal(toggle.textContent, '显示')
+  toggle.dispatch('click')
+  assert.equal(input.type, 'text', '「显示」切换只改 input.type，不回填明文')
+  assert.equal(input.value, '')
+  assert.equal(toggle.textContent, '隐藏')
+  toggle.dispatch('click')
+  assert.equal(input.type, 'password')
+
+  handle.dispose()
+})

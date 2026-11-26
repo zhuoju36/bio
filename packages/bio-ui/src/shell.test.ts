@@ -1871,6 +1871,47 @@ test('语言：设置里的「界面语言」下拉写入持久化并立即生�
   }
 })
 
+test('设置：导航按语义分组、当前项有强调条与 aria-current，footer 完成按钮关闭抽屉', () => {
+  const { root, shell } = createHarness()
+  try {
+    const noop = (): (() => void) => () => {}
+    shell.registerSettingsSection({ id: 'test.model', title: '测试模型', group: 'model', render: noop })
+    shell.registerSettingsSection({ id: 'test.plugin', title: '测试插件', group: 'plugins', render: noop })
+    shell.registerSettingsSection({ id: 'test.project', title: '测试项目', group: 'project', render: noop })
+    shell.openSettings()
+
+    // 平台自带的「界面语言」让「界面」组必然存在；顺序固定为
+    // 界面 → 模型与单位 → 插件 → 项目（与分组数组一致）。
+    assert.deepEqual(
+      byClass(root, 'bio-settings-nav-title').map((element) => element.textContent),
+      ['界面', '模型与单位', '插件', '项目'],
+    )
+    const items = byClass(root, 'bio-settings-nav-item')
+    const project = items.find((element) => element.dataset['section'] === 'test.project')
+    assert.ok(project !== undefined, '当前分区应出现在导航里')
+    project.dispatch('click')
+    assert.equal(project.classList.contains('is-active'), true, '当前项应有 active 强调条')
+    assert.equal(project.getAttribute('aria-current'), 'page')
+    assert.equal(
+      items.find((element) => element.dataset['section'] === 'test.plugin')?.getAttribute('aria-current'),
+      'false',
+      '非当前项 aria-current=false',
+    )
+
+    const done = byClassOne(root, 'bio-settings-done')
+    assert.ok(done !== undefined, 'footer 应有「完成」按钮')
+    assert.equal(done.textContent, '完成')
+    done.dispatch('click')
+    assert.equal(
+      byClassOne(root, 'bio-settings')?.classList.contains('is-open'),
+      false,
+      '「完成」关闭设置抽屉（不新增保存语义）',
+    )
+  } finally {
+    shell.destroy()
+  }
+})
+
 test('语言：启动读持久化值（en-US）后首屏就是英文，且不覆盖存储', () => {
   const store = localeStore('en-US')
   const { root, shell } = createHarness({ localeStore: store })

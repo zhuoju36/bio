@@ -65,3 +65,46 @@ test('全局滚动条：只用现有 CSS 变量，不引入新色值', () => {
   // 轨道可透明、也可与面板同色；这里选择透明（露出 --bio-panel）。
   assert.match(withoutComments, /background:\s*transparent/)
 })
+
+/**
+ * 设置页的视觉契约（尺寸/布局），不渲染 DOM：样式是字符串，正则钉住
+ * 用户验收里最容易回退的几项——面板尺寸、固定 header/footer、分组导航、
+ * label 置顶与 focus ring。
+ */
+const settingsSection = SHELL_STYLES.slice(SHELL_STYLES.indexOf('.bio-settings-panel'))
+
+test('设置面板：桌面 1080/560–760，header 58、footer 56、内容区独立滚动', () => {
+  assert.match(settingsSection, /\.bio-settings-panel\s*\{[^}]*width:\s*min\(1080px,\s*92vw\)/)
+  assert.match(settingsSection, /\.bio-settings-panel\s*\{[^}]*min-height:\s*560px/)
+  assert.match(
+    settingsSection,
+    /\.bio-settings-panel\s*\{[^}]*max-height:\s*min\(760px,\s*88vh\)/,
+  )
+  assert.match(settingsSection, /\.bio-settings-header\s*\{[^}]*height:\s*58px/)
+  assert.match(settingsSection, /\.bio-settings-footer\s*\{[^}]*height:\s*56px/)
+  assert.match(settingsSection, /\.bio-settings-body\s*\{[^}]*overflow-y:\s*auto/)
+})
+
+test('设置导航：208–220 宽、34px 项、初始 3px 强调条、可独立滚动', () => {
+  assert.match(settingsSection, /\.bio-settings-nav\s*\{[^}]*width:\s*216px/)
+  assert.match(settingsSection, /\.bio-settings-nav\s*\{[^}]*overflow-y:\s*auto/)
+  assert.match(settingsSection, /\.bio-settings-nav-item\s*\{[^}]*height:\s*34px/)
+  assert.match(
+    settingsSection,
+    /\.bio-settings-nav-item\.is-active::before\s*\{[^}]*width:\s*3px/,
+  )
+})
+
+test('设置表单：label 置顶、两列栅格、32px 输入与 2px 焦点环', () => {
+  assert.match(settingsSection, /\.bio-config-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2/)
+  assert.match(settingsSection, /\.bio-config-label\s*\{[^}]*margin-bottom:\s*6px/)
+  assert.match(settingsSection, /\.bio-config-hint\s*\{[^}]*margin-top:\s*6px/)
+  assert.match(
+    settingsSection,
+    /\.bio-config-field input\[type="text"\][\s\S]*?height:\s*32px/,
+  )
+  assert.match(
+    settingsSection,
+    /\.bio-config-field input:focus[\s\S]*?box-shadow:\s*0 0 0 2px/,
+  )
+})

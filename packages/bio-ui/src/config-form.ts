@@ -30,6 +30,25 @@ export interface ConfigFormOptions {
   onChange(key: string, value: unknown): void | Promise<void>
   /** 是否禁用全部控件。 */
   readonly disabled?: boolean
+  /**
+   * 两列栅格：短字段并排，长字段（密钥 / URL / 路径）整行。
+   *
+   * 这是**排版选项**，不改变字段顺序、值或保存路径；缺省单列，既有调用方
+   * 与测试拿到的 DOM 结构不变。
+   */
+  readonly twoColumn?: boolean
+}
+
+/**
+ * 长字段判定：只看字段名与类型，不读本地化标签。
+ *
+ * 服务商/模型是短字段（两列并排），接口地址 / 路径 / 密钥需要整行——
+ * 这类字段的值通常长，挤在半列里只会被截断。
+ */
+function isFullWidthField(key: string, field: ConfigField): boolean {
+  if (field.kind === 'string' && field.secret === true) return true
+  if (field.kind !== 'string') return false
+  return /url|uri|path|address|endpoint|prefix/i.test(key)
 }
 
 /** 渲染结果。 */
@@ -124,18 +143,27 @@ export function renderConfigForm(
   const status = document.createElement('p')
   status.className = 'bio-config-status'
 
+  // 两列模式才包一层栅格；单列模式仍把字段直接挂在调用方容器上，
+  // 既有调用方/测试的 DOM 结构不变。
+  const fieldHost = options.twoColumn === true ? document.createElement('div') : container
+  if (options.twoColumn === true) {
+    fieldHost.className = 'bio-config-fields'
+    container.append(fieldHost)
+  }
+
   for (const { key, field } of schema.fields) {
     const wrapper = document.createElement('div')
-    wrapper.className = 'bio-config-field'
+    const wide = options.twoColumn === true && isFullWidthField(key, field)
+    wrapper.className = wide ? 'bio-config-field is-full' : 'bio-config-field'
 
-    const control = createControl(
-      field,
-      options.values[key],
-      options.secrets?.[key] === true,
-      (next) => {
-        void options.onChange(key, next)
-      },
-    )
+    const secret = field.kind === 'string' && field.secret === true
+    const configured = options.secrets?.[key] === true
+    const control = createControl(field, options.values[key], configured, (next) => {
+      void options.onChange(key, next)
+    })
+    // 控件标签：视觉 label 不是 <label for>（布尔字段是同行复选框），
+    // 没有 for 关联时 aria-label 是屏幕阅读器唯一能拿到的字段名。
+    control.setAttribute('aria-label', field.label)
     if (options.disabled === true) {
       control.setAttribute('disabled', '')
       for (const child of control.querySelectorAll('input, select')) {
@@ -156,35 +184,82 @@ export function renderConfigForm(
       badge.title = t('bio-ui.config-form.2')
       label.append(badge)
     }
-    if (field.description !== undefined) {
-      const hint = document.createElement('span')
-      hint.className = 'bio-config-hint'
-      hint.textContent = field.description
-      label.append(hint)
+
+    // 敏感字段：状态 chip 与「显示/隐藏」都从"已配置"这一事实派生，
+    // 不把状态塞进描述文字里；输入框本身永不回填明文。
+    let applySecretState: ((isConfigured: boolean) => void) | null = null
+    if (secret) {
+      const chip = document.createElement('span')
+      applySecretState = (isConfigured: boolean): void => {
+        chip.className = `bio-config-state ${isConfigured ? 'is-on' : 'is-off'}`
+        chip.textContent = isConfigured
+          ? t('bio-ui.config-form.5')
+          : t('bio-ui.config-form.3')
+      }
+      applySecretState(configured)
+      label.append(chip)
     }
 
-    // 布尔：复选框与标签同一行（不再单独占一行标签）
+    // 控件宿主：敏感字段在输入框右侧加「显示」切换。
+    let controlHost: HTMLElement = control
+    if (secret) {
+      const row = document.createElement('div')
+      row.className = 'bio-config-secret'
+      const toggle = document.createElement('button')
+      toggle.type = 'button'
+      toggle.className = 'bio-config-secret-toggle'
+      const applyToggle = (revealed: boolean): void => {
+        toggle.textContent = revealed ? t('bio-ui.config-form.7') : t('bio-ui.config-form.6')
+        toggle.setAttribute(
+          'aria-label',
+          revealed ? t('bio-ui.config-form.9') : t('bio-ui.config-form.8'),
+        )
+        toggle.setAttribute('aria-pressed', revealed ? 'true' : 'false')
+      }
+      applyToggle(false)
+      toggle.addEventListener('click', () => {
+        const input = control as HTMLInputElement
+        const revealed = input.type === 'password'
+        input.type = revealed ? 'text' : 'password'
+        applyToggle(revealed)
+      })
+      if (options.disabled === true) toggle.setAttribute('disabled', '')
+      row.append(control, toggle)
+      controlHost = row
+    }
+
+    // 说明文字放在控件下方：label 只留字段名，短字段并排时不会被长说明
+    // 挤成"服务/商"这种一字一行。
+    let hint: HTMLElement | null = null
+    if (field.description !== undefined) {
+      hint = document.createElement('span')
+      hint.className = 'bio-config-hint'
+      hint.textContent = field.description
+    }
+
+    // 布尔：复选框与标签同一行（再附说明）；其余：label 置顶、控件在下。
     if (field.kind === 'boolean') {
       wrapper.append(control, label)
-      container.append(wrapper)
     } else {
-      wrapper.append(label, control)
-      container.append(wrapper)
+      wrapper.append(label, controlHost)
     }
+    if (hint !== null) wrapper.append(hint)
+    fieldHost.append(wrapper)
 
     controls.set(key, {
       field,
       element: control,
-      sync(value, configured) {
+      sync(value, isConfigured) {
         if (field.kind === 'boolean') {
           const input = (control.querySelector('input') ?? control) as HTMLInputElement
           input.checked = value === true
         } else if (field.kind === 'select') {
           ;(control as HTMLSelectElement).value = String(value ?? field.default)
-        } else if (field.kind === 'string' && field.secret === true) {
+        } else if (secret) {
           // 敏感字段不回填值（服务端给的是空串）。输入框里若已有用户刚敲的
           // 新值，那是他自己的编辑，不能被一次「别的字段保存」冲掉。
-          applySecretPlaceholder(control as HTMLInputElement, configured)
+          applySecretPlaceholder(control as HTMLInputElement, isConfigured)
+          applySecretState?.(isConfigured)
         } else {
           const input = control as HTMLInputElement
           if (document.activeElement !== input) input.value = String(value ?? field.default)
