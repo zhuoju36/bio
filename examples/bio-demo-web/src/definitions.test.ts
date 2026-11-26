@@ -652,34 +652,40 @@ test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指�
   if (!missingMember.ok) assert.equal(missingMember.error.code, 'mass-source-added-member-missing')
 })
 
-test('质量源端点：线 / 面荷载样式转质量被显式拒绝（提示节点荷载）', () => {
+test('质量源端点：global-Z 线荷载可转质量；local 方向显式拒绝（提示 global-Z）', () => {
   const base = buildWorkspace('portal-frame').document
   const memberId = base.members[0]!.id
-  const document: ProjectDocument = {
+  const withLinePattern = (direction: 'global-Z' | 'local-y'): ProjectDocument => ({
     ...base,
     patterns: [
       ...base.patterns,
       {
         id: base.nextId,
-        name: '线荷载样式',
+        name: direction === 'global-Z' ? '线荷载样式' : '局部线荷载样式',
         kind: 'dead',
-        loads: [{ kind: 'line', member: memberId, direction: 'global-Z', q: -10000 }],
+        loads: [{ kind: 'line', member: memberId, direction, q: -10000 }],
       },
     ],
     nextId: base.nextId + 1,
-  }
-  const harness = createHarness(document)
-  const result = massSourceRequest(harness.service, {
-    action: 'create',
-    massSource: {
-      name: '线荷载源',
-      loadPatterns: [{ pattern: '线荷载样式' }],
-    },
   })
-  assert.equal(result.ok, false)
-  if (!result.ok) {
-    assert.equal(result.error.code, 'mass-source-pattern-kind-unsupported')
-    assert.match(result.error.message, /节点荷载/)
+
+  // global-Z：合力 |q|×长度/g 转质量（P105），创建成功。
+  const accepted = massSourceRequest(createHarness(withLinePattern('global-Z')).service, {
+    action: 'create',
+    massSource: { name: '线荷载源', loadPatterns: [{ pattern: '线荷载样式' }] },
+  })
+  assert.equal(accepted.ok, true)
+
+  // local 方向：只支持 global-Z，创建时显式拒绝并给出可操作指引。
+  const rejected = massSourceRequest(createHarness(withLinePattern('local-y')).service, {
+    action: 'create',
+    massSource: { name: '局部线荷载源', loadPatterns: [{ pattern: '局部线荷载样式' }] },
+  })
+  assert.equal(rejected.ok, false)
+  if (!rejected.ok) {
+    assert.equal(rejected.error.code, 'mass-source-pattern-direction-unsupported')
+    assert.match(rejected.error.message, /global-Z/)
+    assert.match(rejected.error.message, /local-y/)
   }
 })
 
