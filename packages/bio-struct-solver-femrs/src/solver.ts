@@ -321,6 +321,90 @@ function assertStagedRestraintSupported(restraint: Restraint, where: string): vo
 }
 
 /**
+ * 工况级**强制节点位移**（`LoadCase.prescribedDisplacements`）的路径守卫。
+ *
+ * 只有 `linear` / `p-delta` 有施加位置：两者都用线性单元、**每个工况独立建模型**，
+ * 建好模型后可以 `setConstraint`。其它路径（非线性 / 弧长 / 模态 / 屈曲 / 时程 /
+ * 反应谱 / 施工阶段）没有"按工况指定位移"的入口——静默忽略会让"加了位移"与
+ * "没加"结果完全一样，所以必须在求解前显式失败。
+ *
+ * 放在适配层（而不是只靠 IR 校验）是因为 `solve` / `solveCase` 是公开入口，
+ * 调用方可以绕过校验直接解 IR。
+ */
+function assertNoPrescribedDisplacements(
+  loadCase: Pick<AnalysisCase, 'name' | 'prescribedDisplacements'>,
+  where: string,
+): void {
+  const entries = loadCase.prescribedDisplacements
+  if (entries === undefined) return
+  if (entries.length === 0) return
+  throw new Error(
+    `${where}不支持按工况的强制节点位移，但工况「${loadCase.name}」带 ` +
+      `prescribedDisplacements（${entries.length} 条）：` +
+      '非线性 / 弧长把位移与荷载一起放进 λ 路径，施工阶段走内核 StagedFemModel，' +
+      '模态 / 屈曲 / 时程 / 反应谱入口也都不消费约束位移。' +
+      '静默忽略会让位移看起来施加了、结果却与没加一样。' +
+      '请改用 linear-static / p-delta，或删除该工况的强制位移后重算。',
+  )
+}
+
+/**
+ * `LoadCase.prescribedDisplacements` 的**累加后结果**（按 (结点, 自由度) 求和）。
+ *
+ * 为什么先累加再 `setConstraint`：内核 `setConstraint` 是**覆盖**语义，
+ * 同一 (结点, 自由度) 的多条记录逐条调用只会留下最后一条（0.01 + 0.005
+ * 变成 0.005），位移静默偏小且不报错。IR 契约规定多条按自由度线性累加。
+ *
+ * 返回 `undefined` = 本工况没有指定位移（不调用任何 `setConstraint`，
+ * 与"把每个自由度都固定到 0"不同）。
+ */
+function aggregatePrescribedDisplacements(
+  loadCase: AnalysisCase,
+  dofs: number,
+  nodeIds: ReadonlySet<number>,
+): Map<string, { readonly node: number; readonly dof: number; readonly value: number }> | undefined {
+  const entries = loadCase.prescribedDisplacements
+  if (entries === undefined || entries.length === 0) return undefined
+  const aggregated = new Map<
+    string,
+    { readonly node: number; readonly dof: number; readonly value: number }
+  >()
+  for (const [index, entry] of entries.entries()) {
+    const label = `工况「${loadCase.name}」的 prescribedDisplacements 第 ${index + 1} 项`
+    const node: unknown = entry.node
+    if (typeof node !== 'number' || !Number.isInteger(node) || !nodeIds.has(node)) {
+      throw new Error(
+        `${label} 的结点 ${describeValue(node)} 不在模型结点里；` +
+          '强制位移按派生后的结点号施加，请修正 IR 或重新派生。',
+      )
+    }
+    const values: unknown = entry.values
+    if (!Array.isArray(values) || values.length !== dofs) {
+      throw new Error(
+        `${label} 的 values 必须是长度 ${dofs} 的数组（每个自由度一个值），` +
+          `实际 ${describeValue(values)}。长度不符会把位移施加到错误的自由度上。`,
+      )
+    }
+    for (const [dof, value] of values.entries()) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        throw new Error(
+          `${label} 的第 ${dof} 个分量 ${describeValue(value)} 不是有限数：` +
+            'NaN / Infinity 会让整条位移向量变成 NaN。',
+        )
+      }
+      if (value === 0) continue
+      const key = `${node}:${dof}`
+      const existing = aggregated.get(key)
+      aggregated.set(
+        key,
+        existing === undefined ? { node, dof, value } : { ...existing, value: existing.value + value },
+      )
+    }
+  }
+  return aggregated.size === 0 ? undefined : aggregated
+}
+
+/**
  * `LoadCase.gravityElements` 的**有效自重范围**（ADR-0022 §二④）。
  *
  * 返回 `undefined` = 缺省语义「全部单元」（IR 没给该字段，或自重系数为 0——
@@ -795,6 +879,13 @@ export class FemrsSolver implements StructSolverService {
           '不能用单工况入口逐阶段独立求解。请通过阶段化入口执行，或删除阶段工况。',
       )
     }
+    // 工况级强制节点位移只支持 linear / p-delta。放在入口统一判定：模态 / 屈曲 /
+    // 时程 / 反应谱的 `#solve*` 各自还有守卫，但入口这一道能保证单工况调用
+    // （编排层走的就是它）不会被"看起来算了"掩盖。
+    const prescribedPath = caseAnalysisType(loadCase)
+    if (prescribedPath !== 'linear' && prescribedPath !== 'p-delta') {
+      assertNoPrescribedDisplacements(loadCase, `分析类型 ${prescribedPath}`)
+    }
 
     const { module } = await this.#preflight(model)
     const view = caseSolveView(model, loadCase)
@@ -972,6 +1063,20 @@ export class FemrsSolver implements StructSolverService {
         'solveStaged 需要至少一个施工阶段：空阶段序列没有"阶段化分析"可言' +
           '（把"没有阶段"当成"0 个阶段"会让结果归属不可判定）。',
       );
+    }
+    // 阶段化只有零位移约束：`StagedFemModel.fixNode` 没有"按阶段施加指定位移"的
+    // 入口（内核明确要求对每个阶段单独 solve_static_nonlinear_from）。工况级
+    // 强制位移必须在任何阶段模型构造之前拒绝，而不是留一个"约束丢了"的解。
+    for (const candidate of fullModel.cases ?? []) {
+      assertNoPrescribedDisplacements(candidate, '施工阶段（staged-construction）')
+    }
+    for (const stage of input.stages) {
+      for (const candidate of stage.model.cases ?? []) {
+        assertNoPrescribedDisplacements(
+          candidate,
+          `施工阶段「${stage.name}」（staged-construction）`,
+        )
+      }
     }
 
     // ── 1. 输入哈希：绑定**有序阶段序列**（早失败，复用给 provenance） ──
@@ -1319,6 +1424,17 @@ export class FemrsSolver implements StructSolverService {
             '续算链不能包含未实现的工况类型。',
         )
       }
+      // 按工况强制位移是**本步**的边界条件，不是可继承的"末态"：线性链每一步
+      // 从零重算累计荷载，若只施加当前步的位移会与"累计边界条件"语义不符；
+      // 非线性链的内核阶段入口也只有零位移约束。在链入口显式拒绝，不静默错算。
+      if ((loadCase.prescribedDisplacements ?? []).length > 0) {
+        throw new Error(
+          `续算链 ${label} 上的工况 ${JSON.stringify(name)} 带 prescribedDisplacements（按工况强制位移）：` +
+            '续算链的每一步都是增量状态，线性链按累计荷载从零重算、非线性链走内核阶段入口，' +
+            '两者都没有"累计指定位移"的语义（内核阶段入口只接受零位移约束）。' +
+            '请改用单工况 linear-static / p-delta，或从链上工况删除强制位移。',
+        )
+      }
       if (continuationChainClassOf(loadCase) === undefined) {
         throw new Error(
           `续算链 ${label} 上的工况 ${JSON.stringify(name)}（${loadCase.type}）没有"从某工况末态续算"的内核入口：` +
@@ -1456,6 +1572,8 @@ export class FemrsSolver implements StructSolverService {
             '或从链上工况删除应变荷载。不会静默忽略。',
         )
       }
+      // 阶段建模器只有零位移约束，没有"按工况指定位移"的入口。
+      assertNoPrescribedDisplacements(loadCase, `非线性续算链 ${label}`)
     }
     const parameters = chain.map((loadCase) => this.#nonlinearParameters(caseSolveView(model, loadCase)))
     const head = parameters[0]
@@ -2327,6 +2445,9 @@ export class FemrsSolver implements StructSolverService {
       'linear',
       rejectNodeAxes('P-Δ（二阶）分析（p-delta）'),
     )
+    // P-Δ 与线性静力共用同一套线性单元装配，工况级强制位移同样在模型级约束
+    // 之后施加；非零弹簧冲突由 #applyPrescribedDisplacements 显式拒绝。
+    this.#applyPrescribedDisplacements(femrsModel, model, loadCase)
     this.#applyLoads(femrsModel, model, loadCase)
 
     const result = femrsModel.solvePDelta(parameters.maxIter, parameters.tolerance)
@@ -2814,6 +2935,10 @@ export class FemrsSolver implements StructSolverService {
     this.#buildGeometry(femrsModel, model, loadCase, 'linear', gravityFilter)
     // 线性静力是 v1 唯一接受结点局部坐标轴（ADR-0027）的路径。
     this.#applyRestraints(femrsModel, model, 'linear', NODE_AXES_LINEAR_STATIC)
+    // 工况级强制节点位移**在模型级约束之后**：同一自由度的工况值覆盖模型级沉降
+    // （setConstraint 覆盖语义）。只支持 linear-static / p-delta，其它路径在入口
+    // 或各自的 `#solve*` 里显式拒绝。
+    this.#applyPrescribedDisplacements(femrsModel, model, loadCase)
     this.#applyLoads(femrsModel, model, loadCase)
 
     const gravityFactor = loadCase.gravity ?? 0
@@ -3940,6 +4065,71 @@ export class FemrsSolver implements StructSolverService {
           femrsModel.addSpring(node, dof, stiffness)
         }
       }
+    }
+  }
+
+  /**
+   * 施加**本工况的强制节点位移**（`LoadCase.prescribedDisplacements`）。
+   *
+   * ## 位置与时序
+   *
+   * 必须在 `#applyRestraints`（模型级 `fixNode` / `setConstraint` / `addSpring`）
+   * **之后**调用：内核 `setConstraint` 是覆盖语义，模型级沉降先写、工况值后写，
+   * 于是"同一结点同一自由度同时有沉降与工况位移"自然落到**工况值优先**。
+   * 也必须在内核求解之前——约束是边界条件，不是荷载。
+   *
+   * ## 只施加非零分量
+   *
+   * IR 的 `values` 是整条自由度向量（未指定的分量为 0）。0 在沉降 / 指定位移
+   * 约定里一直是"该分量没有指定"，不是"把该自由度约束到 0"；若对 0 也调用
+   * `setConstraint`，同一结点上模型级沉降的其它分量会被静默取消。
+   * 因此这里跳过 0：工况值覆盖的是它**真的指定了**的自由度。
+   *
+   * ## 累加，不是覆盖
+   *
+   * 同一 (结点, 自由度) 的多条记录先在 `aggregatePrescribedDisplacements` 里
+   * 求和再调用一次 `setConstraint`：逐条调用只会留下最后一条（内核覆盖语义），
+   * 0.01 + 0.005 会静默变成 0.005。
+   *
+   * ## 弹簧冲突
+   *
+   * 被强制的自由度再挂非零弹簧在物理上矛盾（内核报 `INVALID_MODEL`）。
+   * IR 校验已拦，这里再兜一层并给出可读原因——`solve` 允许绕过校验直接解 IR。
+   */
+  #applyPrescribedDisplacements(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+  ): void {
+    const aggregated = aggregatePrescribedDisplacements(
+      loadCase,
+      model.dofs,
+      new Set(model.nodes.map((node) => node.id)),
+    )
+    if (aggregated === undefined) return
+
+    const restraintByNode = new Map<number, Restraint>()
+    for (const restraint of model.restraints ?? []) {
+      if (!restraintByNode.has(restraint.node)) restraintByNode.set(restraint.node, restraint)
+    }
+
+    for (const { node, dof, value } of aggregated.values()) {
+      if (!Number.isFinite(value)) {
+        throw new Error(
+          `工况「${loadCase.name}」在结点 ${node}、自由度 ${dof} 的强制位移 ` +
+            `${describeValue(value)} 不是有限数：NaN / Infinity 会让整条位移向量变成 NaN。`,
+        )
+      }
+      const springs = restraintByNode.get(node)?.springs
+      const stiffness = Array.isArray(springs) ? springs[dof] : undefined
+      if (typeof stiffness === 'number' && Number.isFinite(stiffness) && stiffness !== 0) {
+        throw new Error(
+          `工况「${loadCase.name}」在结点 ${node} 的自由度 ${dof} 指定了位移 ${String(value)}，` +
+            `但该自由度同时挂着弹簧 k=${String(stiffness)}：` +
+            '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL）。请二选一。',
+        )
+      }
+      femrsModel.setConstraint(node, dof, value)
     }
   }
 

@@ -595,6 +595,7 @@ export function validateAnalysisModel(
     const declaredType = declaredAnalysisTypeOf(loadCase)
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
     checkInitialStrainLoads(loadCase, declaredType, elementIds, elementById, add)
+    checkPrescribedDisplacements(model, loadCase, declaredType, nodeIds, dofs, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, elementById, add, options?.staged === true)
     checkPDeltaLoadCase(loadCase, declaredType, add)
@@ -2382,6 +2383,162 @@ function checkInitialStrainLoads(
         `${label} 的 eps0 是 0：这条荷载不产生任何约束应变，` +
           '却会以"施加了初始应变"的身份进入模型。请给出非零值或删除该条。',
         loadCase.name,
+      )
+    }
+  })
+}
+
+/**
+ * 工况级**强制节点位移**（`prescribedDisplacements`）的 IR 校验。
+ *
+ * ## 分析类型
+ *
+ * 只有 `linear` / `p-delta` 有施加位置：两者都用线性单元、在**每个工况
+ * 独立建模型**后调用 `setConstraint`。非线性 / 弧长的梁柱是共旋 / 塑性铰单元，
+ * 它们把指定位移与荷载一起放进 λ 路径（`solveNonlinear` / `solveArcLength`），
+ * 内核没有"按工况指定位移"的独立入口；模态 / 屈曲 / 时程 / 反应谱也不消费
+ * 约束位移。静默忽略会让"加了位移"与"没加"结果完全一样，所以是 error。
+ *
+ * ## 数值与语义
+ *
+ * - `values.length` 必须等于 `model.dofs`：长度不符会让分量错位到别的自由度；
+ * - 全部有限；
+ * - 至少一个非零：全零条目"存在但不产生作用"，与"没施加"等价，应当删除；
+ * - 同一结点同一自由度的多条记录**按自由度线性累加**（适配层求和），
+ *   因此这里**不判重**——与 `temperatureLoads` / `initialStrainLoads` 的
+ *   "内核覆盖语义，重复即错误"不同。
+ *
+ * ## 弹簧冲突
+ *
+ * 同一自由度既有非零弹簧又有强制位移：被强制的自由度再挂弹簧物理上矛盾
+ * （内核会报 `INVALID_MODEL`）。模型级 `settlement` 的同类冲突在约束段已经
+ * 报过；本函数只补工况级位移这一路，并给出可读原因。
+ */
+function checkPrescribedDisplacements(
+  model: AnalysisModel,
+  loadCase: AnalysisCase,
+  declaredType: string | undefined,
+  nodeIds: ReadonlySet<number>,
+  dofs: number,
+  add: AddIssue,
+): void {
+  const raw: unknown = (loadCase as { readonly prescribedDisplacements?: unknown })
+    .prescribedDisplacements
+  if (raw === undefined) return
+  if (!Array.isArray(raw)) {
+    add(
+      'prescribed-displacements-invalid',
+      `工况「${loadCase.name}」的 prescribedDisplacements=${describeValue(raw)} 必须是数组；` +
+        '每一项是 { node, values }，values 的长度必须等于模型自由度。',
+      loadCase.name,
+    )
+    return
+  }
+  if (raw.length === 0) return
+
+  const supportedPath =
+    declaredType === undefined || declaredType === 'linear' || declaredType === 'p-delta'
+  if (!supportedPath) {
+    add(
+      'prescribed-displacement-analysis-unsupported',
+      `工况「${loadCase.name}」带 prescribedDisplacements（强制节点位移），但分析类型 ` +
+        `${describeValue(declaredType)} 没有按工况指定位移的路径：非线性 / 弧长把位移与荷载` +
+        '一起放进 λ 路径，模态 / 屈曲 / 时程 / 反应谱入口都不消费约束位移，' +
+        '位移会被**静默忽略**。请改用 linear-static / p-delta，或删除强制位移后重算。',
+      loadCase.name,
+    )
+  }
+
+  const restraintByNode = new Map<number, Restraint>()
+  for (const restraint of model.restraints ?? []) {
+    if (!restraintByNode.has(restraint.node)) restraintByNode.set(restraint.node, restraint)
+  }
+
+  raw.forEach((entry, index) => {
+    const label = `工况「${loadCase.name}」的 prescribedDisplacements 第 ${index + 1} 项`
+    if (!isRecordValue(entry)) {
+      add(
+        'prescribed-displacement-invalid',
+        `${label} 必须是对象（实际 ${describeValue(entry)}）；请按 { node, values } 给出。`,
+        loadCase.name,
+      )
+      return
+    }
+    const node: unknown = entry['node']
+    if (typeof node !== 'number' || !Number.isInteger(node) || node < 0) {
+      add(
+        'prescribed-displacement-invalid',
+        `${label} 的 node=${describeValue(node)} 不是非负整数；指定位移按派生后的结点号施加。`,
+        loadCase.name,
+      )
+      return
+    }
+    if (!nodeIds.has(node)) {
+      add(
+        'node-missing',
+        `${label} 引用了不存在的结点 ${node}；强制位移会落到一个没有结点的号上。`,
+        node,
+      )
+      return
+    }
+    const values: unknown = entry['values']
+    if (!Array.isArray(values)) {
+      add(
+        'prescribed-displacement-values-invalid',
+        `${label} 的 values=${describeValue(values)} 必须是数组（每个自由度一个值：平动 m、转动 rad）。`,
+        loadCase.name,
+      )
+      return
+    }
+    if (dofs > 0 && values.length !== dofs) {
+      add(
+        'prescribed-displacement-length',
+        `${label} 的 values 有 ${values.length} 个分量，但模型每结点有 ${dofs} 个自由度；` +
+          '长度不符意味着分量对不齐，内核会把位移施加到错误的自由度上。' +
+          (dofs === 3
+            ? '当前模型只有 3 个平动自由度，转动分量（rx / ry / rz）无处安放。'
+            : '请补齐或删去多余分量。'),
+        loadCase.name,
+      )
+      return
+    }
+    const nonFiniteIndex = values.findIndex(
+      (value) => typeof value !== 'number' || !Number.isFinite(value),
+    )
+    if (nonFiniteIndex >= 0) {
+      add(
+        'prescribed-displacement-value-invalid',
+        `${label} 的第 ${nonFiniteIndex} 个分量不是有限数 ` +
+          `（${describeValue(values[nonFiniteIndex])}）：NaN / Infinity 会让整条位移向量变成 NaN。`,
+        loadCase.name,
+      )
+      return
+    }
+    if (values.every((value) => value === 0)) {
+      add(
+        'prescribed-displacement-empty',
+        `${label} 的所有分量都是 0：这条指定位移不产生任何作用，` +
+          '却会以"施加了强制位移"的身份进入模型。请给出非零值或删除该条。',
+        loadCase.name,
+      )
+    }
+
+    const restraint = restraintByNode.get(node)
+    if (restraint === undefined) return
+    const springs: unknown = restraint.springs
+    if (!Array.isArray(springs)) return
+    for (let dof = 0; dof < Math.min(dofs, values.length, springs.length); dof++) {
+      const value = values[dof]
+      const stiffness = springs[dof]
+      if (typeof value !== 'number' || value === 0) continue
+      if (typeof stiffness !== 'number' || !Number.isFinite(stiffness) || stiffness === 0) continue
+      add(
+        'prescribed-displacement-springs-conflict',
+        `${label} 在结点 ${node} 的自由度 ${dof} 指定了位移 ${describeValue(value)}，` +
+          `但该自由度同时挂着弹簧 k=${describeValue(stiffness)}：` +
+          '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL）。' +
+          '请二选一——删除该自由度的弹簧，或改用荷载表达。',
+        node,
       )
     }
   })

@@ -32,6 +32,7 @@
 | 自动组合生成 | ✅ | `CombinationGeneratorSpec` + `gb50068-auto`（常用值，非规范表） | |
 | 面荷载 | ✅ | `bio-struct-model` + `bio-struct-solver-femrs` | **法向 + 面内（膜荷载）**：文档 `SurfaceLoad` → IR `ElementLoad.components[0..2]`（**一律 N/m²**）→ 内核 `setShellMembraneLoad(id,q1,q2)`（分量 0/1，面内）+ `addShell4` 的 `pressure`（分量 2，法向）。两个入口**独立、可同时存在**，等效节点力线性相加。`local-x`/`local-y` 直连分量 0/1；`local-z` 直连分量 2；`global-Z` 只取法向（`q = p_z·n_z`，竖墙投影为零时显式失败）；`global-X`/`global-Y` 按壳局部系**完整投影**（面内→膜荷载，法向→压力）。局部系与内核同一算法：`e1 = normalize(p2−p1)`、`e3 = normalize((p3−p1)×(p4−p2))`、`e2 = e3×e1`。⚠️ `local-y`/`global-Y` 的表观方向**依赖角点顺序**：反转 1→2→3→4 时 `e1` 不变、`e3/e2` 反号，`q2` 与压力随之反号（内核约定，不是 bug）。面荷载只能作用于板/墙，杆件仍显式失败 |
 | 温度荷载 | ✅ | `TemperatureLoad`（`kind: 'temperature'`）→ IR `LoadCase.temperatureLoads` → 内核 `setElementTemperature` | 均匀升温 + 梯度；温度是**约束应变**不是外力；α 取荷载显式值，缺省用材料 `alphaT`；梯度方向 = 单元局部 +z / 壳法向；frame 梯度需截面高度；只支持 `linear` / `p-delta` |
+| 强制节点位移（按工况） | ✅ | `DisplacementLoad`（`kind: 'displacement'`）→ IR `LoadCase.prescribedDisplacements` → 适配层在建好模型后 `setConstraint` | 与模型级 `Support.settlement` 并列：工况值只在本工况生效，同结点同自由度**覆盖**模型级沉降；同一工况同自由度多来源**线性累加**；只允许 frame 端点；同一自由度非零弹簧 + 强制位移显式拒绝；只支持 `linear-static` / `p-delta`（非线性 / 弧长 / 阶段 / 模态 / 屈曲 / 时程 / 反应谱显式拒绝） |
 | 预应力 | ❌ | `LoadCaseKind.prestress` 有词无实现（需初应变 / 索单元）；与未实现种类一样显式拒绝，不按外力算 | |
 | 风荷载自动生成 | ❌ | 规范插件 | |
 | 地震（反应谱/等效静力） | ⚠️ | 反应谱已接通（见 §二）；等效静力待规范插件 | 反应谱的谱由用户/规范插件给数据，本平台不做规范谱；等效静力（底部剪力法）属条文，未实现 |

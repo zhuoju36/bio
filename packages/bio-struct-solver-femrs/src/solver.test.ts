@@ -719,6 +719,21 @@ function mutable(model: AnalysisModel): MutableAnalysisModel {
   return structuredClone(model) as MutableAnalysisModel
 }
 
+/** 把第一条工况换成带 `prescribedDisplacements` 的同一工况（IR 字段不可变，整条替换）。 */
+function withPrescribed(
+  model: AnalysisModel,
+  prescribed: readonly { readonly node: number; readonly values: readonly number[] }[],
+): AnalysisModel {
+  const first = model.cases![0]!
+  return {
+    ...model,
+    cases: [
+      { ...first, prescribedDisplacements: prescribed } as AnalysisCase,
+      ...(model.cases ?? []).slice(1),
+    ],
+  }
+}
+
 function beamAlongX(): AnalysisModel {
   return {
     dofs: 6,
@@ -1687,6 +1702,120 @@ test('求解：指定位移走 setConstraint，值原样传给内核（不翻转
     '只有非零沉降分量调用 setConstraint，且符号不变',
   )
   assert.deepEqual(fake.springs, [], '没给弹簧时不应调用 addSpring')
+})
+
+test('求解：工况级强制位移在模型级约束之后 setConstraint（非零分量）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = withPrescribed(beamAlongX(), [
+    { node: 2, values: [0.01, 0, 0, 0, 0, -0.002] },
+  ])
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(
+    models[0]!.constraints,
+    [
+      { node: 2, comp: 0, value: 0.01 },
+      { node: 2, comp: 5, value: -0.002 },
+    ],
+    '只对非零分量调用 setConstraint，值原样传（不翻转符号）',
+  )
+})
+
+test('求解：同一 (结点, 自由度) 多条强制位移先累加再 setConstraint', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = withPrescribed(beamAlongX(), [
+    { node: 2, values: [0.01, 0, 0, 0, 0, 0] },
+    { node: 2, values: [0.005, 0, 0, 0, 0, 0] },
+    { node: 2, values: [-0.002, 0, 0, 0, 0, 0] },
+  ])
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(
+    models[0]!.constraints,
+    [{ node: 2, comp: 0, value: 0.013 }],
+    '逐条 setConstraint 只会留下最后一条（覆盖语义），必须先求和',
+  )
+})
+
+test('求解：工况强制位移覆盖模型级沉降（后写 setConstraint）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = mutable(beamAlongX())
+  base.restraints = [{ node: 1, fixed: 0b111, settlement: [0, 0, -0.01, 0, 0, 0] }]
+  const model = withPrescribed(base, [{ node: 1, values: [0, 0, 0.02, 0, 0, 0] }])
+  await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual(
+    models[0]!.constraints,
+    [
+      { node: 1, comp: 2, value: -0.01 },
+      { node: 1, comp: 2, value: 0.02 },
+    ],
+    '模型级沉降先写、工况值后写，内核覆盖语义让工况值生效',
+  )
+})
+
+test('求解：非零弹簧 + 工况强制位移 → 可读错误（不比内核 INVALID_MODEL 更晚）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = mutable(beamAlongX())
+  base.restraints = [{ node: 2, fixed: 0, springs: [0, 0, 5e6, 0, 0, 0] }]
+  const model = withPrescribed(base, [{ node: 2, values: [0, 0, 0.01, 0, 0, 0] }])
+  await assert.rejects(
+    () => solver.solve(model),
+    /同时挂着弹簧/,
+    '必须在 setConstraint 之前给可读原因',
+  )
+  assert.equal(models[0]?.constraints.length ?? 0, 0, '冲突时不应再施加任何约束位移')
+})
+
+test('求解：续算链遇到工况强制位移 → 显式拒绝（累计边界条件语义未实现）', async () => {
+  const solver = new FemrsSolver({
+    load: () => {
+      throw new Error('链入口守卫应在加载内核之前拒绝')
+    },
+  })
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases![0]!,
+        name: 'A',
+        prescribedDisplacements: [{ node: 2, values: [0.01, 0, 0, 0, 0, 0] }],
+      },
+      { ...base.cases![0]!, name: 'B', continuesFrom: 'A' },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solveChain({ model, caseNames: ['A', 'B'] }),
+    /续算链.*强制位移/,
+  )
+})
+
+test('求解：模态 / 非线性遇到工况强制位移 → 显式拒绝（不静默忽略）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = mutable(beamAlongX())
+  for (const declared of [
+    { type: 'modal' as const, spec: { type: 'modal' as const, numModes: 3, massSource: 'dead' as const, method: 'eigen' as const } },
+    { type: 'nonlinear-static' as const, spec: { type: 'nonlinear-static' as const, numSteps: 5, tolerance: 1e-6, maxIterations: 10, loadApplication: 'full' as const } },
+  ]) {
+    const model: AnalysisModel = {
+      ...base,
+      cases: [
+        {
+          ...base.cases![0]!,
+          ...declared,
+          prescribedDisplacements: [{ node: 2, values: [0.01, 0, 0, 0, 0, 0] }],
+        } as AnalysisCase,
+      ],
+    }
+    await assert.rejects(
+      () => solver.solveCase(model, '恒载'),
+      /不支持按工况的强制节点位移/,
+      `${declared.type} 必须显式拒绝`,
+    )
+  }
 })
 
 test('求解：弹簧刚度逐分量走 addSpring，0 分量跳过', async () => {

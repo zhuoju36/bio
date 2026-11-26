@@ -6837,3 +6837,150 @@ test('派生：增删构件让 target 解析到的结点号变化 → 不报错�
   assert.match(remapped.message, /构件 1 的 j 端/)
   assert.equal(remapped.member, 1)
 })
+
+/* ─────────────────── 工况级强制节点位移（派生） ─────────────────── */
+
+/** 强制位移文档：门式刚架 + 一个持有 DisplacementLoad 的样式（与应变夹具同构）。 */
+function displacementDocument(
+  loads: readonly unknown[],
+  options: {
+    readonly factor?: number
+    readonly analysis?: 'linear-static' | 'p-delta' | 'nonlinear-static'
+  } = {},
+): ProjectDocument {
+  const base = fullDocumentWithPatternKind('temperature')
+  const analysis = options.analysis ?? 'linear-static'
+  const loadsForCase = [{ pattern: firstPattern(base).name, factor: options.factor ?? 1 }]
+  const loadCase =
+    analysis === 'linear-static'
+      ? ({
+          name: '位移工况',
+          type: 'linear-static',
+          loads: loadsForCase,
+          spec: { type: 'linear-static' },
+        } as const)
+      : analysis === 'p-delta'
+        ? ({
+            name: '位移工况',
+            type: 'nonlinear-static',
+            loads: loadsForCase,
+            spec: nonlinearSpec('p-delta') as never,
+          } as const)
+        : ({
+            name: '位移工况',
+            type: 'nonlinear-static',
+            loads: loadsForCase,
+            spec: nonlinearSpec('standard') as never,
+          } as const)
+  return {
+    ...base,
+    patterns: [{ ...firstPattern(base), loads: loads as never }],
+    loadCases: [loadCase as never],
+    loadCombinations: [{ name: '基本组合', kind: 'linear-add', factors: { 位移工况: 1 } }],
+  }
+}
+
+/** 按坐标找派生结点 id（端点 → 结点的映射由派生决定，测试不硬编码号）。 */
+function nodeAt(derived: { readonly model: { readonly nodes: readonly { readonly id: number; readonly coords: readonly number[] }[] } }, coords: readonly number[]): number {
+  const found = derived.model.nodes.find(
+    (node) =>
+      Math.abs((node.coords[0] ?? Number.NaN) - (coords[0] ?? Number.NaN)) < 1e-9 &&
+      Math.abs((node.coords[1] ?? Number.NaN) - (coords[1] ?? Number.NaN)) < 1e-9 &&
+      Math.abs((node.coords[2] ?? Number.NaN) - (coords[2] ?? Number.NaN)) < 1e-9,
+  )
+  if (found === undefined) throw new Error(`没有坐标 ${coords.join(',')} 的派生结点`)
+  return found.id
+}
+
+test('派生：linear-static 强制位移 → 本工况 prescribedDisplacements（端点映射到结点）', () => {
+  const doc = displacementDocument([
+    { kind: 'displacement', member: 1, end: 'j', components: { ux: 0.01, rz: -0.002 } },
+  ])
+  const derived = deriveAnalysisModel(doc)
+  const loadCase = derived.model.cases?.[0]
+  assert.equal(loadCase?.name, '位移工况')
+  const entries = loadCase?.prescribedDisplacements ?? []
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0]?.node, nodeAt(derived, [0, 4, 0]), 'member 1 的 j 端 = (0,4,0)')
+  assert.deepEqual(entries[0]?.values, [0.01, 0, 0, 0, 0, -0.002])
+  assert.equal(loadCase?.temperatureLoads, undefined, '位移不是温度')
+  assert.equal(loadCase?.initialStrainLoads, undefined, '位移不是初应变')
+  // 不写进模型级 restraints。
+  assert.equal(derived.model.restraints?.length ?? 0, 0)
+})
+
+test('派生：工况系数乘到强制位移；同结点同自由度多来源线性累加', () => {
+  const scaled = deriveAnalysisModel(
+    displacementDocument(
+      [{ kind: 'displacement', member: 3, end: 'i', components: { ux: 0.01 } }],
+      { factor: 2 },
+    ),
+  )
+  assert.equal(scaled.model.cases?.[0]?.prescribedDisplacements?.[0]?.values[0], 0.02)
+
+  // 同一物理结点 (0,4,0)：member 1 的 j 端与 member 3 的 i 端 → 0.004 + 0.006。
+  const accumulated = deriveAnalysisModel(
+    displacementDocument([
+      { kind: 'displacement', member: 1, end: 'j', components: { ux: 0.004 } },
+      { kind: 'displacement', member: 3, end: 'i', components: { ux: 0.006 } },
+    ]),
+  )
+  const entries = accumulated.model.cases?.[0]?.prescribedDisplacements ?? []
+  assert.equal(entries.length, 1, '同结点合并成一条')
+  assert.equal(entries[0]?.node, nodeAt(accumulated, [0, 4, 0]))
+  assert.equal(entries[0]?.values[0], 0.01)
+})
+
+test('派生：p-delta 支持强制位移；非 frame / 非线性 / 弧长显式拒绝', () => {
+  const pdelta = deriveAnalysisModel(
+    displacementDocument(
+      [{ kind: 'displacement', member: 3, end: 'i', components: { ux: 0.01 } }],
+      { analysis: 'p-delta' },
+    ),
+  )
+  assert.equal(pdelta.model.cases?.[0]?.prescribedDisplacements?.length, 1)
+
+  const unsupported = displacementDocument(
+    [{ kind: 'displacement', member: 3, end: 'i', components: { ux: 0.01 } }],
+    { analysis: 'nonlinear-static' },
+  )
+  assert.throws(
+    () => deriveAnalysisModel(unsupported),
+    /displacement-analysis-unsupported/,
+  )
+
+  const surfaceDoc = slabModel({
+    patterns: [
+      {
+        id: 10,
+        name: '位移样式',
+        kind: 'dead',
+        loads: [{ kind: 'displacement', member: 1, end: 'i', components: { ux: 0.01 } }],
+      },
+    ],
+    loadCases: [
+      {
+        name: '位移工况',
+        type: 'linear-static',
+        loads: [{ pattern: '位移样式', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  })
+  assert.throws(() => deriveAnalysisModel(surfaceDoc), /displacement-load-not-frame/)
+})
+
+test('派生：dofs=3 的转动分量显式拒绝；全零分量显式拒绝', () => {
+  const doc = displacementDocument([
+    { kind: 'displacement', member: 3, end: 'i', components: { rx: 0.001 } },
+  ])
+  assert.throws(
+    () => deriveAnalysisModel(doc, { ...DEFAULT_RULES, dofs: 3 }),
+    /displacement-dof-out-of-range/,
+  )
+
+  const empty = displacementDocument([
+    { kind: 'displacement', member: 3, end: 'i', components: { ux: 0 } },
+  ])
+  assert.throws(() => deriveAnalysisModel(empty), /displacement-load-empty/)
+})

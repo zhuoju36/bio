@@ -1265,6 +1265,22 @@ function loadCells(load) {
       value: formatNumber(load.eps0),
     }
   }
+  if (load.kind === 'displacement') {
+    // 强制节点位移：挑第一个有值的分量显示；平动 m、转动 rad（不做工程单位换算）。
+    const components = load.components ?? {}
+    const key = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'].find(
+      (candidate) => finiteNumber(components[candidate]) !== undefined,
+    )
+    const value = key === undefined ? undefined : components[key]
+    return {
+      type: t('workbench.displacement-load'),
+      component: key ?? '—',
+      value:
+        value === undefined
+          ? '—'
+          : `${formatNumber(value)} ${key.startsWith('r') ? 'rad' : 'm'}`,
+    }
+  }
   return { type: t('workbench.tables.unknown-load-type', { kind: String(load.kind) }), component: '—', value: '—' }
 }
 

@@ -52,6 +52,7 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   assert.equal(loadTypeLabel('temperature'), '温度荷载')
   assert.equal(loadTypeLabel('strain'), '应变荷载')
   assert.equal(loadTypeLabel('surface'), '面荷载')
+  assert.equal(loadTypeLabel('displacement'), '强制节点位移')
   // 构件兼容性仍按文档层的 kind 判定：面只吃面荷载；框架吃框架 / 温度 / 应变 /
   // 节点荷载；温度与应变的入口当前只对 frame（壳的温度本表单不提供）。
   assert.equal(memberAcceptsLoad('frame', 'line'), true)
@@ -62,6 +63,10 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
   assert.equal(memberAcceptsLoad('surface', 'strain'), false)
   assert.equal(memberAcceptsLoad('surface', 'nodal'), true)
   assert.equal(memberAcceptsLoad('solid', 'nodal'), false)
+  // 强制节点位移只碰 frame 端点的全局自由度：面 / 体块显式拒绝。
+  assert.equal(memberAcceptsLoad('frame', 'displacement'), true)
+  assert.equal(memberAcceptsLoad('surface', 'displacement'), false)
+  assert.equal(memberAcceptsLoad('solid', 'displacement'), false)
   assert.deepEqual(
     compatibleMembers(documentWithSurface(), 'surface').map((member) => member.id),
     [9],
@@ -74,6 +79,32 @@ test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', ()
     compatibleMembers(documentWithSurface(), 'strain').map((member) => member.id),
     [1, 2, 3, 4],
   )
+  assert.deepEqual(
+    compatibleMembers(documentWithSurface(), 'displacement').map((member) => member.id),
+    [1, 2, 3, 4],
+    '强制位移与节点荷载共用端点锚定，但只列框架',
+  )
+})
+
+test('选中节点 + 强制位移：与节点荷载同一套规范化，但只落到框架端点', () => {
+  const document = documentWithSurface()
+  // [0,0,4]：构件 1 的 j 端、构件 3 的 i 端（都是框架）→ member id 最小 = 1，i 优先不适用于
+  // 不同构件；这里 1:j 是唯一最小 member 的端点。
+  const target = resolveLoadTarget(document, { kind: 'node', id: 2 }, 'displacement')
+  assert.equal(target.memberId, 1)
+  assert.equal(target.end, 'j')
+  assert.match(target.note, /构件 #1/)
+
+  // 只有面构件的节点（面角点）不能施加位移：如实说没有可施加的框架。
+  const surfaceOnly = sampleDocument({ members: [SURFACE] })
+  const rejected = resolveLoadTarget(surfaceOnly, { kind: 'node', id: 1 }, 'displacement')
+  assert.equal(rejected.memberId, '')
+  assert.ok(rejected.problem.length > 0, '面构件节点必须给出可读原因')
+
+  // 选中面构件：不给错类型目标；预选第一根框架并说明不兼容。
+  const memberTarget = resolveLoadTarget(document, { kind: 'member', id: 9 }, 'displacement')
+  assert.equal(memberTarget.memberId, 1, '落到第一根可施加的框架')
+  assert.match(memberTarget.note, /不能施加强制节点位移/)
 })
 
 test('端点锚点：同一坐标上的全部 (member, end) 按 member id 升序', () => {

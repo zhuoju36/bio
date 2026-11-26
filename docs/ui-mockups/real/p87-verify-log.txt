@@ -1,0 +1,67 @@
+演示服务 PID=1843482（端口 5157，数据 /tmp/p87-data，工作区 /tmp/p87-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5157
+演示服务已启动：http://127.0.0.1:5157/
+PASS 门式刚架打开（4 构件）且画布就绪
+荷载页分组：节点荷载[struct.load.apply.nodal,struct.load.apply.displacement] / 框架荷载[struct.load.apply.frame,struct.load.apply.temperature,struct.load.apply.strain] / 面荷载[struct.load.apply.surface] / 卸载[struct.load.remove]
+PASS 节点荷载组：节点荷载 + 强制节点位移两个独立按钮：["struct.load.apply.nodal","struct.load.apply.displacement"]
+PASS 第二个按钮标题是「强制节点位移」：["节点荷载","强制节点位移"]
+PASS 两个都是大按钮：[true,true]
+PASS 三个施加组顺序不变（强制位移不新开组）：节点荷载 / 框架荷载 / 面荷载 / 卸载
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/forced-displacement/docs/ui-mockups/real/p87-01-displacement-button.png
+基线结果：maxDisp=1.074318e-3 m，maxReaction=3.000000e+4 N
+PASS 基线求解有非零位移
+强制位移对话框：目标=1 类型锁=强制节点位移 提示=
+PASS 强制节点位移对话框打开
+PASS 对话框标题是「强制节点位移」：强制节点位移
+PASS 类型行只读显示「强制节点位移」：强制节点位移
+PASS 强制位移入口没有类型单选按钮
+PASS 选中左柱 C1 → 目标预填构件 #1：1
+PASS 六个分量行至少 ux / rz 可见
+PASS 「数值」行在强制位移类型下隐藏
+PASS 温度 / 应变行隐藏
+PASS 位置（端点 i/j）行可见
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/forced-displacement/docs/ui-mockups/real/p87-02-displacement-dialog.png
+PASS 强制位移保存 HTTP 200：HTTP 200
+PASS 保存响应 ok=true：null
+PASS 文档新增 displacement(member=1, end=j, ux=0.01)（0 分量不写键）：{"kind":"displacement","member":1,"end":"j","components":{"ux":0.01}}
+PASS 底栏荷载表可见「强制节点位移」：构件表结果表荷载表校验问题消息共 3 条荷载（2 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。样式目标类型分量数值操作恒载样式 #10 · 恒载构件 #2 框架节点荷载fz-60 kN删除恒载样式 #10 · 
+PASS 底栏荷载表分量为 ux
+PASS Ctrl+Z 撤销一条「恒载样式」荷载：2 → 1
+PASS 撤销只发 1 次 /api/struct/undo：× 1
+PASS Ctrl+Y 重做恢复「恒载样式」荷载：1 → 2
+PASS 重做只发 1 次 /api/struct/redo：× 1
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/forced-displacement/docs/ui-mockups/real/p87-04-undo-redo.png
+施加 ux=0.01 后：maxDisp=1.000000e-2 m，maxReaction=2.097733e+5 N，与基线位移最大差=9.995027e-3 m、反力最大差=1.997927e+5 N
+PASS 强制位移真实生效：位移场相对基线变化：9.995027e-3 m
+PASS 反力相对基线变化（不是只改显示）：1.997927e+5 N
+PASS 结果里存在 0.01 m 的强制位移分量
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/forced-displacement/docs/ui-mockups/real/p87-03-results.png
+PASS 锁定态点 struct.load.apply.nodal 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.nodal 不打开对话框
+PASS 锁定态点 struct.load.apply.displacement 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.displacement 不打开对话框
+PASS 锁定态点 struct.load.apply.frame 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.frame 不打开对话框
+PASS 锁定态点 struct.load.apply.temperature 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.temperature 不打开对话框
+PASS 锁定态点 struct.load.apply.strain 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.strain 不打开对话框
+PASS 锁定态点 struct.load.apply.surface 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.surface 不打开对话框
+PASS 锁定态六条命令零保存请求
+PASS 锁定态点击命令也不触发撤销 / 重做请求
+PASS 造一个孤立节点（POST /api/struct/nodes create）：null
+PASS 模型树里选中孤立节点
+孤立节点提示：目标= 提示=选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。
+PASS 孤立节点如实提示不能施加（不伪造目标）：选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。 未选择构件：请在下拉里选择目标。
+PASS 孤立节点不预填任何构件目标
+PASS 孤立节点目标下提交禁用
+PASS 孤立节点取消后零保存请求
+选中面点强制位移：目标=17 提示=当前选中的是面 #1，不能施加强制节点位移；已预选第一根可施加的构件，请确认目标。 当前目标已是该节点的规范化锚点（构件 #17 的 起点 i 端，member id 最小）。
+PASS 强制位移下拉里没有面 #1（只列框架边梁）：17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+PASS 选中面点强制位移给可读提示：当前选中的是面 #1，不能施加强制节点位移；已预选第一根可施加的构件，请确认目标。 当前目标已是该节点的规范化锚点（构件 #17 的 起点 i 端，member id 最小）。
+PASS 选中面并取消后零保存请求
+PASS 全程无控制台错误
+
+RESULT PASS 51/51 checks
+SERVER PID=1843482 已停止（SIGTERM）

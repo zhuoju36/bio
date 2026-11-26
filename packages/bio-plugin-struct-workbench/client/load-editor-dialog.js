@@ -101,6 +101,7 @@ export const LOAD_DIALOG_IDS = {
   applyTemperature: 'struct-workbench.loads.apply.temperature',
   applyStrain: 'struct-workbench.loads.apply.strain',
   applySurface: 'struct-workbench.loads.apply.surface',
+  applyDisplacement: 'struct-workbench.loads.apply.displacement',
   pattern: 'struct-workbench.loads.pattern',
   case: 'struct-workbench.loads.case',
   combination: 'struct-workbench.loads.combination',
@@ -113,6 +114,7 @@ export function applyDialogIdFor(type) {
   if (type === 'temperature') return LOAD_DIALOG_IDS.applyTemperature
   if (type === 'strain') return LOAD_DIALOG_IDS.applyStrain
   if (type === 'surface') return LOAD_DIALOG_IDS.applySurface
+  if (type === 'displacement') return LOAD_DIALOG_IDS.applyDisplacement
   return LOAD_DIALOG_IDS.apply
 }
 
@@ -178,6 +180,19 @@ const NODAL_COMPONENT_OPTIONS = [
   { value: 'fx', label: 'fx' },
 ]
 
+/**
+ * 强制节点位移的六个分量（键名与文档层 `DisplacementLoad.components` 一致）。
+ *
+ * 前三个平动（m）、后三个转动（rad）。与结点荷载的 `fx…` 分开命名：位移与力
+ * 是两种物理量，共用键名会让"0.01 m 当成 0.01 N"在类型层面看不出来。
+ */
+export const DISPLACEMENT_DRAFT_KEYS = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']
+
+/** 位移分量的单位标签（平动 m、转动 rad）。 */
+export function displacementUnitOf(key) {
+  return key.startsWith('r') ? 'rad' : 'm'
+}
+
 /** 一条荷载草稿；数值保留**用户键入的原文**，校验时才转数。 */
 export function blankLoadDraft(overrides = {}) {
   return {
@@ -196,6 +211,18 @@ export function blankLoadDraft(overrides = {}) {
     alpha: '',
     /** 应变荷载：均匀初始应变（无量纲），保留用户键入原文（支持科学计数法）。 */
     eps0: '',
+    /**
+     * 强制节点位移：六个分量，保留用户键入原文。
+     *
+     * 空串 = 0（未指定）；单位见各行（平动 m、转动 rad）。与结点荷载的
+     * `components`（N / N·m）分开命名，避免把 0.01 m 当成 0.01 N。
+     */
+    ux: '',
+    uy: '',
+    uz: '',
+    rx: '',
+    ry: '',
+    rz: '',
     loadIndex: undefined,
     ...overrides,
   }
@@ -247,6 +274,7 @@ export function unitOf(type) {
   if (type === 'surface') return 'kN/m²'
   if (type === 'temperature') return 'K'
   if (type === 'strain') return '—'
+  if (type === 'displacement') return 'm'
   return 'kN'
 }
 
@@ -267,9 +295,11 @@ export function parseOptionalNumber(text) {
 export function toSIValue(type, text) {
   if (type === 'line') return toSILineLoad(text)
   if (type === 'surface') return toSISurfaceLoad(text)
-  // 温度 / 应变没有工程单位换算（K / 无量纲）；调用方对它们单独校验，
-  // 这里仍给一个可用的纯数值解析，避免其它模块误用时静默折成 0。
-  if (type === 'temperature' || type === 'strain') return parseOptionalNumber(text)
+  // 温度 / 应变 / 强制位移没有工程单位换算（K / 无量纲 / m）；调用方对它们
+  // 单独校验，这里仍给一个可用的纯数值解析，避免其它模块误用时静默折成 0。
+  if (type === 'temperature' || type === 'strain' || type === 'displacement') {
+    return parseOptionalNumber(text)
+  }
   return toSIForce(text)
 }
 
@@ -331,6 +361,27 @@ export function draftFromLoad(patternId, loadIndex, load) {
         typeof load.eps0 === 'number' && Number.isFinite(load.eps0) ? String(load.eps0) : '',
     })
   }
+  if (load.kind === 'displacement') {
+    const components = load.components ?? {}
+    /** 编辑既有位移：只回填**有值**的分量，空串保持"未指定 = 0"。 */
+    const componentText = (key) =>
+      typeof components[key] === 'number' && Number.isFinite(components[key])
+        ? String(components[key])
+        : ''
+    return blankLoadDraft({
+      patternId,
+      loadIndex,
+      type: 'displacement',
+      memberId: load.member ?? '',
+      end: load.end === 'j' ? 'j' : 'i',
+      ux: componentText('ux'),
+      uy: componentText('uy'),
+      uz: componentText('uz'),
+      rx: componentText('rx'),
+      ry: componentText('ry'),
+      rz: componentText('rz'),
+    })
+  }
   if (load.kind === 'line' || load.kind === 'surface') {
     const direction = typeof load.direction === 'string' ? load.direction : ''
     const isLocal = direction.startsWith('local-')
@@ -386,7 +437,10 @@ export function loadDraftErrors(draft, document) {
               : draft.type === 'strain'
                 ? `应变荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
                   '内核 setElementInitialStrain 只对杆系（frame3d）实现。'
-                : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
+                : draft.type === 'displacement'
+                  ? `强制节点位移只能施加在框架构件（frame）的端点上，构件 #${id} 是${kind}。` +
+                    '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同，不能混用。'
+                  : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
     })
   }
 
@@ -459,6 +513,34 @@ export function loadDraftErrors(draft, document) {
       errors.push({
         field: 'load.eps0',
         message: t('workbench.loads.strain-empty'),
+      })
+    }
+    return errors
+  }
+
+  if (draft.type === 'displacement') {
+    // 六个分量可选：空串 = 0（未指定），非空必须是有限数；至少一个非零。
+    // 单位固定为 m / rad，不做工程单位换算（位移不是力，换算会让 0.01 m 变成 10）。
+    let hasNonZero = false
+    for (const key of DISPLACEMENT_DRAFT_KEYS) {
+      const text = String(draft[key] ?? '')
+      if (text.trim() === '') continue
+      const value = parseOptionalNumber(text)
+      if (value === undefined) {
+        errors.push({
+          field: `load.${key}`,
+          message: `位移分量 ${key}=${JSON.stringify(draft[key])} 必须是有限数值（可以带负号表示方向）。`,
+        })
+        continue
+      }
+      if (value !== 0) hasNonZero = true
+    }
+    if (errors.length === 0 && !hasNonZero) {
+      errors.push({
+        field: 'load.ux',
+        message:
+          '六个位移分量全为空或全零：这条荷载不产生任何作用。' +
+          '请至少填一个非零分量（平动 m、转动 rad），或不要保存。',
       })
     }
     return errors
@@ -543,6 +625,31 @@ export function buildLoadPayload(draft) {
       throw new Error('buildLoadPayload：应变 eps0 非法，调用方必须先跑 loadDraftErrors。')
     }
     return { kind: 'strain', member, eps0 }
+  }
+  if (draft.type === 'displacement') {
+    const components = {}
+    let hasNonZero = false
+    for (const key of DISPLACEMENT_DRAFT_KEYS) {
+      const text = String(draft[key] ?? '')
+      if (text.trim() === '') continue
+      const value = parseOptionalNumber(text)
+      if (value === undefined) {
+        throw new Error(
+          `buildLoadPayload：强制位移 ${key} 非法，调用方必须先跑 loadDraftErrors。`,
+        )
+      }
+      // 0 分量不写：文档层"至少一个非零"，0 与缺省同义；写 0 只会让文档
+      // 多一个不携带任何信息的键。
+      if (value === 0) continue
+      components[key] = value
+      hasNonZero = true
+    }
+    if (!hasNonZero) {
+      throw new Error(
+        'buildLoadPayload：强制位移六个分量全为零，调用方必须先跑 loadDraftErrors。',
+      )
+    }
+    return { kind: 'displacement', member, end: draft.end, components }
   }
   const si = toSIValue(draft.type, draft.value)
   if (si === undefined) {
@@ -678,7 +785,7 @@ export function setInvalid(element, invalid) {
  * @param {{
  *   source?: object,
  *   target?: { kind?: string, id?: number },
- *   initialType?: 'nodal' | 'line' | 'temperature' | 'strain' | 'surface',
+ *   initialType?: 'nodal' | 'line' | 'temperature' | 'strain' | 'surface' | 'displacement',
  *   lockType?: boolean,
  *   initial?: { patternId: number, loadIndex: number, load: object },
  *   displayMode?: () => string,
@@ -935,6 +1042,32 @@ export function openLoadEditorDialog(api, options = {}) {
   const eps0Input = numberInput(doc, 'load-eps0', draft.eps0)
   const eps0Row = fieldRow(doc, t('workbench.loads.field.eps0'), eps0Input, '—')
   const strainNote = noteLine(doc, 'load-strain-note', t('workbench.loads.strain-note'))
+  /**
+   * 强制节点位移的六个分量：平动 m、转动 rad。
+   *
+   * 六行各自独立（不是"分量下拉 + 一个数值"）：指定位移允许同时给平动与转动，
+   * 下拉只能表达一个分量；而且位移单位是 m / rad，与结点荷载的 N / N·m 不同，
+   * 共用"数值"行会让用户把 0.01 m 当 0.01 N 填。
+   */
+  const displacementInputs = new Map()
+  const displacementRows = []
+  for (const key of DISPLACEMENT_DRAFT_KEYS) {
+    const input = numberInput(doc, `load-displacement-${key}`, draft[key])
+    // i18n 标签（ux / uy / uz / rx / ry / rz 的中文说明与单位）。
+    const row = fieldRow(doc, t(`workbench.loads.field.${key}`), input, displacementUnitOf(key))
+    displacementRows.push(row)
+    displacementInputs.set(key, input)
+    input.addEventListener('input', () => {
+      draft[key] = input.value
+      dirty = true
+      refresh()
+    })
+  }
+  const displacementNote = noteLine(
+    doc,
+    'load-displacement-note',
+    t('workbench.loads.displacement-note'),
+  )
   const signHint = el(
     doc,
     'span',
@@ -991,6 +1124,8 @@ export function openLoadEditorDialog(api, options = {}) {
     temperatureNote,
     eps0Row,
     strainNote,
+    ...displacementRows,
+    displacementNote,
     errorLine,
     statusLine,
   )
@@ -1073,6 +1208,7 @@ export function openLoadEditorDialog(api, options = {}) {
     if (type === 'line') return t('workbench.loads.no-compatible.line')
     if (type === 'temperature') return t('workbench.loads.no-compatible.temperature')
     if (type === 'strain') return t('workbench.loads.no-compatible.strain')
+    if (type === 'displacement') return t('workbench.loads.no-compatible.displacement')
     return t('workbench.loads.no-compatible.nodal')
   }
 
@@ -1163,10 +1299,10 @@ export function openLoadEditorDialog(api, options = {}) {
     else if (selectionNote !== '') parts.push(selectionNote)
     const members = Array.isArray(document_?.members) ? document_.members : []
     const member = members.find((candidate) => candidate?.id === draft.memberId)
-    if (draft.type === 'nodal' && member !== undefined) {
+    if ((draft.type === 'nodal' || draft.type === 'displacement') && member !== undefined) {
       const point = endpointPointOf(member, draft.end)
       const anchors = endpointAnchorsAt(document_, point).filter((anchor) =>
-        memberAcceptsLoad(anchor.member.kind, 'nodal'),
+        memberAcceptsLoad(anchor.member.kind, draft.type),
       )
       if (anchors.length > 1) {
         const canonical = anchors[0]
@@ -1210,6 +1346,9 @@ export function openLoadEditorDialog(api, options = {}) {
       ['load.alpha', alphaInput],
       ['load.eps0', eps0Input],
     ])
+    for (const [key, input] of displacementInputs) {
+      fields.set(`load.${key}`, input)
+    }
     for (const [field, element] of fields) {
       setInvalid(element, errors.some((error) => error.field === field))
     }
@@ -1225,11 +1364,12 @@ export function openLoadEditorDialog(api, options = {}) {
     confirmButton.disabled = !enabled
     applyButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.apply')
     confirmButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.ok')
-    // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载给位置、温度给温差、
-    // 应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
+    // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载与强制位移给位置、
+    // 温度给温差、应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
     directionRow.style.display =
       draft.type === 'line' || draft.type === 'surface' ? '' : 'none'
-    nodalRow.style.display = draft.type === 'nodal' ? '' : 'none'
+    const anchorsAtEndpoint = draft.type === 'nodal' || draft.type === 'displacement'
+    nodalRow.style.display = anchorsAtEndpoint ? '' : 'none'
     nodalNote.style.display = draft.type === 'nodal' ? '' : 'none'
     valueRow.style.display =
       draft.type === 'nodal' || draft.type === 'line' || draft.type === 'surface' ? '' : 'none'
@@ -1240,6 +1380,9 @@ export function openLoadEditorDialog(api, options = {}) {
     temperatureNote.style.display = temperature ? '' : 'none'
     eps0Row.style.display = draft.type === 'strain' ? '' : 'none'
     strainNote.style.display = draft.type === 'strain' ? '' : 'none'
+    const displacement = draft.type === 'displacement'
+    for (const row of displacementRows) row.style.display = displacement ? '' : 'none'
+    displacementNote.style.display = displacement ? '' : 'none'
     valueUnit.textContent = unitOf(draft.type)
     updateTargetHint()
     handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))

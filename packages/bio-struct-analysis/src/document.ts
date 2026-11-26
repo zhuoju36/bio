@@ -1314,6 +1314,10 @@ export interface Support {
    * 派生原样转写进 IR 的 `Restraint.settlement`，适配层再原样交给内核
    * `setConstraint`（内核按结点旋转把局部分量转成全局）——任何一层擅自翻转
    * 符号，反力都会变成反号。
+   *
+   * ⚠️ 这是**模型级**基线：所有工况共用。要按工况指定位移，请用荷载样式里的
+   * {@link DisplacementLoad}（派生进 `LoadCase.prescribedDisplacements`）；
+   * 同一结点同一自由度同时存在时，**工况值覆盖**模型级沉降（不是相加）。
    */
   readonly settlement?: SixDof
   /**
@@ -1614,16 +1618,104 @@ export interface StrainLoad {
 }
 
 /**
+ * 强制节点位移（指定位移 / 支座移动）六个分量的键，顺序与 IR 自由度一致。
+ *
+ * 前三个是平动（m），后三个是转动（rad）。与 {@link NodalLoad} 的六个分量
+ * **键名不同**（`ux…` 而不是 `fx…`）是刻意的：位移与力是两种物理量，
+ * 共用一个结构会让"把 0.01 m 写成 0.01 N"这种错在类型层面看不出来。
+ */
+export const DISPLACEMENT_COMPONENT_KEYS = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] as const
+
+/**
+ * **强制节点位移**（指定位移 / 支座移动）。
+ *
+ * ## 为什么挂在构件端点上
+ *
+ * 与 {@link NodalLoad} 完全相同：文档层没有结点实体，结点号是派生产物。
+ * 荷载锚在 `member + end`，派生时按端点坐标落到共享结点（同坐标多构件按
+ * **member id 最小、`i` 优先**规范化，与结点荷载的约定一致）。
+ *
+ * ## 为什么按工况而不是模型级
+ *
+ * 模型级 `Support.settlement` 是"这个支座永久移动了"，所有工况共用；
+ * 而"本工况把柱顶推到 0.01 m"是**加载过程**，不同工况的位移不同。
+ * 因此它是荷载样式里的一条 `Load`，随样式 → 工况的 `factor` 缩放，
+ * 派生进每条工况自己的 `prescribedDisplacements`，**不写进模型级 restraints**。
+ *
+ * ## 单位与符号
+ *
+ * - 平动 `ux / uy / uz`：m，沿**全局**坐标正方向（与 `NodalLoad` 同一套全局约定）；
+ * - 转动 `rx / ry / rz`：rad，绕全局 X / Y / Z 轴正方向（右手定则）。
+ *
+ * 转动自由度只在 `dofs = 6` 的模型里存在；`dofs = 3` 时给出非零转动分量
+ * 派生显式失败（不做静默截断）。
+ *
+ * ## 参与系数
+ *
+ * 工况对样式引用时的 `factor` **会乘到六个分量上**（位移对系数线性）。
+ * 同一工况内同一结点同一自由度上的多来源位移**按系数线性累加**——
+ * 这与结点荷载"重复即冲突"不同：指定位移是线性边条件，代数相加有明确
+ * 物理意义（0.01 + 0.005 = 0.015 m），而两份结点力相加只是"合力"。
+ *
+ * ## 与模型级沉降的关系
+ *
+ * 同一结点同一自由度同时有 `Support.settlement` 与工况强制位移时，
+ * **工况值覆盖**该自由度（内核 `setConstraint` 是覆盖语义，不是叠加）。
+ * 模型级沉降仍是"所有工况的基线"，工况值只在该工况里改写它。
+ *
+ * ## 支持范围（派生层显式拒绝，不静默忽略）
+ *
+ * - 只允许**框架构件**（`frame`）的端点：面 / 体块的角点自由度语义不同
+ *   （壳的转动自由度是法向转角，与 frame 的全局转角不是一回事），
+ *   混用会得到"看起来在约束、实际约束错了方向"的结果；
+ * - 只有 `linear-static`（以及同为线性单元的 `p-delta`）支持；
+ *   非线性 / 弧长 / 模态 / 时程 / 阶段 / 反应谱显式拒绝（见派生层与 IR 校验）；
+ * - 同一结点同一自由度既挂**非零弹簧**又给强制位移 → 显式失败（内核会报
+ *   `INVALID_MODEL`，适配层给出可读原因）；
+ * - `components` 至少一个非零；未给的分量 = 0。
+ */
+export interface DisplacementLoad {
+  readonly kind: 'displacement'
+  /** 构件 id（锚在该构件的 i / j 端）。 */
+  readonly member: number
+  /** 构件端部：`i` = 第一个控制点，`j` = 最后一个控制点。 */
+  readonly end: MemberEnd
+  /**
+   * 全局坐标下的位移分量：平动 m、转动 rad。至少一个非零；未给 = 0。
+   */
+  readonly components: {
+    /** 全局 X 向平动（m）。 */
+    readonly ux?: number
+    /** 全局 Y 向平动（m）。 */
+    readonly uy?: number
+    /** 全局 Z 向平动（m）。 */
+    readonly uz?: number
+    /** 绕全局 X 轴转动（rad）。 */
+    readonly rx?: number
+    /** 绕全局 Y 轴转动（rad）。 */
+    readonly ry?: number
+    /** 绕全局 Z 轴转动（rad）。 */
+    readonly rz?: number
+  }
+}
+
+/**
  * 荷载条目的可辨识联合。
  *
  * 每种荷载只携带**施加结果**；取值依据（基本风压、场地类别……）不是荷载条目，
  * 归特化/规范插件，生成时写进 provenance（数据清单 §4.2）。
  *
- * 温度荷载与应变荷载虽然也是"施加结果"，但它们是**约束应变**而不是外力，
- * 因此各自单独一支（见 {@link TemperatureLoad} / {@link StrainLoad}），
- * 不混进 `components` / `q`。
+ * 温度荷载、应变荷载与强制节点位移虽然也是"施加结果"，但它们不是外力，
+ * 因此各自单独一支（见 {@link TemperatureLoad} / {@link StrainLoad} /
+ * {@link DisplacementLoad}），不混进 `components` / `q`。
  */
-export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad | StrainLoad
+export type Load =
+  | NodalLoad
+  | LineLoad
+  | SurfaceLoad
+  | TemperatureLoad
+  | StrainLoad
+  | DisplacementLoad
 
 /**
  * 荷载种类。取数据清单 §2④ 的集合。
