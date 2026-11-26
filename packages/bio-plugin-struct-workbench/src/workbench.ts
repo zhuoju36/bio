@@ -712,9 +712,15 @@ export class StructWorkbench implements StructAnalysisService {
     }
 
     const document = store.snapshot()
-    // `result()` 刚刚确认过 inputHash 与当前派生一致，所以这份 model 就是
-    // 结果对应的输入；下面把它连同结果一起交给 spec。
-    const model = this.#currentDerived().model
+    // `result()` 刚刚确认过 inputHash 与当前派生一致，所以这份派生结果就是
+    // 结果对应的输入；下面把 model 连同结果一起交给 spec。
+    //
+    // `memberElements` 也必须来自**同一份**派生：多段构件（taper / segments /
+    // 虚面折点切分）的内力包络需要"哪些单元属于同一根构件、沿 i→j 的顺序"，
+    // 这只能由派生给出（见 `CheckContext.memberElements`）。模型若变化，上面的
+    // inputHash 校验会先拒绝，不会出现"新映射配旧端力"。
+    const derived = this.#currentDerived()
+    const model = derived.model
     const specs = this.#selectCheckSpecs(options.checkIds)
 
     // 同一 id 在一次验算里只算一遍：多条条文常常依赖同一个指标（层间位移角），
@@ -724,6 +730,7 @@ export class StructWorkbench implements StructAnalysisService {
       document,
       model,
       result: run.result,
+      memberElements: derived.memberToElements,
       metric: (id) => {
         const cached = metrics.get(id)
         if (cached !== undefined) return cached

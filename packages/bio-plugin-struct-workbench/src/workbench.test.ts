@@ -22,6 +22,7 @@ import type {
   BucklingOutcome,
   CaseOutcome,
   CaseResult,
+  CheckContext,
   CheckResult,
   CheckSpec,
   MaterialDef,
@@ -1534,6 +1535,54 @@ test('未登记的指标给空数组，由 spec 自己写成 skipped（编排层
   const [only] = workbench.runChecks()
   assert.equal(only?.verdict, 'skipped')
   assert.match(only?.skipReason ?? '', /bio-plugin-struct-multistory/)
+})
+
+test('runChecks 把派生的 memberToElements 填进 ctx.memberElements（顺序 i→j）', async () => {
+  const { workbench, solvers, checks } = createHarness()
+  solvers.register(fakeSolver())
+  let received: CheckContext | undefined
+  checks.register(
+    checkSpec('a.1', (ctx) => {
+      received = ctx
+      return [checkResult('a.1')]
+    }),
+  )
+  workbench.open(
+    beamDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'frame',
+          name: 'B1',
+          sectionId: 2,
+          materialId: 3,
+          points: [
+            [0, 0, 0],
+            [6, 0, 0],
+          ],
+          segments: 3,
+        },
+      ],
+    }),
+  )
+  await workbench.run()
+  workbench.runChecks()
+
+  assert.ok(received !== undefined, 'spec 必须被调用')
+  const ctx = received
+  const mapping = ctx.memberElements
+  assert.ok(mapping !== undefined, '真实装配下必须传入派生映射（否则多段判据只能显式跳过）')
+  const elementIds = mapping.get(1)
+  assert.ok(elementIds !== undefined, '构件 1 必须出现在映射里')
+  assert.equal(elementIds.length, 3, 'segments=3 → 派生 3 个单元')
+  const startXs = elementIds.map((elementId) => {
+    const element = ctx.model.elements.find((candidate) => candidate.id === elementId)
+    assert.ok(element, `memberElements 指向的单元 ${elementId} 必须在 model.elements 里`)
+    const node = ctx.model.nodes.find((candidate) => candidate.id === element.nodes[0])
+    assert.ok(node, `单元 ${elementId} 的起点结点必须有坐标`)
+    return node.coords[0]
+  })
+  assert.deepEqual(startXs, [0, 2, 4], '顺序必须是沿杆长 i→j（不能倒序或按 id 碰运气）')
 })
 
 test('未打开文档时 runChecks / checkSpecs 都给出可操作错误或空清单', () => {
