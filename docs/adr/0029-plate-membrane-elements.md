@@ -67,6 +67,18 @@ plate           ❌ 精确为 0    ✅ 弯曲+剪切      ❌ 精确为 0
 membrane        ✅ 膜         ❌ 精确为 0       ❌ 精确为 0
 ```
 
+刚度构成（局部坐标，2×2 Gauss；`Dp` = 平面应力 D，`Db = Dp·t³/12`，
+`Ds = 5/6·G·t`，`Bm/Bb/Bs` 分别是膜/弯/剪的应变-位移矩阵）：
+
+```text
+K_membrane = ∫ t·Bmᵀ·Dp·Bm |J| dξdη
+K_plate    = ∫ (Bbᵀ·Db·Bb + Bsᵀ·Ds·Bs) |J| dξdη
+K_shell    = K_membrane + K_plate + K_drill（θz 人工项）
+```
+
+三项来自同一套形函数/雅可比，纯板/纯膜只是**不组装**对应项；这不是把
+`K_membrane` 乘一个小系数，也不是用一个「等效刚度」近似。
+
 `plate` 的局部 u/v 是**零刚度**；`membrane` 的局部 w/θx/θy/θz 是**零刚度**。
 但单元**必须**继续声明 6 个全局分量（`comps = [0..5]`）：局部轴随单元朝向变化，
 倾斜面上的膜/板会用到全部 3 个全局平动与 3 个全局转动。不能把 `plate4` 的
