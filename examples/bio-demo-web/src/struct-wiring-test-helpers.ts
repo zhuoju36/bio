@@ -184,6 +184,8 @@ export function fakeAnalysisService(
       throw new Error('测试夹具未实现 run()')
     },
     result: () => undefined,
+    // P9：worker 求解结果回主线程后由它登记。替身不持有文档，调用即抛。
+    adoptRun: unused('adoptRun'),
     // P3：删除单条工况结果（不是文档编辑）。替身不打开文档，调用即抛。
     deleteCaseResults: unused('deleteCaseResults'),
     // P73：清空全部结果缓存（解锁模型时）。替身不打开文档，调用即抛。

@@ -425,6 +425,10 @@ export class StructAnalysisPlugin extends Service implements StructAnalysisServi
     return this.impl.result()
   }
 
+  adoptRun(run: AnalysisRun): AnalysisRun {
+    return this.impl.adoptRun(run)
+  }
+
   deleteCaseResults(caseNames: readonly string[]): AnalysisRun {
     return this.impl.deleteCaseResults(caseNames)
   }
