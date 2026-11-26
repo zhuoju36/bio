@@ -32,6 +32,7 @@ import {
   openPatternDialog,
 } from '../load-editor-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
+import { createTestDialogUi } from './dialog-ui-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
@@ -79,6 +80,7 @@ function makeApi(doc, source, extra = {}) {
       statuses.push(text)
     },
     structWorkbench: source,
+    ui: createTestDialogUi(doc),
     ...extra,
   }
   return { api, host, notifications, statuses }
@@ -351,10 +353,8 @@ test('施加荷载：线荷载默认字段就是线荷载那套（分量 / 坐�
   assert.equal(record.options.title, '施加荷载')
   assert.equal(record.options.width, 560)
   assert.equal(record.options.height, 420)
-  const directionRow = byClass(record.root, 'load-direction').parentNode
-  const nodalRow = byClass(record.root, 'load-end').parentNode
-  assert.equal(directionRow.style.display, '', '线荷载显示分量/坐标系')
-  assert.equal(nodalRow.style.display, 'none', '线荷载不显示集中力的位置')
+  assert.equal(byClass(record.root, 'load-direction-row').hidden, false, '线荷载显示分量/坐标系')
+  assert.equal(byClass(record.root, 'load-nodal-row').hidden, true, '线荷载不显示集中力的位置')
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN/m')
 })
 
@@ -368,8 +368,8 @@ test('施加荷载：切到集中力只显示位置字段，单位变 kN', () =>
   nodalRadio.checked = true
   nodalRadio.dispatch('change')
 
-  assert.equal(byClass(record.root, 'load-direction').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-end').parentNode.style.display, '')
+  assert.equal(byClass(record.root, 'load-direction-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-nodal-row').hidden, false)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
 })
 
@@ -528,8 +528,8 @@ test('节点荷载入口：标题/对话框 id/只读类型行都对，类型单
   assert.equal(byClass(record.root, 'load-type-locked').textContent, '节点荷载')
   assert.match(byClass(record.root, 'load-type-locked-hint').textContent, /本入口固定类型/)
   assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定后不能切换类型')
-  assert.equal(byClass(record.root, 'load-direction').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-end').parentNode.style.display, '')
+  assert.equal(byClass(record.root, 'load-direction-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-nodal-row').hidden, false)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
 })
 
@@ -859,12 +859,12 @@ test('温度荷载入口：标题/id/只读类型、温度字段可见、数值�
   assert.equal(byClass(record.root, 'load-type-locked').textContent, '温度荷载')
   assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定后不能切换类型')
   // 温度三行可见；数值行 / 位置 / 方向 / 应变行隐藏。
-  assert.notEqual(byClass(record.root, 'load-dt-uniform').parentNode.style.display, 'none')
-  assert.notEqual(byClass(record.root, 'load-dt-gradient').parentNode.style.display, 'none')
-  assert.notEqual(byClass(record.root, 'load-alpha').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-value').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-end').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-eps0').parentNode.style.display, 'none')
+  assert.notEqual(byClass(record.root, 'load-dt-uniform-row').hidden, true)
+  assert.notEqual(byClass(record.root, 'load-dt-gradient-row').hidden, true)
+  assert.notEqual(byClass(record.root, 'load-alpha-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-value-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-nodal-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-eps0-row').hidden, true)
   assert.match(
     byClass(record.root, 'load-temperature-note').textContent,
     /局部 \+z/,
@@ -915,9 +915,9 @@ test('应变荷载入口：字段可见、科学计数法提交、锁定态类�
   assert.equal(record.options.id, LOAD_DIALOG_IDS.applyStrain)
   assert.equal(applyDialogIdFor('strain'), LOAD_DIALOG_IDS.applyStrain)
   assert.equal(byClass(record.root, 'load-type-locked').textContent, '应变荷载')
-  assert.notEqual(byClass(record.root, 'load-eps0').parentNode.style.display, 'none')
+  assert.notEqual(byClass(record.root, 'load-eps0-row').hidden, true)
   assert.match(byClass(record.root, 'load-strain-note').textContent, /预张/)
-  assert.equal(byClass(record.root, 'load-value').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-value-row').hidden, true)
 
   const eps0 = byClass(record.root, 'load-eps0')
   eps0.value = '-5e-4'
@@ -952,17 +952,17 @@ test('强制节点位移入口：标题/id/锁定类型、六分量可见、数�
   assert.equal(byClass(record.root, 'load-type-locked').textContent, '强制节点位移')
   assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定时不出现类型单选')
   for (const key of ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']) {
-    assert.notEqual(
-      byClass(record.root, `load-displacement-${key}`).parentNode.style.display,
-      'none',
+    assert.equal(
+      byClass(record.root, `load-displacement-${key}-row`).hidden,
+      false,
       `${key} 行应可见`,
     )
   }
-  assert.equal(byClass(record.root, 'load-value').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-dt-uniform').parentNode.style.display, 'none')
-  assert.equal(byClass(record.root, 'load-eps0').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-value-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-dt-uniform-row').hidden, true)
+  assert.equal(byClass(record.root, 'load-eps0-row').hidden, true)
   // 位置行（端点 i/j）仍可见：强制位移锚在构件端点。
-  assert.notEqual(byClass(record.root, 'load-end').parentNode.style.display, 'none')
+  assert.notEqual(byClass(record.root, 'load-nodal-row').hidden, true)
   assert.match(byClass(record.root, 'load-displacement-note').textContent, /按工况/)
 })
 

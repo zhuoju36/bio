@@ -23,6 +23,7 @@ import {
   timeFunctionFromDraft,
 } from '../time-function-dialog.js'
 import { createStubDocument, findByClass, findByTag } from './dom-stub.js'
+import { createTestDialogUi } from './dialog-ui-stub.js'
 
 /* ─────────────────────────── 替身 ─────────────────────────── */
 
@@ -131,6 +132,7 @@ async function openDialogWith(store) {
   const host = createDialogHost(doc)
   const api = {
     openDialog: host.openDialog,
+    ui: createTestDialogUi(doc),
     notify() {},
     setStatus() {},
     structWorkbench: store,
@@ -255,11 +257,7 @@ test('对话框：表格类型出现表格编辑器；添加行后保存 points'
   byClass(record.root, 'tf-kind').dispatch('change')
   assert.ok(maybeClass(record.root, 'tf-table-editor'), '表格类型必须出现表格编辑器')
   // a/b/c 行按类型显隐（不重建控件，避免焦点丢失）：表格类型下整行 display:none。
-  assert.match(
-    byClass(record.root, 'tf-a').parentNode.getAttribute('style') ?? '',
-    /display:none/,
-    '表格类型隐藏 a 行',
-  )
+  assert.equal(byClass(record.root, 'tf-a-row').hidden, true, '表格类型隐藏 a 行')
 
   byClass(record.root, 'tf-table-add').dispatch('click')
   byClass(record.root, 'tf-table-t-0').value = '0'

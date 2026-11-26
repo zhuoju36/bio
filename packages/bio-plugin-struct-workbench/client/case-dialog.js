@@ -54,16 +54,10 @@
 import { t } from './i18n.js'
 
 import {
-  button,
-  el,
-  fieldRow,
+  createDialogKit,
+  ensureDialogFormStyles,
   messageOf,
-  noteLine,
-  numberInput,
   resolveSource,
-  select,
-  setInvalid,
-  textInput,
 } from './load-editor-dialog.js'
 import { memberKindLabel } from './labels.js'
 import { formatNumber } from './units.js'
@@ -80,10 +74,6 @@ export const CASE_DIALOG_ID = 'struct-workbench.case'
 
 /** 与 `document.ts` 的 `MAX_MODAL_COUNT` 同值：界面提示用，服务端才是权威。 */
 export const MAX_MODAL_COUNT = 200
-
-const SMALL_BUTTON_STYLE =
-  'height:20px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-  'background:#121922;color:#d8e2ec;font-size:11px;cursor:pointer'
 
 /** 工况类型（顺序与 `CASE_TYPES` 一致）。未实现类型**可见但禁用**。 */
 export const CASE_TYPE_OPTIONS = Object.freeze([
@@ -1748,48 +1738,6 @@ export function caseDraftErrors(draft, document, options = {}) {
 
 /* ───────────────────────────── 对话框 ───────────────────────────── */
 
-/** 小按钮（与荷载面板同尺寸）。 */
-function smallButton(doc, className, text, onClick, title) {
-  const node = el(doc, 'button', className, text)
-  node.type = 'button'
-  node.title = title ?? text
-  node.style.cssText = SMALL_BUTTON_STYLE
-  node.addEventListener('click', onClick)
-  return node
-}
-
-/**
- * 追加一段样式声明（新代码专用）。
- *
- * 用 `setAttribute('style', …)` 而不是 `node.style.xxx =`：`check:styles` 把
- * `.style.*` 赋值记为内联样式违规，新代码必须新增 0；颜色一律用
- * `var(--bio-*)` token，不写裸色值。
- */
-function applyStyle(node, declarations) {
-  const current =
-    typeof node.getAttribute === 'function' ? node.getAttribute('style') : undefined
-  node.setAttribute(
-    'style',
-    current === undefined || current === null || current === ''
-      ? declarations
-      : `${current};${declarations}`,
-  )
-}
-
-/** 一个「单选按钮 + 文字」的组合；返回 `{ wrapper, input }`。 */
-function radio(doc, className, groupName, labelText, value) {
-  const wrapper = el(doc, 'label', className)
-  wrapper.style.cssText =
-    'display:flex;align-items:center;gap:4px;color:#d8e2ec;font:12px system-ui,sans-serif'
-  const input = el(doc, 'input', `${className}-input`)
-  input.type = 'radio'
-  input.name = groupName
-  input.value = value
-  const text = el(doc, 'span', `${className}-label`, labelText)
-  wrapper.append(input, text)
-  return { wrapper, input }
-}
-
 /**
  * 表格波形编辑器（时间序列荷载与地面运动**共用**）。
  *
@@ -1816,80 +1764,69 @@ function radio(doc, className, groupName, labelText, value) {
  */
 export function createTableEditor(doc, options) {
   const { prefix, rows, dtText, onChange, onEdit } = options
-  const block = el(doc, 'div', `${prefix}-editor`)
-  block.style.cssText =
-    'display:flex;flex-direction:column;gap:3px;flex-basis:100%;margin-top:3px;' +
-    'padding:4px 6px;border:1px solid #1f2a35;border-radius:4px;background:#0a0f14'
-  const caption = el(doc, 'span', `${prefix}-caption`, t('workbench.case.table.caption'))
-  caption.style.cssText = 'color:#9fb3c6;font:11px system-ui,sans-serif'
-  const list = el(doc, 'div', `${prefix}-rows`)
-  list.style.cssText =
-    'display:flex;flex-direction:column;gap:2px;max-height:180px;overflow:auto'
+  const kit = options.kit ?? createDialogKit(null, doc)
+  const block = kit.element('div', `bio-form-table ${prefix}-editor`)
+  const caption = kit.element('span', `bio-form-table-caption ${prefix}-caption`, t('workbench.case.table.caption'))
+  const list = kit.element('div', `bio-form-table-rows ${prefix}-rows`)
   const rowNodes = []
-  const addRowButton = smallButton(
-    doc,
-    `${prefix}-add`,
-    t('workbench.case.table.add-row'),
-    () => onChange([...rows, { t: '', a: '' }]),
-  )
+  const addRowButton = kit.button({
+    label: t('workbench.case.table.add-row'),
+    className: `${prefix}-add`,
+    onClick: () => onChange([...rows, { t: '', a: '' }]),
+  })
   for (let index = 0; index < rows.length; index += 1) {
     const point = rows[index] ?? { t: '', a: '' }
-    const rowNode = el(doc, 'div', `${prefix}-row-${index}`)
-    rowNode.style.cssText = 'display:flex;align-items:center;gap:4px'
-    const badge = el(
-      doc,
+    const rowNode = kit.element('div', `bio-form-table-row ${prefix}-row-${index}`)
+    const badge = kit.element(
       'span',
-      `${prefix}-row-index-${index}`,
+      `bio-form-table-index ${prefix}-row-index-${index}`,
       t('workbench.case.table.row-index', { index: index + 1 }),
     )
-    badge.style.cssText = 'color:#7c8b9a;font:11px ui-monospace,monospace;min-width:32px'
-    const timeInput = numberInput(doc, `${prefix}-t-${index}`, point.t ?? '')
-    timeInput.placeholder = t('workbench.case.table.time-placeholder')
-    timeInput.style.width = '108px'
-    const valueInput = numberInput(doc, `${prefix}-a-${index}`, point.a ?? '')
-    valueInput.placeholder = t('workbench.case.table.value-placeholder')
-    valueInput.style.width = '120px'
+    const timeInput = kit.number({
+      className: `${prefix}-t-${index}`,
+      value: point.t ?? '',
+      placeholder: t('workbench.case.table.time-placeholder'),
+    })
+    const valueInput = kit.number({
+      className: `${prefix}-a-${index}`,
+      value: point.a ?? '',
+      placeholder: t('workbench.case.table.value-placeholder'),
+    })
     const update = (key, input) => {
-      input.addEventListener('input', () => {
+      input.native.addEventListener('input', () => {
         rows[index] = { ...(rows[index] ?? { t: '', a: '' }), [key]: input.value }
         onEdit()
       })
     }
     update('t', timeInput)
     update('a', valueInput)
-    const removeButton = smallButton(
-      doc,
-      `${prefix}-remove-${index}`,
-      '×',
-      () => onChange(rows.filter((_item, at) => at !== index)),
-      t('workbench.case.table.delete-row', { index: index + 1 }),
-    )
-    removeButton.style.color = '#ff9d9d'
-    rowNode.append(badge, timeInput, valueInput, removeButton)
-    rowNodes.push({ t: timeInput, a: valueInput })
+    const removeButton = kit.button({
+      label: '×',
+      className: `${prefix}-remove-${index}`,
+      variant: 'danger',
+      title: t('workbench.case.table.delete-row', { index: index + 1 }),
+      onClick: () => onChange(rows.filter((_item, at) => at !== index)),
+    })
+    rowNode.append(badge, timeInput.element, valueInput.element, removeButton.element)
+    rowNodes.push({ row: rowNode, t: timeInput, a: valueInput })
     list.append(rowNode)
   }
   if (rows.length === 0) {
-    list.append(noteLine(doc, `${prefix}-empty`, t('workbench.case.table.empty')))
+    list.append(kit.note(`${prefix}-empty`, t('workbench.case.table.empty')))
   }
 
-  const status = el(doc, 'span', `${prefix}-status`, '')
-  status.style.cssText = 'color:#7c8b9a;font:11px ui-monospace,monospace'
-  const message = noteLine(doc, `${prefix}-message`, '')
-  message.style.cssText = 'color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
+  const status = kit.element('span', `bio-form-table-status ${prefix}-status`, '')
+  const message = kit.element('p', `bio-form-table-message ${prefix}-message`, '')
 
-  const pasteArea = el(doc, 'textarea', `${prefix}-paste`)
-  pasteArea.rows = 3
-  pasteArea.value = ''
-  pasteArea.placeholder = t('workbench.case.table.paste-placeholder')
-  pasteArea.style.cssText =
-    'width:100%;min-height:44px;font:11px/1.4 ui-monospace,monospace;' +
-    'background:#0d1218;color:#d8e2ec;border:1px solid #26313d;border-radius:3px'
-  const parseButton = smallButton(
-    doc,
-    `${prefix}-parse`,
-    t('workbench.case.table.parse'),
-    () => {
+  const pasteArea = kit.textarea({
+    className: `bio-form-table-paste ${prefix}-paste`,
+    rows: 3,
+    placeholder: t('workbench.case.table.paste-placeholder'),
+  })
+  const parseButton = kit.button({
+    label: t('workbench.case.table.parse'),
+    className: `${prefix}-parse`,
+    onClick: () => {
       const parsed = parseTableCsv(pasteArea.value, dtText())
       if (parsed.error !== undefined) {
         showMessage(parsed.error.message)
@@ -1897,21 +1834,28 @@ export function createTableEditor(doc, options) {
       }
       onChange(tableRowsFromPoints(parsed.points))
     },
-  )
-  const fileInput = el(doc, 'input', `${prefix}-file`)
+  })
+  const fileInput = doc.createElement('input')
   fileInput.type = 'file'
   fileInput.accept = '.csv,.txt,text/csv,text/plain'
+  fileInput.className = 'bio-form-file'
   fileInput.addEventListener('change', () => {
     void importFile()
   })
-  const importHint = noteLine(doc, `${prefix}-import-hint`, t('workbench.case.table.import-hint'))
-  importHint.style.cssText = 'color:#6f8093;font:11px/1.5 system-ui,sans-serif'
+  const importHint = kit.note(`${prefix}-import-hint`, t('workbench.case.table.import-hint'))
+  const importButton = kit.button({
+    label: t('workbench.case.table.import'),
+    className: `${prefix}-import`,
+    onClick: () => fileInput.click?.(),
+  })
+  const importLabel = kit.element('label', `bio-form-table-import ${prefix}-import-label`)
+  importLabel.append(importButton.element, fileInput)
 
   const messageText = { value: '' }
   function showMessage(text) {
     messageText.value = text
     message.textContent = text
-    message.style.color = text === '' ? '#6f8093' : '#ff9d9d'
+    message.dataset.tone = text === '' ? 'info' : 'error'
   }
 
   async function importFile() {
@@ -1944,19 +1888,19 @@ export function createTableEditor(doc, options) {
     onChange(tableRowsFromPoints(parsed.points))
   }
 
-  const toolbar = el(doc, 'div', `${prefix}-toolbar`)
-  toolbar.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap'
-  const fileLabel = el(doc, 'label', `${prefix}-import-label`)
-  fileLabel.style.cssText =
-    'display:inline-flex;align-items:center;gap:4px;color:#9fb3c6;font:11px system-ui,sans-serif;cursor:pointer'
-  const fileCaption = el(doc, 'span', `${prefix}-import-caption`, t('workbench.case.table.import'))
-  fileCaption.style.cssText = SMALL_BUTTON_STYLE
-  fileCaption.style.display = 'inline-flex'
-  fileCaption.style.alignItems = 'center'
-  fileLabel.append(fileCaption, fileInput)
+  const toolbar = kit.element('div', `bio-form-table-toolbar ${prefix}-toolbar`)
+  toolbar.append(parseButton.element, importButton.element, fileInput)
 
-  block.append(caption, list, addRowButton, pasteArea, toolbar, status, message, importHint)
-  toolbar.append(parseButton, fileLabel)
+  block.append(
+    caption,
+    list,
+    addRowButton.element,
+    pasteArea.element,
+    toolbar,
+    status,
+    message,
+    importHint,
+  )
 
   /** 状态行：点数 / 上限；超限变红（保存已被校验拦住，这里只是提前告知）。 */
   function paintStatus() {
@@ -1966,7 +1910,7 @@ export function createTableEditor(doc, options) {
       over ? 'workbench.case.table.count-over' : 'workbench.case.table.count',
       { count, max: MAX_TIME_SERIES_TABLE_POINTS },
     )
-    status.style.color = over ? '#ff9d9d' : '#7c8b9a'
+    status.dataset.tone = over ? 'error' : 'info'
   }
 
   /**
@@ -1978,16 +1922,18 @@ export function createTableEditor(doc, options) {
   function repaint() {
     paintStatus()
     for (const node of rowNodes) {
-      setInvalid(node.t, false)
-      setInvalid(node.a, false)
+      node.t.setInvalid(false)
+      node.a.setInvalid(false)
+      node.row.dataset.invalid = 'false'
     }
     const parsed = tablePointsFromRows(rows)
     if (parsed.error !== undefined) {
       showMessage(parsed.error.message)
       const target = rowNodes[parsed.error.row]
       if (target !== undefined && target !== null) {
-        setInvalid(target.t, true)
-        setInvalid(target.a, true)
+        target.t.setInvalid(true)
+        target.a.setInvalid(true)
+        target.row.dataset.invalid = 'true'
       }
       return
     }
@@ -2054,54 +2000,81 @@ export function openCaseDialog(api, options = {}) {
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
   // 两栏：左=文档里**现有工况列表**（验收要求"打开对话框就看到工况列表"），
   // 右=编辑表单。列表点击即载入该工况，新建走列表标题旁的「+ 新建」。
-  const layout = el(doc, 'div', 'case-dialog-layout')
-  layout.style.cssText = 'display:flex;gap:10px;align-items:flex-start;height:100%;min-height:0'
-  const listHost = el(doc, 'div', 'case-list')
-  listHost.style.cssText =
-    'flex:0 0 190px;display:flex;flex-direction:column;gap:2px;max-height:100%;overflow:auto;' +
-    'border-right:1px solid #26313d;padding-right:8px'
-  const root = el(doc, 'div', 'case-dialog-root')
-  root.style.cssText =
-    'flex:1 1 auto;display:flex;flex-direction:column;gap:6px;overflow:auto;max-height:100%;' +
-    'min-width:0;padding-right:2px'
+  const kit = createDialogKit(api, doc)
+  const addClass = (element, className) => {
+    if (className === undefined || className === '') return
+    const current = new Set(String(element.className ?? '').split(/\s+/).filter(Boolean))
+    for (const token of String(className).split(/\s+/).filter(Boolean)) current.add(token)
+    element.className = [...current].join(' ')
+  }
+  const removeClass = (element, className) => {
+    const remove = new Set(String(className).split(/\s+/).filter(Boolean))
+    element.className = String(element.className ?? '')
+      .split(/\s+/)
+      .filter((token) => token !== '' && !remove.has(token))
+      .join(' ')
+  }
+
+  // 两栏：左=文档里**现有工况列表**（验收要求"打开对话框就看到工况列表"），
+  // 右=编辑表单。列表点击即载入该工况，新建走列表标题旁的「+ 新建」。
+  const layout = kit.element('div', 'bio-dialog-split case-dialog-layout')
+  const listPane = kit.element('div', 'bio-dialog-list-pane case-list-pane')
+  const listHost = kit.element('div', 'case-list')
+  listPane.append(listHost)
+  const root = kit.element('div', 'bio-dialog-form bio-dialog-form--scroll case-dialog-root')
 
   /* ── 名称 / 类型 ─────────────────────────────────────────────── */
-  const nameInput = textInput(doc, 'case-name', draft.name)
-  const typeSelect = select(doc, 'case-type', CASE_TYPE_OPTIONS, draft.type)
-  root.append(
-    fieldRow(doc, t('workbench.name'), nameInput),
-    fieldRow(doc, t('workbench.type'), typeSelect),
-  )
+  const nameInput = kit.text({ className: 'case-name', value: draft.name })
+  const typeSelect = kit.select({
+    className: 'case-type',
+    options: CASE_TYPE_OPTIONS,
+    value: draft.type,
+  })
+  const nameField = kit.field({ label: t('workbench.name'), control: nameInput, className: 'case-name-field' })
+  const typeField = kit.field({ label: t('workbench.type'), control: typeSelect, className: 'case-type-field' })
+  root.append(nameField.element, typeField.element)
 
   /* ── 荷载样式引用 ────────────────────────────────────────────── */
-  const loadsHeader = el(doc, 'div', 'case-loads-header')
-  loadsHeader.style.cssText = 'display:flex;align-items:center;gap:8px'
-  const loadsTitle = el(doc, 'div', 'case-loads-title', t('workbench.tree.patterns'))
-  loadsTitle.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
-  const addLoadButton = smallButton(doc, 'case-load-add', t('workbench.case.dialog.add'), () => {
-    draft.loads = [...draft.loads, { pattern: '', factor: '1' }]
-    renderLoads()
-    refresh()
+  const loadsSection = kit.section({
+    title: t('workbench.tree.patterns'),
+    className: 'case-loads-section',
   })
-  loadsHeader.append(loadsTitle, addLoadButton)
-  const loadsHost = el(doc, 'div', 'case-loads')
-  loadsHost.style.cssText = 'display:flex;flex-direction:column;gap:2px'
-  root.append(loadsHeader, loadsHost)
+  const loadsHeader = kit.element('div', 'bio-form-toolbar case-loads-header')
+  const addLoadButton = kit.button({
+    label: t('workbench.case.dialog.add'),
+    className: 'case-load-add',
+    onClick: () => {
+      draft.loads = [...draft.loads, { pattern: '', factor: '1' }]
+      renderLoads()
+      refresh()
+    },
+  })
+  loadsHeader.append(addLoadButton.element)
+  const loadsHost = kit.element('div', 'bio-form-block case-loads')
+  loadsSection.body.append(loadsHeader, loadsHost)
+  root.append(loadsSection.element)
 
   /* ── 初始条件 ────────────────────────────────────────────────── */
-  const initialHost = el(doc, 'div', 'case-initial')
-  initialHost.style.cssText = 'display:flex;flex-direction:column;gap:2px'
-  const initialTitle = el(doc, 'div', 'case-initial-title', t('workbench.case.dialog.initial-title'))
-  initialTitle.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
+  const initialSection = kit.section({
+    title: t('workbench.case.dialog.initial-title'),
+    className: 'case-initial-section',
+  })
+  const radio = (className, groupName, labelText, value) => {
+    const wrapper = kit.element('label', `bio-form-radio ${className}`)
+    const input = kit.element('input', `bio-form-radio-input ${className}-input`)
+    input.type = 'radio'
+    input.name = groupName
+    input.value = value
+    wrapper.append(input, kit.element('span', `${className}-label`, labelText))
+    return { wrapper, input }
+  }
   const zero = radio(
-    doc,
     'case-initial-zero',
     'case-initial',
     t('workbench.case.dialog.initial-zero'),
     'zero',
   )
   const continuation = radio(
-    doc,
     'case-initial-continue',
     'case-initial',
     t('workbench.case.dialog.initial-continue'),
@@ -2109,50 +2082,65 @@ export function openCaseDialog(api, options = {}) {
   )
   zero.input.checked = draft.initial !== 'continue'
   continuation.input.checked = draft.initial === 'continue'
-  let continueSelect = el(doc, 'select', 'case-continues-from')
-  const initialHint = noteLine(doc, 'case-initial-hint', '')
-  const initialRow = el(doc, 'div', 'case-initial-row')
-  initialRow.style.cssText = 'display:flex;align-items:center;gap:10px;flex-wrap:wrap'
-  initialRow.append(zero.wrapper, continuation.wrapper, continueSelect)
-  initialHost.append(initialTitle, initialRow, initialHint)
-  root.append(initialHost)
+  const continueSelect = kit.select({ className: 'case-continues-from' })
+  const initialHint = kit.note('case-initial-hint', '')
+  const initialRow = kit.element('div', 'bio-form-radio-row case-initial-row')
+  initialRow.append(zero.wrapper, continuation.wrapper, continueSelect.element)
+  initialSection.body.append(initialRow, initialHint)
+  root.append(initialSection.element)
 
   /* ── 类型参数 ────────────────────────────────────────────────── */
-  const paramsTitle = el(doc, 'div', 'case-params-title', t('workbench.case.dialog.params-title'))
-  paramsTitle.style.cssText =
-    'color:#9fb3c6;font:12px system-ui,sans-serif;border-top:1px solid #26313d;padding-top:6px'
-  const paramsHost = el(doc, 'div', 'case-params')
-  paramsHost.style.cssText = 'display:flex;flex-direction:column;gap:2px'
-  const paramsNote = noteLine(doc, 'case-params-note', '')
-  const datalistHost = el(doc, 'div', 'case-datalists')
-  root.append(paramsTitle, paramsHost, paramsNote, datalistHost)
+  const paramsSection = kit.section({
+    title: t('workbench.case.dialog.params-title'),
+    className: 'case-params-section',
+  })
+  const paramsHost = kit.element('div', 'bio-form-block case-params')
+  const paramsNote = kit.note('case-params-note', '')
+  const datalistHost = kit.element('div', 'case-datalists')
+  paramsSection.body.append(paramsHost, paramsNote, datalistHost)
+  root.append(paramsSection.element)
 
-  const errorLine = noteLine(doc, 'case-error', '')
-  errorLine.style.color = '#ff9d9d'
-  root.append(errorLine)
-  layout.append(listHost, root)
+  const errorLine = kit.status({ text: '', tone: 'error', className: 'case-error' })
+  errorLine.element.hidden = true
+  root.append(errorLine.element)
+  layout.append(listPane, root)
   handle.body.append(layout)
 
   /* ── footer ─────────────────────────────────────────────────── */
-  const footerError = el(doc, 'span', 'case-footer-error')
-  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = button(doc, 'case-cancel', t('dialog.cancel'), () => handle.close())
-  const applyButton = button(doc, 'case-apply is-primary', t('dialog.apply'), () => {
-    void save(false)
+  const footerError = kit.element('span', 'bio-dialog-footer-error case-footer-error')
+  footerError.hidden = true
+  const footerActions = kit.element('div', 'bio-dialog-footer-actions')
+  const cancelButton = kit.button({
+    label: t('dialog.cancel'),
+    className: 'case-cancel',
+    onClick: () => handle.close(),
   })
-  const okButton = button(doc, 'case-ok is-primary', t('dialog.ok'), () => {
-    void save(true)
+  const applyButton = kit.button({
+    label: t('dialog.apply'),
+    className: 'case-apply',
+    onClick: () => {
+      void save(false)
+    },
   })
-  handle.footer.append(footerError, cancelButton, applyButton, okButton)
+  const okButton = kit.button({
+    label: t('dialog.ok'),
+    className: 'case-ok',
+    variant: 'primary',
+    onClick: () => {
+      void save(true)
+    },
+  })
+  footerActions.append(cancelButton.element, applyButton.element, okButton.element)
+  handle.footer.append(footerError, footerActions)
 
-  /** 出错控件登记：field → 元素，供 `setInvalid` 标红。 */
+  /** 出错控件登记：field → 控件包装，供 `setInvalid` 标红。 */
   const invalidTargets = new Map()
-  const bindInvalid = (field, element) => {
-    if (field === undefined || typeof field !== 'string') return element
+  const bindInvalid = (field, control) => {
+    if (field === undefined || typeof field !== 'string') return control
     const list = invalidTargets.get(field) ?? []
-    list.push(element)
+    list.push(control)
     invalidTargets.set(field, list)
-    return element
+    return control
   }
 
   /** 当前类型参数字段名 → 控件（每次重建参数面板时更新）。 */
@@ -2202,8 +2190,8 @@ export function openCaseDialog(api, options = {}) {
     draft = draftFromCase(loadCase)
     editingName = typeof loadCase?.name === 'string' ? loadCase.name : undefined
     selectedName = editingName ?? null
-    nameInput.value = draft.name
-    typeSelect.value = draft.type
+    nameInput.setValue(draft.name)
+    typeSelect.setValue(draft.type)
     zero.input.checked = draft.initial !== 'continue'
     continuation.input.checked = draft.initial === 'continue'
     renderList()
@@ -2220,8 +2208,8 @@ export function openCaseDialog(api, options = {}) {
     })
     editingName = undefined
     selectedName = null
-    nameInput.value = draft.name
-    typeSelect.value = draft.type
+    nameInput.setValue(draft.name)
+    typeSelect.setValue(draft.type)
     zero.input.checked = true
     continuation.input.checked = false
     renderList()
@@ -2238,26 +2226,22 @@ export function openCaseDialog(api, options = {}) {
    */
   function renderList() {
     listHost.replaceChildren()
-    const header = el(doc, 'div', 'case-list-header')
-    header.style.cssText = 'display:flex;align-items:center;gap:6px;padding-bottom:2px'
+    const header = kit.element('div', 'bio-form-toolbar case-list-header')
     const cases = Array.isArray(currentDocument?.loadCases) ? currentDocument.loadCases : []
-    const title = el(
-      doc,
+    const title = kit.element(
       'div',
-      'case-list-title',
+      'bio-dialog-list-title case-list-title',
       t('workbench.case.dialog.list-title', { count: cases.length }),
     )
-    title.style.cssText = 'flex:1 1 auto;color:#9fb3c6;font:12px system-ui,sans-serif'
-    const newButton = smallButton(
-      doc,
-      'case-list-new',
-      t('workbench.case.dialog.new'),
-      () => startNewCase(),
-    )
-    header.append(title, newButton)
+    const newButton = kit.button({
+      label: t('workbench.case.dialog.new'),
+      className: 'case-list-new',
+      onClick: () => startNewCase(),
+    })
+    header.append(title, newButton.element)
     listHost.append(header)
     if (cases.length === 0) {
-      listHost.append(noteLine(doc, 'case-list-empty', t('workbench.case.dialog.list-empty')))
+      listHost.append(kit.note('bio-dialog-list-empty case-list-empty', t('workbench.case.dialog.list-empty')))
       return
     }
     for (const [index, loadCase] of cases.entries()) {
@@ -2265,21 +2249,19 @@ export function openCaseDialog(api, options = {}) {
         typeof loadCase?.name === 'string'
           ? loadCase.name
           : t('workbench.case.dialog.unnamed-row', { index: index + 1 })
-      const row = el(doc, 'div', 'case-list-item')
-      row.dataset.caseName = name
-      row.style.cssText =
-        'display:flex;align-items:center;gap:4px;min-height:22px;padding:1px 4px;border-radius:3px;' +
-        'cursor:pointer' +
-        (name === selectedName ? ';background:#17212c;outline:1px solid #2f4a63' : '')
-      const nameNode = el(doc, 'span', 'case-list-item-name', name)
-      nameNode.style.cssText = 'flex:1 1 auto;color:#d8e2ec;font:12px system-ui,sans-serif'
       const typeLabel =
         CASE_TYPE_LABELS[loadCase?.type] ?? String(loadCase?.type ?? t('workbench.case.type.unknown'))
-      const typeNode = el(doc, 'span', 'case-list-item-type', typeLabel)
-      typeNode.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-      row.append(nameNode, typeNode)
-      row.addEventListener('click', () => loadCaseIntoForm(loadCase))
-      listHost.append(row)
+      const row = kit.button({
+        label: name,
+        className: 'case-list-item bio-dialog-list-item',
+        variant: 'ghost',
+        onClick: () => loadCaseIntoForm(loadCase),
+      })
+      row.element.dataset.caseName = name
+      if (name === selectedName) addClass(row.element, 'is-active')
+      const typeNode = kit.element('span', 'bio-dialog-list-item-type case-list-item-type', typeLabel)
+      row.element.append(typeNode)
+      listHost.append(row.element)
     }
   }
 
@@ -2289,8 +2271,7 @@ export function openCaseDialog(api, options = {}) {
     const patternNames = [...patternNamesOf(currentDocument)]
     for (let index = 0; index < draft.loads.length; index += 1) {
       const row = draft.loads[index] ?? { pattern: '', factor: '1' }
-      const rowNode = el(doc, 'div', `case-load-row case-load-row-${index}`)
-      rowNode.style.cssText = 'display:flex;align-items:center;gap:6px'
+      const rowNode = kit.element('div', `bio-form-row case-load-row case-load-row-${index}`)
       const choices = patternNames.map((patternName) => ({
         value: patternName,
         label: patternName,
@@ -2302,44 +2283,43 @@ export function openCaseDialog(api, options = {}) {
           label: `${row.pattern}${t('workbench.not-in-document')}`,
         })
       }
-      const patternSelect = select(
-        doc,
-        `case-load-pattern case-load-pattern-${index}`,
-        choices,
-        row.pattern,
-      )
-      patternSelect.style.minWidth = '160px'
+      const patternSelect = kit.select({
+        className: `case-load-pattern case-load-pattern-${index}`,
+        options: choices,
+        value: row.pattern,
+      })
       bindInvalid(`loads[${index}].pattern`, patternSelect)
       const updatePattern = () => {
         draft.loads[index] = { ...draft.loads[index], pattern: patternSelect.value }
         refresh()
       }
-      patternSelect.addEventListener('input', updatePattern)
-      patternSelect.addEventListener('change', updatePattern)
-      const factorInput = numberInput(doc, `case-load-factor case-load-factor-${index}`, row.factor)
-      factorInput.style.width = '80px'
+      patternSelect.native.addEventListener('input', updatePattern)
+      patternSelect.native.addEventListener('change', updatePattern)
+      const factorInput = kit.number({
+        className: `case-load-factor case-load-factor-${index}`,
+        value: row.factor,
+      })
       bindInvalid(`loads[${index}].factor`, factorInput)
-      factorInput.addEventListener('input', () => {
+      factorInput.native.addEventListener('input', () => {
         draft.loads[index] = { ...draft.loads[index], factor: factorInput.value }
         refresh()
       })
-      const removeButton = smallButton(
-        doc,
-        `case-load-remove case-load-remove-${index}`,
-        '×',
-        () => {
+      const removeButton = kit.button({
+        label: '×',
+        className: `case-load-remove case-load-remove-${index}`,
+        variant: 'danger',
+        title: t('workbench.case.dialog.delete-load', { index: index + 1 }),
+        onClick: () => {
           draft.loads = draft.loads.filter((_item, at) => at !== index)
           renderLoads()
           refresh()
         },
-        t('workbench.case.dialog.delete-load', { index: index + 1 }),
-      )
-      removeButton.style.color = '#ff9d9d'
-      rowNode.append(patternSelect, factorInput, removeButton)
+      })
+      rowNode.append(patternSelect.element, factorInput.element, removeButton.element)
       loadsHost.append(rowNode)
     }
     if (draft.loads.length === 0) {
-      loadsHost.append(noteLine(doc, 'case-load-empty', t('workbench.case.dialog.loads-empty')))
+      loadsHost.append(kit.note('case-load-empty', t('workbench.case.dialog.loads-empty')))
     }
   }
 
@@ -2359,13 +2339,7 @@ export function openCaseDialog(api, options = {}) {
     if (current !== '' && !choices.some((choice) => choice.value === current)) {
       choices.push({ value: current, label: `${current}${t('workbench.not-in-document')}` })
     }
-    continueSelect.replaceChildren()
-    for (const choice of choices) {
-      const option = el(doc, 'option', '', choice.label)
-      option.value = choice.value
-      continueSelect.append(option)
-    }
-    continueSelect.value = current
+    continueSelect.setOptions(choices, current)
   }
 
   /** `datalist` 候选：只列给定类型的工况（参考工况 / 模态工况的合法来源）。 */
@@ -2381,24 +2355,25 @@ export function openCaseDialog(api, options = {}) {
     paramControls = {}
     tableEditors = []
     const type = draft.type
-    const add = (row) => paramsHost.append(row)
+    const add = (element) => paramsHost.append(element)
     const paramKey = (field) => field.replace(/^spec\./, '')
     const classNameOf = (field) => `case-param-${field.replace(/[^a-z0-9]+/gi, '-')}`
 
     const addNumber = (field, label, value, unit) => {
-      const input = numberInput(doc, classNameOf(field), value)
+      const input = kit.number({ className: classNameOf(field), value })
       bindInvalid(field, input)
-      input.addEventListener('input', () => {
+      input.native.addEventListener('input', () => {
         draft.params[paramKey(field)] = input.value
         refresh()
       })
       paramControls[paramKey(field)] = input
-      add(fieldRow(doc, label, input, unit))
+      const row = kit.field({ label, row: true, control: input, unit, className: 'case-param-row' })
+      add(row.element)
       return input
     }
     const addSelect = (field, label, choices, value, afterChange) => {
-      const control = select(doc, classNameOf(field), choices, value)
-      control.addEventListener('change', () => {
+      const control = kit.select({ className: classNameOf(field), options: choices, value })
+      control.native.addEventListener('change', () => {
         draft.params[paramKey(field)] = control.value
         // 有些参数决定**别的字段存不存在**（例如时程积分方法决定要不要「模态工况」）：
         // 这种切换必须重建参数面板，否则用户永远看不到新出现的输入框。
@@ -2410,19 +2385,21 @@ export function openCaseDialog(api, options = {}) {
         refresh()
       })
       paramControls[paramKey(field)] = control
-      add(fieldRow(doc, label, control))
+      const row = kit.field({ label, row: true, control, className: 'case-param-row' })
+      add(row.element)
       return control
     }
     const addText = (field, label, value, placeholder) => {
-      const input = textInput(doc, classNameOf(field), value)
-      if (placeholder !== undefined) input.placeholder = placeholder
+      const input = kit.text({ className: classNameOf(field), value })
+      if (placeholder !== undefined) input.native.placeholder = placeholder
       bindInvalid(field, input)
-      input.addEventListener('input', () => {
+      input.native.addEventListener('input', () => {
         draft.params[paramKey(field)] = input.value
         refresh()
       })
       paramControls[paramKey(field)] = input
-      add(fieldRow(doc, label, input))
+      const row = kit.field({ label, row: true, control: input, className: 'case-param-row' })
+      add(row.element)
       return input
     }
     /**
@@ -2459,9 +2436,9 @@ export function openCaseDialog(api, options = {}) {
           : hasLegacy
             ? `legacy:${legacy}`
             : ''
-      const control = select(doc, classNameOf(field), choices, current)
+      const control = kit.select({ className: classNameOf(field), options: choices, value: current })
       bindInvalid(field, control)
-      control.addEventListener('change', () => {
+      control.native.addEventListener('change', () => {
         const value = control.value
         if (value.startsWith('legacy:')) {
           draft.params.legacyMassSource = value.slice('legacy:'.length)
@@ -2474,51 +2451,55 @@ export function openCaseDialog(api, options = {}) {
       })
       // 不登记到 paramControls：readDraft 会用 control.value 覆盖草稿，而这里的
       // 值是 'legacy:dead' 这类**界面编码**，不是文档字段。选择时已直接写草稿。
-      add(fieldRow(doc, t('workbench.case.mass.source'), control))
+      const row = kit.field({ label: t('workbench.case.mass.source'), row: true, control })
+      add(row.element)
       return control
     }
     const addDatalistText = (field, label, value, names) => {
-      const list = el(doc, 'datalist', `case-datalist-${paramKey(field)}`)
+      const list = doc.createElement('datalist')
+      list.className = `case-datalist-${paramKey(field)}`
       list.id = `${CASE_DIALOG_ID}-${paramKey(field)}`
       for (const name of names) {
-        const option = el(doc, 'option', '', name)
+        const option = doc.createElement('option')
         option.value = name
         list.append(option)
       }
       datalistHost.append(list)
-      const input = textInput(doc, classNameOf(field), value)
-      input.setAttribute('list', list.id)
-      input.placeholder =
+      const input = kit.text({ className: classNameOf(field), value })
+      input.native.setAttribute('list', list.id)
+      input.native.placeholder =
         names.length === 0
           ? t('workbench.case.dialog.no-cases')
           : t('workbench.case.dialog.case-name-placeholder')
       bindInvalid(field, input)
-      input.addEventListener('input', () => {
+      input.native.addEventListener('input', () => {
         draft.params[paramKey(field)] = input.value
         refresh()
       })
       paramControls[paramKey(field)] = input
-      add(fieldRow(doc, label, input))
+      const row = kit.field({ label, row: true, control: input, className: 'case-param-row' })
+      add(row.element)
       return input
     }
     const addTextArea = (field, label, value, rows, placeholder) => {
-      const block = el(doc, 'div', `case-param-block case-param-block-${paramKey(field)}`)
-      block.style.cssText = 'display:flex;flex-direction:column;gap:2px'
-      const caption = el(doc, 'span', 'case-param-caption', label)
-      applyStyle(caption, 'color:var(--bio-muted);font:12px system-ui,sans-serif')
-      const area = el(doc, 'textarea', classNameOf(field))
-      area.value = value
-      area.rows = rows
-      area.placeholder = placeholder ?? ''
-      area.style.cssText = 'width:100%;min-height:60px;font:12px/1.5 ui-monospace,monospace'
+      const area = kit.textarea({
+        className: `case-param-block-${paramKey(field)} ${classNameOf(field)}`,
+        value,
+        rows,
+        placeholder,
+      })
       bindInvalid(field, area)
-      area.addEventListener('input', () => {
+      area.native.addEventListener('input', () => {
         draft.params[paramKey(field)] = area.value
         refresh()
       })
       paramControls[paramKey(field)] = area
-      block.append(caption, area)
-      add(block)
+      const block = kit.field({
+        label,
+        control: area,
+        className: `case-param-block case-param-block-${paramKey(field)}`,
+      })
+      add(block.element)
       return area
     }
 
@@ -2561,38 +2542,24 @@ export function openCaseDialog(api, options = {}) {
         typeof draft.params.groundMotion === 'object' &&
         draft.params.groundMotion.enabled === true
       if (legacyRows.length === 0 && !legacyGroundMotion) return
-      const block = el(doc, 'div', 'case-param-block case-legacy-th')
-      applyStyle(
-        block,
-        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;' +
-          'border:1px solid var(--bio-warn-border);border-radius:4px;background:var(--bio-panel)',
-      )
-      const title = el(
-        doc,
+      const block = kit.card({ className: 'case-param-block case-legacy-th' })
+      const title = kit.element(
         'span',
         'case-legacy-title',
         t('workbench.case.legacy.title', { count: legacyRows.length }) +
           (legacyGroundMotion ? ` · ${t('workbench.case.legacy.ground-motion')}` : ''),
       )
-      applyStyle(title, 'color:var(--bio-warn);font:12px system-ui,sans-serif;font-weight:600')
-      block.append(title)
+      block.body.append(title)
       if (draft.params.legacyCleared === true) {
-        const cleared = noteLine(
-          doc,
-          'case-legacy-cleared',
-          t('workbench.case.legacy.cleared'),
+        block.body.append(
+          kit.note('case-legacy-cleared', t('workbench.case.legacy.cleared'), 'muted'),
         )
-        applyStyle(cleared, 'color:var(--bio-muted)')
-        block.append(cleared)
       } else {
-        const note = noteLine(doc, 'case-legacy-note', t('workbench.case.legacy.note'))
-        applyStyle(note, 'color:var(--bio-muted)')
-        block.append(note)
-        const clearButton = smallButton(
-          doc,
-          'case-legacy-clear',
-          t('workbench.case.legacy.clear'),
-          () => {
+        block.body.append(kit.note('case-legacy-note', t('workbench.case.legacy.note'), 'muted'))
+        const clearButton = kit.button({
+          label: t('workbench.case.legacy.clear'),
+          className: 'case-legacy-clear',
+          onClick: () => {
             const confirmFn =
               typeof options.confirm === 'function'
                 ? options.confirm
@@ -2609,11 +2576,10 @@ export function openCaseDialog(api, options = {}) {
             renderParams()
             refresh()
           },
-        )
-        applyStyle(clearButton, 'align-self:flex-start')
-        block.append(clearButton)
+        })
+        block.body.append(clearButton.element)
       }
-      add(block)
+      add(block.element)
     }
 
     /**
@@ -2624,19 +2590,11 @@ export function openCaseDialog(api, options = {}) {
      * 叠加。
      */
     const addTimeLoadEditor = () => {
-      const block = el(doc, 'div', 'case-param-block case-param-block-timeHistoryLoads')
-      applyStyle(block, 'display:flex;flex-direction:column;gap:4px')
-      const caption = el(
-        doc,
-        'span',
-        'case-param-caption',
-        t('workbench.case.th-load.caption'),
-      )
-      caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
-      block.append(caption)
-      const hint = noteLine(doc, 'case-th-hint', t('workbench.case.th-load.hint'))
-      applyStyle(hint, 'color:var(--bio-muted)')
-      block.append(hint)
+      const block = kit.card({
+        title: t('workbench.case.th-load.caption'),
+        className: 'case-param-block case-param-block-timeHistoryLoads',
+      })
+      block.body.append(kit.note('case-th-hint', t('workbench.case.th-load.hint'), 'muted'))
 
       const rows = Array.isArray(draft.params.timeHistoryLoads)
         ? draft.params.timeHistoryLoads
@@ -2648,29 +2606,21 @@ export function openCaseDialog(api, options = {}) {
       const functionValues = new Set(functions.map((choice) => choice.value))
 
       if (rows.length > 0) {
-        const header = el(doc, 'div', 'case-th-header')
-        applyStyle(
-          header,
-          'display:flex;gap:4px;align-items:center;color:var(--bio-muted);' +
-            'font:11px system-ui,sans-serif',
-        )
+        const header = kit.element('div', 'case-th-header')
         header.append(
-          el(doc, 'span', 'case-th-header-pattern', t('workbench.case.th-load.column.pattern')),
-          el(doc, 'span', 'case-th-header-function', t('workbench.case.th-load.column.function')),
-          el(doc, 'span', 'case-th-header-scale', t('workbench.case.th-load.column.scale')),
+          kit.element('span', 'case-th-header-pattern', t('workbench.case.th-load.column.pattern')),
+          kit.element('span', 'case-th-header-function', t('workbench.case.th-load.column.function')),
+          kit.element('span', 'case-th-header-scale', t('workbench.case.th-load.column.scale')),
         )
-        block.append(header)
+        block.body.append(header)
       }
 
-      const rowsHost = el(doc, 'div', 'case-th-rows')
-      applyStyle(rowsHost, 'display:flex;flex-direction:column;gap:4px')
+      const rowsHost = kit.element('div', 'bio-form-block case-th-rows')
       for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index] ?? {}
-        const rowNode = el(doc, 'div', `case-th-row case-th-row-${index}`)
-        applyStyle(
-          rowNode,
-          'display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 4px;' +
-            'border:1px solid var(--bio-line);border-radius:4px;background:var(--bio-bg)',
+        const rowNode = kit.element(
+          'div',
+          `bio-form-card-row case-th-row case-th-row-${index}`,
         )
 
         const currentPattern = typeof row.pattern === 'string' ? row.pattern : ''
@@ -2681,15 +2631,13 @@ export function openCaseDialog(api, options = {}) {
             label: t('workbench.case.th-load.not-in-doc', { name: currentPattern }),
           })
         }
-        const patternSelect = select(
-          doc,
-          `case-th-pattern case-th-pattern-${index}`,
-          patternOptions,
-          currentPattern,
-        )
-        applyStyle(patternSelect, 'min-width:180px')
+        const patternSelect = kit.select({
+          className: `case-th-pattern case-th-pattern-${index}`,
+          options: patternOptions,
+          value: currentPattern,
+        })
         bindInvalid(`spec.timeHistoryLoads.${index}.pattern`, patternSelect)
-        patternSelect.addEventListener('change', () => {
+        patternSelect.native.addEventListener('change', () => {
           draft.params.timeHistoryLoads[index] = {
             ...draft.params.timeHistoryLoads[index],
             pattern: patternSelect.value,
@@ -2708,15 +2656,13 @@ export function openCaseDialog(api, options = {}) {
             label: t('workbench.case.th-load.not-in-doc', { name: currentFunction }),
           })
         }
-        const functionSelect = select(
-          doc,
-          `case-th-function case-th-function-${index}`,
-          functionOptions,
-          currentFunction,
-        )
-        applyStyle(functionSelect, 'min-width:180px')
+        const functionSelect = kit.select({
+          className: `case-th-function case-th-function-${index}`,
+          options: functionOptions,
+          value: currentFunction,
+        })
         bindInvalid(`spec.timeHistoryLoads.${index}.function`, functionSelect)
-        functionSelect.addEventListener('change', () => {
+        functionSelect.native.addEventListener('change', () => {
           draft.params.timeHistoryLoads[index] = {
             ...draft.params.timeHistoryLoads[index],
             function: functionSelect.value,
@@ -2724,15 +2670,12 @@ export function openCaseDialog(api, options = {}) {
           refresh()
         })
 
-        const scaleInput = numberInput(
-          doc,
-          `case-th-scale case-th-scale-${index}`,
-          typeof row.scale === 'string' ? row.scale : '1',
-          '0.1',
-        )
-        applyStyle(scaleInput, 'width:72px')
+        const scaleInput = kit.number({
+          className: `case-th-scale case-th-scale-${index}`,
+          value: typeof row.scale === 'string' ? row.scale : '1',
+        })
         bindInvalid(`spec.timeHistoryLoads.${index}.scale`, scaleInput)
-        scaleInput.addEventListener('input', () => {
+        scaleInput.native.addEventListener('input', () => {
           draft.params.timeHistoryLoads[index] = {
             ...draft.params.timeHistoryLoads[index],
             scale: scaleInput.value,
@@ -2740,59 +2683,59 @@ export function openCaseDialog(api, options = {}) {
           refresh()
         })
 
-        const removeButton = smallButton(
-          doc,
-          `case-th-remove case-th-remove-${index}`,
-          '×',
-          () => {
+        const removeButton = kit.button({
+          label: '×',
+          className: `case-th-remove case-th-remove-${index}`,
+          variant: 'danger',
+          title: t('workbench.case.th-load.delete', { index: index + 1 }),
+          onClick: () => {
             draft.params.timeHistoryLoads = draft.params.timeHistoryLoads.filter(
               (_item, at) => at !== index,
             )
             renderParams()
             refresh()
           },
-          t('workbench.case.th-load.delete', { index: index + 1 }),
-        )
-        applyStyle(removeButton, 'color:var(--bio-error-text)')
+        })
 
-        const errorNode = noteLine(doc, `case-th-error case-th-error-${index}`, '')
-        applyStyle(
+        const errorNode = kit.note(`case-th-error case-th-error-${index}`, '', 'error')
+        errorNode.hidden = true
+        rowNode.append(
+          patternSelect.element,
+          functionSelect.element,
+          scaleInput.element,
+          removeButton.element,
           errorNode,
-          'flex-basis:100%;color:var(--bio-error-text);font:11px/1.4 system-ui,sans-serif;' +
-            'display:none',
         )
-        rowNode.append(patternSelect, functionSelect, scaleInput, removeButton, errorNode)
         timeLoadRowNodes[index] = { root: rowNode, error: errorNode }
         rowsHost.append(rowNode)
       }
-      block.append(rowsHost)
+      block.body.append(rowsHost)
 
       if (rows.length === 0) {
-        block.append(
-          noteLine(doc, 'case-th-empty', t('workbench.case.th-load.empty')),
-        )
+        block.body.append(kit.note('case-th-empty', t('workbench.case.th-load.empty')))
       }
 
-      const addButton = smallButton(doc, 'case-th-add', t('workbench.case.th-load.add'), () => {
-        if (!Array.isArray(draft.params.timeHistoryLoads)) {
-          draft.params.timeHistoryLoads = []
-        }
-        draft.params.timeHistoryLoads.push(blankTimeHistoryLoadRow())
-        renderParams()
-        refresh()
+      const addButton = kit.button({
+        label: t('workbench.case.th-load.add'),
+        className: 'case-th-add',
+        onClick: () => {
+          if (!Array.isArray(draft.params.timeHistoryLoads)) {
+            draft.params.timeHistoryLoads = []
+          }
+          draft.params.timeHistoryLoads.push(blankTimeHistoryLoadRow())
+          renderParams()
+          refresh()
+        },
       })
-      applyStyle(addButton, 'align-self:flex-start')
-      block.append(addButton)
+      block.body.append(addButton.element)
 
       if (patterns.length === 0 || functions.length === 0) {
         const missing = []
         if (patterns.length === 0) missing.push(t('workbench.case.th-load.need-patterns'))
         if (functions.length === 0) missing.push(t('workbench.case.th-load.need-functions'))
-        const hintLine = noteLine(doc, 'case-th-missing', missing.join(' '))
-        applyStyle(hintLine, 'color:var(--bio-warn)')
-        block.append(hintLine)
+        block.body.append(kit.note('case-th-missing', missing.join(' '), 'warn'))
       }
-      add(block)
+      add(block.element)
     }
 
     /**
@@ -2808,37 +2751,23 @@ export function openCaseDialog(api, options = {}) {
           ? draft.params.groundMotionFunction
           : blankGroundMotionFunctionDraft()
       draft.params.groundMotionFunction = gm
-      const block = el(doc, 'div', 'case-param-block case-gm-function-block')
-      applyStyle(
-        block,
-        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;' +
-          'border:1px solid var(--bio-warn-border);border-radius:4px;background:var(--bio-panel)',
+      const block = kit.card({ className: 'case-param-block case-gm-function-block' })
+      block.body.append(
+        kit.element('span', 'case-gm-function-caption', t('workbench.case.gm-function.caption')),
       )
-      const caption = el(
-        doc,
-        'span',
-        'case-gm-function-caption',
-        t('workbench.case.gm-function.caption'),
-      )
-      applyStyle(caption, 'color:var(--bio-warn);font:12px system-ui,sans-serif;font-weight:600')
-      const enableLabel = el(doc, 'label', 'case-gm-function-enable-label')
-      applyStyle(
-        enableLabel,
-        'display:flex;align-items:center;gap:6px;color:var(--bio-text);' +
-          'font:12px system-ui,sans-serif',
-      )
-      const enable = el(doc, 'input', 'case-gm-function-enabled')
-      enable.type = 'checkbox'
-      enable.checked = gm.enabled === true
-      enableLabel.append(enable, el(doc, 'span', 'case-gm-function-enable-caption', t('workbench.case.gm-function.enable')))
-      enable.addEventListener('change', () => {
-        gm.enabled = enable.checked
-        renderParams()
-        refresh()
+      const enable = kit.checkbox({
+        className: 'case-gm-function-enabled',
+        checked: gm.enabled === true,
+        label: t('workbench.case.gm-function.enable'),
+        onChange: (checked) => {
+          gm.enabled = checked
+          renderParams()
+          refresh()
+        },
       })
-      block.append(caption, enableLabel)
+      block.body.append(enable.element)
       if (gm.enabled !== true) {
-        add(block)
+        add(block.element)
         return
       }
 
@@ -2851,10 +2780,9 @@ export function openCaseDialog(api, options = {}) {
           label: t('workbench.case.ground-motion.unknown-dof', { dof: JSON.stringify(gm.dof ?? '') }),
         })
       }
-      const dofSelect = select(doc, 'case-gm-function-dof', dofChoices, gm.dof)
-      applyStyle(dofSelect, 'width:80px')
+      const dofSelect = kit.select({ className: 'case-gm-function-dof', options: dofChoices, value: gm.dof })
       bindInvalid('spec.groundMotionFunction.dof', dofSelect)
-      dofSelect.addEventListener('change', () => {
+      dofSelect.native.addEventListener('change', () => {
         gm.dof = dofSelect.value
         refresh()
       })
@@ -2870,53 +2798,59 @@ export function openCaseDialog(api, options = {}) {
           label: t('workbench.case.th-load.not-in-doc', { name: currentFunction }),
         })
       }
-      const functionSelect = select(
-        doc,
-        'case-gm-function-function',
-        functionOptions,
-        currentFunction,
-      )
-      applyStyle(functionSelect, 'min-width:200px')
+      const functionSelect = kit.select({
+        className: 'case-gm-function-function',
+        options: functionOptions,
+        value: currentFunction,
+      })
       bindInvalid('spec.groundMotionFunction.function', functionSelect)
-      functionSelect.addEventListener('change', () => {
+      functionSelect.native.addEventListener('change', () => {
         gm.function = functionSelect.value
         refresh()
       })
 
-      const scaleInput = numberInput(
-        doc,
-        'case-gm-function-scale',
-        typeof gm.scale === 'string' ? gm.scale : '1',
-        '0.1',
-      )
-      applyStyle(scaleInput, 'width:90px')
+      const scaleInput = kit.number({
+        className: 'case-gm-function-scale',
+        value: typeof gm.scale === 'string' ? gm.scale : '1',
+      })
       bindInvalid('spec.groundMotionFunction.scale', scaleInput)
-      scaleInput.addEventListener('input', () => {
+      scaleInput.native.addEventListener('input', () => {
         gm.scale = scaleInput.value
         refresh()
       })
 
-      block.append(
-        fieldRow(doc, t('workbench.case.gm-function.direction'), dofSelect, 'UX / UY / UZ'),
-        fieldRow(doc, t('workbench.case.gm-function.function'), functionSelect),
-        fieldRow(doc, t('workbench.case.gm-function.scale-label'), scaleInput, '×'),
+      block.body.append(
+        kit.field({
+          label: t('workbench.case.gm-function.direction'),
+          row: true,
+          control: dofSelect,
+          unit: 'UX / UY / UZ',
+        }).element,
+        kit.field({
+          label: t('workbench.case.gm-function.function'),
+          row: true,
+          control: functionSelect,
+        }).element,
+        kit.field({
+          label: t('workbench.case.gm-function.scale-label'),
+          row: true,
+          control: scaleInput,
+          unit: '×',
+        }).element,
       )
       const missing = missingDensityMaterials(currentDocument)
-      const densityNote = noteLine(
-        doc,
-        'case-gm-function-density',
-        missing.length === 0
-          ? t('workbench.case.ground-motion.density-ok')
-          : t('workbench.case.ground-motion.density-missing', {
-              materials: missing.join(t('workbench.list-separator')),
-            }),
+      block.body.append(
+        kit.note(
+          'case-gm-function-density',
+          missing.length === 0
+            ? t('workbench.case.ground-motion.density-ok')
+            : t('workbench.case.ground-motion.density-missing', {
+                materials: missing.join(t('workbench.list-separator')),
+              }),
+          missing.length === 0 ? 'muted' : 'warn',
+        ),
       )
-      applyStyle(
-        densityNote,
-        `color:${missing.length === 0 ? 'var(--bio-muted)' : 'var(--bio-warn)'}`,
-      )
-      block.append(densityNote)
-      add(block)
+      add(block.element)
     }
 
     // 参数面板只在**类型切换**时重建（不是每次按键），所以 datalist 一起重建。
@@ -3077,9 +3011,8 @@ export function openCaseDialog(api, options = {}) {
     for (const entry of timeLoadRowNodes) {
       if (entry === undefined || entry === null) continue
       entry.error.textContent = ''
-      entry.error.style.display = 'none'
-      entry.root.style.borderColor = '#26313d'
-      entry.root.style.outline = ''
+      entry.error.hidden = true
+      entry.root.dataset.invalid = 'false'
     }
     for (const error of errors) {
       const match = /^spec\.(?:timeHistoryLoads|timeLoads)\.(\d+)(?:\.|$)/.exec(error.field)
@@ -3087,11 +3020,10 @@ export function openCaseDialog(api, options = {}) {
       const index = Number(match[1])
       const entry = timeLoadRowNodes[index]
       if (entry === undefined || entry === null) continue
-      entry.root.style.borderColor = '#e05c5c'
-      entry.root.style.outline = '1px solid rgba(224, 92, 92, 0.35)'
+      entry.root.dataset.invalid = 'true'
       if (entry.error.textContent === '') {
         entry.error.textContent = error.message
-        entry.error.style.display = 'block'
+        entry.error.hidden = false
       }
     }
   }
@@ -3112,7 +3044,7 @@ export function openCaseDialog(api, options = {}) {
     const policy = continuationPolicy(draft.type, draft.params)
     zero.input.disabled = false
     continuation.input.disabled = !policy.allowed
-    continueSelect.disabled = !policy.allowed || draft.initial !== 'continue'
+    continueSelect.setDisabled(!policy.allowed || draft.initial !== 'continue')
     initialHint.textContent = policy.allowed
       ? t('workbench.case.dialog.inherit-note')
       : policy.reason
@@ -3122,26 +3054,33 @@ export function openCaseDialog(api, options = {}) {
     for (const error of errors) {
       if (!messageOfField.has(error.field)) messageOfField.set(error.field, error.message)
     }
-    for (const elements of invalidTargets.values()) {
-      for (const element of elements) setInvalid(element, false)
+    for (const controls of invalidTargets.values()) {
+      for (const control of controls) control.setInvalid(false)
     }
-    setInvalid(nameInput, messageOfField.has('name'))
-    setInvalid(typeSelect, messageOfField.has('type'))
-    setInvalid(continuation.input, messageOfField.has('continuesFrom'))
-    setInvalid(continueSelect, messageOfField.has('continuesFrom'))
-    for (const [field, elements] of invalidTargets) {
+    nameField.setError(messageOfField.get('name') ?? '')
+    typeField.setError(messageOfField.get('type') ?? '')
+    const rawInvalid = (element, invalid) => {
+      element.setAttribute('aria-invalid', invalid ? 'true' : 'false')
+      if (invalid) addClass(element, 'is-invalid')
+      else removeClass(element, 'is-invalid')
+    }
+    rawInvalid(continuation.input, messageOfField.has('continuesFrom'))
+    continueSelect.setInvalid(messageOfField.has('continuesFrom'))
+    for (const [field, controls] of invalidTargets) {
       if (!messageOfField.has(field)) continue
-      for (const element of elements) setInvalid(element, true)
+      for (const control of controls) control.setInvalid(true)
     }
     paintTimeLoadErrors(errors)
     for (const editor of tableEditors) editor.repaint()
     const first = errors[0]
-    errorLine.textContent = first === undefined ? '' : first.message
-    errorLine.title = errors.map((error) => error.message).join('\n')
-    applyButton.disabled = saving || errors.length > 0
-    okButton.disabled = saving || errors.length > 0
-    applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
-    okButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
+    errorLine.element.hidden = first === undefined
+    errorLine.update(first === undefined ? '' : first.message, 'error')
+    errorLine.element.title = errors.map((error) => error.message).join('\n')
+    const enabled = !saving && errors.length === 0
+    applyButton.setDisabled(!enabled)
+    okButton.setDisabled(!enabled)
+    applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
+    okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     return errors
   }
 
@@ -3153,18 +3092,18 @@ export function openCaseDialog(api, options = {}) {
     draft.initial = 'continue'
     refresh()
   })
-  continueSelect.addEventListener('change', () => {
+  continueSelect.native.addEventListener('change', () => {
     draft.continuesFrom = continueSelect.value
     refresh()
   })
-  nameInput.addEventListener('input', () => {
+  nameInput.native.addEventListener('input', () => {
     draft.name = nameInput.value
     refresh()
   })
   // 注意：**不要**在这里先写 `draft.type`。`refresh()` 靠"读回的草稿 vs 旧草稿"
   // 判断类型是否切换（切换要重建参数面板）；提前写进去会让 diff 永远为 false，
   // 参数面板停在旧类型的字段上。读取一律由 `readDraft()` 做。
-  typeSelect.addEventListener('change', () => refresh())
+  typeSelect.native.addEventListener('change', () => refresh())
 
   /**
    * 保存。`closeAfter` = 「确定」true / 「应用」false。
@@ -3178,12 +3117,14 @@ export function openCaseDialog(api, options = {}) {
     if (errors.length > 0) return
     saving = true
     footerError.textContent = ''
+    footerError.hidden = true
     refresh()
     let definition
     try {
       definition = buildCaseDefinition(draft)
     } catch (error) {
       footerError.textContent = messageOf(error)
+      footerError.hidden = false
       saving = false
       refresh()
       return
@@ -3202,6 +3143,7 @@ export function openCaseDialog(api, options = {}) {
     if (result === null || typeof result !== 'object' || result.ok !== true) {
       footerError.textContent =
         result?.error?.message ?? t('workbench.case.dialog.save-failed')
+      footerError.hidden = false
       refresh()
       return
     }
@@ -3226,9 +3168,10 @@ export function openCaseDialog(api, options = {}) {
     selectedName = savedName
     renderList()
     try {
-      handle.setTitleSuffix(
-        el(doc, 'span', 'case-saved-mark', closeAfter ? '' : t('workbench.case.dialog.saved-mark')),
-      )
+      const mark = doc.createElement('span')
+      mark.className = 'case-saved-mark'
+      mark.textContent = closeAfter ? '' : t('workbench.case.dialog.saved-mark')
+      handle.setTitleSuffix(mark)
     } catch (error) {
       console.warn('[bio-workbench-client] 工况窗口标题标记失败', error)
     }
