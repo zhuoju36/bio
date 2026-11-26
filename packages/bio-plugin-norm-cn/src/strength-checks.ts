@@ -3,14 +3,23 @@
  *
  * ## 一、`gb50017-2017.bending-strength`
  *
- * 逐根**受弯框架**（`kind: 'frame'` 且没有两端释放 ry+rz）× 逐工况/组合：
+ * 逐根**受弯框架**（`kind: 'frame'`）× 逐工况/组合：
  *
  * ```text
  *   沿杆长各段：|M|max,seg / (Wseg·f) ≤ 1，取利用率最大的段作为控制段
  * ```
  *
- * - `|M|max,seg` 取该段**两端**局部弯矩绝对值的较大者（i 端 `−local[4]/−local[5]`、
- *   j 端 `+local[10]/+local[11]`，符号口径抄 `stress.ts`；比较只用绝对值）；
+ * - `|M|max,seg` 取该段**沿杆长（含跨内）** 的 |M| 极值（i 端 `−local[4]/−local[5]`、
+ *   j 端 `+local[10]/+local[11]`，符号口径抄 `stress.ts`；比较只用绝对值）。
+ *   `segments = 1` 的简支梁只读两端会得到 0 弯矩而"通过"，因此**必须**重建跨内
+ *   内力：用该单元两端局部端力 + 该工况的单元分布荷载（IR `elementLoads`，
+ *   含 `ramp` 梯形）+ 自重（IR `gravity`，按 density·A·g 投影到局部 y/z）做
+ *   左段静力平衡，得到 x 的三次弯矩函数，取 [0,L] 上的解析极值（端点 + 导数零点）。
+ *   荷载与当前工况的对应关系见 {@link CaseLoadTable}；
+ * - 内力重建在 x=L 处用另一端端力做**平衡自检**（|M(L)−local[10]| 相对误差 ≤
+ *   {@link INTERNAL_FORCE_EQUILIBRIUM_TOLERANCE}）：对不上说明"模型里的荷载
+ *   不是这次求解施加的荷载"（例如自重加速度被插件配置改过、连续加载链的
+ *   累计荷载、二阶结果含几何刚度），此时**显式 skipped**，不回退到"只读两端"；
  * - `Wseg` 为该段的毛截面弹性模量（`Wu/Wv`）：常截面构件各段相同；变截面
  *   （`taper`）按派生同一口径取该段的截面（见下）；`f` 为 `strengths.ts` 的
  *   抗弯强度设计值；
@@ -46,7 +55,9 @@
  *
  * 没有 `memberElements` 的上下文（外部装配）对多段构件显式 `skipped` +
  * 原因，不会退回"只验首段"；单段构件仍按端点几何定位。
- * **两端释放 ry+rz 的只受轴力构件仍然跳过**（本插件没有轴力/稳定条文）。
+ * **两端释放 ry+rz 且跨内没有横向荷载的构件**按只受轴力构件跳过（本插件没有
+ * 轴力/稳定条文）；但同一形状的**简支梁**（跨内有均布 / 梯形荷载，或水平杆
+ * 自重产生横向分量）不是只受轴力构件——它照样要按跨内弯矩极值验算。
  *
  * ## 二、`gb50017-2017.plastic-hinge`
  *
@@ -81,6 +92,7 @@
  */
 
 import {
+  frameAxes,
   staticResultOf,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
@@ -94,6 +106,7 @@ import type {
   CheckContext,
   CheckResult,
   CheckSpec,
+  DocumentLoadCombination,
   DocumentMember,
   ElementLocalEndForces,
   MaterialDef,
@@ -128,7 +141,26 @@ export const BENDING_STRENGTH_PROVISION = 'GB 50017-2017 6.1.1'
  * 就是原来的 `|M|max/(W·f)`，两种情况的公式在这里说成一句。
  */
 export const BENDING_STRENGTH_CRITERION =
-  '钢梁抗弯强度：沿杆长各段 |M|max/(W·f) ≤ 1，取利用率最大的段（W 为各段毛截面弹性模量；γx 取 1.0，未计塑性发展系数）'
+  '钢梁抗弯强度：沿杆长各段（含跨内）|M|max/(W·f) ≤ 1，取利用率最大的段（W 为各段毛截面弹性模量；γx 取 1.0，未计塑性发展系数）'
+
+/**
+ * 自重加速度（m/s²），与 `bio-struct-solver-femrs` 的缺省值一致。
+ *
+ * IR 的 `LoadCase.gravity` 是**系数**，适配层乘上插件配置的 `gravity`（缺省
+ * 9.80665）再交给内核。规范插件读不到求解器插件的这份配置，所以按缺省值重建；
+ * 若用户把该配置改过，内力重建会在 x=L 处与端力对不上，判据显式 `skipped`
+ * 并说明原因，而不是给出偏小的跨中弯矩。（见 {@link INTERNAL_FORCE_EQUILIBRIUM_TOLERANCE}）
+ */
+const GRAVITY_ACCELERATION = 9.80665
+
+/**
+ * 内部力重建的平衡自检相对容差。
+ *
+ * 用端力 + 分布荷载重建的 M(L) 必须与另一端端力一致；线性静力下实测残差
+ * 约 1e-15 相对，取 1e-8 留出足够余量，同时足以识别"荷载不是这次求解的荷载"
+ * （自重加速度配置不同、连续加载链的累计荷载、二阶结果的几何刚度项）。
+ */
+const INTERNAL_FORCE_EQUILIBRIUM_TOLERANCE = 1e-8
 
 /**
  * 塑性铰容量与规范值的允许相对偏差。
@@ -176,28 +208,21 @@ export const steelBendingStrengthCheck: CheckSpec = {
     }
 
     const coords = nodeCoordinates(ctx.model)
+    // 工况荷载表 / 结点坐标在一次验算里只建一次：跨内重建对每根构件、每个工况
+    // 都要用同一份，逐次重扫 elementLoads 会让 runChecks 随构件数平方增长。
+    const loadTables = new Map<string, CaseLoadTableResult>()
+    const tableOf = (name: string): CaseLoadTableResult => {
+      const cached = loadTables.get(name)
+      if (cached !== undefined) return cached
+      const computed = caseLoadTable(ctx.model, name)
+      loadTables.set(name, computed)
+      return computed
+    }
     const cases = caseEntries(ctx.result)
     const results: CheckResult[] = []
 
     for (const member of frames) {
       const target: MetricTarget = { kind: 'member', id: member.id }
-      // 两端都释放 ry + rz 的框架 = 两端铰接、不传弯矩（v4 的支撑/桁架迁移后就是
-      // 这个形状）：按只受轴力构件处理，不做抗弯验算。本插件当前没有轴力/稳定
-      // 验算，所以给"跳过 + 原因"，而不是把它算成 0 弯矩"通过"。
-      if (isAxialOnlyFrame(member)) {
-        results.push(
-          skippedFor(
-            BENDING_STRENGTH_CHECK_ID,
-            BENDING_STRENGTH_CRITERION,
-            target,
-            undefined,
-            `构件 ${member.id} 两端都释放了 ry + rz（只受轴力构件）：两端不传弯矩，` +
-              '抗弯强度验算对它没有意义，因此跳过（这不是"通过"）。' +
-              '本插件当前尚未实现轴力 / 稳定类验算条文；若该构件实际受弯，请删除一端的弯曲释放。',
-          ),
-        )
-        continue
-      }
       const material = materialOf(ctx.document, member)
       if (material === undefined) {
         results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, undefined, missingMaterialReason(member)))
@@ -237,14 +262,34 @@ export const steelBendingStrengthCheck: CheckSpec = {
         continue
       }
 
+      // 两端都释放 ry+rz 只是"端部不传弯矩"；跨内有横向分布荷载时它正是**简支梁**，
+      // 跨中弯矩可能远大于端部（端部恒为 0）。只有确认跨内没有任何横向荷载
+      // （含水平/斜杆自重的横向分量）才是"只受轴力构件"——本插件没有轴力/稳定
+      // 条文，这样的构件显式跳过，而不是把 0 弯矩当成"通过"。
+      if (isAxialOnlyFrame(member) && !memberCarriesSpanBending(ctx, plan.segments, coords, tableOf)) {
+        results.push(
+          skippedFor(
+            BENDING_STRENGTH_CHECK_ID,
+            BENDING_STRENGTH_CRITERION,
+            target,
+            undefined,
+            `构件 ${member.id} 两端都释放了 ry + rz，且跨内没有横向荷载（只受轴力构件）：` +
+              '两端不传弯矩、跨内也没有横向分布荷载，抗弯强度验算对它没有意义，因此跳过（这不是"通过"）。' +
+              '本插件当前尚未实现轴力 / 稳定类验算条文；若该构件实际受弯，请删除一端的弯曲释放。',
+          ),
+        )
+        continue
+      }
+
       if (cases.length === 0) {
         results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, undefined, '求解结果里没有任何工况/组合（result.cases 为空），没有可验算的端力。'))
         continue
       }
 
-      for (const [caseName, caseResult] of cases) {
-        // 包络：逐段取两端 |M| 的较大者，再取利用率最大的段（控制段）。
-        const envelope = segmentEnvelope(plan.segments, caseResult)
+      for (const entry of cases) {
+        const caseName = entry.name
+        // 包络：逐段取沿杆长（含跨内）|M| 的极值，再取利用率最大的段（控制段）。
+        const envelope = segmentEnvelope(plan.segments, entry, ctx.model, ctx.result, coords, tableOf)
         if (!envelope.ok) {
           results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, caseName, envelope.reason))
           continue
@@ -262,6 +307,10 @@ export const steelBendingStrengthCheck: CheckSpec = {
         const capacityValue = governingMy ? segment.capacity.my : segment.capacity.mz
         const verdict = control.ratio <= 1 ? 'pass' : 'fail'
         const segmentAt = (segment.startAt + segment.endAt) / 2
+        // 控制点的**构件归一化桩号**：段内局部桩号按段的区间线性映射回整根构件，
+        // 于是"简支梁 L/2 控制"在结果里直接读成 controllingAt ≈ 0.5。
+        const controllingAt =
+          segment.startAt + (segment.endAt - segment.startAt) * control.localAt
 
         results.push({
           checkId: BENDING_STRENGTH_CHECK_ID,
@@ -297,6 +346,14 @@ export const steelBendingStrengthCheck: CheckSpec = {
             controllingSegmentSectionName: segment.section.name,
             controllingSegmentSectionSource: segment.sectionSource,
             controllingSegmentRatio: control.ratio,
+            // 沿杆长取极值的位置（0..1）：段内局部桩号、整根构件桩号、以及距该段
+            // i 端的米数。控制点常常不在段端（简支梁跨中），所以必须单独写出。
+            controllingSegmentLocalAt: control.localAt,
+            controllingAt,
+            controllingX: control.localAt * segment.elementLength,
+            momentInterpolation: control.spanLoad ? 'internal' : 'end-forces',
+            spanLoadIncluded: control.spanLoad,
+            selfWeightIncluded: control.selfWeight,
           },
           codeVersion: GB50017_CODE_VERSION,
         })
@@ -557,9 +614,13 @@ type SegmentSectionSource = 'member-section' | 'taper-stepped' | 'taper-linear'
 
 /** 沿杆长的一段：单元 + 该段截面 + 该段承载力。 */
 interface BendingSegment {
+  /** 该段在构件内的 0 基序号（i→j）。 */
+  readonly index: number
   readonly elementId: number
   readonly startAt: number
   readonly endAt: number
+  /** 单元两结点间距（m）：跨内弯矩重建的跨度。 */
+  readonly elementLength: number
   readonly section: SectionDef
   readonly sectionSource: SegmentSectionSource
   readonly capacity: MomentCapacity
@@ -663,13 +724,24 @@ function fallbackSingleSegment(
     return { ok: false, reason: obliquePrincipalAngleReason(section, principalAngle) }
   }
 
+  const points = member.points
+  const length =
+    points.length === 2 && isPoint3(points[0]) && isPoint3(points[1])
+      ? Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1], points[1][2] - points[0][2])
+      : Number.NaN
+  if (!Number.isFinite(length) || length <= 0) {
+    return { ok: false, reason: `构件 ${member.id} 的两个控制点无法给出正的杆长（${String(length)}）：无法重建跨内弯矩。` }
+  }
+
   return {
     ok: true,
     segments: [
       {
+        index: 0,
         elementId: element.elementId,
         startAt: 0,
         endAt: 1,
+        elementLength: length,
         section,
         sectionSource: 'member-section',
         capacity: capacity.value,
@@ -705,9 +777,11 @@ function constantSectionSegments(
     const mismatch = derivedSectionCrossCheck(location.element, capacity.inputs, label)
     if (mismatch !== undefined) return { ok: false, reason: mismatch }
     segments.push({
+      index,
       elementId,
       startAt: location.startAt,
       endAt: location.endAt,
+      elementLength: location.length,
       section,
       sectionSource: 'member-section',
       capacity: capacity.value,
@@ -778,9 +852,11 @@ function taperedSegments(
     if (mismatch !== undefined) return { ok: false, reason: mismatch }
 
     segments.push({
+      index,
       elementId,
       startAt: location.startAt,
       endAt: location.endAt,
+      elementLength: location.length,
       section: planSegment.section,
       sectionSource: plan.kind === 'stepped' ? 'taper-stepped' : 'taper-linear',
       capacity: capacity.value,
@@ -1099,6 +1175,8 @@ interface FrameElementLocation {
   readonly ok: true
   readonly startAt: number
   readonly endAt: number
+  /** 单元两结点间距（m）：内部力重建的跨度。 */
+  readonly length: number
   /** 原始单元对象：交叉核对 `props` 用；判据不写它。 */
   readonly element: unknown
 }
@@ -1191,7 +1269,18 @@ function locateFrameElement(
       reason: `构件 ${member.id} 的单元 ${elementId} 投影后长度为 0（at=${formatNumber(startAt)}）：无法作为一段验算。`,
     }
   }
-  return { ok: true, startAt, endAt, element }
+  const length = Math.hypot(
+    nodeCoordJ[0] - nodeCoordI[0],
+    nodeCoordJ[1] - nodeCoordI[1],
+    nodeCoordJ[2] - nodeCoordI[2],
+  )
+  if (!Number.isFinite(length) || length <= 0) {
+    return {
+      ok: false,
+      reason: `构件 ${member.id} 的单元 ${elementId} 两结点距离 ${String(length)} 非法：无法重建跨内弯矩。`,
+    }
+  }
+  return { ok: true, startAt, endAt, length, element }
 }
 
 /** 构件轴线（`points[0] → points[1]`）；端点重合时无法投影。 */
@@ -1288,11 +1377,593 @@ function derivedSectionCrossCheck(
   return undefined
 }
 
+/* ───────────────── 跨内内力重建（端力 + 单元分布荷载） ───────────────── */
+
+/**
+ * frame3d 的 `ElementLoad.components` 下标（局部 `[qx,qy,qz,mx,my,mz]`，N/m）。
+ *
+ * 跨内**弯矩**只由 `qy/qz` 决定：`qx` 只进轴力（本判据不做轴力条文），
+ * `mx/my/mz` 是分布力矩（重建公式没有它们的位置）。遇到非零的分布力矩
+ * 显式跳过，而不是把它的贡献静默漏掉。
+ */
+const SPAN_LOAD_COMPONENT_COUNT = 6
+const SPAN_LOAD_QY = 1
+const SPAN_LOAD_QZ = 2
+/** 本判据不重建的分量：轴向 qx、扭转 mx、分布弯矩 my/mz。 */
+const SPAN_LOAD_UNSUPPORTED = [0, 3, 4, 5] as const
+
+/** 一段 frame 单元在本工况下的局部横向分布荷载（i / j 端集度，N/m）。 */
+interface SpanLoad {
+  readonly qy1: number
+  readonly qy2: number
+  readonly qz1: number
+  readonly qz2: number
+}
+
+const ZERO_SPAN_LOAD: SpanLoad = { qy1: 0, qy2: 0, qz1: 0, qz2: 0 }
+
+function isZeroSpanLoad(load: SpanLoad): boolean {
+  return load.qy1 === 0 && load.qy2 === 0 && load.qz1 === 0 && load.qz2 === 0
+}
+
+function addScaledSpanLoad(base: SpanLoad, add: SpanLoad, factor: number): SpanLoad {
+  return {
+    qy1: base.qy1 + add.qy1 * factor,
+    qy2: base.qy2 + add.qy2 * factor,
+    qz1: base.qz1 + add.qz1 * factor,
+    qz2: base.qz2 + add.qz2 * factor,
+  }
+}
+
+/**
+ * 一个工况的荷载表。
+ *
+ * **为什么从 `AnalysisModel.cases` 读**：`CaseResult` 只带端力，不带"施加了什么
+ * 分布荷载"；同一次求解的输入在 `model.cases`（IR 的工况表）里，按工况名与
+ * `result.cases` 对应。`CheckContext` 的 `model` 与 `result` 由编排层保证来自
+ * 同一次派生（`result.provenance.inputHash`），所以按名字取到的就是这次求解
+ * 真正施加的 `elementLoads` / `gravity`。
+ *
+ * 三条边界：
+ *  - 工况不在 `model.cases` 里（外部构造 / 映射错位）→ 失败并给出原因，
+ *    **不**假设"没有分布荷载"；
+ *  - 只记录作用在 `frame3d*` 单元上的荷载：壳 / Link 的荷载不影响框架跨内弯矩；
+ *  - `gravity` 不在这里折算成分布荷载（那是每个单元按 density·A 的投影，
+ *    见 {@link spanLoadOfElement}）。
+ */
+interface CaseLoadTable {
+  readonly name: string
+  /** IR 自重系数（不是加速度）：0 = 不施加自重。 */
+  readonly gravity: number
+  /** `gravityElements` 范围；缺省 = 全部单元。 */
+  readonly gravityElementIds: ReadonlySet<number> | undefined
+  /** 仅 IR `elementLoads`（未含自重）。 */
+  readonly spanLoads: ReadonlyMap<number, SpanLoad>
+  /**
+   * 连续加载链的前驱工况名（`AnalysisModel.cases[].continuesFrom`）。
+   *
+   * 非空时本工况的荷载是**增量**，`CaseResult` 的端力对应的是累计荷载；
+   * 只用本步增量的 `elementLoads` 重建跨内弯矩会漏掉前序荷载——显式跳过。
+   */
+  readonly continuesFrom: string | undefined
+  /**
+   * 二阶 / 几何非线性工况（`p-delta` / `arc-length` / `displacement-control`）。
+   *
+   * 这类结果的内力含**几何刚度**贡献：即使跨内没有分布荷载，M(x) 也不是两端
+   * 弯矩的直线（轴力在变形后的侧移上产生附加弯矩）。只用参考构形静力重建会
+   * 低估跨内极值，所以必须走"端力+荷载+平衡自检"的路径，对不上就 skipped。
+   */
+  readonly secondOrder: boolean
+}
+
+type CaseLoadTableResult =
+  | { readonly ok: true; readonly table: CaseLoadTable }
+  | { readonly ok: false; readonly reason: string }
+
+function caseLoadTable(model: AnalysisModel, name: string): CaseLoadTableResult {
+  const rawCases: unknown = model.cases
+  if (!Array.isArray(rawCases)) {
+    return {
+      ok: false,
+      reason:
+        `分析模型没有工况表（AnalysisModel.cases），无法确定工况「${name}」施加了哪些单元分布荷载：` +
+        '没有荷载就不能重建跨内弯矩，本判据不会把"不知道"当成"荷载为零"。',
+    }
+  }
+  let rawCase: unknown
+  for (const candidate of rawCases) {
+    if (isRecord(candidate) && candidate['name'] === name) {
+      rawCase = candidate
+      break
+    }
+  }
+  if (rawCase === undefined) {
+    return {
+      ok: false,
+      reason:
+        `分析模型的工况表里没有名为「${name}」的工况，无法确定它施加了哪些单元分布荷载：` +
+        '结果与模型可能不是同一次派生/求解。没有荷载就不能重建跨内弯矩。',
+    }
+  }
+  if (!isRecord(rawCase)) {
+    return { ok: false, reason: `分析模型里工况「${name}」不是对象（${describeValue(rawCase)}），无法读取荷载。` }
+  }
+
+  const rawGravity: unknown = rawCase['gravity']
+  let gravity = 0
+  if (rawGravity !== undefined) {
+    if (typeof rawGravity !== 'number' || !Number.isFinite(rawGravity) || rawGravity < 0) {
+      return {
+        ok: false,
+        reason:
+          `工况「${name}」的 gravity=${describeValue(rawGravity)} 不是非负有限数：` +
+          '自重系数非法时无法重建跨内弯矩。',
+      }
+    }
+    gravity = rawGravity
+  }
+
+  let gravityElementIds: ReadonlySet<number> | undefined
+  const rawGravityElements: unknown = rawCase['gravityElements']
+  if (rawGravityElements !== undefined) {
+    if (!Array.isArray(rawGravityElements)) {
+      return {
+        ok: false,
+        reason: `工况「${name}」的 gravityElements 不是数组（${describeValue(rawGravityElements)}）：无法确定自重范围。`,
+      }
+    }
+    const ids = new Set<number>()
+    for (const value of rawGravityElements) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        return {
+          ok: false,
+          reason: `工况「${name}」的 gravityElements 含非法单元 id（${describeValue(value)}）：无法确定自重范围。`,
+        }
+      }
+      ids.add(value)
+    }
+    gravityElementIds = ids
+  }
+
+  const rawContinuesFrom: unknown = rawCase['continuesFrom']
+  const continuesFrom = typeof rawContinuesFrom === 'string' && rawContinuesFrom !== '' ? rawContinuesFrom : undefined
+
+  const rawType: unknown = rawCase['type']
+  const rawSpec: unknown = rawCase['spec']
+  const rawSolution = isRecord(rawSpec) ? rawSpec['solution'] : undefined
+  const secondOrder =
+    rawType === 'nonlinear-static' &&
+    (rawSolution === 'p-delta' || rawSolution === 'arc-length' || rawSolution === 'displacement-control')
+
+  const spanLoads = new Map<number, SpanLoad>()
+  const rawLoads: unknown = rawCase['elementLoads']
+  if (rawLoads !== undefined && !Array.isArray(rawLoads)) {
+    return { ok: false, reason: `工况「${name}」的 elementLoads 不是数组（${describeValue(rawLoads)}）：无法读取分布荷载。` }
+  }
+  for (const [index, rawLoad] of (rawLoads ?? []).entries()) {
+    const label = `工况「${name}」的 elementLoads[${index}]`
+    if (!isRecord(rawLoad)) {
+      return { ok: false, reason: `${label} 不是对象（${describeValue(rawLoad)}）：无法读取分布荷载。` }
+    }
+    const elementId = rawLoad['element']
+    if (typeof elementId !== 'number' || !Number.isInteger(elementId) || elementId <= 0) {
+      return { ok: false, reason: `${label} 的 element=${describeValue(elementId)} 不是正整数单元 id。` }
+    }
+    const elementType = elementTypeOf(model, elementId)
+    if (elementType === undefined) {
+      return {
+        ok: false,
+        reason: `${label} 引用的单元 ${elementId} 不在模型里：模型与结果不是同一份，无法重建跨内弯矩。`,
+      }
+    }
+    // 壳 / Link 等非框架单元的荷载不影响框架跨内弯矩；不参与，也不因此失败。
+    if (!elementType.startsWith('frame3d')) continue
+
+    const components = rawLoad['components']
+    if (!Array.isArray(components) || components.length < SPAN_LOAD_COMPONENT_COUNT) {
+      return {
+        ok: false,
+        reason:
+          `${label} 的 components 不是 ${SPAN_LOAD_COMPONENT_COUNT} 元数组（实际 ${describeValue(components)}）：` +
+          'frame3d 的分量约定是 [qx,qy,qz,mx,my,mz]，无法读取横向荷载。',
+      }
+    }
+    const rawRamp = rawLoad['ramp']
+    if (rawRamp !== undefined && (!Array.isArray(rawRamp) || rawRamp.length !== components.length)) {
+      return {
+        ok: false,
+        reason: `${label} 的 ramp 与 components 长度不一致（${describeValue(rawRamp)}）：梯形荷载无法按分量对应。`,
+      }
+    }
+    const component = (offset: number): number | undefined => {
+      const value = components[offset]
+      if (value === undefined) return undefined
+      if (typeof value !== 'number' || !Number.isFinite(value)) return Number.NaN
+      return value
+    }
+    const qy1 = component(SPAN_LOAD_QY) ?? 0
+    const qz1 = component(SPAN_LOAD_QZ) ?? 0
+    const rawQy2 = Array.isArray(rawRamp) ? rawRamp[SPAN_LOAD_QY] : undefined
+    const rawQz2 = Array.isArray(rawRamp) ? rawRamp[SPAN_LOAD_QZ] : undefined
+    const qy2 = rawQy2 === undefined ? qy1 : typeof rawQy2 === 'number' && Number.isFinite(rawQy2) ? rawQy2 : Number.NaN
+    const qz2 = rawQz2 === undefined ? qz1 : typeof rawQz2 === 'number' && Number.isFinite(rawQz2) ? rawQz2 : Number.NaN
+    if (!Number.isFinite(qy1) || !Number.isFinite(qz1) || !Number.isFinite(qy2) || !Number.isFinite(qz2)) {
+      return { ok: false, reason: `${label} 的 qy/qz 含非有限数值：无法重建跨内弯矩。` }
+    }
+    for (const offset of SPAN_LOAD_UNSUPPORTED) {
+      const start = component(offset) ?? 0
+      const end = Array.isArray(rawRamp) ? rawRamp[offset] ?? start : start
+      if (start !== 0 || end !== 0) {
+        return {
+          ok: false,
+          reason:
+            `${label} 含本判据不重建的分量（下标 ${offset}：轴向 qx / 扭转 mx / 分布弯矩 my、mz 之一，` +
+            `i 端 ${formatNumber(start)}、j 端 ${formatNumber(end)}）：跨内弯矩公式没有分布力矩项，` +
+            '硬算会漏掉它的贡献，因此跳过。',
+        }
+      }
+    }
+    const existing = spanLoads.get(elementId) ?? ZERO_SPAN_LOAD
+    spanLoads.set(elementId, {
+      qy1: existing.qy1 + qy1,
+      qy2: existing.qy2 + qy2,
+      qz1: existing.qz1 + qz1,
+      qz2: existing.qz2 + qz2,
+    })
+  }
+
+  return {
+    ok: true,
+    table: { name, gravity, gravityElementIds, spanLoads, continuesFrom, secondOrder },
+  }
+}
+
+/** 模型里某单元的类型（找不到 / 不是对象时 `undefined`）。 */
+function elementTypeOf(model: AnalysisModel, elementId: number): string | undefined {
+  const element = findModelElement(model, elementId)
+  if (!isRecord(element)) return undefined
+  const type = element['type']
+  return typeof type === 'string' ? type : undefined
+}
+
+type SpanLoadResult =
+  | { readonly ok: true; readonly load: SpanLoad; readonly selfWeight: boolean }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 某段单元在某工况下实际施加的局部横向分布荷载 = `elementLoads` + 自重。
+ *
+ * 自重按 femrs 内核同一口径折算（`Frame3D::local_self_weight`）：单位长度重量
+ * `w = ρ·A·g` 沿**全局 −Z**，再投影到局部轴
+ * `q_axis = −w·(axis · (0,0,−1)) = −w·axis_z`；横向只有 y/z 两个分量，
+ * 轴向分量只进轴力（本判据不需要）。水平杆得到 qz、斜杆 y/z 都有分量、
+ * 竖杆只有轴向（因此竖杆的跨内弯矩不受自重影响）。
+ *
+ * `gravityElements` 给了范围时，不在范围里的单元不施加自重（与求解器同口径）。
+ */
+function spanLoadOfElement(
+  model: AnalysisModel,
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  table: CaseLoadTable,
+  segment: BendingSegment,
+): SpanLoadResult {
+  const base = table.spanLoads.get(segment.elementId) ?? ZERO_SPAN_LOAD
+  if (table.gravity === 0) return { ok: true, load: base, selfWeight: false }
+  if (table.gravityElementIds !== undefined && !table.gravityElementIds.has(segment.elementId)) {
+    return { ok: true, load: base, selfWeight: false }
+  }
+
+  const label = `构件第 ${segment.index + 1} 段（单元 ${segment.elementId}）`
+  const element = findModelElement(model, segment.elementId)
+  if (!isRecord(element)) {
+    return { ok: false, reason: `${label} 在模型里找不到，无法按 density·A 折算自重。` }
+  }
+  const props = element['props']
+  const density = isRecord(props) ? numberOf(props['density']) : undefined
+  if (density === undefined || density <= 0) {
+    return {
+      ok: false,
+      reason:
+        `工况「${table.name}」带 gravity=${formatNumber(table.gravity)}，但${label}的 props.density 缺失或不是正数：` +
+        '没有密度就无法按密度×面积 折算自重分布荷载，跨内弯矩会偏小，因此跳过。',
+    }
+  }
+  const area = isRecord(props) ? numberOf(props['A']) : undefined
+  if (area === undefined || area <= 0) {
+    return {
+      ok: false,
+      reason:
+        `工况「${table.name}」带 gravity=${formatNumber(table.gravity)}，但${label}的 props.A 缺失或不是正数：` +
+        '没有截面积就无法按密度×面积 折算自重分布荷载，因此跳过。',
+    }
+  }
+  const nodes = element['nodes']
+  if (!Array.isArray(nodes) || nodes.length !== 2 || typeof nodes[0] !== 'number' || typeof nodes[1] !== 'number') {
+    return { ok: false, reason: `${label} 的结点不是两个数字 id，无法确定局部轴以投影自重。` }
+  }
+  const p1 = coords.get(nodes[0])
+  const p2 = coords.get(nodes[1])
+  if (p1 === undefined || p2 === undefined) {
+    return { ok: false, reason: `${label} 的结点坐标缺失，无法确定局部轴以投影自重。` }
+  }
+  let axes
+  try {
+    axes = frameAxes(p1, p2)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { ok: false, reason: `${label} 的局部轴无法确定：${message}` }
+  }
+  const weight = density * area * table.gravity * GRAVITY_ACCELERATION
+  if (!Number.isFinite(weight)) {
+    return { ok: false, reason: `${label} 的自重线荷载 ρ·A·g=${String(weight)} 不是有限数：无法重建跨内弯矩。` }
+  }
+  const qy = -weight * axes.e2[2]
+  const qz = -weight * axes.e3[2]
+  return {
+    ok: true,
+    load: {
+      qy1: base.qy1 + qy,
+      qy2: base.qy2 + qy,
+      qz1: base.qz1 + qz,
+      qz2: base.qz2 + qz,
+    },
+    selfWeight: true,
+  }
+}
+
+/**
+ * 单元带**端部刚臂**（`props.offI/offJ`）时跨内弯矩不能按结点距离重建。
+ *
+ * 刚臂把构件端面从结点偏移开：端力表报的是**构件端面**的力，而单元长度/局部轴
+ * 对应的是构件端面之间（不是结点之间）。没有分布荷载时 M(x) 仍是两端弯矩的直线，
+ * 不受影响；有跨内荷载时按结点距离重建会得到错误的跨度和弯矩——显式跳过。
+ */
+function rigidArmProblem(model: AnalysisModel, segment: BendingSegment): string | undefined {
+  const element = findModelElement(model, segment.elementId)
+  if (!isRecord(element)) return undefined
+  const props = element['props']
+  if (!isRecord(props)) return undefined
+  for (const key of ['offI', 'offJ'] as const) {
+    const raw = props[key]
+    if (!Array.isArray(raw)) continue
+    if (raw.some((value) => typeof value === 'number' && value !== 0)) {
+      return (
+        `单元 ${segment.elementId} 带端部刚臂 ${key}=${describeValue(raw)}，而跨内有分布荷载：` +
+        '端力表报的是构件端面的力，按结点距离重建跨内弯矩会算错跨度，因此跳过。' +
+        '请把刚臂偏移改为在偏移点建结点（此时偏移为 0，模型完全精确）。'
+      )
+    }
+  }
+  return undefined
+}
+
+/* ───────────────── 弯矩函数与解析极值 ───────────────── */
+
+/** 局部 x 的三次多项式：`c0 + c1·x + c2·x² + c3·x³`（N·m，x 单位 m）。 */
+interface MomentCubic {
+  readonly c0: number
+  readonly c1: number
+  readonly c2: number
+  readonly c3: number
+}
+
+function momentAt(cubic: MomentCubic, x: number): number {
+  return cubic.c0 + x * (cubic.c1 + x * (cubic.c2 + x * cubic.c3))
+}
+
+/** 多项式（`coefficients[0] + coefficients[1]·x + …`）的实根；0 次返回空。 */
+function polynomialRealRoots(coefficients: readonly number[]): number[] {
+  const coeffs = coefficients.slice()
+  while (coeffs.length > 1 && coeffs[coeffs.length - 1] === 0) coeffs.pop()
+  const degree = coeffs.length - 1
+  if (degree <= 0) return []
+  if (degree === 1) return [-coeffs[0]! / coeffs[1]!]
+  if (degree === 2) return quadraticRealRoots(coeffs[2]!, coeffs[1]!, coeffs[0]!)
+  // 三次：先归一化成 x³ + a·x² + b·x + d，再用 Cardano。
+  const a = coeffs[2]! / coeffs[3]!
+  const b = coeffs[1]! / coeffs[3]!
+  const d = coeffs[0]! / coeffs[3]!
+  const p = b - (a * a) / 3
+  const q = (2 * a * a * a) / 27 - (a * b) / 3 + d
+  const discriminant = (q * q) / 4 + (p * p * p) / 27
+  const shift = -a / 3
+  if (discriminant > 0) {
+    const u = Math.cbrt(-q / 2 + Math.sqrt(discriminant))
+    const v = Math.cbrt(-q / 2 - Math.sqrt(discriminant))
+    return [u + v + shift]
+  }
+  if (discriminant === 0) {
+    const u = Math.cbrt(-q / 2)
+    return [2 * u + shift, -u + shift]
+  }
+  // p < 0：三个实根（三角解法）。
+  const radius = 2 * Math.sqrt(-p / 3)
+  const argument = ((3 * q) / (2 * p)) * Math.sqrt(-3 / p)
+  const phi = Math.acos(Math.max(-1, Math.min(1, argument)))
+  return [0, 1, 2].map((k) => radius * Math.cos((phi + 2 * Math.PI * k) / 3) + shift)
+}
+
+function quadraticRealRoots(a: number, b: number, c: number): number[] {
+  if (a === 0) return b === 0 ? [] : [-c / b]
+  const discriminant = b * b - 4 * a * c
+  if (discriminant < 0) return []
+  const root = Math.sqrt(discriminant)
+  // 数值稳定的写法：避免 −b 与 √Δ 相减导致的相消误差。
+  const q = -(b + (b >= 0 ? root : -root)) / 2
+  const first = q / a
+  const second = q === 0 ? 0 : c / q
+  return [first, second]
+}
+
+interface MomentExtreme {
+  /** [0,L] 上的 |M| 最大值（N·m）。 */
+  readonly abs: number
+  /** 取到最大值的局部 x（m）。 */
+  readonly at: number
+}
+
+/** 三次（或更低次）弯矩函数在 [0,L] 上的解析极值：端点 + 导数零点。 */
+function cubicExtremeAbs(cubic: MomentCubic, length: number): MomentExtreme {
+  const candidates = [0, length]
+  for (const x of polynomialRealRoots([cubic.c1, 2 * cubic.c2, 3 * cubic.c3])) {
+    if (x > 0 && x < length) candidates.push(x)
+  }
+  let bestAbs = -1
+  let bestAt = 0
+  for (const x of candidates) {
+    const value = Math.abs(momentAt(cubic, x))
+    if (value > bestAbs) {
+      bestAbs = value
+      bestAt = x
+    }
+  }
+  return { abs: bestAbs, at: bestAt }
+}
+
+/**
+ * 由端力 + 分布荷载重建跨内弯矩函数。
+ *
+ * 推导（局部 x 从 i 端起，`qy/qz` 是沿梁长的分布荷载，`ramp` 让它们线性变化；
+ * 左段 `[0,x]` 的静力平衡，符号口径与 `stress.ts` 的"截面内力矩"一致）：
+ *
+ * ```text
+ *   My(x) = myI − Vz_i·x − ∫₀ˣ (x−s)·qz(s) ds
+ *   Mz(x) = mzI + Vy_i·x + ∫₀ˣ (x−s)·qy(s) ds
+ * ```
+ *
+ * `qz(s) = qz1 + (qz2−qz1)·s/L` 时积分为 `qz1·x²/2 + (qz2−qz1)·x³/(6L)`，
+ * 所以弯矩是 x 的三次多项式——**跨内极值有解析解**，不需要采样步长近似
+ * （简支梁均布荷载的 L/2、集中荷载处的剪力零点都能精确取到）。
+ *
+ * `x = L` 处用另一端端力做平衡自检：对不上说明"模型里的荷载不是这次求解
+ * 施加的荷载"（自重加速度配置不同 / 连续加载链累计荷载 / 二阶结果含几何刚度），
+ * 此时显式失败，绝不把不可信的跨内弯矩拿去比承载力。
+ */
+function internalMomentCubics(
+  forces: FrameEndForces,
+  load: SpanLoad,
+  length: number,
+  label: string,
+  secondOrder: boolean,
+): { readonly ok: true; readonly my: MomentCubic; readonly mz: MomentCubic } | { readonly ok: false; readonly reason: string } {
+  if (!Number.isFinite(length) || length <= 0) {
+    return { ok: false, reason: `${label} 的单元长度 ${String(length)} 非法：无法重建跨内弯矩。` }
+  }
+  if (isZeroSpanLoad(load) && !secondOrder) {
+    // 一阶 + 跨内没有分布荷载：M(x) 由两端端弯矩唯一确定（直线）。不用剪力：
+    // 替身/手写 IR 的端力常常只给弯矩，直线端点值才是权威，且与旧行为逐位一致。
+    // 二阶结果不能走这条：轴力在变形侧移上产生附加弯矩，M(x) 不是直线。
+    return {
+      ok: true,
+      my: { c0: forces.myI, c1: (forces.myJ - forces.myI) / length, c2: 0, c3: 0 },
+      mz: { c0: forces.mzI, c1: (forces.mzJ - forces.mzI) / length, c2: 0, c3: 0 },
+    }
+  }
+
+  const deltaQy = load.qy2 - load.qy1
+  const deltaQz = load.qz2 - load.qz1
+  const my: MomentCubic = {
+    c0: forces.myI,
+    c1: -forces.vzI,
+    c2: -load.qz1 / 2,
+    c3: -deltaQz / (6 * length),
+  }
+  const mz: MomentCubic = {
+    c0: forces.mzI,
+    c1: forces.vyI,
+    c2: load.qy1 / 2,
+    c3: deltaQy / (6 * length),
+  }
+  for (const [name, cubic, expected] of [
+    ['My', my, forces.myJ],
+    ['Mz', mz, forces.mzJ],
+  ] as const) {
+    const residual = Math.abs(momentAt(cubic, length) - expected)
+    const scale = Math.max(
+      1,
+      Math.abs(forces.myI) + Math.abs(forces.myJ) + Math.abs(forces.mzI) + Math.abs(forces.mzJ) +
+        Math.abs(forces.vyI) * length + Math.abs(forces.vzI) * length +
+        (Math.abs(load.qy1) + Math.abs(load.qy2) + Math.abs(load.qz1) + Math.abs(load.qz2)) * length * length,
+    )
+    if (residual > INTERNAL_FORCE_EQUILIBRIUM_TOLERANCE * scale) {
+      return {
+        ok: false,
+        reason:
+          `${label} 的跨内弯矩重建在 x=L 处与另一端端力不平衡（${name} 残差 ${residual.toExponential(3)} N·m，` +
+          `相对 ${(residual / scale).toExponential(3)} > ${INTERNAL_FORCE_EQUILIBRIUM_TOLERANCE.toExponential(0)}）：` +
+          '模型里的单元分布荷载 / 自重与这次求解实际施加的荷载不一致——常见原因是求解器插件的重力加速度配置' +
+          `不是 ${GRAVITY_ACCELERATION} m/s²、该工况是 continuesFrom 连续加载链（端力含累计荷载）、` +
+          '或二阶结果的内力含几何刚度项。跨内极值不可信，因此跳过；请用与该结果一致的荷载/求解配置重算。',
+      }
+    }
+  }
+  return { ok: true, my, mz }
+}
+
+/** `absolute-add` 组合：`Σ|fᵢ|·|Mᵢ(x)|` 在 [0,L] 上的解析极值。 */
+function absoluteAddExtremeAbs(
+  contributions: readonly { readonly cubic: MomentCubic; readonly weight: number }[],
+  length: number,
+): MomentExtreme {
+  if (contributions.length === 0) return { abs: 0, at: 0 }
+  const breakpoints = [0, length]
+  for (const { cubic } of contributions) {
+    // |M| 的不可导点 = M 的零点；|M| 的极值点还可能是 M 的驻点。
+    for (const root of polynomialRealRoots([cubic.c0, cubic.c1, cubic.c2, cubic.c3])) {
+      if (root > 0 && root < length) breakpoints.push(root)
+    }
+    for (const root of polynomialRealRoots([cubic.c1, 2 * cubic.c2, 3 * cubic.c3])) {
+      if (root > 0 && root < length) breakpoints.push(root)
+    }
+  }
+  breakpoints.sort((a, b) => a - b)
+  const candidates = breakpoints.slice()
+  const valueAt = (x: number): number => {
+    let total = 0
+    for (const { cubic, weight } of contributions) total += weight * Math.abs(momentAt(cubic, x))
+    return total
+  }
+  // 每个子区间内各 Mᵢ 不变号 ⇒ Σ wᵢ·|Mᵢ| 是一个三次多项式，极值在区间端点
+  // 或它的导数零点；把导数零点加进候选点后，逐点比较即为解析极值。
+  for (let index = 0; index + 1 < breakpoints.length; index++) {
+    const start = breakpoints[index]!
+    const end = breakpoints[index + 1]!
+    if (!(end > start)) continue
+    const mid = (start + end) / 2
+    let k0 = 0
+    let k1 = 0
+    let k2 = 0
+    let k3 = 0
+    for (const { cubic, weight } of contributions) {
+      const value = momentAt(cubic, mid)
+      // 区间内部不会有零点（零点已进 breakpoints），取不到 0 时按 1 兜底。
+      const sign = value < 0 ? -1 : 1
+      k0 += sign * weight * cubic.c0
+      k1 += sign * weight * cubic.c1
+      k2 += sign * weight * cubic.c2
+      k3 += sign * weight * cubic.c3
+    }
+    for (const root of polynomialRealRoots([k1, 2 * k2, 3 * k3])) {
+      if (root > start && root < end) candidates.push(root)
+    }
+  }
+  let bestAbs = -1
+  let bestAt = 0
+  for (const x of candidates) {
+    const value = valueAt(x)
+    if (value > bestAbs) {
+      bestAbs = value
+      bestAt = x
+    }
+  }
+  return { abs: bestAbs, at: bestAt }
+}
+
 /* ───────────────────── 沿杆长包络（逐段 → 控制段） ───────────────────── */
 
 interface SegmentDemand {
   readonly index: number
-  /** 该段两端 |M_y| 的较大者（N·m）。 */
+  /** 该段沿杆长（含跨内）的 |M_y| 最大值（N·m）。 */
   readonly momentMy: number
   readonly momentMz: number
   readonly ratioMy: number
@@ -1300,46 +1971,317 @@ interface SegmentDemand {
   /** 该段控制方向的利用率（max of ratioMy/ratioMz）。 */
   readonly ratio: number
   readonly governingAxis: 'my' | 'mz'
-  readonly source: 'localEndForces' | 'globalEndForces'
+  readonly source: 'localEndForces' | 'globalEndForces' | 'combination'
+  /** 控制方向取到极值的段内局部桩号（0..1，0=i 端、1=j 端）。 */
+  readonly localAt: number
+  /** 跨内是否用了分布荷载重建（false = 跨内无分布荷载，只由端弯矩决定）。 */
+  readonly spanLoad: boolean
+  readonly selfWeight: boolean
 }
 
 type SegmentEnvelopeResult =
   | { readonly ok: true; readonly demands: readonly SegmentDemand[]; readonly controlIndex: number }
   | { readonly ok: false; readonly reason: string }
 
+/** 一段、一个结果条目（工况或组合）沿杆长的弯矩极值。 */
+interface SegmentMomentResult {
+  readonly my: MomentExtreme
+  readonly mz: MomentExtreme
+  readonly source: 'localEndForces' | 'globalEndForces' | 'combination'
+  readonly spanLoad: boolean
+  readonly selfWeight: boolean
+}
+
+type SegmentMomentOutcome =
+  | { readonly ok: true; readonly value: SegmentMomentResult }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 某工况/组合在**一段单元**上的沿杆长弯矩极值。
+ *
+ * 三种结果条目：
+ *  - 单工况：端力取该工况自己的端力表，分布荷载取该工况的 `elementLoads` + 自重；
+ *  - `linear-add` 组合：组合结果的端力 = 分项端力的线性叠加，所以直接用**组合
+ *    自己的端力** + 分项分布荷载的系数叠加（两者都满足叠加原理）；
+ *  - `envelope` / `absolute-add` 组合：组合结果是**逐分量**取绝对值最大 / 绝对值
+ *    相加，端力不是一致的内力状态，不能拿它重建跨内弯矩；改为按分项工况重建
+ *    各自的弯矩函数，再按组合种类逐点合成（包络取各分项极值的最大者，绝对值
+ *    相加按子区间系数合成）。
+ */
+function segmentMomentOutcome(
+  segment: BendingSegment,
+  entry: CheckCaseEntry,
+  model: AnalysisModel,
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  result: CheckContext['result'],
+  tableOf: (name: string) => CaseLoadTableResult,
+): SegmentMomentOutcome {
+  const label = `构件第 ${segment.index + 1} 段（单元 ${segment.elementId}）`
+  if (entry.kind === 'case') {
+    return singleSourceMoments(segment, entry.name, entry.result, model, coords, tableOf, label)
+  }
+
+  const combination = combinationOf(model, entry.name)
+  if (combination === undefined) {
+    // 组合元数据缺失：只有在能证明"整份模型没有任何跨内荷载"时才安全退化为
+    // 端弯矩直线（否则会把未知荷载当成零）。
+    if (modelHasSpanLoad(model) || modelHasSecondOrderCase(model, tableOf)) {
+      return {
+        ok: false,
+        reason:
+          `结果里有组合「${entry.name}」，但分析模型的 combinations 里没有它：无法确定它由哪些工况按什么系数组成，` +
+          '无法重建跨内弯矩（模型里存在跨内分布荷载/自重/二阶工况，不能假设为零）。',
+      }
+    }
+    const forces = endForcesOf(segment.elementId, entry.result)
+    if (!forces.ok) return { ok: false, reason: `${label} ${forces.reason}` }
+    const cubics = internalMomentCubics(
+      forces.forces,
+      ZERO_SPAN_LOAD,
+      segment.elementLength,
+      label,
+      modelHasSecondOrderCase(model, tableOf),
+    )
+    if (!cubics.ok) return { ok: false, reason: cubics.reason }
+    return {
+      ok: true,
+      value: {
+        my: cubicExtremeAbs(cubics.my, segment.elementLength),
+        mz: cubicExtremeAbs(cubics.mz, segment.elementLength),
+        source: forces.source,
+        spanLoad: false,
+        selfWeight: false,
+      },
+    }
+  }
+
+  const factors = combinationFactors(combination)
+  if (!factors.ok) return { ok: false, reason: `组合「${entry.name}」${factors.reason}` }
+
+  if (combination.kind === 'linear-add') {
+    const forces = endForcesOf(segment.elementId, entry.result)
+    if (!forces.ok) return { ok: false, reason: `${label} ${forces.reason}` }
+    let combinedLoad: SpanLoad = ZERO_SPAN_LOAD
+    let selfWeight = false
+    for (const source of factors.value) {
+      const table = tableOf(source.name)
+      if (!table.ok) return { ok: false, reason: `组合「${entry.name}」的分项工况「${source.name}」${table.reason}` }
+      if (table.table.continuesFrom !== undefined) {
+        return {
+          ok: false,
+          reason:
+            `组合「${entry.name}」的分项工况「${source.name}」是连续加载链（continuesFrom=${table.table.continuesFrom}）：` +
+            'chain 结果的端力含累计荷载，而模型只保存本步增量荷载，无法重建跨内弯矩。',
+        }
+      }
+      const load = spanLoadOfElement(model, coords, table.table, segment)
+      if (!load.ok) return { ok: false, reason: `组合「${entry.name}」${load.reason}` }
+      combinedLoad = addScaledSpanLoad(combinedLoad, load.load, source.factor)
+      selfWeight = selfWeight || load.selfWeight
+    }
+    if (!isZeroSpanLoad(combinedLoad)) {
+      const arms = rigidArmProblem(model, segment)
+      if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
+    }
+    let secondOrder = false
+    for (const source of factors.value) {
+      const table = tableOf(source.name)
+      if (table.ok && table.table.secondOrder) secondOrder = true
+    }
+    const cubics = internalMomentCubics(forces.forces, combinedLoad, segment.elementLength, label, secondOrder)
+    if (!cubics.ok) return { ok: false, reason: cubics.reason }
+    return {
+      ok: true,
+      value: {
+        my: cubicExtremeAbs(cubics.my, segment.elementLength),
+        mz: cubicExtremeAbs(cubics.mz, segment.elementLength),
+        source: forces.source,
+        spanLoad: !isZeroSpanLoad(combinedLoad),
+        selfWeight,
+      },
+    }
+  }
+
+  if (combination.kind !== 'envelope' && combination.kind !== 'absolute-add') {
+    return {
+      ok: false,
+      reason:
+        `组合「${entry.name}」的种类是 ${JSON.stringify(combination.kind)}：` +
+        '本判据只能按分项工况重建 envelope / absolute-add / linear-add 三种组合的跨内弯矩' +
+        '（srss 只对模态/反应谱结果有意义，不进 CaseResult）。',
+    }
+  }
+
+  const contributions: { readonly factor: number; readonly my: MomentCubic; readonly mz: MomentCubic }[] = []
+  let spanLoad = false
+  let selfWeight = false
+  for (const source of factors.value) {
+    const sourceResult = staticResultOf(result.cases[source.name])
+    if (sourceResult === undefined) {
+      return {
+        ok: false,
+        reason:
+          `组合「${entry.name}」的分项工况「${source.name}」在 result.cases 里没有静力结果：` +
+          '无法按分项重建跨内弯矩。',
+      }
+    }
+    const table = tableOf(source.name)
+    if (!table.ok) return { ok: false, reason: `组合「${entry.name}」的分项工况「${source.name}」${table.reason}` }
+    if (table.table.continuesFrom !== undefined) {
+      return {
+        ok: false,
+        reason:
+          `组合「${entry.name}」的分项工况「${source.name}」是连续加载链（continuesFrom=${table.table.continuesFrom}）：` +
+          'chain 结果的端力含累计荷载，而模型只保存本步增量荷载，无法重建跨内弯矩。',
+      }
+    }
+    const forces = endForcesOf(segment.elementId, sourceResult)
+    if (!forces.ok) return { ok: false, reason: `${label}（分项工况「${source.name}」）${forces.reason}` }
+    const load = spanLoadOfElement(model, coords, table.table, segment)
+    if (!load.ok) return { ok: false, reason: `组合「${entry.name}」${load.reason}` }
+    if (!isZeroSpanLoad(load.load)) {
+      const arms = rigidArmProblem(model, segment)
+      if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
+    }
+    const cubics = internalMomentCubics(
+      forces.forces,
+      load.load,
+      segment.elementLength,
+      label,
+      table.table.secondOrder,
+    )
+    if (!cubics.ok) return { ok: false, reason: cubics.reason }
+    spanLoad = spanLoad || !isZeroSpanLoad(load.load)
+    selfWeight = selfWeight || load.selfWeight
+    contributions.push({ factor: source.factor, my: cubics.my, mz: cubics.mz })
+  }
+
+  if (contributions.length === 0) {
+    return { ok: false, reason: `组合「${entry.name}」没有任何分项工况：无法重建跨内弯矩。` }
+  }
+
+  if (combination.kind === 'envelope') {
+    // |envelope(x)| = maxᵢ |fᵢ·Mᵢ(x)| ⇒ 对 x 取最大 = maxᵢ |fᵢ|·maxₓ|Mᵢ|。
+    const envelopeExtreme = (pick: (contribution: { readonly my: MomentCubic; readonly mz: MomentCubic }) => MomentCubic): MomentExtreme => {
+      let best: MomentExtreme = { abs: -1, at: 0 }
+      for (const contribution of contributions) {
+        const extreme = cubicExtremeAbs(pick(contribution), segment.elementLength)
+        const scaled = Math.abs(contribution.factor) * extreme.abs
+        if (scaled > best.abs) best = { abs: scaled, at: extreme.at }
+      }
+      return best
+    }
+    return {
+      ok: true,
+      value: {
+        my: envelopeExtreme((contribution) => contribution.my),
+        mz: envelopeExtreme((contribution) => contribution.mz),
+        source: 'combination',
+        spanLoad,
+        selfWeight,
+      },
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      my: absoluteAddExtremeAbs(
+        contributions.map((contribution) => ({ cubic: contribution.my, weight: Math.abs(contribution.factor) })),
+        segment.elementLength,
+      ),
+      mz: absoluteAddExtremeAbs(
+        contributions.map((contribution) => ({ cubic: contribution.mz, weight: Math.abs(contribution.factor) })),
+        segment.elementLength,
+      ),
+      source: 'combination',
+      spanLoad,
+      selfWeight,
+    },
+  }
+}
+
+/** 单工况（或元数据缺失但可证明跨内无荷载的组合结果）的弯矩极值。 */
+function singleSourceMoments(
+  segment: BendingSegment,
+  caseName: string,
+  caseResult: CaseResult,
+  model: AnalysisModel,
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  tableOf: (name: string) => CaseLoadTableResult,
+  label: string,
+): SegmentMomentOutcome {
+  const forces = endForcesOf(segment.elementId, caseResult)
+  if (!forces.ok) return { ok: false, reason: `${label} ${forces.reason}` }
+  const table = tableOf(caseName)
+  if (!table.ok) return { ok: false, reason: `${label} ${table.reason}` }
+  if (table.table.continuesFrom !== undefined) {
+    return {
+      ok: false,
+      reason:
+        `${label} 的工况「${caseName}」是连续加载链（continuesFrom=${table.table.continuesFrom}）：` +
+        '结果端力对应累计荷载，而模型只保存本步增量荷载，无法重建跨内弯矩（不会退化成只读两端）。',
+    }
+  }
+  const load = spanLoadOfElement(model, coords, table.table, segment)
+  if (!load.ok) return { ok: false, reason: `${label} ${load.reason}` }
+  if (!isZeroSpanLoad(load.load)) {
+    const arms = rigidArmProblem(model, segment)
+    if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
+  }
+  const cubics = internalMomentCubics(
+    forces.forces,
+    load.load,
+    segment.elementLength,
+    label,
+    table.table.secondOrder,
+  )
+  if (!cubics.ok) return { ok: false, reason: cubics.reason }
+  return {
+    ok: true,
+    value: {
+      my: cubicExtremeAbs(cubics.my, segment.elementLength),
+      mz: cubicExtremeAbs(cubics.mz, segment.elementLength),
+      source: forces.source,
+      spanLoad: !isZeroSpanLoad(load.load),
+      selfWeight: load.selfWeight,
+    },
+  }
+}
+
 /**
  * 一个工况/组合下的**沿杆长内力包络**：
  *
- * 1. 每段取两端 |M| 的较大者（端弯矩已由 `endMomentsOf` 校验为有限数）；
+ * 1. 每段取沿杆长（含跨内）|M| 的解析极值；
  * 2. 每段按自己的 `W·f` 算两个方向的利用率，取大的作为该段利用率；
  * 3. 利用率最大的段 = 控制段（并列时取靠 i 端的一段，保证输出稳定）。
  *
- * 任一段读不到端力就整条工况 `skipped`：包络缺一段就不是完整包络，不能拿剩下的
- * 段冒充"最大值"。
+ * 任一段读不到端力 / 荷载或重建对不上就整条工况 `skipped`：包络缺一段就不是
+ * 完整包络，不能拿剩下的段冒充"最大值"，更不能退回"只读两端"。
  */
 function segmentEnvelope(
   segments: readonly BendingSegment[],
-  caseResult: CaseResult,
+  entry: CheckCaseEntry,
+  model: AnalysisModel,
+  result: CheckContext['result'],
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  tableOf: (name: string) => CaseLoadTableResult,
 ): SegmentEnvelopeResult {
   const demands: SegmentDemand[] = []
   for (const [index, segment] of segments.entries()) {
-    const moments = endMomentsOf(segment.elementId, caseResult)
-    if (!moments.ok) {
+    const outcome = segmentMomentOutcome(segment, entry, model, coords, result, tableOf)
+    if (!outcome.ok) {
+      return { ok: false, reason: `沿杆长包络需要每一段都有可信的跨内弯矩：${outcome.reason}` }
+    }
+    const { my, mz } = outcome.value
+    if (!Number.isFinite(my.abs) || !Number.isFinite(mz.abs)) {
       return {
         ok: false,
-        reason: `沿杆长包络需要每一段都有端力：构件第 ${index + 1} 段（单元 ${segment.elementId}）${moments.reason}`,
+        reason: `构件第 ${index + 1} 段（单元 ${segment.elementId}）的弯矩极值含 NaN / Infinity，无法判定；不能把非有限数比较成通过或不通过。`,
       }
     }
-    const momentMy = Math.max(Math.abs(moments.moments.myI), Math.abs(moments.moments.myJ))
-    const momentMz = Math.max(Math.abs(moments.moments.mzI), Math.abs(moments.moments.mzJ))
-    if (!Number.isFinite(momentMy) || !Number.isFinite(momentMz)) {
-      return {
-        ok: false,
-        reason: `构件第 ${index + 1} 段（单元 ${segment.elementId}）端力含 NaN / Infinity，无法判定；不能把非有限数比较成通过或不通过。`,
-      }
-    }
-    const ratioMy = momentMy / segment.capacity.my
-    const ratioMz = momentMz / segment.capacity.mz
+    const ratioMy = my.abs / segment.capacity.my
+    const ratioMz = mz.abs / segment.capacity.mz
     if (!Number.isFinite(ratioMy) || !Number.isFinite(ratioMz)) {
       return {
         ok: false,
@@ -1349,15 +2291,19 @@ function segmentEnvelope(
       }
     }
     const governingMy = ratioMy >= ratioMz
+    const governing = governingMy ? my : mz
     demands.push({
       index,
-      momentMy,
-      momentMz,
+      momentMy: my.abs,
+      momentMz: mz.abs,
       ratioMy,
       ratioMz,
       ratio: governingMy ? ratioMy : ratioMz,
       governingAxis: governingMy ? 'my' : 'mz',
-      source: moments.source,
+      source: outcome.value.source,
+      localAt: segment.elementLength > 0 ? governing.at / segment.elementLength : 0,
+      spanLoad: outcome.value.spanLoad,
+      selfWeight: outcome.value.selfWeight,
     })
   }
 
@@ -1376,6 +2322,103 @@ function segmentEnvelope(
   return { ok: true, demands, controlIndex }
 }
 
+/**
+ * "两端释放 ry+rz 的构件是否真的只在受轴力"。
+ *
+ * 判据是**跨内有没有横向分布荷载**（含自重横向分量），而不是只看释放：
+ * 两端铰接的简支梁正是这个释放形状，跨中弯矩可以达到 qL²/8，只读两端就会
+ * 得到 0 弯矩而错误"通过"。没有工况表 / 读不出荷载时保守地说"可能有"，
+ * 让逐工况路径显式 skipped（而不是静默把整根构件跳过）。
+ */
+function memberCarriesSpanBending(
+  ctx: CheckContext,
+  segments: readonly BendingSegment[],
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  tableOf: (name: string) => CaseLoadTableResult,
+): boolean {
+  const model = ctx.model
+  const rawCases: unknown = model.cases
+  if (!Array.isArray(rawCases)) return false
+  for (const rawCase of rawCases) {
+    if (!isRecord(rawCase) || typeof rawCase['name'] !== 'string') continue
+    const table = tableOf(rawCase['name'])
+    if (!table.ok) return true
+    for (const segment of segments) {
+      const load = spanLoadOfElement(model, coords, table.table, segment)
+      if (!load.ok) return true
+      if (!isZeroSpanLoad(load.load)) return true
+    }
+  }
+  return false
+}
+
+/** 模型里是否有任何跨内分布荷载（`elementLoads`）或自重；读不出来时按"有"处理。 */
+function modelHasSpanLoad(model: AnalysisModel): boolean {
+  const rawCases: unknown = model.cases
+  if (!Array.isArray(rawCases)) return true
+  for (const rawCase of rawCases) {
+    if (!isRecord(rawCase) || typeof rawCase['name'] !== 'string') return true
+    const table = caseLoadTable(model, rawCase['name'])
+    if (!table.ok) return true
+    if (table.table.gravity !== 0) return true
+    for (const load of table.table.spanLoads.values()) {
+      if (!isZeroSpanLoad(load)) return true
+    }
+  }
+  return false
+}
+
+/** 模型里是否有二阶 / 几何非线性工况；读不出来时按"有"处理。 */
+function modelHasSecondOrderCase(
+  model: AnalysisModel,
+  tableOf: (name: string) => CaseLoadTableResult,
+): boolean {
+  const rawCases: unknown = model.cases
+  if (!Array.isArray(rawCases)) return true
+  for (const rawCase of rawCases) {
+    if (!isRecord(rawCase) || typeof rawCase['name'] !== 'string') return true
+    const table = tableOf(rawCase['name'])
+    if (!table.ok) return true
+    if (table.table.secondOrder) return true
+  }
+  return false
+}
+
+/** 在 `AnalysisModel.combinations` 里按名字取组合定义。 */
+function combinationOf(model: AnalysisModel, name: string): DocumentLoadCombination | undefined {
+  const combinations: unknown = model.combinations
+  if (!Array.isArray(combinations)) return undefined
+  for (const candidate of combinations) {
+    if (isRecord(candidate) && candidate['name'] === name) {
+      return candidate as unknown as DocumentLoadCombination
+    }
+  }
+  return undefined
+}
+
+type FactorEntry = { readonly name: string; readonly factor: number }
+type FactorsResult =
+  | { readonly ok: true; readonly value: readonly FactorEntry[] }
+  | { readonly ok: false; readonly reason: string }
+
+/** 组合的分项系数（名字 → 系数）；畸形输入返回可读原因，不抛异常。 */
+function combinationFactors(combination: DocumentLoadCombination): FactorsResult {
+  const rawFactors: unknown = combination.factors
+  if (!isRecord(rawFactors)) {
+    return { ok: false, reason: `的 factors 不是对象（${describeValue(rawFactors)}）：无法确定分项系数。` }
+  }
+  const entries: FactorEntry[] = []
+  for (const [name, rawFactor] of Object.entries(rawFactors)) {
+    if (name === '') return { ok: false, reason: ' 的 factors 含空工况名。' }
+    if (typeof rawFactor !== 'number' || !Number.isFinite(rawFactor)) {
+      return { ok: false, reason: ` 的分项「${name}」系数 ${describeValue(rawFactor)} 不是有限数值。` }
+    }
+    entries.push({ name, factor: rawFactor })
+  }
+  if (entries.length === 0) return { ok: false, reason: ' 没有任何分项工况。' }
+  return { ok: true, value: entries }
+}
+
 /** 斜主轴截面跳过的统一原因（单轴 |M|/(W·f) 会漏掉 Iyz 耦合）。 */
 function obliquePrincipalAngleReason(section: SectionDef, principalAngle: number): string {
   return (
@@ -1387,27 +2430,37 @@ function obliquePrincipalAngleReason(section: SectionDef, principalAngle: number
 
 /* ───────────────────────── 端力读取 ───────────────────────── */
 
-interface EndMoments {
+/**
+ * 12 元组端力里判据用到的分量（口径抄 `stress.ts`）。
+ *
+ * `my/mz` 是**截面内力矩**（i 端取负、j 端取正）；`vyI/vzI` 是 i 端
+ * "节点作用在单元上的力"的局部 y/z 分量，跨内弯矩重建要用它（`M(x)` 的
+ * 一次项来自端剪力，见 {@link internalMomentCubics}）。
+ */
+interface FrameEndForces {
   /** i 端绕局部 y 的弯矩（N·m，符号按 stress.ts 的截面内力矩口径）。 */
   readonly myI: number
   readonly myJ: number
   readonly mzI: number
   readonly mzJ: number
+  /** i 端局部剪力 V_y / V_z（N，节点作用在单元上）。 */
+  readonly vyI: number
+  readonly vzI: number
 }
 
-type EndMomentResult =
-  | { readonly ok: true; readonly moments: EndMoments; readonly source: 'localEndForces' | 'globalEndForces' }
+type EndForceResult =
+  | { readonly ok: true; readonly forces: FrameEndForces; readonly source: 'localEndForces' | 'globalEndForces' }
   | { readonly ok: false; readonly reason: string }
 
 /**
- * 读某单元在某工况下的两端局部弯矩。
+ * 读某单元在某工况下的两端局部端力（弯矩 + i 端剪力）。
  *
  * 两张端力表都要看：线性结果在 `localEndForces`，非线性参考工况在
  * `globalEndForces`（集中塑性铰的段 `bases[i] = 'local'`，与线性同口径）。
  * **不假设整表都是局部**：逐段读 `bases`/`types`，遇到全局分量显式拒绝
  * （用未变形的局部轴解释共旋单元的全局节点力矩会得到错误内力）。
  */
-function endMomentsOf(elementId: number, caseResult: CaseResult): EndMomentResult {
+function endForcesOf(elementId: number, caseResult: CaseResult): EndForceResult {
   const reasons: string[] = []
   for (const [source, table] of [
     ['localEndForces', caseResult.localEndForces],
@@ -1443,23 +2496,28 @@ function endMomentsOf(elementId: number, caseResult: CaseResult): EndMomentResul
     // 段长已校验为 12，start + 11 在 values 内；用 ?? NaN 让越界变成显式的"不可用"
     // 而不是 undefined 参与算术（NaN 会被下面的有限性检查拦住）。
     const value = (offset: number): number => table.values[start + offset] ?? Number.NaN
-    // 与 stress.ts 同口径：截面内力矩 i 端取负、j 端取正。
-    const moments: EndMoments = {
+    // 与 stress.ts 同口径：截面内力矩 i 端取负、j 端取正；剪力保留
+    // "节点作用在单元上"的原始符号（重建公式按左段平衡推导，见下方）。
+    const forces: FrameEndForces = {
       myI: -value(4),
       myJ: value(10),
       mzI: -value(5),
       mzJ: value(11),
+      vyI: value(1),
+      vzI: value(2),
     }
     if (
-      !Number.isFinite(moments.myI) ||
-      !Number.isFinite(moments.myJ) ||
-      !Number.isFinite(moments.mzI) ||
-      !Number.isFinite(moments.mzJ)
+      !Number.isFinite(forces.myI) ||
+      !Number.isFinite(forces.myJ) ||
+      !Number.isFinite(forces.mzI) ||
+      !Number.isFinite(forces.mzJ) ||
+      !Number.isFinite(forces.vyI) ||
+      !Number.isFinite(forces.vzI)
     ) {
-      reasons.push(`${source} 里单元 ${elementId} 的弯矩含 NaN / Infinity，无法判定。`)
+      reasons.push(`${source} 里单元 ${elementId} 的端力含 NaN / Infinity，无法判定。`)
       continue
     }
-    return { ok: true, moments, source }
+    return { ok: true, forces, source }
   }
 
   return {
@@ -1687,22 +2745,34 @@ function nodeCoordinates(model: AnalysisModel): ReadonlyMap<number, readonly [nu
   return coords
 }
 
-function caseEntries(result: CheckContext['result']): readonly (readonly [string, CaseResult])[] {
+/** 一个待验算的结果条目：单工况或组合（两者对验算同权）。 */
+interface CheckCaseEntry {
+  readonly name: string
+  readonly kind: 'case' | 'combination'
+  readonly result: CaseResult
+}
+
+function caseEntries(result: CheckContext['result']): readonly CheckCaseEntry[] {
   // v4 的结果分成两张表（ADR-0024 §2）：`cases` 是按 kind 判别的工况结果，
   // `combinations` 是组合结果。判据只读静力类端力；组合对验算与工况同权，
   // 必须合并回来——否则"逐工况 + 组合"会静默少掉组合那一半。
-  const entries: [string, CaseResult][] = []
+  //
+  // 保留 kind：工况的分布荷载在 `model.cases`，组合的分项系数在
+  // `model.combinations`，两者重建跨内弯矩的路径不同（见 segmentMomentOutcome）。
+  const entries: CheckCaseEntry[] = []
   const cases: unknown = result.cases
   if (isRecord(cases)) {
     for (const [name, outcome] of Object.entries(cases)) {
       const staticResult = staticResultOf(outcome as CaseOutcome)
-      if (staticResult !== undefined) entries.push([name, staticResult])
+      if (staticResult !== undefined) entries.push({ name, kind: 'case', result: staticResult })
     }
   }
   const combinations: unknown = result.combinations
   if (isRecord(combinations)) {
     for (const [name, combination] of Object.entries(combinations)) {
-      if (isRecord(combination)) entries.push([name, combination as unknown as CaseResult])
+      if (isRecord(combination)) {
+        entries.push({ name, kind: 'combination', result: combination as unknown as CaseResult })
+      }
     }
   }
   return entries

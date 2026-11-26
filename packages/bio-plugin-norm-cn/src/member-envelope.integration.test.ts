@@ -136,8 +136,10 @@ function envelopeSolver(captured: { model?: AnalysisModel }): StructSolverServic
       )
       const result: CaseResult = { localEndForces: endForcesFor(entries) }
       const cases: Record<string, CaseOutcome> = {}
-      for (const name of Object.keys(model.cases ?? {})) {
-        cases[name] = { kind: 'static', result }
+      // `model.cases` 是数组：必须按 `name` 取工况名（用 Object.keys 会得到
+      // 下标 "0"/"1"，结果名与 `model.cases` 对不上，判据就拿不到该工况的荷载）。
+      for (const loadCase of model.cases ?? []) {
+        cases[loadCase.name] = { kind: 'static', result }
       }
       return {
         cases,
