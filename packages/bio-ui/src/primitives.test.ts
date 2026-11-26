@@ -503,6 +503,41 @@ test('Field：换控件时清掉旧控件的 aria-describedby，label 指向新�
   assert.equal(second.parentNode, stub(field.controlSlot))
 })
 
+test('Field：control 是 TextInput 容器时，label/描述落到内部 input', (t) => {
+  const harness = createHarness(t)
+  const text = TextInput({ placeholder: '名称' }, harness.options)
+  const field = Field(
+    { label: '名称', hint: '说明', control: text.element },
+    harness.options,
+  )
+  const root = stub(field.element)
+  const label = byClassOne(root, 'bio-ui-field-label')
+  const input = stub(text.input)
+  const hint = byClassOne(root, 'bio-ui-field-hint')
+
+  assert.ok(label !== undefined && hint !== undefined)
+  assert.equal(input.id, label.getAttribute('for'), 'label for 指向内部 input，而不是外层容器')
+  assert.equal(input.getAttribute('aria-describedby'), hint.id)
+  assert.equal(
+    stub(text.element).getAttribute('aria-describedby'),
+    null,
+    'aria-describedby 不应落在外层 div 上',
+  )
+})
+
+test('className：附加类生效，但不能从 className 注入/删除 bio-ui 结构类', (t) => {
+  const harness = createHarness(t)
+  const button = Button({ label: 'x', className: 'demo-extra' }, harness.options)
+  const root = stub(button.element)
+  assert.ok(hasClass(root, 'demo-extra'))
+
+  button.update({ className: 'bio-ui-btn demo-next' })
+  assert.ok(hasClass(root, 'bio-ui-btn'), '结构类不能被 className 删掉')
+  assert.ok(hasClass(root, 'demo-next'))
+  assert.ok(!hasClass(root, 'demo-extra'))
+  assert.ok(!hasClass(root, 'bio-ui-btn--primary'), '变体只能通过 variant 改')
+})
+
 test('Field：没有 id 的控件自动生成 id，保证 label 关联', (t) => {
   const harness = createHarness(t)
   const input = harness.doc.createElement('input')

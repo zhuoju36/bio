@@ -102,6 +102,26 @@ function toNodeList(
   return [value as HTMLElement]
 }
 
+/**
+ * 找控件里真正的**可关联元素**（`<input>` / `<select>` / `<textarea>`）。
+ *
+ * `Field` 的 `control` 可能是 `TextInput`/`Checkbox` 这类组合容器：label 的
+ * `for` 与 `aria-describedby` 必须落到里面的原生控件上，指向外面那层 div
+ * 既不会让点击聚焦，也不会被屏幕阅读器读出描述。这里用递归遍历而不是
+ * `querySelector`：Node 测试的替身文档没有选择器，而且组件树很浅，手写
+ * 遍历更符合"原语只依赖最小 DOM"的约定。
+ */
+function findLabelable(node: HTMLElement): HTMLElement | null {
+  const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : ''
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return node
+  for (const child of [...node.childNodes]) {
+    if (child.nodeType !== 1) continue
+    const hit = findLabelable(child as unknown as HTMLElement)
+    if (hit !== null) return hit
+  }
+  return null
+}
+
 /** 替换容器全部子节点（不重建容器本身）。 */
 function setNodes(
   container: HTMLElement,
@@ -115,8 +135,18 @@ function splitClasses(value: string): string[] {
   return value.split(/\s+/).filter((token) => token !== '')
 }
 
+/**
+ * `className` 只接收调用方自己的类名。
+ *
+ * 过滤掉 `bio-ui-*`：那些是原语的结构/变体类，若允许从 className 注入，
+ * `update({ className: '' })` 会把结构类一起删掉。要改变体请用 `variant`。
+ */
+function extraClassTokens(value: string): string[] {
+  return splitClasses(value).filter((token) => !token.startsWith('bio-ui-'))
+}
+
 function addExtraClasses(element: HTMLElement, value: string): void {
-  const tokens = splitClasses(value)
+  const tokens = extraClassTokens(value)
   if (tokens.length > 0) element.classList.add(...tokens)
 }
 
@@ -129,7 +159,7 @@ function addExtraClasses(element: HTMLElement, value: string): void {
 function setExtraClasses(element: HTMLElement, previous: string, next: string): string {
   if (previous === next) return next
   const current = new Set(splitClasses(element.className))
-  for (const token of splitClasses(previous)) {
+  for (const token of extraClassTokens(previous)) {
     if (!current.has(token)) continue
     element.classList.remove(token)
   }
@@ -422,6 +452,10 @@ export function IconButton(
   return {
     element: core.element,
     update(patch: IconButtonUpdate): void {
+      // 先校验再应用：空 ariaLabel 是编程错误，不能留下"改了一半"的状态。
+      if (patch.ariaLabel !== undefined && patch.ariaLabel.trim() === '') {
+        throw new TypeError('IconButton: ariaLabel 不能为空（无文字按钮需要可读名称）')
+      }
       core.update({
         ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
         ...(patch.variant !== undefined ? { variant: patch.variant } : {}),
@@ -435,9 +469,6 @@ export function IconButton(
       })
 
       if (patch.ariaLabel !== undefined) {
-        if (patch.ariaLabel.trim() === '') {
-          throw new TypeError('IconButton: ariaLabel 不能为空（无文字按钮需要可读名称）')
-        }
         core.element.setAttribute('aria-label', patch.ariaLabel)
       }
     },
@@ -547,7 +578,15 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
   }
 
   const syncAssociation = (): void => {
-    const first = state.controls[0] ?? null
+    // 描述与 label for 都落到控件内部的原生元素上（TextInput 的 input、
+    // Checkbox 的 input）；组合容器本身只负责布局。
+    const targets: HTMLElement[] = []
+    for (const control of state.controls) {
+      const target = findLabelable(control)
+      if (target !== null && !targets.includes(target)) targets.push(target)
+    }
+
+    const first = targets[0] ?? null
     let forId = state.htmlFor
     if (forId === '' && first !== null) {
       if (first.id === '') first.id = nextId('bio-ui-field-control')
@@ -558,7 +597,7 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
 
     // 换控件时先清旧引用，避免 aria-describedby 指向本字段但控件已挪走。
     for (const control of described) control.removeAttribute('aria-describedby')
-    described = state.controls
+    described = targets
 
     const ids: string[] = []
     if (!hintElement.hidden) ids.push(hintElement.id)
@@ -1653,7 +1692,8 @@ export function FormRow(
     hintElement.textContent = state.hint ?? ''
     element.classList.toggle('is-disabled', state.disabled)
 
-    const first = state.controls[0] ?? null
+    const firstControl = state.controls[0] ?? null
+    const first = firstControl === null ? null : findLabelable(firstControl)
     let forId = state.htmlFor
     if (forId === '' && first !== null) {
       if (first.id === '') first.id = nextId('bio-ui-form-control')
