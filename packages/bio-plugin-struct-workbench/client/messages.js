@@ -373,6 +373,7 @@ export const workbenchMessages = {
     'workbench.tree.stage-participate': '当前 {count} 根构件都参与',
     'workbench.tree.stage-label': '阶段 {index} · {name}',
     'workbench.tree.stage-activates': '{count} 根新增构件',
+    'workbench.tree.stage-group-problem': '{count} 根新增构件（{problems} 项编组无法展开）',
     'workbench.tree.stage-count': '{count} 个阶段',
     'workbench.tree.stage-active': '{active} / {total} 激活',
     'workbench.tree.rigid-diaphragm': '刚性楼面假定',
@@ -1372,8 +1373,17 @@ export const workbenchMessages = {
     'workbench.case.stage.empty': "施工阶段序列不能为空：至少需要一个阶段。",
     'workbench.case.stage.json': "施工阶段序列不是合法 JSON：{error}",
     'workbench.case.stage.shape': "施工阶段序列必须是非空数组（每个阶段至少要有 name）。",
-    'workbench.case.stage.object': "第 {index} 个阶段必须是对象（{ name, activates?, deactivates?, loads? }）。",
+    'workbench.case.stage.object': "第 {index} 个阶段必须是对象（{ name, activates?, deactivates?, activateGroups?, deactivateGroups?, loads? }）。",
     'workbench.case.stage.name': "第 {index} 个阶段的 name 必须是非空字符串。",
+    'workbench.case.stage.groups-malformed': "第 {index} 个阶段的 {field} 必须是显式编组 id 数组。",
+    'workbench.case.stage.group-id-invalid': "第 {index} 个阶段的 {field} 含非法编组 id {value}：必须是正整数（通用编组的 id）。",
+    'workbench.case.stage.group-missing': "第 {index} 个阶段的 {field} 引用了不存在的显式编组 {group}；请先在「编组」里建组，或删掉这一项。",
+    'workbench.case.stage.group-not-explicit': "第 {index} 个阶段的 {field} 引用了编组 {group}（{name}），但它的 membership={membership}（缺省 = resolved，成员由特化规则派生）。施工阶段按组只接受 membership: explicit 的通用编组：特化分组的归属是派生规则（ADR-0035），不能当显式集合。",
+    'workbench.case.stage.group-empty': "第 {index} 个阶段的 {field} 引用了编组 {group}（{name}），但该组没有成员：空组展开成空集，阶段会静默少激活 / 少拆除一批构件。请先给该组加构件。",
+    'workbench.case.stage.group-non-2node': "第 {index} 个阶段的 {field} 引用编组 {group}（{name}），展开后含 {members} 等非 2 节点单元；施工阶段只支持 2 节点杆系单元（框架 / 索），壳 / 实体阶段化属于 P5.2。请改组分步只覆盖杆件，或改用一次成型。",
+    'workbench.case.stage.member-both': "第 {index} 个阶段同时激活与拆除了构件 {members}：同一阶段内的激活 / 拆除没有先后顺序，同一构件不能既装又拆。请拆成两个阶段。",
+    'workbench.case.stage.members-malformed': "第 {index} 个阶段的 {field} 必须是构件 id 数组。",
+    'workbench.case.stage.member-id-invalid': "第 {index} 个阶段的 {field} 含非法构件 id {value}：必须是正整数（文档层构件 id）。",
     'workbench.case.name.empty': "工况名称不能为空：工况名是结果、组合与依赖图的键。",
     'workbench.case.name.duplicate': "工况 {name} 已存在：v4 的工况按名字识别，名字必须唯一。请换一个名字。",
     'workbench.case.type.unknown-error': "工况类型 {type} 不被本程序识别。",
@@ -1467,8 +1477,11 @@ export const workbenchMessages = {
     'workbench.case.dialog.interpolation': "插值方式",
     'workbench.case.dialog.spectrum-points': "谱点列（每行：周期 谱值；周期严格升序）",
     'workbench.case.dialog.spectrum-note': "本平台只认「点列 + 插值 + 量纲」，不内置规范谱；规范谱由规范插件生成后导入。",
-    'workbench.case.dialog.stages': "阶段序列（JSON：每个阶段 { name, activates?, deactivates?, loads? }，数组顺序 = 施工顺序）",
-    'workbench.case.dialog.stages-note': "阶段只写**增量**：activates = 本阶段新增激活的构件 id，loads = 本阶段新增荷载样式。",
+    'workbench.case.dialog.stages': "阶段序列（JSON：每个阶段 { name, activates?, deactivates?, activateGroups?, deactivateGroups?, loads? }，数组顺序 = 施工顺序）",
+    'workbench.case.dialog.stages-note': "阶段只写**增量**：activates / activateGroups = 本阶段新增激活的构件 id / 显式编组 id，deactivates / deactivateGroups = 本阶段拆除的构件 / 显式编组，loads = 本阶段新增荷载样式。编组展开在派生期完成，文档里不存展开结果。",
+    'workbench.case.dialog.stages-groups': "可用显式编组（id · 名称 · 成员数）：{list}",
+    'workbench.case.dialog.stages-groups-empty': "当前文档没有显式编组；要按组激活，请先在「编组」里建一个成员非空的显式编组（activateGroups / deactivateGroups 只接受 membership: explicit 的组）。",
+    'workbench.case.dialog.stages-group-item': "{id} · {name} · {count} 根",
     'workbench.case.dialog.not-implemented': "该类型尚未实现，不能设置参数。",
     'workbench.case.dialog.inherit-note': "继承时本工况荷载是**增量**：位移 / 应力 / 内力 / 非线性历史从前置工况末态继续。",
     'workbench.case.dialog.save-failed': "保存失败，但服务端没有给出原因。",
@@ -2084,6 +2097,7 @@ export const workbenchMessages = {
     'workbench.tree.stage-participate': 'All {count} members participate', // needs-review
     'workbench.tree.stage-label': 'Stage {index} · {name}', // needs-review
     'workbench.tree.stage-activates': '{count} newly activated members', // needs-review
+    'workbench.tree.stage-group-problem': '{count} newly activated members ({problems} groups cannot be expanded)', // needs-review
     'workbench.tree.stage-count': '{count} stages', // needs-review
     'workbench.tree.stage-active': '{active} / {total} active', // needs-review
     'workbench.tree.rigid-diaphragm': 'Rigid diaphragm', // needs-review
@@ -3059,8 +3073,17 @@ export const workbenchMessages = {
     'workbench.case.stage.empty': "The construction-stage sequence cannot be empty: at least one stage is required.", // needs-review
     'workbench.case.stage.json': "The construction-stage sequence is not valid JSON: {error}", // needs-review
     'workbench.case.stage.shape': "The construction-stage sequence must be a non-empty array (each stage needs at least a name).", // needs-review
-    'workbench.case.stage.object': "Stage {index} must be an object ({ name, activates?, deactivates?, loads? }).", // needs-review
+    'workbench.case.stage.object': "Stage {index} must be an object ({ name, activates?, deactivates?, activateGroups?, deactivateGroups?, loads? }).", // needs-review
     'workbench.case.stage.name': "The name of stage {index} must be a non-empty string.", // needs-review
+    'workbench.case.stage.groups-malformed': "The {field} of stage {index} must be an array of explicit group ids.", // needs-review
+    'workbench.case.stage.group-id-invalid': "The {field} of stage {index} contains an invalid group id {value}: a positive integer (the id of a general group) is required.", // needs-review
+    'workbench.case.stage.group-missing': "The {field} of stage {index} references a nonexistent explicit group {group}; create the group first, or remove this entry.", // needs-review
+    'workbench.case.stage.group-not-explicit': "The {field} of stage {index} references group {group} ({name}), but its membership={membership} (default resolved: membership is derived by specialization rules). Staged construction by group accepts only membership: explicit general groups; the membership of a specialization group is a derivation rule (ADR-0035) and cannot serve as an explicit set.", // needs-review
+    'workbench.case.stage.group-empty': "The {field} of stage {index} references group {group} ({name}), but the group has no members: an empty group expands to an empty set and the stage would silently activate / deactivate nothing. Add members to the group first.", // needs-review
+    'workbench.case.stage.group-non-2node': "The {field} of stage {index} references group {group} ({name}), which expands to non two-node elements such as {members}. Staged construction supports only two-node bar elements (frame / cable); shell / solid staging belongs to P5.2. Split the groups so each stage covers only bars, or use single-pass analysis.", // needs-review
+    'workbench.case.stage.member-both': "Stage {index} both activates and deactivates members {members}: activation and deactivation within one stage have no ordering, so a member cannot be both installed and removed. Split it into two stages.", // needs-review
+    'workbench.case.stage.members-malformed': "The {field} of stage {index} must be an array of member ids.", // needs-review
+    'workbench.case.stage.member-id-invalid': "The {field} of stage {index} contains an invalid member id {value}: a positive integer (document member id) is required.", // needs-review
     'workbench.case.name.empty': "The case name cannot be empty: it is the key for results, combinations and the dependency graph.", // needs-review
     'workbench.case.name.duplicate': "Case {name} already exists: v4 identifies cases by name, so names must be unique. Choose another name.", // needs-review
     'workbench.case.type.unknown-error': "Case type {type} is not recognised by this program.", // needs-review
@@ -3154,8 +3177,11 @@ export const workbenchMessages = {
     'workbench.case.dialog.interpolation': "Interpolation", // needs-review
     'workbench.case.dialog.spectrum-points': "Spectrum points (each row: period value; periods strictly increasing)", // needs-review
     'workbench.case.dialog.spectrum-note': "This platform only understands \"point list + interpolation + dimension\" and has no built-in code spectrum; code spectra are generated by code plugins and imported.", // needs-review
-    'workbench.case.dialog.stages': "Stage sequence (JSON: each stage { name, activates?, deactivates?, loads? }, array order = construction order)", // needs-review
-    'workbench.case.dialog.stages-note': "Stages carry **increments** only: activates = member ids newly activated in this stage, loads = load patterns newly added in this stage.", // needs-review
+    'workbench.case.dialog.stages': "Stage sequence (JSON: each stage { name, activates?, deactivates?, activateGroups?, deactivateGroups?, loads? }, array order = construction order)", // needs-review
+    'workbench.case.dialog.stages-note': "Stages carry **increments** only: activates / activateGroups = member ids / explicit group ids newly activated in this stage, deactivates / deactivateGroups = members / explicit groups removed in this stage, loads = load patterns newly added in this stage. Group expansion happens during derivation; the document never stores the expanded result.", // needs-review
+    'workbench.case.dialog.stages-groups': "Available explicit groups (id · name · member count): {list}", // needs-review
+    'workbench.case.dialog.stages-groups-empty': "The current document has no explicit groups. To activate by group, create a non-empty explicit group under Groups first (activateGroups / deactivateGroups accept only membership: explicit groups).", // needs-review
+    'workbench.case.dialog.stages-group-item': "{id} · {name} · {count} members", // needs-review
     'workbench.case.dialog.not-implemented': "This type is not implemented; parameters cannot be set.", // needs-review
     'workbench.case.dialog.inherit-note': "When continuing, this case's loads are **incremental**: displacement / stress / internal forces / nonlinear history continue from the predecessor end state.", // needs-review
     'workbench.case.dialog.save-failed': "Save failed, but the server gave no reason.", // needs-review

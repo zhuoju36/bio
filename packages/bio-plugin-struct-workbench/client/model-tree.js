@@ -918,7 +918,16 @@ export function buildModelTree(view) {
       kind: 'stage',
       id: entry.id ?? 0,
       label: t('workbench.tree.stage-label', { index: entry.index + 1, name: entry.name }),
-      detail: t('workbench.tree.stage-activates', { count: entry.activates.length }),
+      // 计数用 `stages.js` 的**展开结果**（activateGroups / deactivateGroups 已
+      // 展开成构件），不是阶段 JSON 里手写的数组长度。无法展开时如实标注，
+      // 不能显示一个"看起来完整"的数字。
+      detail:
+        entry.problems.length > 0
+          ? t('workbench.tree.stage-group-problem', {
+              count: entry.activates.length,
+              problems: entry.problems.length,
+            })
+          : t('workbench.tree.stage-activates', { count: entry.activates.length }),
       selectable: entry.id !== undefined,
       selected: stage !== null && stage.id === entry.id,
     })),
