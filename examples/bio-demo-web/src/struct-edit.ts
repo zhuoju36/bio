@@ -359,7 +359,7 @@ function derivedWarningsAfter(
 
 /* ───────────────────── 构件：解析 / 端点复用 / 请求 ───────────────────── */
 
-/** 一个可复用的控制点（构件端点 / 板墙角点 / 孤立节点）。 */
+/** 一个可复用的控制点（构件端点 / 面角点 / 孤立节点）。 */
 interface ControlPoint {
   readonly point: Point3
   readonly label: string
@@ -806,7 +806,8 @@ function parseMemberDefinition(
       issue(
         'member-kind-invalid',
         `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-          '支撑 / 板 / 墙不在点画构件端点里：支撑与桁架需要只受轴力的单元，板墙要四角点。',
+          '点画只能造一维构件（框架）：面需要四个角点与面刚度、体块的几何等 P5；' +
+          '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
         'member.kind',
       ),
     )
@@ -921,8 +922,8 @@ function parseMemberDefinition(
     typeof kind === 'string' && (DRAWABLE_MEMBER_KINDS as readonly string[]).includes(kind)
       ? (kind as MemberKind)
       : undefined
-  // beta / offsets 只对杆件有意义；create 的合法种类里没有板 / 墙，但这里仍把
-  // validKind 传进去——校验器对"板/墙 + 这些字段"的那条规则必须只有一处口径。
+  // beta / offsets 只对杆件有意义；create 的合法种类里没有面 / 体块，但这里仍把
+  // validKind 传进去——校验器对"面 / 体块 + 这些字段"的那条规则必须只有一处口径。
   const betaField = parseBetaField(raw, undefined, validKind, issues)
   const offsetsField = parseOffsetsField(raw, undefined, validKind, issues)
   const releasesField = parseReleasesField(raw, undefined, validKind, issues)
@@ -1004,7 +1005,8 @@ function parseMemberUpdate(
         issue(
           'member-kind-invalid',
           `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-            '支撑 / 板 / 墙不在点画构件端点里：支撑与桁架需要只受轴力的单元，板墙要四角点。',
+            '点画只能造一维构件（框架）：面需要四个角点与面刚度、体块的几何等 P5；' +
+            '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
           'member.kind',
         ),
       )

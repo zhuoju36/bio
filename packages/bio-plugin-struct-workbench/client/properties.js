@@ -1928,7 +1928,8 @@ const SURFACE_BEHAVIOR_ROW_STYLE = 'display:flex;align-items:center;gap:6px;flex
 const SURFACE_BEHAVIOR_STATUS_STYLE =
   'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
 const SURFACE_BEHAVIOR_NOTICE_STYLE =
-  'margin:4px 0 0;color:#e0b06a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+  'margin:4px 0 0;color:#e0b06a;font-size:11px;line-height:1.5;white-space:pre-wrap;' +
+  'word-break:break-word'
 
 /** 面行为区块：下拉 + 应用 + 行内状态 + "能不能算"的真实说明。 */
 export function renderSurfaceBehaviorEditor(edit, view) {
@@ -2353,13 +2354,14 @@ export function buildProperties(view) {
       )
     }
 
+    // 紧凑形态的高频项：类型必须第一眼可见（术语 P2 的验收点）；细分段数 /
+    // 面行为各有独立编辑区块，不再重复占一行。
     const highLabels = [
+      t('workbench.kind'),
       t('workbench.section'),
       t('workbench.material'),
       'β',
       t('workbench.offset'),
-      t('workbench.properties.segments'),
-      t('workbench.surfaceBehavior'),
       t('workbench.properties.implementation'),
     ]
     const highRows = highLabels

@@ -436,9 +436,10 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.no-fetch': '当前环境没有 fetch，无法保存面行为。',
     'workbench.properties.surfaceBehavior.http-error': '保存面行为失败（HTTP {status}），服务端没有给出可读原因。',
     'workbench.properties.surfaceBehavior.network-error': '保存面行为失败（网络错误）：{message}',
-    'workbench.properties.surfaceBehavior.shell': '壳（shell）：派生 shell4（Q4 膜 + MITC4 弯）。',
+    'workbench.properties.surfaceBehavior.shell':
+      '壳（shell）：派生 shell4（Q4 膜 + MITC4 弯），下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.load-only':
-      '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架。',
+      '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架，下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.not-implemented':
       '派生未实现（P4 内核）：板 / 膜单元尚未接通，下一轮求解会显式拒绝。请先用「壳」或「只导荷」。',
     'workbench.properties.surfaceBehavior.not-implemented-server': '服务端派生原文：{message}',
@@ -1633,9 +1634,10 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.no-fetch': 'No fetch in this environment; cannot save the surface behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.http-error': 'Saving the surface behaviour failed (HTTP {status}) and the server gave no readable reason.', // needs-review
     'workbench.properties.surfaceBehavior.network-error': 'Saving the surface behaviour failed (network error): {message}', // needs-review
-    'workbench.properties.surfaceBehavior.shell': 'Shell: derives shell4 (Q4 membrane + MITC4 bending).', // needs-review
+    'workbench.properties.surfaceBehavior.shell':
+      'Shell: derives shell4 (Q4 membrane + MITC4 bending); the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.load-only':
-      'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules.', // needs-review
+      'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules, and the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.not-implemented':
       'Derivation not implemented yet (P4 kernel): plate / membrane elements are not wired up, so the next solve will be rejected explicitly. Use Shell or Loads only for now.', // needs-review
     'workbench.properties.surfaceBehavior.not-implemented-server': 'Original server derivation error: {message}', // needs-review

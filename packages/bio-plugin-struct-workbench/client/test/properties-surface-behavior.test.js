@@ -116,6 +116,28 @@ test('面行为：面构件显示下拉，缺省值 shell；框架不出现编�
   assert.equal(frame.surfaceBehaviorEdit, undefined)
 })
 
+test('面行为：下拉选项带 value（原生 select 能读、能切）', () => {
+  const document = surfaceDocument()
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  const options = collectElements(root, (element) => element.tagName === 'OPTION')
+  assert.deepEqual(
+    options.map((option) => option.value),
+    ['shell', 'plate', 'membrane', 'none'],
+  )
+  assert.deepEqual(
+    options.map((option) => option.textContent),
+    [
+      t('workbench.surfaceBehavior.shell'),
+      t('workbench.surfaceBehavior.plate'),
+      t('workbench.surfaceBehavior.membrane'),
+      t('workbench.surfaceBehavior.none'),
+    ],
+  )
+})
+
 test('面行为：读取文档里的 plate / membrane / none；plate 显示未实现提示', () => {
   for (const behavior of ['plate', 'membrane']) {
     const document = surfaceDocument(behavior)
