@@ -363,7 +363,11 @@ test('提案：Enter（或应用按钮）才真正调用工具，并把结果写
   assert.equal(tools.calls.length, 1, '应用后才第一次调用变更工具')
   assert.equal(tools.calls[0].name, 'struct.update_member')
   assert.deepEqual(tools.calls[0].args, { memberId: 2, material: 'C40' })
-  assert.equal(tools.calls[0].options, undefined, '可逆变更不需要 confirmed 标志')
+  assert.deepEqual(
+    tools.calls[0].options,
+    { confirmed: true },
+    '应用提案卡就是用户确认：可逆变更必须把 confirmed 带给服务端网关（否则 403）',
+  )
   assert.match(card.className, /is-hidden/)
   assert.match(container.textContent, /struct\.update_member/)
   assert.match(container.textContent, /已把 1 个构件的材料改为 C40。/)

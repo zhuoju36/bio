@@ -50,6 +50,9 @@ import { openRequest } from './struct-open.ts'
 import {
   describeOperation,
   recordEditRequest,
+  recordHistoryEdit,
+  sameDocument,
+  stateWithHistory,
 } from './struct-history.ts'
 import { redoRequest, undoRequest } from './struct-undo.ts'
 import {
@@ -739,4 +742,66 @@ test('撤销 / 重做恢复文档时带 preserveResults：结果过期交给 inp
   const redo = redoRequest(service, session)
   assert.equal(redo.ok, true)
   assert.deepEqual(opened[1]?.options, { mode: 'editable', preserveResults: true })
+})
+
+/* ─────────────────────── 服务端锁 / 工具复用记账 ─────────────────────── */
+
+test('服务端锁：setLocked 幂等；stateWithHistory 把 locked 一起下发', () => {
+  const session = new DocumentSession()
+  assert.equal(session.locked, false)
+  assert.equal(session.setLocked(true), true)
+  assert.equal(session.locked, true)
+  assert.equal(session.setLocked(true), false, '同值重复调用不重复通知')
+  assert.equal(session.setLocked(false), true)
+  assert.equal(session.locked, false)
+
+  session.setLocked(true)
+  const state = stateWithHistory({ ok: true, profile: 'struct' }, session)
+  assert.equal(state.locked, true)
+  assert.equal(state.history.canUndo, false)
+  assert.equal(state.profile, 'struct')
+})
+
+test('sameDocument：键顺序不同仍算同一模型；值不同算不同', () => {
+  const document = buildWorkspace('portal-frame').document
+  // 场景来自 `store.updateMember`：定义字段在前、id 在最后。
+  const member = document.members[0]
+  assert.ok(member !== undefined)
+  const { id, ...definition } = member
+  const reordered = {
+    ...document,
+    members: [{ ...definition, id }, ...document.members.slice(1)],
+  }
+  assert.equal(sameDocument(document, reordered), true, '键顺序不是模型变化')
+
+  const changed = { ...document, name: `${document.name}（改）` }
+  assert.equal(sameDocument(document, changed), false)
+})
+
+test('recordHistoryEdit：成功记一步；无变化 / 抛错都不记步', () => {
+  const session = new DocumentSession()
+  let current = buildWorkspace('portal-frame').document
+  const service = { document: () => current }
+
+  const changed = recordHistoryEdit(session, service, '测试编辑', () => {
+    current = { ...current, name: `${current.name}（改）` }
+    return 'ok'
+  })
+  assert.equal(changed.recorded, true)
+  assert.equal(changed.value, 'ok')
+  assert.equal(session.historyState().undoSteps, 1)
+  assert.equal(session.historyState().undoLabel, '测试编辑')
+
+  const unchanged = recordHistoryEdit(session, service, '测试无变化', () => 'same')
+  assert.equal(unchanged.recorded, false)
+  assert.equal(session.historyState().undoSteps, 1, '无变化不记步')
+
+  assert.throws(
+    () =>
+      recordHistoryEdit(session, service, '测试失败', () => {
+        throw new Error('编辑失败了')
+      }),
+    /编辑失败了/,
+  )
+  assert.equal(session.historyState().undoSteps, 1, '失败不记步')
 })

@@ -111,6 +111,7 @@ import {
 } from './src/struct-edit.ts'
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
+import { structEditTools } from './src/struct-tools-edit.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 import {
   WorkspaceFilesError,
@@ -320,6 +321,30 @@ let inFlightRequests = 0
 let toolCallSequence = 0
 
 /**
+ * 编辑类 AI 工具（构件 / 荷载 / 撤销 / 重做）**在宿主登记**。
+ *
+ * 为什么不放进 `bio-plugin-struct-tools`：这组工具要与**应用内**撤销/重做共享
+ * 同一份 `DocumentSession` 历史，而历史属于宿主（见 `src/struct-tools-edit.ts`
+ * 文件头）。工具只登记一次；profile 切换不会重置 `host.bio.tools`，而
+ * `/api/tools` 与 `/api/tools/call` 每次都用当前 `capabilities` 过滤，所以
+ * cad-only 下它们不可见也不可调。
+ *
+ * 句柄保留：进程内没有注销场景，但把句柄留着让"以后要热卸载"有一个明确入口，
+ * 而不是再猜工具是从哪登记的。
+ */
+const structEditToolHandles = structEditTools({
+  analysis: () => {
+    try {
+      return host.ctx.structAnalysis
+    } catch {
+      // 未装配 / 切换中：返回 undefined，工具给出可操作错误而不是崩溃。
+      return undefined
+    }
+  },
+  session: () => documentSession,
+}).map((tool) => host.bio.tools.register(tool))
+
+/**
  * 把 controller 发布的装配环境镜像到路由读取的变量。
  *
  * 关键点：`environment = null`（切换中 / 彻底失败）必须**立刻**清空能力表，
@@ -374,6 +399,7 @@ switchController.initialize(profile, bootReport)
 function shutdown(): void {
   detachStructEvents?.()
   structEvents.close()
+  for (const handle of structEditToolHandles) handle()
   server.close()
 }
 process.once('SIGINT', shutdown)
@@ -407,6 +433,32 @@ function json(response: import('node:http').ServerResponse, status: number, payl
     'cache-control': 'no-store',
   })
   response.end(JSON.stringify(body))
+}
+
+/**
+ * 服务端锁的 HTTP 兜底：锁定态下写文档路由一律 409。
+ *
+ * 与 AI 工具里的 `model-locked` 同一口径（可操作文案）。409 而非 403：请求
+ * 本身合法，只是当前状态不允许；解锁后重试即可。
+ *
+ * @returns 是否已经写出拒绝响应（true = 调用方应直接 return）。
+ */
+function respondModelLocked(
+  response: import('node:http').ServerResponse,
+  session: DocumentSession,
+  action: string,
+): boolean {
+  if (!session.locked) return false
+  json(response, 409, {
+    error: {
+      code: 'model-locked',
+      message:
+        `模型已锁定：解锁后才能${action}。` +
+        '请在「模型」页解锁（有结果时会先确认删除结果）；查看与求解不受影响。',
+      field: 'document',
+    },
+  })
+  return true
 }
 
 /**
@@ -685,6 +737,9 @@ async function handleRequest(
       const outcome = await runTool(resolved.tool, resolved.args, {
         callId: `http-tool-${++toolCallSequence}`,
         caller: 'agent',
+        // 确认是**请求体顶层的事实**（用户点过提案），由网关校验后原样带给
+        // 执行层；它不会从 `arguments` 里读，模型无法自己放行（ADR-0016 §二）。
+        confirmed: resolved.confirmed,
       })
       // 领域失败（参数问题 / 未求解 / 结果过期）走 200：AI 循环要读 issues 自修正。
       json(response, 200, toGatewayResponse(resolved.name, outcome))
@@ -1828,6 +1883,76 @@ async function handleRequest(
       return
     }
 
+    // ── 服务端模型锁：`GET` 读状态，`POST` 设置 ─────────────────
+    //
+    // 界面锁（workbench `model-lock.js`）是客户端会话态，服务端原本不知道它；
+    // 而 AI 工具在服务端直接改文档。这里提供一份**显式**的服务端态：
+    // `DocumentSession.locked`，供编辑路由与工具兜底。
+    //
+    // ⚠️ **它不是界面锁的自动镜像**：当前客户端还没有把锁切换同步到这里
+    // （下一步；见验收报告「遗留」）。在同步完成前，这个端点给脚本 / 验收
+    // 一个真实的服务端锁，而不是让工具假装"锁了就不能改"。
+    if (url.pathname === '/api/struct/lock') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），没有可锁定的模型。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method === 'GET') {
+        json(response, 200, {
+          ok: true,
+          locked: documentSession.locked,
+          history: documentSession.historyState(),
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/struct/lock 只接受 GET / POST。', field: 'method' },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const locked =
+        payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)['locked']
+          : undefined
+      if (typeof locked !== 'boolean') {
+        json(response, 400, {
+          error: {
+            code: 'lock-invalid',
+            message: '请求体必须是 {"locked": true|false}；缺字段或非布尔值一律拒绝。',
+            field: 'locked',
+          },
+        })
+        return
+      }
+      const changed = documentSession.setLocked(locked)
+      json(response, 200, {
+        ok: true,
+        locked: documentSession.locked,
+        changed,
+        history: documentSession.historyState(),
+      })
+      return
+    }
+
     // 撤销"用生成结果替换当前模型"这一步（生成对话框承诺的 Ctrl+Z）。
     //
     // 为什么是文档级撤销、边界在哪，见 `src/struct-undo.ts` 文件头：在当前文件
@@ -1851,9 +1976,10 @@ async function handleRequest(
         })
         return
       }
-      // 请求体只有可选的 `locked`（锁是客户端会话态，服务端不存）。空体 /
-      // 非法 JSON 都按"没锁定"处理——撤销请求本身没有别的载荷，不该因为
-      // 一个空请求体回 400。
+      // 锁的判定分两处：请求体可选的 `locked`（给绕过界面的脚本）与服务端
+      // `DocumentSession.locked`（`POST /api/struct/lock` 显式设置）。任一为真
+      // 都拒绝——服务端锁是真的，不因为请求体没写 `locked` 就被绕过。
+      // 空体 / 非法 JSON 按"没锁定"处理：撤销请求本身没有别的载荷。
       const body = await readBody(request)
       let payload: Record<string, unknown> = {}
       if (body !== '') {
@@ -1869,7 +1995,7 @@ async function handleRequest(
           return
         }
       }
-      const options = { locked: payload['locked'] === true }
+      const options = { locked: payload['locked'] === true || documentSession.locked }
       const attempt =
         url.pathname === '/api/struct/undo'
           ? undoRequest(host.ctx.structAnalysis, documentSession, options)
@@ -1954,6 +2080,8 @@ async function handleRequest(
         })
         return
       }
+      // 服务端锁兜底：即使客户端漏了守卫，也不能在锁定态写文档。
+      if (respondModelLocked(response, documentSession, '编辑模型')) return
       const body = await readBody(request)
       let payload: unknown
       try {
@@ -2109,6 +2237,14 @@ async function handleRequest(
         json(response, 405, {
           error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
         })
+        return
+      }
+      // 删除单条工况结果不是**文档**编辑（ADR-0024 §2 规则 4），锁定态也允许；
+      // 其余改荷载 / 样式 / 工况 / 组合的写操作一律被服务端锁拦住。
+      if (
+        url.pathname !== '/api/struct/case-results' &&
+        respondModelLocked(response, documentSession, '编辑荷载')
+      ) {
         return
       }
       const body = await readBody(request)
@@ -2343,6 +2479,7 @@ async function handleRequest(
         })
         return
       }
+      if (respondModelLocked(response, documentSession, '编辑材料 / 截面定义')) return
       const body = await readBody(request)
       let payload: unknown
       try {

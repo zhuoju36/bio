@@ -306,6 +306,19 @@ export class DocumentSession {
    */
   #lastGeneratedGuid: string | undefined
 
+  /**
+   * **服务端**的模型锁定态（v1 没有会话身份，只在本进程内有效）。
+   *
+   * 界面侧的锁在 workbench `model-lock.js`，服务端原本完全不知道它。AI 工具
+   * 经网关在服务端直接改文档，如果不看锁，锁定态下 AI 仍能改模型——用户看到
+   * 的"已锁定"就是假的。这里保存一份由 `POST /api/struct/lock` 显式写入的
+   * 服务端态，供工具与编辑路由兜底。
+   *
+   * **它不是界面锁的自动镜像**：客户端什么时候把锁同步到服务端是下一步
+   * （见验收报告「遗留」）。缺省 `false` = 未锁定，与服务端既有行为一致。
+   */
+  #locked = false
+
   constructor(options: DocumentSessionOptions = {}) {
     this.#maxSteps =
       typeof options.maxSteps === 'number' && Number.isInteger(options.maxSteps) && options.maxSteps > 0
@@ -315,6 +328,26 @@ export class DocumentSession {
       typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
         ? options.maxBytes
         : DEFAULT_HISTORY_BYTES
+  }
+
+  /**
+   * 服务端是否认为模型已锁定。
+   *
+   * 只由 {@link setLocked} 改变；不要在业务代码里把它当成"界面锁自动同步"。
+   */
+  get locked(): boolean {
+    return this.#locked
+  }
+
+  /**
+   * 设置服务端锁定态。
+   *
+   * @returns 状态是否真的改变（同值重复调用幂等，便于路由直接返回 `changed`）。
+   */
+  setLocked(locked: boolean): boolean {
+    if (typeof locked !== 'boolean' || this.#locked === locked) return false
+    this.#locked = locked
+    return true
   }
 
   /** 登记一份**按工作区夹具生成**的文档。 */

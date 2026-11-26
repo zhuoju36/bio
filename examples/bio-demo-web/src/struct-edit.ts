@@ -134,6 +134,11 @@ export type StructEditResult =
       readonly action: StructEditAction
       /** 新建/更新/删除的实体 id（孤立节点没有 id，见 `index`）。 */
       readonly id?: number
+      /**
+       * 批量编辑涉及的实体 id（`membersBatchUpdateRequest` /
+       * `membersBatchRemoveRequest`）。单条编辑不出现本字段。
+       */
+      readonly ids?: readonly number[]
       /** 孤立节点在 `isolatedNodes` 里的下标。 */
       readonly index?: number
       /** 文档校验结果（error + warning）；空数组 = 文档仍自洽。 */
@@ -1292,6 +1297,242 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   } catch (error) {
     return fail([issue('create-member-failed', messageOf(error), 'member')])
   }
+}
+
+/* ─────────────────────────── 构件：批量编辑 ─────────────────────────── */
+
+/**
+ * `update_member` / `struct.update_members` 允许的补丁字段。
+ *
+ * 这份清单必须与 {@link parseMemberUpdate} 实际处理的键一致：写少一个键会让
+ * 合法请求被拒，写多一个键会让不支持的字段被静默忽略（工具层要求"不支持的
+ * 字段显式错误"）。两边放在同一文件里，改一处时另一处就在眼前。
+ *
+ * `taper` 不在其中：`parseMemberUpdate` 不处理变截面定义（文档层由导入 / 专门
+ * 入口写），工具显式拒绝比静默丢弃安全。
+ */
+export const MEMBER_UPDATE_FIELDS = [
+  'kind',
+  'points',
+  'sectionId',
+  'materialId',
+  'name',
+  'beta',
+  'offsets',
+  'releases',
+  'segments',
+  'surface',
+] as const
+
+/** 一个补丁对象里**不被支持**的字段名（按出现顺序；不是对象时返回空数组）。 */
+export function unknownMemberUpdateFields(value: unknown): readonly string[] {
+  if (!isRecord(value)) return []
+  const allowed = MEMBER_UPDATE_FIELDS as readonly string[]
+  return Object.keys(value).filter((key) => !allowed.includes(key))
+}
+
+/** 解析批量请求的 `ids`：正整数、非空、不重复，一次列全问题。 */
+function parseBatchMemberIds(
+  raw: unknown,
+): { readonly ok: true; readonly ids: readonly number[] } | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'ids-invalid',
+          `批量编辑需要非空 ids 数组（正整数构件 id），实际 ${describeValue(raw)}。`,
+          'ids',
+        ),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const ids: number[] = []
+  for (const [index, candidate] of raw.entries()) {
+    if (!isEntityId(candidate)) {
+      issues.push(
+        issue(
+          'id-invalid',
+          `ids[${index}]=${describeValue(candidate)} 不是正整数构件 id。`,
+          `ids[${index}]`,
+        ),
+      )
+      continue
+    }
+    if (ids.includes(candidate)) {
+      issues.push(
+        issue(
+          'ids-duplicate',
+          `ids[${index}]=${candidate} 与同一批的另一条重复：一次编辑里同一根构件只能出现一次。`,
+          `ids[${index}]`,
+        ),
+      )
+      continue
+    }
+    ids.push(candidate)
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  return { ok: true, ids }
+}
+
+/**
+ * **同一补丁批量修改 N 个构件**（AI 工具 `struct.update_members` 的端点）。
+ *
+ * 一次调用 = 一条撤销命令 / 一步历史：`store.transaction` 把 N 条
+ * `updateMember` 合成一条，任一失败**逆序回滚**——不会出现"第 1 根改了、
+ * 第 2 根报错"的半成品（那会让工具无法诚实地报告"改了哪些"）。
+ *
+ * 字段校验与单条 `update` 完全同一套（复用 `parseMemberUpdate`），唯一的额外
+ * 规则是"不支持的字段显式报错"：工具契约要求如此，静默忽略会让模型以为改成功了。
+ */
+export function membersBatchUpdateRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const idResult = parseBatchMemberIds(payload['ids'])
+  if (!idResult.ok) return fail(idResult.issues)
+  const ids = idResult.ids
+
+  const rawMember = payload['member']
+  if (!isRecord(rawMember)) {
+    return fail([
+      issue(
+        'member-invalid',
+        `缺少 member 对象（实际 ${describeValue(rawMember)}）：批量更新应形如 ` +
+          '{"ids":[1,2],"member":{"sectionId":2}}；同一补丁应用到每根构件。',
+        'member',
+      ),
+    ])
+  }
+  const unknown = unknownMemberUpdateFields(rawMember)
+  if (unknown.length > 0) {
+    return fail([
+      issue(
+        'member-field-unsupported',
+        `不支持的构件字段：${unknown.join('、')}。` +
+          `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}；` +
+          '变截面（taper）请走定义导入，不通过本端点修改。',
+        'member',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，批量更新会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单）。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const issues: StructEditIssue[] = []
+  const patches: MemberDefinitionPatch[] = []
+  for (const id of ids) {
+    const previousMember = document.members.find((candidate) => candidate.id === id)
+    if (previousMember === undefined) {
+      issues.push(
+        issue('member-not-found', `构件 id ${id} 不在当前文档中，可能已被删除。`, 'ids'),
+      )
+      continue
+    }
+    const parsed = parseMemberUpdate(rawMember, document, previousMember)
+    if (!parsed.ok) {
+      issues.push(...parsed.issues)
+      continue
+    }
+    patches.push(parsed.patch)
+  }
+  if (issues.length > 0) return fail(issues)
+
+  try {
+    service.edit((store) => {
+      store.transaction(`批量修改 ${ids.length} 个构件`, (transactionStore) => {
+        for (const [index, id] of ids.entries()) {
+          const patch = patches[index]
+          // 循环上界与 ids 一致，patches 与 ids 同序同长（校验阶段已对齐）；
+          // 这里仍防御性地跳过缺项，而不是用非空断言。
+          if (patch === undefined) continue
+          transactionStore.updateMember(id, patch, 'patch')
+        }
+      })
+    })
+  } catch (error) {
+    return fail([issue('members-update-failed', messageOf(error), 'member')])
+  }
+  return { ok: true, action: 'update', ids, issues: documentIssuesAfter(service) }
+}
+
+/**
+ * **按 id 批量删除构件**（AI 工具 `struct.delete_members` 的端点）。
+ *
+ * 与单条删除同一套引用守卫（`store.removeMember`）：默认**不级联**，有引用就
+ * 拒绝并列出引用清单；`cascade: true` 时一并删除支座 / 样式行 / 时程荷载。
+ * 批量删除在一条事务里执行，任一失败整批回滚。
+ */
+export function membersBatchRemoveRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const idResult = parseBatchMemberIds(payload['ids'])
+  if (!idResult.ok) return fail(idResult.issues)
+  const ids = idResult.ids
+  // 与单条删除一致：只有字面量 true 才级联（"true" / 1 不静默删引用）。
+  const cascade = payload['cascade'] === true
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，批量删除会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单）。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+  const missing = ids.filter((id) => !document.members.some((candidate) => candidate.id === id))
+  if (missing.length > 0) {
+    return fail([
+      issue(
+        'member-not-found',
+        `构件 id ${missing.join('、')} 不在当前文档中，可能已被删除。`,
+        'ids',
+      ),
+    ])
+  }
+
+  try {
+    service.edit((store) => {
+      store.transaction(`删除 ${ids.length} 个构件`, (transactionStore) => {
+        for (const id of ids) {
+          if (cascade) transactionStore.removeMember(id, { cascade: true })
+          else transactionStore.removeMember(id)
+        }
+      })
+    })
+  } catch (error) {
+    return fail([issue('members-remove-failed', messageOf(error), 'ids')])
+  }
+  return { ok: true, action: 'remove', ids, issues: documentIssuesAfter(service) }
 }
 
 /**

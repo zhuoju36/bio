@@ -52,6 +52,12 @@
 
 > 路线图详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8。
 
+### 最近的真机验收
+
+| 任务 | 内容 | 结果 |
+|---|---|---|
+| [P89](docs/ui-mockups/real/p89-tools.md) | 结构编辑类 AI 工具：构件 / 荷载可逆编辑、`struct.undo/redo` 与应用内 Ctrl+Z 共用同一份历史、服务端锁、网关 `reversible + confirmed` | 57/57（`p89-acceptance.mjs`，端口 5155） |
+
 ## 快速开始
 
 ```bash

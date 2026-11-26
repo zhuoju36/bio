@@ -1,0 +1,108 @@
+P89 真机验收日志（2026-11-26T05:30:37.366Z）
+
+PASS AI 设置热更新成功：HTTP 200
+PASS AI 使用假模型：fake-model
+PASS /api/tools = 200：HTTP 200
+PASS /api/tools 共 16 条 struct 服务端工具：16 条
+PASS 新增 10 个工具都在网关列表里：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged, struct.get_member, struct.list_loads, struct.update_member, struct.update_members, struct.delete_members, struct.add_member, struct.add_load, struct.remove_load, struct.undo, struct.redo
+PASS 影响面：8 read + 8 reversible：["struct.get_document:read","struct.run:read","struct.check:read","struct.query_result:read","struct.capacity:read","struct.run_staged:read","struct.get_member:read","struct.list_loads:read","struct.update_member:reversible","struct.update_members:reversible","struct.delete_members:reversible","struct.add_member:reversible","struct.add_load:reversible","struct.remove_load:reversible","struct.undo:reversible","struct.redo:reversible"]
+PASS /api/tools 不混入 cad.*（客户端工具不在网关）
+PASS reversible 缺 confirmed:true → 403：HTTP 403 tool-confirmation-required
+PASS confirmed 写进 arguments 不算确认（仍 403）：HTTP 403
+PASS 门式刚架文档已打开（4 构件）：4 构件
+PASS /api/struct/state 下发 locked=false（服务端锁初始态）
+PASS AI 面板工具 = 15 CAD + 16 struct：31 个
+PASS 15 个 CAD 客户端工具都在列表里
+PASS 16 个结构服务端工具都在列表里
+PASS 工具来源数量：客户端 15 · 服务端 16：可调用工具（客户端 15 · 服务端 16）
+PASS AI 通过 get_document 看到门式刚架：struct.get_document → 已读取「门式刚架」：4 个构件，2 个荷载样式。
+PASS 变更工具 struct.update_member 弹出可应用的提案卡：待确认变更
+1 项
+字段
+（这次调用没有参数）
+影响
+inputHash 变化 · 现有结果将标记过期
+应用（Enter）
+取消（Esc）
+查看证据
+PASS update_member 工具行已出现：struct.update_member
+→ 构件 #2 已更新（字段：sectionId、segments、releases，4 个构件；已修改构件 #2；已记 1 步历史（可撤销：修改构件 B1（#2）的细分段数））
+ok
+PASS B1 截面真的改成 #6：6
+PASS B1 细分真的改成 4 段：4
+PASS B1 j 端释放真的写入 ry/rz：{"j":["ry","rz"]}
+PASS 工具编辑恰好记 1 步历史：1
+PASS 历史标签复用 HTTP 的 describeOperation：修改构件 B1（#2）的细分段数
+PASS Ctrl+Z 撤掉了工具那一步（栈空）：0
+PASS Ctrl+Y 之后重做栈清空
+PASS 变更工具 struct.add_load 弹出可应用的提案卡：待确认变更
+2 项
+patternId
+→ 11
+load
+→ {"kind":"nodal","member":2,"end":"j","components":{"fz":-5000}}
+影响
+inputHash 变化 · 现有结果将标
+PASS 风载样式真的多了一条荷载：2 条
+PASS add_load 又记 1 步（共 2 步）：2
+PASS struct.run 标为只读、未修改模型：struct.run
+→ 已求解 3 个工况/组合（求解器 femrs，耗时 164 ms，inputHash c167ae2b）。 恒载：位移 平动 0.007279 m（分量 32）、转动 0.002935 rad（分量 28）；反力 
+PASS 求解结果已落到编排服务：["document","documentError","documentIssues","warnings","analysisBlocked","memberToElements","derivationFingerprint","derivationError","run","resultError","stale","checkSpecs","checks","checksError","history","locked"]
+PASS run / check 不产生历史步（仍 2 步）：2
+PASS 服务端锁仍为 false（界面自动锁没有冒充服务端锁）
+PASS 变更工具 struct.undo 弹出可应用的提案卡：待确认变更
+1 项
+字段
+（这次调用没有参数）
+影响
+inputHash 变化 · 现有结果将标记过期
+应用（Enter）
+取消（Esc）
+查看证据
+PASS struct.undo 后荷载回退（风载样式 1 条）：1 条
+PASS struct.undo 之后可重做
+PASS undo 只回退荷载那一步，构件修改仍在
+PASS undo 工具行已出现：struct.undo
+→ 已撤销「施加荷载（nodal）」；撤销栈 仍有内容，重做栈 有内容。结果是否可用仍按 inputHash 判定（对应当时文档则恢复，否则显示过期）。
+ok
+PASS 变更工具 struct.redo 弹出可应用的提案卡：待确认变更
+1 项
+字段
+（这次调用没有参数）
+影响
+inputHash 变化 · 现有结果将标记过期
+应用（Enter）
+取消（Esc）
+查看证据
+PASS struct.redo 后荷载恢复（风载样式 2 条）：2 条
+PASS POST /api/struct/lock 锁定成功：{"ok":true,"locked":true,"changed":true,"history":{"canUndo":true,"canRedo":false,"undoLabel":"施加荷载（nodal）","undoSteps":2,"redoSteps":0,"bytes":3450,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
+PASS 锁定态：修改类工具被拒（200 + {ok:false}）：{"code":"tool-failed","message":"模型已锁定：锁定期间不允许 AI 改模型 / 撤销 / 重做。请在「模型」页解锁后重试（解锁有结果时会先确认删除结果）。"}
+PASS 锁定态：HTTP 撤销 409 model-locked：HTTP 409
+PASS 锁定态：HTTP 编辑路由 409（服务端兜底）：HTTP 409
+PASS /api/struct/state 如实下发 locked=true
+PASS 解锁成功：{"ok":true,"locked":false,"changed":true,"history":{"canUndo":true,"canRedo":false,"undoLabel":"施加荷载（nodal）","undoSteps":2,"redoSteps":0,"bytes":3450,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
+PASS 解锁后同一工具调用成功：""
+PASS 切换到 cad-only 成功：HTTP 200
+PASS cad-only 下 /api/tools 为空（0 条服务端工具）：0 条
+PASS cad-only 下调用 struct.update_member 被拒（404/403）：HTTP 403
+PASS cad-only：AI 面板只剩 15 个 CAD 工具：15 个
+PASS cad-only：16 个结构工具全部消失
+PASS cad-only：来源数量 = 客户端 15 · 服务端 0：可调用工具（客户端 15 · 服务端 0）
+PASS 切回 struct 成功：HTTP 200
+PASS 控制台 0 error（503 除外）
+PASS 页面无意外 4xx/5xx（503 除外）
+PASS 模型每轮都收到合并后的 function 表：14 轮
+PASS 模型侧 function 表同时包含客户端与服务端（新增 10 个也在）：31 个
+
+合计：57/57 PASS，0 FAIL
+
+服务端日志：
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p89-workspace；配置 /tmp/p89-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5155
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-cad, bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 64 ms（cpu 53 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 11 ms（cpu 5 ms）
+  [bio-demo] /api/state 构建 #3 workspace=portal-frame 7 ms（cpu 3 ms）
+  [bio-demo] profile 切换：struct → cad-only（64 ms）
+  [bio-demo] profile 切换：cad-only → struct（78 ms）
