@@ -36,11 +36,13 @@ import { t } from './i18n.js'
 
 import {
   MATERIAL_KIND_OPTIONS,
+  SECTION_KIND_OPTIONS,
   blankMaterialDraft,
   blankSectionDraft,
   copyMaterialDraft,
   copySectionDraft,
   definitionRowLabel,
+  draftSectionKind,
   editableShapes,
   findShapeSpec,
   formatSectionValue,
@@ -50,8 +52,11 @@ import {
   parseLibraryChoice,
   parseNumberText,
   reshapeDraftParams,
+  reshapeSurfaceDraftParams,
   sectionDraftOf,
   shapeChoices,
+  surfaceSectionAutoName,
+  surfaceThicknessMmText,
   usageCount,
   validateMaterialDraft,
   validateSectionDraft,
@@ -146,6 +151,24 @@ function outlineDimensionSpecs(shape, params) {
     default:
       return null
   }
+}
+
+
+/**
+ * 显示 / 隐藏一块表单区域。
+ *
+ * 只设 `hidden` 不够：同页作者样式里的 `display:flex`（Card / FormRow）会覆盖
+ * 浏览器默认的 `[hidden]{display:none}`，元素仍然占位可见。所以同时叠
+ * `.bio-form-hidden`（`display:none !important`，见 DIALOG_FORM_STYLES）。
+ */
+function setFormSectionVisible(element, visible) {
+  if (element === null || element === undefined) return
+  element.hidden = visible !== true
+  const tokens = String(element.className ?? '')
+    .split(/\s+/)
+    .filter((token) => token !== '' && token !== 'bio-form-hidden')
+  if (visible !== true) tokens.push('bio-form-hidden')
+  element.className = tokens.join(' ')
 }
 
 /** 把异常折成一行文本。 */
@@ -857,7 +880,8 @@ export function openSectionDialog(api, options = {}) {
     onNew: () => {
       if (!confirmDiscard()) return
       currentId = null
-      draft = blankSectionDraft(shapes)
+      // 保持当前形态：正在连建几块不同厚度的板时，"新建"不该跳回框架截面。
+      draft = blankSectionDraft(shapes, draftSectionKind(draft))
       dirty = false
       renderForm()
       renderList()
@@ -879,7 +903,12 @@ export function openSectionDialog(api, options = {}) {
 
   /* ── 字段 ─────────────────────────────────────────────── */
 
-  const nameInput = kit.text({ className: 'defs-name', placeholder: '如 400×400 / HW300×300' })
+  const nameInput = kit.text({ className: 'defs-name', placeholder: '如 400×400 / HW300×300 / 面 200' })
+  const kindControl = kit.select({
+    className: 'defs-kind',
+    options: SECTION_KIND_OPTIONS,
+    value: 'frame',
+  })
   const shapeControl = kit.select({ className: 'defs-shape' })
   const shapeSelect = shapeControl.element
   const materialNote = kit.note(
@@ -889,6 +918,24 @@ export function openSectionDialog(api, options = {}) {
   )
   const paramsHost = kit.element('div', 'defs-params')
   const paramsError = kit.note('defs-params-error', '', 'error')
+
+  // 面截面的**唯一**可编辑参数：厚度（界面 mm、草稿/文档 m）。单独一块而不是
+  // 复用形状参数行——形状参数表里没有 thickness，硬塞进去会让"参数行完全由
+  // SectionShapeSpec.params 生成"这条不变量失效。
+  const surfaceThicknessInput = kit.number({ className: 'defs-surface-thickness' })
+  surfaceThicknessInput.native.step = 'any'
+  const surfaceThicknessField = kit.field({
+    label: '厚度 t',
+    control: surfaceThicknessInput,
+    unit: 'mm',
+    hint: '壳只用厚度：膜刚度 E·t、弯曲刚度 E·t³/(12(1−ν²))。材料在构件上选，不在截面里。',
+    row: true,
+  }).element
+  const surfaceThicknessCard = kit.card({
+    title: '厚度（面截面只用厚度，mm 输入）',
+    className: 'defs-group defs-group-surface',
+  })
+  surfaceThicknessCard.body.append(surfaceThicknessField)
 
   // 形状预览：参数行的直接下游，跟着同一次 refresh() 刷新（不新增第二套订阅）。
   // 轮廓几何来自纯模块 `section-outline.js`，数值特性仍来自 compute()。
@@ -920,6 +967,9 @@ export function openSectionDialog(api, options = {}) {
   const importArea = kit.element('div', 'defs-import-area')
   const usageText = kit.note('defs-usage', '')
 
+  const nameField = kit.field({ label: '名称', control: nameInput, row: true })
+  const kindField = kit.field({ label: '截面类型', control: kindControl, row: true })
+  const shapeField = kit.field({ label: '形状', control: shapeControl, row: true })
   const paramsCard = kit.card({
     title: '参数（由 SectionShapeSpec.params 自动生成）',
     className: 'defs-group',
@@ -929,10 +979,12 @@ export function openSectionDialog(api, options = {}) {
   previewCard.body.append(outlineBox, previewBox)
 
   frame.formPane.append(
-    kit.field({ label: '名称', control: nameInput, row: true }).element,
-    kit.field({ label: '形状', control: shapeControl, row: true }).element,
+    nameField.element,
+    kindField.element,
+    shapeField.element,
     materialNote,
     paramsCard.element,
+    surfaceThicknessCard.element,
     previewCard.element,
     importButton.element,
     importArea,
@@ -952,9 +1004,67 @@ export function openSectionDialog(api, options = {}) {
     return frame.confirm('修改尚未应用，确定丢弃？') === true
   }
 
+  /** 当前草稿是不是面截面形态（类型下拉决定）。 */
+  function isSurfaceMode() {
+    return draftSectionKind(draft) === 'surface'
+  }
+
+  /** 名称是不是"自动名" `面 200`（生成器 / 对话框自动生成的那种）。 */
+  function isAutoSurfaceName(value) {
+    return typeof value === 'string' && /^面\s*\d+(?:\.\d+)?$/.test(value.trim())
+  }
+
+  /**
+   * 面截面形态下把草稿里的厚度（米）同步到输入框（mm）。
+   *
+   * 只在值不同时写：每次 refresh() 都重设 input.value 会把光标推到末尾，
+   * 用户连续输入时手感会断。
+   */
+  function syncSurfaceThicknessInput() {
+    const text = surfaceThicknessMmText(draft)
+    if (surfaceThicknessInput.value !== text) surfaceThicknessInput.setValue(text)
+  }
+
   nameInput.native.addEventListener('input', () => {
     draft.name = nameInput.value
     dirty = true
+    refresh()
+  })
+  kindControl.element.addEventListener('change', () => {
+    const nextKind = kindControl.value === 'surface' ? 'surface' : 'frame'
+    if (nextKind === draftSectionKind(draft)) return
+    draft.kind = nextKind
+    if (nextKind === 'surface') {
+      // 面截面：形状固定 rect（契约要求 shape 必填），参数只留厚度。
+      draft.shape = 'rect'
+      draft.params = reshapeSurfaceDraftParams(draft)
+      paramSpec = null
+    } else {
+      // 切回框架：按当前形状重建参数行（保留同名参数值），让校验能报出
+      // "还差哪些尺寸"——而不是把面截面的厚度当成唯一参数。
+      if (findShapeSpec(shapes, draft.shape) === undefined) {
+        draft.shape = editableShapes(shapes)[0]?.kind ?? ''
+      }
+      paramSpec = findShapeSpec(shapes, draft.shape)
+      draft.params = reshapeDraftParams(draft, paramSpec)
+    }
+    dirty = true
+    renderForm()
+  })
+  surfaceThicknessInput.native.addEventListener('input', () => {
+    // 界面输入 mm，草稿存米（文档层一律 SI）。0 / 负数也照原样存下来，让校验
+    // 报"必须为正"——都折成空串会让"填了 0"看起来像"没填"。
+    const mm = parseNumberText(surfaceThicknessInput.value)
+    draft.params.thickness = Number.isFinite(mm) ? String(mm / 1000) : ''
+    dirty = true
+    const auto = surfaceSectionAutoName(mm)
+    // 名称默认 `面 <t mm>`：空名或**自动名**（`面 200`）随厚度走，用户自己起的
+    // 名字不动。对已有的自动名截面，改厚度时同步改名，避免出现"面 150"却
+    // 实际 t=250 的自相矛盾定义（真正需要独立语义时用户会改成自定义名）。
+    if (auto !== '' && (draft.name.trim() === '' || isAutoSurfaceName(draft.name))) {
+      draft.name = auto
+      nameInput.setValue(auto)
+    }
     refresh()
   })
   shapeSelect.addEventListener('change', () => {
@@ -987,7 +1097,13 @@ export function openSectionDialog(api, options = {}) {
 
   function refresh() {
     const validation = currentValidation()
-    const elements = new Map([['name', nameInput], ['shape', shapeControl]])
+    const elements = new Map([
+      ['name', nameInput],
+      ['kind', kindControl],
+      ['shape', shapeControl],
+      // 面截面厚度的错误字段是 `params.thickness`：映射到它自己的输入框。
+      ['params.thickness', surfaceThicknessInput],
+    ])
     for (const [key, input] of paramInputs) elements.set(`params.${key}`, input)
     paintFieldErrors(elements, validation.errors)
     paramsError.textContent =
@@ -999,6 +1115,8 @@ export function openSectionDialog(api, options = {}) {
     frame.deleteButton.disabled = saving || currentId === null
     importButton.setDisabled(saving || unsupported !== null)
     shapeSelect.disabled = saving || unsupported !== null
+    kindControl.setDisabled(saving)
+    surfaceThicknessInput.setDisabled(saving)
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     renderPreview(validation.preview)
     updateUsage()
@@ -1224,7 +1342,15 @@ export function openSectionDialog(api, options = {}) {
   }
 
   function renderPreview(preview) {
-    renderOutline()
+    // 面截面没有形状轮廓、也不算 A/Iu/Iv/J：预览区只显示厚度。
+    // 隐藏必须走 `.bio-form-hidden`（`display:none !important`）——`.defs-outline`
+    // 自身是 display:flex，单设 `hidden` 会被作者样式覆盖、留下上一版矩形轮廓。
+    const surface = isSurfaceMode()
+    setFormSectionVisible(outlineBox, !surface)
+    previewTitle.textContent = surface
+      ? '厚度（面截面只用厚度）'
+      : '特性预览（compute() 实时计算）'
+    if (!surface) renderOutline()
     previewBody.replaceChildren()
     previewError.hidden = true
     previewError.textContent = ''
@@ -1247,6 +1373,11 @@ export function openSectionDialog(api, options = {}) {
   function renderParams() {
     paramsHost.replaceChildren()
     paramInputs = new Map()
+    if (isSurfaceMode()) {
+      // 面截面不渲染形状参数行（它们不参与计算，渲染出来只会让人以为要填）。
+      syncSurfaceThicknessInput()
+      return
+    }
     if (unsupported !== null) {
       paramsHost.append(kit.note('defs-params-unavailable', unsupported, 'error'))
       return
@@ -1341,6 +1472,11 @@ export function openSectionDialog(api, options = {}) {
   }
 
   function detectUnsupported() {
+    // 面截面不按形状算特性：形状固定 rect，注册表不可用也不影响保存。
+    if (isSurfaceMode()) {
+      unsupported = null
+      return
+    }
     if (draft.shape === '') {
       unsupported = null
       return
@@ -1365,10 +1501,21 @@ export function openSectionDialog(api, options = {}) {
     }
   }
 
+  /** 面截面 / 框架截面两种形态的可见性（同一套 DOM，只切显示）。 */
+  function renderKindState() {
+    const surface = isSurfaceMode()
+    setFormSectionVisible(shapeField.element, !surface)
+    setFormSectionVisible(paramsCard.element, !surface)
+    setFormSectionVisible(surfaceThicknessCard.element, surface)
+    if (surface) syncSurfaceThicknessInput()
+    kindControl.setValue(draftSectionKind(draft))
+  }
+
   function renderForm() {
     nameInput.setValue(draft.name)
-    paramSpec = findShapeSpec(shapes, draft.shape)
+    paramSpec = isSurfaceMode() ? null : findShapeSpec(shapes, draft.shape)
     detectUnsupported()
+    renderKindState()
     renderShapeSelect()
     renderParams()
     refresh()
@@ -1422,6 +1569,26 @@ export function openSectionDialog(api, options = {}) {
     }
   }
 
+  /**
+   * 保存请求体里的 `section`：在 `validateSectionDraft` 的 values 上补 `kind`。
+   *
+   * - 面截面：values 已带 `kind: 'surface'`（显式标注进文档）；
+   * - 框架截面：**不写** `kind`——旧文档因此保持逐位不变（没有 kind = 按引用
+   *   推断，正是框架截面的既有语义）；
+   * - 例外：把一个原先 `kind: 'surface'` 的定义改成框架截面时，必须显式写
+   *   `kind: 'frame'`。服务端对"未提交的 kind"是**保留**语义（与 thickness 保留
+   *   同一套），不写就会把它留在 surface。
+   */
+  function sectionPayloadValues(values) {
+    if (draftSectionKind(draft) === 'surface') return values
+    const existing =
+      currentId === null
+        ? undefined
+        : (snapshot?.sections ?? []).find((item) => item?.id === currentId)
+    if (existing?.kind === 'surface') return { ...values, kind: 'frame' }
+    return values
+  }
+
   async function save(closeAfter) {
     if (saving || unsupported !== null) return false
     const validation = currentValidation()
@@ -1435,7 +1602,7 @@ export function openSectionDialog(api, options = {}) {
     const payload = {
       action: currentId === null ? 'create' : 'update',
       ...(currentId === null ? {} : { id: currentId }),
-      section: validation.values,
+      section: sectionPayloadValues(validation.values),
     }
     let result
     try {

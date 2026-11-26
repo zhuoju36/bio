@@ -53,6 +53,7 @@ import {
   isQuadSurfaceElementType,
   isSurfaceBehavior,
   isSurfaceKind,
+  isSurfaceSection,
   isSupportAxesShape,
   isTaperKind,
   isTimeSeriesKind,
@@ -1984,6 +1985,19 @@ export const DEFAULT_RULES: DerivationRules = {
       throw new Error(
         `默认派生规则不支持构件种类 ${String(member.kind)}（构件 ${member.id}）：` +
           '通用层的构件种类只有 frame / surface / solid（ADR-0028）。',
+      )
+    }
+    // 框架构件引用显式面截面（`kind: 'surface'`）：面截面只有厚度，派生不出框架
+    // 需要的 A/Iu/Iv/J。文档校验器已报 `section-kind-surface-used-by-frame`；派生
+    // 是公开入口（不经校验器也能调，见 AGENTS §3），这里必须同样 fail-closed——
+    // 若截面恰好还带着 b/h，按形状算会"看起来能算"，但用户明确标了它是面截面，
+    // 静默按框架截面算等于忽略这个标注。
+    if (isSurfaceSection(section)) {
+      throw new Error(
+        `section-kind-surface-used-by-frame: 构件 ${member.id}（${member.kind}）引用的截面 ` +
+          `${section.name}（id ${section.id}）标成了面截面（kind: 'surface'）；` +
+          '面截面只用 params.thickness，派生不出框架需要的 A/Iu/Iv/J。' +
+          '请把该构件的 sectionId 改到框架截面，或把截面的 kind 改成 frame（或删除 kind）并补齐形状尺寸（或直接给 properties）。',
       )
     }
     const beta = memberBeta(member)

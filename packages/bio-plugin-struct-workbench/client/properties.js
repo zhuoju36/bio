@@ -21,9 +21,11 @@ import {
   SURFACE_BEHAVIOR_LABELS,
   isFrameKind,
   isSurfaceKind,
+  isSurfaceSectionDefinition,
   memberKindLabel,
   solidElementTypeOf,
   solidVertexCount,
+  surfaceSectionThickness,
 } from './labels.js'
 import { solidIssueCodeText, solidIssuesFrom } from './solid-diagnostics.js'
 import {
@@ -1881,6 +1883,293 @@ export function buildSurfaceBehaviorEdit(view, member) {
   }
 }
 
+/* ───────────── 面厚度（SectionDef.params.thickness）就地编辑 ───────────── */
+
+/**
+ * 定义编辑端点（与服务端 `POST /api/struct/definitions/section` 同一入口）。
+ *
+ * 厚度属于**截面定义**而不是构件：同一块板引用同一个截面时，改厚度是"改这条
+ * 定义"，所有引用它的面一起变。所以这里走定义端点（可撤销、发文档事件、
+ * 与求解互斥与定义对话框完全一样），而不是构件编辑端点。
+ */
+export const SECTION_DEFINITION_ENDPOINT = '/api/struct/definitions/section'
+
+/**
+ * 面构件厚度编辑块的数据（纯函数）。
+ *
+ * 只有**面构件**（`kind: 'surface'`）才有这一块：厚度是面的刚度参数，框架
+ * 构件没有它。数据分三种状态：
+ *  - 引用的截面是面截面（显式 `kind: 'surface'`，或旧文档只带 thickness）→
+ *    可编辑（`editable: true`），就地改厚度；
+ *  - 引用的截面是框架截面（有 b×h）或没有厚度 → 显示 `—` 并**说明去哪改**
+ *    （定义对话框），而不是静默禁用；
+ *  - 模型锁定 → 可编辑但禁用，原因走 `blockedNotice`（与释放/细分段数同一语义）。
+ *
+ * `value` 是**米**（文档层 SI），界面按 mm 显示/输入。
+ */
+export function buildSurfaceThicknessEdit(view, member, section) {
+  if (!isSurfaceKind(member?.kind)) return undefined
+  const memberId = finiteNumber(member.id)
+  const sectionId = finiteNumber(section?.id)
+  const thickness = surfaceSectionThickness(section)
+  const editable = sectionId !== undefined && isSurfaceSectionDefinition(section)
+  const locked = !canEditModel(view, 'property-apply')
+  let reason
+  if (sectionId === undefined) {
+    reason = t('workbench.properties.thickness.section-missing')
+  } else if (!editable) {
+    reason = t('workbench.properties.thickness.not-surface')
+  } else if (locked) {
+    reason = blockedNotice('property-apply')
+  }
+  return {
+    memberId,
+    sectionId,
+    sectionName: typeof section?.name === 'string' ? section.name : `#${String(sectionId ?? '?')}`,
+    sectionShape: typeof section?.shape === 'string' ? section.shape : 'rect',
+    sectionParams:
+      section?.params !== null && typeof section?.params === 'object' ? section.params : {},
+    value: thickness,
+    editable,
+    locked,
+    ...(reason === undefined ? {} : { reason }),
+  }
+}
+
+/**
+ * `POST /api/struct/definitions/section { action:'update', id, section:{...} }`。
+ *
+ * 请求体保留截面的名字 / 形状 / 其它参数，只替换 `thickness`；并显式带
+ * `kind: 'surface'`：
+ *  - 对已是面截面的定义，这是"保留原值"；
+ *  - 对旧文档里"只带 thickness 的截面"，这是把它**显式标成**面截面——否则
+ *    服务端按"未提交 = 保留"拿不到 kind，就退回框架截面的参数校验（要求 b/h），
+ *    一次改厚度会被拒。本任务正是要让这类旧截面可保存。
+ */
+export async function submitSectionThickness(view, edit, thicknessMetres) {
+  if (edit === undefined || edit === null) {
+    return { ok: false, issues: [], error: { code: 'thickness-missing', message: t('workbench.properties.thickness.invalid') } }
+  }
+  if (!canEditModel(view, 'property-apply')) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'model-locked', message: blockedNotice('property-apply') },
+    }
+  }
+  if (
+    typeof thicknessMetres !== 'number' ||
+    !Number.isFinite(thicknessMetres) ||
+    thicknessMetres <= 0
+  ) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'section-thickness-invalid', message: t('workbench.properties.thickness.invalid') },
+    }
+  }
+  const fetchImpl = typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'fetch-unavailable', message: t('workbench.properties.thickness.no-fetch') },
+    }
+  }
+  const fetchPayload = {
+    action: 'update',
+    id: edit.sectionId,
+    section: {
+      name: edit.sectionName,
+      kind: 'surface',
+      shape: edit.sectionShape,
+      params: { ...edit.sectionParams, thickness: thicknessMetres },
+    },
+  }
+  let response
+  try {
+    response = await fetchImpl(SECTION_DEFINITION_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(fetchPayload),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'network-error',
+        message: t('workbench.properties.thickness.network-error', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    }
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok || payload?.ok === false) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    const message =
+      (typeof payload?.error?.message === 'string' ? payload.error.message : '') ||
+      issues
+        .map((candidate) => (typeof candidate?.message === 'string' ? candidate.message : ''))
+        .filter((text) => text !== '')
+        .join('\n') ||
+      t('workbench.properties.thickness.http-error', { status: String(response.status) })
+    return {
+      ok: false,
+      issues,
+      error: {
+        code:
+          typeof payload?.error?.code === 'string'
+            ? payload.error.code
+            : typeof issues[0]?.code === 'string'
+              ? issues[0].code
+              : 'http-error',
+        message,
+      },
+    }
+  }
+  return { ok: true, payload }
+}
+
+/** 面厚度输入框 / 应用按钮 / 行内状态的控制器（与面行为同一结构）。 */
+function createSurfaceThicknessController(edit, view) {
+  let inputElement = null
+  let statusElement = null
+  let submitting = false
+
+  function setStatus(text, tone = 'info') {
+    applyStatus(statusElement, text, tone)
+  }
+
+  function markInvalid(invalid) {
+    markControlInvalid(inputElement, invalid)
+  }
+
+  async function submit() {
+    if (submitting) return
+    // 锁定期间按钮仍可点：点下去说明原因，而不是让用户以为功能缺失。
+    if (!canEditModel(view, 'property-apply')) {
+      setStatus(blockedNotice('property-apply'), 'error')
+      return
+    }
+    if (edit.editable !== true) {
+      setStatus(edit.reason ?? t('workbench.properties.thickness.not-surface'), 'error')
+      return
+    }
+    // 输入框是 mm，文档存米。
+    const mm = parseDisplayNumber(inputElement === null ? '' : inputElement.value)
+    if (!Number.isFinite(mm) || mm <= 0) {
+      markInvalid(true)
+      setStatus(t('workbench.properties.thickness.invalid'), 'error')
+      return
+    }
+    markInvalid(false)
+    const metres = mm / 1000
+    if (edit.value !== undefined && Math.abs(edit.value - metres) < 1e-12) {
+      setStatus(t('workbench.properties.thickness.unchanged'), 'info')
+      return
+    }
+    submitting = true
+    try {
+      const result = await submitSectionThickness(view, edit, metres)
+      if (!result.ok) {
+        setStatus(result.error.message, 'error')
+        return
+      }
+      setStatus(
+        t('workbench.properties.thickness.saved', { value: String(millimetreText(metres)) }),
+        'info',
+      )
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  return {
+    edit,
+    submit,
+    bindInput(element) {
+      inputElement = element
+      if (element !== null) {
+        element.disabled = edit.locked === true || edit.editable !== true
+        element.value =
+          edit.value === undefined || edit.value === null
+            ? ''
+            : String(Number((edit.value * 1000).toPrecision(6)))
+      }
+    },
+    bindStatus(element) {
+      statusElement = element
+    },
+  }
+}
+
+const THICKNESS_ROW_STYLE =
+  'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0'
+const THICKNESS_STATUS_STYLE =
+  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
+const THICKNESS_NOTICE_STYLE =
+  'margin:4px 0 0;color:var(--bio-warn);font-size:11px;line-height:1.5;white-space:pre-wrap;' +
+  'word-break:break-word'
+
+/** 面厚度区块（vdom 路径）：输入框 mm + 应用 + 行内状态 + 不可编辑原因。 */
+export function renderSurfaceThicknessEditor(edit, view) {
+  if (edit === undefined || edit === null) return null
+  const controller = createSurfaceThicknessController(edit, view)
+  return h(
+    'section',
+    { class: 'bio-properties-surface-thickness', dataset: { role: 'surface-thickness' } },
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.thickness')),
+    h('p', { style: NOTE_STYLE }, t('workbench.properties.thickness.hint')),
+    h(
+      'div',
+      { style: THICKNESS_ROW_STYLE },
+      h('input', {
+        type: 'number',
+        step: 'any',
+        class: 'bio-surface-thickness-input',
+        dataset: { field: 'surface-thickness' },
+        disabled: edit.editable !== true || edit.locked === true,
+        ref: (element) => controller.bindInput(element),
+      }),
+      h('span', { class: 'bio-properties-unit' }, 'mm'),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-surface-thickness-apply',
+          dataset: { action: 'save-surface-thickness' },
+          onClick: () => controller.submit(),
+        },
+        t('workbench.properties.thickness.save'),
+      ),
+    ),
+    h('p', {
+      style: THICKNESS_STATUS_STYLE,
+      dataset: { role: 'surface-thickness-status' },
+      ref: (element) => controller.bindStatus(element),
+    }),
+    edit.reason === undefined
+      ? null
+      : h(
+          'p',
+          {
+            class: 'bio-surface-thickness-notice',
+            style: THICKNESS_NOTICE_STYLE,
+            dataset: { role: 'surface-thickness-notice' },
+          },
+          edit.reason,
+        ),
+  )
+}
+
 /**
  * `POST /api/struct/members { action:'update', id, member:{ surface:{ behavior } } }`。
  *
@@ -2380,6 +2669,21 @@ export function buildProperties(view) {
       rows.push(row(t('workbench.section-source'), formatOrigin(section.origin)))
     }
 
+    // 面构件：所引用截面的**厚度**单独一行。厚度是参与刚度的量（壳只用 E/ν/t），
+    // 而"截面"行只是定义身份；用户在属性面板里要找的是这个数。不可编辑时
+    // （引用框架截面 / 锁定）行仍显示，并在下面的编辑块里给出去哪改的原因。
+    const surfaceThicknessEdit = buildSurfaceThicknessEdit(view, member, section)
+    if (surfaceThicknessEdit !== undefined) {
+      rows.push(
+        row(
+          t('workbench.properties.thickness'),
+          surfaceThicknessEdit.value === undefined
+            ? '—'
+            : `${millimetreText(surfaceThicknessEdit.value)} mm`,
+        ),
+      )
+    }
+
     if (materialId === undefined) {
       rows.push(row(t('workbench.material'), t('workbench.unspecified')))
     } else if (material === undefined) {
@@ -2457,6 +2761,9 @@ export function buildProperties(view) {
       t('workbench.properties.solid.element'),
       t('workbench.properties.solid.vertices'),
       t('workbench.section'),
+      // 面构件的厚度是参与刚度的量，必须首屏可见（与截面 / 材料同级），
+      // 不能收进"更多属性"——那等于把面最常改的参数藏起来。
+      t('workbench.properties.thickness'),
       t('workbench.material'),
       'β',
       t('workbench.offset'),
@@ -2510,6 +2817,7 @@ export function buildProperties(view) {
       ...(segmentsEdit === undefined ? {} : { segmentsEdit }),
       ...(releasesEdit === undefined ? {} : { releasesEdit }),
       ...(surfaceBehaviorEdit === undefined ? {} : { surfaceBehaviorEdit }),
+      ...(surfaceThicknessEdit === undefined ? {} : { surfaceThicknessEdit }),
       ...(solidNotes === undefined ? {} : { solidNotes }),
       ...(solidIssues === undefined ? {} : { solidIssues }),
     }
@@ -4096,6 +4404,81 @@ function buildSurfaceBehaviorBlock(ui, doc, edit, view) {
   }
 }
 
+/* ── 面厚度（临时） ───────────────────────────────────────── */
+
+/**
+ * 面厚度区块（原语路径）：当前厚度 + mm 输入 + 应用 + 行内状态。
+ *
+ * 输入框在"截面不是面截面"时也**画出来但禁用**，并在下方写明原因——静默
+ * 不显示会让用户以为这个面没有厚度这回事；禁用而不解释则更糟（用户会反复
+ * 点击找原因）。锁定态同理：禁用 + `blockedNotice` 的解锁路径。
+ */
+function buildSurfaceThicknessBlock(ui, doc, edit, view) {
+  const controller = createSurfaceThicknessController(edit, view)
+  const section = ui.Section(
+    {
+      title: t('workbench.properties.thickness'),
+      description: t('workbench.properties.thickness.hint'),
+    },
+    { doc },
+  )
+  const row = spanLike(doc, 'div', 'bio-properties-row')
+  row.append(
+    spanLike(
+      doc,
+      'span',
+      'bio-properties-current',
+      edit.value === undefined ? '—' : `${millimetreText(edit.value)} mm`,
+    ),
+    spanLike(doc, 'span', 'bio-properties-arrow', '→'),
+  )
+  const input = createNumberInput(ui, doc, {
+    field: 'surface-thickness',
+    title: t('workbench.properties.thickness.hint'),
+    value:
+      edit.value === undefined || edit.value === null
+        ? ''
+        : String(Number((edit.value * 1000).toPrecision(6))),
+    wide: false,
+  })
+  controller.bindInput(input.input)
+  const save = createActionButton(ui, doc, {
+    label: t('workbench.properties.thickness.save'),
+    action: 'save-surface-thickness',
+    onClick: () => {
+      void controller.submit()
+    },
+  })
+  const status = createStatusAdapter(doc, 'surface-thickness-status')
+  controller.bindStatus(status)
+  row.append(
+    input.element,
+    spanLike(doc, 'span', 'bio-properties-row-label', 'mm'),
+    save.element,
+    status.element,
+  )
+  section.body.append(row)
+  if (edit.reason !== undefined) {
+    section.body.append(
+      textBlock(
+        doc,
+        'p',
+        'bio-properties-notice',
+        edit.reason,
+        'surface-thickness-notice',
+      ),
+    )
+  }
+  return {
+    element: section.element,
+    destroy() {
+      input.destroy()
+      save.destroy()
+      section.destroy()
+    },
+  }
+}
+
 /* ── 细分段数（临时） ─────────────────────────────────────── */
 
 function buildSegmentsBlock(ui, doc, edit, view) {
@@ -4420,6 +4803,13 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
+  if (properties.surfaceThicknessEdit !== undefined) {
+    const edit = properties.surfaceThicknessEdit
+    children.push(
+      ephemeralSlot(host, (doc) => buildSurfaceThicknessBlock(ui, doc, edit, view)),
+    )
+  }
+
   if (properties.segmentsEdit !== undefined) {
     const edit = properties.segmentsEdit
     children.push(ephemeralSlot(host, (doc) => buildSegmentsBlock(ui, doc, edit, view)))
@@ -4614,6 +5004,7 @@ export function renderProperties(view) {
       ),
     ),
     renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
+    renderSurfaceThicknessEditor(properties.surfaceThicknessEdit, view),
     renderSegmentsEditor(properties.segmentsEdit, view),
     renderReleasesEditor(properties.releasesEdit, view),
     properties.axesEdit === undefined
