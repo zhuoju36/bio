@@ -25,7 +25,7 @@
  *     再切其它结果视图不重复求解（`/api/solve` 仍为 1）。
  *
  * 量"树就绪"与"画布可见"（从 `page.goto` 开始计）：
- *  - 树就绪：`[data-group-header="members"]` 出现期望构件数（4 / 9800）；
+ *  - 树就绪：任一 `[data-group-header]` 组头出现期望构件数（4 / 9800，不绑定分组 key/文案）；
  *  - 画布可见：`.bio-viewport-hud` 含「原始构架」且不含「正在加载模型」；
  *  - 首次交互：画布就绪后用鼠标滚轮缩放一次并等到 rAF×2。
  *
@@ -187,8 +187,12 @@ async function waitForCanvas(page, timeout = 240_000) {
 async function waitForTree(page, count, timeout = 240_000) {
   await page.waitForFunction(
     (expected) => {
-      const header = document.querySelector('[data-group-header="members"]')
-      return header !== null && header.textContent.includes(String(expected))
+      // 不绑定分组 key / 文案：P2 会把 members→frames、slabs→surfaces。
+      // 组头的计数徽标仍是最可靠的“树已就绪”信号。
+      const header = [...document.querySelectorAll('.bio-tree-group-header')].find((row) =>
+        (row.textContent ?? '').includes(String(expected)),
+      )
+      return header !== undefined
     },
     count,
     { timeout, polling: 100 },

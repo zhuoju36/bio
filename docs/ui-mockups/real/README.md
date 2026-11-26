@@ -2,7 +2,24 @@
 
 这里只保留**与当前代码一致**的验收截图。
 
-## 当前保留
+> **2026-11-26 术语 P3 迁移后（ADR-0028）**：`MemberKind` 只剩
+> `frame/surface/solid`，模型级 `segmentsPerMember` 已删除，文档只写 v5（读 v4|v5）。
+> 本目录的脚本分两类：
+>
+> - **当前可复跑（自起服务）**：`p69-open-perf.mjs`、`p75-verify.mjs`、
+>   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
+>   `p81-acceptance.mjs`；
+> - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
+>   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
+>   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
+>
+> **P2（UI 文案/面行为编辑）合并后需要重截的截图清单**见
+> [`P3-terms-migration.md`](P3-terms-migration.md) §5。
+
+## 截图登记
+
+> 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
+> 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
 
 `p3-*.png` + `p3-acceptance.md` —— P3（工况系统上界面）的验收证据：
 工况对话框、组合对话框（kind + category）、工况树 + 状态徽标、结果选择器按状态过滤。

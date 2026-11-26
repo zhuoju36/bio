@@ -12,7 +12,7 @@
  *  1. 左栏无 ⚙；「文件」页最后是「系统」组 + 大按钮「设置」，点击打开设置抽屉；
  *  2. ?settings=1 与抽屉关闭仍是既有行为；F9/F10/F11、切选项卡正常；
  *  3. 「新建」在「打开」之前；对话框能浏览根目录/子目录、面包屑返回；
- *  4. 输入「测试项目」创建 → 左栏出现并自动打开，磁盘 project.json 是合法 v4 空模型；
+ *  4. 输入「测试项目」创建 → 左栏出现并自动打开，磁盘 project.json 是合法 v5 空模型；
  *  5. 轴网生成改变模型后点「保存」→ project.json 更新、状态栏「已保存到项目目录」；
  *  6. 再新建同名项目 → 行内报错含「已存在」；
  *  7. 真实调用、真写盘（每一步都回读磁盘，不伪造成功）；控制台 0 错误。
@@ -251,7 +251,7 @@ try {
   await page.screenshot({ path: join(HERE, 'p77-02-new-dialog.png') })
   await page.locator('.bio-file-new-create').click()
 
-  /* ── 5. 创建成功：左栏出现并自动打开；磁盘文件合法 v4 ───────── */
+  /* ── 5. 创建成功：左栏出现并自动打开；磁盘文件合法 v5 ───────── */
   await page.waitForSelector('.bio-file-new-name', { state: 'detached', timeout: 15000 })
   await page.waitForTimeout(2500)
   const workspaceState = await page.evaluate((name) => {
@@ -279,7 +279,7 @@ try {
   )
 
   const createdDocument = JSON.parse(readFileSync(PROJECT_FILE, 'utf8'))
-  expect(createdDocument.formatVersion === 4, '磁盘 project.json 是 formatVersion 4')
+  expect(createdDocument.formatVersion === 5, '磁盘 project.json 是 formatVersion 5')
   expect(createdDocument.name === PROJECT_NAME, '磁盘文档 name 是项目名')
   expect(Array.isArray(createdDocument.members) && createdDocument.members.length === 0, '新项目是空模型')
   expect(
@@ -325,8 +325,11 @@ try {
   // 点画写请求走 `/api/struct/members`，与工作台数据源代理无关。
   await page.locator('[data-command="struct.model.member"]').click()
   await page.waitForTimeout(300)
-  const drawTitle = await page.locator('[data-command="struct.model.member"]').innerText()
-  expect(drawTitle.includes('构件'), '解锁后「构件」命令可用')
+  // 不断言按钮文案（P2 会把「构件」改成「框架」）：只要求命令存在且可用。
+  expect(
+    (await page.locator('[data-command="struct.model.member"]').count()) === 1,
+    '解锁后「构件」命令存在且可用',
+  )
   const canvas = await page.locator('.bio-slot-main canvas').first().boundingBox()
   expect(canvas !== null, '找得到结构视口画布')
 

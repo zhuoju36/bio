@@ -78,10 +78,10 @@ test('space-truss：9800 根构件全部派生为 frame3d，2521 个结点', () 
   assert.equal(countByName('腹杆'), WEB_MEMBER_COUNT, '腹杆必须是 4900 根')
   assert.equal(members.length, MEMBER_COUNT)
 
-  // 所有构件都是 beam（brace/truss 派生会显式失败），因此派生单元都是 frame3d。
+  // 所有构件都是 frame（只受轴力需两端 ry+rz 释放；本夹具不补，派生仍是 frame3d）。
   assert.ok(
     members.every((member) => member.kind === 'frame'),
-    '本算例的构件必须是 beam（派生层尚未接通只受轴力的桁架单元）',
+    '本算例的构件必须是一维框架（kind=frame）',
   )
   assert.equal(
     workspace.analysis.elements.filter((element) => element.type === 'frame3d').length,

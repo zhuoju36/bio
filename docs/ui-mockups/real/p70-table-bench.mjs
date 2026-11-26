@@ -61,7 +61,7 @@ for (const component of ['M_z', 'displacement']) {
 }
 
 const members = []
-for (let index = 1; index <= MEMBERS; index += 1) members.push({ id: index, kind: 'beam', name: `M${index}` })
+for (let index = 1; index <= MEMBERS; index += 1) members.push({ id: index, kind: 'frame', name: `M${index}` })
 const patterns = []
 for (let pattern = 0; pattern < 2; pattern += 1) {
   const loads = []
