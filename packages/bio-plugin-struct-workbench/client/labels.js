@@ -189,12 +189,86 @@ export function memberLabel(member) {
   return name === undefined ? head : `${head} · ${name}`
 }
 
-/** 表格/树里的截面短标签：矩形给 `300×600`，其余用名称。 */
+/**
+ * 截面 `params.thickness` 的**原始**正值（米），不区分用途。
+ *
+ * 单独一层是为了"面构件引用框架截面"的历史兼容：那种截面的 thickness 是给
+ * 面用的附加键，构件行仍应显示厚度，而定义行显示 b×h。
+ */
+function rawThickness(section) {
+  const params = section?.params
+  if (params === null || typeof params !== 'object') return undefined
+  const thickness = finiteNumber(params['thickness'])
+  return thickness !== undefined && thickness > 0 ? thickness : undefined
+}
+
+/**
+ * 面截面的**厚度**（米）；不是面截面时返回 `undefined`。
+ *
+ * 两种都算面截面（与契约层 `SectionDef.kind` 的口径一致）：
+ *  1. 显式 `kind: 'surface'`——厚度来自 `params.thickness`；
+ *  2. 旧文档（没有 `kind`）：有合法的 `params.thickness` 且**没有** b×h。
+ *     "只带 thickness 的截面"就是旧的手建面截面（生成器的 `面 150` 是这种），
+ *     它的名字不是尺寸，表格里必须显示厚度而不是名字。
+ *
+ * `kind: 'frame'` 的截面即使带了 thickness 也**不**按面截面显示：框架截面
+ * 展示的是 b×h（它的 A/Iu/Iv/J 由形状决定），thickness 只是给引用它的面用的
+ * 附加键——把两者混成一个标签会让"这个截面到底是不是面截面"无法判断。
+ */
+export function surfaceSectionThickness(section) {
+  if (section?.kind === 'frame') return undefined
+  const thickness = rawThickness(section)
+  if (thickness === undefined) return undefined
+  if (section?.kind === 'surface') return thickness
+  const b = finiteNumber(section?.params?.['b'])
+  const height = finiteNumber(section?.params?.['h'])
+  if (b !== undefined && height !== undefined) return undefined
+  return thickness
+}
+
+/** 是否是（或按旧文档口径推断为）面截面：显式 kind，或有厚度、无 b×h。 */
+export function isSurfaceSectionDefinition(section) {
+  if (section?.kind === 'surface') return true
+  if (section?.kind === 'frame') return false
+  return surfaceSectionThickness(section) !== undefined
+}
+
+/**
+ * 面截面的短标签：`t=150 mm`。
+ *
+ * 名字**不是自动名**（`面 150`，见生成器 `slabSectionName`）时带上名字：
+ * `楼板 150 · t=150 mm`。自动名的信息量完全由厚度提供，再重复一遍名字只会
+ * 把树列挤窄；而自定义名往往承载"这是屋面 / 二层楼板"这类用户自己的语义，
+ * 丢掉它等于让定义无法辨认。
+ *
+ * `thickness` 可显式传入：面构件引用框架截面（历史兼容）时，定义行应按 b×h
+ * 显示，但构件行仍要显示那个 thickness；差别只在"哪种用途的标签"。
+ */
+export function surfaceSectionLabel(section, thickness = surfaceSectionThickness(section)) {
+  const thicknessText =
+    thickness === undefined ? 't=—' : `t=${millimetreText(thickness)} mm`
+  const name = textOf(section?.name)
+  if (name === undefined) return thicknessText
+  const autoName =
+    thickness !== undefined && name.trim() === `面 ${millimetreText(thickness)}`
+  return autoName ? thicknessText : `${name} · ${thicknessText}`
+}
+
+/** 表格/树里的截面短标签：矩形给 `300×600`，面截面给 `t=150 mm`，其余用名称。 */
 export function sectionLabel(document, member) {
   const sectionId = finiteNumber(member?.sectionId)
   if (sectionId === undefined) return t('workbench.unspecified')
   const section = findById(document?.sections, sectionId)
   if (section === undefined) return `#${String(sectionId)}（不在文档中）`
+  // 面截面（显式 kind 或旧文档推断）→ t 标签；显式面截面即使缺厚度也走这条，
+  // 显示 `t=—` 而不是退回名字（缺厚度是文档问题，标签不该把它藏起来）。
+  if (isSurfaceSectionDefinition(section)) return surfaceSectionLabel(section)
+  // 面构件引用框架截面（历史兼容）：构件行显示该截面的 thickness——面只用
+  // 厚度算刚度，显示 300×600 会让人以为面按矩形算。
+  if (isSurfaceKind(member?.kind)) {
+    const thickness = rawThickness(section)
+    if (thickness !== undefined) return surfaceSectionLabel(section, thickness)
+  }
   const params = section?.params ?? {}
   if (section?.shape === 'rect') {
     const b = finiteNumber(params['b'])
