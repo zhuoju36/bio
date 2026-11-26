@@ -1,0 +1,120 @@
+假模型监听 http://127.0.0.1:5147
+启动演示服务（P102 struct）：端口 5148，profile struct，数据 /tmp/p102-data
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5148
+SERVER profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+PASS 启动 profile = struct：struct
+PASS /api/tools 暴露 struct.save
+PASS /api/tools 暴露 struct.open
+PASS /api/tools 暴露 struct.export_results
+PASS /api/tools 暴露 struct.export_model
+PASS struct profile 服务端工具 20 个（基线 16 + 项目级 4）：20
+PASS struct.save 的 impact = irreversible：irreversible
+PASS struct.open 的 impact = irreversible：irreversible
+PASS struct.export_results 的 impact = irreversible：irreversible
+PASS struct.export_model 的 impact = irreversible：irreversible
+PASS 缺 confirmed 的 struct.save → 403 tool-confirmation-required：403 tool-confirmation-required
+PASS confirmed 写进 arguments 不算确认（仍 403）：403 tool-confirmation-required
+写入磁盘项目：/tmp/p102-workspace/proj-a（4 构件）、/tmp/p102-workspace/proj-b（1 构件）
+PASS AI 设置热更新成功（指向假模型）：HTTP 200
+初始模型树组头：▾
+材料
+1 | ▾
+截面
+2 | ▾
+时程函数 | ▸
+节点
+5 | ▾
+框架
+4 | ▸
+面 | ▾
+体块 | ▸
+支座
+2 | ▸
+约束 | ▸
+预应力 / 索 | ▸
+荷载
+5 | ▸
+施工阶段
+发送「按流程保存项目」：抽屉已展开、用户气泡已出现
+PASS 提案卡带真实工具名（按流程保存项目 第 1 步）：struct.open
+PASS 不可逆操作弹出二次确认（struct.open）：这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。（struct.open；影响面：不可撤销） 确认执行 取消
+PASS 提案卡带真实工具名（按流程保存项目 第 2 步）：struct.update_member
+PASS 提案卡带真实工具名（按流程保存项目 第 3 步）：struct.save
+PASS 不可逆操作弹出二次确认（struct.save）：这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。（struct.save；影响面：不可撤销） 确认执行 取消
+截图 p102-04-confirm.png
+PASS 确认行说明这次操作不可撤销
+回合「按流程保存项目」应用的工具：struct.open → struct.update_member → struct.save
+PASS 保存回合按 open → 改构件 → save 执行：struct.open → struct.update_member → struct.save
+PASS struct.save 把构件改名的修改写进磁盘 project.json：["C1","B1-AI保存","B2","C2"]
+PASS 保存目标是当前项目的 project.json（guid 未变）
+PASS 保存工具行显示相对路径且成功：struct.save → 已保存「default:proj-a」→ proj-a/project.json（3417 字节，4 个构件；2026-11-26T12:50:37.467Z） ok
+截图 p102-01-save.png
+发送「打开另一个项目」：抽屉已展开、用户气泡已出现
+PASS 提案卡带真实工具名（打开另一个项目 第 1 步）：struct.update_member
+PASS 提案卡带真实工具名（打开另一个项目 第 2 步）：struct.open
+PASS 不可逆操作弹出二次确认（struct.open）：这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。（struct.open；影响面：不可撤销） 确认执行 取消
+PASS 提案卡带真实工具名（打开另一个项目 第 3 步）：struct.open
+PASS 不可逆操作弹出二次确认（struct.open）：这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。（struct.open；影响面：不可撤销） 确认执行 取消
+回合「打开另一个项目」应用的工具：struct.update_member → struct.open → struct.open
+PASS 打开回合：先改构件 → 无 discard 被拒 → 带 discard 成功：struct.update_member → struct.open → struct.open
+PASS 未保存时 struct.open 被拒，工具行给出 discard:true 修法：struct.open → 拒绝打开「default:proj-b」：当前项目 default:proj-a 有未保存到磁盘的修改（与 project.json 不一致）。打开会丢弃这些修改且不可撤销；请先调用 struct.save 保存，或确认丢弃后在参数里显式传 discard:true 重新调用（提案会再次要求用户确认）。 失败
+PASS struct.open 后工作台文档切到 proj-b（悬臂梁）：悬臂梁
+PASS 工作台构件数与 proj-b 一致：1 vs 1
+PASS 模型树随 struct.open 变化：▾
+材料
+1 | ▾
+截面
+1 | ▾
+时程函数 | ▸
+节点
+2 | ▾
+框架
+1 | ▸
+面 | ▾
+体块 | ▸
+支座
+1 | ▸
+约束 | ▸
+预应力 / 索 | ▸
+荷载
+2 | ▸
+施工阶段
+截图 p102-02-open.png
+PASS 当前文档求解成功（导出前置）：HTTP 200
+发送「导出结果」：抽屉已展开、用户气泡已出现
+PASS 提案卡带真实工具名（导出结果 第 1 步）：struct.export_results
+PASS 不可逆操作弹出二次确认（struct.export_results）：这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。（struct.export_results；影响面：不可撤销） 确认执行 取消
+PASS 提案卡带真实工具名（导出结果 第 2 步）：struct.export_results
+PASS 不可逆操作弹出二次确认（struct.export_results）：这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。（struct.export_results；影响面：不可撤销） 确认执行 取消
+回合「导出结果」应用的工具：struct.export_results → struct.export_results
+PASS 导出回合：先导出成功 → 再导出越界路径：struct.export_results → struct.export_results
+PASS 默认文件名 results-<时间戳>.csv 写进当前项目目录：results-20261126125040-731.csv
+PASS 导出内容是真结果 CSV（有位移表）：﻿# 结点位移
+节点,X(m),Y(m),Z(m),UX(m),UY(m),U
+PASS 导出内容包含反力 / 平衡表
+PASS 越界路径没有在项目外创建文件
+PASS 越界路径没有被写进项目目录
+PASS 越界 path 被服务端拒绝，工具行可见原因：struct.export_results → 导出路径 path逃出工作区根目录：../escape.csv；导出路径必须相对**当前项目目录**（例如 results.csv、exports/results.csv），不允许绝对路径、`..`、反斜杠或隐藏目录。 失败
+PASS 导出成功行显示相对路径：struct.export_results → 已导出结果到 results-20261126125040-731.csv（工况「端部荷载」，533 字节） ok
+截图 p102-03-export.png
+PASS 导出用的结果属于 struct.open 后的文档：端部荷载
+启动演示服务（P102 cad-only）：端口 5148，profile cad-only，数据 /tmp/p102-data
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5148
+SERVER profile: cad-only（仅 CAD）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+PASS 第二段启动 profile = cad-only：cad-only
+PASS cad-only 的 /api/tools 不列任何 struct 工具
+PASS cad-only 不可见 struct.save
+PASS cad-only 不可见 struct.open
+PASS cad-only 不可见 struct.export_results
+PASS cad-only 不可见 struct.export_model
+PASS cad-only 经网关调 struct.save → 403 tool-not-in-profile：403 tool-not-in-profile
+PASS 控制台 0 error（预期内的 403 确认探测与既有 503 除外）
+PASS 页面无意外 4xx/5xx（403 确认探测除外）
+网关确认探测 403 次数：6（每个不可逆调用一次，属预期）
+
+结果：56 / 56 PASS
+演示服务 stderr / stdout 摘要：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p102-workspace；配置 /tmp/p102-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5148
+profile: cad-only（仅 CAD）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-cad, bio-plugin-ai

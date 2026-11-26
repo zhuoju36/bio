@@ -101,9 +101,16 @@ export function normalizeChanges(raw) {
     }))
 }
 
-/** 缺省的影响说明（工具没给 preview 时使用）。 */
+/**
+ * 缺省的影响说明（工具没给 preview 时使用）。
+ *
+ * 可逆编辑改的是内存文档，按 ADR-0017 必然让现有结果的 inputHash 过期；
+ * 不可逆操作（保存 / 打开 / 导出 / 删除）则是**写盘或整份替换**——它不一定让
+ * 现有结果"过期"（保存/导出根本不动结果），所以不能复用可逆编辑那句话，
+ * 否则用户会看到一条与操作不符的影响说明。
+ */
 export function impactText(impact) {
-  if (impact === 'irreversible') return '不可撤销 · 现有结果将标记过期'
+  if (impact === 'irreversible') return '不可撤销 · 会写盘 / 覆盖文件'
   return 'inputHash 变化 · 现有结果将标记过期'
 }
 

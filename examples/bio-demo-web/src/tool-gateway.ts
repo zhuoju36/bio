@@ -12,12 +12,17 @@
  *    `struct.*` 工具要求 `structAnalysis` 能力——cad-only 里即使有人把工具名
  *    硬编码进请求，也只会得到 `tool-not-in-profile`。
  * 2. **影响面决定是否放行**：`read` 直接执行；`reversible`（改内存文档、
- *    可撤销）要求请求体 `confirmed: true` 才能执行——确认是"用户点过提案"
- *    的事实，不能由模型自己放进 `arguments` 里；`irreversible` 仍然 403
- *    （本阶段只做到可逆编辑，写盘/删除不可恢复操作不开放）。
+ *    可撤销）与 `irreversible`（写盘 / 覆盖文件，例如 `struct.save` /
+ *    `struct.open` / `struct.export_*`）都要求请求体顶层 `confirmed: true`——
+ *    确认是"用户点过提案"的事实，不能由模型自己放进 `arguments` 里。缺失时
+ *    统一 403 `tool-confirmation-required`，**不**先执行再看工具怎么回答：
+ *    写盘类操作没有"试一试"的余地。
+ *
+ *    影响面在网关只区分"要不要确认"，具体的前置（例如 `struct.open` 在有未保存
+ *    修改时还要求 `discard:true`）由工具在**服务端**判定——不能只靠客户端弹窗。
  * 3. **工具失败不是 HTTP 失败**：参数不合法、模型没打开、结果过期都是
  *    AI 循环需要看到并自我修正的**领域结果**，返回 200 + `{ok:false}`；
- *    只有"请求本身不成立"（未知工具、越权、非对象参数、未确认的可逆操作）
+ *    只有"请求本身不成立"（未知工具、越权、非对象参数、未确认的变更操作）
  *    才是 4xx。
  *
  * ## 归属（owner）与标题
@@ -115,7 +120,8 @@ export type ResolvedToolCall =
       /**
        * 用户是否确认过这次调用。
        *
-       * 只对 `reversible` 有意义（`read` 恒 false）。执行层把它放进
+       * 对 `reversible` 与 `irreversible` 有意义（`read` 恒 false）；缺失确认的
+       * 变更类调用在网关就被拒绝，不会走到这里。执行层把它放进
        * `ToolExecution.confirmed`，作为审计事实；**不从 `arguments` 里读取**，
        * 否则模型就能自己把自己放行。
        */
@@ -209,17 +215,22 @@ export function resolveToolCall(
     }
   }
   if (tool.impact === 'irreversible') {
-    return {
-      ok: false,
-      status: 403,
-      code: 'tool-impact-not-allowed',
-      message:
-        `工具 ${toolName} 的影响面是 irreversible；本阶段网关只开放只读与可逆编辑，` +
-        '写盘 / 删除类不可恢复操作需要服务端策略与持久化确认，尚未接入。',
-      field: 'name',
+    // 不可逆操作与可逆操作共用同一道确认闸门，错误码也一致：客户端只需要认
+    // 一个 `tool-confirmation-required` 就能触发"二次确认"，不必按影响面分叉。
+    const confirmed = payload['confirmed'] === true
+    if (!confirmed) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'tool-confirmation-required',
+        message:
+          `工具 ${toolName} 会写盘 / 覆盖文件（impact: irreversible），不可恢复：` +
+          '需要用户确认后重试，并在请求体顶层带上 "confirmed": true（不要放进 arguments）。',
+        field: 'confirmed',
+      }
     }
   }
-  // 可逆操作必须由**用户确认过**：确认标志来自请求体顶层（不是 arguments），
+  // 可逆操作同样必须由**用户确认过**：确认标志来自请求体顶层（不是 arguments），
   // 只认字面量 true。模型把 "confirmed": true 写进 arguments 不算——那正是
   // ADR-0016 §二 要求"确认不能由模型自理"的落点。
   const confirmed = payload['confirmed'] === true
@@ -251,7 +262,9 @@ export function resolveToolCall(
     name: toolName,
     args: rawArgs ?? {},
     tool,
-    confirmed: tool.impact === 'reversible' && confirmed,
+    // 只读工具的确认恒为 false（请求体写了也不影响）；变更类走到这里已经校验过
+    // 顶层 confirmed === true，原样交给执行层作为审计事实。
+    confirmed: tool.impact === 'read' ? false : confirmed,
   }
 }
 

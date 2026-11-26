@@ -23,6 +23,7 @@ import type {} from '@zhuoju36/bio-plugin-struct'
 // 运行时的荷载/定义编辑端点也从同一个包取（与 `src/definitions.ts` 同分层）；
 // 装配本身由 profile 清单负责。
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
+import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 import {
   caseRequest,
   combinationRequest,
@@ -118,6 +119,7 @@ import {
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
+import { structProjectTools } from './src/struct-tools-project.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 import {
   WorkspaceFilesError,
@@ -327,6 +329,21 @@ let inFlightRequests = 0
 let toolCallSequence = 0
 
 /**
+ * 当前结构编排服务；未装配 / 切换中返回 `undefined`。
+ *
+ * 编辑类与项目级工具都**调用时现取**（tool 在启动时登记一次，profile 切换会
+ * 重建 `ctx.structAnalysis`），所以这里只放在一处，避免两份取法漂移。
+ */
+function currentStructAnalysis(): StructAnalysisService | undefined {
+  try {
+    return host.ctx.structAnalysis
+  } catch {
+    // 未装配 / 切换中：返回 undefined，工具给出可操作错误而不是崩溃。
+    return undefined
+  }
+}
+
+/**
  * 编辑类 AI 工具（构件 / 荷载 / 撤销 / 重做）**在宿主登记**。
  *
  * 为什么不放进 `bio-plugin-struct-tools`：这组工具要与**应用内**撤销/重做共享
@@ -339,15 +356,21 @@ let toolCallSequence = 0
  * 而不是再猜工具是从哪登记的。
  */
 const structEditToolHandles = structEditTools({
-  analysis: () => {
-    try {
-      return host.ctx.structAnalysis
-    } catch {
-      // 未装配 / 切换中：返回 undefined，工具给出可操作错误而不是崩溃。
-      return undefined
-    }
-  },
+  analysis: currentStructAnalysis,
   session: () => documentSession,
+}).map((tool) => host.bio.tools.register(tool))
+
+/**
+ * 项目级 AI 工具（保存 / 打开 / 导出结果 / 导出模型）也在宿主登记。
+ *
+ * 它们读写的是**磁盘项目**，依赖宿主的 `DocumentSession` 归属与工作区根解析器
+ * （`workspaceProjects`），见 `src/struct-tools-project.ts` 文件头。能力过滤口径
+ * 与编辑类相同：`struct.*` 命名空间，cad-only 下不可见、不可调。
+ */
+const structProjectToolHandles = structProjectTools({
+  analysis: currentStructAnalysis,
+  session: () => documentSession,
+  projects: () => workspaceProjects,
 }).map((tool) => host.bio.tools.register(tool))
 
 /**
@@ -406,6 +429,7 @@ function shutdown(): void {
   detachStructEvents?.()
   structEvents.close()
   for (const handle of structEditToolHandles) handle()
+  for (const handle of structProjectToolHandles) handle()
   server.close()
 }
 process.once('SIGINT', shutdown)

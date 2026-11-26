@@ -269,7 +269,26 @@ export function createMergedTools(options = {}) {
     }
     const payload = await response.json().catch(() => null)
     if (response?.ok !== true) {
-      return { ok: false, error: httpErrorOf(response?.status ?? 0, payload) }
+      const detail = isRecord(payload) ? payload['error'] : undefined
+      const code = isRecord(detail) && typeof detail['code'] === 'string' ? detail['code'] : ''
+      const message = httpErrorOf(response?.status ?? 0, payload)
+      // 写盘 / 不可逆工具在网关上是**先拒绝、等用户确认**：403
+      // `tool-confirmation-required` 不是失败，而是 agent.js 二次确认流程的
+      // 触发信号。映射成 `requiresConfirmation` 后，面板才会弹「确认执行」，用户
+      // 点头后再带顶层 `confirmed:true` 重试。若像普通 4xx 一样直接回给模型，
+      // 不可逆操作会永远执行不了（模型没有资格替用户点头）。
+      if (code === 'tool-confirmation-required') {
+        return {
+          ok: false,
+          // 面板会把这句直接显示在「确认执行」旁；用用户能读懂的文案，
+          // 不把网关的 `confirmed:true` 字段名甩到用户脸上（模型侧仍能从
+          // requiresConfirmation 判断该做什么）。
+          error: t('ai.confirm.irreversible'),
+          requiresConfirmation: true,
+          impact: 'irreversible',
+        }
+      }
+      return { ok: false, error: message }
     }
     if (isRecord(payload) && payload['ok'] === true) {
       const value = payload['result']

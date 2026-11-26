@@ -4,8 +4,9 @@
  * 这些是**安全边界**，必须在 Node 里钉住，不能只靠真机点击：
  *  - `struct.*` 只在 structAnalysis 能力可用时暴露；
  *  - `cad.*`（客户端工具）不经过网关；
- *  - `reversible` 工具必须由请求体顶层的 `confirmed: true` 放行（模型不能
- *    把确认写进 arguments 里自理），`irreversible` 仍 403；
+ *  - `reversible` 与 `irreversible` 工具都必须由请求体顶层的 `confirmed: true`
+ *    放行（模型不能把确认写进 arguments 里自理）；缺失时统一 403
+ *    `tool-confirmation-required`；
  *  - 未知工具 / 键不存在 / 非对象参数各自有可判定的错误码。
  */
 import assert from 'node:assert/strict'
@@ -216,18 +217,40 @@ test('调用：只读工具的 confirmed 恒为 false（请求体写了也不影
   if (resolved.ok) assert.equal(resolved.confirmed, false)
 })
 
-test('调用：不可逆工具仍 403（本阶段不开放写盘 / 删除）', () => {
+test('调用：不可逆工具未确认 403（写盘类操作没有"先执行再看"的余地）', () => {
+  const resolved = resolveToolCall({ name: 'struct.export_project' }, TOOLS, CAPS_STRUCT)
+  assert.equal(resolved.ok, false)
+  if (!resolved.ok) {
+    assert.equal(resolved.status, 403)
+    assert.equal(resolved.code, 'tool-confirmation-required')
+    assert.equal(resolved.field, 'confirmed')
+    assert.match(resolved.message, /irreversible/)
+    assert.match(resolved.message, /confirmed/)
+  }
+})
+
+test('调用：不可逆工具带 confirmed:true 才放行，并把确认事实交给执行层', () => {
   const resolved = resolveToolCall(
     { name: 'struct.export_project', confirmed: true },
     TOOLS,
     CAPS_STRUCT,
   )
-  assert.equal(resolved.ok, false)
-  if (!resolved.ok) {
-    assert.equal(resolved.status, 403)
-    assert.equal(resolved.code, 'tool-impact-not-allowed')
-    assert.match(resolved.message, /irreversible/)
+  assert.equal(resolved.ok, true)
+  if (resolved.ok) {
+    assert.equal(resolved.name, 'struct.export_project')
+    assert.equal(resolved.tool.impact, 'irreversible')
+    assert.equal(resolved.confirmed, true)
   }
+})
+
+test('调用：不可逆的 confirmed 也只认顶层 true（arguments 里的不算）', () => {
+  const resolved = resolveToolCall(
+    { name: 'struct.export_project', arguments: { confirmed: true } },
+    TOOLS,
+    CAPS_STRUCT,
+  )
+  assert.equal(resolved.ok, false)
+  if (!resolved.ok) assert.equal(resolved.code, 'tool-confirmation-required')
 })
 
 test('调用：缺少工具名 / 请求体不是对象 / 参数不是对象都是 400', () => {
