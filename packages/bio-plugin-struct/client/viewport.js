@@ -196,6 +196,14 @@ import { WIRE_NODE_PICK_PIXELS, curveSegments, wirePickThresholds } from './wire
 import { buildScreenPointIndex, buildScreenSegmentIndex } from './spatial-index.js'
 import { createSnapCandidateCache } from './snap-cache.js'
 import {
+  hiddenKey,
+  hideMembers,
+  normalizeMemberIds,
+  pendingHide,
+  pendingShow,
+  showMembers,
+} from './visibility.js'
+import {
   WORKPLANE_PRESETS,
   floorWorkplane,
   intersectRay,
@@ -1242,6 +1250,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const selectedNodeIdList = () => (Array.isArray(store.selectedNodes) ? store.selectedNodes : [])
     const selectedMemberSet = () => new Set(selectedMemberIds())
 
+    /**
+     * 当前隐藏构件集合（`store.hiddenMemberIds` 的规范化快照）。
+     *
+     * 每次重建都从 store 现读，不在视口里另存一份：命令、快捷键、刷新几何都
+     * 走 store 的 `setHiddenMembers()` 一个写入口，视口只消费。
+     */
+    const hiddenMemberSet = () => normalizeMemberIds(store.hiddenMemberIds)
+
     // ── 包围盒 / 相机适配 ──────────────────────────────────
     const selectedMeshes = () => {
       // 线框模式的批次对象没有单一 `memberId`，选中范围另由 `selectionBounds` 算。
@@ -1659,6 +1675,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           selectedIds: selectedMemberSet(),
           selectedNodeIds: selectedWireNodeIds(),
           inactiveIds: inactive,
+          // 隐藏构件在这一层统一不建图元（含体块/面的多个视口对象），
+          // 拾取、框选、包围盒因此都不会碰到它们。
+          hiddenIds: hiddenMemberSet(),
           cloud: store.displayMode === 'wire' ? cloudValues : null,
         },
         {
@@ -1950,6 +1969,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const labelHeight = Math.max(0.12, extent * 0.028)
       const memberById = new Map((store.geometry?.members ?? []).map((item) => [item.id, item]))
       const documentMembers = store.document.members ?? []
+      /**
+       * 隐藏构件上的荷载 / 标注**一并隐藏**（与"显示荷载/标签"图层的语义
+       * 一致：图层开关管"这类信息画不画"，隐藏构件管"这根构件画不画"）。
+       *
+       * 取舍：支座符号**不**随构件隐藏——支座锚在结点上，是结点级图层
+       * （见 `rebuildRestraints`，它只读 `store.showSupports` 与 restraints）；
+       * 结点本身也仍然存在（构件隐藏不删结点）。荷载的锚点则是由"那根构件"
+       * 给出的（`resolveNodalPoint(load, documentMembers)` / 线荷载的
+       * `load.member`），构件看不见后箭头会悬在空中，必须一起隐藏。
+       */
+      const hidden = hiddenMemberSet()
 
       for (const entry of expanded.entries) {
         const load = entry.load
@@ -1958,6 +1988,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (showArrows) notes.loads.push('温度荷载以约束应变参与求解，不绘制箭头')
           continue
         }
+        // 荷载挂在哪根构件上：结点荷载是 `load.member` 的端部，线/面荷载就是
+        // `load.member` 本身。构件隐藏后它们没有可见的依附对象。
+        if (hidden.has(load.member)) continue
         if (load.kind === 'nodal') {
           const point = L.resolveNodalPoint(load, documentMembers)
           if (point === null) {
@@ -2105,6 +2138,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           for (const item of selfWeight.entries) {
             const member = memberById.get(item.memberId)
             if (member === undefined || !(maxWeight > 0)) continue
+            // 自重箭头也是"构件上的荷载符号"：构件隐藏后不再画。
+            if (hidden.has(member.id)) continue
             const size = sectionSizeOf(member)
             const length = L.arrowLength(item.weight, maxWeight, maxArrow * 0.6)
             const tip = G.add(G.lerp(member.from, member.to, 0.5), [0, 0, size.h / 2])
@@ -2230,7 +2265,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (line !== null) groups.deformed.add(line)
       }
 
+      // 变形/振型图同样按隐藏集合过滤：隐藏的构件不画变形曲线（它连原构形
+      // 都没有，单独留一条变形线会像"凭空多出一根构件"）。
+      const hidden = hiddenMemberSet()
       for (const member of geometry?.members ?? []) {
+        if (hidden.has(member.id)) continue
         if (isPlateMember(member)) {
           const corners = cornersOf(member)
           const nodeIds = member.nodeIds ?? []
@@ -2597,8 +2636,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       /** 点线模式的填充带：每根构件 6×(n−1) 个非索引顶点。 */
       const fillPositions = []
       const fillColors = []
+      // 内力图同样按隐藏集合过滤：构件看不见了，它的弯矩旗面也不该挂在空中。
+      const hidden = hiddenMemberSet()
 
       for (const member of store.geometry?.members ?? []) {
+        if (hidden.has(member.id)) continue
         if (isPlateMember(member)) continue
         let stations = null
         if (explicitIndex !== null) {
@@ -3057,6 +3099,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ),
         )
       }
+      // 隐藏构件计数：`show-all` 后（集合清空）自动消失。选中里含隐藏构件时
+      // 补一句"不可见但仍可编辑"——隐藏只在视口，不影响选择/文档/验算，
+      // 用户从模型树选中一根"看不见的构件"时不能以为它被删了。
+      const hidden = hiddenMemberSet()
+      if (hidden.size > 0) {
+        hud.append(
+          document.createTextNode(
+            `  ·  ${t('struct.viewport.hidden.summary', { count: hidden.size })}`,
+          ),
+        )
+        let hiddenSelected = 0
+        for (const id of selectedMemberIds()) {
+          if (hidden.has(id)) hiddenSelected += 1
+        }
+        if (hiddenSelected > 0) {
+          hud.append(
+            document.createTextNode(
+              `（${t('struct.viewport.hidden.selected', { count: hiddenSelected })}）`,
+            ),
+          )
+        }
+      }
       // 框选回执（"窗口选择 · 选中 3 个构件"）：4 秒后自动消失。
       if (selectionFlash !== null) {
         const flash = document.createElement('span')
@@ -3315,6 +3379,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 未激活构件（施工阶段幽灵）在实体模式不可拾取，线框模式也必须一致：
       // 点到一根压暗的线不该选中它。
       const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
+      const hidden = hiddenMemberSet()
       const index = ensureWirePickIndex()
       if (index === null) return null
       const cursor = cursorOnCanvas()
@@ -3341,7 +3406,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
       }
       if (bestNode !== null) {
-        const memberId = memberAtNode(bestNode.id, inactive)
+        // 结点 → 构件也要排除隐藏构件：结点本身还在（隐藏只作用于构件），
+        // 但点到隐藏构件的端点不应该把它"选中"。未激活 + 已隐藏合成同一个
+        // 不可拾取集合（`memberAtNode` 只认一个排除集合）。
+        const memberId = memberAtNode(bestNode.id, new Set([...inactive, ...hidden]))
         if (memberId !== null) return memberId
       }
 
@@ -3363,7 +3431,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           bestMemberId = hit.segment.memberId
         }
       }
-      if (Number.isFinite(bestMemberId) && bestMemberId > 0 && !inactive.has(bestMemberId)) {
+      if (
+        Number.isFinite(bestMemberId) &&
+        bestMemberId > 0 &&
+        !inactive.has(bestMemberId) &&
+        !hidden.has(bestMemberId)
+      ) {
         return bestMemberId
       }
 
@@ -3385,7 +3458,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           bestPlateId = hit.segment.memberId
         }
       }
-      if (Number.isFinite(bestPlateId) && bestPlateId > 0 && !inactive.has(bestPlateId)) {
+      if (
+        Number.isFinite(bestPlateId) &&
+        bestPlateId > 0 &&
+        !inactive.has(bestPlateId) &&
+        !hidden.has(bestPlateId)
+      ) {
         return bestPlateId
       }
       return null
@@ -3396,15 +3474,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 一个节点连多根构件时选**射线离它最近**的那根：用户点的是节点，
      * 想要的是鼠标下方、从节点伸出去的那根，而不是碰巧穿过节点的别的线。
+     *
+     * @param {number} nodeId
+     * @param {Set<number>} excluded 不可拾取的构件（未激活 + 已隐藏）
      */
-    const memberAtNode = (nodeId, inactive) => {
+    const memberAtNode = (nodeId, excluded) => {
       if (!Number.isFinite(nodeId) || nodeId <= 0) return null
       const incident = (store.geometry?.members ?? []).filter(
         (member) =>
           member !== null &&
           typeof member === 'object' &&
           !isPlateMember(member) &&
-          !inactive.has(member.id) &&
+          !excluded.has(member.id) &&
           Array.isArray(member.nodeIds) &&
           member.nodeIds.includes(nodeId),
       )
@@ -5271,6 +5352,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
 
       const inactive = new Set((store.inactiveMemberIds ?? []).map(Number))
+      // 隐藏构件不参与框选：框选按屏幕几何判定，不经过 `pickables`，所以这里
+      // 必须显式跳过，否则"看不见的构件"仍能被框选中（点击拾取则因为批次里
+      // 根本没有它们而天然选不到——两条路径口径必须一致）。
+      const hidden = hiddenMemberSet()
       /** @type {Map<number, {a:number[], b:number[]}[]>} */
       const byMember = new Map()
       const order = []
@@ -5278,6 +5363,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (member === null || typeof member !== 'object') continue
         if (!Number.isInteger(member.id) || member.id <= 0) continue
         if (inactive.has(member.id)) continue
+        if (hidden.has(member.id)) continue
         let edges = byMember.get(member.id)
         if (edges === undefined) {
           edges = []
@@ -5563,6 +5649,71 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     // 没有给工作平面加 T / F / R 单键：`F` 已经是"缩放到全部"（既有习惯
     // 优先），单字母键留给后续绘制工具。工作平面只给一个
     // 无冲突的加速器 `W`（Workplane）循环，与功能区按钮的 tooltip 一致。
+    //
+    // 显示/隐藏选中构件（`H` / `Shift+H` / `Shift+A`）与功能区三条命令共用
+    // `visibility.js` 的纯函数判据，只是输出通道不同：命令走画布顶部 32px
+    // 提示条，快捷键走顶部短 toast（常驻状态在 HUD 的"已隐藏 N 个构件"）。
+    // 隐藏是纯视图状态，锁定态不禁止（与显示模式 M 同一口径）。
+
+    /**
+     * 写隐藏集合并给一句回声；集合没变（重复隐藏同一批）就不吭声。
+     *
+     * @param {Set<number>} next
+     * @param {string} message
+     */
+    const applyHiddenSelection = (next, message) => {
+      const changed =
+        typeof store.setHiddenMembers === 'function' ? store.setHiddenMembers(next) : false
+      if (changed) toastView.show(message)
+      return changed
+    }
+
+    /** `H`：把「选中且尚未隐藏」的构件加入隐藏集合（与命令同一判据）。 */
+    const hideSelectedMembers = () => {
+      const selected = selectedMemberIds()
+      const ids = pendingHide(selected, hiddenMemberSet())
+      if (ids.length === 0) {
+        toastView.show(
+          selected.length === 0
+            ? t('struct.view.hideShow.no-selection')
+            : t('struct.view.hideSelected.why'),
+        )
+        return false
+      }
+      return applyHiddenSelection(
+        hideMembers(hiddenMemberSet(), ids),
+        t('struct.view.hideSelected.done', { count: ids.length }),
+      )
+    }
+
+    /** `Shift+H`：把「选中且已隐藏」的构件移出隐藏集合。 */
+    const showSelectedMembers = () => {
+      const selected = selectedMemberIds()
+      const ids = pendingShow(selected, hiddenMemberSet())
+      if (ids.length === 0) {
+        toastView.show(
+          selected.length === 0
+            ? t('struct.view.hideShow.no-selection')
+            : t('struct.view.showSelected.why'),
+        )
+        return false
+      }
+      return applyHiddenSelection(
+        showMembers(hiddenMemberSet(), ids),
+        t('struct.view.showSelected.done', { count: ids.length }),
+      )
+    }
+
+    /** `Shift+A`：清空隐藏集合（"显示全部"）。没有隐藏项时给原因而不是静默。 */
+    const showAllMembers = () => {
+      const count = hiddenMemberSet().size
+      if (count === 0) {
+        toastView.show(t('struct.view.showAll.why'))
+        return false
+      }
+      return applyHiddenSelection(new Set(), t('struct.view.showAll.done', { count }))
+    }
+
     const onKeyDown = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return
       // Delete / Backspace：删除当前选中对象（构件 / 板墙 / 连接 / 支座 /
@@ -5572,6 +5723,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (drawState.mode !== null) return
         event.preventDefault()
         void deleteCurrentSelection()
+        return
+      }
+      // H / Shift+H / Shift+A：显示/隐藏选中构件、显示全部。
+      // 必须放在 M/W/F 之前：`Shift+H` 的 `event.key` 仍是 'H'，先判 `h/H`
+      // 再用 `shiftKey` 分流，不会把 Shift+H 当成 H。
+      if (event.key === 'h' || event.key === 'H') {
+        event.preventDefault()
+        if (event.shiftKey) showSelectedMembers()
+        else hideSelectedMembers()
+        return
+      }
+      if ((event.key === 'a' || event.key === 'A') && event.shiftKey) {
+        event.preventDefault()
+        showAllMembers()
         return
       }
       // M：点线 ⇄ 实体。放在 W/F/1/2/3 之前，且不占用它们的键位。
@@ -5697,6 +5862,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       buckling: undefined,
       modeOrder: undefined,
       inactive: '',
+      hidden: '',
       cloud: false,
     }
 
@@ -5726,6 +5892,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
       const inactiveKey = (store.inactiveMemberIds ?? []).join(',')
       const inactiveChanged = inactiveKey !== last.inactive
+      // 隐藏集合的签名用**排序后**的 id（`visibility.js` 的 `hiddenKey`）：
+      // 插入顺序变化（先隐藏 A 再 B / 先 B 再 A）不算变化，否则会白重建一遍。
+      const hiddenSignature = hiddenKey(store.hiddenMemberIds)
+      const hiddenChanged = hiddenSignature !== last.hidden
       const solutionChanged = store.solution !== last.solution
       const caseChanged = store.caseName !== last.caseName
       // 放大：用户指定倍数或模式（auto ⇄ custom）变了都要重画；自适应模式下
@@ -5776,6 +5946,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         buckling: store.buckling,
         modeOrder: store.modeOrder,
         inactive: inactiveKey,
+        hidden: hiddenSignature,
         cloud,
       }
 
@@ -5805,6 +5976,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           documentChanged ||
           workspaceChanged ||
           inactiveChanged ||
+          hiddenChanged ||
           cloudNeedsModelRebuild ||
           modeChanged
         ) {
