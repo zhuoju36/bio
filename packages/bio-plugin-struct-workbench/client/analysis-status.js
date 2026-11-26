@@ -22,8 +22,18 @@
 
 import { t } from './i18n.js'
 
-/** 五个用户能区分的阶段。`done` 允许同时有 warning（不等于失败）。 */
-export const ANALYSIS_PHASES = Object.freeze(['idle', 'solving', 'done', 'failed', 'stale'])
+/**
+ * 六个用户能区分的阶段。`done` 允许同时有 warning（不等于失败）；
+ * `cancelled` 是**用户主动停止**（P9 取消），不是失败。
+ */
+export const ANALYSIS_PHASES = Object.freeze([
+  'idle',
+  'solving',
+  'done',
+  'failed',
+  'stale',
+  'cancelled',
+])
 
 /** 图标：与文案同源，读屏通过 `iconLabel` 得到同一句话。 */
 const PHASE_ICONS = Object.freeze({
@@ -32,6 +42,7 @@ const PHASE_ICONS = Object.freeze({
   done: '✓',
   failed: '✕',
   stale: '◷',
+  cancelled: '⊘',
 })
 
 /** 状态色只用外壳已有的深色主题变量（见 bio-ui 的 `--bio-ok` 等）。 */
@@ -41,6 +52,7 @@ const PHASE_TONES = Object.freeze({
   done: 'ok',
   failed: 'error',
   stale: 'muted',
+  cancelled: 'warn',
 })
 
 /** 有限数字；字符串 / NaN / Infinity 一律视为"不知道"。 */
@@ -248,6 +260,28 @@ export function describeAnalysisStatus(status) {
       progress: false,
       ariaLabel: message === null ? label : `${label}：${message}`,
       title: message === null ? label : message,
+      warnings,
+      errors,
+      message,
+      elapsedMs: elapsed,
+    }
+  }
+
+  if (phase === 'cancelled') {
+    const label = t('workbench.analysis.status.cancelled')
+    // 取消是用户意图：aria-live 用 polite（不是 alert），也没有错误计数。
+    return {
+      phase,
+      tone: PHASE_TONES.cancelled,
+      icon: PHASE_ICONS.cancelled,
+      iconLabel: label,
+      label,
+      meta: elapsedText,
+      ribbonTitle: t('workbench.analysis.status.ribbon-cancelled'),
+      ariaLive: 'polite',
+      progress: false,
+      ariaLabel: elapsedText === '' ? label : `${label}（${elapsedText}）`,
+      title: elapsedText === '' ? label : `${label} · ${elapsedText}`,
       warnings,
       errors,
       message,
