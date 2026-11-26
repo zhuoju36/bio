@@ -27,10 +27,11 @@ export const CAD_RIBBON_TAB_ID = 'cad.start'
 /** 页签标题是函数：切语言后外壳 `refresh()` 会重新求值。 */
 export const CAD_RIBBON_TAB_TITLE = () => t('cad.ribbon.tab.start')
 /**
- * 排在平台页签之前（平台默认 order 100）。
+ * 平台页签里「文件」永远排第一（`bio-ui` 的硬规则），所以 CAD 的「开始」
+ * 排在文件之后、其它平台页签（默认 order 100）之前。
  *
- * cad-only 下 CAD 是主工作区，AutoCAD 的「开始」习惯上就是第一页；文件/
- * 工具等宿主页签仍在它后面。struct profile 根本不注册这个页签。
+ * cad-only 下 CAD 是主工作区，AutoCAD 的「开始」是绘图入口；struct profile
+ * 根本不注册这个页签。
  */
 export const CAD_RIBBON_TAB_ORDER = 10
 

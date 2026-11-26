@@ -778,9 +778,17 @@ export function createRibbon(options: RibbonOptions): Ribbon {
 
   // ── 选项卡 ──────────────────────────────────────────────────
   const insertTab = (entry: TabEntry): void => {
-    // 顺序：order 小的在前；同 order 保持注册顺序（与 options.tabs 的书写顺序一致）
+    // **「文件」永远是第一页签**（所有 profile 一致）：
+    // 它是宿主级入口（打开/保存/切换专业），用户找文件时视线固定扫最左；
+    // 不能被插件用更小的 order 挤到后面（CAD 的「开始」曾 order=10 插到它前面）。
+    if (entry.id === 'file') {
+      tabs.splice(0, 0, entry)
+      return
+    }
+    // 其余页签：order 小的在前；同 order 保持注册顺序；但至少排在「文件」之后。
+    const start = tabs[0]?.id === 'file' ? 1 : 0
     let index = tabs.length
-    for (let i = 0; i < tabs.length; i += 1) {
+    for (let i = start; i < tabs.length; i += 1) {
       const candidate = tabs[i]!
       if (candidate.order > entry.order) {
         index = i

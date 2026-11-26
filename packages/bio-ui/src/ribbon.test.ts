@@ -976,6 +976,29 @@ test('功能区：off() 从 DOM 移除命令，重复注销无副作用，旧按
   assert.equal(clicked.length, 0)
 })
 
+test('功能区：「文件」永远排第一，插件用更小的 order 也不能插到它前面', () => {
+  const harness = createHarness({
+    tabs: [
+      { id: 'file', title: '文件' },
+      { id: 'model', title: '建模' },
+    ],
+  })
+  seedTabs(harness)
+  harness.ribbon.registerCommand(
+    command({ id: 'host.file.open', tab: 'file', group: '文件', planned: '打开' }),
+  )
+  const cadTab = harness.ribbon.registerTab({ id: 'cad.start', title: '开始', order: 10 })
+  const cadCommand = harness.ribbon.registerCommand(
+    command({ id: 'cad.tool.line', tab: 'cad.start', group: '绘制', planned: '线' }),
+  )
+  assert.deepEqual(
+    byClass(harness.root, 'bio-shell-ribbon-tab').map((element) => element.textContent),
+    ['文件', '开始', '建模'],
+  )
+  cadCommand()
+  cadTab()
+})
+
 test('功能区：registerTab 按 order 插入、可切换；注销活动选项卡后回退到第一个', () => {
   const harness = createHarness()
   seedTabs(harness)
