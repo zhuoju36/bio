@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-26T14:31:50.723Z",
+  "generatedAt": "2026-11-26T15:51:29.136Z",
   "scannedFiles": 266,
   "totals": {
-    "color": 526,
-    "inlineStyle": 319,
+    "color": 442,
+    "inlineStyle": 228,
     "globalSelector": 14,
     "styleTag": 2
   },
@@ -280,63 +280,6 @@
         }
       }
     },
-    "packages/bio-plugin-struct-workbench/client/combination-dialog.js": {
-      "color": {
-        "total": 7,
-        "fingerprints": {
-          "#121922": 1,
-          "#26313d": 1,
-          "#9fb3c6": 1,
-          "#d8e2ec": 1,
-          "#ff9d9d": 3
-        }
-      },
-      "inlineStyle": {
-        "total": 11,
-        "fingerprints": {
-          "style.color": 2,
-          "style.cssText": 7,
-          "style.minWidth": 1,
-          "style.width": 1
-        }
-      }
-    },
-    "packages/bio-plugin-struct-workbench/client/definitions-dialog.js": {
-      "color": {
-        "total": 42,
-        "fingerprints": {
-          "#0b1117": 1,
-          "#0f151c": 2,
-          "#121922": 3,
-          "#1c2732": 1,
-          "#1d4a63": 1,
-          "#22303d": 1,
-          "#26313d": 6,
-          "#5b6b7a": 1,
-          "#6f8093": 5,
-          "#7c8b9a": 5,
-          "#9fb3c6": 3,
-          "#bfe6ff": 1,
-          "#d8e2ec": 4,
-          "#e05c5c": 1,
-          "#ff9d9d": 5,
-          "rgba(159,179,198,0.22)": 1,
-          "rgba(224,92,92,0.35)": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 43,
-        "fingerprints": {
-          "style.borderColor": 2,
-          "style.color": 3,
-          "style.cssText": 31,
-          "style.display": 2,
-          "style.outline": 2,
-          "style.padding": 1,
-          "style.width": 2
-        }
-      }
-    },
     "packages/bio-plugin-struct-workbench/client/file-commands.js": {
       "color": {
         "total": 8,
@@ -353,36 +296,6 @@
         "total": 8,
         "fingerprints": {
           "style.cssText": 8
-        }
-      }
-    },
-    "packages/bio-plugin-struct-workbench/client/generate-dialog.js": {
-      "color": {
-        "total": 35,
-        "fingerprints": {
-          "#0f151c": 1,
-          "#22303d": 1,
-          "#26313d": 3,
-          "#3f7d9c": 3,
-          "#4cc2ff": 2,
-          "#7c8b9a": 11,
-          "#9fb3c6": 4,
-          "#bfe6ff": 1,
-          "#c6d4e2": 2,
-          "#e05c5c": 1,
-          "#ff9d9d": 3,
-          "rgba(224,92,92,0.35)": 1,
-          "rgba(76,194,255,0.06)": 1,
-          "rgba(76,194,255,0.16)": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 37,
-        "fingerprints": {
-          "style.borderColor": 2,
-          "style.color": 2,
-          "style.cssText": 31,
-          "style.outline": 2
         }
       }
     },
