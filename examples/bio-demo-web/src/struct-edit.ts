@@ -285,14 +285,22 @@ function issue(
   return { code, message, field, severity }
 }
 
-function fail(issues: readonly StructEditIssue[]): StructEditResult {
+/**
+ * 失败结果：只含 `ok:false + issues` 的**窄形状**（不是整个 `StructEditResult`
+ * 联合）。构件/节点/支座/连接与编组端点共用同一失败形状；返回窄类型后既能赋给
+ * `StructEditResult`，也能赋给 `GroupEditResult`，不必为编组复制一份 fail。
+ */
+function fail(issues: readonly StructEditIssue[]): {
+  readonly ok: false
+  readonly issues: readonly StructEditIssue[]
+} {
   return { ok: false, issues }
 }
 
 /** 读当前文档；未打开时给出可操作错误。 */
 function currentDocument(
   service: StructEditService,
-): { readonly ok: true; readonly document: ProjectDocument } | { readonly ok: false; readonly result: StructEditResult } {
+): { readonly ok: true; readonly document: ProjectDocument } | { readonly ok: false; readonly result: ReturnType<typeof fail> } {
   let document: ProjectDocument
   try {
     document = service.document()
@@ -3253,7 +3261,7 @@ function parseOptionalOrder(raw: unknown, issues: StructEditIssue[]): number | u
 function parseGroupAttributes(
   raw: unknown,
   issues: StructEditIssue[],
-): Readonly<Record<string, unknown>> {
+): Group['attributes'] {
   if (raw === undefined) return {}
   if (!isRecord(raw)) {
     issues.push(
@@ -3261,7 +3269,10 @@ function parseGroupAttributes(
     )
     return {}
   }
-  return raw
+  // 安全断言：请求体来自 JSON.parse，值的类型天然是 JsonValue（不可能出现
+  // undefined / 函数 / Symbol；BigInt 会在 JSON.parse 阶段就失败）。这里只需
+  // 把 `unknown` 收窄到契约的 JSON 值类型，不做二次解释（通用层零语义）。
+  return raw as Group['attributes']
 }
 
 /**

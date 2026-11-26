@@ -685,6 +685,9 @@ export function buildModelTree(view) {
       if (byName !== 0) return byName
       return (finiteNumber(left?.id) ?? 0) - (finiteNumber(right?.id) ?? 0)
     })
+  const resolvedGroups = asArray(document.groups).filter(
+    (group) => group === null || typeof group !== 'object' || group.membership !== 'explicit',
+  )
   const explicitGroupIds = new Set(
     explicitGroups.map((group) => finiteNumber(group?.id)).filter((id) => id !== undefined),
   )
@@ -1064,12 +1067,16 @@ export function buildModelTree(view) {
     stage,
     stageProblem,
     groups,
-    // 供测试/诊断：分组只作为容器计数与种类清单原样暴露；
-    // 种类语义（楼层 / 跨 / 面板…）由声明它的特化解释，通用树不内置任何种类。
-    groupCount: asArray(document.groups).length,
+    // 供测试/诊断：**resolved 分组**（特化分组）的容器计数与种类清单。
+    //
+    // explicit 通用编组已经在「编组」组里逐行列出，不能再被 footer 数一遍——
+    // 否则用户会看到"树里 1 个编组、底部又说另有 1 个分组"，像是两套东西。
+    // 这里只留 resolved：它们的成员由特化 resolve() 派生，通用树不解释、
+    // 只提示"文档里还有这些容器"。
+    groupCount: resolvedGroups.length,
     groupKinds: [
       ...new Set(
-        asArray(document.groups).map((group) =>
+        resolvedGroups.map((group) =>
           typeof group?.kind === 'string' && group.kind !== '' ? group.kind : '—',
         ),
       ),

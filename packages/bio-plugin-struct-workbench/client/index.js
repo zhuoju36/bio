@@ -747,6 +747,7 @@ export const workbenchClient = {
     registerApplyLoadCommands(api, source, disposers)
     const groupCommands = createGroupCommands({ api, source, store })
     registerRibbonCommands(api, groupCommands.commands, { label: '编组', disposers })
+    disposers.push(groupCommands.dispose)
 
     // 「编辑」组的撤销 / 重做：与「轴网生成」同在模型页，但排在最前。
     // 历史状态由服务端快照的 `history` 提供（按钮 enabled），这里的命令

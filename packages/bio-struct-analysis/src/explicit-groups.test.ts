@@ -125,7 +125,7 @@ test('membership 非法值：error，并说明合法值', () => {
     kind: 'zone',
     name: '坏组',
     // 运行时可来自手改 JSON / 旧工具，类型系统拦不住；用断言模拟外部输入。
-    membership: 'derived' as unknown as Group['membership'],
+    membership: 'derived' as unknown as 'explicit',
     attributes: {},
   })
   const found = validateProjectDocument(document, emptyRegistries()).issues.find(
@@ -237,11 +237,12 @@ test('畸形输入不抛异常：groupIds 非数组 / null / NaN，membership �
       { ...document.members[0], id: 3, groupIds: [2] },
     ],
   } as unknown as ProjectDocument
-  let report
+  let report: ReturnType<typeof validateProjectDocument> | undefined
   assert.doesNotThrow(() => {
     report = validateProjectDocument(malformed, emptyRegistries())
   })
-  assert.equal(report?.ok, false)
+  assert.ok(report !== undefined)
+  assert.equal(report.ok, false)
   const found = report.issues.map((issue) => issue.code)
   assert.ok(found.includes('group-membership-invalid'), found.join(','))
   assert.ok(found.includes('member-group-ids-invalid'), found.join(','))
