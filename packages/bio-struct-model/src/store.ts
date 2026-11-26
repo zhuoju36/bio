@@ -12,7 +12,9 @@ import {
   MEMBER_ENDS,
   NODE_SNAP_TOLERANCE,
   SUPPORT_AXES_TOLERANCE,
+  SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  supportPresetFixed,
   StructSpecializationRegistry,
   allocateEntityId,
   isSupportAxesShape,
@@ -394,9 +396,14 @@ function isSixVector(value: unknown): value is SixDof {
   )
 }
 
-/** 预设名是否是 `SUPPORT_PRESET_FIXED` 里已登记的键（运行时可能是任意值）。 */
+/**
+ * 预设名是否是 `SUPPORT_PRESETS` 里已登记的值（运行时可能是任意值）。
+ *
+ * 不再用 `Object.hasOwn(SUPPORT_PRESET_FIXED, …)`：`custom` 没有默认掩码，
+ * 不在那张映射里，但它是合法预设。
+ */
 function isSupportPreset(value: unknown): value is SupportPreset {
-  return typeof value === 'string' && Object.hasOwn(SUPPORT_PRESET_FIXED, value)
+  return typeof value === 'string' && (SUPPORT_PRESETS as readonly string[]).includes(value)
 }
 
 /** 数值的紧凑显示（消掉浮点尾差），用于几何相关的错误消息。 */
@@ -3708,10 +3715,11 @@ export class StructModelStore {
     if (!isSupportPreset(preset)) {
       throw new Error(
         `支座的预设 ${describeValue(preset)} 不被识别；` +
-          `可用值：${Object.keys(SUPPORT_PRESET_FIXED).join(' / ')}。请改正该值。`,
+          `可用值：${SUPPORT_PRESETS.join(' / ')}。请改正该值。`,
       )
     }
 
+    const customPreset = preset === 'custom'
     const fixed = definition.fixed
     if (fixed !== undefined) {
       if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
@@ -3720,15 +3728,24 @@ export class StructModelStore {
             '6 个自由度之外没有位可固定，越界掩码会被当作别的自由度解释。',
         )
       }
-      const expected = SUPPORT_PRESET_FIXED[preset]
-      if (fixed !== expected) {
-        throw new Error(
-          `支座的预设是 ${preset}，按唯一映射应为 ${expected}` +
-            `（0b${expected.toString(2).padStart(6, '0')}），实际 fixed=${fixed}` +
-            `（0b${fixed.toString(2).padStart(6, '0')}）：两套真相会让派生结果取决于读哪一边。` +
-            '请改正掩码，或改预设。',
-        )
+      if (!customPreset) {
+        const expected = supportPresetFixed(preset)
+        if (fixed !== expected) {
+          throw new Error(
+            `支座的预设是 ${preset}，按唯一映射应为 ${expected}` +
+              `（0b${(expected ?? 0).toString(2).padStart(6, '0')}），实际 fixed=${fixed}` +
+              `（0b${fixed.toString(2).padStart(6, '0')}）：两套真相会让派生结果取决于读哪一边。` +
+              '请改正掩码，或改预设。',
+          )
+        }
       }
+    } else if (customPreset) {
+      throw new Error(
+        '支座的预设是自定义（custom），但没有给出 fixed 掩码：' +
+          '自定义没有预设默认映射，必须显式写出 6 个自由度里哪些被固定（0–63 整数）。' +
+          '只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 ' +
+          '[uX,uY,uZ,rX,rY,rZ] 位序给掩码（例如只固定 uX 与 rZ = 33）。',
+      )
     }
 
     const springs = definition.springs
@@ -3758,6 +3775,57 @@ export class StructModelStore {
         `支座的沉降必须是 6 个有限数值（m、rad），实际 ${describeValue(settlement)}；` +
           '非法值会变成无法解释的强制位移。',
       )
+    }
+
+    // `custom` 的空组合：固定掩码 0、没有正弹簧、没有非零沉降 = 什么都不约束。
+    // 与校验器 `support-custom-empty` 同口径，在**写入前**就拒绝，而不是"存得进去、
+    // 打开时报警"或等到求解才发现模型奇异。
+    if (customPreset && fixed === 0) {
+      const positiveSpring =
+        springs !== undefined && isSixVector(springs) && springs.some((value) => value > 0)
+      const constrainingSettlement =
+        settlement !== undefined &&
+        isSixVector(settlement) &&
+        settlement.some((value) => value !== 0)
+      if (!positiveSpring && !constrainingSettlement) {
+        throw new Error(
+          '支座的预设是自定义（custom），但 fixed=0 且没有正弹簧 / 非零沉降：' +
+            '不约束任何自由度，等于一个空支座（求解时会被当成没有约束，模型可能奇异）。' +
+            '请至少勾选一个自由度（fixed > 0），或给出至少一个正弹簧刚度 / 非零沉降。',
+        )
+      }
+    }
+
+    // 同一自由度既被固定掩码（或非零沉降）约束、又挂了弹簧 → 物理矛盾。
+    // 与校验器 `support-springs-conflict`、派生同口径：内核会报 INVALID_MODEL，
+    // 必须在写入前说清是哪几个自由度，而不是把"文档写错"表现成"软件算不了"。
+    // 有效固定掩码：显式 fixed 优先，否则按预设解析（custom 没有默认）。
+    const effectiveFixed = fixed ?? (customPreset ? undefined : supportPresetFixed(preset))
+    if (
+      springs !== undefined &&
+      isSixVector(springs) &&
+      (effectiveFixed !== undefined || (settlement !== undefined && isSixVector(settlement)))
+    ) {
+      const conflicts: string[] = []
+      for (let dof = 0; dof < 6; dof++) {
+        const stiffness = springs[dof] ?? 0
+        if (stiffness === 0) continue
+        const byMask = effectiveFixed !== undefined && ((effectiveFixed >> dof) & 1) === 1
+        const bySettlement =
+          settlement !== undefined && isSixVector(settlement) && (settlement[dof] ?? 0) !== 0
+        if (!byMask && !bySettlement) continue
+        const sources: string[] = []
+        if (byMask) sources.push('固定掩码')
+        if (bySettlement) sources.push('沉降')
+        conflicts.push(`自由度 ${dof}（被${sources.join(' + ')}约束，弹簧 k=${String(stiffness)}）`)
+      }
+      if (conflicts.length > 0) {
+        throw new Error(
+          `支座在${conflicts.join('、')}上既约束又加弹簧：` +
+            '被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），请二选一。' +
+            '同一结点的不同自由度可以分别固定 / 加弹簧，例如 pinned + 转动弹簧（半刚性支座）是允许的。',
+        )
+      }
     }
 
     // 局部坐标轴（ADR-0027）：与校验器的 `support-axes-*` 用**同一份**判定

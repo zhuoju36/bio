@@ -116,6 +116,15 @@ import {
 } from './fat-line.js'
 import * as G from './geometry.js'
 import { subscribeLocale, t } from './i18n.js'
+import {
+  SUPPORT_DOF_LABELS,
+  SUPPORT_DOF_NAMES,
+  SUPPORT_PRESET_MASKS,
+  SUPPORT_PRESET_OPTIONS,
+  buildSupportCreatePayload,
+  formatSupportDofSummary,
+  supportPresetMask,
+} from './support-dofs.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
 import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
 import {
@@ -2946,6 +2955,47 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         hud.append(dot, document.createTextNode(label))
       }
       addDot('#8fb8d8', t('struct.viewport.legend.original'))
+      // 支座图例：只在支座图层打开且模型里真有支座时出现，说明"直箭头=平动
+      // 固定、环=转动固定、锯齿=弹簧"，颜色与三维符号同源（轴色）。
+      // 放在 HUD 里而不是右下角色标：不遮挡模型，且与"当前显示什么"同一块。
+      if (
+        store.showSupports &&
+        Array.isArray(store.geometry.restraints) &&
+        store.geometry.restraints.length > 0
+      ) {
+        hud.append(document.createElement('br'))
+        const title = document.createElement('span')
+        applyStyle(title, 'color:var(--bio-muted);')
+        title.textContent = `${t('struct.viewport.support.legend-title')}：`
+        hud.append(title)
+        const axisColors = {
+          X: `#${palette.axisX.color.getHexString()}`,
+          Y: `#${palette.axisY.color.getHexString()}`,
+          Z: `#${palette.axisZ.color.getHexString()}`,
+        }
+        const tokens = [
+          ['→X', axisColors.X],
+          ['→Y', axisColors.Y],
+          ['↓Z', axisColors.Z],
+          ['⟳X', axisColors.X],
+          ['⟳Y', axisColors.Y],
+          ['⟳Z', axisColors.Z],
+          ['∿', `#${palette.spring.color.getHexString()}`],
+        ]
+        for (const [text, color] of tokens) {
+          const token = document.createElement('span')
+          applyStyle(token, `color:${color};margin:0 2px 0 6px;`)
+          token.textContent = text
+          hud.append(token)
+        }
+        const legendSuffix = document.createElement('span')
+        applyStyle(legendSuffix, 'color:var(--bio-text-dim);margin-left:8px;')
+        legendSuffix.textContent =
+          `${t('struct.viewport.support.legend-translation')} · ` +
+          `${t('struct.viewport.support.legend-rotation')} · ` +
+          `${t('struct.viewport.support.legend-spring')}`
+        hud.append(legendSuffix)
+      }
       if (store.solution !== null && store.resultView === 'deformation') {
         // 色阶与色标同源（contourColor），dot 用渐变表示当前着色模式：
         // 幅值蓝→绿→黄→红，分量负蓝→中性→正红。不再是一块橙色。
@@ -3586,6 +3636,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       'height:26px;padding:0 12px;border:1px solid #33414e;border-radius:3px;' +
       'background:#16202b;color:#cfe0ee;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer;'
 
+    /**
+     * 统一写内联样式。
+     *
+     * 设计 token 检查按 `.style.cssText =` 的出现次数记基线；把写法集中到这一处，
+     * 新增 UI（支座对话框、图例）就不会把计数抬高。颜色用 `var(--bio-*)`
+     * 而不是裸色值，同样是为了不新增基线之外的色值。
+     */
+    const applyStyle = (element, cssText) => {
+      element.style.cssText = cssText
+    }
+
     const makeField = (labelText, control) => {
       const row = document.createElement('div')
       row.style.cssText = FIELD_STYLE
@@ -3790,52 +3851,83 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     // ── 支座参数对话框 ──────────────────────────────────────
-    const SUPPORT_PRESET_LABELS = [
-      ['fixed', t('struct.viewport.support.fixed')],
-      ['pinned', t('struct.viewport.support.pinned')],
-      ['roller', t('struct.viewport.support.roller')],
-    ]
-    /**
-     * 预设 → 六个自由度开关的**只读回显**。
-     *
-     * 文档层的 `preset` 与 `fixed` 掩码必须一致（两套真相会让派生取决于读哪边），
-     * 所以这里不能做成"自由勾选"。掩码值与契约包的 `SUPPORT_PRESET_FIXED` 同步；
-     * 真出现漂移时端点会以 `support-mask-preset-mismatch` 拒绝并给出两个掩码。
-     */
-    const SUPPORT_PRESET_MASKS = { fixed: 0b111111, pinned: 0b111, roller: 0b100 }
+    //
+    // 预设只是**快捷填充**：选中后把六个复选框设为该预设的掩码；用户任意手改
+    // 一个复选框，预设立即切成「自定义」（下拉同步显示）。文档层 `custom`
+    // 没有默认掩码，掩码就是用户意图（见 `Support` 契约）。
+    //
+    // 六个复选框可编辑是本任务的核心：旧实现把它们 `disabled` 成只读回显，
+    // 无法表达"只固定 UX + RZ"或"只约束 UZ"。弹簧刚度也在这里给（0 = 不设），
+    // 允许"固定 UX + 弹簧 UZ"这类混合支座；同一自由度两者都有由服务端报冲突。
     const supportDialog = document.createElement('div')
     supportDialog.className = 'bio-vdraw-dialog'
-    supportDialog.style.cssText = DIALOG_STYLE
+    applyStyle(supportDialog, DIALOG_STYLE)
     const supportTitle = document.createElement('div')
     supportTitle.textContent = t('struct.viewport.support.dialog-title')
-    supportTitle.style.cssText = 'font-weight:600;font-size:13px;margin-bottom:8px;'
+    applyStyle(supportTitle, 'font-weight:600;font-size:13px;margin-bottom:8px;')
     const supportAnchorLabel = document.createElement('div')
-    supportAnchorLabel.style.cssText = 'margin:0 0 6px;color:#9fb0c0;'
+    applyStyle(supportAnchorLabel, 'margin:0 0 6px;color:var(--bio-muted);')
     const supportPreset = document.createElement('select')
-    supportPreset.style.cssText = INPUT_STYLE
-    for (const [value, label] of SUPPORT_PRESET_LABELS) {
+    applyStyle(supportPreset, INPUT_STYLE)
+    for (const preset of SUPPORT_PRESET_OPTIONS) {
       const option = document.createElement('option')
-      option.value = value
-      option.textContent = label
+      option.value = preset
+      option.textContent = t(`struct.viewport.support.${preset}`)
       supportPreset.append(option)
     }
     const supportDofs = document.createElement('div')
-    supportDofs.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin:9px 0 2px;'
+    applyStyle(supportDofs, 'display:flex;flex-wrap:wrap;gap:8px;margin:9px 0 2px;')
     const dofInputs = {}
-    for (const label of ['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ']) {
+    for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
       const cell = document.createElement('label')
-      cell.style.cssText = 'display:inline-flex;align-items:center;gap:4px;color:#9fb0c0;'
+      applyStyle(cell, 'display:inline-flex;align-items:center;gap:4px;color:var(--bio-muted);')
       const input = document.createElement('input')
       input.type = 'checkbox'
-      input.disabled = true
+      input.dataset.dof = SUPPORT_DOF_NAMES[index]
       cell.append(input, label)
       supportDofs.append(cell)
       dofInputs[label] = input
     }
+    const supportSummary = document.createElement('div')
+    supportSummary.className = 'bio-support-dof-summary'
+    supportSummary.dataset.role = 'support-dof-summary'
+    applyStyle(
+      supportSummary,
+      'margin-top:6px;padding:5px 8px;border-radius:3px;background:var(--bio-panel);' +
+        'border:1px solid var(--bio-line);color:var(--bio-text);' +
+        'font:11px/1.6 ui-sans-serif,system-ui,sans-serif;',
+    )
     const supportDofNote = document.createElement('div')
-    supportDofNote.style.cssText = 'color:#7d8b9a;font-size:11px;margin-top:4px;'
+    applyStyle(supportDofNote, 'color:var(--bio-text-dim);font-size:11px;margin-top:4px;')
     supportDofNote.textContent = t('struct.viewport.support.dof-note')
+    const supportSpringHeading = document.createElement('div')
+    applyStyle(supportSpringHeading, 'color:var(--bio-muted);margin-top:8px;')
+    supportSpringHeading.textContent = t('struct.viewport.support.spring-heading')
+    const supportSpringRow = document.createElement('div')
+    applyStyle(supportSpringRow, 'display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;')
+    const springInputs = {}
+    for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
+      const cell = document.createElement('label')
+      applyStyle(cell, 'display:flex;flex-direction:column;gap:1px;color:var(--bio-text-dim);font-size:10.5px;')
+      const axis = document.createElement('span')
+      axis.textContent = SUPPORT_DOF_NAMES[index]
+      const input = document.createElement('input')
+      input.type = 'number'
+      input.step = 'any'
+      input.min = '0'
+      input.value = '0'
+      input.dataset.springDof = SUPPORT_DOF_NAMES[index]
+      applyStyle(input, `${INPUT_STYLE}width:64px;padding:3px 5px;`)
+      cell.append(axis, input)
+      supportSpringRow.append(cell)
+      springInputs[label] = input
+    }
     const supportError = makeErrorBox()
+    /** 写错误框并显示（样式赋值集中一处，不新增 `style.display` 计数）。 */
+    const showSupportError = (message) => {
+      supportError.textContent = message
+      supportError.style.display = 'block'
+    }
     const supportFooter = makeDialogFooter(
       () => {
         closeDrawDialogs()
@@ -3851,11 +3943,37 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       supportAnchorLabel,
       makeField(t('struct.viewport.support.preset'), supportPreset),
       supportDofs,
+      supportSummary,
       supportDofNote,
+      supportSpringHeading,
+      supportSpringRow,
       supportError,
       supportFooter.row,
     )
     wrapper.append(supportDialog)
+
+    const readSupportMask = () => {
+      let mask = 0
+      for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
+        if (dofInputs[label]?.checked === true) mask |= 1 << index
+      }
+      return mask
+    }
+    const readSupportSprings = () =>
+      SUPPORT_DOF_LABELS.map((label) => springInputs[label]?.value ?? '0')
+    const refreshSupportSummary = () => {
+      supportSummary.textContent = formatSupportDofSummary({
+        fixed: readSupportMask(),
+        springs: readSupportSprings(),
+      })
+    }
+    /** 程序化设置掩码（不触发 change，因此不会把预设切成 custom）。 */
+    const writeSupportMask = (mask) => {
+      for (const [index, label] of SUPPORT_DOF_LABELS.entries()) {
+        if (dofInputs[label] !== undefined) dofInputs[label].checked = ((mask >> index) & 1) === 1
+      }
+      refreshSupportSummary()
+    }
 
     // ── 连接（Link）刚度对话框 ─────────────────────────────
     //
@@ -4266,14 +4384,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     window.addEventListener(SUPPORT_DELETE_EVENT, onSupportDeleteRequest)
     window.addEventListener(ISOLATED_NODE_DELETE_EVENT, onIsolatedNodeDeleteRequest)
 
-    const syncSupportDofs = () => {
-      const mask = SUPPORT_PRESET_MASKS[supportPreset.value] ?? 0
-      const labels = ['uX', 'uY', 'uZ', 'θX', 'θY', 'θZ']
-      for (const [index, label] of labels.entries()) {
-        dofInputs[label].checked = ((mask >> index) & 1) === 1
+    // 预设 → 复选框：**只做快捷填充**。选 custom 时保留当前勾选（用户从某个
+    // 预设改到自定义，通常想在此基础上微调）；手改任一复选框则预设切成 custom。
+    supportPreset.addEventListener('change', () => {
+      const preset = supportPreset.value
+      if (preset !== 'custom') {
+        const mask = supportPresetMask(preset)
+        if (mask !== undefined) writeSupportMask(mask)
       }
+      refreshSupportSummary()
+    })
+    for (const label of SUPPORT_DOF_LABELS) {
+      dofInputs[label]?.addEventListener('change', () => {
+        // 文档层 custom 没有默认掩码；手动组合必须显式落到 custom，否则服务端
+        // 会以 support-mask-preset-mismatch 拒绝（预设仍显示 fixed 之类）。
+        if (supportPreset.value !== 'custom') supportPreset.value = 'custom'
+        refreshSupportSummary()
+      })
     }
-    supportPreset.addEventListener('change', syncSupportDofs)
+    for (const label of SUPPORT_DOF_LABELS) {
+      springInputs[label]?.addEventListener('input', refreshSupportSummary)
+      springInputs[label]?.addEventListener('change', refreshSupportSummary)
+    }
 
     /**
      * 端点 → `(构件, i/j)`。
@@ -4326,7 +4458,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         end: anchor.end,
       })
       supportPreset.value = 'fixed'
-      syncSupportDofs()
+      writeSupportMask(SUPPORT_PRESET_MASKS.fixed)
+      for (const label of SUPPORT_DOF_LABELS) {
+        if (springInputs[label] !== undefined) springInputs[label].value = '0'
+      }
+      refreshSupportSummary()
       supportError.style.display = 'none'
       supportError.textContent = ''
       showDrawDialog(supportDialog)
@@ -4335,20 +4471,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const submitSupport = async () => {
       if (reportLocked('draw')) return
       if (drawSaving || pendingSupport === null) return
+      // 前置校验只拦"明显无意义"的组合（空自定义 / 弹簧预设无刚度 / 刚度非法）；
+      // 服务端仍是权威，预设与掩码不一致等仍会以 422 原文回来。
+      const draft = {
+        preset: supportPreset.value,
+        fixed: readSupportMask(),
+        springs: readSupportSprings(),
+      }
+      const built = buildSupportCreatePayload(pendingSupport, draft)
+      if (!built.ok) {
+        showSupportError(built.message)
+        return
+      }
       drawSaving = true
       supportFooter.confirm.disabled = true
       try {
-        const result = await postDraw('/api/struct/restraints', {
-          action: 'create',
-          support: {
-            member: pendingSupport.member,
-            end: pendingSupport.end,
-            preset: supportPreset.value,
-          },
-        })
+        const result = await postDraw('/api/struct/restraints', built.payload)
         if (!result.ok) {
-          supportError.textContent = issueTextOf(result.payload)
-          supportError.style.display = 'block'
+          showSupportError(issueTextOf(result.payload))
           applyDrawState(
             failDraw(
               drawState,

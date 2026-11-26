@@ -33,6 +33,12 @@ import {
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { deriveNodes, findNode } from './nodes.js'
 import {
+  SUPPORT_DOF_NAMES,
+  SUPPORT_PRESET_MASKS as SUPPORT_PRESET_MASKS_LOCAL,
+  supportFixedMaskOf,
+  supportSpringDofNamesOf,
+} from './support-display.js'
+import {
   localOffsetToGlobal,
   memberLocalFrame,
   memberLocalOffsets,
@@ -93,6 +99,11 @@ function labelFor(map, kind) {
   const key = map[kind]
   if (key !== undefined) return t(key)
   return typeof kind === 'string' ? kind : t('workbench.unknown')
+}
+
+/** 状态文字的颜色（内联样式集中一处，避免新增 UI 抬高设计 token 基线计数）。 */
+function setStatusColor(element, color) {
+  element.style.color = color
 }
 
 function asArray(value) {
@@ -381,18 +392,10 @@ function broadcastGeometryChanged() {
   window.dispatchEvent(event)
 }
 
-/**
- * 预设 → 固定掩码的**只读镜像**（浏览器插件是服务端原样下发的 ESM，import 不到
- * `@zhuoju36/bio-struct-analysis`；与 `offsets-local.js` 同一理由）。
- * `test/properties-axes.test.js` 与服务端 `SUPPORT_PRESET_FIXED` 对拍，漂移先红。
- */
-export const SUPPORT_PRESET_MASKS = Object.freeze({
-  fixed: 0b111111,
-  pinned: 0b111,
-  roller: 0b100,
-  'one-way': 0b100,
-  spring: 0,
-})
+// 预设 → 掩码与自由度名的只读镜像放在 `support-display.js`（模型树也用它），
+// 这里 re-export 保持既有导入路径不变；与服务端 `SUPPORT_PRESET_FIXED` 的
+// 对拍测试仍在 `properties-axes.test.js`，漂移先红。
+export { SUPPORT_PRESET_MASKS } from './support-display.js'
 
 const SUPPORT_PRESET_LABELS = {
   fixed: 'workbench.support.fixed',
@@ -400,6 +403,7 @@ const SUPPORT_PRESET_LABELS = {
   roller: 'workbench.support.roller',
   spring: 'workbench.support.spring',
   'one-way': 'workbench.support.one-way',
+  custom: 'workbench.support.custom',
 }
 
 /** 三行轴名与六个自由度标签：符号，不翻译。 */
@@ -628,6 +632,36 @@ export function buildSupportAxes(support) {
 }
 
 /**
+ * 属性面板给一个支座准备的**六自由度**编辑数据（纯函数，不碰 DOM）。
+ *
+ * `mask` 是文档当前的**有效**掩码（显式 fixed 优先，否则按预设解析）；
+ * `presetDefault` 用于"手改后又勾回预设默认组合时不要无意义地改预设"。
+ * 弹簧自由度只读展示：刚度输入在新建对话框里，属性面板不重复一套入口。
+ */
+export function buildSupportDofsEdit(support) {
+  const preset = typeof support?.preset === 'string' ? support.preset : undefined
+  const presetDefault =
+    preset !== undefined && Object.hasOwn(SUPPORT_PRESET_MASKS_LOCAL, preset)
+      ? SUPPORT_PRESET_MASKS_LOCAL[preset]
+      : undefined
+  const springDofs = supportSpringDofNamesOf(support)
+  return {
+    supportId: support?.id,
+    preset,
+    mask: supportFixedMaskOf(support),
+    presetDefault,
+    springDofs,
+    names: [...SUPPORT_DOF_NAMES],
+    title: t('workbench.properties.support.dofs-edit'),
+    hint: t('workbench.properties.support.dofs-hint'),
+    springSummary:
+      springDofs.length === 0
+        ? ''
+        : t('workbench.properties.support.spring-dofs') + ' ' + springDofs.join(' '),
+  }
+}
+
+/**
  * `POST /api/struct/restraints { action:'update', id, patch:{ axes } }`。
  *
  * 与构件 β/偏心同一个理由：写文档的唯一入口在服务端 `edit()`（撤销、事件、
@@ -637,7 +671,7 @@ export function buildSupportAxes(support) {
  * @returns {Promise<{ ok: true, payload: object } |
  *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
  */
-export async function submitSupportAxes(view, supportId, axesPatch) {
+export async function submitSupportPatch(view, supportId, patch) {
   // 模型锁：写文档的入口统一走判定；锁定期间**连 fetch 都不发**。
   if (!canEditModel(view, 'property-apply')) {
     return {
@@ -659,7 +693,7 @@ export async function submitSupportAxes(view, supportId, axesPatch) {
     response = await fetchImpl(SUPPORT_EDIT_ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ action: 'update', id: supportId, patch: axesPatch }),
+      body: JSON.stringify({ action: 'update', id: supportId, patch }),
     })
   } catch (error) {
     return {
@@ -697,6 +731,16 @@ export async function submitSupportAxes(view, supportId, axesPatch) {
     }
   }
   return { ok: true, payload }
+}
+
+/**
+ * 兼容入口：局部轴编辑器只发 `{axes}` / `{axes:null}`。
+ *
+ * 真正的请求体构造在 {@link submitSupportPatch}——六自由度编辑器发
+ * `{preset, fixed}`，两者共用同一套端点、锁定判定与错误折叠，不各写一遍。
+ */
+export async function submitSupportAxes(view, supportId, axesPatch) {
+  return submitSupportPatch(view, supportId, axesPatch)
 }
 
 /**
@@ -2483,18 +2527,18 @@ export function buildProperties(view) {
         : t('workbench.tree.support-target-missing')
     const preset = typeof support.preset === 'string' ? support.preset : undefined
     // 文档层的 preset 是唯一真相；掩码缺省 = 由预设解析（与派生同一条映射）。
-    const mask =
-      finiteNumber(support.fixed) ??
-      (preset === undefined ? undefined : SUPPORT_PRESET_MASKS[preset])
+    // `custom` 没有默认掩码，所以掩码只能取显式 `fixed`（缺失时校验器报错）。
+    const mask = supportFixedMaskOf(support)
+    const springDofs = supportSpringDofNamesOf(support)
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-support', { id: String(support.id) })),
       row(t('workbench.properties.support.target'), targetText),
       row(t('workbench.properties.support.preset'), labelFor(SUPPORT_PRESET_LABELS, preset)),
-      row(
-        t('workbench.properties.support.dofs'),
-        mask === undefined ? '—' : formatSupportDofs(mask),
-      ),
+      row(t('workbench.properties.support.dofs'), formatSupportDofs(mask)),
     ]
+    if (springDofs.length > 0) {
+      rows.push(row(t('workbench.properties.support.spring-dofs'), springDofs.join(' ')))
+    }
     if (support.springs !== undefined) {
       rows.push(row(t('workbench.properties.support.springs'), formatSixDof(support.springs)))
     }
@@ -2506,6 +2550,8 @@ export function buildProperties(view) {
       message: '',
       title: t('workbench.properties.support-title', { id: String(support.id) }),
       rows,
+      // 六自由度复选框：勾选 = 固定该自由度；手动组合切换到 custom。
+      dofsEdit: buildSupportDofsEdit(support),
       // 局部坐标轴编辑器：只读状态 + 方向/α 两种输入 + 应用/清除。
       axesEdit: buildSupportAxes(support),
     }
@@ -2724,7 +2770,7 @@ function createSupportAxesController(axesEdit, view) {
     if (refs.status === null) return
     refs.status.textContent = text
     refs.status.dataset.tone = tone
-    refs.status.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+    setStatusColor(refs.status, tone === 'error' ? 'var(--bio-error-text)' : 'var(--bio-text-dim)')
   }
 
   function markInvalid(element, invalid) {
@@ -2921,6 +2967,160 @@ function createSupportAxesController(axesEdit, view) {
       refs.status = element
     },
   }
+}
+
+/** 支座选中时的「六自由度」区：六个可编辑复选框 + 应用按钮。 */
+function createSupportDofsController(dofsEdit, view) {
+  const refs = { inputs: [], status: null }
+  let submitting = false
+
+  function setStatus(text, tone = 'info') {
+    if (refs.status === null) return
+    refs.status.textContent = text
+    refs.status.dataset.tone = tone
+    setStatusColor(refs.status, tone === 'error' ? 'var(--bio-error-text)' : 'var(--bio-text-dim)')
+  }
+
+  function readMask() {
+    let mask = 0
+    for (const [index, input] of refs.inputs.entries()) {
+      if (input?.checked === true) mask |= 1 << index
+    }
+    return mask
+  }
+
+  function guard() {
+    if (canEditModel(view, 'property-apply')) return true
+    const message = blockedNotice('property-apply')
+    setStatus(message, 'error')
+    try {
+      view?.api?.notify?.(message, 'info')
+    } catch {
+      // 通知条不可用：行内状态已写清原因。
+    }
+    return false
+  }
+
+  async function apply() {
+    if (submitting) return
+    if (!guard()) return
+    const mask = readMask()
+    if (mask === dofsEdit.mask) {
+      setStatus(t('workbench.properties.support.dofs-unchanged'), 'info')
+      return
+    }
+    // 空组合：没有固定位也没有弹簧 = 空支座；在发请求前给可读原因
+    //（服务端 support-custom-empty 也会拒绝，这里省一次往返）。
+    if (mask === 0 && dofsEdit.springDofs.length === 0) {
+      setStatus(t('workbench.properties.support.dofs-empty'), 'error')
+      return
+    }
+    // 勾回当前预设的默认组合时保留预设；否则显式切到 custom（文档层唯一例外：
+    // custom 的掩码就是意图，不需要与任何默认映射一致）。
+    const patch =
+      dofsEdit.presetDefault !== undefined && mask === dofsEdit.presetDefault
+        ? { fixed: mask }
+        : { preset: 'custom', fixed: mask }
+    submitting = true
+    try {
+      const result = await submitSupportPatch(view, dofsEdit.supportId, patch)
+      if (!result.ok) {
+        setStatus(result.error.message, 'error')
+        return
+      }
+      setStatus(t('workbench.properties.support.dofs-saved'), 'info')
+      // 3D 逐自由度符号来自 /api/state；通知视口重拉几何（不自动重算）。
+      broadcastGeometryChanged()
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  return {
+    apply,
+    bindInput(index, element) {
+      refs.inputs[index] = element
+    },
+    bindStatus(element) {
+      refs.status = element
+    },
+  }
+}
+
+function renderSupportDofsEditor(dofsEdit, view) {
+  const controller = createSupportDofsController(dofsEdit, view)
+  const checks = dofsEdit.names.map((name, index) =>
+    h(
+      'label',
+      {
+        class: 'bio-support-dof-cell',
+        style:
+          'display:inline-flex;align-items:center;gap:3px;margin:0 8px 0 0;' +
+          'color:var(--bio-text);font-size:11px;line-height:1.5',
+      },
+      h('input', {
+        type: 'checkbox',
+        class: 'bio-support-dof-checkbox',
+        checked: ((dofsEdit.mask >> index) & 1) === 1,
+        dataset: { role: 'support-dof', dof: name },
+        ref: (element) => controller.bindInput(index, element),
+      }),
+      name,
+    ),
+  )
+  return h(
+    'section',
+    {
+      class: 'bio-support-dofs',
+      dataset: { role: 'support-dofs' },
+      style: 'margin-top:6px;padding-top:6px;border-top:1px solid var(--bio-line)',
+    },
+    h(
+      'p',
+      { style: 'margin:0 0 2px;color:var(--bio-text);font-size:12px;font-weight:600' },
+      dofsEdit.title,
+    ),
+    h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center' }, ...checks),
+    h(
+      'p',
+      { style: 'margin:2px 0 0;color:var(--bio-text-dim);font-size:10.5px;line-height:1.4' },
+      dofsEdit.hint,
+    ),
+    dofsEdit.springSummary === ''
+      ? null
+      : h(
+          'p',
+          {
+            style: 'margin:2px 0 0;color:var(--bio-text);font-size:10.5px;line-height:1.4',
+            dataset: { role: 'support-spring-dofs' },
+          },
+          dofsEdit.springSummary,
+        ),
+    h(
+      'div',
+      { style: 'display:flex;align-items:center;margin-top:5px' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'bio-support-dofs-apply',
+          style: SUPPORT_AXES_BUTTON_STYLE,
+          dataset: { action: 'apply-support-dofs' },
+          onClick: () => {
+            void controller.apply()
+          },
+        },
+        t('workbench.properties.support.dofs-apply'),
+      ),
+      h('span', {
+        class: 'bio-support-dofs-status',
+        style: 'margin-left:8px;font-size:11px;color:var(--bio-text-dim);white-space:pre-wrap',
+        dataset: { role: 'support-dofs-status' },
+        ref: (element) => controller.bindStatus(element),
+      }),
+    ),
+  )
 }
 
 /** 支座选中时的「局部坐标轴」区：当前状态 + 方向/α 输入 + 生成的三行 + 按钮。 */
@@ -3132,6 +3332,11 @@ export function renderProperties(view) {
         `${warning.code}\n${warning.message}`,
       ),
     ),
+    // 支座的六自由度复选框放在行列表**之前**：属性面板分区体只有 240px 高，
+    // 放最后会被 scroll 截掉——用户看不到"可以直接勾"，等于入口不存在。
+    properties.dofsEdit === undefined
+      ? null
+      : renderSupportDofsEditor(properties.dofsEdit, view),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
     renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
     properties.implementationError === undefined

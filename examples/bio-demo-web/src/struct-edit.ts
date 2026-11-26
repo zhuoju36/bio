@@ -63,6 +63,7 @@ import {
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  supportPresetFixed,
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
   isFrameKind,
@@ -197,6 +198,7 @@ const PRESET_LABELS: Readonly<Record<SupportPreset, string>> = {
   roller: '滚动',
   spring: '弹性',
   'one-way': '单向',
+  custom: '自定义',
 }
 
 /* ────────────────────────────── 小工具 ────────────────────────────── */
@@ -2151,6 +2153,7 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
   }
 
   const fixed = raw['fixed']
+  const presetIsCustom = preset === 'custom'
   if (fixed !== undefined) {
     if (typeof fixed !== 'number' || !Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
       issues.push(
@@ -2160,20 +2163,36 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
           'support.fixed',
         ),
       )
-    } else if (typeof preset === 'string' && (SUPPORT_PRESETS as readonly string[]).includes(preset)) {
-      const expected = SUPPORT_PRESET_FIXED[preset as SupportPreset]
+    } else if (
+      typeof preset === 'string' &&
+      (SUPPORT_PRESETS as readonly string[]).includes(preset) &&
+      !presetIsCustom
+    ) {
+      const expected = supportPresetFixed(preset as SupportPreset)
       if (fixed !== expected) {
         issues.push(
           issue(
             'support-mask-preset-mismatch',
             `预设 ${preset}（${PRESET_LABELS[preset as SupportPreset]}）按唯一映射应固定 ` +
-              `0b${expected.toString(2).padStart(6, '0')}，实际 fixed=0b${fixed.toString(2).padStart(6, '0')}。` +
-              '预设与掩码是两套真相，必须一致；请改预设或去掉 fixed（由预设解析）。',
+              `0b${(expected ?? 0).toString(2).padStart(6, '0')}，实际 fixed=0b${fixed.toString(2).padStart(6, '0')}。` +
+              '预设与掩码是两套真相，必须一致；请改预设或去掉 fixed（由预设解析）。' +
+              '要自由组合 6 个自由度，请用自定义预设（custom）并显式给 fixed。',
             'support.fixed',
           ),
         )
       }
     }
+  } else if (presetIsCustom) {
+    issues.push(
+      issue(
+        'support-custom-mask-missing',
+        '自定义预设（custom）必须给出 fixed 掩码（0–63 整数）：它没有预设默认映射，' +
+          '缺掩码时既不能派生也不能判断用户想约束哪些自由度。' +
+          '只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 ' +
+          '[uX,uY,uZ,rX,rY,rZ] 位序给掩码（例如只固定 uX 与 rZ = 33）。',
+        'support.fixed',
+      ),
+    )
   }
 
   const springs = raw['springs']
@@ -2215,6 +2234,25 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
       ),
     )
   }
+
+  // 自定义预设的空组合：fixed=0 且没有正弹簧 / 非零沉降 = 什么都不约束。
+  // 这里与服务端校验器 `support-custom-empty` 同一条判据；入口先拦一次，
+  // 用户不用等一次往返才看到红框。
+  if (presetIsCustom && fixed === 0) {
+    const positiveSpring = isSixDof(springs) && springs.some((value) => value > 0)
+    const hasSettlement = isSixDof(settlement) && settlement.some((value) => value !== 0)
+    if (!positiveSpring && !hasSettlement) {
+      issues.push(
+        issue(
+          'support-custom-empty',
+          '自定义预设（custom）的 fixed=0 且没有正弹簧 / 非零沉降：不约束任何自由度，' +
+            '等于一个空支座（求解时模型可能奇异）。请至少勾选一个自由度，或给至少一个正弹簧刚度 / 非零沉降。',
+          'support.fixed',
+        ),
+      )
+    }
+  }
+
 
   // 局部坐标轴（ADR-0027）：形状与几何都严格查；坏分量在错误里点名。
   const axesField = raw['axes']

@@ -17,6 +17,7 @@ import { LineSegments2 } from '/vendor/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from '/vendor/jsm/lines/LineSegmentsGeometry.js'
 
 import { FAT_LINE } from './fat-line.js'
+import { perpendicularUnit, supportDofSymbols } from './support-symbols.js'
 import {
   arrowsOnQuad,
   forceArrow,
@@ -395,15 +396,24 @@ export function supportKindOf(restraint) {
 }
 
 /**
- * 支座的三维表示：
- *  - 固定支座：立方墩 + 底板；
- *  - 铰支座：圆锥（尖端顶住节点）；
- *  - 滚动支座：圆锥 + 两个圆柱滚轴；
- *  - 弹簧支座：`TubeGeometry` 沿三维螺旋线（真的螺旋管，不是贴图）。
+ * 支座的三维表示：**逐自由度符号**。
  *
- * 一律从节点**向下**画：支座在地面一侧，不能把墩子画进模型里。
+ * 旧实现只按 `supportKindOf` 画一个墩 / 锥 / 滚轴 / 弹簧，看不出"到底约束了
+ * 哪几个方向"；现在由 {@link supportDofSymbols} 按 `fixed` 掩码与 `springs`
+ * 生成：
+ *  - 平动固定 → 沿轴直箭头（轴色）+ 根部挡板；
+ *  - 转动固定 → 绕轴圆弧（约 270°）+ 箭头（轴色）；
+ *  - 弹簧自由度 → 沿轴短螺旋（`palette.spring`）；
+ *  - 无约束自由度不画；全 6 固定 = 三直箭头 + 三环（不是只画一个墩）。
  *
- * @param {object} restraint IR 的 `Restraint`（`fixed` 掩码 / `springs`）
+ * 保留一个**小基座**（掩码非空时）：它只表示"这里是个支座"，不表达约束种类，
+ * 避免每个自由度符号各自画一块板。弹簧支座（掩码 0）不画基座，只画弹簧。
+ *
+ * 尺寸全部随 `unit`（米）缩放；符号从节点向外 / 向下画，不深入模型内部。
+ * `userData.supportKind` 仍保留（旧选择/诊断代码读它），并新增
+ * `userData.supportSymbols` 记录逐自由度符号，供调试与单测断言。
+ *
+ * @param {object} restraint IR 的 `Restraint`（`fixed` 掩码 / `springs` / `axes`）
  * @param {number[]} node 节点坐标（米）
  * @param {number} unit 符号尺度（随模型尺寸变化）
  * @param {ReturnType<typeof createPalette>} palette
@@ -411,82 +421,145 @@ export function supportKindOf(restraint) {
  */
 export function buildSupportGroup(restraint, node, unit, palette) {
   const group = new THREE.Group()
-  const u = Number.isFinite(unit) && unit > 0 ? unit : 0.3
-  const kind = supportKindOf(restraint)
+  const built = supportDofSymbols(restraint, node, unit)
+  const u = built.unit
   const [x, y, z] = node
+  const kind = supportKindOf(restraint)
   group.userData.supportKind = kind
+  group.userData.supportMask = built.mask
+  group.userData.supportSprings = [...built.springs]
+  group.userData.supportSymbols = built.symbols.map((symbol) => ({
+    kind: symbol.kind,
+    dof: symbol.dof,
+    axis: symbol.axis,
+  }))
   group.userData.station = [x, y, z]
 
-  const addMesh = (geometry, material, position, rotation) => {
+  const addMesh = (geometry, material, position, quaternion) => {
     const mesh = new THREE.Mesh(geometry, material)
     mesh.position.set(position[0], position[1], position[2])
-    if (rotation !== undefined) mesh.rotation.set(rotation[0], rotation[1], rotation[2])
+    if (quaternion !== undefined) mesh.quaternion.copy(quaternion)
     group.add(mesh)
     return mesh
   }
 
-  if (kind === 'fixed') {
-    const pedestalHeight = 1.15 * u
-    // 墩顶贴住节点（z），墩身向下
+  // 掩码非空时保留一个小基座：支座轮廓仍然存在，但**只用符号表达约束种类**。
+  if (built.mask !== 0) {
+    const pedestalHeight = 0.42 * u
     addMesh(
-      new THREE.BoxGeometry(1.35 * u, 1.35 * u, pedestalHeight),
+      new THREE.BoxGeometry(0.92 * u, 0.92 * u, pedestalHeight),
       palette.support,
       [x, y, z - pedestalHeight / 2],
     )
     addMesh(
-      new THREE.BoxGeometry(1.95 * u, 1.95 * u, 0.24 * u),
+      new THREE.BoxGeometry(1.3 * u, 1.3 * u, 0.14 * u),
       palette.supportPlate,
-      [x, y, z - pedestalHeight - 0.12 * u],
+      [x, y, z - pedestalHeight - 0.07 * u],
     )
-  } else if (kind === 'pinned' || kind === 'roller' || kind === 'generic') {
-    const height = 1.0 * u
-    // ConeGeometry 默认尖端朝 +Y；绕 X 转 +90° 后尖端朝 +Z，位置下移半高使尖端正好在节点。
-    addMesh(
-      new THREE.ConeGeometry(0.62 * u, height, 20),
-      palette.support,
-      [x, y, z - height / 2],
-      [Math.PI / 2, 0, 0],
-    )
-    addMesh(
-      new THREE.BoxGeometry(1.7 * u, 1.7 * u, 0.2 * u),
-      palette.supportPlate,
-      [x, y, z - height - 0.1 * u],
-    )
-    if (kind === 'roller') {
-      for (const offset of [-0.34 * u, 0.34 * u]) {
-        // 每个滚轴各自一份几何：共享几何会被 disposeObject 释放两次，
-        // 虽然通常无害，但"谁负责释放"不该靠运气。
-        addMesh(
-          new THREE.CylinderGeometry(0.16 * u, 0.16 * u, 1.1 * u, 12),
-          palette.spring,
-          [x, y + offset, z - height - 0.28 * u],
-          [0, 0, Math.PI / 2],
+  }
+
+  const axisMaterials = { axisX: palette.axisX, axisY: palette.axisY, axisZ: palette.axisZ }
+  const materialOf = (colorKey) =>
+    colorKey === 'spring' ? palette.spring : (axisMaterials[colorKey] ?? palette.support)
+
+  for (const symbol of built.symbols) {
+    if (symbol.kind === 'translation') {
+      // 直箭头：从节点外侧出发，指向"顶住约束面"的方向。
+      const arrow = buildArrow(
+        {
+          tip: [
+            symbol.origin[0] + symbol.direction[0] * symbol.length,
+            symbol.origin[1] + symbol.direction[1] * symbol.length,
+            symbol.origin[2] + symbol.direction[2] * symbol.length,
+          ],
+          origin: symbol.origin,
+          direction: symbol.direction,
+          length: symbol.length,
+        },
+        materialOf(symbol.colorKey),
+        palette,
+      )
+      if (arrow !== null) group.add(arrow)
+      // 端部挡板：与箭头同向的小方块，读作"锚板 / 挡块"。
+      const stop = new THREE.Mesh(
+        new THREE.BoxGeometry(symbol.stopSize, symbol.stopSize, symbol.stopSize * 0.34),
+        palette.supportPlate,
+      )
+      stop.position.set(
+        symbol.origin[0],
+        symbol.origin[1],
+        symbol.origin[2],
+      )
+      stop.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(...symbol.direction),
+      )
+      group.add(stop)
+      continue
+    }
+
+    if (symbol.kind === 'rotation') {
+      // 环：TorusGeometry 默认在局部 XY 平面、绕 +Z；把局部 x→basisU、y→basisV、
+      // z→normal 后，圆弧起点与 `rotationArcPoint` 的 θ=startAngle 对齐。
+      const torus = new THREE.TorusGeometry(
+        symbol.radius,
+        symbol.tube,
+        8,
+        48,
+        symbol.arc,
+      )
+      const mesh = new THREE.Mesh(torus, materialOf(symbol.colorKey))
+      mesh.position.set(...symbol.center)
+      mesh.quaternion.setFromRotationMatrix(
+        new THREE.Matrix4().makeBasis(
+          new THREE.Vector3(...symbol.basisU),
+          new THREE.Vector3(...symbol.basisV),
+          new THREE.Vector3(...symbol.normal),
+        ),
+      )
+      mesh.rotateZ(symbol.startAngle)
+      group.add(mesh)
+      const head = new THREE.Mesh(
+        new THREE.ConeGeometry(0.09 * u, 0.22 * u, 12),
+        materialOf(symbol.colorKey),
+      )
+      head.position.set(...symbol.head.position)
+      head.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(...symbol.head.direction),
+      )
+      group.add(head)
+      continue
+    }
+
+    if (symbol.kind === 'spring') {
+      // 短螺旋：先在局部 +Z 上生成，再按 (e1, e2, direction) 旋转到目标轴。
+      const direction = symbol.direction
+      const e1 = perpendicularUnit(direction)
+      const e2 = [
+        direction[1] * e1[2] - direction[2] * e1[1],
+        direction[2] * e1[0] - direction[0] * e1[2],
+        direction[0] * e1[1] - direction[1] * e1[0],
+      ]
+      const local = helixPoints({
+        center: [0, 0, 0],
+        height: symbol.length,
+        radius: symbol.radius,
+        coils: symbol.coils,
+        segments: 110,
+      })
+      const points = local.map((point) => [
+        symbol.origin[0] + e1[0] * point[0] + e2[0] * point[1] + direction[0] * point[2],
+        symbol.origin[1] + e1[1] * point[0] + e2[1] * point[1] + direction[1] * point[2],
+        symbol.origin[2] + e1[2] * point[0] + e2[2] * point[1] + direction[2] * point[2],
+      ])
+      if (points.length >= 4) {
+        const curve = new THREE.CatmullRomCurve3(
+          points.map((point) => new THREE.Vector3(...point)),
         )
+        addMesh(new THREE.TubeGeometry(curve, 140, 0.055 * u, 6, false), palette.spring, [0, 0, 0])
       }
     }
-  } else {
-    const height = 1.7 * u
-    const base = [x, y, z - height]
-    const points = helixPoints({
-      center: base,
-      height,
-      radius: 0.38 * u,
-      coils: 6,
-      segments: 150,
-    })
-    if (points.length >= 4) {
-      const curve = new THREE.CatmullRomCurve3(points.map((point) => new THREE.Vector3(...point)))
-      addMesh(
-        new THREE.TubeGeometry(curve, 180, 0.065 * u, 8, false),
-        palette.spring,
-        [0, 0, 0],
-      )
-    }
-    addMesh(
-      new THREE.BoxGeometry(1.5 * u, 1.5 * u, 0.18 * u),
-      palette.supportPlate,
-      [x, y, z - height - 0.09 * u],
-    )
   }
   return group
 }

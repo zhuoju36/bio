@@ -51,6 +51,7 @@ import {
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  supportPresetFixed,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_KINDS,
   TAPER_MAX_SEGMENTS,
@@ -3885,6 +3886,10 @@ export function validateProjectDocument(
       )
     }
 
+    // `custom` 没有预设默认掩码：六个自由度由 `fixed` 显式给出。
+    // 这是"预设 ↔ 掩码唯一映射"规则的唯一例外（见 `Support` 契约注释）。
+    const presetIsCustom = presetKnown && rawPreset === 'custom'
+
     const fixed = support.fixed
     if (fixed !== undefined) {
       if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
@@ -3895,13 +3900,13 @@ export function validateProjectDocument(
           'error',
           support.id,
         )
-      } else if (presetKnown) {
-        const expected = SUPPORT_PRESET_FIXED[support.preset]
+      } else if (presetKnown && !presetIsCustom) {
+        const expected = supportPresetFixed(support.preset)
         if (fixed !== expected) {
           add(
             'support-mask-preset-mismatch',
-            `支座 ${formatScalar(support.id)} 的预设是 ${formatScalar(support.preset)}，按唯一映射应为 ${expected}` +
-              `（0b${expected.toString(2).padStart(6, '0')}），实际 fixed=${formatScalar(fixed)}` +
+            `支座 ${formatScalar(support.id)} 的预设是 ${formatScalar(support.preset)}，按唯一映射应为 ${expected ?? 0}` +
+              `（0b${(expected ?? 0).toString(2).padStart(6, '0')}），实际 fixed=${formatScalar(fixed)}` +
               `（0b${fixed.toString(2).padStart(6, '0')}）；两套真相会让派生结果取决于读哪一边，` +
               '请改正掩码或改预设。',
             'error',
@@ -3996,7 +4001,7 @@ export function validateProjectDocument(
           ? fixed
           : undefined
         : presetKnown
-          ? SUPPORT_PRESET_FIXED[support.preset]
+          ? supportPresetFixed(support.preset)
           : undefined
 
     const springs = support.springs
@@ -4053,6 +4058,43 @@ export function validateProjectDocument(
       )
     }
 
+    // 自定义预设的空掩码 / 空模型：`custom` 的意义就是显式给出约束组合，
+    // `fixed: 0` 且没有正弹簧 / 非零沉降等于一个什么都不约束的空支座
+    // （求解时模型可能奇异）。这里报 error 而不是让派生在求解时抛 `support-empty`。
+    if (presetIsCustom) {
+      if (fixed === undefined) {
+        add(
+          'support-custom-mask-missing',
+          `支座 ${formatScalar(support.id)} 的预设是自定义（custom），但没有给出 fixed 掩码：` +
+            '自定义预设没有默认映射，必须显式写出 6 个自由度里哪些被固定（0–63 整数）。' +
+            '如果只想加弹簧，请写 fixed: 0 并给出非零弹簧刚度；如果只想固定部分自由度，' +
+            '请按 [uX,uY,uZ,rX,rY,rZ] 位序给出掩码（例如只固定 uX 与 rZ = 33）。',
+          'error',
+          support.id,
+        )
+      } else if (
+        Number.isInteger(fixed) &&
+        fixed >= 0 &&
+        fixed <= 0b111111 &&
+        fixed === 0 &&
+        !(springs !== undefined && isSpringVector(springs) && springs.some((value) => value > 0)) &&
+        !(
+          settlement !== undefined &&
+          isSpringVector(settlement) &&
+          settlement.some((value) => value !== 0)
+        )
+      ) {
+        add(
+          'support-custom-empty',
+          `支座 ${formatScalar(support.id)} 的预设是自定义（custom），但 fixed=0 且没有正弹簧 / 非零沉降：` +
+            '不约束任何自由度，等于一个空支座（求解时会被当成没有约束，模型可能奇异）。' +
+            '请至少勾选一个自由度（fixed > 0），或给出至少一个正弹簧刚度 / 非零沉降。',
+          'error',
+          support.id,
+        )
+      }
+    }
+
     // 同一自由度既约束（fixed 位为 1，或非零沉降）又带非零弹簧 → 物理矛盾。
     // 与 femrs 内核同口径（`INVALID_MODEL`），但必须**打开文档就报**：
     // 等到求解才失败会把"文档写错"表现成"软件算不了"。
@@ -4094,6 +4136,7 @@ export function validateProjectDocument(
     // `support-springs-conflict` 报 error。这里只提示"预设与刚度可能意图不一致"。
     if (
       support.preset !== 'spring' &&
+      support.preset !== 'custom' &&
       springs !== undefined &&
       isSpringVector(springs) &&
       springs.some((stiffness) => stiffness !== 0)

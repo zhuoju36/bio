@@ -715,6 +715,111 @@ test('preset 与 fixed 掩码不一致被检出（唯一映射）', () => {
   assert.match(pinnedIssue?.message ?? '', /0b000111/)
 })
 
+test('自定义预设（custom）：任意 6 位掩码都合法（含仅转动 / 单平动 / 混合）', () => {
+  const doc = baseDocument()
+  const target = first(doc.supports).target
+  for (const mask of [0b000001, 0b100000, 0b001000, 0b101001, 0b111111, 0b010010]) {
+    const support: Support = { id: 1, target, preset: 'custom', fixed: mask }
+    const issues = validateProjectIssues({ ...doc, supports: [support] }, baseRegistries())
+    assert.deepEqual(
+      issues.filter((issue) => issue.severity === 'error'),
+      [],
+      `custom fixed=${mask} 应合法`,
+    )
+    assert.equal(
+      issues.some((issue) => issue.code === 'support-mask-preset-mismatch'),
+      false,
+      'custom 没有预设默认掩码，不应报 mismatch',
+    )
+  }
+})
+
+test('自定义预设：缺 fixed 报 support-custom-mask-missing（可操作）', () => {
+  const doc = baseDocument()
+  const bad = {
+    id: 1,
+    target: first(doc.supports).target,
+    preset: 'custom',
+  } as Support
+  const issues = validateProjectIssues({ ...doc, supports: [bad] }, baseRegistries())
+  const issue = issues.find((candidate) => candidate.code === 'support-custom-mask-missing')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /没有默认映射/)
+  assert.match(issue?.message ?? '', /fixed: 0/)
+})
+
+test('自定义预设：fixed=0 且无弹簧 / 沉降报 support-custom-empty；给正弹簧或沉降则合法', () => {
+  const doc = baseDocument()
+  const target = first(doc.supports).target
+  const empty: Support = { id: 1, target, preset: 'custom', fixed: 0 }
+  const emptyIssue = validateProjectIssues({ ...doc, supports: [empty] }, baseRegistries()).find(
+    (candidate) => candidate.code === 'support-custom-empty',
+  )
+  assert.equal(emptyIssue?.severity, 'error')
+  assert.match(emptyIssue?.message ?? '', /空支座/)
+
+  // fixed=0 + 正弹簧：自定义弹簧组合合法。
+  const springOnly: Support = {
+    id: 1,
+    target,
+    preset: 'custom',
+    fixed: 0,
+    springs: [0, 0, 1e6, 0, 0, 0],
+  }
+  assert.deepEqual(
+    validateProjectIssues({ ...doc, supports: [springOnly] }, baseRegistries()).filter(
+      (issue) => issue.severity === 'error',
+    ),
+    [],
+  )
+
+  // fixed=0 + 非零沉降也是有效约束。
+  const settlementOnly: Support = {
+    id: 1,
+    target,
+    preset: 'custom',
+    fixed: 0,
+    settlement: [0, 0, -0.01, 0, 0, 0],
+  }
+  assert.deepEqual(
+    validateProjectIssues({ ...doc, supports: [settlementOnly] }, baseRegistries()).filter(
+      (issue) => issue.severity === 'error',
+    ),
+    [],
+  )
+})
+
+test('自定义预设：同一自由度固定 + 弹簧报 support-springs-conflict；不同自由度允许', () => {
+  const doc = baseDocument()
+  const target = first(doc.supports).target
+  const sameDof: Support = {
+    id: 1,
+    target,
+    preset: 'custom',
+    fixed: 0b000001,
+    springs: [1e6, 0, 0, 0, 0, 0],
+  }
+  const conflict = validateProjectIssues({ ...doc, supports: [sameDof] }, baseRegistries()).find(
+    (candidate) => candidate.code === 'support-springs-conflict',
+  )
+  assert.equal(conflict?.severity, 'error')
+  assert.match(conflict?.message ?? '', /自由度 0/)
+
+  const differentDof: Support = {
+    id: 1,
+    target,
+    preset: 'custom',
+    fixed: 0b000001,
+    springs: [0, 0, 1e6, 0, 0, 0],
+  }
+  assert.deepEqual(
+    validateProjectIssues({ ...doc, supports: [differentDof] }, baseRegistries()).filter(
+      (issue) => issue.severity === 'error',
+    ),
+    [],
+  )
+})
+
 test('F2：支座按 nodeKey 合并，容差边界钉死（4e-7 同 bin / 6e-7 跨 bin）', () => {
   // 必须与 derive.ts 的 DEFAULT_RULES.nodeTolerance 一致；跨包断言留给 T4。
   assert.equal(NODE_SNAP_TOLERANCE, 1e-6)
