@@ -65,7 +65,7 @@ export interface StructModel {
   readonly sections?: readonly SectionDef[]
   /** 材料定义；构件通过 `materialId` 引用。 */
   readonly materials?: readonly MaterialDef[]
-  /** 通用分组（ADR-0017 §三）；核心不认识"楼层"。 */
+  /** 通用分组（ADR-0017 §三）；核心不解释具体种类，语义归声明它的特化。 */
   readonly groups?: readonly Group[]
   readonly supports?: readonly Support[]
   /**

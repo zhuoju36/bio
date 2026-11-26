@@ -92,6 +92,7 @@ import {
   NODE_SNAP_TOLERANCE,
   SHELL_THICKNESS_PARAM,
   nodeKey,
+  sectionKindOf,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
@@ -833,9 +834,18 @@ function slabSectionName(thickness: number): string {
 /**
  * 解析面截面：名字由厚度决定（`面 150`），同厚度复用，不同厚度显式失败。
  *
- * 厚板截面只需要 `params.thickness`（壳只用厚度，不按形状算 A/Iu/Iv/J）；
- * 这里仍给 `shape: 'rect'`，因为契约要求形状必填，而"只被板引用的截面"
- * 校验器不会要求 rect 的 b/h。
+ * 面截面只需要 `params.thickness`（壳只用厚度，不按形状算 A/Iu/Iv/J）；
+ * 这里仍给 `shape: 'rect'`，因为契约要求形状必填，而面截面（`kind: 'surface'`）
+ * 的校验不会要求 rect 的 b/h。新建时**显式写 `kind: 'surface'`**：名字生成的
+ * 截面就是面截面，不该再靠"被谁引用"推断。
+ *
+ * ## 复用条件
+ *
+ * 同名截面可复用当且仅当它是面截面：`kind === 'surface'`，**或**旧文档里没有
+ * `kind` 但带了合法的 `params.thickness`（旧生成器 / 手改文档）。只按名字复用
+ * 一个 `kind: 'frame'` 的截面是错误的——用户可能特意把 `面 150` 改成了框架截面，
+ * 再贴着复用它会把楼板厚度悄悄算成一个 300×600 的梁截面特性（面本身只用厚度，
+ * 但这个截面若同时被框架引用就会出两份语义）。
  */
 function planSlabSection(
   document: ProjectDocument,
@@ -845,6 +855,15 @@ function planSlabSection(
   const existing = findSection(document, name)
   if (existing !== undefined) {
     const stored = existing.params[SHELL_THICKNESS_PARAM]
+    // `kind: 'frame'` 的截面即使碰巧带 thickness 也不能当楼板截面复用：
+    // 它的 A/Iu/Iv/J 是框架语义，复用它会让同一个定义既当梁又当板。
+    if (sectionKindOf(existing) === 'frame') {
+      throw new Error(
+        `截面 ${JSON.stringify(name)} 已存在，但它的 kind 是 frame（框架截面）：` +
+          '本生成器要复用的是面截面。请改用另一个 defaults.slabThickness，' +
+          '或把这个截面改名 / 改成面截面（kind: surface）后再生成。',
+      )
+    }
     if (typeof stored !== 'number' || !Number.isFinite(stored) || stored <= 0) {
       throw new Error(
         `截面 ${JSON.stringify(name)} 已存在，但缺少合法的 params.${SHELL_THICKNESS_PARAM}，` +
@@ -861,7 +880,12 @@ function planSlabSection(
     }
     return reusePlan(existing.id, undefined)
   }
-  return createPlan({ name, shape: 'rect', params: { [SHELL_THICKNESS_PARAM]: thickness } })
+  return createPlan({
+    name,
+    kind: 'surface',
+    shape: 'rect',
+    params: { [SHELL_THICKNESS_PARAM]: thickness },
+  })
 }
 
 /**

@@ -898,3 +898,195 @@ test('功能区：命令 run 打开对应对话框（数据源由宿主注入）
   assert.equal(host.opened.length, 2)
   assert.equal(host.opened[1].options.id, DEFINITIONS_DIALOG_IDS.section)
 })
+
+/* ─────────────────── 面截面（kind: surface）对话框 ─────────────────── */
+
+/** 把列表里的某个定义选中（列表项是原生 dropdown 替身？用 store 顺序 + 点击行）。 */
+function listItem(root, text) {
+  const items = findByClass(root, 'defs-list-item')
+  const hit = items.find((item) => item.textContent.includes(text))
+  assert.ok(hit, `列表里应当有「${text}」，实际：${items.map((item) => item.textContent).join(' / ')}`)
+  return hit
+}
+
+test('截面对话框：切到面截面隐藏形状 / 参数行，只显示厚度（mm 输入），默认名 面 <t mm>', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections = []
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  const kind = byClass(handle.root, 'defs-kind')
+  assert.deepEqual(
+    findByTag(handle.root, 'option')
+      .map((option) => option.value)
+      .filter((value) => value === 'frame' || value === 'surface'),
+    ['frame', 'surface'],
+  )
+  assert.equal(kind.value, 'frame')
+  assert.equal(findByClass(handle.root, 'defs-param').length, 2)
+  assert.equal(byClass(handle.root, 'defs-group-surface').hidden, true, '框架形态不显示厚度区块')
+
+  kind.value = 'surface'
+  kind.dispatch('change')
+  await flush()
+
+  assert.equal(findByClass(handle.root, 'defs-param').length, 0, '面截面不渲染形状参数行')
+  assert.equal(byClass(handle.root, 'defs-group-surface').hidden, false)
+  // 形状下拉随字段隐藏（面截面形状固定 rect）。
+  assert.equal(byClass(handle.root, 'defs-shape').closest?.('div')?.hidden ?? null, null)
+
+  const thickness = byClass(handle.root, 'defs-surface-thickness')
+  assert.equal(thickness.value, '')
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true, '缺厚度时不能保存')
+
+  typeInto(thickness, '200')
+  // 名称默认 `面 200`（可改：只有空名 / 自动名时才会被覆盖）。
+  assert.equal(byClass(handle.root, 'defs-name').value, '面 200')
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, false)
+  const preview = byClass(handle.root, 'defs-preview-body')
+  assert.match(preview.textContent, /厚度 t 200 mm/)
+})
+
+test('截面对话框：新建面截面保存为 { kind:surface, shape:rect, params:{ thickness } }（米）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections = []
+  const { source, calls } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  const kind = byClass(handle.root, 'defs-kind')
+  kind.value = 'surface'
+  kind.dispatch('change')
+  typeInto(byClass(handle.root, 'defs-surface-thickness'), '200')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.equal(calls.saveSection.length, 1)
+  assert.deepEqual(calls.saveSection[0], {
+    action: 'create',
+    section: {
+      name: '面 200',
+      kind: 'surface',
+      shape: 'rect',
+      params: { thickness: 0.2 },
+    },
+  })
+  // 保存后列表里出现新定义，且仍选中它。
+  assert.ok(store.state.sections.some((section) => section.name === '面 200'))
+})
+
+test('截面对话框：厚度 0 / 非数 → 红框 + 中文错误，确定禁用', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections = []
+  const { source } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+  const kind = byClass(handle.root, 'defs-kind')
+  kind.value = 'surface'
+  kind.dispatch('change')
+
+  const thickness = byClass(handle.root, 'defs-surface-thickness')
+  typeInto(thickness, '0')
+  assert.equal(thickness.getAttribute('aria-invalid'), 'true')
+  assert.match(byClass(handle.root, 'defs-params-error').textContent, /必须为正/u)
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
+
+  typeInto(thickness, '')
+  assert.match(byClass(handle.root, 'defs-params-error').textContent, /必填/u)
+})
+
+test('截面对话框：编辑旧"只带 thickness 的截面"自动进入面截面形态并保存', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  // 旧文档：没有 kind，参数只有厚度（被面引用）。
+  store.state.sections = [{ id: 60, name: '面 150', shape: 'rect', params: { thickness: 0.15 } }]
+  const { source, calls } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  assert.equal(byClass(handle.root, 'defs-kind').value, 'surface')
+  assert.equal(findByClass(handle.root, 'defs-param').length, 0)
+  const thickness = byClass(handle.root, 'defs-surface-thickness')
+  assert.equal(thickness.value, '150')
+
+  typeInto(thickness, '250')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(calls.saveSection[0], {
+    action: 'update',
+    id: 60,
+    section: {
+      // 自动名随厚度同步：`面 150` → `面 250`，避免名字与 t 自相矛盾。
+      name: '面 250',
+      kind: 'surface',
+      shape: 'rect',
+      params: { thickness: 0.25 },
+    },
+  })
+})
+
+test('截面对话框：面 → 框架显式写 kind:frame（否则服务端会保留 surface）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections = [
+    { id: 60, name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
+  ]
+  const { source, calls } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  const kind = byClass(handle.root, 'defs-kind')
+  assert.equal(kind.value, 'surface')
+  kind.value = 'frame'
+  kind.dispatch('change')
+  await flush()
+
+  // 切回框架：形状参数行重建（b/h 用 defaultValue 预填）。
+  assert.equal(findByClass(handle.root, 'defs-param').length, 2)
+  typeInto(paramInput(handle.root, 'b'), '0.3')
+  typeInto(paramInput(handle.root, 'h'), '0.6')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(calls.saveSection[0], {
+    action: 'update',
+    id: 60,
+    section: {
+      name: '面 150',
+      kind: 'frame',
+      shape: 'rect',
+      // thickness 是形状参数表之外的保留键：改用途不丢它，否则被面引用的
+      // 同一个截面会突然缺厚度。
+      params: { b: 0.3, h: 0.6, thickness: 0.15 },
+    },
+  })
+})
+
+test('截面对话框：新框架截面不写 kind（旧文档逐位不变）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.sections = []
+  const { source, calls } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()] })
+  await flush()
+
+  typeInto(byClass(handle.root, 'defs-name'), 'KL-1')
+  typeInto(paramInput(handle.root, 'b'), '0.3')
+  typeInto(paramInput(handle.root, 'h'), '0.6')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  const payload = calls.saveSection[0]
+  assert.equal('kind' in payload.section, false, '框架截面请求体不应带 kind')
+})

@@ -404,8 +404,8 @@ export const workbenchMessages = {
     'workbench.tree.stage-banner': '当前阶段：阶段 {index} · {name}',
     'workbench.tree.stage-banner-detail': '（{active} / {total} 构件）',
     'workbench.tree.show-all-stages': '显示全部',
-    'workbench.tree.no-groups': '文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。',
-    'workbench.tree.extra-groups': '文档里另有 {count} 个分组（{kinds}），成员归属由特化插件在查询时算，树只列实体本身。',
+    'workbench.tree.no-groups': '文档里没有分组。',
+    'workbench.tree.extra-groups': '文档里另有 {count} 个分组（{kinds}）。通用树只列容器本身；成员归属与种类语义由声明该种类的特化解释。',
     'workbench.tree.stage-problem': '当前阶段 #{id} 不在当前文档中，已显示全部构件。',
     // ── 截面 / 材料（只读定义组） ────────────────────────────────────
     'workbench.tree.sections': '截面',
@@ -424,11 +424,9 @@ export const workbenchMessages = {
     'workbench.tree.unused-material-notice': '该材料没有被任何构件引用',
     'workbench.tree.open-definition-failed': '定义对话框打不开：{message}',
 
-    // ── 模型树：分组种类 / 支座预设（属性面板与树共用） ──────────────
-    'workbench.group.storey': '楼层',
-    'workbench.group.span': '跨',
-    'workbench.group.panel': '节间',
-    'workbench.group.array': '阵列',
+    // ── 模型树：支座预设（属性面板与树共用） ─────────────────────────
+    // 分组种类不在这里登记：通用层不认识具体种类（楼层/跨/节间/阵列等由特化声明），
+    // 属性面板原样显示 `kind`，需要本地化名称时由声明该种类的特化自己提供。
     'workbench.support.fixed': '固接',
     'workbench.support.pinned': '铰接',
     'workbench.support.roller': '滚动',
@@ -547,6 +545,23 @@ export const workbenchMessages = {
       '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架，下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.derivation-other':
       '当前文档不可派生，但服务端原因没有指向这个构件（可能来自其它构件）。',
+    // ── 面厚度（SectionDef.params.thickness）显示与就地编辑 ─────────
+    // 术语固定：面构件 / 面截面 / 厚度（不是"板厚""壳厚"——厚度属于面截面，
+    // 与构件角色无关；ADR-0032）。
+    'workbench.properties.thickness': '厚度',
+    'workbench.properties.thickness.hint':
+      '厚度属于截面定义（SectionDef.params.thickness，文档层米）：同一截面被多块面引用时，改厚度会让它们一起变。壳只用厚度：膜刚度 E·t、弯曲刚度 E·t³/(12(1−ν²))。',
+    'workbench.properties.thickness.save': '应用',
+    'workbench.properties.thickness.saved': '已把面截面厚度改为 {value} mm。',
+    'workbench.properties.thickness.invalid': '厚度必须是正的有限数（mm）。',
+    'workbench.properties.thickness.unchanged': '与当前文档一致，没有改动。',
+    'workbench.properties.thickness.not-surface':
+      '所引用的截面不是面截面（没有标记 kind: \'surface\'，也不是"只带厚度"的旧截面），厚度值不在这里改——请到「定义 → 截面」对话框，把该截面改成面截面并填厚度，或让这个面引用一个面截面。',
+    'workbench.properties.thickness.section-missing':
+      '这个面没有引用截面，所以没有厚度可显示 / 编辑。请先在构件上选择一个面截面（或到「定义 → 截面」新建）。',
+    'workbench.properties.thickness.no-fetch': '当前环境没有 fetch，无法保存截面厚度。',
+    'workbench.properties.thickness.network-error': '保存截面厚度失败（网络错误）：{message}',
+    'workbench.properties.thickness.http-error': '保存截面厚度被拒绝（HTTP {status}），服务端没有给出可读原因。',
     'workbench.properties.solid.element': '单元类型',
     'workbench.properties.solid.vertices': '顶点数',
     'workbench.properties.solid.vertex': '顶点 {index}',
@@ -622,7 +637,6 @@ export const workbenchMessages = {
     'workbench.node-links': '关联连接',
     'workbench.order': '排序 order',
     'workbench.elevation': '标高',
-    'workbench.storey-height': '层高',
     'workbench.common-section': '共同截面',
     'workbench.common-material': '共同材料',
     'workbench.not-in-document': '（不在文档中）',
@@ -2042,8 +2056,8 @@ export const workbenchMessages = {
     'workbench.tree.stage-banner': 'Current stage: stage {index} · {name}', // needs-review
     'workbench.tree.stage-banner-detail': ' ({active} / {total} members)', // needs-review
     'workbench.tree.show-all-stages': 'Show all', // needs-review
-    'workbench.tree.no-groups': 'No groups in the document (storeys/spans are interpreted by specialisation plugins; the tree no longer splits by storey).', // needs-review
-    'workbench.tree.extra-groups': 'The document has {count} other groups ({kinds}); membership is computed by specialisation plugins at query time, the tree only lists entities.', // needs-review
+    'workbench.tree.no-groups': 'No groups in the document.', // needs-review
+    'workbench.tree.extra-groups': 'The document has {count} other groups ({kinds}). The generic tree lists only the containers; membership and kind semantics belong to the specialisation that declares them.', // needs-review
     'workbench.tree.stage-problem': 'Current stage #{id} is not in the current document; showing all members.', // needs-review
     'workbench.tree.sections': 'Sections', // needs-review
     'workbench.tree.materials': 'Materials', // needs-review
@@ -2061,10 +2075,6 @@ export const workbenchMessages = {
     'workbench.tree.unused-material-notice': 'This material is not referenced by any member', // needs-review
     'workbench.tree.open-definition-failed': 'Cannot open the definition dialog: {message}', // needs-review
 
-    'workbench.group.storey': 'Storey', // needs-review
-    'workbench.group.span': 'Span', // needs-review
-    'workbench.group.panel': 'Panel', // needs-review
-    'workbench.group.array': 'Array', // needs-review
     'workbench.support.fixed': 'Fixed', // needs-review
     'workbench.support.pinned': 'Pinned', // needs-review
     'workbench.support.roller': 'Roller', // needs-review
@@ -2180,6 +2190,21 @@ export const workbenchMessages = {
       'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules, and the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.derivation-other':
       'The document cannot be derived, but the server reason does not point at this member (it may come from another member).', // needs-review
+    // ── Surface thickness (SectionDef.params.thickness) ─────────────
+    'workbench.properties.thickness': 'Thickness', // needs-review
+    'workbench.properties.thickness.hint':
+      'Thickness belongs to the section definition (SectionDef.params.thickness, metres in the document): when several surfaces share the section, editing it changes all of them. A shell uses only the thickness: membrane stiffness E·t, bending stiffness E·t³/(12(1−ν²)).', // needs-review
+    'workbench.properties.thickness.save': 'Apply', // needs-review
+    'workbench.properties.thickness.saved': 'Surface-section thickness changed to {value} mm.', // needs-review
+    'workbench.properties.thickness.invalid': 'Thickness must be a positive finite number (mm).', // needs-review
+    'workbench.properties.thickness.unchanged': 'Already matches the document; nothing changed.', // needs-review
+    'workbench.properties.thickness.not-surface':
+      'The referenced section is not a surface section (no kind: \'surface\' and not a legacy thickness-only section), so the thickness is not edited here — open the Definitions → Sections dialog, mark that section as a surface section and give it a thickness, or point this surface at a surface section.', // needs-review
+    'workbench.properties.thickness.section-missing':
+      'This surface has no section reference, so there is no thickness to show or edit. Pick a surface section for the member (or create one in Definitions → Sections).', // needs-review
+    'workbench.properties.thickness.no-fetch': 'No fetch in this environment; cannot save the section thickness.', // needs-review
+    'workbench.properties.thickness.network-error': 'Saving the section thickness failed (network error): {message}', // needs-review
+    'workbench.properties.thickness.http-error': 'Saving the section thickness was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.properties.solid.element': 'Element type', // needs-review
     'workbench.properties.solid.vertices': 'Vertex count', // needs-review
     'workbench.properties.solid.vertex': 'Vertex {index}', // needs-review
@@ -2255,7 +2280,6 @@ export const workbenchMessages = {
     'workbench.node-links': 'Connected links', // needs-review
     'workbench.order': 'Sort order', // needs-review
     'workbench.elevation': 'Elevation', // needs-review
-    'workbench.storey-height': 'Storey height', // needs-review
     'workbench.common-section': 'Common section', // needs-review
     'workbench.common-material': 'Common material', // needs-review
     'workbench.not-in-document': ' (not in document)', // needs-review

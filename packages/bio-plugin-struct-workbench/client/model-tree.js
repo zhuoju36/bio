@@ -23,12 +23,11 @@
  * 固定在顶部会挤掉真正需要滚动的条目区。这是任务允许的两种实现之一
  * （"把组头行放在扁平数组里参与虚拟化"）。
  *
- * 为什么**不再按楼层分组**：设计稿左栏是"按对象类型找东西"的导航（用户点
- * 构件看属性、点阶段看活动集），楼层层级属于"分组"这一特化概念，
- * 由 `bio-plugin-struct-multistory` 的服务端 `resolve()` 决定、并按 ADR-0017 §三
- * **不存进文档**。浏览器拿不到那份注册表时按标高回退会造出第二套权威
+ * 为什么**不再按特化分组**：设计稿左栏是"按对象类型找东西"的导航（用户点
+ * 构件看属性、点阶段看活动集），分组的种类语义与成员归属属于声明它的特化，
+ * 由服务端 `resolve()` 决定、并按 ADR-0017 §三 / ADR-0033 **不存进文档**。浏览器拿不到那份注册表时按标高回退会造出第二套权威
  * （规则一变，树与真实分组就分叉）。所以 v2 的树只列文档里**确有的实体**，
- * 不再替特化插件解释"哪根构件属于哪一层"。
+ * 不再替特化插件解释"哪根构件属于哪个分组"。
  *
  * 施工阶段是例外：`documentStages` 是文档里的显式数据（ADR-0022），
  * 阶段活动集 = 前 k 阶段 `activates` 的并集（见 `stages.js`，不是本阶段增量）。
@@ -309,13 +308,6 @@ export const DEFAULT_COLLAPSED = [
 export function isCollapsedByDefault(group) {
   if (group?.key === 'stages') return (group?.count ?? 0) === 0
   return typeof group?.key === 'string' && DEFAULT_COLLAPSED.includes(group.key)
-}
-
-const GROUP_KIND_LABELS = {
-  storey: 'workbench.group.storey',
-  span: 'workbench.group.span',
-  panel: 'workbench.group.panel',
-  array: 'workbench.group.array',
 }
 
 const SUPPORT_PRESET_LABELS = {
@@ -1003,10 +995,15 @@ export function buildModelTree(view) {
     stage,
     stageProblem,
     groups,
-    // 供测试/诊断：分组种类（楼层/跨/…）只在文档里，树不再解释成员归属。
+    // 供测试/诊断：分组只作为容器计数与种类清单原样暴露；
+    // 种类语义（楼层 / 跨 / 面板…）由声明它的特化解释，通用树不内置任何种类。
     groupCount: asArray(document.groups).length,
     groupKinds: [
-      ...new Set(asArray(document.groups).map((group) => labelFor(GROUP_KIND_LABELS, group?.kind))),
+      ...new Set(
+        asArray(document.groups).map((group) =>
+          typeof group?.kind === 'string' && group.kind !== '' ? group.kind : '—',
+        ),
+      ),
     ],
   }
 }
