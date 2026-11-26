@@ -1144,6 +1144,295 @@ export const DIALOG_FORM_STYLES = `
   align-items: center;
   gap: var(--bio-space-2);
 }
+
+/* ───────────────────── P2c2：轴网生成 / 组合 / 定义对话框 ─────────────────────
+ *
+ * 这三个对话框在 P2c2 迁到原语后，只保留各自的**布局类**（旧 DOM 类名不变，
+ * 测试与验收脚本按类名定位）；颜色/间距/字号/圆角一律 --bio-* token，
+ * 结构性数值（固定宽度、viewBox 内的 stroke-width）才写 px。
+ * 选择器统一加一层父类（如 .defs-list .defs-list-item）提高优先级：原语样式
+ * 在首次创建原语时注入，与本文件同源，靠"后注入覆盖"并不可靠。
+ */
+
+/* 轴网生成 */
+.gen-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: var(--bio-space-2) var(--bio-space-3) 0;
+}
+.gen-columns {
+  display: flex;
+  gap: var(--bio-space-3);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.gen-form {
+  flex: 0 0 360px;
+  width: 360px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  overflow: auto;
+  padding-right: var(--bio-space-1);
+}
+.gen-preview {
+  flex: 0 0 300px;
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  border-left: 1px solid var(--bio-line);
+  padding-left: var(--bio-space-3);
+}
+.gen-preview-title {
+  margin: 0;
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-sm);
+  font-weight: 600;
+}
+.gen-preview-note {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  min-height: 32px;
+}
+.gen-svg {
+  display: block;
+  background: var(--bio-bg);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.gen-svg-placeholder { fill: var(--bio-muted); font-family: system-ui, sans-serif; font-size: var(--bio-font-sm); }
+.gen-svg-label { fill: var(--bio-muted); font-family: system-ui, sans-serif; font-size: var(--bio-font-xs); }
+.gen-svg-outline { fill: var(--bio-accent-dim); fill-opacity: 0.35; stroke: var(--bio-accent-border); stroke-width: 1; }
+.gen-svg-grid { stroke: var(--bio-accent); stroke-width: 1; stroke-dasharray: 3 3; }
+.gen-svg-dot { fill: var(--bio-accent-text); }
+.gen-svg-floor { fill: var(--bio-accent-dim); fill-opacity: 0.5; stroke: var(--bio-accent-border); stroke-width: 0.8; }
+.gen-svg-column { stroke: var(--bio-accent-border); stroke-width: 0.8; }
+.gen-section-title {
+  margin-top: var(--bio-space-1);
+  padding-top: var(--bio-space-1);
+  border-top: 1px solid var(--bio-line);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  letter-spacing: 0.04em;
+}
+.gen-checks { display: flex; flex-wrap: wrap; gap: var(--bio-space-3); }
+.gen-definitions { display: flex; gap: var(--bio-space-2); align-items: center; flex-wrap: wrap; }
+.gen-load { display: flex; align-items: center; gap: var(--bio-space-2); flex-wrap: wrap; }
+.gen-load-hint { color: var(--bio-muted); font-size: var(--bio-font-xs); }
+.gen-spans,
+.gen-heights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--bio-space-1);
+}
+.gen-span,
+.gen-height {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  white-space: nowrap;
+}
+.gen-count { width: 64px; }
+.gen-span-input,
+.gen-height-input { width: 58px; }
+.gen-base { width: 96px; }
+.gen-floor-dead { width: 72px; }
+.gen-client-hint {
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  min-height: 16px;
+}
+.gen-summary {
+  border-top: 1px solid var(--bio-line);
+  margin-top: var(--bio-space-2);
+  padding: var(--bio-space-1) 0;
+  color: var(--bio-text);
+  font-size: var(--bio-font-sm);
+  line-height: 1.6;
+}
+.gen-summary-creates { color: var(--bio-text-dim); font-size: var(--bio-font-xs); }
+.gen-footer-error {
+  flex: 1 1 auto;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.4;
+}
+.gen-form .bio-ui-form-row { min-height: 26px; padding: 0; gap: var(--bio-space-2); }
+.gen-form .bio-ui-card-body { gap: var(--bio-space-2); }
+
+/* 荷载组合 */
+.combination-dialog-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  padding: var(--bio-space-2) var(--bio-space-3);
+  overflow: auto;
+  max-height: 100%;
+  box-sizing: border-box;
+}
+.combination-factors-header { display: flex; align-items: center; gap: var(--bio-space-2); }
+.combination-factors-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); }
+.combination-factor-row { display: flex; align-items: center; gap: var(--bio-space-1); }
+.combination-factor-row .bio-ui-select { min-width: 200px; }
+.combination-factor-value { width: 80px; }
+.combination-error {
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  min-height: 16px;
+  margin: 0;
+}
+.combination-footer-error {
+  flex: 1 1 auto;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.4;
+}
+.combination-dialog-root .bio-ui-form-row { min-height: 26px; padding: 0; gap: var(--bio-space-2); }
+
+/* 定义对话框（材料 / 截面） */
+.defs-root {
+  display: flex;
+  gap: var(--bio-space-3);
+  width: 100%;
+  min-height: 0;
+  padding: var(--bio-space-2) var(--bio-space-3);
+  box-sizing: border-box;
+}
+.defs-list-pane {
+  flex: 0 0 200px;
+  width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  min-height: 0;
+}
+.defs-list-title { color: var(--bio-text-dim); font-size: var(--bio-font-sm); font-weight: 600; }
+.defs-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-bg);
+}
+.defs-form-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  overflow: auto;
+  padding-right: 2px;
+}
+.defs-form-pane .bio-ui-form-row { min-height: 26px; padding: 0; gap: var(--bio-space-2); }
+.defs-fields-error,
+.defs-params-error,
+.defs-preview-error {
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  min-height: 16px;
+  margin: 0;
+}
+.defs-usage,
+.defs-material,
+.defs-norm-note {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  margin: 0;
+}
+.defs-outline {
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  height: 180px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.defs-outline-title { color: var(--bio-muted); font-size: var(--bio-font-xs); }
+.defs-outline-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.defs-outline-placeholder {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  text-align: center;
+  padding: 0 var(--bio-space-2);
+}
+.defs-outline-svg { display: block; width: 100%; height: 100%; }
+.defs-outline-shape {
+  fill: var(--bio-text-dim);
+  fill-opacity: 0.22;
+  stroke: var(--bio-text-dim);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+.defs-outline-axis { stroke: var(--bio-line-hover); stroke-width: 0.8; stroke-dasharray: 4 4; }
+.defs-outline-axis-label { fill: var(--bio-muted); font-family: system-ui, sans-serif; font-size: 9px; }
+.defs-outline-dimension { stroke: var(--bio-muted); stroke-width: 0.8; }
+.defs-outline-dimension-label { fill: var(--bio-muted); font-family: system-ui, sans-serif; font-size: 9px; }
+.defs-preview {
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-bg);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  min-height: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.defs-preview-title { color: var(--bio-muted); font-size: var(--bio-font-xs); }
+.defs-preview-body { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--bio-font-sm); }
+.defs-preview-row { color: var(--bio-text); }
+.defs-import-area { display: flex; flex-direction: column; gap: var(--bio-space-1); }
+.defs-import-row { display: flex; align-items: center; gap: var(--bio-space-1); }
+.defs-list-empty,
+.defs-list-loading,
+.defs-list-error {
+  padding: var(--bio-space-1) var(--bio-space-2);
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+.defs-list-error { color: var(--bio-error-text); }
+.defs-dirty { color: var(--bio-warn); font-size: var(--bio-font-xs); }
+.defs-footer-error {
+  flex: 1 1 auto;
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  line-height: 1.4;
+}
+.defs-list .defs-list-item {
+  display: flex;
+  width: 100%;
+  min-height: 24px;
+  justify-content: flex-start;
+  padding: 2px var(--bio-space-1);
+  text-align: left;
+}
+.defs-list .defs-list-item.is-active {
+  border-color: var(--bio-accent);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text);
+}
 `
 
 const dialogStyledDocuments = new WeakSet()
@@ -1724,6 +2013,59 @@ export function createDialogKit(api, doc) {
     }
   }
 
+  /**
+   * 纯图标按钮：删除行内「×」这类没有可见文字的动作。
+   *
+   * `ariaLabel` 必填（原语契约），旧宿主退回带 aria-label 的原生按钮；
+   * 图标字形由调用方给（`×` / `＋`），与 Button 的 `icon` 语义一致。
+   */
+  const iconButton = (opts = {}) => {
+    if (has('IconButton')) {
+      const handle = kit.IconButton(
+        {
+          icon: opts.icon,
+          ariaLabel: opts.ariaLabel ?? opts.icon,
+          variant: opts.variant ?? 'ghost',
+          size: opts.size ?? 'sm',
+          title: opts.title,
+          disabled: opts.disabled,
+          onClick: opts.onClick,
+        },
+        { doc },
+      )
+      if (opts.className !== undefined) addClass(handle.element, opts.className)
+      if (opts.action !== undefined) handle.element.dataset.action = opts.action
+      return {
+        element: handle.element,
+        handle,
+        setDisabled(disabled) { handle.update({ disabled: disabled === true }) },
+        setTitle(title) { handle.update({ title }) },
+        destroy() { handle.destroy?.() },
+      }
+    }
+    const node = el(
+      doc,
+      'button',
+      `bio-ui-btn bio-ui-btn--icon bio-ui-btn--ghost bio-ui-btn--sm${opts.className === undefined ? '' : ` ${opts.className}`}`,
+    )
+    node.type = 'button'
+    node.textContent = opts.icon ?? '×'
+    node.setAttribute('aria-label', String(opts.ariaLabel ?? opts.icon ?? '×'))
+    if (opts.title !== undefined) node.title = opts.title
+    if (opts.action !== undefined) node.dataset.action = opts.action
+    node.disabled = opts.disabled === true
+    node.addEventListener('click', () => {
+      if (!node.disabled) opts.onClick?.()
+    })
+    return {
+      element: node,
+      handle: null,
+      setDisabled(disabled) { node.disabled = disabled === true },
+      setTitle(title) { node.title = title ?? '' },
+      destroy() { node.remove() },
+    }
+  }
+
   const status = (opts = {}) => {
     if (has('StatusChip')) {
       const handle = kit.StatusChip(
@@ -1795,6 +2137,7 @@ export function createDialogKit(api, doc) {
     select,
     checkbox,
     button: actionButton,
+    iconButton,
     status,
     section,
     card,

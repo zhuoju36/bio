@@ -289,7 +289,8 @@ test('材料对话框：E 空 / E=-1 → 红框 + 中文错误 + 「应用/确�
   assert.equal(confirm.disabled, true)
   assert.match(errorLine.textContent, /弹性模量 E 必填/)
   assert.match(e.className, /is-invalid/)
-  assert.equal(e.style.borderColor, '#e05c5c')
+  // 红框不再写行内 borderColor：由 is-invalid 类 + 注入样式/原语样式负责。
+  assert.equal(e.getAttribute('aria-invalid'), 'true')
 
   typeInto(e, '-1')
   assert.equal(apply.disabled, true)
@@ -569,13 +570,13 @@ test('截面对话框：compute() 抛错 → 预览区红字、提交被禁用�
 
   typeInto(paramInput(handle.root, 'h'), '2')
   const error = byClass(handle.root, 'defs-preview-error')
-  assert.equal(error.style.display, 'block')
+  assert.equal(error.hidden, false)
   assert.match(error.textContent, /h 超过允许高度/)
   assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
   assert.equal(byClass(handle.footer, 'defs-apply').disabled, true)
 
   typeInto(paramInput(handle.root, 'h'), '0.4')
-  assert.equal(error.style.display, 'none')
+  assert.equal(error.hidden, true)
   assert.equal(byClass(handle.footer, 'defs-confirm').disabled, false)
 })
 

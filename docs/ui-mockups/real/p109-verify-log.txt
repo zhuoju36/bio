@@ -1,0 +1,415 @@
+演示服务 PID=2194253（端口 5169，数据 /tmp/p109-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5169
+演示服务已启动：http://127.0.0.1:5169/
+PASS 门式刚架打开（模型树 / 画布就绪）
+PASS 夹具：创建荷载样式 P109 恒载：{"ok":true,"action":"create","patternId":12}
+PASS 夹具：创建线性静力工况 P109 工况A：{"ok":true,"action":"create","caseName":"P109 工况A"}
+PASS 生成：标题为轴网生成
+PASS 生成：跨数 X/Y + 层数三个数值输入
+PASS 生成：默认 X 向 3 跨
+PASS 生成：默认 3+2 跨共 5 个跨度输入
+PASS 生成：默认 3 层层高输入
+PASS 生成：首层标高 0.000
+PASS 生成：材料 C30
+PASS 生成：预览 SVG 已挂载
+PASS 生成：跨度/层高单位 m：m,m,m,m,m,m,m,m,kN/m²
+PASS 生成：楼面恒载单位 kN/m²：m,m,m,m,m,m,m,m,kN/m²
+PASS 生成：服务端预演统计显示
+PASS 生成：预演请求已发出：POST × 1
+PASS 生成：四项生成内容复选框
+PASS 生成：未勾面时恒载输入禁用
+PASS 生成：勾选面后恒载输入启用
+PASS 生成：跨度 0 标红 aria-invalid
+PASS 生成：跨度 0 中文提示：X 向第 1 跨跨度必须为正（米）。
+PASS 生成：校验不通过时生成禁用
+PASS 生成：改回合法值后生成恢复可用
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p109-01-generate.png
+PASS 生成：取消关闭窗口
+PASS 生成：取消零 /api/struct/generate 写请求：POST × 0
+PASS 生成：锁定态保存被拒并给出原因：模型已锁定：解锁后才能参数化生成（工具栏「模型」页 → 解锁）。
+PASS 生成：锁定原因写明解锁路径
+PASS 生成：锁定失败不关窗
+PASS 生成：锁定态零写请求：POST × 0
+PASS 锁定：解锁后状态栏恢复：模型已解锁 · 编辑恢复
+PASS 组合：叠加方式 4 项
+PASS 组合：规范类别 5 项
+PASS 组合：添加分项行
+PASS 组合：分项系数输入 1.2
+PASS 组合：合法输入后可保存
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p109-02-combination.png
+PASS 组合：保存写入文档（kind/category/系数）：[["基本组合","linear-add",null],["P109 组合","envelope","fundamental"]]
+PASS 组合：重名就地报错：工况 / 组合 "P109 工况A" 已被占用：组合名在结果里与工况名共用一个索引，必须唯一。
+PASS 组合：校验不通过时确定禁用
+PASS 组合：取消关闭窗口
+PASS 材料：左侧定义列表非空
+PASS 材料：规范身份只读（下拉禁用）
+PASS 材料：弹性模量单位 GPa：GPa,—,kg/m³,1/K
+PASS 材料：密度单位 kg/m³：GPa,—,kg/m³,1/K
+PASS 材料：显示被引用构件数：被 4 根构件引用。
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p109-03-material.png
+PASS 材料：E 空 aria-invalid
+PASS 材料：E 空中文错误：弹性模量 E 必填（GPa，必须为正）。
+PASS 材料：校验不通过时应用禁用
+PASS 材料：保存请求体写入文档（GPa → Pa）：[["C30",30000000000],["P109-C40",32500000000]]
+PASS 材料：被引用删除被拒绝：材料 C30 被 4 根构件引用，不能删除。请先把这些构件的材料改到别的定义，再删除。
+PASS 材料：删除失败不关窗
+PASS 截面：矩形参数行 2 个
+PASS 截面：b = 0.4 m
+PASS 截面：h = 0.4 m
+PASS 截面：轮廓 SVG 已画
+PASS 截面：尺寸标注用 mm：u / v / b = 400 mm / h = 400 mm
+PASS 截面：特性预览面积单位 m²：面积 A 0.16 m²惯性矩 Iu 2.133e-3 m⁴惯性矩 Iv 2.133e-3 m⁴扭转常数 J 3.157e-3 m⁴截面模量 Wu 1.067e-2 m³截面模量 Wv 1.067e-2 m³塑性模量 WplU 1.6e-2
+PASS 截面：惯性矩单位 m⁴
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p109-04-section.png
+PASS 截面：H 型钢参数行 6 个
+PASS 截面：缺参显示占位，不画错形状
+PASS 截面：缺参显示参数错误：参数「高」必填（m）。
+PASS 截面：校验不通过时确定禁用
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p109-05-errors.png
+PASS 截面：保存请求体写入文档：["截面 400×400","截面 300×600","P109-截面"]
+PASS 截面：被引用删除被拒绝：截面 截面 400×400 被 2 根构件引用，不能删除。请先把这些构件的截面改到别的定义，再删除。
+PASS 截面：删除失败不关窗
+PASS 锁定：材料保存被拒并给出原因：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定：保存失败不关窗
+PASS 控制台 0 非预期 error：400 POST http://127.0.0.1:5169/api/struct/definitions/material | 400 POST http://127.0.0.1:5169/api/struct/definitions/section
+PASS 全流程零 /api/struct/generate 写请求：POST × 0
+
+结果：67/67 通过
+
+[
+  {
+    "label": "门式刚架打开（模型树 / 画布就绪）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "夹具：创建荷载样式 P109 恒载",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"create\",\"patternId\":12}"
+  },
+  {
+    "label": "夹具：创建线性静力工况 P109 工况A",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"create\",\"caseName\":\"P109 工况A\"}"
+  },
+  {
+    "label": "生成：标题为轴网生成",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：跨数 X/Y + 层数三个数值输入",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：默认 X 向 3 跨",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：默认 3+2 跨共 5 个跨度输入",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：默认 3 层层高输入",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：首层标高 0.000",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：材料 C30",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：预览 SVG 已挂载",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：跨度/层高单位 m",
+    "pass": true,
+    "detail": "m,m,m,m,m,m,m,m,kN/m²"
+  },
+  {
+    "label": "生成：楼面恒载单位 kN/m²",
+    "pass": true,
+    "detail": "m,m,m,m,m,m,m,m,kN/m²"
+  },
+  {
+    "label": "生成：服务端预演统计显示",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：预演请求已发出",
+    "pass": true,
+    "detail": "POST × 1"
+  },
+  {
+    "label": "生成：四项生成内容复选框",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：未勾面时恒载输入禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：勾选面后恒载输入启用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：跨度 0 标红 aria-invalid",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：跨度 0 中文提示",
+    "pass": true,
+    "detail": "X 向第 1 跨跨度必须为正（米）。"
+  },
+  {
+    "label": "生成：校验不通过时生成禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：改回合法值后生成恢复可用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：取消关闭窗口",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：取消零 /api/struct/generate 写请求",
+    "pass": true,
+    "detail": "POST × 0"
+  },
+  {
+    "label": "生成：锁定态保存被拒并给出原因",
+    "pass": true,
+    "detail": "模型已锁定：解锁后才能参数化生成（工具栏「模型」页 → 解锁）。"
+  },
+  {
+    "label": "生成：锁定原因写明解锁路径",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：锁定失败不关窗",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "生成：锁定态零写请求",
+    "pass": true,
+    "detail": "POST × 0"
+  },
+  {
+    "label": "锁定：解锁后状态栏恢复",
+    "pass": true,
+    "detail": "模型已解锁 · 编辑恢复"
+  },
+  {
+    "label": "组合：叠加方式 4 项",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "组合：规范类别 5 项",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "组合：添加分项行",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "组合：分项系数输入 1.2",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "组合：合法输入后可保存",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "组合：保存写入文档（kind/category/系数）",
+    "pass": true,
+    "detail": "[[\"基本组合\",\"linear-add\",null],[\"P109 组合\",\"envelope\",\"fundamental\"]]"
+  },
+  {
+    "label": "组合：重名就地报错",
+    "pass": true,
+    "detail": "工况 / 组合 \"P109 工况A\" 已被占用：组合名在结果里与工况名共用一个索引，必须唯一。"
+  },
+  {
+    "label": "组合：校验不通过时确定禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "组合：取消关闭窗口",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "材料：左侧定义列表非空",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "材料：规范身份只读（下拉禁用）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "材料：弹性模量单位 GPa",
+    "pass": true,
+    "detail": "GPa,—,kg/m³,1/K"
+  },
+  {
+    "label": "材料：密度单位 kg/m³",
+    "pass": true,
+    "detail": "GPa,—,kg/m³,1/K"
+  },
+  {
+    "label": "材料：显示被引用构件数",
+    "pass": true,
+    "detail": "被 4 根构件引用。"
+  },
+  {
+    "label": "材料：E 空 aria-invalid",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "材料：E 空中文错误",
+    "pass": true,
+    "detail": "弹性模量 E 必填（GPa，必须为正）。"
+  },
+  {
+    "label": "材料：校验不通过时应用禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "材料：保存请求体写入文档（GPa → Pa）",
+    "pass": true,
+    "detail": "[[\"C30\",30000000000],[\"P109-C40\",32500000000]]"
+  },
+  {
+    "label": "材料：被引用删除被拒绝",
+    "pass": true,
+    "detail": "材料 C30 被 4 根构件引用，不能删除。请先把这些构件的材料改到别的定义，再删除。"
+  },
+  {
+    "label": "材料：删除失败不关窗",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：矩形参数行 2 个",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：b = 0.4 m",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：h = 0.4 m",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：轮廓 SVG 已画",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：尺寸标注用 mm",
+    "pass": true,
+    "detail": "u / v / b = 400 mm / h = 400 mm"
+  },
+  {
+    "label": "截面：特性预览面积单位 m²",
+    "pass": true,
+    "detail": "面积 A 0.16 m²惯性矩 Iu 2.133e-3 m⁴惯性矩 Iv 2.133e-3 m⁴扭转常数 J 3.157e-3 m⁴截面模量 Wu 1.067e-2 m³截面模量 Wv 1.067e-2 m³塑性模量 WplU 1.6e-2"
+  },
+  {
+    "label": "截面：惯性矩单位 m⁴",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：H 型钢参数行 6 个",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：缺参显示占位，不画错形状",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：缺参显示参数错误",
+    "pass": true,
+    "detail": "参数「高」必填（m）。"
+  },
+  {
+    "label": "截面：校验不通过时确定禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "截面：保存请求体写入文档",
+    "pass": true,
+    "detail": "[\"截面 400×400\",\"截面 300×600\",\"P109-截面\"]"
+  },
+  {
+    "label": "截面：被引用删除被拒绝",
+    "pass": true,
+    "detail": "截面 截面 400×400 被 2 根构件引用，不能删除。请先把这些构件的截面改到别的定义，再删除。"
+  },
+  {
+    "label": "截面：删除失败不关窗",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "锁定：材料保存被拒并给出原因",
+    "pass": true,
+    "detail": "模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。"
+  },
+  {
+    "label": "锁定：保存失败不关窗",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "控制台 0 非预期 error",
+    "pass": true,
+    "detail": "400 POST http://127.0.0.1:5169/api/struct/definitions/material | 400 POST http://127.0.0.1:5169/api/struct/definitions/section"
+  },
+  {
+    "label": "全流程零 /api/struct/generate 写请求",
+    "pass": true,
+    "detail": "POST × 0"
+  }
+]

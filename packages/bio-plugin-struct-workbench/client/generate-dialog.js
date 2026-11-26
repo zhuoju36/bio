@@ -35,6 +35,9 @@
 
 import { t } from './i18n.js'
 
+import { createDialogKit } from './load-editor-dialog.js'
+import { toSISurfaceLoad } from './units.js'
+
 /** 缺省轴网：X 三跨 6 m、Y 两跨 5 m——任务里的示例。 */
 const DEFAULT_SPANS_X = [6, 6, 6]
 const DEFAULT_SPANS_Y = [5, 5]
@@ -53,14 +56,6 @@ const DIALOG_ID = 'struct-workbench.generate-frame'
 const MATERIAL_OPTIONS = ['C30']
 const COLUMN_SECTION_OPTIONS = ['竖向框架 400×400']
 const BEAM_SECTION_OPTIONS = ['水平框架 300×600']
-
-/** 通用元素构造：`text` 走 textContent（不拼 HTML，用户数据不会被当标记执行）。 */
-function el(doc, tag, className, text) {
-  const node = doc.createElement(tag)
-  if (className) node.className = className
-  if (text !== undefined) node.textContent = text
-  return node
-}
 
 /** SVG 元素：真实浏览器必须用命名空间创建；测试替身没有该方法时退回 createElement。 */
 function svgEl(doc, tag) {
@@ -83,15 +78,6 @@ function svgText(doc, text, className) {
   if (className) node.setAttribute('class', className)
   node.textContent = text
   return node
-}
-
-/** 数值输入框。 */
-function numberInput(doc, className, value, step = '0.1') {
-  const input = el(doc, 'input', className)
-  input.type = 'number'
-  input.step = step
-  input.value = String(value)
-  return input
 }
 
 /** 文本输入里的数字：空串 / 非数一律 `NaN`（不把 `''` 当 0）。 */
@@ -211,8 +197,6 @@ function renderPreviewSvg(svg, preview) {
     setNumber(placeholder, 'x', 140)
     setNumber(placeholder, 'y', 100)
     placeholder.setAttribute('text-anchor', 'middle')
-    placeholder.setAttribute('fill', '#7c8b9a')
-    setNumber(placeholder, 'font-size', 12)
     svg.append(placeholder)
     return
   }
@@ -235,45 +219,41 @@ function renderPreviewSvg(svg, preview) {
   const mapX = (value) => left + ((value - minX) / spanX) * (right - left)
   const mapY = (value) => top + ((value - minY) / spanY) * (bottom - top)
 
+  // 颜色/描边全部走 `.gen-svg-*` 类（DIALOG_FORM_STYLES 里的 token），
+  // 这里只写几何坐标：`check:styles` 的 color / inlineStyle 计数不再增长。
   const outline = svgEl(doc, 'rect')
+  outline.setAttribute('class', 'gen-svg-outline')
   setNumber(outline, 'x', mapX(minX))
   setNumber(outline, 'y', mapY(minY))
   setNumber(outline, 'width', right - left)
   setNumber(outline, 'height', bottom - top)
-  outline.setAttribute('fill', 'rgba(76, 194, 255, 0.06)')
-  outline.setAttribute('stroke', '#3f7d9c')
-  setNumber(outline, 'stroke-width', 1)
   svg.append(outline)
 
   for (const x of xs) {
     const line = svgEl(doc, 'line')
+    line.setAttribute('class', 'gen-svg-grid')
     setNumber(line, 'x1', mapX(x))
     setNumber(line, 'y1', top)
     setNumber(line, 'x2', mapX(x))
     setNumber(line, 'y2', bottom)
-    line.setAttribute('stroke', '#4cc2ff')
-    setNumber(line, 'stroke-width', 1)
-    line.setAttribute('stroke-dasharray', '3 3')
     svg.append(line)
   }
   for (const y of ys) {
     const line = svgEl(doc, 'line')
+    line.setAttribute('class', 'gen-svg-grid')
     setNumber(line, 'x1', left)
     setNumber(line, 'y1', mapY(y))
     setNumber(line, 'x2', right)
     setNumber(line, 'y2', mapY(y))
-    line.setAttribute('stroke', '#4cc2ff')
-    setNumber(line, 'stroke-width', 1)
-    line.setAttribute('stroke-dasharray', '3 3')
     svg.append(line)
   }
   for (const x of xs) {
     for (const y of ys) {
       const dot = svgEl(doc, 'circle')
+      dot.setAttribute('class', 'gen-svg-dot')
       setNumber(dot, 'cx', mapX(x))
       setNumber(dot, 'cy', mapY(y))
       setNumber(dot, 'r', 1.8)
-      dot.setAttribute('fill', '#bfe6ff')
       svg.append(dot)
     }
   }
@@ -281,8 +261,6 @@ function renderPreviewSvg(svg, preview) {
   const planLabel = svgText(doc, t('workbench.generate.plan'), 'gen-svg-label')
   setNumber(planLabel, 'x', 16)
   setNumber(planLabel, 'y', 128)
-  planLabel.setAttribute('fill', '#7c8b9a')
-  setNumber(planLabel, 'font-size', 10)
   svg.append(planLabel)
 
   // ── 立面：每层楼面轮廓（示意），从下往上叠 ──
@@ -294,24 +272,21 @@ function renderPreviewSvg(svg, preview) {
   for (let index = 0; index < stories; index += 1) {
     const y = baseLineY - index * step
     const floor = svgEl(doc, 'rect')
+    floor.setAttribute('class', 'gen-svg-floor')
     setNumber(floor, 'x', floorX)
     setNumber(floor, 'y', y - 3)
     setNumber(floor, 'width', floorWidth)
     setNumber(floor, 'height', 5)
-    floor.setAttribute('fill', 'rgba(76, 194, 255, 0.16)')
-    floor.setAttribute('stroke', '#3f7d9c')
-    setNumber(floor, 'stroke-width', 0.8)
     svg.append(floor)
   }
   // 两根示意柱（首层柱脚到顶层的立面轮廓）。
   for (const x of [floorX + 6, floorX + floorWidth - 6]) {
     const column = svgEl(doc, 'line')
+    column.setAttribute('class', 'gen-svg-column')
     setNumber(column, 'x1', x)
     setNumber(column, 'y1', baseLineY + 2)
     setNumber(column, 'x2', x)
     setNumber(column, 'y2', baseLineY - (stories - 1) * step - 3)
-    column.setAttribute('stroke', '#3f7d9c')
-    setNumber(column, 'stroke-width', 0.8)
     svg.append(column)
   }
   const elevationLabel = svgText(
@@ -321,8 +296,6 @@ function renderPreviewSvg(svg, preview) {
   )
   setNumber(elevationLabel, 'x', 16)
   setNumber(elevationLabel, 'y', 196)
-  elevationLabel.setAttribute('fill', '#7c8b9a')
-  setNumber(elevationLabel, 'font-size', 10)
   svg.append(elevationLabel)
 }
 
@@ -419,149 +392,147 @@ export function openGenerateDialog(api, options = {}) {
   })
 
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  const kit = createDialogKit(api, doc)
   const refs = {}
 
   /* ── 骨架 ─────────────────────────────────────────────── */
 
-  const root = el(doc, 'div', 'gen-root')
-  root.style.cssText = 'display:flex;flex-direction:column;width:100%;min-height:0;padding:10px 12px 0;box-sizing:border-box'
+  const root = kit.element('div', 'gen-root')
 
-  const columns = el(doc, 'div', 'gen-columns')
-  columns.style.cssText = 'display:flex;gap:14px;flex:1 1 auto;min-height:0'
+  const columns = kit.element('div', 'gen-columns')
 
-  const form = el(doc, 'section', 'gen-form')
-  form.style.cssText =
-    'flex:0 0 360px;width:360px;display:flex;flex-direction:column;gap:6px;overflow:auto;padding-right:4px'
+  const form = kit.element('section', 'gen-form')
 
-  const previewColumn = el(doc, 'section', 'gen-preview')
-  previewColumn.style.cssText =
-    'flex:0 0 300px;width:300px;display:flex;flex-direction:column;gap:6px;border-left:1px solid #26313d;padding-left:12px'
+  const previewColumn = kit.element('section', 'gen-preview')
 
-  const previewTitle = el(doc, 'h3', 'gen-preview-title', t('workbench.generate.preview-title'))
-  previewTitle.style.cssText = 'margin:0;font:12px system-ui,sans-serif;color:#9fb3c6;font-weight:600'
+  const previewTitle = kit.element(
+    'h3',
+    'gen-preview-title',
+    t('workbench.generate.preview-title'),
+  )
 
   const svg = svgEl(doc, 'svg')
+  svg.setAttribute('class', 'gen-svg')
   svg.setAttribute('width', '280')
   svg.setAttribute('height', '200')
   svg.setAttribute('viewBox', '0 0 280 200')
-  svg.style.cssText = 'display:block;background:#0f151c;border:1px solid #26313d;border-radius:4px'
 
-  const previewNote = el(doc, 'div', 'gen-preview-note')
-  previewNote.style.cssText = 'font:11px/1.5 system-ui,sans-serif;color:#7c8b9a;min-height:32px'
+  const previewNote = kit.element('div', 'gen-preview-note')
 
   previewColumn.append(previewTitle, svg, previewNote)
 
   /* ── 表单字段 ─────────────────────────────────────────── */
 
-  /** 一行：标签 + 控件 + 单位。 */
+  /**
+   * 一行：标签 + 控件 + 单位。
+   *
+   * 走 `FormRow` 原语（横向两列）：label 的 `for`、hint 的 `aria-describedby`
+   * 由原语负责关联，这里只摆控件。`gen-field` 保留旧类名供样式/验收定位。
+   */
   function field(labelText, control, unitText) {
-    const row = el(doc, 'div', 'gen-field')
-    row.style.cssText = 'display:flex;align-items:center;gap:8px'
-    const label = el(doc, 'span', 'gen-label', labelText)
-    label.style.cssText = 'flex:0 0 84px;color:#9fb3c6;font:12px system-ui,sans-serif'
-    row.append(label, control)
-    if (unitText !== undefined) {
-      const unit = el(doc, 'span', 'gen-unit', unitText)
-      unit.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-      row.append(unit)
-    }
-    return row
+    return kit.field({
+      label: labelText,
+      control,
+      unit: unitText,
+      row: true,
+      className: 'gen-field',
+    })
   }
 
-  /** 分组小标题。 */
+  /** 分组小标题（几何区；其余分组用 Card 原语）。 */
   function sectionTitle(text) {
-    const title = el(doc, 'div', 'gen-section-title', text)
-    title.style.cssText =
-      'margin-top:6px;padding-top:6px;border-top:1px solid #22303d;color:#7c8b9a;' +
-      'font:11px system-ui,sans-serif;letter-spacing:0.04em'
-    return title
+    return kit.element('div', 'gen-section-title', text)
   }
 
-  /** 复选框 + 文本。 */
-  function check(labelText, initial) {
-    const row = el(doc, 'label', 'gen-check')
-    row.style.cssText = 'display:inline-flex;align-items:center;gap:6px;font:12px system-ui,sans-serif;color:#c6d4e2'
-    const input = el(doc, 'input', 'gen-check-input')
-    input.type = 'checkbox'
-    input.checked = initial
-    row.append(input, doc.createTextNode(labelText))
-    return { row, input }
-  }
-
-  /** 下拉框。 */
-  function select(className, choices, initial) {
-    const control = el(doc, 'select', className)
-    for (const choice of choices) {
-      const option = el(doc, 'option', '', choice)
-      option.value = choice
-      if (choice === initial) option.selected = true
-      control.append(option)
-    }
-    control.value = initial
-    return control
+  /** 复选框 + 文本（Checkbox 原语；`className` 记在原生 input 上）。 */
+  function check(labelText, initial, className) {
+    const handle = kit.checkbox({
+      label: labelText,
+      checked: initial,
+      ...(className === undefined ? {} : { className }),
+    })
+    handle.element.className = `${handle.element.className} gen-check`.trim()
+    return handle
   }
 
   // X / Y 跨数与跨度
-  refs.countX = numberInput(doc, 'gen-count', state.countX, '1')
-  refs.countY = numberInput(doc, 'gen-count', state.countY, '1')
-  refs.countStories = numberInput(doc, 'gen-count', state.countStories, '1')
-  for (const input of [refs.countX, refs.countY, refs.countStories]) {
-    input.style.cssText = 'width:64px'
-  }
+  refs.countX = kit.number({ className: 'gen-count', value: state.countX })
+  refs.countY = kit.number({ className: 'gen-count', value: state.countY })
+  refs.countStories = kit.number({ className: 'gen-count', value: state.countStories })
+  for (const input of [refs.countX, refs.countY, refs.countStories]) input.native.step = '1'
 
   refs.spanInputs = { X: [], Y: [] }
-  refs.spanContainers = { X: el(doc, 'div', 'gen-spans'), Y: el(doc, 'div', 'gen-spans') }
-  for (const axis of ['X', 'Y']) {
-    refs.spanContainers[axis].style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;padding-left:92px'
+  refs.spanContainers = {
+    X: kit.element('div', 'gen-spans'),
+    Y: kit.element('div', 'gen-spans'),
   }
 
   refs.heightInputs = []
-  refs.heightContainer = el(doc, 'div', 'gen-heights')
-  refs.heightContainer.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;padding-left:92px'
+  refs.heightContainer = kit.element('div', 'gen-heights')
 
-  const baseElevation = numberInput(doc, 'gen-base', state.baseElevation, '0.001')
-  baseElevation.style.cssText = 'width:96px'
+  const baseElevation = kit.number({ className: 'gen-base', value: state.baseElevation })
+  baseElevation.native.step = '0.001'
   refs.baseElevation = baseElevation
 
-  const material = select('gen-material', MATERIAL_OPTIONS, state.materialName)
-  const columnSection = select('gen-column-section', COLUMN_SECTION_OPTIONS, state.columnSection)
-  const beamSection = select('gen-beam-section', BEAM_SECTION_OPTIONS, state.beamSection)
+  const material = kit.select({
+    className: 'gen-material',
+    options: MATERIAL_OPTIONS.map((value) => ({ value, label: value })),
+    value: state.materialName,
+  })
+  const columnSection = kit.select({
+    className: 'gen-column-section',
+    options: COLUMN_SECTION_OPTIONS.map((value) => ({ value, label: value })),
+    value: state.columnSection,
+  })
+  const beamSection = kit.select({
+    className: 'gen-beam-section',
+    options: BEAM_SECTION_OPTIONS.map((value) => ({ value, label: value })),
+    value: state.beamSection,
+  })
 
-  const columnsCheck = check(t('workbench.generate.vertical-frame'), state.wantColumns)
-  const beamsCheck = check(t('workbench.generate.horizontal-frame'), state.wantBeams)
-  const slabsCheck = check(t('workbench.generate.surface'), state.wantSlabs)
-  const supportsCheck = check(t('workbench.generate.frame-base-fixed'), state.wantSupports)
-  refs.wantColumns = columnsCheck.input
-  refs.wantBeams = beamsCheck.input
-  refs.wantSlabs = slabsCheck.input
-  refs.wantSupports = supportsCheck.input
+  const columnsCheck = check(t('workbench.generate.vertical-frame'), state.wantColumns, 'gen-check-input')
+  const beamsCheck = check(t('workbench.generate.horizontal-frame'), state.wantBeams, 'gen-check-input')
+  const slabsCheck = check(t('workbench.generate.surface'), state.wantSlabs, 'gen-check-input')
+  const supportsCheck = check(t('workbench.generate.frame-base-fixed'), state.wantSupports, 'gen-check-input')
+  refs.wantColumns = columnsCheck.native
+  refs.wantBeams = beamsCheck.native
+  refs.wantSlabs = slabsCheck.native
+  refs.wantSupports = supportsCheck.native
 
-  const applyFloorDead = check(t('workbench.generate.apply-floor-dead'), state.applyFloorDead)
-  applyFloorDead.input.className = 'gen-floor-dead-apply'
-  const floorDeadInput = numberInput(doc, 'gen-floor-dead', state.floorDeadKn, '0.1')
-  floorDeadInput.style.cssText = 'width:72px'
+  const applyFloorDead = check(
+    t('workbench.generate.apply-floor-dead'),
+    state.applyFloorDead,
+    'gen-floor-dead-apply',
+  )
+  const floorDeadInput = kit.number({ className: 'gen-floor-dead', value: state.floorDeadKn })
+  floorDeadInput.native.step = '0.1'
   refs.floorDead = floorDeadInput
-  refs.applyFloorDead = applyFloorDead.input
+  refs.applyFloorDead = applyFloorDead.native
 
-  const checks = el(doc, 'div', 'gen-checks')
-  checks.style.cssText = 'display:flex;flex-wrap:wrap;gap:12px;padding:4px 0'
-  checks.append(columnsCheck.row, beamsCheck.row, slabsCheck.row, supportsCheck.row)
+  const checks = kit.element('div', 'gen-checks')
+  checks.append(
+    columnsCheck.element,
+    beamsCheck.element,
+    slabsCheck.element,
+    supportsCheck.element,
+  )
 
-  const definitions = el(doc, 'div', 'gen-definitions')
-  definitions.style.cssText = 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 0'
-  const definitionsLabel = el(doc, 'span', 'gen-label', t('workbench.generate.material'))
-  definitionsLabel.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
+  const definitions = kit.element('div', 'gen-definitions')
+  definitions.append(
+    kit.element('span', 'gen-label', t('workbench.generate.material')),
+    material.element,
+    kit.element('span', 'gen-label', t('workbench.generate.vertical-frame')),
+    columnSection.element,
+    kit.element('span', 'gen-label', t('workbench.generate.horizontal-frame')),
+    beamSection.element,
+  )
 
-  const loadRow = el(doc, 'div', 'gen-load')
-  loadRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 0'
-  const loadUnit = el(doc, 'span', 'gen-unit', 'kN/m²')
-  loadUnit.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-  const loadHint = el(doc, 'span', 'gen-load-hint', t('workbench.generate.only-with-surfaces'))
-  loadHint.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-  loadRow.append(applyFloorDead.row, floorDeadInput, loadUnit, loadHint)
+  const loadRow = kit.element('div', 'gen-load')
+  const loadUnit = kit.element('span', 'gen-unit', 'kN/m²')
+  const loadHint = kit.element('span', 'gen-load-hint', t('workbench.generate.only-with-surfaces'))
+  loadRow.append(applyFloorDead.element, floorDeadInput.element, loadUnit, loadHint)
 
-  const clientHint = el(doc, 'div', 'gen-client-hint')
-  clientHint.style.cssText = 'color:#ff9d9d;font:11px/1.5 system-ui,sans-serif;min-height:16px'
+  const clientHint = kit.element('div', 'gen-client-hint')
 
   // 跨数 / 层数变化后重建输入框（"第 N 跨"标签随长度走）。
   function rebuildSpans(axis) {
@@ -571,23 +542,26 @@ export function openGenerateDialog(api, options = {}) {
     container.replaceChildren()
     const inputs = []
     for (let index = 0; index < spans.length; index += 1) {
-      const item = el(doc, 'label', 'gen-span')
-      item.style.cssText = 'display:inline-flex;align-items:center;gap:3px;font:11px system-ui,sans-serif;color:#7c8b9a'
+      const item = kit.element('label', 'gen-span')
       item.append(
-        el(doc, 'span', 'gen-span-label', t('workbench.generate.span-label', { index: index + 1 })),
+        kit.element(
+          'span',
+          'gen-span-label',
+          t('workbench.generate.span-label', { index: index + 1 }),
+        ),
       )
-      const input = numberInput(doc, 'gen-span-input', spans[index])
-      input.style.cssText = 'width:58px'
-      input.value = spans[index] ?? String(defaults)
-      item.append(input)
-      item.append(el(doc, 'span', 'gen-unit', 'm'))
+      const input = kit.number({
+        className: 'gen-span-input',
+        value: spans[index] ?? String(defaults),
+      })
+      input.native.step = '0.1'
+      item.append(input.element, kit.element('span', 'gen-unit', 'm'))
       container.append(item)
       inputs.push(input)
     }
     refs.spanInputs[axis] = inputs
-    // 重新绑监听：旧输入框已被移除，监听随节点一起失去引用。
     for (const [index, input] of inputs.entries()) {
-      input.addEventListener('input', () => {
+      input.native.addEventListener('input', () => {
         const spansNow = axis === 'X' ? state.spansX : state.spansY
         spansNow[index] = input.value
         touch()
@@ -599,27 +573,26 @@ export function openGenerateDialog(api, options = {}) {
     refs.heightContainer.replaceChildren()
     const inputs = []
     for (let index = 0; index < state.heights.length; index += 1) {
-      const item = el(doc, 'label', 'gen-height')
-      item.style.cssText = 'display:inline-flex;align-items:center;gap:3px;font:11px system-ui,sans-serif;color:#7c8b9a'
+      const item = kit.element('label', 'gen-height')
       item.append(
-        el(
-          doc,
+        kit.element(
           'span',
           'gen-height-label',
           t('workbench.generate.height-label', { index: index + 1 }),
         ),
       )
-      const input = numberInput(doc, 'gen-height-input', state.heights[index])
-      input.style.cssText = 'width:58px'
-      input.value = state.heights[index] ?? String(DEFAULT_HEIGHTS[0])
-      item.append(input)
-      item.append(el(doc, 'span', 'gen-unit', 'm'))
+      const input = kit.number({
+        className: 'gen-height-input',
+        value: state.heights[index] ?? String(DEFAULT_HEIGHTS[0]),
+      })
+      input.native.step = '0.1'
+      item.append(input.element, kit.element('span', 'gen-unit', 'm'))
       refs.heightContainer.append(item)
       inputs.push(input)
     }
     refs.heightInputs = inputs
     for (const [index, input] of inputs.entries()) {
-      input.addEventListener('input', () => {
+      input.native.addEventListener('input', () => {
         state.heights[index] = input.value
         touch()
       })
@@ -645,17 +618,17 @@ export function openGenerateDialog(api, options = {}) {
     rebuildHeights()
   }
 
-  refs.countX.addEventListener('input', () => {
+  refs.countX.native.addEventListener('input', () => {
     state.countX = refs.countX.value
     resizeSpans('X')
     touch()
   })
-  refs.countY.addEventListener('input', () => {
+  refs.countY.native.addEventListener('input', () => {
     state.countY = refs.countY.value
     resizeSpans('Y')
     touch()
   })
-  refs.countStories.addEventListener('input', () => {
+  refs.countStories.native.addEventListener('input', () => {
     state.countStories = refs.countStories.value
     resizeHeights()
     touch()
@@ -677,23 +650,23 @@ export function openGenerateDialog(api, options = {}) {
       touch()
     })
   }
-  material.addEventListener('change', () => {
+  material.native.addEventListener('change', () => {
     state.materialName = material.value
     touch()
   })
-  columnSection.addEventListener('change', () => {
+  columnSection.native.addEventListener('change', () => {
     state.columnSection = columnSection.value
     touch()
   })
-  beamSection.addEventListener('change', () => {
+  beamSection.native.addEventListener('change', () => {
     state.beamSection = beamSection.value
     touch()
   })
-  floorDeadInput.addEventListener('input', () => {
+  floorDeadInput.native.addEventListener('input', () => {
     state.floorDeadKn = floorDeadInput.value
     touch()
   })
-  baseElevation.addEventListener('input', () => {
+  baseElevation.native.addEventListener('input', () => {
     state.baseElevation = baseElevation.value
     touch()
   })
@@ -701,36 +674,50 @@ export function openGenerateDialog(api, options = {}) {
   /** 恒载输入只在"勾了楼板"时可用；勾着恒载时取消楼板 → 恒载一并失效。 */
   function applyLoadAvailability() {
     const enabled = state.wantSlabs === true
-    floorDeadInput.disabled = !enabled
+    floorDeadInput.setDisabled(!enabled)
     refs.applyFloorDead.disabled = !enabled
     loadHint.textContent = enabled ? '' : t('workbench.generate.only-with-surfaces')
   }
 
   /* ── 组装左侧表单 ─────────────────────────────────────── */
 
+  // 分组用 Card 原语（P2c2）：标题/边框/内边距由卡片提供，不再手写分隔线。
+  const contentCard = kit.card({
+    title: t('workbench.generate.section-content'),
+    className: 'gen-group',
+  })
+  contentCard.body.append(checks, loadRow)
+
+  const defaultsCard = kit.card({
+    title: t('workbench.generate.section-defaults'),
+    className: 'gen-group',
+  })
+  defaultsCard.body.append(definitions)
+
   form.append(
-    field(t('workbench.generate.span-count', { axis: 'X' }), refs.countX, t('workbench.generate.unit-span')),
+    field(
+      t('workbench.generate.span-count', { axis: 'X' }),
+      refs.countX,
+      t('workbench.generate.unit-span'),
+    ).element,
     refs.spanContainers.X,
-    field(t('workbench.generate.span-count', { axis: 'Y' }), refs.countY, t('workbench.generate.unit-span')),
+    field(
+      t('workbench.generate.span-count', { axis: 'Y' }),
+      refs.countY,
+      t('workbench.generate.unit-span'),
+    ).element,
     refs.spanContainers.Y,
     sectionTitle(t('workbench.generate.section-height')),
-    field(t('workbench.generate.story-count'), refs.countStories, t('workbench.generate.unit-storey')),
+    field(
+      t('workbench.generate.story-count'),
+      refs.countStories,
+      t('workbench.generate.unit-storey'),
+    ).element,
     refs.heightContainer,
-    field(t('workbench.generate.base'), refs.baseElevation, 'm'),
-    sectionTitle(t('workbench.generate.section-content')),
-    checks,
-    sectionTitle(t('workbench.generate.section-defaults')),
-    definitions,
-    loadRow,
+    field(t('workbench.generate.base'), refs.baseElevation, 'm').element,
+    contentCard.element,
+    defaultsCard.element,
     clientHint,
-  )
-  definitions.append(
-    definitionsLabel,
-    material,
-    el(doc, 'span', 'gen-label', t('workbench.generate.vertical-frame')),
-    columnSection,
-    el(doc, 'span', 'gen-label', t('workbench.generate.horizontal-frame')),
-    beamSection,
   )
 
   columns.append(form, previewColumn)
@@ -738,12 +725,13 @@ export function openGenerateDialog(api, options = {}) {
 
   /* ── 统计行（对话框底部、footer 之上） ─────────────────── */
 
-  const summary = el(doc, 'div', 'gen-summary')
-  summary.style.cssText =
-    'border-top:1px solid #26313d;margin-top:8px;padding:6px 0;font:12px/1.6 system-ui,sans-serif;color:#c6d4e2'
-  const summaryCounts = el(doc, 'div', 'gen-summary-counts', t('workbench.generate.previewing'))
-  const summaryCreates = el(doc, 'div', 'gen-summary-creates')
-  summaryCreates.style.cssText = 'color:#9fb3c6;font-size:11px'
+  const summary = kit.element('div', 'gen-summary')
+  const summaryCounts = kit.element(
+    'div',
+    'gen-summary-counts',
+    t('workbench.generate.previewing'),
+  )
+  const summaryCreates = kit.element('div', 'gen-summary-creates')
   summary.append(summaryCounts, summaryCreates)
   root.append(summary)
 
@@ -751,18 +739,24 @@ export function openGenerateDialog(api, options = {}) {
 
   /* ── footer ───────────────────────────────────────────── */
 
-  const footerError = el(doc, 'span', 'gen-footer-error')
-  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = el(doc, 'button', 'gen-cancel', t('dialog.cancel'))
-  cancelButton.type = 'button'
-  const generateButton = el(doc, 'button', 'gen-generate is-primary', t('workbench.dialog.generate'))
-  generateButton.type = 'button'
-  handle.footer.append(footerError, cancelButton, generateButton)
-
-  cancelButton.addEventListener('click', () => handle.close())
-  generateButton.addEventListener('click', () => {
-    void submit()
+  const footerError = kit.element('span', 'gen-footer-error')
+  const cancelButton = kit.button({
+    label: t('dialog.cancel'),
+    className: 'gen-cancel',
+    variant: 'secondary',
+    size: 'sm',
+    onClick: () => handle.close(),
   })
+  const generateButton = kit.button({
+    label: t('workbench.dialog.generate'),
+    className: 'gen-generate is-primary',
+    variant: 'primary',
+    size: 'sm',
+    onClick: () => {
+      void submit()
+    },
+  })
+  handle.footer.append(footerError, cancelButton.element, generateButton.element)
 
   /* ── 状态刷新 ─────────────────────────────────────────── */
 
@@ -782,18 +776,11 @@ export function openGenerateDialog(api, options = {}) {
       ...refs.spanInputs.Y,
       ...refs.heightInputs,
     ]
-    for (const input of inputs) {
-      input.className = input.className.replace(/\s*is-invalid/g, '')
-      input.style.borderColor = ''
-      input.style.outline = ''
-    }
+    for (const input of inputs) input.setInvalid(false)
     for (const error of errors) {
       if (error.element === undefined) continue
-      error.element.className = `${error.element.className} is-invalid`
-      // 红框直接写在行内：平台没有通用的"表单校验"样式，客户端插件也不该
-      // 往宿主注入全局 CSS（会污染别的对话框）。
-      error.element.style.borderColor = '#e05c5c'
-      error.element.style.outline = '1px solid rgba(224, 92, 92, 0.35)'
+      // `setInvalid` 同时写 aria-invalid 与 is-invalid 类；不再往行内写 borderColor。
+      error.element.setInvalid(true)
     }
     clientHint.textContent = errors[0]?.message ?? ''
   }
@@ -801,10 +788,10 @@ export function openGenerateDialog(api, options = {}) {
   /** 生成按钮的可用性：本地校验 + 预演状态 + 是否正在提交。 */
   function refreshGenerateButton(errors) {
     const blocked = generating || previewing || previewError !== null || errors.length > 0
-    generateButton.disabled = blocked
-    generateButton.textContent = generating
-      ? t('workbench.generate.generating')
-      : t('workbench.dialog.generate')
+    generateButton.setDisabled(blocked)
+    generateButton.setLabel(
+      generating ? t('workbench.generate.generating') : t('workbench.dialog.generate'),
+    )
   }
 
   function renderPreview() {
@@ -812,11 +799,11 @@ export function openGenerateDialog(api, options = {}) {
       summaryCounts.textContent = t('workbench.generate.preview-rejected')
       summaryCreates.textContent = previewError.message
       previewNote.textContent = previewError.message
-      previewNote.style.color = '#ff9d9d'
+      previewNote.dataset.tone = 'error'
       renderPreviewSvg(svg, null)
       return
     }
-    previewNote.style.color = '#7c8b9a'
+    delete previewNote.dataset.tone
     if (preview === null) {
       summaryCounts.textContent = previewing
         ? t('workbench.generate.previewing')
@@ -871,8 +858,9 @@ export function openGenerateDialog(api, options = {}) {
       },
     }
     // 恒载只在"生成了楼板 + 勾选施加"时出现；否则不传，生成器不会写面荷载。
+    // kN/m² → N/m² 的换算只在 units.js（与显示侧共用同一份）。
     if (state.wantSlabs && state.applyFloorDead) {
-      options.load = { floorDead: parseNumber(state.floorDeadKn) * 1000 }
+      options.load = { floorDead: toSISurfaceLoad(parseNumber(state.floorDeadKn)) }
     }
     return options
   }
@@ -958,8 +946,7 @@ export function openGenerateDialog(api, options = {}) {
       generating = false
       refreshGenerateButton(currentValidation().errors)
       // 生成失败**不关窗口**：用户改完参数可以直接重试，错误原因留在底部。
-      footerError.textContent =
-        result.error?.message ?? t('workbench.generate.failed')
+      footerError.textContent = result.error?.message ?? t('workbench.generate.failed')
       return
     }
 
