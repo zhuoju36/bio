@@ -17,6 +17,7 @@ import {
   supportPresetFixed,
   StructSpecializationRegistry,
   allocateEntityId,
+  isGroupMembership,
   isSupportAxesShape,
   massSourceDefinitionIssues,
   migrateProjectDocument,
@@ -959,6 +960,69 @@ function findBy<T extends { readonly id: number }>(
   id: number,
 ): T | undefined {
   return entities.find((candidate) => candidate.id === id)
+}
+
+/* ─────────────────── 通用编组成员关系（ADR-0035） ─────────────────── */
+
+/**
+ * 组的成员归属语义；缺省 = `resolved`。
+ *
+ * 与契约包 `groupMembershipOf` 同一判定（不 import 那个函数是为了让 store 的
+ * 运行时容错边界集中在本文件：畸形 `membership` 在这里按非法处理，而不是被
+ * `?? resolved` 悄悄吞掉）。
+ */
+function membershipOf(group: Pick<Group, 'membership'>): 'explicit' | 'resolved' {
+  return group.membership === 'explicit' ? 'explicit' : 'resolved'
+}
+
+/** 组定义写入前的 membership 校验：非法值显式失败，不猜成 resolved。 */
+function assertGroupMembership(definition: Omit<Group, 'id'>): void {
+  if (definition.membership === undefined) return
+  if (!isGroupMembership(definition.membership)) {
+    throw new Error(
+      `分组 ${definition.name} 的 membership=${JSON.stringify(definition.membership)} 非法：` +
+        '只接受 explicit（用户显式选择集）或 resolved（成员由特化规则派生）；省略 = resolved。',
+    )
+  }
+}
+
+/** 两次构件数组是否**逐项同一引用**（`withGroupMembership` 无变化时返回原对象）。 */
+function sameMemberArray(
+  before: readonly DocumentMember[],
+  after: readonly DocumentMember[],
+): boolean {
+  if (before.length !== after.length) return false
+  return before.every((member, index) => member === after[index])
+}
+
+/**
+ * 把 `groupId` 从成员的 `groupIds` 里加上 / 去掉，返回规范化后的新构件。
+ *
+ * 规范化：去重 + 升序；结果为空时**删除字段**（不写 `groupIds: []`）。这样
+ * 同一成员集合只有一种 JSON 表示，撤销/重做与逐位比较不会因为"空数组 vs 缺键"
+ * 抖动。无变化时返回原对象（调用方据此判断要不要占用一个撤销步）。
+ *
+ * 运行时 `groupIds` 可能是畸形值（手改文档）：非数组按"没有成员关系"处理，
+ * 下一次写入会把它收敛成规范数组；校验器在打开/编辑前已经报过问题。
+ */
+function withGroupMembership(
+  member: DocumentMember,
+  groupId: number,
+  present: boolean,
+): DocumentMember {
+  const current = Array.isArray(member.groupIds) ? member.groupIds : []
+  const next = present
+    ? [...new Set([...current, groupId])].sort((a, b) => a - b)
+    : current.filter((id) => id !== groupId)
+  const unchanged =
+    next.length === current.length && next.every((id, index) => id === current[index])
+  if (unchanged) return member
+  if (next.length === 0) {
+    const { groupIds: _groupIds, ...rest } = member
+    void _groupIds
+    return rest
+  }
+  return { ...member, groupIds: next }
 }
 
 /** 按名字查找实体（工况 / 组合在 v4 里以名字为身份键）。 */
@@ -2657,8 +2721,15 @@ export class StructModelStore {
 
   /* ─────────────────────────── 分组 CRUD ─────────────────────────── */
 
-  /** 新建分组，返回分配到的 id；父分组必须已存在。 */
+  /**
+   * 新建分组，返回分配到的 id；父分组必须已存在。
+   *
+   * `membership` 缺省 = `resolved`（特化分组，旧行为）。`explicit` 是 P7.1 的
+   * 通用编组：成员通过 {@link assignMembersToGroup} 等命令写进构件的 `groupIds`，
+   * `kind` 只是自由标签（store 不校验是否注册了特化种类，那是契约/校验层的事）。
+   */
   addGroup(definition: Omit<Group, 'id'>): number {
+    assertGroupMembership(definition)
     this.#assertParentExists(definition.parentId)
     this.#assertNextIdFresh()
     let createdId = 0
@@ -2685,15 +2756,42 @@ export class StructModelStore {
     return createdId
   }
 
-  /** 整体替换一个分组——可撤销；父引用悬空或成环时显式失败。 */
+  /**
+   * 整体替换一个分组——可撤销；父引用悬空或成环时显式失败。
+   *
+   * 改写 `membership` 时守住"两种成员语义不混用"（ADR-0035）：
+   *  - `explicit → resolved`：若还有成员挂着该组，拒绝。成员关系只存构件一侧，
+   *    若把组改成 resolved，构件的 `groupIds` 会变成"指向特化分组的悬空显式成员"
+   *    （校验报 `member-group-not-explicit`），而 store 又不能偷偷替用户清掉成员
+   *    （那是数据丢失）。请先移除成员或改回 explicit。
+   *  - `resolved → explicit`：允许（把特化分组改成用户显式集合），但已有成员
+   *    引用不会被反向"搬"过来——resolved 组本来就不存在成员关系。
+   */
   updateGroup(id: number, definition: Omit<Group, 'id'>): void {
     const previous = this.getGroup(id)
     if (!previous) throw new Error(`未知分组: ${id}`)
+    assertGroupMembership(definition)
     this.#assertParentExists(definition.parentId)
     if (definition.parentId === id) {
       throw new Error(`分组 ${id}（${definition.name}）不能把自己设为父分组；模型树会成环。`)
     }
     this.#assertNoCycle(id, definition.parentId)
+    if (membershipOf(previous) === 'explicit' && membershipOf(definition) !== 'explicit') {
+      const members = this.#doc.members.filter((member) =>
+        Array.isArray(member.groupIds) && member.groupIds.includes(id),
+      )
+      if (members.length > 0) {
+        const labels = members
+          .slice(0, 5)
+          .map((member) => `#${member.id}`)
+          .join('、')
+        throw new Error(
+          `分组 ${previous.name}（id ${id}）仍有 ${members.length} 个显式成员（${labels}` +
+            `${members.length > 5 ? ' 等' : ''}）；改成 resolved（成员由特化规则派生）会把这些` +
+            '显式成员关系留成悬空引用。请先用 removeMembersFromGroup 清空成员，或保持 explicit。',
+        )
+      }
+    }
     const next: Group = { ...definition, id }
 
     this.#runCommand(
@@ -2711,6 +2809,11 @@ export class StructModelStore {
    *
    * 仍有子分组时拒绝删除：级联删除会把一整棵子树悄悄从模型树里抹掉，
    * 用户只会看到"楼层少了"却查不到是谁删的。先移走或删掉子分组再删父级。
+   *
+   * 同一命令里把所有成员 `groupIds` 中的该组去掉（ADR-0035 D3）：成员关系是
+   * 单一真相源，删组后留下悬空 id 会让校验报 `member-group-missing`，用户还得
+   * 手工去找哪些构件引用了一个已经不存在的组。组成员关系被清理，但**构件本身
+   * 保留**——删组不是删构件，这是一条可撤销的编辑命令。
    */
   removeGroup(id: number): void {
     const group = this.getGroup(id)
@@ -2723,16 +2826,177 @@ export class StructModelStore {
           '请先删除或把子分组的 parentId 改到别处，再删除该分组。',
       )
     }
-    const before = this.#doc.groups
+    const beforeGroups = this.#doc.groups
+    const beforeMembers = this.#doc.members
+    const nextMembers =
+      membershipOf(group) === 'explicit'
+        ? beforeMembers.map((member) => withGroupMembership(member, id, false))
+        : beforeMembers
 
     this.#runCommand(
       defineCommand(`删分组 ${id}`, () => {
-        this.#doc = { ...this.#doc, groups: removeById(this.#doc.groups, id) }
+        this.#doc = {
+          ...this.#doc,
+          groups: removeById(this.#doc.groups, id),
+          members: nextMembers,
+        }
         return () => {
-          this.#doc = { ...this.#doc, groups: before }
+          this.#doc = { ...this.#doc, groups: beforeGroups, members: beforeMembers }
         }
       }),
     )
+  }
+
+  /**
+   * 把一批构件加入一个**显式编组**（一条命令 = 一步撤销）。
+   *
+   * 校验（全部在写入前完成，一次不写）：
+   *  - 组存在且 `membership: explicit`——把构件塞进特化分组会让"成员存在哪里"
+   *    出现两种解释（ADR-0035 D2）；
+   *  - `memberIds` 非空、正整数、去重（重复输入按集合归一）、构件都存在。
+   *
+   * @throws 任一校验失败时抛出可操作错误；此时文档与撤销栈都没有变化。
+   */
+  assignMembersToGroup(groupId: number, memberIds: readonly number[]): void {
+    const group = this.#requireExplicitGroup(groupId, '加入成员')
+    const ids = this.#normalizeGroupMemberIds(memberIds, '加入编组')
+    const beforeMembers = this.#doc.members
+    const wanted = new Set(ids)
+    const nextMembers = beforeMembers.map((member) =>
+      wanted.has(member.id)
+        ? withGroupMembership(member, groupId, true)
+        : member,
+    )
+    if (sameMemberArray(beforeMembers, nextMembers)) return
+    this.#runCommand(
+      defineCommand(`把 ${ids.length} 个构件加入编组 ${group.name}`, () => {
+        this.#doc = { ...this.#doc, members: nextMembers }
+        return () => {
+          this.#doc = { ...this.#doc, members: beforeMembers }
+        }
+      }),
+    )
+  }
+
+  /**
+   * 把一批构件移出一个显式编组（一条命令 = 一步撤销）。
+   *
+   * 构件不存在 / 组不是 explicit 时显式失败；构件本来就不在该组里不报错
+   * （按集合语义，移除一个不属于集合的元素是无操作）。
+   */
+  removeMembersFromGroup(groupId: number, memberIds: readonly number[]): void {
+    const group = this.#requireExplicitGroup(groupId, '移除成员')
+    const ids = this.#normalizeGroupMemberIds(memberIds, '移出编组')
+    const beforeMembers = this.#doc.members
+    const wanted = new Set(ids)
+    const nextMembers = beforeMembers.map((member) =>
+      wanted.has(member.id)
+        ? withGroupMembership(member, groupId, false)
+        : member,
+    )
+    if (sameMemberArray(beforeMembers, nextMembers)) return
+    this.#runCommand(
+      defineCommand(`从编组 ${group.name} 移除 ${ids.length} 个构件`, () => {
+        this.#doc = { ...this.#doc, members: nextMembers }
+        return () => {
+          this.#doc = { ...this.#doc, members: beforeMembers }
+        }
+      }),
+    )
+  }
+
+  /**
+   * 把编组的成员**整体设为** `memberIds`（一条命令 = 一步撤销）。
+   *
+   * 与 assign / remove 的差别：调用方给的是"改完后的完整成员集"，因此尚未在组里
+   * 的构件被加入、不在名单里的现有成员被移出——适合"按当前选中重建组"以及后续
+   * P7.2 分步施工按组激活的集合语义。`memberIds` 为空表示清空该组成员（但组本身保留）。
+   */
+  setGroupMembers(groupId: number, memberIds: readonly number[]): void {
+    const group = this.#requireExplicitGroup(groupId, '设置成员')
+    const ids = this.#normalizeGroupMemberIds(memberIds, '设置编组成员', { allowEmpty: true })
+    const wanted = new Set(ids)
+    const beforeMembers = this.#doc.members
+    const nextMembers = beforeMembers.map((member) => {
+      const id = member.id
+      const shouldHave = wanted.has(id)
+      const has = Array.isArray(member.groupIds) && member.groupIds.includes(groupId)
+      if (shouldHave === has) return member
+      return withGroupMembership(member, groupId, shouldHave)
+    })
+    if (sameMemberArray(beforeMembers, nextMembers)) return
+    this.#runCommand(
+      defineCommand(`设置编组 ${group.name} 的成员（${ids.length} 个）`, () => {
+        this.#doc = { ...this.#doc, members: nextMembers }
+        return () => {
+          this.#doc = { ...this.#doc, members: beforeMembers }
+        }
+      }),
+    )
+  }
+
+  /** 组必须存在且为显式编组；否则给出可操作错误。 */
+  #requireExplicitGroup(groupId: number, action: string): Group {
+    const group = this.getGroup(groupId)
+    if (group === undefined) {
+      throw new Error(
+        `无法${action}：编组 ${groupId} 不存在（可能已被删除）。请刷新后重新选择编组。`,
+      )
+    }
+    if (membershipOf(group) !== 'explicit') {
+      throw new Error(
+        `无法${action}：分组 ${group.name}（id ${groupId}）不是通用编组` +
+          '（membership 缺省 = resolved，成员由特化规则派生）。' +
+          '显式成员只能挂到 membership: explicit 的编组；请改用通用编组。',
+      )
+    }
+    return group
+  }
+
+  /**
+   * 规范化一批构件 id：正整数、去重、升序、全部存在。
+   *
+   * 去重是**归一**（同一 id 给两次等于一次），不报错；非正整数与不存在的构件
+   * 是调用方错误，一次列全（HTTP 层据此给 400 / 422）。
+   */
+  #normalizeGroupMemberIds(
+    memberIds: readonly number[],
+    action: string,
+    options: { readonly allowEmpty?: boolean } = {},
+  ): readonly number[] {
+    if (!Array.isArray(memberIds)) {
+      throw new Error(`${action}需要构件 id 数组（memberIds），实际 ${typeof memberIds}。`)
+    }
+    if (memberIds.length === 0 && options.allowEmpty !== true) {
+      throw new Error(
+        `${action}需要至少一个构件 id：没有要改的构件就不该占用一个撤销步。` +
+          '要清空成员请用 setGroupMembers(groupId, [])。',
+      )
+    }
+    const invalid: number[] = []
+    const unique = new Set<number>()
+    for (const raw of memberIds) {
+      if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+        invalid.push(Number.NaN) // 只用于计数与提示，不参与排序
+        continue
+      }
+      unique.add(raw)
+    }
+    if (invalid.length > 0) {
+      throw new Error(
+        `${action}的 memberIds 含 ${invalid.length} 个非法值：必须是正整数构件 id；` +
+          '0 / 负数 / 小数 / 字符串 / NaN 都无法定位到构件。',
+      )
+    }
+    const ids = [...unique].sort((a, b) => a - b)
+    const missing = ids.filter((id) => this.get(id) === undefined)
+    if (missing.length > 0) {
+      throw new Error(
+        `${action}引用了不存在的构件：${missing.map((id) => `#${id}`).join('、')}。` +
+          '构件可能已被删除，请刷新后重新选择。',
+      )
+    }
+    return ids
   }
 
   /* ─────────────────────────── 荷载样式 CRUD ─────────────────────────── */
