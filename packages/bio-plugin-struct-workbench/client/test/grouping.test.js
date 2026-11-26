@@ -413,6 +413,73 @@ test('命令：重命名 / 删除需要先选中编组；加入 / 移出需要�
   assert.equal(harness.byId('struct.group.unassign').enabled(), true)
 })
 
+test('命令：加入 / 移出编组对话框提交正确的 action / id / memberIds', async () => {
+  const harness = createCommandHarness()
+  harness.store.select({ kind: 'member', id: 1 })
+  harness.store.state.selectionSet = { members: [1, 2], nodes: [] }
+
+  harness.byId('struct.group.assign').run()
+  let dialog = harness.host.last()
+  const options = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-select'),
+  )[0]
+  assert.ok(options, '加入编组对话框应有目标组下拉')
+  assert.equal(options.value, '50', '下拉缺省选中第一个显式编组')
+  const assignConfirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-confirm'),
+  )[0]
+  assignConfirm.dispatch('click')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.calls[0], { action: 'assign', id: 50, memberIds: [1, 2] })
+
+  harness.store.select({ kind: 'member', id: 1 })
+  harness.store.state.selectionSet = { members: [1, 2], nodes: [] }
+  harness.byId('struct.group.unassign').run()
+  dialog = harness.host.last()
+  const unassignOptions = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-select'),
+  )[0]
+  assert.equal(unassignOptions.value, '50', '移出对话框只列包含选中构件的组')
+  const unassignConfirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-confirm'),
+  )[0]
+  unassignConfirm.dispatch('click')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.calls[1], { action: 'unassign', id: 50, memberIds: [1, 2] })
+  harness.dispose()
+})
+
+test('命令：重命名 / 删除对话框提交正确的 action / id / name', async () => {
+  const harness = createCommandHarness()
+  harness.store.selectGroup(50)
+
+  harness.byId('struct.group.rename').run()
+  let dialog = harness.host.last()
+  const input = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-name'),
+  )[0]
+  assert.equal(input.value, '南组', '重命名回填当前名称')
+  input.value = '改名组'
+  let confirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-confirm'),
+  )[0]
+  confirm.dispatch('click')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.calls[0], { action: 'update', id: 50, group: { name: '改名组' } })
+
+  harness.store.selectGroup(50)
+  harness.byId('struct.group.delete').run()
+  dialog = harness.host.last()
+  assert.match(dialog.body.textContent, /构件会保留/, '删除对话框说明成员保留')
+  confirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-confirm'),
+  )[0]
+  confirm.dispatch('click')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.calls[1], { action: 'remove', id: 50 })
+  harness.dispose()
+})
+
 test('命令：锁定态 run 被拦住，零请求（source.saveGroup 一次都不调）', () => {
   const harness = createCommandHarness({ locked: true })
   harness.store.selectGroup(50)
