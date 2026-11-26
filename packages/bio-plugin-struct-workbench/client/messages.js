@@ -579,6 +579,7 @@ export const workbenchMessages = {
     'workbench.entity-material': '材料 #{id}',
     'workbench.entity-group': '分组 #{id}',
     'workbench.member-title': '构件 #{id}',
+    'workbench.solid-title': '体块 #{id}',
     'workbench.node-title': '节点 #{id}',
     'workbench.section-title': '截面 {name}',
     'workbench.material-title': '材料 {name}',
@@ -932,9 +933,9 @@ export const workbenchMessages = {
     'workbench.tables.col.tau-zx': 'τzx / Pa',
     'workbench.tables.element-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tables.solid-stress-note':
-      '单位 Pa，拉为正；单元取求解器编号（不是构件编号）。max σ_vM 是全部积分点的最大值，6 个分量取单元重心（参数原点）处的代表值，顺序 σxx / σyy / σzz / τxy / τyz / τzx。P5.1 不做结点平均与等值面。',
+      'Pa，拉为正；max σ_vM 取全部积分点最大值，6 个分量为重心（参数原点）代表值。',
     'workbench.tables.solid-stress-combination-note':
-      '组合结果不叠加应力，因此「实体应力」只列出单工况线性静力结果；需要组合应力时请按来源工况分别查看。',
+      '组合结果不叠加应力，只列单工况线性静力结果。',
     'workbench.tables.solid-stress-empty-title': '没有实体应力结果',
     'workbench.tables.solid-stress-empty-hint':
       '实体应力只在单工况线性静力结果里输出；模型没有实体单元、求解器未导出，或本次只算了组合 / 非静力工况时，这里没有可显示的数据。',
@@ -2135,6 +2136,7 @@ export const workbenchMessages = {
     'workbench.entity-material': 'Material #{id}', // needs-review
     'workbench.entity-group': 'Group #{id}', // needs-review
     'workbench.member-title': 'Member #{id}', // needs-review
+    'workbench.solid-title': 'Solid #{id}', // needs-review
     'workbench.node-title': 'Node #{id}', // needs-review
     'workbench.section-title': 'Section {name}', // needs-review
     'workbench.material-title': 'Material {name}', // needs-review
@@ -2479,9 +2481,9 @@ export const workbenchMessages = {
     'workbench.tables.col.tau-zx': 'τzx / Pa', // needs-review
     'workbench.tables.element-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tables.solid-stress-note':
-      'Units Pa, tension positive; elements use solver element ids (not member ids). max σ_vM is the maximum over all integration points; the six components are the representative values at the centroid (parametric origin), in the order σxx / σyy / σzz / τxy / τyz / τzx. P5.1 does no nodal averaging or isosurfaces.', // needs-review
+      'Pa, tension positive; max σ_vM is the maximum over all integration points; the six components are the centroid (parametric origin) representatives.', // needs-review
     'workbench.tables.solid-stress-combination-note':
-      'Combination results do not superpose stress, so "Solid stress" lists linear-static case results only; to inspect combined stress, look at the source cases individually.', // needs-review
+      'Combination results do not superpose stress; linear-static case results only.', // needs-review
     'workbench.tables.solid-stress-empty-title': 'No solid stress results', // needs-review
     'workbench.tables.solid-stress-empty-hint':
       'Solid stress is only exported for single-case linear-static results; when the model has no solids, the solver did not export it, or only combinations / non-static cases were solved, there is nothing to show here.', // needs-review

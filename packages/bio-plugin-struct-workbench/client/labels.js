@@ -191,6 +191,9 @@ export function memberLabel(member) {
 
 /** 表格/树里的截面短标签：矩形给 `300×600`，其余用名称。 */
 export function sectionLabel(document, member) {
+  // 体块没有截面：刚度只由材料与 vertices 几何决定。显示"未指定"会让人
+  // 以为补一个截面就能改刚度（校验器对带 sectionId 的体块报 member-section-ignored）。
+  if (member?.kind === 'solid') return t('workbench.properties.solid.section-na')
   const sectionId = finiteNumber(member?.sectionId)
   if (sectionId === undefined) return t('workbench.unspecified')
   const section = findById(document?.sections, sectionId)

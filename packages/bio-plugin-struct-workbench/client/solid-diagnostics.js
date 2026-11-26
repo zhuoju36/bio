@@ -88,12 +88,37 @@ export function solidIssueCodeText(code) {
 }
 
 /**
- * 从 `documentIssues` 里筛出**属于某个构件**的体块诊断。
+ * 模型级 solid-* 诊断：派生 warning 只说"整个模型里有实体单元"，没有 `member`
+ * 字段（例如自动约束转动自由度、实体-框架共结点铰接）。选中任何体块都应能看到
+ * ——它们改变的是"怎么读这份结果"，不是某一根构件独有的问题。
+ */
+const MODEL_LEVEL_SOLID_CODES = new Set([
+  'solid-rotational-dof-auto-constrained',
+  'solid-frame-connection-hinged',
+])
+
+/** 诊断归属的构件 id：文档校验问题用 `subject`，派生 warning 用 `member`。 */
+function ownerMemberId(issue) {
+  if (typeof issue?.subject === 'number' && Number.isFinite(issue.subject)) return issue.subject
+  if (typeof issue?.member === 'number' && Number.isFinite(issue.member)) return issue.member
+  return undefined
+}
+
+/**
+ * 从问题清单里筛出**与某个体块构件相关**的诊断。
  *
- * 只认 `subject === memberId` 且 code 命中体块前缀；读取时对非数组 / 非对象
- * 条目直接跳过（只读打开坏文档时，问题清单本身可能残缺）。
+ * 两类来源都要收（同一份界面读两处字段）：
+ *  - `documentIssues`：文档校验问题，归属字段是 `subject`；
+ *  - `warnings`：派生 warning，归属字段是 `member`。
  *
- * @param {unknown} issues `view.documentIssues`
+ * 归属规则：
+ *  - 有归属 → 必须等于 `memberId`；
+ *  - 没有归属 → 只有 {@link MODEL_LEVEL_SOLID_CODES} 里的模型级 solid-* 才收。
+ *
+ * 读取时对非数组 / 非对象条目直接跳过（只读打开坏文档时，问题清单本身可能
+ * 残缺）；畸形输入返回空数组而不是抛异常。
+ *
+ * @param {unknown} issues `view.documentIssues` 或 `view.warnings`
  * @param {unknown} memberId 构件 id
  * @returns {readonly {code: string, severity: string, message: string}[]}
  */
@@ -103,13 +128,40 @@ export function solidIssuesOf(issues, memberId) {
   const found = []
   for (const issue of issues) {
     if (issue === null || typeof issue !== 'object') continue
-    if (issue.subject !== memberId) continue
-    if (!isSolidIssueCode(issue.code)) continue
+    const code = issue.code
+    if (!isSolidIssueCode(code)) continue
+    const owner = ownerMemberId(issue)
+    if (owner === undefined) {
+      if (!MODEL_LEVEL_SOLID_CODES.has(code)) continue
+    } else if (owner !== memberId) {
+      continue
+    }
     found.push({
-      code: String(issue.code),
+      code: String(code),
       severity: issue.severity === 'error' ? 'error' : 'warning',
       message: typeof issue.message === 'string' ? issue.message : '',
     })
   }
   return found
+}
+
+/**
+ * 合并两处来源的体块诊断并去重（同一 code + message 只显示一次）。
+ *
+ * `documentIssues` 与 `warnings` 在服务端是两个口径，偶有同一条问题同时出现；
+ * 界面不去重就会把同一句话写两遍。
+ */
+export function solidIssuesFrom(documentIssues, warnings, memberId) {
+  const merged = []
+  const seen = new Set()
+  for (const issue of [
+    ...solidIssuesOf(documentIssues, memberId),
+    ...solidIssuesOf(warnings, memberId),
+  ]) {
+    const key = `${issue.code}\u0000${issue.message}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(issue)
+  }
+  return merged
 }
