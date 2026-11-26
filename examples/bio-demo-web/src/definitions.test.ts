@@ -22,7 +22,9 @@ import { test } from 'node:test'
 import {
   FORMAT_VERSION,
   LibraryRegistryImpl,
+  StructSpecializationRegistry,
   materialFromLibrary,
+  validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   LibrarySpec,
@@ -740,4 +742,164 @@ test('质量源端点：更新走 edit()，一次撤销回到旧定义', () => {
 
   harness.store.undo()
   assert.equal(definitionsSnapshot(harness.service).massSources[0]?.name, '设备')
+})
+
+/* ─────────────── 截面用途（kind: frame / surface） ─────────────── */
+
+test('截面：create 面截面只给 thickness（不要求 b/h），显式写 kind', () => {
+  const harness = createHarness()
+  const result = sectionDefinitionRequest(harness.service, {
+    action: 'create',
+    section: {
+      name: '面 200',
+      kind: 'surface',
+      shape: 'rect',
+      params: { thickness: 0.2 },
+    },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  if (!result.ok) return
+  const section = requireSection(harness.service, result.id)
+  assert.equal(section.kind, 'surface')
+  assert.equal(section.shape, 'rect')
+  assert.deepEqual(section.params, { thickness: 0.2 })
+  // 只带厚度是合法文档：校验器不再要求 rect 的 b/h（因为 kind 显式是面截面）。
+  const issues = validateProjectDocument(harness.service.document(), {
+    specializations: new StructSpecializationRegistry(),
+  }).issues
+  assert.deepEqual(
+    issues.filter((issue) => issue.code.startsWith('section-')).map((issue) => issue.code),
+    [],
+  )
+})
+
+test('截面：create 不写 kind 时文档里没有这个键（旧文档逐位不变）', () => {
+  const harness = createHarness()
+  const result = sectionDefinitionRequest(harness.service, createSectionBody())
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  const section = requireSection(harness.service, result.id)
+  assert.equal('kind' in section, false, '框架截面不应凭空多出 kind 字段')
+})
+
+test('截面：面截面缺厚度 / 厚度非正 → 指出 section.params.thickness', () => {
+  const harness = createHarness()
+  for (const [params, code, text] of [
+    [{}, 'section-param-missing', /厚度/],
+    [{ thickness: 0 }, 'section-thickness-invalid', /必须为正/],
+    [{ thickness: Number.NaN }, 'section-thickness-invalid', /必须为正/],
+  ] as const) {
+    const result = sectionDefinitionRequest(harness.service, {
+      action: 'create',
+      section: { name: '面 200', kind: 'surface', shape: 'rect', params },
+    })
+    assert.equal(result.ok, false, `params ${JSON.stringify(params)} 应当被拒绝`)
+    if (result.ok) continue
+    assert.equal(result.error.code, code)
+    assert.equal(result.error.field, 'section.params.thickness')
+    assert.match(result.error.message, text)
+  }
+})
+
+test('截面：kind 非法 → section.kind，文档不变', () => {
+  const harness = createHarness()
+  const before = JSON.stringify(harness.service.document().sections)
+  const result = sectionDefinitionRequest(harness.service, {
+    action: 'create',
+    section: { name: '面 200', kind: 'Surface', shape: 'rect', params: { thickness: 0.2 } },
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.error.code, 'section-kind-invalid')
+  assert.equal(result.error.field, 'section.kind')
+  assert.equal(JSON.stringify(harness.service.document().sections), before)
+})
+
+test('截面：update 未提交 kind 时保留原值（与 thickness 保留同一语义）', () => {
+  const harness = createHarness()
+  const created = sectionDefinitionRequest(harness.service, {
+    action: 'create',
+    section: { name: '屋面', kind: 'surface', shape: 'rect', params: { thickness: 0.2 } },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const updated = sectionDefinitionRequest(harness.service, {
+    action: 'update',
+    id: created.id,
+    // 只改厚度：不提交 kind。
+    section: { name: '屋面', shape: 'rect', params: { thickness: 0.25 } },
+  })
+  assert.equal(updated.ok, true, updated.ok ? '' : updated.error.message)
+  const section = requireSection(harness.service, created.id)
+  assert.equal(section.kind, 'surface', '未提交的 kind 必须被保留')
+  assert.deepEqual(section.params, { thickness: 0.25 })
+})
+
+test('截面：面 → 框架需要形状尺寸，框架 → 面需要厚度', () => {
+  const harness = createHarness()
+  const surface = sectionDefinitionRequest(harness.service, {
+    action: 'create',
+    section: { name: '楼板', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
+  })
+  assert.equal(surface.ok, true)
+  if (!surface.ok) return
+
+  // 面 → 框架：只给厚度，缺 b/h → 拒绝，指出第一个缺的必填参数。
+  const withoutShape = sectionDefinitionRequest(harness.service, {
+    action: 'update',
+    id: surface.id,
+    section: { name: '楼板', kind: 'frame', shape: 'rect', params: { thickness: 0.15 } },
+  })
+  assert.equal(withoutShape.ok, false)
+  if (!withoutShape.ok) {
+    assert.equal(withoutShape.error.code, 'section-param-missing')
+    assert.match(withoutShape.error.field, /^section\.params\.(b|h)$/)
+  }
+  // 补齐形状尺寸后才允许改成框架截面。
+  const asFrame = sectionDefinitionRequest(harness.service, {
+    action: 'update',
+    id: surface.id,
+    section: { name: '楼板', kind: 'frame', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+  })
+  assert.equal(asFrame.ok, true, asFrame.ok ? '' : asFrame.error.message)
+  assert.equal(requireSection(harness.service, surface.id).kind, 'frame')
+
+  // 框架 → 面：不给厚度 → 拒绝；给厚度 → 通过。
+  const frame = sectionDefinitionRequest(harness.service, createSectionBody())
+  assert.equal(frame.ok, true)
+  if (!frame.ok) return
+  const noThickness = sectionDefinitionRequest(harness.service, {
+    action: 'update',
+    id: frame.id,
+    section: { name: '300×700', kind: 'surface', shape: 'rect', params: { b: 0.3, h: 0.7 } },
+  })
+  assert.equal(noThickness.ok, false)
+  if (!noThickness.ok) {
+    assert.equal(noThickness.error.code, 'section-param-missing')
+    assert.equal(noThickness.error.field, 'section.params.thickness')
+  }
+  const withThickness = sectionDefinitionRequest(harness.service, {
+    action: 'update',
+    id: frame.id,
+    section: { name: '300×700', kind: 'surface', shape: 'rect', params: { thickness: 0.12 } },
+  })
+  assert.equal(withThickness.ok, true, withThickness.ok ? '' : withThickness.error.message)
+  assert.equal(requireSection(harness.service, frame.id).kind, 'surface')
+})
+
+test('截面：面截面保存时保留未提交的其它参数（改厚度不丢 b/h）', () => {
+  const harness = createHarness()
+  const created = sectionDefinitionRequest(harness.service, {
+    action: 'create',
+    section: { name: '异形面', kind: 'surface', shape: 'rect', params: { thickness: 0.2, b: 0.4 } },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  const updated = sectionDefinitionRequest(harness.service, {
+    action: 'update',
+    id: created.id,
+    section: { name: '异形面', kind: 'surface', shape: 'rect', params: { thickness: 0.3, b: 0.4 } },
+  })
+  assert.equal(updated.ok, true)
+  assert.deepEqual(requireSection(harness.service, created.id).params, { b: 0.4, thickness: 0.3 })
 })
