@@ -730,6 +730,25 @@ export interface DocumentMember {
   /** 材料定义 id；缺省表示尚未指定。 */
   readonly materialId?: number
   /**
+   * 该构件所属的**通用编组**（`Group.membership === 'explicit'`）id 列表（ADR-0035）。
+   *
+   * ## 为什么成员挂在构件上，而不是 `Group.memberIds`
+   *
+   * 这是**单一真相源**：成员关系只有一份。删构件时不会在组里留下悬空 id；
+   * 删除组时由 store 在同一条命令里把所有构件的该组去掉（校验再兜底报悬空）。
+   * 反过来用 `Group.memberIds` 就得在两条路径（删构件 / 删组）上都维护一份
+   * 镜像，任何一处漏改都会让"组里有几根"与"构件属于哪个组"永久分叉。
+   *
+   * ## 规范化
+   *
+   * 写入时（store 命令）必须是**去重、升序**的正整数数组；空数组合并成省略
+   * 字段（不写 `groupIds: []`，否则同一模型有两种逐位不同的 JSON）。校验器
+   * 对不满足的输入报 `member-group-ids-*`，而不是替调用方排序。
+   *
+   * 省略 = 不属于任何通用编组（旧文档逐位不变）。
+   */
+  readonly groupIds?: readonly number[]
+  /**
    * 变截面定义（nonprismatic）；省略 = 常截面。
    *
    * 给出时 `sectionId` 被忽略（校验器报 warning）。派生层按
@@ -3112,15 +3131,49 @@ export interface DocumentLoadCombination {
 
 
 /**
+ * 分组成员归属的两种语义（ADR-0035）。
+ *
+ * - `resolved`（**缺省**）：成员归属不存，由声明该 `kind` 的特化在查询时用
+ *   `GroupKindSpec.resolve()` 按几何/属性规则算。旧文档没有本字段，行为不变。
+ * - `explicit`：成员是**用户显式选择集**，存在 `DocumentMember.groupIds` 里；
+ *   `kind` 只是自由标签，不要求任何特化注册，也不由特化派生成员。
+ *
+ * 两种语义**不混用**：一个组只能是其中一种，构件不能挂到 `resolved` 组上
+ * （校验报 `member-group-not-explicit`）。
+ */
+export const GROUP_MEMBERSHIPS = ['explicit', 'resolved'] as const
+
+export type GroupMembership = (typeof GROUP_MEMBERSHIPS)[number]
+
+/** 运行时值是否是合法的成员归属语义（外部文档的字段不受类型约束）。 */
+export function isGroupMembership(value: unknown): value is GroupMembership {
+  return typeof value === 'string' && (GROUP_MEMBERSHIPS as readonly string[]).includes(value)
+}
+
+/**
+ * 取一个组的成员归属语义；缺省 = `resolved`（旧文档行为，ADR-0035 D1）。
+ *
+ * 用 `?? resolved` 而不是按 `kind` 猜：`membership` 缺失只有一个含义——
+ * "这是本字段引入之前的组，按旧语义（特化规则派生）解释"。
+ */
+export function groupMembershipOf(group: Group): GroupMembership {
+  return group.membership ?? 'resolved'
+}
+
+/**
  * 通用分组：**不透明容器**。
  *
  * 核心不定义任何具体种类的语义：`kind` 与 `attributes` 的含义、成员如何归属，
  * 全部由**声明该种类的特化**解释（ADR-0017 §三、ADR-0033）。新增一种组织轴
  * 不需要动通用文档结构。
  *
- * 成员归属**不存**在文档里，由特化在查询时用 `GroupKindSpec.resolve()` 算；
- * 这样归属不会在几何/属性改动后过期。通用编组（用户显式选择集）是另一套
- * 语义（见 ADR-0033），不与这里的特化分组混用。
+ * 成员归属有两种语义（ADR-0035）：
+ *  - 缺省 / `resolved`：不存成员，由特化在查询时用 `GroupKindSpec.resolve()` 算；
+ *    这样归属不会在几何/属性改动后过期；
+ *  - `explicit`：**用户显式定义的构件集合**（管理与选择、批量操作、后续分步
+ *    施工按组），成员存在 `DocumentMember.groupIds`（单一真相源，见该字段）。
+ *
+ * 通用编组与特化分组在文档字段上就分开，不混用（ADR-0033 D3）。
  */
 export interface Group {
   /** 分组编号，同一类实体中唯一，删除不复用。 */
@@ -3132,6 +3185,13 @@ export interface Group {
   readonly parentId?: number
   /** 排序值：排序口径由特化定义。 */
   readonly order?: number
+  /**
+   * 成员归属语义；**缺省 = `resolved`**（旧文档逐位不变，见 {@link GROUP_MEMBERSHIPS}）。
+   *
+   * `explicit` 是 P7.1 通用编组：成员存 `DocumentMember.groupIds`，`kind` 是自由
+   * 标签（不要求注册特化种类），不能被 `resolve()` 派生。
+   */
+  readonly membership?: GroupMembership
   /** 特化自己的属性；核心只负责存与显示。 */
   readonly attributes: Readonly<Record<string, JsonValue>>
 }
