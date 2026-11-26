@@ -1,0 +1,27 @@
+# pnpm test（节选：4 组测试的计数行；完整输出见本机 /tmp/p5-test2.log，未入库）
+ℹ tests 2995
+ℹ pass 2995
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ tests 289
+ℹ pass 289
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ tests 873
+ℹ pass 873
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ tests 643
+ℹ pass 643
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+
+# 退出码 0
