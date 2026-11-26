@@ -1,0 +1,94 @@
+演示服务 PID=1792921（端口 5160，数据 /tmp/p83-data，工作区 /tmp/p83-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5160
+演示服务已启动：http://127.0.0.1:5160/
+PASS 门式刚架打开（4 构件）且画布就绪
+荷载页按钮：节点荷载 / 框架荷载 / 面荷载
+PASS 荷载页出现节点荷载 / 框架荷载 / 面荷载三个按钮（顺序一致）：struct.load.apply.nodal,struct.load.apply.frame,struct.load.apply.surface
+PASS 三个按钮标题为中文「节点荷载 / 框架荷载 / 面荷载」：节点荷载 / 框架荷载 / 面荷载
+PASS 三个按钮都是大按钮（is-large）
+PASS 数据源就绪时三个按钮都可用
+PASS 三个按钮仍在「施加」组：施加
+PASS 旧的单一「施加荷载」命令不再存在（没有重复/失效按钮）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-tools/docs/ui-mockups/real/p83-01-load-buttons.png
+PASS 能按坐标找到右柱顶节点 [6,0,4]：4
+节点荷载对话框：目标=3 end=j 类型锁=节点荷载
+PASS 节点荷载对话框打开
+PASS 对话框标题是「节点荷载」：节点荷载
+PASS 类型行只读显示「节点荷载」：节点荷载
+PASS 锁定类型后没有可切换的类型单选按钮
+PASS 右柱顶节点规范化为 member id 最小的构件 #3：3
+PASS 规范化端点是 j 端（B2 终点）：j
+PASS 节点荷载数值单位是 kN：kN
+PASS 目标说明写明来源节点：节点 #4 由 2 个构件端点共享；已按文档规则（member id 最小）规范化为构件 #3 的 终点 j 端。 当前目标已是该节点的规范化锚点（构件 #3 的 终点 j 端，member id 最小）。
+PASS 目标说明写明 member id 最小规范化规则：节点 #4 由 2 个构件端点共享；已按文档规则（member id 最小）规范化为构件 #3 的 终点 j 端。 当前目标已是该节点的规范化锚点（构件 #3 的 终点 j 端，member id 最小）。
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-tools/docs/ui-mockups/real/p83-02-node-load.png
+PASS 节点荷载保存 HTTP 200：HTTP 200
+PASS 文档里新增 nodal(member=3,end=j,fz=-50000)：{"kind":"nodal","member":3,"end":"j","components":{"fz":-50000}}
+PASS 底栏切到荷载表
+PASS 底栏荷载表可见「节点荷载」：构件表结果表荷载表校验问题消息共 3 条荷载（2 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。样式目标类型分量数值操作恒载样式 #
+PASS 底栏荷载表目标为构件 #3
+PASS Ctrl+Z 撤销一条「恒载样式」荷载：2 → 1
+PASS 撤销只发 1 次 /api/struct/undo：× 1
+PASS Ctrl+Y 重做恢复「恒载样式」荷载：1 → 2
+PASS 重做只发 1 次 /api/struct/redo：× 1
+框架荷载对话框：目标=2 方向=z
+PASS 框架荷载对话框打开
+PASS 对话框标题是「框架荷载」：框架荷载
+PASS 类型行只读显示「框架荷载」：框架荷载
+PASS 框架荷载入口也没有类型单选按钮
+PASS 选中梁 B1 → 目标预填构件 #2：2
+PASS 框架荷载单位是 kN/m：kN/m
+PASS 框架荷载坐标系固定为局部（禁用可选全局）
+PASS 默认局部 z 方向：z
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-tools/docs/ui-mockups/real/p83-03-frame-load.png
+PASS 框架荷载保存 HTTP 200：HTTP 200
+PASS 文档里新增 line(member=2,direction=local-z,q=-10000)：{"kind":"line","member":2,"direction":"local-z","q":-10000}
+PASS 底栏荷载表可见「框架荷载」：构件表结果表荷载表校验问题消息共 4 条荷载（2 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。样式目标类型分量数值操作恒载样式 #
+PASS 底栏荷载表目标为构件 #2
+PASS Ctrl+Z 撤销一条「恒载样式」荷载：3 → 2
+PASS 撤销只发 1 次 /api/struct/undo：× 1
+PASS Ctrl+Y 重做恢复「恒载样式」荷载：2 → 3
+PASS 重做只发 1 次 /api/struct/redo：× 1
+面荷载对话框：目标=1 单位=kN/m²
+PASS 面荷载对话框打开
+PASS 对话框标题是「面荷载」：面荷载
+PASS 类型行只读显示「面荷载」：面荷载
+PASS 面荷载入口没有类型单选按钮
+PASS 选中板 #1 → 目标预填构件 #1：1
+PASS 面荷载单位是 kN/m²：kN/m²
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-tools/docs/ui-mockups/real/p83-04-surface-load.png
+PASS 面荷载保存 HTTP 200：HTTP 200
+PASS 文档里新增 surface(member=1,direction=local-z,q=-2000)：{"kind":"surface","member":1,"direction":"local-z","q":-2000}
+PASS 底栏荷载表可见「面荷载」：构件表结果表荷载表校验问题消息共 17 条荷载（1 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。样式目标类型分量数值操作面荷载样式
+PASS Ctrl+Z 撤销一条「面荷载样式」荷载：17 → 16
+PASS 撤销只发 1 次 /api/struct/undo：× 1
+PASS Ctrl+Y 重做恢复「面荷载样式」荷载：16 → 17
+PASS 重做只发 1 次 /api/struct/redo：× 1
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/load-tools/docs/ui-mockups/real/p83-05-undo-redo.png
+选中面点框架荷载：目标=17 提示=当前选中的是面 #1，不能施加框架荷载；已预选第一根可施加的构件，请确认目标。
+PASS 选中面点「框架荷载」打开的是框架荷载对话框
+PASS 下拉里只有框架构件（面 #1 不在目标选项里）：17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32
+PASS 自动预选第一根边梁 #17：17
+PASS 给出可读的「面不能施加框架荷载」提示：当前选中的是面 #1，不能施加框架荷载；已预选第一根可施加的构件，请确认目标。
+PASS 取消后零保存请求（不写错类型）
+PASS 模型已锁定
+PASS 锁定态点 struct.load.apply.nodal 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.nodal 不打开对话框
+PASS 锁定态点 struct.load.apply.frame 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.frame 不打开对话框
+PASS 锁定态点 struct.load.apply.surface 给可读提示：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
+PASS 锁定态点 struct.load.apply.surface 不打开对话框
+PASS 锁定态三条命令零保存请求
+PASS 打开带孤立节点的文档：HTTP 200
+PASS 模型树出现孤立节点行：行数 1
+孤立节点对话框：目标="" 提示=选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。
+PASS 选中孤立节点仍能打开节点荷载窗口（用于解释原因）
+PASS 孤立节点不预填任何构件（不给假入口）
+PASS 提示指明选中的是孤立节点：选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。
+PASS 提示说明孤立节点不进分析 IR：选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。
+PASS 提示明确「不能施加节点荷载」：选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。
+PASS 没有目标时提交按钮禁用
+PASS 全程无控制台错误
+
+RESULT PASS 77/77 checks
+SERVER PID=1792921 已停止（SIGTERM）
