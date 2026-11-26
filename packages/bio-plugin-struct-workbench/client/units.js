@@ -210,6 +210,20 @@ export function parseDisplayNumber(text) {
   return isFiniteNumber(value) ? value : undefined
 }
 
+/**
+ * 长度：毫米输入 → 米。
+ *
+ * 「吸附容差」这类小尺寸在界面按 mm 输入（默认 1 mm = SAP2000 的 Auto Merge
+ * Tolerance），文档层却是米。换算仍只在本文件做。
+ *
+ * @param {unknown} millimetres
+ * @returns {number|undefined} 非法输入返回 `undefined`（不返回 0——0 是"关闭吸附"）
+ */
+export function toSILengthFromMillimetres(millimetres) {
+  const value = parseDisplayNumber(millimetres)
+  return value === undefined ? undefined : value / 1000
+}
+
 /** 力：kN → N。非法输入返回 `undefined`（不返回 0）。 */
 export function toSIForce(kilonewtons) {
   const value = parseDisplayNumber(kilonewtons)

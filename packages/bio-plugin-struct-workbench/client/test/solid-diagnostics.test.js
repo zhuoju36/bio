@@ -16,6 +16,7 @@ import {
   isSolidIssueCode,
   solidIssueCodeLabel,
   solidIssueCodeText,
+  solidIssuesFrom,
   solidIssuesOf,
 } from '../solid-diagnostics.js'
 
@@ -67,4 +68,66 @@ test('体块诊断码：按构件筛选，畸形清单 / 条目跳过而不抛�
   assert.deepEqual(solidIssuesOf(undefined, 3), [])
   assert.deepEqual(solidIssuesOf(issues, Number.NaN), [])
   assert.deepEqual(solidIssuesOf(issues, '3'), [])
+})
+
+test('体块诊断：派生 warning 用 member 归属；模型级 solid-* 对任何体块可见', () => {
+  const warnings = [
+    {
+      code: 'solid-rotational-dof-auto-constrained',
+      severity: 'warning',
+      message: '实体结点没有转动自由度，rx/ry/rz 被隐式固定。',
+    },
+    {
+      code: 'solid-frame-connection-hinged',
+      severity: 'warning',
+      message: '实体与框架共结点按铰接。',
+    },
+    {
+      code: 'solid-density-missing',
+      severity: 'warning',
+      member: 3,
+      message: '构件 3 需要密度。',
+    },
+    {
+      code: 'solid-density-missing',
+      severity: 'warning',
+      member: 99,
+      message: '别的构件。',
+    },
+  ]
+  // 模型级：选中任何体块都能读到（它们解释的是结果怎么读）。
+  assert.deepEqual(
+    solidIssuesOf(warnings, 1).map((issue) => issue.code),
+    ['solid-rotational-dof-auto-constrained', 'solid-frame-connection-hinged'],
+  )
+  // 构件级：只认 member。
+  assert.deepEqual(
+    solidIssuesOf(warnings, 3).map((issue) => issue.code),
+    [
+      'solid-rotational-dof-auto-constrained',
+      'solid-frame-connection-hinged',
+      'solid-density-missing',
+    ],
+  )
+  assert.equal(
+    solidIssuesOf(warnings, 99).some((issue) => issue.message === '别的构件。'),
+    true,
+  )
+})
+
+test('体块诊断：两处来源合并去重（同一 code + 原文只显示一次）', () => {
+  const shared = {
+    code: 'solid-density-missing',
+    severity: 'error',
+    subject: 3,
+    message: '缺密度',
+  }
+  const merged = solidIssuesFrom(
+    [shared],
+    [{ ...shared, subject: undefined, member: 3 }, { ...shared, subject: undefined, member: 3 }],
+    3,
+  )
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].message, '缺密度')
+  assert.deepEqual(solidIssuesFrom(null, null, 3), [])
 })
