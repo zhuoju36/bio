@@ -25,6 +25,7 @@ import {
 import { solveRequest } from './solve.ts'
 import { fakeAnalysisService, sampleRun } from './struct-wiring-test-helpers.ts'
 import {
+  cancelSolveRequest,
   isAbortError,
   readSolveStream,
   runSolveStream,
@@ -146,6 +147,90 @@ test('readSolveStream：非法 JSON 行 / 没有 result 行都给出可操作错
   )
 })
 
+test('readSolveStream：start 行交出 solveId（取消按钮的输入），不影响 result', async () => {
+  const body =
+    `${JSON.stringify({ type: 'start', solveId: 'solve-abc-1' })}\n` +
+    `${JSON.stringify({ type: 'log', level: 'info', scope: 'run', message: '开始求解' })}\n` +
+    `${JSON.stringify({ type: 'result', result: { cases: [{ name: '恒载' }] } })}\n`
+  const starts: { solveId?: string }[] = []
+  const payload = (await readSolveStream(
+    { body: chunkedStream([body]) },
+    { onStart: (info: { solveId?: string }) => starts.push(info) },
+  )) as { cases?: unknown[] }
+  assert.deepEqual(
+    starts,
+    [{ solveId: 'solve-abc-1' }],
+    '首行 solveId 必须原样交给调用方（服务端取消按它定位 worker）',
+  )
+  assert.deepEqual(payload.cases, [{ name: '恒载' }])
+})
+
+test('readSolveStream：cancelled 行 → 抛 solve-cancelled（用户意图，不是失败）', async () => {
+  const body =
+    `${JSON.stringify({ type: 'start', solveId: 'solve-abc-2' })}\n` +
+    `${JSON.stringify({ type: 'log', level: 'info', scope: 'run', message: '开始求解' })}\n` +
+    `${JSON.stringify({ type: 'cancelled' })}\n`
+  await assert.rejects(
+    readSolveStream({ body: chunkedStream([body]) }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error)
+      assert.equal((error as Error & { code?: string }).code, 'solve-cancelled')
+      assert.match(error.message, /已取消/)
+      return true
+    },
+  )
+})
+
+test('readSolveStream：start / cancelled 之后仍是未知类型 → 报可读错误（名单已更新）', async () => {
+  await assert.rejects(
+    readSolveStream({ body: chunkedStream(['{"type":"progress"}\n']) }),
+    /未知事件类型[\s\S]*只接受 start \/ log \/ result \/ cancelled \/ error/,
+  )
+})
+
+test('cancelSolveRequest：200 返回 ok；404 用服务端原文与 code', async () => {
+  const ok = await cancelSolveRequest({
+    solveId: 'solve-abc-3',
+    fetch: async () =>
+      ({
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, solveId: 'solve-abc-3' }
+        },
+      }) as Response,
+  })
+  assert.deepEqual(ok, { ok: true, solveId: 'solve-abc-3' })
+
+  const missing = await cancelSolveRequest({
+    solveId: 'solve-abc-4',
+    fetch: async () =>
+      ({
+        ok: false,
+        status: 404,
+        async json() {
+          return {
+            error: {
+              code: 'solve-not-found',
+              message: '没有正在进行、id 为「solve-abc-4」的求解',
+            },
+          }
+        },
+      }) as Response,
+  }).then(
+    () => undefined,
+    (error: Error & { code?: string }) => error,
+  )
+  assert.ok(missing instanceof Error)
+  assert.equal(missing.code, 'solve-not-found')
+  assert.match(missing.message, /没有正在进行/)
+
+  await assert.rejects(
+    cancelSolveRequest({ solveId: '' }),
+    /取消求解需要 solveId/,
+  )
+})
+
 test('readSolveStream：onLog 抛错不影响结果（日志是观测层）', async () => {
   const body = `${JSON.stringify({
     type: 'log',
@@ -226,13 +311,16 @@ test('isSolveInProgressMessage：认得 run / edit 两类原文，不误伤普�
   assert.equal(isSolveInProgressMessage(undefined), false)
 })
 
-test('solveInProgressBody：409 + 稳定 code + 不承诺取消', () => {
+test('solveInProgressBody：409 + 稳定 code + 指向「取消求解」（P9 起可中断）', () => {
   const body = solveInProgressBody('编辑模型')
   assert.equal(body.error.code, 'solve-in-progress')
   assert.equal(body.error.field, 'document')
   assert.match(body.error.message, /求解正在进行/)
   assert.match(body.error.message, /等求解结束后重试/)
-  assert.match(body.error.message, /不支持中途取消/)
+  // P9 之前文案是"不支持中途取消，请刷新页面"；现在求解跑在 worker 里，
+  // 取消是真的能停：文案必须指向取消入口，且不能再教用户刷新页面。
+  assert.match(body.error.message, /取消求解/)
+  assert.equal(/不支持中途取消/.test(body.error.message), false)
   // 同一句文案可以单独取（HTTP 层与客户端共用口径）。
   assert.equal(solveInProgressMessage('编辑模型'), body.error.message)
 })

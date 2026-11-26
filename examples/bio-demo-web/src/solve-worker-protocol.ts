@@ -1,0 +1,153 @@
+/**
+ * 求解 worker 的**消息协议**（P9）。
+ *
+ * 一个 worker 只处理**一次**求解，方向只有两条：
+ *
+ * ```
+ * 主线程 ──workerData──▶ worker：一次求解的全部输入（已解析好的文档）
+ * worker ──parentPort──▶ 主线程：ready / log / result / error
+ * ```
+ *
+ * ## 为什么输入是"已解析好的文档"而不是 workspace 名
+ *
+ * 文档归属与"工作台当前文档"只有主线程知道（`DocumentSession` + 活动 profile 的
+ * 工作台），worker 里再实现一遍解析会得出第二套"要算哪份模型"的答案。
+ * 所以主线程先用与 `/api/state` 同一条解析把文档定下来，worker 只负责
+ * `open(document)` + `run()`；`sections` 已经在装配时换算进文档，不再单独传。
+ *
+ * ## 为什么 `result` 直接回 `AnalysisRun` 而不是 JSON 字符串
+ *
+ * `worker_threads` 的 `postMessage` 走结构化克隆：`Float64Array` / 普通对象都能
+ * 原样过线，不需要在 worker 里先 `JSON.stringify` 再在主线程 `JSON.parse`。
+ * 那一步会把类型化数组退化成普通对象，正是响应序列化要避免的形态。
+ */
+
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
+
+/** 请求方（主线程）交给 worker 的全部输入。 */
+export interface SolveWorkerInput {
+  /**
+   * 已经按请求解析好的文档（版本门、截面覆写、会话归属都已在主线程完成）。
+   *
+   * 这里类型写 `ProjectDocument`：worker 只从**本进程**的 `workerData` 收它，
+   * 而主线程给出的就是 `loadProjectDocument` 产物；运行时仍会复核形状，见
+   * {@link parseSolveWorkerInput}。
+   */
+  readonly document: ProjectDocument
+  /** 工作区 id：只用于日志（worker 不再解析工作区）。 */
+  readonly workspaceId: string
+  /** 只解这一条工况；缺省 = 全部工况（口径与 `run()` 一致）。 */
+  readonly caseName?: string
+  /** femrs 的 Node 目标产物路径（主线程探测 / `FEMRS_MODULE` 决定）。 */
+  readonly femrsModule: string
+  /**
+   * 主线程当前装配的**特化 id**（如 `['multistory']`）。
+   *
+   * 不是装饰：`check()` 用特化注册表判定分组种类与项目声明，worker 少装一个
+   * 特化就会多出 `group-kind-unknown` / `specialization-missing` warning，
+   * 与主线程的结论不再一致。worker 启动时逐项核对，缺任何一个都**显式失败**
+   * （{@link SOLVE_WORKER_SPECIALIZATION_MISSING}），而不是静默降级。
+   */
+  readonly specializationIds: readonly string[]
+}
+
+/** worker → 主线程的消息。 */
+export type SolveWorkerMessage =
+  /** 内核已加载、环境已就绪（用于测量启动开销；不转发给客户端）。 */
+  | { readonly type: 'ready'; readonly loadMs: number }
+  /** 一条求解日志（与 `service.run({onLog})` 的条目同形）。 */
+  | { readonly type: 'log'; readonly entry: SolveLogEntry }
+  /** 一次完整求解的 `AnalysisRun`（结构化克隆）。 */
+  | { readonly type: 'result'; readonly run: AnalysisRun }
+  /** 可操作失败；`code` 是稳定英文标识，`message` 是中文原文。 */
+  | { readonly type: 'error'; readonly code: string; readonly message: string }
+
+/** 缺 femrs 内核 / 内核不可加载（启动失败；消息必须说清怎么补）。 */
+export const SOLVE_WORKER_WASM_MISSING = 'wasm-missing'
+/** `workerData` 形状不对（编程错误：主线程与本 worker 版本不一致）。 */
+export const SOLVE_WORKER_INPUT_INVALID = 'worker-input-invalid'
+/** worker 少装了主线程有的特化（等价性无法保证）。 */
+export const SOLVE_WORKER_SPECIALIZATION_MISSING = 'worker-specialization-missing'
+/** `open()` 拒绝：文档不自洽 / 版本不受支持等。 */
+export const SOLVE_WORKER_DOCUMENT_INVALID = 'document-invalid'
+/** `run()` 失败：检查 / 派生 / IR 校验 / 选求解器 / 求解器报错。 */
+export const SOLVE_WORKER_SOLVE_FAILED = 'solve-failed'
+
+/** 取消：worker 被 terminate；主线程把在途请求翻译成这个稳定 code。 */
+export const SOLVE_CANCELLED = 'solve-cancelled'
+/** 超时：超过 {@link SOLVE_WORKER_TIMEOUT_MS} 仍未结束，worker 被 terminate。 */
+export const SOLVE_TIMEOUT = 'solve-timeout'
+/** worker 进程异常退出（没有发出 result/error）。 */
+export const SOLVE_WORKER_CRASHED = 'worker-crashed'
+/** worker 启动失败（`error` 事件：脚本加载不了等）。 */
+export const SOLVE_WORKER_START_FAILED = 'worker-start-failed'
+
+/**
+ * 一次求解的最长墙钟时间（10 分钟）。
+ *
+ * 为什么不是"无限等"：worker 里的 WASM 求解不会自己看 clock，卡住（病态模型 /
+ * 内核 bug）时主线程的取消是唯一出口。超时只终止 worker，不改任何结果语义；
+ * 大模型（网架 / 大跨度）在验收里以分钟计，10 分钟留足余量。
+ */
+export const SOLVE_WORKER_TIMEOUT_MS = 10 * 60 * 1000
+
+/** 运行时复核 `workerData`；畸形输入抛可操作错误（不 TypeError）。 */
+export function parseSolveWorkerInput(value: unknown): SolveWorkerInput {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error(
+      '求解 worker 的 workerData 不是对象：主线程与 solve-worker.ts 的版本不一致？' +
+        '请重启演示服务；若仍失败，检查 server.ts 里 startSolveWorker 的入参。',
+    )
+  }
+  const record = value as Record<string, unknown>
+  const document = record['document']
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+    throw new Error(
+      '求解 worker 没有收到文档（workerData.document 不是对象）：' +
+        '主线程必须先解析出要算的文档再启动 worker。',
+    )
+  }
+  const workspaceId = record['workspaceId']
+  if (typeof workspaceId !== 'string' || workspaceId === '') {
+    throw new Error('求解 worker 没有收到 workspaceId（非空字符串）：无法把日志归到某个工作区。')
+  }
+  const femrsModule = record['femrsModule']
+  if (typeof femrsModule !== 'string' || femrsModule === '') {
+    throw new Error(
+      '求解 worker 没有收到 femrsModule：主线程应传入 femrs.js 的绝对路径' +
+        '（或由 FEMRS_MODULE 指定）。',
+    )
+  }
+  const caseName = record['caseName']
+  if (caseName !== undefined && (typeof caseName !== 'string' || caseName === '')) {
+    throw new Error('求解 worker 收到的 caseName 必须是非空字符串或省略（当前是空串/非字符串）。')
+  }
+  const rawIds = record['specializationIds']
+  if (!Array.isArray(rawIds)) {
+    throw new Error(
+      '求解 worker 收到的 specializationIds 必须是字符串数组：' +
+        '它用来核对 worker 的特化注册表与主线程一致。',
+    )
+  }
+  const specializationIds: string[] = []
+  for (const id of rawIds as readonly unknown[]) {
+    if (typeof id !== 'string' || id === '') {
+      throw new Error(
+        '求解 worker 收到的 specializationIds 里有非字符串/空串项：' +
+          '它应该是主线程特化注册表的 id 列表。',
+      )
+    }
+    specializationIds.push(id)
+  }
+  return {
+    // 运行时已复核是对象；类型断言只为让 `open()` 的签名接受它。
+    // 安全性：这份值就是主线程 `loadProjectDocument` 的产物经结构化克隆过线，
+    // 不是用户直接构造的任意 JSON（`/api/solve` 的原始 document 已在主线程过版本门）。
+    document: document as ProjectDocument,
+    workspaceId,
+    ...(caseName === undefined ? {} : { caseName }),
+    femrsModule,
+    specializationIds,
+  }
+}

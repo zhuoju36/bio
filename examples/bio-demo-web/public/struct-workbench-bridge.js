@@ -1519,9 +1519,10 @@ export const SOLVE_STREAM_ENDPOINT = '/api/solve/stream'
 /**
  * 判断异常是否来自 `AbortController.abort()`。
  *
- * 宿主只在页面卸载时中止请求；**界面里没有取消按钮**（服务端当前无法中断
- * 求解，给一个点了也不会停的按钮比不给更糟）。即便如此，桥接仍要把 Abort
- * 与真实失败区分开：页面卸载时没必要再弹"求解失败"。
+ * P9 起界面里有「取消求解」按钮，但取消走的是 `POST /api/solve/cancel`
+ * （服务端 terminate worker），**不是** abort：abort 只断开 HTTP 连接，
+ * 服务端要额外解释"客户端断开 = 放弃本次求解"。两条通道都要能区分
+ * "用户主动停止"与"真实失败"，所以这里保留 Abort 识别。
  */
 export function isAbortError(error) {
   return (
@@ -1546,24 +1547,33 @@ async function readErrorText(response) {
 }
 
 /**
- * 消费 NDJSON 求解流：`{type:'log'}` 逐条回调，`{type:'result'}` 作为返回值。
+ * 消费 NDJSON 求解流：首行 `start` 给出 solveId，`log` 逐条回调，
+ * `result` 作为返回值，`cancelled` 抛 `solve-cancelled`。
  *
  * 输入是 `fetch` 的 `Response`（不直接收 URL），这样测试可以喂一个
  * `ReadableStream` 而不用启 HTTP。分块边界是**任意**的：一行可能被拆成多个
  * chunk，也可能一个 chunk 里有多行，这里按 `\n` 缓冲到下一块。
  *
+ * P9 新增两种事件（旧客户端不认也不会把结果读错）：
+ *  - `start` → `onStart({solveId})`：客户端据此发起取消；缺省忽略；
+ *  - `cancelled` → 抛 `Error`，`error.code = 'solve-cancelled'`：**用户意图**，
+ *    不是失败；调用方据此显示"已取消"而不是"求解失败"。
+ *
  * 失败语义：
  *  - 流内 `{type:'error'}` → 抛 `Error(message)`，`error.code` 保留（如
- *    `solve-in-progress`）；
- *  - 非法 JSON 行 / 结果缺失 / 流提前结束 → 抛可读错误（带"哪一行/为什么"）；
- *  - `onLog` 抛错**不影响**解析（日志是观测层，不能把一次成功求解变成失败）。
+ *    `solve-in-progress` / `wasm-missing` / `solve-timeout`）；
+ *  - 非法 JSON 行 / 未知事件类型 / 结果缺失 / 流提前结束 → 抛可读错误
+ *    （带"哪一行/为什么"）；
+ *  - `onLog` / `onStart` 抛错**不影响**解析（观测层不能把一次成功求解变成失败）。
  *
  * @param {{ body?: object|null, json?: () => Promise<unknown>, status?: number }} response
- * @param {{ onLog?: (entry: object) => void, signal?: AbortSignal }} [options]
+ * @param {{ onLog?: (entry: object) => void, onStart?: (info: { solveId?: string }) => void,
+ *   signal?: AbortSignal }} [options]
  * @returns {Promise<object>} 结果行里的 `result`
  */
 export async function readSolveStream(response, options = {}) {
   const onLog = typeof options.onLog === 'function' ? options.onLog : undefined
+  const onStart = typeof options.onStart === 'function' ? options.onStart : undefined
   if (response?.body === null || response?.body === undefined) {
     throw new Error('求解流没有响应体：宿主或浏览器不支持流式读取，请回退到 /api/solve。')
   }
@@ -1576,6 +1586,8 @@ export async function readSolveStream(response, options = {}) {
   let lineNumber = 0
   let result
   let sawResult = false
+  let sawStart = false
+  let cancelled = false
   let streamError
 
   const handleLine = (rawLine) => {
@@ -1593,6 +1605,21 @@ export async function readSolveStream(response, options = {}) {
     }
     if (event === null || typeof event !== 'object') {
       throw new Error(`求解流第 ${lineNumber} 行不是对象：${line.slice(0, 120)}。`)
+    }
+    if (event.type === 'start') {
+      // 只有第一行才是 start；重复出现说明服务端契约坏了，但不必因此让求解失败
+      // （结果仍可读），只保留第一次的 solveId。
+      if (sawStart) return
+      sawStart = true
+      const solveId = typeof event.solveId === 'string' && event.solveId !== '' ? event.solveId : undefined
+      if (onStart !== undefined) {
+        try {
+          onStart({ solveId })
+        } catch (error) {
+          console.warn('[bio] 求解开始回调失败（不影响求解）', error)
+        }
+      }
+      return
     }
     if (event.type === 'log') {
       const entry = normalizeSolveLogEntry(event)
@@ -1613,6 +1640,11 @@ export async function readSolveStream(response, options = {}) {
       sawResult = true
       return
     }
+    if (event.type === 'cancelled') {
+      // 用户取消：流会随后结束；标记后在收尾处抛 `solve-cancelled`。
+      cancelled = true
+      return
+    }
     if (event.type === 'error') {
       const message =
         typeof event.error?.message === 'string' && event.error.message !== ''
@@ -1625,7 +1657,7 @@ export async function readSolveStream(response, options = {}) {
     }
     throw new Error(
       `求解流第 ${lineNumber} 行了未知事件类型 ${JSON.stringify(event.type)}：` +
-        '只接受 log / result / error。',
+        '只接受 start / log / result / cancelled / error。',
     )
   }
 
@@ -1644,6 +1676,11 @@ export async function readSolveStream(response, options = {}) {
   buffer += decoder.decode()
   if (buffer !== '') handleLine(buffer)
   if (streamError !== undefined) throw streamError
+  if (cancelled && !sawResult) {
+    const error = new Error('已取消求解：服务端已终止后台 worker，本次没有产生结果。')
+    error.code = 'solve-cancelled'
+    throw error
+  }
   if (!sawResult) {
     throw new Error(
       '求解流在返回结果前结束（没有 {type:"result"} 行）：服务端可能中途崩溃或连接被中断。' +
@@ -1678,6 +1715,7 @@ export function normalizeSolveLogEntry(event) {
  *   body?: object,
  *   signal?: AbortSignal,
  *   onLog?: (entry: object) => void,
+ *   onStart?: (info: { solveId?: string }) => void,
  * }} options
  * @returns {Promise<object>} 与 `/api/solve` 同一份响应体
  */
@@ -1720,6 +1758,71 @@ export async function runSolveStream(options = {}) {
   }
   return readSolveStream(response, {
     ...(options.onLog === undefined ? {} : { onLog: options.onLog }),
+    ...(options.onStart === undefined ? {} : { onStart: options.onStart }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   })
+}
+
+/** `POST /api/solve/cancel` 的浏览器侧封装（可注入 `fetch`，便于 Node 测试）。 */
+export const SOLVE_CANCEL_ENDPOINT = '/api/solve/cancel'
+
+/**
+ * 取消一次在途求解。
+ *
+ * 服务端 terminate 后台 worker 并让**原求解流**写一行 `{type:'cancelled'}`；
+ * 本函数只负责把"想取消"这个意图送到服务端。返回 200 只代表"服务端已终止"，
+ * 不代表界面可以立刻解除阻塞——那要等流里收到 `cancelled`（`readSolveStream`
+ * 会抛 `solve-cancelled`）。未知 / 已结束的 solveId 会拿到 404，调用方应提示
+ * "本次求解已经结束"，而不是假装取消成功。
+ *
+ * @param {{ fetch?: typeof fetch, url?: string, solveId: string }} options
+ * @returns {Promise<{ ok: true, solveId: string }>}
+ */
+export async function cancelSolveRequest(options = {}) {
+  const fetchImpl =
+    typeof options.fetch === 'function'
+      ? options.fetch
+      : typeof globalThis === 'object' && typeof globalThis.fetch === 'function'
+        ? globalThis.fetch
+        : undefined
+  if (fetchImpl === undefined) {
+    throw new Error('当前环境没有 fetch：无法发起取消请求。')
+  }
+  if (typeof options.solveId !== 'string' || options.solveId === '') {
+    throw new Error(
+      '取消求解需要 solveId：它来自求解流首行 {type:"start", solveId}；' +
+        '还没有拿到 id 说明求解尚未真正开始。',
+    )
+  }
+  let response
+  try {
+    response = await fetchImpl(options.url ?? SOLVE_CANCEL_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ solveId: options.solveId }),
+    })
+  } catch (error) {
+    throw new Error(
+      `取消请求失败：${error instanceof Error ? error.message : String(error)}。` +
+        '求解可能仍在进行；请等待结果，或刷新页面后重试。',
+    )
+  }
+  let payload = null
+  try {
+    payload = typeof response.json === 'function' ? await response.json() : null
+  } catch {
+    payload = null
+  }
+  if (response.ok !== true) {
+    const message =
+      typeof payload?.error?.message === 'string' && payload.error.message !== ''
+        ? payload.error.message
+        : typeof payload?.error === 'string' && payload.error !== ''
+          ? payload.error
+          : `取消失败（HTTP ${response.status ?? '未知'}）：服务端没有返回可读原因。`
+    const error = new Error(message)
+    if (typeof payload?.error?.code === 'string') error.code = payload.error.code
+    throw error
+  }
+  return { ok: true, solveId: options.solveId }
 }

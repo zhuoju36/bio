@@ -921,6 +921,26 @@ export interface StructAnalysisService {
   result(): AnalysisRun | undefined
 
   /**
+   * 登记一份**在别处算出来的**结果（P9：求解在 worker 线程里执行）。
+   *
+   * 求解搬进 worker 后，主线程的工作台不再调用 `run()`，但 `/api/state`、结果
+   * 面板、导出读的都是工作台的结果缓存与当前文档。若主线程不登记，会出现
+   * "求解成功、界面却看不到结果"——比阻塞更糟。本方法就是那条登记通道：
+   *
+   *  1. 结果必须绑定**当前文档**：重新派生并与 `run.inputHash` 比对，不一致就
+   *     拒绝（错误消息带上两边的哈希，可操作）。这条规则与 `result()` 的过期
+   *     判定同源，不新增第二套"结果是否有效"的真相；
+   *  2. 与 `run()` 一致：`analysisBlocked()` 时拒绝；登记成功后发
+   *     `struct/result-changed`（订阅方在事件里 `result()` 必须已经能看到）；
+   *  3. **不做** `run()` 里的检查 / 派生 / IR 校验 / 求解器调用——那些已经在
+   *     算它的进程里做过了；本方法只回答"把它登记为当前结果"。
+   *
+   * @throws 从未 `open` 过、`analysisBlocked()`、当前文档派生失败、或
+   *         `run.inputHash` 与当前输入不一致（结果属于另一份模型）时抛出。
+   */
+  adoptRun(run: AnalysisRun): AnalysisRun
+
+  /**
    * 删除若干工况的结果，并**级联**把依赖它们的下游置 `not-run`
    * （ADR-0024 §2 执行规则 4）。
    *

@@ -14,6 +14,7 @@ import {
   SOLVE_LOG_LIMIT,
   SOLVE_STYLES,
   appendSolveLog,
+  cancelSolveRecord,
   createSolveRecord,
   createSolveSession,
   failSolveRecord,
@@ -516,4 +517,61 @@ test('P2b：求解对话框样式只引用 token，经 injectStylesOnce 注入�
   assert.equal(options.onBeforeClose(), false)
   assert.match(host.notifications.at(-1).message, /求解进行中/)
   mount.close()
+})
+
+/* ─────────────── P9：取消求解（worker 可终止） ─────────────── */
+
+test('取消：记录进入 cancelled（不是 failed），摘要与状态都显示「已取消」', () => {
+  const record = createSolveRecord({ streamed: true })
+  record.startedAt = Date.now() - 1630
+  cancelSolveRecord(record)
+  assert.equal(record.phase, 'cancelled')
+  assert.equal(record.error, null, '取消没有错误原文')
+  assert.equal(record.errors, 0, '取消不产生错误计数')
+  const summary = solveSummary(record)
+  assert.equal(summary.phase, 'cancelled')
+  assert.equal(summary.tone, 'warn')
+  assert.match(summary.label, /已取消/)
+  assert.equal(summary.showResults, false, '取消没有结果可看')
+  assert.equal(summary.showIssues, false)
+})
+
+test('取消：宿主提供 onCancel 时出现按钮；点了带 solveId 调用，再收到 cancelled 收尾', async () => {
+  resetSolveDialogForTests()
+  const host = createDialogHost()
+  const calls = []
+  const session = createSolveSession(host.api, {
+    streamed: true,
+    onCancel: async (info) => {
+      calls.push(info)
+    },
+  })
+  const mount = session.dialog
+  // 首行 start 之前没有 solveId：按钮先出现（流式），但取消要等 id。
+  assert.equal(mount.dom.cancelButton.hidden, false, '流式求解必须有取消入口')
+  assert.equal(session.setSolveId('solve-abc-9'), true)
+  assert.equal(mount.record.solveId, 'solve-abc-9')
+
+  mount.dom.cancelButton.dispatch('click')
+  assert.deepEqual(calls, [{ solveId: 'solve-abc-9' }], '取消必须带本次请求的 solveId')
+  assert.equal(mount.dom.cancelButton.disabled, true, '点过就禁用，避免重复 POST')
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 0))
+  assert.match(firstRowText(mount), /正在取消求解/)
+
+  session.cancelled({ elapsedMs: 1630 })
+  assert.equal(mount.record.phase, 'cancelled')
+  assert.match(mount.dom.summary.className, /is-warn/)
+  assert.match(mount.dom.summary.textContent, /已取消/)
+  assert.equal(mount.dom.cancelButton.hidden, true, '取消后按钮复位')
+  assert.equal(mount.dom.progress.hidden, true, '取消后进度条停止')
+  assert.equal(mount.dom.closeButton.disabled, false, '取消后界面解除阻塞')
+  assert.match(firstRowText(mount), /求解已取消/)
+})
+
+test('取消：没有 onCancel（旧宿主 / 非流式）时不显示取消按钮', () => {
+  resetSolveDialogForTests()
+  const host = createDialogHost()
+  const session = createSolveSession(host.api, { streamed: true })
+  assert.equal(session.dialog.dom.cancelButton.hidden, true)
+  assert.equal(session.dialog.cancel(), false, '没有取消通道时程序化取消也必须返回 false')
 })

@@ -40,6 +40,7 @@ import { modelSettings, createPluginSettingsSections } from './settings-sections
 import { createWorkspaceRootsSection } from './workspace-roots.js'
 import {
   STRUCT_EVENT_NAMES,
+  cancelSolveRequest,
   createHttpStructWorkbenchSource,
   runSolveStream,
 } from './struct-workbench-bridge.js'
@@ -322,12 +323,16 @@ async function runWorkbenchSolve(source, options = {}) {
 }
 
 /**
- * 求解流桥接（P93）：`POST /api/solve/stream` → NDJSON。
+ * 求解流桥接（P93/P9）：`POST /api/solve/stream` → NDJSON。
  *
  * 与 `runWorkbenchSolve` **同一份请求体 / 同一份结果落地**，区别只是日志：
  * 服务端边算边写 `{type:'log'}`，这里通过 `options.onLog` 逐条交给求解模态。
- * 失败时抛出的 Error 保留服务端原文；`code='stream-unsupported'` 表示宿主
- * 还没有这个端点（调用方可以明确回退旧 `run`，而不是把 404 当求解失败）。
+ * `options.onStart` 收到首行的 `solveId`（取消按钮据此调用
+ * `source.cancelSolve`）。
+ *
+ * 失败时抛出的 Error 保留服务端原文与 `code`：
+ *  - `stream-unsupported`：宿主还没有这个端点（调用方可回退旧 `run`）；
+ *  - `solve-cancelled`：用户在对话框点了取消（不是失败）。
  */
 async function runWorkbenchSolveStream(source, options = {}) {
   const caseName =
@@ -338,6 +343,10 @@ async function runWorkbenchSolveStream(source, options = {}) {
     options !== null && typeof options === 'object' && typeof options.onLog === 'function'
       ? options.onLog
       : undefined
+  const onStart =
+    options !== null && typeof options === 'object' && typeof options.onStart === 'function'
+      ? options.onStart
+      : undefined
   let payload
   try {
     payload = await runSolveStream({
@@ -347,6 +356,7 @@ async function runWorkbenchSolveStream(source, options = {}) {
         ...(caseName === undefined || caseName === '' ? {} : { caseName }),
       },
       ...(onLog === undefined ? {} : { onLog }),
+      ...(onStart === undefined ? {} : { onStart }),
       ...(options !== null && typeof options === 'object' && options.signal !== undefined
         ? { signal: options.signal }
         : {}),
@@ -396,6 +406,17 @@ function attachSolveBridge(structWorkbench) {
       configurable: true,
       writable: false,
       value: (options) => runWorkbenchSolveStream(structWorkbench, options),
+    })
+    attached = true
+  }
+  // 取消（P9）：服务端按 solveId terminate worker。单独挂一个方法而不是塞进
+  // runStream 的返回值，是因为取消可能发生在 runStream 的 Promise 还没结算时。
+  if (typeof structWorkbench.cancelSolve !== 'function') {
+    Object.defineProperty(structWorkbench, 'cancelSolve', {
+      enumerable: true,
+      configurable: true,
+      writable: false,
+      value: (solveId) => cancelSolveRequest({ solveId }),
     })
     attached = true
   }
