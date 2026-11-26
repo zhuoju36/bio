@@ -220,3 +220,68 @@ test('派生：properties 里的 A/Iu/Iv/J 仍是刚性要求（缺项显式失�
   } as unknown as SectionDef
   assert.throws(() => propsOf(section), /J/u)
 })
+
+/* ─────────────── 截面用途（kind: surface）的派生兜底 ─────────────── */
+
+test('派生：框架构件引用 kind:surface → fail-closed（即使该截面还带着 b/h）', () => {
+  // 面截面即使残留 b/h，也不能按框架截面偷算：用户显式标了 surface，静默按
+  // 形状算等于忽略这个标注。错误文案与文档校验同一根因。
+  const section: SectionDef = {
+    id: 9,
+    name: '面 150',
+    kind: 'surface',
+    shape: 'rect',
+    params: { thickness: 0.15, b: 0.3, h: 0.6 },
+  }
+  assert.throws(
+    () => propsOf(section),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      assert.match(message, /section-kind-surface-used-by-frame/u)
+      assert.match(message, /构件 1/u)
+      assert.match(message, /kind: 'surface'/u)
+      return true
+    },
+  )
+})
+
+test('派生：面构件引用 kind:surface 的截面 → 壳 props 带 thickness（与旧文档同值）', () => {
+  const section: SectionDef = {
+    id: 9,
+    name: '面 150',
+    kind: 'surface',
+    shape: 'rect',
+    params: { thickness: 0.15 },
+  }
+  const member: StructMember = {
+    id: 1,
+    kind: 'surface',
+    sectionId: section.id,
+    materialId: MATERIAL.id,
+    // points 是两个**对角角点**（构件端部锚点身份），必须与 corners 首末点一致。
+    points: [
+      [0, 0, 0],
+      [3, 3, 0],
+    ],
+    corners: [
+      [0, 0, 0],
+      [3, 0, 0],
+      [3, 3, 0],
+      [0, 3, 0],
+    ],
+  }
+  const model: StructModel = {
+    name: '面截面',
+    sections: [section],
+    materials: [MATERIAL],
+    members: [member],
+  }
+  const element = deriveAnalysisModel(model).model.elements[0]
+  assert.ok(element)
+  assert.equal(element.type, 'shell4')
+  assert.equal(element.props?.['thickness'], 0.15)
+  // 面不按形状算 A/Iu/Iv/J：props 里不该出现它们（否则会让人以为面按矩形算）。
+  for (const key of ['A', 'Iu', 'Iv', 'J']) {
+    assert.equal(key in (element.props ?? {}), false, `面 props 不应含 ${key}`)
+  }
+})
