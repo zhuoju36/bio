@@ -514,7 +514,7 @@ export const structMessages = {
     'struct.viewport.menu.delete-link': "Delete link", // needs-review
     'struct.viewport.menu.delete-isolated': "Delete isolated node", // needs-review
     'struct.viewport.menu.none': "Nothing selected: click or box-select on the canvas first", // needs-review
-    'struct.viewport.menu.derived-node': "This node is derived from members/slabs and cannot be deleted alone; delete an adjacent member or slab instead", // needs-review
+    'struct.viewport.menu.derived-node': "This node is derived from members or surfaces and cannot be deleted alone; delete an adjacent member or surface instead", // needs-review
     // ── Deformation contour (colour bar + viewport HUD description) ──
     'struct.contour.menu.magnitude': 'Displacement vector magnitude', // needs-review
     'struct.contour.menu.ux': 'Global Ux', // needs-review

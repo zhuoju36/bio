@@ -34,6 +34,35 @@ export const SURFACE_BEHAVIOR_LABELS = {
   none: 'workbench.surfaceBehavior.none',
 }
 
+/**
+ * 维度 / 面行为的**分类色**（最小视觉区分，不重做配色体系）。
+ *
+ * 模型树给行标签加一条 2px 左边线、构件表给"类型"单元格上色：颜色只回答
+ * "这是什么维度、这个面是什么行为"，不承担其它含义。数量/选中/警告仍用
+ * 原来的颜色，所以读图习惯不变。
+ */
+const MEMBER_KIND_TONES = {
+  frame: '#4cc2ff',
+  solid: '#c0a080',
+  'surface:shell': '#7bd88f',
+  'surface:plate': '#e0b06a',
+  'surface:membrane': '#c792ea',
+  'surface:none': '#9aa7b4',
+}
+
+/**
+ * 构件的分类色：框架蓝、面按行为（壳绿 / 板琥珀 / 膜紫 / 只导荷灰）、体块棕。
+ * 未知种类返回 `undefined`（调用方不涂色，不猜）。
+ */
+export function memberKindTone(member) {
+  if (member?.kind === 'frame') return MEMBER_KIND_TONES.frame
+  if (member?.kind === 'solid') return MEMBER_KIND_TONES.solid
+  if (member?.kind !== 'surface') return undefined
+  const behavior =
+    typeof member?.surface?.behavior === 'string' ? member.surface.behavior : 'shell'
+  return MEMBER_KIND_TONES[`surface:${behavior}`] ?? MEMBER_KIND_TONES['surface:shell']
+}
+
 /** 荷载样式的种类（`LoadCaseKind`）。 */
 export const LOAD_CASE_KIND_LABELS = {
   dead: 'workbench.dead',

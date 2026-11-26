@@ -94,6 +94,10 @@ test('构件表类型列：按维度显示框架/面/体块，面行为加后缀
   assert.equal(rowOf(table, 2)[1], '体块')
   assert.equal(rowOf(table, 3)[1], '面（只导荷）')
   assert.equal(rowOf(table, 4)[1], '面', '缺省 shell 只显示"面"')
+  // 分类色与类型列文字同源（表头之外仍能一眼区分维度 / 面行为）。
+  assert.equal(table.rows.find((row) => row.id === 1)?.cells[1].tone, '#e0b06a')
+  assert.equal(table.rows.find((row) => row.id === 2)?.cells[1].tone, '#c0a080')
+  assert.equal(table.rows.find((row) => row.id === 4)?.cells[1].tone, '#7bd88f')
   // 旧角色词（梁/柱/墙/板）不得出现在类型列。
   for (const id of [1, 2, 3, 4]) {
     assert.doesNotMatch(rowOf(table, id)[1], /梁|柱|墙/)
