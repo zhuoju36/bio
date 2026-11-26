@@ -105,6 +105,15 @@ interface RecordedShell {
   pressure: number | null | undefined
 }
 
+/** 一次 `addHex8` / `addTet4` 调用的记录（P5.1 实体单元）。 */
+interface RecordedSolid {
+  id: number
+  nodes: readonly number[]
+  e: number
+  nu: number
+  density: number
+}
+
 /** 一次 `setShellMembraneLoad` 调用的记录（面内牵引，N/m²）。 */
 interface RecordedMembraneLoad {
   id: number
@@ -174,6 +183,11 @@ interface RecordedModel {
   plates: RecordedShell[]
   /** `addMembrane4` 收到的纯膜（P4.1）；没有 pressure 参数。 */
   membranes: RecordedShell[]
+  /** `addHex8` / `addTet4` 收到的实体单元（P5.1）。 */
+  hex8s: RecordedSolid[]
+  tet4s: RecordedSolid[]
+  /** `solidStresses` 收到的位移向量长度（按调用顺序）。 */
+  solidStressCalls: number[]
   /** `addShell4Corotational` 收到的共旋壳（与线性壳分开记录，避免混淆两条入口）。 */
   corotationalShells: RecordedShell[]
   /** `setShellMembraneLoad` 收到的面内牵引（按调用顺序）。 */
@@ -251,6 +265,22 @@ function makeFakeModule(
     readonly pDelta?: FemrsPDeltaResult
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
     readonly springForces?: Float64Array
+    /**
+     * `solidStresses(disp)` 的返回值（P5.1）；缺省 = 返回空数组。
+     *
+     * 用来验证适配层的映射 / 校验逻辑；真机数值对拍在 `solid.integration.test.ts`。
+     */
+    readonly solidStressResult?: readonly unknown[]
+    /**
+     * 是否提供 `solidStresses` 入口；缺省 `true`。
+     * `false` 模拟"有 addHex8 / addTet4、但没有应力出口"的旧产物。
+     */
+    readonly withSolidStresses?: boolean
+    /**
+     * 是否提供 `addHex8` / `addTet4` 入口；缺省 `true`。
+     * `false` 模拟早于 P5.1 的 femrs 产物。
+     */
+    readonly withSolidElements?: boolean
     /**
      * 静力 / 模态结果的**零刚度自动约束**（P4.1）；缺省 = 旧产物没有该字段。
      *
@@ -335,6 +365,9 @@ function makeFakeModule(
     shells: RecordedShell[] = []
     plates: RecordedShell[] = []
     membranes: RecordedShell[] = []
+    hex8s: RecordedSolid[] = []
+    tet4s: RecordedSolid[] = []
+    solidStressCalls: number[] = []
     corotationalShells: RecordedShell[] = []
     membraneLoads: RecordedMembraneLoad[] = []
     shellCallOrder: string[] = []
@@ -394,6 +427,15 @@ function makeFakeModule(
         // 同上：模拟没有初应变入口的旧产物。
         ;(this as unknown as { setElementInitialStrain?: unknown }).setElementInitialStrain =
           undefined
+      }
+      if (options.withSolidStresses === false) {
+        // 模拟没有实体应力出口的旧产物。
+        ;(this as unknown as { solidStresses?: unknown }).solidStresses = undefined
+      }
+      if (options.withSolidElements === false) {
+        // 模拟早于 P5.1、没有实体单元构造入口的产物。
+        ;(this as unknown as { addHex8?: unknown }).addHex8 = undefined
+        ;(this as unknown as { addTet4?: unknown }).addTet4 = undefined
       }
     }
     addNode(id: number): void {
@@ -573,6 +615,28 @@ function makeFakeModule(
       this.shellCallOrder.push('addMembrane4')
       // 纯膜没有 pressure 参数：记录成 undefined，测试据此区分两条内核入口。
       this.membranes.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure: undefined })
+    }
+    addHex8(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      density: number,
+    ): void {
+      this.hex8s.push({ id, nodes: [...nodes], e, nu, density })
+    }
+    addTet4(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      density: number,
+    ): void {
+      this.tet4s.push({ id, nodes: [...nodes], e, nu, density })
+    }
+    solidStresses(disp: Float64Array | number[]): readonly unknown[] {
+      this.solidStressCalls.push(disp.length)
+      return options.solidStressResult ?? []
     }
     addShell4Corotational(
       id: number,
@@ -1009,8 +1073,8 @@ test('求解：不支持的单元类型显式失败', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   const model = mutable(beamAlongX())
-  // shell4 自本任务起已支持，这里用内核有、适配层还没接的 hex8 验证同一道闸门。
-  model.elements[0] = { id: 1, type: 'hex8', nodes: [1, 2], props: {} }
+  // shell4 / hex8 都已支持，这里用一个真正未登记的类型验证同一道闸门。
+  model.elements[0] = { id: 1, type: 'solid27', nodes: [1, 2], props: {} }
   await assert.rejects(() => solver.solve(model).then(toLegacyResult), /不支持这些单元类型/)
 })
 
@@ -2726,7 +2790,7 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、线性/共旋壳、纯板/纯膜与 Link', () => {
+test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、线性/共旋壳、纯板/纯膜、实体与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
@@ -2740,6 +2804,8 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'shell4-corotational',
       'plate4',
       'membrane4',
+      'hex8',
+      'tet4',
       'link',
     ],
   )
@@ -9101,4 +9167,248 @@ test('求解：纯板 / 纯膜进入非线性 / 时程路径时显式拒绝（IR
     () => solver.solve(transient).then(toLegacyResult),
     /surface-element-analysis-unsupported|NOT_IMPLEMENTED[\s\S]*纯膜/,
   )
+})
+
+/* ───────────────── P5.1 实体单元（hex8 / tet4） ───────────────── */
+
+/** 8 结点单位立方体（结点顺序 = 内核 HEX_SIGNS，Jacobian 为正）。 */
+const HEX_CUBE_NODES: AnalysisModel['nodes'] = [
+  { id: 1, coords: [0, 0, 0] },
+  { id: 2, coords: [1, 0, 0] },
+  { id: 3, coords: [1, 1, 0] },
+  { id: 4, coords: [0, 1, 0] },
+  { id: 5, coords: [0, 0, 1] },
+  { id: 6, coords: [1, 0, 1] },
+  { id: 7, coords: [1, 1, 1] },
+  { id: 8, coords: [0, 1, 1] },
+]
+
+function hex8Model(
+  props: Readonly<Record<string, unknown>> = { E: 200e9, nu: 0.3, density: 7850 },
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: HEX_CUBE_NODES,
+    elements: [{ id: 1, type: 'hex8', nodes: [1, 2, 3, 4, 5, 6, 7, 8], props }],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 7, dof: 2, value: -1000 }],
+      },
+    ],
+  }
+}
+
+function tet4Model(): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+      { id: 3, coords: [0, 1, 0] },
+      { id: 4, coords: [0, 0, 1] },
+    ],
+    elements: [
+      { id: 1, type: 'tet4', nodes: [1, 2, 3, 4], props: { E: 200e9, nu: 0.3, density: 7850 } },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 2, dof: 0, value: 1000 }],
+      },
+    ],
+  }
+}
+
+/** 两条 Gauss 点 + 重心的假应力结果（映射 / max 校验用，不追求物理一致）。 */
+function fakeHexStress(): readonly unknown[] {
+  return [
+    {
+      element: 1,
+      kind: 'hex8',
+      points: [
+        { xi: -0.577, eta: -0.577, zeta: -0.577, sigma: [1e6, 0, 0, 0, 0, 0], vonMises: 1e6 },
+        { xi: 0.577, eta: 0.577, zeta: 0.577, sigma: [3e6, 0, 0, 0, 0, 0], vonMises: 3e6 },
+      ],
+      centroid: { xi: 0, eta: 0, zeta: 0, sigma: [2e6, 0, 0, 0, 0, 0], vonMises: 2e6 },
+    },
+  ]
+}
+
+test('求解：hex8 调用 addHex8（E / ν / density 逐位），结果映射 solidStresses', async () => {
+  const { module, models } = makeFakeModule({ solidStressResult: fakeHexStress() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(hex8Model()).then(toLegacyResult)
+
+  const model = models[0]!
+  assert.equal(model.hex8s.length, 1, 'hex8 必须走 addHex8')
+  assert.equal(model.frames.length, 0)
+  assert.equal(model.tet4s.length, 0)
+  const hex = model.hex8s[0]!
+  assert.deepEqual(hex.nodes, [1, 2, 3, 4, 5, 6, 7, 8], '结点顺序必须原样传给内核')
+  assert.equal(hex.e, 200e9)
+  assert.equal(hex.nu, 0.3)
+  assert.equal(hex.density, 7850, 'density 是 addHex8 的必填末位参数')
+  assert.deepEqual(model.solidStressCalls, [48], '位移向量长度 = 8 结点 × 6 自由度')
+
+  const stresses = result.cases['恒载']?.solidStresses
+  assert.ok(stresses !== undefined, '实体模型必须给出应力结果')
+  assert.equal(stresses.length, 1)
+  assert.equal(stresses[0]!.element, 1)
+  assert.equal(stresses[0]!.kind, 'hex8')
+  assert.equal(stresses[0]!.maxVonMises, 3e6, 'maxVonMises = 积分点与重心的最大值')
+  assert.equal(stresses[0]!.points.length, 2)
+  assert.deepEqual([...stresses[0]!.points[1]!.sigma], [3e6, 0, 0, 0, 0, 0])
+})
+
+test('求解：tet4 调用 addTet4（4 结点、E / ν / density 逐位）', async () => {
+  const { module, models } = makeFakeModule({
+    solidStressResult: [
+      {
+        element: 1,
+        kind: 'tet4',
+        points: [{ xi: 0.25, eta: 0.25, zeta: 0.25, sigma: [1e6, 0, 0, 0, 0, 0], vonMises: 1e6 }],
+        centroid: { xi: 0, eta: 0, zeta: 0, sigma: [1e6, 0, 0, 0, 0, 0], vonMises: 1e6 },
+      },
+    ],
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(tet4Model()).then(toLegacyResult)
+  const model = models[0]!
+  assert.equal(model.tet4s.length, 1, 'tet4 必须走 addTet4')
+  assert.equal(model.hex8s.length, 0)
+  assert.deepEqual(model.tet4s[0]!.nodes, [1, 2, 3, 4])
+  assert.equal(model.tet4s[0]!.density, 7850)
+  assert.equal(result.cases['恒载']?.solidStresses?.[0]?.kind, 'tet4')
+})
+
+test('求解：有实体单元但 wasm 缺 addHex8 / addTet4 → 显式提示升级', async () => {
+  const { module } = makeFakeModule({ withSolidElements: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(hex8Model()).then(toLegacyResult),
+    /没有\s*`addHex8`\s*入口[\s\S]*升级/,
+  )
+  await assert.rejects(
+    () => solver.solve(tet4Model()).then(toLegacyResult),
+    /没有\s*`addTet4`\s*入口[\s\S]*升级/,
+  )
+})
+
+test('求解：有实体单元但 wasm 缺 solidStresses → 显式提示升级（不静默不给应力）', async () => {
+  const { module } = makeFakeModule({ withSolidStresses: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(hex8Model()).then(toLegacyResult),
+    /没有\s*`solidStresses`\s*入口[\s\S]*升级/,
+  )
+})
+
+test('求解：solidStresses 结果缺单元 / 重复 / 类型不符 → 显式失败', async () => {
+  const { module: missing } = makeFakeModule({ solidStressResult: [] })
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => missing as never }).solve(hex8Model()),
+    /没有返回实体单元 1[\s\S]*覆盖模型的全部实体单元/,
+  )
+
+  const duplicate = [...fakeHexStress(), ...fakeHexStress()]
+  const { module: dup } = makeFakeModule({ solidStressResult: duplicate })
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => dup as never }).solve(hex8Model()),
+    /重复返回单元 1/,
+  )
+
+  const wrongKind = [
+    {
+      element: 1,
+      kind: 'tet4',
+      points: [{ xi: 0, eta: 0, zeta: 0, sigma: [0, 0, 0, 0, 0, 0], vonMises: 0 }],
+      centroid: { xi: 0, eta: 0, zeta: 0, sigma: [0, 0, 0, 0, 0, 0], vonMises: 0 },
+    },
+  ]
+  const { module: wrong } = makeFakeModule({ solidStressResult: wrongKind })
+  await assert.rejects(
+    () => new FemrsSolver({ load: () => wrong as never }).solve(hex8Model()),
+    /标成 tet4[\s\S]*模型里它是 hex8/,
+  )
+})
+
+test('求解：实体 + 非线性静力 → IR 校验显式拒绝（点名 P5.2 / 不静默降级）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model = mutable(hex8Model())
+  model.cases = [
+    {
+      name: '非线性',
+      type: 'nonlinear-static',
+      spec: { type: 'nonlinear-static' },
+    } as never,
+  ]
+  await assert.rejects(
+    () => solver.solve(model).then(toLegacyResult),
+    /solid-element-analysis-unsupported[\s\S]*P5\.2|solid-element-analysis-unsupported[\s\S]*线性静力与模态/,
+  )
+})
+
+test('求解：实体 + 分布荷载 / 实体结点转动荷载 → IR 校验显式拒绝', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const hexForLoad = hex8Model()
+  const withElementLoad: AnalysisModel = {
+    ...hexForLoad,
+    cases: [
+      {
+        ...hexForLoad.cases![0]!,
+        elementLoads: [{ element: 1, components: [0, 0, -1000] }],
+      } as never,
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(withElementLoad).then(toLegacyResult),
+    /solid-element-load-unsupported[\s\S]*结点力/,
+  )
+
+  // 只有实体单元的结点上加转动分量（dof >= 3）。
+  const hexForMoment = hex8Model()
+  const withMoment: AnalysisModel = {
+    ...hexForMoment,
+    cases: [
+      {
+        ...hexForMoment.cases![0]!,
+        forces: [{ node: 7, dof: 4, value: 1000 }],
+      } as never,
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(withMoment).then(toLegacyResult),
+    /solid-rotational-load-unsupported[\s\S]*平动/,
+  )
+})
+
+test('求解：实体 E / ν 非法 → 显式失败（不让 NaN / 退化刚度进内核）', async () => {
+  const { module } = makeFakeModule({ solidStressResult: fakeHexStress() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(hex8Model({ E: 0, nu: 0.3, density: 0 })).then(toLegacyResult),
+    /弹性模量 E=0 非法/,
+  )
+  await assert.rejects(
+    () => solver.solve(hex8Model({ E: 200e9, nu: 0.5, density: 0 })).then(toLegacyResult),
+    /泊松比 nu=0\.5 非法/,
+  )
+})
+
+test('求解：没有实体单元时不调用 solidStresses、结果不带该键', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(beamAlongX()).then(toLegacyResult)
+  assert.equal(models[0]!.solidStressCalls.length, 0)
+  assert.equal('solidStresses' in (result.cases['恒载'] ?? {}), false)
 })

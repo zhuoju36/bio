@@ -330,6 +330,121 @@ export function isQuadSurfaceElementType(type: string): boolean {
 }
 
 /**
+ * femrs **P5.1 六面体实体单元 `hex8`**（8 结点三线性，2×2×2 Gauss）的能力声明。
+ *
+ * 内核入口 `addHex8(id, nodes[8], e, nu, density)`（`femrs/crates/fem-wasm/src/lib.rs`，
+ * 映射到 `Hex8::new(id, nodes, e, nu).with_density(density)`）。因此：
+ *  - `nodeCount = 8`：结点顺序**即内核结点顺序**（见 {@link HEX8_NODE_ORDER}）；
+ *  - `requiredProps = ['E', 'nu']`：三维弹性矩阵 `D(E, ν)` 与 `G = E/(2(1+ν))`
+ *    都只由这两项决定（3D 实体没有厚度、截面等参数）；
+ *  - `density` **故意不进 `requiredProps`**：它只影响自重与集中质量，缺省时
+ *    适配层给内核传 0（= 无质量）；"需要质量却缺密度"由派生层显式拒绝
+ *    （见 `derive.ts` 的 `assertSolidMassMaterials`），不在类型声明里重复裁决；
+ *  - `loadComponents = 0` / `supportedLoadComponents = []`：内核 `Hex8` **没有**
+ *    任何分布荷载入口（没有面压力、没有温度、没有初应变）。声明成 0 个分量让
+ *    IR 校验在"给实体挂单元荷载"时立刻失败，而不是静默丢掉。
+ *
+ * ## 能力边界（ADR-0030 / P5.1）
+ *
+ * | 能力 | hex8 | 处理 |
+ * |---|---|---|
+ * | 线性静力 `solveStatic` | ✅ | 每结点 3 个平动自由度；6 DOF 模型里转动分量零刚度自动约束 |
+ * | 模态 `solveModal` | ✅ | 质量来自材料密度（集中质量 `ρV/8`/结点） |
+ * | 自重 `solveStaticWithGravity` | ✅ | `density > 0`，`ρVg` 均分结点 |
+ * | 应力恢复 `solidStresses(disp)` | ✅ | 8 个 Gauss 点 + 重心，Pa，拉为正 |
+ * | 结点平动荷载 | ✅ | 由派生层折算成 IR `forces` |
+ * | 结点转动分量 | ❌ | 实体结点无转动刚度，有荷载时内核 `INVALID_MODEL`；派生层 fail-closed |
+ * | 线 / 面荷载指向体块 | ❌ | 无分布荷载入口（P5.2 面压力）；派生 / IR 校验 fail-closed |
+ * | 温度 / 初应变 | ❌ | 内核 trait 默认实现 `NOT_IMPLEMENTED`（P5.2） |
+ * | 几何非线性 | ❌ | 本单元是**线性**单元；`hex8_tl` 归 P5.2 |
+ * | 材料非线性 | ❌ | `Hex8J2` 归 P5b |
+ * | 非线性静力 / 弧长 / 屈曲 / P-Δ / 时程 / 施工阶段 | ❌ | 入口显式 `NOT_IMPLEMENTED`（P5.2） |
+ *
+ * ## 实体-框架共结点 = 铰接（不是刚接）
+ *
+ * 实体结点没有转动自由度。6 自由度模型里，未连接框架/壳的实体结点，
+ * 其 `rx/ry/rz` 由内核按 P4.1 规则**隐式固定**并列入 `autoConstrained`；
+ * 一旦该结点同时连接框架，框架提供转动刚度 ⇒ 不自动约束 ⇒ 二者**铰接**
+ * （实体不传递弯矩）。刚接需要刚性连接 / MPC，归 P5.2——
+ * 用共结点近似刚接会少传弯矩，且没有任何提示。
+ */
+export const HEX8_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'hex8',
+  nodeCount: 8,
+  // 内核没有分布荷载 / 面压力入口：0 个分量让 IR 校验机械拒绝。
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'nu'],
+  description:
+    '8 结点六面体实体（三线性等参，2×2×2 Gauss，每结点 3 平动自由度；' +
+    '线性静力 / 模态；应力恢复 solidStresses；无分布荷载 / 温度 / 几何非线性）',
+}
+
+/**
+ * femrs **P5.1 四面体实体单元 `tet4`**（4 结点常应变，1 点积分）的能力声明。
+ *
+ * 内核入口 `addTet4(id, nodes[4], e, nu, density)`（映射到
+ * `Tet4::new(id, nodes, e, nu).with_density(density)`）：
+ *  - `nodeCount = 4`：结点顺序**即内核结点顺序**（见 {@link TET4_NODE_ORDER}）；
+ *  - `requiredProps = ['E', 'nu']` / `density` 的处理与 {@link HEX8_ELEMENT_TYPE} 完全相同；
+ *  - `loadComponents = 0` / `supportedLoadComponents = []`：实体没有分布荷载入口。
+ *
+ * ## 能力边界（ADR-0030 / P5.1）
+ *
+ * 与 hex8 相同的支持范围（线性静力 / 模态 / 自重 / 应力恢复；结点平动荷载），
+ * 相同的拒绝范围（转动分量 / 线面荷载 / 温度 / 应变 / 全部非线性与动力路径）。
+ * 差别只在**离散精度**：tet4 是**常应变**单元（1 点积分），弯曲问题需要足够
+ * 密的网格；它没有沙漏模式（不是减缩积分），但同样**不是**不可压缩单元——
+ * ν → 0.5 时体积自锁，P5.1 不做说明之外的修正。
+ */
+export const TET4_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'tet4',
+  nodeCount: 4,
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'nu'],
+  description:
+    '4 结点四面体实体（常应变，1 点积分，每结点 3 平动自由度；' +
+    '线性静力 / 模态；应力恢复 solidStresses；无分布荷载 / 温度 / 几何非线性）',
+}
+
+/**
+ * 是否是 P5.1 的**实体单元**（`hex8` / `tet4`）。
+ *
+ * 派生 / IR 校验 / 适配层 / 文档校验都读这一份判断：实体与面 / 框架的
+ * 能力边界完全不同（无分布荷载、无温度、无转动自由度、只允许线性 / 模态），
+ * 各处各写一份 `type === 'hex8' || type === 'tet4'` 必然漂移，而漂移的后果是
+ * "某条路径静默按面单元算"。
+ */
+export function isSolidElementType(type: string): boolean {
+  return type === HEX8_ELEMENT_TYPE.id || type === TET4_ELEMENT_TYPE.id
+}
+
+/**
+ * hex8 的结点顺序（**即内核 `HEX_SIGNS` 的参数坐标顺序**，ADR-0030 D2）。
+ *
+ * 结点 1–4 是**底面**、5–8 是**顶面**，顶面与底面同名结点沿厚度方向一一对应。
+ * 顺序必须让 `(p2−p1)×(p3−p1)·(p4−p1) > 0`（右手坐标系的 Jacobian 为正）；
+ * 反过来会得到负体积，文档校验报 `member-vertices-degenerate`。
+ *
+ * ```text
+ *   底面（ζ = −1）：1(−,−) 2(+,−) 3(+,+) 4(−,+)
+ *   顶面（ζ = +1）：5(−,−) 6(+,−) 7(+,+) 8(−,+)
+ * ```
+ */
+export const HEX8_NODE_ORDER =
+  '底面 1-2-3-4 自外法向看逆时针，顶面 5-6-7-8 与底面同名结点沿厚度方向一一对应'
+
+/**
+ * tet4 的结点顺序（**即内核 `Tet4` 的约定**，ADR-0030 D2）。
+ *
+ * 基面 1-2-3 自顶点 4 看逆时针（基面外法向背离顶点），顶点 4 与基面构成右手
+ * 四面体（体积为正）。反过来会得到负体积，文档校验报 `member-vertices-degenerate`。
+ */
+export const TET4_NODE_ORDER =
+  '基面 1-2-3 自顶点 4 看逆时针（基面外法向背离顶点 4），顶点 4 与基面构成右手四面体'
+
+/**
  * 单元类型的**温度分量能力**（均匀升温 / 温度梯度）。
  *
  * 返回 `undefined` = 该类型没有温度状态量（内核 `set_temperature` 默认实现

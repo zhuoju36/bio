@@ -189,6 +189,45 @@ export interface LocalEndForcesOmission {
   readonly sourceCases: readonly string[]
 }
 
+/**
+ * 实体单元（hex8 / tet4）的一个**应力点**（ADR-0030 D7）。
+ *
+ * 分量顺序与内核一致：`[σxx, σyy, σzz, τxy, τyz, τzx]`，Pa，**拉为正**。
+ * `xi/eta/zeta` 是单元参数坐标（hex8 ∈ [-1,1]；tet4 取体积重心
+ * `(0.25, 0.25, 0.25)`）。
+ */
+export interface SolidStressPoint {
+  readonly xi: number
+  readonly eta: number
+  readonly zeta: number
+  readonly sigma: readonly [number, number, number, number, number, number]
+  /** von Mises 等效应力（Pa）。 */
+  readonly vonMises: number
+}
+
+/**
+ * 一个实体单元的应力恢复结果。
+ *
+ * - `hex8`：`points` = 8 个 2×2×2 Gauss 点（与刚度积分同一套点与顺序）；
+ * - `tet4`：`points` = 1 个常应变点；
+ * - `centroid`：参数原点处的代表值（hex8 是中心插值；tet4 与积分点相同）。
+ *
+ * `maxVonMises` 是**全部积分点与重心**里的最大值，供 UI 表格 / 云图摘要直接消费；
+ * 分量明细在 `points` / `centroid` 里，不在适配层做结点平均或等值面（P5.2）。
+ */
+export interface ElementSolidStress {
+  /** 单元编号（与模型 `elements[].id` 一致）。 */
+  readonly element: number
+  /** 单元类型（与模型 `elements[].type` 一致：`hex8` / `tet4`）。 */
+  readonly kind: 'hex8' | 'tet4'
+  /** 全部积分点与重心中的最大 von Mises（Pa）。 */
+  readonly maxVonMises: number
+  /** 积分点应力（hex8：8 个；tet4：1 个）。 */
+  readonly points: readonly SolidStressPoint[]
+  /** 参数原点处的代表应力。 */
+  readonly centroid: SolidStressPoint
+}
+
 /** 单个工况或组合的求解结果。 */
 export interface CaseResult {
   /** 全局位移。 */
@@ -319,6 +358,24 @@ export interface CaseResult {
    * 非空时写这个字段，避免给既有 shell/frame 结果平白增加一个键。
    */
   readonly autoConstrained?: readonly number[]
+  /**
+   * **实体单元应力恢复**（hex8 / tet4；ADR-0030 D7）。
+   *
+   * 逐单元给出积分点 + 参数原点（重心）的分量 `[σxx,σyy,σzz,τxy,τyz,τzx]`
+   * （Pa，拉为正）与 von Mises；`maxVonMises` 是全部点的最大值。
+   *
+   * ## 出现范围
+   *
+   * - 只在**线性静力**结果的工况里出现（内核 `solidStresses(disp)` 由位移恢复）；
+   * - 模型里没有实体单元时**缺省**（不给既有模型平白增加一个空键、干扰逐位回归）；
+   * - 模态 / 屈曲 / 时程 / 反应谱 / 非线性 / P-Δ / 弧长等路径**不输出**该字段：
+   *   模态振型不是位移状态，非线性路径的实体单元本来就会被拒绝（P5.1）。
+   * - 组合结果**不叠加应力**（`CaseResult` 的组合只叠加位移 / 反力 / 端力）：
+   *   缺省 = 没有该结果，不是"应力为零"。需要组合应力时请按来源工况分别取。
+   *
+   * **缺省 = 求解器没有导出该字段**（旧内核产物 / 替身模块），不是"应力为零"。
+   */
+  readonly solidStresses?: readonly ElementSolidStress[]
 }
 
 /* ─────────────────── 统一端力入口（局部元组解释） ─────────────────── */

@@ -13,6 +13,7 @@ import {
   SHELL4_ELEMENT_TYPE,
   isPlateMembraneElementType,
   isShellElementType,
+  isSolidElementType,
   temperatureCapabilityOf,
 } from './element-types.ts'
 import {
@@ -404,6 +405,47 @@ export function validateAnalysisModel(
     checkNonlinearReleases(model.elements, add, corotationalPath)
   }
 
+  // ── 实体单元（hex8 / tet4）：结点与荷载能力边界 ─────────────────
+  // 实体结点**只有 3 个平动自由度**（6 DOF 模型里 rx/ry/rz 由内核零刚度自动约束），
+  // 因此：
+  //  - 落在"只被实体单元引用"的结点上的转动荷载无传力路径（内核 INVALID_MODEL）；
+  //  - 强制位移 / 温度 / 初应变 / 分布荷载都没有实体实现（P5.2）。
+  // 派生层已经按文档字段 fail-closed，但 IR 是求解器的权威输入、可以手写，
+  // 所以这里按运行时数据再判一次。纯实体结点的判断用"没有任何非实体单元引用"，
+  // 与框架共结点时框架提供转动刚度 ⇒ 该结点上的转动荷载是合法的。
+  const nodeHasNonSolidElement = new Set<number>()
+  const solidNodeIds = new Set<number>()
+  for (const element of model.elements) {
+    for (const node of element.nodes) {
+      if (isSolidElementType(element.type)) solidNodeIds.add(node)
+      else nodeHasNonSolidElement.add(node)
+    }
+  }
+  const solidOnlyNodes = new Set(
+    [...solidNodeIds].filter((node) => !nodeHasNonSolidElement.has(node)),
+  )
+  const solidElementIds = new Set(
+    model.elements.filter((element) => isSolidElementType(element.type)).map((element) => element.id),
+  )
+  // 实体 + 结点局部坐标轴互斥：自动约束按全局分量判定，局部轴会改变自由度基
+  // （内核在装配阶段直接拒绝）。这里先给 IR 级 error，用户不必等求解；
+  // 判据与内核一致：只要有实体单元、且任一约束带 axes 就冲突。
+  if (solidElementIds.size > 0) {
+    for (const restraint of model.restraints ?? []) {
+      if (restraint.axes === undefined) continue
+      add(
+        'solid-restraint-axes-unsupported',
+        `结点 ${restraint.node} 的支座带局部坐标轴（axes），但模型里有实体单元（hex8 / tet4）：` +
+          '实体结点没有转动自由度，其 rx/ry/rz 靠内核"零刚度自动约束"隐式固定，' +
+          '而自动约束按**全局分量**判定；结点局部轴会改变自由度基，两者互斥。' +
+          '请删除该支座的 axes（把斜向约束分解到全局分量），或把该结点改用框架 / 壳承接；' +
+          '斜向方向约束归 P5.2。',
+        restraint.node,
+      )
+    }
+  }
+
+
   // ── 约束 ────────────────────────────────────────────────────────
   // 弹簧与沉降的**取值**必须在这里查，不能只依赖文档层：
   //  - 弹簧向量长度不对 / 含 NaN / 负刚度会让刚度矩阵静默错位或非正定；
@@ -603,6 +645,10 @@ export function validateAnalysisModel(
       }
       const element = model.elements.find((e) => e.id === elementLoad.element)
       const spec = element ? types?.get(element.type) : undefined
+      // 实体单元没有分布荷载入口：由 `checkSolidCase` 统一报
+      // `solid-element-load-unsupported`（含"改用什么"），不在分量个数层面
+      // 报一条"应为 0 个"的机械消息。
+      if (element !== undefined && isSolidElementType(element.type)) continue
       if (spec && elementLoad.components.length !== spec.loadComponents) {
         add(
           'element-load-components',
@@ -628,6 +674,7 @@ export function validateAnalysisModel(
     checkPDeltaLoadCase(loadCase, declaredType, add)
     checkGravityElements(loadCase, elementIds, add)
     checkPlateMembranePath(model, loadCase, declaredType, add)
+    checkSolidCase(loadCase, elementById, solidElementIds, solidOnlyNodes, add)
     // ── 时程结果的内存预算（逐工况）────────────────────────────────
     // 放在荷载校验之后单独算：它同时依赖积分步数（该工况的 spec）、结点数与 dofs。
     checkTimeHistoryMemory(model, declaredType, analysisOptionsByCase.get(loadCase.name), dofs, add)
@@ -2335,7 +2382,9 @@ function checkTemperatureLoads(
           '请在 linear 分析中施加温度（板 / 墙会派生线性 shell4），或从该工况删除温度荷载。',
         elementId,
       )
-    } else if (temperatureCapability === undefined) {
+    } else if (temperatureCapability === undefined && !isSolidElementType(element.type)) {
+      // 实体单元的温度荷载由 `checkSolidCase` 单独报（文案要讲清 P5.2 与替代方案），
+      // 这里跳过通用消息，避免同一件事报两条。
       add(
         'temperature-element-unsupported',
         `${label} 的单元 ${elementId}（${element.type}）没有温度状态量：` +
@@ -2542,7 +2591,11 @@ function checkInitialStrainLoads(
 
     const element = elementById.get(elementId)
     if (element === undefined) return
-    if (!(INITIAL_STRAIN_ELEMENT_TYPES as readonly string[]).includes(element.type)) {
+    if (
+      !(INITIAL_STRAIN_ELEMENT_TYPES as readonly string[]).includes(element.type) &&
+      // 实体单元的初应变由 `checkSolidCase` 单独报（含 P5.2 替代方案），避免重复。
+      !isSolidElementType(element.type)
+    ) {
       add(
         'initial-strain-element-unsupported',
         `${label} 的单元 ${elementId}（${element.type}）没有初始应变入口：` +
@@ -3373,4 +3426,110 @@ function checkPlateMembranePath(
       '物理错误的结果。请改用 linear-static / modal 分析，或把这些面的行为改回 shell。',
     loadCase.name,
   )
+}
+
+/**
+ * 实体单元（hex8 / tet4）的**分析路径与荷载能力边界**（ADR-0030 D5 / D6）。
+ *
+ * P5.1 的实体单元只有线弹性刚度：没有面压力 / 体荷载 / 温度 / 初应变入口，
+ * 没有几何非线性（`hex8_tl` 归 P5.2）、没有材料非线性（`Hex8J2` 归 P5b）。
+ * 六条分析路径（非线性静力 / 弧长 / 屈曲 / P-Δ / 时程 / 施工阶段）的内核入口
+ * 对实体一律 `NOT_IMPLEMENTED`——IR 校验先给出点名单元与替代方案的 error，
+ * 而不是把一条内核通用错误留给用户。
+ *
+ * ## 结点转动分量
+ *
+ * 实体结点没有转动自由度：6 DOF 模型里未连接框架 / 壳的实体结点，其
+ * `rx/ry/rz` 会被内核零刚度自动约束隐式固定；在这些分量上加荷载没有传力路径
+ * （内核 `INVALID_MODEL`）。判据是"该结点**只**被实体单元引用"：
+ * 与框架共结点时框架提供转动刚度，该结点上的转动荷载是合法的（铰接节点）。
+ */
+function checkSolidCase(
+  loadCase: AnalysisCase,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  solidElementIds: ReadonlySet<number>,
+  solidOnlyNodes: ReadonlySet<number>,
+  add: AddIssue,
+): void {
+  if (solidElementIds.size === 0) return
+  const label = `工况「${loadCase.name}」`
+
+  if (loadCase.type !== 'linear-static' && loadCase.type !== 'modal') {
+    add(
+      'solid-element-analysis-unsupported',
+      `${label} 的分析类型是 ${String(loadCase.type)}，但模型里有实体单元（hex8 / tet4）：` +
+        'P5.1 的实体单元只支持**线性静力与模态**。' +
+        '非线性 / 弧长 / 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径' +
+        '（几何非线性 hex8_tl、材料非线性 Hex8J2 归 P5.2 / P5b）。' +
+        '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+        '请改用 linear-static / modal，或把实体单元从该分析路径中移除。',
+      loadCase.name,
+    )
+  }
+
+  for (const elementLoad of loadCase.elementLoads ?? []) {
+    if (!solidElementIds.has(elementLoad.element)) continue
+    const type = elementById.get(elementLoad.element)?.type ?? 'solid'
+    add(
+      'solid-element-load-unsupported',
+      `${label} 给实体单元 ${elementLoad.element}（${type}）加了分布荷载 ` +
+        `[${elementLoad.components.join(', ')}]：实体单元没有分布荷载入口（面压力 / 体荷载归 P5.2）。` +
+        '静默丢掉这条荷载会让结果偏小且不报错。' +
+        '请把该荷载折算成结点力（forces，平动分量），或改用自重（材料密度 + gravity）。',
+      elementLoad.element,
+    )
+  }
+
+  for (const temperature of loadCase.temperatureLoads ?? []) {
+    if (!solidElementIds.has(temperature.element)) continue
+    const type = elementById.get(temperature.element)?.type ?? 'solid'
+    add(
+      'solid-temperature-unsupported',
+      `${label} 给实体单元 ${temperature.element}（${type}）加了温度荷载：` +
+        'P5.1 的 hex8 / tet4 没有温度状态量（内核 setElementTemperature 走 trait 默认实现、' +
+        '报 NOT_IMPLEMENTED）。温度是约束应变，不能折算成等效外荷载；' +
+        '请删除该条荷载（温度归 P5.2），或把该构件改用 shell4（板 / 墙的温度已接通）。',
+      temperature.element,
+    )
+  }
+
+  for (const strain of loadCase.initialStrainLoads ?? []) {
+    if (!solidElementIds.has(strain.element)) continue
+    const type = elementById.get(strain.element)?.type ?? 'solid'
+    add(
+      'solid-initial-strain-unsupported',
+      `${label} 给实体单元 ${strain.element}（${type}）加了初始应变：` +
+        '内核 setElementInitialStrain 只对 frame2d / frame3d / truss / cable 实现，' +
+        '实体单元走默认实现、报 NOT_IMPLEMENTED（初应变归 P5.2）。' +
+        '请删除该条荷载，或改施加结点力。',
+      strain.element,
+    )
+  }
+
+  for (const entry of loadCase.prescribedDisplacements ?? []) {
+    if (!solidOnlyNodes.has(entry.node)) continue
+    if (!entry.values.some((value) => value !== 0)) continue
+    add(
+      'solid-prescribed-displacement-unsupported',
+      `${label} 在结点 ${entry.node} 上指定了强制位移：该结点只被实体单元引用，` +
+        'P5.1 不支持对实体施加指定位移（强制位移的转动分量没有自由度，平动分量又会' +
+        '与实体结点的自动约束语义冲突）。请改用支座（restraints）约束该结点，' +
+        '或把荷载折算成结点力；指定位移归 P5.2。',
+      entry.node,
+    )
+  }
+
+  for (const force of loadCase.forces ?? []) {
+    if (!solidOnlyNodes.has(force.node)) continue
+    if (force.dof < 3 || force.value === 0) continue
+    add(
+      'solid-rotational-load-unsupported',
+      `${label} 在结点 ${force.node} 的自由度 ${force.dof}（转动分量）上施加了 ` +
+        `${String(force.value)}：该结点只被实体单元引用，实体结点没有转动自由度，` +
+        '这一分量会被内核零刚度自动约束隐式固定、荷载没有传力路径（内核报 INVALID_MODEL）。' +
+        '请改成平动结点力；若确实需要传递弯矩，那是实体-框架**刚接**，' +
+        '需要刚性连接 / MPC（P5.2），不能用共结点近似。',
+      force.node,
+    )
+  }
 }
