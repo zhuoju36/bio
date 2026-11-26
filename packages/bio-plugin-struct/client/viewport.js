@@ -224,6 +224,24 @@ let activeViewportCommands = null
 /** 工作平面变化监听（模块级，跨视口实例存活）。 */
 const workplaneListeners = new Set()
 
+/**
+ * 生成一次用户动作的批量历史键（`historyGroup`）。
+ *
+ * 服务端编辑端点只有**单实体**入口：多选删除 / 批量释放支座在网络上仍是 N 个
+ * 请求。带上同一个键，服务端把它们合并成**一步**历史（撤销一次回到整批动作
+ * 之前），而不是"撤一次少一个"。随机源不可用时退回时间戳 + 随机数——键只需
+ * 在一次动作内唯一。
+ *
+ * @returns {string}
+ */
+function newHistoryGroup() {
+  const cryptoObject = globalThis.crypto
+  if (cryptoObject && typeof cryptoObject.randomUUID === 'function') {
+    return cryptoObject.randomUUID()
+  }
+  return `h-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 /** 通知所有监听者；单个监听抛错不能打断其它监听，也不能打断视口自身的重建。 */
 function notifyWorkplaneChange() {
   for (const listener of [...workplaneListeners]) {
@@ -4535,10 +4553,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *  2. 无引用 → 直接删（不弹框）；有引用 → 弹**一个**确认框（批量时汇总）；
      *  3. 取消 → 一个写请求都不发；确认 → 逐根 `cascade: true`。
      *
-     * ## 为什么确认后仍然逐根删
+     * ## 为什么确认后仍然逐根删、但撤销只有一步
      *
-     * 服务端编辑端点只有单根删除入口。逐根 = 每根一个撤销步（界面在文案里如实
-     * 写"逐根一次撤销，未合并"，不假装一次可撤）；单根时就是一次撤销。
+     * 服务端编辑端点只有单根删除入口，所以网络上是 N 个请求；但每个请求都带
+     * 同一个 `historyGroup`，服务端把它们合并成**一步**历史——Ctrl+Z 一次回到
+     * 删除整批之前。界面文案也据此改写（不再说"逐根一次撤销"）。
      *
      * 失败不中断：已删掉的保留，失败项逐条列出（id + 原因）。读引用失败则整体
      * **不做任何写入**——不知道会级联删什么时，宁可让用户重试，也不能猜着删。
@@ -4551,6 +4570,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return false
       }
       if (reportLocked('delete')) return false
+      // 多选 = 一次用户动作：N 个删除请求共用一个历史键，服务端记一步。
+      const historyGroup = newHistoryGroup()
+      const batchHistory =
+        wanted.length > 1
+          ? {
+              historyGroup,
+              historyLabel: t('struct.viewport.history-delete-many', {
+                count: wanted.length,
+                kind: deleteKindLabel(shell),
+              }),
+            }
+          : {}
       deletingObjects = true
       try {
         // 板/墙删除后 Link 端点可能失去唯一的宿主（悬空）：先记下当前清单，
@@ -4583,10 +4614,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           },
           confirm: (plan) => confirmDeleteWithReferences(plan, { shell }),
           remove: async (id, { cascade }) => {
-            const result = await postDraw(
-              '/api/struct/members',
-              cascade ? { action: 'remove', id, cascade: true } : { action: 'remove', id },
-            )
+            const result = await postDraw('/api/struct/members', {
+              action: 'remove',
+              id,
+              ...(cascade ? { cascade: true } : {}),
+              ...batchHistory,
+            })
             return {
               ok: result.ok,
               cascaded: result.payload?.cascaded ?? null,
@@ -4682,12 +4715,26 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         return
       }
       if (reportLocked('delete')) return
+      // 多选释放 = 一次用户动作：所有请求共用一个历史键（撤销一次全部恢复）。
+      const batchHistory =
+        wanted.length > 1
+          ? {
+              historyGroup: newHistoryGroup(),
+              historyLabel: t('struct.viewport.history-release-many', {
+                count: wanted.length,
+              }),
+            }
+          : {}
       deletingObjects = true
       const failed = []
       let removed = 0
       try {
         for (const id of wanted) {
-          const result = await postDraw('/api/struct/restraints', { action: 'remove', id })
+          const result = await postDraw('/api/struct/restraints', {
+            action: 'remove',
+            id,
+            ...batchHistory,
+          })
           if (result.ok) removed += 1
           else failed.push(`#${id}（${issueTextOf(result.payload)}）`)
         }

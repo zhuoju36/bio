@@ -60,6 +60,13 @@ export const PLATFORM_MESSAGES = {
     'status.editOnly': '只能编辑',
     'status.warnings': '警告',
     'status.modelLocked': '模型已锁定 · 编辑已停用（模型页 → 解锁）',
+    // 撤销 / 重做（宿主快捷键与功能区共用：标签来自服务端历史步）
+    'status.undo': '撤销',
+    'status.redo': '重做',
+    'status.undo.done': '已撤销：{label}',
+    'status.redo.done': '已重做：{label}',
+    'status.undoFailed': '撤销失败：{message}',
+    'status.redoFailed': '重做失败：{message}',
 
     // ── 三栏标题（SLOT_LABELS） ────────────────────────────────────────
     'panel.left': '左栏',
@@ -118,6 +125,12 @@ export const PLATFORM_MESSAGES = {
     'status.editOnly': 'Edit only', // needs-review
     'status.warnings': 'Warnings', // needs-review
     'status.modelLocked': 'Model locked · editing disabled (Model tab → Unlock)', // needs-review
+    'status.undo': 'Undo', // needs-review
+    'status.redo': 'Redo', // needs-review
+    'status.undo.done': 'Undone: {label}', // needs-review
+    'status.redo.done': 'Redone: {label}', // needs-review
+    'status.undoFailed': 'Undo failed: {message}', // needs-review
+    'status.redoFailed': 'Redo failed: {message}', // needs-review
 
     // 三栏标题
     'panel.left': 'Left panel', // needs-review

@@ -435,43 +435,75 @@ async function assemble() {
       publishStatus()
     })
 
-    // ── Ctrl+Z：撤销"用生成结果替换当前模型"这一步 ──────────────────
+    // ── Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：撤销 / 重做 ──────────────────
     //
-    // 生成对话框承诺了 Ctrl+Z。工作台 `open()` 是换文档（命令栈从零开始），
-    // 所以撤销由服务端以**文档级单步撤销**实现（边界见 src/struct-undo.ts）：
-    // 撤销成功后桥接层会广播 `bio:document-replaced`，视口与面板一起回退。
+    // 历史是**服务端权威**的（快照式双栈，见 src/struct-undo.ts）：宿主只发
+    // 一次 POST /api/struct/undo|redo，成功后桥接层 `reload()` 快照并广播
+    // `bio:document-replaced`，面板、视口、结果状态一起回到那一步。
     //
-    // 只在焦点不在输入控件时接管：生成对话框里的 Ctrl+Z 必须留给输入框
+    // 快捷键矩阵（与常见编辑器一致）：
+    //  - Ctrl+Z / Cmd+Z：撤销；
+    //  - Ctrl+Y / Cmd+Y：重做；
+    //  - Ctrl+Shift+Z / Cmd+Shift+Z：重做（mac / Linux 习惯）。
+    //
+    // 只在焦点不在输入控件时接管：对话框里的 Ctrl+Z 必须留给输入框
     // （用户想撤的是刚改的跨度，不是整份模型）。
-    window.addEventListener('keydown', (event) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-      if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'z') return
-      const target = event.target
-      if (target instanceof HTMLElement) {
-        const tag = target.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
-          return
-        }
-      }
-      if (typeof structWorkbench.undo !== 'function') return
-      event.preventDefault()
+    const isEditableTarget = (target) => {
+      if (!(target instanceof HTMLElement)) return false
+      const tag = target.tagName
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+    }
+    /**
+     * 执行一次历史命令（快捷键与功能区走同一条路径，避免两套提示文案）。
+     *
+     * 锁定期间不发请求：锁是客户端会话态，服务端不知道；给一句可读原因
+     * （含解锁路径），与服务端 `model-locked` 拒绝的文案同一口径。
+     */
+    const runHistory = (direction) => {
+      const method = direction === 'undo' ? 'undo' : 'redo'
+      if (typeof structWorkbench[method] !== 'function') return
       if (modelLocked) {
-        // 锁定期间撤销也是改文档：不发请求，给一句可读原因（含解锁路径）。
         api.notify(t('status.modelLocked'), 'info')
         return
       }
-      structWorkbench.undo().then(
+      structWorkbench[method]().then(
         (result) => {
           if (result?.ok === true) {
-            const count = typeof result.members === 'number' ? `（${result.members} 个构件）` : ''
-            api.notify(`已撤销：回到生成前的模型${count}`, 'info')
+            const fallback = direction === 'undo' ? t('status.undo') : t('status.redo')
+            const label =
+              typeof result.label === 'string' && result.label.trim() !== ''
+                ? result.label.trim()
+                : fallback
+            api.notify(
+              direction === 'undo'
+                ? t('status.undo.done', { label })
+                : t('status.redo.done', { label }),
+              'info',
+            )
           } else if (typeof result?.error?.message === 'string' && result.error.message !== '') {
-            // "没有可撤销的操作"等也要让用户看见：不响应与失败是两件事。
+            // "没有可撤销的操作" / 锁定等也要让用户看见：不响应与失败是两件事。
             api.notify(result.error.message, 'info')
           }
         },
-        (error) => api.notify(`撤销失败：${error.message}`, 'error'),
+        (error) =>
+          api.notify(
+            t(direction === 'undo' ? 'status.undoFailed' : 'status.redoFailed', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
+            'error',
+          ),
       )
+    }
+    window.addEventListener('keydown', (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (typeof event.key !== 'string') return
+      const key = event.key.toLowerCase()
+      const isUndo = key === 'z' && !event.shiftKey
+      const isRedo = (key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)
+      if (!isUndo && !isRedo) return
+      if (isEditableTarget(event.target)) return
+      event.preventDefault()
+      runHistory(isUndo ? 'undo' : 'redo')
     })
 
     // ── 状态栏：工作台摘要 + 「● 未保存」 ────────────────────────────
@@ -631,11 +663,15 @@ async function assemble() {
         cleanSignature = signature
       }
       opener.reportStatus()
-      shell.ribbon.refresh()
+      // **延后一拍**再刷新功能区：同一事件还有工作台插件的订阅者，它在
+      // `store.refresh()` 里更新 `state.history` 等判定字段；宿主的回调注册得
+      // 更早、先执行，此时直接 refresh 会让 enabled() 读到上一帧状态（撤销 /
+      // 重做按钮亮不亮要等下一次事件才对）。微任务在所有同步订阅者之后运行。
+      queueMicrotask(() => shell.ribbon.refresh())
     })
     structWorkbench.on(STRUCT_EVENT_NAMES.resultChanged, () => {
       opener.reportStatus()
-      shell.ribbon.refresh()
+      queueMicrotask(() => shell.ribbon.refresh())
     })
     // 语言切换后状态栏文字也要重算：`describeWorkbenchStatus()` 用的是 `t()`，
     // 但状态文本是打开/求解时写进去的一次性字符串，不重算就停在旧语言。

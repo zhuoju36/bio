@@ -36,6 +36,13 @@ const EXPECTED_KEYS = ([
   'status.warnings',
   // 模型锁定（R3 状态栏）新增
   'status.modelLocked',
+  // 撤销 / 重做（P81）新增：快捷键与功能区提示共用
+  'status.redo',
+  'status.redo.done',
+  'status.redoFailed',
+  'status.undo',
+  'status.undo.done',
+  'status.undoFailed',
   // 设置 / 外壳控件（R2 接线新增）
   'ai.placeholder',
   'dialog.close',
@@ -95,6 +102,11 @@ test('messages：占位符只出现在约定的 key 里，且中英同名', () =
     'status.solveMs',
     'panel.collapse',
     'panel.toggleTitle',
+    // P81 撤销 / 重做：`label` 是服务端历史步的操作名，`message` 是失败原因。
+    'status.undo.done',
+    'status.redo.done',
+    'status.undoFailed',
+    'status.redoFailed',
   ])
   for (const locale of ['zh-CN', 'en-US'] as const) {
     for (const [key, message] of Object.entries(PLATFORM_MESSAGES[locale])) {

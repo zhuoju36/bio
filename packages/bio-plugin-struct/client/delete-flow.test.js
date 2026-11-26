@@ -148,7 +148,7 @@ test('buildDeletePlan：批量标题是汇总（N 个构件 / 总引用数），
       }),
     },
   ])
-  assert.equal(deletePlanTitle(plan), '删除 2 个构件，会一并删除 4 处引用（逐根一次撤销，未合并）：')
+  assert.equal(deletePlanTitle(plan), '删除 2 个构件，会一并删除 4 处引用（Ctrl+Z 一次撤销全部）：')
   const lines = deletePlanLines(plan)
   assert.match(lines[0] ?? '', /^#2（B1）：荷载：恒载样式/)
   assert.ok(lines.includes('#6（C2）：支座：构件 #6 的 j 端'))

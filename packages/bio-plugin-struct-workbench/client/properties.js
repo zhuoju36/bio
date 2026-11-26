@@ -778,6 +778,42 @@ export async function submitMemberOrientation(view, memberId, patch) {
 }
 
 /**
+ * 生成一次用户动作的批量历史键（`historyGroup`）。
+ *
+ * 多选批量编辑在服务端是 N 个单实体请求（端点只有单实体入口）。带上同一个
+ * `historyGroup`，服务端把它合并成**一步**历史：撤销一次回到整批动作之前，
+ * 而不是只撤掉最后改的那根。随机源不可用时退回时间戳 + 随机数——
+ * 键只要在一次动作内唯一即可，不需要密码学强度。
+ *
+ * @returns {string}
+ */
+function newHistoryGroup() {
+  const cryptoObject = globalThis.crypto
+  if (cryptoObject && typeof cryptoObject.randomUUID === 'function') {
+    return cryptoObject.randomUUID()
+  }
+  return `h-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/**
+ * 读入端部释放提交的可选批量历史键 / 标签。
+ *
+ * 单独抽出来是为了让请求体拼装保持一行：没有批量（单根）时**不写**这两个
+ * 字段，服务端按逐请求一步记账。
+ *
+ * @param {object|undefined} options
+ * @returns {{ historyGroup?: string, historyLabel?: string }}
+ */
+function historyFieldsOf(options) {
+  const group = options?.historyGroup
+  const label = options?.historyLabel
+  return {
+    ...(typeof group === 'string' && group !== '' ? { historyGroup: group } : {}),
+    ...(typeof label === 'string' && label !== '' ? { historyLabel: label } : {}),
+  }
+}
+
+/**
  * `POST /api/struct/members { action:'update', id, member:{ releases } }`。
  *
  * 与 {@link submitMemberOrientation} 走**同一个**编辑命令（可撤销、
@@ -792,7 +828,7 @@ export async function submitMemberOrientation(view, memberId, patch) {
  * @returns {Promise<{ ok: true, payload: object } |
  *   { ok: false, issues: readonly object[], error: { code: string, message: string } }>}
  */
-export async function submitMemberReleases(view, memberId, releases) {
+export async function submitMemberReleases(view, memberId, releases, options) {
   // 模型锁：写文档的入口，锁定期间连 fetch 都不发（与 β / 偏心同一道闸）。
   if (!canEditModel(view, 'property-apply')) {
     return {
@@ -815,7 +851,12 @@ export async function submitMemberReleases(view, memberId, releases) {
     response = await fetchImpl(MEMBER_ORIENTATION_ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ action: 'update', id: memberId, member: { releases } }),
+      body: JSON.stringify({
+        action: 'update',
+        id: memberId,
+        member: { releases },
+        ...historyFieldsOf(options),
+      }),
     })
   } catch (error) {
     return {
@@ -1567,10 +1608,21 @@ function createReleasesController(edit, view) {
       return { id: member.id, releases: releaseDocumentValue(ends) }
     })
 
+    // 多选 = 一次用户动作：所有成员的请求共用同一个 historyGroup，服务端记
+    // **一步**。标签写明根数（`修改 3 根构件的端部释放`），撤销提示才准确。
+    const batch =
+      updates.length > 1
+        ? {
+            historyGroup: newHistoryGroup(),
+            historyLabel: t('workbench.properties.releases.history-many', {
+              count: updates.length,
+            }),
+          }
+        : undefined
     submitting = true
     try {
       for (const update of updates) {
-        const result = await submitMemberReleases(view, update.id, update.releases)
+        const result = await submitMemberReleases(view, update.id, update.releases, batch)
         if (!result.ok) {
           // 多选时前面几根可能已经写入：不谎称"全部失败"，只显示服务端原因。
           setStatus(result.error.message, 'error')

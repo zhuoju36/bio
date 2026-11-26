@@ -190,6 +190,42 @@ function readAnalysisBlocked(source) {
   }
 }
 
+/**
+ * 读**撤销 / 重做历史状态**（服务端权威，客户端只读）。
+ *
+ * 数据源可能是浏览器桥接的 getter（快照里 `history` 字段）或服务面函数；
+ * 读不到 / 抛错 / 形状不对一律按"两栈都空"：按钮必须禁用，而不是亮着一个
+ * 点了会 409 的"撤销"。只有明确的 `true` 才算能。
+ */
+function readHistory(source) {
+  try {
+    const raw = source.history
+    const value = typeof raw === 'function' ? raw() : raw
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return emptyHistoryState()
+    }
+    const label = (candidate) =>
+      typeof candidate === 'string' && candidate.trim() !== '' ? candidate.trim() : undefined
+    const undoLabel = label(value.undoLabel)
+    const redoLabel = label(value.redoLabel)
+    return {
+      canUndo: value.canUndo === true,
+      canRedo: value.canRedo === true,
+      ...(undoLabel === undefined ? {} : { undoLabel }),
+      ...(redoLabel === undefined ? {} : { redoLabel }),
+      undoSteps: Number.isInteger(value.undoSteps) && value.undoSteps >= 0 ? value.undoSteps : 0,
+      redoSteps: Number.isInteger(value.redoSteps) && value.redoSteps >= 0 ? value.redoSteps : 0,
+    }
+  } catch {
+    return emptyHistoryState()
+  }
+}
+
+/** 历史状态的 fail-closed 默认值。 */
+export function emptyHistoryState() {
+  return { canUndo: false, canRedo: false, undoSteps: 0, redoSteps: 0 }
+}
+
 /** 把任意异常折成可显示的一行文本。 */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -479,6 +515,13 @@ export function createWorkbenchStore(options = {}) {
      * （旧版宿主 / 手工夹具）时保持 `true`。
      */
     analysisBlocked: true,
+    /**
+     * 撤销 / 重做历史状态（服务端权威，客户端只读）。
+     *
+     * 功能区「编辑」组与 Ctrl+Z / Ctrl+Y 的 enabled 都读这里。初始 fail-closed
+     * （两栈都空）：还没读到快照时按钮禁用，点下去也不会有 409 空请求。
+     */
+    history: emptyHistoryState(),
     /** 规范验算判据；`undefined` = 未执行 / 不可用。 */
     checks: undefined,
     /** 已登记的验算规格（用来区分"没装规范插件"与"全跳过"）。 */
@@ -583,6 +626,10 @@ export function createWorkbenchStore(options = {}) {
     // 决策字段单独读、单独 fail-closed：它不能从 `documentIssues` 推。
     // 快照是权威来源；刷新页面后靠它恢复"只能编辑"（事件流可能已经断了）。
     state.analysisBlocked = readAnalysisBlocked(source)
+
+    // 历史状态随每次 refresh 重读：撤销 / 重做成功后桥接层已经 reload 过快照，
+    // 这里只需把新的两栈状态取回来——按钮 enabled 与提示文案都依赖它。
+    state.history = readHistory(source)
 
     state.checkSpecs = undefined
     if (typeof source.checkSpecs === 'function') {

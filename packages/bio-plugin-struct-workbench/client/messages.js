@@ -42,6 +42,20 @@ export const workbenchMessages = {
 
     // ── 模型锁（Set Model Lock）：会话级，不进文档、不持久化 ──────────
     'workbench.group.edit': '编辑',
+    // 撤销 / 重做（服务端权威历史；P81）。标签来自服务端响应里的 `label`：
+    // `已撤销：删除构件 #5`。栈空 / 锁定是事实类提示，不是错误。
+    'workbench.edit.undo': '撤销',
+    'workbench.edit.redo': '重做',
+    'workbench.edit.undone': '已撤销：{label}',
+    'workbench.edit.redone': '已重做：{label}',
+    'workbench.edit.nothing-to-undo': '没有可撤销的操作',
+    'workbench.edit.nothing-to-redo': '没有可重做的操作',
+    'workbench.edit.no-undo-api': '当前宿主没有提供撤销接口（POST /api/struct/undo），无法撤销。',
+    'workbench.edit.no-redo-api': '当前宿主没有提供重做接口（POST /api/struct/redo），无法重做。',
+    'workbench.edit.undo-failed': '撤销失败：{message}',
+    'workbench.edit.redo-failed': '重做失败：{message}',
+    'workbench.edit.undo-rejected': '撤销失败：服务端没有给出原因。',
+    'workbench.edit.redo-rejected': '重做失败：服务端没有给出原因。',
     'workbench.lock.lock': '锁定模型',
     'workbench.lock.unlock': '解锁模型',
     'workbench.lock.locked-notice': '模型已锁定：编辑入口已停用，查看、选择、视图、结果与求解照常。',
@@ -405,6 +419,8 @@ export const workbenchMessages = {
     'workbench.properties.releases.multi-note':
       '多选：勾选 / 取消会应用到全部所选杆件；部分选中的分量显示为半选（indeterminate）。',
     'workbench.properties.releases.saved': '端部释放已保存。',
+    // 多选批量改释放：N 个请求合并成**一步**历史（撤销一次全部回退）
+    'workbench.properties.releases.history-many': '修改 {count} 根构件的端部释放',
     'workbench.properties.releases.no-fetch': '当前环境没有 fetch，无法保存构件端部释放。',
     'workbench.properties.releases.network-error': '保存端部释放失败（网络错误）：{message}',
     'workbench.properties.releases.http-error': '保存端部释放被拒绝（HTTP {status}），但服务端没有给出可读原因。',
@@ -1218,6 +1234,18 @@ export const workbenchMessages = {
     'workbench.group.case': 'Cases', // needs-review
 
     'workbench.group.edit': 'Edit', // needs-review
+    'workbench.edit.undo': 'Undo', // needs-review
+    'workbench.edit.redo': 'Redo', // needs-review
+    'workbench.edit.undone': 'Undone: {label}', // needs-review
+    'workbench.edit.redone': 'Redone: {label}', // needs-review
+    'workbench.edit.nothing-to-undo': 'Nothing to undo', // needs-review
+    'workbench.edit.nothing-to-redo': 'Nothing to redo', // needs-review
+    'workbench.edit.no-undo-api': 'This host does not expose an undo endpoint (POST /api/struct/undo), so undo is unavailable.', // needs-review
+    'workbench.edit.no-redo-api': 'This host does not expose a redo endpoint (POST /api/struct/redo), so redo is unavailable.', // needs-review
+    'workbench.edit.undo-failed': 'Undo failed: {message}', // needs-review
+    'workbench.edit.redo-failed': 'Redo failed: {message}', // needs-review
+    'workbench.edit.undo-rejected': 'Undo failed: the server gave no reason.', // needs-review
+    'workbench.edit.redo-rejected': 'Redo failed: the server gave no reason.', // needs-review
     'workbench.lock.lock': 'Lock model', // needs-review
     'workbench.lock.unlock': 'Unlock model', // needs-review
     'workbench.lock.locked-notice': 'Model locked: editing entries are disabled; view, selection, views, results and solving still work.', // needs-review
@@ -1567,6 +1595,7 @@ export const workbenchMessages = {
     'workbench.properties.releases.multi-note':
       'Multi-selection: checks apply to every selected member; partially released DOFs show as indeterminate.', // needs-review
     'workbench.properties.releases.saved': 'End releases saved.', // needs-review
+    'workbench.properties.releases.history-many': 'Modify end releases of {count} members', // needs-review
     'workbench.properties.releases.no-fetch': 'This environment has no fetch, so member end releases cannot be saved.', // needs-review
     'workbench.properties.releases.network-error': 'Saving end releases failed (network error): {message}', // needs-review
     'workbench.properties.releases.http-error': 'Saving end releases was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review

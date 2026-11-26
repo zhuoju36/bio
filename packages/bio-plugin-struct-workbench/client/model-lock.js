@@ -29,7 +29,7 @@
  * ## 一个判定函数，不散落 if
  *
  * 工作台侧所有写入口统一走 {@link canEditModel}；服务面写方法（`source.save*` /
- * `generate` / `undo`）再由 {@link withModelLock} 包一层，任何漏掉入口检查的
+ * `generate` / `undo` / `redo`）再由 {@link withModelLock} 包一层，任何漏掉入口检查的
  * 对话框也发不出写请求。视口侧对应 {@link ../bio-plugin-struct/client/lock-guard.js}。
  */
 
@@ -157,6 +157,8 @@ const WRITE_METHOD_ACTIONS = Object.freeze({
   generate: 'generate',
   generateCombinations: 'generate',
   undo: 'undo',
+  // 重做与撤销同样是"改文档"：锁定期间必须被兜底闸门拦住，零写请求。
+  redo: 'redo',
 })
 
 /** 载荷里 `action:'remove'|'delete'` 是删除，给"删除"文案而不是"保存"。 */
@@ -185,7 +187,7 @@ function blockedResult(action) {
  * ## 为什么是**普通对象包装**，不是 `new Proxy`
  *
  * 桥接源（`examples/bio-demo-web/public/struct-workbench-bridge.js`）用
- * `Object.defineProperties` 挂 `generate` / `previewGeneration` / `undo`，
+ * `Object.defineProperties` 挂 `generate` / `previewGeneration` / `undo` / `redo`，
  * 而 `defineProperty` 的 `writable` / `configurable` 默认都是 `false`。Proxy 的
  * `get` 陷阱对"非可配置、只读的数据属性"有一条强制不变量：**必须返回属性的
  * 原值**（不能是包装函数）。于是读 `source.generate` 直接抛
