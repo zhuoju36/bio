@@ -65,11 +65,11 @@ test('模型树：默认折叠规则——节点折叠、构件展开、施工�
   assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
 })
 
-test('模型树：十三个分组按"材料→截面→时程函数→质量源→实例"顺序出现，都带计数', () => {
+test('模型树：十四个分组按"材料→截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['materials', 'sections', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
   assert.deepEqual(
     model.groups.slice(0, 2).map((group) => group.key),
@@ -78,7 +78,7 @@ test('模型树：十三个分组按"材料→截面→时程函数→质量源�
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -506,7 +506,11 @@ test('面板：手动展开状态跨重绘保留，换工作区时重置为默�
 test('面板：施工阶段有阶段时默认展开，标题写"3 个阶段"；点阶段切换，再点"显示全部"清除', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocumentWithStages())
-  const { container, unmount } = mountTree(store)
+  // 编组组头让树多一行：用更高的视口让"施工阶段"落在渲染窗口里（验的是阶段
+  // 展开/切换，不是虚拟列表的窗口大小）。
+  const document = createStubDocument({ clientHeight: 900 })
+  const container = document.createElement('div')
+  const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
 
   assert.match(container.textContent, /施工阶段3 个阶段/)
   assert.match(container.textContent, /阶段 1 · 柱施工/, '施工阶段默认展开')
@@ -627,7 +631,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['materials', 'sections', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
 })
 

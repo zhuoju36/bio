@@ -2569,11 +2569,14 @@ export function buildProperties(view) {
     }
   }
 
+  const selection = view?.selection
   // 多选（框选 / Shift 追加）：显示摘要而不是"只当第一根"。
+  // 编组选中是例外：点编组行会同时选中 N 个成员（画布高亮），但属性面板要回答
+  // "这个编组是什么"，而不是"N 根构件"——否则点击编组永远看不到组信息。
   const selectionSet = view?.selectionSet
   const multiMembers = Array.isArray(selectionSet?.members) ? selectionSet.members : []
   const multiNodes = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
-  if (multiMembers.length + multiNodes.length > 1) {
+  if (selection?.kind !== 'group' && multiMembers.length + multiNodes.length > 1) {
     return buildMultiSelectionProperties(
       document,
       {
@@ -2584,7 +2587,6 @@ export function buildProperties(view) {
     )
   }
 
-  const selection = view?.selection
   if (selection === null || selection === undefined) {
     return {
       empty: false,
@@ -3027,6 +3029,43 @@ export function buildProperties(view) {
     }
     const attributes = group.attributes ?? {}
     const order = finiteNumber(group.order)
+    if (group.membership === 'explicit') {
+      // 通用编组（ADR-0035）：成员是用户显式选择集，面板只回答"组是什么、
+      // 有谁、什么类型分布"。不出现「标高 / 层高」这类特化字段——通用层对
+      // 分组零语义（ADR-0033 D1）。
+      const members = asArray(document.members).filter(
+        (member) =>
+          Array.isArray(member?.groupIds) &&
+          member.groupIds.some((groupId) => finiteNumber(groupId) === group.id),
+      )
+      const counts = { frame: 0, surface: 0, solid: 0 }
+      for (const member of members) {
+        if (member?.kind === 'frame' || member?.kind === 'surface' || member?.kind === 'solid') {
+          counts[member.kind] += 1
+        }
+      }
+      const note = typeof attributes['note'] === 'string' ? attributes['note'] : ''
+      return {
+        empty: false,
+        message: '',
+        title: t('workbench.group-title', { name: String(group.name ?? `#${group.id}`) }),
+        rows: [
+          row(t('workbench.entity'), t('workbench.entity-group', { id: String(group.id) })),
+          row(t('workbench.name'), String(group.name ?? '—')),
+          row(t('workbench.group.membership'), t('workbench.group.membership-explicit')),
+          row(t('workbench.group.member-count'), String(members.length)),
+          row(
+            t('workbench.group.member-kinds'),
+            t('workbench.group.member-kinds-value', {
+              frame: counts.frame,
+              surface: counts.surface,
+              solid: counts.solid,
+            }),
+          ),
+          ...(note === '' ? [] : [row(t('workbench.group.note'), note)]),
+        ],
+      }
+    }
     return {
       empty: false,
       message: '',

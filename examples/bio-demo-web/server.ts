@@ -139,6 +139,8 @@ import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
+  groupLockedError,
+  groupsRequest,
   linksRequest,
   memberReferencesRequest,
   membersRequest,
@@ -2540,6 +2542,63 @@ async function handleRequest(
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       const failureStatus = url.pathname === '/api/struct/restraints' ? 422 : 400
       json(response, result.ok ? 200 : failureStatus, result)
+      return
+    }
+
+    // ── 通用编组（P7.1 / ADR-0035）─────────────────────────────────
+    //
+    //   POST /api/struct/groups { action:'create'|'update'|'remove'|'assign'|'unassign', … }
+    //
+    // 通用编组 = **用户显式定义的构件集合**（管理与选择、批量操作、后续分步施工
+    // 按组激活）。成员关系只存在 `DocumentMember.groupIds`，组里没有 memberIds
+    // 镜像（单一真相源）。与特化分组（membership: resolved，成员由 resolve()
+    // 派生）是两套语义，本端点只操作 explicit 组。
+    //
+    // 与其它编辑端点同一条路径：`edit()`（可撤销 / 发 document-changed / 与
+    // 求解互斥）+ 成功后 `recordEditRequest` 压一步撤销。**成功响应带整份文档**
+    // （见 groupsRequest），客户端不必自己猜规范化后的成员关系。
+    //
+    // 锁定态返回 **422**（而不是其它编辑端点的 409）：请求语法与内容都合理，
+    // 只是当前会话不可写；文案给出解锁路径，脚本据此区分"参数写坏"与"模型锁"。
+    if (url.pathname === '/api/struct/groups') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法编辑编组。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (documentSession.locked) {
+        json(response, 422, { error: groupLockedError() })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      if (respondSolveInProgress(response, '编辑编组')) return
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = groupsRequest(service, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
       return
     }
 

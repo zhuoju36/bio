@@ -466,7 +466,8 @@ function emptyDefinitionGroup(emptyKey, hintKey, definitionKind, canOpen) {
  *           selection?: { kind: string, id: number } | null,
  *           currentStageId?: number | null,
  *           definitionsUsage?: object,
- *           definitionFilter?: { kind: string, id: number } | null }} view
+ *           definitionFilter?: { kind: string, id: number } | null,
+ *           groupFilter?: { id: number } | null }} view
  */
 export function buildModelTree(view) {
   const document = view?.document
@@ -660,6 +661,65 @@ export function buildModelTree(view) {
   }
   const sectionItems = definitionItemsOf('section')
   const materialItems = definitionItemsOf('material')
+
+  // ── 通用编组（用户显式定义的构件集合，ADR-0035）──────────────────
+  //
+  // 只列 `membership: 'explicit'` 的组：resolved 组的成员由特化 `resolve()`
+  // 派生，浏览器拿不到那份注册表（ADR-0033），列出来只能靠猜；通用树不替
+  // 特化解释成员归属。
+  //
+  // 成员数**只数构件一侧**（`DocumentMember.groupIds`）——那是唯一真相源，
+  // 组里没有 memberIds 镜像。删构件后计数自然下降，不需要任何同步逻辑。
+  const explicitGroups = asArray(document.groups)
+    .filter((group) => group !== null && typeof group === 'object' && group.membership === 'explicit')
+    .sort((left, right) => {
+      const leftOrder = finiteNumber(left?.order)
+      const rightOrder = finiteNumber(right?.order)
+      // 没有 order 的排后面：显式排序是用户意图，缺省不应抢在它前面。
+      if (leftOrder !== rightOrder) {
+        if (leftOrder === undefined) return 1
+        if (rightOrder === undefined) return -1
+        return leftOrder - rightOrder
+      }
+      const byName = String(left?.name ?? '').localeCompare(String(right?.name ?? ''), 'zh-CN')
+      if (byName !== 0) return byName
+      return (finiteNumber(left?.id) ?? 0) - (finiteNumber(right?.id) ?? 0)
+    })
+  const resolvedGroups = asArray(document.groups).filter(
+    (group) => group === null || typeof group !== 'object' || group.membership !== 'explicit',
+  )
+  const explicitGroupIds = new Set(
+    explicitGroups.map((group) => finiteNumber(group?.id)).filter((id) => id !== undefined),
+  )
+  const groupMemberCounts = new Map()
+  for (const member of members) {
+    if (!Array.isArray(member?.groupIds)) continue
+    for (const groupId of member.groupIds) {
+      const wanted = finiteNumber(groupId)
+      if (wanted === undefined || !explicitGroupIds.has(wanted)) continue
+      groupMemberCounts.set(wanted, (groupMemberCounts.get(wanted) ?? 0) + 1)
+    }
+  }
+  const activeGroupFilter =
+    view?.groupFilter !== null && typeof view?.groupFilter === 'object'
+      ? view.groupFilter
+      : null
+  const groupItems = createLazyArray(explicitGroups.length, (index) => {
+    const group = explicitGroups[index]
+    const id = finiteNumber(group?.id) ?? 0
+    const count = groupMemberCounts.get(id) ?? 0
+    const name = typeof group?.name === 'string' && group.name !== '' ? group.name : `#${id}`
+    return {
+      kind: 'group',
+      id,
+      label: name,
+      detail: t('workbench.tree.group-members', { count }),
+      // 点击编组 = 选中该组 + 构件表过滤到成员；选中态与过滤态一致，
+      // 这样按 id 重画（文档变更后）不会丢掉高亮。
+      selected: finiteNumber(activeGroupFilter?.id) === id || isSelected('group', id),
+      selectable: true,
+    }
+  })
   const canOpenDefinitions = typeof view?.api?.openDialog === 'function'
   const sectionEmpty = emptyDefinitionGroup(
     'workbench.tree.empty-sections',
@@ -886,6 +946,18 @@ export function buildModelTree(view) {
       selectable: true,
     },
     {
+      key: 'groups',
+      label: t('workbench.tree.groups'),
+      count: groupItems.length,
+      countLabel:
+        groupItems.length > 0
+          ? t('workbench.tree.group-count', { count: groupItems.length })
+          : undefined,
+      items: groupItems,
+      empty: t('workbench.tree.empty-groups'),
+      selectable: true,
+    },
+    {
       key: 'time-functions',
       label: t('workbench.tree.time-functions'),
       count: timeFunctionItems.length,
@@ -995,12 +1067,16 @@ export function buildModelTree(view) {
     stage,
     stageProblem,
     groups,
-    // 供测试/诊断：分组只作为容器计数与种类清单原样暴露；
-    // 种类语义（楼层 / 跨 / 面板…）由声明它的特化解释，通用树不内置任何种类。
-    groupCount: asArray(document.groups).length,
+    // 供测试/诊断：**resolved 分组**（特化分组）的容器计数与种类清单。
+    //
+    // explicit 通用编组已经在「编组」组里逐行列出，不能再被 footer 数一遍——
+    // 否则用户会看到"树里 1 个编组、底部又说另有 1 个分组"，像是两套东西。
+    // 这里只留 resolved：它们的成员由特化 resolve() 派生，通用树不解释、
+    // 只提示"文档里还有这些容器"。
+    groupCount: resolvedGroups.length,
     groupKinds: [
       ...new Set(
-        asArray(document.groups).map((group) =>
+        resolvedGroups.map((group) =>
           typeof group?.kind === 'string' && group.kind !== '' ? group.kind : '—',
         ),
       ),
@@ -1342,6 +1418,11 @@ function handleTreeRowClick(row, view) {
     // 只读定义行：点击不打开编辑窗口，而是选中引用它的构件并过滤构件表
     // （编辑仍在「定义 → 截面…/材料…」）。
     view?.onDefinitionSelect?.({ kind: item.kind, id: item.id })
+    return
+  }
+  if (item.kind === 'group') {
+    // 编组行：选中组本身（属性面板显示组信息）+ 选中全部成员 + 构件表过滤。
+    view?.onGroupSelect?.(item.id)
     return
   }
   if (typeof view?.onSelect !== 'function') return

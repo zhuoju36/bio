@@ -62,6 +62,7 @@ import {
   SOLID_VERTEX_COUNTS,
   isGroundMotionDof,
   isFrameKind,
+  isGroupMembership,
   isNotImplementedCaseType,
   isSectionKind,
   isSolidKind,
@@ -4917,7 +4918,39 @@ export function validateProjectDocument(
     }
 
     const spec = registries.specializations.findGroupKind(group.kind)
-    if (!spec) {
+    // `membership` 是 ADR-0035 引入的可选字段：缺省 = resolved（旧文档行为），
+    // 非法值必须是 error——按 `kind` 猜一套语义会把显式编组当成特化分组。
+    const membership: unknown = group.membership
+    if (membership !== undefined && !isGroupMembership(membership)) {
+      add(
+        'group-membership-invalid',
+        `分组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 membership=${describeValue(membership)} 非法：` +
+          '只接受 explicit（用户显式选择集）或 resolved（成员由特化规则派生）；' +
+          '省略 = resolved（旧文档行为）。' +
+          '非法值会让"成员到底存在哪里"产生两种解释。',
+        'error',
+        group.id,
+      )
+    }
+    if (membership === 'explicit') {
+      // 显式编组是**用户定义的构件集合**：`kind` 只是自由标签，不要求任何特化
+      // 注册，也没有 attributes 的字段语义可校验（ADR-0035 D1/D3）。若在这里
+      // 继续要求 group-kind-unknown / attributes schema，通用编组就必须先装一个
+      // 只有标签意义的特化，等于把通用层重新绑回特化轴。
+      //
+      // 但 `attributes` 的**形状**仍必须在文档契约内（对象）：它是必填字段，
+      // null / 数组 / 标量会让客户端"原样显示 attributes"时读到不是键值对的东西。
+      if (!isRecord(group.attributes)) {
+        add(
+          'group-attributes-invalid',
+          `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes ` +
+            `必须是对象（可空），实际 ${describeValue(group.attributes)}；` +
+            '通用层不解释它的字段，但必须能原样存取。',
+          'error',
+          group.id,
+        )
+      }
+    } else if (!spec) {
       const known = registries.specializations.groupKinds().map((kind) => kind.kind)
       add(
         'group-kind-unknown',
@@ -4980,6 +5013,100 @@ export function validateProjectDocument(
       onPath.add(current.id)
       path.push(current.id)
       current = current.parentId === undefined ? undefined : groupById.get(current.parentId)
+    }
+  }
+
+  // ── 构件的通用编组成员引用（ADR-0035）────────────────────────────
+  //
+  // 成员关系**只存构件这一侧**（`DocumentMember.groupIds`）：组里没有 memberIds
+  // 镜像，所以这里的悬空检查是唯一的兜底——删组、手改文档、跨版本合并都可能
+  // 留下指向不存在 / 特化分组的引用。
+  //
+  // 为什么要求"去重 + 升序"：与 store 写入路径同一口径。同一个成员集合若允许
+  // 两种顺序，`JSON.stringify` 会得到两份不同的文档，逐位比较 / 撤销记账 /
+  // diff 会把"等价的组"看成改动过。
+  for (const member of members) {
+    const raw: unknown = member.groupIds
+    if (raw === undefined) continue
+    const label = `构件 ${formatScalar(member.id)}`
+    if (!Array.isArray(raw)) {
+      add(
+        'member-group-ids-invalid',
+        `${label} 的 groupIds=${describeValue(raw)} 非法：必须是通用编组 id 的正整数数组；` +
+          '省略 = 不属于任何通用编组。',
+        'error',
+        member.id,
+      )
+      continue
+    }
+    const ids: number[] = []
+    let broken = false
+    for (const [index, candidate] of raw.entries()) {
+      if (
+        typeof candidate !== 'number' ||
+        !Number.isInteger(candidate) ||
+        candidate <= 0
+      ) {
+        add(
+          'member-group-ids-invalid',
+          `${label} 的 groupIds[${index}]=${describeValue(candidate)} 不是正整数：` +
+            '编组 id 是文档内唯一的正整数，0 / 负数 / 小数 / 字符串都无法定位到组。',
+          'error',
+          member.id,
+        )
+        broken = true
+        continue
+      }
+      if (ids.includes(candidate)) {
+        add(
+          'member-group-ids-duplicate',
+          `${label} 的 groupIds 里编组 ${candidate} 出现了不止一次：` +
+            '成员关系是集合，重复项会让"组里有几根"被数两次。',
+          'error',
+          member.id,
+        )
+        broken = true
+        continue
+      }
+      ids.push(candidate)
+    }
+    if (broken) continue
+    const sorted = [...ids].sort((a, b) => a - b)
+    if (sorted.some((id, index) => id !== ids[index])) {
+      add(
+        'member-group-ids-unsorted',
+        `${label} 的 groupIds 未按升序排列（${ids.join(', ')}）：` +
+          '写入路径会归一成升序，手改 / 外部工具写出的非规范顺序会让等价模型出现两种 JSON。' +
+          `请写成 ${sorted.join(', ')}。`,
+        'error',
+        member.id,
+      )
+      // 顺序不影响引用检查：继续报悬空比只报顺序更有用。
+    }
+    for (const groupId of ids) {
+      const group = groupById.get(groupId)
+      if (group === undefined) {
+        add(
+          'member-group-missing',
+          `${label} 引用了不存在的通用编组 ${groupId}：` +
+            '可能在删组时没有清掉成员的 groupIds（store.removeGroup 会自动清理），' +
+            '或文档被手工改过。请把该 id 从 groupIds 移除，或重建这个组。',
+          'error',
+          member.id,
+        )
+        continue
+      }
+      if (group.membership !== 'explicit') {
+        add(
+          'member-group-not-explicit',
+          `${label} 引用了分组 ${groupId}（${formatScalar(group.name)}），但该组的 ` +
+            `membership=${describeValue(group.membership)}（缺省 = resolved，成员由特化规则派生）；` +
+            '显式成员只能挂到 membership: explicit 的通用编组。请改用通用编组，' +
+            '或删除这个引用。',
+          'error',
+          member.id,
+        )
+      }
     }
   }
 

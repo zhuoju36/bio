@@ -1,0 +1,286 @@
+/**
+ * 通用编组（ADR-0035）的功能区命令：新建 / 重命名 / 删除 / 加入 / 移出。
+ *
+ * 从 `index.js` 拆出来是为可测：命令契约（id / tab / enabled / disabledReason /
+ * run 的实际请求参数）要能在不起完整客户端插件的情况下断言，否则只能靠真机
+ * 验收——锁定态禁用、无选中禁用这类决策点最容易在重构里悄悄失效。
+ */
+
+import {
+  openAssignGroupDialog,
+  openCreateGroupDialog,
+  openDeleteGroupDialog,
+  openRenameGroupDialog,
+  openUnassignGroupDialog,
+} from './group-dialog.js'
+import { t } from './i18n.js'
+import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
+
+/**
+ * 通用编组（ADR-0035）的功能区命令：新建 / 重命名 / 删除 / 加入 / 移出。
+ *
+ * ## 命令放在「建模」页的「编组」组
+ *
+ * 编组服务于"管理与选择"：建完组马上要用它过滤构件表、框选/隐藏组内构件。
+ * 放在建模页（而不是定义页）与"选中构件"这个前置条件一致——五个命令都读
+ * 当前选择，用户不用先切页。
+ *
+ * ## enabled 与 run 双层判断
+ *
+ * `enabled()` 让按钮灰掉并说明原因（锁定 / 没有选中 / 没有编组可选）；
+ * `run()` 仍走 `guardModelEdit` 再挡一次——按钮状态是渲染时的快照，另一个
+ * 窗口可能刚锁定模型。两层读的是同一份 store 状态。
+ *
+ * ## 只认 explicit 组
+ *
+ * 这里**不列** resolved（特化分组）：它们没有显式成员，浏览器也拿不到特化
+ * 注册表（ADR-0033）。组列表来自当前文档 `groups[].membership === 'explicit'`。
+ */
+export function createGroupCommands({ api, source, store }) {
+  const icon =
+    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M4 5h7v6H4zM13 13h7v6h-7z"/><path d="M11 8h4v5"/></svg>'
+  const notify = (message, kind) => api.notify?.(message, kind)
+  /** 编组编辑是文档编辑：与其它编辑命令同一动作名（锁定/求解文案一致）。 */
+  const editAction = 'dialog-save'
+
+  const canSave = () =>
+    source !== undefined && typeof source.saveGroup === 'function'
+  const documentGroups = () => {
+    const groups = store.state.document?.groups
+    return Array.isArray(groups)
+      ? groups.filter(
+          (group) => group !== null && typeof group === 'object' && group.membership === 'explicit',
+        )
+      : []
+  }
+  const selectedGroup = () => {
+    const selection = store.state.selection
+    if (selection?.kind === 'group') {
+      return documentGroups().find((group) => Number(group.id) === Number(selection.id))
+    }
+    const filter = store.state.groupFilter
+    if (filter !== null && typeof filter === 'object') {
+      return documentGroups().find((group) => Number(group.id) === Number(filter.id))
+    }
+    return undefined
+  }
+  const selectedMemberIds = () => {
+    const members = store.state.selectionSet?.members
+    return Array.isArray(members)
+      ? [...new Set(members.filter((id) => Number.isInteger(id) && id > 0))]
+      : []
+  }
+  const memberCountOf = (groupId) => store.groupMembers?.(groupId)?.length ?? 0
+  const groupsContainingSelection = () => {
+    const selected = new Set(selectedMemberIds())
+    return documentGroups()
+      .map((group) => ({
+        ...group,
+        memberCount: memberCountOf(group.id),
+        containsSelected: store
+          .groupMembers?.(group.id)
+          ?.some((memberId) => selected.has(memberId)) === true,
+      }))
+      .filter((group) => group.containsSelected)
+  }
+  const disabledReason = () => {
+    if (!canSave()) return t('workbench.group.save-unavailable')
+    if (store.state.locked === true) return blockedNotice(editAction)
+    return t('workbench.group.solving-disabled')
+  }
+  const allowed = () => canSave() && canEditModel(store.state, editAction)
+  const suggestGroupName = () => {
+    const used = new Set(documentGroups().map((group) => String(group.name ?? '')))
+    // 从 1 起找第一个没被占用的「编组 N」：删掉「编组 2」后再建，用户得到的
+    // 仍是 2（不会被一个"计数 + 1"带成 4，那看起来像丢了两组）。
+    for (let index = 1; index <= used.size + 1; index += 1) {
+      const candidate = t('workbench.group.default-name', { index })
+      if (!used.has(candidate)) return candidate
+    }
+    return t('workbench.group.default-name', { index: used.size + 1 })
+  }
+  const refreshAfterSave = () => store.refresh()
+
+  const commands = [
+    {
+      id: 'struct.group.create',
+      title: () => t('workbench.group.command-create'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 40,
+      icon,
+      enabled: allowed,
+      disabledReason,
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        try {
+          openCreateGroupDialog(api, {
+            source,
+            memberIds: selectedMemberIds(),
+            initialName: suggestGroupName(),
+            onSaved: refreshAfterSave,
+          })
+        } catch (error) {
+          notify(
+            t('workbench.group.dialog-open-failed', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
+            'error',
+          )
+        }
+      },
+    },
+    {
+      id: 'struct.group.rename',
+      title: () => t('workbench.group.command-rename'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 41,
+      icon,
+      enabled: () => allowed() && selectedGroup() !== undefined,
+      disabledReason: () => {
+        if (!canSave() || store.state.locked === true) return disabledReason()
+        return selectedGroup() === undefined
+          ? t('workbench.group.select-first')
+          : t('workbench.group.solving-disabled')
+      },
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        const group = selectedGroup()
+        if (group === undefined) {
+          notify(t('workbench.group.select-first'), 'info')
+          return
+        }
+        openRenameGroupDialog(api, { source, group, onSaved: refreshAfterSave })
+      },
+    },
+    {
+      id: 'struct.group.delete',
+      title: () => t('workbench.group.command-delete'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 42,
+      icon,
+      enabled: () => allowed() && selectedGroup() !== undefined,
+      disabledReason: () => {
+        if (!canSave() || store.state.locked === true) return disabledReason()
+        return selectedGroup() === undefined
+          ? t('workbench.group.select-first')
+          : t('workbench.group.solving-disabled')
+      },
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        const group = selectedGroup()
+        if (group === undefined) {
+          notify(t('workbench.group.select-first'), 'info')
+          return
+        }
+        openDeleteGroupDialog(api, {
+          source,
+          group,
+          memberCount: memberCountOf(group.id),
+          onSaved: refreshAfterSave,
+        })
+      },
+    },
+    {
+      id: 'struct.group.assign',
+      title: () => t('workbench.group.command-assign'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 43,
+      icon,
+      enabled: () =>
+        allowed() && selectedMemberIds().length > 0 && documentGroups().length > 0,
+      disabledReason: () => {
+        if (!canSave() || store.state.locked === true) return disabledReason()
+        if (selectedMemberIds().length === 0) return t('workbench.group.select-members-first')
+        return documentGroups().length === 0
+          ? t('workbench.group.no-groups')
+          : t('workbench.group.solving-disabled')
+      },
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        openAssignGroupDialog(api, {
+          source,
+          groups: documentGroups().map((group) => ({
+            ...group,
+            memberCount: memberCountOf(group.id),
+          })),
+          memberIds: selectedMemberIds(),
+          onSaved: refreshAfterSave,
+        })
+      },
+    },
+    {
+      id: 'struct.group.unassign',
+      title: () => t('workbench.group.command-unassign'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 44,
+      icon,
+      enabled: () => allowed() && groupsContainingSelection().length > 0,
+      disabledReason: () => {
+        if (!canSave() || store.state.locked === true) return disabledReason()
+        if (selectedMemberIds().length === 0) return t('workbench.group.select-members-first')
+        return t('workbench.group.no-member-groups')
+      },
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        openUnassignGroupDialog(api, {
+          source,
+          groups: groupsContainingSelection(),
+          memberIds: selectedMemberIds(),
+          onSaved: refreshAfterSave,
+        })
+      },
+    },
+  ]
+
+  /*
+   * 选择 / 编组 / 锁 变化后刷新功能区。
+   *
+   * `enabled()` 只在功能区**渲染/刷新时**求值；点编组行只改 store，不会自动
+   * 重画功能区——不订阅的话「重命名/删除」会一直停留在"未选中"的灰态，用户
+   * 只能切页或等别的事件刷新。只在这些字段真变时刷新，避免每次 emit（含结果
+   * 进度、提示条）都重画整条功能区。
+   */
+  const signatureOf = () => {
+    const state = store.state ?? {}
+    const groups = documentGroups()
+      .map((group) => `${String(group.id)}:${String(group.name ?? '')}`)
+      .join(',')
+    const selected =
+      state.selection === null || typeof state.selection !== 'object'
+        ? ''
+        : `${String(state.selection.kind)}:${String(state.selection.id)}`
+    const members = Array.isArray(state.selectionSet?.members)
+      ? state.selectionSet.members.join(',')
+      : ''
+    const filter =
+      state.groupFilter === null || typeof state.groupFilter !== 'object'
+        ? ''
+        : String(state.groupFilter.id)
+    return JSON.stringify([groups, selected, members, filter, state.locked === true])
+  }
+  let lastSignature = signatureOf()
+  const detach =
+    typeof store.subscribe === 'function'
+      ? store.subscribe(() => {
+          const next = signatureOf()
+          if (next === lastSignature) return
+          lastSignature = next
+          api?.shell?.ribbon?.refresh?.()
+        })
+      : () => {}
+
+  return { commands, dispose: () => detach() }
+}
+
