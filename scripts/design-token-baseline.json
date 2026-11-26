@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-26T11:07:20.685Z",
-  "scannedFiles": 259,
+  "generatedAt": "2026-11-26T13:02:05.428Z",
+  "scannedFiles": 264,
   "totals": {
-    "color": 756,
-    "inlineStyle": 523,
+    "color": 638,
+    "inlineStyle": 475,
     "globalSelector": 14,
     "styleTag": 2
   },
@@ -263,39 +263,35 @@
     },
     "packages/bio-plugin-struct-workbench/client/case-dialog.js": {
       "color": {
-        "total": 51,
+        "total": 37,
         "fingerprints": {
           "#0a0f14": 1,
-          "#0d1218": 2,
-          "#12100a": 1,
+          "#0d1218": 1,
           "#121922": 1,
           "#17212c": 1,
           "#1f2a35": 1,
-          "#26313d": 6,
+          "#26313d": 5,
           "#2f4a63": 1,
-          "#3a3320": 1,
           "#6f8093": 2,
-          "#7c8b9a": 7,
-          "#9fb3c6": 9,
-          "#d8e2ec": 5,
+          "#7c8b9a": 4,
+          "#9fb3c6": 7,
+          "#d8e2ec": 4,
           "#e05c5c": 1,
-          "#e8c97a": 2,
-          "#ff9d9d": 9,
+          "#ff9d9d": 7,
           "rgba(224,92,92,0.35)": 1
         }
       },
       "inlineStyle": {
-        "total": 75,
+        "total": 52,
         "fingerprints": {
           "style.alignItems": 1,
-          "style.alignSelf": 1,
           "style.borderColor": 2,
-          "style.color": 9,
-          "style.cssText": 44,
-          "style.display": 4,
-          "style.minWidth": 2,
+          "style.color": 5,
+          "style.cssText": 35,
+          "style.display": 3,
+          "style.minWidth": 1,
           "style.outline": 2,
-          "style.width": 10
+          "style.width": 3
         }
       }
     },
@@ -558,51 +554,6 @@
         }
       }
     },
-    "packages/bio-plugin-struct-workbench/client/properties.js": {
-      "color": {
-        "total": 71,
-        "fingerprints": {
-          "#121a22": 2,
-          "#16202a": 1,
-          "#173244": 2,
-          "#1b2530": 2,
-          "#22303d": 1,
-          "#2c3a48": 5,
-          "#2f6b8a": 2,
-          "#3f5163": 1,
-          "#47627c": 1,
-          "#5f7386": 2,
-          "#7a2f35": 1,
-          "#7a5a2f": 1,
-          "#7c8b9a": 10,
-          "#7d8b9a": 3,
-          "#8fa3b6": 1,
-          "#8fa9c0": 5,
-          "#9fb3c6": 4,
-          "#a9c3d8": 4,
-          "#c05050": 3,
-          "#c3d2e0": 1,
-          "#cfe0ef": 1,
-          "#cfe9ff": 2,
-          "#d7e2ec": 2,
-          "#d8b46a": 2,
-          "#d8e4f0": 2,
-          "#e0b06a": 1,
-          "#ff9d9d": 5,
-          "#ffb4b8": 1,
-          "#ffd9a0": 1,
-          "rgba(40,16,18,.9)": 1,
-          "rgba(40,32,16,.9)": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 8,
-        "fingerprints": {
-          "style.borderColor": 3,
-          "style.color": 5
-        }
-      }
-    },
     "packages/bio-plugin-struct-workbench/client/results.js": {
       "color": {
         "total": 13,
@@ -675,40 +626,11 @@
       }
     },
     "packages/bio-plugin-struct-workbench/client/tables.js": {
-      "color": {
-        "total": 30,
-        "fingerprints": {
-          "#0d1218": 2,
-          "#10151c": 2,
-          "#121922": 1,
-          "#161d26": 1,
-          "#17384a": 1,
-          "#1b232d": 2,
-          "#1d2733": 1,
-          "#241f12": 1,
-          "#26313d": 3,
-          "#2a1515": 1,
-          "#2a6a8c": 1,
-          "#2f4a63": 1,
-          "#4cc2ff": 1,
-          "#7d8b9a": 5,
-          "#bfe6ff": 1,
-          "#d6e2ee": 3,
-          "#ff6b6b": 1,
-          "#ff9d9d": 1,
-          "#ffb454": 1
-        }
-      },
       "inlineStyle": {
-        "total": 14,
+        "total": 3,
         "fingerprints": {
-          "style.background": 2,
-          "style.color": 2,
-          "style.cssText": 2,
-          "style.height": 2,
-          "style.overflow": 2,
-          "style.textAlign": 2,
-          "style.textOverflow": 2
+          "style.color": 1,
+          "style.height": 2
         }
       }
     },
@@ -886,7 +808,7 @@
     },
     "packages/bio-plugin-struct/client/viewport.js": {
       "color": {
-        "total": 81,
+        "total": 78,
         "fingerprints": {
           "#0b1015": 2,
           "#0d1218": 1,
@@ -906,10 +828,10 @@
           "#6f7d8a": 1,
           "#7a2f35": 2,
           "#7a5a25": 1,
-          "#7d8b9a": 9,
+          "#7d8b9a": 8,
           "#8d9aa7": 1,
           "#8fb8d8": 1,
-          "#9fb0c0": 7,
+          "#9fb0c0": 5,
           "#bfe6ff": 1,
           "#c08a45": 1,
           "#c8d6e2": 1,
@@ -937,12 +859,12 @@
         }
       },
       "inlineStyle": {
-        "total": 110,
+        "total": 104,
         "fingerprints": {
           "style.background": 3,
           "style.border": 1,
           "style.borderColor": 1,
-          "style.cssText": 62,
+          "style.cssText": 56,
           "style.display": 31,
           "style.height": 1,
           "style.left": 4,

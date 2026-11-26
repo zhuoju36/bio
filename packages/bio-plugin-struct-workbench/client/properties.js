@@ -3481,10 +3481,24 @@ const PROPERTIES_STYLES = `
 .bio-properties .bio-ui-section-title { font-size: var(--bio-font-md); }
 .bio-properties .bio-ui-section-desc { font-size: var(--bio-font-xs); }
 .bio-properties .bio-ui-form-row {
-  min-height: 22px;
-  padding: 1px 2px;
-  gap: var(--bio-space-3);
+  min-height: 20px;
+  padding: 0 2px;
+  gap: var(--bio-space-2);
 }
+/* 面板密度沿用 P1b 的紧凑行高：属性面板在右栏只有约 240px 的可视高度，
+   原语默认的 38px FormRow / 32px 输入会把“一屏能看几项”砍掉一半。 */
+.bio-properties .bio-ui-field { gap: 1px; }
+.bio-properties .bio-ui-field-label { font-size: var(--bio-font-xs); line-height: 1.2; }
+.bio-properties .bio-ui-field-hint { font-size: 10px; line-height: 1.3; }
+.bio-properties .bio-ui-input-control { height: 22px; font-size: var(--bio-font-xs); }
+.bio-properties .bio-ui-select { height: 24px; font-size: var(--bio-font-xs); }
+.bio-properties .bio-ui-checkbox { font-size: var(--bio-font-xs); gap: 3px; }
+.bio-properties .bio-ui-checkbox-input { width: 14px; height: 14px; }
+.bio-properties .bio-ui-btn--sm { height: 22px; padding: 0 var(--bio-space-2); }
+.bio-properties .bio-ui-section { gap: var(--bio-space-1); }
+.bio-properties .bio-ui-section-body { gap: var(--bio-space-1); }
+.bio-properties .bio-ui-section-title { font-size: var(--bio-font-sm); }
+.bio-properties .bio-ui-section-desc { font-size: 10px; line-height: 1.3; }
 .bio-properties .bio-ui-form-row-label { color: var(--bio-muted); font-size: var(--bio-font-sm); }
 .bio-properties .bio-ui-form-row-control { flex: 0 1 auto; }
 .bio-properties-value {
