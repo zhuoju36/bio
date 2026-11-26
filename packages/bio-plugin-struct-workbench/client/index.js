@@ -380,6 +380,10 @@ const loadApplyIcon = (body) =>
  * 但物理量不同（K / 无量纲）。大按钮强调"主荷载"，小按钮仍各自独立、可点、
  * 不藏在"框架荷载"的下拉里——类型由命令锁定，避免用户在对话框里换错。
  *
+ * 分组顺序由**组内最小 order** 决定（ribbon 的 `orderedGroups`）：节点 20 <
+ * 框架 30 < 面 40，因此 order 不能三组都写 20——那样会退化成按组 id 字母序。
+ * 组内按钮再按自己的 order 连排（框架 30 / 温度 31 / 应变 32）。
+ *
  * 删除荷载（`load-commands.js` 的 `struct.load.remove`）放在独立的「卸载」组：
  * 它作用于**任意类型**的已选荷载，归进三组任何一组都会暗示"只删这一种"。
  */
@@ -390,6 +394,7 @@ export const APPLY_LOAD_ENTRIES = [
     groupLabelKey: 'workbench.group.nodal',
     id: 'struct.load.apply.nodal',
     titleKey: 'workbench.load.apply.nodal',
+    // 节点组的最小 order = 20：三组顺序（节点 → 框架 → 面）由组内最小 order 决定。
     order: 20,
     size: 'large',
     icon: loadApplyIcon('<path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><circle cx="12" cy="19" r="2"/>'),
@@ -400,7 +405,7 @@ export const APPLY_LOAD_ENTRIES = [
     groupLabelKey: 'workbench.group.frame',
     id: 'struct.load.apply.frame',
     titleKey: 'workbench.load.apply.frame',
-    order: 20,
+    order: 30,
     size: 'large',
     icon: loadApplyIcon(
       '<path d="M3 5h18"/><path d="M6 9v7M11 9v7M16 9v7M21 9v7"/>' +
@@ -413,7 +418,7 @@ export const APPLY_LOAD_ENTRIES = [
     groupLabelKey: 'workbench.group.frame',
     id: 'struct.load.apply.temperature',
     titleKey: 'workbench.load.apply.temperature',
-    order: 21,
+    order: 31,
     size: 'small',
     // 温度：杆件 + 上下两条不同温度的波纹线（与框架均布箭头明显不同）。
     icon: loadApplyIcon(
@@ -427,7 +432,7 @@ export const APPLY_LOAD_ENTRIES = [
     groupLabelKey: 'workbench.group.frame',
     id: 'struct.load.apply.strain',
     titleKey: 'workbench.load.apply.strain',
-    order: 22,
+    order: 32,
     size: 'small',
     // 应变：杆件两端箭头朝内（预压）/ 中间标注 ε，与温度区分。
     icon: loadApplyIcon(
@@ -440,7 +445,7 @@ export const APPLY_LOAD_ENTRIES = [
     groupLabelKey: 'workbench.group.surface',
     id: 'struct.load.apply.surface',
     titleKey: 'workbench.load.apply.surface',
-    order: 20,
+    order: 40,
     size: 'large',
     icon: loadApplyIcon(
       '<path d="M3 4h18v16H3z"/><path d="M8 8v8M12 8v8M16 8v8"/>',

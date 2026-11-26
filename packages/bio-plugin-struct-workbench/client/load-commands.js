@@ -464,11 +464,12 @@ export function createLoadCommands({
       title: () => t('workbench.load.remove'),
       tab: LOAD_TAB,
       // 独立「卸载」组：删除作用于**任意类型**的已选荷载，归进节点 / 框架 / 面
-      // 任何一组都会暗示"只删这一种"。排在三个施加组之后（order 20），
+      // 任何一组都会暗示"只删这一种"。排在三个施加组之后，
       // 因为它是"最后一步"，与施加动作分开。
       group: 'unload',
       groupLabel: () => t('workbench.group.unload'),
-      order: 20,
+      // 50：排在三个施加组（20 / 30 / 40）之后；组秩按组内最小 order 计。
+      order: 50,
       icon: ICONS.unload,
       run() {
         void removeSelected()

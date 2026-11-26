@@ -90,7 +90,7 @@ export { compatibleMembers, memberAcceptsLoad }
 /**
  * 对话框稳定 id（平台按 id 保证单实例 + 记忆位置）。
  *
- * 三个施加入口各用一个 id：同一 id 重复 `openDialog` 只会把旧窗口提到最前，
+ * 五个施加入口各用一个 id：同一 id 重复 `openDialog` 只会把旧窗口提到最前，
  * 不会按新命令重建类型（否则"点节点荷载却看到上次的框架荷载对话框"）。
  * 通用 id 留给底栏荷载表的「编辑」入口。
  */
@@ -405,7 +405,7 @@ export function loadDraftErrors(draft, document) {
     if (uniformText.trim() === '') {
       errors.push({
         field: 'load.dtUniform',
-        message: '温度荷载必须给出均匀升温 dtUniform（K，可以带负号表示降温）。只需要梯度时填 0，并在 dtGradient 填梯度。',
+        message: t('workbench.loads.temperature-required'),
       })
     } else if (uniform === undefined) {
       errors.push({
@@ -428,7 +428,7 @@ export function loadDraftErrors(draft, document) {
         field: 'load.alpha',
         message:
           `线膨胀系数 alpha=${JSON.stringify(draft.alpha)} 必须是正的有限数（1/K）；` +
-          '留空则取构件材料的 alphaT。α ≤ 0 在物理上不成立。',
+          t('workbench.loads.temperature-alpha-rule'),
       })
     }
     if (uniform === 0 && (gradient === undefined || gradient === 0)) {
@@ -448,7 +448,7 @@ export function loadDraftErrors(draft, document) {
     if (eps0Text.trim() === '') {
       errors.push({
         field: 'load.eps0',
-        message: '应变荷载必须给出均匀初始应变 ε0（无量纲，可以带负号表示预张；支持 1e-4 这样的科学计数法）。',
+        message: t('workbench.loads.strain-required'),
       })
     } else if (eps0 === undefined) {
       errors.push({
@@ -458,7 +458,7 @@ export function loadDraftErrors(draft, document) {
     } else if (eps0 === 0) {
       errors.push({
         field: 'load.eps0',
-        message: '初始应变 ε0 不能为 0：这条荷载不会产生任何约束应变，请给出非零值。',
+        message: t('workbench.loads.strain-empty'),
       })
     }
     return errors
@@ -749,7 +749,7 @@ export function openLoadEditorDialog(api, options = {}) {
   let dirty = false
 
   const handle = api.openDialog({
-    // 三个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
+    // 五个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
     // 不会按新命令重建类型。通用 id 留给底栏荷载表的「编辑」入口。
     id: editing === null && lockType ? applyDialogIdFor(draft.type) : LOAD_DIALOG_IDS.apply,
     title:

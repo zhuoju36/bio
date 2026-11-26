@@ -8,7 +8,8 @@
 >
 > - **当前可复跑（自起服务）**：`p69-open-perf.mjs`、`p75-verify.mjs`、
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
->   `p81-acceptance.mjs`；
+>   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
+>   `p84-acceptance.mjs`、`p85-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -270,3 +271,17 @@ env。设置页新增「工作区根目录」：列出名称/路径/存在/可�
 打开/保存。跨根发现按 canonical 路径去重（嵌套根给 warning）。真机 **37 / 37**
 通过，控制台 0 error；demo 505 / 文件插件 18 项测试通过。明细（env 语义 / id
 规则 / 移除行为 / API / 遗留）见验收文档。
+
+`p85-*.png` + `p85-load-groups.md` + `p85-acceptance.mjs` + `p85-verify-log.txt`
+—— 荷载页按 节点荷载 / 框架荷载 / 面荷载 **三个独立组**重排，并在框架组新增
+**温度荷载**与**应变荷载**（各自独立按钮、类型锁定、真实写入文档并参与求解）
+的验收（分支 `feat-load-groups`，基线 `c9b6ab4`，端口 **5158**）：组顺序
+节点 20 → 框架 30 → 面 40（卸载独立组 50），框架组内框架荷载大按钮、温度 /
+应变小按钮；旧 group `apply`（组名「施加」）与单一入口 `struct.load.apply`
+不再存在。温度 `dtUniform/dtGradient/alpha` 与应变 `eps0` 都走
+`POST /api/struct/loads`，走样式 / 锁定 / 撤销 / 重做 / document-changed；
+求解结果与基线对比（位移向量最大差 3.6e-4 m、7.5e-4 m，梁 B1 轴力
+−8.95e3 → −1.15e4 → −6.24e3 N）证明两者真实生效。门式刚架 / 四边简支板
+真机 **70 / 70** 通过，控制台 0 error；锁定态五条命令零保存请求；选中面时
+温度 / 应变 / 框架按钮都只预选框架并给可读提示。明细（组 / 命令契约、温度
+字段与求解数字、应变文档/IR/派生/适配契约、测试数字、遗留）见验收文档。

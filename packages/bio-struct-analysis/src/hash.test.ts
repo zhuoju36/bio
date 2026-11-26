@@ -96,6 +96,45 @@ test('哈希：对象字面量的键顺序不影响结果', () => {
   assert.equal(hashAnalysisModel(reordered), hashAnalysisModel(baseModel()))
 })
 
+test('哈希：initialStrainLoads（ε0）参与哈希，且与 temperatureLoads 互不覆盖', () => {
+  const base = baseModel()
+  const withStrain: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases[0]!,
+        initialStrainLoads: [{ element: 1, eps0: -5e-4 }],
+      },
+      ...base.cases.slice(1),
+    ],
+  }
+  const changedEps0: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases[0]!,
+        initialStrainLoads: [{ element: 1, eps0: -6e-4 }],
+      },
+      ...base.cases.slice(1),
+    ],
+  }
+  const withBoth: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases[0]!,
+        temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+        initialStrainLoads: [{ element: 1, eps0: -5e-4 }],
+      },
+      ...base.cases.slice(1),
+    ],
+  }
+
+  assert.notEqual(hashAnalysisModel(base), hashAnalysisModel(withStrain))
+  assert.notEqual(hashAnalysisModel(withStrain), hashAnalysisModel(changedEps0))
+  assert.notEqual(hashAnalysisModel(withStrain), hashAnalysisModel(withBoth))
+})
+
 test('哈希：element.releases 参与哈希（含 i/j 端与组合的区别）', () => {
   const base = baseModel()
   const baseHash = hashAnalysisModel(base)

@@ -186,6 +186,8 @@ interface RecordedModel {
   frameLoads: { id: number; comp: string; q1: number; q2: number }[]
   /** `setElementTemperature` 收到的温度状态（按调用顺序）。 */
   temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[]
+  /** `setElementInitialStrain` 收到的初始应变（按调用顺序）。 */
+  initialStrains: { id: number; eps0: number }[]
   /** `setFrameSectionDepth` 收到的截面高度（按调用顺序）。 */
   sectionDepths: { id: number; depth: number }[]
   gravity: number | undefined
@@ -294,6 +296,11 @@ function makeFakeModule(
      */
     readonly withSetFrameSectionDepth?: boolean
     /**
+     * 是否提供 `setElementInitialStrain`（初应变入口）；缺省 `true`。
+     * `false` 用来模拟没有初应变入口的旧 femrs 产物。
+     */
+    readonly withSetElementInitialStrain?: boolean
+    /**
      * `setGroundMotion` 抛出的错误文本；缺省不抛。
      *
      * 模拟内核 `[INVALID_MODEL]`（例如无密度）：适配层必须**原样透传**，
@@ -325,6 +332,7 @@ function makeFakeModule(
     loads: { node: number; comp: number; value: number }[] = []
     frameLoads: { id: number; comp: string; q1: number; q2: number }[] = []
     temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[] = []
+    initialStrains: { id: number; eps0: number }[] = []
     sectionDepths: { id: number; depth: number }[] = []
     gravity: number | undefined
     modalCalls: number[] = []
@@ -366,6 +374,11 @@ function makeFakeModule(
       if (options.withSetShellMembraneLoad === false) {
         // 同上：模拟没有膜荷载入口的旧产物。
         ;(this as unknown as { setShellMembraneLoad?: unknown }).setShellMembraneLoad = undefined
+      }
+      if (options.withSetElementInitialStrain === false) {
+        // 同上：模拟没有初应变入口的旧产物。
+        ;(this as unknown as { setElementInitialStrain?: unknown }).setElementInitialStrain =
+          undefined
       }
     }
     addNode(id: number): void {
@@ -428,6 +441,9 @@ function makeFakeModule(
     }
     setElementTemperature(id: number, dtUniform: number, dtGradient: number, alpha: number): void {
       this.temperatures.push({ id, dtUniform, dtGradient, alpha })
+    }
+    setElementInitialStrain(id: number, eps0: number): void {
+      this.initialStrains.push({ id, eps0 })
     }
     setFrameSectionDepth(id: number, depth: number): void {
       this.sectionDepths.push({ id, depth })
@@ -8315,6 +8331,77 @@ test('温度：旧 femrs 产物没有 setElementTemperature → 显式失败，�
     () =>
       solver.solve(withTemperature(beamAlongX(), [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }])).then(toLegacyResult),
     /temperature-kernel-missing[\s\S]*setElementTemperature/,
+  )
+})
+
+/* ───────────────────── 初始应变：setElementInitialStrain 接线 ───────────────────── */
+
+/**
+ * 给模型挂一个「应变工况」。分析类型默认 linear（线性 frame3d，初应变入口）；
+ * 只用于验证适配层接线，不重复 IR 校验对"非线性不支持"的断言。
+ */
+function withInitialStrain(
+  base: AnalysisModel,
+  strains: readonly unknown[],
+): AnalysisModel {
+  return {
+    ...base,
+    cases: [
+      {
+        name: '应变工况',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        initialStrainLoads: strains as never,
+      },
+    ],
+  }
+}
+
+test('初始应变：frame3d 均匀 ε0 → setElementInitialStrain(id, eps0)，原样不缩放', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(withInitialStrain(beamAlongX(), [{ element: 1, eps0: -5e-4 }]))
+  assert.deepEqual(models[0]?.initialStrains, [{ id: 1, eps0: -5e-4 }])
+})
+
+test('初始应变：没有 initialStrainLoads 时不调用 setElementInitialStrain', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(beamAlongX())
+  assert.deepEqual(models[0]?.initialStrains, [])
+})
+
+test('初始应变与温度并存：两个入口各自施加（ε_eff = α·Δt + ε0）', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...beamAlongX(),
+    cases: [
+      {
+        name: '温度 + 应变',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+        initialStrainLoads: [{ element: 1, eps0: -5e-4 }],
+      },
+    ],
+  }
+  await solver.solve(model)
+  assert.deepEqual(models[0]?.temperatures, [
+    { id: 1, dtUniform: 20, dtGradient: 0, alpha: 1.2e-5 },
+  ])
+  assert.deepEqual(models[0]?.initialStrains, [{ id: 1, eps0: -5e-4 }])
+})
+
+test('初始应变：旧 femrs 产物没有 setElementInitialStrain → 显式失败，不按无应变求解', async () => {
+  const { module } = makeFakeModule({ withSetElementInitialStrain: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver
+        .solve(withInitialStrain(beamAlongX(), [{ element: 1, eps0: -5e-4 }]))
+        .then(toLegacyResult),
+    /initial-strain-kernel-missing[\s\S]*setElementInitialStrain/,
   )
 })
 

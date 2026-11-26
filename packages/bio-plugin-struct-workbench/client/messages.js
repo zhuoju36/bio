@@ -654,6 +654,14 @@ export const workbenchMessages = {
       '梯度 ΔT = T(局部 +z) − T(局部 −z)，正值表示 +z 侧更热；α 留空则取构件材料的 alphaT。需选择已有荷载样式，工况系数会乘到温差上。',
     'workbench.loads.strain-note':
       'ε0 是沿杆长均匀的初始（无应力）应变，无量纲：负值 = 预张（受约束时轴力 N>0），正值 = 预压；内核按 N = −E·A·ε0（两端固定）计算。支持科学计数法（如 -5e-4）。',
+    'workbench.loads.temperature-required':
+      '温度荷载必须给出均匀升温 dtUniform（K，可以带负号表示降温）。只需要梯度时填 0，并在 dtGradient 填梯度。',
+    'workbench.loads.temperature-alpha-rule':
+      '留空则取构件材料的 alphaT。α ≤ 0 在物理上不成立。',
+    'workbench.loads.strain-required':
+      '应变荷载必须给出均匀初始应变 ε0（无量纲，可以带负号表示预张；支持 1e-4 这样的科学计数法）。',
+    'workbench.loads.strain-empty':
+      '初始应变 ε0 不能为 0：这条荷载不会产生任何约束应变，请给出非零值。',
     'workbench.loads.choose-target': '— 请选择目标构件 —',
     'workbench.loads.target-required': '未选择构件：请在下拉里选择目标。',
     'workbench.loads.no-compatible.nodal':
@@ -1916,6 +1924,14 @@ export const workbenchMessages = {
       'Gradient ΔT = T(local +z) − T(local −z); a positive value means the +z side is hotter. Leave α empty to use the member material alphaT. A load style is required, and the case factor multiplies the temperature difference.', // needs-review
     'workbench.loads.strain-note':
       'ε0 is the uniform initial (stress-free) strain along the member, dimensionless: negative = pre-tension (axial force N>0 when restrained), positive = pre-compression; the kernel uses N = −E·A·ε0 for a member fixed at both ends. Scientific notation is supported (e.g. -5e-4).', // needs-review
+    'workbench.loads.temperature-required':
+      'A temperature load must give a uniform temperature rise dtUniform (K; negative = cooling). If only a gradient acts, enter 0 here and fill dtGradient.', // needs-review
+    'workbench.loads.temperature-alpha-rule':
+      'Leave empty to use the member material alphaT. α ≤ 0 is physically invalid.', // needs-review
+    'workbench.loads.strain-required':
+      'A strain load must give a uniform initial strain ε0 (dimensionless; negative = pre-tension; scientific notation such as 1e-4 is supported).', // needs-review
+    'workbench.loads.strain-empty':
+      'Initial strain ε0 must not be 0: it produces no constraint strain; enter a non-zero value.', // needs-review
     'workbench.loads.choose-target': '— Select a target member —', // needs-review
     'workbench.loads.target-required': 'No member selected: choose a target in the list.', // needs-review
     'workbench.loads.no-compatible.nodal':

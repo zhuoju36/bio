@@ -46,18 +46,33 @@ function documentWithSurface() {
   return sampleDocument({ members: [...sampleDocument().members, SURFACE] })
 }
 
-test('类型显示名统一为节点荷载 / 框架荷载 / 面荷载', () => {
+test('类型显示名统一为节点 / 框架 / 温度 / 应变 / 面荷载', () => {
   assert.equal(loadTypeLabel('nodal'), '节点荷载')
   assert.equal(loadTypeLabel('line'), '框架荷载')
+  assert.equal(loadTypeLabel('temperature'), '温度荷载')
+  assert.equal(loadTypeLabel('strain'), '应变荷载')
   assert.equal(loadTypeLabel('surface'), '面荷载')
-  // 构件兼容性仍按文档层的 kind 判定：面只吃面荷载，框架吃框架+节点荷载。
+  // 构件兼容性仍按文档层的 kind 判定：面只吃面荷载；框架吃框架 / 温度 / 应变 /
+  // 节点荷载；温度与应变的入口当前只对 frame（壳的温度本表单不提供）。
   assert.equal(memberAcceptsLoad('frame', 'line'), true)
+  assert.equal(memberAcceptsLoad('frame', 'temperature'), true)
+  assert.equal(memberAcceptsLoad('frame', 'strain'), true)
   assert.equal(memberAcceptsLoad('surface', 'line'), false)
+  assert.equal(memberAcceptsLoad('surface', 'temperature'), false)
+  assert.equal(memberAcceptsLoad('surface', 'strain'), false)
   assert.equal(memberAcceptsLoad('surface', 'nodal'), true)
   assert.equal(memberAcceptsLoad('solid', 'nodal'), false)
   assert.deepEqual(
     compatibleMembers(documentWithSurface(), 'surface').map((member) => member.id),
     [9],
+  )
+  assert.deepEqual(
+    compatibleMembers(documentWithSurface(), 'temperature').map((member) => member.id),
+    [1, 2, 3, 4],
+  )
+  assert.deepEqual(
+    compatibleMembers(documentWithSurface(), 'strain').map((member) => member.id),
+    [1, 2, 3, 4],
   )
 })
 

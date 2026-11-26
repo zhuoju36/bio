@@ -4248,6 +4248,112 @@ test('properties.h：非正 / 非有限 → error（温度梯度用的高度必�
   }
 })
 
+/* ────────────────────────── 应变荷载（文档层） ────────────────────────── */
+
+test('应变荷载：字段合法（负值 = 预张）→ 无 strain 相关 error', () => {
+  const issues = validateProjectIssues(
+    docWithLoads([{ kind: 'strain', member: 1, eps0: -5e-4 }]),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.filter((issue) => issue.code.startsWith('strain-')).length,
+    0,
+    `合法应变荷载不应报 strain 问题，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('应变荷载：非 frame / 非有限 / 0 → error（文档层只判字段可解释性）', () => {
+  const base = baseDocument()
+  const surfaceDoc: ProjectDocument = imported({
+    ...base,
+    members: base.members.map((member, index) =>
+      index === 0
+        ? {
+            ...member,
+            kind: 'surface',
+            points: [
+              [0, 0, 0],
+              [6, 0, 0],
+              [6, 0, 1],
+              [0, 0, 1],
+            ],
+          }
+        : member,
+    ),
+    patterns: [{ ...first(base.patterns), loads: [{ kind: 'strain', member: 1, eps0: -1e-4 }] }, ...base.patterns.slice(1)],
+  })
+  const notFrame = validateProjectIssues(surfaceDoc, baseRegistries()).find(
+    (issue) => issue.code === 'strain-member-not-frame',
+  )
+  assert.equal(notFrame?.severity, 'error')
+  assert.match(notFrame?.message ?? '', /frame/)
+
+  const issues = validateProjectIssues(
+    docWithLoads([
+      { kind: 'strain', member: 1, eps0: Number.NaN },
+      { kind: 'strain', member: 1, eps0: 0 },
+    ]),
+    baseRegistries(),
+  )
+  assert.ok(issues.some((issue) => issue.code === 'strain-eps0-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'strain-empty'))
+})
+
+test('应变与外力混用 → warning（pattern 级与跨样式 case 级各一条）', () => {
+  const patternIssue = validateProjectIssues(
+    docWithLoads([
+      { kind: 'strain', member: 1, eps0: -1e-4 },
+      { kind: 'line', member: 1, direction: 'global-Z', q: -10000 },
+    ]),
+    baseRegistries(),
+  ).find((candidate) => candidate.code === 'pattern-strain-mixed-with-forces')
+  assert.equal(patternIssue?.severity, 'warning')
+  assert.match(patternIssue?.message ?? '', /线性叠加/)
+
+  const base = baseDocument()
+  const doc = imported({
+    nextId: 4,
+    patterns: [
+      ...base.patterns,
+      {
+        id: 3,
+        name: '应变样式',
+        kind: 'dead',
+        loads: [{ kind: 'strain', member: 1, eps0: -1e-4 }],
+      },
+    ],
+    loadCases: [
+      ...base.loadCases,
+      {
+        name: '应变组合工况',
+        type: 'linear-static',
+        loads: [
+          { pattern: '恒载样式', factor: 1 },
+          { pattern: '应变样式', factor: 1 },
+        ],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  })
+  const caseIssue = validateProjectIssues(doc, baseRegistries()).find(
+    (candidate) => candidate.code === 'case-strain-mixed-with-forces',
+  )
+  assert.equal(caseIssue?.severity, 'warning')
+  assert.match(caseIssue?.message ?? '', /应变/)
+})
+
+test('应变荷载：畸形条目（null / 标量）不抛 TypeError，报 document-malformed 后继续', () => {
+  let issues: readonly DocumentIssue[] = []
+  assert.doesNotThrow(() => {
+    issues = validateProjectIssues(docWithLoads([null, 5, 'x']), baseRegistries())
+  }, '校验器承诺对畸形输入不抛异常')
+  assert.equal(
+    issues.filter((issue) => issue.code === 'document-malformed').length,
+    3,
+    `三条坏荷载应各报一条，实际：${codes(issues).join(', ')}`,
+  )
+})
+
 /* ─────────────── 分析设置：质量源 / 模态阶数 / 屈曲参考工况 ─────────────── */
 
 

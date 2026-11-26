@@ -2359,6 +2359,45 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
     () => store.addLoad(id, { kind: 'temperature', member: 3, dtUniform: 0 }),
     /dtUniform 与 dtGradient 都是 0/,
   )
+  // 应变荷载：eps0 非有限 / 0 在入口拒绝；非 frame 构件也拒绝。
+  assert.throws(
+    () => store.addLoad(id, { kind: 'strain', member: 3, eps0: Number.NaN }),
+    /eps0=NaN/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'strain', member: 3, eps0: 0 }),
+    /eps0 是 0/,
+  )
+  const surfaceDoc = baseDocument()
+  surfaceDoc.sections.push({
+    id: 6,
+    name: '板 150',
+    shape: 'rect',
+    params: { b: 1, h: 0.15, thickness: 0.15 },
+  })
+  surfaceDoc.members.push({
+    id: 4,
+    kind: 'surface',
+    name: 'S1',
+    sectionId: 6,
+    materialId: 6,
+    points: [
+      [0, 4, 0],
+      [6, 4, 1],
+    ],
+    corners: [
+      [0, 4, 0],
+      [6, 4, 0],
+      [6, 4, 1],
+      [0, 4, 1],
+    ],
+  })
+  const surfaceStore = StructModelStore.from(surfaceDoc)
+  const surfacePattern = surfaceStore.addPattern(newPattern())
+  assert.throws(
+    () => surfaceStore.addLoad(surfacePattern, { kind: 'strain', member: 4, eps0: -1e-4 }),
+    /应变荷载只能施加在框架构件（frame）上/,
+  )
   // 未知方向 / 未知荷载种类也不能写进文档。
   assert.throws(
     () => store.addLoad(id, { kind: 'line', member: 3, direction: 'up', q: -1 } as never),
@@ -2385,6 +2424,16 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
   assert.equal(store.getPattern(id)?.loads.length, 1, '失败的编辑不得留下条目')
   assert.equal(store.undo(), true, '只有 addPattern 那一步可撤销；失败的编辑没进命令栈')
   assert.equal(store.getPattern(id), undefined)
+})
+
+test('应变荷载：合法条目可写入并撤销，负值 = 预张', () => {
+  const store = createStore()
+  const id = store.addPattern(newPattern())
+  const index = store.addLoad(id, { kind: 'strain', member: 3, eps0: -5e-4 })
+  assert.equal(index, 1)
+  assert.deepEqual(store.getPattern(id)?.loads[1], { kind: 'strain', member: 3, eps0: -5e-4 })
+  assert.equal(store.undo(), true)
+  assert.equal(store.getPattern(id)?.loads.length, 1, '撤销移除刚加的应变荷载')
 })
 
 /* ───────────── 删除构件的引用清单与级联删除（P52） ───────────── */

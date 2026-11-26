@@ -163,7 +163,7 @@ test('命令注册：3 条（定义页样式/生成组合 + 荷载页删除）�
   const expected = [
     ['struct.load.style', 'define', 'load-style', 'workbench.group.load-style', 32],
     ['struct.load.generate-combinations', 'define', 'cases-combos', 'workbench.group.cases-combos', 42],
-    ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 20],
+    ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 50],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
     const command = byId.get(id)
@@ -338,7 +338,7 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     }
     // 删除荷载在独立「卸载」组：语义上不属于任何施加组。
     assert.equal(commands.get('struct.load.remove')?.group, 'unload')
-    assert.equal(commands.get('struct.load.remove')?.order, 20)
+    assert.equal(commands.get('struct.load.remove')?.order, 50)
     // 旧的单一入口已删除：不能留下"重复/失效按钮"。
     assert.equal(commands.has('struct.load.apply'), false)
 
@@ -595,7 +595,7 @@ test('五条施加命令：标题/分组/大小/类型锁定传参/选中对象�
     commands.map((command) => command.title()),
     ['节点荷载', '框架荷载', '温度荷载', '应变荷载', '面荷载'],
   )
-  assert.deepEqual(commands.map((command) => command.order), [20, 20, 21, 22, 20])
+  assert.deepEqual(commands.map((command) => command.order), [20, 30, 31, 32, 40])
   assert.deepEqual(commands.map((command) => command.size), [
     'large',
     'large',
