@@ -45,6 +45,7 @@ import {
   MEMBER_SEGMENTS_MIN,
   NODE_SNAP_TOLERANCE,
   NOT_IMPLEMENTED_PATTERN_KINDS,
+  SECTION_KINDS,
   SHELL_THICKNESS_PARAM,
   SURFACE_BEHAVIORS,
   SPECTRUM_METHODS,
@@ -62,6 +63,7 @@ import {
   isGroundMotionDof,
   isFrameKind,
   isNotImplementedCaseType,
+  isSectionKind,
   isSolidKind,
   isSurfaceBehavior,
   isSurfaceKind,
@@ -2837,12 +2839,16 @@ export function validateProjectDocument(
   }
 
   // ── 截面用途：面（surface）还是框架（frame）────────────────────
-  // 同一个截面被两种用途引用时，参数要求不同：
-  //  - 面（surface）：需要 `params.thickness`（面厚度）；**不需要**形状的 b/h——
-  //    面只用厚度，不按形状算 A/Iu/Iv/J；
-  //  - 框架（frame）：需要形状参数（或 properties）算 A/Iu/Iv/J。
-  // 用途来自构件引用而不是截面自身字段：截面定义里没有"我是面截面"这种话，
-  // 硬造一个字段就等于让用户维护两份真相。
+  // 用途有两个来源，**显式标注优先于推断**：
+  //  - `SectionDef.kind`（新增，可选）：`surface` = 面截面、`frame` = 框架截面；
+  //    省略 = 旧文档，继续按"谁引用它"推断（见下方集合）；
+  //  - 构件引用：面（surface）需要 `params.thickness`，**不需要**形状的 b/h——
+  //    面只用厚度，不按形状算 A/Iu/Iv/J；框架（frame）需要形状参数（或
+  //    properties）算 A/Iu/Iv/J。
+  //
+  // `kind` 显式给出时不改变旧文档的结论：被面引用的旧截面仍然只要 thickness，
+  // 被框架引用的旧截面仍然要形状尺寸——所以"加一个可选字段"不会让任何既有
+  // 合法文档变成非法文档。
   //
   // `surface.behavior = 'none'` 的面不派生单元，所以**不要求**厚度；但它仍按
   // "面截面"对待（不要求形状 b/h）——它不参与刚度，截面只是溯源信息。因此这里
@@ -2851,6 +2857,9 @@ export function validateProjectDocument(
   const surfaceSectionIds = new Set<number>()
   const structuralSurfaceSectionIds = new Set<number>()
   const frameSectionIds = new Set<number>()
+  // 每个截面被哪些框架构件引用：框架引用 `kind: 'surface'` 时要**点名构件**
+  // （只给"某处引用错了"等于让用户自己在一千根杆里找）。
+  const frameSectionMembers = new Map<number, DocumentMember[]>()
   for (const member of members) {
     if (typeof member.sectionId !== 'number') continue
     if (isSurfaceKind(member.kind)) {
@@ -2860,6 +2869,9 @@ export function validateProjectDocument(
       if (surfaceBehaviorOf(member) !== 'none') structuralSurfaceSectionIds.add(member.sectionId)
     } else {
       frameSectionIds.add(member.sectionId)
+      const referenced = frameSectionMembers.get(member.sectionId)
+      if (referenced === undefined) frameSectionMembers.set(member.sectionId, [member])
+      else referenced.push(member)
     }
   }
 
@@ -2886,15 +2898,57 @@ export function validateProjectDocument(
     const spec = typeof shape === 'string' ? BUILTIN_SECTION_SHAPES.get(shape) : undefined
     const usesSurface = surfaceSectionIds.has(section.id)
     const usesFrame = frameSectionIds.has(section.id)
+    // 截面用途（可选 kind）：非法值必须报错——把它当"未标注"静默按引用推断，
+    // 会让用户以为标注生效了（例如 `kind: 'Surface'` 大小写错了，面截面看起来
+    // 仍能引用它，但"面截面"的语义根本没有写进文档）。
+    const rawKind: unknown = section.kind
+    if (rawKind !== undefined && !isSectionKind(rawKind)) {
+      add(
+        'section-kind-invalid',
+        `${label} 的 kind=${describeValue(rawKind)} 非法：只能是 ${SECTION_KINDS.join(' / ')} 之一，` +
+          '或整个省略（省略 = 旧文档，用途按引用推断）。' +
+          '这个字段决定校验口径：surface 只要求 params.thickness，frame 要求形状尺寸（或 properties）。',
+        'error',
+        section.id,
+      )
+    }
+    const explicitSurface = rawKind === 'surface'
+    // 框架构件引用**显式面截面**：派生不出 A/Iu/Iv/J，必须点名截面与构件。
+    // 错误放在截面这一侧（而不是构件那侧）：同一个面截面被多根框架引用时，
+    // 用户只需要改一处（换截面或改 kind），逐根构件刷屏反而更难收尾。
+    if (explicitSurface) {
+      const frameMembers = frameSectionMembers.get(section.id) ?? []
+      if (frameMembers.length > 0) {
+        const named = frameMembers
+          .slice(0, 3)
+          .map((member) => `#${formatScalar(member.id)}`)
+          .join('、')
+        const more =
+          frameMembers.length > 3 ? ` 等 ${formatScalar(frameMembers.length)} 根` : ''
+        add(
+          'section-kind-surface-used-by-frame',
+          `${label} 显式标成面截面（kind: 'surface'），却被框架构件 ${named}${more}引用；` +
+            '面截面只用 params.thickness，派生不出框架需要的 A/Iu/Iv/J，框架按它算会直接失败。' +
+            '请二选一：把那些框架构件的 sectionId 改到别的框架截面；' +
+            "或把本截面的 kind 改成 frame（或整个删除 kind）并补齐形状尺寸（或直接给 properties）。",
+          'error',
+          section.id,
+        )
+      }
+    }
     // 只有**参与刚度**的面才派生 shell4、才需要厚度；`behavior = none` 的面不派生
-    // 单元，厚度对它没有意义（它只按 corners 定边导荷）。
-    const needsSurfaceThickness = structuralSurfaceSectionIds.has(section.id)
-    // 只被面引用的截面按**面口径**检查：需要 params.thickness，
+    // 单元，厚度对它没有意义（它只按 corners 定边导荷）。显式面截面（kind:
+    // surface）无论当前有没有被引用都要求厚度——用户刚建好、还没挂到构件上时
+    // 就应该看到"还差厚度"，而不是等挂上去才报。
+    const needsSurfaceThickness = structuralSurfaceSectionIds.has(section.id) || explicitSurface
+    // 只被面引用的截面（含显式面截面）按**面口径**检查：需要 params.thickness，
     // 不需要形状的 b/h（面不按形状算 A/Iu/Iv/J，也不看 properties）。
-    // 被框架引用、或谁都没引用时，保持原有形状参数检查——那两种情形下
-    // 文档作者仍可能拿它去算框架截面，不能因为"暂时没人用"放宽。
-    const needsShapeParams = usesFrame || !usesSurface
-    const surfaceOnly = usesSurface && !usesFrame
+    // 被框架引用、或谁都没引用且未显式标注时，保持原有形状参数检查——那两种
+    // 情形下文档作者仍可能拿它去算框架截面，不能因为"暂时没人用"放宽。
+    // 显式面截面被框架引用时只报上面的 kind 错误，不再叠加"缺 b/h"（那是同一个
+    // 根因的第二条提示，只会让人以为要补尺寸就能两用）。
+    const needsShapeParams = (usesFrame || !usesSurface) && !explicitSurface
+    const surfaceOnly = (usesSurface || explicitSurface) && !usesFrame
     // 有 properties 时形状只是个标签：派生走显式特性、不看参数。这种文档仍然能算，
     // 所以未知形状只报 warning；没有 properties 时未知形状等于"这条截面算不出来"，
     // 必须是 error，否则用户拿着一个"校验通过"的文档在求解时才炸。
@@ -2957,15 +3011,24 @@ export function validateProjectDocument(
     // 仍要求厚度——那是结构面的真实需求。
     if (needsSurfaceThickness) {
       const params: unknown = section.params
+      // 触发原因决定文案：显式面截面即使还没被任何构件引用也要有厚度（用户
+      // 刚建好它就能看到"还差什么"）；被结构面引用时才提 behavior = none 的
+      // 退路——对一个没有被面引用的截面说"把 behavior 改成 none"毫无意义。
+      const thicknessTrigger =
+        explicitSurface && !structuralSurfaceSectionIds.has(section.id)
+          ? "被标成面截面（kind: 'surface'）"
+          : '被参与刚度的面构件引用（派生 shell4）'
       if (isRecord(params)) {
         const thickness = params[SHELL_THICKNESS_PARAM]
         if (thickness === undefined) {
           add(
             'section-thickness-missing',
-            `${label} 被参与刚度的面构件引用（派生 shell4），但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
-              '面单元需要显式厚度（米）。' +
+            `${label} ${thicknessTrigger}，但 params 缺少 ${SHELL_THICKNESS_PARAM}；` +
+              '面截面需要显式厚度（米）。' +
               '不要用形状的 b/h 推厚度——那隐含"面必为矩形"的假设，对梯形面/带洞口面就错了。' +
-              '若该面只做导荷（不参与刚度），请把构件的 surface.behavior 改成 none，它就不需要厚度。',
+              (explicitSurface && !structuralSurfaceSectionIds.has(section.id)
+                ? '请在定义对话框的"面截面"形态里填厚度（界面按 mm 输入、文档存 m）。'
+                : '若该面只做导荷（不参与刚度），请把构件的 surface.behavior 改成 none，它就不需要厚度。'),
             'error',
             section.id,
           )
@@ -3033,9 +3096,11 @@ export function validateProjectDocument(
           )
         }
         // `thickness` 是壳的附加契约键（见 document.ts 的 SHELL_THICKNESS_PARAM），
-        // 被面引用的截面允许它；其它形状不认识的键仍是"拼错"信号。
+        // 被面引用**或显式标成面截面**的截面允许它；其它形状不认识的键仍是"拼错"信号。
         const unknown = Object.keys(params).filter(
-          (key) => !Object.hasOwn(spec.params, key) && !(usesSurface && key === SHELL_THICKNESS_PARAM),
+          (key) =>
+            !Object.hasOwn(spec.params, key) &&
+            !((usesSurface || explicitSurface) && key === SHELL_THICKNESS_PARAM),
         )
         if (unknown.length > 0) {
           add(
