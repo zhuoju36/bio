@@ -691,12 +691,19 @@ function skippedSpec(id: string, reason: string): CheckSpec {
 
 /* ────────────────────────────── 工具表 ────────────────────────────── */
 
-test('工具表：按 id 提供五个服务端只读工具', () => {
+test('工具表：按 id 提供服务端只读工具（含文档摘要）', () => {
   const { tools } = createHarness()
 
   assert.deepEqual(
     tools.map((tool) => tool.name),
-    ['struct.run', 'struct.check', 'struct.query_result', 'struct.capacity', 'struct.run_staged'],
+    [
+      'struct.get_document',
+      'struct.run',
+      'struct.check',
+      'struct.query_result',
+      'struct.capacity',
+      'struct.run_staged',
+    ],
     '顺序是稳定的：工具定义一变动，模型侧 KV 缓存从第一个变化处失效（ADR-0016 §七）',
   )
   for (const tool of tools) {
@@ -709,7 +716,7 @@ test('工具表：按 id 提供五个服务端只读工具', () => {
   assert.deepEqual(toolNamed(tools, 'struct.query_result').parameters, {}, '查状态不需要参数')
 })
 
-test('工具表：五个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
+test('工具表：六个工具都不需要用户确认（impact=read 时不走确认闸门）', async () => {
   const harness = createHarness()
   harness.analysis.open(beamDocument())
 

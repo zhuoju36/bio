@@ -5,9 +5,14 @@
  * 面板占外壳的 `ai` 槽位（38px 常驻输入条），id 必须带命名空间：
  * `bio-plugin-ai.assistant`。
  *
- * 能力来自别的插件（`window.__draftTools`），所以这个插件对 CAD / struct-tools
- * 只有**软依赖**——没有工具时它照常出现，只是如实说"当前 profile 没有可调用的
- * 工具"，不给假按钮、不假装能算。
+ * 工具来自两处，由 `tools.js` 合成一张表：
+ *
+ *  - **客户端注册表** `api.tools`（CAD 的 15 个工具），浏览器执行；
+ *  - **服务端网关** `/api/tools`（struct 只读工具），Node 执行。
+ *
+ * 没有 `api.tools` 时退回 `window.__draftTools`（旧宿主），服务端那半边照常合并——
+ * 因此这个插件对 CAD / struct 仍然只有**软依赖**：没有工具时它照常出现，
+ * 只是如实说"当前 profile 没有可调用的工具"，不给假按钮、不假装能算。
  *
  * 上下文 chip 的数据源在 `apply(api)` 时按宿主 facade 解析（`structWorkbench` /
  * `structAnalysis`），拿不到再退到全局桥；解析函数传进面板，面板每次刷新时重读，
@@ -16,25 +21,49 @@
 
 import { resolveContextSource } from './context.js'
 import { createAssistantPanel } from './panel.js'
+import { createLegacyToolsView, createMergedTools } from './tools.js'
 
-/** 全局工具入口：CAD 与 struct 工具插件都挂在 `window.__draftTools`。 */
-function readDraftTools() {
-  const global = globalThis
-  return global.__draftTools ?? global.window?.__draftTools ?? null
+/** 应用是否提供了新的客户端工具注册表。 */
+function clientRegistryOf(api) {
+  try {
+    const registry = api?.tools
+    if (registry !== null && registry !== undefined && typeof registry.list === 'function') {
+      return registry
+    }
+  } catch {
+    // facade 的 getter 抛错：当作没有注册表，退回旧全局桥
+  }
+  return null
 }
 
 export default {
   id: 'bio-plugin-ai',
   apply(api) {
+    const abort = new AbortController()
+    const mergedTools = createMergedTools({
+      registry: clientRegistryOf(api) ?? createLegacyToolsView(),
+      fetch: typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null,
+      signal: abort.signal,
+    })
+
     const panel = createAssistantPanel({
       resolveSource: () => resolveContextSource(api),
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
-      getTools: readDraftTools,
+      getTools: () => mergedTools,
       onWorkspaceChange:
         typeof api?.onWorkspaceChange === 'function'
           ? (handler) => api.onWorkspaceChange(handler)
           : null,
     })
-    return api.registerPanel(panel)
+    const disposePanel = api.registerPanel(panel)
+    return () => {
+      try {
+        abort.abort()
+      } catch {
+        // 没有 AbortController 的环境：merged.dispose() 已足够阻止后续刷新
+      }
+      mergedTools.dispose()
+      disposePanel()
+    }
   },
 }

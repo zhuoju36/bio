@@ -213,7 +213,14 @@ export function buildToolCatalog(tools) {
         .filter((entry) => entry !== null && typeof entry === 'object')
         .map((entry) => ({
           name: typeof entry.name === 'string' ? entry.name : '',
+          title: typeof entry.title === 'string' ? entry.title : '',
           description: typeof entry.description === 'string' ? entry.description : '',
+          // 来源：客户端注册表 / 服务端网关。合并工具表会带上 source；
+          // 只有旧版 __draftTools 时才没有——那时一律是客户端。
+          source:
+            entry.source === 'client' || entry.source === 'server'
+              ? entry.source
+              : 'client',
           impact:
             entry.impact === 'read' ||
             entry.impact === 'reversible' ||
@@ -233,4 +240,34 @@ export function buildToolCatalog(tools) {
   }
   if (typeof tools.functions === 'function') return collect(tools.functions.bind(tools))
   return []
+}
+
+/**
+ * 读工具表自己报告的状态（来源数量 / 降级原因）。
+ *
+ * 合并工具表（`tools.js`）提供 `status()`；旧 bridge 没有这个方法，
+ * 返回 `null` 表示"没有额外信息可显示"，而不是伪造一个 0。
+ */
+export function readToolStatus(tools) {
+  if (tools === null || tools === undefined) return null
+  try {
+    if (typeof tools.status !== 'function') return null
+    const status = tools.status()
+    if (status === null || typeof status !== 'object' || Array.isArray(status)) return null
+    return {
+      client: Number.isInteger(status.client) ? status.client : 0,
+      server: Number.isInteger(status.server) ? status.server : 0,
+      loading: status.loading === true,
+      issues: Array.isArray(status.issues)
+        ? status.issues
+            .filter((issue) => issue !== null && typeof issue === 'object')
+            .map((issue) => ({
+              code: typeof issue.code === 'string' ? issue.code : 'tool-issue',
+              message: typeof issue.message === 'string' ? issue.message : String(issue.message),
+            }))
+        : [],
+    }
+  } catch {
+    return null
+  }
 }

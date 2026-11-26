@@ -115,6 +115,16 @@ const STRUCT_LAYER = {
       recommends: ['bio-plugin-cad'],
     },
     {
+      id: 'bio-plugin-struct-tools',
+      entry: '@zhuoju36/bio-plugin-struct-tools',
+      name: '结构工具表',
+      trustLevel: 'official' as const,
+      // 只登记工具（ADR-0016），不提供业务服务：依赖编排服务，不依赖求解器。
+      // 前端经 `/api/tools` 看到它登记的工具，不直接 import 这个包。
+      requires: ['bio-plugin-struct-workbench'],
+      capabilities: ['struct.tools'],
+    },
+    {
       id: 'bio-plugin-files',
       entry: '@zhuoju36/bio-plugin-files',
       name: '文件管理器',

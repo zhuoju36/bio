@@ -1,0 +1,247 @@
+/**
+ * 服务端工具网关的**纯判定**部分：哪些工具属于当前 profile、一次调用是否允许、
+ * 结果怎么回给浏览器。
+ *
+ * 为什么单独成模块：HTTP 层只该做"读请求体 → 调判定 → 写响应"，而"能力过滤"
+ * 与"只读限制"是安全边界，必须在 Node 测试里钉住（不能靠真机点击验证）。
+ *
+ * ## 三条边界
+ *
+ * 1. **能力来自服务端装配**，不信任客户端声称：`/api/tools` 按
+ *    {@link ProfileCapabilities} 过滤；`/api/tools/call` 再查一遍。
+ *    `struct.*` 工具要求 `structAnalysis` 能力——cad-only 里即使有人把工具名
+ *    硬编码进请求，也只会得到 `tool-not-in-profile`。
+ * 2. **只开放只读工具**：本阶段编辑/荷载/项目保存工具尚未接入，网关对
+ *    `impact !== 'read'` 一律 403。等编辑工具落地时改这里一处，
+ *    而不是在每个工具里各写一遍。
+ * 3. **工具失败不是 HTTP 失败**：参数不合法、模型没打开、结果过期都是
+ *    AI 循环需要看到并自我修正的**领域结果**，返回 200 + `{ok:false}`；
+ *    只有"请求本身不成立"（未知工具、越权、非对象参数）才是 4xx。
+ *
+ * ## 归属（owner）与标题
+ *
+ * `ToolDescriptor` 没有 owner/title 字段（工具名本身就是 `<命名空间>.<动作>`）。
+ * 这里从名字前缀派生 `owner`；`title` 暂与名字相同——给模型看的说明在
+ * `description` 里，界面不该为了"好看的标题"维护第二份会漂移的映射。
+ */
+
+import type {
+  ParamShape,
+  ToolContent,
+  ToolDescriptor,
+  ToolImpact,
+  ToolOutcome,
+} from '@zhuoju36/bio-core'
+
+import type { ProfileCapabilities } from './profile-switch.ts'
+
+/** 命名空间 → 提供它的 profile 能力。没有登记的命名空间视为"当前装配内即可用"。 */
+const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> = {
+  struct: 'structAnalysis',
+}
+
+/** `/api/tools` 返回的一条服务端工具。 */
+export interface ServerToolInfo {
+  readonly name: string
+  readonly title: string
+  readonly description: string
+  readonly parameters: ParamShape
+  readonly impact: ToolImpact
+  readonly owner: string
+  readonly source: 'server'
+}
+
+/** 工具名的命名空间（`struct.run` → `struct`）。 */
+export function toolNamespace(name: string): string {
+  const index = name.indexOf('.')
+  return index <= 0 ? '' : name.slice(0, index)
+}
+
+/** 工具归属；空名字返回空串（不抛错：坏数据只影响展示）。 */
+export function toolOwner(name: string): string {
+  return toolNamespace(name)
+}
+
+/**
+ * 一条工具是否属于当前 profile 能力。
+ *
+ * 只接受**服务端执行**的工具：客户端工具（`cad.*`）不经过本网关，
+ * 它们由浏览器注册表执行，网关收到调用应当报未知工具。
+ */
+export function toolAvailableInProfile(
+  tool: ToolDescriptor,
+  capabilities: ProfileCapabilities,
+): boolean {
+  if (tool.execution !== 'server') return false
+  const capability = NAMESPACE_CAPABILITY[toolNamespace(tool.name)]
+  if (capability === undefined) return true
+  return capabilities[capability] === true
+}
+
+/** 当前 profile 可见的服务端工具（按注册表顺序，供 `/api/tools`）。 */
+export function listServerTools(
+  tools: readonly ToolDescriptor[],
+  capabilities: ProfileCapabilities,
+): readonly ServerToolInfo[] {
+  return tools
+    .filter((tool) => toolAvailableInProfile(tool, capabilities))
+    .map((tool) => ({
+      name: tool.name,
+      title: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      impact: tool.impact,
+      owner: toolOwner(tool.name),
+      source: 'server' as const,
+    }))
+}
+
+/** 一次网关调用的解析结果。 */
+export type ResolvedToolCall =
+  | {
+      readonly ok: true
+      readonly name: string
+      readonly args: Record<string, unknown>
+      readonly tool: ToolDescriptor
+    }
+  | {
+      readonly ok: false
+      readonly status: 400 | 403 | 404
+      readonly code: string
+      readonly message: string
+      readonly field?: string
+    }
+
+/** 是否是普通对象（不含数组 / null）。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 校验一次 `POST /api/tools/call` 的请求体。
+ *
+ * 顺序是刻意的：**工具存在 → 能力 → 影响面 → 参数形状**。先判工具存在，
+ * 未知名字的调用不该因为"参数也不是对象"而得到 400——那会让排障方向错。
+ */
+export function resolveToolCall(
+  payload: unknown,
+  tools: readonly ToolDescriptor[],
+  capabilities: ProfileCapabilities,
+): ResolvedToolCall {
+  if (!isRecord(payload)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'tool-call-invalid',
+      message: '请求体必须是 JSON 对象：{"name":"struct.run","arguments":{}}。',
+      field: 'body',
+    }
+  }
+  const name = payload['name']
+  if (typeof name !== 'string' || name.trim() === '') {
+    return {
+      ok: false,
+      status: 400,
+      code: 'tool-name-missing',
+      message: '缺少工具名；需要 {"name":"struct.run","arguments":{}}。',
+      field: 'name',
+    }
+  }
+  const toolName = name.trim()
+
+  const tool = tools.find((candidate) => candidate.name === toolName)
+  if (tool === undefined) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'tool-unknown',
+      message: `工具不存在：${toolName}。当前 profile 没有登记它（或它已随插件卸载）。`,
+      field: 'name',
+    }
+  }
+  if (tool.execution !== 'server') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-client-only',
+      message:
+        `工具 ${toolName} 在客户端执行（浏览器注册表），不经过服务端网关；` +
+        '请由 AI 客户端直接调用它。',
+      field: 'name',
+    }
+  }
+  if (!toolAvailableInProfile(tool, capabilities)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-not-in-profile',
+      message: `工具 ${toolName} 不属于当前 profile 的能力（${toolNamespace(toolName)}）。`,
+      field: 'name',
+    }
+  }
+  if (tool.impact !== 'read') {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-impact-not-allowed',
+      message:
+        `工具 ${toolName} 的影响面是 ${tool.impact}；本阶段网关只开放只读工具，` +
+        '编辑/写盘工具需要确认闸门与服务端策略，尚未接入。',
+      field: 'name',
+    }
+  }
+
+  const rawArgs = payload['arguments']
+  if (rawArgs !== undefined && !isRecord(rawArgs)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'tool-arguments-invalid',
+      message: '工具参数必须是 JSON 对象（不是数组 / 字符串 / null）。',
+      field: 'arguments',
+    }
+  }
+
+  return { ok: true, name: toolName, args: rawArgs ?? {}, tool }
+}
+
+/**
+ * 工具执行结果 → 网关响应体。
+ *
+ * 成功与领域失败都用 200：工具失败（参数问题、还没求解、结果过期）是 AI 循环
+ * 需要读取并自我修正的信息，把它做成 HTTP 错误只会让客户端丢掉 `issues`。
+ */
+export type ToolCallBody =
+  | {
+      readonly ok: true
+      readonly name: string
+      readonly result: unknown
+      readonly content: readonly ToolContent[]
+    }
+  | {
+      readonly ok: false
+      readonly name: string
+      readonly error: {
+        readonly code: 'tool-failed'
+        readonly message: string
+        readonly issues?: readonly string[]
+        readonly requiresConfirmation?: true
+      }
+    }
+
+/** `runTool` 的规范结果 → 客户端可判定的响应体。 */
+export function toGatewayResponse(name: string, outcome: ToolOutcome): ToolCallBody {
+  if (outcome.ok) {
+    return { ok: true, name, result: outcome.value, content: outcome.content }
+  }
+  return {
+    ok: false,
+    name,
+    error: {
+      code: 'tool-failed',
+      message: outcome.error,
+      ...(outcome.issues === undefined ? {} : { issues: outcome.issues }),
+      ...(outcome.requiresConfirmation === true ? { requiresConfirmation: true } : {}),
+    },
+  }
+}
