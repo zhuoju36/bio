@@ -74,6 +74,17 @@ export interface FemrsStaticResult {
    * `elementForceOffsets` 相同（同一单元的自由度数）。
    */
   readonly elementEndDisplacementOffsets?: Uint32Array
+  /**
+   * **被内核零刚度自动约束的全局自由度编号**（升序；P4.1 纯板 / 纯膜）。
+   *
+   * 编号 `d = nodeIndex * ndf + comp`（`nodeIndex` 从 0 开始，按模型结点顺序）。
+   * 这些不是用户显式加的支座：它们是纯板 / 纯膜声明无刚度、装配后
+   * `diag(K) == 0`、无弹簧/MPC、且没有外荷载的分量，内核按隐式固定处理。
+   *
+   * **可选**：早于 P4.1 的 femrs 产物没有这个字段；缺了就当作"没有自动约束
+   * 需要报告"（模型里没有纯板 / 纯膜时内核也会给空数组）。
+   */
+  readonly autoConstrained?: Uint32Array
 }
 
 /**
@@ -158,6 +169,13 @@ export interface FemrsModalResult {
    * 但反应谱分析**必须**有它——适配层遇缺省会显式失败，不会用 `Γ=1` 近似。
    */
   readonly participation?: FemrsModalParticipation
+  /**
+   * **被内核零刚度自动约束的全局自由度编号**（P4.1 纯板 / 纯膜）。
+   *
+   * 与 `solveStatic().autoConstrained` 同一口径；这些自由度不进入特征值问题，
+   * 其上的集中质量随自由度一起消去。**可选**（旧产物没有该字段）。
+   */
+  readonly autoConstrained?: Uint32Array
 }
 
 /** 线性特征值屈曲结果（`solveBuckling`；对应内核 `solve_buckling_js`）。 */
@@ -650,6 +668,61 @@ export interface FemrsModel {
     thickness: number,
     density: number,
     pressure?: number | null,
+  ): void
+  /**
+   * 添加 **P4.1 纯板单元 `Plate4`**（4 节点，每节点 6 自由度）。
+   *
+   * 参数与 {@link addShell4} **逐位一致**（`id, nodes, e, nu, thickness,
+   * density, pressure?`）；内核只用弯曲 + 横向剪切项组装刚度（局部 `u/v`
+   * 与 `θz` 精确为 0）。
+   *
+   * ## 能力边界（ADR-0029 / P4.1）
+   *
+   *  - 面朝向：**仅轴对齐平面**（法向沿 ±X/±Y/±Z）；倾斜/翘曲在装配时报
+   *    `INCLINED_SURFACE_NOT_SUPPORTED`（P4.2）；
+   *  - 荷载：只接受 `pressure`（局部法向 `q3`）；`setShellMembraneLoad` 对它报
+   *    `INVALID_MODEL`；
+   *  - 温度：只接受梯度；非零均匀升温 → `INVALID_MODEL`；
+   *  - 分析：`solveStatic` / `solveModal`；非线性/屈曲/P-Δ/时程 → `NOT_IMPLEMENTED`；
+   *  - 质量：同 `addShell4`（平动集中质量）；
+   *  - 结果：`solveStatic().autoConstrained` 列出隐式固定的全局自由度。
+   *
+   * **可选**：早于 P4.1 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addPlate4(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 添加 **P4.1 纯膜单元 `Membrane4`**（4 节点，每节点 6 自由度）。
+   *
+   * 参数与 {@link addShell4} 相同但**没有 `pressure`**（纯膜无横向刚度）：
+   * `id, nodes, e, nu, thickness, density`。面内牵引走
+   * {@link setShellMembraneLoad}（必须在单元加入模型之后调用）。
+   *
+   * ## 能力边界（ADR-0029 / P4.1）
+   *
+   *  - 面朝向：**仅轴对齐平面**；倾斜/翘曲 → `INCLINED_SURFACE_NOT_SUPPORTED`；
+   *  - 荷载：只接受面内牵引 `q1/q2`；法向压力没有入口；
+   *  - 温度：只接受均匀升温；非零梯度 → `INVALID_MODEL`；
+   *  - 分析：`solveStatic` / `solveModal`；其它路径 → `NOT_IMPLEMENTED`；
+   *  - 质量：同 `addShell4`；
+   *  - 结果：`solveStatic().autoConstrained` / `solveModal().autoConstrained`。
+   *
+   * **可选**：早于 P4.1 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addMembrane4(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
   ): void
   /**
    * 加一个**共旋 MITC4 壳**单元（几何非线性：大位移 / 大转动、小应变）。

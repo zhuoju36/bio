@@ -428,9 +428,13 @@ export interface ElementLoad {
 /**
  * 能承受温度荷载的单元类型（内核 `set_temperature` 有实现的类型）。
  *
- * 内核按单元类型分派：`frame2d` / `frame3d` / `shell4` 实现温度；
- * 其它类型走 trait 默认实现、显式报 `NOT_IMPLEMENTED`（共旋 / 集中塑性铰 /
- * Link / 桁架 / 实体都没有温度状态量）。本契约只包含 bio 会派生出的两种。
+ * 内核按单元类型分派：`frame2d` / `frame3d` / `shell4` / `plate4` /
+ * `membrane4` 实现温度；其它类型走 trait 默认实现、显式报 `NOT_IMPLEMENTED`
+ * （共旋 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量）。
+ *
+ * ⚠️ **这个清单只说"有没有温度状态量"，不区分均匀 / 梯度分量**：纯板只接受
+ * 梯度、纯膜只接受均匀升温（见 `temperatureCapabilityOf`）。分量能力由
+ * `element-types.ts` 的同一个函数集中给出，派生与 IR 校验共用。
  *
  * ⚠️ 这是**能力清单**，不是"分析类型支持"：温度只在 `linear` / `p-delta`
  * 分析里施加（见 `validate.ts`），模态 / 屈曲 / 时程 / 非线性 / 弧长都不支持。
@@ -438,7 +442,12 @@ export interface ElementLoad {
  * 它没有放进 `ElementTypeSpec`：那需要元素类型注册表在登记时声明"支不支持温度"，
  * 属于契约演进；当前求解器只有一个（femrs），能力清单在这里集中一份即可。
  */
-export const TEMPERATURE_ELEMENT_TYPES = ['frame3d', 'shell4'] as const
+export const TEMPERATURE_ELEMENT_TYPES = [
+  'frame3d',
+  'shell4',
+  'plate4',
+  'membrane4',
+] as const
 
 /**
  * 内核**均匀初始应变**（`setElementInitialStrain`）支持的单元类型。

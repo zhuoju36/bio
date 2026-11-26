@@ -9,7 +9,7 @@ import {
   splitMaxAbsComponent,
   summarizeChecks,
 } from '../results.js'
-import { createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
+import { collectElements, createStubDocument, findByClass, findByTag, vnodeText } from './dom-stub.js'
 import { renderDom } from '../vdom.js'
 import {
   sampleChecks,
@@ -517,4 +517,37 @@ test('结果分支：切回线性静力仍显示工况极值（模态字段缺�
   assert.match(text, /平动最大值/)
   assert.doesNotMatch(text, /自振模态/)
   assert.doesNotMatch(text, /弹性屈曲/)
+})
+
+test('结果：autoConstrained 非空时显示诊断——结点/分量摘要，最多前 10 个', () => {
+  const run = sampleRun()
+  run.result.cases['恒载'].autoConstrained = [0, 1, 5, 6, 7, 11]
+  const root = mountOf({ run })
+  const notice = collectElements(
+    root,
+    (element) => element.dataset?.role === 'auto-constrained',
+  )[0]
+  assert.ok(notice, '纯板 / 纯膜的自动约束必须显示，不能静默')
+  assert.match(notice.textContent, /自动约束 6 个自由度/)
+  assert.match(notice.textContent, /结点 1 · UX/)
+  assert.match(notice.textContent, /结点 1 · RZ/)
+  assert.match(notice.textContent, /结点 2 · UX/)
+})
+
+test('结果：autoConstrained 超过 10 个时只列前 10 个并注明其余略', () => {
+  const run = sampleRun()
+  run.result.cases['恒载'].autoConstrained = Array.from({ length: 12 }, (_, index) => index)
+  const root = mountOf({ run })
+  const notice = collectElements(
+    root,
+    (element) => element.dataset?.role === 'auto-constrained',
+  )[0]
+  assert.ok(notice)
+  assert.match(notice.textContent, /…/)
+  assert.doesNotMatch(notice.textContent, /结点 3 ·/, '第 11 个不应逐条列出')
+})
+
+test('结果：没有 autoConstrained（shell / frame 模型）时不显示自动约束提示', () => {
+  const text = textOf()
+  assert.doesNotMatch(text, /自动约束/)
 })

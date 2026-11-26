@@ -229,6 +229,141 @@ export function isShellElementType(type: string): boolean {
 }
 
 /**
+ * femrs **P4.1 纯板单元 `plate4`**（4 结点、每结点 6 自由度）的能力声明。
+ *
+ * 内核入口 `addPlate4(id, nodes[4], e, nu, thickness, density, pressure?)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到
+ * `Shell4::new(..).with_behavior(ShellBehavior::Plate)` 的同一套刚度积分）。
+ * 纯板**只有弯曲 + 横向剪切**：局部 `u/v` 与 `θz` 刚度精确为 0。
+ *
+ * ## 能力边界（ADR-0029 / P4.1）
+ *
+ * | 能力 | plate4 | 处理 |
+ * |---|---|---|
+ * | 面朝向 | **仅轴对齐**（法向 ±X/±Y/±Z） | 倾斜/翘曲面在派生/IR/内核三层显式拒绝（P4.2） |
+ * | 法向压力 `q3` | ✅ | `addPlate4` 的 `pressure` 参数 |
+ * | 面内牵引 `q1/q2` | ❌ | 纯板没有膜刚度，面内牵引无传力路径；IR 校验按 `supportedLoadComponents` 机械拒绝 |
+ * | 温度均匀 `Δt` | ❌ | 无膜刚度，均匀升温不产生应力；显式拒绝 |
+ * | 温度梯度 `ΔT` | ✅ | 自由曲率 → 弯曲 |
+ * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 屈曲 / P-Δ / 弧长 / 时程 / 阶段显式拒绝 |
+ * | 质量 | 平动集中质量（同 shell4） | `density > 0` 时参与质量与自重 |
+ *
+ * `loadComponents` 仍声明 3：分量**语义**与 `shell4` 完全相同（局部
+ * `[qx,qy,qz]`，N/m²），只是本类型只支持下标 2。这样同一份 `ElementLoad`
+ * 结构能被所有面单元复用，而"支持哪些分量"由 `supportedLoadComponents`
+ * 表达——校验器只做机械判断，不静默忽略非零的未声明分量。
+ */
+export const PLATE4_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'plate4',
+  nodeCount: 4,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 只有法向压力（局部 q3）。面内牵引 q1/q2 无传力路径。
+  supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '4 结点纯板（MITC4 弯曲 + 横向剪切，无膜刚度，每结点 6 自由度；' +
+    '仅轴对齐面；只接受局部法向压力 qz 与温度梯度；仅线性静力 / 模态）',
+}
+
+/**
+ * femrs **P4.1 纯膜单元 `membrane4`**（4 结点、每结点 6 自由度）的能力声明。
+ *
+ * 内核入口 `addMembrane4(id, nodes[4], e, nu, thickness, density)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到
+ * `Shell4::new(..).with_behavior(ShellBehavior::Membrane)`）。
+ * 纯膜**只有面内（膜）刚度**：局部 `w/θx/θy/θz` 刚度精确为 0。
+ *
+ * ## 能力边界（ADR-0029 / P4.1）
+ *
+ * | 能力 | membrane4 | 处理 |
+ * |---|---|---|
+ * | 面朝向 | **仅轴对齐**（法向 ±X/±Y/±Z） | 倾斜/翘曲面显式拒绝（P4.2） |
+ * | 面内牵引 `q1/q2` | ✅ | `setShellMembraneLoad(id, q1, q2)` |
+ * | 法向压力 `q3` | ❌ | 纯膜无横向刚度，压力无传力路径；IR 校验机械拒绝 |
+ * | 温度均匀 `Δt` | ✅ | 自由膨胀 / 约束应力 |
+ * | 温度梯度 `ΔT` | ❌ | 无弯曲刚度，梯度不产生曲率；显式拒绝 |
+ * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 屈曲 / P-Δ / 弧长 / 时程 / 阶段显式拒绝 |
+ * | 质量 | 平动集中质量（同 shell4） | `density > 0` 时参与质量与自重 |
+ */
+export const MEMBRANE4_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'membrane4',
+  nodeCount: 4,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 只有面内牵引（局部 q1/q2）。法向压力无横向刚度。
+  supportedLoadComponents: [SHELL4_MEMBRANE_Q1_COMPONENT, SHELL4_MEMBRANE_Q2_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '4 结点纯膜（Q4 面内平面应力，无弯曲刚度，每结点 6 自由度；' +
+    '仅轴对齐面；只接受面内牵引 qx/qy 与均匀升温；仅线性静力 / 模态）',
+}
+
+/** 是否是 P4.1 的纯板类型（`plate4`）。 */
+export function isPlate4ElementType(type: string): boolean {
+  return type === PLATE4_ELEMENT_TYPE.id
+}
+
+/** 是否是 P4.1 的纯膜类型（`membrane4`）。 */
+export function isMembrane4ElementType(type: string): boolean {
+  return type === MEMBRANE4_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否是 P4.1 的纯板 / 纯膜类型。
+ *
+ * 两者共享一整套约束：仅轴对齐面、只支持线性静力 / 模态、温度分量受限、
+ * 由内核零刚度自动约束。把判断写成一处，派生 / 校验 / 适配层就不会各写一份
+ * 而漂移（漂移的后果是某条路径静默按 shell4 算）。
+ */
+export function isPlateMembraneElementType(type: string): boolean {
+  return isPlate4ElementType(type) || isMembrane4ElementType(type)
+}
+
+/**
+ * 是否是**四边形面单元**：完整壳（线性 / 共旋）+ 纯板 + 纯膜。
+ *
+ * 它们需要同一套派生几何（4 个 `corners`、壳 props、局部 `e1/e2/e3` 投影）
+ * 与同一套端力口径（全局节点分量）。差异只在"刚度含哪些项、允许哪些荷载 /
+ * 温度 / 分析路径"——那些由类型声明与适配层分别把关，不能混进几何判断。
+ */
+export function isQuadSurfaceElementType(type: string): boolean {
+  return isShellElementType(type) || isPlateMembraneElementType(type)
+}
+
+/**
+ * 单元类型的**温度分量能力**（均匀升温 / 温度梯度）。
+ *
+ * 返回 `undefined` = 该类型没有温度状态量（内核 `set_temperature` 默认实现
+ * 报 `NOT_IMPLEMENTED`）。这里集中一份，派生层（`derive.ts` 的
+ * `appendTemperatureLoad`）与 IR 校验（`validate.ts` 的 `checkTemperatureLoads`）
+ * 引用同一个判断：两处各写一份清单必然漂移成"派生接受、校验拒绝"。
+ *
+ * 纯板 / 纯膜的"不支持的另一个分量"不是"忽略"，而是**显式拒绝**：
+ * 板没有膜刚度，均匀升温不产生应力；膜没有弯曲刚度，梯度不产生曲率。
+ * 接受但算出零内力会让用户以为"温度已经施加"。
+ */
+export interface TemperatureCapability {
+  readonly uniform: boolean
+  readonly gradient: boolean
+}
+
+export function temperatureCapabilityOf(type: string): TemperatureCapability | undefined {
+  switch (type) {
+    case FRAME3D_ELEMENT_TYPE.id:
+      return { uniform: true, gradient: true }
+    case SHELL4_ELEMENT_TYPE.id:
+      return { uniform: true, gradient: true }
+    case PLATE4_ELEMENT_TYPE.id:
+      // 纯板无膜刚度：均匀升温不产生应力，只接受沿板厚的梯度。
+      return { uniform: false, gradient: true }
+    case MEMBRANE4_ELEMENT_TYPE.id:
+      // 纯膜无弯曲刚度：温度梯度不产生曲率，只接受均匀升温。
+      return { uniform: true, gradient: false }
+    default:
+      return undefined
+  }
+}
+
+/**
  * femrs **线性空间刚架单元**（2 结点，每结点 6 自由度）的能力声明。
  *
  * 这是最常用的单元类型，派生层（梁 / 柱 → `frame3d`）与适配层都消费它。

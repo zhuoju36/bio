@@ -131,7 +131,7 @@ const WHITELIST = [
   },
   {
     file: 'packages/bio-plugin-struct-workbench/client/messages.js',
-    lines: [/每结点/, /结点 \{node\}/, /结点 \{index\}/, /结点荷载/, /结点序号/, /旧结点/, /结点号/, /结点\/自由度/],
+    lines: [/每结点/, /结点 \{node\}/, /结点 \{index\}/, /结点荷载/, /结点序号/, /旧结点/, /结点号/, /结点\/自由度/, /结点 \/ 分量/, /自动约束 .*结点/],
     reason: '结果/自由度位置与派生结点编号（有限元侧）：R3 把 results.js / time-history-view.js 的词条搬进 catalog，语义未变',
   },
   {

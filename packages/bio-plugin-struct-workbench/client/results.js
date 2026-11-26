@@ -236,6 +236,49 @@ function extremumText(extrema, kind, dofs) {
   return `${formatted}${componentLocationText(extrema.componentIndex, dofs)}`
 }
 
+/**
+ * 自动约束诊断：把内核的全局自由度编号翻译成「结点序号 · 分量」摘要。
+ *
+ * 编号 `d = nodeIndex * dofs + comp`（`nodeIndex` 从 **0** 开始，按模型结点
+ * 顺序）。界面没有派生后的结点 id 表，所以结点写**序号**（1 起）并明确说明；
+ * 分量用工程记法 UX/UY/UZ / RX/RY/RZ。
+ *
+ * 返回 `undefined` = 没有自动约束（缺省或空数组）。非有限 / 越界的编号不猜，
+ * 只给"无法解析的 N 个"原因——把坏下标标成某个结点会误导用户。
+ */
+const AUTO_CONSTRAINED_COMPONENT_LABELS = ['UX', 'UY', 'UZ', 'RX', 'RY', 'RZ']
+
+export function autoConstrainedSummary(list, dofs) {
+  if (!Array.isArray(list) || list.length === 0) return undefined
+  // dofs 不可信时不猜结点 / 分量：只给数量 + 一个 ASCII 占位，不编造编号。
+  if (!Number.isInteger(dofs) || dofs < 1) {
+    return { count: list.length, detail: '?', truncated: false }
+  }
+  const entries = []
+  let truncated = false
+  for (const dof of list) {
+    if (entries.length >= 10) {
+      truncated = true
+      break
+    }
+    if (!Number.isInteger(dof) || dof < 0) {
+      return { count: list.length, detail: '?', truncated: false }
+    }
+    const node = Math.floor(dof / dofs) + 1
+    const comp = dof % dofs
+    const label = AUTO_CONSTRAINED_COMPONENT_LABELS[comp] ?? `#${String(comp)}`
+    entries.push(t('workbench.results.auto-constrained-item', {
+      node: String(node),
+      component: label,
+    }))
+  }
+  return {
+    count: list.length,
+    detail: entries.join('、'),
+    truncated,
+  }
+}
+
 function buildCaseView(name, caseResult, dofs) {
   const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, t('workbench.displacement'))
   const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, t('workbench.reaction'))
@@ -264,6 +307,11 @@ function buildCaseView(name, caseResult, dofs) {
           : extremumText(reaction.rotation, 'reactionRotation', dofs),
       problem: reaction.problem,
     },
+    /**
+     * 零刚度自动约束（P4.1 纯板 / 纯膜）：缺省 = 没有，不是"全为 0"。
+     * 有值时结果面板必须显式提示，不能静默（ADR-0029 §7）。
+     */
+    autoConstrained: autoConstrainedSummary(caseResult?.autoConstrained, dofs),
     /** 问题去重：位移与反力可能同时报同一类数组问题。 */
     problems: [...new Set([displacement.problem, reaction.problem].filter((item) => item !== undefined))],
   }
@@ -958,7 +1006,32 @@ function renderCase(item, dofs) {
           t('workbench.results.no-rotation', { dofs: String(dofs) }),
         )
       : null,
+    renderAutoConstrained(item.autoConstrained),
     ...item.problems.map((problem) => h('p', { style: NOTE_STYLE }, problem)),
+  )
+}
+
+/**
+ * 自动约束诊断块（P4.1 纯板 / 纯膜）。
+ *
+ * 必须出现、且要能直接回答"哪些自由度被自动固定了"：用户没有加这些支座，
+ * 但它们与显式支座一样进入反力。只显示前 10 个，其余用"共 N 个"说明。
+ */
+function renderAutoConstrained(summary) {
+  if (summary === undefined) return null
+  // 详情最多 10 个；超过时用一个 Unicode 省略号收尾（不再单列一条词条）。
+  const detail =
+    summary.detail === undefined
+      ? ''
+      : `${summary.detail}${summary.truncated ? '…' : ''}`
+  const text = t('workbench.results.auto-constrained', {
+    count: String(summary.count),
+    detail,
+  })
+  return h(
+    'p',
+    { style: NOTE_STYLE, dataset: { role: 'auto-constrained' }, title: text },
+    text,
   )
 }
 

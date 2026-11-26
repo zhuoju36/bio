@@ -118,6 +118,14 @@ export interface SolvedCase {
   readonly localEndForces?: SolvedLocalEndForces
   /** 端部位移（只有有释放的线性静力模型才有）；缺省 = 没有，不是零。 */
   readonly elementEndDisplacements?: SolvedElementEndDisplacements
+  /**
+   * **零刚度自动约束的全局自由度编号**（P4.1 纯板 / 纯膜）。
+   *
+   * 缺省 = 没有自动约束（或求解器没有导出），不是"数组为空"。界面据此提示
+   * "自动约束 N 个自由度"，不能静默——用户必须知道某片纯板的面内 / 横向
+   * 自由度被隐式固定了。编号 `d = nodeIndex * dofs + comp`（`nodeIndex` 从 0 起）。
+   */
+  readonly autoConstrained?: readonly number[]
 }
 
 /** 响应里关于"算的是哪份文档"的信息。 */
@@ -274,6 +282,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
     // 这里只负责序列化；缺省 → 键不出现，不补空表。
     const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
     const springForces = value.springForces
+    const autoConstrained = value.autoConstrained
     return {
       name,
       displacements: value.displacements ? Array.from(value.displacements) : [],
@@ -282,6 +291,10 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
       ...(springForces === undefined ? {} : { springForces: Array.from(springForces) }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
       ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
+      // 自动约束：非空 → 普通数组；缺省 = 没有，不补空数组（见 SolvedCase）。
+      ...(autoConstrained === undefined || autoConstrained.length === 0
+        ? {}
+        : { autoConstrained: Array.from(autoConstrained) }),
     }
   })
 }

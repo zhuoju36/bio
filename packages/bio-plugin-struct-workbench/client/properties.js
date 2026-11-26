@@ -2079,37 +2079,9 @@ export function renderSurfaceBehaviorEditor(edit, view) {
     t('workbench.properties.surfaceBehavior.save'),
   )
 
-  // "能不能算"只引用真实来源：派生失败时给服务端原文；没有原文时只说明
-  // 该行为的派生契约（壳 / 只导荷），不编造一句"未实现"。
-  const notices = []
-  if (edit.serverError !== undefined) {
-    const notImplemented =
-      edit.value === 'plate' || edit.value === 'membrane'
-        ? t('workbench.properties.surfaceBehavior.not-implemented')
-        : t('workbench.properties.derivation-error', { message: edit.serverError })
-    notices.push({ role: 'surface-behavior-server', text: notImplemented })
-    notices.push({
-      role: 'surface-behavior-server-detail',
-      text: t('workbench.properties.surfaceBehavior.not-implemented-server', {
-        message: edit.serverError,
-      }),
-    })
-  } else if (edit.value === 'plate' || edit.value === 'membrane') {
-    notices.push({
-      role: 'surface-behavior-not-implemented',
-      text: t('workbench.properties.surfaceBehavior.not-implemented'),
-    })
-  } else if (edit.value === 'none') {
-    notices.push({
-      role: 'surface-behavior-load-only',
-      text: t('workbench.properties.surfaceBehavior.load-only'),
-    })
-  } else {
-    notices.push({
-      role: 'surface-behavior-shell',
-      text: t('workbench.properties.surfaceBehavior.shell'),
-    })
-  }
+  // "能不能算"只引用真实来源：派生失败时显示**服务端原文**（倾斜面 / 非法
+  // 荷载 / 温度等），没有原文时只说明该行为的派生契约，不编造提示。
+  const notices = surfaceBehaviorNotices(edit)
 
   return h(
     'section',
@@ -4007,30 +3979,21 @@ function buildReleasesBlock(ui, doc, releasesEdit, view) {
 
 function surfaceBehaviorNotices(edit) {
   if (edit.serverError !== undefined) {
-    const notImplemented =
-      edit.value === 'plate' || edit.value === 'membrane'
-        ? t('workbench.properties.surfaceBehavior.not-implemented')
-        : t('workbench.properties.derivation-error', { message: edit.serverError })
+    // 服务端派生原文**逐字**显示（倾斜面 / 非法荷载 / 温度），用户要看到
+    // 具体是哪条规则失败。只显示一条：把原文再包一层"当前文档不可派生"会让
+    // 同一段文字出现两遍，反而更难读。
     return [
-      { role: 'surface-behavior-server', text: notImplemented, error: true },
       {
         role: 'surface-behavior-server-detail',
-        text: t('workbench.properties.surfaceBehavior.not-implemented-server', {
-          message: edit.serverError,
-        }),
-        error: false,
+        text: edit.serverError,
+        error: true,
       },
     ]
   }
-  if (edit.value === 'plate' || edit.value === 'membrane') {
-    return [
-      {
-        role: 'surface-behavior-not-implemented',
-        text: t('workbench.properties.surfaceBehavior.not-implemented'),
-        error: false,
-      },
-    ]
-  }
+  // plate / membrane 已接通：不再显示"未实现"提示。派生契约写在区块 description
+  // （hint）里，用户选中后下一轮求解会按该行为派生；失败时上面的 serverError
+  // 分支显示派生 / 校验原文（倾斜面、非法荷载 / 温度）。
+  if (edit.value === 'plate' || edit.value === 'membrane') return []
   if (edit.value === 'none') {
     return [
       {

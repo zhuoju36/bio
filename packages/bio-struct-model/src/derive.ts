@@ -17,6 +17,8 @@ import {
   MEMBER_SEGMENTS_MIN,
   NOT_IMPLEMENTED_PATTERN_KINDS,
   PRINCIPAL_ANGLE_RANGE,
+  MEMBRANE4_ELEMENT_TYPE,
+  PLATE4_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
@@ -42,7 +44,8 @@ import {
   isGroundMotionDof,
   isFrameKind,
   isNotImplementedCaseType,
-  isShellElementType,
+  isPlateMembraneElementType,
+  isQuadSurfaceElementType,
   isSurfaceBehavior,
   isSurfaceKind,
   isSupportAxesShape,
@@ -283,11 +286,11 @@ function assertPoints(member: StructMember, type: string): void {
         '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
     )
   }
-  if (isShellElementType(type) && member.points.length !== 2) {
+  if (isQuadSurfaceElementType(type) && member.points.length !== 2) {
     throw new Error(
       `构件 ${member.id}（${member.kind}）派生为 ${type} 时 points 表示两个**对角角点**，必须恰好 2 个，` +
-        `实际 ${member.points.length}；壳的四个结点请写在 corners 上（沿周边顺序），` +
-        '不要把它们塞进 points——那会让"构件端点"锚点与壳结点各说各话。',
+        `实际 ${member.points.length}；面单元（壳 / 纯板 / 纯膜）的四个结点请写在 corners 上` +
+        '（沿周边顺序），不要把它们塞进 points——那会让"构件端点"锚点与单元结点各说各话。',
     )
   }
   for (const [index, point] of member.points.entries()) {
@@ -592,23 +595,123 @@ function isLoadOnlyMember(member: StructMember): boolean {
   return isSurfaceKind(member.kind) && memberSurfaceBehavior(member) === 'none'
 }
 
-/** 面行为 `plate` / `membrane` 在 P1 fail-closed 的统一错误（派生两个入口共用）。 */
-function surfaceBehaviorNotImplemented(
+/** P4.1 轴对齐容差（与内核 `AXIS_ALIGN_TOL`、IR 校验同一数值）。 */
+const P4_AXIS_ALIGN_TOL = 1e-9
+
+/**
+ * 纯板 / 纯膜的**轴对齐平面**校验（派生层，ADR-0029 §2.3）。
+ *
+ * 判据与内核 `Shell4::p4_axis` 逐条一致：
+ *  - 法向 `e3 = normalize((p3−p1)×(p4−p2))` 必须沿 ±X/±Y/±Z；
+ *  - 平面性 `|e1·e3| ≤ 1e-9`（`e1 = normalize(p2−p1)`）。
+ *
+ * 为什么派生层先拦：内核只报单元 id + 法向；派生层知道**构件 id、行为、
+ * 角点顺序**，错误文案能直接告诉用户"哪块面、为什么、改成 shell 还是转正"。
+ * 两者用同一阈值，避免"派生通过、内核拒绝"。
+ */
+function assertAxisAlignedSurface(
   member: StructMember,
-  behavior: 'plate' | 'membrane',
-): Error {
-  if (behavior === 'plate') {
-    return new Error(
-      `surface-behavior-plate-not-implemented: 构件 ${member.id} 是面，刚度行为 plate` +
-        '（只有板弯曲、没有膜刚度）。femrs 没有纯板单元——shell4 同时含膜与弯；' +
-        '关掉膜会留下无刚度的面内自由度。请改用 surface.behavior = shell，或等 P4 接通。',
+  type: string,
+  corners: readonly [Point3, Point3, Point3, Point3],
+): void {
+  const [p1, p2, p3, p4] = corners
+  const d1: Point3 = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
+  const d2: Point3 = [p4[0] - p2[0], p4[1] - p2[1], p4[2] - p2[2]]
+  const nx = d1[1] * d2[2] - d1[2] * d2[1]
+  const ny = d1[2] * d2[0] - d1[0] * d2[2]
+  const nz = d1[0] * d2[1] - d1[1] * d2[0]
+  const length = Math.hypot(nx, ny, nz)
+  if (!Number.isFinite(length) || length <= 0) {
+    throw new Error(
+      `inclined-surface-requires-p4-2: 构件 ${member.id} 是面（${member.kind}），派生为 ${type} 时` +
+        `法向长度为 ${String(length)}：四个角点共线 / 重合 / 坐标非有限，无法确定面法向。` +
+        '请修正 corners 的坐标或顺序。',
     )
   }
-  return new Error(
-    `surface-behavior-membrane-not-implemented: 构件 ${member.id} 是面，刚度行为 membrane` +
-      '（只有膜、没有弯曲）。内核 quad4/tri3 是全局 XY 平面应力单元（2 自由度/结点、' +
-      '平面内定位），不能表示倾斜面上的膜；按它算会静默错。' +
-      '请改用 surface.behavior = shell，或等 P4 的定向膜单元。',
+  const e3: Point3 = [nx / length, ny / length, nz / length]
+  const axis = axisAlignedIndex(e3)
+  if (axis === undefined) {
+    throw new Error(
+      `inclined-surface-requires-p4-2: 构件 ${member.id} 是面（${member.kind}），面刚度行为是 ` +
+        `${surfaceBehaviorLabel(type)}，但它不是轴对齐面：` +
+        `法向 e3 = (${formatNumber(e3[0])}, ${formatNumber(e3[1])}, ${formatNumber(e3[2])})，` +
+        `非主分量必须 ≤ ${P4_AXIS_ALIGN_TOL.toExponential(0)}（[INCLINED_SURFACE_NOT_SUPPORTED]）。` +
+        'P4.1 的纯板 / 纯膜只支持法向沿 ±X/±Y/±Z 的轴对齐面；倾斜面需要方向约束' +
+        '（结点局部轴 / MPC），归 P4.2。请把该面的行为改成 shell（完整壳支持倾斜面），' +
+        '或把面转成轴对齐。',
+    )
+  }
+  const ex = p2[0] - p1[0]
+  const ey = p2[1] - p1[1]
+  const ez = p2[2] - p1[2]
+  const edgeLength = Math.hypot(ex, ey, ez)
+  if (!Number.isFinite(edgeLength) || edgeLength <= 0) {
+    throw new Error(
+      `surface-orientation-degenerate: 构件 ${member.id}（${member.kind}）派生为 ${type} 时` +
+        '1→2 边长度为零，无法确定局部 e1。请检查 corners 顺序与坐标。',
+    )
+  }
+  const e1: Point3 = [ex / edgeLength, ey / edgeLength, ez / edgeLength]
+  const planarity = Math.abs(e3[0] * e1[0] + e3[1] * e1[1] + e3[2] * e1[2])
+  if (planarity > P4_AXIS_ALIGN_TOL) {
+    throw new Error(
+      `inclined-surface-requires-p4-2: 构件 ${member.id} 是面（${member.kind}），派生为 ${type} 时` +
+        `不是平面四边形：|e1·e3| = ${formatNumber(planarity)} > ` +
+        `${P4_AXIS_ALIGN_TOL.toExponential(0)}（[INCLINED_SURFACE_NOT_SUPPORTED]）。` +
+        'P4.1 的纯板 / 纯膜只支持轴对齐**平面**；翘曲面请改用 shell（完整壳会做翘曲理想化）' +
+        '或细分网格。倾斜 / 曲面方向约束归 P4.2。',
+    )
+  }
+}
+
+/** 纯板 / 纯膜在错误消息里的行为名。 */
+function surfaceBehaviorLabel(type: string): string {
+  return type === PLATE4_ELEMENT_TYPE.id ? 'plate（纯板）' : 'membrane（纯膜）'
+}
+
+/** 法向对应的全局轴；不沿任何全局轴时返回 `undefined`（内核同口径）。 */
+function axisAlignedIndex(e3: Point3): 0 | 1 | 2 | undefined {
+  for (let k = 0; k < 3; k += 1) {
+    let ok = Math.abs(e3[k]!) >= 1 - P4_AXIS_ALIGN_TOL
+    for (let j = 0; j < 3; j += 1) {
+      if (j !== k && Math.abs(e3[j]!) > P4_AXIS_ALIGN_TOL) ok = false
+    }
+    if (ok) return k as 0 | 1 | 2
+  }
+  return undefined
+}
+
+/**
+ * 面行为 `plate` / `membrane` 的**单元类型选型**（P4.1 / ADR-0029）。
+ *
+ * 纯板 / 纯膜是独立的 IR 单元类型（不是 shell4 上的布尔开关），因为
+ * "支持哪些荷载分量 / 温度 / 分析路径"必须能从类型声明读出来。
+ *
+ * ## P4.1 只交付线性板 / 膜
+ *
+ * 非线性 / 弧长 / P-Δ / pushover 需要共旋板 / 膜（P4.2），内核当前的纯板 /
+ * 纯膜只有小位移线性刚度。派生在这里显式失败，而不是把 plate4 交给非线性
+ * 装配——那会在求解中途报一条定位不到文档字段的错误。
+ *
+ * 模态 / 时程在派生层都收敛为 `linear`（`declaredAnalysisType` 只区分
+ * 共旋类），时程的拒绝由 IR 校验与适配层完成（它们能看到工况类型）。
+ */
+function plateMembraneTypeFor(
+  member: StructMember,
+  behavior: 'plate' | 'membrane',
+  analysisType: AnalysisType,
+): string {
+  const typeId =
+    behavior === 'plate' ? PLATE4_ELEMENT_TYPE.id : MEMBRANE4_ELEMENT_TYPE.id
+  const label = behavior === 'plate' ? '纯板' : '纯膜'
+  if (analysisType === 'linear' || analysisType === 'modal') return typeId
+  throw new Error(
+    `surface-behavior-${behavior}-analysis-unsupported: 构件 ${member.id} 是面，刚度行为 ` +
+      `${behavior}（${label}），但本次派生声明的分析类型是 ${analysisType}：` +
+      `P4.1 的 ${typeId} 只支持**线性静力 / 模态**——纯板没有膜刚度、纯膜没有弯曲刚度，` +
+      '非线性 / 弧长 / P-Δ / pushover 需要共旋板 / 膜（P4.2）。' +
+      '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+      '请把分析类型改为 linear（或 modal），或把该面的行为改回 shell。',
   )
 }
 
@@ -1607,8 +1710,9 @@ export const DEFAULT_RULES: DerivationRules = {
         case 'none':
           throw surfaceNoneHasNoElement(member)
         case 'plate':
+          return plateMembraneTypeFor(member, 'plate', analysisType)
         case 'membrane':
-          throw surfaceBehaviorNotImplemented(member, memberSurfaceBehavior(member) as 'plate' | 'membrane')
+          return plateMembraneTypeFor(member, 'membrane', analysisType)
       }
     }
     if (member.kind === 'solid') throw solidNotImplemented(member)
@@ -1623,9 +1727,9 @@ export const DEFAULT_RULES: DerivationRules = {
     if (isSurfaceKind(member.kind)) {
       const behavior = memberSurfaceBehavior(member)
       if (behavior === 'none') throw surfaceNoneHasNoElement(member)
-      if (behavior === 'plate' || behavior === 'membrane') {
-        throw surfaceBehaviorNotImplemented(member, behavior)
-      }
+      // 纯板 / 纯膜与壳共用同一套 props（E / ν / thickness / density）：
+      // 刚度构成由单元类型决定，属性形状不随行为变。这里不把"行为"写进 props，
+      // 否则"同一个面改行为"会改变 props 形状而不仅是单元类型。
       // 校验器已对面的 beta/offsets 报 error；派生是公开入口（见 AGENTS §3），
       // 不得不经校验器直接调用，所以这里再拦一次，绝不静默忽略。
       assertNoSectionOrientation(member)
@@ -3801,10 +3905,11 @@ function appendSurfaceLoad(
         '但该单元不在派生结果中。请报告这个缺陷。',
     )
   }
-  if (!isShellElementType(element.type)) {
+  if (!isQuadSurfaceElementType(element.type)) {
     throw new Error(
       `surface-load-element-unsupported: ${label}：面荷载只能作用于板/墙` +
-        `（派生为 ${SHELL4_ELEMENT_TYPE.id} / ${SHELL4_COROTATIONAL_ELEMENT_TYPE.id} 的单元），` +
+        `（派生为 ${SHELL4_ELEMENT_TYPE.id} / ${SHELL4_COROTATIONAL_ELEMENT_TYPE.id} / ` +
+        `${PLATE4_ELEMENT_TYPE.id} / ${MEMBRANE4_ELEMENT_TYPE.id} 的单元），` +
         `而构件 ${member.id}（${member.kind}）派生为 ${element.type}。杆件没有可以承受面荷载的面；` +
         '请把这条荷载施加到板上，或改用线荷载（LineLoad，沿杆轴每米集度）。',
     )
@@ -3880,6 +3985,31 @@ function appendSurfaceLoad(
         `${formatNumber(factor)}）；请缩小荷载或系数。`,
     )
   }
+
+  // 纯板 / 纯膜的**分量能力**：不是"只忽略不支持的分量"，而是显式失败。
+  // 纯板的面内牵引没有传力路径、纯膜的法向压力没有横向刚度；静默丢弃会让
+  // 一整片荷载消失而结果看起来正常（ADR-0029 §2.5）。
+  if (element.type === PLATE4_ELEMENT_TYPE.id && (scaled[0] !== 0 || scaled[1] !== 0)) {
+    throw new Error(
+      `surface-load-plate-in-plane-unsupported: ${label}：构件 ${member.id} 的面刚度行为是 ` +
+        `plate（派生为 ${PLATE4_ELEMENT_TYPE.id}），但方向 ${String(direction)} 投影出非零的` +
+        `面内牵引 q1=${formatNumber(scaled[0])}、q2=${formatNumber(scaled[1])} N/m²。` +
+        '纯板只有弯曲刚度、没有膜刚度：面内牵引没有传力路径，施加后只会产生巨大伪位移' +
+        '或直接奇异。纯板只接受**法向压力**（local-z / global-Z，或 global-X/Y 的法向分量）。' +
+        '需要面内受力请把该面的行为改成 shell / membrane。',
+    )
+  }
+  if (element.type === MEMBRANE4_ELEMENT_TYPE.id && scaled[2] !== 0) {
+    throw new Error(
+      `surface-load-membrane-normal-unsupported: ${label}：构件 ${member.id} 的面刚度行为是 ` +
+        `membrane（派生为 ${MEMBRANE4_ELEMENT_TYPE.id}），但方向 ${String(direction)} 投影出非零的` +
+        `法向压力 q3=${formatNumber(scaled[2])} N/m²。` +
+        '纯膜只有面内刚度、没有弯曲刚度：法向压力没有传力路径，施加后只会奇异或得到伪解。' +
+        '纯膜只接受**面内牵引**（local-x / local-y / global-X / global-Y 的面内分量）。' +
+        '需要横向受力请把该面的行为改成 shell / plate。',
+    )
+  }
+
   if (scaled[0] === 0 && scaled[1] === 0 && scaled[2] === 0) {
     throw new Error(
       `surface-load-empty: ${label} 的集度 q×系数 = 0（投影到该壳局部系后三个分量全为 0）；` +
@@ -3916,7 +4046,8 @@ function appendSurfaceLoad(
  *
  * ## 规则（全部显式失败，不静默降级）
  *
- *  - 只有派生为 `frame3d` / **线性** `shell4` 的构件能承受温度；
+ *  - 只有派生为 `frame3d` / **线性** `shell4` / `plate4` / `membrane4` 的构件
+ *    能承受温度；后者还按分量受限：**纯板只接受梯度、纯膜只接受均匀升温**；
  *    共旋壳（`shell4-corotational`）显式拒绝——内核温度自由曲率的客观性未实现；
  *    Link / 桁架 / 虚面 / 集中塑性铰 / 共旋梁柱同样都不行；
  *  - α 的缺省链：荷载 `alpha` → 构件材料 `alphaT` → 显式失败（不猜）；
@@ -4101,9 +4232,53 @@ function appendTemperatureLoad(
       continue
     }
 
+    if (element.type === PLATE4_ELEMENT_TYPE.id) {
+      // 纯板没有膜刚度：均匀升温不产生应力。只接受沿板厚的梯度（自由曲率）。
+      // 接受后算出零内力会让用户以为温度已经施加（ADR-0029 §2.5）。
+      if (dtUniform !== 0) {
+        throw new Error(
+          `temperature-plate-uniform-unsupported: ${label}：构件 ${member.id} 的面刚度行为是 ` +
+            `plate（派生为 ${PLATE4_ELEMENT_TYPE.id}），但荷载给出非零的均匀升温 ` +
+            `dtUniform=${formatNumber(dtUniform)} K。纯板没有膜刚度，均匀升温不产生任何` +
+            '应力 / 内力；静默接受会让"加了温度"与"没加"结果完全一样。' +
+            '纯板只接受**温度梯度** dtGradient（沿板厚的自由曲率）；' +
+            '需要均匀温度效应请把该面的行为改成 shell / membrane。',
+        )
+      }
+      temperatures.set(elementId, {
+        element: elementId,
+        dtUniform: 0,
+        ...(dtGradient === 0 ? {} : { dtGradient }),
+        alpha,
+      })
+      temperatureOwners.set(elementId, patternName)
+      continue
+    }
+
+    if (element.type === MEMBRANE4_ELEMENT_TYPE.id) {
+      // 纯膜没有弯曲刚度：沿板厚的温度梯度不产生曲率 / 弯矩。只接受均匀升温。
+      if (dtGradient !== 0) {
+        throw new Error(
+          `temperature-membrane-gradient-unsupported: ${label}：构件 ${member.id} 的面刚度行为是 ` +
+            `membrane（派生为 ${MEMBRANE4_ELEMENT_TYPE.id}），但荷载给出非零的温度梯度 ` +
+            `dtGradient=${formatNumber(dtGradient)} K。纯膜没有弯曲刚度，梯度不产生曲率 / 弯矩；` +
+            '静默接受会让"加了梯度"与"没加"结果完全一样。' +
+            '纯膜只接受**均匀升温** dtUniform；需要温度梯度效应请把该面的行为改成 shell / plate。',
+        )
+      }
+      temperatures.set(elementId, {
+        element: elementId,
+        dtUniform,
+        alpha,
+      })
+      temperatureOwners.set(elementId, patternName)
+      continue
+    }
+
     throw new Error(
       `temperature-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
-        '内核只对 frame3d（梁 / 柱）与线性 shell4（板 / 墙）实现温度荷载；' +
+        '内核只对 frame3d（梁 / 柱）、shell4（板 / 墙）、plate4（纯板，仅梯度）与 ' +
+        'membrane4（纯膜，仅均匀升温）实现温度荷载；' +
         '共旋梁柱 / 共旋壳 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
         '请把温度荷载施加到梁 / 柱 / 板 / 墙，或从该工况里删除它。',
     )
@@ -8417,9 +8592,15 @@ export function deriveAnalysisModel(
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
     // 线性壳与共旋壳的结点集合/顺序完全相同（内核两份实现的局部系与角点约定一致），
     // 所以这里按"是不是壳"判断，而不是按某一个类型 id。
-    const corners = isShellElementType(type)
+    const corners = isQuadSurfaceElementType(type)
       ? shellCorners(member, rules.nodeTolerance)
       : undefined
+    // P4.1 纯板 / 纯膜只支持轴对齐平面四边形：法向沿 ±X/±Y/±Z、|e1·e3| ≤ 1e-9。
+    // 内核也在装配时检查（INCLINED_SURFACE_NOT_SUPPORTED），但派生层先拦能
+    // 点名**构件 id / 行为 / 法向**（内核只知道单元 id 与节点坐标）。
+    if (corners !== undefined && isPlateMembraneElementType(type)) {
+      assertAxisAlignedSurface(member, type, corners)
+    }
     const section = resolveSection(member, sections)
     const { material } = resolveMaterial(member, materials)
     // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。

@@ -138,7 +138,7 @@ test('面行为：下拉选项带 value（原生 select 能读、能切）', () 
   )
 })
 
-test('面行为：读取文档里的 plate / membrane / none；plate 显示未实现提示', () => {
+test('面行为：读取文档里的 plate / membrane / none；plate / membrane 正常可选、不再显示未实现', () => {
   for (const behavior of ['plate', 'membrane']) {
     const document = surfaceDocument(behavior)
     const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
@@ -148,10 +148,15 @@ test('面行为：读取文档里的 plate / membrane / none；plate 显示未�
       createStubDocument(),
     )
     assert.equal(selectOf(root).value, behavior)
-    assert.match(
+    assert.equal(
       noticeText(root, 'surface-behavior-not-implemented'),
-      /未实现/,
-      `${behavior} 必须显示"未实现"`,
+      '',
+      'P4.1 接通后不能再显示"未实现"',
+    )
+    assert.equal(
+      noticeText(root, 'surface-behavior-server-detail'),
+      '',
+      '没有派生错误时不能伪造一条服务端原文',
     )
   }
 
@@ -164,18 +169,22 @@ test('面行为：读取文档里的 plate / membrane / none；plate 显示未�
   assert.match(noticeText(noneRoot, 'surface-behavior-load-only'), /只导荷/)
 })
 
-test('面行为：服务端派生原文（指向本构件）优先显示，不写死提示', () => {
+test('面行为：服务端派生原文（指向本构件）逐字显示，不写死提示', () => {
   const document = surfaceDocument('plate')
   const view = {
     document,
     selection: { kind: 'member', id: 3 },
     derivationError:
-      'surface-behavior-plate-not-implemented: 构件 3 是面，刚度行为 plate（只有板弯曲、没有膜刚度）。femrs 没有纯板单元。',
+      'inclined-surface-requires-p4-2: 构件 3 是面，刚度行为 plate，但它不是轴对齐面：法向 e3 = (0, 0.7071, 0.7071)。',
   }
   const properties = buildProperties(view)
-  assert.match(properties.surfaceBehaviorEdit.serverError, /femrs 没有纯板单元/)
+  assert.match(properties.surfaceBehaviorEdit.serverError, /inclined-surface-requires-p4-2/)
   const root = renderDom(renderProperties(view), createStubDocument())
-  assert.match(noticeText(root, 'surface-behavior-server-detail'), /femrs 没有纯板单元/)
+  assert.match(
+    noticeText(root, 'surface-behavior-server-detail'),
+    /inclined-surface-requires-p4-2/,
+    '错误原文必须逐字显示（倾斜面错误码与法向都要可见）',
+  )
 })
 
 test('面行为：派生原文指向别的构件时不冒充本构件的错误', () => {
@@ -183,13 +192,17 @@ test('面行为：派生原文指向别的构件时不冒充本构件的错误',
   const view = {
     document,
     selection: { kind: 'member', id: 3 },
-    derivationError: 'surface-behavior-plate-not-implemented: 构件 9 是面，刚度行为 plate。',
+    derivationError: 'solid-not-implemented: 构件 9 是体块（solid）。',
   }
   const properties = buildProperties(view)
   assert.equal(properties.surfaceBehaviorEdit.serverError, undefined)
   const root = renderDom(renderProperties(view), createStubDocument())
   assert.equal(noticeText(root, 'surface-behavior-server-detail'), '')
-  assert.match(noticeText(root, 'surface-behavior-not-implemented'), /未实现/)
+  assert.equal(
+    noticeText(root, 'surface-behavior-not-implemented'),
+    '',
+    '别的构件的错误不能让这个面显示"未实现"',
+  )
 })
 
 test('面行为：写回走 /api/struct/members 的既有命令并刷新（一次请求）', async () => {

@@ -170,6 +170,10 @@ interface RecordedModel {
   corotationalTrusses: RecordedCorotationalTruss[]
   plasticFrames: RecordedPlasticFrame[]
   shells: RecordedShell[]
+  /** `addPlate4` 收到的纯板（P4.1）。 */
+  plates: RecordedShell[]
+  /** `addMembrane4` 收到的纯膜（P4.1）；没有 pressure 参数。 */
+  membranes: RecordedShell[]
   /** `addShell4Corotational` 收到的共旋壳（与线性壳分开记录，避免混淆两条入口）。 */
   corotationalShells: RecordedShell[]
   /** `setShellMembraneLoad` 收到的面内牵引（按调用顺序）。 */
@@ -248,6 +252,12 @@ function makeFakeModule(
     /** 静力结果的弹簧反力；缺省 = 旧产物没有该字段。 */
     readonly springForces?: Float64Array
     /**
+     * 静力 / 模态结果的**零刚度自动约束**（P4.1）；缺省 = 旧产物没有该字段。
+     *
+     * 同一个值同时给 `solveStatic` 与 `solveModal`：两条路径的诊断口径必须一致。
+     */
+    readonly autoConstrained?: Uint32Array
+    /**
      * 静力结果的**端部位移**三件套；缺省 = 旧产物没有该字段。
      *
      * 与端力表共用 `elementIds`，所以给这个字段时通常也通过 `endForces` 给
@@ -323,6 +333,8 @@ function makeFakeModule(
     corotationalTrusses: RecordedCorotationalTruss[] = []
     plasticFrames: RecordedPlasticFrame[] = []
     shells: RecordedShell[] = []
+    plates: RecordedShell[] = []
+    membranes: RecordedShell[] = []
     corotationalShells: RecordedShell[] = []
     membraneLoads: RecordedMembraneLoad[] = []
     shellCallOrder: string[] = []
@@ -538,6 +550,30 @@ function makeFakeModule(
       this.shellCallOrder.push('addShell4')
       this.shells.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
     }
+    addPlate4(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+      pressure?: number | null,
+    ): void {
+      this.shellCallOrder.push('addPlate4')
+      this.plates.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addMembrane4(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+    ): void {
+      this.shellCallOrder.push('addMembrane4')
+      // 纯膜没有 pressure 参数：记录成 undefined，测试据此区分两条内核入口。
+      this.membranes.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure: undefined })
+    }
     addShell4Corotational(
       id: number,
       nodes: readonly number[],
@@ -593,6 +629,9 @@ function makeFakeModule(
         nSystemDofs: n,
         ...(mass === undefined ? {} : { mass }),
         ...(options.springForces === undefined ? {} : { springForces: options.springForces }),
+        ...(options.autoConstrained === undefined
+          ? {}
+          : { autoConstrained: options.autoConstrained }),
         ...(endForces === undefined ? {} : endForces),
         ...(endDisplacements === undefined ? {} : endDisplacements),
       }
@@ -2687,7 +2726,7 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、线性/共旋壳与 Link', () => {
+test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、线性/共旋壳、纯板/纯膜与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
@@ -2699,6 +2738,8 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'truss-corotational',
       'shell4',
       'shell4-corotational',
+      'plate4',
+      'membrane4',
       'link',
     ],
   )
@@ -8847,5 +8888,217 @@ test('非线性 + udl：末态载荷因子非有限 → 端力修正显式失败
   await assert.rejects(
     () => solver.solve(nonlinearCantileverWithUdl()).then(toLegacyResult),
     /载荷因子 .* 不是有限数/,
+  )
+})
+
+/* ───────────────────── 纯板 / 纯膜（plate4 / membrane4）：P4.1 接线 ───────────────────── */
+
+/** 一块水平纯板 / 纯膜（4 结点，XY 平面，轴对齐）；props 可按用例覆盖。 */
+function plateMembraneModel(
+  type: 'plate4' | 'membrane4',
+  options: {
+    readonly loads?: AnalysisCase['elementLoads']
+    readonly cases?: AnalysisCase[]
+    readonly props?: Readonly<Record<string, unknown>>
+  } = {},
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [4, 3, 0] },
+      { id: 4, coords: [0, 3, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type,
+        nodes: [1, 2, 3, 4],
+        props: options.props ?? { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    // 两个角点固接：接线测试不关心位移，只要模型不是奇异的即可。轴对齐纯板
+    // 的其它自由度由内核零刚度自动约束处理（替身不模拟求解，只验证调用）。
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: options.cases ?? [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        ...(options.loads === undefined ? {} : { elementLoads: options.loads }),
+      },
+    ],
+  }
+}
+
+test('求解：plate4 调用 addPlate4（参数逐位正确），不调 addShell4 / addFrame3D', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(plateMembraneModel('plate4')).then(toLegacyResult)
+
+  const model = models[0]!
+  assert.equal(model.plates.length, 1)
+  assert.equal(model.shells.length, 0, '纯板不能静默走完整壳入口（那会带上膜刚度）')
+  assert.equal(model.frames.length, 0)
+  const plate = model.plates[0]!
+  assert.deepEqual(plate.nodes, [1, 2, 3, 4])
+  assert.equal(plate.e, 3.0e10)
+  assert.equal(plate.nu, 0.2)
+  assert.equal(plate.thickness, 0.2)
+  assert.equal(plate.density, 0, 'IR 没给 density 时传 0')
+})
+
+test('求解：纯板的法向压力走 addPlate4 的 pressure；面内牵引在适配层显式失败', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      plateMembraneModel('plate4', {
+        loads: [{ element: 1, components: [0, 0, -5000] }],
+      }),
+    )
+    .then(toLegacyResult)
+  assert.equal(models[0]!.plates[0]!.pressure, -5000)
+
+  // 手写 IR 绕过 IR 校验：适配层仍必须显式失败，不能静默丢弃面内分量。
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          plateMembraneModel('plate4', {
+            loads: [{ element: 1, components: [800, 0, 0] }],
+          }),
+        )
+        .then(toLegacyResult),
+    /纯板|plate4|element-load-component-unsupported|面内牵引/,
+  )
+})
+
+test('求解：membrane4 调用 addMembrane4，面内牵引在单元加入之后走 setShellMembraneLoad', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      plateMembraneModel('membrane4', {
+        loads: [{ element: 1, components: [800, 600, 0] }],
+      }),
+    )
+    .then(toLegacyResult)
+
+  const model = models[0]!
+  assert.equal(model.membranes.length, 1)
+  assert.equal(model.shells.length, 0, '纯膜不能静默走完整壳入口（那会带上弯曲刚度）')
+  assert.deepEqual(model.membranes[0]!.nodes, [1, 2, 3, 4])
+  assert.deepEqual(
+    model.membraneLoads,
+    [{ id: 1, q1: 800, q2: 600 }],
+    '面内牵引 q1/q2 必须逐位传给内核',
+  )
+  assert.deepEqual(
+    model.shellCallOrder,
+    ['addMembrane4', 'setShellMembraneLoad'],
+    '内核要求单元先存在',
+  )
+})
+
+test('求解：纯膜的法向压力在适配层显式失败（不静默丢掉）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          plateMembraneModel('membrane4', {
+            loads: [{ element: 1, components: [0, 0, -5000] }],
+          }),
+        )
+        .then(toLegacyResult),
+    /纯膜|membrane4|element-load-component-unsupported|法向压力/,
+  )
+})
+
+test('求解：静力结果的 autoConstrained 映射到 CaseResult（非空才出现）', async () => {
+  const autoConstrained = Uint32Array.from([2, 5, 8])
+  const { module } = makeFakeModule({ autoConstrained })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(plateMembraneModel('plate4')).then(toLegacyResult)
+  assert.deepEqual(
+    [...(result.cases['恒载']?.autoConstrained ?? [])],
+    [2, 5, 8],
+    'autoConstrained 必须从内核结果转成普通数组交给结果契约',
+  )
+})
+
+test('求解：模态结果的 autoConstrained 同样映射（P4.1 诊断）', async () => {
+  const autoConstrained = Uint32Array.from([0, 1])
+  const modal: FemrsModalResult = { ...fakeModalResult(), autoConstrained }
+  const { module } = makeFakeModule({ modal })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    ...plateMembraneModel('plate4', {
+      props: { E: 3.0e10, nu: 0.2, thickness: 0.2, density: 2500 },
+    }),
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen' },
+      },
+    ],
+  }
+  const result = await solver.solve(model).then(toLegacyResult)
+  assert.deepEqual([...(result.modal?.autoConstrained ?? [])], [0, 1])
+})
+
+test('求解：纯板 / 纯膜进入非线性 / 时程路径时显式拒绝（IR 或适配层，不静默换 shell）', async () => {
+  const { module } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+
+  const nonlinear: AnalysisModel = {
+    ...plateMembraneModel('plate4'),
+    cases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 10,
+          loadApplication: 'full',
+        },
+        forces: [{ node: 3, dof: 2, value: -1000 }],
+      },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(nonlinear).then(toLegacyResult),
+    /surface-element-analysis-unsupported|NOT_IMPLEMENTED[\s\S]*纯板/,
+  )
+
+  const transient: AnalysisModel = {
+    ...plateMembraneModel('membrane4'),
+    cases: [
+      {
+        name: '时程',
+        type: 'time-history',
+        spec: {
+          type: 'time-history',
+          method: 'direct',
+          linearity: 'linear',
+          dt: 0.01,
+          steps: 10,
+          loads: [{ node: 3, dof: 0, kind: 'const', a: 1 }],
+        },
+      },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solve(transient).then(toLegacyResult),
+    /surface-element-analysis-unsupported|NOT_IMPLEMENTED[\s\S]*纯膜/,
   )
 })
