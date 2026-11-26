@@ -528,6 +528,51 @@ export interface ElementInitialStrain {
 }
 
 /**
+ * 工况级的**强制节点位移**（指定位移 / 支座移动）。
+ *
+ * ## 为什么按工况，而不是并进 `Restraint.settlement`
+ *
+ * `Restraint.settlement` 是**模型级**边条件：该支座在所有工况里都移动了同样的
+ * 距离（沉降、支座安装误差）。"本工况把柱顶推到 0.01 m"是**加载过程**，
+ * 不同工况的位移不同，必须随工况走。两者可以同时存在：同一结点同一自由度上
+ * **工况值覆盖模型级沉降**（内核 `setConstraint` 是覆盖语义，不是相加）。
+ *
+ * ## 为什么用整条 `values` 向量
+ *
+ * 与 `Restraint.settlement` 同一口径：长度 = `model.dofs`，平动 m、转动 rad，
+ * 每个自由度一个值。不拆成 `[{dof, value}]` 是因为"缺省 = 0"必须无歧义——
+ * 拆成稀疏条目后"没列出的自由度"与"列了但值为 0"在 IR 里没有区别，
+ * 而未来若要表达"取消某个模型级沉降"就需要这个区别（当前统一按覆盖处理）。
+ *
+ * ## 合并规则
+ *
+ * **同一工况同一 `node` 的多条记录按自由度线性累加**（派生已按样式系数合并，
+ * IR 允许重复是为了让手写 IR / 第三方工具不必自己合并）。适配层先按
+ * `(node, dof)` 求和再 `setConstraint`，**不是**"后一条覆盖前一条"——
+ * 覆盖会让 0.01 + 0.005 只剩 0.005，结果偏小且不报错。
+ *
+ * ## 支持范围（IR 校验显式拒绝）
+ *
+ * - `values.length === model.dofs`、全部有限；`dofs = 3` 时转动分量非零 →
+ *   显式错误（模型没有转动自由度，静默截断会少施加约束）；
+ * - 只支持 `linear` / `p-delta`：其它分析类型的内核入口没有"按工况指定位移"
+ *   的位置（模态 / 屈曲 / 时程 / 反应谱根本不消费约束位移，非线性 / 弧长 /
+ *   阶段有自己的路径），静默忽略会让"加了位移"与"没加"结果一样；
+ * - 同一自由度既有非零弹簧又有强制位移 → 显式错误（内核 `INVALID_MODEL`）。
+ */
+export interface PrescribedDisplacement {
+  /** 派生后的结点 id（`model.nodes` 的下标空间）。 */
+  readonly node: number
+  /**
+   * 每个自由度的指定位移，长度 = `model.dofs`；平动 m、转动 rad。
+   *
+   * 正值沿**全局**坐标正方向 / 右手定则（与 `Restraint.settlement` 同一约定；
+   * 文档层 `DisplacementLoad.components` 用它自己的 `ux…` 键名表达同一含义）。
+   */
+  readonly values: readonly number[]
+}
+
+/**
  * 荷载工况。
  *
  * 工况是**求解层面**的概念；取值依据（风荷载、雪荷载、地震作用）
@@ -559,6 +604,18 @@ export interface LoadCase {
    * （不是"施加了 0 应变"）。
    */
   readonly initialStrainLoads?: readonly ElementInitialStrain[]
+  /**
+   * 工况级**强制节点位移**（指定位移 / 支座移动）。
+   *
+   * 与模型级 `Restraint.settlement` **并列**：模型级是所有工况共用的基线，
+   * 这里的值只在本工况生效；同一结点同一自由度同时存在时**工况值覆盖**模型级值。
+   *
+   * 空数组/缺省 = 本工况没有强制位移；求解器**不调用**任何 `setConstraint`
+   * （不是"把每个自由度都固定到 0"）。
+   *
+   * 语义与支持范围见 {@link PrescribedDisplacement}。
+   */
+  readonly prescribedDisplacements?: readonly PrescribedDisplacement[]
   /**
    * 结点**时间序列荷载**；只在 `analysisType: 'time-history'` 时使用。
    *

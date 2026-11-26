@@ -4,6 +4,7 @@ import {
   DEFAULT_PDELTA,
   DEFAULT_SPECTRUM_DAMPING_RATIO,
   DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
+  DISPLACEMENT_COMPONENT_KEYS,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
@@ -64,6 +65,7 @@ import type {
   DocumentLoadCombination,
   DocumentLink,
   DocumentTimeSeriesLoad,
+  DisplacementLoad,
   ElementInitialStrain,
   ElementLoad,
   ElementReleases,
@@ -80,6 +82,7 @@ import type {
   NodalLoad,
   NotImplementedPatternKind,
   StrainLoad,
+  PrescribedDisplacement,
   Point3,
   ReleaseDof,
   SurfaceBehavior,
@@ -4161,6 +4164,143 @@ function appendStrainLoad(
   }
 }
 
+/**
+ * 把"结点 → 累加后的位移向量"转成 IR 的 {@link PrescribedDisplacement} 数组。
+ *
+ * 全零向量不写：多个来源代数抵消后为 0 与"没有指定"在约束装配里等价，
+ * 写一条全 0 只会让 IR 多一个不改变结果、却改变哈希的键。
+ */
+function prescribedDisplacementsOf(
+  prescribed: ReadonlyMap<number, readonly number[]>,
+  dofs: number,
+): PrescribedDisplacement[] {
+  const entries: PrescribedDisplacement[] = []
+  for (const [node, values] of prescribed) {
+    if (values.every((value) => value === 0)) continue
+    // 断言说明：map 的每条值都由 appendDisplacementLoad 按 `new Array(dofs)`
+    // 创建、且只在 dof < dofs 时写入，因此长度必为 dofs；这里再截一次只是
+    // 让 IR 契约的"长度 = dofs"不依赖跨函数推理。
+    entries.push({ node, values: values.slice(0, dofs) })
+  }
+  return entries
+}
+
+/**
+ * 强制节点位移（文档层 `DisplacementLoad`）→ IR 的
+ * {@link PrescribedDisplacement}（按工况，随样式系数缩放）。
+ *
+ * ## 与模型级沉降的区别
+ *
+ * 模型级 `Support.settlement` 派生进 `Restraint.settlement`（所有工况共用）；
+ * 这里写的是**本工况**的 `prescribedDisplacements`，不触碰 restraints。
+ * 同一结点同一自由度的工况值覆盖模型级值（适配层后写 `setConstraint`）。
+ *
+ * ## 规则（全部显式失败，不静默降级）
+ *
+ *  - 只接受**框架构件**端点：面 / 体块的角点自由度语义不同，混用会算错方向；
+ *  - 只支持 `linear-static` 与 `p-delta`：其它分析路径没有施加位置；
+ *  - 分量必须是有限数；乘以样式系数后仍须有限；
+ *  - 非零分量对应的自由度必须 < dofs；`dofs = 3` 时的转动分量给出专门提示；
+ *  - 六个分量全零 → 显式失败（存在但不产生作用）；
+ *  - 同一结点同一自由度的多来源**逐分量累加**（不是覆盖、也不是冲突）。
+ *
+ * 端点 → 结点用 {@link resolveAnchor}：与结点荷载 / 时程荷载同一套坐标合并规则；
+ * 落不到已派生结点就失败，绝不新建孤立结点。
+ */
+function appendDisplacementLoad(
+  load: DisplacementLoad,
+  loadCaseName: string,
+  patternName: string,
+  factor: number,
+  members: ReadonlyMap<number, StructMember>,
+  context: AnchorContext,
+  dofs: number,
+  prescribed: Map<number, number[]>,
+  supported: boolean,
+  pathLabel: string,
+): void {
+  const label =
+    `荷载工况 ${loadCaseName} 的强制节点位移（样式 ${patternName}，系数 ${formatNumber(factor)}，` +
+    `构件 ${describeValue(load.member)}, ${describeValue(load.end)} 端）`
+  if (!supported) {
+    throw new Error(
+      `displacement-analysis-unsupported: ${label} 所在工况的类型是 ${pathLabel}：` +
+        '按工况的强制节点位移只支持 linear-static 与 p-delta（两者都用线性单元装配、' +
+        '每个工况独立建模型后调用 setConstraint）。非线性静力 / 弧长把位移与荷载一起' +
+        '放进 λ 路径，施工阶段走 StagedFemModel，模态 / 屈曲 / 时程 / 反应谱入口也都不' +
+        '消费约束位移——静默忽略会让"加了位移"与"没加"结果完全一样。' +
+        '请改用 linear-static（或 p-delta），或删除强制位移后重算。',
+    )
+  }
+
+  const anchor = resolveAnchor(members, context, load.member, load.end, label)
+  if (anchor.member.kind !== 'frame') {
+    throw new Error(
+      `displacement-load-not-frame: ${label}：构件 ${anchor.member.id} 是 ${anchor.member.kind}，` +
+        '但强制节点位移只允许施加在框架构件（frame）的端点上——' +
+        '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同，混用会得到' +
+        '"看着在约束、方向却错了"的结果。请改选一根梁 / 柱。',
+    )
+  }
+
+  const components: unknown = load.components
+  if (!isRecord(components)) {
+    throw new Error(
+      `displacement-load-components-invalid: ${label} 缺少 components（或不是对象）；` +
+        '请按 { ux, uy, uz, rx, ry, rz } 给出全局位移分量（平动 m、转动 rad）。',
+    )
+  }
+
+  const values = Array.from({ length: dofs }, () => 0)
+  let hasNonZero = false
+  for (const [dof, key] of DISPLACEMENT_COMPONENT_KEYS.entries()) {
+    const raw = components[key]
+    if (raw === undefined) continue
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+      throw new Error(
+        `displacement-load-component-invalid: ${label} 的分量 ${key}=${describeValue(raw)} ` +
+          '不是有限数值；NaN / Infinity 会让整条工况的位移结果变成 NaN。',
+      )
+    }
+    const value = raw * factor
+    if (!Number.isFinite(value)) {
+      throw new Error(
+        `load-factor-overflow: ${label} 的分量 ${key} 乘以样式系数后不是有限数值` +
+          `（${formatNumber(raw)} × ${formatNumber(factor)}）；请缩小位移或系数。`,
+      )
+    }
+    if (value === 0) continue
+    hasNonZero = true
+    if (dof >= dofs) {
+      throw new Error(
+        `displacement-dof-out-of-range: ${label} 的分量 ${key}=${formatNumber(value)} 对应自由度 ${dof}，` +
+          `但模型每结点只有 dofs=${dofs} 个自由度。` +
+          (dof >= 3
+            ? '当前是 3 自由度（只有平动）模型，转动分量（rx / ry / rz）无处安放；' +
+              '请把规则 dofs 设为 6（含平动 + 转动），或删除转动分量——' +
+              '派生不做静默截断，少施加一个约束的结果会看起来正常却偏小。'
+            : '请把规则 dofs 调到足够大，或删除该分量。'),
+      )
+    }
+    values[dof] = value
+  }
+  if (!hasNonZero) {
+    throw new Error(
+      `displacement-load-empty: ${label} 的六个分量全为空或全零；这条荷载不产生任何作用。` +
+        '请补上至少一个非零位移，或删除该条声明。',
+    )
+  }
+
+  const existing = prescribed.get(anchor.node)
+  if (existing === undefined) {
+    prescribed.set(anchor.node, values)
+    return
+  }
+  for (let dof = 0; dof < dofs; dof += 1) {
+    existing[dof] = (existing[dof] ?? 0) + (values[dof] ?? 0)
+  }
+}
+
 /* ─────────────── load-only 虚面：面荷载 → 周边梁线荷载 ─────────────── */
 
 /**
@@ -5172,6 +5312,18 @@ function deriveLoadCases(
     // （及上面的守卫）保证 spec 是该类型的判别联合；这里只把判别结果交给 IR。
     const analysisCase = loadCase as unknown as AnalysisCase
 
+    // 强制节点位移的支持范围：只有线性静力，以及**同为线性单元装配**的 P-Δ。
+    // 非线性 / 弧长用共旋 / 塑性铰单元、阶段走 StagedFemModel，它们的内核入口
+    // 都没有"按工况指定位移"；模态 / 时程 / 反应谱 / 屈曲根本不消费约束位移。
+    // 这里显式拒绝，而不是派生出一条谁也不会施加的 IR。
+    const caseAnalysis = caseAnalysisType(analysisCase)
+    const displacementSupported =
+      type === 'linear-static' || (type === 'nonlinear-static' && caseAnalysis === 'p-delta')
+    const displacementPathLabel =
+      type === 'nonlinear-static'
+        ? `nonlinear-static（${String(spec['solution'] ?? 'standard')}）`
+        : type
+
     // 反应谱的具名谱函数需要注册表（ADR-0024 §1 注）；注册表不在本期。
     // 派生期显式拒绝，而不是让 IR 里留一个"引用了一个谁也解析不了的名字"的谱：
     // 那会让求解器只能用空谱 / 猜测算，结果看起来完整却无据。
@@ -5240,6 +5392,13 @@ function deriveLoadCases(
     const initialStrains = new Map<number, ElementInitialStrain>()
     /** 单元 id → 已经施加初始应变的样式名（重复时点名两个贡献者）。 */
     const initialStrainOwners = new Map<number, string>()
+    /**
+     * 结点 id → 本工况累计的指定位移向量（长度 = dofs）。
+     *
+     * 与温度 / 应变的"唯一"语义不同：位移是线性边条件，同一结点同一自由度的
+     * 多来源按样式系数**逐分量累加**（0.01 + 0.005 = 0.015 m），不是覆盖。
+     */
+    const prescribed = new Map<number, number[]>()
     // 壳单元 id → 本工况累计的面荷载三分量（局部系，N/m²）。内核的 `pressure`
     // 与 `setShellMembraneLoad` 都是单元属性（一个单元各一个值/一组值），所以先按
     // 单元逐分量累加，循环结束后再一次性写进 elementLoads。
@@ -5421,11 +5580,25 @@ function deriveLoadCases(
               initialStrainOwners,
             )
             break
+          case 'displacement':
+            appendDisplacementLoad(
+              load,
+              name,
+              pattern.name,
+              factor,
+              members,
+              context,
+              dofs,
+              prescribed,
+              displacementSupported,
+              displacementPathLabel,
+            )
+            break
           default:
             // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
             throw new Error(
               `document-malformed: 荷载样式 ${pattern.name} 的荷载种类 ${describeValue(rawKind)} 不被派生识别；` +
-                '可用值：nodal / line / surface / temperature / strain。请升级程序或修正数据。',
+                '可用值：nodal / line / surface / temperature / strain / displacement。请升级程序或修正数据。',
             )
         }
       }
@@ -5496,6 +5669,12 @@ function deriveLoadCases(
       ...(temperatures.size === 0 ? {} : { temperatureLoads: [...temperatures.values()] }),
       // 初始应变与温度并列：两者都是约束应变、互不覆盖（内核一致节点荷载相加）。
       ...(initialStrains.size === 0 ? {} : { initialStrainLoads: [...initialStrains.values()] }),
+      // 强制节点位移按工况携带；空 Map 时不写该键（缺省 = 本工况没有指定位移）。
+      // 累加后全零的结点不写：它对结果没有任何作用，"施加了一个 0 位移"与
+      // "没有指定"在约束装配里等价，写出来只会让哈希多一个无意义的键。
+      ...(prescribed.size === 0
+        ? {}
+        : { prescribedDisplacements: prescribedDisplacementsOf(prescribed, dofs) }),
       // timeSeries 为 undefined 时不写这个键：IR 的"没有时程荷载"就是缺省。
       ...(timeSeries === undefined ? {} : { timeSeries }),
       // 地面运动同理：缺省 = 没有地面运动，适配层不会调用任何地面运动入口，

@@ -5,6 +5,7 @@ import {
   CONVENTIONS,
   COMBINATION_CATEGORIES,
   COMBINATION_KINDS,
+  DISPLACEMENT_COMPONENT_KEYS,
   FORMAT_VERSION,
   isCombinationCategory,
   LOAD_DIRECTIONS,
@@ -430,6 +431,7 @@ const LOAD_KIND_LABELS = {
   surface: '面荷载',
   temperature: '温度荷载',
   strain: '应变荷载',
+  displacement: '强制节点位移',
 } as const satisfies Record<Load['kind'], string>
 
 function isLoadKind(kind: unknown): kind is Load['kind'] {
@@ -3918,10 +3920,55 @@ export class StructModelStore {
       return
     }
 
+    if (kind === 'displacement') {
+      const member = this.#assertLoadMember(load['member'], '强制节点位移')
+      if (member.kind !== 'frame') {
+        throw new Error(
+          `强制节点位移只能施加在框架构件（frame）的端点上，构件 #${String(member.id)} 是${member.kind}；` +
+            '壳 / 体块的角点自由度与 frame 的全局平动 / 转动语义不同，' +
+            '混用会得到"看着在约束、方向却错了"的结果。请改选一根梁 / 柱。',
+        )
+      }
+      const end = load['end']
+      if (end !== 'i' && end !== 'j') {
+        throw new Error(
+          `强制节点位移的端部 end=${describeValue(end)} 必须是 i 或 j：` +
+            '位移锚在构件端点上，其它取值无法定位到任何结点。',
+        )
+      }
+      const components = load['components']
+      if (!isRecord(components)) {
+        throw new Error(
+          `强制节点位移缺少 components（实际 ${describeValue(components)}）：` +
+            '至少要给一个非零分量（ux / uy / uz / rx / ry / rz）。',
+        )
+      }
+      let hasNonZero = false
+      for (const key of DISPLACEMENT_COMPONENT_KEYS) {
+        const value = components[key]
+        if (value === undefined) continue
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          throw new Error(
+            `强制节点位移分量 components.${key}=${formatLoadValue(value)} 不是有限数值；` +
+              'NaN / Infinity 会让整条工况的位移结果变成 NaN。请改成有限数值，或删掉该分量。',
+          )
+        }
+        if (value !== 0) hasNonZero = true
+      }
+      if (!hasNonZero) {
+        throw new Error(
+          '强制节点位移的六个分量全为零：这条荷载不产生任何作用，' +
+            '却会以"已施加"的身份留在模型里。请给出至少一个非零位移，或删除这条荷载。',
+        )
+      }
+      return
+    }
+
     throw new Error(
       `荷载种类 kind=${describeValue(kind)} 不被本程序识别；` +
         '可用值：nodal（集中力）/ line（线荷载）/ surface（面荷载）/ temperature（温度荷载）/ ' +
-        'strain（应变荷载）。荷载**样式**的种类（dead / wind …）不写在荷载条目上。',
+        'strain（应变荷载）/ displacement（强制节点位移）。' +
+        '荷载**样式**的种类（dead / wind …）不写在荷载条目上。',
     )
   }
 

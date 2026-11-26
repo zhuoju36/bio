@@ -30,6 +30,7 @@ import {
   isCombinationCategory,
   CONVENTIONS,
   DEFAULT_SURFACE_BEHAVIOR,
+  DISPLACEMENT_COMPONENT_KEYS,
   FORMAT_VERSION,
   GROUND_MOTION_DOFS,
   NONLINEAR_SOLUTIONS,
@@ -87,6 +88,7 @@ import type {
   StrainLoad,
   Support,
   TemperatureLoad,
+  DisplacementLoad,
 } from './document.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
@@ -927,6 +929,10 @@ function checkLoads(
       checkStrainLoad(load, owner, memberIds, memberById, subject, add)
       continue
     }
+    if (load.kind === 'displacement') {
+      checkDisplacementLoad(load, owner, memberIds, memberById, subject, add)
+      continue
+    }
     if (load.kind === 'line' || load.kind === 'surface') {
       hasExternal = true
       if (!memberIds.has(load.member)) {
@@ -1180,6 +1186,119 @@ function checkStrainLoad(
       'strain-empty',
       `${owner} 的${memberLabel}应变荷载 eps0 是 0：这条荷载不产生任何约束应变，` +
         '却会以"已施加"的身份进入模型。请给出非零应变（负值 = 预张），或删除该条荷载。',
+      'error',
+      subject,
+    )
+  }
+}
+
+/**
+ * 单条**强制节点位移**（`DisplacementLoad`）的字段校验（文档层）。
+ *
+ * 只判断"字段本身是否可解释"：
+ *  - 目标构件存在，且种类是**框架**（frame）；面 / 体块的角点自由度语义不同，
+ *    不混用（与结点荷载允许面不同：结点力落在平动自由度上，而位移还要碰转动）；
+ *  - `end` 是 `i` / `j`，且端点几何可定位（没有控制点无法映射到结点）；
+ *  - `components` 是对象，六个分量都是有限数，至少一个非零。
+ *
+ * "能不能算 / 哪个分析类型支持 / 与弹簧冲突"留给派生层与 IR 校验：那需要
+ * 派生结点号、模型自由度与求解路径，文档层没有这些上下文。
+ *
+ * **重复规则**：同一样式内同一结点 / 自由度的多条位移**合法**（按系数线性
+ * 累加），不在文档层判冲突——与结点荷载的 `nodal-load-conflict` 不同：
+ * 位移是线性边条件，0.01 + 0.005 = 0.015 m 有明确物理意义。
+ */
+function checkDisplacementLoad(
+  load: DisplacementLoad,
+  owner: string,
+  memberIds: ReadonlySet<number>,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const memberLabel = `构件 ${formatScalar(load.member)}`
+  if (!memberIds.has(load.member)) {
+    add(
+      'load-member-missing',
+      `${owner} 的强制节点位移引用了不存在的构件 ${formatScalar(load.member)}；` +
+        '请修正引用，否则这条位移会被静默丢掉。',
+      'error',
+      subject,
+    )
+  } else {
+    const member = memberById.get(load.member)
+    if (member !== undefined && member.kind !== 'frame') {
+      add(
+        'displacement-load-not-frame',
+        `${owner} 的${memberLabel}强制节点位移只能施加在框架构件（frame）的端点上，` +
+          `该构件是 ${formatScalar(member.kind)}：壳 / 体块的角点自由度语义与 frame 的` +
+          '全局平动 / 转动不同，混用会得到"看着在约束、方向却错了"的结果。' +
+          '请改选一根梁 / 柱，或改用面 / 体块自己的边界条件（暂不支持）。',
+        'error',
+        subject,
+      )
+    }
+  }
+
+  const endKnown = includesValue(MEMBER_ENDS, load.end)
+  if (!endKnown) {
+    add(
+      'load-end-invalid',
+      `${owner} 的强制节点位移端部 ${describeValue(load.end)} 不被本程序识别；` +
+        `可用值：${MEMBER_ENDS.join(' / ')}（i = 第一个控制点，j = 最后一个控制点）。`,
+      'warning',
+      subject,
+    )
+  } else {
+    const member = memberById.get(load.member)
+    if (member !== undefined && endpointPoint(member, load.end) === undefined) {
+      add(
+        'load-endpoint-missing',
+        `${owner} 的强制节点位移锚定在${memberLabel}的 ${formatScalar(load.end)} 端，` +
+          '但该构件没有合法控制点、无法定位端点；请先修正构件几何。',
+        'error',
+        subject,
+      )
+    }
+  }
+
+  const components: unknown = load.components
+  if (!isRecord(components)) {
+    add(
+      'displacement-load-components-invalid',
+      `${owner} 的${memberLabel}强制节点位移缺少 components（或不是对象）；` +
+        '请按 { ux, uy, uz, rx, ry, rz } 给出全局位移分量（平动 m、转动 rad）。',
+      'error',
+      subject,
+    )
+    return
+  }
+
+  let componentsInvalid = false
+  let hasNonZero = false
+  for (const key of DISPLACEMENT_COMPONENT_KEYS) {
+    const value = components[key]
+    if (value === undefined) continue
+    if (!isFiniteNumber(value)) {
+      add(
+        'displacement-load-component-invalid',
+        `${owner} 的${memberLabel}强制节点位移分量 ${key}=${describeValue(value)} 不是有限数值；` +
+          'NaN / Infinity 会让整条工况的位移结果变成 NaN。',
+        'error',
+        subject,
+      )
+      componentsInvalid = true
+      continue
+    }
+    if (value !== 0) hasNonZero = true
+  }
+  if (componentsInvalid) return
+  if (!hasNonZero) {
+    add(
+      'displacement-load-empty',
+      `${owner} 的${memberLabel}强制节点位移六个分量全为空或全零：` +
+        '这条荷载不产生任何作用，却会以"已施加"的身份进入模型。' +
+        '请给出至少一个非零位移，或删除该条荷载。',
       'error',
       subject,
     )

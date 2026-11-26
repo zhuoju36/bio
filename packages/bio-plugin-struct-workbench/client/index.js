@@ -366,15 +366,19 @@ const loadApplyIcon = (body) =>
   `${body}</svg>`
 
 /**
- * 五条独立施加入口：类型写死在命令上，打开对话框时锁定，不给用户换错的机会。
+ * 六条独立施加入口：类型写死在命令上，打开对话框时锁定，不给用户换错的机会。
  *
  * ## 三个组（荷载页）
  *
  * | group | 组名 | 按钮 |
  * |---|---|---|
- * | `nodal` | 节点荷载 | 节点荷载（大） |
+ * | `nodal` | 节点荷载 | 节点荷载（大）、强制节点位移（大） |
  * | `frame` | 框架荷载 | 框架荷载（大）、温度荷载（小）、应变荷载（小） |
  * | `surface` | 面荷载 | 面荷载（大） |
+ *
+ * 强制节点位移与节点荷载**同组**（都是结点自由度上的作用），但它是**独立的
+ * 大按钮**：类型由命令锁定为 `displacement`，不会与结点集中力在对话框里互换。
+ * 二者物理量不同（m / rad vs N / N·m），共用一个命令会让用户把位移当力填。
  *
  * 框架组里温度 / 应变用**小按钮**：它们与框架荷载共用同一个目标构件，
  * 但物理量不同（K / 无量纲）。大按钮强调"主荷载"，小按钮仍各自独立、可点、
@@ -382,7 +386,7 @@ const loadApplyIcon = (body) =>
  *
  * 分组顺序由**组内最小 order** 决定（ribbon 的 `orderedGroups`）：节点 20 <
  * 框架 30 < 面 40，因此 order 不能三组都写 20——那样会退化成按组 id 字母序。
- * 组内按钮再按自己的 order 连排（框架 30 / 温度 31 / 应变 32）。
+ * 组内按钮再按自己的 order 连排（节点 20 / 强制位移 25 / 框架 30 / 温度 31 / 应变 32）。
  *
  * 删除荷载（`load-commands.js` 的 `struct.load.remove`）放在独立的「卸载」组：
  * 它作用于**任意类型**的已选荷载，归进三组任何一组都会暗示"只删这一种"。
@@ -398,6 +402,21 @@ export const APPLY_LOAD_ENTRIES = [
     order: 20,
     size: 'large',
     icon: loadApplyIcon('<path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><circle cx="12" cy="19" r="2"/>'),
+  },
+  {
+    type: 'displacement',
+    group: 'nodal',
+    groupLabelKey: 'workbench.group.nodal',
+    id: 'struct.load.apply.displacement',
+    titleKey: 'workbench.load.apply.displacement',
+    // 25：与节点荷载同组、排在它后面（节点 20 < 强制位移 25）。
+    order: 25,
+    size: 'large',
+    // 强制位移：构件端点 + 位移箭头（与结点荷载的向下力箭头区分）。
+    icon: loadApplyIcon(
+      '<path d="M4 4v16M4 12h12"/><path d="M12 8l4 4-4 4"/>' +
+        '<path d="M18 5v14" stroke-dasharray="2 2"/>',
+    ),
   },
   {
     type: 'line',
@@ -454,7 +473,7 @@ export const APPLY_LOAD_ENTRIES = [
 ]
 
 /**
- * 造五条「施加荷载」命令（节点 / 框架 / 温度 / 应变 / 面）。
+ * 造六条「施加荷载」命令（节点 / 强制位移 / 框架 / 温度 / 应变 / 面）。
  *
  * 拆成导出工厂是为了能在客户端测试里**直接验证 run() 的契约**：
  * 打开对话框时传了哪个 `initialType` / `lockType`、目标是否来自 store 选中、
@@ -525,12 +544,12 @@ export function createApplyLoadCommands({
 }
 
 /**
- * 注册五条「施加荷载」命令（荷载页三个组：节点 / 框架 / 面）。
+ * 注册六条「施加荷载」命令（荷载页三个组：节点 / 框架 / 面）。
  *
  * 骨架占位 `struct.load.apply` 已从 `ribbon-skeleton.js` 删除；若合并到仍有
  * 占位的主分支，`registerRibbonCommands` 会显式报告重复 id，其余命令照常装配。
  *
- * 数据源没有 `saveLoad` / `savePattern` 时五条都禁用并给可操作原因：点开一个
+ * 数据源没有 `saveLoad` / `savePattern` 时六条都禁用并给可操作原因：点开一个
  * 永远保存失败的窗口，比按钮灰着更糟。
  */
 function registerApplyLoadCommands(api, source, disposers) {

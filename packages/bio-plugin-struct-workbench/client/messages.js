@@ -23,19 +23,21 @@ export const workbenchMessages = {
     'workbench.define.combination': '组合…',
     'workbench.define.with-count': '{label}（{count}）',
     'workbench.model.grid': '轴网生成',
-    // 荷载页的五条独立入口（同一对话框，类型锁定）。
+    // 荷载页的六条独立入口（同一对话框，类型锁定）。
     'workbench.load.apply': '施加荷载',
     'workbench.load.apply.nodal': '节点荷载',
     'workbench.load.apply.frame': '框架荷载',
     'workbench.load.apply.temperature': '温度荷载',
     'workbench.load.apply.strain': '应变荷载',
     'workbench.load.apply.surface': '面荷载',
+    'workbench.load.apply.displacement': '强制节点位移',
     // 荷载类型的显示名（对话框只读类型行 / 错误文案共用）。
     'workbench.load.type.nodal': '节点荷载',
     'workbench.load.type.frame': '框架荷载',
     'workbench.load.type.temperature': '温度荷载',
     'workbench.load.type.strain': '应变荷载',
     'workbench.load.type.surface': '面荷载',
+    'workbench.load.type.displacement': '强制节点位移',
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
     'workbench.case.selector-title': '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
@@ -200,6 +202,7 @@ export const workbenchMessages = {
     'workbench.area-load': "面荷载",
     'workbench.temperature-load': "温度荷载",
     'workbench.strain-load': "应变荷载",
+    'workbench.displacement-load': "强制节点位移",
     'workbench.pattern': "样式",
     'workbench.target': "目标",
     'workbench.component': "分量",
@@ -644,16 +647,24 @@ export const workbenchMessages = {
     'workbench.loads.sign-hint-axis': '正值为沿坐标轴正向，向下请填负值',
     'workbench.loads.line-local-only': '框架荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。',
     'workbench.loads.type-locked': '（本入口固定类型）',
-    'workbench.loads.type-locked-hint': '本按钮固定施加该类型荷载；要换类型请用「荷载」页对应的按钮（节点荷载 / 框架荷载 / 温度荷载 / 应变荷载 / 面荷载）。',
-    // 温度 / 应变字段（K、无量纲；不做工程单位换算）。
+    'workbench.loads.type-locked-hint': '本按钮固定施加该类型荷载；要换类型请用「荷载」页对应的按钮（节点荷载 / 强制节点位移 / 框架荷载 / 温度荷载 / 应变荷载 / 面荷载）。',
+    // 温度 / 应变 / 强制位移字段（K、无量纲、m / rad；不做工程单位换算）。
     'workbench.loads.field.dt-uniform': '均匀升温 Δt',
     'workbench.loads.field.dt-gradient': '温度梯度 ΔT',
     'workbench.loads.field.alpha': '线膨胀系数 α',
     'workbench.loads.field.eps0': '初始应变 ε0',
+    'workbench.loads.field.ux': 'ux（X 向平动）',
+    'workbench.loads.field.uy': 'uy（Y 向平动）',
+    'workbench.loads.field.uz': 'uz（Z 向平动）',
+    'workbench.loads.field.rx': 'rx（绕 X 转动）',
+    'workbench.loads.field.ry': 'ry（绕 Y 转动）',
+    'workbench.loads.field.rz': 'rz（绕 Z 转动）',
     'workbench.loads.temperature-note':
       '梯度 ΔT = T(局部 +z) − T(局部 −z)，正值表示 +z 侧更热；α 留空则取构件材料的 alphaT。需选择已有荷载样式，工况系数会乘到温差上。',
     'workbench.loads.strain-note':
       'ε0 是沿杆长均匀的初始（无应力）应变，无量纲：负值 = 预张（受约束时轴力 N>0），正值 = 预压；内核按 N = −E·A·ε0（两端固定）计算。支持科学计数法（如 -5e-4）。',
+    'workbench.loads.displacement-note':
+      '强制节点位移是**按工况**的指定位移（不是模型级的支座沉降）：平动 m、转动 rad，沿全局坐标正方向。空 = 0，至少要填一个非零分量；同一结点同一自由度的多个来源按工况系数累加。只支持框架端点的 linear-static / p-delta；同一自由度有非零弹簧时会被拒绝。',
     'workbench.loads.temperature-required':
       '温度荷载必须给出均匀升温 dtUniform（K，可以带负号表示降温）。只需要梯度时填 0，并在 dtGradient 填梯度。',
     'workbench.loads.temperature-alpha-rule':
@@ -674,6 +685,8 @@ export const workbenchMessages = {
       '当前文档没有可施加应变荷载的框架构件：内核的初应变入口只对杆系单元（frame3d）实现。请先在「建模」页创建框架。',
     'workbench.loads.no-compatible.surface':
       '当前文档没有可施加面荷载的面构件。请先在「建模」页创建面。',
+    'workbench.loads.no-compatible.displacement':
+      '当前文档没有可施加强制节点位移的框架构件：位移只锚在框架端点（i/j），面 / 体块角点的自由度语义不同。请先在「建模」页创建框架。',
     'workbench.loads.target.incompatible':
       '当前选中的是{kind} #{id}，不能施加{type}；已预选第一根可施加的构件，请确认目标。',
     'workbench.loads.target.not-member':
@@ -1323,11 +1336,13 @@ export const workbenchMessages = {
     'workbench.load.apply.temperature': 'Temperature load', // needs-review
     'workbench.load.apply.strain': 'Strain load', // needs-review
     'workbench.load.apply.surface': 'Surface load', // needs-review
+    'workbench.load.apply.displacement': 'Prescribed nodal displacement', // needs-review
     'workbench.load.type.nodal': 'Nodal load', // needs-review
     'workbench.load.type.frame': 'Frame load', // needs-review
     'workbench.load.type.temperature': 'Temperature load', // needs-review
     'workbench.load.type.strain': 'Strain load', // needs-review
     'workbench.load.type.surface': 'Surface load', // needs-review
+    'workbench.load.type.displacement': 'Prescribed nodal displacement', // needs-review
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
     'workbench.case.selector-title': 'Case / combination (only cases that are **finished and have results** are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
@@ -1481,6 +1496,7 @@ export const workbenchMessages = {
     'workbench.area-load': "Surface load", // needs-review
     'workbench.temperature-load': "Temperature load", // needs-review
     'workbench.strain-load': "Strain load", // needs-review
+    'workbench.displacement-load': "Prescribed displacement", // needs-review
     'workbench.pattern': "Pattern", // needs-review
     'workbench.target': "Target", // needs-review
     'workbench.component': "Component", // needs-review
@@ -1915,15 +1931,23 @@ export const workbenchMessages = {
     'workbench.loads.sign-hint-axis': 'Positive values follow the positive coordinate axis; enter a negative value for downward loads', // needs-review
     'workbench.loads.line-local-only': 'Frame loads currently support local directions only: the derive layer cannot convert a global direction into a member load.', // needs-review
     'workbench.loads.type-locked': ' (type fixed for this entry)', // needs-review
-    'workbench.loads.type-locked-hint': 'This button always applies this load type; to change the type use the corresponding button on the Loads tab (Nodal load / Frame load / Temperature load / Strain load / Surface load).', // needs-review
+    'workbench.loads.type-locked-hint': 'This button always applies this load type; to change the type use the corresponding button on the Loads tab (Nodal load / Prescribed nodal displacement / Frame load / Temperature load / Strain load / Surface load).', // needs-review
     'workbench.loads.field.dt-uniform': 'Uniform temperature rise Δt', // needs-review
     'workbench.loads.field.dt-gradient': 'Temperature gradient ΔT', // needs-review
     'workbench.loads.field.alpha': 'Thermal expansion coefficient α', // needs-review
     'workbench.loads.field.eps0': 'Initial strain ε0', // needs-review
+    'workbench.loads.field.ux': 'ux (translation X)', // needs-review
+    'workbench.loads.field.uy': 'uy (translation Y)', // needs-review
+    'workbench.loads.field.uz': 'uz (translation Z)', // needs-review
+    'workbench.loads.field.rx': 'rx (rotation X)', // needs-review
+    'workbench.loads.field.ry': 'ry (rotation Y)', // needs-review
+    'workbench.loads.field.rz': 'rz (rotation Z)', // needs-review
     'workbench.loads.temperature-note':
       'Gradient ΔT = T(local +z) − T(local −z); a positive value means the +z side is hotter. Leave α empty to use the member material alphaT. A load style is required, and the case factor multiplies the temperature difference.', // needs-review
     'workbench.loads.strain-note':
       'ε0 is the uniform initial (stress-free) strain along the member, dimensionless: negative = pre-tension (axial force N>0 when restrained), positive = pre-compression; the kernel uses N = −E·A·ε0 for a member fixed at both ends. Scientific notation is supported (e.g. -5e-4).', // needs-review
+    'workbench.loads.displacement-note':
+      'Prescribed nodal displacement is a per-case specified displacement (not a model-level support settlement): translations in m, rotations in rad, along global positive directions. Empty = 0; at least one non-zero component is required. Multiple sources at the same node/DOF add linearly with the case factor. Only frame endpoints in linear-static / p-delta are supported; a non-zero spring on the same DOF is rejected.', // needs-review
     'workbench.loads.temperature-required':
       'A temperature load must give a uniform temperature rise dtUniform (K; negative = cooling). If only a gradient acts, enter 0 here and fill dtGradient.', // needs-review
     'workbench.loads.temperature-alpha-rule':
@@ -1944,6 +1968,8 @@ export const workbenchMessages = {
       'This document has no frame member that can take a strain load: the kernel initial-strain entry is implemented only for frame elements (frame3d). Create a frame on the Model tab first.', // needs-review
     'workbench.loads.no-compatible.surface':
       'This document has no surface member that can take a surface load. Create a surface on the Model tab first.', // needs-review
+    'workbench.loads.no-compatible.displacement':
+      'This document has no frame member that can take a prescribed nodal displacement: displacements are anchored at frame endpoints (i/j), and surface/solid corner DOFs have different semantics. Create a frame on the Model tab first.', // needs-review
     'workbench.loads.target.incompatible':
       'The current selection is {kind} #{id}, which cannot take a {type}; the first applicable member has been preselected — please confirm the target.', // needs-review
     'workbench.loads.target.not-member':

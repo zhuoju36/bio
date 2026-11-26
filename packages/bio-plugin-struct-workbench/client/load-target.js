@@ -27,7 +27,7 @@ import { deriveNodes, findNode, nodeKey, readPoint } from './nodes.js'
 
 /** 合法的荷载类型（与文档层 `Load['kind']` 一致）。 */
 export const LOAD_TYPE_VALUES = /** @type {const} */ (
-  ['nodal', 'line', 'temperature', 'strain', 'surface']
+  ['nodal', 'line', 'temperature', 'strain', 'surface', 'displacement']
 )
 
 const LOAD_TYPE_SET = new Set(LOAD_TYPE_VALUES)
@@ -40,8 +40,9 @@ export function normalizeLoadType(value) {
 /**
  * 荷载类型的显示名（i18n key）。
  *
- * 用户可见名称统一为「节点荷载 / 框架荷载 / 面荷载」：`line` 在文档层仍是
- * `LineLoad`，但界面不再叫"线荷载"（术语与几何维度一致，见 ADR-0028）。
+ * 用户可见名称统一为「节点荷载 / 框架荷载 / 面荷载 / 强制节点位移」：
+ * `line` 在文档层仍是 `LineLoad`，但界面不再叫"线荷载"（术语与几何维度一致，
+ * 见 ADR-0028）。
  */
 export const LOAD_TYPE_LABELS = {
   nodal: 'workbench.load.type.nodal',
@@ -49,6 +50,7 @@ export const LOAD_TYPE_LABELS = {
   temperature: 'workbench.load.type.temperature',
   strain: 'workbench.load.type.strain',
   surface: 'workbench.load.type.surface',
+  displacement: 'workbench.load.type.displacement',
 }
 
 /** 类型显示名；未知类型原样返回（不显示 `undefined`）。 */
@@ -64,6 +66,7 @@ export const LOAD_APPLY_TITLES = {
   temperature: 'workbench.load.apply.temperature',
   strain: 'workbench.load.apply.strain',
   surface: 'workbench.load.apply.surface',
+  displacement: 'workbench.load.apply.displacement',
 }
 
 /** 命令标题；未知类型退回通用「施加荷载」。 */
@@ -76,14 +79,17 @@ export function loadApplyTitle(type) {
  * 构件种类是否适合该荷载类型。
  *
  *  - 面荷载：面（含 `behavior: 'none'` 的只导荷面）；
- *  - 框架荷载 / 温度荷载 / 应变荷载：框架（温度梯度与初应变都沿杆系单元定义；
- *    面构件的温度暂不提供入口，见 `load-editor-dialog.js` 的说明）；
+ *  - 框架荷载 / 温度荷载 / 应变荷载 / 强制节点位移：框架
+ *    （温度梯度与初应变都沿杆系单元定义；强制位移只碰 frame 端点的全局
+ *    平动 / 转动自由度，壳的角点自由度语义不同）；
  *  - 节点荷载：框架与面（锚在构件端点；面取 `points[0]` / `points[last]`）。
  * 体块在 P1 fail-closed、没有单元，不提供任何荷载入口。
  */
 export function memberAcceptsLoad(kind, type) {
   if (type === 'surface') return isSurfaceKind(kind)
-  if (type === 'line' || type === 'temperature' || type === 'strain') return isFrameKind(kind)
+  if (type === 'line' || type === 'temperature' || type === 'strain' || type === 'displacement') {
+    return isFrameKind(kind)
+  }
   return isFrameKind(kind) || isSurfaceKind(kind)
 }
 
@@ -136,8 +142,14 @@ export function endpointAnchorsAt(document, point) {
 }
 
 /**
- * 派生结点 → 节点荷载的规范化锚点。
+ * 派生结点 → 节点荷载 / 强制节点位移的规范化锚点。
  *
+ * `type` 只用于筛选"该类型可施加的构件"：结点荷载接受框架与面，
+ * 强制节点位移只接受框架（与 `memberAcceptsLoad` 同一份判定）。
+ *
+ * @param {object | null | undefined} document
+ * @param {number} nodeId
+ * @param {'nodal' | 'displacement'} [type]
  * @returns {{
  *   ok: true,
  *   node: object,
@@ -153,7 +165,7 @@ export function endpointAnchorsAt(document, point) {
  *   linkIds: number[],
  * }}
  */
-export function resolveNodeAnchor(document, nodeId) {
+export function resolveNodeAnchor(document, nodeId, type = 'nodal') {
   const wanted = Number(nodeId)
   if (!Number.isInteger(wanted) || wanted < 0) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
@@ -163,7 +175,7 @@ export function resolveNodeAnchor(document, nodeId) {
     return { ok: false, reason: 'node-missing', node: undefined, nodeId: wanted, memberIds: [], linkIds: [] }
   }
   const allAnchors = endpointAnchorsAt(document, node.point)
-  const anchors = allAnchors.filter((anchor) => memberAcceptsLoad(anchor.member.kind, 'nodal'))
+  const anchors = allAnchors.filter((anchor) => memberAcceptsLoad(anchor.member.kind, type))
   const memberIds = Array.isArray(node.memberIds) ? node.memberIds : []
   const linkIds = Array.isArray(node.linkIds) ? node.linkIds : []
   if (anchors.length > 0) {
@@ -204,7 +216,7 @@ export function readSelection(selection) {
  *
  * @param {object | null | undefined} document
  * @param {{ kind?: string, id?: number } | null | undefined} selection
- * @param {'nodal' | 'line' | 'temperature' | 'strain' | 'surface'} type
+ * @param {'nodal' | 'line' | 'temperature' | 'strain' | 'surface' | 'displacement'} type
  * @returns {{
  *   memberId: number | '',
  *   end: 'i' | 'j',
@@ -246,8 +258,10 @@ export function resolveLoadTarget(document, selection, type) {
   }
 
   if (read.kind === 'node') {
-    if (type === 'nodal') {
-      const anchor = resolveNodeAnchor(document, read.id)
+    // 结点荷载与强制节点位移都锚在构件端点：同一套规范化（member id 最小、
+    // i 优先）与同一套"孤立节点不能施加"的说明。
+    if (type === 'nodal' || type === 'displacement') {
+      const anchor = resolveNodeAnchor(document, read.id, type)
       if (!anchor.ok) {
         target.memberId = ''
         target.problem = nodeProblemText(anchor)
@@ -314,7 +328,9 @@ export function resolveLoadTarget(document, selection, type) {
       return target
     }
     target.memberId = memberId
-    if (type === 'nodal') target.end = supportTarget?.end === 'j' ? 'j' : 'i'
+    if (type === 'nodal' || type === 'displacement') {
+      target.end = supportTarget?.end === 'j' ? 'j' : 'i'
+    }
     return target
   }
 
