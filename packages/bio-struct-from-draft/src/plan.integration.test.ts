@@ -10,8 +10,11 @@ import { extractMembers } from './extract.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MODULE_CANDIDATES = [
+  // 集成分支布局：<repo>/../draft-rs（worktree 与主仓库都覆盖）
   resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
   resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
+  // worktree 布局：仓库在 bio-wt/<task> 下，draft-rs 与本仓库同级（software-automation 根）
+  resolve(HERE, '../../../../../draft-rs/pkg/draft_io.js'),
   resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
 ]
 const MODULE_PATH = MODULE_CANDIDATES.find((candidate) => existsSync(candidate))

@@ -1,0 +1,29 @@
+$ node --test packages/bio-struct-from-draft/src/*.test.ts
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 500.172095
+
+$ node --test examples/bio-demo-web/src/dxf-import.test.ts
+ℹ tests 15
+ℹ suites 0
+ℹ pass 15
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 428.09557
+
+$ node --test packages/bio-plugin-struct-workbench/client/test/dxf-import-dialog.test.js
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 247.330596
