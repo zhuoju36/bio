@@ -217,8 +217,11 @@ export function createProfileRuntime(
         const raw = runtime.loader.resolve(entry.entryId) as unknown as {
           fiber?: { state?: number }
         }
-        // FiberState.ACTIVE === 2
-        if (raw.fiber === undefined || raw.fiber.state === 2) {
+        // FiberState.ACTIVE === 2。
+        // `fiber === undefined` **不能**当作健康：loader 解析失败/条目没挂上时
+        // resolve() 仍可能返回一个没有 fiber 的壳（实测缺 workspace 链接时出现），
+        // 那样会把"根本没加载"报成已装配——正是最该避免的静默失败。
+        if (raw.fiber?.state === 2) {
           healthy.push(entry)
           continue
         }
