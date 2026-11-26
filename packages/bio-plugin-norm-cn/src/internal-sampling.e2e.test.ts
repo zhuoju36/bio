@@ -624,6 +624,36 @@ test('判据：弱轴弯曲（局部 y 荷载、Mz 控制）同样取跨内极�
   relative(first.inputs['controllingAt'] as number | undefined, 0.5, 1e-12, '弱轴控制位置 at=0.5')
 })
 
+test('判据：二阶（p-delta）结果没有跨内荷载也不能按端弯矩直线插值 → 平衡自检失败则 skipped', () => {
+  // 二阶结果的内力含几何刚度：端力通常不满足参考构形静力（这里用一段
+  // "端弯矩与剪力对不上"的端力模拟），不能退化成两端弯矩直线。
+  const pDeltaCase = {
+    name: '二阶',
+    type: 'nonlinear-static' as const,
+    spec: {
+      type: 'nonlinear-static' as const,
+      numSteps: 10,
+      maxIterations: 20,
+      tolerance: 1e-6,
+      loadApplication: 'full' as const,
+      solution: 'p-delta' as const,
+    },
+    elementLoads: [],
+  }
+  // 用没有端部弯曲释放的构件（否则会先命中"只受轴力"跳过）。
+  const document: ProjectDocument = {
+    ...UNIT_DOCUMENT,
+    members: [
+      { id: 1, kind: 'frame', sectionId: BEAM_SECTION.id, materialId: Q355.id, points: [[0, 0, 0], [SPAN, 0, 0]] },
+    ],
+  }
+  const model: AnalysisModel = { ...UNIT_MODEL, cases: [pDeltaCase as AnalysisCase] }
+  const result = unitResult({ 二阶: { localEndForces: unitEndForces({ myI: 1_000, myJ: 2_000, vzI: 0 }) } })
+  const [first] = runChecks([steelBendingStrengthCheck], { document, model, result, metric: () => [] })
+  assert.equal(first?.verdict, 'skipped')
+  assert.match(first?.skipReason ?? '', /不平衡/)
+})
+
 test('判据：跨内有分布荷载 + 端部刚臂 → skipped（按结点距离重建会算错跨度）', () => {
   const model: AnalysisModel = {
     ...UNIT_MODEL,

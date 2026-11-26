@@ -1446,6 +1446,14 @@ interface CaseLoadTable {
    * 只用本步增量的 `elementLoads` 重建跨内弯矩会漏掉前序荷载——显式跳过。
    */
   readonly continuesFrom: string | undefined
+  /**
+   * 二阶 / 几何非线性工况（`p-delta` / `arc-length` / `displacement-control`）。
+   *
+   * 这类结果的内力含**几何刚度**贡献：即使跨内没有分布荷载，M(x) 也不是两端
+   * 弯矩的直线（轴力在变形后的侧移上产生附加弯矩）。只用参考构形静力重建会
+   * 低估跨内极值，所以必须走"端力+荷载+平衡自检"的路径，对不上就 skipped。
+   */
+  readonly secondOrder: boolean
 }
 
 type CaseLoadTableResult =
@@ -1519,6 +1527,13 @@ function caseLoadTable(model: AnalysisModel, name: string): CaseLoadTableResult 
 
   const rawContinuesFrom: unknown = rawCase['continuesFrom']
   const continuesFrom = typeof rawContinuesFrom === 'string' && rawContinuesFrom !== '' ? rawContinuesFrom : undefined
+
+  const rawType: unknown = rawCase['type']
+  const rawSpec: unknown = rawCase['spec']
+  const rawSolution = isRecord(rawSpec) ? rawSpec['solution'] : undefined
+  const secondOrder =
+    rawType === 'nonlinear-static' &&
+    (rawSolution === 'p-delta' || rawSolution === 'arc-length' || rawSolution === 'displacement-control')
 
   const spanLoads = new Map<number, SpanLoad>()
   const rawLoads: unknown = rawCase['elementLoads']
@@ -1599,7 +1614,7 @@ function caseLoadTable(model: AnalysisModel, name: string): CaseLoadTableResult 
 
   return {
     ok: true,
-    table: { name, gravity, gravityElementIds, spanLoads, continuesFrom },
+    table: { name, gravity, gravityElementIds, spanLoads, continuesFrom, secondOrder },
   }
 }
 
@@ -1829,13 +1844,15 @@ function internalMomentCubics(
   load: SpanLoad,
   length: number,
   label: string,
+  secondOrder: boolean,
 ): { readonly ok: true; readonly my: MomentCubic; readonly mz: MomentCubic } | { readonly ok: false; readonly reason: string } {
   if (!Number.isFinite(length) || length <= 0) {
     return { ok: false, reason: `${label} 的单元长度 ${String(length)} 非法：无法重建跨内弯矩。` }
   }
-  if (isZeroSpanLoad(load)) {
-    // 跨内没有分布荷载：M(x) 由两端端弯矩唯一确定（直线）。不用剪力：
+  if (isZeroSpanLoad(load) && !secondOrder) {
+    // 一阶 + 跨内没有分布荷载：M(x) 由两端端弯矩唯一确定（直线）。不用剪力：
     // 替身/手写 IR 的端力常常只给弯矩，直线端点值才是权威，且与旧行为逐位一致。
+    // 二阶结果不能走这条：轴力在变形侧移上产生附加弯矩，M(x) 不是直线。
     return {
       ok: true,
       my: { c0: forces.myI, c1: (forces.myJ - forces.myI) / length, c2: 0, c3: 0 },
@@ -2008,17 +2025,23 @@ function segmentMomentOutcome(
   if (combination === undefined) {
     // 组合元数据缺失：只有在能证明"整份模型没有任何跨内荷载"时才安全退化为
     // 端弯矩直线（否则会把未知荷载当成零）。
-    if (modelHasSpanLoad(model)) {
+    if (modelHasSpanLoad(model) || modelHasSecondOrderCase(model, tableOf)) {
       return {
         ok: false,
         reason:
           `结果里有组合「${entry.name}」，但分析模型的 combinations 里没有它：无法确定它由哪些工况按什么系数组成，` +
-          '无法重建跨内弯矩（模型里存在跨内分布荷载/自重，不能假设为零）。',
+          '无法重建跨内弯矩（模型里存在跨内分布荷载/自重/二阶工况，不能假设为零）。',
       }
     }
     const forces = endForcesOf(segment.elementId, entry.result)
     if (!forces.ok) return { ok: false, reason: `${label} ${forces.reason}` }
-    const cubics = internalMomentCubics(forces.forces, ZERO_SPAN_LOAD, segment.elementLength, label)
+    const cubics = internalMomentCubics(
+      forces.forces,
+      ZERO_SPAN_LOAD,
+      segment.elementLength,
+      label,
+      modelHasSecondOrderCase(model, tableOf),
+    )
     if (!cubics.ok) return { ok: false, reason: cubics.reason }
     return {
       ok: true,
@@ -2060,7 +2083,12 @@ function segmentMomentOutcome(
       const arms = rigidArmProblem(model, segment)
       if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
     }
-    const cubics = internalMomentCubics(forces.forces, combinedLoad, segment.elementLength, label)
+    let secondOrder = false
+    for (const source of factors.value) {
+      const table = tableOf(source.name)
+      if (table.ok && table.table.secondOrder) secondOrder = true
+    }
+    const cubics = internalMomentCubics(forces.forces, combinedLoad, segment.elementLength, label, secondOrder)
     if (!cubics.ok) return { ok: false, reason: cubics.reason }
     return {
       ok: true,
@@ -2115,7 +2143,13 @@ function segmentMomentOutcome(
       const arms = rigidArmProblem(model, segment)
       if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
     }
-    const cubics = internalMomentCubics(forces.forces, load.load, segment.elementLength, label)
+    const cubics = internalMomentCubics(
+      forces.forces,
+      load.load,
+      segment.elementLength,
+      label,
+      table.table.secondOrder,
+    )
     if (!cubics.ok) return { ok: false, reason: cubics.reason }
     spanLoad = spanLoad || !isZeroSpanLoad(load.load)
     selfWeight = selfWeight || load.selfWeight
@@ -2195,7 +2229,13 @@ function singleSourceMoments(
     const arms = rigidArmProblem(model, segment)
     if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
   }
-  const cubics = internalMomentCubics(forces.forces, load.load, segment.elementLength, label)
+  const cubics = internalMomentCubics(
+    forces.forces,
+    load.load,
+    segment.elementLength,
+    label,
+    table.table.secondOrder,
+  )
   if (!cubics.ok) return { ok: false, reason: cubics.reason }
   return {
     ok: true,
@@ -2324,6 +2364,22 @@ function modelHasSpanLoad(model: AnalysisModel): boolean {
     for (const load of table.table.spanLoads.values()) {
       if (!isZeroSpanLoad(load)) return true
     }
+  }
+  return false
+}
+
+/** 模型里是否有二阶 / 几何非线性工况；读不出来时按"有"处理。 */
+function modelHasSecondOrderCase(
+  model: AnalysisModel,
+  tableOf: (name: string) => CaseLoadTableResult,
+): boolean {
+  const rawCases: unknown = model.cases
+  if (!Array.isArray(rawCases)) return true
+  for (const rawCase of rawCases) {
+    if (!isRecord(rawCase) || typeof rawCase['name'] !== 'string') return true
+    const table = tableOf(rawCase['name'])
+    if (!table.ok) return true
+    if (table.table.secondOrder) return true
   }
   return false
 }
