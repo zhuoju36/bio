@@ -1,6 +1,6 @@
 # P7 面截面交付说明——手动定义 / 显示 / 就地改厚度
 
-- 分支：`feat-surface-sections`（基于 `feat-p5.1-ui` 的 `e935e9a`）
+- 分支：`feat-surface-sections`（基于 `feat-p5.1-ui` 的 `e935e9a`；已合并 main `2cb0b0e`）
 - ADR：[ADR-0032](adr/0032-surface-sections.md)
 - 验收脚本：`docs/ui-mockups/real/p112-acceptance.mjs`（74 项检查，PASS）
 - 验收截图：`docs/ui-mockups/real/p112-01…05*.png`
@@ -69,8 +69,13 @@
 
 | 命令 | 结果 |
 |---|---|
+测试在**合并 main（2cb0b0e：P5.1 UI / P6.1 DXF / P8 视图隐藏）之后**的结果上跑：
+
+| 命令 | 结果 |
+|---|---|
 | `pnpm run build` | 通过 |
-| `pnpm test` | src **3006**（基线 2995）/ test **289** / workbench **915**（基线 890，含 P5.1 增量）/ demo **653**（基线 646），0 失败 |
+| `pnpm test` | src **3033**（合并基线 3022，本任务 +11）/ test **289** / workbench **932**（合并基线 907，本任务 +25）/ demo **668**（合并基线 661，本任务 +7）；全 **0 fail / 0 skipped** |
+| `node --test packages/bio-plugin-struct/client/*.test.js` | **553**，0 失败（P8 视口用例，与本任务无交叉） |
 | `pnpm run typecheck` | 通过（含 21 个 test tsconfig、joint-node 措辞、design-token 自检） |
 | `pnpm run check:styles` | 新增违规 **0** |
 | `node docs/ui-mockups/real/p112-acceptance.mjs` | **74/74 PASS** |
