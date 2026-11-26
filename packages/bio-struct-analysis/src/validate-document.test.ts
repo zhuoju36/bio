@@ -5378,3 +5378,162 @@ test('质量源：畸形输入（缺字段 / null / NaN）报问题而不抛 Typ
   assert.ok(issues.some((issue) => issue.code === 'mass-source-self-weight-invalid'))
   assert.ok(issues.some((issue) => issue.code === 'mass-source-patterns-invalid'))
 })
+
+/* ─────────────── 截面用途（kind）与面厚度口径 ─────────────── */
+
+/** 面构件（4 角点，沿周边顺序）：派生 shell4，需要带 thickness 的截面。 */
+function surfaceMember(id: number, sectionId: number): DocumentMember {
+  return {
+    id,
+    kind: 'surface',
+    name: `面 ${id}`,
+    points: [
+      [0, 0, 0],
+      [3, 0, 3],
+    ],
+    corners: [
+      [0, 0, 0],
+      [3, 0, 0],
+      [3, 3, 0],
+      [0, 3, 0],
+    ],
+    sectionId,
+    materialId: 1,
+  }
+}
+
+/**
+ * baseDocument + 一块面（或替换它的截面 / 构件）。
+ *
+ * `sections` 由调用方整表给出，便于测"同一截面被面 / 框架混用"。
+ */
+function surfaceDocument(
+  sections: readonly SectionDef[],
+  members: readonly DocumentMember[] = [surfaceMember(3, 3)],
+): ProjectDocument {
+  const base = baseDocument()
+  return {
+    ...base,
+    nextId: 10,
+    members: [...base.members, ...members],
+    sections: [...base.sections, ...sections],
+  }
+}
+
+test('截面 kind：surface + 合法厚度 → 无截面问题（不要求 rect 的 b/h）', () => {
+  const doc = surfaceDocument([
+    { id: 3, name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
+  ])
+  const issues = validateProjectIssues(doc, baseRegistries()).filter((issue) =>
+    issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(issues, [])
+})
+
+test('截面 kind：surface 缺厚度 → section-thickness-missing（哪怕还没有构件引用）', () => {
+  const doc = surfaceDocument(
+    [{ id: 3, name: '面 150', kind: 'surface', shape: 'rect', params: {} }],
+    [],
+  )
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-thickness-missing',
+  )
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0]?.subject, 3)
+  assert.match(issues[0]?.message ?? '', /kind: 'surface'/u)
+  assert.match(issues[0]?.message ?? '', /params 缺少 thickness/u)
+})
+
+test('截面 kind：非法值 → section-kind-invalid，且报错后继续校验（不抛异常）', () => {
+  const doc = surfaceDocument(
+    [
+      {
+        id: 3,
+        name: '面 150',
+        // 外部文档不受类型约束：拼错的大小写必须被点名，而不是当成"未标注"。
+        kind: 'Surface',
+        shape: 'rect',
+        params: { thickness: 0.15 },
+      } as unknown as SectionDef,
+    ],
+    [],
+  )
+  const issues = validateProjectIssues(doc, baseRegistries())
+  const invalid = issues.filter((issue) => issue.code === 'section-kind-invalid')
+  assert.equal(invalid.length, 1)
+  assert.equal(invalid[0]?.severity, 'error')
+  assert.equal(invalid[0]?.subject, 3)
+  assert.match(invalid[0]?.message ?? '', /surface \/ frame|frame \/ surface/u)
+  // 非法 kind 不改变"按引用推断"的既有口径：没有任何构件引用时仍按框架截面
+  // 要求形状尺寸（说明校验没有因为一条坏 kind 就跳过参数检查）。
+  assert.equal(
+    issues.some((issue) => issue.code === 'section-params-missing'),
+    true,
+  )
+})
+
+test('截面 kind：框架构件引用 surface → 点名截面与构件，并给出改法', () => {
+  const doc = surfaceDocument([
+    { id: 3, name: '楼板 150', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
+  ])
+  // 让梁 1 也引用这个面截面：面 + 框架混用是不允许的。
+  const members = doc.members.map((member) =>
+    member.id === 1 ? { ...member, sectionId: 3 } : member,
+  )
+  const issues = validateProjectIssues({ ...doc, members }, baseRegistries())
+  const error = issues.find((issue) => issue.code === 'section-kind-surface-used-by-frame')
+  assert.ok(error, '应当报 section-kind-surface-used-by-frame')
+  assert.equal(error.subject, 3)
+  assert.match(error.message, /楼板 150/u)
+  assert.match(error.message, /#1/u)
+  assert.match(error.message, /改到别的框架截面/u)
+  // 不再叠加"缺 b/h"：同一个根因只需要一条可操作的错误。
+  assert.equal(
+    issues.some(
+      (issue) => issue.subject === 3 && issue.code === 'section-params-missing',
+    ),
+    false,
+  )
+})
+
+test('截面 kind：面引用 kind:frame 且无厚度沿用 thickness-missing；有厚度则历史兼容放行', () => {
+  const withoutThickness = surfaceDocument([
+    { id: 3, name: '旧框架截面', kind: 'frame', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+  ])
+  const missing = validateProjectIssues(withoutThickness, baseRegistries()).filter(
+    (issue) => issue.subject === 3 && issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(
+    missing.map((issue) => issue.code),
+    ['section-thickness-missing'],
+  )
+
+  const withThickness = surfaceDocument([
+    {
+      id: 3,
+      name: '旧框架截面',
+      kind: 'frame',
+      shape: 'rect',
+      params: { b: 0.3, h: 0.6, thickness: 0.15 },
+    },
+  ])
+  const allowed = validateProjectIssues(withThickness, baseRegistries()).filter(
+    (issue) => issue.subject === 3 && issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(allowed, [])
+})
+
+test('截面 kind：旧文档（无 kind）只带 thickness 仍然合法；序列化逐位不含 kind', () => {
+  const sections = [
+    { id: 3, name: '面 150', shape: 'rect', params: { thickness: 0.15 } } as SectionDef,
+  ]
+  const doc = surfaceDocument(sections)
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code.startsWith('section-'),
+  )
+  assert.deepEqual(issues, [], '旧文档的"只带 thickness 的截面"必须继续合法')
+  // 校验是只读的：跑完序列化结果与输入逐位一致，且旧截图里不冒出 kind。
+  const serialised = JSON.parse(JSON.stringify(doc.sections.slice(-1))) as unknown[]
+  assert.deepEqual(serialised, [{ id: 3, name: '面 150', shape: 'rect', params: { thickness: 0.15 } }])
+  assert.equal(JSON.stringify(doc.sections).includes('"kind":"surface"'), false)
+})
