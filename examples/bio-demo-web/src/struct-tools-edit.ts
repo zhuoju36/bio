@@ -62,11 +62,7 @@ import {
   unknownMemberUpdateFields,
   MEMBER_UPDATE_FIELDS,
 } from './struct-edit.ts'
-import type {
-  MemberReferencesResult,
-  StructEditIssue,
-  StructEditResult,
-} from './struct-edit.ts'
+import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import { redoRequest, undoRequest } from './struct-undo.ts'
 import type { HistoryAttempt } from './struct-undo.ts'
@@ -708,7 +704,7 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
     impact: 'reversible',
     description:
       '新建一根**框架构件**：两个端点 + 截面 id + 材料 id（可选名称 / beta / 释放 / ' +
-      '细分 / 面行为按 store 支持）。端点会按 1e-6 m 容差对齐到已有结点，落点上的' +
+      '细分 / 面行为按 store 支持）。端点会按 1e-6 m 容差对齐到已有节点，落点上的' +
       '孤立节点会在同一步里被取代。一次调用 = 1 步历史。' +
       '新建前请用 struct.get_document 查可用截面 / 材料 id。',
     parameters: {
@@ -822,6 +818,9 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
       ],
     },
     execute(args) {
+      // 参数 schema 把 load 声明为"对象"（六种联合无法在 DSL 里穷举），真实
+      // 形状/语义由 `loadsRequest` 的 `readLoadPayload` + store.assertLoad 校验；
+      // 这里的断言只是把已是对象的参数交给同一条校验入口，不绕过检查。
       const load = args.load as unknown as Load
       const kind = typeof load.kind === 'string' ? load.kind : 'load'
       const { value, recorded, session } = runEdit(
@@ -984,7 +983,7 @@ function undoRedoTool(deps: StructEditToolDeps, direction: 'undo' | 'redo'): Too
         direction === 'undo'
           ? undoRequest(analysis, session, { locked: session.locked })
           : redoRequest(analysis, session, { locked: session.locked })
-      return { ...historyToolResult(attempt), direction }
+      return historyToolResult(attempt)
     },
   })
 }
@@ -1026,6 +1025,3 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.undo',
   'struct.redo',
 ] as const
-
-/** 导出给测试 / 报告：`MemberReferencesResult` 的类型只在这里用到。 */
-export type { MemberReferencesResult }

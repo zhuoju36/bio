@@ -212,7 +212,8 @@ test('变更工具：先产生 proposal 事件并暂停，提案阶段一次都�
   const second = await agent.apply()
   assert.equal(second.status, 'done')
   assert.deepEqual(tools.calls, [
-    { name: 'struct.update_member', args: { memberId: 2, material: 'C40' }, options: undefined },
+    // 提案卡被应用 = 用户确认：reversible 必须带 confirmed 给服务端网关。
+    { name: 'struct.update_member', args: { memberId: 2, material: 'C40' }, options: { confirmed: true } },
   ])
   assert.deepEqual(typesOf(events), ['step', 'proposal', 'tool', 'step', 'assistant'])
   assert.equal(agent.pendingProposal, null)
