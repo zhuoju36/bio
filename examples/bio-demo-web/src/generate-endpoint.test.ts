@@ -71,7 +71,7 @@ test('replace（缺省）：从零生成 48 节点 / 87 构件 / 12 支座，且
   )
   assert.deepEqual(
     result.document.sections.map((section) => section.name).sort(),
-    ['柱 400×400', '梁 300×600'].sort(),
+    ['竖向框架 400×400', '水平框架 300×600'].sort(),
   )
   // "生成后不自动求解"：文档里没有结果（结果从不入文档），响应也不带结果。
   assert.equal('result' in result, false)
@@ -225,7 +225,7 @@ test('preview：与生成同一批数量 + 轴网坐标 + 将新建定义，且�
   assert.deepEqual(result.preview.axisY, [0, 5, 10])
   assert.deepEqual(result.preview.elevations, [0, 3.6, 7.2, 10.8])
   // 从零建：三个缺省定义都要新建（对话框"将新建"那行的来源）。
-  assert.deepEqual([...result.preview.creates].sort(), ['C30', '柱 400×400', '梁 300×600'].sort())
+  assert.deepEqual([...result.preview.creates].sort(), ['C30', '竖向框架 400×400', '水平框架 300×600'].sort())
   assert.equal('document' in result, false, '预演不得返回文档')
 })
 

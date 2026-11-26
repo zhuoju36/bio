@@ -157,7 +157,7 @@ export function memberDisplayLabel(member) {
 
 /** "构件" / "板/墙"——只影响文案，删除走的仍是同一条端点。 */
 export function deleteKindLabel(shell = false) {
-  return t(shell ? 'struct.viewport.delete-kind.shell' : 'struct.viewport.delete-kind.member')
+  return t(shell ? 'struct.viewport.delete-kind.surface' : 'struct.viewport.delete-kind.member')
 }
 
 /**

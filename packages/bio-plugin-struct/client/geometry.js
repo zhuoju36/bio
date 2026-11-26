@@ -282,7 +282,7 @@ export function plateThickness(member, sections, documentMember) {
  */
 export function fallbackThicknessNote(count) {
   const total = Number.isFinite(count) ? Math.trunc(count) : 0
-  return total > 0 ? `${total} 块板/墙缺少板厚（按 ${DEFAULT_PLATE_THICKNESS} m 显示）` : ''
+  return total > 0 ? `${total} 块面缺少面厚度（按 ${DEFAULT_PLATE_THICKNESS} m 显示）` : ''
 }
 
 /**

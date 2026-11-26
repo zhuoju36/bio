@@ -51,8 +51,8 @@ const DIALOG_ID = 'struct-workbench.generate-frame'
 
 /** 材料 / 截面选项（与生成器缺省定义一致；自定义名字通过 API 仍可用）。 */
 const MATERIAL_OPTIONS = ['C30']
-const COLUMN_SECTION_OPTIONS = ['柱 400×400']
-const BEAM_SECTION_OPTIONS = ['梁 300×600']
+const COLUMN_SECTION_OPTIONS = ['竖向框架 400×400']
+const BEAM_SECTION_OPTIONS = ['水平框架 300×600']
 
 /** 通用元素构造：`text` 走 textContent（不拼 HTML，用户数据不会被当标记执行）。 */
 function el(doc, tag, className, text) {
@@ -527,10 +527,10 @@ export function openGenerateDialog(api, options = {}) {
   const columnSection = select('gen-column-section', COLUMN_SECTION_OPTIONS, state.columnSection)
   const beamSection = select('gen-beam-section', BEAM_SECTION_OPTIONS, state.beamSection)
 
-  const columnsCheck = check(t('workbench.generate.column'), state.wantColumns)
-  const beamsCheck = check(t('workbench.generate.beam'), state.wantBeams)
-  const slabsCheck = check(t('workbench.generate.slab'), state.wantSlabs)
-  const supportsCheck = check(t('workbench.generate.column-fixed'), state.wantSupports)
+  const columnsCheck = check(t('workbench.generate.vertical-frame'), state.wantColumns)
+  const beamsCheck = check(t('workbench.generate.horizontal-frame'), state.wantBeams)
+  const slabsCheck = check(t('workbench.generate.surface'), state.wantSlabs)
+  const supportsCheck = check(t('workbench.generate.frame-base-fixed'), state.wantSupports)
   refs.wantColumns = columnsCheck.input
   refs.wantBeams = beamsCheck.input
   refs.wantSlabs = slabsCheck.input
@@ -556,7 +556,7 @@ export function openGenerateDialog(api, options = {}) {
   loadRow.style.cssText = 'display:flex;align-items:center;gap:8px;padding:4px 0'
   const loadUnit = el(doc, 'span', 'gen-unit', 'kN/m²')
   loadUnit.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-  const loadHint = el(doc, 'span', 'gen-load-hint', t('workbench.generate.only-with-slabs'))
+  const loadHint = el(doc, 'span', 'gen-load-hint', t('workbench.generate.only-with-surfaces'))
   loadHint.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
   loadRow.append(applyFloorDead.row, floorDeadInput, loadUnit, loadHint)
 
@@ -703,7 +703,7 @@ export function openGenerateDialog(api, options = {}) {
     const enabled = state.wantSlabs === true
     floorDeadInput.disabled = !enabled
     refs.applyFloorDead.disabled = !enabled
-    loadHint.textContent = enabled ? '' : t('workbench.generate.only-with-slabs')
+    loadHint.textContent = enabled ? '' : t('workbench.generate.only-with-surfaces')
   }
 
   /* ── 组装左侧表单 ─────────────────────────────────────── */
@@ -727,9 +727,9 @@ export function openGenerateDialog(api, options = {}) {
   definitions.append(
     definitionsLabel,
     material,
-    el(doc, 'span', 'gen-label', t('workbench.generate.column')),
+    el(doc, 'span', 'gen-label', t('workbench.generate.vertical-frame')),
     columnSection,
-    el(doc, 'span', 'gen-label', t('workbench.generate.beam')),
+    el(doc, 'span', 'gen-label', t('workbench.generate.horizontal-frame')),
     beamSection,
   )
 
@@ -830,7 +830,7 @@ export function openGenerateDialog(api, options = {}) {
       nodes: preview.nodes,
       members: preview.members,
       supports: preview.supports,
-      slabs: preview.slabs,
+      surfaces: preview.slabs,
     })
     const creates = Array.isArray(preview.creates) ? preview.creates : []
     summaryCreates.textContent =

@@ -126,7 +126,7 @@ test('buildDeletePlan：只把有引用的构件放进确认清单，无引用�
   assert.equal(plan.totalReferences, 3)
   assert.deepEqual(plan.affected.map((entry) => entry.id), [2])
   assert.deepEqual(plan.unreferenced.map((entry) => entry.id), [5])
-  assert.equal(deletePlanTitle(plan), '删除构件 #2（B1），会一并删除 3 处引用（单步撤销可全部恢复）：')
+  assert.equal(deletePlanTitle(plan), '删除框架 #2（B1），会一并删除 3 处引用（单步撤销可全部恢复）：')
   assert.deepEqual(deletePlanLines(plan), [
     '荷载：恒载样式 · 结点荷载（j 端）',
     '荷载：时程荷载（工况 地震，第 1 条，自由度 0）',
@@ -134,7 +134,7 @@ test('buildDeletePlan：只把有引用的构件放进确认清单，无引用�
   ])
   assert.equal(
     deletePlanNote(plan),
-    '另有 1 个无引用的构件会直接删除。',
+    '另有 1 个无引用的框架会直接删除。',
   )
 })
 
@@ -148,7 +148,7 @@ test('buildDeletePlan：批量标题是汇总（N 个构件 / 总引用数），
       }),
     },
   ])
-  assert.equal(deletePlanTitle(plan), '删除 2 个构件，会一并删除 4 处引用（Ctrl+Z 一次撤销全部）：')
+  assert.equal(deletePlanTitle(plan), '删除 2 个框架，会一并删除 4 处引用（Ctrl+Z 一次撤销全部）：')
   const lines = deletePlanLines(plan)
   assert.match(lines[0] ?? '', /^#2（B1）：荷载：恒载样式/)
   assert.ok(lines.includes('#6（C2）：支座：构件 #6 的 j 端'))
@@ -159,10 +159,10 @@ test('buildDeletePlan：板/墙用另一套量词与标题', () => {
   const plan = buildDeletePlan([
     { member: { id: 5, kind: 'surface' }, references: REFERENCED },
   ])
-  assert.equal(deleteKindLabel(true), '板/墙')
+  assert.equal(deleteKindLabel(true), '面')
   assert.equal(
     deletePlanTitle(plan, { shell: true }),
-    '删除板/墙 #5，会一并删除 3 处引用（单步撤销可全部恢复）：',
+    '删除面 #5，会一并删除 3 处引用（单步撤销可全部恢复）：',
   )
 })
 

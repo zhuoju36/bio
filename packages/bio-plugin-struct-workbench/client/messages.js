@@ -262,7 +262,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-solids': '文档里没有体块。',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
     'workbench.tree.empty-supports': '文档里没有支座。',
-    'workbench.tree.empty-constraints': '没有刚性楼板假定，也没有两节点连接（按柔性楼板计算）。',
+    'workbench.tree.empty-constraints': '没有刚性楼面假定，也没有两节点连接（按柔性楼面计算）。',
     'workbench.tree.empty-prestress': '当前文档没有预应力样式。',
     'workbench.tree.empty-stages': '文档没有定义施工阶段（按一次成型分析）。',
     'workbench.tree.empty-everything': '文档里没有构件、节点或支座。',
@@ -276,8 +276,8 @@ export const workbenchMessages = {
     'workbench.tree.stage-activates': '{count} 根新增构件',
     'workbench.tree.stage-count': '{count} 个阶段',
     'workbench.tree.stage-active': '{active} / {total} 激活',
-    'workbench.tree.rigid-diaphragm': '刚性楼板假定',
-    'workbench.tree.load-only-shell': '虚面（只导荷）',
+    'workbench.tree.rigid-diaphragm': '刚性楼面假定',
+    'workbench.tree.load-only-shell': '只导荷',
     'workbench.tree.prestress-detail': '预应力样式（当前内核没有索单元，按样式编辑荷载）',
     'workbench.tree.pattern-label': '样式 #{id} · {name}',
     'workbench.tree.entity-label': '{kind} #{id} · {name}',
@@ -686,8 +686,8 @@ export const workbenchMessages = {
     'workbench.tables.non-finite': '端力表含 {count} 个非有限值（NaN/Infinity），结果不可信，不给出内力。',
     'workbench.tables.no-map': '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件；内力列显示 —。',
     'workbench.tables.bad-map': '构件→单元映射（memberToElements）形状无法识别（需要 Map）；内力列显示 —。',
-    'workbench.tables.no-element-forces': '结果里没有该构件的单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
-    'workbench.tables.no-frame-forces': '结果里没有该构件的杆单元端力（求解器未导出，或构件是板/墙）；内力列显示 —。',
+    'workbench.tables.no-element-forces': '结果里没有该构件的单元端力（求解器未导出，或构件是面 / 体块）；内力列显示 —。',
+    'workbench.tables.no-frame-forces': '结果里没有该构件的杆单元端力（求解器未导出，或构件是面 / 体块）；内力列显示 —。',
     'workbench.tables.stage-missing': '当前阶段 #{id} 不在文档中（阶段可能已被删除），已显示全部构件。',
     'workbench.tables.member-hint': '打开一份结构文档后，构件表会列出编号、类型、截面、材料、β、长度与状态；内力在结果表。',
     'workbench.tables.status-unknown': '数据源未提供校验问题（documentIssues），无法判断构件状态。',
@@ -738,7 +738,7 @@ export const workbenchMessages = {
     'workbench.tables.delete-load-title': '删除这条荷载（可撤销）',
     'workbench.tables.load-description': '{pattern} #{id} 的第 {index} 条荷载',
     'workbench.tables.loads-note': '共 {count} 条荷载（{patterns} 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用功能区「施加荷载」重加。',
-    'workbench.tables.loads-empty-hint': '从功能区「荷载 → 施加荷载」开始；轴网生成时勾「楼板 + 恒载」也会生成荷载。',
+    'workbench.tables.loads-empty-hint': '从功能区「荷载 → 施加荷载」开始；轴网生成时勾「面」并施加恒载也会生成荷载。',
     'workbench.tables.confirm-delete-load': '确定删除{description}？',
     'workbench.tables.delete-load-unsupported': '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
     'workbench.tables.delete-load-failed': '删除荷载失败，但服务端没有给出原因。',
@@ -763,7 +763,7 @@ export const workbenchMessages = {
     'workbench.tables.component-no-end-forces': '结果里没有端力表（localEndForces），无法给出内力分量；不显示 0。',
     'workbench.tables.component-no-map': '数据源未提供构件→单元映射（memberToElements），无法把单元端力归到构件。',
     'workbench.tables.component-bad-map': '构件→单元映射（memberToElements）形状无法识别（需要 Map），无法把单元端力归到构件。',
-    'workbench.tables.component-no-frame-forces': '结果里没有与构件对应的杆单元端力（求解器未导出，或构件是板/墙）。',
+    'workbench.tables.component-no-frame-forces': '结果里没有与构件对应的杆单元端力（求解器未导出，或构件是面 / 体块）。',
     'workbench.tables.component-no-displacements': '结果里没有位移数组，无法给出位移极值；不显示 0。',
     'workbench.tables.component-no-dofs': '结果里没有每结点自由度数（dofs），无法区分平动与转角，不给位移极值。',
     'workbench.tables.component-no-translation': '位移里没有平动分量（只有转角），不给出位移极值。',
@@ -1054,13 +1054,13 @@ export const workbenchMessages = {
     'workbench.generate.no-source': "轴网生成：结构工作台数据源没有生成能力（缺 previewGeneration / generate）。请确认宿主已升级 /api/struct 端点，并给 api.structWorkbench 接上命令客户端。",
     'workbench.generate.confirm-close': "参数未应用，确定关闭？",
     'workbench.generate.preview-title': "轴网平面",
-    'workbench.generate.column': "柱",
-    'workbench.generate.beam': "梁",
-    'workbench.generate.slab': "楼板",
-    'workbench.generate.column-fixed': "柱脚固定",
+    'workbench.generate.vertical-frame': "竖向框架",
+    'workbench.generate.horizontal-frame': "水平框架",
+    'workbench.generate.surface': "面",
+    'workbench.generate.frame-base-fixed': "框架底端固定",
     'workbench.generate.apply-floor-dead': "施加楼面恒载",
     'workbench.generate.material': "材料",
-    'workbench.generate.only-with-slabs': "（仅勾选楼板时可用）",
+    'workbench.generate.only-with-surfaces': "（仅勾选面时可用）",
     'workbench.generate.span-label': "第 {index} 跨",
     'workbench.generate.height-label': "第 {index} 层",
     'workbench.generate.unit-span': "跨",
@@ -1072,7 +1072,7 @@ export const workbenchMessages = {
     'workbench.generate.preview-rejected': "无法预演：参数或服务端拒绝了本次生成。",
     'workbench.generate.preview-not-yet': "尚未预演",
     'workbench.generate.preview-auto-note': "参数变化后会自动预演（防抖 300 ms）。",
-    'workbench.generate.summary-counts': "将生成：{nodes} 节点 / {members} 构件 / {supports} 支座 / {slabs} 板",
+    'workbench.generate.summary-counts': "将生成：{nodes} 节点 / {members} 构件 / {supports} 支座 / {surfaces} 面",
     'workbench.generate.summary-creates': "将新建：{list}",
     'workbench.generate.summary-creates-none': "将新建：无（全部复用已有定义）",
     'workbench.generate.summary-note': "X {x} 跨 × Y {y} 跨 · {stories} 层",
@@ -1442,7 +1442,7 @@ export const workbenchMessages = {
     'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
     'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
     'workbench.tree.empty-supports': 'No supports in the document.', // needs-review
-    'workbench.tree.empty-constraints': 'No rigid diaphragm and no two-node links (calculated as a flexible floor).', // needs-review
+    'workbench.tree.empty-constraints': 'No rigid floor assumption and no two-node links (calculated as a flexible floor).', // needs-review
     'workbench.tree.empty-prestress': 'The current document has no prestress patterns.', // needs-review
     'workbench.tree.empty-stages': 'The document defines no construction stages (analysed in a single pass).', // needs-review
     'workbench.tree.empty-everything': 'No members, nodes or supports in the document.', // needs-review
@@ -1457,7 +1457,7 @@ export const workbenchMessages = {
     'workbench.tree.stage-count': '{count} stages', // needs-review
     'workbench.tree.stage-active': '{active} / {total} active', // needs-review
     'workbench.tree.rigid-diaphragm': 'Rigid diaphragm', // needs-review
-    'workbench.tree.load-only-shell': 'Virtual surface (loads only)', // needs-review
+    'workbench.tree.load-only-shell': 'Loads only', // needs-review
     'workbench.tree.prestress-detail': 'Prestress pattern (the kernel has no cable element; edit loads by pattern)', // needs-review
     'workbench.tree.pattern-label': 'Pattern #{id} · {name}', // needs-review
     'workbench.tree.entity-label': '{kind} #{id} · {name}', // needs-review
@@ -1855,8 +1855,8 @@ export const workbenchMessages = {
     'workbench.tables.non-finite': 'The end-force table contains {count} non-finite values (NaN/Infinity); the result is untrustworthy, so internal forces are not given.', // needs-review
     'workbench.tables.no-map': 'The data source provides no member→element map (memberToElements), so element end forces cannot be attributed to members; the internal-force column shows —.', // needs-review
     'workbench.tables.bad-map': 'The member→element map (memberToElements) shape is unrecognised (a Map is required); the internal-force column shows —.', // needs-review
-    'workbench.tables.no-element-forces': 'The result has no element end forces for this member (not exported by the solver, or the member is a slab/wall); the internal-force column shows —.', // needs-review
-    'workbench.tables.no-frame-forces': 'The result has no frame-element end forces for this member (not exported by the solver, or the member is a slab/wall); the internal-force column shows —.', // needs-review
+    'workbench.tables.no-element-forces': 'The result has no element end forces for this member (not exported by the solver, or the member is a surface / solid); the internal-force column shows —.', // needs-review
+    'workbench.tables.no-frame-forces': 'The result has no frame-element end forces for this member (not exported by the solver, or the member is a surface / solid); the internal-force column shows —.', // needs-review
     'workbench.tables.stage-missing': 'Current stage #{id} is not in the document (it may have been deleted); showing all members.', // needs-review
     'workbench.tables.member-hint': 'After opening a structural document, the member table lists id, type, section, material, β, length and status; internal forces are in the result table.', // needs-review
     'workbench.tables.status-unknown': 'The data source provides no check issues (documentIssues), so member status cannot be judged.', // needs-review
@@ -1907,7 +1907,7 @@ export const workbenchMessages = {
     'workbench.tables.delete-load-title': 'Delete this load (undoable)', // needs-review
     'workbench.tables.load-description': 'load {index} of {pattern} #{id}', // needs-review
     'workbench.tables.loads-note': '{count} loads ({patterns} patterns). Deletion is undoable with Ctrl+Z. The per-load editor was removed with the right-hand Loads panel; to change a load, delete it and apply it again from the ribbon.', // needs-review
-    'workbench.tables.loads-empty-hint': 'Start from the ribbon "Loads → Apply load"; checking "Slab + dead load" in grid generation also creates loads.', // needs-review
+    'workbench.tables.loads-empty-hint': 'Start from the ribbon "Loads → Apply load"; checking "Surface" and applying a dead load in grid generation also creates loads.', // needs-review
     'workbench.tables.confirm-delete-load': 'Delete {description}?', // needs-review
     'workbench.tables.delete-load-unsupported': 'Deleting a load requires the host to provide the saveLoad interface (POST /api/struct/loads); the current data source has no upgrade endpoint.', // needs-review
     'workbench.tables.delete-load-failed': 'Failed to delete the load, but the server gave no reason.', // needs-review
@@ -1931,7 +1931,7 @@ export const workbenchMessages = {
     'workbench.tables.component-no-end-forces': 'The result has no end-force table (localEndForces), so internal-force components are not available; 0 is not shown instead.', // needs-review
     'workbench.tables.component-no-map': 'The data source provides no member→element map (memberToElements), so element end forces cannot be attributed to members.', // needs-review
     'workbench.tables.component-bad-map': 'The member→element map (memberToElements) shape is unrecognised (a Map is required), so element end forces cannot be attributed to members.', // needs-review
-    'workbench.tables.component-no-frame-forces': 'The result has no frame-element end forces for the members (not exported by the solver, or the members are slabs/walls).', // needs-review
+    'workbench.tables.component-no-frame-forces': 'The result has no frame-element end forces for the members (not exported by the solver, or the members are surfaces / solids).', // needs-review
     'workbench.tables.component-no-displacements': 'The result has no displacement array, so displacement extremes cannot be given; 0 is not shown instead.', // needs-review
     'workbench.tables.component-no-dofs': 'The result has no degrees of freedom per node (dofs), so translation cannot be told apart from rotation; displacement extremes are not given.', // needs-review
     'workbench.tables.component-no-translation': 'The displacement array has no translational components (rotation only), so displacement extremes are not given.', // needs-review
@@ -2219,13 +2219,13 @@ export const workbenchMessages = {
     'workbench.generate.no-source': "Grid generation: the struct-workbench data source has no generation capability (previewGeneration / generate missing). Make sure the host upgraded the /api/struct endpoints and wired a command client into api.structWorkbench.", // needs-review
     'workbench.generate.confirm-close': "Parameters are not applied. Close anyway?", // needs-review
     'workbench.generate.preview-title': "Grid plan", // needs-review
-    'workbench.generate.column': "Column", // needs-review
-    'workbench.generate.beam': "Beam", // needs-review
-    'workbench.generate.slab': "Slab", // needs-review
-    'workbench.generate.column-fixed': "Column bases fixed", // needs-review
+    'workbench.generate.vertical-frame': "Vertical frame", // needs-review
+    'workbench.generate.horizontal-frame': "Horizontal frame", // needs-review
+    'workbench.generate.surface': "Surface", // needs-review
+    'workbench.generate.frame-base-fixed': "Frame bases fixed", // needs-review
     'workbench.generate.apply-floor-dead': "Apply floor dead load", // needs-review
     'workbench.generate.material': "Material", // needs-review
-    'workbench.generate.only-with-slabs': "(available only when Slab is checked)", // needs-review
+    'workbench.generate.only-with-surfaces': "(available only when Surface is checked)", // needs-review
     'workbench.generate.span-label': "Bay {index}", // needs-review
     'workbench.generate.height-label': "Storey {index}", // needs-review
     'workbench.generate.unit-span': "spans", // needs-review
@@ -2237,7 +2237,7 @@ export const workbenchMessages = {
     'workbench.generate.preview-rejected': "Cannot preview: the parameters or the server rejected this generation.", // needs-review
     'workbench.generate.preview-not-yet': "Not previewed yet", // needs-review
     'workbench.generate.preview-auto-note': "Preview updates automatically when parameters change (300 ms debounce).", // needs-review
-    'workbench.generate.summary-counts': "Will generate: {nodes} nodes / {members} members / {supports} supports / {slabs} slabs", // needs-review
+    'workbench.generate.summary-counts': "Will generate: {nodes} nodes / {members} members / {supports} supports / {surfaces} surfaces", // needs-review
     'workbench.generate.summary-creates': "Will create: {list}", // needs-review
     'workbench.generate.summary-creates-none': "Will create: none (all reuse existing definitions)", // needs-review
     'workbench.generate.summary-note': "X {x} spans × Y {y} spans · {stories} storeys", // needs-review

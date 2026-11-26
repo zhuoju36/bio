@@ -186,7 +186,7 @@ export function contextMenuFor(summary) {
       items.push({ action: SELECTION_ACTIONS.deleteMembers, labelKey: 'struct.viewport.menu.delete-member', enabled: true })
     }
     if (summary.shellIds.length > 0) {
-      items.push({ action: SELECTION_ACTIONS.deleteShells, labelKey: 'struct.viewport.menu.delete-shell', enabled: true })
+      items.push({ action: SELECTION_ACTIONS.deleteShells, labelKey: 'struct.viewport.menu.delete-surface', enabled: true })
     }
     // 选中构件时始终给「释放约束…」：用户按的是画布，但想删的可能是这根
     // 构件端点的支座；没有支座时点击给明确提示（不隐藏入口）。

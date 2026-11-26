@@ -263,7 +263,7 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
   )
   assert.deepEqual(
     first.sections.map((section) => section.name),
-    ['柱 400×400', '梁 300×600', '板 150'],
+    ['竖向框架 400×400', '水平框架 300×600', '面 150'],
   )
   assert.equal(first.patterns.length, 1)
   const pattern = first.patterns[0]
@@ -284,7 +284,7 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
   assert.equal(second.members, 105)
   assert.equal(second.supports, 0, '已有支座占用的结点必须跳过而不是重复创建')
   assert.ok(
-    second.notes.some((note) => note.includes('首层柱脚已经有支座')),
+    second.notes.some((note) => note.includes('首层框架底端已经有支座')),
     '跳过支座必须如实写进 notes',
   )
   const after = store.snapshot()
@@ -294,7 +294,7 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
   assert.equal(after.patterns[0]?.loads.length, 36)
 })
 
-test('未勾选楼板时 floorDead 不施加，不建工况，并写 note 说明原因', () => {
+test('未勾选面时 floorDead 不施加，不建工况，并写 note 说明原因', () => {
   const store = emptyStore()
   const options = baseOptions()
   options.want = { slabs: false }
@@ -308,7 +308,7 @@ test('未勾选楼板时 floorDead 不施加，不建工况，并写 note 说明
   assert.equal(document.loadCombinations.length, 0)
   assert.deepEqual(report.created.cases, [])
   assert.deepEqual(report.created.combinations, [])
-  assert.ok(report.notes.some((note) => note.includes('未勾选楼板')))
+  assert.ok(report.notes.some((note) => note.includes('未勾选面')))
   assert.ok(
     report.notes.some(
       (note) => note === '未生成荷载，因此不建工况；求解会得到空结果。',
@@ -342,7 +342,7 @@ test('生成楼板 + 恒载：同时建静力工况（1.0 × 样式）与基本�
 
   assert.deepEqual(report.created, {
     materials: ['C30'],
-    sections: ['柱 400×400', '梁 300×600', '板 150'],
+    sections: ['竖向框架 400×400', '水平框架 300×600', '面 150'],
     patterns: ['恒载'],
     cases: ['恒载'],
     combinations: ['基本组合'],
@@ -594,7 +594,7 @@ test('非法输入：抛可操作错误、文档与撤销栈都不变（没有�
       mutate: (options) => {
         options.want = { columns: false }
       },
-      pattern: /支座需要首层柱脚才能生成/,
+      pattern: /支座需要首层框架底端才能生成/,
     },
     {
       label: 'floorDead 为负',
@@ -656,16 +656,16 @@ test('previewFrameGeneration：数量与轴网坐标，空文档列出全部将�
   assert.deepEqual(preview.elevations, [0, 3.6, 7.2, 10.8])
   assert.deepEqual(preview.creates, [
     'C30',
-    '柱 400×400',
-    '梁 300×600',
-    '板 150',
+    '竖向框架 400×400',
+    '水平框架 300×600',
+    '面 150',
     '恒载',
     '工况 恒载',
     '组合 基本组合',
   ])
   assert.deepEqual(preview.created, {
     materials: ['C30'],
-    sections: ['柱 400×400', '梁 300×600', '板 150'],
+    sections: ['竖向框架 400×400', '水平框架 300×600', '面 150'],
     patterns: ['恒载'],
     cases: ['恒载'],
     combinations: ['基本组合'],
@@ -698,7 +698,7 @@ test('previewFrameGeneration：已有 C30 / 已有支座时只报告真正会新
   const preview = previewFrameGeneration(store.snapshot(), baseOptions())
   assert.deepEqual(
     preview.creates,
-    ['柱 400×400', '梁 300×600', '板 150', '恒载', '工况 恒载', '组合 基本组合'],
+    ['竖向框架 400×400', '水平框架 300×600', '面 150', '恒载', '工况 恒载', '组合 基本组合'],
     '已有 C30 就不该再提示新建材料',
   )
 

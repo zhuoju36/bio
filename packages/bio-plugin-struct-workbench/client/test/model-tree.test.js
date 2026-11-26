@@ -137,7 +137,7 @@ test('模型树：面进独立分组', () => {
       {
         id: 9,
         kind: 'surface',
-        name: t('workbench.generate.slab'),
+        name: t('workbench.generate.surface'),
         points: [
           [0, 0, 0],
           [4, 0, 4],

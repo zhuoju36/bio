@@ -186,7 +186,7 @@ test('plateThickness：空 doc / 坏数据兜底 0.2 并给一条可操作 note'
   assert.deepEqual(plateThickness(null, null, null), { thickness: 0.2, source: 'fallback' })
   assert.equal(plateThickness({ thickness: Number.NaN }, []).source, 'fallback')
   assert.equal(plateThickness({ thickness: 0 }, []).source, 'fallback')
-  assert.match(fallbackThicknessNote(16), /16 块板\/墙缺少板厚（按 0\.2 m 显示）/)
+  assert.match(fallbackThicknessNote(16), /16 块面缺少面厚度（按 0\.2 m 显示）/)
   assert.equal(fallbackThicknessNote(0), '', '没有缺失时不能push一条空提示')
   assert.equal(fallbackThicknessNote(Number.NaN), '')
 })
