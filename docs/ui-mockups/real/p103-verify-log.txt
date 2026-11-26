@@ -1,0 +1,57 @@
+
+=== A. BIO_PROFILE=cad-only，不设 DRAFT_MODULE → 启动预检失败 ===
+（起服务 a: pid 2042153, BIO_PROFILE=cad-only, DRAFT_MODULE=（未设））
+（进程退出 code=1）
+PASS 启动以非 0 退出（不是带病启动到切 cad-only 才炸）：code=1
+PASS 启动日志有「启动预检失败」
+PASS 诊断写明当前 profile 需要 CAD
+PASS 诊断写明缺 DRAFT_MODULE
+PASS 诊断给出示例命令
+PASS 诊断给出「不需要图纸就用 struct」的退路
+PASS 没有退化成 loader 的「插件已装载但构造失败（fiber 未进入 ACTIVE）」
+PASS 缺模块诊断只打印一次（不刷屏）：1 次
+截图 p103-01-startup-missing.png
+
+=== B. BIO_PROFILE=cad-only + DRAFT_MODULE → 正常启动并读到内核 ===
+（起服务 b: pid 2042166, BIO_PROFILE=cad-only, DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
+PASS 启动日志有 DRAFT 预检通过（路径 + 来源）
+PASS /api/profile 200
+PASS /api/profile = cad-only
+PASS 能力 cad=true
+PASS 客户端模块包含 bio-plugin-cad
+PASS CAD 装配成功后可读图（/api/draft 200）
+PASS 真实用上 draft-io 后端：draft-io
+PASS draft_io.js 版本可读（模块真的加载）：0.1.0
+PASS 读到图元：63 个
+PASS cad-only 页面正常装配（标题含「仅 CAD」）
+PASS 状态栏显示 profile cad-only（客户端插件装配完成）
+截图 p103-03-cad-ok.png
+
+=== C. BIO_PROFILE=struct 无 DRAFT_MODULE → 切换 cad-only 在 dispose 前 409 ===
+（起服务 c: pid 2042186, BIO_PROFILE=struct, DRAFT_MODULE=（未设））
+PASS struct 无模块启动正常
+PASS struct 能力表 cad=false
+PASS 界面切换请求返回 409：409
+PASS 错误码 draft-module-missing：draft-module-missing
+PASS 错误消息可操作（目标 profile / 缺什么 / 怎么修）：目标 profile（cad-only）需要 CAD 插件（bio-plugin-cad），但 DRAFT_MODULE 不可用：未设置 DRAFT_MODULE（也没有设置兼容别名 BIO_DRAFT_MODULE）。请设置 DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js 后重启服务，或先切回 struct。
+截图 p103-02-switch-blocked.png
+PASS 失败后仍停留 struct（无半切换）
+PASS struct 下 /api/draft 仍按能力 503（服务面未被破坏）
+PASS 服务端日志没有 dispose/apply（预检在切换前结束）
+PASS 进程仍存活，HTTP 服务正常
+
+=== C2. 同一 DATA_DIR + DRAFT_MODULE 重启 → 切换成功 ===
+（起服务 c2: pid 2042202, BIO_PROFILE=struct, DRAFT_MODULE=/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js）
+PASS 设置 DRAFT_MODULE 重启后切换 200：200
+PASS 切换后 profile = cad-only
+PASS 切换后 CAD 能力可用
+PASS 切换后可直接读图（新 profile 的 CAD 装配完成）
+PASS 控制台 0 条非预期 error
+PASS 预期 error 恰好 2 条：cad-only AI 回退的 503 + C 场景故意的 409：2 条
+PASS HTTP >=400 只有这两条预期响应（没有偶发 5xx / 装配 500）：B 503 http://127.0.0.1:5151/api/struct/state | C 409 http://127.0.0.1:5151/api/profile/switch
+
+P103 真机验收：35 / 35 通过
+控制台 error：0 条非预期（另有 2 条预期网络错误：cad-only AI 回退的 503 + 故意 409）
+HTTP >=400：2 条
+  HTTP: B 503 http://127.0.0.1:5151/api/struct/state
+  HTTP: C 409 http://127.0.0.1:5151/api/profile/switch

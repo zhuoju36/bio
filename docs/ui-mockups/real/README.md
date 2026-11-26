@@ -12,7 +12,8 @@
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
 >   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
 >   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`、
-  `p97-acceptance.mjs`、`p99-acceptance.mjs`、`p102-acceptance.mjs`；
+  `p97-acceptance.mjs`、`p99-acceptance.mjs`、`p102-acceptance.mjs`、
+  `p103-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -40,6 +41,17 @@
 AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
 设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
 0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+
+`p103-*.png` + `p103-draft-preflight.md` + `p103-acceptance.mjs` + `p103-verify-log.txt`
+—— **CAD 的 DRAFT 模块启动/切换预检**的验收（分支 `feat-draft-preflight`，基线
+`main@44ef7ca`；脚本默认端口 5149，本次因并行 worktree 占用实际跑 5151）：
+`DRAFT_MODULE` 缺失时不再「struct 启动正常、切 cad-only 才在 dispose 之后炸」——
+启动按 profile 预检，失败打印一次可操作诊断并 exit 1；切换在 dispose 之前返回
+409 `draft-module-missing` / `draft-module-unreadable`，不 publish null、不写盘、
+仍停留 struct；配置模块后启动/切换均成功，`/api/draft?name=plan` 真读到
+draft-io 0.1.0（63 图元）。真机 **35 / 35**，控制台 0 非预期 error（仅既有
+cad-only AI 回退 503 与故意 409 两条预期响应）；demo 624（+24）/ src 2868 /
+test 289 / workbench 822，i18n 65.9%，check:styles 新增 0。明细见验收文档。
 
 `p102-*.png` + `p102-acceptance.md` + `p102-acceptance.mjs` + `p102-verify-log.txt`
 —— **项目级 AI 工具（保存 / 打开 / 导出）** 的验收（分支 `feat-ai-project-tools`，
