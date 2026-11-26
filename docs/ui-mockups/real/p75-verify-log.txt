@@ -1,11 +1,11 @@
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5170
-演示服务已启动：http://127.0.0.1:5170/（隔离数据目录 /tmp/bio-p75-data）
-loadavg（开始）：27.96 25.12 23.85
-SERVER [bio-demo] /api/state 构建 #1 workspace=portal-frame 93 ms（cpu 44 ms）
-MEASURE [门式刚架] 首次交互（滚轮到 rAF×2）：884 ms
-MEASURE [门式刚架] 树就绪：2370 ms
-MEASURE [门式刚架] 画布可见：8217 ms
-MEASURE [门式刚架] 首次交互：10290 ms
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5190
+演示服务已启动：http://127.0.0.1:5190/（隔离数据目录 /tmp/bio-p75-data）
+loadavg（开始）：18.65 18.96 19.89
+SERVER [bio-demo] /api/state 构建 #1 workspace=portal-frame 102 ms（cpu 55 ms）
+MEASURE [门式刚架] 首次交互（滚轮到 rAF×2）：633 ms
+MEASURE [门式刚架] 树就绪：2359 ms
+MEASURE [门式刚架] 画布可见：8188 ms
+MEASURE [门式刚架] 首次交互：9885 ms
 MEASURE [门式刚架] /api/state 请求数：1
 MEASURE [门式刚架] POST /api/solve 请求数：0
 PASS [门式刚架] 打开后没有任何 /api/solve 请求：0 次
@@ -26,7 +26,7 @@ PASS 「变形」按钮切为勾选（视图状态生效）：true
 PASS 切回「原始模型」不发任何相关请求：0 次
 PASS 分析页「求解」恰好触发 1 次 /api/solve：1 次
 PASS 求解成功后自动锁定（状态栏「模型已锁定」）
-MEASURE [门式刚架] 求解后状态栏：模型已锁定 · 编辑已停用（模型页 → 解锁） · 求解 177 ms · ⚠ 0 个提示
+MEASURE [门式刚架] 求解后状态栏：模型已锁定 · 编辑已停用（模型页 → 解锁） · 求解 331 ms · ⚠ 0 个提示
 PASS 求解后「变形」可看（HUD 含变形说明）：原始构架变形 · 放大 ×537（自适应） · 按 |u| 着色
 PASS 求解后变形色标可见：位移矢量长度 |u| (mm)
 1.074
@@ -34,11 +34,11 @@ PASS 求解后变形色标可见：位移矢量长度 |u| (mm)
 0.000
 PASS 再切其它结果视图不重复求解：0 次
 PASS 门式刚架全流程控制台 0 错误
-SERVER [bio-demo] /api/state 构建 #2 workspace=space-truss 2708 ms（cpu 2846 ms）
-MEASURE [大跨度网架] 首次交互（滚轮到 rAF×2）：1089 ms
-MEASURE [大跨度网架] 树就绪：10469 ms
-MEASURE [大跨度网架] 画布可见：17204 ms
-MEASURE [大跨度网架] 首次交互：20517 ms
+SERVER [bio-demo] /api/state 构建 #2 workspace=space-truss 2453 ms（cpu 2849 ms）
+MEASURE [大跨度网架] 首次交互（滚轮到 rAF×2）：870 ms
+MEASURE [大跨度网架] 树就绪：8976 ms
+MEASURE [大跨度网架] 画布可见：14815 ms
+MEASURE [大跨度网架] 首次交互：17664 ms
 MEASURE [大跨度网架] /api/state 请求数：1
 MEASURE [大跨度网架] POST /api/solve 请求数：0
 PASS [大跨度网架] 打开后没有任何 /api/solve 请求：0 次
@@ -53,8 +53,8 @@ PASS [大跨度网架] 全程无 /api/solve：0 次
 PASS [大跨度网架] 控制台 0 错误
 
 时序汇总（从 page.goto 开始）
-  门式刚架：树就绪 2370 ms / 画布可见 8217 ms / 首次交互 10290 ms
-  大跨度网架：树就绪 10469 ms / 画布可见 17204 ms / 首次交互 20517 ms
-loadavg（结束）：24.92 24.77 23.79
+  门式刚架：树就绪 2359 ms / 画布可见 8188 ms / 首次交互 9885 ms
+  大跨度网架：树就绪 8976 ms / 画布可见 14815 ms / 首次交互 17664 ms
+loadavg（结束）：19.26 19.11 19.90
 
 结论：PASS（32/32）

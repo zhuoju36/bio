@@ -1,6 +1,6 @@
-演示服务 PID=1676687（端口 5166，数据 /tmp/p79-data，工作区 /tmp/p79-workspace）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5166
-演示服务已启动：http://127.0.0.1:5166/
+演示服务 PID=1773866（端口 5192，数据 /tmp/p79-data，工作区 /tmp/p79-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5192
+演示服务已启动：http://127.0.0.1:5192/
 PASS 门式刚架打开（4 构件）且画布就绪
 PASS 初始文档没有任何 releases 字段（缺省 = 两端刚接）
 PASS 打开工作区不自动求解（零 /api/solve）：POST × 0
@@ -17,7 +17,7 @@ PASS j 端 rz → 勾选：编辑命令 200：HTTP 200
 PASS B1 j 端 ry / rz 已勾选
 PASS ry/rz 两端同时释放是标准铰：对端同名复选框不禁用
 PASS B1 releases 规范化为 {j:[ry,rz]}（走编辑命令写回文档）：{"j":["ry","rz"]}
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/releases-ui/docs/ui-mockups/real/p79-01-release-editor.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p79-01-release-editor.png
 PASS i 端 ry → 勾选：编辑命令 200：HTTP 200
 PASS i 端 rz → 勾选：编辑命令 200：HTTP 200
 PASS B2 releases 规范化为 {i:[ry,rz]}：{"i":["ry","rz"]}
@@ -36,9 +36,9 @@ PASS 跨中共享节点两侧端转角不同 → 变形图出现折角（不是�
 PASS 共享节点两侧端平动相同（释放的是转角，不是把节点拆开）：Δu = 0.000e+0 m
 PASS B1 j 端 ry/rz 释放后端力 My = Mz = 0：My=0 Mz=0
 PASS B2 i 端 ry/rz 释放后端力 My = Mz = 0：My=0 Mz=0
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/releases-ui/docs/ui-mockups/real/p79-02-hinge-deformed.png
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/releases-ui/docs/ui-mockups/real/p79-03-hinge-mz.png
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/releases-ui/docs/ui-mockups/real/p79-03b-hinge-my.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p79-02-hinge-deformed.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p79-03-hinge-mz.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p79-03b-hinge-my.png
 PASS 求解后模型锁定，释放区块给出可读原因：模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。
 PASS 锁定态 12 个释放复选框全部禁用（不出现假可编辑控件）：12
 PASS 锁定态尝试修改释放：零写请求（客户端闸门先拦）：POST /api/struct/members × 0
@@ -53,6 +53,6 @@ PASS 全部取消后 releases 字段被删除（不留下空数组 / 空键）�
 PASS 取消释放后再次求解 HTTP 200
 PASS 无释放模型：响应没有 elementEndDisplacements（变形图回退到结点位移旧路径）
 PASS 无释放模型仍正常输出内力表（内力图未被破坏）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/releases-ui/docs/ui-mockups/real/p79-04-unrelease-restored.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p79-04-unrelease-restored.png
 PASS 全流程控制台 0 error / 0 pageerror
 RESULT 48/48 条通过

@@ -18,19 +18,19 @@ PASS 空子目录里没有下级目录
 PASS 输入项目名后预览显示目标路径：将创建：测试项目
 PASS 左栏工作区下拉出现新项目：["门式刚架","悬臂梁","四边简支方板","两层框架（三阶段）","大跨度网架","测试项目"]
 PASS 新项目被自动选中并打开：active=fs:测试项目
-PASS 磁盘 project.json 是 formatVersion 4
+PASS 磁盘 project.json 是 formatVersion 5
 PASS 磁盘文档 name 是项目名
 PASS 新项目是空模型
 PASS 新项目带默认材料 C30
 PASS 新项目带默认截面 400×400
 PASS 生成前模型处于可编辑（已解锁）状态
-PASS 解锁后「构件」命令可用
+PASS 解锁后「构件」命令存在且可用
 PASS 找得到结构视口画布
 PASS 两次点击后弹出构件参数对话框
 PASS 画构件后工作台文档有构件（真实模型改动）：1 根
 PASS 保存后状态栏显示「已保存到项目目录」：已保存到项目目录左栏右栏底栏
 PASS 磁盘 project.json 已写回生成后的构件：1 根
-PASS 保存不改变文档 guid：0l3wOu_e1EygxCyaEofC9P → 0l3wOu_e1EygxCyaEofC9P
+PASS 保存不改变文档 guid：2i66w$IHT0xQm4$pAjbBF$ → 2i66w$IHT0xQm4$pAjbBF$
 PASS 保存不改变项目名
 PASS 再建同名项目 → 行内报错含「已存在」：目录已存在：测试项目；请换一个项目名，或进入该目录打开已有项目。
 PASS 失败时对话框保持打开（可改名重试）
