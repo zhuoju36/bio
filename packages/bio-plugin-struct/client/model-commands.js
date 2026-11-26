@@ -56,7 +56,7 @@ export const MODEL_COMMAND_SPECS = Object.freeze([
   {
     id: 'struct.model.member',
     mode: DRAW_MODES.member,
-    label: '构件',
+    label: '框架',
     tab: MODEL_TAB,
     group: 'members',
     groupLabel: () => t('struct.group.members'),

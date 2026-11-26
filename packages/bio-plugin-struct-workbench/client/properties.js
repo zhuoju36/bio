@@ -1712,6 +1712,317 @@ export function renderReleasesEditor(edit, view) {
   )
 }
 
+/* ───────────── 面行为（surface.behavior）编辑 ───────────── */
+
+/**
+ * 面行为的可选值（顺序 = 下拉顺序）。
+ *
+ * 与 `DocumentMember.surface.behavior` 的枚举一一对应（shell / plate /
+ * membrane / none）；不在这里另造缩写，避免"界面能选、文档不认"。
+ */
+export const SURFACE_BEHAVIOR_OPTIONS = ['shell', 'plate', 'membrane', 'none']
+
+/** 把文档里的值收敛到可选项；未知值按缺省 shell（与 `surfaceBehaviorOf` 同义）。 */
+function normalizeSurfaceBehavior(value) {
+  return typeof value === 'string' && SURFACE_BEHAVIOR_OPTIONS.includes(value)
+    ? value
+    : 'shell'
+}
+
+/**
+ * 面行为编辑块的数据（纯函数）：只有单选的**面**才有。
+ *
+ * 锁定态也返回（渲染层禁用并给可操作原因），与释放 / 细分段数同一语义：
+ * 藏起来会让用户以为功能缺失。
+ *
+ * `serverError` 只取**指向本构件**的派生原文（`derive.ts` 的文案以
+ * `构件 {id} ` 开头）：同一份文档里别的构件也可能让派生失败，不能把别人的
+ * 原因说成这个面行为的。P4/P5 接通后这里会自动变回 `undefined`，
+ * 界面不需要再改一句硬编码文案。
+ */
+export function buildSurfaceBehaviorEdit(view, member) {
+  if (!isSurfaceKind(member?.kind)) return undefined
+  const memberId = finiteNumber(member.id)
+  const derivationError =
+    typeof view?.derivationError === 'string' && view.derivationError.length > 0
+      ? view.derivationError
+      : undefined
+  const serverError =
+    derivationError !== undefined &&
+    memberId !== undefined &&
+    derivationError.includes(`构件 ${String(memberId)} `)
+      ? derivationError
+      : undefined
+  return {
+    memberId,
+    value: normalizeSurfaceBehavior(member?.surface?.behavior),
+    locked: !canEditModel(view, 'property-apply'),
+    ...(serverError === undefined ? {} : { serverError }),
+    ...(derivationError === undefined ? {} : { derivationError }),
+  }
+}
+
+/**
+ * `POST /api/struct/members { action:'update', id, member:{ surface:{ behavior } } }`。
+ *
+ * 与 β / 偏心 / 释放 / 细分段数走**同一个**编辑命令（撤销、文档事件、与求解
+ * 互斥都在服务端 `edit()` 那一侧）。`shell` 由服务端规范化成"删除字段"，
+ * 客户端照常发送，不自己决定文档里要不要留键。
+ */
+export async function submitMemberSurfaceBehavior(view, memberId, behavior) {
+  if (!canEditModel(view, 'property-apply')) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'model-locked', message: blockedNotice('property-apply') },
+    }
+  }
+  if (!SURFACE_BEHAVIOR_OPTIONS.includes(behavior)) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'surface-behavior-invalid',
+        message: t('workbench.properties.surfaceBehavior.invalid'),
+      },
+    }
+  }
+  const fetchImpl = typeof view?.api?.fetch === 'function' ? view.api.fetch : globalThis.fetch
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'fetch-unavailable', message: t('workbench.properties.surfaceBehavior.no-fetch') },
+    }
+  }
+  let response
+  try {
+    response = await fetchImpl(MEMBER_ORIENTATION_ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'update', id: memberId, member: { surface: { behavior } } }),
+    })
+  } catch (error) {
+    return {
+      ok: false,
+      issues: [],
+      error: {
+        code: 'network-error',
+        message: t('workbench.properties.surfaceBehavior.network-error', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      },
+    }
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok || payload?.ok === false) {
+    const issues = Array.isArray(payload?.issues) ? payload.issues : []
+    const message =
+      issues
+        .map((candidate) => (typeof candidate?.message === 'string' ? candidate.message : ''))
+        .filter((text) => text !== '')
+        .join('\n') ||
+      t('workbench.properties.surfaceBehavior.http-error', { status: String(response.status) })
+    return {
+      ok: false,
+      issues,
+      error: {
+        code: typeof issues[0]?.code === 'string' ? issues[0].code : 'http-error',
+        message,
+      },
+    }
+  }
+  return { ok: true, payload }
+}
+
+/**
+ * 面行为区块的控制器：下拉 + 应用按钮 + 行内状态。
+ *
+ * 与细分段数同一结构（渲染时新建、不跨渲染持有 DOM 引用）：
+ *  - 提交前检查模型锁与本地取值，不发请求；
+ *  - 服务端 `edit()` 走既有命令栈（撤销 / 重做 / 文档事件 / 与求解互斥）；
+ *  - 服务端写入后可能带回文档校验 error（`member-surface-*`）：响应 `ok:true`
+ *    但 issues 里有对应 error 时按失败显示，不能让用户以为已经生效。
+ */
+function createSurfaceBehaviorController(edit, view) {
+  let selectElement = null
+  let statusElement = null
+  let submitting = false
+
+  function setStatus(text, tone = 'info') {
+    if (statusElement === null) return
+    statusElement.textContent = text
+    statusElement.dataset.tone = tone
+    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+  }
+
+  async function submit() {
+    if (submitting) return
+    if (!canEditModel(view, 'property-apply')) {
+      setStatus(blockedNotice('property-apply'), 'error')
+      return
+    }
+    const chosen = selectElement === null ? edit.value : selectElement.value
+    if (!SURFACE_BEHAVIOR_OPTIONS.includes(chosen)) {
+      setStatus(t('workbench.properties.surfaceBehavior.invalid'), 'error')
+      return
+    }
+    if (chosen === edit.value) {
+      setStatus(t('workbench.properties.surfaceBehavior.unchanged'), 'info')
+      return
+    }
+    submitting = true
+    try {
+      const result = await submitMemberSurfaceBehavior(view, edit.memberId, chosen)
+      if (!result.ok) {
+        setStatus(result.error.message, 'error')
+        return
+      }
+      const issues = Array.isArray(result.payload?.issues) ? result.payload.issues : []
+      const blocking = issues.find(
+        (candidate) =>
+          typeof candidate?.code === 'string' &&
+          candidate.code.startsWith('member-surface') &&
+          candidate?.severity === 'error',
+      )
+      if (blocking !== undefined) {
+        setStatus(String(blocking.message ?? ''), 'error')
+        view?.refresh?.()
+        return
+      }
+      setStatus(
+        t('workbench.properties.surfaceBehavior.saved', {
+          behavior: labelFor(SURFACE_BEHAVIOR_LABELS, chosen),
+        }),
+        'info',
+      )
+      view?.refresh?.()
+    } finally {
+      submitting = false
+    }
+  }
+
+  return {
+    edit,
+    submit,
+    bindSelect(element) {
+      selectElement = element
+      element.value = edit.value
+      element.disabled = edit.locked === true
+      element.addEventListener('change', () => {
+        setStatus('', 'info')
+      })
+    },
+    bindStatus(element) {
+      statusElement = element
+    },
+  }
+}
+
+const SURFACE_BEHAVIOR_ROW_STYLE = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0'
+const SURFACE_BEHAVIOR_STATUS_STYLE =
+  'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+const SURFACE_BEHAVIOR_NOTICE_STYLE =
+  'margin:4px 0 0;color:#e0b06a;font-size:11px;line-height:1.5;white-space:pre-wrap;' +
+  'word-break:break-word'
+
+/** 面行为区块：下拉 + 应用 + 行内状态 + "能不能算"的真实说明。 */
+export function renderSurfaceBehaviorEditor(edit, view) {
+  if (edit === undefined || edit === null) return null
+  const controller = createSurfaceBehaviorController(edit, view)
+  const options = SURFACE_BEHAVIOR_OPTIONS.map((behavior) =>
+    h(
+      'option',
+      { value: behavior },
+      labelFor(SURFACE_BEHAVIOR_LABELS, behavior),
+    ),
+  )
+  // 下拉的当前值在 `ref` 里写：vdom 没有通用 value 属性（见 vdom.js 注释）。
+  const select = h(
+    'select',
+    {
+      class: 'bio-surface-behavior-select',
+      dataset: { field: 'member-surface-behavior' },
+      disabled: edit.locked === true,
+      ref: (element) => {
+        controller.bindSelect(element)
+      },
+    },
+    ...options,
+  )
+  const apply = h(
+    'button',
+    {
+      type: 'button',
+      class: 'bio-surface-behavior-apply',
+      dataset: { action: 'save-member-surface-behavior' },
+      onClick: () => controller.submit(),
+    },
+    t('workbench.properties.surfaceBehavior.save'),
+  )
+
+  // "能不能算"只引用真实来源：派生失败时给服务端原文；没有原文时只说明
+  // 该行为的派生契约（壳 / 只导荷），不编造一句"未实现"。
+  const notices = []
+  if (edit.serverError !== undefined) {
+    const notImplemented =
+      edit.value === 'plate' || edit.value === 'membrane'
+        ? t('workbench.properties.surfaceBehavior.not-implemented')
+        : t('workbench.properties.derivation-error', { message: edit.serverError })
+    notices.push({ role: 'surface-behavior-server', text: notImplemented })
+    notices.push({
+      role: 'surface-behavior-server-detail',
+      text: t('workbench.properties.surfaceBehavior.not-implemented-server', {
+        message: edit.serverError,
+      }),
+    })
+  } else if (edit.value === 'plate' || edit.value === 'membrane') {
+    notices.push({
+      role: 'surface-behavior-not-implemented',
+      text: t('workbench.properties.surfaceBehavior.not-implemented'),
+    })
+  } else if (edit.value === 'none') {
+    notices.push({
+      role: 'surface-behavior-load-only',
+      text: t('workbench.properties.surfaceBehavior.load-only'),
+    })
+  } else {
+    notices.push({
+      role: 'surface-behavior-shell',
+      text: t('workbench.properties.surfaceBehavior.shell'),
+    })
+  }
+
+  return h(
+    'section',
+    { class: 'bio-properties-surface-behavior', dataset: { role: 'surface-behavior' } },
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.surfaceBehavior.title')),
+    h('p', { style: NOTE_STYLE }, t('workbench.properties.surfaceBehavior.hint')),
+    h('div', { style: SURFACE_BEHAVIOR_ROW_STYLE }, select, apply),
+    h('p', {
+      style: SURFACE_BEHAVIOR_STATUS_STYLE,
+      dataset: { role: 'surface-behavior-status' },
+      ref: (element) => controller.bindStatus(element),
+    }),
+    ...notices.map((notice) =>
+      h(
+        'p',
+        {
+          class: 'bio-surface-behavior-notice',
+          style: SURFACE_BEHAVIOR_NOTICE_STYLE,
+          dataset: { role: notice.role },
+        },
+        notice.text,
+      ),
+    ),
+  )
+}
+
 /**
  * 细分段数区块的控制器：输入框 + 应用按钮 + 行内状态。
  *
@@ -2009,14 +2320,24 @@ export function buildProperties(view) {
         edit: 'offsets',
       })
     }
-    // 面的刚度行为（P1 最小文案）：只对面显示，缺省 shell 也显式给出，便于
-    // 用户区分"壳"与"只导荷"；P2 再做可编辑的面板行。
+    // 面的刚度行为：只对面显示，缺省 shell 也显式给出，便于用户区分
+    // "壳"与"只导荷"。可编辑下拉由 `surfaceBehaviorEdit`（见渲染层）。
     if (isSurfaceKind(member?.kind)) {
       const behavior = member.surface?.behavior
       rows.push(
         row(
           t('workbench.surfaceBehavior'),
-          labelFor(SURFACE_BEHAVIOR_LABELS, behavior ?? 'shell'),
+          labelFor(SURFACE_BEHAVIOR_LABELS, normalizeSurfaceBehavior(behavior)),
+        ),
+      )
+    }
+    // 体块：P1 只做失败占位——把"能编辑、不能算"说清楚，不让用户以为
+    // 界面漏了入口。真实派生原因在 `implementationError`（服务端原文）。
+    if (member?.kind === 'solid') {
+      rows.push(
+        row(
+          t('workbench.properties.implementation'),
+          t('workbench.properties.solid-not-implemented'),
         ),
       )
     }
@@ -2033,13 +2354,15 @@ export function buildProperties(view) {
       )
     }
 
+    // 紧凑形态的高频项：类型必须第一眼可见（术语 P2 的验收点）；细分段数 /
+    // 面行为各有独立编辑区块，不再重复占一行。
     const highLabels = [
+      t('workbench.kind'),
       t('workbench.section'),
       t('workbench.material'),
       'β',
       t('workbench.offset'),
-      t('workbench.properties.segments'),
-      t('workbench.surfaceBehavior'),
+      t('workbench.properties.implementation'),
     ]
     const highRows = highLabels
       .map((label) => rows.find((item) => item.label === label))
@@ -2052,6 +2375,18 @@ export function buildProperties(view) {
     const releasesEdit = isFrameMemberKind(member.kind)
       ? buildMemberReleasesEdit(view, [member])
       : undefined
+
+    const surfaceBehaviorEdit = buildSurfaceBehaviorEdit(view, member)
+    const derivationError =
+      typeof view?.derivationError === 'string' && view.derivationError.length > 0
+        ? view.derivationError
+        : undefined
+    const implementationError =
+      member.kind === 'solid' &&
+      derivationError !== undefined &&
+      derivationError.includes(`构件 ${String(member.id)} `)
+        ? derivationError
+        : undefined
 
     const memberName =
       typeof member.name === 'string' && member.name.length > 0 ? ` · ${member.name}` : ''
@@ -2066,6 +2401,8 @@ export function buildProperties(view) {
       ...(orientation === undefined ? {} : { orientationEdit: orientation }),
       ...(segmentsEdit === undefined ? {} : { segmentsEdit }),
       ...(releasesEdit === undefined ? {} : { releasesEdit }),
+      ...(surfaceBehaviorEdit === undefined ? {} : { surfaceBehaviorEdit }),
+      ...(implementationError === undefined ? {} : { implementationError }),
     }
   }
 
@@ -2796,6 +3133,18 @@ export function renderProperties(view) {
       ),
     ),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
+    renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
+    properties.implementationError === undefined
+      ? null
+      : h(
+          'p',
+          {
+            class: 'bio-properties-warning',
+            dataset: { role: 'implementation-error' },
+            style: WARNING_STYLE,
+          },
+          properties.implementationError,
+        ),
     renderSegmentsEditor(properties.segmentsEdit, view),
     renderReleasesEditor(properties.releasesEdit, view),
     properties.axesEdit === undefined

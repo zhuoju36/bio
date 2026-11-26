@@ -294,6 +294,28 @@ function readDerivedWarnings(source) {
 }
 
 /**
+ * 读派生失败原因（服务端原文）。
+ *
+ * 支持函数 / getter / 字符串三种形态（与 `warnings` 同一套约定）；不是非空
+ * 字符串一律 `null`——"没有失败"与"读不到"在这里都不该被面板当成错误原文。
+ */
+function readDerivationError(source) {
+  let raw
+  try {
+    raw = source.derivationError
+  } catch {
+    return null
+  }
+  if (raw === undefined || raw === null) return null
+  try {
+    const value = typeof raw === 'function' ? raw() : raw
+    return typeof value === 'string' && value.length > 0 ? value : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * 把"构件 → 派生单元"的桥接值规范成 `Map<number, number[]>`。
  *
  * 接受 `Map` / 普通对象 / `[memberId, elementIds][]` 三种形态；无法识别的值
@@ -547,6 +569,13 @@ export function createWorkbenchStore(options = {}) {
      * （**不是**"没有悬空端点"）。属性面板只从这里读，不再按文档几何重算。
      */
     warnings: undefined,
+    /**
+     * 派生失败的原因（服务端原文）；`null` = 派生成功 / 未尝试。
+     *
+     * `plate` / `membrane` / `solid` 在 P1 是派生层 fail-closed，文档校验器
+     * 不报这些码；属性面板按这里显示真实原因，不写死"未实现"。
+     */
+    derivationError: null,
     /** 构件 id → 派生单元 id；`undefined` = 数据源未提供（内力列显示破折号）。 */
     memberToElements: undefined,
     /** 最近 50 条结构事件（底栏"消息"标签用，新的在后）。 */
@@ -610,6 +639,7 @@ export function createWorkbenchStore(options = {}) {
     // 派生 warning 与文档校验问题分开读：前者是"能不能算"的诊断，后者是
     // "文档自不自洽"。读不到保持 `undefined`，面板不会把它当成"没有"。
     state.warnings = readDerivedWarnings(source)
+    state.derivationError = readDerivationError(source)
 
     // 换文档后当前阶段可能已经不存在（阶段 id 全换/文档重开）：回到一次成型，
     // 而不是让"阶段 #7"悄悄过滤掉所有构件。

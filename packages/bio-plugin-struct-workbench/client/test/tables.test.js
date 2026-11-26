@@ -78,6 +78,32 @@ test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有�
   assert.deepEqual(rowOf(table, 3), ['#3', t('workbench.frame'), '300×600', 'C30', '0°', '6 m', 'OK'])
 })
 
+test('构件表类型列：按维度显示框架/面/体块，面行为加后缀（壳缺省只显示"面"）', () => {
+  const document = sampleDocument()
+  document.members = document.members.map((member) =>
+    member.id === 1
+      ? { ...member, kind: 'surface', surface: { behavior: 'plate' } }
+      : member.id === 2
+        ? { ...member, kind: 'solid' }
+        : member.id === 3
+          ? { ...member, kind: 'surface', surface: { behavior: 'none' } }
+          : { ...member, kind: 'surface' },
+  )
+  const table = buildMemberTable(memberView({ document }))
+  assert.equal(rowOf(table, 1)[1], '面（板）')
+  assert.equal(rowOf(table, 2)[1], '体块')
+  assert.equal(rowOf(table, 3)[1], '面（只导荷）')
+  assert.equal(rowOf(table, 4)[1], '面', '缺省 shell 只显示"面"')
+  // 分类色与类型列文字同源（表头之外仍能一眼区分维度 / 面行为）。
+  assert.equal(table.rows.find((row) => row.id === 1)?.cells[1].tone, '#e0b06a')
+  assert.equal(table.rows.find((row) => row.id === 2)?.cells[1].tone, '#c0a080')
+  assert.equal(table.rows.find((row) => row.id === 4)?.cells[1].tone, '#7bd88f')
+  // 旧角色词（梁/柱/墙/板）不得出现在类型列。
+  for (const id of [1, 2, 3, 4]) {
+    assert.doesNotMatch(rowOf(table, id)[1], /梁|柱|墙/)
+  }
+})
+
 test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
   const table = buildMemberTable(memberView())
   assert.equal(rowOf(table, 4)[6], '错误 1')

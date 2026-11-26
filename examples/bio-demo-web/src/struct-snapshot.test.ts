@@ -42,6 +42,7 @@ import {
 } from './struct-events.ts'
 import type { SerializedAnalysisRun, SerializedCaseResult, StructSnapshot } from './struct-snapshot.ts'
 import { buildStructSnapshot, serializeAnalysisRun } from './struct-snapshot.ts'
+import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
 import {
@@ -308,6 +309,24 @@ test('快照：memberToElements 派生失败时为 undefined（不把半截映�
   }
   const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => broken }))
 
+  assert.equal(snapshot.memberToElements, undefined)
+})
+
+test('快照：派生失败原因原样下发（plate 面 → surface-behavior-plate-not-implemented）', () => {
+  const plate = buildWorkspace('plate').document
+  const document = {
+    ...plate,
+    members: plate.members.map((member) =>
+      member.id === 1 ? { ...member, surface: { behavior: 'plate' as const } } : member,
+    ),
+  }
+  const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => document }))
+
+  // 文档校验器不会报派生器的 fail-closed 码；属性面板要说明"为什么不能算"
+  // 只能引用这里下发的原文，不能自己写一句硬编码的"未实现"。
+  assert.equal(typeof snapshot.derivationError, 'string')
+  assert.match(snapshot.derivationError ?? '', /surface-behavior-plate-not-implemented/)
+  assert.match(snapshot.derivationError ?? '', /构件 1 /)
   assert.equal(snapshot.memberToElements, undefined)
 })
 

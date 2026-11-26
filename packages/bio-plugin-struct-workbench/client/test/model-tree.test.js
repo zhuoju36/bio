@@ -137,7 +137,7 @@ test('模型树：面进独立分组', () => {
       {
         id: 9,
         kind: 'surface',
-        name: t('workbench.generate.slab'),
+        name: t('workbench.generate.surface'),
         points: [
           [0, 0, 0],
           [4, 0, 4],
@@ -155,6 +155,78 @@ test('模型树：面进独立分组', () => {
   assert.equal(groupOf(model, 'members').count, 0)
   assert.equal(groupOf(model, 'slabs').count, 1)
   assert.match(labelsOf(model, 'slabs')[0], /面 #9/)
+})
+
+test('模型树：面行为写进行标签（板/膜/只导荷），体块进独立分组', () => {
+  const surfaceBase = {
+    points: [
+      [0, 0, 0],
+      [4, 0, 4],
+    ],
+    corners: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 0, 4],
+      [0, 0, 4],
+    ],
+  }
+  const document = sampleDocument({
+    members: [
+      { id: 1, kind: 'surface', surface: { behavior: 'plate' }, ...surfaceBase },
+      { id: 2, kind: 'surface', surface: { behavior: 'membrane' }, ...surfaceBase },
+      { id: 3, kind: 'surface', surface: { behavior: 'none' }, ...surfaceBase },
+      { id: 4, kind: 'surface', ...surfaceBase },
+      { id: 5, kind: 'solid', points: surfaceBase.points },
+    ],
+  })
+  const model = buildModelTree({ document })
+  assert.deepEqual(
+    groupOf(model, 'slabs').items.map((item) => item.label),
+    ['面（板） #1', '面（膜） #2', '面（只导荷） #3', '面 #4'],
+  )
+  // 只导荷的面不派生单元：行 detail 明确标出（不靠用户猜）。
+  assert.match(groupOf(model, 'slabs').items[2].detail ?? '', /只导荷/)
+  // 最小视觉区分：维度 / 面行为各有一个分类色（文字标签之外的第二条线索）。
+  assert.equal(groupOf(model, 'slabs').items[0].tone, '#e0b06a', '板 = 琥珀')
+  assert.equal(groupOf(model, 'slabs').items[1].tone, '#c792ea', '膜 = 紫')
+  assert.equal(groupOf(model, 'slabs').items[2].tone, '#9aa7b4', '只导荷 = 灰')
+  assert.equal(groupOf(model, 'slabs').items[3].tone, '#7bd88f', '壳（缺省）= 绿')
+  assert.equal(groupOf(model, 'solids').count, 1)
+  assert.match(groupOf(model, 'solids').items[0].label, /体块 #5/)
+})
+
+test('模型树：面行带维度 / 面行为标记与分类色（最小视觉区分）', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(
+    sampleDocument({
+      members: [
+        {
+          id: 1,
+          kind: 'surface',
+          surface: { behavior: 'none' },
+          points: [
+            [0, 0, 0],
+            [4, 0, 4],
+          ],
+          corners: [
+            [0, 0, 0],
+            [4, 0, 0],
+            [4, 0, 4],
+            [0, 0, 4],
+          ],
+        },
+      ],
+    }),
+  )
+  const { container, unmount } = mountTree(store)
+  // 「面」组默认折叠：先展开再取行（行只在展开时拍平进虚拟列表）。
+  click(findElement(container, 'groupHeader', 'slabs'))
+  const row = findElement(container, 'itemId', '1')
+  assert.equal(row.dataset.memberKind, 'surface')
+  assert.equal(row.dataset.surfaceBehavior, 'none')
+  // 行标签左边线用分类色；字号 / 行高 / 缩进不变。
+  assert.equal(row.children[1].style.borderLeft, '2px solid #9aa7b4')
+  unmount()
 })
 
 test('模型树：荷载组按"样式 → 工况 → 组合"三层计数', () => {

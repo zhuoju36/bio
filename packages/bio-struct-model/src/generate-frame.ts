@@ -123,10 +123,10 @@ export const NODE_INDEX_TOLERANCE = 1e-9
 export const DEFAULT_FRAME_MATERIAL = 'C30'
 
 /** 缺省柱截面名。 */
-export const DEFAULT_COLUMN_SECTION = '柱 400×400'
+export const DEFAULT_COLUMN_SECTION = '竖向框架 400×400'
 
 /** 缺省梁截面名。 */
-export const DEFAULT_BEAM_SECTION = '梁 300×600'
+export const DEFAULT_BEAM_SECTION = '水平框架 300×600'
 
 /** 缺省荷载样式名。 */
 export const DEFAULT_FLOOR_LOAD_PATTERN = '恒载'
@@ -182,9 +182,9 @@ export interface FrameGenerationOptions {
   /**
    * 默认定义：不存在时自动新建，已存在则复用同名。
    *
-   * 自动新建只对**缺省名**生效（材料 `C30`、柱截面 `柱 400×400`、梁截面
-   * `梁 300×600`、板截面按厚度生成 `板 150` 这类名字）：生成器不知道
-   * `柱 500×500` 到底该配什么尺寸，**从名字里解析尺寸**会制造一套隐式约定
+   * 自动新建只对**缺省名**生效（材料 `C30`、竖向框架截面 `竖向框架 400×400`、
+   * 水平框架截面 `水平框架 300×600`、面截面按厚度生成 `面 150` 这类名字）：生成器不知道
+   * `竖向框架 500×500` 到底该配什么尺寸，**从名字里解析尺寸**会制造一套隐式约定
    * （改个名字就改刚度，且没有任何地方会报错）。所以自定义名字必须已经存在，
    * 否则显式失败并提示先建该定义。
    */
@@ -427,7 +427,7 @@ function axisCoordinates(spans: unknown, path: string, axisLabel: string): reado
 /** 校验层高并展开成标高（首层在 `baseElevation`）。 */
 function storyElevations(heights: unknown, baseElevation: number): readonly number[] {
   if (!Array.isArray(heights) || heights.length === 0) {
-    throw new Error('层数至少 1 层（stories.heights 不能为空）：没有楼层就没有可生成的柱与楼面。')
+    throw new Error('层数至少 1 层（stories.heights 不能为空）：没有楼层就没有可生成的竖向框架与楼面。')
   }
   const elevations: number[] = [baseElevation]
   let total = baseElevation
@@ -435,7 +435,7 @@ function storyElevations(heights: unknown, baseElevation: number): readonly numb
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
       throw new Error(
         `第 ${index + 1} 层高必须为正，当前 ${show(value)}（单位：米）；` +
-          '零 / 负 / NaN 层高会让柱子长度为零或方向反向。',
+          '零 / 负 / NaN 层高会让竖向框架长度为零或方向反向。',
       )
     }
     total += value
@@ -467,7 +467,7 @@ function validateOptions(options: FrameGenerationOptions): ValidatedOptions {
     optionalFinite(defaults['slabThickness'], 'defaults.slabThickness') ?? DEFAULT_SLAB_THICKNESS
   if (slabThickness <= 0) {
     throw new Error(
-      `楼板厚度必须为正，当前 ${show(slabThickness)}（单位：米，defaults.slabThickness）；` +
+      `面厚度必须为正，当前 ${show(slabThickness)}（单位：米，defaults.slabThickness）；` +
         '壳厚度为零会让膜刚度与弯曲刚度同时退化。',
     )
   }
@@ -479,7 +479,7 @@ function validateOptions(options: FrameGenerationOptions): ValidatedOptions {
   const wantSupports = optionalBoolean(want['supports'], 'want.supports', true)
   if (wantSupports && !wantColumns) {
     throw new Error(
-      '支座需要首层柱脚才能生成：want.supports = true 但 want.columns = false。' +
+      '支座需要首层框架底端才能生成：want.supports = true 但 want.columns = false。' +
         '请打开 want.columns，或显式关闭 want.supports。',
     )
   }
@@ -825,13 +825,13 @@ function planFrameSection(
   return createPlan(fallback)
 }
 
-/** 楼板截面的名字：`板 150`（毫米，界面习惯的写法）。 */
+/** 面截面的名字：`面 150`（毫米，界面习惯的写法）。 */
 function slabSectionName(thickness: number): string {
-  return `板 ${Math.round(thickness * 1000)}`
+  return `面 ${Math.round(thickness * 1000)}`
 }
 
 /**
- * 解析楼板截面：名字由厚度决定（`板 150`），同厚度复用，不同厚度显式失败。
+ * 解析面截面：名字由厚度决定（`面 150`），同厚度复用，不同厚度显式失败。
  *
  * 厚板截面只需要 `params.thickness`（壳只用厚度，不按形状算 A/Iu/Iv/J）；
  * 这里仍给 `shape: 'rect'`，因为契约要求形状必填，而"只被板引用的截面"
@@ -848,15 +848,15 @@ function planSlabSection(
     if (typeof stored !== 'number' || !Number.isFinite(stored) || stored <= 0) {
       throw new Error(
         `截面 ${JSON.stringify(name)} 已存在，但缺少合法的 params.${SHELL_THICKNESS_PARAM}，` +
-          `当前 ${show(stored)}：它可能不是板截面。请改用另一个 defaults.slabThickness，` +
+          `当前 ${show(stored)}：它可能不是面截面。请改用另一个 defaults.slabThickness，` +
           '或先修正这个截面。',
       )
     }
     if (Math.abs(stored - thickness) > NODE_INDEX_TOLERANCE) {
       throw new Error(
         `截面 ${JSON.stringify(name)} 的 params.${SHELL_THICKNESS_PARAM} = ${stored} m，` +
-          `与当前楼板厚度 ${thickness} m 不符：名字按毫米生成，同名不同厚会让` +
-          '"板 150" 实际不是 150。请改 defaults.slabThickness，或先改掉这个截面的名字。',
+          `与当前面厚度 ${thickness} m 不符：名字按毫米生成，同名不同厚会让` +
+          '"面 150" 实际不是 150。请改 defaults.slabThickness，或先改掉这个截面的名字。',
       )
     }
     return reusePlan(existing.id, undefined)
@@ -1034,16 +1034,16 @@ export function generateFrame(
       columnPlan === undefined
         ? undefined
         : (columnPlan.id ??
-          editable.addSection(requirePlanValue(columnPlan.create, '柱截面')))
+          editable.addSection(requirePlanValue(columnPlan.create, '竖向框架截面')))
     const beamSectionId =
       beamPlan === undefined
         ? undefined
-        : (beamPlan.id ?? editable.addSection(requirePlanValue(beamPlan.create, '梁截面')))
+        : (beamPlan.id ?? editable.addSection(requirePlanValue(beamPlan.create, '水平框架截面')))
     const slabSectionId =
       slabSectionPlan === undefined
         ? undefined
         : (slabSectionPlan.id ??
-          editable.addSection(requirePlanValue(slabSectionPlan.create, '板截面')))
+          editable.addSection(requirePlanValue(slabSectionPlan.create, '面截面')))
 
     // 结点坐标表：按 grid（i, j, k）唯一，坐标相同则复用同一个 Point3 实例。
     const nodeIndex = new NodeIndex()
@@ -1063,7 +1063,7 @@ export function generateFrame(
     // 柱：从第 k 层楼面到第 k+1 层楼面（首层柱脚在 baseElevation）。
     if (config.wantColumns) {
       if (columnSectionId === undefined) {
-        throw new Error('生成规则框架的内部错误：want.columns 为 true 却没有柱截面。')
+        throw new Error('生成规则框架的内部错误：want.columns 为 true 却没有竖向框架截面。')
       }
       for (let k = 0; k < config.storyCount; k++) {
         for (let j = 0; j < ny; j++) {
@@ -1082,7 +1082,7 @@ export function generateFrame(
     // 框架梁：只在楼层顶面（k = 1..stories），首层地面没有梁。
     if (config.wantBeams) {
       if (beamSectionId === undefined) {
-        throw new Error('生成规则框架的内部错误：want.beams 为 true 却没有梁截面。')
+        throw new Error('生成规则框架的内部错误：want.beams 为 true 却没有水平框架截面。')
       }
       for (let k = 1; k < levels; k++) {
         for (let j = 0; j < ny; j++) {
@@ -1114,7 +1114,7 @@ export function generateFrame(
     // （与 DocumentMember.corners / points 的契约一致）。
     if (config.wantSlabs) {
       if (slabSectionId === undefined) {
-        throw new Error('生成规则框架的内部错误：want.slabs 为 true 却没有板截面。')
+        throw new Error('生成规则框架的内部错误：want.slabs 为 true 却没有面截面。')
       }
       for (let k = 1; k < levels; k++) {
         for (let j = 0; j < ny - 1; j++) {
@@ -1162,7 +1162,7 @@ export function generateFrame(
       const skipped = nx * ny - plan.supports
       if (skipped > 0) {
         notes.push(
-          `${skipped} 个首层柱脚已经有支座（同一物理结点不允许两个支座）：` +
+          `${skipped} 个首层框架底端已经有支座（同一物理结点不允许两个支座）：` +
             '本次跳过这些支座，没有重复创建。',
         )
       }
@@ -1259,9 +1259,9 @@ export function generateFrame(
     }
 
     if (floorDead !== undefined && !config.wantSlabs) {
-      notes.push(`未勾选楼板（want.slabs = false），load.floorDead = ${floorDead} 未施加。`)
+      notes.push(`未勾选面（want.slabs = false），load.floorDead = ${floorDead} 未施加。`)
     } else if (config.wantSlabs && floorDead === undefined) {
-      notes.push('已生成楼板，但未给 load.floorDead（N/m²）：未施加楼面恒载，也未计入板自重。')
+      notes.push('已生成面，但未给 load.floorDead（N/m²）：未施加楼面恒载，也未计入面自重。')
     }
     if (config.wantSlabs && floorDead !== undefined) {
       notes.push(

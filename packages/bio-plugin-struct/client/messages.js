@@ -40,7 +40,7 @@ export const structMessages = {
     // 分组键是稳定 id（`group`），这里只提供显示文本；切语言由
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
     'struct.panel.viewport': '结构视口',
-    'struct.group.members': '构件与板',
+    'struct.group.members': '框架与面',
     'struct.group.nodes-supports': '节点与支座',
     'struct.group.deformation': '变形与模态',
     'struct.group.internal-force': '内力',
@@ -66,7 +66,7 @@ export const structMessages = {
     'struct.view.workplane': '工作平面：{label}',
 
     // ── 建模页 ────────────────────────────────────────────────────────
-    'struct.model.member': '构件',
+    'struct.model.member': '框架',
     'struct.model.node': '节点',
     'struct.model.support': '支座',
     'struct.model.drawing': '绘制中',
@@ -141,7 +141,7 @@ export const structMessages = {
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
     'struct.draw.no-snap-short': "没有捕捉到工作平面上的点",
     'struct.draw.isolated-support': "孤立节点不能直接加支座：文档层没有节点实体，支座只能锚在构件端点（i / j）上。请先从这个点连一根构件，再选它的端点加支座。",
-    'struct.draw.support-on-end': "支座必须点在构件端点上：请点一根梁 / 柱的端点（可按 F 缩放到全部）",
+    'struct.draw.support-on-end': "支座必须点在构件端点上：请点一根框架的端点（可按 F 缩放到全部）",
     'struct.draw.zero-length': "终点与起点重合（长度 0）：请点另一个位置",
     'struct.draw.failed': "操作失败",
     'struct.draw.prompt.node': "点取孤立节点位置（Esc / 右键取消）",
@@ -167,8 +167,8 @@ export const structMessages = {
     'struct.viewport.workplane.yz': "世界 YZ（侧立面）",
     'struct.viewport.workplane.xy': "世界 XY（Z = {z}）",
     'struct.viewport.cursor.parallel': "视线与工作平面平行，旋转视角",
-    'struct.viewport.member.dialog-title': "新建构件",
-    'struct.viewport.member.kind-frame': "框架（frame）",
+    'struct.viewport.member.dialog-title': "新建框架",
+    'struct.viewport.member.kind-frame': "框架",
     'struct.viewport.field.type': "类型",
     'struct.viewport.field.section': "截面",
     'struct.viewport.field.material': "材料",
@@ -178,9 +178,9 @@ export const structMessages = {
     'struct.viewport.member.length-positive': "长度必须是正数（米）",
     'struct.viewport.member.zero-length': "起点与终点重合，无法确定方向",
     'struct.viewport.member.select-defs': "请选择截面与材料（当前文档缺定义时需先到「定义」页新建）",
-    'struct.viewport.member.create-failed': "创建构件失败：{message}",
-    'struct.viewport.member.created-id': "已创建构件 #{id}（Esc 已退出绘制态）",
-    'struct.viewport.member.created': "已创建构件",
+    'struct.viewport.member.create-failed': "创建框架失败：{message}",
+    'struct.viewport.member.created-id': "已创建框架 #{id}（Esc 已退出绘制态）",
+    'struct.viewport.member.created': "已创建框架",
     'struct.viewport.support.dialog-title': "新建支座",
     'struct.viewport.support.preset': "预设",
     'struct.viewport.support.fixed': "固定（6 个自由度全固定）",
@@ -210,10 +210,10 @@ export const structMessages = {
     'struct.viewport.delete-suffix': "（Ctrl+Z 一次撤销全部）",
     'struct.viewport.delete-partial': "已删除 {removed} 个；失败 {failed} 个：{list}{suffix}",
     'struct.viewport.delete-nothing': "没有选中可删除的对象：先在画布上点选或框选",
-    'struct.viewport.delete-shell-none': "没有选中板/墙可删除：先在画布上点选或框选",
-    'struct.viewport.delete-shell-done': "已删除 {count} 块板/墙",
-    'struct.viewport.delete-shell-partial': "已删除 {removed} 块板/墙；失败 {failed} 块：{list}{suffix}",
-    'struct.viewport.delete-shell-dangling': "删除板/墙后，{count} 条连接的端点不再被任何构件/板墙引用（删除已执行，未阻止）：\n{list}",
+    'struct.viewport.delete-surface-none': "没有选中面可删除：先在画布上点选或框选",
+    'struct.viewport.delete-surface-done': "已删除 {count} 块面",
+    'struct.viewport.delete-surface-partial': "已删除 {removed} 块面；失败 {failed} 块：{list}{suffix}",
+    'struct.viewport.delete-surface-dangling': "删除面后，{count} 条连接的端点不再被任何构件 / 面引用（删除已执行，未阻止）：\n{list}",
     'struct.viewport.delete-link-done': "已删除连接 #{id}（Ctrl+Z 撤销）",
     'struct.viewport.delete-isolated-done': "已删除孤立节点 {index}（Ctrl+Z 撤销）",
 
@@ -224,8 +224,8 @@ export const structMessages = {
     'struct.viewport.delete-ref-time-series': "荷载：时程荷载（工况 {case}，第 {index} 条，自由度 {dof}）",
     'struct.viewport.delete-ref-support': "支座：构件 #{member} 的 {end} 端",
     'struct.viewport.delete-ref-end-suffix': "（{end} 端）",
-    'struct.viewport.delete-kind.member': "构件",
-    'struct.viewport.delete-kind.shell': "板/墙",
+    'struct.viewport.delete-kind.member': "框架",
+    'struct.viewport.delete-kind.surface': "面",
     'struct.viewport.delete-confirm-title-one': "删除{kind} {label}，会一并删除 {count} 处引用（单步撤销可全部恢复）：",
     'struct.viewport.delete-confirm-title-many': "删除 {members} 个{kind}，会一并删除 {count} 处引用（Ctrl+Z 一次撤销全部）：",
     'struct.viewport.delete-confirm-note-unreferenced': "另有 {count} 个无引用的{kind}会直接删除。",
@@ -250,12 +250,12 @@ export const structMessages = {
     'struct.viewport.selection.nodes': "{count} 个节点",
     'struct.viewport.selection.summary': "已选 {parts}",
     'struct.viewport.menu.release': "释放约束…",
-    'struct.viewport.menu.delete-member': "删除构件",
-    'struct.viewport.menu.delete-shell': "删除板/墙",
+    'struct.viewport.menu.delete-member': "删除框架",
+    'struct.viewport.menu.delete-surface': "删除面",
     'struct.viewport.menu.delete-link': "删除连接",
     'struct.viewport.menu.delete-isolated': "删除孤立节点",
     'struct.viewport.menu.none': "未选中对象：先在画布上点选或框选",
-    'struct.viewport.menu.derived-node': "该节点由构件/板派生，不能单独删除；删除相邻构件或板即可",
+    'struct.viewport.menu.derived-node': "该节点由构件或面派生，不能单独删除；删除相邻的构件或面即可",
     // ── 变形着色（色标 + 数据异常提示） ──────────────────────────────
     // 这些是"用户会读到"的数值说明，必须随语言切换；色标标题/退化说明在
     // `deformation-contour.js` 里通过 `t()` 求值。视口 HUD 不再写变形云图的
@@ -312,7 +312,7 @@ export const structMessages = {
   },
   'en-US': {
     'struct.panel.viewport': 'Structural viewport', // needs-review
-    'struct.group.members': 'Members & Slabs', // needs-review
+    'struct.group.members': 'Frames & surfaces', // needs-review
     'struct.group.nodes-supports': 'Nodes & Supports', // needs-review
     'struct.group.deformation': 'Deformation & Modes', // needs-review
     'struct.group.internal-force': 'Internal Forces', // needs-review
@@ -335,7 +335,7 @@ export const structMessages = {
     'struct.view.zoomFit': 'Zoom to fit', // needs-review
     'struct.view.workplane': 'Work plane: {label}', // needs-review
 
-    'struct.model.member': 'Member', // needs-review
+    'struct.model.member': 'Frame', // needs-review
     'struct.model.node': 'Joint', // needs-review
     'struct.model.support': 'Support', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
@@ -404,7 +404,7 @@ export const structMessages = {
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
     'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review
     'struct.draw.isolated-support': "A support cannot be attached to an isolated node: the document layer has no node entities, so supports can only be anchored to member ends (i / j). Connect a member from this point first, then add the support on its end.", // needs-review
-    'struct.draw.support-on-end': "A support must be placed on a member end: click the end of a beam / column (press F to zoom to fit)", // needs-review
+    'struct.draw.support-on-end': "A support must be placed on a member end: click the end of a frame member (press F to zoom to fit)", // needs-review
     'struct.draw.zero-length': "The end coincides with the start (zero length): click another position", // needs-review
     'struct.draw.failed': "Operation failed", // needs-review
     'struct.draw.prompt.node': "Pick the isolated node position (Esc / right-click to cancel)", // needs-review
@@ -429,8 +429,8 @@ export const structMessages = {
     'struct.viewport.workplane.yz': "World YZ (side elevation)", // needs-review
     'struct.viewport.workplane.xy': "World XY (Z = {z})", // needs-review
     'struct.viewport.cursor.parallel': "The view direction is parallel to the work plane; rotate the view", // needs-review
-    'struct.viewport.member.dialog-title': "New member", // needs-review
-    'struct.viewport.member.kind-frame': "Frame (frame)", // needs-review
+    'struct.viewport.member.dialog-title': "New frame", // needs-review
+    'struct.viewport.member.kind-frame': "Frame", // needs-review
     'struct.viewport.field.type': "Type", // needs-review
     'struct.viewport.field.section': "Section", // needs-review
     'struct.viewport.field.material': "Material", // needs-review
@@ -440,9 +440,9 @@ export const structMessages = {
     'struct.viewport.member.length-positive': "The length must be positive (m)", // needs-review
     'struct.viewport.member.zero-length': "The start and end coincide; the direction is indeterminate", // needs-review
     'struct.viewport.member.select-defs': "Select a section and material (if the document lacks definitions, create them on the Definitions tab first)", // needs-review
-    'struct.viewport.member.create-failed': "Failed to create the member: {message}", // needs-review
-    'struct.viewport.member.created-id': "Created member #{id} (Esc exited drawing mode)", // needs-review
-    'struct.viewport.member.created': "Member created", // needs-review
+    'struct.viewport.member.create-failed': "Failed to create the frame: {message}", // needs-review
+    'struct.viewport.member.created-id': "Created frame #{id} (Esc exited drawing mode)", // needs-review
+    'struct.viewport.member.created': "Frame created", // needs-review
     'struct.viewport.support.dialog-title': "New support", // needs-review
     'struct.viewport.support.preset': "Preset", // needs-review
     'struct.viewport.support.fixed': "Fixed (all 6 DOFs restrained)", // needs-review
@@ -471,10 +471,10 @@ export const structMessages = {
     'struct.viewport.delete-suffix': " (Ctrl+Z undoes the whole batch)", // needs-review
     'struct.viewport.delete-partial': "Deleted {removed}; {failed} failed: {list}{suffix}", // needs-review
     'struct.viewport.delete-nothing': "Nothing selected to delete: click or box-select on the canvas first", // needs-review
-    'struct.viewport.delete-shell-none': "No slab/wall selected to delete: click or box-select on the canvas first", // needs-review
-    'struct.viewport.delete-shell-done': "Deleted {count} slabs/walls", // needs-review
-    'struct.viewport.delete-shell-partial': "Deleted {removed} slabs/walls; {failed} failed: {list}{suffix}", // needs-review
-    'struct.viewport.delete-shell-dangling': "After deleting the slab/wall, {count} link endpoints are no longer referenced by any member/slab/wall (deletion was applied, not blocked):\n{list}", // needs-review
+    'struct.viewport.delete-surface-none': "No surface selected to delete: click or box-select on the canvas first", // needs-review
+    'struct.viewport.delete-surface-done': "Deleted {count} surfaces", // needs-review
+    'struct.viewport.delete-surface-partial': "Deleted {removed} surfaces; {failed} failed: {list}{suffix}", // needs-review
+    'struct.viewport.delete-surface-dangling': "After deleting the surface, {count} link endpoints are no longer referenced by any member / surface (deletion was applied, not blocked):\n{list}", // needs-review
     'struct.viewport.delete-link-done': "Deleted link #{id} (Ctrl+Z to undo)", // needs-review
     'struct.viewport.delete-isolated-done': "Deleted isolated node {index} (Ctrl+Z to undo)", // needs-review
 
@@ -483,8 +483,8 @@ export const structMessages = {
     'struct.viewport.delete-ref-time-series': "Load: time-series load (case {case}, item {index}, DOF {dof})", // needs-review
     'struct.viewport.delete-ref-support': "Support: member #{member}, {end} end", // needs-review
     'struct.viewport.delete-ref-end-suffix': " ({end} end)", // needs-review
-    'struct.viewport.delete-kind.member': "member", // needs-review
-    'struct.viewport.delete-kind.shell': "slab/wall", // needs-review
+    'struct.viewport.delete-kind.member': "frame", // needs-review
+    'struct.viewport.delete-kind.surface': "surface", // needs-review
     'struct.viewport.delete-confirm-title-one': "Deleting {kind} {label} will also delete {count} reference(s) (a single undo restores everything):", // needs-review
     'struct.viewport.delete-confirm-title-many': "Deleting {members} {kind} will also delete {count} reference(s) (Ctrl+Z undoes the whole batch):", // needs-review
     'struct.viewport.delete-confirm-note-unreferenced': "{count} unreferenced {kind} will be deleted directly as well.", // needs-review
@@ -509,12 +509,12 @@ export const structMessages = {
     'struct.viewport.selection.nodes': "{count} nodes", // needs-review
     'struct.viewport.selection.summary': "{parts} selected", // needs-review
     'struct.viewport.menu.release': "Release restraints…", // needs-review
-    'struct.viewport.menu.delete-member': "Delete member", // needs-review
-    'struct.viewport.menu.delete-shell': "Delete slab/wall", // needs-review
+    'struct.viewport.menu.delete-member': "Delete frame", // needs-review
+    'struct.viewport.menu.delete-surface': "Delete surface", // needs-review
     'struct.viewport.menu.delete-link': "Delete link", // needs-review
     'struct.viewport.menu.delete-isolated': "Delete isolated node", // needs-review
     'struct.viewport.menu.none': "Nothing selected: click or box-select on the canvas first", // needs-review
-    'struct.viewport.menu.derived-node': "This node is derived from members/slabs and cannot be deleted alone; delete an adjacent member or slab instead", // needs-review
+    'struct.viewport.menu.derived-node': "This node is derived from members or surfaces and cannot be deleted alone; delete an adjacent member or surface instead", // needs-review
     // ── Deformation contour (colour bar + viewport HUD description) ──
     'struct.contour.menu.magnitude': 'Displacement vector magnitude', // needs-review
     'struct.contour.menu.ux': 'Global Ux', // needs-review

@@ -44,6 +44,7 @@ import {
   memberLabel,
   isSurfaceKind,
   labelFor,
+  memberKindTone,
   sectionDefinitionLabel,
   sectionLabel,
 } from './labels.js'
@@ -372,6 +373,15 @@ export function buildModelTree(view) {
       label: memberLabel(member),
       detail: detailParts.length === 0 ? undefined : detailParts.join(' · '),
       badge: memberBadge(document, member),
+      // 维度 / 面行为的分类色（行标签左边线；不新增行高）。
+      tone: memberKindTone(member),
+      memberKind: member?.kind,
+      surfaceBehavior:
+        member?.kind === 'surface'
+          ? typeof member?.surface?.behavior === 'string'
+            ? member.surface.behavior
+            : 'shell'
+          : undefined,
       selected: id !== undefined && isSelected('member', id),
     }
   }
@@ -883,6 +893,8 @@ function resetSpan(span) {
   span.style.whiteSpace = ''
   span.style.marginLeft = ''
   span.style.textDecoration = ''
+  span.style.borderLeft = ''
+  span.style.paddingLeft = ''
 }
 
 /** 四位以上按三位一组加空格（「还有 99 500 个」比 99500 好读）。 */
@@ -895,6 +907,8 @@ const TREE_DATASET_KEYS = [
   'groupChild',
   'itemKind',
   'itemId',
+  'memberKind',
+  'surfaceBehavior',
   'action',
   'group',
   'treeKind',
@@ -1134,6 +1148,10 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     element.className = `bio-tree-row bio-tree-item${isStage ? ' bio-tree-stage' : ''}`
     element.dataset.itemKind = item.kind
     element.dataset.itemId = String(item.id)
+    if (typeof item.memberKind === 'string') element.dataset.memberKind = item.memberKind
+    if (typeof item.surfaceBehavior === 'string') {
+      element.dataset.surfaceBehavior = item.surfaceBehavior
+    }
     if (selectable) style.cursor = 'pointer'
     if (item.selected === true) {
       element.className += isStage ? ' is-active' : ' is-selected'
@@ -1143,6 +1161,11 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     }
     arrow.style.display = 'none'
     label.textContent = typeof item.label === 'string' ? item.label : ''
+    // 维度分类色：只加一条左边线，字号 / 行高 / 缩进都不变。
+    if (typeof item.tone === 'string' && item.tone !== '') {
+      label.style.borderLeft = `2px solid ${item.tone}`
+      label.style.paddingLeft = '4px'
+    }
     if (item.detail !== undefined) detail.textContent = item.detail
     if (item.badge !== undefined) badge.textContent = item.badge
     // 定义行的悬停提示（完整引用构件清单）由 buildModelTree 预先拼好。

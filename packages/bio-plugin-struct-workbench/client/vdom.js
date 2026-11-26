@@ -72,6 +72,9 @@ export function renderDom(node, document) {
   if (typeof props.title === 'string') element.title = props.title
   // 原生表单态：复选框的"已选/半选/禁用"直接来自文档，重绘即同步。
   if (typeof props.type === 'string') element.type = props.type
+  // 原生表单值：`<option value>` 与 `<select value>` 都需要它。写入的是**值**
+  // 不是文本，所以走属性而不是 textContent（选项显示名仍来自子文本节点）。
+  if (typeof props.value === 'string' && 'value' in element) element.value = props.value
   if (props.checked !== undefined) element.checked = props.checked === true
   if (props.indeterminate !== undefined) element.indeterminate = props.indeterminate === true
   if (props.disabled !== undefined) element.disabled = props.disabled === true

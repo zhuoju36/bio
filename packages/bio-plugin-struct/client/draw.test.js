@@ -302,7 +302,7 @@ test('drawCommandTitle：当前模式显示 ✓ 绘制中，其它按钮保持�
   assert.equal(drawCommandTitle(DRAW_MODES.member, state), '✓ 绘制中')
   assert.equal(drawCommandTitle(DRAW_MODES.node, state), '节点')
   assert.equal(drawCommandTitle(DRAW_MODES.support, state), '支座')
-  assert.equal(drawCommandTitle(DRAW_MODES.member, createDrawState()), '构件')
+  assert.equal(drawCommandTitle(DRAW_MODES.member, createDrawState()), '框架')
 })
 
 test('常量：容差 10px、默认格距 1m（与视口/楼层网格同口径）', () => {

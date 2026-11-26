@@ -48,6 +48,9 @@ class StubElement {
     this.childNodes = []
     this.className = ''
     this.title = ''
+    // 原生表单值（`<option value>` / `<select value>`）：vdom 只对**已有** value
+    // 属性的元素赋值，替身要像 DOM 一样先有这个属性。
+    this.value = ''
     this.style = { cssText: '' }
     this.dataset = {}
     this.attributes = {}

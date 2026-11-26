@@ -1,0 +1,44 @@
+演示服务 PID=1767214（端口 5163，数据 /tmp/p82-data，工作区 /tmp/p82-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5163
+演示服务已启动：http://127.0.0.1:5163/
+PASS 门式刚架打开（画布与模型树就绪）
+PASS 模型树出现「框架」：▾材料1C30被 4 根引用▾截面2400×400被 2 根引用300×600被 2 根引用▸节点5▾框架4框架 #1 · C1400×400框架 #2 · B
+PASS 模型树无「梁 / 柱」字样
+PASS 属性面板类型显示「框架」
+PASS 属性面板无「梁 / 柱」字样：属性构件 #2 · B1种类框架截面截面 300×600 #7材料C30 #5β0°→偏心保存局部：x 沿轴 · y 横向 · z 竖向ixyzmm全局：X 0.000 / Y 0.000 / Z 0
+PASS 框架不出现面行为编辑块
+PASS 构件表有数据行：行数 4
+PASS 构件表类型列全部为「框架」：框架 / 框架 / 框架 / 框架
+PASS 构件表类型列无「梁 / 柱」
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/terms-p2/docs/ui-mockups/real/p82-01-frame-labels.png
+PASS 切到四边简支方板工作区：四边简支方板
+PASS 模型树出现「面」
+PASS 属性面板类型显示「面」
+PASS 面构件出现面行为编辑块
+PASS 缺省面行为 = 壳（shell）：shell
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/terms-p2/docs/ui-mockups/real/p82-02-surface-behavior.png
+PASS 切到「板（plate）」：编辑命令 200：HTTP 200
+PASS 快照带 derivedError 字段
+PASS plate 面板出现「派生未实现（P4 内核）」提示：面行为决定这个面派生什么：壳派生 shell4；只导荷不派生单元、只把面荷载传给周边框架；板 / 膜需等 P4 内核。壳板膜只导荷应用派生未实现（P4 内核）：板 / 膜单元尚未接通，下一轮求解会显式拒绝。请先用「壳」或「只导荷」。服务端派
+PASS 提示引用服务端派生原文（不是硬编码一句）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/terms-p2/docs/ui-mockups/real/p82-03-plate-unimplemented.png
+PASS 改回「壳（shell）」：编辑命令 200：HTTP 200
+PASS 改回 shell 后文档删除 surface 字段（缺省规范化）
+PASS Ctrl+Z 发 1 次 /api/struct/undo：× 1
+PASS 撤销后面行为回到「板」
+PASS Ctrl+Y 发 1 次 /api/struct/redo：× 1
+PASS 重做后面行为回到「壳」（缺省，字段删除）
+PASS 面板状态随文档回到「壳」
+PASS 面行为写回走 /api/struct/members（可撤销）：POST × 2
+PASS API 打开「只导荷面」文档：open 200：HTTP 200
+PASS 只导荷面文档可派生（derivationError=null）：null
+PASS 只导荷面不派生单元（#1 无 elementId）：单元 
+PASS 对照：壳面 #2 仍派生 1 个 shell4：单元 1
+PASS 模型树行 detail 标出「只导荷」
+PASS 面板说明只导荷的派生语义
+PASS 只导荷不显示"未实现"（它是已具备的能力）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/terms-p2/docs/ui-mockups/real/p82-04-none-loadonly.png
+PASS 除 plate fail-closed 的预期 500 外无控制台错误
+PASS 控制台错误全部来自 plate 的预期派生失败：共 2 条（预期）
+
+RESULT PASS 35/35

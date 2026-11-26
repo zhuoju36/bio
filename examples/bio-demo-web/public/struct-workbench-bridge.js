@@ -19,6 +19,7 @@
  * | `document()` / `result()` / `stale` / `analysisBlocked` / `checkSpecs()` / `runChecks()` | `GET /api/struct/state`（快照） |
  * | `documentIssues()` / `memberToElements()` / `derivationFingerprint` | 同一份快照的对应字段（`undefined` = 读不到，**不是**空值） |
  * | `warnings()`（派生 warning，例如 `link-dangling-endpoint`） | 同一份快照的 `warnings` 字段（服务端派生 + 按文档缓存；客户端不再按几何重算） |
+ * | `derivationError()`（派生失败原因，服务端原文） | 同一份快照的 `derivationError` 字段（`null` = 没有失败）；属性面板如实显示"这种面行为为什么现在不能算" |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
  * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()` + 广播 `bio:document-replaced`） |
  * | `undo()` / `redo()` | `POST /api/struct/undo` / `POST /api/struct/redo`（服务端快照式历史；成功后 `reload()` + 广播同一事件） |
@@ -319,6 +320,22 @@ export function createStructWorkbenchSource(options) {
   }
 
   /**
+   * 派生失败的原因（服务端原文）。
+   *
+   * 与 `warnings` 同一份快照、同一套"读不到不补默认值"的约定：`plate` /
+   * `membrane` / `solid` 是**派生层** fail-closed，文档校验器不会报这些码，
+   * 属性面板只能引用这里的原文，不能自己写一句硬编码的"未实现"——P4/P5 接通后
+   * 那句硬编码就会变成假话。
+   *
+   * @returns {string | null} 字符串 = 派生失败原因；`null` = 派生成功 / 未尝试。
+   */
+  function derivationError() {
+    if (loadError !== null || snapshot === null) return null
+    const value = snapshot.derivationError
+    return typeof value === 'string' && value.length > 0 ? value : null
+  }
+
+  /**
    * 构件 id → 派生出的单元 id 列表（与 `DerivationResult.memberToElements` 同义）。
    *
    * 快照里是普通对象（Map 过不了 JSON），这里还原成 `Map<number, number[]>`：
@@ -434,6 +451,7 @@ export function createStructWorkbenchSource(options) {
     result,
     documentIssues,
     warnings,
+    derivationError,
     memberToElements,
     checkSpecs,
     runChecks,

@@ -126,6 +126,14 @@ export interface DerivationCache {
    * **不抛异常**——快照/编辑端点把"派生失败"表达为"这份清单读不到"。
    */
   summarize(document: unknown): DerivedSummary | undefined
+  /**
+   * 派生失败的原因（服务端原文）；`undefined` = 派生成功、读不到文档、或
+   * 从未为这份文档尝试过派生。
+   *
+   * 与 {@link summarize} 共用同一次派生与同一份缓存：调用方（属性面板）要能
+   * 说明"这个面行为为什么不能算"，而不是自己写一句硬编码的"未实现"。
+   */
+  errorOf(document: unknown): string | undefined
   readonly stats: DerivationCacheStats
   /** 清空缓存（测试用；生产不需要）。 */
   clear(): void
@@ -133,7 +141,10 @@ export interface DerivationCache {
 
 interface CacheEntry {
   readonly key: string
-  readonly summary: DerivedSummary
+  /** 派生成功时的摘要；失败时 `undefined`（原因见 `error`）。 */
+  readonly summary?: DerivedSummary
+  /** 派生失败的原文；成功时 `undefined`。 */
+  readonly error?: string
 }
 
 /**
@@ -148,44 +159,54 @@ export function createDerivationCache(maxEntries = 2): DerivationCache {
   let misses = 0
   let derivations = 0
 
-  function remember(key: string, summary: DerivedSummary): void {
-    entries.push({ key, summary })
+  function remember(entry: CacheEntry): void {
+    entries.push(entry)
     while (entries.length > Math.max(1, maxEntries)) entries.shift()
+  }
+
+  /** 同一份文档只派生一次：命中成功摘要或失败原因都直接返回。 */
+  function entryOf(document: unknown): CacheEntry | undefined {
+    if (document === null || document === undefined) return undefined
+    let key: string
+    try {
+      key = JSON.stringify(document)
+    } catch {
+      return undefined
+    }
+    for (const entry of entries) {
+      if (entry.key === key) {
+        hits += 1
+        return entry
+      }
+    }
+    misses += 1
+    derivations += 1
+    try {
+      const derived = StructModelStore.from(document).derive()
+      const fresh: CacheEntry = {
+        key,
+        summary: {
+          fingerprint: derived.fingerprint,
+          memberToElements: derived.memberToElements,
+          warnings: derived.warnings.map(serializeDerivationWarning),
+        },
+      }
+      remember(fresh)
+      return fresh
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const fresh: CacheEntry = { key, error: message }
+      remember(fresh)
+      return fresh
+    }
   }
 
   return {
     summarize(document: unknown): DerivedSummary | undefined {
-      if (document === null || document === undefined) return undefined
-      // 键必须在派生**之前**算出来：派生失败时不能留下半截缓存。
-      let key: string
-      try {
-        key = JSON.stringify(document)
-      } catch {
-        // 循环引用等不可序列化文档：不缓存，交给派生给出可操作错误。
-        return undefined
-      }
-      for (const entry of entries) {
-        if (entry.key === key) {
-          hits += 1
-          return entry.summary
-        }
-      }
-      misses += 1
-      derivations += 1
-      let summary: DerivedSummary
-      try {
-        const derived = StructModelStore.from(document).derive()
-        summary = {
-          fingerprint: derived.fingerprint,
-          memberToElements: derived.memberToElements,
-          warnings: derived.warnings.map(serializeDerivationWarning),
-        }
-      } catch {
-        // 文档能打开但当前不可派生（例如刚被编辑成缺厚度）：如实给"读不到"。
-        return undefined
-      }
-      remember(key, summary)
-      return summary
+      return entryOf(document)?.summary
+    },
+    errorOf(document: unknown): string | undefined {
+      return entryOf(document)?.error
     },
     get stats() {
       return { hits, misses, derivations }

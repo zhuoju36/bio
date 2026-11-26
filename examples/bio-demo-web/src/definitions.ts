@@ -538,7 +538,7 @@ function validateSectionParams(
         code: 'section-param-unknown',
         message:
           `截面形状 ${spec.label} 没有参数「${key}」。可用参数：` +
-          `${Object.keys(spec.params).join(' / ')}（另可带 ${SHELL_THICKNESS_PARAM} 供板/墙使用）。`,
+          `${Object.keys(spec.params).join(' / ')}（另可带 ${SHELL_THICKNESS_PARAM} 供面使用）。`,
         field: `section.params.${key}`,
       },
     }
@@ -552,7 +552,7 @@ function validateSectionParams(
         ok: false,
         error: {
           code: 'section-thickness-invalid',
-          message: `板/墙截面厚度 ${SHELL_THICKNESS_PARAM} 必须为正（m），实际 ${describeValue(thickness)}。`,
+          message: `面截面厚度 ${SHELL_THICKNESS_PARAM} 必须为正（m），实际 ${describeValue(thickness)}。`,
           field: `section.params.${SHELL_THICKNESS_PARAM}`,
         },
       }

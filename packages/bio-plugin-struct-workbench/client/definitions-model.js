@@ -436,7 +436,7 @@ export function validateSectionDraft(draft, options = {}) {
     if (!isPositiveFinite(value)) {
       errors.push({
         field: `params.${key}`,
-        message: `板/墙截面厚度 ${key} 必须为正（m），当前 ${raw.trim()}。`,
+        message: `面截面厚度 ${key} 必须为正（m），当前 ${raw.trim()}。`,
       })
       continue
     }

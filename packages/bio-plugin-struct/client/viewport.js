@@ -2041,7 +2041,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (load.kind === 'surface') {
           const member = memberById.get(load.member)
           if (member === undefined) {
-            notes.loads.push(`面荷载找不到板/墙 #${String(load.member)}`)
+            notes.loads.push(`面荷载找不到面构件 #${String(load.member)}`)
             continue
           }
           const corners = cornersOf(member)
@@ -4527,7 +4527,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           references: cascadedTotal,
         })
       }
-      const key = shell ? 'struct.viewport.delete-shell-done' : 'struct.viewport.delete-done'
+      const key = shell ? 'struct.viewport.delete-surface-done' : 'struct.viewport.delete-done'
       return t(key, { count: removed.length })
     }
 
@@ -4566,7 +4566,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (deletingObjects) return false
       const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
       if (wanted.length === 0) {
-        showToast(t(shell ? 'struct.viewport.delete-shell-none' : 'struct.viewport.delete-none'))
+        showToast(t(shell ? 'struct.viewport.delete-surface-none' : 'struct.viewport.delete-none'))
         return false
       }
       if (reportLocked('delete')) return false
@@ -4654,7 +4654,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             )
             if (fresh.length > 0) {
               prompt.error(
-                t('struct.viewport.delete-shell-dangling', {
+                t('struct.viewport.delete-surface-dangling', {
                   count: fresh.length,
                   list: fresh.map((warning) => warning.message).join('\n'),
                 }),
@@ -4688,7 +4688,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         }
         const suffix = removed.length > 0 ? t('struct.viewport.delete-suffix') : ''
         showToast(
-          t(shell ? 'struct.viewport.delete-shell-partial' : 'struct.viewport.delete-partial', {
+          t(shell ? 'struct.viewport.delete-surface-partial' : 'struct.viewport.delete-partial', {
             removed: removed.length,
             failed: outcome.failed.length,
             list,

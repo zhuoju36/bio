@@ -467,6 +467,80 @@ test('构件 update：空补丁明确拒绝（不占用撤销步）', () => {
   expectFailure(result, 'member-update-empty')
 })
 
+/* ──────────────── 面刚度行为：surface.behavior 补丁 ──────────────── */
+
+test('构件 update：面可写 surface.behavior=plate / membrane / none，一次撤销回退、可重做', () => {
+  for (const behavior of ['plate', 'membrane', 'none'] as const) {
+    const { service, store } = createHarness(wallDocument())
+    const result = membersRequest(service, {
+      action: 'update',
+      id: 2,
+      member: { surface: { behavior } },
+    })
+    assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+    assert.deepEqual(store.get(2)?.surface, { behavior }, `${behavior} 应写入文档`)
+    assert.equal(store.undo(), true, `${behavior}：撤销应成功`)
+    assert.equal(store.get(2)?.surface, undefined, `${behavior}：撤销后字段应消失`)
+    assert.equal(store.redo(), true, `${behavior}：重做应成功`)
+    assert.deepEqual(store.get(2)?.surface, { behavior }, `${behavior}：重做后应恢复`)
+  }
+})
+
+test('构件 update：surface.behavior=shell / 空对象 / null 都删除字段（缺省即 shell）', () => {
+  for (const clear of [{ behavior: 'shell' }, {}, null] as const) {
+    const { service, store } = createHarness(wallDocument())
+    const write = membersRequest(service, {
+      action: 'update',
+      id: 2,
+      member: { surface: { behavior: 'none' } },
+    })
+    assert.equal(write.ok, true)
+    const result = membersRequest(service, {
+      action: 'update',
+      id: 2,
+      member: { surface: clear },
+    })
+    assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(store.get(2), 'surface'),
+      false,
+      `${JSON.stringify(clear)} 应删除 surface 字段，而不是写等价异形`,
+    )
+  }
+})
+
+test('构件 update：畸形 surface（字符串 / 未知行为 / 未知键）逐条拒绝，文档不变', () => {
+  for (const [surface, code] of [
+    ['plate', 'member-surface-invalid'],
+    [42, 'member-surface-invalid'],
+    [{ behavior: 'beam' }, 'member-surface-behavior-invalid'],
+    [{ behavior: true }, 'member-surface-behavior-invalid'],
+    [{ behavior: 'plate', extra: 1 }, 'member-surface-invalid'],
+  ] as const) {
+    const { service, store } = createHarness(wallDocument())
+    const before = store.get(2)
+    const result = membersRequest(service, {
+      action: 'update',
+      id: 2,
+      member: { surface },
+    })
+    expectFailure(result, code)
+    assert.deepEqual(store.get(2), before, `${JSON.stringify(surface)}：拒绝后文档不变`)
+  }
+})
+
+test('构件 update：框架给 surface → member-surface-behavior-not-applicable，文档不变', () => {
+  const { service, store } = createHarness()
+  const before = store.get(1)
+  const result = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { surface: { behavior: 'none' } },
+  })
+  expectFailure(result, 'member-surface-behavior-not-applicable')
+  assert.deepEqual(store.get(1), before)
+})
+
 /* ──────────────── 端部释放：补丁 / 规范化 / 机构 / 类型 ──────────────── */
 
 test('构件 update：写 releases 走一次撤销；分量按 ux…rz 固定顺序规范化', () => {

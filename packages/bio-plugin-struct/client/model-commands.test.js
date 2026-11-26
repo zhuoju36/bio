@@ -62,7 +62,7 @@ test('四条命令：id / 选项卡 / 分组 / 图标与骨架占位同形', () 
     assert.match(command.icon, /^<svg /)
   }
   // 标题是函数：注册器每次 refresh 都现读绘制态。
-  assert.equal(commands[0].title(), '构件')
+  assert.equal(commands[0].title(), '框架')
   assert.equal(commands[1].title(), '节点')
   assert.equal(commands[2].title(), '支座')
   assert.equal(commands[3].title(), '连接')
@@ -99,17 +99,17 @@ test('点击「连接」进入绘制态 → 勾选槽 checked()=true，标题仍
 test('点击「构件」进入绘制态 → checked()=true（标题不再变「绘制中」）；再点退出', () => {
   const viewport = createFakeViewport()
   const [member] = createModelCommands({ viewport })
-  assert.equal(member.title(), '构件')
+  assert.equal(member.title(), '框架')
   assert.equal(member.checked(), false)
 
   member.run()
   assert.deepEqual(viewport.calls, [DRAW_MODES.member])
-  assert.equal(member.title(), '构件', '绘制态不靠改标题表达，否则大按钮会截断/重注册')
+  assert.equal(member.title(), '框架', '绘制态不靠改标题表达，否则大按钮会截断/重注册')
   assert.equal(member.checked(), true)
 
   member.run()
   assert.deepEqual(viewport.calls, [DRAW_MODES.member, DRAW_MODES.member])
-  assert.equal(member.title(), '构件')
+  assert.equal(member.title(), '框架')
   assert.equal(member.checked(), false)
 })
 
@@ -122,7 +122,7 @@ test('切换工具：同一时刻只有一个命令的 checked() 为 true，标�
   assert.equal(node.checked(), true)
   assert.equal(member.checked(), false, '同一时刻只有一个绘制态')
   assert.equal(node.title(), '节点')
-  assert.equal(member.title(), '构件')
+  assert.equal(member.title(), '框架')
 })
 
 test('视口未挂载 / 切换失败：把原因交给提示条（不静默）', () => {
@@ -186,7 +186,7 @@ test('注册器：注册四条命令；绘制态变化只 refresh（不重注册
   viewport.setMode(DRAW_MODES.member)
   registrar.sync()
   assert.equal(registered.get('struct.model.member').seq, firstSeq, '勾选态变化不能重注册按钮')
-  assert.equal(registered.get('struct.model.member').command.title(), '构件')
+  assert.equal(registered.get('struct.model.member').command.title(), '框架')
   assert.equal(registered.get('struct.model.member').command.checked(), true)
   assert.equal(refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
 

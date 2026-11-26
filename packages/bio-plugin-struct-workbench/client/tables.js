@@ -79,6 +79,7 @@ import {
   LOAD_DIRECTION_LABELS,
   isSurfaceKind,
   memberKindLabel,
+  memberKindTone,
   labelFor,
   materialDefinitionLabel,
   materialLabel,
@@ -619,7 +620,7 @@ export function buildMemberTable(view, range) {
       selected: selectedId !== undefined && id === selectedId,
       cells: [
         { text: id === undefined ? '#' : `#${String(id)}` },
-        { text: memberKindLabel(member) },
+        { text: memberKindLabel(member), tone: memberKindTone(member) },
         { text: sectionLabel(document, member) },
         { text: materialLabel(document, member) },
         { text: betaText(member), numeric: true },
@@ -1711,7 +1712,8 @@ function createRowFactory(ownerDocument, table, view) {
       td.style.overflow = 'hidden'
       td.style.textOverflow = 'ellipsis'
       td.style.textAlign = cell.numeric === true ? 'right' : ''
-      td.style.color = severityColor
+      // 分类色只用于"类型"等带 `tone` 的单元格；问题严重度色优先。
+      td.style.color = severityColor !== '' ? severityColor : (cell.tone ?? '')
     }
     return row
   }
