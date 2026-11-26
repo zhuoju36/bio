@@ -33,11 +33,15 @@
  * 找不到就**明说缺哪个接口**，不假装已执行。
  */
 
+import { countIssueSeverities, describeAnalysisStatus } from './analysis-status.js'
 import { readStages } from './stages.js'
 import { t } from './i18n.js'
+import { showTablesTab } from './tables.js'
 
 /** 结果面板 id 与平衡校核分区选择器（`bio-plugin-struct` 的区域贡献）。 */
 export const RESULTS_PANEL_ID = 'struct-workbench.results'
+/** 结果面板里"上一次求解失败"的落点（结果面板已经用这个 class 显示原文）。 */
+export const SOLVE_ERROR_SELECTOR = '.bio-result-solve-error'
 export const BALANCE_SECTION_CLASS = 'bio-balance-section'
 export const BALANCE_SECTION_SELECTOR = `.${BALANCE_SECTION_CLASS}`
 
@@ -59,6 +63,9 @@ const ICONS = {
   ),
   check: svg('<path d="M4 12l5 6L20 5"/>'),
   balance: svg('<path d="M12 3v18M4 7h16M7 7l-3 7h6zM17 7l-3 7h6z"/>'),
+  // 求解状态胶囊的图标：仪表盘。颜色/符号由命令 title（✓/⚠/✕/…）与 tone 表达，
+  // 图标本身保持不变——冻结在注册时会错过状态切换，动态换图标还得重建按钮。
+  status: svg('<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 14l4-4"/>'),
 }
 
 const ANALYSIS_TAB = 'analysis'
@@ -108,18 +115,7 @@ export function resolveSourceMethod(source, names) {
  * @param {unknown} issues
  * @returns {{ error: number, warning: number, info: number, other: number }}
  */
-export function countIssueSeverities(issues) {
-  const counts = { error: 0, warning: 0, info: 0, other: 0 }
-  for (const issue of Array.isArray(issues) ? issues : []) {
-    const severity = issue !== null && typeof issue === 'object' ? issue.severity : undefined
-    if (severity === 'error' || severity === 'warning' || severity === 'info') {
-      counts[severity] += 1
-    } else {
-      counts.other += 1
-    }
-  }
-  return counts
-}
+export { countIssueSeverities }
 
 /** `error N · warning M · info K`（未知级别只在非零时追加，避免噪音）。 */
 export function formatIssueCounts(counts) {
@@ -237,6 +233,40 @@ export function flashElement(element, options = {}) {
 }
 
 /**
+ * 打开结果面板并定位"上一次求解失败"的原文。
+ *
+ * 失败原文在结果面板里由 `bio-result-solve-error` 呈现（数据来自
+ * `store.solveError`）；这个点击动作只负责**带用户到那里**，不改写消息、不弹
+ * 第二条重复的错误提示。找不到落点就返回 false——面板没挂载时不能假装已定位。
+ *
+ * @param {object|undefined} api 客户端插件 facade（`shell.openPanel` 可选）
+ * @param {Document|undefined} ownerDocument
+ * @param {{ schedule?: (fn: () => void, ms: number) => unknown, duration?: number }} [options]
+ * @returns {boolean}
+ */
+export function revealSolveError(api, ownerDocument, options = {}) {
+  try {
+    api?.shell?.openPanel?.(RESULTS_PANEL_ID)
+  } catch (error) {
+    // 面板不存在（profile 没装结果面板）不该让命令崩掉；下面再查 DOM。
+    console.warn('[bio-workbench-client] 打开结果面板失败', error)
+  }
+  const element = ownerDocument?.querySelector?.(SOLVE_ERROR_SELECTOR)
+  if (element === null || element === undefined) return false
+  try {
+    element.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  } catch {
+    try {
+      element.scrollIntoView?.()
+    } catch {
+      // 滚动失败只是没滚到，flash 仍告诉用户错误在哪。
+    }
+  }
+  flashElement(element, options)
+  return true
+}
+
+/**
  * 造「分析」页命令。
  *
  * @param {{
@@ -313,15 +343,71 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     return { elapsed }
   }
 
+  /** 文档里的工况数（求解开始时给状态模型一个"总数"；拿不到就是 null）。 */
+  const caseCountOf = () => {
+    const cases = documentOf()?.loadCases
+    return Array.isArray(cases) ? cases.length : null
+  }
+
+  /** 打开结果面板；返回是否真的调用了宿主能力。 */
+  const openResultsPanel = () => {
+    try {
+      api?.shell?.openPanel?.(RESULTS_PANEL_ID)
+      return true
+    } catch (error) {
+      console.warn('[bio-workbench-client] 打开结果面板失败', error)
+      return false
+    }
+  }
+
   /**
-   * 当前快照里的提示数。
+   * 点击「求解状态」胶囊：打开结果 / 问题，或说明为什么现在不能点。
    *
-   * 数据源没给清单时返回 `undefined`（"不知道"），**不是 0**——把"读不到"
-   * 显示成"0 个提示"会让人以为文档没问题（与状态栏/结果面板同一口径）。
+   * 这是**唯一的常驻状态入口**（按 CTO 收窄：底栏与结果 banner 不再各画一套）。
+   * 求解中按钮本身已禁用；这里仍兜底一个说明，防止脚本/快捷键绕过 enabled。
+   *
+   * @param {{ ownerDocument?: Document, schedule?: (fn: () => void, ms: number) => unknown }} [options]
+   * @returns {boolean} 是否真的把用户带到了某个界面
    */
-  const issueCountOf = () => {
-    const issues = store?.state?.documentIssues
-    return Array.isArray(issues) ? issues.length : undefined
+  function activateStatus(options = {}) {
+    const status = store?.state?.analysisStatus
+    const described = describeAnalysisStatus(status)
+    if (described.phase === 'solving') {
+      notify(t('workbench.analysis.status.reveal-solving'), 'info')
+      return false
+    }
+    if (described.phase === 'stale') {
+      notify(t('workbench.analysis.status.reveal-stale'), 'info')
+      return false
+    }
+    if (described.phase === 'failed') {
+      const ownerDocument =
+        options.ownerDocument ??
+        (typeof globalThis === 'object' && globalThis.document
+          ? globalThis.document
+          : undefined)
+      const revealed = revealSolveError(api, ownerDocument, {
+        ...(typeof schedule === 'function' ? { schedule } : {}),
+        ...(typeof options.schedule === 'function' ? { schedule: options.schedule } : {}),
+      })
+      if (!revealed) {
+        // 结果面板可能没挂载；原文仍在 store / 结果面板里，先给可操作说明。
+        notify(t('workbench.analysis.status.reveal-failed-no-anchor'), 'info')
+      }
+      return revealed
+    }
+    if (described.phase === 'done') {
+      // 有警告时用户最先要看的是"哪几条问题"，不是结果数字。
+      if (described.warnings > 0) {
+        if (showTablesTab(api, 'issues') === true) return true
+        openResultsPanel()
+        notify(t('workbench.analysis.status.reveal-issues-unavailable'), 'info')
+        return false
+      }
+      return openResultsPanel()
+    }
+    notify(t('workbench.analysis.status.reveal-idle'), 'info')
+    return false
   }
 
   /**
@@ -346,12 +432,15 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     }
 
     running = true
+    // 进入求解中：状态模型先落，功能区胶囊立即变成"求解中…"（不确定进度）。
+    // 底栏不再重复一条"正在求解"的小字——常驻状态只有胶囊一处。
+    store?.beginSolve?.({
+      ...(typeof options.caseName === 'string' && options.caseName !== ''
+        ? { caseName: options.caseName }
+        : {}),
+      ...(caseCountOf() === null ? {} : { totalCases: caseCountOf() }),
+    })
     refreshRibbon()
-    setStatus(
-      typeof options.caseName === 'string' && options.caseName !== ''
-        ? t('workbench.analysis.solving-case', { case: options.caseName })
-        : t('workbench.analysis.solving'),
-    )
     const startedAt = Date.now()
     try {
       const returned = await entry.call(
@@ -364,15 +453,19 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 留着会让人以为这次也失败了。
       store?.setSolveError?.(null)
       const meta = solveMeta(returned, startedAt)
-      setStatus(formatSolveStatus(meta.elapsed, issueCountOf()))
+      store?.completeSolve?.({ elapsedMs: meta.elapsed })
+      // 状态栏/通知条不再重复呈现求解结果；结果面板与胶囊读同一份状态。
       return true
     } catch (error) {
       // 服务端 422 的原文（"构件 #7 的截面不存在"）必须能让用户看到；改写成
-      // "求解失败"就丢掉了定位信息。除了通知条，也存进 store：通知会被下一条
-      // 盖掉，而结果面板要能持续显示错误原文（例如时程 method='modal' 被拒绝）。
-      notify(messageOf(error), 'error')
-      store?.setSolveError?.(messageOf(error))
-      setStatus(t('workbench.analysis.solve-failed', { message: messageOf(error) }))
+      // "求解失败"就丢掉了定位信息。原文存进 store：胶囊显示失败，点开结果面板
+      // 仍能看到原文（不再额外弹一条会被盖掉的 toast）。
+      const message = messageOf(error)
+      store?.failSolve?.(message, {
+        elapsedMs:
+          typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined,
+      })
+      store?.setSolveError?.(message)
       return false
     } finally {
       running = false
@@ -432,8 +525,8 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     }
 
     running = true
+    store?.beginSolve?.()
     refreshRibbon()
-    setStatus(t('workbench.analysis.staged-solving'))
     const startedAt = Date.now()
     try {
       const returned = await entry.call()
@@ -444,20 +537,15 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 载荷类型与一次性 run 不同，见 workbench `runStaged` 注释），所以自动锁
       // 在这里补一次；一次性求解那条路统一由 store 订阅事件完成，这里不重复判。
       if (stages !== undefined && stages > 0) store?.lockAfterSolve?.()
-      // 与单工况求解同口径：耗时 + 阶段数 + 提示数；哈希只放右栏结果面板。
-      const parts = [
-        t('workbench.analysis.staged-ms', {
-          ms: meta.elapsed === undefined ? '—' : String(Math.round(meta.elapsed)),
-        }),
-      ]
-      if (stages !== undefined) parts.push(t('workbench.analysis.stage-count', { count: stages }))
-      const issueCount = issueCountOf()
-      if (issueCount !== undefined) parts.push(t('status.issueCount', { count: issueCount }))
-      setStatus(parts.join(' · '))
+      store?.completeSolve?.({ elapsedMs: meta.elapsed })
       return true
     } catch (error) {
-      notify(messageOf(error), 'error')
-      setStatus(t('workbench.analysis.solve-staged-failed', { message: messageOf(error) }))
+      const message = messageOf(error)
+      store?.failSolve?.(message, {
+        elapsedMs:
+          typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined,
+      })
+      store?.setSolveError?.(message)
       return false
     } finally {
       running = false
@@ -529,6 +617,28 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
   }
 
   const commands = [
+    {
+      // **唯一的常驻求解状态指示**（按 CTO 收窄）：颜色 + 图标 + 文字 + 用时/
+      // 警告/错误计数都在按钮标题上；底栏与结果面板不再各画一套。
+      // 求解中禁用；完成点开结果，有警告点开校验问题，失败点开结果并定位原文，
+      // 过期只提示重新求解（不展示旧数字）。
+      id: 'struct.analysis.status',
+      title: () => describeAnalysisStatus(store?.state?.analysisStatus).ribbonTitle,
+      tab: ANALYSIS_TAB,
+      group: 'solve',
+      groupLabel: () => t('workbench.group.solve'),
+      order: 9,
+      size: 'small',
+      icon: ICONS.status,
+      // 功能区按钮按状态着色（ok / warn / error / muted / info）；函数在
+      // `ribbon.refresh()` 时重新求值，避免注册时冻结成初始灰色。
+      tone: () => describeAnalysisStatus(store?.state?.analysisStatus).tone,
+      enabled: () => store?.state?.analysisStatus?.phase !== 'solving',
+      disabledReason: () => t('workbench.analysis.status.disabled-solving'),
+      run() {
+        activateStatus()
+      },
+    },
     {
       id: 'struct.analysis.solve',
       title: () => t('workbench.analysis.solve'),
@@ -622,5 +732,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     solveStaged,
     modelCheck,
     balanceCheck,
+    /** 点击「求解状态」胶囊的落点（测试与宿主事件可调）。 */
+    activateStatus,
   }
 }

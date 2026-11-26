@@ -36,6 +36,15 @@ import { normalizeNamespacedId } from './namespace.ts'
 export type RibbonButtonSize = 'large' | 'small'
 
 /**
+ * 按钮的**状态色**（可选）。
+ *
+ * 为什么不是让插件把颜色写进 title：标题是纯文本，塞 HTML 会被当字符串；
+ * 而"求解状态"这类按钮需要和状态栏/胶囊同一套颜色语义。外壳只认五个 tone，
+ * 具体色值由主题变量给（深色主题的 ok/warn/error/accent/muted）。
+ */
+export type RibbonTone = 'ok' | 'warn' | 'error' | 'info' | 'muted'
+
+/**
  * 选项卡标题：字符串（注册时快照）或函数（`refresh()` 时重新求值）。
  *
  * 平台自带的七个选项卡用函数——它们是界面文案，切语言要跟着变；
@@ -179,6 +188,12 @@ export interface RibbonCommand {
   readonly size?: RibbonButtonSize
   /** 图标：Inline SVG 字符串（24×24，`currentColor` 描边）。缺省用文字块占位。 */
   readonly icon?: string
+  /**
+   * 状态色（可选，普通按钮）；字符串是注册时快照，**函数**在
+   * `refresh()` 时重新求值（求解状态按钮需要在 solving/done/failed 之间换色）。
+   * 只影响按钮自身（左边 3px 色条 + 图标/文字颜色），不改分组或布局。
+   */
+  readonly tone?: RibbonTone | (() => RibbonTone | undefined)
   /** 快捷键提示（只显示，不绑定；绑定由命令自己处理）。 */
   readonly shortcut?: string
   /**
@@ -511,6 +526,28 @@ function resolveTitle(command: RibbonCommand, id: string, warn: (m: string) => v
     warn(t('bio-ui.ribbon.5', { p0: String(id), p1: String(describeError(error)) }))
   }
   return id
+}
+
+/**
+ * 求值一条命令的状态色（可选）。
+ *
+ * 与标题不同，tone 只影响配色：函数抛错/返回未知值一律按"无状态色"渲染，
+ * 不让一个装饰性字段把按钮变成不可点。未知值不告警（它是插件侧的可选字段，
+ * 不值得刷屏）；样式表只认五个已知值。
+ */
+function resolveTone(
+  command: RibbonCommand,
+  id: string,
+  warn: (m: string) => void,
+): RibbonTone | undefined {
+  const source = command.tone
+  if (source === undefined) return undefined
+  const value: unknown = typeof source === 'function' ? source() : source
+  if (value === 'ok' || value === 'warn' || value === 'error' || value === 'info' || value === 'muted') {
+    return value
+  }
+  warn(t('bio-ui.ribbon.102', { p0: String(id) }))
+  return undefined
 }
 
 /**
@@ -1105,6 +1142,11 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     button.classList.toggle('is-disabled', state.disabled)
     button.setAttribute('aria-disabled', String(state.disabled))
     button.title = state.tooltip
+    // 状态色：写在 dataset 上，CSS 用 `[data-tone=...]` 取主题变量。
+    // 没有 tone 时删掉属性，避免命令从"有状态"退回普通按钮时留着旧颜色。
+    const tone = resolveTone(entry.command, entry.id, warn)
+    if (tone === undefined) delete button.dataset['tone']
+    else button.dataset['tone'] = tone
   }
 
   const handleClick = (entry: CommandEntry): void => {
@@ -2405,6 +2447,30 @@ export const RIBBON_STYLES = `
   color: var(--bio-ribbon-muted);
   font-size: 13px;
   line-height: 1;
+}
+
+/* 状态色按钮：左侧 3px 色条 + 图标/文字同色（只用于"求解状态"这类胶囊）。
+ *
+ * 用 inset box-shadow 而不是 border-left：小按钮高度固定 22px，改边框会改变
+ * 盒模型宽度、让同组按钮位移。tone 由命令在 refresh() 时重新求值。 */
+.bio-shell-ribbon-button[data-tone] {
+  background: color-mix(in srgb, var(--bio-tone) 12%, transparent);
+  box-shadow: inset 3px 0 0 var(--bio-tone);
+  color: var(--bio-tone);
+}
+
+.bio-shell-ribbon-button[data-tone] .bio-shell-ribbon-icon {
+  color: var(--bio-tone);
+}
+
+.bio-shell-ribbon-button[data-tone="ok"] { --bio-tone: var(--bio-ok, #5dd39e); }
+.bio-shell-ribbon-button[data-tone="warn"] { --bio-tone: var(--bio-warn, #ffb454); }
+.bio-shell-ribbon-button[data-tone="error"] { --bio-tone: var(--bio-error, #ff6b6b); }
+.bio-shell-ribbon-button[data-tone="info"] { --bio-tone: var(--bio-accent, #4cc2ff); }
+.bio-shell-ribbon-button[data-tone="muted"] { --bio-tone: var(--bio-muted, #7d8b9a); }
+
+.bio-shell-ribbon-button[data-tone]:hover:not(.is-disabled) {
+  background: color-mix(in srgb, var(--bio-tone) 22%, transparent);
 }
 
 .bio-shell-ribbon-button:hover:not(.is-disabled) {

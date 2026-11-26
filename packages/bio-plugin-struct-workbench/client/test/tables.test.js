@@ -457,7 +457,10 @@ test('底栏面板：五个标签都在，切换标签后渲染对应表格', ()
     memberToElements: sampleMemberToElements(),
   })
   store.connect(source)
+  // 先编辑（按需求结果立即 stale，不再显示旧数字），再成功求解恢复结果；
+  // 这条用例验证的是"结果表标签里有什么"，同时让消息页看到两条事件。
   source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
+  source.emit(STRUCT_EVENTS.resultChanged, { run: sampleRunWithEndForces() })
 
   const document = createStubDocument()
   const container = document.createElement('div')

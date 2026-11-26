@@ -1,0 +1,54 @@
+# P91 求解状态胶囊真机验收
+
+时间：2026-11-26T06:47:31.709Z
+基线：main@862401c
+
+SERVER 已启动：http://127.0.0.1:5152/（struct，数据 /tmp/p91-data）
+SOLVING {"title":"正在求解：等当前请求结束。","text":"求解中… · 共 2 个工况","tone":"info","disabled":true}
+PASS 求解中胶囊 = info（蓝）：info
+PASS 求解中按钮文字写「求解中…」：求解中… · 共 2 个工况
+DONE {"title":"✓ 求解完成 · 247 ms","text":"✓ 求解完成 · 247 ms","tone":"ok","disabled":false}
+PASS 完成后胶囊 = ok（绿）：ok
+PASS 完成标题带 ✓ 与用时：✓ 求解完成 · 247 ms
+PASS 完成标题含实际用时数字：✓ 求解完成 · 247 ms
+PASS 完成后点胶囊打开结果面板
+FAILED {"title":"✕ 求解失败","text":"✕ 求解失败","tone":"error","disabled":false}
+PASS 失败胶囊 = error（红）：error
+PASS 失败标题写「✕ 求解失败」：✕ 求解失败
+PASS 3.2s 后 toast 已消失
+PASS toast 消失后失败胶囊仍在：error
+PASS 点胶囊后结果面板显示服务端原文（不改写）：求解失败（服务端原文）：构件 #7 的截面不存在：请先在「定义 → 截面」补上
+WARNING {"title":"⚠ 1 条警告 · 59 ms","text":"⚠ 1 条警告 · 59 ms","tone":"warn","disabled":false}
+PASS 警告胶囊 = warn（琥珀）：warn
+PASS 警告标题写「⚠ N 条警告」：⚠ 1 条警告 · 59 ms
+PASS 警告胶囊点击后底栏切到「校验问题」：issues
+EDIT /api/struct/members → HTTP 200
+PASS 编辑接口接受了构件 1 的 beta 补丁
+STALE {"title":"结果已过期","text":"结果已过期","tone":"muted","disabled":false}
+PASS 过期胶囊 = muted（灰）：muted
+PASS 过期标题写「结果已过期」：结果已过期
+PASS 过期标题不展示旧耗时：结果已过期
+PASS 控制台 0 error（预期 503 除外）：[]
+PASS 没有预期外的 4xx/5xx：[]
+SUMMARY 20/20 checks passed
+
+PASS 求解中胶囊 = info（蓝）：info
+PASS 求解中按钮文字写「求解中…」：求解中… · 共 2 个工况
+PASS 完成后胶囊 = ok（绿）：ok
+PASS 完成标题带 ✓ 与用时：✓ 求解完成 · 247 ms
+PASS 完成标题含实际用时数字：✓ 求解完成 · 247 ms
+PASS 完成后点胶囊打开结果面板
+PASS 失败胶囊 = error（红）：error
+PASS 失败标题写「✕ 求解失败」：✕ 求解失败
+PASS 3.2s 后 toast 已消失
+PASS toast 消失后失败胶囊仍在：error
+PASS 点胶囊后结果面板显示服务端原文（不改写）：求解失败（服务端原文）：构件 #7 的截面不存在：请先在「定义 → 截面」补上
+PASS 警告胶囊 = warn（琥珀）：warn
+PASS 警告标题写「⚠ N 条警告」：⚠ 1 条警告 · 59 ms
+PASS 警告胶囊点击后底栏切到「校验问题」：issues
+PASS 编辑接口接受了构件 1 的 beta 补丁
+PASS 过期胶囊 = muted（灰）：muted
+PASS 过期标题写「结果已过期」：结果已过期
+PASS 过期标题不展示旧耗时：结果已过期
+PASS 控制台 0 error（预期 503 除外）：[]
+PASS 没有预期外的 4xx/5xx：[]

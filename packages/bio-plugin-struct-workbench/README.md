@@ -208,6 +208,32 @@ JSON 序列化，**判定全部交给编排层**：
   `run()` 会以 `no-solver` 失败，消息列出模型需要的类型与已装求解器。
   编排不该因为没有求解器就整体装不上——只查看模型仍然有价值。
 
+## 客户端呈现：单一求解状态胶囊
+
+客户端（`client/store.js`）维护一份持久状态 `analysisStatus`：
+
+- `phase`：`idle` / `solving` / `done` / `failed` / `stale`；
+- 计时：`startedAt` / `elapsedMs`；工况：`totalCases` / `completedCases`；
+- 计数：`warnings` / `errors`（来自文档校验问题）；`message` 保留服务端失败原文。
+
+迁移只有一条路径：求解开始时 `beginSolve`，成功 `completeSolve`，失败
+`failSolve`；文档事件（编辑）只在**已有结果**时置 `stale`，换文档/切工作区
+回到 `idle`。同一状态重复写入不重复通知。
+
+界面只在功能区「分析」组保留**一个**常驻胶囊（`struct.analysis.status`）：
+
+| 状态 | 颜色 | 标题 | 点击 |
+|---|---|---|---|
+| 求解中 | info/蓝 | `求解中…`（不确定进度） | 禁用 |
+| 完成 | ok/绿 | `✓ 求解完成 · 用时` | 打开结果面板 |
+| 有警告 | warn/琥珀 | `⚠ N 条警告 · 用时` | 打开底栏「校验问题」 |
+| 失败 | error/红 | `✕ 求解失败` | 打开结果面板并定位原文 |
+| 过期 | muted/灰 | `结果已过期` | 提示重新求解 |
+
+底栏状态条、结果面板顶部不再各画一套求解状态；失败原文仍保存在 store 与
+结果面板（`solveError`），供后续模态对话框使用。设计/验收见
+`docs/ui-mockups/real/p91-solve-status.md`。
+
 ## 不含什么
 
 - **没有 UI**（T10）：没有"当前选中构件"、没有结果视图；界面订阅上面两个事件自己画。

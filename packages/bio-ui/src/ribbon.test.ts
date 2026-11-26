@@ -1793,3 +1793,29 @@ test('下拉按钮：没有图标时不留"首字当图标"的回退（否则像
   )
   assert.match(button.textContent ?? '', /恒载 · 工况/)
 })
+
+test('命令 tone：函数在 refresh() 时重新求值，未知值忽略', () => {
+  const harness = createHarness()
+  seedTabs(harness)
+  let tone: 'ok' | 'warn' | 'error' | 'info' | 'muted' | undefined = 'ok'
+  harness.ribbon.registerCommand(
+    command({
+      id: 'plug.status',
+      title: '✓ 完成',
+      tab: 'model',
+      group: '状态',
+      tone: () => tone,
+    }),
+  )
+  const button = commandButton(harness.root, 'plug.status')
+  assert.ok(button !== undefined)
+  assert.equal(button.dataset['tone'], 'ok')
+
+  tone = 'error'
+  harness.ribbon.refresh()
+  assert.equal(button.dataset['tone'], 'error', 'refresh() 必须重新求值函数 tone')
+
+  tone = undefined
+  harness.ribbon.refresh()
+  assert.equal(button.dataset['tone'], undefined, '没有状态色时清掉旧属性')
+})

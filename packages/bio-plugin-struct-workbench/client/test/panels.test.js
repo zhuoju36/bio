@@ -266,7 +266,9 @@ test('底栏表格：四个标签渲染固定 JSON 的数据（构件/结果/校
   })
   const store = createWorkbenchStore()
   store.connect(source)
+  // 编辑后结果按需求立即 stale；再求解恢复结果，同时让消息页看到两条事件。
   source.emit(STRUCT_EVENTS.documentChanged, { invalidated: ['member:1'] })
+  source.emit(STRUCT_EVENTS.resultChanged, { run: sampleRunWithEndForces() })
 
   const container = document.createElement('div')
   const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })

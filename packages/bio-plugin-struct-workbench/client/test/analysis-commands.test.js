@@ -66,13 +66,81 @@ function createStore({
   documentIssues,
 } = {}) {
   const refreshes = { count: 0 }
-  return {
-    state: { document, run, stale, selection, documentIssues },
+  // 分析状态机的**命令层替身**：这里只记录迁移（状态机本身在
+  // analysis-status.test.js 用真实 store 覆盖），让命令测试能断言
+  // "求解开始/成功/失败时有没有写对状态"，而不必挂整个 store。
+  const analysisStatus = {
+    phase: 'idle',
+    startedAt: null,
+    elapsedMs: null,
+    totalCases: null,
+    completedCases: null,
+    warnings: 0,
+    errors: 0,
+    issuesKnown: false,
+    message: null,
+    caseName: null,
+    updatedAt: 0,
+  }
+  const store = {
+    state: { document, run, stale, selection, documentIssues, analysisStatus, solveError: null },
     refreshes,
     refresh() {
       refreshes.count += 1
     },
+    beginSolve(options = {}) {
+      Object.assign(analysisStatus, {
+        phase: 'solving',
+        startedAt: 1,
+        elapsedMs: null,
+        totalCases: options.totalCases ?? null,
+        completedCases: 0,
+        warnings: 0,
+        errors: 0,
+        message: null,
+        caseName: options.caseName ?? null,
+        updatedAt: 1,
+      })
+    },
+    completeSolve(outcome = {}) {
+      Object.assign(analysisStatus, {
+        phase: 'done',
+        elapsedMs: outcome.elapsedMs ?? null,
+        message: null,
+        updatedAt: 2,
+      })
+    },
+    failSolve(message, outcome = {}) {
+      Object.assign(analysisStatus, {
+        phase: 'failed',
+        elapsedMs: outcome.elapsedMs ?? null,
+        message: typeof message === 'string' && message !== '' ? message : null,
+        updatedAt: 2,
+      })
+    },
+    markAnalysisStale(reason) {
+      analysisStatus.phase = 'stale'
+      analysisStatus.message = reason ?? null
+      analysisStatus.updatedAt = 2
+    },
+    resetAnalysisStatus() {
+      analysisStatus.phase = 'idle'
+      analysisStatus.message = null
+      analysisStatus.updatedAt = 2
+    },
+    setSolveError(message) {
+      const next = typeof message === 'string' && message !== '' ? message : null
+      store.state.solveError = next
+      if (next !== null) {
+        analysisStatus.phase = 'failed'
+        analysisStatus.message = next
+      } else if (analysisStatus.phase === 'failed') {
+        analysisStatus.phase = 'idle'
+        analysisStatus.message = null
+      }
+    },
   }
+  return store
 }
 
 function stagedDocument() {
@@ -215,16 +283,18 @@ test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
+test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
   const { api } = createApi()
+  const store = createStore()
   const { commands } = createAnalysisCommands({
     api,
     source: {},
-    store: createStore(),
+    store,
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 6)
+  assert.equal(byId.size, 7)
   const expected = [
+    ['struct.analysis.status', 'solve', 'workbench.group.solve', 9],
     ['struct.analysis.solve', 'solve', 'workbench.group.solve', 10],
     ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
     ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 12],
@@ -241,7 +311,7 @@ test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占�
     assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
   }
-  // 5 条真命令 + 1 个显式占位。
+  // 6 条真命令 + 1 个显式占位。
   assert.equal(byId.get('struct.analysis.settings').run, undefined)
   assert.equal(
     byId.get('struct.analysis.settings').planned,
@@ -249,27 +319,36 @@ test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占�
   )
   assert.equal(typeof byId.get('struct.analysis.solve').run, 'function')
   assert.equal(byId.get('struct.analysis.solve').shortcut, 'F5')
+  // 状态胶囊：求解中禁用，标题/颜色随状态函数求值。
+  const status = byId.get('struct.analysis.status')
+  assert.equal(typeof status.title, 'function')
+  assert.equal(typeof status.tone, 'function')
+  store.state.analysisStatus.phase = 'solving'
+  assert.equal(status.enabled(), false)
+  store.state.analysisStatus.phase = 'done'
+  assert.equal(status.enabled(), true)
+  assert.match(status.title(), /求解完成/)
 })
 
 /* ────────────────────────────── 求解 ────────────────────────────── */
 
-test('求解：调 source.run，状态栏报耗时与提示数（不报哈希），并刷新面板', async () => {
+test('求解：调 source.run，状态机写 done + 耗时，不重复写底栏小字', async () => {
   const { api, notifications, statuses } = createApi()
-  // 快照里有 2 条提示 → 状态栏紧跟提示数（与工作台状态栏同一口径）。
   const store = createStore({ documentIssues: [{}, {}] })
   const calls = []
   const source = {
     run() {
       calls.push('run')
-      // 返回值里仍带 inputHash：状态栏**不得**把它显示出来。
       return { elapsedMs: 123, inputHash: 'abcd1234' }
     },
   }
   const controller = createAnalysisCommands({ api, source, store })
   assert.equal(await controller.solve(), true)
   assert.deepEqual(calls, ['run'])
-  assert.equal(statuses.at(-1), '求解 123 ms · ⚠ 2 个提示')
-  assert.doesNotMatch(statuses.at(-1), /输入哈希/)
+  assert.equal(store.state.analysisStatus.phase, 'done')
+  assert.equal(store.state.analysisStatus.elapsedMs, 123)
+  // 按 CTO 收窄：求解结果只在功能区胶囊呈现，不再写底栏状态小字。
+  assert.deepEqual(statuses, [])
   assert.equal(store.refreshes.count, 1)
   assert.deepEqual(notifications, [])
 })
@@ -288,19 +367,24 @@ test('求解：没有 run 时回退 source.solve', async () => {
   assert.deepEqual(calls, ['solve'])
 })
 
-test('求解失败：通知里是**服务端原文**，不改写', async () => {
+test('求解失败：状态机保留**服务端原文**，不额外弹 toast', async () => {
   const { api, notifications, statuses } = createApi()
   const source = {
     run() {
       throw new Error('构件 #7 的截面不存在：请先在「定义 → 截面」补上')
     },
   }
-  const controller = createAnalysisCommands({ api, source, store: createStore() })
+  const store = createStore()
+  const controller = createAnalysisCommands({ api, source, store })
   assert.equal(await controller.solve(), false)
-  assert.deepEqual(notifications, [
-    { message: '构件 #7 的截面不存在：请先在「定义 → 截面」补上', kind: 'error' },
-  ])
-  assert.equal(statuses.at(-1), '求解失败：构件 #7 的截面不存在：请先在「定义 → 截面」补上')
+  assert.deepEqual(notifications, [], '失败原文由胶囊/结果面板承载，不再弹会被盖掉的 toast')
+  assert.equal(store.state.analysisStatus.phase, 'failed')
+  assert.equal(
+    store.state.analysisStatus.message,
+    '构件 #7 的截面不存在：请先在「定义 → 截面」补上',
+  )
+  assert.equal(store.state.solveError, '构件 #7 的截面不存在：请先在「定义 → 截面」补上')
+  assert.deepEqual(statuses, [])
 })
 
 test('求解：数据源没有入口时明说缺哪个方法', async () => {
@@ -355,7 +439,7 @@ test('逐阶段：文档没有施工阶段时不发请求', async () => {
   assert.deepEqual(statuses, [])
 })
 
-test('逐阶段：有阶段时调 runStaged，状态栏带阶段数与提示数（不报哈希）', async () => {
+test('逐阶段：有阶段时调 runStaged，状态机写 done + 耗时', async () => {
   const { api, statuses } = createApi()
   let calls = 0
   const source = {
@@ -364,15 +448,13 @@ test('逐阶段：有阶段时调 runStaged，状态栏带阶段数与提示数�
       return { stages: [{}, {}], elapsedMs: 42, inputHash: 'stg-hash' }
     },
   }
-  const controller = createAnalysisCommands({
-    api,
-    source,
-    store: createStore({ document: stagedDocument(), documentIssues: [{}] }),
-  })
+  const store = createStore({ document: stagedDocument(), documentIssues: [{}] })
+  const controller = createAnalysisCommands({ api, source, store })
   assert.equal(await controller.solveStaged(), true)
   assert.equal(calls, 1)
-  assert.match(statuses.at(-1), /^逐阶段求解 42 ms · 2 个阶段 · ⚠ 1 个提示$/)
-  assert.doesNotMatch(statuses.at(-1), /输入哈希/)
+  assert.equal(store.state.analysisStatus.phase, 'done')
+  assert.equal(store.state.analysisStatus.elapsedMs, 42)
+  assert.deepEqual(statuses, [])
 })
 
 test('逐阶段：宿主没有入口时明说缺哪个方法', async () => {
@@ -540,7 +622,7 @@ test('平衡校核：结果区没有分区时明确报缺什么，而不是假�
 
 /* ────────────────── P3：运行选中工况（只跑选中 + 前置） ────────────────── */
 
-test('运行选中工况：source.run 收到 { caseName }，状态栏写明工况名', async () => {
+test('运行选中工况：source.run 收到 { caseName }，状态机记录工况名', async () => {
   const { api, statuses } = createApi()
   const calls = []
   const source = {
@@ -555,10 +637,12 @@ test('运行选中工况：source.run 收到 { caseName }，状态栏写明工�
       { name: '风载', type: 'linear-static', spec: { type: 'linear-static' }, loads: [] },
     ],
   })
-  const controller = createAnalysisCommands({ api, source, store: createStore({ document }) })
+  const store = createStore({ document })
+  const controller = createAnalysisCommands({ api, source, store })
   assert.equal(await controller.solveCase('风载'), true)
   assert.deepEqual(calls, [{ caseName: '风载' }])
-  assert.match(statuses[0], /正在求解工况「风载」/)
+  assert.equal(store.state.analysisStatus.caseName, '风载')
+  assert.deepEqual(statuses, [])
 })
 
 test('运行选中工况：工况不在文档里 / 没选中时不发请求，并说明怎么选', async () => {
