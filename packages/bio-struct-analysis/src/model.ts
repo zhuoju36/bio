@@ -214,6 +214,11 @@ export interface Restraint {
    * 约束值）；`0` 表示"该分量没有指定沉降"，是否固定由 `fixed` 位决定。
    * 与 `fixed` 位重叠时指定位移覆盖 0（内核 `setConstraint` 覆盖旧值）。
    *
+   * ⚠️ 模型级沉降是**所有工况共用**的基线。若某条工况的
+   * {@link PrescribedDisplacement} 在同一结点同一自由度给了非零值，适配层在
+   * 模型级约束之后写 `setConstraint`，**工况值覆盖**模型级值（不是相加）；
+   * 工况值给 0 表示"该分量未指定"，不覆盖模型级沉降。
+   *
    * 所有分量必须有限：`NaN` / `Infinity` 会让整张位移向量变成 NaN。
    */
   readonly settlement?: readonly number[]

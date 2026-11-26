@@ -1314,6 +1314,10 @@ export interface Support {
    * 派生原样转写进 IR 的 `Restraint.settlement`，适配层再原样交给内核
    * `setConstraint`（内核按结点旋转把局部分量转成全局）——任何一层擅自翻转
    * 符号，反力都会变成反号。
+   *
+   * ⚠️ 这是**模型级**基线：所有工况共用。要按工况指定位移，请用荷载样式里的
+   * {@link DisplacementLoad}（派生进 `LoadCase.prescribedDisplacements`）；
+   * 同一结点同一自由度同时存在时，**工况值覆盖**模型级沉降（不是相加）。
    */
   readonly settlement?: SixDof
   /**
