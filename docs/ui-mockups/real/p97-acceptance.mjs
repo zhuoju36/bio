@@ -27,7 +27,7 @@
  * 证据：p97-verify-log.txt
  */
 import { createServer } from 'node:http'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, dirname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 

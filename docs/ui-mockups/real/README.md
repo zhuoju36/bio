@@ -11,7 +11,8 @@
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
 >   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
->   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`；
+>   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`、
+  `p97-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -39,6 +40,18 @@
 AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
 设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
 0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+
+`p97-*.png` + `p97-acceptance.mjs` + `p97-verify-log.txt`
+—— 设计系统 **P1a（`bio-ui` 组件原语 + UI-kit 预览页）** 的验收（分支
+`feat-design-p1a`，基线 `main@8c8cb11`，端口 5197，1440×900）：13 个纯 DOM
+原语（Button/IconButton/Field/TextInput/Select/Checkbox/Switch/Card/Section/
+StatusChip/FormRow/Toolbar/Spacer）在独立静态页里摆出 normal/disabled/loading/
+error/invalid/selected 全部状态，经 `/vendor/bio-ui/index.js` 使用构建产物，
+token 由 `tokensCss()` 注入（页面无裸色/内联样式）。真机 **46 / 46**：token 值、
+disabled/loading 不回调、password reveal、校验态切换、Select/Checkbox/Switch、
+Card/Toolbar/组合示例、Tab 焦点环，控制台 0 error、0 个 4xx/5xx。4 张图分别是
+按钮、字段、卡片/状态、通栏深色组合。明细见
+[`docs/design-system-p1a.md`](../../design-system-p1a.md)。
 
 `p95-settings-*.png` + `p95-settings-visual.md`
 —— 设置对话框视觉改版的验收（分支 `feat-settings-visual`，基线 `main@30b0e46`，

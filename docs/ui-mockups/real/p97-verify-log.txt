@@ -5,10 +5,10 @@ PASS token 注入：--bio-accent · #4cc2ff
 PASS token 注入：--bio-control-md · 30px
 PASS 交互日志：初始 1 条（页面就绪） · 1
 PASS 键盘焦点：Tab 可到达 focus 目标
-PASS 截图：p97-01 buttons · 114249 B
+PASS 截图：p97-01 buttons · 114229 B
 PASS 键盘焦点：focus 目标是当前元素 · kit-focus-target
 PASS focus-visible：焦点环来自 token · rgba(76, 194, 255, 0.35) 0px 0px 0px 2px
-PASS 截图：p97-02 fields · 124947 B
+PASS 截图：p97-02 fields · 124962 B
 PASS 截图：p97-03 cards/chips · 116511 B
 PASS 截图：p97-04 dark composed · 91574 B
 PASS Button：点击触发回调
