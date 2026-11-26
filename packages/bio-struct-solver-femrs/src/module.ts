@@ -178,6 +178,33 @@ export interface FemrsModalResult {
   readonly autoConstrained?: Uint32Array
 }
 
+/**
+ * 一个实体应力点（内核 `solidStresses(disp)` 的 JS 对象）。
+ *
+ * `sigma = [σxx, σyy, σzz, τxy, τyz, τzx]`（Pa，拉为正），与材料矩阵的工程应变
+ * 顺序一一对应；`xi/eta/zeta` 是参数坐标。
+ */
+export interface FemrsSolidStressPoint {
+  readonly xi: number
+  readonly eta: number
+  readonly zeta: number
+  readonly sigma: readonly number[]
+  readonly vonMises: number
+}
+
+/**
+ * 一个实体单元的应力恢复结果（P5.1；内核 `Model::solid_stresses`）。
+ *
+ * - `points`：hex8 为 8 个 2×2×2 Gauss 点，tet4 为 1 个常应变点；
+ * - `centroid`：参数原点 `(0,0,0)` 处的代表值（tet4 与积分点相同）。
+ */
+export interface FemrsSolidStress {
+  readonly element: number
+  readonly kind: 'hex8' | 'tet4'
+  readonly points: readonly FemrsSolidStressPoint[]
+  readonly centroid: FemrsSolidStressPoint
+}
+
 /** 线性特征值屈曲结果（`solveBuckling`；对应内核 `solve_buckling_js`）。 */
 export interface FemrsBucklingResult {
   /** 屈曲因子（升序，只含正值）：临界荷载 = 因子 × 参考工况荷载。 */
@@ -670,6 +697,49 @@ export interface FemrsModel {
     pressure?: number | null,
   ): void
   /**
+   * 添加**六面体实体单元 `hex8`**（8 结点三线性，2×2×2 Gauss；P5.1）。
+   *
+   * 参数：`id, nodes[8], e, nu, density`（密度必填 f64，`0` = 无质量）。
+   * 结点顺序 = 内核 `HEX_SIGNS`：底面 1-2-3-4 自外法向看逆时针，顶面 5-6-7-8
+   * 与底面同名结点沿厚度方向一一对应（见契约包 `HEX8_ELEMENT_TYPE`）。
+   *
+   * 能力边界（与 `addHex8` 的内核实现一致）：
+   *  - 分析：`solveStatic` / `solveStaticWithGravity` / `solveModal`；
+   *    非线性 / 弧长 / 屈曲 / P-Δ / 时程 / 施工阶段 → `NOT_IMPLEMENTED`；
+   *  - 每结点 3 个平动自由度；6 自由度模型里纯实体结点的 `rx/ry/rz`
+   *    由内核零刚度自动约束（`solveStatic().autoConstrained`）；
+   *  - 无分布荷载 / 面压力 / 温度 / 初应变入口（P5.2）；
+   *  - 应力恢复走 {@link solidStresses}。
+   *
+   * **可选**：早于 P5.1 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addHex8(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    density: number,
+  ): void
+  /**
+   * 添加**四面体实体单元 `tet4`**（4 结点常应变，1 点积分；P5.1）。
+   *
+   * 参数：`id, nodes[4], e, nu, density`。结点顺序 = 内核 `Tet4`：
+   * 基面 1-2-3 自顶点 4 看逆时针（基面外法向背离顶点 4），顶点 4 与基面构成
+   * 右手四面体（体积为正）。
+   *
+   * 能力边界与 {@link addHex8} 相同（线性静力 / 模态 / 自重 / 应力恢复；
+   * 其余路径 NOT_IMPLEMENTED）。
+   *
+   * **可选**：早于 P5.1 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addTet4(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    density: number,
+  ): void
+  /**
    * 添加 **P4.1 纯板单元 `Plate4`**（4 节点，每节点 6 自由度）。
    *
    * 参数与 {@link addShell4} **逐位一致**（`id, nodes, e, nu, thickness,
@@ -869,6 +939,20 @@ export interface FemrsModel {
    */
   addSpring(node: number, comp: number, k: number): void
   addLoad(node: number, comp: number, value: number): void
+  /**
+   * **恢复所有实体单元（hex8 / tet4）的应力**（P5.1）。
+   *
+   * `disp` 是线性静力结果的 `displacements`（长度 = 模型总自由度数）；
+   * 返回顺序 = `Model::elements` 顺序、只含实体单元。每个条目给积分点与
+   * 参数原点的 `[σxx,σyy,σzz,τxy,τyz,τzx]`（Pa，拉为正）与 von Mises。
+   *
+   * 退化 Jacobian（零体积 / 结点顺序写反）→ `DEGENERATE_ELEMENT`，点名单元；
+   * 位移长度不符 → `DIMENSION_MISMATCH`。
+   *
+   * **可选**：早于 P5.1 的产物没有该导出；模型含实体单元而产物缺它时，
+   * 适配层显式提示升级，不会静默不返回应力。
+   */
+  solidStresses?(disp: Float64Array | number[]): readonly FemrsSolidStress[]
   solveStatic(): FemrsStaticResult
   solveStaticWithGravity(gravity: number): FemrsStaticResult
   /**
