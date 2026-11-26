@@ -404,8 +404,8 @@ export const workbenchMessages = {
     'workbench.tree.stage-banner': '当前阶段：阶段 {index} · {name}',
     'workbench.tree.stage-banner-detail': '（{active} / {total} 构件）',
     'workbench.tree.show-all-stages': '显示全部',
-    'workbench.tree.no-groups': '文档里没有分组（楼层/跨由特化插件解释，树不再按楼层分）。',
-    'workbench.tree.extra-groups': '文档里另有 {count} 个分组（{kinds}），成员归属由特化插件在查询时算，树只列实体本身。',
+    'workbench.tree.no-groups': '文档里没有分组。',
+    'workbench.tree.extra-groups': '文档里另有 {count} 个分组（{kinds}）。通用树只列容器本身；成员归属与种类语义由声明该种类的特化解释。',
     'workbench.tree.stage-problem': '当前阶段 #{id} 不在当前文档中，已显示全部构件。',
     // ── 截面 / 材料（只读定义组） ────────────────────────────────────
     'workbench.tree.sections': '截面',
@@ -424,11 +424,9 @@ export const workbenchMessages = {
     'workbench.tree.unused-material-notice': '该材料没有被任何构件引用',
     'workbench.tree.open-definition-failed': '定义对话框打不开：{message}',
 
-    // ── 模型树：分组种类 / 支座预设（属性面板与树共用） ──────────────
-    'workbench.group.storey': '楼层',
-    'workbench.group.span': '跨',
-    'workbench.group.panel': '节间',
-    'workbench.group.array': '阵列',
+    // ── 模型树：支座预设（属性面板与树共用） ─────────────────────────
+    // 分组种类不在这里登记：通用层不认识具体种类（楼层/跨/节间/阵列等由特化声明），
+    // 属性面板原样显示 `kind`，需要本地化名称时由声明该种类的特化自己提供。
     'workbench.support.fixed': '固接',
     'workbench.support.pinned': '铰接',
     'workbench.support.roller': '滚动',
@@ -639,7 +637,6 @@ export const workbenchMessages = {
     'workbench.node-links': '关联连接',
     'workbench.order': '排序 order',
     'workbench.elevation': '标高',
-    'workbench.storey-height': '层高',
     'workbench.common-section': '共同截面',
     'workbench.common-material': '共同材料',
     'workbench.not-in-document': '（不在文档中）',
@@ -2050,8 +2047,8 @@ export const workbenchMessages = {
     'workbench.tree.stage-banner': 'Current stage: stage {index} · {name}', // needs-review
     'workbench.tree.stage-banner-detail': ' ({active} / {total} members)', // needs-review
     'workbench.tree.show-all-stages': 'Show all', // needs-review
-    'workbench.tree.no-groups': 'No groups in the document (storeys/spans are interpreted by specialisation plugins; the tree no longer splits by storey).', // needs-review
-    'workbench.tree.extra-groups': 'The document has {count} other groups ({kinds}); membership is computed by specialisation plugins at query time, the tree only lists entities.', // needs-review
+    'workbench.tree.no-groups': 'No groups in the document.', // needs-review
+    'workbench.tree.extra-groups': 'The document has {count} other groups ({kinds}). The generic tree lists only the containers; membership and kind semantics belong to the specialisation that declares them.', // needs-review
     'workbench.tree.stage-problem': 'Current stage #{id} is not in the current document; showing all members.', // needs-review
     'workbench.tree.sections': 'Sections', // needs-review
     'workbench.tree.materials': 'Materials', // needs-review
@@ -2069,10 +2066,6 @@ export const workbenchMessages = {
     'workbench.tree.unused-material-notice': 'This material is not referenced by any member', // needs-review
     'workbench.tree.open-definition-failed': 'Cannot open the definition dialog: {message}', // needs-review
 
-    'workbench.group.storey': 'Storey', // needs-review
-    'workbench.group.span': 'Span', // needs-review
-    'workbench.group.panel': 'Panel', // needs-review
-    'workbench.group.array': 'Array', // needs-review
     'workbench.support.fixed': 'Fixed', // needs-review
     'workbench.support.pinned': 'Pinned', // needs-review
     'workbench.support.roller': 'Roller', // needs-review
@@ -2278,7 +2271,6 @@ export const workbenchMessages = {
     'workbench.node-links': 'Connected links', // needs-review
     'workbench.order': 'Sort order', // needs-review
     'workbench.elevation': 'Elevation', // needs-review
-    'workbench.storey-height': 'Storey height', // needs-review
     'workbench.common-section': 'Common section', // needs-review
     'workbench.common-material': 'Common material', // needs-review
     'workbench.not-in-document': ' (not in document)', // needs-review

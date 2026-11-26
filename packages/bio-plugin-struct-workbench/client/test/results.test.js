@@ -224,7 +224,7 @@ test('结果：verdict=fail 高亮为 is-fail，作用/抗力/目标/工况都�
   assert.match(text, /不通过：1 项判据不满足/)
   assert.match(text, /作用 3\.2e-3 rad/)
   assert.match(text, /抗力 1\.82e-3 rad/)
-  assert.match(text, /目标：2层 #30/)
+  assert.match(text, /目标：北区 #30/)
   assert.match(text, /工况：风载/)
   assert.match(text, /规范：GB 50011-2010（2016 修订版）/)
 })

@@ -3112,23 +3112,25 @@ export interface DocumentLoadCombination {
 
 
 /**
- * 通用分组。
+ * 通用分组：**不透明容器**。
  *
- * 核心不定义"楼层"：只定义分组，`kind` 与 `attributes` 的解释权归特化插件
- * （ADR-0017 §三）。这样新增桥梁的"跨"、塔架的"节间"不需要动通用文档结构。
+ * 核心不定义任何具体种类的语义：`kind` 与 `attributes` 的含义、成员如何归属，
+ * 全部由**声明该种类的特化**解释（ADR-0017 §三、ADR-0033）。新增一种组织轴
+ * 不需要动通用文档结构。
  *
- * **成员归属不存**，由特化在查询时用 `GroupKindSpec.resolve()` 算：
- * 楼层归属是几何派生的，存下来在几何一改之后就过期了。
+ * 成员归属**不存**在文档里，由特化在查询时用 `GroupKindSpec.resolve()` 算；
+ * 这样归属不会在几何/属性改动后过期。通用编组（用户显式选择集）是另一套
+ * 语义（见 ADR-0033），不与这里的特化分组混用。
  */
 export interface Group {
   /** 分组编号，同一类实体中唯一，删除不复用。 */
   readonly id: number
-  /** 分组种类标识，如 `storey`、`span`、`panel`、`array`。 */
+  /** 分组种类标识：由提供它的特化声明、跨特化全局唯一；核心不解释其语义。 */
   readonly kind: string
   readonly name: string
-  /** 父分组 id（层级：阵列 → 支架）。 */
+  /** 父分组 id（层级由特化定义）。 */
   readonly parentId?: number
-  /** 排序值（楼层按标高、跨按里程）。 */
+  /** 排序值：排序口径由特化定义。 */
   readonly order?: number
   /** 特化自己的属性；核心只负责存与显示。 */
   readonly attributes: Readonly<Record<string, JsonValue>>

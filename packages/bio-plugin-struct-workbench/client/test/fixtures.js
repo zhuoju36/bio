@@ -100,9 +100,10 @@ export function sampleDocument(overrides = {}) {
     sections: [SECTION_RECT, SECTION_LIBRARY],
     materials: [MATERIAL_C30],
     groups: [
-      // 刻意把 2 层写在前面：排序错误的实现会让它排到 1 层之前。
-      { id: 30, kind: 'storey', name: '2层', order: 2, attributes: { elevation: 4, height: 3.6 } },
-      { id: 31, kind: 'storey', name: '1层', order: 1, attributes: { elevation: 0, height: 4 } },
+      // 通用分组的夹具：`kind` 与 `attributes` 由声明它的特化解释，通用层只当容器。
+      // 刻意把 order=2 写在前面：排序错误的实现会让它排到 order=1 之前。
+      { id: 30, kind: 'zone', name: '北区', order: 2, attributes: { note: 'B' } },
+      { id: 31, kind: 'zone', name: '南区', order: 1, attributes: {} },
     ],
     supports: [],
     patterns: [
