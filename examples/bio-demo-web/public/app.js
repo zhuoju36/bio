@@ -12,6 +12,19 @@
  * 这是 ADR-0015 的落地：**换 profile 换掉的不只是接口，还有界面**。
  */
 import {
+  Button,
+  Card,
+  Checkbox,
+  Field,
+  FormRow,
+  IconButton,
+  Section,
+  Select,
+  Spacer,
+  StatusChip,
+  Switch,
+  TextInput,
+  Toolbar,
   createShell,
   createClientToolRegistry,
   injectStylesOnce,
@@ -66,6 +79,27 @@ const api = {
   // 不能 import bio-ui；注入器因此经由 facade 暴露，插件只管传稳定 id + CSS，
   // 由 bio-ui 保证同一文档只插一次、卸载语义一致。
   injectStylesOnce: (id, css, options) => injectStylesOnce(id, css, options),
+  // 设计系统原语（P1a）经 facade 下发：客户端插件是服务端原样下发的浏览器模块，
+  // 不能 import `/vendor/bio-ui`，`api.ui` 因此是它们使用原语的**唯一**通道。
+  // 没有这个字段的旧宿主里，工作台面板退回自己的 DOM（见 properties.js）。
+  //
+  // 为什么用同一个对象而不是逐个转发：原语集合就是 `UiPrimitives`（13 个），
+  // 插件按名取用；新增原语时这里自动跟随，不会出现"宿主转发了、插件没跟上"。
+  ui: {
+    Button,
+    IconButton,
+    Field,
+    TextInput,
+    Select,
+    Checkbox,
+    Switch,
+    Card,
+    Section,
+    StatusChip,
+    FormRow,
+    Toolbar,
+    Spacer,
+  },
   registerPanel: (panel) => shell.registerPanel(panel),
   registerRegionContribution: (contribution) => shell.registerRegionContribution(contribution),
   registerSettingsSection: (section) => shell.registerSettingsSection(section),
