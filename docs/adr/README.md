@@ -35,4 +35,4 @@
 | [0026](0026-table-waveform-and-ground-motion.md) | 表格波形与地面运动输入（`-M·a_g` 一致激励） | 已接受 | 2026-11-25 |
 | [0027](0027-node-local-axes.md) | 结点局部坐标轴（斜向支座约束方向；v1 只支持线性静力） | 已接受 | 2026-11-25 |
 | [0028](0028-member-dimension-terminology.md) | 构件按维度统一命名——框架 / 面 / 体块（实施延后） | 提议（暂缓实施） | 2026-11-25 |
-| [0029](0029-plate-membrane-elements.md) | 纯板（plate）与纯膜（membrane）单元——行为子集 + 零刚度自由度自动约束 | 提议（P4 审计结论，待 CTO 裁决） | 2026-11-26 |
+| [0029](0029-plate-membrane-elements.md) | 纯板（plate）与纯膜（membrane）单元——行为子集 + 轴对齐面零刚度自动约束 | 提议（P4 审计结论，待 CTO 裁决） | 2026-11-26 |
