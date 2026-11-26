@@ -1,6 +1,6 @@
 # 术语迁移可执行清单
 
-> **状态**：**P1 已完成（2026-11-26）**；P2–P6 待启动。对应 [ADR-0028](adr/0028-member-dimension-terminology.md)（状态：**实施中（P1 已完成）**）。
+> **状态**：**P1 已完成（2026-11-26）**；**P3 已完成（2026-11-26，脚本/夹具/响应字段契约迁移）**；P2 进行中（独立分支）；P4–P6 待启动。对应 [ADR-0028](adr/0028-member-dimension-terminology.md)（状态：**实施中（P1 已完成）**）。
 >
 > **2026-11-26 用户裁决**：立即实施 P1，并修正了 ADR 旧方案中的若干分叉（见 ADR-0028「P1 实施修正」）：不新增 `frame.behavior`、不回填角色、`brace/truss` 自动迁移为 `frame` + 两端 `ry`+`rz` 释放、`surface.behavior` 增加 `none`、删除模型级 `segmentsPerMember`（构件细分将来是构件级设置）。**P2 起仍需用户重新裁决后再启动。**
 >
@@ -186,7 +186,7 @@ node scripts/check-term-dimension-wording.mjs
 
 ---
 
-## 4. P3 —— 演示 / 测试夹具的断言与验收脚本（待启动）
+## 4. P3 —— 演示 / 测试夹具的断言与验收脚本（**已完成 2026-11-26**）
 
 > **注意**：`MemberKind` 是编译期联合类型，P1 必须先把**构造文档的 kind 字面量**机械替换掉，否则 P1 自己就编译/校验不过（见 ADR-0028 §八 P1"编译期现实"）。因此 P3 剩下的是**断言、统计口径、验收脚本与演示文案**，不是"所有夹具都在 P3 才动"。
 
@@ -213,6 +213,13 @@ node scripts/check-term-dimension-wording.mjs
 git grep -n -E "'(beam|column|brace|wall|slab|foundation|truss)'" -- packages examples
 # 期望：0 行（或仅 migrate-document.ts 的映射表 + 专门的白名单测试）
 ```
+
+> **P3 实际交付**：见 [`docs/ui-mockups/real/P3-terms-migration.md`](ui-mockups/real/P3-terms-migration.md)。
+> 迁移 9 个验收脚本（p48/p49/p50 v5 + frame/surface、p70-table-bench、p77 v5、
+> p75/p78/p79/p80 去分组文案依赖）；演示夹具只改名称/描述；`/api/draft/extract`
+> 响应 `beams/columns→frames` 为破坏性变更。验收：p75 32/32、p77 46/46、p78 24/24、
+> p79 48/48、p80 33/33、p81 60/60；p48/p49/p50 迁移段通过、后续步骤撞旧 UI。
+> 历史脚本（p36–p67 等）标为存档，P2 后待重截清单在同文件 §6。
 
 **人工检查**
 
