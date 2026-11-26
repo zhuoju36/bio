@@ -1,0 +1,64 @@
+P88 真机验收日志（2026-11-26T04:41:40.282Z）
+
+PASS AI 设置热更新成功：HTTP 200
+PASS AI 使用假模型：fake-model
+PASS /api/tools = 200：HTTP 200
+PASS /api/tools 响应 cache-control: no-store：no-store
+PASS /api/tools 含 6 个 struct 只读工具：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged
+PASS /api/tools 不混入 cad.*（客户端/无头图纸都不在网关）：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged
+PASS struct.get_document 来源/归属正确：server/struct
+PASS struct.get_document 影响面 = read：read
+PASS struct.run 来源/归属正确：server/struct
+PASS struct.run 影响面 = read：read
+PASS struct.check 来源/归属正确：server/struct
+PASS struct.check 影响面 = read：read
+PASS struct.query_result 来源/归属正确：server/struct
+PASS struct.query_result 影响面 = read：read
+PASS struct.capacity 来源/归属正确：server/struct
+PASS struct.capacity 影响面 = read：read
+PASS struct.run_staged 来源/归属正确：server/struct
+PASS struct.run_staged 影响面 = read：read
+PASS 未打开文档时 get_document 返回结构化失败（200 + {ok:false}）：{"code":"tool-failed","message":"还没有打开文档：请先调用 open(document) 打开一份 ProjectDocument，再执行检查 / 编辑 / 求解。"}
+PASS 未知工具 = 404 tool-unknown：HTTP 404
+PASS 客户端工具不能经网关调用（404 未登记 / 403 tool-client-only）：HTTP 404 tool-unknown
+PASS 参数不是对象 = 400 tool-arguments-invalid：HTTP 400
+PASS 门式刚架文档已打开：4 构件
+PASS AI 面板工具 = 15 CAD + 6 struct：21 个
+PASS 15 个 CAD 客户端工具都在列表里
+PASS 6 个结构服务端工具都在列表里
+PASS 工具来源数量：客户端 15 · 服务端 6：可调用工具（客户端 15 · 服务端 6）
+PASS __draftTools 兼容层仍为 15 个 CAD 工具
+PASS AI 通过 get_document 看到门式刚架构件清单：struct.get_document → 已读取「门式刚架」：4 个构件（C1、B1、B2、C2），2 个工况，1 个组合。
+PASS 回复里带真实构件名（C1/B1…）：struct.get_document → 已读取「门式刚架」：4 个构件（C1、B1、B2、C2），2 个工况，1 个组合。
+PASS struct.run 标为只读、未修改模型：struct.run
+→ 已求解 3 个工况/组合（求解器 femrs，耗时 216 ms，inputHash a54cc427）。 恒载：位移 平动 0.001074 m（分量 14）、转动 0.0003871 rad（分量 22）；反力 平动 3.000e+4 N（分量 2）、转动 1.171e+4 N·m（分量 4）；弹簧 无参与受力的自由度（全部为 0）；质量 5900 kg（15 个自由度有质量）；内力（按绝对值取最大、符号保留）轴力 -3.000e+4 N（分量 6，单元 1）、剪力 y 8951 N（分量 1，单元 1）、剪力 z 3.000e+4 N（分量 2，单元 2）、扭矩 0.000 N·m（分量 3，单元 1）、弯矩 y -6.590e+4 N·m（分量 10，单元 2）、弯矩 z 2.410e+4 N·m（分量 11，单元 1） 风载：位移 平动 0.001648 m（分量 6）、转动 0.0001773 rad（分量 10）；反力 平动 1.506e+4 N（分量 0）、转动 3.295e+4 N·m（分量 4）；弹簧 无参与受力的自由度（全部为 0）；质量 5900 kg（15 个自由度有质量）；内力（按绝对值取最大、符号保留）轴力 -1.494e+4 N（分量 6，单元 2）、剪力 y -1.506e+4 N（分量 1，单元 1）、剪力 z -9063 N（分量 2，单元 3）、扭矩 0.000 N·m（分量 3，单元 1）、弯矩 y 2.728e+4 N·m（分量 4，单元 2）、弯矩 z -3.295e+4 N·m（分量 5，单元 1） 基本组合：位移 平动 0.002314 m（分量 6）、转动 0.0007127 rad（分量 10）；反力 平动 4.869e+4 N（分量 26）、转动 5.978e+4 N·m（分量 28）；弹簧 无参与受力的自由度（全部为 0）；质量 5900 kg（15 个自由度有质量）；内力（按绝对值取最大、符号保留）轴力 -4.869e+4 N（分量 6，单元 4）、剪力 y -3.166e+4 N（分量 1，单元 4）、剪力 z -4.869e+4 N（分量 2，单元 3）、扭矩 0.000 N·m（分量 3，单元 1）、弯矩 y -7.921e+4 N·m（分量 10，单元 2）、弯矩 z -6.686e+4 N·m（分量 11，单元 4）
+只读，未修改模型
+PASS struct.check 调用完成：struct.check
+→ 未配置规范验算：当前 profile 没有登记任何验算规格（0 条），因此不能得出"通过"结论。请装配规范插件（如 @zhuoju36/bio-plugin-norm-cn）后重试。
+只读，未修改模型
+PASS struct.query_result 经网关调用成功：""
+PASS 求解后 query_result 给出可用结果：true
+PASS 切换到 cad-only 成功：HTTP 200
+PASS cad-only 下 /api/tools 为空（不含 struct 工具）：[]
+PASS cad-only 下调用 struct.run 被拒（404/403）：HTTP 404
+PASS cad-only：AI 面板只剩 15 个 CAD 工具：15 个
+PASS cad-only：结构工具全部消失
+PASS cad-only：来源数量 = 客户端 15 · 服务端 0：可调用工具（客户端 15 · 服务端 0）
+PASS 切回 struct 成功：HTTP 200
+PASS 切回 struct：结构工具恢复：21 个
+PASS 控制台 0 error（503 除外）
+PASS 无意外 HTTP 4xx/5xx（503 除外）
+PASS 模型每轮都收到合并后的 function 表：6 轮
+PASS 模型侧 function 表同时包含客户端与服务端工具：21 个
+
+合计：46/46 PASS，0 FAIL
+
+服务端日志：
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p88-workspace；配置 /tmp/p88-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5156
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-cad, bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 99 ms（cpu 53 ms）
+  [bio-demo] profile 切换：struct → cad-only（65 ms）
+  [bio-demo] profile 切换：cad-only → struct（86 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 12 ms（cpu 6 ms）

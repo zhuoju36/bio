@@ -35,7 +35,14 @@ import type {
 
 import type { ProfileCapabilities } from './profile-switch.ts'
 
-/** 命名空间 → 提供它的 profile 能力。没有登记的命名空间视为"当前装配内即可用"。 */
+/**
+ * 命名空间 → 提供它的 profile 能力。
+ *
+ * **只有登记过的命名空间才经网关暴露**：`cad.*` 既有一组浏览器工具（用户眼前的图），
+ * 又有一组无头图纸服务端工具（`cad.create_drawing` 等）。AI 侧只合并前者；
+ * 后者属于"编辑/无头图纸"下一步，本阶段不列进 `/api/tools`，也不允许经网关调用。
+ * 将来接 CAD 无头工具时在这里登记能力，而不是放开"未知命名空间一律可用"。
+ */
 const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> = {
   struct: 'structAnalysis',
 }
@@ -74,7 +81,7 @@ export function toolAvailableInProfile(
 ): boolean {
   if (tool.execution !== 'server') return false
   const capability = NAMESPACE_CAPABILITY[toolNamespace(tool.name)]
-  if (capability === undefined) return true
+  if (capability === undefined) return false
   return capabilities[capability] === true
 }
 
@@ -170,12 +177,24 @@ export function resolveToolCall(
       field: 'name',
     }
   }
+  const namespace = toolNamespace(toolName)
+  if (NAMESPACE_CAPABILITY[namespace] === undefined) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-namespace-not-exposed',
+      message:
+        `工具 ${toolName} 的命名空间 ${namespace} 不经工具网关暴露：` +
+        '客户端工具由浏览器注册表执行；无头图纸等编辑类工具尚未接入 AI。',
+      field: 'name',
+    }
+  }
   if (!toolAvailableInProfile(tool, capabilities)) {
     return {
       ok: false,
       status: 403,
       code: 'tool-not-in-profile',
-      message: `工具 ${toolName} 不属于当前 profile 的能力（${toolNamespace(toolName)}）。`,
+      message: `工具 ${toolName} 不属于当前 profile 的能力（${namespace}）。`,
       field: 'name',
     }
   }

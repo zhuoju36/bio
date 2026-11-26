@@ -29,6 +29,8 @@
 
 import { argsJsonSchema } from '@zhuoju36/bio-core'
 
+import { t } from './i18n.js'
+
 /** 异常 → 一行可显示的文本。 */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -41,13 +43,14 @@ function isRecord(value) {
 
 /** 一次 HTTP 错误 → 可操作的消息（优先服务端给的 code/message）。 */
 function httpErrorOf(status, payload) {
+  const suffix = t('ai.tools.http-suffix', { status })
   const error = isRecord(payload) ? payload['error'] : undefined
-  if (typeof error === 'string' && error !== '') return `${error}（HTTP ${status}）`
+  if (typeof error === 'string' && error !== '') return `${error}${suffix}`
   if (isRecord(error) && typeof error['message'] === 'string' && error['message'] !== '') {
     const code = typeof error['code'] === 'string' ? `${error['code']}: ` : ''
-    return `${code}${error['message']}（HTTP ${status}）`
+    return `${code}${error['message']}${suffix}`
   }
-  return `工具网关返回 HTTP ${status}`
+  return t('ai.tools.http-status', { status })
 }
 
 /** 服务端工具条目 → 模型侧 function schema。 */
@@ -171,9 +174,7 @@ export function createMergedTools(options = {}) {
         ...issues,
         {
           code: 'tool-name-conflict',
-          message:
-            `客户端与服务端存在同名工具：${conflicts.join('、')}；` +
-            '已保留客户端实现，服务端同名项未加入列表。',
+          message: t('ai.tools.conflict', { tools: conflicts.join('、') }),
         },
       ]
     }
@@ -188,7 +189,7 @@ export function createMergedTools(options = {}) {
       setIssues([
         {
           code: 'server-tools-unavailable',
-          message: '当前环境没有 fetch：只能调用客户端工具（CAD），服务端结构工具不可用。',
+          message: t('ai.tools.no-fetch-list'),
         },
       ])
       return
@@ -209,7 +210,9 @@ export function createMergedTools(options = {}) {
         setIssues([
           {
             code: 'server-tools-failed',
-            message: `服务端工具清单加载失败：${httpErrorOf(response?.status ?? 0, payload)}。客户端工具仍可用。`,
+            message: t('ai.tools.list-failed', {
+              error: httpErrorOf(response?.status ?? 0, payload),
+            }),
           },
         ])
         return
@@ -220,7 +223,7 @@ export function createMergedTools(options = {}) {
         setIssues([
           {
             code: 'server-tools-invalid',
-            message: '服务端工具清单格式不对（缺 tools 数组）；只保留客户端工具。',
+            message: t('ai.tools.list-invalid'),
           },
         ])
         return
@@ -235,7 +238,7 @@ export function createMergedTools(options = {}) {
       setIssues([
         {
           code: 'server-tools-failed',
-          message: `服务端工具清单加载失败：${messageOf(error)}。客户端工具仍可用。`,
+          message: t('ai.tools.list-failed', { error: messageOf(error) }),
         },
       ])
     } finally {
@@ -247,7 +250,7 @@ export function createMergedTools(options = {}) {
   /** 服务端调用：结果规范成与客户端注册表同形的 `{ ok, ... }`。 */
   const callServer = async (name, args, callOptions = {}) => {
     if (fetchImpl === null) {
-      return { ok: false, error: '当前环境没有 fetch，无法调用服务端工具' }
+      return { ok: false, error: t('ai.tools.no-fetch-call') }
     }
     let response
     try {
@@ -262,7 +265,7 @@ export function createMergedTools(options = {}) {
         ...(signal === undefined ? {} : { signal }),
       })
     } catch (error) {
-      return { ok: false, error: `调用服务端工具失败：${messageOf(error)}` }
+      return { ok: false, error: t('ai.tools.call-failed', { error: messageOf(error) }) }
     }
     const payload = await response.json().catch(() => null)
     if (response?.ok !== true) {
@@ -283,7 +286,7 @@ export function createMergedTools(options = {}) {
     const error = isRecord(payload) && isRecord(payload['error']) ? payload['error'] : {}
     return {
       ok: false,
-      error: typeof error['message'] === 'string' ? error['message'] : '服务端工具执行失败',
+      error: typeof error['message'] === 'string' ? error['message'] : t('ai.tools.call-failed-short'),
       ...(Array.isArray(error['issues']) ? { issues: error['issues'] } : {}),
       ...(error['requiresConfirmation'] === true ? { requiresConfirmation: true } : {}),
     }
@@ -328,13 +331,13 @@ export function createMergedTools(options = {}) {
           ok: false,
           error:
             available === ''
-              ? `工具不存在：${name}（当前没有可调用的工具）`
-              : `工具不存在：${name}。可用：${available}`,
+              ? t('ai.tools.unknown-empty', { name })
+              : t('ai.tools.unknown', { name, available }),
         }
       }
       if (entry.source === 'server') return callServer(name, args, callOptions)
       if (registry === null || typeof registry.call !== 'function') {
-        return { ok: false, error: `客户端工具表不可用：${name}` }
+        return { ok: false, error: t('ai.tools.client-registry-unavailable', { name }) }
       }
       return registry.call(name, args, callOptions)
     },
@@ -429,7 +432,7 @@ export function createLegacyToolsView() {
     async call(name, args, callOptions = {}) {
       const fn = delegate('call')
       if (fn === undefined) {
-        return { ok: false, error: `客户端工具表不可用：${name}（没有 window.__draftTools）` }
+        return { ok: false, error: t('ai.tools.legacy-unavailable', { name }) }
       }
       return fn(name, args, callOptions)
     },

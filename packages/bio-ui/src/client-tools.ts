@@ -30,6 +30,8 @@
  */
 
 import { argsJsonSchema } from '@zhuoju36/bio-core'
+
+import { t } from './i18n.ts'
 import type { ParamShape, ToolContent, ToolImpact } from '@zhuoju36/bio-core'
 
 /** 插件注册的一条客户端工具。 */
@@ -136,7 +138,7 @@ function successOf(value: unknown): ClientToolSuccess {
 /** 参数必须是 JSON 对象；畸形参数变成可回给模型的错误。 */
 function parseArgs(args: unknown): { readonly args: Record<string, unknown> } | { readonly error: string } {
   if (args === undefined) return { args: {} }
-  if (!isRecord(args)) return { error: '工具参数必须是一个 JSON 对象' }
+  if (!isRecord(args)) return { error: t('bio-ui.tools.15') }
   return { args }
 }
 
@@ -160,45 +162,45 @@ export function createClientToolRegistry(
         listener()
       } catch (error) {
         // 一个订阅者坏了不该让其它订阅者（以及注册动作本身）失败
-        warn(`客户端工具表订阅者抛错：${messageOf(error)}`)
+        warn(t('bio-ui.tools.12', { error: messageOf(error) }))
       }
     }
   }
 
   const requireDescriptor = (descriptor: ClientToolDescriptor): void => {
-    if (!isRecord(descriptor)) throw new Error('客户端工具必须是一个对象')
+    if (!isRecord(descriptor)) throw new Error(t('bio-ui.tools.1'))
     if (typeof descriptor.name !== 'string' || descriptor.name === '') {
-      throw new Error('客户端工具缺少 name')
+      throw new Error(t('bio-ui.tools.2'))
     }
     if (typeof descriptor.namespace !== 'string' || descriptor.namespace === '') {
-      throw new Error(`客户端工具 ${descriptor.name} 缺少 namespace`)
+      throw new Error(t('bio-ui.tools.3', { name: descriptor.name }))
     }
     if (!descriptor.name.startsWith(`${descriptor.namespace}.`)) {
       throw new Error(
-        `客户端工具名必须带命名空间：${descriptor.name} 应以 ${descriptor.namespace}. 开头`,
+        t('bio-ui.tools.4', { name: descriptor.name, namespace: descriptor.namespace }),
       )
     }
     if (typeof descriptor.title !== 'string' || descriptor.title === '') {
-      throw new Error(`客户端工具 ${descriptor.name} 缺少 title`)
+      throw new Error(t('bio-ui.tools.5', { name: descriptor.name }))
     }
     if (typeof descriptor.description !== 'string') {
-      throw new Error(`客户端工具 ${descriptor.name} 缺少 description`)
+      throw new Error(t('bio-ui.tools.6', { name: descriptor.name }))
     }
     if (!isRecord(descriptor.parameters)) {
-      throw new Error(`客户端工具 ${descriptor.name} 的 parameters 必须是对象`)
+      throw new Error(t('bio-ui.tools.7', { name: descriptor.name }))
     }
     if (
       descriptor.impact !== 'read' &&
       descriptor.impact !== 'reversible' &&
       descriptor.impact !== 'irreversible'
     ) {
-      throw new Error(`客户端工具 ${descriptor.name} 的 impact 非法：${String(descriptor.impact)}`)
+      throw new Error(t('bio-ui.tools.8', { name: descriptor.name, impact: String(descriptor.impact) }))
     }
     if (typeof descriptor.handler !== 'function') {
-      throw new Error(`客户端工具 ${descriptor.name} 缺少 handler`)
+      throw new Error(t('bio-ui.tools.9', { name: descriptor.name }))
     }
     if (tools.has(descriptor.name)) {
-      throw new Error(`客户端工具重名：${descriptor.name}（同一张表里不允许两个实现）`)
+      throw new Error(t('bio-ui.tools.10', { name: descriptor.name }))
     }
   }
 
@@ -213,7 +215,7 @@ export function createClientToolRegistry(
         if (!active) return
         active = false
         if (tools.get(descriptor.name) !== descriptor) {
-          warn(`客户端工具 ${descriptor.name} 已被其它实现替换，注销跳过`)
+          warn(t('bio-ui.tools.11', { name: descriptor.name }))
           return
         }
         tools.delete(descriptor.name)
@@ -245,8 +247,8 @@ export function createClientToolRegistry(
           ok: false,
           error:
             available === ''
-              ? `客户端工具不存在：${name}（当前没有已注册的客户端工具）`
-              : `客户端工具不存在：${name}。可用：${available}`,
+              ? t('bio-ui.tools.13', { name })
+              : t('bio-ui.tools.14', { name, available }),
         }
       }
 
@@ -258,7 +260,7 @@ export function createClientToolRegistry(
       if (descriptor.impact === 'irreversible' && callOptions.confirmed !== true) {
         return {
           ok: false,
-          error: `${descriptor.name}: 这个操作不可恢复，需要用户确认后才能执行`,
+          error: t('bio-ui.tools.16', { name: descriptor.name }),
           requiresConfirmation: true,
           impact: descriptor.impact,
         }

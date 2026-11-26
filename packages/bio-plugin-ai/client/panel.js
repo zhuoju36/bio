@@ -399,11 +399,11 @@ export function createAssistantPanel(options = {}) {
         const toolStatus = readToolStatus(toolsNow)
         const toolHead =
           toolStatus === null
-            ? '可调用工具（同一套界面 API）'
-            : `可调用工具（客户端 ${toolStatus.client} · 服务端 ${toolStatus.server}）`
+            ? t('ai.tools.head-plain')
+            : t('ai.tools.head', { client: toolStatus.client, server: toolStatus.server })
         contextPane.append(el('h5', '', toolHead))
         if (toolStatus !== null && toolStatus.loading) {
-          contextPane.append(el('p', 'bio-ai-ctx-hint', '服务端工具清单加载中…'))
+          contextPane.append(el('p', 'bio-ai-ctx-hint', t('ai.tools.loading')))
         }
         for (const issue of toolStatus?.issues ?? []) {
           // 降级必须显式：结构工具为什么不在列表里，用户要能在这里看到原因
@@ -421,7 +421,8 @@ export function createAssistantPanel(options = {}) {
               `bio-ai-tool-chip${tool.impact === 'read' ? ' is-read' : tool.impact === 'irreversible' ? ' is-warn' : ''}`,
               tool.name,
             )
-            const source = tool.source === 'server' ? '服务端' : '客户端'
+            const source =
+              tool.source === 'server' ? t('ai.tools.source-server') : t('ai.tools.source-client')
             chip.title = `${source} · ${IMPACT_LABELS[tool.impact] ?? '影响面未知'}${tool.description === '' ? '' : ` · ${tool.description}`}`
             list.append(chip)
           }

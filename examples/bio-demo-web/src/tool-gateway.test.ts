@@ -38,6 +38,14 @@ const STRUCT_EDIT = defineTool({
   execute: () => ({ ok: true }),
 })
 
+const CAD_SERVER_TOOL = defineTool({
+  name: 'cad.list_drawings',
+  description: '无头图纸列表',
+  impact: 'read',
+  parameters: {},
+  execute: () => ({ ok: true }),
+})
+
 const CLIENT_TOOL = defineTool({
   name: 'cad.get_state',
   description: '读图纸状态',
@@ -61,9 +69,14 @@ const CAPS_CAD_ONLY: ProfileCapabilities = {
   ai: true,
 }
 
-const TOOLS: readonly ToolDescriptor[] = [STRUCT_READ, STRUCT_EDIT, CLIENT_TOOL]
+const TOOLS: readonly ToolDescriptor[] = [
+  STRUCT_READ,
+  STRUCT_EDIT,
+  CAD_SERVER_TOOL,
+  CLIENT_TOOL,
+]
 
-test('过滤：struct profile 只列服务端工具，不把客户端工具混进 /api/tools', () => {
+test('过滤：struct profile 只列 struct 服务端工具（客户端 CAD / 无头 CAD 都不混进来）', () => {
   const listed = listServerTools(TOOLS, CAPS_STRUCT)
   assert.deepEqual(
     listed.map((tool) => tool.name),
@@ -81,6 +94,7 @@ test('过滤：cad-only 没有任何 struct 工具（即使注册表里还残留
   assert.deepEqual(listed, [])
   assert.equal(toolAvailableInProfile(STRUCT_READ, CAPS_CAD_ONLY), false)
   assert.equal(toolAvailableInProfile(CLIENT_TOOL, CAPS_STRUCT), false, '客户端工具不走服务端网关')
+  assert.equal(toolAvailableInProfile(CAD_SERVER_TOOL, CAPS_STRUCT), false, '无头 CAD 工具本阶段不暴露')
 })
 
 test('调用：合法只读工具通过校验，参数原样交给执行层', () => {
@@ -119,6 +133,16 @@ test('调用：能力不符 403（不信任客户端声称工具可用）', () =
   if (!resolved.ok) {
     assert.equal(resolved.status, 403)
     assert.equal(resolved.code, 'tool-not-in-profile')
+  }
+})
+
+test('调用：无头 CAD 工具 403（命名空间不暴露，而不是假装不存在）', () => {
+  const resolved = resolveToolCall({ name: 'cad.list_drawings' }, TOOLS, CAPS_STRUCT)
+  assert.equal(resolved.ok, false)
+  if (!resolved.ok) {
+    assert.equal(resolved.status, 403)
+    assert.equal(resolved.code, 'tool-namespace-not-exposed')
+    assert.match(resolved.message, /无头图纸/)
   }
 })
 
