@@ -19,9 +19,43 @@
  *
  * 没有假按钮、没有"模拟成功"：按钮只在已配置时可用，结论来自服务端。
  */
-import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
+import { registerCatalog, subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
 import { renderConfigForm } from '/vendor/bio-ui/index.js'
+
+// 应用级设置页自己的卡片标题（插件配置卡片用）。
+registerCatalog('demo-settings-sections', {
+  'zh-CN': {
+    'demo.settings.connection': '连接',
+    'demo.settings.actions': '操作',
+  },
+  'en-US': {
+    'demo.settings.connection': 'Connection',
+    'demo.settings.actions': 'Actions',
+  },
+})
+
+/** 一张带标题的设置卡片。 */
+function card(titleText, descriptionText) {
+  const element = document.createElement('div')
+  element.className = 'bio-settings-card'
+  if (titleText !== undefined) {
+    const head = document.createElement('div')
+    head.className = 'bio-settings-card-head'
+    const title = document.createElement('h4')
+    title.className = 'bio-settings-card-title'
+    title.textContent = titleText
+    head.append(title)
+    if (descriptionText !== undefined) {
+      const desc = document.createElement('p')
+      desc.className = 'bio-settings-card-desc'
+      desc.textContent = descriptionText
+      head.append(desc)
+    }
+    element.append(head)
+  }
+  return element
+}
 
 /** 模型与单位（平台级约定，只读）。 */
 export const modelSettings = {
@@ -29,6 +63,8 @@ export const modelSettings = {
   title: '模型与单位',
   description: '平台级约定（L1s 共享基础服务），不属于任何单个专业插件。',
   order: 90,
+  group: 'model',
+  icon: '▦',
   render(container) {
     const info = document.createElement('dl')
     info.className = 'bio-kv'
@@ -44,7 +80,9 @@ export const modelSettings = {
       dd.textContent = value
       info.append(dt, dd)
     }
-    container.append(info)
+    const box = card()
+    box.append(info)
+    container.append(box)
   },
 }
 
@@ -70,36 +108,33 @@ function providerModel(status) {
  * （能不能用）。这里不推断、不缓存旧结论——每次保存后重新求值。
  */
 function createAiFeedback() {
+  // 状态不再塞进字段 label：底部一行 chip（服务端状态 / 测试结论各一枚）。
   const box = document.createElement('div')
-  box.className = 'bio-ai-feedback'
+  box.className = 'bio-settings-statusline'
 
-  const status = document.createElement('p')
-  status.className = 'bio-config-status'
+  const status = document.createElement('span')
+  status.className = 'bio-settings-chip'
   status.dataset.role = 'ai-settings-status'
   status.textContent = t('ai.settings.status-loading')
 
-  const actions = document.createElement('div')
-  actions.className = 'bio-config-actions'
   const testButton = document.createElement('button')
   testButton.type = 'button'
-  testButton.className = 'bio-button'
+  testButton.className = 'bio-button is-primary'
   testButton.dataset.role = 'ai-test-connection'
   testButton.textContent = t('ai.settings.test')
   testButton.disabled = true
-  const detail = document.createElement('span')
-  detail.className = 'bio-config-status'
-  detail.dataset.role = 'ai-test-detail'
   // 测试失败时服务端原因可能很长（含 HTTP 状态与原文）。按钮不能被挤成
-  // 竖排一个字一行，原因也不能把弹窗撑破——用内联约束固定分工，
-  // 不改共享样式表（那是另一处正在编辑的文件）。
+  // 竖排一个字一行，原因也不能把弹窗撑破。
   testButton.style.flex = '0 0 auto'
   testButton.style.whiteSpace = 'nowrap'
-  detail.style.flex = '1 1 auto'
-  detail.style.minWidth = '0'
+
+  const detail = document.createElement('span')
+  detail.className = 'bio-settings-chip is-empty'
+  detail.dataset.role = 'ai-test-detail'
+  detail.style.maxWidth = '100%'
   detail.style.whiteSpace = 'pre-wrap'
   detail.style.wordBreak = 'break-word'
-  actions.append(testButton, detail)
-  box.append(status, actions)
+  box.append(status, detail)
 
   /** 最近一次 `/api/ai/status` 的结果；null = 还没读到。 */
   let lastStatus = null
@@ -113,16 +148,12 @@ function createAiFeedback() {
     const prefix = lastSaved ? t('ai.settings.saved-prefix') : ''
     const configured = lastStatus.configured === true
     if (configured) {
-      status.className = 'bio-config-status is-ok'
-      status.style.color = ''
+      status.className = 'bio-settings-chip is-ok'
       status.textContent = `${prefix}${t('ai.settings.configured', {
         providerModel: providerModel(lastStatus) || '—',
       })}`
     } else {
-      // 共享样式表只有 is-ok / is-error；警告色用 CSS 变量内联，
-      // 不为一个提示条去改另一处正在编辑的 styles.ts。
-      status.className = 'bio-config-status'
-      status.style.color = 'var(--bio-warn)'
+      status.className = 'bio-settings-chip is-warn'
       status.textContent = `${prefix}${t('ai.settings.unconfigured')}`
     }
     testButton.disabled = !configured
@@ -130,8 +161,7 @@ function createAiFeedback() {
     if (!configured) {
       // 配置没了，上一次"连接成功"的绿字必须作废——它描述的是旧配置。
       lastVerify = null
-      detail.className = 'bio-config-status'
-      detail.style.color = ''
+      detail.className = 'bio-settings-chip is-empty'
       detail.textContent = ''
     }
   }
@@ -143,22 +173,19 @@ function createAiFeedback() {
       const model = lastVerify.model
       if (lastVerify.modelFound === false) {
         const count = Array.isArray(lastVerify.models) ? lastVerify.models.length : 0
-        detail.className = 'bio-config-status'
-        detail.style.color = 'var(--bio-warn)'
+        detail.className = 'bio-settings-chip is-warn'
         detail.textContent = t('ai.settings.test-ok-unlisted', {
           ms,
           model,
           count: String(count),
         })
       } else {
-        detail.className = 'bio-config-status is-ok'
-        detail.style.color = ''
+        detail.className = 'bio-settings-chip is-ok'
         detail.textContent = t('ai.settings.test-ok', { ms, model })
       }
       return
     }
-    detail.className = 'bio-config-status is-error'
-    detail.style.color = ''
+    detail.className = 'bio-settings-chip is-error'
     detail.textContent = t('ai.settings.test-failed', { error: lastVerify.error })
   }
 
@@ -173,8 +200,7 @@ function createAiFeedback() {
       renderStatus()
     } catch (error) {
       lastStatus = null
-      status.className = 'bio-config-status is-error'
-      status.style.color = ''
+      status.className = 'bio-settings-chip is-error'
       status.textContent = t('ai.settings.status-failed', { error: messageOf(error) })
       testButton.disabled = true
       testButton.title = t('ai.settings.test-disabled')
@@ -185,8 +211,7 @@ function createAiFeedback() {
     if (lastStatus?.configured !== true) return
     testButton.disabled = true
     testButton.textContent = t('ai.settings.testing')
-    detail.className = 'bio-config-status'
-    detail.style.color = ''
+    detail.className = 'bio-settings-chip is-empty'
     detail.textContent = ''
     try {
       const response = await fetch('/api/ai/verify', {
@@ -225,7 +250,10 @@ function createAiFeedback() {
   })
 
   return {
+    /** 状态 chip 行（服务端状态 + 测试结论）。 */
     element: box,
+    /** 「测试连接」主按钮；由分区的「操作」卡片放到操作区。 */
+    testButton,
     /** 重新问一次服务端状态；`saved=true` 时加「已保存 · 」前缀。 */
     refresh,
     dispose() {
@@ -244,20 +272,32 @@ function createAiFeedback() {
 export function createPluginSettingsSections() {
   const sections = []
 
-  const sectionFor = (entry) => ({
-    id: `plugin.${entry.ns}`,
-    title: entry.label,
-    ...(entry.description !== undefined ? { description: entry.description } : {}),
-    order: 20,
-    render(container) {
-      const overridden = new Set(Object.keys(entry.user ?? {}))
-      // AI 分区底部要挂"服务端真实状态"，保存/恢复后由它重新求值。
-      let feedback = null
-      const form = renderConfigForm(container, entry.schema, {
-        values: entry.value,
-        overridden,
-        secrets: entry.secrets ?? {},
-        onChange: async (key, value) => {
+  const sectionFor = (entry) => {
+    const isAi = entry.ns === 'bio-plugin-ai'
+    return {
+      id: `plugin.${entry.ns}`,
+      title: entry.label,
+      ...(entry.description !== undefined ? { description: entry.description } : {}),
+      order: 20,
+      group: 'plugins',
+      icon: isAi ? '✦' : '⚙',
+      render(container) {
+        const overridden = new Set(Object.keys(entry.user ?? {}))
+        // AI 分区底部要挂"服务端真实状态"，保存/恢复后由它重新求值。
+        let feedback = null
+
+        // AI 分成「连接」「操作」两张卡；其它插件配置一张卡即可。
+        const fieldsCard = card(isAi ? t('demo.settings.connection') : undefined)
+        const formHost = document.createElement('div')
+        fieldsCard.append(formHost)
+        container.append(fieldsCard)
+
+        const form = renderConfigForm(formHost, entry.schema, {
+          values: entry.value,
+          overridden,
+          secrets: entry.secrets ?? {},
+          twoColumn: true,
+          onChange: async (key, value) => {
           form.setStatus('保存中…')
           try {
             const response = await fetch('/api/settings/update', {
@@ -288,56 +328,64 @@ export function createPluginSettingsSections() {
         },
       })
 
-      const actions = document.createElement('div')
-      actions.className = 'bio-config-actions'
-      const resetButton = document.createElement('button')
-      resetButton.type = 'button'
-      resetButton.className = 'bio-button'
-      resetButton.textContent = '恢复默认'
-      resetButton.addEventListener('click', async () => {
-        form.setStatus('恢复中…')
-        try {
-          const response = await fetch('/api/settings/reset', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ ns: entry.ns }),
-          })
-          const payload = await response.json()
-          if (!response.ok) throw new Error(payload.error ?? '恢复失败')
-          const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
-          if (updated !== undefined) {
-            entry.value = updated.value
-            entry.revision = updated.revision
-            entry.user = updated.user
-            entry.secrets = updated.secrets
-            form.update(updated.value, updated.secrets ?? {})
+        // AI 的状态 chip 行与「测试连接」按钮要放进「操作」卡，先建好。
+        if (isAi) feedback = createAiFeedback()
+
+        const actions = document.createElement('div')
+        actions.className = 'bio-settings-actions'
+        const note = document.createElement('span')
+        note.className = 'bio-settings-card-desc'
+        note.textContent = '改动即时生效，不需要重启'
+        const spacer = document.createElement('span')
+        spacer.className = 'bio-settings-actions-spacer'
+        const resetButton = document.createElement('button')
+        resetButton.type = 'button'
+        resetButton.className = 'bio-button'
+        resetButton.textContent = '恢复默认'
+        resetButton.addEventListener('click', async () => {
+          form.setStatus('恢复中…')
+          try {
+            const response = await fetch('/api/settings/reset', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ ns: entry.ns }),
+            })
+            const payload = await response.json()
+            if (!response.ok) throw new Error(payload.error ?? '恢复失败')
+            const updated = payload.entries.find((candidate) => candidate.ns === entry.ns)
+            if (updated !== undefined) {
+              entry.value = updated.value
+              entry.revision = updated.revision
+              entry.user = updated.user
+              entry.secrets = updated.secrets
+              form.update(updated.value, updated.secrets ?? {})
+            }
+            form.setStatus('已恢复默认', 'ok')
+            window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
+            if (feedback !== null) await feedback.refresh()
+          } catch (error) {
+            form.setStatus(error.message, 'error')
           }
-          form.setStatus('已恢复默认', 'ok')
-          window.dispatchEvent(new CustomEvent('bio:settings-changed', { detail: updated }))
-          if (feedback !== null) await feedback.refresh()
-        } catch (error) {
-          form.setStatus(error.message, 'error')
+        })
+        actions.append(note, spacer, resetButton)
+        if (isAi && feedback !== null) actions.append(feedback.testButton)
+
+        const actionsCard = card(isAi ? t('demo.settings.actions') : undefined)
+        actionsCard.append(actions)
+        if (isAi && feedback !== null) {
+          actionsCard.append(feedback.element)
+          // 重开设置页就立刻求值：用户上次保存后离开，回来看到的应是服务端现状
+          void feedback.refresh()
         }
-      })
-      const note = document.createElement('span')
-      note.className = 'bio-config-status'
-      note.textContent = '改动即时生效，不需要重启'
-      actions.append(resetButton, note)
-      container.append(actions)
+        container.append(actionsCard)
 
-      if (entry.ns === 'bio-plugin-ai') {
-        feedback = createAiFeedback()
-        container.append(feedback.element)
-        // 重开设置页就立刻求值：用户上次保存后离开，回来看到的应是服务端现状
-        void feedback.refresh()
-      }
-
-      return () => {
-        if (feedback !== null) feedback.dispose()
-        form.dispose()
-      }
-    },
-  })
+        return () => {
+          if (feedback !== null) feedback.dispose()
+          form.dispose()
+        }
+      },
+    }
+  }
 
   return {
     /** 拉取设置并返回分区数组（每次调用都取最新）。 */
