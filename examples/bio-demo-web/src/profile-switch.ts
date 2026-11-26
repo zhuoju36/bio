@@ -1,0 +1,698 @@
+/**
+ * **受控 profile 切换**（方案 A）：服务端 dispose / apply + 客户端整页重载。
+ *
+ * ## 为什么不是"原地热切换"
+ *
+ * profile 换的是**整套服务面**：结构工作台、求解器、特化、AI 各自持有连接、
+ * 缓存与定时器（loader 的 `entry.remove` 会 dispose 它们）。原地热切换需要
+ * 每个插件都实现"把自己从界面与依赖图里干净摘掉"，而当前客户端插件没有
+ * 卸载编排（`loadClientPlugins` 只有加载）。因此产品行为定为：
+ *
+ * ```
+ * 服务端：POST /api/profile/switch → runtime.dispose() → runtime.apply(target)
+ * 客户端：收到 200 后 location.replace('/')（整页重载，旧界面/旧状态全部丢弃）
+ * ```
+ *
+ * 重载不是偷懒：它把"旧 profile 的客户端状态必须消失"变成一条**结构性保证**
+ * （新页面只按新 profile 的 `clientModules` 装配），而不是指望每个面板都写对
+ * 卸载逻辑。
+ *
+ * ## 三条硬约束
+ *
+ * 1. **不能访问已销毁的服务**：切换期间 `active = null`，HTTP 层据此对
+ *    所有 `/api/*` 返回 503（`profile-switching`），而不是让某个 handler
+ *    在 dispose 之后去读 `ctx.structAnalysis` 得到 500。
+ * 2. **失败不能停在半切换**：apply 目标失败（抛错或装配报告里有 failed）
+ *    时，先 dispose 残留、再重新 apply 原 profile；回滚也失败就进入
+ *    `profile-unavailable`（所有 `/api/*` 503 + 重启指引），绝不发布旧能力。
+ * 3. **选择要跨重启保留**：成功切换后原子写 `DATA_DIR/active-profile.json`。
+ *    启动优先级是 **`BIO_PROFILE` > 持久化选择 > `struct`**——显式环境变量
+ *    是部署方的意图，不能被上一次的界面选择悄悄绕过；反过来（持久化优先）
+ *    会让运维"设了 env 却还是旧 profile"，更难排查。
+ *
+ * 本模块只做状态机与契约，不碰 HTTP（`server.ts` 只做请求体解析与状态码映射）；
+ * 所有协作者都可注入，因此可以在 Node 测试里钉住顺序、回滚与持久化语义。
+ */
+
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+
+import type { BioProfile, PluginManifest } from '@zhuoju36/bio-core'
+import type { ApplyReport } from '@zhuoju36/bio-host'
+
+import { PROFILES } from './profiles.ts'
+
+/** 没有任何持久化选择、也没有 `BIO_PROFILE` 时的默认 profile。 */
+export const DEFAULT_PROFILE_ID = 'struct'
+
+/** 持久化文件名（在 `DATA_DIR` 下；与 workspace-roots.json 同一套"实例数据"约定）。 */
+export const ACTIVE_PROFILE_FILE = 'active-profile.json'
+
+/** 装配能力：由**装配报告**（而不是访问 `host.ctx`）推导，避免读已销毁的服务。 */
+export interface ProfileCapabilities {
+  readonly cad: boolean
+  readonly struct: boolean
+  readonly structAnalysis: boolean
+  readonly ai: boolean
+}
+
+/** 全部能力为 false：`active = null` 期间 HTTP 层的兜底值。 */
+export const NO_CAPABILITIES: ProfileCapabilities = {
+  cad: false,
+  struct: false,
+  structAnalysis: false,
+  ai: false,
+}
+
+/**
+ * 能力 key → 提供它的插件 id。
+ *
+ * 与 `profiles.ts` 的清单一一对应；单独列在这里而不是扫 `provides`，是为了
+ * 让"哪个插件代表哪种能力"在代码里可检索——`provides` 里还有
+ * `structSolvers` / `structSpecializations` 这类装配根的表，不是应用层能力。
+ */
+const CAPABILITY_PLUGIN: Readonly<Record<keyof ProfileCapabilities, string>> = {
+  cad: 'bio-plugin-cad',
+  struct: 'bio-plugin-struct',
+  structAnalysis: 'bio-plugin-struct-workbench',
+  ai: 'bio-plugin-ai',
+}
+
+/** 一个客户端模块：`id` 是插件 id，`client` 是浏览器侧入口 URL。 */
+export interface ClientModuleRef {
+  readonly id: string
+  readonly client: string
+}
+
+/** 当前激活的 profile（不可变快照；切换时整体替换，不做字段级修改）。 */
+export interface ActiveProfile {
+  readonly profile: BioProfile
+  readonly bootReport: ApplyReport
+  readonly capabilities: ProfileCapabilities
+  readonly clientModules: readonly ClientModuleRef[]
+}
+
+/** 一次装配的完整环境：HTTP 层读它，避免各处分别推导。 */
+export interface ProfileEnvironment {
+  readonly active: ActiveProfile
+  /** 插件 id → 客户端模块目录（静态服务 `/plugins/<id>/…` 用）。 */
+  readonly clientDirs: ReadonlyMap<string, string>
+}
+
+/** 由装配报告推导能力。 */
+export function capabilitiesOf(report: ApplyReport): ProfileCapabilities {
+  const applied = new Set(report.applied.map((entry) => entry.pluginId))
+  const has = (key: keyof ProfileCapabilities): boolean => applied.has(CAPABILITY_PLUGIN[key])
+  return {
+    cad: has('cad'),
+    struct: has('struct'),
+    structAnalysis: has('structAnalysis'),
+    ai: has('ai'),
+  }
+}
+
+/**
+ * 由 profile 清单 + 装配报告构造客户端模块表。
+ *
+ * 只给**真正装配成功**的插件下发客户端模块：清单里有、但构造失败的插件如果
+ * 也下发，浏览器会在一个坏掉的服务面之上装配面板，表现为"界面在、数据永远
+ * 读不到"——比少一块界面更难诊断。
+ */
+export function clientModulesOf(
+  profile: BioProfile,
+  report: ApplyReport,
+): readonly ClientModuleRef[] {
+  const applied = new Set(report.applied.map((entry) => entry.pluginId))
+  const modules: ClientModuleRef[] = []
+  for (const layer of profile.layers) {
+    for (const manifest of layer.manifests) {
+      if (manifest.client === undefined) continue
+      if (!applied.has(manifest.id)) continue
+      // URL 必须用**真实文件名**：入口可能是 `client/index.js`，写死
+      // `/plugins/<id>/client.js` 会让浏览器 404（动态 import 的 404 表现为
+      // "模块加载失败" + 空界面）。
+      modules.push({
+        id: manifest.id,
+        client: `/plugins/${manifest.id}/${basename(manifest.client)}`,
+      })
+    }
+  }
+  return modules
+}
+
+/** 构造一次装配环境（不改变任何状态；切换成功/回滚后各自调用一次）。 */
+export function buildProfileEnvironment(
+  profile: BioProfile,
+  report: ApplyReport,
+  resolveClientDir: (manifest: PluginManifest) => string | undefined,
+): ProfileEnvironment {
+  const clientDirs = new Map<string, string>()
+  for (const layer of profile.layers) {
+    for (const manifest of layer.manifests) {
+      if (manifest.client === undefined) continue
+      const dir = resolveClientDir(manifest)
+      if (dir !== undefined) clientDirs.set(manifest.id, dir)
+    }
+  }
+  return {
+    active: {
+      profile,
+      bootReport: report,
+      capabilities: capabilitiesOf(report),
+      clientModules: clientModulesOf(profile, report),
+    },
+    clientDirs,
+  }
+}
+
+/**
+ * 持久化的"上次选择的 profile"。
+ *
+ * 只存一个 id（不存整个 profile）：profile 是代码里的命名组合，把清单写进
+ * 数据文件会让"改了 profile 定义、重启后还是旧组合"。读到的 id 不在当前
+ * 清单里时由 {@link resolveStartupProfile} 报告并退回默认，不静默使用。
+ */
+export interface ActiveProfileStore {
+  read(): string | undefined
+  write(profileId: string): void
+}
+
+/** `DATA_DIR/active-profile.json` 的读写（原子写：临时文件 + rename）。 */
+export function createActiveProfileStore(
+  dataDir: string,
+  options: { readonly warn?: (message: string) => void } = {},
+): ActiveProfileStore {
+  const path = join(dataDir, ACTIVE_PROFILE_FILE)
+  const warn = options.warn ?? (() => {})
+  return {
+    read() {
+      let text: string
+      try {
+        text = readFileSync(path, 'utf8')
+      } catch (error) {
+        // 文件不存在是正常启动路径；其它读失败（权限等）要报告，不能当成"没选过"。
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+        warn(
+          `读取 ${path} 失败（${error instanceof Error ? error.message : String(error)}）；` +
+            `改用默认 profile ${DEFAULT_PROFILE_ID}。`,
+        )
+        return undefined
+      }
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(text)
+      } catch {
+        warn(
+          `${path} 不是合法 JSON；改用默认 profile ${DEFAULT_PROFILE_ID}。` +
+            '（下次成功切换会覆盖它。）',
+        )
+        return undefined
+      }
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        warn(`${path} 缺少 profileId 字段；改用默认 profile ${DEFAULT_PROFILE_ID}。`)
+        return undefined
+      }
+      const profileId = (parsed as { profileId?: unknown }).profileId
+      if (typeof profileId !== 'string' || profileId.trim() === '') {
+        warn(`${path} 的 profileId 不是非空字符串；改用默认 profile ${DEFAULT_PROFILE_ID}。`)
+        return undefined
+      }
+      return profileId.trim()
+    },
+    write(profileId) {
+      mkdirSync(dataDir, { recursive: true })
+      // 原子写：先写同目录临时文件再 rename。进程在写一半时被杀，旧文件仍完整。
+      const temporary = `${path}.${process.pid}.tmp`
+      writeFileSync(temporary, `${JSON.stringify({ profileId }, null, 2)}\n`, 'utf8')
+      renameSync(temporary, path)
+    },
+  }
+}
+
+/** 启动时实际用的是哪一层选择（写进启动日志，避免"为什么是这个 profile"靠猜）。 */
+export type ProfileStartupSource = 'env' | 'persisted' | 'default'
+
+export interface StartupProfileChoice {
+  readonly profile: BioProfile
+  readonly source: ProfileStartupSource
+}
+
+/**
+ * 启动优先级：**`BIO_PROFILE` > 持久化选择 > 默认 `struct`**。
+ *
+ * - env 给了未知 id → **抛错**（沿用既有行为：部署配置写错要在启动时暴露，
+ *   不能悄悄退回默认，否则"设了 env 却还是 struct"会被当成 bug 排查半天）；
+ * - 持久化 id 未知（profile 被删除/改名）→ 报告并退回默认（这是可恢复的
+ *   用户数据，不该阻塞整个服务启动）。
+ */
+export function resolveStartupProfile(options: {
+  readonly envProfile?: string | undefined
+  readonly store: ActiveProfileStore
+  readonly profiles?: readonly BioProfile[]
+  readonly warn?: (message: string) => void
+}): StartupProfileChoice {
+  const profiles = options.profiles ?? PROFILES
+  const warn = options.warn ?? (() => {})
+  const findOrThrow = (id: string): BioProfile => {
+    const profile = profiles.find((candidate) => candidate.id === id)
+    if (profile === undefined) {
+      throw new Error(
+        `未知 profile：${id}。可用：${profiles.map((item) => item.id).join(' / ')}`,
+      )
+    }
+    return profile
+  }
+
+  const envProfile =
+    typeof options.envProfile === 'string' && options.envProfile.trim() !== ''
+      ? options.envProfile.trim()
+      : undefined
+  if (envProfile !== undefined) {
+    return { profile: findOrThrow(envProfile), source: 'env' }
+  }
+
+  const persisted = options.store.read()
+  if (persisted !== undefined) {
+    const profile = profiles.find((candidate) => candidate.id === persisted)
+    if (profile !== undefined) return { profile, source: 'persisted' }
+    warn(
+      `持久化的 profile「${persisted}」不在当前清单（` +
+        `${profiles.map((item) => item.id).join(' / ')}）中；` +
+        `改用默认 profile ${DEFAULT_PROFILE_ID}。`,
+    )
+  }
+  return { profile: findOrThrow(DEFAULT_PROFILE_ID), source: 'default' }
+}
+
+/** 服务端不可用（切换中 / 切换彻底失败）的原因。 */
+export type ProfileUnavailableReason = 'profile-switching' | 'profile-unavailable'
+
+/**
+ * `/api/*` 的兜底 503 响应。
+ *
+ * 切换期间（`active = null`）**所有** `/api/*` 都走这里：旧端点不能因为
+ * "能力检查恰好读到旧缓存"就去访问已 dispose 的服务。`reason` 为 null 时
+ * 返回 null（服务可用）。
+ */
+export function profileUnavailableResponse(
+  reason: ProfileUnavailableReason | null,
+  detail?: string,
+): { readonly status: 503; readonly body: { readonly error: { code: string; message: string } } } | null {
+  if (reason === null) return null
+  if (reason === 'profile-switching') {
+    return {
+      status: 503,
+      body: {
+        error: {
+          code: 'profile-switching',
+          message:
+            '正在切换专业：服务端正在卸载旧 profile 并装配新 profile。' +
+            '页面会在切换完成后自动重载；若长时间没有重载，请刷新页面' +
+            '（切换失败会自动回滚到原 profile）。',
+        },
+      },
+    }
+  }
+  return {
+    status: 503,
+    body: {
+      error: {
+        code: 'profile-unavailable',
+        message:
+          '当前没有可用的 profile：上一次切换失败，且回滚到原 profile 也失败了' +
+          (detail === undefined || detail === '' ? '' : `（${detail}）`) +
+          '。请重启演示服务；上次成功保存的 profile 选择仍会生效。',
+      },
+    },
+  }
+}
+
+/** 能力缺失时统一追加的"怎么换专业"指引。 */
+export const PROFILE_SWITCH_HINT = '可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。'
+
+/**
+ * 给"能力缺失"类 503 追加可操作指引。
+ *
+ * 既有端点已经写明"缺哪个插件"，但用户真正需要的是**下一步怎么做**。
+ * 集中在这里改而不是逐个路由拼一遍：路由只负责能力判定，文案不重复维护。
+ * 只匹配 `没有装配` / `capability-missing`，不碰求解器缺内核等其它 503。
+ */
+export function appendProfileSwitchHint(payload: unknown): unknown {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return payload
+  const record = payload as { error?: unknown }
+  const error = record.error
+  if (typeof error === 'string') {
+    if (!error.includes('没有装配') || error.includes('切换专业')) return payload
+    return { ...record, error: `${error}${PROFILE_SWITCH_HINT}` }
+  }
+  if (error === null || typeof error !== 'object') return payload
+  const detail = error as { code?: unknown; message?: unknown }
+  if (detail.code !== 'capability-missing') return payload
+  if (typeof detail.message !== 'string') return payload
+  if (!detail.message.includes('没有装配') || detail.message.includes('切换专业')) return payload
+  return { ...record, error: { ...detail, message: `${detail.message}${PROFILE_SWITCH_HINT}` } }
+}
+
+/** 装配报告是否"可发布"：没有任何失败项，且至少装上一个插件。 */
+export function applyProblem(report: ApplyReport): string | undefined {
+  if (report.failed.length > 0) {
+    return (
+      '装配失败：' +
+      report.failed.map((failure) => `${failure.id}（${failure.reason}）`).join('；')
+    )
+  }
+  if (report.applied.length === 0) return '没有任何插件装配成功'
+  return undefined
+}
+
+/** 切换成功响应（200）。 */
+export interface ProfileSwitchSuccess {
+  readonly ok: true
+  readonly status: 200
+  readonly body: {
+    readonly ok: true
+    readonly profile: { readonly id: string; readonly name: string; readonly description?: string }
+    readonly clientModules: readonly ClientModuleRef[]
+    readonly availableProfiles: readonly { readonly id: string; readonly name: string }[]
+    readonly persisted: boolean
+    readonly unchanged?: boolean
+    readonly warning?: string
+  }
+}
+
+/** 切换失败响应（400 / 409 / 500 / 503）。 */
+export interface ProfileSwitchFailure {
+  readonly ok: false
+  readonly status: 400 | 409 | 500 | 503
+  readonly body: {
+    readonly error: {
+      readonly code: string
+      readonly message: string
+      readonly field?: string
+    }
+  }
+}
+
+export type ProfileSwitchResult = ProfileSwitchSuccess | ProfileSwitchFailure
+
+/** 切换依赖的 runtime 子集（测试可注入，不需要真 cordis）。 */
+export interface ProfileSwitchRuntime {
+  apply(profile: BioProfile): Promise<ApplyReport>
+  dispose(): Promise<void>
+}
+
+/** 控制器选项。全部副作用都由调用方注入，便于单测钉住顺序与回滚。 */
+export interface ProfileSwitchControllerOptions {
+  readonly runtime: ProfileSwitchRuntime
+  readonly store: ActiveProfileStore
+  /** 解析插件的客户端模块目录；返回 undefined / 抛错都只表示"不可静态下发"。 */
+  readonly resolveClientDir: (manifest: PluginManifest) => string | undefined
+  /** 当前是否打开了文档（切换会关闭它 → 需要 confirm）。 */
+  readonly hasActiveDocument: () => boolean
+  /** 是否有进行中的求解 / 请求（切换会 dispose，必须等它结束）。 */
+  readonly isBusy: () => boolean
+  /** 清空文档会话、求解缓存、工作区内存缓存（切换成功后旧状态一律不能留）。 */
+  readonly resetSession: () => void
+  /** 每次 active 变化（含切换中的 null）都会同步回调，HTTP 层据此刷新镜像。 */
+  readonly onChange?: (environment: ProfileEnvironment | null) => void
+  readonly profiles?: readonly BioProfile[]
+  readonly warn?: (message: string) => void
+}
+
+/** 切换成功的日志字段（不含敏感信息；给 server 打印一行用）。 */
+export interface ProfileSwitchTransition {
+  readonly from: string
+  readonly to: string
+  readonly unchanged: boolean
+  readonly elapsedMs: number
+}
+
+/**
+ * profile 切换状态机。
+ *
+ * 状态只有三种：`active`（可用）、`switching`（`active = null`，期间全部
+ * `/api/*` 503）、`unavailable`（回滚也失败，需要重启）。切换是**串行**的：
+ * 第二次请求在第一次结束前进入直接 409，不会并发 dispose 同一个 runtime。
+ */
+export class ProfileSwitchController {
+  readonly #options: ProfileSwitchControllerOptions
+  readonly #profiles: readonly BioProfile[]
+  #active: ProfileEnvironment | null = null
+  #switching = false
+
+  constructor(options: ProfileSwitchControllerOptions) {
+    this.#options = options
+    this.#profiles = options.profiles ?? PROFILES
+  }
+
+  /** 当前装配环境；切换中 / 彻底失败时为 null。 */
+  get active(): ProfileEnvironment | null {
+    return this.#active
+  }
+
+  /** 当前不可用原因；可用时为 null。 */
+  unavailableReason(): ProfileUnavailableReason | null {
+    if (this.#switching) return 'profile-switching'
+    if (this.#active === null) return 'profile-unavailable'
+    return null
+  }
+
+  /** 全部可用 profile（`/api/profile.availableProfiles` 的唯一来源）。 */
+  availableProfiles(): readonly { readonly id: string; readonly name: string }[] {
+    return this.#profiles.map((profile) => ({ id: profile.id, name: profile.name }))
+  }
+
+  /** 启动装配完成后登记初始环境（只调用一次）。 */
+  initialize(profile: BioProfile, report: ApplyReport): ProfileEnvironment {
+    const environment = buildProfileEnvironment(
+      profile,
+      report,
+      this.#options.resolveClientDir,
+    )
+    this.#publish(environment)
+    return environment
+  }
+
+  /**
+   * 切换到目标 profile。
+   *
+   * 顺序（也是测试钉住的契约）：
+   * `active = null` → `dispose()` → `resetSession()` → `apply(target)` →
+   * 构造并发布新环境 → 持久化。失败则 `dispose()` 残留 → `apply(原 profile)`
+   * → 发布回滚环境；回滚也失败则保持 `active = null`。
+   */
+  async switchTo(
+    profileId: string,
+    options: { readonly confirm?: boolean } = {},
+  ): Promise<ProfileSwitchResult> {
+    if (this.#switching) {
+      return failure(
+        409,
+        'profile-switch-in-progress',
+        '已有一个 profile 切换正在进行；请等待它完成（页面会自动重载）。',
+      )
+    }
+    const target = this.#profiles.find((profile) => profile.id === profileId)
+    if (target === undefined) {
+      return failure(
+        400,
+        'profile-unknown',
+        `未知 profile：${profileId}；可用：${this.#profiles.map((profile) => profile.id).join(' / ')}。`,
+        'profileId',
+      )
+    }
+
+    // 切到同一个 profile 不销毁任何东西：幂等返回，不触发 dispose/apply。
+    const previous = this.#active
+    if (previous !== null && previous.active.profile.id === target.id) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          profile: profileSummary(target),
+          clientModules: previous.active.clientModules,
+          availableProfiles: this.availableProfiles(),
+          persisted: true,
+          unchanged: true,
+        },
+      }
+    }
+
+    if (this.#options.isBusy()) {
+      return failure(
+        409,
+        'profile-switch-busy',
+        '正在求解或有其它请求进行中；切换会销毁当前运行时，请等它们结束后重试。',
+      )
+    }
+    if (this.#options.hasActiveDocument() && options.confirm !== true) {
+      return failure(
+        409,
+        'profile-switch-needs-confirm',
+        '切换专业会关闭当前打开的项目，未保存的修改会丢失。' +
+          '确认切换请带 `confirm: true` 重试；不切换则保持当前项目。',
+      )
+    }
+
+    const started = performance.now()
+    this.#switching = true
+    // 先发布 null 再 dispose：切换的第一步起，任何并发请求都必须被 503 拦住，
+    // 不能出现"dispose 已经开始、路由还读到 active"的窗口。
+    this.#publish(null)
+    try {
+      await this.#options.runtime.dispose()
+      // 会话属于旧 profile：清空要赶在 apply 之前，避免新 profile 的第一次
+      // apply 期间旧文档被当成"当前文档"（apply 可能持续数秒）。
+      this.#options.resetSession()
+      const report = await this.#options.runtime.apply(target)
+      const problem = applyProblem(report)
+      if (problem !== undefined) throw new Error(problem)
+
+      const environment = buildProfileEnvironment(
+        target,
+        report,
+        this.#options.resolveClientDir,
+      )
+      this.#publish(environment)
+      const persisted = this.#persist(target.id)
+
+      const unchanged = false
+      this.#logTransition({ from: previous?.active.profile.id ?? '（无）', to: target.id, unchanged, elapsedMs: performance.now() - started })
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          ok: true,
+          profile: profileSummary(target),
+          clientModules: environment.active.clientModules,
+          availableProfiles: this.availableProfiles(),
+          ...persisted,
+        },
+      }
+    } catch (error) {
+      const targetMessage = error instanceof Error ? error.message : String(error)
+      return await this.#rollback(previous, target, targetMessage, started)
+    } finally {
+      this.#switching = false
+    }
+  }
+
+  /**
+   * 目标 apply 失败后的回滚。
+   *
+   * "先 dispose 残留再 apply 原 profile"：目标 apply 可能只装了一半就抛错，
+   * loader 里仍留着条目；不清理直接 apply 会与残留条目共存，能力表就不可信了。
+   */
+  async #rollback(
+    previous: ProfileEnvironment | null,
+    target: BioProfile,
+    targetMessage: string,
+    started: number,
+  ): Promise<ProfileSwitchFailure> {
+    if (previous === null) {
+      return failure(
+        500,
+        'profile-switch-failed',
+        `切换到 ${target.id} 失败：${targetMessage}。切换前没有可用 profile，` +
+          '无法回滚；请重启演示服务。',
+      )
+    }
+    try {
+      await this.#options.runtime.dispose()
+      const report = await this.#options.runtime.apply(previous.active.profile)
+      const problem = applyProblem(report)
+      if (problem !== undefined) throw new Error(problem)
+      const restored = buildProfileEnvironment(
+        previous.active.profile,
+        report,
+        this.#options.resolveClientDir,
+      )
+      this.#publish(restored)
+      this.#logTransition({
+        from: target.id,
+        to: previous.active.profile.id,
+        unchanged: false,
+        elapsedMs: performance.now() - started,
+      })
+      return failure(
+        500,
+        'profile-switch-failed',
+        `切换到 ${target.id} 失败：${targetMessage}。` +
+          `已回滚到原 profile（${previous.active.profile.name}）；` +
+          '当前界面仍可用，请检查装配失败原因后重试。',
+      )
+    } catch (rollbackError) {
+      const rollbackMessage =
+        rollbackError instanceof Error ? rollbackError.message : String(rollbackError)
+      this.#publish(null)
+      this.#options.warn?.(
+        `profile 回滚失败：${rollbackMessage}（目标 ${target.id} 的失败原因：${targetMessage}）`,
+      )
+      return failure(
+        500,
+        'profile-switch-rollback-failed',
+        `切换到 ${target.id} 失败（${targetMessage}），回滚到原 profile 也失败` +
+          `（${rollbackMessage}）。服务当前没有可用 profile；请重启演示服务。`,
+      )
+    }
+  }
+
+  /** 原子写选择；写失败不推翻已经成功的切换，但必须在响应里如实报告。 */
+  #persist(profileId: string): { readonly persisted: boolean; readonly warning?: string } {
+    try {
+      this.#options.store.write(profileId)
+      return { persisted: true }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.#options.warn?.(`写入 active-profile.json 失败：${message}`)
+      return {
+        persisted: false,
+        warning: `profile 已切换，但选择未能持久化（${message}）；重启后会回到上一次成功保存的选择。`,
+      }
+    }
+  }
+
+  #publish(environment: ProfileEnvironment | null): void {
+    this.#active = environment
+    this.#options.onChange?.(environment)
+  }
+
+  #logTransition(transition: ProfileSwitchTransition): void {
+    const action = transition.unchanged ? '保持' : '切换'
+    this.#options.warn?.(
+      `profile ${action}：${transition.from} → ${transition.to}（${Math.round(transition.elapsedMs)} ms）`,
+    )
+  }
+}
+
+function profileSummary(profile: BioProfile): {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+} {
+  return {
+    id: profile.id,
+    name: profile.name,
+    ...(profile.description === undefined ? {} : { description: profile.description }),
+  }
+}
+
+function failure(
+  status: ProfileSwitchFailure['status'],
+  code: string,
+  message: string,
+  field?: string,
+): ProfileSwitchFailure {
+  return {
+    ok: false,
+    status,
+    body: {
+      error: {
+        code,
+        message,
+        ...(field === undefined ? {} : { field }),
+      },
+    },
+  }
+}
