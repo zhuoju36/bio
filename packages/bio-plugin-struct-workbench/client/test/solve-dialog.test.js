@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { createStubDocument } from './dom-stub.js'
+import { createStubDocument, findByClass } from './dom-stub.js'
 import {
   SOLVE_LOG_LIMIT,
   appendSolveLog,
@@ -263,6 +263,10 @@ test('重开：关闭后 reopenSolveDialog 复用同一份日志记录', () => {
   // 重开的是同一份记录：日志没有丢。
   const text = second.handle.body.textContent
   assert.match(text, /唯一的一条日志/)
+  // 重放不能把日志再 append 回 record（否则每次重开都翻倍）。
+  const reopenedList = findByClass(second.handle.body, 'bio-solve-log')[0]
+  assert.equal(mount.record.logs.length, 1, '重开后 record 日志条数不变')
+  assert.equal(reopenedList.childNodes.length, 1, '重开后 DOM 行数 = 日志条数')
 })
 
 test('重开：没有缓存时返回 false，胶囊退回结果落点', () => {

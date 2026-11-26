@@ -386,7 +386,6 @@ export function openSolveDialog(api, options = {}) {
   const logHint = doc.createElement('p')
   logHint.className = 'bio-solve-log-hint'
   logHint.style.cssText = 'margin:0;color:#9fb3c6;font:11px/1.4 system-ui,sans-serif'
-  logHint.textContent = t('workbench.solve.dialog.stall', { minutes: 5 })
   logHint.style.display = 'none'
   summary.append(progress, logHint)
   content.append(summary)
@@ -424,6 +423,8 @@ export function openSolveDialog(api, options = {}) {
   let disposed = false
   let stallTimer = null
   let lastLogAt = Date.now()
+  /** 是否已经触发过"长时间无日志"提示（只显示真实触发过的文案）。 */
+  let stalled = false
   const removeShortcutGuard = installShortcutGuard(doc, () => record.phase === 'solving')
   const onCopy = () => copyLogs(record, notify, doc)
   const onResults = () => {
@@ -450,12 +451,16 @@ export function openSolveDialog(api, options = {}) {
 
   const resetStall = () => {
     lastLogAt = Date.now()
+    stalled = false
+    logHint.style.display = 'none'
     if (stallTimer !== null) clearTimeout(stallTimer)
     if (disposed) return
     stallTimer = setTimeout(() => {
       if (disposed || record.phase !== 'solving') return
       // 超时不是"失败"：服务端可能仍在同步计算。只补一条可操作提示，
       // 不自动解锁（否则用户会重复发起第二次求解）。
+      stalled = true
+      logHint.textContent = t('workbench.solve.dialog.stall', { minutes: 5 })
       logHint.style.display = ''
       appendLog({
         at: new Date().toISOString(),
@@ -485,10 +490,9 @@ export function openSolveDialog(api, options = {}) {
     if (activeMount?.handle === handle) activeMount = null
   }
 
-  function appendLog(entry) {
+  /** 只把一行日志画进列表（不改 record）。重开时用它重放，避免"重放=再追加"。 */
+  function appendLogRow(normalized) {
     if (disposed) return
-    const normalized = normalizeSolveLogEntry(entry)
-    appendSolveLog(record, normalized)
     const row = doc.createElement('div')
     row.className = `bio-solve-log-row is-${normalized.level}`
     row.style.cssText =
@@ -516,6 +520,13 @@ export function openSolveDialog(api, options = {}) {
     list.append(row)
     // 自动滚底：日志是"实时进度"，用户不需要手动追。
     list.scrollTop = list.scrollHeight
+  }
+
+  function appendLog(entry) {
+    if (disposed) return
+    const normalized = normalizeSolveLogEntry(entry)
+    appendSolveLog(record, normalized)
+    appendLogRow(normalized)
     resetStall()
   }
 
@@ -548,8 +559,7 @@ export function openSolveDialog(api, options = {}) {
       summary.insertBefore?.(detail, progress)
     }
     progress.style.display = record.phase === 'solving' ? '' : 'none'
-    logHint.style.display =
-      logHint.style.display === 'none' || record.phase === 'solving' ? logHint.style.display : 'none'
+    logHint.style.display = stalled && record.phase === 'solving' ? '' : 'none'
 
     resultsButton.style.display = summaryData.showResults ? '' : 'none'
     issuesButton.style.display = summaryData.showIssues ? '' : 'none'
@@ -608,9 +618,17 @@ export function openSolveDialog(api, options = {}) {
     },
   }
   activeMount = mount
+  // 模态的初始焦点：平台在 openDialog 时点还没有我们的按钮，这里补一次
+  //（没有可聚焦子元素时 root 自己 tabIndex=-1，也满足"焦点在模态内"）。
+  try {
+    handle.root?.focus?.()
+  } catch {
+    // 焦点失败不影响模态本身。
+  }
 
-  // 重开时把已有日志逐条重放到 DOM（记录是同一份，不重新请求）。
-  for (const entry of record.logs) appendLog(entry)
+  // 重开时把已有日志逐条重放到 DOM（只画，不再 append 到 record；
+  // 直接复用 `appendLog` 会在遍历数组的同时往里 push，越重开越多）。
+  for (const entry of record.logs) appendLogRow(entry)
 
   // 初始日志：无流能力时说明"完成后显示摘要"，否则等第一条真实日志。
   if (record.streamed !== true) {

@@ -16,7 +16,12 @@ import { test } from 'node:test'
 
 import type { RunOptions } from '@zhuoju36/bio-plugin-struct-workbench'
 
-import { isSolveInProgressMessage, solveInProgressBody, solveInProgressMessage } from './solve-in-progress.ts'
+import {
+  isSolveInProgressMessage,
+  solveInProgressBody,
+  solveInProgressMessage,
+  writeSolveInProgress,
+} from './solve-in-progress.ts'
 import { solveRequest } from './solve.ts'
 import { fakeAnalysisService, sampleRun } from './struct-wiring-test-helpers.ts'
 import {
@@ -230,4 +235,30 @@ test('solveInProgressBody：409 + 稳定 code + 不承诺取消', () => {
   assert.match(body.error.message, /不支持中途取消/)
   // 同一句文案可以单独取（HTTP 层与客户端共用口径）。
   assert.equal(solveInProgressMessage('编辑模型'), body.error.message)
+})
+
+
+test('writeSolveInProgress：恰好写 409 JSON；running=false 时不动响应', () => {
+  const calls: { status?: number; headers?: Record<string, string>; body?: string }[] = []
+  const response = {
+    writeHead(status: number, headers: Readonly<Record<string, string>>) {
+      calls.push({ status, headers: { ...headers } })
+      return this
+    },
+    end(body?: string) {
+      calls.push(body === undefined ? {} : { body })
+      return this
+    },
+  }
+  assert.equal(writeSolveInProgress(response, false, '编辑模型'), false)
+  assert.equal(calls.length, 0, '不在求解中就不能抢先拒绝')
+
+  assert.equal(writeSolveInProgress(response, true, '编辑模型'), true)
+  assert.equal(calls[0]?.status, 409)
+  assert.equal(calls[0]?.headers?.['content-type'], 'application/json; charset=utf-8')
+  const body = JSON.parse(calls[1]?.body ?? '{}') as {
+    error?: { code?: string; message?: string }
+  }
+  assert.equal(body.error?.code, 'solve-in-progress')
+  assert.match(body.error?.message ?? '', /求解正在进行/)
 })

@@ -10,7 +10,7 @@
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
->   `p88-acceptance.mjs`、`p90-acceptance.mjs`；
+>   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p93-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -31,6 +31,17 @@
 
 > 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
 > 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
+
+`p93-*.png` + `p93-solve-modal.md` + `p93-acceptance.mjs` + `p93-verify-log.txt`
+—— SAP2000 风格**求解模态 + 实时日志 + 求解期间禁止模型操作**的验收（分支
+`feat-solve-modal`，基线 `main@5018f9f`，端口 5150；409 harness 用 5149）：
+`RunOptions.onLog` 逐条输出开始/派生/每工况/组合/结束；`POST /api/solve/stream`
+（NDJSON）先 log 后 result；模态求解中关闭禁用、Esc/Delete/底层点击无效、遮罩挡住
+功能区与模型，完成后绿/琥珀/红摘要、可关闭，胶囊保留并可重开同一份日志；失败 422
+多行原文完整；警告可跳「校验问题」；求解中 members / solve / solve/stream / open
+四条 curl 均 409 `solve-in-progress`。真机 **44 / 44**（控制台 0 error）。同步内核
+阻塞事件循环期间演示服务无法处理并发 HTTP，409 证据由同一份真实服务 + 产品 writer
+的 harness 采集，详见 `p93-solve-modal.md`。
 
 `p90-*.png` + `p90-ribbon-cad.md` + `p90-acceptance.mjs` + `p90-verify-log.txt`
 —— CAD ribbon 迁入平台外壳**唯一功能区**的验收（分支 `feat-ribbon-cad`，基线

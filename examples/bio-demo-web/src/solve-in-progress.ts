@@ -70,3 +70,30 @@ export function solveInProgressBody(action = '此操作'): {
     },
   }
 }
+
+
+/** 最小响应接口：只要 `writeHead` / `end`（Node ServerResponse 与测试替身都满足）。 */
+export interface SolveErrorResponse {
+  writeHead(status: number, headers: Readonly<Record<string, string>>): unknown
+  end(body?: string): unknown
+}
+
+/**
+ * 把 409 `solve-in-progress` 写进响应；返回是否写了（调用方据此 return）。
+ *
+ * 为什么做成独立函数：demo 的写路由很多，但"求解进行中"只有一个状态码/错误体；
+ * 把它抽出来，HTTP 帧与文案只有一份实现，单测与真机 harness 都能直接复用。
+ */
+export function writeSolveInProgress(
+  response: SolveErrorResponse,
+  running: boolean,
+  action: string,
+): boolean {
+  if (running !== true) return false
+  response.writeHead(409, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  response.end(JSON.stringify(solveInProgressBody(action)))
+  return true
+}

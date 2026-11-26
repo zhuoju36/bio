@@ -80,6 +80,7 @@ import { encodeSolveResponse, solveRequest } from './src/solve.ts'
 import {
   isSolveInProgressError,
   solveInProgressBody,
+  writeSolveInProgress,
 } from './src/solve-in-progress.ts'
 import { buildStateResponse } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
@@ -478,9 +479,8 @@ function respondSolveInProgress(
   response: import('node:http').ServerResponse,
   action: string,
 ): boolean {
-  if (host.ctx.structAnalysis.solving !== true) return false
-  json(response, 409, solveInProgressBody(action))
-  return true
+  // 状态码 / 错误体只在 `src/solve-in-progress.ts` 里写一份（单测与真机 harness 共用）。
+  return writeSolveInProgress(response, host.ctx.structAnalysis.solving === true, action)
 }
 
 /**
