@@ -51,7 +51,20 @@ class StubElement {
     // 原生表单值（`<option value>` / `<select value>`）：vdom 只对**已有** value
     // 属性的元素赋值，替身要像 DOM 一样先有这个属性。
     this.value = ''
-    this.style = { cssText: '' }
+    // 样式替身：虚拟列表写几何属性，模型树行写一个数据驱动的 CSS 变量
+    //（--bio-tree-tone，值来自 labels.js，不是有限类名集合）。
+    this.style = {
+      cssText: '',
+      setProperty(name, value) {
+        this[name] = String(value)
+      },
+      getPropertyValue(name) {
+        return this[name] ?? ''
+      },
+      removeProperty(name) {
+        delete this[name]
+      },
+    }
     this.dataset = {}
     this.attributes = {}
     this.listeners = new Map()
