@@ -2370,6 +2370,137 @@ test('IR 温度荷载：p-delta 是支持路径（线性 frame3d + 几何刚度�
   )
 })
 
+/** 在「恒载」里挂初始应变；分析类型按 v4 写在工况上。 */
+function withInitialStrain(
+  entries: readonly unknown[],
+  options: { readonly analysis?: Parameters<typeof caseOfType>[0]; readonly dofs?: number } = {},
+): AnalysisModel {
+  const base = validModel()
+  const analysis = options.analysis ?? 'linear-static'
+  return {
+    ...base,
+    ...(options.dofs === undefined ? {} : { dofs: options.dofs }),
+    cases: [
+      { ...caseOfType(analysis), initialStrainLoads: entries as never },
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+    ],
+  }
+}
+
+test('IR 初始应变：frame3d 均匀 ε0 合法（负值 = 预张）', () => {
+  const issues = validateAnalysisModel(
+    withInitialStrain([{ element: 1, eps0: -5e-4 }]),
+  ).issues
+  assert.equal(
+    issues.some((issue) => issue.code.startsWith('initial-strain-')),
+    false,
+    `不应有初始应变问题，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('IR 初始应变：同一单元重复 → error（内核 setElementInitialStrain 是覆盖语义）', () => {
+  const issue = validateAnalysisModel(
+    withInitialStrain([
+      { element: 1, eps0: -1e-4 },
+      { element: 1, eps0: -2e-4 },
+    ]),
+  ).issues.find((candidate) => candidate.code === 'initial-strain-load-duplicate')
+  assert.match(issue?.message ?? '', /覆盖/)
+})
+
+test('IR 初始应变：不存在的单元 / 非 frame3d 单元 → error', () => {
+  const missing = validateAnalysisModel(withInitialStrain([{ element: 99, eps0: -1e-4 }])).issues
+  assert.ok(missing.some((issue) => issue.code === 'element-missing'))
+
+  const base = withInitialStrain([{ element: 1, eps0: -1e-4 }])
+  const linkTyped: AnalysisModel = {
+    ...base,
+    elements: [
+      { id: 1, type: 'link', nodes: [1, 2], props: {} },
+      ...base.elements.slice(1),
+    ],
+  }
+  const issues = validateAnalysisModel(linkTyped).issues
+  assert.ok(issues.some((issue) => issue.code === 'initial-strain-element-unsupported'))
+})
+
+test('IR 初始应变：eps0 非有限 / 0 → error', () => {
+  const issues = validateAnalysisModel(
+    withInitialStrain([
+      { element: 1, eps0: Number.NaN },
+      { element: 2, eps0: 0 },
+    ]),
+  ).issues
+  assert.ok(issues.some((issue) => issue.code === 'initial-strain-eps0-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'initial-strain-empty'))
+})
+
+test('IR 初始应变：非线性 / 模态 / 屈曲 / 时程路径 → error；linear / p-delta 允许', () => {
+  for (const analysis of ['modal', 'buckling', 'nonlinear-static', 'arc-length', 'time-history'] as const) {
+    const issues = validateAnalysisModel(
+      withInitialStrain([{ element: 1, eps0: -1e-4 }], { analysis }),
+    ).issues
+    assert.ok(
+      issues.some((issue) => issue.code === 'initial-strain-analysis-unsupported'),
+      `${analysis} 必须显式拒绝初始应变，实际：${codes(issues).join(', ')}`,
+    )
+  }
+  for (const analysis of ['linear-static', 'p-delta'] as const) {
+    const issues = validateAnalysisModel(
+      withInitialStrain([{ element: 1, eps0: -1e-4 }], { analysis, dofs: 6 }),
+    ).issues
+    assert.equal(
+      issues.some((issue) => issue.code === 'initial-strain-analysis-unsupported'),
+      false,
+      `${analysis} 是支持路径`,
+    )
+  }
+})
+
+test('IR 初始应变：与温度并存互不覆盖，无 duplicate/empty', () => {
+  const base = validModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...caseOfType('linear-static'),
+        temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+        initialStrainLoads: [{ element: 1, eps0: -5e-4 }],
+      },
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+    ],
+  }
+  const issues = validateAnalysisModel(model).issues
+  assert.equal(
+    issues.some((issue) => issue.code.startsWith('initial-strain-') || issue.code.startsWith('temperature-')),
+    false,
+    `温度与应变可共存，实际：${codes(issues).join(', ')}`,
+  )
+})
+
+test('IR 初始应变：畸形输入（非数组 / 非对象 / 坏 id）→ 报问题而不是抛 TypeError', () => {
+  let issues: readonly { code: string }[] = []
+  assert.doesNotThrow(() => {
+    issues = validateAnalysisModel(
+      foreign<AnalysisModel>({
+        ...validModel(),
+        cases: [
+          { ...caseOfType('linear-static'), initialStrainLoads: { element: 1 } },
+          linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+        ],
+      }),
+    ).issues
+  })
+  assert.ok(issues.some((issue) => issue.code === 'initial-strain-loads-invalid'))
+
+  assert.doesNotThrow(() => {
+    issues = validateAnalysisModel(
+      withInitialStrain([null, 5, { element: 'one', eps0: -1e-4 }]),
+    ).issues
+  })
+  assert.ok(issues.some((issue) => issue.code === 'initial-strain-load-invalid'))
+})
+
 test('IR 温度荷载：畸形输入（非数组 / 非对象 / 坏 id）→ 报问题而不是抛 TypeError', () => {
   let issues: readonly { code: string }[] = []
   assert.doesNotThrow(() => {

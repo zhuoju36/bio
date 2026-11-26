@@ -1257,6 +1257,14 @@ function loadCells(load) {
       value: `${formatNumber(load.dtUniform)} K`,
     }
   }
+  if (load.kind === 'strain') {
+    return {
+      type: t('workbench.strain-load'),
+      component: 'eps0',
+      // 应变无量纲；保留 6 位有效数字，科学计数法由 formatNumber 统一处理。
+      value: formatNumber(load.eps0),
+    }
+  }
   return { type: t('workbench.tables.unknown-load-type', { kind: String(load.kind) }), component: '—', value: '—' }
 }
 

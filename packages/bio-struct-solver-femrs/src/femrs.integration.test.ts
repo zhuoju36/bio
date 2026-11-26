@@ -3052,6 +3052,177 @@ test(
   },
 )
 
+/* ────────────────────── 真机：初始应变（等效预应力） ────────────────────── */
+
+/** 初始应变用例的公共常数：钢材、杆长、截面积（与温度夹具同截面）。 */
+const STRAIN_E = 210e9
+const STRAIN_L = 3
+const STRAIN_A = 0.2 * 0.4
+
+/**
+ * 一根沿全局 X 的 frame3d 杆（2 结点、6 自由度），可带均匀初始应变与端部力。
+ *
+ * 两端固定时 `N = −E·A·ε0`（内核约定）；`ε0 < 0` = 预张，N > 0。
+ */
+function strainFrameModel(options: {
+  readonly fixBoth?: boolean
+  readonly eps0?: number
+  readonly forces?: readonly { readonly node: number; readonly dof: number; readonly value: number }[]
+}): AnalysisModel {
+  const b = 0.2
+  const h = 0.4
+  const eps0 = options.eps0 ?? -5e-4
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [STRAIN_L, 0, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        props: {
+          E: STRAIN_E,
+          A: b * h,
+          Iu: (b * h ** 3) / 12,
+          Iv: (h * b ** 3) / 12,
+          J: 1e-4,
+          bDir: [0, 1, 0],
+          hDir: [0, 0, 1],
+          nu: 0.3,
+        },
+      },
+    ],
+    restraints:
+      options.fixBoth === false
+        ? [{ node: 1, fixed: 0b111111 }]
+        : [
+            { node: 1, fixed: 0b111111 },
+            { node: 2, fixed: 0b111111 },
+          ],
+    cases: [
+      {
+        name: '应变',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        ...(options.forces === undefined ? {} : { forces: options.forces }),
+        initialStrainLoads: [{ element: 1, eps0 }],
+      },
+    ],
+  }
+}
+
+/** 全链路夹具：工程模型（文档形状）→ 派生 → 求解。 */
+function strainDocument(): StructModel {
+  return {
+    name: '两端固定应变杆',
+    sections: [{ id: 1, name: '杆 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
+    materials: [{ id: 2, name: '钢', kind: 'steel', E: STRAIN_E, nu: 0.3 }],
+    members: [
+      { id: 1, kind: 'frame', sectionId: 1, materialId: 2, points: [[0, 0, 0], [STRAIN_L, 0, 0]] },
+    ],
+    supports: [
+      { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+      { id: 2, target: { kind: 'member-end', member: 1, end: 'j' }, preset: 'fixed' },
+    ],
+    patterns: [
+      {
+        id: 1,
+        name: '预应力',
+        kind: 'dead',
+        loads: [{ kind: 'strain', member: 1, eps0: -5e-4 }],
+      },
+    ],
+    loadCases: [
+      {
+        name: '预应力工况',
+        type: 'linear-static',
+        loads: [{ pattern: '预应力', factor: 1 }],
+        spec: { type: 'linear-static' },
+      },
+    ],
+  }
+}
+
+test(
+  '真机初始应变：两端固定 ε0<0（预张）→ N = −EAε0（1e-9）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const eps0 = -5e-4
+    const expected = -STRAIN_E * STRAIN_A * eps0
+
+    const model = strainFrameModel({ eps0 })
+    const result = await solver.solve(model).then(toLegacyResult)
+    const caseResult = result.cases['应变']!
+    const local = Array.from(caseResult.localEndForces!.values)
+    assert.equal(local.length, 12)
+
+    // N = −local[0]（拉正）；预张（ε0<0）→ 受约束后 N > 0。
+    nearThermal(-(local[0] ?? Number.NaN), expected, '轴力 N（i 端，−local[0]）')
+    for (const value of caseResult.displacements ?? []) nearThermal(value, 0, '位移', 1e-12)
+    const reactions = Array.from(caseResult.reactions ?? [])
+    nearThermal(reactions[0] ?? Number.NaN, -expected, 'i 端 X 反力')
+    nearThermal(reactions[6] ?? Number.NaN, expected, 'j 端 X 反力')
+  },
+)
+
+test(
+  '真机初始应变：一端自由 → 位移 ε0·L、内力恒 0（无应力应变，不是外力）',
+  { skip: SKIP },
+  async () => {
+    const solver = new FemrsSolver({ load: createNodeLoader({ modulePath: FEMRS_PATH! }) })
+    const eps0 = -5e-4
+    const model = strainFrameModel({ fixBoth: false, eps0 })
+    const result = await solver.solve(model).then(toLegacyResult)
+    const caseResult = result.cases['应变']!
+
+    const displacements = Array.from(caseResult.displacements ?? [])
+    nearThermal(
+      displacements[6] ?? Number.NaN,
+      eps0 * STRAIN_L,
+      '自由端位移 uX（ε0<0 → 杆缩短）',
+    )
+    for (const [index, value] of displacements.entries()) {
+      if (index === 6) continue
+      nearThermal(value, 0, `位移分量 ${index}`, 1e-12)
+    }
+    // 端力的解析值是 0；内核在 1e-9 N 量级有浮点残差（相对轴力量级 ~1e-16），
+    // 用绝对容差 1e-8 N 判定"内力恒 0"，不把舍入噪声当成内力。
+    for (const [index, value] of Array.from(caseResult.localEndForces!.values).entries()) {
+      nearThermal(value, 0, `端力分量 ${index}（自由伸缩）`, 1e-8)
+    }
+  },
+)
+
+test(
+  '真机初始应变：文档（预应力样式 + 工况）→ 派生 → 求解全链路',
+  { skip: SKIP },
+  async () => {
+    const store = new StructModelStore(strainDocument())
+    const derived = store.derive()
+    const loadCase = derived.model.cases?.[0]
+    assert.equal(loadCase?.name, '预应力工况')
+    assert.deepEqual(loadCase?.initialStrainLoads, [{ element: 1, eps0: -5e-4 }])
+    assert.equal(loadCase?.temperatureLoads, undefined, '应变不写温度字段')
+
+    const solver = new FemrsSolver({
+      load: createNodeLoader({ modulePath: FEMRS_PATH! }),
+      derivationFingerprint: derived.fingerprint,
+    })
+    const result = await solver.solve(derived.model).then(toLegacyResult)
+    const caseResult = result.cases['预应力工况']!
+    const expected = -STRAIN_E * STRAIN_A * -5e-4
+    const local = Array.from(caseResult.localEndForces!.values)
+    nearThermal(-(local[0] ?? Number.NaN), expected, '轴力 N')
+    const reactions = Array.from(caseResult.reactions ?? [])
+    nearThermal(reactions[0] ?? Number.NaN, -expected, 'i 端 X 反力')
+    nearThermal(reactions[6] ?? Number.NaN, expected, 'j 端 X 反力')
+  },
+)
+
 /* ─────────────── 真机对拍：共旋壳（几何非线性 MITC4）─────────────── */
 
 const PLATE_E = 3.0e10

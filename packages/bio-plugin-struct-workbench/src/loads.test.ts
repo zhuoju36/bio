@@ -184,6 +184,62 @@ test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一�
   assert.deepEqual(service.store.getPattern(10)?.loads, afterAdd)
 })
 
+test('温度 / 应变荷载：走同一 POST /api/struct/loads 入口，形状原样写入并可撤销', () => {
+  const service = createService()
+  const initial = service.store.getPattern(10)?.loads.length ?? 0
+
+  const temperature = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'temperature', member: 1, dtUniform: 20, dtGradient: 5, alpha: 1.2e-5 },
+  })
+  assert.equal(temperature.ok, true, JSON.stringify(temperature))
+  const strain = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'strain', member: 1, eps0: -5e-4 },
+  })
+  assert.equal(strain.ok, true, JSON.stringify(strain))
+
+  assert.deepEqual(loadsSnapshot(service).patterns[0]?.loads.slice(initial), [
+    { kind: 'temperature', member: 1, dtUniform: 20, dtGradient: 5, alpha: 1.2e-5 },
+    { kind: 'strain', member: 1, eps0: -5e-4 },
+  ])
+
+  // 温度 / 应变各一步历史：两次撤销回到基线，两次重做全回来。
+  assert.equal(service.store.undo(), true)
+  assert.equal(service.store.undo(), true)
+  assert.equal(service.store.getPattern(10)?.loads.length, initial)
+  assert.equal(service.store.redo(), true)
+  assert.equal(service.store.redo(), true)
+  assert.equal(service.store.getPattern(10)?.loads.length, initial + 2)
+})
+
+test('温度 / 应变荷载：字段错误被翻成带定位的 400（load.dtUniform / load.eps0）', () => {
+  const service = createService()
+  const zeroTemperature = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'temperature', member: 1, dtUniform: 0 },
+  })
+  assert.equal(zeroTemperature.ok, false)
+  if (!zeroTemperature.ok) {
+    assert.equal(zeroTemperature.error.field, 'load.dtUniform')
+    assert.match(zeroTemperature.error.message, /dtUniform/)
+  }
+
+  const zeroStrain = loadsRequest(service, {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'strain', member: 1, eps0: 0 },
+  })
+  assert.equal(zeroStrain.ok, false)
+  if (!zeroStrain.ok) {
+    assert.equal(zeroStrain.error.field, 'load.eps0')
+    assert.match(zeroStrain.error.message, /eps0/)
+  }
+})
+
 test('改荷载：只替换目标下标，其它条目不动', () => {
   const service = createService()
   loadsRequest(service, {

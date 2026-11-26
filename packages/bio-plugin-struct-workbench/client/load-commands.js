@@ -5,7 +5,7 @@
  * |---|---|---|
  * | `struct.load.style` | define | 打开「荷载样式」对话框（旧右栏荷载面板移除后，这里是唯一定义入口） |
  * | `struct.load.generate-combinations` | define | 选生成器 → 调 `source.generateCombinations(id)` → 报生成了几条 |
- * | `struct.load.remove` | load | 删除**选中的**那条荷载；没有选中就提示去哪选 |
+ * | `struct.load.remove` | load | 删除**选中的**那条荷载（独立「卸载」组）；没有选中就提示去哪选 |
  *
  * 工况/组合的「定义」入口只有 `index.js` 的 `struct.define.case` /
  * `struct.define.combination` 两条；这里曾注册过 `struct.load.case` /
@@ -463,10 +463,13 @@ export function createLoadCommands({
       id: 'struct.load.remove',
       title: () => t('workbench.load.remove'),
       tab: LOAD_TAB,
-      group: 'apply',
-      groupLabel: () => t('workbench.group.apply'),
-      // 23：三条施加命令占 20/21/22，删除排在同一组末尾，语义上也是"最后一步"。
-      order: 23,
+      // 独立「卸载」组：删除作用于**任意类型**的已选荷载，归进节点 / 框架 / 面
+      // 任何一组都会暗示"只删这一种"。排在三个施加组之后，
+      // 因为它是"最后一步"，与施加动作分开。
+      group: 'unload',
+      groupLabel: () => t('workbench.group.unload'),
+      // 50：排在三个施加组（20 / 30 / 40）之后；组秩按组内最小 order 计。
+      order: 50,
       icon: ICONS.unload,
       run() {
         void removeSelected()

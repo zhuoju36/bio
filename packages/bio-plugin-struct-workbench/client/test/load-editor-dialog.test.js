@@ -22,6 +22,7 @@ import { test } from 'node:test'
 import {
   LOAD_DIALOG_IDS,
   applyDialogIdFor,
+  blankLoadDraft,
   buildLoadPayload,
   draftFromLoad,
   loadDraftErrors,
@@ -220,6 +221,123 @@ test('草稿：集中力六个分量全零 / 缺目标也在提交前拦下', ()
     loadDraftErrors({ ...draft, memberId: '' }, document)[0]?.message ?? '',
     /请选择目标构件/,
   )
+})
+
+test('草稿：温度荷载 → 文档 TemperatureLoad（负值允许、梯度缺省 0、alpha 可留空）', () => {
+  const document = sampleDocument()
+  const draft = blankLoadDraft({
+    type: 'temperature',
+    patternId: 40,
+    memberId: 3,
+    dtUniform: '-20',
+    dtGradient: '',
+    alpha: '',
+  })
+  assert.deepEqual(loadDraftErrors(draft, document), [])
+  assert.deepEqual(buildLoadPayload(draft), {
+    kind: 'temperature',
+    member: 3,
+    dtUniform: -20,
+  })
+
+  assert.deepEqual(
+    buildLoadPayload({ ...draft, dtGradient: '-10', alpha: '1.2e-5' }),
+    { kind: 'temperature', member: 3, dtUniform: -20, dtGradient: -10, alpha: 1.2e-5 },
+  )
+
+  assert.match(
+    loadDraftErrors({ ...draft, dtUniform: '0' }, document)[0]?.message ?? '',
+    /不会产生任何约束应变/,
+  )
+  assert.match(
+    loadDraftErrors({ ...draft, alpha: '0' }, document)[0]?.message ?? '',
+    /必须是正的有限数/,
+  )
+  assert.match(
+    loadDraftErrors({ ...draft, dtUniform: '不是数' }, document)[0]?.message ?? '',
+    /必须是有限数值/,
+  )
+})
+
+test('草稿：温度荷载只接受 frame（面 / 体块显式拒绝）', () => {
+  const document = sampleDocument()
+  const surfaceDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'surface' } : member,
+    ),
+  }
+  const draft = blankLoadDraft({
+    type: 'temperature',
+    patternId: 40,
+    memberId: 3,
+    dtUniform: '20',
+  })
+  assert.match(
+    loadDraftErrors(draft, surfaceDocument)[0]?.message ?? '',
+    /只能施加在框架构件（frame）上/,
+  )
+})
+
+test('草稿：应变荷载 → 文档 StrainLoad（科学计数法、负值 = 预张、0 拒绝）', () => {
+  const document = sampleDocument()
+  const draft = blankLoadDraft({ type: 'strain', patternId: 40, memberId: 3, eps0: '-5e-4' })
+  assert.deepEqual(loadDraftErrors(draft, document), [])
+  assert.deepEqual(buildLoadPayload(draft), { kind: 'strain', member: 3, eps0: -5e-4 })
+
+  assert.match(
+    loadDraftErrors({ ...draft, eps0: '0' }, document)[0]?.message ?? '',
+    /不能为 0/,
+  )
+  assert.match(
+    loadDraftErrors({ ...draft, eps0: 'abc' }, document)[0]?.message ?? '',
+    /必须是有限数值/,
+  )
+  assert.match(
+    loadDraftErrors({ ...draft, eps0: '' }, document)[0]?.message ?? '',
+    /必须给出均匀初始应变/,
+  )
+})
+
+test('草稿：应变荷载只接受 frame（壳 / Link 没有初应变状态量）', () => {
+  const document = sampleDocument()
+  const surfaceDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3 ? { ...member, kind: 'surface' } : member,
+    ),
+  }
+  const draft = blankLoadDraft({ type: 'strain', patternId: 40, memberId: 3, eps0: '-5e-4' })
+  assert.match(
+    loadDraftErrors(draft, surfaceDocument)[0]?.message ?? '',
+    /只能施加在框架构件（frame）上/,
+  )
+})
+
+test('草稿：编辑既有温度 / 应变荷载时回填原文，不丢字段', () => {
+  const temperature = draftFromLoad(40, 2, {
+    kind: 'temperature',
+    member: 3,
+    dtUniform: 20,
+    dtGradient: -8,
+    alpha: 1.2e-5,
+  })
+  assert.equal(temperature.type, 'temperature')
+  assert.equal(temperature.dtUniform, '20')
+  assert.equal(temperature.dtGradient, '-8')
+  assert.equal(temperature.alpha, '0.000012')
+  assert.deepEqual(buildLoadPayload(temperature), {
+    kind: 'temperature',
+    member: 3,
+    dtUniform: 20,
+    dtGradient: -8,
+    alpha: 1.2e-5,
+  })
+
+  const strain = draftFromLoad(40, 3, { kind: 'strain', member: 3, eps0: -5e-4 })
+  assert.equal(strain.type, 'strain')
+  assert.equal(strain.eps0, '-0.0005')
+  assert.deepEqual(buildLoadPayload(strain), { kind: 'strain', member: 3, eps0: -5e-4 })
 })
 
 /* ─────────────────────────── 施加荷载窗口 ─────────────────────────── */
@@ -720,4 +838,97 @@ test('组合对话框：按工况分项系数提交，种类来自下拉', async
       ],
     },
   })
+})
+
+/* ─────────── 温度 / 应变入口：类型锁定 + 字段 + 提交 ─────────── */
+
+test('温度荷载入口：标题/id/只读类型、温度字段可见、数值与位置行隐藏', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'temperature',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  const record = host.last()
+
+  assert.equal(record.options.title, '温度荷载')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applyTemperature)
+  assert.equal(applyDialogIdFor('temperature'), LOAD_DIALOG_IDS.applyTemperature)
+  assert.equal(byClass(record.root, 'load-type-locked').textContent, '温度荷载')
+  assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定后不能切换类型')
+  // 温度三行可见；数值行 / 位置 / 方向 / 应变行隐藏。
+  assert.notEqual(byClass(record.root, 'load-dt-uniform').parentNode.style.display, 'none')
+  assert.notEqual(byClass(record.root, 'load-dt-gradient').parentNode.style.display, 'none')
+  assert.notEqual(byClass(record.root, 'load-alpha').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-value').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-end').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-eps0').parentNode.style.display, 'none')
+  assert.match(
+    byClass(record.root, 'load-temperature-note').textContent,
+    /局部 \+z/,
+  )
+})
+
+test('温度荷载入口：填温差 / 梯度 / alpha → POST 形状与文档层一致', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'temperature',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  const record = host.last()
+
+  byClass(record.root, 'load-dt-uniform').value = '20'
+  byClass(record.root, 'load-dt-uniform').dispatch('input')
+  byClass(record.root, 'load-dt-gradient').value = '-10'
+  byClass(record.root, 'load-dt-gradient').dispatch('input')
+  byClass(record.root, 'load-alpha').value = '1.2e-5'
+  byClass(record.root, 'load-alpha').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveLoad[0], {
+    action: 'add',
+    patternId: 40,
+    load: { kind: 'temperature', member: 3, dtUniform: 20, dtGradient: -10, alpha: 1.2e-5 },
+  })
+})
+
+test('应变荷载入口：字段可见、科学计数法提交、锁定态类型只读', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'strain',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  const record = host.last()
+
+  assert.equal(record.options.title, '应变荷载')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applyStrain)
+  assert.equal(applyDialogIdFor('strain'), LOAD_DIALOG_IDS.applyStrain)
+  assert.equal(byClass(record.root, 'load-type-locked').textContent, '应变荷载')
+  assert.notEqual(byClass(record.root, 'load-eps0').parentNode.style.display, 'none')
+  assert.match(byClass(record.root, 'load-strain-note').textContent, /预张/)
+  assert.equal(byClass(record.root, 'load-value').parentNode.style.display, 'none')
+
+  const eps0 = byClass(record.root, 'load-eps0')
+  eps0.value = '-5e-4'
+  eps0.dispatch('input')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveLoad[0], {
+    action: 'add',
+    patternId: 40,
+    load: { kind: 'strain', member: 3, eps0: -5e-4 },
+  })
+  assert.equal(record.isClosed(), true, '「确定」保存成功后关窗')
 })

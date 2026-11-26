@@ -199,6 +199,8 @@ export function fieldOfLoadMessage(message: string, fallback = 'load'): string {
   if (message.includes('dtUniform')) return `${fallback}.dtUniform`
   if (message.includes('dtGradient')) return `${fallback}.dtGradient`
   if (message.includes('alpha=')) return `${fallback}.alpha`
+  // 应变荷载：消息里是 `eps0=…` 或“初始应变 eps0 是 0”。
+  if (message.includes('eps0')) return `${fallback}.eps0`
   if (message.includes('构件 #') || message.includes('构件引用 member=')) {
     return `${fallback}.member`
   }

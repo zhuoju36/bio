@@ -6,16 +6,17 @@
  * 独立入口进入（**节点荷载 / 框架荷载 / 面荷载**）；旧右栏「分析 → 荷载」面板
  * 已按用户裁决移除。
  *
- * ## 三个入口、一个对话框
+ * ## 五个入口、一个对话框
  *
- * 荷载页的三条命令都打开本文件这一个编辑器，但各自传入 `initialType` +
- * `lockType: true`：
+ * 荷载页的五条命令（节点 / 框架 / 温度 / 应变 / 面）都打开本文件这一个编辑器，
+ * 但各自传入 `initialType` + `lockType: true`：
  *
  *  - 类型行变成**只读展示**（不再有单选按钮）——从「节点荷载」点进来却在下拉里
  *    换成面荷载，是用户最容易犯的错，而且保存后才发现类型不对；
  *  - 对话框标题就是该类型的名字，平台按**类型各一个稳定 id** 保证单实例；
- *  - 目标从 store 的选中对象预填：选中框架 → 框架荷载；选中面 → 面荷载；
- *    选中节点 / 支座端点 → 节点荷载的 `member + end`（按 member id 最小规范化）。
+ *  - 目标从 store 的选中对象预填：选中框架 → 框架 / 温度 / 应变荷载；
+ *    选中面 → 面荷载；选中节点 / 支座端点 → 节点荷载的 `member + end`
+ *    （按 member id 最小规范化）。
  *
  * 从底栏荷载表「编辑」既有荷载时不锁定类型：那条荷载的类型已经由文档决定，
  * 编辑器要允许用户看到并修正它。
@@ -24,7 +25,7 @@
  *
  * | 对话框 | 字段 | 调用端点 |
  * |---|---|---|
- * | 施加荷载 | 目标构件 / 样式 / 类型 / 分量 / 数值 / 坐标系 / 位置 | `POST /api/struct/loads` |
+ * | 施加荷载 | 目标构件 / 样式 / 类型 / 分量 / 数值 / 坐标系 / 位置 / 温差 / 初应变 | `POST /api/struct/loads` |
  * | 样式 | 名称 / 种类 / 自重系数（荷载条目在底栏荷载表查看/删除） | `POST /api/struct/patterns` |
  * | 工况 | 名称 + 样式引用清单（勾选 + 系数） | `POST /api/struct/load-cases` |
  * | 组合 | 名称 / 种类 + 工况引用清单（勾选 + 系数） | `POST /api/struct/load-combinations` |
@@ -89,7 +90,7 @@ export { compatibleMembers, memberAcceptsLoad }
 /**
  * 对话框稳定 id（平台按 id 保证单实例 + 记忆位置）。
  *
- * 三个施加入口各用一个 id：同一 id 重复 `openDialog` 只会把旧窗口提到最前，
+ * 五个施加入口各用一个 id：同一 id 重复 `openDialog` 只会把旧窗口提到最前，
  * 不会按新命令重建类型（否则"点节点荷载却看到上次的框架荷载对话框"）。
  * 通用 id 留给底栏荷载表的「编辑」入口。
  */
@@ -97,6 +98,8 @@ export const LOAD_DIALOG_IDS = {
   apply: 'struct-workbench.loads.apply',
   applyNodal: 'struct-workbench.loads.apply.nodal',
   applyFrame: 'struct-workbench.loads.apply.frame',
+  applyTemperature: 'struct-workbench.loads.apply.temperature',
+  applyStrain: 'struct-workbench.loads.apply.strain',
   applySurface: 'struct-workbench.loads.apply.surface',
   pattern: 'struct-workbench.loads.pattern',
   case: 'struct-workbench.loads.case',
@@ -107,6 +110,8 @@ export const LOAD_DIALOG_IDS = {
 export function applyDialogIdFor(type) {
   if (type === 'nodal') return LOAD_DIALOG_IDS.applyNodal
   if (type === 'line') return LOAD_DIALOG_IDS.applyFrame
+  if (type === 'temperature') return LOAD_DIALOG_IDS.applyTemperature
+  if (type === 'strain') return LOAD_DIALOG_IDS.applyStrain
   if (type === 'surface') return LOAD_DIALOG_IDS.applySurface
   return LOAD_DIALOG_IDS.apply
 }
@@ -116,10 +121,14 @@ const APPLY_DIALOG_SIZE = { width: 560, height: 420 }
 const SIMPLE_DIALOG_SIZE = { width: 460, height: 360 }
 
 /**
- * 荷载类型（与文档层 `Load['kind']` 一一对应；温度荷载不在本表单里）。
+ * 荷载类型（与文档层 `Load['kind']` 一一对应）。
  *
  * 名称存 i18n key：语言切换后重开窗口要显示对应语言；`label` 只在渲染时
  * 由 `loadTypeLabel()` 求值，避免模块顶层把语言拍死。
+ *
+ * 五种类型的字段互不相同（节点分量 / 框架集度 / 温度 / 初始应变 / 面集度），
+ * 所以类型一变就重建相关行——把五套字段同时摆出来，填错一格不会报错、
+ * 只会保存出另一种物理量。
  */
 export const LOAD_TYPE_OPTIONS = LOAD_TYPE_VALUES.map((value) => ({
   value,
@@ -180,6 +189,13 @@ export function blankLoadDraft(overrides = {}) {
     component: 'fz',
     end: 'i',
     value: '',
+    /** 温度荷载：均匀升温（K）与梯度（K），保留用户键入原文。 */
+    dtUniform: '',
+    dtGradient: '',
+    /** 温度荷载：线膨胀系数（1/K）；留空 = 取构件材料 alphaT。 */
+    alpha: '',
+    /** 应变荷载：均匀初始应变（无量纲），保留用户键入原文（支持科学计数法）。 */
+    eps0: '',
     loadIndex: undefined,
     ...overrides,
   }
@@ -229,13 +245,31 @@ export function directionOf(coordinate, axis) {
 export function unitOf(type) {
   if (type === 'line') return 'kN/m'
   if (type === 'surface') return 'kN/m²'
+  if (type === 'temperature') return 'K'
+  if (type === 'strain') return '—'
   return 'kN'
+}
+
+/**
+ * 温度 / 应变字段的数值解析：空串返回 undefined（缺省语义由调用方决定），
+ * 非法输入也返回 undefined；调用方用 `parseOptionalNumber` 的返回值区分
+ * "空"与"非法"时需自己先判空。
+ */
+export function parseOptionalNumber(text) {
+  if (text === undefined || text === null) return undefined
+  const trimmed = String(text).trim()
+  if (trimmed === '') return undefined
+  const value = Number(trimmed)
+  return Number.isFinite(value) ? value : undefined
 }
 
 /** 界面数值 → SI；非法输入返回 undefined（由调用方标红，不折成 0）。 */
 export function toSIValue(type, text) {
   if (type === 'line') return toSILineLoad(text)
   if (type === 'surface') return toSISurfaceLoad(text)
+  // 温度 / 应变没有工程单位换算（K / 无量纲）；调用方对它们单独校验，
+  // 这里仍给一个可用的纯数值解析，避免其它模块误用时静默折成 0。
+  if (type === 'temperature' || type === 'strain') return parseOptionalNumber(text)
   return toSIForce(text)
 }
 
@@ -267,6 +301,34 @@ export function draftFromLoad(patternId, loadIndex, load) {
       end: load.end === 'j' ? 'j' : 'i',
       component: key ?? 'fz',
       value: key === undefined ? '' : fromSIValue('nodal', components[key]),
+    })
+  }
+  if (load.kind === 'temperature') {
+    return blankLoadDraft({
+      patternId,
+      loadIndex,
+      type: 'temperature',
+      memberId: load.member ?? '',
+      dtUniform:
+        typeof load.dtUniform === 'number' && Number.isFinite(load.dtUniform)
+          ? String(load.dtUniform)
+          : '',
+      dtGradient:
+        typeof load.dtGradient === 'number' && Number.isFinite(load.dtGradient)
+          ? String(load.dtGradient)
+          : '0',
+      alpha:
+        typeof load.alpha === 'number' && Number.isFinite(load.alpha) ? String(load.alpha) : '',
+    })
+  }
+  if (load.kind === 'strain') {
+    return blankLoadDraft({
+      patternId,
+      loadIndex,
+      type: 'strain',
+      memberId: load.member ?? '',
+      eps0:
+        typeof load.eps0 === 'number' && Number.isFinite(load.eps0) ? String(load.eps0) : '',
     })
   }
   if (load.kind === 'line' || load.kind === 'surface') {
@@ -318,7 +380,13 @@ export function loadDraftErrors(draft, document) {
           ? `面荷载只能施加在面构件（surface）上，构件 #${id} 是${kind}。`
           : draft.type === 'line'
             ? `框架荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。`
-            : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
+            : draft.type === 'temperature'
+              ? `温度荷载目前只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
+                '壳的温度入口尚未接通（派生层的壳分支只允许线性 shell4，本表单暂不提供）。'
+              : draft.type === 'strain'
+                ? `应变荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
+                  '内核 setElementInitialStrain 只对杆系（frame3d）实现。'
+                : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
     })
   }
 
@@ -329,6 +397,71 @@ export function loadDraftErrors(draft, document) {
       field: 'patternId',
       message: `荷载样式 #${String(draft.patternId)} 不在当前文档中，请重新选择。`,
     })
+  }
+
+  if (draft.type === 'temperature') {
+    const uniformText = String(draft.dtUniform ?? '')
+    const uniform = parseOptionalNumber(uniformText)
+    if (uniformText.trim() === '') {
+      errors.push({
+        field: 'load.dtUniform',
+        message: t('workbench.loads.temperature-required'),
+      })
+    } else if (uniform === undefined) {
+      errors.push({
+        field: 'load.dtUniform',
+        message: `均匀升温 dtUniform=${JSON.stringify(draft.dtUniform)} 必须是有限数值（K，可负）。`,
+      })
+    }
+    const gradientText = String(draft.dtGradient ?? '')
+    const gradient = gradientText.trim() === '' ? 0 : parseOptionalNumber(gradientText)
+    if (gradient === undefined) {
+      errors.push({
+        field: 'load.dtGradient',
+        message: `温度梯度 dtGradient=${JSON.stringify(draft.dtGradient)} 必须是有限数值（K，可负）；留空表示 0。`,
+      })
+    }
+    const alphaText = String(draft.alpha ?? '')
+    const alpha = alphaText.trim() === '' ? undefined : parseOptionalNumber(alphaText)
+    if (alphaText.trim() !== '' && (alpha === undefined || alpha <= 0)) {
+      errors.push({
+        field: 'load.alpha',
+        message:
+          `线膨胀系数 alpha=${JSON.stringify(draft.alpha)} 必须是正的有限数（1/K）；` +
+          t('workbench.loads.temperature-alpha-rule'),
+      })
+    }
+    if (uniform === 0 && (gradient === undefined || gradient === 0)) {
+      errors.push({
+        field: 'load.dtUniform',
+        message:
+          'dtUniform 与 dtGradient 都是 0：这条温度荷载不会产生任何约束应变，' +
+          '请给出非零升温或梯度，或不要保存。',
+      })
+    }
+    return errors
+  }
+
+  if (draft.type === 'strain') {
+    const eps0Text = String(draft.eps0 ?? '')
+    const eps0 = parseOptionalNumber(eps0Text)
+    if (eps0Text.trim() === '') {
+      errors.push({
+        field: 'load.eps0',
+        message: t('workbench.loads.strain-required'),
+      })
+    } else if (eps0 === undefined) {
+      errors.push({
+        field: 'load.eps0',
+        message: `初始应变 ε0=${JSON.stringify(draft.eps0)} 必须是有限数值（无量纲）。`,
+      })
+    } else if (eps0 === 0) {
+      errors.push({
+        field: 'load.eps0',
+        message: t('workbench.loads.strain-empty'),
+      })
+    }
+    return errors
   }
 
   const si = toSIValue(draft.type, draft.value)
@@ -379,6 +512,38 @@ export function loadDraftErrors(draft, document) {
 /** 草稿 → 提交给 `POST /api/struct/loads` 的 `load`（假定已通过校验）。 */
 export function buildLoadPayload(draft) {
   const member = draft.memberId
+  if (draft.type === 'temperature') {
+    const dtUniform = parseOptionalNumber(draft.dtUniform)
+    if (dtUniform === undefined) {
+      throw new Error('buildLoadPayload：温度 dtUniform 非法，调用方必须先跑 loadDraftErrors。')
+    }
+    const gradientText = String(draft.dtGradient ?? '')
+    const dtGradient = gradientText.trim() === '' ? 0 : parseOptionalNumber(gradientText)
+    if (dtGradient === undefined) {
+      throw new Error('buildLoadPayload：温度 dtGradient 非法，调用方必须先跑 loadDraftErrors。')
+    }
+    const alphaText = String(draft.alpha ?? '')
+    const alpha = alphaText.trim() === '' ? undefined : parseOptionalNumber(alphaText)
+    if (alphaText.trim() !== '' && alpha === undefined) {
+      throw new Error('buildLoadPayload：温度 alpha 非法，调用方必须先跑 loadDraftErrors。')
+    }
+    // 省略为 0 的可选字段：IR 的"没有梯度"就是缺省，写 0 会让文档多一个
+    // 不携带任何信息的键（也让编辑前后形状不一致）。
+    return {
+      kind: 'temperature',
+      member,
+      dtUniform,
+      ...(dtGradient === 0 ? {} : { dtGradient }),
+      ...(alpha === undefined ? {} : { alpha }),
+    }
+  }
+  if (draft.type === 'strain') {
+    const eps0 = parseOptionalNumber(draft.eps0)
+    if (eps0 === undefined) {
+      throw new Error('buildLoadPayload：应变 eps0 非法，调用方必须先跑 loadDraftErrors。')
+    }
+    return { kind: 'strain', member, eps0 }
+  }
   const si = toSIValue(draft.type, draft.value)
   if (si === undefined) {
     throw new Error('buildLoadPayload：数值非法，调用方必须先跑 loadDraftErrors。')
@@ -513,7 +678,7 @@ export function setInvalid(element, invalid) {
  * @param {{
  *   source?: object,
  *   target?: { kind?: string, id?: number },
- *   initialType?: 'nodal' | 'line' | 'surface',
+ *   initialType?: 'nodal' | 'line' | 'temperature' | 'strain' | 'surface',
  *   lockType?: boolean,
  *   initial?: { patternId: number, loadIndex: number, load: object },
  *   displayMode?: () => string,
@@ -584,7 +749,7 @@ export function openLoadEditorDialog(api, options = {}) {
   let dirty = false
 
   const handle = api.openDialog({
-    // 三个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
+    // 五个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
     // 不会按新命令重建类型。通用 id 留给底栏荷载表的「编辑」入口。
     id: editing === null && lockType ? applyDialogIdFor(draft.type) : LOAD_DIALOG_IDS.apply,
     title:
@@ -744,6 +909,32 @@ export function openLoadEditorDialog(api, options = {}) {
    * 常见的是向下荷载，所以直接提示"向下填负数"。
    */
   const valueRow = fieldRow(doc, '数值', valueInput, valueUnit)
+  // 温度 / 应变字段：与"数值"行互斥显示（见 refresh）。三类物理量不共用一格，
+  // 否则用户会在框架荷载下把 K 当成 kN/m 填进去，保存后只看到结果不对。
+  const dtUniformInput = numberInput(doc, 'load-dt-uniform', draft.dtUniform)
+  const dtGradientInput = numberInput(doc, 'load-dt-gradient', draft.dtGradient)
+  const alphaInput = numberInput(doc, 'load-alpha', draft.alpha)
+  const dtUniformRow = fieldRow(
+    doc,
+    t('workbench.loads.field.dt-uniform'),
+    dtUniformInput,
+    'K',
+  )
+  const dtGradientRow = fieldRow(
+    doc,
+    t('workbench.loads.field.dt-gradient'),
+    dtGradientInput,
+    'K',
+  )
+  const alphaRow = fieldRow(doc, t('workbench.loads.field.alpha'), alphaInput, '1/K')
+  const temperatureNote = noteLine(
+    doc,
+    'load-temperature-note',
+    t('workbench.loads.temperature-note'),
+  )
+  const eps0Input = numberInput(doc, 'load-eps0', draft.eps0)
+  const eps0Row = fieldRow(doc, t('workbench.loads.field.eps0'), eps0Input, '—')
+  const strainNote = noteLine(doc, 'load-strain-note', t('workbench.loads.strain-note'))
   const signHint = el(
     doc,
     'span',
@@ -756,6 +947,26 @@ export function openLoadEditorDialog(api, options = {}) {
   valueRow.append(signHint)
   valueInput.addEventListener('input', () => {
     draft.value = valueInput.value
+    dirty = true
+    refresh()
+  })
+  dtUniformInput.addEventListener('input', () => {
+    draft.dtUniform = dtUniformInput.value
+    dirty = true
+    refresh()
+  })
+  dtGradientInput.addEventListener('input', () => {
+    draft.dtGradient = dtGradientInput.value
+    dirty = true
+    refresh()
+  })
+  alphaInput.addEventListener('input', () => {
+    draft.alpha = alphaInput.value
+    dirty = true
+    refresh()
+  })
+  eps0Input.addEventListener('input', () => {
+    draft.eps0 = eps0Input.value
     dirty = true
     refresh()
   })
@@ -774,6 +985,12 @@ export function openLoadEditorDialog(api, options = {}) {
     nodalRow,
     nodalNote,
     valueRow,
+    dtUniformRow,
+    dtGradientRow,
+    alphaRow,
+    temperatureNote,
+    eps0Row,
+    strainNote,
     errorLine,
     statusLine,
   )
@@ -854,6 +1071,8 @@ export function openLoadEditorDialog(api, options = {}) {
   function noCompatibleHint(type) {
     if (type === 'surface') return t('workbench.loads.no-compatible.surface')
     if (type === 'line') return t('workbench.loads.no-compatible.line')
+    if (type === 'temperature') return t('workbench.loads.no-compatible.temperature')
+    if (type === 'strain') return t('workbench.loads.no-compatible.strain')
     return t('workbench.loads.no-compatible.nodal')
   }
 
@@ -986,6 +1205,10 @@ export function openLoadEditorDialog(api, options = {}) {
       ['patternId', styleSelect],
       ['load.direction', directionSelect],
       ['load.end', endSelect],
+      ['load.dtUniform', dtUniformInput],
+      ['load.dtGradient', dtGradientInput],
+      ['load.alpha', alphaInput],
+      ['load.eps0', eps0Input],
     ])
     for (const [field, element] of fields) {
       setInvalid(element, errors.some((error) => error.field === field))
@@ -1002,9 +1225,21 @@ export function openLoadEditorDialog(api, options = {}) {
     confirmButton.disabled = !enabled
     applyButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.apply')
     confirmButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.ok')
-    directionRow.style.display = draft.type === 'nodal' ? 'none' : ''
+    // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载给位置、温度给温差、
+    // 应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
+    directionRow.style.display =
+      draft.type === 'line' || draft.type === 'surface' ? '' : 'none'
     nodalRow.style.display = draft.type === 'nodal' ? '' : 'none'
     nodalNote.style.display = draft.type === 'nodal' ? '' : 'none'
+    valueRow.style.display =
+      draft.type === 'nodal' || draft.type === 'line' || draft.type === 'surface' ? '' : 'none'
+    const temperature = draft.type === 'temperature'
+    dtUniformRow.style.display = temperature ? '' : 'none'
+    dtGradientRow.style.display = temperature ? '' : 'none'
+    alphaRow.style.display = temperature ? '' : 'none'
+    temperatureNote.style.display = temperature ? '' : 'none'
+    eps0Row.style.display = draft.type === 'strain' ? '' : 'none'
+    strainNote.style.display = draft.type === 'strain' ? '' : 'none'
     valueUnit.textContent = unitOf(draft.type)
     updateTargetHint()
     handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))

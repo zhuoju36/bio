@@ -436,6 +436,19 @@ export interface ElementLoad {
 export const TEMPERATURE_ELEMENT_TYPES = ['frame3d', 'shell4'] as const
 
 /**
+ * 内核**均匀初始应变**（`setElementInitialStrain`）支持的单元类型。
+ *
+ * 内核实现：`Frame2D` / `Frame3D` / `Truss` / `Cable`（见
+ * `femrs/crates/fem-core/src/element/mod.rs` 的 `Element::set_initial_strain`）。
+ * bio 当前派生出的单元里只有**线性** `frame3d` 属于这一类；共旋 / 集中塑性铰 /
+ * 壳 / Link 都走默认实现、显式 `NOT_IMPLEMENTED`。
+ *
+ * 与 {@link TEMPERATURE_ELEMENT_TYPES} 分开：温度另有线性 shell4 分支，而初应变
+ * 没有壳的实现——把两者合成一个清单会让 `shell4` 误收应变荷载。
+ */
+export const INITIAL_STRAIN_ELEMENT_TYPES = ['frame3d'] as const
+
+/**
  * 单元**温度荷载**：均匀升温 + 温度梯度 + 线膨胀系数。
  *
  * ## 温度不是外力
@@ -487,6 +500,34 @@ export interface ElementTemperature {
 }
 
 /**
+ * 单元**均匀初始应变**（等效预应力）。
+ *
+ * ## 为什么单独一个字段，不并进 {@link ElementTemperature}
+ *
+ * 两者在内核里数学等价（`ε0 ↔ α·Δt`），但量纲与来源不同：`eps0` 是无量纲的
+ * 无应力应变，不经过线膨胀系数。把它们合成一个字段会让下游无法区分"温度工况"
+ * 与"预应力工况"，也会逼调用方在温度为零时伪造一个 α。内核允许两者**共存**
+ * （一致节点荷载相加），所以 IR 也保留两个独立字段、互不覆盖。
+ *
+ * ## 缩放与合并
+ *
+ * - 工况对样式的参与系数已经乘进 `eps0`；
+ * - 同一工况同一单元**只能有一条**：内核 `setElementInitialStrain` 是**覆盖**
+ *   语义，多条会让后一条静默覆盖前一条，IR 校验显式拒绝；
+ * - 只支持沿杆长常数；沿截面高度的梯度是曲率，走 `temperatureLoads.dtGradient`。
+ */
+export interface ElementInitialStrain {
+  readonly element: number
+  /**
+   * 沿杆长均匀的初始（无应力）应变，无量纲。
+   *
+   * 符号与内核一致：`ε0 < 0` = 预张（无应力长度更短，受约束时轴力 `N > 0`）；
+   * `ε0 > 0` = 预压；两端固定、`u = 0` 时 `N = −E·A·ε0`。
+   */
+  readonly eps0: number
+}
+
+/**
  * 荷载工况。
  *
  * 工况是**求解层面**的概念；取值依据（风荷载、雪荷载、地震作用）
@@ -508,6 +549,16 @@ export interface LoadCase {
    * （不是"施加了一个 0 温度"）。
    */
   readonly temperatureLoads?: readonly ElementTemperature[]
+  /**
+   * 单元**均匀初始应变**（等效预应力）。
+   *
+   * 与 {@link temperatureLoads} 并列：两者都是约束应变、都不是外力，内核把它们
+   * 各自的一致节点荷载相加（`ε_eff = α·Δt + ε0`），所以字段互不覆盖。
+   *
+   * 空数组/缺省 = 没有初始应变；求解器**不调用**任何初应变入口
+   * （不是"施加了 0 应变"）。
+   */
+  readonly initialStrainLoads?: readonly ElementInitialStrain[]
   /**
    * 结点**时间序列荷载**；只在 `analysisType: 'time-history'` 时使用。
    *

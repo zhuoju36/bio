@@ -4655,6 +4655,122 @@ test('派生：linear 下同一块板带温度荷载 → 正常派生到线性 s
   assert.equal(loadCase?.temperatureLoads?.[0]?.element, 1)
 })
 
+/** 应变文档：门式刚架 + 一个持有应变荷载的样式（与温度夹具同构）。 */
+function strainDocument(
+  loads: readonly unknown[],
+  options: { readonly factor?: number; readonly analysis?: 'linear-static' | 'nonlinear-static' } = {},
+): ProjectDocument {
+  const base = fullDocumentWithPatternKind('temperature')
+  const analysis = options.analysis ?? 'linear-static'
+  return {
+    ...base,
+    patterns: [
+      { ...firstPattern(base), loads: loads as never },
+    ],
+    loadCases: [
+      {
+        name: '应变工况',
+        type: analysis,
+        loads: [{ pattern: firstPattern(base).name, factor: options.factor ?? 1 }],
+        spec:
+          analysis === 'linear-static'
+            ? { type: 'linear-static' }
+            : (nonlinearSpec('standard') as never),
+      },
+    ],
+    loadCombinations: [{ name: '基本组合', kind: 'linear-add', factors: { 应变工况: 1 } }],
+  }
+}
+
+test('派生：应变荷载 → IR initialStrainLoads（只 frame3d，不混进外力）', () => {
+  const doc = strainDocument([{ kind: 'strain', member: 3, eps0: -5e-4 }])
+  const derived = deriveAnalysisModel(doc)
+  const loadCase = derived.model.cases?.[0]
+  assert.equal(loadCase?.name, '应变工况')
+  assert.equal(loadCase?.elementLoads?.length, 0, '应变不能混进 elementLoads（那是 N/m）')
+  assert.equal(loadCase?.temperatureLoads, undefined, '应变不写 temperatureLoads')
+  const strains = loadCase?.initialStrainLoads ?? []
+  assert.deepEqual(strains, [{ element: 3, eps0: -5e-4 }])
+})
+
+test('派生：工况系数乘到 eps0（负系数反向）', () => {
+  const derived = deriveAnalysisModel(
+    strainDocument([{ kind: 'strain', member: 3, eps0: -5e-4 }], { factor: 2 }),
+  )
+  assert.equal(derived.model.cases?.[0]?.initialStrainLoads?.[0]?.eps0, -1e-3)
+
+  const negative = deriveAnalysisModel(
+    strainDocument([{ kind: 'strain', member: 3, eps0: -5e-4 }], { factor: -1 }),
+  )
+  assert.equal(negative.model.cases?.[0]?.initialStrainLoads?.[0]?.eps0, 5e-4)
+})
+
+test('派生：同一单元两条应变 → 显式失败（内核覆盖语义，不静默取最后一条）', () => {
+  const doc = strainDocument([
+    { kind: 'strain', member: 3, eps0: -1e-4 },
+    { kind: 'strain', member: 3, eps0: -2e-4 },
+  ])
+  assert.throws(() => deriveAnalysisModel(doc), /strain-load-duplicate/)
+  assert.throws(() => deriveAnalysisModel(doc), /覆盖/)
+})
+
+test('派生：温度与应变并存 → 两个字段各自保留，互不覆盖', () => {
+  const doc = strainDocument([
+    { kind: 'temperature', member: 3, dtUniform: 20, alpha: 1.2e-5 },
+    { kind: 'strain', member: 3, eps0: -5e-4 },
+  ])
+  const loadCase = deriveAnalysisModel(doc).model.cases?.[0]
+  assert.equal(loadCase?.temperatureLoads?.length, 1)
+  assert.equal(loadCase?.temperatureLoads?.[0]?.dtUniform, 20)
+  assert.deepEqual(loadCase?.initialStrainLoads, [{ element: 3, eps0: -5e-4 }])
+})
+
+test('派生：nonlinear-static 下梁柱是共旋单元 → 应变显式失败，不静默忽略', () => {
+  const doc = strainDocument([{ kind: 'strain', member: 3, eps0: -5e-4 }], {
+    analysis: 'nonlinear-static',
+  })
+  assert.throws(() => deriveAnalysisModel(doc), /strain-element-unsupported/)
+  assert.throws(() => deriveAnalysisModel(doc), /setElementInitialStrain/)
+})
+
+test('派生：非 frame 构件带应变 → 显式拒绝（strain-element-unsupported）', () => {
+  const base = fullDocumentWithPatternKind('temperature')
+  const surfaceDoc: ProjectDocument = {
+    ...base,
+    members: [
+      ...base.members,
+      {
+        id: 4,
+        kind: 'surface',
+        name: 'S1',
+        sectionId: 6,
+        materialId: 6,
+        points: [
+          [0, 0, 4],
+          [6, 4, 4],
+        ],
+        corners: [
+          [0, 0, 4],
+          [6, 0, 4],
+          [6, 4, 4],
+          [0, 4, 4],
+        ],
+      },
+    ],
+    sections: [
+      ...base.sections,
+      { id: 6, name: '板 150', shape: 'rect', params: { b: 1, h: 0.15, thickness: 0.15 } },
+    ],
+    patterns: [
+      {
+        ...firstPattern(base),
+        loads: [{ kind: 'strain', member: 4, eps0: -5e-4 }],
+      },
+    ],
+  }
+  assert.throws(() => deriveAnalysisModel(surfaceDoc), /strain-element-unsupported/)
+})
+
 /* ────────────── 变截面总段数上限：派生层独立再校验 ────────────── */
 
 test('变截面：桩号数 > 64 → 派生显式失败（不依赖文档校验器）', () => {
