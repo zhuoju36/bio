@@ -251,7 +251,16 @@ export function createAgent(options) {
    */
   const invokeChange = async (state, call, args, impact) => {
     const name = call?.function?.name ?? ''
-    let outcome = await callTool(state.tools, name, args, undefined)
+    // `reversible` 的确认就是**提案卡被应用**：用户已经点过"应用"，这里直接带
+    // `confirmed:true`。服务端网关要求可逆操作带这个标志（它不从 arguments 读，
+    // 模型无法自己放行）。`irreversible` 仍先裸调：等工具层用
+    // `requiresConfirmation` 再问一次，避免用提案卡替代"不可恢复"的二次确认。
+    let outcome = await callTool(
+      state.tools,
+      name,
+      args,
+      impact === 'reversible' ? { confirmed: true } : undefined,
+    )
 
     if (outcome.ok === false && outcome.requiresConfirmation === true) {
       if (onConfirm === undefined) {

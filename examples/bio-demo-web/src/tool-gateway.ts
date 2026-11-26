@@ -11,12 +11,14 @@
  *    {@link ProfileCapabilities} 过滤；`/api/tools/call` 再查一遍。
  *    `struct.*` 工具要求 `structAnalysis` 能力——cad-only 里即使有人把工具名
  *    硬编码进请求，也只会得到 `tool-not-in-profile`。
- * 2. **只开放只读工具**：本阶段编辑/荷载/项目保存工具尚未接入，网关对
- *    `impact !== 'read'` 一律 403。等编辑工具落地时改这里一处，
- *    而不是在每个工具里各写一遍。
+ * 2. **影响面决定是否放行**：`read` 直接执行；`reversible`（改内存文档、
+ *    可撤销）要求请求体 `confirmed: true` 才能执行——确认是"用户点过提案"
+ *    的事实，不能由模型自己放进 `arguments` 里；`irreversible` 仍然 403
+ *    （本阶段只做到可逆编辑，写盘/删除不可恢复操作不开放）。
  * 3. **工具失败不是 HTTP 失败**：参数不合法、模型没打开、结果过期都是
  *    AI 循环需要看到并自我修正的**领域结果**，返回 200 + `{ok:false}`；
- *    只有"请求本身不成立"（未知工具、越权、非对象参数）才是 4xx。
+ *    只有"请求本身不成立"（未知工具、越权、非对象参数、未确认的可逆操作）
+ *    才是 4xx。
  *
  * ## 归属（owner）与标题
  *
@@ -110,6 +112,14 @@ export type ResolvedToolCall =
       readonly name: string
       readonly args: Record<string, unknown>
       readonly tool: ToolDescriptor
+      /**
+       * 用户是否确认过这次调用。
+       *
+       * 只对 `reversible` 有意义（`read` 恒 false）。执行层把它放进
+       * `ToolExecution.confirmed`，作为审计事实；**不从 `arguments` 里读取**，
+       * 否则模型就能自己把自己放行。
+       */
+      readonly confirmed: boolean
     }
   | {
       readonly ok: false
@@ -198,15 +208,30 @@ export function resolveToolCall(
       field: 'name',
     }
   }
-  if (tool.impact !== 'read') {
+  if (tool.impact === 'irreversible') {
     return {
       ok: false,
       status: 403,
       code: 'tool-impact-not-allowed',
       message:
-        `工具 ${toolName} 的影响面是 ${tool.impact}；本阶段网关只开放只读工具，` +
-        '编辑/写盘工具需要确认闸门与服务端策略，尚未接入。',
+        `工具 ${toolName} 的影响面是 irreversible；本阶段网关只开放只读与可逆编辑，` +
+        '写盘 / 删除类不可恢复操作需要服务端策略与持久化确认，尚未接入。',
       field: 'name',
+    }
+  }
+  // 可逆操作必须由**用户确认过**：确认标志来自请求体顶层（不是 arguments），
+  // 只认字面量 true。模型把 "confirmed": true 写进 arguments 不算——那正是
+  // ADR-0016 §二 要求"确认不能由模型自理"的落点。
+  const confirmed = payload['confirmed'] === true
+  if (tool.impact === 'reversible' && !confirmed) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'tool-confirmation-required',
+      message:
+        `工具 ${toolName} 会修改当前模型（可撤销）：需要用户确认后重试，` +
+        '并在请求体顶层带上 "confirmed": true（不要放进 arguments）。',
+      field: 'confirmed',
     }
   }
 
@@ -221,7 +246,13 @@ export function resolveToolCall(
     }
   }
 
-  return { ok: true, name: toolName, args: rawArgs ?? {}, tool }
+  return {
+    ok: true,
+    name: toolName,
+    args: rawArgs ?? {},
+    tool,
+    confirmed: tool.impact === 'reversible' && confirmed,
+  }
 }
 
 /**

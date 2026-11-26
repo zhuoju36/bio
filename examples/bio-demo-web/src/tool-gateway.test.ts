@@ -4,7 +4,8 @@
  * 这些是**安全边界**，必须在 Node 里钉住，不能只靠真机点击：
  *  - `struct.*` 只在 structAnalysis 能力可用时暴露；
  *  - `cad.*`（客户端工具）不经过网关；
- *  - 编辑类工具即使登记了也 403（本阶段只开放只读）；
+ *  - `reversible` 工具必须由请求体顶层的 `confirmed: true` 放行（模型不能
+ *    把确认写进 arguments 里自理），`irreversible` 仍 403；
  *  - 未知工具 / 键不存在 / 非对象参数各自有可判定的错误码。
  */
 import assert from 'node:assert/strict'
@@ -34,6 +35,14 @@ const STRUCT_EDIT = defineTool({
   name: 'struct.update_member',
   description: '改构件',
   impact: 'reversible',
+  parameters: {},
+  execute: () => ({ ok: true }),
+})
+
+const STRUCT_IRREVERSIBLE = defineTool({
+  name: 'struct.export_project',
+  description: '写盘导出',
+  impact: 'irreversible',
   parameters: {},
   execute: () => ({ ok: true }),
 })
@@ -72,6 +81,7 @@ const CAPS_CAD_ONLY: ProfileCapabilities = {
 const TOOLS: readonly ToolDescriptor[] = [
   STRUCT_READ,
   STRUCT_EDIT,
+  STRUCT_IRREVERSIBLE,
   CAD_SERVER_TOOL,
   CLIENT_TOOL,
 ]
@@ -80,7 +90,7 @@ test('过滤：struct profile 只列 struct 服务端工具（客户端 CAD / �
   const listed = listServerTools(TOOLS, CAPS_STRUCT)
   assert.deepEqual(
     listed.map((tool) => tool.name),
-    ['struct.run', 'struct.update_member'],
+    ['struct.run', 'struct.update_member', 'struct.export_project'],
   )
   for (const tool of listed) {
     assert.equal(tool.source, 'server')
@@ -156,13 +166,65 @@ test('调用：客户端工具不能经服务端网关执行（明确指向浏�
   }
 })
 
-test('调用：非只读工具 403（为编辑工具预留的策略口）', () => {
+test('调用：可逆工具未确认 403（确认必须来自用户，不能由模型自理）', () => {
   const resolved = resolveToolCall({ name: 'struct.update_member' }, TOOLS, CAPS_STRUCT)
   assert.equal(resolved.ok, false)
   if (!resolved.ok) {
     assert.equal(resolved.status, 403)
+    assert.equal(resolved.code, 'tool-confirmation-required')
+    assert.equal(resolved.field, 'confirmed')
+    assert.match(resolved.message, /confirmed/)
+  }
+})
+
+test('调用：可逆工具带 confirmed:true 才放行，并把确认事实交给执行层', () => {
+  const resolved = resolveToolCall(
+    { name: 'struct.update_member', arguments: {}, confirmed: true },
+    TOOLS,
+    CAPS_STRUCT,
+  )
+  assert.equal(resolved.ok, true)
+  if (resolved.ok) {
+    assert.equal(resolved.name, 'struct.update_member')
+    assert.equal(resolved.confirmed, true)
+  }
+})
+
+test('调用：confirmed 只认顶层 true——写进 arguments 的不是确认', () => {
+  const resolved = resolveToolCall(
+    { name: 'struct.update_member', arguments: { confirmed: true } },
+    TOOLS,
+    CAPS_STRUCT,
+  )
+  assert.equal(resolved.ok, false)
+  if (!resolved.ok) assert.equal(resolved.code, 'tool-confirmation-required')
+
+  const wrongType = resolveToolCall(
+    { name: 'struct.update_member', confirmed: 'true' },
+    TOOLS,
+    CAPS_STRUCT,
+  )
+  assert.equal(wrongType.ok, false)
+  if (!wrongType.ok) assert.equal(wrongType.code, 'tool-confirmation-required')
+})
+
+test('调用：只读工具的 confirmed 恒为 false（请求体写了也不影响）', () => {
+  const resolved = resolveToolCall({ name: 'struct.run', confirmed: true }, TOOLS, CAPS_STRUCT)
+  assert.equal(resolved.ok, true)
+  if (resolved.ok) assert.equal(resolved.confirmed, false)
+})
+
+test('调用：不可逆工具仍 403（本阶段不开放写盘 / 删除）', () => {
+  const resolved = resolveToolCall(
+    { name: 'struct.export_project', confirmed: true },
+    TOOLS,
+    CAPS_STRUCT,
+  )
+  assert.equal(resolved.ok, false)
+  if (!resolved.ok) {
+    assert.equal(resolved.status, 403)
     assert.equal(resolved.code, 'tool-impact-not-allowed')
-    assert.match(resolved.message, /只开放只读工具/)
+    assert.match(resolved.message, /irreversible/)
   }
 })
 

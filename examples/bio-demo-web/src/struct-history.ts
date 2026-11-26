@@ -388,6 +388,25 @@ export function documentBytes(document: ProjectDocument): number {
 }
 
 /**
+ * 历史记账的**唯一底层入口**：把一份"操作前文档"压成一步。
+ *
+ * 路由（{@link recordEditRequest}）与 AI 工具（{@link recordHistoryEdit}）都走
+ * 这里，避免"HTTP 会记、工具忘了记"或两边对空标签 / 缺失快照的处理分叉。
+ *
+ * @returns 是否真的记了一步（没有操作前快照时为 false）。
+ */
+export function recordHistoryStep(
+  session: DocumentSession,
+  previous: ProjectDocument | undefined,
+  label: string,
+  options: RecordStepOptions = {},
+): boolean {
+  if (previous === undefined) return false
+  session.recordStep(label, previous, options)
+  return true
+}
+
+/**
  * 路由层的统一记账：**写成功后**压一步历史。
  *
  * 调用顺序必须与生产一致：先 `readWorkbenchDocument(ctx)` 拿操作前快照，
@@ -407,14 +426,126 @@ export function recordEditRequest(
   const group = readHistoryGroup(payload)
   const clientLabel = readHistoryLabel(payload)
   const label = clientLabel ?? describeOperation(endpoint, payload, previous)
-  session.recordStep(label, previous, {
+  return recordHistoryStep(session, previous, label, {
     scope: 'edit',
     ...(group === undefined ? {} : { group }),
     ...(clientLabel === undefined ? {} : { coalesceLabel: clientLabel }),
     // 合并判断要能区分"没给标签"与"给了空标签"；空标签已在上面的读取里被
     // 归一成 undefined，所以这里给的就是有效标签。
   })
-  return true
+}
+
+/**
+ * 规范化序列化：对象键递归排序，数组保持顺序。
+ *
+ * 为什么不直接 `JSON.stringify`：`store.updateMember` 会把构件对象按
+ * "定义字段 + id"重新拼装，键顺序与原文档不同；同样的模型会被字符串比较
+ * 判成"变了"，于是"改成原值"也占一步历史。规范化排序只消除键顺序差异，
+ * 不掩盖值差异（与 `hashAnalysisModel` 的规范化口径一致）。
+ */
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(record).sort()) {
+      const child = record[key]
+      // 与 JSON.stringify 一致：值为 undefined 的键等同于缺键。
+      if (child !== undefined) out[key] = canonicalize(child)
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * 两份文档是否**语义等价**（用于"没有变化就不记一步"）。
+ *
+ * 为什么用规范化序列化而不是引用比较：`service.document()` 每次返回深副本，
+ * 引用永远不同；而快照式历史记的就是文档内容，内容没变的一步只会让 Ctrl+Z
+ * "撤掉空气"。序列化失败按"有变化"处理——宁可多记一步，也不能漏记真实编辑。
+ */
+export function sameDocument(left: ProjectDocument, right: ProjectDocument): boolean {
+  try {
+    return JSON.stringify(canonicalize(left)) === JSON.stringify(canonicalize(right))
+  } catch {
+    return false
+  }
+}
+
+/** 供工具层读取当前文档的最小服务面。 */
+export interface HistoryEditService {
+  document(): ProjectDocument
+}
+
+/** 一次"编辑 + 记账"的结果。 */
+export interface HistoryEditResult<T> {
+  /** 编辑函数自身的返回值（例如 `StructEditResult` / `LoadMutation`）。 */
+  readonly value: T
+  /** 是否真的往历史里压了一步。 */
+  readonly recorded: boolean
+}
+
+/** {@link recordHistoryEdit} 的选项。 */
+export interface RecordHistoryEditOptions<T> {
+  readonly scope?: HistoryScope
+  /**
+   * 编辑函数返回"领域失败"时是否仍记账。
+   *
+   * 缺省按成功处理；工具层传 `(value) => value.ok !== false`，让被校验拒绝的
+   * 请求不压历史（否则 Ctrl+Z 会撤掉一次没有发生的编辑）。
+   */
+  readonly succeeded?: (value: T) => boolean
+}
+
+/**
+ * **AI 工具层**的一次可逆编辑：快照 → 执行 → 无变化不记步 → 记一步。
+ *
+ * 与 HTTP 路由共用 {@link recordHistoryStep} 与 `DocumentSession.recordStep`，
+ * 所以工具改的模型与应用内 Ctrl+Z / Ctrl+Y 是同一份历史（不是两套栈）。
+ *
+ * 顺序刻意是"先拿快照、再执行"：编辑函数通常会直接调用工作台 `edit()`，
+ * 编辑一旦发生就没有第二次"操作前"的时机。
+ *
+ * 约束：
+ *  - `mutate` 抛错 → 原样抛出，**不记账**（工作台 `edit()` 失败时文档可能
+ *    已部分改变，但那时没有成功结果可记；工具层会显式报错）；
+ *  - `succeeded(value)` 为 false → **不记账**（领域校验拒绝，文档没变）；
+ *  - 编辑成功但文档与快照逐字节相同 → **不记账**（无变化的成功不是一步）。
+ *
+ * @param label 用户可见的中文标签，或由**操作前文档**生成标签的函数
+ *   （工具的标签公式和 HTTP 的 `describeOperation` 用同一套文案）。
+ * @returns 编辑返回值 + 是否记了一步（工具据此回报 `canUndo`）。
+ */
+export function recordHistoryEdit<T>(
+  session: DocumentSession,
+  service: HistoryEditService,
+  label: string | ((previous: ProjectDocument) => string),
+  mutate: () => T,
+  options: RecordHistoryEditOptions<T> = {},
+): HistoryEditResult<T> {
+  // 读不到"操作前"文档时不执行编辑：没有快照就无法保证这次修改可撤销，
+  // 而不可撤销的 AI 写入正是本任务要消灭的东西（工具层会把它变成可操作错误）。
+  const previous = service.document()
+  const value = mutate()
+  if (options.succeeded !== undefined && !options.succeeded(value)) {
+    return { value, recorded: false }
+  }
+  let after: ProjectDocument | undefined
+  try {
+    after = service.document()
+  } catch {
+    // 编辑已成功但读不回文档：不能因此漏记一步（那样这次修改无法撤销）。
+    after = undefined
+  }
+  if (after !== undefined && sameDocument(previous, after)) {
+    return { value, recorded: false }
+  }
+  const resolvedLabel = typeof label === 'function' ? label(previous) : label
+  const recorded = recordHistoryStep(session, previous, resolvedLabel, {
+    scope: options.scope ?? 'edit',
+  })
+  return { value, recorded }
 }
 
 /**
@@ -428,6 +559,9 @@ export function recordEditRequest(
 export function stateWithHistory<T extends object>(
   snapshot: T,
   session: DocumentSession,
-): T & { readonly history: HistoryState } {
-  return { ...snapshot, history: session.historyState() }
+): T & { readonly history: HistoryState; readonly locked: boolean } {
+  // `locked` 与服务端锁一起下发：界面/验收脚本不必再单独猜当前进程的锁态。
+  // 它**不是**客户端锁的镜像（客户端锁未同步到服务端），见
+  // `DocumentSession.locked` 的说明。
+  return { ...snapshot, history: session.historyState(), locked: session.locked }
 }
