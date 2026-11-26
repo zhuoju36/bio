@@ -50,6 +50,8 @@ import type { DerivedWarning, DerivationCache } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
+import { solidStressesOf } from './solid-stress.ts'
+import type { SolvedSolidStress } from './solid-stress.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
 import { serializeTimeHistories } from './time-history.ts'
@@ -75,6 +77,14 @@ export interface SerializedCaseResult {
    * `N / V_y / V_z / T / M_y / M_z` 六列就靠这份数据，两处规则不能各写一份。
    */
   readonly localEndForces?: SolvedLocalEndForces
+  /**
+   * 实体单元应力（P5.1）：只在单工况线性静力结果里出现。
+   *
+   * 缺省 = 没有该结果（组合不叠加应力 / 非静力路径 / 模型无实体），不是零。
+   * 与 `/api/solve` 的 `SolvedCase.solidStresses` 同一口径，共用
+   * `solid-stress.ts` 的序列化器。
+   */
+  readonly solidStresses?: readonly SolvedSolidStress[]
   /**
    * 零刚度自动约束的全局自由度编号（P4.1 纯板 / 纯膜）。
    *
@@ -320,12 +330,14 @@ export function serializeAnalysisRun(
     // 缺省 → `undefined` → 条件展开省略整个键。端力尤其不能补空表：
     // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
     const localEndForces = endForcesOf(caseResult.localEndForces)
+    const solidStresses = solidStressesOf(caseResult.solidStresses)
     cases[name] = {
       ...(displacements === undefined ? {} : { displacements }),
       ...(reactions === undefined ? {} : { reactions }),
       ...(springForces === undefined ? {} : { springForces }),
       ...(mass === undefined ? {} : { mass }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      ...(solidStresses === undefined ? {} : { solidStresses }),
       ...(autoConstrained === undefined ? {} : { autoConstrained }),
     }
   }

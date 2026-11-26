@@ -7,6 +7,7 @@ import {
   TABLE_TAB_SPECS,
   RESULT_COMPONENT_OPTIONS,
   RESULT_COMPONENT_OVERVIEW,
+  SOLID_STRESS_COMPONENT,
   tableTabs,
   buildComponentResultTable,
   buildIssueTable,
@@ -14,8 +15,12 @@ import {
   buildMemberTable,
   buildMessageTable,
   buildResultTable,
+  buildSolidStressTable,
   buildTables,
   componentValueText,
+  hasSolidStressResults,
+  resultComponentOptions,
+  solidStressText,
   createTablesPanel,
   issueTarget,
   maxBendingMoment,
@@ -65,7 +70,16 @@ test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有�
   const table = buildMemberTable(memberView())
   assert.deepEqual(
     table.columns.map((column) => column.label),
-    [t('workbench.id'), t('workbench.type'), t('workbench.section'), t('workbench.material'), 'β', 'L / m', t('workbench.status')],
+    [
+      t('workbench.id'),
+      t('workbench.type'),
+      t('workbench.tables.col.element'),
+      t('workbench.section'),
+      t('workbench.material'),
+      'β',
+      'L / m',
+      t('workbench.status'),
+    ],
   )
   // 审计条目 ④：六类内力列从构件表移除；这里用"没有带单位的内力列"钉住，
   // 防止以后又把 N / V_y / M_z 之类加回来造成两处重复。
@@ -74,8 +88,26 @@ test('构件表：编号/类型/截面/材料/β/L/状态来自文档，没有�
     '构件表不应再出现内力列',
   )
   assert.equal(table.rows.length, 4)
-  assert.deepEqual(rowOf(table, 1), ['#1', t('workbench.frame'), '300×600', 'C30', '0°', '4 m', '提示 1'])
-  assert.deepEqual(rowOf(table, 3), ['#3', t('workbench.frame'), '300×600', 'C30', '0°', '6 m', 'OK'])
+  assert.deepEqual(rowOf(table, 1), [
+    '#1',
+    t('workbench.frame'),
+    '—',
+    '300×600',
+    'C30',
+    '0°',
+    '4 m',
+    '提示 1',
+  ])
+  assert.deepEqual(rowOf(table, 3), [
+    '#3',
+    t('workbench.frame'),
+    '—',
+    '300×600',
+    'C30',
+    '0°',
+    '6 m',
+    'OK',
+  ])
 })
 
 test('构件表类型列：按维度显示框架/面/体块，面行为加后缀（壳缺省只显示"面"）', () => {
@@ -84,7 +116,22 @@ test('构件表类型列：按维度显示框架/面/体块，面行为加后缀
     member.id === 1
       ? { ...member, kind: 'surface', surface: { behavior: 'plate' } }
       : member.id === 2
-        ? { ...member, kind: 'solid' }
+        ? {
+            id: member.id,
+            kind: 'solid',
+            materialId: member.materialId,
+            // 8 点 → hex8（体块可以没有 points）。
+            vertices: [
+              [0, 0, 0],
+              [1, 0, 0],
+              [1, 1, 0],
+              [0, 1, 0],
+              [0, 0, 1],
+              [1, 0, 1],
+              [1, 1, 1],
+              [0, 1, 1],
+            ],
+          }
         : member.id === 3
           ? { ...member, kind: 'surface', surface: { behavior: 'none' } }
           : { ...member, kind: 'surface' },
@@ -94,6 +141,9 @@ test('构件表类型列：按维度显示框架/面/体块，面行为加后缀
   assert.equal(rowOf(table, 2)[1], '体块')
   assert.equal(rowOf(table, 3)[1], '面（只导荷）')
   assert.equal(rowOf(table, 4)[1], '面', '缺省 shell 只显示"面"')
+  // 单元 / 顶点列：体块给 hex8 + 顶点数，其它构件给 —。
+  assert.equal(rowOf(table, 2)[2], 'hex8 · 8')
+  assert.equal(rowOf(table, 1)[2], '—')
   // 分类色与类型列文字同源（表头之外仍能一眼区分维度 / 面行为）。
   assert.equal(table.rows.find((row) => row.id === 1)?.cells[1].tone, '#e0b06a')
   assert.equal(table.rows.find((row) => row.id === 2)?.cells[1].tone, '#c0a080')
@@ -106,14 +156,14 @@ test('构件表类型列：按维度显示框架/面/体块，面行为加后缀
 
 test('构件表：校验问题按 member- 前缀与 subject 归到构件（error 红/ warning 黄不混）', () => {
   const table = buildMemberTable(memberView())
-  assert.equal(rowOf(table, 4)[6], '错误 1')
-  assert.equal(rowOf(table, 1)[6], '提示 1')
-  assert.equal(rowOf(table, 2)[6], 'OK')
+  assert.equal(rowOf(table, 4)[7], '错误 1')
+  assert.equal(rowOf(table, 1)[7], '提示 1')
+  assert.equal(rowOf(table, 2)[7], 'OK')
 })
 
 test('构件表：没有校验收据时状态列显示 —，不谎报 OK', () => {
   const table = buildMemberTable(memberView({ documentIssues: undefined }))
-  assert.equal(rowOf(table, 1)[6], '—')
+  assert.equal(rowOf(table, 1)[7], '—')
   assert.match(table.note, /数据源未提供校验问题/)
 })
 
@@ -122,7 +172,7 @@ test('构件表：没有结果时也不补内力列——内力只在结果表�
   // 列集合不随"有没有结果"变化：构件表根本没有内力列可填 —。
   assert.deepEqual(
     table.columns.map((column) => column.key),
-    ['id', 'kind', 'section', 'material', 'beta', 'length', 'status'],
+    ['id', 'kind', 'element', 'section', 'material', 'beta', 'length', 'status'],
   )
   // 内力在哪看：结果表在没有结果时给"尚未求解"，而不是在构件表补一列占位。
   const results = buildResultTable({ document: sampleDocument() })
@@ -273,6 +323,15 @@ test('校验问题表：没有问题时仍提醒"不等于可以分析"', () => 
 
 test('issueTarget：按 code 前缀推断实体类型，前缀不认识就不猜', () => {
   assert.deepEqual(issueTarget({ code: 'member-x', subject: 3 }), { kind: 'member', id: 3 })
+  // P5.1：solid-* 与 member-vertices-* 的 subject 也是构件 id。
+  assert.deepEqual(issueTarget({ code: 'solid-density-missing', subject: 8 }), {
+    kind: 'member',
+    id: 8,
+  })
+  assert.deepEqual(issueTarget({ code: 'member-vertices-degenerate', subject: 9 }), {
+    kind: 'member',
+    id: 9,
+  })
   assert.deepEqual(issueTarget({ code: 'section-x', subject: 4 }), { kind: 'section', id: 4 })
   assert.deepEqual(issueTarget({ code: 'material-x', subject: 5 }), { kind: 'material', id: 5 })
   assert.deepEqual(issueTarget({ code: 'group-x', subject: 6 }), { kind: 'group', id: 6 })
@@ -434,7 +493,7 @@ test('构件表：β 列仍从文档读取（β≠0 的构件显示真实角度�
   }
   const table = buildMemberTable(memberView({ document }))
   // β 是几何/属性列，随审计条目 ④ 一并保留（不是被删掉的内力列）。
-  assert.equal(rowOf(table, 1)[4], '30°')
+  assert.equal(rowOf(table, 1)[5], '30°')
 })
 
 test('最大弯矩：取 My/Mz 的绝对值最大，并给出单元号', () => {
@@ -1120,9 +1179,160 @@ test('buildTables：分量只在结果标签下生效；其它标签不会构建
   // 其它标签即使把分量传进来也不生效（不构建结果表：按分量是 O(构件×单元) 扫描）。
   assert.deepEqual(
     buildTables(view, 'members', undefined, 'N').columns.map((column) => column.key),
-    ['id', 'kind', 'section', 'material', 'beta', 'length', 'status'],
+    ['id', 'kind', 'element', 'section', 'material', 'beta', 'length', 'status'],
   )
   assert.equal(buildTables(view, 'messages', undefined, 'N').columns.length, 3)
+})
+
+
+/* ─────────────────── 实体应力结果视图（P5.1） ─────────────────── */
+
+/** 带实体应力的求解结果：恒载工况两个单元、一个组合结果（组合不叠加应力）。 */
+function solidStressRun() {
+  const base = sampleRunWithEndForces()
+  const point = (sigma, vonMises = sigma[0]) => ({ xi: 0, eta: 0, zeta: 0, sigma, vonMises })
+  const stress = (element, kind, sigma, maxVonMises) => ({
+    element,
+    kind,
+    maxVonMises,
+    points: [point(sigma, maxVonMises)],
+    centroid: point(sigma, maxVonMises),
+  })
+  return {
+    ...base,
+    result: {
+      ...base.result,
+      cases: {
+        恒载: {
+          ...base.result.cases['恒载'],
+          solidStresses: [
+            stress(101, 'hex8', [1.2e6, 2e5, 0, 0, 0, 0], 1.5e6),
+            stress(102, 'tet4', [3e6, 0, 0, 1e5, 0, 0], 3.1e6),
+          ],
+        },
+        风载: { ...base.result.cases['风载'] },
+      },
+      combinations: {
+        'P110 组合': { displacements: [], reactions: [] },
+      },
+    },
+  }
+}
+
+test('实体应力：只在有 solidStresses 的结果里出现（无实体 / 只算组合时不造死入口）', () => {
+  const withStress = { document: sampleDocument(), run: solidStressRun(), stale: false }
+  assert.equal(hasSolidStressResults(withStress), true)
+  assert.deepEqual(
+    resultComponentOptions(withStress).map((option) => option.id),
+    [...RESULT_COMPONENT_OPTIONS.map((option) => option.id), SOLID_STRESS_COMPONENT],
+    '有应力时在基础分量之后追加「实体应力」，顺序稳定',
+  )
+
+  const withoutStress = { document: sampleDocument(), run: sampleRun(), stale: false }
+  assert.equal(hasSolidStressResults(withoutStress), false)
+  assert.deepEqual(
+    resultComponentOptions(withoutStress).map((option) => option.id),
+    RESULT_COMPONENT_OPTIONS.map((option) => option.id),
+    '没有 solidStresses 时不显示该视图',
+  )
+  // 畸形结果不抛异常。
+  assert.equal(hasSolidStressResults({ run: { result: { cases: null } } }), false)
+  assert.equal(hasSolidStressResults(undefined), false)
+})
+
+test('实体应力表：每单元 max von Mises + 6 个分量（Pa），组合不叠加并说明原因', () => {
+  const view = { document: sampleDocument(), run: solidStressRun(), stale: false }
+  const table = buildTables(view, 'results', undefined, SOLID_STRESS_COMPONENT)
+  assert.deepEqual(
+    table.columns.map((column) => column.key),
+    ['case', 'element', 'kind', 'max', 'sigma-xx', 'sigma-yy', 'sigma-zz', 'tau-xy', 'tau-yz', 'tau-zx'],
+  )
+  // 单位在表头写一次（Pa），单元格只放数。
+  assert.ok(table.columns.slice(3).every((column) => /\/ Pa$/.test(column.label)))
+  assert.equal(table.rowCount, 2)
+  assert.equal(table.rows.length, 2)
+  assert.deepEqual(rowOf(table, '恒载:101'), [
+    '恒载',
+    '#101',
+    'hex8',
+    '1.5e6',
+    '1.2e6',
+    '200000',
+    '0',
+    '0',
+    '0',
+    '0',
+  ])
+  assert.deepEqual(rowOf(table, '恒载:102'), [
+    '恒载',
+    '#102',
+    'tet4',
+    '3.1e6',
+    '3e6',
+    '0',
+    '0',
+    '100000',
+    '0',
+    '0',
+  ])
+  // 组合结果不在应力表里（它在 combinations，而不是 cases）。
+  assert.equal(table.rows.some((row) => row.id.includes('P110 组合')), false)
+  assert.match(table.note, /组合结果不叠加应力/)
+})
+
+test('实体应力表：没有 solidStresses 时给空态与原因，不显示成"应力为零"', () => {
+  const table = buildSolidStressTable(
+    { document: sampleDocument(), run: sampleRun(), stale: false },
+    undefined,
+  )
+  assert.equal(table.rows.length, 0)
+  assert.match(table.empty.title, /没有实体应力结果/)
+  assert.match(table.empty.hint, /单工况线性静力/)
+  // 过期 / 未求解：沿用结果表同一套空态，不给旧数字或 0。
+  const stale = buildSolidStressTable({ run: solidStressRun(), stale: true }, undefined)
+  assert.match(stale.empty.title, /结果已过期/)
+  const unsolved = buildSolidStressTable({ document: sampleDocument(), stale: false }, undefined)
+  assert.match(unsolved.empty.title, /尚未求解/)
+})
+
+test('实体应力读数：3 位有效数字、非有限值原样标出、残差归零', () => {
+  assert.equal(solidStressText(1.2e6), '1.2e6')
+  assert.equal(solidStressText(-200000), '-200000')
+  // 精确 0 走紧凑写法；非零残差才改写成 0.000（与 units.js 的换算口径一致）。
+  assert.equal(solidStressText(0), '0')
+  assert.equal(solidStressText(2.9e-11), '0.000')
+  assert.equal(solidStressText(Number.NaN), 'NaN')
+  assert.equal(solidStressText(Number.POSITIVE_INFINITY), 'Infinity')
+  assert.equal(solidStressText(undefined), '—')
+})
+
+test('底栏：有 solidStresses 时分量选择器多出「实体应力」，点开是每单元应力表', () => {
+  const store = createWorkbenchStore()
+  const view = { document: sampleDocument(), run: solidStressRun(), stale: false }
+  store.connect(createFakeSource({ document: view.document, run: view.run }))
+  const document = createStubDocument()
+  const container = document.createElement('div')
+  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
+  collectElements(container, (element) => element.dataset.tab === 'results')[0].dispatch('click')
+
+  const components = collectElements(
+    container,
+    (element) => element.dataset.component !== undefined,
+  )
+  assert.deepEqual(
+    components.map((element) => element.dataset.component),
+    [...RESULT_COMPONENT_OPTIONS.map((option) => option.id), SOLID_STRESS_COMPONENT],
+  )
+  const stressButton = components.find(
+    (element) => element.dataset.component === SOLID_STRESS_COMPONENT,
+  )
+  assert.match(stressButton.textContent, /实体应力/)
+
+  stressButton.dispatch('click')
+  const heads = collectElements(container, (element) => element.tagName === 'TH')
+  assert.equal(heads.length, 10, '工况/单元/类型 + max + 6 分量')
+  assert.match(container.textContent, /1\.5e6/, '应力表直接显示 Pa 数值')
+  unmount()
 })
 
 test('荷载表：构件反查用一次性 Map（重复 id 取第一条、缺构件写明不在文档中）', () => {

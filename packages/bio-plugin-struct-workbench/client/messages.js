@@ -919,6 +919,26 @@ export const workbenchMessages = {
     // 分量标签与结果视图的按钮同名（轴力 N / 剪力 V_y / …）；符号 N、V_y、
     // M_z 与单位 kN、kN·m、mm 是工程符号，**不进词条也不翻译**。
     'workbench.component.overview': '概览',
+    'workbench.component.solid-stress': '实体应力',
+    'workbench.tables.col.element': '单元 / 顶点',
+    'workbench.tables.col.element-id': '单元',
+    'workbench.tables.col.element-kind': '类型',
+    'workbench.tables.col.solid-max': 'max σ_vM / Pa',
+    'workbench.tables.col.sigma-xx': 'σxx / Pa',
+    'workbench.tables.col.sigma-yy': 'σyy / Pa',
+    'workbench.tables.col.sigma-zz': 'σzz / Pa',
+    'workbench.tables.col.tau-xy': 'τxy / Pa',
+    'workbench.tables.col.tau-yz': 'τyz / Pa',
+    'workbench.tables.col.tau-zx': 'τzx / Pa',
+    'workbench.tables.element-invalid': '顶点数 {count}（应为 4 或 8）',
+    'workbench.tables.solid-stress-note':
+      '单位 Pa，拉为正；单元取求解器编号（不是构件编号）。max σ_vM 是全部积分点的最大值，6 个分量取单元重心（参数原点）处的代表值，顺序 σxx / σyy / σzz / τxy / τyz / τzx。P5.1 不做结点平均与等值面。',
+    'workbench.tables.solid-stress-combination-note':
+      '组合结果不叠加应力，因此「实体应力」只列出单工况线性静力结果；需要组合应力时请按来源工况分别查看。',
+    'workbench.tables.solid-stress-empty-title': '没有实体应力结果',
+    'workbench.tables.solid-stress-empty-hint':
+      '实体应力只在单工况线性静力结果里输出；模型没有实体单元、求解器未导出，或本次只算了组合 / 非静力工况时，这里没有可显示的数据。',
+    'workbench.tables.solid-stress-unsolved-hint': '求解后这里按单元列出实体应力；组合结果不叠加应力。',
     'workbench.component.displacement': '位移',
     'workbench.component.axial': '轴力 N',
     'workbench.component.shear-y': '剪力 V_y',
@@ -2446,6 +2466,26 @@ export const workbenchMessages = {
     // Result table "by component" view (P46). Symbols (N / V_y / M_z) and units
     // (kN / kN·m / mm) are engineering notation and stay untranslated.
     'workbench.component.overview': 'Overview', // needs-review
+    'workbench.component.solid-stress': 'Solid stress', // needs-review
+    'workbench.tables.col.element': 'Element / vertices', // needs-review
+    'workbench.tables.col.element-id': 'Element', // needs-review
+    'workbench.tables.col.element-kind': 'Type', // needs-review
+    'workbench.tables.col.solid-max': 'max σ_vM / Pa', // needs-review
+    'workbench.tables.col.sigma-xx': 'σxx / Pa', // needs-review
+    'workbench.tables.col.sigma-yy': 'σyy / Pa', // needs-review
+    'workbench.tables.col.sigma-zz': 'σzz / Pa', // needs-review
+    'workbench.tables.col.tau-xy': 'τxy / Pa', // needs-review
+    'workbench.tables.col.tau-yz': 'τyz / Pa', // needs-review
+    'workbench.tables.col.tau-zx': 'τzx / Pa', // needs-review
+    'workbench.tables.element-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
+    'workbench.tables.solid-stress-note':
+      'Units Pa, tension positive; elements use solver element ids (not member ids). max σ_vM is the maximum over all integration points; the six components are the representative values at the centroid (parametric origin), in the order σxx / σyy / σzz / τxy / τyz / τzx. P5.1 does no nodal averaging or isosurfaces.', // needs-review
+    'workbench.tables.solid-stress-combination-note':
+      'Combination results do not superpose stress, so "Solid stress" lists linear-static case results only; to inspect combined stress, look at the source cases individually.', // needs-review
+    'workbench.tables.solid-stress-empty-title': 'No solid stress results', // needs-review
+    'workbench.tables.solid-stress-empty-hint':
+      'Solid stress is only exported for single-case linear-static results; when the model has no solids, the solver did not export it, or only combinations / non-static cases were solved, there is nothing to show here.', // needs-review
+    'workbench.tables.solid-stress-unsolved-hint': 'After solving, solid stress is listed per element here; combination results do not superpose stress.', // needs-review
     'workbench.component.displacement': 'Displacement', // needs-review
     'workbench.component.axial': 'Axial N', // needs-review
     'workbench.component.shear-y': 'Shear V_y', // needs-review
