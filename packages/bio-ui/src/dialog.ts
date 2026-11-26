@@ -236,47 +236,55 @@ export const DIALOG_STYLES = `
   border-top: 1px solid var(--bio-line);
 }
 
+/**
+ * 为什么用 !important：P2 之前的业务对话框（工况/组合/荷载）各自在按钮上写了
+ * 内联 height/padding/border/color（case-dialog.js 等），而 P2b 不改它们的
+ * 业务表单（P2c 再迁）。平台只能在 footer 这一层统一观感；元素选择器 +
+ * !important 是"不改业务代码、但让所有 footer 按钮同一套 token"的最小手段。
+ * 作用域只有 .bio-dialog-footer 的直接按钮，对话框正文里的按钮不受影响。
+ */
 .bio-dialog-footer button:not(.bio-ui-btn) {
-  box-sizing: border-box;
-  height: var(--bio-control-sm);
-  padding: 0 var(--bio-space-3);
-  border: 1px solid var(--bio-line);
-  border-radius: var(--bio-radius-md);
-  background: var(--bio-control-bg);
-  color: var(--bio-text);
-  font: inherit;
-  font-size: var(--bio-font-sm);
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
+  box-sizing: border-box !important;
+  height: var(--bio-control-sm) !important;
+  min-height: var(--bio-control-sm) !important;
+  padding: 0 var(--bio-space-3) !important;
+  border: 1px solid var(--bio-line) !important;
+  border-radius: var(--bio-radius-md) !important;
+  background: var(--bio-control-bg) !important;
+  color: var(--bio-text) !important;
+  font-family: inherit !important;
+  font-size: var(--bio-font-sm) !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
 }
 
 .bio-dialog-footer button:not(.bio-ui-btn):hover:not(:disabled) {
-  border-color: var(--bio-line-hover);
-  background: var(--bio-row);
+  border-color: var(--bio-line-hover) !important;
+  background: var(--bio-row) !important;
 }
 
 .bio-dialog-footer button:not(.bio-ui-btn):focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--bio-focus-ring);
+  outline: none !important;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring) !important;
 }
 
 .bio-dialog-footer button:not(.bio-ui-btn):disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
 }
 
-.bio-dialog-footer button.is-primary {
-  background: var(--bio-accent);
-  border-color: var(--bio-accent-dim);
-  color: var(--bio-on-accent);
-  font-weight: 600;
+.bio-dialog-footer button.is-primary:not(.bio-ui-btn) {
+  background: var(--bio-accent) !important;
+  border-color: var(--bio-accent-dim) !important;
+  color: var(--bio-on-accent) !important;
+  font-weight: 600 !important;
 }
 
-.bio-dialog-footer button.is-primary:hover:not(:disabled) {
-  border-color: var(--bio-accent);
-  background: var(--bio-accent);
-  filter: brightness(1.08);
+.bio-dialog-footer button.is-primary:not(.bio-ui-btn):hover:not(:disabled) {
+  border-color: var(--bio-accent) !important;
+  background: var(--bio-accent) !important;
+  filter: brightness(1.08) !important;
 }
 
 /* 关闭按钮是原语 IconButton（ghost / sm）：只补一个"贴着标题栏右侧"的对齐，

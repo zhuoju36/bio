@@ -13,7 +13,7 @@
 >   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
 >   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`、
   `p97-acceptance.mjs`、`p99-acceptance.mjs`、`p102-acceptance.mjs`、
-  `p103-acceptance.mjs`、`p104-acceptance.mjs`；
+  `p103-acceptance.mjs`、`p104-acceptance.mjs`、`p106-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -41,6 +41,18 @@
 AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
 设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
 0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+
+`p106-*.png` + `p106-acceptance.md` + `p106-acceptance.mjs` + `p106-verify-log.txt`
+—— 设计系统 **P2b（模型树 + 对话框壳/按钮 + 求解日志迁移到 bio-ui 原语/token）**
+的验收（分支 `feat-design-p2b`，基线 `main@c8c6cd0`，端口 5149；性能基线用
+detached worktree + 5148）：对话框标题栏 ✕ 改原语 `IconButton`，footer 原生
+按钮统一 26px/6px/`--bio-accent`；求解日志的动作按钮/状态 chip 改用
+`Button`/`StatusChip`（旧宿主退回 token 类），P93 的不可关闭/实时日志/重开语义
+不变；模型树行/组头/空态/筛选条改 token 类、行内删除改真实 button，虚拟列表与
+10 万构件行数/滚动帧不变（选择中位 279.8 → 308.4 ms（同量级））。真机 **53 / 53**，控制台
+0 error；全仓测试 src 2909 / test 289 / workbench 857 / demo 642，i18n 66.5%，
+check:styles 1129 → 978（−151），新增 0。明细见验收文档与
+[`docs/design-system-p2b.md`](../../design-system-p2b.md)。
 
 `p104-*.png` + `p104-acceptance.md` + `p104-acceptance.mjs` + `p104-verify-log.txt`
 —— **模型锁客户端与服务端同步**的验收（分支 `feat-lock-sync`，基线

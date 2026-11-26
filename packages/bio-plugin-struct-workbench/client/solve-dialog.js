@@ -496,7 +496,7 @@ function createActionButton(api, doc, label, options = {}) {
         label,
         size: 'sm',
         variant: primary ? 'primary' : 'secondary',
-        className: 'bio-solve-action',
+        className: role === '' ? 'bio-solve-action' : `bio-solve-action bio-solve-${role}`,
         ...(typeof onClick === 'function' ? { onClick } : {}),
       }, { doc })
       if (role !== '') handle.element.dataset.solveAction = role
@@ -522,7 +522,9 @@ function createActionButton(api, doc, label, options = {}) {
   }
   const button = doc.createElement('button')
   button.type = 'button'
-  button.className = `bio-solve-button bio-solve-action${primary ? ' is-primary' : ''}`
+  button.className =
+    `bio-solve-button bio-solve-action${role === '' ? '' : ` bio-solve-${role}`}` +
+    (primary ? ' is-primary' : '')
   button.textContent = label
   if (role !== '') button.dataset.solveAction = role
   if (typeof onClick === 'function') button.addEventListener('click', onClick)

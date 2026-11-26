@@ -1,0 +1,68 @@
+演示服务 PID=2116599（端口 5149，数据 /tmp/p106-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5149
+演示服务已启动：http://127.0.0.1:5149/
+PASS 门式刚架打开（模型树 / 画布就绪）
+PASS 模型树 13 个组头：materials,sections,time-functions,mass-sources,nodes,members,slabs,solids,supports,constraints,prestress,loads,stages
+PASS 时程函数/质量源组仍在
+PASS 标题使用 bio-model-tree-heading token 类
+PASS 组头使用 bio-tree-group-header 类
+PASS 行不写字号/颜色/内联 padding（虚拟列表只写几何）
+PASS 点击构件行后 is-selected 高亮
+PASS 选中构件后属性面板显示构件 #1
+PASS 节点组默认折叠、点组头展开：0 → 5
+PASS 再点组头折叠
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-01-model-tree.png
+PASS 模型树行右键不崩（树本身没有右键菜单，选中/展开不受影响）
+PASS 锁定后模型树仍列出构件（树不是编辑入口）
+PASS 锁定后仍可选中构件
+PASS 打开无构件文档（宽松打开）：200 {"ok":true,"mode":"editable","analysisBlocked":true,"issues":[{"code":"load-member-missing","message":"荷载样式 恒载样式（id 10） 的结点荷载引用了不存在的构件 2；请修正引用，否则这组荷载会被静默丢掉。","s
+PASS 空态仍有 token 类标题
+PASS 空组显示 bio-tree-note 说明行
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-05-empty-tree.png
+PASS 恢复门式刚架夹具：200
+PASS 定义对话框 footer 有 取消/应用/确定：3
+PASS 定义对话框 footer 按钮统一 26px：26px,26px,26px
+PASS 定义对话框 footer 按钮统一 6px 圆角
+PASS 确定按钮用 --bio-accent 实心主按钮：rgb(76, 194, 255)
+PASS 标题栏 ✕ 是原语 IconButton：bio-ui-btn bio-ui-btn--ghost bio-ui-btn--sm bio-ui-btn--icon bio-dialog-close
+PASS ✕ 是 26×26 小图标按钮：26px×26px
+PASS 标题栏仍 28px：28px
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-03-dialog-footer.png
+PASS 工况对话框 footer 按钮同为 26px：26px,26px,26px
+PASS 荷载对话框 footer 按钮同为 26px：26px,26px,26px
+PASS 求解模态有遮罩（modal）
+PASS 求解中关闭按钮禁用
+PASS 状态 chip 显示求解中：求解中…
+PASS 状态 chip 是原语 StatusChip
+PASS 动作按钮是原语 Button
+PASS 求解中进度条可见
+PASS 求解中日志区（role=log）已挂载
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-02b-solve-solving.png
+PASS 求解中按 Esc 关不掉模态
+PASS 完成后状态 chip 显示求解完成：求解完成
+PASS 完成后进度条收起
+PASS 完成后出现「查看结果」
+PASS 完成后日志仍在：11
+PASS 摘要含用时/结果信息：求解完成耗时 56 ms
+真实求解（含 1s 客户端延迟）2298ms；去掉延迟约 1298ms。
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-02-solve-dialog.png
+PASS 完成后关闭按钮可关窗（不残留遮罩）
+PASS 求解状态胶囊重开同一份日志（条数不变）：11 → 11
+PASS 坏文档宽松打开且 analysisBlocked=true：200 {"ok":true,"mode":"editable","analysisBlocked":true,"issues":[{"code":"section-missing","message":"构件 1 引用了不存在的截面 99999；请先在截面定义中补上它，或改引用到已有截面（批量改截面正是引用化的目的）。","
+PASS 失败状态 chip 显示求解失败：求解失败
+PASS 失败摘要保留服务端完整原文：求解失败结构工作台当前文档无法派生，视口几何/求解不可用：文档不可自洽，拒绝打开（1 项 error）： - section-missing: 构件 1 引用了不存在的截面 99999；请先在截面定义中补上它，或改引用到已有截面（批量改截面
+PASS 失败后关闭按钮可用
+PASS 失败后出现「查看问题」
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-02c-solve-failed.png
+PASS 生成 50×50×13 = 100113 构件：100113
+PASS 打开 10 万构件文档
+PASS 构件组头显示 100113（懒加载不截断组头计数）
+PASS 10 万构件时 DOM 行数 ~O(视口)：45
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2b/docs/ui-mockups/real/p106-04-100k-tree.png
+PASS 10 万构件滚动帧中位 < 34ms（约 30fps 下限）：median=16.70ms p95=18.00ms max=22.80ms
+100k 滚动：median 16.70ms / p95 18.00ms / max 22.80ms；DOM 行 56
+PASS 10 万构件选中一次（5 次中位）< 1.5s（含整树重算）：308.4ms
+100k 选择切换（click → 两帧 × 5）：958.1 / 308.4 / 254.4 / 271.4 / 327.2；中位 308.4ms
+PASS 控制台 0 error
+
+汇总：53/53 通过；console error 0 条。
