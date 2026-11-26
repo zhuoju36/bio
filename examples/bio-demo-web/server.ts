@@ -580,11 +580,30 @@ function setServerModelLock(locked: boolean): boolean {
  * 看起来"刚打开就不能编辑"。这也是验收里"切工作区 → 锁复位"的落点——工作区
  * 切换走 `/api/struct/open`，服务端在这里释放并推送。
  *
+ * ## 刷新页面为什么不能解锁
+ *
+ * 宿主每次页面加载都会重开默认工作区（`opener.open`），那是一次**同一工作区
+ * 的重新打开**，不是"换了模型"。如果一律释放，锁会在刷新时被自己的初始化
+ * 打开流程冲掉——正是 P104 要修的"刷新即解锁"。所以只有在目标工作区与当前
+ * 归属**不同**时才释放；没有 `workspaceId`（生成替换 / 文件页打开）仍释放。
+ *
  * 只对成功的 open 调用（由 `openRequest` 的 `observer.opened` 触发），打开失败
- * 不释放：用户还在原模型上，锁必须还在。
+ * 不释放：用户还在原模型上，锁必须还在。**必须在 `recordOpen` 之前调用**——
+ * `recordOpen` 会把 `active` 更新成新工作区，之后就分不清"刷新重开同一工作区"
+ * 与"真的切了工作区"。
+ *
+ * @param workspaceId 这次 open 声明的目标工作区；缺省 = 调用方不表达工作区归属
  */
-function releaseLockAfterDocumentReplaced(): void {
+function releaseLockAfterDocumentReplaced(workspaceId?: string): void {
   if (documentSession.locked !== true) return
+  const active = documentSession.active
+  const sameWorkspace =
+    workspaceId !== undefined &&
+    active !== undefined &&
+    active.workspaceId === workspaceId &&
+    active.origin === 'fixture'
+  // 同一夹具工作区的重新打开 = 刷新/首屏重载：锁保留。
+  if (sameWorkspace) return
   setServerModelLock(false)
 }
 
@@ -1946,9 +1965,10 @@ async function handleRequest(
           : undefined
       const attempt = openRequest(host.ctx.structAnalysis, payload, {
         opened: (document) => {
+          // 先判断"是不是换了工作区"再记账：`recordOpen` 会把归属改成新工作区，
+          // 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。
+          releaseLockAfterDocumentReplaced(requestedWorkspace)
           documentSession.recordOpen(previous, document, requestedWorkspace)
-          // 文档已替换：锁属于旧模型，服务端释放并推送（切工作区 → 锁复位）。
-          releaseLockAfterDocumentReplaced()
         },
       })
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
