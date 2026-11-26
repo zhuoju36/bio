@@ -24,26 +24,11 @@
 
 import { t } from './i18n.js'
 
-import {
-  button,
-  el,
-  fieldRow,
-  messageOf,
-  noteLine,
-  numberInput,
-  resolveSource,
-  select,
-  setInvalid,
-  textInput,
-} from './load-editor-dialog.js'
 import { CASE_TYPE_LABELS } from './case-dialog.js'
+import { createDialogKit, messageOf, resolveSource } from './load-editor-dialog.js'
 
 /** 对话框稳定 id。 */
 export const COMBINATION_DIALOG_ID = 'struct-workbench.combination'
-
-const SMALL_BUTTON_STYLE =
-  'height:20px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-  'background:#121922;color:#d8e2ec;font-size:11px;cursor:pointer'
 
 /** 叠加方式（`CombinationKind`）。 */
 export const COMBINATION_KIND_OPTIONS = Object.freeze([
@@ -268,16 +253,6 @@ export function buildCombinationDefinition(draft) {
   }
 }
 
-/** 小按钮。 */
-function smallButton(doc, className, text, onClick, title) {
-  const node = el(doc, 'button', className, text)
-  node.type = 'button'
-  node.title = title ?? text
-  node.style.cssText = SMALL_BUTTON_STYLE
-  node.addEventListener('click', onClick)
-  return node
-}
-
 /**
  * 打开「荷载组合」对话框。
  *
@@ -327,72 +302,109 @@ export function openCombinationDialog(api, options = {}) {
     onClose: () => {},
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
-  const root = el(doc, 'div', 'combination-dialog-root')
-  root.style.cssText =
-    'display:flex;flex-direction:column;gap:6px;padding:10px 12px;overflow:auto;max-height:100%'
+  const kit = createDialogKit(api, doc)
 
-  const nameInput = textInput(doc, 'combination-name', draft.name)
-  const kindSelect = select(doc, 'combination-kind', COMBINATION_KIND_OPTIONS, draft.kind)
-  const categorySelect = select(
-    doc,
-    'combination-category',
-    COMBINATION_CATEGORY_OPTIONS,
-    draft.category,
-  )
+  const root = kit.element('div', 'combination-dialog-root')
+
+  const nameInput = kit.text({ className: 'combination-name', value: draft.name })
+  const kindSelect = kit.select({
+    className: 'combination-kind',
+    options: COMBINATION_KIND_OPTIONS.map((option) => ({
+      value: option.value,
+      label: option.label,
+    })),
+    value: draft.kind,
+  })
+  const categorySelect = kit.select({
+    className: 'combination-category',
+    options: COMBINATION_CATEGORY_OPTIONS.map((option) => ({
+      value: option.value,
+      label: option.label,
+    })),
+    value: draft.category,
+  })
   root.append(
-    fieldRow(doc, t('workbench.name'), nameInput),
-    fieldRow(doc, t('workbench.combination.dialog.kind'), kindSelect),
-    fieldRow(doc, t('workbench.combination.dialog.category'), categorySelect),
+    kit.field({ label: t('workbench.name'), control: nameInput, row: true }).element,
+    kit.field({
+      label: t('workbench.combination.dialog.kind'),
+      control: kindSelect,
+      row: true,
+    }).element,
+    kit.field({
+      label: t('workbench.combination.dialog.category'),
+      control: categorySelect,
+      row: true,
+    }).element,
   )
 
-  const factorsHeader = el(doc, 'div', 'combination-factors-header')
-  factorsHeader.style.cssText = 'display:flex;align-items:center;gap:8px'
-  const factorsTitle = el(
-    doc,
+  const factorsHeader = kit.element('div', 'combination-factors-header')
+  const factorsTitle = kit.element(
     'div',
     'combination-factors-title',
     t('workbench.combination.dialog.factors'),
   )
-  factorsTitle.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
-  const addFactorButton = smallButton(
-    doc,
-    'combination-add',
-    t('workbench.case.dialog.add'),
-    () => {
-    draft.factors = [...draft.factors, { caseName: '', factor: '1' }]
-    renderFactors()
-    refresh()
+  const addFactorButton = kit.button({
+    label: t('workbench.case.dialog.add'),
+    className: 'combination-add',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => {
+      draft.factors = [...draft.factors, { caseName: '', factor: '1' }]
+      renderFactors()
+      refresh()
+    },
   })
-  factorsHeader.append(factorsTitle, addFactorButton)
+  factorsHeader.append(factorsTitle, addFactorButton.element)
   root.append(factorsHeader)
 
-  const factorsHost = el(doc, 'div', 'combination-factors')
-  factorsHost.style.cssText = 'display:flex;flex-direction:column;gap:2px'
+  const factorsHost = kit.element('div', 'combination-factors')
   root.append(factorsHost)
 
-  const errorLine = noteLine(doc, 'combination-error', '')
-  errorLine.style.color = '#ff9d9d'
+  const errorLine = kit.note('combination-error', '')
   root.append(errorLine)
   handle.body.append(root)
 
-  const footerError = el(doc, 'span', 'combination-footer-error')
-  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = button(doc, 'combination-cancel', t('dialog.cancel'), () => handle.close())
-  const applyButton = button(doc, 'combination-apply is-primary', t('dialog.apply'), () => {
-    void save(false)
+  const footerError = kit.element('span', 'combination-footer-error')
+  const cancelButton = kit.button({
+    label: t('dialog.cancel'),
+    className: 'combination-cancel',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => handle.close(),
   })
-  const okButton = button(doc, 'combination-ok is-primary', t('dialog.ok'), () => {
-    void save(true)
+  const applyButton = kit.button({
+    label: t('dialog.apply'),
+    className: 'combination-apply is-primary',
+    size: 'sm',
+    variant: 'secondary',
+    onClick: () => {
+      void save(false)
+    },
   })
-  handle.footer.append(footerError, cancelButton, applyButton, okButton)
+  const okButton = kit.button({
+    label: t('dialog.ok'),
+    className: 'combination-ok is-primary',
+    size: 'sm',
+    variant: 'primary',
+    onClick: () => {
+      void save(true)
+    },
+  })
+  handle.footer.append(footerError, cancelButton.element, applyButton.element, okButton.element)
 
+  /**
+   * 字段 → 控件句柄（只用于标红）。
+   *
+   * 存句柄而不是元素：原语路径下 `setInvalid` 会同时更新 `is-invalid` 类与
+   * `aria-invalid`；旧宿主退回原生控件时句柄形状相同。
+   */
   const invalidTargets = new Map()
-  const bindInvalid = (field, element) => {
-    if (typeof field !== 'string') return element
+  const bindInvalid = (field, control) => {
+    if (typeof field !== 'string') return control
     const list = invalidTargets.get(field) ?? []
-    list.push(element)
+    list.push(control)
     invalidTargets.set(field, list)
-    return element
+    return control
   }
 
   function readDraft() {
@@ -410,8 +422,7 @@ export function openCombinationDialog(api, options = {}) {
     const known = [...casesByName(currentDocument).values()]
     if (known.length === 0) {
       factorsHost.append(
-        noteLine(
-          doc,
+        kit.note(
           'combination-factors-empty',
           t('workbench.combination.dialog.no-cases'),
         ),
@@ -419,8 +430,7 @@ export function openCombinationDialog(api, options = {}) {
     }
     for (let index = 0; index < draft.factors.length; index += 1) {
       const row = draft.factors[index] ?? { caseName: '', factor: '1' }
-      const rowNode = el(doc, 'div', `combination-factor-row combination-factor-row-${index}`)
-      rowNode.style.cssText = 'display:flex;align-items:center;gap:6px'
+      const rowNode = kit.element('div', `combination-factor-row combination-factor-row-${index}`)
       const choices = known.map((loadCase) => ({
         value: loadCase.name,
         label: `${loadCase.name}（${CASE_TYPE_LABELS[loadCase.type] ?? loadCase.type}）`,
@@ -431,44 +441,39 @@ export function openCombinationDialog(api, options = {}) {
           label: `${row.caseName}${t('workbench.not-in-document')}`,
         })
       }
-      const caseSelect = select(
-        doc,
-        `combination-factor-case combination-factor-case-${index}`,
-        choices,
-        row.caseName,
-      )
-      caseSelect.style.minWidth = '200px'
+      const caseSelect = kit.select({
+        className: `combination-factor-case combination-factor-case-${index}`,
+        options: choices,
+        value: row.caseName,
+      })
       bindInvalid(`factors[${index}].caseName`, caseSelect)
       const updateCase = () => {
         draft.factors[index] = { ...draft.factors[index], caseName: caseSelect.value }
         refresh()
       }
-      caseSelect.addEventListener('input', updateCase)
-      caseSelect.addEventListener('change', updateCase)
-      const factorInput = numberInput(
-        doc,
-        `combination-factor-value combination-factor-value-${index}`,
-        row.factor,
-      )
-      factorInput.style.width = '80px'
+      caseSelect.native.addEventListener('input', updateCase)
+      caseSelect.native.addEventListener('change', updateCase)
+      const factorInput = kit.number({
+        className: `combination-factor-value combination-factor-value-${index}`,
+        value: row.factor,
+      })
       bindInvalid(`factors[${index}].factor`, factorInput)
-      factorInput.addEventListener('input', () => {
+      factorInput.native.addEventListener('input', () => {
         draft.factors[index] = { ...draft.factors[index], factor: factorInput.value }
         refresh()
       })
-      const removeButton = smallButton(
-        doc,
-        `combination-factor-remove combination-factor-remove-${index}`,
-        '×',
-        () => {
+      const removeButton = kit.iconButton({
+        icon: '×',
+        ariaLabel: t('workbench.combination.dialog.delete-factor', { index: index + 1 }),
+        className: `combination-factor-remove combination-factor-remove-${index}`,
+        variant: 'danger',
+        onClick: () => {
           draft.factors = draft.factors.filter((_item, at) => at !== index)
           renderFactors()
           refresh()
         },
-        t('workbench.combination.dialog.delete-factor', { index: index + 1 }),
-      )
-      removeButton.style.color = '#ff9d9d'
-      rowNode.append(caseSelect, factorInput, removeButton)
+      })
+      rowNode.append(caseSelect.element, factorInput.element, removeButton.element)
       factorsHost.append(rowNode)
     }
   }
@@ -480,35 +485,35 @@ export function openCombinationDialog(api, options = {}) {
     for (const error of errors) {
       if (!messageOfField.has(error.field)) messageOfField.set(error.field, error.message)
     }
-    for (const elements of invalidTargets.values()) {
-      for (const element of elements) setInvalid(element, false)
+    for (const controls of invalidTargets.values()) {
+      for (const control of controls) control.setInvalid(false)
     }
-    setInvalid(nameInput, messageOfField.has('name'))
-    setInvalid(kindSelect, messageOfField.has('kind'))
-    setInvalid(categorySelect, messageOfField.has('category'))
-    for (const [field, elements] of invalidTargets) {
+    nameInput.setInvalid(messageOfField.has('name'))
+    kindSelect.setInvalid(messageOfField.has('kind'))
+    categorySelect.setInvalid(messageOfField.has('category'))
+    for (const [field, controls] of invalidTargets) {
       if (!messageOfField.has(field)) continue
-      for (const element of elements) setInvalid(element, true)
+      for (const control of controls) control.setInvalid(true)
     }
     const first = errors[0]
     errorLine.textContent = first === undefined ? '' : first.message
     errorLine.title = errors.map((error) => error.message).join('\n')
-    applyButton.disabled = saving || errors.length > 0
-    okButton.disabled = saving || errors.length > 0
-    applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
-    okButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
+    applyButton.setDisabled(saving || errors.length > 0)
+    okButton.setDisabled(saving || errors.length > 0)
+    applyButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
+    okButton.setLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     return errors
   }
 
-  nameInput.addEventListener('input', () => {
+  nameInput.native.addEventListener('input', () => {
     draft.name = nameInput.value
     refresh()
   })
-  kindSelect.addEventListener('change', () => {
+  kindSelect.native.addEventListener('change', () => {
     draft.kind = kindSelect.value
     refresh()
   })
-  categorySelect.addEventListener('change', () => {
+  categorySelect.native.addEventListener('change', () => {
     draft.category = categorySelect.value
     refresh()
   })
@@ -564,7 +569,11 @@ export function openCombinationDialog(api, options = {}) {
     api.setStatus?.(t('workbench.combination.dialog.saved', { name: savedName }))
     try {
       handle.setTitleSuffix(
-        el(doc, 'span', 'combination-saved-mark', closeAfter ? '' : t('workbench.case.dialog.saved-mark')),
+        kit.element(
+          'span',
+          'combination-saved-mark',
+          closeAfter ? '' : t('workbench.case.dialog.saved-mark'),
+        ),
       )
     } catch (error) {
       console.warn('[bio-workbench-client] 组合窗口标题标记失败', error)
