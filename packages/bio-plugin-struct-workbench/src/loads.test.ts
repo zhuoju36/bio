@@ -157,6 +157,33 @@ test('加荷载：追加到指定样式并返回下标，可撤销', () => {
   assert.equal(service.store.getPattern(10)?.loads.length, 1)
 })
 
+test('三条独立施加入口写出的节点 / 框架 / 面荷载都走同一撤销 / 重做栈', () => {
+  const service = createService()
+  const initial = service.store.getPattern(10)?.loads.length ?? 0
+  const shapes = [
+    { kind: 'nodal', member: 1, end: 'j', components: { fz: -50_000 } },
+    { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
+    { kind: 'surface', member: 1, direction: 'local-z', q: -2_000 },
+  ] as const
+  for (const load of shapes) {
+    const result = loadsRequest(service, { action: 'add', patternId: 10, load })
+    assert.equal(result.ok, true, `${load.kind} 应当保存成功`)
+  }
+  const afterAdd = service.store.getPattern(10)?.loads ?? []
+  assert.equal(afterAdd.length, initial + shapes.length)
+  assert.deepEqual(afterAdd.slice(initial), shapes, '三条荷载形状原样写入文档')
+
+  // 一条用户动作 = 一步历史：三次撤销回到基线，三次重做全部回来。
+  for (let index = 0; index < shapes.length; index += 1) {
+    assert.equal(service.store.undo(), true, `第 ${index + 1} 次撤销`)
+  }
+  assert.equal(service.store.getPattern(10)?.loads.length, initial)
+  for (let index = 0; index < shapes.length; index += 1) {
+    assert.equal(service.store.redo(), true, `第 ${index + 1} 次重做`)
+  }
+  assert.deepEqual(service.store.getPattern(10)?.loads, afterAdd)
+})
+
 test('改荷载：只替换目标下标，其它条目不动', () => {
   const service = createService()
   loadsRequest(service, {

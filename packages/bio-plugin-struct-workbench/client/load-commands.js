@@ -465,7 +465,8 @@ export function createLoadCommands({
       tab: LOAD_TAB,
       group: 'apply',
       groupLabel: () => t('workbench.group.apply'),
-      order: 21,
+      // 23：三条施加命令占 20/21/22，删除排在同一组末尾，语义上也是"最后一步"。
+      order: 23,
       icon: ICONS.unload,
       run() {
         void removeSelected()

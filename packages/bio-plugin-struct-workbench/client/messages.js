@@ -23,7 +23,15 @@ export const workbenchMessages = {
     'workbench.define.combination': '组合…',
     'workbench.define.with-count': '{label}（{count}）',
     'workbench.model.grid': '轴网生成',
+    // 荷载页的三条独立入口（同一对话框，类型锁定）。
     'workbench.load.apply': '施加荷载',
+    'workbench.load.apply.nodal': '节点荷载',
+    'workbench.load.apply.frame': '框架荷载',
+    'workbench.load.apply.surface': '面荷载',
+    // 荷载类型的显示名（对话框只读类型行 / 错误文案共用）。
+    'workbench.load.type.nodal': '节点荷载',
+    'workbench.load.type.frame': '框架荷载',
+    'workbench.load.type.surface': '面荷载',
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
     'workbench.case.selector-title': '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
@@ -180,7 +188,7 @@ export const workbenchMessages = {
     'workbench.time': "时间",
     'workbench.event': "事件",
     'workbench.empty-load-entries': "空荷载条目",
-    'workbench.line-load': "线荷载",
+    'workbench.line-load': "框架荷载",
     'workbench.area-load': "面荷载",
     'workbench.temperature-load': "温度荷载",
     'workbench.pattern': "样式",
@@ -625,9 +633,49 @@ export const workbenchMessages = {
     'workbench.loads.end-j': '终点 j',
     'workbench.loads.sign-hint-nodal': '正值为向上（+Z），向下请填负值',
     'workbench.loads.sign-hint-axis': '正值为沿坐标轴正向，向下请填负值',
-    'workbench.loads.line-local-only': '线荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。',
-    'workbench.loads.no-compatible-members': '当前模型里没有可用于该类型的构件',
-    'workbench.loads.pattern-empty': '该样式还没有荷载：保存后用功能区「荷载」页的「施加荷载」逐条添加。',
+    'workbench.loads.line-local-only': '框架荷载目前只支持局部方向：派生层无法把全局方向折算成杆件荷载。',
+    'workbench.loads.type-locked': '（本入口固定类型）',
+    'workbench.loads.type-locked-hint': '本按钮固定施加该类型荷载；要换类型请用「荷载」页对应的按钮（节点荷载 / 框架荷载 / 面荷载）。',
+    'workbench.loads.choose-target': '— 请选择目标构件 —',
+    'workbench.loads.target-required': '未选择构件：请在下拉里选择目标。',
+    'workbench.loads.no-compatible.nodal':
+      '当前文档没有可施加节点荷载的构件：节点荷载只能锚在框架或面的端点（i/j），体块与孤立节点不支持。请先创建框架或面。',
+    'workbench.loads.no-compatible.line':
+      '当前文档没有可施加框架荷载的框架构件。请先在「建模」页创建框架。',
+    'workbench.loads.no-compatible.surface':
+      '当前文档没有可施加面荷载的面构件。请先在「建模」页创建面。',
+    'workbench.loads.target.incompatible':
+      '当前选中的是{kind} #{id}，不能施加{type}；已预选第一根可施加的构件，请确认目标。',
+    'workbench.loads.target.not-member':
+      '当前选中的对象不是构件，不能直接施加荷载；已预选第一根可施加的构件，请确认目标。',
+    'workbench.loads.target.member-missing': '选中的构件 #{id} 已不在当前文档中，请重新选择。',
+    'workbench.loads.target.node-normalized':
+      '节点 #{node} 由 {count} 个构件端点共享；已按文档规则（member id 最小）规范化为构件 #{member} 的 {end} 端。',
+    'workbench.loads.target.node-member':
+      '节点 #{node} 属于构件 #{member}；已预选该构件作为{type}的目标，请确认。',
+    'workbench.loads.target.node-missing':
+      '选中的节点 #{node} 已不在当前文档的派生节点里（可能构件刚被删除）：请重新选择。',
+    'workbench.loads.target.node-solid':
+      '节点 #{node} 只属于体块构件（{members}）：体块当前未派生单元，不能施加节点荷载。',
+    'workbench.loads.target.node-not-endpoint':
+      '节点 #{node} 是构件 {members} 的中间控制点或非端点角点：文档层节点荷载只能锚在构件首/末端点（points[0] / points[last]）。请先把构件在该节点处打断，或改选构件端点。',
+    'workbench.loads.target.node-link-only':
+      '节点 #{node} 只连到连接（Link）{links}，不是构件端点，不能施加节点荷载。',
+    'workbench.loads.target.node-not-applicable':
+      '节点 #{node} 只属于不能施加{type}的构件（{members}）：请改选可施加该类型荷载的构件。',
+    'workbench.loads.target.isolated':
+      '选中的是孤立节点 #{index}：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。',
+    'workbench.loads.target.link':
+      '选中的是连接（Link） #{id}：连接不是构件，不能直接施加荷载；请选择它两端的构件。',
+    'workbench.loads.target.support-missing':
+      '选中的支座 #{id} 找不到对应的构件端点：请刷新后重选。',
+    'workbench.loads.target.shared-endpoint':
+      '构件 #{member} 的 {end} 端与 {count} 个构件端点共节点；按文档规则（member id 最小）规范化锚点是构件 #{canonicalMember} 的 {canonicalEnd} 端。同一节点只应有一条节点荷载声明（校验器报 nodal-load-conflict）。',
+    'workbench.loads.target.shared-canonical':
+      '当前目标已是该节点的规范化锚点（构件 #{member} 的 {end} 端，member id 最小）。',
+    'workbench.loads.target.surface-nodal':
+      '面的节点荷载锚在 points 首/末端点（四角点中的第 1 / 第 3 个）；其它两个角点在文档层无法表达。',
+    'workbench.loads.pattern-empty': '该样式还没有荷载：保存后用功能区「荷载」页的「节点荷载 / 框架荷载 / 面荷载」逐条添加。',
     'workbench.loads.pattern-has-loads': '该样式有 {count} 条荷载；条目可在底栏「荷载表」查看/删除（复制样式会一起复制）。',
     'workbench.loads.self-weight': '自重系数',
     'workbench.loads.self-weight-hint': '0 或留空 = 不施加自重',
@@ -752,7 +800,7 @@ export const workbenchMessages = {
     'workbench.tables.messages-note': '最近 {count} 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。',
     'workbench.tables.messages-empty-title': '还没有收到结构事件',
     'workbench.tables.messages-empty-hint': '文档与结果变更经 `/api/struct/events`（SSE）推送后，会出现在这里（最多 50 条）。若事件流不可用，请检查宿主的事件桥接。',
-    'workbench.tables.nodal-load': '结点荷载',
+    'workbench.tables.nodal-load': '节点荷载',
     'workbench.tables.unknown-load-type': '未知类型「{kind}」',
     'workbench.tables.loads-hint': '荷载表需要当前文档；打开工作区后这里会列出全部样式下的荷载。',
     'workbench.tables.pattern-cell': '{name} #{id} · {kind}',
@@ -760,8 +808,8 @@ export const workbenchMessages = {
     'workbench.tables.member-named': '构件 #{id} {kind}',
     'workbench.tables.delete-load-title': '删除这条荷载（可撤销）',
     'workbench.tables.load-description': '{pattern} #{id} 的第 {index} 条荷载',
-    'workbench.tables.loads-note': '共 {count} 条荷载（{patterns} 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用功能区「施加荷载」重加。',
-    'workbench.tables.loads-empty-hint': '从功能区「荷载 → 施加荷载」开始；轴网生成时勾「面」并施加恒载也会生成荷载。',
+    'workbench.tables.loads-note': '共 {count} 条荷载（{patterns} 个样式）。删除可 Ctrl+Z 撤销；逐条编辑入口已随右栏「荷载」面板移除，需改参数请删除后用「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。',
+    'workbench.tables.loads-empty-hint': '从功能区「荷载」页的「节点荷载 / 框架荷载 / 面荷载」开始；轴网生成时勾「面」并施加恒载也会生成荷载。',
     'workbench.tables.confirm-delete-load': '确定删除{description}？',
     'workbench.tables.delete-load-unsupported': '删除荷载需要宿主提供 saveLoad 接口（POST /api/struct/loads）；当前数据源没有升级端点。',
     'workbench.tables.delete-load-failed': '删除荷载失败，但服务端没有给出原因。',
@@ -1240,6 +1288,12 @@ export const workbenchMessages = {
     'workbench.define.with-count': '{label} ({count})', // needs-review
     'workbench.model.grid': 'Grid generation', // needs-review
     'workbench.load.apply': 'Apply loads', // needs-review
+    'workbench.load.apply.nodal': 'Nodal load', // needs-review
+    'workbench.load.apply.frame': 'Frame load', // needs-review
+    'workbench.load.apply.surface': 'Surface load', // needs-review
+    'workbench.load.type.nodal': 'Nodal load', // needs-review
+    'workbench.load.type.frame': 'Frame load', // needs-review
+    'workbench.load.type.surface': 'Surface load', // needs-review
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
     'workbench.case.selector-title': 'Case / combination (only cases that are **finished and have results** are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
@@ -1385,8 +1439,8 @@ export const workbenchMessages = {
     'workbench.time': "Time", // needs-review
     'workbench.event': "Event", // needs-review
     'workbench.empty-load-entries': "Empty load entries", // needs-review
-    'workbench.line-load': "Line load", // needs-review
-    'workbench.area-load': "Area load", // needs-review
+    'workbench.line-load': "Frame load", // needs-review
+    'workbench.area-load': "Surface load", // needs-review
     'workbench.temperature-load': "Temperature load", // needs-review
     'workbench.pattern': "Pattern", // needs-review
     'workbench.target': "Target", // needs-review
@@ -1820,9 +1874,49 @@ export const workbenchMessages = {
     'workbench.loads.end-j': 'End j', // needs-review
     'workbench.loads.sign-hint-nodal': 'Positive values point up (+Z); enter a negative value for downward loads', // needs-review
     'workbench.loads.sign-hint-axis': 'Positive values follow the positive coordinate axis; enter a negative value for downward loads', // needs-review
-    'workbench.loads.line-local-only': 'Line loads currently support local directions only: the derive layer cannot convert a global direction into a member load.', // needs-review
-    'workbench.loads.no-compatible-members': 'No member in the current model accepts this load type', // needs-review
-    'workbench.loads.pattern-empty': 'This pattern has no loads yet: save it, then add loads one by one with "Apply load" on the ribbon Loads tab.', // needs-review
+    'workbench.loads.line-local-only': 'Frame loads currently support local directions only: the derive layer cannot convert a global direction into a member load.', // needs-review
+    'workbench.loads.type-locked': ' (type fixed for this entry)', // needs-review
+    'workbench.loads.type-locked-hint': 'This button always applies this load type; to change the type use the corresponding button on the Loads tab (Nodal load / Frame load / Surface load).', // needs-review
+    'workbench.loads.choose-target': '— Select a target member —', // needs-review
+    'workbench.loads.target-required': 'No member selected: choose a target in the list.', // needs-review
+    'workbench.loads.no-compatible.nodal':
+      'This document has no member that can take a nodal load: nodal loads can only anchor at frame or surface endpoints (i/j); solids and isolated nodes are not supported. Create a frame or surface first.', // needs-review
+    'workbench.loads.no-compatible.line':
+      'This document has no frame member that can take a frame load. Create a frame on the Model tab first.', // needs-review
+    'workbench.loads.no-compatible.surface':
+      'This document has no surface member that can take a surface load. Create a surface on the Model tab first.', // needs-review
+    'workbench.loads.target.incompatible':
+      'The current selection is {kind} #{id}, which cannot take a {type}; the first applicable member has been preselected — please confirm the target.', // needs-review
+    'workbench.loads.target.not-member':
+      'The current selection is not a member, so it cannot take a load directly; the first applicable member has been preselected — please confirm the target.', // needs-review
+    'workbench.loads.target.member-missing': 'Selected member #{id} is no longer in this document; select again.', // needs-review
+    'workbench.loads.target.node-normalized':
+      'Node #{node} is shared by {count} member endpoints; it has been normalized to member #{member}, {end} end (smallest member id, per the document rule).', // needs-review
+    'workbench.loads.target.node-member':
+      'Node #{node} belongs to member #{member}; that member has been preselected as the {type} target — please confirm.', // needs-review
+    'workbench.loads.target.node-missing':
+      'Selected node #{node} is no longer among the derived nodes of this document (a member may just have been deleted); select again.', // needs-review
+    'workbench.loads.target.node-solid':
+      'Node #{node} belongs only to solid members ({members}); solids derive no elements yet, so they cannot take a nodal load.', // needs-review
+    'workbench.loads.target.node-not-endpoint':
+      'Node #{node} is an interior control point or a non-end corner of member {members}: a document-level nodal load can only anchor at the first/last control point (points[0] / points[last]). Split the member at that node first, or choose a member endpoint.', // needs-review
+    'workbench.loads.target.node-link-only':
+      'Node #{node} is connected only to link(s) {links}, not to a member endpoint, so it cannot take a nodal load.', // needs-review
+    'workbench.loads.target.node-not-applicable':
+      'Node #{node} belongs only to members that cannot take a {type} ({members}); choose an applicable member.', // needs-review
+    'workbench.loads.target.isolated':
+      'The selection is isolated node #{index}: isolated nodes never enter the analysis IR, so they cannot take a nodal load (NodalLoad can only anchor at member endpoints i/j). Select a member / member endpoint, or connect the node to a member first.', // needs-review
+    'workbench.loads.target.link':
+      'The selection is link #{id}: a link is not a member and cannot take a load directly; select a member at either of its ends.', // needs-review
+    'workbench.loads.target.support-missing':
+      'Selected support #{id} has no corresponding member endpoint; refresh and select again.', // needs-review
+    'workbench.loads.target.shared-endpoint':
+      'The {end} end of member #{member} shares a node with {count} member endpoints; per the document rule (smallest member id) the canonical anchor is member #{canonicalMember}, {canonicalEnd} end. A node should have only one nodal-load declaration (the validator reports nodal-load-conflict).', // needs-review
+    'workbench.loads.target.shared-canonical':
+      'The current target is already the canonical anchor for this node (member #{member}, {end} end — smallest member id).', // needs-review
+    'workbench.loads.target.surface-nodal':
+      'A nodal load on a surface anchors at the first/last points[0] / points[last] (the 1st / 3rd of the four corners); the other two corners cannot be expressed at the document layer.', // needs-review
+    'workbench.loads.pattern-empty': 'This pattern has no loads yet: save it, then add loads one by one with Nodal load / Frame load / Surface load on the ribbon Loads tab.', // needs-review
     'workbench.loads.pattern-has-loads': 'This pattern has {count} load(s); view or delete them in the bottom load table (copying the pattern copies them too).', // needs-review
     'workbench.loads.self-weight': 'Self-weight factor', // needs-review
     'workbench.loads.self-weight-hint': '0 or blank = no self-weight', // needs-review
@@ -1952,8 +2046,8 @@ export const workbenchMessages = {
     'workbench.tables.member-named': 'Member #{id} {kind}', // needs-review
     'workbench.tables.delete-load-title': 'Delete this load (undoable)', // needs-review
     'workbench.tables.load-description': 'load {index} of {pattern} #{id}', // needs-review
-    'workbench.tables.loads-note': '{count} loads ({patterns} patterns). Deletion is undoable with Ctrl+Z. The per-load editor was removed with the right-hand Loads panel; to change a load, delete it and apply it again from the ribbon.', // needs-review
-    'workbench.tables.loads-empty-hint': 'Start from the ribbon "Loads → Apply load"; checking "Surface" and applying a dead load in grid generation also creates loads.', // needs-review
+    'workbench.tables.loads-note': '{count} loads ({patterns} patterns). Deletion is undoable with Ctrl+Z. The per-load editor was removed with the right-hand Loads panel; to change a load, delete it and apply it again with the corresponding Nodal load / Frame load / Surface load button on the Loads tab.', // needs-review
+    'workbench.tables.loads-empty-hint': 'Start with Nodal load / Frame load / Surface load on the ribbon Loads tab; checking "Surface" and applying a dead load in grid generation also creates loads.', // needs-review
     'workbench.tables.confirm-delete-load': 'Delete {description}?', // needs-review
     'workbench.tables.delete-load-unsupported': 'Deleting a load requires the host to provide the saveLoad interface (POST /api/struct/loads); the current data source has no upgrade endpoint.', // needs-review
     'workbench.tables.delete-load-failed': 'Failed to delete the load, but the server gave no reason.', // needs-review

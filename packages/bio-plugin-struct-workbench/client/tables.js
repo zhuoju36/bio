@@ -1276,7 +1276,7 @@ function formatNumber(value) {
  *
  * 删除按钮是表里的唯一写操作。编辑不在这里做：一条荷载的字段（类型 / 方向 /
  * 数值）是成套的，表格里逐格改会绕过 `loadDraftErrors` 的跨字段校验
- * （例如面荷载只能落在板墙上）；需要改参数时删除后用功能区「施加荷载」重加。
+ * （例如面荷载只能落在板墙上）；需要改参数时删除后用功能区「荷载」页对应的「节点荷载 / 框架荷载 / 面荷载」重加。
  */
 export function buildLoadTable(view, range) {
   const columns = [

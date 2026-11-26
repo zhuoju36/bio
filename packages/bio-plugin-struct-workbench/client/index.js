@@ -359,76 +359,130 @@ function registerGenerateCommand(api, source, disposers) {
   }
 }
 
+/** 24×24 荷载图标（三条命令各一个，形状不同，不只靠文字区分）。 */
+const loadApplyIcon = (body) =>
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  `${body}</svg>`
+
+/** 三条独立施加入口：类型写死在命令上，打开对话框时锁定，不给用户换错的机会。 */
+export const APPLY_LOAD_ENTRIES = [
+  {
+    type: 'nodal',
+    id: 'struct.load.apply.nodal',
+    titleKey: 'workbench.load.apply.nodal',
+    // 20/21/22 连排；删除荷载（load-commands.js）退到 23，仍在同一组。
+    order: 20,
+    icon: loadApplyIcon('<path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><circle cx="12" cy="19" r="2"/>'),
+  },
+  {
+    type: 'line',
+    id: 'struct.load.apply.frame',
+    titleKey: 'workbench.load.apply.frame',
+    order: 21,
+    icon: loadApplyIcon(
+      '<path d="M3 5h18"/><path d="M6 9v7M11 9v7M16 9v7M21 9v7"/>' +
+        '<path d="M4 21h18"/>',
+    ),
+  },
+  {
+    type: 'surface',
+    id: 'struct.load.apply.surface',
+    titleKey: 'workbench.load.apply.surface',
+    order: 22,
+    icon: loadApplyIcon(
+      '<path d="M3 4h18v16H3z"/><path d="M8 8v8M12 8v8M16 8v8"/>',
+    ),
+  },
+]
+
 /**
- * 注册「施加荷载」命令（骨架占位 `struct.load.apply` 的同 id 入口）。
+ * 造三条「施加荷载」命令（节点荷载 / 框架荷载 / 面荷载）。
  *
- * 与「轴网生成」同一个 try/catch 约定：`ribbon-skeleton.js` 里仍有同 id 占位，
- * 而功能区对重复 id 直接抛错。那个文件不属于本插件，合并到主分支时删除占位即可；
- * 在此之前捕获重复 id 并**显式提示要删哪个占位**，其余命令照常装配。
+ * 拆成导出工厂是为了能在客户端测试里**直接验证 run() 的契约**：
+ * 打开对话框时传了哪个 `initialType` / `lockType`、目标是否来自 store 选中、
+ * 锁定态是否零写请求。生产注册走 `registerApplyLoadCommands`，只负责登记。
  *
- * 数据源没有 `saveLoad` 时按钮禁用并给出可操作原因：点开一个永远保存失败的
- * 窗口，比按钮灰着更糟。
+ * @param {{
+ *   api: object,
+ *   source?: object,
+ *   store?: object,
+ *   openLoad?: typeof openLoadEditorDialog,
+ * }} options
+ * @returns {object[]}
  */
-function registerApplyLoadCommand(api, source, disposers) {
-  const register = api.registerRibbonCommand
-  if (typeof register !== 'function') return
+export function createApplyLoadCommands({
+  api,
+  source,
+  store: stateStore = store,
+  openLoad = openLoadEditorDialog,
+} = {}) {
   const canApply =
     source !== undefined &&
+    source !== null &&
     typeof source.document === 'function' &&
     typeof source.saveLoad === 'function' &&
     typeof source.savePattern === 'function'
   const missingReason =
     '当前宿主没有提供荷载编辑接口（缺 /api/struct/loads 或 /api/struct/patterns），' +
     '请在宿主桥接荷载命令。'
-  const icon =
-    '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
-    'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M12 3v12M12 15l-4-4M12 15l4-4M4 20h16"/></svg>'
-  try {
-    disposers.push(
-      register({
-        id: 'struct.load.apply',
-        title: () => t('workbench.load.apply'),
-        tab: 'load',
-        // 与骨架占位（group「apply」/ order 20）同位：合并时删掉占位后按钮不会换位置。
-        group: 'apply',
-        groupLabel: () => t('workbench.group.apply'),
-        order: 20,
-        icon,
-        enabled: () => canApply,
-        disabledReason: () => missingReason,
-        run() {
-          if (
-            !guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))
-          ) {
-            return
-          }
-          try {
-            openLoadEditorDialog(api, {
-              source,
-              // 当前选中的构件 → 预填目标（选中的是别的实体时由对话框自己选第一根可用构件）。
-              target:
-                store.state.selection?.kind === 'member'
-                  ? { kind: 'member', id: store.state.selection.id }
-                  : undefined,
-              onChanged: () => store.refresh(),
-            })
-          } catch (error) {
-            api.notify?.(
-              `施加荷载窗口打不开：${error instanceof Error ? error.message : String(error)}`,
-              'error',
-            )
-          }
-        },
-      }),
-    )
-  } catch (error) {
-    api.notify?.(
-      `施加荷载命令注册失败：${error instanceof Error ? error.message : String(error)}。` +
-        '骨架占位（ribbon-skeleton.js 的 struct.load.apply）仍在时，合并时删除该占位即可。',
-      'error',
-    )
-  }
+  return APPLY_LOAD_ENTRIES.map((entry) => ({
+    id: entry.id,
+    title: () => t(entry.titleKey),
+    tab: 'load',
+    group: 'apply',
+    groupLabel: () => t('workbench.group.apply'),
+    order: entry.order,
+    size: 'large',
+    icon: entry.icon,
+    enabled: () => canApply,
+    disabledReason: () => missingReason,
+    run() {
+      if (
+        !guardModelEdit(
+          stateStore?.state,
+          'dialog-save',
+          (message, kind) => api.notify?.(message, kind),
+        )
+      ) {
+        return
+      }
+      try {
+        openLoad(api, {
+          source,
+          initialType: entry.type,
+          lockType: true,
+          // 完整选中对象：对话框按类型解析（选中框架→框架荷载；节点/支座端点→
+          // 节点荷载的 member+end；孤立节点/不兼容选中给可读提示）。
+          target: stateStore?.state?.selection ?? undefined,
+          onChanged: () => stateStore?.refresh?.(),
+        })
+      } catch (error) {
+        api.notify?.(
+          `${t(entry.titleKey)}窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+          'error',
+        )
+      }
+    },
+  }))
+}
+
+/**
+ * 注册三条「施加荷载」命令（荷载页同一组、三个大按钮）。
+ *
+ * 骨架占位 `struct.load.apply` 已从 `ribbon-skeleton.js` 删除；若合并到仍有
+ * 占位的主分支，`registerRibbonCommands` 会显式报告重复 id，其余命令照常装配。
+ *
+ * 数据源没有 `saveLoad` / `savePattern` 时三条都禁用并给可操作原因：点开一个
+ * 永远保存失败的窗口，比按钮灰着更糟。
+ */
+function registerApplyLoadCommands(api, source, disposers) {
+  const register = api.registerRibbonCommand
+  if (typeof register !== 'function') return
+  registerRibbonCommands(api, createApplyLoadCommands({ api, source }), {
+    label: '施加荷载',
+    disposers,
+  })
 }
 
 /**
@@ -549,7 +603,7 @@ export const workbenchClient = {
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
     registerCaseDefinitionCommands(api, source, disposers)
-    registerApplyLoadCommand(api, source, disposers)
+    registerApplyLoadCommands(api, source, disposers)
 
     // 「编辑」组的撤销 / 重做：与「轴网生成」同在模型页，但排在最前。
     // 历史状态由服务端快照的 `history` 提供（按钮 enabled），这里的命令

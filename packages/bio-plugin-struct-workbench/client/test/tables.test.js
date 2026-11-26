@@ -651,7 +651,7 @@ test('荷载表：无文档 / 无荷载时给可操作空态，而不是空白',
     document: sampleDocument({ patterns: [] }),
   })
   assert.equal(empty.rowCount, 0)
-  assert.match(empty.empty.hint, /施加荷载/)
+  assert.match(empty.empty.hint, /节点荷载 \/ 框架荷载 \/ 面荷载/)
 })
 
 test('荷载表：切换到底栏荷载表标签后渲染表格内容', () => {

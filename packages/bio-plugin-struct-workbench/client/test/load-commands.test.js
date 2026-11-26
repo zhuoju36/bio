@@ -10,7 +10,9 @@
  *     宿主没有清单时退回 prompt；生成后报"已生成 N 个组合"；
  *  4. 畸形清单/选中不猜（`normalizeGenerators` / `selectedLoadOf`）；
  *  5. **定义入口唯一性**：整份工作台注册后，打开样式/工况/组合对话框的命令
- *     各只有一条、全在 `define` 页，`load` 页只剩施加/卸载。
+ *     各只有一条、全在 `define` 页，`load` 页只剩三条施加 + 卸载；
+ *  6. 三条独立施加命令（节点荷载 / 框架荷载 / 面荷载）：标题、顺序、大按钮、
+ *     `initialType + lockType` 传参、选中对象透传、锁定态零请求。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -21,7 +23,7 @@ import {
   readCombinationGenerators,
   selectedLoadOf,
 } from '../load-commands.js'
-import { workbenchClient } from '../index.js'
+import { APPLY_LOAD_ENTRIES, createApplyLoadCommands, workbenchClient } from '../index.js'
 import { translate } from '../i18n.js'
 import { click, collectElements, createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
@@ -161,7 +163,7 @@ test('命令注册：3 条（定义页样式/生成组合 + 荷载页删除）�
   const expected = [
     ['struct.load.style', 'define', 'load-style', 'workbench.group.load-style', 32],
     ['struct.load.generate-combinations', 'define', 'cases-combos', 'workbench.group.cases-combos', 42],
-    ['struct.load.remove', 'load', 'apply', 'workbench.group.apply', 21],
+    ['struct.load.remove', 'load', 'apply', 'workbench.group.apply', 23],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
     const command = byId.get(id)
@@ -280,11 +282,16 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     assert.equal(commands.has('struct.load.case'), false)
     assert.equal(commands.has('struct.load.combination'), false)
 
-    // 荷载页：只剩施加/卸载；没有任何定义入口（id 与 group 双重判定）。
+    // 荷载页：三条施加命令（节点/框架/面）+ 卸载；没有任何定义入口（id 与 group 双重判定）。
     const loadCommands = all.filter((command) => command.tab === 'load')
     assert.deepEqual(
       loadCommands.map((command) => command.id).sort(),
-      ['struct.load.apply', 'struct.load.remove'],
+      [
+        'struct.load.apply.frame',
+        'struct.load.apply.nodal',
+        'struct.load.apply.surface',
+        'struct.load.remove',
+      ],
     )
     for (const command of loadCommands) {
       assert.equal(command.group, 'apply')
@@ -294,6 +301,26 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
         `荷载页不应有定义组「${command.group}」（${command.id}）`,
       )
     }
+    // 三条施加命令连排 20/21/22、都是大按钮；删除 23 排在组尾。
+    const apply = loadCommands
+      .filter((command) => command.id.startsWith('struct.load.apply.'))
+      .sort((left, right) => left.order - right.order)
+    assert.deepEqual(
+      apply.map((command) => command.id),
+      ['struct.load.apply.nodal', 'struct.load.apply.frame', 'struct.load.apply.surface'],
+    )
+    assert.deepEqual(
+      apply.map((command) => command.order),
+      [20, 21, 22],
+    )
+    assert.deepEqual(
+      apply.map((command) => command.title()),
+      ['节点荷载', '框架荷载', '面荷载'],
+    )
+    for (const command of apply) assert.equal(command.size, 'large')
+    assert.equal(commands.get('struct.load.remove')?.order, 23)
+    // 旧的单一入口已删除：不能留下"重复/失效按钮"。
+    assert.equal(commands.has('struct.load.apply'), false)
 
     // 定义页的「工况与组合」组：工况 40 → 组合 41 → 生成组合 42（small）。
     const generate = commands.get('struct.load.generate-combinations')
@@ -505,4 +532,104 @@ test('生成组合：抛错时原样显示异常消息', async () => {
   assert.deepEqual(notifications, [
     { message: '注册表里没有生成器 gb50068-auto', kind: 'error' },
   ])
+})
+
+/* ────────────────── 三条独立施加命令（节点/框架/面） ────────────────── */
+
+function applySource() {
+  return {
+    document: () => sampleDocument(),
+    saveLoad() {
+      return { ok: true }
+    },
+    savePattern() {
+      return { ok: true }
+    },
+  }
+}
+
+test('三条施加命令：标题/顺序/大按钮/类型锁定传参/选中对象透传', () => {
+  const { api } = createApi()
+  const store = createStore({ selection: { kind: 'node', id: 2 } })
+  const source = applySource()
+  const opened = []
+  const commands = createApplyLoadCommands({
+    api,
+    source,
+    store,
+    openLoad(_api, options) {
+      opened.push(options)
+    },
+  })
+
+  assert.equal(commands.length, 3)
+  assert.deepEqual(
+    APPLY_LOAD_ENTRIES.map((entry) => entry.type),
+    ['nodal', 'line', 'surface'],
+  )
+  assert.deepEqual(
+    commands.map((command) => command.title()),
+    ['节点荷载', '框架荷载', '面荷载'],
+  )
+  assert.deepEqual(commands.map((command) => command.order), [20, 21, 22])
+  assert.equal(new Set(commands.map((command) => command.icon)).size, 3, '三个图标应能区分')
+  for (const command of commands) {
+    assert.equal(command.tab, 'load')
+    assert.equal(command.group, 'apply')
+    assert.equal(command.size, 'large')
+    assert.equal(command.enabled(), true)
+    command.run()
+  }
+
+  assert.equal(opened.length, 3)
+  assert.deepEqual(
+    opened.map((options) => options.initialType),
+    ['nodal', 'line', 'surface'],
+  )
+  for (const options of opened) {
+    assert.equal(options.lockType, true, '每个入口都必须锁定类型')
+    assert.deepEqual(options.target, { kind: 'node', id: 2 }, '选中对象原样交给对话框解析')
+    assert.equal(options.source, source)
+  }
+  opened[0].onChanged()
+  assert.equal(store.refreshes, 1)
+})
+
+test('锁定态：三条施加命令都零请求、不打开对话框、给可读提示', () => {
+  const { api, notifications } = createApi()
+  const store = createStore({ selection: { kind: 'member', id: 1 } })
+  store.state.locked = true
+  let opens = 0
+  const commands = createApplyLoadCommands({
+    api,
+    source: applySource(),
+    store,
+    openLoad() {
+      opens += 1
+    },
+  })
+  for (const command of commands) command.run()
+  assert.equal(opens, 0, '模型锁定时一条对话框都不开')
+  assert.equal(notifications.length, 3)
+  for (const notification of notifications) {
+    assert.equal(notification.kind, 'info')
+    assert.match(notification.message, /模型已锁定/)
+    assert.match(notification.message, /解锁/)
+  }
+})
+
+test('缺荷载接口：三条命令都禁用并说明缺什么', () => {
+  const { api } = createApi()
+  const commands = createApplyLoadCommands({
+    api,
+    source: { document: () => sampleDocument() },
+    store: createStore(),
+    openLoad() {
+      throw new Error('不应打开')
+    },
+  })
+  for (const command of commands) {
+    assert.equal(command.enabled(), false)
+    assert.match(command.disabledReason(), /缺 \/api\/struct\/loads/)
+  }
 })

@@ -3,10 +3,15 @@
  *
  * 锁的是用户能看见的决策点（不是内部实现）：
  *
- *  - 类型切换只显示该类型真实的字段（线荷载给分量/坐标系、集中力给位置）；
+ *  - 类型切换只显示该类型真实的字段（框架荷载给分量/坐标系、节点荷载给位置）；
+ *  - 三条独立入口（节点荷载 / 框架荷载 / 面荷载）锁定类型：标题对应、没有
+ *    可切换的单选按钮、对话框 id 按类型区分；
+ *  - 目标从选中对象预填：选中框架→框架荷载；选中面→面荷载；选中节点/支座端点
+ *    →节点荷载的 member+end（共结点按 member id 最小规范化并提示）；
+ *  - 孤立节点 / 中间控制点如实提示"不能施加"，不伪造目标；
  *  - 数值非法 → 输入框红框 + 一行中文 + 「应用/确定」禁用；
  *  - 提交的是**转成 SI 的数值**（界面 -10 kN/m → 文档 -10000 N/m），换算只经 units.js；
- *  - 集中力按端点（i/j）提交；面荷载没有可用构件时明确说"没有板/墙"而不是空列表；
+ *  - 节点荷载按端点（i/j）提交；面荷载没有可用构件时明确说"没有面"而不是空列表；
  *  - 编辑既有荷载 → `action:'update'` + 原 `loadIndex`，且不允许换样式；
  *  - 服务端错误在 footer 原样显示、窗口不关；成功后「应用」不关窗、「确定」关窗。
  */
@@ -16,6 +21,7 @@ import { test } from 'node:test'
 
 import {
   LOAD_DIALOG_IDS,
+  applyDialogIdFor,
   buildLoadPayload,
   draftFromLoad,
   loadDraftErrors,
@@ -125,6 +131,34 @@ function flush() {
 }
 
 const LINE_LOAD = { kind: 'line', member: 3, direction: 'local-z', q: -30_000 }
+
+/** 样例文档 + 一块 6×4 m 的面：验证面荷载入口与"选中面时点框架荷载"。 */
+function documentWithSurface() {
+  const base = sampleDocument()
+  return {
+    ...base,
+    members: [
+      ...base.members,
+      {
+        id: 9,
+        kind: 'surface',
+        name: 'S1',
+        sectionId: 10,
+        materialId: 20,
+        points: [
+          [0, 0, 0],
+          [6, 0, 4],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 0, 4],
+          [0, 0, 4],
+        ],
+      },
+    ],
+  }
+}
 
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
 
@@ -356,6 +390,210 @@ test('施加荷载：没有对话框能力时显式报错，不静默失败', ()
     () => openLoadEditorDialog({ notify: (message) => notifications.push(message) }, {}),
     /需要 api\.openDialog/,
   )
+})
+
+/* ─────────────── 三条独立入口：类型锁定 + 目标预填 ─────────────── */
+
+test('节点荷载入口：标题/对话框 id/只读类型行都对，类型单选不再出现', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'nodal',
+    lockType: true,
+    target: { kind: 'member', id: 1 },
+  })
+  const record = host.last()
+  assert.equal(record.options.title, '节点荷载')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applyNodal)
+  assert.equal(applyDialogIdFor('nodal'), LOAD_DIALOG_IDS.applyNodal)
+  assert.equal(byClass(record.root, 'load-type-locked').textContent, '节点荷载')
+  assert.match(byClass(record.root, 'load-type-locked-hint').textContent, /本入口固定类型/)
+  assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定后不能切换类型')
+  assert.equal(byClass(record.root, 'load-direction').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-end').parentNode.style.display, '')
+  assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
+})
+
+test('节点荷载入口：选中构件端点节点 → 按 member id 最小规范化并显示说明', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'nodal',
+    lockType: true,
+    target: { kind: 'node', id: 2 }, // [0,0,4]：构件 1 j / 构件 3 i
+  })
+  const record = host.last()
+  assert.equal(byClass(record.root, 'load-target').value, '1')
+  assert.equal(byClass(record.root, 'load-end').value, 'j')
+  const hint = byClass(record.root, 'load-target-hint').textContent
+  assert.match(hint, /节点 #2/)
+  assert.match(hint, /member id 最小/)
+  assert.match(hint, /构件 #1 的 终点 j 端/)
+})
+
+test('节点荷载入口：选中非规范端点时提示规范锚点，但不改用户明确选择', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'nodal',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  const record = host.last()
+  assert.equal(byClass(record.root, 'load-target').value, '3')
+  byClass(record.root, 'load-end').value = 'i'
+  byClass(record.root, 'load-end').dispatch('change')
+  const hint = byClass(record.root, 'load-target-hint').textContent
+  assert.match(hint, /共节点/)
+  assert.match(hint, /规范化锚点是构件 #1 的 终点 j 端/)
+})
+
+test('节点荷载入口：孤立节点如实说不支持，且不预填任何目标', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'nodal',
+    lockType: true,
+    target: { kind: 'isolated-node', id: 0 },
+  })
+  const record = host.last()
+  assert.equal(byClass(record.root, 'load-target').value, '')
+  assert.match(byClass(record.root, 'load-target-hint').textContent, /孤立节点 #1/)
+  assert.match(byClass(record.root, 'load-target-hint').textContent, /不进分析 IR/)
+  assert.match(byClass(record.root, 'load-error').textContent, /请选择目标构件/)
+})
+
+test('面荷载入口：只列面构件；单位 kN/m²；选中框架时给可读提示并落到面', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(documentWithSurface()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'surface',
+    lockType: true,
+    // 选中框架 #1：面荷载不能落在它上面 → 预选唯一的面上，并说明原因。
+    target: { kind: 'member', id: 1 },
+  })
+  const record = host.last()
+  assert.equal(record.options.title, '面荷载')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applySurface)
+  assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN/m²')
+  assert.equal(byClass(record.root, 'load-target').value, '9')
+  assert.deepEqual(
+    byClass(record.root, 'load-target').childNodes.map((option) => option.value),
+    ['9'],
+    '面荷载下拉里不应出现框架构件',
+  )
+  assert.match(byClass(record.root, 'load-target-hint').textContent, /不能施加面荷载/)
+})
+
+test('框架荷载入口：选中面时不把面写进目标；提示已预选框架', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(documentWithSurface()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'line',
+    lockType: true,
+    target: { kind: 'member', id: 9 },
+  })
+  const record = host.last()
+  assert.equal(record.options.title, '框架荷载')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applyFrame)
+  const target = byClass(record.root, 'load-target')
+  assert.equal(target.value, '1', '落到第一根框架')
+  assert.equal(
+    target.childNodes.some((option) => option.value === '9'),
+    false,
+    '面构件不应出现在框架荷载下拉里',
+  )
+  assert.match(byClass(record.root, 'load-target-hint').textContent, /不能施加框架荷载/)
+})
+
+test('面荷载入口：文档没有面时空列表给可操作提示，提交禁用', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'surface',
+    lockType: true,
+  })
+  const record = host.last()
+  const target = byClass(record.root, 'load-target')
+  assert.equal(target.childNodes.length, 1)
+  assert.match(target.childNodes[0].textContent, /没有可施加面荷载的面构件/)
+  assert.match(byClass(record.root, 'load-target-detail').textContent, /没有可施加面荷载的面构件/)
+  assert.match(byClass(record.root, 'load-error').textContent, /请选择目标构件/)
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
+})
+
+test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状正确的荷载', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+
+  // 节点荷载：节点 #2 → 规范化到构件 #1 j 端。
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'nodal',
+    lockType: true,
+    target: { kind: 'node', id: 2 },
+  })
+  let record = host.last()
+  byClass(record.root, 'load-value').value = '-50'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveLoad[0], {
+    action: 'add',
+    patternId: 40,
+    load: { kind: 'nodal', member: 1, end: 'j', components: { fz: -50_000 } },
+  })
+  assert.equal(record.isClosed(), true)
+
+  // 框架荷载：选中梁 #3，局部 z，-10 kN/m。
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'line',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  record = host.last()
+  assert.equal(record.options.title, '框架荷载')
+  byClass(record.root, 'load-value').value = '-10'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.saveLoad[1], {
+    action: 'add',
+    patternId: 40,
+    load: { kind: 'line', member: 3, direction: 'local-z', q: -10_000 },
+  })
+
+  // 面荷载：整体系 Z，-2 kN/m²。
+  const surfaceSource = createSource(documentWithSurface())
+  const surfaceApi = makeApi(doc, surfaceSource)
+  openLoadEditorDialog(surfaceApi.api, {
+    source: surfaceSource,
+    initialType: 'surface',
+    lockType: true,
+    target: { kind: 'member', id: 9 },
+  })
+  record = surfaceApi.host.last()
+  byClass(record.root, 'load-value').value = '-2'
+  byClass(record.root, 'load-value').dispatch('input')
+  const coordinate = byClass(record.root, 'load-coordinate')
+  coordinate.value = 'global'
+  coordinate.dispatch('change')
+  byClass(record.footer, 'load-confirm').dispatch('click')
+  await flush()
+  assert.deepEqual(surfaceSource.calls.saveLoad[0], {
+    action: 'add',
+    patternId: 40,
+    load: { kind: 'surface', member: 9, direction: 'global-Z', q: -2_000 },
+  })
 })
 
 /* ─────────────────────────── 样式 / 工况 / 组合 ─────────────────────────── */
