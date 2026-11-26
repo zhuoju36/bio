@@ -303,6 +303,22 @@ export interface CaseResult {
    * 它存在的意义是让"组合没有端力"与"组合端力恰好全为 0"可被机器区分。
    */
   readonly localEndForcesOmission?: LocalEndForcesOmission
+  /**
+   * **被内核零刚度自动约束的全局自由度编号**（升序；P4.1 纯板 / 纯膜）。
+   *
+   * 这些**不是**用户显式加的支座：它们是相邻 `plate4` / `membrane4` 声明无刚度、
+   * 装配后 `diag(K) == 0`、无弹簧/MPC、且没有外荷载/等效荷载的全局分量。
+   * 内核按隐式固定为 0 处理，反力口径与显式支座相同；必须让用户看见，
+   * 否则"模型算出来了"会掩盖"某片纯板的面内自由度被悄悄固定"这件事。
+   *
+   * 编号 `d = nodeIndex * dofs + comp`（`nodeIndex` 从 **0** 开始，按
+   * `AnalysisModel.nodes` 的顺序；`comp` 是每结点自由度序号）。
+   *
+   * **缺省 = 没有自动约束，或求解器没有导出该字段**（旧产物 / 替身）。
+   * 空数组与缺省在诊断上同义（都是"没有需要提示的自由度"），适配层只在
+   * 非空时写这个字段，避免给既有 shell/frame 结果平白增加一个键。
+   */
+  readonly autoConstrained?: readonly number[]
 }
 
 /* ─────────────────── 统一端力入口（局部元组解释） ─────────────────── */
@@ -672,6 +688,16 @@ export interface ModalOutcome {
    * 没有 `Γ` 就无法把谱值换成模态响应，本层不会用近似值顶替。
    */
   readonly participation?: ModalParticipation
+  /**
+   * **被内核零刚度自动约束的全局自由度编号**（P4.1 纯板 / 纯膜）。
+   *
+   * 与 {@link CaseResult.autoConstrained} 同一口径。模态里这些自由度不进入
+   * 特征值问题，其上的集中质量随自由度一起消去（零刚度 + 有质量 = 无限频率
+   * 方向，本来就不应参与有限模态）。
+   *
+   * 缺省 = 没有自动约束或求解器没有导出；适配层只在非空时写这个字段。
+   */
+  readonly autoConstrained?: readonly number[]
   /** 是否收敛。 */
   readonly converged: boolean
 }
