@@ -100,8 +100,6 @@ import {
   TAPER_TOTAL_SEGMENTS_MAX,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
-  AnalysisCase,
-  AnalysisElement,
   AnalysisModel,
   CaseOutcome,
   CaseResult,
