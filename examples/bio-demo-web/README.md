@@ -230,7 +230,8 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 ![cad-only](docs/client-plugins-cad-only.png)
 
 - 结构插件不加载 → 它的视口面板、平衡校核区域、显示设置、**工作区选择**全部消失
-- 状态栏：`profile cad-only · 客户端插件 1 · 能力 cad`
+- 状态栏：`profile cad-only · 客户端插件 2 · 能力 cad + ai`（CAD + AI 是每个
+  profile 都有的基线；新截图见 `docs/ui-mockups/real/p86-02-cad-profile.png`）
 
 **工作区由插件提供**：门式刚架/悬臂梁（以及用于演示 v1 升级的「悬臂梁（v1 旧版）」）
 是结构算例，不是应用的通用概念，所以左栏工作区选择是结构插件通过

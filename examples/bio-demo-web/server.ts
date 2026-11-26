@@ -272,7 +272,7 @@ const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
 // ── 可变激活态 ────────────────────────────────────────────────
 //
 // 路由不再闭包引用启动时的 profile：`switchController.onChange` 会把最新
-// 装配环境**同步**镜像到下面四个变量。切换期间（active=null）它们是清空态，
+// 装配环境**同步**镜像到下面三个变量。切换期间（active=null）它们是清空态，
 // 且 HTTP 层在进入具体路由之前就会用 503 兜底，因此不会有人拿旧能力去访问
 // 已 dispose 的服务。
 let profileId = profile.id
@@ -1217,6 +1217,10 @@ async function handleRequest(
     }
 
     if (url.pathname === '/api/draft/scene/drop' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
       const body = await readBody(request)
       const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
       if (typeof payload.handle !== 'number') {
@@ -1228,6 +1232,10 @@ async function handleRequest(
     }
 
     if (url.pathname === '/api/draft/scene/break' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
       const body = await readBody(request)
       const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
       if (typeof payload.handle !== 'number') {
@@ -1254,6 +1262,10 @@ async function handleRequest(
       ['/api/draft/scene/extend', 'extend'],
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
       const body = await readBody(request)
       const payload = body
         ? (JSON.parse(body) as { handle?: number; targets?: number[]; boundaries?: number[] })
@@ -1458,7 +1470,9 @@ async function handleRequest(
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
       if (!capabilities.cad || !capabilities.struct) {
         json(response, 503, {
-          error: `当前 profile（${profileId}）缺少能力：需要 CAD + 结构插件才能提取。`,
+          error:
+            `当前 profile（${profileId}）没有装配所需能力：` +
+            '需要 CAD + 结构插件才能提取构件。',
         })
         return
       }

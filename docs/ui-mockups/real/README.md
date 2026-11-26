@@ -256,21 +256,6 @@ p77-01–04 已重截**（新建后左树为「框架 / 面 / 体块」，空组
 各撤销 / 重做一次，锁定态三条命令零请求 + 提示。明细（命令契约 / 端点规则 / 词条 / 遗留）
 见验收文档。
 
-`p86-*.png` + `p86-profile-switch.md` + `p86-acceptance.mjs` + `p86-verify-log.txt`
-—— 受控 profile 切换（方案 A：服务端 dispose/apply + 客户端整页重载）验收（分支
-`feat-profile-switch`，基线 `main@c9b6ab4`，端口 5157）：ribbon「文件 → 系统 →
-切换专业」列出 struct / cad-only（当前项带「（当前）」）；有未保存标记时先弹
-「切换将关闭当前项目，未保存修改会丢失」，取消则零切换请求、仍 struct；确认后
-服务端 `runtime.dispose() → apply(target)`，客户端整页重载到 `/`（不带旧
-`?workspace=`）。cad-only 下 `/api/profile` 只剩 cad/ai 客户端模块、struct 端点
-503 + 「可在『文件 → 系统 → 切换专业』…」指引、CAD 界面 + 15 个真实 CAD 工具 +
-AI 面板，无 struct 面板/命令残留；切回 struct 后 struct 端点恢复、磁盘项目文件
-仍在且可重新打开。选择原子写入 `DATA_DIR/active-profile.json`，启动优先级
-`BIO_PROFILE` > 持久化 > struct（同 DATA_DIR 无 env 重启保持上次选择）。真机
-**50 / 50** 通过，控制台 0 error（除切换瞬间旧页面 `/api/struct/state` 的预期
-503）；新增 20 项单测。明细（切换契约 / 保护 / 回滚 / 503 清单 / 遗留）见验收
-文档。
-
 `p84-*.png` + `p84-workspace-roots.md` + `p84-acceptance.mjs` + `p84-verify-log.txt`
 —— 多工作区根目录（roots）验收（分支 `feat-workspace-roots`，基线 `7f08e99`，
 端口 5159）：磁盘项目从单根 `fs:<相对路径>` 升级为多根命名空间
@@ -285,3 +270,18 @@ env。设置页新增「工作区根目录」：列出名称/路径/存在/可�
 打开/保存。跨根发现按 canonical 路径去重（嵌套根给 warning）。真机 **37 / 37**
 通过，控制台 0 error；demo 505 / 文件插件 18 项测试通过。明细（env 语义 / id
 规则 / 移除行为 / API / 遗留）见验收文档。
+
+`p86-*.png` + `p86-profile-switch.md` + `p86-acceptance.mjs` + `p86-verify-log.txt`
+—— 受控 profile 切换（方案 A：服务端 dispose/apply + 客户端整页重载）验收（分支
+`feat-profile-switch`，基线 `main@c9b6ab4`，端口 5157）：ribbon「文件 → 系统 →
+切换专业」列出 struct / cad-only（当前项带「（当前）」）；有未保存标记时先弹
+「切换将关闭当前项目，未保存修改会丢失」，取消则零切换请求、仍 struct；确认后
+服务端 `runtime.dispose() → apply(target)`，客户端整页重载到 `/`（不带旧
+`?workspace=`）。cad-only 下 `/api/profile` 只剩 cad/ai 客户端模块、struct 端点
+503 + 「可在『文件 → 系统 → 切换专业』…」指引、CAD 界面 + 15 个真实 CAD 工具 +
+AI 面板，无 struct 面板/命令残留；切回 struct 后 struct 端点恢复、磁盘项目文件
+仍在且可重新打开。选择原子写入 `DATA_DIR/active-profile.json`，启动优先级
+`BIO_PROFILE` > 持久化 > struct（同 DATA_DIR 无 env 重启保持上次选择）。真机
+**50 / 50** 通过，控制台 0 error（除切换瞬间旧页面 `/api/struct/state` 的预期
+503）；新增 20 项单测。明细（切换契约 / 保护 / 回滚 / 503 清单 / 遗留）见验收
+文档。
