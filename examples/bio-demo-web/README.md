@@ -97,10 +97,11 @@ shell.registerSettingsSection({
 
 | id | 名称 | 说明 |
 |---|---|---|
-| `portal-frame` | 门式刚架 | 6 m 跨、4 m 高；梁分两段以产生跨中结点 |
+| `portal-frame` | 门式刚架 | 6 m 跨、4 m 高；两根框架 B1/B2 分两段以产生跨中结点 |
 | `cantilever` | 悬臂梁 | 6 m 悬臂，端部 20 kN；解析解 δ = PL³/3EI |
-| `plate` | 四边简支方板 | 4 m × 4 m、板厚 150 mm（4×4 网格 = 16 个 `shell4` + 边梁）；四边简支、面荷载 10 kN/m² |
+| `plate` | 四边简支方板 | 4 m × 4 m、面厚 150 mm（4×4 网格 = 16 个 `surface`，派生 `shell4`；边梁为 `frame`）；四边简支、面荷载 10 kN/m² |
 | `two-story-staged` | 两层框架（三阶段） | 两层（每层 3 m）、6 m × 4 m；三阶段施工：一层 → 二层 → 楼面梁格 + 板自重 |
+| `space-truss` | 大跨度网架 | 35×35 正放四角锥、2521 结点 / 约 9800 根 `frame`；前端性能夹具（不是工程校核算例，杆件按刚接框架单元建模） |
 
 ```bash
 # URL 参数便于分享与截图
@@ -133,7 +134,7 @@ shell.registerSettingsSection({
 前端只负责画和点。所有数值来自 `/api/solve`：
 
 ```
-文档（ProjectDocument v2；v1 在读取时自动升级并回传 migratedFrom）
+文档（ProjectDocument v5；v4 在读取时自动迁移到 v5 并回传 migratedFrom）
   → ctx.structAnalysis.open(document)      ← 编排归工作台，服务端不缓存结果
   → 模型检查 → 派生规则（结点合并、截面方向）→ 分析模型 IR
   → 求解器注册表 pick() → femrs WASM 内核（逐工况求解，组合按叠加原理）

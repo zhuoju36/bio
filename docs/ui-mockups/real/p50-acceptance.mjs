@@ -34,7 +34,8 @@ const GUIDE = 'p50-delete-model'
 
 function acceptanceDocument() {
   return {
-    formatVersion: 4,
+    // v5：ADR-0028 起只写 v5（v4 仍可读，由加载入口迁移）。
+    formatVersion: 5,
     guid: GUIDE,
     name: 'p50 删除验收模型',
     units: 'SI',
@@ -45,7 +46,7 @@ function acceptanceDocument() {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'B1',
         sectionId: 1,
         materialId: 3,
@@ -56,7 +57,7 @@ function acceptanceDocument() {
       },
       {
         id: 2,
-        kind: 'column',
+        kind: 'frame',
         name: 'C1',
         sectionId: 1,
         materialId: 3,
@@ -67,7 +68,7 @@ function acceptanceDocument() {
       },
       {
         id: 3,
-        kind: 'column',
+        kind: 'frame',
         name: 'C2',
         sectionId: 1,
         materialId: 3,
@@ -78,8 +79,9 @@ function acceptanceDocument() {
       },
       {
         id: 4,
-        kind: 'slab',
-        name: '板 B-1',
+        kind: 'surface',
+        name: '面 B-1',
+        surface: { behavior: 'shell' },
         sectionId: 2,
         materialId: 3,
         // 板/墙的 points 是**两个对角角点**（派生只接受 2 个）；四个角点写在 corners。
@@ -96,8 +98,9 @@ function acceptanceDocument() {
       },
       {
         id: 5,
-        kind: 'wall',
-        name: '墙 W-1',
+        kind: 'surface',
+        name: '面 W-1',
+        surface: { behavior: 'shell' },
         sectionId: 2,
         materialId: 3,
         points: [
@@ -145,7 +148,8 @@ function acceptanceDocument() {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      // v5 已删除模型级 segmentsPerMember；discretization 仍是必填对象。
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

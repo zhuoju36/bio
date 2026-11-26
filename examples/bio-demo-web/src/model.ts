@@ -66,7 +66,7 @@ export interface TemplateWorkspaceDefinition {
 }
 
 /**
- * 以**完整当前版本（v4）文档**为输入的工作区。
+ * 以**完整当前版本（v5）文档**为输入的工作区。
  *
  * 模板装配（{@link TemplateWorkspaceDefinition}）走 `StructModelStore` 的
  * "最小模型 → 规范化文档"路径；板 / 墙的壳厚截面（`params.thickness`）不在
@@ -198,7 +198,7 @@ function nodalPattern(
 }
 
 /**
- * 荷载工况 = 对样式的加权引用（v4：按**样式名**引用，自带分析类型）。
+ * 荷载工况 = 对样式的加权引用（v5：按**样式名**引用，自带分析类型）。
  *
  * 演示的工况都是 `linear-static`；模态 / 时程等类型的对话框属于 P3。
  * `factor` 缺省 1（演示里显式写出来更清楚）。
@@ -370,7 +370,7 @@ const EDGE_BEAM_SECTION: SectionDef = {
  * ## 为什么板要拆成 16 块、还带边梁
  *
  * - **16 块**：派生不会自动细分壳（`shellTargetSize` 目前只有校验、没有实现），
- *   要得到 4×4 网格的 `shell4` 单元，只能由文档写出 16 个 1 m × 1 m 的板构件。
+ *   要得到 4×4 网格的 `shell4` 单元，只能由文档写出 16 个 1 m × 1 m 的面构件（`surface`，`behavior` 缺省即 `shell`）。
  * - **边梁**：支座只能锚在 `(member, end)` 上（ADR-0017 §七），没有边梁就
  *   找不到 1 m 分点处的锚点，四边简支只能约束到两个角点。每条边因此分 4 段
  *   边梁（0.2 m × 0.4 m），与板网格节点重合——这也是工程上"板支在边梁上"的
@@ -652,7 +652,7 @@ function twoStoryStagedModel(): StructModel {
       storeyPattern(STAGED_PATTERN_2_ID, '二层恒载', [9, 10, 11, 12]),
       { id: STAGED_PATTERN_3_ID, name: '板自重折算', kind: 'dead', loads: slabWeightLoads },
     ],
-    // v4：施工阶段是**一类工况**（`staged-construction` 的 spec.stages），
+    // v5：施工阶段是**一类工况**（`staged-construction` 的 spec.stages），
     // 不再有模型级 `documentStages`。阶段结果走 runStaged，与一次性求解互不顶替。
     loadCases: [
       {
@@ -666,7 +666,7 @@ function twoStoryStagedModel(): StructModel {
 }
 
 /**
- * 施工阶段计划（数组顺序 = 施工顺序；v4 的阶段只有名字，没有实体 id）。
+ * 施工阶段计划（数组顺序 = 施工顺序；v5 的阶段只有名字，没有实体 id）。
  *
  * ⚠️ **阶段 3 不是一块壳板**：派生层当前明确拒绝"壳（板 / 墙）在第 k ≥ 2 个
  * 阶段激活"（`stage-shell-member`：无应力安装构形需要边界刚体拟合，v1 没做）。
@@ -692,21 +692,21 @@ const STAGED_STAGES: readonly StagedConstructionStage[] = [
 ]
 
 /**
- * 完整 v4 文档：施工阶段在 `staged-construction` 工况的 spec 里，
+ * 完整 v5 文档：施工阶段在 `staged-construction` 工况的 spec 里，
  * 模板装配出的文档直接就是它（不需要再补模型级字段）。
  */
 function twoStoryStagedDocument(): ProjectDocument {
   return new StructModelStore(twoStoryStagedModel()).snapshot()
 }
 
-/** 四边简支方板：4 m × 4 m、16 个 shell4 + 边梁；用于验证板/墙与面荷载渲染。 */
+/** 四边简支方板：4 m × 4 m、16 个 surface(shell4) + 边梁；用于验证面与面荷载渲染。 */
 const PLATE: DocumentWorkspaceDefinition = {
   info: {
     id: 'plate',
     name: '四边简支方板',
     description:
-      '4 m × 4 m、板厚 150 mm（4×4 网格 = 16 个 shell4）；四边简支、面荷载 10 kN/m²（局部法向）。' +
-      '用于验证板/墙棱柱、面荷载箭头与板端力。',
+      '4 m × 4 m、面厚 150 mm（4×4 网格 = 16 个 surface，派生 shell4）；四边简支、面荷载 10 kN/m²（局部法向）。' +
+      '用于验证面（壳）棱柱、面荷载箭头与面端力。',
   },
   buildDocument: () => new StructModelStore(plateModel()).snapshot(),
 }
@@ -854,7 +854,7 @@ function spaceTrussModel(): StructModel {
   const addMember = (name: string, from: Point3, to: Point3): void => {
     members.push({
       id: members.length + 1,
-      // 必须用 beam：brace/truss 的派生目前显式失败（见 `spaceTrussModel` 上方注释）。
+      // 必须用 frame：旧 brace/truss 已由迁移改成 frame + 两端释放；本夹具不补释放。
       kind: 'frame',
       name,
       sectionId: TRUSS_SECTION_ID,
@@ -993,7 +993,7 @@ function spaceTrussModel(): StructModel {
  * 大跨度网架：约 9800 根构件的性能夹具（不是工程算例）。
  *
  * description 里必须把两件事说死，否则后面看演示的人会误读结果：
- *  - 杆件按**刚接框架单元**建模（`brace` 派生未接），不是只受轴力的桁架；
+ *  - 杆件按**刚接框架单元**（`frame` / `frame3d`）建模，不是只受轴力的桁架；
  *  - 只有屋面恒/活载，**不含自重**。
  */
 const SPACE_TRUSS: DocumentWorkspaceDefinition = {
@@ -1003,7 +1003,7 @@ const SPACE_TRUSS: DocumentWorkspaceDefinition = {
     description:
       '双层正放四角锥网架：35×35 网格、52.5 m × 52.5 m 跨度、网架厚度 2.0 m；' +
       '2521 个节点、约 9800 根构件、4 个角点铰支座；钢管 Φ180×8、仅屋面恒载 1.5 kN/m² + 活载 0.5 kN/m²（不含自重）。' +
-      '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（beam/frame3d）建模，不是只受轴力的桁架单元。',
+      '仅用于前端性能检查，不是工程校核算例；杆件按刚接框架单元（frame / frame3d）建模，不是只受轴力的桁架单元。',
   },
   buildDocument: () => new StructModelStore(spaceTrussModel()).snapshot(),
 }
@@ -1030,11 +1030,11 @@ export function listWorkspaces(): readonly WorkspaceInfo[] {
  */
 export interface WorkspaceModel {
   readonly info: WorkspaceInfo
-  /** 可以交给工作台打开的 v4 文档。 */
+  /** 可以交给工作台打开的 v5 文档。 */
   readonly document: ProjectDocument
   /**
-   * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
-   * 字段保留是响应形状的兼容位，P3 重做入口时删除。
+   * 来源版本（**当前装配恒为 undefined**）：装配出的工作区文档就是 v5。
+   * 字段保留只是响应形状位；真正 v4 → v5 的迁移在 {@link loadProjectDocument}。
    */
   readonly migratedFrom?: 4
   readonly store: StructModelStore
@@ -1046,7 +1046,7 @@ export interface WorkspaceModel {
 /**
  * 按 id 装配一个工作区。
  *
- * **所有文档都过版本门**：v4 模板生成的文档与完整文档夹具走同一个
+ * **所有文档都过版本门**：v5 模板生成的文档与完整文档夹具走同一个
  * {@link loadProjectDocument}——"按 `formatVersion` 选直接打开还是拒绝"
  * 因此只有一条路径，不会出现"新工作区绕过检查"的旁门。
  *

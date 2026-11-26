@@ -62,7 +62,8 @@ function sdofDocument() {
   const inertia = (b * h ** 3) / 12
   const density = (24 * E * inertia) / (OMEGA ** 2 * area * length ** 4)
   return {
-    formatVersion: 4,
+    // v5：ADR-0028 起只写 v5（v4 仍可读，由加载入口迁移）。
+    formatVersion: 5,
     guid: 'p48-sdof-ground-motion',
     name: 'SDOF 地面运动（p48 验收）',
     units: 'SI',
@@ -73,7 +74,7 @@ function sdofDocument() {
     members: [
       {
         id: 1,
-        kind: 'beam',
+        kind: 'frame',
         name: 'SDOF 悬臂',
         sectionId: 6,
         materialId: 5,
@@ -116,7 +117,8 @@ function sdofDocument() {
     loadCases: [],
     loadCombinations: [],
     analysisConfig: {
-      discretization: { segmentsPerMember: 1 },
+      // v5 已删除模型级 segmentsPerMember；discretization 仍是必填对象（壳边长暂时不用）。
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }

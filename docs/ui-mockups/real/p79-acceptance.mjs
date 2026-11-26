@@ -320,11 +320,14 @@ try {
   await page.goto(BASE, { waitUntil: 'load', timeout: 240_000 })
   await page.waitForFunction(
     () => {
-      const header = document.querySelector('[data-group-header="members"]')
+      // 不绑定分组 key / 文案：P2 会把 members→frames、slabs→surfaces。
+      // 组头的计数徽标仍是最可靠的“树已就绪”信号。
+      const header = [...document.querySelectorAll('.bio-tree-group-header')].find((row) =>
+        (row.textContent ?? '').includes('4'),
+      )
       const hud = document.querySelector('.bio-viewport-hud')
       return (
-        header !== null &&
-        header.textContent.includes('4') &&
+        header !== undefined &&
         hud !== null &&
         hud.textContent.includes('原始构架') &&
         !hud.textContent.includes('正在加载模型')

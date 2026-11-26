@@ -621,7 +621,7 @@ function parseOffsetsField(
  * `parseReleaseEnd` / `releaseMechanismIssues`），错误码也一致：
  *
  *  - 写法：每端必须是 `ux/uy/uz/rx/ry/rz` 的数组，未知分量 / 重复分量拒绝；
- *  - 只允许 frame 类构件（板 / 墙 / 基础没有端部释放入口）；
+ *  - 只允许 frame 类构件（面 / 体块没有端部释放入口）；
  *  - 两端同名平动 / 扭转 → 机构（`ry`/`rz` 两端释放是标准铰，允许）。
  *
  * 空数组 / 只给 `{}` / 两端都空 = **没有释放**（清空该字段），绝不写出

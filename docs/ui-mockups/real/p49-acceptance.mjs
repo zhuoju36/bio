@@ -63,7 +63,8 @@ function acceptanceDocument() {
     [10, 4, 0],
   ]
   return {
-    formatVersion: 4,
+    // v5：ADR-0028 起只写 v5（v4 仍可读，由加载入口迁移）。
+    formatVersion: 5,
     guid: 'p49-member-beta-offsets',
     name: 'β / 偏心（p49 验收）',
     units: 'SI',
@@ -74,8 +75,8 @@ function acceptanceDocument() {
     members: [
       {
         id: 1,
-        kind: 'beam',
-        name: '水平梁 B1',
+        kind: 'frame',
+        name: '水平框架 B1',
         sectionId: 10,
         materialId: 20,
         points: [
@@ -85,8 +86,8 @@ function acceptanceDocument() {
       },
       {
         id: 2,
-        kind: 'column',
-        name: '柱 C1',
+        kind: 'frame',
+        name: '竖向框架 C1',
         sectionId: 10,
         materialId: 20,
         points: [
@@ -96,8 +97,9 @@ function acceptanceDocument() {
       },
       {
         id: 3,
-        kind: 'wall',
-        name: '墙 W1',
+        kind: 'surface',
+        name: '面 W1',
+        surface: { behavior: 'shell' },
         sectionId: 11,
         materialId: 20,
         points: [wallCorners[0], wallCorners[2]],
@@ -105,8 +107,9 @@ function acceptanceDocument() {
       },
       {
         id: 4,
-        kind: 'slab',
-        name: '板 S1',
+        kind: 'surface',
+        name: '面 S1',
+        surface: { behavior: 'shell' },
         sectionId: 12,
         materialId: 20,
         points: [slabCorners[0], slabCorners[2]],
@@ -126,7 +129,8 @@ function acceptanceDocument() {
     loadCombinations: [],
     analysisConfig: {
       type: 'linear',
-      discretization: { segmentsPerMember: 1 },
+      // v5 已删除模型级 segmentsPerMember；discretization 仍是必填对象。
+      discretization: {},
       assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
     },
   }
@@ -192,7 +196,7 @@ async function saveOrientation(page) {
   await page.waitForTimeout(500)
 }
 
-async function switchLocale(page, value, probe) {
+async function switchLocale(page, value) {
   await page.waitForTimeout(1000)
   await page
     .locator('.bio-rail-actions button[title="设置"], .bio-rail-actions button[title="Settings"]')
@@ -207,9 +211,12 @@ async function switchLocale(page, value, probe) {
   }
   await page.waitForSelector('select[name="locale"]', { timeout: 5000 })
   await page.selectOption('select[name="locale"]', value)
-  await page.waitForFunction((text) => document.body.textContent.includes(text), probe, {
-    timeout: 5000,
-  })
+  // 等 locale 真正生效：读 select 的值而不是某条文案，P2 改词条也不会把这里打崩。
+  await page.waitForFunction(
+    (locale) => document.querySelector('select[name="locale"]')?.value === locale,
+    value,
+    { timeout: 5000 },
+  )
   await page.locator('.bio-settings-close').click()
   await page.waitForTimeout(500)
 }
@@ -372,7 +379,7 @@ try {
   }
 
   /* ⑥ 英文：标签英文，β/mm/° 不翻译 */
-  await switchLocale(page, 'en-US', 'Members')
+  await switchLocale(page, 'en-US')
   await selectMember(page, 1)
   await page.waitForTimeout(400)
   const english = await propertiesText(page)
