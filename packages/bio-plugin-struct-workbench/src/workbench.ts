@@ -74,6 +74,8 @@ import type {
   RunOptions,
   RunStagedOptions,
   SkippedCombination,
+  SolveLogEntry,
+  SolveLogSink,
   StagedAnalysisRun,
   StagedStageQuantities,
   StagedStageResult,
@@ -226,6 +228,30 @@ const NON_STACKING_COMBINATION_REASON =
  * 服务方法经代理调用时 `this` 是代理，JS 原生私有字段（`#x`）会直接抛错；
  * 本类的方法永远在真实实例上被调用，所以这里可以放心用 `#` 字段。
  */
+/** 分析类型的中文名（只用于求解日志的 message；scope 仍是稳定英文 id）。 */
+function analysisTypeLabel(type: AnalysisType | undefined): string {
+  switch (type) {
+    case 'modal':
+      return '模态'
+    case 'buckling':
+      return '屈曲'
+    case 'time-history':
+      return '时程'
+    case 'nonlinear-static':
+      return '非线性静力'
+    case 'p-delta':
+      return 'P-Δ'
+    case 'arc-length':
+      return '弧长法'
+    case 'response-spectrum':
+      return '反应谱'
+    case 'linear':
+      return '线性静力'
+    default:
+      return '未知类型'
+  }
+}
+
 /**
  * 工况 → 求解能力类型；畸形 spec 返回 `undefined`（IR 校验会报，这里不抛）。
  */
@@ -234,6 +260,28 @@ function caseAnalysisTypeOfCase(loadCase: AnalysisCase): AnalysisType | undefine
     return caseAnalysisType(loadCase)
   } catch {
     return undefined
+  }
+}
+
+/**
+ * 安全地写一条求解日志。
+ *
+ * 观测回调**不得影响求解**：回调抛错（例如流式端点的 socket 已断）在这里被
+ * 吞掉。为什么不把错误冒泡给调用方——一次已经算出结果的求解，不应该因为
+ * "日志转发失败"变成失败（那会诱导用户重算）。
+ */
+function emitSolveLog(
+  sink: SolveLogSink | undefined,
+  now: () => number,
+  level: SolveLogEntry['level'],
+  scope: string,
+  message: string,
+): void {
+  if (sink === undefined) return
+  try {
+    sink({ at: new Date(now()).toISOString(), level, scope, message })
+  } catch {
+    // 观测层失败不影响求解结论（见本函数 JSDoc）。
   }
 }
 
@@ -362,6 +410,15 @@ export class StructWorkbench implements StructAnalysisService {
     return this.#analysisBlocked
   }
 
+  /**
+   * 是否正在求解（{@link StructAnalysisService.solving}）。
+   *
+   * 只读观测位；不改变任何写入口的行为（写入口本来就会拒绝）。
+   */
+  get solving(): boolean {
+    return this.#pending !== undefined
+  }
+
   documentIssues(): readonly DocumentIssue[] {
     // 没有文档时返回空数组等于谎称"文档没问题"；与 check()/document() 一样显式失败。
     this.#requireStore()
@@ -447,6 +504,17 @@ export class StructWorkbench implements StructAnalysisService {
     this.#pending = pending
     try {
       return await pending
+    } catch (error) {
+      // 失败也要在日志里留一条**完整原文**：模态的失败摘要不能只剩一句
+      // "求解失败"，否则用户失去"构件 #7 截面不存在"这类可操作信息。
+      emitSolveLog(
+        options.onLog,
+        () => this.#now(),
+        'error',
+        'run',
+        describeError(error),
+      )
+      throw error
     } finally {
       this.#pending = undefined
     }
@@ -486,6 +554,9 @@ export class StructWorkbench implements StructAnalysisService {
     this.#pending = pending
     try {
       return await pending
+    } catch (error) {
+      emitSolveLog(options.onLog, () => this.#now(), 'error', 'run', describeError(error))
+      throw error
     } finally {
       this.#pending = undefined
     }
@@ -1368,6 +1439,17 @@ export class StructWorkbench implements StructAnalysisService {
     // "怎么修、修好后怎么恢复"的可操作消息；也避免"先跑到检查才失败"的部分状态。
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
 
+    /** 本次求解的日志出口：只做观测，回调抛错被 `emitSolveLog` 吞掉。 */
+    const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
+      emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
+    }
+    const snapshot = store.snapshot()
+    const requestedText =
+      options.caseName === undefined
+        ? `全部 ${(snapshot.loadCases ?? []).length} 个工况`
+        : `仅工况「${options.caseName}」`
+    log('info', 'run', `开始求解：文档「${snapshot.name}」，本次目标 ${requestedText}。`)
+
     // ── 1. 模型检查 ────────────────────────────────────────────
     // 只拦 error；warning（缺特化插件、旧约定版本）不阻断求解：
     // 那些是"可能不是你理解的那份"，不是"算不出来"。
@@ -1411,6 +1493,20 @@ export class StructWorkbench implements StructAnalysisService {
           modelErrors.map(formatIssue).join('\n'),
       )
     }
+    const documentWarnings = documentReport.issues.filter(
+      (issue) => issue.severity === 'warning',
+    ).length
+    const modelWarnings = modelReport.issues.filter(
+      (issue) => issue.severity === 'warning',
+    ).length
+    log(
+      documentWarnings + modelWarnings > 0 ? 'warn' : 'info',
+      'model',
+      `模型检查与派生完成：${model.nodes.length} 个节点、` +
+        `${(model.elements ?? []).length} 个单元、${(model.cases ?? []).length} 个工况；` +
+        `文档 warning ${documentWarnings}、派生 warning ${modelWarnings}；` +
+        `耗时 ${Math.max(0, this.#now() - startedAt)} ms。`,
+    )
 
     // ── 3b. 分析类型 ───────────────────────────────────────────
     // 缺省 linear（旧 IR）。分派与"不要按工况叠加"由求解器执行；编排层只做
@@ -1481,6 +1577,26 @@ export class StructWorkbench implements StructAnalysisService {
     const solver = pick.solver
 
     // ── 7. 求解 ────────────────────────────────────────────────
+    // 在**交给求解器之前**逐条记开始：内核一次调用解整批工况，编排层没有
+    // 更细的逐工况时刻（日志是观测性，不去改求解器）。因此"开始"是真实的
+    // 入队时刻，"结束"是内核返回后按结果状态表逐条判定的结论。
+    for (const loadCase of solverInput.model.cases ?? []) {
+      log(
+        'info',
+        `case:${loadCase.name}`,
+        `工况「${loadCase.name}」（${analysisTypeLabel(caseAnalysisTypeOfCase(loadCase))}）开始。`,
+      )
+    }
+    for (const combination of solverInput.model.combinations ?? []) {
+      log('info', `combination:${combination.name}`, `组合「${combination.name}」开始。`)
+    }
+    log(
+      'info',
+      'solve',
+      `交给求解器 ${solver.solverId}：` +
+        `${(solverInput.model.cases ?? []).length} 个工况、` +
+        `${(solverInput.model.combinations ?? []).length} 个组合。`,
+    )
     let result: SolveResult
     try {
       result = await solver.solve(
@@ -1491,6 +1607,72 @@ export class StructWorkbench implements StructAnalysisService {
       throw new Error(
         `求解失败（求解器 ${solver.solverId}）：${describeError(error)}`,
         { cause: error },
+      )
+    }
+
+    // 逐工况 / 逐组合的**结束**条目：状态表是唯一口径（求解器没返回状态表时
+    // 只能说"求解器未返回状态表"，不能编造成完成）。
+    const statuses: Readonly<Record<string, string>> = result.statuses ?? {}
+    const problems: Readonly<Record<string, { readonly message?: unknown }>> =
+      result.problems ?? {}
+    let notRunCases = 0
+    let failedCases = 0
+    for (const loadCase of solverInput.model.cases ?? []) {
+      const status = statuses[loadCase.name]
+      const problemText =
+        typeof problems[loadCase.name]?.message === 'string'
+          ? String(problems[loadCase.name]?.message)
+          : undefined
+      if (status === 'finished') {
+        log('info', `case:${loadCase.name}`, `工况「${loadCase.name}」完成。`)
+      } else if (status === undefined) {
+        // 旧求解器/测试替身可能不返回状态表：用结果里**有没有**该工况来判定，
+        // 不能把"没有结果"说成"已完成"。
+        if (Object.hasOwn(result.cases ?? {}, loadCase.name)) {
+          log(
+            'info',
+            `case:${loadCase.name}`,
+            `工况「${loadCase.name}」返回结果（求解器未返回状态表）。`,
+          )
+        } else {
+          log(
+            'warn',
+            `case:${loadCase.name}`,
+            `工况「${loadCase.name}」没有返回结果（求解器未返回状态表）。`,
+          )
+        }
+      } else if (status === 'not-run') {
+        notRunCases += 1
+        log(
+          'warn',
+          `case:${loadCase.name}`,
+          `工况「${loadCase.name}」未运行：${problemText ?? '求解器未给出原因'}。`,
+        )
+      } else {
+        failedCases += 1
+        log(
+          'error',
+          `case:${loadCase.name}`,
+          `工况「${loadCase.name}」未完成（状态 ${status}）：${problemText ?? '求解器未给出原因'}。`,
+        )
+      }
+    }
+    for (const combination of solverInput.model.combinations ?? []) {
+      if (Object.hasOwn(result.combinations ?? {}, combination.name)) {
+        log('info', `combination:${combination.name}`, `组合「${combination.name}」完成。`)
+      } else {
+        log(
+          'warn',
+          `combination:${combination.name}`,
+          `组合「${combination.name}」没有返回结果：本次结果不包含该组合。`,
+        )
+      }
+    }
+    for (const skipped of solverInput.skippedCombinations) {
+      log(
+        'warn',
+        `combination:${skipped.name}`,
+        `组合「${skipped.name}」已跳过：${skipped.reason}`,
       )
     }
 
@@ -1762,6 +1944,21 @@ export class StructWorkbench implements StructAnalysisService {
 
     // 本次求解已经覆盖到当前文档，纵向失效标记可以清了；
     // 下一次编辑的 `document-changed` 才能只报本轮的新影响面。
+    log(
+      failedCases > 0
+        ? 'error'
+        : notRunCases + analysisWarnings.length + solverInput.skippedCombinations.length +
+              documentWarnings >
+            0
+          ? 'warn'
+          : 'info',
+      'run',
+      `求解完成：总耗时 ${run.elapsedMs} ms；结果 inputHash ${run.inputHash.slice(0, 12)}；` +
+        `工况完成 ${Object.keys(result.cases ?? {}).length} 项、未运行 ${notRunCases}、失败 ${failedCases}；` +
+        `文档 warning ${documentWarnings}、分析 warning ${analysisWarnings.length}、` +
+        `跳过组合 ${solverInput.skippedCombinations.length}。`,
+    )
+
     store.clearInvalidation()
     this.#lastRun = run
     this.#lastRunModel = model
@@ -1798,6 +1995,12 @@ export class StructWorkbench implements StructAnalysisService {
     startedAt: number,
   ): Promise<StagedAnalysisRun> {
     if (this.#analysisBlocked) throw this.#analysisBlockedError()
+
+    const log = (level: SolveLogEntry['level'], scope: string, message: string): void => {
+      emitSolveLog(options.onLog, () => this.#now(), level, scope, message)
+    }
+    const snapshot = store.snapshot()
+    log('info', 'run', `开始逐阶段求解：文档「${snapshot.name}」。`)
 
     // ── 1. 模型检查（与 run() 同一口径：只拦 error） ──────────────
     const documentReport = this.check()
@@ -1861,6 +2064,12 @@ export class StructWorkbench implements StructAnalysisService {
         )
       }
     }
+    log(
+      'info',
+      'model',
+      `模型检查与派生完成：${stages.length} 个施工阶段、${fullModel.nodes.length} 个节点、` +
+        `${(fullModel.elements ?? []).length} 个单元；耗时 ${Math.max(0, this.#now() - startedAt)} ms。`,
+    )
 
     // ── 5. 阶段输入哈希（放在求解之前：算不出哈希就没有结果绑定的依据） ──
     let inputHash: string
@@ -1902,6 +2111,12 @@ export class StructWorkbench implements StructAnalysisService {
     let accumulator = emptyStagedAccumulator(fullModel)
     const stageResults: StagedStageResult[] = []
     for (const stage of stages) {
+      log(
+        'info',
+        `stage:${stage.name}`,
+        `阶段「${stage.name}」（第 ${stageResults.length + 1}/${stages.length} 个）开始：` +
+          `新增 ${stage.elements.length} 个单元、${stage.members.length} 个构件。`,
+      )
       const hasLoadCase = (stage.model.cases ?? []).length > 0
       // 纯激活阶段：用空增量工况求零增量（见本方法 JSDoc 的"纯激活阶段"）。
       const solveModel: AnalysisModel = hasLoadCase
@@ -1936,10 +2151,21 @@ export class StructWorkbench implements StructAnalysisService {
       })
       stageResults.push(step.result)
       accumulator = step.next
+      log(
+        step.result.warnings.length > 0 ? 'warn' : 'info',
+        `stage:${stage.name}`,
+        `阶段「${stage.name}」完成（${step.result.warnings.length} 条提示）。`,
+      )
     }
 
     const finishedAt = this.#now()
     const warnings = stageResults.flatMap((stage) => stage.warnings)
+    log(
+      warnings.length > 0 ? 'warn' : 'info',
+      'run',
+      `逐阶段求解完成：总耗时 ${finishedAt - startedAt} ms；` +
+        `${stageResults.length} 个阶段、${warnings.length} 条提示。`,
+    )
     const run: StagedAnalysisRun = {
       solverId: solver.solverId,
       inputHash,

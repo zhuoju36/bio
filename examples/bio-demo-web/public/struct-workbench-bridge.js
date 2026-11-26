@@ -1320,3 +1320,216 @@ export function createHttpStructWorkbenchSource(options = {}) {
   })
   return withResults
 }
+
+/* ─────────────── 求解流（P93：POST /api/solve/stream，NDJSON） ─────────────── */
+
+/** 求解流端点。与 `/api/solve` 同一请求体，只是响应换成 NDJSON。 */
+export const SOLVE_STREAM_ENDPOINT = '/api/solve/stream'
+
+/**
+ * 判断异常是否来自 `AbortController.abort()`。
+ *
+ * 宿主只在页面卸载时中止请求；**界面里没有取消按钮**（服务端当前无法中断
+ * 求解，给一个点了也不会停的按钮比不给更糟）。即便如此，桥接仍要把 Abort
+ * 与真实失败区分开：页面卸载时没必要再弹"求解失败"。
+ */
+export function isAbortError(error) {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    (error.name === 'AbortError' || error.code === 'ABORT_ERR')
+  )
+}
+
+/** 从一个已结束的 `response` 里读错误正文（读不到就返回空串，不抛）。 */
+async function readErrorText(response) {
+  try {
+    if (typeof response.json === 'function') {
+      const payload = await response.json()
+      if (typeof payload?.error === 'string' && payload.error !== '') return payload.error
+      if (typeof payload?.error?.message === 'string') return payload.error.message
+    }
+  } catch {
+    // 非 JSON 错误体：下面按状态码给兜底文案。
+  }
+  return ''
+}
+
+/**
+ * 消费 NDJSON 求解流：`{type:'log'}` 逐条回调，`{type:'result'}` 作为返回值。
+ *
+ * 输入是 `fetch` 的 `Response`（不直接收 URL），这样测试可以喂一个
+ * `ReadableStream` 而不用启 HTTP。分块边界是**任意**的：一行可能被拆成多个
+ * chunk，也可能一个 chunk 里有多行，这里按 `\n` 缓冲到下一块。
+ *
+ * 失败语义：
+ *  - 流内 `{type:'error'}` → 抛 `Error(message)`，`error.code` 保留（如
+ *    `solve-in-progress`）；
+ *  - 非法 JSON 行 / 结果缺失 / 流提前结束 → 抛可读错误（带"哪一行/为什么"）；
+ *  - `onLog` 抛错**不影响**解析（日志是观测层，不能把一次成功求解变成失败）。
+ *
+ * @param {{ body?: object|null, json?: () => Promise<unknown>, status?: number }} response
+ * @param {{ onLog?: (entry: object) => void, signal?: AbortSignal }} [options]
+ * @returns {Promise<object>} 结果行里的 `result`
+ */
+export async function readSolveStream(response, options = {}) {
+  const onLog = typeof options.onLog === 'function' ? options.onLog : undefined
+  if (response?.body === null || response?.body === undefined) {
+    throw new Error('求解流没有响应体：宿主或浏览器不支持流式读取，请回退到 /api/solve。')
+  }
+  if (typeof response.body.getReader !== 'function') {
+    throw new Error('求解流响应体不是可读流（缺 getReader）：请回退到 /api/solve。')
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let lineNumber = 0
+  let result
+  let sawResult = false
+  let streamError
+
+  const handleLine = (rawLine) => {
+    const line = rawLine.trim()
+    if (line === '') return
+    lineNumber += 1
+    let event
+    try {
+      event = JSON.parse(line)
+    } catch {
+      throw new Error(
+        `求解流第 ${lineNumber} 行不是合法 JSON：${line.slice(0, 120)}` +
+          '（服务端与客户端版本可能不一致）。',
+      )
+    }
+    if (event === null || typeof event !== 'object') {
+      throw new Error(`求解流第 ${lineNumber} 行不是对象：${line.slice(0, 120)}。`)
+    }
+    if (event.type === 'log') {
+      const entry = normalizeSolveLogEntry(event)
+      if (entry !== undefined && onLog !== undefined) {
+        try {
+          onLog(entry)
+        } catch (error) {
+          console.warn('[bio] 求解日志回调失败（不影响求解）', error)
+        }
+      }
+      return
+    }
+    if (event.type === 'result') {
+      if (event.result === null || typeof event.result !== 'object') {
+        throw new Error(`求解流第 ${lineNumber} 行是 result，但缺少 result 对象。`)
+      }
+      result = event.result
+      sawResult = true
+      return
+    }
+    if (event.type === 'error') {
+      const message =
+        typeof event.error?.message === 'string' && event.error.message !== ''
+          ? event.error.message
+          : '求解失败（服务端未给出原因）。'
+      const error = new Error(message)
+      if (typeof event.error?.code === 'string') error.code = event.error.code
+      streamError = error
+      return
+    }
+    throw new Error(
+      `求解流第 ${lineNumber} 行了未知事件类型 ${JSON.stringify(event.type)}：` +
+        '只接受 log / result / error。',
+    )
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let newline = buffer.indexOf('\n')
+    while (newline >= 0) {
+      const line = buffer.slice(0, newline)
+      buffer = buffer.slice(newline + 1)
+      handleLine(line)
+      newline = buffer.indexOf('\n')
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer !== '') handleLine(buffer)
+  if (streamError !== undefined) throw streamError
+  if (!sawResult) {
+    throw new Error(
+      '求解流在返回结果前结束（没有 {type:"result"} 行）：服务端可能中途崩溃或连接被中断。' +
+        '请重试；若反复出现，刷新页面后重试。',
+    )
+  }
+  return result
+}
+
+/**
+ * 归一化一条日志：只保留契约字段，畸形条目也能显示（缺字段用兜底值）。
+ *
+ * 为什么不丢弃畸形条目：日志是诊断信息，宁可显示 "unknown" 也不要让一行
+ * 坏数据导致整个对话框不工作。
+ */
+export function normalizeSolveLogEntry(event) {
+  if (event === null || typeof event !== 'object') return undefined
+  const level = event.level === 'warn' || event.level === 'error' ? event.level : 'info'
+  const at =
+    typeof event.at === 'string' && event.at !== '' ? event.at : new Date().toISOString()
+  const scope = typeof event.scope === 'string' && event.scope !== '' ? event.scope : 'run'
+  const message = typeof event.message === 'string' ? event.message : String(event.message ?? '')
+  return { at, level, scope, message }
+}
+
+/**
+ * `POST /api/solve/stream` 的浏览器侧封装（可注入 `fetch`，便于 Node 测试）。
+ *
+ * @param {{
+ *   fetch?: typeof fetch,
+ *   url?: string,
+ *   body?: object,
+ *   signal?: AbortSignal,
+ *   onLog?: (entry: object) => void,
+ * }} options
+ * @returns {Promise<object>} 与 `/api/solve` 同一份响应体
+ */
+export async function runSolveStream(options = {}) {
+  const fetchImpl =
+    typeof options.fetch === 'function'
+      ? options.fetch
+      : typeof globalThis === 'object' && typeof globalThis.fetch === 'function'
+        ? globalThis.fetch
+        : undefined
+  if (fetchImpl === undefined) {
+    throw new Error('当前环境没有 fetch：无法发起求解流请求。')
+  }
+  let response
+  try {
+    response = await fetchImpl(options.url ?? SOLVE_STREAM_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/x-ndjson, application/json',
+      },
+      body: JSON.stringify(options.body ?? {}),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    })
+  } catch (error) {
+    if (isAbortError(error)) throw error
+    throw new Error(`求解流请求失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+  if (response.ok !== true) {
+    const text = await readErrorText(response)
+    const error = new Error(
+      text !== ''
+        ? text
+        : `求解流失败（HTTP ${response.status ?? '未知'}）：服务端没有返回可读原因。`,
+    )
+    // 404/405 = 这个宿主还没有流式端点：调用方可以据此**明确回退**旧 run，
+    // 而不是把"路由不存在"当成一次求解失败。
+    if (response.status === 404 || response.status === 405) error.code = 'stream-unsupported'
+    throw error
+  }
+  return readSolveStream(response, {
+    ...(options.onLog === undefined ? {} : { onLog: options.onLog }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  })
+}

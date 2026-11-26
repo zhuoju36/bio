@@ -77,6 +77,10 @@ import {
 } from './src/profile-switch.ts'
 import type { ProfileCapabilities, ProfileEnvironment } from './src/profile-switch.ts'
 import { encodeSolveResponse, solveRequest } from './src/solve.ts'
+import {
+  isSolveInProgressError,
+  solveInProgressBody,
+} from './src/solve-in-progress.ts'
 import { buildStateResponse } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
@@ -459,6 +463,43 @@ function respondModelLocked(
     },
   })
   return true
+}
+
+/**
+ * 求解进行中：任何写路由都应**先**回 409，而不是等 `edit()` 抛错再包成 400。
+ *
+ * 前置判定的好处是文案统一、脚本拿到的错误码稳定（`solve-in-progress`）；
+ * 服务端 `edit()` 自己仍会拒绝，所以这里漏判也只会退化成"服务层原文 + 400"，
+ * 不会真的写进去。`host.ctx.structAnalysis.solving` 是只读观测位。
+ *
+ * @returns 是否已经写出拒绝响应（true = 调用方应直接 return）。
+ */
+function respondSolveInProgress(
+  response: import('node:http').ServerResponse,
+  action: string,
+): boolean {
+  if (host.ctx.structAnalysis.solving !== true) return false
+  json(response, 409, solveInProgressBody(action))
+  return true
+}
+
+/**
+ * 求解类错误的状态码映射：并发拒绝 → 409，其余保持调用方给的兜底码
+ * （`/api/solve` 一直是 422）。这样脚本能区分"现在不能算"与"这份文档算不了"。
+ */
+function respondSolveError(
+  response: import('node:http').ServerResponse,
+  error: unknown,
+  fallbackStatus: number,
+  action: string,
+): void {
+  if (isSolveInProgressError(error)) {
+    json(response, 409, solveInProgressBody(action))
+    return
+  }
+  json(response, fallbackStatus, {
+    error: error instanceof Error ? error.message : String(error),
+  })
 }
 
 /**
@@ -958,6 +999,7 @@ async function handleRequest(
         })
         return
       }
+      if (respondSolveInProgress(response, '保存工作区')) return
       const outcome = saveWorkspaceDocument({
         root: workspaceProjects,
         session: documentSession,
@@ -1761,6 +1803,7 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
+      if (respondSolveInProgress(response, '打开新文档')) return
       // 打开会**换掉**工作台里的文档：先留一份旧的，供"替换模型后 Ctrl+Z"恢复
       // （撤销点的判定在 `DocumentSession.recordOpen` 里：切工作区不留撤销点）。
       const previous = readWorkbenchDocument(host.ctx)
@@ -1821,6 +1864,7 @@ async function handleRequest(
         return
       }
       const body = await readBody(request)
+      if (respondSolveInProgress(response, '打开文档')) return
       // 打开会换掉工作台里的文档：与 `/api/struct/open` 一样先留旧文档，
       // 供"替换模型后 Ctrl+Z"恢复（见 `DocumentSession.recordOpen`）。
       const previous = readWorkbenchDocument(host.ctx)
@@ -1995,6 +2039,9 @@ async function handleRequest(
           return
         }
       }
+      if (respondSolveInProgress(response, url.pathname === '/api/struct/undo' ? '撤销' : '重做')) {
+        return
+      }
       const options = { locked: payload['locked'] === true || documentSession.locked }
       const attempt =
         url.pathname === '/api/struct/undo'
@@ -2093,6 +2140,7 @@ async function handleRequest(
         return
       }
       const service = host.ctx.structAnalysis
+      if (respondSolveInProgress(response, '编辑模型')) return
       const previous = readWorkbenchDocument(host.ctx)
       const result =
         url.pathname === '/api/struct/members'
@@ -2144,6 +2192,12 @@ async function handleRequest(
         json(response, 400, {
           error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
         })
+        return
+      }
+
+      // 预览是纯计算，不写文档；只有 generate 会产出要交给 open 的新文档，
+      // 但生成后的 open 在求解期间同样会被拒绝——这里提前说清。
+      if (url.pathname === '/api/struct/generate' && respondSolveInProgress(response, '生成模型')) {
         return
       }
 
@@ -2257,6 +2311,12 @@ async function handleRequest(
         })
         return
       }
+      if (
+        url.pathname !== '/api/struct/case-results' &&
+        respondSolveInProgress(response, '编辑荷载')
+      ) {
+        return
+      }
       // 编辑前快照：历史步记的是"操作前的文档"。读失败（未打开文档）时
       // `previous` 为 undefined，编辑函数随后会给出可操作错误，不压撤销点。
       const previous = readWorkbenchDocument(host.ctx)
@@ -2307,6 +2367,7 @@ async function handleRequest(
         })
         return
       }
+      if (respondSolveInProgress(response, '清空求解结果')) return
       const attempt = clearResultsRequest(host.ctx.structAnalysis)
       if (attempt.ok) json(response, 200, attempt)
       else json(response, 400, { error: attempt.error })
@@ -2356,6 +2417,8 @@ async function handleRequest(
         })
         return
       }
+      // 并发求解：先 409，不让第二次请求走到 `open()`（它会换掉会话归属）。
+      if (respondSolveInProgress(response, '求解')) return
       const body = await readBody(request)
       let payload: {
         workspace?: string
@@ -2404,8 +2467,102 @@ async function handleRequest(
         response.end(encoded.body)
       } catch (error) {
         // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
-        // 用 422 而不是笼统的 500，消息原样透给界面。
-        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
+        // 用 422 而不是笼统的 500，消息原样透给界面；并发求解用 409
+        //（`solve-in-progress`），脚本据此区分"现在不能算"与"这份算不了"。
+        respondSolveError(response, error, 422, '求解')
+      }
+      return
+    }
+
+    // ── 求解**流式**端点（P93）：NDJSON，先日志后结果 ────────────────
+    //
+    // 与 `/api/solve` 共用 `solveRequest` / 会话归属 / 能力守卫 / 求解器选择，
+    // 只是把 `RunOptions.onLog` 的条目逐行写出去，最后再写一行完整结果。
+    //
+    // 为什么是 NDJSON 而不是 SSE：SSE 是**平台事件**通道（`struct/events`），
+    // 本次明确不改它的事件表；求解日志是**一次请求**的过程数据，随请求结束而
+    // 结束，用 HTTP 流最直接，也不需要断线重连语义。
+    //
+    // 失败有两种：能力缺失 / 请求体非法在**写头之前**用 4xx JSON；求解失败
+    //（含并发）写 `{type:'error'}` 后正常结束（HTTP 200 + 流内错误），
+    // 客户端按 `type` 区分，不会把错误行当成结果。
+    if (url.pathname === '/api/solve/stream' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法求解。',
+            field: 'workspace',
+          },
+        })
+        return
+      }
+      // 并发求解：在写流头之前就拒绝，客户端能像 `/api/solve` 一样按 409 处理。
+      if (respondSolveInProgress(response, '求解')) return
+      const body = await readBody(request)
+      let payload: {
+        workspace?: string
+        sections?: Record<string, string>
+        document?: unknown
+        mode?: unknown
+        caseName?: unknown
+      }
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      response.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+        // 反向代理不要缓冲：日志要边算边到（演示页直连也不受影响）。
+        'x-accel-buffering': 'no',
+      })
+      let connected = true
+      response.on('close', () => {
+        connected = false
+      })
+      const writeLine = (line: unknown): void => {
+        if (!connected || response.writableEnded) return
+        response.write(`${JSON.stringify(line)}\n`)
+      }
+      const mode =
+        payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
+      try {
+        const solved = await solveRequest(
+          host.ctx.structAnalysis,
+          {
+            ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
+            ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+            ...(payload.document === undefined ? {} : { document: payload.document }),
+            ...(mode === undefined ? {} : { mode }),
+            ...(typeof payload.caseName === 'string' && payload.caseName !== ''
+              ? { caseName: payload.caseName }
+              : {}),
+          },
+          {
+            session: documentSession,
+            workspaceRoot: workspaceProjects,
+            onLog: (entry) => {
+              writeLine({ type: 'log', ...entry })
+            },
+          },
+        )
+        writeLine({ type: 'result', result: solved })
+      } catch (error) {
+        writeLine({
+          type: 'error',
+          error: {
+            ...(isSolveInProgressError(error) ? { code: 'solve-in-progress' } : {}),
+            message: error instanceof Error ? error.message : String(error),
+          },
+        })
+      } finally {
+        connected = false
+        if (!response.writableEnded) response.end()
       }
       return
     }
@@ -2490,6 +2647,7 @@ async function handleRequest(
         })
         return
       }
+      if (respondSolveInProgress(response, '编辑材料 / 截面定义')) return
       const previous = readWorkbenchDocument(host.ctx)
       const attempt =
         endpoint === '/api/struct/definitions/material'
@@ -2511,60 +2669,6 @@ async function handleRequest(
         recordEditRequest(documentSession, endpoint, payload, previous, imported.ok)
         if (imported.ok) json(response, 200, { kind: imported.kind, id: imported.id })
         else json(response, 400, { error: imported.error })
-      }
-      return
-    }
-
-    if (url.pathname === '/api/solve' && request.method === 'POST') {
-      if (!capabilities.structAnalysis) {
-        json(response, 503, {
-          error:
-            `当前 profile（${profileId}）没有装配结构工作台` +
-            '（bio-plugin-struct-workbench），无法求解。',
-        })
-        return
-      }
-      const body = await readBody(request)
-      let payload: {
-        workspace?: string
-        sections?: Record<string, string>
-        document?: unknown
-        mode?: unknown
-        caseName?: unknown
-      }
-      try {
-        payload = body ? (JSON.parse(body) as typeof payload) : {}
-      } catch {
-        json(response, 400, { error: '请求体不是合法 JSON' })
-        return
-      }
-      try {
-        // 求解链路的唯一入口：**文档** → 工作台（检查 → 派生 → 选求解器 → 求解 → 缓存）。
-        // 这里不再手工拼 IR 交给某个插件，也不缓存"上次算过"——结果是否过期由工作台
-        // 按 inputHash 判定（ADR-0017 §一）。
-        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）。
-        // `mode` **不改变**求解路径：求解永远严格打开。只有显式 `'editable'` 会被
-        // 原样传给 solveRequest，由它忽略并在响应 notes 里说明——静默丢弃会让
-        // 调用方误以为宽打开生效了。未知值直接不传，不猜。
-        const mode =
-          payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
-        const solved = await solveRequest(host.ctx.structAnalysis, {
-          ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
-          ...(payload.sections === undefined ? {} : { sections: payload.sections }),
-          ...(payload.document === undefined ? {} : { document: payload.document }),
-          ...(mode === undefined ? {} : { mode }),
-          ...(typeof payload.caseName === 'string' && payload.caseName !== ''
-            ? { caseName: payload.caseName }
-            : {}),
-        }, { session: documentSession, workspaceRoot: workspaceProjects })
-        // 与上面那条求解路由同口径：大响应 gzip，小响应/不支持 gzip 原样。
-        const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
-        response.writeHead(200, encoded.headers)
-        response.end(encoded.body)
-      } catch (error) {
-        // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
-        // 用 422 而不是笼统的 500，消息原样透给界面。
-        json(response, 422, { error: error instanceof Error ? error.message : String(error) })
       }
       return
     }

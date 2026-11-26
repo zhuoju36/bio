@@ -24,7 +24,11 @@ import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
-import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
+import {
+  STRUCT_EVENT_NAMES,
+  createHttpStructWorkbenchSource,
+  runSolveStream,
+} from './struct-workbench-bridge.js'
 import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
 import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
 
@@ -277,19 +281,84 @@ async function runWorkbenchSolve(source, options = {}) {
 }
 
 /**
- * 把求解桥接挂到工作台数据源上（客户端插件按 `source.run` 找入口）。
+ * 求解流桥接（P93）：`POST /api/solve/stream` → NDJSON。
  *
- * 只在数据源**没有** `run` 时挂：别的宿主/后续桥接版本若已提供，以它为准。
+ * 与 `runWorkbenchSolve` **同一份请求体 / 同一份结果落地**，区别只是日志：
+ * 服务端边算边写 `{type:'log'}`，这里通过 `options.onLog` 逐条交给求解模态。
+ * 失败时抛出的 Error 保留服务端原文；`code='stream-unsupported'` 表示宿主
+ * 还没有这个端点（调用方可以明确回退旧 `run`，而不是把 404 当求解失败）。
+ */
+async function runWorkbenchSolveStream(source, options = {}) {
+  const caseName =
+    options !== null && typeof options === 'object' && typeof options.caseName === 'string'
+      ? options.caseName
+      : undefined
+  const onLog =
+    options !== null && typeof options === 'object' && typeof options.onLog === 'function'
+      ? options.onLog
+      : undefined
+  let payload
+  try {
+    payload = await runSolveStream({
+      url: '/api/solve/stream',
+      body: {
+        ...(currentWorkspace.id === null ? {} : { workspace: currentWorkspace.id }),
+        ...(caseName === undefined || caseName === '' ? {} : { caseName }),
+      },
+      ...(onLog === undefined ? {} : { onLog }),
+      ...(options !== null && typeof options === 'object' && options.signal !== undefined
+        ? { signal: options.signal }
+        : {}),
+    })
+  } catch (error) {
+    if (error instanceof Error) throw error
+    throw new Error(String(error))
+  }
+  if (payload === null || typeof payload !== 'object' || !Array.isArray(payload.cases)) {
+    throw new Error(
+      '求解流结果缺少 cases 数组，视口无法落地结果：服务端与客户端版本可能不一致。',
+    )
+  }
+  // 与旧 `run` 完全同一套落地：视口事件 + 面板重读快照。
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('bio:struct-solved', { detail: payload }))
+  }
+  if (typeof source.reload === 'function') {
+    try {
+      await source.reload()
+    } catch (error) {
+      console.error('[bio] 求解后重读工作台快照失败', error)
+    }
+  }
+  return payload
+}
+
+/**
+ * 把求解桥接挂到工作台数据源上（客户端插件按 `source.run` / `source.runStream` 找入口）。
+ *
+ * 只在数据源**没有**同名方法时挂：别的宿主/后续桥接版本若已提供，以它为准。
  */
 function attachSolveBridge(structWorkbench) {
-  if (typeof structWorkbench.run === 'function') return false
-  Object.defineProperty(structWorkbench, 'run', {
-    enumerable: true,
-    configurable: true,
-    writable: false,
-    value: (options) => runWorkbenchSolve(structWorkbench, options),
-  })
-  return true
+  let attached = false
+  if (typeof structWorkbench.run !== 'function') {
+    Object.defineProperty(structWorkbench, 'run', {
+      enumerable: true,
+      configurable: true,
+      writable: false,
+      value: (options) => runWorkbenchSolve(structWorkbench, options),
+    })
+    attached = true
+  }
+  if (typeof structWorkbench.runStream !== 'function') {
+    Object.defineProperty(structWorkbench, 'runStream', {
+      enumerable: true,
+      configurable: true,
+      writable: false,
+      value: (options) => runWorkbenchSolveStream(structWorkbench, options),
+    })
+    attached = true
+  }
+  return attached
 }
 
 /**

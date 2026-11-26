@@ -90,18 +90,31 @@ export function isModelEditAction(action) {
 /**
  * 当前是否能执行某个改文档动作。
  *
- * `context` 只读 `locked`（工作台 store 快照或 store 本身都行）。缺字段 / 非
- * 布尔 / `null` 一律按**未锁定**——锁定是显式会话态，不会因为读不到状态而
- * 把整个界面变成只读。**未知动作**一律 false：入口拼错时宁可拦住并报出来，
- * 也不要静默放行一个没有文案的写操作。
+ * `context` 只读 `locked` 与求解状态（工作台 store 快照或 store 本身都行）。
+ * 缺字段 / 非布尔 / `null` 一律按**未锁定、未求解**——锁定是显式会话态，
+ * 求解由 `analysisStatus.phase === 'solving'` 表达；读不到就按旧行为放行。
+ * **未知动作**一律 false：入口拼错时宁可拦住并报出来，也不要静默放行一个
+ * 没有文案的写操作。
  *
- * @param {{locked?: unknown}|null|undefined} context
+ * P93：求解期间文档必须保持不变（服务端 `edit()` 本来就会拒绝），客户端在
+ * 所有写入口先给一句可读原因，而不是等服务端 409。
+ *
+ * @param {{locked?: unknown, solving?: unknown, analysisStatus?: {phase?: unknown}}|null|undefined} context
  * @param {string} action
  * @returns {boolean}
  */
 export function canEditModel(context, action) {
   if (!isModelEditAction(action)) return false
+  if (context?.solving === true || context?.analysisStatus?.phase === 'solving') return false
   return context?.locked !== true
+}
+
+/** 求解中拦写的可操作文案（与关闭被拦同一口径：等它结束，不承诺取消）。 */
+export function blockedSolvingNotice(action) {
+  const key = isModelEditAction(action)
+    ? ACTION_LABEL_KEYS[action]
+    : 'workbench.lock.action.edit'
+  return t('workbench.lock.blocked-solving', { action: t(key) })
 }
 
 /**
@@ -129,7 +142,8 @@ export function blockedNotice(action) {
  */
 export function guardModelEdit(context, action, notify) {
   if (canEditModel(context, action)) return true
-  const message = blockedNotice(action)
+  const solving = context?.solving === true || context?.analysisStatus?.phase === 'solving'
+  const message = solving ? blockedSolvingNotice(action) : blockedNotice(action)
   try {
     if (typeof notify === 'function') notify(message, 'info')
   } catch {
@@ -172,11 +186,14 @@ function actionOfWrite(method, firstArgument) {
 }
 
 /** 与对话框/删除一致的结果形状：调用方本来就会显示 `error.message`。 */
-function blockedResult(action) {
+function blockedResult(action, solving = false) {
   return {
     ok: false,
     issues: [],
-    error: { code: 'model-locked', message: blockedNotice(action) },
+    error: {
+      code: solving ? 'solve-in-progress' : 'model-locked',
+      message: solving ? blockedSolvingNotice(action) : blockedNotice(action),
+    },
   }
 }
 
@@ -219,6 +236,7 @@ export function withModelLock(source, options = {}) {
   // 当前没有这种数据源，不为想象中的形态增加复杂度）。
   if (typeof source !== 'object') return source
   const isLocked = typeof options.isLocked === 'function' ? options.isLocked : () => false
+  const isSolving = typeof options.isSolving === 'function' ? options.isSolving : () => false
   /** 同一个方法只建一个守卫（保持引用稳定，重复读取不产生新函数）。 */
   const guards = new Map()
 
@@ -227,8 +245,9 @@ export function withModelLock(source, options = {}) {
     if (cached !== undefined) return cached
     const guard = async (...args) => {
       const action = actionOfWrite(method, args[0])
-      if (!canEditModel({ locked: isLocked() === true }, action)) {
-        return blockedResult(action)
+      const solving = isSolving() === true
+      if (!canEditModel({ locked: isLocked() === true, solving }, action)) {
+        return blockedResult(action, solving)
       }
       // 现取方法：数据源可能被重连替换，缓存旧函数会把写入发到旧实例上。
       const current = source[method]
@@ -255,7 +274,7 @@ export function withModelLock(source, options = {}) {
         get() {
           const value = source[key]
           if (typeof value !== 'function') return value
-          return isLocked() === true ? guardFor(key) : value
+          return isLocked() === true || isSolving() === true ? guardFor(key) : value
         },
         set(value) {
           // 与 Proxy 默认 set 转发一致：写回原对象（原属性只读时同样会失败）。

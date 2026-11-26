@@ -1708,6 +1708,16 @@ export function createWorkbenchStore(options = {}) {
     get analysisBlocked() {
       return state.analysisBlocked
     },
+    /**
+     * 是否正在求解（`analysisStatus.phase === 'solving'` 的直读出口）。
+     *
+     * 给写入口的守卫用（`canEditModel` / 命令层）：服务端求解期间会拒绝
+     * `edit()`，客户端在同一时刻也不该发出写请求。**不是**持久锁：求解结束
+     * 由 `completeSolve` / `failSolve` 写回，页面刷新后由快照重新校准。
+     */
+    get solving() {
+      return state.analysisStatus?.phase === 'solving'
+    },
     get groupMembersResolver() {
       return groupMembersResolver
     },

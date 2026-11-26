@@ -27,7 +27,9 @@ import {
   revealBalanceSection,
 } from '../analysis-commands.js'
 import { translate } from '../i18n.js'
+import { resetSolveDialogForTests } from '../solve-dialog.js'
 import { inactiveMemberIds, readStages } from '../stages.js'
+import { createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -676,4 +678,49 @@ test('运行选中工况命令：选中值来自 store.caseSelection，没选中
   assert.match(command.disabledReason(), /工况树/)
   store.state.caseSelection = '恒载'
   assert.equal(command.enabled(), true)
+})
+
+
+test('胶囊重开：求解完成后点「求解状态」先重开本次日志，而不是直接跳结果', async () => {
+  resetSolveDialogForTests()
+  const { api } = createApi()
+  let openings = 0
+  const handles = []
+  api.openDialog = (options) => {
+    openings += 1
+    const doc = createStubDocument()
+    const root = doc.createElement('div')
+    root.querySelector = () => null
+    const body = doc.createElement('div')
+    const footer = doc.createElement('div')
+    const handle = {
+      root,
+      body,
+      footer,
+      close() {
+        if (typeof options.onBeforeClose === 'function' && options.onBeforeClose() === false) {
+          return false
+        }
+        options.onClose?.()
+        return true
+      },
+    }
+    handles.push(handle)
+    return handle
+  }
+  const source = {
+    run() {
+      return { elapsedMs: 12, inputHash: 'h', solverId: 'fake' }
+    },
+  }
+  const store = createStore()
+  const controller = createAnalysisCommands({ api, source, store })
+  assert.equal(await controller.solve(), true)
+  assert.equal(openings, 1)
+  assert.equal(store.state.analysisStatus.phase, 'done')
+
+  // 关闭窗口后缓存仍在：胶囊点击重开模态（而不是直接打开结果面板）。
+  handles[0].close()
+  assert.equal(controller.activateStatus(), true)
+  assert.equal(openings, 2)
 })
