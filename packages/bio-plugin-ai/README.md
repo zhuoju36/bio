@@ -34,6 +34,40 @@ tools.call(name, args)   ← window.__draftTools（由另一个插件提供）
 - **工具失败不中断循环。** 模型看到 `{ ok: false, error, issues }` 才能自我修正。
 - **有上限**（缺省 8 次）。没有上限的循环会烧额度，也会让"它到底在干什么"变得不可解释。
 
+## 模型侧工具名（点号 → 下划线）
+
+供应商把 function 名当标识符校验：`^[a-zA-Z0-9_-]+$`，长度通常 ≤ 64。
+工具真实名是 `struct.get_document` 这种规范名，界面 / 工具表 / 服务端必须
+保持它；所以**只在发给模型这一侧**规范化，模型返回 `tool_calls` 后再映射回
+真实名。否则 DeepSeek / Kimi 会直接 400：
+
+```
+Invalid 'tools[0].function.name': string does not match pattern.
+Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
+```
+
+| 真实名 | 模型侧名 |
+|---|---|
+| `struct.get_document` | `struct_get_document` |
+| `cad.create_line` | `cad_create_line` |
+| 本来合法的 `foo_bar` | 原样（先占位，不因撞名被迫改名） |
+
+规则（`toModelToolName` / `buildToolNameMap` / `resolveModelToolName`）：
+
+- 每个非法字符换一个 `_`（`struct.get_document` → `struct_get_document`，
+  `a..b` → `a__b`）；空名兜底 `tool`；
+- 超过 64 位：保留 55 位前缀 + `_` + 8 位 FNV-1a 短 hash，避免长名字截断撞名；
+- 撞名追加 `_2` / `_3`；同一会话按工具声明顺序生成，稳定可复现；
+- 真实名合法（且 ≤64）时**先原样占位**，不让另一个名字的规范化结果抢走它；
+- schema 的描述末尾保留 `（canonical: struct.get_document）`，参数 schema 不变；
+- 模型返回名先当**真实名**认（兼容旧对话 / 直接回带点名的供应商），再查映射；
+- 未知 / 非法名回一条可读 tool error（列出可用模型名），不中断循环；
+- 浏览器 console 里 `[bio-ai] 工具函数名映射（模型名 → 真实名）` 记录整张表；
+- 界面（AI 面板工具清单 / 工具行 / 提案 / 证据）始终显示真实名。
+
+真机证据见 [`docs/ui-mockups/real/p96-toolnames.md`](../../docs/ui-mockups/real/p96-toolnames.md)
+（本地假模型严格按供应商规则校验，带点即 400）。
+
 ## 什么时候会问用户
 
 只有**不可恢复**的操作会问——判据是"用户能不能把数据拿回来"，不是"听起来危不危险"：
@@ -109,10 +143,12 @@ export MOONSHOT_API_KEY="sk-..."          # 也接受 KIMI_API_KEY
 ## 测试
 
 ```
-node --test packages/bio-plugin-ai/test/*.test.js       # 17 个：工具调用循环
+node --test packages/bio-plugin-ai/test/*.test.js       # 29 个：工具调用循环 + 模型侧工具名
 node --test packages/bio-plugin-ai/src/*.test.ts        # 17 个：返回体归一化 + 服务商解析
 node --test packages/bio-plugin-ai/client/test/*.test.js # 10 个：面板 DOM 与状态栏
 ```
 
 循环用假模型 + 假工具跑，不需要网络也不需要浏览器；归一化用假 `fetch` 跑，
 钉住的是"content 为 null 但有 tool_calls""choices 为空""错误体是纯文本"这类形状问题。
+工具名规范化另有真机验收：`node docs/ui-mockups/real/p96-acceptance.mjs`
+（本地假模型对 `tools[].function.name` 做供应商同款校验，带点即 400）。

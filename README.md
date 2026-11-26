@@ -56,6 +56,7 @@
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P96](docs/ui-mockups/real/p96-toolnames.md) | 模型侧工具函数名规范化：点号→下划线、64 位截断+短 hash、撞名 `_2`；模型返回后映射回真实名；带点名导致 DeepSeek/Kimi 400 的真实修复 | 42/42（`p96-acceptance.mjs`，端口 5178/5177） |
 | [P94](docs/ui-mockups/real/p94-ai-feedback.md) | AI 助手发送后的可见反馈：发送即展开、工具行标签、完成标记、错误原文、折叠条 spinner/未读点、未配置「去设置」 | 38/38（`p94-acceptance.mjs`，端口 5150/5149） |
 | [P89](docs/ui-mockups/real/p89-tools.md) | 结构编辑类 AI 工具：构件 / 荷载可逆编辑、`struct.undo/redo` 与应用内 Ctrl+Z 共用同一份历史、服务端锁、网关 `reversible + confirmed` | 57/57（`p89-acceptance.mjs`，端口 5155） |
 

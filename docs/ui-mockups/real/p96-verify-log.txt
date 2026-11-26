@@ -1,0 +1,101 @@
+假模型监听 http://127.0.0.1:5177（严格校验 function 名）
+PASS 修复前形状：带点工具名被供应商 400 拒绝：HTTP 400
+PASS 400 原文与线上一致（Invalid tools[0].function.name pattern）：Invalid 'tools[0].function.name': string does not match pattern. Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.
+PASS 同一请求改用下划线名即通过供应商校验：HTTP 200
+PASS 客户端工具带点名同样会被 400（cad.create_line）：HTTP 400
+启动演示服务（P96 struct）：端口 5178，数据 /tmp/p96-data，工作区 /tmp/p96-workspace
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5178
+SERVER profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+PASS AI 设置热更新成功（指向假模型）：HTTP 200
+PASS AI 使用假模型：fake-model
+PASS 服务端 /api/tools 仍用 16 个真实带点名（不受影响）：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged, struct.get_member, struct.list_loads, struct.update_member, struct.update_members, struct.delete_members, struct.add_member, struct.add_load, struct.remove_load, struct.undo, struct.redo
+PASS struct profile：AI 面板 16 个服务端工具（P92 后不含 CAD）：16 个
+PASS 面板工具清单显示真实带点名 struct.get_document：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged
+发送「读取当前结构文档」，等待 struct.get_document
+PASS 只读工具行标签可见：struct.get_document
+→ 已读取当前结构文档摘要（构件清单 / 工况 / 组合）
+只读，未修改模型
+PASS 助手文本显示「4 个构件」：struct_get_document → 已读取「门式刚架」：4 个构件，2 个荷载样式。
+截图 p96-01-tool-call-ok.png
+PASS 收到带 tools 的模型请求：5 次
+PASS struct profile 请求包含 16 个 function 名：2 次
+PASS 模型侧 tools[].function.name 全部匹配 ^[a-zA-Z0-9_-]+$
+PASS 模型侧 function 名全部 ≤ 64
+PASS sanitized 名包含 struct_get_document / struct_update_member：struct_get_document, struct_run, struct_check, struct_query_result, struct_capacity, struct_run_staged, struct_get_member, struct_list_loads
+PASS struct profile 发给模型的 16 个名字里没有任何点号
+PASS struct_get_document 的描述保留 canonical 真实名：读当前结构文档的摘要：名称/版本/单位、构件数量按种类、分页构件清单（id/kind/name/section/material/points）、荷载样式、工况与组合清单。**定位构件 id、确认工况名之前先调它**，不要编 id。只读，不
+发送「把 B1 的截面改成 6 号」，等待 struct.update_member
+PASS 变更工具 struct.update_member 弹出可应用的提案卡：待确认变更
+1 项
+字段
+（这次调用没有参数）
+影响
+inputHash 变化 · 现有结果将标记过期
+应用（Enter）
+取消（Esc）
+查看证据
+PASS 提案卡可用：待确认变更
+1 项
+字段
+（这次调用没有参数）
+影响
+inputHash 变化 · 现有结果将标记过期
+应用（Enter）
+取消（Esc）
+查看证据
+PASS 提案证据里 tool 是真实名 struct.update_member：{
+  "tool": "struct.update_member",
+  "arguments": {
+    "id": 2,
+    "member": {
+      "sectionId": 6
+    }
+  }
+}
+截图 p96-02-proposal-real-name.png
+应用提案 struct.update_member
+PASS 提案应用后工具行显示真实名：struct.update_member
+→ 构件 #2 已更新（字段：sectionId，4 个构件；已修改构件 #2；已记 1 步历史（可撤销：修改构件 B1（#2）的截面 / 材料））
+ok
+PASS B1 截面真的被改成 #6（模型侧名字没有丢失映射）：6
+发送「调用一个不存在的工具」，等待 struct_bogus_tool
+PASS 未知工具行显示可读错误「未知工具」：struct_bogus_tool
+→ 未知工具「struct_bogus_tool」。可用工具（模型名）：struct_get_document、struct_run、struct_check、struct_query_result、struct_capacity、struct_run_staged、struct_g
+PASS 错误里列出可用模型名，便于自我修正：struct_bogus_tool
+→ 未知工具「struct_bogus_tool」。可用工具（模型名）：struct_get_document、struct_run、struct_check、struct_query_result、struct_capacity、struct_run_staged、struct_g
+PASS 未知工具不中断循环：模型看到错误后继续回话
+截图 p96-03-unknown-tool-error.png
+PASS console.debug 记录 sanitized → real 映射：[bio-ai] 工具函数名映射（模型名 → 真实名） {struct_get_document: struct.get_document, struct_run: struct.run, struct_check: struct.check, struct_query_result: struct.query_res
+PASS 映射日志包含 struct_get_document → struct.get_document：[bio-ai] 工具函数名映射（模型名 → 真实名） {struct_get_document: struct.get_document, struct_run: struct.run, struct_check: struct.check, struct_query_result: struct.query_result, struct_capacity: struct.capacity}
+SERVER [bio-demo] profile 切换：struct → cad-only（142 ms）
+PASS 切换到 cad-only profile：HTTP 200
+PASS cad-only 下重新指向假模型：HTTP 200
+PASS cad-only：AI 面板 15 个客户端 CAD 工具：15 个
+PASS cad-only 面板显示真实带点名（cad.get_state / cad.create_line）：cad.get_state, cad.query_entities, cad.select, cad.move
+发送「读取图纸状态」，等待 cad.get_state
+PASS CAD 工具行显示真实名 cad.get_state：cad.get_state
+→ 63 个图元，选中 0 个，当前工具 select，版本 v1
+只读，未修改模型
+PASS CAD 只读调用完成，助手继续回话
+截图 p96-04-cad-client-name.png
+PASS cad-only 请求包含 15 个 function 名：2 次
+PASS cad-only 模型侧 function 名全部匹配 pattern：cad_get_state, cad_query_entities, cad_select, cad_move, cad_copy, cad_rotate, cad_scale, cad_mirror, cad_delete, cad_array_rect, cad_array_polar, cad_create_line, cad_undo, cad_redo, cad_fit_view
+PASS CAD sanitized 名包含 cad_get_state / cad_create_line：cad_get_state, cad_query_entities, cad_select, cad_move, cad_copy, cad_rotate
+PASS cad-only 名字里没有任何点号
+PASS cad_get_state 的描述保留 canonical 真实名：看用户眼前这张图：当前工具、选中的图元 id、图元总数、图层与隐藏状态、正交/捕捉/网格开关。**改图前先调它**——之后省略 ids 的工具都作用在"选中"上。只读，不改图。
+（canonical: cad.get_state）
+PASS 映射日志也包含 cad_get_state → cad.get_state：[bio-ai] 工具函数名映射（模型名 → 真实名） {cad_get_state: cad.get_state, cad_query_entities: cad.query_entities, cad_select: cad.select, cad_move: cad.move, cad_copy: cad.copy}
+PASS 控制台 0 error（故意的 400/既有 503 除外）
+PASS 页面无意外 4xx/5xx（400/503 为预期）
+证据写入 /home/zhuoju36/software-automation/bio-wt/ai-toolnames/docs/ui-mockups/real/p96-tools-evidence.json
+struct profile 模型侧 tools（16）：struct_get_document, struct_run, struct_check, struct_query_result, struct_capacity, struct_run_staged, struct_get_member, struct_list_loads, struct_update_member, struct_update_members, struct_delete_members, struct_add_member, struct_add_load, struct_remove_load, struct_undo, struct_redo
+cad-only profile 模型侧 tools（15）：cad_get_state, cad_query_entities, cad_select, cad_move, cad_copy, cad_rotate, cad_scale, cad_mirror, cad_delete, cad_array_rect, cad_array_polar, cad_create_line, cad_undo, cad_redo, cad_fit_view
+
+结果：42 / 42 PASS
+演示服务 stdout/stderr 摘要：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p96-workspace；配置 /tmp/p96-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5178
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 102 ms（cpu 52 ms）
+[bio-demo] profile 切换：struct → cad-only（142 ms）
