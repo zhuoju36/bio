@@ -359,37 +359,89 @@ function registerGenerateCommand(api, source, disposers) {
   }
 }
 
-/** 24×24 荷载图标（三条命令各一个，形状不同，不只靠文字区分）。 */
+/** 24×24 荷载图标（五条命令各一个，形状不同，不只靠文字区分）。 */
 const loadApplyIcon = (body) =>
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   `${body}</svg>`
 
-/** 三条独立施加入口：类型写死在命令上，打开对话框时锁定，不给用户换错的机会。 */
+/**
+ * 五条独立施加入口：类型写死在命令上，打开对话框时锁定，不给用户换错的机会。
+ *
+ * ## 三个组（荷载页）
+ *
+ * | group | 组名 | 按钮 |
+ * |---|---|---|
+ * | `nodal` | 节点荷载 | 节点荷载（大） |
+ * | `frame` | 框架荷载 | 框架荷载（大）、温度荷载（小）、应变荷载（小） |
+ * | `surface` | 面荷载 | 面荷载（大） |
+ *
+ * 框架组里温度 / 应变用**小按钮**：它们与框架荷载共用同一个目标构件，
+ * 但物理量不同（K / 无量纲）。大按钮强调"主荷载"，小按钮仍各自独立、可点、
+ * 不藏在"框架荷载"的下拉里——类型由命令锁定，避免用户在对话框里换错。
+ *
+ * 删除荷载（`load-commands.js` 的 `struct.load.remove`）放在独立的「卸载」组：
+ * 它作用于**任意类型**的已选荷载，归进三组任何一组都会暗示"只删这一种"。
+ */
 export const APPLY_LOAD_ENTRIES = [
   {
     type: 'nodal',
+    group: 'nodal',
+    groupLabelKey: 'workbench.group.nodal',
     id: 'struct.load.apply.nodal',
     titleKey: 'workbench.load.apply.nodal',
-    // 20/21/22 连排；删除荷载（load-commands.js）退到 23，仍在同一组。
     order: 20,
+    size: 'large',
     icon: loadApplyIcon('<path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><circle cx="12" cy="19" r="2"/>'),
   },
   {
     type: 'line',
+    group: 'frame',
+    groupLabelKey: 'workbench.group.frame',
     id: 'struct.load.apply.frame',
     titleKey: 'workbench.load.apply.frame',
-    order: 21,
+    order: 20,
+    size: 'large',
     icon: loadApplyIcon(
       '<path d="M3 5h18"/><path d="M6 9v7M11 9v7M16 9v7M21 9v7"/>' +
         '<path d="M4 21h18"/>',
     ),
   },
   {
+    type: 'temperature',
+    group: 'frame',
+    groupLabelKey: 'workbench.group.frame',
+    id: 'struct.load.apply.temperature',
+    titleKey: 'workbench.load.apply.temperature',
+    order: 21,
+    size: 'small',
+    // 温度：杆件 + 上下两条不同温度的波纹线（与框架均布箭头明显不同）。
+    icon: loadApplyIcon(
+      '<path d="M4 8h13M4 16h13"/><path d="M17 8c2 0 3 1 3 2s-1 2-3 2"/>' +
+        '<path d="M20 12v5"/><circle cx="20" cy="19" r="1.5"/>',
+    ),
+  },
+  {
+    type: 'strain',
+    group: 'frame',
+    groupLabelKey: 'workbench.group.frame',
+    id: 'struct.load.apply.strain',
+    titleKey: 'workbench.load.apply.strain',
+    order: 22,
+    size: 'small',
+    // 应变：杆件两端箭头朝内（预压）/ 中间标注 ε，与温度区分。
+    icon: loadApplyIcon(
+      '<path d="M4 12h16"/><path d="M8 8l-4 4 4 4M16 8l4 4-4 4"/><path d="M12 7v10"/>',
+    ),
+  },
+  {
     type: 'surface',
+    group: 'surface',
+    groupLabelKey: 'workbench.group.surface',
     id: 'struct.load.apply.surface',
     titleKey: 'workbench.load.apply.surface',
-    order: 22,
+    order: 20,
+    size: 'large',
     icon: loadApplyIcon(
       '<path d="M3 4h18v16H3z"/><path d="M8 8v8M12 8v8M16 8v8"/>',
     ),
@@ -397,7 +449,7 @@ export const APPLY_LOAD_ENTRIES = [
 ]
 
 /**
- * 造三条「施加荷载」命令（节点荷载 / 框架荷载 / 面荷载）。
+ * 造五条「施加荷载」命令（节点 / 框架 / 温度 / 应变 / 面）。
  *
  * 拆成导出工厂是为了能在客户端测试里**直接验证 run() 的契约**：
  * 打开对话框时传了哪个 `initialType` / `lockType`、目标是否来自 store 选中、
@@ -430,10 +482,10 @@ export function createApplyLoadCommands({
     id: entry.id,
     title: () => t(entry.titleKey),
     tab: 'load',
-    group: 'apply',
-    groupLabel: () => t('workbench.group.apply'),
+    group: entry.group,
+    groupLabel: () => t(entry.groupLabelKey),
     order: entry.order,
-    size: 'large',
+    size: entry.size,
     icon: entry.icon,
     enabled: () => canApply,
     disabledReason: () => missingReason,
@@ -468,12 +520,12 @@ export function createApplyLoadCommands({
 }
 
 /**
- * 注册三条「施加荷载」命令（荷载页同一组、三个大按钮）。
+ * 注册五条「施加荷载」命令（荷载页三个组：节点 / 框架 / 面）。
  *
  * 骨架占位 `struct.load.apply` 已从 `ribbon-skeleton.js` 删除；若合并到仍有
  * 占位的主分支，`registerRibbonCommands` 会显式报告重复 id，其余命令照常装配。
  *
- * 数据源没有 `saveLoad` / `savePattern` 时三条都禁用并给可操作原因：点开一个
+ * 数据源没有 `saveLoad` / `savePattern` 时五条都禁用并给可操作原因：点开一个
  * 永远保存失败的窗口，比按钮灰着更糟。
  */
 function registerApplyLoadCommands(api, source, disposers) {

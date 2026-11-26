@@ -471,6 +471,27 @@ export interface FemrsModel {
   setElementTemperature(id: number, dtUniform: number, dtGradient: number, alpha: number): void
 
   /**
+   * 设置单元的**均匀初始（无应力）应变** `eps0`（无量纲，等效预应力）。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `set_element_initial_strain` 与
+   * 内核 `frame3d.rs` 模块文档"初始应变（预应力）"为准：
+   *
+   *  - 与温度均匀分量**数学等价**（`ε0 ↔ α·Δt`），但不经过线膨胀系数：
+   *    量纲是无量纲应变，`α` 可以保持 0；两者可**共存**（一致节点荷载相加）；
+   *  - 符号：`eps0 < 0` = **预张**（无应力长度更短，受约束时轴力 `N > 0`）；
+   *    `eps0 > 0` = 预压；两端固定、`u = 0` 时 `N = −E·A·ε0`；
+   *  - 只支持**沿杆长常数**；沿截面高度的梯度是曲率，走 `setElementTemperature`
+   *    的 `dtGradient`，不是初应变；
+   *  - 内核按单元类型分派：`Frame2D` / `Frame3D` / `Truss` / `Cable` 支持；
+   *    共旋 / 集中塑性铰 / 壳 / Link / 实体走 trait 默认实现、报 `NOT_IMPLEMENTED`；
+   *  - 重复调用**覆盖**此前的初应变——同一单元只能施加一次。
+   *
+   * 错误：单元不存在 → `UNKNOWN_ELEMENT`；参数非有限 → `INVALID_MODEL`；
+   * 单元类型不支持 → `NOT_IMPLEMENTED`。
+   */
+  setElementInitialStrain(id: number, eps0: number): void
+
+  /**
    * 设置 `addFrame3D` 单元的**截面高度** `h`（米），用于温度梯度换算
    * `κ0 = −α·ΔTg/h`。
    *

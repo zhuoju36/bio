@@ -64,6 +64,7 @@ import type {
   DocumentLoadCombination,
   DocumentLink,
   DocumentTimeSeriesLoad,
+  ElementInitialStrain,
   ElementLoad,
   ElementReleases,
   ElementTemperature,
@@ -78,6 +79,7 @@ import type {
   MemberEnd,
   NodalLoad,
   NotImplementedPatternKind,
+  StrainLoad,
   Point3,
   ReleaseDof,
   SurfaceBehavior,
@@ -4061,6 +4063,104 @@ function appendTemperatureLoad(
   }
 }
 
+/**
+ * 应变荷载 → IR 的 {@link ElementInitialStrain}（按样式系数缩放 ε0）。
+ *
+ * ## 为什么单独一条路
+ *
+ * 初始应变不是外力：自由杆只伸长、不产生内力；折成结点力需要先算固端力，
+ * 等于在派生层重做内核的初应变本构。IR 保留 `eps0`，由内核
+ * `setElementInitialStrain` 按约束应变求解。
+ *
+ * ## 规则（全部显式失败，不静默降级）
+ *
+ *  - 只有派生为线性 `frame3d` 的梁 / 柱能承受初应变；共旋梁柱 / 集中塑性铰 /
+ *    壳 / Link / 桁架都没有入口（内核 `NOT_IMPLEMENTED`）；
+ *  - `eps0` 必须是有限数且非零；乘以样式系数后仍须有限；
+ *  - 同一工况同一单元只能有一条（内核 `setElementInitialStrain` 是**覆盖**语义），
+ *    重复显式失败并要求合并（ε0 相加）。
+ *
+ * ## 与温度互不覆盖
+ *
+ * 温度写 `temperatureLoads`、应变写 `initialStrainLoads`；两个 Map 独立，
+ * 同一单元可以同时有温度与初应变（内核把两者的一致节点荷载相加，
+ * `ε_eff = α·Δt + ε0`）。
+ */
+function appendStrainLoad(
+  load: StrainLoad,
+  loadCaseName: string,
+  patternName: string,
+  factor: number,
+  members: ReadonlyMap<number, StructMember>,
+  memberToElements: ReadonlyMap<number, readonly number[]>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  initialStrains: Map<number, ElementInitialStrain>,
+  initialStrainOwners: Map<number, string>,
+): void {
+  const label =
+    `荷载工况 ${loadCaseName} 在构件 ${describeValue(load.member)} 上的应变荷载` +
+    `（样式 ${patternName}，系数 ${formatNumber(factor)}）`
+  const member = requireMember(members, load.member, label)
+  const elementIds = memberToElements.get(member.id)
+  if (elementIds === undefined || elementIds.length === 0) {
+    throw new Error(
+      `strain-member-not-derived: ${label}：构件 ${member.id}（${member.kind}）没有派生单元。` +
+        '初始应变只能作用于参与刚度的梁 / 柱（线性 frame3d）；' +
+        '`behavior: load-only` 的虚面不派生单元，面构件也没有初应变状态量。' +
+        '请把应变荷载施加到真正的梁 / 柱上。',
+    )
+  }
+
+  const rawEps0: unknown = load.eps0
+  if (typeof rawEps0 !== 'number' || !Number.isFinite(rawEps0)) {
+    throw new Error(
+      `strain-eps0-invalid: ${label} 的 eps0=${describeValue(rawEps0)} 必须是有限数值（无量纲）。`,
+    )
+  }
+  if (rawEps0 === 0) {
+    throw new Error(
+      `strain-empty: ${label} 的 eps0 是 0；它不产生任何约束应变，` +
+        '却会以"施加了初始应变"的身份进入模型。请给出非零值或删除该条荷载。',
+    )
+  }
+  const eps0 = rawEps0 * factor
+  if (!Number.isFinite(eps0)) {
+    throw new Error(
+      `load-factor-overflow: ${label} 的应变乘以样式系数后不是有限数值` +
+        `（ε0=${formatNumber(rawEps0)}、系数=${formatNumber(factor)}）；请缩小应变或系数。`,
+    )
+  }
+
+  for (const elementId of elementIds) {
+    const element = elementById.get(elementId)
+    if (element === undefined) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id} 映射到单元 ${elementId}，但该单元不在派生结果中；` +
+          '请报告这个缺陷。',
+      )
+    }
+    if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
+      throw new Error(
+        `strain-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
+          '内核只对线性 frame3d（以及 frame2d / truss / cable）实现 setElementInitialStrain；' +
+          '共旋梁柱 / 集中塑性铰 / 壳 / Link / 共旋桁架都没有初应变状态量。' +
+          '请改用 linear 分析（梁柱派生线性 frame3d），或从该工况删除应变荷载。' +
+          '不会静默按"没有应变"算——那会让"加了应变"与"没加"结果完全一样。',
+      )
+    }
+    const owner = initialStrainOwners.get(elementId)
+    if (owner !== undefined) {
+      throw new Error(
+        `strain-load-duplicate: ${label} 与样式 ${owner} 都作用于单元 ${elementId}；` +
+          '内核 setElementInitialStrain 是**覆盖**语义，后一条会静默覆盖前一条。' +
+          '请把同一单元的初始应变合并成一条（ε0 相加），或删除多余的声明。',
+      )
+    }
+    initialStrains.set(elementId, { element: elementId, eps0 })
+    initialStrainOwners.set(elementId, patternName)
+  }
+}
+
 /* ─────────────── load-only 虚面：面荷载 → 周边梁线荷载 ─────────────── */
 
 /**
@@ -5136,6 +5236,10 @@ function deriveLoadCases(
     const temperatures = new Map<number, ElementTemperature>()
     /** 单元 id → 已经施加温度荷载的样式名（重复时点名两个贡献者）。 */
     const temperatureOwners = new Map<number, string>()
+    /** 单元 id → 本工况的**唯一**初始应变荷载（内核 setElementInitialStrain 覆盖）。 */
+    const initialStrains = new Map<number, ElementInitialStrain>()
+    /** 单元 id → 已经施加初始应变的样式名（重复时点名两个贡献者）。 */
+    const initialStrainOwners = new Map<number, string>()
     // 壳单元 id → 本工况累计的面荷载三分量（局部系，N/m²）。内核的 `pressure`
     // 与 `setShellMembraneLoad` 都是单元属性（一个单元各一个值/一组值），所以先按
     // 单元逐分量累加，循环结束后再一次性写进 elementLoads。
@@ -5304,11 +5408,24 @@ function deriveLoadCases(
               temperatureOwners,
             )
             break
+          case 'strain':
+            appendStrainLoad(
+              load,
+              name,
+              pattern.name,
+              factor,
+              members,
+              memberToElements,
+              elementById,
+              initialStrains,
+              initialStrainOwners,
+            )
+            break
           default:
             // 静态联合已经被上面的分支穷尽；这里处理的是运行时来自新版本的未知 kind。
             throw new Error(
               `document-malformed: 荷载样式 ${pattern.name} 的荷载种类 ${describeValue(rawKind)} 不被派生识别；` +
-                '可用值：nodal / line / surface / temperature。请升级程序或修正数据。',
+                '可用值：nodal / line / surface / temperature / strain。请升级程序或修正数据。',
             )
         }
       }
@@ -5377,6 +5494,8 @@ function deriveLoadCases(
       // 空 Map 时不写这个键：IR 的"没有温度荷载"就是缺省，
       // 造一个 [] 出来只会让没有温度的模型也改 inputHash。
       ...(temperatures.size === 0 ? {} : { temperatureLoads: [...temperatures.values()] }),
+      // 初始应变与温度并列：两者都是约束应变、互不覆盖（内核一致节点荷载相加）。
+      ...(initialStrains.size === 0 ? {} : { initialStrainLoads: [...initialStrains.values()] }),
       // timeSeries 为 undefined 时不写这个键：IR 的"没有时程荷载"就是缺省。
       ...(timeSeries === undefined ? {} : { timeSeries }),
       // 地面运动同理：缺省 = 没有地面运动，适配层不会调用任何地面运动入口，

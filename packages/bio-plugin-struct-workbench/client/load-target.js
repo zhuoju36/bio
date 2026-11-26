@@ -25,8 +25,10 @@ import { t } from './i18n.js'
 import { isFrameKind, isSurfaceKind, memberKindLabel } from './labels.js'
 import { deriveNodes, findNode, nodeKey, readPoint } from './nodes.js'
 
-/** 合法的荷载类型（与文档层 `Load['kind']` 一致；温度荷载不在施加入口里）。 */
-export const LOAD_TYPE_VALUES = /** @type {const} */ (['nodal', 'line', 'surface'])
+/** 合法的荷载类型（与文档层 `Load['kind']` 一致）。 */
+export const LOAD_TYPE_VALUES = /** @type {const} */ (
+  ['nodal', 'line', 'temperature', 'strain', 'surface']
+)
 
 const LOAD_TYPE_SET = new Set(LOAD_TYPE_VALUES)
 
@@ -44,6 +46,8 @@ export function normalizeLoadType(value) {
 export const LOAD_TYPE_LABELS = {
   nodal: 'workbench.load.type.nodal',
   line: 'workbench.load.type.frame',
+  temperature: 'workbench.load.type.temperature',
+  strain: 'workbench.load.type.strain',
   surface: 'workbench.load.type.surface',
 }
 
@@ -57,6 +61,8 @@ export function loadTypeLabel(type) {
 export const LOAD_APPLY_TITLES = {
   nodal: 'workbench.load.apply.nodal',
   line: 'workbench.load.apply.frame',
+  temperature: 'workbench.load.apply.temperature',
+  strain: 'workbench.load.apply.strain',
   surface: 'workbench.load.apply.surface',
 }
 
@@ -70,13 +76,14 @@ export function loadApplyTitle(type) {
  * 构件种类是否适合该荷载类型。
  *
  *  - 面荷载：面（含 `behavior: 'none'` 的只导荷面）；
- *  - 框架荷载：框架；
+ *  - 框架荷载 / 温度荷载 / 应变荷载：框架（温度梯度与初应变都沿杆系单元定义；
+ *    面构件的温度暂不提供入口，见 `load-editor-dialog.js` 的说明）；
  *  - 节点荷载：框架与面（锚在构件端点；面取 `points[0]` / `points[last]`）。
  * 体块在 P1 fail-closed、没有单元，不提供任何荷载入口。
  */
 export function memberAcceptsLoad(kind, type) {
   if (type === 'surface') return isSurfaceKind(kind)
-  if (type === 'line') return isFrameKind(kind)
+  if (type === 'line' || type === 'temperature' || type === 'strain') return isFrameKind(kind)
   return isFrameKind(kind) || isSurfaceKind(kind)
 }
 
@@ -197,7 +204,7 @@ export function readSelection(selection) {
  *
  * @param {object | null | undefined} document
  * @param {{ kind?: string, id?: number } | null | undefined} selection
- * @param {'nodal' | 'line' | 'surface'} type
+ * @param {'nodal' | 'line' | 'temperature' | 'strain' | 'surface'} type
  * @returns {{
  *   memberId: number | '',
  *   end: 'i' | 'j',

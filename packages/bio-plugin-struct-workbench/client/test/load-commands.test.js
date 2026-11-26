@@ -163,7 +163,7 @@ test('命令注册：3 条（定义页样式/生成组合 + 荷载页删除）�
   const expected = [
     ['struct.load.style', 'define', 'load-style', 'workbench.group.load-style', 32],
     ['struct.load.generate-combinations', 'define', 'cases-combos', 'workbench.group.cases-combos', 42],
-    ['struct.load.remove', 'load', 'apply', 'workbench.group.apply', 23],
+    ['struct.load.remove', 'load', 'unload', 'workbench.group.unload', 20],
   ]
   for (const [id, tab, group, labelKey, order] of expected) {
     const command = byId.get(id)
@@ -282,43 +282,63 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     assert.equal(commands.has('struct.load.case'), false)
     assert.equal(commands.has('struct.load.combination'), false)
 
-    // 荷载页：三条施加命令（节点/框架/面）+ 卸载；没有任何定义入口（id 与 group 双重判定）。
+    // 荷载页：五条施加命令（节点 / 框架 / 温度 / 应变 / 面）+ 独立卸载组；
+    // 没有任何定义入口（id 与 group 双重判定）。
     const loadCommands = all.filter((command) => command.tab === 'load')
     assert.deepEqual(
       loadCommands.map((command) => command.id).sort(),
       [
         'struct.load.apply.frame',
         'struct.load.apply.nodal',
+        'struct.load.apply.strain',
         'struct.load.apply.surface',
+        'struct.load.apply.temperature',
         'struct.load.remove',
       ],
     )
     for (const command of loadCommands) {
-      assert.equal(command.group, 'apply')
-      assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.apply'))
       assert.ok(
-        !['load-definition', 'load-style', 'cases-combos'].includes(command.group),
-        `荷载页不应有定义组「${command.group}」（${command.id}）`,
+        ['nodal', 'frame', 'surface', 'unload'].includes(command.group),
+        `荷载页分组只能是节点 / 框架 / 面 / 卸载，实际「${command.group}」（${command.id}）`,
+      )
+      assert.equal(command.groupLabel(), translate('zh-CN', 'workbench.group.' + command.group))
+      assert.ok(
+        !['load-definition', 'load-style', 'cases-combos', 'apply'].includes(command.group),
+        `荷载页不应有旧组「${command.group}」（${command.id}）`,
       )
     }
-    // 三条施加命令连排 20/21/22、都是大按钮；删除 23 排在组尾。
-    const apply = loadCommands
-      .filter((command) => command.id.startsWith('struct.load.apply.'))
-      .sort((left, right) => left.order - right.order)
+    // 三个施加组按 节点 → 框架 → 面 排列；每组内按 order 排。
+    const groupOrder = ['nodal', 'frame', 'surface', 'unload']
+    const ordered = loadCommands
+      .slice()
+      .sort((left, right) => groupOrder.indexOf(left.group) - groupOrder.indexOf(right.group))
     assert.deepEqual(
-      apply.map((command) => command.id),
-      ['struct.load.apply.nodal', 'struct.load.apply.frame', 'struct.load.apply.surface'],
+      ordered.map((command) => command.id),
+      [
+        'struct.load.apply.nodal',
+        'struct.load.apply.frame',
+        'struct.load.apply.temperature',
+        'struct.load.apply.strain',
+        'struct.load.apply.surface',
+        'struct.load.remove',
+      ],
     )
+    // 框架组：框架荷载大按钮 + 温度 / 应变为独立小按钮。
+    assert.equal(commands.get('struct.load.apply.frame')?.size, 'large')
+    assert.equal(commands.get('struct.load.apply.temperature')?.size, 'small')
+    assert.equal(commands.get('struct.load.apply.strain')?.size, 'small')
     assert.deepEqual(
-      apply.map((command) => command.order),
-      [20, 21, 22],
+      ['nodal', 'frame', 'temperature', 'strain', 'surface'].map((type) =>
+        commands.get(`struct.load.apply.${type}`)?.title(),
+      ),
+      ['节点荷载', '框架荷载', '温度荷载', '应变荷载', '面荷载'],
     )
-    assert.deepEqual(
-      apply.map((command) => command.title()),
-      ['节点荷载', '框架荷载', '面荷载'],
-    )
-    for (const command of apply) assert.equal(command.size, 'large')
-    assert.equal(commands.get('struct.load.remove')?.order, 23)
+    for (const command of loadCommands.filter((candidate) => candidate.group !== 'unload')) {
+      assert.equal(command.title().length > 0, true)
+    }
+    // 删除荷载在独立「卸载」组：语义上不属于任何施加组。
+    assert.equal(commands.get('struct.load.remove')?.group, 'unload')
+    assert.equal(commands.get('struct.load.remove')?.order, 20)
     // 旧的单一入口已删除：不能留下"重复/失效按钮"。
     assert.equal(commands.has('struct.load.apply'), false)
 
@@ -548,7 +568,7 @@ function applySource() {
   }
 }
 
-test('三条施加命令：标题/顺序/大按钮/类型锁定传参/选中对象透传', () => {
+test('五条施加命令：标题/分组/大小/类型锁定传参/选中对象透传', () => {
   const { api } = createApi()
   const store = createStore({ selection: { kind: 'node', id: 2 } })
   const source = applySource()
@@ -562,29 +582,38 @@ test('三条施加命令：标题/顺序/大按钮/类型锁定传参/选中对�
     },
   })
 
-  assert.equal(commands.length, 3)
+  assert.equal(commands.length, 5)
   assert.deepEqual(
     APPLY_LOAD_ENTRIES.map((entry) => entry.type),
-    ['nodal', 'line', 'surface'],
+    ['nodal', 'line', 'temperature', 'strain', 'surface'],
+  )
+  assert.deepEqual(
+    APPLY_LOAD_ENTRIES.map((entry) => entry.group),
+    ['nodal', 'frame', 'frame', 'frame', 'surface'],
   )
   assert.deepEqual(
     commands.map((command) => command.title()),
-    ['节点荷载', '框架荷载', '面荷载'],
+    ['节点荷载', '框架荷载', '温度荷载', '应变荷载', '面荷载'],
   )
-  assert.deepEqual(commands.map((command) => command.order), [20, 21, 22])
-  assert.equal(new Set(commands.map((command) => command.icon)).size, 3, '三个图标应能区分')
+  assert.deepEqual(commands.map((command) => command.order), [20, 20, 21, 22, 20])
+  assert.deepEqual(commands.map((command) => command.size), [
+    'large',
+    'large',
+    'small',
+    'small',
+    'large',
+  ])
+  assert.equal(new Set(commands.map((command) => command.icon)).size, 5, '五个图标应能区分')
   for (const command of commands) {
     assert.equal(command.tab, 'load')
-    assert.equal(command.group, 'apply')
-    assert.equal(command.size, 'large')
     assert.equal(command.enabled(), true)
     command.run()
   }
 
-  assert.equal(opened.length, 3)
+  assert.equal(opened.length, 5)
   assert.deepEqual(
     opened.map((options) => options.initialType),
-    ['nodal', 'line', 'surface'],
+    ['nodal', 'line', 'temperature', 'strain', 'surface'],
   )
   for (const options of opened) {
     assert.equal(options.lockType, true, '每个入口都必须锁定类型')
@@ -595,7 +624,7 @@ test('三条施加命令：标题/顺序/大按钮/类型锁定传参/选中对�
   assert.equal(store.refreshes, 1)
 })
 
-test('锁定态：三条施加命令都零请求、不打开对话框、给可读提示', () => {
+test('锁定态：五条施加命令都零请求、不打开对话框、给可读提示', () => {
   const { api, notifications } = createApi()
   const store = createStore({ selection: { kind: 'member', id: 1 } })
   store.state.locked = true
@@ -610,7 +639,7 @@ test('锁定态：三条施加命令都零请求、不打开对话框、给可�
   })
   for (const command of commands) command.run()
   assert.equal(opens, 0, '模型锁定时一条对话框都不开')
-  assert.equal(notifications.length, 3)
+  assert.equal(notifications.length, 5)
   for (const notification of notifications) {
     assert.equal(notification.kind, 'info')
     assert.match(notification.message, /模型已锁定/)
@@ -618,7 +647,7 @@ test('锁定态：三条施加命令都零请求、不打开对话框、给可�
   }
 })
 
-test('缺荷载接口：三条命令都禁用并说明缺什么', () => {
+test('缺荷载接口：五条命令都禁用并说明缺什么', () => {
   const { api } = createApi()
   const commands = createApplyLoadCommands({
     api,

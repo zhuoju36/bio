@@ -1573,15 +1573,57 @@ export interface TemperatureLoad {
 }
 
 /**
+ * **应变荷载**（均匀初始应变 / 等效预应力）。
+ *
+ * ## 为什么是独立条目
+ *
+ * 与温度荷载同一个理由：`ε0` 是**无应力初始应变**（无量纲），不是外力。
+ * 它产生的是约束应变，自由时无应力、受约束时才有轴力；把它折成结点力需要
+ * 先算固端力，等于在派生层重做一遍内核的初应变本构，"自由伸长"会直接算错。
+ *
+ * ## 单位与符号
+ *
+ * - `eps0`：沿杆长**均匀**的初始应变（无量纲），负值 = 无应力长度更短（预张），
+ *   正值 = 预压；与内核 `Frame3D::with_initial_strain` 的约定一致；
+ * - 只支持**沿杆长常数**：沿截面高度的梯度是曲率，不属于初始应变（那由
+ *   {@link TemperatureLoad} 的 `dtGradient` 表达）。
+ *
+ * ## 参与系数
+ *
+ * 工况对样式引用时的 `factor` **会乘到 `eps0` 上**（应变对初应变线性），
+ * 负系数等于整体反向。
+ *
+ * ## 支持范围（派生层显式拒绝，不静默忽略）
+ *
+ * - 只有派生为线性 `frame3d` 的梁 / 柱能承受初始应变；共旋 / 集中塑性铰 /
+ *   壳 / Link / 桁架 / 实体都显式失败（内核 `setElementInitialStrain` 只对
+ *   Frame2D / Frame3D / Truss / Cable 实现）；
+ * - 同一工况里同一单元只能有一条应变荷载（内核 `setElementInitialStrain` 是
+ *   **覆盖**语义），重复会让后一条静默覆盖前一条，派生显式失败并要求合并；
+ * - `eps0 = 0` 不产生任何作用，作为"存在但不生效"的状态显式拒绝。
+ *
+ * 与温度荷载**可共存**：内核把两者各自的一致节点荷载相加
+ * （`ε_eff = α·Δt + ε0`），IR 也放在两个独立字段里，互不覆盖。
+ */
+export interface StrainLoad {
+  readonly kind: 'strain'
+  /** 施加所在的构件 id（梁 / 柱）。 */
+  readonly member: number
+  /** 沿杆长均匀的初始（无应力）应变，无量纲；负值 = 预张，正值 = 预压。 */
+  readonly eps0: number
+}
+
+/**
  * 荷载条目的可辨识联合。
  *
  * 每种荷载只携带**施加结果**；取值依据（基本风压、场地类别……）不是荷载条目，
  * 归特化/规范插件，生成时写进 provenance（数据清单 §4.2）。
  *
- * 温度荷载虽然也是"施加结果"，但它是**约束应变**而不是外力，因此单独一支
- * （见 {@link TemperatureLoad}），不混进 `components` / `q`。
+ * 温度荷载与应变荷载虽然也是"施加结果"，但它们是**约束应变**而不是外力，
+ * 因此各自单独一支（见 {@link TemperatureLoad} / {@link StrainLoad}），
+ * 不混进 `components` / `q`。
  */
-export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad
+export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad | StrainLoad
 
 /**
  * 荷载种类。取数据清单 §2④ 的集合。
@@ -1609,6 +1651,7 @@ export type Load = NodalLoad | LineLoad | SurfaceLoad | TemperatureLoad
  * | `dead` / `live` / `wind` / `snow` | 有：结点力 / 线荷载 / 面荷载 | 正常参与计算 |
  * | `seismic` | 仅等效：可用 `NodalLoad` 手动施加等效地震力（如底部剪力法） | **warning** `pattern-kind-seismic-manual-only`（没有反应谱 / 时程地面运动） |
  * | `temperature` | 有：`TemperatureLoad` → IR `temperatureLoads`（约束应变，不是外力） | 正常参与计算（均匀升温 / 梯度；α 与截面高度的规则见派生层） |
+ * | 任意样式（`StrainLoad` 与样式 kind 无关） | 有：`StrainLoad` → IR `initialStrainLoads`（初应变，不是外力） | 正常参与计算（仅线性 frame3d；重复与单元类型由派生层拒绝） |
  * | `prestress` | 无：需要初应变 / 索单元 | **warning** `pattern-kind-not-implemented` + **派生期 error** |
  * | `moving` | 无：需要影响线 / 移动荷载工况 | **warning** `pattern-kind-not-implemented` + **派生期 error** |
  *
@@ -1644,6 +1687,7 @@ export type LoadCaseKind = (typeof LOAD_CASE_KINDS)[number]
  *
  * `temperature` **已不在清单里**：它有独立荷载条目 {@link TemperatureLoad}，
  * 派生写进 IR 的 `temperatureLoads`，由内核按约束应变求解（不再当外力）。
+ * 应变荷载 {@link StrainLoad} 同理写进 `initialStrainLoads`，它也不是外力。
  */
 export const NOT_IMPLEMENTED_PATTERN_KINDS = ['prestress', 'moving'] as const
 

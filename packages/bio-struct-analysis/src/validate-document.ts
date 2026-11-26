@@ -84,6 +84,7 @@ import type {
   Point3,
   ProjectDocument,
   SectionDef,
+  StrainLoad,
   Support,
   TemperatureLoad,
 } from './document.ts'
@@ -898,8 +899,9 @@ function checkLoads(
   add: AddIssue,
 ): void {
   const nodalGroups = new Map<string, NodalLoadGroup>()
-  /** 本样式里是否出现温度荷载 / 外力荷载（用于"混用"warning）。 */
+  /** 本样式里是否出现温度 / 应变 / 外力荷载（用于"混用"warning）。 */
   let hasTemperature = false
+  let hasStrain = false
   let hasExternal = false
   for (const load of loads) {
     // 运行时可能来自新版本或手改 JSON：`null` / 字符串不是荷载对象。
@@ -918,6 +920,11 @@ function checkLoads(
     if (load.kind === 'temperature') {
       hasTemperature = true
       checkTemperatureLoad(load, owner, memberIds, memberById, materialById, subject, add)
+      continue
+    }
+    if (load.kind === 'strain') {
+      hasStrain = true
+      checkStrainLoad(load, owner, memberIds, memberById, subject, add)
       continue
     }
     if (load.kind === 'line' || load.kind === 'surface') {
@@ -1085,9 +1092,9 @@ function checkLoads(
     )
   }
 
-  // 温度与外力在**同一样式**里混用：可以算（两者线性叠加），但结果同时含两者。
-  // 这是 warning 而不是 error——分开查看 / 分开组合是用户的合法选择，
-  // 只是必须明说"这条工况的结果不是纯温度、也不是纯外力"。
+  // 约束应变（温度 / 应变）与外力在**同一样式**里混用：可以算（线性叠加），
+  // 但结果同时含两者。这是 warning 而不是 error——分开查看 / 分开组合是用户的
+  // 合法选择，只是必须明说"这条工况的结果不是纯温度 / 纯应变、也不是纯外力"。
   if (hasTemperature && hasExternal) {
     add(
       'pattern-temperature-mixed-with-forces',
@@ -1096,6 +1103,84 @@ function checkLoads(
         '这通常是合法的组合，但"只改温度"或"只改外力"都会影响同一份结果；' +
         '若要分开查看，请把温度与外力拆成两个样式（再各建工况 / 组合）。',
       'warning',
+      subject,
+    )
+  }
+  if (hasStrain && hasExternal) {
+    add(
+      'pattern-strain-mixed-with-forces',
+      `${owner} 同时含有应变荷载与结点 / 线 / 面荷载：应变按**初始应变（约束应变）**派生、` +
+        '外力按常规荷载派生，两者会**线性叠加**进同一工况结果。' +
+        '这通常是合法的组合（例如预应力 + 使用荷载），但"只改应变"或"只改外力"都会影响' +
+        '同一份结果；若要分开查看，请把应变与外力拆成两个样式（再各建工况 / 组合）。',
+      'warning',
+      subject,
+    )
+  }
+}
+
+/**
+ * 单条**应变荷载**的字段校验（文档层）。
+ *
+ * 只判断"字段本身是否可解释"：
+ *  - 目标构件存在，且种类是框架（`frame`）——初应变只有杆系单元有状态量；
+ *  - `eps0` 是有限数且非零（0 不产生任何作用）。
+ *
+ * "这个单元类型 / 分析类型能不能算"（共旋 / 塑性铰 / 非线性 / 阶段）留给派生层
+ * 与 IR 校验：那需要派生规则与求解路径，文档层没有这个上下文。
+ *
+ * **重复规则**：同一样式内对同一构件的多条应变荷载不在文档层合并 / 拒绝，
+ * 与温度荷载同口径——重复是**跨样式、跨工况**都可能发生的（同一构件在恒载
+ * 样式与预应力样式里各一条），文档层只看"单条是否可解释"。派生层按展开后的
+ * 单元判重：同一工况同一单元两条 → 显式失败（内核是覆盖语义）。
+ */
+function checkStrainLoad(
+  load: StrainLoad,
+  owner: string,
+  memberIds: ReadonlySet<number>,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const memberLabel = `构件 ${formatScalar(load.member)}`
+  if (!memberIds.has(load.member)) {
+    add(
+      'load-member-missing',
+      `${owner} 的应变荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
+        '请修正引用，否则这组荷载会被静默丢掉。',
+      'error',
+      subject,
+    )
+  } else {
+    const member = memberById.get(load.member)
+    if (member !== undefined && member.kind !== 'frame') {
+      add(
+        'strain-member-not-frame',
+        `${owner} 的${memberLabel}应变荷载只能施加在框架构件（frame）上，` +
+          `该构件是 ${formatScalar(member.kind)}：内核 setElementInitialStrain 只对 ` +
+          'Frame2D / Frame3D / Truss / Cable 实现，壳 / Link / 实体没有初应变状态量。' +
+          '请改选一根梁 / 柱。',
+        'error',
+        subject,
+      )
+    }
+  }
+
+  const eps0 = load.eps0
+  if (!isFiniteNumber(eps0)) {
+    add(
+      'strain-eps0-invalid',
+      `${owner} 的${memberLabel}应变荷载 eps0=${describeValue(eps0)} 必须是有限数值（无量纲）；` +
+        'NaN / Infinity 会一路流进求解，让整条工况结果变成 NaN。',
+      'error',
+      subject,
+    )
+  } else if (eps0 === 0) {
+    add(
+      'strain-empty',
+      `${owner} 的${memberLabel}应变荷载 eps0 是 0：这条荷载不产生任何约束应变，` +
+        '却会以"已施加"的身份进入模型。请给出非零应变（负值 = 预张），或删除该条荷载。',
+      'error',
       subject,
     )
   }
@@ -2176,7 +2261,10 @@ export function validateProjectDocument(
    * 工况级"温度与外力混用"warning 需要它：温度与外力分别在两个样式里、
    * 被同一工况引用时，结果同样会线性叠加，用户有权被告知。
    */
-  const patternLoadKinds = new Map<number, { temperature: boolean; external: boolean }>()
+  const patternLoadKinds = new Map<
+    number,
+    { temperature: boolean; strain: boolean; external: boolean }
+  >()
   for (const pattern of patterns) {
     const label = `荷载样式 ${formatScalar(pattern.name)}（id ${formatScalar(pattern.id)}）`
     if (!isString(pattern.name) || pattern.name.length === 0) {
@@ -2262,10 +2350,11 @@ export function validateProjectDocument(
     checkLoads(label, loads, memberIds, memberById, materialById, pattern.id, add)
 
     // 记录本样式的荷载构成（与 checkLoads 同口径：畸形条目不参与判断）。
-    const loadKinds = { temperature: false, external: false }
+    const loadKinds = { temperature: false, strain: false, external: false }
     for (const load of loads) {
       if (!isRecord(load)) continue
       if (load.kind === 'temperature') loadKinds.temperature = true
+      else if (load.kind === 'strain') loadKinds.strain = true
       else if (load.kind === 'nodal' || load.kind === 'line' || load.kind === 'surface') {
         loadKinds.external = true
       }
@@ -3980,10 +4069,12 @@ export function validateProjectDocument(
       }
     }
 
-    // 温度与外力**跨样式**混在同一工况：结果会线性叠加，允许，但必须明说。
-    // 同一样式内的混用由 checkLoads 的 pattern-temperature-mixed-with-forces 报告。
+    // 约束应变（温度 / 应变）与外力**跨样式**混在同一工况：结果会线性叠加，
+    // 允许，但必须明说。同一样式内的混用由 checkLoads 的
+    // pattern-temperature-mixed-with-forces / pattern-strain-mixed-with-forces 报告。
     if (Array.isArray(rawLoads) && rawLoads.length > 0) {
       const temperaturePatterns: string[] = []
+      const strainPatterns: string[] = []
       const externalPatterns: string[] = []
       for (const ref of rawLoads) {
         if (!isRecord(ref) || typeof ref['pattern'] !== 'string') continue
@@ -3992,8 +4083,9 @@ export function validateProjectDocument(
         if (patternId === undefined) continue
         const kinds = patternLoadKinds.get(patternId)
         if (kinds === undefined) continue
-        if (kinds.temperature && !kinds.external) temperaturePatterns.push(patternName)
-        else if (kinds.external && !kinds.temperature) externalPatterns.push(patternName)
+        if (kinds.temperature) temperaturePatterns.push(patternName)
+        else if (kinds.strain) strainPatterns.push(patternName)
+        else if (kinds.external) externalPatterns.push(patternName)
       }
       if (temperaturePatterns.length > 0 && externalPatterns.length > 0) {
         add(
@@ -4001,6 +4093,17 @@ export function validateProjectDocument(
           `${caseLabel} 同时引用了含温度荷载的样式（${temperaturePatterns.join('、')}）与` +
             `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
             '结果会同时包含温度效应与外力（线性叠加）。这通常是合法的组合，' +
+            '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
+          'warning',
+          subject,
+        )
+      }
+      if (strainPatterns.length > 0 && externalPatterns.length > 0) {
+        add(
+          'case-strain-mixed-with-forces',
+          `${caseLabel} 同时引用了含应变荷载的样式（${strainPatterns.join('、')}）与` +
+            `含结点 / 线 / 面荷载的样式（${externalPatterns.join('、')}）：` +
+            '结果会同时包含初始应变（预应力）与外力（线性叠加）。这通常是合法的组合，' +
             '但请确认这是本意；若要分开查看，请拆成两条工况 / 组合。',
           'warning',
           subject,

@@ -53,6 +53,7 @@ import type {
   ChainSolveResult,
   ElementEndDisplacements,
   ElementEndForceBasis,
+  ElementInitialStrain,
   ElementLoad,
   ElementLocalEndForces,
   ElementTemperature,
@@ -1107,6 +1108,13 @@ export class FemrsSolver implements StructSolverService {
             '请把温度荷载放到一次性分析，或从阶段工况里去掉。',
         )
       }
+      if ((incrementalCase?.initialStrainLoads ?? []).length > 0) {
+        throw new Error(
+          `施工阶段「${stage.name}」带初始应变荷载（预应力）：内核的阶段建模器没有初应变入口` +
+            '（`StagedFemModel` 没有 `setElementInitialStrain`），阶段化预应力无法表达。' +
+            '请把应变荷载放到一次性分析，或从阶段工况里去掉。',
+        )
+      }
 
       // 坐标表（单元构造与死荷载折算都要）。
       const coords = new Map<number, Vector3>()
@@ -1436,6 +1444,18 @@ export class FemrsSolver implements StructSolverService {
           '状态跨阶段能力）。不会退回"逐工况 solveCase"——那会丢掉塑性铰状态，' +
           '结果看起来完整却物理错误。',
       )
+    }
+    // 非线性续算链的单元是共旋 / 塑性铰，内核 setElementInitialStrain 对它们
+    // 报 NOT_IMPLEMENTED；IR 校验已按分析类型拒绝，这里再兜一层（链可以绕过校验）。
+    for (const loadCase of chain) {
+      if ((loadCase.initialStrainLoads ?? []).length > 0) {
+        throw new Error(
+          `非线性续算链 ${label} 的工况 ${JSON.stringify(loadCase.name)} 带初始应变荷载：` +
+            '非线性链的梁柱是共旋 / 集中塑性铰单元，内核 setElementInitialStrain 对它们报 ' +
+            'NOT_IMPLEMENTED；阶段建模器也没有初应变入口。请改用 linear-static 链，' +
+            '或从链上工况删除应变荷载。不会静默忽略。',
+        )
+      }
     }
     const parameters = chain.map((loadCase) => this.#nonlinearParameters(caseSolveView(model, loadCase)))
     const head = parameters[0]
@@ -3973,6 +3993,7 @@ export class FemrsSolver implements StructSolverService {
       }
     }
     this.#applyTemperatures(femrsModel, model, loadCase)
+    this.#applyInitialStrains(femrsModel, model, loadCase)
   }
 
   /**
@@ -4110,6 +4131,79 @@ export class FemrsSolver implements StructSolverService {
       }
 
       setTemperature.call(femrsModel, thermal.element, thermal.dtUniform, dtGradient, thermal.alpha)
+    }
+  }
+
+  /**
+   * 单元**均匀初始应变** → 内核 `setElementInitialStrain`。
+   *
+   * ## 为什么与温度分开两个入口
+   *
+   * 两者在内核里数学等价（`ε0 ↔ α·Δt`），但适配层不合并：温度写的是温差 + α
+   * （经过线膨胀系数），初应变写的是无量纲 ε0（不经过 α）。合并会让"预应力工况"
+   * 与"温度工况"在结果溯源上不可区分，也会在 α 缺失时逼出一个假值。内核允许两者
+   * **共存**（一致节点荷载相加），所以这里各自施加、互不覆盖。
+   *
+   * ## 为什么在几何之后
+   *
+   * `setElementInitialStrain` 要求单元已存在（`addFrame3D` 之后），且是**覆盖**
+   * 语义。IR 校验已保证同一工况同一单元只有一条；这里不再合并。
+   *
+   * ## 能力边界（显式失败，不静默）
+   *
+   * 内核只对 Frame2D / Frame3D / Truss / Cable 实现初应变。bio 派生出的非线性
+   * 梁柱是共旋 / 集中塑性铰单元，壳 / Link / 桁架也都没有入口。遇到不支持的类型
+   * **显式失败**——静默跳过会让"加了应变"与"没加"结果完全一样。
+   *
+   * ## 旧内核产物
+   *
+   * 没有 `setElementInitialStrain` 时显式失败，不静默按"没有初应变"算。
+   */
+  #applyInitialStrains(
+    femrsModel: FemrsModel,
+    model: AnalysisModel,
+    loadCase: AnalysisCase,
+  ): void {
+    const strains: readonly ElementInitialStrain[] = loadCase.initialStrainLoads ?? []
+    if (strains.length === 0) return
+
+    const setStrain = femrsModel.setElementInitialStrain
+    if (typeof setStrain !== 'function') {
+      throw new Error(
+        'initial-strain-kernel-missing: 当前 femrs WASM 产物没有 `setElementInitialStrain` 入口，' +
+          '无法施加初始应变（预应力）荷载。请升级并重建 femrs 产物' +
+          '（需要 `setElementInitialStrain(id, eps0)`）。' +
+          '不会静默按"没有初始应变"求解——那会把零应变结果当成预应力结果。',
+      )
+    }
+
+    const elementById = new Map<number, AnalysisElement>()
+    for (const element of model.elements) elementById.set(element.id, element)
+
+    for (const strain of strains) {
+      const element = elementById.get(strain.element)
+      if (element === undefined) {
+        throw new Error(
+          `初始应变荷载引用了不存在的单元 ${strain.element}：无法施加初始应变。` +
+            '请检查派生结果 / IR 的 initialStrainLoads。',
+        )
+      }
+      if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
+        throw new Error(
+          `initial-strain-element-unsupported: 单元 ${strain.element}（${element.type}）` +
+            '没有初始应变入口：内核 setElementInitialStrain 只对 Frame2D / Frame3D / ' +
+            'Truss / Cable 实现；共旋梁柱 / 集中塑性铰 / 壳 / Link 都不支持。' +
+            '请改用 linear / p-delta（梁柱派生线性 frame3d），或从工况删除应变荷载。' +
+            '不会静默按"没有初始应变"求解。',
+        )
+      }
+      if (typeof strain.eps0 !== 'number' || !Number.isFinite(strain.eps0)) {
+        throw new Error(
+          `initial-strain-eps0-invalid: 单元 ${strain.element} 的 eps0=${String(strain.eps0)} ` +
+            '必须是有限数值（无量纲）。IR 校验本应拦下；请重新派生。',
+        )
+      }
+      setStrain.call(femrsModel, strain.element, strain.eps0)
     }
   }
 
@@ -4339,6 +4433,7 @@ function emptyCases(): Record<string, CaseResult> {
  * | `forces` | 按 `(node, dof)` **求和**，顺序 = 链上首次出现顺序 | 同一自由度只能有一个值；顺序固定保证求和与舍入路径可复现 |
  * | `elementLoads` | 按链上顺序**拼接** | 求解侧（`elementDistributedLoadByElement`）逐分量求和，每条自己的 `ramp` 语义不能丢 |
  * | `temperatureLoads` | 按单元求和（Δt / ΔTg） | 温度是**应变增量**，线性叠加；但 α 与截面高度必须一致，否则不是同一个温度场 |
+ * | `initialStrainLoads` | 按单元求和（ε0） | 初应变也是**应变增量**，线性叠加（预应力可分步张拉） |
  * | `gravity` | 系数**求和** | 自重也是一种荷载样式；链上第 2 步再施加 50% 自重 = 累计 100% |
  *
  * 温度与自重都只能是"链上各步的贡献之和"，不能"后者覆盖前者"：覆盖会把前一步
@@ -4348,6 +4443,7 @@ interface AccumulatedChainLoads {
   readonly forces: readonly LoadEntry[]
   readonly elementLoads: readonly ElementLoad[]
   readonly temperatureLoads: readonly ElementTemperature[]
+  readonly initialStrainLoads: readonly ElementInitialStrain[]
   readonly gravity: number
   /**
    * 自重作用范围（`gravityElements`）。
@@ -4365,6 +4461,7 @@ const NO_CHAIN_LOADS: AccumulatedChainLoads = {
   forces: [],
   elementLoads: [],
   temperatureLoads: [],
+  initialStrainLoads: [],
   gravity: 0,
 }
 
@@ -4437,11 +4534,36 @@ function accumulateChainLoads(
     }
   }
 
+  // ── 初始应变：按单元求和（应变增量线性叠加）────────────────────────
+  const initialStrainLoads: ElementInitialStrain[] = previous.initialStrainLoads.map((strain) => ({
+    ...strain,
+  }))
+  const strainIndex = new Map<number, number>()
+  for (const [index, strain] of initialStrainLoads.entries()) strainIndex.set(strain.element, index)
+  for (const strain of loadCase.initialStrainLoads ?? []) {
+    const at = strainIndex.get(strain.element)
+    if (at === undefined) {
+      strainIndex.set(strain.element, initialStrainLoads.length)
+      initialStrainLoads.push({ ...strain })
+      continue
+    }
+    const existing = initialStrainLoads[at]
+    if (existing === undefined) continue
+    initialStrainLoads[at] = { element: existing.element, eps0: existing.eps0 + strain.eps0 }
+  }
+
   // ── 自重：系数求和 + 范围合并 ───────────────────────────────────
   const gravity = previous.gravity + (loadCase.gravity ?? 0)
   const gravityElements = combineGravityElements(previous, loadCase)
 
-  return { forces, elementLoads, temperatureLoads, gravity, ...(gravityElements === undefined ? {} : { gravityElements }) }
+  return {
+    forces,
+    elementLoads,
+    temperatureLoads,
+    initialStrainLoads,
+    gravity,
+    ...(gravityElements === undefined ? {} : { gravityElements }),
+  }
 }
 
 /**
@@ -4528,6 +4650,9 @@ function caseWithChainLoads(
     ...(loads.forces.length === 0 ? {} : { forces: loads.forces }),
     ...(loads.elementLoads.length === 0 ? {} : { elementLoads: loads.elementLoads }),
     ...(loads.temperatureLoads.length === 0 ? {} : { temperatureLoads: loads.temperatureLoads }),
+    ...(loads.initialStrainLoads.length === 0
+      ? {}
+      : { initialStrainLoads: loads.initialStrainLoads }),
     ...(loads.gravity === 0 ? {} : { gravity: loads.gravity }),
     ...(loads.gravityElements === undefined ? {} : { gravityElements: loads.gravityElements }),
   }

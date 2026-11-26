@@ -416,7 +416,7 @@ function endpointPointOf(member: StructMember, end: MemberEnd): Point3 | undefin
 /**
  * 荷载**条目**种类的可读名，用于"谁引用了这个构件"的提示。
  *
- * 只覆盖 `Load` 联合的四种：`prestress` / `moving` / `seismic` 是荷载**样式**
+ * 只覆盖 `Load` 联合的五种：`prestress` / `moving` / `seismic` 是荷载**样式**
  * （`LoadCaseKind`），不是荷载条目，不会出现在 `pattern.loads` 里。把它们塞进
  * 这张表会让"样式种类"与"荷载种类"看起来是同一套枚举，后来者按表补值时就会
  * 给一个永远不会出现的分支写文案。
@@ -429,6 +429,7 @@ const LOAD_KIND_LABELS = {
   line: '线荷载',
   surface: '面荷载',
   temperature: '温度荷载',
+  strain: '应变荷载',
 } as const satisfies Record<Load['kind'], string>
 
 function isLoadKind(kind: unknown): kind is Load['kind'] {
@@ -3857,6 +3858,31 @@ export class StructModelStore {
       return
     }
 
+    if (kind === 'strain') {
+      const member = this.#assertLoadMember(load['member'], '应变荷载')
+      if (member.kind !== 'frame') {
+        throw new Error(
+          `应变荷载只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${member.kind}；` +
+            '内核只对线性 frame3d 实现 setElementInitialStrain（均匀初始应变），' +
+            '壳 / Link / 桁架 / 实体都没有初应变状态量。请改选一根梁 / 柱。',
+        )
+      }
+      const eps0 = load['eps0']
+      if (typeof eps0 !== 'number' || !Number.isFinite(eps0)) {
+        throw new Error(
+          `应变荷载的初始应变 eps0=${formatLoadValue(eps0)} 必须是有限数值（无量纲）；` +
+            'NaN / Infinity 会让整条工况结果变成 NaN。',
+        )
+      }
+      if (eps0 === 0) {
+        throw new Error(
+          '应变荷载的初始应变 eps0 是 0：这条荷载不产生任何约束应变，' +
+            '却会以"已施加"的身份进入模型。请给出非零应变（负值 = 预张），或删除这条荷载。',
+        )
+      }
+      return
+    }
+
     if (kind === 'temperature') {
       this.#assertLoadMember(load['member'], '温度荷载')
       const dtUniform = load['dtUniform']
@@ -3894,25 +3920,27 @@ export class StructModelStore {
 
     throw new Error(
       `荷载种类 kind=${describeValue(kind)} 不被本程序识别；` +
-        '可用值：nodal（集中力）/ line（线荷载）/ surface（面荷载）/ temperature（温度荷载）。' +
-        '荷载**样式**的种类（dead / wind …）不写在荷载条目上。',
+        '可用值：nodal（集中力）/ line（线荷载）/ surface（面荷载）/ temperature（温度荷载）/ ' +
+        'strain（应变荷载）。荷载**样式**的种类（dead / wind …）不写在荷载条目上。',
     )
   }
 
-  /** 荷载的构件引用：正整数且构件存在。 */
-  #assertLoadMember(memberId: unknown, owner: string): void {
+  /** 荷载的构件引用：正整数且构件存在；返回构件供调用方做进一步能力检查。 */
+  #assertLoadMember(memberId: unknown, owner: string): StructMember {
     if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) {
       throw new Error(
         `${owner}的构件引用 member=${describeValue(memberId)} 不是正整数；` +
           '请改成已有构件的编号（模型树里能看到构件号）。',
       )
     }
-    if (this.get(memberId) === undefined) {
+    const member = this.get(memberId)
+    if (member === undefined) {
       throw new Error(
         `构件 #${String(memberId)} 不存在：${owner}必须施加在已有构件上，` +
           '请从模型树里选一根构件，或先创建该构件。',
       )
     }
+    return member
   }
 
   /**

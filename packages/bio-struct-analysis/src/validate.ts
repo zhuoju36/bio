@@ -12,7 +12,12 @@ import {
   SHELL4_ELEMENT_TYPE,
   isShellElementType,
 } from './element-types.ts'
-import { TEMPERATURE_ELEMENT_TYPES, analysisOptionsOf, caseAnalysisType } from './model.ts'
+import {
+  INITIAL_STRAIN_ELEMENT_TYPES,
+  TEMPERATURE_ELEMENT_TYPES,
+  analysisOptionsOf,
+  caseAnalysisType,
+} from './model.ts'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -589,6 +594,7 @@ export function validateAnalysisModel(
     // P-Δ 的"是否适用"都由它决定，不能拿别的工况的类型来判。
     const declaredType = declaredAnalysisTypeOf(loadCase)
     checkTemperatureLoads(loadCase, declaredType, elementIds, elementById, add)
+    checkInitialStrainLoads(loadCase, declaredType, elementIds, elementById, add)
     checkTimeSeriesLoads(loadCase, declaredType, nodeIds, dofs, add)
     checkNonlinearLoadCase(loadCase, declaredType, elementById, add, options?.staged === true)
     checkPDeltaLoadCase(loadCase, declaredType, add)
@@ -2248,6 +2254,134 @@ function checkTemperatureLoads(
           '壳的温度梯度沿**板厚**，高度由 addShell4 的 thickness 决定，不需要 sectionDepth。' +
           '请删除该键（它不会改变结果，留着只会让两种单元的口径看起来一样）。',
         elementId,
+      )
+    }
+  })
+}
+
+/**
+ * 单元**均匀初始应变**（`initialStrainLoads`）的 IR 校验。
+ *
+ * ## 能力边界
+ *
+ * 内核 `setElementInitialStrain` 只对 `Frame2D` / `Frame3D` / `Truss` / `Cable`
+ * 实现（`femrs/crates/fem-core/src/element/mod.rs`），其它单元走默认实现、
+ * 显式 `NOT_IMPLEMENTED`。bio 当前派生出的单元里只有线性 `frame3d`
+ * （{@link INITIAL_STRAIN_ELEMENT_TYPES}）属于这一类；共旋梁柱 / 集中塑性铰 /
+ * 壳 / Link / 共旋桁架都没有初应变状态量，静默忽略会让"加了应变"与"没加"
+ * 结果完全一样。
+ *
+ * ## 分析类型
+ *
+ * 只有线性静力与 P-Δ 走线性 `frame3d` 装配；非线性 / 弧长 / 模态 / 屈曲 /
+ * 时程都不消费初应变（非线性路径会把梁柱换成共旋 / 塑性铰单元）。施工阶段
+ * 走内核 `StagedFemModel`，它没有初应变入口——`solveStaged` 会在建模阶段
+ * 显式拒绝（这里看到的 declaredType 是 `linear`，无法区分两者）。
+ *
+ * ## 合并与覆盖
+ *
+ * 内核 `setElementInitialStrain` 是**覆盖**语义，同一工况同一单元只能有一条；
+ * IR 校验显式拒绝重复，要求调用方先合并（或删除多余声明）。
+ */
+function checkInitialStrainLoads(
+  loadCase: AnalysisCase,
+  declaredType: string | undefined,
+  elementIds: ReadonlySet<number>,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  add: AddIssue,
+): void {
+  const raw: unknown = (loadCase as { readonly initialStrainLoads?: unknown }).initialStrainLoads
+  if (raw === undefined) return
+  if (!Array.isArray(raw)) {
+    add(
+      'initial-strain-loads-invalid',
+      `工况「${loadCase.name}」的 initialStrainLoads=${describeValue(raw)} 必须是数组；` +
+        '每一项是 { element, eps0 }。',
+      loadCase.name,
+    )
+    return
+  }
+  if (raw.length === 0) return
+
+  const supportedPath =
+    declaredType === undefined || declaredType === 'linear' || declaredType === 'p-delta'
+  if (!supportedPath) {
+    add(
+      'initial-strain-analysis-unsupported',
+      `工况「${loadCase.name}」带 initialStrainLoads，但分析类型 ${describeValue(declaredType)} ` +
+        '没有初始应变路径：非线性 / 弧长的梁柱是共旋 / 集中塑性铰单元' +
+        '（内核 setElementInitialStrain 对它们报 NOT_IMPLEMENTED），模态、屈曲、时程、' +
+        '反应谱入口也都不消费初应变，应变会被**静默忽略**。' +
+        '请改用 linear / p-delta，或删除应变荷载后重算。',
+      loadCase.name,
+    )
+  }
+
+  const seen = new Set<number>()
+  raw.forEach((entry, index) => {
+    const label = `工况「${loadCase.name}」的 initialStrainLoads 第 ${index + 1} 项`
+    if (!isRecordValue(entry)) {
+      add(
+        'initial-strain-load-invalid',
+        `${label} 必须是对象（实际 ${describeValue(entry)}）；请按 { element, eps0 } 给出。`,
+        loadCase.name,
+      )
+      return
+    }
+    const elementId: unknown = entry['element']
+    if (typeof elementId !== 'number' || !Number.isInteger(elementId) || elementId <= 0) {
+      add(
+        'initial-strain-load-invalid',
+        `${label} 的 element=${describeValue(elementId)} 不是正整数；` +
+          '初始应变按单元 id 施加，非法 id 无法定位。',
+        loadCase.name,
+      )
+      return
+    }
+    if (!elementIds.has(elementId)) {
+      add(
+        'element-missing',
+        `${label} 引用了不存在的单元 ${elementId}；初始应变会落到一个没有单元的号上。`,
+        elementId,
+      )
+      return
+    }
+    if (seen.has(elementId)) {
+      add(
+        'initial-strain-load-duplicate',
+        `${label} 重复作用于单元 ${elementId}：内核 setElementInitialStrain 是**覆盖**语义，` +
+          '多条会让后一条静默覆盖前一条。请合并成一条（ε0 相加），或删除多余的声明。',
+        elementId,
+      )
+    }
+    seen.add(elementId)
+
+    const element = elementById.get(elementId)
+    if (element === undefined) return
+    if (!(INITIAL_STRAIN_ELEMENT_TYPES as readonly string[]).includes(element.type)) {
+      add(
+        'initial-strain-element-unsupported',
+        `${label} 的单元 ${elementId}（${element.type}）没有初始应变入口：` +
+          `内核只对 ${INITIAL_STRAIN_ELEMENT_TYPES.join(' / ')}（以及 frame2d / truss / cable）` +
+          '实现 setElementInitialStrain；共旋梁柱 / 集中塑性铰 / 壳 / Link 都不支持，' +
+          '静默忽略会让"加了应变"与"没加"结果完全一样。',
+        elementId,
+      )
+    }
+
+    const eps0: unknown = entry['eps0']
+    if (typeof eps0 !== 'number' || !Number.isFinite(eps0)) {
+      add(
+        'initial-strain-eps0-invalid',
+        `${label} 的 eps0=${describeValue(eps0)} 必须是有限数值（无量纲）。`,
+        loadCase.name,
+      )
+    } else if (eps0 === 0) {
+      add(
+        'initial-strain-empty',
+        `${label} 的 eps0 是 0：这条荷载不产生任何约束应变，` +
+          '却会以"施加了初始应变"的身份进入模型。请给出非零值或删除该条。',
+        loadCase.name,
       )
     }
   })
