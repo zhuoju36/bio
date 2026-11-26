@@ -17,6 +17,7 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'
 import { loadProjectDocument } from './document.ts'
+import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 import { endDisplacementsOf } from './end-displacements.ts'
 import type { SolvedElementEndDisplacements } from './end-displacements.ts'
 import { endForcesOf } from './end-forces.ts'
@@ -200,9 +201,10 @@ export interface SolveContext {
    */
   readonly session?: DocumentSession
   /**
-   * 磁盘工作区根目录：`fs:<相对路径>` 只能相对它解析。夹具/显式文档不需要。
+   * 磁盘项目访问面：旧调用可以是 default 根路径（只认 `fs:`），服务端传的是
+   * 认识全部根的解析器。夹具/显式文档不需要。
    */
-  readonly workspaceRoot?: string
+  readonly workspaceRoot?: string | WorkspaceProjectResolver
 }
 
 /** 求解前的输入：文档 + 供界面显示的 IR。 */
@@ -275,7 +277,7 @@ function resolveInput(
   service: StructAnalysisService,
   request: SolveRequest,
   session: DocumentSession | undefined,
-  workspaceRoot: string | undefined,
+  workspaceRoot: string | WorkspaceProjectResolver | undefined,
 ): ResolvedInput {
   if (request.document !== undefined) {
     const loaded = loadProjectDocument(request.document)

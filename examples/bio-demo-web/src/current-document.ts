@@ -57,11 +57,13 @@ import {
   documentBytes,
 } from './struct-history.ts'
 import type { HistoryEntry, HistoryScope, HistoryState } from './struct-history.ts'
+import { WorkspaceProjectError } from './workspace-projects.ts'
 import {
-  WorkspaceProjectError,
-  isProjectWorkspaceId,
-  readProjectWorkspace,
-} from './workspace-projects.ts'
+  WorkspaceRootError,
+  isWorkspaceProjectId,
+  projectAccessOf,
+} from './workspace-roots.ts'
+import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 
 /** 文档来源：工作台里的文档（生成/编辑而来）、演示夹具，或磁盘项目。 */
 export type DocumentOrigin = 'workbench' | 'fixture' | 'workspace'
@@ -160,7 +162,7 @@ export function readWorkbenchDocument(
 export function currentDocument(
   ctx: WorkbenchDocumentContext | undefined,
   workspace: string | undefined,
-  workspaceRoot?: string,
+  workspaceRoot?: string | WorkspaceProjectResolver,
 ): CurrentDocumentSnapshot {
   const document = readWorkbenchDocument(ctx)
   if (document !== undefined) return { document, origin: 'workbench' }
@@ -172,8 +174,17 @@ export function currentDocument(
     )
   }
 
-  if (isProjectWorkspaceId(workspace)) {
-    return { document: readDiskProjectDocument(workspace, workspaceRoot), origin: 'workspace' }
+  // `workspaceRoot` 两种形态：字符串是旧调用方式（只有 default 根路径，
+  // 只认 `fs:` id）；解析器形态认识 `<根 id>:<相对路径>` 与旧 `fs:` id。
+  const access = projectAccessOf(workspaceRoot)
+  if (access !== undefined && access.isProjectId(workspace)) {
+    return { document: readDiskProjectDocument(workspace, access), origin: 'workspace' }
+  }
+  if (isWorkspaceProjectId(workspace)) {
+    throw new UnknownWorkspaceError(
+      workspace,
+      '磁盘工作区需要工作区根目录（BIO_WORKSPACE_DIR）；当前调用没有提供根目录。',
+    )
   }
 
   // 夹具路径的"未知工作区"由 `buildWorkspace` 给出（消息与既有接口一致）。
@@ -187,24 +198,19 @@ export function currentDocument(
 /**
  * 读磁盘项目并过版本门。
  *
- * 根目录缺失时把 `WorkspaceProjectError` 翻成 `UnknownWorkspaceError`：从端点
- * 角度这是"请求里的 id 在当前配置下不可解析"，应转 400 而不是 500。
+ * 把 `WorkspaceProjectError` / `WorkspaceRootError` 翻成 `UnknownWorkspaceError`：
+ * 从端点角度这是"请求里的 id 在当前配置下不可解析"，应转 400 而不是 500，
+ * 消息原样透给界面（未知根会列出可用根）。
  */
 function readDiskProjectDocument(
   workspace: string,
-  workspaceRoot: string | undefined,
+  access: WorkspaceProjectResolver,
 ): ProjectDocument {
-  if (workspaceRoot === undefined) {
-    throw new UnknownWorkspaceError(
-      workspace,
-      '磁盘工作区需要工作区根目录（BIO_WORKSPACE_DIR）；当前调用没有提供根目录。',
-    )
-  }
   try {
-    const loaded = readProjectWorkspace(workspaceRoot, workspace)
+    const loaded = access.read(workspace)
     return loadProjectDocument(loaded.raw).document
   } catch (error) {
-    if (error instanceof WorkspaceProjectError) {
+    if (error instanceof WorkspaceProjectError || error instanceof WorkspaceRootError) {
       throw new UnknownWorkspaceError(workspace, error.message)
     }
     throw error
@@ -368,7 +374,7 @@ export class DocumentSession {
       workspaceId: resolvedWorkspaceId,
       // 磁盘项目是新的来源值：它既不是演示夹具，也不是"不知道属于哪个工作区的
       // 工作台文档"。会话里记对，撤销恢复后才能继续被 /api/state 认成同一项目。
-      origin: isProjectWorkspaceId(resolvedWorkspaceId) ? 'workspace' : 'workbench',
+      origin: isWorkspaceProjectId(resolvedWorkspaceId) ? 'workspace' : 'workbench',
     }
   }
 
@@ -687,12 +693,13 @@ export function resolveCurrentDocument(
   workspace: string,
   sections: Readonly<Record<string, string>> = {},
   session?: DocumentSession,
-  workspaceRoot?: string,
+  workspaceRoot?: string | WorkspaceProjectResolver,
 ): ResolvedDocument {
   // 磁盘项目走单独一条：列表信息来自目录名（发现口径），正文来自 project.json。
-  // 必须放在夹具查表之前——`fs:` 永远不可能出现在夹具列表里。
-  if (isProjectWorkspaceId(workspace)) {
-    return resolveDiskProjectDocument(ctx, workspace, session, workspaceRoot)
+  // 必须放在夹具查表之前——`fs:` / `<根 id>:` 永远不可能出现在夹具列表里。
+  const access = projectAccessOf(workspaceRoot)
+  if (access !== undefined && access.isProjectId(workspace)) {
+    return resolveDiskProjectDocument(ctx, workspace, session, access)
   }
 
   const info = listWorkspaces().find((item) => item.id === workspace)
@@ -742,24 +749,19 @@ function resolveDiskProjectDocument(
   ctx: WorkbenchDocumentContext | undefined,
   workspace: string,
   session: DocumentSession | undefined,
-  workspaceRoot: string | undefined,
+  access: WorkspaceProjectResolver,
 ): ResolvedDocument {
-  if (workspaceRoot === undefined) {
-    throw new UnknownWorkspaceError(
-      workspace,
-      '磁盘工作区需要工作区根目录（BIO_WORKSPACE_DIR）；当前调用没有提供根目录。',
-    )
-  }
-
   let loaded
   try {
-    loaded = readProjectWorkspace(workspaceRoot, workspace)
+    loaded = access.read(workspace)
   } catch (error) {
-    if (error instanceof WorkspaceProjectError) {
+    if (error instanceof WorkspaceProjectError || error instanceof WorkspaceRootError) {
       throw new UnknownWorkspaceError(workspace, error.message)
     }
     throw error
   }
+  // 列表信息里的 id 已经是规范化的 `<根 id>:<相对路径>`（旧 `fs:` 输入会被
+  // 翻译成 default 根），因此响应里的 workspace.id 恒为新命名空间。
   const info: WorkspaceInfo = loaded.info
 
   const document = readWorkbenchDocument(ctx)

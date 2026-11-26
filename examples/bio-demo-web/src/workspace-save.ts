@@ -15,11 +15,9 @@
 
 import type { DocumentSession, WorkbenchDocumentContext } from './current-document.ts'
 import { readWorkbenchDocument } from './current-document.ts'
-import {
-  WorkspaceProjectError,
-  isProjectWorkspaceId,
-  saveProjectWorkspace,
-} from './workspace-projects.ts'
+import { WorkspaceProjectError } from './workspace-projects.ts'
+import { WorkspaceRootError, projectAccessOf } from './workspace-roots.ts'
+import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 
 /** 保存结果：成功写回 / 不是磁盘项目（回落）/ 可报告失败。 */
 export type WorkspaceSaveResult =
@@ -36,20 +34,22 @@ export type WorkspaceSaveResult =
 /**
  * 把当前活动文档写回当前磁盘项目。
  *
- * @param options.root 工作区根目录（BIO_WORKSPACE_DIR）
+ * @param options.root 磁盘项目访问面：旧调用可以是 default 根路径（只认 `fs:`），
+ *        服务端传的是认识全部根的解析器
  * @param options.session 会话归属（`active.workspaceId` 是唯一目标来源）
  * @param options.workbench 工作台文档出口（`ctx.structAnalysis` 的结构子集）
  */
 export function saveWorkspaceDocument(options: {
-  readonly root: string
+  readonly root: string | WorkspaceProjectResolver
   readonly session: DocumentSession
   readonly workbench: WorkbenchDocumentContext | undefined
 }): WorkspaceSaveResult {
   const workspaceId = options.session.active?.workspaceId
-  if (!isProjectWorkspaceId(workspaceId)) {
+  const access = projectAccessOf(options.root)
+  if (access === undefined || !access.isProjectId(workspaceId)) {
     return { ok: true, saved: false, reason: 'not-workspace-project' }
   }
-  // 上面已收窄成 string；这里显式转换是因为 `isProjectWorkspaceId` 的类型谓词
+  // 上面已收窄成 string；这里显式转换是因为 `isProjectId` 的类型谓词
   // 不能把 `string | undefined` 直接收窄成 `string`。
   const projectId = workspaceId as string
   const document = readWorkbenchDocument(options.workbench)
@@ -65,9 +65,9 @@ export function saveWorkspaceDocument(options: {
     }
   }
   try {
-    return { ok: true, saved: true, path: saveProjectWorkspace(options.root, projectId, document) }
+    return { ok: true, saved: true, path: access.save(projectId, document) }
   } catch (error) {
-    if (error instanceof WorkspaceProjectError) {
+    if (error instanceof WorkspaceProjectError || error instanceof WorkspaceRootError) {
       return {
         ok: false,
         status: error.status,

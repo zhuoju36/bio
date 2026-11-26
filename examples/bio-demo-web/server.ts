@@ -66,11 +66,16 @@ import { encodeSolveResponse, solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
 import { DocumentSession, UnknownWorkspaceError, readWorkbenchDocument } from './src/current-document.ts'
+import { WorkspaceProjectError, createProjectWorkspace } from './src/workspace-projects.ts'
 import {
-  WorkspaceProjectError,
-  createProjectWorkspace,
-  discoverProjectWorkspaces,
-} from './src/workspace-projects.ts'
+  DEFAULT_ROOT_ID,
+  WorkspaceRootError,
+  createWorkspaceProjectResolver,
+  discoverWorkspaceProjectIndex,
+  openWorkspaceRoots,
+  resolveRequestedRoot,
+  workspaceProjectIdOf,
+} from './src/workspace-roots.ts'
 import { saveWorkspaceDocument } from './src/workspace-save.ts'
 import {
   documentJsonResponse,
@@ -105,13 +110,34 @@ const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
 const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
 /**
- * 文件管理器展示的工作区根目录。
+ * 工作区根注册表（服务端权威，持久化在 `DATA_DIR/workspace-roots.json`）。
  *
- * `BIO_WORKSPACE_DIR` 优先；未设置时用演示服务的**启动目录**（`process.cwd()`），
- * 也就是运维/开发者实际站在的那个目录。根目录的绝对路径随每次响应下发，
- * 界面把它显示在面板头部，用户能确认自己看的是哪个目录。
+ * `BIO_WORKSPACE_DIR` **只用于首次播种** default 根：没有配置文件时用它，
+ * 否则用 `~/bio-projects`。已有配置文件后不再看环境变量——否则改一次部署
+ * 环境变量就会把用户自己添加的根覆盖掉（静默数据丢失）。
+ *
+ * 播种目录创建失败不阻塞启动：注册表把原因带进快照，设置页原样显示。
  */
-const WORKSPACE_ROOT = resolve(process.env['BIO_WORKSPACE_DIR'] ?? process.cwd())
+const workspaceRoots = openWorkspaceRoots({
+  dataDir: DATA_DIR,
+  // exactOptionalPropertyTypes：没设环境变量时**不传** seedPath（而不是传 undefined），
+  // 语义上"没有播种路径 → 用 ~/bio-projects"。
+  ...(process.env['BIO_WORKSPACE_DIR'] === undefined
+    ? {}
+    : { seedPath: process.env['BIO_WORKSPACE_DIR'] }),
+})
+/** 磁盘项目访问面：`default:项目` / 旧 `fs:项目` / `work:子/项目` 都由它解析。 */
+const workspaceProjects = createWorkspaceProjectResolver(workspaceRoots)
+
+for (const warning of workspaceRoots.warnings()) {
+  console.warn(`[bio-demo] 工作区根：${warning}`)
+}
+const defaultRoot = workspaceRoots.defaultRoot()
+console.log(
+  `[bio-demo] 工作区根 ${workspaceRoots.roots().length} 个` +
+    (defaultRoot === undefined ? '' : `；默认根 ${defaultRoot.path}`) +
+    `；配置 ${workspaceRoots.configPath}`,
+)
 const require = createRequire(import.meta.url)
 
 // three 的 exports 不暴露 ./package.json，从入口文件反推包根
@@ -329,6 +355,25 @@ function json(response: import('node:http').ServerResponse, status: number, payl
 }
 
 /**
+ * 工作区根 / 磁盘项目的错误统一形状：`{ error: { code, message, field? } }`。
+ *
+ * `message` 是可操作的中文原因（缺什么、怎么补），界面原样显示——HTTP 层不
+ * 改写它，改写只会让用户看到"出错了"这种不可行动的信息。
+ */
+function respondWorkspaceError(
+  response: import('node:http').ServerResponse,
+  error: WorkspaceProjectError | WorkspaceRootError,
+): void {
+  json(response, error.status, {
+    error: {
+      code: error.code,
+      message: error.message,
+      ...(error.field === undefined ? {} : { field: error.field }),
+    },
+  })
+}
+
+/**
  * 发送一个由 `src/document-api.ts` 构造好的响应。
  *
  * 下载端点（JSON / CSV）的响应头里带 `Content-Disposition`，不能走上面的
@@ -394,7 +439,7 @@ const stateResponses = createInFlight((workspaceId: string) => {
   const payload = buildStateResponse(workspaceId, {}, {
     workbench: host.ctx,
     session: documentSession,
-    workspaceRoot: WORKSPACE_ROOT,
+    workspaceRoot: workspaceProjects,
   })
   const cpu = process.cpuUsage(cpuStarted)
   stateBuildCount += 1
@@ -420,20 +465,125 @@ const server = createServer(async (request, response) => {
 
   try {
     // ── API ──────────────────────────────────────────────────
-    if (url.pathname === '/api/workspaces') {
-      // 夹具 + 磁盘项目：夹具是演示数据，磁盘项目是 `WORKSPACE_ROOT` 下真正
-      // 存得住的项目。发现失败（根目录不存在等）只影响磁盘部分——夹具仍要能
-      // 打开，所以记一条日志后返回夹具，而不是让整个列表 500。
-      let projects: readonly unknown[] = []
+
+    /**
+     * 工作区根目录注册表：`GET` 读快照，`POST` 做 add / update / remove。
+     *
+     * 根是**服务端权威**：设置页只表达"想做什么"，路径合法性、重复 canonical
+     * 路径、默认根保护、当前打开项目是否占用都在这边判定。请求体里的路径不会被
+     * 直接写盘——必须先过 `realpath` + 目录 + 可写校验。
+     */
+    if (url.pathname === '/api/workspace/roots' && request.method === 'GET') {
+      json(response, 200, { ok: true, ...workspaceRoots.snapshot() })
+      return
+    }
+
+    if (url.pathname === '/api/workspace/roots' && request.method === 'POST') {
+      const body = await readBody(request)
+      let payload: unknown
       try {
-        projects = discoverProjectWorkspaces(WORKSPACE_ROOT)
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'workspace-root-invalid',
+            message: '请求体不是合法 JSON；需要 {"action":"add|update|remove", ...}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        json(response, 400, {
+          error: {
+            code: 'workspace-root-invalid',
+            message: '请求体必须是 JSON 对象：{"action":"add|update|remove", ...}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const fields = payload as {
+        readonly action?: unknown
+        readonly id?: unknown
+        readonly name?: unknown
+        readonly path?: unknown
+      }
+      try {
+        if (fields.action === 'add') {
+          workspaceRoots.add({ id: fields.id, name: fields.name, path: fields.path })
+        } else if (fields.action === 'update') {
+          workspaceRoots.update({ id: fields.id, name: fields.name, path: fields.path })
+        } else if (fields.action === 'remove') {
+          if (typeof fields.id !== 'string' || fields.id === '') {
+            throw new WorkspaceRootError('workspace-root-invalid', '移除根需要 id。', 400, 'id')
+          }
+          // 当前打开的项目属于该根时**阻止移除**：移除后项目会从列表消失，
+          // 而工作台里还开着它——保存目标与显示列表会立刻不一致。用户要做的
+          // 是先保存、切到别的项目，再回来移除。
+          const activeWorkspace = documentSession.active?.workspaceId
+          if (activeWorkspace !== undefined && fields.id !== DEFAULT_ROOT_ID) {
+            let activeRootId: string | undefined
+            try {
+              activeRootId = workspaceProjects.locate(activeWorkspace).rootId
+            } catch {
+              // 当前文档不是磁盘项目（夹具 / 生成文档）：与根移除无关。
+              activeRootId = undefined
+            }
+            if (activeRootId === fields.id) {
+              const root = workspaceRoots.get(fields.id)
+              throw new WorkspaceRootError(
+                'workspace-root-in-use',
+                `当前打开的项目「${activeWorkspace}」属于根「${root?.name ?? fields.id}」；` +
+                  '请先保存，然后切换到其它工作区（或关闭当前项目）再移除。' +
+                  '移除根只取消显示，不会删除任何文件。',
+                409,
+                'id',
+              )
+            }
+          }
+          workspaceRoots.remove(fields.id)
+        } else {
+          throw new WorkspaceRootError(
+            'workspace-root-invalid',
+            '未知操作：action 只能是 add / update / remove。',
+            400,
+            'action',
+          )
+        }
+        json(response, 200, { ok: true, ...workspaceRoots.snapshot() })
+      } catch (error) {
+        if (error instanceof WorkspaceRootError) {
+          respondWorkspaceError(response, error)
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    if (url.pathname === '/api/workspaces') {
+      // 夹具 + **全部根**下的磁盘项目：夹具是演示数据；磁盘项目 id 为
+      // `<根 id>:<相对路径>`。跨根按 canonical 路径去重（先到先得）并带 warning，
+      // 嵌套根 / 符号链接重叠时同一份项目不会出现两次。
+      // 发现失败只影响磁盘部分——夹具仍要能打开，所以记日志后返回夹具，
+      // 而不是让整个列表 500。
+      let projects: readonly unknown[] = []
+      let warnings: readonly string[] = []
+      try {
+        const index = discoverWorkspaceProjectIndex(workspaceRoots.roots())
+        projects = index.projects
+        warnings = index.warnings
       } catch (error) {
         console.warn(
-          `[bio-demo] 扫描磁盘工作区失败（${WORKSPACE_ROOT}）：` +
+          `[bio-demo] 扫描磁盘工作区失败：` +
             (error instanceof Error ? error.message : String(error)),
         )
       }
-      json(response, 200, { workspaces: [...listWorkspaces(), ...projects] })
+      json(response, 200, {
+        workspaces: [...listWorkspaces(), ...projects],
+        ...(warnings.length === 0 ? {} : { warnings }),
+      })
       return
     }
 
@@ -452,7 +602,7 @@ const server = createServer(async (request, response) => {
         json(response, 400, {
           error: {
             code: 'workspace-project-invalid',
-            message: '请求体不是合法 JSON；需要 {"parent":"相对路径","name":"项目名"}。',
+            message: '请求体不是合法 JSON；需要 {"parent":"相对路径","name":"项目名","root":"根 id（可选）"}。',
             field: 'body',
           },
         })
@@ -462,31 +612,33 @@ const server = createServer(async (request, response) => {
         json(response, 400, {
           error: {
             code: 'workspace-project-invalid',
-            message: '请求体必须是 JSON 对象：{"parent":"相对路径","name":"项目名"}。',
+            message: '请求体必须是 JSON 对象：{"parent":"相对路径","name":"项目名","root":"根 id（可选）"}。',
             field: 'body',
           },
         })
         return
       }
-      const fields = payload as { readonly parent?: unknown; readonly name?: unknown }
+      const fields = payload as {
+        readonly parent?: unknown
+        readonly name?: unknown
+        readonly root?: unknown
+      }
       try {
-        json(
-          response,
-          200,
-          createProjectWorkspace(WORKSPACE_ROOT, {
-            parent: fields.parent,
-            name: fields.name,
-          }),
-        )
+        // 根缺省 = default（旧客户端不带 root 字段仍然可用）。
+        const root = resolveRequestedRoot(workspaceRoots, fields.root)
+        const created = createProjectWorkspace(root.path, {
+          parent: fields.parent,
+          name: fields.name,
+        })
+        // 返回的 id 必须是新命名空间：客户端拿它调 `/api/state` / 打开工作台。
+        json(response, 200, {
+          ...created,
+          id: workspaceProjectIdOf(root.id, created.path),
+          rootId: root.id,
+        })
       } catch (error) {
-        if (error instanceof WorkspaceProjectError) {
-          json(response, error.status, {
-            error: {
-              code: error.code,
-              message: error.message,
-              ...(error.field === undefined ? {} : { field: error.field }),
-            },
-          })
+        if (error instanceof WorkspaceProjectError || error instanceof WorkspaceRootError) {
+          respondWorkspaceError(response, error)
           return
         }
         throw error
@@ -515,7 +667,7 @@ const server = createServer(async (request, response) => {
         return
       }
       const outcome = saveWorkspaceDocument({
-        root: WORKSPACE_ROOT,
+        root: workspaceProjects,
         session: documentSession,
         workbench: host.ctx,
       })
@@ -551,13 +703,28 @@ const server = createServer(async (request, response) => {
      */
     if (url.pathname === '/api/workspace/files' && request.method === 'GET') {
       try {
+        // `?root=` 缺省 = default 根（旧客户端仍然工作）；路径 realpath 校验在
+        // 该根内，跨根浏览只能通过切换 root 参数，不能靠 `..`。
+        const root = resolveRequestedRoot(workspaceRoots, url.searchParams.get('root') ?? '')
         const listing = await listWorkspaceDirectory({
-          root: WORKSPACE_ROOT,
+          root: root.path,
           path: url.searchParams.get('path') ?? '',
         })
-        json(response, 200, { ok: true, ...listing })
+        json(response, 200, {
+          ok: true,
+          rootId: root.id,
+          rootName: root.name,
+          ...listing,
+        })
       } catch (error) {
         if (error instanceof WorkspaceFilesError) {
+          json(response, error.status, {
+            ok: false,
+            error: { code: error.code, message: error.message },
+          })
+          return
+        }
+        if (error instanceof WorkspaceRootError) {
           json(response, error.status, {
             ok: false,
             error: { code: error.code, message: error.message },
@@ -1809,7 +1976,7 @@ const server = createServer(async (request, response) => {
           },
           // 与 `/api/state` 共用同一份归属登记：求解读的文档必须就是画布/面板
           // 正在显示的那份，否则"生成后求解还是旧模型"会从另一条路回来。
-          { session: documentSession, workspaceRoot: WORKSPACE_ROOT },
+          { session: documentSession, workspaceRoot: workspaceProjects },
         )
         // 求解响应可能很大（网架 8.8 MB）；只在这里做传输压缩，其它端点
         // 仍走 `json()`——压缩只影响字节，解压后就是同一个 JSON。
@@ -1969,7 +2136,7 @@ const server = createServer(async (request, response) => {
           ...(typeof payload.caseName === 'string' && payload.caseName !== ''
             ? { caseName: payload.caseName }
             : {}),
-        }, { session: documentSession, workspaceRoot: WORKSPACE_ROOT })
+        }, { session: documentSession, workspaceRoot: workspaceProjects })
         // 与上面那条求解路由同口径：大响应 gzip，小响应/不支持 gzip 原样。
         const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
         response.writeHead(200, encoded.headers)
