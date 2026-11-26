@@ -1,0 +1,45 @@
+P4.1 真机验收关键输出（2026-11-26，port 5147）
+
+PLATE (16 surfaces -> plate4)
+  state.document.name = 四边简支方板
+  run = true, case 面荷载 = finished
+  autoConstrained.length = 27
+  max |uZ| = 0.831174056e-3 m
+  solver elapsed = 15-19 ms
+
+MEMBRANE (16 surfaces -> membrane4, local-x in-plane load)
+  state.document.name = P4.1 纯膜（面内荷载）
+  run = true, case 面荷载 = finished
+  autoConstrained.length = 36
+  max |uX| = 0.0173318e-3 m
+
+INCLINED (member 1 corner lifted 0.8 m, behavior=plate)
+  state.derivationError =
+    inclined-surface-requires-p4-2: 构件 1 是面（surface），面刚度行为是 plate（纯板），
+    但它不是轴对齐面：法向 e3 = (-0.348155, -0.348155, 0.870388)，
+    非主分量必须 ≤ 1e-9（[INCLINED_SURFACE_NOT_SUPPORTED]）。...
+  属性面板逐字显示该原文（surface-behavior-server-detail）
+
+10x10 真机数值（integration test）
+  简支方板中心挠度 w = -2.779344e-4 m
+  解析 0.00406 qL^4/D = -2.770950e-4 m
+  相对误差 = 0.303% (容差 6%)
+  一阶频率 f1 = 9.516540 Hz
+  解析 (π²(1/a²+1/b²)√(D/ρt))/2π = 9.597292 Hz
+  相对误差 = 0.841% (容差 3%)
+  autoConstrained = 363 = 3*(10+1)^2
+
+纯膜面内 patch（均匀应变场）
+  位移 = 指定均匀应变场（逐结点误差 < 1e-15）
+  边界反力 = ±50 000 N（相对误差 < 1e-10）
+
+测试（FEMRS_MODULE 指向 nodejs pkg）
+  pnpm test: 2937 tests / 2914 pass / 0 fail / 23 skipped
+  analysis: 862 pass
+  model: 543 pass
+  solver-femrs: 397 pass（含 7 真机 + 7 替身 P4.1）
+  workbench client: 853 pass
+  demo: 643 pass
+  pnpm typecheck: pass
+  check:styles 新增违规: 0
+  i18n: --check --threshold=0.665 pass

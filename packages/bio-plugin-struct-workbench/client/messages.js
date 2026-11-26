@@ -464,7 +464,7 @@ export const workbenchMessages = {
     // ── 面行为（surface.behavior）编辑：属性面板下拉 ─────────────────
     'workbench.properties.surfaceBehavior.title': '面行为',
     'workbench.properties.surfaceBehavior.hint':
-      '决定这个面派生什么：壳派生 shell4；只导荷不派生单元、只把面荷载传给周边框架；板 / 膜需等 P4 内核。',
+      '决定这个面派生什么：壳派生 shell4；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态。',
     'workbench.properties.surfaceBehavior.save': '应用',
     'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
     'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
@@ -476,9 +476,6 @@ export const workbenchMessages = {
       '壳（shell）：派生 shell4（Q4 膜 + MITC4 弯），下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.load-only':
       '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架，下一轮求解按此行为。',
-    'workbench.properties.surfaceBehavior.not-implemented':
-      '派生未实现（P4 内核）：板 / 膜单元尚未接通，下一轮求解会显式拒绝。请先用「壳」或「只导荷」。',
-    'workbench.properties.surfaceBehavior.not-implemented-server': '服务端派生原文：{message}',
     'workbench.properties.surfaceBehavior.derivation-other':
       '当前文档不可派生，但服务端原因没有指向这个构件（可能来自其它构件）。',
     'workbench.properties.solid-not-implemented': '未实现（等 P5）：体块可编辑、可保存，但派生与求解会显式拒绝。',
@@ -628,6 +625,11 @@ export const workbenchMessages = {
     'workbench.results.solve-failed': '求解失败（服务端原文）：{error}',
     'workbench.results.case-title': '工况「{name}」',
     'workbench.results.no-rotation': '本结果每结点 {dofs} 个自由度，没有转动自由度；不补 0。',
+    'workbench.results.auto-constrained':
+      '自动约束 {count} 个自由度（纯板 / 纯膜的零刚度面内 / 横向自由度，由内核隐式固定，' +
+      '不是用户加的支座；它们与显式支座一样计入反力）。结点 / 分量（按模型结点顺序，' +
+      '最多显示前 10 个）：{detail}',
+    'workbench.results.auto-constrained-item': '结点 {node} · {component}',
     'workbench.results.check-target': '目标：{name}',
     'workbench.results.check-case': '工况：{name}',
     'workbench.results.check-demand': '作用 {value}',
@@ -1967,7 +1969,7 @@ export const workbenchMessages = {
     // ── Surface behaviour editor (surface.behavior) ──────────────────
     'workbench.properties.surfaceBehavior.title': 'Surface behaviour', // needs-review
     'workbench.properties.surfaceBehavior.hint':
-      'Decides what this surface derives: shell derives shell4; loads-only derives no element and only transfers surface loads to the surrounding frames; plate / membrane wait for the P4 kernel.', // needs-review
+      'Decides what this surface derives: shell derives shell4; plate derives plate4 (pure bending); membrane derives membrane4 (pure in-plane); loads-only derives no element and only transfers surface loads to the surrounding frames. P4.1 supports axis-aligned surfaces with linear static / modal only.', // needs-review
     'workbench.properties.surfaceBehavior.save': 'Apply', // needs-review
     'workbench.properties.surfaceBehavior.saved': 'Surface behaviour saved: {behavior}.', // needs-review
     'workbench.properties.surfaceBehavior.unchanged': 'Already matches the document; nothing changed.', // needs-review
@@ -1979,9 +1981,6 @@ export const workbenchMessages = {
       'Shell: derives shell4 (Q4 membrane + MITC4 bending); the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.load-only':
       'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules, and the next solve uses this behaviour.', // needs-review
-    'workbench.properties.surfaceBehavior.not-implemented':
-      'Derivation not implemented yet (P4 kernel): plate / membrane elements are not wired up, so the next solve will be rejected explicitly. Use Shell or Loads only for now.', // needs-review
-    'workbench.properties.surfaceBehavior.not-implemented-server': 'Original server derivation error: {message}', // needs-review
     'workbench.properties.surfaceBehavior.derivation-other':
       'The document cannot be derived, but the server reason does not point at this member (it may come from another member).', // needs-review
     'workbench.properties.solid-not-implemented': 'Not implemented (waiting for P5): solids can be edited and saved, but derivation and solving are rejected explicitly.', // needs-review
@@ -2129,6 +2128,10 @@ export const workbenchMessages = {
     'workbench.results.solve-failed': 'Solve failed (server text): {error}', // needs-review
     'workbench.results.case-title': 'Case "{name}"', // needs-review
     'workbench.results.no-rotation': 'This result has {dofs} DOFs per node with no rotational DOFs; no zeros are filled in.', // needs-review
+    'workbench.results.auto-constrained':
+      'Auto-constrained {count} DOF (zero-stiffness in-plane / transverse DOF of pure plate / membrane surfaces, fixed implicitly by the kernel, not user supports; they produce reactions like explicit supports). Node / component (model node order, first 10 at most): {detail}', // needs-review
+    'workbench.results.auto-constrained-item': 'node {node} · {component}', // needs-review
+
     'workbench.results.check-target': 'Target: {name}', // needs-review
     'workbench.results.check-case': 'Case: {name}', // needs-review
     'workbench.results.check-demand': 'Demand {value}', // needs-review
