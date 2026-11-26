@@ -280,20 +280,20 @@ const TABLE_FALLBACK_VIEWPORT = 320
 /** 表格容器：底栏高度固定，表格自己滚（表头 sticky 才有意义）。 */
 const ROOT_STYLE = 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto'
 const TABS_STYLE =
-  'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid #26313d;' +
-  'background:#161d26;flex:0 0 30px'
-const CONTENT_STYLE = 'flex:1 1 auto;min-height:0;overflow:auto;background:#10151c'
+  'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid var(--bio-line);' +
+  'background:var(--bio-panel);flex:0 0 30px'
+const CONTENT_STYLE = 'flex:1 1 auto;min-height:0;overflow:auto;background:var(--bio-bg)'
 // 分量选择行：与标签条同一底色，高度固定（表格内容区仍由 flex 给出上界，
 // 否则虚拟列表会被内容撑到 count×rowHeight）。横向可滚：窄窗口下七个按钮
 // 不折行、不挤压表格。
 const COMPONENT_PICKER_STYLE =
-  'display:flex;align-items:center;gap:2px;padding:4px 8px;border-bottom:1px solid #1b232d;' +
-  'background:#0d1218;flex:0 0 auto;overflow-x:auto;white-space:nowrap'
+  'display:flex;align-items:center;gap:2px;padding:4px 8px;border-bottom:1px solid var(--bio-table-line);' +
+  'background:var(--bio-field);flex:0 0 auto;overflow-x:auto;white-space:nowrap'
 const NOTE_STYLE =
-  'margin:0;padding:6px 12px;border-bottom:1px solid #1b232d;background:#0d1218;' +
-  'color:#7d8b9a;font-size:11.5px;line-height:1.5'
-const EMPTY_STYLE = 'padding:16px;color:#7d8b9a;font-size:12px;line-height:1.6'
-const EMPTY_TITLE_STYLE = 'margin:0 0 4px;color:#d6e2ee;font-size:13px'
+  'margin:0;padding:6px 12px;border-bottom:1px solid var(--bio-table-line);background:var(--bio-field);' +
+  'color:var(--bio-muted);font-size:11.5px;line-height:1.5'
+const EMPTY_STYLE = 'padding:16px;color:var(--bio-muted);font-size:12px;line-height:1.6'
+const EMPTY_TITLE_STYLE = 'margin:0 0 4px;color:var(--bio-text);font-size:13px'
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
@@ -1464,14 +1464,14 @@ function renderTabStrip(view, activeTab) {
           class: `bio-table-tab${active ? ' is-active' : ''}`,
           style:
             'padding:5px 11px;border:1px solid ' +
-            (active ? '#26313d' : 'transparent') +
+            (active ? 'var(--bio-line)' : 'transparent') +
             ';border-bottom:none;border-radius:6px 6px 0 0;cursor:pointer;font-size:12px;' +
             'margin-bottom:' +
             (active ? '-1px' : '0') +
             ';background:' +
-            (active ? '#10151c' : 'transparent') +
+            (active ? 'var(--bio-bg)' : 'transparent') +
             ';color:' +
-            (active ? '#d6e2ee' : '#7d8b9a'),
+            (active ? 'var(--bio-text)' : 'var(--bio-muted)'),
           dataset: { tab: tab.id },
           onClick: () => view?.ui?.setActiveTab?.(tab.id),
         },
@@ -1502,12 +1502,12 @@ function renderComponentPicker(view, activeComponent) {
           class: `bio-table-component${active ? ' is-active' : ''}`,
           style:
             'padding:2px 9px;border:1px solid ' +
-            (active ? '#2f4a63' : 'transparent') +
+            (active ? 'var(--bio-accent-border)' : 'transparent') +
             ';border-radius:4px;cursor:pointer;font-size:11.5px;white-space:nowrap;' +
             'background:' +
-            (active ? '#1d2733' : 'transparent') +
+            (active ? 'var(--bio-row)' : 'transparent') +
             ';color:' +
-            (active ? '#d6e2ee' : '#7d8b9a'),
+            (active ? 'var(--bio-text)' : 'var(--bio-muted)'),
           dataset: { component: option.id },
           onClick: () => view?.ui?.setResultComponent?.(option.id),
         },
@@ -1552,8 +1552,8 @@ function renderDefinitionFilterBar(view, table, filter) {
       dataset: { definitionFilter: filter.kind },
       style:
         'display:flex;align-items:center;gap:8px;margin:2px 8px 0;padding:3px 8px;' +
-        'border:1px solid #2a6a8c;border-radius:4px;background:#17384a;' +
-        'color:#bfe6ff;font-size:11.5px;flex:none',
+        'border:1px solid var(--bio-accent-border);border-radius:4px;background:var(--bio-sel);' +
+        'color:var(--bio-accent-text);font-size:11.5px;flex:none',
     },
     h(
       'span',
@@ -1568,11 +1568,11 @@ function renderDefinitionFilterBar(view, table, filter) {
     ),
     // 分隔符单独一个 span：两段文字在 flex 里各有 gap，但纯文本读取时不会
     // 自动出现分隔——验收/读屏要看到与设计一致的「 · 」。
-    h('span', { style: 'flex:none;color:#7d8b9a' }, ' · '),
+    h('span', { style: 'flex:none;color:var(--bio-muted)' }, ' · '),
     h(
       'span',
       {
-        style: 'flex:none;cursor:pointer;color:#4cc2ff;text-decoration:underline dotted',
+        style: 'flex:none;cursor:pointer;color:var(--bio-accent);text-decoration:underline dotted',
         dataset: { action: 'clear-definition-filter' },
         onClick: () => view?.onClearDefinitionFilter?.(),
       },
@@ -1682,22 +1682,24 @@ function createRowFactory(ownerDocument, table, view) {
       })
     }
     const cells = ensureCells(row)
-    row.className = model !== undefined && model.selected === true ? 'is-selected' : ''
+    // 行底色/问题严重度色走类名（注入的 token 样式），不再逐行写 style：
+    // 虚拟列表复用行节点时，改 className 比改 style 更少触发样式重算。
+    const rowClasses = []
+    if (model?.selected === true) rowClasses.push('is-selected')
+    if (model?.kind === 'issue') {
+      rowClasses.push(model.severity === 'error' ? 'is-issue-error' : 'is-issue-warning')
+    }
+    row.className = rowClasses.join(' ')
     row.dataset.rowKind = model?.kind ?? 'unknown'
     row.dataset.rowId = String(model?.id ?? '')
-    if (model?.kind === 'issue') {
-      row.style.background = model.severity === 'error' ? '#2a1515' : '#241f12'
-    } else {
-      row.style.background = ''
-    }
     for (let cellIndex = 0; cellIndex < columnCount; cellIndex += 1) {
       const cell = model?.cells[cellIndex] ?? { text: '' }
       const td = cells[cellIndex]
-      const severityColor =
+      const severityClass =
         model?.kind === 'issue' && cellIndex === 0
           ? model.severity === 'error'
-            ? '#ff6b6b'
-            : '#ffb454'
+            ? 'bio-issue-error'
+            : 'bio-issue-warning'
           : ''
       if (cell.action !== undefined) {
         // 操作列：按钮只建一次，点击时按**当前行**取 action（行是复用的，
@@ -1720,23 +1722,21 @@ function createRowFactory(ownerDocument, table, view) {
         }
         actionButton.textContent = cell.action.label
         actionButton.title = cell.action.title ?? cell.action.label
-        td.className = ''
+        td.className = 'bio-table-action-cell'
         td.title = ''
-        td.style.overflow = 'visible'
-        td.style.textOverflow = ''
-        td.style.textAlign = ''
-        td.style.color = ''
         continue
       }
       td.replaceChildren()
       td.textContent = cell.text
-      td.className = cell.numeric === true ? 'bio-num' : ''
+      const classes = []
+      if (cell.numeric === true) classes.push('bio-num')
+      if (severityClass !== '') classes.push(severityClass)
+      td.className = classes.join(' ')
       td.title = cell.title ?? ''
-      td.style.overflow = 'hidden'
-      td.style.textOverflow = 'ellipsis'
-      td.style.textAlign = cell.numeric === true ? 'right' : ''
-      // 分类色只用于"类型"等带 `tone` 的单元格；问题严重度色优先。
-      td.style.color = severityColor !== '' ? severityColor : (cell.tone ?? '')
+      // 分类色只用于"类型"等带 `tone` 的单元格；问题严重度色由类名给。
+      // `tone` 是 labels.js 给的运行时颜色字符串，没有对应的有限类名集合，
+      // 这里保留一次 style.color（唯一剩下的行内样式，数据驱动）。
+      td.style.color = severityClass !== '' ? '' : (cell.tone ?? '')
     }
     return row
   }
@@ -1749,7 +1749,7 @@ function createSpacerFactory(ownerDocument, columnCount) {
     row.className = 'bio-table-spacer'
     const cell = ownerDocument.createElement('td')
     cell.setAttribute('colspan', String(columnCount))
-    cell.style.cssText = 'padding:0;border:0;height:0'
+    cell.className = 'bio-table-spacer-cell'
     row.append(cell)
     return {
       element: row,
@@ -1818,7 +1818,7 @@ function createTablesPrimitiveFrame() {
         try {
           instance?.destroy?.()
         } catch (error) {
-          console.warn('[bio-workbench-client] 表格原语销毁失败', error)
+          console.warn('[bio-workbench-client] primitive dispose failed (tables)', error)
         }
       }
       frame = []
@@ -1925,6 +1925,13 @@ const TABLES_STYLES = `
 .bio-tables-empty.bio-ui-card {
   margin: var(--bio-space-4);
 }
+.bio-table tr.is-issue-error td { background: color-mix(in srgb, var(--bio-error) 14%, var(--bio-bg)); }
+.bio-table tr.is-issue-warning td { background: color-mix(in srgb, var(--bio-warn) 12%, var(--bio-bg)); }
+.bio-table td.bio-issue-error { color: var(--bio-error); }
+.bio-table td.bio-issue-warning { color: var(--bio-warn); }
+.bio-table td.bio-num { text-align: right; }
+.bio-table td.bio-table-action-cell { overflow: visible; text-align: center; }
+.bio-table-spacer-cell { padding: 0; border: 0; height: 0; }
 .bio-table-action {
   height: 18px;
   padding: 0 var(--bio-space-2);
@@ -1951,7 +1958,7 @@ function ensureTablesStyles(view, doc) {
     inject(TABLES_STYLES_ID, TABLES_STYLES, { doc })
     tablesStyledDocuments.add(doc)
   } catch (error) {
-    console.warn('[bio-workbench-client] 底栏样式注入失败', error)
+    console.warn('[bio-workbench-client] style injection failed (tables)', error)
   }
 }
 
@@ -1969,7 +1976,7 @@ function buildTabBar(ui, doc, view, activeTab) {
         label: tab.label,
         variant: 'ghost',
         size: 'sm',
-        className: active ? 'bio-tables-tab is-active' : 'bio-tables-tab',
+        className: active ? 'bio-table-tab bio-tables-tab is-active' : 'bio-table-tab bio-tables-tab',
         onClick: () => view?.ui?.setActiveTab?.(tab.id),
       },
       { doc },
@@ -2003,7 +2010,7 @@ function buildComponentPicker(ui, doc, view, activeComponent) {
         label: t(option.key),
         variant: 'ghost',
         size: 'sm',
-        className: active ? 'bio-tables-component is-active' : 'bio-tables-component',
+        className: active ? 'bio-table-component bio-tables-component is-active' : 'bio-table-component bio-tables-component',
         onClick: () => view?.ui?.setResultComponent?.(option.id),
       },
       { doc },
@@ -2094,7 +2101,7 @@ function buildEmptyCard(ui, doc, empty) {
       title: empty.title,
       description: empty.hint,
       padding: 'sm',
-      className: 'bio-tables-empty',
+      className: 'bio-table-empty bio-tables-empty',
     },
     { doc },
   )

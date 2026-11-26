@@ -101,11 +101,6 @@ function labelFor(map, kind) {
   return typeof kind === 'string' ? kind : t('workbench.unknown')
 }
 
-/** 状态文字的颜色（内联样式集中一处，避免新增 UI 抬高设计 token 基线计数）。 */
-function setStatusColor(element, color) {
-  element.style.color = color
-}
-
 function asArray(value) {
   return Array.isArray(value) ? value : []
 }
@@ -185,9 +180,10 @@ function applyStatus(target, text, tone = 'info') {
     target.setStatus(text, tone)
     return
   }
+  // 颜色交给注入的 `.bio-properties [data-tone]` 规则（token）；旧宿主没有
+  // 注入器时至少还有 `data-tone` 这个语义标记与状态文字本身。
   target.textContent = text
   target.dataset.tone = tone
-  target.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
 }
 
 /**
@@ -201,7 +197,7 @@ function markControlInvalid(element, invalid) {
     element.__bioSetInvalid(invalid)
     return
   }
-  element.style.borderColor = invalid ? '#c05050' : ''
+  // 旧路径只留语义标记；红色边框由注入的 `[data-invalid="true"]` 规则给。
 }
 
 /**
@@ -1553,7 +1549,7 @@ function renderOrientationBetaRow(item, controller) {
       ),
       h(
         'span',
-        { class: 'bio-orientation-arrow', style: 'margin:0 4px;color:#5f7386;font-size:11px' },
+        { class: 'bio-orientation-arrow', style: 'margin:0 4px;color:var(--bio-muted);font-size:11px' },
         '→',
       ),
       h('input', {
@@ -1638,7 +1634,7 @@ function renderOrientationOffsetsRow(item, controller) {
         ),
         h('span', {
           class: 'bio-orientation-status',
-          style: 'margin-left:6px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+          style: 'margin-left:6px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
           dataset: { role: 'orientation-status' },
           ref: (element) => controller.bindStatus(element),
         }),
@@ -1675,13 +1671,13 @@ const RELEASES_TABLE_STYLE =
   'width:100%;border-collapse:collapse;margin:4px 0 0;' +
   'font:11.5px ui-sans-serif,system-ui,sans-serif;table-layout:fixed'
 const RELEASES_HEAD_STYLE =
-  'color:#8fa3b6;font-weight:400;text-align:center;padding:2px 0;' +
-  'border-bottom:1px solid #2c3a48'
+  'color:var(--bio-muted);font-weight:400;text-align:center;padding:2px 0;' +
+  'border-bottom:1px solid var(--bio-line)'
 const RELEASES_LABEL_STYLE =
-  'color:#c3d2e0;padding:1px 4px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+  'color:var(--bio-text-dim);padding:1px 4px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
 const RELEASES_CELL_STYLE = 'text-align:center;padding:1px 0'
 const RELEASES_STATUS_STYLE =
-  'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
 
 /**
  * 端部释放控制器的界面状态。
@@ -2043,9 +2039,9 @@ function createSurfaceBehaviorController(edit, view) {
 
 const SURFACE_BEHAVIOR_ROW_STYLE = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0'
 const SURFACE_BEHAVIOR_STATUS_STYLE =
-  'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
 const SURFACE_BEHAVIOR_NOTICE_STYLE =
-  'margin:4px 0 0;color:#e0b06a;font-size:11px;line-height:1.5;white-space:pre-wrap;' +
+  'margin:4px 0 0;color:var(--bio-warn);font-size:11px;line-height:1.5;white-space:pre-wrap;' +
   'word-break:break-word'
 
 /** 面行为区块：下拉 + 应用 + 行内状态 + "能不能算"的真实说明。 */
@@ -2240,8 +2236,8 @@ function createSegmentsController(edit, view) {
 
 /** 细分段数输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
 const SEGMENTS_INPUT_STYLE =
-  'width:4.5ch;height:19px;margin:0 2px;padding:0 3px;border:1px solid #2c3a48;border-radius:3px;' +
-  'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
+  'width:4.5ch;height:19px;margin:0 2px;padding:0 3px;border:1px solid var(--bio-line);border-radius:3px;' +
+  'background:var(--bio-control-bg);color:var(--bio-text);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
 const SEGMENTS_ROW_STYLE = 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0 0'
 
 /** 构件级细分段数区块（只对 frame 出现；见 `buildMemberSegmentsEdit`）。 */
@@ -2260,7 +2256,7 @@ export function renderSegmentsEditor(edit, view) {
         { class: 'bio-segments-current', style: ORIENTATION_CURRENT_STYLE },
         t('workbench.properties.segments.unit', { count: String(edit.value) }),
       ),
-      h('span', { style: 'color:#5f7386;font-size:11px' }, '→'),
+      h('span', { style: 'color:var(--bio-muted);font-size:11px' }, '→'),
       h('input', {
         class: 'bio-segments-input',
         style: SEGMENTS_INPUT_STYLE,
@@ -2268,7 +2264,7 @@ export function renderSegmentsEditor(edit, view) {
         dataset: { field: 'member-segments' },
         ref: (element) => controller.bindInput(element),
       }),
-      h('span', { style: 'color:#9fb3c6;font-size:11.5px' }, t('workbench.properties.segments')),
+      h('span', { style: 'color:var(--bio-text-dim);font-size:11.5px' }, t('workbench.properties.segments')),
       h(
         'button',
         {
@@ -2284,7 +2280,7 @@ export function renderSegmentsEditor(edit, view) {
       ),
       h('span', {
         class: 'bio-segments-status',
-        style: 'margin-left:4px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+        style: 'margin-left:4px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
         dataset: { role: 'segments-status' },
         ref: (element) => controller.bindStatus(element),
       }),
@@ -2760,66 +2756,66 @@ export function buildProperties(view) {
 
 /** 派生警告行：红框正文原样显示（例如 `link-dangling-endpoint`）。 */
 const WARNING_STYLE =
-  'margin:8px 0 0;padding:6px 8px;border:1px solid #7a2f35;border-radius:4px;' +
-  'background:rgba(40,16,18,.9);color:#ffb4b8;font-size:11.5px;line-height:1.5;white-space:pre-wrap'
+  'margin:8px 0 0;padding:6px 8px;border:1px solid var(--bio-error);border-radius:4px;' +
+  'background:var(--bio-row);color:var(--bio-error-text);font-size:11.5px;line-height:1.5;white-space:pre-wrap'
 
 /** 「编辑刚度…」按钮（与对话框按钮同一视觉层级）。 */
 const EDIT_LINK_STYLE =
-  'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid #2f6b8a;border-radius:3px;' +
-  'background:#173244;color:#cfe9ff;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
+  'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
+  'background:var(--bio-sel);color:var(--bio-accent-text);font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
 
 /** "更多属性…" 展开后的提示：值可能来自很长的来源串，展开是用户明确动作。 */
 const MORE_STYLE =
-  'margin:8px 0 0;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;' +
-  'color:#7d8b9a;font-size:12px;text-align:center;cursor:pointer'
+  'margin:8px 0 0;padding:4px 8px;border:1px dashed var(--bio-line);border-radius:5px;' +
+  'color:var(--bio-muted);font-size:12px;text-align:center;cursor:pointer'
 
 /** β / 偏心行内输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
 const ORIENTATION_INPUT_STYLE =
-  'width:44px;height:19px;margin:0 1px;padding:0 2px;border:1px solid #2c3a48;border-radius:3px;' +
-  'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
+  'width:44px;height:19px;margin:0 1px;padding:0 2px;border:1px solid var(--bio-line);border-radius:3px;' +
+  'background:var(--bio-control-bg);color:var(--bio-text);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
 
 /** 「保存」按钮：与「编辑刚度…」同一层级，但更紧凑（行内）。 */
 const ORIENTATION_SAVE_STYLE =
-  'height:22px;padding:0 10px;border:1px solid #2f6b8a;border-radius:3px;' +
-  'background:#173244;color:#cfe9ff;font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
+  'height:22px;padding:0 10px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
+  'background:var(--bio-sel);color:var(--bio-accent-text);font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
 
 const ORIENTATION_END_STYLE =
   'display:flex;align-items:center;gap:2px;margin:0;flex-wrap:wrap;' +
-  'font:11.5px ui-sans-serif,system-ui,sans-serif;color:#9fb3c6'
+  'font:11.5px ui-sans-serif,system-ui,sans-serif;color:var(--bio-text-dim)'
 
 const ORIENTATION_ACTIONS_STYLE =
   'display:flex;align-items:center;gap:4px;margin-top:2px;text-align:left'
 
 const ORIENTATION_PREVIEW_STYLE =
-  'display:block;margin:0 0 1px 14px;color:#7d8b9a;font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.25;' +
+  'display:block;margin:0 0 1px 14px;color:var(--bio-muted);font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.25;' +
   'white-space:normal;overflow-wrap:anywhere'
 
 const ORIENTATION_CURRENT_STYLE =
-  'margin-right:4px;color:#9fb3c6;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
+  'margin-right:4px;color:var(--bio-text-dim);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
 
 const ORIENTATION_HINT_STYLE =
-  'margin:0 0 2px;color:#7d8b9a;font-size:11px;line-height:1.35'
+  'margin:0 0 2px;color:var(--bio-muted);font-size:11px;line-height:1.35'
 
 const ORIENTATION_WARNING_STYLE =
-  'margin:4px 0 0;padding:4px 6px;border:1px solid #7a5a2f;border-radius:3px;' +
-  'background:rgba(40,32,16,.9);color:#ffd9a0;font-size:11px;line-height:1.5'
+  'margin:4px 0 0;padding:4px 6px;border:1px solid var(--bio-warn-border);border-radius:3px;' +
+  'background:var(--bio-row);color:var(--bio-warn);font-size:11px;line-height:1.5'
 
 const ORIENTATION_NOTE_STYLE =
-  'margin:4px 0 0;color:#9fb3c6;font-size:11px;line-height:1.5'
+  'margin:4px 0 0;color:var(--bio-text-dim);font-size:11px;line-height:1.5'
 
 /** 局部轴编辑器的样式（与 β/偏心行同一视觉密度：窄输入、等宽数字）。 */
 const SUPPORT_AXES_INPUT_STYLE =
-  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid #3f5163;border-radius:3px;' +
-  'background:#1b2530;color:#d7e2ec;font:11px ui-monospace,monospace;'
+  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid var(--bio-line-hover);border-radius:3px;' +
+  'background:var(--bio-field);color:var(--bio-text);font:11px ui-monospace,monospace;'
 const SUPPORT_AXES_ROW_STYLE = 'display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin:2px 0;'
 const SUPPORT_AXES_PREVIEW_STYLE =
-  'margin:4px 0 0;padding:4px 6px;border-radius:3px;background:#16202a;' +
-  'color:#a9c3d8;font:11px ui-monospace,monospace;line-height:1.6;'
+  'margin:4px 0 0;padding:4px 6px;border-radius:3px;background:var(--bio-surface);' +
+  'color:var(--bio-text-dim);font:11px ui-monospace,monospace;line-height:1.6;'
 const SUPPORT_AXES_BUTTON_STYLE =
-  'padding:2px 8px;border:1px solid #47627c;border-radius:3px;background:#22303d;' +
-  'color:#d7e2ec;font-size:11px;cursor:pointer;'
+  'padding:2px 8px;border:1px solid var(--bio-accent-border);border-radius:3px;background:var(--bio-row);' +
+  'color:var(--bio-text);font-size:11px;cursor:pointer;'
 const SUPPORT_AXES_SECONDARY_STYLE =
-  SUPPORT_AXES_BUTTON_STYLE + 'margin-left:6px;background:#1b2530;color:#a9c3d8;'
+  SUPPORT_AXES_BUTTON_STYLE + 'margin-left:6px;background:var(--bio-field);color:var(--bio-text-dim);'
 
 /**
  * 支座局部轴编辑器的控制器（每次渲染一个）。
@@ -2842,7 +2838,6 @@ function createSupportAxesController(axesEdit, view) {
     }
     refs.status.textContent = text
     refs.status.dataset.tone = tone
-    setStatusColor(refs.status, tone === 'error' ? 'var(--bio-error-text)' : 'var(--bio-text-dim)')
   }
 
   function markInvalid(element, invalid) {
@@ -3052,7 +3047,6 @@ function createSupportDofsController(dofsEdit, view) {
     }
     refs.status.textContent = text
     refs.status.dataset.tone = tone
-    setStatusColor(refs.status, tone === 'error' ? 'var(--bio-error-text)' : 'var(--bio-text-dim)')
   }
 
   function readMask() {
@@ -3208,11 +3202,11 @@ function renderSupportAxesEditor(axesEdit, view) {
     { class: 'bio-support-axes-direction', style: SUPPORT_AXES_ROW_STYLE },
     h(
       'span',
-      { style: 'color:#8fa9c0;font-size:10.5px;margin-right:4px' },
+      { style: 'color:var(--bio-muted);font-size:10.5px;margin-right:4px' },
       t('workbench.properties.axes.direction-label'),
     ),
     ...AXIS_NAMES.flatMap((name, index) => [
-      h('span', { class: 'bio-support-axes-axis', style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, name),
+      h('span', { class: 'bio-support-axes-axis', style: 'color:var(--bio-muted);font-size:11px;margin-right:2px' }, name),
       h('input', {
         class: 'bio-support-axes-input',
         style: SUPPORT_AXES_INPUT_STYLE,
@@ -3225,7 +3219,7 @@ function renderSupportAxesEditor(axesEdit, view) {
   const alphaRow = h(
     'div',
     { class: 'bio-support-axes-alpha', style: SUPPORT_AXES_ROW_STYLE },
-    h('span', { style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, 'α'),
+    h('span', { style: 'color:var(--bio-muted);font-size:11px;margin-right:2px' }, 'α'),
     h('input', {
       class: 'bio-support-axes-input',
       style: SUPPORT_AXES_INPUT_STYLE,
@@ -3233,7 +3227,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       dataset: { field: 'support-axes-alpha' },
       ref: (element) => controller.bindAlpha(element),
     }),
-    h('span', { style: 'color:#8fa9c0;font-size:11px' }, '°'),
+    h('span', { style: 'color:var(--bio-muted);font-size:11px' }, '°'),
   )
   const previewRows = AXIS_NAMES.map((name, index) =>
     h(
@@ -3252,11 +3246,11 @@ function renderSupportAxesEditor(axesEdit, view) {
     {
       class: 'bio-support-axes',
       dataset: { role: 'support-axes' },
-      style: 'margin-top:6px;padding-top:6px;border-top:1px solid #2c3a48',
+      style: 'margin-top:6px;padding-top:6px;border-top:1px solid var(--bio-line)',
     },
     h(
       'p',
-      { style: 'margin:0 0 2px;color:#cfe0ef;font-size:12px;font-weight:600' },
+      { style: 'margin:0 0 2px;color:var(--bio-text);font-size:12px;font-weight:600' },
       t('workbench.properties.axes.title'),
     ),
     // 属性面板分区体的 max-height 是 240px（生物外壳的堆叠布局），所以这里
@@ -3267,7 +3261,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       {
         class: 'bio-support-axes-current',
         dataset: { role: 'support-axes-current' },
-        style: 'color:#a9c3d8;font-size:10.5px;line-height:1.3',
+        style: 'color:var(--bio-text-dim);font-size:10.5px;line-height:1.3',
       },
       // 标签与第一行同一行排（面板分区体只有 240px 高，省一行就能让按钮进视野）。
       h(
@@ -3281,7 +3275,7 @@ function renderSupportAxesEditor(axesEdit, view) {
           'div',
           {
             class: 'bio-support-axes-current-row',
-            style: 'color:#a9c3d8;font:10.5px ui-monospace,monospace;line-height:1.3',
+            style: 'color:var(--bio-text-dim);font:10.5px ui-monospace,monospace;line-height:1.3',
           },
           line,
         ),
@@ -3289,7 +3283,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       axesEdit.invalid
         ? h(
             'div',
-            { style: 'color:#d8b46a', dataset: { role: 'axes-current-invalid' } },
+            { style: 'color:var(--bio-warn)', dataset: { role: 'axes-current-invalid' } },
             t('workbench.properties.axes.invalid-stored'),
           )
         : null,
@@ -3299,7 +3293,7 @@ function renderSupportAxesEditor(axesEdit, view) {
     h(
       'div',
       {
-        style: 'margin:4px 0 1px;color:#8fa9c0;font-size:10.5px;line-height:1.3',
+        style: 'margin:4px 0 1px;color:var(--bio-muted);font-size:10.5px;line-height:1.3',
       },
       t('workbench.properties.axes.generated-hint'),
     ),
@@ -3315,7 +3309,7 @@ function renderSupportAxesEditor(axesEdit, view) {
     h(
       'p',
       {
-        style: 'margin:3px 0 0;color:#d8b46a;font-size:10.5px;line-height:1.3',
+        style: 'margin:3px 0 0;color:var(--bio-warn);font-size:10.5px;line-height:1.3',
         dataset: { role: 'axes-linear-only' },
       },
       axesEdit.linearOnlyNote,
@@ -3351,7 +3345,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       ),
       h('span', {
         class: 'bio-support-axes-status',
-        style: 'margin-left:8px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+        style: 'margin-left:8px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
         dataset: { role: 'axes-status' },
         ref: (element) => controller.bindStatus(element),
       }),
@@ -3417,7 +3411,7 @@ function destroyQuietly(instance) {
   try {
     instance?.destroy?.()
   } catch (error) {
-    console.warn('[bio-workbench-client] 属性面板原语销毁失败', error)
+    console.warn('[bio-workbench-client] primitive dispose failed (properties)', error)
   }
 }
 
@@ -3571,6 +3565,9 @@ const PROPERTIES_STYLES = `
 }
 .bio-properties-notice.is-error,
 .bio-properties-warning-text.is-error { color: var(--bio-error-text); }
+.bio-properties [data-tone="error"] { color: var(--bio-error-text); }
+.bio-properties [data-tone="info"] { color: var(--bio-text-dim); }
+.bio-properties [data-invalid="true"] { border-color: var(--bio-error); }
 .bio-properties-warning { border-color: var(--bio-error); }
 .bio-properties-warning .bio-ui-card-title { color: var(--bio-error-text); }
 .bio-properties-warning .bio-ui-card-desc { color: var(--bio-error-text); }
@@ -3614,7 +3611,7 @@ function ensurePropertiesStyles(view, doc) {
     inject(PROPERTIES_STYLES_ID, PROPERTIES_STYLES, { doc })
     styledDocuments.add(doc)
   } catch (error) {
-    console.warn('[bio-workbench-client] 属性面板样式注入失败', error)
+    console.warn('[bio-workbench-client] style injection failed (properties)', error)
   }
 }
 
@@ -3970,11 +3967,13 @@ function buildReleasesBlock(ui, doc, releasesEdit, view) {
         checkbox.update({
           checked: cell.checked === true,
           disabled: cell.disabled === true,
-          ...(typeof cell.title === 'string' && cell.title !== '' ? { title: cell.title } : {}),
           onChange: () => {
             void controller.toggle(end, dof)
           },
         })
+        // 原语 Checkbox 没有 title 入参：禁用原因挂在原生 input 上（tooltip +
+        // 验收里的 getAttribute('title')），不影响勾选/禁用语义。
+        checkbox.input.title = typeof cell.title === 'string' ? cell.title : ''
         // 多选时"部分释放"的第三种状态：原语没有 indeterminate 属性，
         // 直接写原生 input（纯状态，不涉及样式）。
         checkbox.input.indeterminate = cell.mixed === true
@@ -4551,7 +4550,12 @@ export function renderProperties(view) {
 
   return h(
     'section',
-    { class: 'bio-properties' },
+    {
+      class: 'bio-properties',
+      // 旧宿主路径也注入 token 样式：状态色/无效边框改由 CSS 表达，
+      // 不再写内联样式。没有注入器的宿主降级为"无声色但有文案"。
+      ref: (slot) => ensurePropertiesStyles(view, slot.ownerDocument),
+    },
     h('h3', { style: HEADING_STYLE }, t('workbench.properties.title')),
     h(
       'p',

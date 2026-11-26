@@ -18,7 +18,7 @@ import { createTablesPanel } from '../tables.js'
 import { createWorkbenchStore } from '../store.js'
 import { renderDom } from '../vdom.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
-import { sampleDocument } from './fixtures.js'
+import { sampleDocument, sampleLargeDocument } from './fixtures.js'
 
 /* ── 原语替身 ─────────────────────────────────────────────── */
 
@@ -447,6 +447,27 @@ test('属性（原语路径）：行句柄跨重绘复用（update 而不是重�
   assert.equal(secondHeader, firstHeader, '面板头 Section 应复用')
 })
 
+test('属性（原语路径）：100k 构件首次建索引 O(n) 一次，之后选择切换走 Map', () => {
+  const document = sampleLargeDocument(100000)
+  const fakeUi = createFakeUi()
+  const api = createTestApi(fakeUi)
+  const ui = createPropertiesUi(() => {})
+  const view = { document, selection: { kind: 'member', id: 99999 }, api, ui }
+  const stub = createStubDocument()
+
+  const started = performance.now()
+  renderDom(renderProperties(view), stub)
+  const first = performance.now() - started
+
+  const loopStart = performance.now()
+  for (let index = 0; index < 5; index += 1) renderDom(renderProperties(view), stub)
+  const average = (performance.now() - loopStart) / 5
+
+  // 首次要建 10 万个 id 的索引；之后每次只做 Map 查找 + 行 update。
+  assert.ok(average < first, `缓存后应快于首次（首次 ${first.toFixed(1)}ms，均值 ${average.toFixed(1)}ms）`)
+  assert.ok(average < 100, `100k 构件选择切换均值应 <100ms，实际 ${average.toFixed(1)}ms`)
+})
+
 /* ── 底栏表格 ─────────────────────────────────────────────── */
 
 function mountTables(api) {
@@ -471,8 +492,12 @@ test('底栏（原语路径）：标签是 Button，点击切换 dataset.tab；�
   )
   assert.equal(tabs.length, 5, '五个标签')
   for (const tab of tabs) assert.equal(tab.tagName, 'BUTTON', '标签应是原语 Button')
+  // 为兼容既有自动化/测试选择器，标签同时保留 `bio-table-tab` 类；
+  // 这里按 tagName 区分原语 Button 与旧 div 标签。
   assert.equal(collectElements(container, (element) =>
-    typeof element.className === 'string' && element.className.split(/\s+/).includes('bio-table-tab'),
+    typeof element.className === 'string' &&
+    element.className.split(/\s+/).includes('bio-table-tab') &&
+    element.tagName === 'DIV',
   ).length, 0, '原语路径不应再渲染旧的 div 标签')
 
   tabs.find((element) => element.dataset.tab === 'results').dispatch('click')
