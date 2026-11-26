@@ -74,6 +74,114 @@ export const ASSISTANT_STYLES = `
   white-space: nowrap;
 }
 
+/* ── 折叠输入条的状态区：不展开抽屉也能看到"在跑 / 完成 / 失败 / 未读" ──
+ *
+ * 它是 38px 条里的一块，必须 flex: none 且不换行：状态文案再长也只占
+ * 一个省略号，不能把输入框挤没。按钮语义（可点击展开）由 panel.js 负责，
+ * 这里只画外观；颜色仍走外壳变量。
+ */
+.bio-ai-state {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 200px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--bio-muted, #7d8b9a);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.bio-ai-state.is-hidden {
+  display: none;
+}
+
+.bio-ai-state:hover {
+  border-color: var(--bio-line, #26313d);
+}
+
+.bio-ai-state.is-busy {
+  color: var(--bio-accent, #4cc2ff);
+}
+
+.bio-ai-state.is-done {
+  color: var(--bio-ok, #5dd39e);
+}
+
+.bio-ai-state.is-failed {
+  color: var(--bio-error, #ff6b6b);
+}
+
+.bio-ai-state.is-waiting {
+  color: #ffd9a0;
+}
+
+.bio-ai-state.is-unread {
+  border-color: var(--bio-line, #26313d);
+}
+
+.bio-ai-state-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bio-ai-state-spinner {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: bio-ai-spin 0.8s linear infinite;
+}
+
+.bio-ai-state-spinner.is-hidden {
+  display: none;
+}
+
+.bio-ai-state-unread {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--bio-accent, #4cc2ff);
+}
+
+.bio-ai-state-unread.is-hidden {
+  display: none;
+}
+
+@keyframes bio-ai-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* busy 时输入框禁用：视觉上明确"这一轮还没结束"，也堵住重复发送 */
+.bio-ai-form .bio-ai-input:disabled {
+  opacity: 0.65;
+  cursor: progress;
+}
+
+/* 未配置时的「去设置」按钮：挂在错误气泡右侧，保持行内尺寸 */
+.bio-ai-inline-btn {
+  margin-left: 8px;
+  flex: none;
+}
+
+/* 模型没写正文时补的完成标记：绿色，但不与模型原话混淆 */
+.bio-ai-msg.is-done .bio-ai-bubble {
+  color: var(--bio-ok, #5dd39e);
+}
+
 /* ── 提案卡：浮在输入条上方 ─────────────────────────────── */
 
 .bio-ai-proposal {

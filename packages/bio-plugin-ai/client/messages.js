@@ -27,6 +27,22 @@ export const aiMessages = {
     'ai.model.label': '{provider} · {model}',
     'ai.model.fallback': '模型：{model}',
     'ai.model.unknown': '未知',
+    // 折叠输入条的状态区（不展开抽屉也要看到"在跑 / 完成 / 失败 / 未读"）
+    'ai.state.thinking': '思考中…',
+    'ai.state.tool': '执行工具…',
+    'ai.state.executing': '执行中…',
+    'ai.state.done': '✓ 已完成',
+    'ai.state.failed': '✕ 失败',
+    'ai.state.waiting': '等待确认',
+    'ai.state.unread': '有新消息，点击展开会话',
+    // 模型只调工具、没写正文时的完成标记（不伪造模型回复）
+    'ai.done.tools': '✓ 已完成（{count} 个工具调用）',
+    'ai.done.plain': '✓ 已完成',
+    // 发送前发现未配置：不发注定失败的请求，直接给可操作的下一步
+    'ai.send.unconfigured': 'AI 未配置：请到 设置 → AI 助手 填 API Key。',
+    'ai.send.unconfigured-hint':
+      '在设置 → AI 助手中填写 API Key，或设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY 环境变量；保存后无需刷新页面。',
+    'ai.send.open-settings': '去设置',
     // 设置页 AI 分区的「服务端真实状态」条与「测试连接」按钮
     'ai.settings.status-loading': '正在读取服务端状态…',
     'ai.settings.status-failed': '无法读取服务端状态：{error}',
@@ -76,6 +92,19 @@ export const aiMessages = {
     'ai.model.label': '{provider} · {model}', // needs-review
     'ai.model.fallback': 'Model: {model}', // needs-review
     'ai.model.unknown': 'unknown', // needs-review
+    'ai.state.thinking': 'Thinking…', // needs-review
+    'ai.state.tool': 'Running tool…', // needs-review
+    'ai.state.executing': 'Applying…', // needs-review
+    'ai.state.done': '✓ Done', // needs-review
+    'ai.state.failed': '✕ Failed', // needs-review
+    'ai.state.waiting': 'Awaiting confirmation', // needs-review
+    'ai.state.unread': 'New message; click to open the conversation', // needs-review
+    'ai.done.tools': '✓ Done ({count} tool calls)', // needs-review
+    'ai.done.plain': '✓ Done', // needs-review
+    'ai.send.unconfigured': 'AI is not configured: add an API key in Settings → AI assistant.', // needs-review
+    'ai.send.unconfigured-hint':
+      'Enter the API key under Settings → AI assistant, or set DEEPSEEK_API_KEY / MOONSHOT_API_KEY; no page refresh needed after saving.', // needs-review
+    'ai.send.open-settings': 'Open settings', // needs-review
     'ai.settings.status-loading': 'Reading server status…', // needs-review
     'ai.settings.status-failed': 'Could not read server status: {error}', // needs-review
     'ai.settings.saved-prefix': 'Saved · ', // needs-review

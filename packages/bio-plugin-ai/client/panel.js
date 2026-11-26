@@ -29,6 +29,18 @@ const HISTORY_KEY = 'bio-ai.command-history.v1'
 const HISTORY_LIMIT = 50
 /** 对话区最多保留的节点数，防止长时间会话把 DOM 涨爆。 */
 const CHAT_NODE_LIMIT = 300
+/** 「✓ 已完成」在抽屉展开时淡出的时间；折叠时保留为未读点，直到用户展开。 */
+const DONE_BADGE_HIDE_MS = 2400
+/**
+ * 发送前探测 `/api/ai/status` 的等待上限。
+ *
+ * 探测只是为了避免"未配置还发一次注定 502 的请求"，**不能**成为发送的前置阻塞：
+ * 状态接口慢/挂住时按"未知"处理，让模型请求自己去失败并把错误显示出来。
+ */
+const STATUS_PROBE_TIMEOUT_MS = 1500
+
+/** 状态探测超时的哨兵值（与任何真实 status 对象都不相等）。 */
+const STATUS_PROBE_TIMEOUT = Symbol('ai-status-probe-timeout')
 
 /** 调一次服务端代理；密钥留在服务端。 */
 async function postChat(request, signal) {
@@ -113,6 +125,9 @@ function defaultGetSelection() {
  * @param options.onWorkspaceChange `(handler) => dispose`，切换工作区时刷新 chip
  * @param options.events 事件源（默认 `globalThis`）；监听 `bio:settings-changed`，
  *   设置保存后**不刷新页面**重读 `/api/ai/status`
+ * @param options.openSettings `(sectionId?) => void`，打开平台设置页（AI 分区 id
+ *   `plugin.bio-plugin-ai`）。没有这个能力时「去设置」按钮不画，改成在错误文案里
+ *   写清路径——不给假按钮。
  */
 export function createAssistantPanel(options = {}) {
   const chatImpl = typeof options.chat === 'function' ? options.chat : postChat
@@ -126,6 +141,8 @@ export function createAssistantPanel(options = {}) {
     typeof options.getSelection === 'function' ? options.getSelection : defaultGetSelection
   const readStatus =
     typeof options.readStatus === 'function' ? options.readStatus : readStatusDefault
+  const openSettings =
+    typeof options.openSettings === 'function' ? options.openSettings : null
   const fetchImpl =
     typeof options.fetch === 'function'
       ? options.fetch
@@ -175,6 +192,19 @@ export function createAssistantPanel(options = {}) {
       let recallDraft = ''
       /** 最近一次上下文快照：切语言时用它重画 chips（不重新读宿主状态）。 */
       let lastContext = null
+      /** 最近一次 `/api/ai/status` 结果；发送前探测也会刷新它。 */
+      let statusSnapshot = null
+      /** 折叠输入条的状态：`idle` / `busy` / `done` / `failed` / `waiting`。 */
+      let barKind = 'idle'
+      let barText = ''
+      let barTitle = ''
+      /** 抽屉收起期间到了新内容：折叠条显示未读点，展开后清除。 */
+      let unread = false
+      /** 本轮已出现的工具调用数：模型只调工具、不写文本时用它生成完成标记。 */
+      let toolCount = 0
+      /** 本轮是否已经显示过模型正文；空正文要补「✓ 已完成」，不能"发送后没反应"。 */
+      let assistantTextSeen = false
+      let doneTimer = null
 
       const el = (tag, className, text) => {
         const node = doc.createElement(tag)
@@ -205,7 +235,25 @@ export function createAssistantPanel(options = {}) {
       input.setAttribute('aria-label', t('ai.input-aria'))
       const chips = el('div', 'bio-ai-chips')
       const slashHint = el('span', 'bio-ai-slash', t('ai.slash-hint'))
-      form.append(input, chips, slashHint)
+
+      /*
+       * 折叠条的状态区：不展开抽屉也能看到"在跑 / 完成 / 失败 / 未读"。
+       *
+       * 为什么是 `<button>`：失败与未读都需要"点一下展开"，按钮天生可聚焦、
+       * 可键盘触发；`type=button` 避免它在 form 里被当成提交按钮。
+       * 抽屉展开时状态区仍然显示——它就是"这条命令正在做什么"的常驻指示，
+       * 与抽屉里的长对话互补，不是抽屉的替代品。
+       */
+      const stateButton = el('button', 'bio-ai-state is-hidden')
+      stateButton.type = 'button'
+      stateButton.dataset['role'] = 'assistant-state'
+      stateButton.setAttribute('aria-live', 'polite')
+      const stateSpinner = el('span', 'bio-ai-state-spinner is-hidden')
+      const stateText = el('span', 'bio-ai-state-text')
+      const unreadDot = el('span', 'bio-ai-state-unread is-hidden')
+      stateButton.append(stateSpinner, stateText, unreadDot)
+
+      form.append(input, chips, slashHint, stateButton)
 
       /* ────────────────────── 2. 提案卡 ────────────────────── */
 
@@ -288,14 +336,26 @@ export function createAssistantPanel(options = {}) {
       }
 
       const appendUser = (text) => appendBubble('user', text)
-      const appendAssistant = (text) => {
-        if (typeof text !== 'string' || text === '') return
-        appendBubble('assistant', text)
+      const appendAssistant = (text, options = {}) => {
+        if (typeof text !== 'string' || text === '') return null
+        const row = appendBubble('assistant', text)
+        // 完成标记（模型只调工具、没写正文时的兜底）用绿色区分，不冒充模型原话
+        if (options.marker === true) row.className = `${row.className} is-done`.trim()
+        return row
       }
-      const appendError = (text) => {
+      const appendError = (text, options = {}) => {
         const row = appendBubble('assistant', text)
         row.className = `${row.className} is-error`.trim()
+        if (options.action !== undefined) {
+          const action = el('button', 'bio-ai-btn is-ghost bio-ai-inline-btn', options.action.label)
+          action.type = 'button'
+          action.addEventListener('click', options.action.run)
+          row.append(action)
+        }
         setStatus(text)
+        // 失败必须在折叠条上一眼可见：红字 + 原文放进 title（悬停可读全）
+        setBar('failed', t('ai.state.failed'), { title: text })
+        return row
       }
 
       const appendTool = (progress) => {
@@ -315,9 +375,96 @@ export function createAssistantPanel(options = {}) {
       }
 
       const setStatus = (text) => {
-        // 抽屉收起时 status 看不见也没关系：它只是补充说明，不承担决策信息
+        // 抽屉收起时 status 看不见也没关系：折叠条状态区承担"一眼可见"
         statusLabel.textContent = text
         statusLabel.title = text
+      }
+
+      /* ────────────────── 折叠条状态（不展开也能看到） ────────────────── */
+
+      const drawerOpen = () => !isHidden(drawer)
+
+      const clearDoneTimer = () => {
+        if (doneTimer === null) return
+        try {
+          clearTimeout(doneTimer)
+        } catch {
+          // 计时器实现异常不该影响后续状态切换
+        }
+        doneTimer = null
+      }
+
+      /**
+       * 重画折叠条状态区。
+       *
+       * 状态区只在"有话说"时出现：空闲且无未读时整块隐藏，保持 38px 条干净。
+       */
+      const renderBarState = () => {
+        const visible = barKind !== 'idle' || unread
+        setHidden(stateButton, !visible)
+        setHidden(stateSpinner, barKind !== 'busy')
+        setHidden(unreadDot, !unread)
+        setHidden(stateText, barText === '')
+        let className = 'bio-ai-state'
+        if (barKind !== 'idle') className += ` is-${barKind}`
+        if (unread) className += ' is-unread'
+        stateButton.className = visible ? className : `${className} is-hidden`
+        stateText.textContent = barText
+        stateButton.title = barTitle === '' ? barText : barTitle
+        stateButton.setAttribute(
+          'aria-label',
+          unread ? t('ai.state.unread') : barTitle === '' ? barText : barTitle,
+        )
+      }
+
+      /**
+       * 切换折叠条状态。
+       *
+       * 完成/失败时若抽屉正被收起，就留一个未读点（用户展开后才清除）；
+       * 展开时「✓ 已完成」短暂显示后淡出，避免常驻一行状态噪声。
+       */
+      const setBar = (kind, text, options = {}) => {
+        barKind = kind
+        barText = typeof text === 'string' ? text : ''
+        barTitle = typeof options.title === 'string' ? options.title : ''
+        clearDoneTimer()
+        unread = (kind === 'done' || kind === 'failed') && !drawerOpen()
+        renderBarState()
+        if (kind === 'done' && !unread) {
+          doneTimer = setTimeout(() => {
+            doneTimer = null
+            if (barKind !== 'done' || unread) return
+            barKind = 'idle'
+            barText = ''
+            barTitle = ''
+            renderBarState()
+          }, DONE_BADGE_HIDE_MS)
+          // Node 测试里不让一个 2.4 s 的展示计时把进程吊住；浏览器没有 unref
+          if (typeof doneTimer?.unref === 'function') doneTimer.unref()
+        }
+      }
+
+      const clearBar = () => {
+        clearDoneTimer()
+        barKind = 'idle'
+        barText = ''
+        barTitle = ''
+        unread = false
+        renderBarState()
+      }
+
+      /** 新内容到达且抽屉被用户收起：至少点亮未读点，不能静默。 */
+      const markUnread = () => {
+        if (drawerOpen() || unread) return
+        unread = true
+        renderBarState()
+      }
+
+      /** busy 时禁用输入框：既是视觉反馈，也堵住重复发送。 */
+      const setInputBusy = (value) => {
+        busy = value
+        input.disabled = value
+        input.setAttribute('aria-busy', value ? 'true' : 'false')
       }
 
       /* ────────────────────── 上下文 chip / 右栏 ────────────────────── */
@@ -435,8 +582,27 @@ export function createAssistantPanel(options = {}) {
 
       /* ────────────────────── 抽屉 / 提案卡开关 ────────────────────── */
 
-      const openDrawer = () => setHidden(drawer, false)
-      const closeDrawer = () => setHidden(drawer, true)
+      /**
+       * 展开抽屉并滚到最新。
+       *
+       * 展开即"用户看到了"：清除未读点；「✓ 已完成」这种一次性提示也一并收起。
+       * 失败状态保留（红字仍在折叠条上），直到下一次发送。
+       */
+      const openDrawer = () => {
+        setHidden(drawer, false)
+        if (barKind === 'done') {
+          clearBar()
+        } else if (unread) {
+          unread = false
+          renderBarState()
+        }
+        scrollChat()
+      }
+      const closeDrawer = () => {
+        setHidden(drawer, true)
+        // 收起时刚完成的「✓ 已完成」不再有意义；未读点只属于"收起之后到达的新内容"
+        if (barKind === 'done') clearBar()
+      }
 
       const showProposal = (proposal) => {
         if (proposal === null || typeof proposal !== 'object') return
@@ -471,6 +637,7 @@ export function createAssistantPanel(options = {}) {
         setHidden(proposalCard, false)
         openDrawer()
         setStatus('等待确认：应用前模型与结果都不变')
+        setBar('waiting', t('ai.state.waiting'))
       }
 
       const clearProposalCard = () => {
@@ -586,13 +753,21 @@ export function createAssistantPanel(options = {}) {
         switch (progress.type) {
           case 'step':
             setStatus('思考中…')
+            setBar('busy', t('ai.state.thinking'))
             break
           case 'tool':
             appendTool(progress)
+            toolCount += 1
+            // 工具行本身就是反馈；折叠条同步成"执行工具…"，不展开也知道在干活
+            setBar('busy', t('ai.state.tool'))
             break
-          case 'assistant':
-            appendAssistant(progress.text)
+          case 'assistant': {
+            const text = typeof progress.text === 'string' ? progress.text : ''
+            if (text !== '') assistantTextSeen = true
+            appendAssistant(text)
+            markUnread()
             break
+          }
           case 'proposal':
             showProposal(progress.proposal)
             break
@@ -611,10 +786,12 @@ export function createAssistantPanel(options = {}) {
         if (result === null || result === undefined) return
         if (result.status === 'proposal') {
           setStatus('等待确认：模型与结果都还没变')
+          setBar('waiting', t('ai.state.waiting'))
           return
         }
         if (result.status === 'no-tools') {
           setStatus('没有可调用的工具')
+          if (barKind !== 'failed') setBar('failed', t('ai.state.failed'))
           return
         }
         if (Array.isArray(result.messages) && result.messages.length > 0) {
@@ -623,7 +800,67 @@ export function createAssistantPanel(options = {}) {
             .filter((message) => message.role === 'user' || message.role === 'assistant')
             .map(({ role, content }) => ({ role, content: content ?? '' }))
         }
+        /*
+         * 模型只调工具、正文为空时的兜底完成标记。
+         *
+         * 这就是"发送后没反应"最常见的形状：工具行有了，模型却没说话。
+         * 不伪造回复，只明确告诉用户"这轮结束了、调了几次工具"。
+         */
+        if (result.status === 'done' && !assistantTextSeen) {
+          appendAssistant(
+            toolCount > 0 ? t('ai.done.tools', { count: toolCount }) : t('ai.done.plain'),
+            { marker: true },
+          )
+        }
         setStatus(result.status === 'limit' ? '已达到单轮工具调用上限' : '就绪')
+        setBar('done', t('ai.state.done'))
+      }
+
+      /**
+       * 发送前探测 AI 状态。
+       *
+       * 只在**明确读到** `configured:false` 时拦截发送；探测本身失败/超时按
+       * "未知"处理（沿用最近一次快照，没有快照就放行）——状态接口坏了不该
+       * 连带把 AI 也变成不可用。
+       */
+      const probeStatus = async () => {
+        let timer = null
+        try {
+          const timeout = new Promise((resolve) => {
+            timer = setTimeout(() => resolve(STATUS_PROBE_TIMEOUT), STATUS_PROBE_TIMEOUT_MS)
+            if (typeof timer?.unref === 'function') timer.unref()
+          })
+          const status = await Promise.race([readStatus(abort.signal), timeout])
+          if (status === STATUS_PROBE_TIMEOUT || status === null || status === undefined) {
+            return statusSnapshot
+          }
+          if (typeof status === 'object') statusSnapshot = status
+          return statusSnapshot
+        } catch {
+          return statusSnapshot
+        } finally {
+          if (timer !== null) clearTimeout(timer)
+        }
+      }
+
+      /** 未配置 / profile 没装配 AI：不发注定失败的请求，给出可操作的下一步。 */
+      const showUnconfigured = (status) => {
+        const reason =
+          typeof status?.reason === 'string' && status.reason !== ''
+            ? status.reason
+            : t('ai.send.unconfigured')
+        openDrawer()
+        const hint = t('ai.send.unconfigured-hint')
+        appendError(reason, {
+          ...(openSettings === null
+            ? {}
+            : { action: { label: t('ai.send.open-settings'), run: () => openSettings('plugin.bio-plugin-ai') } }),
+        })
+        // appendError 会把 status 设成原文；再补上"去哪里填"的完整提示（悬停可读）
+        setStatus(reason)
+        statusLabel.title = `${reason}\n${hint}`
+        // 输入框保留原文：用户去填好 Key 回来可以直接重发
+        focusInput()
       }
 
       const send = async () => {
@@ -635,21 +872,38 @@ export function createAssistantPanel(options = {}) {
         const text = input.value.trim()
         if (text === '') return
 
-        pushCommand(text)
-        appendUser(text)
-        input.value = ''
-        resetRecall()
-        busy = true
-        setStatus('思考中…')
-        refreshContext()
+        // 先展开抽屉：从底部输入条发送后，用户必须立刻看到"发生了什么"。
+        // busy 在探测状态之前就置位：探测期间连按 Enter 不能再起一条链路。
+        openDrawer()
+        setInputBusy(true)
+        setBar('busy', t('ai.state.thinking'))
 
         try {
-          const result = await agent.run(text, { history, onEvent: handleEvent })
-          handleResult(result)
-        } catch (error) {
-          appendError(messageOf(error))
+          // 未配置时不发无效请求（服务端会 502，用户只看到一句网络错误）
+          const status = await probeStatus()
+          if (status !== null && status.configured === false) {
+            setInputBusy(false)
+            showUnconfigured(status)
+            return
+          }
+
+          pushCommand(text)
+          appendUser(text)
+          input.value = ''
+          resetRecall()
+          toolCount = 0
+          assistantTextSeen = false
+          setStatus('思考中…')
+          refreshContext()
+
+          try {
+            const result = await agent.run(text, { history, onEvent: handleEvent })
+            handleResult(result)
+          } catch (error) {
+            appendError(messageOf(error))
+          }
         } finally {
-          busy = false
+          setInputBusy(false)
           refreshContext()
         }
       }
@@ -657,15 +911,16 @@ export function createAssistantPanel(options = {}) {
       const applyProposal = async () => {
         if (pendingProposal === null || busy) return
         clearProposalCard()
-        busy = true
+        setInputBusy(true)
         setStatus('执行中…')
+        setBar('busy', t('ai.state.executing'))
         try {
           const result = await agent.apply()
           handleResult(result)
         } catch (error) {
           appendError(messageOf(error))
         } finally {
-          busy = false
+          setInputBusy(false)
           refreshContext()
         }
       }
@@ -673,15 +928,16 @@ export function createAssistantPanel(options = {}) {
       const cancelProposal = async () => {
         if (pendingProposal === null || busy) return
         clearProposalCard()
-        busy = true
+        setInputBusy(true)
         setStatus('已取消')
+        setBar('busy', t('ai.state.executing'))
         try {
           const result = await agent.cancel()
           handleResult(result)
         } catch (error) {
           appendError(messageOf(error))
         } finally {
-          busy = false
+          setInputBusy(false)
           refreshContext()
         }
       }
@@ -776,9 +1032,15 @@ export function createAssistantPanel(options = {}) {
         setHidden(proposalEvidence, !isHidden(proposalEvidence))
       })
       closeButton.addEventListener('click', closeDrawer)
+      // 状态区永远可点开：失败/未读要能"点一下就展开看原文"
+      stateButton.addEventListener('click', () => {
+        openDrawer()
+        focusInput()
+      })
       clearButton.addEventListener('click', () => {
         chatLog.replaceChildren()
         history = []
+        clearBar()
         setStatus('已清空对话')
       })
 
@@ -838,28 +1100,41 @@ export function createAssistantPanel(options = {}) {
         }
       }
 
+      /**
+       * 把 `/api/ai/status` 结果画到抽屉标题栏。
+       *
+       * 同时缓存成 `statusSnapshot`：发送前的 `probeStatus` 在探测失败/超时时
+       * 沿用它，不会因为一次状态接口失败就把"未配置"误判掉。
+       */
+      const renderStatus = (status) => {
+        if (status === null || status === undefined) {
+          modelLabel.textContent = t('ai.status.proxy-unavailable')
+          modelLabel.title = ''
+          return
+        }
+        if (typeof status === 'object') statusSnapshot = status
+        if (status.configured === true) {
+          // 服务商由服务端解析后下发；旧服务端没有该字段时退回「模型：…」。
+          const provider = status.providerLabel ?? status.provider
+          const model = status.model ?? t('ai.model.unknown')
+          modelLabel.textContent =
+            typeof provider === 'string' && provider !== ''
+              ? t('ai.model.label', { provider, model })
+              : t('ai.model.fallback', { model })
+          modelLabel.title = ''
+        } else {
+          // 未配置时给出**可操作**的下一步：用户不知道要去哪填、也不知道
+          // 还能用环境变量。完整说明放 title，正文保持一个短句。
+          modelLabel.textContent = t('ai.status.unconfigured')
+          modelLabel.title = t('ai.status.unconfigured-hint')
+        }
+      }
+
       const loadStatus = async () => {
         try {
           const status = await readStatus(abort.signal)
           if (disposed) return
-          if (status === null || status === undefined) {
-            modelLabel.textContent = t('ai.status.proxy-unavailable')
-            modelLabel.title = ''
-          } else if (status.configured === true) {
-            // 服务商由服务端解析后下发；旧服务端没有该字段时退回「模型：…」。
-            const provider = status.providerLabel ?? status.provider
-            const model = status.model ?? t('ai.model.unknown')
-            modelLabel.textContent =
-              typeof provider === 'string' && provider !== ''
-                ? t('ai.model.label', { provider, model })
-                : t('ai.model.fallback', { model })
-            modelLabel.title = ''
-          } else {
-            // 未配置时给出**可操作**的下一步：用户不知道要去哪填、也不知道
-            // 还能用环境变量。完整说明放 title，正文保持一个短句。
-            modelLabel.textContent = t('ai.status.unconfigured')
-            modelLabel.title = t('ai.status.unconfigured-hint')
-          }
+          renderStatus(status)
         } catch {
           if (!disposed) modelLabel.textContent = t('ai.status.read-failed')
         }

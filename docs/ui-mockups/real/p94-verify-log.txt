@@ -1,0 +1,70 @@
+假模型监听 http://127.0.0.1:5149
+启动演示服务（P94 struct）：端口 5150，数据 /tmp/p94-data，工作区 /tmp/p94-workspace
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5150
+SERVER profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+PASS AI 设置热更新成功（指向假模型）：HTTP 200
+PASS AI 使用假模型：fake-model
+PASS 初始抽屉收起（发送前看不到对话）
+发送「读取当前结构文档」：抽屉已展开、用户气泡已出现
+PASS 发送后抽屉自动展开（不需要手动 Ctrl+L）
+PASS 用户气泡出现在对话里
+PASS 工具行标签「只读，未修改模型」可见：struct.get_document
+→ 已读取当前结构文档摘要（构件清单 / 工况 / 组合）
+只读，未修改模型
+PASS 只读工具成功，没有失败标签
+PASS 助手最终文本显示「4 个构件」：struct.get_document → 已读取「门式刚架」：4 个构件，2 个荷载样式。
+PASS 折叠条显示完成状态
+PASS 完成状态文案「✓ 已完成」：✓ 已完成
+截图 p94-01-send-expanded.png
+截图 p94-02-tool-success.png
+发送「调用一个会失败的工具」：抽屉已展开、用户气泡已出现
+PASS 工具失败行有「失败」标签：struct.get_member
+→ 构件 id 999999 不在当前文档中（可能已被删除）。请先用 struct.get_document 重新定位构件 id，不要重复同一个 id。
+失败
+发送「只调工具，不要写正文」：抽屉已展开、用户气泡已出现
+PASS 无正文时补「✓ 已完成（1 个工具调用）」：✦
+✓ 已完成（1 个工具调用）
+PASS 完成标记是最后一条可见消息
+发送「请故意失败，返回 502」：抽屉已展开、用户气泡已出现
+PASS 错误气泡保留服务端原文「模型接口返回 502」：✦
+模型接口返回 502：{"error":{"message":"上游模型不可用（脚本注入的 502）"}}
+PASS 折叠条显示「✕ 失败」：✕ 失败
+PASS 折叠条失败状态是红色样式（is-failed）
+PASS 折叠条悬停能看到错误原文
+截图 p94-03-error-visible.png
+PASS busy 时输入框禁用（避免重复发送）
+PASS 用户收起抽屉
+PASS 收起后折叠条仍显示「思考中…」：思考中…
+PASS 折叠条 spinner 可见
+截图 p94-04-collapsed-busy.png
+PASS 结果到达不会擅自弹开抽屉（留未读点）
+PASS 折叠条出现未读圆点
+PASS 点状态区展开抽屉
+PASS 展开后未读点清除
+PASS 展开后能看到完整对话（含收起期间到达的回复）
+PASS 这一轮结束后输入框恢复可用
+PASS 重置 AI 设置为默认（移除测试 Key）：HTTP 200
+PASS /api/ai/status 真的回到 configured:false（环境里也没有 Key）：{"configured":false,"provider":"deepseek","providerLabel":"DeepSeek","model":"deepseek-flash"}
+PASS 抽屉显示「AI 未配置」：✦
+AI 未配置：请到 设置 → AI 助手 填 API Key。
+去设置
+PASS 文案给出明确路径「设置 → AI 助手」：✦
+AI 未配置：请到 设置 → AI 助手 填 API Key。
+去设置
+PASS 未配置时不发 /api/ai/chat 请求：请求增量 0
+PASS 提供「去设置」真按钮（不是假按钮）
+PASS 未配置时抽屉展开显示原因
+截图 p94-05-unconfigured.png
+PASS 「去设置」真的打开平台设置页
+PASS 设置页定位到「AI 助手」分区
+PASS 控制台 0 error（故意 502 与既有 503 除外）
+PASS 页面无意外 4xx/5xx（502/503 为预期）
+
+结果：38 / 38 PASS
+演示服务 stderr / stdout 摘要：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p94-workspace；配置 /tmp/p94-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5150
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 157 ms（cpu 83 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）

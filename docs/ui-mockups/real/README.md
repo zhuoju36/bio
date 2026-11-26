@@ -10,7 +10,8 @@
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
->   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、`p93-acceptance.mjs`；
+>   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
+>   `p93-acceptance.mjs`、`p94-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -31,6 +32,16 @@
 
 > 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
 > 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
+
+`p94-*.png` + `p94-ai-feedback.md` + `p94-acceptance.mjs` + `p94-verify-log.txt`
+—— AI 助手**发送后可见反馈**的验收（分支 `feat-ai-feedback`，基线 `main@d11b3e1`，
+端口 5150/5149，假模型 + 真实无 Key 两段）：发送即自动展开抽屉、用户气泡先出现；
+只读工具行带「只读，未修改模型」、失败工具行带「失败」；模型只调工具不写正文时补
+「✓ 已完成（N 个工具调用）」；模型 502 时红色错误气泡保留原文、折叠条 `✕ 失败`；
+busy 时输入框禁用，收起抽屉仍有 spinner，结果到达留未读点、点开清除；真实
+`configured:false` 时 0 次 `/api/ai/chat`，显示「AI 未配置 + 去设置」并真的打开
+AI 设置分区。真机 **38 / 38**，控制台除故意注入的 502 与既有 503 外 0 error；
+src 2779 / test 277 / workbench 800 / demo 573，i18n 64.5%。明细见验收文档。
 
 `p92-*.png` + `p92-struct-no-cad.md` + `p92-acceptance.mjs` + `p92-verify-log.txt`
 —— struct 去 CAD + 工况树默认全折叠的验收（分支 `feat-struct-no-cad`，基线

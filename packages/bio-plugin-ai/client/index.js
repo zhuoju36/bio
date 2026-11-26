@@ -54,6 +54,18 @@ export default {
         typeof api?.onWorkspaceChange === 'function'
           ? (handler) => api.onWorkspaceChange(handler)
           : null,
+      // 未配置 API Key 时「去设置」直接打开 AI 分区；外壳没有这个能力就不传，
+      // 面板会退回"只写路径、不画假按钮"。
+      openSettings: (() => {
+        try {
+          const shell = api?.shell
+          return typeof shell?.openSettings === 'function'
+            ? (sectionId) => shell.openSettings(sectionId)
+            : null
+        } catch {
+          return null
+        }
+      })(),
     })
     const disposePanel = api.registerPanel(panel)
     return () => {
