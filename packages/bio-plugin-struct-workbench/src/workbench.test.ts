@@ -46,6 +46,7 @@ import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 import type {
   AnalysisRun,
   OpenDocumentOptions,
+  SolveLogEntry,
   StructDocumentChangedPayload,
 } from './services.ts'
 import { StructWorkbench } from './workbench.ts'
@@ -3428,4 +3429,151 @@ test('open 默认（不带 preserveResults）仍丢弃结果：普通打开不�
   workbench.open(solved)
   assert.equal(workbench.result(), undefined)
   assert.equal(workbench.stale, false, '换文档不产生"过期"，只是没有结果可显示')
+})
+
+
+/* ─────────────── P93：求解日志（onLog 观测回调） ─────────────── */
+
+/** 求解日志夹具：两条工况 + 一条组合结果，风载显式 not-run。 */
+function loggedResult(solverId: string): SolveResult {
+  const base = legacyResult({
+    cases: { 恒载: { displacements: new Float64Array([0, 0, 0]) } },
+    provenance: {
+      solverId,
+      solverVersion: '9.9.9-test',
+      inputHash: 'fake-input-hash',
+      elementTypes: ['frame3d'],
+      timestamp: new Date(0).toISOString(),
+    },
+  })
+  return {
+    ...base,
+    statuses: { 恒载: 'finished', 风载: 'not-run' },
+    problems: {
+      风载: { status: 'not-run', code: 'solve-failed', message: '工况「风载」没有荷载' },
+    },
+    combinations: { 恒载组合: { displacements: new Float64Array([0, 0, 0]) } },
+  }
+}
+
+test('run onLog：开始→模型→每工况/组合开始→结束条目，顺序与级别稳定', async () => {
+  const { workbench, solvers, advance } = createHarness()
+  const solver = fakeSolver({ solve: async () => loggedResult('fake') })
+  solvers.register(solver)
+  workbench.open(loadedDocument())
+
+  const logs: SolveLogEntry[] = []
+  const running = workbench.run({ onLog: (entry) => logs.push(entry) })
+  advance(40)
+  await running
+
+  assert.ok(logs.length > 0)
+  assert.equal(logs[0]?.scope, 'run')
+  assert.equal(logs[0]?.level, 'info')
+  assert.match(logs[0]?.message ?? '', /开始求解/)
+  assert.match(logs[0]?.message ?? '', /恒载|全部/)
+  // `at` 是 ISO-8601，且与编排层同一个注入时钟。
+  assert.equal(logs[0]?.at, new Date(1_000).toISOString())
+
+  // 模型检查/派生条目：元素数、工况数、耗时。
+  const model = logs.find((entry) => entry.scope === 'model')
+  assert.ok(model)
+  assert.match(model.message, /个节点/)
+  assert.match(model.message, /个单元/)
+  assert.match(model.message, /个工况/)
+
+  // 每工况开始：两条工况各一条，且在求解器条目之前。
+  const caseStarts = logs.filter((entry) => entry.message.startsWith('工况「') && entry.message.endsWith('开始。'))
+  assert.deepEqual(
+    caseStarts.map((entry) => entry.scope),
+    ['case:恒载', 'case:风载'],
+  )
+  const solveEntry = logs.find((entry) => entry.scope === 'solve')
+  assert.ok(solveEntry)
+  const caseStartAt = logs.indexOf(caseStarts[0]!)
+  assert.ok(caseStartAt < logs.indexOf(solveEntry), '逐工况开始必须早于"交给求解器"')
+
+  // 逐工况结束：恒载完成 info、风载 not-run warn 且带原因。
+  const done = logs.find((entry) => entry.scope === 'case:恒载' && entry.message.includes('完成'))
+  assert.equal(done?.level, 'info')
+  const notRun = logs.find(
+    (entry) => entry.scope === 'case:风载' && entry.message.includes('未运行'),
+  )
+  assert.equal(notRun?.level, 'warn')
+  assert.match(notRun?.message ?? '', /未运行/)
+  assert.match(notRun?.message ?? '', /没有荷载/)
+
+  // 组合：有结果 info、没结果 warn（不静默）。
+  const comboDone = logs.find((entry) => entry.scope === 'combination:恒载组合')
+  assert.equal(comboDone?.level, 'info')
+  const comboMissing = logs.find(
+    (entry) => entry.scope === 'combination:基本组合' && entry.message.includes('没有返回结果'),
+  )
+  assert.equal(comboMissing?.level, 'warn')
+
+  // 结束条目：含耗时/哈希/未运行数与 warning 计数，级别升为 warn。
+  const final = logs.at(-1)
+  assert.equal(final?.scope, 'run')
+  assert.equal(final?.level, 'warn')
+  assert.match(final?.message ?? '', /求解完成/)
+  assert.match(final?.message ?? '', /总耗时 40 ms/)
+  assert.match(final?.message ?? '', /未运行 1/)
+  assert.match(final?.message ?? '', /inputHash/)
+})
+
+test('run onLog：回调抛错不影响求解（观测层失败不改结论）', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  workbench.open(beamDocument())
+
+  const run = await workbench.run({
+    onLog: () => {
+      throw new Error('日志通道已断开')
+    },
+  })
+  assert.equal(run.solverId, 'fake')
+  assert.ok(workbench.result() !== undefined, '回调抛错不能阻止结果缓存')
+})
+
+test('run onLog：失败时最后一条 error 带服务端完整原文', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(
+    fakeSolver({
+      solve: async () => {
+        throw new Error('构件 #7 的截面不存在：请先在定义页补上截面。')
+      },
+    }),
+  )
+  workbench.open(beamDocument())
+
+  const logs: SolveLogEntry[] = []
+  await assert.rejects(
+    workbench.run({ onLog: (entry) => logs.push(entry) }),
+    /构件 #7/,
+  )
+  const errorEntry = logs.find((entry) => entry.level === 'error')
+  assert.ok(errorEntry)
+  assert.match(errorEntry.message, /构件 #7 的截面不存在/)
+})
+
+
+test('solving 观测位：run 期间 true，edit / 并发 run 用同一类"正在计算"原文拒绝', async () => {
+  const { workbench, solvers } = createHarness()
+  const gate = deferred()
+  solvers.register(gatedSolver(gate.promise))
+  workbench.open(beamDocument())
+
+  const running = workbench.run()
+  // 让 #execute 跑到 solver.solve 的 await 上：此时 pending 已经挂上。
+  await Promise.resolve()
+  assert.equal(workbench.solving, true)
+
+  assert.throws(() => workbench.edit(() => {}), /正在计算（已/) 
+  await assert.rejects(workbench.run(), /已有一次计算在进行/)
+  await assert.rejects(workbench.runStaged(), /已有一次计算在进行/)
+
+  gate.release()
+  await running
+  assert.equal(workbench.solving, false)
+  assert.doesNotThrow(() => workbench.edit(() => {}))
 })

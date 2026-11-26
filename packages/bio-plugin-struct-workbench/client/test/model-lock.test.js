@@ -385,6 +385,29 @@ test('createModelLockRegistrar：锁变化时重注册（图标/标题跟着换�
   assert.equal(disposed.length, 2)
 })
 
+test('withModelLock：求解期间写方法零调用，错误码 solve-in-progress（P93）', async () => {
+  const calls = []
+  const raw = {
+    document: () => ({ guid: 'doc-1' }),
+    saveLoad: async () => {
+      calls.push('saveLoad')
+      return { ok: true }
+    },
+    undo: async () => {
+      calls.push('undo')
+      return { ok: true }
+    },
+  }
+  const guarded = withModelLock(raw, { isSolving: () => true, isLocked: () => false })
+  assert.equal(guarded.document() !== undefined, true, '读方法不受求解影响')
+  const saved = await guarded.saveLoad({ action: 'add' })
+  assert.equal(saved.ok, false)
+  assert.equal(saved.error.code, 'solve-in-progress')
+  assert.match(saved.error.message, /求解进行中/)
+  assert.equal((await guarded.undo()).ok, false)
+  assert.deepEqual(calls, [], '求解期间一个写方法都不能真的调用')
+})
+
 test('withModelLock：锁定时写方法零调用、返回可读失败；读方法透传', async () => {
   const calls = []
   const document = { guid: 'doc-1' }

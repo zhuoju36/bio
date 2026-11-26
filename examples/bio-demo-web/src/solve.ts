@@ -11,7 +11,11 @@ import type {
 } from '@zhuoju36/bio-struct-analysis'
 // 编排服务面的类型住在 workbench（`ctx.structAnalysis` 就是它）；`import type` 运行时被擦除，
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type {
+  SolveLogEntry,
+  SolveLogSink,
+  StructAnalysisService,
+} from '@zhuoju36/bio-plugin-struct-workbench'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
@@ -205,7 +209,26 @@ export interface SolveContext {
    * 认识全部根的解析器。夹具/显式文档不需要。
    */
   readonly workspaceRoot?: string | WorkspaceProjectResolver
+  /**
+   * 可选求解日志出口（P93：`POST /api/solve/stream` 用它边算边写 NDJSON）。
+   *
+   * 旧端点不传：行为与响应完全不变。回调由 `service.run()` 在求解过程中调用；
+   * 本函数只额外写一条**请求级**条目（工作区 / 文档 / 工况范围），其余条目
+   * 由编排层给出（开始 / 派生 / 每工况 / 组合 / 结束）。
+   */
+  readonly onLog?: SolveLogSink
 }
+
+/** 安全写一条日志：观测失败（客户端断开）不影响求解。 */
+function logSafely(sink: SolveLogSink | undefined, entry: SolveLogEntry): void {
+  if (sink === undefined) return
+  try {
+    sink(entry)
+  } catch {
+    // 见 `RunOptions.onLog` 的契约：观测层抛错不改变求解。
+  }
+}
+
 
 /** 求解前的输入：文档 + 供界面显示的 IR。 */
 interface ResolvedInput {
@@ -327,6 +350,17 @@ export async function solveRequest(
 ): Promise<SolveResponse> {
   const input = resolveInput(service, request, context.session, context.workspaceRoot)
 
+  logSafely(context.onLog, {
+    at: new Date().toISOString(),
+    level: 'info',
+    scope: 'request',
+    message:
+      `收到求解请求：工作区「${input.workspaceId}」、文档「${input.document.name}」、` +
+      (request.caseName === undefined
+        ? `全部 ${input.document.loadCases.length} 个工况。`
+        : `仅工况「${request.caseName}」。`),
+  })
+
   // 求解入口**不**支持宽松打开：坏文档在这里就该被拒绝，不能"先打开再算"。
   // 但调用方可能显式传了 `mode: 'editable'`（例如复用了编辑端的请求体）；
   // 静默忽略会让它以为求解也宽容，所以记一条 note 随响应返回。
@@ -344,9 +378,10 @@ export async function solveRequest(
   // 工作区入口打开的文档要回写会话归属：下一次 `/api/state` 才能把工作台里
   // 这份文档认成"当前工作区的那一份"（否则会退回夹具，画布与结果又分叉）。
   if (input.fromWorkspace) context.session?.noteOpened(input.document, input.workspaceId)
-  const run = await service.run(
-    request.caseName === undefined ? {} : { caseName: request.caseName },
-  )
+  const run = await service.run({
+    ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
+    ...(context.onLog === undefined ? {} : { onLog: context.onLog }),
+  })
 
   // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。

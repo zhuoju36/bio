@@ -82,6 +82,7 @@ export const workbenchMessages = {
     'workbench.lock.status-unlocked': '模型已解锁 · 编辑恢复',
     'workbench.lock.auto-unlocked': '文档已替换，模型锁已自动解除（锁只属于旧模型）。',
     'workbench.lock.blocked': '模型已锁定：解锁后才能{action}（工具栏「模型」页 → 解锁）。',
+    'workbench.lock.blocked-solving': '求解进行中，暂时不能{action}：等本次请求结束后再试。服务端无法中途取消。',
     'workbench.lock.action.edit': '修改模型',
     'workbench.lock.action.property-apply': '应用属性修改',
     'workbench.lock.action.table-edit': '编辑表格数据',
@@ -1334,6 +1335,29 @@ export const workbenchMessages = {
     'workbench.analysis.status.reveal-idle': "还没有求解结果：先点「求解」（F5）。",
     'workbench.analysis.status.reveal-failed-no-anchor': "求解失败：结果面板已打开，但没找到错误提示的位置（面板可能未挂载）；错误原文仍保存在工作台状态里。",
     'workbench.analysis.status.reveal-issues-unavailable': "有警告，但当前宿主没有挂载底栏「校验问题」：请打开底栏表格面板。",
+    'workbench.solve.dialog.title': "分析运行 — {name}",
+    'workbench.solve.dialog.title-unnamed': "分析运行",
+    'workbench.solve.dialog.subtitle': "求解器 {solver} · {cases} 个工况 · 开始 {time}",
+    'workbench.solve.dialog.solver-pending': "待定",
+    'workbench.solve.dialog.solving': "求解中…",
+    'workbench.solve.dialog.solving-hint': "求解进行中，完成后自动解锁。服务端无法中途取消，请等待本次请求结束。",
+    'workbench.solve.dialog.done': "求解完成",
+    'workbench.solve.dialog.done-warning': "求解完成 · {count} 条警告",
+    'workbench.solve.dialog.failed': "求解失败",
+    'workbench.solve.dialog.elapsed': "耗时 {time}",
+    'workbench.solve.dialog.close': "关闭",
+    'workbench.solve.dialog.view-results': "查看结果",
+    'workbench.solve.dialog.view-issues': "查看问题",
+    'workbench.solve.dialog.copy': "复制日志",
+    'workbench.solve.dialog.copy-done': "已复制 {count} 条日志。",
+    'workbench.solve.dialog.copy-failed': "复制失败：{message}",
+    'workbench.solve.dialog.close-blocked': "求解进行中，完成后自动解锁。",
+    'workbench.solve.dialog.close-disabled': "求解进行中，不能关闭。",
+    'workbench.solve.dialog.aria-log': "求解日志",
+    'workbench.solve.dialog.fallback': "该宿主不支持实时日志，求解完成后显示摘要。",
+    'workbench.solve.dialog.fallback-done': "求解已完成（宿主不支持实时日志）。",
+    'workbench.solve.dialog.stall': "已超过 {minutes} 分钟没有收到新的求解进度；刷新页面可恢复（服务端可能会算完本次请求）。",
+    'workbench.solve.dialog.reopen-unavailable': "上一次求解日志已不在本次会话中（刷新页面会清空）。",
     'workbench.load.delete-no-selection': "先在底栏「荷载表」里选中一条荷载（每行都有删除按钮）。",
     'workbench.load.delete-no-api': "当前宿主没有提供荷载编辑接口（缺 source.saveLoad），无法删除荷载。",
     'workbench.load.delete-confirm': "确定删除荷载 #{pattern}-{index}？",
@@ -1412,6 +1436,7 @@ export const workbenchMessages = {
     'workbench.lock.status-unlocked': 'Model unlocked · editing restored', // needs-review
     'workbench.lock.auto-unlocked': 'The document was replaced, so the model lock was released automatically (a lock belongs to one model).', // needs-review
     'workbench.lock.blocked': 'Model is locked: unlock to {action} (Model tab in the ribbon → Unlock).', // needs-review
+    'workbench.lock.blocked-solving': 'Solving is in progress; cannot {action} until this request finishes. The server cannot cancel mid-run.', // needs-review
     'workbench.lock.action.edit': 'modify the model', // needs-review
     'workbench.lock.action.property-apply': 'apply property changes', // needs-review
     'workbench.lock.action.table-edit': 'edit table data', // needs-review
@@ -2636,6 +2661,29 @@ export const workbenchMessages = {
     'workbench.analysis.status.reveal-idle': "No results yet: click Solve (F5) first.", // needs-review
     'workbench.analysis.status.reveal-failed-no-anchor': "Solve failed: the results panel is open but the error anchor was not found (the panel may not be mounted); the original message is still kept in the workbench state.", // needs-review
     'workbench.analysis.status.reveal-issues-unavailable': "There are warnings, but this host has not mounted the bottom Checks tab: open the bottom tables panel.", // needs-review
+    'workbench.solve.dialog.title': "Run Analysis — {name}", // needs-review
+    'workbench.solve.dialog.title-unnamed': "Run Analysis", // needs-review
+    'workbench.solve.dialog.subtitle': "Solver {solver} · {cases} cases · started {time}", // needs-review
+    'workbench.solve.dialog.solver-pending': "pending", // needs-review
+    'workbench.solve.dialog.solving': "Solving…", // needs-review
+    'workbench.solve.dialog.solving-hint': "Solving is in progress; the model unlocks when it finishes. The server cannot cancel mid-run, so wait for this request to complete.", // needs-review
+    'workbench.solve.dialog.done': "Solve complete", // needs-review
+    'workbench.solve.dialog.done-warning': "Solve complete · {count} warnings", // needs-review
+    'workbench.solve.dialog.failed': "Solve failed", // needs-review
+    'workbench.solve.dialog.elapsed': "Elapsed {time}", // needs-review
+    'workbench.solve.dialog.close': "Close", // needs-review
+    'workbench.solve.dialog.view-results': "View results", // needs-review
+    'workbench.solve.dialog.view-issues': "View issues", // needs-review
+    'workbench.solve.dialog.copy': "Copy log", // needs-review
+    'workbench.solve.dialog.copy-done': "Copied {count} log entries.", // needs-review
+    'workbench.solve.dialog.copy-failed': "Copy failed: {message}", // needs-review
+    'workbench.solve.dialog.close-blocked': "Solving is in progress; the model unlocks when it finishes.", // needs-review
+    'workbench.solve.dialog.close-disabled': "Cannot close while solving.", // needs-review
+    'workbench.solve.dialog.aria-log': "Solve log", // needs-review
+    'workbench.solve.dialog.fallback': "This host does not support live logs; the summary is shown when the solve finishes.", // needs-review
+    'workbench.solve.dialog.fallback-done': "Solve complete (this host does not support live logs).", // needs-review
+    'workbench.solve.dialog.stall': "No new solve progress for over {minutes} minutes; refresh the page to recover (the server may still finish this request).", // needs-review
+    'workbench.solve.dialog.reopen-unavailable': "The last solve log is no longer in this session (a page refresh clears it).", // needs-review
     'workbench.load.delete-no-selection': "Select a load in the bottom load table first (every row has a delete button).", // needs-review
     'workbench.load.delete-no-api': "The host provides no load-edit interface (source.saveLoad missing); cannot delete the load.", // needs-review
     'workbench.load.delete-confirm': "Delete load #{pattern}-{index}?", // needs-review

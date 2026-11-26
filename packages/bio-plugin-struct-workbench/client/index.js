@@ -656,6 +656,8 @@ export const workbenchClient = {
     // 命令/对话框里的显式检查负责"在入口就解释"，这一层负责"漏了也发不出去"。
     const source = withModelLock(resolvedSource, {
       isLocked: () => store.state.locked === true,
+      // 求解期间同样禁止写：服务端 `edit()` 会拒绝，客户端先给可读原因。
+      isSolving: () => store.state.analysisStatus?.phase === 'solving',
     })
 
     try {

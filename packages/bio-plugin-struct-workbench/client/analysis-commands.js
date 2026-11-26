@@ -36,6 +36,11 @@
 import { countIssueSeverities, describeAnalysisStatus } from './analysis-status.js'
 import { readStages } from './stages.js'
 import { t } from './i18n.js'
+import {
+  createSolveSession,
+  hasSolveDialogCache,
+  reopenSolveDialog,
+} from './solve-dialog.js'
 import { showTablesTab } from './tables.js'
 
 /** 结果面板 id 与平衡校核分区选择器（`bio-plugin-struct` 的区域贡献）。 */
@@ -360,6 +365,27 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     }
   }
 
+  /** 跳到「校验问题」页；没有底栏表格时退回结果面板并说明。 */
+  const openIssues = () => {
+    if (showTablesTab(api, 'issues') === true) return true
+    openResultsPanel()
+    notify(t('workbench.analysis.status.reveal-issues-unavailable'), 'info')
+    return false
+  }
+
+  /** 求解模态的共享选项：打开/重开都读同一份 store 与同一个落点。 */
+  const solveDialogOptions = (extra = {}) => ({
+    store,
+    notify,
+    onViewResults: () => {
+      openResultsPanel()
+    },
+    onViewIssues: () => {
+      openIssues()
+    },
+    ...extra,
+  })
+
   /**
    * 点击「求解状态」胶囊：打开结果 / 问题，或说明为什么现在不能点。
    *
@@ -375,6 +401,16 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     if (described.phase === 'solving') {
       notify(t('workbench.analysis.status.reveal-solving'), 'info')
       return false
+    }
+    // 完成 / 失败后，胶囊首先重开**这一次的求解日志**（P93）；日志缓存只在
+    // 本次会话内存里，刷新页面后没有可重开的内容，退回原来的结果/问题落点。
+    if (
+      (described.phase === 'done' || described.phase === 'failed') &&
+      hasSolveDialogCache()
+    ) {
+      if (reopenSolveDialog(api, solveDialogOptions({ ownerDocument: options.ownerDocument }))) {
+        return true
+      }
     }
     if (described.phase === 'stale') {
       notify(t('workbench.analysis.status.reveal-stale'), 'info')
@@ -423,7 +459,8 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
   async function solve(options = {}) {
     if (running) return false
     const entry = resolveSourceMethod(source, ['run', 'solve'])
-    if (entry === undefined) {
+    const streamEntry = resolveSourceMethod(source, ['runStream'])
+    if (entry === undefined && streamEntry === undefined) {
       notify(
         t('workbench.analysis.no-solve-entry'),
         'error',
@@ -432,28 +469,83 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     }
 
     running = true
-    // 进入求解中：状态模型先落，功能区胶囊立即变成"求解中…"（不确定进度）。
-    // 底栏不再重复一条"正在求解"的小字——常驻状态只有胶囊一处。
+    const startedAt = Date.now()
+    const caseName =
+      typeof options.caseName === 'string' && options.caseName !== ''
+        ? options.caseName
+        : undefined
+    // 先开模态、再进入 solving：窗口里的时间/工况数来自开始那一刻；状态模型
+    // 随后落，功能区胶囊同步变成"求解中…"（不确定进度）。
+    const session = createSolveSession(
+      api,
+      solveDialogOptions({
+        startedAt,
+        streamed: streamEntry !== undefined,
+        ...(caseName === undefined ? {} : { caseName }),
+      }),
+    )
     store?.beginSolve?.({
-      ...(typeof options.caseName === 'string' && options.caseName !== ''
-        ? { caseName: options.caseName }
-        : {}),
+      ...(caseName === undefined ? {} : { caseName }),
       ...(caseCountOf() === null ? {} : { totalCases: caseCountOf() }),
     })
     refreshRibbon()
-    const startedAt = Date.now()
+
+    /** 旧宿主入口：没有流能力（或流端点不存在）时的回退，行为与 P91 相同。 */
+    const invokeLegacy = async () => {
+      if (entry === undefined) {
+        throw new Error(t('workbench.analysis.no-solve-entry'))
+      }
+      return entry.call(caseName === undefined ? undefined : { caseName })
+    }
+
     try {
-      const returned = await entry.call(
-        typeof options.caseName === 'string' && options.caseName !== ''
-          ? { caseName: options.caseName }
-          : undefined,
-      )
+      let returned
+      let fallback = streamEntry === undefined
+      if (streamEntry !== undefined) {
+        try {
+          returned = await streamEntry.call({
+            ...(caseName === undefined ? {} : { caseName }),
+            onLog: (entryLog) => session.appendLog(entryLog),
+          })
+        } catch (error) {
+          if (error?.code === 'stream-unsupported' && entry !== undefined) {
+            // 宿主有 runStream 但服务端没有流端点（版本不一致）：明确回退旧
+            // run，窗口里说明"实时日志不可用"，而不是把 404 当成求解失败。
+            fallback = true
+            session.appendLog({
+              at: new Date().toISOString(),
+              level: 'warn',
+              scope: 'host',
+              message: t('workbench.solve.dialog.fallback'),
+            })
+            returned = await invokeLegacy()
+          } else {
+            throw error
+          }
+        }
+      } else {
+        returned = await invokeLegacy()
+      }
       refreshPanels()
       // 成功的求解清掉上一次的错误：错误原文是对"上一次请求"的说明，
       // 留着会让人以为这次也失败了。
       store?.setSolveError?.(null)
       const meta = solveMeta(returned, startedAt)
       store?.completeSolve?.({ elapsedMs: meta.elapsed })
+      if (fallback) {
+        // 回退路径没有实时日志：完成时补一条，模态摘要仍然有"何时结束"。
+        session.appendLog({
+          at: new Date().toISOString(),
+          level: 'info',
+          scope: 'run',
+          message: t('workbench.solve.dialog.fallback-done'),
+        })
+      }
+      session.finish({
+        ...(meta.elapsed === undefined ? {} : { elapsedMs: meta.elapsed }),
+        ...(typeof returned?.solverId === 'string' ? { solverId: returned.solverId } : {}),
+        issues: store?.state?.documentIssues,
+      })
       // 状态栏/通知条不再重复呈现求解结果；结果面板与胶囊读同一份状态。
       return true
     } catch (error) {
@@ -461,11 +553,16 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // "求解失败"就丢掉了定位信息。原文存进 store：胶囊显示失败，点开结果面板
       // 仍能看到原文（不再额外弹一条会被盖掉的 toast）。
       const message = messageOf(error)
+      const elapsed =
+        typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined
       store?.failSolve?.(message, {
-        elapsedMs:
-          typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined,
+        ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
       })
       store?.setSolveError?.(message)
+      session.fail(message, {
+        ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
+        issues: store?.state?.documentIssues,
+      })
       return false
     } finally {
       running = false
@@ -525,9 +622,10 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     }
 
     running = true
+    const startedAt = Date.now()
+    const session = createSolveSession(api, solveDialogOptions({ startedAt, streamed: false }))
     store?.beginSolve?.()
     refreshRibbon()
-    const startedAt = Date.now()
     try {
       const returned = await entry.call()
       refreshPanels()
@@ -538,14 +636,30 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 在这里补一次；一次性求解那条路统一由 store 订阅事件完成，这里不重复判。
       if (stages !== undefined && stages > 0) store?.lockAfterSolve?.()
       store?.completeSolve?.({ elapsedMs: meta.elapsed })
+      session.appendLog({
+        at: new Date().toISOString(),
+        level: 'info',
+        scope: 'run',
+        message: t('workbench.solve.dialog.fallback-done'),
+      })
+      session.finish({
+        ...(meta.elapsed === undefined ? {} : { elapsedMs: meta.elapsed }),
+        ...(typeof returned?.solverId === 'string' ? { solverId: returned.solverId } : {}),
+        issues: store?.state?.documentIssues,
+      })
       return true
     } catch (error) {
       const message = messageOf(error)
+      const elapsed =
+        typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined
       store?.failSolve?.(message, {
-        elapsedMs:
-          typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined,
+        ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
       })
       store?.setSolveError?.(message)
+      session.fail(message, {
+        ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
+        issues: store?.state?.documentIssues,
+      })
       return false
     } finally {
       running = false

@@ -163,6 +163,29 @@ export interface OpenDocumentOptions {
   readonly preserveResults?: boolean
 }
 
+/**
+ * 求解日志条目（P93：实时日志 / 模态进度）。
+ *
+ * **纯数据、可序列化**：服务端把它交给 `RunOptions.onLog`，流式端点原样
+ * 写进 NDJSON；客户端只按 `level` 上色、按 `scope` 分组。日志是**观测性**
+ * 的：它不参与求解结论，也不会因为回调抛错改变求解行为。
+ *
+ * `scope` 是稳定字符串（不翻译）：`run` / `model` / `case:<工况名>` /
+ * `combination:<组合名>` / `stage:<阶段名>`。界面按它分组；文案在 `message` 里。
+ */
+export interface SolveLogEntry {
+  /** 产生时刻（ISO-8601，与服务端 `now()` 同源）。 */
+  readonly at: string
+  readonly level: 'info' | 'warn' | 'error'
+  /** 稳定范围标识（`run` / `model` / `case:恒载` …），不翻译。 */
+  readonly scope: string
+  /** 可读消息（中文，含数量与原因）。 */
+  readonly message: string
+}
+
+/** 求解日志回调：调用方只应追加/转发，不应抛错（抛错也不会影响求解）。 */
+export type SolveLogSink = (entry: SolveLogEntry) => void
+
 /** 一次求解的选项。 */
 export interface RunOptions {
   /**
@@ -192,6 +215,16 @@ export interface RunOptions {
    * 不会出现"组合没算、结果里也没有提示"。
    */
   readonly caseName?: string
+  /**
+   * 可选进度回调：在**开始 / 模型检查与派生 / 每工况开始与结束 / 组合 /
+   * 阶段 / 结束**等时点收到一条结构化日志。
+   *
+   * 不给时行为与返回**完全不变**（纯观测）。给了之后：
+   *  - 回调在求解线程上同步调用，调用方应尽快返回（流式端点只做一次 write）；
+   *  - 回调抛错会被编排层吞掉，绝不改变求解结果；
+   *  - 条目里的 `at` 取编排层的 `now()`，与 `elapsedMs` 同一时钟。
+   */
+  readonly onLog?: SolveLogSink
 }
 
 /** 一次求解中被跳过的荷载组合。 */
@@ -544,6 +577,8 @@ export interface RunStagedOptions {
    * 逐阶段换求解器会让"第 k 阶段的增量在谁的刚度上解出来的"不可判定。
    */
   readonly solverId?: string
+  /** 可选进度回调；语义同 {@link RunOptions.onLog}（逐阶段时 scope 为 `stage:<名>`）。 */
+  readonly onLog?: SolveLogSink
 }
 
 /**
@@ -922,6 +957,15 @@ export interface StructAnalysisService {
    * @throws 从未打开文档、或正在计算时抛出可操作错误。
    */
   clearResults(): number
+
+  /**
+   * 是否正在求解（有 pending 的 `run` / `runStaged`）。
+   *
+   * 只读观测位，给宿主在写路由上做**前置 409** 用：服务自己的写入口已经会
+   * 拒绝，但让 HTTP 层在解析请求体之前就说清"求解进行中"比等 `edit()` 抛错
+   * 再映射更直接。不影响任何既有语义。
+   */
+  readonly solving?: boolean
 
   /**
    * 文档是否已变更导致结果过期。

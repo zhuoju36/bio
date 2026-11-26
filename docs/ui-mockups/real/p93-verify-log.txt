@@ -1,0 +1,121 @@
+# P93 求解模态 + 实时日志 + 求解期间禁止模型操作 真机验收
+
+时间：2026-11-26T08:21:50.705Z
+基线：main@5018f9f
+服务：http://127.0.0.1:5150/（PORT=5150，数据 /tmp/p93-data）
+
+SERVER 已启动：http://127.0.0.1:5150/（struct，数据 /tmp/p93-data）
+SOLVING {"present":true,"summaryClass":"bio-solve-summary is-info","summaryText":"求解中…求解进行中，完成后自动解锁。服务端无法中途取消，请等待本次请求结束。","logText":["16:21:24INFOrequest收到求解请求：工作区「portal-frame」、文档「门式刚架」、全部 2 个工况。","16:21:24INFOrun开始求解：文档「门式刚架」，本次目标 全部 2 个工况。"],"subtitle":"求解器 待定 · 2 个工况 · 开始 16:21:23","rowCount":2,"closeDisabled":true,"headerCloseDisabled":true,"backdrop":true,"progressVisible":true,"active":"bio-dialog"}
+PASS 求解时模态自动出现
+PASS 日志在求解过程中逐条追加：rows=2
+PASS 求解中摘要写「求解中…」：求解中…求解进行中，完成后自动解锁。服务端无法中途取消，请等待本次请求结束。
+PASS 求解中副标题的求解器写「待定」：求解器 待定 · 2 个工况 · 开始 16:21:23
+PASS 副标题含工况数：求解器 待定 · 2 个工况 · 开始 16:21:23
+PASS 求解中显示不确定进度条
+PASS 求解中底部「关闭」禁用
+PASS 求解中标题栏 ✕ 禁用
+PASS 模态有遮罩（挡住功能区 / 模型 / 底栏）
+PASS 焦点在模态内：bio-dialog
+PASS 求解中 Esc / Delete / 底层点击都不能关窗
+PASS 求解中关闭仍禁用
+DONE {"present":true,"summaryClass":"bio-solve-summary is-ok","summaryText":"求解完成耗时 166 ms","logText":["16:21:24INFOrequest收到求解请求：工作区「portal-frame」、文档「门式刚架」、全部 2 个工况。","16:21:24INFOrun开始求解：文档「门式刚架」，本次目标 全部 2 个工况。","16:21:24INFOmodel模型检查与派生完成：5 个节点、4 个单元、2 个工况；文档 warning 0、派生 warning 0；耗时 32 ms。","16:21:24INFOcase:恒载工况「恒载」（线性静力）开始。","16:21:24INFOcase:风载工况「风载」（线性静力）开始。","16:21:24INFOcombination:基本组合组合「基本组合」开始。","16:21:24INFOsolve交给求解器 femrs：2 个工况、1 个组合。","16:21:24INFOcase:恒载工况「恒载」完成。","16:21:24INFOcase:风载工况「风载」完成。","16:21:24INFOcombination:基本组合组合「基本组合」完成。","16:21:24INFOrun求解完成：总耗时 166 ms；结果 inputHash a54cc427；工况完成 2 项、未运行 0、失败 0；文档 warning 0、分析 warning 0、跳过组合 0。"],"subtitle":"求解器 femrs · 2 个工况 · 开始 16:21:23","rowCount":11,"closeDisabled":false,"headerCloseDisabled":false,"backdrop":true,"progressVisible":false,"active":""}
+PASS 完成摘要写「求解完成」：求解完成耗时 166 ms
+PASS 完成后副标题更新为真实求解器：求解器 femrs · 2 个工况 · 开始 16:21:23
+PASS 完成后底部「关闭」可用
+PASS 完成后标题栏 ✕ 可用
+PASS 日志包含开始
+PASS 日志包含模型检查/派生
+PASS 日志包含逐工况条目
+PASS 日志包含结束（总耗时/哈希）
+PASS 完成后可以关闭模态
+PASS 关闭后功能区胶囊保留完成态：ok
+PASS 点击胶囊重开该次求解日志
+PASS 重开后日志仍是同一次运行（缓存）
+PASS 重开后摘要仍为完成
+FAILED {"present":true,"summaryClass":"bio-solve-summary is-error","summaryText":"求解失败构件 #7 的截面不存在：请先在「定义 → 截面」补上\n第二行原文也必须完整展示。","logText":["16:21:37ERRORrun构件 #7 的截面不存在：请先在「定义 → 截面」补上","第二行原文也必须完整展示。"],"subtitle":"求解器 待定 · 2 个工况 · 开始 16:21:37","rowCount":1,"closeDisabled":false,"headerCloseDisabled":false,"backdrop":true,"progressVisible":false,"active":"bio-dialog"}
+PASS 失败时模态仍在
+PASS 失败摘要写「求解失败」
+PASS 失败摘要完整保留服务端原文
+PASS 多行原文不被截断
+PASS 日志里也有错误原文
+PASS 失败后可以关闭
+FAILURE-AFTER-CLOSE {"dialogs":0,"backdrops":0,"closeButtons":0,"toasts":[]}
+PASS 失败胶囊 = error（红）：error
+PASS 失败模态关闭后没有残留遮罩：{"dialogs":0,"backdrops":0}
+PASS 失败后点击胶囊可重开原文
+WARNING {"present":true,"summaryClass":"bio-solve-summary is-warn","summaryText":"求解完成 · 1 条警告耗时 54 ms","logText":["16:21:46INFOrequest收到求解请求：工作区「portal-frame」、文档「门式刚架」、全部 2 个工况。","16:21:46INFOrun开始求解：文档「门式刚架」，本次目标 全部 2 个工况。","16:21:46INFOmodel模型检查与派生完成：5 个节点、4 个单元、2 个工况；文档 warning 0、派生 warning 0；耗时 12 ms。","16:21:46INFOcase:恒载工况「恒载」（线性静力）开始。","16:21:46INFOcase:风载工况「风载」（线性静力）开始。","16:21:46INFOcombination:基本组合组合「基本组合」开始。","16:21:46INFOsolve交给求解器 femrs：2 个工况、1 个组合。","16:21:46INFOcase:恒载工况「恒载」完成。","16:21:46INFOcase:风载工况「风载」完成。","16:21:46INFOcombination:基本组合组合「基本组合」完成。","16:21:46INFOrun求解完成：总耗时 54 ms；结果 inputHash a54cc427；工况完成 2 项、未运行 0、失败 0；文档 warning 0、分析 warning 0、跳过组合 0。"],"subtitle":"求解器 femrs · 2 个工况 · 开始 16:21:46","rowCount":11,"closeDisabled":false,"headerCloseDisabled":false,"backdrop":true,"progressVisible":false,"active":"bio-dialog"}
+PASS 警告摘要为琥珀「完成 · N 条警告」：求解完成 · 1 条警告耗时 54 ms
+PASS 「查看问题」跳到校验问题页：issues
+HARNESS 已启动：http://127.0.0.1:5149/（真实 StructWorkbench + gate 求解器）；演示服务本身跑同步 WASM，求解期间事件循环被占满，并发 curl 只能排队，所以 409 证据用同一份服务/同一份 writer 的 harness 采集。
+PASS harness：求解请求已开始（#pending 挂起）
+CURL members:
+{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能编辑模型：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}}
+HTTP_STATUS:409
+CURL solve:
+{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}}
+HTTP_STATUS:409
+CURL solve/stream:
+{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}}
+HTTP_STATUS:409
+CURL struct/open:
+{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能打开新文档：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}}
+HTTP_STATUS:409
+PASS members 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能编辑模型：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS members 错误码 = solve-in-progress
+PASS solve 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS solve 错误码 = solve-in-progress
+PASS solve/stream 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS solve/stream 错误码 = solve-in-progress
+PASS struct/open 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能打开新文档：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS struct/open 错误码 = solve-in-progress
+PASS 控制台 0 error（预期 503 除外）：[]
+PASS 没有预期外的 4xx/5xx：[]
+SUMMARY 47/47 checks passed
+
+PASS 求解时模态自动出现
+PASS 日志在求解过程中逐条追加：rows=2
+PASS 求解中摘要写「求解中…」：求解中…求解进行中，完成后自动解锁。服务端无法中途取消，请等待本次请求结束。
+PASS 求解中副标题的求解器写「待定」：求解器 待定 · 2 个工况 · 开始 16:21:23
+PASS 副标题含工况数：求解器 待定 · 2 个工况 · 开始 16:21:23
+PASS 求解中显示不确定进度条
+PASS 求解中底部「关闭」禁用
+PASS 求解中标题栏 ✕ 禁用
+PASS 模态有遮罩（挡住功能区 / 模型 / 底栏）
+PASS 焦点在模态内：bio-dialog
+PASS 求解中 Esc / Delete / 底层点击都不能关窗
+PASS 求解中关闭仍禁用
+PASS 完成摘要写「求解完成」：求解完成耗时 166 ms
+PASS 完成后副标题更新为真实求解器：求解器 femrs · 2 个工况 · 开始 16:21:23
+PASS 完成后底部「关闭」可用
+PASS 完成后标题栏 ✕ 可用
+PASS 日志包含开始
+PASS 日志包含模型检查/派生
+PASS 日志包含逐工况条目
+PASS 日志包含结束（总耗时/哈希）
+PASS 完成后可以关闭模态
+PASS 关闭后功能区胶囊保留完成态：ok
+PASS 点击胶囊重开该次求解日志
+PASS 重开后日志仍是同一次运行（缓存）
+PASS 重开后摘要仍为完成
+PASS 失败时模态仍在
+PASS 失败摘要写「求解失败」
+PASS 失败摘要完整保留服务端原文
+PASS 多行原文不被截断
+PASS 日志里也有错误原文
+PASS 失败后可以关闭
+PASS 失败胶囊 = error（红）：error
+PASS 失败模态关闭后没有残留遮罩：{"dialogs":0,"backdrops":0}
+PASS 失败后点击胶囊可重开原文
+PASS 警告摘要为琥珀「完成 · N 条警告」：求解完成 · 1 条警告耗时 54 ms
+PASS 「查看问题」跳到校验问题页：issues
+PASS harness：求解请求已开始（#pending 挂起）
+PASS members 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能编辑模型：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS members 错误码 = solve-in-progress
+PASS solve 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS solve 错误码 = solve-in-progress
+PASS solve/stream 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS solve/stream 错误码 = solve-in-progress
+PASS struct/open 在求解中返回 409：{"error":{"code":"solve-in-progress","message":"求解正在进行，暂时不能打开新文档：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；当前不支持中途取消，需要立即停止请刷新页面（服务端会算完本次请求）。","field":"document"}} HTTP_STATUS:409
+PASS struct/open 错误码 = solve-in-progress
+PASS 控制台 0 error（预期 503 除外）：[]
+PASS 没有预期外的 4xx/5xx：[]
