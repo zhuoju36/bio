@@ -35,6 +35,15 @@
  * 浮动菜单要自己算坐标、自己处理滚动 / 重绘后的失效位置；而本面板每次 store
  * 通知都会整体重绘，浮动层会在重绘后指向一个已经不在的节点。就地展开一行按钮
  * 没有坐标系问题，动作对象就是当前节点，测试也能直接用 DOM 替身点到。
+ *
+ * ## 为什么默认全部折叠
+ *
+ * 工况 / 组合的**依赖行**是"这条工况卡在谁身上"的说明，不是主信息。文档一多
+ * （反应谱接模态、续算链、组合分项），全部铺开会把状态徽标挤成一片次要文字，
+ * 用户反而要滚动才能找到自己要的那条。所以每个节点初态 collapsed，只有用户
+ * 点箭头才展开它的依赖行；选中、求解、快照刷新都不自动展开——那些是"发生了什么"，
+ * 不是"用户想看谁的依赖"。折叠状态只在**同一份文档内**保留（guid 不变），
+ * 换工作区 / 重开文档回到全折叠：A 工作区打开的续算链不该在 B 工作区里出现。
  */
 
 import { t } from './i18n.js'
@@ -505,16 +514,47 @@ function smallButton(className, text, onClick, title) {
 }
 
 /**
- * 节点行 + 依赖行 + （可选）右键动作行。
+ * 节点行 + （展开后）依赖行 + （可选）右键动作行。
  *
  * `ui.menuName` 是"当前展开动作的节点名"：放在面板界面状态里，跨重绘保留，
- * 且只影响本面板。
+ * 且只影响本面板。`ui.expanded` / `ui.toggleNode` 同理——折叠是**界面状态**，
+ * 不属于文档，也不进 store（否则别的面板会跟着重画）。
  */
 function renderNode(view, node, ui) {
   const selected = view?.caseSelection === node.name
+  const expandable = node.dependencies.length > 0
+  const expanded = expandable && ui.isExpanded?.(node) === true
   const rowStyle =
     'display:flex;align-items:center;gap:6px;min-height:24px;padding:2px 4px;border-radius:3px;' +
     (selected ? 'background:#17212c;outline:1px solid #2f4a63' : '')
+  // 箭头与叶子占位同宽（10px），展开后依赖行的缩进才不会随有无箭头跳动。
+  const toggle = expandable
+    ? h(
+        'span',
+        {
+          class: 'bio-case-toggle',
+          dataset: { action: 'toggle', caseName: node.name, kind: node.kind },
+          role: 'button',
+          title: t(
+            expanded ? 'workbench.case-tree.collapse-node' : 'workbench.case-tree.expand-node',
+            { name: node.name },
+          ),
+          style:
+            'flex:none;width:10px;color:#7c8b9a;font:11px system-ui,sans-serif;' +
+            'cursor:pointer;text-align:center',
+          onClick: (event) => {
+            // 只切折叠，不触发行的"打开对话框"。
+            event?.stopPropagation?.()
+            ui.toggleNode?.(node)
+          },
+        },
+        expanded ? '▾' : '▸',
+      )
+    : h('span', {
+        class: 'bio-case-toggle bio-case-toggle-leaf',
+        dataset: { action: 'leaf', caseName: node.name, kind: node.kind },
+        style: 'flex:none;width:10px',
+      })
   const row = h(
     'div',
     {
@@ -530,6 +570,7 @@ function renderNode(view, node, ui) {
         ui.repaint()
       },
     },
+    toggle,
     h(
       'span',
       { class: 'bio-case-name', style: 'color:#d8e2ec;font:12px system-ui,sans-serif' },
@@ -547,7 +588,9 @@ function renderNode(view, node, ui) {
   )
 
   const children = [row]
-  for (const dependency of node.dependencies) {
+  // 折叠时依赖行**不渲染**（而不是隐藏样式）：虚拟列表之外的 DOM 也少一份，
+  // 测试用"找不到 .bio-case-dependency"直接判定"没展开"。
+  for (const dependency of expanded ? node.dependencies : []) {
     const targetBadge = dependency.missing
       ? {
           label: t('workbench.case-tree.dep-missing'),
@@ -656,6 +699,59 @@ function renderNode(view, node, ui) {
   return h('section', { class: `bio-case-section bio-case-section-${node.kind}` }, ...children)
 }
 
+/** 节点的稳定身份（工况与组合可以重名，所以带上 kind）。 */
+function nodeKeyOf(node) {
+  return `${node.kind}:${node.name}`
+}
+
+/**
+ * 面板自己的折叠状态。
+ *
+ * 只记"用户点开过哪些节点"；没点开的一律按 collapsed 渲染——不按内容、不按
+ * 选中、不按求解状态推导默认值，否则"默认全部折叠"又会变回"默认展开一批"。
+ *
+ * 重置时机：文档 `guid` 变了（换工作区 / 重开文档）。同一份文档内的编辑与
+ * 快照刷新（guid 不变）保留用户的展开状态，避免每来一次 SSE 就全部折回去。
+ * 没有 guid 的畸形文档退回对象身份，宁可多重置一次也不猜。
+ */
+function createCaseTreeUi(repaint, store) {
+  const expanded = new Set()
+  let identityInitialized = false
+  let lastIdentity = null
+  const documentIdentity = () => {
+    const document = store?.state?.document
+    if (document === null || document === undefined) return null
+    return typeof document.guid === 'string' && document.guid.length > 0
+      ? document.guid
+      : document
+  }
+  const syncDocument = () => {
+    const identity = documentIdentity()
+    if (!identityInitialized || identity !== lastIdentity) {
+      identityInitialized = true
+      lastIdentity = identity
+      expanded.clear()
+    }
+  }
+  return {
+    menuName: null,
+    repaint,
+    isExpanded(node) {
+      syncDocument()
+      if (node === null || typeof node !== 'object') return false
+      return expanded.has(nodeKeyOf(node))
+    },
+    toggleNode(node) {
+      if (node === null || typeof node !== 'object') return
+      syncDocument()
+      const key = nodeKeyOf(node)
+      if (expanded.has(key)) expanded.delete(key)
+      else expanded.add(key)
+      repaint()
+    },
+  }
+}
+
 /** 造一个绑定给定 store 的工况树面板（单例在文件末尾；测试各建一份，避免串味）。 */
 export function createCaseTreePanel(store) {
   return createPanel({
@@ -665,14 +761,17 @@ export function createCaseTreePanel(store) {
   group: 'analysis',
   order: 21,
   store,
-  createUi(repaint) {
-    return {
-      menuName: null,
-      repaint,
-    }
+  createUi(repaint, panelStore) {
+    return createCaseTreeUi(repaint, panelStore)
   },
   render(view) {
-    const ui = view.ui ?? { menuName: null, repaint: () => {} }
+    // 旧外壳/直接调 render 的测试可能没有 ui：按"全折叠"渲染，不在这里造状态。
+    const ui = view.ui ?? {
+      menuName: null,
+      repaint: () => {},
+      isExpanded: () => false,
+      toggleNode: () => {},
+    }
     const tree = buildCaseTree(view)
     if (tree.empty) {
       return h(
