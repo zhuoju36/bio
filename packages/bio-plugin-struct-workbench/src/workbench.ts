@@ -321,9 +321,21 @@ export class StructWorkbench implements StructAnalysisService {
     const issues = this.#collectIssues(result.store)
 
     this.#store = result.store
-    this.#lastRun = undefined
-    this.#lastRunModel = undefined
-    this.#lastStagedRun = undefined
+    // 撤销 / 重做要"把文档换回去"，但**结果是否过期由 inputHash 回答**，不是
+    // 由 open 清空缓存来回答。`preserveResults` 让最近一次结果留在缓存里：
+    // 换回的文档哈希与它一致 → 结果重新可用；不一致 → `stale` 为 true，
+    // 界面显示「结果已过期」（见 services.ts 的 OpenDocumentOptions 说明）。
+    // 默认 false：普通打开一份新文档时旧结果不能留在界面上。
+    if (options.preserveResults !== true) {
+      this.#lastRun = undefined
+      this.#lastRunModel = undefined
+      this.#lastStagedRun = undefined
+    } else {
+      // 阶段结果有独立的哈希判定，但缓存描述的是**旧 store** 的输入；保留它
+      // 只会让 `stagedResult()` 用同一个 inputHash 误判有效，所以一并清掉。
+      // 静态结果的 inputHash 判定本来就覆盖全部求解输入，保留它是安全的。
+      this.#lastStagedRun = undefined
+    }
     this.#invalidateDerived()
     this.#documentIssues = issues
     this.#openIssues = result.issues

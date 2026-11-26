@@ -1,0 +1,433 @@
+/**
+ * **文档编辑历史**的服务端记账（撤销 / 重做双栈的"一步是什么"与上限策略）。
+ *
+ * ## 为什么记在会话上、而不是每个 handler 各写一份
+ *
+ * 结构侧改文档的端点有十几条（构件 / 节点 / 支座 / 连接、生成、荷载、工况、
+ * 组合、材料 / 截面、打开文档……）。如果每条 handler 自己决定"这次要不要记
+ * 撤销点"，历史必然长成两套：某天新增一条编辑端点，忘了记撤销，Ctrl+Z 就
+ * 少了这一步，而没人能一眼看出缺哪。这里把**判定**集中到两个函数：
+ *
+ *  - {@link recordEditRequest}：路由层在写成功后调用一次，负责快照、标签、
+ *    合并批次的全部规则；
+ *  - {@link describeOperation}：只回答"这一步叫什么"（用户看到的中文标签）。
+ *
+ * 路由层因此只剩"这里是一次文档编辑"这一句声明（传端点与请求体），不再各自
+ * 维护撤销语义。打开文档走 `DocumentSession.recordOpen`（它有归属判定），
+ * 清结果 / 删单条工况结果**不是**文档编辑，不进这里（ADR-0017 §一）。
+ *
+ * ## 一步的粒度
+ *
+ * | 用户动作 | 服务端看到 | 历史步数 |
+ * |---|---|---|
+ * | 点画一根构件 / 拖一个支座 | 1 个请求 | 1 |
+ * | 对话框"应用" | 1 个请求（多字段） | 1 |
+ * | 轴网生成 | generate + open | 1（记在 open：它才是替换文档的那一步） |
+ * | 多选 3 根构件批量删除 / 批量改释放 | N 个请求（服务端只有单实体端点） | **1**：N 个请求带同一个 `historyGroup`，只有第一次压快照 |
+ *
+ * 批量的合并是**协作式**的：客户端在一次用户动作开始时生成一个随机
+ * `historyGroup`，该动作引发的每个请求都带上它（请求体字段，HTTP 层不解释，
+ * 只有本模块读）。同一 group 的后续请求不再压新快照——撤销回到这批动作**之前**。
+ * 客户端没带 group 时，每个请求各算一步，不会猜"这两个请求看起来像一批"。
+ *
+ * ## 上限与内存
+ *
+ * 快照式历史 = 每步一份完整文档。文档几 MB、9800 构件时不能无限留：
+ * 默认 **30 步**、**200 MB**（两栈合计）。超限时**淘汰最旧**，只记
+ * `dropped` 计数给诊断；界面不因此报错——撤销少一步比整块界面弹红更接近
+ * "保存点被覆盖"的常见语义。单份快照本身就超过总量上限时保留它（否则一次
+ * 编辑后连自己都不能撤），`dropped` 如实计数。
+ *
+ * 字节数按 `JSON.stringify(document)` 的 UTF-8 长度估算：文档以数字/结构为
+ * 主，字符串只是名称与 id；用真实序列化长度而不是"实体数 × 常数"是为了
+ * 让上限在任何文档形状下都说得通。
+ */
+
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+
+import type { DocumentOrigin, DocumentSession } from './current-document.ts'
+
+/** 默认最多保留多少步（两栈各自计数）。 */
+export const DEFAULT_HISTORY_STEPS = 30
+
+/** 默认两栈快照合计的内存上限（字节）。 */
+export const DEFAULT_HISTORY_BYTES = 200 * 1024 * 1024
+
+/** 一次 `historyGroup` 字符串的长度上限：请求体来自网络，不接受任意长串。 */
+export const MAX_HISTORY_GROUP_LENGTH = 128
+
+/** 客户端批量标签的长度上限（超长按"没有标签"处理，不截断成半句话）。 */
+export const MAX_HISTORY_LABEL_LENGTH = 80
+
+/**
+ * 一步历史的作用域。
+ *
+ * - `'edit'`：编辑当前文档（构件 / 荷载 / 定义 / 属性……）；
+ * - `'replacement'`：整份替换（轴网生成）。与旧 `/api/struct/undo` 的
+ *   `scope` 字段同一口径，旧客户端不需要改。
+ */
+export type HistoryScope = 'edit' | 'replacement'
+
+/**
+ * 一步历史：**操作前**的文档快照 + 用户看得懂的操作名。
+ *
+ * `document` 必须是深副本（`service.document()`）；调用方不得再改它。
+ */
+export interface HistoryEntry {
+  /** 用户看到的中文名：`删除构件 #5` / `修改 B1（#5）的细分段数`。 */
+  readonly label: string
+  readonly document: ProjectDocument
+  readonly workspaceId: string | undefined
+  readonly origin: DocumentOrigin
+  readonly scope: HistoryScope
+  /** 快照的估算字节数（用于总内存上限）。 */
+  readonly bytes: number
+  /** 同一批动作的合并键；同一次用户动作的 N 个请求共用一个。 */
+  readonly group: string | undefined
+  /** 全局递增序号（诊断用；内存淘汰按插入顺序从最旧开始）。 */
+  readonly seq: number
+}
+
+/** `/api/struct/state` 与撤销 / 重做响应里下发的历史状态。 */
+export interface HistoryState {
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+  /** 下一次撤销会撤掉什么（服务端给的中文名）。 */
+  readonly undoLabel?: string
+  /** 下一次重做会恢复什么。 */
+  readonly redoLabel?: string
+  readonly undoSteps: number
+  readonly redoSteps: number
+  /** 两栈快照合计的估算字节数。 */
+  readonly bytes: number
+  readonly stepsLimit: number
+  readonly bytesLimit: number
+  /** 因步数 / 内存上限被淘汰的步数（只给诊断；界面不报错）。 */
+  readonly dropped: number
+}
+
+/** 记录一步历史时可选的作用域 / 批次键。 */
+export interface RecordStepOptions {
+  readonly scope?: HistoryScope
+  /** 同一次用户动作的合并键；与上一部相同则不再压新快照。 */
+  readonly group?: string
+  /** 合并时把标签换成这一句（批量动作的"N 个"比第一次的单步标签准确）。 */
+  readonly coalesceLabel?: string
+}
+
+/** 安全取对象；数组 / null / 原始值一律当"没有字段"。 */
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+/** 安全读字符串字段（去空白；空串按没有）。 */
+function textOf(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+/** 安全读正整数。 */
+function idOf(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 实体显示名：文档里有名字就用名字，否则只用 id。
+ *
+ * 名字本身已经以类别开头时（夹具的截面名就是「截面 300×600」）不再重复前缀，
+ * 否则标签会变成「删除截面 截面 300×600」。
+ */
+function entityRef(kind: string, id: number | undefined, name?: string): string {
+  if (id === undefined) return kind
+  if (name === undefined) return `${kind} #${id}`
+  const base = name.startsWith(kind) ? name : `${kind} ${name}`
+  return `${base}（#${id}）`
+}
+
+/** 从**操作前**文档里找构件名（重命名 / 删除时标签更可读）。 */
+function memberNameIn(previous: ProjectDocument | undefined, id: number | undefined): string | undefined {
+  if (previous === undefined || id === undefined) return undefined
+  try {
+    const member = previous.members.find((candidate) => candidate.id === id)
+    return textOf(member?.name)
+  } catch {
+    // 畸形文档（members 不是数组）不能让记账失败：标签退回只用 id。
+    return undefined
+  }
+}
+
+/** 从**操作前**文档里找定义名（材料 / 截面）。 */
+function definitionNameIn(
+  previous: ProjectDocument | undefined,
+  collection: 'materials' | 'sections',
+  id: number | undefined,
+): string | undefined {
+  if (previous === undefined || id === undefined) return undefined
+  try {
+    const list = previous[collection]
+    const found = Array.isArray(list) ? list.find((candidate) => candidate.id === id) : undefined
+    return textOf(found?.name)
+  } catch {
+    return undefined
+  }
+}
+
+/** 构件更新补丁里最具体的那一项，用于"修改构件 #5 的细分段数"这类标签。 */
+function memberPatchField(patch: unknown): string | undefined {
+  const record = asRecord(patch)
+  if (record === undefined) return undefined
+  if (Object.hasOwn(record, 'segments')) return '细分段数'
+  if (Object.hasOwn(record, 'releases')) return '端部释放'
+  if (Object.hasOwn(record, 'beta')) return '方位角'
+  if (Object.hasOwn(record, 'offsets')) return '端部偏移'
+  if (Object.hasOwn(record, 'name')) return '名称'
+  if (Object.hasOwn(record, 'sectionId') || Object.hasOwn(record, 'materialId')) return '截面 / 材料'
+  return '属性'
+}
+
+/** 构件端点（members）的一步标签。 */
+function membersLabel(
+  action: string | undefined,
+  payload: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  const id = idOf(payload?.['id'])
+  const name = memberNameIn(previous, id)
+  if (action === 'create') return '新建构件'
+  if (action === 'remove') {
+    const cascade = payload?.['cascade'] === true ? '（含引用）' : ''
+    return `删除构件 #${id ?? '?'}${cascade}`
+  }
+  if (action === 'update') {
+    const field = memberPatchField(payload?.['member'])
+    if (id === undefined) return `修改构件${field === undefined ? '' : `的${field}`}`
+    return `修改${entityRef('构件', id, name)}的${field ?? '属性'}`
+  }
+  return '修改构件'
+}
+
+/** 孤立节点端点（nodes）的一步标签。 */
+function nodesLabel(action: string | undefined, payload: Record<string, unknown> | undefined): string {
+  const index = payload?.['index']
+  const indexText =
+    typeof index === 'number' && Number.isInteger(index) && index >= 0 ? `#${index}` : ''
+  if (action === 'create') return '新建节点'
+  if (action === 'remove') return `删除节点${indexText === '' ? '' : ` ${indexText}`}`
+  return '修改节点'
+}
+
+/** 支座端点（restraints）的一步标签。 */
+function restraintsLabel(
+  action: string | undefined,
+  payload: Record<string, unknown> | undefined,
+): string {
+  const id = idOf(payload?.['id'])
+  const ref = entityRef('支座', id)
+  if (action === 'create') return '新建支座'
+  if (action === 'update') return `修改${ref}`
+  if (action === 'remove') return `删除${ref}`
+  return '修改支座'
+}
+
+/** 连接端点（links）的一步标签。 */
+function linksLabel(action: string | undefined, payload: Record<string, unknown> | undefined): string {
+  const id = idOf(payload?.['id'])
+  const ref = entityRef('连接', id)
+  if (action === 'create') return '新建连接'
+  if (action === 'update') return `修改${ref}`
+  if (action === 'remove') return `删除${ref}`
+  return '修改连接'
+}
+
+/** 荷载端点（loads）的一步标签。 */
+function loadsLabel(action: string | undefined, payload: Record<string, unknown> | undefined): string {
+  const load = asRecord(payload?.['load'])
+  const kind = textOf(load?.['kind'])
+  const suffix = kind === undefined ? '' : `（${kind}）`
+  if (action === 'add') return `施加荷载${suffix}`
+  if (action === 'update') return `修改荷载${suffix}`
+  if (action === 'remove') return '删除荷载'
+  return '修改荷载'
+}
+
+/** 带名字的定义类编辑：`新建工况「恒载」`。 */
+function namedDefinitionLabel(
+  action: string | undefined,
+  kind: string,
+  name: string | undefined,
+): string {
+  const suffix = name === undefined ? '' : `「${name}」`
+  if (action === 'create') return `新建${kind}${suffix}`
+  if (action === 'update') return `修改${kind}${suffix}`
+  if (action === 'remove') return `删除${kind}${suffix}`
+  return `修改${kind}`
+}
+
+/** 材料 / 截面定义的一步标签。 */
+function definitionLabel(
+  kind: '材料' | '截面',
+  action: string | undefined,
+  payload: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  const body = asRecord(payload?.[kind === '材料' ? 'material' : 'section'])
+  const id = idOf(payload?.['id'])
+  const name = textOf(body?.['name']) ?? definitionNameIn(
+    previous,
+    kind === '材料' ? 'materials' : 'sections',
+    id,
+  )
+  if (action === 'create') return `新建${kind}${name === undefined ? '' : `「${name}」`}`
+  if (action === 'update') {
+    if (id === undefined) return `修改${kind}${name === undefined ? '' : `「${name}」`}`
+    return `修改${entityRef(kind, id, name)}`
+  }
+  if (action === 'delete') {
+    if (id === undefined) return `删除${kind}`
+    return `删除${entityRef(kind, id, name)}`
+  }
+  return `修改${kind}`
+}
+
+/** 工况 / 组合定义的一步标签（名字在请求体的 `loadCase` / `combination` 里）。 */
+function caseLikeLabel(
+  kind: '工况' | '组合',
+  action: string | undefined,
+  payload: Record<string, unknown> | undefined,
+): string {
+  const body = asRecord(payload?.[kind === '工况' ? 'loadCase' : 'combination'])
+  const name =
+    textOf(body?.['name']) ??
+    textOf(payload?.[kind === '工况' ? 'caseName' : 'combinationName'])
+  return namedDefinitionLabel(action, kind, name)
+}
+
+/**
+ * 这一步叫什么（用户可见的中文标签）。
+ *
+ * 面对畸形请求体不抛异常：缺字段时退回"修改构件"这类笼统说法，而不是让
+ * 历史记账失败——记账失败会让一次成功的编辑**没有**撤销点，那比标签不精确
+ * 更糟。
+ */
+export function describeOperation(
+  endpoint: string,
+  payload: unknown,
+  previous?: ProjectDocument,
+): string {
+  const record = asRecord(payload)
+  const action = textOf(record?.['action'])
+  switch (endpoint) {
+    case '/api/struct/members':
+      return membersLabel(action, record, previous)
+    case '/api/struct/nodes':
+      return nodesLabel(action, record)
+    case '/api/struct/restraints':
+      return restraintsLabel(action, record)
+    case '/api/struct/links':
+      return linksLabel(action, record)
+    case '/api/struct/loads':
+      return loadsLabel(action, record)
+    case '/api/struct/patterns':
+      return namedDefinitionLabel(action, '荷载样式', textOf(asRecord(record?.['pattern'])?.['name']))
+    case '/api/struct/load-cases':
+      return caseLikeLabel('工况', action, record)
+    case '/api/struct/load-combinations':
+      return caseLikeLabel('组合', action, record)
+    case '/api/struct/definitions/material':
+      return definitionLabel('材料', action, record, previous)
+    case '/api/struct/definitions/section':
+      return definitionLabel('截面', action, record, previous)
+    case '/api/struct/definitions/import': {
+      const kind = textOf(record?.['kind'])
+      return `导入${kind === 'section' ? '截面' : '材料'}定义`
+    }
+    default:
+      return '编辑模型'
+  }
+}
+
+/**
+ * 读请求体里的批次键（同一次用户动作的 N 个请求共用一个）。
+ *
+ * 只接受 1–128 字符的字符串；畸形值按"没有批次"处理（逐请求各一步），
+ * 不抛异常也不截断——猜一个合并键会把两次独立动作并成一步。
+ */
+export function readHistoryGroup(payload: unknown): string | undefined {
+  const raw = asRecord(payload)?.['historyGroup']
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed.length > MAX_HISTORY_GROUP_LENGTH) return undefined
+  return trimmed
+}
+
+/**
+ * 读客户端给的批量标签（`删除 3 个构件`）。
+ *
+ * 只在批量动作时用：服务端看不到"这次要改几个实体"，标签由发起动作的客户端
+ * 提供。空 / 超长 / 非字符串一律忽略，退回 {@link describeOperation} 的单步标签。
+ */
+export function readHistoryLabel(payload: unknown): string | undefined {
+  const raw = asRecord(payload)?.['historyLabel']
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (trimmed === '' || trimmed.length > MAX_HISTORY_LABEL_LENGTH) return undefined
+  return trimmed
+}
+
+/** 一份文档快照的估算字节数（UTF-8）。序列化失败按 0 记，不因统计挡住编辑。 */
+export function documentBytes(document: ProjectDocument): number {
+  try {
+    const text = JSON.stringify(document)
+    return typeof text === 'string' ? Buffer.byteLength(text, 'utf8') : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * 路由层的统一记账：**写成功后**压一步历史。
+ *
+ * 调用顺序必须与生产一致：先 `readWorkbenchDocument(ctx)` 拿操作前快照，
+ * 再调用编辑函数，`result.ok` 为真时才调本函数。失败不压点（文档没变，
+ * 压了会让 Ctrl+Z 撤掉空气）。
+ *
+ * @returns 是否真的记了一步（失败 / 没有旧文档 / 被合并时为 false）。
+ */
+export function recordEditRequest(
+  session: DocumentSession,
+  endpoint: string,
+  payload: unknown,
+  previous: ProjectDocument | undefined,
+  ok: boolean,
+): boolean {
+  if (!ok || previous === undefined) return false
+  const group = readHistoryGroup(payload)
+  const clientLabel = readHistoryLabel(payload)
+  const label = clientLabel ?? describeOperation(endpoint, payload, previous)
+  session.recordStep(label, previous, {
+    scope: 'edit',
+    ...(group === undefined ? {} : { group }),
+    ...(clientLabel === undefined ? {} : { coalesceLabel: clientLabel }),
+    // 合并判断要能区分"没给标签"与"给了空标签"；空标签已在上面的读取里被
+    // 归一成 undefined，所以这里给的就是有效标签。
+  })
+  return true
+}
+
+/**
+ * 给 `/api/struct/state` 快照补上历史状态。
+ *
+ * 为什么在路由层拼、而不是让 `buildStructSnapshot` 认识会话：快照是**只读
+ * 服务面**的投影（`document()` / `result()` / `stale`），历史属于会话，不是
+ * 文档。拼在响应上还能保证每次请求读到的是**当前**栈顶，不与快照去重缓存
+ * 互相拖累。
+ */
+export function stateWithHistory<T extends object>(
+  snapshot: T,
+  session: DocumentSession,
+): T & { readonly history: HistoryState } {
+  return { ...snapshot, history: session.historyState() }
+}
