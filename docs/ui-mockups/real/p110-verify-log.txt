@@ -1,0 +1,494 @@
+演示服务 PID=2246295（端口 5179，数据 /tmp/p110-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5179
+演示服务已启动：http://127.0.0.1:5179/
+PASS 夹具：StructModelStore 造出 v5 混合模型（4 构件）：formatVersion=5
+PASS 夹具：混合模型严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[{"code":"member-vertices-ignored","message":"构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid 
+PASS 夹具：创建荷载组合 P110 组合（用于验证组合不叠加应力）：{"ok":true,"action":"create","combinationName":"P110 组合"}
+PASS 页面加载：混合模型进入工作台（树 / 画布就绪）
+PASS 夹具：混合模型求解成功（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"1DTSpJ0rHAbuEOR6ON6rY$","name":"P110 体块混合模型"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0
+PASS 夹具：恒载结果含 3 个实体单元的 solidStresses：length=3
+PASS 夹具：hex8 ×2 + tet4 ×1：hex8,hex8,tet4
+PASS 夹具：求解结果包含组合工况（组合结果不叠加应力）
+SSE 结果已到达：实体应力分量出现
+PASS 模型树：体块独立分组存在
+PASS 模型树：分组名为「体块」：▾体块3
+PASS 模型树：缺 points 的体块 #1 出现（锚点回退不崩）
+PASS 模型树：体块 #1 行标签：体块 #1 · S1hex8 · 8 顶点
+PASS 模型树：体块 #1 显示 hex8：hex8 · 8 顶点
+PASS 模型树：体块 #1 显示 8 顶点：hex8 · 8 顶点
+PASS 模型树：体块 #2 显示 hex8：hex8 · 8 顶点
+PASS 模型树：体块 #3 显示 tet4：tet4 · 4 顶点
+PASS 模型树：体块 #3 显示 4 顶点：tet4 · 4 顶点
+PASS 模型树：框架行不显示 hex8
+PASS 模型树：节点组计数 15（体块顶点参与合并）：▸节点15
+选择构件 #1（solid）
+PASS 属性面板：已挂载
+PASS 属性面板：标题为体块 #1
+PASS 属性面板：单元类型 hex8：hex8
+PASS 属性面板：顶点数 8：8
+PASS 属性面板：截面「不适用（体块无截面）」：不适用（体块无截面）
+PASS 属性面板：材料显示 C30：C30 #1
+PASS 属性面板：写明实体-框架共结点按铰接
+PASS 属性面板：说明实体没有转动自由度
+PASS 属性面板：写出 P5.2 能力边界
+PASS 属性面板：P5.2 边界点名列出面压力
+PASS 属性面板：P5.2 边界点名列几何非线性
+PASS 属性面板：顶点编辑归 P5.1b
+PASS 属性面板：已删除「未实现（等 P5）」占位
+PASS 属性面板：顶点坐标默认折叠（不挤占高频项）
+PASS 属性面板：存在「更多属性」折叠入口
+PASS 属性面板：展开后 8 行顶点坐标：count=8
+PASS 属性面板：顶点 1 坐标为文档原值（米）：(0, 0, 0)
+PASS 属性面板：显示体块诊断
+PASS 属性面板：诊断显示 solid-* 原始 code：solid-rotational-dof-auto-constrained · 实体结点没有转动刚度，转动自由度被自动约束
+模型含 3 个实体单元（hex8 / tet4）：实体结点没有转动自由度，未连接框架/面的实体结点，其 rx/ry/rz 会由内核按零刚度规则**隐式固定*
+PASS 属性面板：诊断带人话名（转动自由度）
+PASS 属性面板：诊断带服务端原文：solid-rotational-dof-auto-constrained · 实体结点没有转动刚度，转动自由度被自动约束
+模型含 3 个实体单元（hex8 / tet4）：实体结点没有转动自由度，未连接框架/面的实体结点，其 rx/ry/rz 会由内核按零刚度规则**隐式固定**并列入结果的 `autoConstra
+选择构件 #1（solid）
+PASS 属性面板：截图前标题为体块 #1（选择已稳定）
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p110-01-tree-property.png
+PASS 构件表：新增「单元 / 顶点」列：编号,类型,单元 / 顶点,截面,材料,β,L / m,状态
+PASS 构件表：材料列存在：编号,类型,单元 / 顶点,截面,材料,β,L / m,状态
+PASS 构件表：体块类型显示为「体块」：["#1","体块","hex8 · 8","不适用（体块无截面）","C30","0°","—","OK"]
+PASS 构件表：体块行显示 hex8 · 8：hex8 · 8
+PASS 构件表：体块截面不适用：不适用（体块无截面）
+PASS 构件表：材料列 C30：C30
+PASS 构件表：体块 L = —（对角线不是杆长）：—
+PASS 构件表：四面体行显示 tet4 · 4：tet4 · 4
+PASS 构件表：框架行类型为「框架」：框架
+PASS 构件表：框架无实体单元列内容（—）：—
+PASS 构件表：框架 L 仍按杆长显示：3 m
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p110-02-member-table.png
+PASS 结果表：有 solidStresses 时出现「实体应力」分量
+PASS 结果表：按钮文案「实体应力」
+PASS 实体应力表：工况/单元/类型 + max + 6 分量（10 列）：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：max von Mises 单位 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：σxx 列单位为 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：σyy 列单位为 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：σzz 列单位为 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：τxy 列单位为 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：τyz 列单位为 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：τzx 列单位为 Pa：工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa
+PASS 实体应力表：3 个实体单元各一行：count=3
+PASS 实体应力表：hex8 单元行（#1）：["恒载","#1","hex8","63900","1800","-601","-12000","4120","-6120","1980"]
+PASS 实体应力表：max von Mises 是数值文本（Pa）：63900
+PASS 实体应力表：6 个分量都有读数：["1800","-601","-12000","4120","-6120","1980"]
+PASS 实体应力表：tet4 单元行（#3）显示类型：["恒载","#3","tet4","30000","-7690","-13300","-30000","-12900","0","0.000"]
+PASS 实体应力表：组合工况不显示（组合不叠加应力）
+PASS 实体应力表：给出「组合结果不叠加应力」原因
+PASS 实体应力表：说明单位 Pa
+PASS 实体应力表：说明拉为正
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p110-03-solid-stress.png
+PASS 校验问题表：有诊断行：count=1
+PASS 校验问题表：member-vertices-ignored 原文可读：级别代码说明对象警告member-vertices-ignored构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid 有意义：框架的几何是 points，面的几何是 corners，派生不会使用这组顶点。若它其实是体块，请把 kind 改成 solid；否则请删除 vertices。member #4
+PASS 校验问题表：member-vertices-ignored 有独立行
+PASS 校验问题表：code title 补人话名（非体块构件带 vertices）：member-vertices-ignored · 非体块构件带了 vertices（派生不会使用）
+构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid 有意义：框架的几何是 poin
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p110-04-issues.png
+选择构件 #3（solid）
+PASS 属性面板：四面体单元类型 tet4：属性体块 #3 · T1种类*体块单元类型*tet4顶点数*4截面*不适用（体块无截面）材料*C30 #1与框架共结点按**铰接**连接：实体单元没有转动自由度，框架的转角不会传给体块，不能按刚接假定。P5.2 能力边界：面压力 / 温度 
+PASS 属性面板：四面体顶点数 4：4
+PASS 属性面板：tet4 同样写明铰接
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p110-05-tet4-property.png
+PASS 控制台 0 非预期 error
+
+结果：79/79 通过
+
+[
+  {
+    "label": "夹具：StructModelStore 造出 v5 混合模型（4 构件）",
+    "pass": true,
+    "detail": "formatVersion=5"
+  },
+  {
+    "label": "夹具：混合模型严格打开成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"mode\":\"strict\",\"analysisBlocked\":false,\"issues\":[{\"code\":\"member-vertices-ignored\",\"message\":\"构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid "
+  },
+  {
+    "label": "夹具：创建荷载组合 P110 组合（用于验证组合不叠加应力）",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"create\",\"combinationName\":\"P110 组合\"}"
+  },
+  {
+    "label": "页面加载：混合模型进入工作台（树 / 画布就绪）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "夹具：混合模型求解成功（真 femrs）",
+    "pass": true,
+    "detail": "{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"1DTSpJ0rHAbuEOR6ON6rY$\",\"name\":\"P110 体块混合模型\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0"
+  },
+  {
+    "label": "夹具：恒载结果含 3 个实体单元的 solidStresses",
+    "pass": true,
+    "detail": "length=3"
+  },
+  {
+    "label": "夹具：hex8 ×2 + tet4 ×1",
+    "pass": true,
+    "detail": "hex8,hex8,tet4"
+  },
+  {
+    "label": "夹具：求解结果包含组合工况（组合结果不叠加应力）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "模型树：体块独立分组存在",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "模型树：分组名为「体块」",
+    "pass": true,
+    "detail": "▾体块3"
+  },
+  {
+    "label": "模型树：缺 points 的体块 #1 出现（锚点回退不崩）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "模型树：体块 #1 行标签",
+    "pass": true,
+    "detail": "体块 #1 · S1hex8 · 8 顶点"
+  },
+  {
+    "label": "模型树：体块 #1 显示 hex8",
+    "pass": true,
+    "detail": "hex8 · 8 顶点"
+  },
+  {
+    "label": "模型树：体块 #1 显示 8 顶点",
+    "pass": true,
+    "detail": "hex8 · 8 顶点"
+  },
+  {
+    "label": "模型树：体块 #2 显示 hex8",
+    "pass": true,
+    "detail": "hex8 · 8 顶点"
+  },
+  {
+    "label": "模型树：体块 #3 显示 tet4",
+    "pass": true,
+    "detail": "tet4 · 4 顶点"
+  },
+  {
+    "label": "模型树：体块 #3 显示 4 顶点",
+    "pass": true,
+    "detail": "tet4 · 4 顶点"
+  },
+  {
+    "label": "模型树：框架行不显示 hex8",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "模型树：节点组计数 15（体块顶点参与合并）",
+    "pass": true,
+    "detail": "▸节点15"
+  },
+  {
+    "label": "属性面板：已挂载",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：标题为体块 #1",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：单元类型 hex8",
+    "pass": true,
+    "detail": "hex8"
+  },
+  {
+    "label": "属性面板：顶点数 8",
+    "pass": true,
+    "detail": "8"
+  },
+  {
+    "label": "属性面板：截面「不适用（体块无截面）」",
+    "pass": true,
+    "detail": "不适用（体块无截面）"
+  },
+  {
+    "label": "属性面板：材料显示 C30",
+    "pass": true,
+    "detail": "C30 #1"
+  },
+  {
+    "label": "属性面板：写明实体-框架共结点按铰接",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：说明实体没有转动自由度",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：写出 P5.2 能力边界",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：P5.2 边界点名列出面压力",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：P5.2 边界点名列几何非线性",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：顶点编辑归 P5.1b",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：已删除「未实现（等 P5）」占位",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：顶点坐标默认折叠（不挤占高频项）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：存在「更多属性」折叠入口",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：展开后 8 行顶点坐标",
+    "pass": true,
+    "detail": "count=8"
+  },
+  {
+    "label": "属性面板：顶点 1 坐标为文档原值（米）",
+    "pass": true,
+    "detail": "(0, 0, 0)"
+  },
+  {
+    "label": "属性面板：显示体块诊断",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：诊断显示 solid-* 原始 code",
+    "pass": true,
+    "detail": "solid-rotational-dof-auto-constrained · 实体结点没有转动刚度，转动自由度被自动约束\n模型含 3 个实体单元（hex8 / tet4）：实体结点没有转动自由度，未连接框架/面的实体结点，其 rx/ry/rz 会由内核按零刚度规则**隐式固定*"
+  },
+  {
+    "label": "属性面板：诊断带人话名（转动自由度）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：诊断带服务端原文",
+    "pass": true,
+    "detail": "solid-rotational-dof-auto-constrained · 实体结点没有转动刚度，转动自由度被自动约束\n模型含 3 个实体单元（hex8 / tet4）：实体结点没有转动自由度，未连接框架/面的实体结点，其 rx/ry/rz 会由内核按零刚度规则**隐式固定**并列入结果的 `autoConstra"
+  },
+  {
+    "label": "属性面板：截图前标题为体块 #1（选择已稳定）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "构件表：新增「单元 / 顶点」列",
+    "pass": true,
+    "detail": "编号,类型,单元 / 顶点,截面,材料,β,L / m,状态"
+  },
+  {
+    "label": "构件表：材料列存在",
+    "pass": true,
+    "detail": "编号,类型,单元 / 顶点,截面,材料,β,L / m,状态"
+  },
+  {
+    "label": "构件表：体块类型显示为「体块」",
+    "pass": true,
+    "detail": "[\"#1\",\"体块\",\"hex8 · 8\",\"不适用（体块无截面）\",\"C30\",\"0°\",\"—\",\"OK\"]"
+  },
+  {
+    "label": "构件表：体块行显示 hex8 · 8",
+    "pass": true,
+    "detail": "hex8 · 8"
+  },
+  {
+    "label": "构件表：体块截面不适用",
+    "pass": true,
+    "detail": "不适用（体块无截面）"
+  },
+  {
+    "label": "构件表：材料列 C30",
+    "pass": true,
+    "detail": "C30"
+  },
+  {
+    "label": "构件表：体块 L = —（对角线不是杆长）",
+    "pass": true,
+    "detail": "—"
+  },
+  {
+    "label": "构件表：四面体行显示 tet4 · 4",
+    "pass": true,
+    "detail": "tet4 · 4"
+  },
+  {
+    "label": "构件表：框架行类型为「框架」",
+    "pass": true,
+    "detail": "框架"
+  },
+  {
+    "label": "构件表：框架无实体单元列内容（—）",
+    "pass": true,
+    "detail": "—"
+  },
+  {
+    "label": "构件表：框架 L 仍按杆长显示",
+    "pass": true,
+    "detail": "3 m"
+  },
+  {
+    "label": "结果表：有 solidStresses 时出现「实体应力」分量",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "结果表：按钮文案「实体应力」",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "实体应力表：工况/单元/类型 + max + 6 分量（10 列）",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：max von Mises 单位 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：σxx 列单位为 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：σyy 列单位为 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：σzz 列单位为 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：τxy 列单位为 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：τyz 列单位为 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：τzx 列单位为 Pa",
+    "pass": true,
+    "detail": "工况,单元,类型,max σ_vM / Pa,σxx / Pa,σyy / Pa,σzz / Pa,τxy / Pa,τyz / Pa,τzx / Pa"
+  },
+  {
+    "label": "实体应力表：3 个实体单元各一行",
+    "pass": true,
+    "detail": "count=3"
+  },
+  {
+    "label": "实体应力表：hex8 单元行（#1）",
+    "pass": true,
+    "detail": "[\"恒载\",\"#1\",\"hex8\",\"63900\",\"1800\",\"-601\",\"-12000\",\"4120\",\"-6120\",\"1980\"]"
+  },
+  {
+    "label": "实体应力表：max von Mises 是数值文本（Pa）",
+    "pass": true,
+    "detail": "63900"
+  },
+  {
+    "label": "实体应力表：6 个分量都有读数",
+    "pass": true,
+    "detail": "[\"1800\",\"-601\",\"-12000\",\"4120\",\"-6120\",\"1980\"]"
+  },
+  {
+    "label": "实体应力表：tet4 单元行（#3）显示类型",
+    "pass": true,
+    "detail": "[\"恒载\",\"#3\",\"tet4\",\"30000\",\"-7690\",\"-13300\",\"-30000\",\"-12900\",\"0\",\"0.000\"]"
+  },
+  {
+    "label": "实体应力表：组合工况不显示（组合不叠加应力）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "实体应力表：给出「组合结果不叠加应力」原因",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "实体应力表：说明单位 Pa",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "实体应力表：说明拉为正",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "校验问题表：有诊断行",
+    "pass": true,
+    "detail": "count=1"
+  },
+  {
+    "label": "校验问题表：member-vertices-ignored 原文可读",
+    "pass": true,
+    "detail": "级别代码说明对象警告member-vertices-ignored构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid 有意义：框架的几何是 points，面的几何是 corners，派生不会使用这组顶点。若它其实是体块，请把 kind 改成 solid；否则请删除 vertices。member #4"
+  },
+  {
+    "label": "校验问题表：member-vertices-ignored 有独立行",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "校验问题表：code title 补人话名（非体块构件带 vertices）",
+    "pass": true,
+    "detail": "member-vertices-ignored · 非体块构件带了 vertices（派生不会使用）\n构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid 有意义：框架的几何是 poin"
+  },
+  {
+    "label": "属性面板：四面体单元类型 tet4",
+    "pass": true,
+    "detail": "属性体块 #3 · T1种类*体块单元类型*tet4顶点数*4截面*不适用（体块无截面）材料*C30 #1与框架共结点按**铰接**连接：实体单元没有转动自由度，框架的转角不会传给体块，不能按刚接假定。P5.2 能力边界：面压力 / 温度 "
+  },
+  {
+    "label": "属性面板：四面体顶点数 4",
+    "pass": true,
+    "detail": "4"
+  },
+  {
+    "label": "属性面板：tet4 同样写明铰接",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "控制台 0 非预期 error",
+    "pass": true,
+    "detail": ""
+  }
+]

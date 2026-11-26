@@ -131,8 +131,10 @@ const WHITELIST = [
   },
   {
     file: 'packages/bio-plugin-struct-workbench/client/messages.js',
-    lines: [/每结点/, /结点 \{node\}/, /结点 \{index\}/, /结点荷载/, /结点序号/, /旧结点/, /结点号/, /结点\/自由度/, /结点 \/ 分量/, /自动约束 .*结点/],
-    reason: '结果/自由度位置与派生结点编号（有限元侧）：R3 把 results.js / time-history-view.js 的词条搬进 catalog，语义未变',
+    lines: [/每结点/, /结点 \{node\}/, /结点 \{index\}/, /结点荷载/, /结点序号/, /旧结点/, /结点号/, /结点\/自由度/, /结点 \/ 分量/, /自动约束 .*结点/, /共结点/, /结点平均/, /实体单元结点/, /实体结点/],
+    reason:
+      '结果/自由度位置与派生结点编号（有限元侧）：R3 把 results.js / time-history-view.js 的词条搬进 catalog，语义未变；' +
+      'P5.1 体块词条里的“共结点 / 结点平均 / 实体结点”描述的是派生结点与结果自由度（不是模型树里可选的节点）',
   },
   {
     file: 'packages/bio-plugin-struct/client/messages.js',

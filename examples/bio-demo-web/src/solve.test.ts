@@ -223,6 +223,69 @@ test('求解：求解器没给端力时 localEndForces 缺省（不补空表）'
   assert.equal('localEndForces' in roundTripped, false, 'JSON 往返后也必须真的没有这个键')
 })
 
+/* ─────────────── 实体应力（solidStresses）的序列化契约（P5.1） ─────────────── */
+
+test('求解：solidStresses 转成普通对象数组（含 6 分量与 centroid）', async () => {
+  const solidStress = {
+    element: 7,
+    kind: 'hex8' as const,
+    maxVonMises: 1.5e6,
+    points: [
+      { xi: 0, eta: 0, zeta: 0, sigma: [1.2e6, 2e5, 0, 0, 0, 0] as const, vonMises: 1.5e6 },
+    ],
+    centroid: {
+      xi: 0,
+      eta: 0,
+      zeta: 0,
+      sigma: [1.2e6, 2e5, 0, 0, 0, 0] as const,
+      vonMises: 1.3e6,
+    },
+  }
+  const run = sampleRun()
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => ({
+      ...run,
+      result: {
+        ...run.result,
+        cases: {
+          恒载: {
+            kind: 'static',
+            result: { ...caseResultOf(run.result, '恒载')!, solidStresses: [solidStress] },
+          },
+        },
+      },
+    }),
+  })
+
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const solved = response.cases[0]
+  assert.ok(solved !== undefined)
+  assert.ok(solved.solidStresses !== undefined, '求解器给了应力就必须原样送到响应里')
+  assert.equal(solved.solidStresses.length, 1)
+  assert.equal(solved.solidStresses[0]?.kind, 'hex8')
+  assert.equal(solved.solidStresses[0]?.maxVonMises, 1.5e6)
+  assert.deepEqual(solved.solidStresses[0]?.centroid.sigma, [1.2e6, 2e5, 0, 0, 0, 0])
+  // JSON 往返后仍是普通数组（元组不能变成 {"0":…} 对象）。
+  const roundTripped = JSON.parse(JSON.stringify(solved.solidStresses)) as Array<{
+    centroid: { sigma: unknown }
+  }>
+  assert.ok(Array.isArray(roundTripped[0]?.centroid.sigma))
+})
+
+test('求解：没有 solidStresses 时该键缺省（组合结果不叠加应力，不补空表）', async () => {
+  const service = fakeAnalysisService({
+    open: () => {},
+    run: async () => sampleRun(),
+  })
+  const response = await solveRequest(service, { workspace: 'portal-frame' })
+  const solved = response.cases[0]
+  assert.ok(solved !== undefined)
+  assert.equal(Object.hasOwn(solved, 'solidStresses'), false)
+  const roundTripped = JSON.parse(JSON.stringify(solved)) as Record<string, unknown>
+  assert.equal('solidStresses' in roundTripped, false)
+})
+
 /* ─────────────── 弹簧反力（springForces）的序列化契约 ─────────────── */
 
 test('求解：springForces 转成普通数组（与快照同口径，客户端两处都读）', async () => {
@@ -501,7 +564,8 @@ test(
       currentStageId: null,
     })
     const labels = table.columns.map((column: { label: string }) => column.label)
-    assert.deepEqual(labels, ['编号', '类型', '截面', '材料', 'β', 'L / m', '状态'])
+    // P5.1 起多一列「单元 / 顶点」：体块显示 hex8/tet4 + 顶点数，其它构件 —。
+    assert.deepEqual(labels, ['编号', '类型', '单元 / 顶点', '截面', '材料', 'β', 'L / m', '状态'])
     assert.ok(
       !labels.some((label: string) => /kN/.test(label)),
       '构件表不应再有内力列',

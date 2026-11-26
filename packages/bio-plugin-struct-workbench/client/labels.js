@@ -124,6 +124,36 @@ export function isFrameKind(kind) {
 }
 
 /**
+ * 体块顶点数（`vertices` 长度；缺 / 非数组记 0，不抛异常）。
+ *
+ * 4 → `tet4`、8 → `hex8`，由派生层按点数决定；界面只**展示**这个事实，
+ * 不另算一遍几何。
+ */
+export function solidVertexCount(member) {
+  return Array.isArray(member?.vertices) ? member.vertices.length : 0
+}
+
+/**
+ * 体块的实体单元类型；点数不是 4 / 8 时返回 `undefined`。
+ *
+ * 与契约包 `solidElementTypeForVertexCount` 同一映射（4 → tet4、8 → hex8）。
+ * 浏览器面板不 import 服务端 TS 包，所以这里是镜像；由 `member-anchors.test.js`
+ * 的交叉比对与树行断言共同钉住，漂移会先红。
+ */
+export function solidElementTypeOf(member) {
+  const count = solidVertexCount(member)
+  if (count === 4) return 'tet4'
+  if (count === 8) return 'hex8'
+  return undefined
+}
+
+/** 构件的单元类型短文本：体块给 `hex8` / `tet4`，其余不给（调用方显示 —）。 */
+export function elementTypeLabel(member) {
+  if (member?.kind !== 'solid') return undefined
+  return solidElementTypeOf(member)
+}
+
+/**
  * 构件种类显示名（含面的刚度行为后缀）。
  *
  * 缺省 `shell` 只显示"面"；`none` 显示"面（只导荷）"，`plate` / `membrane`
@@ -161,6 +191,9 @@ export function memberLabel(member) {
 
 /** 表格/树里的截面短标签：矩形给 `300×600`，其余用名称。 */
 export function sectionLabel(document, member) {
+  // 体块没有截面：刚度只由材料与 vertices 几何决定。显示"未指定"会让人
+  // 以为补一个截面就能改刚度（校验器对带 sectionId 的体块报 member-section-ignored）。
+  if (member?.kind === 'solid') return t('workbench.properties.solid.section-na')
   const sectionId = finiteNumber(member?.sectionId)
   if (sectionId === undefined) return t('workbench.unspecified')
   const section = findById(document?.sections, sectionId)

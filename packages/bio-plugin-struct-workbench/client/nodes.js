@@ -64,7 +64,41 @@ export function nodeKey(point, tolerance = NODE_SNAP_TOLERANCE) {
     .join(',')
 }
 
-/** 构件控制点（含板墙角点）里的全部有效点；畸形点被跳过而不是让整棵树崩。 */
+/**
+ * 构件端部锚点（`i` / `j`）：**镜像契约包** `bio-struct-analysis` 的
+ * `memberAnchorPoints`。
+ *
+ * 为什么需要镜像：浏览器里的面板不 import 服务端 TS 包（见文件头 `nodeKey` 的
+ * 同一理由），而 P5.1 起体块的 `points` 可以省略——几何来源是 `vertices`。
+ * 若界面继续直接读 `member.points`，缺 `points` 的体块在属性 / 支座 / 荷载
+ * 目标 / 视图拾取里会表现为"没有端点"，而不是回退到 `vertices[0]` /
+ * `vertices[last]`。规则与契约包逐行一致：
+ *
+ *  - 显式给了非空 `points` → 以 `points` 为准（校验器负责核对它与首末顶点重合）；
+ *  - 否则只有 `kind === 'solid'` 才回退到 `vertices[0]` / `vertices[last]`；
+ *  - 回退点必须能读成三维有限数，否则返回 `undefined`（调用方报"读不到"）。
+ *
+ * 返回原数组引用（`points` 的情况）是刻意的：调用方只读，复制会在大模型上多一遍
+ * 分配；`vertices` 情况返回新数组，只含首末两点。
+ */
+export function memberAnchorPoints(member) {
+  if (Array.isArray(member?.points) && member.points.length > 0) return member.points
+  if (member?.kind !== 'solid') return undefined
+  const vertices = asArray(member?.vertices)
+  if (vertices.length === 0) return undefined
+  const first = readPoint(vertices[0])
+  const last = readPoint(vertices[vertices.length - 1])
+  if (first === undefined || last === undefined) return undefined
+  return [first, last]
+}
+
+/**
+ * 构件控制点（含板墙角点、体块全部顶点）里的全部有效点；畸形点被跳过而不是让
+ * 整棵树崩。
+ *
+ * 体块的顶点是**真实的分析结点**（不像 `points` 只是端部锚点），所以每个顶点
+ * 都要参与结点合并；漏掉它们会让模型树的"节点"组与派生 IR 对不上。
+ */
 export function memberPoints(member) {
   const points = []
   for (const point of asArray(member?.points)) {
@@ -74,6 +108,12 @@ export function memberPoints(member) {
   for (const point of asArray(member?.corners)) {
     const read = readPoint(point)
     if (read !== undefined) points.push(read)
+  }
+  if (member?.kind === 'solid') {
+    for (const point of asArray(member?.vertices)) {
+      const read = readPoint(point)
+      if (read !== undefined) points.push(read)
+    }
   }
   return points
 }
@@ -136,8 +176,16 @@ export function deriveNodes(document) {
       (candidate) => finiteNumber(candidate?.id) === memberId,
     )
     if (member === undefined) continue
-    const points = asArray(member.points)
-    const point = readPoint(support?.target?.end === 'j' ? points[points.length - 1] : points[0])
+    // 体块可以没有 `points`：支座锚点同样走 `memberAnchorPoints` 的回退，
+    // 否则"缺 points 的体块"在结点表里会看不到自己的支座。
+    const anchors = memberAnchorPoints(member)
+    const point = readPoint(
+      anchors === undefined
+        ? undefined
+        : support?.target?.end === 'j'
+          ? anchors[anchors.length - 1]
+          : anchors[0],
+    )
     if (point === undefined) continue
     const node = nodeOf(point)
     if (!node.supportIds.includes(supportId)) node.supportIds.push(supportId)

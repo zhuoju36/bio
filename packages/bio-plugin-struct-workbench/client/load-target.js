@@ -23,7 +23,7 @@
 import { t } from './i18n.js'
 
 import { isFrameKind, isSurfaceKind, memberKindLabel } from './labels.js'
-import { deriveNodes, findNode, nodeKey, readPoint } from './nodes.js'
+import { deriveNodes, findNode, memberAnchorPoints, nodeKey, readPoint } from './nodes.js'
 
 /** 合法的荷载类型（与文档层 `Load['kind']` 一致）。 */
 export const LOAD_TYPE_VALUES = /** @type {const} */ (
@@ -83,7 +83,9 @@ export function loadApplyTitle(type) {
  *    （温度梯度与初应变都沿杆系单元定义；强制位移只碰 frame 端点的全局
  *    平动 / 转动自由度，壳的角点自由度语义不同）；
  *  - 节点荷载：框架与面（锚在构件端点；面取 `points[0]` / `points[last]`）。
- * 体块在 P1 fail-closed、没有单元，不提供任何荷载入口。
+ * 体块（P5.1 起派生 hex8 / tet4）的节点荷载入口暂不开放：本次 UI 只做体块的
+ * 查看与结果，创建 / 编辑与荷载入口归 P5.1b / P6。载入的文档里已有的体块
+ * 节点荷载仍会求解（派生层支持平动分量），这里只是不提供新的施加入口。
  */
 export function memberAcceptsLoad(kind, type) {
   if (type === 'surface') return isSurfaceKind(kind)
@@ -99,11 +101,17 @@ export function compatibleMembers(document, type) {
   return members.filter((member) => memberAcceptsLoad(member?.kind, type))
 }
 
-/** 构件端点坐标（`i` = 第一个控制点，`j` = 最后一个控制点）；读不到返回 undefined。 */
+/**
+ * 构件端点坐标（`i` = 第一个锚点，`j` = 最后一个锚点）；读不到返回 undefined。
+ *
+ * 走 `memberAnchorPoints`（与派生层同一规则）：体块的 `points` 可以省略，锚点
+ * 回退到 `vertices[0]` / `vertices[last]`。直接读 `member.points` 会让缺
+ * `points` 的体块在这里静默变成"没有端点"。
+ */
 export function endpointPointOf(member, end) {
-  const points = Array.isArray(member?.points) ? member.points : []
-  if (points.length === 0) return undefined
-  return readPoint(end === 'j' ? points[points.length - 1] : points[0])
+  const anchors = memberAnchorPoints(member)
+  if (anchors === undefined || anchors.length === 0) return undefined
+  return readPoint(end === 'j' ? anchors[anchors.length - 1] : anchors[0])
 }
 
 /**

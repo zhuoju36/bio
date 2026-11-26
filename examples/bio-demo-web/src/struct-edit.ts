@@ -523,7 +523,7 @@ function parseSegmentsField(
       issue(
         'member-segments-not-applicable',
         `${memberLabel(id, kind)}给出了 segments（构件级细分段数），` +
-          '但沿杆长等分只对框架有意义；面派生 shell4 或只导荷、体块 P1 fail-closed。' +
+          '但沿杆长等分只对框架有意义；面派生 shell4 或只导荷，体块没有沿杆长的语义。' +
           '静默忽略会让用户以为细分已经生效。请删除 segments，或把 kind 改成 frame。',
         'member.segments',
       ),
@@ -591,7 +591,7 @@ function parseSurfaceField(
       issue(
         'member-surface-behavior-not-applicable',
         `${memberLabel(id, kind)} 给出了 surface（面刚度行为），但该字段只对**面**有语义：` +
-          '框架没有面内刚度可切换，体块的单元行为等 P5。请删除 surface，或把 kind 改为 surface。',
+          '框架没有面内刚度可切换，体块也没有面刚度行为（surface.behavior）字段。请删除 surface，或把 kind 改为 surface。',
         'member.surface',
       ),
     )
@@ -760,7 +760,7 @@ function parseReleasesField(
       issue(
         'member-release-type-unsupported',
         `${subject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
-          '端部释放只支持框架（kind=frame）：面派生 shell4 或只导荷，体块 P1 fail-closed，' +
+          '端部释放只支持框架（kind=frame）：面派生 shell4 或只导荷，体块没有“构件端部”这种语义，' +
           '都没有"构件端部"这种语义。' +
           '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
           '请删除 releases，或把 kind 改为 frame。',
@@ -813,7 +813,7 @@ function parseMemberDefinition(
       issue(
         'member-kind-invalid',
         `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-          '点画只能造一维构件（框架）：面需要四个角点与面刚度、体块的几何等 P5；' +
+          '点画只能造一维构件（框架）：面需要四个角点与面刚度，体块的创建与顶点编辑归 P5.1b / P6；' +
           '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
         'member.kind',
       ),
@@ -1012,7 +1012,7 @@ function parseMemberUpdate(
         issue(
           'member-kind-invalid',
           `构件种类必须是 ${DRAWABLE_MEMBER_KINDS.join(' / ')} 之一，实际 ${describeValue(kind)}。` +
-            '点画只能造一维构件（框架）：面需要四个角点与面刚度、体块的几何等 P5；' +
+            '点画只能造一维构件（框架）：面需要四个角点与面刚度，体块的创建与顶点编辑归 P5.1b / P6；' +
             '"只受轴力"用两端释放 ry+rz 表达，不是另一种 kind。',
           'member.kind',
         ),

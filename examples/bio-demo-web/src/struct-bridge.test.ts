@@ -271,7 +271,7 @@ test('桥/快照：derivationError 原样暴露；缺字段 / 空串 / 非字符
 })
 
 test('store：derivationError 读入 state；缺字段 → null（不是空串）', async () => {
-  const message = 'solid-not-implemented: 构件 2 是体块（solid）。'
+  const message = 'solid-analysis-unsupported: 构件 2 是体块（solid），当前分析类型不支持。'
   const { source, emit } = createBridge(async () => snapshotWith({ derivationError: message }))
   await source.ready()
 
