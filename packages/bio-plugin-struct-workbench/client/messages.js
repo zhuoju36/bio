@@ -1608,12 +1608,14 @@ export const workbenchMessages = {
     'workbench.analysis.status.ribbon-done': "✓ 求解完成 · {time}",
     'workbench.analysis.status.ribbon-warning': "⚠ {count} 条警告 · {time}",
     'workbench.analysis.status.ribbon-failed': "✕ 求解失败",
+    'workbench.analysis.status.ribbon-cancelled': "⊘ 求解已取消",
     'workbench.analysis.status.ribbon-stale': "结果已过期",
     'workbench.analysis.status.done': "求解完成",
     'workbench.analysis.status.done-warning': "求解完成 · {count} 条警告",
     'workbench.analysis.status.warning-meta': "{count} 条警告",
     'workbench.analysis.status.error-meta': "{count} 个错误",
     'workbench.analysis.status.failed': "求解失败",
+    'workbench.analysis.status.cancelled': "求解已取消",
     'workbench.analysis.status.stale': "结果已过期",
     'workbench.analysis.status.stale-meta': "模型已修改",
     'workbench.analysis.status.stale-reason': "模型已修改，旧结果不再对应当前输入。",
@@ -1622,16 +1624,23 @@ export const workbenchMessages = {
     'workbench.analysis.status.reveal-stale': "结果已过期（模型已修改）：按 F5 或点「求解」重新计算。",
     'workbench.analysis.status.reveal-idle': "还没有求解结果：先点「求解」（F5）。",
     'workbench.analysis.status.reveal-failed-no-anchor': "求解失败：结果面板已打开，但没找到错误提示的位置（面板可能未挂载）；错误原文仍保存在工作台状态里。",
+    'workbench.analysis.status.reveal-cancelled': "上一次求解已取消：没有产生结果，可以随时重新求解。",
     'workbench.analysis.status.reveal-issues-unavailable': "有警告，但当前宿主没有挂载底栏「校验问题」：请打开底栏表格面板。",
     'workbench.solve.dialog.title': "分析运行 — {name}",
     'workbench.solve.dialog.title-unnamed': "分析运行",
     'workbench.solve.dialog.subtitle': "求解器 {solver} · {cases} 个工况 · 开始 {time}",
     'workbench.solve.dialog.solver-pending': "待定",
     'workbench.solve.dialog.solving': "求解中…",
-    'workbench.solve.dialog.solving-hint': "求解进行中，完成后自动解锁。服务端无法中途取消，请等待本次请求结束。",
+    'workbench.solve.dialog.solving-hint': "求解进行中，完成后自动解锁；要中途停止请点「取消求解」。",
     'workbench.solve.dialog.done': "求解完成",
     'workbench.solve.dialog.done-warning': "求解完成 · {count} 条警告",
     'workbench.solve.dialog.failed': "求解失败",
+    'workbench.solve.dialog.cancel': "取消求解",
+    'workbench.solve.dialog.cancelling': "正在取消求解…",
+    'workbench.solve.dialog.cancelled': "求解已取消",
+    'workbench.solve.dialog.cancelled-hint': "后台求解已终止，本次没有产生结果；可以随时重新求解。",
+    'workbench.solve.dialog.cancelled-detail': "已取消（用时 {time}），可以重新求解。",
+    'workbench.solve.dialog.cancel-failed': "取消失败：{message}。求解可能仍在进行，请稍后重试或等待结果。",
     'workbench.solve.dialog.elapsed': "耗时 {time}",
     'workbench.solve.dialog.close': "关闭",
     'workbench.solve.dialog.view-results': "查看结果",
@@ -3218,12 +3227,14 @@ export const workbenchMessages = {
     'workbench.analysis.status.ribbon-done': "✓ Solved · {time}", // needs-review
     'workbench.analysis.status.ribbon-warning': "⚠ {count} warning(s) · {time}", // needs-review
     'workbench.analysis.status.ribbon-failed': "✕ Solve failed", // needs-review
+    'workbench.analysis.status.ribbon-cancelled': "⊘ Solve cancelled", // needs-review
     'workbench.analysis.status.ribbon-stale': "Results out of date", // needs-review
     'workbench.analysis.status.done': "Solved", // needs-review
     'workbench.analysis.status.done-warning': "Solved · {count} warning(s)", // needs-review
     'workbench.analysis.status.warning-meta': "{count} warning(s)", // needs-review
     'workbench.analysis.status.error-meta': "{count} error(s)", // needs-review
     'workbench.analysis.status.failed': "Solve failed", // needs-review
+    'workbench.analysis.status.cancelled': "Solve cancelled", // needs-review
     'workbench.analysis.status.stale': "Results out of date", // needs-review
     'workbench.analysis.status.stale-meta': "Model changed", // needs-review
     'workbench.analysis.status.stale-reason': "The model changed; old results no longer match the current input.", // needs-review
@@ -3232,16 +3243,23 @@ export const workbenchMessages = {
     'workbench.analysis.status.reveal-stale': "Results are out of date (model changed): press F5 or click Solve to recompute.", // needs-review
     'workbench.analysis.status.reveal-idle': "No results yet: click Solve (F5) first.", // needs-review
     'workbench.analysis.status.reveal-failed-no-anchor': "Solve failed: the results panel is open but the error anchor was not found (the panel may not be mounted); the original message is still kept in the workbench state.", // needs-review
+    'workbench.analysis.status.reveal-cancelled': "The last solve was cancelled: it produced no results; you can run the analysis again at any time.", // needs-review
     'workbench.analysis.status.reveal-issues-unavailable': "There are warnings, but this host has not mounted the bottom Checks tab: open the bottom tables panel.", // needs-review
     'workbench.solve.dialog.title': "Run Analysis — {name}", // needs-review
     'workbench.solve.dialog.title-unnamed': "Run Analysis", // needs-review
     'workbench.solve.dialog.subtitle': "Solver {solver} · {cases} cases · started {time}", // needs-review
     'workbench.solve.dialog.solver-pending': "pending", // needs-review
     'workbench.solve.dialog.solving': "Solving…", // needs-review
-    'workbench.solve.dialog.solving-hint': "Solving is in progress; the model unlocks when it finishes. The server cannot cancel mid-run, so wait for this request to complete.", // needs-review
+    'workbench.solve.dialog.solving-hint': "Solving is in progress; the model unlocks when it finishes. To stop mid-run, click Cancel solve.", // needs-review
     'workbench.solve.dialog.done': "Solve complete", // needs-review
     'workbench.solve.dialog.done-warning': "Solve complete · {count} warnings", // needs-review
     'workbench.solve.dialog.failed': "Solve failed", // needs-review
+    'workbench.solve.dialog.cancel': "Cancel solve", // needs-review
+    'workbench.solve.dialog.cancelling': "Cancelling solve…", // needs-review
+    'workbench.solve.dialog.cancelled': "Solve cancelled", // needs-review
+    'workbench.solve.dialog.cancelled-hint': "The background solve was terminated and produced no results; you can run the analysis again at any time.", // needs-review
+    'workbench.solve.dialog.cancelled-detail': "Cancelled (elapsed {time}); you can run the analysis again.", // needs-review
+    'workbench.solve.dialog.cancel-failed': "Cancel failed: {message}. The solve may still be running; try again shortly or wait for the result.", // needs-review
     'workbench.solve.dialog.elapsed': "Elapsed {time}", // needs-review
     'workbench.solve.dialog.close': "Close", // needs-review
     'workbench.solve.dialog.view-results': "View results", // needs-review

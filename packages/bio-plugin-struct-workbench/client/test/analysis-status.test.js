@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { describeAnalysisStatus } from '../analysis-status.js'
+import { ANALYSIS_PHASES, describeAnalysisStatus } from '../analysis-status.js'
 import { RESULTS_PANEL_ID, createAnalysisCommands } from '../analysis-commands.js'
 import { createWorkbenchStore, STRUCT_EVENTS } from '../store.js'
 import { createTablesPanel } from '../tables.js'
@@ -245,4 +245,29 @@ test('文档事件：服务端编辑后直接清掉 run，胶囊仍停在 stale 
   assert.equal(store.state.analysisStatus.phase, 'stale')
   assert.equal(store.state.stale, true)
   assert.equal(store.state.analysisStatus.elapsedMs, null)
+})
+
+test('取消：cancelled 是独立阶段（不是 failed），胶囊与文案都显示「已取消」', () => {
+  assert.ok(ANALYSIS_PHASES.includes('cancelled'), '状态机必须能表达"用户主动停止"')
+  const described = describeAnalysisStatus({ phase: 'cancelled', elapsedMs: 1630 })
+  assert.equal(described.phase, 'cancelled')
+  // 取消是用户意图：warn（停下来了）而不是 error（出错了）。
+  assert.equal(described.tone, 'warn')
+  assert.match(described.label, /已取消/)
+  assert.match(described.ribbonTitle, /已取消/)
+  assert.equal(described.progress, false)
+  assert.equal(described.errors, 0, '取消不产生错误计数')
+})
+
+test('store.cancelSolve：solving → cancelled，保留耗时、清掉错误原文', () => {
+  const store = connectedStore()
+  store.beginSolve({ totalCases: 2 })
+  assert.equal(store.state.analysisStatus.phase, 'solving')
+  store.failSolve('上一次的错误')
+  assert.equal(store.state.analysisStatus.phase, 'failed')
+  store.beginSolve({ totalCases: 2 })
+  store.cancelSolve({ elapsedMs: 1234 })
+  assert.equal(store.state.analysisStatus.phase, 'cancelled')
+  assert.equal(store.state.analysisStatus.elapsedMs, 1234)
+  assert.equal(store.state.analysisStatus.message, null)
 })
