@@ -9,7 +9,8 @@
  * 卸载编排（`loadClientPlugins` 只有加载）。因此产品行为定为：
  *
  * ```
- * 服务端：POST /api/profile/switch → runtime.dispose() → runtime.apply(target)
+ * 服务端：POST /api/profile/switch → 预检目标 profile（如 CAD 的 DRAFT_MODULE）
+ *        → runtime.dispose() → runtime.apply(target)
  * 客户端：收到 200 后 location.replace('/')（整页重载，旧界面/旧状态全部丢弃）
  * ```
  *
@@ -29,6 +30,9 @@
  *    启动优先级是 **`BIO_PROFILE` > 持久化选择 > `struct`**——显式环境变量
  *    是部署方的意图，不能被上一次的界面选择悄悄绕过；反过来（持久化优先）
  *    会让运维"设了 env 却还是旧 profile"，更难排查。
+ * 4. **装配前预检**：目标 profile 需要的外部资源（当前是 CAD 的
+ *    `DRAFT_MODULE`）在 dispose **之前**检查；缺了直接 4xx 并保持原环境，
+ *    而不是先卸掉旧 profile 再发现装不上、再回滚。
  *
  * 本模块只做状态机与契约，不碰 HTTP（`server.ts` 只做请求体解析与状态码映射）；
  * 所有协作者都可注入，因此可以在 Node 测试里钉住顺序、回滚与持久化语义。
@@ -395,6 +399,19 @@ export interface ProfileSwitchFailure {
 
 export type ProfileSwitchResult = ProfileSwitchSuccess | ProfileSwitchFailure
 
+/**
+ * 装配前预检的失败（如目标 profile 需要 CAD、但 `DRAFT_MODULE` 不可用）。
+ *
+ * 预检由调用方注入（本模块不读环境变量：测试要能钉住"失败时不 dispose"，
+ * 真实解析与文案见 `src/draft-module.ts`）。返回失败时状态机**原地不动**：
+ * 不 publish null、不 dispose、不写盘。
+ */
+export interface ProfilePreflightFailure {
+  readonly status: 400 | 409
+  readonly code: string
+  readonly message: string
+}
+
 /** 切换依赖的 runtime 子集（测试可注入，不需要真 cordis）。 */
 export interface ProfileSwitchRuntime {
   apply(profile: BioProfile): Promise<ApplyReport>
@@ -415,6 +432,11 @@ export interface ProfileSwitchControllerOptions {
   readonly resetSession: () => void
   /** 每次 active 变化（含切换中的 null）都会同步回调，HTTP 层据此刷新镜像。 */
   readonly onChange?: (environment: ProfileEnvironment | null) => void
+  /**
+   * 目标 profile 的**装配前预检**（必须是纯检查或只做幂等的环境注入）。
+   * 返回失败则本次切换在 dispose 之前结束；缺省 = 不预检（测试/无外部资源的装配）。
+   */
+  readonly preflight?: (target: BioProfile) => ProfilePreflightFailure | undefined
   readonly profiles?: readonly BioProfile[]
   readonly warn?: (message: string) => void
 }
@@ -517,6 +539,14 @@ export class ProfileSwitchController {
           unchanged: true,
         },
       }
+    }
+
+    // 装配前预检放在忙/确认保护之前：缺外部资源是**配置问题**，再确认关闭
+    // 文档、再等求解结束都不会变好；先告诉用户要补什么。此时 active 仍是原
+    // profile，dispose/apply 都没有发生，界面与服务面完整。
+    const preflightFailure = this.#options.preflight?.(target)
+    if (preflightFailure !== undefined) {
+      return failure(preflightFailure.status, preflightFailure.code, preflightFailure.message)
     }
 
     if (this.#options.isBusy()) {
