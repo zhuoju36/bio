@@ -10,9 +10,14 @@ import { test } from 'node:test'
 
 import {
   DEFAULT_SYSTEM_PROMPT,
+  MODEL_TOOL_NAME_MAX,
+  MODEL_TOOL_NAME_PATTERN,
   NO_TOOLS_TEXT,
+  buildToolNameMap,
   classifyImpact,
   createAgent,
+  resolveModelToolName,
+  toModelToolName,
 } from '../client/agent.js'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
@@ -526,12 +531,263 @@ test('系统提示词在最前，历史消息按顺序跟在后面；工具声�
     {
       type: 'function',
       function: {
-        name: 'struct.query_result',
-        description: '查结果状态',
+        // 模型侧只能看到合法名：点号 → 下划线；描述末尾保留 canonical 真实名。
+        name: 'struct_query_result',
+        description: '查结果状态\n（canonical: struct.query_result）',
         parameters: { type: 'object', properties: { caseName: { type: 'string' } } },
       },
     },
   ])
+})
+
+/* ────────────────────── 模型侧工具名：规范化 / 映射 / 调用链 ────────────────────── */
+
+test('toModelToolName：点号/空格/非法字符换下划线，合法名原样，空名有兜底', () => {
+  assert.equal(toModelToolName('struct.get_document'), 'struct_get_document')
+  assert.equal(toModelToolName('cad.tool.line'), 'cad_tool_line')
+  assert.equal(toModelToolName('a b'), 'a_b')
+  // 逐个替换而不是把连续非法串压成一个 `_`：不同的真实名尽量保持可区分
+  assert.equal(toModelToolName('a..b'), 'a__b')
+  assert.equal(toModelToolName('a@b#c'), 'a_b_c')
+  assert.equal(toModelToolName('already_ok-1'), 'already_ok-1')
+  assert.equal(toModelToolName(''), 'tool')
+  assert.equal(toModelToolName(null), 'tool')
+  for (const real of ['struct.get_document', 'a b', 'a..b', 'a@b#c', '', null]) {
+    assert.match(toModelToolName(real), MODEL_TOOL_NAME_PATTERN)
+  }
+})
+
+test('toModelToolName：超过 64 位截断 + 短 hash，同名稳定、异名可区分', () => {
+  const prefix = 'x'.repeat(70)
+  const first = toModelToolName(`${prefix}A`)
+  const second = toModelToolName(`${prefix}B`)
+  assert.equal(first.length, MODEL_TOOL_NAME_MAX)
+  assert.match(first, MODEL_TOOL_NAME_PATTERN)
+  assert.notEqual(first, second, '前缀相同、尾部不同时不能截成同一个名字')
+  assert.equal(toModelToolName(`${prefix}A`), first, '同一输入必须稳定')
+  const exact = 'y'.repeat(MODEL_TOOL_NAME_MAX)
+  assert.equal(toModelToolName(exact), exact, '恰好 64 位不应截断')
+})
+
+test('toModelToolName：撞名追加 _2/_3，且不修改传入的 used（同一会话由调用方定序）', () => {
+  const used = new Set(['struct_update_member'])
+  const first = toModelToolName('struct.update_member', used)
+  assert.equal(first, 'struct_update_member_2')
+  assert.deepEqual([...used], ['struct_update_member'], '纯函数不能偷偷改 used')
+  used.add(first)
+  assert.equal(toModelToolName('struct.update_member', used), 'struct_update_member_3')
+})
+
+test('buildToolNameMap：合法真实名先原样占位；反解优先真实名、也认 sanitized 名', () => {
+  const mapping = buildToolNameMap([
+    'struct.update_member',
+    'struct_update_member', // 合法真实名：不应因为上面的规范化结果撞名而改名
+    'struct.get_document',
+    'struct.get_document', // 重复真实名去重
+    '',
+  ])
+  assert.equal(mapping.byModel.get('struct_update_member'), 'struct_update_member')
+  assert.equal(mapping.byModel.get('struct_update_member_2'), 'struct.update_member')
+  assert.equal(mapping.byModel.get('struct_get_document'), 'struct.get_document')
+  assert.equal(mapping.byModel.size, 3)
+  assert.equal(mapping.modelNameByReal.get('struct.get_document'), 'struct_get_document')
+
+  assert.equal(resolveModelToolName('struct_get_document', mapping), 'struct.get_document')
+  // 兼容：有些供应商 / 旧对话直接回带点的真实名
+  assert.equal(resolveModelToolName('struct.get_document', mapping), 'struct.get_document')
+  assert.equal(resolveModelToolName('struct_update_member_2', mapping), 'struct.update_member')
+  // 合法真实名与它自己的模型名一致，不会指向另一个工具
+  assert.equal(resolveModelToolName('struct_update_member', mapping), 'struct_update_member')
+  assert.equal(resolveModelToolName('nope', mapping), null)
+  assert.equal(resolveModelToolName('', mapping), null)
+})
+
+test('发给模型的 function 名全部合法：参数不变，描述附 canonical 真实名', async () => {
+  const { chat, requests } = scriptedChat([textReply('好')])
+  const tools = fakeTools({
+    entries: [
+      { name: 'struct.get_document', impact: 'read', description: '读文档' },
+      { name: 'cad.tool.line', impact: 'reversible', description: '' },
+      { name: 'already_ok-1', impact: 'read', description: '本来就是合法名' },
+    ],
+  })
+  const agent = createAgent({ chat, tools })
+  await agent.run('看看', { onEvent: () => {} })
+
+  const schemas = requests[0].tools
+  assert.deepEqual(
+    schemas.map((schema) => schema.function.name),
+    ['struct_get_document', 'cad_tool_line', 'already_ok-1'],
+  )
+  for (const schema of schemas) {
+    assert.match(schema.function.name, MODEL_TOOL_NAME_PATTERN)
+    assert.ok(schema.function.name.length <= MODEL_TOOL_NAME_MAX)
+  }
+  assert.deepEqual(schemas[0].function.parameters, { type: 'object', properties: {} })
+  assert.match(schemas[0].function.description, /canonical: struct\.get_document/)
+  // 合法名不附加 canonical，描述保持原样
+  assert.equal(schemas[2].function.description, '本来就是合法名')
+})
+
+test('超长真实名发给模型时截断到 64 位并带 hash', async () => {
+  const long = `struct.${'x'.repeat(70)}`
+  const { chat, requests } = scriptedChat([textReply('好')])
+  const tools = fakeTools({ entries: [{ name: long, impact: 'read' }] })
+  const agent = createAgent({ chat, tools })
+  await agent.run('看看', { onEvent: () => {} })
+
+  const [schema] = requests[0].tools
+  assert.equal(schema.function.name.length, MODEL_TOOL_NAME_MAX)
+  assert.match(schema.function.name, MODEL_TOOL_NAME_PATTERN)
+  assert.match(schema.function.description, /canonical: struct\.x{20}/)
+})
+
+test('模型返回 sanitized 名：调用 / 事件 / 工具结果配对都用真实名', async () => {
+  const tools = fakeTools({ entries: READ_ONLY })
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'struct_query_result', { caseName: '恒载' })),
+    textReply('好了'),
+  ])
+  const events = []
+  const agent = createAgent({ chat, tools })
+
+  const result = await agent.run('查', { onEvent: (event) => events.push(event) })
+
+  assert.equal(result.status, 'done')
+  assert.deepEqual(
+    tools.calls.map((entry) => entry.name),
+    ['struct.query_result'],
+  )
+  assert.equal(events.find((event) => event.type === 'tool').name, 'struct.query_result')
+  const [message] = toolMessages(result.messages)
+  assert.equal(message.tool_call_id, 'c1')
+  // 助手消息原样保留模型给的名字——tool_call_id 才是配对键
+  const assistant = result.messages.find(
+    (entry) => entry.role === 'assistant' && Array.isArray(entry.tool_calls),
+  )
+  assert.equal(assistant.tool_calls[0].function.name, 'struct_query_result')
+})
+
+test('模型直接返回真实名：仍然调用真实工具（旧对话 / 供应商兼容）', async () => {
+  const tools = fakeTools({ entries: READ_ONLY })
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'struct.query_result', {})),
+    textReply('好了'),
+  ])
+  const agent = createAgent({ chat, tools })
+
+  const result = await agent.run('查', { onEvent: () => {} })
+  assert.equal(result.status, 'done')
+  assert.deepEqual(
+    tools.calls.map((entry) => entry.name),
+    ['struct.query_result'],
+  )
+})
+
+test('未知 / 非法工具名：回可读 tool error、列出可用名、循环不崩', async () => {
+  const tools = fakeTools({ entries: READ_ONLY })
+  const { chat, requests } = scriptedChat([
+    callReply(call('c1', 'struct.nope', {}), call('c2', 'unknown_tool', {})),
+    textReply('我改用 struct_query_result。'),
+  ])
+  const events = []
+  const agent = createAgent({ chat, tools })
+
+  const result = await agent.run('查', { onEvent: (event) => events.push(event) })
+
+  assert.equal(result.status, 'done')
+  assert.equal(tools.calls.length, 0, '解析不出真实名时绝不能拿模型名去调工具')
+  const messages = toolMessages(requests[1].messages)
+  assert.equal(messages.length, 2, '每个 tool_call 都必须有配对的 tool 消息')
+  const illegal = JSON.parse(messages[0].content)
+  assert.equal(illegal.ok, false)
+  assert.match(illegal.error, /不合法/)
+  assert.match(illegal.error, /struct_nope/)
+  assert.match(illegal.error, /struct_query_result/)
+  const unknown = JSON.parse(messages[1].content)
+  assert.match(unknown.error, /未知工具/)
+  assert.equal(messages[0].tool_call_id, 'c1')
+  assert.equal(messages[1].tool_call_id, 'c2')
+  assert.equal(events.filter((event) => event.type === 'tool').length, 2)
+  assert.equal(events.filter((event) => event.type === 'tool')[0].ok, false)
+})
+
+test('变更工具经 sanitized 名：提案 / preview / apply / evidence 全用真实名', async () => {
+  const previews = []
+  const tools = fakeTools({
+    entries: CHANGE,
+    preview: async (name, args) => {
+      previews.push({ name, args })
+      return { changes: [{ target: '构件 #2', field: '材料', from: 'C30', to: 'C40' }] }
+    },
+  })
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'struct_update_member', { memberId: 2, material: 'C40' })),
+    textReply('等你确认。'),
+  ])
+  const events = []
+  const agent = createAgent({ chat, tools })
+
+  const first = await agent.run('改材料', { onEvent: (event) => events.push(event) })
+  assert.equal(first.status, 'proposal')
+  assert.equal(first.proposal.name, 'struct.update_member')
+  assert.equal(first.proposal.evidence.tool, 'struct.update_member')
+  assert.deepEqual(previews, [
+    { name: 'struct.update_member', args: { memberId: 2, material: 'C40' } },
+  ])
+  const proposalEvent = events.find((event) => event.type === 'proposal')
+  assert.equal(proposalEvent.proposal.name, 'struct.update_member')
+  assert.equal(tools.calls.length, 0, '提案阶段一次都不能调工具')
+
+  const second = await agent.apply()
+  assert.equal(second.status, 'done')
+  assert.deepEqual(tools.calls, [
+    {
+      name: 'struct.update_member',
+      args: { memberId: 2, material: 'C40' },
+      options: { confirmed: true },
+    },
+  ])
+  assert.equal(events.find((event) => event.type === 'tool').name, 'struct.update_member')
+})
+
+test('不可撤销经 sanitized 名：二次确认请求用真实名', async () => {
+  const tools = confirmationTools()
+  const asked = []
+  const { chat } = scriptedChat([
+    callReply(call('c1', 'struct_export_doc', { path: '/tmp/a.json' })),
+    textReply('已导出。'),
+  ])
+  const agent = createAgent({
+    chat,
+    tools,
+    onConfirm: async (request) => {
+      asked.push(request)
+      return true
+    },
+  })
+
+  await agent.run('导出', { onEvent: () => {} })
+  const result = await agent.apply()
+  assert.equal(result.status, 'done')
+  assert.equal(asked.length, 1)
+  assert.equal(asked[0].name, 'struct.export_doc')
+  assert.deepEqual(
+    tools.calls.map((entry) => entry.name),
+    ['struct.export_doc', 'struct.export_doc'],
+  )
+})
+
+test('系统提示词列举合法的模型名，并说明 canonical 映射', () => {
+  assert.match(DEFAULT_SYSTEM_PROMPT, /struct_query_result/)
+  assert.match(DEFAULT_SYSTEM_PROMPT, /struct_query_selection/)
+  assert.match(DEFAULT_SYSTEM_PROMPT, /canonical/)
+  assert.match(DEFAULT_SYSTEM_PROMPT, /下划线/)
+  // 示例不再用点号模型名（唯一允许出现点号的是解释映射的那一行）
+  for (const line of DEFAULT_SYSTEM_PROMPT.split('\n')) {
+    if (line.includes('canonical')) continue
+    assert.equal(/struct\./.test(line), false, `提示词里仍有带点的模型名：${line}`)
+  }
 })
 
 /* ────────────────────────── 构造 / 状态守卫 ────────────────────────── */
