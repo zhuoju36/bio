@@ -11,7 +11,7 @@
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
 >   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
->   `p93-acceptance.mjs`、`p94-acceptance.mjs`；
+>   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -41,6 +41,19 @@
 （存在/可写/项目数 chip + 行内改名/移除）与独立添加卡（添加按钮右对齐）。真机
 1440/1024 两档 **37 / 37**，控制台 0 error；显示页 checkbox/下拉、AI 填 Key（不点击
 测试连接）、根目录添加/改名/移除均真机验证。明细见 `p95-settings-visual.md`。
+
+`p96-*.png` + `p96-toolnames.md` + `p96-acceptance.mjs` + `p96-verify-log.txt` +
+`p96-tools-evidence.json` —— **模型侧工具函数名规范化**的验收（分支
+`feat-ai-toolnames`，基线 `main@30b0e46`，端口 5178/5177）：工具真实名带点
+（`struct.get_document`）会让 DeepSeek/Kimi 直接 400；只把发给模型的
+`tools[].function.name` 规范成 `^[a-zA-Z0-9_-]+$`（点号→下划线、64 位截断+
+短 hash、撞名 `_2`），模型返回后再映射回真实名。本地假模型**按供应商规则严格
+校验**（带点即 400），先复现错误再走真面板：struct profile 16 个服务端工具、
+cad-only 15 个客户端工具全部合法无点号；模型回 `struct_get_document` →
+真工具执行、面板工具行显示真实名；回 `struct_update_member` → 提案卡证据
+`"tool": "struct.update_member"`、应用后 B1 截面真的改成 #6；未知名 → 可读
+tool error 且循环继续；console 记录映射表。真机 **42 / 42**，控制台除故意
+400 与既有 503 外 0 error；src 2779 / test 289（基线 277 + 12）/ workbench 800 / demo 573，i18n 64.5%。明细见验收文档。
 
 `p94-*.png` + `p94-ai-feedback.md` + `p94-acceptance.mjs` + `p94-verify-log.txt`
 —— AI 助手**发送后可见反馈**的验收（分支 `feat-ai-feedback`，基线 `main@d11b3e1`，

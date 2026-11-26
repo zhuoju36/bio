@@ -31,19 +31,34 @@
  *    没有上限的循环会烧掉额度，也会让"它到底在干什么"变得不可解释。
  */
 
+import { t } from './i18n.js'
 import { describeTarget, impactText } from './proposal.js'
+
+/**
+ * 模型侧 function 名的合法形状。
+ *
+ * 供应商（DeepSeek / Kimi / OpenAI）把 function 名当标识符校验：
+ * `^[a-zA-Z0-9_-]+$`；真实名里的点号（`struct.get_document`）会被 400 拒绝。
+ * 界面 / 工具表 / 服务端必须继续用真实名，所以只在**发给模型**这一侧做规范化，
+ * 收到 `tool_calls` 时再映射回真实名。
+ */
+export const MODEL_TOOL_NAME_PATTERN = /^[a-zA-Z0-9_-]+$/
+
+/** OpenAI 兼容接口常见的 function 名长度上限（超过会被供应商拒绝）。 */
+export const MODEL_TOOL_NAME_MAX = 64
 
 /** 系统提示词：这些字决定了模型会不会乱猜 id、会不会假装已经改完。 */
 export const DEFAULT_SYSTEM_PROMPT = [
   '你是 bio 的模型助手，通过工具操作用户**当前打开**的结构模型。',
   '',
   '工作规则：',
-  '1. 改模型前先查状态 / 当前选择（例如 struct.query_selection）；要定位构件就用只读工具拿 id。',
+  '1. 改模型前先查状态 / 当前选择（例如 struct_query_selection）；要定位构件就用只读工具拿 id。',
   '2. **不要编造构件 id 或数值。** 工具报"构件不存在"时，用只读工具重新定位，不要把同一个 id 再试一遍。',
-  '3. 只读工具（影响面为 read，例如 struct.query_result、struct.run）会直接执行；变更类工具（reversible / irreversible）会先给用户看提案，用户点"应用"后才真正执行。',
+  '3. 只读工具（影响面为 read，例如 struct_query_result、struct_run）会直接执行；变更类工具（reversible / irreversible）会先给用户看提案，用户点"应用"后才真正执行。',
   '4. 在提案被应用之前，**不要**在回复里说"已经改好 / 已修改"——你还不知道用户会不会应用。',
   '5. 不可恢复的操作（导出、删除文档）会返回 requiresConfirmation：把它转告用户并等确认，不要自己重试。',
   '6. 做完用一两句中文说明改了什么、涉及几个构件；不要复述坐标，也不要贴工具返回的原始 JSON。',
+  t('ai.prompt.tool-names'),
 ].join('\n')
 
 /** 没有工具可调用时的固定说明。面板与 agent 用同一句话，避免两处措辞漂移。 */
@@ -52,6 +67,134 @@ export const NO_TOOLS_TEXT =
 
 /** 工具影响面的取值，与 `bio-core` 的 `ToolImpact` 一致。 */
 export const IMPACTS = ['read', 'reversible', 'irreversible']
+
+/* ────────────────────── 模型侧工具名：规范化与反解 ────────────────────── */
+
+/** FNV-1a 32 位 → 8 位十六进制。只用于截断 / 撞名后缀，不承担安全职责。 */
+function shortHash(text) {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0').slice(0, 8)
+}
+
+/**
+ * 真实工具名 → 发给模型的 function 名。
+ *
+ * 规则（可读、稳定、可复现）：
+ * 1. 每个非法字符换成一个 `_`：`struct.get_document` → `struct_get_document`，
+ *    `a..b` → `a__b`。逐个替换而不是把连续非法串压成一个 `_`，是为了让不同
+ *    的真实名尽量保持可区分；
+ * 2. 超过 64 位时保留 55 位前缀 + `_` + 8 位哈希（FNV-1a），避免长名字截断后撞名；
+ * 3. 与 `used` 已有名字冲突时追加 `_2`、`_3`…（后缀也算在 64 位之内）。
+ *
+ * 这是纯函数：**不修改** `used`。调用方按工具声明顺序依次把结果加进 `used`，
+ * 同一会话内映射才是确定、可复现的（见 `buildToolNameMap`）。
+ *
+ * @param realName 真实工具名（可能带点、空格或超长）
+ * @param used 已被占用的模型名集合
+ */
+export function toModelToolName(realName, used = new Set()) {
+  const raw = typeof realName === 'string' ? realName : ''
+  let base = raw.replace(/[^A-Za-z0-9_-]/g, '_')
+  if (base === '') base = 'tool'
+  if (base.length > MODEL_TOOL_NAME_MAX) {
+    base = `${base.slice(0, MODEL_TOOL_NAME_MAX - 9)}_${shortHash(raw)}`
+  }
+  const taken = used instanceof Set ? used : new Set()
+  if (!taken.has(base)) return base
+  for (let serial = 2; ; serial += 1) {
+    const suffix = `_${serial}`
+    const trimmed = base.slice(0, Math.max(1, MODEL_TOOL_NAME_MAX - suffix.length))
+    const candidate = `${trimmed}${suffix}`
+    if (!taken.has(candidate)) return candidate
+  }
+}
+
+/**
+ * 建立一次会话的「模型名 → 真实名」映射。
+ *
+ * **已经合法的真实名先原样占位**：工具表里本来就有 `struct_update_member` 这种
+ * 能直接发给模型的名字，不应该因为另一个 `struct.update_member` 规范化后撞上它
+ * 而被迫改名——改名会让提示词与旧对话里的名字失效。非法名随后按声明顺序
+ * 规范化，冲突时加后缀。
+ *
+ * @param realNames 工具真实名（`tools.functions()` 的名字，保持注册顺序）
+ * @returns `{ byModel, modelNameByReal, realNames, used }`；
+ *   `byModel` 是 Map(modelName → realName)，`modelNameByReal` 是反向表
+ */
+export function buildToolNameMap(realNames) {
+  const declared = []
+  const seen = new Set()
+  for (const name of Array.isArray(realNames) ? realNames : []) {
+    if (typeof name !== 'string' || name === '' || seen.has(name)) continue
+    seen.add(name)
+    declared.push(name)
+  }
+  const used = new Set()
+  const byModel = new Map()
+  const modelNameByReal = new Map()
+  const reserved = new Set()
+  for (const real of declared) {
+    if (real.length <= MODEL_TOOL_NAME_MAX && MODEL_TOOL_NAME_PATTERN.test(real)) {
+      used.add(real)
+      byModel.set(real, real)
+      modelNameByReal.set(real, real)
+      reserved.add(real)
+    }
+  }
+  for (const real of declared) {
+    if (reserved.has(real)) continue
+    const model = toModelToolName(real, used)
+    used.add(model)
+    byModel.set(model, real)
+    modelNameByReal.set(real, model)
+  }
+  return { byModel, modelNameByReal, realNames: new Set(declared), used }
+}
+
+/**
+ * 模型返回的 function 名 → 真实工具名。
+ *
+ * 先认精确真实名（有些供应商 / 旧对话会直接回带点的真实名），再查映射表。
+ * 合法真实名在建映射时已自映射占位，因此两种情况不会指向不同工具。
+ *
+ * @returns 真实名；无法识别时返回 `null`（由调用方转成可读的 tool error）
+ */
+export function resolveModelToolName(modelName, mapping) {
+  if (typeof modelName !== 'string' || modelName === '') return null
+  if (mapping?.realNames instanceof Set && mapping.realNames.has(modelName)) return modelName
+  const mapped = mapping?.byModel instanceof Map ? mapping.byModel.get(modelName) : undefined
+  return typeof mapped === 'string' ? mapped : null
+}
+
+/** 未知 / 非法工具名 → 可回给模型的错误（列出可用模型名，便于自我修正）。 */
+function unknownToolError(modelName, mapping) {
+  const available =
+    mapping?.byModel instanceof Map ? [...mapping.byModel.keys()].join('、') : ''
+  const suffix =
+    available === '' ? '' : t('ai.tool-name.available', { tools: available })
+  const name = typeof modelName === 'string' && modelName !== '' ? modelName : '(空)'
+  if (!MODEL_TOOL_NAME_PATTERN.test(name)) {
+    return t('ai.tool-name.invalid', {
+      name,
+      suggested: toModelToolName(name),
+      available: suffix,
+    })
+  }
+  return t('ai.tool-name.unknown', { name, available: suffix })
+}
+
+/** 调试日志：记录 sanitized → real，排查"模型到底调了哪个名字"时先看这张表。 */
+function logToolNameMapping(mapping) {
+  const entries = [...mapping.byModel].filter(([model, real]) => model !== real)
+  if (entries.length === 0) return
+  if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+    console.debug(t('ai.tool-name.mapping-log'), Object.fromEntries(entries))
+  }
+}
 
 /**
  * 工具名兜底分类。
@@ -91,11 +234,25 @@ export function classifyImpact(name, declarations) {
   return { impact: 'reversible', source: 'name' }
 }
 
-/** 单个工具 → OpenAI 的 function 声明（只投影协议认识的字段）。 */
-function toToolSchema(fn) {
+/**
+ * 单个工具 → OpenAI 的 function 声明（只投影协议认识的字段）。
+ *
+ * `modelName` 是合法 function 名；与真实名不同时，在描述末尾附 `canonical`，
+ * 让模型 / 日志仍能对上界面上的真实名。参数 schema 一个字都不改。
+ */
+function toToolSchema(fn, modelName) {
+  const description = typeof fn.description === 'string' ? fn.description : ''
+  const canonical =
+    modelName === fn.name
+      ? ''
+      : `${description === '' ? '' : '\n'}（canonical: ${fn.name}）`
   return {
     type: 'function',
-    function: { name: fn.name, description: fn.description, parameters: fn.parameters },
+    function: {
+      name: modelName,
+      description: `${description}${canonical}`,
+      parameters: fn.parameters,
+    },
   }
 }
 
@@ -175,7 +332,7 @@ function parseArguments(call) {
     }
     return { args }
   } catch {
-    return { error: '工具参数不是合法 JSON，请只输出一个 JSON 对象' }
+    return { error: t('ai.tool-args.invalid-json') }
   }
 }
 
@@ -226,9 +383,8 @@ export function createAgent(options) {
     }
   }
 
-  /** 执行一次只读调用，发 `tool` 事件并返回规范值。 */
-  const invokeRead = async (state, call, args, impact) => {
-    const name = call?.function?.name ?? ''
+  /** 执行一次只读调用，发 `tool` 事件并返回规范值。`name` 已经是真实名。 */
+  const invokeRead = async (state, name, args, impact) => {
     const outcome = await callTool(state.tools, name, args, undefined)
     state.onEvent({
       type: 'tool',
@@ -249,8 +405,7 @@ export function createAgent(options) {
    * 还要再问用户一次，这是"二次确认"的来源。确认是**调用方**的职责，
    * 模型没有资格替用户点头。
    */
-  const invokeChange = async (state, call, args, impact) => {
-    const name = call?.function?.name ?? ''
+  const invokeChange = async (state, name, args, impact) => {
     // `reversible` 的确认就是**提案卡被应用**：用户已经点过"应用"，这里直接带
     // `confirmed:true`。服务端网关要求可逆操作带这个标志（它不从 arguments 读，
     // 模型无法自己放行）。`irreversible` 仍先裸调：等工具层用
@@ -315,9 +470,8 @@ export function createAgent(options) {
     return outcome
   }
 
-  /** 组一张提案卡要的数据；预览失败不影响提案本身（只是少几行）。 */
-  const buildProposal = async (state, call, args, impact) => {
-    const name = call?.function?.name ?? ''
+  /** 组一张提案卡要的数据；预览失败不影响提案本身（只是少几行）。`name` 是真实名。 */
+  const buildProposal = async (state, name, args, impact) => {
     let preview
     if (typeof state.tools.preview === 'function') {
       try {
@@ -373,7 +527,18 @@ export function createAgent(options) {
   const processCalls = async (state, calls, start) => {
     for (let index = start; index < calls.length; index++) {
       const call = calls[index]
-      const name = call?.function?.name ?? ''
+      const modelName = call?.function?.name ?? ''
+      const name = resolveModelToolName(modelName, state.toolNames)
+
+      // 名字解析不出来也要回一条配对的 tool 消息：assistant 的 tool_calls 已经
+      // 写进历史，缺了它下一轮请求会被供应商判为非法。错误要可读、可自我修正。
+      if (name === null) {
+        const message = unknownToolError(modelName, state.toolNames)
+        state.onEvent({ type: 'tool', name: modelName, ok: false, message, readOnly: false })
+        state.messages.push(toolMessage(call, { ok: false, error: message }))
+        continue
+      }
+
       const parsed = parseArguments(call)
 
       if (parsed.error !== undefined) {
@@ -387,14 +552,21 @@ export function createAgent(options) {
       const { impact } = classifyImpact(name, declarations)
 
       if (impact === 'read') {
-        const outcome = await invokeRead(state, call, parsed.args, impact)
+        const outcome = await invokeRead(state, name, parsed.args, impact)
         state.messages.push(toolMessage(call, outcome))
         continue
       }
 
       // 变更类：先暂停。工具一次都不能调——这就是"提案"的含义。
-      const proposal = await buildProposal(state, call, parsed.args, impact)
-      state.pending = { call, args: parsed.args, impact, rest: calls.slice(index + 1), proposal }
+      const proposal = await buildProposal(state, name, parsed.args, impact)
+      state.pending = {
+        call,
+        name,
+        args: parsed.args,
+        impact,
+        rest: calls.slice(index + 1),
+        proposal,
+      }
       state.onEvent({ type: 'proposal', proposal })
       return { status: 'proposal', proposal, messages: state.messages }
     }
@@ -453,12 +625,12 @@ export function createAgent(options) {
 
     let outcome
     if (apply) {
-      outcome = await invokeChange(state, pending.call, pending.args, pending.impact)
+      outcome = await invokeChange(state, pending.name, pending.args, pending.impact)
     } else {
       outcome = { ok: false, error: '用户取消了这次变更（没有修改模型）', cancelled: true }
       state.onEvent({
         type: 'tool',
-        name: pending.call?.function?.name ?? '',
+        name: pending.name,
         ok: false,
         message: '已取消，没有修改模型',
         arguments: pending.args,
@@ -500,7 +672,7 @@ export function createAgent(options) {
         }
       })()
       const onEvent = typeof runOptions.onEvent === 'function' ? runOptions.onEvent : () => {}
-      const functions = readFunctions(tools)
+      const functions = readFunctions(tools).filter((fn) => fn.name !== '')
 
       // 没有工具时**不调用模型**：一次没有工具可用的模型调用只会换来一段
       // "我无法操作"的文字，既烧额度又不像真的在干活。如实报告即可。
@@ -508,6 +680,11 @@ export function createAgent(options) {
         onEvent({ type: 'no-tools' })
         return { status: 'no-tools', text: NO_TOOLS_TEXT, messages: [] }
       }
+
+      // 映射在建 schema 的同一处生成：模型看到的名字与反解用的表必须同源，
+      // 否则"schema 里是 A、回来解析成 B"这种错位只会在真机上暴露。
+      const toolNames = buildToolNameMap(functions.map((fn) => fn.name))
+      logToolNameMapping(toolNames)
 
       session = {
         messages: [
@@ -518,7 +695,10 @@ export function createAgent(options) {
         onEvent,
         tools,
         steps: 0,
-        schemas: functions.map(toToolSchema),
+        toolNames,
+        schemas: functions.map((fn) =>
+          toToolSchema(fn, toolNames.modelNameByReal.get(fn.name) ?? fn.name),
+        ),
         pending: null,
       }
       return continueLoop(session)

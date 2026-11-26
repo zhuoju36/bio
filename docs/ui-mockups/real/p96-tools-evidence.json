@@ -1,0 +1,258 @@
+{
+  "generatedAt": "2026-11-26T09:53:56.087Z",
+  "pattern": "^[a-zA-Z0-9_-]+$",
+  "maxLength": 64,
+  "beforeFix": {
+    "requestToolName": "struct.get_document",
+    "status": 400,
+    "error": {
+      "message": "Invalid 'tools[0].function.name': string does not match pattern. Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'.",
+      "type": "invalid_request_error",
+      "param": "tools[0].function.name",
+      "code": "invalid_request_error"
+    }
+  },
+  "afterFix": {
+    "controlToolName": "struct_get_document",
+    "status": 200
+  },
+  "structProfile": {
+    "count": 16,
+    "toolNames": [
+      "struct_get_document",
+      "struct_run",
+      "struct_check",
+      "struct_query_result",
+      "struct_capacity",
+      "struct_run_staged",
+      "struct_get_member",
+      "struct_list_loads",
+      "struct_update_member",
+      "struct_update_members",
+      "struct_delete_members",
+      "struct_add_member",
+      "struct_add_load",
+      "struct_remove_load",
+      "struct_undo",
+      "struct_redo"
+    ],
+    "allLegal": true
+  },
+  "cadOnlyProfile": {
+    "count": 15,
+    "toolNames": [
+      "cad_get_state",
+      "cad_query_entities",
+      "cad_select",
+      "cad_move",
+      "cad_copy",
+      "cad_rotate",
+      "cad_scale",
+      "cad_mirror",
+      "cad_delete",
+      "cad_array_rect",
+      "cad_array_polar",
+      "cad_create_line",
+      "cad_undo",
+      "cad_redo",
+      "cad_fit_view"
+    ],
+    "allLegal": true
+  },
+  "requests": [
+    {
+      "toolNames": [
+        "struct.get_document"
+      ],
+      "invalid": {
+        "index": 0,
+        "name": "struct.get_document",
+        "reason": "pattern",
+        "message": "Invalid 'tools[0].function.name': string does not match pattern. Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'."
+      }
+    },
+    {
+      "toolNames": [
+        "struct_get_document"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "cad.create_line"
+      ],
+      "invalid": {
+        "index": 0,
+        "name": "cad.create_line",
+        "reason": "pattern",
+        "message": "Invalid 'tools[0].function.name': string does not match pattern. Expected a string that matches the pattern '^[a-zA-Z0-9_-]+$'."
+      }
+    },
+    {
+      "toolNames": [
+        "struct_get_document",
+        "struct_run",
+        "struct_check",
+        "struct_query_result",
+        "struct_capacity",
+        "struct_run_staged",
+        "struct_get_member",
+        "struct_list_loads",
+        "struct_update_member",
+        "struct_update_members",
+        "struct_delete_members",
+        "struct_add_member",
+        "struct_add_load",
+        "struct_remove_load",
+        "struct_undo",
+        "struct_redo"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "struct_get_document",
+        "struct_run",
+        "struct_check",
+        "struct_query_result",
+        "struct_capacity",
+        "struct_run_staged",
+        "struct_get_member",
+        "struct_list_loads",
+        "struct_update_member",
+        "struct_update_members",
+        "struct_delete_members",
+        "struct_add_member",
+        "struct_add_load",
+        "struct_remove_load",
+        "struct_undo",
+        "struct_redo"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "struct_get_document",
+        "struct_run",
+        "struct_check",
+        "struct_query_result",
+        "struct_capacity",
+        "struct_run_staged",
+        "struct_get_member",
+        "struct_list_loads",
+        "struct_update_member",
+        "struct_update_members",
+        "struct_delete_members",
+        "struct_add_member",
+        "struct_add_load",
+        "struct_remove_load",
+        "struct_undo",
+        "struct_redo"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "struct_get_document",
+        "struct_run",
+        "struct_check",
+        "struct_query_result",
+        "struct_capacity",
+        "struct_run_staged",
+        "struct_get_member",
+        "struct_list_loads",
+        "struct_update_member",
+        "struct_update_members",
+        "struct_delete_members",
+        "struct_add_member",
+        "struct_add_load",
+        "struct_remove_load",
+        "struct_undo",
+        "struct_redo"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "struct_get_document",
+        "struct_run",
+        "struct_check",
+        "struct_query_result",
+        "struct_capacity",
+        "struct_run_staged",
+        "struct_get_member",
+        "struct_list_loads",
+        "struct_update_member",
+        "struct_update_members",
+        "struct_delete_members",
+        "struct_add_member",
+        "struct_add_load",
+        "struct_remove_load",
+        "struct_undo",
+        "struct_redo"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "struct_get_document",
+        "struct_run",
+        "struct_check",
+        "struct_query_result",
+        "struct_capacity",
+        "struct_run_staged",
+        "struct_get_member",
+        "struct_list_loads",
+        "struct_update_member",
+        "struct_update_members",
+        "struct_delete_members",
+        "struct_add_member",
+        "struct_add_load",
+        "struct_remove_load",
+        "struct_undo",
+        "struct_redo"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "cad_get_state",
+        "cad_query_entities",
+        "cad_select",
+        "cad_move",
+        "cad_copy",
+        "cad_rotate",
+        "cad_scale",
+        "cad_mirror",
+        "cad_delete",
+        "cad_array_rect",
+        "cad_array_polar",
+        "cad_create_line",
+        "cad_undo",
+        "cad_redo",
+        "cad_fit_view"
+      ],
+      "invalid": null
+    },
+    {
+      "toolNames": [
+        "cad_get_state",
+        "cad_query_entities",
+        "cad_select",
+        "cad_move",
+        "cad_copy",
+        "cad_rotate",
+        "cad_scale",
+        "cad_mirror",
+        "cad_delete",
+        "cad_array_rect",
+        "cad_array_polar",
+        "cad_create_line",
+        "cad_undo",
+        "cad_redo",
+        "cad_fit_view"
+      ],
+      "invalid": null
+    }
+  ]
+}
