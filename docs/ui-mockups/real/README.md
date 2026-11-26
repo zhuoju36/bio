@@ -49,7 +49,7 @@ AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不�
 `/api/struct/state.locked` 静默恢复；服务端新增 `struct/lock-changed` SSE，
 AI/HTTP 脚本改锁后客户端无需刷新即可看到。锁定时客户端写入口零请求、AI 工具
 与 HTTP 写路由继续被拒（P89 的 409 契约保留）。真机 **30 / 30**，控制台
-0 error；workbench 840（+10）/ demo 635（+11）/ src 2868 / test 289，i18n
+0 error；workbench 840（+10）/ demo 636（+12）/ src 2868 / test 289，i18n
 66.0%，check:styles 新增 0。边界：进程级会话锁、不是多用户鉴权、不持久化。
 明细见验收文档。
 

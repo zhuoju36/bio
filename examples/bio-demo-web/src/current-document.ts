@@ -393,6 +393,23 @@ export class DocumentSession {
   }
 
   /**
+   * 这次 open 是不是**同一工作区的重新打开**（刷新 / 首屏重载）。
+   *
+   * 必须在 {@link recordOpen} **之前**调用——`recordOpen` 会把归属改成新工作区，
+   * 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。服务端用它决定要不要
+   * 在打开文档时释放模型锁（P104：刷新不能解锁，切工作区必须复位）。
+   *
+   * 缺 `workspaceId`（生成替换 / 文件页打开）一律按"不是同一工作区"：调用方
+   * 没有表达归属，不能替它猜。
+   *
+   * @param workspaceId 这次 open 声明的目标工作区
+   */
+  isSameWorkspaceOpen(workspaceId?: string): boolean {
+    if (workspaceId === undefined || this.#active === undefined) return false
+    return this.#active.workspaceId === workspaceId
+  }
+
+  /**
    * 工作台打开了一份文档之后登记归属。
    *
    * @param workspaceId 调用方**知道**的工作区（求解路径能给出）；缺省时：

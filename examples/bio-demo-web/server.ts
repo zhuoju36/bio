@@ -586,6 +586,7 @@ function setServerModelLock(locked: boolean): boolean {
  * 的重新打开**，不是"换了模型"。如果一律释放，锁会在刷新时被自己的初始化
  * 打开流程冲掉——正是 P104 要修的"刷新即解锁"。所以只有在目标工作区与当前
  * 归属**不同**时才释放；没有 `workspaceId`（生成替换 / 文件页打开）仍释放。
+ * 磁盘项目与夹具同一套规则：同一 `workspaceId` 就是同一次会话的重新打开。
  *
  * 只对成功的 open 调用（由 `openRequest` 的 `observer.opened` 触发），打开失败
  * 不释放：用户还在原模型上，锁必须还在。**必须在 `recordOpen` 之前调用**——
@@ -596,14 +597,8 @@ function setServerModelLock(locked: boolean): boolean {
  */
 function releaseLockAfterDocumentReplaced(workspaceId?: string): void {
   if (documentSession.locked !== true) return
-  const active = documentSession.active
-  const sameWorkspace =
-    workspaceId !== undefined &&
-    active !== undefined &&
-    active.workspaceId === workspaceId &&
-    active.origin === 'fixture'
-  // 同一夹具工作区的重新打开 = 刷新/首屏重载：锁保留。
-  if (sameWorkspace) return
+  // 同一工作区的重新打开 = 刷新/首屏重载（夹具与磁盘项目都一样）：锁保留。
+  if (documentSession.isSameWorkspaceOpen(workspaceId)) return
   setServerModelLock(false)
 }
 

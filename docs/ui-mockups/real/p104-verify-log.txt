@@ -32,10 +32,10 @@ PASS 锁定态 HTTP 撤销 409 model-locked（P89 契约保留）：HTTP 409
 PASS 切工作区后界面不再显示锁定
 PASS 切工作区后按钮回到「锁定模型」
 切工作区 → 服务端 locked=false、界面解锁：锁复位
-SERVER [bio-demo] profile 切换：struct → cad-only（45 ms）
+SERVER [bio-demo] profile 切换：struct → cad-only（46 ms）
 PASS 切到 cad-only 成功：HTTP 200
 PASS cad-only 下没有结构锁端点（503 能力缺失）：HTTP 503
-SERVER [bio-demo] profile 切换：cad-only → struct（16 ms）
+SERVER [bio-demo] profile 切换：cad-only → struct（20 ms）
 PASS 切回 struct 成功：HTTP 200
 PASS 切 profile 后新会话锁复位（locked=false）：{"ok":true,"locked":false,"history":{"canUndo":false,"canRedo":false,"undoSteps":0,"redoSteps":0,"bytes":0,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
 PASS 控制台 0 error
@@ -47,9 +47,9 @@ PASS 控制台 0 error
   bio 最小 UI 已启动: http://127.0.0.1:5148
   profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
   装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-  [bio-demo] /api/state 构建 #1 workspace=portal-frame 28 ms（cpu 30 ms）
-  [bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 12 ms）
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 26 ms（cpu 27 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 2 ms）
   [bio-demo] /api/state 构建 #3 workspace=cantilever 2 ms（cpu 3 ms）
-  [bio-demo] /api/state 构建 #4 workspace=cantilever 1 ms（cpu 1 ms）
-  [bio-demo] profile 切换：struct → cad-only（45 ms）
-  [bio-demo] profile 切换：cad-only → struct（16 ms）
+  [bio-demo] /api/state 构建 #4 workspace=cantilever 2 ms（cpu 2 ms）
+  [bio-demo] profile 切换：struct → cad-only（46 ms）
+  [bio-demo] profile 切换：cad-only → struct（20 ms）

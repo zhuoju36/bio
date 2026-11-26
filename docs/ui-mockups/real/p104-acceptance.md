@@ -132,7 +132,7 @@ data: {"locked": true, "at": "2026-11-26T13:30:00.000Z"}
 | `packages/*/src/*.test.ts` | **2868**（基线 2868） |
 | `packages/*/test/*.test.js` | **289**（基线 289） |
 | workbench client | **840**（基线 830，+10） |
-| demo server | **635**（基线 624，+11） |
+| demo server | **636**（基线 624，+12） |
 | analysis 841 / model 520 / norm-cn 156 | 不变（含在 src 2868） |
 | `pnpm typecheck` / `pnpm build` | 通过 |
 | `pnpm check:styles` | 新增 **0**（workbench 580 / 总基线不变） |
