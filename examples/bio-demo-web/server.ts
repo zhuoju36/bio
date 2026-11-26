@@ -90,7 +90,8 @@ import {
   nodesRequest,
   restraintsRequest,
 } from './src/struct-edit.ts'
-import { undoRequest } from './src/struct-undo.ts'
+import { redoRequest, undoRequest } from './src/struct-undo.ts'
+import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
 import {
   WorkspaceFilesError,
@@ -1186,7 +1187,9 @@ const server = createServer(async (request, response) => {
         })
         return
       }
-      json(response, 200, await structSnapshots('struct/state'))
+      // 历史属于**会话**而不是文档，所以拼在快照上（`stateWithHistory`）：
+      // 每次请求都读当前栈顶，不会被快照的并发去重缓存拖成旧值。
+      json(response, 200, stateWithHistory(await structSnapshots('struct/state'), documentSession))
       return
     }
 
@@ -1335,7 +1338,10 @@ const server = createServer(async (request, response) => {
       respond(
         response,
         documentOpenResponse(host.ctx.structAnalysis, body, {
-          opened: (document) => documentSession.recordOpen(previous, document),
+          // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
+          // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
+          opened: (document) =>
+            documentSession.recordOpen(previous, document, undefined, { clear: true }),
         }),
       )
       return
@@ -1395,20 +1401,46 @@ const server = createServer(async (request, response) => {
     // 不允许嵌套，而生成器自带一个事务）。这里只是 HTTP 帧。
     //
     // 409 而不是 400：请求本身合法，只是"此刻没有可撤销的替换"。
-    if (url.pathname === '/api/struct/undo' && request.method === 'POST') {
+    if (
+      (url.pathname === '/api/struct/undo' || url.pathname === '/api/struct/redo') &&
+      request.method === 'POST'
+    ) {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error: {
             code: 'capability-missing',
             message:
               `当前 profile（${profile.id}）没有装配结构工作台` +
-              '（bio-plugin-struct-workbench），没有可撤销的文档。',
+              '（bio-plugin-struct-workbench），没有可撤销 / 重做的文档。',
             field: 'document',
           },
         })
         return
       }
-      const attempt = undoRequest(host.ctx.structAnalysis, documentSession)
+      // 请求体只有可选的 `locked`（锁是客户端会话态，服务端不存）。空体 /
+      // 非法 JSON 都按"没锁定"处理——撤销请求本身没有别的载荷，不该因为
+      // 一个空请求体回 400。
+      const body = await readBody(request)
+      let payload: Record<string, unknown> = {}
+      if (body !== '') {
+        try {
+          const parsed: unknown = JSON.parse(body)
+          if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            payload = parsed as Record<string, unknown>
+          }
+        } catch {
+          json(response, 400, {
+            error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+          })
+          return
+        }
+      }
+      const options = { locked: payload['locked'] === true }
+      const attempt =
+        url.pathname === '/api/struct/undo'
+          ? undoRequest(host.ctx.structAnalysis, documentSession, options)
+          : redoRequest(host.ctx.structAnalysis, documentSession, options)
+      // 409：请求合法，只是"此刻不能撤 / 重做"（栈空 / 锁定 / 正在求解）。
       json(response, attempt.ok ? 200 : 409, attempt)
       return
     }
@@ -1509,7 +1541,8 @@ const server = createServer(async (request, response) => {
               ? restraintsRequest(service, payload)
               : linksRequest(service, payload)
       // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
-      if (result.ok && previous !== undefined) documentSession.captureEdit(previous)
+      // 记账规则（标签、批量合并、上限）统一在 `src/struct-history.ts`。
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       const failureStatus = url.pathname === '/api/struct/restraints' ? 422 : 400
       json(response, result.ok ? 200 : failureStatus, result)
       return
@@ -1573,6 +1606,9 @@ const server = createServer(async (request, response) => {
         },
       })
       if (attempt.ok) {
+        // 生成端点本身不写工作台状态；真正替换文档的是随后的 /api/struct/open。
+        // 记下"这份文档是刚生成的"，open 才能把历史标签写成「轴网生成」。
+        documentSession.noteGenerated(attempt.document)
         json(response, 200, {
           document: attempt.document,
           report: attempt.report,
@@ -1651,6 +1687,9 @@ const server = createServer(async (request, response) => {
         })
         return
       }
+      // 编辑前快照：历史步记的是"操作前的文档"。读失败（未打开文档）时
+      // `previous` 为 undefined，编辑函数随后会给出可操作错误，不压撤销点。
+      const previous = readWorkbenchDocument(host.ctx)
       const result =
         url.pathname === '/api/struct/loads'
           ? loadsRequest(host.ctx.structAnalysis, payload)
@@ -1661,6 +1700,10 @@ const server = createServer(async (request, response) => {
               : url.pathname === '/api/struct/case-results'
                 ? caseResultsRequest(host.ctx.structAnalysis, payload)
                 : combinationRequest(host.ctx.structAnalysis, payload)
+      // 删单条工况结果**不是**文档编辑（ADR-0024 §2 规则 4）：不进历史。
+      if (url.pathname !== '/api/struct/case-results') {
+        recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      }
       if (result.ok) json(response, 200, result)
       else json(response, 400, { error: result.error })
       return
@@ -1860,6 +1903,7 @@ const server = createServer(async (request, response) => {
         })
         return
       }
+      const previous = readWorkbenchDocument(host.ctx)
       const attempt =
         endpoint === '/api/struct/definitions/material'
           ? materialDefinitionRequest(host.ctx.structAnalysis, payload)
@@ -1867,6 +1911,9 @@ const server = createServer(async (request, response) => {
             ? sectionDefinitionRequest(host.ctx.structAnalysis, payload)
             : undefined
       if (attempt !== undefined) {
+        // 材料 / 截面（含删除）都是文档编辑：成功后记一步，标签由
+        // `describeOperation` 给出（`修改材料 C30（#2）`）。
+        recordEditRequest(documentSession, endpoint, payload, previous, attempt.ok)
         if (attempt.ok) {
           json(response, 200, { kind: attempt.kind, action: attempt.action, id: attempt.id })
         } else {
@@ -1874,6 +1921,7 @@ const server = createServer(async (request, response) => {
         }
       } else {
         const imported = importDefinitionRequest(host.ctx.structAnalysis, payload)
+        recordEditRequest(documentSession, endpoint, payload, previous, imported.ok)
         if (imported.ok) json(response, 200, { kind: imported.kind, id: imported.id })
         else json(response, 400, { error: imported.error })
       }

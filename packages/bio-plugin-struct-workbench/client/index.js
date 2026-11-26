@@ -41,6 +41,7 @@ import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { createFileCommands } from './file-commands.js'
+import { createHistoryCommands } from './history-commands.js'
 import { subscribeLocale, t } from './i18n.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
@@ -549,6 +550,12 @@ export const workbenchClient = {
     registerDefinitionCommands(api, source, disposers)
     registerCaseDefinitionCommands(api, source, disposers)
     registerApplyLoadCommand(api, source, disposers)
+
+    // 「编辑」组的撤销 / 重做：与「轴网生成」同在模型页，但排在最前。
+    // 历史状态由服务端快照的 `history` 提供（按钮 enabled），这里的命令
+    // 只负责"锁定拦截 → 发请求 → 提示 → 重读快照"。
+    const historyCommands = createHistoryCommands({ api, source, store })
+    registerRibbonCommands(api, historyCommands.commands, { label: '编辑（撤销/重做）', disposers })
 
     // ── 「分析」/「荷载」/「定义库」/「文件」页真命令 ───────────────
     const analysis = createAnalysisCommands({ api, source, store })

@@ -1,0 +1,742 @@
+/**
+ * 结构模型编辑的**服务端撤销 / 重做历史**契约。
+ *
+ * 钉住的决策点（P81）：
+ *
+ *  1. **统一记账**：所有文档修改端点写成功后由 `recordEditRequest` 记一步，
+ *     标签是用户看得懂的中文（`删除构件 B1（#2）`），失败不压点；
+ *  2. **一步的粒度**：单请求 = 一步；多选 / 批量用 `historyGroup` 合并成一步
+ *     （N 个请求只压第一次的快照）；
+ *  3. **双栈**：撤销 / 重做在两个栈之间搬，任一新编辑清空重做栈；
+ *  4. **上限**：步数 + 内存双上限，超限淘汰最旧，`dropped` 只做诊断；
+ *  5. **打开 / 切工作区**：夹具（切工作区）与文件页打开清空历史；轴网生成
+ *     替换保留一步（标签「轴网生成」），旧 `/api/struct/undo` 语义不退化；
+ *  6. **锁定 / 空栈**：可操作错误（`model-locked` / `nothing-to-undo`），
+ *     锁定态一个 `open()` 都不调用；
+ *  7. **结果过期**：撤销 / 重做用 `preserveResults` 保留结果缓存，由既有
+ *     `inputHash` 判定（workbench 侧的两个用例覆盖判决，这里覆盖参数传递）。
+ *
+ * 用真 `StructWorkbench`（不需要求解器）+ 真端点函数：记账顺序与生产逐行一致。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@zhuoju36/bio-core'
+import {
+  CheckRegistry,
+  LibraryRegistryImpl,
+  MetricRegistry,
+  StructSpecializationRegistry,
+  StructSolverRegistryImpl,
+} from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import {
+  StructWorkbench,
+  caseRequest,
+  combinationRequest,
+  loadsRequest,
+  patternRequest,
+} from '@zhuoju36/bio-plugin-struct-workbench'
+
+import { DocumentSession, readWorkbenchDocument } from './current-document.ts'
+import {
+  importDefinitionRequest,
+  materialDefinitionRequest,
+  sectionDefinitionRequest,
+} from './definitions.ts'
+import { buildWorkspace } from './model.ts'
+import { openRequest } from './struct-open.ts'
+import {
+  describeOperation,
+  recordEditRequest,
+} from './struct-history.ts'
+import { redoRequest, undoRequest } from './struct-undo.ts'
+import {
+  linksRequest,
+  membersRequest,
+  nodesRequest,
+  restraintsRequest,
+} from './struct-edit.ts'
+import { fakeAnalysisService } from './struct-wiring-test-helpers.ts'
+
+/* ────────────────────────────── 夹具 ────────────────────────────── */
+
+/** 不带求解器的工作台：历史 / 打开 / 快照都不需要选求解器。 */
+function createWorkbench(libraries = new LibraryRegistryImpl()): StructWorkbench {
+  return new StructWorkbench({
+    solvers: new StructSolverRegistryImpl(),
+    specializations: new StructSpecializationRegistry(),
+    metrics: new MetricRegistry(),
+    checks: new CheckRegistry(),
+    libraries,
+    emitDocumentChanged: () => {},
+    emitResultChanged: () => {},
+  })
+}
+
+interface Session {
+  readonly workbench: StructWorkbench
+  readonly session: DocumentSession
+  readonly document: ProjectDocument
+}
+
+/** 打开门式刚架夹具（4 构件 / 2 支座 / 2 荷载样式 / 2 工况 / 1 组合）。 */
+function setup(options: { readonly libraries?: LibraryRegistryImpl } = {}): Session {
+  const workbench = createWorkbench(options.libraries)
+  const session = new DocumentSession()
+  const fixture = buildWorkspace('portal-frame').document
+  // 先登记夹具 guid（recordOpen 才能把它认成"切工作区"，清空历史）。
+  session.rememberFixture('portal-frame', fixture)
+  const previous = readWorkbenchDocument({ structAnalysis: workbench })
+  const attempt = openRequest(
+    workbench,
+    { document: fixture, mode: 'editable' },
+    { opened: (document) => session.recordOpen(previous, document) },
+  )
+  assert.equal(attempt.ok, true, attempt.ok ? '' : JSON.stringify(attempt.error))
+  return { workbench, session, document: workbench.document() }
+}
+
+/**
+ * 一次"真实端点 + 记账 + 撤销 + 重做"的完整往返。
+ *
+ * 断言顺序与 server.ts 的路由逐行一致：先读操作前快照 → 调端点 → 成功才记账。
+ */
+function expectUndoRedo(
+  label: string,
+  endpoint: string,
+  payload: unknown,
+  apply: (service: StructWorkbench) => { readonly ok: boolean },
+  options: { readonly expectLabel?: string } = {},
+): void {
+  const { workbench, session } = setup()
+  const before = workbench.document()
+  const result = apply(workbench)
+  assert.equal(result.ok, true, `${label}：端点是这次撤销/重做用例的前置，必须成功`)
+  assert.equal(recordEditRequest(session, endpoint, payload, before, result.ok), true, `${label}：必须记一步`)
+  if (options.expectLabel !== undefined) {
+    assert.equal(session.historyState().undoLabel, options.expectLabel, label)
+  }
+  const after = workbench.document()
+  assert.notDeepEqual(after, before, `${label}：编辑必须真的改了文档`)
+
+  const undone = undoRequest(workbench, session)
+  assert.equal(undone.ok, true, `${label}：撤销应成功，实际 ${undone.ok ? '' : JSON.stringify(undone.error)}`)
+  assert.deepEqual(workbench.document(), before, `${label}：撤销后文档必须逐字段回到操作前`)
+  assert.equal(session.historyState().canUndo, false, `${label}：一步历史撤完即空`)
+  assert.equal(session.historyState().canRedo, true, `${label}：撤销后这一步可重做`)
+
+  const redone = redoRequest(workbench, session)
+  assert.equal(redone.ok, true, `${label}：重做应成功，实际 ${redone.ok ? '' : JSON.stringify(redone.error)}`)
+  assert.deepEqual(workbench.document(), after, `${label}：重做后文档必须回到撤销前`)
+  assert.equal(session.historyState().canRedo, false, `${label}：重做栈被消费`)
+}
+
+/* ─────────────────────────── 标签（describeOperation） ─────────────────────────── */
+
+test('标签：每类端点的操作名都可读，且用编辑前的文档补实体名', () => {
+  const document = buildWorkspace('portal-frame').document
+  const cases: readonly (readonly [string, unknown, string])[] = [
+    ['/api/struct/members', { action: 'create', member: { kind: 'frame' } }, '新建构件'],
+    [
+      '/api/struct/members',
+      { action: 'update', id: 2, member: { segments: 3 } },
+      '修改构件 B1（#2）的细分段数',
+    ],
+    ['/api/struct/members', { action: 'update', id: 2, member: { releases: {} } }, '修改构件 B1（#2）的端部释放'],
+    ['/api/struct/members', { action: 'remove', id: 2 }, '删除构件 #2'],
+    ['/api/struct/members', { action: 'remove', id: 2, cascade: true }, '删除构件 #2（含引用）'],
+    ['/api/struct/nodes', { action: 'create', point: [0, 0, 7] }, '新建节点'],
+    ['/api/struct/nodes', { action: 'remove', index: 0 }, '删除节点 #0'],
+    ['/api/struct/restraints', { action: 'create' }, '新建支座'],
+    ['/api/struct/restraints', { action: 'update', id: 8 }, '修改支座 #8'],
+    ['/api/struct/restraints', { action: 'remove', id: 8 }, '删除支座 #8'],
+    ['/api/struct/links', { action: 'update', id: 3 }, '修改连接 #3'],
+    ['/api/struct/loads', { action: 'add', load: { kind: 'nodal' } }, '施加荷载（nodal）'],
+    ['/api/struct/patterns', { action: 'create', pattern: { name: '风载' } }, '新建荷载样式「风载」'],
+    ['/api/struct/load-cases', { action: 'update', caseName: '恒载' }, '修改工况「恒载」'],
+    [
+      '/api/struct/load-combinations',
+      { action: 'remove', combinationName: '基本组合' },
+      '删除组合「基本组合」',
+    ],
+    [
+      '/api/struct/definitions/material',
+      { action: 'update', id: 5, material: { name: 'C30' } },
+      '修改材料 C30（#5）',
+    ],
+    [
+      '/api/struct/definitions/section',
+      { action: 'delete', id: 7 },
+      '删除截面 300×600（#7）',
+    ],
+    ['/api/struct/definitions/import', { kind: 'section' }, '导入截面定义'],
+    ['/api/struct/unknown-endpoint', {}, '编辑模型'],
+  ]
+  for (const [endpoint, payload, expected] of cases) {
+    assert.equal(describeOperation(endpoint, payload, document), expected, endpoint)
+  }
+})
+
+test('标签：畸形请求体不抛异常，退回笼统说法', () => {
+  for (const payload of [null, undefined, 'x', 42, [], { action: 42 }]) {
+    const label = describeOperation('/api/struct/members', payload)
+    assert.equal(typeof label, 'string')
+    assert.notEqual(label, '')
+  }
+})
+
+test('recordEditRequest：失败 / 没有旧文档 / 未带 group 都不产生历史步', () => {
+  const session = new DocumentSession()
+  const document = buildWorkspace('portal-frame').document
+  assert.equal(recordEditRequest(session, '/api/struct/members', {}, document, false), false)
+  assert.equal(recordEditRequest(session, '/api/struct/members', {}, undefined, true), false)
+  assert.equal(session.historyState().canUndo, false)
+})
+
+/* ─────────────────────────── 每类端点的撤销 / 重做 ─────────────────────────── */
+
+test('构件：create → undo/redo', () => {
+  const fixture = buildWorkspace('portal-frame').document
+  const sectionId = fixture.sections[0]?.id
+  const materialId = fixture.materials[0]?.id
+  assert.ok(sectionId !== undefined && materialId !== undefined)
+  const payload = {
+    action: 'create',
+    member: {
+      kind: 'frame',
+      points: [
+        [0, 0, 6],
+        [3, 0, 6],
+      ],
+      sectionId,
+      materialId,
+    },
+  }
+  expectUndoRedo('构件 create', '/api/struct/members', payload, (service) =>
+    membersRequest(service, payload),
+  )
+})
+
+test('构件：update { segments } → undo/redo（标签点名细分段数）', () => {
+  const payload = { action: 'update', id: 2, member: { segments: 3 } }
+  expectUndoRedo(
+    '构件 update segments',
+    '/api/struct/members',
+    payload,
+    (service) => membersRequest(service, payload),
+    { expectLabel: '修改构件 B1（#2）的细分段数' },
+  )
+})
+
+test('构件：remove（级联引用）→ undo/redo', () => {
+  const payload = { action: 'remove', id: 2, cascade: true }
+  expectUndoRedo('构件 remove', '/api/struct/members', payload, (service) =>
+    membersRequest(service, payload),
+  )
+})
+
+test('孤立节点：create / remove → undo/redo', () => {
+  const createPayload = { action: 'create', point: [0, 0, 7] as const }
+  expectUndoRedo('节点 create', '/api/struct/nodes', createPayload, (service) =>
+    nodesRequest(service, createPayload),
+  )
+
+  // remove 的前置（先有一个孤立节点）不记账：它在"操作前快照"之前完成。
+  const { workbench, session } = setup()
+  workbench.edit((store) => store.addIsolatedNode([0, 0, 7]))
+  const before = workbench.document()
+  const removePayload = { action: 'remove', index: 0 }
+  const removed = nodesRequest(workbench, removePayload)
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  recordEditRequest(session, '/api/struct/nodes', removePayload, before, removed.ok)
+  const undone = undoRequest(workbench, session)
+  assert.equal(undone.ok, true)
+  assert.deepEqual(workbench.document(), before)
+  assert.equal(redoRequest(workbench, session).ok, true)
+})
+
+test('支座：create / update / remove → undo/redo', () => {
+  const createPayload = { action: 'create', support: { member: 2, end: 'i', preset: 'pinned' } }
+  expectUndoRedo('支座 create', '/api/struct/restraints', createPayload, (service) =>
+    restraintsRequest(service, createPayload),
+  )
+
+  const updatePayload = { action: 'update', id: 8, patch: { preset: 'pinned' } }
+  expectUndoRedo('支座 update', '/api/struct/restraints', updatePayload, (service) =>
+    restraintsRequest(service, updatePayload),
+  )
+
+  const removePayload = { action: 'remove', id: 9 }
+  expectUndoRedo('支座 remove', '/api/struct/restraints', removePayload, (service) =>
+    restraintsRequest(service, removePayload),
+  )
+})
+
+test('连接（Link）：create / remove → undo/redo', () => {
+  const createPayload = {
+    action: 'create',
+    link: {
+      positions: [
+        [6, 0, 4],
+        [6, 0, 0],
+      ],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
+  }
+  expectUndoRedo('连接 create', '/api/struct/links', createPayload, (service) =>
+    linksRequest(service, createPayload),
+  )
+
+  // remove 前置：先建一条连接（不记账），再记"删除"这一步。
+  const { workbench, session } = setup()
+  const created = linksRequest(workbench, createPayload)
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const linkId = created.ok ? created.id : 0
+  const before = workbench.document()
+  const removePayload = { action: 'remove', id: linkId }
+  const removed = linksRequest(workbench, removePayload)
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  recordEditRequest(session, '/api/struct/links', removePayload, before, removed.ok)
+  assert.equal(undoRequest(workbench, session).ok, true)
+  assert.deepEqual(workbench.document(), before)
+  assert.equal(redoRequest(workbench, session).ok, true)
+})
+
+test('荷载：add / remove → undo/redo', () => {
+  const addPayload = {
+    action: 'add',
+    patternId: 10,
+    load: { kind: 'nodal', member: 2, end: 'j', components: { fz: -2000 } },
+  }
+  expectUndoRedo('荷载 add', '/api/struct/loads', addPayload, (service) =>
+    loadsRequest(service, addPayload),
+  )
+
+  // remove 前置：pattern 10 已有一条荷载（夹具自带），直接删第 0 条。
+  const removePayload = { action: 'remove', patternId: 10, loadIndex: 0 }
+  expectUndoRedo('荷载 remove', '/api/struct/loads', removePayload, (service) =>
+    loadsRequest(service, removePayload),
+  )
+})
+
+test('荷载样式 / 工况 / 组合：create 与 remove → undo/redo', () => {
+  const patternPayload = { action: 'create', pattern: { name: '测试样式', kind: 'live', loads: [] } }
+  expectUndoRedo('样式 create', '/api/struct/patterns', patternPayload, (service) =>
+    patternRequest(service, patternPayload),
+  )
+
+  const casePayload = {
+    action: 'create',
+    loadCase: { name: '测试工况', loads: [{ pattern: '恒载样式', factor: 1 }] },
+  }
+  expectUndoRedo('工况 create', '/api/struct/load-cases', casePayload, (service) =>
+    caseRequest(service, casePayload),
+  )
+
+  const combinationPayload = {
+    action: 'create',
+    combination: { name: '测试组合', kind: 'linear-add', factors: { 恒载: 1 } },
+  }
+  expectUndoRedo('组合 create', '/api/struct/load-combinations', combinationPayload, (service) =>
+    combinationRequest(service, combinationPayload),
+  )
+
+  const combinationRemove = { action: 'remove', combinationName: '基本组合' }
+  expectUndoRedo('组合 remove', '/api/struct/load-combinations', combinationRemove, (service) =>
+    combinationRequest(service, combinationRemove),
+  )
+})
+
+test('定义（材料 / 截面）：create / update / delete → undo/redo', () => {
+  const materialCreate = {
+    action: 'create',
+    material: { name: 'C40', kind: 'concrete', E: 3.25e10, density: 2500 },
+  }
+  expectUndoRedo('材料 create', '/api/struct/definitions/material', materialCreate, (service) =>
+    materialDefinitionRequest(service, materialCreate),
+  )
+
+  const materialUpdate = {
+    action: 'update',
+    id: 5,
+    material: { name: 'C30', kind: 'concrete', E: 3.1e10, density: 2500 },
+  }
+  expectUndoRedo('材料 update', '/api/struct/definitions/material', materialUpdate, (service) =>
+    materialDefinitionRequest(service, materialUpdate),
+  )
+
+  const sectionUpdate = {
+    action: 'update',
+    id: 7,
+    section: { name: '截面 300×600', shape: 'rect', params: { b: 0.35, h: 0.6 } },
+  }
+  expectUndoRedo('截面 update', '/api/struct/definitions/section', sectionUpdate, (service) =>
+    sectionDefinitionRequest(service, sectionUpdate),
+  )
+
+  // delete 前置：先建一个没人引用的材料，再删它。
+  const { workbench, session } = setup()
+  const created = materialDefinitionRequest(workbench, materialCreate)
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const createdId = created.ok ? created.id : 0
+  const before = workbench.document()
+  const deletePayload = { action: 'delete', id: createdId }
+  const deleted = materialDefinitionRequest(workbench, deletePayload)
+  assert.equal(deleted.ok, true, JSON.stringify(deleted))
+  recordEditRequest(session, '/api/struct/definitions/material', deletePayload, before, deleted.ok)
+  assert.equal(undoRequest(workbench, session).ok, true)
+  assert.deepEqual(workbench.document(), before)
+  assert.equal(redoRequest(workbench, session).ok, true)
+})
+
+test('定义：从库导入 → undo/redo（导入也是文档编辑）', () => {
+  const libraries = new LibraryRegistryImpl()
+  libraries.register({
+    id: 'test-lib',
+    label: '测试材料库',
+    kind: 'material',
+    version: '1.0',
+    list: () => [{ entryId: 'C35', name: 'C35', kind: 'concrete', E: 3.15e10, density: 2500 }],
+    get: (entryId: string) =>
+      entryId === 'C35'
+        ? { entryId: 'C35', name: 'C35', kind: 'concrete', E: 3.15e10, density: 2500 }
+        : undefined,
+  })
+  const { workbench, session } = setup({ libraries })
+  const before = workbench.document()
+  const payload = { kind: 'material', libraryId: 'test-lib', entryId: 'C35' }
+  const imported = importDefinitionRequest(workbench, payload)
+  assert.equal(imported.ok, true, JSON.stringify(imported))
+  recordEditRequest(session, '/api/struct/definitions/import', payload, before, imported.ok)
+  assert.equal(session.historyState().undoLabel, '导入材料定义')
+  assert.equal(undoRequest(workbench, session).ok, true)
+  assert.deepEqual(workbench.document(), before)
+  assert.equal(redoRequest(workbench, session).ok, true)
+})
+
+/* ─────────────────────────── 一步的粒度 / 双栈语义 ─────────────────────────── */
+
+test('多选批量：同一 historyGroup 的 N 个请求只算一步，撤销一次全部回退', () => {
+  const { workbench, session } = setup()
+  const before = workbench.document()
+  const group = 'batch-1'
+  const memberIds = [1, 2, 3]
+  for (const id of memberIds) {
+    const previous = workbench.document()
+    const payload = {
+      action: 'update',
+      id,
+      member: { releases: { j: [] } },
+      historyGroup: group,
+      historyLabel: '修改 3 根构件的端部释放',
+    }
+    const result = membersRequest(workbench, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+  }
+  const state = session.historyState()
+  assert.equal(state.undoSteps, 1, '整批动作只压一步（第一次请求前的快照）')
+  assert.equal(state.undoLabel, '修改 3 根构件的端部释放', '批量标签覆盖单步标签')
+
+  const undone = undoRequest(workbench, session)
+  assert.equal(undone.ok, true)
+  assert.deepEqual(workbench.document(), before, '一次撤销把 3 根的修改全部回退')
+})
+
+test('不共享 historyGroup 的连续编辑各算一步（不猜"看起来像一批"）', () => {
+  const { workbench, session } = setup()
+  for (const [index, id] of [1, 2].entries()) {
+    const previous = workbench.document()
+    const payload = { action: 'update', id, member: { beta: 0.1 + index } }
+    const result = membersRequest(workbench, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+  }
+  assert.equal(session.historyState().undoSteps, 2)
+})
+
+test('redo 栈：任一新编辑清空；撤销 / 重做本身不产生新步', () => {
+  const { workbench, session } = setup()
+  const draw = (x: number) => {
+    const previous = workbench.document()
+    const payload = {
+      action: 'create',
+      member: {
+        kind: 'frame',
+        points: [
+          [x, 0, 6],
+          [x + 1, 0, 6],
+        ],
+        sectionId: 6,
+        materialId: 5,
+      },
+    }
+    const result = membersRequest(workbench, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+  }
+  draw(0)
+  const undone = undoRequest(workbench, session)
+  assert.equal(undone.ok, true)
+  assert.equal(session.historyState().canRedo, true)
+
+  // 不产生新历史步：撤销后步数仍是 0（内容已搬到重做栈）。
+  assert.equal(session.historyState().undoSteps, 0)
+  assert.equal(session.historyState().redoSteps, 1)
+
+  draw(2)
+  assert.equal(session.historyState().canRedo, false, '新编辑清空重做')
+  assert.equal(session.historyState().redoSteps, 0)
+})
+
+test('撤销 / 重做往返多步：栈深与顺序正确', () => {
+  const { workbench, session } = setup()
+  const states: ProjectDocument[] = [workbench.document()]
+  for (const id of [1, 2, 3]) {
+    const previous = workbench.document()
+    const payload = { action: 'update', id, member: { beta: 0.2 } }
+    const result = membersRequest(workbench, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+    states.push(workbench.document())
+  }
+  assert.equal(session.historyState().undoSteps, 3)
+
+  for (let index = 2; index >= 0; index -= 1) {
+    assert.equal(undoRequest(workbench, session).ok, true)
+    assert.deepEqual(workbench.document(), states[index])
+  }
+  assert.equal(session.historyState().canUndo, false)
+  assert.equal(session.historyState().redoSteps, 3)
+
+  for (let index = 1; index <= 3; index += 1) {
+    assert.equal(redoRequest(workbench, session).ok, true)
+    assert.deepEqual(workbench.document(), states[index])
+  }
+  assert.equal(session.historyState().canRedo, false)
+  assert.equal(session.historyState().undoSteps, 3)
+})
+
+/* ─────────────────────────── 上限 / 内存 ─────────────────────────── */
+
+test('步数上限：超限淘汰最旧，dropped 如实计数，栈顶仍是最新一步', () => {
+  const { workbench } = setup()
+  const session = new DocumentSession({ maxSteps: 3 })
+  // 夹具登记与打开不经过这个 session（上面 setup 的 session 另开），这里只关心记账。
+  for (const id of [1, 2, 3, 4, 5]) {
+    const previous = workbench.document()
+    const payload = { action: 'update', id: id <= 4 ? id : 1, member: { beta: 0.3 } }
+    const result = membersRequest(workbench, payload)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+  }
+  const state = session.historyState()
+  assert.equal(state.undoSteps, 3, '最多保留 3 步')
+  assert.equal(state.dropped, 2, '淘汰最旧两步')
+})
+
+test('内存上限：总字节超限淘汰最旧；单份快照超上限也保留（可撤自己）', () => {
+  const document = buildWorkspace('portal-frame').document
+  const session = new DocumentSession({ maxBytes: 1 })
+  const first = { ...document, name: '第一份' }
+  const second = { ...document, name: '第二份' }
+  session.recordStep('第一步', first, { scope: 'edit' })
+  assert.equal(session.historyState().undoSteps, 1)
+  assert.equal(session.historyState().canUndo, true, '单份就超上限也要保留')
+  assert.ok(session.historyState().bytes > 1)
+
+  session.recordStep('第二步', second, { scope: 'edit' })
+  const state = session.historyState()
+  assert.equal(state.undoSteps, 1, '超上限时淘汰最旧')
+  assert.equal(state.undoLabel, '第二步')
+  assert.equal(state.dropped, 1)
+})
+
+test('大文档（9800 构件）：快照字节与撤销耗时可测量，不无限增长', () => {
+  const fixture = buildWorkspace('portal-frame').document
+  const sectionId = fixture.sections[0]?.id
+  const materialId = fixture.materials[0]?.id
+  assert.ok(sectionId !== undefined && materialId !== undefined)
+  const memberCount = 9800
+  const big: ProjectDocument = {
+    ...fixture,
+    name: '大模型',
+    nextId: memberCount + 1,
+    members: Array.from({ length: memberCount }, (_, index) => ({
+      id: index + 1,
+      kind: 'frame' as const,
+      sectionId,
+      materialId,
+      points: [
+        [index * 6, 0, 0],
+        [index * 6, 0, 4],
+      ] as const,
+    })),
+  }
+
+  const { workbench, session } = setup()
+  // 工作台当前是门式刚架（4 构件）；把"大模型编辑前"的快照记成一步，
+  // 撤销时恢复 9800 构件的那份——快照大小与恢复耗时都在这一步测。
+  const started = performance.now()
+  session.recordStep('大文档编辑', big, { scope: 'edit' })
+  const captureMs = performance.now() - started
+  const state = session.historyState()
+  assert.equal(state.undoSteps, 1)
+  // 合成文档只有构件与几何（没有荷载/定义），9800 构件约 0.9 MB；真实工程
+  // 文档带荷载、阶段、组合会更大。门槛按"至少是几十万字节"量级断言。
+  assert.ok(state.bytes > 500_000, `9800 构件快照应达数百 KB，实际 ${state.bytes} 字节`)
+
+  const undoStarted = performance.now()
+  const undone = undoRequest(workbench, session)
+  const undoMs = performance.now() - undoStarted
+  assert.equal(undone.ok, true, undone.ok ? '' : JSON.stringify(undone.error))
+  assert.equal(workbench.document().members.length, memberCount, '撤销恢复的正是 9800 构件快照')
+
+  const redone = redoRequest(workbench, session)
+  assert.equal(redone.ok, true)
+  assert.equal(workbench.document().members.length, 4)
+
+  // 上限是"经验上可接受"的上界，不是性能门禁；记录实测值方便回归对比。
+  assert.ok(captureMs < 5_000, `快照 + 估算耗时应在秒级，实际 ${captureMs.toFixed(0)} ms`)
+  assert.ok(undoMs < 30_000, `撤销耗时应在秒级，实际 ${undoMs.toFixed(0)} ms`)
+  console.log(
+    `[P81] 9800 构件快照 ${state.bytes} 字节 / capture ${captureMs.toFixed(0)} ms / undo ${undoMs.toFixed(0)} ms`,
+  )
+})
+
+/* ─────────────────────────── 打开 / 切工作区 ─────────────────────────── */
+
+test('打开夹具（切工作区）清空历史：旧文档的编辑不能"撤"到新工作区', () => {
+  const { workbench, session } = setup()
+  const previous = workbench.document()
+  const payload = { action: 'update', id: 2, member: { beta: 0.1 } }
+  const result = membersRequest(workbench, payload)
+  recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+  assert.equal(session.historyState().canUndo, true)
+
+  const plate = buildWorkspace('plate').document
+  session.rememberFixture('plate', plate)
+  const beforeSwitch = readWorkbenchDocument({ structAnalysis: workbench })
+  const attempt = openRequest(
+    workbench,
+    { document: plate, mode: 'editable' },
+    { opened: (document) => session.recordOpen(beforeSwitch, document) },
+  )
+  assert.equal(attempt.ok, true)
+  assert.equal(session.historyState().canUndo, false)
+  assert.equal(session.historyState().canRedo, false)
+  assert.equal(undoRequest(workbench, session).ok, false)
+})
+
+test('文件页"打开"（clear）清空历史，不产生撤销步', () => {
+  const session = new DocumentSession()
+  const portal = buildWorkspace('portal-frame').document
+  const cantilever = buildWorkspace('cantilever').document
+  session.recordStep('编辑', portal, { scope: 'edit' })
+  session.recordOpen(portal, cantilever, undefined, { clear: true })
+  assert.equal(session.historyState().canUndo, false)
+
+  // 不带 clear 的非夹具替换 = 轴网生成 / 替换模型：保留一步。
+  const generated = buildWorkspace('cantilever').document
+  session.noteGenerated(generated)
+  session.recordOpen(portal, generated)
+  assert.equal(session.historyState().canUndo, true)
+  assert.equal(session.historyState().undoLabel, '轴网生成')
+})
+
+test('打开别的磁盘项目（工作区 id 变了）清空历史', () => {
+  const session = new DocumentSession()
+  const a = { ...buildWorkspace('portal-frame').document, guid: newGuid() }
+  const b = { ...buildWorkspace('cantilever').document, guid: newGuid() }
+  session.noteOpened(a, 'fs:a')
+  session.recordStep('编辑 A', a, { scope: 'edit' })
+  assert.equal(session.historyState().canUndo, true)
+  session.recordOpen(a, b, 'fs:b')
+  assert.equal(session.historyState().canUndo, false, '不跨工作区撤销')
+})
+
+/* ─────────────────────────── 锁定 / 空栈 / 失败 ─────────────────────────── */
+
+test('锁定态：撤销 / 重做返回 model-locked，一个 open() 都不调用', () => {
+  const { workbench, session } = setup()
+  const previous = workbench.document()
+  const payload = { action: 'update', id: 2, member: { beta: 0.1 } }
+  const result = membersRequest(workbench, payload)
+  recordEditRequest(session, '/api/struct/members', payload, previous, result.ok)
+  const afterEdit = workbench.document()
+
+  const lockedUndo = undoRequest(workbench, session, { locked: true })
+  assert.equal(lockedUndo.ok, false)
+  if (lockedUndo.ok) return
+  assert.equal(lockedUndo.error.code, 'model-locked')
+  assert.match(lockedUndo.error.message, /模型已锁定/)
+  assert.match(lockedUndo.error.message, /解锁/)
+  assert.equal(lockedUndo.canUndo, true, '锁定拒绝不能吃掉撤销点')
+  assert.deepEqual(workbench.document(), afterEdit, '锁定态文档一个字节都不改')
+
+  assert.equal(redoRequest(workbench, session, { locked: true }).ok, false)
+})
+
+test('空栈：nothing-to-undo / nothing-to-redo（可操作错误，不是 500）', () => {
+  const { workbench, session } = setup()
+  const undo = undoRequest(workbench, session)
+  assert.equal(undo.ok, false)
+  if (undo.ok) return
+  assert.equal(undo.error.code, 'nothing-to-undo')
+  assert.match(undo.error.message, /没有可撤销的操作/)
+
+  const redo = redoRequest(workbench, session)
+  assert.equal(redo.ok, false)
+  if (redo.ok) return
+  assert.equal(redo.error.code, 'nothing-to-redo')
+  assert.match(redo.error.message, /没有可重做的操作/)
+})
+
+test('撤销失败（工作台拒绝 open）时撤销点保留，可重试；错误带原文', () => {
+  const session = new DocumentSession()
+  session.recordStep('编辑', buildWorkspace('portal-frame').document, { scope: 'edit' })
+  // 模拟"正在求解"：换文档被服务面拒绝（读当前文档仍成功）。
+  const service = fakeAnalysisService({
+    document: () => buildWorkspace('plate').document,
+    open: () => {
+      throw new Error('正在计算（已 12 ms），请等它结束')
+    },
+  })
+  const attempt = undoRequest(service, session)
+  assert.equal(attempt.ok, false)
+  if (attempt.ok) return
+  assert.equal(attempt.error.code, 'undo-failed')
+  assert.match(attempt.error.message, /正在计算/)
+  assert.match(attempt.error.message, /撤销点已保留/)
+  assert.equal(session.historyState().canUndo, true)
+})
+
+/* ─────────────────────────── 结果过期（inputHash 机制） ─────────────────────────── */
+
+test('撤销 / 重做恢复文档时带 preserveResults：结果过期交给 inputHash 判定，不重算', () => {
+  const session = new DocumentSession()
+  const before = buildWorkspace('portal-frame').document
+  session.recordStep('修改构件 B1（#2）的细分段数', before, { scope: 'edit' })
+
+  const opened: { document: ProjectDocument; options: unknown }[] = []
+  const current = { ...buildWorkspace('plate').document, guid: newGuid() }
+  const service = fakeAnalysisService({
+    document: () => current,
+    open: (document: ProjectDocument, options?: unknown) => {
+      opened.push({ document, options })
+    },
+  })
+  const attempt = undoRequest(service, session)
+  assert.equal(attempt.ok, true, attempt.ok ? '' : JSON.stringify(attempt.error))
+  assert.equal(opened.length, 1)
+  assert.equal(opened[0]?.document.guid, before.guid)
+  // 恢复用宽松打开（旧文档可能是宽松打开的），并保留结果缓存让 inputHash 判定。
+  assert.deepEqual(opened[0]?.options, { mode: 'editable', preserveResults: true })
+  assert.equal(session.historyState().canRedo, true)
+
+  const redo = redoRequest(service, session)
+  assert.equal(redo.ok, true)
+  assert.deepEqual(opened[1]?.options, { mode: 'editable', preserveResults: true })
+})

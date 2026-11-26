@@ -52,6 +52,12 @@ import { loadProjectDocument } from './document.ts'
 import { buildWorkspace, listWorkspaces } from './model.ts'
 import type { WorkspaceInfo } from './model.ts'
 import {
+  DEFAULT_HISTORY_BYTES,
+  DEFAULT_HISTORY_STEPS,
+  documentBytes,
+} from './struct-history.ts'
+import type { HistoryEntry, HistoryScope, HistoryState } from './struct-history.ts'
+import {
   WorkspaceProjectError,
   isProjectWorkspaceId,
   readProjectWorkspace,
@@ -214,23 +220,46 @@ export interface DocumentSource {
   readonly origin: DocumentOrigin
 }
 
-/** 一个撤销点：被替换掉的文档 + 它当时的归属。 */
-export interface DocumentUndoEntry {
-  readonly document: ProjectDocument
-  readonly workspaceId: string | undefined
-  readonly origin: DocumentOrigin
+/**
+ * 一个撤销点：被替换掉 / 编辑前的文档 + 它当时的工作区归属。
+ *
+ * 与服务端历史栈里的条目同形（见 `struct-history.ts`）；保留这个别名是为了
+ * 不破坏 `struct-undo.ts` 与既有测试对"撤销点"的称呼。
+ */
+export type DocumentUndoEntry = HistoryEntry
+
+/** {@link DocumentSession} 的历史上限（可覆盖，测试用小的上限验淘汰）。 */
+export interface DocumentSessionOptions {
+  /** 每栈最多保留多少步；缺省 {@link DEFAULT_HISTORY_STEPS}。 */
+  readonly maxSteps?: number
+  /** 两栈快照合计的内存上限（字节）；缺省 {@link DEFAULT_HISTORY_BYTES}。 */
+  readonly maxBytes?: number
 }
 
 /**
  * 服务端**会话级**的"工作台里现在是哪份文档"。
  *
- * 只记元数据，不缓存文档本身（撤销点除外，那必须留着旧文档才能恢复）。
+ * 只记元数据，不缓存文档本身（历史栈除外，那必须留着旧文档才能恢复）。
  * 每个演示进程一个实例（`server.ts` 里创建），测试可以自己造一个。
  *
  * 为什么用 guid 认夹具：`/api/state` 每次按夹具生成一份**新**文档（新 guid），
  * 宿主拿到的正文会原样 POST 回 `/api/struct/open`。服务端记下"发出去的夹具
  * guid → 工作区"，打开时就能认出"这是工作区 X 的夹具"，而不是把它当成一份
  * 来路不明的文档。
+ *
+ * ## 撤销 / 重做历史
+ *
+ * 服务端权威、**快照式**：每一步记的是**操作前**的完整文档（深副本）与用户
+ * 看得懂的操作名。为什么不用工作台命令栈：服务面没有暴露 `undo()/redo()`，
+ * 且 `edit()` 不做事务分组（生成器自带事务，`transaction()` 不允许嵌套），
+ * 拆不动。快照式的代价是内存，由 `struct-history.ts` 的步数 / 字节上限兜住。
+ *
+ * 两栈语义与任何编辑器一致：
+ *
+ *  - 新编辑压撤销栈、**清空重做栈**；
+ *  - 撤销把当前文档移到重做栈；重做反向移动；
+ *  - 撤销 / 重做本身**不产生新的历史步**（只在对侧栈之间搬）；
+ *  - 打开文档 / 切工作区清空两栈（见 {@link recordOpen}）。
  */
 export class DocumentSession {
   /**
@@ -247,25 +276,40 @@ export class DocumentSession {
   /** 工作台当前文档的归属；`undefined` = 还不知道（尚未打开过任何文档）。 */
   #active: DocumentSource | undefined
 
-  /** 最近一次"用别的文档替换当前模型"留下的撤销点。 */
-  #undo: DocumentUndoEntry | undefined
+  /** 撤销栈（栈底最旧、栈顶 = 下一次 Ctrl+Z 撤掉的那一步）。 */
+  readonly #undoStack: HistoryEntry[] = []
+
+  /** 重做栈（栈顶 = 下一次 Ctrl+Y 恢复的那一步）。 */
+  readonly #redoStack: HistoryEntry[] = []
+
+  /** 历史条目的全局递增序号（诊断用）。 */
+  #historySeq = 0
+
+  /** 因步数 / 内存上限被淘汰的步数（只给诊断，界面不报错）。 */
+  #dropped = 0
+
+  readonly #maxSteps: number
+  readonly #maxBytes: number
 
   /**
-   * **逐次编辑**的撤销点（点画端点用），LIFO。
+   * 最近一次 `/api/struct/generate` 产出的文档 guid。
    *
-   * 为什么需要单独一栈：工作台服务面（`StructAnalysisService`）没有暴露命令栈的
-   * `undo()`，而 `POST /api/struct/undo` 原本只撤销"整份替换文档"。点画是第一条
-   * **在视口里发生的编辑**，用户按 Ctrl+Z 期望"刚画的构件消失"。
-   *
-   * 取舍：这里是**文档级快照**撤销，不是命令栈撤销——撤销后工作台的命令栈会被
-   * 重建（`open()` 换 store）。它只覆盖点画三个端点（构件/节点/支座）；定义、
-   * 荷载编辑仍走各自的界面且不在这里留撤销点。这个边界写在 `struct-undo.ts`，
-   * 不在界面上假装"任何编辑都能 Ctrl+Z"。
+   * 生成是"服务端算出文档、客户端再 POST /open 交给工作台"两步；真正替换
+   * 文档的是 open。记下这个 guid，open 时才能把标签写成「轴网生成」，而不是
+   * 笼统的「替换模型」。open 后即消费（下一次 open 不再命中）。
    */
-  readonly #editUndo: DocumentUndoEntry[] = []
+  #lastGeneratedGuid: string | undefined
 
-  /** 编辑撤销栈上限：文档可能几 MB，留一段历史足够，不无限增长。 */
-  static readonly MAX_EDIT_UNDO = 32
+  constructor(options: DocumentSessionOptions = {}) {
+    this.#maxSteps =
+      typeof options.maxSteps === 'number' && Number.isInteger(options.maxSteps) && options.maxSteps > 0
+        ? options.maxSteps
+        : DEFAULT_HISTORY_STEPS
+    this.#maxBytes =
+      typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+        ? options.maxBytes
+        : DEFAULT_HISTORY_BYTES
+  }
 
   /** 登记一份**按工作区夹具生成**的文档。 */
   rememberFixture(workspaceId: string, document: ProjectDocument): void {
@@ -329,101 +373,281 @@ export class DocumentSession {
   }
 
   /**
+   * 登记一次 `/api/struct/generate` 产出的文档 guid（只用于 open 时的标签）。
+   *
+   * 生成端点是**纯函数**（不写工作台状态）：真正替换文档的是随后的
+   * `POST /api/struct/open`。这里只留一个"这份文档是刚生成出来的"标记，
+   * open 时据此把标签写成「轴网生成」，而不是笼统的「替换模型」。
+   */
+  noteGenerated(document: ProjectDocument): void {
+    const guid = document.guid
+    this.#lastGeneratedGuid = typeof guid === 'string' && guid !== '' ? guid : undefined
+  }
+
+  /**
    * 记录一次"宿主打开文档"的完整影响。
    *
-   * - 打开的是**夹具** → 这是切工作区，不是替换模型：清掉撤销点，
-   *   避免 Ctrl+Z 把用户从新工作区"撤"回旧工作区；
-   * - 打开的是**另一份文档** → 把旧文档记成撤销点（生成后 Ctrl+Z 用）；
-   * - **同一份文档**被重新打开 → 不动撤销点：重开不该吃掉上一次真正的撤销。
+   * 判定顺序（先命中先决定）：
+   *
+   *  1. 打开的是**夹具** → 切工作区：清空两栈（旧文档的编辑不能"撤"到新工作区）；
+   *  2. `options.clear === true`（文件页"打开"）→ 清空两栈：用户明确换了一份
+   *     文档，历史属于旧文档。这条与任务默认值一致：**打开文档不产生撤销步**；
+   *  3. 打开了**别的工作区**的文档（磁盘项目切换）→ 清空两栈：不跨工作区撤销；
+   *  4. 打开了**另一份非夹具文档**（轴网生成把模型整份替换）→ 记**一步**
+   *     替换历史，标签「轴网生成」/「替换模型」——生成对话框承诺的 Ctrl+Z
+   *     靠这一步兑现，旧 `/api/struct/undo` 语义不得退化；
+   *  5. **同一份文档**被重新打开 → 不动历史：重开不该吃掉上一次真正的撤销。
+   *
+   * 为什么"打开"与"生成替换"要区别对待：两者在 HTTP 上是同一个端点
+   * （`POST /api/struct/open`），但用户意图不同。打开文件是**换工程**，把
+   * 旧工程留在撤销栈里会让 Ctrl+Z 把人"撤回"另一份文档；生成替换是**同一次
+   * 建模动作的后半段**，生成对话框明确承诺可撤销。
    */
   recordOpen(
     previous: ProjectDocument | undefined,
     opened: ProjectDocument,
     workspaceId?: string,
+    options: { readonly clear?: boolean } = {},
   ): void {
     if (this.isFixtureDocument(opened)) {
-      // 切工作区 = 换场景：两栈都清（旧文档的编辑不能"撤"到新工作区里）。
-      this.clearUndo()
+      this.clearHistory()
+    } else if (options.clear === true) {
+      this.clearHistory()
+    } else if (
+      workspaceId !== undefined &&
+      this.#active !== undefined &&
+      this.#active.workspaceId !== undefined &&
+      this.#active.workspaceId !== workspaceId
+    ) {
+      // 换到另一个工作区的文档（磁盘项目）：两栈都清，不跨工作区撤销。
+      this.clearHistory()
     } else if (
       previous !== undefined &&
       typeof previous.guid === 'string' &&
       previous.guid !== opened.guid
     ) {
-      // 整份替换：替换前的编辑历史属于上一份文档，不能跨文档撤销。
-      this.#editUndo.length = 0
-      this.captureUndo(previous)
+      const label = this.#lastGeneratedGuid === opened.guid ? '轴网生成' : '替换模型'
+      this.recordStep(label, previous, { scope: 'replacement' })
     }
+    // 标记只对紧随其后的 open 有效：open 失败时也该丢弃，否则以后某次打开
+    // 一份同 guid 的文档会被误标成"轴网生成"。
+    this.#lastGeneratedGuid = undefined
     this.noteOpened(opened, workspaceId)
   }
 
-  /** 把 `previous` 记为撤销点（生成替换前调用）。 */
+  /** 把 `previous` 记为一步替换历史（生成替换前调用）。 */
   captureUndo(previous: ProjectDocument): void {
-    const origin =
-      this.#active?.origin ??
-      (this.isFixtureDocument(previous) ? 'fixture' : 'workbench')
-    this.#undo = {
-      document: previous,
-      workspaceId: this.#active?.workspaceId ?? this.fixtureWorkspaceOf(previous),
-      origin,
-    }
-  }
-
-  /** 是否有可撤销的替换。 */
-  get undoAvailable(): boolean {
-    return this.#undo !== undefined
-  }
-
-  /** 取出撤销点（取出即消费；失败时用 {@link pushUndo} 放回）。 */
-  takeUndo(): DocumentUndoEntry | undefined {
-    const entry = this.#undo
-    this.#undo = undefined
-    return entry
-  }
-
-  /** 撤销失败时把撤销点放回：一次失败不该让用户失去这次撤销机会。 */
-  pushUndo(entry: DocumentUndoEntry): void {
-    this.#undo = entry
+    this.recordStep('替换模型', previous, { scope: 'replacement' })
   }
 
   /**
-   * 编辑**之前**留一份文档快照（点画端点用）。
+   * 记一步历史。`previous` 必须是**操作前**的文档深副本。
    *
-   * `previous` 必须来自 `service.document()`（深副本）；调用方在 `edit()` 之前
-   * 读取。同一份文档的连续编辑按 LIFO 撤销，最多 `MAX_EDIT_UNDO` 步。
+   * 规则：
+   *
+   *  - `group` 与撤销栈顶相同 → 这是同一次用户动作的后续请求（批量），
+   *    **不再压新快照**（撤销一次回到动作之前）；给了 `coalesceLabel` 时把
+   *    标签换成更准确的批量文案；
+   *  - 其余情况压栈并**清空重做栈**（任何新编辑都让重做失效）；
+   *  - 压完按步数 / 内存上限淘汰最旧（见 `struct-history.ts`）。
    */
-  captureEdit(previous: ProjectDocument): void {
-    const origin =
-      this.#active?.origin ?? (this.isFixtureDocument(previous) ? 'fixture' : 'workbench')
-    this.#editUndo.push({
+  recordStep(
+    label: string,
+    previous: ProjectDocument,
+    options: { readonly scope?: HistoryScope; readonly group?: string; readonly coalesceLabel?: string } = {},
+  ): void {
+    const group = options.group
+    if (group !== undefined) {
+      const top = this.#undoStack[this.#undoStack.length - 1]
+      if (top !== undefined && top.group === group) {
+        if (options.coalesceLabel !== undefined && options.coalesceLabel !== top.label) {
+          this.#undoStack[this.#undoStack.length - 1] = { ...top, label: options.coalesceLabel }
+        }
+        return
+      }
+    }
+    this.#historySeq += 1
+    this.#undoStack.push({
+      label,
       document: previous,
       workspaceId: this.#active?.workspaceId ?? this.fixtureWorkspaceOf(previous),
-      origin,
+      origin: this.#active?.origin ?? (this.isFixtureDocument(previous) ? 'fixture' : 'workbench'),
+      scope: options.scope ?? 'edit',
+      bytes: documentBytes(previous),
+      group,
+      seq: this.#historySeq,
     })
-    while (this.#editUndo.length > DocumentSession.MAX_EDIT_UNDO) this.#editUndo.shift()
+    // 新编辑让重做失效：重做栈里是"被新动作覆盖掉"的未来，留着会重放出
+    // 与当前文档无关的状态。
+    this.#redoStack.length = 0
+    this.#trimHistory()
   }
 
-  /** 是否有可撤销的编辑。 */
+  /**
+   * 编辑**之前**留一份文档快照（点画端点 / 路由层记账用）。
+   *
+   * 保留这个方法名是因为既有测试与调用点都在用它；语义与
+   * `recordStep(label, previous, { scope: 'edit' })` 完全相同。
+   */
+  captureEdit(previous: ProjectDocument, label = '编辑模型'): void {
+    this.recordStep(label, previous, { scope: 'edit' })
+  }
+
+  /** 是否有可撤销的一步。 */
+  get undoAvailable(): boolean {
+    return this.#undoStack.length > 0
+  }
+
+  /** 是否有可重做的一步。 */
+  get redoAvailable(): boolean {
+    return this.#redoStack.length > 0
+  }
+
+  /** 是否有可撤销的编辑（兼容旧名；现在与 {@link undoAvailable} 同义）。 */
   get editUndoAvailable(): boolean {
-    return this.#editUndo.length > 0
+    return this.#undoStack.length > 0
   }
 
-  /** 取出最近一次编辑的撤销点（取出即消费；失败时用 {@link pushEditUndo} 放回）。 */
-  takeEditUndo(): DocumentUndoEntry | undefined {
-    return this.#editUndo.pop()
+  /** 取出撤销栈顶（取出即消费；失败时用 {@link pushUndo} 放回）。 */
+  takeUndo(): HistoryEntry | undefined {
+    return this.#undoStack.pop()
   }
 
-  /** 编辑撤销失败时把撤销点放回。 */
-  pushEditUndo(entry: DocumentUndoEntry): void {
-    this.#editUndo.push(entry)
+  /** 撤销失败时把撤销点放回：一次失败不该让用户失去这次撤销机会。 */
+  pushUndo(entry: HistoryEntry): void {
+    this.#undoStack.push(entry)
+    this.#trimHistory()
   }
 
+  /** 取出重做栈顶（取出即消费；失败时用 {@link pushRedo} 放回）。 */
+  takeRedo(): HistoryEntry | undefined {
+    return this.#redoStack.pop()
+  }
+
+  /** 重做失败时把重做点放回。 */
+  pushRedo(entry: HistoryEntry): void {
+    this.#redoStack.push(entry)
+    this.#trimHistory()
+  }
+
+  /**
+   * 撤销成功后：把"撤销前的那份文档"记进重做栈。
+   *
+   * 标签沿用被撤销那一步的标签——重做恢复的就是那一步之后的状态，
+   * 用户看到的「已重做：删除构件 #5」才对得上。
+   */
+  commitUndo(step: HistoryEntry, current: ProjectDocument): void {
+    this.#historySeq += 1
+    this.#redoStack.push({
+      label: step.label,
+      document: current,
+      workspaceId: this.#active?.workspaceId,
+      origin: this.#active?.origin ?? 'workbench',
+      scope: step.scope,
+      bytes: documentBytes(current),
+      group: undefined,
+      seq: this.#historySeq,
+    })
+    this.#trimHistory()
+  }
+
+  /** 重做成功后：把"重做前的那份文档"记回撤销栈。 */
+  commitRedo(step: HistoryEntry, current: ProjectDocument): void {
+    this.#historySeq += 1
+    this.#undoStack.push({
+      label: step.label,
+      document: current,
+      workspaceId: this.#active?.workspaceId,
+      origin: this.#active?.origin ?? 'workbench',
+      scope: step.scope,
+      bytes: documentBytes(current),
+      group: undefined,
+      seq: this.#historySeq,
+    })
+    this.#trimHistory()
+  }
+
+  /** 取消编辑撤销（兼容旧名；现在两栈一起清）。 */
   clearUndo(): void {
-    this.#undo = undefined
-    this.#editUndo.length = 0
+    this.clearHistory()
   }
 
-  /** 撤销成功：当前归属回到撤销点记录的那一份。 */
-  restore(entry: DocumentUndoEntry): void {
+  /** 只清重做栈（撤销时读不到当前文档：这一步无法再重做）。 */
+  clearRedo(): void {
+    this.#redoStack.length = 0
+  }
+
+  /** 清空两栈（切工作区 / 打开新文档）。 */
+  clearHistory(): void {
+    this.#undoStack.length = 0
+    this.#redoStack.length = 0
+    this.#lastGeneratedGuid = undefined
+  }
+
+  /** 当前历史状态（快照 / 撤销响应 / 按钮 enabled 的唯一来源）。 */
+  historyState(): HistoryState {
+    const undoTop = this.#undoStack[this.#undoStack.length - 1]
+    const redoTop = this.#redoStack[this.#redoStack.length - 1]
+    return {
+      canUndo: undoTop !== undefined,
+      canRedo: redoTop !== undefined,
+      ...(undoTop === undefined ? {} : { undoLabel: undoTop.label }),
+      ...(redoTop === undefined ? {} : { redoLabel: redoTop.label }),
+      undoSteps: this.#undoStack.length,
+      redoSteps: this.#redoStack.length,
+      bytes: this.#totalBytes(),
+      stepsLimit: this.#maxSteps,
+      bytesLimit: this.#maxBytes,
+      dropped: this.#dropped,
+    }
+  }
+
+  #totalBytes(): number {
+    let total = 0
+    for (const entry of this.#undoStack) total += entry.bytes
+    for (const entry of this.#redoStack) total += entry.bytes
+    return total
+  }
+
+  /**
+   * 按步数 / 内存上限淘汰最旧。
+   *
+   * 步数上限每栈独立（撤销 30 步、重做 30 步）；内存上限是**两栈合计**，
+   * 优先淘汰撤销栈最旧（用户的"最近历史"在撤销栈顶，最旧的那端最不值得留），
+   * 撤销栈只剩一步时再淘汰重做栈最旧。最后至少保留刚压入的那一步——单份
+   * 快照就超上限时也保留它，否则一次编辑后连自己都不能撤。
+   */
+  #trimHistory(): void {
+    while (this.#undoStack.length > this.#maxSteps) {
+      this.#undoStack.shift()
+      this.#dropped += 1
+    }
+    while (this.#redoStack.length > this.#maxSteps) {
+      this.#redoStack.shift()
+      this.#dropped += 1
+    }
+    while (this.#totalBytes() > this.#maxBytes) {
+      if (this.#undoStack.length > 1) {
+        this.#undoStack.shift()
+        this.#dropped += 1
+        continue
+      }
+      if (this.#redoStack.length > 0) {
+        this.#redoStack.shift()
+        this.#dropped += 1
+        continue
+      }
+      break
+    }
+  }
+
+  /**
+   * 一步撤销 / 重做恢复到哪个归属。
+   *
+   * 撤销：调用方在 `open()` 成功后用撤销点的归属覆盖当前归属；
+   * 重做：同理用重做点记录的那份。
+   */
+  restore(entry: HistoryEntry): void {
     if (entry.workspaceId === undefined) return
     this.#active = { workspaceId: entry.workspaceId, origin: entry.origin }
   }

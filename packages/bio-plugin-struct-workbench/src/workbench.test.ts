@@ -3379,3 +3379,53 @@ test('strict 打开后编辑出 error：analysisBlocked 仍为 false（编辑不
   // 文档确实坏了：run 由已有的"文档存在问题"关卡拦下（不是分析禁令）。
   await assert.rejects(workbench.run(), /文档存在问题.*material-E-invalid/s)
 })
+
+/* ───────────────── open({ preserveResults })：撤销/重做的结果过期判定 ───────────────── */
+
+test('open preserveResults：结果缓存保留，由 inputHash 判定是否过期', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  const solved = beamDocument()
+  workbench.open(solved)
+  const run = await workbench.run()
+  assert.equal(workbench.stale, false)
+  assert.equal(workbench.result(), run)
+
+  // 撤销/重做把文档换回去时用 preserveResults：缓存不丢，判定交给 inputHash。
+  // 换成一份几何不同的文档 → 哈希对不上 → stale；旧数字一个都不返回。
+  const modified = beamDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        name: 'B1',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [8, 0, 0],
+        ],
+      },
+    ],
+  })
+  workbench.open(modified, { mode: 'editable', preserveResults: true })
+  assert.equal(workbench.result(), undefined, '哈希不一致时绝不返回旧结果')
+  assert.equal(workbench.stale, true, '有旧结果但对不上 → 过期（不是"从未求解"）')
+
+  // 再换回求解时的那份文档：哈希一致，结果重新可用（撤销回求解态不必重算）。
+  workbench.open(solved, { mode: 'editable', preserveResults: true })
+  assert.equal(workbench.stale, false)
+  assert.equal(workbench.result(), run)
+})
+
+test('open 默认（不带 preserveResults）仍丢弃结果：普通打开不会被旧结果冒充', async () => {
+  const { workbench, solvers } = createHarness()
+  solvers.register(fakeSolver())
+  const solved = beamDocument()
+  workbench.open(solved)
+  await workbench.run()
+
+  workbench.open(solved)
+  assert.equal(workbench.result(), undefined)
+  assert.equal(workbench.stale, false, '换文档不产生"过期"，只是没有结果可显示')
+})

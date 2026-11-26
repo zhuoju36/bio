@@ -145,6 +145,22 @@ export interface RunChecksOptions {
 export interface OpenDocumentOptions {
   /** 打开策略；缺省 `{ mode: 'strict' }`。 */
   readonly mode?: 'strict' | 'editable'
+  /**
+   * 撤销 / 重做恢复旧文档时**保留最近一次结果缓存**，让它继续由 `inputHash`
+   * 判定是否仍然对应这份文档（缺省 `false`：换文档即丢掉结果）。
+   *
+   * 为什么需要它：撤销/重做是"把文档换回去"，若沿用 `open()` 的默认行为清掉
+   * 结果缓存，界面只能显示"尚未求解"；而结果是否真的过期，`inputHash` 本来
+   * 就答得出来（ADR-0017 §一）。保留缓存后：
+   *
+   *  - 撤销回**求解时的文档** → 哈希一致，旧结果重新可用（不必重算）；
+   *  - 撤销回**别的状态** → `stale` 为 true，界面显示「结果已过期」，
+   *    绝不显示旧数字。
+   *
+   * 只给撤销/重做用。默认 `false` 保守：普通打开一份新文档时，上一份文档的
+   * 结果不应留在界面上——那会让人以为新文档已经算过。
+   */
+  readonly preserveResults?: boolean
 }
 
 /** 一次求解的选项。 */

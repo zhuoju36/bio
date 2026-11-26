@@ -21,7 +21,9 @@ import {
   createHttpStructWorkbenchSource,
   createStructGenerationClient,
   createStructUndoClient,
+  createStructWorkbenchSource,
   dispatchDocumentReplaced,
+  parseHistoryState,
 } from '../public/struct-workbench-bridge.js'
 
 /**
@@ -336,6 +338,150 @@ test('撤销被拒绝（409）：把服务端原因原样交给界面，不 relo
   assert.equal(result.ok, false)
   assert.equal(result.error?.code, 'nothing-to-undo')
   assert.match(result.error?.message ?? '', /没有可撤销的操作/)
+  assert.equal(reloads, 0)
+  assert.equal(notified, 0)
+})
+
+
+/* ───────────────────────── 撤销 / 重做历史状态 ───────────────────────── */
+
+test('parseHistoryState：fail-closed 读两栈，标签只接受非空字符串', () => {
+  for (const value of [undefined, null, {}, 'x', [], { canUndo: 'true', canRedo: 1 }]) {
+    assert.deepEqual(parseHistoryState(value), {
+      canUndo: false,
+      canRedo: false,
+      undoSteps: 0,
+      redoSteps: 0,
+    })
+  }
+  assert.deepEqual(
+    parseHistoryState({
+      canUndo: true,
+      canRedo: true,
+      undoLabel: '删除构件 #5',
+      redoLabel: '  ',
+      undoSteps: 2,
+      redoSteps: 1,
+    }),
+    {
+      canUndo: true,
+      canRedo: true,
+      undoLabel: '删除构件 #5',
+      undoSteps: 2,
+      redoSteps: 1,
+    },
+  )
+})
+
+test('数据源 history getter：读快照里的 history；reset 后回到"两栈都空"', async () => {
+  const source = createStructWorkbenchSource({
+    load: async () => ({
+      document: { formatVersion: 4, name: '门式刚架', members: [] },
+      history: { canUndo: true, canRedo: false, undoLabel: '修改构件 B1（#2）的细分段数' },
+    }),
+  })
+  await source.ready()
+  assert.deepEqual(source.history, {
+    canUndo: true,
+    canRedo: false,
+    undoLabel: '修改构件 B1（#2）的细分段数',
+    undoSteps: 0,
+    redoSteps: 0,
+  })
+  source.reset()
+  assert.deepEqual(source.history, {
+    canUndo: false,
+    canRedo: false,
+    undoSteps: 0,
+    redoSteps: 0,
+  })
+})
+
+test('重做成功：POST /api/struct/redo → reload → 广播（视口回到重做后的文档）', async () => {
+  const details: string[] = []
+  let reloads = 0
+  const source = {
+    reload: async () => {
+      reloads += 1
+    },
+  }
+  const { fetch: fakeFetch, calls } = createFakeFetch(() => ({
+    status: 200,
+    payload: {
+      ok: true,
+      direction: 'redo',
+      label: '删除构件 #5',
+      canUndo: true,
+      canRedo: false,
+      origin: 'workbench',
+      members: 5,
+    },
+  }))
+  const client = createStructUndoClient({
+    fetch: fakeFetch,
+    source,
+    notifyDocumentReplaced: (detail: { origin: string }) => {
+      details.push(detail.origin)
+    },
+  })
+
+  const result = (await client.redo()) as unknown as {
+    ok: boolean
+    direction?: string
+    label?: string
+    canUndo?: boolean
+    canRedo?: boolean
+    members?: number
+  }
+
+  assert.equal(result.ok, true)
+  assert.equal(result.direction, 'redo')
+  assert.equal(result.label, '删除构件 #5')
+  assert.equal(result.canUndo, true)
+  assert.equal(result.canRedo, false)
+  assert.equal(result.members, 5)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]?.url, '/api/struct/redo')
+  assert.equal(calls[0]?.init.method, 'POST')
+  assert.equal(reloads, 1, '重做后面板也要重读快照（按钮 enabled 跟着新栈状态）')
+  assert.deepEqual(details, ['workbench'], '视口按重做后的来源重拉几何')
+})
+
+test('重做被拒绝（409）：原因原样交出，不 reload、不广播', async () => {
+  let reloads = 0
+  let notified = 0
+  const source = {
+    reload: async () => {
+      reloads += 1
+    },
+  }
+  const { fetch: fakeFetch } = createFakeFetch(() => ({
+    status: 409,
+    payload: {
+      ok: false,
+      error: {
+        code: 'nothing-to-redo',
+        message: '没有可重做的操作：撤销之后又做过新的编辑会清空重做，或从未撤销过。',
+        field: 'document',
+      },
+    },
+  }))
+  const client = createStructUndoClient({
+    fetch: fakeFetch,
+    source,
+    notifyDocumentReplaced: () => {
+      notified += 1
+    },
+  })
+
+  const result = (await client.redo()) as unknown as {
+    ok: boolean
+    error?: { code: string; message: string }
+  }
+
+  assert.equal(result.ok, false)
+  assert.equal(result.error?.code, 'nothing-to-redo')
+  assert.match(result.error?.message ?? '', /没有可重做的操作/)
   assert.equal(reloads, 0)
   assert.equal(notified, 0)
 })

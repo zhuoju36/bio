@@ -21,7 +21,8 @@
  * | `warnings()`（派生 warning，例如 `link-dangling-endpoint`） | 同一份快照的 `warnings` 字段（服务端派生 + 按文档缓存；客户端不再按几何重算） |
  * | `on('struct/document-changed' \| 'struct/result-changed')` | `GET /api/struct/events`（SSE） |
  * | `previewGeneration(options)` / `generate(options)` | `POST /api/struct/preview-generate` / `POST /api/struct/generate`（公式只在服务端；生成后打开 + `reload()` + 广播 `bio:document-replaced`） |
- * | `undo()` | `POST /api/struct/undo`（文档级单步撤销；成功后 `reload()` + 广播同一事件） |
+ * | `undo()` / `redo()` | `POST /api/struct/undo` / `POST /api/struct/redo`（服务端快照式历史；成功后 `reload()` + 广播同一事件） |
+ * | `history`（getter） | 同一份快照的 `history` 字段（`canUndo` / `canRedo` / 标签；缺字段按"都不能"） |
  * | `clearResults()` | `POST /api/struct/results/clear`（解锁模型确认后清空全部结果；不是文档编辑） |
  *
  * ## 广播 `bio:document-replaced`
@@ -93,6 +94,37 @@ function messageOf(error) {
  */
 export function parseAnalysisBlocked(value) {
   return value === false ? false : true
+}
+
+/**
+ * 解析**历史状态**（`/api/struct/state.history`）。
+ *
+ * fail-closed：缺字段、非对象、`canUndo` 不是 `true` 一律按"不能撤销 / 重做"，
+ * 按钮不会因为一次读失败而亮着。标签只接受非空字符串；没有就省略，界面
+ * 显示"撤销"而不是"撤销：undefined"。
+ *
+ * @param {unknown} value 快照里的 `history`
+ * @returns {{ canUndo: boolean, canRedo: boolean, undoLabel?: string,
+ *   redoLabel?: string, undoSteps: number, redoSteps: number }}
+ */
+export function parseHistoryState(value) {
+  const record =
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
+  const text = (candidate) =>
+    typeof candidate === 'string' && candidate.trim() !== '' ? candidate.trim() : undefined
+  const count = (candidate) =>
+    typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 0 ? candidate : 0
+  const undoLabel = text(record?.undoLabel)
+  const redoLabel = text(record?.redoLabel)
+  return {
+    // 只有明确的 true 才算"能"：读不到状态时按钮必须是禁用的。
+    canUndo: record?.canUndo === true,
+    canRedo: record?.canRedo === true,
+    ...(undoLabel === undefined ? {} : { undoLabel }),
+    ...(redoLabel === undefined ? {} : { redoLabel }),
+    undoSteps: count(record?.undoSteps),
+    redoSteps: count(record?.redoSteps),
+  }
 }
 
 /**
@@ -425,6 +457,10 @@ export function createStructWorkbenchSource(options) {
       // 快照里有值也走 fail-closed 解析：缺字段 / 非布尔 → true。
       return snapshot === null ? true : parseAnalysisBlocked(snapshot.analysisBlocked)
     },
+    get history() {
+      // 没有快照时按"两栈都空"处理：还没读到文档，Ctrl+Z 没有可撤的东西。
+      return parseHistoryState(snapshot?.history)
+    },
   }
 }
 
@@ -436,6 +472,12 @@ export const GENERATE_ENDPOINTS = {
   generate: '/api/struct/generate',
   open: '/api/struct/open',
   undo: '/api/struct/undo',
+}
+
+/** 撤销 / 重做端点（服务端权威历史；响应形状相同）。 */
+export const HISTORY_ENDPOINTS = {
+  undo: '/api/struct/undo',
+  redo: '/api/struct/redo',
 }
 
 /**
@@ -699,19 +741,25 @@ export function createStructGenerationClient(options = {}) {
   return { previewGeneration, generate }
 }
 
-/* ─────────────────────────── 撤销命令 ─────────────────────────── */
+/* ─────────────────────── 撤销 / 重做命令 ─────────────────────── */
 
 /**
- * 撤销客户端：发 `POST /api/struct/undo`，成功后让面板与视口同步回退。
+ * 撤销 / 重做客户端：发 `POST /api/struct/undo|redo`，成功后让面板与视口同步。
  *
- * 服务端只保留**一次**"替换模型"的撤销点（边界见 `src/struct-undo.ts`）。
- * 这里不猜——没有可撤销的操作时服务端回 409 + 结构化错误，原样交给界面。
+ * 历史是**服务端权威**的（快照式双栈，见 `src/struct-undo.ts`）：客户端不保存
+ * 历史，只把服务端的 `{ label, canUndo, canRedo }` 交给界面。没有可撤销 / 可重做
+ * 的一步时服务端回 409 + 结构化错误，原样交给界面（不在这里改写成"没有响应"）。
+ *
+ * 成功后 `source.reload()`（面板重读快照，按钮 enabled 跟着变）再广播
+ * `bio:document-replaced`（视口重拉 `/api/state`）。广播只发生一次，不轮询——
+ * 两次 `reload()` 之间不再补第二次快照请求。
  *
  * @param {{
  *   fetch?: typeof fetch,
  *   baseUrl?: string,
  *   source?: object,          // 撤销后需要 source.reload()
- *   endpoint?: string,
+ *   endpoint?: string,        // 兼容：自定义撤销端点（测试/旧宿主）
+ *   redoEndpoint?: string,
  *   notifyDocumentReplaced?: (detail: { origin: 'workbench' | 'fixture' }) => void,
  * }} [options]
  */
@@ -719,53 +767,91 @@ export function createStructUndoClient(options = {}) {
   const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
   const fetchImpl = options.fetch ?? globalThis.fetch
   const source = options.source
-  const endpoint = typeof options.endpoint === 'string' ? options.endpoint : GENERATE_ENDPOINTS.undo
+  const endpoints = {
+    undo: typeof options.endpoint === 'string' ? options.endpoint : HISTORY_ENDPOINTS.undo,
+    redo:
+      typeof options.redoEndpoint === 'string' ? options.redoEndpoint : HISTORY_ENDPOINTS.redo,
+  }
   const notifyDocumentReplaced =
     typeof options.notifyDocumentReplaced === 'function'
       ? options.notifyDocumentReplaced
       : dispatchDocumentReplaced
 
   /**
-   * 撤销一次"替换模型"。**不抛**：失败折成 `{ ok: false, error }`，
-   * 键盘处理器才能统一交给提示条。
+   * 执行一次撤销 / 重做。**不抛**：失败折成 `{ ok: false, error }`，
+   * 键盘处理器/命令按钮才能统一交给提示条。
    *
-   * @returns {Promise<{ ok: true, origin?: string, members?: number }
-   *   | { ok: false, error: { code: string, message: string, field: string } }>}
+   * @param {'undo' | 'redo'} direction
+   * @returns {Promise<{ ok: true, direction: string, label: string,
+   *   canUndo: boolean, canRedo: boolean, origin?: string, members?: number }
+   *   | { ok: false, error: { code: string, message: string, field: string },
+   *       canUndo?: boolean, canRedo?: boolean }>}
    */
-  async function undo() {
-    const posted = await postJson(fetchImpl, `${baseUrl}${endpoint}`, {}, '撤销')
-    if (!posted.ok) return posted
+  async function run(direction) {
+    const verb = direction === 'undo' ? '撤销' : '重做'
+    const posted = await postJson(fetchImpl, `${baseUrl}${endpoints[direction]}`, {}, verb)
+    if (!posted.ok) {
+      // postJson 已经把 409 的服务端原因折进 error；保留两栈状态供按钮更新。
+      return {
+        ok: false,
+        error: posted.error,
+        ...historyFieldsOf(posted.payload),
+      }
+    }
 
     const payload = posted.payload
     if (payload === null || typeof payload !== 'object' || payload.ok !== true) {
       return {
         ok: false,
         error: {
-          code: 'undo-rejected',
+          code: direction === 'undo' ? 'undo-rejected' : 'redo-rejected',
           message:
             typeof payload?.error === 'string' && payload.error !== ''
               ? payload.error
-              : '撤销被服务端拒绝，但没有给出原因。',
+              : `${verb}被服务端拒绝，但没有给出原因。`,
           field: 'document',
         },
+        ...historyFieldsOf(payload),
       }
     }
 
     if (source !== null && typeof source === 'object' && typeof source.reload === 'function') {
       await source.reload()
     }
-    // 撤销也是一次"整份文档被换掉"：视口必须重拉 `/api/state`，否则树回到 4 构件、
-    // 画布还停在 105。
-    notifyDocumentReplaced({ origin: typeof payload.origin === 'string' ? payload.origin : 'fixture' })
+    // 撤销 / 重做都会**整份换掉文档**：视口必须重拉 `/api/state`，否则面板已经
+    // 回到上一步、画布还停在旧模型。
+    notifyDocumentReplaced({
+      origin: typeof payload.origin === 'string' ? payload.origin : 'fixture',
+    })
 
+    const label =
+      typeof payload.label === 'string' && payload.label.trim() !== ''
+        ? payload.label.trim()
+        : undefined
     return {
       ok: true,
+      direction,
+      ...(label === undefined ? {} : { label }),
+      canUndo: payload.canUndo === true,
+      canRedo: payload.canRedo === true,
       origin: payload.origin,
       members: typeof payload.members === 'number' ? payload.members : undefined,
     }
   }
 
-  return { undo }
+  return {
+    undo: () => run('undo'),
+    redo: () => run('redo'),
+  }
+}
+
+/** 从响应里抽 `{ canUndo, canRedo }`（缺字段时省略，不让界面把 undefined 当 false 之外的东西）。 */
+function historyFieldsOf(payload) {
+  if (payload === null || typeof payload !== 'object') return {}
+  return {
+    canUndo: payload.canUndo === true,
+    canRedo: payload.canRedo === true,
+  }
 }
 
 /**
@@ -1212,6 +1298,7 @@ export function createHttpStructWorkbenchSource(options = {}) {
     previewGeneration: { value: generation.previewGeneration, enumerable: true },
     generate: { value: generation.generate, enumerable: true },
     undo: { value: undoer.undo, enumerable: true },
+    redo: { value: undoer.redo, enumerable: true },
   })
   return withResults
 }
