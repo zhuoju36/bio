@@ -49,48 +49,38 @@ export const SKELETON_MESSAGES = {
     'demo.model.wall': '墙',
     'demo.model.copy-story': '标准层复制',
     'demo.model.parametric': '参数化生成',
-    'demo.define.floor-group': '楼层分组',
-    'demo.define.member-group': '构件组',
-    'demo.tools.import-dxf': '导入 DXF…',
+            'demo.tools.import-dxf': '导入 DXF…',
     'demo.tools.export': '导出…',
     'demo.tools.ai': 'AI 助手',
     'demo.planned.plate': '框选闭合轮廓生成板单元，支持开洞与板厚编辑（A2 阶段）',
     'demo.planned.wall': '沿轴网或两点绘制剪力墙，自动关联洞口与边缘构件（A2 阶段）',
     'demo.planned.copy-story': '把当前层构件批量复制到指定楼层，保持竖向对齐（A2 阶段）',
     'demo.planned.parametric': '按参数化规则批量生成框架/桁架/网架（后续阶段）',
-    'demo.planned.floor-group': '按标高划分楼层分组，供荷载生成与结果统计使用（A3 阶段）',
-    'demo.planned.member-group': '创建构件组，供批量选择与生成器（如标准层复制）使用（A3 阶段）',
-    'demo.planned.import-dxf': '从 DXF 读取轴网与构件线，作为建模起点（A7 阶段）',
+            'demo.planned.import-dxf': '从 DXF 读取轴网与构件线，作为建模起点（A7 阶段）',
     'demo.planned.export': '导出模型为 DXF/IFC 或文本格式，供其它软件复核（A7 阶段）',
     'demo.planned.ai': '唤起自然语言助手执行建模/查询/解释结果（A7 阶段）',
     'demo.group.members': '构件与板',
     'demo.group.generate': '生成',
-    'demo.group.groups': '分组',
-    'demo.group.external': '外部',
+        'demo.group.external': '外部',
   },
   'en-US': {
     'demo.model.plate': 'Slab', // needs-review
     'demo.model.wall': 'Wall', // needs-review
     'demo.model.copy-story': 'Copy typical storey', // needs-review
     'demo.model.parametric': 'Parametric generation', // needs-review
-    'demo.define.floor-group': 'Storey groups', // needs-review
-    'demo.define.member-group': 'Member groups', // needs-review
-    'demo.tools.import-dxf': 'Import DXF…', // needs-review
+            'demo.tools.import-dxf': 'Import DXF…', // needs-review
     'demo.tools.export': 'Export…', // needs-review
     'demo.tools.ai': 'AI assistant', // needs-review
     'demo.planned.plate': 'Box-select a closed outline to create slab elements; openings and thickness editing are planned (stage A2)', // needs-review
     'demo.planned.wall': 'Draw shear walls along grids or between two points; openings and boundary elements are linked automatically (stage A2)', // needs-review
     'demo.planned.copy-story': 'Copy the current storey members to a target storey, keeping vertical alignment (stage A2)', // needs-review
     'demo.planned.parametric': 'Generate frames/trusses/space grids from parametric rules (later stage)', // needs-review
-    'demo.planned.floor-group': 'Split storey groups by elevation for load generation and result summaries (stage A3)', // needs-review
-    'demo.planned.member-group': 'Create member groups for batch selection and generators such as typical-storey copy (stage A3)', // needs-review
-    'demo.planned.import-dxf': 'Read grids and member lines from DXF as a modelling start point (stage A7)', // needs-review
+            'demo.planned.import-dxf': 'Read grids and member lines from DXF as a modelling start point (stage A7)', // needs-review
     'demo.planned.export': 'Export the model as DXF/IFC or text for review in other software (stage A7)', // needs-review
     'demo.planned.ai': 'Open the natural-language assistant for modelling, queries and result explanations (stage A7)', // needs-review
     'demo.group.members': 'Members & Slabs', // needs-review
     'demo.group.generate': 'Generate', // needs-review
-    'demo.group.groups': 'Groups', // needs-review
-    'demo.group.external': 'External', // needs-review
+        'demo.group.external': 'External', // needs-review
   },
 }
 
@@ -212,28 +202,9 @@ export const RIBBON_SKELETON_COMMANDS = [
   },
 
   // ── 定义 ──────────────────────────────────────────────────
-  {
-    id: 'struct.define.floor-group',
-    title: () => t('demo.define.floor-group'),
-    tab: 'define',
-    group: 'groups',
-    groupLabel: () => t('demo.group.groups'),
-    order: 30,
-    size: 'small',
-    icon: ICONS.groups,
-    planned: () => t('demo.planned.floor-group'),
-  },
-  {
-    id: 'struct.define.member-group',
-    title: () => t('demo.define.member-group'),
-    tab: 'define',
-    group: 'groups',
-    groupLabel: () => t('demo.group.groups'),
-    order: 31,
-    size: 'small',
-    icon: ICONS.groups,
-    planned: () => t('demo.planned.member-group'),
-  },
+  // 「楼层分组 / 构件组」两个 A3 占位已由 P7.1 的通用编组真命令取代：
+  // 楼层是特化概念（ADR-0033），通用编组在「建模」页（`bio-plugin-struct-workbench`
+  // 注册 `struct.group.*`），不再由骨架占位。这里保留 ICONS.groups 供后续使用。
 
   // ── 荷载 ──────────────────────────────────────────────────
 

@@ -556,6 +556,14 @@ export function createWorkbenchStore(options = {}) {
      * 高亮），而选中集合变化（框选/点构件）也不该悄悄改掉用户显式设的过滤。
      */
     definitionFilter: null,
+    /**
+     * 「构件表只显示某个通用编组的成员」的过滤态：`{ id }`，`null` = 不过滤。
+     *
+     * 与 `definitionFilter` 同一用途、分开存：一个回答"某个截面/材料被哪些
+     * 构件引用"，一个回答"用户显式定义的这组构件是哪几根"。两者互斥设置
+     * （后设的清掉前者），底栏过滤条据此显示不同文案；清除只撤过滤，不动选中。
+     */
+    groupFilter: null,
     /** 最近一次成功结果；`undefined` = 没有可显示的结果。 */
     run: undefined,
     /** 结果是否过期（`run` 存在但输入哈希对不上，或源自己这么说）。 */
@@ -980,6 +988,7 @@ export function createWorkbenchStore(options = {}) {
     // 定义被删/换文档时，指向它的"按定义过滤"也要清掉，否则底栏会一直只
     // 显示一个已经不存在的截面引用的 0 行（看着像"构件都没了"）。
     reconcileDefinitionFilter()
+    reconcileGroupFilter()
     // 阶段集合（文档 / 当前阶段）可能变了：把幽灵构件集合推给视口。
     publishStageInactive()
     // 定义使用计数与文档分开取（`GET /api/struct/definitions` 的 usage 是
@@ -1197,6 +1206,7 @@ export function createWorkbenchStore(options = {}) {
     // 里的 `source === current` 检查丢弃，不会把旧源的计数画到新源上。
     state.definitionsUsage = undefined
     state.definitionFilter = null
+    state.groupFilter = null
   }
 
   /**
@@ -1260,6 +1270,7 @@ export function createWorkbenchStore(options = {}) {
     state.solveError = null
     reconcileCurrentStage()
     reconcileDefinitionFilter()
+    reconcileGroupFilter()
     publishStageInactive()
     emit()
   }
@@ -1334,9 +1345,10 @@ export function createWorkbenchStore(options = {}) {
     state.selection = selection ?? null
     // 树/表点击是单选：同步集合，避免还显示上一次框选的规模。
     state.selectionSet = selectionSetOf(state.selection)
-    // 离开"按定义过滤"的上下文：用户点的是某根构件，底栏不该继续只显示
-    // 上一个截面引用的那 N 行（否则会以为点中的构件不在表里）。
+    // 离开"按定义 / 按编组过滤"的上下文：用户点的是某根构件，底栏不该继续只显示
+    // 上一个截面或编组引用的那 N 行（否则会以为点中的构件不在表里）。
     state.definitionFilter = null
+    state.groupFilter = null
     // 树里选中的是几何对象时，同步给视口：画布高亮与右键/Delete 删除读的是
     // 视口那份选择（见 `VIEWPORT_SELECT_EVENT`）。材料/截面不是几何对象，
     // `requestViewportSelection` 会拒绝，不会误清画布选择。
@@ -1512,6 +1524,8 @@ export function createWorkbenchStore(options = {}) {
     state.selectionSet = { members, nodes: [] }
     state.selection = { kind: 'member', id: members[members.length - 1] }
     state.definitionFilter = { kind, id: wanted }
+    // 与 groupFilter 互斥：后设的过滤决定底栏显示什么。
+    state.groupFilter = null
     emit()
     // 一次性选中 N 根：`members` 是集合形态，`id` 是主选中（供只认单对象的
     // 旧视口降级）。视口侧的 `members` 分支由并行分支 `fix-delete-gaps` 补。
@@ -1527,6 +1541,96 @@ export function createWorkbenchStore(options = {}) {
   function clearDefinitionFilter() {
     if (state.definitionFilter === null) return false
     state.definitionFilter = null
+    emit()
+    return true
+  }
+
+  /* ─────────────── 通用编组（显式选择集）与过滤 ─────────────── */
+
+  /** 按 id 找通用编组（`membership: 'explicit'`）；resolved / 不存在返回 undefined。 */
+  function explicitGroupById(id) {
+    const wanted = positiveId(id)
+    if (wanted === undefined) return undefined
+    const groups = Array.isArray(state.document?.groups) ? state.document.groups : []
+    const group = groups.find((candidate) => positiveId(candidate?.id) === wanted)
+    return group?.membership === 'explicit' ? group : undefined
+  }
+
+  /**
+   * 某个通用编组的成员 id（按文档顺序、去重）。
+   *
+   * 成员关系只有一份真相：`DocumentMember.groupIds`。组不存在 / 不是显式编组
+   * 时返回空数组（不抛异常：跨版本文档里可能是特化分组）。
+   */
+  function groupMembers(id) {
+    const wanted = positiveId(id)
+    if (wanted === undefined || explicitGroupById(wanted) === undefined) return []
+    const members = Array.isArray(state.document?.members) ? state.document.members : []
+    const ids = []
+    const seen = new Set()
+    for (const member of members) {
+      const belongs =
+        Array.isArray(member?.groupIds) && member.groupIds.some((groupId) => positiveId(groupId) === wanted)
+      if (!belongs) continue
+      const memberId = positiveId(member?.id)
+      if (memberId === undefined || seen.has(memberId)) continue
+      seen.add(memberId)
+      ids.push(memberId)
+    }
+    return ids
+  }
+
+  /** 编组被删除 / 换文档后清掉指向它的过滤态。 */
+  function reconcileGroupFilter() {
+    const filter = state.groupFilter
+    if (filter === null) return
+    if (explicitGroupById(filter.id) === undefined) state.groupFilter = null
+  }
+
+  /**
+   * 点模型树的编组行 → 选中该编组 + 选中全部成员 + 构件表过滤到成员。
+   *
+   * 与 `selectDefinition` 同一模式（0 成员不报错，空编组也要能选中看属性）：
+   *  - `selection.kind = 'group'` 让属性面板显示组信息（名称/成员数/类型分布）；
+   *  - `selectionSet.members` 让画布高亮全部成员——后续 H 隐藏 / 批量操作
+   *    读的是这份集合，而不是逐根点选；
+   *  - `groupFilter` 让底栏只显示这组成员（用户明确的视图约束）。
+   *
+   * 空编组不派发视口选择事件：那会把画布已有选中误清掉。
+   *
+   * @param {number} id
+   * @returns {{ ok: boolean, count: number }}
+   */
+  function selectGroup(id) {
+    const group = explicitGroupById(id)
+    if (group === undefined) {
+      api?.notify?.(t('workbench.tree.group-missing-notice'), 'info')
+      return { ok: false, count: 0 }
+    }
+    const wanted = positiveId(group.id)
+    if (wanted === undefined) return { ok: false, count: 0 }
+    const members = groupMembers(wanted)
+    state.selection = { kind: 'group', id: wanted }
+    state.selectionSet = { members, nodes: [] }
+    state.groupFilter = { id: wanted }
+    // 两个过滤回答不同问题：用户刚点了编组，底栏继续按上一个截面过滤会
+    // 让"组里 3 根、表里 1 行"看起来像丢构件。后设的过滤清掉前者。
+    state.definitionFilter = null
+    emit()
+    if (members.length > 0) {
+      requestViewportSelection({
+        kind: 'member',
+        id: members[members.length - 1],
+        members,
+      })
+    }
+    return { ok: true, count: members.length }
+  }
+
+  /** 清除"按编组过滤"；选择集合保留（画布仍高亮那 N 根）。 */
+  function clearGroupFilter() {
+    if (state.groupFilter === null) return false
+    state.groupFilter = null
     emit()
     return true
   }
@@ -1979,6 +2083,11 @@ export function createWorkbenchStore(options = {}) {
     /** 点截面/材料定义行：选中引用它的构件 + 设置构件表过滤（见 selectDefinition）。 */
     selectDefinition,
     clearDefinitionFilter,
+    /** 点编组行：选中编组 + 选中成员 + 构件表过滤（见 selectGroup）。 */
+    selectGroup,
+    clearGroupFilter,
+    /** 某个通用编组的成员 id（属性面板/模型树计数共用同一口径）。 */
+    groupMembers,
     /** 异步重取定义使用计数；返回是否拿到可用快照（测试与宿主可 await）。 */
     refreshDefinitionUsage: scheduleDefinitionUsage,
     setDefinitionsUsage,

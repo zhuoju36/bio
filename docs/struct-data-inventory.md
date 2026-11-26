@@ -40,7 +40,7 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 构件 | `id, kind, points[], corners?, surface?, sectionId?, materialId?` | `kind`：按几何维度 `frame` / `surface` / `solid`（ADR-0028） | ✅ 有 `points`；面的 `corners` 与 `surface.behavior` 已落；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
+| 构件 | `id, kind, points[], corners?, surface?, sectionId?, materialId?, groupIds?` | `kind`：按几何维度 `frame` / `surface` / `solid`（ADR-0028） | ✅ 有 `points`；面的 `corners` 与 `surface.behavior` 已落；截面/材料是**定义引用**（`sectionId`/`materialId`，ADR-0017 §六） |
 | 构件种类 | `frame, surface, solid` | 3 个几何维度；面再按 `surface.behavior` 分 `shell` / `plate` / `membrane` / `none` | ✅ `frame → frame3d`、`surface(shell) → shell4`、`surface(plate) → plate4`、`surface(membrane) → membrane4`、`surface(none)` 只导荷；🔶 `solid` 仍 fail-closed（P5）。P4.1 的纯板/纯膜**仅轴对齐面 + 线性静力/模态**；倾斜面 / 非线性 / 时程显式拒绝（P4.2） |
 | 构件级细分 | `segments?: number`（1–64 整数，**仅 frame**） | 沿杆长等分 N 段、每段一个常截面 `frame3d`；缺省 / 1 = 不细分（写出时规范化删除该键）。中间结点按 `nodeKey` 复用；释放 / 偏心只落首段 i、末段 j；自重 / 分布荷载 / 质量按段分配 | ✅ 字段 + 校验 + 派生（P2）；与 `taper` / 双向板虚面导荷切分**互斥 fail-closed**（本期不叠加），`inputHash` 随段数变化 |
 | 端部释放 | 文档 `DocumentMember.releases: { i?: ReleaseDof[], j?: ReleaseDof[] }`（每端 6 个：`ux/uy/uz/rx/ry/rz`，共 12；复用 IR 的 `ReleaseDof`）→ IR `AnalysisElement.releases` | 两端铰接 = 释放 `ry`+`rz`（**只受轴力**的通用表达；v4 的 brace/truss 迁移时自动补）；释放后该分量端力恒 0；i/j 与 `points[0]/points[last]` 同序 | ✅ 文档字段（v4 引入，v5 沿用：缺省 = 两端刚接，写出时只为有释放的构件写键）→ 派生原样映射（同端按 `ux/uy/uz/rx/ry/rz` 固定顺序；变截面 / 只导荷面分段时 i 端只落第一段、j 端只落最后一段）→ femrs 位掩码 `addFrame3D(..., release_i, release_j)`，线性静力/模态/瞬态支持。文档校验与 IR 校验共用 `releases.ts`：分量合法/去重、非 frame 构件 `member-release-type-unsupported`、两端同名平动/扭转 `member-release-mechanism`；非线性/阶段 `member-release-in-nonlinear` + 适配层 fail-closed。UI 属性面板（T4b）已落 |
@@ -50,7 +50,8 @@
 | 洞口 | `hostMember, position, size` | 板/墙开洞 | ❌ |
 | 连接关系 | 谁和谁相连 | 现在隐含在"端点坐标相同"里 | 🔶 由派生合并 |
 | 孤立结点 | `isolatedNodes?: Point3[]`（只存坐标） | **点画锚点，不是分析实体**：派生不写进 IR、不能直接加支座/荷载（`SupportTarget` 只允许 `member-end`）；连上构件后同坐标条目应在同一撤销步里删除。与构件端点/另一个孤立结点重合只报 warning；坏坐标报 `node-malformed` | ✅ 文档字段 + 仓库 CRUD（可撤销）+ 视口吸附/绘制；`nodeKey` 容差 1e-6 m |
-| 分组归属 | （不存）由 `GroupKindSpec.resolve()` 算 | 楼层/跨/节间/阵列 | ❌ |
+| 分组归属（特化） | （不存）由 `GroupKindSpec.resolve()` 算 | `Group.membership` 缺省 = `resolved`；楼层/跨/节间/阵列等轴由声明该 `kind` 的特化解释（ADR-0033） | ✅ 契约与校验保留；通用层不解释成员 |
+| 通用编组（显式成员） | `Group.membership:'explicit'` + `DocumentMember.groupIds: number[]` | **单一真相源**：成员挂构件，组里不存 `memberIds`；写入去重升序、空集合省略；删组在同一命令里清引用，删构件天然清理（ADR-0035） | ✅ 契约/校验/存储命令/`POST /api/struct/groups`/模型树「编组」组 + 构件表过滤 + 属性面板 + 功能区 5 命令；后续 P7.2 分步施工按组 |
 
 ### ② 材料与截面
 

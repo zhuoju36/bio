@@ -536,6 +536,19 @@ function memberUsesDefinition(member, filter) {
   return finiteNumber(member?.[key]) === filter.id
 }
 
+/** 当前"按编组过滤"的规范化结果；没有 / 畸形时返回 `null`（不过滤）。 */
+export function groupFilterOf(view) {
+  const filter = view?.groupFilter
+  if (filter === null || typeof filter !== 'object') return null
+  const id = finiteNumber(filter.id)
+  return id === undefined ? null : { id }
+}
+
+/** 一根构件是否属于过滤中的通用编组（成员关系只读构件侧 `groupIds`）。 */
+function memberInGroup(member, filter) {
+  return Array.isArray(member?.groupIds) && member.groupIds.some((id) => finiteNumber(id) === filter.id)
+}
+
 /**
  * 校验问题按构件 id 预聚合：逐行扫描 10 万条问题会拖慢滚动。
  * `undefined` = 数据源没提供清单（与"空清单"是两件事）。
@@ -651,10 +664,19 @@ export function buildMemberTable(view, range) {
   // 「点截面/材料行」的过滤：与阶段过滤**取交集**（两个都是用户显式设的视图
   // 约束，谁都不是另一个的默认值）。没有过滤时原样返回，不复制数组。
   const definitionFilter = definitionFilterOf(view)
+  const groupFilter = groupFilterOf(view)
+  // 三种视图约束取交集（阶段 / 定义 / 编组）。与定义过滤同一取舍：后设的
+  // 过滤会清掉前者（见 store.selectDefinition / selectGroup），所以正常操作下
+  // 不会出现两条过滤条同时存在；这里仍按交集处理，避免畸形状态显示错行。
+  // 没有过滤时**不复制**构件数组（10 万构件时每次重画都复制一遍是纯浪费）。
   const members =
-    definitionFilter === null
+    definitionFilter === null && groupFilter === null
       ? stageMembers
-      : stageMembers.filter((member) => memberUsesDefinition(member, definitionFilter))
+      : stageMembers.filter(
+          (member) =>
+            (definitionFilter === null || memberUsesDefinition(member, definitionFilter)) &&
+            (groupFilter === null || memberInGroup(member, groupFilter)),
+        )
   const rowCount = members.length
 
   const selection = view?.selection
@@ -755,7 +777,12 @@ export function buildMemberTable(view, range) {
     },
     empty:
       rowCount === 0
-        ? definitionFilter !== null
+        ? groupFilter !== null
+          ? {
+              title: t('workbench.tables.empty-group-title'),
+              hint: t('workbench.tables.empty-group-hint'),
+            }
+          : definitionFilter !== null
           ? {
               title: t('workbench.tables.empty-definition-title'),
               hint: t('workbench.tables.empty-definition-hint'),
@@ -770,8 +797,9 @@ export function buildMemberTable(view, range) {
                 hint: t('workbench.tables.empty-members-hint'),
               }
         : undefined,
-    // 供底栏过滤条读：与阶段过滤不同，定义过滤需要一句话说明"正在过滤什么"。
+    // 供底栏过滤条读：与阶段过滤不同，定义 / 编组过滤需要一句话说明"正在过滤什么"。
     definitionFilter,
+    groupFilter,
   })
 }
 
@@ -1819,7 +1847,44 @@ function renderDefinitionFilterBar(view, table, filter) {
   )
 }
 
-/** 在元素子树里按标签名找第一个后代（DOM 替身没有 querySelector）。 */
+/**
+ * 构件表顶部的「过滤中：编组「X」（N 根） · 清除」条。
+ *
+ * 与定义过滤条同一语义（只撤过滤、不动选择），但**不写内联样式**：
+ * 非原语路径只给类名（真实浏览器走 `buildGroupFilterBar` 的原语版本）；
+ * 旧宿主少了这条装饰不影响"看到在过滤什么 + 能清除"。
+ */
+function renderGroupFilterBar(view, table, filter) {
+  const document = view?.document
+  const groups = Array.isArray(document?.groups) ? document.groups : []
+  const group = groups.find((candidate) => finiteNumber(candidate?.id) === filter.id)
+  const label =
+    typeof group?.name === 'string' && group.name !== '' ? group.name : `#${filter.id}`
+  return h(
+    'div',
+    {
+      class: 'bio-table-group-filter',
+      dataset: { groupFilter: String(filter.id) },
+    },
+    h(
+      'span',
+      { class: 'bio-table-group-filter-label' },
+      t('workbench.tables.group-filter', { label, count: table.rowCount }),
+    ),
+    h('span', { class: 'bio-table-group-filter-separator' }, ' · '),
+    h(
+      'span',
+      {
+        class: 'bio-table-group-filter-clear',
+        dataset: { action: 'clear-group-filter' },
+        onClick: () => view?.onClearGroupFilter?.(),
+      },
+      t('workbench.tables.definition-filter-clear'),
+    ),
+  )
+}
+
+/** 在元素子树里按标签名找第一个后代（DOM 替身没有 querySelector）。 *//** 在元素子树里按标签名找第一个后代（DOM 替身没有 querySelector）。 */
 function findFirstByTag(element, tagName) {
   if (element === null || element === undefined || element.nodeType !== 1) return undefined
   const wanted = String(tagName).toUpperCase()
@@ -2332,7 +2397,43 @@ function buildDefinitionFilterBar(ui, doc, view, table, filter) {
   }
 }
 
-/** 空态：Card（标题 + 原因/下一步），替换原来的两行灰字。 */
+/** 「按编组过滤」条：StatusChip（编组名 + 根数）+ 清除按钮。 */
+function buildGroupFilterBar(ui, doc, view, table, filter) {
+  const document = view?.document
+  const groups = Array.isArray(document?.groups) ? document.groups : []
+  const group = groups.find((candidate) => finiteNumber(candidate?.id) === filter.id)
+  const label =
+    typeof group?.name === 'string' && group.name !== '' ? group.name : `#${filter.id}`
+  const text = t('workbench.tables.group-filter', { label, count: table.rowCount })
+  const chip = ui.StatusChip({ text, tone: 'info', title: label }, { doc })
+  const spacer = ui.Spacer({}, { doc })
+  const clear = ui.Button(
+    {
+      label: t('workbench.tables.definition-filter-clear'),
+      variant: 'ghost',
+      size: 'sm',
+      onClick: () => view?.onClearGroupFilter?.(),
+    },
+    { doc },
+  )
+  clear.element.dataset.action = 'clear-group-filter'
+  const bar = ui.Toolbar(
+    { ariaLabel: text, className: 'bio-tables-filter', children: [chip.element, spacer.element, clear.element] },
+    { doc },
+  )
+  bar.element.dataset.groupFilter = String(filter.id)
+  return {
+    element: bar.element,
+    destroy() {
+      chip.destroy()
+      spacer.destroy()
+      clear.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 空态：Card（标题 + 原因/下一步），替换原来的两行灰字。 *//** 空态：Card（标题 + 原因/下一步），替换原来的两行灰字。 */
 function buildEmptyCard(ui, doc, empty) {
   const card = ui.Card(
     {
@@ -2377,6 +2478,11 @@ function renderTablesWithPrimitives(view, ui, frame) {
     activeTab === 'members' && table.definitionFilter !== null && table.definitionFilter !== undefined
       ? primitiveSlot(frame, (doc) =>
           buildDefinitionFilterBar(ui, doc, view, table, table.definitionFilter),
+        )
+      : null,
+    activeTab === 'members' && table.groupFilter !== null && table.groupFilter !== undefined
+      ? primitiveSlot(frame, (doc) =>
+          buildGroupFilterBar(ui, doc, view, table, table.groupFilter),
         )
       : null,
     table.note === undefined || table.note === ''
@@ -2424,6 +2530,9 @@ export function renderTables(view) {
     activeTab === 'results' ? renderComponentPicker(view, activeComponent) : null,
     activeTab === 'members' && table.definitionFilter !== null && table.definitionFilter !== undefined
       ? renderDefinitionFilterBar(view, table, table.definitionFilter)
+      : null,
+    activeTab === 'members' && table.groupFilter !== null && table.groupFilter !== undefined
+      ? renderGroupFilterBar(view, table, table.groupFilter)
       : null,
     table.note === undefined || table.note === '' ? null : h('p', { style: NOTE_STYLE }, table.note),
     h(

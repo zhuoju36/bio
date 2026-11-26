@@ -74,6 +74,7 @@ test('模型树：材料/截面组放最前（材料先于截面），计数徽�
     [
       'materials',
       'sections',
+      'groups',
       'time-functions',
       'mass-sources',
       'nodes',
