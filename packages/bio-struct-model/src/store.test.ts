@@ -2369,13 +2369,19 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
     /eps0 是 0/,
   )
   const surfaceDoc = baseDocument()
-  surfaceDoc.sections.push({
+  const mutableSections = surfaceDoc.sections as unknown as Array<
+    (typeof surfaceDoc.sections)[number]
+  >
+  const mutableMembers = surfaceDoc.members as unknown as Array<
+    (typeof surfaceDoc.members)[number]
+  >
+  mutableSections.push({
     id: 6,
     name: '板 150',
     shape: 'rect',
     params: { b: 1, h: 0.15, thickness: 0.15 },
   })
-  surfaceDoc.members.push({
+  mutableMembers.push({
     id: 4,
     kind: 'surface',
     name: 'S1',

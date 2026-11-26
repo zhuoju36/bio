@@ -4662,22 +4662,27 @@ function strainDocument(
 ): ProjectDocument {
   const base = fullDocumentWithPatternKind('temperature')
   const analysis = options.analysis ?? 'linear-static'
+  const loadsForCase = [{ pattern: firstPattern(base).name, factor: options.factor ?? 1 }]
+  const loadCase =
+    analysis === 'linear-static'
+      ? ({
+          name: '应变工况',
+          type: 'linear-static',
+          loads: loadsForCase,
+          spec: { type: 'linear-static' },
+        } as const)
+      : ({
+          name: '应变工况',
+          type: 'nonlinear-static',
+          loads: loadsForCase,
+          spec: nonlinearSpec('standard') as never,
+        } as const)
   return {
     ...base,
     patterns: [
       { ...firstPattern(base), loads: loads as never },
     ],
-    loadCases: [
-      {
-        name: '应变工况',
-        type: analysis,
-        loads: [{ pattern: firstPattern(base).name, factor: options.factor ?? 1 }],
-        spec:
-          analysis === 'linear-static'
-            ? { type: 'linear-static' }
-            : (nonlinearSpec('standard') as never),
-      },
-    ],
+    loadCases: [loadCase as never],
     loadCombinations: [{ name: '基本组合', kind: 'linear-add', factors: { 应变工况: 1 } }],
   }
 }

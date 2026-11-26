@@ -98,35 +98,36 @@ test('哈希：对象字面量的键顺序不影响结果', () => {
 
 test('哈希：initialStrainLoads（ε0）参与哈希，且与 temperatureLoads 互不覆盖', () => {
   const base = baseModel()
+  const cases = base.cases ?? []
   const withStrain: AnalysisModel = {
     ...base,
     cases: [
       {
-        ...base.cases[0]!,
+        ...cases[0]!,
         initialStrainLoads: [{ element: 1, eps0: -5e-4 }],
       },
-      ...base.cases.slice(1),
+      ...cases.slice(1),
     ],
   }
   const changedEps0: AnalysisModel = {
     ...base,
     cases: [
       {
-        ...base.cases[0]!,
+        ...cases[0]!,
         initialStrainLoads: [{ element: 1, eps0: -6e-4 }],
       },
-      ...base.cases.slice(1),
+      ...cases.slice(1),
     ],
   }
   const withBoth: AnalysisModel = {
     ...base,
     cases: [
       {
-        ...base.cases[0]!,
+        ...cases[0]!,
         temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
         initialStrainLoads: [{ element: 1, eps0: -5e-4 }],
       },
-      ...base.cases.slice(1),
+      ...cases.slice(1),
     ],
   }
 
