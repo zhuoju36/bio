@@ -12,6 +12,7 @@ import type {
 // 编排服务面的类型住在 workbench（`ctx.structAnalysis` 就是它）；`import type` 运行时被擦除，
 // 所以这里只表达"我要的是编排服务"，不引入对工作台实现的运行时依赖。
 import type {
+  AnalysisRun,
   SolveLogEntry,
   SolveLogSink,
   StructAnalysisService,
@@ -247,8 +248,15 @@ function logSafely(sink: SolveLogSink | undefined, entry: SolveLogEntry): void {
 }
 
 
-/** 求解前的输入：文档 + 供界面显示的 IR。 */
-interface ResolvedInput {
+/**
+ * 求解前的输入：文档 + 供界面显示的 IR + 本次请求的说明。
+ *
+ * P9 起"解析输入"与"执行求解"分开：服务端在主线程解析（文档 + IR 是界面要的
+ * 小数据），把文档交给 worker 去 `open()`+`run()`；worker 回传 `AnalysisRun`
+ * 后，主线程用 {@link solveResponseOf} 拼响应。两边**共用**本类型与同一个
+ * 响应构造器，所以 worker 与主线程不会各自拼一份形状不同的响应。
+ */
+export interface PreparedSolveRequest {
   readonly workspaceId: string
   readonly document: ProjectDocument
   readonly analysis: AnalysisModel
@@ -262,6 +270,15 @@ interface ResolvedInput {
    */
   readonly fromWorkspace: boolean
   readonly migratedFrom?: 4
+  /** 本次只解这一条工况；缺省 = 全部（worker 启动时需要它）。 */
+  readonly caseName?: string
+  /**
+   * 响应里的 `notes`（目前只有"忽略 mode=editable"一条）。
+   *
+   * 在解析阶段定下来：worker 与主线程两条路径不再各判一次请求字段，
+   * 否则同一个请求在两条路径上可能给出不同的说明。
+   */
+  readonly notes: readonly string[]
 }
 
 /**
@@ -326,7 +343,7 @@ function resolveInput(
   request: SolveRequest,
   session: DocumentSession | undefined,
   workspaceRoot: string | WorkspaceProjectResolver | undefined,
-): ResolvedInput {
+): Omit<PreparedSolveRequest, 'notes'> {
   if (request.document !== undefined) {
     const loaded = loadProjectDocument(request.document)
     // 严格打开 + 派生一次：这份 IR 只用于响应里的结点表与自由度，
@@ -363,26 +380,29 @@ function resolveInput(
 }
 
 /**
- * 装配/加载文档 → 打开 → 求解。
+ * 解析一次求解请求：文档、显示用 IR、响应说明与**请求级日志**。
  *
- * 不吞任何失败：未知工作区、文档不自洽、版本不受支持、选不出求解器、
- * 求解器报错都会抛出可操作错误，由 HTTP 层转成响应里的 `error`。
+ * 只读工作台，不打开文档、不求解——所以可以放心在主线程先跑一次，再把
+ * {@link PreparedSolveRequest.document} 交给 worker。
+ *
+ * 不吞任何失败：未知工作区、文档不自洽、版本不受支持都会抛出可操作错误，
+ * 由 HTTP 层转成响应里的 `error`。
  */
-export async function solveRequest(
+export function prepareSolveRequest(
   service: StructAnalysisService,
   request: SolveRequest = {},
   context: SolveContext = {},
-): Promise<SolveResponse> {
-  const input = resolveInput(service, request, context.session, context.workspaceRoot)
+): PreparedSolveRequest {
+  const resolved = resolveInput(service, request, context.session, context.workspaceRoot)
 
   logSafely(context.onLog, {
     at: new Date().toISOString(),
     level: 'info',
     scope: 'request',
     message:
-      `收到求解请求：工作区「${input.workspaceId}」、文档「${input.document.name}」、` +
+      `收到求解请求：工作区「${resolved.workspaceId}」、文档「${resolved.document.name}」、` +
       (request.caseName === undefined
-        ? `全部 ${input.document.loadCases.length} 个工况。`
+        ? `全部 ${resolved.document.loadCases.length} 个工况。`
         : `仅工况「${request.caseName}」。`),
   })
 
@@ -397,17 +417,47 @@ export async function solveRequest(
     )
   }
 
+  return {
+    ...resolved,
+    notes,
+    ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
+  }
+}
+
+/**
+ * 在主线程的工作台上**登记**这次请求要算的文档。
+ *
+ * 为什么 worker 求解时主线程仍要 `open()`：
+ *
+ *  - `/api/state`、结果面板、导出都读工作台的当前文档与结果缓存，它们必须与
+ *    "刚才算的那份文档"一致（尤其是 `POST /api/solve {document}` 这种显式提交）；
+ *  - 工作区入口要回写会话归属，下一次 `/api/state` 才会认这份文档是当前工作区的。
+ *
+ * 这一步不求解，只做严格打开与检查，耗时可忽略。
+ */
+export function openSolveDocument(
+  service: StructAnalysisService,
+  input: PreparedSolveRequest,
+  session: DocumentSession | undefined,
+): void {
   // 打开的是**文档**：工作台自己派生 IR、算 inputHash、选求解器。
   // 调用方手里的 `input.analysis` 只用于界面显示（结点表 / 自由度），不参与求解。
   service.open(input.document)
   // 工作区入口打开的文档要回写会话归属：下一次 `/api/state` 才能把工作台里
   // 这份文档认成"当前工作区的那一份"（否则会退回夹具，画布与结果又分叉）。
-  if (input.fromWorkspace) context.session?.noteOpened(input.document, input.workspaceId)
-  const run = await service.run({
-    ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
-    ...(context.onLog === undefined ? {} : { onLog: context.onLog }),
-  })
+  if (input.fromWorkspace) session?.noteOpened(input.document, input.workspaceId)
+}
 
+/**
+ * 一次成功的 `AnalysisRun` → HTTP 响应体。
+ *
+ * 与求解在哪个线程里跑无关：主线程直接 `run()` 与 worker 回传的 run 走**同一个**
+ * 构造器，字段形状、可选键的取舍、模态/屈曲/时程的序列化只有一份实现。
+ */
+export function solveResponseOf(
+  input: PreparedSolveRequest,
+  run: AnalysisRun,
+): SolveResponse {
   // 模态 / 屈曲是整体特征值分析，`cases` 为空是正常状态；结果放在这两个键里。
   // 缺省时条件展开让键整个消失（旧产物兼容），绝不补空对象。
   // 屈曲的参考工况：本次求解登记的 `caseName` 优先；否则取文档里
@@ -457,8 +507,32 @@ export async function solveRequest(
     ...(buckling === undefined ? {} : { buckling }),
     ...(timeHistories === undefined ? {} : { timeHistories }),
     provenance: run.result.provenance,
-    notes,
+    notes: input.notes,
   }
+}
+
+/**
+ * 装配/加载文档 → 打开 → 求解（**主线程路径**）。
+ *
+ * P9 之后 `/api/solve` 走 worker（`solve-worker-runner.ts`）；本函数仍是主线程
+ * 求解的唯一实现，服务于基准端点与"不启线程也能测编排"的用例。两条路径共用
+ * {@link prepareSolveRequest} / {@link openSolveDocument} / {@link solveResponseOf}。
+ *
+ * 不吞任何失败：未知工作区、文档不自洽、版本不受支持、选不出求解器、
+ * 求解器报错都会抛出可操作错误，由 HTTP 层转成响应里的 `error`。
+ */
+export async function solveRequest(
+  service: StructAnalysisService,
+  request: SolveRequest = {},
+  context: SolveContext = {},
+): Promise<SolveResponse> {
+  const input = prepareSolveRequest(service, request, context)
+  openSolveDocument(service, input, context.session)
+  const run = await service.run({
+    ...(request.caseName === undefined ? {} : { caseName: request.caseName }),
+    ...(context.onLog === undefined ? {} : { onLog: context.onLog }),
+  })
+  return solveResponseOf(input, run)
 }
 
 /**
