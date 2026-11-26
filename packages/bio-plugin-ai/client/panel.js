@@ -635,7 +635,7 @@ export function createAssistantPanel(options = {}) {
         const warning =
           summary.warning ??
           (proposal.irreversible === true
-            ? '该操作不可撤销（导出 / 删除类）：应用后还会再确认一次。'
+            ? '该操作不可撤销（保存 / 打开 / 导出 / 删除类）：应用后还会再确认一次。'
             : null)
         if (warning === null) {
           setHidden(proposalWarn, true)

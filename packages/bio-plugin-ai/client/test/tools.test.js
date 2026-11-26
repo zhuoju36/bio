@@ -249,6 +249,53 @@ test('调用：服务端 4xx（未知工具/越权）变成可读错误，不抛
   }
 })
 
+test('调用：403 tool-confirmation-required 映射成 requiresConfirmation（不可逆操作的二次确认信号）', async () => {
+  const tools = createMergedTools({
+    registry: fakeRegistry([CLIENT_TOOL]),
+    fetch: async (url) => {
+      if (url === '/api/tools') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, tools: [SERVER_TOOL] }) }
+      }
+      return {
+        ok: false,
+        status: 403,
+        json: async () => ({
+          error: {
+            code: 'tool-confirmation-required',
+            message: '工具 struct.save 会写盘，需要用户确认',
+          },
+        }),
+      }
+    },
+  })
+  await flush()
+
+  const outcome = await tools.call('struct.get_document', {})
+  assert.equal(outcome.ok, false)
+  if (!outcome.ok) {
+    // agent.js 只在 requiresConfirmation 时走 onConfirm；少了它，写盘类工具
+    // 会把 403 当成失败直接回给模型，用户永远没有"确认执行"的入口。
+    assert.equal(outcome.requiresConfirmation, true)
+    assert.equal(outcome.impact, 'irreversible')
+    assert.match(outcome.error, /tool-confirmation-required/)
+    assert.match(outcome.error, /需要用户确认/)
+  }
+})
+
+test('调用：确认后的重试把 confirmed:true 放在请求体顶层（不是 arguments）', async () => {
+  const httpCalls = []
+  const tools = createMergedTools({
+    registry: fakeRegistry([CLIENT_TOOL]),
+    fetch: fakeFetch({ calls: httpCalls }),
+  })
+  await flush()
+
+  await tools.call('struct.get_document', { limit: 1 }, { confirmed: true })
+  assert.deepEqual(httpCalls, [
+    { name: 'struct.get_document', arguments: { limit: 1 }, confirmed: true },
+  ])
+})
+
 test('调用：未知名字 → 可操作错误（带上可用工具清单）', async () => {
   const tools = createMergedTools({
     registry: fakeRegistry([CLIENT_TOOL]),
