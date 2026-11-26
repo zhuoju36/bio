@@ -207,12 +207,6 @@ interface SectionSpec {
   readonly panels: PanelDescriptor[]
 }
 
-/**
- * 创建 UI 外壳。
- *
- * 布局与持久化的契约见 `types.ts`（`SlotId` / `PanelDescriptor` /
- * `RegionContribution`）——并行开发的其他插件按那份契约写即可。
- */
 /** 设置分区可用的原语与 schema 渲染器；按文档构造一次，所有分区共用。 */
 const SETTINGS_CONTEXT: SettingsSectionContext = {
   ui: {
@@ -233,6 +227,12 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
   },
 }
 
+/**
+ * 创建 UI 外壳。
+ *
+ * 布局与持久化的契约见 `types.ts`（`SlotId` / `PanelDescriptor` /
+ * `RegionContribution`）——并行开发的其他插件按那份契约写即可。
+ */
 export function createShell(options: ShellOptions): Shell {
   const root = options.root
   // 测试里 root 来自 DOM 替身；用 ownerDocument 而不是全局 document，

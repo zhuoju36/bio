@@ -19,8 +19,9 @@
  *
  * 设置分区的 `title` / `description` 是注册时给的字符串，但它们是**界面
  * 文案**：切到英文后，设置抽屉里的这一项也应变成英文。用 getter 每次读取
- * 时经 `t()` 求值，外壳重画设置导航时自然拿到新语言；不用为了这一个分区
- * 改 `SettingsSection` 的公共契约（那会让所有插件都多一种写法）。
+ * 时经 `t()` 求值，外壳重画设置导航时自然拿到新语言。P1b 起设置分区还会
+ * 收到 `{ ui }` 上下文（原语与 schema 渲染器），语言分区也直接用
+ * `Field + Select`，不再自拼 label/select。
  */
 
 import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@zhuoju36/bio-i18n'

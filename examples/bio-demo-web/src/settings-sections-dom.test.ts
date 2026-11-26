@@ -1,0 +1,153 @@
+/**
+ * 设置页「AI 助手」分区的关键 DOM 行为（Node 单测）。
+ *
+ * 真机截图/交互由 `docs/ui-mockups/real/p98-acceptance.mjs` 覆盖；这里钉住
+ * 状态机：未配置 chip / 测试连接禁用 → 填 Key 保存后变已配置 → 点击测试
+ * 连接真的打 `/api/ai/verify` 并把服务端结论画进 chip。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import '@zhuoju36/bio-plugin-ai/client/messages.js'
+
+import { createPluginSettingsSections } from '../public/settings-sections.js'
+import { createSettingsTestUi, TestElement } from './settings-test-ui.js'
+
+const json = (body: unknown, status = 200): Response =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+
+function all(node: TestElement): TestElement[] {
+  const result: TestElement[] = []
+  const visit = (current: TestElement): void => {
+    result.push(current)
+    for (const child of current.children) visit(child as TestElement)
+  }
+  visit(node)
+  return result
+}
+
+const byClass = (node: TestElement, className: string): TestElement[] =>
+  all(node).filter((element) => element.classList.contains(className))
+
+/** 替身的 dataset 是 {}，这里统一收窄成可读字典。 */
+const data = (element: TestElement, key: string): string | undefined =>
+  (element.dataset as Record<string, string | undefined>)[key]
+
+const waitFor = async (run: () => boolean, label: string): Promise<void> => {
+  const started = Date.now()
+  while (Date.now() - started < 5000) {
+    if (run()) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error(`等待超时：${label}`)
+}
+
+test('AI 分区：未配置 chip/禁用测试连接 → 填 Key 保存 → 测试连接显示服务端结论', async () => {
+  const { doc, ui } = createSettingsTestUi()
+  // 分区模块在浏览器里走全局 document/window；Node 单测装上最小替身。
+  const globals = globalThis as unknown as {
+    document: unknown
+    window: { dispatchEvent: () => void }
+  }
+  const originalDocument = globals.document
+  const originalWindow = globals.window
+  globals.document = doc
+  globals.window = { dispatchEvent: () => {} }
+  const originalFetch = globalThis.fetch
+  let configured = false
+  let verifyCalls = 0
+  const entry = {
+    ns: 'bio-plugin-ai',
+    label: 'AI 助手',
+    description: '用对话驱动图纸编辑。',
+    revision: 0,
+    value: { provider: 'deepseek', baseUrl: '', model: '', apiKey: '' },
+    user: {},
+    secrets: { apiKey: false },
+    schema: {
+      label: 'AI 助手',
+      fields: [
+        { key: 'provider', field: { kind: 'select', label: '服务商', default: 'deepseek', values: ['deepseek', 'kimi'] } },
+        { key: 'baseUrl', field: { kind: 'string', label: '接口地址', default: '' } },
+        { key: 'model', field: { kind: 'string', label: '模型', default: '' } },
+        { key: 'apiKey', field: { kind: 'string', label: 'API Key', default: '', secret: true } },
+      ],
+    },
+  }
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/api/settings') return json({ ok: true, entries: [entry] })
+    if (url === '/api/ai/status') {
+      return json(
+        configured
+          ? { configured: true, provider: 'deepseek', providerLabel: 'DeepSeek', model: 'fake-model' }
+          : { configured: false, provider: 'deepseek', providerLabel: 'DeepSeek', model: '' },
+      )
+    }
+    if (url === '/api/settings/update') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        patch?: { apiKey?: unknown }
+      }
+      if (body.patch?.apiKey !== undefined) configured = String(body.patch.apiKey) !== ''
+      entry.secrets = { apiKey: configured }
+      return json({ ok: true, entries: [entry] })
+    }
+    if (url === '/api/ai/verify') {
+      verifyCalls += 1
+      return json({ ok: true, latencyMs: 5, model: 'fake-model' })
+    }
+    throw new Error(`未预期的请求：${url}`)
+  }) as typeof fetch
+
+  try {
+    const sections = await createPluginSettingsSections().load()
+    const aiSection = sections.find((section) => section.id === 'plugin.bio-plugin-ai')
+    assert.ok(aiSection, '应有 AI 助手分区')
+    const container = doc.createElement('div')
+    const unmount = aiSection.render(container as never, { ui } as never)
+    const status = all(container).find((element) => data(element, 'role') === 'ai-settings-status')
+    assert.ok(status, '应有服务端状态 chip')
+    await waitFor(() => status.textContent.includes('未检测到'), '首屏服务端状态')
+    assert.equal(byClass(container, 'bio-ui-chip').length >= 3, true, '状态/结论/密钥 chip 都在')
+    const testButton = all(container).find(
+      (element) => data(element, 'role') === 'ai-test-connection',
+    )
+    assert.ok(testButton, '应有测试连接按钮')
+    assert.equal(testButton.disabled, true, '未配置时测试连接禁用')
+    assert.equal(verifyCalls, 0)
+
+    // 填 Key：schema 表单的 change 回调 → /api/settings/update → 状态 chip 已配置
+    const keyInput = all(container).find(
+      (element) => data(element, 'key') === 'apiKey' && element.tagName === 'INPUT',
+    )
+    assert.ok(keyInput, '应有 API Key 输入框')
+    keyInput.value = 'sk-test-only'
+    keyInput.dispatch('change')
+    await waitFor(() => configured === true, '保存 Key')
+    await waitFor(() => status.textContent.includes('服务端已读到'), '状态 chip 已配置')
+    assert.equal(
+      all(container).some((element) => element.textContent === '已配置'),
+      true,
+      'API Key 字段显示已配置 chip',
+    )
+    assert.equal(testButton.disabled, false, '已配置后测试连接可点')
+
+    testButton.dispatch('click')
+    await waitFor(() => verifyCalls === 1, '调用 /api/ai/verify')
+    const detail = all(container).find((element) => data(element, 'role') === 'ai-test-detail')
+    assert.ok(detail, '应有测试结论 chip')
+    await waitFor(() => detail.textContent.includes('连接成功'), '显示连接成功')
+    assert.match(detail.textContent, /fake-model/u)
+    assert.equal(detail.hidden, false, '有结论时 chip 可见')
+
+    unmount()
+    assert.equal(container.children.length, 0, '卸载后 DOM 清空')
+  } finally {
+    globalThis.fetch = originalFetch
+    globals.document = originalDocument
+    globals.window = originalWindow
+  }
+})

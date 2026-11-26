@@ -1,0 +1,65 @@
+假模型监听 http://127.0.0.1:5148
+演示服务就绪 http://127.0.0.1:5150/
+PASS 设置面板 1440 下 1080 宽、744–760 高（P95 尺寸不回退）：{"x":180,"y":70,"width":1080,"height":760}
+PASS header 58px
+PASS footer 56px
+PASS 导航 216px
+PASS 导航包含显示/语言/模型/AI/根目录：bio.display,bio.locale,bio.model,plugin.bio-plugin-ai,plugin.bio-plugin-struct-solver-femrs,plugin.bio-plugin-struct,bio.workspace-roots
+PASS 分组顺序：界面在插件前
+PASS 显示页 9 行（8 个开关/下拉 + 结果视图）：9
+PASS 行高 38–48px（P95 38 基线）：46,46,46,46,46,46,46,46,46
+PASS 下拉高 32px（token --bio-control-lg）：32,32,32
+PASS 6 个视图开关使用 Checkbox 原语：6
+PASS 点击行内 Checkbox 立即切换
+PASS 显示模式下拉选择 solid
+截图 p98-settings-display.png
+PASS 界面语言下拉存在且为 zh-CN
+PASS 语言字段用 Field label 置顶：界面语言
+截图 p98-settings-locale.png
+PASS 模型与单位使用一张 Card
+PASS 四行平台约定
+截图 p98-settings-model.png
+PASS AI 连接卡四个 schema 字段
+PASS 服务商 / 模型并排（同一行、左右两列）：{"x":493,"y":262.78125,"width":323,"height":106.296875} {"x":840,"y":262.78125,"width":323,"height":106.296875}
+PASS 接口地址整行：{"x":493,"y":385.078125,"width":670,"height":89.796875}
+PASS API Key 整行：{"x":493,"y":490.875,"width":670,"height":95}
+PASS 字段顺序：服务商 → 接口地址 → 模型 → Key（视觉回填）
+PASS 未配置 chip 可见
+PASS 未配置 chip 用 muted 色调
+PASS 密码框占位说明未配置
+PASS API Key 默认掩码
+PASS 未配置时「测试连接」禁用
+PASS 服务端状态 chip 说明未检测到 Key
+截图 p98-settings-ai.png
+PASS 「显示」切换只改 input.type
+PASS 显示后仍不回填旧明文
+PASS 填 Key 后 chip 变已配置
+PASS 已配置后「测试连接」可点
+PASS 测试结论带模型名：连接成功 · 101 ms · 模型 fake-model 可用
+PASS 真的请求了假模型 /models：/models
+截图 p98-settings-ai-configured.png
+PASS femrs 三个字段
+PASS femrs 连接卡 + 操作卡
+截图 p98-settings-femrs.png
+PASS 结构提取七个字段
+PASS 布尔字段使用 Checkbox 原语
+截图 p98-settings-struct.png
+PASS 初始一个默认根
+PASS 默认根显示默认徽标 / 路径 / 可写 chip：项目 | 默认 | 存在 | 可写 | 0 个项目 | 改名 | 移除 | /tmp/p98-acceptance-default
+PASS 状态拆成 3 枚 StatusChip
+PASS 添加后两个根
+PASS 改名成功并重绘
+截图 p98-settings-roots.png
+PASS 两步移除文案写明不删文件：只取消显示，不删除任何文件。确定移除根「第二根改名」（/tmp/p98-acceptance-added）？
+PASS 移除只取消显示：目录仍在磁盘上
+PASS 移除后只剩默认根
+PASS Esc 关闭设置抽屉
+PASS 打开后焦点在关闭按钮：bio-settings-close
+PASS Tab 进入导航项：bio-settings-nav-item
+PASS 1024 宽无横向溢出：{"panel":0,"body":0,"nav":188}
+PASS 1024 宽导航收窄到 188：188
+截图 p98-settings-1024.png
+PASS 控制台 0 error
+PASS 页面无 4xx/5xx
+
+结果：52 / 52 通过
