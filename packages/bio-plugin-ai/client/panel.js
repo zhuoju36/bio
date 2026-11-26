@@ -19,7 +19,7 @@
  */
 
 import { NO_TOOLS_TEXT, createAgent } from './agent.js'
-import { buildToolCatalog, readContext, resolveContextSource } from './context.js'
+import { buildToolCatalog, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { subscribeLocale, t } from './i18n.js'
 import { IMPACT_LABELS, summarizeProposal } from './proposal.js'
 import { ASSISTANT_STYLES } from './styles.js'
@@ -393,7 +393,22 @@ export function createAssistantPanel(options = {}) {
           context.analysisBlocked === true ? '有' : context.analysisBlocked === false ? '无' : '—',
         )
 
-        contextPane.append(el('h5', '', '可调用工具（同一套界面 API）'))
+        // 工具来源与数量：客户端（浏览器注册表）与服务端（/api/tools）分开数，
+        // 不合成一个"共 N 个"——两类工具的权限/执行位置不同，合起来会误导。
+        const toolsNow = safeRead(getTools, null)
+        const toolStatus = readToolStatus(toolsNow)
+        const toolHead =
+          toolStatus === null
+            ? t('ai.tools.head-plain')
+            : t('ai.tools.head', { client: toolStatus.client, server: toolStatus.server })
+        contextPane.append(el('h5', '', toolHead))
+        if (toolStatus !== null && toolStatus.loading) {
+          contextPane.append(el('p', 'bio-ai-ctx-hint', t('ai.tools.loading')))
+        }
+        for (const issue of toolStatus?.issues ?? []) {
+          // 降级必须显式：结构工具为什么不在列表里，用户要能在这里看到原因
+          contextPane.append(el('p', 'bio-ai-ctx-warn', issue.message))
+        }
         if (catalog.length === 0) {
           contextPane.append(
             el('p', 'bio-ai-ctx-warn', '当前 profile 没有可调用的工具：CAD 未装配 / struct 工具尚未接入。AI 不会假装能算。'),
@@ -406,7 +421,9 @@ export function createAssistantPanel(options = {}) {
               `bio-ai-tool-chip${tool.impact === 'read' ? ' is-read' : tool.impact === 'irreversible' ? ' is-warn' : ''}`,
               tool.name,
             )
-            chip.title = `${IMPACT_LABELS[tool.impact] ?? '影响面未知'}${tool.description === '' ? '' : ` · ${tool.description}`}`
+            const source =
+              tool.source === 'server' ? t('ai.tools.source-server') : t('ai.tools.source-client')
+            chip.title = `${source} · ${IMPACT_LABELS[tool.impact] ?? '影响面未知'}${tool.description === '' ? '' : ` · ${tool.description}`}`
             list.append(chip)
           }
           contextPane.append(list)
@@ -863,7 +880,24 @@ export function createAssistantPanel(options = {}) {
         eventTarget.addEventListener('bio:settings-changed', onSettingsChanged)
       }
 
+      /**
+       * 订阅工具表变化：服务端清单是异步到的，客户端插件也可能晚于面板注册。
+       * 不订阅的话工具清单会停在首屏那一刻，用户会以为"结构工具根本不存在"。
+       */
+      let disposeTools = () => {}
+      const subscribeTools = () => {
+        const toolsNow = safeRead(getTools, null)
+        if (toolsNow === null || typeof toolsNow.subscribe !== 'function') return
+        try {
+          const off = toolsNow.subscribe(refreshContext)
+          if (typeof off === 'function') disposeTools = off
+        } catch {
+          // 工具表不支持订阅时退化为挂载/每轮结束后刷新
+        }
+      }
+
       subscribeSource()
+      subscribeTools()
       refreshContext()
       void loadFallbackSnapshot()
       void loadStatus()
@@ -895,6 +929,11 @@ export function createAssistantPanel(options = {}) {
           eventTarget.removeEventListener('bio:settings-changed', onSettingsChanged)
         }
         disposeSource()
+        try {
+          disposeTools()
+        } catch {
+          // 取消工具表订阅失败不该阻断面板卸载
+        }
         try {
           disposeWorkspace()
         } catch {

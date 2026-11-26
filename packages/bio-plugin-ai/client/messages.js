@@ -40,6 +40,27 @@ export const aiMessages = {
     'ai.settings.test-ok-unlisted':
       '连接成功 · {ms} ms · 但模型 {model} 不在可用列表（服务端返回 {count} 个模型）',
     'ai.settings.test-failed': '连接失败 · {error}',
+    // 合并工具表（tools.js）与工具清单展示（panel.js）
+    'ai.tools.head': '可调用工具（客户端 {client} · 服务端 {server}）',
+    'ai.tools.head-plain': '可调用工具（同一套界面 API）',
+    'ai.tools.loading': '服务端工具清单加载中…',
+    'ai.tools.source-client': '客户端',
+    'ai.tools.source-server': '服务端',
+    'ai.tools.http-suffix': '（HTTP {status}）',
+    'ai.tools.http-status': '工具网关返回 HTTP {status}',
+    'ai.tools.conflict':
+      '客户端与服务端存在同名工具：{tools}；已保留客户端实现，服务端同名项未加入列表。',
+    'ai.tools.no-fetch-list':
+      '当前环境没有 fetch：只能调用客户端工具（CAD），服务端结构工具不可用。',
+    'ai.tools.list-failed': '服务端工具清单加载失败：{error}。客户端工具仍可用。',
+    'ai.tools.list-invalid': '服务端工具清单格式不对（缺 tools 数组）；只保留客户端工具。',
+    'ai.tools.no-fetch-call': '当前环境没有 fetch，无法调用服务端工具',
+    'ai.tools.call-failed': '调用服务端工具失败：{error}',
+    'ai.tools.call-failed-short': '服务端工具执行失败',
+    'ai.tools.unknown-empty': '工具不存在：{name}（当前没有可调用的工具）',
+    'ai.tools.unknown': '工具不存在：{name}。可用：{available}',
+    'ai.tools.client-registry-unavailable': '客户端工具表不可用：{name}',
+    'ai.tools.legacy-unavailable': '客户端工具表不可用：{name}（没有 window.__draftTools）',
   },
   'en-US': {
     'ai.input-placeholder': 'Describe it in natural language…', // needs-review
@@ -68,6 +89,29 @@ export const aiMessages = {
     'ai.settings.test-ok-unlisted':
       'Connected · {ms} ms · but model {model} is not in the available list ({count} models returned)', // needs-review
     'ai.settings.test-failed': 'Connection failed · {error}', // needs-review
+    'ai.tools.head': 'Available tools (client {client} · server {server})', // needs-review
+    'ai.tools.head-plain': 'Available tools (same UI API)', // needs-review
+    'ai.tools.loading': 'Loading server tool list…', // needs-review
+    'ai.tools.source-client': 'client', // needs-review
+    'ai.tools.source-server': 'server', // needs-review
+    'ai.tools.http-suffix': ' (HTTP {status})', // needs-review
+    'ai.tools.http-status': 'Tool gateway returned HTTP {status}', // needs-review
+    'ai.tools.conflict':
+      'Tools exist on both sides: {tools}; kept the client implementation and skipped the server duplicate.', // needs-review
+    'ai.tools.no-fetch-list':
+      'fetch is unavailable: only client tools (CAD) are callable; server struct tools are unavailable.', // needs-review
+    'ai.tools.list-failed':
+      'Could not load the server tool list: {error}. Client tools remain available.', // needs-review
+    'ai.tools.list-invalid':
+      'Server tool list is malformed (missing tools array); only client tools are available.', // needs-review
+    'ai.tools.no-fetch-call': 'fetch is unavailable; cannot call server tools', // needs-review
+    'ai.tools.call-failed': 'Server tool call failed: {error}', // needs-review
+    'ai.tools.call-failed-short': 'Server tool execution failed', // needs-review
+    'ai.tools.unknown-empty': 'Unknown tool: {name} (no tools are callable)', // needs-review
+    'ai.tools.unknown': 'Unknown tool: {name}. Available: {available}', // needs-review
+    'ai.tools.client-registry-unavailable': 'Client tool registry unavailable: {name}', // needs-review
+    'ai.tools.legacy-unavailable':
+      'Client tool registry unavailable: {name} (no window.__draftTools)', // needs-review
   },
 }
 

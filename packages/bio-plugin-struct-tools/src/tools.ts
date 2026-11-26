@@ -72,6 +72,7 @@
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
+import { getDocumentTool } from './get-document.ts'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
 import {
   firstOutcomeOfKind,
@@ -3335,6 +3336,7 @@ function runStagedTool(deps: StructToolDeps): ToolDescriptor {
  */
 export function structTools(deps: StructToolDeps): readonly ToolDescriptor[] {
   return [
+    getDocumentTool(deps),
     runTool(deps),
     checkTool(deps),
     queryResultTool(deps),

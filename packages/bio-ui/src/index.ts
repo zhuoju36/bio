@@ -17,6 +17,7 @@
  */
 export * from './types.ts'
 export * from './client-plugin.ts'
+export * from './client-tools.ts'
 export * from './layout.ts'
 export * from './regions.ts'
 export * from './namespace.ts'

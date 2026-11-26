@@ -1,0 +1,440 @@
+/**
+ * AI 助手的**合并工具表**：客户端注册表（`api.tools`）+ 服务端 `/api/tools`。
+ *
+ * ## 为什么需要合并层
+ *
+ * 工具分两处执行，但模型只该看到**一张** function 表：
+ *
+ * | 来源 | 谁执行 | 例子 |
+ * |---|---|---|
+ * | 客户端注册表 | 浏览器（用户眼前的图 / 选择集） | `cad.move`、`cad.get_state` |
+ * | 服务端 `/api/tools` | Node（无头编排、求解、文档读取） | `struct.run`、`struct.get_document` |
+ *
+ * 合并层只做三件事：并集、名字冲突检查、按来源分派 `call()`。
+ * 影响面（`impact`）与确认逻辑**不在这里**——`agent.js` 已经按声明判定，
+ * 这里把服务端/客户端声明原样带上去，不多一份判断。
+ *
+ * ## 降级必须说清楚
+ *
+ * 服务端清单读不到（切换中 503、网络错误、旧服务端没有该端点）时：
+ * 客户端工具照常可用，同时把原因放进 `status().issues`，面板显示出来。
+ * **不静默消失**：用户需要知道"结构工具为什么不在列表里"。
+ *
+ * ## 冲突
+ *
+ * 同名工具同时出现在两边 = 装配错误（同一个动作有两份实现，确认语义会分叉）。
+ * 这里保留客户端实现、丢弃服务端同名项，并把冲突写进 issues——显式报告，
+ * 而不是让后加载的一方悄悄覆盖。
+ */
+
+import { argsJsonSchema } from '@zhuoju36/bio-core'
+
+import { t } from './i18n.js'
+
+/** 异常 → 一行可显示的文本。 */
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 是否是普通对象。 */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 一次 HTTP 错误 → 可操作的消息（优先服务端给的 code/message）。 */
+function httpErrorOf(status, payload) {
+  const suffix = t('ai.tools.http-suffix', { status })
+  const error = isRecord(payload) ? payload['error'] : undefined
+  if (typeof error === 'string' && error !== '') return `${error}${suffix}`
+  if (isRecord(error) && typeof error['message'] === 'string' && error['message'] !== '') {
+    const code = typeof error['code'] === 'string' ? `${error['code']}: ` : ''
+    return `${code}${error['message']}${suffix}`
+  }
+  return t('ai.tools.http-status', { status })
+}
+
+/** 服务端工具条目 → 模型侧 function schema。 */
+function serverFunction(entry) {
+  return {
+    name: entry.name,
+    description: entry.description,
+    parameters: argsJsonSchema(entry.parameters),
+  }
+}
+
+/**
+ * 造一张合并工具表。
+ *
+ * @param options.registry 客户端工具注册表（`api.tools`）；没有时只读服务端
+ * @param options.fetch fetch 实现；不给则视为"没有服务端工具"
+ * @param options.signal AbortSignal（面板卸载）
+ * @param options.url `/api/tools` 地址（测试可注入）
+ * @returns 与工具桥同形的对象：`list()` / `functions()` / `call()`，
+ *   另加 `status()` / `subscribe()` / `refresh()`
+ */
+export function createMergedTools(options = {}) {
+  const registry = options.registry ?? null
+  // `options.fetch === null` 是**显式关闭**（测试 / 无网络环境）；
+  // 只有"没给"才回退到全局 fetch。
+  const fetchImpl =
+    options.fetch === null
+      ? null
+      : typeof options.fetch === 'function'
+        ? options.fetch
+        : typeof globalThis.fetch === 'function'
+          ? globalThis.fetch.bind(globalThis)
+          : null
+  const url = typeof options.url === 'string' ? options.url : '/api/tools'
+  const callUrl = url.endsWith('/tools') ? `${url}/call` : '/api/tools/call'
+  const signal = options.signal
+
+  /** 服务端工具条目（已按 `/api/tools` 的响应形状归一）。 */
+  let serverEntries = []
+  /** 合并/加载过程中的问题（面板显示，不抛错）。 */
+  let issues = []
+  let serverLoaded = false
+  let loading = false
+  let disposed = false
+  const listeners = new Set()
+
+  const notify = () => {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch {
+        // 一个订阅者坏了不该阻断其它刷新
+      }
+    }
+  }
+
+  const setIssues = (next) => {
+    issues = next
+    notify()
+  }
+
+  /** 读客户端注册表；注册表实现有毛病时当作空表，不让整块工具表失效。 */
+  const clientList = () => {
+    if (registry === null || typeof registry.list !== 'function') return []
+    try {
+      const listed = registry.list()
+      return Array.isArray(listed) ? listed.filter((entry) => isRecord(entry)) : []
+    } catch {
+      return []
+    }
+  }
+
+  const clientFunctions = () => {
+    if (registry === null || typeof registry.functions !== 'function') return []
+    try {
+      const listed = registry.functions()
+      return Array.isArray(listed) ? listed.filter((entry) => isRecord(entry)) : []
+    } catch {
+      return []
+    }
+  }
+
+  /**
+   * 并集 + 冲突检查。
+   *
+   * 每次调用都重算：注册表可能在面板挂载之后才登记工具，而服务端清单是异步到的。
+   * 工具数量是几十条，重算成本远低于维护缓存失效的复杂度。
+   */
+  const merged = () => {
+    const out = []
+    const seen = new Set()
+    for (const descriptor of clientList()) {
+      const name = typeof descriptor.name === 'string' ? descriptor.name : ''
+      if (name === '' || seen.has(name)) continue
+      seen.add(name)
+      out.push({
+        ...descriptor,
+        namespace:
+          typeof descriptor.namespace === 'string' ? descriptor.namespace : name.split('.')[0],
+        title: typeof descriptor.title === 'string' ? descriptor.title : name,
+        source: 'client',
+      })
+    }
+    const conflicts = []
+    for (const entry of serverEntries) {
+      const name = typeof entry.name === 'string' ? entry.name : ''
+      if (name === '') continue
+      if (seen.has(name)) {
+        conflicts.push(name)
+        continue
+      }
+      seen.add(name)
+      out.push({
+        ...entry,
+        namespace: typeof entry.owner === 'string' ? entry.owner : name.split('.')[0],
+        source: 'server',
+      })
+    }
+    if (conflicts.length > 0 && issues.every((issue) => issue.code !== 'tool-name-conflict')) {
+      issues = [
+        ...issues,
+        {
+          code: 'tool-name-conflict',
+          message: t('ai.tools.conflict', { tools: conflicts.join('、') }),
+        },
+      ]
+    }
+    return out
+  }
+
+  /** 读 `/api/tools`；失败只记录原因，不抛给 UI 渲染路径。 */
+  const loadServerTools = async () => {
+    if (disposed || loading) return
+    if (fetchImpl === null) {
+      serverLoaded = true
+      setIssues([
+        {
+          code: 'server-tools-unavailable',
+          message: t('ai.tools.no-fetch-list'),
+        },
+      ])
+      return
+    }
+    loading = true
+    notify()
+    try {
+      const response = await fetchImpl(url, {
+        headers: { accept: 'application/json' },
+        ...(signal === undefined ? {} : { signal }),
+      })
+      const payload = await response.json().catch(() => null)
+      if (disposed) return
+      if (response?.ok !== true) {
+        // 503 profile-switching 是最可能的一种：切换期间整页会重载，这里只需如实说。
+        serverEntries = []
+        serverLoaded = true
+        setIssues([
+          {
+            code: 'server-tools-failed',
+            message: t('ai.tools.list-failed', {
+              error: httpErrorOf(response?.status ?? 0, payload),
+            }),
+          },
+        ])
+        return
+      }
+      const listed = isRecord(payload) && Array.isArray(payload['tools']) ? payload['tools'] : null
+      if (listed === null) {
+        serverLoaded = true
+        setIssues([
+          {
+            code: 'server-tools-invalid',
+            message: t('ai.tools.list-invalid'),
+          },
+        ])
+        return
+      }
+      serverEntries = listed.filter((entry) => isRecord(entry) && typeof entry.name === 'string')
+      serverLoaded = true
+      setIssues([])
+    } catch (error) {
+      if (disposed) return
+      serverEntries = []
+      serverLoaded = true
+      setIssues([
+        {
+          code: 'server-tools-failed',
+          message: t('ai.tools.list-failed', { error: messageOf(error) }),
+        },
+      ])
+    } finally {
+      loading = false
+      notify()
+    }
+  }
+
+  /** 服务端调用：结果规范成与客户端注册表同形的 `{ ok, ... }`。 */
+  const callServer = async (name, args, callOptions = {}) => {
+    if (fetchImpl === null) {
+      return { ok: false, error: t('ai.tools.no-fetch-call') }
+    }
+    let response
+    try {
+      response = await fetchImpl(callUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          name,
+          arguments: args ?? {},
+          ...(callOptions.confirmed === true ? { confirmed: true } : {}),
+        }),
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch (error) {
+      return { ok: false, error: t('ai.tools.call-failed', { error: messageOf(error) }) }
+    }
+    const payload = await response.json().catch(() => null)
+    if (response?.ok !== true) {
+      return { ok: false, error: httpErrorOf(response?.status ?? 0, payload) }
+    }
+    if (isRecord(payload) && payload['ok'] === true) {
+      const value = payload['result']
+      const content = Array.isArray(payload['content']) ? payload['content'] : null
+      return {
+        ok: true,
+        value,
+        content:
+          content !== null && content.length > 0
+            ? content
+            : [{ type: 'text', text: JSON.stringify(value) ?? String(value) }],
+      }
+    }
+    const error = isRecord(payload) && isRecord(payload['error']) ? payload['error'] : {}
+    return {
+      ok: false,
+      error: typeof error['message'] === 'string' ? error['message'] : t('ai.tools.call-failed-short'),
+      ...(Array.isArray(error['issues']) ? { issues: error['issues'] } : {}),
+      ...(error['requiresConfirmation'] === true ? { requiresConfirmation: true } : {}),
+    }
+  }
+
+  const mergedTools = {
+    list() {
+      return merged().map((entry) => ({
+        name: entry.name,
+        title: entry.title,
+        description: entry.description,
+        parameters: entry.parameters,
+        impact: entry.impact,
+        namespace: entry.namespace,
+        owner: entry.namespace,
+        source: entry.source,
+      }))
+    },
+
+    functions() {
+      const bySource = new Map()
+      for (const fn of clientFunctions()) {
+        if (typeof fn.name === 'string') bySource.set(fn.name, fn)
+      }
+      for (const entry of serverEntries) {
+        if (typeof entry.name !== 'string') continue
+        // 冲突时客户端优先（与 list() 同一取舍）
+        if (bySource.has(entry.name)) continue
+        bySource.set(entry.name, serverFunction(entry))
+      }
+      return [...bySource.values()]
+    },
+
+    async call(name, args, callOptions = {}) {
+      const entry = merged().find((candidate) => candidate.name === name)
+      if (entry === undefined) {
+        const available = mergedTools
+          .list()
+          .map((candidate) => candidate.name)
+          .join('、')
+        return {
+          ok: false,
+          error:
+            available === ''
+              ? t('ai.tools.unknown-empty', { name })
+              : t('ai.tools.unknown', { name, available }),
+        }
+      }
+      if (entry.source === 'server') return callServer(name, args, callOptions)
+      if (registry === null || typeof registry.call !== 'function') {
+        return { ok: false, error: t('ai.tools.client-registry-unavailable', { name }) }
+      }
+      return registry.call(name, args, callOptions)
+    },
+
+    /** 面板显示用：数量、来源、降级原因。 */
+    status() {
+      const list = merged()
+      const client = list.filter((entry) => entry.source === 'client').length
+      const server = list.filter((entry) => entry.source === 'server').length
+      return {
+        client,
+        server,
+        total: list.length,
+        serverLoaded,
+        loading,
+        issues: [...issues],
+      }
+    },
+
+    /** 工具表变化（服务端清单到达 / 客户端注册注销）时刷新界面。 */
+    subscribe(handler) {
+      if (typeof handler !== 'function') return () => {}
+      listeners.add(handler)
+      const offRegistry =
+        registry !== null && typeof registry.subscribe === 'function'
+          ? registry.subscribe(handler)
+          : () => {}
+      return () => {
+        listeners.delete(handler)
+        try {
+          offRegistry()
+        } catch {
+          // 注销订阅失败不影响面板卸载
+        }
+      }
+    },
+
+    /** 重新读服务端清单（设置/装配变化后由调用方触发；当前只在挂载时用）。 */
+    refresh() {
+      serverLoaded = false
+      return loadServerTools()
+    },
+
+    dispose() {
+      disposed = true
+      listeners.clear()
+    },
+  }
+
+  void loadServerTools()
+  return mergedTools
+}
+
+/**
+ * 旧全局桥（`window.__draftTools`）的只读适配器。
+ *
+ * 只在应用没有提供 `api.tools` 时使用（旧宿主 / 测试）：形状与注册表一致，
+ * 因此合并层不必区分"新注册表"与"旧全局"。桥每次调用时重读，
+ * 晚挂载的 CAD 插件仍然能被看到。
+ */
+export function createLegacyToolsView() {
+  const read = () => {
+    const global = globalThis
+    return global.__draftTools ?? global.window?.__draftTools ?? null
+  }
+  const delegate = (method) => {
+    const tools = read()
+    if (tools === null || typeof tools[method] !== 'function') return undefined
+    return tools[method].bind(tools)
+  }
+  return {
+    list() {
+      const fn = delegate('list')
+      if (fn === undefined) return []
+      try {
+        const listed = fn()
+        return Array.isArray(listed) ? listed : []
+      } catch {
+        return []
+      }
+    },
+    functions() {
+      const fn = delegate('functions')
+      if (fn === undefined) return []
+      try {
+        const listed = fn()
+        return Array.isArray(listed) ? listed : []
+      } catch {
+        return []
+      }
+    },
+    async call(name, args, callOptions = {}) {
+      const fn = delegate('call')
+      if (fn === undefined) {
+        return { ok: false, error: t('ai.tools.legacy-unavailable', { name }) }
+      }
+      return fn(name, args, callOptions)
+    },
+  }
+}

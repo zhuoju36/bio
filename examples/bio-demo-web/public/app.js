@@ -13,6 +13,7 @@
  */
 import {
   createShell,
+  createClientToolRegistry,
   listDialogs,
   closeDialog,
   loadClientPlugins,
@@ -43,8 +44,20 @@ const shell = createShell({
  * 面板用 `<plugin-id>.<name>` 作为 id 挂进 left/main/right/bottom/ai 槽位；
  * 宿主面板声明 `regions`，别的插件用 `registerRegionContribution` 往里挂。
  */
+/**
+ * 客户端工具注册表：插件声明"能对用户眼前状态做什么"的唯一入口。
+ *
+ * 应用级单例（不是每个插件一份）：AI 助手要调用 CAD 的工具，
+ * 两者之间没有依赖图，只有这个 facade。服务端工具走 `/api/tools`，
+ * AI 侧再合并两张表。
+ */
+const clientTools = createClientToolRegistry({
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
+
 const api = {
   shell,
+  tools: clientTools,
   registerPanel: (panel) => shell.registerPanel(panel),
   registerRegionContribution: (contribution) => shell.registerRegionContribution(contribution),
   registerSettingsSection: (section) => shell.registerSettingsSection(section),

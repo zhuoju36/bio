@@ -47,6 +47,9 @@ importers:
       '@zhuoju36/bio-plugin-struct-multistory':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-multistory
+      '@zhuoju36/bio-plugin-struct-tools':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-struct-tools
       '@zhuoju36/bio-plugin-struct-workbench':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-struct-workbench

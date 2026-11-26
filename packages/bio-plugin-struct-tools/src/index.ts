@@ -31,6 +31,7 @@ import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 import { structTools } from './tools.ts'
 
 export * from './tools.ts'
+export * from './get-document.ts'
 
 /**
  * 结构工具表插件。

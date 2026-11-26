@@ -1,15 +1,49 @@
 /**
- * CAD 基础插件的客户端模块。
+ * CAD 插件的客户端模块。
  *
  * 提供图纸视口与图层面板。它是**基线 bundle 的一部分**，
  * 因此每个专业 profile 都会加载它（ADR-0012）。
  *
- * 这个模块由应用动态 import 后调用 `apply(api)`——插件自己决定挂什么面板，
- * 应用不需要知道"图纸视口"这个名字。
+ * ## 工具注册（P1）
+ *
+ * 15 个客户端工具统一经 `api.tools.register` 声明，`__draftTools` 只是从注册表
+ * **派生**的兼容视图（旧 AI 面板 / 脚本仍能读）。注册与视口实例解耦：
+ *
+ *  - 工具清单在 `apply()` 时就完整（AI 面板不必等图纸装载完才看得见工具）；
+ *  - 执行时才解析"当前视口"，换工作区重挂面板后自动指向新 editor——
+ *    这正是旧实现用 getter 惰性重建桥的原因，现在把"惰性"收在 api 代理里。
+ *
+ * 视口不存在时调用工具会得到一条**可操作**的错误（"图纸视口尚未就绪"），
+ * 而不是 `Cannot read properties of undefined`。
  */
 import { draftLayersPanel } from './layers.js'
 import { createToolBridge } from './tool-bridge.js'
 import { draftViewportPanel } from './viewport.js'
+
+/** 取当前视口；没有就返回 undefined（工具调用时再报明确错误）。 */
+function currentViewport() {
+  return window.__draftViewportApi ?? null
+}
+
+/**
+ * 惰性视口 api：工具执行体只碰 `editor` / `state()` / `refresh()` / `fit()`，
+ * 每次通过代理解析到**当前**视口，所以桥只需建一次。
+ */
+function lazyViewportApi() {
+  return new Proxy(
+    {},
+    {
+      get(_target, property) {
+        const viewport = currentViewport()
+        if (viewport === null) {
+          throw new Error('图纸视口尚未就绪：请先打开一张图纸再调用 CAD 工具')
+        }
+        const value = viewport[property]
+        return typeof value === 'function' ? value.bind(viewport) : value
+      },
+    },
+  )
+}
 
 export default {
   id: 'bio-plugin-cad',
@@ -20,24 +54,37 @@ export default {
     ]
 
     // 工具桥：模型 / 脚本改"用户眼前这张图"的入口（ADR-0016）。
-    //
-    // 按**当前视口实例**惰性重建，而不是在 apply 时固定一个：
-    // 换工作区会重挂面板、换掉 editor，固定住的那个会指向已丢弃的实例
-    // （与下面 demo 逻辑里"不能只做一次"是同一个坑）。
-    let bridge = null
-    let bridgeFor = null
+    // 桥内部仍是 `bio-core` 的 `runTool`（参数校验、输出校验、确认闸门），
+    // 这里只把它登记进应用级注册表。
+    const bridge = createToolBridge(lazyViewportApi())
+    const toolDisposers = bridge.list().map((tool) =>
+      api.tools.register({
+        name: tool.name,
+        namespace: 'cad',
+        title: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+        impact: tool.impact,
+        // handler 直接返回 `runTool` 的完整结果：参数问题（issues）、
+        // requiresConfirmation 都原样交给 AI 循环，不在注册层重写。
+        handler: (args) => bridge.call(tool.name, args),
+      }),
+    )
+
+    // 兼容层：旧消费者（AI 面板 / 脚本）读 `window.__draftTools`。
+    // 内容从注册表派生，不再维护第二份；`call()` 同样走注册表，
+    // 因此确认闸门与重名保护对两条入口一致。
+    const compat = {
+      list: () => api.tools.list().filter((tool) => tool.namespace === 'cad'),
+      functions: () =>
+        api.tools
+          .functions()
+          .filter((fn) => fn.name.startsWith('cad.')),
+      call: (name, args, options) => api.tools.call(name, args, options),
+    }
     Object.defineProperty(window, '__draftTools', {
       configurable: true,
-      get() {
-        const viewport = window.__draftViewportApi
-        if (!viewport) return null
-        if (bridgeFor !== viewport) {
-          bridge?.dispose()
-          bridge = createToolBridge(viewport)
-          bridgeFor = viewport
-        }
-        return bridge
-      },
+      get: () => compat,
     })
 
     // 演示：?demo=draw 依次用每种工具画一个图形（截图与回归用）
@@ -125,9 +172,14 @@ export default {
     }
     return () => {
       for (const dispose of disposers) dispose()
-      bridge?.dispose()
-      bridge = null
-      bridgeFor = null
+      for (const dispose of toolDisposers) dispose()
+      bridge.dispose()
+      // 兼容层不能留着指向已注销工具的投影
+      try {
+        delete window.__draftTools
+      } catch {
+        // 某些环境 delete 失败（不可配置属性）：注册表已空，读取方会看到空表
+      }
     }
   },
 }

@@ -165,6 +165,24 @@ export const bioUiMessages = {
     'bio-ui.shell.27': "未知面板：{p0}",
     'bio-ui.shell.28': "[bio-ui] 设置分区卸载失败",
     'bio-ui.shell.29': "面板 {p0} 不能注册到 top 槽位：top 槽位保留给平台功能区（platform.ribbon），插件面板请使用 left / right / bottom",
+    // 客户端工具注册表（bio-ui/src/client-tools.ts）的契约错误。
+    // 这些消息会直接进 AI 面板/控制台，必须能跟着界面语言切换。
+    'bio-ui.tools.1': "客户端工具必须是一个对象",
+    'bio-ui.tools.2': "客户端工具缺少 name",
+    'bio-ui.tools.3': "客户端工具 {name} 缺少 namespace",
+    'bio-ui.tools.4': "客户端工具名必须带命名空间：{name} 应以 {namespace}. 开头",
+    'bio-ui.tools.5': "客户端工具 {name} 缺少 title",
+    'bio-ui.tools.6': "客户端工具 {name} 缺少 description",
+    'bio-ui.tools.7': "客户端工具 {name} 的 parameters 必须是对象",
+    'bio-ui.tools.8': "客户端工具 {name} 的 impact 非法：{impact}",
+    'bio-ui.tools.9': "客户端工具 {name} 缺少 handler",
+    'bio-ui.tools.10': "客户端工具重名：{name}（同一张表里不允许两个实现）",
+    'bio-ui.tools.11': "客户端工具 {name} 已被其它实现替换，注销跳过",
+    'bio-ui.tools.12': "客户端工具表订阅者抛错：{error}",
+    'bio-ui.tools.13': "客户端工具不存在：{name}（当前没有已注册的客户端工具）",
+    'bio-ui.tools.14': "客户端工具不存在：{name}。可用：{available}",
+    'bio-ui.tools.15': "工具参数必须是一个 JSON 对象",
+    'bio-ui.tools.16': "{name}: 这个操作不可恢复，需要用户确认后才能执行",
   },
   // 可见文案的机翻；诊断信息仍走 fallback（缺英文回退中文，见文件头）。
   'en-US': {

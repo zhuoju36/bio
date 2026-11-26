@@ -9,7 +9,8 @@
 > - **当前可复跑（自起服务）**：`p69-open-perf.mjs`、`p75-verify.mjs`、
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
->   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`；
+>   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
+>   `p88-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -30,6 +31,13 @@
 
 > 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
 > 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
+
+`p88-*.png` + `p88-tools.md` + `p88-acceptance.mjs` + `p88-verify-log.txt`
+—— AI 工具接线（P1 客户端注册表 + P2 服务端网关 + 只读结构工具）的验收证据：
+struct profile 下 AI 面板工具 = 15 个 CAD 客户端 + 6 个 struct 服务端；经 AI 调
+`struct.get_document` 读到门式刚架 4 个构件、调 `struct.run` 用 femrs 求解、
+调 `struct.check`；切 cad-only 后结构工具消失（服务端 0）、CAD 工具保留，切回恢复；
+`/api/tools` 响应 `no-store`、不含 `cad.*`；控制台 0 error（预期 503 除外）。
 
 `p3-*.png` + `p3-acceptance.md` —— P3（工况系统上界面）的验收证据：
 工况对话框、组合对话框（kind + category）、工况树 + 状态徽标、结果选择器按状态过滤。

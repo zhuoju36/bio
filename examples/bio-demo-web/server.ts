@@ -30,11 +30,17 @@ import {
   loadsSnapshot,
   patternRequest,
 } from '@zhuoju36/bio-plugin-struct-workbench'
+import { runTool } from '@zhuoju36/bio-core'
 import { createFileStore } from '@zhuoju36/bio-settings'
 import { createHost } from '@zhuoju36/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import {
+  listServerTools,
+  resolveToolCall,
+  toGatewayResponse,
+} from './src/tool-gateway.ts'
 
 import { caseResultsRequest } from './src/case-results.ts'
 import { clearResultsRequest } from './src/clear-results.ts'
@@ -309,6 +315,9 @@ let documentSession = new DocumentSession()
  * 永远被拒绝；切换端点本身也不算（否则它自己就 409）。
  */
 let inFlightRequests = 0
+
+/** 工具调用序号：写进执行上下文，审计/日志里能对上"第几次调用"。 */
+let toolCallSequence = 0
 
 /**
  * 把 controller 发布的装配环境镜像到路由读取的变量。
@@ -609,6 +618,78 @@ async function handleRequest(
     }
 
     // ── API ──────────────────────────────────────────────────
+
+    /* ────────────────── 工具网关（P2） ────────────────── */
+
+    /*
+     * 工具是**服务端权威**：客户端只声明自己那半边（浏览器注册表），
+     * 服务端这半边按当前 profile 能力过滤并执行。客户端不得自己声称"这个工具能用"——
+     * 能力判定只用 `capabilities`（由装配报告推导，切换期间已被 503 兜底清空）。
+     *
+     * 工具表从 `host.bio.tools` **实时**读取：profile 切换会 dispose/重建插件，
+     * 旧 profile 的工具随注销消失，因此网关不会把上一个 profile 的工具漏给新 profile。
+     */
+    if (url.pathname === '/api/tools') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/tools 只接受 GET；调用工具用 POST /api/tools/call。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const tools = listServerTools(host.bio.tools.list(), capabilities)
+      json(response, 200, { ok: true, profile: profileId, tools })
+      return
+    }
+
+    if (url.pathname === '/api/tools/call') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/tools/call 只接受 POST（请求体 {"name":"…","arguments":{}}）。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'invalid-json',
+            message: '请求体不是合法 JSON；需要 {"name":"struct.run","arguments":{}}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      // **每次调用都重新校验**：即使 GET 刚刚列过，也不能把"客户端看到过"当成授权。
+      const resolved = resolveToolCall(payload, host.bio.tools.list(), capabilities)
+      if (!resolved.ok) {
+        json(response, resolved.status, {
+          error: {
+            code: resolved.code,
+            message: resolved.message,
+            ...(resolved.field === undefined ? {} : { field: resolved.field }),
+          },
+        })
+        return
+      }
+      const outcome = await runTool(resolved.tool, resolved.args, {
+        callId: `http-tool-${++toolCallSequence}`,
+        caller: 'agent',
+      })
+      // 领域失败（参数问题 / 未求解 / 结果过期）走 200：AI 循环要读 issues 自修正。
+      json(response, 200, toGatewayResponse(resolved.name, outcome))
+      return
+    }
 
     /**
      * 工作区根目录注册表：`GET` 读快照，`POST` 做 add / update / remove。

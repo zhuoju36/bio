@@ -1,3 +1,4 @@
+import type { ClientToolRegistry } from './client-tools.ts'
 import type {
   PanelDescriptor,
   RegionContribution,
@@ -60,6 +61,15 @@ export interface ClientPluginApi {
   setStatus(text: string): void
   /** URL 查询参数（演示与分享用）。 */
   readonly params: URLSearchParams
+  /**
+   * 客户端工具注册表。
+   *
+   * 为什么放在 facade 而不是各插件互相 import：工具是**跨插件能力**
+   * （AI 助手要调用 CAD 的工具），而客户端插件之间没有依赖注入图；
+   * facade 是唯一由应用保证存在的契约。服务端工具仍走 `/api/tools`，
+   * 两者在 AI 侧合并。
+   */
+  readonly tools: ClientToolRegistry
 }
 
 /**
