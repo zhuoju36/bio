@@ -116,6 +116,21 @@ async function sendCommand(form, input, text) {
   await flush()
 }
 
+/** 手动控制何时返回的假 chat：用来观察"进行中"的界面状态。 */
+function deferredReply() {
+  let resolve = () => {}
+  const promise = new Promise((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
+}
+
+const visibleState = (root) =>
+  findByClass(root, 'bio-ai-state').find((node) => !node.className.split(/\s+/).includes('is-hidden'))
+
+const buttonByText = (root, text) =>
+  findByTag(root, 'button').find((node) => (node.textContent ?? '').trim() === text)
+
 const buttonIn = (root, act) =>
   collectElements(root, (element) => element.dataset['act'] === act)[0]
 
@@ -389,6 +404,186 @@ test('无工具：不调用模型，也不假装能算（no-tools 走同一条�
   assert.equal(requests.length, 0, '没有工具时根本不该请求模型')
   assert.match(container.textContent, /当前 profile 没有可调用的工具/)
   assert.match(container.textContent, /不会假装能算/)
+})
+
+/* ────────────────────────────── 发送反馈（P94） ────────────────────────────── */
+
+test('发送：抽屉自动展开、用户气泡立即出现；busy 时输入框禁用且折叠条显示思考中', async () => {
+  const pending = deferredReply()
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const { container } = mountPanel({
+    chat: () => pending.promise,
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true, provider: 'deepseek', model: 'fake-model' }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const drawer = findByClass(container, 'bio-ai-drawer')[0]
+  assert.match(drawer.className, /is-hidden/, '初始抽屉是收起的')
+
+  input.value = '读取当前结构文档'
+  form.dispatch('submit')
+  await flush()
+
+  assert.doesNotMatch(drawer.className, /is-hidden/, '发送后抽屉必须自动展开')
+  assert.ok(container.textContent.includes('读取当前结构文档'), '用户气泡必须先于回复出现')
+  assert.equal(input.disabled, true, 'busy 时输入框禁用，避免重复发送')
+  const busyState = visibleState(container)
+  assert.ok(busyState, '折叠条必须显示进行中状态')
+  assert.match(busyState.className, /is-busy/)
+  assert.match(busyState.textContent, /思考中/)
+  const spinner = findByClass(container, 'bio-ai-state-spinner')[0]
+  assert.doesNotMatch(spinner.className, /is-hidden/, '刷新中的 spinner 必须可见')
+
+  pending.resolve(textReply('已读取：4 个构件。'))
+  await flush()
+  assert.equal(input.disabled, false, '这一轮结束后输入框恢复可用')
+  assert.ok(container.textContent.includes('已读取：4 个构件。'), '助手最终回复必须显示')
+  const doneState = visibleState(container)
+  assert.match(doneState.className, /is-done/)
+  assert.match(doneState.textContent, /已完成/)
+})
+
+test('工具成功：工具行带 ok/只读标签；助手回复同屏可见', async () => {
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const { chat } = scriptedChat([
+    callReply(toolCall('c1', 'struct.get_document', {})),
+    textReply('文档读取完成：4 个构件、3 个荷载样式。'),
+  ])
+  const { container } = mountPanel({
+    chat,
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '读一下文档')
+
+  const toolRow = findByClass(container, 'bio-ai-tool')[0]
+  assert.ok(toolRow, '工具调用必须留下可见的一行')
+  assert.match(toolRow.textContent, /struct\.get_document/)
+  assert.match(toolRow.textContent, /只读，未修改模型/, '只读工具也要成功反馈')
+  assert.ok(container.textContent.includes('文档读取完成：4 个构件、3 个荷载样式。'))
+  assert.doesNotMatch(findByClass(container, 'bio-ai-drawer')[0].className, /is-hidden/)
+})
+
+test('失败：错误原文进红色气泡，折叠条显示 ✕ 失败（不吞错误）', async () => {
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const { container } = mountPanel({
+    chat: async () => {
+      throw new Error('AI 代理返回 502：上游模型不可用')
+    },
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '读一下文档')
+
+  const errorRow = findByClass(container, 'bio-ai-msg').find((row) =>
+    row.className.split(/\s+/).includes('is-error'),
+  )
+  assert.ok(errorRow, '失败必须有红色错误气泡')
+  assert.match(errorRow.textContent, /AI 代理返回 502：上游模型不可用/, '错误原文不能被吞')
+  const failedState = visibleState(container)
+  assert.match(failedState.className, /is-failed/)
+  assert.match(failedState.textContent, /失败/)
+  assert.equal(failedState.title, 'AI 代理返回 502：上游模型不可用', '悬停能看到错误原文')
+})
+
+test('无正文：只有工具调用时补「✓ 已完成（N 个工具调用）」，不是发送后没反应', async () => {
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const { chat } = scriptedChat([callReply(toolCall('c1', 'struct.get_document', {})), textReply('')])
+  const { container } = mountPanel({
+    chat,
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  await sendCommand(form, input, '读一下文档')
+
+  const marker = findByClass(container, 'bio-ai-msg').find((row) =>
+    row.className.split(/\s+/).includes('is-done'),
+  )
+  assert.ok(marker, '模型没写正文时必须出现完成标记')
+  assert.match(marker.textContent, /已完成（1 个工具调用）/)
+})
+
+test('收起抽屉后仍能看到进度：spinner → 未读点；点击状态区展开并清除未读', async () => {
+  const pending = deferredReply()
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const { container } = mountPanel({
+    chat: () => pending.promise,
+    getTools: () => tools,
+    readStatus: async () => ({ configured: true }),
+    storage: createMemoryStorage(),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  const drawer = findByClass(container, 'bio-ai-drawer')[0]
+  input.value = '读一下文档'
+  form.dispatch('submit')
+  await flush()
+  assert.doesNotMatch(drawer.className, /is-hidden/)
+
+  // 用户在这一轮跑完之前主动收起抽屉
+  buttonByText(container, '收起 ▾').dispatch('click')
+  assert.match(drawer.className, /is-hidden/)
+  assert.match(visibleState(container).className, /is-busy/, '收起后折叠条仍显示 spinner')
+
+  pending.resolve(textReply('读完了。'))
+  await flush()
+  assert.match(drawer.className, /is-hidden/, '结果不该偷偷把抽屉弹开打断用户')
+  const unreadState = visibleState(container)
+  assert.match(unreadState.className, /is-unread/, '收起期间到达的结果要留未读点')
+  assert.doesNotMatch(findByClass(container, 'bio-ai-state-unread')[0].className, /is-hidden/)
+
+  unreadState.dispatch('click')
+  assert.doesNotMatch(drawer.className, /is-hidden/, '点状态区应展开抽屉')
+  assert.match(findByClass(container, 'bio-ai-state-unread')[0].className, /is-hidden/, '展开后清除未读')
+  assert.ok(container.textContent.includes('读完了。'), '展开后能看到完整对话')
+})
+
+test('未配置：不发 chat 请求；抽屉给出可操作文案与「去设置」入口', async () => {
+  const requests = []
+  const opened = []
+  const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
+  const { container } = mountPanel({
+    chat: async (request) => {
+      requests.push(request)
+      return textReply('不该被调用')
+    },
+    getTools: () => tools,
+    readStatus: async () => ({ configured: false, provider: 'deepseek', model: 'deepseek-flash' }),
+    openSettings: (sectionId) => opened.push(sectionId),
+    storage: createMemoryStorage(),
+  })
+  // 挂载时的状态读取与发送前的探测要分开计：这里只关心"有没有发 chat"
+  await flush()
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  input.value = '帮我算一下'
+  form.dispatch('submit')
+  await flush()
+
+  assert.equal(requests.length, 0, '未配置时不能发注定 502 的请求')
+  assert.doesNotMatch(findByClass(container, 'bio-ai-drawer')[0].className, /is-hidden/)
+  assert.match(container.textContent, /AI 未配置/)
+  assert.match(container.textContent, /设置 → AI 助手/)
+  assert.equal(input.value, '帮我算一下', '原文保留，配好 Key 后可直接重发')
+
+  const settingsButton = buttonByText(container, translate('zh-CN', 'ai.send.open-settings'))
+  assert.ok(settingsButton, '有 openSettings 能力时必须给真按钮')
+  settingsButton.dispatch('click')
+  assert.deepEqual(opened, ['plugin.bio-plugin-ai'], '按钮直接打开 AI 设置分区')
+
+  const failedState = visibleState(container)
+  assert.match(failedState.className, /is-failed/)
 })
 
 /* ────────────────────────────── 历史召回 ────────────────────────────── */
