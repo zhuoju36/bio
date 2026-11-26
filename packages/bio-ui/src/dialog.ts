@@ -27,6 +27,8 @@ import { t } from './i18n.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import type { StylesDisposer } from './inject-styles.ts'
 
+import { IconButton } from './primitives.ts'
+import type { PrimitiveHandle } from './primitives.ts'
 import type { DialogGeometry, ShellLayout } from './layout.ts'
 import {
   DIALOG_MIN_SIZE,
@@ -131,8 +133,9 @@ export interface DialogHostOptions {
  * 对话框样式。
  *
  * 与外壳一样内联注入：UI 机制层不该强迫使用者引入 CSS 管线。
- * 颜色全部走 `--bio-*` 变量并带同值兜底——挂在 `.bio-root` 里时用外壳
- * 主题，被独立使用时（测试 / 别的应用）也不会变成一块透明框。
+ * 颜色全部走 `--bio-*` token（P2b），与 `primitives-styles.ts` 同一条约定：
+ * 宿主没有提供 token 时**不退回硬编码兜底**——那会让对话框与外壳主题分叉。
+ * 外壳在 `createShell` 里把对话框挂进 `.bio-root`，正常装配下 token 一定可见。
  */
 export const DIALOG_STYLES = `
 .bio-dialog-layer {
@@ -146,7 +149,7 @@ export const DIALOG_STYLES = `
 .bio-dialog-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(8, 11, 15, 0.55);
+  background: var(--bio-overlay);
   pointer-events: auto;
 }
 
@@ -157,18 +160,18 @@ export const DIALOG_STYLES = `
   min-width: 200px;
   min-height: 160px;
   pointer-events: auto;
-  background: var(--bio-panel, #161d26);
-  color: var(--bio-text, #d8e2ec);
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 6px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  box-shadow: 0 18px 48px var(--bio-shadow-strong);
   overflow: hidden;
 }
 
 /* 重复 openDialog 同一个 id 时的提示：只闪边框，不改变窗口尺寸 */
 .bio-dialog.is-flash {
-  border-color: var(--bio-accent, #4cc2ff);
-  box-shadow: 0 0 0 1px var(--bio-accent, #4cc2ff), 0 18px 48px rgba(0, 0, 0, 0.5);
+  border-color: var(--bio-accent);
+  box-shadow: 0 0 0 1px var(--bio-accent), 0 18px 48px var(--bio-shadow-strong);
 }
 
 .bio-dialog-header {
@@ -176,10 +179,10 @@ export const DIALOG_STYLES = `
   height: 28px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 6px 0 10px;
-  background: #131a22;
-  border-bottom: 1px solid var(--bio-line, #26313d);
+  gap: var(--bio-space-2);
+  padding: 0 var(--bio-space-1) 0 10px;
+  background: var(--bio-surface);
+  border-bottom: 1px solid var(--bio-line);
   cursor: move;
   user-select: none;
 }
@@ -187,7 +190,7 @@ export const DIALOG_STYLES = `
 .bio-dialog-title {
   flex: none;
   margin: 0;
-  font-size: 12px;
+  font-size: var(--bio-font-sm);
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -198,9 +201,9 @@ export const DIALOG_STYLES = `
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
-  color: var(--bio-warn, #ffb454);
-  font-size: 11.5px;
+  gap: var(--bio-space-2);
+  color: var(--bio-warn);
+  font-size: var(--bio-font-xs);
   overflow: hidden;
   white-space: nowrap;
 }
@@ -212,44 +215,83 @@ export const DIALOG_STYLES = `
   overflow: auto;
 }
 
+/**
+ * 底部按钮条。
+ *
+ * P2b 起按钮外观与 bio-ui Button 使用同一组 token（.bio-ui-btn--sm 的
+ * 高度/圆角/悬停），但**不强制**调用方改用原语：定义/工况/荷载对话框的
+ * footer 仍由各自业务代码 append 原生 button（P2c 再迁表单与按钮）。
+ * 用 :not(.bio-ui-btn) 把原语按钮排除在外，避免元素选择器覆盖原语的
+ * 变体（primary/danger/ghost）——两套按钮共存时谁都不该改对方的皮肤。
+ */
 .bio-dialog-footer {
   flex: 0 0 44px;
   height: 44px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 0 12px;
-  background: #131a22;
-  border-top: 1px solid var(--bio-line, #26313d);
+  gap: var(--bio-space-2);
+  padding: 0 var(--bio-space-3);
+  background: var(--bio-surface);
+  border-top: 1px solid var(--bio-line);
 }
 
-/* footer 里的按钮沿用外壳控件的观感（外壳没有通用按钮类，这里按同一套变量画） */
-.bio-dialog-footer button {
-  height: 22px;
-  padding: 0 12px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 4px;
-  background: #121922;
-  color: var(--bio-text, #d8e2ec);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
+/**
+ * 为什么用 !important：P2 之前的业务对话框（工况/组合/荷载）各自在按钮上写了
+ * 内联 height/padding/border/color（case-dialog.js 等），而 P2b 不改它们的
+ * 业务表单（P2c 再迁）。平台只能在 footer 这一层统一观感；元素选择器 +
+ * !important 是"不改业务代码、但让所有 footer 按钮同一套 token"的最小手段。
+ * 作用域只有 .bio-dialog-footer 的直接按钮，对话框正文里的按钮不受影响。
+ */
+.bio-dialog-footer button:not(.bio-ui-btn) {
+  box-sizing: border-box !important;
+  height: var(--bio-control-sm) !important;
+  min-height: var(--bio-control-sm) !important;
+  padding: 0 var(--bio-space-3) !important;
+  border: 1px solid var(--bio-line) !important;
+  border-radius: var(--bio-radius-md) !important;
+  background: var(--bio-control-bg) !important;
+  color: var(--bio-text) !important;
+  font-family: inherit !important;
+  font-size: var(--bio-font-sm) !important;
+  line-height: 1 !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
 }
 
-.bio-dialog-footer button:hover {
-  border-color: #3a4b5c;
-  background: #18222d;
+.bio-dialog-footer button:not(.bio-ui-btn):hover:not(:disabled) {
+  border-color: var(--bio-line-hover) !important;
+  background: var(--bio-row) !important;
 }
 
-.bio-dialog-footer button.is-primary {
-  background: var(--bio-accent-dim, #1d4a63);
-  border-color: #2a6a8c;
-  color: #bfe6ff;
+.bio-dialog-footer button:not(.bio-ui-btn):focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring) !important;
 }
 
-.bio-dialog-footer button.is-primary:hover {
-  background: #235a78;
+.bio-dialog-footer button:not(.bio-ui-btn):disabled {
+  opacity: 0.45 !important;
+  cursor: not-allowed !important;
+}
+
+.bio-dialog-footer button.is-primary:not(.bio-ui-btn) {
+  background: var(--bio-accent) !important;
+  border-color: var(--bio-accent-dim) !important;
+  color: var(--bio-on-accent) !important;
+  font-weight: 600 !important;
+}
+
+.bio-dialog-footer button.is-primary:not(.bio-ui-btn):hover:not(:disabled) {
+  border-color: var(--bio-accent) !important;
+  background: var(--bio-accent) !important;
+  filter: brightness(1.08) !important;
+}
+
+/* 关闭按钮是原语 IconButton（ghost / sm）：只补一个"贴着标题栏右侧"的对齐，
+   不覆盖原语的尺寸与颜色。 */
+.bio-dialog-close.bio-ui-btn {
+  flex: none;
+  margin-left: auto;
 }
 `
 
@@ -304,6 +346,8 @@ interface DialogRecord {
   readonly backdrop: HTMLElement | null
   readonly titleSuffix: HTMLElement
   readonly resizeTarget: DialogResizeTarget | null
+  /** 窗口壳自己创建的原语句柄（关闭时释放 DOM/监听/样式引用计数）。 */
+  readonly primitives: readonly PrimitiveHandle[]
   onResize: (() => void) | null
   releaseDrag: (() => void) | null
   flashTimer: ReturnType<typeof setTimeout> | null
@@ -428,11 +472,23 @@ export function openDialog(options: DialogOptions): DialogHandle {
   const title = h('h2', 'bio-dialog-title', options.title)
   title.id = titleId
   const titleSuffix = h('div', 'bio-dialog-title-suffix')
-  const closeButton = h('button', 'bio-icon-button bio-dialog-close', '✕')
-  closeButton.type = 'button'
-  closeButton.title = t('bio-ui.dialog.2')
-  closeButton.setAttribute('aria-label', t('bio-ui.dialog.3', { p0: String(options.title) }))
-  header.append(title, titleSuffix, closeButton)
+  // 标题栏关闭按钮用原语 IconButton（ghost/sm）：与设置抽屉、属性面板的
+  // 图标按钮同一套 token。`bio-dialog-close` 是保留的兼容类名——使用方
+  // （求解日志对话框）仍靠它禁用标题栏关闭，自动化也按它定位。
+  const closeButton = IconButton(
+    {
+      icon: '✕',
+      ariaLabel: t('bio-ui.dialog.3', { p0: String(options.title) }),
+      title: t('bio-ui.dialog.2'),
+      size: 'sm',
+      className: 'bio-dialog-close',
+      onClick: () => {
+        closeRecord(record)
+      },
+    },
+    { doc },
+  )
+  header.append(title, titleSuffix, closeButton.element)
 
   const body = h('div', 'bio-dialog-body')
   const footer = h('footer', 'bio-dialog-footer')
@@ -500,6 +556,7 @@ export function openDialog(options: DialogOptions): DialogHandle {
     backdrop,
     titleSuffix,
     resizeTarget,
+    primitives: [closeButton],
     onResize: null,
     releaseDrag: null,
     flashTimer: null,
@@ -510,10 +567,6 @@ export function openDialog(options: DialogOptions): DialogHandle {
   applyInitialFocus(record)
 
   /* ── 交互：拖动 ─────────────────────────────────────────── */
-
-  closeButton.addEventListener('click', () => {
-    closeRecord(record)
-  })
 
   header.addEventListener('mousedown', (event) => {
     beginDrag(record, event)
@@ -702,16 +755,21 @@ function closeRecord(record: DialogRecord, options: { force?: boolean } = {}): b
   }
   if (record.flashTimer !== null) clearTimeout(record.flashTimer)
 
-  // 2) 移除 DOM
+  // 2) 释放窗口壳自己的原语（解绑 click、移除 DOM、减一次原语样式引用计数）。
+  //    放在移除 root 之前：destroy 是幂等的，但先释放能让"最后一个窗口关闭
+  //    后 style 标签清零"的顺序可预测。
+  for (const primitive of record.primitives) primitive.destroy()
+
+  // 3) 移除 DOM
   if (record.backdrop !== null) record.backdrop.remove()
   record.root.remove()
 
-  // 3) 从注册表/叠放顺序删除
+  // 4) 从注册表/叠放顺序删除
   dialogs.delete(record.options.id)
   stack = stack.filter((id) => id !== record.options.id)
   if (dialogs.size === 0) teardownLayer()
 
-  // 4) 通知（放在最后：回调里再 openDialog 不会看到半拆状态）
+  // 5) 通知（放在最后：回调里再 openDialog 不会看到半拆状态）
   const onClose = record.options.onClose
   if (onClose !== undefined) {
     try {

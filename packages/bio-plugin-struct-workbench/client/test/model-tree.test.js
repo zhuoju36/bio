@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { t } from '../i18n.js'
 
 import {
+  MODEL_TREE_STYLES,
   TREE_LIST_LIMIT,
   applyRowBox,
   buildModelTree,
@@ -247,7 +248,10 @@ test('模型树：面行带维度 / 面行为标记与分类色（最小视觉�
   assert.equal(row.dataset.memberKind, 'surface')
   assert.equal(row.dataset.surfaceBehavior, 'none')
   // 行标签左边线用分类色；字号 / 行高 / 缩进不变。
-  assert.equal(row.children[1].style.borderLeft, '2px solid #9aa7b4')
+  // P2b：tone 是 labels.js 的数据色，经 CSS 变量传给 `.bio-tree-row-label.has-tone`
+  //（不在行工厂里写 `style.borderLeft`，避免每行一次内联样式赋值）。
+  assert.match(row.children[1].className, /has-tone/)
+  assert.equal(row.children[1].style.getPropertyValue('--bio-tree-tone'), '#9aa7b4')
   unmount()
 })
 
@@ -490,28 +494,43 @@ function emptyDoc() {
 
 /* ─────────── 行样式：字号对齐功能区、子项缩进加大 ─────────── */
 
-/** applyRowBox 只需要一个带 style 的对象；行工厂内联在虚拟列表回调里。 */
-function rowStyleAt(depth) {
-  const element = { style: {} }
+/** applyRowBox 只需要一个带 dataset 的对象；行工厂内联在虚拟列表回调里。 */
+function rowDepthAt(depth) {
+  const element = { dataset: {} }
   applyRowBox(element, depth)
-  return element.style
+  return element.dataset.depth
+}
+
+/** 从注入 CSS 里取某一档缩进的左内边距（P2b 起样式只在 CSS 一个地方）。 */
+function paddingLeftAt(depth) {
+  const rule = new RegExp(
+    `\\.bio-tree-row\\[data-depth="${depth}"\\]\\s*\\{\\s*padding:\\s*3px 10px(?: 3px (\\d+)px)?;`,
+  )
+  const match = rule.exec(MODEL_TREE_STYLES)
+  assert.ok(match, `缺少 [data-depth="${depth}"] 的 padding 规则`)
+  if (depth === '0') return 10
+  const left = Number(match[1])
+  assert.ok(Number.isFinite(left), '左缩进必须是 px 数值')
+  return left
 }
 
 test('模型树行样式：字号 12px（与功能区小按钮标题一致），行高仍 1.4', () => {
-  for (const depth of [0, 1, 2]) {
-    const style = rowStyleAt(depth)
-    assert.equal(style.fontSize, '12px', `depth ${depth} 的行字号与 ribbon 小按钮一致`)
-    assert.equal(style.lineHeight, '1.4', '行高按行盒 24px 配合，不改成别的值')
-  }
+  assert.equal(rowDepthAt(0), '0')
+  assert.equal(rowDepthAt(1), '1')
+  assert.equal(rowDepthAt(2), '2')
+  assert.equal(rowDepthAt(99), '0', '未知深度按组头层处理，不造出第 4 档')
+  // 行 CSS 只有一份：基础字号/行高 + 三种 data-depth 缩进。
+  assert.match(MODEL_TREE_STYLES, /\.bio-tree-row \{[^}]*font-size: var\(--bio-font-sm\);/)
+  assert.match(MODEL_TREE_STYLES, /\.bio-tree-row \{[^}]*line-height: 1\.4;/)
+  assert.doesNotMatch(MODEL_TREE_STYLES, /font-size:\s*1[3-9](?:\.\d+)?px/, '树内文字不得大于 12px')
 })
 
 test('模型树行样式：depth 0/1/2 左缩进 10/34/56px，子项比组头多 24px', () => {
-  assert.equal(rowStyleAt(0).padding, '3px 10px')
-  assert.equal(rowStyleAt(1).padding, '3px 10px 3px 34px')
-  assert.equal(rowStyleAt(2).padding, '3px 10px 3px 56px')
-  const left = (style) => Number(/(\d+)px$/.exec(style.padding)?.[1])
-  assert.equal(left(rowStyleAt(1)) - left(rowStyleAt(0)), 24, '展开后的第一层比组头多缩进 24px')
-  assert.equal(left(rowStyleAt(2)) - left(rowStyleAt(1)), 22, '第二层继续加深（34→56）')
+  assert.equal(paddingLeftAt('0'), 10)
+  assert.equal(paddingLeftAt('1'), 34)
+  assert.equal(paddingLeftAt('2'), 56)
+  assert.equal(paddingLeftAt('1') - paddingLeftAt('0'), 24, '展开后的第一层比组头多缩进 24px')
+  assert.equal(paddingLeftAt('2') - paddingLeftAt('1'), 22, '第二层继续加深（34→56）')
 })
 
 test('模型树行样式：子标题 11px，树内文字不超过 12px', () => {
@@ -526,7 +545,13 @@ test('模型树行样式：子标题 11px，树内文字不超过 12px', () => {
     (element) => element.className === 'bio-tree-row bio-tree-child-header',
   )[0]
   assert.ok(childHeader, '展开荷载组后应有 child-header 行')
-  assert.equal(childHeader.style.fontSize, '11px', '子标题比组头小一号')
+  assert.match(childHeader.className, /bio-tree-child-header/)
+  // 子标题比组头小一号：类规则走 --bio-font-xs（11px），行内不再写字号。
+  assert.match(
+    MODEL_TREE_STYLES,
+    /\.bio-tree-child-header \{[^}]*font-size: var\(--bio-font-xs\);/,
+  )
+  assert.equal(childHeader.style.fontSize, undefined, '行内不再写字号')
 
   const rows = collectElements(
     container,
@@ -536,10 +561,7 @@ test('模型树行样式：子标题 11px，树内文字不超过 12px', () => {
   )
   assert.ok(rows.length > 0)
   for (const row of rows) {
-    const size = Number.parseFloat(row.style.fontSize)
-    if (Number.isFinite(size)) {
-      assert.ok(size <= 12, `树内文字不得大于 12px，实测 ${size}px（${row.className}）`)
-    }
+    assert.equal(row.style.fontSize, undefined, '行工厂不写内联字号')
   }
   unmount()
 })
@@ -909,4 +931,148 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
     if (previousConfirm === undefined) delete globalThis.confirm
     else globalThis.confirm = previousConfirm
   }
+})
+
+/* ─────────── P2b：结构/空态/筛选条迁移到 token 类 ─────────── */
+
+test('P2b 模型树：空态标题/说明是 token 类，不是内联样式', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(emptyDoc())
+  const { container, unmount } = mountTree(store)
+  const heading = collectElements(
+    container,
+    (element) => element.className === 'bio-model-tree-heading',
+  )[0]
+  const note = collectElements(
+    container,
+    (element) => element.className === 'bio-model-tree-note',
+  )[0]
+  assert.ok(heading, '标题应使用 bio-model-tree-heading')
+  assert.ok(note, '说明行应使用 bio-model-tree-note')
+  assert.equal(heading.style.cssText, '', '标题不写内联样式')
+  assert.equal(note.style.cssText, '', '说明行不写内联样式')
+  unmount()
+})
+
+test('P2b 模型树：施工阶段筛选条是 token 类，点"显示全部"仍清筛选', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(sampleDocumentWithStages())
+  store.setCurrentStage(70)
+  const { container, unmount } = mountTree(store)
+  const banner = collectElements(
+    container,
+    (element) => element.className === 'bio-tree-stage-banner',
+  )[0]
+  const link = collectElements(
+    container,
+    (element) => element.className === 'bio-tree-stage-banner-link',
+  )[0]
+  assert.ok(banner, '当前阶段应有筛选条')
+  assert.ok(link, '筛选条应有"显示全部"入口')
+  assert.equal(banner.style.cssText, '', '筛选条不写内联样式')
+  link.dispatch('click')
+  assert.equal(store.state.currentStageId, null)
+  unmount()
+})
+
+test('P2b 模型树：组头/行内动作结构可断言，虚拟列表复用不写内联样式', () => {
+  const document = createStubDocument({ clientHeight: 480 })
+  const store = createWorkbenchStore()
+  store.setDocument(sampleLargeDocument(100000))
+  const container = document.createElement('div')
+  const unmount = createModelTreePanel(store).mount(container, {
+    workspaceId: null,
+    flash() {},
+  })
+
+  const groupHeader = collectElements(
+    container,
+    (element) => element.dataset.groupHeader === 'members',
+  )[0]
+  assert.ok(groupHeader, '组头应存在')
+  assert.match(groupHeader.className, /bio-tree-group-header/)
+  assert.equal(groupHeader.children[0].textContent, '▾', '展开态箭头')
+  assert.equal(groupHeader.style.fontSize, undefined, '组头不写内联字号')
+
+  const rows = collectElements(container, (element) => element.dataset.index !== undefined)
+  assert.ok(rows.length > 0)
+  for (const row of rows) {
+    for (const key of ['display', 'color', 'fontSize', 'flex', 'borderLeft', 'padding']) {
+      assert.equal(row.style[key], undefined, `行不应写内联 ${key}`)
+    }
+  }
+  unmount()
+})
+
+test('P2b 模型树：行内删除动作是真实 button，可聚焦/可点击', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(
+    sampleDocument({
+      links: [
+        {
+          id: 12,
+          name: '端部弹簧',
+          positions: [
+            [6, 0, 4],
+            [6, 0, 3.999],
+          ],
+          stiffness: [0, 0, 1e6, 0, 0, 0],
+        },
+      ],
+    }),
+  )
+  const { container, unmount } = mountTree(store)
+  click(findElement(container, 'groupHeader', 'constraints'))
+  const action = collectElements(
+    container,
+    (element) => element.dataset.action === 'delete-link',
+  )[0]
+  assert.ok(action, '连接行应有删除动作')
+  assert.equal(action.tagName, 'BUTTON', '删除动作应是真实按钮')
+  assert.equal(action.type, 'button')
+  assert.match(action.className, /bio-tree-row-action/)
+  assert.notEqual(action.disabled, true, '删除动作默认可用')
+  unmount()
+})
+
+test('P2b 模型树（10 万构件）：挂载/滚动/选择切换基准，行数仍 O(视口)', (t) => {
+  const document = createStubDocument({ clientHeight: 480 })
+  const store = createWorkbenchStore()
+  store.setDocument(sampleLargeDocument(100000))
+  const container = document.createElement('div')
+
+  const started = performance.now()
+  const unmount = createModelTreePanel(store).mount(container, {
+    workspaceId: null,
+    flash() {},
+  })
+  const mountMs = performance.now() - started
+
+  const scrollHost = collectElements(
+    container,
+    (element) => element.dataset.treeScroll === '1',
+  )[0]
+  assert.ok(scrollHost)
+  const scrollStarted = performance.now()
+  for (let step = 0; step < 200; step += 1) {
+    scrollHost.scrollTop = step * 24
+    scrollHost.dispatch('scroll')
+  }
+  const scrollMs = performance.now() - scrollStarted
+
+  const selectStarted = performance.now()
+  for (let index = 0; index < 50; index += 1) {
+    store.select({ kind: 'member', id: (index % 500) + 1 })
+  }
+  const selectMs = performance.now() - selectStarted
+
+  const rows = collectElements(container, (element) => element.dataset.index !== undefined)
+  assert.ok(rows.length <= 20 + 6 * 2, `10 万构件下 DOM 行数应 ~O(视口)，实际 ${rows.length}`)
+  assert.ok(mountMs < 2000, `挂载应 < 2s，实际 ${mountMs.toFixed(1)}ms`)
+  assert.ok(scrollMs / 200 < 20, `单次滚动应 < 20ms，实际 ${(scrollMs / 200).toFixed(2)}ms`)
+  assert.ok(selectMs / 50 < 100, `单次选择（含整树 100k 重算）应 < 100ms，实际 ${(selectMs / 50).toFixed(2)}ms`)
+  t.diagnostic(
+    `100k 构件：挂载 ${mountMs.toFixed(1)}ms；滚动 200 帧 ${scrollMs.toFixed(1)}ms（${(scrollMs / 200).toFixed(2)}ms/帧）；选择切换 50 次 ${selectMs.toFixed(1)}ms（${(selectMs / 50).toFixed(2)}ms/次）；DOM 行 ${rows.length}`,
+  )
+  unmount()
 })

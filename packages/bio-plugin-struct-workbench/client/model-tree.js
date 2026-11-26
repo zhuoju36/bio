@@ -74,10 +74,208 @@ import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
 import { openMassSourceDialog, massSourceRowLabel } from './mass-source-dialog.js'
 import { openTimeFunctionDialog, timeFunctionRowLabel } from './time-function-dialog.js'
-import { HEADING_STYLE, NOTE_STYLE } from './styles.js'
 import { toDisplayAngle, toDisplayPoint } from './units.js'
 import { h } from './vdom.js'
 import { createVirtualList } from './virtual-list.js'
+
+/**
+ * 模型树样式（P2b）。
+ *
+ * 行 DOM 由虚拟列表原地复用，**不能在行工厂里逐属性写内联样式**（每次滚动
+ * 每行十几次 style 赋值，10 万构件时是纯浪费）。P2b 把呈现全部收进这一份
+ * 注入 CSS：
+ *
+ *  - 类名 `bio-tree-*` 保留（既有自动化/旧测试的选择器不用改）；
+ *  - 行高/缩进/字号由 `[data-depth]` 决定，组头/子标题/说明行各自一档；
+ *  - 颜色只用 `--bio-*` token；构件分类色是**数据**（labels.js 的 tone），
+ *    经行级 CSS 变量 `--bio-tree-tone` 注入，不新增色值表；
+ *  - 经宿主 `api.injectStylesOnce` 注入一次（客户端插件不能 import bio-ui），
+ *    没有注入器的旧宿主只失去观感，行结构与点击行为不变。
+ */
+export const MODEL_TREE_STYLES = `
+.bio-model-tree {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.bio-model-tree-heading {
+  margin: 0 0 var(--bio-space-2);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--bio-muted);
+}
+
+.bio-model-tree-note {
+  margin: var(--bio-space-1) 0 0;
+  font-size: var(--bio-font-xs);
+  color: var(--bio-muted);
+  line-height: 1.5;
+}
+
+.bio-model-tree-note.is-footer { flex: none; }
+
+.bio-tree-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.bio-tree-stage-banner {
+  margin: 6px 10px;
+  padding: 5px var(--bio-space-2);
+  border: 1px solid var(--bio-accent-dim);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-sel);
+  color: var(--bio-accent-text);
+  font-size: var(--bio-font-xs);
+  display: flex;
+  gap: var(--bio-space-2);
+  align-items: center;
+  flex: none;
+}
+
+.bio-tree-stage-banner-link {
+  margin-left: auto;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+/* 行：基础盒模型只写一次；缩进按 data-depth 分档（10 / 34 / 56px）。
+   字号 12px 与功能区小按钮标题一致，行高 1.4 配合 24px 行盒。 */
+.bio-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--bio-font-sm);
+  line-height: 1.4;
+  color: var(--bio-text-dim);
+}
+
+.bio-tree-row[data-depth="0"] { padding: 3px 10px; }
+.bio-tree-row[data-depth="1"] { padding: 3px 10px 3px 34px; }
+.bio-tree-row[data-depth="2"] { padding: 3px 10px 3px 56px; }
+
+.bio-tree-group-header {
+  cursor: pointer;
+  color: var(--bio-text);
+  font-weight: 500;
+}
+
+.bio-tree-child-header {
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+}
+
+.bio-tree-note {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+
+.bio-tree-note.is-actionable { cursor: pointer; }
+.bio-tree-note.is-actionable .bio-tree-row-label { text-decoration: underline dotted; }
+
+.bio-tree-more {
+  cursor: pointer;
+  color: var(--bio-accent);
+}
+
+.bio-tree-item { color: var(--bio-text-dim); }
+.bio-tree-item.is-selectable { cursor: pointer; }
+.bio-tree-item.is-selected,
+.bio-tree-item.is-active {
+  background: var(--bio-sel);
+  box-shadow: inset 2px 0 0 var(--bio-accent);
+  color: var(--bio-text);
+}
+
+.bio-tree-row-arrow {
+  flex: none;
+  width: 12px;
+  color: var(--bio-muted);
+  font-size: 10px;
+}
+
+.bio-tree-row-label {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bio-tree-row-label.has-tone {
+  border-left: 2px solid var(--bio-tree-tone, transparent);
+  padding-left: var(--bio-space-1);
+}
+
+.bio-tree-row-detail {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+
+.bio-tree-row-badge {
+  flex: none;
+  margin-left: auto;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+
+.bio-tree-row-action {
+  display: none;
+  flex: none;
+  margin-left: var(--bio-space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--bio-error);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+
+.bio-tree-row-action.is-visible { display: inline; }
+.bio-tree-row-action:hover { text-decoration: underline; }
+
+.bio-tree-definition .bio-tree-row-label { flex: 0 0 auto; }
+.bio-tree-definition .bio-tree-row-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bio-tree-definition .bio-tree-row-badge { display: none; }
+
+.bio-tree-link .bio-tree-row-label { flex: 0 0 auto; }
+.bio-tree-link .bio-tree-row-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bio-tree-link .bio-tree-row-badge { display: none; }
+`
+
+const styledDocuments = new WeakSet()
+
+/** 懒注入模型树样式；没有注入器的旧宿主跳过（只影响观感）。 */
+function ensureModelTreeStyles(view, doc) {
+  if (doc === null || doc === undefined || styledDocuments.has(doc)) return
+  const inject = view?.api?.injectStylesOnce
+  if (typeof inject !== 'function') return
+  try {
+    inject('bio-workbench.model-tree', MODEL_TREE_STYLES, { doc })
+    styledDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] 模型树样式注入失败', error)
+  }
+}
 
 /**
  * 默认折叠的分组：只有「构件」默认展开。
@@ -937,60 +1135,55 @@ export function flattenModelTree(model, options = {}) {
 
 // ── 渲染（行 DOM 由虚拟列表按可见窗口创建） ───────────────────
 
-/** 行内五个 span 的角色固定：箭头 / 标签 / 细节 / 徽标 / 行内动作（复用节点时只改内容）。 */
-const ROW_SPAN_COUNT = 5
+/** 行内子节点：箭头 / 标签 / 细节 / 徽标 / 行内动作（复用节点时只改内容）。 */
+const ROW_CHILD_COUNT = 5
 
-function ensureRowSpans(element, ownerDocument) {
-  let spans = element.children
-  while (spans.length < ROW_SPAN_COUNT) {
+/**
+ * 行内前 4 个是 span，第 5 个是真实 `<button>`（连接/支座的「删除」）。
+ *
+ * P2b 之前删除动作是一个 `<span>` + 点击冒泡；键盘用户既聚焦不到也按不动。
+ * 换成 button 后语义与命中区域都与视觉一致，行工厂的复用契约不变
+ *（只改 textContent / class / dataset，不重建节点）。
+ */
+function ensureRowChildren(element, ownerDocument) {
+  let children = element.children
+  while (children.length < ROW_CHILD_COUNT - 1) {
     element.append(ownerDocument.createElement('span'))
-    spans = element.children
+    children = element.children
   }
-  return spans
+  if (children.length < ROW_CHILD_COUNT) {
+    const button = ownerDocument.createElement('button')
+    button.type = 'button'
+    element.append(button)
+  }
+  return element.children
 }
 
 /**
- * 行样式：只设**本行需要**的属性，绝不 `style.cssText = ...`。
+ * 行盒：只写 `data-depth`，盒模型/字号/缩进都在 {@link MODEL_TREE_STYLES} 里。
  *
- * 虚拟列表会往同一个元素上写 `position/top/height`；用 cssText 会把它们清掉，
- * 行就叠到 (0,0) 上。逐属性写还有一个好处：复用行时不用先清空。
+ * 为什么不再逐属性写 `element.style.*`：虚拟列表滚动时每一行都要复用重画，
+ * 旧实现每行十几次 style 赋值；10 万构件的滚动帧里这是可观测的开销。
+ * 导出只为单测直接断言 depth → 缩进契约（行工厂内联在虚拟列表回调里）。
  *
- * 字号 12px：与功能区小按钮标题（`.bio-shell-ribbon-button.is-small` 12px）
- * 对齐，树行不会再比 ribbon 文字重。缩进 10 / 34 / 56px：一层子项比组头多
- * 24px，展开后子行与组标题一眼分得开（16px 时两者容易混）。
- *
- * 导出只为单测能直接断言字号/缩进（行工厂内联在虚拟列表回调里，不好单独取行）。
+ * @param {{dataset: Record<string, string>}} element
+ * @param {number} depth
  */
 export function applyRowBox(element, depth) {
-  const style = element.style
-  style.display = 'flex'
-  style.alignItems = 'center'
-  style.gap = '6px'
-  style.boxSizing = 'border-box'
-  style.overflow = 'hidden'
-  style.whiteSpace = 'nowrap'
-  style.fontSize = '12px'
-  style.lineHeight = '1.4'
-  style.padding =
-    depth === 0 ? '3px 10px' : depth === 1 ? '3px 10px 3px 34px' : '3px 10px 3px 56px'
+  element.dataset.depth = depth === 1 || depth === 2 ? String(depth) : '0'
 }
 
-function resetSpan(span) {
-  span.textContent = ''
-  span.style.display = ''
-  span.style.color = ''
-  span.style.fontSize = ''
-  span.style.fontWeight = ''
-  span.style.flex = ''
-  span.style.width = ''
-  span.style.minWidth = ''
-  span.style.overflow = ''
-  span.style.textOverflow = ''
-  span.style.whiteSpace = ''
-  span.style.marginLeft = ''
-  span.style.textDecoration = ''
-  span.style.borderLeft = ''
-  span.style.paddingLeft = ''
+/** 复用行时把子节点恢复成空壳（class 由行种类重新给，不保留上一行的）。 */
+function resetRowChild(child) {
+  child.textContent = ''
+  child.className = ''
+  child.hidden = false
+  child.removeAttribute?.('title')
+  if (child.dataset !== undefined) {
+    delete child.dataset.action
+    delete child.dataset.itemId
+    delete child.dataset.group
+  }
 }
 
 /** 四位以上按三位一组加空格（「还有 99 500 个」比 99500 好读）。 */
@@ -1150,8 +1343,13 @@ function handleTreeRowClick(row, view) {
 }
 
 /**
- * 行工厂：首次建一个 div + 4 个 span；之后收到 reuse 就改文字/样式并返回
- * 同一个节点（虚拟列表据此保持 `可见行 + 2×overscan` 个 DOM 行）。
+ * 行工厂：首次建一个 div + 4 个 span + 1 个 button；之后收到 reuse 就改
+ * 文字/class/dataset 并返回同一个节点（虚拟列表据此保持
+ * `可见行 + 2×overscan` 个 DOM 行）。
+ *
+ * 行内不再写任何内联样式：种类 → 类名（`bio-tree-*`），缩进 → `data-depth`，
+ * 构件分类色 → 标签上的 `--bio-tree-tone` 变量。滚动复用时只做
+ * textContent/class/dataset 三类赋值。
  */
 function createTreeRowFactory(ownerDocument, rows, view) {
   return (index, reuse) => {
@@ -1159,7 +1357,6 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     let element = reuse
     if (element === undefined) {
       element = ownerDocument.createElement('div')
-      element.className = 'bio-tree-row'
       element.addEventListener('click', (event) => {
         const at = Number(element.dataset.index)
         const row = rows[at]
@@ -1185,54 +1382,27 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         handleTreeRowClick(row, view)
       })
     }
-    const spans = ensureRowSpans(element, ownerDocument)
-    for (const span of spans) resetSpan(span)
+
+    const children = ensureRowChildren(element, ownerDocument)
+    for (const child of children) resetRowChild(child)
     clearRowDataset(element)
 
     const depth = typeof model?.depth === 'number' ? model.depth : 0
     applyRowBox(element, depth)
-    const style = element.style
-    style.background = ''
-    style.boxShadow = ''
-    style.color = '#c3cfdb'
-    style.cursor = ''
-    style.fontWeight = ''
-    // 复用行时清掉上一行的悬停提示（连接行会写完整标题/副标题）。
+    const arrow = children[0]
+    const label = children[1]
+    const detail = children[2]
+    const badge = children[3]
+    const action = children[4]
+
+    element.className = 'bio-tree-row'
     element.removeAttribute('title')
 
-    const arrow = spans[0]
-    const label = spans[1]
-    const detail = spans[2]
-    const badge = spans[3]
-    const action = spans[4]
-
-    label.style.flex = '0 1 auto'
-    label.style.minWidth = '0'
-    label.style.overflow = 'hidden'
-    label.style.textOverflow = 'ellipsis'
-
-    arrow.style.flex = 'none'
-    arrow.style.width = '12px'
-    arrow.style.color = '#7d8b9a'
-    arrow.style.fontSize = '10px'
-
-    detail.style.flex = 'none'
-    detail.style.color = '#7d8b9a'
-    detail.style.fontSize = '11px'
-
-    badge.style.flex = 'none'
-    badge.style.marginLeft = 'auto'
-    badge.style.color = '#7d8b9a'
-    badge.style.fontSize = '11px'
-
-    action.style.display = 'none'
-    action.style.flex = 'none'
-    action.style.marginLeft = '4px'
-    action.style.fontSize = '11px'
-    action.style.cursor = 'pointer'
-    action.textContent = ''
-    delete action.dataset.action
-    delete action.dataset.itemId
+    arrow.className = 'bio-tree-row-arrow'
+    label.className = 'bio-tree-row-label'
+    detail.className = 'bio-tree-row-detail'
+    badge.className = 'bio-tree-row-badge'
+    action.className = 'bio-tree-row-action'
 
     if (model === undefined) {
       element.dataset.treeKind = 'unknown'
@@ -1240,15 +1410,10 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     }
 
     element.dataset.treeKind = model.kind
-    element.className = 'bio-tree-row'
 
     if (model.kind === 'group-header') {
       element.className = 'bio-tree-row bio-tree-group-header'
       element.dataset.groupHeader = model.groupKey
-      style.cursor = 'pointer'
-      style.color = '#d6e2ee'
-      style.fontWeight = '500'
-      arrow.style.display = ''
       arrow.textContent = model.collapsed ? '▸' : '▾'
       label.textContent = model.label
       if (model.badge !== undefined) badge.textContent = model.badge
@@ -1258,23 +1423,18 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (model.kind === 'child-header') {
       element.className = 'bio-tree-row bio-tree-child-header'
       element.dataset.groupChild = model.childKey
-      style.color = '#9fb0c0'
-      style.fontSize = '11px'
-      arrow.style.display = 'none'
+      arrow.hidden = true
       label.textContent = `${model.label}（${String(model.count)}）`
       return element
     }
 
     if (model.kind === 'note') {
       element.className = 'bio-tree-row bio-tree-note'
-      style.color = '#7d8b9a'
-      style.fontSize = '11px'
-      arrow.style.display = 'none'
+      arrow.hidden = true
       label.textContent = model.text
       // 空定义组的说明行可点进「定义」对话框（没有动作时仍是普通说明）。
       if (model.action !== undefined) {
-        style.cursor = 'pointer'
-        label.style.textDecoration = 'underline dotted'
+        element.className = 'bio-tree-row bio-tree-note is-actionable'
         element.dataset.action = String(model.action.kind ?? '')
       }
       return element
@@ -1284,9 +1444,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       element.className = 'bio-tree-row bio-tree-more'
       element.dataset.action = 'show-more'
       element.dataset.group = model.groupKey
-      style.cursor = 'pointer'
-      style.color = '#4cc2ff'
-      arrow.style.display = 'none'
+      arrow.hidden = true
       label.textContent = t('workbench.tree.more', { count: formatCount(model.remaining) })
       return element
     }
@@ -1295,7 +1453,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     const item = model.item
     if (item === null || item === undefined) {
       element.className = 'bio-tree-row bio-tree-note'
-      arrow.style.display = 'none'
+      arrow.hidden = true
       return element
     }
     const isStage = item.kind === 'stage' || item.kind === 'stage-all'
@@ -1305,63 +1463,44 @@ function createTreeRowFactory(ownerDocument, rows, view) {
         item.kind === 'member' ||
         item.kind === 'link' ||
         item.kind === 'support' ||
-        item.kind === 'isolated'
+        item.kind === 'isolated' ||
         // 截面/材料行只读但可点击（选中引用它的构件），没有编辑/删除动作。
         item.kind === 'section' ||
         item.kind === 'material'
-    element.className = `bio-tree-row bio-tree-item${isStage ? ' bio-tree-stage' : ''}`
+    let className = 'bio-tree-row bio-tree-item'
+    if (isStage) className += ' bio-tree-stage'
+    if (selectable) className += ' is-selectable'
+    if (item.kind === 'section' || item.kind === 'material') {
+      className += ' bio-tree-definition'
+    }
+    if (item.kind === 'link') className += ' bio-tree-link'
+    if (item.selected === true) {
+      className += isStage ? ' is-active' : ' is-selected'
+    }
+    element.className = className
     element.dataset.itemKind = item.kind
     element.dataset.itemId = String(item.id)
     if (typeof item.memberKind === 'string') element.dataset.memberKind = item.memberKind
     if (typeof item.surfaceBehavior === 'string') {
       element.dataset.surfaceBehavior = item.surfaceBehavior
     }
-    if (selectable) style.cursor = 'pointer'
-    if (item.selected === true) {
-      element.className += isStage ? ' is-active' : ' is-selected'
-      style.background = '#17384a'
-      style.boxShadow = 'inset 2px 0 0 #4cc2ff'
-      style.color = '#eaf6ff'
-    }
-    arrow.style.display = 'none'
+    arrow.hidden = true
     label.textContent = typeof item.label === 'string' ? item.label : ''
-    // 维度分类色：只加一条左边线，字号 / 行高 / 缩进都不变。
+    // 维度分类色：只加一条左边线，字号 / 行高 / 缩进都不变。tone 是
+    // labels.js 给的数据色，经行级变量传入 CSS（不在这里写裸色值）。
     if (typeof item.tone === 'string' && item.tone !== '') {
-      label.style.borderLeft = `2px solid ${item.tone}`
-      label.style.paddingLeft = '4px'
+      label.className = 'bio-tree-row-label has-tone'
+      label.style.setProperty('--bio-tree-tone', item.tone)
     }
     if (item.detail !== undefined) detail.textContent = item.detail
     if (item.badge !== undefined) badge.textContent = item.badge
     // 定义行的悬停提示（完整引用构件清单）由 buildModelTree 预先拼好。
     if (typeof item.title === 'string' && item.title !== '') element.title = item.title
-    if (item.kind === 'section' || item.kind === 'material') {
-      // 定义名/尺寸**不缩**（英文副标题比中文长，默认 flex 会把 `400×400`
-      // 压成 `400×…`）；让副标题吃掉剩余宽度，放不下时省略，完整内容在 title。
-      label.style.flex = '0 0 auto'
-      detail.style.flex = '1 1 auto'
-      detail.style.minWidth = '0'
-      detail.style.overflow = 'hidden'
-      detail.style.textOverflow = 'ellipsis'
-      // 没有计数徽标：隐藏它，右侧弹性位让给副标题。
-      badge.style.display = 'none'
-    }
     if (item.kind === 'link') {
       // 连接条目信息量最大（编号/名称/两端坐标/刚度摘要），默认 248px 左栏
       // 放不下：标签保持完整、副标题可压缩，完整内容另放进 title 悬停提示。
       // 删除动作始终在最右，不被长副标题挤走。
-      label.style.flex = '0 0 auto'
-      detail.style.flex = '1 1 auto'
-      detail.style.minWidth = '0'
-      detail.style.overflow = 'hidden'
-      detail.style.textOverflow = 'ellipsis'
-      // 空徽标默认有 `margin-left:auto`，会把副标题挤到一个字宽；连接行没有
-      // 徽标，让删除动作去占这个右侧弹性位。
-      badge.style.display = 'none'
-      action.style.display = ''
-      // 副标题自己 flex:1 吃掉剩余宽度，删除动作自然贴右；不要再给 action
-      // `margin-left:auto`，否则它会先把剩余空间占掉，副标题只剩一个词。
-      action.style.marginLeft = '4px'
-      action.style.color = '#ff9a9a'
+      action.className = 'bio-tree-row-action is-visible'
       action.textContent = t('workbench.link.delete')
       action.dataset.action = 'delete-link'
       action.dataset.itemId = String(item.id)
@@ -1369,18 +1508,16 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       element.title = `${label.textContent} · ${item.detail ?? ''}`
     } else if (item.kind === 'support') {
       // 与连接行同一套行内删除样式：始终贴右、红色、悬停说明可撤销。
-      badge.style.display = 'none'
-      action.style.display = ''
-      action.style.color = '#ff9a9a'
+      badge.hidden = true
+      action.className = 'bio-tree-row-action is-visible'
       action.textContent = t('workbench.support.delete')
       action.dataset.action = 'delete-support'
       action.dataset.itemId = String(item.id)
       action.title = t('workbench.support.delete-title', { id: String(item.id) })
       element.title = `${label.textContent}${item.detail === undefined ? '' : ` · ${item.detail}`}`
     } else if (item.kind === 'isolated') {
-      badge.style.display = 'none'
-      action.style.display = ''
-      action.style.color = '#ff9a9a'
+      badge.hidden = true
+      action.className = 'bio-tree-row-action is-visible'
       action.textContent = t('workbench.isolated.delete')
       action.dataset.action = 'delete-isolated'
       action.dataset.itemId = String(item.index)
@@ -1393,13 +1530,19 @@ function createTreeRowFactory(ownerDocument, rows, view) {
 
 /** 纯函数：视图状态 → 模型树 vnode。 */
 export function renderModelTree(view) {
+  // 注入只做一次（WeakSet 按文档）；没有注入器的旧宿主只失去观感。
+  // 这里用全局 document 覆盖"空树"分支——它没有 mountTree 的滚动容器可取 doc。
+  ensureModelTreeStyles(
+    view,
+    typeof globalThis.document === 'object' ? globalThis.document : undefined,
+  )
   const model = buildModelTree(view)
   if (model.empty) {
     return h(
       'section',
       { class: 'bio-model-tree' },
-      h('h3', { style: HEADING_STYLE }, t('workbench.tree.title')),
-      h('p', { style: NOTE_STYLE }, model.message),
+      h('h3', { class: 'bio-model-tree-heading' }, t('workbench.tree.title')),
+      h('p', { class: 'bio-model-tree-note' }, model.message),
     )
   }
 
@@ -1412,25 +1555,19 @@ export function renderModelTree(view) {
 
   return h(
     'section',
-    {
-      class: 'bio-model-tree',
-      // 左栏高度由外壳的 .bio-slot-body 决定；这里接一条确定高度的 flex 链，
-      // 下面的滚动区才有上界（否则占位高度会把它撑到 count×rowHeight）。
-      style: 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto',
-    },
-    h('h3', { style: HEADING_STYLE }, t('workbench.tree.title')),
-    model.message === '' ? null : h('p', { style: NOTE_STYLE }, model.message),
-    model.stageProblem === null ? null : h('p', { style: NOTE_STYLE }, model.stageProblem),
+    // 左栏高度由外壳的 .bio-slot-body 决定；.bio-model-tree 接一条确定高度的
+    // flex 链，下面的滚动区才有上界（否则占位高度会把它撑到 count×rowHeight）。
+    { class: 'bio-model-tree' },
+    h('h3', { class: 'bio-model-tree-heading' }, t('workbench.tree.title')),
+    model.message === '' ? null : h('p', { class: 'bio-model-tree-note' }, model.message),
+    model.stageProblem === null
+      ? null
+      : h('p', { class: 'bio-model-tree-note' }, model.stageProblem),
     model.stage === null
       ? null
       : h(
           'div',
-          {
-            class: 'bio-tree-stage-banner',
-            style:
-              'margin:6px 10px;padding:5px 8px;border:1px solid #2a6a8c;border-radius:4px;' +
-              'background:#17384a;color:#bfe6ff;font-size:11.5px;display:flex;gap:8px;align-items:center;flex:none',
-          },
+          { class: 'bio-tree-stage-banner' },
           t('workbench.tree.stage-banner', {
             index: model.stage.index + 1,
             name: model.stage.name,
@@ -1442,7 +1579,7 @@ export function renderModelTree(view) {
           h(
             'span',
             {
-              style: 'margin-left:auto;cursor:pointer;text-decoration:underline dotted',
+              class: 'bio-tree-stage-banner-link',
               onClick: () => view?.onStageChange?.(null),
               dataset: { action: 'show-all-stages' },
             },
@@ -1451,13 +1588,12 @@ export function renderModelTree(view) {
         ),
     h('div', {
       class: 'bio-tree-scroll',
-      style: 'flex:1 1 auto;min-height:0;overflow:auto',
       dataset: { treeScroll: '1' },
       ref: (element) => view?.ui?.mountTree?.(element, rows, view),
     }),
     h(
       'p',
-      { style: NOTE_STYLE + ';flex:none' },
+      { class: 'bio-model-tree-note is-footer' },
       model.groupCount === 0
         ? t('workbench.tree.no-groups')
         : t('workbench.tree.extra-groups', {
@@ -1566,6 +1702,8 @@ function createModelTreeUi(repaint, store) {
       const ownerDocument = host.ownerDocument
         ?? (typeof globalThis.document === 'object' ? globalThis.document : undefined)
       if (ownerDocument === undefined) return
+      // 行 DOM 由虚拟列表按可见窗口创建；样式必须在第一行产生前注入。
+      ensureModelTreeStyles(view, ownerDocument)
       const list = createVirtualList({
         scrollHost: host,
         rowHeight: TREE_ROW_HEIGHT,

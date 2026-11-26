@@ -6,6 +6,7 @@ import {
   DIALOG_DEFAULT_HEIGHT,
   DIALOG_DEFAULT_WIDTH,
   DIALOG_MIN_VISIBLE,
+  DIALOG_STYLES,
   closeAllDialogs,
   closeDialog,
   clampDialogGeometry,
@@ -134,6 +135,10 @@ class StubElement {
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, String(value))
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name)
   }
 
   getAttribute(name: string): string | null {
@@ -744,7 +749,9 @@ test('对话框：关闭时解绑 window resize 与 document keydown，并移除
   const handle = openDialog({ id: 'cleanup', title: '定义截面' })
   assert.equal(harness.resize.added.length, 1)
   assert.equal(harness.doc.listenerCount('keydown'), 1, 'Esc 监听应挂上')
-  assert.equal(harness.doc.head.childNodes.length, 1, '应注入对话框样式')
+  // 两份样式：对话框壳 + 关闭按钮用的原语（IconButton）。原语样式按引用
+  // 计数注入，来自同一个注入器（check:styles 要求只能有 injectStylesOnce）。
+  assert.equal(harness.doc.head.childNodes.length, 2, '应注入对话框与原语样式')
 
   handle.close()
 
@@ -778,4 +785,36 @@ test('外壳销毁：关闭全部对话框，并解绑它们的 window 监听', 
     assert.ok(harness.resize.removed.includes(listener), '每个窗口的 resize 监听都要解绑且配对')
   }
   assert.equal(harness.doc.listenerCount('keydown'), 0)
+})
+
+// ── P2b：壳/按钮统一 ─────────────────────────────────────────
+
+test('对话框 P2b：关闭按钮是原语 IconButton（ghost/sm），仍保留 bio-dialog-close 定位类', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'primitive-close', title: '定义截面' })
+  const closeButton = byClassOne(handle.root, 'bio-dialog-close')
+  assert.ok(closeButton !== undefined)
+  assert.equal(closeButton.tagName, 'BUTTON')
+  assert.equal(closeButton.classList.contains('bio-ui-btn'), true, '应是原语按钮')
+  assert.equal(closeButton.classList.contains('bio-ui-btn--icon'), true, '图标按钮不占文字宽度')
+  assert.equal(closeButton.classList.contains('bio-ui-btn--sm'), true, '标题栏 28px，用 26px 小按钮')
+  assert.equal(closeButton.getAttribute('aria-label'), '关闭「定义截面」')
+  // 点击仍走 onBeforeClose/close 同一条路径。
+  closeButton.dispatch('click')
+  assert.deepEqual([...listDialogs()], [])
+
+  const guarded = openDialog({ id: 'primitive-close-guard', title: '未保存', onBeforeClose: () => false })
+  byClassOne(guarded.root, 'bio-dialog-close')?.dispatch('click')
+  assert.deepEqual([...listDialogs()], ['primitive-close-guard'], '原语按钮也要尊重关闭守卫')
+})
+
+test('对话框 P2b：样式只引用 token，footer 原生按钮与 Button 同一套控件高', () => {
+  assert.doesNotMatch(DIALOG_STYLES, /#[0-9a-fA-F]{3,8}\b/, '不允许裸 hex')
+  assert.doesNotMatch(DIALOG_STYLES, /\brgba?\(/, '不允许裸 rgb/rgba')
+  assert.match(DIALOG_STYLES, /\.bio-dialog-footer button:not\(\.bio-ui-btn\)/)
+  assert.match(DIALOG_STYLES, /height: var\(--bio-control-sm\)/)
+  assert.match(DIALOG_STYLES, /var\(--bio-radius-md\)/)
+  assert.match(DIALOG_STYLES, /box-shadow: 0 0 0 2px var\(--bio-focus-ring\)/)
 })

@@ -38,6 +38,197 @@ export const SOLVE_LOG_LIMIT = 2000
  */
 export const SOLVE_STALL_MS = 5 * 60 * 1000
 
+/**
+ * 求解对话框样式（P2b）。
+ *
+ * 全部走 `--bio-*` token（与 bio-ui 原语同一套），经宿主 `api.injectStylesOnce`
+ * 注入：客户端插件是服务端原样下发的浏览器模块，不能 import bio-ui，也不能
+ * 新增 `.css` 文件。没有 `injectStylesOnce` 的旧宿主只失去观感，行为不变。
+ *
+ * 类名用 `bio-solve-*` 命名空间，元素选择器只出现在 `.bio-solve-*` 之内，
+ * 不改宿主的全局按钮/日志样式。
+ */
+export const SOLVE_STYLES = `
+.bio-solve-dialog {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: var(--bio-space-3) 14px;
+  gap: 10px;
+}
+
+.bio-solve-subtitle {
+  margin: 0 2px;
+  color: var(--bio-text-dim);
+  font: var(--bio-font-xs) / 1.4 system-ui, sans-serif;
+}
+
+.bio-solve-summary {
+  padding: 10px var(--bio-space-3);
+  border-radius: var(--bio-radius-sm);
+  border: 1px solid var(--bio-line);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: var(--bio-font-md) / 1.5 system-ui, sans-serif;
+}
+
+.bio-solve-summary.is-ok { border-color: var(--bio-ok); }
+.bio-solve-summary.is-warn { border-color: var(--bio-warn); }
+.bio-solve-summary.is-error {
+  border-color: var(--bio-error);
+  color: var(--bio-error-text);
+}
+.bio-solve-summary.is-info { border-color: var(--bio-line); }
+
+.bio-solve-summary-head {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  min-width: 0;
+}
+
+.bio-solve-summary-title {
+  font-weight: 600;
+}
+
+.bio-solve-summary-detail {
+  margin-top: var(--bio-space-1);
+  color: inherit;
+  opacity: 0.9;
+  white-space: pre-wrap;
+}
+
+.bio-solve-progress {
+  width: 100%;
+  height: 6px;
+  margin-top: var(--bio-space-1);
+  accent-color: var(--bio-accent);
+}
+
+.bio-solve-progress[hidden],
+.bio-solve-log-hint[hidden] { display: none; }
+
+.bio-solve-log-hint {
+  margin: 0;
+  color: var(--bio-text-dim);
+  font: var(--bio-font-xs) / 1.4 system-ui, sans-serif;
+}
+
+.bio-solve-log {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  font: var(--bio-font-sm) / 1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--bio-text);
+}
+
+.bio-solve-log-row {
+  display: grid;
+  grid-template-columns: 64px 42px minmax(70px, 140px) 1fr;
+  gap: var(--bio-space-1);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bio-solve-log-row.is-warn { color: var(--bio-warn); }
+.bio-solve-log-row.is-error { color: var(--bio-error-text); }
+.bio-solve-log-scope { overflow: hidden; text-overflow: ellipsis; }
+
+.bio-solve-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--bio-space-2);
+  flex-wrap: wrap;
+}
+
+/* 原语按钮自己带 display:inline-flex，会盖过 UA 的 [hidden]；这里显式收起
+   "查看结果/查看问题"这类按状态显隐的按钮。 */
+.bio-solve-actions .bio-ui-btn[hidden] { display: none; }
+
+/* 旧宿主没有 api.ui 时的按钮兜底：token 与 .bio-ui-btn--sm 对齐。 */
+.bio-solve-button {
+  box-sizing: border-box;
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-3);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-sm);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bio-solve-button:hover:not(:disabled) {
+  border-color: var(--bio-line-hover);
+  background: var(--bio-row);
+}
+
+.bio-solve-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
+}
+
+.bio-solve-button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.bio-solve-button.is-primary {
+  border-color: var(--bio-accent-dim);
+  background: var(--bio-accent);
+  color: var(--bio-on-accent);
+  font-weight: 600;
+}
+
+.bio-solve-button.is-primary:hover:not(:disabled) {
+  border-color: var(--bio-accent);
+  background: var(--bio-accent);
+  filter: brightness(1.08);
+}
+
+/* 状态 chip 的旧宿主兜底（有 api.ui 时用原语 StatusChip）。 */
+.bio-solve-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: 999px;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.bio-solve-chip.is-ok { border-color: var(--bio-ok); color: var(--bio-ok); }
+.bio-solve-chip.is-warn { border-color: var(--bio-warn); color: var(--bio-warn); }
+.bio-solve-chip.is-error { border-color: var(--bio-error); color: var(--bio-error-text); }
+.bio-solve-chip.is-info { border-color: var(--bio-accent-dim); color: var(--bio-accent-text); }
+`
+
+const styledDocuments = new WeakSet()
+
+/** 懒注入求解对话框样式；旧宿主没有注入器时跳过（只影响观感）。 */
+function ensureSolveStyles(api, doc) {
+  if (doc === null || doc === undefined || styledDocuments.has(doc)) return
+  const inject = api?.injectStylesOnce
+  if (typeof inject !== 'function') return
+  try {
+    inject('bio-workbench.solve-dialog', SOLVE_STYLES, { doc })
+    styledDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] 求解对话框样式注入失败', error)
+  }
+}
+
 /** 最近一次运行（关闭对话框后仍保留，供胶囊重开）；不持久化。 */
 let lastRecord = null
 /** 当前挂载的对话框（最多一个）。 */
@@ -289,9 +480,123 @@ export function installShortcutGuard(doc, shouldBlock) {
 /* ─────────────── 对话框挂载 ─────────────── */
 
 /**
+ * 动作按钮适配器：有 `api.ui.Button` 时用原语，否则退回原生 `<button>`。
+ *
+ * 两条路径的**行为契约一致**：`setDisabled` 同时改原生属性与原语内部状态，
+ * `setHidden` 只控制显隐（原语没有 hidden 入参，但根节点就是 `<button>`），
+ * `destroy` 解绑监听并释放原语样式引用。旧宿主（没有 `api.ui`）里仍然是
+ * P93 的按钮外观，只把样式换成 token 类。
+ */
+function createActionButton(api, doc, label, options = {}) {
+  const { primary = false, role = '', onClick } = options
+  const ui = api?.ui
+  if (ui !== null && typeof ui === 'object' && typeof ui.Button === 'function') {
+    try {
+      const handle = ui.Button({
+        label,
+        size: 'sm',
+        variant: primary ? 'primary' : 'secondary',
+        className: role === '' ? 'bio-solve-action' : `bio-solve-action bio-solve-${role}`,
+        ...(typeof onClick === 'function' ? { onClick } : {}),
+      }, { doc })
+      if (role !== '') handle.element.dataset.solveAction = role
+      return {
+        element: handle.element,
+        primitive: true,
+        setDisabled(disabled) {
+          handle.update({ disabled: disabled === true })
+        },
+        setHidden(hidden) {
+          handle.element.hidden = hidden === true
+        },
+        setTitle(title) {
+          handle.update({ title })
+        },
+        destroy() {
+          handle.destroy?.()
+        },
+      }
+    } catch (error) {
+      console.warn('[bio-workbench-client] 求解按钮原语创建失败，退回原生按钮', error)
+    }
+  }
+  const button = doc.createElement('button')
+  button.type = 'button'
+  button.className =
+    `bio-solve-button bio-solve-action${role === '' ? '' : ` bio-solve-${role}`}` +
+    (primary ? ' is-primary' : '')
+  button.textContent = label
+  if (role !== '') button.dataset.solveAction = role
+  if (typeof onClick === 'function') button.addEventListener('click', onClick)
+  return {
+    element: button,
+    primitive: false,
+    setDisabled(disabled) {
+      button.disabled = disabled === true
+    },
+    setHidden(hidden) {
+      button.hidden = hidden === true
+    },
+    setTitle(title) {
+      button.title = title ?? ''
+    },
+    destroy() {
+      if (typeof onClick === 'function') button.removeEventListener?.('click', onClick)
+      button.remove?.()
+    },
+  }
+}
+
+/**
+ * 状态 chip 适配器：有原语 `StatusChip` 用它，否则原生 `<span>` + token 类。
+ *
+ * 求解状态（求解中 / 完成 / 警告 / 失败）是用户最先看的一行，P93 原来把
+ * 阶段标题直接写成一行文字；P2b 把它变成显式状态 chip，颜色由 `solveSummary`
+ * 的 tone 决定（纯函数已经定好五态，不在 DOM 层另造映射）。
+ */
+function createStatusChip(api, doc) {
+  const ui = api?.ui
+  if (ui !== null && typeof ui === 'object' && typeof ui.StatusChip === 'function') {
+    try {
+      const handle = ui.StatusChip(
+        { text: '', tone: 'info', className: 'bio-solve-status' },
+        { doc },
+      )
+      handle.element.dataset.role = 'solve-status'
+      return {
+        element: handle.element,
+        primitive: true,
+        update(text, tone) {
+          handle.update({ text, tone })
+        },
+        destroy() {
+          handle.destroy?.()
+        },
+      }
+    } catch (error) {
+      console.warn('[bio-workbench-client] 求解状态原语创建失败，退回原生 chip', error)
+    }
+  }
+  const element = doc.createElement('span')
+  element.className = 'bio-solve-chip bio-solve-status is-info'
+  element.dataset.role = 'solve-status'
+  return {
+    element,
+    primitive: false,
+    update(text, tone) {
+      element.textContent = text
+      element.className = `bio-solve-chip bio-solve-status is-${tone}`
+    },
+    destroy() {
+      element.remove?.()
+    },
+  }
+}
+
+/**
  * 打开求解对话框（新一次求解，或重开最近一次）。
  *
- * @param {object} api 客户端插件 facade（需要 `openDialog`）
+ * @param {object} api 客户端插件 facade（需要 `openDialog`；可选 `ui` / `injectStylesOnce`）
  * @param {object} options
  * @param {object} [options.record] 已有记录（重开）；缺省新建
  * @param {object} [options.store] 工作台 store（读文档名 / 问题清单）
@@ -368,33 +673,32 @@ export function openSolveDialog(api, options = {}) {
   if (handle === null || handle === undefined) return undefined
 
   const doc = handle.body?.ownerDocument ?? globalThis.document
+  ensureSolveStyles(api, doc)
   const content = doc.createElement('div')
   content.className = 'bio-solve-dialog'
-  content.style.cssText =
-    'flex:1 1 auto;display:flex;flex-direction:column;min-width:0;min-height:0;' +
-    'box-sizing:border-box;padding:12px 14px;gap:10px'
   handle.body.append(content)
 
   // 副标题：求解器 / 工况数 / 开始时间。求解器在请求返回前未知，渲染时写
   // 「待定」，完成后用返回的 solverId 更新（不伪造求解器名）。
   const subtitle = doc.createElement('div')
   subtitle.className = 'bio-solve-subtitle'
-  subtitle.style.cssText = 'margin:0 2px;color:#9fb3c6;font:11px/1.4 system-ui,sans-serif'
   content.append(subtitle)
 
   const summary = doc.createElement('div')
-  summary.className = 'bio-solve-summary'
-  summary.style.cssText =
-    'padding:10px 12px;border-radius:4px;border:1px solid #24485c;' +
-    'background:#111a22;color:#d8e2ec;font:13px/1.5 system-ui,sans-serif'
+  summary.className = 'bio-solve-summary is-info'
+  const summaryHead = doc.createElement('div')
+  summaryHead.className = 'bio-solve-summary-head'
+  const statusChip = createStatusChip(api, doc)
+  summaryHead.append(statusChip.element)
+  const detail = doc.createElement('div')
+  detail.className = 'bio-solve-summary-detail'
+  detail.hidden = true
   const progress = doc.createElement('progress')
   progress.className = 'bio-solve-progress'
-  progress.style.cssText = 'width:100%;height:6px;margin-top:6px;accent-color:#4cc2ff'
   const logHint = doc.createElement('p')
   logHint.className = 'bio-solve-log-hint'
-  logHint.style.cssText = 'margin:0;color:#9fb3c6;font:11px/1.4 system-ui,sans-serif'
-  logHint.style.display = 'none'
-  summary.append(progress, logHint)
+  logHint.hidden = true
+  summary.append(summaryHead, detail, progress, logHint)
   content.append(summary)
 
   const list = doc.createElement('div')
@@ -402,27 +706,11 @@ export function openSolveDialog(api, options = {}) {
   list.setAttribute?.('role', 'log')
   list.setAttribute?.('aria-live', 'polite')
   list.setAttribute?.('aria-label', t('workbench.solve.dialog.aria-log'))
-  list.style.cssText =
-    'flex:1 1 auto;min-height:120px;overflow:auto;border:1px solid #1d303d;' +
-    'border-radius:4px;background:#0b1116;padding:6px 8px;' +
-    "font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#c7d5e2"
   content.append(list)
 
   const footer = doc.createElement('div')
   footer.className = 'bio-solve-actions'
-  footer.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap'
   content.append(footer)
-
-  const copyButton = dialogButton(doc, t('workbench.solve.dialog.copy'), { className: 'bio-solve-copy' })
-  const resultsButton = dialogButton(doc, t('workbench.solve.dialog.view-results'), {
-    primary: true,
-    className: 'bio-solve-results',
-  })
-  const issuesButton = dialogButton(doc, t('workbench.solve.dialog.view-issues'), {
-    className: 'bio-solve-issues',
-  })
-  const closeButton = dialogButton(doc, t('workbench.solve.dialog.close'), { className: 'bio-solve-close' })
-  footer.append(copyButton, issuesButton, resultsButton, closeButton)
 
   const headerClose = handle.root?.querySelector?.('.bio-dialog-close')
   const originalHeaderCloseTitle = headerClose?.title
@@ -433,6 +721,7 @@ export function openSolveDialog(api, options = {}) {
   /** 是否已经触发过"长时间无日志"提示（只显示真实触发过的文案）。 */
   let stalled = false
   const removeShortcutGuard = installShortcutGuard(doc, () => record.phase === 'solving')
+
   const onCopy = () => copyLogs(record, notify, doc)
   const onResults = () => {
     if (typeof options.onViewResults === 'function') options.onViewResults()
@@ -451,15 +740,30 @@ export function openSolveDialog(api, options = {}) {
       console.warn('[bio-workbench-client] 关闭求解对话框失败', error)
     }
   }
-  copyButton.addEventListener('click', onCopy)
-  resultsButton.addEventListener('click', onResults)
-  issuesButton.addEventListener('click', onIssues)
-  closeButton.addEventListener('click', onClose)
+
+  const copyAction = createActionButton(api, doc, t('workbench.solve.dialog.copy'), {
+    role: 'copy',
+    onClick: onCopy,
+  })
+  const issuesAction = createActionButton(api, doc, t('workbench.solve.dialog.view-issues'), {
+    role: 'issues',
+    onClick: onIssues,
+  })
+  const resultsAction = createActionButton(api, doc, t('workbench.solve.dialog.view-results'), {
+    primary: true,
+    role: 'results',
+    onClick: onResults,
+  })
+  const closeAction = createActionButton(api, doc, t('workbench.solve.dialog.close'), {
+    role: 'close',
+    onClick: onClose,
+  })
+  footer.append(copyAction.element, issuesAction.element, resultsAction.element, closeAction.element)
 
   const resetStall = () => {
     lastLogAt = Date.now()
     stalled = false
-    logHint.style.display = 'none'
+    logHint.hidden = true
     if (stallTimer !== null) clearTimeout(stallTimer)
     if (disposed) return
     stallTimer = setTimeout(() => {
@@ -468,7 +772,7 @@ export function openSolveDialog(api, options = {}) {
       // 不自动解锁（否则用户会重复发起第二次求解）。
       stalled = true
       logHint.textContent = t('workbench.solve.dialog.stall', { minutes: 5 })
-      logHint.style.display = ''
+      logHint.hidden = false
       appendLog({
         at: new Date().toISOString(),
         level: 'warn',
@@ -485,10 +789,11 @@ export function openSolveDialog(api, options = {}) {
     if (stallTimer !== null) clearTimeout(stallTimer)
     stallTimer = null
     removeShortcutGuard()
-    copyButton.removeEventListener?.('click', onCopy)
-    resultsButton.removeEventListener?.('click', onResults)
-    issuesButton.removeEventListener?.('click', onIssues)
-    closeButton.removeEventListener?.('click', onClose)
+    copyAction.destroy()
+    issuesAction.destroy()
+    resultsAction.destroy()
+    closeAction.destroy()
+    statusChip.destroy()
     if (headerClose !== null && headerClose !== undefined) {
       headerClose.disabled = false
       if (originalHeaderCloseTitle !== undefined) headerClose.title = originalHeaderCloseTitle
@@ -502,14 +807,6 @@ export function openSolveDialog(api, options = {}) {
     if (disposed) return
     const row = doc.createElement('div')
     row.className = `bio-solve-log-row is-${normalized.level}`
-    row.style.cssText =
-      'display:grid;grid-template-columns:64px 42px minmax(70px,140px) 1fr;gap:6px;' +
-      'white-space:pre-wrap;word-break:break-word;' +
-      (normalized.level === 'warn'
-        ? 'color:#e8b04b'
-        : normalized.level === 'error'
-          ? 'color:#ff9b8f'
-          : '')
     const time = doc.createElement('span')
     time.className = 'bio-solve-log-time'
     time.textContent = formatLogClock(normalized.at)
@@ -542,38 +839,17 @@ export function openSolveDialog(api, options = {}) {
     subtitle.textContent = solveSubtitle(record)
     const summaryData = solveSummary(record)
     summary.className = `bio-solve-summary is-${summaryData.tone}`
-    const toneStyle =
-      summaryData.tone === 'ok'
-        ? 'border-color:#1f6b3a;background:#0f2419;color:#c9f0d6'
-        : summaryData.tone === 'warn'
-          ? 'border-color:#8a6420;background:#241d0f;color:#ffe6b8'
-          : summaryData.tone === 'error'
-            ? 'border-color:#8a2f2f;background:#2a1111;color:#ffd6d0'
-            : 'border-color:#24485c;background:#111a22;color:#d8e2ec'
-    summary.style.cssText =
-      'padding:10px 12px;border-radius:4px;border:1px solid #24485c;' +
-      'font:13px/1.5 system-ui,sans-serif;' +
-      toneStyle
-    // 保留进度条与超时提示（重设 cssText 不会移除子节点）。
-    for (const child of [...summary.childNodes]) {
-      if (child !== progress && child !== logHint) child.remove()
-    }
-    summary.insertBefore?.(titleLine(doc, summaryData), progress)
-    if (summaryData.detail !== '') {
-      const detail = doc.createElement('div')
-      detail.className = 'bio-solve-summary-detail'
-      detail.style.cssText = 'margin-top:4px;color:inherit;opacity:.9'
-      detail.textContent = summaryData.detail
-      summary.insertBefore?.(detail, progress)
-    }
-    progress.style.display = record.phase === 'solving' ? '' : 'none'
-    logHint.style.display = stalled && record.phase === 'solving' ? '' : 'none'
+    statusChip.update(summaryData.label, summaryData.tone)
+    detail.textContent = summaryData.detail
+    detail.hidden = summaryData.detail === ''
+    progress.hidden = record.phase !== 'solving'
+    logHint.hidden = !(stalled && record.phase === 'solving')
 
-    resultsButton.style.display = summaryData.showResults ? '' : 'none'
-    issuesButton.style.display = summaryData.showIssues ? '' : 'none'
+    resultsAction.setHidden(!summaryData.showResults)
+    issuesAction.setHidden(!summaryData.showIssues)
     const canClose = record.phase !== 'solving'
-    closeButton.disabled = !canClose
-    closeButton.title = canClose ? '' : t('workbench.solve.dialog.close-disabled')
+    closeAction.setDisabled(!canClose)
+    closeAction.setTitle(canClose ? '' : t('workbench.solve.dialog.close-disabled'))
     if (headerClose !== null && headerClose !== undefined) {
       headerClose.disabled = !canClose
       headerClose.title = canClose
@@ -590,7 +866,22 @@ export function openSolveDialog(api, options = {}) {
     record,
     handle,
     /** 内部 DOM 引用（测试与无障碍检查用；业务调用方不应改它）。 */
-    dom: { content, subtitle, summary, progress, logHint, list, footer, copyButton, resultsButton, issuesButton, closeButton },
+    dom: {
+      content,
+      subtitle,
+      summary,
+      summaryHead,
+      statusChip: statusChip.element,
+      detail,
+      progress,
+      logHint,
+      list,
+      footer,
+      copyButton: copyAction.element,
+      resultsButton: resultsAction.element,
+      issuesButton: issuesAction.element,
+      closeButton: closeAction.element,
+    },
     appendLog,
     render,
     finish(options = {}) {
@@ -649,27 +940,6 @@ export function openSolveDialog(api, options = {}) {
   }
   render()
   return mount
-}
-
-/** 标题行（阶段摘要）。 */
-function titleLine(doc, summaryData) {
-  const element = doc.createElement('div')
-  element.className = 'bio-solve-summary-title'
-  element.style.cssText = 'font-weight:600'
-  element.textContent = summaryData.label
-  return element
-}
-
-function dialogButton(doc, label, { primary = false, className = '' } = {}) {
-  const button = doc.createElement('button')
-  button.type = 'button'
-  button.textContent = label
-  if (className !== '') button.className = className
-  button.style.cssText =
-    'height:28px;padding:0 14px;border:1px solid #1d4a63;border-radius:4px;' +
-    (primary ? 'background:#17384a;color:#d8e2ec;' : 'background:#111a22;color:#c7d5e2;') +
-    'font:12px system-ui,sans-serif;cursor:pointer'
-  return button
 }
 
 function notifySafely(notify, message, kind = 'info') {

@@ -12,6 +12,7 @@ import { test } from 'node:test'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import {
   SOLVE_LOG_LIMIT,
+  SOLVE_STYLES,
   appendSolveLog,
   createSolveRecord,
   createSolveSession,
@@ -204,10 +205,10 @@ test('模态：日志实时追加、自动滚底、完成后按钮启用、可�
   assert.equal(mount.dom.list.scrollTop, 180, '追加后必须自动滚到底')
 
   session.finish({ elapsedMs: 250, solverId: 'femrs', issues: [] })
-  assert.equal(mount.dom.progress.style.display, 'none')
+  assert.equal(mount.dom.progress.hidden, true, '完成后进度条收起')
   assert.match(mount.dom.summary.className, /is-ok/)
   assert.equal(mount.dom.closeButton.disabled, false)
-  assert.notEqual(mount.dom.resultsButton.style.display, 'none')
+  assert.equal(mount.dom.resultsButton.hidden, false, '完成后出现「查看结果」')
   mount.dom.resultsButton.dispatch('click')
   assert.equal(viewed, 1)
   assert.equal(issuesViewed, 0)
@@ -233,7 +234,7 @@ test('模态：警告琥珀 + 查看问题；失败红色 + 原文完整', () =>
     issues: [{ severity: 'warning', message: '模型有 1 条 warning' }],
   })
   assert.match(mount.dom.summary.className, /is-warn/)
-  assert.notEqual(mount.dom.issuesButton.style.display, 'none')
+  assert.equal(mount.dom.issuesButton.hidden, false, '有警告时出现「查看问题」')
   mount.dom.issuesButton.dispatch('click')
   assert.equal(issuesViewed, 1)
 
@@ -385,4 +386,134 @@ test('模态副标题：求解器未定时写「待定」，完成后更新为�
   session.finish({ elapsedMs: 10, solverId: 'femrs', issues: [] })
   assert.match(subtitle.textContent, /femrs/)
   assert.doesNotMatch(subtitle.textContent, /待定/)
+})
+
+
+/* ───────────────── P2b：原语按钮 / 状态 chip ───────────────── */
+
+/**
+ * 带 `api.ui` 的假宿主：原语用最小替身，记录每次 update，验证求解对话框
+ * **用原语而不是原生按钮**（真实浏览器里两者 DOM 结构一致，但 update 路径
+ * 不同：禁用/隐藏必须走句柄，直接改元素属性会让原语内部状态不一致）。
+ */
+function createPrimitiveDialogHost() {
+  const host = createDialogHost()
+  const injected = []
+  const updates = []
+  const destroyed = []
+  const ui = {
+    Button(props, options) {
+      const doc = options?.doc ?? createStubDocument()
+      const element = doc.createElement('button')
+      element.className = `bio-ui-btn bio-ui-btn--sm ${props.className ?? ''}`.trim()
+      element.textContent = props.label
+      const state = { disabled: props.disabled === true }
+      element.disabled = state.disabled
+      const click = () => {
+        if (!state.disabled) props.onClick?.()
+      }
+      element.addEventListener('click', click)
+      return {
+        element,
+        update(patch) {
+          updates.push({ role: element.dataset.solveAction ?? '', patch })
+          if (patch.disabled !== undefined) {
+            state.disabled = patch.disabled
+            element.disabled = patch.disabled
+          }
+          if (patch.title !== undefined) element.title = patch.title ?? ''
+        },
+        destroy() {
+          destroyed.push(element.dataset.solveAction ?? 'button')
+          element.removeEventListener('click', click)
+          element.remove()
+        },
+      }
+    },
+    StatusChip(props) {
+      const element = createStubDocument().createElement('span')
+      element.className = `bio-ui-chip bio-ui-chip--${props.tone ?? 'muted'} ${props.className ?? ''}`.trim()
+      element.textContent = props.text
+      return {
+        element,
+        update(patch) {
+          updates.push({ role: 'status', patch })
+          if (patch.text !== undefined) element.textContent = patch.text
+          if (patch.tone !== undefined) {
+            element.className = element.className.replace(/bio-ui-chip--\w+/, `bio-ui-chip--${patch.tone}`)
+          }
+        },
+        destroy() {
+          destroyed.push('status')
+        },
+      }
+    },
+  }
+  host.api.ui = ui
+  host.api.injectStylesOnce = (id, css, options) => {
+    injected.push({ id, css, doc: options?.doc })
+  }
+  return { ...host, injected, updates, destroyed }
+}
+
+test('P2b：有 api.ui 时按钮/状态 chip 走原语；禁用与显隐走句柄 update', () => {
+  resetSolveDialogForTests()
+  const host = createPrimitiveDialogHost()
+  const session = createSolveSession(host.api, {
+    streamed: true,
+    projectName: '门式刚架',
+    caseCount: 2,
+    startedAt: 1000,
+  })
+  const mount = session.dialog
+  assert.ok(mount)
+  for (const element of [
+    mount.dom.copyButton,
+    mount.dom.resultsButton,
+    mount.dom.issuesButton,
+    mount.dom.closeButton,
+  ]) {
+    assert.match(element.className, /bio-ui-btn/, '按钮应是原语（不是自拼原生按钮）')
+    assert.equal(element.className.includes('bio-solve-button'), false, '原语路径不再套兜底按钮类')
+  }
+  assert.match(mount.dom.statusChip.className, /bio-ui-chip/, '状态用原语 StatusChip')
+  assert.match(mount.dom.statusChip.textContent, /求解中/)
+
+  // 求解中：关闭按钮禁用走 update（原生 disabled 同步），结果/问题按钮隐藏。
+  assert.equal(mount.dom.closeButton.disabled, true)
+  assert.equal(mount.dom.closeButton.title, '求解进行中，不能关闭。')
+  assert.equal(mount.dom.resultsButton.hidden, true)
+  assert.equal(mount.dom.issuesButton.hidden, true)
+
+  session.finish({ elapsedMs: 10, solverId: 'femrs', issues: [] })
+  assert.equal(mount.dom.closeButton.disabled, false)
+  assert.equal(mount.dom.resultsButton.hidden, false)
+  assert.match(mount.dom.statusChip.textContent, /求解完成/)
+  const disabledUpdates = host.updates.filter(
+    (entry) => entry.role === 'close' && entry.patch.disabled !== undefined,
+  )
+  assert.ok(disabledUpdates.length >= 2, '关闭按钮禁用状态必须经原语 update 同步')
+
+  session.close()
+  assert.ok(host.destroyed.includes('close'), '关闭窗口要销毁原语句柄')
+  assert.ok(host.destroyed.includes('status'), '关闭窗口要销毁状态 chip')
+})
+
+test('P2b：求解对话框样式只引用 token，经 injectStylesOnce 注入一次', () => {
+  resetSolveDialogForTests()
+  const host = createPrimitiveDialogHost()
+  const session = createSolveSession(host.api, { streamed: true, projectName: '项目 A' })
+  const mount = session.dialog
+  const inject = host.injected.filter((entry) => entry.id === 'bio-workbench.solve-dialog')
+  assert.equal(inject.length, 1, '同一文档只注入一次')
+  assert.match(inject[0].css, /var\(--bio-control-sm\)/)
+  assert.doesNotMatch(inject[0].css, /#[0-9a-fA-F]{3,8}\b/, '不允许裸 hex')
+  assert.doesNotMatch(inject[0].css, /\brgba?\(/, '不允许裸 rgb/rgba')
+  assert.equal(SOLVE_STYLES, inject[0].css)
+
+  // 求解中不可关闭：走 onBeforeClose 的提示文案与 P93 一致。
+  const options = host.last().options
+  assert.equal(options.onBeforeClose(), false)
+  assert.match(host.notifications.at(-1).message, /求解进行中/)
+  mount.close()
 })
