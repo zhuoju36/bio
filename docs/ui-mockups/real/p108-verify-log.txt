@@ -1,0 +1,337 @@
+演示服务 PID=2141940（端口 5149，数据 /tmp/p108-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5149
+演示服务已启动：http://127.0.0.1:5149/
+PASS 门式刚架打开（模型树 / 画布就绪）
+PASS 夹具：创建节点荷载样式：{"ok":true,"action":"create","patternId":12}
+PASS 时程函数：曲线预览初始化
+PASS 时程函数：表格类型出现表格编辑器
+PASS 时程函数：表格类型隐藏 a 行
+PASS 时程函数：表格预览画出折线
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2c1/docs/ui-mockups/real/p108-03-time-function.png
+PASS 时程函数：保存请求体写入文档：[["正弦 1Hz","trig"]]
+PASS 质量源：自重默认勾选
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2c1/docs/ui-mockups/real/p108-04-mass-source.png
+PASS 质量源：保存请求体写入文档：["设备源"]
+PASS 夹具：创建引用时程函数的工况：{"ok":true,"action":"create","caseName":"时程-引用"}
+PASS 夹具：创建引用质量源的模态工况：{"ok":true,"action":"create","caseName":"模态-质量源"}
+PASS 时程函数：被工况引用时删除被拒绝：时程函数「正弦 1Hz」被 1 个时程工况引用（"时程-引用"），不能删除。请先把这些工况的时程荷载 / 地面加速度函数改到别的函数，再删除。
+PASS 时程函数：删除失败不关窗
+PASS 质量源：被工况引用时删除被拒绝：质量源「设备源」被 1 个工况引用（"模态-质量源"），不能删除。请先把这些工况改到别的质量源（或改回默认材料密度质量），再删除。
+PASS 工况：非线性出现步数
+PASS 工况：模态出现阶数
+PASS 工况：模态出现质量源
+PASS 工况：模态阶数非法时 aria-invalid
+PASS 工况：校验不通过时确定禁用
+PASS 工况：时程出现样式+函数输入
+PASS 工况：时程出现地面加速度开关
+PASS 工况：时程输入分组卡片
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2c1/docs/ui-mockups/real/p108-01-case.png
+PASS 工况：dt=0 显示全局错误
+PASS 工况：保存写入文档：["恒载","风载","时程-引用","模态-质量源","时程-验证"]
+PASS 荷载：节点荷载 标题：节点荷载
+PASS 荷载：节点荷载 类型锁定
+PASS 荷载：节点单位 kN
+PASS 荷载：节点显示位置行
+PASS 荷载：节点隐藏方向行
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2c1/docs/ui-mockups/real/p108-02-load.png
+PASS 荷载：空值 aria-invalid
+PASS 荷载：错误时确定禁用
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2c1/docs/ui-mockups/real/p108-05-errors.png
+PASS 荷载：应用写入样式：2
+PASS 荷载：框架荷载 标题：框架荷载
+PASS 荷载：框架荷载 类型锁定
+PASS 荷载：框架单位 kN/m
+PASS 荷载：面荷载 标题：面荷载
+PASS 荷载：面荷载 类型锁定
+PASS 荷载：面单位 kN/m²
+PASS 荷载：温度荷载 标题：温度荷载
+PASS 荷载：温度荷载 类型锁定
+PASS 荷载：温度隐藏数值行
+PASS 荷载：应变荷载 标题：应变荷载
+PASS 荷载：应变荷载 类型锁定
+PASS 荷载：应变显示 ε0
+PASS 荷载：强制节点位移 标题：强制节点位移
+PASS 荷载：强制节点位移 类型锁定
+PASS 荷载：强制位移显示 ux
+PASS 荷载：强制位移显示 uy
+PASS 荷载：强制位移显示 uz
+PASS 荷载：强制位移显示 rx
+PASS 荷载：强制位移显示 ry
+PASS 荷载：强制位移显示 rz
+PASS 荷载：六种入口均打开并检查字段/单位/锁定
+PASS 控制台 0 非预期 error：400 POST http://127.0.0.1:5149/api/struct/definitions/time-function | 400 POST http://127.0.0.1:5149/api/struct/definitions/mass-source
+
+结果：54/54 通过
+
+[
+  {
+    "label": "门式刚架打开（模型树 / 画布就绪）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "夹具：创建节点荷载样式",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"create\",\"patternId\":12}"
+  },
+  {
+    "label": "时程函数：曲线预览初始化",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "时程函数：表格类型出现表格编辑器",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "时程函数：表格类型隐藏 a 行",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "时程函数：表格预览画出折线",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "时程函数：保存请求体写入文档",
+    "pass": true,
+    "detail": "[[\"正弦 1Hz\",\"trig\"]]"
+  },
+  {
+    "label": "质量源：自重默认勾选",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "质量源：保存请求体写入文档",
+    "pass": true,
+    "detail": "[\"设备源\"]"
+  },
+  {
+    "label": "夹具：创建引用时程函数的工况",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"create\",\"caseName\":\"时程-引用\"}"
+  },
+  {
+    "label": "夹具：创建引用质量源的模态工况",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"create\",\"caseName\":\"模态-质量源\"}"
+  },
+  {
+    "label": "时程函数：被工况引用时删除被拒绝",
+    "pass": true,
+    "detail": "时程函数「正弦 1Hz」被 1 个时程工况引用（\"时程-引用\"），不能删除。请先把这些工况的时程荷载 / 地面加速度函数改到别的函数，再删除。"
+  },
+  {
+    "label": "时程函数：删除失败不关窗",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "质量源：被工况引用时删除被拒绝",
+    "pass": true,
+    "detail": "质量源「设备源」被 1 个工况引用（\"模态-质量源\"），不能删除。请先把这些工况改到别的质量源（或改回默认材料密度质量），再删除。"
+  },
+  {
+    "label": "工况：非线性出现步数",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：模态出现阶数",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：模态出现质量源",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：模态阶数非法时 aria-invalid",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：校验不通过时确定禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：时程出现样式+函数输入",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：时程出现地面加速度开关",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：时程输入分组卡片",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：dt=0 显示全局错误",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况：保存写入文档",
+    "pass": true,
+    "detail": "[\"恒载\",\"风载\",\"时程-引用\",\"模态-质量源\",\"时程-验证\"]"
+  },
+  {
+    "label": "荷载：节点荷载 标题",
+    "pass": true,
+    "detail": "节点荷载"
+  },
+  {
+    "label": "荷载：节点荷载 类型锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：节点单位 kN",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：节点显示位置行",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：节点隐藏方向行",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：空值 aria-invalid",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：错误时确定禁用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：应用写入样式",
+    "pass": true,
+    "detail": "2"
+  },
+  {
+    "label": "荷载：框架荷载 标题",
+    "pass": true,
+    "detail": "框架荷载"
+  },
+  {
+    "label": "荷载：框架荷载 类型锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：框架单位 kN/m",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：面荷载 标题",
+    "pass": true,
+    "detail": "面荷载"
+  },
+  {
+    "label": "荷载：面荷载 类型锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：面单位 kN/m²",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：温度荷载 标题",
+    "pass": true,
+    "detail": "温度荷载"
+  },
+  {
+    "label": "荷载：温度荷载 类型锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：温度隐藏数值行",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：应变荷载 标题",
+    "pass": true,
+    "detail": "应变荷载"
+  },
+  {
+    "label": "荷载：应变荷载 类型锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：应变显示 ε0",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制节点位移 标题",
+    "pass": true,
+    "detail": "强制节点位移"
+  },
+  {
+    "label": "荷载：强制节点位移 类型锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制位移显示 ux",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制位移显示 uy",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制位移显示 uz",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制位移显示 rx",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制位移显示 ry",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：强制位移显示 rz",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "荷载：六种入口均打开并检查字段/单位/锁定",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "控制台 0 非预期 error",
+    "pass": true,
+    "detail": "400 POST http://127.0.0.1:5149/api/struct/definitions/time-function | 400 POST http://127.0.0.1:5149/api/struct/definitions/mass-source"
+  }
+]

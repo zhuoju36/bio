@@ -153,7 +153,7 @@ test('荷载对话框：原语 + 类型切换显隐用 hidden + 行内错误', (
   openLoadEditorDialog(api, { source: api.structWorkbench })
   const record = host.last()
 
-  for (const name of ['Button', 'Field', 'FormRow', 'TextInput', 'Select', 'StatusChip']) {
+  for (const name of ['Button', 'Field', 'TextInput', 'Select', 'StatusChip']) {
     assert.ok(ui.calls.includes(name), `应创建 ${name} 原语`)
   }
   assertNoInlineStyle(record.root, '施加荷载对话框')

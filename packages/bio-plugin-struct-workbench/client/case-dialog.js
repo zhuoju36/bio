@@ -2620,7 +2620,7 @@ export function openCaseDialog(api, options = {}) {
         const row = rows[index] ?? {}
         const rowNode = kit.element(
           'div',
-          `bio-form-card-row case-th-row case-th-row-${index}`,
+          `bio-form-card-row bio-form-card-row--inline case-th-row case-th-row-${index}`,
         )
 
         const currentPattern = typeof row.pattern === 'string' ? row.pattern : ''

@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-26T13:49:35.391Z",
+  "generatedAt": "2026-11-26T14:31:50.723Z",
   "scannedFiles": 266,
   "totals": {
-    "color": 570,
-    "inlineStyle": 392,
+    "color": 526,
+    "inlineStyle": 319,
     "globalSelector": 14,
     "styleTag": 2
   },
@@ -261,40 +261,6 @@
         }
       }
     },
-    "packages/bio-plugin-struct-workbench/client/case-dialog.js": {
-      "color": {
-        "total": 37,
-        "fingerprints": {
-          "#0a0f14": 1,
-          "#0d1218": 1,
-          "#121922": 1,
-          "#17212c": 1,
-          "#1f2a35": 1,
-          "#26313d": 5,
-          "#2f4a63": 1,
-          "#6f8093": 2,
-          "#7c8b9a": 4,
-          "#9fb3c6": 7,
-          "#d8e2ec": 4,
-          "#e05c5c": 1,
-          "#ff9d9d": 7,
-          "rgba(224,92,92,0.35)": 1
-        }
-      },
-      "inlineStyle": {
-        "total": 52,
-        "fingerprints": {
-          "style.alignItems": 1,
-          "style.borderColor": 2,
-          "style.color": 5,
-          "style.cssText": 35,
-          "style.display": 3,
-          "style.minWidth": 1,
-          "style.outline": 2,
-          "style.width": 3
-        }
-      }
-    },
     "packages/bio-plugin-struct-workbench/client/case-tree.js": {
       "color": {
         "total": 17,
@@ -453,28 +419,26 @@
     },
     "packages/bio-plugin-struct-workbench/client/load-editor-dialog.js": {
       "color": {
-        "total": 24,
+        "total": 17,
         "fingerprints": {
           "#121922": 1,
           "#26313d": 2,
           "#6f8093": 1,
           "#7c8b9a": 1,
-          "#7d8b9a": 3,
+          "#7d8b9a": 1,
           "#9fb3c6": 1,
           "#d8e2ec": 2,
           "#e05c5c": 1,
-          "#e0b06a": 2,
-          "#ff9d9d": 9,
+          "#ff9d9d": 6,
           "rgba(224,92,92,0.35)": 1
         }
       },
       "inlineStyle": {
-        "total": 44,
+        "total": 23,
         "fingerprints": {
           "style.borderColor": 2,
-          "style.color": 8,
-          "style.cssText": 19,
-          "style.display": 12,
+          "style.color": 5,
+          "style.cssText": 13,
           "style.outline": 2,
           "style.width": 1
         }

@@ -866,12 +866,49 @@ export const DIALOG_FORM_STYLES = `
   font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
 }
 .bio-form-field { min-width: 0; }
-.bio-form-field--row .bio-ui-form-row-control,
-.bio-form-field--row .bio-form-control {
+.bio-form-field--row .bio-ui-form-row-control {
   display: flex;
+  flex-direction: row;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--bio-space-1);
+}
+.load-root .bio-ui-form-row {
+  min-height: 26px;
+  padding: 0;
+}
+.bio-form-field--row .bio-ui-form-row-text { flex: 0 0 96px; }
+.bio-form-field--row .bio-ui-form-row-control {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  min-width: 0;
+}
+.bio-form-field--row .bio-ui-form-row-control > .bio-ui-select {
+  flex: 1 1 180px;
+  width: auto;
+}
+.bio-form-field--row .bio-form-control {
+  flex-wrap: nowrap;
+}
+.bio-form-field--row .bio-form-control > .bio-ui-select,
+.bio-form-field--row .bio-form-control > .bio-ui-input {
+  flex: 0 1 150px;
+  width: auto;
+  min-width: 0;
+}
+.bio-form-field--row .bio-form-control > .bio-form-unit {
+  flex: 0 0 auto;
+}
+.bio-form-field > .bio-ui-field-control {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+.bio-form-field > .bio-ui-field-control > .bio-ui-input,
+.bio-form-field > .bio-ui-field-control > .bio-ui-select {
+  flex: 1 1 160px;
 }
 .bio-form-control {
   display: flex;
@@ -884,6 +921,13 @@ export const DIALOG_FORM_STYLES = `
   color: var(--bio-muted);
   font: var(--bio-font-xs) system-ui, sans-serif;
   white-space: nowrap;
+}
+.bio-dialog-form > .bio-ui-chip,
+.bio-dialog-form .bio-ui-section-body > .bio-ui-btn,
+.bio-dialog-form .bio-ui-card-body > .bio-ui-btn,
+.bio-dialog-form .bio-ui-section-body > .bio-ui-input,
+.bio-dialog-form .bio-ui-section-body > .bio-ui-select {
+  align-self: flex-start;
 }
 .bio-form-hint,
 .bio-form-note {
@@ -967,6 +1011,26 @@ export const DIALOG_FORM_STYLES = `
   background: var(--bio-bg);
 }
 .bio-form-card-row.is-invalid { border-color: var(--bio-error); }
+.bio-form-card-row--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.bio-form-card-row--inline > .bio-ui-select {
+  flex: 1 1 180px;
+  width: auto;
+  min-width: 0;
+}
+.bio-form-card-row--inline > .bio-ui-input {
+  flex: 0 1 140px;
+  width: auto;
+}
+.bio-form-card-row--inline > .bio-ui-input.bio-form-input-number,
+.bio-form-card-row--inline > .bio-ui-input .bio-ui-input-control {
+  width: 100%;
+}
+.case-th-scale { flex: 0 1 90px; }
+.ms-pattern-factor { flex: 0 1 100px; }
 .bio-form-inline-title {
   color: var(--bio-muted);
   font: var(--bio-font-xs) system-ui, sans-serif;
@@ -1895,6 +1959,7 @@ export function openLoadEditorDialog(api, options = {}) {
   })
   const targetField = kit.field({
     label: '目标',
+    row: true,
     control: targetSelect,
     className: 'load-target-field',
   })
@@ -1909,8 +1974,6 @@ export function openLoadEditorDialog(api, options = {}) {
   /* ── 类型（锁定入口只读；通用入口用单选） ─────────────────── */
   const typeInputs = new Map()
   const typeRow = el(doc, 'div', 'bio-form-radio-row load-type-row')
-  const typeCaption = el(doc, 'span', 'bio-form-hint load-type-caption', '类型')
-  typeRow.append(typeCaption)
   if (lockType) {
     const locked = el(doc, 'span', 'load-type-locked', loadTypeLabel(draft.type))
     const lockedNote = el(doc, 'span', 'load-type-locked-hint', t('workbench.loads.type-locked'))
@@ -1935,7 +1998,7 @@ export function openLoadEditorDialog(api, options = {}) {
     }
   }
   const typeField = kit.field({
-    label: '',
+    label: '类型',
     row: true,
     control: { element: typeRow },
     className: 'load-type-field',
@@ -2014,7 +2077,6 @@ export function openLoadEditorDialog(api, options = {}) {
   valueControls.append(signHint)
   const valueRow = kit.field({
     label: '数值',
-    row: true,
     control: { element: valueControls },
     className: 'load-value-row',
   })
@@ -2024,21 +2086,18 @@ export function openLoadEditorDialog(api, options = {}) {
   const alphaInput = kit.number({ className: 'load-alpha', value: draft.alpha })
   const dtUniformRow = kit.field({
     label: t('workbench.loads.field.dt-uniform'),
-    row: true,
     control: dtUniformInput,
     unit: 'K',
     className: 'load-dt-uniform-row',
   })
   const dtGradientRow = kit.field({
     label: t('workbench.loads.field.dt-gradient'),
-    row: true,
     control: dtGradientInput,
     unit: 'K',
     className: 'load-dt-gradient-row',
   })
   const alphaRow = kit.field({
     label: t('workbench.loads.field.alpha'),
-    row: true,
     control: alphaInput,
     unit: '1/K',
     className: 'load-alpha-row',
@@ -2050,7 +2109,6 @@ export function openLoadEditorDialog(api, options = {}) {
   const eps0Input = kit.number({ className: 'load-eps0', value: draft.eps0 })
   const eps0Row = kit.field({
     label: t('workbench.loads.field.eps0'),
-    row: true,
     control: eps0Input,
     unit: '—',
     className: 'load-eps0-row',
@@ -2066,17 +2124,18 @@ export function openLoadEditorDialog(api, options = {}) {
    */
   const displacementInputs = new Map()
   const displacementRows = []
+  const documentRows = new Map()
   for (const key of DISPLACEMENT_DRAFT_KEYS) {
     const input = kit.number({ className: `load-displacement-${key}`, value: draft[key] })
     const field = kit.field({
       label: t(`workbench.loads.field.${key}`),
-      row: true,
       control: input,
       unit: displacementUnitOf(key),
       className: `load-displacement-${key}-row`,
     })
     displacementRows.push(field)
     displacementInputs.set(key, input)
+    documentRows.set(key, field)
     input.native.addEventListener('input', () => {
       draft[key] = input.value
       dirty = true
@@ -2366,16 +2425,40 @@ export function openLoadEditorDialog(api, options = {}) {
     for (const [key, input] of displacementInputs) {
       fields.set(`load.${key}`, input)
     }
+    const firstByField = new Map()
+    for (const error of errors) {
+      if (!firstByField.has(error.field)) firstByField.set(error.field, error.message)
+    }
     for (const [field, control] of fields) {
-      control.setInvalid(errors.some((error) => error.field === field))
+      control.setInvalid(firstByField.has(field))
     }
     // 数值框同时承载框架/面荷载的 `q` 与节点荷载的 `components`：两个字段名
     // 不能各标一次（后一次会清掉前一次的红框），必须合并判断。
-    valueInput.setInvalid(
-      errors.some((error) => error.field === 'load.q' || error.field === 'load.components'),
-    )
+    const valueError =
+      firstByField.get('load.q') ?? firstByField.get('load.components') ?? ''
+    valueInput.setInvalid(valueError !== '')
+    valueRow.setError(valueError)
+    targetField.setError(firstByField.get('load.member') ?? '')
+    styleField.setError(firstByField.get('patternId') ?? '')
+    directionRow.setError(firstByField.get('load.direction') ?? '')
+    nodalRow.setError(firstByField.get('load.end') ?? '')
+    dtUniformRow.setError(firstByField.get('load.dtUniform') ?? '')
+    dtGradientRow.setError(firstByField.get('load.dtGradient') ?? '')
+    alphaRow.setError(firstByField.get('load.alpha') ?? '')
+    eps0Row.setError(firstByField.get('load.eps0') ?? '')
+    for (const [key] of displacementInputs) {
+      const row = documentRows.get(key)
+      if (row !== undefined) row.setError(firstByField.get(`load.${key}`) ?? '')
+    }
     const first = errors[0]
-    errorLine.element.hidden = first === undefined
+    const mappedFields = new Set([
+      'load.member', 'patternId', 'load.direction', 'load.end',
+      'load.dtUniform', 'load.dtGradient', 'load.alpha', 'load.eps0',
+      'load.q', 'load.components',
+      ...DISPLACEMENT_DRAFT_KEYS.map((key) => `load.${key}`),
+    ])
+    errorLine.element.hidden =
+      first === undefined || mappedFields.has(first.field)
     errorLine.update(first?.message ?? '', 'error')
     const enabled = !saving && errors.length === 0
     applyButton.setDisabled(!enabled)

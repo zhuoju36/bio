@@ -483,7 +483,7 @@ export function openMassSourceDialog(api, options = {}) {
       label: `${pattern.name}（${String(pattern.kind ?? '?')}）`,
     }))
     draft.loadPatterns.forEach((ref, index) => {
-      const row = kit.element('div', 'bio-form-card-row ms-pattern-row')
+      const row = kit.element('div', 'bio-form-card-row bio-form-card-row--inline ms-pattern-row')
       const patternSelect = kit.select({
         className: 'ms-pattern-select',
         options: [
@@ -535,7 +535,7 @@ export function openMassSourceDialog(api, options = {}) {
       label: `#${String(member.id)} ${String(member.kind ?? '')}`,
     }))
     draft.addedMasses.forEach((entry, index) => {
-      const block = kit.card({ className: 'ms-added-row bio-form-card-row' })
+      const block = kit.card({ className: 'ms-added-row bio-form-card-row bio-form-card-row--inline' })
       const memberSelect = kit.select({
         className: 'ms-added-member',
         options: [

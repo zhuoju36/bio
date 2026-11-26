@@ -564,9 +564,9 @@ export function openTimeFunctionDialog(api, options = {}) {
       entry.control.setInvalid(invalid)
       entry.field?.setError(invalid ? firstByField.get(field) : '')
     }
-    const first = validation.errors[0]
-    fieldsError.textContent = first?.message ?? ''
-    fieldsError.hidden = first === undefined
+    const firstUnfielded = validation.errors.find((error) => !fields.has(error.field))
+    fieldsError.textContent = firstUnfielded?.message ?? ''
+    fieldsError.hidden = firstUnfielded === undefined
     setSubmitEnabled(frame, !saving && validation.errors.length === 0)
     frame.applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
     frame.confirmButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
