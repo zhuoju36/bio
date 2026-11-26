@@ -460,6 +460,23 @@ const stateResponses = createInFlight((workspaceId: string) => {
  */
 const structSnapshots = createInFlight(() => buildStructSnapshot(host.ctx.structAnalysis))
 
+/**
+ * 当前打开的项目属于哪个根（不是磁盘项目 / 还没打开时 `undefined`）。
+ *
+ * 两根根目录管理要用它做保护：移除根会让项目从列表消失，改路径会把保存目标
+ * 静默重定向——两者都应当在"当前正开着该项目"时被阻止。
+ */
+function activeProjectRootId(): string | undefined {
+  const activeWorkspace = documentSession.active?.workspaceId
+  if (activeWorkspace === undefined) return undefined
+  try {
+    return workspaceProjects.locate(activeWorkspace).rootId
+  } catch {
+    // 夹具 / 生成文档 / 旧 id 解析失败：与根变更无关。
+    return undefined
+  }
+}
+
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
 
@@ -513,6 +530,27 @@ const server = createServer(async (request, response) => {
         if (fields.action === 'add') {
           workspaceRoots.add({ id: fields.id, name: fields.name, path: fields.path })
         } else if (fields.action === 'update') {
+          // 改**路径**会改变该根内所有项目的保存目标：当前打开的项目属于该根时
+          // 阻止，避免"根变了，保存悄悄写到另一处"。改名不影响路径，放行。
+          const changesPath = typeof fields.path === 'string' && fields.path !== ''
+          const activeRootId = activeProjectRootId()
+          if (
+            changesPath &&
+            activeRootId !== undefined &&
+            typeof fields.id === 'string' &&
+            activeRootId === fields.id
+          ) {
+            const root = workspaceRoots.get(fields.id)
+            const activeWorkspace = documentSession.active?.workspaceId
+            throw new WorkspaceRootError(
+              'workspace-root-in-use',
+              `当前打开的项目「${activeWorkspace ?? '未知'}」属于根「${root?.name ?? fields.id}」；` +
+                '改路径会把它的保存目标重定向到新目录。请先保存并切换到其它工作区' +
+                '（或关闭当前项目）再改路径；只改名不受影响。',
+              409,
+              'id',
+            )
+          }
           workspaceRoots.update({ id: fields.id, name: fields.name, path: fields.path })
         } else if (fields.action === 'remove') {
           if (typeof fields.id !== 'string' || fields.id === '') {
@@ -521,26 +559,17 @@ const server = createServer(async (request, response) => {
           // 当前打开的项目属于该根时**阻止移除**：移除后项目会从列表消失，
           // 而工作台里还开着它——保存目标与显示列表会立刻不一致。用户要做的
           // 是先保存、切到别的项目，再回来移除。
-          const activeWorkspace = documentSession.active?.workspaceId
-          if (activeWorkspace !== undefined && fields.id !== DEFAULT_ROOT_ID) {
-            let activeRootId: string | undefined
-            try {
-              activeRootId = workspaceProjects.locate(activeWorkspace).rootId
-            } catch {
-              // 当前文档不是磁盘项目（夹具 / 生成文档）：与根移除无关。
-              activeRootId = undefined
-            }
-            if (activeRootId === fields.id) {
-              const root = workspaceRoots.get(fields.id)
-              throw new WorkspaceRootError(
-                'workspace-root-in-use',
-                `当前打开的项目「${activeWorkspace}」属于根「${root?.name ?? fields.id}」；` +
-                  '请先保存，然后切换到其它工作区（或关闭当前项目）再移除。' +
-                  '移除根只取消显示，不会删除任何文件。',
-                409,
-                'id',
-              )
-            }
+          if (fields.id !== DEFAULT_ROOT_ID && activeProjectRootId() === fields.id) {
+            const root = workspaceRoots.get(fields.id)
+            const activeWorkspace = documentSession.active?.workspaceId
+            throw new WorkspaceRootError(
+              'workspace-root-in-use',
+              `当前打开的项目「${activeWorkspace ?? '未知'}」属于根「${root?.name ?? fields.id}」；` +
+                '请先保存，然后切换到其它工作区（或关闭当前项目）再移除。' +
+                '移除根只取消显示，不会删除任何文件。',
+              409,
+              'id',
+            )
           }
           workspaceRoots.remove(fields.id)
         } else {

@@ -580,6 +580,7 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
     'flex:1 1 auto;min-width:0;height:26px;padding:0 6px;font:12px system-ui,sans-serif',
   )
   rootSelect.className = 'bio-file-new-root'
+  rootSelect.dataset['role'] = 'new-project-root'
   rootSelect.setAttribute('aria-label', t('file.dialog.root-select-label'))
   rootRow.append(rootLabelEl, rootSelect)
 

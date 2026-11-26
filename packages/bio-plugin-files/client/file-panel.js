@@ -338,7 +338,7 @@ export function createWorkspaceFilesPanel() {
        * 要给可操作原因 + 重试；而根列表读到了但某个根目录不可访问，属于
        * 该根自己的错误（列目录时再报）。
        */
-      async function loadRoots() {
+      async function loadRoots({ reload = false } = {}) {
         try {
           const response = await fetch(WORKSPACE_ROOTS_ENDPOINT, {
             method: 'GET',
@@ -387,7 +387,7 @@ export function createWorkspaceFilesPanel() {
         }
         render()
         if (state.rootId === null) return
-        if (changed || state.listing === null) void loadRoot()
+        if (changed || reload || state.listing === null) void loadRoot()
       }
 
       async function loadRoot() {
@@ -462,7 +462,8 @@ export function createWorkspaceFilesPanel() {
       function refresh() {
         abortInflight()
         // 根列表也可能变了（设置里刚增删过）：刷新先重读根，再重列当前根。
-        void loadRoots()
+        // `reload` 保证根没变时也会重新列目录（否则刷新按钮会变成空操作）。
+        void loadRoots({ reload: true })
       }
 
       /** 一行普通提示（加载中 / 空 / 截断）。 */
