@@ -33,6 +33,13 @@
 > 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
 > 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
 
+`p0-main.png` / `p0-settings-display.png` / `p0-settings-ai.png` / `p0-settings-roots.png`
+—— 设计系统 P0（样式治理）的**视觉不回退**证据（分支 `feat-design-p0`，基线
+`main@73cf5ab`，端口 5299，1440×900）：token 抽取后主界面（左树/画布/右栏/底栏/
+AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
+设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
+0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+
 `p95-settings-*.png` + `p95-settings-visual.md`
 —— 设置对话框视觉改版的验收（分支 `feat-settings-visual`，基线 `main@30b0e46`，
 端口 5150）：面板 1080×744、header 58 / footer 56、导航按 界面/模型与单位/插件/项目
