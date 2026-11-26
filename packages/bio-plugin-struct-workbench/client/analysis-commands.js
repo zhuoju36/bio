@@ -416,6 +416,11 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       notify(t('workbench.analysis.status.reveal-stale'), 'info')
       return false
     }
+    if (described.phase === 'cancelled') {
+      // 取消后没有结果可看，也没有错误原文：说清"已停止、可以重算"即可。
+      notify(t('workbench.analysis.status.reveal-cancelled'), 'info')
+      return false
+    }
     if (described.phase === 'failed') {
       const ownerDocument =
         options.ownerDocument ??
@@ -474,6 +479,9 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       typeof options.caseName === 'string' && options.caseName !== ''
         ? options.caseName
         : undefined
+    // 取消入口（P9）：服务端按 solveId terminate worker。它只由 app 桥接提供；
+    // 没有它时对话框不显示取消按钮（见 solve-dialog 的 canCancel）。
+    const cancelEntry = resolveSourceMethod(source, ['cancelSolve'])
     // 先开模态、再进入 solving：窗口里的时间/工况数来自开始那一刻；状态模型
     // 随后落，功能区胶囊同步变成"求解中…"（不确定进度）。
     const session = createSolveSession(
@@ -482,6 +490,11 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
         startedAt,
         streamed: streamEntry !== undefined,
         ...(caseName === undefined ? {} : { caseName }),
+        ...(cancelEntry === undefined
+          ? {}
+          : {
+              onCancel: (info) => cancelEntry.call(info?.solveId),
+            }),
       }),
     )
     store?.beginSolve?.({
@@ -506,6 +519,8 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
           returned = await streamEntry.call({
             ...(caseName === undefined ? {} : { caseName }),
             onLog: (entryLog) => session.appendLog(entryLog),
+            // 首行 `{type:'start', solveId}`：拿到 id 之后取消按钮才可用。
+            onStart: (info) => session.setSolveId(info?.solveId),
           })
         } catch (error) {
           if (error?.code === 'stream-unsupported' && entry !== undefined) {
@@ -549,12 +564,27 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       // 状态栏/通知条不再重复呈现求解结果；结果面板与胶囊读同一份状态。
       return true
     } catch (error) {
+      const elapsed =
+        typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined
+      if (error?.code === 'solve-cancelled') {
+        // 用户主动取消：不是失败。状态进入 cancelled（不写错误、不加错误计数），
+        // 结果面板不做任何事，界面解除阻塞；日志里已由 session.cancelled 补一条"已取消"。
+        if (typeof store?.cancelSolve === 'function') {
+          store.cancelSolve({ ...(elapsed === undefined ? {} : { elapsedMs: elapsed }) })
+        } else {
+          // 旧 store（没有 cancelSolve）：退回 idle，绝不停在"求解中…"。
+          store?.resetAnalysisStatus?.()
+        }
+        store?.setSolveError?.(null)
+        session.cancelled({
+          ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
+        })
+        return false
+      }
       // 服务端 422 的原文（"构件 #7 的截面不存在"）必须能让用户看到；改写成
       // "求解失败"就丢掉了定位信息。原文存进 store：胶囊显示失败，点开结果面板
       // 仍能看到原文（不再额外弹一条会被盖掉的 toast）。
       const message = messageOf(error)
-      const elapsed =
-        typeof startedAt === 'number' ? Math.max(0, Date.now() - startedAt) : undefined
       store?.failSolve?.(message, {
         ...(elapsed === undefined ? {} : { elapsedMs: elapsed }),
       })

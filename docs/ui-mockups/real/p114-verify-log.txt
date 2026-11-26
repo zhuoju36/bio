@@ -1,0 +1,84 @@
+仓库：/home/zhuoju36/software-automation/bio-wt/solve-worker
+正常服务：http://127.0.0.1:5179/；坏内核服务：http://127.0.0.1:5169/
+femrs：/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js
+PASS 正常演示服务已启动（:5179）
+PASS 坏内核演示服务已启动（:5169，FEMRS_MODULE 指向不存在文件）
+
+── ① 正常求解：worker 执行 + 实时日志 ──
+PASS ① 求解模态打开
+PASS ① 日志逐条到达（≥5 行）：实际 11 行
+PASS ① 摘要显示「求解完成」：求解完成耗时 49 ms
+PASS ① 完成后进度条隐藏
+PASS ① 完成后可关闭
+PASS ① 日志含「开始求解」
+PASS ① 日志含「求解完成」
+PASS ① 完成后副标题带求解器名（femrs）：求解器 femrs · 2 个工况 · 开始 01:44:48
+PASS ① worker 结果已登记进主线程工作台（/api/struct/state.run 非空）
+PASS ① 登记的结果不过期（inputHash 与当前文档一致）
+PASS ① 控制台无 error
+
+── ② 大模型（space-truss，9800 构件）求解中取消 ──
+PASS ② 求解中显示「取消求解」按钮
+PASS ② 取消按钮可点
+PASS ② 求解中显示不确定进度条
+PASS ② 求解中不能关闭（模态仍在阻塞）
+PASS ② 求解中摘要为 info：bio-solve-summary is-info
+PASS ② 取消后摘要显示「已取消」：求解已取消已取消（用时 1.97 s），可以重新求解。
+PASS ② 状态 chip 显示「已取消」：求解已取消
+PASS ② 取消后按钮复位（隐藏/禁用）
+PASS ② 取消后界面解除阻塞（可关闭）
+PASS ② 取消后进度条停止
+PASS ② 取消后日志不再增长（worker 已停）：5 → 5
+PASS ② 日志含「正在取消求解…」
+PASS ② 日志含「求解已取消」
+PASS ② 功能区求解状态胶囊显示「已取消」：⊘ 求解已取消
+PASS ② 取消后可以立刻重新求解（无遗留 worker）：HTTP 200
+
+── ③ 两个并发请求：第二个 409；④ 求解期间 /api/state 仍可响应 ──
+PASS ③ 求解流首行给出 solveId：solve-mwxueqrd-4
+PASS ③ 并发第二个 /api/solve 被拒绝（HTTP 409）：HTTP 409
+PASS ③ 409 错误码是稳定标识 solve-in-progress：solve-in-progress
+PASS ③ 409 文案说明现在可以取消求解（不再说"刷新页面"）：求解正在进行，暂时不能求解：服务端同一时刻只允许一次求解，运行期间模型必须保持不变。请等求解结束后重试；要立即停止本次求解，请在求解对话框点「取消求解」（服务端
+PASS ③ 并发的第二个 /api/solve/stream 在写流头前被拒绝（409，不可观测问题已消除）
+PASS ④ 求解期间 /api/state 全部 200：200@202ms 200@245ms 200@163ms
+PASS ④ 求解期间主线程仍能响应 /api/state（最慢 < 2s）：最慢 245 ms
+PASS ③ POST /api/solve/cancel 返回 200：HTTP 200
+PASS ③ 求解流以 {type:"cancelled"} 结束：start,log,log,cancelled
+PASS ③ 取消后不写 result（没有部分结果）
+PASS ③ 未知 solveId 的取消返回 404（可操作）：HTTP 404
+PASS ③ 取消后登记表归零（下一次求解 200）：HTTP 200
+PASS ③④ 控制台无 error
+
+── ⑤ 坏内核服务：可操作的 503 / 流内 wasm-missing ──
+PASS ⑤ 缺内核时 /api/solve 返回 503（不是 500）：HTTP 503
+PASS ⑤ 错误码 wasm-missing：wasm-missing
+PASS ⑤ 错误消息点名缺的文件
+PASS ⑤ 错误消息给出补救方式（FEMRS_MODULE / wasm-bindgen）
+PASS ⑤ UI 摘要显示「求解失败」：求解失败找不到 femrs 的 WASM 内核：/tmp/p114-missing-femrs.js。请先在 femrs 仓库构建 Node 目标产物：cargo build -p fem-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs target/wasm32-unknown-unknown/release/fem_wasm.wasm；或用 FEMRS_MODULE 环境变量指向 femrs.js。
+PASS ⑤ UI 里能看到可操作补救说明（FEMRS_MODULE）
+PASS ⑤ 失败后可关闭对话框
+PASS ⑤ 失败后进度条停止
+PASS ⑤ 控制台无 error（失败经流内 error 行呈现）
+PASS 控制台 / pageerror 全部为空
+
+── 服务端日志（正常服务，尾部 30 行） ──
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p114-workspace；配置 /tmp/p114-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5179
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 36 ms（cpu 41 ms）
+  [bio-demo] /api/state 构建 #2 workspace=space-truss 743 ms（cpu 1363 ms）
+  [bio-demo] /api/state 构建 #3 workspace=space-truss 509 ms（cpu 655 ms）
+  [bio-demo] /api/state 构建 #4 workspace=portal-frame 63 ms（cpu 149 ms）
+  [bio-demo] /api/state 构建 #5 workspace=portal-frame 64 ms（cpu 182 ms）
+  [bio-demo] /api/state 构建 #6 workspace=portal-frame 64 ms（cpu 159 ms）
+
+── 服务端日志（坏内核服务，尾部 10 行） ──
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p114-workspace-bad；配置 /tmp/p114-data-bad/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5169
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 4 ms（cpu 5 ms）
+
+检查项 51：PASS 51，FAIL 0
+截图：p114-01-normal-done.png / p114-02-solving-cancel.png / p114-03-cancelled.png / p114-04-concurrent-409.png / p114-05-wasm-missing.png

@@ -24,7 +24,7 @@ import type {} from '@zhuoju36/bio-plugin-struct'
 // 运行时的荷载/定义编辑端点也从同一个包取（与 `src/definitions.ts` 同分层）；
 // 装配本身由 profile 清单负责。
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
-import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { SolveLogEntry, StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbench'
 import {
   caseRequest,
   combinationRequest,
@@ -85,7 +85,23 @@ import {
   adoptDraftModulePath,
   preflightDraftModule,
 } from './src/draft-module.ts'
-import { encodeSolveResponse, solveRequest } from './src/solve.ts'
+import {
+  encodeSolveResponse,
+  openSolveDocument,
+  prepareSolveRequest,
+  solveRequest,
+  solveResponseOf,
+} from './src/solve.ts'
+import type { PreparedSolveRequest } from './src/solve.ts'
+import {
+  SOLVE_CANCELLED,
+  SOLVE_TIMEOUT,
+  SOLVE_WORKER_DOCUMENT_INVALID,
+  SOLVE_WORKER_SOLVE_FAILED,
+  SOLVE_WORKER_WASM_MISSING,
+} from './src/solve-worker-protocol.ts'
+import { SolveWorkerError, SolveWorkerRegistry } from './src/solve-worker-runner.ts'
+import type { SolveWorkerJob } from './src/solve-worker-runner.ts'
 import {
   isSolveInProgressError,
   solveInProgressBody,
@@ -372,6 +388,35 @@ let detachStructEvents: (() => void) | undefined
 let documentSession = new DocumentSession()
 
 /**
+ * 求解 worker 登记表（P9）：每请求一个线程，主线程只转发。
+ *
+ * - **并发判据**：`isRunning()` 即"有在途求解"——求解搬进 worker 后主线程的
+ *   `structAnalysis.solving` 恒为 false，旧判据会让 409 永远触发不了；
+ * - **取消**：`POST /api/solve/cancel { solveId }` 按 id 找到 worker 并 terminate；
+ * - **无泄漏**：请求结束（结果 / 错误 / 取消 / 超时 / 断开）都会从表里删掉，
+ *   `activeCount` 归零是可断言的证据（测试直接读它）。
+ */
+const solveWorkers = new SolveWorkerRegistry()
+
+/**
+ * 当前 profile 装配的特化 id（worker 启动时逐项核对）。
+ *
+ * 求解在 worker 里也走 `check()`，而特化注册表决定分组种类与"项目声明的特化
+ * 是否已装配"。主线程装了、worker 没装 → 诊断不同、日志不同，就不是等价。
+ * 拿不到注册表（没有工作台）时给空数组：求解路由在此之前已经 503 了。
+ */
+function activeSpecializationIds(): readonly string[] {
+  try {
+    const registry = host.ctx.structSpecializations
+    return typeof registry?.list === 'function'
+      ? registry.list().map((spec) => spec.id)
+      : []
+  } catch {
+    return []
+  }
+}
+
+/**
  * 进行中的 `/api/*` 请求数（切换的 409 保护）。
  *
  * 只统计会结束的请求：SSE（`/api/struct/events`）是长连接，算进去会让切换
@@ -625,8 +670,104 @@ function respondSolveInProgress(
   response: import('node:http').ServerResponse,
   action: string,
 ): boolean {
+  // 两个判据取"或"：
+  //  - `structAnalysis.solving`：主线程路径（基准端点 / 工具）真的在跑；
+  //  - `solveWorkers.isRunning()`：P9 的 worker 求解在途（主线程本身空闲）。
   // 状态码 / 错误体只在 `src/solve-in-progress.ts` 里写一份（单测与真机 harness 共用）。
-  return writeSolveInProgress(response, host.ctx.structAnalysis.solving === true, action)
+  const running = solveWorkers.isRunning() || host.ctx.structAnalysis.solving === true
+  return writeSolveInProgress(response, running, action)
+}
+
+/**
+ * worker 求解失败的状态码映射。
+ *
+ * 与旧路径的区别只有"错误带稳定 code"：脚本据此区分
+ * "这份文档算不了"（422）与"环境没装好"（503）/ "超时"（504）。
+ */
+function respondWorkerSolveError(
+  response: import('node:http').ServerResponse,
+  error: unknown,
+): void {
+  // 客户端已断开 / 响应已结束：写不出去，也没人接收；清理已经在 worker 登记表里做完了。
+  if (response.writableEnded || response.destroyed) return
+  if (isSolveInProgressError(error)) {
+    json(response, 409, solveInProgressBody('求解'))
+    return
+  }
+  if (error instanceof SolveWorkerError) {
+    const status =
+      error.code === SOLVE_WORKER_WASM_MISSING
+        ? 503
+        : error.code === SOLVE_TIMEOUT
+          ? 504
+          : error.code === SOLVE_CANCELLED
+            ? 409
+            : error.code === SOLVE_WORKER_DOCUMENT_INVALID ||
+                error.code === SOLVE_WORKER_SOLVE_FAILED
+              ? 422
+              : 500
+    json(response, status, { error: { code: error.code, message: error.message } })
+    return
+  }
+  // 非 worker 错误（打开文档失败 / 会话归属 / 序列化…）：沿用 422 口径。
+  respondSolveError(response, error, 422, '求解')
+}
+
+/**
+ * 从请求体里挑出 `prepareSolveRequest` 认的字段。
+ *
+ * 非字符串 `caseName` 一律不传（由 `prepareSolveRequest` 决定跑全部），不在
+ * HTTP 层猜；`mode` 只透传已知的两个值（未知值同样不猜）。
+ */
+function solveRequestOfPayload(payload: {
+  workspace?: string
+  sections?: Record<string, string>
+  document?: unknown
+  mode?: unknown
+  caseName?: unknown
+}): {
+  workspace?: string
+  sections?: Record<string, string>
+  document?: unknown
+  mode?: 'strict' | 'editable'
+  caseName?: string
+} {
+  const mode =
+    payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
+  return {
+    ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
+    ...(payload.sections === undefined ? {} : { sections: payload.sections }),
+    ...(payload.document === undefined ? {} : { document: payload.document }),
+    ...(mode === undefined ? {} : { mode }),
+    ...(typeof payload.caseName === 'string' && payload.caseName !== ''
+      ? { caseName: payload.caseName }
+      : {}),
+  }
+}
+
+/**
+ * 启动一个求解 worker。
+ *
+ * 输入是"主线程已解析好的文档"：worker 不再解析工作区 / 会话归属（那些只有
+ * 主线程知道），只做 `open()` + `run()`。`specializationIds` 用于核对等价性。
+ */
+function startWorkerSolve(
+  prepared: PreparedSolveRequest,
+  hooks: {
+    readonly onLog?: (entry: SolveLogEntry) => void
+  } = {},
+): SolveWorkerJob {
+  return solveWorkers.start(
+    {
+      document: prepared.document,
+      workspaceId: prepared.workspaceId,
+      ...(prepared.caseName === undefined ? {} : { caseName: prepared.caseName }),
+      // `femrsPath` 在启动时已确定；为空时 worker 会给出可操作消息（不静默）。
+      femrsModule: femrsPath ?? '',
+      specializationIds: activeSpecializationIds(),
+    },
+    hooks,
+  )
 }
 
 /**
@@ -2720,7 +2861,7 @@ async function handleRequest(
         })
         return
       }
-      // 并发求解：先 409，不让第二次请求走到 `open()`（它会换掉会话归属）。
+      // 并发求解：先 409。判据是 worker 登记表（主线程求解已不再占用 pending）。
       if (respondSolveInProgress(response, '求解')) return
       const body = await readBody(request)
       let payload: {
@@ -2736,59 +2877,135 @@ async function handleRequest(
         json(response, 400, { error: '请求体不是合法 JSON' })
         return
       }
+
+      let prepared: PreparedSolveRequest
       try {
-        // 求解链路的唯一入口：**文档** → 工作台（检查 → 派生 → 选求解器 → 求解 → 缓存）。
-        // 这里不再手工拼 IR 交给某个插件，也不缓存"上次算过"——结果是否过期由工作台
-        // 按 inputHash 判定（ADR-0017 §一）。
-        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）。
-        // `mode` **不改变**求解路径：求解永远严格打开。只有显式 `'editable'` 会被
-        // 原样传给 solveRequest，由它忽略并在响应 notes 里说明——静默丢弃会让
-        // 调用方误以为宽打开生效了。未知值直接不传，不猜。
-        const mode =
-          payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
-        const solved = await solveRequest(
+        // 求解链路的唯一入口：**文档**（P9 起文档在主线程解析，求解在 worker）。
+        // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）；
+        // `mode` 不改变求解路径（永远严格打开），由 prepare 忽略并在 notes 里说明。
+        prepared = prepareSolveRequest(
           host.ctx.structAnalysis,
-          {
-            ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
-            ...(payload.sections === undefined ? {} : { sections: payload.sections }),
-            ...(payload.document === undefined ? {} : { document: payload.document }),
-            ...(mode === undefined ? {} : { mode }),
-            // 「运行选中工况」/ 工况树右键「运行此工况」：只解这一条 + 它的前置。
-            // 非字符串一律不传（由 solveRequest 决定跑全部），不在 HTTP 层猜。
-            ...(typeof payload.caseName === 'string' && payload.caseName !== ''
-              ? { caseName: payload.caseName }
-              : {}),
-          },
+          solveRequestOfPayload(payload),
           // 与 `/api/state` 共用同一份归属登记：求解读的文档必须就是画布/面板
           // 正在显示的那份，否则"生成后求解还是旧模型"会从另一条路回来。
           { session: documentSession, workspaceRoot: workspaceProjects },
         )
+        // 主线程仍要打开这份文档：`/api/state`、结果面板、导出读的是工作台当前
+        // 文档与结果缓存。这一步只做严格打开/检查，不求解。
+        openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
+      } catch (error) {
+        respondWorkerSolveError(response, error)
+        return
+      }
+
+      const job = startWorkerSolve(prepared)
+      // 客户端断开（关闭页面 / 取消 fetch）→ 终止 worker：否则后台会继续为一份
+      // 没人接收的结果占满 CPU，且在途登记会让后续请求一直 409。
+      response.on('close', () => {
+        if (response.writableEnded) return
+        void job.cancel('客户端在求解结束前断开了连接：已终止后台求解（worker）。')
+      })
+      try {
+        const run = await job.promise
+        // 把 worker 的结果登记进主线程的工作台（按 inputHash 校验归属）。
+        host.ctx.structAnalysis.adoptRun(run)
+        const solved = solveResponseOf(prepared, run)
         // 求解响应可能很大（网架 8.8 MB）；只在这里做传输压缩，其它端点
         // 仍走 `json()`——压缩只影响字节，解压后就是同一个 JSON。
         const encoded = encodeSolveResponse(solved, request.headers['accept-encoding'])
         response.writeHead(200, encoded.headers)
         response.end(encoded.body)
       } catch (error) {
-        // 文档不自洽 / 选不出求解器 / 求解器报错都是**可操作**的失败，
-        // 用 422 而不是笼统的 500，消息原样透给界面；并发求解用 409
-        //（`solve-in-progress`），脚本据此区分"现在不能算"与"这份算不了"。
-        respondSolveError(response, error, 422, '求解')
+        // 文档不自洽 / 求解器报错 → 422；缺内核 → 503；超时 → 504；取消 → 409。
+        // 消息原样透给界面（可操作），脚本按 `error.code` 区分。
+        respondWorkerSolveError(response, error)
       }
       return
     }
 
-    // ── 求解**流式**端点（P93）：NDJSON，先日志后结果 ────────────────
+    // ── 求解**取消**端点（P9）：按 solveId 终止在途 worker ────────────
     //
-    // 与 `/api/solve` 共用 `solveRequest` / 会话归属 / 能力守卫 / 求解器选择，
-    // 只是把 `RunOptions.onLog` 的条目逐行写出去，最后再写一行完整结果。
+    // 取消 = 杀死线程（WASM 求解是同步的，没有协作式中断点，见 ADR-0034）。
+    // 在途请求因此**没有部分结果**：流式端点写一行 `{type:'cancelled'}` 后结束，
+    // 非流式请求以 409 + `solve-cancelled` 失败。
+    //
+    // 未知 / 已结束的 id 回 404 而不是静默 200：客户端据此知道"这次取消没有生效"，
+    // 不会误以为它停了。
+    if (url.pathname === '/api/solve/cancel' && request.method === 'POST') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），没有可取消的求解。',
+            field: 'workspace',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: { solveId?: unknown }
+      try {
+        payload = body ? (JSON.parse(body) as typeof payload) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      if (typeof payload.solveId !== 'string' || payload.solveId === '') {
+        json(response, 400, {
+          error: {
+            code: 'invalid-request',
+            message:
+              '取消求解需要 {solveId}：它是流式响应首行 {type:"start", solveId} 给出的 id。' +
+              '没有 id 就无法确定要终止哪一个 worker。',
+            field: 'solveId',
+          },
+        })
+        return
+      }
+      const cancelled = await solveWorkers.cancel(
+        payload.solveId,
+        '用户取消了本次求解：后台 worker 已终止。',
+      )
+      if (!cancelled) {
+        json(response, 404, {
+          error: {
+            code: 'solve-not-found',
+            message:
+              `没有正在进行、id 为「${payload.solveId}」的求解：` +
+              '它可能已经结束（结果 / 失败 / 已被取消），或 id 来自上一次页面会话。' +
+              '请刷新页面后重试；若仍在求解中，取消按钮应携带本次请求首行的 solveId。',
+            field: 'solveId',
+          },
+        })
+        return
+      }
+      json(response, 200, { ok: true, solveId: payload.solveId })
+      return
+    }
+
+    // ── 求解**流式**端点（P93/P9）：NDJSON，首行 start，然后日志，最后结果 ──
+    //
+    // 与 `/api/solve` 共用 `prepareSolveRequest` / 会话归属 / 能力守卫 / worker
+    // 启动，只是把每条日志逐行写出去，并在首行给出 `solveId`（取消用）。
     //
     // 为什么是 NDJSON 而不是 SSE：SSE 是**平台事件**通道（`struct/events`），
     // 本次明确不改它的事件表；求解日志是**一次请求**的过程数据，随请求结束而
     // 结束，用 HTTP 流最直接，也不需要断线重连语义。
     //
+    // 事件类型（客户端按 `type` 区分）：
+    //  - `start`：`{ solveId }`，**唯一新增的首行**；
+    //  - `log`：与原契约逐字段相同（`{type:'log', ...entry}`）；
+    //  - `result`：原结果行；
+    //  - `error`：`{ error: { code?, message } }`；
+    //  - `cancelled`：用户取消后的一行（无 error 字段），随后流结束。
+    //
     // 失败有两种：能力缺失 / 请求体非法在**写头之前**用 4xx JSON；求解失败
-    //（含并发）写 `{type:'error'}` 后正常结束（HTTP 200 + 流内错误），
-    // 客户端按 `type` 区分，不会把错误行当成结果。
+    //（含并发 / 取消 / 超时）写 `{type:'error'|'cancelled'}` 后正常结束
+    // （HTTP 200 + 流内错误），客户端按 `type` 区分，不会把错误行当成结果。
     if (url.pathname === '/api/solve/stream' && request.method === 'POST') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
@@ -2825,44 +3042,79 @@ async function handleRequest(
         'x-accel-buffering': 'no',
       })
       let connected = true
-      response.on('close', () => {
-        connected = false
-      })
+      let job: SolveWorkerJob | undefined
       const writeLine = (line: unknown): void => {
         if (!connected || response.writableEnded) return
         response.write(`${JSON.stringify(line)}\n`)
       }
-      const mode =
-        payload.mode === 'editable' || payload.mode === 'strict' ? payload.mode : undefined
+      let prepared: PreparedSolveRequest
       try {
-        const solved = await solveRequest(
+        // 请求级日志先缓冲：首行必须是 `start`（客户端靠它拿 solveId 取消）。
+        const buffered: SolveLogEntry[] = []
+        prepared = prepareSolveRequest(
           host.ctx.structAnalysis,
-          {
-            ...(payload.workspace === undefined ? {} : { workspace: payload.workspace }),
-            ...(payload.sections === undefined ? {} : { sections: payload.sections }),
-            ...(payload.document === undefined ? {} : { document: payload.document }),
-            ...(mode === undefined ? {} : { mode }),
-            ...(typeof payload.caseName === 'string' && payload.caseName !== ''
-              ? { caseName: payload.caseName }
-              : {}),
-          },
+          solveRequestOfPayload(payload),
           {
             session: documentSession,
             workspaceRoot: workspaceProjects,
             onLog: (entry) => {
-              writeLine({ type: 'log', ...entry })
+              buffered.push(entry)
             },
           },
         )
-        writeLine({ type: 'result', result: solved })
+        openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
+        job = startWorkerSolve(prepared, {
+          onLog: (entry) => {
+            writeLine({ type: 'log', ...entry })
+          },
+        })
+        // 首行 start → 冲掉缓冲的请求级日志 → 之后的日志按到达顺序写。
+        // 这三步在同一段同步代码里，worker 的日志事件不可能插进来。
+        writeLine({ type: 'start', solveId: job.solveId })
+        for (const entry of buffered) writeLine({ type: 'log', ...entry })
       } catch (error) {
         writeLine({
           type: 'error',
           error: {
-            ...(isSolveInProgressError(error) ? { code: 'solve-in-progress' } : {}),
+            ...(error instanceof SolveWorkerError ? { code: error.code } : {}),
             message: error instanceof Error ? error.message : String(error),
           },
         })
+        connected = false
+        if (!response.writableEnded) response.end()
+        return
+      }
+
+      const activeJob = job
+      response.on('close', () => {
+        connected = false
+        // 客户端断开 → 终止 worker（与取消同一条路径，只是没人接收那行 cancelled）。
+        void activeJob.cancel('客户端在求解结束前断开了连接：已终止后台求解（worker）。')
+      })
+
+      try {
+        const run = await activeJob.promise
+        // 先登记进主线程工作台再写结果行：客户端收到结果后立刻读 `/api/state`
+        // 时，快照里必须已经有这次结果（否则会看到"结果已过期/没有结果"）。
+        host.ctx.structAnalysis.adoptRun(run)
+        writeLine({ type: 'result', result: solveResponseOf(prepared, run) })
+      } catch (error) {
+        if (error instanceof SolveWorkerError && error.code === SOLVE_CANCELLED) {
+          // 取消是**用户意图**，不是失败：单独一行，客户端据此解除阻塞并显示"已取消"。
+          writeLine({ type: 'cancelled' })
+        } else {
+          writeLine({
+            type: 'error',
+            error: {
+              ...(error instanceof SolveWorkerError
+                ? { code: error.code }
+                : isSolveInProgressError(error)
+                  ? { code: 'solve-in-progress' }
+                  : {}),
+              message: error instanceof Error ? error.message : String(error),
+            },
+          })
+        }
       } finally {
         connected = false
         if (!response.writableEnded) response.end()
