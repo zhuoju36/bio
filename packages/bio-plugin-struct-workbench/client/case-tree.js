@@ -43,7 +43,8 @@
  * 用户反而要滚动才能找到自己要的那条。所以每个节点初态 collapsed，只有用户
  * 点箭头才展开它的依赖行；选中、求解、快照刷新都不自动展开——那些是"发生了什么"，
  * 不是"用户想看谁的依赖"。折叠状态只在**同一份文档内**保留（guid 不变），
- * 换工作区 / 重开文档回到全折叠：A 工作区打开的续算链不该在 B 工作区里出现。
+ * 换工作区（guid 变）或用户重新打开/导入文档（file-commands 的 opened 事件，
+ * guid 可能不变）回到全折叠：A 工作区打开的续算链不该在 B 工作区里出现。
  */
 
 import { t } from './i18n.js'
@@ -57,6 +58,15 @@ import { h } from './vdom.js'
 
 /** 面板 id / 槽位 / 分组。 */
 export const CASE_TREE_PANEL_ID = 'struct-workbench.case-tree'
+
+/**
+ * 文件命令打开/导入一份文档后广播的窗口事件（与 `file-commands.js` 同名）。
+ *
+ * 这里不 import 那个模块：工况树只需要"文档被换个份了"这一个事实，没必要把
+ * 文件命令（及其对话框依赖）拖进树面板的模块图。事件名是两处共享的契约，
+ * 改动时一起改；`model-lock.js` 也是同一约定。
+ */
+const DOCUMENT_OPENED_EVENT = 'bio:document-opened'
 
 /** 「运行此工况」的窗口事件（由 `analysis-commands` 接管，带 busy 闸门）。 */
 export const RUN_CASE_EVENT = 'bio:struct-run-case'
@@ -718,6 +728,26 @@ function createCaseTreeUi(repaint, store) {
   const expanded = new Set()
   let identityInitialized = false
   let lastIdentity = null
+
+  /**
+   * 用户重新打开/导入文档：即使 guid 相同（同一项目文件再开一次），也回到全折叠。
+   * guid 只能识别"文档身份"，识别不了"这次是重开"——文件命令的 opened 事件
+   * 补上第二个信号。编辑、撤销、SSE 快照刷新都不发这个事件，所以不会误折叠。
+   */
+  const onDocumentOpened = () => {
+    identityInitialized = false
+    expanded.clear()
+    repaint()
+  }
+  const eventTarget =
+    typeof globalThis.window === 'object' && globalThis.window !== null
+      ? globalThis.window
+      : null
+  try {
+    eventTarget?.addEventListener?.(DOCUMENT_OPENED_EVENT, onDocumentOpened)
+  } catch {
+    // 旧宿主/测试替身没有 addEventListener：折叠仍有默认全折叠，只是少了重开重置。
+  }
   const documentIdentity = () => {
     const document = store?.state?.document
     if (document === null || document === undefined) return null
@@ -748,6 +778,13 @@ function createCaseTreeUi(repaint, store) {
       if (expanded.has(key)) expanded.delete(key)
       else expanded.add(key)
       repaint()
+    },
+    dispose() {
+      try {
+        eventTarget?.removeEventListener?.(DOCUMENT_OPENED_EVENT, onDocumentOpened)
+      } catch {
+        // 与 addEventListener 同一理由：卸载时尽力解绑，不阻断面板卸载。
+      }
     },
   }
 }

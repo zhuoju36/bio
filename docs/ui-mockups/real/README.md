@@ -41,7 +41,7 @@
 初态全折叠、点箭头展开 2 条依赖、切到方板再回来恢复全折叠。cad-only 行为不变：
 `bio-plugin-cad` 仍在、15 个 CAD 工具、页签 开始/文件/工具。真机 **52 / 52**，
 控制台除既有 `/api/struct/state` 503 外 0 error；src 2773 / test 277 / workbench
-773 / demo 562 / analysis 825 / model 501 / norm-cn 156，i18n 63.7%。明细见验收
+774 / demo 562 / analysis 825 / model 501 / norm-cn 156，i18n 63.7%。明细见验收
 文档。p92-01 工况树折叠特写、p92-01b 展开对照、p92-02 struct 整页、p92-03 AI
 工具、p92-04 cad-only 整页。
 

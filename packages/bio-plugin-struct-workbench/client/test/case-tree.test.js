@@ -309,6 +309,49 @@ test('面板：同一文档的快照刷新保留展开状态；换文档（guid 
   unmount()
 })
 
+test('面板：重新打开/导入文档（bio:document-opened）即使 guid 不变也回到全折叠', async () => {
+  const listeners = new Map()
+  const windowStub = {
+    addEventListener(type, handler) {
+      const list = listeners.get(type) ?? []
+      list.push(handler)
+      listeners.set(type, list)
+    },
+    removeEventListener(type, handler) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== handler))
+    },
+    dispatchEvent(event) {
+      for (const handler of [...(listeners.get(event.type) ?? [])]) handler(event)
+      return true
+    },
+  }
+  globalThis.window = windowStub
+  const { container, unmount } = await mountTree()
+  findByClass(container, 'bio-case-toggle')
+    .find((element) => element.dataset.action === 'toggle')
+    .dispatch('click')
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 2)
+
+  // guid 仍相同：只有"用户重开/导入文档"这个动作能把展开折回去。
+  windowStub.dispatchEvent({ type: 'bio:document-opened', detail: { guid: 'v4-test-guid' } })
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
+  assert.equal(
+    findByClass(container, 'bio-case-toggle').find((element) => element.dataset.action === 'toggle')
+      .textContent,
+    '▸',
+  )
+
+  // store 自己也为 `bio:document-opened` 挂着监听（文档替换/锁定同步），所以只能
+  // 断言"本面板那一条被解绑"，不能要求整个事件空了。
+  const beforeUnmount = (listeners.get('bio:document-opened') ?? []).length
+  unmount()
+  assert.equal(
+    (listeners.get('bio:document-opened') ?? []).length,
+    beforeUnmount - 1,
+    '卸载后解绑本面板的 opened 监听',
+  )
+})
+
 test('面板：点击工况节点打开工况对话框，点击组合节点打开组合对话框', async () => {
   const { container, opened } = await mountTree()
   nodeRow(container, t('workbench.dead')).dispatch('click')

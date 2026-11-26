@@ -33,22 +33,26 @@
 | 选中（`store.selectCase`） | 不自动展开 |
 | 求解 / 结果变化 / 快照刷新 | 不自动展开 |
 | 同一文档内刷新（guid 不变） | 保留用户展开状态 |
-| 换工作区 / 重开文档（guid 变） | 全部回到 collapsed |
+| 换工作区（guid 变） | 全部回到 collapsed |
+| 用户重新打开 / 导入文档（`bio:document-opened`） | 即使 guid 相同也全部回到 collapsed |
 | 无依赖的节点 | 不画箭头（叶子占位同宽，缩进不跳） |
 
 状态放在面板自己的 `ui`（`createUi`）里，不进 store、不广播给别的面板；文档
-身份用 `document.guid`，与模型树的换工作区重置规则一致。没有 guid 的畸形
-文档退回对象身份——宁可多重置一次，也不猜"还是同一份"。
+身份用 `document.guid`，与模型树的换工作区重置规则一致；没有 guid 的畸形
+文档退回对象身份——宁可多重置一次，也不猜"还是同一份"。此外监听文件命令的
+`bio:document-opened`（打开/导入成功）：同一份项目文件再开一次 guid 不变，
+单靠 guid 无法识别"这次是重开"，用第二个信号补上。面板卸载时解绑监听。
 
 ### 1.3 测试
 
-`packages/bio-plugin-struct-workbench/client/test/case-tree.test.js` 13 条，新增
-4 条决策测试：
+`packages/bio-plugin-struct-workbench/client/test/case-tree.test.js` 14 条，新增
+5 条决策测试：
 
 1. 初态全折叠、节点本身仍可见、箭头朝右；
 2. 点箭头只展开该节点且**不打开对话框**，再点收起；
 3. 选中工况不自动展开；
-4. 同一 guid 快照刷新保留展开；guid 变（换文档）回到全折叠。
+4. 同一 guid 快照刷新保留展开；guid 变（换文档）回到全折叠；
+5. `bio:document-opened`（同 guid 重开/导入）也回到全折叠，卸载时解绑监听。
 
 ## 2. struct profile 不再装 CAD
 
@@ -129,7 +133,7 @@ CAD——留着它等于每次启动都报一条假降级。因此两处 `recomm
 
 | 命令/范围 | 结果 |
 |---|---|
-| `pnpm test` | `src 2773 / pass 2750 / fail 0`，`test 277`，`workbench 773`（基线 770，+3），`demo 562`（基线 560，+2） |
+| `pnpm test` | `src 2773 / pass 2750 / fail 0`，`test 277`，`workbench 774`（基线 770，+4），`demo 562`（基线 560，+2） |
 | `bio-struct-analysis` 单包 | 825 / 825 |
 | `bio-struct-model` 单包 | 501 / 501 |
 | `bio-plugin-norm-cn` 单包 | 156 / 156 |
