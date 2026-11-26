@@ -553,6 +553,16 @@ export function createAssistantPanel(options = {}) {
           '分析禁令',
           context.analysisBlocked === true ? '有' : context.analysisBlocked === false ? '无' : '—',
         )
+        // P104：模型锁是服务端会话态；AI 面板只显示（不控制），随
+        // `struct/lock-changed` 与 `/api/struct/state.locked` 更新。
+        row(
+          t('ai.context.lock'),
+          context.locked === true
+            ? t('ai.context.locked')
+            : context.locked === false
+              ? t('ai.context.unlocked')
+              : '—',
+        )
 
         // 工具来源与数量：客户端（浏览器注册表）与服务端（/api/tools）分开数，
         // 不合成一个"共 N 个"——两类工具的权限/执行位置不同，合起来会误导。
@@ -1067,7 +1077,12 @@ export function createAssistantPanel(options = {}) {
         const source = safeResolveSource()
         if (source === null || source === undefined || typeof source.on !== 'function') return
         const offs = []
-        for (const event of ['struct/document-changed', 'struct/result-changed']) {
+        for (const event of [
+          'struct/document-changed',
+          'struct/result-changed',
+          // P104：服务端锁变化（AI 工具 / HTTP 脚本 / 另一窗口）也刷新上下文。
+          'struct/lock-changed',
+        ]) {
           try {
             const off = source.on(event, refreshContext)
             if (typeof off === 'function') offs.push(off)

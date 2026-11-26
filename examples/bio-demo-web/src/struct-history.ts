@@ -566,8 +566,8 @@ export function stateWithHistory<T extends object>(
   snapshot: T,
   session: DocumentSession,
 ): T & { readonly history: HistoryState; readonly locked: boolean } {
-  // `locked` 与服务端锁一起下发：界面/验收脚本不必再单独猜当前进程的锁态。
-  // 它**不是**客户端锁的镜像（客户端锁未同步到服务端），见
+  // `locked` 与服务端锁一起下发：它是界面锁的**权威来源**，客户端首屏/刷新
+  // 从这里静默校准（P104），验收脚本也不必再单独猜当前进程的锁态。见
   // `DocumentSession.locked` 的说明。
   return { ...snapshot, history: session.historyState(), locked: session.locked }
 }

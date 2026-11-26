@@ -14,10 +14,15 @@
  *
  * ## 边界（v1 的诚实声明）
  *
- * **只在客户端界面层生效**。v1 没有会话身份，直接 `POST /api/struct/*` 的
- * 脚本 / 工具调用**绕得过**这把锁（服务端不检查）；锁也**不随文档保存**、
- * 不进 schema、不持久化——刷新页面即解锁。真锁需要服务端会话身份 + 鉴权，
- * 那是另一个任务，不在本文件里假装做到。详见 `docs/ui-mockups/real/p54-acceptance.md`。
+ * P104 起锁**真实写进服务端**：所有切换都走 `store.requestLock()` →
+ * `POST /api/struct/lock`，服务端 `DocumentSession.locked` 再拦写路由（409
+ * `model-locked`）与 AI 工具。因此它约束的不只是这一个页面——刷新、重开、
+ * AI/脚本都被同一把锁挡住。
+ *
+ * 仍然**不是多用户鉴权**：没有会话身份，锁是**进程级**的（同一服务端进程
+ * 的所有连接共享一把锁，最后一个写者生效）；锁**不随文档保存**、不进 schema，
+ * 换 profile（新 `DocumentSession`）或打开/替换文档时由服务端释放。真鉴权是
+ * 另一个任务，不在本文件里假装做到。详见 `docs/ui-mockups/real/p104-acceptance.md`。
  *
  * ## 为什么状态在工作台 store、视口只留镜像
  *
@@ -362,33 +367,48 @@ export function dispatchResultsCleared(targetWindow, cleared) {
  * 字符串（`bio-ui` 的 `RibbonCommand.icon` 不支持函数），所以由
  * {@link createModelLockRegistrar} 在锁状态变化时重注册。
  *
- * ## 解锁 = 有结果时先确认、确认后删结果（P73）
+ * ## 锁动作一律先走服务端（P104）
+ *
+ * 手动锁定/解锁都调用 `store.requestLock()`（`POST /api/struct/lock`），
+ * **成功后才**改本地状态、提示、刷新功能区。失败时不改本地并原样显示服务端
+ * 原因。请求在途时 `enabled()` 返回 false（防连点），`run()` 里再兜一层：
+ * 键盘/程序化调用也不能在在途时发出第二个请求。
+ *
+ * ## 解锁 = 有结果时先确认、确认后删结果、最后才调锁（P73 + P104）
  *
  * 这是传统结构软件的语义：锁定保护一份算过的结果，解锁意味着要去改模型，而
  * 旧结果必然失效。所以：
  *
- *  - **没有结果** → 直接解锁（与旧行为一致）；
+ *  - **没有结果** → 直接 `requestLock(false)`；
  *  - **有结果** → 弹非模态确认框，列出将删除的工况/模态/屈曲/时程；取消则
  *    保持锁定与结果不变；
  *  - 确认 → 先让**服务端**清结果（`source.clearResults()`，级联与模态/阶段
  *    槽只有服务端清得干净），成功后 `source.reload()` 刷新面板、广播
- *    `bio:struct-results-cleared` 让视口清图，最后才解锁。服务端失败 → 保持
- *    锁定并显示原因：结果还在，锁也必须还在。
+ *    `bio:struct-results-cleared` 让视口清图，**最后**才 `requestLock(false)`。
+ *    顺序是"先清结果、再解锁"：反过来的话解锁请求一失败就留下"已解锁但结果
+ *    还在"的窗口，下一轮会误删。清结果失败 → 保持锁定、不调解锁接口。
+ *    清结果成功但解锁失败 → **不回滚**（结果确实没了），提示并以服务端为准。
  *
- * 命令**没有 `enabled`**：锁定后它自己必须还能点（否则永远解不开），其它编辑
- * 命令也不禁用——点击时由各自的 {@link guardModelEdit} 解释原因。
+ * 命令只在**请求在途**时禁用（`lockPending`）；锁定态本身不禁用——它是唯一
+ * 的解锁入口。其它编辑命令也不禁用，点击时由各自的 {@link guardModelEdit}
+ * 解释原因。
  *
  * @param {{store: object, api?: object, targetWindow?: object}} options
  * @returns {object} `bio-ui` 的 RibbonCommand
  */
 export function createModelLockCommand({ store, api, targetWindow } = {}) {
-  if (store === null || typeof store !== 'object' || typeof store.setLocked !== 'function') {
-    throw new Error('createModelLockCommand 需要工作台 store（含 setLocked）')
+  if (
+    store === null ||
+    typeof store !== 'object' ||
+    typeof store.setLocked !== 'function' ||
+    typeof store.requestLock !== 'function'
+  ) {
+    throw new Error('createModelLockCommand 需要工作台 store（含 requestLock / setLocked）')
   }
   const windowRef =
     targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
 
-  /** 切换后的提示/状态栏/功能区刷新（三条都是可选宿主能力）。 */
+  /** 切换成功后的提示/状态栏/功能区刷新（三条都是可选宿主能力）。 */
   const refreshAfterSwitch = (locked) => {
     try {
       api?.notify?.(
@@ -405,6 +425,32 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
     }
   }
 
+  /** 失败提示：服务端原文优先，其次一句可操作的兜底。 */
+  const notifyFailure = (result) => {
+    const message =
+      typeof result?.error?.message === 'string' && result.error.message !== ''
+        ? result.error.message
+        : t('workbench.lock.unlock-failed-unknown')
+    try {
+      api?.notify?.(t('workbench.lock.request-failed', { message }), 'error')
+    } catch {
+      // 提示通道不可用：锁状态本身没有被改动。
+    }
+  }
+
+  /**
+   * 一次「请求切换 → 成功提示 / 失败提示」。
+   *
+   * @param {boolean} target
+   * @returns {Promise<object>} store.requestLock 的结果
+   */
+  const toggle = async (target) => {
+    const result = await store.requestLock(target)
+    if (result?.ok === true) refreshAfterSwitch(result.locked === true)
+    else notifyFailure(result)
+    return result ?? { ok: false }
+  }
+
   return {
     id: 'struct.model.toggle-lock',
     title: () =>
@@ -417,18 +463,27 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
     // 放在「模型」页末尾：「编辑」组与撤销/重做同组，是最后一条。
     order: 90,
     icon: store.state?.locked === true ? UNLOCK_ICON : LOCK_ICON,
+    // 只在请求在途时禁用（防连点）。锁定态本身不禁用：它是唯一的解锁入口。
+    enabled: () => store.state?.lockPending !== true,
+    disabledReason: () => t('workbench.lock.in-flight'),
     async run() {
+      if (store.state?.lockPending === true) {
+        try {
+          api?.notify?.(t('workbench.lock.in-flight'), 'info')
+        } catch {
+          // 提示失败不影响"拒绝第二个请求"这个事实。
+        }
+        return
+      }
       const locked = store.state?.locked === true
       if (!locked) {
-        store.setLocked(true)
-        refreshAfterSwitch(true)
+        await toggle(true)
         return
       }
       // 没有可用结果：直接解锁。`stale` 的结果不算"可用"，快照里 run 也是
       // undefined——此时不弹框、也不删（删一份用户看不见的结果同样是静默破坏）。
       if (!viewHasResults(store.state)) {
-        store.setLocked(false)
-        refreshAfterSwitch(false)
+        await toggle(false)
         return
       }
 
@@ -476,7 +531,7 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
       }
 
       // 服务端已清：先刷新工作台快照（结果面板/工况树回「尚未求解」），
-      // 再通知视口清图，最后解锁。重读失败不影响"结果已经没了"这个事实——
+      // 再通知视口清图，最后才调解锁。重读失败不影响"结果已经没了"这个事实——
       // 不能因为一次快照读取失败就把用户留在"解锁了但说还锁着"的状态。
       try {
         await source.reload?.()
@@ -484,7 +539,23 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
         console.warn('[bio-workbench-client] 清空结果后重读快照失败', error)
       }
       dispatchResultsCleared(windowRef, response.cleared)
-      store.setLocked(false)
+
+      // 顺序：清结果 → reload → 广播清空 → 解锁。解锁失败**不回滚**已删结果：
+      // 结果确实没了，锁留在服务端（本地也不变），再点一次解锁即可。
+      const unlocked = await store.requestLock(false)
+      if (unlocked?.ok !== true) {
+        const message =
+          typeof unlocked?.error?.message === 'string' && unlocked.error.message !== ''
+            ? unlocked.error.message
+            : t('workbench.lock.unlock-failed-unknown')
+        try {
+          api?.notify?.(t('workbench.lock.results-cleared-unlock-failed', { message }), 'error')
+          api?.shell?.ribbon?.refresh?.()
+        } catch {
+          // 提示/刷新失败不影响"结果已清空、锁仍在"这两件事实。
+        }
+        return
+      }
       try {
         api?.notify?.(t('workbench.lock.results-cleared'), 'info')
         api?.setStatus?.(t('workbench.lock.status-unlocked'))
@@ -519,6 +590,8 @@ export function createModelLockRegistrar({ api, store, targetWindow } = {}) {
   let registeredKey = null
   const windowRef =
     targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
+  /** 上一次已经同步进功能区的锁值（区分"静默快照校准"与"没有变化"）。 */
+  let lastLocked = store.state?.locked === true
 
   const sync = () => {
     const command = createModelLockCommand({ store, api, targetWindow: windowRef })
@@ -542,6 +615,7 @@ export function createModelLockRegistrar({ api, store, targetWindow } = {}) {
   }
 
   const onLockChanged = () => {
+    lastLocked = store.state?.locked === true
     sync()
     try {
       api?.shell?.ribbon?.refresh?.()
@@ -549,6 +623,24 @@ export function createModelLockRegistrar({ api, store, targetWindow } = {}) {
       // 功能区不可用：标题/图标会在下一次刷新时自然更新。
     }
   }
+
+  /**
+   * 静默快照校准也要换图标/标题。
+   *
+   * P104：`store.refresh()` 从服务端快照同步锁时**不派发**
+   * `bio:struct-lock-changed`（避免"读快照 → 写服务端"的回环与动作回声），
+   * 但功能区图标是注册时快照的字符串，必须重注册。订阅 store 变更、只在
+   * 锁值确实变了时同步；窗口事件路径会先更新 `lastLocked`，所以不会重复。
+   */
+  let detachStore = () => {}
+  if (typeof store?.subscribe === 'function') {
+    detachStore = store.subscribe(() => {
+      const locked = store.state?.locked === true
+      if (locked === lastLocked) return
+      onLockChanged()
+    })
+  }
+
   let detach = () => {}
   if (
     windowRef !== null &&
@@ -564,6 +656,11 @@ export function createModelLockRegistrar({ api, store, targetWindow } = {}) {
     sync,
     dispose() {
       detach()
+      try {
+        detachStore()
+      } catch (error) {
+        console.warn('[bio-workbench-client] 解除模型锁 store 订阅失败', error)
+      }
       try {
         disposeCommand?.()
       } catch (error) {

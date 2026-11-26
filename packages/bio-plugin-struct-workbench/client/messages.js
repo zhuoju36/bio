@@ -111,6 +111,15 @@ export const workbenchMessages = {
     'workbench.lock.unlock-failed': '删除结果失败，模型保持锁定：{message}',
     'workbench.lock.unlock-failed-unknown': '服务端没有给出原因。',
     'workbench.lock.results-cleared': '结果已清空，模型已解锁。',
+    // P104：锁同步到服务端
+    'workbench.lock.in-flight': '正在切换模型锁，请稍候…',
+    'workbench.lock.invalid': '模型锁只能切换为 true / false。',
+    'workbench.lock.no-endpoint':
+      '当前宿主没有提供模型锁接口（POST /api/struct/lock），无法在服务端锁定模型。',
+    'workbench.lock.request-failed': '模型锁同步失败，本地状态未变（以服务端为准）：{message}',
+    'workbench.lock.auto-lock-failed': '求解完成，但自动锁定失败：{message}（模型当前未锁定，可手动重试）。',
+    'workbench.lock.results-cleared-unlock-failed':
+      '结果已清空，但解锁失败：{message}（服务端仍为锁定，请重试解锁）。',
 
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
@@ -1620,6 +1629,12 @@ export const workbenchMessages = {
     'workbench.lock.unlock-failed': 'Deleting results failed; the model stays locked: {message}', // needs-review
     'workbench.lock.unlock-failed-unknown': 'The server gave no reason.', // needs-review
     'workbench.lock.results-cleared': 'Results cleared; the model is unlocked.', // needs-review
+    'workbench.lock.in-flight': 'Changing the model lock; please wait…', // needs-review
+    'workbench.lock.invalid': 'The model lock can only be switched to true / false.', // needs-review
+    'workbench.lock.no-endpoint': 'This host provides no model-lock endpoint (POST /api/struct/lock); the model cannot be locked on the server.', // needs-review
+    'workbench.lock.request-failed': 'Model lock sync failed; the local state is unchanged (the server is authoritative): {message}', // needs-review
+    'workbench.lock.auto-lock-failed': 'Solve complete, but automatic locking failed: {message} (the model is currently unlocked; retry manually).', // needs-review
+    'workbench.lock.results-cleared-unlock-failed': 'Results were cleared, but unlocking failed: {message} (the server is still locked; retry unlocking).', // needs-review
 
     'workbench.file.open': 'Open…', // needs-review
     'workbench.file.save': 'Save', // needs-review

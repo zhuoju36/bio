@@ -216,3 +216,20 @@ test('夹具 guid 表有上限：长跑进程不会无限记住历史夹具文�
   }
   assert.equal(session.isFixtureDocument(keep), false, '最旧条目应被淘汰')
 })
+
+test('isSameWorkspaceOpen：同一工作区重开为 true（刷新保留锁）；换工作区/没给 workspace 为 false', () => {
+  const session = new DocumentSession()
+  const portal = resolveCurrentDocument(undefined, 'portal-frame', {}, session)
+  assert.equal(session.isSameWorkspaceOpen('portal-frame'), false, '还没打开任何文档')
+
+  session.recordOpen(undefined, portal.document, 'portal-frame')
+  assert.equal(session.isSameWorkspaceOpen('portal-frame'), true, '刷新重开同一工作区必须能识别')
+  assert.equal(session.isSameWorkspaceOpen('cantilever'), false, '换了工作区不能当刷新')
+  assert.equal(session.isSameWorkspaceOpen(undefined), false, '调用方没表达工作区时不猜')
+
+  // 夹具工作区由 guid 反查；即使 open 没传 workspaceId，也能识别归属。
+  const plate = resolveCurrentDocument(undefined, 'plate', {}, session)
+  session.recordOpen(undefined, plate.document)
+  assert.equal(session.isSameWorkspaceOpen('plate'), true)
+  assert.equal(session.isSameWorkspaceOpen('portal-frame'), false)
+})

@@ -249,16 +249,19 @@ test('事件：文档变更导致结果过期后，结果面板只显示过期�
   assert.equal(/\d/.test(text.replaceAll('F5', '')), false, `过期面板不能出现任何数字：${text}`)
 })
 
-test('事件：store.connect 同时订阅两条事件，卸载后解除订阅', () => {
+test('事件：store.connect 同时订阅三条事件，卸载后解除订阅', () => {
   const state = createWorkbenchStore()
   const source = createFakeSource({ document: sampleDocument(), run: sampleRun() })
   const disconnect = state.connect(source)
   assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 1)
   assert.equal(source.listenerCount(STRUCT_EVENTS.resultChanged), 1)
+  // P104：锁是会话级事件，与文档/结果一起订阅（AI/脚本改锁后界面自动跟随）。
+  assert.equal(source.listenerCount(STRUCT_EVENTS.lockChanged), 1)
 
   disconnect()
   assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 0)
   assert.equal(source.listenerCount(STRUCT_EVENTS.resultChanged), 0)
+  assert.equal(source.listenerCount(STRUCT_EVENTS.lockChanged), 0)
 })
 
 test('事件：没有事件桥时宿主可直接 applyEvent（同一套处理）', () => {

@@ -21,6 +21,7 @@ import { createWorkbenchStore } from '@zhuoju36/bio-plugin-struct-workbench/clie
 
 import {
   STRUCT_EVENT_NAMES,
+  attachLockCommands,
   createStructWorkbenchSource,
   parseAnalysisBlocked,
 } from '../public/struct-workbench-bridge.js'
@@ -315,4 +316,117 @@ test('桥/快照：读取失败后两个新方法都返回 undefined（不拿旧
   await assert.rejects(source.ready())
   assert.equal(source.documentIssues(), undefined)
   assert.equal(source.memberToElements(), undefined)
+})
+
+/* ───────────────────── P104：模型锁（服务端同步） ───────────────────── */
+
+test('桥/快照：locked 原样暴露；缺字段/非布尔 → false（服务端默认未锁定）', async () => {
+  const locked = createBridge(async () => snapshotWith({ locked: true }))
+  await locked.source.ready()
+  assert.equal(locked.source.locked, true)
+
+  const missing = createBridge(async () => snapshotWith())
+  await missing.source.ready()
+  assert.equal(missing.source.locked, false, '缺字段时不能把"读不到"当成已锁定')
+
+  const wrong = createBridge(async () => snapshotWith({ locked: 'true' }))
+  await wrong.source.ready()
+  assert.equal(wrong.source.locked, false, '非布尔不是锁状态')
+})
+
+test('桥/SSE：lock-changed 让 store 无需刷新就变锁（AI/脚本改锁）', async () => {
+  let current = snapshotWith({ locked: false })
+  const { source, emit } = createBridge(async () => current)
+  await source.ready()
+
+  const store = createWorkbenchStore()
+  store.connect(source)
+  assert.equal(store.state.locked, false)
+
+  // 模拟 AI 在服务端 POST /api/struct/lock true：快照先变成 true，SSE 再推事件。
+  current = snapshotWith({ locked: true })
+  emit(STRUCT_EVENT_NAMES.lockChanged, { locked: true, at: '2026-01-01T00:00:00.000Z' })
+  await flush()
+  assert.equal(store.state.locked, true, 'SSE 锁事件到达后客户端无需刷新即变锁')
+})
+
+test('桥/requestLock：POST 成功返回服务端回执，并让内存快照立刻对齐', async () => {
+  const requests: { url: string; init: RequestInit | undefined }[] = []
+  const fetchImpl = async (input: string | URL | Request, init?: RequestInit) => {
+    requests.push({ url: String(input), init })
+    return new Response(JSON.stringify({ ok: true, locked: true, changed: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })
+  }
+  const { source } = createBridge(async () => snapshotWith({ locked: false }))
+  await source.ready()
+  const lockable = attachLockCommands(source, { fetch: fetchImpl })
+
+  const result = await lockable.requestLock(true)
+  assert.deepEqual(result, { ok: true, locked: true, changed: true })
+  assert.equal(requests.length, 1)
+  assert.match(requests[0]!.url, /\/api\/struct\/lock$/)
+  assert.equal(requests[0]!.init?.method, 'POST')
+  assert.deepEqual(JSON.parse(String(requests[0]!.init?.body)), { locked: true })
+  assert.equal(source.locked, true, '写锁成功后内存快照必须立刻对齐（避免旧快照把锁改回去）')
+})
+
+test('桥/requestLock：服务端 400 原样透出 message，且不改快照', async () => {
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({
+        error: { code: 'lock-invalid', message: '请求体必须是 {"locked": true|false}。' },
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    )
+  const { source } = createBridge(async () => snapshotWith({ locked: false }))
+  await source.ready()
+  const lockable = attachLockCommands(source, { fetch: fetchImpl })
+
+  const result = await lockable.requestLock(true)
+  assert.equal(result.ok, false)
+  assert.equal(result.error?.code, 'lock-invalid')
+  assert.match(String(result.error?.message), /locked/)
+  assert.equal(source.locked, false)
+})
+
+test('桥/requestLock：非布尔本地拒绝、不发请求；网络错误折成可读 failure', async () => {
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    throw new Error('connect ECONNREFUSED')
+  }
+  const { source } = createBridge(async () => snapshotWith())
+  await source.ready()
+  const lockable = attachLockCommands(source, { fetch: fetchImpl })
+
+  for (const bad of [undefined, null, 'true', 1, {}]) {
+    // 断言依据：这里就是要用畸形输入验证运行时校验，类型断言只用于越过编译期。
+    const invalid = await lockable.requestLock(bad as unknown as boolean)
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.error?.code, 'lock-invalid')
+  }
+  assert.equal(calls, 0, '非法值不能发请求')
+
+  const network = await lockable.requestLock(true)
+  assert.equal(network.ok, false)
+  assert.equal(network.error?.code, 'network-error')
+  assert.match(String(network.error?.message), /ECONNREFUSED/)
+})
+
+test('桥/requestLock：读取在途时锁写入成功，旧快照的 locked 不覆盖新值', async () => {
+  let release: ((value: object) => void) | undefined
+  const load = () =>
+    new Promise<object>((resolve) => {
+      release = resolve
+    })
+  const source = createStructWorkbenchSource({ load, subscribe: () => () => {} })
+  const readying = source.ready()
+  // 先让第一次读取真正发出（`enqueueLoad` 的代数已捕获），再写锁。
+  await flush()
+  assert.equal(source.noteLock(true), true)
+  release!(snapshotWith({ locked: false }))
+  await readying
+  assert.equal(source.locked, true, '在途旧读取的 locked=false 不能把刚写成功的锁改回去')
 })

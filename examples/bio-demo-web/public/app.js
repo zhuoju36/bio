@@ -761,6 +761,15 @@ async function assemble() {
   // 第一条（专为浏览器扩展预留的槽位），不挂全局变量，也不复用服务面方法名。
   // 首屏快照读完再装载面板：否则面板会先画一帧"尚未载入"再闪一下。
   let opener = null
+  /**
+   * 把服务端首屏/刷新后的锁态补发给跨包镜像（P104）。
+   *
+   * 工作台 store 从快照同步锁时**静默**（不发 `bio:struct-lock-changed`，避免
+   * 把"读快照"当成"锁动作"再回写服务端）。但视口只监听那条窗口事件，所以由
+   * 宿主在插件 apply 完成后补发一次；没有这个函数，刷新页面后界面说"已锁定"、
+   * 画布却以为可以编辑。
+   */
+  let broadcastInitialLock = () => {}
   /** 结构 profile 下与宿主 open 并行的插件装载 promise；其它 profile 为 null。 */
   let pluginsLoaded = null
   /**
@@ -809,6 +818,43 @@ async function assemble() {
       modelLocked = event?.detail?.locked === true
       publishStatus()
     })
+
+    /**
+     * 从数据源快照校准宿主镜像（P104）。
+     *
+     * 首屏、刷新、切工作区、AI/脚本改锁后都会走到这里：`source.locked` 是
+     * `/api/struct/state.locked` 的只读镜像。变化时广播一次
+     * `bio:struct-lock-changed`，视口据此维护自己的锁镜像。
+     *
+     * 为什么宿主来广播、而不是 store.refresh 自己发：快照同步是**校准**，
+     * store 里若发事件，语义上等于"发生了一次锁切换"，容易被误当成动作回声。
+     * 视口的跨包镜像由宿主统一补一次，职责清楚（与 `bio:struct-workbench-opened`
+     * 同一分工）。
+     *
+     * @param {{force?: boolean}} [options] `force`：值没变也补发（插件刚 apply
+     *   完、可能错过首屏那次广播时用）。
+     */
+    const syncLockMirror = (options = {}) => {
+      const locked = structWorkbench.locked === true
+      const changed = locked !== modelLocked
+      modelLocked = locked
+      if (!changed && options.force !== true) return
+      try {
+        if (typeof CustomEvent === 'function') {
+          window.dispatchEvent(
+            new CustomEvent('bio:struct-lock-changed', { detail: { locked } }),
+          )
+        }
+      } catch (error) {
+        // 广播失败不影响状态栏：宿主自己的镜像已经更新。
+        console.warn('[bio-demo] 广播模型锁镜像失败', error)
+      }
+      publishStatus()
+    }
+    broadcastInitialLock = () => {
+      // 插件 apply 后才补发：视口必须已经装上镜像监听器。
+      syncLockMirror({ force: structWorkbench.locked === true })
+    }
 
     // ── Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z：撤销 / 重做 ──────────────────
     //
@@ -1029,6 +1075,9 @@ async function assemble() {
     // 要求选中对象、"结果表"要求已有结果）。平台在这里统一 refresh()，插件只管
     // 提供判定函数——插件不需要、也拿不到 shell.ribbon。
     structWorkbench.on(STRUCT_EVENT_NAMES.documentChanged, (payload) => {
+      // 快照已装好：先校准锁镜像（刷新页面 / 切工作区后服务端锁态由这里回到界面），
+      // 再算未保存标记与状态栏。
+      syncLockMirror()
       const signature = documentSignature()
       if (signature !== undefined) {
         const invalidated = Array.isArray(payload?.invalidated) ? payload.invalidated : []
@@ -1167,6 +1216,10 @@ async function assemble() {
   // 结构 profile：插件装载与宿主 open 并行，这里只是在收尾（不额外等待宿主，
   // 面板自己会从快照刷新）。其它 profile：现在才装载（没有可并行的东西）。
   const result = await (pluginsLoaded ?? loadClientPlugins(api, profile.clientModules ?? []))
+
+  // 插件 apply 完成：把首屏锁态补发给视口镜像（见 broadcastInitialLock）。
+  // 放在这里而不是首屏 document-changed 里，是因为那时视口插件可能还没装配。
+  broadcastInitialLock()
 
   if (opener !== null) {
     // F5 绑在插件装配之后：按钮已经注册出来，`isRunning` 才能读到它的状态。

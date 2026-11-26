@@ -26,15 +26,21 @@
 import type { DocumentIssue } from '@zhuoju36/bio-struct-analysis'
 import type {
   StructDocumentChangedPayload,
-  StructEvents,
   StructResultChangedPayload,
 } from '@zhuoju36/bio-plugin-struct-workbench'
 
-/** 两条事件名。与 `STRUCT_EVENTS`、客户端 `store.js` 同名，避免字面量漂移。 */
+/**
+ * 三条事件名。
+ *
+ * 前两条与 `STRUCT_EVENTS`、客户端 `store.js` 同名。`lockChanged` 是**会话级**
+ * 事件：锁不是文档内容，服务端插件（`StructEvents`）也不发它——由本桥在
+ * `POST /api/struct/lock` 成功、以及打开/替换文档释放锁时直接投递给 Hub。
+ */
 export const STRUCT_EVENT_NAMES = {
   documentChanged: 'struct/document-changed',
   resultChanged: 'struct/result-changed',
-} as const satisfies Record<string, keyof StructEvents>
+  lockChanged: 'struct/lock-changed',
+} as const satisfies Record<string, string>
 
 /** 事件名联合类型。 */
 export type StructEventName = (typeof STRUCT_EVENT_NAMES)[keyof typeof STRUCT_EVENT_NAMES]
@@ -73,10 +79,25 @@ export interface SerializedResultChangedPayload {
   readonly elapsedMs: number
 }
 
+/**
+ * `struct/lock-changed` 的浏览器载荷。
+ *
+ * 只带锁值与时间戳：客户端据此更新界面镜像，**不需要**为改一次锁重读整份
+ * 快照（文档没变）。`at` 是服务端时间（ISO 8601），用于日志/排查"谁先谁后"；
+ * 客户端不得用它做业务判定。
+ */
+export interface SerializedLockChangedPayload {
+  readonly locked: boolean
+  readonly at: string
+}
+
 /** 一条待推送的事件。`event` 同时是 SSE 的 `event:` 字段。 */
 export interface StructBridgeEvent {
   readonly event: StructEventName
-  readonly data: SerializedDocumentChangedPayload | SerializedResultChangedPayload
+  readonly data:
+    | SerializedDocumentChangedPayload
+    | SerializedResultChangedPayload
+    | SerializedLockChangedPayload
 }
 
 /**
@@ -163,6 +184,48 @@ export function serializeResultChanged(
     solverId: run.solverId,
     dofs: run.dofs,
     elapsedMs: run.elapsedMs,
+  }
+}
+
+/**
+ * 把锁事件折成浏览器载荷。
+ *
+ * 服务端唯一的写入点是 `DocumentSession.setLocked()`（布尔），这里仍然防御
+ * 运行时畸形值：`locked` 缺失/非布尔时**抛错**，由调用方跳过本次推送。
+ * 不能默认 false（会把"不知道"变成"已解锁"，客户端据此放开编辑入口），
+ * 也不能默认 true（会误锁）。事件通道断一次比推送一个假状态安全。
+ * `at` 缺失时补当前时间（它只是诊断字段，不影响判定）。
+ */
+export function serializeLockChanged(payload: {
+  readonly locked: boolean
+  readonly at?: string
+}): SerializedLockChangedPayload {
+  if (typeof payload?.locked !== 'boolean') {
+    throw new Error('struct/lock-changed 载荷缺少布尔 locked：拒绝推送一个无法判定的锁状态')
+  }
+  return {
+    locked: payload.locked,
+    at:
+      typeof payload.at === 'string' && payload.at !== ''
+        ? payload.at
+        : new Date().toISOString(),
+  }
+}
+
+/**
+ * 把浏览器侧收到的 `struct/lock-changed` 折回强类型形状。
+ *
+ * 畸形载荷返回 `null`（调用方忽略、保持旧状态）：`locked` 不是布尔就没有可信
+ * 的锁状态，**不能**默认 false（会悄悄解锁界面）也不能默认 true（会误锁）。
+ * 下一次 `/api/struct/state` 校准会给出服务端真相。
+ */
+export function parseLockChanged(data: unknown): SerializedLockChangedPayload | null {
+  if (typeof data !== 'object' || data === null) return null
+  const record = data as Record<string, unknown>
+  if (typeof record['locked'] !== 'boolean') return null
+  return {
+    locked: record['locked'],
+    at: typeof record['at'] === 'string' ? record['at'] : '',
   }
 }
 

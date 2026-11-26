@@ -309,13 +309,14 @@ export class DocumentSession {
   /**
    * **服务端**的模型锁定态（v1 没有会话身份，只在本进程内有效）。
    *
-   * 界面侧的锁在 workbench `model-lock.js`，服务端原本完全不知道它。AI 工具
-   * 经网关在服务端直接改文档，如果不看锁，锁定态下 AI 仍能改模型——用户看到
-   * 的"已锁定"就是假的。这里保存一份由 `POST /api/struct/lock` 显式写入的
-   * 服务端态，供工具与编辑路由兜底。
+   * P104 起这是界面锁的**唯一权威**：workbench 的锁定/解锁先 `POST
+   * /api/struct/lock`（写这里），成功后才改本地；求解后自动锁走同一端点。
+   * AI 工具经网关在服务端直接改文档，编辑路由与工具都读这份状态兜底，所以
+   * 锁定态下脚本/AI 也改不了模型。
    *
-   * **它不是界面锁的自动镜像**：客户端什么时候把锁同步到服务端是下一步
-   * （见验收报告「遗留」）。缺省 `false` = 未锁定，与服务端既有行为一致。
+   * 边界：**进程级**，同一进程的所有连接共享一把锁（不是多用户鉴权）；
+   * 不随文档保存。打开/替换文档时由路由调用 {@link setLocked}(false) 释放
+   * （锁属于旧模型），换 profile 时服务端换新 `DocumentSession`，自然复位。
    */
   #locked = false
 
@@ -333,7 +334,8 @@ export class DocumentSession {
   /**
    * 服务端是否认为模型已锁定。
    *
-   * 只由 {@link setLocked} 改变；不要在业务代码里把它当成"界面锁自动同步"。
+   * 只由 {@link setLocked} 改变（HTTP 层统一经 `setServerModelLock()` 写并推送
+   * `struct/lock-changed`）。读取方：编辑路由、AI 工具、`/api/struct/state`。
    */
   get locked(): boolean {
     return this.#locked
@@ -388,6 +390,23 @@ export class DocumentSession {
   /** 当前归属（诊断/测试用；不要在业务代码里凭它绕过 {@link originFor}）。 */
   get active(): DocumentSource | undefined {
     return this.#active
+  }
+
+  /**
+   * 这次 open 是不是**同一工作区的重新打开**（刷新 / 首屏重载）。
+   *
+   * 必须在 {@link recordOpen} **之前**调用——`recordOpen` 会把归属改成新工作区，
+   * 之后就分不清"刷新重开同一工作区"与"真的切了工作区"。服务端用它决定要不要
+   * 在打开文档时释放模型锁（P104：刷新不能解锁，切工作区必须复位）。
+   *
+   * 缺 `workspaceId`（生成替换 / 文件页打开）一律按"不是同一工作区"：调用方
+   * 没有表达归属，不能替它猜。
+   *
+   * @param workspaceId 这次 open 声明的目标工作区
+   */
+  isSameWorkspaceOpen(workspaceId?: string): boolean {
+    if (workspaceId === undefined || this.#active === undefined) return false
+    return this.#active.workspaceId === workspaceId
   }
 
   /**

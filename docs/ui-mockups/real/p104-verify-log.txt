@@ -1,0 +1,55 @@
+启动演示服务：http://127.0.0.1:5148/，数据 /tmp/p104-data，工作区 /tmp/p104-workspace
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5148
+SERVER profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+PASS 首屏 GET /api/struct/lock 为未锁定
+PASS /api/struct/state 下发 locked=false
+PASS 首屏按钮是「锁定模型」
+PASS 界面锁定发出 POST /api/struct/lock {locked:true}：{"locked":true}
+PASS 锁定后状态栏给出持久提示：模型已锁定 · 编辑已停用（模型页 → 解锁）
+PASS 锁定后按钮变「解锁模型」
+SHOT p104-01-lock-sync.png
+PASS 刷新后服务端仍 locked=true
+PASS 刷新后 /api/struct/state.locked=true
+PASS 刷新后按钮仍是「解锁模型」
+SHOT p104-04-refresh-persist.png
+PASS 解锁后状态栏不再显示锁定
+PASS 服务端直接 POST 锁定成功（模拟 AI/脚本）
+PASS 服务端推锁后按钮自动变「解锁模型」
+PASS 服务端推锁后 /api/struct/state.locked=true
+SHOT p104-02-server-lock-pushed.png
+PASS 服务端直接解锁成功
+自动锁后服务端 locked=true（GET /api/struct/lock），状态栏已显示锁定
+PASS 解锁顺序：先 POST /api/struct/results/clear，再 POST /api/struct/lock false：["clear","lock"]
+PASS 解锁只发一次锁请求：1
+PASS 解锁后状态栏回到未锁定
+SHOT p104-03-unlock-clear.png
+PASS 锁定时删除入口给出可读原因（含解锁路径）：模型已锁定：解锁后才能删除对象（工具栏「模型」页 → 解锁）。
+PASS 锁定时界面写入口零写请求：新增 0 条
+PASS 锁定时文档没有被改（构件数不变）
+PASS 服务端锁定时 AI 工具被拒（200 + {ok:false} + 可读原因）：{"code":"tool-failed","message":"模型已锁定：锁定期间不允许 AI 改模型 / 撤销 / 重做。请在「模型」页解锁后重试（解锁有结果时会先确认删除结果）。"}
+PASS 锁定态 HTTP 编辑路由 409 model-locked（P89 契约保留）：HTTP 409
+PASS 锁定态 HTTP 撤销 409 model-locked（P89 契约保留）：HTTP 409
+PASS 切工作区后界面不再显示锁定
+PASS 切工作区后按钮回到「锁定模型」
+切工作区 → 服务端 locked=false、界面解锁：锁复位
+SERVER [bio-demo] profile 切换：struct → cad-only（46 ms）
+PASS 切到 cad-only 成功：HTTP 200
+PASS cad-only 下没有结构锁端点（503 能力缺失）：HTTP 503
+SERVER [bio-demo] profile 切换：cad-only → struct（20 ms）
+PASS 切回 struct 成功：HTTP 200
+PASS 切 profile 后新会话锁复位（locked=false）：{"ok":true,"locked":false,"history":{"canUndo":false,"canRedo":false,"undoSteps":0,"redoSteps":0,"bytes":0,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
+PASS 控制台 0 error
+
+结果：30 / 30 通过，0 失败
+
+服务端日志（尾部 40 行）：
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p104-workspace；配置 /tmp/p104-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5148
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 26 ms（cpu 27 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 2 ms）
+  [bio-demo] /api/state 构建 #3 workspace=cantilever 2 ms（cpu 3 ms）
+  [bio-demo] /api/state 构建 #4 workspace=cantilever 2 ms（cpu 2 ms）
+  [bio-demo] profile 切换：struct → cad-only（46 ms）
+  [bio-demo] profile 切换：cad-only → struct（20 ms）

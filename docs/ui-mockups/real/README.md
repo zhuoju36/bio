@@ -13,7 +13,7 @@
 >   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
 >   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`、
   `p97-acceptance.mjs`、`p99-acceptance.mjs`、`p102-acceptance.mjs`、
-  `p103-acceptance.mjs`；
+  `p103-acceptance.mjs`、`p104-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -41,6 +41,17 @@
 AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
 设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
 0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+
+`p104-*.png` + `p104-acceptance.md` + `p104-acceptance.mjs` + `p104-verify-log.txt`
+—— **模型锁客户端与服务端同步**的验收（分支 `feat-lock-sync`，基线
+`main@a6fa543`，端口 5148——5149 被并行任务占用，未抢）：界面锁定/解锁、
+求解后自动锁都先 `POST /api/struct/lock`，成功后才改本地；刷新页面从
+`/api/struct/state.locked` 静默恢复；服务端新增 `struct/lock-changed` SSE，
+AI/HTTP 脚本改锁后客户端无需刷新即可看到。锁定时客户端写入口零请求、AI 工具
+与 HTTP 写路由继续被拒（P89 的 409 契约保留）。真机 **30 / 30**，控制台
+0 error；workbench 840（+10）/ demo 636（+12）/ src 2868 / test 289，i18n
+66.0%，check:styles 新增 0。边界：进程级会话锁、不是多用户鉴权、不持久化。
+明细见验收文档。
 
 `p103-*.png` + `p103-draft-preflight.md` + `p103-acceptance.mjs` + `p103-verify-log.txt`
 —— **CAD 的 DRAFT 模块启动/切换预检**的验收（分支 `feat-draft-preflight`，基线

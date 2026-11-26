@@ -27,7 +27,9 @@ import {
   StructEventHub,
   bridgeStructEvents,
   parseDocumentChanged,
+  parseLockChanged,
   serializeDocumentChanged,
+  serializeLockChanged,
 } from './struct-events.ts'
 
 /** 跑一遍 SSE 实际的线上形状：`JSON.stringify` → `JSON.parse` → 解析。 */
@@ -184,4 +186,67 @@ test('事件桥：宿主运行时缺字段时，桥的输出仍是 true（fail-c
   source.emitDocument({ invalidated: [], issues: [] } as unknown as StructDocumentChangedPayload)
 
   assert.deepEqual(payloads, [{ invalidated: [], issues: [], analysisBlocked: true }])
+})
+
+
+/* ───────────────────── P104：会话级锁事件 ───────────────────── */
+
+test('锁事件：{locked, at} 经 JSON 往返后不变（false 不会被当成未知）', () => {
+  const payload = { locked: false, at: '2026-01-01T00:00:00.000Z' }
+  const wire = JSON.stringify(serializeLockChanged(payload))
+  assert.deepEqual(parseLockChanged(JSON.parse(wire)), payload)
+
+  const locked = { locked: true, at: '2026-01-01T00:00:01.000Z' }
+  assert.deepEqual(parseLockChanged(JSON.parse(JSON.stringify(serializeLockChanged(locked)))), locked)
+})
+
+test('锁事件：序列化拒绝非布尔 locked（不能把"不知道"发成已解锁/已锁定）', () => {
+  for (const bad of [undefined, null, 'true', 0, {}, []]) {
+    assert.throws(
+      () => serializeLockChanged({ locked: bad as unknown as boolean }),
+      /布尔 locked/,
+      `locked=${JSON.stringify(bad)} 应拒绝序列化`,
+    )
+  }
+  // 缺 at 时补服务端时间（诊断字段，不影响判定）。
+  const value = serializeLockChanged({ locked: true })
+  assert.equal(value.locked, true)
+  assert.match(value.at, /^\d{4}-\d{2}-\d{2}T/)
+})
+
+test('锁事件：解析畸形载荷返回 null（调用方保持旧状态，等快照校准）', () => {
+  for (const bad of [null, undefined, 'x', 42, [], {}, { locked: 'true' }, { locked: 1 }]) {
+    assert.equal(parseLockChanged(bad), null, `payload=${JSON.stringify(bad)} 应拒绝`)
+  }
+  assert.deepEqual(parseLockChanged({ locked: true }), { locked: true, at: '' })
+})
+
+test('锁事件：Hub 投递 {event, data}，事件名稳定、订阅者隔离', () => {
+  const hub = new StructEventHub()
+  const received: unknown[] = []
+  const off = hub.subscribe((event) => {
+    received.push(event)
+    throw new Error('一个订阅者失败不影响其他订阅者')
+  })
+  const received2: unknown[] = []
+  hub.subscribe((event) => received2.push(event))
+
+  // 抛错的订阅者不计入 delivered，但**不会**挡住后面的订阅者。
+  assert.equal(
+    hub.publish({
+      event: STRUCT_EVENT_NAMES.lockChanged,
+      data: serializeLockChanged({ locked: true, at: '2026-01-01T00:00:00.000Z' }),
+    }),
+    1,
+  )
+  assert.equal(received2.length, 1, '第二个订阅者必须仍然收到事件')
+  off()
+  assert.deepEqual(received, [
+    {
+      event: 'struct/lock-changed',
+      data: { locked: true, at: '2026-01-01T00:00:00.000Z' },
+    },
+  ])
+  assert.deepEqual(received2, received)
+  assert.equal(STRUCT_EVENT_NAMES.lockChanged, 'struct/lock-changed')
 })

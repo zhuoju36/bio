@@ -74,10 +74,17 @@ import {
 import { hasResultEntries } from './result-presence.js'
 import { inactiveMemberIds, readStages } from './stages.js'
 
-/** 两条结构事件名。与 `bio-plugin-struct-workbench` 的 `STRUCT_EVENTS` 同名。 */
+/**
+ * 结构事件名。
+ *
+ * 前两条与服务端 `STRUCT_EVENTS` 同名；`lockChanged` 是**会话级**事件（锁不是
+ * 文档内容），由宿主 `struct/events` 桥在服务端锁变化时推送，载荷
+ * `{ locked, at }`。客户端不 import 服务端包，事件名在这里再写一次。
+ */
 export const STRUCT_EVENTS = {
   documentChanged: 'struct/document-changed',
   resultChanged: 'struct/result-changed',
+  lockChanged: 'struct/lock-changed',
 }
 
 /**
@@ -456,17 +463,35 @@ export function createWorkbenchStore(options = {}) {
   /** 正在进行中的 usage 请求与"期间又收到刷新"的脏标记（见 scheduleDefinitionUsage）。 */
   let usageRequest = null
   let usageDirty = false
+  /**
+   * 进行中的锁切换请求（`null` = 空闲）。
+   *
+   * 防连点与"失败不改状态"都靠它：请求在途时第二个调用直接得到 `lock-in-flight`
+   * 错误，而不是发第二次 POST。
+   */
+  let lockRequest = null
 
   const state = {
     connected,
     /**
-     * 模型锁（会话级、不进文档、不持久化）。
+     * 模型锁（会话级、不进文档、不持久化在**文档**里）。
      *
-     * 权威状态只在这里；视口插件通过 `bio:struct-lock-changed` 维护镜像，
-     * 不 import 本 store（两个客户端插件互不依赖）。刷新页面即解锁——v1 没有
-     * 会话身份，锁不可能比页面活得久，也不该随文件保存。
+     * P104 起**客户端与服务端同一把锁**：`locked` 是服务端 `DocumentSession.locked`
+     * 的本地镜像，只有两种写入路径——{@link requestLock} 成功后的服务端回执，
+     * 以及从快照/SSE 同步（刷新页面、切工作区、AI/脚本改锁）。视口插件通过
+     * `bio:struct-lock-changed` 维护自己的镜像，不 import 本 store。
+     *
+     * 刷新页面不再"解锁"：首屏 `refresh()` 从 `/api/struct/state.locked` 静默
+     * 校准（不发事件、不回写服务端）。锁不随文档保存，但随**服务端会话**存活。
      */
     locked: false,
+    /**
+     * 锁切换请求进行中（防连点）。
+     *
+     * 与 `locked` 分开：请求完成前 `locked` 保持旧值（失败时不改状态），界面
+     * 只能凭这个字段禁按钮/显示"进行中"。功能区命令的 `enabled()` 读它。
+     */
+    lockPending: false,
     /** 当前文档；`null` = 尚未打开。 */
     document: null,
     /**
@@ -944,6 +969,12 @@ export function createWorkbenchStore(options = {}) {
     // 这里只需把新的两栈状态取回来——按钮 enabled 与提示文案都依赖它。
     state.history = readHistory(source)
 
+    // 锁状态以服务端快照为准（刷新页面 / 切工作区 / AI 或脚本改锁后的校准）。
+    // **静默**：只改本地值，不派发 `bio:struct-lock-changed`——快照同步不是一次
+    // "锁切换动作"，更不能用它反过来触发写服务端（会形成"读→写→读"的回环）。
+    // 功能区标题/图标的刷新由 registrar 订阅 store 变更完成（见 model-lock.js）。
+    syncLockFromSource()
+
     state.checkSpecs = undefined
     if (typeof source.checkSpecs === 'function') {
       try {
@@ -971,16 +1002,138 @@ export function createWorkbenchStore(options = {}) {
   }
 
   /**
-   * 锁上并给一条轻提示（自动锁的公共收尾）。
+   * 从数据源快照校准锁状态（**静默**）。
    *
-   * 已是锁定状态时返回 false 且**不重复提示**（幂等）。提示/状态栏/功能区都是
-   * 可选宿主能力：失败不影响锁已经生效。
+   * 只有数据源明确给出布尔 `locked` 才采纳：拿不到（旧宿主 / 夹具源）时保持
+   * 原有本地状态，不把"不知道"当成"未锁定"。请求进行中不采纳——此时服务端
+   * 值可能还是上一个动作的，等回执更可靠。
    *
-   * @returns {boolean} 是否真的锁上了
+   * 不派发 `bio:struct-lock-changed`：这条事件表示"发生了一次锁切换"，会被
+   * 视口与宿主当作动作回声；快照同步只是校准，静默改值即可。
+   *
+   * @returns {boolean} 本地锁状态是否真的变了
    */
-  function lockAfterSolve() {
-    if (state.locked === true) return false
-    if (!setLocked(true)) return false
+  function syncLockFromSource() {
+    if (source === null || state.lockPending === true) return false
+    let next
+    try {
+      next = source.locked
+    } catch {
+      return false
+    }
+    if (typeof next !== 'boolean' || state.locked === next) return false
+    state.locked = next
+    return true
+  }
+
+  /**
+   * 把模型锁切到 `locked`：**先写服务端，成功后才改本地**。
+   *
+   * 所有锁变更入口（手动按钮、求解后自动锁、宿主命令）都走这里：
+   *
+   *  1. 参数不是布尔 → 拒绝（不猜）；
+   *  2. 已有请求在途 → 拒绝并给"正在切换"文案（防连点；界面另由 `lockPending`
+   *     禁用按钮）；
+   *  3. 数据源没有 `requestLock`（宿主没桥接 `POST /api/struct/lock`）→ 明确
+   *     失败，**不**退回"只改本地"——那正是 P104 要消灭的假锁；
+   *  4. `POST` 成功 → 用服务端回执的 `locked`（权威值）更新本地并发一次
+   *     `bio:struct-lock-changed`；
+   *  5. 失败 → 本地状态不动，原样返回服务端 `error.message` 给调用方提示。
+   *
+   * @param {boolean} locked
+   * @returns {Promise<{ok: boolean, locked?: boolean, changed?: boolean,
+   *   error?: {code: string, message: string}}>}
+   */
+  async function requestLock(locked) {
+    if (typeof locked !== 'boolean') {
+      return {
+        ok: false,
+        error: { code: 'lock-invalid', message: t('workbench.lock.invalid') },
+      }
+    }
+    if (lockRequest !== null) {
+      return {
+        ok: false,
+        error: { code: 'lock-in-flight', message: t('workbench.lock.in-flight') },
+      }
+    }
+    const request =
+      source !== null && typeof source.requestLock === 'function' ? source.requestLock : undefined
+    if (request === undefined) {
+      return {
+        ok: false,
+        error: { code: 'lock-endpoint-missing', message: t('workbench.lock.no-endpoint') },
+      }
+    }
+
+    state.lockPending = true
+    emit()
+    const task = (async () => {
+      try {
+        return await Reflect.apply(request, source, [locked])
+      } catch (error) {
+        return { ok: false, error: { code: 'lock-request-failed', message: messageOf(error) } }
+      }
+    })()
+    lockRequest = task
+    let response
+    try {
+      response = await task
+    } finally {
+      lockRequest = null
+      state.lockPending = false
+    }
+
+    if (response !== null && typeof response === 'object' && response.ok === true) {
+      // 服务端回执是唯一权威：它可能与请求值不同（例如另一客户端刚好抢先切换）。
+      const next = typeof response.locked === 'boolean' ? response.locked : locked
+      setLocked(next)
+      // `lockPending` 的变化也要重画（按钮 enabled() 读它）。
+      emit()
+      return { ok: true, locked: next, changed: response.changed === true }
+    }
+
+    emit()
+    const error = response?.error
+    return {
+      ok: false,
+      error: {
+        code:
+          typeof error?.code === 'string' && error.code !== ''
+            ? error.code
+            : 'lock-request-failed',
+        message:
+          typeof error?.message === 'string' && error.message !== ''
+            ? error.message
+            : t('workbench.lock.unlock-failed-unknown'),
+      },
+    }
+  }
+
+  /**
+   * 求解成功后的自动锁（幂等）：同样先 `POST /api/struct/lock`。
+   *
+   * 失败必须说出来：用户以为"算完就锁上了"，实际服务端没锁，AI / 脚本还能改
+   * 模型——这比不锁更危险。因此失败给一条 error 提示，且本地保持未锁定。
+   *
+   * @returns {Promise<boolean>} 是否真的锁上了
+   */
+  async function lockAfterSolve() {
+    if (state.locked === true || state.lockPending === true) return false
+    const result = await requestLock(true)
+    if (result.ok !== true) {
+      try {
+        api?.notify?.(
+          t('workbench.lock.auto-lock-failed', { message: result.error?.message ?? '' }),
+          'error',
+        )
+      } catch {
+        // 提示通道不可用：失败本身已经由返回值表达。
+      }
+      return false
+    }
+    // 服务端回执不是"已锁"时以服务端为准（例如另一客户端同时解锁），不假提示。
+    if (result.locked !== true) return false
     try {
       api?.notify?.(t('workbench.lock.auto-locked-notice'), 'info')
       api?.setStatus?.(t('workbench.lock.status-locked'))
@@ -1045,7 +1198,12 @@ export function createWorkbenchStore(options = {}) {
     state.connected = true
 
     if (typeof nextSource.on === 'function') {
-      for (const event of [STRUCT_EVENTS.documentChanged, STRUCT_EVENTS.resultChanged]) {
+      for (const event of [
+        STRUCT_EVENTS.documentChanged,
+        STRUCT_EVENTS.resultChanged,
+        // 会话级锁事件：AI 工具 / HTTP 脚本改锁后，界面无需刷新就跟着变。
+        STRUCT_EVENTS.lockChanged,
+      ]) {
         try {
           const dispose = nextSource.on(event, (payload) => applyEvent(event, payload))
           if (typeof dispose === 'function') sourceDisposers.push(dispose)
@@ -1573,15 +1731,24 @@ export function createWorkbenchStore(options = {}) {
   }
 
   /**
-   * 文档被整份替换（打开 / 导入 / 新建 / 生成 / 撤销）→ 自动解锁。
+   * 文档被整份替换（打开 / 导入 / 新建 / 生成 / 撤销）→ 校准锁。
    *
-   * 锁属于**旧模型**：新文档不是用户锁住的那份，继续锁着会让界面看起来
-   * "刚打开就不能编辑"，而且没有一条操作能解开（用户不知道锁定按钮在哪）。
-   * 解锁必须说出来——静默解锁同样让人困惑。
+   * 锁属于**旧模型**：服务端在成功打开/替换文档的同一个 observer 里释放锁
+   * （`releaseLockAfterDocumentReplaced`），客户端通常已经通过快照/SSE 看到
+   * false。这里先按快照静默校准；宿主若没有服务端锁字段（旧桥 / 夹具源），
+   * 退回本地解锁，保持 P73 的界面语义。
+   *
+   * 解锁必须说出来——静默解锁同样让人困惑。只有"这次事件真的把锁从有变无"
+   * 才提示；快照已先一步同步时不重复提示。
    */
   function handleDocumentReplaced() {
     if (state.locked !== true) return false
-    setLocked(false)
+    const serverHasLock = source !== null && typeof source.locked === 'boolean'
+    if (serverHasLock) {
+      if (!syncLockFromSource()) return false
+    } else {
+      setLocked(false)
+    }
     try {
       api?.notify?.(t('workbench.lock.auto-unlocked'), 'info')
     } catch {
@@ -1692,7 +1859,20 @@ export function createWorkbenchStore(options = {}) {
       return
     }
 
-    // 不认识的平台事件一律忽略：客户端插件只订阅结构领域的两条。
+    if (event === STRUCT_EVENTS.lockChanged) {
+      state.lastEvent = event
+      const locked = payload?.locked
+      // 畸形载荷不改状态：跨包/网络边界不信任输入，等下一次快照校准。
+      // 这里**不** refresh 快照（桥已经重读过；即使没有，锁也不需要整份快照）。
+      if (typeof locked !== 'boolean') return
+      recordEvent(event, { locked })
+      // setLocked 只在值真的变化时派发 `bio:struct-lock-changed` 并 emit；
+      // 这次变化来自服务端（AI / 脚本），界面与视口按同一套路径更新。
+      setLocked(locked)
+      return
+    }
+
+    // 不认识的平台事件一律忽略：客户端插件只订阅结构领域的三条。
   }
 
   return {
@@ -1780,7 +1960,16 @@ export function createWorkbenchStore(options = {}) {
     selectCase,
     setResultCase,
     setCurrentStage,
-    /** 切换模型锁（会话级）；返回值表示状态是否真的变了。 */
+    /**
+     * 同步模型锁到服务端（手动按钮 / 自动锁 / 宿主命令的唯一入口）。
+     *
+     * 成功后才改 `state.locked`；失败返回 `{ok:false,error}` 且本地不变。
+     * 见 {@link requestLock} 的完整契约。
+     */
+    requestLock,
+    /** 从数据源快照静默校准锁（`refresh()` 内部调用；返回是否真的变了）。 */
+    syncLockFromSource,
+    /** 切换模型锁的**纯本地**写入口；只在服务端回执/快照/SSE 之后使用。 */
     setLocked,
     /**
      * 求解成功后的自动锁（幂等）。
