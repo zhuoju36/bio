@@ -243,6 +243,44 @@ export function createGroupCommands({ api, source, store }) {
       },
     },
   ]
-  return { commands }
+
+  /*
+   * 选择 / 编组 / 锁 变化后刷新功能区。
+   *
+   * `enabled()` 只在功能区**渲染/刷新时**求值；点编组行只改 store，不会自动
+   * 重画功能区——不订阅的话「重命名/删除」会一直停留在"未选中"的灰态，用户
+   * 只能切页或等别的事件刷新。只在这些字段真变时刷新，避免每次 emit（含结果
+   * 进度、提示条）都重画整条功能区。
+   */
+  const signatureOf = () => {
+    const state = store.state ?? {}
+    const groups = documentGroups()
+      .map((group) => `${String(group.id)}:${String(group.name ?? '')}`)
+      .join(',')
+    const selected =
+      state.selection === null || typeof state.selection !== 'object'
+        ? ''
+        : `${String(state.selection.kind)}:${String(state.selection.id)}`
+    const members = Array.isArray(state.selectionSet?.members)
+      ? state.selectionSet.members.join(',')
+      : ''
+    const filter =
+      state.groupFilter === null || typeof state.groupFilter !== 'object'
+        ? ''
+        : String(state.groupFilter.id)
+    return JSON.stringify([groups, selected, members, filter, state.locked === true])
+  }
+  let lastSignature = signatureOf()
+  const detach =
+    typeof store.subscribe === 'function'
+      ? store.subscribe(() => {
+          const next = signatureOf()
+          if (next === lastSignature) return
+          lastSignature = next
+          api?.shell?.ribbon?.refresh?.()
+        })
+      : () => {}
+
+  return { commands, dispose: () => detach() }
 }
 

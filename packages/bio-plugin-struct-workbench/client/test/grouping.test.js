@@ -164,6 +164,20 @@ test('模型树：只列 explicit 组，按 order→name 排序，行显示成�
   assert.equal(groups.items[0].selectable, true)
 })
 
+test('模型树：底部计数只算 resolved 特化分组，不再把 explicit 组数第二遍', () => {
+  const tree = buildModelTree({ document: documentWithMembers() })
+  assert.equal(tree.groupCount, 1, '样例里 1 个 resolved 组（北区）')
+  assert.deepEqual(tree.groupKinds, ['zone'])
+
+  const onlyExplicit = buildModelTree({
+    document: {
+      ...documentWithMembers(),
+      groups: documentWithMembers().groups.filter((group) => group.membership === 'explicit'),
+    },
+  })
+  assert.equal(onlyExplicit.groupCount, 0, '只有通用编组时底部不提示"另有分组"')
+})
+
 test('模型树：组行选中态跟着 groupFilter（按 id 重画不丢高亮）', () => {
   const tree = buildModelTree({
     document: documentWithMembers(),
@@ -295,9 +309,11 @@ function createCommandHarness({ document = documentWithMembers(), locked = false
   const ui = createTestDialogUi(doc)
   const notifications = []
   const calls = []
+  let ribbonRefreshes = 0
   const api = {
     openDialog: host.openDialog,
     ui,
+    shell: { ribbon: { refresh: () => { ribbonRefreshes += 1 } } },
     notify(message, kind = 'info') {
       notifications.push({ message, kind })
     },
@@ -311,13 +327,23 @@ function createCommandHarness({ document = documentWithMembers(), locked = false
   const store = createWorkbenchStore()
   store.setDocument(document)
   if (locked) store.setLocked(true)
-  const { commands } = createGroupCommands({ api, source, store })
+  const { commands, dispose } = createGroupCommands({ api, source, store })
   const byId = (id) => {
     const command = commands.find((candidate) => candidate.id === id)
     assert.ok(command, `缺少命令 ${id}`)
     return command
   }
-  return { api, host, store, source, calls, notifications, byId }
+  return {
+    api,
+    host,
+    store,
+    source,
+    calls,
+    notifications,
+    byId,
+    dispose,
+    ribbonRefreshes: () => ribbonRefreshes,
+  }
 }
 
 test('命令：锁定态禁用并说明解锁路径', () => {
@@ -374,6 +400,11 @@ test('命令：重命名 / 删除需要先选中编组；加入 / 移出需要�
   harness.store.selectGroup(50)
   assert.equal(harness.byId('struct.group.rename').enabled(), true)
   assert.equal(harness.byId('struct.group.delete').enabled(), true)
+  assert.ok(
+    harness.ribbonRefreshes() > 0,
+    '选中编组后刷新功能区：enabled() 才会从灰态变可用',
+  )
+  harness.dispose()
 
   harness.store.select({ kind: 'member', id: 1 })
   harness.store.state.selectionSet = { members: [1, 2], nodes: [] }
