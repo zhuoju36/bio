@@ -94,6 +94,7 @@ class StubElement {
   selected = false
   disabled = false
   hidden = false
+  id = ''
   readonly style = new StubStyle()
   readonly dataset: Record<string, string> = {}
   readonly classList: StubClassList
@@ -214,6 +215,24 @@ class StubDocument {
 
   createElement(tagName: string): StubElement {
     return new StubElement(tagName, this)
+  }
+
+  /**
+   * 样式注入器按 id 查重需要这个 API（真实 DOM 有，替身也必须实现）。
+   * 只递归 head：外壳/功能区/对话框的 `<style>` 都插在 head 里。
+   */
+  getElementById(id: string): StubElement | null {
+    const visit = (node: StubElement | StubText): StubElement | null => {
+      if (node instanceof StubElement) {
+        if (node.id === id) return node
+        for (const child of node.childNodes) {
+          const hit = visit(child)
+          if (hit !== null) return hit
+        }
+      }
+      return null
+    }
+    return visit(this.head)
   }
 
   createTextNode(text: string): StubText {

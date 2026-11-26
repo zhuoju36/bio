@@ -24,6 +24,8 @@
  */
 
 import { t } from './i18n.ts'
+import { injectStylesOnce } from './inject-styles.ts'
+import type { StylesDisposer } from './inject-styles.ts'
 
 import type { DialogGeometry, ShellLayout } from './layout.ts'
 import {
@@ -284,7 +286,8 @@ interface ActiveLayer {
   readonly doc: Document
   readonly container: HTMLElement
   readonly layer: HTMLElement
-  readonly style: HTMLStyleElement
+  /** 本次真正插入样式时才有；同文档已有对话框样式时为 undefined。 */
+  readonly disposeStyles: StylesDisposer | undefined
   readonly keydown: (event: Event) => void
 }
 
@@ -637,9 +640,7 @@ function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
     closeAllDialogs()
   }
 
-  const style = doc.createElement('style')
-  style.textContent = DIALOG_STYLES
-  doc.head.append(style)
+  const disposeStyles = injectStylesOnce('bio-ui.dialog', DIALOG_STYLES, { doc })
 
   const layer = doc.createElement('div')
   layer.className = 'bio-dialog-layer'
@@ -661,7 +662,7 @@ function ensureLayer(doc: Document, container: HTMLElement): HTMLElement {
   doc.addEventListener('keydown', keydown, true)
 
   container.append(layer)
-  activeLayer = { doc, container, layer, style, keydown }
+  activeLayer = { doc, container, layer, disposeStyles, keydown }
   return layer
 }
 
@@ -669,7 +670,7 @@ function teardownLayer(): void {
   if (activeLayer === null) return
   activeLayer.doc.removeEventListener('keydown', activeLayer.keydown, true)
   activeLayer.layer.remove()
-  activeLayer.style.remove()
+  activeLayer.disposeStyles?.()
   activeLayer = null
 }
 

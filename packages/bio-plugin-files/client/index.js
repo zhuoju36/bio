@@ -26,6 +26,13 @@ export default {
       // 开发期错误用英文：这是宿主契约缺失，不是终端用户会看到的界面文案。
       throw new Error('bio-plugin-files: host facade must provide api.registerPanel(panel)')
     }
-    api.registerPanel(createWorkspaceFilesPanel())
+    // 样式注入走宿主 facade（P0 统一注入器）；宿主没提供时面板退回自己的
+    // `<style>`，单独使用面板（测试/旧宿主）行为不变。
+    api.registerPanel(
+      createWorkspaceFilesPanel({
+        injectStylesOnce:
+          typeof api.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
+      }),
+    )
   },
 }

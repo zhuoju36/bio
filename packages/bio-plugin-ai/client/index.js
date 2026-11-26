@@ -50,6 +50,10 @@ export default {
       resolveSource: () => resolveContextSource(api),
       getWorkspace: () => api?.shell?.activeWorkspace ?? null,
       getTools: () => mergedTools,
+      // 样式注入走宿主 facade（P0 统一注入器）。宿主不提供时面板退回
+      // 自己的 `<style>` 挂载，单独使用面板（测试/旧宿主）仍能工作。
+      injectStylesOnce:
+        typeof api?.injectStylesOnce === 'function' ? api.injectStylesOnce : null,
       onWorkspaceChange:
         typeof api?.onWorkspaceChange === 'function'
           ? (handler) => api.onWorkspaceChange(handler)

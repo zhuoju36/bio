@@ -221,9 +221,23 @@ export function createAssistantPanel(options = {}) {
       }
       const isHidden = (node) => node.className.split(/\s+/).includes('is-hidden')
 
-      const style = el('style')
-      style.textContent = ASSISTANT_STYLES
+      // 统一注入器（P0）：宿主通过 facade 提供时，样式挂到 document.head，
+      // 同 id 只插一次；面板卸载只移除“自己插入的那一份”。宿主没有这个能力
+      // （测试 / 旧宿主）时退回原来的 root 内联 <style>，行为不变。
       const root = el('div', 'bio-ai-assistant')
+      let disposeStyles = () => {}
+      if (typeof options.injectStylesOnce === 'function') {
+        const injected = options.injectStylesOnce(
+          'bio-plugin-ai.assistant',
+          ASSISTANT_STYLES,
+          { doc },
+        )
+        if (typeof injected === 'function') disposeStyles = injected
+      } else {
+        const style = el('style')
+        style.textContent = ASSISTANT_STYLES
+        root.append(style)
+      }
 
       /* ────────────────────── 1. 输入条 ────────────────────── */
 
@@ -303,7 +317,7 @@ export function createAssistantPanel(options = {}) {
       drawerBody.append(chatLog, contextPane)
       drawer.append(drawerHead, drawerBody)
 
-      root.append(style, form, proposalCard, drawer)
+      root.append(form, proposalCard, drawer)
       container.append(root)
 
       const agent = createAgent({
@@ -1217,6 +1231,9 @@ export function createAssistantPanel(options = {}) {
         doc.removeEventListener('keydown', onDocKeyDown)
         input.removeEventListener('keydown', onInputKeyDown)
         input.removeEventListener('input', resetRecall)
+        // 注入器只在本次真正插入时返回 dispose；已有同 id 样式时是 no-op，
+        // 不能把别的面板实例/宿主插的样式删掉。
+        disposeStyles()
         root.remove()
       }
     },

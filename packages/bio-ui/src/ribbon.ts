@@ -29,6 +29,7 @@
  */
 
 import { t } from './i18n.ts'
+import { injectStylesOnce } from './inject-styles.ts'
 
 import { normalizeNamespacedId } from './namespace.ts'
 
@@ -733,9 +734,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   // 别名避免在每一处都加非空断言。
   const doc: Document = requestedDocument
 
-  const style = doc.createElement('style')
-  style.textContent = RIBBON_STYLES
-  doc.head.append(style)
+  // 功能区样式按文档只注入一次：多个 Ribbon 实例共用一份样式表。
+  const disposeStyles = injectStylesOnce('bio-ui.ribbon', RIBBON_STYLES, { doc })
 
   const root = doc.createElement('div')
   root.className = 'bio-shell-ribbon'
@@ -2058,7 +2058,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     commands.clear()
     tabs.length = 0
     root.remove()
-    style.remove()
+    disposeStyles?.()
   }
 
   renderAll()

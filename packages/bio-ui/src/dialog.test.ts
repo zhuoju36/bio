@@ -234,6 +234,21 @@ class StubDocument {
     return new StubElement(tagName, this)
   }
 
+  /** 样式注入器按 id 查重需要这个 API（真实 DOM 有，替身也必须实现）。 */
+  getElementById(id: string): StubElement | null {
+    const visit = (node: StubElement | StubText): StubElement | null => {
+      if (node instanceof StubElement) {
+        if (node.id === id) return node
+        for (const child of node.childNodes) {
+          const hit = visit(child)
+          if (hit !== null) return hit
+        }
+      }
+      return null
+    }
+    return visit(this.head)
+  }
+
   createTextNode(text: string): StubText {
     return new StubText(text, this)
   }

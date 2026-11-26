@@ -210,7 +210,7 @@ function isAbortError(error) {
  *
  * `title` 是 getter：外壳切语言后会重新读面板标题。
  */
-export function createWorkspaceFilesPanel() {
+export function createWorkspaceFilesPanel(options = {}) {
   return {
     id: WORKSPACE_FILES_PANEL_ID,
     get title() {
@@ -223,8 +223,19 @@ export function createWorkspaceFilesPanel() {
     mount(container) {
       const doc = container.ownerDocument ?? globalThis.document
 
-      const style = doc.createElement('style')
-      style.textContent = STYLES
+      // 样式注入统一走宿主 facade（P0）。宿主没提供时退回面板自己的
+      // `<style>`（单独使用面板/旧宿主），卸载时同样移除。
+      const inject = typeof options.injectStylesOnce === 'function' ? options.injectStylesOnce : null
+      let disposeStyles
+      if (inject !== null) {
+        const injected = inject('bio-plugin-files.workspace', STYLES, { doc })
+        disposeStyles = typeof injected === 'function' ? injected : () => {}
+      } else {
+        const style = doc.createElement('style')
+        style.textContent = STYLES
+        disposeStyles = () => style.remove()
+        container.append(style)
+      }
 
       const rootEl = el(doc, 'div', 'bio-files')
       const head = el(doc, 'div', 'bio-files-head')
@@ -245,7 +256,7 @@ export function createWorkspaceFilesPanel() {
       titleRow.append(titleEl, rootSelect, spacer, refreshButton)
       head.append(titleRow, rootPathEl)
       rootEl.append(head, listEl, footer)
-      container.append(style, rootEl)
+      container.append(rootEl)
 
       /**
        * 面板状态。
@@ -664,7 +675,7 @@ export function createWorkspaceFilesPanel() {
         generation += 1
         abortInflight()
         unsubscribeLocale()
-        style.remove()
+        disposeStyles()
         rootEl.remove()
       }
     },

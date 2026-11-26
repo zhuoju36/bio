@@ -26,6 +26,7 @@
  */
 
 import { registerCatalog, subscribeLocale, t } from '@zhuoju36/bio-i18n'
+import { injectStylesOnce } from '/vendor/bio-ui/index.js'
 
 /** 根目录端点（GET 读快照 / POST add·update·remove）。 */
 export const WORKSPACE_ROOTS_ENDPOINT = '/api/workspace/roots'
@@ -737,15 +738,16 @@ export function createWorkspaceRootsSection() {
     icon: '▤',
     render(container) {
       const doc = container.ownerDocument ?? globalThis.document
-      const style = doc.createElement('style')
-      style.textContent = ROOTS_STYLES
+      // 设置分区可能被反复打开：样式按文档只注入一次（P0 统一注入器），
+      // 不再每次 render 都往容器里塞一份 `<style>`。
+      injectStylesOnce('bio-demo.workspace-roots', ROOTS_STYLES, { doc })
 
       const root = el(doc, 'div', 'bio-roots')
       root.setAttribute('data-role', 'workspace-roots')
       const status = el(doc, 'p', 'bio-roots-status')
       status.dataset['role'] = 'roots-status'
       root.append(status)
-      container.append(style, root)
+      container.append(root)
 
       /** 最近一次服务端快照。 */
       let snapshot = { roots: [], defaultRootId: undefined, warnings: [], configPath: '' }
