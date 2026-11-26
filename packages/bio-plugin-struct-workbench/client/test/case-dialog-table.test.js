@@ -29,6 +29,7 @@ import {
   timeHistoryLoadsFromRows,
 } from '../case-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
+import { createTestDialogUi } from './dialog-ui-stub.js'
 import { v4Document } from './fixtures.js'
 
 /* ─────────────────────────── 替身（与 case-dialog.test.js 同构） ─────────────────────────── */
@@ -64,6 +65,7 @@ function makeApi(doc, source) {
     host,
     api: {
       openDialog: host.openDialog,
+      ui: createTestDialogUi(doc),
       notify() {},
       setStatus() {},
       structWorkbench: source,

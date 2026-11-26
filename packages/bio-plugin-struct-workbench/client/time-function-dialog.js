@@ -30,17 +30,12 @@ import { t } from './i18n.js'
 import { TIME_SERIES_KIND_OPTIONS, createTableEditor } from './case-dialog.js'
 import {
   createDialogFrame,
-  paintFieldErrors,
   setSubmitEnabled,
 } from './definitions-dialog.js'
 import {
-  el,
-  fieldRow,
+  createDialogKit,
+  ensureDialogFormStyles,
   messageOf,
-  noteLine,
-  numberInput,
-  select,
-  textInput,
 } from './load-editor-dialog.js'
 import { tablePointsFromRows, tableRowsFromPoints } from './time-series-table.js'
 
@@ -62,25 +57,6 @@ function numberFromText(value) {
   if (text === '') return undefined
   const parsed = Number(text)
   return Number.isFinite(parsed) ? parsed : undefined
-}
-
-/**
- * 往元素上追加一段样式声明。
- *
- * 用 `setAttribute('style', …)` 而不是 `node.style.xxx =`：新代码必须能过
- * `check:styles`（`.style.*` 赋值是它统计的内联样式违规），而颜色一律用
- * `var(--bio-*)` token，不写裸色值。宿主没注入 token 时退回浏览器默认色，
- * 不会出现"读不出来的黑字"。
- */
-function applyStyle(node, declarations) {
-  const current =
-    typeof node.getAttribute === 'function' ? node.getAttribute('style') : undefined
-  node.setAttribute(
-    'style',
-    current === undefined || current === null || current === ''
-      ? declarations
-      : `${current};${declarations}`,
-  )
 }
 
 /** 数值 → 输入框文本；非有限值退回空串（不编造 0）。 */
@@ -301,13 +277,12 @@ function svgElement(doc, tag, attributes = {}) {
 }
 
 /** 把采样结果画进 SVG（viewBox 320×120，留 24px 内边距）。 */
-export function renderTimeFunctionPreview(doc, host, draft) {
+export function renderTimeFunctionPreview(doc, host, draft, kit) {
+  const ui = kit ?? createDialogKit(null, doc)
   host.replaceChildren()
   const sampled = sampleTimeFunction(draft)
   if (sampled.error !== undefined) {
-    const error = noteLine(doc, 'tf-preview-error', sampled.error)
-    applyStyle(error, 'color:var(--bio-error-text)')
-    host.append(error)
+    host.append(ui.note('tf-preview-error', sampled.error, 'error'))
     return
   }
   const width = 320
@@ -331,10 +306,6 @@ export function renderTimeFunctionPreview(doc, host, draft) {
     role: 'img',
     'aria-label': '时程函数曲线预览',
   })
-  applyStyle(
-    svg,
-    'width:100%;height:120px;background:var(--bio-bg);border:1px solid var(--bio-line);border-radius:4px',
-  )
 
   // 零线（a=0）：让用户一眼看出波形是否过零。
   if (minA <= 0 && maxA >= 0) {
@@ -347,7 +318,7 @@ export function renderTimeFunctionPreview(doc, host, draft) {
       'stroke-width': 1,
       'stroke-dasharray': '3 3',
     })
-    applyStyle(zeroLine, 'color:var(--bio-line)')
+    zeroLine.setAttribute('class', 'tf-preview-zero')
     svg.append(zeroLine)
   }
   const polyline = svgElement(doc, 'polyline', {
@@ -357,7 +328,6 @@ export function renderTimeFunctionPreview(doc, host, draft) {
     'stroke-width': 1.6,
     'stroke-linejoin': 'round',
   })
-  applyStyle(polyline, 'color:var(--bio-accent)')
   polyline.setAttribute('class', 'tf-preview-curve')
   svg.append(polyline)
 
@@ -370,7 +340,7 @@ export function renderTimeFunctionPreview(doc, host, draft) {
       'font-family': 'system-ui,sans-serif',
       'text-anchor': anchor,
     })
-    applyStyle(node, 'color:var(--bio-muted)')
+    node.setAttribute('class', 'tf-preview-axis')
     node.textContent = text
     return node
   }
@@ -381,13 +351,13 @@ export function renderTimeFunctionPreview(doc, host, draft) {
     axisText(2, toY(minA) - 2, minA.toPrecision(3), 'start'),
   )
   host.append(svg)
-  const caption = noteLine(
-    doc,
-    'tf-preview-caption',
-    t('workbench.time-function.preview-caption', { span: sampled.timeSpan.toPrecision(3) }),
+  host.append(
+    ui.note(
+      'tf-preview-caption',
+      t('workbench.time-function.preview-caption', { span: sampled.timeSpan.toPrecision(3) }),
+      'muted',
+    ),
   )
-  applyStyle(caption, 'color:var(--bio-muted)')
-  host.append(caption)
 }
 
 /**
@@ -460,43 +430,57 @@ export function openTimeFunctionDialog(api, options = {}) {
 
   /* ── 字段 ─────────────────────────────────────────────── */
 
-  const nameInput = textInput(doc, 'tf-name', '', t('workbench.time-function.name-placeholder'))
-  const kindSelect = select(doc, 'tf-kind', TIME_SERIES_KIND_OPTIONS, draft.kind)
-  const aInput = numberInput(doc, 'tf-a', draft.a, '1')
-  const bInput = numberInput(doc, 'tf-b', draft.b, '1')
-  const cInput = numberInput(doc, 'tf-c', draft.c, '0')
-  const noteInput = textInput(doc, 'tf-note', '', t('workbench.time-function.note-placeholder'))
+  const kit = createDialogKit(api, doc)
+  ensureDialogFormStyles(api, doc)
+  const nameInput = kit.text({
+    className: 'tf-name',
+    value: draft.name,
+    placeholder: t('workbench.time-function.name-placeholder'),
+  })
+  const kindSelect = kit.select({
+    className: 'tf-kind',
+    options: TIME_SERIES_KIND_OPTIONS,
+    value: draft.kind,
+  })
+  const aInput = kit.number({ className: 'tf-a', value: draft.a })
+  const bInput = kit.number({ className: 'tf-b', value: draft.b })
+  const cInput = kit.number({ className: 'tf-c', value: draft.c })
+  const noteInput = kit.text({
+    className: 'tf-note',
+    value: draft.note,
+    placeholder: t('workbench.time-function.note-placeholder'),
+  })
 
-  const aRow = fieldRow(doc, t('workbench.time-function.a'), aInput)
+  const nameField = kit.field({ label: t('workbench.time-function.name'), control: nameInput })
+  const kindField = kit.field({ label: t('workbench.time-function.kind'), row: true, control: kindSelect })
+  const aRow = kit.field({ label: t('workbench.time-function.a'), row: true, control: aInput, className: 'tf-a-row' })
   // b 在不同类型下是斜率或周期：标签写成两者兼顾的短句，避免切换类型时重建行。
-  const bRow = fieldRow(doc, t('workbench.time-function.b'), bInput)
-  const cRow = fieldRow(doc, t('workbench.time-function.phase-c'), cInput)
-  const tableHost = el(doc, 'div', 'tf-table-host')
-  const previewHost = el(doc, 'div', 'tf-preview-host')
-  applyStyle(previewHost, 'display:flex;flex-direction:column;gap:2px')
-  const fieldsError = noteLine(doc, 'tf-fields-error', '')
-  applyStyle(fieldsError, 'color:var(--bio-error-text)')
-  const usageText = noteLine(doc, 'tf-usage', '')
+  const bRow = kit.field({ label: t('workbench.time-function.b'), row: true, control: bInput, className: 'tf-b-row' })
+  const cRow = kit.field({
+    label: t('workbench.time-function.phase-c'),
+    row: true,
+    control: cInput,
+    className: 'tf-c-row',
+  })
+  const tableHost = kit.element('div', 'tf-table-host')
+  const previewHost = kit.element('div', 'bio-form-preview tf-preview-host')
+  const fieldsError = kit.note('tf-fields-error', '', 'error')
+  fieldsError.hidden = true
+  const usageText = kit.note('tf-usage', '', 'muted')
 
-  const kindRow = fieldRow(doc, t('workbench.time-function.kind'), kindSelect)
-  const kernelNote = noteLine(doc, 'tf-kernel-note', t('workbench.time-function.kernel-note'))
-  applyStyle(kernelNote, 'color:var(--bio-muted)')
-  const previewTitle = el(doc, 'div', 'tf-preview-title', t('workbench.time-function.preview'))
-  applyStyle(
-    previewTitle,
-    'margin-top:8px;padding-top:6px;border-top:1px solid var(--bio-line);' +
-      'color:var(--bio-muted);font:11px system-ui,sans-serif;letter-spacing:0.04em',
-  )
+  const kernelNote = kit.note('tf-kernel-note', t('workbench.time-function.kernel-note'), 'muted')
+  const previewTitle = kit.element('div', 'tf-preview-title', t('workbench.time-function.preview'))
+  previewTitle.className = 'tf-preview-title bio-form-inline-title'
 
   frame.formPane.append(
-    fieldRow(doc, t('workbench.time-function.name'), nameInput),
-    kindRow,
+    nameField.element,
+    kindField.element,
     kernelNote,
-    aRow,
-    bRow,
-    cRow,
+    aRow.element,
+    bRow.element,
+    cRow.element,
     tableHost,
-    fieldRow(doc, t('workbench.time-function.note'), noteInput),
+    kit.field({ label: t('workbench.time-function.note'), control: noteInput }).element,
     fieldsError,
     usageText,
     previewTitle,
@@ -504,12 +488,12 @@ export function openTimeFunctionDialog(api, options = {}) {
   )
 
   const fields = new Map([
-    ['name', nameInput],
-    ['kind', kindSelect],
-    ['a', aInput],
-    ['b', bInput],
-    ['c', cInput],
-    ['note', noteInput],
+    ['name', { control: nameInput, field: nameField }],
+    ['kind', { control: kindSelect, field: kindField }],
+    ['a', { control: aInput, field: aRow }],
+    ['b', { control: bInput, field: bRow }],
+    ['c', { control: cInput, field: cRow }],
+    ['note', { control: noteInput, field: null }],
   ])
 
   /* ── 交互 ─────────────────────────────────────────────── */
@@ -520,20 +504,20 @@ export function openTimeFunctionDialog(api, options = {}) {
     return frame.confirm(t('workbench.time-function.discard')) === true
   }
 
-  for (const [field, input] of fields) {
-    if (input === kindSelect) continue
-    input.addEventListener('input', () => {
-      draft[field] = input.value
+  for (const [field, entry] of fields) {
+    if (entry.control === kindSelect) continue
+    entry.control.native.addEventListener('input', () => {
+      draft[field] = entry.control.value
       dirty = true
       refresh()
     })
-    input.addEventListener('change', () => {
-      draft[field] = input.value
+    entry.control.native.addEventListener('change', () => {
+      draft[field] = entry.control.value
       dirty = true
       refresh()
     })
   }
-  kindSelect.addEventListener('change', () => {
+  kindSelect.native.addEventListener('change', () => {
     draft.kind = kindSelect.value
     dirty = true
     renderForm()
@@ -571,8 +555,18 @@ export function openTimeFunctionDialog(api, options = {}) {
 
   function refresh() {
     const validation = currentValidation()
-    paintFieldErrors(fields, validation.errors)
-    fieldsError.textContent = validation.errors[0]?.message ?? ''
+    const firstByField = new Map()
+    for (const error of validation.errors) {
+      if (!firstByField.has(error.field)) firstByField.set(error.field, error.message)
+    }
+    for (const [field, entry] of fields) {
+      const invalid = firstByField.has(field)
+      entry.control.setInvalid(invalid)
+      entry.field?.setError(invalid ? firstByField.get(field) : '')
+    }
+    const firstUnfielded = validation.errors.find((error) => !fields.has(error.field))
+    fieldsError.textContent = firstUnfielded?.message ?? ''
+    fieldsError.hidden = firstUnfielded === undefined
     setSubmitEnabled(frame, !saving && validation.errors.length === 0)
     frame.applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
     frame.confirmButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
@@ -580,21 +574,21 @@ export function openTimeFunctionDialog(api, options = {}) {
     frame.deleteButton.disabled = saving || currentId === null
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     updateUsage()
-    renderTimeFunctionPreview(doc, previewHost, draft)
+    renderTimeFunctionPreview(doc, previewHost, draft, kit)
   }
 
   /** 按类型显隐参数行 + 挂载 / 卸载表格编辑器。 */
   function renderForm() {
-    nameInput.value = draft.name
-    kindSelect.value = draft.kind
-    aInput.value = draft.a
-    bInput.value = draft.b
-    cInput.value = draft.c
-    noteInput.value = draft.note
+    nameInput.setValue(draft.name)
+    kindSelect.setValue(draft.kind)
+    aInput.setValue(draft.a)
+    bInput.setValue(draft.b)
+    cInput.setValue(draft.c)
+    noteInput.setValue(draft.note)
     const kind = draft.kind
-    applyStyle(aRow, `display:${kind === 'table' ? 'none' : 'flex'}`)
-    applyStyle(bRow, `display:${kind === 'table' || kind === 'const' ? 'none' : 'flex'}`)
-    applyStyle(cRow, `display:${kind === 'trig' ? 'flex' : 'none'}`)
+    aRow.setVisible(kind !== 'table')
+    bRow.setVisible(kind !== 'table' && kind !== 'const')
+    cRow.setVisible(kind === 'trig')
     // 表格编辑器只在表格类型下挂载；切走时清掉，避免下一类型看到上一段数据。
     tableEditor = null
     tableHost.replaceChildren()
@@ -604,6 +598,7 @@ export function openTimeFunctionDialog(api, options = {}) {
         prefix: 'tf-table',
         rows: draft.points,
         dtText: () => '0.01',
+        kit,
         onChange: (nextRows) => {
           draft.points = nextRows
           dirty = true
@@ -624,35 +619,29 @@ export function openTimeFunctionDialog(api, options = {}) {
     const functions = snapshot === null ? [] : (snapshot.timeFunctions ?? [])
     frame.listNode.replaceChildren()
     if (functions.length === 0) {
-      const empty = noteLine(doc, 'tf-list-empty', t('workbench.time-function.empty'))
-      applyStyle(empty, 'padding:6px 8px')
-      frame.listNode.append(empty)
+      frame.listNode.append(
+        kit.note('bio-dialog-list-empty tf-list-empty', t('workbench.time-function.empty')),
+      )
       return
     }
     for (const timeFunction of functions) {
-      const row = el(doc, 'button', 'tf-list-item')
-      row.type = 'button'
       const count = snapshot?.usage?.functions?.[String(timeFunction?.id)] ?? 0
-      row.textContent = t('workbench.time-function.list-item', {
-        label: timeFunctionRowLabel(timeFunction),
-        count,
+      const row = kit.button({
+        label: t('workbench.time-function.list-item', {
+          label: timeFunctionRowLabel(timeFunction),
+          count,
+        }),
+        className: 'tf-list-item bio-dialog-list-item',
+        variant: 'ghost',
+        onClick: () => {
+          if (timeFunction?.id === currentId) return
+          if (!confirmDiscard()) return
+          selectFunction(timeFunction?.id)
+        },
       })
-      row.value = String(timeFunction?.id ?? '')
-      const active = timeFunction?.id === currentId
-      applyStyle(
-        row,
-        'display:block;width:100%;text-align:left;padding:5px 8px;border:0;' +
-          'border-bottom:1px solid var(--bio-table-line);' +
-          `background:${active ? 'var(--bio-accent-dim)' : 'transparent'};` +
-          `color:${active ? 'var(--bio-accent-text)' : 'var(--bio-text)'};` +
-          'font:12px system-ui,sans-serif;cursor:pointer',
-      )
-      row.addEventListener('click', () => {
-        if (timeFunction?.id === currentId) return
-        if (!confirmDiscard()) return
-        selectFunction(timeFunction?.id)
-      })
-      frame.listNode.append(row)
+      row.element.value = String(timeFunction?.id ?? '')
+      if (timeFunction?.id === currentId) row.element.className += ' is-active'
+      frame.listNode.append(row.element)
     }
   }
 
@@ -672,9 +661,9 @@ export function openTimeFunctionDialog(api, options = {}) {
     if (closed) return
     if (!result?.ok) {
       frame.listNode.replaceChildren(
-        noteLine(doc, 'tf-list-error', t('workbench.time-function.load-failed', {
+        kit.note('tf-list-error', t('workbench.time-function.load-failed', {
           message: result?.error?.message ?? '?',
-        })),
+        }), 'error'),
       )
       return
     }

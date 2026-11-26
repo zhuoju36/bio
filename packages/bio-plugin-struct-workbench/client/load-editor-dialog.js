@@ -778,6 +778,1061 @@ export function setInvalid(element, invalid) {
   element.style.outline = '1px solid rgba(224, 92, 92, 0.35)'
 }
 
+/* ───────────────────── 表单原语工具箱（P2c1） ─────────────────────
+ *
+ * 四个对话框（工况 / 荷载 / 时程函数 / 质量源）共用同一套表单外观：
+ *  - 有 `api.ui` 时用 bio-ui 的 Field/FormRow/TextInput/Select/Checkbox/Button/
+ *    Card/Section/StatusChip/Toolbar 原语；
+ *  - 旧宿主没有 `api.ui` 时退回同构的原生控件（token 类名 + 注入的少量布局
+ *    CSS），行为一致、不半装配。
+ *
+ * 工具函数**不写内联样式**：所有布局/颜色走 `DIALOG_FORM_STYLES`（经宿主
+ * `injectStylesOnce` 注入一次）或原语自带 token 样式。这样 check:styles 的
+ * `inlineStyle` / `color` 计数只降不升。
+ */
+
+const DIALOG_FORM_STYLES_ID = 'bio-workbench.dialog-forms'
+
+/** 对话框正文的布局类；只使用 `--bio-*` token。 */
+export const DIALOG_FORM_STYLES = `
+.bio-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-2);
+  min-width: 0;
+  min-height: 0;
+}
+.bio-dialog-form--scroll {
+  overflow: auto;
+  padding-right: 2px;
+}
+.bio-dialog-form--padded {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+}
+.bio-dialog-split {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  height: 100%;
+  min-height: 0;
+}
+.bio-dialog-list-pane {
+  flex: 0 0 190px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  max-height: 100%;
+  overflow: auto;
+  padding-right: 8px;
+  border-right: 1px solid var(--bio-line);
+}
+.bio-dialog-list-pane--wide { flex-basis: 220px; }
+.bio-dialog-list-title {
+  color: var(--bio-muted);
+  font: var(--bio-font-sm) system-ui, sans-serif;
+}
+.bio-dialog-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--bio-space-2);
+  width: 100%;
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-text);
+  font: var(--bio-font-sm) system-ui, sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+.bio-dialog-list-item:hover { background: var(--bio-row); }
+.bio-dialog-list-item.is-active {
+  border-color: var(--bio-accent);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text);
+}
+.bio-dialog-list-item .bio-dialog-list-item-type {
+  margin-left: auto;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
+.bio-dialog-list-empty {
+  padding: 6px 8px;
+  color: var(--bio-text-dim);
+  font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
+}
+.bio-form-field { min-width: 0; }
+.bio-form-field--row .bio-ui-form-row-control {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+.load-root .bio-ui-form-row {
+  min-height: 26px;
+  padding: 0;
+}
+.bio-form-field--row .bio-ui-form-row-text { flex: 0 0 96px; }
+.bio-form-field--row .bio-ui-form-row-control {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  min-width: 0;
+}
+.bio-form-field--row .bio-ui-form-row-control > .bio-ui-select {
+  flex: 1 1 180px;
+  width: auto;
+}
+.bio-form-field--row .bio-form-control {
+  flex-wrap: nowrap;
+}
+.bio-form-field--row .bio-form-control > .bio-ui-select,
+.bio-form-field--row .bio-form-control > .bio-ui-input {
+  flex: 0 1 150px;
+  width: auto;
+  min-width: 0;
+}
+.bio-form-field--row .bio-form-control > .bio-form-unit {
+  flex: 0 0 auto;
+}
+.bio-form-field > .bio-ui-field-control {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+}
+.bio-form-field > .bio-ui-field-control > .bio-ui-input,
+.bio-form-field > .bio-ui-field-control > .bio-ui-select {
+  flex: 1 1 160px;
+}
+.bio-form-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-form-unit {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) system-ui, sans-serif;
+  white-space: nowrap;
+}
+.bio-dialog-form > .bio-ui-chip,
+.bio-dialog-form .bio-ui-section-body > .bio-ui-btn,
+.bio-dialog-form .bio-ui-card-body > .bio-ui-btn,
+.bio-dialog-form .bio-ui-section-body > .bio-ui-input,
+.bio-dialog-form .bio-ui-section-body > .bio-ui-select {
+  align-self: flex-start;
+}
+.bio-form-hint,
+.bio-form-note {
+  margin: 0;
+  color: var(--bio-text-dim);
+  font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
+  white-space: pre-wrap;
+}
+.bio-form-note[data-tone="error"] { color: var(--bio-error-text); }
+.bio-form-note[data-tone="warn"] { color: var(--bio-warn); }
+.bio-form-note[data-tone="muted"] { color: var(--bio-muted); }
+.bio-form-note[hidden] { display: none; }
+.bio-form-error {
+  margin: 0;
+  color: var(--bio-error-text);
+  font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
+  white-space: pre-wrap;
+}
+.bio-form-error[hidden] { display: none; }
+.bio-form-field.is-invalid .bio-ui-field-label,
+.bio-form-field.is-invalid .bio-ui-form-row-label { color: var(--bio-error-text); }
+.bio-form-input-number { width: 120px; }
+.bio-form-input-short { width: 84px; }
+.bio-form-input-long { width: 100%; }
+.bio-form-textarea {
+  width: 100%;
+  min-height: 60px;
+  box-sizing: border-box;
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-sm) / 1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.bio-form-textarea.is-invalid { border-color: var(--bio-error); }
+.bio-form-file { display: none; }
+.bio-form-radio-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-2) var(--bio-space-3);
+  min-height: 24px;
+}
+.bio-form-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--bio-text);
+  font: var(--bio-font-sm) system-ui, sans-serif;
+  cursor: pointer;
+}
+.bio-form-radio-input { accent-color: var(--bio-accent); }
+.bio-form-radio.is-disabled { color: var(--bio-muted); cursor: default; }
+.bio-form-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--bio-space-1);
+}
+.bio-form-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-form-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-form-card-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-bg);
+}
+.bio-form-card-row.is-invalid { border-color: var(--bio-error); }
+.bio-form-card-row--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.bio-form-card-row--inline > .bio-ui-select {
+  flex: 1 1 180px;
+  width: auto;
+  min-width: 0;
+}
+.bio-form-card-row--inline > .bio-ui-input {
+  flex: 0 1 140px;
+  width: auto;
+}
+.bio-form-card-row--inline > .bio-ui-input.bio-form-input-number,
+.bio-form-card-row--inline > .bio-ui-input .bio-ui-input-control {
+  width: 100%;
+}
+.case-th-scale { flex: 0 1 90px; }
+.ms-pattern-factor { flex: 0 1 100px; }
+.bio-form-inline-title {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) system-ui, sans-serif;
+}
+.bio-form-spacer { flex: 1 1 auto; }
+.bio-ui-field[hidden],
+.bio-ui-form-row[hidden],
+.bio-ui-input[hidden],
+.bio-ui-select[hidden],
+.bio-ui-checkbox[hidden],
+.bio-form-field[hidden] { display: none !important; }
+.bio-form-hidden { display: none !important; }
+.bio-form-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bio-form-preview svg {
+  width: 100%;
+  height: 120px;
+  background: var(--bio-bg);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+}
+.bio-form-preview .bio-form-preview-caption {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
+}
+.bio-form-preview .bio-form-preview-error {
+  color: var(--bio-error-text);
+  font: var(--bio-font-xs) / 1.5 system-ui, sans-serif;
+}
+.bio-form-table {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+}
+.bio-form-table-caption {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) system-ui, sans-serif;
+}
+.bio-form-table-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow: auto;
+}
+.bio-form-table-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.bio-form-table-row.is-invalid { outline: 1px solid var(--bio-error); border-radius: 2px; }
+.bio-form-table-index {
+  min-width: 32px;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) ui-monospace, monospace;
+}
+.bio-form-table-status {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) ui-monospace, monospace;
+}
+.bio-form-table-status[data-tone="error"] { color: var(--bio-error-text); }
+.bio-form-table-message {
+  min-height: 16px;
+  color: var(--bio-text-dim);
+  font: var(--bio-font-xs) / 1.4 system-ui, sans-serif;
+}
+.bio-form-table-message[data-tone="error"] { color: var(--bio-error-text); }
+.bio-form-table-paste { min-height: 44px; }
+.bio-form-table-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bio-form-table-import {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) system-ui, sans-serif;
+  cursor: pointer;
+}
+.bio-form-table-import-caption {
+  display: inline-flex;
+  align-items: center;
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) system-ui, sans-serif;
+}
+.bio-dialog-list-actions { display: flex; flex-wrap: wrap; gap: var(--bio-space-1); }
+.bio-dialog-footer-error {
+  flex: 1 1 auto;
+  color: var(--bio-error-text);
+  font: var(--bio-font-xs) / 1.4 system-ui, sans-serif;
+  white-space: pre-wrap;
+}
+.bio-dialog-footer-error[hidden] { display: none; }
+.bio-dialog-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+}
+`
+
+const dialogStyledDocuments = new WeakSet()
+
+/** 懒注入表单布局样式；旧宿主没有 `injectStylesOnce` 时只失去观感，行为不变。 */
+export function ensureDialogFormStyles(api, doc) {
+  if (doc === null || doc === undefined || dialogStyledDocuments.has(doc)) return
+  const inject = api?.injectStylesOnce
+  if (typeof inject !== 'function') return
+  try {
+    inject(DIALOG_FORM_STYLES_ID, DIALOG_FORM_STYLES, { doc })
+    dialogStyledDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] dialog form style injection failed', error)
+  }
+}
+
+function addClass(element, className) {
+  if (className === undefined || className === '') return
+  const current = new Set(String(element.className ?? '').split(/\s+/).filter(Boolean))
+  for (const token of String(className).split(/\s+/).filter(Boolean)) current.add(token)
+  element.className = [...current].join(' ')
+}
+
+function removeClass(element, className) {
+  const remove = new Set(String(className).split(/\s+/).filter(Boolean))
+  element.className = String(element.className ?? '')
+    .split(/\s+/)
+    .filter((token) => token !== '' && !remove.has(token))
+    .join(' ')
+}
+
+/** 原生控件兜底：元素/句柄形状与用到的原语子集保持一致。 */
+function createNativeUi(doc) {
+  const button = (props = {}) => {
+    const element = el(doc, 'button', 'bio-ui-btn')
+    element.type = props.type ?? 'button'
+    const label = el(doc, 'span', 'bio-ui-btn-label', props.label ?? '')
+    element.append(label)
+    if (props.className !== undefined) addClass(element, props.className)
+    if (props.title !== undefined) element.title = props.title
+    element.disabled = props.disabled === true
+    let onClick = props.onClick ?? null
+    const listener = () => {
+      if (element.disabled) return
+      onClick?.()
+    }
+    element.addEventListener('click', listener)
+    return {
+      element,
+      update(patch = {}) {
+        if (patch.label !== undefined) label.textContent = patch.label
+        if (patch.disabled !== undefined) element.disabled = patch.disabled
+        if (patch.title !== undefined) element.title = patch.title ?? ''
+        if (patch.onClick !== undefined) onClick = patch.onClick
+        if (patch.className !== undefined) {
+          removeClass(element, element.dataset.bioExtraClass ?? '')
+          addClass(element, patch.className)
+          element.dataset.bioExtraClass = patch.className
+        }
+      },
+      destroy() {
+        element.removeEventListener('click', listener)
+        element.remove()
+      },
+    }
+  }
+  const field = (props = {}, row = false) => {
+    const element = el(doc, 'div', row ? 'bio-ui-form-row' : 'bio-ui-field')
+    if (props.className !== undefined) addClass(element, props.className)
+    const label = el(doc, row ? 'label' : 'label', row ? 'bio-ui-form-row-label' : 'bio-ui-field-label', props.label ?? '')
+    const hint = el(doc, 'span', row ? 'bio-ui-form-row-hint' : 'bio-ui-field-hint', props.hint ?? '')
+    hint.hidden = props.hint === undefined || props.hint === ''
+    const controlSlot = el(doc, 'div', row ? 'bio-ui-form-row-control' : 'bio-ui-field-control')
+    const error = el(doc, 'p', 'bio-ui-field-error', props.error ?? '')
+    error.hidden = props.error === undefined || props.error === ''
+    if (props.control !== undefined && props.control !== null) controlSlot.append(props.control)
+    for (const child of props.children ?? []) controlSlot.append(child)
+    element.append(label, controlSlot, hint, error)
+    return {
+      element,
+      controlSlot,
+      update(patch = {}) {
+        if (patch.label !== undefined) label.textContent = patch.label
+        if (patch.hint !== undefined) {
+          hint.textContent = patch.hint ?? ''
+          hint.hidden = patch.hint === undefined || patch.hint === ''
+        }
+        if (patch.error !== undefined) {
+          error.textContent = patch.error ?? ''
+          error.hidden = patch.error === undefined || patch.error === ''
+        }
+        if (patch.className !== undefined) addClass(element, patch.className)
+      },
+      destroy() { element.remove() },
+    }
+  }
+  return {
+    Button: button,
+    IconButton: (props = {}) => {
+      const handle = button({ ...props, label: props.icon ?? '' })
+      handle.element.classList.add('bio-ui-btn--icon')
+      return handle
+    },
+    Field: (props = {}) => field(props, false),
+    FormRow: (props = {}) => field(props, true),
+    TextInput: (props = {}) => {
+      const element = el(doc, 'div', 'bio-ui-input')
+      const input = el(doc, 'input', 'bio-ui-input-control')
+      input.type = props.type ?? 'text'
+      input.value = props.value ?? ''
+      if (props.placeholder !== undefined) input.placeholder = props.placeholder
+      if (props.id !== undefined) input.id = props.id
+      if (props.name !== undefined) input.name = props.name
+      if (props.ariaLabel !== undefined) input.setAttribute('aria-label', props.ariaLabel)
+      input.addEventListener('input', () => props.onInput?.(input.value))
+      input.addEventListener('change', () => props.onChange?.(input.value))
+      element.append(input)
+      return {
+        element,
+        input,
+        update(patch = {}) {
+          if (patch.value !== undefined) input.value = patch.value ?? ''
+          if (patch.placeholder !== undefined) input.placeholder = patch.placeholder ?? ''
+          if (patch.disabled !== undefined) input.disabled = patch.disabled
+          if (patch.invalid !== undefined) input.setAttribute('aria-invalid', patch.invalid ? 'true' : 'false')
+          if (patch.onInput !== undefined) input.oninput = patch.onInput
+        },
+        destroy() { element.remove() },
+      }
+    },
+    Select: (props = {}) => {
+      const element = el(doc, 'select', 'bio-ui-select')
+      if (props.className !== undefined) addClass(element, props.className)
+      let onChange = props.onChange ?? null
+      const applyOptions = (items = []) => {
+        element.replaceChildren()
+        for (const item of items) {
+          const option = el(doc, 'option', '', item.label)
+          option.value = item.value
+          if (item.disabled === true) option.disabled = true
+          element.append(option)
+        }
+      }
+      applyOptions(props.options ?? [])
+      if (props.value !== undefined) element.value = props.value
+      element.disabled = props.disabled === true
+      element.addEventListener('change', () => onChange?.(element.value))
+      return {
+        element,
+        update(patch = {}) {
+          if (patch.options !== undefined) applyOptions(patch.options)
+          if (patch.value !== undefined) element.value = patch.value ?? ''
+          if (patch.disabled !== undefined) element.disabled = patch.disabled
+          if (patch.invalid !== undefined) element.setAttribute('aria-invalid', patch.invalid ? 'true' : 'false')
+          if (patch.onChange !== undefined) onChange = patch.onChange
+        },
+        destroy() { element.remove() },
+      }
+    },
+    Checkbox: (props = {}) => {
+      const element = el(doc, 'label', 'bio-ui-checkbox')
+      const input = el(doc, 'input', 'bio-ui-checkbox-input')
+      input.type = 'checkbox'
+      input.checked = props.checked === true
+      if (props.id !== undefined) input.id = props.id
+      const text = el(doc, 'span', 'bio-ui-checkbox-text', props.label ?? '')
+      element.append(input, text)
+      input.addEventListener('change', () => props.onChange?.(input.checked))
+      return {
+        element,
+        input,
+        update(patch = {}) {
+          if (patch.checked !== undefined) input.checked = patch.checked
+          if (patch.disabled !== undefined) input.disabled = patch.disabled
+          if (patch.label !== undefined) text.textContent = patch.label
+        },
+        destroy() { element.remove() },
+      }
+    },
+    Card: (props = {}) => {
+      const element = el(doc, 'div', 'bio-ui-card')
+      if (props.className !== undefined) addClass(element, props.className)
+      const title = el(doc, 'h3', 'bio-ui-card-title', props.title ?? '')
+      title.hidden = props.title === undefined || props.title === ''
+      const desc = el(doc, 'p', 'bio-ui-card-desc', props.description ?? '')
+      desc.hidden = props.description === undefined || props.description === ''
+      const head = el(doc, 'div', 'bio-ui-card-head')
+      head.append(title, desc)
+      head.hidden = title.hidden && desc.hidden
+      const body = el(doc, 'div', 'bio-ui-card-body')
+      for (const child of props.children ?? []) body.append(child)
+      element.append(head, body)
+      return {
+        element,
+        body,
+        update() {},
+        destroy() { element.remove() },
+      }
+    },
+    Section: (props = {}) => {
+      const element = el(doc, 'section', 'bio-ui-section')
+      if (props.className !== undefined) addClass(element, props.className)
+      const title = el(doc, 'h2', 'bio-ui-section-title', props.title ?? '')
+      const desc = el(doc, 'p', 'bio-ui-section-desc', props.description ?? '')
+      desc.hidden = props.description === undefined || props.description === ''
+      const head = el(doc, 'div', 'bio-ui-section-head')
+      head.append(title, desc)
+      const body = el(doc, 'div', 'bio-ui-section-body')
+      for (const child of props.children ?? []) body.append(child)
+      element.append(head, body)
+      return {
+        element,
+        body,
+        update(patch = {}) {
+          if (patch.title !== undefined) title.textContent = patch.title
+          if (patch.description !== undefined) {
+            desc.textContent = patch.description ?? ''
+            desc.hidden = patch.description === undefined || patch.description === ''
+          }
+        },
+        destroy() { element.remove() },
+      }
+    },
+    StatusChip: (props = {}) => {
+      const element = el(doc, 'span', `bio-ui-chip bio-ui-chip--${props.tone ?? 'muted'}`)
+      if (props.className !== undefined) addClass(element, props.className)
+      const text = el(doc, 'span', 'bio-ui-chip-text', props.text ?? '')
+      element.append(text)
+      return {
+        element,
+        update(patch = {}) {
+          if (patch.text !== undefined) text.textContent = patch.text
+          if (patch.tone !== undefined) {
+            element.className = `bio-ui-chip bio-ui-chip--${patch.tone}`
+            if (props.className !== undefined) addClass(element, props.className)
+          }
+        },
+        destroy() { element.remove() },
+      }
+    },
+    Toolbar: (props = {}) => {
+      const element = el(doc, 'div', 'bio-ui-toolbar')
+      element.setAttribute('role', 'toolbar')
+      if (props.className !== undefined) addClass(element, props.className)
+      for (const child of props.children ?? []) element.append(child)
+      return {
+        element,
+        update(patch = {}) {
+          if (patch.children !== undefined) {
+            element.replaceChildren()
+            for (const child of patch.children ?? []) element.append(child)
+          }
+        },
+        destroy() { element.remove() },
+      }
+    },
+    Spacer: () => {
+      const element = el(doc, 'span', 'bio-ui-spacer')
+      return { element, update() {}, destroy() { element.remove() } }
+    },
+    Switch: () => {
+      const element = el(doc, 'button', 'bio-ui-switch')
+      return { element, update() {}, destroy() { element.remove() } }
+    },
+  }
+}
+
+/**
+ * 建一个对话框表单工具箱。
+ *
+ * 返回的控件包装统一暴露 `{ element, native, value, setValue, setInvalid,
+ * setDisabled, setVisible, destroy }`；调用方只依赖这层契约，不直接碰
+ * `bio-ui-*` 内部类名。
+ */
+export function createDialogKit(api, doc) {
+  ensureDialogFormStyles(api, doc)
+  const ui = api?.ui
+  const has = (name) => ui !== null && typeof ui === 'object' && typeof ui[name] === 'function'
+  const primitives = has('TextInput') && has('Select') && has('Button') && has('Field') && has('FormRow')
+  const kit = primitives ? ui : createNativeUi(doc)
+
+  const wrapField = (opts) => {
+    const controlElement = opts.control.element
+    const unitElement = opts.unit === undefined || opts.unit === ''
+      ? null
+      : el(doc, 'span', 'bio-form-unit', opts.unit)
+    const controlSlotNodes = [controlElement, ...(unitElement === null ? [] : [unitElement])]
+    const row = opts.row === true
+    let handle
+    if (row) {
+      handle = kit.FormRow(
+        {
+          label: opts.label,
+          hint: opts.hint,
+          children: controlSlotNodes,
+          className: `bio-form-field bio-form-field--row${opts.className === undefined ? '' : ` ${opts.className}`}`,
+        },
+        { doc },
+      )
+    } else {
+      handle = kit.Field(
+        {
+          label: opts.label,
+          hint: opts.hint,
+          error: opts.error,
+          control: controlElement,
+          children: unitElement === null ? [] : [unitElement],
+          className: `bio-form-field${opts.className === undefined ? '' : ` ${opts.className}`}`,
+        },
+        { doc },
+      )
+    }
+    const errorElement = row
+      ? el(doc, 'p', 'bio-form-error')
+      : null
+    if (errorElement !== null) {
+      errorElement.hidden = true
+      handle.controlSlot.append(errorElement)
+    }
+    return {
+      element: handle.element,
+      controlSlot: handle.controlSlot,
+      setError(message) {
+        const text = message === undefined || message === null ? '' : String(message)
+        if (row) {
+          errorElement.textContent = text
+          errorElement.hidden = text === ''
+        } else {
+          handle.update({ error: text })
+        }
+        handle.element.dataset.invalid = text === '' ? 'false' : 'true'
+      },
+      setHint(message) {
+        handle.update({ hint: message === undefined || message === null ? '' : String(message) })
+      },
+      setVisible(visible) {
+        handle.element.hidden = visible !== true
+      },
+      destroy() { handle.destroy?.() },
+    }
+  }
+
+  const field = (opts) => wrapField({ ...opts, row: opts.row === true })
+
+  const text = (opts = {}) => {
+    if (has('TextInput')) {
+      const handle = kit.TextInput(
+        {
+          type: opts.type ?? 'text',
+          value: opts.value ?? '',
+          placeholder: opts.placeholder,
+          id: opts.id,
+          name: opts.name,
+          ariaLabel: opts.ariaLabel,
+          className: 'bio-form-input',
+          onInput: opts.onInput,
+          onChange: opts.onChange,
+        },
+        { doc },
+      )
+      if (opts.className !== undefined) addClass(handle.input, opts.className)
+      const native = handle.input
+      return {
+        element: handle.element,
+        native,
+        get value() { return native.value },
+        setValue(value) { handle.update({ value: value === undefined || value === null ? '' : String(value) }) },
+        setInvalid(invalid) {
+          handle.update({ invalid: invalid === true })
+          native.setAttribute('aria-invalid', invalid === true ? 'true' : 'false')
+          native.dataset.invalid = invalid === true ? 'true' : 'false'
+          if (invalid === true) addClass(native, 'is-invalid')
+          else removeClass(native, 'is-invalid')
+        },
+        setDisabled(disabled) { handle.update({ disabled: disabled === true }) },
+        setVisible(visible) { handle.element.hidden = visible !== true },
+        focus() { native.focus?.() },
+        destroy() { handle.destroy?.() },
+      }
+    }
+    const input = el(doc, 'input', `bio-ui-input-control${opts.className === undefined ? '' : ` ${opts.className}`}`)
+    input.type = opts.type ?? 'text'
+    input.value = opts.value ?? ''
+    if (opts.placeholder !== undefined) input.placeholder = opts.placeholder
+    if (opts.id !== undefined) input.id = opts.id
+    if (opts.name !== undefined) input.name = opts.name
+    input.addEventListener('input', () => opts.onInput?.(input.value))
+    input.addEventListener('change', () => opts.onChange?.(input.value))
+    return {
+      element: input,
+      native: input,
+      get value() { return input.value },
+      setValue(value) { input.value = value === undefined || value === null ? '' : String(value) },
+      setInvalid(invalid) {
+        input.setAttribute('aria-invalid', invalid === true ? 'true' : 'false')
+        if (invalid === true) addClass(input, 'is-invalid')
+        else removeClass(input, 'is-invalid')
+      },
+      setDisabled(disabled) { input.disabled = disabled === true },
+      setVisible(visible) { input.hidden = visible !== true },
+      focus() { input.focus?.() },
+      destroy() { input.remove() },
+    }
+  }
+
+  const number = (opts = {}) => text({ ...opts, type: 'number' })
+
+  const select = (opts = {}) => {
+    if (has('Select')) {
+      const handle = kit.Select(
+        {
+          options: opts.options ?? [],
+          value: opts.value,
+          disabled: opts.disabled,
+          id: opts.id,
+          name: opts.name,
+          ariaLabel: opts.ariaLabel,
+          onChange: opts.onChange,
+        },
+        { doc },
+      )
+      if (opts.className !== undefined) addClass(handle.element, opts.className)
+      const native = handle.element
+      return {
+        element: native,
+        native,
+        get value() { return native.value },
+        setValue(value) { handle.update({ value: value === undefined || value === null ? '' : String(value) }) },
+        setOptions(options, value) {
+          handle.update({ options })
+          if (value !== undefined) handle.update({ value: value === undefined || value === null ? '' : String(value) })
+        },
+        setInvalid(invalid) {
+          handle.update({ invalid: invalid === true })
+          native.setAttribute('aria-invalid', invalid === true ? 'true' : 'false')
+          if (invalid === true) addClass(native, 'is-invalid')
+          else removeClass(native, 'is-invalid')
+        },
+        setDisabled(disabled) { handle.update({ disabled: disabled === true }) },
+        setVisible(visible) { native.hidden = visible !== true },
+        destroy() { handle.destroy?.() },
+      }
+    }
+    const control = el(doc, 'select', `bio-ui-select${opts.className === undefined ? '' : ` ${opts.className}`}`)
+    const applyOptions = (options = []) => {
+      control.replaceChildren()
+      for (const item of options) {
+        const option = el(doc, 'option', '', item.label)
+        option.value = item.value
+        if (item.disabled === true) option.disabled = true
+        control.append(option)
+      }
+    }
+    applyOptions(opts.options ?? [])
+    if (opts.value !== undefined) control.value = opts.value
+    control.disabled = opts.disabled === true
+    control.addEventListener('change', () => opts.onChange?.(control.value))
+    return {
+      element: control,
+      native: control,
+      get value() { return control.value },
+      setValue(value) { control.value = value === undefined || value === null ? '' : String(value) },
+      setOptions(options, value) {
+        applyOptions(options)
+        if (value !== undefined) control.value = value
+      },
+      setInvalid(invalid) {
+        control.setAttribute('aria-invalid', invalid === true ? 'true' : 'false')
+        if (invalid === true) addClass(control, 'is-invalid')
+        else removeClass(control, 'is-invalid')
+      },
+      setDisabled(disabled) { control.disabled = disabled === true },
+      setVisible(visible) { control.hidden = visible !== true },
+      destroy() { control.remove() },
+    }
+  }
+
+  const checkbox = (opts = {}) => {
+    if (has('Checkbox')) {
+      const handle = kit.Checkbox(
+        {
+          checked: opts.checked === true,
+          label: opts.label,
+          id: opts.id,
+          disabled: opts.disabled,
+          onChange: opts.onChange,
+        },
+        { doc },
+      )
+      if (opts.className !== undefined) {
+        addClass(handle.input, opts.className)
+        addClass(handle.element, `${opts.className}-wrapper`)
+      }
+      const native = handle.input
+      return {
+        element: handle.element,
+        native,
+        get checked() { return native.checked },
+        setChecked(checked) { handle.update({ checked: checked === true }) },
+        setDisabled(disabled) { handle.update({ disabled: disabled === true }) },
+        setVisible(visible) { handle.element.hidden = visible !== true },
+        setInvalid(invalid) {
+          if (invalid === true) addClass(native, 'is-invalid')
+          else removeClass(native, 'is-invalid')
+        },
+        destroy() { handle.destroy?.() },
+      }
+    }
+    const wrapper = el(doc, 'label', 'bio-ui-checkbox')
+    const input = el(doc, 'input', `bio-ui-checkbox-input${opts.className === undefined ? '' : ` ${opts.className}`}`)
+    input.type = 'checkbox'
+    input.checked = opts.checked === true
+    const caption = el(doc, 'span', 'bio-ui-checkbox-text', opts.label ?? '')
+    wrapper.append(input, caption)
+    input.addEventListener('change', () => opts.onChange?.(input.checked))
+    return {
+      element: wrapper,
+      native: input,
+      get checked() { return input.checked },
+      setChecked(checked) { input.checked = checked === true },
+      setDisabled(disabled) { input.disabled = disabled === true },
+      setVisible(visible) { wrapper.hidden = visible !== true },
+      setInvalid(invalid) {
+        if (invalid === true) addClass(input, 'is-invalid')
+        else removeClass(input, 'is-invalid')
+      },
+      destroy() { wrapper.remove() },
+    }
+  }
+
+  const actionButton = (opts = {}) => {
+    if (has('Button')) {
+      const handle = kit.Button(
+        {
+          label: opts.label ?? '',
+          variant: opts.variant ?? 'secondary',
+          size: opts.size ?? 'sm',
+          title: opts.title,
+          disabled: opts.disabled,
+          onClick: opts.onClick,
+        },
+        { doc },
+      )
+      if (opts.className !== undefined) addClass(handle.element, opts.className)
+      if (opts.action !== undefined) handle.element.dataset.action = opts.action
+      return {
+        element: handle.element,
+        handle,
+        get disabled() { return handle.element.disabled },
+        setLabel(label) { handle.update({ label }) },
+        setDisabled(disabled) { handle.update({ disabled: disabled === true }) },
+        setLoading(loading) { handle.update({ loading: loading === true }) },
+        setTitle(title) { handle.update({ title }) },
+        focus() { handle.element.focus?.() },
+        destroy() { handle.destroy?.() },
+      }
+    }
+    const node = el(doc, 'button', `bio-ui-btn${opts.className === undefined ? '' : ` ${opts.className}`}`)
+    node.type = 'button'
+    node.textContent = opts.label ?? ''
+    if (opts.title !== undefined) node.title = opts.title
+    if (opts.action !== undefined) node.dataset.action = opts.action
+    node.disabled = opts.disabled === true
+    node.addEventListener('click', () => {
+      if (!node.disabled) opts.onClick?.()
+    })
+    return {
+      element: node,
+      handle: null,
+      get disabled() { return node.disabled },
+      setLabel(label) { node.textContent = label },
+      setDisabled(disabled) { node.disabled = disabled === true },
+      setLoading(loading) { node.disabled = loading === true || node.disabled },
+      setTitle(title) { node.title = title ?? '' },
+      focus() { node.focus?.() },
+      destroy() { node.remove() },
+    }
+  }
+
+  const status = (opts = {}) => {
+    if (has('StatusChip')) {
+      const handle = kit.StatusChip(
+        { text: opts.text ?? '', tone: opts.tone ?? 'muted', className: opts.className },
+        { doc },
+      )
+      return {
+        element: handle.element,
+        update(text, tone) { handle.update({ text, tone }) },
+        destroy() { handle.destroy?.() },
+      }
+    }
+    const node = el(doc, 'span', `bio-ui-chip bio-ui-chip--${opts.tone ?? 'muted'}${opts.className === undefined ? '' : ` ${opts.className}`}`)
+    node.textContent = opts.text ?? ''
+    return {
+      element: node,
+      update(text) { node.textContent = text },
+      destroy() { node.remove() },
+    }
+  }
+
+  const section = (opts = {}) => {
+    const handle = has('Section')
+      ? kit.Section({ title: opts.title, description: opts.description, children: opts.children ?? [], className: opts.className }, { doc })
+      : createNativeUi(doc).Section(opts)
+    return {
+      element: handle.element,
+      body: handle.body,
+      setBody(children) { handle.update({ children }) },
+      destroy() { handle.destroy?.() },
+    }
+  }
+
+  const card = (opts = {}) => {
+    const handle = has('Card')
+      ? kit.Card({ title: opts.title, description: opts.description, children: opts.children ?? [], padding: 'sm', className: opts.className }, { doc })
+      : createNativeUi(doc).Card(opts)
+    return {
+      element: handle.element,
+      body: handle.body,
+      setBody(children) { handle.update({ children }) },
+      destroy() { handle.destroy?.() },
+    }
+  }
+
+  const toolbar = (opts = {}) => {
+    const handle = has('Toolbar')
+      ? kit.Toolbar({ children: opts.children ?? [], align: opts.align, className: opts.className }, { doc })
+      : createNativeUi(doc).Toolbar(opts)
+    return {
+      element: handle.element,
+      setChildren(children) { handle.update({ children }) },
+      destroy() { handle.destroy?.() },
+    }
+  }
+
+  const note = (className, textValue, tone = '') => {
+    const node = el(doc, 'p', `bio-form-note${className === undefined ? '' : ` ${className}`}`, textValue ?? '')
+    if (tone !== '') node.dataset.tone = tone
+    return node
+  }
+
+  return {
+    doc,
+    primitive: primitives,
+    field,
+    text,
+    number,
+    select,
+    checkbox,
+    button: actionButton,
+    status,
+    section,
+    card,
+    toolbar,
+    note,
+    textarea(opts = {}) {
+      const node = el(doc, 'textarea', `bio-form-textarea${opts.className === undefined ? '' : ` ${opts.className}`}`)
+      node.value = opts.value ?? ''
+      node.rows = opts.rows ?? 4
+      if (opts.placeholder !== undefined) node.placeholder = opts.placeholder
+      node.addEventListener('input', () => opts.onInput?.(node.value))
+      return {
+        element: node,
+        native: node,
+        get value() { return node.value },
+        setValue(value) { node.value = value ?? '' },
+        setInvalid(invalid) {
+          if (invalid === true) addClass(node, 'is-invalid')
+          else removeClass(node, 'is-invalid')
+        },
+        setVisible(visible) { node.hidden = visible !== true },
+        destroy() { node.remove() },
+      }
+    },
+    element: (tag, className, textValue) => el(doc, tag, className, textValue),
+    row(className, ...children) {
+      const node = el(doc, 'div', `bio-form-row${className === undefined ? '' : ` ${className}`}`)
+      node.append(...children)
+      return node
+    },
+    block(className, ...children) {
+      const node = el(doc, 'div', `bio-form-block${className === undefined ? '' : ` ${className}`}`)
+      node.append(...children)
+      return node
+    },
+  }
+}
+
 /**
  * 打开「施加荷载」对话框。
  *
@@ -876,16 +1931,14 @@ export function openLoadEditorDialog(api, options = {}) {
     },
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
-  const root = el(doc, 'div', 'load-root')
-  root.style.cssText =
-    'display:flex;flex-direction:column;gap:2px;padding:10px 12px;box-sizing:border-box;' +
-    'width:100%;min-height:0;overflow:auto'
+  const kit = createDialogKit(api, doc)
+  const root = el(doc, 'div', 'bio-dialog-form bio-dialog-form--scroll bio-dialog-form--padded load-root')
 
-  const targetSelect = el(doc, 'select', 'load-target')
-  const targetText = noteLine(doc, 'load-target-detail', '')
-  const targetHint = noteLine(doc, 'load-target-hint', '')
-  targetHint.style.color = '#e0b06a'
-  const styleSelect = el(doc, 'select', 'load-pattern')
+  /* ── 目标 / 样式 ─────────────────────────────────────────── */
+  const targetSelect = kit.select({ className: 'load-target' })
+  const targetText = kit.note('load-target-detail', '')
+  const targetHint = kit.note('load-target-hint', '')
+  const styleSelect = kit.select({ className: 'load-pattern' })
   const openNewPattern = () => {
     openPatternDialog(api, {
       source,
@@ -898,27 +1951,38 @@ export function openLoadEditorDialog(api, options = {}) {
       },
     })
   }
-  const newPatternButton = button(doc, 'load-new-pattern', t('workbench.loads.new-pattern'), openNewPattern)
-  const styleRow = fieldRow(doc, '样式', styleSelect)
-  styleRow.append(newPatternButton)
+  const newPatternButton = kit.button({
+    label: t('workbench.loads.new-pattern'),
+    className: 'load-new-pattern',
+    variant: 'secondary',
+    onClick: openNewPattern,
+  })
+  const targetField = kit.field({
+    label: '目标',
+    row: true,
+    control: targetSelect,
+    className: 'load-target-field',
+  })
+  const styleField = kit.field({
+    label: '荷载样式',
+    row: true,
+    control: styleSelect,
+    className: 'load-style-field',
+  })
+  styleField.controlSlot.append(newPatternButton.element)
 
+  /* ── 类型（锁定入口只读；通用入口用单选） ─────────────────── */
   const typeInputs = new Map()
-  const typeRow = el(doc, 'div', 'load-type-row')
-  typeRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:26px'
-  typeRow.append(el(doc, 'span', 'load-label', '类型'))
+  const typeRow = el(doc, 'div', 'bio-form-radio-row load-type-row')
   if (lockType) {
-    // 锁定类型：显示"是哪种"，但不给可切换的单选按钮。下拉里换错类型不会
-    // 报错、只会保存出另一种物理量，是用户最容易犯且最难自查的错。
     const locked = el(doc, 'span', 'load-type-locked', loadTypeLabel(draft.type))
     const lockedNote = el(doc, 'span', 'load-type-locked-hint', t('workbench.loads.type-locked'))
     lockedNote.title = t('workbench.loads.type-locked-hint')
-    lockedNote.style.cssText = 'color:#7d8b9a;font:11px system-ui,sans-serif'
     typeRow.append(locked, lockedNote)
   } else {
     for (const type of LOAD_TYPE_OPTIONS) {
-      const label = el(doc, 'label', 'load-type-option', type.label)
-      label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;cursor:pointer'
-      const input = el(doc, 'input', `load-type-input load-type-${type.value}`)
+      const label = el(doc, 'label', 'bio-form-radio load-type-option')
+      const input = el(doc, 'input', `bio-form-radio-input load-type-input load-type-${type.value}`)
       input.type = 'radio'
       input.name = 'load-type'
       input.value = type.value
@@ -928,121 +1992,130 @@ export function openLoadEditorDialog(api, options = {}) {
         draft.type = type.value
         switchType()
       })
-      label.append(input)
+      label.append(input, el(doc, 'span', 'load-type-option-label', type.label))
       typeInputs.set(type.value, input)
       typeRow.append(label)
     }
   }
+  const typeField = kit.field({
+    label: '类型',
+    row: true,
+    control: { element: typeRow },
+    className: 'load-type-field',
+  })
 
-  const directionSelect = select(doc, 'load-direction', SURFACE_AXIS_OPTIONS, draft.axis)
-  const coordinateSelect = select(
-    doc,
-    'load-coordinate',
-    [
+  /* ── 分量 / 坐标 ─────────────────────────────────────────── */
+  const directionSelect = kit.select({ className: 'load-direction' })
+  const coordinateSelect = kit.select({
+    className: 'load-coordinate',
+    options: [
       { value: 'global', label: t('workbench.loads.coordinate-global') },
       { value: 'local', label: t('workbench.loads.coordinate-local') },
     ],
-    draft.coordinate,
-  )
-  const directionRow = fieldRow(doc, '分量 / 坐标', directionSelect, '')
-  directionRow.append(
-    el(doc, 'span', 'load-label', t('workbench.loads.coordinate')),
-    coordinateSelect,
-  )
-  directionSelect.addEventListener('change', () => {
-    draft.axis = directionSelect.value
-    dirty = true
-    refresh()
+    value: draft.coordinate,
   })
-  coordinateSelect.addEventListener('change', () => {
-    draft.coordinate = coordinateSelect.value
-    dirty = true
-    refresh()
+  const directionControls = el(doc, 'div', 'bio-form-control')
+  directionControls.append(
+    directionSelect.element,
+    el(doc, 'span', 'bio-form-unit', t('workbench.loads.coordinate')),
+    coordinateSelect.element,
+  )
+  const directionRow = kit.field({
+    label: '分量 / 坐标',
+    row: true,
+    control: { element: directionControls },
+    className: 'load-direction-row',
   })
 
-  const componentSelect = select(doc, 'load-component', NODAL_COMPONENT_OPTIONS, draft.component)
-  const endSelect = el(doc, 'select', 'load-end')
-  for (const [value, label] of [
-    ['i', t('workbench.loads.end-i')],
-    ['j', t('workbench.loads.end-j')],
-  ]) {
-    const option = el(doc, 'option', '', label)
-    option.value = value
-    endSelect.append(option)
-  }
-  for (const [value, label] of [
-    ['mid', '跨中（不可用）'],
-    ['ratio', '按比例（不可用）'],
-  ]) {
-    const option = el(doc, 'option', '', label)
-    option.value = value
-    option.disabled = true
-    endSelect.append(option)
-  }
-  endSelect.value = draft.end
-  componentSelect.addEventListener('change', () => {
-    draft.component = componentSelect.value
-    dirty = true
-    refresh()
+  /* ── 节点荷载：分量 + 端点位置 ────────────────────────────── */
+  const componentSelect = kit.select({
+    className: 'load-component',
+    options: NODAL_COMPONENT_OPTIONS,
+    value: draft.component,
   })
-  endSelect.addEventListener('change', () => {
-    if (endSelect.value !== 'i' && endSelect.value !== 'j') {
-      endSelect.value = draft.end
-      return
-    }
-    draft.end = endSelect.value
-    // 用户已经自己选了端点：从选中对象解析出的"已规范化到…"不再成立。
-    selectionNote = ''
-    selectionProblem = ''
-    dirty = true
-    refresh()
+  const endSelect = kit.select({
+    className: 'load-end',
+    options: [
+      { value: 'i', label: t('workbench.loads.end-i') },
+      { value: 'j', label: t('workbench.loads.end-j') },
+      { value: 'mid', label: '跨中（不可用）', disabled: true },
+      { value: 'ratio', label: '按比例（不可用）', disabled: true },
+    ],
+    value: draft.end,
   })
-  const nodalRow = fieldRow(doc, '分量 / 位置', componentSelect, '')
-  nodalRow.append(el(doc, 'span', 'load-label', '位置'), endSelect)
-  const nodalNote = noteLine(
-    doc,
+  const nodalControls = el(doc, 'div', 'bio-form-control')
+  nodalControls.append(
+    componentSelect.element,
+    el(doc, 'span', 'bio-form-unit', '位置'),
+    endSelect.element,
+  )
+  const nodalRow = kit.field({
+    label: '分量 / 位置',
+    row: true,
+    control: { element: nodalControls },
+    className: 'load-nodal-row',
+  })
+  const nodalNote = kit.note(
     'load-nodal-note',
     '节点荷载只能锚在构件端点（起点 i / 终点 j）。跨中施加请先把构件在跨中打断。' +
       '孤立节点不进分析 IR，不能施加节点荷载。',
   )
 
-  const valueInput = numberInput(doc, 'load-value', draft.value)
-  const valueUnit = el(doc, 'span', 'load-value-unit', unitOf(draft.type))
-  /**
-   * 符号约定要写在**输入框旁边**，不能只写在错误消息里。
-   *
-   * 实测踩过：给门式刚架的梁加 `+10 kN/m` 后总反力**减少** 30 kN —— 因为
-   * 正号表示**向上**。用户第一次用必然困惑（"我加了 10 kN/m，反力怎么小了"）。
-   * 常见的是向下荷载，所以直接提示"向下填负数"。
-   */
-  const valueRow = fieldRow(doc, '数值', valueInput, valueUnit)
-  // 温度 / 应变字段：与"数值"行互斥显示（见 refresh）。三类物理量不共用一格，
-  // 否则用户会在框架荷载下把 K 当成 kN/m 填进去，保存后只看到结果不对。
-  const dtUniformInput = numberInput(doc, 'load-dt-uniform', draft.dtUniform)
-  const dtGradientInput = numberInput(doc, 'load-dt-gradient', draft.dtGradient)
-  const alphaInput = numberInput(doc, 'load-alpha', draft.alpha)
-  const dtUniformRow = fieldRow(
+  /* ── 数值 / 温度 / 应变 / 强制位移 ────────────────────────── */
+  const valueInput = kit.number({ className: 'load-value', value: draft.value })
+  const valueUnit = el(doc, 'span', 'bio-form-unit load-value-unit', unitOf(draft.type))
+  const valueControls = el(doc, 'div', 'bio-form-control')
+  valueControls.append(valueInput.element, valueUnit)
+  const signHint = el(
     doc,
-    t('workbench.loads.field.dt-uniform'),
-    dtUniformInput,
-    'K',
+    'span',
+    'bio-form-hint load-sign-hint',
+    draft.type === 'nodal'
+      ? t('workbench.loads.sign-hint-nodal')
+      : t('workbench.loads.sign-hint-axis'),
   )
-  const dtGradientRow = fieldRow(
-    doc,
-    t('workbench.loads.field.dt-gradient'),
-    dtGradientInput,
-    'K',
-  )
-  const alphaRow = fieldRow(doc, t('workbench.loads.field.alpha'), alphaInput, '1/K')
-  const temperatureNote = noteLine(
-    doc,
+  valueControls.append(signHint)
+  const valueRow = kit.field({
+    label: '数值',
+    control: { element: valueControls },
+    className: 'load-value-row',
+  })
+
+  const dtUniformInput = kit.number({ className: 'load-dt-uniform', value: draft.dtUniform })
+  const dtGradientInput = kit.number({ className: 'load-dt-gradient', value: draft.dtGradient })
+  const alphaInput = kit.number({ className: 'load-alpha', value: draft.alpha })
+  const dtUniformRow = kit.field({
+    label: t('workbench.loads.field.dt-uniform'),
+    control: dtUniformInput,
+    unit: 'K',
+    className: 'load-dt-uniform-row',
+  })
+  const dtGradientRow = kit.field({
+    label: t('workbench.loads.field.dt-gradient'),
+    control: dtGradientInput,
+    unit: 'K',
+    className: 'load-dt-gradient-row',
+  })
+  const alphaRow = kit.field({
+    label: t('workbench.loads.field.alpha'),
+    control: alphaInput,
+    unit: '1/K',
+    className: 'load-alpha-row',
+  })
+  const temperatureNote = kit.note(
     'load-temperature-note',
     t('workbench.loads.temperature-note'),
   )
-  const eps0Input = numberInput(doc, 'load-eps0', draft.eps0)
-  const eps0Row = fieldRow(doc, t('workbench.loads.field.eps0'), eps0Input, '—')
-  const strainNote = noteLine(doc, 'load-strain-note', t('workbench.loads.strain-note'))
-  /**
+  const eps0Input = kit.number({ className: 'load-eps0', value: draft.eps0 })
+  const eps0Row = kit.field({
+    label: t('workbench.loads.field.eps0'),
+    control: eps0Input,
+    unit: '—',
+    className: 'load-eps0-row',
+  })
+  const strainNote = kit.note('load-strain-note', t('workbench.loads.strain-note'))
+
+  /*
    * 强制节点位移的六个分量：平动 m、转动 rad。
    *
    * 六行各自独立（不是"分量下拉 + 一个数值"）：指定位移允许同时给平动与转动，
@@ -1051,108 +2124,93 @@ export function openLoadEditorDialog(api, options = {}) {
    */
   const displacementInputs = new Map()
   const displacementRows = []
+  const documentRows = new Map()
   for (const key of DISPLACEMENT_DRAFT_KEYS) {
-    const input = numberInput(doc, `load-displacement-${key}`, draft[key])
-    // i18n 标签（ux / uy / uz / rx / ry / rz 的中文说明与单位）。
-    const row = fieldRow(doc, t(`workbench.loads.field.${key}`), input, displacementUnitOf(key))
-    displacementRows.push(row)
+    const input = kit.number({ className: `load-displacement-${key}`, value: draft[key] })
+    const field = kit.field({
+      label: t(`workbench.loads.field.${key}`),
+      control: input,
+      unit: displacementUnitOf(key),
+      className: `load-displacement-${key}-row`,
+    })
+    displacementRows.push(field)
     displacementInputs.set(key, input)
-    input.addEventListener('input', () => {
+    documentRows.set(key, field)
+    input.native.addEventListener('input', () => {
       draft[key] = input.value
       dirty = true
       refresh()
     })
   }
-  const displacementNote = noteLine(
-    doc,
+  const displacementNote = kit.note(
     'load-displacement-note',
     t('workbench.loads.displacement-note'),
   )
-  const signHint = el(
-    doc,
-    'span',
-    'load-sign-hint',
-    draft.type === 'nodal'
-      ? t('workbench.loads.sign-hint-nodal')
-      : t('workbench.loads.sign-hint-axis'),
-  )
-  signHint.style.cssText = 'color:#7d8b9a;font:10.5px/1.3 system-ui,sans-serif'
-  valueRow.append(signHint)
-  valueInput.addEventListener('input', () => {
-    draft.value = valueInput.value
-    dirty = true
-    refresh()
-  })
-  dtUniformInput.addEventListener('input', () => {
-    draft.dtUniform = dtUniformInput.value
-    dirty = true
-    refresh()
-  })
-  dtGradientInput.addEventListener('input', () => {
-    draft.dtGradient = dtGradientInput.value
-    dirty = true
-    refresh()
-  })
-  alphaInput.addEventListener('input', () => {
-    draft.alpha = alphaInput.value
-    dirty = true
-    refresh()
-  })
-  eps0Input.addEventListener('input', () => {
-    draft.eps0 = eps0Input.value
-    dirty = true
-    refresh()
-  })
 
-  const errorLine = noteLine(doc, 'load-error', '')
-  errorLine.style.color = '#ff9d9d'
-  const statusLine = noteLine(doc, 'load-status', '')
+  const errorLine = kit.status({ text: '', tone: 'error', className: 'load-error' })
+  errorLine.element.hidden = true
+  const statusLine = kit.note('load-status', '')
 
   root.append(
-    fieldRow(doc, '目标', targetSelect),
+    targetField.element,
     targetText,
     targetHint,
-    styleRow,
-    typeRow,
-    directionRow,
-    nodalRow,
+    styleField.element,
+    typeField.element,
+    directionRow.element,
+    nodalRow.element,
     nodalNote,
-    valueRow,
-    dtUniformRow,
-    dtGradientRow,
-    alphaRow,
+    valueRow.element,
+    dtUniformRow.element,
+    dtGradientRow.element,
+    alphaRow.element,
     temperatureNote,
-    eps0Row,
+    eps0Row.element,
     strainNote,
-    ...displacementRows,
+    ...displacementRows.map((field) => field.element),
     displacementNote,
-    errorLine,
+    errorLine.element,
     statusLine,
   )
   handle.body.append(root)
 
-  const footerError = el(doc, 'span', 'load-footer-error')
-  footerError.style.cssText = 'flex:1 1 auto;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-  const cancelButton = el(doc, 'button', 'load-cancel', t('dialog.cancel'))
-  cancelButton.type = 'button'
-  const applyButton = el(doc, 'button', 'load-apply', t('dialog.apply'))
-  applyButton.type = 'button'
-  const confirmButton = el(doc, 'button', 'load-confirm is-primary', t('dialog.ok'))
-  confirmButton.type = 'button'
-  handle.footer.append(footerError, cancelButton, applyButton, confirmButton)
+  const footerError = el(doc, 'span', 'bio-dialog-footer-error load-footer-error')
+  footerError.hidden = true
+  const footerActions = el(doc, 'div', 'bio-dialog-footer-actions')
+  const cancelButton = kit.button({
+    label: t('dialog.cancel'),
+    className: 'load-cancel',
+    onClick: () => handle.close(),
+  })
+  const applyButton = kit.button({
+    label: t('dialog.apply'),
+    className: 'load-apply',
+    onClick: () => {
+      void save(false)
+    },
+  })
+  const confirmButton = kit.button({
+    label: t('dialog.ok'),
+    className: 'load-confirm',
+    variant: 'primary',
+    onClick: () => {
+      void save(true)
+    },
+  })
+  footerActions.append(cancelButton.element, applyButton.element, confirmButton.element)
+  handle.footer.append(footerError, footerActions)
 
-  targetSelect.addEventListener('change', () => {
+  targetSelect.native.addEventListener('change', () => {
     const id = Number(targetSelect.value)
     draft.memberId = Number.isFinite(id) && targetSelect.value !== '' ? id : ''
-    // 手工改目标后，选中对象给的预填说明就不成立了；共享端点提示仍会现算。
     selectionNote = ''
     selectionProblem = ''
     dirty = true
     refresh()
   })
-  styleSelect.addEventListener('change', () => {
+  styleSelect.native.addEventListener('change', () => {
     if (styleSelect.value === '__new__') {
-      styleSelect.value = String(draft.patternId ?? '')
+      styleSelect.setValue(String(draft.patternId ?? ''))
       openNewPattern()
       return
     }
@@ -1161,12 +2219,56 @@ export function openLoadEditorDialog(api, options = {}) {
     dirty = true
     refresh()
   })
-  cancelButton.addEventListener('click', () => handle.close())
-  applyButton.addEventListener('click', () => {
-    void save(false)
+  directionSelect.native.addEventListener('change', () => {
+    draft.axis = directionSelect.value
+    dirty = true
+    refresh()
   })
-  confirmButton.addEventListener('click', () => {
-    void save(true)
+  coordinateSelect.native.addEventListener('change', () => {
+    draft.coordinate = coordinateSelect.value
+    dirty = true
+    refresh()
+  })
+  componentSelect.native.addEventListener('change', () => {
+    draft.component = componentSelect.value
+    dirty = true
+    refresh()
+  })
+  endSelect.native.addEventListener('change', () => {
+    if (endSelect.value !== 'i' && endSelect.value !== 'j') {
+      endSelect.setValue(draft.end)
+      return
+    }
+    draft.end = endSelect.value
+    selectionNote = ''
+    selectionProblem = ''
+    dirty = true
+    refresh()
+  })
+  valueInput.native.addEventListener('input', () => {
+    draft.value = valueInput.value
+    dirty = true
+    refresh()
+  })
+  dtUniformInput.native.addEventListener('input', () => {
+    draft.dtUniform = dtUniformInput.value
+    dirty = true
+    refresh()
+  })
+  dtGradientInput.native.addEventListener('input', () => {
+    draft.dtGradient = dtGradientInput.value
+    dirty = true
+    refresh()
+  })
+  alphaInput.native.addEventListener('input', () => {
+    draft.alpha = alphaInput.value
+    dirty = true
+    refresh()
+  })
+  eps0Input.native.addEventListener('input', () => {
+    draft.eps0 = eps0Input.value
+    dirty = true
+    refresh()
   })
 
   function reloadDocument() {
@@ -1178,31 +2280,19 @@ export function openLoadEditorDialog(api, options = {}) {
   }
 
   function renderDirectionControls() {
-    // 轴选项随类型变：线荷载只给局部 y/z（见 LINE_AXIS_OPTIONS 的说明）。
     const choices = draft.type === 'line' ? LINE_AXIS_OPTIONS : SURFACE_AXIS_OPTIONS
     if (!choices.some((choice) => choice.value === draft.axis)) {
       draft.axis = choices[0]?.value ?? 'z'
     }
-    directionSelect.replaceChildren()
-    for (const choice of choices) {
-      const option = el(doc, 'option', '', choice.label)
-      option.value = choice.value
-      directionSelect.append(option)
-    }
-    directionSelect.value = draft.axis
+    directionSelect.setOptions(choices, draft.axis)
 
-    // 线荷载的坐标系固定为局部：不是"隐藏的高级选项"，而是当前能力边界，
-    // 因此把控件禁用并写清原因（弹一个能选但一定失败的下拉更糟）。
     const line = draft.type === 'line'
-    coordinateSelect.disabled = line
-    coordinateSelect.value = line ? 'local' : draft.coordinate
-    coordinateSelect.title = line
-      ? t('workbench.loads.line-local-only')
-      : ''
+    coordinateSelect.setDisabled(line)
+    coordinateSelect.setValue(line ? 'local' : draft.coordinate)
+    coordinateSelect.native.title = line ? t('workbench.loads.line-local-only') : ''
     if (line) draft.coordinate = 'local'
   }
 
-  /** 空列表的可操作提示：按类型说清"缺什么、去哪补"，不用一句通用文案。 */
   function noCompatibleHint(type) {
     if (type === 'surface') return t('workbench.loads.no-compatible.surface')
     if (type === 'line') return t('workbench.loads.no-compatible.line')
@@ -1214,17 +2304,19 @@ export function openLoadEditorDialog(api, options = {}) {
 
   function switchType() {
     if (lockType) return
-    // 换类型后原构件可能不兼容（例如从框架荷载切到面荷载）：自动落到第一根可用构件。
     const members = compatibleMembers(document_, draft.type)
     if (members.length === 0) {
       draft.memberId = ''
     } else if (!members.some((member) => member.id === draft.memberId)) {
       draft.memberId = members[0].id
     }
-    // 类型变了，选中对象给的预填说明不再成立（框架荷载的"选中面不兼容"不等于面荷载的结论）。
     selectionNote = ''
     selectionProblem = ''
     valueUnit.textContent = unitOf(draft.type)
+    signHint.textContent =
+      draft.type === 'nodal'
+        ? t('workbench.loads.sign-hint-nodal')
+        : t('workbench.loads.sign-hint-axis')
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
     renderDirectionControls()
@@ -1234,27 +2326,20 @@ export function openLoadEditorDialog(api, options = {}) {
 
   function renderTargets() {
     const members = compatibleMembers(document_, draft.type)
-    targetSelect.replaceChildren()
+    targetSelect.setOptions([])
     if (members.length === 0) {
-      const option = el(doc, 'option', '', noCompatibleHint(draft.type))
-      option.value = ''
-      targetSelect.append(option)
-      targetSelect.value = ''
+      targetSelect.setOptions([{ value: '', label: noCompatibleHint(draft.type) }], '')
       targetText.textContent = noCompatibleHint(draft.type)
       return
     }
+    const options = []
     if (draft.memberId === '' || !members.some((member) => member.id === draft.memberId)) {
-      const option = el(doc, 'option', '', t('workbench.loads.choose-target'))
-      option.value = ''
-      targetSelect.append(option)
+      options.push({ value: '', label: t('workbench.loads.choose-target') })
     }
     for (const member of members) {
-      const option = el(doc, 'option', '', describeTarget(document_, member))
-      option.value = String(member.id)
-      if (member.id === draft.memberId) option.selected = true
-      targetSelect.append(option)
+      options.push({ value: String(member.id), label: describeTarget(document_, member) })
     }
-    if (draft.memberId !== '') targetSelect.value = String(draft.memberId)
+    targetSelect.setOptions(options, draft.memberId === '' ? '' : String(draft.memberId))
     const member = members.find((candidate) => candidate.id === draft.memberId)
     targetText.textContent =
       member === undefined ? t('workbench.loads.target-required') : describeTarget(document_, member)
@@ -1262,23 +2347,14 @@ export function openLoadEditorDialog(api, options = {}) {
 
   function renderPatterns() {
     const patterns = Array.isArray(document_.patterns) ? document_.patterns : []
-    styleSelect.replaceChildren()
-    for (const pattern of patterns) {
-      const option = el(
-        doc,
-        'option',
-        '',
-        `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`,
-      )
-      option.value = String(pattern.id)
-      styleSelect.append(option)
-    }
-    const newOption = el(doc, 'option', '', t('workbench.loads.new-pattern'))
-    newOption.value = '__new__'
-    styleSelect.append(newOption)
-    styleSelect.value = String(draft.patternId ?? '')
-    styleSelect.disabled = editing !== null
-    styleSelect.title =
+    const options = patterns.map((pattern) => ({
+      value: String(pattern.id),
+      label: `${String(pattern.name ?? '未命名样式')} #${String(pattern.id)}`,
+    }))
+    options.push({ value: '__new__', label: t('workbench.loads.new-pattern') })
+    styleSelect.setOptions(options, String(draft.patternId ?? ''))
+    styleSelect.setDisabled(editing !== null)
+    styleSelect.native.title =
       editing === null ? '' : '编辑既有荷载时不能换样式：换样式等于删掉再建一条，会改变撤销粒度。'
   }
 
@@ -1331,7 +2407,7 @@ export function openLoadEditorDialog(api, options = {}) {
       }
     }
     targetHint.textContent = parts.join(' ')
-    targetHint.style.color = selectionProblem !== '' ? '#ff9d9d' : '#e0b06a'
+    targetHint.dataset.tone = selectionProblem !== '' ? 'error' : 'warn'
   }
 
   function refresh() {
@@ -1349,40 +2425,65 @@ export function openLoadEditorDialog(api, options = {}) {
     for (const [key, input] of displacementInputs) {
       fields.set(`load.${key}`, input)
     }
-    for (const [field, element] of fields) {
-      setInvalid(element, errors.some((error) => error.field === field))
+    const firstByField = new Map()
+    for (const error of errors) {
+      if (!firstByField.has(error.field)) firstByField.set(error.field, error.message)
+    }
+    for (const [field, control] of fields) {
+      control.setInvalid(firstByField.has(field))
     }
     // 数值框同时承载框架/面荷载的 `q` 与节点荷载的 `components`：两个字段名
     // 不能各标一次（后一次会清掉前一次的红框），必须合并判断。
-    setInvalid(
-      valueInput,
-      errors.some((error) => error.field === 'load.q' || error.field === 'load.components'),
-    )
-    errorLine.textContent = errors[0]?.message ?? ''
+    const valueError =
+      firstByField.get('load.q') ?? firstByField.get('load.components') ?? ''
+    valueInput.setInvalid(valueError !== '')
+    valueRow.setError(valueError)
+    targetField.setError(firstByField.get('load.member') ?? '')
+    styleField.setError(firstByField.get('patternId') ?? '')
+    directionRow.setError(firstByField.get('load.direction') ?? '')
+    nodalRow.setError(firstByField.get('load.end') ?? '')
+    dtUniformRow.setError(firstByField.get('load.dtUniform') ?? '')
+    dtGradientRow.setError(firstByField.get('load.dtGradient') ?? '')
+    alphaRow.setError(firstByField.get('load.alpha') ?? '')
+    eps0Row.setError(firstByField.get('load.eps0') ?? '')
+    for (const [key] of displacementInputs) {
+      const row = documentRows.get(key)
+      if (row !== undefined) row.setError(firstByField.get(`load.${key}`) ?? '')
+    }
+    const first = errors[0]
+    const mappedFields = new Set([
+      'load.member', 'patternId', 'load.direction', 'load.end',
+      'load.dtUniform', 'load.dtGradient', 'load.alpha', 'load.eps0',
+      'load.q', 'load.components',
+      ...DISPLACEMENT_DRAFT_KEYS.map((key) => `load.${key}`),
+    ])
+    errorLine.element.hidden =
+      first === undefined || mappedFields.has(first.field)
+    errorLine.update(first?.message ?? '', 'error')
     const enabled = !saving && errors.length === 0
-    applyButton.disabled = !enabled
-    confirmButton.disabled = !enabled
-    applyButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.apply')
-    confirmButton.textContent = saving ? t('workbench.dialog.submitting') : t('dialog.ok')
+    applyButton.setDisabled(!enabled)
+    confirmButton.setDisabled(!enabled)
+    applyButton.setLabel(saving ? t('workbench.dialog.submitting') : t('dialog.apply'))
+    confirmButton.setLabel(saving ? t('workbench.dialog.submitting') : t('dialog.ok'))
     // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载与强制位移给位置、
     // 温度给温差、应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
-    directionRow.style.display =
-      draft.type === 'line' || draft.type === 'surface' ? '' : 'none'
+    directionRow.setVisible(draft.type === 'line' || draft.type === 'surface')
     const anchorsAtEndpoint = draft.type === 'nodal' || draft.type === 'displacement'
-    nodalRow.style.display = anchorsAtEndpoint ? '' : 'none'
-    nodalNote.style.display = draft.type === 'nodal' ? '' : 'none'
-    valueRow.style.display =
-      draft.type === 'nodal' || draft.type === 'line' || draft.type === 'surface' ? '' : 'none'
+    nodalRow.setVisible(anchorsAtEndpoint)
+    nodalNote.hidden = draft.type !== 'nodal'
+    valueRow.setVisible(
+      draft.type === 'nodal' || draft.type === 'line' || draft.type === 'surface',
+    )
     const temperature = draft.type === 'temperature'
-    dtUniformRow.style.display = temperature ? '' : 'none'
-    dtGradientRow.style.display = temperature ? '' : 'none'
-    alphaRow.style.display = temperature ? '' : 'none'
-    temperatureNote.style.display = temperature ? '' : 'none'
-    eps0Row.style.display = draft.type === 'strain' ? '' : 'none'
-    strainNote.style.display = draft.type === 'strain' ? '' : 'none'
+    dtUniformRow.setVisible(temperature)
+    dtGradientRow.setVisible(temperature)
+    alphaRow.setVisible(temperature)
+    temperatureNote.hidden = !temperature
+    eps0Row.setVisible(draft.type === 'strain')
+    strainNote.hidden = draft.type !== 'strain'
     const displacement = draft.type === 'displacement'
-    for (const row of displacementRows) row.style.display = displacement ? '' : 'none'
-    displacementNote.style.display = displacement ? '' : 'none'
+    for (const row of displacementRows) row.setVisible(displacement)
+    displacementNote.hidden = !displacement
     valueUnit.textContent = unitOf(draft.type)
     updateTargetHint()
     handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))
@@ -1404,7 +2505,7 @@ export function openLoadEditorDialog(api, options = {}) {
     renderTargets()
     renderPatterns()
     draft.patternId = savedPatternId
-    styleSelect.value = String(savedPatternId)
+    styleSelect.setValue(String(savedPatternId))
     // 本仓库视口的荷载箭头只受「显示荷载」开关控制，点线/实体两种模式都画
     // （viewport.js::rebuildLoads 不按 displayMode 分支），所以这里不再说
     // "切实体才看得到"。
@@ -1422,6 +2523,7 @@ export function openLoadEditorDialog(api, options = {}) {
       return false
     }
     saving = true
+    footerError.hidden = true
     footerError.textContent = ''
     refresh()
     const load = buildLoadPayload(draft)
@@ -1439,6 +2541,7 @@ export function openLoadEditorDialog(api, options = {}) {
     if (result === null || typeof result !== 'object' || result.ok !== true) {
       footerError.textContent =
         result?.error?.message ?? '保存失败，但服务端没有给出原因。'
+      footerError.hidden = false
       refresh()
       return false
     }

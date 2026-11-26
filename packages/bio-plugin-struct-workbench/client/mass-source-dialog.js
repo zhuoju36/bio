@@ -27,42 +27,18 @@ import { t } from './i18n.js'
 
 import {
   createDialogFrame,
-  paintFieldErrors,
   setSubmitEnabled,
 } from './definitions-dialog.js'
 import {
-  button,
-  el,
-  fieldRow,
+  createDialogKit,
+  ensureDialogFormStyles,
   messageOf,
-  noteLine,
-  numberInput,
-  select,
-  textInput,
 } from './load-editor-dialog.js'
 
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const MASS_SOURCE_DIALOG_ID = 'struct-workbench.definitions.mass-source'
 
 const DIALOG_SIZE = { width: 960, height: 680 }
-
-/**
- * 写内联样式。
- *
- * 用 `setAttribute('style', …)` 而不是 `node.style.xxx =`：新代码必须能过
- * `check:styles`（`.style.*` 赋值是它统计的内联样式违规），而颜色一律用
- * `var(--bio-*)` token，不写裸色值。宿主没注入 token 时退回浏览器默认色，
- * 不会出现"读不出来的黑字"。
- */
-function applyStyle(node, declarations) {
-  const current =
-    typeof node.getAttribute === 'function' ? node.getAttribute('style') : undefined
-  node.setAttribute(
-    'style',
-    current === undefined || current === null || current === '' ? declarations : `${current};${declarations}`,
-  )
-}
-
 
 /** 6 个分量的单位 / 键（顺序与 `NodalMassValues` 一致）。 */
 export const MASS_COMPONENT_KEYS = ['mX', 'mY', 'mZ', 'rX', 'rY', 'rZ']
@@ -411,52 +387,70 @@ export function openMassSourceDialog(api, options = {}) {
   })
   const doc = frame.doc
 
-  const nameInput = textInput(doc, 'ms-name', '')
-  const selfWeightSelect = select(
-    doc,
-    'ms-self-weight',
-    [
-      { value: 'true', get label() { return t('workbench.mass-source.include-self-weight') } },
-      { value: 'false', get label() { return t('workbench.mass-source.exclude-self-weight') } },
-    ],
-    'true',
-  )
-  const fieldsError = noteLine(doc, 'ms-fields-error', '')
-  applyStyle(fieldsError, 'color:var(--bio-error-text)')
-  const usageText = noteLine(doc, 'ms-usage', '')
-  const legacyNote = noteLine(doc, 'ms-legacy-note', t('workbench.mass-source.legacy-note'))
-  applyStyle(legacyNote, 'color:var(--bio-muted)')
-
-  const patternsTitle = el(doc, 'div', 'ms-patterns-title', t('workbench.mass-source.patterns-caption'))
-  applyStyle(patternsTitle, 'margin-top:6px;color:var(--bio-muted);font:11px system-ui,sans-serif')
-  const patternsHost = el(doc, 'div', 'ms-patterns-host')
-  applyStyle(patternsHost, 'display:flex;flex-direction:column;gap:4px')
-  const addPatternButton = button(doc, 'ms-add-pattern', t('workbench.mass-source.add-pattern'), () => {
-    draft.loadPatterns.push(blankMassPatternRef())
-    dirty = true
-    renderForm()
+  const kit = createDialogKit(api, doc)
+  ensureDialogFormStyles(api, doc)
+  const nameInput = kit.text({ className: 'ms-name', value: draft.name })
+  const selfWeightInput = kit.checkbox({
+    className: 'ms-self-weight',
+    checked: draft.selfWeight !== false,
+    label: t('workbench.mass-source.include-self-weight'),
+    onChange: (checked) => {
+      draft.selfWeight = checked
+      dirty = true
+      refresh()
+    },
   })
-
-  const addedTitle = el(doc, 'div', 'ms-added-title', t('workbench.mass-source.added-caption'))
-  applyStyle(addedTitle, 'margin-top:8px;color:var(--bio-muted);font:11px system-ui,sans-serif')
-  const addedHost = el(doc, 'div', 'ms-added-host')
-  applyStyle(addedHost, 'display:flex;flex-direction:column;gap:6px')
-  const addAddedButton = button(doc, 'ms-add-added', t('workbench.mass-source.add-added'), () => {
-    draft.addedMasses.push(blankAddedMass())
-    dirty = true
-    renderForm()
+  const nameField = kit.field({ label: t('workbench.mass-source.name'), control: nameInput })
+  const selfWeightField = kit.field({
+    label: t('workbench.mass-source.self-weight'),
+    row: true,
+    control: selfWeightInput,
   })
+  const fieldsError = kit.note('ms-fields-error', '', 'error')
+  fieldsError.hidden = true
+  const usageText = kit.note('ms-usage', '', 'muted')
+  const legacyNote = kit.note('ms-legacy-note', t('workbench.mass-source.legacy-note'), 'muted')
+
+  const patternsSection = kit.section({
+    title: t('workbench.mass-source.patterns-caption'),
+    className: 'ms-patterns-section',
+  })
+  const patternsHost = kit.element('div', 'bio-form-block ms-patterns-host')
+  const addPatternButton = kit.button({
+    label: t('workbench.mass-source.add-pattern'),
+    className: 'ms-add-pattern',
+    onClick: () => {
+      draft.loadPatterns.push(blankMassPatternRef())
+      dirty = true
+      renderForm()
+    },
+  })
+  patternsSection.body.append(patternsHost, addPatternButton.element)
+  const patternRows = []
+
+  const addedSection = kit.section({
+    title: t('workbench.mass-source.added-caption'),
+    className: 'ms-added-section',
+  })
+  const addedHost = kit.element('div', 'bio-form-block ms-added-host')
+  const addAddedButton = kit.button({
+    label: t('workbench.mass-source.add-added'),
+    className: 'ms-add-added',
+    onClick: () => {
+      draft.addedMasses.push(blankAddedMass())
+      dirty = true
+      renderForm()
+    },
+  })
+  addedSection.body.append(addedHost, addAddedButton.element)
+  const addedRows = []
 
   frame.formPane.append(
-    fieldRow(doc, t('workbench.mass-source.name'), nameInput),
-    fieldRow(doc, t('workbench.mass-source.self-weight'), selfWeightSelect),
+    nameField.element,
+    selfWeightField.element,
     legacyNote,
-    patternsTitle,
-    patternsHost,
-    addPatternButton,
-    addedTitle,
-    addedHost,
-    addAddedButton,
+    patternsSection.element,
+    addedSection.element,
     fieldsError,
     usageText,
   )
@@ -478,115 +472,136 @@ export function openMassSourceDialog(api, options = {}) {
   }
 
   function renderForm() {
-    nameInput.value = draft.name
-    selfWeightSelect.value = draft.selfWeight === false ? 'false' : 'true'
+    nameInput.setValue(draft.name)
+    selfWeightInput.setChecked(draft.selfWeight !== false)
 
     const context = optionsOf()
     patternsHost.replaceChildren()
+    patternRows.length = 0
     const patternOptions = context.patterns.map((pattern) => ({
       value: String(pattern.name),
       label: `${pattern.name}（${String(pattern.kind ?? '?')}）`,
     }))
     draft.loadPatterns.forEach((ref, index) => {
-      const row = el(doc, 'div', 'ms-pattern-row')
-      applyStyle(row, 'display:flex;align-items:center;gap:6px')
-      const patternSelect = select(
-        doc,
-        'ms-pattern-select',
-        [{ value: '', get label() { return t('workbench.mass-source.pattern-placeholder') } }, ...patternOptions],
-        ref.pattern,
-      )
-      patternSelect.addEventListener('change', () => {
+      const row = kit.element('div', 'bio-form-card-row bio-form-card-row--inline ms-pattern-row')
+      const patternSelect = kit.select({
+        className: 'ms-pattern-select',
+        options: [
+          { value: '', label: t('workbench.mass-source.pattern-placeholder') },
+          ...patternOptions,
+        ],
+        value: ref.pattern,
+      })
+      const patternField = kit.field({
+        label: t('workbench.mass-source.pattern'),
+        row: true,
+        control: patternSelect,
+      })
+      patternSelect.native.addEventListener('change', () => {
         ref.pattern = patternSelect.value
         dirty = true
         refresh()
       })
-      const factorInput = numberInput(doc, 'ms-pattern-factor', ref.factor)
-      applyStyle(factorInput, 'width:90px')
-      factorInput.addEventListener('input', () => {
+      const factorInput = kit.number({ className: 'ms-pattern-factor', value: ref.factor })
+      const factorField = kit.field({
+        label: t('workbench.mass-source.factor'),
+        row: true,
+        control: factorInput,
+      })
+      factorInput.native.addEventListener('input', () => {
         ref.factor = factorInput.value
         dirty = true
         refresh()
       })
-      const remove = button(doc, 'ms-pattern-remove', '×', () => {
-        draft.loadPatterns.splice(index, 1)
-        dirty = true
-        renderForm()
+      const remove = kit.button({
+        label: '×',
+        className: 'ms-pattern-remove',
+        variant: 'danger',
+        onClick: () => {
+          draft.loadPatterns.splice(index, 1)
+          dirty = true
+          renderForm()
+        },
       })
-      applyStyle(remove, 'color:var(--bio-error-text)')
-      row.append(
-        fieldRow(doc, t('workbench.mass-source.pattern'), patternSelect),
-        fieldRow(doc, t('workbench.mass-source.factor'), factorInput),
-        remove,
-      )
+      row.append(patternField.element, factorField.element, remove.element)
+      patternRows[index] = { patternSelect, patternField, factorInput, factorField }
       patternsHost.append(row)
     })
 
     addedHost.replaceChildren()
+    addedRows.length = 0
     const memberOptions = context.members.map((member) => ({
       value: String(member.id),
       label: `#${String(member.id)} ${String(member.kind ?? '')}`,
     }))
     draft.addedMasses.forEach((entry, index) => {
-      const block = el(doc, 'div', 'ms-added-row')
-      applyStyle(
-        block,
-        'display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:4px 6px;' +
-          'border:1px solid var(--bio-table-line);border-radius:4px',
-      )
-      const memberSelect = select(
-        doc,
-        'ms-added-member',
-        [{ value: '', get label() { return t('workbench.mass-source.member-placeholder') } }, ...memberOptions],
-        entry.member,
-      )
-      memberSelect.addEventListener('change', () => {
+      const block = kit.card({ className: 'ms-added-row bio-form-card-row bio-form-card-row--inline' })
+      const memberSelect = kit.select({
+        className: 'ms-added-member',
+        options: [
+          { value: '', label: t('workbench.mass-source.member-placeholder') },
+          ...memberOptions,
+        ],
+        value: entry.member,
+      })
+      memberSelect.native.addEventListener('change', () => {
         entry.member = memberSelect.value
         dirty = true
         refresh()
       })
-      const endSelect = select(
-        doc,
-        'ms-added-end',
-        [
+      const endSelect = kit.select({
+        className: 'ms-added-end',
+        options: [
           { value: 'i', label: 'i' },
           { value: 'j', label: 'j' },
         ],
-        entry.end,
-      )
-      endSelect.addEventListener('change', () => {
+        value: entry.end,
+      })
+      endSelect.native.addEventListener('change', () => {
         entry.end = endSelect.value
         dirty = true
         refresh()
       })
-      const remove = button(doc, 'ms-added-remove', '×', () => {
-        draft.addedMasses.splice(index, 1)
-        dirty = true
-        renderForm()
+      const remove = kit.button({
+        label: '×',
+        className: 'ms-added-remove',
+        variant: 'danger',
+        onClick: () => {
+          draft.addedMasses.splice(index, 1)
+          dirty = true
+          renderForm()
+        },
       })
-      applyStyle(remove, 'color:var(--bio-error-text)')
-      block.append(
-        fieldRow(doc, t('workbench.mass-source.member'), memberSelect),
-        fieldRow(doc, t('workbench.mass-source.end'), endSelect),
+      block.body.append(
+        kit.field({
+          label: t('workbench.mass-source.member'),
+          row: true,
+          control: memberSelect,
+        }).element,
+        kit.field({ label: t('workbench.mass-source.end'), row: true, control: endSelect }).element,
       )
+      const components = []
       MASS_COMPONENT_KEYS.forEach((key, component) => {
-        const input = numberInput(doc, `ms-added-${key}`, entry.components[component])
-        applyStyle(input, 'width:80px')
-        input.addEventListener('input', () => {
+        const input = kit.number({
+          className: `ms-added-${key}`,
+          value: entry.components[component],
+        })
+        input.native.addEventListener('input', () => {
           entry.components[component] = input.value
           dirty = true
           refresh()
         })
-        block.append(
-          fieldRow(
-            doc,
-            t('workbench.mass-source.component', { key, unit: MASS_COMPONENT_UNITS[component] }),
-            input,
-          ),
-        )
+        const field = kit.field({
+          label: t('workbench.mass-source.component', { key, unit: MASS_COMPONENT_UNITS[component] }),
+          row: true,
+          control: input,
+        })
+        components[component] = { input, field }
+        block.body.append(field.element)
       })
-      block.append(remove)
-      addedHost.append(block)
+      block.body.append(remove.element)
+      addedRows[index] = { memberSelect, endSelect, components }
+      addedHost.append(block.element)
     })
 
     refresh()
@@ -598,9 +613,35 @@ export function openMassSourceDialog(api, options = {}) {
 
   function refresh() {
     const errors = currentValidation()
-    fieldsError.textContent = errors.length === 0 ? '' : errors[0].message
-    const fields = new Map([['name', nameInput], ['selfWeight', selfWeightSelect]])
-    paintFieldErrors(fields, errors.filter((error) => error.field === 'name' || error.field === 'selfWeight'))
+    const firstByField = new Map()
+    for (const error of errors) {
+      if (!firstByField.has(error.field)) firstByField.set(error.field, error.message)
+    }
+    nameField.setError(firstByField.get('name') ?? '')
+    selfWeightField.setError(firstByField.get('selfWeight') ?? '')
+    nameInput.setInvalid(firstByField.has('name'))
+    selfWeightInput.setInvalid(firstByField.has('selfWeight'))
+    for (const [index, row] of patternRows.entries()) {
+      if (row === undefined) continue
+      row.patternSelect.setInvalid(firstByField.has(`loadPatterns.${index}.pattern`))
+      row.patternField.setError(firstByField.get(`loadPatterns.${index}.pattern`) ?? '')
+      row.factorInput.setInvalid(firstByField.has(`loadPatterns.${index}.factor`))
+      row.factorField.setError(firstByField.get(`loadPatterns.${index}.factor`) ?? '')
+    }
+    for (const [index, row] of addedRows.entries()) {
+      if (row === undefined) continue
+      row.memberSelect.setInvalid(firstByField.has(`addedMasses.${index}.member`))
+      row.endSelect.setInvalid(firstByField.has(`addedMasses.${index}.end`))
+      row.components.forEach((entry, component) => {
+        if (entry === undefined) return
+        const field = `addedMasses.${index}.components.${component}`
+        entry.input.setInvalid(firstByField.has(field))
+        entry.field.setError(firstByField.get(field) ?? '')
+      })
+    }
+    const first = errors[0]
+    fieldsError.textContent = first?.message ?? ''
+    fieldsError.hidden = first === undefined
     setSubmitEnabled(frame, errors.length === 0 && !saving)
     if (currentId !== null) {
       const count = snapshot?.usage?.massSources?.[String(currentId)] ?? 0
@@ -617,31 +658,25 @@ export function openMassSourceDialog(api, options = {}) {
     const massSources = snapshot === null ? [] : (snapshot.massSources ?? [])
     frame.listNode.replaceChildren()
     if (massSources.length === 0) {
-      const empty = noteLine(doc, 'ms-list-empty', t('workbench.mass-source.empty-list'))
-      applyStyle(empty, 'padding:6px 8px')
-      frame.listNode.append(empty)
+      frame.listNode.append(
+        kit.note('bio-dialog-list-empty ms-list-empty', t('workbench.mass-source.empty-list')),
+      )
       return
     }
     for (const massSource of massSources) {
-      const row = el(doc, 'button', 'ms-list-item')
-      row.type = 'button'
-      row.textContent = massSourceRowLabel(massSource)
-      row.value = String(massSource?.id ?? '')
-      const active = massSource?.id === currentId
-      applyStyle(
-        row,
-        'display:block;width:100%;text-align:left;padding:5px 8px;border:0;' +
-          'border-bottom:1px solid var(--bio-table-line);' +
-          `background:${active ? 'var(--bio-accent-dim)' : 'transparent'};` +
-          `color:${active ? 'var(--bio-accent-text)' : 'var(--bio-text)'};` +
-          'font:12px system-ui,sans-serif;cursor:pointer',
-      )
-      row.addEventListener('click', () => {
-        if (massSource?.id === currentId) return
-        if (!confirmDiscard()) return
-        selectMassSource(massSource?.id)
+      const row = kit.button({
+        label: massSourceRowLabel(massSource),
+        className: 'ms-list-item bio-dialog-list-item',
+        variant: 'ghost',
+        onClick: () => {
+          if (massSource?.id === currentId) return
+          if (!confirmDiscard()) return
+          selectMassSource(massSource?.id)
+        },
       })
-      frame.listNode.append(row)
+      row.element.value = String(massSource?.id ?? '')
+      if (massSource?.id === currentId) row.element.className += ' is-active'
+      frame.listNode.append(row.element)
     }
   }
 
@@ -661,9 +696,9 @@ export function openMassSourceDialog(api, options = {}) {
     if (closed) return
     if (!result?.ok) {
       frame.listNode.replaceChildren(
-        noteLine(doc, 'ms-list-error', t('workbench.mass-source.load-failed', {
+        kit.note('ms-list-error', t('workbench.mass-source.load-failed', {
           message: result?.error?.message ?? '?',
-        })),
+        }), 'error'),
       )
       return
     }
@@ -764,13 +799,8 @@ export function openMassSourceDialog(api, options = {}) {
     frame.footerError.textContent = ''
   }
 
-  nameInput.addEventListener('input', () => {
+  nameInput.native.addEventListener('input', () => {
     draft.name = nameInput.value
-    dirty = true
-    refresh()
-  })
-  selfWeightSelect.addEventListener('change', () => {
-    draft.selfWeight = selfWeightSelect.value !== 'false'
     dirty = true
     refresh()
   })

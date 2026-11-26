@@ -29,6 +29,7 @@ import {
 } from '../case-dialog.js'
 import { setLocale } from '../i18n.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
+import { createTestDialogUi } from './dialog-ui-stub.js'
 import { v4Document } from './fixtures.js'
 
 /* ─────────────────────────── 替身 ─────────────────────────── */
@@ -71,6 +72,7 @@ function makeApi(doc, source) {
     statuses,
     api: {
       openDialog: host.openDialog,
+      ui: createTestDialogUi(doc),
       notify(message, kind) {
         notifications.push({ message, kind })
       },
@@ -383,7 +385,7 @@ test('对话框：模态阶数非法时红框 + 禁用确定；改回正整数�
   numModes.dispatch('input')
   assert.equal(byClass(record.footer, 'case-ok').disabled, true)
   assert.match(byClass(record.root, 'case-error').textContent, /正整数/)
-  assert.equal(numModes.style.borderColor, '#e05c5c')
+  assert.equal(numModes.getAttribute('aria-invalid'), 'true')
 
   numModes.value = '6'
   numModes.dispatch('input')
@@ -692,8 +694,8 @@ test('对话框：非法时程荷载行就地标红 + 行内说明，确定被�
   assert.equal(byClass(record.footer, 'case-ok').disabled, true)
   const error = byClass(record.root, 'case-th-error-0')
   assert.match(error.textContent, /没有选择荷载样式/)
-  assert.equal(error.style.display, 'block')
-  assert.equal(byClass(record.root, 'case-th-row-0').style.borderColor, '#e05c5c')
+  assert.equal(error.hidden, false)
+  assert.equal(byClass(record.root, 'case-th-row-0').dataset.invalid, 'true')
 
   byClass(record.root, 'case-th-pattern-0').value = '节点样式'
   byClass(record.root, 'case-th-pattern-0').dispatch('change')
