@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bio-ui 组件原语 · UI-kit 预览（P1a）</title>
+    <!--
+      UI-kit 预览页（P1a）。
+
+      **不是产品界面**：它不连 profile、不请求 /api，只导入
+      `/vendor/bio-ui/index.js` 里的原语，把每个组件的变体与状态摆出来，
+      用真机点击/输入/切换验证行为。产品页面迁移是 P1b。
+
+      为什么页面自己注入 token：`tokensCss()` 是 token 的**单一来源**，
+      页面若把 40 个色值抄进 <style> 就会成为第二份真值（check:styles 也会
+      把它当裸色报警）。所以这里只写 `var(--bio-*)`，由 ui-kit.js 在
+      `.bio-root` 上注入 token 声明——页面与产品用的是同一套变量。
+
+      颜色只出现在 CSS 变量引用里；本文件没有裸 hex/rgb，符合 P0 的
+      样式治理口径。
+    -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2310151c'/%3E%3Ctext x='16' y='23' font-family='sans-serif' font-size='17' font-weight='600' fill='%234cc2ff' text-anchor='middle'%3Ebui%3C/text%3E%3C/svg%3E"
+    />
+    <!--
+      bio-ui 的构建产物会 import `@zhuoju36/bio-core` / `@zhuoju36/bio-i18n`，
+      与产品页同一张 importmap（见 public/index.html）。
+    -->
+    <script type="importmap">
+      {
+        "imports": {
+          "@zhuoju36/bio-core": "/vendor/bio-core/index.js",
+          "@zhuoju36/bio-i18n": "/vendor/bio-i18n/index.js"
+        }
+      }
+    </script>
+    <style>
+      /* 只写布局与 token 引用；--bio-* 由 ui-kit.js 注入。 */
+      .bio-root {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bio-bg);
+        color: var(--bio-text);
+        font: 12.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+          "Microsoft YaHei", sans-serif;
+        color-scheme: dark;
+        scrollbar-width: thin;
+        scrollbar-color: var(--bio-line) transparent;
+      }
+
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      ::-webkit-scrollbar-thumb {
+        background: var(--bio-line);
+        border-radius: 3px;
+      }
+
+      .bio-ui-kit-shell {
+        max-width: 1360px;
+        margin: 0 auto;
+        padding: 26px 36px 56px;
+      }
+
+      .bio-ui-kit-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 24px;
+        padding: 4px 0 18px;
+        border-bottom: 1px solid var(--bio-line);
+      }
+
+      .bio-ui-kit-brand {
+        display: flex;
+        align-items: flex-start;
+        gap: 14px;
+        min-width: 0;
+      }
+
+      .bio-ui-kit-mark {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border: 1px solid var(--bio-accent-border);
+        border-radius: var(--bio-radius-lg);
+        background: var(--bio-accent-dim);
+        color: var(--bio-accent-text-strong);
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+      }
+
+      .bio-ui-kit-title {
+        margin: 0;
+        font-size: 21px;
+        font-weight: 600;
+        line-height: 1.25;
+      }
+
+      .bio-ui-kit-subtitle {
+        margin: 5px 0 0;
+        color: var(--bio-muted);
+        font-size: 12px;
+        line-height: 1.55;
+      }
+
+      .bio-ui-kit-header-meta {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 8px;
+        flex: none;
+      }
+
+      .bio-ui-kit-meta-line {
+        color: var(--bio-muted);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .bio-ui-kit-nav {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding: 14px 0 4px;
+      }
+
+      .bio-ui-kit-nav-link {
+        padding: 3px 10px;
+        border: 1px solid var(--bio-line);
+        border-radius: 999px;
+        color: var(--bio-muted);
+        font-size: 11.5px;
+        text-decoration: none;
+      }
+
+      .bio-ui-kit-nav-link:hover {
+        border-color: var(--bio-line-hover);
+        color: var(--bio-text);
+      }
+
+      .bio-ui-kit-block {
+        padding: 20px 0 6px;
+        scroll-margin-top: 10px;
+      }
+
+      .bio-ui-kit-block-head {
+        display: flex;
+        align-items: baseline;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .bio-ui-kit-block-title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+        line-height: 1.3;
+      }
+
+      .bio-ui-kit-block-desc {
+        margin: 0;
+        color: var(--bio-muted);
+        font-size: 11.5px;
+        line-height: 1.5;
+      }
+
+      .bio-ui-kit-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        align-items: start;
+      }
+
+      .bio-ui-kit-grid--wide {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .bio-ui-kit-panel {
+        min-width: 0;
+        padding: 14px 16px 16px;
+        border: 1px solid var(--bio-line);
+        border-radius: var(--bio-radius-lg);
+        background: var(--bio-panel);
+      }
+
+      .bio-ui-kit-panel-title {
+        margin: 0 0 10px;
+        color: var(--bio-muted);
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+      }
+
+      .bio-ui-kit-panel-note {
+        margin: 10px 0 0;
+        color: var(--bio-muted);
+        font-size: 11px;
+        line-height: 1.5;
+      }
+
+      .bio-ui-kit-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .bio-ui-kit-row + .bio-ui-kit-row {
+        margin-top: 10px;
+      }
+
+      .bio-ui-kit-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .bio-ui-kit-state-label {
+        flex: none;
+        width: 72px;
+        color: var(--bio-muted);
+        font-size: 10.5px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .bio-ui-kit-log {
+        max-height: 116px;
+        overflow: auto;
+        padding: 8px 10px;
+        border: 1px solid var(--bio-line);
+        border-radius: var(--bio-radius-md);
+        background: var(--bio-field);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11px;
+        line-height: 1.6;
+        color: var(--bio-muted);
+      }
+
+      .bio-ui-kit-log-line {
+        white-space: pre-wrap;
+      }
+
+      .bio-ui-kit-log-line + .bio-ui-kit-log-line {
+        border-top: 1px solid var(--bio-table-line);
+      }
+
+      .bio-ui-kit-log-empty {
+        color: var(--bio-disabled);
+      }
+
+      .bio-ui-kit-footer {
+        margin-top: 24px;
+        padding-top: 14px;
+        border-top: 1px solid var(--bio-line);
+        color: var(--bio-muted);
+        font-size: 11px;
+      }
+
+      @media (max-width: 980px) {
+        .bio-ui-kit-grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+    </style>
+  </head>
+  <body class="bio-root">
+    <div class="bio-ui-kit-shell">
+      <header class="bio-ui-kit-header">
+        <div class="bio-ui-kit-brand">
+          <span class="bio-ui-kit-mark" aria-hidden="true">ui</span>
+          <div>
+            <h1 class="bio-ui-kit-title">bio-ui 组件原语</h1>
+            <p class="bio-ui-kit-subtitle">
+              设计系统 P1a · 13 个纯 DOM 函数 · 颜色/间距/控件高全部来自
+              --bio-* token · 页面不连 profile/服务端
+            </p>
+          </div>
+        </div>
+        <div class="bio-ui-kit-header-meta">
+          <div id="kit-header-status" class="bio-ui-kit-row"></div>
+          <span class="bio-ui-kit-meta-line">1440 × 900 · dark tokens</span>
+        </div>
+      </header>
+
+      <nav class="bio-ui-kit-nav" aria-label="组件分区">
+        <a class="bio-ui-kit-nav-link" href="#buttons">按钮</a>
+        <a class="bio-ui-kit-nav-link" href="#fields">字段与输入</a>
+        <a class="bio-ui-kit-nav-link" href="#cards">卡片 / 状态 / 命令区</a>
+        <a class="bio-ui-kit-nav-link" href="#composed">深色组合示例</a>
+        <a class="bio-ui-kit-nav-link" href="#events">事件日志</a>
+      </nav>
+
+      <main id="kit-root"></main>
+
+      <footer class="bio-ui-kit-footer">
+        组件 API：{ element, update(partial), destroy() } · 样式经
+        injectStylesOnce('bio-ui.primitives') 注入 · 迁移页面见 P1b（不在本页范围）
+      </footer>
+    </div>
+
+    <script type="module" src="/ui-kit.js"></script>
+  </body>
+</html>
