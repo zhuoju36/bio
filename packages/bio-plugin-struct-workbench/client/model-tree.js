@@ -359,6 +359,9 @@ function textOf(value) {
 
 /** 构件行右侧的截面短标签；`undefined` 表示不显示徽标。 */
 function memberBadge(document, member) {
+  // 体块没有截面：行右侧再挂一个「不适用（体块无截面）」徽标只会把窄列挤满，
+  // 而且每行都重复。截面不适用是属性面板要说的事，不是树行徽标。
+  if (member?.kind === 'solid') return undefined
   const label = sectionLabel(document, member)
   return label === t('workbench.unspecified') ? undefined : label
 }

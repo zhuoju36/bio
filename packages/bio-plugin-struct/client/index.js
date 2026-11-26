@@ -23,10 +23,13 @@
  *
  * ## 「视图」页真命令
  *
- * 10 条 `struct.view.*` 命令在这里注册（`view-commands.js` 只生成描述符，
+ * 13 条 `struct.view.*` 命令在这里注册（`view-commands.js` 只生成描述符，
  * 纯逻辑可测）。它们调用的视口能力来自 `viewportCommands` 模块级注册表——
  * 视口与 store 都在本包内，**不跨包调用**；`viewport.js` 不 import 本文件，
  * 所以 index → view-commands / viewport 是单向依赖，没有循环 import。
+ * 其中「隐藏选中 / 显示选中 / 显示全部」只读写 store 的瞬态隐藏集合
+ * （`hiddenMemberIds`），不经过视口；视口的 `H` / `Shift+H` / `Shift+A`
+ * 与它们共用 `visibility.js` 的判据，两边不会出现两套"哪些算隐藏"的口径。
  *
  * ## 「建模」页的点画命令
  *

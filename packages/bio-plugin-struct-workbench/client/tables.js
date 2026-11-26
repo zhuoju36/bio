@@ -229,6 +229,13 @@ export function hasSolidStressResults(view) {
   return false
 }
 
+/** 当前文档里是否有体块构件（用于在结果总览解释"实体应力只在单工况里"）。 */
+export function documentHasSolidMembers(view) {
+  const members = view?.document?.members
+  if (!Array.isArray(members)) return false
+  return members.some((member) => member?.kind === 'solid')
+}
+
 /**
  * 结果标签下的分量选择项：基础分量 + （有实体应力时）实体应力。
  *
@@ -918,15 +925,10 @@ export function buildResultTable(view, range) {
     }
   }
   notes.push(t('workbench.tables.location-note'))
-  // 体块模型的组合结果没有应力：在总览里说明"实体应力只在单工况里"，否则
-  // 用户会去「实体应力」里找组合那一行、找不到就以为结果丢了。
-  const combinations = run?.result?.combinations
-  if (
-    hasSolidStressResults(view) === false &&
-    combinations !== null &&
-    typeof combinations === 'object' &&
-    Object.keys(combinations).length > 0
-  ) {
+  // 体块模型没有实体应力（例如这次只算了组合 / 非静力工况）：在总览里说明
+  // "实体应力只在单工况里"，否则用户会去「实体应力」里找组合那一行、找不到就
+  // 以为结果丢了。
+  if (hasSolidStressResults(view) === false && documentHasSolidMembers(view)) {
     notes.push(t('workbench.tables.solid-stress-combination-note'))
   }
 
@@ -1253,16 +1255,12 @@ export function buildSolidStressTable(view, range) {
     }
   }
 
-  const combinationNames = Object.keys(
-    run?.result?.combinations !== null && typeof run?.result?.combinations === 'object'
-      ? run.result.combinations
-      : {},
-  )
+  // 组合结果**不叠加应力**：应力表只列带 solidStresses 的单工况结果。快照里
+  // 组合与工况被合并成同一张 cases 表（没有 stress 的条目自然不进本表），所以
+  // 这里不需要区分名称，直接把口径写清楚，避免用户找不到组合行以为结果丢了。
   const notes = []
   if (entries.length > 0) notes.push(t('workbench.tables.solid-stress-note'))
-  if (combinationNames.length > 0) {
-    notes.push(t('workbench.tables.solid-stress-combination-note'))
-  }
+  if (entries.length > 0) notes.push(t('workbench.tables.solid-stress-combination-note'))
   if (typeof run.caseName === 'string') {
     notes.push(t('workbench.results.only-case', { case: run.caseName }))
   }
@@ -1274,10 +1272,7 @@ export function buildSolidStressTable(view, range) {
       rowCount === 0
         ? {
             title: t('workbench.tables.solid-stress-empty-title'),
-            hint:
-              combinationNames.length > 0
-                ? t('workbench.tables.solid-stress-combination-note')
-                : t('workbench.tables.solid-stress-empty-hint'),
+            hint: t('workbench.tables.solid-stress-empty-hint'),
           }
         : undefined,
   })

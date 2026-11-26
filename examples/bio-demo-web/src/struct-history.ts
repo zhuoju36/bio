@@ -350,6 +350,9 @@ export function describeOperation(
       const kind = textOf(record?.['kind'])
       return `导入${kind === 'section' ? '截面' : '材料'}定义`
     }
+    case '/api/struct/import-dxf':
+      // 预览不写文档、也不会记账；这里主要是让"应用"这一步在撤销栈里可读。
+      return action === 'apply' ? '导入 DXF' : '预览 DXF 导入'
     default:
       return '编辑模型'
   }

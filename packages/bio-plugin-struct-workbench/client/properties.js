@@ -27,7 +27,7 @@ import {
   solidVertexCount,
   surfaceSectionThickness,
 } from './labels.js'
-import { solidIssueCodeText, solidIssuesOf } from './solid-diagnostics.js'
+import { solidIssueCodeText, solidIssuesFrom } from './solid-diagnostics.js'
 import {
   formatLinkPoint,
   linkStiffnessRows,
@@ -2792,7 +2792,11 @@ export function buildProperties(view) {
           t('workbench.properties.solid.vertices-hint'),
         ]
       : undefined
-    const solidIssues = isSolid ? solidIssuesOf(view?.documentIssues, member.id) : undefined
+    // 文档校验（subject）与派生 warning（member）两个口径都要收：模型级的
+    // solid-rotational-dof-auto-constrained 只在 warnings 里，且没有构件归属。
+    const solidIssues = isSolid
+      ? solidIssuesFrom(view?.documentIssues, view?.warnings, member.id)
+      : undefined
 
     const memberName =
       typeof member.name === 'string' && member.name.length > 0 ? ` · ${member.name}` : ''
@@ -2800,7 +2804,12 @@ export function buildProperties(view) {
       empty: false,
       message: '',
       // 紧凑形态隐藏了"实体"行，标题必须自己带上编号：否则用户看不出选的是哪根。
-      title: t('workbench.member-title', { id: String(member.id) }) + memberName,
+      // 体块标题写「体块 #id」：紧凑形态隐藏了"实体"行，标题必须自己说清种类，
+      // 否则用户只看到「构件 #1」、还得再找"种类"行。
+      title:
+        (isSolid
+          ? t('workbench.solid-title', { id: String(member.id) })
+          : t('workbench.member-title', { id: String(member.id) })) + memberName,
       rows,
       highRows,
       moreRows,
@@ -4736,26 +4745,6 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
-  // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
-  for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
-    children.push(h('p', { class: 'bio-properties-hint' }, note))
-  }
-  // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
-  for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
-    const error = issue?.severity === 'error'
-    children.push(
-      h(
-        'p',
-        {
-          class: error
-            ? 'bio-properties-warning-text is-error'
-            : 'bio-properties-warning-text',
-          dataset: { code: String(issue?.code ?? '') },
-        },
-        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
-      ),
-    )
-  }
 
   // 六自由度：放在行列表之前（分区体只有 240px，放最后会被滚出视野）。
   if (properties.dofsEdit !== undefined) {
@@ -4787,6 +4776,26 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     }
   }
 
+  // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
+  for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
+    children.push(h('p', { class: 'bio-properties-hint' }, note))
+  }
+  // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
+  for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
+    const error = issue?.severity === 'error'
+    children.push(
+      h(
+        'p',
+        {
+          class: error
+            ? 'bio-properties-warning-text is-error'
+            : 'bio-properties-warning-text',
+          dataset: { code: String(issue?.code ?? '') },
+        },
+        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+      ),
+    )
+  }
   if (properties.surfaceBehaviorEdit !== undefined) {
     const edit = properties.surfaceBehaviorEdit
     children.push(
@@ -4972,6 +4981,12 @@ export function renderProperties(view) {
         `${warning.code}\n${warning.message}`,
       ),
     ),
+    // 支座的六自由度复选框放在行列表**之前**：属性面板分区体只有 240px 高，
+    // 放最后会被 scroll 截掉——用户看不到"可以直接勾"，等于入口不存在。
+    properties.dofsEdit === undefined
+      ? null
+      : renderSupportDofsEditor(properties.dofsEdit, view),
+    visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
     ...(Array.isArray(properties.solidNotes) ? properties.solidNotes : []).map((note) =>
       h('p', { class: 'bio-properties-hint' }, note),
     ),
@@ -4988,12 +5003,6 @@ export function renderProperties(view) {
         `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
       ),
     ),
-    // 支座的六自由度复选框放在行列表**之前**：属性面板分区体只有 240px 高，
-    // 放最后会被 scroll 截掉——用户看不到"可以直接勾"，等于入口不存在。
-    properties.dofsEdit === undefined
-      ? null
-      : renderSupportDofsEditor(properties.dofsEdit, view),
-    visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
     renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
     renderSurfaceThicknessEditor(properties.surfaceThicknessEdit, view),
     renderSegmentsEditor(properties.segmentsEdit, view),

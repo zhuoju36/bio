@@ -1,5 +1,5 @@
 /**
- * 「视图」页 10 条真命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
+ * 「视图」页 13 条真命令的单元测试（node --test，替身 store / 视口 / 宿主 api）。
  *
  * 这里钉住四个决策点：
  *
@@ -9,7 +9,7 @@
  *     标题保持纯名称，勾选态由 bio-ui 的恒定 1em 勾选槽表达——不写进标题、
  *     不改变按钮宽度（`✓` 前缀会让自适应小按钮变宽、整组按钮位移）；
  *  4. **占位冲突**：同 id 已存在时只告警一次、不打断其它命令注册，并明确写出
- *     "合并后要删 examples 里的 10 条占位"。
+ *     "合并后要删 examples 里的同 id 占位"。
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -54,6 +54,9 @@ function createStore(initial = {}) {
     showLabels: false,
     showSupports: false,
     showGrid: true,
+    // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
+    selectedMembers: [],
+    hiddenMemberIds: new Set(),
     ...initial,
   }
   const calls = []
@@ -73,6 +76,22 @@ function createStore(initial = {}) {
     },
     get showGrid() {
       return values.showGrid
+    },
+    get selectedMembers() {
+      return values.selectedMembers
+    },
+    get hiddenMemberIds() {
+      return values.hiddenMemberIds
+    },
+    /** 选中构件（命令的 enable/run 都现读它）。 */
+    selectMembers(ids) {
+      values.selectedMembers = [...ids]
+    },
+    /** 写隐藏集合：与真实 store 一样收敛成 `Set<number>`。 */
+    setHiddenMembers(ids) {
+      const next = new Set(ids)
+      calls.push(`setHiddenMembers:${[...next].sort((a, b) => a - b).join(',')}`)
+      values.hiddenMemberIds = next
     },
     toggleDisplayMode() {
       calls.push('toggleDisplayMode')
@@ -202,6 +221,10 @@ const EXPECTED = [
   ['struct.view.labels', 'display', 12],
   ['struct.view.supports', 'display', 13],
   ['struct.view.grid', 'display', 14],
+  // 显示/隐藏选中构件：动作命令，按选中/隐藏状态 enable/disable（没有勾选态）。
+  ['struct.view.hide-selected', 'display', 15],
+  ['struct.view.show-selected', 'display', 16],
+  ['struct.view.show-all', 'display', 17],
   ['struct.view.perspective', 'view', 20],
   ['struct.view.elevation', 'view', 21],
   ['struct.view.plan', 'view', 22],
@@ -209,9 +232,16 @@ const EXPECTED = [
   ['struct.view.work-plane', 'view', 24],
 ]
 
-test('10 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
+/** 动作命令（用 `enabled` 表达"现在能不能点"，不是勾选态）。 */
+const ACTION_COMMAND_IDS = new Set([
+  'struct.view.hide-selected',
+  'struct.view.show-selected',
+  'struct.view.show-all',
+])
+
+test('13 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
   const { commands } = build()
-  assert.equal(commands.length, 10)
+  assert.equal(commands.length, 13)
   assert.deepEqual(
     commands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -228,8 +258,15 @@ test('10 条视图命令：id / tab / group / order 与视图页布局一致，�
     assert.equal(command.size, 'small')
     assert.equal(typeof command.run, 'function', `${command.id} 必须是真命令`)
     assert.equal('planned' in command, false, `${command.id} 不能还是占位`)
-    // 勾选态不能用 enabled 表达：那在 bio-ui 里等于"禁用"。
-    assert.equal('enabled' in command, false, `${command.id} 不应使用 enabled 表达勾选态`)
+    if (!ACTION_COMMAND_IDS.has(command.id)) {
+      // 勾选态不能用 enabled 表达：那在 bio-ui 里等于"禁用"。
+      assert.equal('enabled' in command, false, `${command.id} 不应使用 enabled 表达勾选态`)
+    } else {
+      // 动作命令反过来：没有 checked（不是"一直在某状态"），只用 enabled。
+      assert.equal('checked' in command, false, `${command.id} 是动作，不该有勾选态`)
+      assert.equal(typeof command.enabled, 'function', `${command.id} 必须声明 enabled`)
+      assert.equal(typeof command.disabledReason, 'function')
+    }
     assert.match(command.icon, /^<svg /)
   }
   // 顺序在组内单调递增，bio-ui 按 order 排按钮。
@@ -246,6 +283,9 @@ test('快捷键只进 tooltip：command.shortcut 有值，但 run 不绑定键�
   )
   assert.deepEqual(shortcuts, {
     'struct.view.display-mode': 'M',
+    'struct.view.hide-selected': 'H',
+    'struct.view.show-selected': 'Shift+H',
+    'struct.view.show-all': 'Shift+A',
     'struct.view.perspective': '1',
     'struct.view.elevation': '2',
     'struct.view.plan': '3',
@@ -328,6 +368,98 @@ test('图层开关：run 现读 store，不用注册时快照（连点两次不�
   assert.equal(store.showLoads, false, 'run 必须基于当前值取反，而不是注册时的 false → true')
 })
 
+/* ──────────────── 显示/隐藏选中构件（动作命令） ──────────────── */
+
+test('hide-selected：把选中的构件加入隐藏集合，提示"已隐藏 N 个构件"', () => {
+  const { store, reports, commands } = build({ selectedMembers: [2, 5, 5] })
+  const command = byId(commands, 'struct.view.hide-selected')
+  assert.equal(titleOf(command), zh('struct.view.hideSelected'))
+  assert.equal(command.enabled(), true)
+  assert.equal(command.checked, undefined, '动作命令没有勾选态')
+  assert.equal(command.run(), zh('struct.view.hideSelected.done', { count: 2 }))
+  assert.deepEqual(store.calls, ['setHiddenMembers:2,5'], '重复 id 只写一次')
+  assert.deepEqual(reports, ['已隐藏 2 个构件'])
+  assert.deepEqual([...store.hiddenMemberIds].sort((a, b) => a - b), [2, 5])
+})
+
+test('hide-selected：没选中时禁用并给出"先选中构件"；选中项已全隐藏时也禁用', () => {
+  const empty = build()
+  const noSelection = byId(empty.commands, 'struct.view.hide-selected')
+  assert.equal(noSelection.enabled(), false)
+  assert.equal(noSelection.disabledReason(), zh('struct.view.hideShow.no-selection'))
+  // 命令被脚本/快捷键直接调用时也要有可读文案，而不是假装成功。
+  assert.equal(noSelection.run(), zh('struct.view.hideShow.no-selection'))
+  assert.deepEqual(empty.store.calls, [], '没选中时不能写隐藏集合')
+
+  const already = build({ selectedMembers: [3], hiddenMemberIds: new Set([3]) })
+  const command = byId(already.commands, 'struct.view.hide-selected')
+  assert.equal(command.enabled(), false)
+  assert.equal(command.disabledReason(), zh('struct.view.hideSelected.why'))
+  assert.equal(command.run(), '选中的构件已全部隐藏')
+  assert.deepEqual(already.store.calls, [])
+})
+
+test('show-selected：只把"选中且已隐藏"的构件移出隐藏集合', () => {
+  const { store, reports, commands } = build({
+    selectedMembers: [1, 2, 3],
+    hiddenMemberIds: new Set([1, 3, 9]),
+  })
+  const command = byId(commands, 'struct.view.show-selected')
+  assert.equal(titleOf(command), zh('struct.view.showSelected'))
+  assert.equal(command.enabled(), true)
+  assert.equal(command.run(), zh('struct.view.showSelected.done', { count: 2 }))
+  assert.deepEqual(store.calls, ['setHiddenMembers:9'], '2 号本来可见、9 号未被选中：都保持原状')
+  assert.deepEqual(reports, ['已显示 2 个构件'])
+})
+
+test('show-selected：选中里没有隐藏构件时禁用并说明原因', () => {
+  const { store, commands } = build({ selectedMembers: [4], hiddenMemberIds: new Set([7]) })
+  const command = byId(commands, 'struct.view.show-selected')
+  assert.equal(command.enabled(), false)
+  assert.equal(command.disabledReason(), zh('struct.view.showSelected.why'))
+  assert.equal(command.run(), '选中的构件没有被隐藏')
+  assert.deepEqual(store.calls, [])
+
+  const empty = build()
+  assert.equal(
+    byId(empty.commands, 'struct.view.show-selected').disabledReason(),
+    zh('struct.view.hideShow.no-selection'),
+  )
+})
+
+test('show-all：清空隐藏集合；没有隐藏项时禁用并说明原因', () => {
+  const { store, reports, commands } = build({ hiddenMemberIds: new Set([2, 4]) })
+  const command = byId(commands, 'struct.view.show-all')
+  assert.equal(titleOf(command), zh('struct.view.showAll'))
+  assert.equal(command.enabled(), true)
+  assert.equal(command.run(), zh('struct.view.showAll.done', { count: 2 }))
+  assert.deepEqual(store.calls, ['setHiddenMembers:'])
+  assert.equal(store.hiddenMemberIds.size, 0)
+  assert.deepEqual(reports, ['已显示全部构件（2 个）'])
+
+  const none = build()
+  const noHidden = byId(none.commands, 'struct.view.show-all')
+  assert.equal(noHidden.enabled(), false)
+  assert.equal(noHidden.disabledReason(), zh('struct.view.showAll.why'))
+  assert.equal(noHidden.run(), '没有已隐藏的构件')
+  assert.deepEqual(none.store.calls, [])
+})
+
+test('显示/隐藏命令：enabled 现读 store（重新生成后状态跟着变）', () => {
+  const store = createStore()
+  const make = () =>
+    createViewCommands({ store, viewport: createViewport(), report: () => {} })
+  const hide = byId(make(), 'struct.view.hide-selected')
+  assert.equal(hide.enabled(), false)
+  store.selectMembers([1])
+  assert.equal(hide.enabled(), true, '已注册命令的 enabled 也现读 store')
+  assert.equal(
+    byId(make(), 'struct.view.hide-selected').enabled(),
+    true,
+    '重新生成后同样可用',
+  )
+})
+
 test('perspective / elevation / plan：等价按 1/2/3（调用视口 preset）', () => {
   const { viewport, reports, commands } = build()
   const cases = [
@@ -396,7 +528,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 10 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 13 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -406,11 +538,11 @@ test('注册器：首次 sync 注册 10 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 10)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 10)
+  assert.equal(api.registered.size, 13)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 13)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 10, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 13, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -426,16 +558,16 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
   store.setShowLoads(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(10), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(13), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.loads').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
-  assert.equal(api.registered.size, 10)
+  assert.equal(api.registered.size, 13)
 
   // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
   store.toggleDisplayMode()
   registrar.sync()
-  assert.deepEqual(api.calls.slice(10), [
+  assert.deepEqual(api.calls.slice(13), [
     'unregister:struct.view.display-mode',
     'register:struct.view.display-mode',
   ])
@@ -444,6 +576,30 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
     titleOf(api.registered.get('struct.view.display-mode')),
     zh('struct.display.title', { mode: zh('struct.display.solid') }),
   )
+  registrar.dispose()
+})
+
+test('注册器：可用性（enabled）变化只 refresh（不重注册），灰按钮会自己变亮', () => {
+  const api = createApi()
+  const store = createStore()
+  const registrar = createViewCommandRegistrar({ api, store, viewport: createViewport() })
+  registrar.sync()
+  const hide = api.registered.get('struct.view.hide-selected')
+  assert.equal(hide.enabled(), false, '没选中时「隐藏选中」是禁用态')
+
+  // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
+  store.selectMembers([1])
+  registrar.sync()
+  assert.deepEqual(api.calls.slice(13), [], '可用性变化不能重建按钮')
+  assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
+  assert.equal(hide.enabled(), true)
+  assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
+
+  // 隐藏后再 sync：可用性从 true → false，同样只 refresh。
+  hide.run()
+  registrar.sync()
+  assert.equal(api.refreshes.length, 2)
+  assert.equal(api.registered.get('struct.view.hide-selected').enabled(), false)
   registrar.dispose()
 })
 
@@ -464,7 +620,7 @@ test('注册器：工作平面变化只重注册 work-plane，新标题真的进
   // 模拟 index.js 收到 onWorkplaneChange 后重跑 sync（实例状态此时已变）。
   viewport.workplane = '世界 XZ（立面）'
   registrar.sync()
-  assert.deepEqual(api.calls.slice(10), [
+  assert.deepEqual(api.calls.slice(13), [
     'unregister:struct.view.work-plane',
     'register:struct.view.work-plane',
   ])
@@ -487,20 +643,20 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '10 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /10 条/)
+  assert.equal(warnings.length, 1, '13 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /13 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 10, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 13, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.loads').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 10, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 13, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 9 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余 12 条照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.display-mode', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
@@ -512,7 +668,7 @@ test('注册器：只冲突一部分时，其余 9 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 10)
+  assert.equal(api.registered.size, 13)
   assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
   registrar.dispose()

@@ -1,9 +1,9 @@
 /**
- * 「视图」选项卡的 **10 条真命令** 与「结果」选项卡的 **12 条真命令（9 视图 + 2 下拉 + 结果表）+ 1 个占位**。
+ * 「视图」选项卡的 **13 条真命令** 与「结果」选项卡的 **12 条真命令（9 视图 + 2 下拉 + 结果表）+ 1 个占位**。
  *
  * | 页 | 命令 | 行为 |
  * |---|---|---|
- * | 视图 | `struct.view.*` ×10 | 显示模式 / 4 个图层开关 / 3 个相机预设 / 缩放 / 工作平面 |
+ * | 视图 | `struct.view.*` ×13 | 显示模式 / 4 个图层开关 / 显示·隐藏选中构件 3 条 / 3 个相机预设 / 缩放 / 工作平面 |
  * | 结果 | `struct.result.none|deformation|moment-my|moment-mz|shear-y|shear-z|axial|torsion|stress` | `store.setResultView(...)`，标题 `弯矩 M_z` + `checked()` 勾选；`none` = 只看原始模型 |
  * | 结果 | `struct.result.scale-mode`（下拉，order 13） | 变形放大：自适应 / 用户指定；用户指定走非模态小对话框写 `store.scale` |
  * | 结果 | `struct.result.contour`（下拉，order 14） | 着色模式（位移矢量长度 / 全局 Ux·Uy·Uz），变形与振型共用 |
@@ -29,20 +29,23 @@
  *
  *  - `display-mode`：标题直接写当前状态 `显示模式：点线` / `显示模式：实体`；
  *  - 4 个图层开关：标题是纯名称 `显示荷载`，勾选态由 `checked: () => store.show*`；
+ *  - 显示/隐藏选中构件：**动作**命令，没有勾选态；`enabled` 表达"现在能不能
+ *    点"（没选中/已全部隐藏时禁用），`disabledReason` 写原因；
  *  - 结果视图：标题是纯名称 `弯矩 M_z`，勾选态由 `checked: () => store.resultView === view`；
  *  - `work-plane`：标题直接写当前平面 `工作平面：世界 XY（Z = 3.000）`
  *    （画布上方的工具条/下拉已删除，Ribbon 是唯一的状态出口）。
  *
  * 标题用**函数**时 `refresh()` 直接重新求值；用字符串时是注册时快照。注册器
- * 统一按"解析后的标题文本"比较，标题变了才注销重注册；**只有勾选态变化时
- * 不重注册**——它调用 `ribbon.refresh()`，让功能区就地更新勾选槽。
+ * 统一按"解析后的标题文本"比较，标题变了才注销重注册；**勾选态 / 可用性变化
+ * 时不重注册**——它调用 `ribbon.refresh()`，让功能区就地更新勾选槽与
+ * `aria-disabled`/tooltip。
  *
  * ## 快捷键
  *
- * 只填 `shortcut` 供 bio-ui 放进 tooltip——真正的按键绑定在视口里（`M/W/F/1/2/3`），
- * 功能区不抢键盘。这是用户裁决："快捷键只作加速器、只进 tooltip"。
- * 求解的 F5 是例外：它是**全局命令**，绑定在宿主 `app.js`（见 workbench 的
- * `shortcuts.js`），不归视口。
+ * 只填 `shortcut` 供 bio-ui 放进 tooltip——真正的按键绑定在视口里（`M/W/F/1/2/3`
+ * 与 `H` / `Shift+H` / `Shift+A`），功能区不抢键盘。这是用户裁决："快捷键只作
+ * 加速器、只进 tooltip"。求解的 F5 是例外：它是**全局命令**，绑定在宿主
+ * `app.js`（见 workbench 的 `shortcuts.js`），不归视口。
  *
  * ## 和骨架占位的关系
  *
@@ -60,6 +63,13 @@ import { formatDeformationScale, openDeformationScaleDialog } from './deformatio
 import { DISPLAY_MODE_LABELS } from './display.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import {
+  hideMembers,
+  normalizeMemberIds,
+  pendingHide,
+  pendingShow,
+  showMembers,
+} from './visibility.js'
 
 /** 视图命令都挂在 `view` 选项卡。 */
 export const VIEW_TAB = 'view'
@@ -86,6 +96,21 @@ const ICONS = {
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
+  // 「显示/隐藏构件」：眼睛 = 显示，划线眼睛 = 隐藏，眼睛 + 四角 = 显示全部。
+  // 三个图标只用 `currentColor` 描边，按钮态（禁用/勾选）由 bio-ui 管。
+  hide: svg(
+    '<path d="M4 12s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6z"/>' +
+      '<circle cx="12" cy="12" r="2.4"/><path d="M4 4l16 16"/>',
+  ),
+  show: svg(
+    '<path d="M4 12s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6z"/>' +
+      '<circle cx="12" cy="12" r="2.4"/>',
+  ),
+  showAll: svg(
+    '<path d="M3 8V5h3M18 5h3v3M21 16v3h-3M6 19H3v-3"/>' +
+      '<path d="M7 12s2-3.5 5-3.5S17 12 17 12s-2 3.5-5 3.5S7 12 7 12z"/>' +
+      '<circle cx="12" cy="12" r="1.6"/>',
+  ),
   perspective: svg('<path d="M4 20h16L15 4H9zM8 20l2-16M16 20l-2-16"/>'),
   elevation: svg('<path d="M4 20V6h16v14M4 12h16"/>'),
   plan: svg('<path d="M4 4h16v16H4zM9 9h6v6H9z"/>'),
@@ -134,7 +159,7 @@ export function workplaneTitle(label) {
 }
 
 /**
- * 生成 10 条视图命令。
+ * 生成 13 条视图命令（10 条原有 + 显示/隐藏选中构件 3 条）。
  *
  * @param {{
  *   store: object,
@@ -243,6 +268,122 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     write: (value) => store.setShowGrid(value),
   })
 
+  /* ── 显示/隐藏选中构件（视图状态，不是图层开关）────────────────────
+   *
+   * 与上面 4 个 `toggle` 的区别：
+   *
+   *  - `toggle` 表达"图层开/关"，勾选槽显示当前状态；
+   *  - 这三条是**动作**（把选中的构件加入/移出隐藏集合、清空集合），
+   *    没有"一直在某个状态"的语义，所以只用 `enabled` 表达"现在能不能点"。
+   *
+   * 隐藏集合是 `store.hiddenMemberIds`（瞬态视图状态，不进文档/撤销/持久化）。
+   * 动作对象与 enable 判据都来自 `visibility.js` 的纯函数，与视口快捷键同一份
+   * 口径——不能让按钮和 H 键对"哪些算选中且未隐藏"有两套理解。
+   *
+   * 为什么用 `enabled` 而不用 `checked`：这里禁用是有意义的（没有选中构件时
+   * 确实无事可做），tooltip 会给出 `disabledReason` 说明原因；而图层开关的
+   * 勾选态不能用 `enabled` 表达（那会被读成"功能不可用"）。
+   */
+
+  /** 选中的构件 id；旧 store 替身没有该字段时按空集合处理（不让标题抛错）。 */
+  const selected = () =>
+    Array.isArray(store.selectedMembers) ? store.selectedMembers : []
+
+  /** 当前隐藏集合；坏值在 normalizeMemberIds 里被忽略。 */
+  const hidden = () => normalizeMemberIds(store.hiddenMemberIds)
+
+  /**
+   * 「隐藏选中 / 显示选中」的公共壳子。
+   *
+   * `candidates` = 当前选中里还没隐藏 / 已被隐藏的 id（纯函数算）；
+   * `apply` = 由当前隐藏集合算出**下一个**隐藏集合。命令只负责文案与写 store。
+   */
+  const hideShowCommand = ({
+    id,
+    titleKey,
+    icon,
+    order,
+    shortcut,
+    candidates,
+    whyKey,
+    doneKey,
+    apply,
+  }) => ({
+    id,
+    title: () => t(titleKey),
+    tab: VIEW_TAB,
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
+    order,
+    size: 'small',
+    icon,
+    shortcut,
+    enabled: () => candidates().length > 0,
+    disabledReason: () => {
+      // 没有选中与"选中了但都已在目标状态"要分开说：前者告诉用户先选，
+      // 后者告诉用户"已经这样了"，不然用户会以为按钮坏了。
+      if (selected().length === 0) return t('struct.view.hideShow.no-selection')
+      return t(whyKey)
+    },
+    run() {
+      const ids = candidates()
+      if (ids.length === 0) {
+        return say(
+          selected().length === 0 ? t('struct.view.hideShow.no-selection') : t(whyKey),
+        )
+      }
+      // 写出完整的新集合（不改入参），store 负责"没变就不 emit"。
+      store.setHiddenMembers?.(apply(hidden(), ids))
+      return say(t(doneKey, { count: ids.length }))
+    },
+  })
+
+  const hideSelected = hideShowCommand({
+    id: 'struct.view.hide-selected',
+    titleKey: 'struct.view.hideSelected',
+    icon: ICONS.hide,
+    order: 15,
+    shortcut: 'H',
+    candidates: () => pendingHide(selected(), hidden()),
+    whyKey: 'struct.view.hideSelected.why',
+    doneKey: 'struct.view.hideSelected.done',
+    apply: hideMembers,
+  })
+
+  const showSelected = hideShowCommand({
+    id: 'struct.view.show-selected',
+    titleKey: 'struct.view.showSelected',
+    icon: ICONS.show,
+    order: 16,
+    shortcut: 'Shift+H',
+    candidates: () => pendingShow(selected(), hidden()),
+    whyKey: 'struct.view.showSelected.why',
+    doneKey: 'struct.view.showSelected.done',
+    apply: showMembers,
+  })
+
+  const showAll = {
+    id: 'struct.view.show-all',
+    title: () => t('struct.view.showAll'),
+    tab: VIEW_TAB,
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
+    order: 17,
+    size: 'small',
+    icon: ICONS.showAll,
+    shortcut: 'Shift+A',
+    // 没有隐藏项时"显示全部"确实没事可做：禁用 + 原因，而不是点了一下
+    // 什么都不发生（那会被当成功能坏了）。
+    enabled: () => hidden().size > 0,
+    disabledReason: () => t('struct.view.showAll.why'),
+    run() {
+      const count = hidden().size
+      if (count === 0) return say(t('struct.view.showAll.why'))
+      store.setHiddenMembers?.(new Set())
+      return say(t('struct.view.showAll.done', { count }))
+    },
+  }
+
   /** 相机预设：与视口里 `1/2/3` 完全等价（透视 / 立面 / 平面）。 */
   const preset = (id, messageKey, order, index, icon, done) => ({
     id,
@@ -337,6 +478,10 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     labels,
     supports,
     grid,
+    // 「显示」分组最后三条：显示/隐藏选中构件、显示全部（瞬态视图状态）。
+    hideSelected,
+    showSelected,
+    showAll,
     perspective,
     elevation,
     plan,
@@ -773,15 +918,16 @@ export function createResultCommands({
  *
  *  - `registerRibbonCommand()` 会重建整条功能区（实测 60–90 ms），标题会随
  *    显示模式/工作平面变化的命令必须换标题，但没变的命令不该跟着重建；
- *  - 勾选态**不是标题**：命令声明 `checked()` 后，勾选变化只调用
- *    `api.shell.ribbon.refresh()`，由功能区就地更新恒定 1em 的勾选槽——
- *    既不重注册按钮，也不会改变按钮宽度/位置；
+ *  - 勾选态 / 可用性**不是标题**：命令声明 `checked()` / `enabled()` 后，
+ *    这两者变化只调用 `api.shell.ribbon.refresh()`，由功能区就地更新
+ *    恒定 1em 的勾选槽与 `aria-disabled`/tooltip——既不重注册按钮，也不会
+ *    改变按钮宽度/位置；
  *  - 同 id 的骨架占位会抛错。本分支不能改 `examples/**`，所以这里 try/catch：
  *    注册失败的命令记进 `blocked`，**每个 id 只告警一次**，避免每次 store 变化
  *    都刷一条同样的错误；合并主分支删掉占位后自然恢复。
  *
  * 通用版本（`createRibbonCommandRegistrar`）也供「结果」页 /「建模」页使用：
- * 三处共用"标题变了才重注册 + 勾选变化只 refresh + 同 id 占位只告警一次"。
+ * 三处共用"标题变了才重注册 + 勾选/可用性变化只 refresh + 同 id 占位只告警一次"。
  *
  * @param {{
  *   api: {registerRibbonCommand: (command: object) => () => void},
@@ -810,6 +956,8 @@ export function createRibbonCommandRegistrar({
   const titles = new Map()
   /** id → 最近一次看到的勾选态签名（'none' / '1' / '0'）。 */
   const checkedStates = new Map()
+  /** id → 最近一次看到的可用性签名（'none' / '1' / '0'）。 */
+  const enabledStates = new Map()
   /** 因同 id 占位而注册失败的 id；不再重试，避免无意义地反复抛错。 */
   const blocked = new Set()
 
@@ -842,6 +990,25 @@ export function createRibbonCommandRegistrar({
     }
   }
 
+  /**
+   * 可用性签名：`'none'` = 没声明 enabled；`'1'` / `'0'` = 可点 / 禁用。
+   *
+   * 和勾选态同一个用途：可用性变了**不重注册**，只 `ribbon.refresh()`——
+   * 功能区的 `evaluate()` 会重新跑 `enabled()` / `disabledReason()`，就地改
+   * `aria-disabled` 与 tooltip。不跟踪它的话，"没选中构件"时灰掉的
+   * 「隐藏选中」在用户选中构件后仍然是灰的（`disabledReason` 也会停在旧文案）。
+   *
+   * 求值抛错按禁用（与 bio-ui `evaluate()` 的降级一致）。
+   */
+  const enabledKeyOf = (command) => {
+    if (typeof command.enabled !== 'function') return 'none'
+    try {
+      return command.enabled() === false ? '0' : '1'
+    } catch {
+      return '0'
+    }
+  }
+
   /** 勾选态变了但标题没变：让功能区就地改勾选槽，绝不重建按钮。 */
   const refreshRibbon = () => {
     try {
@@ -856,19 +1023,23 @@ export function createRibbonCommandRegistrar({
   const sync = () => {
     const list = commands()
     const failed = []
-    /** 有没有命令的勾选态变了（汇总后只 refresh 一次，不按命令刷屏）。 */
-    let checkedChanged = false
+    /** 有没有命令的勾选态/可用性变了（汇总后只 refresh 一次，不按命令刷屏）。 */
+    let stateChanged = false
     for (const command of list) {
       if (blocked.has(command.id)) continue
       const title = titleOf(command)
       const checked = checkedKeyOf(command)
+      const enabled = enabledKeyOf(command)
 
-      // 标题没变：按钮不能重建。只有勾选态变化时标记 refresh，让功能区
-      // 就地换槽内文字（槽宽恒定，按钮宽度不变）。
+      // 标题没变：按钮不能重建。只有勾选态/可用性变化时标记 refresh，让功能区
+      // 就地换槽内文字（槽宽恒定）并重算 aria-disabled/tooltip。
       if (disposers.has(command.id) && titles.get(command.id) === title) {
-        const previous = checkedStates.get(command.id)
+        const previousChecked = checkedStates.get(command.id)
+        const previousEnabled = enabledStates.get(command.id)
         checkedStates.set(command.id, checked)
-        if (previous !== undefined && previous !== checked) checkedChanged = true
+        enabledStates.set(command.id, enabled)
+        if (previousChecked !== undefined && previousChecked !== checked) stateChanged = true
+        if (previousEnabled !== undefined && previousEnabled !== enabled) stateChanged = true
         continue
       }
 
@@ -880,15 +1051,17 @@ export function createRibbonCommandRegistrar({
         disposers.set(command.id, api.registerRibbonCommand(command))
         titles.set(command.id, title)
         checkedStates.set(command.id, checked)
+        enabledStates.set(command.id, enabled)
       } catch (error) {
         blocked.add(command.id)
         titles.delete(command.id)
         checkedStates.delete(command.id)
+        enabledStates.delete(command.id)
         failed.push({ id: command.id, error })
       }
     }
 
-    if (checkedChanged) refreshRibbon()
+    if (stateChanged) refreshRibbon()
 
     if (failed.length > 0) {
       const first = failed[0]
@@ -907,6 +1080,7 @@ export function createRibbonCommandRegistrar({
     disposers.clear()
     titles.clear()
     checkedStates.clear()
+    enabledStates.clear()
     blocked.clear()
   }
 

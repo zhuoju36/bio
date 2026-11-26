@@ -175,6 +175,8 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
       '删除截面 300×600（#7）',
     ],
     ['/api/struct/definitions/import', { kind: 'section' }, '导入截面定义'],
+    ['/api/struct/import-dxf', { action: 'apply' }, '导入 DXF'],
+    ['/api/struct/import-dxf', { action: 'preview' }, '预览 DXF 导入'],
     ['/api/struct/unknown-endpoint', {}, '编辑模型'],
   ]
   for (const [endpoint, payload, expected] of cases) {

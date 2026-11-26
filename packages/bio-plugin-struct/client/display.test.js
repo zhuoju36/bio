@@ -219,6 +219,95 @@ test('buildModelDisplay：坏输入不抛，空数组返回空批次，坏构件
   assert.equal(broken.wire.plates, null)
 })
 
+test('buildModelDisplay(wire)：隐藏构件不建图元，也不计进 skipped（隐藏不是"几何无效"）', () => {
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay(
+    {
+      mode: 'wire',
+      visuals: [
+        { kind: 'member', member: MEMBERS[0], kindName: 'frame' },
+        { kind: 'member', member: MEMBERS[1], kindName: 'frame' },
+        PLATE,
+      ],
+      nodes: NODES,
+      hiddenIds: new Set([1]),
+    },
+    harness.builders,
+  )
+  // 线框批次仍在（2 号构件 + 板），但 1 号的描述符不能出现。
+  assert.equal(harness.calls.wireMembers, 1)
+  assert.deepEqual(
+    harness.received.wireMembers.members.map((item) => item.id),
+    [2],
+    '隐藏构件不能留在批次里（否则仍可被拾取/框选）',
+  )
+  assert.deepEqual(
+    harness.received.wirePlates.plates.map((item) => item.id),
+    [9],
+    '板不属于隐藏集合时照常画',
+  )
+  assert.equal(result.hidden, 1, '隐藏计数单列')
+  assert.equal(result.skipped, 0, '隐藏的构件不是"几何无效"')
+})
+
+test('buildModelDisplay(solid)：隐藏构件的全部视口对象都不建（体块/面按 member id 生效）', () => {
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay(
+    {
+      mode: 'solid',
+      visuals: [
+        { kind: 'member', member: MEMBERS[0], size: { b: 0.4, h: 0.4 } },
+        { kind: 'member', member: MEMBERS[1], size: { b: 0.3, h: 0.6 } },
+        // 同一根面构件的两个 shell 单元行（共用 member id 9）：全部隐藏。
+        PLATE,
+        { ...PLATE },
+      ],
+      hiddenIds: [9],
+    },
+    harness.builders,
+  )
+  assert.equal(result.path, 'solid')
+  assert.equal(harness.calls.solidMember, 2, '框架照常建')
+  assert.equal(harness.calls.solidPlate, 0, '隐藏的面构件一块都不能建')
+  assert.deepEqual(result.plateObjects, [])
+  // 两根框架都在可见集合里，没有它们的实体对象被"藏掉"。
+  assert.equal(result.hidden, 2, '两个 shell 单元行都计入同一根构件的隐藏')
+})
+
+test('buildModelDisplay：hiddenIds 的坏值忽略，不影响正常构件', () => {
+  const harness = createCountingBuilders()
+  const result = buildModelDisplay(
+    {
+      mode: 'wire',
+      visuals: [{ kind: 'member', member: MEMBERS[0], kindName: 'frame' }],
+      hiddenIds: ['1', -1, Number.NaN, null, 2],
+    },
+    harness.builders,
+  )
+  assert.deepEqual(
+    harness.received.wireMembers.members.map((item) => item.id),
+    [1],
+    "字符串 '1' / 负数 / NaN 都不是合法隐藏 id",
+  )
+  assert.equal(result.hidden, 0)
+})
+
+test('buildModelDisplay：坏的 hiddenIds 容器（数字/普通对象）当空集合，不抛', () => {
+  const harness = createCountingBuilders()
+  for (const hiddenIds of [7, {}, 'x', null, undefined]) {
+    const result = buildModelDisplay(
+      {
+        mode: 'wire',
+        visuals: [{ kind: 'member', member: MEMBERS[0], kindName: 'frame' }],
+        hiddenIds,
+      },
+      harness.builders,
+    )
+    assert.equal(result.hidden, 0)
+    assert.equal(harness.received.wireMembers.members.length > 0, true)
+  }
+})
+
 test('store：默认显示模式是 wire，荷载/标签/支座默认关、网格默认开', () => {
   // 全新进程里 store 是模块单例：默认值必须与用户裁决一致。
   assert.equal(store.displayMode, 'wire')

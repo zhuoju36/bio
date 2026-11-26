@@ -7,3 +7,5 @@
  * "梁图层上的线是梁"这件事，只有结构知道。
  */
 export * from './extract.ts'
+export * from './segments.ts'
+export * from './plan-dxf.ts'

@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import type {} from '@zhuoju36/bio-plugin-ai'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
@@ -104,6 +105,12 @@ import {
   workspaceProjectIdOf,
 } from './src/workspace-roots.ts'
 import { saveWorkspaceDocument } from './src/workspace-save.ts'
+import {
+  DXF_IMPORT_ENDPOINT,
+  MAX_DXF_BYTES,
+  createDxfOpener,
+  dxfImportRequest,
+} from './src/dxf-import.ts'
 import {
   documentJsonResponse,
   documentOpenResponse,
@@ -2235,6 +2242,90 @@ async function handleRequest(
         rawId === null ? undefined : /^\d+$/.test(rawId) ? Number(rawId) : rawId
       const result = memberReferencesRequest(host.ctx.structAnalysis, idParam)
       json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
+    // ── DXF 导入（P6.1，ADR-0031）──────────────────────────────────
+    //
+    //   POST /api/struct/import-dxf
+    //        { action:'preview'|'apply', file:{ name, dataBase64 }, rules }
+    //
+    // 两步（与 SAP2000 的 DXF 导入同一范式）：
+    //   1. preview：只算不写，返回构件 / 连接数、按层统计、skipped 分类、
+    //      吸附对数、重复段、notes —— 用户先看清会发生什么；
+    //   2. apply：**用同一份 payload 重新计算**，校验候选文档（有 error 就
+    //      422 列 issues，一个字节都不写），通过后一次 `edit()` 写入
+    //      （构件 + 连接共用一个撤销步）。
+    //
+    // 内核（draft-rs 的 `draft_io.js`）按 `DXF_MODULE` → `DRAFT_MODULE` 在
+    // **请求时**解析：没配置时 struct profile 照常启动，只有这条命令 503 并
+    // 说明怎么构建 / 怎么配。逻辑与状态码在 `src/dxf-import.ts`（纯函数，可测）。
+    if (url.pathname === DXF_IMPORT_ENDPOINT) {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/import-dxf 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      // 先按 Content-Length 挡掉明显超限的请求体（原始 DXF 上限 20 MB，
+      // base64 后约 27 MB；这里只留 JSON 包装的余量）。
+      const declaredLength = Number(request.headers['content-length'] ?? 0)
+      const maxBodyBytes = Math.ceil((MAX_DXF_BYTES * 4) / 3) + 1024 * 1024
+      if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+        json(response, 413, {
+          error: {
+            code: 'dxf-file-too-large',
+            message:
+              `请求体 ${(declaredLength / 1024 / 1024).toFixed(1)} MB 超过上限：` +
+              `原始 DXF 不能大于 ${(MAX_DXF_BYTES / 1024 / 1024).toFixed(0)} MB。请拆分图纸。`,
+            field: 'file.dataBase64',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      // 预览与写入的守卫不同：预览只读文档（求解期间也能看计划），写入要过
+      // 求解互斥与模型锁。action 从运行时对象里取，畸形值交给纯函数报 400。
+      const requestedAction =
+        payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+          ? (payload as Record<string, unknown>)['action']
+          : undefined
+      const wantsWrite = requestedAction === 'apply'
+      const service = host.ctx.structAnalysis
+      if (wantsWrite && service !== undefined && respondSolveInProgress(response, '导入 DXF')) return
+      // 撤销点用**写入前一刻**的快照（解析 DXF 是 await，提前读会记错文档）。
+      let writePrevious: ProjectDocument | undefined
+      const result = await dxfImportRequest({
+        payload,
+        ...(service === undefined ? {} : { service }),
+        opener: createDxfOpener(),
+        locked: documentSession.locked,
+        ...(wantsWrite
+          ? {
+              onWillWrite: (document: ProjectDocument) => {
+                writePrevious = document
+              },
+            }
+          : {}),
+      })
+      // 只有真的写入成功才压撤销点（失败时文档没变，压了会让 Ctrl+Z 撤掉空气）。
+      if (result.body.ok && result.body.action === 'apply') {
+        recordEditRequest(documentSession, DXF_IMPORT_ENDPOINT, payload, writePrevious, true)
+      }
+      json(response, result.status, result.body)
       return
     }
 

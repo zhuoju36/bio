@@ -134,6 +134,31 @@ test('提取：梁图层上的非线图元无法提取，如实报告', async ()
   assert.match(result.skipped[0]!.reason, /不是线或多段线/)
 })
 
+test('提取：梁图层的多段线逐段成构件（首末点缺陷已修）', async () => {
+  const doc = await createDraftService(
+    createMemoryBackend({
+      entities: [
+        {
+          kind: 'polyline',
+          rawType: 'LWPOLYLINE',
+          layer: '梁',
+          // L 形：两段，早期实现只取首末点会得到一根斜梁。
+          points: [0, 0, 6, 0, 6, 4],
+        },
+      ],
+    }),
+  ).open(new Uint8Array([1]))
+
+  const result = extractMembers(doc)
+  const beams = membersOfRole(result.members, 'beam')
+  assert.equal(beams.length, 2, '一条 L 形多段线是两根梁')
+  assert.equal(beams[0]!.points[0]![0], 0)
+  assert.equal(beams[0]!.points[1]![0], 6)
+  assert.equal(beams[1]!.points[0]![1], 0)
+  assert.equal(beams[1]!.points[1]![1], 4)
+  assert.equal(result.used, 2)
+})
+
 test('提取：零长度的线不构成构件', async () => {
   const doc = await createDraftService(
     createMemoryBackend({

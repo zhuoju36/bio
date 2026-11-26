@@ -1,5 +1,5 @@
 /**
- * 「文件」选项卡的 7 条真命令：打开 / 保存 / 另存为 / 导入 / 库导入 / 导出结果 / 导出模型。
+ * 「文件」选项卡的 8 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF / 库导入 / 导出结果 / 导出模型。
  *
  * | id | 分组 | 行为 |
  * |---|---|---|
@@ -7,6 +7,7 @@
  * | `struct.file.save` | 文件 | `GET /api/struct/document.json` → 直接写盘（不可用则下载） |
  * | `struct.file.save-as` | 文件 | 先 `POST …/validate`；复制文档、换新 guid 后再写盘 |
  * | `struct.file.import` | 导入 | 同 open；文案明确"导入会替换当前文档（本轮无合并）" |
+ * | `struct.file.import-dxf` | 导入 | DXF 线 → 框架 / 连接（P6.1，ADR-0031）：预览 → 确认导入，追加构件、一步撤销 |
  * | `struct.file.import-library` | 导入 | 打开材料库/截面库导入（复用定义对话框的 openLibrary 入口） |
  * | `struct.file.export-results` | 导出 | 多工况先选工况 → 下载 `results.csv?case=` |
  * | `struct.file.export-model` | 导出 | 下载 `model.csv` |
@@ -55,6 +56,7 @@
  */
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { openDxfImportDialog } from './dxf-import-dialog.js'
 import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
 
@@ -68,6 +70,11 @@ export const FILE_ENDPOINTS = {
   resultsCsv: '/api/struct/export/results.csv',
   modelCsv: '/api/struct/export/model.csv',
   state: '/api/struct/state',
+  /**
+   * DXF 导入（P6.1）：`{ action:'preview'|'apply', file:{name,dataBase64}, rules }`。
+   * 预览与应用走同一个端点、同一份规则；服务端在 apply 时重新计算。
+   */
+  importDxf: '/api/struct/import-dxf',
   /**
    * 把当前文档写回**磁盘项目**的 `project.json`（宿主端点）。
    *
@@ -106,6 +113,15 @@ export const CSV_MIME = 'text/csv;charset=utf-8'
 /** 保存/打开成功的窗口事件（宿主 `app.js` 据此清「● 未保存」）。 */
 export const DOCUMENT_SAVED_EVENT = 'bio:document-saved'
 export const DOCUMENT_OPENED_EVENT = 'bio:document-opened'
+
+/**
+ * 只改了几何、没换文档的事件（与 `bio-plugin-struct/client/store.js` 同名）。
+ *
+ * DXF 导入是**追加**构件 / 连接，不替换文档：工作台面板走 `reload()` 重读快照，
+ * 视口只需要重拉 `/api/state` 的几何。与"生成/撤销"那条
+ * `bio:document-replaced` 区分开——后者会让视口重开工作区并重新求解。
+ */
+export const GEOMETRY_CHANGED_EVENT = 'bio:struct-geometry-changed'
 
 /** 三个非模态对话框的稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
 export const FILE_DIALOG_IDS = {
@@ -684,6 +700,51 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
+  /**
+   * `POST /api/struct/import-dxf`：DXF 导入的预览 / 应用。
+   *
+   * 服务端在 `apply` 时**重新计算**计划（不信任客户端预览的计数），所以这里
+   * 只把"用户看到的规则"原样发过去；返回的报告就是服务端算出的那一份。
+   */
+  async function importDxf(payload) {
+    let response
+    try {
+      response = await requireFetch()(url.importDxf, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    const body = await readJson(response)
+    const issues = Array.isArray(body?.issues) ? body.issues : []
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(body, response.status),
+        issues,
+      }
+    }
+    if (body === null || typeof body !== 'object' || body.ok !== true) {
+      // 200 但形状不认识：不把"没读懂响应"当成"导入成功"（决策不能猜）。
+      return {
+        ok: false,
+        status: response.status,
+        message: t('workbench.file.open-missing-ok'),
+        issues,
+      }
+    }
+    return {
+      ok: true,
+      action: body.action,
+      report: body.report,
+      ...(body.applied === undefined ? {} : { applied: body.applied }),
+      issues,
+    }
+  }
+
   return {
     getDocument,
     openDocument,
@@ -692,6 +753,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     exportResults,
     exportModel,
     saveWorkspaceProject,
+    importDxf,
   }
 }
 
@@ -1268,6 +1330,7 @@ export function createFileCommands({
     库导入: 'workbench.file.action.libraryImport',
     导出结果: 'workbench.file.action.exportResults',
     导出模型: 'workbench.file.action.exportModel',
+    '导入 DXF': 'workbench.file.action.importDxf',
   }
   function actionLabel(label) {
     const key = ACTION_KEYS[label]
@@ -1659,6 +1722,45 @@ export function createFileCommands({
     }
   }
 
+  /**
+   * 导入 DXF（`struct.file.import-dxf`，P6.1）。
+   *
+   * 与「导入…」（整份文档替换）不同：DXF 导入是**追加**构件 / 连接，文档 guid
+   * 不变、不重新求解。锁定 / 求解中先给可读原因，不打开对话框（对话框里还有
+   * 一层"确认导入禁用"的兜底）；成功后重读快照并只让视口重拉几何。
+   */
+  async function importDxf() {
+    if (!guardModelEdit(store?.state, 'dialog-save', notify)) return false
+    try {
+      const result = await openDxfImportDialog({
+        api,
+        client: fileClient,
+        store,
+        notify,
+        formatIssues,
+      })
+      if (result?.imported !== true) {
+        if (result?.available === false) {
+          notify(t('workbench.dxf.no-dialog'), 'error')
+          return false
+        }
+        notify(t('workbench.file.cancelled', { action: actionLabel('导入 DXF') }), 'info')
+        return false
+      }
+      const applied = result.applied ?? {}
+      const frames = Number.isFinite(applied.frames) ? applied.frames : 0
+      const links = Number.isFinite(applied.links) ? applied.links : 0
+      await refreshAfterOpen()
+      // 只让视口重拉几何：文档没被替换，不需要重开工作区、更不自动求解。
+      broadcast(GEOMETRY_CHANGED_EVENT, { frames, links })
+      notify(t('workbench.dxf.import-success', { frames, links }), 'info')
+      setStatus(t('workbench.dxf.import-success-status', { frames, links }))
+      return true
+    } catch (error) {
+      return fail('导入 DXF', messageOf(error))
+    }
+  }
+
   /** 每条命令的 `run` 都要吞异常：功能区不接 Promise 的 rejection。 */
   const run = (fn) => () => {
     const pending = fn()
@@ -1718,6 +1820,19 @@ export function createFileCommands({
       run: run(importDocument),
     },
     {
+      id: 'struct.file.import-dxf',
+      title: () => t('workbench.file.importDxf'),
+      tab: FILE_TAB,
+      group: IMPORT_GROUP,
+      groupLabel: () => t('workbench.group.import'),
+      // 43：紧跟「导入…」（40），排在「库导入…」（50）之前——都是"导进来"，
+      // 但 DXF 是几何、库是定义。
+      order: 45,
+      size: 'small',
+      icon: ICONS.import,
+      run: run(importDxf),
+    },
+    {
       id: 'struct.file.import-library',
       title: () => t('workbench.file.importLibrary'),
       tab: FILE_TAB,
@@ -1758,6 +1873,7 @@ export function createFileCommands({
     save,
     saveAs,
     importDocument,
+    importDxf,
     importLibrary,
     exportResults,
     exportModel,

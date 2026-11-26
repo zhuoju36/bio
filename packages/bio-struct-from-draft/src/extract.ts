@@ -1,6 +1,9 @@
 import type { DraftDocument, DraftEntity } from '@zhuoju36/bio-draft'
 import type { StructMember } from '@zhuoju36/bio-struct-model'
 
+import { entityLineSegments } from './segments.ts'
+import type { FlatSegment } from './segments.ts'
+
 /**
  * 结构专业：从图纸提取构件。
  *
@@ -115,21 +118,15 @@ function matches(matcher: LayerMatcher, layer: string): boolean {
   return matcher.some((one) => matches(one, layer))
 }
 
-/** 取图元的二维端点（线段取两端；多段线取首尾）。 */
-function endpoints(entity: DraftEntity): {
-  from: [number, number]
-  to: [number, number]
-} | null {
-  const p = entity.points
-  if (entity.kind === 'line') {
-    if (p.length < 4) return null
-    return { from: [p[0]!, p[1]!], to: [p[2]!, p[3]!] }
-  }
-  if (entity.kind === 'polyline') {
-    if (p.length < 4) return null
-    return { from: [p[0]!, p[1]!], to: [p[p.length - 2]!, p[p.length - 1]!] }
-  }
-  return null
+/**
+ * 取图元的**直线段**（线段 1 段；多段线**逐段**；其它种类返回 `null`）。
+ *
+ * 早期实现只取多段线的首末点，把 L 形多段线当成一根斜梁——图里明明有三段，
+ * 界面上却只出现一根从起点连到终点的构件。这个缺陷在 P6.1 一并修掉：
+ * 几何拆分只有 `segments.ts` 一份实现，旧的图层提取与新的 DXF 导入共用它。
+ */
+function segmentsOf(entity: DraftEntity): readonly FlatSegment[] | null {
+  return entityLineSegments(entity)
 }
 
 /** 构件上只在规则给了引用时才写入 `sectionId` / `materialId`（不写 `undefined` 键）。 */
@@ -185,8 +182,8 @@ export function extractMembers(
     }
 
     if (matches(rules.beams.layer, entity.layer)) {
-      const ends = endpoints(entity)
-      if (!ends) {
+      const segments = segmentsOf(entity)
+      if (segments === null) {
         skipped.push({
           entityKind: entity.kind,
           rawType: entity.rawType,
@@ -195,29 +192,43 @@ export function extractMembers(
         })
         continue
       }
-      const [x1, y1] = ends.from
-      const [x2, y2] = ends.to
-      if (Math.hypot(x2 - x1, y2 - y1) < 1e-6) {
+      if (segments.length === 0) {
         skipped.push({
           entityKind: entity.kind,
           rawType: entity.rawType,
           layer: entity.layer,
-          reason: '零长度的线，不构成构件',
+          reason: '线或多段线的坐标不足两点，无法作为梁',
         })
         continue
       }
-      beamCount += 1
-      members.push({
-        id: nextId++,
-        kind: 'frame',
-        name: `KL${beamCount}`,
-        ...references(rules.beams.sectionId, rules.beams.materialId),
-        points: [
-          [x1, y1, rules.beams.z],
-          [x2, y2, rules.beams.z],
-        ],
-      })
-      used++
+      // 多段线**逐段**成梁：一条 L 形多段线是两根梁，不是一根斜梁。
+      let produced = 0
+      for (const segment of segments) {
+        const [x1, y1] = segment.from
+        const [x2, y2] = segment.to
+        if (Math.hypot(x2 - x1, y2 - y1) < 1e-6) {
+          skipped.push({
+            entityKind: entity.kind,
+            rawType: entity.rawType,
+            layer: entity.layer,
+            reason: '零长度的线，不构成构件',
+          })
+          continue
+        }
+        beamCount += 1
+        members.push({
+          id: nextId++,
+          kind: 'frame',
+          name: `KL${beamCount}`,
+          ...references(rules.beams.sectionId, rules.beams.materialId),
+          points: [
+            [x1, y1, rules.beams.z],
+            [x2, y2, rules.beams.z],
+          ],
+        })
+        produced += 1
+      }
+      used += produced
       continue
     }
 

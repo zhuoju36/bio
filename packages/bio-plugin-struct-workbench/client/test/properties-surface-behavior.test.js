@@ -378,9 +378,23 @@ test('体块属性：solid-* / member-vertices-* 诊断码显示人话名与服�
         message: '别的构件的问题，不应显示。',
       },
     ],
+    warnings: [
+      {
+        code: 'solid-rotational-dof-auto-constrained',
+        severity: 'warning',
+        message: '实体结点没有转动自由度，rx/ry/rz 被隐式固定。',
+      },
+      {
+        code: 'member-vertices-ignored',
+        severity: 'warning',
+        member: 77,
+        message: '别的构件的问题，不应显示。',
+      },
+    ],
   }
   const properties = buildProperties(view)
-  assert.equal(properties.solidIssues.length, 2)
+  // 文档校验 2 条 + 模型级派生 warning 1 条；别的构件与重复项都不显示。
+  assert.equal(properties.solidIssues.length, 3)
   assert.equal(properties.solidIssues[0].code, 'solid-density-missing')
   const root = renderDom(renderProperties(view), createStubDocument())
   const codes = collectElements(root, (element) => element.dataset?.code !== undefined).map(

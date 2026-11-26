@@ -252,13 +252,14 @@ function buildHarness({
 
 /* ────────────────────────────── 注册 ────────────────────────────── */
 
-test('文件命令：7 条的 id / tab / 分组 / order 与任务表一致', () => {
+test('文件命令：8 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
     ['struct.file.open', 'file', 10, 'workbench.file.open', 'large', 'workbench.group.file'],
     ['struct.file.save', 'file', 20, 'workbench.file.save', 'large', 'workbench.group.file'],
     ['struct.file.save-as', 'file', 30, 'workbench.file.saveAs', 'large', 'workbench.group.file'],
     ['struct.file.import', 'import', 40, 'workbench.file.import', 'small', 'workbench.group.import'],
+    ['struct.file.import-dxf', 'import', 45, 'workbench.file.importDxf', 'small', 'workbench.group.import'],
     ['struct.file.import-library', 'import', 50, 'workbench.file.importLibrary', 'small', 'workbench.group.import'],
     ['struct.file.export-results', 'export', 60, 'workbench.file.exportResults', 'small', 'workbench.group.export'],
     ['struct.file.export-model', 'export', 70, 'workbench.file.exportModel', 'small', 'workbench.group.export'],
@@ -313,6 +314,7 @@ test('插件装配：apply 把文件页 7 条命令注册进功能区（tab=file
     'struct.file.save',
     'struct.file.save-as',
     'struct.file.import',
+    'struct.file.import-dxf',
     'struct.file.import-library',
     'struct.file.export-results',
     'struct.file.export-model',

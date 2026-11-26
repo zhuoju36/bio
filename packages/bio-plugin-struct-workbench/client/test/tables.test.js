@@ -18,6 +18,7 @@ import {
   buildSolidStressTable,
   buildTables,
   componentValueText,
+  documentHasSolidMembers,
   hasSolidStressResults,
   resultComponentOptions,
   solidStressText,
@@ -1319,6 +1320,30 @@ test('实体应力表：没有 solidStresses 时给空态与原因，不显示�
   assert.match(stale.empty.title, /结果已过期/)
   const unsolved = buildSolidStressTable({ document: sampleDocument(), stale: false }, undefined)
   assert.match(unsolved.empty.title, /尚未求解/)
+})
+
+test('结果总览：体块模型没有实体应力时说明"组合结果不叠加应力"', () => {
+  const solidDoc = sampleDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'solid',
+        materialId: 20,
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+      },
+    ],
+  })
+  assert.equal(documentHasSolidMembers({ document: solidDoc }), true)
+  assert.equal(documentHasSolidMembers({ document: sampleDocument() }), false)
+  const overview = buildResultTable({ document: solidDoc, run: sampleRun(), stale: false })
+  assert.match(overview.note, /组合结果不叠加应力/)
+  const frameOnly = buildResultTable({ document: sampleDocument(), run: sampleRun(), stale: false })
+  assert.doesNotMatch(frameOnly.note, /组合结果不叠加应力/)
 })
 
 test('实体应力读数：3 位有效数字、非有限值原样标出、残差归零', () => {

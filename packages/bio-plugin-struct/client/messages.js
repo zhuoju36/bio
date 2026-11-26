@@ -64,6 +64,17 @@ export const structMessages = {
     'struct.view.plan': '平面',
     'struct.view.zoomFit': '缩放到全部',
     'struct.view.workplane': '工作平面：{label}',
+    // 显示/隐藏选中构件（瞬态视图状态；命令、HUD、快捷键共用这批文案）
+    'struct.view.hideSelected': '隐藏选中',
+    'struct.view.showSelected': '显示选中',
+    'struct.view.showAll': '显示全部',
+    'struct.view.hideShow.no-selection': '请先在画布或模型树里选中构件',
+    'struct.view.hideSelected.why': '选中的构件已全部隐藏',
+    'struct.view.hideSelected.done': '已隐藏 {count} 个构件',
+    'struct.view.showSelected.why': '选中的构件没有被隐藏',
+    'struct.view.showSelected.done': '已显示 {count} 个构件',
+    'struct.view.showAll.why': '没有已隐藏的构件',
+    'struct.view.showAll.done': '已显示全部构件（{count} 个）',
 
     // ── 建模页 ────────────────────────────────────────────────────────
     'struct.model.member': '框架',
@@ -274,6 +285,9 @@ export const structMessages = {
     'struct.viewport.selection.members': "{count} 个构件",
     'struct.viewport.selection.nodes': "{count} 个节点",
     'struct.viewport.selection.summary': "已选 {parts}",
+    // 隐藏数量与"选中了隐藏构件"的提示：HUD 常驻显示，`show-all` 后消失。
+    'struct.viewport.hidden.summary': "已隐藏 {count} 个构件",
+    'struct.viewport.hidden.selected': "其中 {count} 个不可见但仍可编辑",
     'struct.viewport.menu.release': "释放约束…",
     'struct.viewport.menu.delete-member': "删除框架",
     'struct.viewport.menu.delete-surface': "删除面",
@@ -359,6 +373,16 @@ export const structMessages = {
     'struct.view.plan': 'Plan', // needs-review
     'struct.view.zoomFit': 'Zoom to fit', // needs-review
     'struct.view.workplane': 'Work plane: {label}', // needs-review
+    'struct.view.hideSelected': 'Hide selected', // needs-review
+    'struct.view.showSelected': 'Show selected', // needs-review
+    'struct.view.showAll': 'Show all', // needs-review
+    'struct.view.hideShow.no-selection': 'Select members on the canvas or in the model tree first', // needs-review
+    'struct.view.hideSelected.why': 'All selected members are already hidden', // needs-review
+    'struct.view.hideSelected.done': 'Hidden {count} member(s)', // needs-review
+    'struct.view.showSelected.why': 'None of the selected members are hidden', // needs-review
+    'struct.view.showSelected.done': 'Showing {count} member(s)', // needs-review
+    'struct.view.showAll.why': 'There are no hidden members', // needs-review
+    'struct.view.showAll.done': 'Showing all members ({count})', // needs-review
 
     'struct.model.member': 'Frame', // needs-review
     'struct.model.node': 'Joint', // needs-review
@@ -557,6 +581,8 @@ export const structMessages = {
     'struct.viewport.selection.members': "{count} members", // needs-review
     'struct.viewport.selection.nodes': "{count} nodes", // needs-review
     'struct.viewport.selection.summary': "{parts} selected", // needs-review
+    'struct.viewport.hidden.summary': "{count} hidden member(s)", // needs-review
+    'struct.viewport.hidden.selected': "{count} of them invisible but still editable", // needs-review
     'struct.viewport.menu.release': "Release restraints…", // needs-review
     'struct.viewport.menu.delete-member': "Delete frame", // needs-review
     'struct.viewport.menu.delete-surface': "Delete surface", // needs-review

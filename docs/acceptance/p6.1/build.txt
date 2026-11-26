@@ -1,0 +1,3 @@
+$ pnpm run build
+$ tsc -b
+EXIT:0
