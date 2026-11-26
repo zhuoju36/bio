@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
 import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import type {} from '@zhuoju36/bio-plugin-ai'
 import type {} from '@zhuoju36/bio-plugin-cad'
 import type {} from '@zhuoju36/bio-plugin-struct'
@@ -2305,16 +2306,24 @@ async function handleRequest(
       const wantsWrite = requestedAction === 'apply'
       const service = host.ctx.structAnalysis
       if (wantsWrite && service !== undefined && respondSolveInProgress(response, '导入 DXF')) return
-      const previous = wantsWrite ? readWorkbenchDocument(host.ctx) : undefined
+      // 撤销点用**写入前一刻**的快照（解析 DXF 是 await，提前读会记错文档）。
+      let writePrevious: ProjectDocument | undefined
       const result = await dxfImportRequest({
         payload,
         ...(service === undefined ? {} : { service }),
         opener: createDxfOpener(),
         locked: documentSession.locked,
+        ...(wantsWrite
+          ? {
+              onWillWrite: (document: ProjectDocument) => {
+                writePrevious = document
+              },
+            }
+          : {}),
       })
       // 只有真的写入成功才压撤销点（失败时文档没变，压了会让 Ctrl+Z 撤掉空气）。
       if (result.body.ok && result.body.action === 'apply') {
-        recordEditRequest(documentSession, DXF_IMPORT_ENDPOINT, payload, previous, true)
+        recordEditRequest(documentSession, DXF_IMPORT_ENDPOINT, payload, writePrevious, true)
       }
       json(response, result.status, result.body)
       return

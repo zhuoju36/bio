@@ -38,9 +38,9 @@ node --test packages/bio-plugin-struct-workbench/client/test/dxf-import-dialog.t
 | `pnpm run build` | ✅ 通过 | [build.txt](build.txt) |
 | `pnpm run typecheck` | ✅ 通过（21 个 tsconfig.test + 3 个检查脚本） | [typecheck.txt](typecheck.txt) |
 | `pnpm run check:styles` | ✅ 新增违规 0 | [check-styles.txt](check-styles.txt) |
-| `pnpm test` | ✅ 3022 / 289 / 887 / 657（pass 3001 / fail 0） | [pnpm-test-summary.txt](pnpm-test-summary.txt) |
+| `pnpm test` | ✅ 3022 / 289 / 887 / 658（pass 3001 / fail 0） | [pnpm-test-summary.txt](pnpm-test-summary.txt) |
 | `p111-acceptance.mjs` | ✅ **93/93 PASS** | [p111-acceptance-log.txt](p111-acceptance-log.txt) |
-| 新增单测 | ✅ 26（转换层）+ 14（端点）+ 14（客户端） | [package-tests.txt](package-tests.txt) |
+| 新增单测 | ✅ 26（转换层）+ 15（端点）+ 14（客户端） | [package-tests.txt](package-tests.txt) |
 
 ## 3. 验收覆盖（真机，逐项 PASS 见日志）
 

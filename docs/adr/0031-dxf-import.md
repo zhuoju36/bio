@@ -184,7 +184,7 @@ token（`DXF_STYLES` 经 `api.injectStylesOnce` 注入），i18n 中英成对。
 - 转换层单测：`packages/bio-struct-from-draft/src/plan-dxf.test.ts`（26 项：
   单位、多段线逐段/闭合、圆弧分段与弦高、吸附、去重、零长、层冲突、缺刚度、
   报告计数、**同输入两次计划逐位相同**）；
-- 端点测试：`examples/bio-demo-web/src/dxf-import.test.ts`（14 项：preview 不写、
+- 端点测试：`examples/bio-demo-web/src/dxf-import.test.ts`（15 项：preview 不写、
   apply 一步撤销、锁定、缺内核 503、坏 base64/超限、候选校验 422 不写）；
 - 客户端：`client/test/dxf-import-dialog.test.js`（14 项：表单 → rules、
   报告文案、文件读取、DOM 流程、锁定禁用、服务端拒绝展示）；

@@ -323,6 +323,50 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   assert.equal(store.undo(), false, '失败不得压撤销步')
 })
 
+test('apply：写入前回调拿到"即将被改的"文档（撤销点不记错文档）', async () => {
+  const { service } = createHarness()
+  const seen: number[] = []
+  const response = await dxfImportRequest({
+    payload: applyPayload(),
+    service,
+    opener: await openerOf([BEAM_LINE]),
+    onWillWrite: (document) => {
+      seen.push(document.members.length)
+    },
+  })
+  assert.equal(response.status, 200)
+  assert.deepEqual(seen, [1], '回调在写入前调用一次，拿到的是导入前的成员数')
+
+  // 预览 / 失败路径不调用：没有写入就没有撤销点。
+  const previewSeen: number[] = []
+  const preview = await dxfImportRequest({
+    payload: previewPayload(),
+    service,
+    opener: await openerOf([BEAM_LINE]),
+    onWillWrite: (document) => {
+      previewSeen.push(document.members.length)
+    },
+  })
+  assert.equal(preview.status, 200)
+  assert.deepEqual(previewSeen, [])
+
+  const failedSeen: number[] = []
+  const failed = await dxfImportRequest({
+    payload: {
+      action: 'apply',
+      file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
+      rules: { ...RULES, layers: { BEAM: { target: 'frame', z: 0, sectionId: 999 } } },
+    },
+    service,
+    opener: await openerOf([BEAM_LINE]),
+    onWillWrite: (document) => {
+      failedSeen.push(document.members.length)
+    },
+  })
+  assert.equal(failed.status, 422)
+  assert.deepEqual(failedSeen, [], '候选校验失败不调用写入前回调')
+})
+
 test('apply：没有可导入的构件 → 422，不改文档', async () => {
   const { service, store } = createHarness()
   const response = await request(applyPayload(), {

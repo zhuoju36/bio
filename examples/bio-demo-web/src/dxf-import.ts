@@ -185,6 +185,15 @@ export interface DxfImportRequestOptions {
   readonly opener: DxfOpener
   /** 服务端模型锁。 */
   readonly locked?: boolean
+  /**
+   * **写入前一刻**的回调：拿到即将被改的那份文档快照（深副本由服务面给）。
+   *
+   * 路由层用它压撤销点。为什么不在路由里提前读：预览 / 解析 DXF 是 await，
+   * 期间别的请求可能已经改过文档；提前读到的快照与真正被改的文档不一致，
+   * 撤销会连同那次并发编辑一起回退。这个回调在 `edit()` 之前同步调用，
+   * 与写入之间没有 await。
+   */
+  readonly onWillWrite?: (previous: ProjectDocument) => void
 }
 
 /* ───────────────────────────── 内核解析 ───────────────────────────── */
@@ -728,6 +737,8 @@ export async function dxfImportRequest(
   const linkDefinitions = linkDefinitionsOf(plan)
   const membersBefore = fresh.members.length
   const linksBefore = fresh.links?.length ?? 0
+  // 撤销点必须记"真正被改的那份"文档：与 edit() 之间没有 await。
+  options.onWillWrite?.(fresh)
   try {
     service.edit((store) => {
       // 一步撤销：N 根构件 + M 条连接落在同一条命令里（transaction 的语义）。
