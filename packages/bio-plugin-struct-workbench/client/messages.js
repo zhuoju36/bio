@@ -761,6 +761,8 @@ export const workbenchMessages = {
     'workbench.case-tree.dialog-failed': '工况窗口打不开：{message}',
     'workbench.case-tree.dep-missing': '不存在',
     'workbench.case-tree.dep-missing-title': '依赖的工况 {name} 不在文档中',
+    'workbench.case-tree.expand-node': '展开「{name}」的依赖',
+    'workbench.case-tree.collapse-node': '折叠「{name}」的依赖',
     'workbench.case-tree.run': '运行此工况',
     'workbench.case-tree.run-hint': '运行这条工况，并把它的前置工况一起纳入（ADR-0024 §2）',
     'workbench.case-tree.no-run-handler': '没有收到「运行此工况」的处理方：请确认客户端插件已装配 analysis-commands。',
@@ -2069,6 +2071,8 @@ export const workbenchMessages = {
     'workbench.case-tree.dialog-failed': 'Cannot open the case window: {message}', // needs-review
     'workbench.case-tree.dep-missing': 'Missing', // needs-review
     'workbench.case-tree.dep-missing-title': 'The dependency case {name} is not in the document', // needs-review
+    'workbench.case-tree.expand-node': 'Expand dependencies of {name}', // needs-review
+    'workbench.case-tree.collapse-node': 'Collapse dependencies of {name}', // needs-review
     'workbench.case-tree.run': 'Run this case', // needs-review
     'workbench.case-tree.run-hint': 'Run this case together with its prerequisite cases (ADR-0024 §2)', // needs-review
     'workbench.case-tree.no-run-handler': 'No handler for "Run this case": make sure the analysis-commands client plugin is assembled.', // needs-review

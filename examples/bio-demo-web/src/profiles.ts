@@ -5,10 +5,14 @@ import type { BioProfile } from '@zhuoju36/bio-core'
  *
  * 按 [ADR-0012](../../../docs/adr/0012-discipline-profiles.md)：
  * **同一二进制，不同 profile 得到不同工作环境。**
- * CAD 基线 bundle 进入每个 profile，专业 bundle 叠在它上面。
+ *
+ * CAD 基线 bundle **不再是每个 profile 的公共底座**：struct 现在只装结构
+ * 工作台与 AI 助手（没有图纸视口、`cad.*` 工具、`/api/draft/*`），
+ * 需要图纸编辑时切到 `cad-only`。两个 profile 是**并列的**两套工作环境，
+ * 不是"基线 + 专业"再分层。
  */
 
-/** CAD 基线：每个 profile 都含（ADR-0011 的"零号专业"）。 */
+/** CAD 基线：只被 `cad-only` 装配（ADR-0011 的"零号专业"）。 */
 const CAD_BASELINE = {
   bundle: '@zhuoju36/bio-bundle-cad',
   manifests: [
@@ -25,10 +29,15 @@ const CAD_BASELINE = {
 }
 
 /**
- * AI 助手：与 CAD 平行的一层插件。
+ * AI 助手：与 CAD / 结构平行的一层插件。
  *
  * 对 CAD 只有**软依赖**（ADR-0016 §六）：没有图纸能力时 AI 插件照常加载，
  * 只是会说"当前没有图纸能力"，而不是消失或给假按钮。
+ *
+ * 因此这里**不写** `recommends: ['bio-plugin-cad']`：软依赖缺失本来就不阻止
+ * 装配，写进清单只会让 struct profile 的装配报告多一条"缺 bio-plugin-cad"
+ * 降级噪声，而 struct **故意**不装 CAD。AI 面板自己按客户端注册表 / 服务端
+ * 工具表合并可用工具，CAD 缺席时自然只剩服务端结构工具。
  */
 const AI_LAYER = {
   bundle: '@zhuoju36/bio-bundle-ai',
@@ -41,7 +50,6 @@ const AI_LAYER = {
       provides: ['ai'],
       capabilities: ['ai.chat'],
       client: './client/index.js',
-      recommends: ['bio-plugin-cad'],
     },
   ],
 }
@@ -111,8 +119,11 @@ const STRUCT_LAYER = {
       // 求解能力已迁走；这里只保留图纸提取，避免能力标签继续暗示"它负责求解"。
       capabilities: ['struct.extract'],
       client: './client/index.js',
-      // 软依赖：有 CAD 就从图纸提取，没装也能手工建模
-      recommends: ['bio-plugin-cad'],
+      // 提取规则只消费 `DraftDocument`（bio-struct-from-draft 是纯函数），
+      // 不依赖 CAD 插件本身；struct profile 故意不装 CAD，所以**不声明**
+      // `recommends: ['bio-plugin-cad']`，否则装配报告会长期挂一条降级噪声。
+      // 需要从图纸开始建模时切到 cad-only / 带 CAD 的 profile，`/api/draft/extract`
+      // 在 struct 下会明确回 503（缺图纸能力），手工建模不受影响。
     },
     {
       id: 'bio-plugin-struct-tools',
@@ -137,12 +148,19 @@ const STRUCT_LAYER = {
   ],
 }
 
-/** 结构专业。 */
+/**
+ * 结构专业：**不装 CAD 插件**。
+ *
+ * 结构工作台有自己的 3D 视口与 `/api/struct/*` 服务，求解 / 验算 / 工况树
+ * 都不经过 CAD。装 CAD 只会额外带来 15 个 `cad.*` 工具、图纸视口面板与
+ * `/api/draft/*` 能力，对结构设计是噪声。需要图纸编辑或从图纸提取时切到
+ * cad-only（或将来按需加载 CAD 的 profile）。
+ */
 export const STRUCT_PROFILE: BioProfile = {
   id: 'struct',
   name: '结构设计',
-  description: 'CAD 基线 + 结构工作台（femrs 求解、多高层特化）+ 图纸提取',
-  layers: [CAD_BASELINE, AI_LAYER, STRUCT_LAYER],
+  description: '结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件',
+  layers: [AI_LAYER, STRUCT_LAYER],
 }
 
 /** 只装 CAD，不装任何专业。 */

@@ -201,7 +201,7 @@ test('buildCaseTree：stale 结果不参与状态判断（不显示旧结论）'
 
 /* ─────────────────────────── 面板渲染 / 交互 ─────────────────────────── */
 
-test('面板：渲染节点、状态徽标与依赖行（组合 ← 工况）', async () => {
+test('面板：初态全折叠，节点本身（名称/类型/状态徽标）仍可见', async () => {
   const { container, unmount } = await mountTree()
   const finished = nodeRow(container, t('workbench.dead'))
   assert.match(finished.textContent, /恒载/)
@@ -212,13 +212,144 @@ test('面板：渲染节点、状态徽标与依赖行（组合 ← 工况）', 
   assert.match(combination.textContent, /组合/)
   assert.match(combination.textContent, /已完成/)
 
+  assert.equal(
+    findByClass(container, 'bio-case-dependency').length,
+    0,
+    '初态所有节点的依赖行都应折叠（不渲染）',
+  )
+  // 只有有依赖的节点才有箭头；两个组合各引用两条工况。
+  const toggles = findByClass(container, 'bio-case-toggle').filter(
+    (element) => element.dataset.action === 'toggle',
+  )
+  assert.deepEqual(
+    toggles.map((element) => element.dataset.caseName),
+    [t('workbench.fundamental'), t('workbench.characteristic')],
+  )
+  for (const toggle of toggles) assert.equal(toggle.textContent, '▸', '折叠箭头朝右')
+  unmount()
+})
+
+test('面板：点箭头只展开该节点的依赖行，且不会打开对话框', async () => {
+  const { container, opened, unmount } = await mountTree()
+  const toggle = findByClass(container, 'bio-case-toggle').find(
+    (element) =>
+      element.dataset.action === 'toggle' && element.dataset.caseName === t('workbench.fundamental'),
+  )
+  assert.ok(toggle !== undefined)
+  toggle.dispatch('click')
+
   const dependencies = findByClass(container, 'bio-case-dependency').map((row) => row.textContent)
-  assert.ok(dependencies.some((text) => /引用：恒载/.test(text)))
+  assert.ok(
+    dependencies.some((text) => /引用：恒载/.test(text)),
+    `依赖行应包含「引用：恒载」，实际：${dependencies.join(' | ')}`,
+  )
   assert.ok(
     dependencies.some((text) => /引用：风载/.test(text)),
     `依赖行应包含「引用：风载」，实际：${dependencies.join(' | ')}`,
   )
+  assert.equal(dependencies.length, 2, '只展开被点的那一个组合，另一组合仍折叠')
+  assert.equal(opened.length, 0, '点箭头是界面动作，不该打开编辑对话框')
+
+  // 再点一次收起：箭头回到 ▸、依赖行消失。
+  findByClass(container, 'bio-case-toggle')
+    .find(
+      (element) =>
+        element.dataset.action === 'toggle' &&
+        element.dataset.caseName === t('workbench.fundamental'),
+    )
+    .dispatch('click')
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
   unmount()
+})
+
+test('面板：选中工况不自动展开（折叠只在用户点箭头时改变）', async () => {
+  const { container, store, unmount } = await mountTree()
+  store.selectCase(t('workbench.fundamental'))
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
+  assert.equal(
+    findByClass(container, 'bio-case-toggle').find(
+      (element) => element.dataset.caseName === t('workbench.fundamental'),
+    ).textContent,
+    '▸',
+  )
+  unmount()
+})
+
+test('面板：同一文档的快照刷新保留展开状态；换文档（guid 变）回到全折叠', async () => {
+  let current = v4Document()
+  const source = createSource(current, v4Run())
+  source.document = () => current
+  const { container, store, unmount } = await mountTree({ source })
+
+  const toggleOf = (name) =>
+    findByClass(container, 'bio-case-toggle').find(
+      (element) => element.dataset.action === 'toggle' && element.dataset.caseName === name,
+    )
+
+  toggleOf(t('workbench.fundamental')).dispatch('click')
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 2)
+
+  // 同 guid 的新快照（document-changed / refresh 的典型形态）：保留用户展开。
+  current = v4Document()
+  store.refresh()
+  store.repaint()
+  assert.equal(
+    findByClass(container, 'bio-case-dependency').length,
+    2,
+    '同一份文档刷新快照不该自动折叠',
+  )
+  assert.equal(toggleOf(t('workbench.fundamental')).textContent, '▾')
+
+  // 换文档（guid 变）：展开状态属于旧文档，必须重置为全折叠。
+  current = v4Document({ guid: 'other-guid' })
+  store.refresh()
+  store.repaint()
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
+  assert.equal(toggleOf(t('workbench.fundamental')).textContent, '▸')
+  unmount()
+})
+
+test('面板：重新打开/导入文档（bio:document-opened）即使 guid 不变也回到全折叠', async () => {
+  const listeners = new Map()
+  const windowStub = {
+    addEventListener(type, handler) {
+      const list = listeners.get(type) ?? []
+      list.push(handler)
+      listeners.set(type, list)
+    },
+    removeEventListener(type, handler) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((item) => item !== handler))
+    },
+    dispatchEvent(event) {
+      for (const handler of [...(listeners.get(event.type) ?? [])]) handler(event)
+      return true
+    },
+  }
+  globalThis.window = windowStub
+  const { container, unmount } = await mountTree()
+  findByClass(container, 'bio-case-toggle')
+    .find((element) => element.dataset.action === 'toggle')
+    .dispatch('click')
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 2)
+
+  // guid 仍相同：只有"用户重开/导入文档"这个动作能把展开折回去。
+  windowStub.dispatchEvent({ type: 'bio:document-opened', detail: { guid: 'v4-test-guid' } })
+  assert.equal(findByClass(container, 'bio-case-dependency').length, 0)
+  assert.equal(
+    findByClass(container, 'bio-case-toggle').find((element) => element.dataset.action === 'toggle')
+      .textContent,
+    '▸',
+  )
+
+  // store 自己也为 `bio:document-opened` 挂着监听（文档替换/锁定同步），所以只能
+  // 断言"本面板那一条被解绑"，不能要求整个事件空了。
+  const beforeUnmount = (listeners.get('bio:document-opened') ?? []).length
+  unmount()
+  assert.equal(
+    (listeners.get('bio:document-opened') ?? []).length,
+    beforeUnmount - 1,
+    '卸载后解绑本面板的 opened 监听',
+  )
 })
 
 test('面板：点击工况节点打开工况对话框，点击组合节点打开组合对话框', async () => {

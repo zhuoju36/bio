@@ -65,7 +65,9 @@ const CLIENT_TOOL = defineTool({
 })
 
 const CAPS_STRUCT: ProfileCapabilities = {
-  cad: true,
+  // struct profile 不装 CAD（P92）：能力表要与真实装配一致，否则这里会掩盖
+  // "struct 下 cad.* 仍然可见"的回归。
+  cad: false,
   struct: true,
   structAnalysis: true,
   ai: true,

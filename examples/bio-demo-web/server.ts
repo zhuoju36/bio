@@ -1605,10 +1605,18 @@ async function handleRequest(
 
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
       if (!capabilities.cad || !capabilities.struct) {
+        // 图纸提取需要**两件事**：打开图纸（CAD/图纸能力）+ 提取规则（结构插件）。
+        // struct profile 故意不装 CAD，所以这里要如实说"缺图纸能力"，并给出
+        // 下一步（切 profile）；不能说成"求解/建模不可用"——手工建模与求解照常。
+        const missing = !capabilities.cad
+          ? 'CAD/图纸插件（bio-plugin-cad）'
+          : '结构插件（bio-plugin-struct）'
         json(response, 503, {
           error:
-            `当前 profile（${profileId}）没有装配所需能力：` +
-            '需要 CAD + 结构插件才能提取构件。',
+            `当前 profile（${profileId}）没有装配${missing}，无法从图纸提取构件。` +
+            // 切换路径由 appendProfileSwitchHint 统一追加，这里只说清缺什么、
+            // 以及"不装 CAD 不等于结构功能不可用"。
+            (capabilities.cad ? '' : '手工建模与求解不受影响。'),
         })
         return
       }

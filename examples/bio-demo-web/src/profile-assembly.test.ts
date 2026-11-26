@@ -28,7 +28,8 @@ import { createHost, createProfileRuntime, installLoader } from '@zhuoju36/bio-h
 import type { StructService } from '@zhuoju36/bio-plugin-struct'
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 
-import { STRUCT_PROFILE } from './profiles.ts'
+import { CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+import { capabilitiesOf } from './profile-switch.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** 清单里的相对入口（`./src/femrs-plugin.ts`）与包名都按 app 根解析，与 server.ts 一致。 */
@@ -111,6 +112,15 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     ]) {
       assert.ok(applied.includes(id), `${id} 应已装配；实际：${applied.join(', ')}`)
     }
+    // struct 不装 CAD：没有插件、没有能力、也没有"缺 bio-plugin-cad"的降级噪声。
+    assert.equal(applied.includes('bio-plugin-cad'), false, 'struct 不应装配 CAD 插件')
+    assert.deepEqual(report.degraded, [], '故意不装 CAD 不应被报成降级')
+    assert.deepEqual(capabilitiesOf(report), {
+      cad: false,
+      struct: true,
+      structAnalysis: true,
+      ai: true,
+    })
 
     // 提取：不是"方法存在"，而是真的能提取一次（定义引用齐全）。
     const struct: StructService = host.ctx.struct
@@ -130,6 +140,35 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     // 编排：工作台的入口也要在同一个 profile 里可用（提取之后要走它派生/求解）。
     assert.equal(typeof host.ctx.structAnalysis.open, 'function', 'ctx.structAnalysis.open 应可用')
     assert.equal(typeof host.ctx.structAnalysis.run, 'function', 'ctx.structAnalysis.run 应可用')
+  } finally {
+    await runtime.dispose()
+    await host.stop()
+    draftStub.cleanup()
+  }
+})
+
+test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', async () => {
+  const host = createHost()
+  await host.start()
+  installLoader(host, { root: APP_ROOT })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const runtime = createProfileRuntime(host, { root: APP_ROOT })
+
+  const draftStub = createDraftStub()
+  try {
+    const report = await runtime.apply(withTestKernels(CAD_ONLY_PROFILE, draftStub.modulePath))
+    assert.deepEqual(report.failed, [], 'cad-only 的清单应全部装配成功')
+    const applied = report.applied.map((entry) => entry.pluginId)
+    assert.deepEqual(applied.toSorted(), ['bio-plugin-ai', 'bio-plugin-cad'])
+    assert.deepEqual(capabilitiesOf(report), {
+      cad: true,
+      struct: false,
+      structAnalysis: false,
+      ai: true,
+    })
+    // 能力不是只看清单：CAD 服务真的装着（构造器已经读过一次 draft-io 版本）。
+    assert.equal(typeof host.ctx.cad.open, 'function')
+    assert.equal(host.ctx.cad.version, 'stub-draft-io')
   } finally {
     await runtime.dispose()
     await host.stop()

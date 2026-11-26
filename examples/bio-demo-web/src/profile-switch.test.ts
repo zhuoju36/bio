@@ -58,14 +58,14 @@ function report(
   }
 }
 
-/** struct profile 的完整装配（与真实环境一致的能力集合）。 */
+/** struct profile 的完整装配（与真实环境一致的能力集合；**不含 CAD**）。 */
 const STRUCT_REPORT = report([
-  'bio-plugin-cad',
   'bio-plugin-ai',
   'bio-plugin-struct-workbench',
   'bio-plugin-struct-solver-femrs',
   'bio-plugin-struct-multistory',
   'bio-plugin-struct',
+  'bio-plugin-struct-tools',
   'bio-plugin-files',
 ])
 
@@ -392,6 +392,32 @@ test('clientModules 只下发装配成功的插件；failed 的不下发', () =>
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-cad'])
 })
 
+test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', () => {
+  const manifestsOf = (profile: BioProfile) =>
+    profile.layers.flatMap((layer) => layer.manifests)
+  const structIds = manifestsOf(STRUCT_PROFILE).map((manifest) => manifest.id)
+  assert.equal(structIds.includes('bio-plugin-cad'), false, 'struct 的清单里不能出现 bio-plugin-cad')
+  assert.deepEqual(structIds, [
+    'bio-plugin-ai',
+    'bio-plugin-struct-workbench',
+    'bio-plugin-struct-solver-femrs',
+    'bio-plugin-struct-multistory',
+    'bio-plugin-struct',
+    'bio-plugin-struct-tools',
+    'bio-plugin-files',
+  ])
+  // 软依赖也不写：否则装配报告会把"故意不装 CAD"报成降级噪声。
+  for (const manifest of manifestsOf(STRUCT_PROFILE)) {
+    assert.equal(
+      (manifest.recommends ?? []).includes('bio-plugin-cad'),
+      false,
+      `${manifest.id} 不应 recommend bio-plugin-cad`,
+    )
+  }
+  const cadIds = manifestsOf(CAD_ONLY_PROFILE).map((manifest) => manifest.id)
+  assert.deepEqual(cadIds, ['bio-plugin-cad', 'bio-plugin-ai'], 'cad-only 行为不变')
+})
+
 test('能力由装配报告推导，不访问运行时', () => {
   assert.deepEqual(capabilitiesOf(CAD_REPORT), {
     cad: true,
@@ -402,7 +428,8 @@ test('能力由装配报告推导，不访问运行时', () => {
   assert.deepEqual(capabilitiesOf(report([])), NO_CAPABILITIES)
   assert.deepEqual(
     capabilitiesOf(STRUCT_REPORT),
-    { cad: true, struct: true, structAnalysis: true, ai: true },
+    // struct 不装 CAD：cad 能力必须是 false，否则路由会把 /api/draft/* 当成可用。
+    { cad: false, struct: true, structAnalysis: true, ai: true },
   )
 })
 

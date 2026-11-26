@@ -10,7 +10,7 @@
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
->   `p88-acceptance.mjs`、`p90-acceptance.mjs`；
+>   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -31,6 +31,19 @@
 
 > 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
 > 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
+
+`p92-*.png` + `p92-struct-no-cad.md` + `p92-acceptance.mjs` + `p92-verify-log.txt`
+—— struct 去 CAD + 工况树默认全折叠的验收（分支 `feat-struct-no-cad`，基线
+`main@862401c`，端口 5150/5149）：struct 装配无 `bio-plugin-cad`、无 CAD 客户端
+模块、「缺 CAD」降级为 0，能力 `cad=false`；`/api/draft/*` 与图纸提取端点回 503
+并给可操作提示（不 500），`/api/tools` = 16 个 `struct.*`；功能区 8 个结构页签、
+无 CAD 页签，AI 面板客户端 0 · 服务端 16；门式刚架可打开/求解/模型检查；工况树
+初态全折叠、点箭头展开 2 条依赖、切到方板再回来恢复全折叠。cad-only 行为不变：
+`bio-plugin-cad` 仍在、15 个 CAD 工具、页签 开始/文件/工具。真机 **52 / 52**，
+控制台除既有 `/api/struct/state` 503 外 0 error；src 2773 / test 277 / workbench
+774 / demo 562 / analysis 825 / model 501 / norm-cn 156，i18n 63.7%。明细见验收
+文档。p92-01 工况树折叠特写、p92-01b 展开对照、p92-02 struct 整页、p92-03 AI
+工具、p92-04 cad-only 整页。
 
 `p90-*.png` + `p90-ribbon-cad.md` + `p90-acceptance.mjs` + `p90-verify-log.txt`
 —— CAD ribbon 迁入平台外壳**唯一功能区**的验收（分支 `feat-ribbon-cad`，基线
