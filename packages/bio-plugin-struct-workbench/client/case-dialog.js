@@ -60,6 +60,7 @@ import {
   resolveSource,
 } from './load-editor-dialog.js'
 import { memberKindLabel } from './labels.js'
+import { explicitGroupSummary, stageGroupIssues } from './stages.js'
 import { memberAnchorPoints } from './nodes.js'
 import { formatNumber } from './units.js'
 import {
@@ -998,8 +999,80 @@ export function timeLoadRowErrors(rows, document) {
   return errors
 }
 
-/** 解析施工阶段的 JSON 文本；返回 `{ stages }` 或 `{ error }`。 */
-export function parseStages(text) {
+/**
+ * 把 `stages.js` 的稳定问题码翻成用户读得懂的话。
+ *
+ * 规则本身只在 `stages.js` 里写一次（与文档校验器同口径）；这里只负责措辞。
+ * 界面不重复造"什么算非法组"的规则——否则对话框接受、服务端拒绝的错位迟早出现。
+ */
+function stageGroupIssueMessage(issue, index) {
+  const label = index + 1
+  switch (issue?.code) {
+    case 'stage-groups-malformed':
+      return t('workbench.case.stage.groups-malformed', { index: label, field: issue.field })
+    case 'stage-group-id-invalid':
+      return t('workbench.case.stage.group-id-invalid', {
+        index: label,
+        field: issue.field,
+        value: JSON.stringify(issue.value ?? null),
+      })
+    case 'stage-group-missing':
+      return t('workbench.case.stage.group-missing', {
+        index: label,
+        field: issue.field,
+        group: issue.groupId,
+      })
+    case 'stage-group-not-explicit':
+      return t('workbench.case.stage.group-not-explicit', {
+        index: label,
+        field: issue.field,
+        group: issue.groupId,
+        name: issue.groupName,
+        membership: issue.membership === undefined ? 'resolved' : String(issue.membership),
+      })
+    case 'stage-group-empty':
+      return t('workbench.case.stage.group-empty', {
+        index: label,
+        field: issue.field,
+        group: issue.groupId,
+        name: issue.groupName,
+      })
+    case 'stage-group-non-2node':
+      return t('workbench.case.stage.group-non-2node', {
+        index: label,
+        field: issue.field,
+        group: issue.groupId,
+        name: issue.groupName,
+        members: (issue.members ?? [])
+          .map((member) => `#${member.memberId}（${member.kind}）`)
+          .join('、'),
+      })
+    case 'stage-member-both':
+      return t('workbench.case.stage.member-both', {
+        index: label,
+        members: (issue.members ?? []).join('、'),
+      })
+    case 'stage-members-malformed':
+      return t('workbench.case.stage.members-malformed', { index: label, field: issue.field })
+    case 'stage-member-id-invalid':
+      return t('workbench.case.stage.member-id-invalid', {
+        index: label,
+        field: issue.field,
+        value: JSON.stringify(issue.value ?? null),
+      })
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 解析施工阶段的 JSON 文本；返回 `{ stages }` 或 `{ error }`。
+ *
+ * `document` 用来按当前文档校验 `activateGroups` / `deactivateGroups`：
+ * 未知组、`resolved` 组、空组、展开后含壳 / 实体、同阶段激活与拆除冲突都会在
+ * **保存前**给出可读错误（服务端仍会再校验一遍，界面漏判时拦得住）。
+ */
+export function parseStages(text, document) {
   const raw = String(text ?? '').trim()
   if (raw === '') return { error: t('workbench.case.stage.empty') }
   let parsed
@@ -1020,6 +1093,11 @@ export function parseStages(text) {
     }
     if (typeof stage.name !== 'string' || stage.name.trim() === '') {
       return { error: t('workbench.case.stage.name', { index: index + 1 }) }
+    }
+    if (document !== undefined && document !== null) {
+      const issues = stageGroupIssues(document, stage)
+      const message = stageGroupIssueMessage(issues[0], index)
+      if (message !== undefined) return { error: message }
     }
   }
   return { stages: parsed }
@@ -1177,7 +1255,7 @@ export function missingDensityMaterials(document) {
  * 只做"输入 → 文档形状"的转换，不再校验：调用方必须先跑校验，否则这里会抛
  * （宁可抛，也不能把 `NaN` 写进文档）。
  */
-export function buildCaseDefinition(draft) {
+export function buildCaseDefinition(draft, document) {
   const name = String(draft.name ?? '').trim()
   const loads = (Array.isArray(draft.loads) ? draft.loads : []).map((row) => {
     const factor = numberFromText(row.factor)
@@ -1189,7 +1267,7 @@ export function buildCaseDefinition(draft) {
   const definition = {
     name,
     type: draft.type,
-    spec: specFromDraft(draft),
+    spec: specFromDraft(draft, document),
     ...(loads.length === 0 ? {} : { loads }),
   }
   if (draft.initial === 'continue') {
@@ -1221,7 +1299,7 @@ function massSourceSpecFields(params) {
 }
 
 /** 按类型构造 spec；同类型编辑时把本窗口不编辑的字段原样带回。 */
-function specFromDraft(draft) {
+function specFromDraft(draft, document) {
   const params = draft.params ?? blankParams()
   const preserve = (keys) => {
     if (draft.originalType !== draft.type) return {}
@@ -1337,7 +1415,7 @@ function specFromDraft(draft) {
       }
     }
     case 'staged-construction': {
-      const parsed = parseStages(params.stagesText)
+      const parsed = parseStages(params.stagesText, document)
       if (parsed.error !== undefined) {
         throw new Error(`buildCaseDefinition：${parsed.error}`)
       }
@@ -1726,7 +1804,7 @@ export function caseDraftErrors(draft, document, options = {}) {
       break
     }
     case 'staged-construction': {
-      const parsed = parseStages(params.stagesText)
+      const parsed = parseStages(params.stagesText, document)
       if (parsed.error !== undefined) push('spec.stagesText', parsed.error)
       break
     }
@@ -2147,6 +2225,8 @@ export function openCaseDialog(api, options = {}) {
 
   /** 当前类型参数字段名 → 控件（每次重建参数面板时更新）。 */
   let paramControls = {}
+  /** 施工阶段输入旁的「可用显式编组」清单（只在 staged 类型下存在）。 */
+  let stageGroupsNote = null
   /**
    * 时程荷载行 → `{ root, error }`（每次重建参数面板时更新）。
    *
@@ -2355,6 +2435,7 @@ export function openCaseDialog(api, options = {}) {
   function renderParams() {
     paramsHost.replaceChildren()
     paramControls = {}
+    stageGroupsNote = null
     tableEditors = []
     const type = draft.type
     const add = (element) => paramsHost.append(element)
@@ -2987,15 +3068,19 @@ export function openCaseDialog(api, options = {}) {
         }
         paramsNote.textContent = t('workbench.case.dialog.spectrum-note')
         break
-      case 'staged-construction':
+      case 'staged-construction': {
         addTextArea(
           'spec.stagesText',
           t('workbench.case.dialog.stages'),
           draft.params.stagesText,
-          8,
+          10,
+          '[\n  { "name": "第 1 段", "activateGroups": [12], "loads": [{ "pattern": "恒载", "factor": 1 }] },\n  { "name": "第 2 段", "activates": [7], "loads": [] }\n]',
         )
+        stageGroupsNote = kit.note('case-param-stage-groups', '')
+        add(stageGroupsNote)
         paramsNote.textContent = t('workbench.case.dialog.stages-note')
         break
+      }
       default:
         paramsNote.textContent = t('workbench.case.dialog.not-implemented')
         break
@@ -3036,6 +3121,31 @@ export function openCaseDialog(api, options = {}) {
    * `refresh()` 是**唯一**写界面状态的地方：任何输入变化、类型切换、初始条件
    * 切换都走它，避免出现"某个分支忘了更新按钮 / 红框"。
    */
+  /**
+   * 画"可用的显式编组"清单（工况对话框里按组激活的入口）。
+   *
+   * 清单随当前文档刷新：新建 / 改名 / 加删成员后重开对话框（或文档事件重读）
+   * 就能看到新数字。这里不缓存，避免"组已经改了，清单还是旧的"。
+   */
+  function paintStageGroups() {
+    if (stageGroupsNote === null) return
+    const groups = explicitGroupSummary(currentDocument)
+    if (groups.length === 0) {
+      stageGroupsNote.textContent = t('workbench.case.dialog.stages-groups-empty')
+      return
+    }
+    const list = groups
+      .map((group) =>
+        t('workbench.case.dialog.stages-group-item', {
+          id: group.id,
+          name: group.name,
+          count: group.memberCount,
+        }),
+      )
+      .join('；')
+    stageGroupsNote.textContent = t('workbench.case.dialog.stages-groups', { list })
+  }
+
   function refresh() {
     const before = readDraft()
     const typeChanged = before.type !== draft.type
@@ -3051,6 +3161,7 @@ export function openCaseDialog(api, options = {}) {
       ? t('workbench.case.dialog.inherit-note')
       : policy.reason
 
+    paintStageGroups()
     const errors = caseDraftErrors(draft, currentDocument, { editingName })
     const messageOfField = new Map()
     for (const error of errors) {
@@ -3123,7 +3234,7 @@ export function openCaseDialog(api, options = {}) {
     refresh()
     let definition
     try {
-      definition = buildCaseDefinition(draft)
+      definition = buildCaseDefinition(draft, currentDocument)
     } catch (error) {
       footerError.textContent = messageOf(error)
       footerError.hidden = false

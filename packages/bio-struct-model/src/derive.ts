@@ -41,6 +41,7 @@ import {
   caseAnalysisType,
   createBuiltinSectionShapeRegistry,
   frameAxes,
+  groupMembershipOf,
   hashStagedAnalysis,
   isCaseType,
   isCombinationKind,
@@ -91,6 +92,7 @@ import type {
   ElementTemperature,
   FrameAxes,
   GroundMotionLoad,
+  Group,
   LineLoad,
   Load,
   LoadCase,
@@ -2234,6 +2236,14 @@ export interface DerivedStage {
   readonly members: readonly number[]
   /** 本阶段**新增激活**的单元 id（派生后，与最终模型同一套 id）。 */
   readonly elements: readonly number[]
+  /**
+   * 本阶段新增激活集合里**来自哪些显式编组**（ADR-0036；缺省 = 全部手写 id）。
+   *
+   * 文档里阶段只写组 id，派生后成员已经展开进 `members` / `elements` / `model`；
+   * 本字段保留"这一步来自哪些组"的溯源，供界面与报告显示。它**不进哈希**：
+   * 改这些组本身会改变展开后的成员，阶段子模型哈希自然会变；组 id 只是来源标签。
+   */
+  readonly activatedByGroups?: readonly number[]
   /** 该阶段的完整子 IR（活动集全量、全局稳定 id、一个增量工况）。 */
   readonly model: AnalysisModel
 }
@@ -7651,6 +7661,324 @@ function deriveCombinations(
 /* ───────────────────── 施工阶段子模型（ADR-0022 §二） ───────────────────── */
 
 /**
+ * 施工阶段里**按组**声明的来源（ADR-0036）。
+ *
+ * 不进 IR、不进阶段哈希：它只是"这条阶段的这个增量集合来自哪些编组"的
+ * 可读溯源，供界面 / 报告显示；求解器看到的是展开后的构件 id。
+ */
+interface StageGroupSource {
+  readonly activateGroups: readonly number[]
+  readonly deactivateGroups: readonly number[]
+}
+
+/** 施工阶段按组展开的结果：规范化后的工况表 + 每条阶段的编组来源。 */
+interface StagedGroupExpansion {
+  /**
+   * 规范化后的工况表。
+   *
+   * 没有任何 `activateGroups` / `deactivateGroups` 时**返回原数组与同样的对象**
+   * （不是逐条复制）：没有按组阶段的文档，IR 必须逐位不变。
+   */
+  readonly loadCases: readonly DocumentLoadCase[]
+  /** 工况下标 → 每条阶段的编组来源（与 `spec.stages` 同序；无组时缺省）。 */
+  readonly sourcesByCaseIndex: ReadonlyMap<number, readonly StageGroupSource[]>
+}
+
+/** 组 id → 成员 id（来自当前文档的 `member.groupIds`，ADR-0035 单一真相源）。 */
+function groupMemberIndex(
+  members: readonly StructMember[],
+  groups: readonly Group[],
+): {
+  readonly explicitGroupById: ReadonlyMap<number, Group>
+  readonly memberIdsByGroup: ReadonlyMap<number, readonly number[]>
+} {
+  const explicitGroupById = new Map<number, Group>()
+  for (const group of groups) {
+    if (!isRecord(group)) continue
+    const id: unknown = group.id
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    if (groupMembershipOf(group) !== 'explicit') continue
+    explicitGroupById.set(id, group)
+  }
+  const memberIdsByGroup = new Map<number, number[]>()
+  for (const member of members) {
+    if (!isRecord(member)) continue
+    const memberId: unknown = member.id
+    if (typeof memberId !== 'number' || !Number.isInteger(memberId) || memberId <= 0) continue
+    const raw: unknown = member.groupIds
+    if (!Array.isArray(raw)) continue
+    for (const value of raw) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) continue
+      const list = memberIdsByGroup.get(value)
+      if (list === undefined) memberIdsByGroup.set(value, [memberId])
+      else list.push(memberId)
+    }
+  }
+  return { explicitGroupById, memberIdsByGroup }
+}
+
+/**
+ * 把施工阶段里的 `activateGroups` / `deactivateGroups` 展开成构件 id（ADR-0036）。
+ *
+ * ## 为什么在派生期展开，而不是在文档里存展开结果
+ *
+ * 成员关系的单一真相源是 `DocumentMember.groupIds`（ADR-0035 D2）。若文档里
+ * 另存一份展开后的成员列表，改组 / 删构件 / 撤销时就要同步两份镜像；任何一处
+ * 漏改都会让"阶段到底装了什么"与"组里现在有谁"永久分叉，且不会报错。
+ * 派生是纯函数、每次从当前文档重算，展开结果天然不会过期。
+ *
+ * ## 规范化口径（为了"按组"与"手写 id"逐位一致）
+ *
+ * 展开后的成员与同阶段手写的 `activates` / `deactivates` **取并集、去重、升序**；
+ * 规范化后的阶段对象写回 IR 的 `staged-construction` 工况 `spec`（所以在 IR 里
+ * 看到的只有真实构件 id，不再有编组字段）。手写 id 的文档本来就没有编组字段，
+ * 因此同一条阶段序列的两种写法会得到**同一个 IR 与同一个 inputHash**。
+ *
+ * 没有编组字段的阶段 / 工况**原样返回**（不复制、不改顺序）：没有按组阶段的
+ * 文档，IR 与改造前逐位一致。
+ */
+function expandStagedGroupReferences(
+  loadCases: readonly DocumentLoadCase[],
+  members: readonly StructMember[],
+  groups: readonly Group[],
+): StagedGroupExpansion {
+  const stagedIndexes: number[] = []
+  for (const [index, loadCase] of loadCases.entries()) {
+    if (isRecord(loadCase) && loadCase.type === 'staged-construction') stagedIndexes.push(index)
+  }
+  if (stagedIndexes.length === 0) return { loadCases, sourcesByCaseIndex: new Map() }
+
+  const { explicitGroupById, memberIdsByGroup } = groupMemberIndex(members, groups)
+  const memberById = new Map<number, StructMember>()
+  for (const member of members) {
+    if (!isRecord(member)) continue
+    const id: unknown = member.id
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0 && !memberById.has(id)) {
+      memberById.set(id, member)
+    }
+  }
+
+  const groupLabelOf = (groupId: number): string => {
+    const group = explicitGroupById.get(groupId)
+    const name = group !== undefined && typeof group.name === 'string' ? group.name : '?'
+    return `编组 ${groupId}（${name}）`
+  }
+
+  const readPositiveIds = (raw: unknown, stageLabel: string, field: string): readonly number[] => {
+    if (raw === undefined) return []
+    if (!Array.isArray(raw)) {
+      throw new Error(
+        `document-malformed: ${stageLabel} 的 ${field} 必须是正整数 id 数组` +
+          `（实际 ${describeValue(raw)}）。`,
+      )
+    }
+    const ids: number[] = []
+    for (const value of raw) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        throw new Error(
+          `stage-group-id-invalid: ${stageLabel} 的 ${field} 含非法 id ${describeValue(value)}；` +
+            '必须是正整数（文档层实体 id）。',
+        )
+      }
+      ids.push(value)
+    }
+    return ids
+  }
+
+  const readGroupIds = (
+    raw: unknown,
+    stageLabel: string,
+    field: 'activateGroups' | 'deactivateGroups',
+  ): { readonly groupIds: readonly number[]; readonly memberIds: readonly number[] } => {
+    if (raw === undefined) return { groupIds: [], memberIds: [] }
+    if (!Array.isArray(raw)) {
+      throw new Error(
+        `document-malformed: ${stageLabel} 的 ${field} 必须是显式编组 id 数组` +
+          `（实际 ${describeValue(raw)}）。`,
+      )
+    }
+    const groupIds: number[] = []
+    const memberIds: number[] = []
+    const seenGroups = new Set<number>()
+    const seenMembers = new Set<number>()
+    for (const value of raw) {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        throw new Error(
+          `stage-group-id-invalid: ${stageLabel} 的 ${field} 含非法编组 id ${describeValue(value)}；` +
+            '必须是正整数（通用编组的 id）。',
+        )
+      }
+      if (seenGroups.has(value)) continue
+      seenGroups.add(value)
+      const group = explicitGroupById.get(value)
+      if (group === undefined) {
+        // 存在但不是 explicit（resolved / 缺省）与"不存在"是两种修法，分别报。
+        const anyGroup = groups.find(
+          (candidate) => isRecord(candidate) && candidate.id === value,
+        )
+        if (anyGroup !== undefined) {
+          throw new Error(
+            `stage-group-not-explicit: ${stageLabel} 的 ${field} 引用了 ${groupLabelOf(value)}，` +
+              `但该组的 membership=${describeValue(anyGroup.membership)}（缺省 = resolved，成员由` +
+              '特化规则派生）。施工阶段按组只接受 membership: explicit 的通用编组：' +
+              '特化分组的归属是派生规则（ADR-0035），不能当显式集合。' +
+              '请改用通用编组，或把成员直接写成构件 id。',
+          )
+        }
+        throw new Error(
+          `stage-group-missing: ${stageLabel} 的 ${field} 引用了不存在的显式编组 ${value}；` +
+            '组可能已被删除（store 会清掉成员的 groupIds），或文档被手工改过。' +
+            '请重建该组，或把这一项从阶段里删掉。',
+        )
+      }
+      const groupMemberIds = (memberIdsByGroup.get(value) ?? []).filter((memberId) =>
+        memberById.has(memberId),
+      )
+      if (groupMemberIds.length === 0) {
+        throw new Error(
+          `stage-group-empty: ${stageLabel} 的 ${field} 引用了 ${groupLabelOf(value)}，` +
+            '但该组没有成员：空组展开成空集，阶段会静默少激活 / 少拆除一批构件。' +
+            '请先给该组加构件（编组对话框的「加入编组」，或构件属性里的编组），再把它写进施工阶段。',
+        )
+      }
+      const nonTwoNode = groupMemberIds.filter((memberId) => {
+        const member = memberById.get(memberId)
+        return member !== undefined && !isFrameKind(member.kind)
+      })
+      if (nonTwoNode.length > 0) {
+        const details = nonTwoNode
+          .map((memberId) => `构件 ${memberId}（${memberById.get(memberId)?.kind ?? '?'}）`)
+          .join('、')
+        throw new Error(
+          `stage-group-non-2node: ${stageLabel} 通过 ${groupLabelOf(value)} ` +
+            `${field === 'activateGroups' ? '激活' : '拆除'} ${details}，但施工阶段只支持 2 结点单元` +
+            '（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与派生' +
+            '都没有它们的分阶段装配路径（staged_supported = false）。' +
+            '改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；' +
+            '② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。',
+        )
+      }
+      groupIds.push(value)
+      for (const memberId of groupMemberIds) {
+        if (seenMembers.has(memberId)) continue
+        seenMembers.add(memberId)
+        memberIds.push(memberId)
+      }
+    }
+    return { groupIds, memberIds }
+  }
+
+  const normalizedLoadCases = [...loadCases]
+  const sourcesByCaseIndex = new Map<number, readonly StageGroupSource[]>()
+
+  for (const caseIndex of stagedIndexes) {
+    const loadCase = loadCases[caseIndex]
+    if (!isRecord(loadCase)) continue
+    const spec: unknown = loadCase.spec
+    if (!isRecord(spec)) continue
+    const rawStages: unknown = spec.stages
+    if (!Array.isArray(rawStages)) continue
+
+    let changed = false
+    const sources: StageGroupSource[] = []
+    const normalizedStages = rawStages.map((rawStage, stageIndex) => {
+      const stageLabel = `施工阶段工况 ${JSON.stringify(loadCase.name)} 的第 ${stageIndex + 1} 个阶段`
+      if (!isRecord(rawStage)) {
+        sources.push({ activateGroups: [], deactivateGroups: [] })
+        return rawStage
+      }
+      const rawActivateGroups: unknown = rawStage['activateGroups']
+      const rawDeactivateGroups: unknown = rawStage['deactivateGroups']
+      if (rawActivateGroups === undefined && rawDeactivateGroups === undefined) {
+        sources.push({ activateGroups: [], deactivateGroups: [] })
+        return rawStage
+      }
+      changed = true
+      const explicitActivates = readPositiveIds(
+        rawStage['activates'],
+        stageLabel,
+        'activates',
+      )
+      const explicitDeactivates = readPositiveIds(
+        rawStage['deactivates'],
+        stageLabel,
+        'deactivates',
+      )
+      // 同一列表内的重复手写 id 仍要显式失败（并集去重只针对"编组 ∩ 手写"
+      // 这种同一集合的两种表达，不替用户吞掉真正的重复声明）。
+      for (const [field, ids] of [
+        ['activates', explicitActivates],
+        ['deactivates', explicitDeactivates],
+      ] as const) {
+        if (new Set(ids).size !== ids.length) {
+          throw new Error(
+            `stage-member-duplicate: ${stageLabel} 的 ${field} 重复列出构件 id；` +
+              '同一构件在一个阶段里只能出现一次（编组展开与手写 id 的并集会去重，' +
+              '但手写列表内部的重复是编辑错误）。',
+          )
+        }
+      }
+
+      const activateGroups = readGroupIds(
+        rawActivateGroups,
+        stageLabel,
+        'activateGroups',
+      )
+      const deactivateGroups = readGroupIds(
+        rawDeactivateGroups,
+        stageLabel,
+        'deactivateGroups',
+      )
+      const sortedUnique = (values: readonly number[]): number[] => [...new Set(values)].sort((a, b) => a - b)
+      const finalActivates = sortedUnique([...explicitActivates, ...activateGroups.memberIds])
+      const finalDeactivates = sortedUnique([
+        ...explicitDeactivates,
+        ...deactivateGroups.memberIds,
+      ])
+      const both = finalActivates.filter((memberId) => finalDeactivates.includes(memberId))
+      if (both.length > 0) {
+        throw new Error(
+          `stage-member-both: ${stageLabel} 同时激活与拆除了构件 ${both.join('、')}；` +
+            '同一阶段内的激活 / 拆除没有先后顺序（阶段只写增量集合），同一构件不能既装又拆。' +
+            '请把它拆成两个阶段，或删掉其中一边。',
+        )
+      }
+
+      sources.push({
+        activateGroups: activateGroups.groupIds,
+        deactivateGroups: deactivateGroups.groupIds,
+      })
+      const normalized: Record<string, unknown> = { ...rawStage }
+      // 只有原阶段有 activates，或本阶段真的通过编组激活，才写回 activates：
+      // 纯拆除阶段不凭空多出一个空数组（否则与手写文档的 IR 不再是同一份）。
+      if (rawStage['activates'] !== undefined || activateGroups.memberIds.length > 0) {
+        normalized['activates'] = finalActivates
+      } else {
+        delete normalized['activates']
+      }
+      if (finalDeactivates.length > 0) normalized['deactivates'] = finalDeactivates
+      else delete normalized['deactivates']
+      delete normalized['activateGroups']
+      delete normalized['deactivateGroups']
+      return normalized
+    })
+
+    if (!changed) continue
+    sourcesByCaseIndex.set(caseIndex, sources)
+    // 断言说明：`loadCase` 来自 `DocumentLoadCase` 数组，这里只替换它自己的
+    // `spec.stages`（规范化仍是同一个阶段结构：名字 / 构件 id / 荷载引用 /
+    // deactivates）；判别联合的 `type` 与 `spec.type` 未改，所以仍是同一分支。
+    normalizedLoadCases[caseIndex] = {
+      ...loadCase,
+      spec: { ...spec, stages: normalizedStages },
+    } as unknown as DocumentLoadCase
+  }
+
+  return { loadCases: normalizedLoadCases, sourcesByCaseIndex }
+}
+
+
+/**
  * 一个施工阶段的**派生用**计划步。
  *
  * 来自 v4 `staged-construction` 工况的 `spec.stages`（ADR-0024 §1）：v4 阶段没有
@@ -7662,6 +7990,15 @@ interface StagedPlanStep {
   readonly name: string
   readonly activates: readonly number[]
   readonly deactivates?: readonly number[]
+  /**
+   * 本阶段激活集合里**来自哪些显式编组**（ADR-0036）。
+   *
+   * 只做溯源与界面显示，不进阶段哈希、不进 IR：真正参与求解的是上面的
+   * `activates` / `deactivates`（已展开成构件 id）。
+   */
+  readonly activatedByGroups?: readonly number[]
+  /** 本阶段拆除集合里来自哪些显式编组（语义同 {@link activatedByGroups}）。 */
+  readonly deactivatedByGroups?: readonly number[]
   readonly loads: readonly CaseLoadRef[]
 }
 
@@ -7714,6 +8051,7 @@ interface StageBuildContext {
  */
 function stagedPlanSteps(
   input: readonly DocumentLoadCase[],
+  sourcesByCaseIndex: ReadonlyMap<number, readonly StageGroupSource[]> = new Map(),
 ): readonly StagedPlanStep[] | undefined {
   const stagedCases = input.filter(
     (loadCase): loadCase is Extract<DocumentLoadCase, { type: 'staged-construction' }> =>
@@ -7743,6 +8081,8 @@ function stagedPlanSteps(
         '没有阶段的阶段化运行没有语义，派生不会把它当成"0 个阶段"继续。',
     )
   }
+  const caseIndex = input.indexOf(stagedCase)
+  const groupSources = sourcesByCaseIndex.get(caseIndex) ?? []
   const steps: StagedPlanStep[] = []
   for (const [index, raw] of rawStages.entries()) {
     if (!isRecord(raw)) {
@@ -7779,11 +8119,18 @@ function stagedPlanSteps(
           `（实际 ${describeValue(loads)}）。`,
       )
     }
+    const source = groupSources[index]
     steps.push({
       id: index + 1,
       name,
       activates: (activates ?? []) as readonly number[],
       ...(deactivates === undefined ? {} : { deactivates: deactivates as readonly number[] }),
+      ...(source === undefined || source.activateGroups.length === 0
+        ? {}
+        : { activatedByGroups: source.activateGroups }),
+      ...(source === undefined || source.deactivateGroups.length === 0
+        ? {}
+        : { deactivatedByGroups: source.deactivateGroups }),
       loads: (loads ?? []) as readonly CaseLoadRef[],
     })
   }
@@ -8168,6 +8515,9 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       name: stageName,
       members: stageMembers,
       elements: newElementIds,
+      ...(stage.activatedByGroups === undefined
+        ? {}
+        : { activatedByGroups: stage.activatedByGroups }),
       model: stageModel,
     })
   }
@@ -8380,10 +8730,19 @@ export function deriveAnalysisModel(
     model.massSources === undefined
       ? []
       : requireCollection<MassSourceDef>(model.massSources, 'massSources')
-  const loadCasesInput =
+  const rawLoadCasesInput =
     model.loadCases === undefined
       ? []
       : requireCollection<DocumentLoadCase>(model.loadCases, 'loadCases')
+  // 施工阶段的按组激活 / 拆除在**派生期**展开（ADR-0036）：组 → 成员来自当前
+  // 文档的 `member.groupIds`（单一真相源），展开结果规范化后写回 IR 的阶段定义，
+  // 因此"按组"与"手写 id"两种表达得到同一份 IR 与同一个 inputHash。
+  const stagedGroupExpansion = expandStagedGroupReferences(
+    rawLoadCasesInput,
+    members,
+    Array.isArray(model.groups) ? model.groups : [],
+  )
+  const loadCasesInput = stagedGroupExpansion.loadCases
   const combinationsInput =
     model.loadCombinations === undefined
       ? []
@@ -9388,7 +9747,7 @@ export function deriveAnalysisModel(
   //
   // 缺省 / 空数组 = 不分阶段：`stages` 键根本不出现，派生结果与改造前逐位一致
   // （这是 T1 的硬门）。运行时的非数组按坏数据显式失败，不静默当成"没有阶段"。
-  const stagedSteps = stagedPlanSteps(loadCasesInput)
+  const stagedSteps = stagedPlanSteps(loadCasesInput, stagedGroupExpansion.sourcesByCaseIndex)
   let stages: readonly DerivedStage[] | undefined
   if (stagedSteps !== undefined && stagedSteps.length > 0) {
       stages = buildStagedModels({
