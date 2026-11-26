@@ -125,7 +125,12 @@ import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
 import { structProjectTools } from './src/struct-tools-project.ts'
-import { StructEventHub, bridgeStructEvents } from './src/struct-events.ts'
+import {
+  STRUCT_EVENT_NAMES,
+  StructEventHub,
+  bridgeStructEvents,
+  serializeLockChanged,
+} from './src/struct-events.ts'
 import {
   WorkspaceFilesError,
   listWorkspaceDirectory,
@@ -539,6 +544,48 @@ function respondModelLocked(
     },
   })
   return true
+}
+
+/**
+ * 写服务端模型锁，并在**状态真的变化**时推送 `struct/lock-changed`。
+ *
+ * 只有这里改 `DocumentSession.locked`：显式 `POST /api/struct/lock` 与打开/
+ * 替换文档后释放锁。推送让所有已连接的客户端（含另一个窗口、AI 面板之外的
+ * 界面）无需刷新就看到锁状态；同值重复调用不推——SSE 是"变化"通知，不是轮询。
+ *
+ * 推送失败只记日志：锁已经写进服务端，客户端下次 `/api/struct/state` 会校准，
+ * 不能因为一个断开的 SSE 连接把锁回滚。
+ *
+ * @returns 状态是否真的改变
+ */
+function setServerModelLock(locked: boolean): boolean {
+  const changed = documentSession.setLocked(locked)
+  if (!changed) return false
+  try {
+    structEvents.publish({
+      event: STRUCT_EVENT_NAMES.lockChanged,
+      // `at` 由服务端生成：客户端的时间不可信，跨窗口排查要同一口时钟。
+      data: serializeLockChanged({ locked, at: new Date().toISOString() }),
+    })
+  } catch (error) {
+    console.error('[bio-demo] 推送模型锁变化失败（界面会在下次快照读取时校准）', error)
+  }
+  return true
+}
+
+/**
+ * 打开/替换文档成功后释放模型锁。
+ *
+ * 锁属于**被替换的那份模型**：新文档不是用户锁住的那份，继续锁着会让界面
+ * 看起来"刚打开就不能编辑"。这也是验收里"切工作区 → 锁复位"的落点——工作区
+ * 切换走 `/api/struct/open`，服务端在这里释放并推送。
+ *
+ * 只对成功的 open 调用（由 `openRequest` 的 `observer.opened` 触发），打开失败
+ * 不释放：用户还在原模型上，锁必须还在。
+ */
+function releaseLockAfterDocumentReplaced(): void {
+  if (documentSession.locked !== true) return
+  setServerModelLock(false)
 }
 
 /**
@@ -1898,8 +1945,11 @@ async function handleRequest(
           ? payload.workspace
           : undefined
       const attempt = openRequest(host.ctx.structAnalysis, payload, {
-        opened: (document) =>
-          documentSession.recordOpen(previous, document, requestedWorkspace),
+        opened: (document) => {
+          documentSession.recordOpen(previous, document, requestedWorkspace)
+          // 文档已替换：锁属于旧模型，服务端释放并推送（切工作区 → 锁复位）。
+          releaseLockAfterDocumentReplaced()
+        },
       })
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
       // 错误消息原样透出，不在这里改写成笼统的 500。
@@ -1956,8 +2006,11 @@ async function handleRequest(
         documentOpenResponse(host.ctx.structAnalysis, body, {
           // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
           // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
-          opened: (document) =>
-            documentSession.recordOpen(previous, document, undefined, { clear: true }),
+          opened: (document) => {
+            documentSession.recordOpen(previous, document, undefined, { clear: true })
+            // 文件页「打开」同样是换模型：释放服务端锁并推送。
+            releaseLockAfterDocumentReplaced()
+          },
         }),
       )
       return
@@ -2012,13 +2065,13 @@ async function handleRequest(
 
     // ── 服务端模型锁：`GET` 读状态，`POST` 设置 ─────────────────
     //
-    // 界面锁（workbench `model-lock.js`）是客户端会话态，服务端原本不知道它；
-    // 而 AI 工具在服务端直接改文档。这里提供一份**显式**的服务端态：
-    // `DocumentSession.locked`，供编辑路由与工具兜底。
+    // P104 起界面锁与服务端锁是**同一把**：workbench 的锁定/解锁先 `POST`
+    // 到这里，成功后才改本地；求解后自动锁也走同一端点。服务端态
+    // `DocumentSession.locked` 供编辑路由（409）与 AI 工具兜底，并在此推送
+    // `struct/lock-changed` 给所有 SSE 连接。
     //
-    // ⚠️ **它不是界面锁的自动镜像**：当前客户端还没有把锁切换同步到这里
-    // （下一步；见验收报告「遗留」）。在同步完成前，这个端点给脚本 / 验收
-    // 一个真实的服务端锁，而不是让工具假装"锁了就不能改"。
+    // 边界：这是**进程级**会话态，不是多用户鉴权；同一进程的所有连接共享。
+    // 锁不随文档保存，打开/替换文档与换 profile 时由服务端释放/重置。
     if (url.pathname === '/api/struct/lock') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
@@ -2070,7 +2123,8 @@ async function handleRequest(
         })
         return
       }
-      const changed = documentSession.setLocked(locked)
+      // 写锁 + 推 SSE：所有连接的客户端、AI 面板旁边的界面都跟着变。
+      const changed = setServerModelLock(locked)
       json(response, 200, {
         ok: true,
         locked: documentSession.locked,

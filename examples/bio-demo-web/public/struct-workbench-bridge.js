@@ -25,6 +25,9 @@
  * | `undo()` / `redo()` | `POST /api/struct/undo` / `POST /api/struct/redo`（服务端快照式历史；成功后 `reload()` + 广播同一事件） |
  * | `history`（getter） | 同一份快照的 `history` 字段（`canUndo` / `canRedo` / 标签；缺字段按"都不能"） |
  * | `clearResults()` | `POST /api/struct/results/clear`（解锁模型确认后清空全部结果；不是文档编辑） |
+ * | `requestLock(locked)` | `POST /api/struct/lock`（P104：界面锁与服务端同一把；成功后才改本地） |
+ * | `locked`（getter） | 同一份快照的 `locked` 字段（服务端锁的只读镜像） |
+ * | `on('struct/lock-changed')` | 同一条 SSE；载荷 `{ locked, at }`，AI/脚本改锁无需刷新即可看到 |
  *
  * ## 广播 `bio:document-replaced`
  *
@@ -70,13 +73,27 @@
  * 排查"为什么面板是空的"时要猜是哪一条生效了。
  */
 
-/** 两条结构事件名。与 `STRUCT_EVENTS` / 客户端 `store.js` 同名。 */
+/**
+ * 三条结构事件名。与 `STRUCT_EVENTS` / 客户端 `store.js` / 服务端
+ * `src/struct-events.ts` 同名。
+ *
+ * `lockChanged` 是会话级事件（锁不是文档内容），载荷 `{ locked, at }`：
+ * 服务端在显式 `POST /api/struct/lock` 与打开/替换文档释放锁时推送。
+ */
 export const STRUCT_EVENT_NAMES = {
   documentChanged: 'struct/document-changed',
   resultChanged: 'struct/result-changed',
+  lockChanged: 'struct/lock-changed',
 }
 
-const KNOWN_EVENTS = [STRUCT_EVENT_NAMES.documentChanged, STRUCT_EVENT_NAMES.resultChanged]
+const KNOWN_EVENTS = [
+  STRUCT_EVENT_NAMES.documentChanged,
+  STRUCT_EVENT_NAMES.resultChanged,
+  STRUCT_EVENT_NAMES.lockChanged,
+]
+
+/** 锁端点（与 `src/struct-events.ts` / 服务端路由同一路径）。 */
+export const LOCK_ENDPOINT = '/api/struct/lock'
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
@@ -136,7 +153,7 @@ export function parseHistoryState(value) {
  *   subscribe?: (handlers: {
  *     onEvent: (event: string, payload: object) => void,
  *     onError?: (error: Error) => void,
- *   }) => (() => void) | undefined,          // 订阅两条事件；返回解除函数
+ *   }) => (() => void) | undefined,          // 订阅三条事件；返回解除函数
  * }} options
  */
 export function createStructWorkbenchSource(options) {
@@ -159,6 +176,16 @@ export function createStructWorkbenchSource(options) {
   let initialLoad = null
   /** 串行队列：保证"先装快照、再通知"，且多次事件不会乱序覆盖。 */
   let queue = Promise.resolve()
+  /**
+   * 锁写入代数与最近一次本端确认的锁值。
+   *
+   * `POST /api/struct/lock` 成功后由 {@link noteLock} 立刻更新内存快照。若此时
+   * 还有一次**更早发出**的 `/api/struct/state` 读取在途，它的 `locked` 是旧值，
+   * 落到快照里会让紧接着的 `document-changed` 把本地锁改回去。代数变化时用
+   * 本端刚确认的值覆盖该次读取的 `locked` —— 其他字段仍以新快照为准。
+   */
+  let lockGeneration = 0
+  let latestLock = false
 
   function requireSnapshot() {
     if (loadError !== null) {
@@ -200,10 +227,16 @@ export function createStructWorkbenchSource(options) {
 
   /** 排队读一次快照；返回本次读取的 promise（失败会 reject，由调用方决定怎么报）。 */
   function enqueueLoad() {
+    // 读取开始时记下锁代数；读到一半本端写过锁时，用已确认值覆盖这次读取的
+    // `locked`（见 `lockGeneration` 的注释）。读取完成后的新事件不受影响。
+    const generation = lockGeneration
     const run = queue.then(async () => {
       if (disposed) return
       try {
-        const next = await load()
+        let next = await load()
+        if (lockGeneration !== generation) {
+          next = { ...next, locked: latestLock }
+        }
         snapshot = next
         loadError = null
       } catch (error) {
@@ -380,7 +413,7 @@ export function createStructWorkbenchSource(options) {
   function on(event, handler) {
     const set = handlers.get(event)
     if (set === undefined) {
-      // 客户端只订阅结构领域的两条；其他平台事件一律忽略。
+      // 客户端只订阅结构领域的三条；其他平台事件一律忽略。
       return () => {}
     }
     if (typeof handler !== 'function') {
@@ -433,6 +466,23 @@ export function createStructWorkbenchSource(options) {
     )
   }
 
+  /**
+   * 记录一次**本端已确认**的锁写入（`POST /api/struct/lock` 的回执）。
+   *
+   * 只由 `attachLockCommands` 在 HTTP 成功后调用。它让内存快照与刚刚写进服务端
+   * 的值一致，并让在途旧快照的 `locked` 不再覆盖它（见 `lockGeneration`）。
+   *
+   * @param {boolean} locked
+   * @returns {boolean} 是否采纳
+   */
+  function noteLock(locked) {
+    if (typeof locked !== 'boolean') return false
+    lockGeneration += 1
+    latestLock = locked
+    if (snapshot !== null) snapshot = { ...snapshot, locked }
+    return true
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
@@ -459,7 +509,18 @@ export function createStructWorkbenchSource(options) {
     ready,
     reload,
     reset,
+    /** 锁写入成功后的内存快照校准（见 `noteLock`；不属于对外数据源契约）。 */
+    noteLock,
     dispose,
+    /**
+     * 服务端模型锁的只读镜像（`/api/struct/state.locked`）。
+     *
+     * 缺字段 / 非布尔 → `false`：服务端默认未锁定，读不到时按"未锁定"不会
+     * 拦掉用户本来就能做的事；真正的服务端锁仍会拦写请求（409）。
+     */
+    get locked() {
+      return snapshot === null ? false : snapshot.locked === true
+    },
     get derivationFingerprint() {
       // 读不到时返回 undefined：状态栏据此显示"派生 —"，不编造指纹。
       if (snapshot === null) return undefined
@@ -1240,6 +1301,62 @@ export function attachResultCommands(source, options = {}) {
 }
 
 /**
+ * 模型锁写命令：`POST /api/struct/lock`。
+ *
+ * 客户端 `store.requestLock()` 只认这个数据源方法：成功返回
+ * `{ ok:true, locked, changed }`，失败返回 `{ ok:false, error }`（服务端
+ * `{error:{code,message,field}}` 原样透出）。**不抛异常**——调用方（功能区
+ * 命令 / 自动锁）统一按返回值提示，网络错误也折成可读文案。
+ *
+ * 与 `attachResultCommands` 一样不写死数据源形状：它是动态挂方法的对象，
+ * 用泛型 `T` 保留调用方已有的方法（生成 / 撤销等），只追加 `requestLock`。
+ *
+ * @template {object} T
+ * @param {T} source 数据源
+ * @param {{baseUrl?: string, fetch?: typeof fetch}} [options]
+ * @returns {T & {requestLock: (locked: boolean) => Promise<{
+ *   ok: boolean, locked?: boolean, changed?: boolean,
+ *   error?: {code: string, message: string, field?: string}}}>}
+ */
+export function attachLockCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+
+  async function requestLock(locked) {
+    if (typeof locked !== 'boolean') {
+      return {
+        ok: false,
+        error: {
+          code: 'lock-invalid',
+          message: '模型锁只接受 true / false；缺字段或非布尔值一律拒绝。',
+          field: 'locked',
+        },
+      }
+    }
+    const result = await postJson(LOCK_ENDPOINT, { locked })
+    if (!result.ok) return result
+    const next = result.payload?.locked
+    const resolved = typeof next === 'boolean' ? next : locked
+    // 内存快照立即对齐服务端：随后的 document-changed 重读不能用旧快照把锁改回去。
+    if (typeof source.noteLock === 'function') source.noteLock(resolved)
+    return {
+      ok: true,
+      locked: resolved,
+      changed: result.payload?.changed === true,
+    }
+  }
+
+  Object.defineProperty(source, 'requestLock', {
+    value: requestLock,
+    enumerable: true,
+    configurable: true,
+    writable: false,
+  })
+  return source
+}
+
+/**
  * 面向本演示应用的数据源：`fetch` + `EventSource`。
  *
  * @param {{
@@ -1316,21 +1433,23 @@ export function createHttpStructWorkbenchSource(options = {}) {
   // P73：清空全部结果（解锁模型确认后调用）。与荷载/定义命令分开挂：它们都是
   // 写命令，但这条不是文档编辑（不清文档、不进撤销栈），语义上与锁更近。
   const withResults = attachResultCommands(withLoads, { baseUrl, fetch: fetchImpl })
+  // P104：模型锁写命令（先写服务端，成功后才改本地；见 store.requestLock）。
+  const withLock = attachLockCommands(withResults, { baseUrl, fetch: fetchImpl })
   const generation = createStructGenerationClient({
     fetch: fetchImpl,
     baseUrl,
-    source: withResults,
+    source: withLock,
   })
-  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withResults })
+  const undoer = createStructUndoClient({ fetch: fetchImpl, baseUrl, source: withLock })
   // 用 defineProperties 而不是 `{ ...source }`：源上的 `stale` / `analysisBlocked`
   // 是 getter，展开会把它们求值成一帧快照，之后永远不再更新。
-  Object.defineProperties(withResults, {
+  Object.defineProperties(withLock, {
     previewGeneration: { value: generation.previewGeneration, enumerable: true },
     generate: { value: generation.generate, enumerable: true },
     undo: { value: undoer.undo, enumerable: true },
     redo: { value: undoer.redo, enumerable: true },
   })
-  return withResults
+  return withLock
 }
 
 /* ─────────────── 求解流（P93：POST /api/solve/stream，NDJSON） ─────────────── */

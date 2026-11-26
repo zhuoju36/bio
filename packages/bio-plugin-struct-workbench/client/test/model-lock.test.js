@@ -55,15 +55,27 @@ function makeRun(overrides = {}) {
   }
 }
 
+/**
+ * 轮转一次事件循环：`applyEvent → lockAfterSolve → requestLock` 是异步链，
+ * 断言"自动锁已完成"前要先让微任务/定时器跑完。
+ */
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
 /** 造一个可被 store.connect 的数据源；`run` 可随时替换来模拟"刚算完"。 */
 function createResultSource() {
   const handlers = new Map()
-  const calls = { reload: 0, clear: 0 }
+  const calls = { reload: 0, clear: 0, lock: 0 }
   /** 调用次序：清服务端必须早于 reload 与解锁。 */
   const order = []
+  /** 每一次 `requestLock` 的请求值（断言"锁真的发到了服务端"）。 */
+  const lockCalls = []
   const source = {
     current: undefined,
     clearResponse: { ok: true, cleared: 1 },
+    /** `null` = 默认成功回执；函数/对象可注入失败或"服务端回执不同值"。 */
+    lockResponse: null,
     document: () => ({ guid: 'doc-1', nextId: 1 }),
     result: () => source.current,
     stale: false,
@@ -82,10 +94,19 @@ function createResultSource() {
       if (typeof source.clearResponse === 'function') return source.clearResponse()
       return source.clearResponse
     },
+    async requestLock(locked) {
+      calls.lock += 1
+      lockCalls.push(locked)
+      order.push(`lock:${locked}`)
+      if (typeof source.lockResponse === 'function') return source.lockResponse(locked)
+      if (source.lockResponse !== null) return source.lockResponse
+      return { ok: true, locked, changed: true }
+    },
     fire(event, payload) {
       handlers.get(event)?.(payload)
     },
     calls,
+    lockCalls,
     order,
   }
   return source
@@ -240,6 +261,150 @@ test('store.setLocked：幂等、非法值忽略、派发一次事件并通知�
   assert.equal(win.dispatched.at(-1).detail.locked, false)
 })
 
+/* ───────────── P104：锁先写服务端，成功后才改本地 ───────────── */
+
+test('requestLock：成功后按服务端回执改本地，只派发一次事件', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  store.connect(source)
+  let notifications = 0
+  store.subscribe(() => {
+    notifications += 1
+  })
+
+  const result = await store.requestLock(true)
+  assert.deepEqual(result, { ok: true, locked: true, changed: true })
+  assert.deepEqual(source.lockCalls, [true], '必须真的发一次 POST（数据源 requestLock）')
+  assert.equal(store.state.locked, true)
+  assert.equal(store.state.lockPending, false)
+  assert.equal(win.dispatched.length, 1, '成功只广播一次锁事件')
+  assert.equal(win.dispatched[0].detail.locked, true)
+  // 请求开始/结束各有一次 emit，加上 setLocked 的一次；至少说明 pending 变化可见。
+  assert.ok(notifications >= 2, `订阅者应看到 pending/锁变化：${notifications}`)
+
+  // 服务端回执是权威：即使请求值 true，回执说 false（另一客户端抢先）也照办。
+  source.lockResponse = () => ({ ok: true, locked: false, changed: true })
+  const overridden = await store.requestLock(true)
+  assert.deepEqual(overridden, { ok: true, locked: false, changed: true })
+  assert.equal(store.state.locked, false)
+  assert.equal(win.dispatched.at(-1).detail.locked, false)
+})
+
+test('requestLock：失败不改本地，原样返回服务端原因', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  source.lockResponse = {
+    ok: false,
+    error: { code: 'model-locked', message: '模型已锁定：解锁后才能修改模型。' },
+  }
+  store.connect(source)
+  assert.equal(store.state.locked, false)
+
+  const result = await store.requestLock(true)
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'model-locked')
+  assert.equal(result.error.message, '模型已锁定：解锁后才能修改模型。')
+  assert.equal(store.state.locked, false, '失败必须保持旧状态')
+  assert.equal(win.dispatched.length, 0, '失败不广播锁变化')
+  assert.equal(store.state.lockPending, false)
+})
+
+test('requestLock：在途时第二个请求被拒（防连点），只发一次 POST', async () => {
+  const store = createWorkbenchStore({ targetWindow: createWindow() })
+  const source = createResultSource()
+  let release
+  source.lockResponse = () =>
+    new Promise((resolve) => {
+      release = () => resolve({ ok: true, locked: true, changed: true })
+    })
+  store.connect(source)
+
+  const first = store.requestLock(true)
+  assert.equal(store.state.lockPending, true)
+  const second = await store.requestLock(true)
+  assert.equal(second.ok, false)
+  assert.equal(second.error.code, 'lock-in-flight')
+  assert.equal(source.lockCalls.length, 1, '在途期间不能发第二个 POST')
+
+  release()
+  await first
+  assert.equal(source.lockCalls.length, 1)
+  assert.equal(store.state.lockPending, false)
+})
+
+test('requestLock：宿主没有锁接口时明确失败，不假装只改本地', async () => {
+  const store = createWorkbenchStore({ targetWindow: createWindow() })
+  // 没有 connect / 数据源没有 requestLock：旧宿主。
+  const result = await store.requestLock(true)
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'lock-endpoint-missing')
+  assert.match(result.error.message, /\/api\/struct\/lock/)
+  assert.equal(store.state.locked, false)
+
+  for (const bad of [undefined, null, 'true', 1, {}]) {
+    const invalid = await store.requestLock(bad)
+    assert.equal(invalid.ok, false)
+    assert.equal(invalid.error.code, 'lock-invalid')
+  }
+  assert.equal(store.state.locked, false)
+})
+
+test('refresh：首屏静默同步服务端锁（不发 bio:struct-lock-changed）', () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  // `createResultSource` 没有 locked getter；补一个"服务端说已锁定"的快照。
+  let serverLocked = true
+  Object.defineProperty(source, 'locked', { get: () => serverLocked, enumerable: true })
+
+  store.connect(source)
+  assert.equal(store.state.locked, true, '刷新后应从快照恢复锁定')
+  assert.equal(win.dispatched.length, 0, '首次同步必须静默：不发锁定/解锁事件')
+
+  // 快照后来变 false（切工作区 / 服务端解锁）：下次 refresh 静默采纳。
+  serverLocked = false
+  store.refresh()
+  assert.equal(store.state.locked, false)
+  assert.equal(win.dispatched.length, 0)
+})
+
+test('SSE lock-changed：服务端改锁 → 本地更新且广播一次；畸形载荷忽略', () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  store.connect(source)
+  assert.equal(store.state.locked, false)
+
+  // 模拟 AI / 脚本在服务端 POST /api/struct/lock true，SSE 推过来。
+  source.fire('struct/lock-changed', { locked: true, at: '2026-01-01T00:00:00.000Z' })
+  assert.equal(store.state.locked, true, '无需刷新就变锁')
+  assert.equal(win.dispatched.length, 1)
+  assert.equal(win.dispatched[0].detail.locked, true)
+
+  // 同值重复：不重复广播。
+  source.fire('struct/lock-changed', { locked: true })
+  assert.equal(win.dispatched.length, 1)
+
+  // 畸形载荷：保持旧状态，不广播、不抛。
+  for (const payload of [
+    {},
+    { locked: 'true' },
+    { locked: 1 },
+    { locked: null },
+    { at: 'x' },
+    null,
+  ]) {
+    assert.doesNotThrow(() => source.fire('struct/lock-changed', payload))
+  }
+  assert.equal(store.state.locked, true)
+
+  source.fire('struct/lock-changed', { locked: false })
+  assert.equal(store.state.locked, false)
+  assert.equal(win.dispatched.at(-1).detail.locked, false)
+})
+
 test('视口镜像：工作台 setLocked 的事件真的落到视口 locked 上', () => {
   const win = createWindow()
   const workbench = createWorkbenchStore({ targetWindow: win })
@@ -327,13 +492,16 @@ test('createModelLockCommand：标题「锁定模型 / 解锁模型」随状态�
   assert.notEqual(en, '解锁模型')
   assert.match(en, /Unlock/)
 
-  // 按钮永远可点：锁定后这条命令必须还能用来解锁。
-  assert.equal(command.enabled, undefined, '模型锁命令不能设成禁用')
+  // 空闲时可点：锁定后这条命令是唯一的解锁入口。只在请求在途时禁用。
+  assert.equal(command.enabled(), true, '空闲时模型锁命令必须可点')
+  assert.equal(command.disabledReason(), translate('zh-CN', 'workbench.lock.in-flight'))
 })
 
-test('createModelLockCommand.run：切换状态、提示、刷新功能区', () => {
+test('createModelLockCommand.run：先 POST 再改状态，提示、刷新功能区', async () => {
   const win = createWindow()
   const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  store.connect(source)
   const notified = []
   let refreshes = 0
   const command = createModelLockCommand({
@@ -345,15 +513,76 @@ test('createModelLockCommand.run：切换状态、提示、刷新功能区', () 
     },
   })
 
-  command.run()
+  await command.run()
+  assert.deepEqual(source.lockCalls, [true], '锁定必须真的写服务端')
   assert.equal(store.state.locked, true)
   assert.equal(notified.at(-1).kind, 'info')
   assert.ok(notified.at(-1).message.includes('模型已锁定'))
-  assert.equal(refreshes, 1)
+  assert.ok(refreshes >= 1)
 
-  command.run()
+  await command.run()
+  assert.deepEqual(source.lockCalls, [true, false], '解锁同样写服务端')
   assert.equal(store.state.locked, false)
   assert.ok(notified.at(-1).message.includes('已解锁'))
+})
+
+test('createModelLockCommand：服务端拒绝时保持旧状态并显示服务端原文', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  source.lockResponse = {
+    ok: false,
+    error: { code: 'lock-invalid', message: '请求体必须是 {"locked": true|false}。' },
+  }
+  store.connect(source)
+  const notified = []
+  const command = createModelLockCommand({
+    store,
+    api: {
+      notify: (message, kind) => notified.push({ message, kind }),
+      setStatus: () => {},
+      shell: { ribbon: { refresh: () => {} } },
+    },
+  })
+
+  await command.run()
+  assert.equal(source.lockCalls.length, 1)
+  assert.equal(store.state.locked, false, '失败不能假装锁定')
+  assert.equal(notified.at(-1).kind, 'error')
+  assert.ok(notified.at(-1).message.includes('请求体必须是'), notified.at(-1).message)
+})
+
+test('createModelLockCommand：请求在途时禁用并可读拒绝第二次点击', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  let release
+  source.lockResponse = () =>
+    new Promise((resolve) => {
+      release = () => resolve({ ok: true, locked: true, changed: true })
+    })
+  store.connect(source)
+  const notified = []
+  const command = createModelLockCommand({
+    store,
+    api: {
+      notify: (message, kind) => notified.push({ message, kind }),
+      setStatus: () => {},
+      shell: { ribbon: { refresh: () => {} } },
+    },
+  })
+
+  const first = command.run()
+  assert.equal(store.state.lockPending, true)
+  assert.equal(command.enabled(), false, '在途时必须禁用按钮')
+  await command.run()
+  assert.equal(source.lockCalls.length, 1, '第二次点击不得发第二个请求')
+  assert.ok(notified.at(-1).message.includes('正在切换'))
+
+  release()
+  await first
+  assert.equal(store.state.locked, true)
+  assert.equal(command.enabled(), true)
 })
 
 test('createModelLockRegistrar：锁变化时重注册（图标/标题跟着换），dispose 注销', () => {
@@ -593,7 +822,7 @@ test('submitMemberOrientation：锁定时零 fetch，并给出解锁路径', asy
 
 /* ─────────────── P73：求解成功自动锁 / 解锁确认后删结果 ─────────────── */
 
-test('自动锁：result-changed 带来新结果 → 锁定一次，状态栏与功能区同步', () => {
+test('自动锁：result-changed 带来新结果 → 写服务端锁定一次，状态栏与功能区同步', async () => {
   const win = createWindow()
   const store = createWorkbenchStore({ targetWindow: win })
   const { api } = createDialogApi()
@@ -605,6 +834,8 @@ test('自动锁：result-changed 带来新结果 → 锁定一次，状态栏与
   const run = makeRun()
   source.current = run
   source.fire('struct/result-changed', {})
+  await flush()
+  assert.deepEqual(source.lockCalls, [true], '自动锁必须真的发 POST（不是只改本地）')
   assert.equal(store.state.locked, true)
   assert.ok(api.notifications.at(-1).message.includes('求解完成'), api.notifications.at(-1).message)
   assert.ok(api.notifications.at(-1).message.includes('解锁'), '提示必须说明解锁的后果')
@@ -612,11 +843,34 @@ test('自动锁：result-changed 带来新结果 → 锁定一次，状态栏与
   assert.equal(win.dispatched.at(-1).type, LOCK_CHANGED_EVENT)
   assert.equal(win.dispatched.at(-1).detail.locked, true)
 
-  // 幂等：同一份结果再来一次事件（SSE 重连 / 两条通道）不重复提示。
+  // 幂等：同一份结果再来一次事件（SSE 重连 / 两条通道）不重复请求、不重复提示。
   const notes = api.notifications.length
   source.fire('struct/result-changed', {})
+  await flush()
   assert.equal(store.state.locked, true)
+  assert.deepEqual(source.lockCalls, [true], '已锁定不能重复发请求')
   assert.equal(api.notifications.length, notes)
+})
+
+test('自动锁：服务端拒绝时保持未锁定并如实提示（不能假装锁上）', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  source.lockResponse = {
+    ok: false,
+    error: { code: 'model-locked', message: '模型已锁定：服务端拒绝写入。' },
+  }
+  store.connect(source)
+
+  source.current = makeRun()
+  source.fire('struct/result-changed', {})
+  await flush()
+  assert.equal(store.state.locked, false, '服务端没锁上，本地也不能显示锁定')
+  assert.equal(api.notifications.at(-1).kind, 'error')
+  assert.ok(api.notifications.at(-1).message.includes('自动锁定失败'), api.notifications.at(-1).message)
+  assert.ok(api.notifications.at(-1).message.includes('服务端拒绝写入'), '必须带服务端原文')
 })
 
 test('自动锁：求解失败（没有结果事件 / 结果为空）不锁', () => {
@@ -635,7 +889,7 @@ test('自动锁：求解失败（没有结果事件 / 结果为空）不锁', ()
   assert.equal(api.notifications.length, 0)
 })
 
-test('自动锁：锁定后仍允许求解，且求解成功不会重复提示', () => {
+test('自动锁：锁定后仍允许求解，且求解成功不会重复提示/请求', async () => {
   const win = createWindow()
   const store = createWorkbenchStore({ targetWindow: win })
   const { api } = createDialogApi()
@@ -645,13 +899,16 @@ test('自动锁：锁定后仍允许求解，且求解成功不会重复提示',
 
   source.current = makeRun()
   source.fire('struct/result-changed', {})
+  await flush()
   assert.equal(store.state.locked, true)
   const notes = api.notifications.length
 
   // 锁定不是"禁止求解"：再算一次（新的 ranAt）状态仍是锁定，不弹第二条提示。
   source.current = makeRun({ ranAt: '2026-01-01T00:00:01.000Z' })
   source.fire('struct/result-changed', {})
+  await flush()
   assert.equal(store.state.locked, true)
+  assert.deepEqual(source.lockCalls, [true], '已锁时不再发第二个 POST')
   assert.equal(api.notifications.length, notes, '已锁时幂等，不重复提示')
 })
 
@@ -681,6 +938,8 @@ test('解锁：没有可用结果 → 直接解锁，不弹框、不调清结果
   assert.equal(store.state.locked, false)
   assert.equal(dialogs.length, 0, '没有结果不该弹"删除结果"确认框')
   assert.equal(source.calls.clear, 0)
+  assert.deepEqual(source.lockCalls, [false], '解锁必须真的写服务端')
+  assert.deepEqual(source.order, ['lock:false'], '没有结果时只有一次解锁请求')
   assert.ok(api.notifications.at(-1).message.includes('已解锁'))
 })
 
@@ -739,7 +998,7 @@ test('解锁（有结果）：确认 → 服务端清结果、重读快照、广
   assert.ok(cleared, '必须广播 bio:struct-results-cleared 让视口清图')
   assert.equal(cleared.detail.cleared, 1)
   // 顺序：清服务端 → reload → 广播 → 解锁。用记录到的调用次序钉死。
-  assert.deepEqual(source.order, ['clear', 'reload'])
+  assert.deepEqual(source.order, ['clear', 'reload', 'lock:false'])
   assert.ok(api.notifications.at(-1).message.includes('结果已清空'))
 })
 
@@ -764,9 +1023,44 @@ test('解锁（有结果）：服务端清失败 → 保持锁定、结果不动
 
   assert.equal(store.state.locked, true, '结果没删掉，锁必须还在')
   assert.equal(source.calls.reload, 0)
+  assert.deepEqual(source.lockCalls, [], '清结果失败不能继续调解锁接口')
   assert.equal(win.dispatched.some((event) => event.type === RESULTS_CLEARED_EVENT), false)
   assert.equal(api.notifications.at(-1).kind, 'error')
   assert.ok(api.notifications.at(-1).message.includes('正在计算'))
+})
+
+test('解锁（有结果）：清结果成功但解锁失败 → 不回滚结果、锁保持、如实提示', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api, dialogs } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  source.clearResponse = { ok: true, cleared: 2 }
+  source.lockResponse = {
+    ok: false,
+    error: { code: 'lock-write-failed', message: '服务端写锁失败：磁盘只读。' },
+  }
+  store.connect(source)
+  store.setResult(makeRun())
+  store.setLocked(true)
+
+  const command = createModelLockCommand({ store, api, targetWindow: win })
+  const pending = command.run()
+  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  await pending
+
+  // 结果确实被删了：不回滚，也不把本地锁改成 false。
+  assert.equal(source.calls.clear, 1)
+  assert.equal(source.calls.reload, 1)
+  assert.deepEqual(source.order, ['clear', 'reload', 'lock:false'])
+  assert.equal(store.state.locked, true, '解锁失败 → 本地保持锁定（服务端仍锁着）')
+  assert.ok(
+    win.dispatched.some((event) => event.type === RESULTS_CLEARED_EVENT),
+    '结果已清空是事实，必须广播给视口',
+  )
+  assert.equal(api.notifications.at(-1).kind, 'error')
+  assert.ok(api.notifications.at(-1).message.includes('结果已清空'))
+  assert.ok(api.notifications.at(-1).message.includes('磁盘只读'), '必须带服务端原文')
 })
 
 test('解锁（有结果）：宿主没有确认框 → 不删结果、保持锁定并说明原因', async () => {
