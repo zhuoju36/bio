@@ -136,6 +136,16 @@ export const structMessages = {
     'struct.result.torsion': '扭矩 T',
     // 设置分区「结果视图」下拉的选项文案（与功能区按钮不同：多一句解释）
     'struct.settings.resultView.none': '原始模型（不显示结果）',
+    // 设置行说明：只解释这一项影响什么，不重复标题
+    'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
+    'struct.settings.pointerHelp': '左键拖拽与右键菜单的手感，切换立即生效。',
+    'struct.settings.gridHelp': '在工作平面上显示网格，便于点画时捕捉。',
+    'struct.settings.undeformedHelp': '把原始构形叠在变形图上，便于比较。',
+    'struct.settings.loadsHelp': '显示集中力 / 均布 / 面荷载的方向箭头。',
+    'struct.settings.labelsHelp': '在箭头旁显示集中力数值等信息。',
+    'struct.settings.supportsHelp': '在支座节点显示约束符号。',
+    'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
+    'struct.settings.resultViewHelp': '只切换显示，不重新求解。',
 
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
     'struct.draw.no-snap': "没有捕捉到工作平面上的点：请把光标移到网格或构件上，或旋转视角",
@@ -400,6 +410,15 @@ export const structMessages = {
     'struct.result.axial': 'Axial N', // needs-review
     'struct.result.torsion': 'Torsion T', // needs-review
     'struct.settings.resultView.none': 'Undeformed model (no results)', // needs-review
+    'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
+    'struct.settings.pointerHelp': 'Left-drag and right-menu feel; applies immediately.', // needs-review
+    'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
+    'struct.settings.undeformedHelp': 'Overlay the undeformed shape on the deformation plot.', // needs-review
+    'struct.settings.loadsHelp': 'Show arrows for point, distributed and surface loads.', // needs-review
+    'struct.settings.labelsHelp': 'Show load magnitudes beside the arrows.', // needs-review
+    'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
+    'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
+    'struct.settings.resultViewHelp': 'Changes the view only; it does not re-solve.', // needs-review
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
     'struct.draw.no-snap-short': "No point on the work plane was snapped", // needs-review

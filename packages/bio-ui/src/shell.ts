@@ -5,6 +5,7 @@ import type {
   PanelContext,
   RegionContribution,
   SettingsSection,
+  SettingsSectionGroup,
   Shell,
   ShellOptions,
   SlotId,
@@ -49,6 +50,24 @@ const SHORTCUT_LABELS: Readonly<Record<ResizableSlotId, string>> = {
   right: 'F11',
   bottom: 'F10',
 }
+
+/**
+ * 设置导航的语义分组（渲染顺序即数组顺序）。
+ *
+ * 分组只决定"这一项显示在哪个标题下"，分区自己的 `order` 仍在组内排序；
+ * 没有声明 `group` 的分区一律归入「插件」——那是绝大多数（后端 schema
+ * 派生的插件配置）。
+ */
+const SETTINGS_GROUPS: readonly {
+  readonly id: SettingsSectionGroup
+  readonly title: () => string
+  readonly icon: string
+}[] = [
+  { id: 'interface', title: () => t('settings.group.interface'), icon: '◧' },
+  { id: 'model', title: () => t('settings.group.model'), icon: '▦' },
+  { id: 'plugins', title: () => t('settings.group.plugins'), icon: '⬡' },
+  { id: 'project', title: () => t('settings.group.project'), icon: '▤' },
+]
 
 /**
  * 槽位名（左栏/右栏/底栏）。
@@ -514,19 +533,39 @@ export function createShell(options: ShellOptions): Shell {
   root.append(shellEl)
 
   // ── 设置抽屉 ────────────────────────────────────────────────
+  //
+  // 结构固定为 header / main（nav + body）/ footer 三行：header 与 footer
+  // 不滚动，只有内容区滚。面板高度随内容收缩（min/max-height 夹住），
+  // 内容少时不会在下方留一大片空白。
   const settingsDrawer = h('div', 'bio-settings')
+  settingsDrawer.setAttribute('role', 'dialog')
+  settingsDrawer.setAttribute('aria-modal', 'true')
+  settingsDrawer.setAttribute('aria-label', t('settings.title'))
   const settingsPanel = h('div', 'bio-settings-panel')
   const settingsHeader = h('header', 'bio-settings-header')
+  const settingsHeading = h('div', 'bio-settings-heading')
   const settingsTitle = h('h2', '', t('settings.title'))
+  const settingsSubtitle = h('p', 'bio-settings-subtitle', t('settings.subtitle'))
+  settingsHeading.append(settingsTitle, settingsSubtitle)
   const settingsClose = h('button', 'bio-settings-close', '✕')
   settingsClose.type = 'button'
   settingsClose.title = t('dialog.close')
+  settingsClose.setAttribute('aria-label', t('dialog.close'))
   settingsClose.addEventListener('click', () => closeSettings())
-  settingsHeader.append(settingsTitle, settingsClose)
+  settingsHeader.append(settingsHeading, settingsClose)
   // 布局参照 DSH：左侧分区导航，右侧内容栏，一次只看一个分区
   const settingsNav = h('nav', 'bio-settings-nav')
+  settingsNav.setAttribute('aria-label', t('settings.nav'))
   const settingsBody = h('div', 'bio-settings-body')
-  settingsPanel.append(settingsHeader, settingsNav, settingsBody)
+  const settingsMain = h('div', 'bio-settings-main')
+  settingsMain.append(settingsNav, settingsBody)
+  const settingsFooter = h('footer', 'bio-settings-footer')
+  const settingsFooterNote = h('span', 'bio-settings-footer-note', t('settings.immediate'))
+  const settingsDone = h('button', 'bio-settings-done', t('settings.done'))
+  settingsDone.type = 'button'
+  settingsDone.addEventListener('click', () => closeSettings())
+  settingsFooter.append(settingsFooterNote, settingsDone)
+  settingsPanel.append(settingsHeader, settingsMain, settingsFooter)
   settingsDrawer.append(settingsPanel)
   settingsDrawer.addEventListener('click', (event) => {
     if (event.target === settingsDrawer) closeSettings()
@@ -580,7 +619,13 @@ export function createShell(options: ShellOptions): Shell {
     }
     aiPlaceholder.textContent = t('ai.placeholder')
     settingsTitle.textContent = t('settings.title')
+    settingsSubtitle.textContent = t('settings.subtitle')
+    settingsFooterNote.textContent = t('settings.immediate')
+    settingsDone.textContent = t('settings.done')
     settingsClose.title = t('dialog.close')
+    settingsClose.setAttribute('aria-label', t('dialog.close'))
+    settingsNav.setAttribute('aria-label', t('settings.nav'))
+    settingsDrawer.setAttribute('aria-label', t('settings.title'))
     if (statusIsPlaceholder) statusText.textContent = t('status.ready')
   }
 
@@ -1253,15 +1298,28 @@ export function createShell(options: ShellOptions): Shell {
     settingsUnmounts = []
   }
 
+  const groupIndexOf = (section: SettingsSection): number => {
+    const index = SETTINGS_GROUPS.findIndex(
+      (group) => group.id === (section.group ?? 'plugins'),
+    )
+    return index < 0 ? SETTINGS_GROUPS.length : index
+  }
+
+  /** 分组顺序 + 组内 order/标题：默认选中项也就是第一组的第一个。 */
   const orderedSections = (): SettingsSection[] =>
     [...settingsSections.values()].sort(
-      (a, b) => (a.order ?? 100) - (b.order ?? 100) || a.title.localeCompare(b.title),
+      (a, b) =>
+        groupIndexOf(a) - groupIndexOf(b) ||
+        (a.order ?? 100) - (b.order ?? 100) ||
+        a.title.localeCompare(b.title),
     )
 
   /** 只渲染当前选中的分区。 */
   const renderSettingsContent = (): void => {
     unmountActiveSection()
     settingsBody.textContent = ''
+    // 切分区时回到顶部：上一个分区的滚动位置对下一个分区没有意义。
+    settingsBody.scrollTop = 0
     const ordered = orderedSections()
     if (ordered.length === 0) {
       settingsBody.append(h('p', 'bio-muted', t('settings.empty')))
@@ -1271,16 +1329,19 @@ export function createShell(options: ShellOptions): Shell {
       ordered.find((candidate) => candidate.id === activeSectionId) ?? ordered[0]!
     activeSectionId = section.id
     for (const [id, item] of settingsNavItems) {
-      item.classList.toggle('is-active', id === section.id)
+      const active = id === section.id
+      item.classList.toggle('is-active', active)
+      item.setAttribute('aria-current', active ? 'page' : 'false')
     }
 
     const wrapper = h('section', 'bio-settings-section')
-    wrapper.append(h('h3', '', section.title))
+    const head = h('header', 'bio-settings-section-head')
+    head.append(h('h3', '', section.title))
     if (section.description !== undefined) {
-      wrapper.append(h('p', '', section.description))
+      head.append(h('p', 'bio-settings-section-desc', section.description))
     }
     const content = h('div', 'bio-settings-content')
-    wrapper.append(content)
+    wrapper.append(head, content)
     settingsBody.append(wrapper)
 
     try {
@@ -1290,7 +1351,7 @@ export function createShell(options: ShellOptions): Shell {
     }
   }
 
-  /** 重建导航 + 内容。 */
+  /** 重建导航（按语义分组）+ 内容。 */
   const renderSettings = (): void => {
     unmountActiveSection()
     settingsNav.textContent = ''
@@ -1304,17 +1365,32 @@ export function createShell(options: ShellOptions): Shell {
     if (!ordered.some((section) => section.id === activeSectionId)) {
       activeSectionId = ordered[0]!.id
     }
-    for (const section of ordered) {
-      const item = h('button', 'bio-settings-nav-item', section.title)
-      item.type = 'button'
-      item.dataset['section'] = section.id
-      if (section.id === activeSectionId) item.classList.add('is-active')
-      item.addEventListener('click', () => {
-        activeSectionId = section.id
-        renderSettingsContent()
-      })
-      settingsNavItems.set(section.id, item)
-      settingsNav.append(item)
+    for (const group of SETTINGS_GROUPS) {
+      const groupSections = ordered.filter(
+        (section) => (section.group ?? 'plugins') === group.id,
+      )
+      if (groupSections.length === 0) continue
+      const groupEl = h('div', 'bio-settings-nav-group')
+      groupEl.append(h('div', 'bio-settings-nav-title', group.title()))
+      for (const section of groupSections) {
+        const item = h('button', 'bio-settings-nav-item')
+        item.type = 'button'
+        item.dataset['section'] = section.id
+        item.append(
+          h('span', 'bio-settings-nav-icon', section.icon ?? group.icon),
+          h('span', 'bio-settings-nav-label', section.title),
+        )
+        const active = section.id === activeSectionId
+        if (active) item.classList.add('is-active')
+        item.setAttribute('aria-current', active ? 'page' : 'false')
+        item.addEventListener('click', () => {
+          activeSectionId = section.id
+          renderSettingsContent()
+        })
+        settingsNavItems.set(section.id, item)
+        groupEl.append(item)
+      }
+      settingsNav.append(groupEl)
     }
     renderSettingsContent()
   }
@@ -1326,6 +1402,10 @@ export function createShell(options: ShellOptions): Shell {
       settingsDrawer.classList.add('is-open')
     }
     renderSettings()
+    // 测试替身没有 focus()；浏览器里把焦点放到关闭按钮，键盘用户 Tab 从这里
+    // 进入抽屉，而不是从页面底层开始乱跳。
+    const closeButton = settingsClose as unknown as { focus?: () => void }
+    closeButton.focus?.()
   }
 
   const closeSettings = (): void => {

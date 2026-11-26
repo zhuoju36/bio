@@ -471,20 +471,20 @@ const ROOTS_STYLES = `
 .bio-roots {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  font: 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: var(--bio-text, #d7e2ec);
+  gap: 12px;
+  color: var(--bio-text, #d8e2ec);
+  font: 12.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .bio-roots-note {
   margin: 0;
-  color: var(--bio-muted, #8296a8);
+  color: var(--bio-muted, #7d8b9a);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   word-break: break-all;
 }
 .bio-roots-warning {
   margin: 0;
-  padding: 4px 8px;
+  padding: 6px 10px;
   border-left: 2px solid var(--bio-warn, #ffb454);
   color: var(--bio-warn, #ffb454);
   white-space: pre-wrap;
@@ -495,43 +495,52 @@ const ROOTS_STYLES = `
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 .bio-roots-row {
-  border: 1px solid #2a3644;
-  border-radius: 4px;
-  padding: 6px 8px;
-  background: #0f151c;
+  padding: 12px 14px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 8px;
+  background: #111821;
 }
 .bio-roots-row.is-missing {
   border-color: #7a3b3b;
 }
 .bio-roots-row-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  min-height: 22px;
+  gap: 8px;
+  min-width: 0;
 }
 .bio-roots-name {
+  color: var(--bio-text, #d8e2ec);
+  font-size: 13px;
   font-weight: 600;
 }
 .bio-roots-badge {
   flex: none;
-  padding: 0 5px;
-  border-radius: 8px;
+  padding: 0 7px;
+  border-radius: 999px;
   background: #1b2836;
   color: #9fb3c6;
-  font-size: 10.5px;
-  line-height: 16px;
+  font-size: 11px;
+  line-height: 18px;
   white-space: nowrap;
 }
 .bio-roots-badge.is-default {
-  background: #17384a;
-  color: #7fd0ff;
+  background: var(--bio-sel, #17384a);
+  color: var(--bio-accent, #4cc2ff);
 }
 .bio-roots-badge.is-missing {
   background: #3a1f1f;
   color: #ff9d9d;
+}
+.bio-roots-status-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 .bio-roots-spacer {
   flex: 1 1 auto;
@@ -541,98 +550,145 @@ const ROOTS_STYLES = `
   display: flex;
   gap: 6px;
 }
-.bio-roots-actions button,
-.bio-roots-add button {
-  height: 22px;
+.bio-roots-actions button {
+  height: 26px;
   padding: 0 9px;
-  border: 1px solid #2f6b8a;
-  border-radius: 3px;
-  background: #17384a;
-  color: var(--bio-text, #d7e2ec);
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--bio-muted, #7d8b9a);
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
 }
-.bio-roots-actions button:hover:not(:disabled),
-.bio-roots-add button:hover:not(:disabled) {
-  background: #1e4a62;
+.bio-roots-actions button:hover:not(:disabled) {
+  background: var(--bio-row, #141b23);
+  border-color: var(--bio-muted, #7d8b9a);
+  color: var(--bio-text, #d8e2ec);
 }
-.bio-roots-actions button:disabled,
-.bio-roots-add button:disabled {
+.bio-roots-actions button.is-danger {
+  border-color: var(--bio-error, #ff6b6b);
+  color: var(--bio-error, #ff6b6b);
+}
+.bio-roots-actions button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 .bio-roots-path {
-  margin-top: 2px;
-  color: var(--bio-muted, #8296a8);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  white-space: nowrap;
+  margin-top: 8px;
   overflow: hidden;
+  color: var(--bio-muted, #7d8b9a);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  white-space: nowrap;
   text-overflow: ellipsis;
 }
 .bio-roots-error-detail {
-  margin-top: 2px;
+  margin-top: 4px;
   color: #ff9d9d;
   white-space: pre-wrap;
   word-break: break-word;
 }
 .bio-roots-inline {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
 }
 .bio-roots-inline input {
-  height: 24px;
-  padding: 0 7px;
+  flex: 1 1 180px;
   min-width: 0;
-  flex: 1 1 160px;
-  border: 1px solid #2a3644;
-  border-radius: 3px;
-  background: #0b1117;
-  color: var(--bio-text, #d7e2ec);
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 6px;
+  background: var(--bio-field, #0d1218);
+  color: var(--bio-text, #d8e2ec);
   font: inherit;
 }
+.bio-roots-inline input:focus,
+.bio-roots-field input:focus {
+  outline: none;
+  border-color: var(--bio-accent, #4cc2ff);
+  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.28);
+}
 .bio-roots-confirm {
-  margin-top: 6px;
-  padding: 6px 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
   border: 1px solid #6b3a3a;
-  border-radius: 4px;
+  border-radius: 6px;
   background: #1c1113;
   color: #ffc9c9;
   white-space: pre-wrap;
 }
 .bio-roots-add {
-  border-top: 1px solid var(--bio-line, #22303d);
-  padding-top: 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 8px;
+  background: #111821;
 }
 .bio-roots-add-title {
+  color: var(--bio-text, #d8e2ec);
+  font-size: 13px;
   font-weight: 600;
+}
+.bio-roots-add-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: row dense;
+  gap: 12px 14px;
 }
 .bio-roots-field {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 6px;
+  min-width: 0;
+}
+.bio-roots-field.is-full {
+  grid-column: 1 / -1;
 }
 .bio-roots-field label {
-  flex: 0 0 96px;
-  color: var(--bio-muted, #8296a8);
+  color: var(--bio-muted, #7d8b9a);
+  font-size: 11.5px;
 }
 .bio-roots-field input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 24px;
-  padding: 0 7px;
-  border: 1px solid #2a3644;
-  border-radius: 3px;
-  background: #0b1117;
-  color: var(--bio-text, #d7e2ec);
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--bio-line, #26313d);
+  border-radius: 6px;
+  background: var(--bio-field, #0d1218);
+  color: var(--bio-text, #d8e2ec);
   font: inherit;
+  font-size: 12.5px;
+}
+.bio-roots-add-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.bio-roots-add-actions button {
+  height: 32px;
+  padding: 0 16px;
+  border: 1px solid var(--bio-accent-dim, #1d4a63);
+  border-radius: 6px;
+  background: var(--bio-accent, #4cc2ff);
+  color: #0b1117;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bio-roots-add-actions button:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.bio-roots-add-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .bio-roots-status {
   margin: 0;
@@ -641,10 +697,15 @@ const ROOTS_STYLES = `
   word-break: break-word;
 }
 .bio-roots-status.is-ok {
-  color: #7fd0a0;
+  color: var(--bio-ok, #5dd39e);
 }
 .bio-roots-status.is-error {
-  color: #ff9d9d;
+  color: var(--bio-error, #ff6b6b);
+}
+@media (max-width: 720px) {
+  .bio-roots-add-fields {
+    grid-template-columns: 1fr;
+  }
 }
 `
 
@@ -672,6 +733,8 @@ export function createWorkspaceRootsSection() {
       return t('roots.description')
     },
     order: 30,
+    group: 'project',
+    icon: '▤',
     render(container) {
       const doc = container.ownerDocument ?? globalThis.document
       const style = doc.createElement('style')
@@ -724,13 +787,28 @@ export function createWorkspaceRootsSection() {
           badge.dataset['role'] = 'roots-default-badge'
           head.append(badge)
         }
-        if (!item.exists) {
-          head.append(el(doc, 'span', 'bio-roots-badge is-missing', t('roots.missing')))
-        }
         head.append(el(doc, 'span', 'bio-roots-spacer'))
-        const statusBadges = el(doc, 'span', 'bio-roots-badge', rootStatusText(item))
-        statusBadges.dataset['role'] = 'roots-row-status'
-        head.append(statusBadges)
+
+        // 状态拆成三枚 chip（存在 / 可写 / 项目数），比一整行复合徽标好扫读。
+        const statusChips = el(doc, 'span', 'bio-roots-status-chips')
+        const chips = [
+          item.exists ? t('roots.exists') : t('roots.missing'),
+          item.writable ? t('roots.writable') : t('roots.readonly'),
+          t('roots.projects', {
+            count: Number.isFinite(item.projectCount) ? String(item.projectCount) : '0',
+          }),
+        ]
+        chips.forEach((text, index) => {
+          const chip = el(
+            doc,
+            'span',
+            `bio-roots-badge${index === 0 && !item.exists ? ' is-missing' : ''}`,
+            text,
+          )
+          if (index === 0) chip.dataset['role'] = 'roots-row-status'
+          statusChips.append(chip)
+        })
+        head.append(statusChips)
 
         const actions = el(doc, 'span', 'bio-roots-actions')
         const renameButton = el(doc, 'button', undefined, t('roots.rename'))
@@ -742,7 +820,7 @@ export function createWorkspaceRootsSection() {
           pendingRemoveId = null
           render()
         })
-        const removeButton = el(doc, 'button', undefined, t('roots.remove'))
+        const removeButton = el(doc, 'button', 'is-danger', t('roots.remove'))
         removeButton.type = 'button'
         removeButton.dataset['action'] = 'remove-root'
         removeButton.disabled = item.isDefault || busy
@@ -823,8 +901,8 @@ export function createWorkspaceRootsSection() {
         form.dataset['role'] = 'roots-add'
         form.append(el(doc, 'div', 'bio-roots-add-title', t('roots.add-title')))
 
-        const field = (labelText, input, placeholder, role) => {
-          const row = el(doc, 'div', 'bio-roots-field')
+        const field = (labelText, input, placeholder, role, full = false) => {
+          const row = el(doc, 'div', `bio-roots-field${full ? ' is-full' : ''}`)
           const label = el(doc, 'label', undefined, labelText)
           input.type = 'text'
           input.placeholder = placeholder
@@ -849,13 +927,15 @@ export function createWorkspaceRootsSection() {
           draft.id = idInput.value
         })
 
-        form.append(
+        const fields = el(doc, 'div', 'bio-roots-add-fields')
+        fields.append(
           field(t('roots.name-label'), nameInput, t('roots.name-placeholder'), 'roots-add-name'),
           field(
             t('roots.path-label'),
             pathInput,
             t('roots.path-placeholder'),
             'roots-add-path',
+            true,
           ),
           field(t('roots.id-label'), idInput, t('roots.id-placeholder'), 'roots-add-id'),
         )
@@ -867,7 +947,9 @@ export function createWorkspaceRootsSection() {
         addButton.addEventListener('click', () => {
           void submitAdd()
         })
-        form.append(addButton)
+        const actions = el(doc, 'div', 'bio-roots-add-actions')
+        actions.append(addButton)
+        form.append(fields, actions)
         return form
       }
 

@@ -125,6 +125,8 @@ export function createLanguageSettingsSection(store?: LocaleStore): SettingsSect
       return t('settings.language.description')
     },
     order: 10,
+    group: 'interface',
+    icon: '⌘',
     render(container) {
       const doc = container.ownerDocument
       const label = doc.createElement('label')

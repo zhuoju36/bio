@@ -225,6 +225,14 @@ export interface PanelDescriptor {
   mount(container: HTMLElement, context: PanelContext): () => void
 }
 
+/**
+ * 设置分区在导航里的语义分组。
+ *
+ * 只影响导航排版（分组标题 + 顺序），不改变分区的注册/排序契约。
+ * 没声明分组的分区归入 `plugins`——插件配置是绝大多数。
+ */
+export type SettingsSectionGroup = 'interface' | 'model' | 'plugins' | 'project'
+
 /** 设置页里的一块分区。 */
 export interface SettingsSection {
   readonly id: string
@@ -232,6 +240,10 @@ export interface SettingsSection {
   /** 分区标题下的一句说明。 */
   readonly description?: string
   readonly order?: number
+  /** 导航分组；缺省 `plugins`。 */
+  readonly group?: SettingsSectionGroup
+  /** 导航项图标（一个字形）；缺省用分组图标。 */
+  readonly icon?: string
   /** 渲染到容器；返回卸载函数。 */
   render(container: HTMLElement): () => void
 }

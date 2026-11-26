@@ -54,27 +54,52 @@ const POINTER_PROFILE_LABELS = {
 }
 const POINTER_PROFILE_OPTIONS = POINTER_PROFILES.map((value) => [value, POINTER_PROFILE_LABELS[value]])
 
-/** 一行带标题的控件（标题在前、控件在后）。 */
-function field(labelText, control) {
-  const label = document.createElement('label')
-  label.className = 'bio-config-field'
-  const caption = document.createElement('span')
-  caption.className = 'bio-config-label'
-  caption.textContent = labelText
-  label.append(caption, control)
-  return { label, caption, control }
+/** 一行的文字块（标题 + 可选说明）。 */
+function rowText(labelText, description) {
+  const text = document.createElement('div')
+  text.className = 'bio-settings-row-text'
+  const label = document.createElement('div')
+  label.className = 'bio-settings-row-label'
+  label.textContent = labelText
+  text.append(label)
+  if (description !== undefined) {
+    const desc = document.createElement('div')
+    desc.className = 'bio-settings-row-desc'
+    desc.textContent = description
+    text.append(desc)
+  }
+  return text
 }
 
-/** 一行复选框。 */
-function toggle(labelText) {
+/** 控件槽（右对齐）。 */
+function rowControl(control) {
+  const wrap = document.createElement('div')
+  wrap.className = 'bio-settings-row-control'
+  wrap.append(control)
+  return wrap
+}
+
+/** 一行下拉：标题 + 说明在左，控件在右。 */
+function selectRow(labelText, description, control) {
+  const row = document.createElement('div')
+  row.className = 'bio-settings-row'
+  row.append(rowText(labelText, description), rowControl(control))
+  return row
+}
+
+/** 一行开关：整行是 `<label>`，点标题也能勾选。 */
+function toggleRow(labelText, description, input) {
   const row = document.createElement('label')
-  row.className = 'bio-config-toggle'
+  row.className = 'bio-settings-row'
+  row.append(rowText(labelText, description), rowControl(input))
+  return row
+}
+
+/** 只造复选框；标题与说明由行提供（同一个标题不会出现两次）。 */
+function toggle() {
   const input = document.createElement('input')
   input.type = 'checkbox'
-  const text = document.createElement('span')
-  text.textContent = labelText
-  row.append(input, text)
-  return { row, input }
+  return { input }
 }
 
 /** 显示相关的设置。 */
@@ -83,6 +108,8 @@ export const displaySettings = {
   title: '显示',
   description: '只影响本地视图，不改变模型。',
   order: 10,
+  group: 'interface',
+  icon: '◐',
   render(container) {
     // ── 显示模式 ─────────────────────────────────────────
     const modeSelect = document.createElement('select')
@@ -95,7 +122,7 @@ export const displaySettings = {
     modeSelect.value = store.displayMode
     modeSelect.title = 'M 切换显示模式。切到实体不改变荷载/标签/支座开关。'
     modeSelect.addEventListener('change', () => store.setDisplayMode(modeSelect.value))
-    const mode = field('显示模式（快捷键 M）', modeSelect)
+    const mode = selectRow('显示模式（快捷键 M）', t('struct.settings.modeHelp'), modeSelect)
 
     // ── 鼠标交互 profile ─────────────────────────────────
     // 这是"手感"级开关：rhino 把左键完全让给拾取/框选，sap 保留旧的左键旋转。
@@ -111,30 +138,30 @@ export const displaySettings = {
       'Rhino 习惯：左键点击拾取、左键拖拽框选、右键拖旋转（Shift 平移 / Ctrl 缩放）。' +
       '旧方案：左键拖旋转、右键弹菜单。'
     pointerSelect.addEventListener('change', () => store.setPointerProfile(pointerSelect.value))
-    const pointer = field('鼠标习惯', pointerSelect)
+    const pointer = selectRow('鼠标习惯', t('struct.settings.pointerHelp'), pointerSelect)
 
     // ── 原始构架 / 荷载 / 自重 ───────────────────────────
-    const ghost = toggle('显示原始构形（与变形图叠加）')
+    const ghost = toggle()
     ghost.input.checked = store.showUndeformed
     ghost.input.addEventListener('change', () => store.setShowUndeformed(ghost.input.checked))
 
-    const loads = toggle('显示荷载箭头（集中力 / 均布 / 面荷载）')
+    const loads = toggle()
     loads.input.checked = store.showLoads
     loads.input.addEventListener('change', () => store.setShowLoads(loads.input.checked))
 
-    const labels = toggle('显示信息标签（集中力数值等）')
+    const labels = toggle()
     labels.input.checked = store.showLabels
     labels.input.addEventListener('change', () => store.setShowLabels(labels.input.checked))
 
-    const supports = toggle('显示支座符号')
+    const supports = toggle()
     supports.input.checked = store.showSupports
     supports.input.addEventListener('change', () => store.setShowSupports(supports.input.checked))
 
-    const grid = toggle('显示工作平面网格')
+    const grid = toggle()
     grid.input.checked = store.showGrid
     grid.input.addEventListener('change', () => store.setShowGrid(grid.input.checked))
 
-    const gravity = toggle('显示自重箭头（体积力，按相对重量）')
+    const gravity = toggle()
     gravity.input.checked = store.showGravity
     gravity.input.addEventListener('change', () => store.setShowGravity(gravity.input.checked))
 
@@ -149,19 +176,33 @@ export const displaySettings = {
     }
     viewSelect.value = store.resultView
     viewSelect.addEventListener('change', () => store.setResultView(viewSelect.value))
-    const view = field('结果视图', viewSelect)
+    const view = selectRow('结果视图', t('struct.settings.resultViewHelp'), viewSelect)
 
-    container.append(
-      mode.label,
-      pointer.label,
-      grid.row,
-      ghost.row,
-      loads.row,
-      labels.row,
-      supports.row,
-      gravity.row,
-      view.label,
+    const rows = document.createElement('div')
+    rows.className = 'bio-settings-rows'
+    rows.append(
+      mode,
+      pointer,
+      toggleRow('显示工作平面网格', t('struct.settings.gridHelp'), grid.input),
+      toggleRow('显示原始构形（与变形图叠加）', t('struct.settings.undeformedHelp'), ghost.input),
+      toggleRow(
+        '显示荷载箭头（集中力 / 均布 / 面荷载）',
+        t('struct.settings.loadsHelp'),
+        loads.input,
+      ),
+      toggleRow('显示信息标签（集中力数值等）', t('struct.settings.labelsHelp'), labels.input),
+      toggleRow('显示支座符号', t('struct.settings.supportsHelp'), supports.input),
+      toggleRow(
+        '显示自重箭头（体积力，按相对重量）',
+        t('struct.settings.gravityHelp'),
+        gravity.input,
+      ),
+      view,
     )
+    const card = document.createElement('div')
+    card.className = 'bio-settings-card'
+    card.append(rows)
+    container.append(card)
 
     const unsubscribe = store.subscribe(() => {
       if (ghost.input.checked !== store.showUndeformed) ghost.input.checked = store.showUndeformed
