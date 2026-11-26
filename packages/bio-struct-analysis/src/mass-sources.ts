@@ -28,6 +28,64 @@ export interface MassSourceCheckContext {
   readonly memberIds: ReadonlySet<number>
 }
 
+/**
+ * 质量源能转质量的线 / 面荷载方向：**只有全局竖向**。
+ *
+ * 节点荷载按 `fz` 转质量不受方向字段影响；线 / 面荷载的 `direction` 是文档层
+ * 显式字段，`local-*` 需要单元局部轴（派生层拿不到），`global-X/Y` 是水平作用，
+ * 都不该被静默折算成"重量"。只有 `global-Z` 的合力 `|q|×长度/面积` 与重力方向
+ * 一致，才能按 `/g` 转质量。正负号一律取绝对值。
+ */
+export const MASS_SOURCE_LOAD_DIRECTION = 'global-Z'
+
+/**
+ * 检查**一条荷载**能否按质量源规则转质量（只看种类与方向；几何量由派生层算）。
+ *
+ * 文档校验、store 写入口与派生层共用这一份判断：三处各写一套"这条荷载能不能
+ * 转质量"，迟早会漂移成"界面能存、打开才报坏"或"校验通过、派生才失败"。
+ * 与 `validate*` 的约定一致：**不抛异常**，不可转时返回一条可操作问题。
+ *
+ * @param rawLoad 不可信荷载（可能来自 JSON）
+ * @param label 消息里的可读位置，例如 `质量源 "X" 的 loadPatterns[0]`
+ * @param field 问题 `field` 前缀（界面据此标红）
+ */
+export function massSourceLoadIssue(
+  rawLoad: unknown,
+  label: string,
+  field: string,
+): MassSourceIssue | undefined {
+  if (!isRecord(rawLoad)) {
+    return {
+      code: 'mass-source-pattern-load-invalid',
+      message: `${label} 里的荷载不是对象（实际 ${describeValue(rawLoad)}）；已跳过该条荷载。`,
+      field,
+    }
+  }
+  const kind: unknown = rawLoad['kind']
+  if (kind === 'nodal') return undefined
+  if (kind === 'line' || kind === 'surface') {
+    const direction: unknown = rawLoad['direction']
+    if (direction === MASS_SOURCE_LOAD_DIRECTION) return undefined
+    const kindLabel = kind === 'line' ? '线荷载' : '面荷载'
+    return {
+      code: 'mass-source-pattern-direction-unsupported',
+      message:
+        `${label} 的${kindLabel}方向 ${describeValue(direction)} 不能转质量：` +
+        `质量源转质量暂只支持**全局竖向**（${MASS_SOURCE_LOAD_DIRECTION}）线 / 面荷载` +
+        '（正负都按绝对值取合力）。请把方向改成 global-Z，或改用附加节点质量 addedMasses。',
+      field,
+    }
+  }
+  return {
+    code: 'mass-source-pattern-kind-unsupported',
+    message:
+      `${label} 是 ${describeValue(kind)} 荷载：质量源只支持节点荷载（NodalLoad，按 |fz|/g）` +
+      `与全局竖向（${MASS_SOURCE_LOAD_DIRECTION}）的线 / 面荷载。` +
+      '温度 / 应变 / 强制位移不是重量，不能按 /g 折算；请改用附加节点质量 addedMasses。',
+    field,
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -156,19 +214,13 @@ export function massSourceDefinitionIssues(
           )
           continue
         }
-        for (const rawLoad of entries) {
-          if (!isRecord(rawLoad)) continue
-          const kind: unknown = rawLoad['kind']
-          if (kind === 'nodal') continue
-          push(
-            'mass-source-pattern-kind-unsupported',
-            `${label} 引用的样式 ${JSON.stringify(patternName)} 里有 ${describeValue(kind)} 荷载：` +
-              '本期质量源只支持**节点荷载**（NodalLoad，按全局 Z 分量 fz/g 转质量）。' +
-              '线荷载 / 面荷载需要先折算成节点荷载，或改用附加节点质量 addedMasses；' +
-              '不做静默忽略——漏算一部分质量会让频率偏高，结果看起来正常。',
-            `${field}.pattern`,
-          )
-          break
+        for (const [loadIndex, rawLoad] of entries.entries()) {
+          // 与派生层共用 `massSourceLoadIssue`：可转质量 = 节点荷载，或 global-Z 的
+          // 线 / 面荷载；其它种类 / 方向在这里就点名，不留给派生才失败。
+          const loadLabel =
+            `${label} 引用的样式 ${JSON.stringify(patternName)} 的 loads[${loadIndex}]`
+          const issue = massSourceLoadIssue(rawLoad, loadLabel, `${field}.pattern`)
+          if (issue !== undefined) push(issue.code, issue.message, issue.field)
         }
       }
     }

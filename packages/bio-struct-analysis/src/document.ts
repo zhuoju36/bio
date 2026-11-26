@@ -2134,8 +2134,8 @@ export interface MassSourcePatternRef {
  * 真正改变质量矩阵：
  *
  *  - {@link selfWeight}：是否计入材料密度（自重）质量；缺省 `true`；
- *  - {@link loadPatterns}：把节点荷载样式的**竖向分量**（fz）按 `/g` 转成质量
- *    （本期只支持 `NodalLoad`，线 / 面荷载显式拒绝）；
+ *  - {@link loadPatterns}：按荷载样式转质量（节点荷载取全局竖向 `fz`；
+ *    线 / 面荷载只接受 `global-Z`，分别按长度 / 面积合力均分到端点 / 角点）；
  *  - {@link addedMasses}：直接给节点附加质量 / 转动惯量（如设备、水箱）。
  *
  * ## legacy 兼容
@@ -2160,10 +2160,22 @@ export interface MassSourceDef {
   /**
    * 按荷载样式转质量的引用；缺省 `[]`。
    *
-   * 本期只支持样式里的 {@link NodalLoad}：取其**全局 Z 分量 fz（N）**，
-   * 质量 `m = |fz| / g` 加到该结点，**三个平动分量都加同一个 m**
-   * （与 SAP2000 的节点质量在三个平动方向都生效一致），转动不加密。
-   * 线 / 面 / 温度 / 应变 / 强制位移荷载**显式拒绝**（不静默忽略）。
+   * 支持范围（全部**显式**，其它种类 / 方向报错，不静默忽略）：
+   *
+   *  - {@link NodalLoad}：取**全局 Z 分量 fz（N）**，质量 `m = |fz| × factor / g`
+   *    加到该结点，**三个平动分量都加同一个 m**（与 SAP2000 的节点质量在三个
+   *    平动方向都生效一致），转动不加密；
+   *  - {@link LineLoad}：仅 `direction: 'global-Z'`（正负取绝对值）。
+   *    `m = |q| × 构件长度 / g`，**两端各一半**（i / j 端点 → 共享结点）；
+   *  - {@link SurfaceLoad}：仅 `direction: 'global-Z'`。
+   *    `m = |q| × 面积 / g`，**各角点均分**（面有 n 个角点则每点 1/n）。
+   *
+   * 线 / 面的长度 / 面积均分是**简化规则**，不是 SAP2000 的 tributary 精确分配：
+   * 它只保证合力守恒（Σ 分配质量 = |q|×长度/面积/g），不表达楼板导荷的屈服线 /
+   * 从属面积。需要精确分配时请用附加节点质量。
+   *
+   * 温度 / 应变 / 强制位移不是"重量"，local-* 与 global-X/Y 也不是重力方向，
+   * 一律显式拒绝。
    */
   readonly loadPatterns?: readonly MassSourcePatternRef[]
   /** 附加节点质量（6 分量）；缺省 `[]`。 */

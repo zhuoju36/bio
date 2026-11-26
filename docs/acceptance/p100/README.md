@@ -52,7 +52,7 @@ ProjectDocument.massSources?: readonly MassSourceDef[]
 |---|---|---|
 | 材料密度（`MaterialDef.density`） | `selfWeight !== false` 时由内核 lumped mass 计入；false 时该工况密度按 0 写入 | kg/m³ → kg |
 | `NodalLoad` 样式 | `m = \|fz\| × factor / g`，加到该结点**三个平动分量**（每个分量都加同一个 m）；转动不加密 | fz: N；g = 9.80665 m/s²；m: kg |
-| `LineLoad` / `SurfaceLoad` | **显式拒绝**（文档校验 + 派生各一道，不静默忽略） | — |
+| `LineLoad` / `SurfaceLoad` | 本期显式拒绝；**P105 已扩展为仅 `global-Z`**：线荷载 `\|q\|×长度/g` 两端各一半，面荷载 `\|q\|×面积/g` 角点均分。见 [`../p105/README.md`](../p105/README.md) | q: N/m 或 N/m²；m: kg |
 | `addedMasses.components` | 直接写 6 分量 | 前 3: kg；后 3: kg·m² |
 
 同一结点 / 分量多条来源（样式、附加质量、重复引用）**求和**，不覆盖。
@@ -191,15 +191,18 @@ interface CaseMassSource {
 
 ## 7. 遗留 / 边界
 
-- **线荷载 / 面荷载转质量**：本期显式拒绝；后续按 SAP2000 的
-  "荷载样式 → 质量"规则（竖向合力 / g，分配到相关结点 / 角点）实现。
+> P105（`feat-mass-followup`）已把线 / 面 `global-Z` 荷载转质量与转动质量数值对拍
+> 补齐，见 [`../p105/README.md`](../p105/README.md)。本节保留 P100 当时的边界，
+> 作为演进记录。
+
+- **线荷载 / 面荷载转质量**：P100 显式拒绝；P105 已按 SAP2000 风格的
+  "竖向合力 / g"实现（线两端各一半、面角点均分，均为简化规则）。
 - **转动附加质量**：femrs `addNodalMass` 的 `comp` 在 6 自由度模型里支持
-  3..5，适配层已透传；本期未做**转动质量**的独立数值对拍与界面单位提示之外的
-  工程校验（3 自由度模型给转动分量会显式失败）。
+  3..5；P105 已用真实内核数值对拍（`rX×4 → 扭转频率÷2`），并确认材料密度
+  lumped mass 不含转动惯量。
 - **风 / 地震质量源联动**：反应谱 / 时程只按自身 `spec.massSourceName` 装配
   质量矩阵；没有"自动取抗震质量源"的规范规则（属于规范插件）。
 - **legacy `dead+live`**：语义固定为材料密度质量，不会把活载样式转质量；
   新文档请使用命名质量源。
-- 不做"从楼板导荷自动转质量"的完整 SAP 规则；本期只有节点荷载样式 +
-  附加质量 + 自重开关。
+- 不做"从楼板导荷自动转质量"的完整 SAP 规则（精确 tributary 仍未实现）。
 - 未改 femrs Rust（复用现有 `add_nodal_mass`）、CAD / AI / 设计系统 / 支座符号。

@@ -5141,7 +5141,7 @@ test('质量源：名字空 / 重复 / 保留名各自报可操作 error', () =>
   }
 })
 
-test('质量源：样式不存在 / 线面荷载样式 / 空样式都显式拒绝（不静默忽略）', () => {
+test('质量源：线 / 面 global-Z 可转质量；其它方向与其它种类显式拒绝（不静默忽略）', () => {
   const missing = massSourceDocument({
     massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '不存在' }] }],
   })
@@ -5150,15 +5150,58 @@ test('质量源：样式不存在 / 线面荷载样式 / 空样式都显式拒�
     'error',
   )
 
-  // 恒载样式里是 LineLoad：质量源暂不支持线荷载。
+  // 恒载样式里是 global-Z 的 LineLoad：按 |q|×长度/g 转质量，不再拒绝。
   const line = massSourceDocument({
     massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '恒载样式' }] }],
   })
-  const lineIssue = issuesOf(line).find(
+  assert.equal(
+    issuesOf(line).some(
+      (issue) =>
+        issue.code === 'mass-source-pattern-kind-unsupported' ||
+        issue.code === 'mass-source-pattern-direction-unsupported',
+    ),
+    false,
+    'global-Z 线荷载应被接受（合力按 /g 转质量）',
+  )
+
+  // 面荷载同样只接受 global-Z；local-z（墙面风压）显式拒绝并给出 global-Z 指引。
+  const surfaceDocument = massSourceDocument({
+    patterns: [
+      ...baseDocument().patterns,
+      {
+        id: 3,
+        name: '墙面风压',
+        kind: 'wind',
+        loads: [{ kind: 'surface', member: 1, direction: 'local-z', q: -500 }],
+      },
+    ],
+    massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '墙面风压' }] }],
+  })
+  const directionIssue = issuesOf(surfaceDocument).find(
+    (issue) => issue.code === 'mass-source-pattern-direction-unsupported',
+  )
+  assert.equal(directionIssue?.severity, 'error')
+  assert.match(directionIssue?.message ?? '', /global-Z/)
+  assert.match(directionIssue?.message ?? '', /local-z/)
+
+  // 温度 / 应变不是重量，仍按种类拒绝。
+  const temperatureDocument = massSourceDocument({
+    patterns: [
+      ...baseDocument().patterns,
+      {
+        id: 3,
+        name: '温度',
+        kind: 'dead',
+        loads: [{ kind: 'temperature', member: 1, dtUniform: 10 }],
+      },
+    ],
+    massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '温度' }] }],
+  })
+  const kindIssue = issuesOf(temperatureDocument).find(
     (issue) => issue.code === 'mass-source-pattern-kind-unsupported',
   )
-  assert.equal(lineIssue?.severity, 'error')
-  assert.match(lineIssue?.message ?? '', /节点荷载/)
+  assert.equal(kindIssue?.severity, 'error')
+  assert.match(kindIssue?.message ?? '', /不是重量/)
 
   const empty = massSourceDocument({
     patterns: [...baseDocument().patterns, { id: 3, name: '空样式', kind: 'dead', loads: [] }],

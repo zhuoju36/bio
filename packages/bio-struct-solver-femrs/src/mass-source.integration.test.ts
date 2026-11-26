@@ -5,8 +5,9 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { STANDARD_GRAVITY } from '@zhuoju36/bio-struct-analysis'
-import type { AnalysisModel } from '@zhuoju36/bio-struct-analysis'
+import type { AnalysisModel, Load, LoadPattern, MassSourceDef } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { StructModel } from '@zhuoju36/bio-struct-model'
 
 import { createNodeLoader } from './node-loader.ts'
 import { FemrsSolver } from './solver.ts'
@@ -316,6 +317,355 @@ test(
     assert.ok(
       [...combined].some((value) => Math.abs(value) > 0),
       '常数位移谱应产生非零响应',
+    )
+  },
+)
+
+/* ───────────────── 线 / 面荷载 → 质量（P105） ───────────────── */
+
+/** 荷载样式规格：名字 + 荷载（用于本节的线 / 面荷载用例）。 */
+interface PatternSpec {
+  readonly name: string
+  readonly loads: readonly Load[]
+}
+
+/** 悬臂框架文档：一根 6 m 的 frame，材料有密度。 */
+function frameDocument(options: {
+  readonly patterns?: readonly PatternSpec[]
+  readonly massSource: Omit<MassSourceDef, 'id' | 'name'>
+}): StructModel {
+  const patterns: LoadPattern[] | undefined =
+    options.patterns === undefined
+      ? undefined
+      : options.patterns.map((pattern, index) => ({
+          id: 20 + index,
+          name: pattern.name,
+          kind: 'dead',
+          loads: [...pattern.loads],
+        }))
+  return {
+    name: '线荷载转质量',
+    sections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        sectionId: 2,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [LENGTH, 0, 0],
+        ],
+      },
+    ],
+    ...(patterns === undefined ? {} : { patterns }),
+    massSources: [{ id: 10, name: '源', ...options.massSource }],
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 2, method: 'eigen', massSourceName: '源' },
+      },
+    ],
+  }
+}
+
+/** 文档 → 只留一个轴向自由度的模型（根固定、端部只放开 UX）。 */
+function axialFromDocument(document: StructModel): AnalysisModel {
+  const derived = new StructModelStore(document).derive()
+  return {
+    ...derived.model,
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111110 },
+    ],
+  }
+}
+
+test(
+  '集成：线荷载 global-Z → 两端各一半质量，频率与端点附加质量一致',
+  { skip: SKIP },
+  async (t) => {
+    // 线荷载集度取整，便于断言；合力 = |q|×L = 60000 N，两端各一半。
+    const q = -10000
+    const half = (Math.abs(q) * LENGTH) / STANDARD_GRAVITY / 2
+    const addedMass = half
+    const added = axialFromDocument(
+      frameDocument({
+        massSource: {
+          selfWeight: false,
+          addedMasses: [
+            { target: { member: 1, end: 'j' }, components: [addedMass, 0, 0, 0, 0, 0] },
+          ],
+        },
+      }),
+    )
+    const fromLine = axialFromDocument(
+      frameDocument({
+        patterns: [
+          { name: '隔墙线荷载', loads: [{ kind: 'line', member: 1, direction: 'global-Z', q }] },
+        ],
+        massSource: { selfWeight: false, loadPatterns: [{ pattern: '隔墙线荷载' }] },
+      }),
+    )
+    assert.deepEqual(fromLine.cases?.[0]?.massSource?.nodalMasses, [
+      { node: 1, values: [half, half, half, 0, 0, 0] },
+      { node: 2, values: [half, half, half, 0, 0, 0] },
+    ])
+
+    const addedFrequency = await firstFrequency(added)
+    const lineFrequency = await firstFrequency(fromLine)
+    t.diagnostic(
+      `端点附加质量 ${addedFrequency.toFixed(6)} Hz，线荷载转质量 ${lineFrequency.toFixed(6)} Hz`,
+    )
+    assert.ok(
+      Math.abs(lineFrequency - addedFrequency) / addedFrequency < 1e-12,
+      `线荷载两端均分后端部质量应等于 ${addedMass} kg，频率应逐位一致；` +
+        `实际 ${lineFrequency} vs ${addedFrequency}`,
+    )
+  },
+)
+
+test(
+  '集成：面荷载 global-Z → 角点均分质量，频率与角点附加质量一致',
+  { skip: SKIP },
+  async (t) => {
+    const SLAB_AREA = 6 * 4
+    const SLAB_CORNERS = [
+      [0, 0, 0],
+      [6, 0, 0],
+      [6, 4, 0],
+      [0, 4, 0],
+    ] as const
+    const slabDocumentOf = (options: {
+      readonly patterns?: readonly PatternSpec[]
+      readonly massSource: Omit<MassSourceDef, 'id' | 'name'>
+    }): StructModel => {
+      const patterns: LoadPattern[] | undefined =
+        options.patterns === undefined
+          ? undefined
+          : options.patterns.map((pattern, index) => ({
+              id: 20 + index,
+              name: pattern.name,
+              kind: 'dead',
+              loads: [...pattern.loads],
+            }))
+      return {
+        name: '面荷载转质量',
+        sections: [{ id: 7, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+        materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
+        members: [
+          {
+            id: 4,
+            kind: 'surface',
+            sectionId: 7,
+            materialId: 3,
+            points: [SLAB_CORNERS[0], SLAB_CORNERS[2]],
+            corners: SLAB_CORNERS,
+          },
+        ],
+        ...(patterns === undefined ? {} : { patterns }),
+        massSources: [{ id: 10, name: '源', ...options.massSource }],
+        loadCases: [
+          {
+            name: '模态',
+            type: 'modal',
+            spec: { type: 'modal', numModes: 2, method: 'eigen', massSourceName: '源' },
+          },
+        ],
+      }
+    }
+    /** 三边固定、只放开对角角点（构件 j 端）的 UZ；质量只在该自由度上有效。 */
+    const slabModelOf = (document: StructModel): AnalysisModel => {
+      const derived = new StructModelStore(document).derive()
+      return {
+        ...derived.model,
+        restraints: derived.model.nodes.map((node) => ({
+          node: node.id,
+          // corners[2] = (6,4,0) 派生为结点 3；其余全固定。
+          fixed: node.id === 3 ? 0b111011 : 0b111111,
+        })),
+      }
+    }
+
+    // 面荷载集度取整：合力 = |q|×面积 = 24000 N，4 个角点均分。
+    const q = -1000
+    const cornerMass = (Math.abs(q) * SLAB_AREA) / STANDARD_GRAVITY / 4
+    const added = slabModelOf(
+      slabDocumentOf({
+        massSource: {
+          selfWeight: false,
+          addedMasses: [
+            // 构件 4 的 j 端 = corners[2] = 自由角点。
+            { target: { member: 4, end: 'j' }, components: [0, 0, cornerMass, 0, 0, 0] },
+          ],
+        },
+      }),
+    )
+    // 面荷载合力 = |q|×面积；4 个角点均分，每点 cornerMass。
+    const fromSurface = slabModelOf(
+      slabDocumentOf({
+        patterns: [
+          { name: '楼面恒载', loads: [{ kind: 'surface', member: 4, direction: 'global-Z', q }] },
+        ],
+        massSource: { selfWeight: false, loadPatterns: [{ pattern: '楼面恒载' }] },
+      }),
+    )
+    const masses = fromSurface.cases?.[0]?.massSource?.nodalMasses ?? []
+    assert.equal(masses.length, 4, '四个角点各一份质量')
+    for (const entry of masses) {
+      assert.deepEqual(entry.values, [cornerMass, cornerMass, cornerMass, 0, 0, 0])
+    }
+
+    const addedFrequency = await firstFrequency(added)
+    const surfaceFrequency = await firstFrequency(fromSurface)
+    t.diagnostic(
+      `角点附加质量 ${addedFrequency.toFixed(6)} Hz，面荷载转质量 ${surfaceFrequency.toFixed(6)} Hz`,
+    )
+    assert.ok(
+      Math.abs(surfaceFrequency - addedFrequency) / addedFrequency < 1e-12,
+      `面荷载角点均分后自由角点质量应等于 ${cornerMass} kg；` +
+        `实际 ${surfaceFrequency} vs ${addedFrequency}`,
+    )
+  },
+)
+
+/* ───────────────── 转动附加质量的真实数值对拍（P105） ───────────────── */
+
+/** 只放开端部 RX（扭转）自由度的悬臂。 */
+function torsionalModel(options: {
+  readonly withDensity: boolean
+  readonly rX?: number
+}): AnalysisModel {
+  const base = axialModel({
+    withDensity: options.withDensity,
+    ...(options.rX === undefined
+      ? {}
+      : {
+          massSource: {
+            selfWeight: options.withDensity,
+            nodalMasses: [{ node: 2, values: [0, 0, 0, options.rX, 0, 0] }],
+          },
+        }),
+  })
+  return {
+    ...base,
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      // 只放开 RX（bit 3）：固定掩码 = 0b110111。
+      { node: 2, fixed: 0b110111 },
+    ],
+  }
+}
+
+test(
+  '集成：转动附加质量进入质量矩阵 → 扭转频率 ∝ 1/√J；材料密度不含转动惯量',
+  { skip: SKIP },
+  async (t) => {
+    // 无转动惯量：材料密度只给平动质量，扭转自由度无质量，内核报 0 阶频率。
+    const withoutInertia = await solver()
+      .solveCase(torsionalModel({ withDensity: true }), '模态')
+      .then((outcome) => (outcome.kind === 'modal' ? [...outcome.modal.frequencies] : []))
+    assert.equal(withoutInertia.length, 1)
+    assert.ok(
+      Math.abs(withoutInertia[0] ?? Number.NaN) < 1e-12,
+      `材料密度的 lumped mass 只含平动，扭转自由度无质量时内核给出 0；实际 ${withoutInertia[0]}`,
+    )
+
+    const frequencyOf = async (rX: number): Promise<number> =>
+      firstFrequency(torsionalModel({ withDensity: false, rX }))
+
+    const f100 = await frequencyOf(100)
+    const f400 = await frequencyOf(400)
+    // 4 倍转动惯量 → 频率 1/2（f = √(k/J)/2π）。
+    const ratio = f400 / f100
+    t.diagnostic(`J=100: ${f100.toFixed(6)} Hz；J=400: ${f400.toFixed(6)} Hz；比值 ${ratio}`)
+    assert.ok(
+      Math.abs(ratio - 0.5) < 1e-12,
+      `转动惯量 ×4 时频率应精确减半（证明 kg·m² 分量进入质量矩阵）；实际比值 ${ratio}`,
+    )
+
+    // 材料密度 + rX 与 selfWeight=false + rX 同频：密度不贡献任何转动惯量。
+    const withDensity = await firstFrequency(torsionalModel({ withDensity: true, rX: 100 }))
+    t.diagnostic(`密度+rX=${withDensity.toFixed(6)} Hz，无密度+rX=${f100.toFixed(6)} Hz`)
+    assert.ok(
+      Math.abs(withDensity - f100) / f100 < 1e-12,
+      '材料密度不应改变扭转频率（它没有转动惯量项）',
+    )
+  },
+)
+
+test(
+  '集成：平动 + 转动附加质量组合分别按 1/√m 与 1/√J 生效',
+  { skip: SKIP },
+  async (t) => {
+    const combinedModel = (options: {
+      readonly withDensity: boolean
+      readonly mX: number
+      readonly rX: number
+    }): AnalysisModel => {
+      const base = axialModel({
+        withDensity: options.withDensity,
+        massSource: {
+          selfWeight: options.withDensity,
+          nodalMasses: [{ node: 2, values: [options.mX, 0, 0, options.rX, 0, 0] }],
+        },
+      })
+      return {
+        ...base,
+        restraints: [
+          { node: 1, fixed: 0b111111 },
+          // 同时放开 UX（bit 0）与 RX（bit 3）：固定掩码 = 0b110110。
+          { node: 2, fixed: 0b110110 },
+        ],
+      }
+    }
+    const frequenciesOf = async (model: AnalysisModel): Promise<number[]> => {
+      const outcome = await solver().solveCase(model, '模态')
+      return outcome.kind === 'modal' ? [...outcome.modal.frequencies] : []
+    }
+
+    const base = await frequenciesOf(
+      combinedModel({ withDensity: true, mX: 0, rX: 0 }),
+    )
+    const combined = await frequenciesOf(
+      combinedModel({ withDensity: true, mX: 1000, rX: 100 }),
+    )
+    assert.equal(combined.length, 2, '放开 UX + RX 后应有两个有限模态')
+    const torsionOnly = await firstFrequency(torsionalModel({ withDensity: false, rX: 100 }))
+    const expectedAxial =
+      Math.sqrt(AXIAL_STIFFNESS / (STRUCTURAL_MASS + 1000)) / (2 * Math.PI)
+    const sorted = [...combined].sort((left, right) => left - right)
+    t.diagnostic(
+      `基础 ${base.map((value) => value.toFixed(4)).join(', ')} Hz；` +
+        `组合 ${sorted.map((value) => value.toFixed(4)).join(', ')} Hz；` +
+        `理论平动 ${expectedAxial.toFixed(4)} Hz、扭转 ${torsionOnly.toFixed(4)} Hz`,
+    )
+    const torsional = sorted.find((value) => Math.abs(value - torsionOnly) / torsionOnly < 1e-9)
+    const axial = sorted.find((value) => Math.abs(value - expectedAxial) / expectedAxial < 1e-9)
+    assert.ok(torsional !== undefined, '组合里应包含与"仅转动"相同的扭转频率')
+    assert.ok(axial !== undefined, '组合里的平动频率应按 1/√(m+1000) 下降')
+    assert.ok(
+      expectedAxial < (base[0] ?? 0),
+      '加平动质量后频率必须低于无附加质量的基础频率',
+    )
+
+    // 去掉材料密度、只留附加质量：扭转频率不变，平动频率按 1/√(1000) 抬高。
+    const withoutDensity = await frequenciesOf(
+      combinedModel({ withDensity: false, mX: 1000, rX: 100 }),
+    )
+    const expectedAxialOnly = Math.sqrt(AXIAL_STIFFNESS / 1000) / (2 * Math.PI)
+    const sortedWithout = [...withoutDensity].sort((left, right) => left - right)
+    assert.ok(
+      sortedWithout.some((value) => Math.abs(value - torsionOnly) / torsionOnly < 1e-9),
+      'selfWeight=false 时扭转频率只由 rX 决定，应与仅转动工况一致',
+    )
+    assert.ok(
+      sortedWithout.some(
+        (value) => Math.abs(value - expectedAxialOnly) / expectedAxialOnly < 1e-9,
+      ),
+      `selfWeight=false 时平动质量只有 mX=1000，频率应为 ${expectedAxialOnly} Hz`,
     )
   },
 )
