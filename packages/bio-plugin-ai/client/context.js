@@ -175,6 +175,19 @@ function analysisBlockedOf(source, snapshot) {
 }
 
 /**
+ * 模型锁：与 `analysisBlocked` 同一口径——只接受真正的布尔值。
+ *
+ * P104：锁是服务端会话态，`source.locked`（桥接层）或 `/api/struct/state.locked`
+ * 都能读到；缺字段/非布尔按"不知道"（显示 `—`），不能把未知当成未锁定。
+ */
+function lockedOf(source, snapshot) {
+  const fromSource = readField(source, 'locked')
+  if (typeof fromSource === 'boolean') return fromSource
+  const fromSnapshot = isRecord(snapshot) ? snapshot.locked : undefined
+  return typeof fromSnapshot === 'boolean' ? fromSnapshot : undefined
+}
+
+/**
  * 读一份上下文快照。
  *
  * @param source 数据源（可为 `undefined`）
@@ -192,6 +205,7 @@ export function readContext(source, options = {}) {
     derivation: derivationOf(source, snapshot),
     resultHash: resultHashOf(source, snapshot),
     analysisBlocked: analysisBlockedOf(source, snapshot),
+    locked: lockedOf(source, snapshot),
   }
 }
 

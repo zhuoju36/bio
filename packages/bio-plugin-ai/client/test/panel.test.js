@@ -664,3 +664,45 @@ test('卸载：移除自己创建的 DOM 与 document 监听（不把事件留�
   // 监听已解除：activeElement 不会被已卸载的面板改掉
   assert.equal(document.activeElement, null)
 })
+
+/* ───────────────────── P104：本轮上下文的模型锁 ───────────────────── */
+
+test('上下文：模型锁行显示当前锁态，并随 struct/lock-changed 更新（只显示不控制）', async () => {
+  let locked = true
+  const handlers = new Map()
+  const source = {
+    document: () => ({ name: 'demo' }),
+    result: () => undefined,
+    get locked() {
+      return locked
+    },
+    on(event, handler) {
+      handlers.set(event, handler)
+      return () => handlers.delete(event)
+    },
+  }
+  const { container, unmount } = mountPanel({
+    resolveSource: () => source,
+    getTools: () => ({ list: () => [] }),
+  })
+  await flush()
+
+  const context = findByClass(container, 'bio-ai-kv')
+    .map((row) => row.textContent ?? '')
+    .join('\n')
+  assert.match(context, /模型锁/)
+  assert.match(context, /已锁定/)
+  assert.ok(
+    handlers.has('struct/lock-changed'),
+    'AI 面板必须订阅锁事件，锁态才能随服务端变化（不只首屏）',
+  )
+
+  locked = false
+  handlers.get('struct/lock-changed')?.({ locked: false })
+  await flush()
+  const updated = findByClass(container, 'bio-ai-kv')
+    .map((row) => row.textContent ?? '')
+    .join('\n')
+  assert.match(updated, /未锁定/)
+  unmount()
+})

@@ -56,6 +56,10 @@ export const aiMessages = {
     'ai.settings.test-ok-unlisted':
       '连接成功 · {ms} ms · 但模型 {model} 不在可用列表（服务端返回 {count} 个模型）',
     'ai.settings.test-failed': '连接失败 · {error}',
+    // 本轮上下文里的模型锁（P104；只显示，不控制）
+    'ai.context.lock': '模型锁',
+    'ai.context.locked': '已锁定',
+    'ai.context.unlocked': '未锁定',
     // 合并工具表（tools.js）与工具清单展示（panel.js）
     'ai.tools.head': '可调用工具（客户端 {client} · 服务端 {server}）',
     'ai.tools.head-plain': '可调用工具（同一套界面 API）',
@@ -132,6 +136,9 @@ export const aiMessages = {
     'ai.settings.test-ok-unlisted':
       'Connected · {ms} ms · but model {model} is not in the available list ({count} models returned)', // needs-review
     'ai.settings.test-failed': 'Connection failed · {error}', // needs-review
+    'ai.context.lock': 'Model lock', // needs-review
+    'ai.context.locked': 'Locked', // needs-review
+    'ai.context.unlocked': 'Unlocked', // needs-review
     'ai.tools.head': 'Available tools (client {client} · server {server})', // needs-review
     'ai.tools.head-plain': 'Available tools (same UI API)', // needs-review
     'ai.tools.loading': 'Loading server tool list…', // needs-review

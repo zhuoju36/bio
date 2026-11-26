@@ -121,6 +121,9 @@ data: {"locked": true, "at": "2026-11-26T13:30:00.000Z"}
   `{ok:false, error:{code:'tool-failed', message:'模型已锁定…'}}`；
 - 解锁后同一工具调用成功（P89 harness 已覆盖完整 AI 循环；本次验收直接打
   网关同一路径）。
+- **AI 面板**的本轮上下文新增「模型锁」行（`已锁定 / 未锁定 / —`），只显示、
+  不控制；面板同时订阅 `struct/lock-changed`，所以 AI/脚本改锁后它会跟着更新
+  （`bio-plugin-ai/client/panel.test.js` 覆盖）。
 - **求解中允许锁/解锁**：锁操作本身不改模型，服务端 `POST /api/struct/lock`
   不受 `respondSolveInProgress` 拦截；求解成功后客户端自动锁。锁按钮除
   `lockPending` 外不禁用，不与求解的 busy 冲突。
