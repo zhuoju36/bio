@@ -77,6 +77,17 @@ export const aiMessages = {
     'ai.tools.unknown': '工具不存在：{name}。可用：{available}',
     'ai.tools.client-registry-unavailable': '客户端工具表不可用：{name}',
     'ai.tools.legacy-unavailable': '客户端工具表不可用：{name}（没有 window.__draftTools）',
+    // ── 模型侧工具名规范化（P96） ─────────────────────────────────────
+    // 供应商只接受 ^[a-zA-Z0-9_-]+$；这些文案同时出现在系统提示词、
+    // 模型可读的 tool error 与调试日志里。
+    'ai.prompt.tool-names':
+      '7. 工具函数名只含字母、数字、下划线、连字符：真实名里的点号已换成下划线（struct.get_document 发成 struct_get_document）。工具描述末尾的 canonical 才是界面上的真实名；调用工具时用函数名。',
+    'ai.tool-name.available': '可用工具（模型名）：{tools}',
+    'ai.tool-name.invalid':
+      '工具名「{name}」不合法：模型侧函数名只能包含字母、数字、下划线、连字符；点号要写成下划线（这里应写成「{suggested}」）。{available}',
+    'ai.tool-name.unknown': '未知工具「{name}」。{available}',
+    'ai.tool-name.mapping-log': '[bio-ai] 工具函数名映射（模型名 → 真实名）',
+    'ai.tool-args.invalid-json': '工具参数不是合法 JSON，请只输出一个 JSON 对象',
   },
   'en-US': {
     'ai.input-placeholder': 'Describe it in natural language…', // needs-review
@@ -141,6 +152,16 @@ export const aiMessages = {
     'ai.tools.client-registry-unavailable': 'Client tool registry unavailable: {name}', // needs-review
     'ai.tools.legacy-unavailable':
       'Client tool registry unavailable: {name} (no window.__draftTools)', // needs-review
+    // ── 模型侧工具名规范化（P96） ─────────────────────────────────────
+    'ai.prompt.tool-names':
+      '7. Tool function names contain only letters, digits, underscores and hyphens: dots in canonical names are replaced by underscores (struct.get_document is sent as struct_get_document). The canonical name at the end of the description is what the UI shows; call tools by function name.', // needs-review
+    'ai.tool-name.available': 'Available tools (model names): {tools}', // needs-review
+    'ai.tool-name.invalid':
+      'Invalid tool name "{name}": model-side function names may contain only letters, digits, underscores and hyphens; dots must be written as underscores (use "{suggested}" here). {available}', // needs-review
+    'ai.tool-name.unknown': 'Unknown tool "{name}". {available}', // needs-review
+    'ai.tool-name.mapping-log': '[bio-ai] tool function name mapping (model name → canonical name)', // needs-review
+    'ai.tool-args.invalid-json':
+      'Tool arguments are not valid JSON; output a single JSON object.', // needs-review
   },
 }
 

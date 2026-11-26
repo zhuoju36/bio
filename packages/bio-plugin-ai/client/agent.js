@@ -31,6 +31,7 @@
  *    没有上限的循环会烧掉额度，也会让"它到底在干什么"变得不可解释。
  */
 
+import { t } from './i18n.js'
 import { describeTarget, impactText } from './proposal.js'
 
 /**
@@ -57,7 +58,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
   '4. 在提案被应用之前，**不要**在回复里说"已经改好 / 已修改"——你还不知道用户会不会应用。',
   '5. 不可恢复的操作（导出、删除文档）会返回 requiresConfirmation：把它转告用户并等确认，不要自己重试。',
   '6. 做完用一两句中文说明改了什么、涉及几个构件；不要复述坐标，也不要贴工具返回的原始 JSON。',
-  '7. 工具函数名只含字母、数字、下划线、连字符：真实名里的点号已换成下划线（struct.get_document 发成 struct_get_document）。工具描述末尾的 canonical 才是界面上的真实名；调用工具时用函数名。',
+  t('ai.prompt.tool-names'),
 ].join('\n')
 
 /** 没有工具可调用时的固定说明。面板与 agent 用同一句话，避免两处措辞漂移。 */
@@ -173,13 +174,17 @@ export function resolveModelToolName(modelName, mapping) {
 function unknownToolError(modelName, mapping) {
   const available =
     mapping?.byModel instanceof Map ? [...mapping.byModel.keys()].join('、') : ''
-  const suffix = available === '' ? '' : `可用工具（模型名）：${available}`
+  const suffix =
+    available === '' ? '' : t('ai.tool-name.available', { tools: available })
   const name = typeof modelName === 'string' && modelName !== '' ? modelName : '(空)'
   if (!MODEL_TOOL_NAME_PATTERN.test(name)) {
-    const suggested = toModelToolName(name)
-    return `工具名「${name}」不合法：模型侧函数名只能包含字母、数字、下划线、连字符；点号要写成下划线（这里应写成「${suggested}」）。${suffix}`
+    return t('ai.tool-name.invalid', {
+      name,
+      suggested: toModelToolName(name),
+      available: suffix,
+    })
   }
-  return `未知工具「${name}」。${suffix}`
+  return t('ai.tool-name.unknown', { name, available: suffix })
 }
 
 /** 调试日志：记录 sanitized → real，排查"模型到底调了哪个名字"时先看这张表。 */
@@ -187,7 +192,7 @@ function logToolNameMapping(mapping) {
   const entries = [...mapping.byModel].filter(([model, real]) => model !== real)
   if (entries.length === 0) return
   if (typeof console !== 'undefined' && typeof console.debug === 'function') {
-    console.debug('[bio-ai] 工具函数名映射（模型名 → 真实名）', Object.fromEntries(entries))
+    console.debug(t('ai.tool-name.mapping-log'), Object.fromEntries(entries))
   }
 }
 
@@ -327,7 +332,7 @@ function parseArguments(call) {
     }
     return { args }
   } catch {
-    return { error: '工具参数不是合法 JSON，请只输出一个 JSON 对象' }
+    return { error: t('ai.tool-args.invalid-json') }
   }
 }
 
