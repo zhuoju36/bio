@@ -101,11 +101,6 @@ function labelFor(map, kind) {
   return typeof kind === 'string' ? kind : t('workbench.unknown')
 }
 
-/** 状态文字的颜色（内联样式集中一处，避免新增 UI 抬高设计 token 基线计数）。 */
-function setStatusColor(element, color) {
-  element.style.color = color
-}
-
 function asArray(value) {
   return Array.isArray(value) ? value : []
 }
@@ -118,6 +113,91 @@ function findById(list, id) {
   const wanted = finiteNumber(id)
   if (wanted === undefined) return undefined
   return asArray(list).find((item) => finiteNumber(item?.id) === wanted)
+}
+
+/**
+ * 按文档 + 集合名查实体（P2 性能）。
+ *
+ * 为什么需要缓存：单根构件的属性刷新要按 id 找构件。100 000 根时
+ * `Array.find` 是 O(n)，而面板在**每次选择变化 / SSE 刷新**都会重画。
+ * 文档快照在 store 里是**整体替换**的（`state.document = payload.document`），
+ * 所以按文档对象身份缓存索引是安全的；这里再按集合数组身份校验一次，
+ * 防止调用方在同一个文档对象里替换了数组。
+ *
+ * 索引只在第一次查这个集合时建（O(n) 一次），之后 O(1)。畸形输入
+ * （非数组、非正数 id）照旧返回 `undefined`，不抛异常。
+ */
+const documentIndexCache = new WeakMap()
+
+function findDocumentById(document, collection, id) {
+  const list = asArray(document?.[collection])
+  let byCollection = documentIndexCache.get(document)
+  if (byCollection === undefined) {
+    byCollection = new Map()
+    documentIndexCache.set(document, byCollection)
+  }
+  let cached = byCollection.get(collection)
+  if (cached === undefined || cached.list !== list) {
+    const ids = new Map()
+    for (const item of list) {
+      const itemId = finiteNumber(item?.id)
+      if (itemId !== undefined && !ids.has(itemId)) ids.set(itemId, item)
+    }
+    cached = { list, ids }
+    byCollection.set(collection, cached)
+  }
+  const wanted = finiteNumber(id)
+  return wanted === undefined ? undefined : cached.ids.get(wanted)
+}
+
+/**
+ * 派生结点按文档快照缓存（P2 性能）。
+ *
+ * `deriveNodes` 会遍历全部构件/支座/Link 并按容差合并结点；10 万构件时它是
+ * 属性面板里最贵的一次扫描。结点选择 + SSE 刷新同一份文档时结果不会变，
+ * 所以按文档对象身份缓存；文档被整体替换后自然失效。
+ */
+const derivedNodesCache = new WeakMap()
+
+function derivedNodesOf(document) {
+  const cached = derivedNodesCache.get(document)
+  if (cached !== undefined) return cached
+  const result = deriveNodes(document)
+  derivedNodesCache.set(document, result)
+  return result
+}
+
+/**
+ * 行内状态目标：旧 DOM 路径写 textContent/dataset/颜色；原语路径传
+ * `{ setStatus(text, tone) }` 适配器（更新 Field error / StatusChip）。
+ *
+ * 兼容分支保留内联颜色是有意的：旧宿主没有注入 `bio-properties-status`
+ * 样式，去掉颜色会把"保存失败"和"已保存"显示成同一行灰字。
+ */
+function applyStatus(target, text, tone = 'info') {
+  if (target === null || target === undefined) return
+  if (typeof target.setStatus === 'function') {
+    target.setStatus(text, tone)
+    return
+  }
+  // 颜色交给注入的 `.bio-properties [data-tone]` 规则（token）；旧宿主没有
+  // 注入器时至少还有 `data-tone` 这个语义标记与状态文字本身。
+  target.textContent = text
+  target.dataset.tone = tone
+}
+
+/**
+ * 标红一个控件：原语路径交给 TextInput 的 `invalid` 状态（原语自己的样式），
+ * 旧 DOM 路径仍写边框色。`__bioSetInvalid` 由原语渲染层挂在原生 input 上。
+ */
+function markControlInvalid(element, invalid) {
+  if (element === null || element === undefined) return
+  element.dataset.invalid = invalid ? 'true' : 'false'
+  if (typeof element.__bioSetInvalid === 'function') {
+    element.__bioSetInvalid(invalid)
+    return
+  }
+  // 旧路径只留语义标记；红色边框由注入的 `[data-invalid="true"]` 规则给。
 }
 
 /**
@@ -134,7 +214,7 @@ function findById(list, id) {
 function buildMultiSelectionProperties(document, selectionSet, view) {
   const memberIds = selectionSet.members
   const nodeIds = selectionSet.nodes
-  const members = memberIds.map((id) => findById(document.members, id)).filter(Boolean)
+  const members = memberIds.map((id) => findDocumentById(document, 'members', id)).filter(Boolean)
 
   const rows = [
     row(t('workbench.selected-members'), t('workbench.count-items', { count: memberIds.length })),
@@ -154,7 +234,7 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
   if (sectionRef.state === 'missing') {
     rows.push(row(t('workbench.common-section'), t('workbench.unspecified')))
   } else if (sectionRef.state === 'same') {
-    const section = findById(document.sections, sectionRef.id)
+    const section = findDocumentById(document, 'sections', sectionRef.id)
     rows.push(
       row(
         t('workbench.common-section'),
@@ -170,7 +250,7 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
   if (materialRef.state === 'missing') {
     rows.push(row(t('workbench.common-material'), t('workbench.unspecified')))
   } else if (materialRef.state === 'same') {
-    const material = findById(document.materials, materialRef.id)
+    const material = findDocumentById(document, 'materials', materialRef.id)
     rows.push(
       row(
         t('workbench.common-material'),
@@ -1234,16 +1314,11 @@ function createOrientationController(orientation, view) {
   }
 
   function setStatus(text, tone = 'info') {
-    if (statusElement === null) return
-    statusElement.textContent = text
-    statusElement.dataset.tone = tone
-    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+    applyStatus(statusElement, text, tone)
   }
 
   function markInvalid(element, invalid) {
-    if (element === null || element === undefined) return
-    element.dataset.invalid = invalid ? 'true' : 'false'
-    element.style.borderColor = invalid ? '#c05050' : ''
+    markControlInvalid(element, invalid)
   }
 
   function clearInvalid() {
@@ -1474,7 +1549,7 @@ function renderOrientationBetaRow(item, controller) {
       ),
       h(
         'span',
-        { class: 'bio-orientation-arrow', style: 'margin:0 4px;color:#5f7386;font-size:11px' },
+        { class: 'bio-orientation-arrow', style: 'margin:0 4px;color:var(--bio-muted);font-size:11px' },
         '→',
       ),
       h('input', {
@@ -1559,7 +1634,7 @@ function renderOrientationOffsetsRow(item, controller) {
         ),
         h('span', {
           class: 'bio-orientation-status',
-          style: 'margin-left:6px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+          style: 'margin-left:6px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
           dataset: { role: 'orientation-status' },
           ref: (element) => controller.bindStatus(element),
         }),
@@ -1596,13 +1671,13 @@ const RELEASES_TABLE_STYLE =
   'width:100%;border-collapse:collapse;margin:4px 0 0;' +
   'font:11.5px ui-sans-serif,system-ui,sans-serif;table-layout:fixed'
 const RELEASES_HEAD_STYLE =
-  'color:#8fa3b6;font-weight:400;text-align:center;padding:2px 0;' +
-  'border-bottom:1px solid #2c3a48'
+  'color:var(--bio-muted);font-weight:400;text-align:center;padding:2px 0;' +
+  'border-bottom:1px solid var(--bio-line)'
 const RELEASES_LABEL_STYLE =
-  'color:#c3d2e0;padding:1px 4px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
+  'color:var(--bio-text-dim);padding:1px 4px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
 const RELEASES_CELL_STYLE = 'text-align:center;padding:1px 0'
 const RELEASES_STATUS_STYLE =
-  'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
 
 /**
  * 端部释放控制器的界面状态。
@@ -1616,10 +1691,7 @@ function createReleasesController(edit, view) {
   let statusElement = null
 
   function setStatus(text, tone = 'info') {
-    if (statusElement === null) return
-    statusElement.textContent = text
-    statusElement.dataset.tone = tone
-    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+    applyStatus(statusElement, text, tone)
   }
 
   async function toggle(end, dof) {
@@ -1899,10 +1971,7 @@ function createSurfaceBehaviorController(edit, view) {
   let submitting = false
 
   function setStatus(text, tone = 'info') {
-    if (statusElement === null) return
-    statusElement.textContent = text
-    statusElement.dataset.tone = tone
-    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+    applyStatus(statusElement, text, tone)
   }
 
   async function submit() {
@@ -1970,9 +2039,9 @@ function createSurfaceBehaviorController(edit, view) {
 
 const SURFACE_BEHAVIOR_ROW_STYLE = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0'
 const SURFACE_BEHAVIOR_STATUS_STYLE =
-  'margin:4px 0 0;color:#7c8b9a;font-size:11px;line-height:1.5;white-space:pre-wrap'
+  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
 const SURFACE_BEHAVIOR_NOTICE_STYLE =
-  'margin:4px 0 0;color:#e0b06a;font-size:11px;line-height:1.5;white-space:pre-wrap;' +
+  'margin:4px 0 0;color:var(--bio-warn);font-size:11px;line-height:1.5;white-space:pre-wrap;' +
   'word-break:break-word'
 
 /** 面行为区块：下拉 + 应用 + 行内状态 + "能不能算"的真实说明。 */
@@ -2083,16 +2152,11 @@ function createSegmentsController(edit, view) {
   let submitting = false
 
   function setStatus(text, tone = 'info') {
-    if (statusElement === null) return
-    statusElement.textContent = text
-    statusElement.dataset.tone = tone
-    statusElement.style.color = tone === 'error' ? '#ff9d9d' : '#7c8b9a'
+    applyStatus(statusElement, text, tone)
   }
 
   function markInvalid(invalid) {
-    if (inputElement === null) return
-    inputElement.dataset.invalid = invalid ? 'true' : 'false'
-    inputElement.style.borderColor = invalid ? '#c05050' : ''
+    markControlInvalid(inputElement, invalid)
   }
 
   async function submit() {
@@ -2172,8 +2236,8 @@ function createSegmentsController(edit, view) {
 
 /** 细分段数输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
 const SEGMENTS_INPUT_STYLE =
-  'width:4.5ch;height:19px;margin:0 2px;padding:0 3px;border:1px solid #2c3a48;border-radius:3px;' +
-  'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
+  'width:4.5ch;height:19px;margin:0 2px;padding:0 3px;border:1px solid var(--bio-line);border-radius:3px;' +
+  'background:var(--bio-control-bg);color:var(--bio-text);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
 const SEGMENTS_ROW_STYLE = 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0 0'
 
 /** 构件级细分段数区块（只对 frame 出现；见 `buildMemberSegmentsEdit`）。 */
@@ -2192,7 +2256,7 @@ export function renderSegmentsEditor(edit, view) {
         { class: 'bio-segments-current', style: ORIENTATION_CURRENT_STYLE },
         t('workbench.properties.segments.unit', { count: String(edit.value) }),
       ),
-      h('span', { style: 'color:#5f7386;font-size:11px' }, '→'),
+      h('span', { style: 'color:var(--bio-muted);font-size:11px' }, '→'),
       h('input', {
         class: 'bio-segments-input',
         style: SEGMENTS_INPUT_STYLE,
@@ -2200,7 +2264,7 @@ export function renderSegmentsEditor(edit, view) {
         dataset: { field: 'member-segments' },
         ref: (element) => controller.bindInput(element),
       }),
-      h('span', { style: 'color:#9fb3c6;font-size:11.5px' }, t('workbench.properties.segments')),
+      h('span', { style: 'color:var(--bio-text-dim);font-size:11.5px' }, t('workbench.properties.segments')),
       h(
         'button',
         {
@@ -2216,7 +2280,7 @@ export function renderSegmentsEditor(edit, view) {
       ),
       h('span', {
         class: 'bio-segments-status',
-        style: 'margin-left:4px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+        style: 'margin-left:4px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
         dataset: { role: 'segments-status' },
         ref: (element) => controller.bindStatus(element),
       }),
@@ -2278,7 +2342,7 @@ export function buildProperties(view) {
   const id = finiteNumber(selection.id)
 
   if (kind === 'member') {
-    const member = findById(document.members, id)
+    const member = findDocumentById(document, 'members', id)
     if (member === undefined) {
       return {
         empty: false,
@@ -2288,8 +2352,8 @@ export function buildProperties(view) {
       }
     }
 
-    const section = findById(document.sections, member.sectionId)
-    const material = findById(document.materials, member.materialId)
+    const section = findDocumentById(document, 'sections', member.sectionId)
+    const material = findDocumentById(document, 'materials', member.materialId)
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-member', { id: String(member.id) })),
       row(
@@ -2451,7 +2515,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'node') {
-    const { nodes } = deriveNodes(document)
+    const { nodes } = derivedNodesOf(document)
     const node = findNode(nodes, id)
     if (node === undefined) {
       return {
@@ -2462,7 +2526,7 @@ export function buildProperties(view) {
       }
     }
     const connected = node.memberIds
-      .map((memberId) => findById(document.members, memberId))
+      .map((memberId) => findDocumentById(document, 'members', memberId))
       .filter((item) => item !== undefined)
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-node', { id: String(node.id) })),
@@ -2508,7 +2572,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'support') {
-    const support = findById(document.supports, id)
+    const support = findDocumentById(document, 'supports', id)
     if (support === undefined) {
       return {
         empty: false,
@@ -2558,7 +2622,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'section') {
-    const section = findById(document.sections, id)
+    const section = findDocumentById(document, 'sections', id)
     if (section === undefined) {
       return {
         empty: false,
@@ -2582,7 +2646,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'material') {
-    const material = findById(document.materials, id)
+    const material = findDocumentById(document, 'materials', id)
     if (material === undefined) {
       return {
         empty: false,
@@ -2614,7 +2678,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'link') {
-    const link = findById(document.links, id)
+    const link = findDocumentById(document, 'links', id)
     if (link === undefined) {
       return {
         empty: false,
@@ -2651,7 +2715,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'group') {
-    const group = findById(document.groups, id)
+    const group = findDocumentById(document, 'groups', id)
     if (group === undefined) {
       return {
         empty: false,
@@ -2692,66 +2756,66 @@ export function buildProperties(view) {
 
 /** 派生警告行：红框正文原样显示（例如 `link-dangling-endpoint`）。 */
 const WARNING_STYLE =
-  'margin:8px 0 0;padding:6px 8px;border:1px solid #7a2f35;border-radius:4px;' +
-  'background:rgba(40,16,18,.9);color:#ffb4b8;font-size:11.5px;line-height:1.5;white-space:pre-wrap'
+  'margin:8px 0 0;padding:6px 8px;border:1px solid var(--bio-error);border-radius:4px;' +
+  'background:var(--bio-row);color:var(--bio-error-text);font-size:11.5px;line-height:1.5;white-space:pre-wrap'
 
 /** 「编辑刚度…」按钮（与对话框按钮同一视觉层级）。 */
 const EDIT_LINK_STYLE =
-  'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid #2f6b8a;border-radius:3px;' +
-  'background:#173244;color:#cfe9ff;font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
+  'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
+  'background:var(--bio-sel);color:var(--bio-accent-text);font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
 
 /** "更多属性…" 展开后的提示：值可能来自很长的来源串，展开是用户明确动作。 */
 const MORE_STYLE =
-  'margin:8px 0 0;padding:4px 8px;border:1px dashed #2c3a48;border-radius:5px;' +
-  'color:#7d8b9a;font-size:12px;text-align:center;cursor:pointer'
+  'margin:8px 0 0;padding:4px 8px;border:1px dashed var(--bio-line);border-radius:5px;' +
+  'color:var(--bio-muted);font-size:12px;text-align:center;cursor:pointer'
 
 /** β / 偏心行内输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
 const ORIENTATION_INPUT_STYLE =
-  'width:44px;height:19px;margin:0 1px;padding:0 2px;border:1px solid #2c3a48;border-radius:3px;' +
-  'background:#121a22;color:#d8e4f0;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
+  'width:44px;height:19px;margin:0 1px;padding:0 2px;border:1px solid var(--bio-line);border-radius:3px;' +
+  'background:var(--bio-control-bg);color:var(--bio-text);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
 
 /** 「保存」按钮：与「编辑刚度…」同一层级，但更紧凑（行内）。 */
 const ORIENTATION_SAVE_STYLE =
-  'height:22px;padding:0 10px;border:1px solid #2f6b8a;border-radius:3px;' +
-  'background:#173244;color:#cfe9ff;font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
+  'height:22px;padding:0 10px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
+  'background:var(--bio-sel);color:var(--bio-accent-text);font:11.5px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
 
 const ORIENTATION_END_STYLE =
   'display:flex;align-items:center;gap:2px;margin:0;flex-wrap:wrap;' +
-  'font:11.5px ui-sans-serif,system-ui,sans-serif;color:#9fb3c6'
+  'font:11.5px ui-sans-serif,system-ui,sans-serif;color:var(--bio-text-dim)'
 
 const ORIENTATION_ACTIONS_STYLE =
   'display:flex;align-items:center;gap:4px;margin-top:2px;text-align:left'
 
 const ORIENTATION_PREVIEW_STYLE =
-  'display:block;margin:0 0 1px 14px;color:#7d8b9a;font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.25;' +
+  'display:block;margin:0 0 1px 14px;color:var(--bio-muted);font:10.5px ui-monospace,SFMono-Regular,Menlo,monospace;line-height:1.25;' +
   'white-space:normal;overflow-wrap:anywhere'
 
 const ORIENTATION_CURRENT_STYLE =
-  'margin-right:4px;color:#9fb3c6;font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
+  'margin-right:4px;color:var(--bio-text-dim);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace'
 
 const ORIENTATION_HINT_STYLE =
-  'margin:0 0 2px;color:#7d8b9a;font-size:11px;line-height:1.35'
+  'margin:0 0 2px;color:var(--bio-muted);font-size:11px;line-height:1.35'
 
 const ORIENTATION_WARNING_STYLE =
-  'margin:4px 0 0;padding:4px 6px;border:1px solid #7a5a2f;border-radius:3px;' +
-  'background:rgba(40,32,16,.9);color:#ffd9a0;font-size:11px;line-height:1.5'
+  'margin:4px 0 0;padding:4px 6px;border:1px solid var(--bio-warn-border);border-radius:3px;' +
+  'background:var(--bio-row);color:var(--bio-warn);font-size:11px;line-height:1.5'
 
 const ORIENTATION_NOTE_STYLE =
-  'margin:4px 0 0;color:#9fb3c6;font-size:11px;line-height:1.5'
+  'margin:4px 0 0;color:var(--bio-text-dim);font-size:11px;line-height:1.5'
 
 /** 局部轴编辑器的样式（与 β/偏心行同一视觉密度：窄输入、等宽数字）。 */
 const SUPPORT_AXES_INPUT_STYLE =
-  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid #3f5163;border-radius:3px;' +
-  'background:#1b2530;color:#d7e2ec;font:11px ui-monospace,monospace;'
+  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid var(--bio-line-hover);border-radius:3px;' +
+  'background:var(--bio-field);color:var(--bio-text);font:11px ui-monospace,monospace;'
 const SUPPORT_AXES_ROW_STYLE = 'display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin:2px 0;'
 const SUPPORT_AXES_PREVIEW_STYLE =
-  'margin:4px 0 0;padding:4px 6px;border-radius:3px;background:#16202a;' +
-  'color:#a9c3d8;font:11px ui-monospace,monospace;line-height:1.6;'
+  'margin:4px 0 0;padding:4px 6px;border-radius:3px;background:var(--bio-surface);' +
+  'color:var(--bio-text-dim);font:11px ui-monospace,monospace;line-height:1.6;'
 const SUPPORT_AXES_BUTTON_STYLE =
-  'padding:2px 8px;border:1px solid #47627c;border-radius:3px;background:#22303d;' +
-  'color:#d7e2ec;font-size:11px;cursor:pointer;'
+  'padding:2px 8px;border:1px solid var(--bio-accent-border);border-radius:3px;background:var(--bio-row);' +
+  'color:var(--bio-text);font-size:11px;cursor:pointer;'
 const SUPPORT_AXES_SECONDARY_STYLE =
-  SUPPORT_AXES_BUTTON_STYLE + 'margin-left:6px;background:#1b2530;color:#a9c3d8;'
+  SUPPORT_AXES_BUTTON_STYLE + 'margin-left:6px;background:var(--bio-field);color:var(--bio-text-dim);'
 
 /**
  * 支座局部轴编辑器的控制器（每次渲染一个）。
@@ -2768,15 +2832,16 @@ function createSupportAxesController(axesEdit, view) {
 
   function setStatus(text, tone = 'info') {
     if (refs.status === null) return
+    if (typeof refs.status.setStatus === 'function') {
+      refs.status.setStatus(text, tone)
+      return
+    }
     refs.status.textContent = text
     refs.status.dataset.tone = tone
-    setStatusColor(refs.status, tone === 'error' ? 'var(--bio-error-text)' : 'var(--bio-text-dim)')
   }
 
   function markInvalid(element, invalid) {
-    if (element === null || element === undefined) return
-    element.dataset.invalid = invalid ? 'true' : 'false'
-    element.style.borderColor = invalid ? '#c05050' : ''
+    markControlInvalid(element, invalid)
   }
 
   function clearInvalid() {
@@ -2976,9 +3041,12 @@ function createSupportDofsController(dofsEdit, view) {
 
   function setStatus(text, tone = 'info') {
     if (refs.status === null) return
+    if (typeof refs.status.setStatus === 'function') {
+      refs.status.setStatus(text, tone)
+      return
+    }
     refs.status.textContent = text
     refs.status.dataset.tone = tone
-    setStatusColor(refs.status, tone === 'error' ? 'var(--bio-error-text)' : 'var(--bio-text-dim)')
   }
 
   function readMask() {
@@ -3134,11 +3202,11 @@ function renderSupportAxesEditor(axesEdit, view) {
     { class: 'bio-support-axes-direction', style: SUPPORT_AXES_ROW_STYLE },
     h(
       'span',
-      { style: 'color:#8fa9c0;font-size:10.5px;margin-right:4px' },
+      { style: 'color:var(--bio-muted);font-size:10.5px;margin-right:4px' },
       t('workbench.properties.axes.direction-label'),
     ),
     ...AXIS_NAMES.flatMap((name, index) => [
-      h('span', { class: 'bio-support-axes-axis', style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, name),
+      h('span', { class: 'bio-support-axes-axis', style: 'color:var(--bio-muted);font-size:11px;margin-right:2px' }, name),
       h('input', {
         class: 'bio-support-axes-input',
         style: SUPPORT_AXES_INPUT_STYLE,
@@ -3151,7 +3219,7 @@ function renderSupportAxesEditor(axesEdit, view) {
   const alphaRow = h(
     'div',
     { class: 'bio-support-axes-alpha', style: SUPPORT_AXES_ROW_STYLE },
-    h('span', { style: 'color:#8fa9c0;font-size:11px;margin-right:2px' }, 'α'),
+    h('span', { style: 'color:var(--bio-muted);font-size:11px;margin-right:2px' }, 'α'),
     h('input', {
       class: 'bio-support-axes-input',
       style: SUPPORT_AXES_INPUT_STYLE,
@@ -3159,7 +3227,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       dataset: { field: 'support-axes-alpha' },
       ref: (element) => controller.bindAlpha(element),
     }),
-    h('span', { style: 'color:#8fa9c0;font-size:11px' }, '°'),
+    h('span', { style: 'color:var(--bio-muted);font-size:11px' }, '°'),
   )
   const previewRows = AXIS_NAMES.map((name, index) =>
     h(
@@ -3178,11 +3246,11 @@ function renderSupportAxesEditor(axesEdit, view) {
     {
       class: 'bio-support-axes',
       dataset: { role: 'support-axes' },
-      style: 'margin-top:6px;padding-top:6px;border-top:1px solid #2c3a48',
+      style: 'margin-top:6px;padding-top:6px;border-top:1px solid var(--bio-line)',
     },
     h(
       'p',
-      { style: 'margin:0 0 2px;color:#cfe0ef;font-size:12px;font-weight:600' },
+      { style: 'margin:0 0 2px;color:var(--bio-text);font-size:12px;font-weight:600' },
       t('workbench.properties.axes.title'),
     ),
     // 属性面板分区体的 max-height 是 240px（生物外壳的堆叠布局），所以这里
@@ -3193,7 +3261,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       {
         class: 'bio-support-axes-current',
         dataset: { role: 'support-axes-current' },
-        style: 'color:#a9c3d8;font-size:10.5px;line-height:1.3',
+        style: 'color:var(--bio-text-dim);font-size:10.5px;line-height:1.3',
       },
       // 标签与第一行同一行排（面板分区体只有 240px 高，省一行就能让按钮进视野）。
       h(
@@ -3207,7 +3275,7 @@ function renderSupportAxesEditor(axesEdit, view) {
           'div',
           {
             class: 'bio-support-axes-current-row',
-            style: 'color:#a9c3d8;font:10.5px ui-monospace,monospace;line-height:1.3',
+            style: 'color:var(--bio-text-dim);font:10.5px ui-monospace,monospace;line-height:1.3',
           },
           line,
         ),
@@ -3215,7 +3283,7 @@ function renderSupportAxesEditor(axesEdit, view) {
       axesEdit.invalid
         ? h(
             'div',
-            { style: 'color:#d8b46a', dataset: { role: 'axes-current-invalid' } },
+            { style: 'color:var(--bio-warn)', dataset: { role: 'axes-current-invalid' } },
             t('workbench.properties.axes.invalid-stored'),
           )
         : null,
@@ -3225,7 +3293,7 @@ function renderSupportAxesEditor(axesEdit, view) {
     h(
       'div',
       {
-        style: 'margin:4px 0 1px;color:#8fa9c0;font-size:10.5px;line-height:1.3',
+        style: 'margin:4px 0 1px;color:var(--bio-muted);font-size:10.5px;line-height:1.3',
       },
       t('workbench.properties.axes.generated-hint'),
     ),
@@ -3241,7 +3309,7 @@ function renderSupportAxesEditor(axesEdit, view) {
     h(
       'p',
       {
-        style: 'margin:3px 0 0;color:#d8b46a;font-size:10.5px;line-height:1.3',
+        style: 'margin:3px 0 0;color:var(--bio-warn);font-size:10.5px;line-height:1.3',
         dataset: { role: 'axes-linear-only' },
       },
       axesEdit.linearOnlyNote,
@@ -3277,11 +3345,1191 @@ function renderSupportAxesEditor(axesEdit, view) {
       ),
       h('span', {
         class: 'bio-support-axes-status',
-        style: 'margin-left:8px;font-size:11px;color:#7c8b9a;white-space:pre-wrap',
+        style: 'margin-left:8px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
         dataset: { role: 'axes-status' },
         ref: (element) => controller.bindStatus(element),
       }),
     ),
+  )
+}
+
+/* ───────────────────── P2：bio-ui 原语渲染 ─────────────────────
+ *
+ * 面板的**数据层**（buildProperties / 各 build*Edit）与控制器完全复用；这一层
+ * 只把"呈现"从内联样式的 vnode 换成 bio-ui 原语（经宿主 `api.ui` 注入）。
+ *
+ * ## 两条路径
+ *
+ *  - 宿主提供了 `api.ui`（13 个原语）且界面状态里有原语宿主 → 走本文件；
+ *  - 旧宿主没有 `api.ui` → 退回原有 vnode 渲染（`renderProperties` 的旧分支），
+ *    行为与视觉保持 P1b 之前的样子。**不半装配**：缺任何一个原语都整块退回。
+ *
+ * ## 为什么用"槽位 + 句柄"而不是直接替换 vnode
+ *
+ * 面板的挂载层（`panel.js`）每次状态变化都 `replaceChildren` 重建整棵树，这是
+ * 既有约定，P2 不改它。原语是命令式句柄，塞不进 vnode；这里用一个占位
+ * `<div class="bio-ui-slot">`，在 `ref` 里把原语的根节点挂进去：
+ *
+ *  - **cached**：按 key 缓存句柄，下一次重绘只 `update()`（节点身份不变）——
+ *    属性行是 DOM 的大头，选择变化 / SSE 刷新时不再重建；
+ *  - **ephemeral**：渲染时新建、下一次绘制前 `destroy()`。用于 β/偏心/细分/
+ *    面行为/局部轴这些**控制器在渲染时新建**的编辑块：它们的监听器闭包捕获
+ *    当次 `view`，缓存会让旧闭包活下来，因此宁可重建（与旧 DOM 行为一致）。
+ *
+ * ## 样式
+ *
+ * 原语自带 token 样式；面板只补少量自己的类（值列、状态行、紧凑行高），
+ * 走宿主 `api.injectStylesOnce` 注入（与 P0 注入器同一机制），**不使用**
+ * 内联样式、不新增 CSS 文件，也不写裸色值。
+ */
+
+/** 本层用到的原语；缺一个就整块退回旧 DOM。 */
+const REQUIRED_PRIMITIVES = Object.freeze([
+  'Button',
+  'Card',
+  'Checkbox',
+  'Field',
+  'FormRow',
+  'Section',
+  'Select',
+  'StatusChip',
+  'TextInput',
+  'Toolbar',
+])
+
+/** 从面板视图里取原语集合；旧宿主返回 undefined。 */
+function resolvePrimitiveUi(view) {
+  const ui = view?.api?.ui
+  if (ui === null || typeof ui !== 'object') return undefined
+  for (const key of REQUIRED_PRIMITIVES) {
+    if (typeof ui[key] !== 'function') return undefined
+  }
+  return ui
+}
+
+function destroyQuietly(instance) {
+  try {
+    instance?.destroy?.()
+  } catch (error) {
+    console.warn('[bio-workbench-client] primitive dispose failed (properties)', error)
+  }
+}
+
+/**
+ * 原语宿主（每次面板挂载一个，放进 `view.ui.primitives` 跨重绘保留）。
+ *
+ * `beginPaint()` 在每次渲染开始时调用：先销毁上一帧的临时句柄，再把上一帧
+ * 没被触碰的缓存句柄清掉（缓存句柄在重绘时由 `mountCached` 重新标记 used）。
+ */
+export function createPrimitiveHost() {
+  const cached = new Map()
+  let ephemeral = []
+  return {
+    beginPaint() {
+      for (const instance of ephemeral) destroyQuietly(instance)
+      ephemeral = []
+      for (const [key, entry] of cached) {
+        if (entry.used !== true) {
+          destroyQuietly(entry.instance)
+          cached.delete(key)
+        } else {
+          entry.used = false
+        }
+      }
+    },
+    mountCached(key, build, apply, slot) {
+      let entry = cached.get(key)
+      if (entry === undefined) {
+        entry = { instance: build(slot.ownerDocument), used: false }
+        cached.set(key, entry)
+      }
+      entry.used = true
+      apply?.(entry.instance)
+      slot.append(entry.instance.element)
+    },
+    mountEphemeral(build, apply, slot) {
+      const instance = build(slot.ownerDocument)
+      apply?.(instance)
+      ephemeral.push(instance)
+      slot.append(instance.element)
+    },
+  }
+}
+
+/** 缓存槽位：`key` 相同则复用句柄，`apply` 每次绘制都会跑（只 update）。 */
+function cachedSlot(host, key, build, apply) {
+  return h('div', {
+    class: 'bio-ui-slot',
+    ref: (slot) => host.mountCached(key, build, apply, slot),
+  })
+}
+
+/** 临时槽位：每次绘制新建，上一次的句柄在下一帧前销毁。 */
+function ephemeralSlot(host, build, apply) {
+  return h('div', {
+    class: 'bio-ui-slot',
+    ref: (slot) => host.mountEphemeral(build, apply, slot),
+  })
+}
+
+/** 面板自己的少量样式（全部 token；不含裸色值、不新增 CSS 文件）。 */
+const PROPERTIES_STYLES_ID = 'bio-workbench.properties'
+const PROPERTIES_STYLES = `
+.bio-properties .bio-ui-slot { min-width: 0; }
+.bio-properties .bio-ui-section { gap: var(--bio-space-2); }
+.bio-properties .bio-ui-section-head { gap: 2px; }
+.bio-properties .bio-ui-section-title { font-size: var(--bio-font-md); }
+.bio-properties .bio-ui-section-desc { font-size: var(--bio-font-xs); }
+.bio-properties .bio-ui-form-row {
+  min-height: 20px;
+  padding: 0 2px;
+  gap: var(--bio-space-2);
+}
+/* 面板密度沿用 P1b 的紧凑行高：属性面板在右栏只有约 240px 的可视高度，
+   原语默认的 38px FormRow / 32px 输入会把“一屏能看几项”砍掉一半。 */
+.bio-properties .bio-ui-field { gap: 1px; }
+.bio-properties .bio-ui-field-label { font-size: var(--bio-font-xs); line-height: 1.2; }
+.bio-properties .bio-ui-field-hint { font-size: 10px; line-height: 1.3; }
+.bio-properties .bio-ui-input-control { height: 22px; font-size: var(--bio-font-xs); }
+.bio-properties .bio-ui-select { height: 24px; font-size: var(--bio-font-xs); }
+.bio-properties .bio-ui-checkbox { font-size: var(--bio-font-xs); gap: 3px; }
+.bio-properties .bio-ui-checkbox-input { width: 14px; height: 14px; }
+.bio-properties .bio-ui-btn--sm { height: 22px; padding: 0 var(--bio-space-2); }
+.bio-properties .bio-ui-section { gap: var(--bio-space-1); }
+.bio-properties .bio-ui-section-body { gap: var(--bio-space-1); }
+.bio-properties .bio-ui-section-title { font-size: var(--bio-font-sm); }
+.bio-properties .bio-ui-section-desc { font-size: 10px; line-height: 1.3; }
+.bio-properties .bio-ui-form-row-label { color: var(--bio-muted); font-size: var(--bio-font-sm); }
+.bio-properties .bio-ui-form-row-control { flex: 0 1 auto; }
+.bio-properties-value {
+  min-width: 0;
+  text-align: right;
+  color: var(--bio-text);
+  font-size: var(--bio-font-sm);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.bio-properties-message,
+.bio-properties-hint,
+.bio-properties-more-title {
+  margin: 2px 0 0;
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+}
+.bio-properties-more-title { color: var(--bio-muted); margin-top: var(--bio-space-2); }
+.bio-properties-status {
+  margin: 2px 0 0;
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.bio-properties-status[data-tone="error"] { color: var(--bio-error-text); }
+.bio-properties-status[hidden] { display: none; }
+.bio-properties-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.bio-properties-row-label { color: var(--bio-muted); font-size: var(--bio-font-xs); }
+.bio-properties-arrow { color: var(--bio-muted); font-size: var(--bio-font-xs); }
+.bio-properties-input { flex: none; width: 8ch; }
+.bio-properties-input.bio-ui-input .bio-ui-input-control {
+  height: var(--bio-control-sm);
+  font-size: var(--bio-font-xs);
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.bio-properties-input-wide { width: 13ch; }
+.bio-properties-current {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+.bio-properties-preview {
+  color: var(--bio-text-dim);
+  font-size: var(--bio-font-xs);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+.bio-properties-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  flex-wrap: wrap;
+  margin-top: var(--bio-space-1);
+}
+.bio-properties-checkboxes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--bio-space-3);
+}
+.bio-properties-notice,
+.bio-properties-warning-text {
+  margin: 2px 0 0;
+  color: var(--bio-warn);
+  font-size: var(--bio-font-xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bio-properties-notice.is-error,
+.bio-properties-warning-text.is-error { color: var(--bio-error-text); }
+.bio-properties [data-tone="error"] { color: var(--bio-error-text); }
+.bio-properties [data-tone="info"] { color: var(--bio-text-dim); }
+.bio-properties [data-invalid="true"] { border-color: var(--bio-error); }
+.bio-properties-warning { border-color: var(--bio-error); }
+.bio-properties-warning .bio-ui-card-title { color: var(--bio-error-text); }
+.bio-properties-warning .bio-ui-card-desc { color: var(--bio-error-text); }
+.bio-properties-releases-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: var(--bio-space-1);
+  table-layout: fixed;
+}
+.bio-properties-releases-table th {
+  padding: 2px 0;
+  border-bottom: 1px solid var(--bio-line);
+  color: var(--bio-muted);
+  font-weight: 400;
+  font-size: var(--bio-font-xs);
+  text-align: center;
+}
+.bio-properties-releases-table td { padding: 1px 0; text-align: center; }
+.bio-properties-releases-table td:first-child {
+  padding-right: var(--bio-space-2);
+  color: var(--bio-text);
+  font-size: var(--bio-font-xs);
+  text-align: left;
+  white-space: nowrap;
+}
+.bio-properties-axes-current { color: var(--bio-text-dim); font-size: var(--bio-font-xs); line-height: 1.4; }
+.bio-properties-more { width: 100%; }
+.bio-properties-edit-link { margin-top: var(--bio-space-1); }
+`
+
+const styledDocuments = new WeakSet()
+
+/** 懒注入面板样式；没有 `injectStylesOnce` 的宿主跳过（原语样式仍在）。 */
+function ensurePropertiesStyles(view, doc) {
+  if (doc === null || doc === undefined || styledDocuments.has(doc)) return
+  const inject = view?.api?.injectStylesOnce
+  // 面板可能先于 `store.setApi(api)` 挂载：拿不到注入器时不记账，等下一次
+  // 带 facade 的重绘再注入（否则这份样式永远不会出现）。
+  if (typeof inject !== 'function') return
+  try {
+    inject(PROPERTIES_STYLES_ID, PROPERTIES_STYLES, { doc })
+    styledDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] style injection failed (properties)', error)
+  }
+}
+
+/** 建一个带类名/可选 dataset 的元素。 */
+function spanLike(doc, tag, className, text) {
+  const element = doc.createElement(tag)
+  if (className !== '') element.className = className
+  if (text !== undefined) element.textContent = text
+  return element
+}
+
+/** 读属性的状态适配器：控制器看到 `setStatus` 就不再写内联色。 */
+function createStatusAdapter(doc, role) {
+  const element = spanLike(doc, 'p', 'bio-properties-status')
+  element.hidden = true
+  if (role !== undefined) element.dataset.role = role
+  return {
+    element,
+    setStatus(text, tone = 'info') {
+      element.textContent = text
+      element.dataset.tone = tone
+      element.hidden = text === ''
+    },
+  }
+}
+
+/** 纯文本行（标题/提示/说明）；不使用内联样式。 */
+function textBlock(doc, tag, className, text, role) {
+  const element = spanLike(doc, tag, className, text)
+  if (role !== undefined) element.dataset.role = role
+  return element
+}
+
+/**
+ * 数字输入：包在原语 TextInput 外面，把旧控制器需要的
+ * `data-field` / `dataset.invalid` / `__bioSetInvalid` 挂到原生 `<input>` 上。
+ *
+ * 为什么还要 `dataset.invalid`：旧控制器与测试都以它为准；原语路径同时把
+ * `invalid` 交给 TextInput（原语负责边框/焦点环），两条通道表达同一状态。
+ */
+function createNumberInput(ui, doc, options) {
+  const input = ui.TextInput(
+    {
+      value: options.value,
+      className: options.wide === true ? 'bio-properties-input bio-properties-input-wide' : 'bio-properties-input',
+      ...(options.ariaLabel === undefined ? {} : { ariaLabel: options.ariaLabel }),
+    },
+    { doc },
+  )
+  const native = input.input
+  if (options.field !== undefined) native.dataset.field = options.field
+  if (options.title !== undefined) native.title = options.title
+  native.dataset.invalid = 'false'
+  native.__bioSetInvalid = (invalid) => {
+    input.update({ invalid })
+  }
+  return input
+}
+
+/** 原语按钮 + 保留旧测试/自动化依赖的 `data-action`。 */
+function createActionButton(ui, doc, options) {
+  const button = ui.Button(
+    {
+      label: options.label,
+      variant: options.variant ?? 'secondary',
+      size: options.size ?? 'sm',
+      ...(options.className === undefined ? {} : { className: options.className }),
+      ...(options.title === undefined ? {} : { title: options.title }),
+      onClick: options.onClick,
+    },
+    { doc },
+  )
+  if (options.action !== undefined) button.element.dataset.action = options.action
+  return button
+}
+
+/** 普通只读行：FormRow(label 左、值右)，缓存后只 update 文本。 */
+function buildValueRow(ui, doc) {
+  const value = spanLike(doc, 'span', 'bio-properties-value')
+  const formRow = ui.FormRow({ label: '', control: value }, { doc })
+  return {
+    element: formRow.element,
+    update(label, text) {
+      formRow.update({ label })
+      if (value.textContent !== text) value.textContent = text
+    },
+    destroy() {
+      formRow.destroy()
+    },
+  }
+}
+
+/** 面板头：Section（标题 + 选中实体标题/只读提示）。 */
+function buildHeaderSection(ui, doc) {
+  const section = ui.Section({ title: '', description: '' }, { doc })
+  return {
+    element: section.element,
+    update(title, description) {
+      section.update({ title, description })
+    },
+    destroy() {
+      section.destroy()
+    },
+  }
+}
+
+/** 空态/告警卡：Card（标题 + 描述）。 */
+function buildCardBlock(ui, doc, className) {
+  const card = ui.Card({ title: '', description: '', padding: 'sm', className }, { doc })
+  return {
+    element: card.element,
+    update(title, description) {
+      card.update({ title, description })
+    },
+    destroy() {
+      card.destroy()
+    },
+  }
+}
+
+/* ── β / 偏心（临时：控制器每次渲染新建，监听器闭包不能跨帧） ────── */
+
+function buildBetaRow(ui, doc, controller) {
+  const orientation = controller.orientation
+  const field = ui.Field(
+    {
+      label: 'β',
+      hint: t('workbench.properties.orientation.beta-hint'),
+    },
+    { doc },
+  )
+  const row = spanLike(doc, 'div', 'bio-properties-row')
+  const current = spanLike(
+    doc,
+    'span',
+    'bio-properties-current',
+    orientation.betaDisplay,
+  )
+  current.dataset.role = 'orientation-beta-current'
+  current.title = t('workbench.properties.orientation.current-value')
+  const arrow = spanLike(doc, 'span', 'bio-properties-arrow', '→')
+  const input = createNumberInput(ui, doc, {
+    field: 'orientation-beta',
+    title: t('workbench.properties.orientation.beta-hint'),
+    value: orientation.betaText,
+  })
+  controller.bindBeta(input.input)
+  row.append(current, arrow, input.element)
+  field.controlSlot.append(row)
+  if (orientation.unavailable !== undefined) {
+    field.controlSlot.append(
+      textBlock(doc, 'p', 'bio-properties-hint', orientation.unavailable),
+    )
+  }
+  return {
+    element: field.element,
+    destroy() {
+      input.destroy()
+      field.destroy()
+    },
+  }
+}
+
+function buildOffsetsRow(ui, doc, controller) {
+  const orientation = controller.orientation
+  const field = ui.Field(
+    {
+      label: t('workbench.offset'),
+      hint: t('workbench.properties.orientation.axes-hint'),
+    },
+    { doc },
+  )
+  const axisLabels = [
+    t('workbench.properties.orientation.axis-x'),
+    t('workbench.properties.orientation.axis-y'),
+    t('workbench.properties.orientation.axis-z'),
+  ]
+  const axisNames = ['x', 'y', 'z']
+
+  const inputs = []
+  const endRow = (end) => {
+    const row = spanLike(doc, 'div', 'bio-properties-row')
+    row.append(spanLike(doc, 'span', 'bio-properties-row-label', end))
+    for (const [index, axis] of axisNames.entries()) {
+      row.append(spanLike(doc, 'span', 'bio-properties-row-label', axis))
+      const input = createNumberInput(ui, doc, {
+        field: `orientation-${end}-${axis}`,
+        title: axisLabels[index],
+        value: '',
+      })
+      controller.bindOffset(end, index, input.input)
+      inputs.push(input)
+      row.append(input.element)
+    }
+    row.append(spanLike(doc, 'span', 'bio-properties-row-label', 'mm'))
+    return row
+  }
+  const previewRow = (end) => {
+    const row = spanLike(doc, 'div', 'bio-properties-preview')
+    row.dataset.role = `orientation-global-${end}`
+    row.textContent =
+      orientation.globalPreview === undefined ? '—' : orientation.globalPreview[end]
+    controller.bindPreview(end, row)
+    return row
+  }
+
+  field.controlSlot.append(endRow('i'), previewRow('i'), endRow('j'), previewRow('j'))
+
+  if (orientation.nonlinearWarning !== undefined) {
+    const warning = textBlock(
+      doc,
+      'p',
+      'bio-properties-warning-text',
+      orientation.nonlinearWarning,
+      'orientation-nonlinear',
+    )
+    field.controlSlot.append(warning)
+  }
+  if (orientation.staleNote !== undefined) {
+    field.controlSlot.append(
+      textBlock(doc, 'p', 'bio-properties-hint', orientation.staleNote, 'orientation-stale'),
+    )
+  }
+
+  const actions = spanLike(doc, 'div', 'bio-properties-actions')
+  const save = createActionButton(ui, doc, {
+    label: t('workbench.properties.orientation.save'),
+    action: 'save-member-orientation',
+    onClick: () => {
+      void controller.submit()
+    },
+  })
+  const status = createStatusAdapter(doc, 'orientation-status')
+  controller.bindStatus(status)
+  actions.append(save.element, status.element)
+  field.controlSlot.append(actions)
+
+  return {
+    element: field.element,
+    destroy() {
+      for (const input of inputs) input.destroy()
+      save.destroy()
+      field.destroy()
+    },
+  }
+}
+
+/* ── 支座六自由度（缓存：状态完全来自文档） ─────────────────── */
+
+function buildDofsBlock(ui, doc, dofsEdit, view) {
+  const checkboxRow = spanLike(doc, 'div', 'bio-properties-checkboxes')
+  const checkboxes = dofsEdit.names.map((name) =>
+    ui.Checkbox({ label: name, checked: false }, { doc }),
+  )
+  for (const [index, checkbox] of checkboxes.entries()) {
+    checkbox.input.dataset.role = 'support-dof'
+    checkbox.input.dataset.dof = dofsEdit.names[index]
+    checkboxRow.append(checkbox.element)
+  }
+
+  const spring = spanLike(doc, 'p', 'bio-properties-hint')
+  spring.dataset.role = 'support-spring-dofs'
+
+  const actions = spanLike(doc, 'div', 'bio-properties-actions')
+  const applyButton = createActionButton(ui, doc, {
+    label: t('workbench.properties.support.dofs-apply'),
+    action: 'apply-support-dofs',
+    onClick: () => {},
+  })
+  const status = createStatusAdapter(doc, 'support-dofs-status')
+  actions.append(applyButton.element, status.element)
+
+  const section = ui.Section({ title: '', description: '' }, { doc })
+  section.body.append(checkboxRow, spring, actions)
+
+  return {
+    element: section.element,
+    update(nextEdit, nextView) {
+      section.update({ title: nextEdit.title, description: nextEdit.hint })
+      const controller = createSupportDofsController(nextEdit, nextView)
+      for (const [index, checkbox] of checkboxes.entries()) {
+        checkbox.update({ checked: ((nextEdit.mask >> index) & 1) === 1 })
+        controller.bindInput(index, checkbox.input)
+      }
+      controller.bindStatus(status)
+      applyButton.update({
+        onClick: () => {
+          void controller.apply()
+        },
+      })
+      spring.textContent = nextEdit.springSummary
+      spring.hidden = nextEdit.springSummary === ''
+    },
+    destroy() {
+      for (const checkbox of checkboxes) checkbox.destroy()
+      applyButton.destroy()
+      section.destroy()
+    },
+  }
+}
+
+/* ── 端部释放（缓存：勾选态就是文档态） ─────────────────────── */
+
+function buildReleasesBlock(ui, doc, releasesEdit, view) {
+  const section = ui.Section({ title: '', description: '' }, { doc })
+  const table = spanLike(doc, 'table', 'bio-properties-releases-table')
+  table.dataset.role = 'releases-table'
+  const thead = doc.createElement('thead')
+  const headRow = doc.createElement('tr')
+  headRow.append(
+    spanLike(doc, 'th', ''),
+    spanLike(doc, 'th', '', t('workbench.properties.releases.end-i')),
+    spanLike(doc, 'th', '', t('workbench.properties.releases.end-j')),
+  )
+  thead.append(headRow)
+  const tbody = doc.createElement('tbody')
+  const cells = new Map()
+  for (const dof of RELEASE_DOFS) {
+    const row = doc.createElement('tr')
+    row.dataset.dof = dof
+    row.append(spanLike(doc, 'td', '', t(`workbench.properties.releases.dof.${dof}`)))
+    for (const end of ['i', 'j']) {
+      const td = spanLike(doc, 'td', '')
+      const checkbox = ui.Checkbox({ ariaLabel: `${end} ${dof}` }, { doc })
+      checkbox.input.dataset.role = 'release-checkbox'
+      checkbox.input.dataset.end = end
+      checkbox.input.dataset.dof = dof
+      td.append(checkbox.element)
+      row.append(td)
+      cells.set(`${end}:${dof}`, checkbox)
+    }
+    tbody.append(row)
+  }
+  table.append(thead, tbody)
+
+  const status = createStatusAdapter(doc, 'release-status')
+  const note = spanLike(doc, 'p', 'bio-properties-hint')
+  note.dataset.role = 'release-note'
+  section.body.append(table, status.element, note)
+
+  return {
+    element: section.element,
+    update(nextEdit, nextView) {
+      section.update({
+        title: t('workbench.properties.releases.title'),
+        description: t('workbench.properties.releases.hint'),
+      })
+      const controller = createReleasesController(nextEdit, nextView)
+      for (const [key, checkbox] of cells) {
+        const [end, dof] = key.split(':')
+        const cell = nextEdit.ends?.[end]?.[dof]
+        if (cell === undefined) continue
+        checkbox.update({
+          checked: cell.checked === true,
+          disabled: cell.disabled === true,
+          onChange: () => {
+            void controller.toggle(end, dof)
+          },
+        })
+        // 原语 Checkbox 没有 title 入参：禁用原因挂在原生 input 上（tooltip +
+        // 验收里的 getAttribute('title')），不影响勾选/禁用语义。
+        checkbox.input.title = typeof cell.title === 'string' ? cell.title : ''
+        // 多选时"部分释放"的第三种状态：原语没有 indeterminate 属性，
+        // 直接写原生 input（纯状态，不涉及样式）。
+        checkbox.input.indeterminate = cell.mixed === true
+      }
+      controller.bindStatus(status)
+      note.textContent = nextEdit.note ?? ''
+      note.hidden = nextEdit.note === undefined
+    },
+    destroy() {
+      for (const checkbox of cells.values()) checkbox.destroy()
+      section.destroy()
+    },
+  }
+}
+
+/* ── 面行为（临时） ───────────────────────────────────────── */
+
+function surfaceBehaviorNotices(edit) {
+  if (edit.serverError !== undefined) {
+    const notImplemented =
+      edit.value === 'plate' || edit.value === 'membrane'
+        ? t('workbench.properties.surfaceBehavior.not-implemented')
+        : t('workbench.properties.derivation-error', { message: edit.serverError })
+    return [
+      { role: 'surface-behavior-server', text: notImplemented, error: true },
+      {
+        role: 'surface-behavior-server-detail',
+        text: t('workbench.properties.surfaceBehavior.not-implemented-server', {
+          message: edit.serverError,
+        }),
+        error: false,
+      },
+    ]
+  }
+  if (edit.value === 'plate' || edit.value === 'membrane') {
+    return [
+      {
+        role: 'surface-behavior-not-implemented',
+        text: t('workbench.properties.surfaceBehavior.not-implemented'),
+        error: false,
+      },
+    ]
+  }
+  if (edit.value === 'none') {
+    return [
+      {
+        role: 'surface-behavior-load-only',
+        text: t('workbench.properties.surfaceBehavior.load-only'),
+        error: false,
+      },
+    ]
+  }
+  return [
+    {
+      role: 'surface-behavior-shell',
+      text: t('workbench.properties.surfaceBehavior.shell'),
+      error: false,
+    },
+  ]
+}
+
+function buildSurfaceBehaviorBlock(ui, doc, edit, view) {
+  const controller = createSurfaceBehaviorController(edit, view)
+  const section = ui.Section(
+    {
+      title: t('workbench.properties.surfaceBehavior.title'),
+      description: t('workbench.properties.surfaceBehavior.hint'),
+    },
+    { doc },
+  )
+  const row = spanLike(doc, 'div', 'bio-properties-row')
+  const select = ui.Select(
+    {
+      options: SURFACE_BEHAVIOR_OPTIONS.map((behavior) => ({
+        value: behavior,
+        label: labelFor(SURFACE_BEHAVIOR_LABELS, behavior),
+      })),
+      value: edit.value,
+      disabled: edit.locked === true,
+      className: 'bio-properties-select',
+    },
+    { doc },
+  )
+  select.element.dataset.field = 'member-surface-behavior'
+  const applyButton = createActionButton(ui, doc, {
+    label: t('workbench.properties.surfaceBehavior.save'),
+    action: 'save-member-surface-behavior',
+    onClick: () => {
+      void controller.submit()
+    },
+  })
+  controller.bindSelect(select.element)
+  row.append(select.element, applyButton.element)
+  const status = createStatusAdapter(doc, 'surface-behavior-status')
+  controller.bindStatus(status)
+  section.body.append(row, status.element)
+  for (const notice of surfaceBehaviorNotices(edit)) {
+    const element = textBlock(
+      doc,
+      'p',
+      notice.error ? 'bio-properties-notice is-error' : 'bio-properties-notice',
+      notice.text,
+      notice.role,
+    )
+    section.body.append(element)
+  }
+  return {
+    element: section.element,
+    destroy() {
+      select.destroy()
+      applyButton.destroy()
+      section.destroy()
+    },
+  }
+}
+
+/* ── 细分段数（临时） ─────────────────────────────────────── */
+
+function buildSegmentsBlock(ui, doc, edit, view) {
+  const controller = createSegmentsController(edit, view)
+  const section = ui.Section(
+    {
+      title: t('workbench.properties.segments'),
+      description: t('workbench.properties.segments.hint'),
+    },
+    { doc },
+  )
+  const row = spanLike(doc, 'div', 'bio-properties-row')
+  row.append(
+    spanLike(
+      doc,
+      'span',
+      'bio-properties-current',
+      t('workbench.properties.segments.unit', { count: String(edit.value) }),
+    ),
+    spanLike(doc, 'span', 'bio-properties-arrow', '→'),
+  )
+  const input = createNumberInput(ui, doc, {
+    field: 'member-segments',
+    title: t('workbench.properties.segments.hint'),
+    value: String(edit.value),
+    wide: false,
+  })
+  controller.bindInput(input.input)
+  const save = createActionButton(ui, doc, {
+    label: t('workbench.properties.orientation.save'),
+    action: 'save-member-segments',
+    onClick: () => {
+      void controller.submit()
+    },
+  })
+  const status = createStatusAdapter(doc, 'segments-status')
+  controller.bindStatus(status)
+  row.append(
+    input.element,
+    spanLike(doc, 'span', 'bio-properties-row-label', t('workbench.properties.segments')),
+    save.element,
+    status.element,
+  )
+  section.body.append(row)
+  if (edit.taper) {
+    section.body.append(
+      textBlock(
+        doc,
+        'p',
+        'bio-properties-warning-text',
+        t('workbench.properties.segments.taper'),
+        'segments-taper',
+      ),
+    )
+  }
+  return {
+    element: section.element,
+    destroy() {
+      input.destroy()
+      save.destroy()
+      section.destroy()
+    },
+  }
+}
+
+/* ── 支座局部坐标轴（临时） ───────────────────────────────── */
+
+function buildAxesBlock(ui, doc, axesEdit, view) {
+  const controller = createSupportAxesController(axesEdit, view)
+  const section = ui.Section(
+    {
+      title: t('workbench.properties.axes.title'),
+      description: t('workbench.properties.axes.linear-only'),
+    },
+    { doc },
+  )
+
+  const current = spanLike(doc, 'div', 'bio-properties-axes-current')
+  current.dataset.role = 'support-axes-current'
+  const currentHead = spanLike(doc, 'div')
+  const currentLabel = spanLike(doc, 'span', '', axesEdit.currentLabel)
+  currentLabel.dataset.role = 'axes-current-label'
+  currentHead.append(
+    currentLabel,
+    doc.createTextNode(
+      axesEdit.currentRows.length === 0 ? '' : `  ${axesEdit.currentRows[0]}`,
+    ),
+  )
+  current.append(currentHead)
+  for (const line of axesEdit.currentRows.slice(1)) {
+    current.append(spanLike(doc, 'div', '', line))
+  }
+  if (axesEdit.invalid) {
+    current.append(
+      textBlock(
+        doc,
+        'div',
+        'bio-properties-notice',
+        t('workbench.properties.axes.invalid-stored'),
+        'axes-current-invalid',
+      ),
+    )
+  }
+
+  const directionRow = spanLike(doc, 'div', 'bio-properties-row')
+  directionRow.append(
+    spanLike(
+      doc,
+      'span',
+      'bio-properties-row-label',
+      t('workbench.properties.axes.direction-label'),
+    ),
+  )
+  const directionInputs = []
+  for (const [index, name] of AXIS_NAMES.entries()) {
+    directionRow.append(spanLike(doc, 'span', 'bio-properties-row-label', name))
+    const input = createNumberInput(ui, doc, {
+      field: `support-axes-${name}`,
+      title: t('workbench.properties.axes.direction-hint'),
+      value: axesEdit.directionTexts[index],
+    })
+    controller.bindDirection(index, input.input)
+    directionInputs.push(input)
+    directionRow.append(input.element)
+  }
+
+  const alphaRow = spanLike(doc, 'div', 'bio-properties-row')
+  alphaRow.append(spanLike(doc, 'span', 'bio-properties-row-label', 'α'))
+  const alphaInput = createNumberInput(ui, doc, {
+    field: 'support-axes-alpha',
+    title: t('workbench.properties.axes.alpha-hint'),
+    value: axesEdit.alphaText,
+  })
+  controller.bindAlpha(alphaInput.input)
+  alphaRow.append(
+    alphaInput.element,
+    spanLike(doc, 'span', 'bio-properties-row-label', '°'),
+  )
+
+  const preview = spanLike(doc, 'div', 'bio-properties-preview')
+  preview.dataset.role = 'axes-preview'
+  const initialRows = formatSupportAxesRows(
+    isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES,
+  )
+  for (const [index, name] of AXIS_NAMES.entries()) {
+    const line = spanLike(
+      doc,
+      'div',
+      '',
+      initialRows === undefined ? '—' : initialRows[index],
+    )
+    line.dataset.role = `axes-preview-${name}`
+    controller.bindPreview(index, line)
+    preview.append(line)
+  }
+
+  const actions = spanLike(doc, 'div', 'bio-properties-actions')
+  const applyButton = createActionButton(ui, doc, {
+    label: t('workbench.properties.axes.apply'),
+    action: 'apply-support-axes',
+    onClick: () => {
+      void controller.apply()
+    },
+  })
+  const clearButton = createActionButton(ui, doc, {
+    label: t('workbench.properties.axes.clear'),
+    action: 'clear-support-axes',
+    variant: 'ghost',
+    onClick: () => {
+      void controller.clear()
+    },
+  })
+  const status = createStatusAdapter(doc, 'axes-status')
+  controller.bindStatus(status)
+  actions.append(applyButton.element, clearButton.element, status.element)
+
+  section.body.append(
+    current,
+    directionRow,
+    alphaRow,
+    textBlock(
+      doc,
+      'p',
+      'bio-properties-hint',
+      t('workbench.properties.axes.generated-hint'),
+    ),
+    preview,
+    textBlock(
+      doc,
+      'p',
+      'bio-properties-notice',
+      axesEdit.linearOnlyNote,
+      'axes-linear-only',
+    ),
+    actions,
+  )
+
+  return {
+    element: section.element,
+    destroy() {
+      for (const input of directionInputs) input.destroy()
+      alphaInput.destroy()
+      applyButton.destroy()
+      clearButton.destroy()
+      section.destroy()
+    },
+  }
+}
+
+/* ── 组合：原语版属性面板 ─────────────────────────────────── */
+
+function renderPropertiesWithPrimitives(view, ui, host) {
+  host.beginPaint()
+  const properties = buildProperties(view)
+  const highRows = properties.highRows
+  const expanded = view?.ui?.moreExpanded === true
+  const moreRows = properties.moreRows ?? []
+  const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
+  const orientation =
+    properties.orientationEdit === undefined
+      ? undefined
+      : createOrientationController(properties.orientationEdit, view)
+
+  const headerDescription =
+    properties.title === t('workbench.properties.title')
+      ? t('workbench.properties.readonly-hint')
+      : properties.title
+  const children = [
+    cachedSlot(
+      host,
+      'header',
+      (doc) => buildHeaderSection(ui, doc),
+      (entry) => entry.update(t('workbench.properties.title'), headerDescription),
+    ),
+  ]
+
+  // 空态：Card（标题 + 因原因）；不再是一行灰色说明。
+  if (properties.rows.length === 0 && properties.message !== '') {
+    children.push(
+      cachedSlot(
+        host,
+        'empty',
+        (doc) => buildCardBlock(ui, doc, 'bio-properties-empty'),
+        // 标题留空：面板头已经写了「属性 / 选中实体」，空态卡只需要原因；
+        // 再重复一次"属性"只会让 240px 高的分区多一行噪音。
+        (entry) => entry.update('', properties.message),
+      ),
+    )
+  } else if (properties.message !== '') {
+    children.push(h('p', { class: 'bio-properties-message' }, properties.message))
+  }
+
+  // 告警：Card + 错误状态（code 作为标题，原文逐字在描述里）。
+  for (const warning of Array.isArray(properties.warnings) ? properties.warnings : []) {
+    const code = String(warning?.code ?? '')
+    const message = String(warning?.message ?? '')
+    children.push(
+      cachedSlot(
+        host,
+        `warning:${code}:${message.slice(0, 32)}`,
+        (doc) => buildCardBlock(ui, doc, 'bio-properties-warning'),
+        (entry) => entry.update(code, message),
+      ),
+    )
+  }
+
+  // 六自由度：放在行列表之前（分区体只有 240px，放最后会被滚出视野）。
+  if (properties.dofsEdit !== undefined) {
+    const dofsEdit = properties.dofsEdit
+    children.push(
+      cachedSlot(
+        host,
+        `dofs:${String(dofsEdit.supportId)}`,
+        (doc) => buildDofsBlock(ui, doc, dofsEdit, view),
+        (entry) => entry.update(dofsEdit, view),
+      ),
+    )
+  }
+
+  for (const item of visibleRows) {
+    if (item.edit === 'beta' && orientation !== undefined) {
+      children.push(ephemeralSlot(host, (doc) => buildBetaRow(ui, doc, orientation)))
+    } else if (item.edit === 'offsets' && orientation !== undefined) {
+      children.push(ephemeralSlot(host, (doc) => buildOffsetsRow(ui, doc, orientation)))
+    } else {
+      children.push(
+        cachedSlot(
+          host,
+          `row:${item.label}`,
+          (doc) => buildValueRow(ui, doc),
+          (entry) => entry.update(item.label, item.value),
+        ),
+      )
+    }
+  }
+
+  if (properties.surfaceBehaviorEdit !== undefined) {
+    const edit = properties.surfaceBehaviorEdit
+    children.push(
+      ephemeralSlot(host, (doc) => buildSurfaceBehaviorBlock(ui, doc, edit, view)),
+    )
+  }
+
+  if (properties.implementationError !== undefined) {
+    children.push(
+      cachedSlot(
+        host,
+        'implementation-error',
+        (doc) => buildCardBlock(ui, doc, 'bio-properties-warning'),
+        (entry) =>
+          entry.update(
+            t('workbench.properties.implementation'),
+            properties.implementationError,
+          ),
+      ),
+    )
+  }
+
+  if (properties.segmentsEdit !== undefined) {
+    const edit = properties.segmentsEdit
+    children.push(ephemeralSlot(host, (doc) => buildSegmentsBlock(ui, doc, edit, view)))
+  }
+
+  if (properties.releasesEdit !== undefined) {
+    const edit = properties.releasesEdit
+    const key = `releases:${edit.members.map((member) => String(member.id)).join(',')}`
+    children.push(
+      cachedSlot(
+        host,
+        key,
+        (doc) => buildReleasesBlock(ui, doc, edit, view),
+        (entry) => entry.update(edit, view),
+      ),
+    )
+  }
+
+  if (properties.axesEdit !== undefined) {
+    const edit = properties.axesEdit
+    children.push(ephemeralSlot(host, (doc) => buildAxesBlock(ui, doc, edit, view)))
+  }
+
+  if (properties.editLink !== undefined) {
+    const link = properties.editLink
+    children.push(
+      cachedSlot(
+        host,
+        'edit-link',
+        (doc) => {
+          const button = createActionButton(ui, doc, {
+            label: t('workbench.link.edit-stiffness'),
+            action: 'edit-link',
+            className: 'bio-properties-edit-link',
+            onClick: () => {},
+          })
+          return {
+            element: button.element,
+            update(onClick) {
+              button.update({ onClick })
+            },
+            destroy() {
+              button.destroy()
+            },
+          }
+        },
+        (entry) => entry.update(() => requestLinkEdit(view, link)),
+      ),
+    )
+  }
+
+  if (expanded && moreRows.length > 0) {
+    children.push(
+      h('p', { class: 'bio-properties-more-title' }, t('workbench.properties.more')),
+    )
+    for (const item of moreRows) {
+      children.push(
+        cachedSlot(
+          host,
+          `row:${item.label}`,
+          (doc) => buildValueRow(ui, doc),
+          (entry) => entry.update(item.label, item.value),
+        ),
+      )
+    }
+  }
+
+  if (highRows !== undefined && moreRows.length > 0) {
+    children.push(
+      cachedSlot(
+        host,
+        'more-toggle',
+        (doc) => {
+          const button = createActionButton(ui, doc, {
+            label: '',
+            action: 'toggle-more',
+            variant: 'ghost',
+            className: 'bio-properties-more',
+            onClick: () => {},
+          })
+          return {
+            element: button.element,
+            update(label, onClick) {
+              button.update({ label, onClick })
+            },
+            destroy() {
+              button.destroy()
+            },
+          }
+        },
+        (entry) =>
+          entry.update(
+            expanded
+              ? t('workbench.properties.collapse-more')
+              : t('workbench.properties.more-count', { count: moreRows.length }),
+            () => view?.ui?.toggleMore?.(),
+          ),
+      ),
+    )
+  }
+
+  return h(
+    'section',
+    {
+      class: 'bio-properties',
+      ref: (slot) => ensurePropertiesStyles(view, slot.ownerDocument),
+    },
+    ...children,
   )
 }
 
@@ -3293,6 +4541,14 @@ function renderSupportAxesEditor(axesEdit, view) {
  * 不进 store、不触发别的面板重画。
  */
 export function renderProperties(view) {
+  // 宿主提供 `api.ui`（P1a 原语）时走原语渲染；旧宿主保持在下面的 vnode 分支。
+  // 两个分支共享 buildProperties 与控制器，行为一致，差异只在呈现层。
+  const primitiveUi = resolvePrimitiveUi(view)
+  const primitiveHost = view?.ui?.primitives
+  if (primitiveUi !== undefined && primitiveHost !== undefined) {
+    return renderPropertiesWithPrimitives(view, primitiveUi, primitiveHost)
+  }
+
   const properties = buildProperties(view)
   const highRows = properties.highRows
   const expanded = view?.ui?.moreExpanded === true
@@ -3308,7 +4564,12 @@ export function renderProperties(view) {
 
   return h(
     'section',
-    { class: 'bio-properties' },
+    {
+      class: 'bio-properties',
+      // 旧宿主路径也注入 token 样式：状态色/无效边框改由 CSS 表达，
+      // 不再写内联样式。没有注入器的宿主降级为"无声色但有文案"。
+      ref: (slot) => ensurePropertiesStyles(view, slot.ownerDocument),
+    },
     h('h3', { style: HEADING_STYLE }, t('workbench.properties.title')),
     h(
       'p',
@@ -3407,8 +4668,15 @@ export function createPropertiesUi(repaint) {
    * 这是会话内记忆，刷新页面后没有基线——此时只显示反算值，不编造提示。
    */
   const lastSubmitted = new Map()
+  /**
+   * 原语句柄宿主：跨重绘保留，属性行/区块因此可以只 update 不重建。
+   * 旧宿主（没有 api.ui）不会走到它，但对象本身无副作用。
+   */
+  const primitives = createPrimitiveHost()
 
   return {
+    /** 面板自己的界面状态（展开）与 P2 原语句柄宿主。 */
+    primitives,
     get moreExpanded() {
       return moreExpanded
     },

@@ -1,0 +1,105 @@
+演示服务 PID=2041893（端口 5149，数据 /tmp/p101-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5149
+演示服务已启动：http://127.0.0.1:5149/
+PASS 门式刚架打开（模型树 / 画布就绪）
+PASS 属性面板标题带构件编号：属性
+
+构件 #1 · C1
+
+种类
+框架
+截面
+截面 400×400 #6
+材料
+C30 #5
+β
+0°
+→
+
+绕构件
+PASS 属性行使用 FormRow 原语
+PASS β / 偏心使用 Field 原语
+PASS β 输入框存在
+PASS 偏心 i 端三个输入框
+PASS 细分段数输入框存在
+PASS 端部释放 12 个复选框（两端 × 6 自由度）
+PASS 未锁定时释放复选框可用
+PASS 旧 .bio-kv 行已从原语路径移除
+PASS 空态/告警卡使用 Card 原语
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2/docs/ui-mockups/real/p101-01-properties.png
+PASS 多选显示 2 个构件：属性
+
+已选 2 个（2 构件 / 0 节点）
+
+已选 2 个构件。要看单根的全部字段，请在模型树或构件表里点它。
+
+构件
+2 个
+节点
+0 个
+共同截面
+不一致（多根构件引用不同截面）
+共同材料
+C30 #5
+细分段数
+1 段
+端部释放
+
+PASS 多选显示共同截面行
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2/docs/ui-mockups/real/p101-02-properties-multiselect.png
+PASS 结果表空态使用 Card
+PASS 空态写明"尚未求解"
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2/docs/ui-mockups/real/p101-04-empty.png
+PASS 锁定后释放复选框全部禁用
+PASS 禁用带可操作原因：模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。
+PASS 面板写明锁定原因
+PASS 锁定期间保存不写文档（零请求）
+PASS 锁定尝试给出行内原因
+PASS 解锁完成
+PASS β 保存返回 200
+PASS β 30° 写入文档（0.5236 rad）：0.5235987755982988
+PASS 细分段数 2 写入文档：2
+PASS i 端 ry 释放写入文档：{"i":["ry"]}
+PASS 六自由度复选框 6 个
+PASS 局部轴输入 3 方向 + α
+PASS 自由度应用返回 200
+PASS 取消 RZ 后 preset=custom、fixed=31：{"target":{"kind":"member-end","member":1,"end":"i"},"preset":"custom","fixed":31,"id":8}
+PASS 局部轴 α=90° 写入文档：{"x":[6.123233995736766e-17,1,0],"y":[-1,6.123233995736766e-17,0],"z":[0,0,1]}
+PASS 「清除（跟随全局）」删除 axes 字段
+PASS 求解返回 200
+PASS 结果表出现工况
+PASS 结果表出现内力/位移数值
+PASS 分量选择器当前项可见
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/design-p2/docs/ui-mockups/real/p101-03-tables.png
+PASS 外部编辑写文档返回 200：{"ok":true,"action":"update","id":2,"issues":[]}
+PASS 文档变更后结果表显示"结果已过期"（不显示旧数字）：构件表
+结果表
+荷载表
+校验问题
+消息
+概览
+位移
+轴力 N
+剪力 V_y
+剪力 V_z
+扭矩 T
+弯矩 M_y
+弯矩 M_z
+结果已过期
+
+当前文档已变更，旧结果与它绑定的输入哈希不再一致；界面不显示旧数值，请重新计算。
+PASS 清除结果后可直接解锁（无"删除结果"确认）
+PASS 荷载表有数据行：行数 2
+PASS 每条荷载有删除按钮
+PASS 删除荷载返回 200
+PASS 荷载表少一条：2 → 1
+PASS 消息页出现 struct/* 事件
+PASS 五个标签都在（原语 Button 保留兼容类）
+PASS 面行为下拉存在（面）
+PASS 缺省面行为为 shell
+PASS 面行为保存返回 200
+PASS 面行为 none 写入文档：{"behavior":"none"}
+PASS 面行为提示区显示真实派生/契约说明（Card 区）：surface-behavior-status,surface-behavior-server,surface-behavior-server-detail
+PASS 控制台 0 error
+
+汇总：50/50 通过；写请求 9 次；console error 0 条。

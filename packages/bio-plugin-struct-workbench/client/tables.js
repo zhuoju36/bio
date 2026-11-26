@@ -280,20 +280,20 @@ const TABLE_FALLBACK_VIEWPORT = 320
 /** 表格容器：底栏高度固定，表格自己滚（表头 sticky 才有意义）。 */
 const ROOT_STYLE = 'display:flex;flex-direction:column;height:100%;min-height:0;flex:1 1 auto'
 const TABS_STYLE =
-  'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid #26313d;' +
-  'background:#161d26;flex:0 0 30px'
-const CONTENT_STYLE = 'flex:1 1 auto;min-height:0;overflow:auto;background:#10151c'
+  'display:flex;align-items:flex-end;gap:2px;padding:0 8px;border-bottom:1px solid var(--bio-line);' +
+  'background:var(--bio-panel);flex:0 0 30px'
+const CONTENT_STYLE = 'flex:1 1 auto;min-height:0;overflow:auto;background:var(--bio-bg)'
 // 分量选择行：与标签条同一底色，高度固定（表格内容区仍由 flex 给出上界，
 // 否则虚拟列表会被内容撑到 count×rowHeight）。横向可滚：窄窗口下七个按钮
 // 不折行、不挤压表格。
 const COMPONENT_PICKER_STYLE =
-  'display:flex;align-items:center;gap:2px;padding:4px 8px;border-bottom:1px solid #1b232d;' +
-  'background:#0d1218;flex:0 0 auto;overflow-x:auto;white-space:nowrap'
+  'display:flex;align-items:center;gap:2px;padding:4px 8px;border-bottom:1px solid var(--bio-table-line);' +
+  'background:var(--bio-field);flex:0 0 auto;overflow-x:auto;white-space:nowrap'
 const NOTE_STYLE =
-  'margin:0;padding:6px 12px;border-bottom:1px solid #1b232d;background:#0d1218;' +
-  'color:#7d8b9a;font-size:11.5px;line-height:1.5'
-const EMPTY_STYLE = 'padding:16px;color:#7d8b9a;font-size:12px;line-height:1.6'
-const EMPTY_TITLE_STYLE = 'margin:0 0 4px;color:#d6e2ee;font-size:13px'
+  'margin:0;padding:6px 12px;border-bottom:1px solid var(--bio-table-line);background:var(--bio-field);' +
+  'color:var(--bio-muted);font-size:11.5px;line-height:1.5'
+const EMPTY_STYLE = 'padding:16px;color:var(--bio-muted);font-size:12px;line-height:1.6'
+const EMPTY_TITLE_STYLE = 'margin:0 0 4px;color:var(--bio-text);font-size:13px'
 
 function asArray(value) {
   return Array.isArray(value) ? value : []
@@ -1464,14 +1464,14 @@ function renderTabStrip(view, activeTab) {
           class: `bio-table-tab${active ? ' is-active' : ''}`,
           style:
             'padding:5px 11px;border:1px solid ' +
-            (active ? '#26313d' : 'transparent') +
+            (active ? 'var(--bio-line)' : 'transparent') +
             ';border-bottom:none;border-radius:6px 6px 0 0;cursor:pointer;font-size:12px;' +
             'margin-bottom:' +
             (active ? '-1px' : '0') +
             ';background:' +
-            (active ? '#10151c' : 'transparent') +
+            (active ? 'var(--bio-bg)' : 'transparent') +
             ';color:' +
-            (active ? '#d6e2ee' : '#7d8b9a'),
+            (active ? 'var(--bio-text)' : 'var(--bio-muted)'),
           dataset: { tab: tab.id },
           onClick: () => view?.ui?.setActiveTab?.(tab.id),
         },
@@ -1502,12 +1502,12 @@ function renderComponentPicker(view, activeComponent) {
           class: `bio-table-component${active ? ' is-active' : ''}`,
           style:
             'padding:2px 9px;border:1px solid ' +
-            (active ? '#2f4a63' : 'transparent') +
+            (active ? 'var(--bio-accent-border)' : 'transparent') +
             ';border-radius:4px;cursor:pointer;font-size:11.5px;white-space:nowrap;' +
             'background:' +
-            (active ? '#1d2733' : 'transparent') +
+            (active ? 'var(--bio-row)' : 'transparent') +
             ';color:' +
-            (active ? '#d6e2ee' : '#7d8b9a'),
+            (active ? 'var(--bio-text)' : 'var(--bio-muted)'),
           dataset: { component: option.id },
           onClick: () => view?.ui?.setResultComponent?.(option.id),
         },
@@ -1552,8 +1552,8 @@ function renderDefinitionFilterBar(view, table, filter) {
       dataset: { definitionFilter: filter.kind },
       style:
         'display:flex;align-items:center;gap:8px;margin:2px 8px 0;padding:3px 8px;' +
-        'border:1px solid #2a6a8c;border-radius:4px;background:#17384a;' +
-        'color:#bfe6ff;font-size:11.5px;flex:none',
+        'border:1px solid var(--bio-accent-border);border-radius:4px;background:var(--bio-sel);' +
+        'color:var(--bio-accent-text);font-size:11.5px;flex:none',
     },
     h(
       'span',
@@ -1568,11 +1568,11 @@ function renderDefinitionFilterBar(view, table, filter) {
     ),
     // 分隔符单独一个 span：两段文字在 flex 里各有 gap，但纯文本读取时不会
     // 自动出现分隔——验收/读屏要看到与设计一致的「 · 」。
-    h('span', { style: 'flex:none;color:#7d8b9a' }, ' · '),
+    h('span', { style: 'flex:none;color:var(--bio-muted)' }, ' · '),
     h(
       'span',
       {
-        style: 'flex:none;cursor:pointer;color:#4cc2ff;text-decoration:underline dotted',
+        style: 'flex:none;cursor:pointer;color:var(--bio-accent);text-decoration:underline dotted',
         dataset: { action: 'clear-definition-filter' },
         onClick: () => view?.onClearDefinitionFilter?.(),
       },
@@ -1682,22 +1682,24 @@ function createRowFactory(ownerDocument, table, view) {
       })
     }
     const cells = ensureCells(row)
-    row.className = model !== undefined && model.selected === true ? 'is-selected' : ''
+    // 行底色/问题严重度色走类名（注入的 token 样式），不再逐行写 style：
+    // 虚拟列表复用行节点时，改 className 比改 style 更少触发样式重算。
+    const rowClasses = []
+    if (model?.selected === true) rowClasses.push('is-selected')
+    if (model?.kind === 'issue') {
+      rowClasses.push(model.severity === 'error' ? 'is-issue-error' : 'is-issue-warning')
+    }
+    row.className = rowClasses.join(' ')
     row.dataset.rowKind = model?.kind ?? 'unknown'
     row.dataset.rowId = String(model?.id ?? '')
-    if (model?.kind === 'issue') {
-      row.style.background = model.severity === 'error' ? '#2a1515' : '#241f12'
-    } else {
-      row.style.background = ''
-    }
     for (let cellIndex = 0; cellIndex < columnCount; cellIndex += 1) {
       const cell = model?.cells[cellIndex] ?? { text: '' }
       const td = cells[cellIndex]
-      const severityColor =
+      const severityClass =
         model?.kind === 'issue' && cellIndex === 0
           ? model.severity === 'error'
-            ? '#ff6b6b'
-            : '#ffb454'
+            ? 'bio-issue-error'
+            : 'bio-issue-warning'
           : ''
       if (cell.action !== undefined) {
         // 操作列：按钮只建一次，点击时按**当前行**取 action（行是复用的，
@@ -1706,10 +1708,9 @@ function createRowFactory(ownerDocument, table, view) {
         if (actionButton === undefined || actionButton.nodeType !== 1) {
           actionButton = ownerDocument.createElement('button')
           actionButton.type = 'button'
+          // 外观走注入的 token 样式（`.bio-table-action`）：行工厂在 10 万行
+          // 复用时不重建按钮，样式放在 CSS 里也少一次每行 cssText 赋值。
           actionButton.className = 'bio-table-action'
-          actionButton.style.cssText =
-            'height:18px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-            'background:#121922;color:#ff9d9d;font-size:11px;cursor:pointer'
           actionButton.addEventListener('click', (event) => {
             event?.stopPropagation?.()
             const at = Number(row.dataset.index)
@@ -1721,23 +1722,21 @@ function createRowFactory(ownerDocument, table, view) {
         }
         actionButton.textContent = cell.action.label
         actionButton.title = cell.action.title ?? cell.action.label
-        td.className = ''
+        td.className = 'bio-table-action-cell'
         td.title = ''
-        td.style.overflow = 'visible'
-        td.style.textOverflow = ''
-        td.style.textAlign = ''
-        td.style.color = ''
         continue
       }
       td.replaceChildren()
       td.textContent = cell.text
-      td.className = cell.numeric === true ? 'bio-num' : ''
+      const classes = []
+      if (cell.numeric === true) classes.push('bio-num')
+      if (severityClass !== '') classes.push(severityClass)
+      td.className = classes.join(' ')
       td.title = cell.title ?? ''
-      td.style.overflow = 'hidden'
-      td.style.textOverflow = 'ellipsis'
-      td.style.textAlign = cell.numeric === true ? 'right' : ''
-      // 分类色只用于"类型"等带 `tone` 的单元格；问题严重度色优先。
-      td.style.color = severityColor !== '' ? severityColor : (cell.tone ?? '')
+      // 分类色只用于"类型"等带 `tone` 的单元格；问题严重度色由类名给。
+      // `tone` 是 labels.js 给的运行时颜色字符串，没有对应的有限类名集合，
+      // 这里保留一次 style.color（唯一剩下的行内样式，数据驱动）。
+      td.style.color = severityClass !== '' ? '' : (cell.tone ?? '')
     }
     return row
   }
@@ -1750,7 +1749,7 @@ function createSpacerFactory(ownerDocument, columnCount) {
     row.className = 'bio-table-spacer'
     const cell = ownerDocument.createElement('td')
     cell.setAttribute('colspan', String(columnCount))
-    cell.style.cssText = 'padding:0;border:0;height:0'
+    cell.className = 'bio-table-spacer-cell'
     row.append(cell)
     return {
       element: row,
@@ -1775,8 +1774,401 @@ function cursorOf(table, tab, view) {
   return table.indexOfMember(selection.id)
 }
 
+/* ───────────────────── P2：bio-ui 原语渲染 ─────────────────────
+ *
+ * 底栏四个标签的**工具条/空态/按钮/状态**走宿主注入的 `api.ui` 原语；表格主体
+ * （`<table>` + 虚拟列表 `<tbody>`）保持原样——行复用、占位行、滚动位置都是
+ * `virtual-list.js` 的契约，这一轮不重写。
+ *
+ * 与属性面板同一套策略：每次面板重绘重建工具条/按钮（数量少、监听器闭包捕获
+ * 当次 `view`），下一次绘制前统一 `destroy()`；表格内容区/虚拟列表仍是唯一
+ * 的 DOM 所有者。**没有** `api.ui` 的旧宿主走 `renderTables` 的旧分支。
+ */
+
+/** 本层用到的原语；缺一个就整块退回旧 DOM。 */
+const TABLES_REQUIRED_PRIMITIVES = Object.freeze([
+  'Button',
+  'Card',
+  'Spacer',
+  'StatusChip',
+  'Toolbar',
+])
+
+/** 从面板视图里取原语集合；旧宿主返回 undefined。 */
+function resolveTablesPrimitiveUi(view) {
+  const ui = view?.api?.ui
+  if (ui === null || typeof ui !== 'object') return undefined
+  for (const key of TABLES_REQUIRED_PRIMITIVES) {
+    if (typeof ui[key] !== 'function') return undefined
+  }
+  return ui
+}
+
+/**
+ * 工具条原语的帧容器：每次绘制新建、下一次绘制前销毁。
+ *
+ * 不用缓存句柄：底栏工具条只有十来个节点，且标签切换/筛选清除本来就是
+ * "重画一条工具栏"；缓存带来的是"活动标签类名要 update"的复杂度，收益很小。
+ */
+function createTablesPrimitiveFrame() {
+  let frame = []
+  return {
+    beginPaint() {
+      for (const instance of frame) {
+        try {
+          instance?.destroy?.()
+        } catch (error) {
+          console.warn('[bio-workbench-client] primitive dispose failed (tables)', error)
+        }
+      }
+      frame = []
+    },
+    mount(build, slot) {
+      const instance = build(slot.ownerDocument)
+      frame.push(instance)
+      slot.append(instance.element)
+    },
+  }
+}
+
+/** 槽位 vnode：在 `ref` 里把原语根节点挂进来。 */
+function primitiveSlot(frame, build) {
+  return h('div', {
+    class: 'bio-ui-slot',
+    ref: (slot) => frame.mount(build, slot),
+  })
+}
+
+/** 底栏面板自己的样式（全部 token；不新增 CSS 文件、不写裸色值）。 */
+const TABLES_STYLES_ID = 'bio-workbench.tables'
+const TABLES_STYLES = `
+.bio-bottom-tables {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.bio-tables-tabbar.bio-ui-toolbar {
+  flex: 0 0 30px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 0 var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+}
+.bio-tables-tab.bio-ui-btn {
+  height: 26px;
+  border-radius: var(--bio-radius-md) var(--bio-radius-md) 0 0;
+  color: var(--bio-muted);
+}
+.bio-tables-tab.is-active.bio-ui-btn {
+  margin-bottom: -1px;
+  border-color: var(--bio-line);
+  border-bottom-color: var(--bio-bg);
+  background: var(--bio-bg);
+  color: var(--bio-text);
+}
+.bio-tables-components.bio-ui-toolbar {
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: var(--bio-space-1) var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-table-line);
+  background: var(--bio-field);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.bio-tables-component.bio-ui-btn {
+  white-space: nowrap;
+  color: var(--bio-muted);
+}
+.bio-tables-component.is-active.bio-ui-btn {
+  border-color: var(--bio-line);
+  background: var(--bio-row);
+  color: var(--bio-text);
+}
+.bio-tables-filter.bio-ui-toolbar {
+  flex: none;
+  gap: var(--bio-space-2);
+  margin: 2px var(--bio-space-3) 0;
+  padding: 3px var(--bio-space-3);
+  border: 1px solid var(--bio-accent-border);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-sel);
+}
+.bio-tables-filter .bio-ui-chip {
+  max-width: 100%;
+  border-color: transparent;
+  background: transparent;
+  color: var(--bio-accent-text);
+}
+.bio-tables-note {
+  margin: 0;
+  padding: var(--bio-space-2) var(--bio-space-4);
+  border-bottom: 1px solid var(--bio-table-line);
+  background: var(--bio-field);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-sm);
+  line-height: 1.5;
+}
+.bio-table-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bio-bg);
+}
+.bio-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bio-tables-empty.bio-ui-card {
+  margin: var(--bio-space-4);
+}
+.bio-table tr.is-issue-error td { background: color-mix(in srgb, var(--bio-error) 14%, var(--bio-bg)); }
+.bio-table tr.is-issue-warning td { background: color-mix(in srgb, var(--bio-warn) 12%, var(--bio-bg)); }
+.bio-table td.bio-issue-error { color: var(--bio-error); }
+.bio-table td.bio-issue-warning { color: var(--bio-warn); }
+.bio-table td.bio-num { text-align: right; }
+.bio-table td.bio-table-action-cell { overflow: visible; text-align: center; }
+.bio-table-spacer-cell { padding: 0; border: 0; height: 0; }
+.bio-table-action {
+  height: 18px;
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+`
+
+const tablesStyledDocuments = new WeakSet()
+
+/** 懒注入底栏样式。旧分支也调用：行内按钮/单元格改用 token 类。 */
+function ensureTablesStyles(view, doc) {
+  if (doc === null || doc === undefined || tablesStyledDocuments.has(doc)) return
+  const inject = view?.api?.injectStylesOnce
+  // 先别把文档记进"已注入"：面板可能先于 `store.setApi(api)` 挂载（apply 里
+  // 注册面板在前、注入 facade 在后），第一次绘制拿不到注入器。等有注入器
+  // 的那次重绘再真正注入并记账，否则样式会永久缺失。
+  if (typeof inject !== 'function') return
+  try {
+    inject(TABLES_STYLES_ID, TABLES_STYLES, { doc })
+    tablesStyledDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] style injection failed (tables)', error)
+  }
+}
+
+/**
+ * 标签条：Toolbar + 每个标签一个 ghost Button。
+ *
+ * 保留 `data-tab`：`tables.test.js` 与真机验收都用它点标签；`is-active` 只表达
+ * 当前项，不用禁用态（禁用会被读成"坏了"）。
+ */
+function buildTabBar(ui, doc, view, activeTab) {
+  const buttons = tableTabs().map((tab) => {
+    const active = tab.id === activeTab
+    const button = ui.Button(
+      {
+        label: tab.label,
+        variant: 'ghost',
+        size: 'sm',
+        className: active ? 'bio-table-tab bio-tables-tab is-active' : 'bio-table-tab bio-tables-tab',
+        onClick: () => view?.ui?.setActiveTab?.(tab.id),
+      },
+      { doc },
+    )
+    button.element.dataset.tab = tab.id
+    return button
+  })
+  const bar = ui.Toolbar(
+    {
+      ariaLabel: t('workbench.table'),
+      className: 'bio-tables-tabbar',
+      children: buttons.map((button) => button.element),
+    },
+    { doc },
+  )
+  return {
+    element: bar.element,
+    destroy() {
+      for (const button of buttons) button.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 结果表顶部的分量选择器：分段按钮（原语 Button ghost）。 */
+function buildComponentPicker(ui, doc, view, activeComponent) {
+  const buttons = RESULT_COMPONENT_OPTIONS.map((option) => {
+    const active = option.id === activeComponent
+    const button = ui.Button(
+      {
+        label: t(option.key),
+        variant: 'ghost',
+        size: 'sm',
+        className: active ? 'bio-table-component bio-tables-component is-active' : 'bio-table-component bio-tables-component',
+        onClick: () => view?.ui?.setResultComponent?.(option.id),
+      },
+      { doc },
+    )
+    button.element.dataset.component = option.id
+    return button
+  })
+  const bar = ui.Toolbar(
+    {
+      ariaLabel: t('workbench.results-table'),
+      className: 'bio-tables-components',
+      children: buttons.map((button) => button.element),
+    },
+    { doc },
+  )
+  return {
+    element: bar.element,
+    destroy() {
+      for (const button of buttons) button.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 「按定义过滤」条：StatusChip（状态）+ 清除按钮。 */
+function buildDefinitionFilterBar(ui, doc, view, table, filter) {
+  const document = view?.document
+  const label =
+    filter.kind === 'section'
+      ? sectionDefinitionLabel(document, filter.id)
+      : materialDefinitionLabel(document, filter.id)
+  const kindLabel = t(
+    filter.kind === 'section'
+      ? 'workbench.tables.definition-kind-section'
+      : 'workbench.tables.definition-kind-material',
+  )
+  const chip = ui.StatusChip(
+    {
+      text: t('workbench.tables.definition-filter', {
+        kind: kindLabel,
+        label,
+        count: table.rowCount,
+      }),
+      tone: 'info',
+      title: label,
+    },
+    { doc },
+  )
+  const spacer = ui.Spacer({}, { doc })
+  const clear = ui.Button(
+    {
+      label: t('workbench.tables.definition-filter-clear'),
+      variant: 'ghost',
+      size: 'sm',
+      onClick: () => view?.onClearDefinitionFilter?.(),
+    },
+    { doc },
+  )
+  clear.element.dataset.action = 'clear-definition-filter'
+  const bar = ui.Toolbar(
+    {
+      ariaLabel: t('workbench.tables.definition-filter', {
+        kind: kindLabel,
+        label,
+        count: table.rowCount,
+      }),
+      className: 'bio-tables-filter',
+      children: [chip.element, spacer.element, clear.element],
+    },
+    { doc },
+  )
+  bar.element.dataset.definitionFilter = filter.kind
+  return {
+    element: bar.element,
+    destroy() {
+      chip.destroy()
+      spacer.destroy()
+      clear.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 空态：Card（标题 + 原因/下一步），替换原来的两行灰字。 */
+function buildEmptyCard(ui, doc, empty) {
+  const card = ui.Card(
+    {
+      title: empty.title,
+      description: empty.hint,
+      padding: 'sm',
+      className: 'bio-table-empty bio-tables-empty',
+    },
+    { doc },
+  )
+  return {
+    element: card.element,
+    destroy() {
+      card.destroy()
+    },
+  }
+}
+
+/** 原语版底栏：工具条/空态/状态走原语，表格主体与虚拟列表不动。 */
+function renderTablesWithPrimitives(view, ui, frame) {
+  frame.beginPaint()
+  const requested = view?.ui?.activeTab
+  const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
+  const activeComponent =
+    activeTab === 'results' && isResultTableComponent(view?.ui?.resultComponent)
+      ? view.ui.resultComponent
+      : RESULT_COMPONENT_OVERVIEW
+  const range = view?.ui?.lastRange?.(activeTab)
+  const table = buildTables(view, activeTab, range, activeComponent)
+
+  return h(
+    'section',
+    {
+      class: 'bio-bottom-tables',
+      dataset: { tab: activeTab },
+      ref: (slot) => ensureTablesStyles(view, slot.ownerDocument),
+    },
+    primitiveSlot(frame, (doc) => buildTabBar(ui, doc, view, activeTab)),
+    activeTab === 'results'
+      ? primitiveSlot(frame, (doc) => buildComponentPicker(ui, doc, view, activeComponent))
+      : null,
+    activeTab === 'members' && table.definitionFilter !== null && table.definitionFilter !== undefined
+      ? primitiveSlot(frame, (doc) =>
+          buildDefinitionFilterBar(ui, doc, view, table, table.definitionFilter),
+        )
+      : null,
+    table.note === undefined || table.note === ''
+      ? null
+      : h('p', { class: 'bio-tables-note' }, table.note),
+    h(
+      'div',
+      {
+        class: 'bio-table-content',
+        ref: (element) => {
+          ensureTablesStyles(view, element.ownerDocument)
+          view?.ui?.mountTable?.(element, table, activeTab, view)
+        },
+      },
+      table.empty !== undefined
+        ? primitiveSlot(frame, (doc) => buildEmptyCard(ui, doc, table.empty))
+        : renderTableShell(table),
+    ),
+  )
+}
+
 /** 纯函数：视图状态 → 底栏表格面板 vnode。 */
 export function renderTables(view) {
+  // 宿主提供 `api.ui` 时，工具条/空态/按钮走原语；表格主体与虚拟列表不动。
+  const primitiveUi = resolveTablesPrimitiveUi(view)
+  const primitiveFrame = view?.ui?.primitives
+  if (primitiveUi !== undefined && primitiveFrame !== undefined) {
+    return renderTablesWithPrimitives(view, primitiveUi, primitiveFrame)
+  }
+
   const requested = view?.ui?.activeTab
   const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
   // 分量是面板自己的界面状态（不进 store、不持久化）：只在结果标签下有意义。
@@ -1801,7 +2193,11 @@ export function renderTables(view) {
       {
         class: 'bio-table-content',
         style: CONTENT_STYLE,
-        ref: (element) => view?.ui?.mountTable?.(element, table, activeTab, view),
+        ref: (element) => {
+          // 旧分支也用注入的 token 样式（行内按钮/单元格裁剪），避免两套观感。
+          ensureTablesStyles(view, element.ownerDocument)
+          view?.ui?.mountTable?.(element, table, activeTab, view)
+        },
       },
       table.empty !== undefined ? renderEmpty(table.empty) : renderTableShell(table),
     ),
@@ -1831,6 +2227,8 @@ function createTablesUi(repaint, store) {
   const scrollTops = new Map()
   const ranges = new Map()
   const cursors = new Map()
+  /** 工具条原语的帧容器（跨重绘保留，只存"上一帧的句柄"）。 */
+  const primitives = createTablesPrimitiveFrame()
 
   const destroyCurrent = () => {
     if (currentCleanup !== null) {
@@ -1852,6 +2250,7 @@ function createTablesUi(repaint, store) {
   }
 
   const ui = {
+    primitives,
     get activeTab() {
       return activeTab
     },
