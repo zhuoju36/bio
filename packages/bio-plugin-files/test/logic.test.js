@@ -21,7 +21,10 @@ import {
   formatSize,
   formatTime,
   parentPathOf,
+  pickRootId,
+  rootLabel,
   rootStatus,
+  rootsFromPayload,
   sortEntries,
   toggleExpanded,
   truncatedText,
@@ -272,4 +275,61 @@ test('词条表：中英 key 集合与占位符一致', () => {
   // 用户可见的 500 项上限必须与界面文案同值；服务端常量改了这里也要改。
   assert.match(zh['files.truncated'], /500/)
   assert.match(en['files.truncated'], /500/)
+})
+
+/* ───────────────────────── 工作区根选择 ───────────────────────── */
+
+test('rootsFromPayload：解析根列表，跳过畸形/重复条目，缺字段给安全默认', () => {
+  const roots = rootsFromPayload({
+    roots: [
+      {
+        id: 'default',
+        name: '项目',
+        path: '/tmp/a',
+        isDefault: true,
+        exists: true,
+        writable: true,
+        projectCount: 3,
+      },
+      { id: 'work', name: '工作盘', path: '/tmp/b', exists: false, writable: false },
+      { id: 'default', name: '重复', path: '/tmp/c' },
+      { id: '', name: '空 id', path: '/tmp/d' },
+      { id: 'bad', name: 42, path: '/tmp/e' },
+      { id: 'bad-path', name: 'x', path: 7 },
+      null,
+      'nope',
+    ],
+  })
+  assert.deepEqual(roots.map((root) => root.id), ['default', 'work'])
+  assert.equal(roots[0].isDefault, true)
+  assert.equal(roots[0].projectCount, 3)
+  assert.equal(roots[1].exists, false)
+  assert.equal(roots[1].writable, false)
+  assert.equal(roots[1].projectCount, 0)
+
+  assert.deepEqual(rootsFromPayload(null), [])
+  assert.deepEqual(rootsFromPayload({}), [])
+  assert.deepEqual(rootsFromPayload({ roots: 'nope' }), [])
+})
+
+test('pickRootId：保留原选择 / 退回 default / 退回第一个 / 无根返回 null', () => {
+  const roots = [
+    { id: 'work', isDefault: false },
+    { id: 'default', isDefault: true },
+  ]
+  assert.equal(pickRootId(roots, 'work'), 'work')
+  assert.equal(pickRootId(roots, 'gone'), 'default')
+  assert.equal(pickRootId(roots, undefined), 'default')
+  assert.equal(pickRootId([{ id: 'only', isDefault: false }], 'gone'), 'only')
+  assert.equal(pickRootId([], 'default'), null)
+  assert.equal(pickRootId(null, 'default'), null)
+})
+
+test('rootLabel：根名 + 省略后的路径；空值不崩', () => {
+  const translate = (key) => key
+  const label = rootLabel({ id: 'default', name: '项目', path: '/tmp/ws' }, translate)
+  assert.equal(label, '项目 · /tmp/ws')
+  assert.equal(rootLabel({ id: 'x', name: '', path: '/tmp/ws' }, translate), 'x · /tmp/ws')
+  assert.equal(rootLabel({ id: 'x', name: 'X' }, translate), 'X')
+  assert.equal(rootLabel(null, translate), '')
 })

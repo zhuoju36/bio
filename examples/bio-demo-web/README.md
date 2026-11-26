@@ -108,6 +108,36 @@ shell.registerSettingsSection({
 ?workspace=cantilever&scale=150&tab=viewport&settings=1
 ```
 
+### 磁盘项目与工作区根目录
+
+除了上面的演示夹具，左栏还会列出**磁盘项目**：某个根目录下含 `project.json`
+的目录（深度 ≤3）。根目录是可在「设置 → 工作区根目录」里添加/改名/移除的
+列表（服务端权威，持久化在 `BIO_DATA_DIR/workspace-roots.json`）：
+
+| 规则 | 说明 |
+|---|---|
+| 默认根 | 没有配置文件时，用 `BIO_WORKSPACE_DIR`（已设置）或 `~/bio-projects` 播种 `id=default` 的根；目录不存在则创建。**已有配置后不再看 env** |
+| 工作区 id | `<根 id>:<相对 POSIX 路径>`，如 `default:测试项目`、`work:子目录/项目` |
+| 旧 id | `fs:<相对路径>` 仍然可用，一律解析到 `default` 根；`project.json` 不迁移、不改写 |
+| 夹具 id | `portal-frame` 等不变 |
+| 移除根 | **只取消显示，不删除文件**；当前打开的项目属于该根时服务端阻止（先保存、切换到其它项目再移除）；`default` 根不能移除（旧 `fs:` id 的解析锚），可改名/改路径 |
+| 嵌套根 | 允许；跨根发现按 canonical 路径去重，重复的项目只显示一次 |
+
+相关端点：
+
+```bash
+GET  /api/workspace/roots                     # 根快照（exists/writable/projectCount/warnings）
+POST /api/workspace/roots                     # {action: add|update|remove, ...}
+GET  /api/workspaces                          # 夹具 + 全部根的磁盘项目
+GET  /api/workspace/files?root=<id>&path=<rel># 按根只读浏览（root 缺省 = default）
+POST /api/workspace/create                    # {root?, parent, name}
+POST /api/workspace/save                      # 按会话当前项目原子写回
+```
+
+新建项目对话框顶部有根下拉，路径预览显示 `根名/相对路径/项目名`；
+文件管理器面板顶部同样有根选择器。真机验收见
+[docs/ui-mockups/real/p84-workspace-roots.md](docs/ui-mockups/real/p84-workspace-roots.md)。
+
 ## 算例验证
 
 | 校验 | 结果 |

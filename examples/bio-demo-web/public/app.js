@@ -22,6 +22,7 @@ import {
 import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
+import { createWorkspaceRootsSection } from './workspace-roots.js'
 import { registerRibbonSkeleton } from './ribbon-skeleton.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
 import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
@@ -128,6 +129,8 @@ api.registerRibbonCommand({
 
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
 shell.registerSettingsSection(modelSettings)
+// 工作区根目录：多根命名空间是宿主能力（文件管理器 / 新建项目 / 左栏列表共用）。
+shell.registerSettingsSection(createWorkspaceRootsSection())
 createPluginSettingsSections()
   .load()
   .then((sections) => {

@@ -1,0 +1,72 @@
+演示服务 PID=1808300（端口 5159，数据 /tmp/p84-data，默认根 /tmp/p84-default）
+  server: [bio-demo] 工作区根 1 个；默认根 /tmp/p84-default；配置 /tmp/p84-data/workspace-roots.json
+
+── 服务端：根注册表 / 命名空间 ──
+PASS GET /api/workspace/roots 返回 200
+PASS 默认根由 BIO_WORKSPACE_DIR 播种（id=default，路径等于 env）：实际：{"id":"default","name":"项目","path":"/tmp/p84-default","isDefault":true,"exists":true,"writable":true,"projectCount":0}
+PASS 默认根存在且可写
+PASS 根配置持久化到 DATA_DIR/workspace-roots.json
+PASS 添加第二根成功（名称 / 绝对路径校验）
+PASS 第二根状态：存在 / 可写 / 0 个项目
+PASS 根列表含 default + second
+PASS 相对路径被服务端拒绝并给可操作原因：根目录必须是绝对路径：relative/dir；例如 /home/用户名/bio-projects。
+PASS 重复 canonical 路径被拒绝（409）
+PASS 默认根受保护，不能移除（旧 fs: id 的解析锚）：默认根「项目」不能移除：旧版 fs: 工作区 id 依赖它才能打开。你可以给它改名或改路径，或移除其它根；移除根从来不会删除文件。
+PASS 在 default 根新建项目：id 带根前缀 default:默认项目：{"id":"default:默认项目","name":"默认项目","path":"默认项目","rootId":"default"}
+PASS GET /api/workspaces 返回带根前缀的磁盘项目：default:默认项目
+  server: [bio-demo] /api/state 构建 #1 workspace=fs:默认项目 37 ms（cpu 20 ms）
+PASS 旧 fs: id 仍可打开并映射到 default 根：HTTP 200，workspace.id=default:默认项目
+PASS 未知根给可操作 400（列出可用根）：未知的工作区根目录：nope；当前可用的根：default（项目）、second（第二根）。请刷新工作区列表，或在「设置 → 工作区根目录」里添加它。
+PASS 文件管理器按 root=second 浏览到第二根
+
+── 浏览器：设置 / 文件管理器 / 新建 / 移除阻止 ──
+  server: [bio-demo] /api/state 构建 #2 workspace=portal-frame 59 ms（cpu 33 ms）
+PASS 设置页列出两个根：default, second
+PASS 默认根行显示 默认徽标 / 路径 / 可写：项目默认存在 · 可写 · 1 个项目改名移除/tmp/p84-default
+PASS 第二根行显示路径与可写状态
+PASS 改名已写入配置文件（持久化）
+  server: [bio-demo] /api/state 构建 #3 workspace=portal-frame 10 ms（cpu 6 ms）
+PASS 刷新页面后根名保持（第二根改名）
+
+── 新建项目：选根 → 预览 → 创建 → 打开 → 保存 ──
+PASS 新建项目预览显示 根名/相对路径/项目名（第二根改名/验收项目）
+  server: [bio-demo] /api/state 构建 #4 workspace=second:验收项目 2 ms（cpu 2 ms）
+PASS 在第二根内创建项目：返回 id second:验收项目：{"id":"second:验收项目","name":"验收项目","path":"验收项目","rootId":"second"}
+PASS 左栏工作区列表出现 second:验收项目（带根前缀）并自动选中
+  server: [bio-demo] /api/state 构建 #5 workspace=second:验收项目 5 ms（cpu 1 ms）
+PASS 「保存」写回项目文件（saved:true）：{"saved":true,"path":"验收项目/project.json"}
+PASS 第二根下的验收项目 project.json 存在
+
+── 文件管理器：根选择器 ──
+PASS 文件管理器切到第二根并列出验收项目：头部：第二根改名 · /tmp/p84-second
+
+── 移除根：当前项目占用时阻止 ──
+PASS 移除确认框写明"只取消显示，不删除任何文件"：只取消显示，不删除任何文件。确定移除根「第二根改名」（/tmp/p84-second）？
+PASS 移除被阻止：提示当前打开的项目属于该根、先保存并切换：当前打开的项目「second:验收项目」属于根「第二根改名」；请先保存，然后切换到其它工作区（或关闭当前项目）再移除。移除根只取消显示，不会删除任何文件。
+PASS 被阻止时项目文件未受影响
+PASS 当前项目属于该根时改路径被阻止（防止保存目标静默重定向）：当前打开的项目「second:验收项目」属于根「第二根改名」；改路径会把它的保存目标重定向到新目录。请先保存并切换到其它工作区（或关闭当前项目）再改路径；只改名不受影响。
+
+── 移除根：切换项目后成功，文件仍在 ──
+  server: [bio-demo] /api/state 构建 #6 workspace=default:默认项目 1 ms（cpu 1 ms）
+  server: [bio-demo] /api/state 构建 #7 workspace=default:默认项目 11 ms（cpu 4 ms）
+PASS 切到 default 根的项目后，第二根移除成功
+PASS 移除根后项目文件仍在磁盘上（只取消挂载）
+PASS 移除后工作区列表不再显示第二根项目；default 项目仍在：default:默认项目
+PASS 根配置持久化：移除后只剩 default
+  server: [bio-demo] /api/state 构建 #8 workspace=fs:默认项目 1 ms（cpu 1 ms）
+PASS 浏览器里旧 fs: id 仍可打开（映射 default 根）：{"status":200,"id":"default:默认项目","name":"默认项目"}
+PASS 没有 pageerror
+PASS 控制台 0 error
+
+结果：37 / 37 通过
+
+服务端关键日志：
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p84-default；配置 /tmp/p84-data/workspace-roots.json
+  [bio-demo] /api/state 构建 #1 workspace=fs:默认项目 37 ms（cpu 20 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 59 ms（cpu 33 ms）
+  [bio-demo] /api/state 构建 #3 workspace=portal-frame 10 ms（cpu 6 ms）
+  [bio-demo] /api/state 构建 #4 workspace=second:验收项目 2 ms（cpu 2 ms）
+  [bio-demo] /api/state 构建 #5 workspace=second:验收项目 5 ms（cpu 1 ms）
+  [bio-demo] /api/state 构建 #6 workspace=default:默认项目 1 ms（cpu 1 ms）
+  [bio-demo] /api/state 构建 #7 workspace=default:默认项目 11 ms（cpu 4 ms）
+  [bio-demo] /api/state 构建 #8 workspace=fs:默认项目 1 ms（cpu 1 ms）

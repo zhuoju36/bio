@@ -27,7 +27,10 @@ import {
   errorText,
   formatSize,
   formatTime,
+  pickRootId,
+  rootLabel,
   rootStatus,
+  rootsFromPayload,
   truncatedText,
 } from './logic.js'
 
@@ -36,6 +39,9 @@ export const WORKSPACE_FILES_PANEL_ID = 'bio-plugin-files.workspace'
 
 /** 只读列目录端点。 */
 export const WORKSPACE_FILES_ENDPOINT = '/api/workspace/files'
+
+/** 工作区根目录列表端点（面板顶部的根选择器从这里来）。 */
+export const WORKSPACE_ROOTS_ENDPOINT = '/api/workspace/roots'
 
 const STYLES = `
 .bio-files {
@@ -62,6 +68,27 @@ const STYLES = `
 .bio-files-title {
   font-weight: 600;
   letter-spacing: 0.2px;
+}
+.bio-files-root-select {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 46%;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid #2a3a49;
+  border-radius: 3px;
+  background: #101922;
+  color: var(--bio-text, #d7e2ec);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.bio-files-root-select:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--bio-accent, #4cc2ff);
+}
+.bio-files-root-select[hidden] {
+  display: none;
 }
 .bio-files-spacer {
   flex: 1 1 auto;
@@ -203,6 +230,10 @@ export function createWorkspaceFilesPanel() {
       const head = el(doc, 'div', 'bio-files-head')
       const titleRow = el(doc, 'div', 'bio-files-title-row')
       const titleEl = el(doc, 'span', 'bio-files-title')
+      // 根选择器：多根时切换浏览的是哪个根；只有一个根时仍显示（用户能确认
+      // "现在看的是哪个根"），不隐藏以免布局跳动。
+      const rootSelect = el(doc, 'select', 'bio-files-root-select')
+      rootSelect.setAttribute('data-role', 'files-root-select')
       const spacer = el(doc, 'span', 'bio-files-spacer')
       const refreshButton = el(doc, 'button', 'bio-files-refresh')
       refreshButton.type = 'button'
@@ -211,7 +242,7 @@ export function createWorkspaceFilesPanel() {
       listEl.setAttribute('role', 'tree')
       const footer = el(doc, 'div', 'bio-files-footer')
 
-      titleRow.append(titleEl, spacer, refreshButton)
+      titleRow.append(titleEl, rootSelect, spacer, refreshButton)
       head.append(titleRow, rootPathEl)
       rootEl.append(head, listEl, footer)
       container.append(style, rootEl)
@@ -223,7 +254,16 @@ export function createWorkspaceFilesPanel() {
        * 要么在 pending，要么在 errors——三种状态都不会画成"空文件夹"。
        */
       const state = {
+        /** 当前根的绝对路径（服务端原始值，显示在头部）。 */
         root: '',
+        /** 全部根（来自 `/api/workspace/roots`）。 */
+        roots: [],
+        /** 当前根 id；null = 还没有任何根（空态）。 */
+        rootId: null,
+        /** 读取根列表失败的原因（与"列目录失败"分开，可分别重试）。 */
+        rootsError: null,
+        /** 根列表是否已经请求过：区分"还在读"与"确实一个根都没有"。 */
+        rootsLoaded: false,
         listing: null,
         loading: false,
         error: null,
@@ -258,7 +298,12 @@ export function createWorkspaceFilesPanel() {
         const controller = new AbortController()
         inflight.add(controller)
         try {
-          const query = path === '' ? '' : `?path=${encodeURIComponent(path)}`
+          // `root` 始终显式带上（服务端缺省是 default 根）：切换根后不会因为
+          // 查询参数缺失悄悄浏览回默认根。
+          const params = new URLSearchParams()
+          if (state.rootId !== null) params.set('root', state.rootId)
+          if (path !== '') params.set('path', path)
+          const query = params.toString() === '' ? '' : `?${params.toString()}`
           const response = await fetch(`${WORKSPACE_FILES_ENDPOINT}${query}`, {
             method: 'GET',
             headers: { accept: 'application/json' },
@@ -284,6 +329,65 @@ export function createWorkspaceFilesPanel() {
         } finally {
           inflight.delete(controller)
         }
+      }
+
+      /**
+       * 读根列表（`/api/workspace/roots`）并确定当前根。
+       *
+       * 失败与"列目录失败"分开记录：根列表读不到时不能假装"空目录"，
+       * 要给可操作原因 + 重试；而根列表读到了但某个根目录不可访问，属于
+       * 该根自己的错误（列目录时再报）。
+       */
+      async function loadRoots({ reload = false } = {}) {
+        try {
+          const response = await fetch(WORKSPACE_ROOTS_ENDPOINT, {
+            method: 'GET',
+            headers: { accept: 'application/json' },
+            cache: 'no-store',
+          })
+          let payload = null
+          try {
+            payload = await response.json()
+          } catch {
+            payload = null
+          }
+          if (!response.ok || payload === null || typeof payload !== 'object') {
+            const error = new Error(`HTTP ${response.status}`)
+            error.code = 'workspace-roots-unreadable'
+            throw error
+          }
+          state.roots = rootsFromPayload(payload)
+          state.rootsError = null
+          state.rootsLoaded = true
+        } catch (error) {
+          if (isAbortError(error)) return
+          state.roots = []
+          state.rootsError = error
+          state.rootsLoaded = true
+          state.rootId = null
+          state.listing = null
+          state.error = null
+          render()
+          return
+        }
+
+        const nextRootId = pickRootId(state.roots, state.rootId)
+        const changed = nextRootId !== state.rootId
+        state.rootId = nextRootId
+        // 根没了（被移除）或换了根：已加载的子树全部作废，不能把旧根的文件
+        // 画在新根标题下。
+        if (changed) {
+          state.root = ''
+          state.listing = null
+          state.error = null
+          state.children.clear()
+          state.expanded.clear()
+          state.pending.clear()
+          state.errors.clear()
+        }
+        render()
+        if (state.rootId === null) return
+        if (changed || reload || state.listing === null) void loadRoot()
       }
 
       async function loadRoot() {
@@ -357,7 +461,9 @@ export function createWorkspaceFilesPanel() {
 
       function refresh() {
         abortInflight()
-        void loadRoot()
+        // 根列表也可能变了（设置里刚增删过）：刷新先重读根，再重列当前根。
+        // `reload` 保证根没变时也会重新列目录（否则刷新按钮会变成空操作）。
+        void loadRoots({ reload: true })
       }
 
       /** 一行普通提示（加载中 / 空 / 截断）。 */
@@ -432,19 +538,67 @@ export function createWorkspaceFilesPanel() {
         return element
       }
 
+      /** 根选择器：选项 = 根名（完整路径在 title），当前根被选中。 */
+      function renderRootSelect() {
+        rootSelect.textContent = ''
+        rootSelect.hidden = state.roots.length === 0
+        rootSelect.setAttribute('aria-label', t('files.root-select-label'))
+        rootSelect.title = t('files.root-select-label')
+        for (const root of state.roots) {
+          const option = el(doc, 'option', undefined, root.exists ? root.name : `${root.name}（${t('files.root-missing')}）`)
+          option.value = root.id
+          // `<option>` 的 title 在部分浏览器里不显示；同时塞进 label，展开时
+          // 用户能看到完整路径。
+          option.title = root.path
+          option.label = `${root.name} — ${root.path}`
+          rootSelect.append(option)
+        }
+        if (state.rootId !== null) rootSelect.value = state.rootId
+        rootSelect.disabled = state.roots.length <= 1
+      }
+
       function renderHeader() {
         titleEl.textContent = t('files.panel.title')
         refreshButton.textContent = t('files.refresh')
         refreshButton.title = t('files.refresh')
         footer.textContent = t('files.readonly')
         listEl.setAttribute('aria-label', t('files.list-label'))
-        const knownRoot = typeof state.root === 'string' && state.root !== ''
-        rootPathEl.textContent = knownRoot ? ellipsizePath(state.root, 56) : t('files.loading')
-        rootPathEl.title = knownRoot ? state.root : ''
+        renderRootSelect()
+
+        const currentRoot =
+          state.rootId === null
+            ? undefined
+            : state.roots.find((root) => root.id === state.rootId)
+        if (currentRoot !== undefined) {
+          rootPathEl.textContent = rootLabel(currentRoot, t)
+          rootPathEl.title = currentRoot.path
+        } else if (state.rootsError !== null) {
+          rootPathEl.textContent = errorText(state.rootsError, t)
+          rootPathEl.title = ''
+        } else {
+          rootPathEl.textContent = t('files.loading')
+          rootPathEl.title = ''
+        }
       }
 
       function renderList() {
         listEl.textContent = ''
+
+        // 根列表本身读不到：给可操作错误 + 重试（重试会重新读根再列目录）。
+        if (!state.rootsLoaded) {
+          listEl.append(noteRow(t('files.loading'), 0))
+          return
+        }
+        if (state.roots.length === 0) {
+          if (state.rootsError !== null) {
+            listEl.append(errorRow(state.rootsError, 0, () => refresh()))
+            return
+          }
+          // 服务端明确返回"没有根"：空态要告诉用户去哪加，而不是显示"空目录"。
+          listEl.append(noteRow(t('files.roots-empty'), 0))
+          return
+        }
+
         const status = rootStatus({ listing: state.listing, error: state.error })
         if (status.kind === 'error') {
           // 根目录重试等同刷新：先中止任何在飞请求，再重新列根目录。
@@ -490,10 +644,19 @@ export function createWorkspaceFilesPanel() {
         renderList()
       }
 
+      rootSelect.addEventListener('change', () => {
+        const next = rootSelect.value
+        if (next === '' || next === state.rootId) return
+        state.rootId = next
+        // 切根 = 换一棵树：中止在飞请求、清掉旧根的子树/错误，再从新根列起。
+        abortInflight()
+        void loadRoot()
+      })
+
       refreshButton.addEventListener('click', refresh)
       const unsubscribeLocale = subscribeLocale(() => render())
       render()
-      void loadRoot()
+      void loadRoots()
 
       return () => {
         // 先让 generation 失效，再 abort：两个动作都做完，迟到的 finally

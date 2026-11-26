@@ -25,6 +25,8 @@ export const filesMessages = {
     'files.empty-folder': '（空文件夹）',
     'files.readonly': '只读 · 不创建、不修改、不删除文件',
     'files.list-label': '工作区文件列表',
+    'files.root-select-label': '切换工作区根目录',
+    'files.roots-empty': '还没有工作区根目录；请在「设置 → 工作区根目录」里添加一个。',
 
     // ── 错误与重试 ─────────────────────────────────────────────
     'files.error': '读取失败',
@@ -33,6 +35,8 @@ export const filesMessages = {
     'files.error.not-directory': '这不是文件夹：{detail}',
     'files.error.read-failed': '读取目录失败：{detail}',
     'files.error.unknown': '未知错误：{detail}',
+    'files.error.root-unknown': '工作区根目录不存在：{detail}',
+    'files.error.root-missing': '没有可用的默认根目录：{detail}',
 
     // ── 列表内容 ───────────────────────────────────────────────
     'files.truncated': '仅显示前 500 项',
@@ -53,6 +57,8 @@ export const filesMessages = {
     'files.empty-folder': '(empty folder)',
     'files.readonly': 'Read-only · files are never created, changed, or deleted',
     'files.list-label': 'Workspace files',
+    'files.root-select-label': 'Switch workspace root',
+    'files.roots-empty': 'No workspace roots yet; add one in Settings → Workspace roots.',
 
     'files.error': 'Read failed',
     'files.retry': 'Retry',
@@ -60,6 +66,8 @@ export const filesMessages = {
     'files.error.not-directory': 'This is not a folder: {detail}',
     'files.error.read-failed': 'Failed to read folder: {detail}',
     'files.error.unknown': 'Unknown error: {detail}',
+    'files.error.root-unknown': 'Workspace root not found: {detail}',
+    'files.error.root-missing': 'No default workspace root: {detail}',
 
     'files.truncated': 'Showing only the first 500 items',
     'files.kind.dir': 'Folder',

@@ -23,6 +23,8 @@ const ERROR_KEYS = Object.freeze({
   'workspace-path-outside': 'files.error.outside',
   'workspace-not-directory': 'files.error.not-directory',
   'workspace-read-failed': 'files.error.read-failed',
+  'workspace-root-unknown': 'files.error.root-unknown',
+  'workspace-root-missing': 'files.error.root-missing',
 })
 
 /**
@@ -255,4 +257,78 @@ export function entryKindKey(kind) {
   if (kind === 'dir') return 'files.kind.dir'
   if (kind === 'file') return 'files.kind.file'
   return 'files.kind.other'
+}
+
+/* ───────────────────────── 工作区根目录选择 ───────────────────────── */
+
+/**
+ * `/api/workspace/roots` 响应 → 面板可用的根列表。
+ *
+ * 响应是运行时数据（用户随时在设置里增删根），逐项校验形状：畸形条目跳过，
+ * 不让一条坏数据把整个选择器打掉。`defaultRootId` 不在这里猜，直接认每条
+ * 自带的 `isDefault`——服务端是唯一权威。
+ *
+ * @param {unknown} payload
+ * @returns {{ id: string, name: string, path: string, isDefault: boolean, exists: boolean, writable: boolean, projectCount: number }[]}
+ */
+export function rootsFromPayload(payload) {
+  const raw = payload !== null && typeof payload === 'object' ? payload.roots : undefined
+  if (!Array.isArray(raw)) return []
+  const roots = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object') continue
+    const id = item.id
+    const name = item.name
+    const path = item.path
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+    if (typeof name !== 'string' || typeof path !== 'string') continue
+    seen.add(id)
+    roots.push({
+      id,
+      // 显示名缺失时退回 id：选择器上至少有一个可点的选项，而不是空白。
+      name: name === '' ? id : name,
+      path,
+      isDefault: item.isDefault === true,
+      // `exists` 缺省按 true 处理（老服务端没有该字段时不要把根画成"不存在"）。
+      exists: item.exists !== false,
+      writable: item.writable === true,
+      projectCount:
+        typeof item.projectCount === 'number' && Number.isFinite(item.projectCount)
+          ? item.projectCount
+          : 0,
+    })
+  }
+  return roots
+}
+
+/**
+ * 选当前根：保留用户原来的选择（根还在时），否则 default，最后第一个。
+ *
+ * @param {readonly { id: string }[]} roots
+ * @param {unknown} preferred
+ * @returns {string | null} 根 id；没有根时 null（面板显示可操作空态）
+ */
+export function pickRootId(roots, preferred) {
+  const list = Array.isArray(roots)
+    ? roots.filter((root) => root !== null && typeof root === 'object' && typeof root.id === 'string')
+    : []
+  if (list.length === 0) return null
+  if (typeof preferred === 'string' && list.some((root) => root.id === preferred)) return preferred
+  const fallback = list.find((root) => root.isDefault === true) ?? list[0]
+  return typeof fallback?.id === 'string' ? fallback.id : null
+}
+
+/**
+ * 面板头部显示路径：根名 + 路径，路径过长时中段省略（完整值在 title）。
+ *
+ * @param {unknown} root
+ * @param {(key: string, params?: object) => string} translate
+ */
+export function rootLabel(root, translate = t) {
+  if (root === null || typeof root !== 'object') return ''
+  const name = typeof root.name === 'string' && root.name !== '' ? root.name : String(root.id ?? '')
+  const path = typeof root.path === 'string' ? root.path : ''
+  if (path === '') return name
+  return `${name} · ${ellipsizePath(path, 52)}`
 }

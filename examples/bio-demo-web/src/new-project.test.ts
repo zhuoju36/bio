@@ -379,3 +379,80 @@ test('对话框：缺少 fetch 时给可读错误，不抛异常', async () => {
   assert.equal(notifications.length, 1)
   assert.match(notifications[0]?.message ?? '', /fetch/u)
 })
+
+/* ───────────────────────── 根目录（多根命名空间） ───────────────────────── */
+
+test('路径预览：带根名时显示 根名/相对路径/项目名', () => {
+  assert.equal(projectPathPreview('', '测试项目', '项目'), '项目/测试项目')
+  assert.equal(projectPathPreview('A组', '测试项目', '第二根'), '第二根/A组/测试项目')
+  assert.equal(projectPathPreview('A组', '', '第二根'), '第二根/A组/…')
+  assert.equal(projectPathPreview('', '测试项目'), '测试项目', '不传根名保持旧行为')
+})
+
+test('目录请求：带 rootId 时 query 里同时给 root 与 path，中文仍编码', async () => {
+  const routed = routedFetch({
+    [NEW_PROJECT_ENDPOINTS.files]: () =>
+      jsonResponse({ ok: true, root: '/tmp/second', path: '测试组', entries: [], truncated: false }),
+  })
+  const result = await fetchProjectDirectories({
+    fetchImpl: routed.fetch,
+    path: '测试组',
+    rootId: 'work-2',
+  })
+  assert.ok(result.ok)
+  const search = routed.calls[0]?.search ?? ''
+  const params = new URLSearchParams(search)
+  assert.equal(params.get('root'), 'work-2')
+  assert.equal(params.get('path'), '测试组')
+})
+
+test('创建请求：带 rootId 时请求体含 root；返回的根前缀 id 原样透出', async () => {
+  const routed = routedFetch({
+    [NEW_PROJECT_ENDPOINTS.create]: () =>
+      jsonResponse({ id: 'work-2:测试项目', name: '测试项目', path: '测试项目', rootId: 'work-2' }),
+  })
+  const result = await createProjectRequest({
+    fetchImpl: routed.fetch,
+    parent: '',
+    name: '测试项目',
+    rootId: 'work-2',
+  })
+  assert.deepEqual(result, {
+    ok: true,
+    id: 'work-2:测试项目',
+    name: '测试项目',
+    path: '测试项目',
+  })
+  assert.deepEqual(JSON.parse(String(routed.calls[0]?.options.body)), {
+    parent: '',
+    name: '测试项目',
+    root: 'work-2',
+  })
+})
+
+test('创建流程：rootId 透传到创建请求；selectWorkspace 用的是带根前缀的 id', async () => {
+  const routed = routedFetch({
+    [NEW_PROJECT_ENDPOINTS.create]: () =>
+      jsonResponse({ id: 'work-2:第二根项目', name: '第二根项目', path: '第二根项目', rootId: 'work-2' }),
+    [NEW_PROJECT_ENDPOINTS.workspaces]: () =>
+      jsonResponse({
+        workspaces: [{ id: 'work-2:第二根项目', name: '第二根项目', description: '第二根项目' }],
+      }),
+  })
+  const shell = fakeShell()
+  const result = await createProjectFlow({
+    fetchImpl: routed.fetch,
+    parent: '',
+    name: '第二根项目',
+    rootId: 'work-2',
+    shell,
+  })
+  assert.ok(result.ok)
+  assert.equal(result.id, 'work-2:第二根项目')
+  assert.deepEqual(shell.calls.selectWorkspace, ['work-2:第二根项目'])
+  assert.deepEqual(JSON.parse(String(routed.calls[0]?.options.body)), {
+    parent: '',
+    name: '第二根项目',
+    root: 'work-2',
+  })
+})

@@ -51,6 +51,7 @@ import type {
 } from './current-document.ts'
 import { resolveCurrentDocument } from './current-document.ts'
 import type { WorkspaceInfo } from './model.ts'
+import type { WorkspaceProjectResolver } from './workspace-roots.ts'
 
 /**
  * 传输层的构件行（与 `AnalysisElement` 的一对一投影）。
@@ -118,8 +119,11 @@ export interface StateResponse {
 export interface StateContext {
   readonly workbench?: WorkbenchDocumentContext
   readonly session?: DocumentSession
-  /** 磁盘工作区根目录（`fs:` id 只能相对它解析）；夹具路径不需要。 */
-  readonly workspaceRoot?: string
+  /**
+   * 磁盘项目访问面：旧调用可以是 default 根路径（只认 `fs:`），服务端传的是
+   * 认识全部根的解析器；夹具路径不需要。
+   */
+  readonly workspaceRoot?: string | WorkspaceProjectResolver
 }
 
 /** `props[key]` 读成有限数字；缺失 / 形状不对时用 `fallback`。 */
