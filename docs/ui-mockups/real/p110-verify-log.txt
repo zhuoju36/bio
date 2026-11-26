@@ -1,11 +1,11 @@
-演示服务 PID=2238736（端口 5179，数据 /tmp/p110-data）
+演示服务 PID=2246295（端口 5179，数据 /tmp/p110-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5179
 演示服务已启动：http://127.0.0.1:5179/
 PASS 夹具：StructModelStore 造出 v5 混合模型（4 构件）：formatVersion=5
 PASS 夹具：混合模型严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[{"code":"member-vertices-ignored","message":"构件 4（frame）带了 vertices（体块顶点），但 vertices 只对 kind=solid 
 PASS 夹具：创建荷载组合 P110 组合（用于验证组合不叠加应力）：{"ok":true,"action":"create","combinationName":"P110 组合"}
 PASS 页面加载：混合模型进入工作台（树 / 画布就绪）
-PASS 夹具：混合模型求解成功（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"15vIBBEEvCxh5Ta8oPCzqH","name":"P110 体块混合模型"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0
+PASS 夹具：混合模型求解成功（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"1DTSpJ0rHAbuEOR6ON6rY$","name":"P110 体块混合模型"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0
 PASS 夹具：恒载结果含 3 个实体单元的 solidStresses：length=3
 PASS 夹具：hex8 ×2 + tet4 ×1：hex8,hex8,tet4
 PASS 夹具：求解结果包含组合工况（组合结果不叠加应力）
@@ -119,7 +119,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "夹具：混合模型求解成功（真 femrs）",
     "pass": true,
-    "detail": "{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"15vIBBEEvCxh5Ta8oPCzqH\",\"name\":\"P110 体块混合模型\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0"
+    "detail": "{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"1DTSpJ0rHAbuEOR6ON6rY$\",\"name\":\"P110 体块混合模型\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0"
   },
   {
     "label": "夹具：恒载结果含 3 个实体单元的 solidStresses",
