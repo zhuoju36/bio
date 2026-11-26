@@ -1,6 +1,6 @@
-演示服务 PID=1741082（端口 5164，数据 /tmp/p81-data，工作区 /tmp/p81-workspace）
-SERVER bio 最小 UI 已启动: http://127.0.0.1:5164
-演示服务已启动：http://127.0.0.1:5164/
+演示服务 PID=1774206（端口 5194，数据 /tmp/p81-data，工作区 /tmp/p81-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5194
+演示服务已启动：http://127.0.0.1:5194/
 PASS 门式刚架打开（4 构件）且画布就绪
 PASS 功能区「建模」页有「编辑」组：编辑
 PASS 基线：撤销按钮禁用（历史为空）：没有可撤销的操作
@@ -13,10 +13,10 @@ PASS Ctrl+Z 发 1 次 /api/struct/undo：× 1
 PASS 撤销后重做可用：canRedo=true
 PASS 撤销提示条为「已撤销：…」：已撤销：新建构件
 PASS 撤销后重做按钮可用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/undo-redo/docs/ui-mockups/real/p81-02-undo-member.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p81-02-undo-member.png
 PASS Ctrl+Y 发 1 次 /api/struct/redo：× 1
 PASS 重做提示条为「已重做：…」：已重做：新建构件
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/undo-redo/docs/ui-mockups/real/p81-03-redo-member.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p81-03-redo-member.png
 PASS Ctrl+Shift+Z 也重做：× 1
 PASS Ctrl+Shift+Z 恢复构件
 PASS 撤销点画构件后回到 4 构件（可求解）
@@ -26,7 +26,7 @@ PASS 撤销后 B1.segments 删除
 PASS 重做后 B1.segments = 4
 PASS 再改一步细分段数（=6）用于两栈截图
 PASS 多步历史撤销后：撤销 / 重做按钮同时可用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/undo-redo/docs/ui-mockups/real/p81-01-undo-redo-buttons.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p81-01-undo-redo-buttons.png
 PASS 材料对话框改 C30 的 E = 3.1e10 Pa（界面 31 GPa）
 PASS 历史标签是材料定义：修改材料 C30（#5）
 PASS 撤销后材料 E 回到 3e10
@@ -52,7 +52,7 @@ PASS 已锁定模型：● 未保存 · 模型已锁定 · 编辑已停用（模
 PASS 锁定态 Ctrl+Z / Ctrl+Y 零撤销请求：undo +0 / redo +0
 PASS 锁定态 Ctrl+Z 给可读提示：模型已锁定 · 编辑已停用（模型页 → 解锁）
 PASS 锁定态 Ctrl+Y 给可读提示：模型已锁定 · 编辑已停用（模型页 → 解锁）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/undo-redo/docs/ui-mockups/real/p81-04-locked-blocked.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p81-04-locked-blocked.png
 PASS 解锁后状态栏恢复
 PASS 求解完成（结果缓存已建立）：● 未保存 · 模型已锁定 · 编辑已停用（模型页 → 解锁）
 求解完成：● 未保存 · 模型已锁定 · 编辑已停用（模型页 → 解锁）
@@ -61,13 +61,13 @@ PASS 编辑后结果已过期（inputHash 生效）
 PASS 撤销到中间态后结果仍过期（不偷偷重算）
 PASS 撤销后快照不返回旧结果（run 为空）
 PASS 结果区显示「结果已过期」：结果已过期
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/undo-redo/docs/ui-mockups/real/p81-06-results-expired.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p81-06-results-expired.png
 PASS 切工作区后撤销栈清空：canUndo=false
 PASS 切工作区后重做栈清空：canRedo=false
 PASS 切工作区后撤销按钮禁用
 PASS 切工作区后重做按钮禁用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/undo-redo/docs/ui-mockups/real/p81-05-history-cleared.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/shots-refresh/docs/ui-mockups/real/p81-05-history-cleared.png
 PASS 全程无控制台错误
 
 RESULT PASS 60/60 checks
-SERVER PID=1741082 已停止（SIGTERM）
+SERVER PID=1774206 已停止（SIGTERM）
