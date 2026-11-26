@@ -168,6 +168,20 @@ TypeError、「轴网生成」对话框打不开（`a9aa5b7` 引入模型锁时�
 guid 不变）；同名项目行内报错。真实写盘 + 回读核对，46 / 46 项 PASS，控制台
 0 错误（同名 400 为脚本预期）。明细见验收文档。
 
+`p81-*.png` + `p81-undo-redo.md` + `p81-acceptance.mjs` + `p81-verify-log.txt`
+—— 结构模型编辑的**完整撤销 / 重做**验收（分支 `feat-undo-redo`，基线 `731d7b8`，
+端口 5164）：服务端会话级快照双栈（每步"操作前文档 + 中文操作名"），路由层统一
+覆盖构件 / 节点 / 支座 / 连接 / 荷载 / 样式 / 工况 / 组合 / 材料 / 截面 / 导入 /
+轴网生成替换；清结果与求解不进历史。一次用户动作 = 一步：多选批量由客户端
+`historyGroup` 合并（视口框选 4 根改释放 = 4 个请求 / 1 步 / 一次 Ctrl+Z 全回退）；
+默认 30 步 + 200 MB，超限淘汰最旧。`/api/struct/state` 新增 `history`
+（canUndo/canRedo/标签/两栈计数），`POST /api/struct/redo` 与 undo 同形；
+锁定态零请求并提示（服务端也接受明示 `locked:true` → 409）；撤销 / 重做恢复用
+`preserveResults` 保留结果缓存、由既有 `inputHash` 判过期，结果区显示「结果已过期」。
+快捷键 Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z（输入框内不抢）+「建模 → 编辑」组大按钮 +
+`已撤销：… / 已重做：…` 提示；打开文档 / 切工作区清空历史。真机 **60 / 60** 通过，
+控制台 0 error。明细（端点清单 / 粒度规则 / API 形状 / 上限策略 / 遗留）见验收文档。
+
 `p80-*.png` + `p80-member-segments.md` + `p80-acceptance.mjs` + `p80-verify-log.txt`
 —— 构件级细分（`DocumentMember.segments`，仅 frame，1–64）验收（分支
 `feat-member-segments`，端口 5165）：属性面板出现「细分段数」输入（1–64、
