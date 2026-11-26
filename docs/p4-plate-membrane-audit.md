@@ -11,6 +11,19 @@
 - **是否改生产代码**：否。bio 主分支行为未变（仍 fail-closed）；femrs 主
   工作副本未改；原型只在独立 worktree/分支。
 
+## 0. 交付物与提交
+
+| 仓/分支 | 提交 | 内容 |
+|---|---|---|
+| bio `feat-p4-audit` | `7905b34` | ADR-0029 + 审计报告初稿 + ADR 索引 |
+| bio `feat-p4-audit` | `b401b83` | 修正：记录原型提交、轴对齐边界、倾斜面反例、自由度语义澄清 |
+| bio `feat-p4-audit` | `2915593` | 轴对齐判据收紧为「法向沿全局轴；面内 e1/e2 任意」 |
+| femrs `feat-p4-plate-membrane` | `66d6db0` | `ShellBehavior` 原型 + 10 条测试（独立 worktree，不合并） |
+
+bio 的 `packages/**` 与 `examples/**` **没有任何改动**；`main` 的 P4
+fail-closed 行为保持不变。femrs 主工作副本（`/home/zhuoju36/software-automation/femrs`）
+未改。
+
 ---
 
 ## 1. 审计范围与方法
