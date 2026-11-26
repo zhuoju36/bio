@@ -121,6 +121,73 @@ export const workbenchMessages = {
     'workbench.lock.results-cleared-unlock-failed':
       '结果已清空，但解锁失败：{message}（服务端仍为锁定，请重试解锁）。',
 
+
+    // ── DXF 导入（P6.1，ADR-0031）─────────────────────────────────────
+    'workbench.file.importDxf': '导入 DXF…',
+    'workbench.file.action.importDxf': '导入 DXF',
+    'workbench.dxf.title': '导入 DXF（线 → 框架 / 连接）',
+    'workbench.dxf.choose': '选择 .dxf 文件…',
+    'workbench.dxf.no-file': '尚未选择文件',
+    'workbench.dxf.file-size': '{name}（{size}）',
+    'workbench.dxf.units': '图纸单位',
+    'workbench.dxf.snap': '吸附容差（mm）',
+    'workbench.dxf.arc-segments': '整圆分段数',
+    'workbench.dxf.hint':
+      '坐标按图纸单位缩放到米；端点按吸附容差合并（默认 {snap}，SAP2000 的 Auto Merge Tolerance），0 = 不吸附。' +
+      'P6.1 只做线 → 框架 / 连接；面、真实 Z、块归 P6.2 / P6.3。',
+    'workbench.dxf.layers-hint':
+      '图层映射：未列出的图层默认忽略；DXF 图层名不区分大小写。先选文件，再点「预览」读取图纸图层。',
+    'workbench.dxf.col.layer': '图层',
+    'workbench.dxf.col.entities': '图元',
+    'workbench.dxf.col.target': '目标类型',
+    'workbench.dxf.col.z': '标高 m',
+    'workbench.dxf.col.section': '截面',
+    'workbench.dxf.col.material': '材料',
+    'workbench.dxf.col.stiffness': '连接刚度 (N/m, N·m/rad)',
+    'workbench.dxf.target.ignore': '忽略',
+    'workbench.dxf.target.frame': '框架',
+    'workbench.dxf.target.link': '连接',
+    'workbench.dxf.none': '（未指定）',
+    'workbench.dxf.preview': '预览',
+    'workbench.dxf.confirm': '确认导入',
+    'workbench.dxf.working': '正在计算…',
+    'workbench.dxf.reading': '正在读取图纸图层…',
+    'workbench.dxf.inventory': '已读取 {layers} 个图层、{entities} 个图元；请设置目标类型后点「预览」。',
+    'workbench.dxf.previewed': '预览完成：确认后会按这个计划写入（一步撤销）。',
+    'workbench.dxf.changed': '参数或映射已修改，请重新「预览」再导入。',
+    'workbench.dxf.preview-first': '请先「预览」确认计划，再确认导入。',
+    'workbench.dxf.need-file': '请先选择 .dxf 文件。',
+    'workbench.dxf.failed-unknown': '导入请求失败，但服务端没有给出原因。',
+    'workbench.dxf.no-dialog': '当前宿主没有对话框能力，无法导入 DXF。',
+    'workbench.dxf.locked': '模型已锁定：导入会改文档，请先解锁（模型 → 编辑 → 解锁模型）。',
+    'workbench.dxf.units-invalid': '图纸单位 {units} 不受支持；可用值：mm / cm / m / in / ft。',
+    'workbench.dxf.snap-invalid': '吸附容差必须是 ≥ 0 的有限数（毫米）；0 = 不吸附。',
+    'workbench.dxf.arc-invalid': '整圆分段数必须是 1…{max} 的整数。',
+    'workbench.dxf.target-invalid': '图层「{layer}」的目标类型不受支持（只能是忽略 / 框架 / 连接）。',
+    'workbench.dxf.z-invalid': '图层「{layer}」的标高必须是有限数（米）。',
+    'workbench.dxf.stiffness-missing': '连接层必须给 6 个刚度分量（N/m / N·m/rad），0 = 该分量不连接。',
+    'workbench.dxf.stiffness-count': '刚度必须恰好 6 个数（逗号分隔）。',
+    'workbench.dxf.stiffness-invalid': '刚度的每个分量都必须是有限非负数。',
+    'workbench.dxf.stiffness-all-zero': '六个刚度全为 0 等于没连接：请至少给一个非零分量。',
+    'workbench.dxf.stiffness-layer': '图层「{layer}」的连接刚度不可用：{reason}',
+    'workbench.dxf.stiffness-title':
+      'k1..k3 平动 N/m、k4..k6 转动 N·m/rad，逗号分隔（例如 0,0,1e6,0,0,0）',
+    'workbench.dxf.report.summary':
+      '框架 {frames} · 连接 {links} · 图元 {entities} · 跳过 {skipped} · 吸附 {snap} 对 · 重复 {duplicates}',
+    'workbench.dxf.report.chord': '圆弧离散最大弦高误差：{value}',
+    'workbench.dxf.report.layers-header': '按层统计',
+    'workbench.dxf.report.skipped-header': '跳过明细',
+    'workbench.dxf.report.notes-header': '说明',
+    'workbench.dxf.report.layer-row':
+      '{name}：框架 {frames} / 连接 {links} / 跳过 {skipped} / 重复 {duplicates}',
+    'workbench.dxf.report.skip-row': '{code}（{count}）：{layers} — {reason}',
+    'workbench.dxf.unreadable': '无法读取所选文件（浏览器没有提供 arrayBuffer）。',
+    'workbench.dxf.not-dxf': '「{name}」不是 .dxf 文件：P6.1 只导入 DXF；DWG 请先在 CAD 里另存为 DXF。',
+    'workbench.dxf.empty-file': '「{name}」是空文件。',
+    'workbench.dxf.no-base64': '当前环境没有 btoa，无法把文件编码成 base64。',
+    'workbench.dxf.import-success': '已导入 DXF：{frames} 根框架 / {links} 条连接（Ctrl+Z 一步撤销）',
+    'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接',
+
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
     'workbench.file.save': '保存',
@@ -1545,6 +1612,73 @@ export const workbenchMessages = {
     'workbench.load.generator-label': "组合生成器",
   },
   'en-US': {
+
+    // ── DXF import (P6.1, ADR-0031) ───────────────────────────────────
+    'workbench.file.importDxf': 'Import DXF…', // needs-review
+    'workbench.file.action.importDxf': 'Import DXF', // needs-review
+    'workbench.dxf.title': 'Import DXF (lines → frames / links)', // needs-review
+    'workbench.dxf.choose': 'Choose a .dxf file…', // needs-review
+    'workbench.dxf.no-file': 'No file selected', // needs-review
+    'workbench.dxf.file-size': '{name} ({size})', // needs-review
+    'workbench.dxf.units': 'Drawing units', // needs-review
+    'workbench.dxf.snap': 'Snap tolerance (mm)', // needs-review
+    'workbench.dxf.arc-segments': 'Circle segments', // needs-review
+    'workbench.dxf.hint':
+      'Coordinates are scaled to metres; endpoints merge within the snap tolerance (default {snap}, SAP2000 Auto Merge Tolerance), 0 = off. ' +
+      'P6.1 imports lines → frames / links only; surfaces, true Z and blocks are P6.2 / P6.3.', // needs-review
+    'workbench.dxf.layers-hint':
+      'Layer mapping: unlisted layers are ignored; DXF layer names are case-insensitive. Pick a file, then click Preview to read the drawing layers.', // needs-review
+    'workbench.dxf.col.layer': 'Layer', // needs-review
+    'workbench.dxf.col.entities': 'Entities', // needs-review
+    'workbench.dxf.col.target': 'Target', // needs-review
+    'workbench.dxf.col.z': 'Elevation m', // needs-review
+    'workbench.dxf.col.section': 'Section', // needs-review
+    'workbench.dxf.col.material': 'Material', // needs-review
+    'workbench.dxf.col.stiffness': 'Link stiffness (N/m, N·m/rad)', // needs-review
+    'workbench.dxf.target.ignore': 'Ignore', // needs-review
+    'workbench.dxf.target.frame': 'Frame', // needs-review
+    'workbench.dxf.target.link': 'Link', // needs-review
+    'workbench.dxf.none': '(unspecified)', // needs-review
+    'workbench.dxf.preview': 'Preview', // needs-review
+    'workbench.dxf.confirm': 'Import', // needs-review
+    'workbench.dxf.working': 'Working…', // needs-review
+    'workbench.dxf.reading': 'Reading drawing layers…', // needs-review
+    'workbench.dxf.inventory': 'Read {layers} layers / {entities} entities; set targets and click Preview.', // needs-review
+    'workbench.dxf.previewed': 'Preview ready: importing writes exactly this plan (one undo step).', // needs-review
+    'workbench.dxf.changed': 'Parameters or mapping changed; preview again before importing.', // needs-review
+    'workbench.dxf.preview-first': 'Preview the plan before importing.', // needs-review
+    'workbench.dxf.need-file': 'Choose a .dxf file first.', // needs-review
+    'workbench.dxf.failed-unknown': 'The import request failed without a server message.', // needs-review
+    'workbench.dxf.no-dialog': 'This host has no dialog support; DXF import is unavailable.', // needs-review
+    'workbench.dxf.locked': 'Model is locked: importing changes the document. Unlock first (Model → Edit → Unlock model).', // needs-review
+    'workbench.dxf.units-invalid': 'Unsupported drawing unit {units}; use mm / cm / m / in / ft.', // needs-review
+    'workbench.dxf.snap-invalid': 'Snap tolerance must be a finite number ≥ 0 (millimetres); 0 = off.', // needs-review
+    'workbench.dxf.arc-invalid': 'Circle segments must be an integer from 1 to {max}.', // needs-review
+    'workbench.dxf.target-invalid': 'Unsupported target for layer "{layer}" (ignore / frame / link).', // needs-review
+    'workbench.dxf.z-invalid': 'Elevation for layer "{layer}" must be a finite number (metres).', // needs-review
+    'workbench.dxf.stiffness-missing': 'A link layer needs 6 stiffness components (N/m / N·m/rad); 0 = that component is unconnected.', // needs-review
+    'workbench.dxf.stiffness-count': 'Stiffness must be exactly 6 numbers (comma separated).', // needs-review
+    'workbench.dxf.stiffness-invalid': 'Every stiffness component must be a finite non-negative number.', // needs-review
+    'workbench.dxf.stiffness-all-zero': 'All six stiffnesses are zero, which means no connection: give at least one non-zero component.', // needs-review
+    'workbench.dxf.stiffness-layer': 'Link stiffness for layer "{layer}" is invalid: {reason}', // needs-review
+    'workbench.dxf.stiffness-title':
+      'k1..k3 translation N/m, k4..k6 rotation N·m/rad, comma separated (e.g. 0,0,1e6,0,0,0)', // needs-review
+    'workbench.dxf.report.summary':
+      'Frames {frames} · Links {links} · Entities {entities} · Skipped {skipped} · Snapped {snap} · Duplicates {duplicates}', // needs-review
+    'workbench.dxf.report.chord': 'Max chord error of arc discretisation: {value}', // needs-review
+    'workbench.dxf.report.layers-header': 'Per layer', // needs-review
+    'workbench.dxf.report.skipped-header': 'Skipped', // needs-review
+    'workbench.dxf.report.notes-header': 'Notes', // needs-review
+    'workbench.dxf.report.layer-row':
+      '{name}: frames {frames} / links {links} / skipped {skipped} / duplicates {duplicates}', // needs-review
+    'workbench.dxf.report.skip-row': '{code} ({count}): {layers} — {reason}', // needs-review
+    'workbench.dxf.unreadable': 'Cannot read the selected file (no arrayBuffer available).', // needs-review
+    'workbench.dxf.not-dxf': '"{name}" is not a .dxf file: P6.1 imports DXF only; save DWG as DXF first.', // needs-review
+    'workbench.dxf.empty-file': '"{name}" is empty.', // needs-review
+    'workbench.dxf.no-base64': 'No btoa in this environment; cannot encode the file as base64.', // needs-review
+    'workbench.dxf.import-success': 'DXF imported: {frames} frames / {links} links (Ctrl+Z undoes it in one step)', // needs-review
+    'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links', // needs-review
+
     'workbench.define.material': 'Materials…', // needs-review
     'workbench.define.section': 'Sections…', // needs-review
     'workbench.define.case': 'Load cases…', // needs-review
