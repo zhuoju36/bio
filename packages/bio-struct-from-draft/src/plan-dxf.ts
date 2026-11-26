@@ -817,7 +817,8 @@ export function planDxfImport(drawing: DraftDocument, rules: DxfImportRules): Dx
     return created
   }
   // 图纸声明的图层即使没有图元也出现在报告里：用户要能选"这个空图层"。
-  for (const name of drawing.layers) ensureLayer(name)
+  // `layers` 来自运行时数据：不是数组时按"没有图层表"处理（图元仍会建层）。
+  for (const name of Array.isArray(drawing.layers) ? drawing.layers : []) ensureLayer(name)
 
   const points: PlanPoint[] = []
   const rawSegments: RawSegment[] = []

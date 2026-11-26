@@ -169,7 +169,7 @@ export interface DxfImportFailureBody {
   readonly issues?: readonly DxfImportIssue[]
 }
 
-export type DxfImportStatus = 200 | 400 | 413 | 422 | 500 | 503
+export type DxfImportStatus = 200 | 400 | 409 | 413 | 422 | 500 | 503
 
 export interface DxfImportResponse {
   readonly status: DxfImportStatus
@@ -606,9 +606,9 @@ export async function dxfImportRequest(
     return failureResponse(503, options.opener.code, options.opener.message, 'file')
   }
 
-  let document: ProjectDocument
+  // 先确认"文档已打开"（快速失败）；真正写入前会用**重新读到的**文档拼候选。
   try {
-    document = service.document()
+    service.document()
   } catch (error) {
     return failureResponse(
       400,
@@ -678,7 +678,22 @@ export async function dxfImportRequest(
     )
   }
 
-  const candidate = candidateDocument(document, plan)
+  // 上面的 `await opener.open()` 期间别的请求可能改了文档：候选文档与写入都
+  // 必须基于**最新**快照。这里重新读一次，之后到 `edit()` 之间没有 await，
+  // 候选校验的结论与真正写入的是同一份文档。
+  let fresh: ProjectDocument
+  try {
+    fresh = service.document()
+  } catch (error) {
+    return failureResponse(
+      409,
+      'document-changed',
+      `读取当前文档失败（可能刚被替换 / 关闭）：${messageOf(error)}。请重试导入。`,
+      'document',
+    )
+  }
+
+  const candidate = candidateDocument(fresh, plan)
   if (!candidate.ok) {
     return failureResponse(422, 'dxf-id-allocation-failed', candidate.message, 'document')
   }
@@ -711,8 +726,8 @@ export async function dxfImportRequest(
 
   const memberDefinitions = memberDefinitionsOf(plan)
   const linkDefinitions = linkDefinitionsOf(plan)
-  const membersBefore = document.members.length
-  const linksBefore = document.links?.length ?? 0
+  const membersBefore = fresh.members.length
+  const linksBefore = fresh.links?.length ?? 0
   try {
     service.edit((store) => {
       // 一步撤销：N 根构件 + M 条连接落在同一条命令里（transaction 的语义）。
