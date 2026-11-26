@@ -225,4 +225,7 @@ preflight: (target) => {
    `entry.update → refresh`，失败仍是既有的"插件重建失败"呈现。若要同样前置，
    可在设置桥接层复用 `resolveDraftModule`；
 4. `cad-only` 下 AI 面板回退 `/api/struct/state` 的 503 是既有行为（本次只在
-   验收里标为预期），不在本任务范围。
+   验收里标为预期），不在本任务范围；
+5. 预检只看环境变量：若将来某个 profile 把 `draftModule` 写进 manifest `config`
+   （而不是环境变量），预检需要同时读取组合后的 manifest config，否则会误报。
+   当前 `profiles.ts` 的 CAD 清单没有写死路径，因此不受影响。
