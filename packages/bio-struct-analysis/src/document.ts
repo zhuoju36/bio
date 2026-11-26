@@ -1147,7 +1147,14 @@ export type SupportTarget = {
 }
 
 /** 支座预设。 */
-export const SUPPORT_PRESETS = ['fixed', 'pinned', 'roller', 'spring', 'one-way'] as const
+export const SUPPORT_PRESETS = [
+  'fixed',
+  'pinned',
+  'roller',
+  'spring',
+  'one-way',
+  'custom',
+] as const
 
 export type SupportPreset = (typeof SUPPORT_PRESETS)[number]
 
@@ -1162,19 +1169,36 @@ export type SupportPreset = (typeof SUPPORT_PRESETS)[number]
  *  - `pinned` 只固定三个平动（转动自由，故掩码是 `0b111` 而非 `0b111111`）；
  *  - `roller` / `one-way` 只约束**第 3 个平动分量**（全局轴下是全局 Z；局部轴下
  *    是局部 z，即"沿斜面的法向"——45° 滚动支座的表达方式，ADR-0027）；
- *  - `spring` 不固定任何自由度，刚度由 `springs` 表达。
+ *  - `spring` 不固定任何自由度，刚度由 `springs` 表达；
+ *  - `custom` **没有默认掩码**：六个自由度由 `fixed` 显式给出（位序同上），
+ *    因此本映射的类型是 `Exclude<SupportPreset, 'custom'>`，不是全量 Record。
+ *    这是"两套真相"规则的唯一例外——自定义预设的掩码本身就是意图，
+ *    没有可对照的唯一映射；校验器改为要求 `fixed` 必须给出且非空。
  *
  * TODO(方向性支座): **方向表示已由 ADR-0027 定案**（局部轴挂在支座上，
  * 见 {@link Support.axes}）；此处仍保留 TODO 只为记录未完成部分——单向受压
  * （`one-way` 的符号 / 受压判定）的数据字段尚未定义，v1 的 `one-way` 仍按
  * 双向约束解释，解除条件是对应字段进入本文档契约。
  */
-export const SUPPORT_PRESET_FIXED: Readonly<Record<SupportPreset, number>> = {
+export const SUPPORT_PRESET_FIXED: Readonly<
+  Record<Exclude<SupportPreset, 'custom'>, number>
+> = {
   fixed: 0b111111,
   pinned: 0b111,
   roller: 0b100,
   'one-way': 0b100,
   spring: 0,
+}
+
+/**
+ * 预设的默认固定掩码；`custom` 返回 `undefined`（必须由文档显式给 `fixed`）。
+ *
+ * 供校验器 / store / 派生共用：三处都靠它区分"预设唯一映射"与"自定义掩码"，
+ * 不再各写一份 `SUPPORT_PRESET_FIXED[preset]` 的类型收窄。
+ */
+export function supportPresetFixed(preset: SupportPreset): number | undefined {
+  if (preset === 'custom') return undefined
+  return SUPPORT_PRESET_FIXED[preset]
 }
 
 /**
@@ -1290,7 +1314,8 @@ export function supportAxesResiduals(axes: SupportAxes): SupportAxesResiduals {
  * 两者都存是因为：预设让用户改得动，掩码让派生无歧义。
  * 掩码缺省时按 `SUPPORT_PRESET_FIXED` 由 `preset` 解析；**给了就必须与它一致**，
  * 否则校验器报 `support-mask-preset-mismatch`——两套真相会让派生结果
- * 取决于实现读了哪一边。
+ * 取决于实现读了哪一边。`preset: 'custom'` 是唯一例外：它没有默认映射，
+ * `fixed` 必填；校验器只要求掩码非空（`support-custom-empty`）。
  */
 export interface Support {
   /** 支座编号，同一类实体中唯一，删除不复用。 */
@@ -1300,7 +1325,9 @@ export interface Support {
   /**
    * 固定自由度掩码（6 位，`0b111111` = 固接）。
    *
-   * 缺省时由 `preset` 决定；给出时必须是 0–63 的整数。
+   * 缺省时由 `preset` 决定（`custom` **必须**给出）；给出时必须是 0–63 的整数。
+   * `custom` 下可任意组合：仅转动、仅单个平动、混合都可以，只要非空
+   * （至少一位被固定、或至少一个正弹簧、或非零沉降）。
    */
   readonly fixed?: number
   /** 弹簧刚度，6 个分量；`preset: 'spring'` 时必须给出。 */

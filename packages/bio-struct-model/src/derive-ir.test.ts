@@ -237,6 +237,48 @@ test('支座：给了 fixed 时以 fixed 为准，不被 preset 覆盖', () => {
   assert.equal(restraint.fixed, 0b111111, 'fixed 是 IR 的机械量，给出了就用它')
 })
 
+test('支座：custom 的 fixed 掩码原样转进 restraints（不依赖预设映射）', () => {
+  const result = deriveAnalysisModel(
+    frame({
+      supports: [
+        support(8, 1, 'i', 'custom', { fixed: 0b100001 }),
+        support(9, 2, 'i', 'custom', { fixed: 0b111000 }),
+      ],
+    }),
+  )
+  const byNode = new Map(restraintsOf(result).map((restraint) => [restraint.node, restraint.fixed]))
+  assert.equal(byNode.get(nodeAt(result, 1, 'i')), 0b100001, '仅 uX + rZ')
+  assert.equal(byNode.get(nodeAt(result, 2, 'i')), 0b111000, '仅三个转动')
+})
+
+test('支座：custom 缺 fixed 显式失败（没有默认映射，不静默按 0 处理）', () => {
+  assert.throws(
+    () => deriveAnalysisModel(frame({ supports: [support(8, 1, 'i', 'custom')] })),
+    /自定义（custom），但没有给出 fixed/,
+  )
+})
+
+test('支座：custom 固定位 + 同自由度弹簧显式失败；不同自由度允许', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        frame({
+          supports: [support(8, 1, 'i', 'custom', { fixed: 0b000100, springs: [0, 0, 1e6, 0, 0, 0] })],
+        }),
+      ),
+    /自由度 2[\s\S]*既固定又加弹簧/,
+  )
+  const result = deriveAnalysisModel(
+    frame({
+      supports: [support(8, 1, 'i', 'custom', { fixed: 0b000001, springs: [0, 0, 1e6, 0, 0, 0] })],
+    }),
+  )
+  const restraint = restraintsOf(result)[0]
+  assert.ok(restraint)
+  assert.equal(restraint.fixed, 0b000001)
+  assert.deepEqual(restraint.springs, [0, 0, 1e6, 0, 0, 0])
+})
+
 test('支座：springs 转到 Restraint.springs，fixed 为 0', () => {
   const springs = [1e6, 0, 2e6, 0, 0, 3e5] as const
   const result = deriveAnalysisModel(
@@ -320,7 +362,7 @@ test('支座：未注册的 preset 显式失败并列出可用值', () => {
   const malformed = { ...support(8, 1, 'i', 'fixed'), preset: 'hinged' } as unknown as Support
   assert.throws(
     () => deriveAnalysisModel(frame({ supports: [malformed] })),
-    /不被派生识别[\s\S]*fixed \/ pinned \/ roller \/ one-way \/ spring/,
+    /不被派生识别[\s\S]*fixed \/ pinned \/ roller \/ spring \/ one-way \/ custom/,
   )
 })
 

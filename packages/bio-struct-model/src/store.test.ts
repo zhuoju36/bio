@@ -1557,6 +1557,55 @@ test('支座：fixed 与 preset 一致时接受，派生 restraints 用该掩码
   assert.equal(restraints[0]?.fixed, 0b111)
 })
 
+test('支座：custom 接受任意掩码，缺 fixed / 空组合拒绝', () => {
+  const store = createStore()
+  const arbitrary = store.addSupport(
+    newSupport({ preset: 'custom', fixed: 0b100001 }),
+  )
+  assert.equal(store.getSupport(arbitrary)?.fixed, 0b100001)
+  assert.equal(restraintsOf(store.derive())[0]?.fixed, 0b100001)
+
+  const missing = errorMessage(() => store.addSupport(newSupport({ preset: 'custom' })))
+  assert.match(missing, /没有给出 fixed 掩码/)
+  assert.match(missing, /没有预设默认映射/)
+
+  const empty = errorMessage(() =>
+    store.addSupport(newSupport({ preset: 'custom', fixed: 0 })),
+  )
+  assert.match(empty, /fixed=0/)
+  assert.match(empty, /空支座/)
+
+  // 自定义弹簧组合（fixed=0 + 正弹簧）合法；同一自由度固定 + 弹簧拒绝。
+  const springStore = createStore()
+  springStore.addSupport(
+    newSupport({ preset: 'custom', fixed: 0, springs: [0, 0, 1e6, 0, 0, 0] }),
+  )
+  const conflict = errorMessage(() =>
+    createStore().addSupport(
+      newSupport({ preset: 'custom', fixed: 0b000001, springs: [1e6, 0, 0, 0, 0, 0] }),
+    ),
+  )
+  assert.match(conflict, /自由度 0/)
+  assert.match(conflict, /既约束又加弹簧/)
+})
+
+test('支座：updateSupport 可把旧预设改成 custom 并保留另一条', () => {
+  const store = createStore()
+  const firstId = store.addSupport(newSupport({ preset: 'pinned' }))
+  const secondId = store.addSupport(
+    newSupport({ target: { kind: 'member-end', member: 3, end: 'j' }, preset: 'custom', fixed: 0b101 }),
+  )
+  store.updateSupport(secondId, {
+    target: { kind: 'member-end', member: 3, end: 'j' },
+    preset: 'custom',
+    fixed: 0b010010,
+  })
+  assert.equal(store.getSupport(secondId)?.fixed, 0b010010)
+  assert.equal(store.getSupport(firstId)?.preset, 'pinned')
+  assert.equal(store.undo(), true)
+  assert.equal(store.getSupport(secondId)?.fixed, 0b101)
+})
+
 test('支座：target 只接受存在的构件端点，非法 kind / end / member 都拒绝', () => {
   const store = createStore()
 

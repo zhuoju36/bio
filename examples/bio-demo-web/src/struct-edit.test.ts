@@ -920,7 +920,7 @@ test('支座 update：只改 axes 不丢 preset / springs / settlement', () => {
       end: 'j',
       preset: 'spring',
       springs: [1e7, 2e7, 3e7, 0, 0, 0],
-      settlement: [0.001, 0, 0, 0, 0, 0],
+      settlement: [0, 0, 0, 0.001, 0, 0],
     },
   })
   assert.equal(created.ok, true, created.ok ? '' : JSON.stringify(created.issues))
@@ -936,7 +936,7 @@ test('支座 update：只改 axes 不丢 preset / springs / settlement', () => {
   assert.deepEqual(support?.axes, AXES_45)
   assert.equal(support?.preset, 'spring', 'patch 不得把预设改掉')
   assert.deepEqual(support?.springs, [1e7, 2e7, 3e7, 0, 0, 0], 'patch 不得丢弹簧刚度')
-  assert.deepEqual(support?.settlement, [0.001, 0, 0, 0, 0, 0], 'patch 不得丢沉降')
+  assert.deepEqual(support?.settlement, [0, 0, 0, 0.001, 0, 0], 'patch 不得丢沉降')
 
   // 一次 update = 一个撤销步：撤销回到"无轴"，再撤销回到"没有支座"。
   assert.equal(store.undo(), true)

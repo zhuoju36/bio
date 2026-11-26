@@ -24,7 +24,9 @@ import {
   SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
   SHELL_THICKNESS_PARAM,
+  SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
+  supportPresetFixed,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
   TAPER_MIN_SEGMENTS,
@@ -2844,9 +2846,9 @@ function formatTriple(x: number, y: number, z: number): string {
   return `(${formatNumber(x)}, ${formatNumber(y)}, ${formatNumber(z)})`
 }
 
-/** 预设名是否是 `SUPPORT_PRESET_FIXED` 里已登记的键（运行时可能是任意字符串）。 */
+/** 预设名是否是 `SUPPORT_PRESETS` 里已登记的值（运行时可能是任意字符串）。 */
 function isSupportPreset(value: unknown): value is SupportPreset {
-  return typeof value === 'string' && Object.hasOwn(SUPPORT_PRESET_FIXED, value)
+  return typeof value === 'string' && (SUPPORT_PRESETS as readonly string[]).includes(value)
 }
 
 /* ───────────────────────── 支座 → restraints ───────────────────────── */
@@ -2924,13 +2926,24 @@ function deriveRestraints(
     if (!isSupportPreset(rawPreset)) {
       throw new Error(
         `${label} 的预设 ${describeValue(rawPreset)} 不被派生识别；` +
-          `可用值：${Object.keys(SUPPORT_PRESET_FIXED).join(' / ')}。请改正该值或升级程序。`,
+          `可用值：${SUPPORT_PRESETS.join(' / ')}。请改正该值或升级程序。`,
       )
     }
 
     // 给了 fixed 就以 fixed 为准：它是 IR 层面的机械量。
     // 与 preset 是否一致属于文档校验（support-mask-preset-mismatch），这里不重复裁决。
-    const fixed = support.fixed ?? SUPPORT_PRESET_FIXED[rawPreset]
+    // `custom` 是唯一没有默认掩码的预设：缺 fixed 时派生无法猜用户要约束什么，
+    // 必须报错而不是静默按 0 处理（0 会被当成"空支座"）。
+    const defaultFixed = supportPresetFixed(rawPreset)
+    if (support.fixed === undefined && defaultFixed === undefined) {
+      throw new Error(
+        `${label} 的预设是自定义（custom），但没有给出 fixed 掩码：` +
+          '自定义预设没有默认映射，必须显式给出 6 个自由度里哪些被固定（0–63 整数）。' +
+          '只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 ' +
+          '[uX,uY,uZ,rX,rY,rZ] 位序给掩码。',
+      )
+    }
+    const fixed = support.fixed ?? defaultFixed ?? 0
     if (!Number.isInteger(fixed) || fixed < 0 || fixed > 0b111111) {
       throw new Error(
         `${label} 的固定掩码 fixed=${describeValue(fixed)} 非法：必须是 0–63 的整数` +
@@ -2961,6 +2974,26 @@ function deriveRestraints(
         `${label} 的预设是 spring，但没有给出 springs：弹性支座不固定任何自由度，` +
           '缺刚度等于一个什么都不约束的空支座。请补 6 个分量，或把预设改为不带刚度的形式。',
       )
+    }
+
+    // 同一自由度既被固定掩码约束、又挂了非零弹簧 → 物理矛盾（内核 INVALID_MODEL）。
+    // 与文档校验器 `support-springs-conflict`、store 入口守卫同一口径；派生
+    // 不重新裁决预设/掩码一致性，但**表达不了**的组合必须在这里抛出可读错误。
+    if (springs !== undefined) {
+      const conflicts: string[] = []
+      for (let dof = 0; dof < 6 && dof < springs.length; dof++) {
+        const stiffness = springs[dof] ?? 0
+        if (stiffness === 0) continue
+        if (((fixed >> dof) & 1) !== 1) continue
+        conflicts.push(`自由度 ${dof}（固定掩码位=1，弹簧 k=${formatNumber(stiffness)}）`)
+      }
+      if (conflicts.length > 0) {
+        throw new Error(
+          `${label} 在${conflicts.join('、')}上既固定又加弹簧：` +
+            '被强制的自由度再挂弹簧在物理上矛盾，内核会报 INVALID_MODEL。' +
+            '请二选一；同一结点的不同自由度可以分别固定 / 加弹簧。',
+        )
+      }
     }
 
     const settlement = support.settlement
@@ -3014,7 +3047,8 @@ function deriveRestraints(
       throw new Error(
         `support-empty: ${label} 的固定掩码 fixed=0 且没有有效的 springs（缺省或全为 0）或 settlement，` +
           '不约束任何自由度；派生后它是一个"空支座"，求解时会被当成没有约束（模型可能奇异）。' +
-          '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度 / 沉降。',
+          '请给出 fixed > 0 的预设（fixed/pinned/roller），或补上非零弹簧刚度 / 沉降；' +
+          '自定义（custom）预设请显式勾选至少一个自由度。',
       )
     }
 
