@@ -242,6 +242,41 @@ function linksLabel(action: string | undefined, payload: Record<string, unknown>
   return '修改连接'
 }
 
+/**
+ * 通用编组端点（groups）的一步标签。
+ *
+ * 组名优先从请求体读（改名时新名字才是用户刚做的事），改 / 删再退回操作前文档
+ * 里的旧名字——只给 `#id` 的话，撤销栈里会出现"修改编组 #6"，用户对不上号。
+ */
+function groupsLabel(
+  action: string | undefined,
+  payload: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  const body = asRecord(payload?.['group'])
+  const id = idOf(payload?.['id'])
+  const name = textOf(body?.['name']) ?? groupNameIn(previous, id)
+  const ref =
+    name === undefined ? (id === undefined ? '编组' : `编组 #${id}`) : `编组「${name}」`
+  if (action === 'create') return `新建编组${name === undefined ? '' : `「${name}」`}`
+  if (action === 'remove') return `删除${entityRef('编组', id, name)}`
+  if (action === 'assign') return `加入${ref}`
+  if (action === 'unassign') return `从${ref}移除构件`
+  return `修改${entityRef('编组', id, name)}`
+}
+
+/** 从**操作前**文档里找编组名。 */
+function groupNameIn(previous: ProjectDocument | undefined, id: number | undefined): string | undefined {
+  if (previous === undefined || id === undefined) return undefined
+  try {
+    const groups = previous.groups
+    const found = Array.isArray(groups) ? groups.find((candidate) => candidate.id === id) : undefined
+    return textOf(found?.name)
+  } catch {
+    return undefined
+  }
+}
+
 /** 荷载端点（loads）的一步标签。 */
 function loadsLabel(action: string | undefined, payload: Record<string, unknown> | undefined): string {
   const load = asRecord(payload?.['load'])
@@ -328,6 +363,8 @@ export function describeOperation(
       return restraintsLabel(action, record)
     case '/api/struct/links':
       return linksLabel(action, record)
+    case '/api/struct/groups':
+      return groupsLabel(action, record, previous)
     case '/api/struct/loads':
       return loadsLabel(action, record)
     case '/api/struct/patterns':
