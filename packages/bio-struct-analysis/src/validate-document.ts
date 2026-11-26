@@ -4935,8 +4935,21 @@ export function validateProjectDocument(
     if (membership === 'explicit') {
       // 显式编组是**用户定义的构件集合**：`kind` 只是自由标签，不要求任何特化
       // 注册，也没有 attributes 的字段语义可校验（ADR-0035 D1/D3）。若在这里
-      // 继续要求 group-kind-unknown / attributes，通用编组就必须先装一个只有
-      // 标签意义的特化，等于把通用层重新绑回特化轴。
+      // 继续要求 group-kind-unknown / attributes schema，通用编组就必须先装一个
+      // 只有标签意义的特化，等于把通用层重新绑回特化轴。
+      //
+      // 但 `attributes` 的**形状**仍必须在文档契约内（对象）：它是必填字段，
+      // null / 数组 / 标量会让客户端"原样显示 attributes"时读到不是键值对的东西。
+      if (!isRecord(group.attributes)) {
+        add(
+          'group-attributes-invalid',
+          `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes ` +
+            `必须是对象（可空），实际 ${describeValue(group.attributes)}；` +
+            '通用层不解释它的字段，但必须能原样存取。',
+          'error',
+          group.id,
+        )
+      }
     } else if (!spec) {
       const known = registries.specializations.groupKinds().map((kind) => kind.kind)
       add(
