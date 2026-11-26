@@ -340,6 +340,12 @@ export function describeOperation(
       return definitionLabel('材料', action, record, previous)
     case '/api/struct/definitions/section':
       return definitionLabel('截面', action, record, previous)
+    case '/api/struct/definitions/time-function':
+      return namedDefinitionLabel(
+        action,
+        '时程函数',
+        textOf(asRecord(record?.['timeFunction'])?.['name']),
+      )
     case '/api/struct/definitions/import': {
       const kind = textOf(record?.['kind'])
       return `导入${kind === 'section' ? '截面' : '材料'}定义`

@@ -2023,6 +2023,83 @@ export interface DocumentGroundMotion {
 }
 
 /**
+ * 文档层的**时程函数**（SAP2000 风格的 "time history function"）。
+ *
+ * ## 为什么把波形从工况里拆出来
+ *
+ * 此前波形内联在每条时程荷载 / 地面运动里：同一段 El Centro 记录要在五条工况里
+ * 各贴一遍，改一处漏四处。时程函数是**可复用的波形定义**，工况只按名字引用；
+ * 改函数即改所有引用它的工况，与"荷载样式"是同一个设计取舍（ADR-0024 §1）。
+ *
+ * ## 与内核 `TimeSeries` 对齐
+ *
+ * `kind` / `a` / `b` / `c` / `points` 的语义与 {@link DocumentTimeSeriesLoad}
+ * **逐字段相同**（`const` / `linear` / `trig` / `table`），直接由内核
+ * `TimeSeries` 求值；这里不引入新的波形类型。差别只在**幅值含义由引用处决定**：
+ *  - 被 `timeHistoryLoads` 引用时，函数是无量纲波形，乘荷载分量（N / N·m）；
+ *  - 被 `groundMotionFunction` 引用时，函数幅值是**基底加速度（m/s²）**。
+ * 因此函数本身不写单位，单位写在引用处——这正是 SAP2000 的做法。
+ *
+ * ## 身份
+ *
+ * `id` 全局唯一、删除不复用（与其它实体共用 `nextId`）；`name` 是工况引用的
+ * **身份键**（与荷载样式同一约定），必须唯一。
+ */
+export interface TimeFunction {
+  /** 实体 id，文档内唯一；删除不复用。 */
+  readonly id: number
+  /** 函数名，文档内唯一；工况按名字引用。 */
+  readonly name: string
+  /** 时程类型；语义见 {@link TIME_SERIES_KINDS}。 */
+  readonly kind: TimeSeriesKind
+  /** `const` 的值 / `linear` 的初值 / `trig` 的幅值。闭式波形必填。 */
+  readonly a?: number
+  /** `linear` 的斜率（1/s）或 `trig` 的周期（s）。`trig` 时必须 > 0。 */
+  readonly b?: number
+  /** `trig` 的相位（rad）；缺省 0。 */
+  readonly c?: number
+  /** 表格波形的采样点（**仅 `kind: 'table'`**）。 */
+  readonly points?: readonly TimeSeriesPoint[]
+  /** 备注（不影响计算，不参与输入哈希以外的任何语义）。 */
+  readonly note?: string
+}
+
+/**
+ * 时程工况里的一条「荷载样式 + 时程函数」绑定（SAP2000 风格）。
+ *
+ * 语义：对 `pattern` 里的**每一条节点荷载**（`NodalLoad`），按它的自由度把
+ * `函数波形 × 荷载分量 × scale` 作为该结点的时程外力；同一结点 / 自由度被多条
+ * 绑定命中时**叠加**（内核 `addPattern` 是模型级叠加语义）。
+ *
+ * 只支持节点荷载样式：线 / 面 / 温度 / 应变 / 强制位移一旦出现就**显式失败**
+ * （校验与派生各报一次），绝不静默忽略——漏施加一类荷载会得到"看起来算完、
+ * 实际偏小"的结果，正是时程分析最危险的错误。
+ */
+export interface TimeHistoryPatternLoad {
+  /** 引用的荷载样式名（必须存在于 `document.patterns`）。 */
+  readonly pattern: string
+  /** 引用的时程函数名（必须存在于 `document.timeFunctions`）。 */
+  readonly function: string
+  /** 幅值系数，缺省 `1`；乘到函数幅值 / 表格点上。 */
+  readonly scale?: number
+}
+
+/**
+ * 时程工况的**地面加速度函数**绑定（一致激励；ADR-0026 §②）。
+ *
+ * `dof` 是激励方向（UX/UY/UZ），`function` 是波形，`scale` 乘到函数幅值上。
+ * 与 `timeHistoryLoads` **可以同时存在**（荷载是外力、地面运动是惯性效应）。
+ */
+export interface GroundMotionFunctionRef {
+  /** 激励方向：只允许平动。 */
+  readonly dof: GroundMotionDof
+  /** 引用的时程函数名（必须存在于 `document.timeFunctions`）。 */
+  readonly function: string
+  /** 基底加速度幅值系数，缺省 `1`。 */
+  readonly scale?: number
+}
+
+/**
  * 工况对**荷载样式**的引用。
  *
  * 按**名字**引用（ADR-0024 §1）：工况与组合在 v4 里不再有实体 id，名字就是身份键。
@@ -2365,8 +2442,27 @@ export interface TimeHistoryCaseSpec {
    * 也仍是既有的时程行为。缺省 = 没有地面运动，求解结果与引入该字段前**逐位一致**。
    *
    * ⚠️ `a` / `points[].a` 的单位是 **m/s²**（基底加速度），不是 N / N·m。
+   *
+   * **legacy**：这是逐点内联输入，保留读取与求解能力（旧文档仍能算），
+   * 但新界面不再暴露逐点编辑；新文档请用 {@link timeHistoryLoads} +
+   * {@link groundMotionFunction}。两者**互斥**：同一工况同时给新旧字段会
+   * 被文档校验与派生双重拒绝（否则荷载被双倍施加，结果直接错）。
    */
   readonly groundMotion?: DocumentGroundMotion
+  /**
+   * 「荷载样式 + 时程函数」的时程荷载绑定（SAP2000 风格，替代逐点输入）。
+   *
+   * 与 legacy {@link loads} 互斥。至少一条绑定（或 {@link groundMotionFunction}），
+   * 否则工况没有任何激励；具体的样式 / 函数解析与错误码见
+   * {@link TimeHistoryPatternLoad}。
+   */
+  readonly timeHistoryLoads?: readonly TimeHistoryPatternLoad[]
+  /**
+   * 地面加速度的函数绑定（替代内联 {@link groundMotion}）。
+   *
+   * 与 legacy {@link groundMotion} 互斥；可与 {@link timeHistoryLoads} 同时存在。
+   */
+  readonly groundMotionFunction?: GroundMotionFunctionRef
 }
 
 /**
@@ -3067,6 +3163,14 @@ export interface ProjectDocument {
    * 这正是把它从工况里拆出来的目的。
    */
   readonly patterns: readonly LoadPattern[]
+  /**
+   * 时程函数（可复用的波形定义；SAP2000 风格）。
+   *
+   * **可选**：本字段引入之前的文档没有它，缺省等价于"没有时程函数"，不改变
+   * 已有模型的派生结果与输入哈希（时程工况的 legacy 内联波形仍然可算）。
+   * 只有新式 `spec.timeHistoryLoads` / `spec.groundMotionFunction` 按名字引用它。
+   */
+  readonly timeFunctions?: readonly TimeFunction[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
   // v3 的 `documentStages` 已删除：施工阶段是 `staged-construction` 工况的

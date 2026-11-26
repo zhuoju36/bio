@@ -35,6 +35,7 @@ import type {
   ProjectDocument,
   SectionDef,
   Support,
+  TimeFunction,
 } from '@zhuoju36/bio-struct-analysis'
 
 export type { MemberKind } from '@zhuoju36/bio-struct-analysis'
@@ -88,6 +89,14 @@ export interface StructModel {
    * `case-pattern-missing` / `case-patterns-empty`，而不是猜"工况里的引用大概指什么"。
    */
   readonly patterns?: readonly LoadPattern[]
+  /**
+   * 时程函数（可复用的波形定义；SAP2000 风格）。
+   *
+   * 可选：缺省 = 没有时程函数。只有时程工况的新式输入
+   * （`spec.timeHistoryLoads` / `spec.groundMotionFunction`）按名字引用它；
+   * legacy 内联波形不依赖本字段，旧文档照常派生 / 求解。
+   */
+  readonly timeFunctions?: readonly TimeFunction[]
   readonly loadCases?: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
   readonly analysisConfig?: AnalysisConfig

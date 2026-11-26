@@ -42,6 +42,7 @@ import {
   MATERIAL_KINDS,
   SECTION_SHAPE_KINDS,
   createBuiltinSectionShapeRegistry,
+  inspectTimeFunctionWaveform,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   LibraryRegistry,
@@ -51,6 +52,8 @@ import type {
   SectionDef,
   SectionParamSpec,
   SectionShape,
+  TimeFunction,
+  TimeFunctionWaveform,
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -104,12 +107,21 @@ export type DefinitionMutation =
 export interface DefinitionUsage {
   readonly materials: Readonly<Record<string, number>>
   readonly sections: Readonly<Record<string, number>>
+  /**
+   * 时程函数被时程工况引用的次数（键是函数 id 的字符串形式）。
+   *
+   * 与材料 / 截面的引用计数同一形状：列表里回答"这个函数被哪些工况用"，
+   * 删除保护也按它判断。legacy 内联波形没有函数引用，不计入。
+   */
+  readonly functions: Readonly<Record<string, number>>
 }
 
 /** `GET /api/struct/definitions` 的载荷。 */
 export interface DefinitionsSnapshot {
   readonly materials: readonly MaterialDef[]
   readonly sections: readonly SectionDef[]
+  /** 时程函数（SAP2000 风格的波形定义）；旧文档没有它 → 空数组。 */
+  readonly timeFunctions: readonly TimeFunction[]
   readonly usage: DefinitionUsage
 }
 
@@ -223,7 +235,38 @@ export function definitionUsage(document: ProjectDocument): DefinitionUsage {
       sections[key] = (sections[key] ?? 0) + 1
     }
   }
-  return { materials, sections }
+  // 时程函数按**工况引用**计数：新式输入只有两个引用点（时程荷载行 / 地面加速度）。
+  // 函数名 → id 由文档当前快照决定；悬空名字没有对应 id，自然不计入。
+  const functionIdByName = new Map<string, number>()
+  for (const timeFunction of Array.isArray(document.timeFunctions) ? document.timeFunctions : []) {
+    if (isEntityId(timeFunction.id) && isNonEmptyString(timeFunction.name)) {
+      if (!functionIdByName.has(timeFunction.name)) {
+        functionIdByName.set(timeFunction.name, timeFunction.id)
+      }
+    }
+  }
+  const functions: Record<string, number> = {}
+  const noteFunction = (name: unknown): void => {
+    if (typeof name !== 'string') return
+    const id = functionIdByName.get(name)
+    if (id === undefined) return
+    const key = String(id)
+    functions[key] = (functions[key] ?? 0) + 1
+  }
+  for (const loadCase of Array.isArray(document.loadCases) ? document.loadCases : []) {
+    if (!isRecord(loadCase) || loadCase.type !== 'time-history') continue
+    const spec = isRecord(loadCase.spec) ? loadCase.spec : undefined
+    if (spec === undefined) continue
+    const loads = spec['timeHistoryLoads']
+    if (Array.isArray(loads)) {
+      for (const entry of loads) {
+        if (isRecord(entry)) noteFunction(entry['function'])
+      }
+    }
+    const groundMotionFunction = spec['groundMotionFunction']
+    if (isRecord(groundMotionFunction)) noteFunction(groundMotionFunction['function'])
+  }
+  return { materials, sections, functions }
 }
 
 /** 读一次定义快照（材料 / 截面 / 使用计数）。 */
@@ -232,6 +275,7 @@ export function definitionsSnapshot(service: DefinitionService): DefinitionsSnap
   return {
     materials: document.materials,
     sections: document.sections,
+    timeFunctions: Array.isArray(document.timeFunctions) ? document.timeFunctions : [],
     usage: definitionUsage(document),
   }
 }
@@ -769,6 +813,199 @@ function sameParams(
     if (left[key] !== right[key]) return false
   }
   return true
+}
+
+/* ─────────────────────────── 时程函数 ─────────────────────────── */
+
+/** 一次时程函数编辑的结果。 */
+export type TimeFunctionMutation =
+  | {
+      readonly ok: true
+      readonly kind: 'time-function'
+      readonly action: DefinitionAction
+      readonly id: number
+    }
+  | { readonly ok: false; readonly error: DefinitionError }
+
+/**
+ * 处理一次**时程函数**编辑（create / update / delete）。
+ *
+ * 与材料 / 截面同一套入口约定：名字唯一、波形参数走契约包的
+ * `inspectTimeFunctionWaveform`（与文档校验 / 派生同一份实现）、全部走
+ * `service.edit()`（可撤销 + 发 document-changed + 与求解互斥）。
+ *
+ * 删除保护：仍被时程工况的 `timeHistoryLoads[].function` /
+ * `groundMotionFunction.function` 引用时拒绝，并点名工况——级联清空引用会让
+ * 工况悄悄少一条激励，结果偏小却没有任何提示。
+ */
+export function timeFunctionDefinitionRequest(
+  service: DefinitionService,
+  payload: unknown,
+): TimeFunctionMutation {
+  if (!isRecord(payload)) {
+    return { ok: false, error: { code: 'invalid-request', message: '请求体必须是对象。', field: 'body' } }
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'delete') {
+    return {
+      ok: false,
+      error: {
+        code: 'action-invalid',
+        message: `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+        field: 'action',
+      },
+    }
+  }
+
+  const document = currentDocument(service)
+  if (!document.ok) return { ok: false, error: document.error }
+  const timeFunctions = Array.isArray(document.document.timeFunctions)
+    ? document.document.timeFunctions
+    : []
+
+  /** 引用了该函数名的时程工况（新式输入的两个引用点）。 */
+  const referencesOf = (functionName: string): string[] => {
+    const names: string[] = []
+    for (const loadCase of document.document.loadCases) {
+      if (loadCase.type !== 'time-history') continue
+      const spec = loadCase.spec
+      const referencedByLoads = (spec.timeHistoryLoads ?? []).some(
+        (entry) => entry.function === functionName,
+      )
+      const referencedByGroundMotion =
+        spec.groundMotionFunction !== undefined &&
+        spec.groundMotionFunction.function === functionName
+      if (referencedByLoads || referencedByGroundMotion) names.push(loadCase.name)
+    }
+    return names
+  }
+
+  if (action === 'delete') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return { ok: false, error: { code: 'id-invalid', message: `删除时程函数需要正整数 id，实际 ${describeValue(id)}。`, field: 'id' } }
+    }
+    const timeFunction = timeFunctions.find((item) => item.id === id)
+    if (timeFunction === undefined) {
+      return {
+        ok: false,
+        error: { code: 'time-function-not-found', message: `时程函数 id ${id} 不在当前文档中，可能已被删除。`, field: 'id' },
+      }
+    }
+    const references = referencesOf(timeFunction.name)
+    if (references.length > 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'time-function-in-use',
+          message:
+            `时程函数「${timeFunction.name}」被 ${references.length} 个时程工况引用` +
+            `（${references.map((name) => JSON.stringify(name)).join('、')}），不能删除。` +
+            '请先把这些工况的时程荷载 / 地面加速度函数改到别的函数，再删除。',
+          field: 'id',
+        },
+      }
+    }
+    try {
+      service.edit((store) => {
+        store.removeTimeFunction(id)
+      })
+    } catch (error) {
+      return { ok: false, error: { code: 'time-function-delete-failed', message: messageOf(error), field: 'id' } }
+    }
+    return { ok: true, kind: 'time-function', action, id }
+  }
+
+  const rawTargetId = action === 'update' ? payload['id'] : undefined
+  const targetId = action === 'update' && isEntityId(rawTargetId) ? rawTargetId : undefined
+  if (action === 'update' && targetId === undefined) {
+    return { ok: false, error: { code: 'id-invalid', message: `更新时程函数需要正整数 id，实际 ${describeValue(rawTargetId)}。`, field: 'id' } }
+  }
+  const existing = targetId === undefined ? undefined : timeFunctions.find((item) => item.id === targetId)
+  if (action === 'update' && existing === undefined) {
+    return { ok: false, error: { code: 'time-function-not-found', message: `时程函数 id ${describeValue(targetId)} 不在当前文档中，可能已被删除。`, field: 'id' } }
+  }
+
+  const raw = payload['timeFunction']
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'time-function-invalid',
+        message: '缺少 timeFunction 对象：请求体应形如 {"action":"create","timeFunction":{...}}。',
+        field: 'timeFunction',
+      },
+    }
+  }
+  const name = isNonEmptyString(raw['name']) ? raw['name'].trim() : ''
+  if (name === '') {
+    return { ok: false, error: { code: 'time-function-name-invalid', message: '时程函数名称不能为空。', field: 'timeFunction.name' } }
+  }
+  if (timeFunctions.some((item) => item.id !== existing?.id && item.name.trim() === name)) {
+    return {
+      ok: false,
+      error: {
+        code: 'time-function-name-duplicate',
+        message: `时程函数名称「${name}」已存在，请换一个名字（工况按名字引用函数，重名无法区分）。`,
+        field: 'timeFunction.name',
+      },
+    }
+  }
+  const inspected = inspectTimeFunctionWaveform(raw, `时程函数 ${JSON.stringify(name)}`, 'timeFunction')
+  const firstIssue = inspected.issues[0]
+  if (firstIssue !== undefined || inspected.waveform === undefined) {
+    return {
+      ok: false,
+      error: firstIssue ?? {
+        code: 'time-function-invalid',
+        message: `时程函数 ${JSON.stringify(name)} 的波形无法解析。`,
+        field: 'timeFunction',
+      },
+    }
+  }
+  const waveform: TimeFunctionWaveform = inspected.waveform
+  const note = raw['note']
+  if (note !== undefined && typeof note !== 'string') {
+    return { ok: false, error: { code: 'time-function-note-invalid', message: 'note 必须是字符串（备注不参与计算）。', field: 'timeFunction.note' } }
+  }
+  // 只写该波形真正用到的字段（与 `case-dialog` 的保存形状同一取舍）：
+  // const 带 b/c、table 带 a 都会让"这个参数生效了吗"无法从文档看出来。
+  const definition: Omit<TimeFunction, 'id'> = {
+    name,
+    kind: waveform.kind,
+    ...(waveform.kind === 'table'
+      ? { points: waveform.points ?? [] }
+      : {
+          ...(waveform.a === undefined ? {} : { a: waveform.a }),
+          ...(waveform.kind === 'linear' || waveform.kind === 'trig'
+            ? { b: waveform.b ?? 0 }
+            : {}),
+          ...(waveform.kind === 'trig' && waveform.c !== undefined ? { c: waveform.c } : {}),
+        }),
+    ...(typeof note === 'string' ? { note } : {}),
+  }
+
+  try {
+    if (action === 'create') {
+      let createdId = 0
+      service.edit((store) => {
+        createdId = store.addTimeFunction(definition)
+      })
+      return { ok: true, kind: 'time-function', action, id: createdId }
+    }
+    if (targetId === undefined) {
+      return { ok: false, error: { code: 'id-invalid', message: '更新时程函数需要正整数 id。', field: 'id' } }
+    }
+    service.edit((store) => {
+      store.updateTimeFunction(targetId, definition)
+    })
+    return { ok: true, kind: 'time-function', action, id: targetId }
+  } catch (error) {
+    return {
+      ok: false,
+      error: { code: `${action}-time-function-failed`, message: messageOf(error), field: 'timeFunction' },
+    }
+  }
 }
 
 /* ─────────────────────────── 从库导入 ─────────────────────────── */
