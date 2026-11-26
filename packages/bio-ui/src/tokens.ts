@@ -289,17 +289,17 @@ function declarations(
  * 同一套 token 挂到别的根节点上，而值仍来自这一张表。
  */
 export function tokensCss(selector = '.bio-root'): string {
-  const lines: string[] = [`${selector} {`, '  /* 颜色（P0 既有色板） */']
+  const lines: string[] = [`${selector} {`, '  /* colors (legacy palette) */']
   lines.push(...declarations('', COLORS))
-  lines.push('  /* 间距（4/8 点栅格；0 表示无间距） */')
+  lines.push('  /* spacing (4/8 grid; 0 = none) */')
   lines.push(...declarations('space-', SPACE))
-  lines.push('  /* 字号 */')
+  lines.push('  /* font sizes */')
   lines.push(...declarations('font-', FONT))
-  lines.push('  /* 控件高 */')
+  lines.push('  /* control heights */')
   lines.push(...declarations('control-', CONTROL))
-  lines.push('  /* 圆角 */')
+  lines.push('  /* radii */')
   lines.push(...declarations('radius-', RADIUS))
-  lines.push('  /* 动效时长 */')
+  lines.push('  /* durations */')
   lines.push(...declarations('dur-', DURATION))
   lines.push('}')
   return lines.join('\n')

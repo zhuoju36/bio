@@ -92,10 +92,10 @@ export function injectStylesOnce(
   options?: InjectStylesOptions,
 ): StylesDisposer | undefined {
   if (typeof id !== 'string' || id.trim() === '') {
-    throw new TypeError('injectStylesOnce: id 必须是非空字符串')
+    throw new TypeError('injectStylesOnce: id must be a non-empty string')
   }
   if (typeof css !== 'string') {
-    throw new TypeError('injectStylesOnce: css 必须是字符串')
+    throw new TypeError('injectStylesOnce: css must be a string')
   }
 
   const doc = resolveDocument(options?.doc)
