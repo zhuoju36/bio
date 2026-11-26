@@ -140,7 +140,7 @@ export function nodeKey(point: Point3, tolerance: number = NODE_SNAP_TOLERANCE):
  *  |---|---|---|
  *  | `frame` | 框架（一维） | `frame3d`（几何非线性下 `frame3d-corotational`，设铰时 `frame3d-plastic`） |
  *  | `surface` | 面（二维） | 按 {@link DocumentMember.surface} 的刚度行为：`shell` → `shell4`；`none` 不派生单元 |
- *  | `solid` | 体块（三维） | P1 fail-closed（`solid-not-implemented`） |
+ *  | `solid` | 体块（三维） | 4 个 `vertices` → `tet4`；8 个 → `hex8`（P5.1，ADR-0030） |
  *
  * 梁 / 柱 / 支撑 / 墙 / 板是**多高层等特化的角色**，不出现在通用 `kind` 里。
  * 种类决定派生时的离散化方式，但**不是**分析单元类型（ADR-0007）。
@@ -151,6 +151,222 @@ export function nodeKey(point: Point3, tolerance: number = NODE_SNAP_TOLERANCE):
 export const MEMBER_KINDS = ['frame', 'surface', 'solid'] as const
 
 export type MemberKind = (typeof MEMBER_KINDS)[number]
+
+/**
+ * 体块构件（三维）的种类集合：只有 `solid`。
+ *
+ * 体块与面 / 框架的最大差别不是"几个角点"而是**自由度**：实体单元每结点只有
+ * 3 个平动自由度，6 自由度模型里 `rx/ry/rz` 由内核零刚度自动约束隐式固定。
+ * 派生 / 校验 / 适配层都需要按这个种类分派，因此判断只写一处。
+ */
+export const SOLID_KINDS = ['solid'] as const
+
+/** 运行时值是否是体块构件（外部文档的 `kind` 不受类型约束）。 */
+export function isSolidKind(kind: unknown): boolean {
+  return typeof kind === 'string' && (SOLID_KINDS as readonly string[]).includes(kind)
+}
+
+/**
+ * 实体单元接受的**顶点个数**：4 → `tet4`，8 → `hex8`（ADR-0030 D2）。
+ *
+ * 不在集合里的个数是文档错误，不是"另一种实体单元"：楔形（6 结点）、
+ * 二次单元（hex20 / tet10）都不在 P5.1，不能静默按四 / 八结点解释。
+ */
+export const SOLID_VERTEX_COUNTS = [4, 8] as const
+
+/** 实体单元（顶点数决定的离散类型）。 */
+export type SolidElementTypeId = 'tet4' | 'hex8'
+
+/**
+ * 顶点个数 → 实体单元类型 id；不是 4 / 8 时返回 `undefined`。
+ *
+ * 派生层用它选 `tet4` / `hex8`，文档校验用它判断"点数是否合法"——同一份映射，
+ * 避免两处各写一个三元表达式而漂移成"校验说 8 点、派生按 4 点算"。
+ */
+export function solidElementTypeForVertexCount(count: number): SolidElementTypeId | undefined {
+  if (count === 4) return 'tet4'
+  if (count === 8) return 'hex8'
+  return undefined
+}
+
+/**
+ * 实体单元的有符号体积（m³）；顶点数不是 4 / 8 或含非有限坐标时返回 `undefined`。
+ *
+ * ## 为什么有符号
+ *
+ * 结点顺序写成反的（左手系）会让 Jacobian 为负。femrs 的装配对 `det` 取绝对值
+ * （`continuum.rs` 的 `inv3` + `det.abs()`），**不会**报退化，于是负体积会算成
+ * 一个看似正常、实际方向/刚度都不对的结果。文档校验必须自己判符号：
+ * 体积为负 = 顺序反了；为零 = 共面 / 共线。这是 ADR-0030 D2 的硬约束。
+ *
+ * ## 公式
+ *
+ *  - `tet4`：`V = ((p2−p1)×(p3−p1))·(p4−p1)/6`（基面 1-2-3、顶点 4）；
+ *  - `hex8`：`V = ∫ det J dξdηdζ`（参数域 `[-1,1]³`），用 2×2×2 Gauss 求和。
+ *    三线性等参映射的 `det J` 在每个方向次数 ≤ 2，2 点 Gauss 精确。这里**不**用
+ *    "沿主对角线剖成 6 个四面体"：固定剖分只对标准结点顺序给出正确符号，
+ *    结点顺序一变（正是本函数要检测的情形）部分四面体会退化成零、正负相消。
+ *    该积分只用于**体积 / 符号判据**，不参与单元刚度。
+ */
+export function solidSignedVolume(vertices: readonly Point3[]): number | undefined {
+  if (vertices.length !== 4 && vertices.length !== 8) return undefined
+  for (const point of vertices) {
+    if (
+      !Array.isArray(point) ||
+      point.length !== 3 ||
+      point.some((component) => typeof component !== 'number' || !Number.isFinite(component))
+    ) {
+      return undefined
+    }
+  }
+  const sub = (a: Point3, b: Point3): [number, number, number] => [
+    a[0] - b[0],
+    a[1] - b[1],
+    a[2] - b[2],
+  ]
+  const cross = (
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+  ): [number, number, number] => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+  const dot = (
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+  ): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  const [p0, p1, p2, p3] = vertices as readonly [Point3, Point3, Point3, Point3]
+  if (vertices.length === 4) {
+    return dot(cross(sub(p1, p0), sub(p2, p0)), sub(p3, p0)) / 6
+  }
+  // hex8：2×2×2 Gauss 精确积分 det J（与内核 HEX_SIGNS 同一套参数坐标顺序）。
+  const SIGNS: readonly (readonly [number, number, number])[] = [
+    [-1, -1, -1],
+    [1, -1, -1],
+    [1, 1, -1],
+    [-1, 1, -1],
+    [-1, -1, 1],
+    [1, -1, 1],
+    [1, 1, 1],
+    [-1, 1, 1],
+  ]
+  const GP = 1 / Math.sqrt(3)
+  let volume = 0
+  for (const gx of [-GP, GP]) {
+    for (const gy of [-GP, GP]) {
+      for (const gz of [-GP, GP]) {
+        // J 行主序 [∂x/∂ξ ∂x/∂η ∂x/∂ζ; ∂y/...; ∂z/...]（与内核 Hex8::jacobian 同布局）。
+        const j = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+        for (const [index, point] of vertices.entries()) {
+          const sign = SIGNS[index]
+          if (sign === undefined) continue
+          const [sx, sy, sz] = sign
+          const dxi = (sx * (1 + sy * gy) * (1 + sz * gz)) / 8
+          const deta = (sy * (1 + sx * gx) * (1 + sz * gz)) / 8
+          const dzeta = (sz * (1 + sx * gx) * (1 + sy * gy)) / 8
+          if (point === undefined) continue
+          j[0] = j[0]! + dxi * point[0]
+          j[1] = j[1]! + deta * point[0]
+          j[2] = j[2]! + dzeta * point[0]
+          j[3] = j[3]! + dxi * point[1]
+          j[4] = j[4]! + deta * point[1]
+          j[5] = j[5]! + dzeta * point[1]
+          j[6] = j[6]! + dxi * point[2]
+          j[7] = j[7]! + deta * point[2]
+          j[8] = j[8]! + dzeta * point[2]
+        }
+        const a = j[0]!
+        const b = j[1]!
+        const c = j[2]!
+        const d = j[3]!
+        const e = j[4]!
+        const f = j[5]!
+        const g = j[6]!
+        const h = j[7]!
+        const k = j[8]!
+        volume += a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g)
+      }
+    }
+  }
+  return volume
+}
+
+/**
+ * 实体几何退化判据：`undefined` = 可用，`'degenerate'` = 零/近零体积，
+ * `'inverted'` = 负体积（结点顺序反了）。
+ *
+ * 容差取"顶点最大间距³ × 1e-12"：完全共面的浮点坐标算出的体积通常不是精确 0，
+ * 而是 ~1e-17 量级的残差；用相对容差才不会把"共面"误判成"合法薄片"。
+ * 工程上厚度小于最大尺寸 1e-12 的单元没有意义（远低于双精度可分辨的刚度）。
+ */
+export function solidVolumeIssue(
+  vertices: readonly Point3[],
+): 'degenerate' | 'inverted' | undefined {
+  const volume = solidSignedVolume(vertices)
+  if (volume === undefined) return undefined
+  let scale = 0
+  for (let i = 0; i < vertices.length; i += 1) {
+    for (let j = i + 1; j < vertices.length; j += 1) {
+      const a = vertices[i]
+      const b = vertices[j]
+      if (a === undefined || b === undefined) continue
+      const distance = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+      if (Number.isFinite(distance) && distance > scale) scale = distance
+    }
+  }
+  if (!Number.isFinite(volume) || scale === 0) return 'degenerate'
+  const tolerance = 1e-12 * scale ** 3
+  if (Math.abs(volume) <= tolerance) return 'degenerate'
+  return volume < 0 ? 'inverted' : undefined
+}
+
+/**
+ * 构件端部锚点（`i` / `j`）使用的控制点。
+ *
+ * ## 体块的 `points` 可以省略
+ *
+ * 面和框架的 `points` 是**几何来源**；体块的几何来源是 {@link DocumentMember.vertices}，
+ * `points` 只是"构件端点"这类文档层锚点（支座 / 结点荷载，ADR-0017 §七）。
+ * 因此体块缺省时取 `[vertices[0], vertices[last]]`：与面 `points[0]=corners[0]`、
+ * `points[last]=corners[2]` 同一口径——锚点必须落在**真实存在的单元结点**上。
+ *
+ * 显式给出时仍以 `points` 为准（合法性由校验器 / 派生层核对是否与
+ * `vertices[0]` / `vertices[last]` 重合）。
+ *
+ * 返回 `undefined` = 没有可用锚点（调用方负责报错，本函数不裁决）。
+ */
+export function memberAnchorPoints(member: {
+  readonly kind?: unknown
+  readonly points?: unknown
+  readonly vertices?: unknown
+}): readonly Point3[] | undefined {
+  if (Array.isArray(member.points) && member.points.length > 0) {
+    return member.points as readonly Point3[]
+  }
+  if (!isSolidKind(member.kind)) return undefined
+  const vertices: unknown = member.vertices
+  if (!Array.isArray(vertices) || vertices.length === 0) return undefined
+  const asPoint = (value: unknown): Point3 | undefined => {
+    if (!Array.isArray(value) || value.length !== 3) return undefined
+    const [x, y, z] = value
+    if (
+      typeof x !== 'number' ||
+      !Number.isFinite(x) ||
+      typeof y !== 'number' ||
+      !Number.isFinite(y) ||
+      typeof z !== 'number' ||
+      !Number.isFinite(z)
+    ) {
+      return undefined
+    }
+    return [x, y, z]
+  }
+  const first = asPoint(vertices[0])
+  const last = asPoint(vertices[vertices.length - 1])
+  if (first === undefined || last === undefined) return undefined
+  return [first, last]
+}
 
 /**
  * 面构件的**刚度行为**；缺省 `shell`。
@@ -406,8 +622,11 @@ export interface DocumentMember {
    * 面的四个结点来自 {@link corners}，`points` 只为"构件端点"这类文档层锚点
    * （支座 / 结点荷载，ADR-0017 §七）保留可引用的身份，并保证这些锚点落在
    * **真实存在的面结点**上，而不是悬空坐标。
-   * 体块（`solid`）：P1 只做 fail-closed 占位，不要求体块几何（几何契约留 P5）；
-   * 本字段仍按"至少两个控制点"校验。
+   * 体块（`solid`）：**可省略**。体块的几何来源是 {@link vertices}；省略时
+   * 端部锚点自动取 `[vertices[0], vertices[last]]`（见
+   * {@link memberAnchorPoints}）。显式给出时必须是**恰好两个**点，且与这两个
+   * 顶点在结点合并容差内重合——否则支座 / 结点荷载会锚到不存在的结点上，
+   * 文档校验报 `member-points-vertices-mismatch`。
    */
   readonly points: readonly Point3[]
   /**
@@ -435,6 +654,38 @@ export interface DocumentMember {
    * 让一根框架带着无关的角点静默通过，等于给"它可能是面"留下歧义。
    */
   readonly corners?: readonly [Point3, Point3, Point3, Point3]
+  /**
+   * 体块（`solid`）的**顶点**（米）：4 个 → `tet4`，8 个 → `hex8`（ADR-0030 D2）。
+   *
+   * ## 顺序就是内核结点顺序（不是"任意点集"）
+   *
+   * - `hex8`：底面 `1-2-3-4` **自外法向看逆时针**，顶面 `5-6-7-8` 与底面同名
+   *   结点沿厚度方向一一对应（5 在 1 正上方、6 在 2 正上方……），底面在前、
+   *   顶面在后；
+   * - `tet4`：基面 `1-2-3` **自顶点 4 看逆时针**（基面外法向背离顶点 4），
+   *   顶点 4 与基面构成右手四面体。
+   *
+   * 顺序反了会得到**负体积**：femrs 的装配对 Jacobian 取绝对值、不会报错，
+   * 结果却不可解释。文档校验提前报 `member-vertices-degenerate` 并提示按
+   * 右手法则重排，派生层也会再挡一次。
+   *
+   * ## 几何要求
+   *
+   * - 顶点必须两两不同（结点合并容差内重合会被合并成同一结点、单元退化）；
+   * - 体积非零（4 点共面 / 8 点共线都不可用）；
+   * - 三个平动方向都在全局坐标系：体块的**朝向由顶点顺序表达**，没有 `beta` /
+   *   `offsets` / `corners` 这些面 / 框架字段。
+   *
+   * ## 哪些构件可以写
+   *
+   * - `solid`：**必须**写（4 或 8 点）；缺了报 `member-vertices-required`；
+   * - 非 `solid`：忽略并报 `member-vertices-ignored` warning（与 `corners` 同口径），
+   *   静默带着一组不会被使用的顶点会让用户以为体块已经生效。
+   *
+   * > 不做自动网格剖分：几何由用户 / 图纸给出，派生不猜。楔形（6 结点）、
+   * > 二次单元（hex20 / tet10）都不在 P5.1，不能按 4/8 点静默解释。
+   */
+  readonly vertices?: readonly Point3[]
   /**
    * 面的**刚度行为**；缺省 `shell`。
    *

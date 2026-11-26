@@ -58,14 +58,20 @@ import {
   TAPER_MIN_SEGMENTS,
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
+  SOLID_VERTEX_COUNTS,
   isGroundMotionDof,
   isFrameKind,
   isNotImplementedCaseType,
+  isSolidKind,
   isSurfaceBehavior,
   isSurfaceKind,
   isSupportAxesShape,
   isTimeSeriesKind,
+  memberAnchorPoints,
   nodeKey,
+  solidElementTypeForVertexCount,
+  solidSignedVolume,
+  solidVolumeIssue,
   supportAxesResiduals,
   surfaceBehaviorOf,
 } from './document.ts'
@@ -545,8 +551,11 @@ function formatPoint(point: Point3): string {
 
 /** 构件端点坐标（米）；构件没有合法控制点时返回 undefined。 */
 function endpointPoint(member: DocumentMember, end: MemberEnd): Point3 | undefined {
-  if (!Array.isArray(member.points)) return undefined
-  const point = end === 'i' ? member.points[0] : member.points[member.points.length - 1]
+  // 体块的 points 可以省略：锚点回退到 vertices[0] / vertices[last]（ADR-0030 D2）。
+  // 与派生层共用 `memberAnchorPoints`，避免"校验按 points、派生按 vertices"分裂。
+  const points = memberAnchorPoints(member)
+  if (points === undefined) return undefined
+  const point = end === 'i' ? points[0] : points[points.length - 1]
   return isPoint3(point) ? point : undefined
 }
 
@@ -554,6 +563,166 @@ function endpointPoint(member: DocumentMember, end: MemberEnd): Point3 | undefin
 function isCorners4(value: unknown): value is readonly [Point3, Point3, Point3, Point3] {
   return Array.isArray(value) && value.length === 4 && value.every((point) => isPoint3(point))
 }
+
+/**
+ * 体块顶点的逐项检查（ADR-0030 D2）。
+ *
+ * 五条判据对应五种真实错误：
+ *  - 缺 / 不是数组 → `member-vertices-required`：体块的几何来源是 vertices，
+ *    没有它派生不出单元；`points` 只是可省略的锚点，不能当几何用。
+ *  - 点数不是 4 / 8 → `member-vertices-count-invalid`：4 → tet4、8 → hex8；
+ *    楔形 6 / 二次单元 10 都不在 P5.1，不能按"最近的点数"猜。
+ *  - 某点不是 3 个有限数 → `member-vertices-invalid`：NaN 会污染刚度矩阵。
+ *  - 两点在结点容差内重合 → `member-vertices-duplicate`：派生会合并成同一结点。
+ *  - 体积为零或负 → `member-vertices-degenerate`：零 = 共面 / 共线；负 = 顺序反了
+ *    （右手法则），必须点名正确顺序。
+ *
+ * 另外核对显式 `points` 与首末顶点一致：体块的端点锚点（支座 / 结点荷载）
+ * 必须落在真实单元结点上，两份几何各说各话时锚点会落空。
+ */
+function checkMemberVertices(
+  member: DocumentMember,
+  add: (
+    code: string,
+    message: string,
+    severity: 'error' | 'warning',
+    subject?: string | number,
+  ) => void,
+): void {
+  const raw: unknown = member.vertices
+  if (raw === undefined) {
+    add(
+      'member-vertices-required',
+      `构件 ${formatScalar(member.id)}（solid）缺少 vertices（体块顶点，米）：` +
+        'solid 必须给出 **4 个**顶点（四面体 tet4）或 **8 个**顶点（六面体 hex8），顺序即内核结点顺序。' +
+        'points 只有两个锚点、推不出体积几何（那是面的口径）。' +
+        '请补上 vertices，或把该构件改回 frame / surface。',
+      'error',
+      member.id,
+    )
+    return
+  }
+  if (!Array.isArray(raw)) {
+    add(
+      'member-vertices-count-invalid',
+      `构件 ${formatScalar(member.id)}（solid）的 vertices 必须是数组（实际 ${describeValue(raw)}）：` +
+        '4 个顶点 → tet4，8 个顶点 → hex8，每个顶点是 3 个有限数值（米）。',
+      'error',
+      member.id,
+    )
+    return
+  }
+  const count = raw.length
+  if (!(SOLID_VERTEX_COUNTS as readonly number[]).includes(count)) {
+    add(
+      'member-vertices-count-invalid',
+      `构件 ${formatScalar(member.id)}（solid）的顶点个数是 ${formatScalar(count)}，` +
+        `但实体单元只接受 ${SOLID_VERTEX_COUNTS.join(' 或 ')} 个：4 个 → tet4（四面体），8 个 → hex8（六面体）。` +
+        '楔形（6 结点）与二次单元（hex20 / tet10）不在 P5.1，不要按最近的点数硬塞；' +
+        '请补齐 / 删减顶点，或改用能表达该几何的单元。',
+      'error',
+      member.id,
+    )
+    return
+  }
+  const badIndex = raw.findIndex((point) => !isPoint3(point))
+  if (badIndex >= 0) {
+    add(
+      'member-vertices-invalid',
+      `构件 ${formatScalar(member.id)}（solid）的第 ${formatScalar(badIndex + 1)} 个顶点必须是 3 个有限数值（米），` +
+        `实际 ${describeValue(raw[badIndex])}；缺分量 / NaN / Infinity 会让刚度矩阵变成 NaN。`,
+      'error',
+      member.id,
+    )
+    return
+  }
+  const vertices = raw as readonly Point3[]
+
+  let duplicate: readonly [number, number] | undefined
+  for (let i = 0; i < vertices.length && duplicate === undefined; i += 1) {
+    for (let j = i + 1; j < vertices.length; j += 1) {
+      const a = vertices[i]
+      const b = vertices[j]
+      if (a !== undefined && b !== undefined && nodeKey(a) === nodeKey(b)) {
+        duplicate = [i, j]
+        break
+      }
+    }
+  }
+  if (duplicate !== undefined) {
+    const [i, j] = duplicate
+    add(
+      'member-vertices-duplicate',
+      `构件 ${formatScalar(member.id)}（solid）的第 ${formatScalar(i + 1)} 个与第 ${formatScalar(j + 1)} 个顶点` +
+        `在结点合并容差（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一结点，单元退化（零体积）。` +
+        '请检查顶点坐标与顺序——同一个结点不能在单元里出现两次。',
+      'error',
+      member.id,
+    )
+    return
+  }
+
+  const volumeIssue = solidVolumeIssue(vertices)
+  if (volumeIssue !== undefined) {
+    const ordered =
+      count === 8
+        ? 'hex8 的顺序：底面 1-2-3-4 自外法向看逆时针，顶面 5-6-7-8 与底面同名结点沿厚度方向一一对应'
+        : 'tet4 的顺序：基面 1-2-3 自顶点 4 看逆时针（基面外法向背离顶点 4），顶点 4 与基面构成右手四面体'
+    const volume = solidSignedVolume(vertices)
+    add(
+      'member-vertices-degenerate',
+      `构件 ${formatScalar(member.id)}（solid，${formatScalar(count)} 点）的顶点几何退化：` +
+        (volumeIssue === 'inverted'
+          ? `有符号体积为负（${formatScalar(volume ?? Number.NaN)} m³）——结点顺序反了（左手系）。`
+          : `有符号体积为零或近零（${formatScalar(volume ?? Number.NaN)} m³）——四点共面 / 八点共线或重合。`) +
+        'femrs 对 Jacobian 取绝对值、不会报错，但结果不可解释。' +
+        `请按右手法则重排：${ordered}。`,
+      'error',
+      member.id,
+    )
+    return
+  }
+
+  // 显式 points 与首末顶点一致（缺省时锚点由 vertices 推出，不必检查）。
+  if (member.points !== undefined && Array.isArray(member.points)) {
+    if (member.points.length !== 2) {
+      add(
+        'member-points-invalid',
+        `构件 ${formatScalar(member.id)}（solid）显式给出 points 时必须是**恰好 2 个**锚点` +
+          `（i = vertices[0]、j = vertices[last]），实际 ${formatScalar(member.points.length)} 个；` +
+          '体块的几何来源是 vertices，points 只是支座 / 结点荷载的锚点。' +
+          '请删到 2 个，或省略 points（锚点会自动取首末顶点）。',
+        'error',
+        member.id,
+      )
+    } else {
+      const first = member.points[0]
+      const last = member.points[1]
+      const anchorFirst = vertices[0]
+      const anchorLast = vertices[vertices.length - 1]
+      if (
+        isPoint3(first) &&
+        isPoint3(last) &&
+        anchorFirst !== undefined &&
+        anchorLast !== undefined &&
+        (nodeKey(first) !== nodeKey(anchorFirst) || nodeKey(last) !== nodeKey(anchorLast))
+      ) {
+        add(
+          'member-points-vertices-mismatch',
+          `构件 ${formatScalar(member.id)}（solid）的 points 与 vertices 不一致：` +
+            `points 首点 ${formatPoint(first)} 应等于 vertices[0] ${formatPoint(anchorFirst)}，` +
+            `points 末点 ${formatPoint(last)} 应等于 vertices[${formatScalar(vertices.length - 1)}] ` +
+            `${formatPoint(anchorLast)}（结点容差 ${NODE_SNAP_TOLERANCE} m）。` +
+            '体块单元结点来自 vertices，而支座 / 结点荷载按 points 找结点；' +
+            '两份几何各说各话时锚点会落空。请把 points 改成首末顶点，或直接省略 points。',
+          'error',
+          member.id,
+        )
+      }
+    }
+  }
+}
+
 
 /** 向量差（`a − b`）。 */
 function sub3(a: Point3, b: Point3): [number, number, number] {
@@ -1667,7 +1836,7 @@ function checkMemberPlasticHinge(
     add(
       'member-plastic-hinge-not-applicable',
       `${label} 声明了 plasticHinge（集中塑性铰），但塑性铰只对框架（kind=frame）有意义：` +
-        '面派生 shell4 或只导荷，体块 P1 fail-closed，都没有集中塑性铰。' +
+        '面派生 shell4 或只导荷，体块派生 hex8 / tet4（响应中不读取 plasticHinge），都没有集中塑性铰。' +
         '静默忽略会让用户以为那根构件已经设了铰，实际按弹性算。请删除 plasticHinge，' +
         '或把构件改成 frame。',
       'error',
@@ -3156,7 +3325,7 @@ export function validateProjectDocument(
           add(
             'member-release-type-unsupported',
             `${memberReleaseSubject.subject} 带了端部释放，但该构件种类没有端部释放入口；` +
-              '端部释放只支持框架（kind=frame）——面派生 shell4 或只导荷，体块 P1 fail-closed，' +
+              '端部释放只支持框架（kind=frame）——面派生 shell4 或只导荷，体块派生 hex8 / tet4，' +
               '都没有"构件端部"这种语义。' +
               '静默忽略会让用户以为铰接已经生效，实际仍按刚接计算、多出本不存在的弯矩。' +
               '请删除 releases，或把 kind 改为 frame。',
@@ -3205,13 +3374,13 @@ export function validateProjectDocument(
     // 结果看起来正常，却整根构件刚度都不对。
     if (member.taper !== undefined) {
       // 只有框架（frame）有"沿杆长变截面"的语义：面派生 shell4 或只导荷
-      // （面没有杆长），体块 P1 fail-closed。
+      // （面没有杆长），体块没有"沿顶点方向的变截面"。
       if (!isFrameKind(member.kind)) {
         add(
           'member-taper-not-applicable',
           `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 taper（变截面）；` +
             '变截面只对框架（kind=frame）有意义——面派生 shell4，没有"沿杆长变截面"，' +
-            '体块 P1 fail-closed。' +
+            '体块按顶点给出的常刚度单元、没有变截面语义。' +
             '静默忽略这个字段会让用户以为变截面已经生效，实际整根构件仍按常截面算。' +
             '请把 kind 改成 frame，或删除 taper。',
           'error',
@@ -3485,7 +3654,7 @@ export function validateProjectDocument(
           add(
             'member-segments-not-applicable',
             `构件 ${formatScalar(member.id)} 的种类是 ${formatScalar(member.kind)}，却声明了 segments（构件级细分段数）；` +
-              '沿杆长等分只对框架（kind=frame）有意义——面派生 shell4 或只导荷、体块 P1 fail-closed。' +
+              '沿杆长等分只对框架（kind=frame）有意义——面派生 shell4 或只导荷、体块是常刚度单元（几何由 vertices 决定）。' +
               '静默忽略这个字段会让用户以为细分已经生效。请把 kind 改成 frame，或删除 segments。',
             'error',
             member.id,
@@ -3543,7 +3712,7 @@ export function validateProjectDocument(
         add(
           'member-beta-not-applicable',
           `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）给出了 beta（绕自身轴转角），` +
-            '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定，体块 P1 fail-closed。' +
+            '但只有框架有"绕杆轴转"的自由度；面的朝向由四个角点的顺序决定，体块的朝向由 vertices 的结点顺序决定。' +
             '静默忽略会让用户以为截面已经转过。请改用 corners 的顺序表达朝向，或删除 beta。',
           'error',
           member.id,
@@ -3631,7 +3800,15 @@ export function validateProjectDocument(
 
     // 几何：至少两个控制点、每点 3 个有限分量、端点不重合。
     // 这些条件派生层会直接抛错，文档层不该放行——否则用户点了"运行分析"才炸。
-    if (!Array.isArray(member.points)) {
+    //
+    // 体块是唯一例外：它的几何来源是 `vertices`，`points` 只是可省略的构件端点
+    // 锚点（ADR-0030 D2）。省略时锚点由 vertices[0]/vertices[last] 推出，
+    // 因此这里不要求 points；**显式给出时**仍按控制点规则检查（并在下面
+    // 单独核对"恰好两个且与首末顶点重合"）。
+    const solidAnchorsOmitted = isSolidKind(member.kind) && member.points === undefined
+    if (solidAnchorsOmitted) {
+      // 省略 = 合法；锚点合法性由 member-vertices-* 那一组检查负责。
+    } else if (!Array.isArray(member.points)) {
       add(
         'document-malformed',
         `构件 ${formatScalar(member.id)} 的 points 必须是数组；已跳过几何检查。`,
@@ -3792,6 +3969,36 @@ export function validateProjectDocument(
         `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）带了 corners，但它只对面` +
           '（派生为 shell4 或只导荷）有意义，派生不会使用这组角点；' +
           '若它其实是块面，请把 kind 改成 surface，否则请删除 corners。',
+        'warning',
+        member.id,
+      )
+    }
+
+    // ── 体块的顶点（4 → tet4 / 8 → hex8，ADR-0030 D2）────────────────
+    // 体块的几何来源只有 vertices；顺序就是内核结点顺序，写反会得到负体积
+    // （femrs 对 Jacobian 取绝对值，不会报错，结果却不可解释），所以文档层
+    // 必须把"缺、点数不对、重合、体积非正"逐条报出来。
+    if (isSolidKind(member.kind)) {
+      checkMemberVertices(member, add)
+    } else if (member.vertices !== undefined) {
+      add(
+        'member-vertices-ignored',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）带了 vertices（体块顶点），` +
+          '但 vertices 只对 kind=solid 有意义：框架的几何是 points，面的几何是 corners，' +
+          '派生不会使用这组顶点。若它其实是体块，请把 kind 改成 solid；否则请删除 vertices。',
+        'warning',
+        member.id,
+      )
+    }
+
+    // 体块不引用截面：它的刚度只由材料 E/ν 与顶点几何决定，没有"截面特性"。
+    // 静默忽略一个 sectionId 会让用户以为改了截面就能改体块刚度。
+    if (isSolidKind(member.kind) && member.sectionId !== undefined) {
+      add(
+        'member-section-ignored',
+        `构件 ${formatScalar(member.id)}（solid）带了 sectionId=${formatScalar(member.sectionId)}，` +
+          '但体块的刚度只由材料（E / ν / density）与 vertices 几何决定，派生不会读取截面；' +
+          '请删除 sectionId，或确认它只是建模时的临时引用。',
         'warning',
         member.id,
       )
@@ -5964,6 +6171,13 @@ export function validateForAnalysis(
     return { ok: !issues.some((issue) => issue.severity === 'error'), issues }
   }
 
+  // 体块的分析路径门禁（ADR-0030 D5）：P5.1 只交付线性静力 + 模态。
+  // 放在文档级"要算"的入口，用户在点运行前就能看到，而不是等派生 / 求解才失败。
+  const solidMembers: unknown[] = Array.isArray(doc.members)
+    ? doc.members.filter((member) => isRecord(member) && isSolidKind(member['kind']))
+    : []
+  const hasSolid = solidMembers.length > 0
+
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
     const rawName: unknown = loadCase['name']
@@ -5976,6 +6190,20 @@ export function validateForAnalysis(
         'case-type-not-implemented-analysis',
         `${caseLabel} 的类型 ${type}（${CASE_TYPE_LABELS[type]}）尚未实现，不能参与分析；` +
           '文档可以保存，但任何求解都必须显式拒绝——静默降级成静力会给出答非所问的结果。',
+        'error',
+        name,
+      )
+    }
+
+    if (hasSolid && type !== 'linear-static' && type !== 'modal') {
+      add(
+        'solid-analysis-unsupported',
+        `${caseLabel} 的分析类型是 ${String(type)}，但模型里有体块（solid）构件：` +
+          'P5.1 的 hex8 / tet4 只支持**线性静力与模态**——实体单元没有几何非线性' +
+          '（hex8_tl 归 P5.2）、没有材料非线性（Hex8J2 归 P5b）、没有温度 / 面压力入口，' +
+          '非线性 / 弧长 / 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
+          '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+          '请把该工况改成 linear-static / modal，或先把体块构件移出模型。',
         'error',
         name,
       )

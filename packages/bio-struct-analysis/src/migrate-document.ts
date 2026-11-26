@@ -48,7 +48,8 @@ export interface MigratedDocument {
    *  - `document-migrated`（warning，汇总信息）：版本 + 各类 kind 的迁移计数；
    *  - `member-kind-brace-to-frame-releases`（warning）：补了只受轴力释放，
    *    并说明 IR / `inputHash` 会变；
-   *  - `member-kind-foundation-to-solid`（warning）：派生仍 fail-closed；
+   *  - `member-kind-foundation-to-solid`（warning）：迁移出的 solid 只有 points、
+   *    没有 `vertices`（4 / 8 点），派生会报 `member-vertices-required`；
    *  - `member-behavior-migration-unsupported`（error）：v4 把 `load-only`
    *    写在框架 / 体块上（旧校验已拒绝），迁移无法静默吸收，交给打开流程拒绝分析。
    */
@@ -387,9 +388,10 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
       severity: 'warning',
       message:
         `${foundationIds.length} 个 foundation 构件迁移为 solid（构件 ${formatMemberIds(foundationIds)}）：` +
-        '体块在 P1 只做 fail-closed 占位，派生仍会失败（solid-not-implemented）。' +
-        '迁移保留了"当前算不了"的事实，不会制造"迁移成功就能算"的错觉；' +
-        '若它其实是筏板 / 条形基础，请改建成 surface。',
+        '迁移出来的是"体块身份"，但**没有几何**——P5.1 的 solid 必须给出 4 个（tet4）' +
+        '或 8 个（hex8）`vertices`，而 v4 的 foundation 只有两个控制点。' +
+        '派生会显式报 `member-vertices-required`，不会静默按面 / 梁算。' +
+        '请为这些构件补 vertices（体块几何坐标），或若它其实是筏板 / 条形基础，请改建成 surface。',
     })
   }
   if (releaseFailureIds.length > 0) {

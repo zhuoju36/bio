@@ -4,15 +4,20 @@ import { test } from 'node:test'
 import {
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
+  HEX8_ELEMENT_TYPE,
+  HEX8_NODE_ORDER,
   LINK_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
   SHELL4_MEMBRANE_Q1_COMPONENT,
   SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
+  TET4_ELEMENT_TYPE,
+  TET4_NODE_ORDER,
   TRUSS_COROTATIONAL_ELEMENT_TYPE,
   ElementTypeRegistry,
   checkTypeSupport,
+  isSolidElementType,
   collectRequiredTypes,
 } from './element-types.ts'
 import { LINK_STIFFNESS_KEYS } from './model.ts'
@@ -353,4 +358,60 @@ test('单元类型：给 link 挂均布荷载时被分量个数（0）机械拒�
   assert.equal(report.ok, false)
   const issue = report.issues.find((candidate) => candidate.code === 'element-load-components')
   assert.match(issue?.message ?? '', /应为 0 个，实际 2/)
+})
+
+/* ───────────────── P5.1 实体单元（hex8 / tet4） ───────────────── */
+
+test('单元类型：hex8 / tet4 的声明与内核 addHex8 / addTet4 签名一致', () => {
+  assert.equal(HEX8_ELEMENT_TYPE.id, 'hex8')
+  assert.equal(HEX8_ELEMENT_TYPE.nodeCount, 8, '六面体必须 8 个结点')
+  assert.deepEqual(HEX8_ELEMENT_TYPE.requiredProps, ['E', 'nu'])
+  assert.equal(TET4_ELEMENT_TYPE.id, 'tet4')
+  assert.equal(TET4_ELEMENT_TYPE.nodeCount, 4, '四面体必须 4 个结点')
+  assert.deepEqual(TET4_ELEMENT_TYPE.requiredProps, ['E', 'nu'])
+
+  // 实体没有分布荷载入口（面压力 / 体荷载归 P5.2）：声明 0 个分量让 IR 校验
+  // 机械拒绝任何 ElementLoad，而不是静默丢掉。
+  for (const spec of [HEX8_ELEMENT_TYPE, TET4_ELEMENT_TYPE]) {
+    assert.equal(spec.loadComponents, 0)
+    assert.deepEqual(spec.supportedLoadComponents, [])
+    assert.ok((spec.description ?? '').length > 0)
+    // density 只影响自重 / 质量，不进 requiredProps（缺省由适配层传 0）。
+    assert.equal(spec.requiredProps?.includes('density'), false)
+  }
+})
+
+test('单元类型：isSolidElementType 只认 hex8 / tet4', () => {
+  assert.equal(isSolidElementType('hex8'), true)
+  assert.equal(isSolidElementType('tet4'), true)
+  assert.equal(isSolidElementType('shell4'), false)
+  assert.equal(isSolidElementType('frame3d'), false)
+  assert.equal(isSolidElementType('solid'), false)
+})
+
+test('单元类型：实体结点顺序常量写清右手法则（文案可检索）', () => {
+  assert.match(HEX8_NODE_ORDER, /底面 1-2-3-4/)
+  assert.match(HEX8_NODE_ORDER, /顶面 5-6-7-8/)
+  assert.match(TET4_NODE_ORDER, /基面 1-2-3/)
+  assert.match(TET4_NODE_ORDER, /顶点 4/)
+})
+
+test('单元类型：实体类型可登记，IR 校验按 nodeCount / requiredProps 拒绝缺项', () => {
+  const registry = new ElementTypeRegistry()
+  registry.register(HEX8_ELEMENT_TYPE)
+  registry.register(TET4_ELEMENT_TYPE)
+  assert.equal(registry.has('hex8'), true)
+  assert.equal(registry.has('tet4'), true)
+
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'hex8', nodes: [1, 2], props: { E: 1 } }],
+  }
+  const codes = validateAnalysisModel(model, registry).issues.map((issue) => issue.code)
+  assert.ok(codes.includes('element-node-count'))
+  assert.ok(codes.includes('element-prop-missing'))
 })

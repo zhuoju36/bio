@@ -122,13 +122,40 @@ test('v4 → v5：7 个旧 kind 逐条映射，surface.behavior / releases / sol
   }
 })
 
-test('v4 → v5：迁移后的 beam/column/wall/slab 文档通过校验', () => {
+test('v4 → v5：迁移后的文档除 solid 几何外通过校验，补 vertices 后完全通过', () => {
   const { document } = migrateProjectDocument(baseV4())
   const report = validateProjectDocument(document, registries())
+  const errors = report.issues.filter((issue) => issue.severity !== 'warning')
+  assert.deepEqual(
+    errors.map((issue) => issue.code),
+    ['member-vertices-required'],
+    '迁移不能凭空造出体块几何：solid 只缺 vertices（不会静默按面 / 梁算）',
+  )
+
+  // 补齐 8 点体块几何、删掉两个控制点（缺省锚点自动取 vertices[0] / vertices[7]）。
+  const hex8: readonly (readonly [number, number, number])[] = [
+    [0, 0, -1],
+    [2, 0, -1],
+    [2, 2, -1],
+    [0, 2, -1],
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 2, 0],
+    [0, 2, 0],
+  ]
+  const withGeometry = {
+    ...document,
+    members: document.members.map((member) => {
+      if (member.id !== 7) return member
+      const { points: _points, ...rest } = member
+      return { ...rest, vertices: hex8 }
+    }),
+  } as unknown as ProjectDocument
+  const fixed = validateProjectDocument(withGeometry, registries())
   assert.equal(
-    report.ok,
+    fixed.ok,
     true,
-    report.issues.map((issue) => `${issue.code}: ${issue.message}`).join('\n'),
+    fixed.issues.map((issue) => `${issue.code}: ${issue.message}`).join('\n'),
   )
 })
 
@@ -152,7 +179,7 @@ test('迁移 issue 汇总可见：document-migrated / brace 补释放 / foundati
 
   const foundationIssue = byCode.get('member-kind-foundation-to-solid')
   assert.ok(foundationIssue)
-  assert.match(foundationIssue.message, /solid-not-implemented/)
+  assert.match(foundationIssue.message, /member-vertices-required/)
 })
 
 test('brace/truss 已有释放时合并成 RU 顺序，不重复、不丢未知分量', () => {
