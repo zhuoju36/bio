@@ -1,9 +1,13 @@
 /**
  * 图纸视口面板（主屏槽位）。
  *
- * 两块：
- *  - 顶部是 **AutoCAD 风格的 ribbon**（标签页 + 分组，分组标题在底部居中）；
- *  - 下方是 Canvas 2D 绘图区（平移/缩放/捕捉/绘制）。
+ * **只有 Canvas 2D 绘图区**（平移/缩放/捕捉/绘制）。命令按钮在平台外壳的
+ * 功能区里（见 `ribbon-commands.js`）：本面板不再画第二条 ribbon，但仍然是
+ * 命令的执行者与状态源——
+ *
+ *  - `executeCommand(id)` 是外壳按钮的统一入口（与快捷键/右键菜单同一路径）；
+ *  - `commandState()` 给外壳提供 enabled/checked 快照；
+ *  - 每次状态变化派发 `bio:draft-state-change`，插件据此刷新外壳功能区。
  *
  * 绘图工具与捕捉是**纯逻辑模块**（`tools.js` / `snap.js`），
  * 这里只负责把点击喂进去、把结果画出来。
@@ -13,26 +17,11 @@ import { contextMenuItems, createContextMenu } from './context-menu.js'
 import { DraftEditor } from './editor.js'
 import { entityBounds, translateEntity } from './geometry.js'
 import { drawScene } from './viewport/paint.js'
-import { RIBBON_TABS } from './viewport/tabs.js'
 import { decodeBreak, decodeSplits, encodeEntities } from './parcel.js'
 import { PARAM_DEFAULTS } from './params.js'
-import { createRibbon, RIBBON_STYLES } from './ribbon.js'
 import { rectFromPoints, selectInRect, selectionMode } from './selection.js'
 import { DEFAULT_SNAP_OPTIONS, resolvePoint } from './snap.js'
 import { TOOLS, createToolSession } from './tools.js'
-
-/** 图层配色（按 DXF 颜色索引近似）。 */
-
-/** ribbon 的标签页与分组定义。 */
-
-/** 把 ribbon 样式注入一次（多面板共存时不重复注入）。 */
-function ensureStyles() {
-  if (document.getElementById('bio-ribbon-styles') !== null) return
-  const style = document.createElement('style')
-  style.id = 'bio-ribbon-styles'
-  style.textContent = RIBBON_STYLES
-  document.head.append(style)
-}
 
 export const draftViewportPanel = {
   id: 'draft-viewport',
@@ -41,8 +30,6 @@ export const draftViewportPanel = {
   order: 20,
   icon: '▱',
   mount(container) {
-    ensureStyles()
-
     const wrapper = document.createElement('div')
     wrapper.style.cssText =
       'display:flex;flex-direction:column;width:100%;height:100%;overflow:hidden;background:#10151c'
@@ -119,12 +106,7 @@ export const draftViewportPanel = {
       return [(px - view.offsetX) / view.scale, (-py - view.offsetY) / view.scale]
     }
 
-    // ── ribbon ────────────────────────────────────────────────
-    const ribbon = createRibbon({
-      tabs: RIBBON_TABS,
-      onCommand: (command) => handleCommand(command),
-    })
-    wrapper.prepend(ribbon.element)
+    // 右键菜单是本面板自己的交互（不属于功能区）；命令仍走同一张注册表。
     const contextMenu = createContextMenu()
 
     function setTool(next) {
@@ -132,12 +114,9 @@ export const draftViewportPanel = {
       const commandId = `tool:${next}`
       // 只有 session / points 型命令需要点序会话；pointer 型点一次立即执行
       session = needsPointSession(commandId) ? createToolSession(next, editor.inkLayer) : null
-      // 换工具就丢掉"已选第一条线"
+      // 换工具就丢掉"已选第一条线"；按钮的勾选态由 refresh() 派发状态事件，
+      // 外壳功能区据此重算 checked（这里不再持有 ribbon 实例）。
       pending.id = null
-      for (const id of Object.keys(COMMANDS)) {
-        if (!id.startsWith('tool:')) continue
-        ribbon.setToggle(id, id === commandId)
-      }
       canvas.style.cursor = next === 'select' ? 'default' : 'crosshair'
       refresh()
     }
@@ -154,7 +133,6 @@ export const draftViewportPanel = {
       if (entry.kind === 'toggle') {
         const active = !entry.get(commandContext())
         entry.set(commandContext(), active)
-        ribbon.setToggle(command, active)
         refresh()
         return
       }
@@ -391,13 +369,60 @@ export const draftViewportPanel = {
         snapEnabled, gridEnabled, hoverGrip, toScreen, hud, status, statusOverride,
       })
 
+    /**
+     * 视口状态快照：外壳功能区的 enabled/checked 全部从这里读。
+     *
+     * 只给**可序列化的纯数据**（不暴露 editor 实例）：插件绑定外壳命令时
+     * 不需要知道编辑器内部结构，测试也能直接构造一份快照。
+     */
+    function commandState() {
+      return {
+        ready: true,
+        drawingLoaded: drawing !== null,
+        tool,
+        snapEnabled,
+        orthoEnabled,
+        gridEnabled,
+        snapOptions: { ...snapOptions },
+        selected: editor.selection.size,
+        selectedPolylines: editor.selectedPolylines(),
+        canUndo: editor.stack.canUndo,
+        canRedo: editor.stack.canRedo,
+        entityCount: editor.entities.length,
+      }
+    }
+
+    /**
+     * 执行一条注册表命令（外壳按钮/快捷键/脚本共用）。
+     *
+     * @returns {boolean} 命令 id 是否存在于注册表；不存在时返回 false 而不是抛错
+     *          （外壳里的按钮可能来自旧版本插件，失败要可读）。
+     */
+    function executeCommand(commandId) {
+      if (typeof commandId !== 'string' || COMMANDS[commandId] === undefined) return false
+      handleCommand(commandId)
+      return true
+    }
+
+    /**
+     * 状态变化通知：派发 window 事件（不直接摸 shell）。
+     *
+     * 用事件而不是保存一个回调：视口会随工作区重挂，而插件只注册一次；
+     * 事件让"新视口"天然接上同一个监听器，不需要在挂载时重新接线。
+     */
+    function notifyStateChanged() {
+      try {
+        window.dispatchEvent(new CustomEvent('bio:draft-state-change'))
+      } catch {
+        // 测试桩/老环境没有 CustomEvent：功能区只是不自动刷新，不影响绘图
+      }
+    }
+
     const refresh = () => {
-      // 炸开按钮只在选中了多段线时可用
-      ribbon.setEnabled('cmd:explode', editor.selectedPolylines() > 0)
-      ribbon.setEnabled('cmd:delete', editor.selection.size > 0)
-      ribbon.setEnabled('cmd:undo', editor.stack.canUndo)
-      ribbon.setEnabled('cmd:redo', editor.stack.canRedo)
       draw()
+      // 选择/撤销栈/捕捉/当前工具/图纸装载都会走到这里：外壳按钮的
+      // enabled 与勾选态因此实时跟随，不需要用户切页签才更新。
+      notifyStateChanged()
     }
 
     // ── 指针交互 ──────────────────────────────────────────────
@@ -961,6 +986,10 @@ export const draftViewportPanel = {
         handleCommand(commandId)
         return COMMANDS[commandId] === undefined ? null : { commandId }
       },
+      /** 外壳功能区按钮的统一入口；返回命令是否存在（不存在不抛错）。 */
+      executeCommand,
+      /** 外壳功能区读的可用性/勾选快照。 */
+      commandState,
       /** 供测试与外部脚本：当前交互状态快照。 */
       state() {
         return {
@@ -1053,16 +1082,6 @@ export const draftViewportPanel = {
     }
     window.__draftViewportApi = api
 
-    // 「提取构件」是结构专业的能力：当前 profile 没装结构插件时不该出现假按钮
-    fetch('/api/profile')
-      .then((response) => (response.ok ? response.json() : null))
-      .then((profile) => {
-        if (profile !== null && profile.capabilities?.struct !== true) {
-          ribbon.setEnabled('cmd:extract', false)
-        }
-      })
-      .catch(() => {})
-
     // 圆角半径 / 倒角距离来自宿主设置（可选）：取不到就保持 0（只收角）
     fetch('/api/settings')
       .then((response) => (response.ok ? response.json() : null))
@@ -1087,10 +1106,8 @@ export const draftViewportPanel = {
       })
       .catch(() => {})
 
-    // 捕捉开关的初始视觉状态要与实际开关一致——不然用户以为它关着
-    ribbon.setToggle('snap:endpoint', snapOptions.endpoint)
-    ribbon.setToggle('snap:midpoint', snapOptions.midpoint)
-    ribbon.setToggle('snap:intersection', snapOptions.intersection)
+    // 首屏状态：setTool('select') 内部会 refresh()，派发第一次状态事件，
+    // 外壳功能区的勾选/可用性因此与视口实际开关一致（不需要在这里逐个 setToggle）。
     setTool('select')
 
     fetch('/api/draft?name=plan')
@@ -1138,7 +1155,9 @@ export const draftViewportPanel = {
       canvas.removeEventListener('contextmenu', onContextMenu)
       contextMenu.dispose()
       if (window.__draftViewportApi === api) window.__draftViewportApi = undefined
-      ribbon.dispose()
+      // 视口没了：让外壳按钮立刻变成"视口尚未就绪"（而不是留着一组对旧视口
+      // 有效的按钮）。派发放在清空 __draftViewportApi 之后。
+      notifyStateChanged()
       wrapper.remove()
     }
   },

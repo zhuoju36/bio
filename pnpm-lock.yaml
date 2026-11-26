@@ -141,6 +141,9 @@ importers:
       '@zhuoju36/bio-draft':
         specifier: workspace:*
         version: link:../bio-draft
+      '@zhuoju36/bio-i18n':
+        specifier: workspace:*
+        version: link:../bio-i18n
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk

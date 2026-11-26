@@ -66,7 +66,11 @@ const DRAWING = {
   ],
 }
 
+/** 视口派发到 window 的状态事件（外壳功能区靠它触发刷新）。 */
+const stateEvents = []
+
 function installDom() {
+  stateEvents.length = 0
   globalThis.document = {
     createElement: (tag) => new Element(tag),
     getElementById: () => null,
@@ -80,7 +84,10 @@ function installDom() {
     addEventListener: noop,
     removeEventListener: noop,
     devicePixelRatio: 1,
-    dispatchEvent: noop,
+    dispatchEvent: (event) => {
+      stateEvents.push(event)
+      return true
+    },
     __draftViewportApi: undefined,
   }
   globalThis.ResizeObserver = class { observe() {} disconnect() {} }
@@ -172,5 +179,64 @@ test('视口：挂载、绘制、工具与撤销整条链路不抛错', async ()
     assert.equal(globalThis.window.__draftViewportApi, undefined)
   } finally {
     console.error = originalError
+  }
+})
+
+test('视口：外壳功能区入口（executeCommand/commandState）与状态事件', async () => {
+  installDom()
+  const { draftViewportPanel } = await import('../client/viewport.js')
+  const dispose = draftViewportPanel.mount(new Element('div'))
+  await new Promise((resolve) => setTimeout(resolve, 30))
+
+  try {
+    const api = globalThis.window.__draftViewportApi
+    assert.equal(typeof api.executeCommand, 'function')
+    assert.equal(typeof api.commandState, 'function')
+
+    const initial = api.commandState()
+    assert.equal(initial.ready, true)
+    assert.equal(initial.tool, 'select')
+    assert.ok(initial.entityCount > 0, '图纸装载后 state 看得到图元')
+    assert.equal(initial.selected, 0)
+    assert.equal(initial.canUndo, false)
+
+    // 命令入口：执行、切换工具、未知 id 不抛错
+    assert.equal(api.executeCommand('tool:line'), true)
+    assert.equal(api.commandState().tool, 'line')
+    assert.equal(api.executeCommand('nope:missing'), false, '未知命令返回 false，不抛错')
+    api.executeCommand('tool:select')
+    assert.equal(api.commandState().tool, 'select')
+
+    // 开关状态进快照（外壳 checked 读它）
+    api.executeCommand('cmd:osnap')
+    assert.equal(api.commandState().snapEnabled, false)
+    api.executeCommand('cmd:osnap')
+    assert.equal(api.commandState().snapEnabled, true)
+
+    // 撤销栈进快照（外壳 enabled 读它）
+    api.addLine(0, 0, 10, 0)
+    assert.equal(api.commandState().canUndo, true)
+    api.executeCommand('cmd:undo')
+    assert.equal(api.commandState().canUndo, false)
+    assert.equal(api.commandState().canRedo, true)
+    api.executeCommand('cmd:redo')
+    assert.equal(api.commandState().canUndo, true)
+
+    // 选择集进快照
+    api.selectAll()
+    assert.ok(api.commandState().selected > 0)
+    assert.ok(api.commandState().selectedPolylines >= 0)
+
+    // 每次状态变化都派发事件：外壳功能区不用轮询/切页签
+    assert.ok(
+      stateEvents.some((event) => event.type === 'bio:draft-state-change'),
+      '状态变化要派发 bio:draft-state-change',
+    )
+    const beforeDispose = stateEvents.length
+    dispose()
+    assert.equal(globalThis.window.__draftViewportApi, undefined)
+    assert.ok(stateEvents.length > beforeDispose, '卸载后要再派发一次（按钮变回"视口尚未就绪"）')
+  } finally {
+    dispose()
   }
 })
