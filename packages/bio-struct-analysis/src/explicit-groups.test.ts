@@ -161,6 +161,21 @@ test('explicit 组不要求注册 kind：不报 group-kind-unknown，attributes 
   )
 })
 
+test('explicit 组 attributes 必须是对象：null 报 error（形状坏，不是语义问题）', () => {
+  const document = withGroup({
+    id: 1,
+    kind: '自由标签',
+    name: '编组 1',
+    membership: 'explicit',
+    attributes: null as unknown as Group['attributes'],
+  })
+  const found = validateProjectDocument(document, emptyRegistries()).issues.find(
+    (issue) => issue.code === 'group-attributes-invalid',
+  )
+  assert.equal(found?.severity, 'error')
+  assert.match(found?.message ?? '', /必须是对象/)
+})
+
 test('resolved 组保持旧校验：未注册 kind 仍是 warning', () => {
   const document = withGroup({ id: 1, kind: 'storey', name: '1F', attributes: {} })
   const report = validateProjectDocument(
