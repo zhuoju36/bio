@@ -73,6 +73,7 @@ import { t } from './i18n.js'
 
 import { createLazyArray } from './lazy-array.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { memberAnchorPoints } from './nodes.js'
 import { createPanel } from './panel.js'
 import {
   LOAD_CASE_KIND_LABELS,
@@ -85,7 +86,10 @@ import {
   materialLabel,
   sectionDefinitionLabel,
   sectionLabel,
+  solidElementTypeOf,
+  solidVertexCount,
 } from './labels.js'
+import { isSolidIssueCode, solidIssueCodeText } from './solid-diagnostics.js'
 import { store as defaultStore } from './store.js'
 import { activeMemberIdSet, filterMembersByStage } from './stages.js'
 import { splitMaxAbsComponent } from './results.js'
@@ -99,6 +103,7 @@ import {
 } from './results-components.js'
 import {
   displayNumber,
+  formatNumber as formatEngineeringNumber,
   isNegligible,
   toDisplayAngle,
   toDisplayForce,
@@ -177,12 +182,71 @@ export const RESULT_COMPONENT_OPTIONS = Object.freeze([
   { id: 'M_z', key: 'workbench.component.moment-z' },
 ])
 
-/** 分量选择器的可选项 id 集合（`overview` + 七个真分量）。 */
-const RESULT_COMPONENT_IDS = new Set(RESULT_COMPONENT_OPTIONS.map((option) => option.id))
+/**
+ * 「实体应力」结果视图的 id（P5.1）。
+ *
+ * 它**不进** {@link RESULT_COMPONENT_OPTIONS}：那一组是"端力/位移分量"，只要有
+ * 结果就能切；实体应力只在求解器真的导出了 `solidStresses` 时才有意义，所以
+ * 由 {@link resultComponentOptions} 按结果动态追加。把一个必然为空的分量
+ * 常驻在选择器里，会让没有实体单元的模型多一个点了就显示空态的死入口。
+ */
+export const SOLID_STRESS_COMPONENT = 'solid-stress'
 
-/** 是否是可切换的结果表分量（含 `overview`）。 */
+/** 实体应力的六个分量（顺序 = 文档层 `sigma` 元组）。 */
+const SOLID_STRESS_COMPONENTS = [
+  { key: 'sigma-xx', index: 0 },
+  { key: 'sigma-yy', index: 1 },
+  { key: 'sigma-zz', index: 2 },
+  { key: 'tau-xy', index: 3 },
+  { key: 'tau-yz', index: 4 },
+  { key: 'tau-zx', index: 5 },
+]
+
+/** 分量选择器的可选项 id 集合（`overview` + 七个真分量 + 实体应力）。 */
+const RESULT_COMPONENT_IDS = new Set([
+  ...RESULT_COMPONENT_OPTIONS.map((option) => option.id),
+  SOLID_STRESS_COMPONENT,
+])
+
+/** 是否是可切换的结果表分量（含 `overview` 与动态出现的实体应力）。 */
 export function isResultTableComponent(value) {
   return typeof value === 'string' && RESULT_COMPONENT_IDS.has(value)
+}
+
+/**
+ * 结果里是否有实体应力（任一工况带非空 `solidStresses`）。
+ *
+ * 只认**求解结果**：文档里有体块但这次只算了组合/模态时，这里返回 false，
+ * 选择器不出现「实体应力」——没有结果时不应该给一个空入口。
+ */
+export function hasSolidStressResults(view) {
+  const cases = view?.run?.result?.cases
+  if (cases === null || cases === undefined || typeof cases !== 'object') return false
+  for (const caseResult of Object.values(cases)) {
+    const stresses = caseResult?.solidStresses
+    if (Array.isArray(stresses) && stresses.length > 0) return true
+  }
+  return false
+}
+
+/** 当前文档里是否有体块构件（用于在结果总览解释"实体应力只在单工况里"）。 */
+export function documentHasSolidMembers(view) {
+  const members = view?.document?.members
+  if (!Array.isArray(members)) return false
+  return members.some((member) => member?.kind === 'solid')
+}
+
+/**
+ * 结果标签下的分量选择项：基础分量 + （有实体应力时）实体应力。
+ *
+ * 渲染与测试都读这一个入口，避免"选择器显示按结果、切换校验按静态集合"两套。
+ */
+export function resultComponentOptions(view) {
+  if (!hasSolidStressResults(view)) return RESULT_COMPONENT_OPTIONS
+  return [
+    ...RESULT_COMPONENT_OPTIONS,
+    { id: SOLID_STRESS_COMPONENT, key: 'workbench.component.solid-stress' },
+  ]
 }
 
 /**
@@ -307,10 +371,19 @@ function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-/** 构件长度（米）：只有杆件有"杆长"，板/墙的两点是**对角角点**，量它不是长度。 */
+/**
+ * 构件长度（米）：只有杆件有"杆长"。
+ *
+ * - 面：两个 `points` 是**对角角点**，量它不是长度；
+ * - 体块：端部锚点只是"能施加支座/结点荷载的那个结点"，两锚点间距离是体块的
+ *   对角线长度，不是构件长度。体块后接 `vertices[0]` / `vertices[last]` 回退，
+ *   因此这里显式返回 `undefined`，绝不把对角线显示成 L。
+ */
 export function memberLength(member) {
-  if (isSurfaceKind(member?.kind)) return undefined
-  const points = asArray(member?.points)
+  if (isSurfaceKind(member?.kind) || member?.kind === 'solid') return undefined
+  // 框架的 `points` 是几何来源；走 memberAnchorPoints 是为了不再散落"直接读
+  // member.points"的假设（缺 points 的体块在其它入口也复用同一函数）。
+  const points = memberAnchorPoints(member) ?? []
   if (points.length < 2) return undefined
   const first = points[0]
   const last = points[points.length - 1]
@@ -554,12 +627,15 @@ export function buildMemberTable(view, range) {
   const columns = [
     { key: 'id', label: t('workbench.id'), width: '6%' },
     { key: 'kind', label: t('workbench.type'), width: '6%' },
-    { key: 'section', label: t('workbench.section'), width: '14%' },
+    // 体块的单元类型由顶点数决定（hex8 / tet4）：这是"体块派生成什么"的
+    // 第一手信息，放在类型列旁边；框架/面显示 —。
+    { key: 'element', label: t('workbench.tables.col.element'), width: '9%' },
+    { key: 'section', label: t('workbench.section'), width: '13%' },
     { key: 'material', label: t('workbench.material'), width: '9%' },
     { key: 'beta', label: 'β', numeric: true, width: '5%' },
-    { key: 'length', label: 'L / m', numeric: true, width: '7%' },
+    { key: 'length', label: 'L / m', numeric: true, width: '6%' },
     // 没有内力列（审计条目 ④）：构件表回答"这是什么"，内力归结果表。
-    { key: 'status', label: t('workbench.status'), width: '11%' },
+    { key: 'status', label: t('workbench.status'), width: '10%' },
   ]
 
   if (document === null || document === undefined) {
@@ -614,6 +690,13 @@ export function buildMemberTable(view, range) {
     }
 
     const length = memberLength(member)
+    const elementType = member?.kind === 'solid' ? solidElementTypeOf(member) : undefined
+    const elementCell =
+      member?.kind !== 'solid'
+        ? '—'
+        : elementType === undefined
+          ? t('workbench.tables.element-invalid', { count: String(solidVertexCount(member)) })
+          : `${elementType} · ${String(solidVertexCount(member))}`
     return {
       id: id ?? 0,
       kind: 'member',
@@ -621,6 +704,7 @@ export function buildMemberTable(view, range) {
       cells: [
         { text: id === undefined ? '#' : `#${String(id)}` },
         { text: memberKindLabel(member), tone: memberKindTone(member) },
+        { text: elementCell },
         { text: sectionLabel(document, member) },
         { text: materialLabel(document, member) },
         { text: betaText(member), numeric: true },
@@ -841,6 +925,12 @@ export function buildResultTable(view, range) {
     }
   }
   notes.push(t('workbench.tables.location-note'))
+  // 体块模型没有实体应力（例如这次只算了组合 / 非静力工况）：在总览里说明
+  // "实体应力只在单工况里"，否则用户会去「实体应力」里找组合那一行、找不到就
+  // 以为结果丢了。
+  if (hasSolidStressResults(view) === false && documentHasSolidMembers(view)) {
+    notes.push(t('workbench.tables.solid-stress-combination-note'))
+  }
 
   return tableModel(columns, rowCount, buildRow, range, {
     note: notes.join(' '),
@@ -1052,8 +1142,147 @@ export function buildComponentResultTable(view, component, range) {
   })
 }
 
+/**
+ * 应力读数（Pa）→ 表格数值文本。
+ *
+ * 与结果表的其它读数同一套取舍：非有限值原样标 `NaN` / `Infinity`；非零但小到
+ * 显示阈值的残差写成 `0.000`；其余 3 位有效数字（Pa 量级走科学计数法，例如
+ * `1.23e6`，比 `1230000` 更好读）。单位在表头写一次，单元格只放数。
+ */
+export function solidStressText(value) {
+  if (typeof value !== 'number') return '—'
+  if (Number.isNaN(value)) return 'NaN'
+  if (!Number.isFinite(value)) return value > 0 ? 'Infinity' : '-Infinity'
+  if (value !== 0 && isNegligible(value)) return displayNumber(0)
+  return formatEngineeringNumber(value, 3)
+}
+
+/** 一个工况结果里的实体应力条目（畸形条目跳过，不抛异常）。 */
+function solidStressEntriesOf(cases) {
+  const entries = []
+  for (const [caseName, caseResult] of Object.entries(cases)) {
+    const stresses = Array.isArray(caseResult?.solidStresses) ? caseResult.solidStresses : []
+    for (const stress of stresses) {
+      if (stress === null || typeof stress !== 'object') continue
+      if (typeof stress.element !== 'number' || !Number.isFinite(stress.element)) continue
+      entries.push({ caseName, stress })
+    }
+  }
+  // 工况顺序保持结果里的顺序（与状态表一致）；同一工况内按单元 id 升序，
+  // 这样"第 1 个单元"永远是第 1 行，不随求解器导出顺序漂移。
+  // 先给工况名建 rank 表：比较器里 `Object.keys().indexOf` 是 O(n²)。
+  const caseRank = new Map(Object.keys(cases).map((name, index) => [name, index]))
+  entries.sort(
+    (left, right) =>
+      (caseRank.get(left.caseName) ?? 0) - (caseRank.get(right.caseName) ?? 0) ||
+      left.stress.element - right.stress.element,
+  )
+  return entries
+}
+
+/**
+ * 纯函数：视图状态 → **实体应力**结果表（每单元 max von Mises + 6 个分量）。
+ *
+ * ## 为什么只在"有 solidStresses 的结果"里出现
+ *
+ * `CaseResult.solidStresses` 只在单工况线性静力结果里被导出（P5.1）；组合结果
+ * **不叠加应力**，模态 / 时程等路径也不输出。没有该字段时本表给空态并说明
+ * 原因，而不是把"没算应力"画成一行零——那会让用户以为应力为零。
+ *
+ * ## 数值口径
+ *
+ * 全部是 Pa、拉为正。`maxVonMises` 取全部积分点与重心的最大值；6 个分量取
+ * `centroid`（参数原点处的代表值），顺序 `[σxx, σyy, σzz, τxy, τyz, τzx]`。
+ * P5.1 不做结点平均 / 等值面（P5.2）。
+ */
+export function buildSolidStressTable(view, range) {
+  const columns = [
+    { key: 'case', label: t('workbench.case'), width: '10%' },
+    { key: 'element', label: t('workbench.tables.col.element-id'), width: '8%' },
+    { key: 'kind', label: t('workbench.tables.col.element-kind'), width: '7%' },
+    { key: 'max', label: t('workbench.tables.col.solid-max'), numeric: true, width: '12%' },
+    ...SOLID_STRESS_COMPONENTS.map((component) => ({
+      key: component.key,
+      label: t(`workbench.tables.col.${component.key}`),
+      numeric: true,
+      width: '10.5%',
+    })),
+  ]
+
+  const run = view?.run
+  const stale = view?.stale === true
+  if (stale) {
+    return emptyTableModel(columns, {
+      title: t('workbench.results-expired'),
+      hint: t('workbench.tables.results-stale-hint'),
+    })
+  }
+  if (run === undefined) {
+    return emptyTableModel(columns, {
+      title: t('workbench.not-solved'),
+      hint: t('workbench.tables.solid-stress-unsolved-hint'),
+    })
+  }
+  const cases = run?.result?.cases
+  if (cases === null || cases === undefined || typeof cases !== 'object') {
+    return emptyTableModel(columns, {
+      title: t('workbench.incomplete-result-data'),
+      hint: t('workbench.tables.results-invalid-hint'),
+    })
+  }
+
+  const entries = solidStressEntriesOf(cases)
+  const buildRow = (index) => {
+    const entry = entries[index]
+    if (entry === undefined) return undefined
+    const stress = entry.stress
+    const centroid = stress.centroid
+    const sigma = Array.isArray(centroid?.sigma) ? centroid.sigma : []
+    return {
+      id: `${entry.caseName}:${String(stress.element)}`,
+      kind: 'solid-stress',
+      selected: false,
+      cells: [
+        { text: entry.caseName },
+        { text: `#${String(stress.element)}` },
+        { text: typeof stress.kind === 'string' ? stress.kind : '—' },
+        { text: solidStressText(stress.maxVonMises), numeric: true },
+        ...SOLID_STRESS_COMPONENTS.map((component) => ({
+          text: solidStressText(sigma[component.index]),
+          numeric: true,
+        })),
+      ],
+    }
+  }
+
+  // 组合结果**不叠加应力**：应力表只列带 solidStresses 的单工况结果。快照里
+  // 组合与工况被合并成同一张 cases 表（没有 stress 的条目自然不进本表），所以
+  // 这里不需要区分名称，直接把口径写清楚，避免用户找不到组合行以为结果丢了。
+  const notes = []
+  if (entries.length > 0) notes.push(t('workbench.tables.solid-stress-note'))
+  if (entries.length > 0) notes.push(t('workbench.tables.solid-stress-combination-note'))
+  if (typeof run.caseName === 'string') {
+    notes.push(t('workbench.results.only-case', { case: run.caseName }))
+  }
+
+  const rowCount = entries.length
+  return tableModel(columns, rowCount, buildRow, range, {
+    note: notes.join(' '),
+    empty:
+      rowCount === 0
+        ? {
+            title: t('workbench.tables.solid-stress-empty-title'),
+            hint: t('workbench.tables.solid-stress-empty-hint'),
+          }
+        : undefined,
+  })
+}
+
 /** issue 的 code 前缀 → 可选择的实体类型（前缀是实体归属的唯一线索）。 */
 const ISSUE_OWNER_PREFIXES = [
+  // `solid-*`（P5.1）的 subject 同样是构件 id：点一行要能跳到那根体块。
+  // `member-vertices-*` 以 `member-` 开头，已被下面一条覆盖。
+  ['solid-', 'member'],
   ['member-', 'member'],
   ['section-', 'section'],
   ['material-', 'material'],
@@ -1114,6 +1343,14 @@ export function buildIssueTable(view, range) {
     } else if (typeof issue?.subject === 'string' && issue.subject.length > 0) {
       subjectText = issue.subject
     }
+    const code = typeof issue?.code === 'string' ? issue.code : t('workbench.tables.no-code')
+    const message =
+      typeof issue?.message === 'string' ? issue.message : t('workbench.tables.no-message')
+    // 体块诊断（solid-* / member-vertices-*）：code 列保留机器可读原文（可引用、
+    // 可搜索），title 补一句人话名 + 服务端原文。没有映射的码不硬猜。
+    const codeTitle = isSolidIssueCode(code)
+      ? `${solidIssueCodeText(code)}\n${message}`
+      : message
     return {
       id: index,
       kind: 'issue',
@@ -1128,8 +1365,8 @@ export function buildIssueTable(view, range) {
               ? t('workbench.tables.severity-error-title')
               : t('workbench.tables.severity-warning-title'),
         },
-        { text: typeof issue?.code === 'string' ? issue.code : t('workbench.tables.no-code') },
-        { text: typeof issue?.message === 'string' ? issue.message : t('workbench.tables.no-message') },
+        { text: code, title: codeTitle },
+        { text: message },
         { text: subjectText },
       ],
     }
@@ -1429,6 +1666,7 @@ export function buildLoadTable(view, range) {
  */
 export function buildTables(view, activeTab, range, component) {
   if (activeTab === 'results') {
+    if (component === SOLID_STRESS_COMPONENT) return buildSolidStressTable(view, range)
     return component === undefined || component === RESULT_COMPONENT_OVERVIEW
       ? buildResultTable(view, range)
       : buildComponentResultTable(view, component, range)
@@ -1494,7 +1732,7 @@ function renderComponentPicker(view, activeComponent) {
   return h(
     'div',
     { class: 'bio-table-components', style: COMPONENT_PICKER_STYLE },
-    ...RESULT_COMPONENT_OPTIONS.map((option) => {
+    ...resultComponentOptions(view).map((option) => {
       const active = option.id === activeComponent
       return h(
         'div',
@@ -2003,7 +2241,7 @@ function buildTabBar(ui, doc, view, activeTab) {
 
 /** 结果表顶部的分量选择器：分段按钮（原语 Button ghost）。 */
 function buildComponentPicker(ui, doc, view, activeComponent) {
-  const buttons = RESULT_COMPONENT_OPTIONS.map((option) => {
+  const buttons = resultComponentOptions(view).map((option) => {
     const active = option.id === activeComponent
     const button = ui.Button(
       {

@@ -563,6 +563,50 @@ test('序列化：端力/弹簧反力逐项转成普通数组，客户端 readEn
   assert.equal('springForces' in wind, false)
 })
 
+test('序列化：solidStresses 转成普通数组；缺省时整个键消失（组合不叠加应力）', () => {
+  const stress = {
+    element: 7,
+    kind: 'hex8' as const,
+    maxVonMises: 1.5e6,
+    points: [
+      { xi: 0, eta: 0, zeta: 0, sigma: [1.2e6, 2e5, 0, 0, 0, 0] as const, vonMises: 1.5e6 },
+    ],
+    centroid: {
+      xi: 0,
+      eta: 0,
+      zeta: 0,
+      sigma: [1.2e6, 2e5, 0, 0, 0, 0] as const,
+      vonMises: 1.3e6,
+    },
+  }
+  const run = sampleRun({
+    result: legacyResult({ cases: {
+        恒载: {
+          displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
+          solidStresses: [stress],
+        },
+        组合: {
+          displacements: new Float64Array([0, 0, 0, 0, 0, 0]),
+          // 组合结果不叠加应力：不能补一个空数组/空字段。
+        },
+      }, provenance: sampleRun().result.provenance }),
+  })
+
+  const serialized = serializeAnalysisRun(run)
+  const dead = serialized.result.cases['恒载']
+  assert.ok(dead !== undefined)
+  assert.equal(dead.solidStresses?.length, 1)
+  assert.equal(dead.solidStresses?.[0]?.kind, 'hex8')
+  assert.equal(dead.solidStresses?.[0]?.maxVonMises, 1.5e6)
+  assert.deepEqual(dead.solidStresses?.[0]?.centroid.sigma, [1.2e6, 2e5, 0, 0, 0, 0])
+  assertJsonSafe(serialized)
+  assert.ok(Array.isArray(dead.solidStresses?.[0]?.centroid.sigma))
+
+  const combination = serialized.result.cases['组合']
+  assert.ok(combination !== undefined)
+  assert.equal('solidStresses' in combination, false, '缺省 ≠ 应力为零')
+})
+
 /* ───────────────────────────── 过期语义 ───────────────────────────── */
 
 test('过期：stale 时 run 为 undefined，且不再执行验算（不拿旧结果算判据）', () => {

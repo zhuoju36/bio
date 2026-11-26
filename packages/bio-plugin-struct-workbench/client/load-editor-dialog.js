@@ -64,6 +64,7 @@
 import { t } from './i18n.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
+import { memberAnchorPoints } from './nodes.js'
 import {
   LOAD_TYPE_LABELS,
   LOAD_TYPE_VALUES,
@@ -230,8 +231,12 @@ export function blankLoadDraft(overrides = {}) {
 
 /**
  * 构件长度（多段控制点按折线长度求和；无法计算返回 undefined）。
+ *
+ * 体块没有"杆长"：它的端部锚点是两个对角顶点，量出来的是对角线。这里显式
+ * 返回 `undefined`（目标描述会显示 `L=?`，而不是一个错误长度）。
  */
 export function memberLength(member) {
+  if (member?.kind === 'solid') return undefined
   const points = Array.isArray(member?.points) ? member.points : []
   let length = 0
   for (let index = 1; index < points.length; index += 1) {

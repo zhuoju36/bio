@@ -26,6 +26,8 @@ import { endDisplacementsOf } from './end-displacements.ts'
 import type { SolvedElementEndDisplacements } from './end-displacements.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
+import { solidStressesOf } from './solid-stress.ts'
+import type { SolvedSolidStress } from './solid-stress.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
 import { serializeTimeHistories } from './time-history.ts'
@@ -118,6 +120,13 @@ export interface SolvedCase {
   readonly localEndForces?: SolvedLocalEndForces
   /** 端部位移（只有有释放的线性静力模型才有）；缺省 = 没有，不是零。 */
   readonly elementEndDisplacements?: SolvedElementEndDisplacements
+  /**
+   * **实体单元应力**（P5.1：只在单工况线性静力结果里出现）。
+   *
+   * 缺省 = 求解器没有导出该字段（组合结果不叠加应力 / 非静力路径 / 模型无实体），
+   * 不是"应力为零"。界面据此决定是否显示「实体应力」结果视图。
+   */
+  readonly solidStresses?: readonly SolvedSolidStress[]
   /**
    * **零刚度自动约束的全局自由度编号**（P4.1 纯板 / 纯膜）。
    *
@@ -281,6 +290,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
     // 端位移表由适配层按"模型有释放"决定是否填充（无释放时字段根本不出现），
     // 这里只负责序列化；缺省 → 键不出现，不补空表。
     const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
+    const solidStresses = solidStressesOf(value.solidStresses)
     const springForces = value.springForces
     const autoConstrained = value.autoConstrained
     return {
@@ -291,6 +301,8 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
       ...(springForces === undefined ? {} : { springForces: Array.from(springForces) }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
       ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
+      // 实体应力：缺省 → 键不出现（组合结果没有该字段，不是"应力为零"）。
+      ...(solidStresses === undefined ? {} : { solidStresses }),
       // 自动约束：非空 → 普通数组；缺省 = 没有，不补空数组（见 SolvedCase）。
       ...(autoConstrained === undefined || autoConstrained.length === 0
         ? {}

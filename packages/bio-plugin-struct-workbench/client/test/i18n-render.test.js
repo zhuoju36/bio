@@ -122,6 +122,7 @@ test('英文渲染：表格表头（单位与分量符号不翻译）', () => {
     assert.deepEqual(labels, [
       en('workbench.id'),
       en('workbench.type'),
+      en('workbench.tables.col.element'),
       en('workbench.section'),
       en('workbench.material'),
       'β',

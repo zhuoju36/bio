@@ -47,6 +47,8 @@ import {
   memberKindTone,
   sectionDefinitionLabel,
   sectionLabel,
+  solidElementTypeOf,
+  solidVertexCount,
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
 import {
@@ -357,6 +359,9 @@ function textOf(value) {
 
 /** 构件行右侧的截面短标签；`undefined` 表示不显示徽标。 */
 function memberBadge(document, member) {
+  // 体块没有截面：行右侧再挂一个「不适用（体块无截面）」徽标只会把窄列挤满，
+  // 而且每行都重复。截面不适用是属性面板要说的事，不是树行徽标。
+  if (member?.kind === 'solid') return undefined
   const label = sectionLabel(document, member)
   return label === t('workbench.unspecified') ? undefined : label
 }
@@ -584,6 +589,17 @@ export function buildModelTree(view) {
     if (member?.kind === 'surface' && member?.surface?.behavior === 'none') {
       detailParts.push(t('workbench.tree.load-only-shell'))
     }
+    // 体块：单元类型由顶点数决定（4 → tet4、8 → hex8）。把"这会派生成什么"
+    // 写在行上，用户不必点开属性面板才知道；点数不合法时如实说出期望值。
+    if (member?.kind === 'solid') {
+      const count = solidVertexCount(member)
+      const elementType = solidElementTypeOf(member)
+      detailParts.push(
+        elementType === undefined
+          ? t('workbench.tree.solid-vertices-invalid', { count: String(count) })
+          : t('workbench.tree.solid-element', { type: elementType, count: String(count) }),
+      )
+    }
     return {
       kind: 'member',
       id: id ?? 0,
@@ -604,7 +620,8 @@ export function buildModelTree(view) {
   }
   const memberItems = createLazyArray(frameMembers.length, (index) => memberItem(frameMembers[index]))
   const shellItems = createLazyArray(shellMembers.length, (index) => memberItem(shellMembers[index]))
-  // 体块 P1 fail-closed：仍然出现在树里（用户能看见、能编辑），只是不能求解。
+  // 体块（P5.1 起派生 hex8 / tet4）：独立分组，行上标出单元类型与顶点数。
+  // 创建 / 顶点编辑入口不在这里（归 P5.1b / P6），树只负责"看得见、选得中"。
   const solidItems = createLazyArray(solidMembers.length, (index) => memberItem(solidMembers[index]))
 
   // ── 截面 / 材料（**只读**定义，回答"这个截面被哪些构件用"） ──────

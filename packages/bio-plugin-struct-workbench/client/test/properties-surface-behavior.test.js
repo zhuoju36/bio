@@ -49,10 +49,24 @@ function surfaceDocument(behavior) {
   return document
 }
 
+/** 把 B1 改成合法体块（8 点 → hex8；体块不引用截面）。 */
+const SOLID_CUBE = [
+  [0, 0, 0],
+  [1, 0, 0],
+  [1, 1, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [1, 0, 1],
+  [1, 1, 1],
+  [0, 1, 1],
+]
+
 function solidDocument() {
   const document = sampleDocument()
   document.members = document.members.map((member) =>
-    member.id === 3 ? { ...member, kind: 'solid' } : member,
+    member.id === 3
+      ? { id: member.id, kind: 'solid', materialId: member.materialId, vertices: SOLID_CUBE }
+      : member,
   )
   return document
 }
@@ -192,7 +206,7 @@ test('面行为：派生原文指向别的构件时不冒充本构件的错误',
   const view = {
     document,
     selection: { kind: 'member', id: 3 },
-    derivationError: 'solid-not-implemented: 构件 9 是体块（solid）。',
+    derivationError: 'solid-density-missing: 构件 9（solid）引用的材料缺少密度。',
   }
   const properties = buildProperties(view)
   assert.equal(properties.surfaceBehaviorEdit.serverError, undefined)
@@ -299,18 +313,95 @@ test('面行为：服务端 issue（member-surface-*）按失败显示，不谎�
   assert.equal(statusText(root), '面行为非法')
 })
 
-test('体块：显示"未实现（等 P5）"状态；有派生原文时一并显示', () => {
+test('体块属性：单元类型 / 顶点数 / 截面不适用 / 铰接与 P5.2 边界', () => {
   const document = solidDocument()
   const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
-  const row = properties.rows.find((item) => item.label === t('workbench.properties.implementation'))
-  assert.match(row?.value ?? '', /P5|未实现/)
+  const valueOf = (label) => properties.rows.find((item) => item.label === label)?.value
 
+  assert.equal(valueOf(t('workbench.properties.solid.element')), 'hex8')
+  assert.equal(valueOf(t('workbench.properties.solid.vertices')), '8')
+  assert.equal(valueOf(t('workbench.section')), t('workbench.properties.solid.section-na'))
+  // 体块没有截面尺寸 / 材料来源之外的截面行。
+  assert.equal(properties.rows.some((item) => item.label === t('workbench.dimensions')), false)
+  // 顶点坐标只读、按文档顺序给全（默认在"更多属性"折叠区，不在高频项里）。
+  const vertexRows = properties.rows.filter((item) =>
+    item.label.startsWith(t('workbench.properties.solid.vertex', { index: '1' }).replace('1', '')),
+  )
+  assert.equal(vertexRows.length, 8)
+  assert.equal(vertexRows[0].value, '(0, 0, 0)')
+  assert.equal(
+    properties.highRows.some((item) => item.label === t('workbench.properties.solid.vertex', { index: '1' })),
+    false,
+    '8 个顶点不能挤进高频项',
+  )
+  // 连接假定必须写清"铰接"，能力边界写清 P5.2 暂不支持项。
+  assert.ok(properties.solidNotes.some((note) => note.includes('铰接')))
+  assert.ok(properties.solidNotes.some((note) => note.includes('P5.2')))
+  assert.equal(properties.solidNotes.some((note) => /未实现|等 P5/.test(note)), false)
+  // 不再有"实现状态 / 未实现（等 P5）"占位行。
+  assert.equal(
+    properties.rows.some((item) => /未实现|等 P5/.test(String(item.value))),
+    false,
+  )
+
+  const root = renderDom(renderProperties({ document, selection: { kind: 'member', id: 3 } }), createStubDocument())
+  const text = collectElements(root, () => true)
+    .map((element) => element.textContent ?? '')
+    .join('\n')
+  assert.match(text, /铰接/)
+  assert.match(text, /P5\.2/)
+  assert.equal(selectOf(root), undefined, '体块没有面行为下拉')
+})
+
+test('体块属性：solid-* / member-vertices-* 诊断码显示人话名与服务端原文', () => {
+  const document = solidDocument()
   const view = {
     document,
     selection: { kind: 'member', id: 3 },
-    derivationError: 'solid-not-implemented: 构件 3 是体块（solid）。femrs 有 hex8/tet4，但文档层还没有体块几何。',
+    documentIssues: [
+      {
+        code: 'solid-density-missing',
+        severity: 'error',
+        subject: 3,
+        message: '构件 3（solid）引用的材料缺少密度。',
+      },
+      {
+        code: 'member-vertices-degenerate',
+        severity: 'warning',
+        subject: 3,
+        message: '构件 3（solid）的顶点几何退化。',
+      },
+      {
+        code: 'solid-density-missing',
+        severity: 'error',
+        subject: 99,
+        message: '别的构件的问题，不应显示。',
+      },
+    ],
+    warnings: [
+      {
+        code: 'solid-rotational-dof-auto-constrained',
+        severity: 'warning',
+        message: '实体结点没有转动自由度，rx/ry/rz 被隐式固定。',
+      },
+      {
+        code: 'member-vertices-ignored',
+        severity: 'warning',
+        member: 77,
+        message: '别的构件的问题，不应显示。',
+      },
+    ],
   }
+  const properties = buildProperties(view)
+  // 文档校验 2 条 + 模型级派生 warning 1 条；别的构件与重复项都不显示。
+  assert.equal(properties.solidIssues.length, 3)
+  assert.equal(properties.solidIssues[0].code, 'solid-density-missing')
   const root = renderDom(renderProperties(view), createStubDocument())
-  assert.match(noticeText(root, 'implementation-error'), /hex8\/tet4/)
-  assert.equal(selectOf(root), undefined, '体块没有面行为下拉')
+  const codes = collectElements(root, (element) => element.dataset?.code !== undefined).map(
+    (element) => `${element.dataset.code}\n${element.textContent}`,
+  )
+  const density = codes.find((text) => text.includes('solid-density-missing')) ?? ''
+  assert.match(density, /密度/, '已知 code 必须显示人话名')
+  assert.match(density, /构件 3（solid）引用的材料缺少密度。/, '服务端原文逐字显示')
+  assert.equal(codes.some((text) => text.includes('别的构件')), false, '别的构件的问题不混进来')
 })

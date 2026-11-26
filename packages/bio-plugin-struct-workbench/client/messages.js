@@ -357,6 +357,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': '当前阶段没有活动的框架构件。',
     'workbench.tree.empty-slabs': '文档里没有面构件。',
     'workbench.tree.empty-solids': '文档里没有体块。',
+    'workbench.tree.solid-element': '{type} · {count} 顶点',
+    'workbench.tree.solid-vertices-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
     'workbench.tree.empty-supports': '文档里没有支座。',
     'workbench.tree.empty-constraints': '没有刚性楼面假定，也没有两节点连接（按柔性楼面计算）。',
@@ -545,9 +547,38 @@ export const workbenchMessages = {
       '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架，下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.derivation-other':
       '当前文档不可派生，但服务端原因没有指向这个构件（可能来自其它构件）。',
-    'workbench.properties.solid-not-implemented': '未实现（等 P5）：体块可编辑、可保存，但派生与求解会显式拒绝。',
-    'workbench.properties.implementation': '实现状态',
-    'workbench.properties.derivation-error': '当前文档不可派生（服务端原文）：{message}',
+    'workbench.properties.solid.element': '单元类型',
+    'workbench.properties.solid.vertices': '顶点数',
+    'workbench.properties.solid.vertex': '顶点 {index}',
+    'workbench.properties.solid.section-na': '不适用（体块无截面）',
+    'workbench.properties.solid.hinged':
+      '与框架共结点按**铰接**连接：实体单元没有转动自由度，框架的转角不会传给体块，不能按刚接假定。',
+    'workbench.properties.solid.boundary':
+      'P5.2 能力边界：面压力 / 温度 / 几何非线性暂不支持；应力云图、等值面与结点平均也尚未提供。体块创建 / 顶点编辑归 P5.1b / P6。',
+    'workbench.properties.solid.vertices-hint': '顶点坐标为只读值（米），按文档顺序显示；顶点编辑需要扩展更新接口，归 P5.1b。',
+
+    // ── 体块诊断码（P5.1）：code 在属性/校验表里也要能读 ─────────────
+    'workbench.issue.code.solid-analysis-unsupported': '当前分析类型不支持体块（P5.1 只支持线性静力 / 模态）',
+    'workbench.issue.code.solid-element-analysis-unsupported': '实体单元不参与该分析类型',
+    'workbench.issue.code.solid-element-load-unsupported': '实体单元不支持该荷载类型',
+    'workbench.issue.code.solid-initial-strain-unsupported': '实体单元不支持初应变荷载',
+    'workbench.issue.code.solid-prescribed-displacement-unsupported': '实体单元不支持强制位移',
+    'workbench.issue.code.solid-restraint-axes-unsupported': '实体单元不支持带局部坐标轴的支座',
+    'workbench.issue.code.solid-rotational-load-unsupported': '实体单元没有转动自由度，不能施加转动分量',
+    'workbench.issue.code.solid-temperature-unsupported': '实体单元不支持温度荷载',
+    'workbench.issue.code.solid-thermal-unsupported': '实体单元不支持热膨胀',
+    'workbench.issue.code.solid-line-load-unsupported': '实体单元不支持线荷载（框架荷载）',
+    'workbench.issue.code.solid-node-axes-unsupported': '实体单元结点不能使用局部坐标轴',
+    'workbench.issue.code.solid-settlement-unsupported': '实体单元不支持支座沉降',
+    'workbench.issue.code.solid-density-missing': '体块材料缺少密度（模态 / 自重需要）',
+    'workbench.issue.code.solid-rotational-dof-auto-constrained': '实体结点没有转动刚度，转动自由度被自动约束',
+    'workbench.issue.code.solid-frame-connection-hinged': '实体与框架共结点按铰接（实体无转动自由度）',
+    'workbench.issue.code.member-vertices-required': '体块缺少 vertices',
+    'workbench.issue.code.member-vertices-count-invalid': '体块顶点数必须是 4 或 8',
+    'workbench.issue.code.member-vertices-invalid': '体块顶点必须是 3 个有限数值',
+    'workbench.issue.code.member-vertices-duplicate': '体块存在重合顶点',
+    'workbench.issue.code.member-vertices-degenerate': '体块几何退化（体积为零或顶点顺序错误）',
+    'workbench.issue.code.member-vertices-ignored': '非体块构件带了 vertices（派生不会使用）',
     // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
     'workbench.entity-support': '支座 #{id}',
     'workbench.properties.support-title': '支座 #{id}',
@@ -615,6 +646,7 @@ export const workbenchMessages = {
     'workbench.entity-material': '材料 #{id}',
     'workbench.entity-group': '分组 #{id}',
     'workbench.member-title': '构件 #{id}',
+    'workbench.solid-title': '体块 #{id}',
     'workbench.node-title': '节点 #{id}',
     'workbench.section-title': '截面 {name}',
     'workbench.material-title': '材料 {name}',
@@ -791,7 +823,7 @@ export const workbenchMessages = {
     'workbench.loads.target.node-missing':
       '选中的节点 #{node} 已不在当前文档的派生节点里（可能构件刚被删除）：请重新选择。',
     'workbench.loads.target.node-solid':
-      '节点 #{node} 只属于体块构件（{members}）：体块当前未派生单元，不能施加节点荷载。',
+      '节点 #{node} 只属于体块构件（{members}）：体块能派生实体单元，但本次 UI 的荷载入口只对框架 / 面开放（体块无转动自由度）；体块的节点荷载需直接写在文档里。',
     'workbench.loads.target.node-not-endpoint':
       '节点 #{node} 是构件 {members} 的中间控制点或非端点角点：文档层节点荷载只能锚在构件首/末端点（points[0] / points[last]）。请先把构件在该节点处打断，或改选构件端点。',
     'workbench.loads.target.node-link-only':
@@ -955,6 +987,26 @@ export const workbenchMessages = {
     // 分量标签与结果视图的按钮同名（轴力 N / 剪力 V_y / …）；符号 N、V_y、
     // M_z 与单位 kN、kN·m、mm 是工程符号，**不进词条也不翻译**。
     'workbench.component.overview': '概览',
+    'workbench.component.solid-stress': '实体应力',
+    'workbench.tables.col.element': '单元 / 顶点',
+    'workbench.tables.col.element-id': '单元',
+    'workbench.tables.col.element-kind': '类型',
+    'workbench.tables.col.solid-max': 'max σ_vM / Pa',
+    'workbench.tables.col.sigma-xx': 'σxx / Pa',
+    'workbench.tables.col.sigma-yy': 'σyy / Pa',
+    'workbench.tables.col.sigma-zz': 'σzz / Pa',
+    'workbench.tables.col.tau-xy': 'τxy / Pa',
+    'workbench.tables.col.tau-yz': 'τyz / Pa',
+    'workbench.tables.col.tau-zx': 'τzx / Pa',
+    'workbench.tables.element-invalid': '顶点数 {count}（应为 4 或 8）',
+    'workbench.tables.solid-stress-note':
+      'Pa，拉为正；max σ_vM 取全部积分点最大值，6 个分量为重心（参数原点）代表值。',
+    'workbench.tables.solid-stress-combination-note':
+      '组合结果不叠加应力，只列单工况线性静力结果。',
+    'workbench.tables.solid-stress-empty-title': '没有实体应力结果',
+    'workbench.tables.solid-stress-empty-hint':
+      '实体应力只在单工况线性静力结果里输出；模型没有实体单元、求解器未导出，或本次只算了组合 / 非静力工况时，这里没有可显示的数据。',
+    'workbench.tables.solid-stress-unsolved-hint': '求解后这里按单元列出实体应力；组合结果不叠加应力。',
     'workbench.component.displacement': '位移',
     'workbench.component.axial': '轴力 N',
     'workbench.component.shear-y': '剪力 V_y',
@@ -1934,6 +1986,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': 'No active frame members in the current stage.', // needs-review
     'workbench.tree.empty-slabs': 'No surface members in the document.', // needs-review
     'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
+    'workbench.tree.solid-element': '{type} · {count} vertices', // needs-review
+    'workbench.tree.solid-vertices-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
     'workbench.tree.empty-supports': 'No supports in the document.', // needs-review
     'workbench.tree.empty-constraints': 'No rigid floor assumption and no two-node links (calculated as a flexible floor).', // needs-review
@@ -2117,9 +2171,38 @@ export const workbenchMessages = {
       'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules, and the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.derivation-other':
       'The document cannot be derived, but the server reason does not point at this member (it may come from another member).', // needs-review
-    'workbench.properties.solid-not-implemented': 'Not implemented (waiting for P5): solids can be edited and saved, but derivation and solving are rejected explicitly.', // needs-review
-    'workbench.properties.implementation': 'Implementation', // needs-review
-    'workbench.properties.derivation-error': 'The document cannot be derived (original server message): {message}', // needs-review
+    'workbench.properties.solid.element': 'Element type', // needs-review
+    'workbench.properties.solid.vertices': 'Vertex count', // needs-review
+    'workbench.properties.solid.vertex': 'Vertex {index}', // needs-review
+    'workbench.properties.solid.section-na': 'Not applicable (solids have no section)', // needs-review
+    'workbench.properties.solid.hinged':
+      'Shared nodes with frames are **hinged**: solid elements have no rotational DOFs, so a frame rotation is not transferred to the solid. Do not assume a rigid connection.', // needs-review
+    'workbench.properties.solid.boundary':
+      'P5.2 limits: surface pressure / temperature / geometric nonlinearity are not supported yet; stress contours, isosurfaces and nodal averaging are also not provided. Solid creation / vertex editing belongs to P5.1b / P6.', // needs-review
+    'workbench.properties.solid.vertices-hint': 'Vertex coordinates are read-only (metres), in document order; vertex editing needs an update-API extension and belongs to P5.1b.', // needs-review
+
+    // ── Solid diagnostic codes (P5.1) ───────────────────────────────
+    'workbench.issue.code.solid-analysis-unsupported': 'This analysis type does not support solids (P5.1: linear static / modal only)', // needs-review
+    'workbench.issue.code.solid-element-analysis-unsupported': 'Solid elements do not take part in this analysis type', // needs-review
+    'workbench.issue.code.solid-element-load-unsupported': 'Solid elements do not support this load type', // needs-review
+    'workbench.issue.code.solid-initial-strain-unsupported': 'Solid elements do not support initial strain loads', // needs-review
+    'workbench.issue.code.solid-prescribed-displacement-unsupported': 'Solid elements do not support prescribed displacements', // needs-review
+    'workbench.issue.code.solid-restraint-axes-unsupported': 'Solid elements do not support supports with local axes', // needs-review
+    'workbench.issue.code.solid-rotational-load-unsupported': 'Solid elements have no rotational DOFs; rotational components cannot be applied', // needs-review
+    'workbench.issue.code.solid-temperature-unsupported': 'Solid elements do not support temperature loads', // needs-review
+    'workbench.issue.code.solid-thermal-unsupported': 'Solid elements do not support thermal expansion', // needs-review
+    'workbench.issue.code.solid-line-load-unsupported': 'Solid elements do not support line (frame) loads', // needs-review
+    'workbench.issue.code.solid-node-axes-unsupported': 'Solid-element nodes cannot use local axes', // needs-review
+    'workbench.issue.code.solid-settlement-unsupported': 'Solid elements do not support support settlement', // needs-review
+    'workbench.issue.code.solid-density-missing': 'The solid material has no density (needed for modal / self-weight)', // needs-review
+    'workbench.issue.code.solid-rotational-dof-auto-constrained': 'Solid nodes have no rotational stiffness; rotational DOFs are auto-constrained', // needs-review
+    'workbench.issue.code.solid-frame-connection-hinged': 'A shared solid-frame node is hinged (solids have no rotational DOFs)', // needs-review
+    'workbench.issue.code.member-vertices-required': 'The solid is missing vertices', // needs-review
+    'workbench.issue.code.member-vertices-count-invalid': 'A solid must have exactly 4 or 8 vertices', // needs-review
+    'workbench.issue.code.member-vertices-invalid': 'Each solid vertex must be three finite numbers', // needs-review
+    'workbench.issue.code.member-vertices-duplicate': 'The solid has duplicate vertices', // needs-review
+    'workbench.issue.code.member-vertices-degenerate': 'The solid geometry is degenerate (zero volume or wrong vertex order)', // needs-review
+    'workbench.issue.code.member-vertices-ignored': 'A non-solid member carries vertices (ignored by derivation)', // needs-review
     // ── Support properties / local axes (ADR-0027) ──────────────────
     'workbench.entity-support': 'Support #{id}', // needs-review
     'workbench.properties.support-title': 'Support #{id}', // needs-review
@@ -2187,6 +2270,7 @@ export const workbenchMessages = {
     'workbench.entity-material': 'Material #{id}', // needs-review
     'workbench.entity-group': 'Group #{id}', // needs-review
     'workbench.member-title': 'Member #{id}', // needs-review
+    'workbench.solid-title': 'Solid #{id}', // needs-review
     'workbench.node-title': 'Node #{id}', // needs-review
     'workbench.section-title': 'Section {name}', // needs-review
     'workbench.material-title': 'Material {name}', // needs-review
@@ -2358,7 +2442,7 @@ export const workbenchMessages = {
     'workbench.loads.target.node-missing':
       'Selected node #{node} is no longer among the derived nodes of this document (a member may just have been deleted); select again.', // needs-review
     'workbench.loads.target.node-solid':
-      'Node #{node} belongs only to solid members ({members}); solids derive no elements yet, so they cannot take a nodal load.', // needs-review
+      'Node #{node} belongs only to solid members ({members}); solids do derive solid elements, but this UI only offers load entry points for frames / surfaces (solids have no rotational DOFs); nodal loads on solids must be written into the document directly.', // needs-review
     'workbench.loads.target.node-not-endpoint':
       'Node #{node} is an interior control point or a non-end corner of member {members}: a document-level nodal load can only anchor at the first/last control point (points[0] / points[last]). Split the member at that node first, or choose a member endpoint.', // needs-review
     'workbench.loads.target.node-link-only':
@@ -2518,6 +2602,26 @@ export const workbenchMessages = {
     // Result table "by component" view (P46). Symbols (N / V_y / M_z) and units
     // (kN / kN·m / mm) are engineering notation and stay untranslated.
     'workbench.component.overview': 'Overview', // needs-review
+    'workbench.component.solid-stress': 'Solid stress', // needs-review
+    'workbench.tables.col.element': 'Element / vertices', // needs-review
+    'workbench.tables.col.element-id': 'Element', // needs-review
+    'workbench.tables.col.element-kind': 'Type', // needs-review
+    'workbench.tables.col.solid-max': 'max σ_vM / Pa', // needs-review
+    'workbench.tables.col.sigma-xx': 'σxx / Pa', // needs-review
+    'workbench.tables.col.sigma-yy': 'σyy / Pa', // needs-review
+    'workbench.tables.col.sigma-zz': 'σzz / Pa', // needs-review
+    'workbench.tables.col.tau-xy': 'τxy / Pa', // needs-review
+    'workbench.tables.col.tau-yz': 'τyz / Pa', // needs-review
+    'workbench.tables.col.tau-zx': 'τzx / Pa', // needs-review
+    'workbench.tables.element-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
+    'workbench.tables.solid-stress-note':
+      'Pa, tension positive; max σ_vM is the maximum over all integration points; the six components are the centroid (parametric origin) representatives.', // needs-review
+    'workbench.tables.solid-stress-combination-note':
+      'Combination results do not superpose stress; linear-static case results only.', // needs-review
+    'workbench.tables.solid-stress-empty-title': 'No solid stress results', // needs-review
+    'workbench.tables.solid-stress-empty-hint':
+      'Solid stress is only exported for single-case linear-static results; when the model has no solids, the solver did not export it, or only combinations / non-static cases were solved, there is nothing to show here.', // needs-review
+    'workbench.tables.solid-stress-unsolved-hint': 'After solving, solid stress is listed per element here; combination results do not superpose stress.', // needs-review
     'workbench.component.displacement': 'Displacement', // needs-review
     'workbench.component.axial': 'Axial N', // needs-review
     'workbench.component.shear-y': 'Shear V_y', // needs-review

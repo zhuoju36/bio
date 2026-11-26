@@ -199,7 +199,21 @@ test('模型树：面行为写进行标签（板/膜/只导荷），体块进独
       { id: 2, kind: 'surface', surface: { behavior: 'membrane' }, ...surfaceBase },
       { id: 3, kind: 'surface', surface: { behavior: 'none' }, ...surfaceBase },
       { id: 4, kind: 'surface', ...surfaceBase },
-      { id: 5, kind: 'solid', points: surfaceBase.points },
+      {
+        id: 5,
+        kind: 'solid',
+        // 体块可以没有 points：几何来源是 vertices（8 点 → hex8）。
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+          [1, 0, 1],
+          [1, 1, 1],
+          [0, 1, 1],
+        ],
+      },
     ],
   })
   const model = buildModelTree({ document })
@@ -216,6 +230,44 @@ test('模型树：面行为写进行标签（板/膜/只导荷），体块进独
   assert.equal(groupOf(model, 'slabs').items[3].tone, '#7bd88f', '壳（缺省）= 绿')
   assert.equal(groupOf(model, 'solids').count, 1)
   assert.match(groupOf(model, 'solids').items[0].label, /体块 #5/)
+  // 体块行必须写出单元类型 + 顶点数（4 → tet4、8 → hex8），不能只说"体块"。
+  assert.equal(groupOf(model, 'solids').items[0].detail, 'hex8 · 8 顶点')
+})
+
+test('模型树：体块行按顶点数显示 hex8 / tet4；点数非法时给出期望值', () => {
+  const document = sampleDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'solid',
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'solid',
+        // 5 点既不是 tet4 也不是 hex8：派生会拒，树如实显示期望值。
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+          [1, 1, 1],
+        ],
+      },
+      { id: 3, kind: 'solid' },
+    ],
+  })
+  const model = buildModelTree({ document })
+  const solids = groupOf(model, 'solids').items
+  assert.deepEqual(
+    solids.map((item) => item.detail),
+    ['tet4 · 4 顶点', '顶点数 5（应为 4 或 8）', '顶点数 0（应为 4 或 8）'],
+  )
 })
 
 test('模型树：面行带维度 / 面行为标记与分类色（最小视觉区分）', () => {
