@@ -269,6 +269,13 @@ export function validateAnalysisModel(
     }
   }
 
+  // ── 质量源（IR）────────────────────────────────────────────────
+  // 派生已把"自重开关 + 节点集中质量"解析进 IR；手写 IR 也可能带它，
+  // 所以这里按运行时数据逐字段检查。质量源只对需要质量矩阵的工况有意义。
+  for (const [index, loadCase] of cases.entries()) {
+    checkCaseMassSource(loadCase, index, dofs, nodeIds, add)
+  }
+
   // ── 单元 ────────────────────────────────────────────────────────
   const elementIds = new Set<number>()
   /** 单元 id → 单元；温度荷载要按类型判断"有没有温度状态量"。 */
@@ -698,6 +705,133 @@ type AddIssue = (
   subject?: string | number,
   severity?: 'error' | 'warning',
 ) => void
+
+/**
+ * 校验**一条工况**的 `massSource`（IR）。
+ *
+ * 只对需要质量矩阵的工况有意义：模态 / 时程 / 反应谱。其它类型带这个字段
+ * 时报 **warning**（不是 error）：静力 / 屈曲结果不由质量决定，静默忽略才是
+ * 危险方向——用户会以为模态分析设置影响了静力。
+ *
+ * 字段本身按运行时不可信数据处理：缺字段 / `null` / `NaN` / 未知结构都
+ * 报问题并继续，不抛 TypeError（`validate*` 的统一约定）。
+ */
+function checkCaseMassSource(
+  rawCase: unknown,
+  index: number,
+  dofs: number,
+  nodeIds: ReadonlySet<number>,
+  add: (
+    code: string,
+    message: string,
+    subject?: string | number,
+    severity?: 'error' | 'warning',
+  ) => void,
+): void {
+  if (!isRecordValue(rawCase)) return
+  const massSource = rawCase['massSource']
+  if (massSource === undefined) return
+  const rawName = rawCase['name']
+  const name = typeof rawName === 'string' ? rawName : `cases[${index}]`
+  const type = rawCase['type']
+  if (type !== 'modal' && type !== 'time-history' && type !== 'response-spectrum') {
+    add(
+      'masssource-not-applicable',
+      `工况 ${describeValue(name)}（${String(type)}）带 massSource：质量源只影响需要质量矩阵的` +
+        '分析（模态 / 时程 / 反应谱），对静力 / 屈曲结果没有任何作用。' +
+        '字段被保留在 IR 里但不参与求解；请确认这不是"以为设置了质量源"的误解。',
+      typeof rawName === 'string' ? rawName : undefined,
+      'warning',
+    )
+    return
+  }
+  if (!isRecordValue(massSource)) {
+    add(
+      'masssource-malformed',
+      `工况 ${describeValue(name)} 的 massSource 必须是对象（{ selfWeight, nodalMasses }），` +
+        `实际 ${describeValue(massSource)}。`,
+      typeof rawName === 'string' ? rawName : undefined,
+    )
+    return
+  }
+  const selfWeight = massSource['selfWeight']
+  if (typeof selfWeight !== 'boolean') {
+    add(
+      'masssource-self-weight-invalid',
+      `工况 ${describeValue(name)} 的 massSource.selfWeight 必须是布尔值，` +
+        `实际 ${describeValue(selfWeight)}；它决定是否计入材料密度质量。`,
+      typeof rawName === 'string' ? rawName : undefined,
+    )
+  }
+  const nodalMasses = massSource['nodalMasses']
+  if (nodalMasses !== undefined && !Array.isArray(nodalMasses)) {
+    add(
+      'masssource-nodal-masses-invalid',
+      `工况 ${describeValue(name)} 的 massSource.nodalMasses 必须是数组，` +
+        `实际 ${describeValue(nodalMasses)}。`,
+      typeof rawName === 'string' ? rawName : undefined,
+    )
+    return
+  }
+  let hasPositiveMass = false
+  const entries = Array.isArray(nodalMasses) ? nodalMasses : []
+  for (const [massIndex, entry] of entries.entries()) {
+    const field = `工况 ${describeValue(name)} 的 massSource.nodalMasses[${massIndex}]`
+    if (!isRecordValue(entry)) {
+      add('masssource-nodal-mass-invalid', `${field} 必须是对象（{ node, values }）。`, typeof rawName === 'string' ? rawName : undefined)
+      continue
+    }
+    const node = entry['node']
+    if (typeof node !== 'number' || !Number.isInteger(node) || !nodeIds.has(node)) {
+      add(
+        'masssource-node-missing',
+        `${field} 的 node=${describeValue(node)} 不在分析模型的结点表里；` +
+          '质量必须加在真实存在的结点上。',
+        typeof rawName === 'string' ? rawName : undefined,
+      )
+    }
+    const values = entry['values']
+    if (!Array.isArray(values) || values.length !== 6) {
+      add(
+        'masssource-values-invalid',
+        `${field} 的 values 必须是 6 个分量 [mX,mY,mZ,rX,rY,rZ]（kg / kg·m²），` +
+          `实际 ${describeValue(values)}。`,
+        typeof rawName === 'string' ? rawName : undefined,
+      )
+      continue
+    }
+    for (const [componentIndex, value] of values.entries()) {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+        add(
+          'masssource-values-invalid',
+          `${field} 的 values[${componentIndex}]=${describeValue(value)} 非法：必须是有限非负数。`,
+          typeof rawName === 'string' ? rawName : undefined,
+        )
+        continue
+      }
+      if (value > 0) hasPositiveMass = true
+    }
+    if (dofs > 0 && dofs < 6) {
+      const rotational = values.slice(3, 6)
+      if (rotational.some((value) => typeof value === 'number' && value !== 0)) {
+        add(
+          'masssource-rotation-unsupported',
+          `${field} 给了转动惯量，但模型每结点只有 ${dofs} 个自由度（没有转动自由度）；` +
+            '转动分量无处施加，会被静默丢掉。请删掉转动分量，或把模型改为 6 自由度。',
+          typeof rawName === 'string' ? rawName : undefined,
+        )
+      }
+    }
+  }
+  if (selfWeight === false && !hasPositiveMass) {
+    add(
+      'masssource-empty',
+      `工况 ${describeValue(name)} 的 massSource.selfWeight=false，但 nodalMasses 没有贡献任何质量：` +
+        '质量矩阵将全为零，频率 / 时程结果无意义。请补上附加质量，或把 selfWeight 改回 true。',
+      typeof rawName === 'string' ? rawName : undefined,
+    )
+  }
+}
 
 /**
  * 校验**一条工况**的类型声明，返回它的求解能力类型（`AnalysisType`）。

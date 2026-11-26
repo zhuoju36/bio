@@ -72,6 +72,7 @@ import { deriveNodes, readPoint } from './nodes.js'
 import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
+import { openMassSourceDialog, massSourceRowLabel } from './mass-source-dialog.js'
 import { openTimeFunctionDialog, timeFunctionRowLabel } from './time-function-dialog.js'
 import { HEADING_STYLE, NOTE_STYLE } from './styles.js'
 import { toDisplayAngle, toDisplayPoint } from './units.js'
@@ -494,6 +495,36 @@ export function buildModelTree(view) {
     action: canOpenDefinitions ? { kind: 'open-time-function' } : undefined,
   }
 
+  // ── 质量源（模态 / 时程 / 反应谱的质量从哪来）────────────────────
+  // 与材料 / 截面不同，质量源**不参与构件引用**：引用它的是工况的
+  // `spec.massSourceName`。行可点击直接打开对话框（编辑 / 看引用数都在那里）。
+  const massSources = asArray(document.massSources)
+  const massSourceUsage = view?.definitionsUsage
+  const massSourceItems = createLazyArray(massSources.length, (index) => {
+    const massSource = massSources[index]
+    const id = finiteNumber(massSource?.id) ?? 0
+    const count = usageCount(massSourceUsage, 'mass-source', id)
+    return {
+      kind: 'mass-source',
+      id,
+      label: massSourceRowLabel(massSource),
+      detail:
+        count > 0
+          ? t('workbench.mass-source.tree-usage', { count })
+          : t('workbench.mass-source.tree-unused'),
+      massSource,
+      selected: false,
+      selectable: true,
+    }
+  })
+  const massSourceEmpty = {
+    text:
+      t('workbench.mass-source.tree-empty') +
+      ' · ' +
+      t('workbench.mass-source.tree-empty-hint'),
+    action: canOpenDefinitions ? { kind: 'open-mass-source' } : undefined,
+  }
+
   // ── 支座 ────────────────────────────────────────────────────
   const supports = asArray(document.supports).filter((support) => {
     if (activeIds === null) return true
@@ -654,6 +685,15 @@ export function buildModelTree(view) {
       items: timeFunctionItems,
       empty: timeFunctionEmpty.text,
       emptyAction: timeFunctionEmpty.action,
+      selectable: true,
+    },
+    {
+      key: 'mass-sources',
+      label: t('workbench.tree.mass-sources'),
+      count: massSourceItems.length,
+      items: massSourceItems,
+      empty: massSourceEmpty.text,
+      emptyAction: massSourceEmpty.action,
       selectable: true,
     },
     {
@@ -1023,6 +1063,34 @@ function openTimeFunctionTreeDialog(view, timeFunction) {
   }
 }
 
+/**
+ * 打开质量源对话框（模型树行 / 空组提示共用）。
+ *
+ * 与定义 / 时程函数同一入口；失败只提示，不让树的点击把面板带崩。
+ */
+function openMassSourceTreeDialog(view, massSource) {
+  const api = view?.api
+  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+    return false
+  }
+  try {
+    openMassSourceDialog(api, {
+      source: view?.source,
+      ...(massSource === undefined ? {} : { massSource }),
+      onSaved: () => view?.ui?.refresh?.(),
+    })
+    return true
+  } catch (error) {
+    api.notify?.(
+      t('workbench.mass-source.dialog-open-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+      'error',
+    )
+    return false
+  }
+}
+
 /** 一行的点击语义：组头折叠、条目选中/切阶段、"显示更多"追加。 */
 function handleTreeRowClick(row, view) {
   if (row === undefined) return
@@ -1041,6 +1109,8 @@ function handleTreeRowClick(row, view) {
       openDefinitionDialog(row.action.definition, view)
     } else if (row.action?.kind === 'open-time-function') {
       openTimeFunctionTreeDialog(view, undefined)
+    } else if (row.action?.kind === 'open-mass-source') {
+      openMassSourceTreeDialog(view, undefined)
     }
     return
   }
@@ -1055,6 +1125,10 @@ function handleTreeRowClick(row, view) {
   }
   if (item.kind === 'time-function') {
     openTimeFunctionTreeDialog(view, item.timeFunction)
+    return
+  }
+  if (item.kind === 'mass-source') {
+    openMassSourceTreeDialog(view, item.massSource)
     return
   }
   if (item.kind === 'section' || item.kind === 'material') {

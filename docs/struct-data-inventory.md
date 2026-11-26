@@ -125,7 +125,7 @@
 | 温度 × 分析类型 | 仅 `linear` / `p-delta` | 带 `temperatureLoads` 的工况只有这两类有温度求解路径；共旋（`nonlinear-static` / `arc-length`）、模态、屈曲、时程入口没有温度状态量，静默忽略会让"加了温度"与"没加"结果完全一样 | ✅ 校验器 `temperature-analysis-unsupported` **显式拒绝**（不是 warning）：派生照常产出 IR，闸门在 IR 校验 → 求解之前 |
 | 离散化 | `shellTargetSize` + 构件 `DocumentMember.segments` | 壳网格目标边长（模型级）；构件细分是**构件级**设置（模型级 `segmentsPerMember` 已从 v5 删除）。`segments` 语义见 §2 ①"构件级细分" | 🔶 `shellTargetSize` 字段保留、尚未参与派生；`segments` 已落字段 / 校验 / 派生（P2） |
 | 假定 | `rigidDiaphragm, planeSection, slabInplaneStiffness` | 每条可勾选、进计算书 | ❌ |
-| 质量源 | `massSource: 'dead' | 'dead+live'` | 模态/地震用 | ❌ |
+| 质量源 | `massSources[]`：`id / name / selfWeight? / loadPatterns? / addedMasses?`；工况用 `spec.massSourceName` 引用；legacy `spec.massSource` 保留只读语义 | 命名质量源真正改变质量矩阵：`selfWeight=false` 按工况把材料密度质量清零；`addedMasses` 6 分量（kg / kg·m²）经 `addNodalMass` 加节点质量；`loadPatterns` 只接受 `NodalLoad`，按 `m = \|fz\|/g` 加到三个平动分量。legacy `dead` / `dead+live` 两者都只取材料密度质量（旧文档逐位不变）。静力 / 屈曲不消费质量源（校验 warning） | ✅ 文档 / 校验 / 派生 / femrs 适配层 / 定义对话框 / 模型树 / 工况下拉；线面荷载转质量与转动质量内核支持待后续 |
 | 阻尼 | `dampingRatio, rayleigh` | 动力分析用 | ❌ |
 | 收敛 | `maxIterations, tolerance` | 非线性用 | ❌ |
 

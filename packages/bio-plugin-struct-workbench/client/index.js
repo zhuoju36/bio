@@ -40,6 +40,7 @@ import { openCaseDialog } from './case-dialog.js'
 import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { openMassSourceDialog } from './mass-source-dialog.js'
 import { openTimeFunctionDialog } from './time-function-dialog.js'
 import { createFileCommands } from './file-commands.js'
 import { createHistoryCommands } from './history-commands.js'
@@ -160,9 +161,15 @@ function registerDefinitionCommands(api, source, disposers) {
     source !== undefined &&
     typeof source.definitions === 'function' &&
     typeof source.saveTimeFunction === 'function'
+  const canEditMassSource = () =>
+    source !== undefined &&
+    typeof source.definitions === 'function' &&
+    typeof source.saveMassSource === 'function'
   const missingReason = '当前宿主没有提供定义编辑接口（缺 /api/struct/definitions），请在宿主桥接定义命令。'
   const missingTimeFunctionReason =
     '当前宿主没有提供时程函数编辑接口（缺 /api/struct/definitions/time-function），请在宿主桥接该端点。'
+  const missingMassSourceReason =
+    '当前宿主没有提供质量源编辑接口（缺 /api/struct/definitions/mass-source），请在宿主桥接该端点。'
 
   const commands = [
     {
@@ -208,6 +215,30 @@ function registerDefinitionCommands(api, source, disposers) {
         } catch (error) {
           api.notify?.(
             `时程函数窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      id: 'struct.define.mass-source',
+      title: definitionTitle('workbench.define.mass-source', 'massSources'),
+      tab: 'define',
+      group: 'mass-source',
+      groupLabel: () => t('workbench.group.mass-source'),
+      order: 25,
+      icon: SECTION_ICON,
+      enabled: canEditMassSource,
+      disabledReason: () => missingMassSourceReason,
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openMassSourceDialog(api, { source, onSaved: () => store.refresh() })
+        } catch (error) {
+          api.notify?.(
+            `质量源窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }

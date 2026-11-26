@@ -505,7 +505,15 @@ export function previewRows(computed) {
 /** 从 `usage` 快照读某个定义被多少根构件引用；读不到按 0（新建的定义）。 */
 export function usageCount(usage, kind, id) {
   const table =
-    usage?.[kind === 'material' ? 'materials' : kind === 'time-function' ? 'functions' : 'sections']
+    usage?.[
+      kind === 'material'
+        ? 'materials'
+        : kind === 'time-function'
+          ? 'functions'
+          : kind === 'mass-source'
+            ? 'massSources'
+            : 'sections'
+    ]
   if (table === null || typeof table !== 'object') return 0
   const count = table[String(id)]
   return typeof count === 'number' && Number.isFinite(count) ? count : 0

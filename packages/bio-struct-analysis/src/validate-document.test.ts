@@ -5057,3 +5057,281 @@ test('地面运动：静态样式引用与地面运动并存 → case-patterns-i
   assert.equal(issue?.severity, 'warning')
   assert.match(issue?.message ?? '', /groundMotion/)
 })
+
+/* ───────────────────── 命名质量源 + 附加质量 ───────────────────── */
+
+/** 一个节点荷载样式（竖向 fz），以及一条可引用它的模态工况。 */
+function massSourceDocument(
+  overrides: Partial<ProjectDocument> = {},
+): ProjectDocument {
+  const base = baseDocument()
+  return {
+    ...base,
+    patterns: [
+      ...base.patterns,
+      {
+        id: 3,
+        name: '设备荷载',
+        kind: 'dead',
+        loads: [
+          {
+            kind: 'nodal',
+            member: 1,
+            end: 'j',
+            components: { fz: -9810 },
+          },
+        ],
+      },
+    ],
+    massSources: [
+      {
+        id: 4,
+        name: '设备质量源',
+        selfWeight: false,
+        loadPatterns: [{ pattern: '设备荷载', factor: 1 }],
+        addedMasses: [
+          { target: { member: 1, end: 'j' }, components: [1000, 1000, 1000, 0, 0, 0] },
+        ],
+      },
+    ],
+    loadCases: [
+      ...base.loadCases,
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '设备质量源' },
+      },
+    ],
+    nextId: 10,
+    ...overrides,
+  } as ProjectDocument
+}
+
+test('质量源：合法定义 + 工况引用不报问题（旧文档缺省字段也照常）', () => {
+  assert.deepEqual(issuesOf(massSourceDocument()), [])
+})
+
+test('质量源：名字空 / 重复 / 保留名各自报可操作 error', () => {
+  const empty = massSourceDocument({
+    massSources: [{ id: 4, name: ' ' }],
+  })
+  assert.equal(
+    issuesOf(empty).find((issue) => issue.code === 'mass-source-name-invalid')?.severity,
+    'error',
+  )
+
+  const duplicate = massSourceDocument({
+    massSources: [
+      { id: 4, name: '设备质量源' },
+      { id: 5, name: '设备质量源' },
+    ],
+  })
+  assert.equal(
+    issuesOf(duplicate).find((issue) => issue.code === 'mass-source-name-duplicate')?.severity,
+    'error',
+  )
+
+  for (const name of ['dead', 'dead+live']) {
+    const reserved = massSourceDocument({ massSources: [{ id: 4, name }] })
+    assert.equal(
+      issuesOf(reserved).find((issue) => issue.code === 'mass-source-name-reserved')?.severity,
+      'error',
+      `${name} 必须被拒绝（与 legacy 取值歧义）`,
+    )
+  }
+})
+
+test('质量源：样式不存在 / 线面荷载样式 / 空样式都显式拒绝（不静默忽略）', () => {
+  const missing = massSourceDocument({
+    massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '不存在' }] }],
+  })
+  assert.equal(
+    issuesOf(missing).find((issue) => issue.code === 'mass-source-pattern-missing')?.severity,
+    'error',
+  )
+
+  // 恒载样式里是 LineLoad：质量源暂不支持线荷载。
+  const line = massSourceDocument({
+    massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '恒载样式' }] }],
+  })
+  const lineIssue = issuesOf(line).find(
+    (issue) => issue.code === 'mass-source-pattern-kind-unsupported',
+  )
+  assert.equal(lineIssue?.severity, 'error')
+  assert.match(lineIssue?.message ?? '', /节点荷载/)
+
+  const empty = massSourceDocument({
+    patterns: [...baseDocument().patterns, { id: 3, name: '空样式', kind: 'dead', loads: [] }],
+    massSources: [{ id: 4, name: '源', loadPatterns: [{ pattern: '空样式' }] }],
+  })
+  assert.equal(
+    issuesOf(empty).find((issue) => issue.code === 'mass-source-pattern-empty')?.severity,
+    'error',
+  )
+})
+
+test('质量源：附加质量必须锚在存在的构件端点、6 个有限非负分量且至少一个非零', () => {
+  const memberMissing = massSourceDocument({
+    massSources: [
+      {
+        id: 4,
+        name: '源',
+        addedMasses: [{ target: { member: 999, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
+      },
+    ],
+  })
+  assert.equal(
+    issuesOf(memberMissing).find((issue) => issue.code === 'mass-source-added-member-missing')?.severity,
+    'error',
+  )
+
+  const negative = massSourceDocument({
+    massSources: [
+      {
+        id: 4,
+        name: '源',
+        addedMasses: [{ target: { member: 1, end: 'j' }, components: [1, -1, 0, 0, 0, 0] }],
+      },
+    ],
+  })
+  assert.equal(
+    issuesOf(negative).find((issue) => issue.code === 'mass-source-added-components-invalid')?.severity,
+    'error',
+  )
+
+  const allZero = massSourceDocument({
+    massSources: [
+      {
+        id: 4,
+        name: '源',
+        addedMasses: [{ target: { member: 1, end: 'j' }, components: [0, 0, 0, 0, 0, 0] }],
+      },
+    ],
+  })
+  assert.equal(
+    issuesOf(allZero).find((issue) => issue.code === 'mass-source-added-components-zero')?.severity,
+    'error',
+  )
+
+  const badLength = massSourceDocument({
+    massSources: [
+      {
+        id: 4,
+        name: '源',
+        addedMasses: [
+          {
+            target: { member: 1, end: 'j' },
+            components: [1, 0, 0] as unknown as readonly [number, number, number, number, number, number],
+          },
+        ],
+      },
+    ],
+  })
+  assert.equal(
+    issuesOf(badLength).find((issue) => issue.code === 'mass-source-added-components-invalid')?.severity,
+    'error',
+  )
+})
+
+test('质量源：工况引用不存在 → error；legacy 与命名源同时给 → error', () => {
+  const missing = massSourceDocument({
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '不存在' },
+      },
+    ],
+  })
+  assert.equal(
+    issuesOf(missing).find((issue) => issue.code === 'mass-source-not-found')?.severity,
+    'error',
+  )
+
+  const conflict = massSourceDocument({
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: {
+          type: 'modal',
+          numModes: 3,
+          method: 'eigen',
+          massSource: 'dead',
+          massSourceName: '设备质量源',
+        },
+      },
+    ],
+  })
+  const issue = issuesOf(conflict).find((candidate) => candidate.code === 'mass-source-conflict')
+  assert.equal(issue?.severity, 'error')
+  assert.match(issue?.message ?? '', /只保留一种/)
+})
+
+test('质量源：模态不再要求 legacy massSource；给了非法 legacy 才报错', () => {
+  const noLegacy = massSourceDocument({
+    loadCases: [{ name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3, method: 'eigen' } }],
+  })
+  assert.equal(
+    issuesOf(noLegacy).some((issue) => issue.code === 'case-field-invalid'),
+    false,
+    '旧字段可选：没给 legacy 也没给命名源时按材料密度质量',
+  )
+
+  const badLegacy = massSourceDocument({
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: {
+          type: 'modal',
+          numModes: 3,
+          // 运行时坏值：类型断言只为构造坏文档。
+          massSource: 'dead+wind' as unknown as 'dead',
+          method: 'eigen',
+        },
+      },
+    ],
+  })
+  assert.equal(
+    issuesOf(badLegacy).find((issue) => issue.code === 'case-field-invalid')?.severity,
+    'error',
+  )
+})
+
+test('质量源：静力工况上给 massSourceName → warning（不改变静力结果，但要能看见）', () => {
+  const doc = massSourceDocument({
+    loadCases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        loads: [{ pattern: '恒载样式', factor: 1 }],
+        // 运行时坏用法：静力工况不该带质量源。
+        spec: { type: 'linear-static', massSourceName: '设备质量源' } as unknown as {
+          readonly type: 'linear-static'
+        },
+      },
+    ],
+  })
+  const issue = issuesOf(doc).find((candidate) => candidate.code === 'masssource-not-applicable')
+  assert.equal(issue?.severity, 'warning')
+  assert.match(issue?.message ?? '', /质量源只影响/)
+})
+
+test('质量源：畸形输入（缺字段 / null / NaN）报问题而不抛 TypeError', () => {
+  const malformed = massSourceDocument({
+    massSources: [
+      {
+        id: 4,
+        name: 42 as unknown as string,
+        selfWeight: 'yes' as unknown as boolean,
+        loadPatterns: 'nope' as unknown as [],
+        addedMasses: [null as unknown as never],
+      },
+    ],
+  })
+  const issues = issuesOf(malformed)
+  assert.ok(issues.some((issue) => issue.code === 'mass-source-name-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'mass-source-self-weight-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'mass-source-patterns-invalid'))
+})

@@ -1167,6 +1167,17 @@ export function attachDefinitionCommands(source, options = {}) {
     }
   }
 
+  async function saveMassSource(payload) {
+    const result = await postJson('/api/struct/definitions/mass-source', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: 'mass-source',
+      action: result.payload?.action,
+      id: result.payload?.id,
+    }
+  }
+
   async function importDefinition(payload) {
     const result = await postJson('/api/struct/definitions/import', payload)
     if (!result.ok) return result
@@ -1179,6 +1190,7 @@ export function attachDefinitionCommands(source, options = {}) {
     saveMaterial,
     saveSection,
     saveTimeFunction,
+    saveMassSource,
     importDefinition,
   })) {
     Object.defineProperty(source, name, {

@@ -694,7 +694,42 @@ interface AnalysisCaseBase extends LoadCase {
    * 该工况是 `could-not-start` + `continuation-unsupported`，**不是**从零算。
    */
   readonly continuesFrom?: string
+  /**
+   * **本工况的质量源**（派生已解析：自重开关 + 节点集中质量）。
+   *
+   * 缺省 = 只取材料密度质量（femrs lumped mass），即本字段引入前的行为。
+   * 它只对**模态 / 时程 / 反应谱**有意义：这几类分析要装配质量矩阵。
+   * 静力 / 屈曲不读它（静力结果不由质量决定），IR 校验对其它类型报 warning。
+   *
+   * 为什么放在 IR 而不是求解器自己读文档：派生把"荷载样式 → 质量"的换算
+   * （单位 g、结点锚定、同结点求和）集中做一次，求解器只按 `node/values`
+   * 调内核 `addNodalMass`；否则两个求解器各写一套换算必然漂移。
+   */
+  readonly massSource?: CaseMassSource
 }
+
+/**
+ * 一条工况解析后的质量源（IR）。
+ *
+ * `selfWeight === false` 时求解器**按工况**把单元密度清零（不改共享 IR），
+ * 因此质量只剩 {@link nodalMasses}。`nodalMasses` 是**按结点求和后**的结果，
+ * 并按结点号升序排列（哈希稳定）。
+ */
+export interface CaseMassSource {
+  /** 是否计入材料密度（自重）质量。 */
+  readonly selfWeight: boolean
+  /** 附加节点质量（6 分量，kg / kg·m²）；已按结点 / 分量求和。 */
+  readonly nodalMasses: readonly NodalMass[]
+}
+
+/** 一个结点的 6 分量集中质量（`[mX,mY,mZ,rX,rY,rZ]`，kg / kg·m²）。 */
+export interface NodalMass {
+  /** 派生结点号（文档层锚点解析而来）。 */
+  readonly node: number
+  /** 6 个分量；长度必须为 6，且至少一个非零。 */
+  readonly values: readonly number[]
+}
+
 
 /**
  * 一条分析工况（判别联合：`type` 与 `spec` 成对）。

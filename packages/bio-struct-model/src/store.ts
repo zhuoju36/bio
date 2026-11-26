@@ -18,6 +18,7 @@ import {
   StructSpecializationRegistry,
   allocateEntityId,
   isSupportAxesShape,
+  massSourceDefinitionIssues,
   migrateProjectDocument,
   nodeKey,
   supportAxesResiduals,
@@ -35,6 +36,7 @@ import type {
   Group,
   Load,
   LoadPattern,
+  MassSourceDef,
   MaterialDef,
   MemberEnd,
   Point3,
@@ -829,6 +831,10 @@ function maxEntityId(model: StructModel): number {
     model.timeFunctions === undefined
       ? []
       : requireCollection(model.timeFunctions, 'timeFunctions'),
+    // 质量源同样共用文档级 nextId：漏掉它会让后续分配撞上已用的编号。
+    model.massSources === undefined
+      ? []
+      : requireCollection(model.massSources, 'massSources'),
     // 工况与组合在 v4 里**没有实体 id**（ADR-0024 §1/§4）：名字就是身份键，
     // 不参与 nextId 高水位，也不参与 id 查重。
   ] as readonly (readonly { readonly id: number }[])[]
@@ -881,6 +887,10 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     ...(model.timeFunctions === undefined
       ? {}
       : { timeFunctions: requireCollection(model.timeFunctions, 'timeFunctions') }),
+    // 可选字段：缺省 = 没有命名质量源（只有材料密度质量），旧文档逐位不变。
+    ...(model.massSources === undefined
+      ? {}
+      : { massSources: requireCollection(model.massSources, 'massSources') }),
     loadCases:
       model.loadCases === undefined ? [] : requireCollection(model.loadCases, 'loadCases'),
     loadCombinations:
@@ -1024,6 +1034,45 @@ function renameTimeFunctionReference(
       ...(groundMotionFunction === undefined ? {} : { groundMotionFunction }),
     },
   }
+}
+
+/**
+ * 质量源被哪些工况引用（删除保护与改名时的引用同步）。
+ *
+ * 引用点是 `spec.massSourceName`（modal / time-history / response-spectrum）。
+ * legacy `spec.massSource` 不是对命名质量源的引用，不计入。
+ */
+function massSourceReferenceNames(
+  loadCases: readonly DocumentLoadCase[],
+  massSourceName: string,
+): readonly string[] {
+  const names: string[] = []
+  for (const loadCase of loadCases) {
+    const spec: unknown = loadCase.spec
+    if (!isRecord(spec)) continue
+    if (spec['massSourceName'] === massSourceName) names.push(loadCase.name)
+  }
+  return names
+}
+
+/**
+ * 整体替换一条工况的**质量源引用名**（改名时与质量源本体同一条撤销命令）。
+ *
+ * 只改 `spec.massSourceName`；legacy `spec.massSource` 不动（它不是名字引用）。
+ */
+function renameMassSourceReference(
+  loadCase: DocumentLoadCase,
+  from: string,
+  to: string,
+): DocumentLoadCase {
+  const spec: unknown = loadCase.spec
+  if (!isRecord(spec) || spec['massSourceName'] !== from) return loadCase
+  // 断言说明：这里只在一个**已知带 `massSourceName` 的 spec 对象**上改这个可选
+  // 字符串字段，`spec.type` 与其它字段原样保留，因此判别联合的分支不变。
+  return {
+    ...loadCase,
+    spec: { ...spec, massSourceName: to },
+  } as DocumentLoadCase
 }
 
 /** 按名字删除数组里的一个实体。 */
@@ -2953,6 +3002,156 @@ export class StructModelStore {
     if (first !== undefined) {
       throw new Error(`${first.code}: ${first.message}`)
     }
+  }
+
+  /* ─────────────────────────── 质量源 CRUD ─────────────────────────── */
+
+  /** 当前文档的命名质量源（只读；缺省 = 空数组）。 */
+  massSources(): readonly MassSourceDef[] {
+    return this.#doc.massSources ?? []
+  }
+
+  /** 按 id 取质量源；不存在返回 `undefined`。 */
+  getMassSource(id: number): MassSourceDef | undefined {
+    return (this.#doc.massSources ?? []).find((entry) => entry.id === id)
+  }
+
+  /**
+   * 新建命名质量源，返回分配到的 id。
+   *
+   * 名字唯一（工况按 `spec.massSourceName` 引用）；定义内容走
+   * {@link massSourceDefinitionIssues}——与文档校验器**同一份实现**。
+   */
+  addMassSource(definition: Omit<MassSourceDef, 'id'>): number {
+    this.#assertMassSourceDefinition(definition, undefined)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.#runCommand(
+      defineCommand(`新建质量源 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const massSource: MassSourceDef = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          massSources: [...(before.massSources ?? []), massSource],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            massSources: removeById(this.#doc.massSources ?? [], allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * 整体替换一个质量源——可撤销。
+   *
+   * 改名必须同一条命令内把工况引用一起改掉（与荷载样式 / 时程函数同一取舍）。
+   */
+  updateMassSource(id: number, definition: Omit<MassSourceDef, 'id'>): void {
+    const previous = this.getMassSource(id)
+    if (previous === undefined) throw new Error(`未知质量源: ${id}`)
+    this.#assertMassSourceDefinition(definition, id)
+    const next: MassSourceDef = { ...definition, id }
+    const renamed = definition.name !== previous.name
+    const renamedCases = renamed
+      ? this.#doc.loadCases.map((loadCase) =>
+          renameMassSourceReference(loadCase, previous.name, definition.name),
+        )
+      : this.#doc.loadCases
+    const previousCases = this.#doc.loadCases
+    const before = this.#doc.massSources ?? []
+
+    this.#runCommand(
+      defineCommand(`改质量源 ${id}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          massSources: replaceById(before, next),
+          ...(renamed ? { loadCases: renamedCases } : {}),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            massSources: replaceById(this.#doc.massSources ?? [], previous),
+            ...(renamed ? { loadCases: previousCases } : {}),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除质量源——可撤销；仍被工况引用时拒绝并点名工况名。
+   *
+   * 级联清空引用会让工况悄悄退回"材料密度质量"，频率变化却没有任何提示。
+   */
+  removeMassSource(id: number): void {
+    const massSource = this.getMassSource(id)
+    if (massSource === undefined) throw new Error(`未知质量源: ${id}`)
+    const references = massSourceReferenceNames(this.#doc.loadCases, massSource.name)
+    if (references.length > 0) {
+      throw new Error(
+        `质量源 ${massSource.name}（id ${id}）仍被 ${references.length} 个工况引用：` +
+          `${references.map((name) => JSON.stringify(name)).join('、')}。` +
+          '请先把这些工况改到别的质量源（或改回默认材料密度质量），再删除它。',
+      )
+    }
+    const before = this.#doc.massSources ?? []
+    this.#runCommand(
+      defineCommand(`删质量源 ${id}`, () => {
+        this.#doc = { ...this.#doc, massSources: removeById(before, id) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, massSources: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /** 质量源定义守卫（名字非空 / 唯一 + 内容）。`selfId` 用于更新时排除自己。 */
+  #assertMassSourceDefinition(
+    definition: Omit<MassSourceDef, 'id'>,
+    selfId: number | undefined,
+  ): void {
+    const name = definition.name
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error(
+        `质量源缺少名字（name 必须是非空字符串，实际 ${String(name)}）：` +
+          '工况按名字引用质量源，名字缺失等于无法被引用。',
+      )
+    }
+    const duplicate = (this.#doc.massSources ?? []).some(
+      (entry) => entry.id !== selfId && entry.name === name,
+    )
+    if (duplicate) {
+      throw new Error(
+        `质量源名 ${JSON.stringify(name)} 已存在：工况按名字引用质量源，名字必须唯一。请换一个名字。`,
+      )
+    }
+    const patternByName = new Map<string, LoadPattern>()
+    for (const pattern of this.#doc.patterns) {
+      if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
+    }
+    const memberIds = new Set(this.#doc.members.map((member) => member.id))
+    const issues = massSourceDefinitionIssues(
+      { ...definition, id: selfId ?? 0 },
+      `质量源 ${JSON.stringify(name)}`,
+      'massSource',
+      { patternByName, memberIds },
+    )
+    const first = issues[0]
+    if (first !== undefined) throw new Error(`${first.code}: ${first.message}`)
   }
 
   /**

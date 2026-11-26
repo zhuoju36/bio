@@ -240,3 +240,26 @@ test('HTTP 数据源：同时提供只读快照与定义写命令（同一个 ap
   assert.equal(result.ok, true)
   assert.deepEqual(result.definitions, { materials: [], sections: [], usage: { materials: {}, sections: {} } })
 })
+
+test('定义命令：saveMassSource 打到 /api/struct/definitions/mass-source 并保留服务端中文原因', async () => {
+  let calls = 0
+  const { fetchImpl, requests } = createFetch((url) => {
+    calls += 1
+    if (url.endsWith('/mass-source') && calls === 1) {
+      return jsonResponse(200, { kind: 'mass-source', action: 'update', id: 12 })
+    }
+    return jsonResponse(400, {
+      error: { code: 'mass-source-in-use', message: '质量源「设备」被 2 个工况引用，不能删除。', field: 'id' },
+    })
+  })
+  const source = attachDefinitionCommands(createBaseSource(), { fetch: fetchImpl })
+
+  const saved = await source.saveMassSource({ action: 'update', id: 12, massSource: { name: '设备' } })
+  assert.deepEqual(saved, { ok: true, kind: 'mass-source', action: 'update', id: 12 })
+  assert.match(requestAt(requests, 0).url, /\/api\/struct\/definitions\/mass-source$/)
+
+  const blocked = await source.saveMassSource({ action: 'delete', id: 12 })
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.error.code, 'mass-source-in-use')
+  assert.match(blocked.error.message, /2 个工况引用/)
+})
