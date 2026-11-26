@@ -1706,10 +1706,9 @@ function createRowFactory(ownerDocument, table, view) {
         if (actionButton === undefined || actionButton.nodeType !== 1) {
           actionButton = ownerDocument.createElement('button')
           actionButton.type = 'button'
+          // 外观走注入的 token 样式（`.bio-table-action`）：行工厂在 10 万行
+          // 复用时不重建按钮，样式放在 CSS 里也少一次每行 cssText 赋值。
           actionButton.className = 'bio-table-action'
-          actionButton.style.cssText =
-            'height:18px;padding:0 6px;border:1px solid #26313d;border-radius:3px;' +
-            'background:#121922;color:#ff9d9d;font-size:11px;cursor:pointer'
           actionButton.addEventListener('click', (event) => {
             event?.stopPropagation?.()
             const at = Number(row.dataset.index)
@@ -1775,8 +1774,394 @@ function cursorOf(table, tab, view) {
   return table.indexOfMember(selection.id)
 }
 
+/* ───────────────────── P2：bio-ui 原语渲染 ─────────────────────
+ *
+ * 底栏四个标签的**工具条/空态/按钮/状态**走宿主注入的 `api.ui` 原语；表格主体
+ * （`<table>` + 虚拟列表 `<tbody>`）保持原样——行复用、占位行、滚动位置都是
+ * `virtual-list.js` 的契约，这一轮不重写。
+ *
+ * 与属性面板同一套策略：每次面板重绘重建工具条/按钮（数量少、监听器闭包捕获
+ * 当次 `view`），下一次绘制前统一 `destroy()`；表格内容区/虚拟列表仍是唯一
+ * 的 DOM 所有者。**没有** `api.ui` 的旧宿主走 `renderTables` 的旧分支。
+ */
+
+/** 本层用到的原语；缺一个就整块退回旧 DOM。 */
+const TABLES_REQUIRED_PRIMITIVES = Object.freeze([
+  'Button',
+  'Card',
+  'Spacer',
+  'StatusChip',
+  'Toolbar',
+])
+
+/** 从面板视图里取原语集合；旧宿主返回 undefined。 */
+function resolveTablesPrimitiveUi(view) {
+  const ui = view?.api?.ui
+  if (ui === null || typeof ui !== 'object') return undefined
+  for (const key of TABLES_REQUIRED_PRIMITIVES) {
+    if (typeof ui[key] !== 'function') return undefined
+  }
+  return ui
+}
+
+/**
+ * 工具条原语的帧容器：每次绘制新建、下一次绘制前销毁。
+ *
+ * 不用缓存句柄：底栏工具条只有十来个节点，且标签切换/筛选清除本来就是
+ * "重画一条工具栏"；缓存带来的是"活动标签类名要 update"的复杂度，收益很小。
+ */
+function createTablesPrimitiveFrame() {
+  let frame = []
+  return {
+    beginPaint() {
+      for (const instance of frame) {
+        try {
+          instance?.destroy?.()
+        } catch (error) {
+          console.warn('[bio-workbench-client] 表格原语销毁失败', error)
+        }
+      }
+      frame = []
+    },
+    mount(build, slot) {
+      const instance = build(slot.ownerDocument)
+      frame.push(instance)
+      slot.append(instance.element)
+    },
+  }
+}
+
+/** 槽位 vnode：在 `ref` 里把原语根节点挂进来。 */
+function primitiveSlot(frame, build) {
+  return h('div', {
+    class: 'bio-ui-slot',
+    ref: (slot) => frame.mount(build, slot),
+  })
+}
+
+/** 底栏面板自己的样式（全部 token；不新增 CSS 文件、不写裸色值）。 */
+const TABLES_STYLES_ID = 'bio-workbench.tables'
+const TABLES_STYLES = `
+.bio-bottom-tables {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.bio-tables-tabbar.bio-ui-toolbar {
+  flex: 0 0 30px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 0 var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-line);
+  background: var(--bio-panel);
+}
+.bio-tables-tab.bio-ui-btn {
+  height: 26px;
+  border-radius: var(--bio-radius-md) var(--bio-radius-md) 0 0;
+  color: var(--bio-muted);
+}
+.bio-tables-tab.is-active.bio-ui-btn {
+  margin-bottom: -1px;
+  border-color: var(--bio-line);
+  border-bottom-color: var(--bio-bg);
+  background: var(--bio-bg);
+  color: var(--bio-text);
+}
+.bio-tables-components.bio-ui-toolbar {
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: var(--bio-space-1) var(--bio-space-3);
+  border-bottom: 1px solid var(--bio-table-line);
+  background: var(--bio-field);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.bio-tables-component.bio-ui-btn {
+  white-space: nowrap;
+  color: var(--bio-muted);
+}
+.bio-tables-component.is-active.bio-ui-btn {
+  border-color: var(--bio-line);
+  background: var(--bio-row);
+  color: var(--bio-text);
+}
+.bio-tables-filter.bio-ui-toolbar {
+  flex: none;
+  gap: var(--bio-space-2);
+  margin: 2px var(--bio-space-3) 0;
+  padding: 3px var(--bio-space-3);
+  border: 1px solid var(--bio-accent-border);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-sel);
+}
+.bio-tables-filter .bio-ui-chip {
+  max-width: 100%;
+  border-color: transparent;
+  background: transparent;
+  color: var(--bio-accent-text);
+}
+.bio-tables-note {
+  margin: 0;
+  padding: var(--bio-space-2) var(--bio-space-4);
+  border-bottom: 1px solid var(--bio-table-line);
+  background: var(--bio-field);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-sm);
+  line-height: 1.5;
+}
+.bio-table-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bio-bg);
+}
+.bio-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bio-tables-empty.bio-ui-card {
+  margin: var(--bio-space-4);
+}
+.bio-table-action {
+  height: 18px;
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-error-text);
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+`
+
+const tablesStyledDocuments = new WeakSet()
+
+/** 懒注入底栏样式。旧分支也调用：行内按钮/单元格改用 token 类。 */
+function ensureTablesStyles(view, doc) {
+  if (doc === null || doc === undefined || tablesStyledDocuments.has(doc)) return
+  const inject = view?.api?.injectStylesOnce
+  // 先别把文档记进"已注入"：面板可能先于 `store.setApi(api)` 挂载（apply 里
+  // 注册面板在前、注入 facade 在后），第一次绘制拿不到注入器。等有注入器
+  // 的那次重绘再真正注入并记账，否则样式会永久缺失。
+  if (typeof inject !== 'function') return
+  try {
+    inject(TABLES_STYLES_ID, TABLES_STYLES, { doc })
+    tablesStyledDocuments.add(doc)
+  } catch (error) {
+    console.warn('[bio-workbench-client] 底栏样式注入失败', error)
+  }
+}
+
+/**
+ * 标签条：Toolbar + 每个标签一个 ghost Button。
+ *
+ * 保留 `data-tab`：`tables.test.js` 与真机验收都用它点标签；`is-active` 只表达
+ * 当前项，不用禁用态（禁用会被读成"坏了"）。
+ */
+function buildTabBar(ui, doc, view, activeTab) {
+  const buttons = tableTabs().map((tab) => {
+    const active = tab.id === activeTab
+    const button = ui.Button(
+      {
+        label: tab.label,
+        variant: 'ghost',
+        size: 'sm',
+        className: active ? 'bio-tables-tab is-active' : 'bio-tables-tab',
+        onClick: () => view?.ui?.setActiveTab?.(tab.id),
+      },
+      { doc },
+    )
+    button.element.dataset.tab = tab.id
+    return button
+  })
+  const bar = ui.Toolbar(
+    {
+      ariaLabel: t('workbench.table'),
+      className: 'bio-tables-tabbar',
+      children: buttons.map((button) => button.element),
+    },
+    { doc },
+  )
+  return {
+    element: bar.element,
+    destroy() {
+      for (const button of buttons) button.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 结果表顶部的分量选择器：分段按钮（原语 Button ghost）。 */
+function buildComponentPicker(ui, doc, view, activeComponent) {
+  const buttons = RESULT_COMPONENT_OPTIONS.map((option) => {
+    const active = option.id === activeComponent
+    const button = ui.Button(
+      {
+        label: t(option.key),
+        variant: 'ghost',
+        size: 'sm',
+        className: active ? 'bio-tables-component is-active' : 'bio-tables-component',
+        onClick: () => view?.ui?.setResultComponent?.(option.id),
+      },
+      { doc },
+    )
+    button.element.dataset.component = option.id
+    return button
+  })
+  const bar = ui.Toolbar(
+    {
+      ariaLabel: t('workbench.results-table'),
+      className: 'bio-tables-components',
+      children: buttons.map((button) => button.element),
+    },
+    { doc },
+  )
+  return {
+    element: bar.element,
+    destroy() {
+      for (const button of buttons) button.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 「按定义过滤」条：StatusChip（状态）+ 清除按钮。 */
+function buildDefinitionFilterBar(ui, doc, view, table, filter) {
+  const document = view?.document
+  const label =
+    filter.kind === 'section'
+      ? sectionDefinitionLabel(document, filter.id)
+      : materialDefinitionLabel(document, filter.id)
+  const kindLabel = t(
+    filter.kind === 'section'
+      ? 'workbench.tables.definition-kind-section'
+      : 'workbench.tables.definition-kind-material',
+  )
+  const chip = ui.StatusChip(
+    {
+      text: t('workbench.tables.definition-filter', {
+        kind: kindLabel,
+        label,
+        count: table.rowCount,
+      }),
+      tone: 'info',
+      title: label,
+    },
+    { doc },
+  )
+  const spacer = ui.Spacer({}, { doc })
+  const clear = ui.Button(
+    {
+      label: t('workbench.tables.definition-filter-clear'),
+      variant: 'ghost',
+      size: 'sm',
+      onClick: () => view?.onClearDefinitionFilter?.(),
+    },
+    { doc },
+  )
+  clear.element.dataset.action = 'clear-definition-filter'
+  const bar = ui.Toolbar(
+    {
+      ariaLabel: t('workbench.tables.definition-filter', {
+        kind: kindLabel,
+        label,
+        count: table.rowCount,
+      }),
+      className: 'bio-tables-filter',
+      children: [chip.element, spacer.element, clear.element],
+    },
+    { doc },
+  )
+  bar.element.dataset.definitionFilter = filter.kind
+  return {
+    element: bar.element,
+    destroy() {
+      chip.destroy()
+      spacer.destroy()
+      clear.destroy()
+      bar.destroy()
+    },
+  }
+}
+
+/** 空态：Card（标题 + 原因/下一步），替换原来的两行灰字。 */
+function buildEmptyCard(ui, doc, empty) {
+  const card = ui.Card(
+    {
+      title: empty.title,
+      description: empty.hint,
+      padding: 'sm',
+      className: 'bio-tables-empty',
+    },
+    { doc },
+  )
+  return {
+    element: card.element,
+    destroy() {
+      card.destroy()
+    },
+  }
+}
+
+/** 原语版底栏：工具条/空态/状态走原语，表格主体与虚拟列表不动。 */
+function renderTablesWithPrimitives(view, ui, frame) {
+  frame.beginPaint()
+  const requested = view?.ui?.activeTab
+  const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
+  const activeComponent =
+    activeTab === 'results' && isResultTableComponent(view?.ui?.resultComponent)
+      ? view.ui.resultComponent
+      : RESULT_COMPONENT_OVERVIEW
+  const range = view?.ui?.lastRange?.(activeTab)
+  const table = buildTables(view, activeTab, range, activeComponent)
+
+  return h(
+    'section',
+    {
+      class: 'bio-bottom-tables',
+      dataset: { tab: activeTab },
+      ref: (slot) => ensureTablesStyles(view, slot.ownerDocument),
+    },
+    primitiveSlot(frame, (doc) => buildTabBar(ui, doc, view, activeTab)),
+    activeTab === 'results'
+      ? primitiveSlot(frame, (doc) => buildComponentPicker(ui, doc, view, activeComponent))
+      : null,
+    activeTab === 'members' && table.definitionFilter !== null && table.definitionFilter !== undefined
+      ? primitiveSlot(frame, (doc) =>
+          buildDefinitionFilterBar(ui, doc, view, table, table.definitionFilter),
+        )
+      : null,
+    table.note === undefined || table.note === ''
+      ? null
+      : h('p', { class: 'bio-tables-note' }, table.note),
+    h(
+      'div',
+      {
+        class: 'bio-table-content',
+        ref: (element) => {
+          ensureTablesStyles(view, element.ownerDocument)
+          view?.ui?.mountTable?.(element, table, activeTab, view)
+        },
+      },
+      table.empty !== undefined
+        ? primitiveSlot(frame, (doc) => buildEmptyCard(ui, doc, table.empty))
+        : renderTableShell(table),
+    ),
+  )
+}
+
 /** 纯函数：视图状态 → 底栏表格面板 vnode。 */
 export function renderTables(view) {
+  // 宿主提供 `api.ui` 时，工具条/空态/按钮走原语；表格主体与虚拟列表不动。
+  const primitiveUi = resolveTablesPrimitiveUi(view)
+  const primitiveFrame = view?.ui?.primitives
+  if (primitiveUi !== undefined && primitiveFrame !== undefined) {
+    return renderTablesWithPrimitives(view, primitiveUi, primitiveFrame)
+  }
+
   const requested = view?.ui?.activeTab
   const activeTab = TABLE_TAB_SPECS.some((tab) => tab.id === requested) ? requested : 'members'
   // 分量是面板自己的界面状态（不进 store、不持久化）：只在结果标签下有意义。
@@ -1801,7 +2186,11 @@ export function renderTables(view) {
       {
         class: 'bio-table-content',
         style: CONTENT_STYLE,
-        ref: (element) => view?.ui?.mountTable?.(element, table, activeTab, view),
+        ref: (element) => {
+          // 旧分支也用注入的 token 样式（行内按钮/单元格裁剪），避免两套观感。
+          ensureTablesStyles(view, element.ownerDocument)
+          view?.ui?.mountTable?.(element, table, activeTab, view)
+        },
       },
       table.empty !== undefined ? renderEmpty(table.empty) : renderTableShell(table),
     ),
@@ -1831,6 +2220,8 @@ function createTablesUi(repaint, store) {
   const scrollTops = new Map()
   const ranges = new Map()
   const cursors = new Map()
+  /** 工具条原语的帧容器（跨重绘保留，只存"上一帧的句柄"）。 */
+  const primitives = createTablesPrimitiveFrame()
 
   const destroyCurrent = () => {
     if (currentCleanup !== null) {
@@ -1852,6 +2243,7 @@ function createTablesUi(repaint, store) {
   }
 
   const ui = {
+    primitives,
     get activeTab() {
       return activeTab
     },
