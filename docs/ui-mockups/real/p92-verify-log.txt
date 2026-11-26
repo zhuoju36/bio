@@ -1,0 +1,65 @@
+启动演示服务（struct）：http://127.0.0.1:5150/，数据 /tmp/p92-data，工作区 /tmp/p92-workspace
+SERVER[struct] bio 最小 UI 已启动: http://127.0.0.1:5150
+PASS GET /api/profile 200：HTTP 200
+PASS struct 装配清单无 bio-plugin-cad：bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+PASS struct 能力：cad=false / struct+structAnalysis+ai=true：{"cad":false,"struct":true,"structAnalysis":true,"ai":true}
+PASS struct 装配报告无降级（不报“缺 CAD”）：[]
+PASS struct 装配报告无失败：[]
+PASS struct 不下发 CAD 客户端模块：bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct, bio-plugin-files
+PASS profile 描述明确“不含 CAD / 图纸插件”：结构工作台（femrs 求解、多高层特化）+ AI 助手；不含 CAD / 图纸插件
+PASS /api/drafts.available=false（无 CAD 能力）：HTTP 200
+PASS /api/draft → 503（不是 500）：HTTP 503
+PASS /api/draft 错误可读：当前 profile 没有装配 CAD：当前 profile（struct）没有装配 CAD 插件，无法读取图纸。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。
+PASS /api/draft/extract → 503（不是 500）：HTTP 503
+PASS 图纸提取错误明确“缺图纸能力”：当前 profile（struct）没有装配CAD/图纸插件（bio-plugin-cad），无法从图纸提取构件。手工建模与求解不受影响。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。
+PASS 图纸提取错误说明手工建模/求解不受影响：当前 profile（struct）没有装配CAD/图纸插件（bio-plugin-cad），无法从图纸提取构件。手工建模与求解不受影响。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。
+PASS 图纸提取错误给出可操作下一步（切换专业）：当前 profile（struct）没有装配CAD/图纸插件（bio-plugin-cad），无法从图纸提取构件。手工建模与求解不受影响。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。
+PASS GET /api/tools 200：HTTP 200
+PASS /api/tools = 16 个服务端工具：16 个
+PASS /api/tools 全部是 struct.*（没有 cad.*）：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged, struct.get_member, struct.list_loads, struct.update_member, struct.update_members, struct.delete_members, struct.add_member, struct.add_load, struct.remove_load, struct.undo, struct.redo
+PASS 16 个结构工具名单齐全：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged, struct.get_member, struct.list_loads, struct.update_member, struct.update_members, struct.delete_members, struct.add_member, struct.add_load, struct.remove_load, struct.undo, struct.redo
+PASS 功能区 8 个结构页签：文件 / 建模 / 定义 / 荷载 / 分析 / 结果 / 视图 / 工具
+PASS 功能区没有 CAD「开始」页签：文件 / 建模 / 定义 / 荷载 / 分析 / 结果 / 视图 / 工具
+PASS 平台功能区容器 = 1：1
+PASS 面板内旧 .bio-ribbon = 0：0
+PASS 没有 CAD 图纸视口面板
+PASS 没有 CAD 图层面板
+PASS window.__draftTools 不存在（预期）：undefined
+PASS 门式刚架工况树 3 个节点：3
+PASS 工况树初态全折叠（依赖行 0）：0 行
+PASS 只有有依赖的组合节点有折叠箭头，且朝右：[{"name":"基本组合","mark":"▸"}]
+截图 p92-01-case-tree-collapsed.png
+PASS 点箭头展开该组合的 2 条依赖行：2 行
+PASS 展开后箭头朝下：▾
+截图 p92-01b-case-tree-expanded.png
+PASS 切回门式刚架后工况树 3 个节点：3
+PASS 换工作区再回来 → 工况树回到全折叠：0 行
+PASS 折叠箭头回到朝右：▸
+PASS 门式刚架求解完成（有结果）：恒载, 风载, 基本组合
+PASS 求解结果带 inputHash：a54cc427
+PASS 模型检查后 /api/struct/state 仍 200：HTTP 200
+PASS 验算入口返回 checks（当前 profile 无规范插件 → 空表，不伪造通过）：[]
+PASS 本 profile 未装规范插件：checkSpecs 为空（如实）：[]
+截图 p92-02-struct-no-cad.png
+PASS AI 面板 16 个工具（不再有 15 个 CAD）：16 个
+PASS AI 面板工具全部是 struct.*：struct.get_document, struct.run, struct.check, struct.query_result, struct.capacity, struct.run_staged, struct.get_member, struct.list_loads, struct.update_member, struct.update_members, struct.delete_members, struct.add_member, struct.add_load, struct.remove_load, struct.undo, struct.redo
+PASS AI 工具来源：客户端 0 · 服务端 16：本轮上下文 | 可调用工具（客户端 0 · 服务端 16）
+截图 p92-03-ai-tools.png
+启动演示服务（cad-only）：http://127.0.0.1:5149/，数据 /tmp/p92-cad-data，工作区 /tmp/p92-cad-workspace
+SERVER[cad-only] bio 最小 UI 已启动: http://127.0.0.1:5149
+PASS cad-only 仍装配 bio-plugin-cad：bio-plugin-cad, bio-plugin-ai
+PASS cad-only 能力 cad=true：{"cad":true,"struct":false,"structAnalysis":false,"ai":true}
+PASS cad-only /api/drafts.available=true：HTTP 200
+PASS cad-only 功能区 = 开始 / 文件 / 工具（1 个 ribbon）：开始 / 文件 / 工具
+PASS cad-only 只有 1 个平台功能区：1
+PASS cad-only 面板内旧 .bio-ribbon = 0
+PASS cad-only window.__draftTools = 15 个 CAD 工具：15
+PASS cad-only AI 面板 = 15 个 CAD 工具：15 个
+PASS cad-only 工具全部是 cad.*：cad.get_state, cad.query_entities, cad.select, cad.move, cad.copy, cad.rotate, cad.scale, cad.mirror, cad.delete, cad.array_rect, cad.array_polar, cad.create_line, cad.undo, cad.redo, cad.fit_view
+截图 p92-04-cad-only-ok.png
+PASS 除 cad-only 预期 /api/struct/state 503 外无 4xx/5xx
+PASS 控制台除预期 503 外 0 error
+
+════════════════ P92 验收汇总 ════════════════
+通过 52 / 52
+结果：PASS

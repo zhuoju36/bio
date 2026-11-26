@@ -1046,6 +1046,11 @@ async function assemble() {
       // 打开一份文档不是"未保存修改"：首屏/切换期间产生的 document-changed
       // （SSE 的打开事件 + 宿主 reload）在这里统一清掉。
       markClean()
+      // 首屏 open 完成后就不再复用这个 promise：否则用户以后从别的专业/工作区
+      // 切回"首屏工作区"时，onWorkspaceChange 会拿到一个**早已 resolve** 的
+      // promise，宿主不再真正 open，文档停在上一个工作区。复用只对首屏并发
+      // 那一次有意义（见上面 initialOpen 的注释）。
+      initialOpen = null
     }
   }
 
