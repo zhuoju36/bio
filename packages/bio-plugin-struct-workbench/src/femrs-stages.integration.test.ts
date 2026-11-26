@@ -11,6 +11,7 @@ import { CONVENTIONS, FORMAT_VERSION, caseResultOf } from '@zhuoju36/bio-struct-
 import type {
   AnalysisModel,
   StagedConstructionStage,
+  Group,
   LoadPattern,
   MaterialDef,
   ProjectDocument,
@@ -22,6 +23,7 @@ import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
 import type { ElementLocalEndForces } from '@zhuoju36/bio-struct-analysis'
 
 import structWorkbenchPlugin from './index.ts'
+import type { StagedStageResult } from './services.ts'
 
 /**
  * 真机验收：施工阶段（ADR-0022 §八 的 A–D 四个算例）。
@@ -83,6 +85,7 @@ function baseDocument(args: {
   readonly patterns: readonly LoadPattern[]
   readonly loadCases: ProjectDocument['loadCases']
   readonly documentStages?: readonly StagedConstructionStage[]
+  readonly groups?: readonly Group[]
 }): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -96,7 +99,7 @@ function baseDocument(args: {
     members: args.members,
     sections: args.sections,
     materials: args.materials,
-    groups: [],
+    groups: args.groups ?? [],
     supports: args.supports,
     patterns: args.patterns,
     loadCases:
@@ -763,4 +766,206 @@ test('算例 D（真机）：单阶段自重 ≡ 一次性 gravity（位移/反�
   } finally {
     await harness.dispose()
   }
+})
+
+
+/* ───────────────────────── 按组 vs 手写 id（ADR-0036） ───────────────────────── */
+
+function explicitGroup(id: number, name: string): Group {
+  return { id, kind: 'group', name, membership: 'explicit', attributes: {} }
+}
+
+/**
+ * 同一份三段悬臂：A 用 `activateGroups`（显式编组），B 手写展开后的构件 id。
+ *
+ * 两个文档的**阶段内容完全等价**，只是表达方式不同；派生把组展开后，IR 应当
+ * 逐位一致——因此真实 femrs 求解的逐阶段累计位移 / 反力 / 端力也必须一致。
+ */
+function cantileverStagedByDocument(byGroup: boolean): ProjectDocument {
+  const base = cantileverDocument(true)
+  const groupIds = [901, 902, 903]
+  const stagedCase = base.loadCases.find((candidate) => candidate.type === 'staged-construction')
+  if (stagedCase === undefined || stagedCase.type !== 'staged-construction') {
+    throw new Error('夹具没有施工阶段工况')
+  }
+  const stages: readonly StagedConstructionStage[] = byGroup
+    ? [
+        { name: '第 1 段', activateGroups: [groupIds[0] ?? 0], loads: [{ pattern: 'w1', factor: 1 }] },
+        { name: '第 2 段', activateGroups: [groupIds[1] ?? 0], loads: [{ pattern: 'w2', factor: 1 }] },
+        { name: '第 3 段', activateGroups: [groupIds[2] ?? 0], loads: [{ pattern: 'w3', factor: 1 }] },
+      ]
+    : [
+        { name: '第 1 段', activates: [1], loads: [{ pattern: 'w1', factor: 1 }] },
+        { name: '第 2 段', activates: [2], loads: [{ pattern: 'w2', factor: 1 }] },
+        { name: '第 3 段', activates: [3], loads: [{ pattern: 'w3', factor: 1 }] },
+      ]
+  return {
+    ...base,
+    nextId: 1000,
+    groups: byGroup
+      ? [explicitGroup(groupIds[0] ?? 0, '第 1 段组'), explicitGroup(groupIds[1] ?? 0, '第 2 段组'), explicitGroup(groupIds[2] ?? 0, '第 3 段组')]
+      : [],
+    members: byGroup
+      ? base.members.map((member) => ({
+          ...member,
+          groupIds:
+            member.id === 1
+              ? [groupIds[0] ?? 0]
+              : member.id === 2
+                ? [groupIds[1] ?? 0]
+                : [groupIds[2] ?? 0],
+        }))
+      : base.members.map((member) => ({ ...member })),
+    loadCases: base.loadCases.map((candidate) =>
+      candidate.type === 'staged-construction'
+        ? { ...candidate, spec: { type: 'staged-construction', stages } }
+        : candidate,
+    ),
+  }
+}
+
+function assertVectorClose(
+  actual: Float64Array | undefined,
+  expected: Float64Array | undefined,
+  label: string,
+): void {
+  assert.ok(actual !== undefined && expected !== undefined, `${label}：两边都必须有数据（缺省 ≠ 0）`)
+  assert.equal(actual.length, expected.length, `${label}：长度`)
+  for (let index = 0; index < actual.length; index += 1) {
+    const left = actual[index] ?? 0
+    const right = expected[index] ?? 0
+    assert.ok(
+      Math.abs(left - right) <= 1e-12 * Math.max(1, Math.abs(right)),
+      `${label}：分量 ${index} 不一致（${left} vs ${right}）`,
+    )
+  }
+}
+
+function assertEndForcesClose(
+  actual: StagedStageResult['cumulative']['endForces'],
+  expected: StagedStageResult['cumulative']['endForces'],
+  label: string,
+): void {
+  assert.ok(actual !== undefined && expected !== undefined, `${label}：两边都必须有端力表`)
+  assert.deepEqual(actual.elementIds, expected.elementIds, `${label}：单元 id 表`)
+  assert.deepEqual(actual.offsets, expected.offsets, `${label}：偏移表`)
+  assert.deepEqual(actual.bases, expected.bases, `${label}：端力基准`)
+  assert.deepEqual(actual.types, expected.types, `${label}：端力类型`)
+  assertVectorClose(actual.values, expected.values, label)
+}
+
+test(
+  '真机：按组阶段与手写 id 阶段求解，逐阶段位移 / 反力 / 端力一致（1e-12）',
+  { skip: SKIP },
+  async (t) => {
+    const byGroupDocument = cantileverStagedByDocument(true)
+    const byIdDocument = cantileverStagedByDocument(false)
+    const byGroup = await harnessWith(byGroupDocument)
+    const byId = await harnessWith(byIdDocument)
+    try {
+      const groupRun = await byGroup.runStaged()
+      const idRun = await byId.runStaged()
+      assert.equal(groupRun.stages.length, 3)
+      assert.equal(idRun.stages.length, 3)
+      assert.equal(groupRun.inputHash, idRun.inputHash, '阶段输入哈希必须一致')
+
+      for (const [index, groupStage] of groupRun.stages.entries()) {
+        const idStage = idRun.stages[index]
+        assert.ok(idStage !== undefined)
+        const label = `第 ${index + 1} 阶段`
+        assert.deepEqual(groupStage.members, idStage.members, `${label}：新增构件`)
+        assert.deepEqual(groupStage.elements, idStage.elements, `${label}：新增单元`)
+        assert.deepEqual(groupStage.activeElements, idStage.activeElements, `${label}：活动单元`)
+        assertVectorClose(
+          groupStage.cumulative.displacements,
+          idStage.cumulative.displacements,
+          `${label}：累计位移`,
+        )
+        assertVectorClose(
+          groupStage.cumulative.reactions,
+          idStage.cumulative.reactions,
+          `${label}：累计反力`,
+        )
+        assertVectorClose(
+          groupStage.incremental.displacements,
+          idStage.incremental.displacements,
+          `${label}：增量位移`,
+        )
+        assertEndForcesClose(
+          groupStage.cumulative.endForces,
+          idStage.cumulative.endForces,
+          `${label}：累计端力`,
+        )
+        const maxDisplacement = Math.max(
+          ...Array.from(groupStage.cumulative.displacements, (value) => Math.abs(value)),
+        )
+        const maxReaction = Math.max(
+          ...Array.from(groupStage.cumulative.reactions ?? [], (value) => Math.abs(value)),
+        )
+        t.diagnostic(
+          `${label}：|δ|max=${maxDisplacement.toExponential(9)}，|R|max=${maxReaction.toExponential(9)}，` +
+            `单元 ${groupStage.activeElements.length}（两边逐位一致）`,
+        )
+      }
+      t.diagnostic(`阶段哈希（两种写法相同）：${groupRun.inputHash}`)
+    } finally {
+      await byGroup.dispose()
+      await byId.dispose()
+    }
+  },
+)
+
+test('真机装配：壳 / 实体组在打开阶段就给出可读的 fail-closed 错误', async () => {
+  const base = cantileverDocument(true)
+  const shellMember: ProjectDocument['members'][number] = {
+    id: 9,
+    kind: 'surface',
+    name: '板',
+    sectionId: 2,
+    materialId: 6,
+    surface: { behavior: 'shell' },
+    points: [
+      [0, 0, 0],
+      [3, 0, 4],
+    ],
+    corners: [
+      [0, 0, 0],
+      [3, 0, 0],
+      [3, 0, 4],
+      [0, 0, 4],
+    ],
+    groupIds: [902],
+  }
+  const stagedCase = base.loadCases.find((candidate) => candidate.type === 'staged-construction')
+  if (stagedCase === undefined) throw new Error('夹具没有施工阶段工况')
+  const doc: ProjectDocument = {
+    ...base,
+    nextId: 1000,
+    members: [...base.members, shellMember],
+    groups: [explicitGroup(902, '板组')],
+    loadCases: base.loadCases.map((candidate) =>
+      candidate.type === 'staged-construction'
+        ? {
+            ...candidate,
+            spec: {
+              type: 'staged-construction',
+              stages: [
+                { name: '第 1 段', activates: [1, 2, 3], loads: [{ pattern: 'w1', factor: 1 }] },
+                { name: '第 2 段', activateGroups: [902] },
+              ],
+            },
+          }
+        : candidate,
+    ),
+  }
+  await assert.rejects(
+    async () => {
+      const harness = await harnessWith(doc)
+      await harness.dispose()
+    },
+    (error: Error) =>
+      /2 结点单元/.test(error.message) &&
+      /板组/.test(error.message) &&
+      /P5.2/.test(error.message),
+  )
 })
