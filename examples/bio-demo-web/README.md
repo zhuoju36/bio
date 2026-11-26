@@ -32,6 +32,44 @@ wasm-bindgen --target nodejs --out-dir pkg-geom --out-name draft_geom \
 服务端会自动探测 `../draft-rs/pkg-geom/draft_geom.js`；也可以用
 `DRAFT_GEOM_MODULE=/path/to/draft_geom.js` 指定。没有它，其余功能不受影响。
 
+## 图纸内核（`DRAFT_MODULE`）与 profile 预检
+
+`struct` profile **不装 CAD 插件**，启动不需要任何图纸内核。`cad-only`（以及任何
+装配层包含 `bio-plugin-cad` 的 profile）需要 draft-rs 的 Node 产物 `draft_io.js`：
+
+```bash
+# draft-rs 仓库
+cargo build -p draft-io --target wasm32-unknown-unknown --release
+wasm-bindgen --target nodejs --out-dir pkg --out-name draft_io \
+  target/wasm32-unknown-unknown/release/draft_io.wasm
+
+# bio 仓库
+DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js BIO_PROFILE=cad-only pnpm run demo:web
+```
+
+路径解析优先级：显式 `DRAFT_MODULE` → 兼容别名 `BIO_DRAFT_MODULE` → 没有。
+**不自动探测** `draft-rs` 的位置：开发机真实路径只出现在本节与验收脚本里，产品
+代码不硬编码对另一个仓库的依赖。路径只做**存在性预检**（绝对路径 → `realpath` →
+普通文件 → `.js` → 可读），不 import/执行模块。
+
+启动与切换都会先预检目标 profile 是否需要 CAD：
+
+| 场景 | 行为 |
+|---|---|
+| `BIO_PROFILE=struct`，未设置 `DRAFT_MODULE` | 正常启动（struct 不装 CAD） |
+| `BIO_PROFILE=cad-only`，未设置/路径无效 | **启动快速失败**：打印一次可操作诊断并以非 0 退出，不会带病启动到切 cad-only 才炸 |
+| `struct` 下 `POST /api/profile/switch` 到 `cad-only`，模块不可用 | **dispose 之前**返回 409 `draft-module-missing` / `draft-module-unreadable`；服务仍停在 struct，原界面/端点完整 |
+| 模块可用后切换 | 200，正常 `dispose`/`apply`，CAD 插件拿到解析后的路径 |
+
+启动失败日志示例（缺模块时**只打印一次**，不刷屏）：
+
+```text
+[bio-demo] 启动预检失败：当前 profile（cad-only）需要 CAD 插件（bio-plugin-cad），但 DRAFT_MODULE 不可用：未设置 DRAFT_MODULE（也没有设置兼容别名 BIO_DRAFT_MODULE）。请设置 DRAFT_MODULE=/path/to/draft-rs/pkg/draft_io.js 后重启服务；不需要图纸时改用 BIO_PROFILE=struct 启动。
+```
+
+契约、错误码与真机验收见
+[`docs/ui-mockups/real/p103-draft-preflight.md`](../../docs/ui-mockups/real/p103-draft-preflight.md)。
+
 ## 布局
 
 ![门式刚架](docs/shell-portal-frame.png)
@@ -276,6 +314,7 @@ toast 会消失，但"少了半块界面"不该消失。
 
 ## 已知限制
 
+- 不自动发现 `draft_io.js`：部署方必须显式设置 `DRAFT_MODULE`（或 `BIO_DRAFT_MODULE`）；预检只校验路径，不校验 wasm 产物本身是否可用
 - 尚无撤销/重做 UI（`CommandStack` 在 P2-c 已就绪，未接界面）
 - 尚无内力云图（只显示变形后形状）
 - 单元均布荷载暂不支持（适配层显式拒绝）

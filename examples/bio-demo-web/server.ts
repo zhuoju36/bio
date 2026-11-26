@@ -78,6 +78,11 @@ import {
   resolveStartupProfile,
 } from './src/profile-switch.ts'
 import type { ProfileCapabilities, ProfileEnvironment } from './src/profile-switch.ts'
+import {
+  DRAFT_MODULE_ENV,
+  adoptDraftModulePath,
+  preflightDraftModule,
+} from './src/draft-module.ts'
 import { encodeSolveResponse, solveRequest } from './src/solve.ts'
 import {
   isSolveInProgressError,
@@ -266,12 +271,46 @@ const DRAFT_FIXTURES = {
 const activeProfileStore = createActiveProfileStore(DATA_DIR, {
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
-const startup = resolveStartupProfile({
-  envProfile: process.env['BIO_PROFILE'],
-  store: activeProfileStore,
-  warn: (message) => console.warn(`[bio-demo] ${message}`),
-})
+let startup: ReturnType<typeof resolveStartupProfile>
+try {
+  startup = resolveStartupProfile({
+    envProfile: process.env['BIO_PROFILE'],
+    store: activeProfileStore,
+    warn: (message) => console.warn(`[bio-demo] ${message}`),
+  })
+} catch (error) {
+  // 原来这里会抛到顶层（堆栈 + 非 0）；语义不变（启动失败），但补上 DRAFT
+  // 预检说明：profile 都确定不了，就无法判断目标是否需要 CAD。
+  console.error(
+    `[bio-demo] 无法确定启动 profile：${error instanceof Error ? error.message : String(error)}`,
+  )
+  console.error(
+    '[bio-demo] 提示：profile 未确定时不做 DRAFT 预检；' +
+      `若目标 profile 含 CAD（如 cad-only），启动后仍需 ${DRAFT_MODULE_ENV} 指向 draft_io.js。`,
+  )
+  process.exit(1)
+}
 const profile = startup.profile
+
+// ── 启动预检：当前 profile 需要 CAD 吗？ ─────────────────────
+//
+// 必须在 createHost/apply 之前：否则 struct 启动看似正常，切 cad-only 才在
+// dispose 之后暴露「插件构造失败（fiber 未进入 ACTIVE）」。失败只打印**一次**
+// 完整诊断（缺什么、为什么这个 profile 需要、怎么补）并以非 0 退出。
+const startupDraft = preflightDraftModule({ profile, phase: 'startup' })
+if (!startupDraft.ok) {
+  console.error(`[bio-demo] 启动预检失败：${startupDraft.message}`)
+  process.exit(1)
+}
+// 别名命中时写回主变量：CAD 插件只认 DRAFT_MODULE 或 manifest 配置。
+// 显式设置的主变量不会被覆盖（见 adoptDraftModulePath）。
+adoptDraftModulePath(startupDraft)
+if (startupDraft.required) {
+  console.log(
+    `[bio-demo] DRAFT 预检通过：profile ${profile.id} 需要 CAD，` +
+      `内核 ${startupDraft.path}（来源 ${startupDraft.source}）`,
+  )
+}
 
 const host = createHost()
 await host.start()
@@ -417,6 +456,17 @@ const switchController = new ProfileSwitchController({
     benchGeometryCache.clear()
   },
   onChange: (environment) => applyEnvironment(environment),
+  // 切换前预检：目标 profile 需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
+  // 这里**在 dispose 之前**返回，控制器的状态机不会 publish null；成功时把
+  // 解析到的路径写回 DRAFT_MODULE（别名场景），再交给 apply。
+  preflight: (target) => {
+    const result = preflightDraftModule({ profile: target, phase: 'switch' })
+    if (result.ok) {
+      adoptDraftModulePath(result)
+      return undefined
+    }
+    return { status: result.status, code: result.code, message: result.message }
+  },
   warn: (message) => console.log(`[bio-demo] ${message}`),
 })
 

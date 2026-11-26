@@ -41,9 +41,11 @@ import {
 import type {
   ActiveProfileStore,
   ProfileEnvironment,
+  ProfilePreflightFailure,
   ProfileSwitchRuntime,
 } from './profile-switch.ts'
 import { CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+import { preflightDraftModule } from './draft-module.ts'
 
 /** 造一份装配报告：默认全部成功。 */
 function report(
@@ -124,6 +126,10 @@ interface HarnessOptions {
   readonly store?: MemoryStore
   readonly onChange?: (environment: ProfileEnvironment | null) => void
   readonly warn?: (message: string) => void
+  /** 装配前预检替身；缺省放行（大多数测试只关心切换状态机本身）。 */
+  readonly preflight?: (target: BioProfile) => ProfilePreflightFailure | undefined
+  readonly initialProfile?: BioProfile
+  readonly initialReport?: ApplyReport
 }
 
 /** 已用 struct profile 初始化的控制器（大多数测试的起点）。 */
@@ -133,6 +139,7 @@ function harness(options: HarnessOptions = {}) {
   const store: MemoryStore = options.store ?? memoryStore()
   const warnings: string[] = []
   const changes: (ProfileEnvironment | null)[] = []
+  const preflightCalls: string[] = []
   const runtime =
     options.runtime ??
     createRuntime(events, async (profile) => (profile.id === 'struct' ? STRUCT_REPORT : CAD_REPORT))
@@ -150,13 +157,34 @@ function harness(options: HarnessOptions = {}) {
       changes.push(environment)
       options.onChange?.(environment)
     },
+    preflight: (target) => {
+      preflightCalls.push(target.id)
+      return options.preflight?.(target)
+    },
     warn: (message) => {
       warnings.push(message)
       options.warn?.(message)
     },
   })
-  controller.initialize(STRUCT_PROFILE, STRUCT_REPORT)
-  return { controller, events, resets, store, warnings, changes, runtime }
+  controller.initialize(
+    options.initialProfile ?? STRUCT_PROFILE,
+    options.initialReport ?? STRUCT_REPORT,
+  )
+  return { controller, events, resets, store, warnings, changes, runtime, preflightCalls }
+}
+
+/**
+ * 与 `server.ts` 相同的接线：目标需要 CAD 时解析 DRAFT_MODULE，失败转成预检失败。
+ * 这里刻意不注入 `process.env`，环境完全由测试参数决定。
+ */
+function draftPreflight(
+  env: Readonly<Record<string, string | undefined>>,
+): (target: BioProfile) => ProfilePreflightFailure | undefined {
+  return (target) => {
+    const result = preflightDraftModule({ profile: target, env, phase: 'switch' })
+    if (result.ok) return undefined
+    return { status: result.status, code: result.code, message: result.message }
+  }
 }
 
 test('切换成功：dispose → resetSession → apply(target)，active/能力/客户端模块重建并持久化', async () => {
@@ -243,7 +271,8 @@ test('目标 apply 抛错：回滚到原 profile，返回 500 且不持久化新
   let calls = 0
   const runtime = createRuntime(events, async (profile) => {
     calls += 1
-    if (profile.id === 'cad-only') throw new Error('DRAFT_MODULE 未设置')
+    // 预检不注入（等价于"预检漏过"）：这里钉的是 apply 抛错后的回滚契约。
+    if (profile.id === 'cad-only') throw new Error('femrs 插件构造失败')
     return STRUCT_REPORT
   })
   const { controller, store } = harness({ events, runtime })
@@ -254,7 +283,7 @@ test('目标 apply 抛错：回滚到原 profile，返回 500 且不持久化新
   assert.equal(result.status, 500)
   assert.equal(result.body.error.code, 'profile-switch-failed')
   assert.match(result.body.error.message, /已回滚到原 profile/)
-  assert.match(result.body.error.message, /DRAFT_MODULE 未设置/)
+  assert.match(result.body.error.message, /femrs 插件构造失败/)
   // dispose → reset → apply(目标) → dispose(残留) → apply(原 profile)
   assert.deepEqual(events, [
     'dispose',
@@ -535,4 +564,119 @@ test('持久化是原子写：落盘内容可读、目录里不残留临时文�
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+/* ── 装配前预检（CAD 的 DRAFT_MODULE）────────────────────────── */
+
+test('目标含 CAD 但 DRAFT_MODULE 未设置：409 draft-module-missing，且不 dispose/apply/publish(null)', async () => {
+  const { controller, events, store, changes } = harness({ preflight: draftPreflight({}) })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'draft-module-missing')
+  // 可操作文案：谁需要 CAD、缺什么、怎么补、还能退到哪。
+  assert.match(result.body.error.message, /目标 profile（cad-only）需要 CAD 插件/)
+  assert.match(result.body.error.message, /未设置 DRAFT_MODULE/)
+  assert.match(result.body.error.message, /DRAFT_MODULE=\/path\/to\/draft-rs\/pkg\/draft_io\.js/)
+  assert.match(result.body.error.message, /先切回 struct/)
+
+  // 关键契约：失败发生在 dispose 之前，原环境完整，没有半切换。
+  assert.deepEqual(events, [], '预检失败不得 dispose / resetSession / apply')
+  assert.deepEqual(store.writes, [], '失败切换不得持久化')
+  assert.equal(controller.active?.active.profile.id, 'struct')
+  assert.deepEqual(
+    changes.map((environment) => environment?.active.profile.id ?? null),
+    ['struct'],
+    '不得发布 null（那会让所有 /api/* 短暂 503）',
+  )
+})
+
+test('DRAFT_MODULE 指向不存在的文件：409 draft-module-missing，原因含路径', async () => {
+  const { controller, events } = harness({
+    preflight: draftPreflight({ DRAFT_MODULE: '/tmp/bio-p103-does-not-exist/draft_io.js' }),
+  })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'draft-module-missing')
+  assert.match(result.body.error.message, /指向的文件不存在/)
+  assert.match(result.body.error.message, /bio-p103-does-not-exist/)
+  assert.deepEqual(events, [])
+})
+
+test('DRAFT_MODULE 是相对路径：409 draft-module-unreadable（不猜工作目录）', async () => {
+  const { controller, events } = harness({
+    preflight: draftPreflight({ DRAFT_MODULE: 'draft-rs/pkg/draft_io.js' }),
+  })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'draft-module-unreadable')
+  assert.match(result.body.error.message, /不是绝对路径/)
+  assert.deepEqual(events, [])
+})
+
+test('目标不含 CAD（struct）：预检放行，不要求 DRAFT_MODULE', async () => {
+  const { controller, events } = harness({
+    initialProfile: CAD_ONLY_PROFILE,
+    initialReport: CAD_REPORT,
+    preflight: draftPreflight({}),
+  })
+  const result = await controller.switchTo('struct')
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(events, ['dispose', 'reset-session', 'apply:struct'])
+})
+
+test('目标含 CAD 且模块存在：预检放行，正常切换到 cad-only', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-p103-module-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const modulePath = join(dir, 'draft_io.js')
+  writeFileSync(modulePath, '// draft-io stub\n')
+
+  const { controller, events, preflightCalls, store } = harness({
+    preflight: draftPreflight({ DRAFT_MODULE: modulePath }),
+  })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(events, ['dispose', 'reset-session', 'apply:cad-only'])
+  assert.deepEqual(preflightCalls, ['cad-only'], '预检在切换前调用一次')
+  assert.equal(store.read(), 'cad-only')
+})
+
+test('切到当前 profile（cad-only → cad-only）不触发预检：无需重新检查环境', async () => {
+  const { controller, preflightCalls } = harness({
+    initialProfile: CAD_ONLY_PROFILE,
+    initialReport: CAD_REPORT,
+    preflight: draftPreflight({}),
+  })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.body.unchanged, true)
+  assert.deepEqual(preflightCalls, [])
+  assert.equal(controller.active?.active.profile.id, 'cad-only')
+})
+
+test('预检先于忙/确认保护：配置缺失时先告诉用户补 DRAFT_MODULE', async () => {
+  const { controller, events } = harness({
+    hasActiveDocument: () => true,
+    isBusy: () => true,
+    preflight: draftPreflight({}),
+  })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'draft-module-missing')
+  assert.deepEqual(events, [])
 })
