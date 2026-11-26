@@ -474,12 +474,22 @@ function unitResult(cases: Record<string, CaseResult>): SolveResult {
   }
 }
 
-/** 12 元组端力：i 端弯矩取负、j 端取正；`vzI` 是 i 端局部 z 向剪力。 */
-function unitEndForces(options: { myI?: number; myJ?: number; vzI?: number }): ElementLocalEndForces {
+/** 12 元组端力：i 端弯矩取负、j 端取正；`vzI`/`vyI` 是 i 端局部剪力。 */
+function unitEndForces(options: {
+  myI?: number
+  myJ?: number
+  mzI?: number
+  mzJ?: number
+  vzI?: number
+  vyI?: number
+}): ElementLocalEndForces {
   const values = new Float64Array(12)
   values[4] = -(options.myI ?? 0)
   values[10] = options.myJ ?? 0
+  values[5] = -(options.mzI ?? 0)
+  values[11] = options.mzJ ?? 0
   values[2] = options.vzI ?? 0
+  values[1] = options.vyI ?? 0
   return {
     values,
     offsets: Uint32Array.from([0, 12]),
@@ -574,6 +584,66 @@ test('判据：跨内极值与端力一致（简支均布手算 qL²/8），不�
   assert.notEqual(first.verdict, 'skipped', '完整的端力 + 荷载应能给出结论')
   relative(first.demand, SIMPLE_MIDSPAN, 1e-12, '手算简支跨中 |M|')
   relative(first.inputs['controllingAt'] as number | undefined, 0.5, 1e-12, '控制位置 at=0.5')
+})
+
+test('判据：梯形荷载（ramp）的跨内极值 x=L/√3、|M|=q₀L²/(9√3)', () => {
+  const q0 = 40_000
+  const model: AnalysisModel = {
+    ...UNIT_MODEL,
+    cases: [spanCase('三角荷载', {
+      elementLoads: [{ element: 1, components: [0, 0, 0, 0, 0, 0], ramp: [0, 0, -q0, 0, 0, 0] }],
+    } as Partial<AnalysisCase>)],
+  }
+  // 三角度荷载（i 端 0 → j 端 q₀）的简支反力：i 端 R=q₀L/6（向上）。
+  const result = unitResult({
+    三角荷载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (q0 * SPAN) / 6 }) },
+  })
+  const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
+  assert.ok(first)
+  assert.notEqual(first.verdict, 'skipped')
+  relative(first.demand, (q0 * SPAN * SPAN) / (9 * Math.sqrt(3)), 1e-12, '三角度荷载 |M|max')
+  relative(first.inputs['controllingAt'] as number | undefined, 1 / Math.sqrt(3), 1e-12, '三角度荷载控制位置 x=L/√3')
+})
+
+test('判据：弱轴弯曲（局部 y 荷载、Mz 控制）同样取跨内极值', () => {
+  const q = 20_000
+  const model: AnalysisModel = {
+    ...UNIT_MODEL,
+    cases: [spanCase('弱轴均布', {
+      elementLoads: [{ element: 1, components: [0, -q, 0, 0, 0, 0] }],
+    } as Partial<AnalysisCase>)],
+  }
+  const result = unitResult({
+    弱轴均布: { localEndForces: unitEndForces({ mzI: 0, mzJ: 0, vyI: (q * SPAN) / 2 }) },
+  })
+  const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
+  assert.ok(first)
+  assert.notEqual(first.verdict, 'skipped')
+  assert.equal(first.inputs['controllingAxis'], 'mz', '弱轴截面模量更小，Mz 控制')
+  relative(first.demand, (q * SPAN * SPAN) / 8, 1e-12, '弱轴跨中 |M|=qL²/8')
+  relative(first.inputs['controllingAt'] as number | undefined, 0.5, 1e-12, '弱轴控制位置 at=0.5')
+})
+
+test('判据：跨内有分布荷载 + 端部刚臂 → skipped（按结点距离重建会算错跨度）', () => {
+  const model: AnalysisModel = {
+    ...UNIT_MODEL,
+    elements: [
+      {
+        id: 1,
+        type: 'frame3d',
+        nodes: [1, 2],
+        material: 'Q355',
+        props: { sectionId: BEAM_SECTION.id, offI: [0.1, 0, 0] },
+      },
+    ],
+    cases: [spanCase('恒载')],
+  }
+  const result = unitResult({
+    恒载: { localEndForces: unitEndForces({ myI: 0, myJ: 0, vzI: (UDL * SPAN) / 2 }) },
+  })
+  const [first] = runChecks([steelBendingStrengthCheck], unitContext(model, result))
+  assert.equal(first?.verdict, 'skipped')
+  assert.match(first?.skipReason ?? '', /刚臂/)
 })
 
 /* ─────────────────── 不重复求解（性能 / 架构约束） ─────────────────── */

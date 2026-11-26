@@ -210,6 +210,16 @@ export const steelBendingStrengthCheck: CheckSpec = {
     }
 
     const coords = nodeCoordinates(ctx.model)
+    // 工况荷载表 / 结点坐标在一次验算里只建一次：跨内重建对每根构件、每个工况
+    // 都要用同一份，逐次重扫 elementLoads 会让 runChecks 随构件数平方增长。
+    const loadTables = new Map<string, CaseLoadTableResult>()
+    const tableOf = (name: string): CaseLoadTableResult => {
+      const cached = loadTables.get(name)
+      if (cached !== undefined) return cached
+      const computed = caseLoadTable(ctx.model, name)
+      loadTables.set(name, computed)
+      return computed
+    }
     const cases = caseEntries(ctx.result)
     const results: CheckResult[] = []
 
@@ -258,7 +268,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
       // 跨中弯矩可能远大于端部（端部恒为 0）。只有确认跨内没有任何横向荷载
       // （含水平/斜杆自重的横向分量）才是"只受轴力构件"——本插件没有轴力/稳定
       // 条文，这样的构件显式跳过，而不是把 0 弯矩当成"通过"。
-      if (isAxialOnlyFrame(member) && !memberCarriesSpanBending(ctx, plan.segments)) {
+      if (isAxialOnlyFrame(member) && !memberCarriesSpanBending(ctx, plan.segments, coords, tableOf)) {
         results.push(
           skippedFor(
             BENDING_STRENGTH_CHECK_ID,
@@ -281,7 +291,7 @@ export const steelBendingStrengthCheck: CheckSpec = {
       for (const entry of cases) {
         const caseName = entry.name
         // 包络：逐段取沿杆长（含跨内）|M| 的极值，再取利用率最大的段（控制段）。
-        const envelope = segmentEnvelope(plan.segments, entry, ctx.model, ctx.result)
+        const envelope = segmentEnvelope(plan.segments, entry, ctx.model, ctx.result, coords, tableOf)
         if (!envelope.ok) {
           results.push(skippedFor(BENDING_STRENGTH_CHECK_ID, BENDING_STRENGTH_CRITERION, target, caseName, envelope.reason))
           continue
@@ -1688,6 +1698,32 @@ function spanLoadOfElement(
   }
 }
 
+/**
+ * 单元带**端部刚臂**（`props.offI/offJ`）时跨内弯矩不能按结点距离重建。
+ *
+ * 刚臂把构件端面从结点偏移开：端力表报的是**构件端面**的力，而单元长度/局部轴
+ * 对应的是构件端面之间（不是结点之间）。没有分布荷载时 M(x) 仍是两端弯矩的直线，
+ * 不受影响；有跨内荷载时按结点距离重建会得到错误的跨度和弯矩——显式跳过。
+ */
+function rigidArmProblem(model: AnalysisModel, segment: BendingSegment): string | undefined {
+  const element = findModelElement(model, segment.elementId)
+  if (!isRecord(element)) return undefined
+  const props = element['props']
+  if (!isRecord(props)) return undefined
+  for (const key of ['offI', 'offJ'] as const) {
+    const raw = props[key]
+    if (!Array.isArray(raw)) continue
+    if (raw.some((value) => typeof value === 'number' && value !== 0)) {
+      return (
+        `单元 ${segment.elementId} 带端部刚臂 ${key}=${describeValue(raw)}，而跨内有分布荷载：` +
+        '端力表报的是构件端面的力，按结点距离重建跨内弯矩会算错跨度，因此跳过。' +
+        '请把刚臂偏移改为在偏移点建结点（此时偏移为 0，模型完全精确）。'
+      )
+    }
+  }
+  return undefined
+}
+
 /* ───────────────── 弯矩函数与解析极值 ───────────────── */
 
 /** 局部 x 的三次多项式：`c0 + c1·x + c2·x² + c3·x³`（N·m，x 单位 m）。 */
@@ -2022,6 +2058,10 @@ function segmentMomentOutcome(
       combinedLoad = addScaledSpanLoad(combinedLoad, load.load, source.factor)
       selfWeight = selfWeight || load.selfWeight
     }
+    if (!isZeroSpanLoad(combinedLoad)) {
+      const arms = rigidArmProblem(model, segment)
+      if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
+    }
     const cubics = internalMomentCubics(forces.forces, combinedLoad, segment.elementLength, label)
     if (!cubics.ok) return { ok: false, reason: cubics.reason }
     return {
@@ -2073,6 +2113,10 @@ function segmentMomentOutcome(
     if (!forces.ok) return { ok: false, reason: `${label}（分项工况「${source.name}」）${forces.reason}` }
     const load = spanLoadOfElement(model, coords, table.table, segment)
     if (!load.ok) return { ok: false, reason: `组合「${entry.name}」${load.reason}` }
+    if (!isZeroSpanLoad(load.load)) {
+      const arms = rigidArmProblem(model, segment)
+      if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
+    }
     const cubics = internalMomentCubics(forces.forces, load.load, segment.elementLength, label)
     if (!cubics.ok) return { ok: false, reason: cubics.reason }
     spanLoad = spanLoad || !isZeroSpanLoad(load.load)
@@ -2149,6 +2193,10 @@ function singleSourceMoments(
   }
   const load = spanLoadOfElement(model, coords, table.table, segment)
   if (!load.ok) return { ok: false, reason: `${label} ${load.reason}` }
+  if (!isZeroSpanLoad(load.load)) {
+    const arms = rigidArmProblem(model, segment)
+    if (arms !== undefined) return { ok: false, reason: `${label} ${arms}` }
+  }
   const cubics = internalMomentCubics(forces.forces, load.load, segment.elementLength, label)
   if (!cubics.ok) return { ok: false, reason: cubics.reason }
   return {
@@ -2178,17 +2226,9 @@ function segmentEnvelope(
   entry: CheckCaseEntry,
   model: AnalysisModel,
   result: CheckContext['result'],
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  tableOf: (name: string) => CaseLoadTableResult,
 ): SegmentEnvelopeResult {
-  const coords = nodeCoordinates(model)
-  const cache = new Map<string, CaseLoadTableResult>()
-  const tableOf = (name: string): CaseLoadTableResult => {
-    const cached = cache.get(name)
-    if (cached !== undefined) return cached
-    const computed = caseLoadTable(model, name)
-    cache.set(name, computed)
-    return computed
-  }
-
   const demands: SegmentDemand[] = []
   for (const [index, segment] of segments.entries()) {
     const outcome = segmentMomentOutcome(segment, entry, model, coords, result, tableOf)
@@ -2252,14 +2292,18 @@ function segmentEnvelope(
  * 得到 0 弯矩而错误"通过"。没有工况表 / 读不出荷载时保守地说"可能有"，
  * 让逐工况路径显式 skipped（而不是静默把整根构件跳过）。
  */
-function memberCarriesSpanBending(ctx: CheckContext, segments: readonly BendingSegment[]): boolean {
+function memberCarriesSpanBending(
+  ctx: CheckContext,
+  segments: readonly BendingSegment[],
+  coords: ReadonlyMap<number, readonly [number, number, number]>,
+  tableOf: (name: string) => CaseLoadTableResult,
+): boolean {
   const model = ctx.model
   const rawCases: unknown = model.cases
   if (!Array.isArray(rawCases)) return false
-  const coords = nodeCoordinates(model)
   for (const rawCase of rawCases) {
     if (!isRecord(rawCase) || typeof rawCase['name'] !== 'string') continue
-    const table = caseLoadTable(model, rawCase['name'])
+    const table = tableOf(rawCase['name'])
     if (!table.ok) return true
     for (const segment of segments) {
       const load = spanLoadOfElement(model, coords, table.table, segment)
