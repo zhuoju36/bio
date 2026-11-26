@@ -61,6 +61,12 @@
 import { t } from './i18n.js'
 
 import {
+  analysisStatusEquals,
+  countIssueSeverities,
+  emptyAnalysisStatus,
+  runCaseTotals,
+} from './analysis-status.js'
+import {
   DOCUMENT_OPENED_EVENT,
   DOCUMENT_REPLACED_EVENT,
   LOCK_CHANGED_EVENT,
@@ -562,6 +568,17 @@ export function createWorkbenchStore(options = {}) {
      * 用户回头就看不到错误原文了（通知会被下一条盖掉）。
      */
     solveError: null,
+    /**
+     * 求解的**持久状态模型**（底栏胶囊 / 功能区按钮 / 结果 banner 共用）。
+     *
+     * 为什么不复用 `solveError`：它只说明"上一次请求抛错"，而用户要一眼区分
+     * 求解中 / 完成 / 有警告 / 失败 / 结果过期。只靠一条会被覆盖的状态栏
+     * 文本，切换面板后就再也找不回来。
+     *
+     * 状态迁移只走本文件的 `beginSolve` / `completeSolve` / `failSolve` /
+     * `markAnalysisStale` / `resetAnalysisStatus`，面板不得各自改。
+     */
+    analysisStatus: emptyAnalysisStatus(),
     /** 文档校验问题；`undefined` = 数据源未提供（**不是**"没有问题"）。 */
     documentIssues: undefined,
     /**
@@ -602,6 +619,269 @@ export function createWorkbenchStore(options = {}) {
     listeners.add(listener)
     return () => {
       listeners.delete(listener)
+    }
+  }
+
+  /* ─────────────── 求解状态（持久状态机，P0） ─────────────── */
+
+  /**
+   * 写入下一份状态；返回是否真的变了。
+   *
+   * **不在这里 emit**：状态迁移经常发生在 `refresh()` / `applyEvent()` 内部，
+   * 由调用方统一 emit 一次，避免面板在一次事件里重画两遍。功能区按钮的
+   * enabled/标题依赖状态，所以写入成功后要 refresh（可选宿主能力）。
+   *
+   * 同一状态重复写入返回 false 且不刷新——"同一状态不重复通知"由这里保证。
+   */
+  function writeAnalysisStatus(next) {
+    if (analysisStatusEquals(state.analysisStatus, next)) return false
+    state.analysisStatus = next
+    try {
+      api?.shell?.ribbon?.refresh?.()
+    } catch (error) {
+      // 功能区是可选能力：没有它只是按钮态不更新，不影响状态本身。
+      console.warn('[bio-workbench-client] 求解状态变化后刷新功能区失败', error)
+    }
+    return true
+  }
+
+  /** 公开迁移：写状态 + 通知订阅者。 */
+  function commitAnalysisStatus(next) {
+    const changed = writeAnalysisStatus(next)
+    if (changed) emit()
+    return changed
+  }
+
+  /** 当前文档校验问题的计数；`issuesKnown` 区分"0 条"与"读不到"。 */
+  function issueCounts() {
+    const issues = state.documentIssues
+    const counts = countIssueSeverities(issues)
+    return {
+      warnings: counts.warning,
+      errors: counts.error,
+      issuesKnown: Array.isArray(issues),
+    }
+  }
+
+  /** 从当前结果里取工况总数（P0 没有逐工况进度，成功时完成数 = 总数）。 */
+  function caseTotals() {
+    const totals = runCaseTotals(state.run)
+    return {
+      totalCases: Number.isInteger(totals.totalCases) ? totals.totalCases : null,
+      completedCases: Number.isInteger(totals.completedCases) ? totals.completedCases : null,
+    }
+  }
+
+  /**
+   * 求解开始：进入 `solving`，清掉上一条错误与旧计数。
+   *
+   * 记录 `startedAt` 是为了失败/取消时也能说出"试了多久"；不确定进度条
+   * 不需要它，但结果面板的 banner 需要。
+   *
+   * @param {{ totalCases?: number, caseName?: string }} [options]
+   * @returns {boolean} 状态是否真的变了
+   */
+  function beginSolve(options = {}) {
+    const totalCases =
+      typeof options.totalCases === 'number' &&
+      Number.isInteger(options.totalCases) &&
+      options.totalCases >= 0
+        ? options.totalCases
+        : null
+    const caseName =
+      typeof options.caseName === 'string' && options.caseName !== ''
+        ? options.caseName
+        : null
+    return commitAnalysisStatus({
+      ...emptyAnalysisStatus(),
+      phase: 'solving',
+      startedAt: Date.now(),
+      totalCases,
+      completedCases: 0,
+      caseName,
+      updatedAt: Date.now(),
+    })
+  }
+
+  /**
+   * 求解成功：进入 `done`；有 warning 仍是 done（警告计数单独展示）。
+   *
+   * @param {{ elapsedMs?: number, totalCases?: number, completedCases?: number,
+   *   warnings?: number, errors?: number, issuesKnown?: boolean }} [outcome]
+   */
+  function completeSolve(outcome = {}) {
+    const counts = issueCounts()
+    const totals = caseTotals()
+    const current = state.analysisStatus
+    const elapsedMs =
+      typeof outcome.elapsedMs === 'number' && Number.isFinite(outcome.elapsedMs)
+        ? outcome.elapsedMs
+        : (typeof current.elapsedMs === 'number' ? current.elapsedMs : null)
+    return commitAnalysisStatus({
+      ...current,
+      phase: 'done',
+      startedAt: current.startedAt,
+      elapsedMs,
+      totalCases:
+        Number.isInteger(outcome.totalCases) ? outcome.totalCases : totals.totalCases,
+      completedCases:
+        Number.isInteger(outcome.completedCases)
+          ? outcome.completedCases
+          : totals.completedCases,
+      warnings: Number.isInteger(outcome.warnings) ? outcome.warnings : counts.warnings,
+      errors: Number.isInteger(outcome.errors) ? outcome.errors : counts.errors,
+      issuesKnown:
+        typeof outcome.issuesKnown === 'boolean' ? outcome.issuesKnown : counts.issuesKnown,
+      message: null,
+      caseName: current.caseName,
+      updatedAt: Date.now(),
+    })
+  }
+
+  /**
+   * 求解失败：进入 `failed`，**保留服务端原文**。
+   *
+   * @param {unknown} message 服务端消息（不改写）
+   * @param {{ elapsedMs?: number, warnings?: number, errors?: number,
+   *   issuesKnown?: boolean }} [outcome]
+   */
+  function failSolve(message, outcome = {}) {
+    const text = typeof message === 'string' && message.length > 0 ? message : null
+    const counts = issueCounts()
+    const current = state.analysisStatus
+    const elapsedMs =
+      typeof outcome.elapsedMs === 'number' && Number.isFinite(outcome.elapsedMs)
+        ? outcome.elapsedMs
+        : null
+    return commitAnalysisStatus({
+      ...current,
+      phase: 'failed',
+      elapsedMs,
+      warnings: Number.isInteger(outcome.warnings) ? outcome.warnings : counts.warnings,
+      errors: Number.isInteger(outcome.errors) ? outcome.errors : counts.errors,
+      issuesKnown:
+        typeof outcome.issuesKnown === 'boolean' ? outcome.issuesKnown : counts.issuesKnown,
+      message: text,
+      completedCases: null,
+      updatedAt: Date.now(),
+    })
+  }
+
+  /**
+   * 文档变了：**仅在已有结果时**进入 `stale`。
+   *
+   * 没有结果时文档编辑只是"还没算过"，把它标成过期会让用户以为算过又坏了。
+   * 求解中途收到文档事件不改状态：当前请求会给出它自己的成功/失败结论。
+   *
+   * @param {string} [reason] 过期原因（默认用词条）
+   * @returns {boolean} 状态是否真的变了
+   */
+  function markStaleInternal(reason) {
+    if (state.run === undefined || state.run === null) return false
+    const current = state.analysisStatus
+    if (current.phase === 'solving') return false
+    const message =
+      typeof reason === 'string' && reason.length > 0
+        ? reason
+        : t('workbench.analysis.status.stale-reason')
+    return writeAnalysisStatus({
+      ...current,
+      phase: 'stale',
+      elapsedMs: null,
+      completedCases: null,
+      warnings: 0,
+      errors: 0,
+      issuesKnown: false,
+      message,
+      updatedAt: Date.now(),
+    })
+  }
+
+  /** 公开迁移：文档变化时把已有结果标成过期（写状态 + 通知订阅者）。 */
+  function markAnalysisStale(reason) {
+    const changed = markStaleInternal(reason)
+    if (changed) emit()
+    return changed
+  }
+
+  /** 新文档 / 切换工作区：回到 idle，并清掉上一条求解错误。 */
+  function resetAnalysisStatus() {
+    state.solveError = null
+    return commitAnalysisStatus({
+      ...emptyAnalysisStatus(),
+      updatedAt: Date.now(),
+    })
+  }
+
+  /**
+   * `refresh()` 之后用快照校准状态。
+   *
+   * 只做**不需要用户操作就能知道**的迁移：
+   *  - 快照说过期 → stale（仅当有结果，且不在求解中）；
+   *  - 有可用结果且状态还是 idle（打开已有结果的会话）→ done；
+   *  - 结果没了而状态停在 done/stale → 回到 idle；
+   *  - done 状态下文档问题计数变了 → 更新 warnings/errors。
+   *
+   * **不覆盖 `failed`**：失败原文与"用户还没处理"的语义只有下一次求解/换文档
+   * 才该消失。
+   */
+  function reconcileAnalysisStatusFromSnapshot() {
+    const current = state.analysisStatus
+    if (current.phase === 'solving') return
+    const hasRun = state.run !== undefined && state.run !== null
+
+    if (!hasRun) {
+      if (current.phase === 'done' || current.phase === 'stale') {
+        writeAnalysisStatus({ ...emptyAnalysisStatus(), updatedAt: Date.now() })
+      }
+      return
+    }
+
+    if (state.stale === true) {
+      if (current.phase !== 'stale') {
+        writeAnalysisStatus({
+          ...current,
+          phase: 'stale',
+          elapsedMs: null,
+          completedCases: null,
+          warnings: 0,
+          errors: 0,
+          issuesKnown: false,
+          message: t('workbench.analysis.status.stale-reason'),
+          updatedAt: Date.now(),
+        })
+      }
+      return
+    }
+
+    if (current.phase === 'idle') {
+      const counts = issueCounts()
+      const totals = caseTotals()
+      writeAnalysisStatus({
+        ...current,
+        phase: 'done',
+        elapsedMs:
+          typeof state.run?.elapsedMs === 'number' ? state.run.elapsedMs : null,
+        totalCases: totals.totalCases,
+        completedCases: totals.completedCases,
+        warnings: counts.warnings,
+        errors: counts.errors,
+        issuesKnown: counts.issuesKnown,
+        message: null,
+        updatedAt: Date.now(),
+      })
+      return
+    }
+
+    if (current.phase === 'done') {
+      const counts = issueCounts()
+      if (
+        current.warnings !== counts.warnings ||
+        current.errors !== counts.errors ||
+        current.issuesKnown !== counts.issuesKnown
+      ) {
+        writeAnalysisStatus({ ...current, ...counts, updatedAt: Date.now() })
+      }
     }
   }
 
@@ -681,6 +961,10 @@ export function createWorkbenchStore(options = {}) {
         state.checksError = messageOf(error)
       }
     }
+
+    // 快照是"打开已有结果的会话 / 结果被清空 / 页面刷新"的权威来源：
+    // 用它校准胶囊状态，但不覆盖 failed（失败原文只由下一次求解/换文档清）。
+    reconcileAnalysisStatusFromSnapshot()
   }
 
   /**
@@ -784,6 +1068,10 @@ export function createWorkbenchStore(options = {}) {
   function setDocument(document) {
     state.document = document ?? null
     state.documentError = null
+    // 换文档 = 换了一份输入：上一次求解的结论（无论成功/失败/过期）都对应旧模型。
+    // 底栏胶囊因此回到 idle；求解错误原文也一起清掉（结果面板不该再显示旧错误）。
+    writeAnalysisStatus({ ...emptyAnalysisStatus(), updatedAt: Date.now() })
+    state.solveError = null
     reconcileCurrentStage()
     reconcileDefinitionFilter()
     publishStageInactive()
@@ -794,6 +1082,9 @@ export function createWorkbenchStore(options = {}) {
    * 测试 / 宿主直接设置结果与验算。
    *
    * `stale` 为真时**同时清掉判据**：过期结果与由它算出的判据必须一起消失。
+   *
+   * 这里也校准胶囊：宿主/测试直接塞一份结果时，胶囊应显示 done（过期则 stale），
+   * 而不是停在 idle——面板看到的状态与结果必须一致。
    */
   function setResult(run, options = {}) {
     state.run = run
@@ -801,6 +1092,40 @@ export function createWorkbenchStore(options = {}) {
     state.checks = state.stale ? undefined : options.checks
     state.checkSpecs = options.checkSpecs
     state.checksError = state.stale ? null : (options.checksError ?? null)
+    if (run !== undefined && run !== null) {
+      if (state.stale) {
+        if (state.analysisStatus.phase !== 'solving') {
+          writeAnalysisStatus({
+            ...state.analysisStatus,
+            phase: 'stale',
+            elapsedMs: null,
+            warnings: 0,
+            errors: 0,
+            issuesKnown: false,
+            message: t('workbench.analysis.status.stale-reason'),
+            updatedAt: Date.now(),
+          })
+        }
+      } else if (state.analysisStatus.phase !== 'solving') {
+        const counts = issueCounts()
+        const totals = caseTotals()
+        writeAnalysisStatus({
+          ...state.analysisStatus,
+          phase: 'done',
+          elapsedMs: typeof run.elapsedMs === 'number' ? run.elapsedMs : null,
+          totalCases: totals.totalCases,
+          completedCases: totals.completedCases,
+          ...counts,
+          message: null,
+          updatedAt: Date.now(),
+        })
+      }
+    } else if (
+      state.analysisStatus.phase === 'done' ||
+      state.analysisStatus.phase === 'stale'
+    ) {
+      writeAnalysisStatus({ ...emptyAnalysisStatus(), updatedAt: Date.now() })
+    }
     emit()
   }
 
@@ -1118,6 +1443,25 @@ export function createWorkbenchStore(options = {}) {
     const next = typeof message === 'string' && message.length > 0 ? message : null
     if (state.solveError === next) return
     state.solveError = next
+    if (next === null) {
+      // 成功求解清掉错误时，状态已由 completeSolve 写成 done；只有停在 failed
+      // 的旧状态（例如命令层没走 completeSolve）才回 idle，不覆盖 done/stale。
+      if (state.analysisStatus.phase === 'failed') {
+        writeAnalysisStatus({ ...emptyAnalysisStatus(), updatedAt: Date.now() })
+      }
+    } else if (
+      state.analysisStatus.phase !== 'failed' ||
+      state.analysisStatus.message !== next
+    ) {
+      // 命令层会先调 failSolve（带耗时）；这里兜底直接写 solveError 的调用方，
+      // 原文不改写。两者写同一份状态，重复调用不会重复通知。
+      writeAnalysisStatus({
+        ...state.analysisStatus,
+        phase: 'failed',
+        message: next,
+        updatedAt: Date.now(),
+      })
+    }
     emit()
   }
 
@@ -1283,11 +1627,19 @@ export function createWorkbenchStore(options = {}) {
       state.analysisBlocked = payload?.analysisBlocked === false ? false : true
       if (source !== null) {
         refresh()
-      } else if (state.run !== undefined) {
-        // 没有源可查时按契约的最保守解释：文档变了，旧结果不再可信。
+      }
+      // 文档变了：已有结果一律立即切到 stale（不依赖数据源是否已把 stale
+      // 翻成 true——事件到达时用户眼前的模型已经变了）。没有结果时，上一条
+      // 失败原文对应的是旧输入，也一起回到 idle；**不覆盖求解中**的状态，
+      // 让当前请求给出自己的结论。
+      const hasResult = state.run !== undefined && state.run !== null
+      if (hasResult) {
         state.stale = true
         state.checks = undefined
         state.checksError = null
+        markStaleInternal()
+      } else if (state.analysisStatus.phase === 'failed') {
+        writeAnalysisStatus({ ...emptyAnalysisStatus(), updatedAt: Date.now() })
       }
       emit()
       return
@@ -1307,6 +1659,28 @@ export function createWorkbenchStore(options = {}) {
       // 成功求解才会发这条事件 → 有可用结果就自动锁定（幂等）。
       if (state.locked !== true && state.stale !== true && hasResultEntries(state.run)) {
         lockAfterSolve()
+      }
+      // 结果事件就是"有一次求解成功"的权威信号（可能是另一个客户端触发的）。
+      // 胶囊从 solving/failed/idle 都收口到 done；stale 的结果不算（没有新结果）。
+      if (
+        state.run !== undefined &&
+        state.run !== null &&
+        state.stale !== true &&
+        state.analysisStatus.phase !== 'solving'
+      ) {
+        const counts = issueCounts()
+        const totals = caseTotals()
+        writeAnalysisStatus({
+          ...state.analysisStatus,
+          phase: 'done',
+          elapsedMs:
+            typeof state.run.elapsedMs === 'number' ? state.run.elapsedMs : null,
+          totalCases: totals.totalCases,
+          completedCases: totals.completedCases,
+          ...counts,
+          message: null,
+          updatedAt: Date.now(),
+        })
       }
       emit()
       return
@@ -1372,6 +1746,12 @@ export function createWorkbenchStore(options = {}) {
     setResult,
     setChecks,
     setSolveError,
+    /** 求解状态机（底栏/功能区胶囊与后续模态共用这一份状态）。 */
+    beginSolve,
+    completeSolve,
+    failSolve,
+    markAnalysisStale,
+    resetAnalysisStatus,
     select,
     setViewportSelection,
     /** 点截面/材料定义行：选中引用它的构件 + 设置构件表过滤（见 selectDefinition）。 */

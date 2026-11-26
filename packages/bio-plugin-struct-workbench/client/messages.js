@@ -1306,6 +1306,32 @@ export const workbenchMessages = {
     'workbench.analysis.model-check-none': "模型检查：0 个问题",
     'workbench.analysis.no-check-result': "先求解：当前没有可校核的结果。",
     'workbench.analysis.check-not-returned': "模型检查没有返回问题清单（既不是数组，也没有 issues 字段）。",
+    // ── 求解状态胶囊（P0 唯一常驻状态指示） ───────────────────────
+    'workbench.analysis.status.idle': "尚未求解",
+    'workbench.analysis.status.solving': "求解中…",
+    'workbench.analysis.status.solving-case': "求解中…（工况「{case}」）",
+    'workbench.analysis.status.solving-cases': "共 {count} 个工况",
+    'workbench.analysis.status.ribbon-idle': "求解状态",
+    'workbench.analysis.status.ribbon-solving': "求解中…",
+    'workbench.analysis.status.ribbon-solving-cases': "求解中… · 共 {count} 个工况",
+    'workbench.analysis.status.ribbon-done': "✓ 求解完成 · {time}",
+    'workbench.analysis.status.ribbon-warning': "⚠ {count} 条警告 · {time}",
+    'workbench.analysis.status.ribbon-failed': "✕ 求解失败",
+    'workbench.analysis.status.ribbon-stale': "结果已过期",
+    'workbench.analysis.status.done': "求解完成",
+    'workbench.analysis.status.done-warning': "求解完成 · {count} 条警告",
+    'workbench.analysis.status.warning-meta': "{count} 条警告",
+    'workbench.analysis.status.error-meta': "{count} 个错误",
+    'workbench.analysis.status.failed': "求解失败",
+    'workbench.analysis.status.stale': "结果已过期",
+    'workbench.analysis.status.stale-meta': "模型已修改",
+    'workbench.analysis.status.stale-reason': "模型已修改，旧结果不再对应当前输入。",
+    'workbench.analysis.status.disabled-solving': "正在求解：等当前请求结束。",
+    'workbench.analysis.status.reveal-solving': "正在求解，请等待当前请求结束。",
+    'workbench.analysis.status.reveal-stale': "结果已过期（模型已修改）：按 F5 或点「求解」重新计算。",
+    'workbench.analysis.status.reveal-idle': "还没有求解结果：先点「求解」（F5）。",
+    'workbench.analysis.status.reveal-failed-no-anchor': "求解失败：结果面板已打开，但没找到错误提示的位置（面板可能未挂载）；错误原文仍保存在工作台状态里。",
+    'workbench.analysis.status.reveal-issues-unavailable': "有警告，但当前宿主没有挂载底栏「校验问题」：请打开底栏表格面板。",
     'workbench.load.delete-no-selection': "先在底栏「荷载表」里选中一条荷载（每行都有删除按钮）。",
     'workbench.load.delete-no-api': "当前宿主没有提供荷载编辑接口（缺 source.saveLoad），无法删除荷载。",
     'workbench.load.delete-confirm': "确定删除荷载 #{pattern}-{index}？",
@@ -2581,6 +2607,31 @@ export const workbenchMessages = {
     'workbench.analysis.model-check-none': "Model check: 0 issues", // needs-review
     'workbench.analysis.no-check-result': "Solve first: there is no result to check.", // needs-review
     'workbench.analysis.check-not-returned': "The model check returned no issue list (neither an array nor an issues field).", // needs-review
+    'workbench.analysis.status.idle': "Not solved", // needs-review
+    'workbench.analysis.status.solving': "Solving…", // needs-review
+    'workbench.analysis.status.solving-case': "Solving… (case \"{case}\")", // needs-review
+    'workbench.analysis.status.solving-cases': "{count} cases", // needs-review
+    'workbench.analysis.status.ribbon-idle': "Solve status", // needs-review
+    'workbench.analysis.status.ribbon-solving': "Solving…", // needs-review
+    'workbench.analysis.status.ribbon-solving-cases': "Solving… · {count} cases", // needs-review
+    'workbench.analysis.status.ribbon-done': "✓ Solved · {time}", // needs-review
+    'workbench.analysis.status.ribbon-warning': "⚠ {count} warning(s) · {time}", // needs-review
+    'workbench.analysis.status.ribbon-failed': "✕ Solve failed", // needs-review
+    'workbench.analysis.status.ribbon-stale': "Results out of date", // needs-review
+    'workbench.analysis.status.done': "Solved", // needs-review
+    'workbench.analysis.status.done-warning': "Solved · {count} warning(s)", // needs-review
+    'workbench.analysis.status.warning-meta': "{count} warning(s)", // needs-review
+    'workbench.analysis.status.error-meta': "{count} error(s)", // needs-review
+    'workbench.analysis.status.failed': "Solve failed", // needs-review
+    'workbench.analysis.status.stale': "Results out of date", // needs-review
+    'workbench.analysis.status.stale-meta': "Model changed", // needs-review
+    'workbench.analysis.status.stale-reason': "The model changed; old results no longer match the current input.", // needs-review
+    'workbench.analysis.status.disabled-solving': "Solving: wait for the current request to finish.", // needs-review
+    'workbench.analysis.status.reveal-solving': "Solving; wait for the current request to finish.", // needs-review
+    'workbench.analysis.status.reveal-stale': "Results are out of date (model changed): press F5 or click Solve to recompute.", // needs-review
+    'workbench.analysis.status.reveal-idle': "No results yet: click Solve (F5) first.", // needs-review
+    'workbench.analysis.status.reveal-failed-no-anchor': "Solve failed: the results panel is open but the error anchor was not found (the panel may not be mounted); the original message is still kept in the workbench state.", // needs-review
+    'workbench.analysis.status.reveal-issues-unavailable': "There are warnings, but this host has not mounted the bottom Checks tab: open the bottom tables panel.", // needs-review
     'workbench.load.delete-no-selection': "Select a load in the bottom load table first (every row has a delete button).", // needs-review
     'workbench.load.delete-no-api': "The host provides no load-edit interface (source.saveLoad missing); cannot delete the load.", // needs-review
     'workbench.load.delete-confirm': "Delete load #{pattern}-{index}?", // needs-review
