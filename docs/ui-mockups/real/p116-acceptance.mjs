@@ -669,6 +669,9 @@ try {
   expect(dialogError.includes('不存在'), '非法组：对话框错误说明组不存在', dialogError)
   const okDisabled = await page.locator('.case-ok').last().isDisabled()
   expect(okDisabled, '非法组：「确定」按钮禁用（不把坏 JSON 发到服务端）')
+  // 错误行在对话框表单的滚动区里：滚到它再截图，否则截图里看不到这条可读错误。
+  await page.locator('.case-error').last().scrollIntoViewIfNeeded()
+  await page.waitForTimeout(300)
   await screenshot('p116-05-invalid-group.png')
   await closeDialog()
   await page.waitForTimeout(500)
