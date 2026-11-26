@@ -367,3 +367,22 @@ test('无 openDialog 的宿主：每次求解新建记录，不复用上一次�
   assert.equal(second.record.logs.length, 0, '不能把上一次的日志带过来')
   assert.equal(second.record.caseCount, 9)
 })
+
+
+test('模态副标题：求解器未定时写「待定」，完成后更新为真实求解器', () => {
+  resetSolveDialogForTests()
+  const host = createDialogHost()
+  const session = createSolveSession(host.api, {
+    streamed: true,
+    projectName: '门式刚架',
+    caseCount: 2,
+    startedAt: Date.UTC(2026, 0, 1, 0, 0, 0),
+  })
+  const subtitle = session.dialog.dom.subtitle
+  assert.match(subtitle.textContent, /待定/)
+  assert.match(subtitle.textContent, /2/)
+  assert.equal(subtitle.textContent.split('·').length, 3, '求解器 · 工况数 · 开始时间三段')
+  session.finish({ elapsedMs: 10, solverId: 'femrs', issues: [] })
+  assert.match(subtitle.textContent, /femrs/)
+  assert.doesNotMatch(subtitle.textContent, /待定/)
+})

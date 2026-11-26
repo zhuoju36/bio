@@ -81,6 +81,9 @@ worker/可中断后，这个并发窗口才会在演示服务上自然可见。
 
 新文件 `packages/bio-plugin-struct-workbench/client/solve-dialog.js`：
 
+- 标题「分析运行 — <项目名>」；副标题「求解器 · 工况数 · 开始时间」，求解器未返回时
+  写「待定」，完成后更新为真实 `solverId`。
+
 - 平台 `api.openDialog({modal:true})`：遮罩 + 焦点陷阱；求解中 `onBeforeClose`
   返回 false（Esc / 标题栏 ✕ / 空白处都关不掉），标题栏 ✕ 与底部「关闭」同时禁用；
   无取消按钮。
@@ -132,7 +135,7 @@ worker/可中断后，这个并发窗口才会在演示服务上自然可见。
 |---|---|
 | `packages/*/src/*.test.ts` | 2779（基线 2775，+4 workbench） |
 | `packages/*/test/*.test.js` | 277（不变） |
-| workbench client | 795（基线 777，+18） |
+| workbench client | 796（基线 777，+19） |
 | demo `src/*.test.ts` | 571（基线 560，+11） |
 | struct-analysis | 825（不变） |
 | struct-model | 501（不变） |
@@ -155,7 +158,7 @@ worker/可中断后，这个并发窗口才会在演示服务上自然可见。
 | `p93-04-modal-warning.png` | 注入 1 条 warning：琥珀摘要；「查看问题」切底栏 issues |
 | `p93-05-reopen.png` | 关闭后点胶囊重开同一份日志（不重复、不重算） |
 
-日志：`p93-verify-log.txt`（**44/44** checks；Esc/Delete/底层点击不关窗；
+日志：`p93-verify-log.txt`（**47/47** checks；Esc/Delete/底层点击不关窗；
 失败/警告/重开；curl 409 四条；控制台 0 error）。
 
 ## 遗留

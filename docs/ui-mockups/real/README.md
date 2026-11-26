@@ -39,7 +39,7 @@
 （NDJSON）先 log 后 result；模态求解中关闭禁用、Esc/Delete/底层点击无效、遮罩挡住
 功能区与模型，完成后绿/琥珀/红摘要、可关闭，胶囊保留并可重开同一份日志；失败 422
 多行原文完整；警告可跳「校验问题」；求解中 members / solve / solve/stream / open
-四条 curl 均 409 `solve-in-progress`。真机 **44 / 44**（控制台 0 error）。同步内核
+四条 curl 均 409 `solve-in-progress`。真机 **47 / 47**（控制台 0 error）。同步内核
 阻塞事件循环期间演示服务无法处理并发 HTTP，409 证据由同一份真实服务 + 产品 writer
 的 harness 采集，详见 `p93-solve-modal.md`。
 

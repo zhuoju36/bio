@@ -375,6 +375,13 @@ export function openSolveDialog(api, options = {}) {
     'box-sizing:border-box;padding:12px 14px;gap:10px'
   handle.body.append(content)
 
+  // 副标题：求解器 / 工况数 / 开始时间。求解器在请求返回前未知，渲染时写
+  // 「待定」，完成后用返回的 solverId 更新（不伪造求解器名）。
+  const subtitle = doc.createElement('div')
+  subtitle.className = 'bio-solve-subtitle'
+  subtitle.style.cssText = 'margin:0 2px;color:#9fb3c6;font:11px/1.4 system-ui,sans-serif'
+  content.append(subtitle)
+
   const summary = doc.createElement('div')
   summary.className = 'bio-solve-summary'
   summary.style.cssText =
@@ -532,6 +539,7 @@ export function openSolveDialog(api, options = {}) {
 
   function render() {
     if (disposed) return
+    subtitle.textContent = solveSubtitle(record)
     const summaryData = solveSummary(record)
     summary.className = `bio-solve-summary is-${summaryData.tone}`
     const toneStyle =
@@ -582,7 +590,7 @@ export function openSolveDialog(api, options = {}) {
     record,
     handle,
     /** 内部 DOM 引用（测试与无障碍检查用；业务调用方不应改它）。 */
-    dom: { content, summary, progress, logHint, list, footer, copyButton, resultsButton, issuesButton, closeButton },
+    dom: { content, subtitle, summary, progress, logHint, list, footer, copyButton, resultsButton, issuesButton, closeButton },
     appendLog,
     render,
     finish(options = {}) {

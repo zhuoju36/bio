@@ -310,6 +310,7 @@ async function modalState(page) {
       summaryClass: summary?.className ?? '',
       summaryText: summary?.textContent ?? '',
       logText: rows.map((row) => row.textContent).join('\n'),
+      subtitle: document.querySelector('.bio-solve-subtitle')?.textContent ?? '',
       rowCount: rows.length,
       closeDisabled: close?.disabled === true,
       headerCloseDisabled: headerClose?.disabled === true,
@@ -366,6 +367,8 @@ try {
     expect(solving.present, '求解时模态自动出现')
     expect(solving.rowCount >= 2, '日志在求解过程中逐条追加', `rows=${solving.rowCount}`)
     expect(/求解中/.test(solving.summaryText), '求解中摘要写「求解中…」', solving.summaryText)
+    expect(/待定/.test(solving.subtitle), '求解中副标题的求解器写「待定」', solving.subtitle)
+    expect(/2/.test(solving.subtitle), '副标题含工况数', solving.subtitle)
     expect(solving.progressVisible, '求解中显示不确定进度条')
     expect(solving.closeDisabled, '求解中底部「关闭」禁用')
     expect(solving.headerCloseDisabled, '求解中标题栏 ✕ 禁用')
@@ -385,6 +388,7 @@ try {
     const done = await modalState(page)
     note(`DONE ${JSON.stringify({ ...done, logText: done.logText.split('\n') })}`)
     expect(/求解完成/.test(done.summaryText), '完成摘要写「求解完成」', done.summaryText)
+    expect(/femrs/.test(done.subtitle), '完成后副标题更新为真实求解器', done.subtitle)
     expect(!done.closeDisabled, '完成后底部「关闭」可用')
     expect(!done.headerCloseDisabled, '完成后标题栏 ✕ 可用')
     expect(/开始求解/.test(done.logText), '日志包含开始')
