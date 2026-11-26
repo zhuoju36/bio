@@ -1,27 +1,32 @@
 /**
- * 工况对话框的**表格波形 / 地面运动**行为测试（ADR-0026）。
+ * 时程工况「样式 + 时程函数」输入的**决策点**测试。
  *
- * 钉住的决策点：
- *  1. 波形下拉出现「表格」；切到表格只显示表格编辑器（a/b/c 隐藏），切回闭式恢复；
- *  2. 表格增删行、单格编辑即时反馈（≥ 2 点 / 严格递增 / 有限值 / 上限）；
- *  3. 粘贴 CSV 两条路径（t,a / 只有 a 按 dt 补 t）与失败时的可操作报错；
- *  4. 地面运动：启用开关、方向只给 UX/UY/UZ、单位 m/s² 可见、表格复用同一编辑器；
- *  5. 保存形状：表格荷载不写 a/b/c；地面运动不启用时不写 `spec.groundMotion`；
- *  6. **只有地面运动**是合法时程工况（不误报"没有外载"）；
- *  7. 切换工况时表格与地面运动状态正确回填 / 重置，不串数据。
+ * 钉住：
+ *  1. 新式时程荷载表 = 荷载样式 + 时程函数 + 系数，不再逐点填施加点 / 波形；
+ *  2. 被引用样式必须只含节点荷载，否则行内报错（不静默忽略线 / 面 / 温度…）；
+ *  3. 地面加速度 = 方向 + 函数 + 系数；只有它是合法激励；
+ *  4. 旧版 `spec.loads` / `spec.groundMotion` 只读展示 + 「清除旧定义」；
+ *     新旧输入不能同时保存（会被施加两次）；
+ *  5. 保存形状：新字段写 `timeHistoryLoads` / `groundMotionFunction`，
+ *     旧字段在未清除时原样保留、清除后消失；
+ *  6. 函数 / 样式被删后引用失效在行内报错，保存被拦。
  */
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  blankGroundMotionFunctionDraft,
   buildCaseDefinition,
   caseDraftErrors,
   draftFromCase,
-  groundMotionErrors,
-  groundMotionFromDraft,
+  groundMotionFunctionErrors,
+  groundMotionFunctionFromDraft,
   missingDensityMaterials,
   openCaseDialog,
+  timeHistoryLoadRowErrors,
+  timeHistoryLoadRowsOf,
+  timeHistoryLoadsFromRows,
 } from '../case-dialog.js'
 import { createStubDocument, findByClass } from './dom-stub.js'
 import { v4Document } from './fixtures.js'
@@ -95,530 +100,477 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
-/** 新建一条时程工况并切到「表格」波形。 */
-function openTableCase(document = v4Document()) {
+/* ─────────────────────────── 夹具 ─────────────────────────── */
+
+/** 一条只含节点荷载的样式 + 两个时程函数（正弦 / 表格）。 */
+function timeHistoryDocument(overrides = {}) {
+  const document = v4Document()
+  return {
+    ...document,
+    patterns: [
+      ...document.patterns,
+      {
+        id: 42,
+        name: '节点样式',
+        kind: 'seismic',
+        loads: [
+          { kind: 'nodal', member: 1, end: 'j', components: { fx: 1000, fz: 2000 } },
+        ],
+      },
+    ],
+    timeFunctions: [
+      { id: 60, name: '正弦', kind: 'trig', a: 1, b: 0.5, c: 0 },
+      { id: 61, name: '记录', kind: 'table', points: [{ t: 0, a: 0 }, { t: 1, a: 2 }] },
+    ],
+    ...overrides,
+  }
+}
+
+/** 新建一条时程工况并加一行时程荷载。 */
+function openTimeHistoryCase(document = timeHistoryDocument()) {
   const doc = createStubDocument()
   const source = createSource(document)
   const { api, host } = makeApi(doc, source)
   openCaseDialog(api, { source, defaultType: 'time-history' })
   const record = host.last()
-  byClass(record.root, 'case-name').value = '时程表格'
+  byClass(record.root, 'case-name').value = '时程'
   byClass(record.root, 'case-name').dispatch('input')
   byClass(record.root, 'case-th-add').dispatch('click')
-  const kindSelect = byClass(record.root, 'case-th-kind-0')
-  kindSelect.value = 'table'
-  kindSelect.dispatch('change')
   return { record, source }
 }
 
-/* ─────────────────────────── 波形切换 ─────────────────────────── */
+/* ─────────────────────────── 草稿 / 形状 ─────────────────────────── */
 
-test('波形下拉：出现「表格（时间-幅值点）」；切到表格隐藏 a/b/c、显示表格编辑器', () => {
-  const { record } = openTableCase()
-  const kinds = byClass(record.root, 'case-th-kind-0')
-    .childNodes.filter((node) => node.nodeType === 1)
-    .map((node) => node.value)
-  assert.deepEqual(kinds, ['const', 'linear', 'trig', 'table'])
-
-  assert.equal(kinds.includes('table'), true)
-  assert.equal(byClass(record.root, 'case-th-kind-0').value, 'table')
-  assert.equal(maybeClass(record.root, 'case-th-a-0'), undefined, '表格不显示 a')
-  assert.equal(maybeClass(record.root, 'case-th-b-0'), undefined)
-  assert.equal(maybeClass(record.root, 'case-th-c-0'), undefined)
-  assert.ok(maybeClass(record.root, 'case-th-table-0-editor'), '表格编辑器必须出现')
-  assert.match(
-    byClass(record.root, 'case-th-table-0-status').textContent,
-    /0 点 \/ 上限 10000/,
-  )
-
-  // 切回常数：a 回来，表格编辑器消失（内容不删，只是不参与保存）。
-  const kindSelect = byClass(record.root, 'case-th-kind-0')
-  kindSelect.value = 'const'
-  kindSelect.dispatch('change')
-  assert.ok(maybeClass(record.root, 'case-th-a-0'))
-  assert.equal(maybeClass(record.root, 'case-th-table-0-editor'), undefined)
-})
-
-test('表格增删行：点「添加行」逐行出现，删除后索引重排、内容不串', () => {
-  const { record } = openTableCase()
-  const add = () => byClass(record.root, 'case-th-table-0-add')
-  add().dispatch('click')
-  add().dispatch('click')
-  assert.equal(findByClass(record.root, 'case-th-table-0-rows')[0].childNodes.length, 2)
-
-  const t0 = byClass(record.root, 'case-th-table-0-t-0')
-  t0.value = '0'
-  t0.dispatch('input')
-  const a0 = byClass(record.root, 'case-th-table-0-a-0')
-  a0.value = '0'
-  a0.dispatch('input')
-  const t1 = byClass(record.root, 'case-th-table-0-t-1')
-  t1.value = '0.5'
-  t1.dispatch('input')
-  const a1 = byClass(record.root, 'case-th-table-0-a-1')
-  a1.value = '2'
-  a1.dispatch('input')
-  assert.match(byClass(record.root, 'case-th-table-0-status').textContent, /2 点/)
-
-  // 删除第一行：剩下的 0.5 / 2 前移成 #1（不是把第二行清空）。
-  byClass(record.root, 'case-th-table-0-remove-0').dispatch('click')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-0').value, '0.5')
-  assert.equal(byClass(record.root, 'case-th-table-0-a-0').value, '2')
-  assert.equal(maybeClass(record.root, 'case-th-table-0-t-1'), undefined)
-})
-
-/* ─────────────────────────── 粘贴 / 导入 ─────────────────────────── */
-
-test('粘贴 CSV（两列 t,a）→ 填满表格行并可保存；表格波形不写 a/b/c', async () => {
-  const { record, source } = openTableCase()
-  byClass(record.root, 'case-th-table-0-paste').value = '0,0\n0.1,1\n0.2,0\n'
-  byClass(record.root, 'case-th-table-0-parse').dispatch('click')
-
-  assert.equal(byClass(record.root, 'case-th-table-0-t-0').value, '0')
-  assert.equal(byClass(record.root, 'case-th-table-0-a-1').value, '1')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-2').value, '0.2')
-  assert.match(byClass(record.root, 'case-th-table-0-status').textContent, /3 点 \/ 上限 10000/)
-  assert.equal(maybeClass(record.root, 'case-th-a-0'), undefined, '表格波形不显示 a')
-
-  byClass(record.footer, 'case-ok').dispatch('click')
-  await flush()
-  const spec = source.calls.saveCase[0].loadCase.spec
-  assert.deepEqual(spec.loads, [
-    {
-      target: { member: 1, end: 'j' },
-      dof: 2,
-      kind: 'table',
-      points: [
-        { t: 0, a: 0 },
-        { t: 0.1, a: 1 },
-        { t: 0.2, a: 0 },
-      ],
-    },
-  ])
-  assert.equal('a' in spec.loads[0], false, '表格不写 a')
-  assert.equal('b' in spec.loads[0], false, '表格不写 b')
-  assert.equal('c' in spec.loads[0], false, '表格不写 c')
-  assert.equal('groundMotion' in spec, false, '没启用地面运动时不写字段')
-})
-
-test('粘贴 CSV（只有一列 a）→ 按工况 dt 均匀生成 t', () => {
-  const { record } = openTableCase()
-  const dtInput = byClass(record.root, 'case-param-spec-dt')
-  dtInput.value = '0.25'
-  dtInput.dispatch('input')
-
-  byClass(record.root, 'case-th-table-0-paste').value = '0\n1\n0\n'
-  byClass(record.root, 'case-th-table-0-parse').dispatch('click')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-0').value, '0')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-1').value, '0.25')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-2').value, '0.5')
-  assert.equal(byClass(record.root, 'case-th-table-0-a-2').value, '0')
-})
-
-test('非法 CSV：报错说明行号 / 原因，表格保持原样（不静默导入半张表）', () => {
-  const { record } = openTableCase()
-  // 先导入一张合法表，再试坏数据：坏数据不能覆盖已经填好的表。
-  byClass(record.root, 'case-th-table-0-paste').value = '0,0\n0.1,1\n'
-  byClass(record.root, 'case-th-table-0-parse').dispatch('click')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-1').value, '0.1')
-
-  byClass(record.root, 'case-th-table-0-paste').value = '0,0\n0.2,1\n0.1,2\n'
-  byClass(record.root, 'case-th-table-0-parse').dispatch('click')
-  const message = byClass(record.root, 'case-th-table-0-message').textContent
-  assert.match(message, /第 3 行/)
-  assert.match(message, /严格递增|不大于上一行/)
-  assert.match(message, /检查/)
-  assert.equal(byClass(record.root, 'case-th-table-0-t-1').value, '0.1', '原表格保留')
-
-  byClass(record.root, 'case-th-table-0-paste').value = '0,0\n0.1,1,9\n'
-  byClass(record.root, 'case-th-table-0-parse').dispatch('click')
-  assert.match(byClass(record.root, 'case-th-table-0-message').textContent, /2 列|1 列/)
-})
-
-test('点数上限：粘贴 10001 点 → 拒绝并提示重采样，保存被拦', () => {
-  const { record } = openTableCase()
-  const lines = Array.from({ length: 10_001 }, (_item, index) => `${index * 0.01},0`).join('\n')
-  byClass(record.root, 'case-th-table-0-paste').value = lines
-  byClass(record.root, 'case-th-table-0-parse').dispatch('click')
-  const message = byClass(record.root, 'case-th-table-0-message').textContent
-  assert.match(message, /10001 点/)
-  assert.match(message, /上限 10000 点/)
-  assert.match(message, /重采样/)
-  assert.equal(byClass(record.root, 'case-th-table-0-status').textContent, '0 点 / 上限 10000')
-  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
-})
-
-/* ─────────────────────────── 逐格校验 ─────────────────────────── */
-
-test('表格校验即时反馈：t 非递增 → 第一处逆序格子标红 + 行内说明 + 禁止保存', () => {
-  const { record } = openTableCase()
-  byClass(record.root, 'case-th-table-0-add').dispatch('click')
-  byClass(record.root, 'case-th-table-0-add').dispatch('click')
-
-  const fill = (key, index, value) => {
-    const input = byClass(record.root, `case-th-table-0-${key}-${index}`)
-    input.value = value
-    input.dispatch('input')
-  }
-  fill('t', 0, '0')
-  fill('a', 0, '0')
-  fill('t', 1, '0')
-  fill('a', 1, '1')
-
-  assert.equal(byClass(record.root, 'case-th-table-0-t-1').style.borderColor, '#e05c5c')
-  assert.match(byClass(record.root, 'case-th-table-0-message').textContent, /第 2 行.*不大于上一行 0/)
-  assert.match(byClass(record.root, 'case-th-error-0').textContent, /严格递增|不大于上一行/)
-  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
-
-  // 改成严格递增后恢复可保存。
-  fill('t', 1, '0.1')
-  assert.equal(byClass(record.root, 'case-th-table-0-message').textContent, '')
-  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
-})
-
-test('表格校验：只填 1 点 → 报「至少需要 2 个数据点」，不把单点表存盘', () => {
-  const { record } = openTableCase()
-  byClass(record.root, 'case-th-table-0-add').dispatch('click')
-  const fill = (key, index, value) => {
-    const input = byClass(record.root, `case-th-table-0-${key}-${index}`)
-    input.value = value
-    input.dispatch('input')
-  }
-  fill('t', 0, '0')
-  fill('a', 0, '1')
-  assert.match(byClass(record.root, 'case-th-table-0-message').textContent, /至少需要 2 个数据点/)
-  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
-})
-
-/* ─────────────────────────── 地面运动 ─────────────────────────── */
-
-test('地面运动：默认不启用、不写 spec；启用后方向只有 UX/UY/UZ，m/s² 单位可见', () => {
-  const doc = createStubDocument()
-  const source = createSource(v4Document())
-  const { api, host } = makeApi(doc, source)
-  openCaseDialog(api, { source, defaultType: 'time-history' })
-  const record = host.last()
-  byClass(record.root, 'case-name').value = '地震'
-  byClass(record.root, 'case-name').dispatch('input')
-
-  assert.equal(byClass(record.root, 'case-gm-enabled').checked, false)
-  assert.equal(maybeClass(record.root, 'case-gm-dof'), undefined, '未启用时不显示方向')
-
-  byClass(record.root, 'case-gm-enabled').checked = true
-  byClass(record.root, 'case-gm-enabled').dispatch('change')
-  const dofs = byClass(record.root, 'case-gm-dof')
-    .childNodes.filter((node) => node.nodeType === 1)
-    .map((node) => node.value)
-  assert.deepEqual(dofs, ['UX', 'UY', 'UZ'], '只有平动（不提供转动）')
-  assert.match(byClass(record.root, 'case-gm-translational').textContent, /没有工程含义/)
-  const units = findByClass(record.root, 'load-unit').map((node) => node.textContent)
-  assert.ok(units.includes('m/s²'), `单位 m/s² 必须显眼，实际单位：${units.join(' / ')}`)
-  assert.match(byClass(record.root, 'case-gm-superpose').textContent, /叠加/)
-
-  // 只有地面运动、没有时程荷载 → 合法，不报"没有外载"。
-  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
-  assert.doesNotMatch(byClass(record.root, 'case-error').textContent, /没有激励|外载/)
-})
-
-test('地面运动：启用 UZ + 表格 → spec.groundMotion 形状正确（只写 dof/kind/points）', async () => {
-  const doc = createStubDocument()
-  const source = createSource(v4Document())
-  const { api, host } = makeApi(doc, source)
-  openCaseDialog(api, { source, defaultType: 'time-history' })
-  const record = host.last()
-  byClass(record.root, 'case-name').value = '地震'
-  byClass(record.root, 'case-name').dispatch('input')
-
-  byClass(record.root, 'case-gm-enabled').checked = true
-  byClass(record.root, 'case-gm-enabled').dispatch('change')
-  byClass(record.root, 'case-gm-dof').value = 'UZ'
-  byClass(record.root, 'case-gm-dof').dispatch('change')
-  const kind = byClass(record.root, 'case-gm-kind')
-  kind.value = 'table'
-  kind.dispatch('change')
-  byClass(record.root, 'case-gm-table-paste').value = '0,0\n0.005,1\n0.01,0\n'
-  byClass(record.root, 'case-gm-table-parse').dispatch('click')
-  byClass(record.footer, 'case-ok').dispatch('click')
-  await flush()
-
-  const spec = source.calls.saveCase[0].loadCase.spec
-  assert.deepEqual(spec.groundMotion, {
-    dof: 'UZ',
-    kind: 'table',
-    points: [
-      { t: 0, a: 0 },
-      { t: 0.005, a: 1 },
-      { t: 0.01, a: 0 },
-    ],
-  })
-  assert.equal('loads' in spec, false, '只有地面运动时 spec.loads 整个消失')
-  assert.deepEqual(Object.keys(spec).sort(), [
-    'dt',
-    'groundMotion',
-    'linearity',
-    'method',
-    'steps',
-    'type',
-  ])
-})
-
-test('地面运动：闭式波形只写用到的参数；不启用时整个字段不写（既有文档逐位不变）', async () => {
-  const doc = createStubDocument()
-  const source = createSource(v4Document())
-  const { api, host } = makeApi(doc, source)
-  openCaseDialog(api, { source, defaultType: 'time-history' })
-  const record = host.last()
-  byClass(record.root, 'case-name').value = '地震闭式'
-  byClass(record.root, 'case-name').dispatch('input')
-  byClass(record.root, 'case-gm-enabled').checked = true
-  byClass(record.root, 'case-gm-enabled').dispatch('change')
-
-  // const：只写 a。
-  const a = byClass(record.root, 'case-gm-a')
-  a.value = '2.5'
-  a.dispatch('input')
-  byClass(record.footer, 'case-ok').dispatch('click')
-  await flush()
-  assert.deepEqual(source.calls.saveCase[0].loadCase.spec.groundMotion, {
-    dof: 'UX',
-    kind: 'const',
-    a: 2.5,
-  })
-
-  // 关掉开关 → 再保存时不写 groundMotion。
-  byClass(record.root, 'case-gm-enabled').checked = false
-  byClass(record.root, 'case-gm-enabled').dispatch('change')
-  // 没启用又没有时程荷载 → 回到"没有激励"的拦截（这正是否定路径的证据）。
-  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
-  assert.match(byClass(record.root, 'case-error').textContent, /没有激励|没有外载/)
-})
-
-test('地面运动：trig 周期 / linear 斜率 / 表格点数不足都在字段级报错', () => {
-  const params = { groundMotion: { enabled: true, dof: 'UY', kind: 'trig', a: '1', b: '0', c: '' } }
-  const fields = groundMotionErrors(params).map((error) => error.field)
-  assert.ok(fields.includes('spec.groundMotion.b'))
-
-  // 校验通过后 build 才写 b；合法 trig 的形状必须带 b（c 缺省不写）。
-  const validTrig = {
-    groundMotion: { enabled: true, dof: 'UY', kind: 'trig', a: '1', b: '0.5', c: '' },
-  }
-  assert.deepEqual(groundMotionFromDraft(validTrig), {
-    dof: 'UY',
-    kind: 'trig',
-    a: 1,
-    b: 0.5,
-  })
-
-  const linear = {
-    groundMotion: { enabled: true, dof: 'UY', kind: 'linear', a: '1', b: 'abc', c: '' },
-  }
-  assert.ok(
-    groundMotionErrors(linear).some((error) => error.field === 'spec.groundMotion.b'),
-  )
-
-  const table = {
-    groundMotion: { enabled: true, dof: 'UZ', kind: 'table', a: '', b: '', c: '', points: [] },
-  }
-  assert.match(
-    groundMotionErrors(table).find((error) => error.field === 'spec.groundMotion.points').message,
-    /至少需要 2 个数据点/,
-  )
-})
-
-test('地面运动：方向非法（含转动）在字段级报错，不静默换成 UX', () => {
-  const params = { groundMotion: { enabled: true, dof: 'RX', kind: 'const', a: '1' } }
-  const error = groundMotionErrors(params).find((item) => item.field === 'spec.groundMotion.dof')
-  assert.ok(error)
-  assert.match(error.message, /只支持平动/)
-  assert.match(error.message, /RX/)
-})
-
-/* ─────────────────────────── 纯函数：草稿 / spec ─────────────────────────── */
-
-test('只有地面运动：caseDraftErrors 不报"没外载"，也不把地面运动误当成样式引用', () => {
-  const document = v4Document()
+test('草稿缺省：新式时程荷载为空、地面加速度未启用；旧字段同样为空', () => {
   const draft = draftFromCase({
-    name: '地震',
+    name: '时程',
     type: 'time-history',
-    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 200 },
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 100 },
   })
-  draft.params.groundMotion = {
-    enabled: true,
-    dof: 'UZ',
-    kind: 'table',
-    a: '',
-    b: '',
-    c: '',
-    points: [
-      { t: '0', a: '0' },
-      { t: '0.01', a: '1' },
-    ],
-  }
-  const errors = caseDraftErrors(draft, document)
-  assert.deepEqual(errors, [], '只有地面运动是合法激励（ADR-0026 §②）')
-
-  // 关闭开关且没有时程荷载 / 样式引用 → 才报"没有激励"。
-  draft.params.groundMotion = { ...draft.params.groundMotion, enabled: false }
-  assert.ok(
-    caseDraftErrors(draft, document).some(
-      (error) => error.field === 'spec.timeLoads' && /没有激励/.test(error.message),
-    ),
-  )
+  assert.deepEqual(draft.params.timeHistoryLoads, [])
+  assert.equal(draft.params.groundMotionFunction.enabled, false)
+  assert.deepEqual(draft.params.timeLoads, [])
+  assert.equal(draft.params.legacyCleared, false)
 })
 
-test('编辑既有工况：表格 points 与地面运动正确回填（不把数字折成 0 / 不丢方向）', () => {
+test('旧文档回填：timeHistoryLoads / groundMotionFunction 与 legacy 字段互不覆盖', () => {
   const draft = draftFromCase({
-    name: '地震',
+    name: '时程',
     type: 'time-history',
     spec: {
       type: 'time-history',
       linearity: 'linear',
       method: 'direct',
       dt: 0.01,
-      steps: 200,
-      loads: [
-        {
-          target: { member: 1, end: 'i' },
-          dof: 2,
-          kind: 'table',
-          points: [
-            { t: 0, a: 0 },
-            { t: 0.5, a: -2 },
-          ],
-        },
-      ],
-      groundMotion: { dof: 'UZ', kind: 'table', points: [{ t: 0, a: 0 }, { t: 0.01, a: 3 }] },
+      steps: 100,
+      timeHistoryLoads: [{ pattern: '节点样式', function: '正弦', scale: 2 }],
+      groundMotionFunction: { dof: 'UY', function: '记录', scale: 0.5 },
+      loads: [{ target: { member: 1, end: 'i' }, dof: 2, kind: 'const', a: 1 }],
     },
   })
-  assert.equal(draft.params.timeLoads[0].kind, 'table')
-  assert.deepEqual(draft.params.timeLoads[0].points, [
-    { t: '0', a: '0' },
-    { t: '0.5', a: '-2' },
+  assert.deepEqual(draft.params.timeHistoryLoads, [
+    { pattern: '节点样式', function: '正弦', scale: '2' },
   ])
-  assert.equal(draft.params.groundMotion.enabled, true)
-  assert.equal(draft.params.groundMotion.dof, 'UZ')
-  assert.equal(draft.params.groundMotion.kind, 'table')
-  assert.deepEqual(draft.params.groundMotion.points, [
-    { t: '0', a: '0' },
-    { t: '0.01', a: '3' },
-  ])
+  assert.deepEqual(draft.params.groundMotionFunction, {
+    enabled: true,
+    dof: 'UY',
+    function: '记录',
+    scale: '0.5',
+  })
+  // 旧字段仍回填为只读行——用户能看到"它还在"，只是不能逐点编辑。
+  assert.equal(draft.params.timeLoads.length, 1)
+})
 
-  const spec = buildCaseDefinition(draft).spec
-  assert.deepEqual(spec.loads[0].points, [
-    { t: 0, a: 0 },
-    { t: 0.5, a: -2 },
-  ])
-  assert.deepEqual(spec.groundMotion.points, [
-    { t: 0, a: 0 },
-    { t: 0.01, a: 3 },
+test('timeHistoryLoadsFromRows：系数 1 / 缺省不写，其它数值写成 number', () => {
+  assert.deepEqual(
+    timeHistoryLoadsFromRows([
+      { pattern: '节点样式', function: '正弦', scale: '1' },
+      { pattern: '节点样式', function: '记录', scale: '2.5' },
+    ]),
+    [
+      { pattern: '节点样式', function: '正弦' },
+      { pattern: '节点样式', function: '记录', scale: 2.5 },
+    ],
+  )
+  assert.deepEqual(timeHistoryLoadRowsOf([{ pattern: 'a', function: 'b' }]), [
+    { pattern: 'a', function: 'b', scale: '1' },
   ])
 })
 
-test('编辑既有工况：畸形 groundMotion（非对象）按未启用处理；缺密度只给 warning 材料名', () => {
+/* ─────────────────────────── 校验 ─────────────────────────── */
+
+test('校验：样式 / 函数缺失与悬空引用 → 行内字段错误', () => {
+  const document = timeHistoryDocument()
+  const rows = [
+    { pattern: '', function: '', scale: '1' },
+    { pattern: '不在文档', function: '也不在', scale: '1' },
+  ]
+  const errors = timeHistoryLoadRowErrors(rows, document)
+  const field = (name) => errors.find((error) => error.field === name)?.message ?? ''
+  assert.match(field('spec.timeHistoryLoads.0.pattern'), /没有选择荷载样式/)
+  assert.match(field('spec.timeHistoryLoads.0.pattern'), /"节点样式"/, '错误要列可用样式')
+  assert.match(field('spec.timeHistoryLoads.0.function'), /没有选择时程函数/)
+  assert.match(field('spec.timeHistoryLoads.1.pattern'), /不在当前文档中/)
+  assert.match(field('spec.timeHistoryLoads.1.function'), /不在当前文档中/)
+})
+
+test('校验：被引用样式含线 / 面 / 温度 → 明确拒绝（不静默忽略）', () => {
+  const document = timeHistoryDocument()
+  document.patterns = [
+    ...document.patterns,
+    {
+      id: 43,
+      name: '线样式',
+      kind: 'live',
+      loads: [{ kind: 'line', member: 1, direction: 'global-z', q: -5 }],
+    },
+    {
+      id: 44,
+      name: '空样式',
+      kind: 'live',
+      loads: [],
+    },
+  ]
+  const errors = timeHistoryLoadRowErrors(
+    [
+      { pattern: '线样式', function: '正弦', scale: '1' },
+      { pattern: '空样式', function: '正弦', scale: '1' },
+    ],
+    document,
+  )
+  assert.match(
+    errors.find((error) => error.field === 'spec.timeHistoryLoads.0.pattern')?.message ?? '',
+    /暂只支持节点荷载样式/,
+  )
+  assert.match(
+    errors.find((error) => error.field === 'spec.timeHistoryLoads.1.pattern')?.message ?? '',
+    /没有节点荷载/,
+  )
+})
+
+test('校验：系数 0 / 空 / 非数都是错误（0 等于不施加）', () => {
+  const document = timeHistoryDocument()
+  const rows = [
+    { pattern: '节点样式', function: '正弦', scale: '0' },
+    { pattern: '节点样式', function: '正弦', scale: '' },
+    { pattern: '节点样式', function: '正弦', scale: 'abc' },
+  ]
+  const errors = timeHistoryLoadRowErrors(rows, document)
+  for (const index of [0, 1, 2]) {
+    assert.match(
+      errors.find((error) => error.field === `spec.timeHistoryLoads.${index}.scale`)?.message ?? '',
+      /非零数/,
+    )
+  }
+})
+
+test('校验：地面加速度函数的方向 / 函数 / 系数各自报错', () => {
+  const document = timeHistoryDocument()
+  const params = {
+    groundMotionFunction: { enabled: true, dof: 'RX', function: '不存在', scale: '0' },
+  }
+  const errors = groundMotionFunctionErrors(params, document)
+  assert.match(errors.find((error) => error.field === 'spec.groundMotionFunction.dof')?.message ?? '', /UX \/ UY \/ UZ/)
+  assert.match(
+    errors.find((error) => error.field === 'spec.groundMotionFunction.function')?.message ?? '',
+    /不在当前文档中/,
+  )
+  assert.match(
+    errors.find((error) => error.field === 'spec.groundMotionFunction.scale')?.message ?? '',
+    /非零数/,
+  )
+})
+
+test('校验：没有激励时一个 error；只有地面加速度函数是合法激励', () => {
+  const document = timeHistoryDocument()
+  const empty = draftFromCase({
+    name: '时程',
+    type: 'time-history',
+    spec: { type: 'time-history', linearity: 'linear', method: 'direct', dt: 0.01, steps: 100 },
+  })
+  const emptyErrors = caseDraftErrors(empty, document)
+  assert.ok(
+    emptyErrors.some((error) => error.field === 'spec.timeHistoryLoads' && /没有任何激励/.test(error.message)),
+    '空时程工况必须报"没有激励"',
+  )
+
+  empty.params.groundMotionFunction = {
+    enabled: true,
+    dof: 'UZ',
+    function: '正弦',
+    scale: '1',
+  }
+  assert.deepEqual(caseDraftErrors(empty, document), [])
+})
+
+test('校验：旧定义存在时，新输入会被拦截（避免施加两次）', () => {
+  const document = timeHistoryDocument()
   const draft = draftFromCase({
-    name: '坏工况',
+    name: '旧时程',
     type: 'time-history',
     spec: {
       type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
       dt: 0.01,
-      steps: 10,
-      groundMotion: '不是对象',
+      steps: 100,
+      loads: [{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1000 }],
     },
   })
-  assert.equal(draft.params.groundMotion.enabled, false)
-
-  const document = v4Document({
-    materials: [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }],
-  })
-  assert.deepEqual(missingDensityMaterials(document), ['C30'])
-  assert.deepEqual(missingDensityMaterials(v4Document()), [])
-  assert.deepEqual(missingDensityMaterials(undefined), [])
-})
-
-/* ─────────────────────────── 切换工况：不串数据 ─────────────────────────── */
-
-test('切换工况：表格与地面运动随工况回填 / 重置，A→B→A 不串数据', () => {
-  const document = v4Document()
-  document.loadCases.push(
-    {
-      name: '时程 A',
-      type: 'time-history',
-      spec: {
-        type: 'time-history',
-        linearity: 'linear',
-        method: 'direct',
-        dt: 0.01,
-        steps: 100,
-        loads: [
-          {
-            target: { member: 1, end: 'j' },
-            dof: 2,
-            kind: 'table',
-            points: [
-              { t: 0, a: 0 },
-              { t: 0.1, a: 7 },
-            ],
-          },
-        ],
-        groundMotion: {
-          dof: 'UZ',
-          kind: 'table',
-          points: [
-            { t: 0, a: 0 },
-            { t: 0.01, a: 1 },
-          ],
-        },
-      },
-    },
-    {
-      name: '时程 B',
-      type: 'time-history',
-      spec: {
-        type: 'time-history',
-        linearity: 'linear',
-        method: 'direct',
-        dt: 0.02,
-        steps: 50,
-        loads: [
-          {
-            target: { member: 1, end: 'i' },
-            dof: 0,
-            kind: 'const',
-            a: 1234,
-          },
-        ],
-      },
-    },
+  draft.params.timeHistoryLoads = [{ pattern: '节点样式', function: '正弦', scale: '1' }]
+  const errors = caseDraftErrors(draft, document)
+  assert.match(
+    errors.find((error) => error.field === 'spec.timeHistoryLoads')?.message ?? '',
+    /新旧输入不能同时保存/,
   )
 
+  // 仅保留旧定义 → 合法（legacy 仍可单独使用）。
+  draft.params.timeHistoryLoads = []
+  assert.deepEqual(caseDraftErrors(draft, document), [])
+})
+
+/* ─────────────────────────── 对话框 ─────────────────────────── */
+
+test('对话框：时程荷载表 = 样式下拉 + 函数下拉 + 系数；添加 / 删除行', () => {
+  const { record } = openTimeHistoryCase()
+  const patternLabels = byClass(record.root, 'case-th-pattern-0')
+    .childNodes.filter((node) => node.nodeType === 1)
+    .map((node) => node.textContent)
+  assert.ok(patternLabels.some((label) => label.includes('节点样式')), '样式下拉取自文档')
+  const functionLabels = byClass(record.root, 'case-th-function-0')
+    .childNodes.filter((node) => node.nodeType === 1)
+    .map((node) => node.textContent)
+  assert.ok(functionLabels.some((label) => label.includes('正弦')), '函数下拉取自文档')
+  assert.equal(byClass(record.root, 'case-th-scale-0').value, '1', '系数缺省 1')
+
+  // 加第二行 → 出现 1 号行；删第一行 → 原来的第二行前移。
+  byClass(record.root, 'case-th-add').dispatch('click')
+  assert.ok(maybeClass(record.root, 'case-th-pattern-1'))
+  byClass(record.root, 'case-th-pattern-1').value = '节点样式'
+  byClass(record.root, 'case-th-pattern-1').dispatch('change')
+  byClass(record.root, 'case-th-function-1').value = '记录'
+  byClass(record.root, 'case-th-function-1').dispatch('change')
+  byClass(record.root, 'case-th-remove-0').dispatch('click')
+  assert.equal(maybeClass(record.root, 'case-th-pattern-1'), undefined)
+  assert.equal(byClass(record.root, 'case-th-function-0').value, '记录', '删除后索引重排')
+})
+
+test('对话框：函数被删后引用悬空 → 行内报错 + 下拉保留"不在文档中"', () => {
+  const document = timeHistoryDocument()
   const doc = createStubDocument()
   const source = createSource(document)
   const { api, host } = makeApi(doc, source)
-  openCaseDialog(api, { source })
+  const loadCase = {
+    name: '时程',
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
+      dt: 0.01,
+      steps: 100,
+      timeHistoryLoads: [{ pattern: '节点样式', function: '已删除函数', scale: 1 }],
+    },
+  }
+  openCaseDialog(api, { source, case: loadCase })
   const record = host.last()
+  const options = byClass(record.root, 'case-th-function-0')
+    .childNodes.filter((node) => node.nodeType === 1)
+    .map((node) => node.textContent)
+  assert.ok(options.some((label) => label.includes('已删除函数') && label.includes('不在当前文档中')))
+  assert.match(byClass(record.root, 'case-th-error-0').textContent, /不在当前文档中/)
+  assert.equal(byClass(record.footer, 'case-ok').disabled, true)
+})
 
-  findByClass(record.root, 'case-list-item')
-    .find((item) => item.dataset.caseName === '时程 A')
-    .dispatch('click')
-  assert.equal(byClass(record.root, 'case-th-kind-0').value, 'table')
-  assert.equal(byClass(record.root, 'case-th-table-0-t-1').value, '0.1')
-  assert.equal(byClass(record.root, 'case-th-table-0-a-1').value, '7')
-  assert.equal(byClass(record.root, 'case-gm-enabled').checked, true)
-  assert.equal(byClass(record.root, 'case-gm-kind').value, 'table')
-  assert.equal(byClass(record.root, 'case-gm-table-t-1').value, '0.01')
+test('对话框：地面加速度函数启用后出现方向 / 函数 / 系数；方向只有 UX/UY/UZ', () => {
+  const doc = createStubDocument()
+  const source = createSource(timeHistoryDocument())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+  byClass(record.root, 'case-name').value = '地震'
+  byClass(record.root, 'case-name').dispatch('input')
 
-  findByClass(record.root, 'case-list-item')
-    .find((item) => item.dataset.caseName === '时程 B')
-    .dispatch('click')
-  assert.equal(byClass(record.root, 'case-th-kind-0').value, 'const')
-  assert.equal(maybeClass(record.root, 'case-th-table-0-editor'), undefined, 'B 没有表格编辑器')
-  assert.equal(byClass(record.root, 'case-th-a-0').value, '1234')
-  assert.equal(byClass(record.root, 'case-gm-enabled').checked, false, 'B 没有地面运动')
-  assert.equal(maybeClass(record.root, 'case-gm-table-editor'), undefined)
+  assert.equal(byClass(record.root, 'case-gm-function-enabled').checked, false)
+  assert.equal(maybeClass(record.root, 'case-gm-function-dof'), undefined, '未启用时不显示方向')
 
-  findByClass(record.root, 'case-list-item')
-    .find((item) => item.dataset.caseName === '时程 A')
-    .dispatch('click')
-  assert.equal(byClass(record.root, 'case-th-table-0-a-1').value, '7')
-  assert.equal(byClass(record.root, 'case-gm-table-a-1').value, '1')
+  byClass(record.root, 'case-gm-function-enabled').checked = true
+  byClass(record.root, 'case-gm-function-enabled').dispatch('change')
+  const dofs = byClass(record.root, 'case-gm-function-dof')
+    .childNodes.filter((node) => node.nodeType === 1)
+    .map((node) => node.value)
+  assert.deepEqual(dofs, ['UX', 'UY', 'UZ'], '只有平动')
+  assert.equal(byClass(record.root, 'case-gm-function-scale').value, '1')
+  // 选一个函数后：只有地面加速度也是合法激励，不报"没有激励"。
+  byClass(record.root, 'case-gm-function-function').value = '正弦'
+  byClass(record.root, 'case-gm-function-function').dispatch('change')
+  assert.equal(byClass(record.footer, 'case-ok').disabled, false)
+})
+
+test('保存：地面加速度函数形状 = { dof, function, scale }，不写旧 groundMotion', async () => {
+  const doc = createStubDocument()
+  const source = createSource(timeHistoryDocument())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+  byClass(record.root, 'case-name').value = '地震'
+  byClass(record.root, 'case-name').dispatch('input')
+  byClass(record.root, 'case-gm-function-enabled').checked = true
+  byClass(record.root, 'case-gm-function-enabled').dispatch('change')
+  byClass(record.root, 'case-gm-function-dof').value = 'UY'
+  byClass(record.root, 'case-gm-function-dof').dispatch('change')
+  byClass(record.root, 'case-gm-function-function').value = '正弦'
+  byClass(record.root, 'case-gm-function-function').dispatch('change')
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+
+  const spec = source.calls.saveCase[0].loadCase.spec
+  assert.deepEqual(spec.groundMotionFunction, { dof: 'UY', function: '正弦' })
+  assert.equal('groundMotion' in spec, false)
+  assert.equal('timeHistoryLoads' in spec, false)
+})
+
+test('保存：系数缺省 1 不写；表格函数只写函数名（波形定义在函数上）', async () => {
+  const doc = createStubDocument()
+  const source = createSource(timeHistoryDocument())
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+  byClass(record.root, 'case-name').value = '时程'
+  byClass(record.root, 'case-name').dispatch('input')
+  byClass(record.root, 'case-th-add').dispatch('click')
+  byClass(record.root, 'case-th-pattern-0').value = '节点样式'
+  byClass(record.root, 'case-th-pattern-0').dispatch('change')
+  byClass(record.root, 'case-th-function-0').value = '记录'
+  byClass(record.root, 'case-th-function-0').dispatch('change')
+  byClass(record.footer, 'case-ok').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveCase[0].loadCase.spec.timeHistoryLoads, [
+    { pattern: '节点样式', function: '记录' },
+  ])
+})
+
+test('保存：旧定义 + 清除标记 → 旧字段消失、新字段生效', () => {
+  const originalSpec = {
+    type: 'time-history',
+    linearity: 'linear',
+    method: 'direct',
+    dt: 0.01,
+    steps: 100,
+    loads: [{ target: { member: 1, end: 'j' }, dof: 2, kind: 'const', a: 1000 }],
+    groundMotion: { dof: 'UX', kind: 'const', a: 0.1 },
+  }
+  const draft = draftFromCase({ name: '旧时程', type: 'time-history', spec: originalSpec })
+  draft.originalType = 'time-history'
+  draft.originalSpec = originalSpec
+  draft.params.legacyCleared = true
+  draft.params.timeHistoryLoads = [{ pattern: '节点样式', function: '正弦', scale: '1' }]
+  const spec = buildCaseDefinition(draft).spec
+  assert.equal('loads' in spec, false)
+  assert.equal('groundMotion' in spec, false)
+  assert.deepEqual(spec.timeHistoryLoads, [{ pattern: '节点样式', function: '正弦' }])
+})
+
+test('切换工况：A→B→A 时新式行与地面加速度正确回填，不串数据', () => {
+  const document = timeHistoryDocument()
+  const caseA = {
+    name: 'A',
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
+      dt: 0.01,
+      steps: 100,
+      timeHistoryLoads: [{ pattern: '节点样式', function: '正弦', scale: 2 }],
+    },
+  }
+  const caseB = {
+    name: 'B',
+    type: 'time-history',
+    spec: {
+      type: 'time-history',
+      linearity: 'linear',
+      method: 'direct',
+      dt: 0.02,
+      steps: 50,
+      groundMotionFunction: { dof: 'UZ', function: '记录', scale: 0.5 },
+    },
+  }
+  document.loadCases = [...document.loadCases, caseA, caseB]
+  const doc = createStubDocument()
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, case: caseA })
+  const record = host.last()
+  const pick = (name) => {
+    const row = findByClass(record.root, 'case-list-item').find((node) =>
+      node.textContent.includes(name),
+    )
+    assert.ok(row, `工况列表里应有 ${name}`)
+    row.dispatch('click')
+  }
+  pick('B')
+  assert.equal(byClass(record.root, 'case-gm-function-enabled').checked, true)
+  assert.equal(byClass(record.root, 'case-gm-function-function').value, '记录')
+  assert.equal(maybeClass(record.root, 'case-th-pattern-0'), undefined)
+  pick('A')
+  assert.equal(byClass(record.root, 'case-gm-function-enabled').checked, false)
+  assert.equal(byClass(record.root, 'case-th-pattern-0').value, '节点样式')
+  assert.equal(byClass(record.root, 'case-th-function-0').value, '正弦')
+  assert.equal(byClass(record.root, 'case-th-scale-0').value, '2')
+})
+
+test('空态：没有样式 / 函数时给出可操作提示（去哪新建）', () => {
+  const document = { ...v4Document(), patterns: [] } // 没有样式、没有时程函数
+  const doc = createStubDocument()
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+  byClass(record.root, 'case-th-add').dispatch('click')
+  const hint = byClass(record.root, 'case-th-missing').textContent
+  assert.match(hint, /荷载样式/)
+  assert.match(hint, /时程函数/)
+})
+
+test('缺密度材料：地面加速度函数提示缺密度（只 warning，不拦保存）', () => {
+  const document = timeHistoryDocument()
+  document.materials = [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }]
+  const doc = createStubDocument()
+  const source = createSource(document)
+  const { api, host } = makeApi(doc, source)
+  openCaseDialog(api, { source, defaultType: 'time-history' })
+  const record = host.last()
+  byClass(record.root, 'case-name').value = '地震'
+  byClass(record.root, 'case-name').dispatch('input')
+  byClass(record.root, 'case-gm-function-enabled').checked = true
+  byClass(record.root, 'case-gm-function-enabled').dispatch('change')
+  byClass(record.root, 'case-gm-function-function').value = '正弦'
+  byClass(record.root, 'case-gm-function-function').dispatch('change')
+  assert.match(byClass(record.root, 'case-gm-function-density').textContent, /C30/)
+  assert.equal(byClass(record.footer, 'case-ok').disabled, false, '缺密度只 warning，不拦保存')
+})
+
+test('导出：blankGroundMotionFunctionDraft / groundMotionFunctionFromDraft 形状稳定', () => {
+  assert.deepEqual(blankGroundMotionFunctionDraft(), {
+    enabled: false,
+    dof: 'UX',
+    function: '',
+    scale: '1',
+  })
+  assert.equal(groundMotionFunctionFromDraft({ groundMotionFunction: blankGroundMotionFunctionDraft() }), undefined)
+  assert.deepEqual(
+    groundMotionFunctionFromDraft({
+      groundMotionFunction: { enabled: true, dof: 'UY', function: '正弦', scale: '2' },
+    }),
+    { dof: 'UY', function: '正弦', scale: 2 },
+  )
+})
+
+test('缺密度材料：missingDensityMaterials 命中没有 density 的材料', () => {
+  const document = timeHistoryDocument()
+  document.materials = [{ id: 20, name: 'C30', kind: 'concrete', E: 3e10 }]
+  assert.deepEqual(missingDensityMaterials(document), ['C30'])
 })

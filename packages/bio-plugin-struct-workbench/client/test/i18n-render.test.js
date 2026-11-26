@@ -72,6 +72,7 @@ test('英文渲染：模型树的分组名 / 空态', () => {
       [
         en('workbench.tree.materials'),
         en('workbench.tree.sections'),
+        en('workbench.tree.time-functions'),
         en('workbench.tree.nodes'),
         en('workbench.tree.members'),
         en('workbench.tree.slabs'),

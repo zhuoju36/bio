@@ -40,6 +40,7 @@ import { openCaseDialog } from './case-dialog.js'
 import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { loadSectionShapesFromVendor, openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { openTimeFunctionDialog } from './time-function-dialog.js'
 import { createFileCommands } from './file-commands.js'
 import { createHistoryCommands } from './history-commands.js'
 import { subscribeLocale, t } from './i18n.js'
@@ -155,7 +156,13 @@ function registerDefinitionCommands(api, source, disposers) {
     source !== undefined &&
     typeof source.definitions === 'function' &&
     typeof source.saveSection === 'function'
+  const canEditTimeFunction = () =>
+    source !== undefined &&
+    typeof source.definitions === 'function' &&
+    typeof source.saveTimeFunction === 'function'
   const missingReason = '当前宿主没有提供定义编辑接口（缺 /api/struct/definitions），请在宿主桥接定义命令。'
+  const missingTimeFunctionReason =
+    '当前宿主没有提供时程函数编辑接口（缺 /api/struct/definitions/time-function），请在宿主桥接该端点。'
 
   const commands = [
     {
@@ -177,6 +184,30 @@ function registerDefinitionCommands(api, source, disposers) {
         } catch (error) {
           api.notify?.(
             `材料定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      id: 'struct.define.time-function',
+      title: definitionTitle('workbench.define.time-function', 'timeFunctions'),
+      tab: 'define',
+      group: 'time-function',
+      groupLabel: () => t('workbench.group.time-function'),
+      order: 30,
+      icon: SECTION_ICON,
+      enabled: canEditTimeFunction,
+      disabledReason: () => missingTimeFunctionReason,
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openTimeFunctionDialog(api, { source, onSaved: () => store.refresh() })
+        } catch (error) {
+          api.notify?.(
+            `时程函数窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }
