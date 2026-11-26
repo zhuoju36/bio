@@ -290,6 +290,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': '当前阶段没有活动的框架构件。',
     'workbench.tree.empty-slabs': '文档里没有面构件。',
     'workbench.tree.empty-solids': '文档里没有体块。',
+    'workbench.tree.solid-element': '{type} · {count} 顶点',
+    'workbench.tree.solid-vertices-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
     'workbench.tree.empty-supports': '文档里没有支座。',
     'workbench.tree.empty-constraints': '没有刚性楼面假定，也没有两节点连接（按柔性楼面计算）。',
@@ -478,9 +480,15 @@ export const workbenchMessages = {
       '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架，下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.derivation-other':
       '当前文档不可派生，但服务端原因没有指向这个构件（可能来自其它构件）。',
-    'workbench.properties.solid-not-implemented': '未实现（等 P5）：体块可编辑、可保存，但派生与求解会显式拒绝。',
-    'workbench.properties.implementation': '实现状态',
-    'workbench.properties.derivation-error': '当前文档不可派生（服务端原文）：{message}',
+    'workbench.properties.solid.element': '单元类型',
+    'workbench.properties.solid.vertices': '顶点数',
+    'workbench.properties.solid.vertex': '顶点 {index}',
+    'workbench.properties.solid.section-na': '不适用（体块无截面）',
+    'workbench.properties.solid.hinged':
+      '与框架共结点按**铰接**连接：实体单元没有转动自由度，框架的转角不会传给体块，不能按刚接假定。',
+    'workbench.properties.solid.boundary':
+      'P5.2 能力边界：面压力 / 温度 / 几何非线性暂不支持；应力云图、等值面与结点平均也尚未提供。体块创建 / 顶点编辑归 P5.1b / P6。',
+    'workbench.properties.solid.vertices-hint': '顶点坐标为只读值（米），按文档顺序显示；顶点编辑需要扩展更新接口，归 P5.1b。',
     // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
     'workbench.entity-support': '支座 #{id}',
     'workbench.properties.support-title': '支座 #{id}',
@@ -1800,6 +1808,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': 'No active frame members in the current stage.', // needs-review
     'workbench.tree.empty-slabs': 'No surface members in the document.', // needs-review
     'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
+    'workbench.tree.solid-element': '{type} · {count} vertices', // needs-review
+    'workbench.tree.solid-vertices-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
     'workbench.tree.empty-supports': 'No supports in the document.', // needs-review
     'workbench.tree.empty-constraints': 'No rigid floor assumption and no two-node links (calculated as a flexible floor).', // needs-review
@@ -1983,9 +1993,15 @@ export const workbenchMessages = {
       'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules, and the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.derivation-other':
       'The document cannot be derived, but the server reason does not point at this member (it may come from another member).', // needs-review
-    'workbench.properties.solid-not-implemented': 'Not implemented (waiting for P5): solids can be edited and saved, but derivation and solving are rejected explicitly.', // needs-review
-    'workbench.properties.implementation': 'Implementation', // needs-review
-    'workbench.properties.derivation-error': 'The document cannot be derived (original server message): {message}', // needs-review
+    'workbench.properties.solid.element': 'Element type', // needs-review
+    'workbench.properties.solid.vertices': 'Vertex count', // needs-review
+    'workbench.properties.solid.vertex': 'Vertex {index}', // needs-review
+    'workbench.properties.solid.section-na': 'Not applicable (solids have no section)', // needs-review
+    'workbench.properties.solid.hinged':
+      'Shared nodes with frames are **hinged**: solid elements have no rotational DOFs, so a frame rotation is not transferred to the solid. Do not assume a rigid connection.', // needs-review
+    'workbench.properties.solid.boundary':
+      'P5.2 limits: surface pressure / temperature / geometric nonlinearity are not supported yet; stress contours, isosurfaces and nodal averaging are also not provided. Solid creation / vertex editing belongs to P5.1b / P6.', // needs-review
+    'workbench.properties.solid.vertices-hint': 'Vertex coordinates are read-only (metres), in document order; vertex editing needs an update-API extension and belongs to P5.1b.', // needs-review
     // ── Support properties / local axes (ADR-0027) ──────────────────
     'workbench.entity-support': 'Support #{id}', // needs-review
     'workbench.properties.support-title': 'Support #{id}', // needs-review
