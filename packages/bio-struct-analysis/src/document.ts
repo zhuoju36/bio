@@ -2774,6 +2774,24 @@ export interface NonlinearStaticCaseSpec {
  *
  * 与 v3 的 `documentStages` 相比：去掉了实体 id（阶段只做顺序与名字身份）、
  * 增加了 `deactivates`（拆除 / 钝化，ADR-0024 §5 的"工况步"需要它）。
+ *
+ * ## 按组激活 / 拆除（ADR-0036，P7.2）
+ *
+ * `activateGroups` / `deactivateGroups` 是**显式编组 id**（`Group.membership ===
+ * 'explicit'`，ADR-0035），不是特化分组：特化分组的成员由 `resolve()` 规则派生，
+ * 同一份文档在不同插件版本 / 几何改动后可能得到不同集合——把它当显式集合写进
+ * 施工阶段，会让"这一阶段到底装了什么"随派生规则漂移。
+ *
+ * **展开发生在派生期**（`bio-struct-model` 的 `stages` 展开），文档里**不**存
+ * 展开后的成员列表：
+ *  - 成员关系的单一真相源仍是 `DocumentMember.groupIds`（ADR-0035 D2）；
+ *  - 在文档里另存一份展开结果会立刻出现"组改了、阶段没改"的第二份真值；
+ *  - 展开后的成员与同阶段手写的 `activates` / `deactivates` 取**并集**、去重、
+ *    按升序归一；IR 里只有展开后的构件 id（求解器与报告看到的都是真实构件）。
+ *
+ * 两个字段与 `activates` / `deactivates` 一样是**输入哈希**的一部分：文档的规范化
+ * 序列化自动覆盖它们，改名 / 改组 / 改阶段都会让旧结果过期。若组为空、组不存在、
+ * 引用 `resolved` 组，或展开后含壳 / 实体等非 2 结点单元，校验与派生都显式失败。
  */
 export interface StagedConstructionStage {
   /** 阶段名，本工况内唯一；阶段结果的键。 */
@@ -2782,6 +2800,18 @@ export interface StagedConstructionStage {
   readonly activates?: readonly number[]
   /** 本阶段**拆除**的构件 id；不得与已激活集合冲突（校验器报错）。 */
   readonly deactivates?: readonly number[]
+  /**
+   * 本阶段**新增激活**的**显式编组** id；展开成成员后与 {@link activates} 取并集。
+   *
+   * 只接受 `membership: 'explicit'` 的通用编组（ADR-0035 / ADR-0036）。
+   */
+  readonly activateGroups?: readonly number[]
+  /**
+   * 本阶段**拆除**的**显式编组** id；展开成成员后与 {@link deactivates} 取并集。
+   *
+   * 只接受 `membership: 'explicit'` 的通用编组（ADR-0035 / ADR-0036）。
+   */
+  readonly deactivateGroups?: readonly number[]
   /** 本阶段**增量**施加的荷载样式及系数。 */
   readonly loads?: readonly CaseLoadRef[]
 }

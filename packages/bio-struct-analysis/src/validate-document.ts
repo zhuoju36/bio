@@ -62,6 +62,7 @@ import {
   SOLID_VERTEX_COUNTS,
   isGroundMotionDof,
   isFrameKind,
+  groupMembershipOf,
   isGroupMembership,
   isNotImplementedCaseType,
   isSectionKind,
@@ -2526,6 +2527,33 @@ export function validateProjectDocument(
   const memberById = new Map<number, DocumentMember>()
   for (const member of members) memberById.set(member.id, member)
 
+  // ── 显式编组（ADR-0035）：施工阶段按组激活 / 拆除的展开依据 ─────────
+  //
+  // 成员关系只存构件一侧（`DocumentMember.groupIds`），这里按"当前文档"算一份
+  // 组 → 成员的反向索引，供阶段校验展开。它是**校验期视图**，不写回文档、不
+  // 另存第二份真值；派生层会用同一份 `member.groupIds` 再展开一次（ADR-0036）。
+  const groupByIdForStages = new Map<number, Group>()
+  for (const group of groups) {
+    if (!isRecord(group)) continue
+    const id: unknown = group.id
+    if (typeof id !== 'number' || !Number.isInteger(id)) continue
+    groupByIdForStages.set(id, group)
+  }
+  const memberIdsByGroup = new Map<number, number[]>()
+  for (const member of members) {
+    if (!isRecord(member)) continue
+    const rawGroupIds: unknown = member.groupIds
+    if (!Array.isArray(rawGroupIds)) continue
+    const memberId: unknown = member.id
+    if (typeof memberId !== 'number' || !Number.isInteger(memberId)) continue
+    for (const groupId of rawGroupIds) {
+      if (typeof groupId !== 'number' || !Number.isInteger(groupId)) continue
+      const list = memberIdsByGroup.get(groupId)
+      if (list === undefined) memberIdsByGroup.set(groupId, [memberId])
+      else list.push(memberId)
+    }
+  }
+
   // ── 被工况 / 施工阶段引用的样式（自重判定口径） ───────────────────
   // v4 的引用是**样式名**（`case.loads[].pattern` / `spec.stages[].loads[].pattern`）。
   // 派生展开与"是否启用自重"必须同口径：没被任何工况 / 阶段引用的自重样式
@@ -4729,7 +4757,15 @@ export function validateProjectDocument(
 
     // ── 施工阶段工况的阶段序列 ─────────────────────────────────────
     if (type === 'staged-construction') {
-      checkStagedConstructionCase(loadCase, caseLabel, subject, memberById, add)
+      checkStagedConstructionCase(
+        loadCase,
+        caseLabel,
+        subject,
+        memberById,
+        groupByIdForStages,
+        memberIdsByGroup,
+        add,
+      )
     }
   }
 
@@ -6168,6 +6204,8 @@ function checkStagedConstructionCase(
   caseLabel: string,
   subject: string,
   memberById: ReadonlyMap<number, DocumentMember>,
+  groupById: ReadonlyMap<number, Group>,
+  memberIdsByGroup: ReadonlyMap<number, readonly number[]>,
   add: AddIssue,
 ): void {
   if (loadCase.type !== 'staged-construction') return
@@ -6177,10 +6215,23 @@ function checkStagedConstructionCase(
     return
   }
   const stageNames = new Set<string>()
-  /** 构件 id → 激活它的阶段名。 */
-  const activatedBy = new Map<number, string>()
+  /** 构件 id → 激活它的阶段名与来源（显式 / 编组）。 */
+  const activatedBy = new Map<number, { readonly stage: string; readonly sources: readonly string[] }>()
   /** 构件 id → 已拆除。 */
   const deactivated = new Set<number>()
+
+  /** 组 id → 可读标签（错误消息必须点名到人看得懂的组名）。 */
+  const groupLabelOf = (groupId: number): string => {
+    const group = groupById.get(groupId)
+    const name = isRecord(group) && typeof group.name === 'string' ? group.name : '?'
+    return `编组 ${groupId}（${name}）`
+  }
+
+  /** 构件来源后缀：`（来自编组 3（屋面组））`；没有来源时为空串。 */
+  const sourceSuffix = (sources: readonly string[] | undefined): string => {
+    if (sources === undefined || sources.length === 0) return ''
+    return `（来自 ${sources.join('、')}）`
+  }
 
   for (const [index, stage] of stages.entries()) {
     const label = `${caseLabel} 的第 ${index + 1} 个阶段`
@@ -6208,6 +6259,12 @@ function checkStagedConstructionCase(
     }
     const stageLabel = typeof stageName === 'string' ? JSON.stringify(stageName) : `${index + 1}`
 
+    /**
+     * 构件 id 列表的读取（`activates` / `deactivates`）。
+     *
+     * 返回**原始顺序**（含重复）：重复激活的错误仍由下面的跨阶段循环报出，
+     * 这里不替调用方去重——去重会让"同一根构件写了两遍"从 error 变成静默接受。
+     */
     const readMemberList = (field: 'activates' | 'deactivates'): readonly number[] => {
       const raw: unknown = stage[field]
       if (raw === undefined) return []
@@ -6254,35 +6311,206 @@ function checkStagedConstructionCase(
       })
     }
 
-    const activates = readMemberList('activates')
-    const deactivates = readMemberList('deactivates')
+    /**
+     * 显式编组引用的读取与展开（ADR-0035 / ADR-0036）。
+     *
+     * - 未知组 / `resolved` 组 / 空组一律 error：静默当空集会让"这一阶段装了什么"
+     *   与用户选的分组脱节；
+     * - 展开结果只用于**本次校验**：文档里不存展开后的成员列表，派生期按当前
+     *   `member.groupIds` 再展开一次（单一真相源，避免"组改了、阶段没改"）。
+     */
+    const readGroupList = (
+      field: 'activateGroups' | 'deactivateGroups',
+    ): {
+      readonly groupIds: readonly number[]
+      readonly members: readonly number[]
+      readonly groups: readonly { readonly id: number; readonly label: string; readonly memberIds: readonly number[] }[]
+    } => {
+      const raw: unknown = stage[field]
+      if (raw === undefined) return { groupIds: [], members: [], groups: [] }
+      if (!Array.isArray(raw)) {
+        add(
+          'stage-groups-malformed',
+          `${label} 的 ${field} 必须是显式编组 id 数组（实际 ${describeValue(raw)}）。`,
+          'error',
+          subject,
+        )
+        return { groupIds: [], members: [], groups: [] }
+      }
+      const groupIds: number[] = []
+      const members: number[] = []
+      const groups: { id: number; label: string; memberIds: readonly number[] }[] = []
+      const seenGroups = new Set<number>()
+      const seenMembers = new Set<number>()
+      for (const value of raw) {
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+          add(
+            'stage-group-id-invalid',
+            `${label} 的 ${field} 含非法编组 id ${describeValue(value)}：必须是正整数（通用编组的 id）。`,
+            'error',
+            subject,
+          )
+          continue
+        }
+        if (seenGroups.has(value)) continue
+        seenGroups.add(value)
+        const group = groupById.get(value)
+        if (group === undefined) {
+          add(
+            'stage-group-missing',
+            `${label} 的 ${field} 引用了不存在的显式编组 ${value}；` +
+              '组可能已被删除（store 会清掉成员的 groupIds），或文档被手工改过。' +
+              '请重建该组，或把这一项从阶段里删掉。',
+            'error',
+            subject,
+          )
+          continue
+        }
+        const groupLabel = groupLabelOf(value)
+        if (groupMembershipOf(group) !== 'explicit') {
+          add(
+            'stage-group-not-explicit',
+            `${label} 的 ${field} 引用了 ${groupLabel}，但该组的 membership=` +
+              `${describeValue(group.membership)}（缺省 = resolved，成员由特化规则派生）。` +
+              '施工阶段按组激活 / 拆除只接受 membership: explicit 的通用编组：特化分组的归属是' +
+              '派生规则（ADR-0035），同一份文档在不同插件 / 几何下会算出不同集合，不能当显式集合。' +
+              '请改用通用编组，或把成员直接写成构件 id。',
+            'error',
+            subject,
+          )
+          continue
+        }
+        const rawMemberIds = memberIdsByGroup.get(value) ?? []
+        // 悬空 groupIds 由 `member-group-missing` 单独报；这里只展开真实存在的构件。
+        const groupMemberIds = rawMemberIds.filter((memberId) => memberById.has(memberId))
+        if (groupMemberIds.length === 0) {
+          add(
+            'stage-group-empty',
+            `${label} 的 ${field} 引用了 ${groupLabel}，但该组没有成员：` +
+              '空组展开成空集，阶段会静默少激活 / 少拆除一批构件。' +
+              '请先给该组加构件（编组对话框的「加入编组」，或构件属性里的编组），再把它写进施工阶段。',
+            'error',
+            subject,
+          )
+          continue
+        }
+        // 展开后必须是 2 结点单元：壳 / 实体在当前内核的阶段装配里没有路径
+        // （`staged_supported = false`）。这是**派生前置**的 fail-closed，不是
+        // 等求解时才由内核抛一条没有上下文的 NOT_IMPLEMENTED。
+        const nonTwoNode = groupMemberIds.filter((memberId) => {
+          const member = memberById.get(memberId)
+          return member !== undefined && !isFrameKind(member.kind)
+        })
+        if (nonTwoNode.length > 0) {
+          const details = nonTwoNode
+            .map((memberId) => {
+              const member = memberById.get(memberId)
+              return `构件 ${memberId}（${member?.kind ?? '?'}）`
+            })
+            .join('、')
+          const action = field === 'activateGroups' ? '激活' : '拆除'
+          add(
+            'stage-group-non-2node',
+            `${label} 通过 ${groupLabel} ${action} ${details}，但施工阶段只支持 2 结点单元` +
+              '（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与' +
+              '派生都没有它们的分阶段装配路径（staged_supported = false）。' +
+              '改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；' +
+              '② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。',
+            'error',
+            subject,
+          )
+          // 仍然把成员并入展开集：后续的跨阶段 / 激活拆除检查能看到它们，
+          // 不会因为"这里提前跳过"而把一个更具体的错误掩盖成"空阶段"。
+        }
+        groupIds.push(value)
+        groups.push({ id: value, label: groupLabel, memberIds: groupMemberIds })
+        for (const memberId of groupMemberIds) {
+          if (!seenMembers.has(memberId)) {
+            seenMembers.add(memberId)
+            members.push(memberId)
+          }
+        }
+      }
+      return { groupIds, members, groups }
+    }
+
+    const activatesExplicit = readMemberList('activates')
+    const deactivatesExplicit = readMemberList('deactivates')
+    const activateGroups = readGroupList('activateGroups')
+    const deactivateGroups = readGroupList('deactivateGroups')
+
+    /** 构件 id → 来自哪些编组（错误消息用）。同组成员只记一次。 */
+    const memberSources = new Map<number, string[]>()
+    for (const group of [...activateGroups.groups, ...deactivateGroups.groups]) {
+      for (const memberId of group.memberIds) {
+        const list = memberSources.get(memberId)
+        if (list === undefined) memberSources.set(memberId, [group.label])
+        else if (!list.includes(group.label)) list.push(group.label)
+      }
+    }
+
+    // 并集：手写 id 在前（保留原始顺序与重复，交给下面的重复检查），
+    // 编组展开的成员在后且去重（同组成员只加一次；与手写 id 重叠不报重复——
+    // "组里的构件又手写了一遍"是同一个集合的两种表达，不是重复激活）。
+    const explicitActivateSet = new Set(activatesExplicit)
+    const activates = [
+      ...activatesExplicit,
+      ...activateGroups.members.filter((memberId) => !explicitActivateSet.has(memberId)),
+    ]
+    const explicitDeactivateSet = new Set(deactivatesExplicit)
+    const deactivates = [
+      ...deactivatesExplicit,
+      ...deactivateGroups.members.filter((memberId) => !explicitDeactivateSet.has(memberId)),
+    ]
+
+    // 同一阶段同时激活与拆除：集合冲突没有先后语义（阶段内没有"按语句顺序"），
+    // 必须显式失败，不能靠"谁先出现"决定结果。
+    const deactivateSet = new Set(deactivates)
+    const both = [...new Set(activates)].filter((memberId) => deactivateSet.has(memberId))
+    if (both.length > 0) {
+      add(
+        'stage-member-both',
+        `${label} 同时激活与拆除了构件 ${both.join('、')}` +
+          `${sourceSuffix(memberSources.get(both[0] ?? 0))}；` +
+          '同一阶段内的激活 / 拆除没有先后顺序（阶段只写增量集合），同一构件不能既装又拆。' +
+          '请把它拆成两个阶段，或删掉其中一边。',
+        'error',
+        subject,
+      )
+    }
+
     for (const memberId of activates) {
+      const sources = memberSources.get(memberId) ?? []
       if (deactivated.has(memberId)) {
         add(
           'stage-activate-deactivated-member',
-          `${label} 重新激活了构件 ${String(memberId)}，但它在更早的阶段已被拆除；` +
+          `${label} 重新激活了构件 ${String(memberId)}${sourceSuffix(sources)}，但它在更早的阶段已被拆除；` +
             'v4 的工况步不支持"拆了再装"（那需要新的无应力构形与材料状态重置）。',
           'error',
           subject,
         )
       }
-      if (activatedBy.has(memberId)) {
+      const previous = activatedBy.get(memberId)
+      if (previous !== undefined) {
         add(
           'stage-member-duplicate',
-          `${label} 重复激活构件 ${String(memberId)}（已在阶段 ${activatedBy.get(memberId) ?? '?'} 激活）；` +
+          `${label} 重复激活构件 ${String(memberId)}（已在阶段 ${previous.stage} 激活` +
+            `${previous.sources.length > 0 ? `，来自 ${previous.sources.join('、')}` : ''}）` +
+            `${sources.length > 0 ? `；本次来自 ${sources.join('、')}` : ''}；` +
             '同一构件只能激活一次，重复激活会让"这一阶段新增了什么"无法判断。',
           'error',
           subject,
         )
       } else {
-        activatedBy.set(memberId, stageLabel)
+        activatedBy.set(memberId, { stage: stageLabel, sources })
       }
     }
     for (const memberId of deactivates) {
+      const sources = memberSources.get(memberId) ?? []
       if (!activatedBy.has(memberId)) {
         add(
           'stage-deactivate-inactive-member',
-          `${label} 拆除了构件 ${String(memberId)}，但它还没有被任何阶段激活；` +
+          `${label} 拆除了构件 ${String(memberId)}${sourceSuffix(sources)}，但它还没有被任何阶段激活；` +
             '拆除一个不存在的刚度没有语义。',
           'error',
           subject,
@@ -6426,12 +6654,21 @@ export function validateForAnalysis(
         for (const stage of stages) {
           if (!isRecord(stage)) continue
           const deactivates: unknown = stage['deactivates']
-          if (Array.isArray(deactivates) && deactivates.length > 0) {
+          const deactivateGroups: unknown = stage['deactivateGroups']
+          const hasDeactivates =
+            (Array.isArray(deactivates) && deactivates.length > 0) ||
+            (Array.isArray(deactivateGroups) && deactivateGroups.length > 0)
+          if (hasDeactivates) {
+            const groupNote =
+              Array.isArray(deactivateGroups) && deactivateGroups.length > 0
+                ? `（deactivateGroups = ${deactivateGroups.join('、')} 展开后同样是单元拆除）`
+                : ''
             add(
               'case-stage-deactivation-not-implemented',
-              `${caseLabel} 的阶段 ${JSON.stringify(stage['name'])} 声明了 deactivates（单元拆除），` +
-                '但内核的 staged 入口只支持"活动集单调增长"（拆除 / 钝化报 INVALID_MODEL），' +
-                '没有单元移除与被拆构件的状态处理。请删掉 deactivates（把拆除后的结构建成独立的工况 / 模型）。',
+              `${caseLabel} 的阶段 ${JSON.stringify(stage['name'])} 声明了 deactivates / deactivateGroups` +
+                `${groupNote}（单元拆除），但内核的 staged 入口只支持"活动集单调增长"` +
+                '（拆除 / 钝化报 INVALID_MODEL），没有单元移除与被拆构件的状态处理。' +
+                '请删掉拆除（把拆除后的结构建成独立的工况 / 模型）。',
               'error',
               name,
             )
