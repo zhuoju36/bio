@@ -3332,6 +3332,11 @@ export function renderProperties(view) {
         `${warning.code}\n${warning.message}`,
       ),
     ),
+    // 支座的六自由度复选框放在行列表**之前**：属性面板分区体只有 240px 高，
+    // 放最后会被 scroll 截掉——用户看不到"可以直接勾"，等于入口不存在。
+    properties.dofsEdit === undefined
+      ? null
+      : renderSupportDofsEditor(properties.dofsEdit, view),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
     renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
     properties.implementationError === undefined
@@ -3347,9 +3352,6 @@ export function renderProperties(view) {
         ),
     renderSegmentsEditor(properties.segmentsEdit, view),
     renderReleasesEditor(properties.releasesEdit, view),
-    properties.dofsEdit === undefined
-      ? null
-      : renderSupportDofsEditor(properties.dofsEdit, view),
     properties.axesEdit === undefined
       ? null
       : renderSupportAxesEditor(properties.axesEdit, view),

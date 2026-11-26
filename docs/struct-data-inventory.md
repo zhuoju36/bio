@@ -73,8 +73,8 @@
 
 | 数据 | 字段 | 说明 | 现状 |
 |---|---|---|---|
-| 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way)` | 见 ADR-0017 §七 | ✅ 文档 `Support` → 派生 IR `Restraint`（预设 + 固定掩码 + 弹簧 + 沉降） |
-| 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接） | ✅ |
+| 支座 | `target(构件端点), preset(fixed/pinned/roller/spring/one-way/custom)` | 见 ADR-0017 §七；`custom` 没有预设默认掩码（新增能力，不改变旧预设语义） | ✅ 文档 `Support` → 派生 IR `Restraint`（预设 + 固定掩码 + 弹簧 + 沉降） |
+| 固定自由度掩码 | `fixed: number` | 6 位（`0b111111` = 固接），位序 `[uX,uY,uZ,rX,rY,rZ]`；旧预设必须等于 `SUPPORT_PRESET_FIXED[preset]`（`support-mask-preset-mismatch`），`custom` **必须显式给出**且可任意组合（仅转动 / 单平动 / 混合），但至少一位固定、或一个正弹簧、或非零沉降（`support-custom-mask-missing` / `support-custom-empty`）；同一自由度固定 + 弹簧报 `support-springs-conflict`（派生 / store 同口径） | ✅ |
 | 弹簧刚度 | `springs: number[6]` | 弹性支座 | ✅ `Support.springs` → IR → femrs `addSpring`；**线性 / 非线性 / 弧长 / 时程 / 模态 / 屈曲 / P-Δ 全部参与**（2026-11 修复：此前 Newton 装配漏弹簧），结果含 `springForces = k·u`、`reactions = −springForces`；`struct.run` 的 `cases[].spring` 摘要给出绝对值最大者（结点 / 分量 / 单位）与参与的弹簧自由度数——**字段缺省 = 求解器没导出 springForces，不是"没有弹簧"**，全 0 才是 `activeCount: 0` |
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
 | 支座局部坐标轴 | `Support.axes: { x, y, z }`（`Vec3 = [number, number, number]`） | 三行 = 局部 x/y/z 轴在**全局**中的方向余弦（右手单位正交基，三行单位 / 两两正交 / det = +1）；给出后该支座的 `fixed` 掩码、`springs`、`settlement` 分量改按**局部系**解释（位序仍是 `[uX,uY,uZ,rX,rY,rZ]`），`settlement` 正方向改为沿局部轴正方向；缺省 = 全局轴（[ADR-0027](adr/0027-node-local-axes.md)） | ✅ 文档字段 + 校验 `support-axes-invalid/-not-unit/-not-orthogonal/-left-handed`（容差 1e-9，与内核同口径）+ 派生原样透传 `Restraint.axes` + store CRUD（设置/替换/清除）+ `inputHash` 覆盖；内核装配与其余分析路径的 fail-closed 由内核分支实现 |

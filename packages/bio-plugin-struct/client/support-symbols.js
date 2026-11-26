@@ -152,8 +152,10 @@ export function supportDofSymbols(restraint, node, unit) {
       axis: ['x', 'y', 'z'][axisIndex],
       colorKey: AXIS_COLOR_KEY[axisIndex],
       direction,
-      origin: add(anchor, scale(direction, 0.18 * safeUnit)),
-      length: 0.95 * safeUnit,
+      // 起点离开节点 0.55u：普通柱截面半宽约 0.5–0.7u，再近会把箭头埋进
+      // 构件里，截图/旋转后看不出约束方向。
+      origin: add(anchor, scale(direction, 0.55 * safeUnit)),
+      length: 1.15 * safeUnit,
       // 端部挡板尺寸：箭头根部一小块，读作"顶住地面/约束面"。
       stopSize: 0.26 * safeUnit,
     })
@@ -167,19 +169,20 @@ export function supportDofSymbols(restraint, node, unit) {
     // 环平面基：取另外两个局部轴（右手顺序循环），u × v = normal。
     const basisU = axisRows[(axisIndex + 1) % 3] ?? [0, 1, 0]
     const basisV = axisRows[(axisIndex + 2) % 3] ?? [0, 0, 1]
-    const radius = 0.48 * safeUnit
+    // 环半径必须大于构件半宽，否则整圈都埋在柱/梁里；圆心再沿轴错开 0.55u。
+    const radius = 0.85 * safeUnit
     const symbol = {
       kind: 'rotation',
       dof,
       axisIndex,
       axis: ['x', 'y', 'z'][axisIndex],
       colorKey: AXIS_COLOR_KEY[axisIndex],
-      center: add(anchor, scale(normal, 0.35 * safeUnit)),
+      center: add(anchor, scale(normal, 0.55 * safeUnit)),
       normal,
       basisU,
       basisV,
       radius,
-      tube: 0.045 * safeUnit,
+      tube: 0.06 * safeUnit,
       startAngle: Math.PI * 0.25,
       arc: Math.PI * 1.5,
     }
@@ -187,7 +190,7 @@ export function supportDofSymbols(restraint, node, unit) {
     symbol.head = {
       position: rotationArcPoint(symbol, endAngle),
       direction: rotationArcTangent(symbol, endAngle),
-      length: 0.26 * safeUnit,
+      length: 0.34 * safeUnit,
     }
     symbols.push(symbol)
   }
@@ -206,9 +209,9 @@ export function supportDofSymbols(restraint, node, unit) {
       axis: ['x', 'y', 'z'][axisIndex],
       colorKey: 'spring',
       direction,
-      origin: add(anchor, scale(direction, 0.22 * safeUnit)),
-      length: 0.82 * safeUnit,
-      radius: 0.14 * safeUnit,
+      origin: add(anchor, scale(direction, 0.6 * safeUnit)),
+      length: 1.0 * safeUnit,
+      radius: 0.16 * safeUnit,
       coils: 5,
       stiffness,
     })

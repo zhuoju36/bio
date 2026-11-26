@@ -49,7 +49,11 @@ import {
   sectionLabel,
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
-import { supportDofSummary } from './support-display.js'
+import {
+  supportDofNamesOfMask,
+  supportDofSummary,
+  supportFixedMaskOf,
+} from './support-display.js'
 import { usageCount } from './definitions-model.js'
 import {
   loadSectionShapesFromVendor,
@@ -170,17 +174,21 @@ function supportTargetText(support) {
 }
 
 /**
- * 支座预设 + **自由度状态**的可读写法。
+ * 支座预设 + **自由度数量**的可读写法。
  *
- * 旧实现只显示预设名（"固定 / 铰接"），自定义组合则完全看不出来。现在统一追加
- * 逐自由度摘要：`自定义（固定 UX UZ RX）` / `弹性（固定 无 · 弹簧 UZ）`。
- * 弹簧刚度数值仍在属性面板看，树里只列**哪些自由度有弹簧**，避免一行太长。
+ * 旧实现只显示预设名（"固定 / 铰接"），自定义组合完全看不出来。树列很窄
+ * （约 200px），逐个列 `UX UY UZ RX RY RZ` 会被省略号截掉，等于没显示；所以
+ * 行内用**数量**（`1/6 + 弹簧 1`），完整自由度清单放到行的 `title`（悬停可读）
+ * 与属性面板。任务允许 `固定 3/6 + 弹簧 1` 这种口径。
  */
 function supportPresetText(support) {
   const preset = labelFor(SUPPORT_PRESET_LABELS, support?.preset)
-  return t('workbench.tree.support-with-dofs', {
+  const fixedCount = supportDofNamesOfMask(supportFixedMaskOf(support)).length
+  // 弹簧数不进行内文案：窄列里再长就被省略号吃掉，反而连固定数也看不见。
+  // 完整自由度 + 弹簧清单在行的 `title`（悬停）与属性面板里。
+  return t('workbench.tree.support-with-dof-count', {
     preset,
-    dofs: supportDofSummary(support, t),
+    fixed: String(fixedCount),
   })
 }
 
@@ -498,6 +506,7 @@ export function buildModelTree(view) {
       kind: 'support',
       id,
       label: `#${String(finiteNumber(support?.id) ?? '?')} ${supportPresetText(support)}`,
+      title: supportDofSummary(support, t),
       detail: supportTargetText(support),
       // 行右侧的「删除」与连接行同一套样式/二次确认；点行本身也能选中，
       // 让画布右键菜单给出「释放约束…」。

@@ -1,0 +1,55 @@
+演示服务就绪 http://127.0.0.1:5149/
+PASS 旧 fixed 文档 /api/state 200：200
+PASS 旧文档仍是 2 个 fixed 支座（未被迁移改写）：["fixed","fixed"]
+PASS 支座图层已打开（aria-pressed=true）
+截图 p99-04-legacy.png
+PASS 更新支座 #8 → 自定义 UX+UY+UZ+RX+RZ：{"ok":true,"action":"update","id":8,"issues":[]}
+PASS 更新支座 #9 → 自定义 仅 UZ：{"ok":true,"action":"update","id":9,"issues":[]}
+PASS 新建六向全固自定义支座（构件 2 i 端）：{"ok":true,"action":"create","id":12,"issues":[]}
+PASS 新建混合支座：固定 UX + 弹簧 UZ（构件 3 j 端）：{"ok":true,"action":"create","id":13,"issues":[]}
+PASS custom 缺 fixed → 422 可读错误：{"ok":false,"issues":[{"code":"support-custom-mask-missing","message":"自定义预设（custom）必须给出 fixed 掩码（0–63 整数）：它没有预设默认映射，缺掩码时既不能派生也不能判断用户想约束哪些自由度。只加弹簧请写 fixed: 0 并给非零弹簧；只固定部分自由度请按 [uX,uY,uZ,rX,rY,rZ] 位序给掩码（例如只固定 uX 与 rZ = 33）。","field":"support.fixed","severity":"error"}]}
+PASS 同自由度固定+弹簧 → 422 可读错误：{"ok":false,"issues":[{"code":"support-create-failed","message":"支座在自由度 0（被固定掩码约束，弹簧 k=1000000）上既约束又加弹簧：被强制的自由度再挂弹簧在物理上矛盾（内核会报 INVALID_MODEL），请二选一。同一结点的不同自由度可以分别固定 / 加弹簧，例如 pinned + 转动弹簧（半刚性支座）是允许的。","field":"support","severity":"error"}]}
+PASS 撤销一步：4 → 3 个支座：3
+PASS 重做一步：3 → 4 个支座：4
+PASS 支座图层已打开（aria-pressed=true）
+PASS HUD 显示支座图例（箭头 / 环 / 锯齿 + 轴名）：原始构架支座自由度：→X→Y↓Z⟳X⟳Y⟳Z∿箭头=平动固定 · 环=转动固定 · 锯齿=弹簧
+PASS 画布尺寸可判定：{"x":251,"y":122,"width":1034,"height":659}
+截图 p99-02-support-symbols.png
+PASS 支座图层已打开（aria-pressed=true）
+PASS 点画模式点中已有支座端点并弹出「新建支座」对话框：{"x":656.266748548835,"y":498.7053806897017}
+PASS 支座对话框可见
+PASS 预设下拉含 6 项（含「自定义」）
+PASS 六个自由度复选框可编辑
+PASS 打开时摘要 = 全固定
+PASS 取消 UY/UZ：摘要实时显示固定 / 自由：固定：UX RX RY RZ · 自由：UY UZ
+PASS 手动改动后预设保持「自定义」
+截图 p99-01-support-dof-dialog.png
+PASS 求解成功（/api/solve 200）：200
+PASS 反力表按结点 × 6 给出：length=30
+PASS 仅 UZ 的支座：X/Y 反力 ≈ 0、Z 反力非零（掩码一致性）：[[0,0,0,0,0,0],[0,0,41197.881146062675,0,-67187.28687637605,0],[0,0,0,0,0,0],[0,0,15.65538622310487,0,0,0],[0,0,18786.463467714228,0,0,0]]
+PASS 风载工况 ΣRx = −30 kN（水平荷载只由固定 UX 的支座承担）：-30000
+PASS 支座图层已打开（aria-pressed=true）
+PASS 模型树显示固定数 / 总数（窄列可读）
+PASS 属性面板显示预设「自定义」
+PASS 属性面板显示固定自由度与弹簧自由度
+PASS 六向全固支座属性显示 6/6 自由度（uX…θZ）
+截图 p99-03-support-summary.png
+PASS 锁定后属性面板应用自由度零写请求：before=0, after=0
+PASS 锁定后给出可读原因（不是静默失败）：模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。
+PASS 控制台 0 error
+PASS 无意外 4xx/5xx
+
+汇总：35/35 通过
+
+服务端日志（末尾 40 行）：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p99-support-dof-workspace；配置 /tmp/p99-support-dof-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5149
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 41 ms（cpu 44 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 2 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 2 ms）
+[bio-demo] /api/state 构建 #5 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #6 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #7 workspace=portal-frame 2 ms（cpu 2 ms）

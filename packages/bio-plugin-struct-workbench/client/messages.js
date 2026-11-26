@@ -320,6 +320,8 @@ export const workbenchMessages = {
     'workbench.tree.support-with-dofs': '{preset}（{dofs}）',
     'workbench.tree.support-dofs': '固定 {dofs}',
     'workbench.tree.support-spring-dofs': '弹簧 {dofs}',
+    'workbench.tree.support-with-dof-count': '{preset} {fixed}/6',
+    'workbench.tree.support-spring-count': '+弹{count}',
     'workbench.tree.more': '显示更多（还有 {count} 个）…',
     'workbench.tree.stage-banner': '当前阶段：阶段 {index} · {name}',
     'workbench.tree.stage-banner-detail': '（{active} / {total} 构件）',
@@ -1758,6 +1760,8 @@ export const workbenchMessages = {
     'workbench.tree.support-with-dofs': '{preset} ({dofs})', // needs-review
     'workbench.tree.support-dofs': 'Fixed {dofs}', // needs-review
     'workbench.tree.support-spring-dofs': 'Springs {dofs}', // needs-review
+    'workbench.tree.support-with-dof-count': '{preset} {fixed}/6', // needs-review
+    'workbench.tree.support-spring-count': '+{count} spring', // needs-review
     'workbench.tree.more': 'Show more ({count} remaining)…', // needs-review
     'workbench.tree.stage-banner': 'Current stage: stage {index} · {name}', // needs-review
     'workbench.tree.stage-banner-detail': ' ({active} / {total} members)', // needs-review
