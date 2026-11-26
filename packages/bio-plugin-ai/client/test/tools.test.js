@@ -277,8 +277,9 @@ test('调用：403 tool-confirmation-required 映射成 requiresConfirmation（�
     // 会把 403 当成失败直接回给模型，用户永远没有"确认执行"的入口。
     assert.equal(outcome.requiresConfirmation, true)
     assert.equal(outcome.impact, 'irreversible')
-    assert.match(outcome.error, /tool-confirmation-required/)
-    assert.match(outcome.error, /需要用户确认/)
+    // 面板会把 error 直接显示在确认按钮旁：是用户能读懂的一句话，不是网关字段名。
+    assert.match(outcome.error, /不可撤销/)
+    assert.match(outcome.error, /确认后才会执行/)
   }
 })
 

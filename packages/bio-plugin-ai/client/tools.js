@@ -280,7 +280,10 @@ export function createMergedTools(options = {}) {
       if (code === 'tool-confirmation-required') {
         return {
           ok: false,
-          error: message,
+          // 面板会把这句直接显示在「确认执行」旁；用用户能读懂的文案，
+          // 不把网关的 `confirmed:true` 字段名甩到用户脸上（模型侧仍能从
+          // requiresConfirmation 判断该做什么）。
+          error: t('ai.confirm.irreversible'),
           requiresConfirmation: true,
           impact: 'irreversible',
         }

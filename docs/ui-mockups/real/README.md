@@ -12,7 +12,7 @@
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
 >   `p88-acceptance.mjs`、`p90-acceptance.mjs`、`p92-acceptance.mjs`、
 >   `p93-acceptance.mjs`、`p94-acceptance.mjs`、`p96-acceptance.mjs`、
-  `p97-acceptance.mjs`；
+  `p97-acceptance.mjs`、`p99-acceptance.mjs`、`p102-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -40,6 +40,17 @@
 AI 条/状态栏）与设置「显示 / AI / 根目录」页配色、密度不变；与 P95 图逐像素比对，
 设置面板内仅 3 / 8 像素抗锯齿差异，差异集中在背景右栏工作区路径文本。控制台
 0 error。token/注入器/检查脚本/基线明细见 [`docs/design-system-p0.md`](../../design-system-p0.md)。
+
+`p102-*.png` + `p102-acceptance.md` + `p102-acceptance.mjs` + `p102-verify-log.txt`
+—— **项目级 AI 工具（保存 / 打开 / 导出）** 的验收（分支 `feat-ai-project-tools`，
+基线 `main@ee92e70`，端口 5148/5147，1440×1200）：新增宿主工具 `struct.save` /
+`struct.open` / `struct.export_results` / `struct.export_model`（全部 irreversible），
+网关从"不可逆一律 403"改为"顶层 `confirmed:true` 才放行"，面板走"提案 → 应用 →
+确认执行"两道用户动作；闭环用真磁盘项目跑通：改构件 → 保存后 `project.json` 变化、
+未保存时 `struct.open` 要求 `discard:true`、导出 CSV 写进项目目录且 `../` 被拒。
+真机 **56 / 56**，控制台 0 error（预期内 403 确认探测与既有 503 除外）；demo 600
+（+18）/ src 2868 / test 289 / workbench 822 不变，i18n 65.9%，check:styles 新增 0。
+明细（契约 / 安全边界 / 遗留）见验收文档。
 
 `p97-*.png` + `p97-acceptance.mjs` + `p97-verify-log.txt`
 —— 设计系统 **P1a（`bio-ui` 组件原语 + UI-kit 预览页）** 的验收（分支

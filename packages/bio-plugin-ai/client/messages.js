@@ -75,6 +75,9 @@ export const aiMessages = {
     'ai.tools.call-failed-short': '服务端工具执行失败',
     'ai.tools.unknown-empty': '工具不存在：{name}（当前没有可调用的工具）',
     'ai.tools.unknown': '工具不存在：{name}。可用：{available}',
+    // 网关对写盘 / 覆盖文件类操作的 403（tool-confirmation-required）在面板里
+    // 是「二次确认」的提示语，不是失败文案：不要把这句写成"出错了"。
+    'ai.confirm.irreversible': '这个操作会写盘 / 覆盖文件，不可撤销：确认后才会执行。',
     'ai.tools.client-registry-unavailable': '客户端工具表不可用：{name}',
     'ai.tools.legacy-unavailable': '客户端工具表不可用：{name}（没有 window.__draftTools）',
     // ── 模型侧工具名规范化（P96） ─────────────────────────────────────
@@ -149,6 +152,8 @@ export const aiMessages = {
     'ai.tools.call-failed-short': 'Server tool execution failed', // needs-review
     'ai.tools.unknown-empty': 'Unknown tool: {name} (no tools are callable)', // needs-review
     'ai.tools.unknown': 'Unknown tool: {name}. Available: {available}', // needs-review
+    'ai.confirm.irreversible':
+      'This operation writes to disk / overwrites files and cannot be undone. It runs only after you confirm.', // needs-review
     'ai.tools.client-registry-unavailable': 'Client tool registry unavailable: {name}', // needs-review
     'ai.tools.legacy-unavailable':
       'Client tool registry unavailable: {name} (no window.__draftTools)', // needs-review
