@@ -1768,6 +1768,30 @@ test('求解：非零弹簧 + 工况强制位移 → 可读错误（不比内核
   assert.equal(models[0]?.constraints.length ?? 0, 0, '冲突时不应再施加任何约束位移')
 })
 
+test('求解：续算链遇到工况强制位移 → 显式拒绝（累计边界条件语义未实现）', async () => {
+  const solver = new FemrsSolver({
+    load: () => {
+      throw new Error('链入口守卫应在加载内核之前拒绝')
+    },
+  })
+  const base = beamAlongX()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases![0]!,
+        name: 'A',
+        prescribedDisplacements: [{ node: 2, values: [0.01, 0, 0, 0, 0, 0] }],
+      },
+      { ...base.cases![0]!, name: 'B', continuesFrom: 'A' },
+    ],
+  }
+  await assert.rejects(
+    () => solver.solveChain({ model, caseNames: ['A', 'B'] }),
+    /续算链.*强制位移/,
+  )
+})
+
 test('求解：模态 / 非线性遇到工况强制位移 → 显式拒绝（不静默忽略）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })

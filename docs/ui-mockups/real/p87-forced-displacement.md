@@ -117,7 +117,7 @@ interface LoadCase {
 
 | 套件 | 本次 | 基线 | 新增 |
 |---|---|---|---|
-| `packages/*/src/*.test.ts` | **2745** | 2720 | +25 |
+| `packages/*/src/*.test.ts` | **2746** | 2720 | +26 |
 | `packages/*/test/*.test.js` | **262** | 262 | 0 |
 | workbench client | **770** | 764 | +6 |
 | demo web | **505** | 505 | 0 |

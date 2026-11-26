@@ -1424,6 +1424,17 @@ export class FemrsSolver implements StructSolverService {
             '续算链不能包含未实现的工况类型。',
         )
       }
+      // 按工况强制位移是**本步**的边界条件，不是可继承的"末态"：线性链每一步
+      // 从零重算累计荷载，若只施加当前步的位移会与"累计边界条件"语义不符；
+      // 非线性链的内核阶段入口也只有零位移约束。在链入口显式拒绝，不静默错算。
+      if ((loadCase.prescribedDisplacements ?? []).length > 0) {
+        throw new Error(
+          `续算链 ${label} 上的工况 ${JSON.stringify(name)} 带 prescribedDisplacements（按工况强制位移）：` +
+            '续算链的每一步都是增量状态，线性链按累计荷载从零重算、非线性链走内核阶段入口，' +
+            '两者都没有"累计指定位移"的语义（内核阶段入口只接受零位移约束）。' +
+            '请改用单工况 linear-static / p-delta，或从链上工况删除强制位移。',
+        )
+      }
       if (continuationChainClassOf(loadCase) === undefined) {
         throw new Error(
           `续算链 ${label} 上的工况 ${JSON.stringify(name)}（${loadCase.type}）没有"从某工况末态续算"的内核入口：` +
