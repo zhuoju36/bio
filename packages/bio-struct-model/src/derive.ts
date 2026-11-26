@@ -49,6 +49,7 @@ import {
   isTaperKind,
   isTimeSeriesKind,
   indexTimeFunctionsByName,
+  massSourceLoadIssue,
   normalizeTimeFunctionWaveform,
   isValidPrincipalAngle,
   nodeKey,
@@ -5238,6 +5239,75 @@ function withCaseIdentity(
 }
 
 /**
+ * 面构件的**角点多边形**：质量源按角点均分面积质量用。
+ *
+ * 优先用 `corners`（真实的面结点，沿周边顺序；运行时可能多于 4 点），缺省时退回
+ * `points`（≥3 点才当多边形）。两者都少于 3 点就无法定义面积，显式失败——按
+ * "把两个对角点当成一条线"去算面积会得到一个看起来正常但完全错误的质量。
+ */
+function massSurfacePolygon(member: StructMember, label: string): readonly Point3[] {
+  const rawCorners: unknown = member.corners
+  const candidates: readonly unknown[] = Array.isArray(rawCorners) ? rawCorners : member.points
+  if (!Array.isArray(candidates) || candidates.length < 3) {
+    throw new Error(
+      `mass-source-pattern-geometry-invalid: ${label} 的面荷载作用在构件 ${member.id}` +
+        `（${member.kind}）上，但该构件只有 ${Array.isArray(candidates) ? candidates.length : 0} 个角点；` +
+        '按面积均分质量至少需要 3 个角点。请给出 corners（沿周边顺序），或改用附加节点质量。',
+    )
+  }
+  for (const [index, point] of candidates.entries()) {
+    if (!isPoint3(point)) {
+      throw new Error(
+        `mass-source-pattern-geometry-invalid: ${label} 的面荷载作用在构件 ${member.id}` +
+          `（${member.kind}）上，第 ${index + 1} 个角点不是 3 个有限数值（米）；` +
+          '请先修正构件几何。',
+      )
+    }
+  }
+  // 断言说明：上面已逐点用 isPoint3 校验；这里只是把 unknown[] 收窄成 Point3[]。
+  return candidates as readonly Point3[]
+}
+
+/**
+ * 平面多边形面积（Newell 法向量的模 / 2），点按周边顺序给出。
+ *
+ * 用 Newell 而不是"固定四边形的对角线叉积"：质量源允许面有 >4 个角点，
+ * 且 Newell 对任意平面多边形都给出正确面积（对角点顺序的正反不敏感，取模）。
+ * 以第一个点为原点，避免大坐标相消误差。
+ */
+function massPolygonArea(points: readonly Point3[], label: string): number {
+  const origin = points[0]
+  if (origin === undefined) {
+    throw new Error(`mass-source-pattern-geometry-invalid: ${label} 的面荷载没有角点。`)
+  }
+  let nx = 0
+  let ny = 0
+  let nz = 0
+  for (const [index, point] of points.entries()) {
+    const next = points[(index + 1) % points.length]
+    if (next === undefined) continue
+    const ax = point[0] - origin[0]
+    const ay = point[1] - origin[1]
+    const az = point[2] - origin[2]
+    const bx = next[0] - origin[0]
+    const by = next[1] - origin[1]
+    const bz = next[2] - origin[2]
+    nx += ay * bz - az * by
+    ny += az * bx - ax * bz
+    nz += ax * by - ay * bx
+  }
+  // |Newell 法向量| = 2 × 面积。
+  const area = Math.hypot(nx, ny, nz) / 2
+  if (!Number.isFinite(area) || area <= 0) {
+    throw new Error(
+      `mass-source-pattern-geometry-invalid: ${label} 的面荷载作用面面积为 ${area} m²；` +
+        '共线 / 重合角点无法按面积均分质量，请先修正构件几何。',
+    )
+  }
+  return area
+}
+
+/**
  * 解析一条工况的命名质量源 → IR {@link CaseMassSource}。
  *
  * ## 只有动力分析消费它
@@ -5250,9 +5320,13 @@ function withCaseIdentity(
  *
  * - `selfWeight`：缺省 `true`；`false` 由适配层按工况把单元密度清零；
  * - `addedMasses`：按构件端点解析到派生结点，6 分量**求和**；
- * - `loadPatterns`：只接受样式里的 `NodalLoad`，取全局 Z 分量 `fz`（N），
- *   `m = |fz| × factor / g`，加到该结点**三个平动分量**（转动不加密）；
- *   线 / 面 / 温度 / 应变 / 强制位移显式失败（不静默忽略）。
+ * - `loadPatterns`：
+ *   - `NodalLoad`：取全局 Z 分量 `fz`（N），`m = |fz| × factor / g`，加到该结点
+ *     **三个平动分量**（转动不加密）；
+ *   - `LineLoad`（仅 `global-Z`）：`m = |q| × 构件长度 × factor / g`，两端各一半；
+ *   - `SurfaceLoad`（仅 `global-Z`）：`m = |q| × 面积 × factor / g`，角点均分；
+ *   - 其它种类 / 方向（温度 / 应变 / 强制位移、local-*、global-X/Y）显式失败
+ *     （不静默忽略）。线 / 面的长度 / 面积均分是**简化规则**，不是 tributary。
  */
 function resolveCaseMassSource(args: {
   readonly analysisCase: AnalysisCase
@@ -5432,19 +5506,89 @@ function resolveCaseMassSource(args: {
             '没有任何荷载，转不出质量。',
         )
       }
-      for (const rawLoad of loads) {
+      for (const [loadIndex, rawLoad] of loads.entries()) {
         if (!isRecord(rawLoad)) {
           throw new Error(`document-malformed: 样式 ${JSON.stringify(patternName)} 里有一条荷载不是对象。`)
         }
+        const loadSiteLabel =
+          `${entryLabel} 引用的样式 ${JSON.stringify(patternName)} 的 loads[${loadIndex}]`
+        const conversionIssue = massSourceLoadIssue(rawLoad, loadSiteLabel, entryLabel)
+        if (conversionIssue !== undefined) {
+          throw new Error(`${conversionIssue.code}: ${conversionIssue.message}`)
+        }
         const kind: unknown = rawLoad['kind']
         if (kind !== 'nodal') {
-          throw new Error(
-            `mass-source-pattern-kind-unsupported: ${entryLabel} 引用的样式 ` +
-              `${JSON.stringify(patternName)} 里有 ${describeValue(kind)} 荷载：` +
-              '本期质量源只支持**节点荷载**（NodalLoad，按全局 Z 分量 fz/g 转质量）。' +
-              '线荷载 / 面荷载请先折算成节点荷载，或改用附加节点质量 addedMasses；' +
-              '静默忽略会让质量偏小、频率偏高。',
+          // 线 / 面荷载：已由 `massSourceLoadIssue` 保证方向是 global-Z。
+          const q: unknown = rawLoad['q']
+          if (typeof q !== 'number' || !Number.isFinite(q)) {
+            throw new Error(
+              `mass-source-pattern-load-invalid: ${loadSiteLabel} 的集度 q=${describeValue(q)} ` +
+                '不是有限数值；请给出 N/m 或 N/m² 下的有限值。',
+            )
+          }
+          const member = requireMember(
+            members,
+            rawLoad['member'],
+            loadSiteLabel,
           )
+          if (kind === 'line') {
+            if (member.kind !== 'frame') {
+              throw new Error(
+                `mass-source-pattern-geometry-invalid: ${loadSiteLabel} 的线荷载作用在构件 ` +
+                  `${member.id}（${member.kind}）上；质量源按「|q| × 构件长度 / g」折算，` +
+                  '只有 frame（梁 / 柱）有可用的杆长。请把线荷载挂到梁 / 柱上，' +
+                  '或改用附加节点质量 addedMasses。',
+              )
+            }
+            const length = memberLengthOf(member)
+            const total = (Math.abs(q) * factor * length) / STANDARD_GRAVITY
+            if (!Number.isFinite(total)) {
+              throw new Error(
+                `load-factor-overflow: ${loadSiteLabel} 的线荷载转质量溢出（|q|=${Math.abs(q)} N/m、` +
+                  `长度 ${length} m、factor=${formatNumber(factor)}）；请缩小荷载或系数。`,
+              )
+            }
+            if (total === 0) continue
+            // 两端各一半：与 NodalLoad 同一锚点规范化（构件端点 → 共享结点），
+            // 同结点多来源在 addMass 里求和。
+            const half = total / 2
+            for (const end of ['i', 'j'] as const) {
+              const anchor = resolveAnchor(
+                members,
+                context,
+                member.id,
+                end,
+                `${loadSiteLabel} 的线荷载`,
+              )
+              addMass(anchor.node, [half, half, half, 0, 0, 0])
+            }
+            continue
+          }
+          if (member.kind !== 'surface') {
+            throw new Error(
+              `mass-source-pattern-geometry-invalid: ${loadSiteLabel} 的面荷载作用在构件 ` +
+                `${member.id}（${member.kind}）上；质量源按「|q| × 面积 / g」折算，` +
+                '只有 surface（板 / 墙）有可用的角点与面积。请把面荷载挂到板上，' +
+                '或改用附加节点质量 addedMasses。',
+            )
+          }
+          const polygon = massSurfacePolygon(member, loadSiteLabel)
+          const area = massPolygonArea(polygon, loadSiteLabel)
+          const total = (Math.abs(q) * factor * area) / STANDARD_GRAVITY
+          if (!Number.isFinite(total)) {
+            throw new Error(
+              `load-factor-overflow: ${loadSiteLabel} 的面荷载转质量溢出（|q|=${Math.abs(q)} N/m²、` +
+                `面积 ${area} m²、factor=${formatNumber(factor)}）；请缩小荷载或系数。`,
+            )
+          }
+          if (total === 0) continue
+          // 角点均分：每个角点拿 1/n；这是**简化规则**，不是 SAP 的 tributary 精确分配。
+          const share = total / polygon.length
+          for (const point of polygon) {
+            const node = locateNode(point, context, `${loadSiteLabel} 的面荷载角点`)
+            addMass(node, [share, share, share, 0, 0, 0])
+          }
+          continue
         }
         const components: unknown = rawLoad['components']
         if (!isRecord(components)) {

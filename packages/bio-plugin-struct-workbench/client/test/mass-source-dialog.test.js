@@ -3,7 +3,8 @@
  *
  * 这里锁的是"用户能不能被静默改坏文档/结果"：
  *  - 保留名（dead / dead+live）与 legacy 混用必须被拒绝；
- *  - 只有节点荷载样式能转质量，线/面荷载必须显式报错而不是静默忽略；
+ *  - 节点荷载与 global-Z 的线/面荷载能转质量；local / 水平方向与其它种类
+ *    必须显式报错而不是静默忽略；
  *  - selfWeight=false 且没有任何质量贡献必须被拦住（否则质量矩阵全零）；
  *  - 附加质量 6 个分量必须有限非负且至少一个非零。
  */
@@ -22,7 +23,7 @@ import {
 import { buildModelTree } from '../model-tree.js'
 import { draftFromCase, buildCaseDefinition, caseDraftErrors } from '../case-dialog.js'
 
-/** 最小上下文：两个构件、一个节点荷载样式、一个线荷载样式。 */
+/** 最小上下文：两个构件、节点 / 线 / 面（含 local 方向）荷载样式。 */
 function context(overrides = {}) {
   return {
     patterns: [
@@ -37,6 +38,24 @@ function context(overrides = {}) {
         name: '线荷载',
         kind: 'dead',
         loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -1000 }],
+      },
+      {
+        id: 3,
+        name: '局部线荷载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'local-y', q: -1000 }],
+      },
+      {
+        id: 4,
+        name: '面荷载',
+        kind: 'dead',
+        loads: [{ kind: 'surface', member: 2, direction: 'global-Z', q: -1000 }],
+      },
+      {
+        id: 5,
+        name: '局部面荷载',
+        kind: 'dead',
+        loads: [{ kind: 'surface', member: 2, direction: 'local-z', q: -1000 }],
       },
     ],
     members: [
@@ -93,20 +112,35 @@ test('质量源草稿：空名 / 重名 / 保留名各自报错', () => {
   }
 })
 
-test('质量源草稿：线荷载样式 / 不存在的样式 / 非法系数 → 样式行报错', () => {
-  const draft = {
+test('质量源草稿：global-Z 线/面荷载可转质量；local 方向 / 不存在样式 / 非法系数 → 样式行报错', () => {
+  const base = {
     name: '源',
     selfWeight: true,
     loadPatterns: [{ pattern: '线荷载', factor: '1' }],
     addedMasses: [],
   }
-  assert.match(
-    massSourceDraftErrors(draft, context()).find((error) => error.field === 'loadPatterns.0.pattern')
-      .message,
-    /节点荷载/,
+  // global-Z 线荷载：合力 |q|×长度/g，可转质量，不再报错。
+  assert.deepEqual(massSourceDraftErrors(base, context()), [])
+  // global-Z 面荷载同理。
+  assert.deepEqual(
+    massSourceDraftErrors(
+      { ...base, loadPatterns: [{ pattern: '面荷载', factor: '1' }] },
+      context(),
+    ),
+    [],
   )
 
-  const missing = { ...draft, loadPatterns: [{ pattern: '不存在', factor: '1' }] }
+  // local 方向（线 / 面）→ 明确报"只支持 global-Z"，而不是含混的"不支持"。
+  for (const pattern of ['局部线荷载', '局部面荷载']) {
+    const draft = { ...base, loadPatterns: [{ pattern, factor: '1' }] }
+    const message = massSourceDraftErrors(draft, context()).find(
+      (error) => error.field === 'loadPatterns.0.pattern',
+    )?.message
+    assert.match(message ?? '', /global-Z/)
+    assert.match(message ?? '', /local/)
+  }
+
+  const missing = { ...base, loadPatterns: [{ pattern: '不存在', factor: '1' }] }
   assert.match(
     massSourceDraftErrors(missing, context()).find(
       (error) => error.field === 'loadPatterns.0.pattern',
@@ -115,7 +149,7 @@ test('质量源草稿：线荷载样式 / 不存在的样式 / 非法系数 → 
   )
 
   const negativeFactor = {
-    ...draft,
+    ...base,
     loadPatterns: [{ pattern: '节点荷载', factor: '-1' }],
   }
   assert.match(

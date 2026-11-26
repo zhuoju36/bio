@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { STANDARD_GRAVITY } from '@zhuoju36/bio-struct-analysis'
-import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { Load, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { StructModel } from './model.ts'
@@ -33,6 +33,42 @@ function cantileverDocument(overrides: Partial<StructModel> = {}): StructModel {
 function deriveOf(overrides: Partial<StructModel>) {
   const store = new StructModelStore(cantileverDocument(overrides))
   return store.derive()
+}
+
+/**
+ * 一块 6 m × 4 m 的水平板（构件 #4），用于面荷载转质量。
+ *
+ * 板只参与派生、不求解：本文件的断言只看 IR 的 `massSource.nodalMasses`，
+ * 不需要支座或频率。corners 沿周边顺序给出，points 是对角角点（与文档契约一致）。
+ */
+function slabDocument(overrides: Partial<StructModel> = {}): StructModel {
+  return {
+    name: '面荷载质量源用例',
+    sections: [
+      { id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+      { id: 7, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } },
+    ],
+    materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
+    members: [
+      {
+        id: 4,
+        kind: 'surface',
+        sectionId: 7,
+        materialId: 3,
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 4, 0],
+          [0, 4, 0],
+        ],
+      },
+    ],
+    ...overrides,
+  }
 }
 
 test('派生质量源：附加质量锚到构件端点 → IR 结点号；同结点多条求和（不是覆盖）', () => {
@@ -155,19 +191,165 @@ test('派生质量源：同名不存在 / legacy 与命名源混用 → 显式�
   )
 })
 
-test('派生质量源：线荷载样式 → 显式失败（不静默忽略质量）', () => {
+test('派生质量源：线荷载 global-Z → 合力 |q|×长度/g 按两端各一半', () => {
+  const derived = deriveOf({
+    patterns: [
+      {
+        id: 20,
+        name: '隔墙线荷载',
+        kind: 'dead',
+        // 6 m 长、|q| = 10000 N/m → 合力 60000 N → 质量 60000/g，两端各一半。
+        loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -10000 }],
+      },
+    ],
+    massSources: [{ id: 10, name: '源', selfWeight: false, loadPatterns: [{ pattern: '隔墙线荷载' }] }],
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+      },
+    ],
+  })
+  const share = (10000 * 6) / STANDARD_GRAVITY / 2
+  assert.deepEqual(derived.model.cases?.[0]?.massSource?.nodalMasses, [
+    { node: 1, values: [share, share, share, 0, 0, 0] },
+    { node: 2, values: [share, share, share, 0, 0, 0] },
+  ])
+})
+
+test('派生质量源：线荷载 factor 乘到合力上，本地/水平方向显式拒绝', () => {
+  const derived = deriveOf({
+    patterns: [
+      {
+        id: 20,
+        name: '线荷载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -10000 }],
+      },
+    ],
+    massSources: [
+      { id: 10, name: '源', selfWeight: false, loadPatterns: [{ pattern: '线荷载', factor: 2 }] },
+    ],
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+      },
+    ],
+  })
+  const share = (10000 * 6 * 2) / STANDARD_GRAVITY / 2
+  assert.deepEqual(derived.model.cases?.[0]?.massSource?.nodalMasses, [
+    { node: 1, values: [share, share, share, 0, 0, 0] },
+    { node: 2, values: [share, share, share, 0, 0, 0] },
+  ])
+
+  for (const direction of ['local-y', 'global-X'] as const) {
+    assert.throws(
+      () =>
+        deriveOf({
+          patterns: [
+            {
+              id: 20,
+              name: '线荷载',
+              kind: 'dead',
+              loads: [{ kind: 'line', member: 1, direction, q: -10000 }],
+            },
+          ],
+          massSources: [{ id: 10, name: '源', loadPatterns: [{ pattern: '线荷载' }] }],
+          loadCases: [
+            {
+              name: '模态',
+              type: 'modal',
+              spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+            },
+          ],
+        }),
+      (error: unknown) =>
+        /mass-source-pattern-direction-unsupported/.test(String(error)) &&
+        /global-Z/.test(String(error)) &&
+        new RegExp(direction).test(String(error)),
+    )
+  }
+})
+
+test('派生质量源：面荷载 global-Z → |q|×面积/g 按角点均分；多边形面积用 Newell', () => {
+  const derived = deriveAnalysisModel(
+    slabDocument({
+      patterns: [
+        {
+          id: 20,
+          name: '楼面恒载',
+          kind: 'dead',
+          // 6 m × 4 m = 24 m²，|q| = 1000 N/m² → 24000 N → 24000/g，4 个角点各 1/4。
+          loads: [{ kind: 'surface', member: 4, direction: 'global-Z', q: -1000 }],
+        },
+      ],
+      massSources: [{ id: 10, name: '源', selfWeight: false, loadPatterns: [{ pattern: '楼面恒载' }] }],
+      loadCases: [
+        {
+          name: '模态',
+          type: 'modal',
+          spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+        },
+      ],
+    }),
+  )
+  const share = (1000 * 24) / STANDARD_GRAVITY / 4
+  const masses = derived.model.cases?.[0]?.massSource?.nodalMasses ?? []
+  assert.equal(masses.length, 4, '四个角点各得一份质量')
+  for (const entry of masses) {
+    assert.deepEqual(entry.values, [share, share, share, 0, 0, 0])
+  }
+})
+
+test('派生质量源：面荷载方向不是 global-Z → 显式拒绝（点名样式与荷载）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        slabDocument({
+          patterns: [
+            {
+              id: 20,
+              name: '墙面风压',
+              kind: 'wind',
+              loads: [{ kind: 'surface', member: 4, direction: 'local-z', q: -500 }],
+            },
+          ],
+          massSources: [{ id: 10, name: '源', loadPatterns: [{ pattern: '墙面风压' }] }],
+          loadCases: [
+            {
+              name: '模态',
+              type: 'modal',
+              spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+            },
+          ],
+        }),
+      ),
+    (error: unknown) =>
+      /mass-source-pattern-direction-unsupported/.test(String(error)) &&
+      /墙面风压/.test(String(error)) &&
+      /local-z/.test(String(error)),
+  )
+})
+
+test('派生质量源：混合合法/非法荷载 → 派生失败并点名非法的那条', () => {
   assert.throws(
     () =>
       deriveOf({
         patterns: [
           {
             id: 20,
-            name: '线荷载',
+            name: '混合样式',
             kind: 'dead',
-            loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -10000 }],
+            loads: [
+              { kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } },
+              { kind: 'line', member: 1, direction: 'local-y', q: -10000 },
+            ],
           },
         ],
-        massSources: [{ id: 10, name: '源', loadPatterns: [{ pattern: '线荷载' }] }],
+        massSources: [{ id: 10, name: '源', selfWeight: false, loadPatterns: [{ pattern: '混合样式' }] }],
         loadCases: [
           {
             name: '模态',
@@ -176,8 +358,60 @@ test('派生质量源：线荷载样式 → 显式失败（不静默忽略质量
           },
         ],
       }),
-    /mass-source-pattern-kind-unsupported.*节点荷载/s,
+    (error: unknown) =>
+      /mass-source-pattern-direction-unsupported/.test(String(error)) &&
+      /混合样式/.test(String(error)) &&
+      /loads\[1\]/.test(String(error)),
   )
+})
+
+test('派生质量源：零集度不产生节点质量（不制造 0 值噪声）', () => {
+  const derived = deriveOf({
+    patterns: [
+      {
+        id: 20,
+        name: '零线荷载',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: 0 }],
+      },
+    ],
+    massSources: [{ id: 10, name: '源', selfWeight: true, loadPatterns: [{ pattern: '零线荷载' }] }],
+    loadCases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+      },
+    ],
+  })
+  assert.deepEqual(derived.model.cases?.[0]?.massSource?.nodalMasses, [])
+})
+
+test('派生质量源：温度 / 强制位移样式继续显式拒绝', () => {
+  const nonWeightLoads: Load[] = [
+    { kind: 'temperature', member: 1, dtUniform: 10 },
+    { kind: 'strain', member: 1, eps0: 0.001 },
+    { kind: 'displacement', member: 1, end: 'j', components: { ux: 0.01 } },
+  ]
+  for (const load of nonWeightLoads) {
+    assert.throws(
+      () =>
+        deriveOf({
+          patterns: [{ id: 20, name: '非重量', kind: 'dead', loads: [load] }],
+          massSources: [{ id: 10, name: '源', loadPatterns: [{ pattern: '非重量' }] }],
+          loadCases: [
+            {
+              name: '模态',
+              type: 'modal',
+              spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '源' },
+            },
+          ],
+        }),
+      (error: unknown) =>
+        /mass-source-pattern-kind-unsupported/.test(String(error)) &&
+        /不是重量/.test(String(error)),
+    )
+  }
 })
 
 test('派生质量源：selfWeight=false 且没有任何质量贡献 → 显式失败（质量矩阵会全零）', () => {

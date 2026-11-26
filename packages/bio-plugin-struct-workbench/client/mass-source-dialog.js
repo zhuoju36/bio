@@ -9,8 +9,10 @@
  * 改变质量矩阵：
  *
  *  - **计入材料密度**：`selfWeight=false` 时本工况的单元密度在适配层清零；
- *  - **荷载样式 → 质量**：本期只支持 `NodalLoad`，按全局 Z 分量 `fz/g`
- *    转成质量（三个平动分量都加同一个 m）；线 / 面荷载显式拒绝；
+ *  - **荷载样式 → 质量**：节点荷载按全局 Z 分量 `fz/g` 转成质量（三个平动
+ *    分量都加同一个 m）；线 / 面荷载**只支持 global-Z**，分别按
+ *    `|q|×长度/g`（两端各一半）与 `|q|×面积/g`（角点均分）折算；其它方向 /
+ *    种类显式拒绝；
  *  - **附加节点质量**：6 分量（kg / kg·m²），如设备、水箱。
  *
  * ## 校验分两层
@@ -215,21 +217,41 @@ export function massSourceDraftErrors(draft, context = {}) {
       push(`${field}.pattern`, t('workbench.mass-source.pattern-empty', { pattern: patternName }))
       return
     }
-    const unsupported = loads.find((load) => load?.kind !== 'nodal')
-    if (unsupported !== undefined) {
+    // 与契约包的 `massSourceLoadIssue` 同一规则：节点荷载，或 global-Z 的线 / 面
+    // 荷载。不可转时立刻指出**是哪条荷载、哪个方向**，不把错误留到保存之后。
+    let hasVertical = false
+    for (const load of loads) {
+      const kind = load?.kind
+      if (kind === 'nodal') {
+        const fz = load?.components?.fz
+        if (typeof fz === 'number' && Number.isFinite(fz) && fz !== 0) hasVertical = true
+        continue
+      }
+      if (kind === 'line' || kind === 'surface') {
+        if (load?.direction === 'global-Z') {
+          const q = load?.q
+          if (typeof q === 'number' && Number.isFinite(q) && q !== 0) hasVertical = true
+          continue
+        }
+        push(
+          `${field}.pattern`,
+          t('workbench.mass-source.pattern-direction', {
+            pattern: patternName,
+            kind,
+            direction: String(load?.direction ?? '?'),
+          }),
+        )
+        return
+      }
       push(
         `${field}.pattern`,
         t('workbench.mass-source.pattern-kind', {
           pattern: patternName,
-          kind: String(unsupported?.kind ?? '?'),
+          kind: String(kind ?? '?'),
         }),
       )
       return
     }
-    const hasVertical = loads.some((load) => {
-      const fz = load?.components?.fz
-      return typeof fz === 'number' && Number.isFinite(fz) && fz !== 0
-    })
     if (hasVertical && factor > 0) contributesMass = true
   })
 
