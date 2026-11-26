@@ -1,7 +1,7 @@
 /**
  * P97B 真机验收：时程函数（SAP2000 风格）+ 时程工况「样式 + 函数」。
  *
- * 用法（仓库根目录；5150/5149 是本任务保留端口，5151–5186 是并行任务）：
+ * 用法（仓库根目录；5149 是本任务端口（5150 若被并行任务占用，用 5149），5151–5186 是并行任务）：
  *
  *   node docs/ui-mockups/real/p97b-acceptance.mjs
  *
@@ -30,7 +30,7 @@ import { chromium } from '/home/zhuoju36/dev/node_modules/playwright/index.mjs'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../../..')
 const DEMO_DIR = resolve(REPO, 'examples/bio-demo-web')
-const PORT = Number(process.env.BIO_P97B_PORT ?? 5150)
+const PORT = Number(process.env.BIO_P97B_PORT ?? 5149)
 const BASE = `http://127.0.0.1:${PORT}/`
 const CHROME = '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
 const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
