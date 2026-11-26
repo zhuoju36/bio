@@ -11,7 +11,7 @@ import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { basename, dirname, extname, join, normalize, resolve } from 'node:path'
+import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
@@ -61,7 +61,15 @@ import {
   materialDefinitionRequest,
   sectionDefinitionRequest,
 } from './src/definitions.ts'
-import { PROFILES, findProfile } from './src/profiles.ts'
+import {
+  NO_CAPABILITIES,
+  ProfileSwitchController,
+  appendProfileSwitchHint,
+  createActiveProfileStore,
+  profileUnavailableResponse,
+  resolveStartupProfile,
+} from './src/profile-switch.ts'
+import type { ProfileCapabilities, ProfileEnvironment } from './src/profile-switch.ts'
 import { encodeSolveResponse, solveRequest } from './src/solve.ts'
 import { buildStateResponse } from './src/state.ts'
 import { createInFlight } from './src/in-flight.ts'
@@ -233,10 +241,22 @@ const DRAFT_FIXTURES = {
 // ── 从 profile 装配 ───────────────────────────────────────────
 //
 // 这是 ADR-0012 落地的地方：**应用从 profile 装配，而不是硬编码插件**。
-// 换 BIO_PROFILE 就是换一套能力。
-
-const profileId = process.env['BIO_PROFILE'] ?? 'struct'
-const profile = findProfile(profileId)
+// 换 profile 就是换一套能力；运行期还可以经 `POST /api/profile/switch`
+// 受控切换（方案 A：服务端 dispose/apply + 客户端整页重载，见
+// `src/profile-switch.ts` 文件头）。
+//
+// 启动优先级：**BIO_PROFILE > 持久化选择 > struct**。
+// 显式环境变量是部署方意图，不被上一次的界面选择悄悄绕过；反过来会让
+// "设了 env 却还是旧 profile" 更难排查。
+const activeProfileStore = createActiveProfileStore(DATA_DIR, {
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
+const startup = resolveStartupProfile({
+  envProfile: process.env['BIO_PROFILE'],
+  store: activeProfileStore,
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
+const profile = startup.profile
 
 const host = createHost()
 await host.start()
@@ -249,53 +269,16 @@ const bootReport = await runtime.apply(profile)
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
 
-/**
- * 已装配插件对应的客户端模块 URL。
- *
- * 应用不需要知道哪个面板属于哪个插件——它只把这份表交给
- * `loadClientPlugins`，由各插件的 `apply()` 自己注册。
- */
-const clientModules: { id: string; client?: string }[] = profile.layers
-  .flatMap((layer) => layer.manifests)
-  .filter((manifest) => manifest.client !== undefined)
-  .map((manifest) => ({
-    id: manifest.id,
-    // URL 必须用**真实文件名**：`/plugins/<id>/client.js` 只在入口恰好叫
-    // client.js 时成立，而入口是 `client/index.js`。写死文件名会让浏览器
-    // 404，而动态 import 的 404 表现为「模块加载失败」+ 空界面。
-    client: `/plugins/${manifest.id}/${basename(manifest.client!)}`,
-  }))
-
-/**
- * 插件 id → 客户端模块**目录**。
- *
- * 存目录而不是单个文件：客户端入口会 import 同目录下的兄弟模块
- * （`./layers.js` 等），浏览器会按相对路径再发请求，
- * 只服务入口文件会让这些子模块 404——而 404 在动态 import 里表现为
- * 「模块加载失败」，界面静默变空。
- */
-const clientDirs = new Map<string, string>()
-for (const layer of profile.layers) {
-  for (const manifest of layer.manifests) {
-    if (manifest.client === undefined) continue
-    try {
-      const path = resolvePluginClient(manifest, HERE)
-      if (path !== undefined) clientDirs.set(manifest.id, dirname(path))
-    } catch (error) {
-      console.error(`[bio-demo] 解析 ${manifest.id} 的客户端模块失败:`, error)
-    }
-  }
-}
-
-/** 已装配的能力：缺哪个，对应接口就明确拒绝，而不是假装能用。 */
-const capabilities = {
-  cad: (host.ctx as unknown as Record<string, unknown>)['cad'] !== undefined,
-  struct: (host.ctx as unknown as Record<string, unknown>)['struct'] !== undefined,
-  /** 求解走工作台；只有它在了才谈得上"能算"（求解器是另一层，选不出来会显式失败）。 */
-  structAnalysis:
-    (host.ctx as unknown as Record<string, unknown>)['structAnalysis'] !== undefined,
-  ai: (host.ctx as unknown as Record<string, unknown>)['ai'] !== undefined,
-}
+// ── 可变激活态 ────────────────────────────────────────────────
+//
+// 路由不再闭包引用启动时的 profile：`switchController.onChange` 会把最新
+// 装配环境**同步**镜像到下面三个变量。切换期间（active=null）它们是清空态，
+// 且 HTTP 层在进入具体路由之前就会用 503 兜底，因此不会有人拿旧能力去访问
+// 已 dispose 的服务。
+let profileId = profile.id
+let capabilities: ProfileCapabilities = NO_CAPABILITIES
+/** 插件 id → 客户端模块目录；静态服务 `/plugins/<id>/…` 按它取文件。 */
+let clientDirs: ReadonlyMap<string, string> = new Map()
 
 /**
  * 结构工作台的事件桥。
@@ -303,24 +286,84 @@ const capabilities = {
  * `ctx.structAnalysis` 的两条事件是**服务端 Cordis 事件**，浏览器收不到。
  * 这里接一个扇出 Hub，HTTP 层再把它写成 SSE。事件载荷只带元数据
  * （见 `src/struct-events.ts`），完整数据仍由 `/api/struct/state` 提供。
+ *
+ * 切换时先 `detach()` 再按新 profile 决定是否重挂：旧插件的订阅不能留到新
+ * 装配里（否则同一事件会被推两遍，旧连接也会收到新服务的事件）。
  */
 const structEvents = new StructEventHub()
-const detachStructEvents = capabilities.structAnalysis
-  ? bridgeStructEvents(host.ctx, structEvents)
-  : () => {}
+let detachStructEvents: (() => void) | undefined
 
 /**
  * "工作台里现在是哪份文档、属于哪个工作区、从哪来"的会话登记。
  *
- * 每个进程一个：`/api/state` 与 `/api/solve` 靠它把"工作台当前文档"与
- * "请求的工作区"对上；撤销点也记在这里（见 `src/current-document.ts`）。
- * 这不是缓存——它只记 guid/工作区/来源与一份撤销用的旧文档，不复制当前模型。
+ * 每个进程一个，但切换 profile 时**换成全新实例**：旧文档、撤销栈、夹具 guid
+ * 表都属于旧 profile，不能带进新环境。引用它的路由都读这个 `let` 绑定，
+ * 因此换实例即等效于整体清空。
  */
-const documentSession = new DocumentSession()
+let documentSession = new DocumentSession()
+
+/**
+ * 进行中的 `/api/*` 请求数（切换的 409 保护）。
+ *
+ * 只统计会结束的请求：SSE（`/api/struct/events`）是长连接，算进去会让切换
+ * 永远被拒绝；切换端点本身也不算（否则它自己就 409）。
+ */
+let inFlightRequests = 0
+
+/**
+ * 把 controller 发布的装配环境镜像到路由读取的变量。
+ *
+ * 关键点：`environment = null`（切换中 / 彻底失败）必须**立刻**清空能力表，
+ * 不能等 dispose 完成——旧服务可能正在被卸载，任何"还看到能力"的窗口都会
+ * 让并发请求打到已销毁的服务上。
+ */
+function applyEnvironment(environment: ProfileEnvironment | null): void {
+  profileId = environment?.active.profile.id ?? '（无）'
+  capabilities = environment?.active.capabilities ?? NO_CAPABILITIES
+  clientDirs = environment?.clientDirs ?? new Map()
+  detachStructEvents?.()
+  detachStructEvents = undefined
+  if (environment?.active.capabilities.structAnalysis === true) {
+    detachStructEvents = bridgeStructEvents(host.ctx, structEvents)
+  }
+}
+
+/**
+ * profile 切换状态机（HTTP 层只做请求体解析与状态码映射）。
+ *
+ * `resetSession` 里清的是**应用层内存缓存**：文档会话、基准模型/几何缓存。
+ * 求解缓存属于工作台插件，`runtime.dispose()` 会连同插件一起销毁。
+ */
+const switchController = new ProfileSwitchController({
+  runtime,
+  store: activeProfileStore,
+  resolveClientDir: (manifest) => {
+    try {
+      const path = resolvePluginClient(manifest, HERE)
+      return path === undefined ? undefined : dirname(path)
+    } catch (error) {
+      console.error(`[bio-demo] 解析 ${manifest.id} 的客户端模块失败:`, error)
+      return undefined
+    }
+  },
+  hasActiveDocument: () => documentSession.active !== undefined,
+  isBusy: () => inFlightRequests > 0,
+  resetSession: () => {
+    documentSession = new DocumentSession()
+    benchModelCache.clear()
+    benchGeometryCache.clear()
+  },
+  onChange: (environment) => applyEnvironment(environment),
+  warn: (message) => console.log(`[bio-demo] ${message}`),
+})
+
+// 首次装配：把启动 profile 的完整环境发布给路由（与切换成功走同一条路径，
+// 避免"启动时一套变量、切换后另一套"的双轨状态）。
+switchController.initialize(profile, bootReport)
 
 /** 进程退出时解除事件订阅（对长时间运行的演示进程是整洁，对测试是防泄漏）。 */
 function shutdown(): void {
-  detachStructEvents()
+  detachStructEvents?.()
   structEvents.close()
   server.close()
 }
@@ -347,11 +390,14 @@ async function readBodyBytes(request: import('node:http').IncomingMessage): Prom
 }
 
 function json(response: import('node:http').ServerResponse, status: number, payload: unknown): void {
+  // 能力缺失类 503 统一追加"怎么换专业"的下一步指引（见 src/profile-switch.ts）；
+  // 其它 503（求解器缺内核、切换中）原样透出，不改写服务端原文。
+  const body = status === 503 ? appendProfileSwitchHint(payload) : payload
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   })
-  response.end(JSON.stringify(payload))
+  response.end(JSON.stringify(body))
 }
 
 /**
@@ -477,10 +523,91 @@ function activeProjectRootId(): string | undefined {
   }
 }
 
-const server = createServer(async (request, response) => {
+/**
+ * 单个请求的处理（HTTP 帧 + 请求串联；判定与状态机在 `src/`）。
+ *
+ * 注意：**所有** `/api/*` 在进入具体路由前先过一次"服务是否可用"的兜底，
+ * 否则切换期间（`active = null`）会有 handler 去访问已 dispose 的服务。
+ */
+async function handleRequest(
+  request: import('node:http').IncomingMessage,
+  response: import('node:http').ServerResponse,
+): Promise<void> {
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`)
 
   try {
+    // ── profile 切换（必须放在通用 503 兜底之前）────────────────
+    //
+    // 切换端点自己会制造 `profile-switching` 状态；若它也被兜底拦住，第二次
+    // 切换就只能得到笼统 503，而不是可判定的 409。
+    if (url.pathname === '/api/profile/switch') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/profile/switch 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'invalid-json',
+            message: '请求体不是合法 JSON；需要 {"profileId":"…","confirm":true}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        json(response, 400, {
+          error: {
+            code: 'profile-switch-invalid',
+            message: '请求体必须是 JSON 对象：{"profileId":"…","confirm":true}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const fields = payload as { readonly profileId?: unknown; readonly confirm?: unknown }
+      if (typeof fields.profileId !== 'string' || fields.profileId === '') {
+        json(response, 400, {
+          error: {
+            code: 'profile-switch-invalid',
+            message:
+              '缺少 profileId；需要 {"profileId":"struct|cad-only","confirm":true}。' +
+              'confirm 只在当前有打开文档时必需。',
+            field: 'profileId',
+          },
+        })
+        return
+      }
+      const result = await switchController.switchTo(fields.profileId, {
+        ...(fields.confirm === true ? { confirm: true } : {}),
+      })
+      json(response, result.status, result.body)
+      return
+    }
+
+    // ── 切换中 / 彻底失败：所有 /api/* 一律 503 ────────────────
+    //
+    // 覆盖范围包括 `/api/profile`（此时返回的是"正在切换"而不是旧 profile，
+    // 客户端不会拿半旧状态继续装配）与所有专业端点。只有静态文件不受影响，
+    // 因为旧页面可能正在加载新页面所需的 JS。
+    if (url.pathname.startsWith('/api/')) {
+      const fallback = profileUnavailableResponse(switchController.unavailableReason())
+      if (fallback !== null) {
+        json(response, fallback.status, fallback.body)
+        return
+      }
+    }
+
     // ── API ──────────────────────────────────────────────────
 
     /**
@@ -688,7 +815,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可保存的文档。',
             field: 'document',
           },
@@ -872,7 +999,7 @@ const server = createServer(async (request, response) => {
         json(response, 503, {
           benchmark: true,
           error:
-            `当前 profile（${profile.id}）没有装配结构工作台，无法跑基准求解；` +
+            `当前 profile（${profileId}）没有装配结构工作台，无法跑基准求解；` +
             '渲染基准仍可用 /api/bench/geometry。',
         })
         return
@@ -943,17 +1070,33 @@ const server = createServer(async (request, response) => {
 
 
     if (url.pathname === '/api/profile') {
+      // 读**当前激活**环境（切换后就是新 profile）；`availableProfiles` 恒为全部。
+      // `active = null` 的分支理论上被上面的 503 兜底拦住，这里再防御一次：
+      // 宁可返回可读原因，也不能把 `profile.id` 拼成 "undefined" 下发。
+      const environment = switchController.active
+      if (environment === null) {
+        json(response, 503, {
+          error: {
+            code: 'profile-unavailable',
+            message: '当前没有可用的 profile；请重启演示服务。',
+          },
+        })
+        return
+      }
+      const active = environment.active
       json(response, 200, {
-        profile: { id: profile.id, name: profile.name, description: profile.description },
-        availableProfiles: PROFILES.map((item) => ({ id: item.id, name: item.name })),
-        plugins: bootReport.applied.map((entry) => entry.pluginId),
-        clientModules: clientModules.filter((item) =>
-          bootReport.applied.some((entry) => entry.pluginId === item.id),
-        ),
-        degraded: bootReport.degraded,
-        disabled: bootReport.disabled,
-        failed: bootReport.failed,
-        capabilities,
+        profile: {
+          id: active.profile.id,
+          name: active.profile.name,
+          description: active.profile.description,
+        },
+        availableProfiles: switchController.availableProfiles(),
+        plugins: active.bootReport.applied.map((entry) => entry.pluginId),
+        clientModules: active.clientModules,
+        degraded: active.bootReport.degraded,
+        disabled: active.bootReport.disabled,
+        failed: active.bootReport.failed,
+        capabilities: active.capabilities,
       })
       return
     }
@@ -969,7 +1112,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/draft') {
       if (!capabilities.cad) {
         json(response, 503, {
-          error: `当前 profile（${profile.id}）没有装配 CAD 插件，无法读取图纸。`,
+          error: `当前 profile（${profileId}）没有装配 CAD 插件，无法读取图纸。`,
         })
         return
       }
@@ -999,7 +1142,7 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname === '/api/draft/save' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件，无法写出图纸。` })
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件，无法写出图纸。` })
         return
       }
       const body = await readBody(request)
@@ -1032,7 +1175,7 @@ const server = createServer(async (request, response) => {
     // 求交 + 切分（列式二进制）：服务端只转发字节，不做任何解析
     if (url.pathname === '/api/draft/break-at-intersections-bytes' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const body = await readBodyBytes(request)
@@ -1056,7 +1199,7 @@ const server = createServer(async (request, response) => {
     // ── 场景会话：图元留在 wasm 内存里，后续调用只传句柄 ──
     if (url.pathname === '/api/draft/scene' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const body = await readBodyBytes(request)
@@ -1074,6 +1217,10 @@ const server = createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/draft/scene/drop' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
       const body = await readBody(request)
       const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
       if (typeof payload.handle !== 'number') {
@@ -1085,6 +1232,10 @@ const server = createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/draft/scene/break' && request.method === 'POST') {
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
       const body = await readBody(request)
       const payload = body ? (JSON.parse(body) as { handle?: number }) : {}
       if (typeof payload.handle !== 'number') {
@@ -1111,6 +1262,10 @@ const server = createServer(async (request, response) => {
       ['/api/draft/scene/extend', 'extend'],
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
+      if (!capabilities.cad) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
+        return
+      }
       const body = await readBody(request)
       const payload = body
         ? (JSON.parse(body) as { handle?: number; targets?: number[]; boundaries?: number[] })
@@ -1148,7 +1303,7 @@ const server = createServer(async (request, response) => {
     // 求交 + 切分（一次调用）：省掉一整趟实体序列化，客户端少一个往返
     if (url.pathname === '/api/draft/break-at-intersections' && request.method === 'POST') {
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const body = await readBody(request)
@@ -1175,7 +1330,7 @@ const server = createServer(async (request, response) => {
           provider: null,
           providerLabel: null,
           model: null,
-          reason: `当前 profile（${profile.id}）没有装配 AI 插件。`,
+          reason: `当前 profile（${profileId}）没有装配 AI 插件。`,
         })
         return
       }
@@ -1190,7 +1345,7 @@ const server = createServer(async (request, response) => {
 
     if (url.pathname === '/api/ai/chat' && request.method === 'POST') {
       if (!capabilities.ai) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 AI 插件。` })
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
         return
       }
       let payload: { messages?: unknown; tools?: unknown }
@@ -1222,7 +1377,7 @@ const server = createServer(async (request, response) => {
         json(response, 503, {
           ok: false,
           latencyMs: 0,
-          error: `当前 profile（${profile.id}）没有装配 AI 插件。`,
+          error: `当前 profile（${profileId}）没有装配 AI 插件。`,
         })
         return
       }
@@ -1282,7 +1437,7 @@ const server = createServer(async (request, response) => {
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
       if (!capabilities.cad) {
-        json(response, 503, { error: `当前 profile（${profile.id}）没有装配 CAD 插件。` })
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 CAD 插件。` })
         return
       }
       const body = await readBody(request)
@@ -1315,7 +1470,9 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/draft/extract' && request.method === 'POST') {
       if (!capabilities.cad || !capabilities.struct) {
         json(response, 503, {
-          error: `当前 profile（${profile.id}）缺少能力：需要 CAD + 结构插件才能提取。`,
+          error:
+            `当前 profile（${profileId}）没有装配所需能力：` +
+            '需要 CAD + 结构插件才能提取构件。',
         })
         return
       }
@@ -1332,7 +1489,7 @@ const server = createServer(async (request, response) => {
 
       if (!capabilities.struct) {
         json(response, 503, {
-          error: `当前 profile（${profile.id}）没有装配结构插件，无法提取构件。`,
+          error: `当前 profile（${profileId}）没有装配结构插件，无法提取构件。`,
         })
         return
       }
@@ -1378,7 +1535,7 @@ const server = createServer(async (request, response) => {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profile.id}）没有装配结构工作台` +
+            `当前 profile（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），没有可显示的结构文档与结果。',
         })
         return
@@ -1394,7 +1551,7 @@ const server = createServer(async (request, response) => {
     if (url.pathname === '/api/struct/events') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
-          error: `当前 profile（${profile.id}）没有装配结构工作台，没有事件可推。`,
+          error: `当前 profile（${profileId}）没有装配结构工作台，没有事件可推。`,
         })
         return
       }
@@ -1455,7 +1612,7 @@ const server = createServer(async (request, response) => {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profile.id}）没有装配结构工作台` +
+            `当前 profile（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），无法打开文档。',
         })
         return
@@ -1503,7 +1660,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可下载的文档。',
             field: 'document',
           },
@@ -1520,7 +1677,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '无法打开文档。',
             field: 'document',
           },
@@ -1555,7 +1712,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可导出的结果。',
             field: 'case',
           },
@@ -1579,7 +1736,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台（bio-plugin-struct-workbench），` +
+              `当前 profile（${profileId}）没有装配结构工作台（bio-plugin-struct-workbench），` +
               '没有可导出的模型。',
             field: 'document',
           },
@@ -1606,7 +1763,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），没有可撤销 / 重做的文档。',
             field: 'document',
           },
@@ -1657,7 +1814,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到构件引用。',
             field: 'document',
           },
@@ -1703,7 +1860,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法编辑模型。',
             field: 'document',
           },
@@ -1763,7 +1920,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法生成轴网。',
             field: 'options',
           },
@@ -1844,7 +2001,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到 / 改不了荷载。',
             field: 'document',
           },
@@ -1916,7 +2073,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法清空求解结果。',
             field: 'document',
           },
@@ -1940,6 +2097,22 @@ const server = createServer(async (request, response) => {
     }
 
     if (url.pathname === '/api/state') {
+      // 这份数据是**结构几何 + 结构文档**（`src/state.ts` 的夹具/工作台文档
+      // 都是结构专业数据）：cad-only 下没有工作台，也没有任何结构客户端会来
+      // 读它。返回 503 而不是"用夹具假装还能用"，否则旧页面/脚本会看到一份
+      // 不属于当前 profile 的模型。
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），没有可显示的结构几何。',
+            field: 'workspace',
+          },
+        })
+        return
+      }
       const workspaceId = url.searchParams.get('workspace') ?? 'portal-frame'
       // 响应构造放在 `src/state.ts`：完整文档（`projectDocument`）与显示摘要
       // 各是什么口径、为什么两个都要，注释在那边。这里只负责 HTTP 帧。
@@ -1961,7 +2134,7 @@ const server = createServer(async (request, response) => {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profile.id}）没有装配结构工作台` +
+            `当前 profile（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），无法求解。',
         })
         return
@@ -2036,7 +2209,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），读不到定义。',
             field: 'document',
           },
@@ -2082,7 +2255,7 @@ const server = createServer(async (request, response) => {
           error: {
             code: 'capability-missing',
             message:
-              `当前 profile（${profile.id}）没有装配结构工作台` +
+              `当前 profile（${profileId}）没有装配结构工作台` +
               '（bio-plugin-struct-workbench），无法编辑定义。',
             field: 'document',
           },
@@ -2128,7 +2301,7 @@ const server = createServer(async (request, response) => {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error:
-            `当前 profile（${profile.id}）没有装配结构工作台` +
+            `当前 profile（${profileId}）没有装配结构工作台` +
             '（bio-plugin-struct-workbench），无法求解。',
         })
         return
@@ -2241,11 +2414,35 @@ const server = createServer(async (request, response) => {
     console.error('[bio-demo]', error)
     json(response, 500, { error: error instanceof Error ? error.message : String(error) })
   }
+}
+
+/**
+ * 请求入口：维护"进行中的请求"计数（切换保护要用）。
+ *
+ * 只统计会结束的 `/api/*`：SSE 长连接与切换端点本身排除，见
+ * `inFlightRequests` 的注释。计数在 `finally` 里减，即使 handler 抛错也不会
+ * 泄漏（否则一次异常就会让切换永远 409）。
+ */
+const server = createServer(async (request, response) => {
+  const pathname = (request.url ?? '/').split('?')[0] ?? '/'
+  const tracked =
+    pathname.startsWith('/api/') &&
+    pathname !== '/api/profile/switch' &&
+    pathname !== '/api/struct/events'
+  if (tracked) inFlightRequests += 1
+  try {
+    await handleRequest(request, response)
+  } finally {
+    if (tracked) inFlightRequests -= 1
+  }
 })
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`bio 最小 UI 已启动: http://127.0.0.1:${PORT}`)
-  console.log(`profile: ${profile.id}（${profile.name}）`)
+  console.log(
+    `profile: ${profile.id}（${profile.name}）；来源 ${startup.source}` +
+      '（BIO_PROFILE > DATA_DIR/active-profile.json > struct）',
+  )
   console.log(
     `装配: ${bootReport.applied.map((entry) => entry.pluginId).join(', ') || '（空）'}`,
   )

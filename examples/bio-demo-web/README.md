@@ -230,7 +230,8 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 ![cad-only](docs/client-plugins-cad-only.png)
 
 - 结构插件不加载 → 它的视口面板、平衡校核区域、显示设置、**工作区选择**全部消失
-- 状态栏：`profile cad-only · 客户端插件 1 · 能力 cad`
+- 状态栏：`profile cad-only · 客户端插件 2 · 能力 cad + ai`（CAD + AI 是每个
+  profile 都有的基线；新截图见 `docs/ui-mockups/real/p86-02-cad-profile.png`）
 
 **工作区由插件提供**：门式刚架/悬臂梁（以及用于演示 v1 升级的「悬臂梁（v1 旧版）」）
 是结构算例，不是应用的通用概念，所以左栏工作区选择是结构插件通过
@@ -238,6 +239,40 @@ ADR-0009 的结论：**只有一个专业面板时抽共享层必然抽错**，
 
 客户端插件加载失败会显示**不会自动消失的横幅**——
 toast 会消失，但"少了半块界面"不该消失。
+
+## 切换专业（受控 profile 切换）
+
+「文件 → 系统 → 切换专业」把演示从 `struct` 切到 `cad-only`，或反向切回。
+这是 ADR-0012「同一二进制、不同 profile 得到不同工作环境」在界面上的入口。
+
+```
+客户端：菜单列出 availableProfiles → （有未保存标记时二次确认）
+      → POST /api/profile/switch { profileId, confirm:true }
+服务端：active=null（期间所有 /api/* 503 profile-switching）
+      → runtime.dispose() → runtime.apply(target)
+      → 重建能力表/clientModules/事件桥 → 原子写 DATA_DIR/active-profile.json
+客户端：200 → location.replace('/') 整页重载（不带旧 ?workspace=）
+```
+
+- **为什么整页重载**：客户端插件没有卸载编排，原地热切换会让旧 profile 的
+  面板/命令/事件订阅残留。整页重载让"旧界面必须消失"成为结构性保证；服务端
+  仍完成真正的 dispose/apply（不是重启进程）。
+- **保护**：正在求解或有进行中的 `/api/*` 请求 → 409；当前有打开文档而未确认
+  → 409 `profile-switch-needs-confirm`（消息写明会关闭项目、未保存修改会丢失）。
+- **失败回滚**：目标 profile 装配失败（抛错或装配报告有 `failed`）时，先 dispose
+  残留、再重新 apply 原 profile，返回 500 + 可读原因；回滚也失败则进入
+  `profile-unavailable`，所有 `/api/*` 503 并提示重启。
+- **旧端点**：当前能力不存在时返回 503 + 可操作消息（缺哪个插件、去「文件 →
+  系统 → 切换专业」换回来），绝不访问已 dispose 的服务。清单见
+  [`docs/ui-mockups/real/p86-profile-switch.md`](../../docs/ui-mockups/real/p86-profile-switch.md)。
+- **持久化与启动优先级**：选择写到 `DATA_DIR/active-profile.json`（原子写）。
+  启动按 **`BIO_PROFILE` > 持久化选择 > `struct`**：显式环境变量是部署方意图，
+  不会被上一次的界面选择悄悄绕过；设了 `BIO_PROFILE` 时界面切换仍生效并写盘，
+  但重启回到 env。持久化 id 未知/文件损坏只告警并退回默认，不阻塞启动。
+
+真机验收：`docs/ui-mockups/real/p86-acceptance.mjs`（50 / 50）与
+`p86-verify-log.txt`；切换契约、503 端点清单、遗留见
+`docs/ui-mockups/real/p86-profile-switch.md`。
 
 ## 已知限制
 

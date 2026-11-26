@@ -9,7 +9,7 @@
 > - **当前可复跑（自起服务）**：`p69-open-perf.mjs`、`p75-verify.mjs`、
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
->   `p84-acceptance.mjs`、`p85-acceptance.mjs`；
+>   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -285,3 +285,18 @@ env。设置页新增「工作区根目录」：列出名称/路径/存在/可�
 真机 **70 / 70** 通过，控制台 0 error；锁定态五条命令零保存请求；选中面时
 温度 / 应变 / 框架按钮都只预选框架并给可读提示。明细（组 / 命令契约、温度
 字段与求解数字、应变文档/IR/派生/适配契约、测试数字、遗留）见验收文档。
+
+`p86-*.png` + `p86-profile-switch.md` + `p86-acceptance.mjs` + `p86-verify-log.txt`
+—— 受控 profile 切换（方案 A：服务端 dispose/apply + 客户端整页重载）验收（分支
+`feat-profile-switch`，基线 `main@c9b6ab4`，端口 5157）：ribbon「文件 → 系统 →
+切换专业」列出 struct / cad-only（当前项带「（当前）」）；有未保存标记时先弹
+「切换将关闭当前项目，未保存修改会丢失」，取消则零切换请求、仍 struct；确认后
+服务端 `runtime.dispose() → apply(target)`，客户端整页重载到 `/`（不带旧
+`?workspace=`）。cad-only 下 `/api/profile` 只剩 cad/ai 客户端模块、struct 端点
+503 + 「可在『文件 → 系统 → 切换专业』…」指引、CAD 界面 + 15 个真实 CAD 工具 +
+AI 面板，无 struct 面板/命令残留；切回 struct 后 struct 端点恢复、磁盘项目文件
+仍在且可重新打开。选择原子写入 `DATA_DIR/active-profile.json`，启动优先级
+`BIO_PROFILE` > 持久化 > struct（同 DATA_DIR 无 env 重启保持上次选择）。真机
+**50 / 50** 通过，控制台 0 error（除切换瞬间旧页面 `/api/struct/state` 的预期
+503）；新增 20 项单测。明细（切换契约 / 保护 / 回滚 / 503 清单 / 遗留）见验收
+文档。

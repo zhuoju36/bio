@@ -170,6 +170,15 @@ async function resolveInitialWorkspace() {
 const currentWorkspace = { id: null }
 
 /**
+ * 结构工作台当前文档是否有**未保存修改**（`● 未保存` 标记的镜像）。
+ *
+ * 切换专业会关闭项目，所以这是客户端二次确认的依据。只有结构 profile 有
+ * 这套判定（见下面的 `setUnsaved`）；其它 profile 保持 false——CAD 的编辑
+ * 状态在 CAD 插件自己的命令栈里，本任务不改它的契约。
+ */
+let documentDirty = false
+
+/**
  * 工作台「求解」/ F5 的**宿主桥接**：`POST /api/solve`。
  *
  * 为什么由宿主提供而不是客户端插件自己 fetch：
@@ -373,6 +382,222 @@ async function bindFileShortcutKeys() {
   return true
 }
 
+/* ── 切换专业（受控 profile 切换，方案 A）────────────────────────── */
+
+/**
+ * 24×24 双向箭头：表达"换一套专业环境"，与设置齿轮同一套描边风格。
+ */
+const PROFILE_SWITCH_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
+  'stroke="currentColor" stroke-width="1.6" stroke-linecap="round" ' +
+  'stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3"/></svg>'
+
+/** 切换中的界面状态：命令禁用 + 文案「正在切换…」，防连点。 */
+const profileSwitchState = { switching: false }
+
+/** 有未保存标记时的二次确认原文（与产品行为一致：切换会关闭项目）。 */
+const PROFILE_SWITCH_UNSAVED_CONFIRM =
+  '切换将关闭当前项目，未保存修改会丢失。\n\n确定切换到所选专业吗？'
+
+/**
+ * 「切换专业」对话框：列出全部 profile（名称 + 当前标记）。
+ *
+ * 为什么用对话框而不是下拉：一次切换会重载整页，需要先把后果（关闭项目、
+ * 丢失未保存修改、新 profile 的装配内容）说清楚；下拉的"选了就生效"在
+ * 这种不可逆操作上太轻。
+ *
+ * @param {{ api: object, shell: object, profile: object }} options
+ */
+function openProfileSwitchDialog({ api, shell, profile }) {
+  if (profileSwitchState.switching) return
+  let handle
+  try {
+    handle = api.openDialog({
+      id: 'bio.profile.switch',
+      title: '切换专业',
+      width: 460,
+      height: 340,
+      modal: true,
+    })
+  } catch (error) {
+    api.notify(`打开「切换专业」失败：${error.message}`, 'error')
+    return
+  }
+  const body = handle.body
+  const doc = body.ownerDocument ?? document
+  body.textContent = ''
+  body.style.cssText =
+    'flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:10px;' +
+    'padding:14px;overflow:auto'
+  const el = (tag, text, css = '') => {
+    const node = doc.createElement(tag)
+    if (text !== undefined) node.textContent = text
+    if (css !== '') node.style.cssText = css
+    return node
+  }
+
+  body.append(
+    el(
+      'div',
+      '切换专业会重新装配服务端插件，并整页重载界面。当前打开的项目会关闭；' +
+        '未保存的修改会丢失。',
+      'font:12px/1.6 system-ui,sans-serif;color:#9fb3c6',
+    ),
+  )
+
+  const list = el('div', undefined, 'display:flex;flex-direction:column;gap:6px')
+  list.className = 'bio-profile-switch-list'
+  body.append(list)
+
+  const status = el(
+    'div',
+    undefined,
+    'min-height:18px;font:12px/1.5 system-ui,sans-serif;color:#9fb3c6',
+  )
+  status.className = 'bio-profile-switch-status'
+  status.setAttribute('role', 'status')
+  body.append(status)
+
+  const rows = Array.isArray(profile.availableProfiles) ? profile.availableProfiles : []
+  const currentId = profile.profile?.id
+  const buttons = []
+
+  const setBusy = (busy) => {
+    for (const button of buttons) {
+      // 当前专业本来就不可点；切换中所有行都锁住，避免连点/并发切换。
+      button.disabled = busy || button.dataset.profileId === currentId
+    }
+  }
+
+  async function performProfileSwitch(profileId) {
+    if (profileSwitchState.switching) return
+    // 二次确认只针对"真的可能丢东西"的情况：状态栏的 `● 未保存` 同源标记。
+    if (documentDirty) {
+      const confirmed = typeof window.confirm === 'function'
+        ? window.confirm(PROFILE_SWITCH_UNSAVED_CONFIRM)
+        : false
+      if (!confirmed) {
+        status.textContent = '已取消切换：当前专业与项目保持不变。'
+        return
+      }
+    }
+    profileSwitchState.switching = true
+    setBusy(true)
+    status.textContent = '正在切换…'
+    shell.ribbon.refresh()
+    let response
+    try {
+      response = await fetch('/api/profile/switch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        // 客户端已经做过未保存确认；服务端的 confirm 是同一事实的显式表达
+        // （服务端不知道浏览器里的未保存标记，只以 confirm 为准）。
+        body: JSON.stringify({ profileId, confirm: true }),
+      })
+    } catch (error) {
+      const message = `切换请求失败：${error instanceof Error ? error.message : String(error)}`
+      status.textContent = message
+      api.notify(message, 'error')
+      profileSwitchState.switching = false
+      setBusy(false)
+      shell.ribbon.refresh()
+      return
+    }
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    if (!response.ok) {
+      const fromError =
+        typeof payload?.error?.message === 'string' && payload.error.message !== ''
+          ? payload.error.message
+          : typeof payload?.error === 'string' && payload.error !== ''
+            ? payload.error
+            : ''
+      const message = fromError === '' ? `切换失败（HTTP ${response.status}）` : fromError
+      // 服务端 message 是可操作原文（例如"正在切换/需要确认/装配失败原因"），
+      // 原样显示，不在客户端改写成笼统的"切换失败"。
+      status.textContent = message
+      api.notify(message, 'error')
+      profileSwitchState.switching = false
+      setBusy(false)
+      shell.ribbon.refresh()
+      return
+    }
+
+    status.textContent = '切换成功，正在重新加载…'
+    // **整页重载到根路径**：保留旧 `?workspace=` 会让新 profile 下可能 404
+    // （cad-only 没有结构夹具）。旧界面/旧插件实例由浏览器整页卸载丢弃，
+    // 这正是产品行为（不做原地热切换）。
+    window.location.replace('/')
+  }
+
+  for (const item of rows) {
+    const current = item.id === currentId
+    const row = el(
+      'button',
+      current ? `${item.name}（当前）` : item.name,
+      'display:flex;align-items:center;justify-content:space-between;height:34px;' +
+        'padding:0 12px;border:1px solid ' +
+        (current ? '#2a3644' : '#33506e') +
+        ';border-radius:4px;background:' +
+        (current ? '#121a23' : '#16222e') +
+        ';color:' +
+        (current ? '#7f95aa' : '#d8e2ec') +
+        ';font:13px system-ui,sans-serif;cursor:' +
+        (current ? 'default' : 'pointer'),
+    )
+    row.type = 'button'
+    row.className = 'bio-profile-switch-row'
+    row.dataset.profileId = item.id
+    row.title = current ? '当前正在使用的专业' : `切换到 ${item.name}`
+    row.disabled = current
+    row.addEventListener('click', () => {
+      if (current) return
+      void performProfileSwitch(item.id)
+    })
+    buttons.push(row)
+    list.append(row)
+  }
+
+  const footer = el('div', undefined, 'display:flex;justify-content:flex-end')
+  const cancel = el(
+    'button',
+    '取消',
+    'height:26px;padding:0 14px;font:12px system-ui,sans-serif',
+  )
+  cancel.type = 'button'
+  cancel.className = 'bio-profile-switch-cancel'
+  cancel.addEventListener('click', () => handle.close())
+  footer.append(cancel)
+  handle.footer.append(footer)
+}
+
+/**
+ * 注册「文件 → 系统 → 切换专业」（仅当可用 profile 多于一个）。
+ *
+ * 为什么由宿主注册而不是插件：切换是**装配层**的能力（ADR-0012），不属于
+ * 任何专业插件；cad-only 下也要有入口，而那时没有任何专业插件被装进来。
+ */
+function registerProfileSwitchCommand({ api, shell, profile }) {
+  api.registerRibbonCommand({
+    id: 'bio.profile.switch',
+    title: () => (profileSwitchState.switching ? '正在切换…' : '切换专业'),
+    tab: 'file',
+    group: 'system',
+    groupLabel: '系统',
+    order: 90,
+    size: 'large',
+    icon: PROFILE_SWITCH_ICON,
+    enabled: () => !profileSwitchState.switching,
+    disabledReason: () => '正在切换专业，页面即将重新加载…',
+    run: () => openProfileSwitchDialog({ api, shell, profile }),
+  })
+}
+
 /** 读取 profile 并加载客户端插件。 */
 async function assemble() {
   const response = await fetch('/api/profile')
@@ -382,6 +607,12 @@ async function assemble() {
   const subtitle = document.querySelector('.bio-rail-subtitle')
   if (subtitle) subtitle.textContent = `Building-in-One · ${profile.profile.name}`
   document.title = `bio · ${profile.profile.name}`
+
+  // 切换专业的入口：只要服务端给出多于一个 profile 就注册。放在能力分支之外
+  // ——cad-only 下没有结构工作台，但同样需要切回结构的入口。
+  if (Array.isArray(profile.availableProfiles) && profile.availableProfiles.length > 1) {
+    registerProfileSwitchCommand({ api, shell, profile })
+  }
 
   // 结构工作台的数据源：**应用宿主负责桥接**（ADR-0017 §十：编排服务不含 UI）。
   //
@@ -571,6 +802,8 @@ async function assemble() {
     /** 只在值变化时重写状态栏：每条 document-changed 都重写会闪。 */
     const setUnsaved = (value) => {
       const next = value === true
+      // 切换专业的确认依据：与状态栏「● 未保存」同源，不再单独猜一遍内容差异。
+      documentDirty = next
       if (next === unsaved) return
       unsaved = next
       publishStatus()

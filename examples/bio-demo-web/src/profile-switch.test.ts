@@ -1,0 +1,511 @@
+/**
+ * `src/profile-switch.ts` 的契约测试。
+ *
+ * 钉住的是**决策点与顺序**，不是行覆盖：
+ *
+ *  - 成功切换的副作用顺序（dispose → 清会话 → apply）、active/能力/客户端
+ *    模块重建、选择持久化；
+ *  - 三条保护（求解中 409、有文档未确认 409、串行切换 409）都在 dispose
+ *    **之前**拒绝，不能出现"拒绝之前先销毁了服务"；
+ *  - apply 失败要回滚到原 profile；回滚也失败则进入 profile-unavailable，
+ *    绝不发布半切换状态；
+ *  - 切换期间 active = null，HTTP 兜底 503 的 code/message 可判定；
+ *  - 启动优先级 env > 持久化 > 默认，持久化文件损坏/未知 id 不阻塞启动。
+ *
+ * 真机验收（真实 HTTP + Playwright）在 `docs/ui-mockups/real/p86-acceptance.mjs`，
+ * 这里只跑纯状态机；runtime 用注入替身，不启动 cordis。
+ */
+
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import type { BioProfile, PluginManifest } from '@zhuoju36/bio-core'
+import type { ApplyReport } from '@zhuoju36/bio-host'
+
+import {
+  ACTIVE_PROFILE_FILE,
+  NO_CAPABILITIES,
+  ProfileSwitchController,
+  appendProfileSwitchHint,
+  applyProblem,
+  buildProfileEnvironment,
+  capabilitiesOf,
+  clientModulesOf,
+  createActiveProfileStore,
+  profileUnavailableResponse,
+  resolveStartupProfile,
+} from './profile-switch.ts'
+import type {
+  ActiveProfileStore,
+  ProfileEnvironment,
+  ProfileSwitchRuntime,
+} from './profile-switch.ts'
+import { CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+
+/** 造一份装配报告：默认全部成功。 */
+function report(
+  applied: readonly string[],
+  failed: readonly { readonly id: string; readonly reason: string }[] = [],
+): ApplyReport {
+  return {
+    applied: applied.map((pluginId) => ({ pluginId, entryId: pluginId })),
+    failed,
+    degraded: [],
+    disabled: [],
+  }
+}
+
+/** struct profile 的完整装配（与真实环境一致的能力集合）。 */
+const STRUCT_REPORT = report([
+  'bio-plugin-cad',
+  'bio-plugin-ai',
+  'bio-plugin-struct-workbench',
+  'bio-plugin-struct-solver-femrs',
+  'bio-plugin-struct-multistory',
+  'bio-plugin-struct',
+  'bio-plugin-files',
+])
+
+const CAD_REPORT = report(['bio-plugin-cad', 'bio-plugin-ai'])
+
+/** 内存 store：记录每次写，用来断言"失败切换不持久化"。 */
+interface MemoryStore extends ActiveProfileStore {
+  readonly writes: string[]
+  value: string | undefined
+}
+
+function memoryStore(): MemoryStore {
+  const writes: string[] = []
+  const store: MemoryStore = {
+    writes,
+    value: undefined,
+    read(): string | undefined {
+      return store.value
+    },
+    write(profileId: string): void {
+      writes.push(profileId)
+      store.value = profileId
+    },
+  }
+  return store
+}
+
+/** 只用于 clientDirs 的目录解析替身。 */
+function resolveClientDir(manifest: PluginManifest): string | undefined {
+  return manifest.client === undefined ? undefined : `/fake/${manifest.id}`
+}
+
+/** 记录调用顺序的 runtime 替身（apply 的行为由测试逐次给出）。 */
+function createRuntime(
+  events: string[],
+  applyFn: (profile: BioProfile) => Promise<ApplyReport>,
+  disposeFn: () => Promise<void> = async () => {},
+): ProfileSwitchRuntime {
+  return {
+    async apply(profile) {
+      events.push(`apply:${profile.id}`)
+      return await applyFn(profile)
+    },
+    async dispose() {
+      events.push('dispose')
+      await disposeFn()
+    },
+  }
+}
+
+interface HarnessOptions {
+  readonly events?: string[]
+  readonly runtime?: ProfileSwitchRuntime
+  readonly hasActiveDocument?: () => boolean
+  readonly isBusy?: () => boolean
+  readonly store?: MemoryStore
+  readonly onChange?: (environment: ProfileEnvironment | null) => void
+  readonly warn?: (message: string) => void
+}
+
+/** 已用 struct profile 初始化的控制器（大多数测试的起点）。 */
+function harness(options: HarnessOptions = {}) {
+  const events = options.events ?? []
+  const resets: number[] = []
+  const store: MemoryStore = options.store ?? memoryStore()
+  const warnings: string[] = []
+  const changes: (ProfileEnvironment | null)[] = []
+  const runtime =
+    options.runtime ??
+    createRuntime(events, async (profile) => (profile.id === 'struct' ? STRUCT_REPORT : CAD_REPORT))
+  const controller = new ProfileSwitchController({
+    runtime,
+    store,
+    resolveClientDir,
+    hasActiveDocument: options.hasActiveDocument ?? (() => false),
+    isBusy: options.isBusy ?? (() => false),
+    resetSession: () => {
+      resets.push(1)
+      events.push('reset-session')
+    },
+    onChange: (environment) => {
+      changes.push(environment)
+      options.onChange?.(environment)
+    },
+    warn: (message) => {
+      warnings.push(message)
+      options.warn?.(message)
+    },
+  })
+  controller.initialize(STRUCT_PROFILE, STRUCT_REPORT)
+  return { controller, events, resets, store, warnings, changes, runtime }
+}
+
+test('切换成功：dispose → resetSession → apply(target)，active/能力/客户端模块重建并持久化', async () => {
+  const { controller, events, resets, store, changes } = harness()
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 200)
+  // 顺序是契约：先销毁旧服务，再清会话，最后装配新 profile。
+  assert.deepEqual(events, ['dispose', 'reset-session', 'apply:cad-only'])
+  assert.equal(resets.length, 1, '会话必须清空恰好一次')
+
+  const active = controller.active
+  assert.ok(active !== null)
+  assert.equal(active.active.profile.id, 'cad-only')
+  assert.deepEqual(active.active.capabilities, {
+    cad: true,
+    struct: false,
+    structAnalysis: false,
+    ai: true,
+  })
+  assert.deepEqual(
+    active.active.clientModules.map((item) => item.id),
+    ['bio-plugin-cad', 'bio-plugin-ai'],
+  )
+  assert.equal(active.active.clientModules[0]?.client, '/plugins/bio-plugin-cad/index.js')
+  assert.equal(active.clientDirs.get('bio-plugin-cad'), '/fake/bio-plugin-cad')
+
+  assert.equal(store.read(), 'cad-only', '成功切换必须持久化选择')
+  assert.deepEqual(
+    changes.map((environment) => environment?.active.profile.id ?? null),
+    ['struct', null, 'cad-only'],
+    'onChange 必须看到 struct → null（切换中） → cad-only',
+  )
+
+  if (!result.ok) assert.fail('应成功')
+  assert.equal(result.body.profile.id, 'cad-only')
+  assert.equal(result.body.persisted, true)
+  assert.deepEqual(
+    result.body.availableProfiles.map((item) => item.id),
+    ['struct', 'cad-only'],
+  )
+})
+
+test('空文档无需 confirm：没有打开文档时直接切换', async () => {
+  const { controller } = harness({ hasActiveDocument: () => false })
+  const result = await controller.switchTo('cad-only')
+  assert.equal(result.ok, true)
+})
+
+test('有打开文档且未 confirm：409 profile-switch-needs-confirm，且不销毁任何服务', async () => {
+  const { controller, events, store } = harness({ hasActiveDocument: () => true })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'profile-switch-needs-confirm')
+  assert.match(result.body.error.message, /未保存的修改会丢失/)
+  assert.deepEqual(events, [], '保护必须在 dispose 之前拒绝')
+  assert.deepEqual(store.writes, [])
+  assert.equal(controller.active?.active.profile.id, 'struct')
+})
+
+test('有打开文档 + confirm:true：允许切换', async () => {
+  const { controller } = harness({ hasActiveDocument: () => true })
+  const result = await controller.switchTo('cad-only', { confirm: true })
+  assert.equal(result.ok, true)
+})
+
+test('正在求解/有进行中请求：409 profile-switch-busy，不销毁', async () => {
+  const { controller, events } = harness({ isBusy: () => true })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 409)
+  assert.equal(result.body.error.code, 'profile-switch-busy')
+  assert.deepEqual(events, [])
+})
+
+test('目标 apply 抛错：回滚到原 profile，返回 500 且不持久化新选择', async () => {
+  const events: string[] = []
+  let calls = 0
+  const runtime = createRuntime(events, async (profile) => {
+    calls += 1
+    if (profile.id === 'cad-only') throw new Error('DRAFT_MODULE 未设置')
+    return STRUCT_REPORT
+  })
+  const { controller, store } = harness({ events, runtime })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 500)
+  assert.equal(result.body.error.code, 'profile-switch-failed')
+  assert.match(result.body.error.message, /已回滚到原 profile/)
+  assert.match(result.body.error.message, /DRAFT_MODULE 未设置/)
+  // dispose → reset → apply(目标) → dispose(残留) → apply(原 profile)
+  assert.deepEqual(events, [
+    'dispose',
+    'reset-session',
+    'apply:cad-only',
+    'dispose',
+    'apply:struct',
+  ])
+  assert.equal(calls, 2)
+  assert.equal(controller.active?.active.profile.id, 'struct')
+  assert.deepEqual(store.writes, [], '失败切换不应改变持久化选择')
+})
+
+test('目标装配报告有 failed：视同失败并回滚（不发布半套能力）', async () => {
+  const events: string[] = []
+  const runtime = createRuntime(events, async (profile) =>
+    profile.id === 'cad-only'
+      ? report(['bio-plugin-cad'], [{ id: 'bio-plugin-ai', reason: 'AI 插件构造失败' }])
+      : STRUCT_REPORT,
+  )
+  const { controller } = harness({ events, runtime })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 500)
+  assert.match(result.body.error.message, /AI 插件构造失败/)
+  assert.equal(controller.active?.active.profile.id, 'struct')
+})
+
+test('回滚也失败：进入 profile-unavailable，active=null，HTTP 兜底 503 可判定', async () => {
+  const warnings: string[] = []
+  const runtime = createRuntime(
+    [],
+    async (profile) => {
+      throw new Error(profile.id === 'cad-only' ? '目标装配失败' : '原 profile 也装不起来')
+    },
+    async () => {},
+  )
+  const { controller } = harness({ runtime, warn: (message) => warnings.push(message) })
+  const result = await controller.switchTo('cad-only')
+
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 500)
+  assert.equal(result.body.error.code, 'profile-switch-rollback-failed')
+  assert.equal(controller.active, null)
+  assert.equal(controller.unavailableReason(), 'profile-unavailable')
+  const payload = profileUnavailableResponse('profile-unavailable', '原 profile 也装不起来')
+  assert.ok(payload !== null)
+  assert.equal(payload.status, 503)
+  assert.equal(payload.body.error.code, 'profile-unavailable')
+  assert.match(payload.body.error.message, /重启演示服务/)
+  assert.ok(warnings.some((message) => message.includes('回滚失败')))
+})
+
+test('切换期间 active=null：HTTP 兜底 503 profile-switching，完成后恢复', async () => {
+  const events: string[] = []
+  let releaseDispose: (() => void) | undefined
+  const disposeGate = new Promise<void>((resolve) => {
+    releaseDispose = resolve
+  })
+  const runtime = createRuntime(
+    events,
+    async () => CAD_REPORT,
+    async () => await disposeGate,
+  )
+  const { controller } = harness({ events, runtime })
+
+  const pending = controller.switchTo('cad-only')
+  // 让 switchTo 跑到 dispose 的 await 处（publish(null) 在第一个 await 之前同步执行）。
+  await Promise.resolve()
+  const duringSwitch = controller.active
+  assert.equal(duringSwitch, null, '切换期间 active 必须为 null')
+  assert.equal(controller.unavailableReason(), 'profile-switching')
+  const payload = profileUnavailableResponse('profile-switching')
+  assert.ok(payload !== null)
+  assert.equal(payload.status, 503)
+  assert.equal(payload.body.error.code, 'profile-switching')
+  assert.match(payload.body.error.message, /正在切换专业/)
+
+  releaseDispose?.()
+  const result = await pending
+  assert.equal(result.ok, true)
+  assert.equal(controller.active?.active.profile.id, 'cad-only')
+  assert.equal(controller.unavailableReason(), null)
+})
+
+test('串行保护：切换进行中再来一次切换 → 409 profile-switch-in-progress', async () => {
+  const events: string[] = []
+  let releaseDispose: (() => void) | undefined
+  const disposeGate = new Promise<void>((resolve) => {
+    releaseDispose = resolve
+  })
+  const runtime = createRuntime(events, async () => CAD_REPORT, async () => await disposeGate)
+  const { controller } = harness({ events, runtime })
+
+  const first = controller.switchTo('cad-only')
+  await Promise.resolve()
+  const second = await controller.switchTo('struct')
+  assert.equal(second.ok, false)
+  if (!second.ok) {
+    assert.equal(second.status, 409)
+    assert.equal(second.body.error.code, 'profile-switch-in-progress')
+  }
+  releaseDispose?.()
+  assert.equal((await first).ok, true)
+})
+
+test('未知 profile：400 profile-unknown，不销毁', async () => {
+  const { controller, events } = harness()
+  const result = await controller.switchTo('arch')
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.status, 400)
+  assert.equal(result.body.error.code, 'profile-unknown')
+  assert.match(result.body.error.message, /struct \/ cad-only/)
+  assert.deepEqual(events, [])
+})
+
+test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', async () => {
+  const { controller, events, store } = harness()
+  const result = await controller.switchTo('struct')
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.body.unchanged, true)
+  assert.deepEqual(events, [])
+  assert.deepEqual(store.writes, [])
+})
+
+test('clientModules 只下发装配成功的插件；failed 的不下发', () => {
+  const modules = clientModulesOf(CAD_ONLY_PROFILE, report(['bio-plugin-cad'], [
+    { id: 'bio-plugin-ai', reason: '构造失败' },
+  ]))
+  assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-cad'])
+})
+
+test('能力由装配报告推导，不访问运行时', () => {
+  assert.deepEqual(capabilitiesOf(CAD_REPORT), {
+    cad: true,
+    struct: false,
+    structAnalysis: false,
+    ai: true,
+  })
+  assert.deepEqual(capabilitiesOf(report([])), NO_CAPABILITIES)
+  assert.deepEqual(
+    capabilitiesOf(STRUCT_REPORT),
+    { cad: true, struct: true, structAnalysis: true, ai: true },
+  )
+})
+
+test('装配失败判定：failed 非空、或一个都没装上都算失败', () => {
+  assert.equal(applyProblem(STRUCT_REPORT), undefined)
+  assert.match(applyProblem(report([], [{ id: 'x', reason: '坏' }])) ?? '', /装配失败：x（坏）/)
+  assert.match(applyProblem(report([])) ?? '', /没有任何插件装配成功/)
+})
+
+test('能力缺失 503 追加切换指引；其它 503 与切换期 503 不掺和', () => {
+  const hinted = appendProfileSwitchHint({
+    error: '当前 profile（cad-only）没有装配结构插件，无法提取构件。',
+  }) as { error: string }
+  assert.match(hinted.error, /切换专业/)
+  assert.ok(hinted.error.includes('可在「文件 → 系统 → 切换专业」'))
+
+  const nested = appendProfileSwitchHint({
+    error: { code: 'capability-missing', message: '当前 profile（cad-only）没有装配结构工作台。', field: 'document' },
+  }) as { error: { message: string } }
+  assert.match(nested.error.message, /切换专业/)
+
+  // 幂等：已经带指引的不重复追加。
+  const again = appendProfileSwitchHint(hinted) as { error: string }
+  assert.equal(again.error, hinted.error)
+
+  // 非能力缺失的 503（如求解器缺内核）不改写。
+  const solver = { error: '找不到 femrs WASM 产物' }
+  assert.equal(appendProfileSwitchHint(solver), solver)
+  const switchingBody = profileUnavailableResponse('profile-switching')?.body
+  assert.equal(appendProfileSwitchHint(switchingBody), switchingBody)
+})
+
+test('持久化启动优先级：env > 持久化选择 > 默认 struct', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-profile-switch-startup-'))
+  try {
+    const store = createActiveProfileStore(dir)
+    const first = resolveStartupProfile({ store })
+    assert.equal(first.source, 'default')
+    assert.equal(first.profile.id, 'struct')
+
+    store.write('cad-only')
+    const persisted = resolveStartupProfile({ store })
+    assert.equal(persisted.source, 'persisted')
+    assert.equal(persisted.profile.id, 'cad-only')
+
+    const fromEnv = resolveStartupProfile({ envProfile: 'struct', store })
+    assert.equal(fromEnv.source, 'env')
+    assert.equal(fromEnv.profile.id, 'struct', 'BIO_PROFILE 必须能覆盖持久化选择')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('持久化文件未知 id：告警并退回默认；BIO_PROFILE 未知 id：启动即报错', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-profile-switch-bad-'))
+  try {
+    writeFileSync(join(dir, ACTIVE_PROFILE_FILE), '{"profileId":"arch"}\n')
+    const warnings: string[] = []
+    const choice = resolveStartupProfile({
+      store: createActiveProfileStore(dir),
+      warn: (message) => warnings.push(message),
+    })
+    assert.equal(choice.profile.id, 'struct')
+    assert.equal(choice.source, 'default')
+    assert.ok(warnings.some((message) => message.includes('arch')))
+
+    assert.throws(
+      () => resolveStartupProfile({ envProfile: 'arch', store: createActiveProfileStore(dir) }),
+      /未知 profile：arch/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('持久化文件损坏：告警并退回默认，不阻塞启动', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-profile-switch-corrupt-'))
+  try {
+    writeFileSync(join(dir, ACTIVE_PROFILE_FILE), '{not json')
+    const warnings: string[] = []
+    const choice = resolveStartupProfile({
+      store: createActiveProfileStore(dir, { warn: (message) => warnings.push(message) }),
+      warn: (message) => warnings.push(message),
+    })
+    assert.equal(choice.profile.id, 'struct')
+    assert.ok(warnings.some((message) => message.includes('不是合法 JSON')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('持久化是原子写：落盘内容可读、目录里不残留临时文件', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-profile-switch-store-'))
+  try {
+    const store = createActiveProfileStore(dir)
+    store.write('cad-only')
+    const parsed = JSON.parse(readFileSync(join(dir, ACTIVE_PROFILE_FILE), 'utf8')) as {
+      profileId: string
+    }
+    assert.equal(parsed.profileId, 'cad-only')
+    assert.deepEqual(readdirSync(dir), [ACTIVE_PROFILE_FILE], '不应留下 .tmp 文件')
+    assert.equal(store.read(), 'cad-only')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
