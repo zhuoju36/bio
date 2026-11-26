@@ -148,6 +148,13 @@ u/v/w，**三个对角都可能非零**，而平移块仍是秩 1（板）/秩 2
   报错并点名「该荷载没有传力路径」。例如：纯膜上施加法向压力、纯板上施加
   面内牵引、竖向纯板承受自重。
 
+> **对用户问题的直接回答**：纯板/纯膜区域里，自动约束的效果**等价于**
+> 「把被抑制的面内（板）或横向（膜）自由度约束为 0」——这正是用户允许的
+> 「平面内自由度约束」定义；但它只在**没有任何其他刚度来源**时发生。若
+> 板/膜与框架/壳共享节点，后者提供刚度，板/膜**不**约束它、也不贡献刚度，
+> 这才是「无膜刚度 / 无弯曲刚度」的正确混合行为。两种情形都不需要人工
+> 小刚度，也不改变其他单元的结果。
+
 **为什么 P4.1 不处理倾斜面**：倾斜面的被抑制方向是全局坐标的线性组合，
 「约束一个方向」需要一般线性约束（MPC）或结点局部轴；femrs 的 node axes
 目前只支持线性静力，且会改变支座/荷载的坐标语义（用户写的全局支座要重新
@@ -353,7 +360,7 @@ IR 用 `plate4` / `membrane4` 两个独立类型；femrs 内部用
 | **B2** | 派生 | `derive.ts`：`elementTypeFor` 返回 `plate4`/`membrane4`；`propsFor` 复用壳 props；删除 fail-closed；面荷载只投影到该类型支持的分量 | 派生不再抛 not-implemented；非法荷载派生期报错 |
 | **B3** | 适配层 | `bio-struct-solver-femrs/src/solver.ts`：构造 `addPlate4`/`addMembrane4`；分析类型门禁（P-Δ/屈曲/非线性/时程显式拒绝）；结果端力 24 分量 | 线性静力/模态经 IR 可解 |
 | **U1** | 界面/文档 | 解锁「未实现（P4 内核）」；`struct-data-inventory.md` 状态；结果诊断显示 auto-constrained | 用户可看到并选择 plate/membrane |
-| **V1** | 验收 | femrs 基准 1–16 + bio 端到端（IR、模态、结果） | 审计 pass；不改变 shell 既有结果 |
+| **V1** | 验收 | femrs 基准 1–18 + bio 端到端（IR、模态、结果） | 审计 pass；不改变 shell 既有结果 |
 
 **P4.2（另立 ADR/任务，不在本期承诺）**：
 
@@ -448,4 +455,4 @@ IR 用 `plate4` / `membrane4` 两个独立类型；femrs 内部用
 - [ADR-0025](0025-triangular-shell-element.md)：三角壳；同样是「膜 + 弯」，
   不是纯板/纯膜。
 - `docs/p4-plate-membrane-audit.md`：本 ADR 的审计报告、原型数字与复现命令。
-- femrs 原型分支：`feat-p4-plate-membrane`（独立 worktree，不合并）。
+- femrs 原型分支：`feat-p4-plate-membrane`（独立 worktree，提交 `66d6db0`，不合并）。

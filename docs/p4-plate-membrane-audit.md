@@ -2,7 +2,7 @@
 
 - **日期**：2026-11-26
 - **审计分支**：`bio` `feat-p4-audit`（基线 `main@5eda23f`）
-- **内核基线**：femrs `main@927c16c`（只读审计；原型在独立 worktree `feat-p4-plate-membrane`）
+- **内核基线**：femrs `main@927c16c`（只读审计；原型在独立 worktree `feat-p4-plate-membrane`（`66d6db0`））
 - **结论**：可行，但**不是「加两个单元」这么简单**。必须同时交付内核的
   **零刚度自由度自动约束**，否则纯板/纯膜模型必奇异、P4 不可用。
 - **推荐**：IR 独立类型 `plate4` / `membrane4` + 内核共享 `ShellBehavior`
@@ -215,6 +215,12 @@ membrane4  : 局部 (u,v) 完整膜；局部 (w,θx,θy) 精确 0；θz 精确 0
 「约束」会在混合模型里把与板共享节点的框架面内位移一起钉死；正确的做法
 是「单元不贡献刚度，整体是否有其他刚度来源决定是否需要补约束」。
 
+> **对用户问题的直接回答**：纯板/纯膜区域里，自动约束的效果**等价于**
+> 「把被抑制的面内（板）或横向（膜）自由度约束为 0」；这与用户允许的
+> 「平面内自由度约束」定义一致。区别在于：只有**没有其他刚度来源**时才
+> 自动约束；与框架/壳共享节点时，后者提供刚度，板/膜不约束它、也不贡献
+> 刚度——这才是「无膜刚度 / 无弯曲刚度」的混合行为。
+
 **P4 验收前提**：如果不接受上面的自动约束，纯板/纯膜模型不可用，P4 不能
 算完成。如果 CTO 要求 P4.1 就支持倾斜面，则必须先定方向约束方案，工作量
 至少 +5–8 人日；本文按「P4.1 轴对齐面」排期。
@@ -248,7 +254,7 @@ membrane4  : 局部 (u,v) 完整膜；局部 (w,θx,θy) 精确 0；θz 精确 0
 ### 6.1 位置与分支
 
 - femrs worktree：`/home/zhuoju36/software-automation/fem-wt/p4-audit`
-- 分支：`feat-p4-plate-membrane`，基线 `927c16c`
+- 分支：`feat-p4-plate-membrane`，基线 `927c16c`，提交 `66d6db0`
 - 改动：
   - `crates/fem-core/src/element/shell4.rs`：新增 `ShellBehavior`
     `{Shell, Plate, Membrane}` + `with_behavior`；`local_stiffness` 按行为
@@ -374,6 +380,6 @@ cargo test -p fem-core --test shell_analytic --test shell_membrane --test shell3
 
 - [ADR-0029：纯板与纯膜单元](adr/0029-plate-membrane-elements.md)
 - femrs 原型分支：`feat-p4-plate-membrane`（worktree
-  `/home/zhuoju36/software-automation/fem-wt/p4-audit`，不合并）
+  `/home/zhuoju36/software-automation/fem-wt/p4-audit`，提交 `66d6db0`，不合并）
 - 既有：ADR-0017（IR/派生）、ADR-0021 §5.2（壳局部系）、ADR-0025（Shell3）
 - `docs/struct-data-inventory.md` 构件种类/单元类型现状
