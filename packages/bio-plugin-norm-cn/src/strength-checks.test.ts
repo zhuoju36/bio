@@ -10,6 +10,7 @@ import {
 import type {
   AnalysisModel,
   CaseOutcome,
+  CaseResult,
   CheckContext,
   DocumentMember,
   ElementLocalEndForces,
@@ -142,20 +143,56 @@ function endForces(moments: Moments, options: { readonly basis?: 'local' | 'glob
   }
 }
 
+/**
+ * 多单元端力表（CSR）：`elementIds` / `offsets` / `bases` / `types` 与
+ * `CaseResult.localEndForces` 同形状。多段构件的包络测试用它构造"每段各自两端弯矩"。
+ */
+function endForcesFor(
+  entries: readonly (readonly [elementId: number, moments: Moments])[],
+  options: { readonly basis?: 'local' | 'global' } = {},
+): ElementLocalEndForces {
+  const values = new Float64Array(12 * entries.length)
+  const offsets = new Uint32Array(entries.length + 1)
+  const elementIds = new Uint32Array(entries.length)
+  const bases: ('local' | 'global')[] = []
+  const types: string[] = []
+  for (const [index, [elementId, moments]] of entries.entries()) {
+    const start = index * 12
+    offsets[index] = start
+    offsets[index + 1] = start + 12
+    elementIds[index] = elementId
+    bases.push(options.basis ?? 'local')
+    types.push('frame3d')
+    // 与 stress.ts 同口径（见 endForces）：i 端取负、j 端取正。
+    values[start + 4] = -(moments.myI ?? 0)
+    values[start + 10] = moments.myJ ?? 0
+    values[start + 5] = -(moments.mzI ?? 0)
+    values[start + 11] = moments.mzJ ?? 0
+  }
+  return { values, offsets, elementIds, bases, types }
+}
+
+interface CaseForces {
+  readonly localEndForces?: ElementLocalEndForces
+  readonly globalEndForces?: ElementLocalEndForces
+}
+
 function resultWith(
-  cases: Record<
-    string,
-    { readonly localEndForces?: ElementLocalEndForces; readonly globalEndForces?: ElementLocalEndForces }
-  >,
+  cases: Record<string, CaseForces>,
+  combinations: Record<string, CaseForces> = {},
 ): SolveResult {
   // v4：逐工况结果按 kind 判别；验算只读静力类（endForces）。
   const solved: Record<string, CaseOutcome> = {}
   for (const [name, value] of Object.entries(cases)) {
     solved[name] = { kind: 'static', result: value }
   }
+  const combined: Record<string, CaseResult> = {}
+  for (const [name, value] of Object.entries(combinations)) {
+    combined[name] = value
+  }
   return {
     cases: solved,
-    combinations: {},
+    combinations: combined,
     statuses: {},
     problems: {},
     provenance: {
@@ -172,8 +209,16 @@ function contextWith(
   document: ProjectDocument,
   result: SolveResult,
   model: AnalysisModel = MODEL,
+  memberElements?: ReadonlyMap<number, readonly number[]>,
 ): CheckContext {
-  return { document, model, result, metric: () => [] }
+  return {
+    document,
+    model,
+    result,
+    // exactOptionalPropertyTypes：缺省时不写这个键，而不是写成 undefined。
+    ...(memberElements === undefined ? {} : { memberElements }),
+    metric: () => [],
+  }
 }
 
 /* ─────────────────────────── 抗弯强度：三态 ─────────────────────────── */
@@ -379,6 +424,414 @@ test('抗弯：截面参数是 NaN → skipped 且点名 params（判据不抛�
   )
   assert.equal(result?.verdict, 'skipped')
   assert.match(result?.skipReason ?? '', /params\.b/)
+})
+
+/* ───────────────── 抗弯：多段构件沿杆长包络（segments / taper） ───────────────── */
+
+/** 4 m 常截面梁等分 3 段：结点 0 / 4/3 / 8/3 / 4，单元 1/2/3 按 i→j。 */
+const SEGMENTED_MODEL: AnalysisModel = {
+  dofs: 6,
+  nodes: [
+    { id: 1, coords: [0, 0, 3] },
+    { id: 2, coords: [4 / 3, 0, 3] },
+    { id: 3, coords: [8 / 3, 0, 3] },
+    { id: 4, coords: [4, 0, 3] },
+  ],
+  elements: [
+    { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: 11 } },
+    { id: 2, type: 'frame3d', nodes: [2, 3], material: 'Q355', props: { sectionId: 11 } },
+    { id: 3, type: 'frame3d', nodes: [3, 4], material: 'Q355', props: { sectionId: 11 } },
+  ],
+}
+
+const SEGMENTS_MAP = new Map<number, readonly number[]>([[1, [1, 2, 3]]])
+
+function closeTo(actual: number | undefined, expected: number, label: string, tolerance = 1e-9): void {
+  assert.ok(actual !== undefined && Number.isFinite(actual), `${label}：实际 ${String(actual)} 不是有限数`)
+  const error = Math.abs((actual - expected) / expected)
+  assert.ok(error <= tolerance, `${label}：实际 ${actual}、期望 ${expected}，相对误差 ${error.toExponential(3)} > ${tolerance}`)
+}
+
+test('抗弯多段（segments=3）：包络取每段两端 |M| 的较大者，控制段/区间/截面写进 inputs', () => {
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam({ segments: 3 })]),
+      resultWith({
+        恒载: {
+          localEndForces: endForcesFor([
+            [1, { myI: 10_000, myJ: 20_000 }],
+            [2, { myI: 20_000, myJ: 120_000 }],
+            [3, { myI: 120_000, myJ: 0 }],
+          ]),
+        },
+      }),
+      SEGMENTED_MODEL,
+      SEGMENTS_MAP,
+    ),
+  )
+
+  assert.equal(result?.verdict, 'pass', '120 kN·m < W·f = 405.3 kN·m；这里验的是"取到正确的最大值"')
+  assert.equal(result?.demand, 120_000, '取每段两端较大者后，再取包络最大段；i 端 10k 不应被漏成 0')
+  assert.equal(result?.capacity, ELASTIC_CAPACITY_MY)
+  assert.equal(result?.inputs['segmentCount'], 3)
+  assert.equal(result?.inputs['controllingSegmentIndex'], 1, '控制段是第 2 段（0 基）',)
+  assert.equal(result?.inputs['controllingSegmentElementId'], 2)
+  assert.equal(result?.inputs['controllingSegmentSectionId'], 11)
+  assert.equal(result?.inputs['controllingSegmentSectionSource'], 'member-section')
+  closeTo(result?.inputs['controllingSegmentStartAt'] as number | undefined, 1 / 3, '控制段起点 at')
+  closeTo(result?.inputs['controllingSegmentEndAt'] as number | undefined, 2 / 3, '控制段终点 at')
+  closeTo(result?.inputs['controllingSegmentAt'] as number | undefined, 0.5, '控制段中点 at')
+  closeTo(result?.inputs['controllingSegmentRatio'] as number | undefined, 120_000 / ELASTIC_CAPACITY_MY, '控制段利用率')
+})
+
+test('抗弯多段：与把控制段单独按单段验算的 demand/capacity/结论一致', () => {
+  const [multi] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam({ segments: 3 })]),
+      resultWith({
+        恒载: {
+          localEndForces: endForcesFor([
+            [1, { myI: 10_000, myJ: 20_000 }],
+            [2, { myI: 20_000, myJ: 120_000 }],
+            [3, { myI: 120_000, myJ: 0 }],
+          ]),
+        },
+      }),
+      SEGMENTED_MODEL,
+      SEGMENTS_MAP,
+    ),
+  )
+  const [single] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam()]),
+      resultWith({ 恒载: { localEndForces: endForces({ myI: 120_000 }) } }),
+    ),
+  )
+
+  assert.equal(multi?.demand, single?.demand)
+  assert.equal(multi?.capacity, single?.capacity)
+  assert.equal(multi?.verdict, single?.verdict)
+  assert.equal(single?.inputs['segmentCount'], 1, '单段构件也写 segmentCount=1，前端不需要两套读取逻辑')
+  assert.equal(single?.inputs['controllingSegmentIndex'], 0)
+})
+
+test('抗弯多段：每个工况/组合各自取自己的控制段（组合与工况同权）', () => {
+  const results = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam({ segments: 3 })]),
+      resultWith(
+        {
+          恒载: {
+            localEndForces: endForcesFor([
+              [1, { myI: 0, myJ: 100_000 }],
+              [2, { myI: 100_000, myJ: 0 }],
+              [3, { myI: 0, myJ: 0 }],
+            ]),
+          },
+          风载: {
+            localEndForces: endForcesFor([
+              [1, { myI: 0, myJ: 0 }],
+              [2, { myI: 0, myJ: 0 }],
+              [3, { myI: 90_000, myJ: 0 }],
+            ]),
+          },
+        },
+        {
+          基本组合: {
+            localEndForces: endForcesFor([
+              [1, { myI: 0, myJ: 0 }],
+              [2, { myI: 50_000, myJ: 200_000 }],
+              [3, { myI: 0, myJ: 0 }],
+            ]),
+          },
+        },
+      ),
+      SEGMENTED_MODEL,
+      SEGMENTS_MAP,
+    ),
+  )
+
+  assert.deepEqual(
+    results.map((result) => [result.caseName, result.inputs['controllingSegmentIndex'], result.demand]),
+    [
+      ['恒载', 0, 100_000],
+      ['风载', 2, 90_000],
+      ['基本组合', 1, 200_000],
+    ],
+    '组合结果与工况同权（caseEntries 合并两张表），不能漏掉组合那一半',
+  )
+})
+
+/* ───────────────── 抗弯：变截面（taper）逐段手算 ───────────────── */
+
+/**
+ * 变截面梁：矩形 10 mm 宽，高度 600 → 300 mm，linear、每桩号区间 2 段。
+ *
+ * 手算（Q355，矩形 min(b,h)=10 mm → ≤16 档，f=305 MPa）：
+ *  - 段 0 中点 at=0.25 → h = 0.6 + (0.3−0.6)×0.25 = 0.525 m
+ *    W = 0.01×0.525²/6 = 4.59375e-4 m³，M_e = W·f = 140 109.375 N·m；
+ *  - 段 1 中点 at=0.75 → h = 0.6 + (0.3−0.6)×0.75 = 0.375 m
+ *    W = 0.01×0.375²/6 = 2.34375e-4 m³，M_e = W·f = 71 484.375 N·m。
+ */
+const TAPER_ROOT: SectionDef = {
+  id: 21,
+  name: '变截面根部',
+  shape: 'rect',
+  params: { b: 0.01, h: 0.6 },
+}
+const TAPER_TIP: SectionDef = {
+  id: 22,
+  name: '变截面端部',
+  shape: 'rect',
+  params: { b: 0.01, h: 0.3 },
+}
+const TAPER_SECTIONS: readonly SectionDef[] = [TAPER_ROOT, TAPER_TIP]
+
+function taperBeam(kind: 'linear' | 'stepped'): DocumentMember {
+  return {
+    id: 1,
+    kind: 'frame',
+    materialId: 2,
+    points: [
+      [0, 0, 3],
+      [4, 0, 3],
+    ],
+    taper: {
+      kind,
+      stations: [
+        { at: 0, sectionId: 21 },
+        { at: 1, sectionId: 22 },
+      ],
+    },
+    taperSegments: 2,
+  }
+}
+
+/** 两段变截面梁：结点 0 / 2 / 4 m，单元 1/2 按 i→j。 */
+const TAPER_MODEL: AnalysisModel = {
+  dofs: 6,
+  nodes: [
+    { id: 1, coords: [0, 0, 3] },
+    { id: 2, coords: [2, 0, 3] },
+    { id: 3, coords: [4, 0, 3] },
+  ],
+  elements: [
+    { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: 21 } },
+    { id: 2, type: 'frame3d', nodes: [2, 3], material: 'Q355', props: { sectionId: 21 } },
+  ],
+}
+const TAPER_MAP = new Map<number, readonly number[]>([[1, [1, 2]]])
+
+const TAPER_CAPACITY_SEGMENT_0 = 140_109.375
+const TAPER_CAPACITY_SEGMENT_1 = 71_484.375
+
+test('抗弯变截面（linear）：段截面按段中点插值尺寸，控制段落在弯矩最大且截面较小处', () => {
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([taperBeam('linear')], { sections: TAPER_SECTIONS }),
+      resultWith({
+        恒载: {
+          localEndForces: endForcesFor([
+            [1, { myI: 20_000, myJ: 120_000 }],
+            [2, { myI: 120_000, myJ: 0 }],
+          ]),
+        },
+      }),
+      TAPER_MODEL,
+      TAPER_MAP,
+    ),
+  )
+
+  assert.equal(result?.verdict, 'fail')
+  // 两段弯矩包络都是 120 kN·m；段 1 的 W 更小 → 控制段是段 1。
+  assert.equal(result?.demand, 120_000)
+  closeTo(result?.capacity, TAPER_CAPACITY_SEGMENT_1, '段 1 的 M_e = W·f')
+  assert.equal(result?.inputs['segmentCount'], 2)
+  assert.equal(result?.inputs['controllingSegmentIndex'], 1)
+  assert.equal(result?.inputs['controllingSegmentSectionSource'], 'taper-linear')
+  assert.equal(result?.inputs['controllingSegmentSectionId'], 21, 'linear 段截面沿用下侧桩号 id（与派生同口径）')
+  assert.match(String(result?.inputs['controllingSegmentSectionName']), /变截面根部 → 变截面端部/)
+  assert.equal(result?.inputs['controllingSegmentStartAt'], 0.5)
+  assert.equal(result?.inputs['controllingSegmentEndAt'], 1)
+  closeTo(result?.inputs['Wu'] as number | undefined, 2.34375e-4, '段 1 的弹性截面模量')
+  closeTo(
+    result?.inputs['controllingSegmentRatio'] as number | undefined,
+    120_000 / TAPER_CAPACITY_SEGMENT_1,
+    '段 1 利用率',
+  )
+  // 段 0 只是对照：同样的弯矩在更大截面上利用率更低（不是控制段）。
+  assert.ok(120_000 / TAPER_CAPACITY_SEGMENT_0 < (result?.inputs['controllingSegmentRatio'] as number))
+})
+
+test('抗弯变截面（stepped）：每段取下侧桩号截面，W 不插值', () => {
+  // stepped 只在**桩号处**换截面：三个桩号（0 / 0.5 / 1）、每区间 1 段，
+  // 得到 [0,0.5] 用根部、[0.5,1] 用中间截面（高度 0.45 m）。
+  const steppedBeam: DocumentMember = {
+    ...taperBeam('stepped'),
+    taper: {
+      kind: 'stepped',
+      stations: [
+        { at: 0, sectionId: 21 },
+        { at: 0.5, sectionId: 23 },
+        { at: 1, sectionId: 22 },
+      ],
+    },
+    taperSegments: 1,
+  }
+  const mid: SectionDef = { id: 23, name: '变截面中部', shape: 'rect', params: { b: 0.01, h: 0.45 } }
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steppedBeam], { sections: [...TAPER_SECTIONS, mid] }),
+      resultWith({
+        恒载: {
+          localEndForces: endForcesFor([
+            [1, { myI: 0, myJ: 120_000 }],
+            [2, { myI: 120_000, myJ: 0 }],
+          ]),
+        },
+      }),
+      TAPER_MODEL,
+      TAPER_MAP,
+    ),
+  )
+
+  assert.equal(result?.verdict, 'fail')
+  assert.equal(result?.inputs['controllingSegmentIndex'], 1)
+  assert.equal(result?.inputs['controllingSegmentSectionSource'], 'taper-stepped')
+  assert.equal(result?.inputs['controllingSegmentSectionId'], 23)
+  // 段 1 用桩号 0.5 的 10×450 mm 截面：W = 0.01×0.45²/6 = 3.375e-4，M_e = 102 937.5 N·m。
+  closeTo(result?.capacity, 102_937.5, 'stepped 段 1 的 M_e = W·f')
+  assert.equal(result?.demand, 120_000)
+})
+
+test('抗弯变截面（linear + 显式 properties）：段 W 无法唯一重建 → skipped + 改法', () => {
+  const propsSection = (id: number, name: string): SectionDef => ({
+    id,
+    name,
+    shape: 'rect',
+    params: { b: 0.01, h: 0.3 },
+    properties: { A: 3e-3, Iu: 2.25e-5, Iv: 2.5e-7, J: 1e-7 },
+  })
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([taperBeam('linear')], {
+        sections: [propsSection(21, '显式特性根部'), propsSection(22, '显式特性端部')],
+      }),
+      resultWith({ 恒载: {} }),
+      TAPER_MODEL,
+      TAPER_MAP,
+    ),
+  )
+
+  assert.equal(result?.verdict, 'skipped')
+  assert.match(result?.skipReason ?? '', /显式 properties/)
+  assert.match(result?.skipReason ?? '', /stepped/)
+  assert.equal('demand' in (result ?? {}), false)
+})
+
+test('抗弯多段：派生 props.Wu 与重建段截面不一致 → skipped（不拿错误抗力比端力）', () => {
+  const mismatchedProps: AnalysisModel = {
+    ...TAPER_MODEL,
+    elements: [
+      { id: 1, type: 'frame3d', nodes: [1, 2], material: 'Q355', props: { sectionId: 21, Wu: 1, Wv: 1 } },
+      { id: 2, type: 'frame3d', nodes: [2, 3], material: 'Q355', props: { sectionId: 21, Wu: 1, Wv: 1 } },
+    ],
+  }
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([taperBeam('linear')], { sections: TAPER_SECTIONS }),
+      resultWith({
+        恒载: {
+          localEndForces: endForcesFor([
+            [1, { myI: 0, myJ: 1 }],
+            [2, { myI: 1, myJ: 0 }],
+          ]),
+        },
+      }),
+      mismatchedProps,
+      TAPER_MAP,
+    ),
+  )
+
+  assert.equal(result?.verdict, 'skipped')
+  assert.match(result?.skipReason ?? '', /props\.Wu/)
+  assert.match(result?.skipReason ?? '', /不一致/)
+})
+
+/* ───────────────── 抗弯：缺 memberElements / 段数据 → skipped ───────────────── */
+
+test('抗弯多段：CheckContext 没有 memberElements → 显式 skipped，不退回"只验首段"', () => {
+  const segmented = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam({ segments: 3 })]),
+      resultWith({ 恒载: { localEndForces: endForcesFor([[1, { myI: 1 }]]) } }),
+      SEGMENTED_MODEL,
+    ),
+  )
+  assert.equal(segmented[0]?.verdict, 'skipped')
+  assert.match(segmented[0]?.skipReason ?? '', /segments=3/)
+  assert.match(segmented[0]?.skipReason ?? '', /memberElements/)
+  assert.match(segmented[0]?.skipReason ?? '', /memberToElements/)
+
+  const tapered = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([taperBeam('linear')], { sections: TAPER_SECTIONS }),
+      resultWith({ 恒载: {} }),
+      TAPER_MODEL,
+    ),
+  )
+  assert.equal(tapered[0]?.verdict, 'skipped')
+  assert.match(tapered[0]?.skipReason ?? '', /taper/)
+  assert.match(tapered[0]?.skipReason ?? '', /memberElements/)
+})
+
+test('抗弯多段：memberElements 指向不存在的单元 → skipped，说明映射与模型不是同一份派生', () => {
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam()]),
+      resultWith({ 恒载: { localEndForces: endForces({ myI: 1 }) } }),
+      MODEL,
+      new Map<number, readonly number[]>([[1, [99]]]),
+    ),
+  )
+
+  assert.equal(result?.verdict, 'skipped')
+  assert.match(result?.skipReason ?? '', /单元 99/)
+  assert.match(result?.skipReason ?? '', /没有它/)
+})
+
+test('抗弯多段：包络缺一段端力 → 该工况 skipped（不能拿剩下的段冒充最大值）', () => {
+  const [result] = runChecks(
+    [steelBendingStrengthCheck],
+    contextWith(
+      documentWith([steelBeam({ segments: 3 })]),
+      resultWith({
+        恒载: {
+          localEndForces: endForcesFor([
+            [1, { myI: 0, myJ: 1 }],
+            [2, { myI: 1, myJ: 0 }],
+          ]),
+        },
+      }),
+      SEGMENTED_MODEL,
+      SEGMENTS_MAP,
+    ),
+  )
+
+  assert.equal(result?.verdict, 'skipped')
+  assert.match(result?.skipReason ?? '', /第 3 段/)
+  assert.match(result?.skipReason ?? '', /端力/)
 })
 
 /* ─────────────────────────── 塑性铰复核：pass / fail ─────────────────────────── */

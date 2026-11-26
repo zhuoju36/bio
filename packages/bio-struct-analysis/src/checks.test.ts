@@ -189,6 +189,27 @@ test('ctx 原样交给每个 spec：document / model / result 是同一个引用
   assert.equal(seen[1], ctx)
 })
 
+test('ctx.memberElements 是可选契约：给了就原样交给 spec，缺省时不伪造空映射', () => {
+  const mapping = new Map<number, readonly number[]>([[1, [7, 8]]])
+  const seen: (ReadonlyMap<number, readonly number[]> | undefined)[] = []
+  const specs = ['with-map', 'without-map'].map((id) =>
+    specOf(id, (received) => {
+      seen.push(received.memberElements)
+      return [resultOf(id)]
+    }),
+  )
+
+  // 同一个 spec 在不同上下文里跑：缺省必须是"没有这个键"，而不是空 Map——
+  // 空 Map 会让"没给映射"与"构件没有单元"变成同一种状态，判据无法给出可操作原因。
+  runChecks(specs, context({ memberElements: mapping }))
+  runChecks(specs, context())
+
+  assert.equal(seen[0], mapping, '给定时按引用原样交给 spec')
+  assert.equal(seen[1], mapping)
+  assert.equal(seen[2], undefined, '缺省时不得伪造空映射')
+  assert.equal(seen[3], undefined)
+})
+
 test('spec 从 ctx.metric 取指标；未登记得到空数组而非异常', () => {
   const registered: MetricResult[] = [
     { kind: 'value', target: { kind: 'group', id: 1 }, caseName: '风载', value: 1 / 600 },
