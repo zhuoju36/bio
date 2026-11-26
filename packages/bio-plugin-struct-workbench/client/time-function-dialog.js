@@ -568,8 +568,8 @@ export function openTimeFunctionDialog(api, options = {}) {
     fieldsError.textContent = firstUnfielded?.message ?? ''
     fieldsError.hidden = firstUnfielded === undefined
     setSubmitEnabled(frame, !saving && validation.errors.length === 0)
-    frame.applyButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.apply')
-    frame.confirmButton.textContent = saving ? t('workbench.dialog.saving') : t('dialog.ok')
+    frame.setApplyLabel(saving ? t('workbench.dialog.saving') : t('dialog.apply'))
+    frame.setConfirmLabel(saving ? t('workbench.dialog.saving') : t('dialog.ok'))
     frame.copyButton.disabled = saving
     frame.deleteButton.disabled = saving || currentId === null
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
