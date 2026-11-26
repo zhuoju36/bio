@@ -223,3 +223,26 @@ test('胶囊点击：有警告打开底栏「校验问题」；求解中禁用',
   assert.equal(sections[0].dataset.tab, 'issues')
   unmount()
 })
+
+test('文档事件：服务端编辑后直接清掉 run，胶囊仍停在 stale 而不是 idle', () => {
+  const store = createWorkbenchStore()
+  let run = sampleRun()
+  const source = {
+    document: () => sampleDocument(),
+    result: () => run,
+    get stale() {
+      return false
+    },
+    documentIssues: () => [],
+    on: () => () => {},
+  }
+  store.connect(source)
+  assert.equal(store.state.analysisStatus.phase, 'done')
+
+  // 真实 /api/struct/members 编辑后，某些服务端会立即让 result 失效。
+  run = undefined
+  store.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: ['result'] })
+  assert.equal(store.state.analysisStatus.phase, 'stale')
+  assert.equal(store.state.stale, true)
+  assert.equal(store.state.analysisStatus.elapsedMs, null)
+})

@@ -776,8 +776,11 @@ export function createWorkbenchStore(options = {}) {
    * @param {string} [reason] 过期原因（默认用词条）
    * @returns {boolean} 状态是否真的变了
    */
-  function markStaleInternal(reason) {
-    if (state.run === undefined || state.run === null) return false
+  function markStaleInternal(reason, options = {}) {
+    // `force`：文档事件已经证明"刚才有过结果"，即使同一次 refresh 把 run 清掉了
+    // （服务端在编辑后让结果失效），也要让胶囊停在 stale，而不是误报"尚未求解"。
+    const force = options.force === true
+    if (!force && (state.run === undefined || state.run === null)) return false
     const current = state.analysisStatus
     if (current.phase === 'solving') return false
     const message =
@@ -1625,6 +1628,9 @@ export function createWorkbenchStore(options = {}) {
       // 也避免"事件与快照不同源"时信错一边）；没有源时这是唯一信息。
       // 不要在这里数 `payload.issues` 的 error——那是展示口径，与打开判定不同源。
       state.analysisBlocked = payload?.analysisBlocked === false ? false : true
+      // 先记住"编辑前有没有结果"：服务端可能在编辑后直接让 run 失效，refresh()
+      // 之后就读不到了，但用户视角仍应是"结果已过期"而不是"尚未求解"。
+      const hadResult = state.run !== undefined && state.run !== null
       if (source !== null) {
         refresh()
       }
@@ -1633,11 +1639,11 @@ export function createWorkbenchStore(options = {}) {
       // 失败原文对应的是旧输入，也一起回到 idle；**不覆盖求解中**的状态，
       // 让当前请求给出自己的结论。
       const hasResult = state.run !== undefined && state.run !== null
-      if (hasResult) {
+      if (hadResult || hasResult) {
         state.stale = true
         state.checks = undefined
         state.checksError = null
-        markStaleInternal()
+        markStaleInternal(undefined, { force: true })
       } else if (state.analysisStatus.phase === 'failed') {
         writeAnalysisStatus({ ...emptyAnalysisStatus(), updatedAt: Date.now() })
       }
