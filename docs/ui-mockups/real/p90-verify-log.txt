@@ -1,0 +1,57 @@
+SERVER 已启动：http://127.0.0.1:5154/（cad-only，数据 /tmp/p90-data）
+CAD 页签：["开始","文件","工具"]；分组：["绘制","捕捉","编辑","变换","等分","批量","视图","文件"]
+PASS cad-only 只有 1 个平台功能区容器：1
+PASS cad-only 面板内旧 .bio-ribbon 条数 = 0：0
+PASS 功能区宿主槽位只有 1 个：1
+PASS cad-only 页签 = 开始/文件/工具：["开始","文件","工具"]
+PASS cad-only 不含结构专业页签（建模/定义/荷载/分析/结果/视图）：["开始","文件","工具"]
+PASS cad-only 默认激活 CAD「开始」页：开始
+PASS 「开始」页保留 CAD 的 8 个分组（顺序不变）：["绘制","捕捉","编辑","变换","等分","批量","视图","文件"]
+PASS 「开始」页有全部 CAD 命令按钮：41
+PASS 关键命令：线段/删除/撤销/重做/Fit/导出 都在
+PASS 每个按钮都有可读 tooltip（含 hint）
+PASS 视口 commandState 已就绪：{"ready":true,"drawingLoaded":true,"tool":"select","snapEnabled":true,"orthoEnabled":false,"gridEnabled":false,"snapOptions":{"endpoint":true,"midpoint":true,"center":true,"quadrant":true,"intersection":true,"perpendicular":true,"tangent":true,"nearest":false},"selected":0,"selectedPolylines":0,"canUndo":false,"canRedo":false,"entityCount":63}
+PASS 图纸已装载：63
+PASS 点击「文件」页签能切换：文件
+PASS 文件页仍保留宿主命令（新建/切换专业/设置）：["bio.file.new-project","bio.profile.switch","bio.file.settings"]
+PASS 点击「线段」后当前工具 = line：line
+PASS 在外壳功能区点「线段」能画出 1 条线：63 → 64
+PASS 无选择时「删除」禁用
+PASS 画线后「撤销」可用
+PASS Ctrl+A 全选仍可用：64
+PASS 选中后「删除」按钮变为可用（外壳 enabled 跟随选择）
+PASS 选中后「撤销」按钮仍可用
+PASS 外壳「删除」按钮删掉选中图元：64 → 0
+PASS 外壳「撤销」按钮恢复图元
+PASS 撤销后「重做」按钮可用
+PASS 外壳「重做」按钮再次删除
+PASS 外壳「对象捕捉」按钮切换 snapEnabled：true → false
+PASS 捕捉按钮 aria-pressed 跟随状态
+PASS F3 仍能切换捕捉，且外壳按钮同步：true
+PASS F8 仍能打开正交
+PASS 正交按钮 aria-pressed 跟随 F8
+PASS F7 仍能打开栅格
+PASS 栅格按钮 aria-pressed 跟随 F7
+PASS 外壳 Fit 按钮执行后视口正常
+PASS 右键菜单仍可用：重复「选择」全选  (Ctrl+A)缩放到全图导出 DXF  (Ctrl+S)
+PASS Delete 快捷键仍能删除选中：64
+PASS Ctrl+Z 快捷键仍能撤销：64
+STRUCT 页签：["文件","建模","定义","荷载","分析","结果","视图","工具"]
+PASS struct 仍只有 1 个平台功能区：1
+PASS struct 下没有面板内 .bio-ribbon：0
+PASS struct 的 8 个结构页签全部保留：["文件","建模","定义","荷载","分析","结果","视图","工具"]
+PASS struct 下不注册 CAD「开始」页签
+PASS struct 当前页签有真实命令：["文件","导入","导出","系统"]
+切回 CAD 页签：["开始","文件","工具"]
+PASS 切回 cad-only 后页签恢复为 开始/文件/工具：["开始","文件","工具"]
+PASS 切回后没有残留 .bio-ribbon：0
+PASS 切回后仍只有一个平台功能区：1
+PASS 切回后 CAD 命令仍注册：44
+PASS 切回后点击「开始」能看到 CAD 命令：开始
+PASS 切回后「开始」页承载全部 CAD 命令：41 / 44
+PASS 除既有 /api/struct/state 503 外没有失败请求：[]
+PASS 控制台没有其它 error：[]
+PASS 每条 503 都对应已知的 /api/struct/state 回退请求：console=2 response=2
+NOTE 既有噪声（基线同样存在，与 ribbon 无关）：/api/struct/state 503 × 2
+
+合计 50 项：通过 50，失败 0

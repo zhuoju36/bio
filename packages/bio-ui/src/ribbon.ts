@@ -16,12 +16,16 @@
  * 的 facade）或插件通过 `shell.registerRibbonCommand` 注册。真正的建模/定义/
  * 荷载逻辑在后续阶段由各插件实现，本模块不改一行。
  *
- * ## 与 `bio-plugin-cad` 里那个 ribbon 的关系
+ * ## 与 CAD 专业的关系
  *
- * CAD 插件的 `client/ribbon.js` 是**面板内**的 AutoCAD 风格 ribbon，类名是
- * `bio-ribbon-*`，由插件自己注入样式。本模块是**外壳级**的整宽功能区，类名
- * 统一用 `bio-shell-ribbon-*`：并行开发时两边都不改对方的包，类名不撞车，
- * 同一个文档里可以同时存在（CAD 工作区面板里的 ribbon + 外壳功能区）。
+ * 本模块是**全应用唯一**的功能区：CAD 的命令也注册到这里（tab 由插件通过
+ * `shell.registerRibbonTab` 增加，命令通过 `registerRibbonCommand` 增加）。
+ * 面板内不再画第二条 AutoCAD 风格 ribbon——用户能同时看到两套功能区就是缺陷。
+ *
+ * 选项卡默认**按命令存在性显示**：没有命令的选项卡不渲染。这样同一套外壳在
+ * cad-only（没有结构插件）下只显示宿主「文件」「工具」与 CAD 自己的「开始」，
+ * 不会出现结构专业的空页签。`keepEmpty` 是唯一的常驻例外（见
+ * {@link RibbonTabSpec.keepEmpty}）。
  */
 
 import { t } from './i18n.ts'
@@ -44,6 +48,18 @@ export interface RibbonTabSpec {
   readonly id: string
   readonly title: RibbonTabTitle
   readonly order?: number
+  /**
+   * 即使一条命令都没有也显示这个选项卡。
+   *
+   * 普通选项卡没有命令就**隐藏**：平台按 profile 装配，cad-only 下没有结构
+   * 插件，建模/定义/荷载……如果仍渲染就会变成 7 个空页签（实测截图里正是
+   * 同时出现外壳空页签 + CAD 自己的第二条 ribbon）。
+   *
+   * 只给平台级"常驻入口"用：目前是「工具」——宿主工具的外层入口，具体命令
+   * 由插件陆续补；保留它是为了 cad-only 与 struct 两个 profile 的选项卡条
+   * 都有稳定的工具入口，而不是一个随命令数量忽隐忽现的页签。
+   */
+  readonly keepEmpty?: boolean
 }
 
 /**
@@ -82,7 +98,14 @@ export const PLATFORM_RIBBON_TABS: readonly RibbonTabSpec[] = [
   { id: 'analysis', title: () => t('ribbon.tab.analyze') },
   { id: 'result', title: () => t('ribbon.tab.result') },
   { id: 'view', title: () => t('ribbon.tab.view') },
-  { id: 'tools', title: () => t('ribbon.tab.tools') },
+  /**
+   * 「工具」是平台常驻入口：即使当前 profile 没有插件往里注册命令也保留。
+   *
+   * `keepEmpty` 是唯一允许空选项卡渲染的例外（见 {@link RibbonTabSpec.keepEmpty}）。
+   * 其余选项卡按"有没有命令"决定是否显示，cad-only 下结构专业的空页签因此
+   * 不会出现。
+   */
+  { id: 'tools', title: () => t('ribbon.tab.tools'), keepEmpty: true },
 ]
 
 /**
@@ -158,6 +181,14 @@ export interface RibbonCommand {
   readonly icon?: string
   /** 快捷键提示（只显示，不绑定；绑定由命令自己处理）。 */
   readonly shortcut?: string
+  /**
+   * 一句话用法提示（可选，字符串即可）。
+   *
+   * 为什么要有它：CAD 的原生命令带 `hint`（"指定起点与终点"、"点镜像轴的两点"），
+   * 迁到外壳功能区后如果只能显示标题，用户就丢掉了"这一步该点哪里"的说明。
+   * tooltip 组装成 `标题（提示）（快捷键）`，不参与按钮尺寸。
+   */
+  readonly hint?: string
   /**
    * 点击行为。**缺省 = 占位按钮**（`planned` 未定义时也按占位处理）：
    * 渲染为禁用态，tooltip 写 `规划中：<note>`。
@@ -382,8 +413,12 @@ interface TabEntry {
   readonly titleSource: RibbonTabTitle
   readonly order: number
   readonly seq: number
+  /** 见 {@link RibbonTabSpec.keepEmpty}：命令清空后仍然显示。 */
+  readonly keepEmpty: boolean
   readonly button: HTMLButtonElement
   readonly panel: HTMLElement
+  /** 当前是否显示（有命令，或 keepEmpty）；`syncTabVisibility()` 维护。 */
+  visible: boolean
 }
 
 /**
@@ -717,6 +752,21 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const warnedGroupLabels = new Set<string>()
   let seq = 0
   let activeTab = ''
+  /**
+   * 持久化/默认选项卡（`options.defaultTab`）。它可能暂时还没有命令，
+   * 等对应插件注册命令、选项卡变为可见后再自动激活——不能因为"启动瞬间
+   * 还没命令"就把用户的记忆丢掉。
+   */
+  let preferredTab: string | null = null
+  /**
+   * 用户是否在当前会话里亲手点过选项卡。
+   *
+   * 装配期间命令是陆续注册的（宿主文件命令 → 插件命令），如果每次有新的
+   * 非空选项卡就抢焦点，用户点过的页签会被抢走。没有用户选择时（且没有
+   * 持久化偏好）按"第一个非空选项卡"自动落位，CAD profile 因此会落在
+   * CAD「开始」页，而不是空的结构页。
+   */
+  let userPinned = false
   let collapsed = options.collapsed === true
   let destroyed = false
 
@@ -743,9 +793,11 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const syncTabBar = (): void => {
     // 顺序固定：品牌字标 → 选项卡 → 折叠按钮（折叠按钮永远最右）。
     // 重建而不是追加：品牌块只能在最左，选项卡增删后也不能把它挤开。
+    // 只放**可见**选项卡：空选项卡在 DOM 里也不存在（不是 CSS 隐藏），
+    // 这样"cad-only 下没有建模/定义/荷载…"在 DOM 上就是事实。
     tabBar.textContent = ''
     if (brandLabel !== '') tabBar.append(brandEl)
-    for (const tab of tabs) tabBar.append(tab.button)
+    for (const tab of tabs) if (tab.visible) tabBar.append(tab.button)
     tabBar.append(collapseButton)
   }
 
@@ -768,7 +820,73 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     collapseButton.setAttribute('aria-expanded', String(!collapsed))
   }
 
-  const makeTab = (spec: { id: string; title: RibbonTabTitle; order: number }): TabEntry => {
+  /** 该选项卡当前有没有命令（与 `keepEmpty` 一起决定是否显示）。 */
+  const hasCommands = (tabId: string): boolean => {
+    for (const entry of commands.values()) if (entry.tab === tabId) return true
+    return false
+  }
+
+  /**
+   * 重算每个选项卡的可见性，并把 DOM 同步到位。
+   *
+   * **空选项卡在 DOM 里不存在**（按钮不挂进选项卡条、面板不挂进内容区），
+   * 不是用 CSS/`hidden` 藏起来：用户能看到两个功能区就是问题，验收也会直接
+   * 数 `.bio-shell-ribbon-tab` 的文本——藏起来的节点同样会被数到。
+   */
+  const syncTabVisibility = (): void => {
+    let changed = false
+    for (const tab of tabs) {
+      const visible = tab.keepEmpty || hasCommands(tab.id)
+      if (tab.visible === visible) continue
+      tab.visible = visible
+      changed = true
+      if (visible) {
+        body.append(tab.panel)
+      } else {
+        tab.panel.remove()
+      }
+    }
+    if (changed) syncTabBar()
+  }
+
+  /**
+   * 选出应该激活的选项卡。
+   *
+   * 优先级：用户当前点着的（仍可见）→ 持久化偏好（可见后）→ 第一个**非空**
+   * 选项卡 → 第一个可见选项卡（可能只是常驻的「工具」）。
+   *
+   * 第三档是关键：命令是逐条注册的，启动瞬间只有「工具」可见；随着命令到位，
+   * 自动落到第一个真正有内容的页签（cad-only 下会是 CAD「开始」）。
+   */
+  const chooseActiveTab = (): string => {
+    if (userPinned) {
+      const pinned = tabs.find((tab) => tab.id === activeTab)
+      if (pinned?.visible === true) return pinned.id
+    }
+    if (preferredTab !== null) {
+      const preferred = tabs.find((tab) => tab.id === preferredTab)
+      if (preferred?.visible === true) return preferred.id
+    }
+    const firstWithCommands = tabs.find((tab) => tab.visible && hasCommands(tab.id))
+    const firstVisible = firstWithCommands ?? tabs.find((tab) => tab.visible)
+    return firstVisible?.id ?? ''
+  }
+
+  /** 让激活页跟上可见性变化；`emit` 在初始化阶段关掉，避免写回临时状态。 */
+  const syncActiveTab = (emit = true): void => {
+    const next = chooseActiveTab()
+    const changed = next !== activeTab
+    activeTab = next
+    updateActiveTabUi()
+    if (changed && emit) emitState()
+  }
+
+  const makeTab = (spec: {
+    id: string
+    title: RibbonTabTitle
+    order: number
+    keepEmpty: boolean
+  }): TabEntry => {
     const button = doc.createElement('button')
     button.type = 'button'
     button.className = 'bio-shell-ribbon-tab'
@@ -794,8 +912,11 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       titleSource: spec.title,
       order: spec.order,
       seq,
+      keepEmpty: spec.keepEmpty,
       button,
       panel,
+      // 初始一律按不可见登记：命令要等注册后才到，由 syncTabVisibility() 定案。
+      visible: false,
     }
     return entry
   }
@@ -817,10 +938,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       warn(t('bio-ui.ribbon.17', { p0: String(id) }))
       continue
     }
-    const entry = makeTab({ id, title: rawTitle as RibbonTabTitle, order: DEFAULT_ORDER })
+    const entry = makeTab({
+      id,
+      title: rawTitle as RibbonTabTitle,
+      order: DEFAULT_ORDER,
+      keepEmpty: rawTab.keepEmpty === true,
+    })
     initialTabs.set(id, entry)
     tabs.push(entry)
-    body.append(entry.panel)
   }
 
   const requestedTab = options.defaultTab
@@ -832,11 +957,18 @@ export function createRibbon(options: RibbonOptions): Ribbon {
         t('bio-ui.ribbon.19'),
     )
   }
-  activeTab = requestedEntry?.id ?? tabs[0]?.id ?? ''
+  // 持久化偏好先记下，不直接激活：启动瞬间它可能还没命令（不可见），
+  // 等命令注册后由 syncActiveTab() 恢复。
+  if (requestedEntry !== undefined) preferredTab = requestedEntry.id
 
+  syncTabVisibility()
+  // 即使一个可见选项卡都没有，选项卡条也要有品牌与折叠按钮——它们是平台
+  // 机制，不该因为当前 profile 还没注册命令就消失。
   syncTabBar()
+  // 初始激活不发 onStateChange：那会把"刚启动、命令还没注册完"的临时落位
+  // 写回布局，下次启动反而记住一个中间态。
+  syncActiveTab(false)
   applyCollapsed()
-  updateActiveTabUi()
 
   // ── 按钮渲染 ────────────────────────────────────────────────
 
@@ -948,9 +1080,15 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       command.shortcut !== undefined && command.shortcut.trim() !== ''
         ? `（${command.shortcut}）`
         : ''
+    // 用法提示插在标题与快捷键之间：CAD 命令的 hint 就是"这一步该点哪里"，
+    // 丢了它按钮只能靠图标猜。字符串来自插件，非字符串按没有提示处理。
+    const hint =
+      typeof command.hint === 'string' && command.hint.trim() !== ''
+        ? `（${command.hint.trim()}）`
+        : ''
     const tooltip = disabled
       ? (reason ?? t('bio-ui.ribbon.33', { p0: String(resolveTitle(command, entry.id, warn)) }))
-      : `${resolveTitle(command, entry.id, warn)}${shortcut}`
+      : `${resolveTitle(command, entry.id, warn)}${hint}${shortcut}`
     return { disabled, tooltip }
   }
 
@@ -1527,12 +1665,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
   const onTabBarKeyDown = (event: Event): void => {
     const keyboard = event as KeyboardEvent
     if (keyboard.key !== 'ArrowLeft' && keyboard.key !== 'ArrowRight') return
-    if (tabs.length === 0) return
+    // 只在**可见**选项卡之间循环：空选项卡不渲染，键盘也不能停在看不见的页上。
+    const visibleTabs = tabs.filter((tab) => tab.visible)
+    if (visibleTabs.length === 0) return
     if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
-    const currentIndex = tabs.findIndex((tab) => tab.id === activeTab)
+    const currentIndex = visibleTabs.findIndex((tab) => tab.id === activeTab)
     const step = keyboard.key === 'ArrowRight' ? 1 : -1
-    const nextIndex = (Math.max(0, currentIndex) + step + tabs.length) % tabs.length
-    const next = tabs[nextIndex]
+    const nextIndex = (Math.max(0, currentIndex) + step + visibleTabs.length) % visibleTabs.length
+    const next = visibleTabs[nextIndex]
     if (next === undefined) return
     setActiveTab(next.id)
     // 真 DOM 里焦点跟着走；测试替身没有 focus() 时跳过
@@ -1548,6 +1688,14 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       warn(t('bio-ui.ribbon.41', { p0: String(id) }))
       return
     }
+    if (!target.visible) {
+      // 没有命令的选项卡在界面上不存在；API 切过去只会得到一页空白，
+      // 明确告警并保持原页签。
+      warn(t('bio-ui.ribbon.78', { p0: String(id) }))
+      return
+    }
+    userPinned = true
+    preferredTab = null
     activeTab = id
     updateActiveTabUi()
     // 命令的 enabled()/disabledReason() 可能依赖当前选项卡（例如"显示荷载"
@@ -1726,11 +1874,17 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     }
     commands.set(id, entry)
     renderAll()
+    // 新命令可能让一个原本隐藏的选项卡出现；没有用户选择时自动落位到
+    // "第一个有内容的选项卡"（CAD profile 的「开始」页就是这样出现的）。
+    syncTabVisibility()
+    syncActiveTab()
 
     return () => {
       if (commands.get(id) !== entry) return
       commands.delete(id)
       renderAll()
+      syncTabVisibility()
+      syncActiveTab()
     }
   }
 
@@ -1755,17 +1909,18 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     if (tabs.some((candidate) => candidate.id === id)) {
       throw new Error(t('bio-ui.ribbon.61', { p0: String(id) }))
     }
-    const entry = makeTab({ id, title: titleSource, order: readOrder(tab.order, warn, t('bio-ui.ribbon.62')) })
+    const entry = makeTab({
+      id,
+      title: titleSource,
+      order: readOrder(tab.order, warn, t('bio-ui.ribbon.62')),
+      keepEmpty: tab.keepEmpty === true,
+    })
     insertTab(entry)
-    body.append(entry.panel)
-    syncTabBar()
-    // 第一个选项卡：注册前功能区是空的，自动激活它，免得"有选项卡但没有内容"
-    if (activeTab === '') {
-      activeTab = id
-      emitState()
-    }
-    updateActiveTabUi()
+    // 面板不在这里直接挂：新选项卡通常还没有命令，等 syncTabVisibility()
+    // 判定可见后再挂（keepEmpty 的选项卡会立刻挂上）。
     renderAll()
+    syncTabVisibility()
+    syncActiveTab()
 
     return () => {
       const index = tabs.indexOf(entry)
@@ -1791,17 +1946,18 @@ export function createRibbon(options: RibbonOptions): Ribbon {
           t('bio-ui.ribbon.65', { p0: String(id), p1: String(command.id), p2: String(fallback.title) }),
         )
       }
-      if (activeTab === id) {
-        activeTab = tabs[0]?.id ?? ''
-        emitState()
-      }
-      updateActiveTabUi()
       renderAll()
+      syncTabVisibility()
+      syncActiveTab()
     }
   }
 
   const refresh = (): void => {
     if (destroyed) return
+    // 任务要求"refresh() 时重算空选项卡"：命令可能在别处被注销/注册，
+    // 这里兜底同步一次可见性与激活页（只在真的变化时改 DOM/发状态）。
+    syncTabVisibility()
+    syncActiveTab()
     // 选项卡标题也是界面文案（语言切换后要变）。只在真的求值出不同文字时
     // 才写 DOM——refresh 会被求解/选择变化频繁调用。
     for (const tab of tabs) {

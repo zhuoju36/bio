@@ -15,8 +15,28 @@
  *
  * 视口不存在时调用工具会得到一条**可操作**的错误（"图纸视口尚未就绪"），
  * 而不是 `Cannot read properties of undefined`。
+ *
+ * ## 功能区（P90）
+ *
+ * CAD 的 AutoCAD 风格按钮不再由视口面板自己画第二条 ribbon，而是注册进
+ * **平台外壳顶部唯一的功能区**：插件增加「开始」页签（`cad.start`），每个
+ * 按钮的 `run` 调视口 `executeCommand()`，`checked`/`enabled` 读视口的
+ * `commandState()`。视口状态变化派发 `bio:draft-state-change`，这里转成
+ * `api.refreshRibbon()`，所以选择/撤销栈/捕捉开关会实时反映到外壳按钮上。
+ *
+ * struct profile 不注册 CAD 页签：那时主面板是结构工作台，CAD 视口不是
+ * 主工作区（见 `cadRibbonAllowed`）。cad-only 下它是唯一的专业页签。
  */
+import { t } from '@zhuoju36/bio-i18n'
+
 import { draftLayersPanel } from './layers.js'
+import {
+  CAD_RIBBON_TAB_ID,
+  CAD_RIBBON_TAB_ORDER,
+  CAD_RIBBON_TAB_TITLE,
+  cadRibbonAllowed,
+  createCadRibbonCommands,
+} from './ribbon-commands.js'
 import { createToolBridge } from './tool-bridge.js'
 import { draftViewportPanel } from './viewport.js'
 
@@ -52,6 +72,39 @@ export default {
       api.registerPanel(draftViewportPanel),
       api.registerPanel(draftLayersPanel),
     ]
+
+    // ── 功能区：CAD 命令注册进平台外壳（唯一一条 ribbon）──────
+    //
+    // 视口实例会随工作区重挂，所以命令只拿"当前视口"的惰性取值器；
+    // 状态刷新走 window 事件，插件不必知道面板什么时候挂载。
+    if (
+      typeof api.registerRibbonTab === 'function' &&
+      typeof api.registerRibbonCommand === 'function'
+    ) {
+      if (cadRibbonAllowed(api.profile)) {
+        const offTab = api.registerRibbonTab({
+          id: CAD_RIBBON_TAB_ID,
+          title: CAD_RIBBON_TAB_TITLE,
+          order: CAD_RIBBON_TAB_ORDER,
+        })
+        const offCommands = createCadRibbonCommands({
+          viewportOf: () => window.__draftViewportApi ?? null,
+          notify: (message) => api.notify(message, 'error'),
+        }).map((command) => api.registerRibbonCommand(command))
+        const onStateChange = () => api.refreshRibbon?.()
+        window.addEventListener('bio:draft-state-change', onStateChange)
+        disposers.push(() => {
+          window.removeEventListener('bio:draft-state-change', onStateChange)
+          for (const off of offCommands) off()
+          offTab()
+        })
+      }
+      // 结构 profile：主面板是结构工作台，CAD 视口不是主工作区，因此不把
+      // AutoCAD 页签塞进结构功能区（cadRibbonAllowed 的注释有完整理由）。
+    } else {
+      // 老宿主没有外壳功能区：不静默失败，说明哪些入口仍然可用。
+      console.warn(`[cad] ${t('cad.ribbon.error.host')}`)
+    }
 
     // 工具桥：模型 / 脚本改"用户眼前这张图"的入口（ADR-0016）。
     // 桥内部仍是 `bio-core` 的 `runTool`（参数校验、输出校验、确认闸门），

@@ -137,6 +137,7 @@ export const bioUiMessages = {
     'bio-ui.ribbon.75': "[bio-ui] 功能区命令 {p0} 的 checked() 抛错，按未勾选处理：{p1}",
     'bio-ui.ribbon.76': "[bio-ui] 功能区命令 {p0} 的 checked 必须是返回布尔值的函数，已忽略",
     'bio-ui.ribbon.77': "[bio-ui] 功能区命令 {p0} 是下拉命令，不支持 checked（勾选槽只给普通按钮），已忽略",
+    'bio-ui.ribbon.78': "[bio-ui] 功能区选项卡 {p0} 当前没有任何命令（不显示），已忽略切换请求",
     'bio-ui.shell.1': "属性",
     'bio-ui.shell.2': "分析",
     'bio-ui.shell.3': "结果",

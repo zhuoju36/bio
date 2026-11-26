@@ -17,7 +17,7 @@ import type { ResizableSlotId, ShellLayout } from './layout.ts'
 import { closeAllDialogs, configureDialogs } from './dialog.ts'
 import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
-import type { RibbonCommand } from './ribbon.ts'
+import type { RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
 import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
 
@@ -1412,6 +1412,10 @@ export function createShell(options: ShellOptions): Shell {
 
     registerRibbonCommand(command: RibbonCommand) {
       return ribbon.registerCommand(command)
+    },
+
+    registerRibbonTab(tab: RibbonTabSpec) {
+      return ribbon.registerTab(tab)
     },
 
     registerRegionContribution(contribution: RegionContribution) {

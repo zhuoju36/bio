@@ -317,6 +317,26 @@ function createHarness(
   return { doc, root, shell, store }
 }
 
+/**
+ * 让平台八个选项卡都出现。
+ *
+ * 空选项卡不渲染（cad-only 下不能留结构专业的空页签），而外壳自身只注册了
+ * 「文件」「系统」这些宿主命令。凡是断言"八个页签"的测试，先给每个 tab 注册
+ * 一条占位命令——这样测到的仍是平台选项卡集合本身，而不是装配顺序的副作用。
+ */
+function seedPlatformTabs(shell: Shell): void {
+  const tabs = ['file', 'model', 'define', 'load', 'analysis', 'result', 'view', 'tools']
+  for (const tab of tabs) {
+    shell.registerRibbonCommand({
+      id: `test.seed.${tab}`,
+      title: tab,
+      tab,
+      group: 'seed',
+      planned: '测试占位',
+    })
+  }
+}
+
 /** 无副作用地挂一个面板（正文写 text）。 */
 function textPanel(
   id: string,
@@ -1379,6 +1399,7 @@ test('结构：.bio-shell 直接子节点是「通宽功能区 / 三栏工作行
 
 test('结构：功能区在通宽顶部槽位里，不在三栏工作行里', () => {
   const { root, shell } = createHarness()
+  seedPlatformTabs(shell)
   const ribbon = byClassOne(root, 'bio-shell-ribbon')
   const host = byClassOne(root, 'bio-ribbon-host')
   const top = slotRoot(root, 'top')
@@ -1653,9 +1674,50 @@ test('功能区：shell.registerRibbonCommand 注册的命令出现在对应分�
   )
 })
 
+test('功能区：shell.registerRibbonTab 增加插件选项卡；有命令才显示，注销后消失', () => {
+  const { root, shell } = createHarness()
+  const offTab = shell.registerRibbonTab({ id: 'cad.start', title: '开始', order: 50 })
+  // 还没有命令 → 不显示（空页签不渲染），只剩平台常驻的「工具」
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['工具'],
+  )
+
+  let runs = 0
+  const offCommand = shell.registerRibbonCommand({
+    id: 'cad.tool.line',
+    title: '线段',
+    tab: 'cad.start',
+    group: '绘制',
+    run: () => {
+      runs += 1
+    },
+  })
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['开始', '工具'],
+    'order 50 的 CAD 页签排在默认 order 100 之前',
+  )
+  assert.equal(shell.ribbon.activeTab, 'cad.start', '有内容的 CAD 页签自动激活')
+  const button = byClass(root, 'bio-shell-ribbon-button').find(
+    (candidate) => candidate.dataset['command'] === 'cad.tool.line',
+  )
+  assert.ok(button !== undefined)
+  button.dispatch('click')
+  assert.equal(runs, 1)
+
+  offCommand()
+  offTab()
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['工具'],
+  )
+})
+
 test('功能区：选项卡与折叠状态写进 bio-ui.layout.v1，新外壳能恢复', () => {
   const store = createMemoryLayoutStore()
   const first = createHarness({ store })
+  seedPlatformTabs(first.shell)
   first.shell.ribbon.setActiveTab('load')
   first.shell.ribbon.setCollapsed(true)
 
@@ -1665,6 +1727,7 @@ test('功能区：选项卡与折叠状态写进 bio-ui.layout.v1，新外壳能
   assert.deepEqual(persisted.ribbon, { tab: 'load', collapsed: true })
 
   const second = createHarness({ store })
+  seedPlatformTabs(second.shell)
   assert.equal(second.shell.ribbon.activeTab, 'load', '刷新后回到上次的选项卡')
   assert.equal(second.shell.ribbon.collapsed, true, '刷新后保持折叠')
   const body = byClassOne(second.root, 'bio-shell-ribbon-body')
@@ -1694,6 +1757,7 @@ function tabLabels(root: StubElement): (string | undefined)[] {
 
 test('语言：切换到 en-US 后选项卡/栏位开关变英文，切回中文恢复', () => {
   const { root, shell } = createHarness({ localeStore: localeStore() })
+  seedPlatformTabs(shell)
   try {
     assert.deepEqual(tabLabels(root), ['文件', '建模', '定义', '荷载', '分析', '结果', '视图', '工具'])
 
@@ -1785,6 +1849,7 @@ test('语言：右栏段标题与面板下拉选项随语言重渲染，且不�
 test('语言：设置里的「界面语言」下拉写入持久化并立即生效', () => {
   const store = localeStore()
   const { root, shell } = createHarness({ localeStore: store })
+  seedPlatformTabs(shell)
   try {
     shell.openSettings()
     const select = allElements(root).find(
@@ -1809,6 +1874,7 @@ test('语言：设置里的「界面语言」下拉写入持久化并立即生�
 test('语言：启动读持久化值（en-US）后首屏就是英文，且不覆盖存储', () => {
   const store = localeStore('en-US')
   const { root, shell } = createHarness({ localeStore: store })
+  seedPlatformTabs(shell)
   try {
     assert.equal(getLocale(), 'en-US')
     assert.deepEqual(tabLabels(root), ['File', 'Model', 'Define', 'Loads', 'Analysis', 'Results', 'View', 'Tools'])

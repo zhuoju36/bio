@@ -24,7 +24,6 @@ import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
 import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
-import { registerRibbonSkeleton } from './ribbon-skeleton.js'
 import { STRUCT_EVENT_NAMES, createHttpStructWorkbenchSource } from './struct-workbench-bridge.js'
 import { createWorkspaceOpener, selectStatusText } from './struct-workspace-open.js'
 import { NEW_PROJECT_ICON, openNewProjectDialog } from './new-project.js'
@@ -78,19 +77,35 @@ const api = {
   openDialog,
   closeDialog,
   listDialogs,
-  // 功能区命令（平台外壳顶部的整宽 Ribbon）。
+  // 功能区（平台外壳顶部的整宽 Ribbon）。
   //
   // 与 openDialog 同样的口径：客户端插件不 import bio-ui，唯一契约是这个
   // facade；`ClientPluginApi` 因此也不新增方法（否则会出现"类型上有、运行时
-  // 没有"的假契约）。骨架占位命令就在 ribbon-skeleton.js 里用这个方法注册。
+  // 没有"的假契约）。
+  //
+  //  - `registerRibbonTab`：专业插件增加自己的页签（CAD 的「开始」）；
+  //  - `registerRibbonCommand`：往页签里加按钮；
+  //  - `refreshRibbon`：插件状态变化后让外壳重算按钮的 enabled/checked。
+  registerRibbonTab: (tab) => shell.registerRibbonTab(tab),
   registerRibbonCommand: (command) => shell.registerRibbonCommand(command),
+  refreshRibbon: () => shell.ribbon.refresh(),
 }
 
-// 骨架占位命令：**只为演示"功能区里将来有什么"**，全部是禁用态（planned）。
-//
-// 放在插件装配之前：它不依赖 profile/后端，先把架子画出来；真实命令由各插件
-// 通过同一个 `api.registerRibbonCommand` 陆续补上。接真实命令时删除
-// ribbon-skeleton.js 里对应的占位（或整个文件）。
+/**
+ * 当前 profile：在 `assemble()` 拿到 `/api/profile` 后补到 facade 上。
+ *
+ * 为什么要给插件看 profile：同一份客户端模块会装进所有 profile，插件需要
+ * 自己判断"这套界面是不是当前专业"。CAD 用它决定是否注册 AutoCAD 页签
+ * （struct profile 的主面板是结构工作台，CAD 视口不是主工作区）。
+ *
+ * 先声明成 `null`，装配前访问到的插件会得到明确的"还不知道"而不是 undefined。
+ */
+api.profile = null
+
+// 骨架占位命令（`ribbon-skeleton.js`）**不再无条件注册**：结构工作台已经
+// 把建模/定义/荷载…的真实命令注册到同一批 tab，骨架只剩"未实现功能"的
+// 占位条目；cad-only 下更不该出现任何结构命令。保留文件供后续按需启用
+// （启用时必须按 profile 判断，例如 profile.capabilities.struct）。
 /** 24×24 齿轮图标：与 `ribbon-skeleton.js` 同一套画法（`currentColor` 跟随按钮态）。 */
 const SETTINGS_ICON =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" ' +
@@ -616,6 +631,9 @@ async function assemble() {
   const response = await fetch('/api/profile')
   if (!response.ok) throw new Error(`读取 profile 失败（HTTP ${response.status}）`)
   const profile = await response.json()
+
+  // 插件装配前把 profile 挂到 facade：CAD 用它决定是否注册自己的功能区页签。
+  api.profile = profile
 
   const subtitle = document.querySelector('.bio-rail-subtitle')
   if (subtitle) subtitle.textContent = `Building-in-One · ${profile.profile.name}`

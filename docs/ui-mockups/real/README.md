@@ -10,7 +10,7 @@
 >   `p78-acceptance.mjs`、`p79-acceptance.mjs`、`p80-acceptance.mjs`、
 >   `p81-acceptance.mjs`、`p82-acceptance.mjs`、`p83-acceptance.mjs`、
 >   `p84-acceptance.mjs`、`p85-acceptance.mjs`、`p86-acceptance.mjs`、
->   `p88-acceptance.mjs`；
+>   `p88-acceptance.mjs`、`p90-acceptance.mjs`；
 > - **历史存档（不再随主线运行）**：其余 `p36`–`p77` / `th` 脚本。它们需要手工
 >   起服务，且断言的是各自时代的布局/文案/端点；P3 只迁移了它们构造的文档契约
 >   （v5 + frame/surface，见 `P3-terms-migration.md`），**不保证在当前代码上通过**。
@@ -31,6 +31,17 @@
 
 > 下列文字是各次验收当时的登记，保留原貌以便追溯；是否随主线维护以上方分类为准。
 > 标为“历史存档”的截图可能对应已经不存在的布局/文案/端点，**不要当作当前功能证据**。
+
+`p90-*.png` + `p90-ribbon-cad.md` + `p90-acceptance.mjs` + `p90-verify-log.txt`
+—— CAD ribbon 迁入平台外壳**唯一功能区**的验收（分支 `feat-ribbon-cad`，基线
+`main@5d81a0e`，端口 5154）：cad-only 下 `.bio-shell-ribbon` 只有 1 个、
+面板内旧 `.bio-ribbon` 为 0，页签 = 开始/文件/工具（不含结构的 建模/定义/
+荷载/分析/结果/视图），「开始」页保留 CAD 8 组 41 个命令；经外壳按钮画线 /
+Ctrl+A / 删除 / 撤销 / 重做、捕捉 F3 / 正交 F8 / 栅格 F7 / Fit / 右键菜单 /
+Delete / Ctrl+Z 全部可用；切 struct 后 8 个结构页签完整、无 CAD 页签，
+`.bio-ribbon` 仍为 0；切回 cad-only 无残留。真机 **50 / 50**，控制台除既有
+`/api/struct/state` 503（基线同样存在）外 0 error；src 2773 / test 277 /
+workbench 770 / demo 538 全过，i18n 63.7%。明细见验收文档。
 
 `p88-*.png` + `p88-tools.md` + `p88-acceptance.mjs` + `p88-verify-log.txt`
 —— AI 工具接线（P1 客户端注册表 + P2 服务端网关 + 只读结构工具）的验收证据：

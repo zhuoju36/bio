@@ -32,7 +32,7 @@
 
 import type { LocaleStore } from './i18n.ts'
 import type { ShellLayoutStore } from './layout.ts'
-import type { Ribbon, RibbonCommand } from './ribbon.ts'
+import type { Ribbon, RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 
 /**
  * 面板可以放进哪个槽位。
@@ -314,6 +314,15 @@ export interface Shell {
    * 这个同名转发方法（与 `openDialog` 同样的口径）。
    */
   registerRibbonCommand(command: RibbonCommand): () => void
+  /**
+   * 注册一个功能区选项卡，返回注销函数（重复 id 抛错）。
+   *
+   * 平台只预置 file/model/define/load/analysis/result/view/tools 八个选项卡；
+   * 专业插件可以增加自己的选项卡（例如 CAD 的「开始」）。没有命令的选项卡
+   * **不显示**，所以插件应当先注册选项卡、再注册命令（顺序反了也没关系：
+   * 命令注册时同步重算可见性）。
+   */
+  registerRibbonTab(tab: RibbonTabSpec): () => void
   /**
    * 注册一块区域贡献，返回注销函数。
    *

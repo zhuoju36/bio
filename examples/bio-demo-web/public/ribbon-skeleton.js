@@ -9,13 +9,24 @@
  *    每个 `planned` 文案就是后续任务的验收目标（阶段编号 A2–A7 与
  *    `docs/adr/` 的路线一致）。
  *
+ * **当前未启用（P90 起）**：`app.js` 不再无条件调用 `registerRibbonSkeleton(api)`。
+ *
+ * 原因有两层：
+ *
+ *  - 结构工作台/结构插件已经把建模、定义、荷载…的真实命令注册到同一批 tab，
+ *    骨架只剩下"还没有真实宿主"的 9 条占位；无条件注册会在 cad-only 下把
+ *    结构命令（哪怕只是占位）塞进当前专业界面，正是 P90 要消除的"结构页签
+ *    出现在 cad-only"。
+ *  - 即便将来再启用，也必须**按 profile 判断**（例如
+ *    `profile.clientModules.some((m) => m.id === 'bio-plugin-struct-workbench')`
+ *    或 `profile.capabilities.struct === true`），不能回到无条件注册。
+ *
  * 接真实命令时怎么改：
  *
  *  - 某条命令由插件实现后，删掉这里对应的占位对象，由插件在 `apply(api)` 里
  *    用 `api.registerRibbonCommand({ id, run, enabled, ... })` 注册**同一个 id**
  *    （`struct.model.member` 等）。id 撞车会直接抛错，正好提醒删占位；
- *  - 全部命令都有真实宿主后，整个文件连同 `app.js` 里的
- *    `registerRibbonSkeleton(api)` 一起删除。
+ *  - 全部命令都有真实宿主后，整个文件删除。
  *
  * 这个文件是**浏览器原生 ES 模块**（和 `app.js` 一样不经 TS 编译），所以只
  * 依赖 facade 传进来的 `api`，不 import `bio-ui`。词条从 importmap 里的

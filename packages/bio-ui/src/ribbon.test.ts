@@ -366,10 +366,34 @@ function command(overrides: Partial<RibbonCommand> & Pick<RibbonCommand, 'id'>):
   }
 }
 
+/**
+ * 给夹具的每个选项卡注册一条占位命令。
+ *
+ * 空选项卡不渲染（cad-only 下不能出现结构专业的空页签），所以凡是要断言
+ * "选项卡存在/能切换"的测试，必须先把选项卡点亮。注册会触发一次自动落位
+ * （第一个非空页签），这里顺手清掉状态记录，让后面的断言只看到测试自己的操作。
+ */
+function seedTabs(harness: Harness): void {
+  for (const tab of TABS) {
+    harness.ribbon.registerCommand(
+      command({
+        id: `plug.seed.${tab.id}`,
+        title: tab.title,
+        tab: tab.id,
+        group: '种子',
+        planned: '夹具占位',
+      }),
+    )
+  }
+  harness.states.length = 0
+}
+
 // ── 选项卡 ────────────────────────────────────────────────────
 
 test('功能区：按 options 顺序渲染选项卡，默认激活第一个', () => {
-  const { root, ribbon } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root, ribbon } = harness
   const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
   assert.ok(bar !== undefined)
   assert.equal(bar.getAttribute('role'), 'tablist')
@@ -387,7 +411,9 @@ test('功能区：按 options 顺序渲染选项卡，默认激活第一个', ()
 })
 
 test('功能区：切换选项卡更新 aria/面板，并通过 onStateChange 通知', () => {
-  const { root, ribbon, states } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root, ribbon, states } = harness
   ribbon.setActiveTab('load')
 
   assert.equal(ribbon.activeTab, 'load')
@@ -403,7 +429,9 @@ test('功能区：切换选项卡更新 aria/面板，并通过 onStateChange �
 })
 
 test('功能区：未知选项卡告警且不改变状态', () => {
-  const { ribbon, states, warnings } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { ribbon, states, warnings } = harness
   ribbon.setActiveTab('nope')
   assert.equal(ribbon.activeTab, 'model')
   assert.deepEqual(states, [])
@@ -411,7 +439,9 @@ test('功能区：未知选项卡告警且不改变状态', () => {
 })
 
 test('功能区：→/← 在选项卡条上循环切换并移动焦点', () => {
-  const { root, ribbon } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root, ribbon } = harness
   const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
   assert.ok(bar !== undefined)
 
@@ -432,10 +462,104 @@ test('功能区：→/← 在选项卡条上循环切换并移动焦点', () => 
   assert.equal(ribbon.activeTab, 'result')
 })
 
+test('功能区：空选项卡不渲染（DOM 里没有按钮/面板），命令注册后才出现', () => {
+  const { root, ribbon } = createHarness()
+  assert.equal(byClass(root, 'bio-shell-ribbon-tab').length, 0, '启动时没有命令 → 没有页签')
+  assert.equal(byClass(root, 'bio-shell-ribbon-panel').length, 0)
+
+  const off = ribbon.registerCommand(
+    command({ id: 'plug.a.x', tab: 'load', group: 'G', planned: 'X' }),
+  )
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['荷载'],
+  )
+  assert.equal(ribbon.activeTab, 'load', '自动落到唯一有内容的页签')
+  assert.ok(tabPanel(root, 'load') !== undefined)
+
+  off()
+  assert.equal(byClass(root, 'bio-shell-ribbon-tab').length, 0, '命令注销后页签消失')
+  assert.equal(byClass(root, 'bio-shell-ribbon-panel').length, 0)
+  assert.equal(ribbon.activeTab, '', '没有可见页签时 activeTab 为空串')
+})
+
+test('功能区：活动选项卡变空后回退到第一个非空页签，并把新状态写回', () => {
+  const harness = createHarness()
+  const { ribbon, root, states } = harness
+  ribbon.registerCommand(command({ id: 'plug.m.x', tab: 'model', group: 'G', planned: 'X' }))
+  const offLoad = ribbon.registerCommand(
+    command({ id: 'plug.l.x', tab: 'load', group: 'G', planned: 'X' }),
+  )
+  ribbon.setActiveTab('load')
+  states.length = 0
+
+  offLoad()
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['建模'],
+  )
+  assert.equal(ribbon.activeTab, 'model', '空的 load 页签消失后回到第一个非空页签')
+  assert.deepEqual(states, [{ tab: 'model', collapsed: false }])
+})
+
+test('功能区：keepEmpty 选项卡没有命令也常驻，但不抢"第一个非空页签"的落位', () => {
+  const doc = new StubDocument()
+  const ribbon = createRibbon({
+    doc: doc as unknown as Document,
+    tabs: [
+      { id: 'tools', title: '工具', keepEmpty: true },
+      { id: 'model', title: '建模' },
+    ],
+  })
+  const root = ribbon.root as unknown as StubElement
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['工具'],
+    '常驻页签即使空也渲染',
+  )
+  assert.equal(ribbon.activeTab, 'tools')
+
+  ribbon.registerCommand(command({ id: 'plug.m.x', tab: 'model', group: 'G', planned: 'X' }))
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((tab) => tab.textContent),
+    ['工具', '建模'],
+    'keepEmpty 不影响其它页签的显示',
+  )
+  assert.equal(ribbon.activeTab, 'model', '有内容的页签优先于空常驻页签')
+})
+
+test('功能区：setActiveTab 切到空选项卡被拒绝并告警', () => {
+  const { ribbon, warnings } = createHarness()
+  ribbon.setActiveTab('load')
+  assert.equal(ribbon.activeTab, '', '空页签不显示，也不能被激活')
+  assert.ok(warnings.some((message) => message.includes('没有任何命令')))
+})
+
+test('功能区：hint 进 tooltip（标题（提示）（快捷键）），不影响按钮文字', () => {
+  const { root, ribbon } = createHarness()
+  ribbon.registerCommand(
+    command({
+      id: 'plug.model.line',
+      title: '线段',
+      tab: 'model',
+      group: '绘制',
+      hint: '指定起点与终点',
+      shortcut: 'L',
+      run: () => {},
+    }),
+  )
+  const button = commandButton(root, 'plug.model.line')
+  assert.ok(button !== undefined)
+  assert.equal(button.title, '线段（指定起点与终点）（L）')
+  assert.equal(byClassOne(button, 'bio-shell-ribbon-title')?.textContent, '线段')
+})
+
 // ── 折叠 ──────────────────────────────────────────────────────
 
 test('功能区：setCollapsed 更新根节点/内容区/右侧按钮并通知', () => {
-  const { root, ribbon, states } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root, ribbon, states } = harness
   const body = byClassOne(root, 'bio-shell-ribbon-body')
   const collapse = byClassOne(root, 'bio-shell-ribbon-collapse')
   assert.ok(body !== undefined)
@@ -475,7 +599,9 @@ test('功能区：Ctrl+F1 折叠/展开，普通 F1 不拦截', () => {
 })
 
 test('功能区：双击选项卡折叠/展开，单击只切换选项卡', () => {
-  const { root, ribbon } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root, ribbon } = harness
   tabButton(root, 'load').dispatch('click')
   assert.equal(ribbon.activeTab, 'load')
   assert.equal(ribbon.collapsed, false, '单击不能折叠')
@@ -560,7 +686,11 @@ test('功能区：未知选项卡的命令告警并放到最后一个选项卡�
   )
   // 最后一个选项卡是 result
   assert.equal(commandButton(tabPanel(root, 'result'), 'plug.model.lost')?.dataset['command'], 'plug.model.lost')
-  assert.equal(commandButton(tabPanel(root, 'model'), 'plug.model.lost'), undefined)
+  // model 仍然没有命令 → 面板不渲染（不是隐藏），按钮不可能落在那里
+  assert.equal(
+    byClass(root, 'bio-shell-ribbon-panel').some((panel) => panel.dataset['tab'] === 'model'),
+    false,
+  )
 })
 
 test('功能区：groupLabel 函数在 refresh() 重新求值，组数不变且成员归属不变', () => {
@@ -665,9 +795,10 @@ test('功能区：没有选项卡时注册命令只告警，不抛错', () => {
 })
 
 test('功能区：默认选项卡不存在时告警并退回第一个', () => {
-  const { ribbon, warnings } = createHarness({ defaultTab: 'gone' })
-  assert.equal(ribbon.activeTab, 'model')
-  assert.ok(warnings.some((message) => message.includes('默认选项卡 gone 不存在')))
+  const harness = createHarness({ defaultTab: 'gone' })
+  seedTabs(harness)
+  assert.equal(harness.ribbon.activeTab, 'model')
+  assert.ok(harness.warnings.some((message) => message.includes('默认选项卡 gone 不存在')))
 })
 
 // ── 占位按钮 ──────────────────────────────────────────────────
@@ -846,12 +977,23 @@ test('功能区：off() 从 DOM 移除命令，重复注销无副作用，旧按
 })
 
 test('功能区：registerTab 按 order 插入、可切换；注销活动选项卡后回退到第一个', () => {
-  const { root, ribbon, states, warnings } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root, ribbon, states } = harness
   ribbon.registerTab({ id: 'define', title: '定义', order: 50 })
+  // 新选项卡还没有命令 → 不显示（空页签不渲染）
+  assert.deepEqual(
+    byClass(root, 'bio-shell-ribbon-tab').map((element) => element.dataset['tab']),
+    ['model', 'load', 'result'],
+  )
+
+  const offDefineCommand = ribbon.registerCommand(
+    command({ id: 'plug.define.material', tab: 'define', group: '材料', planned: 'X' }),
+  )
   assert.deepEqual(
     byClass(root, 'bio-shell-ribbon-tab').map((element) => element.dataset['tab']),
     ['define', 'model', 'load', 'result'],
-    'order 50 的新选项卡排在默认 order 100 的选项卡之前',
+    'order 50 + 有命令的新选项卡排在默认 order 100 的选项卡之前',
   )
   // 新选项卡排在折叠按钮之前
   const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
@@ -861,18 +1003,20 @@ test('功能区：registerTab 按 order 插入、可切换；注销活动选项�
   ribbon.setActiveTab('define')
   assert.equal(ribbon.activeTab, 'define')
 
-  const off = ribbon.registerCommand(
-    command({ id: 'plug.define.material', tab: 'define', group: '材料', planned: 'X' }),
-  )
-  assert.equal(commandButton(root, 'plug.define.material') !== undefined, true)
-
-  off()
   const offTab = ribbon.registerTab({ id: 'temp', title: '临时', order: 200 })
+  const offTempCommand = ribbon.registerCommand(
+    command({ id: 'plug.temp.thing', tab: 'temp', group: '临时组', planned: 'X' }),
+  )
   ribbon.setActiveTab('temp')
+  assert.equal(ribbon.activeTab, 'temp')
+
   offTab()
-  assert.equal(ribbon.activeTab, 'define', '注销当前选项卡后回到第一个')
+  assert.equal(ribbon.activeTab, 'define', '注销当前选项卡后回到第一个有命令的选项卡')
   assert.equal(byClass(root, 'bio-shell-ribbon-tab').length, 4)
   assert.ok(states.some((state) => state.tab === 'define'))
+
+  offTempCommand()
+  offDefineCommand()
 })
 
 test('功能区：注销选项卡时它上面的命令移到最后一个选项卡并告警', () => {
@@ -890,7 +1034,9 @@ test('功能区：注销选项卡时它上面的命令移到最后一个选项�
 })
 
 test('功能区：destroy 解绑 Ctrl+F1 与选项卡键盘监听，移除 DOM 与样式', () => {
-  const { doc, root, ribbon } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { doc, root, ribbon } = harness
   const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
   assert.ok(bar !== undefined)
   const styleCount = doc.head.childNodes.length
@@ -923,6 +1069,7 @@ test('功能区：样式钉住 28+90 的高度与折叠时的 [hidden] 内容区
 
 test('功能区：品牌字标画在选项卡条最左，选项卡增删后仍在最左；无 tooltip 时不写 title', () => {
   const harness = createHarness({ brand: { label: 'bio', title: 'Building-in-One' } })
+  seedTabs(harness)
   const bar = byClassOne(harness.root, 'bio-shell-ribbon-tabs')
   const brand = byClassOne(harness.root, 'bio-shell-ribbon-brand')
   assert.ok(bar !== undefined)
@@ -946,7 +1093,9 @@ test('功能区：品牌字标画在选项卡条最左，选项卡增删后仍�
 })
 
 test('功能区：没传 brand 时选项卡条没有品牌块（宿主没标题不留占位）', () => {
-  const { root } = createHarness()
+  const harness = createHarness()
+  seedTabs(harness)
+  const { root } = harness
   assert.equal(byClass(root, 'bio-shell-ribbon-brand').length, 0)
   const bar = byClassOne(root, 'bio-shell-ribbon-tabs')
   assert.ok(bar !== undefined)

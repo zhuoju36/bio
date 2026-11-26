@@ -1,0 +1,177 @@
+/**
+ * CAD 命令 → **平台外壳功能区**的映射。
+ *
+ * 为什么不再由视口自己画 ribbon：外壳顶部已经有一条整宽功能区（`bio-ui` 的
+ * `createRibbon`），CAD 面板里再画一条 AutoCAD 风格 ribbon，用户就会同时看到
+ * 两套功能区——这是 P90 要修的缺陷。现在：
+ *
+ *  - CAD 通过 `api.registerRibbonTab` 增加自己的「开始」页签（id `cad.start`，
+ *    与平台的 file/model/... 不冲突）；
+ *  - 每个按钮通过 `api.registerRibbonCommand` 注册，`run` 调
+ *    `window.__draftViewportApi.executeCommand(原命令 id)`；
+ *  - `checked` / `enabled` 读视口的 `commandState()` 快照，视口每次状态变化
+ *    派发 `bio:draft-state-change`，插件收到后调 `api.refreshRibbon()`。
+ *
+ * 这个文件只做**映射**，不碰编辑器、不碰 DOM：命令仍由 `commands.js` 的
+ * 注册表执行，绘图逻辑一行没变。
+ */
+import { t } from '@zhuoju36/bio-i18n'
+
+import { COMMANDS, buildRibbonTabs } from './commands.js'
+import { iconOf } from './icons.js'
+// 词条在模块加载时注册（CAD 页签/禁用原因的文案，见 messages.js）。
+import './messages.js'
+
+/** CAD 自己的页签：id 以插件命名空间开头，和平台 id 不会撞。 */
+export const CAD_RIBBON_TAB_ID = 'cad.start'
+/** 页签标题是函数：切语言后外壳 `refresh()` 会重新求值。 */
+export const CAD_RIBBON_TAB_TITLE = () => t('cad.ribbon.tab.start')
+/**
+ * 排在平台页签之前（平台默认 order 100）。
+ *
+ * cad-only 下 CAD 是主工作区，AutoCAD 的「开始」习惯上就是第一页；文件/
+ * 工具等宿主页签仍在它后面。struct profile 根本不注册这个页签。
+ */
+export const CAD_RIBBON_TAB_ORDER = 10
+
+/** 平台要求命令 id 形如 `<plugin-id>.<name>`：`tool:line` → `cad.tool.line`。 */
+export function shellCommandId(commandId) {
+  return `cad.${commandId.replace(':', '.')}`
+}
+
+/**
+ * 当前 profile 是否该注册 CAD 页签。
+ *
+ * struct profile 的主面板是结构工作台；CAD 视口只是可选面板，不该把 AutoCAD
+ * 页签塞进结构功能区（会让结构专业看到一套不属于当前工作的按钮）。cad-only
+ * 以及认识不到的 profile 都按"CAD 是主工作区"处理。
+ *
+ * @param {{ capabilities?: { struct?: boolean } } | null | undefined} profile
+ * @returns {boolean}
+ */
+export function cadRibbonAllowed(profile) {
+  return profile?.capabilities?.struct !== true
+}
+
+/** 需要至少选中一个图元才能执行的命令。 */
+const SELECTION_REQUIRED = new Set([
+  'cmd:delete',
+  'tool:move',
+  'tool:copy',
+  'tool:mirror',
+  'tool:rotate',
+  'tool:scale',
+  'tool:arrayPolar',
+  'cmd:array',
+  'cmd:batchTrim',
+  'cmd:batchExtend',
+])
+
+const viewportNotReady = () => t('cad.ribbon.viewport-not-ready')
+const needSelection = () => t('cad.ribbon.need-selection')
+
+/**
+ * 一条命令当前是否勾选。
+ *
+ * 开关命令直接复用注册表里的 `get(ctx)`（ctx 是视口状态快照，字段名与
+ * `commandContext()` 一致）；工具类命令（`tool:*`）的"勾选"表示当前工具。
+ */
+function isChecked(commandId, state) {
+  if (state === null) return false
+  const entry = COMMANDS[commandId]
+  if (entry?.kind === 'toggle') {
+    try {
+      return entry.get(state) === true
+    } catch {
+      return false
+    }
+  }
+  if (commandId.startsWith('tool:')) return state.tool === commandId.slice('tool:'.length)
+  return false
+}
+
+/**
+ * 不可用原因；`null` = 可用。
+ *
+ * 视口未挂载时**所有按钮都禁用**（但照常显示），tooltip 说明"图纸视口尚未
+ * 就绪"——这比让按钮可点、点了再报错更早把原因摆到用户眼前。
+ */
+function disabledReasonOf(commandId, state) {
+  if (state === null || state.ready !== true) return viewportNotReady()
+  if (commandId === 'cmd:undo' && state.canUndo !== true) return t('cad.ribbon.undo.empty')
+  if (commandId === 'cmd:redo' && state.canRedo !== true) return t('cad.ribbon.redo.empty')
+  if (commandId === 'cmd:explode' && !(state.selectedPolylines > 0)) {
+    return t('cad.ribbon.explode.need-polyline')
+  }
+  if (SELECTION_REQUIRED.has(commandId) && !(state.selected > 0)) return needSelection()
+  return null
+}
+
+/**
+ * 由 CAD 命令注册表派生外壳功能区命令。
+ *
+ * @param {object} options
+ * @param {() => object | null} options.viewportOf 取当前视口（换工作区会重挂）。
+ * @param {(message: string) => void} options.notify 视口未就绪等可读错误的出口。
+ * @returns {readonly object[]} 可直接交给 `api.registerRibbonCommand` 的命令。
+ */
+export function createCadRibbonCommands({ viewportOf, notify }) {
+  if (typeof viewportOf !== 'function') {
+    throw new Error(t('cad.ribbon.error.viewport-of'))
+  }
+  if (typeof notify !== 'function') {
+    throw new Error(t('cad.ribbon.error.notify'))
+  }
+
+  /** 视口状态快照；视口不在（面板未挂载/已卸载）时为 null。 */
+  const readState = () => {
+    const viewport = viewportOf()
+    return viewport !== null && typeof viewport.commandState === 'function'
+      ? viewport.commandState()
+      : null
+  }
+
+  /** 统一执行入口：按钮点击最终都落到这里（与工具桥同一套命令注册表）。 */
+  const runCommand = (commandId) => {
+    const viewport = viewportOf()
+    if (viewport === null || typeof viewport.executeCommand !== 'function') {
+      notify(viewportNotReady())
+      return false
+    }
+    return viewport.executeCommand(commandId) === true
+  }
+
+  const commands = []
+  const [home] = buildRibbonTabs()
+  const groups = home?.groups ?? []
+  groups.forEach((group, groupIndex) => {
+    group.buttons.forEach((button, index) => {
+      const commandId = button.id
+      const entry = COMMANDS[commandId]
+      if (entry === undefined) return
+      // 勾选槽：开关命令 + 工具命令（当前工具）。工具本身仍是大按钮，
+      // 只有开关类收成小按钮（AutoCAD 的开关条更紧凑）。
+      const hasCheck = entry.kind === 'toggle' || commandId.startsWith('tool:')
+      commands.push({
+        id: shellCommandId(commandId),
+        title: entry.label,
+        tab: CAD_RIBBON_TAB_ID,
+        group: group.id,
+        groupLabel: group.label,
+        // 组顺序 × 100 + 组内顺序：外壳按组内最小 order 排组、按 order 排按钮。
+        order: groupIndex * 100 + index,
+        // AutoCAD 习惯：动作/工具是大按钮（图标在上），开关类是小按钮。
+        size: entry.kind === 'toggle' ? 'small' : 'large',
+        icon: iconOf(entry.icon ?? commandId),
+        ...(entry.hint !== undefined ? { hint: entry.hint } : {}),
+        ...(hasCheck ? { checked: () => isChecked(commandId, readState()) } : {}),
+        enabled: () => disabledReasonOf(commandId, readState()) === null,
+        disabledReason: () => disabledReasonOf(commandId, readState()) ?? '',
+        run: () => {
+          runCommand(commandId)
+        },
+      })
+    })
+  })
+  return commands
+}
