@@ -10,7 +10,7 @@
  * （校验器要同时报重复与非法，store 则直接拒绝）。
  */
 
-import type { LoadPattern, MassSourceDef } from './document.ts'
+import type { LoadPattern } from './document.ts'
 import { RESERVED_MASS_SOURCE_NAMES } from './document.ts'
 
 /** 一条可操作问题；`field` 指到具体输入（界面据此标红）。 */
@@ -260,65 +260,4 @@ export function massSourceDefinitionIssues(
   }
 
   return issues
-}
-
-/**
- * 从不可信输入里构造一条质量源定义（store 写入用；返回规范化后的值）。
- *
- * `id` 由调用方给定（新建时来自文档计数器）。**不**在这里校验名字唯一性——
- * 那需要整张表，由调用方做。字段非法时抛出可操作错误（store 的写入口约定）。
- */
-export function massSourceDefinitionFrom(
-  raw: unknown,
-  id: number,
-  context: MassSourceCheckContext,
-): MassSourceDef {
-  const issues = massSourceDefinitionIssues(raw, `质量源（id ${id}）`, 'massSource', context)
-  const first = issues[0]
-  if (first !== undefined) throw new Error(first.message)
-  if (!isRecord(raw)) throw new Error('质量源定义必须是对象。')
-  const name = typeof raw['name'] === 'string' ? raw['name'] : ''
-  if (name.trim() === '') throw new Error('质量源缺少名字（name 必须是非空字符串）。')
-  return {
-    id,
-    name,
-    ...(typeof raw['selfWeight'] === 'boolean' ? { selfWeight: raw['selfWeight'] } : {}),
-    ...(Array.isArray(raw['loadPatterns'])
-      ? {
-          loadPatterns: raw['loadPatterns'].map((ref) => {
-            // 断言说明：massSourceDefinitionIssues 已确认每项是含非空 pattern 的对象；
-            // factor 为 undefined 时省略，保持"缺省 = 1"的文档形状。
-            const entry = ref as { readonly pattern: string; readonly factor?: number }
-            return entry.factor === undefined
-              ? { pattern: entry.pattern }
-              : { pattern: entry.pattern, factor: entry.factor }
-          }),
-        }
-      : {}),
-    ...(Array.isArray(raw['addedMasses'])
-      ? {
-          addedMasses: raw['addedMasses'].map((entry) => {
-            // 断言说明：massSourceDefinitionIssues 已确认 target/end 与 6 分量合法；
-            // 这里只做形状拷贝，不再解释语义。
-            const mass = entry as {
-              readonly target: { readonly member: number; readonly end: 'i' | 'j' }
-              readonly components: readonly number[]
-            }
-            // 断言说明：上面已确认 components 是长度 6 的数组且每项是有限数，
-            // 断言只把下标读取从 `number | undefined` 收窄成 `number`。
-            return {
-              target: { member: mass.target.member, end: mass.target.end },
-              components: [
-                mass.components[0]!,
-                mass.components[1]!,
-                mass.components[2]!,
-                mass.components[3]!,
-                mass.components[4]!,
-                mass.components[5]!,
-              ] as const,
-            }
-          }),
-        }
-      : {}),
-  }
 }
