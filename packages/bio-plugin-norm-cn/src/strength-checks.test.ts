@@ -205,6 +205,24 @@ function resultWith(
   }
 }
 
+/**
+ * 把结果里的工况名补进 `model.cases`（`elementLoads: []`、无自重）。
+ *
+ * 判据重建跨内弯矩要读 `AnalysisModel.cases` 的单元分布荷载；手写的测试模型
+ * 原本没有工况表，等于"模型没带荷载信息"。补一张**与结果同名、零荷载**的
+ * 工况表，夹具才是一份完整可重建的上下文（不是放宽判据：真机路径的工况表
+ * 由派生写入）。
+ */
+function modelWithCases(model: AnalysisModel, result: SolveResult): AnalysisModel {
+  const cases = Object.keys(result.cases).map((name) => ({
+    name,
+    type: 'linear-static' as const,
+    spec: { type: 'linear-static' as const },
+    elementLoads: [],
+  }))
+  return { ...model, cases }
+}
+
 function contextWith(
   document: ProjectDocument,
   result: SolveResult,
@@ -213,7 +231,7 @@ function contextWith(
 ): CheckContext {
   return {
     document,
-    model,
+    model: modelWithCases(model, result),
     result,
     // exactOptionalPropertyTypes：缺省时不写这个键，而不是写成 undefined。
     ...(memberElements === undefined ? {} : { memberElements }),
