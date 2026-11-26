@@ -10,7 +10,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { PRIMITIVES_STYLES } from './primitives-styles.ts'
 import { SHELL_STYLES } from './styles.ts'
+import { tokensCss } from './tokens.ts'
 
 /** 取包含关键字的样式段落（从"滚动条"小节到字符串末尾）。 */
 const scrollbarSection = SHELL_STYLES.slice(SHELL_STYLES.indexOf('── 滚动条'))
@@ -95,16 +97,21 @@ test('设置导航：208–220 宽、34px 项、初始 3px 强调条、可独立
   )
 })
 
-test('设置表单：label 置顶、两列栅格、32px 输入与 2px 焦点环', () => {
+test('设置表单：两列栅格 + 原语 label 置顶、32px 输入与 2px 焦点环', () => {
+  // P1b 后字段控件由原语渲染：栅格仍在外壳样式里，label/hint/输入/焦点环
+  // 的契约在 PRIMITIVES_STYLES 中（这里继续钉住同一组用户可见指标）。
   assert.match(settingsSection, /\.bio-config-fields\s*\{[^}]*grid-template-columns:\s*repeat\(2/)
-  assert.match(settingsSection, /\.bio-config-label\s*\{[^}]*margin-bottom:\s*6px/)
-  assert.match(settingsSection, /\.bio-config-hint\s*\{[^}]*margin-top:\s*6px/)
+  assert.match(settingsSection, /\.bio-config-fields > \.bio-config-field\.is-full\s*\{[^}]*grid-column:\s*1 \/ -1/)
   assert.match(
-    settingsSection,
-    /\.bio-config-field input\[type="text"\][\s\S]*?height:\s*32px/,
+    PRIMITIVES_STYLES,
+    /\.bio-ui-field\s*\{[^}]*display:\s*flex[^}]*flex-direction:\s*column/,
+    'Field 纵向布局：label 在控件上方',
   )
+  assert.match(PRIMITIVES_STYLES, /\.bio-ui-input-control\s*\{[^}]*height:\s*var\(--bio-control-lg\)/)
+  assert.match(tokensCss(), /--bio-control-lg:\s*32px/, '输入高 32px 来自 token')
   assert.match(
-    settingsSection,
-    /\.bio-config-field input:focus[\s\S]*?box-shadow:\s*0 0 0 2px/,
+    PRIMITIVES_STYLES,
+    /\.bio-ui-input-control:focus-visible\s*\{[^}]*box-shadow:\s*0 0 0 2px/,
+    '输入焦点环 2px',
   )
 })

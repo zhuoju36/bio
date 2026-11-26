@@ -5,6 +5,7 @@ import type {
   PanelContext,
   RegionContribution,
   SettingsSection,
+  SettingsSectionContext,
   SettingsSectionGroup,
   Shell,
   ShellOptions,
@@ -22,6 +23,22 @@ import type { RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
 import { injectStylesOnce } from './inject-styles.ts'
 import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
+import { renderConfigForm } from './config-form.ts'
+import {
+  Button,
+  Card,
+  Checkbox,
+  Field,
+  FormRow,
+  IconButton,
+  Section,
+  Select,
+  Spacer,
+  StatusChip,
+  Switch,
+  TextInput,
+  Toolbar,
+} from './primitives.ts'
 
 /**
  * UI 外壳：**只做四件事**——摆放槽位、管理标签、挂载/卸载面板、
@@ -196,6 +213,26 @@ interface SectionSpec {
  * 布局与持久化的契约见 `types.ts`（`SlotId` / `PanelDescriptor` /
  * `RegionContribution`）——并行开发的其他插件按那份契约写即可。
  */
+/** 设置分区可用的原语与 schema 渲染器；按文档构造一次，所有分区共用。 */
+const SETTINGS_CONTEXT: SettingsSectionContext = {
+  ui: {
+    Button,
+    IconButton,
+    Field,
+    TextInput,
+    Select,
+    Checkbox,
+    Switch,
+    Card,
+    Section,
+    StatusChip,
+    FormRow,
+    Toolbar,
+    Spacer,
+    renderConfigForm,
+  },
+}
+
 export function createShell(options: ShellOptions): Shell {
   const root = options.root
   // 测试里 root 来自 DOM 替身；用 ownerDocument 而不是全局 document，
@@ -1346,7 +1383,7 @@ export function createShell(options: ShellOptions): Shell {
     settingsBody.append(wrapper)
 
     try {
-      settingsUnmounts.push(section.render(content) ?? (() => {}))
+      settingsUnmounts.push(section.render(content, SETTINGS_CONTEXT) ?? (() => {}))
     } catch (error) {
       content.textContent = t('bio-ui.shell.21', { p0: String(String(error)) })
     }

@@ -9,9 +9,17 @@ import type { ConfigDescribe, ConfigField } from '@zhuoju36/bio-core'
  *
  * 它只吃 `ConfigDescribe`（`defineConfig().describe()` 的输出），
  * 因此**插件不写任何设置界面代码**，也不需要把插件类带进浏览器。
+ *
+ * P1b：字段容器/控件/状态 chip 全部改用 `bio-ui` 原语（`Field` / `TextInput`
+ * / `Select` / `Checkbox` / `StatusChip`），这里只剩 **schema 派生逻辑**：
+ * 哪个字段用哪种控件、敏感字段如何隐藏、覆盖标记与"已配置"状态怎么表达。
+ * 布局类 `.bio-config-fields` / `.bio-config-field` 保留（两列栅格是排版，
+ * 不是控件），控件自身的尺寸/焦点环/错误色由原语样式负责。
  */
 
 import { t } from './i18n.ts'
+import { Checkbox, Field, Select, StatusChip, TextInput } from './primitives.ts'
+import type { StatusChipHandle } from './primitives.ts'
 
 /** 渲染器选项。 */
 export interface ConfigFormOptions {
@@ -33,10 +41,22 @@ export interface ConfigFormOptions {
   /**
    * 两列栅格：短字段并排，长字段（密钥 / URL / 路径）整行。
    *
-   * 这是**排版选项**，不改变字段顺序、值或保存路径；缺省单列，既有调用方
-   * 与测试拿到的 DOM 结构不变。
+   * 这是**排版选项**，不改变字段顺序、值或保存路径；缺省单列。
    */
   readonly twoColumn?: boolean
+}
+
+/** 渲染结果。 */
+export interface ConfigFormHandle {
+  /** 用新的值刷新控件（不重建 DOM）。`secrets` 同理更新敏感字段的占位。 */
+  update(
+    values: Readonly<Record<string, unknown>>,
+    secrets?: Readonly<Record<string, boolean>>,
+  ): void
+  /** 状态行。 */
+  setStatus(text: string, kind?: 'info' | 'ok' | 'error'): void
+  /** 移除全部 DOM，并解绑原语监听/样式引用。 */
+  dispose(): void
 }
 
 /**
@@ -51,100 +71,160 @@ function isFullWidthField(key: string, field: ConfigField): boolean {
   return /url|uri|path|address|endpoint|prefix/i.test(key)
 }
 
-/** 渲染结果。 */
-export interface ConfigFormHandle {
-  /** 用新的值刷新控件（不重建 DOM）。`secrets` 同理更新敏感字段的占位。 */
-  update(
-    values: Readonly<Record<string, unknown>>,
-    secrets?: Readonly<Record<string, boolean>>,
-  ): void
-  /** 状态行。 */
-  setStatus(text: string, kind?: 'info' | 'ok' | 'error'): void
-  /** 移除全部 DOM。 */
-  dispose(): void
-}
-
 /** 敏感字符串字段的占位文案：只说明"配没配"，永不显示值。 */
-function applySecretPlaceholder(input: HTMLInputElement, configured: boolean): void {
-  input.placeholder = configured ? t('bio-ui.config-form.4') : t('bio-ui.config-form.3')
+function secretPlaceholder(configured: boolean): string {
+  return configured ? t('bio-ui.config-form.4') : t('bio-ui.config-form.3')
 }
 
-/** 创建一个字段控件。 */
+/** 敏感字段的状态 chip 文案/色调。 */
+function secretChip(configured: boolean): { text: string; tone: 'ok' | 'muted' } {
+  return configured
+    ? { text: t('bio-ui.config-form.5'), tone: 'ok' }
+    : { text: t('bio-ui.config-form.3'), tone: 'muted' }
+}
+
+/** 一个字段的控件 + 同步/销毁钩子；字段容器由 `Field` 负责。 */
+interface FieldControl {
+  readonly key: string
+  readonly field: ConfigField
+  /** 控件根节点（交给 `Field.control`）。 */
+  readonly element: HTMLElement
+  /** 状态 chip（敏感字段的已配置/未配置）；其它字段为 null。 */
+  readonly chip: StatusChipHandle | null
+  /** 用新值/新密钥状态刷新控件（不重建任何节点）。 */
+  sync(value: unknown, configured: boolean): void
+  destroy(): void
+}
+
+/**
+ * 造一个控件。
+ *
+ * 事件语义保持旧实现：值在原生 `change` 时回调，而不是每敲一个字都保存
+ * （`/api/settings/update` 是一次网络写）。敏感字段用 `TextInput(reveal)`
+ * 自带显示/隐藏，明文永远不写进 `value`。
+ */
 function createControl(
   field: ConfigField,
+  key: string,
   value: unknown,
   configured: boolean,
-  onInput: (next: unknown) => void,
-): HTMLElement {
+  disabled: boolean,
+  onChange: (next: unknown) => void,
+): FieldControl {
   if (field.kind === 'boolean') {
-    // 只给复选框：标签、覆盖标记与说明都由外层那一行提供，
-    // 否则同一个标签会出现两次
-    const input = document.createElement('input')
-    input.type = 'checkbox'
-    input.checked = value === true
-    input.addEventListener('change', () => onInput(input.checked))
-    return input
+    const checkbox = Checkbox({
+      checked: value === true,
+      disabled,
+      onChange,
+    })
+    return {
+      key,
+      field,
+      element: checkbox.element,
+      chip: null,
+      sync(next) {
+        checkbox.update({ checked: next === true })
+      },
+      destroy: () => checkbox.destroy(),
+    }
   }
 
   if (field.kind === 'select') {
-    const select = document.createElement('select')
-    for (const option of field.values) {
-      const item = document.createElement('option')
-      item.value = option
-      item.textContent = option
-      if (option === value) item.selected = true
-      select.append(item)
+    const select = Select({
+      options: field.values.map((option) => ({ value: option, label: option })),
+      value: String(value ?? field.default),
+      disabled,
+      onChange,
+    })
+    return {
+      key,
+      field,
+      element: select.element,
+      chip: null,
+      sync(next) {
+        select.update({ value: String(next ?? field.default) })
+      },
+      destroy: () => select.destroy(),
     }
-    select.addEventListener('change', () => onInput(select.value))
-    return select
   }
 
-  const input = document.createElement('input')
   if (field.kind === 'string' && field.secret === true) {
-    // 密码框 + 永不回填：服务端不回传明文，浏览器也不该把值写进 DOM。
-    // 控件初始为空，用户输入的新值在保存前只存在这个输入框里。
-    input.type = 'password'
-    input.autocomplete = 'new-password'
-    input.value = ''
-    applySecretPlaceholder(input, configured)
-    input.addEventListener('change', () => onInput(input.value))
-    return input
+    const chip = StatusChip(secretChip(configured))
+    const input = TextInput({
+      type: 'password',
+      autocomplete: 'new-password',
+      placeholder: secretPlaceholder(configured),
+      reveal: true,
+      disabled,
+      onChange,
+    })
+    // 服务端不回传明文：初始 value 永远为空，用户新输入的值在保存前只存在
+    // 这个输入框里（update 也只换占位，不碰 value）。
+    input.input.value = ''
+    return {
+      key,
+      field,
+      element: input.element,
+      chip,
+      sync(next, isConfigured) {
+        // 敏感字段不参与值同步（next 恒为空串）；只刷新"配没配"这一事实。
+        void next
+        input.update({ placeholder: secretPlaceholder(isConfigured) })
+        chip.update(secretChip(isConfigured))
+      },
+      destroy() {
+        chip.destroy()
+        input.destroy()
+      },
+    }
   }
 
-  input.type = field.kind === 'number' ? 'number' : 'text'
+  const input = TextInput({
+    type: field.kind === 'number' ? 'number' : 'text',
+    value: String(value ?? field.default),
+    disabled,
+    onChange: (next) => onChange(field.kind === 'number' ? Number(next) : next),
+  })
+  // TextInput 的公开属性刻意只覆盖文本输入；数字约束是原生属性，
+  // 不另开 API（schema 的 min/max/step 仍然生效，浏览器校验不变）。
   if (field.kind === 'number') {
-    if (field.min !== undefined) input.min = String(field.min)
-    if (field.max !== undefined) input.max = String(field.max)
-    if (field.step !== undefined) input.step = String(field.step)
-    input.value = String(value ?? field.default)
-    input.addEventListener('change', () => onInput(Number(input.value)))
-  } else {
-    input.value = String(value ?? field.default)
-    input.addEventListener('change', () => onInput(input.value))
+    if (field.min !== undefined) input.input.min = String(field.min)
+    if (field.max !== undefined) input.input.max = String(field.max)
+    if (field.step !== undefined) input.input.step = String(field.step)
   }
-  return input
+  return {
+    key,
+    field,
+    element: input.element,
+    chip: null,
+    sync(next) {
+      // 正在输入的框不覆盖：用户刚敲的值不能被"别的字段保存"冲掉。
+      if (document.activeElement === input.input) return
+      input.update({ value: String(next ?? field.default) })
+    },
+    destroy: () => input.destroy(),
+  }
 }
 
 /**
  * 把一份 `ConfigDescribe` 渲染成表单。
  *
- * 每个字段一行：标签 + 控件；用户层覆盖过的字段打一个标记——
- * **"这个值是谁定的"必须一眼看得见**，否则用户改了却以为是默认值。
+ * 每个字段一个 `Field`（label 置顶、说明在下）；用户层覆盖过的字段打一个
+ * 状态 chip——**"这个值是谁定的"必须一眼看得见**，否则用户改了却以为是
+ * 默认值。`options.twoColumn` 只决定外层栅格，不改变字段顺序或保存路径。
  */
 export function renderConfigForm(
   container: HTMLElement,
   schema: ConfigDescribe,
   options: ConfigFormOptions,
 ): ConfigFormHandle {
-  const controls = new Map<
-    string,
-    { field: ConfigField; element: HTMLElement; sync(value: unknown, configured: boolean): void }
-  >()
+  const controls: FieldControl[] = []
+  const fieldHandles: ReturnType<typeof Field>[] = []
   const status = document.createElement('p')
   status.className = 'bio-config-status'
+  status.hidden = true
 
-  // 两列模式才包一层栅格；单列模式仍把字段直接挂在调用方容器上，
-  // 既有调用方/测试的 DOM 结构不变。
+  // 两列模式才包一层栅格；单列模式仍把字段直接挂在调用方容器上。
   const fieldHost = options.twoColumn === true ? document.createElement('div') : container
   if (options.twoColumn === true) {
     fieldHost.className = 'bio-config-fields'
@@ -152,132 +232,68 @@ export function renderConfigForm(
   }
 
   for (const { key, field } of schema.fields) {
-    const wrapper = document.createElement('div')
     const wide = options.twoColumn === true && isFullWidthField(key, field)
+    const wrapper = document.createElement('div')
     wrapper.className = wide ? 'bio-config-field is-full' : 'bio-config-field'
 
-    const secret = field.kind === 'string' && field.secret === true
     const configured = options.secrets?.[key] === true
-    const control = createControl(field, options.values[key], configured, (next) => {
-      void options.onChange(key, next)
-    })
-    // 控件标签：视觉 label 不是 <label for>（布尔字段是同行复选框），
-    // 没有 for 关联时 aria-label 是屏幕阅读器唯一能拿到的字段名。
-    control.setAttribute('aria-label', field.label)
-    if (options.disabled === true) {
-      control.setAttribute('disabled', '')
-      for (const child of control.querySelectorAll('input, select')) {
-        child.setAttribute('disabled', '')
-      }
-    }
-
-    const label = document.createElement('div')
-    label.className = 'bio-config-label'
-    const name = document.createElement('span')
-    name.textContent = field.label
-    label.append(name)
-
-    if (options.overridden?.has(key) === true) {
-      const badge = document.createElement('span')
-      badge.className = 'bio-config-override'
-      badge.textContent = t('bio-ui.config-form.1')
-      badge.title = t('bio-ui.config-form.2')
-      label.append(badge)
-    }
-
-    // 敏感字段：状态 chip 与「显示/隐藏」都从"已配置"这一事实派生，
-    // 不把状态塞进描述文字里；输入框本身永不回填明文。
-    let applySecretState: ((isConfigured: boolean) => void) | null = null
-    if (secret) {
-      const chip = document.createElement('span')
-      applySecretState = (isConfigured: boolean): void => {
-        chip.className = `bio-config-state ${isConfigured ? 'is-on' : 'is-off'}`
-        chip.textContent = isConfigured
-          ? t('bio-ui.config-form.5')
-          : t('bio-ui.config-form.3')
-      }
-      applySecretState(configured)
-      label.append(chip)
-    }
-
-    // 控件宿主：敏感字段在输入框右侧加「显示」切换。
-    let controlHost: HTMLElement = control
-    if (secret) {
-      const row = document.createElement('div')
-      row.className = 'bio-config-secret'
-      const toggle = document.createElement('button')
-      toggle.type = 'button'
-      toggle.className = 'bio-config-secret-toggle'
-      const applyToggle = (revealed: boolean): void => {
-        toggle.textContent = revealed ? t('bio-ui.config-form.7') : t('bio-ui.config-form.6')
-        toggle.setAttribute(
-          'aria-label',
-          revealed ? t('bio-ui.config-form.9') : t('bio-ui.config-form.8'),
-        )
-        toggle.setAttribute('aria-pressed', revealed ? 'true' : 'false')
-      }
-      applyToggle(false)
-      toggle.addEventListener('click', () => {
-        const input = control as HTMLInputElement
-        const revealed = input.type === 'password'
-        input.type = revealed ? 'text' : 'password'
-        applyToggle(revealed)
-      })
-      if (options.disabled === true) toggle.setAttribute('disabled', '')
-      row.append(control, toggle)
-      controlHost = row
-    }
-
-    // 说明文字放在控件下方：label 只留字段名，短字段并排时不会被长说明
-    // 挤成"服务/商"这种一字一行。
-    let hint: HTMLElement | null = null
-    if (field.description !== undefined) {
-      hint = document.createElement('span')
-      hint.className = 'bio-config-hint'
-      hint.textContent = field.description
-    }
-
-    // 布尔：复选框与标签同一行（再附说明）；其余：label 置顶、控件在下。
-    if (field.kind === 'boolean') {
-      wrapper.append(control, label)
-    } else {
-      wrapper.append(label, controlHost)
-    }
-    if (hint !== null) wrapper.append(hint)
-    fieldHost.append(wrapper)
-
-    controls.set(key, {
+    const control = createControl(
       field,
-      element: control,
-      sync(value, isConfigured) {
-        if (field.kind === 'boolean') {
-          const input = (control.querySelector('input') ?? control) as HTMLInputElement
-          input.checked = value === true
-        } else if (field.kind === 'select') {
-          ;(control as HTMLSelectElement).value = String(value ?? field.default)
-        } else if (secret) {
-          // 敏感字段不回填值（服务端给的是空串）。输入框里若已有用户刚敲的
-          // 新值，那是他自己的编辑，不能被一次「别的字段保存」冲掉。
-          applySecretPlaceholder(control as HTMLInputElement, isConfigured)
-          applySecretState?.(isConfigured)
-        } else {
-          const input = control as HTMLInputElement
-          if (document.activeElement !== input) input.value = String(value ?? field.default)
-        }
+      key,
+      options.values[key],
+      configured,
+      options.disabled === true,
+      (next) => {
+        void options.onChange(key, next)
       },
+    )
+
+    // 标签行附加内容：覆盖标记 + 敏感字段的已配置 chip。两者都是语义状态，
+    // 放进 label 行而不是说明文字，避免与 `description` 混为一谈。
+    const extras: HTMLElement[] = []
+    if (options.overridden?.has(key) === true) {
+      extras.push(
+        StatusChip({
+          text: t('bio-ui.config-form.1'),
+          title: t('bio-ui.config-form.2'),
+          tone: 'warn',
+        }).element,
+      )
+    }
+    if (control.chip !== null) extras.push(control.chip.element)
+
+    const fieldHandle = Field({
+      label: field.label,
+      ...(field.description !== undefined ? { hint: field.description } : {}),
+      ...(extras.length > 0 ? { labelExtra: extras } : {}),
+      control: control.element,
     })
+    fieldHandles.push(fieldHandle)
+    wrapper.append(fieldHandle.element)
+    fieldHost.append(wrapper)
+    controls.push(control)
   }
+
+  // 旧实现创建了状态行却没挂进 DOM，保存失败原因实际看不见；P1b 把它接回
+  // 表单尾部（空文本时 hidden，不占位）。
+  container.append(status)
 
   return {
     update(values, secrets) {
-      for (const [key, control] of controls) control.sync(values[key], secrets?.[key] === true)
+      for (const control of controls) {
+        control.sync(values[control.key], secrets?.[control.key] === true)
+      }
     },
     setStatus(text, kind = 'info') {
       status.textContent = text
+      status.hidden = text === ''
       status.className =
         `bio-config-status${kind === 'error' ? ' is-error' : kind === 'ok' ? ' is-ok' : ''}`
     },
     dispose() {
+      for (const control of controls) control.destroy()
+      for (const handle of fieldHandles) handle.destroy()
+      status.remove()
       container.textContent = ''
     },
   }

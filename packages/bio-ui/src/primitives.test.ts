@@ -547,6 +547,22 @@ test('Field：没有 id 的控件自动生成 id，保证 label 关联', (t) => 
   assert.equal(input.id, forId)
 })
 
+test('Field：labelExtra 渲染在标签行，update 可替换且移除旧内容', (t) => {
+  const harness = createHarness(t)
+  const chip = StatusChip({ text: '已配置', tone: 'ok' }, harness.options)
+  const field = Field({ label: 'API Key', labelExtra: chip.element }, harness.options)
+  const root = stub(field.element)
+  const label = byClassOne(root, 'bio-ui-field-label')
+  assert.ok(label !== undefined)
+  assert.equal(chip.element.parentNode, label, '附加内容与字段名同一行')
+
+  const next = StatusChip({ text: '未配置', tone: 'muted' }, harness.options)
+  field.update({ labelExtra: next.element })
+  assert.equal(chip.element.parentNode, null, '旧附加内容必须移除')
+  assert.equal(next.element.parentNode, label)
+  assert.match(label.textContent, /API Key.*未配置/u)
+})
+
 /* ── TextInput ────────────────────────────────────────────── */
 
 test('TextInput：输入/失焦回调带值，type/placeholder 生效', (t) => {
@@ -603,6 +619,17 @@ test('TextInput：password 可见切换，update 不重建内部 input', (t) => 
   assert.equal(byClassOne(root, 'bio-ui-input-reveal'), undefined, '非密码类型移除切换按钮')
   assert.equal(input.type, 'text')
   assert.equal(input.getAttribute('aria-invalid'), null)
+})
+
+test('TextInput：disabled 同时禁用密码可见切换按钮', (t) => {
+  const harness = createHarness(t)
+  const text = TextInput({ type: 'password', reveal: true, disabled: true }, harness.options)
+  const reveal = byClassOne(stub(text.element), 'bio-ui-input-reveal')
+  assert.ok(reveal !== undefined)
+  assert.equal(reveal.disabled, true, '禁用输入时不能继续查看密钥')
+
+  text.update({ disabled: false })
+  assert.equal(reveal.disabled, false)
 })
 
 test('TextInput：destroy 解绑 input/change 监听并移除容器', (t) => {

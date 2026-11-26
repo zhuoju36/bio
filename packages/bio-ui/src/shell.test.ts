@@ -133,6 +133,10 @@ class StubElement {
     return this.attributes.get(name) ?? null
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name)
+  }
+
   append(...nodes: Array<StubElement | StubText | string>): void {
     for (const node of nodes) {
       const child =
@@ -323,6 +327,9 @@ function createHarness(
   } = {},
 ): Harness {
   const doc = new StubDocument()
+  // 设置分区上下文里的原语（语言下拉等）按原语契约走全局 `document`；浏览器
+  // 里本来就是外壳所在文档，替身测试必须显式装上，否则原语会抛"需要 Document"。
+  ;(globalThis as unknown as { document: StubDocument }).document = doc
   const root = doc.createElement('div')
   const store = options.store ?? createMemoryLayoutStore()
   const shell = createShell({

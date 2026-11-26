@@ -25,6 +25,7 @@
 
 import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@zhuoju36/bio-i18n'
 import type { Locale } from '@zhuoju36/bio-i18n'
+import { Field, Select } from './primitives.ts'
 import type { SettingsSection } from './types.ts'
 import './messages.ts'
 
@@ -127,42 +128,34 @@ export function createLanguageSettingsSection(store?: LocaleStore): SettingsSect
     order: 10,
     group: 'interface',
     icon: '⌘',
-    render(container) {
-      const doc = container.ownerDocument
-      const label = doc.createElement('label')
-      label.className = 'bio-settings-field'
-      const caption = doc.createElement('span')
-      caption.className = 'bio-settings-label'
-      caption.textContent = t('settings.language')
-      const select = doc.createElement('select')
-      select.className = 'bio-settings-select'
-      select.id = 'bio-settings-locale'
-      // 稳定 id/name：Playwright 复核与将来的无障碍标签都靠它定位，
-      // 不依赖 "第几个 select"。
-      select.name = 'locale'
-      for (const [value, text] of [
-        ['zh-CN', '中文（zh-CN）'],
-        ['en-US', 'English（en-US）'],
-      ] as const) {
-        const option = doc.createElement('option')
-        option.value = value
-        option.textContent = text
-        select.append(option)
-      }
-      select.value = getLocale()
-      select.addEventListener('change', () => {
-        const next = select.value
-        // 下拉值来自我们自己写死的 option，理论上一定合法；仍然用白名单
-        // 兜住"开发者工具改了 value、或浏览器自动填充了脏值"。
-        if (!isLocale(next)) return
-        changeLocale(next, store)
+    render(container, context) {
+      const { Field, Select } = context.ui
+      const select = Select({
+        id: 'bio-settings-locale',
+        name: 'locale',
+        ariaLabel: t('settings.language'),
+        options: [
+          { value: 'zh-CN', label: '中文（zh-CN）' },
+          { value: 'en-US', label: 'English（en-US）' },
+        ],
+        value: getLocale(),
+        onChange: (next) => {
+          // 下拉值来自我们自己写死的 option，理论上一定合法；仍然用白名单
+          // 兜住"开发者工具改了 value、或浏览器自动填充了脏值"。
+          if (!isLocale(next)) return
+          changeLocale(next, store)
+        },
       })
-      label.append(caption, select)
-      const hint = doc.createElement('p')
-      hint.className = 'bio-muted'
-      hint.textContent = t('settings.language.hint')
-      container.append(label, hint)
-      return () => {}
+      const field = Field({
+        label: t('settings.language'),
+        hint: t('settings.language.hint'),
+        control: select.element,
+      })
+      container.append(field.element)
+      return () => {
+        select.destroy()
+        field.destroy()
+      }
     },
   }
 }

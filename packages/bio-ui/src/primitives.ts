@@ -46,6 +46,27 @@ export interface PrimitiveHandle<E extends HTMLElement = HTMLElement> {
   destroy(): void
 }
 
+/**
+ * 13 个原语的集合，供需要整体注入的宿主使用（设置分区上下文等）。
+ *
+ * 用 `typeof` 而不是再写一遍签名：原语增删字段时这里自动跟随，不会漂移。
+ */
+export interface UiPrimitives {
+  readonly Button: typeof Button
+  readonly IconButton: typeof IconButton
+  readonly Field: typeof Field
+  readonly TextInput: typeof TextInput
+  readonly Select: typeof Select
+  readonly Checkbox: typeof Checkbox
+  readonly Switch: typeof Switch
+  readonly Card: typeof Card
+  readonly Section: typeof Section
+  readonly StatusChip: typeof StatusChip
+  readonly FormRow: typeof FormRow
+  readonly Toolbar: typeof Toolbar
+  readonly Spacer: typeof Spacer
+}
+
 /* ── 运行时与 DOM 小工具 ───────────────────────────────────── */
 
 interface Runtime {
@@ -488,6 +509,14 @@ export interface FieldProps {
   readonly htmlFor?: string
   readonly control?: HTMLElement | null
   readonly children?: readonly HTMLElement[]
+  /**
+   * 标签行右侧的附加内容（状态 chip 等）。
+   *
+   * 设置页需要把「已配置 / 已覆盖」放在字段名旁边；如果这些内容只能放进
+   * `hint`，就会与说明文字混在一起，也会丢掉 chip 的语义色。附加内容不参与
+   * label[for] 关联，只是同一行的展示元素。
+   */
+  readonly labelExtra?: HTMLElement | readonly HTMLElement[] | null
   readonly className?: string
 }
 
@@ -500,6 +529,7 @@ export interface FieldUpdate {
   readonly htmlFor?: string | undefined
   readonly control?: HTMLElement | null | undefined
   readonly children?: readonly HTMLElement[] | undefined
+  readonly labelExtra?: HTMLElement | readonly HTMLElement[] | null | undefined
   readonly className?: string | undefined
 }
 
@@ -516,6 +546,7 @@ interface FieldState {
   required: boolean
   htmlFor: string
   controls: readonly HTMLElement[]
+  labelExtras: readonly HTMLElement[]
   className: string
 }
 
@@ -540,6 +571,7 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
     required: props.required === true,
     htmlFor: props.htmlFor ?? '',
     controls: toNodeList([...(props.control != null ? [props.control] : []), ...(props.children ?? [])]),
+    labelExtras: toNodeList(props.labelExtra),
     className: props.className ?? '',
   }
 
@@ -551,6 +583,11 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
   requiredMark.setAttribute('aria-hidden', 'true')
   requiredMark.textContent = '*'
   labelElement.append(labelText, requiredMark)
+
+  const renderLabelExtras = (): void => {
+    for (const extra of state.labelExtras) labelElement.append(extra)
+  }
+  renderLabelExtras()
 
   const controlSlot = makeElement(doc, 'div', 'bio-ui-field-control')
   const hintElement = makeElement(doc, 'p', 'bio-ui-field-hint')
@@ -645,6 +682,11 @@ export function Field(props: FieldProps, options?: PrimitiveOptions): FieldHandl
           ...children,
         ])
         renderControls()
+      }
+      if (patch.labelExtra !== undefined) {
+        for (const extra of state.labelExtras) extra.remove()
+        state.labelExtras = toNodeList(patch.labelExtra)
+        renderLabelExtras()
       }
       syncMessages()
       syncAssociation()
@@ -767,6 +809,9 @@ export function TextInput(
 
   const syncDisabled = (): void => {
     input.disabled = state.disabled
+    // 输入框禁用时，显示/隐藏按钮也不能继续操作：否则用户能"查看"一个
+    // 当前上下文不允许编辑的密钥。TextInput 只有这一个附属控件，直接同步。
+    if (revealButton !== null) revealButton.disabled = state.disabled
   }
 
   const handleReveal = (): void => {
@@ -817,8 +862,9 @@ export function TextInput(
   input.addEventListener('change', handleChange)
 
   syncInvalid()
-  syncDisabled()
+  // 先建 reveal 按钮再同步 disabled：syncDisabled 会同时禁用那个按钮。
   syncReveal()
+  syncDisabled()
 
   let destroyed = false
 

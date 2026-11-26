@@ -467,248 +467,6 @@ export function removeConfirmText(root) {
 
 /* ───────────────────────────── DOM ───────────────────────────── */
 
-const ROOTS_STYLES = `
-.bio-roots {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  color: var(--bio-text, #d8e2ec);
-  font: 12.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-.bio-roots-note {
-  margin: 0;
-  color: var(--bio-muted, #7d8b9a);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11px;
-  word-break: break-all;
-}
-.bio-roots-warning {
-  margin: 0;
-  padding: 6px 10px;
-  border-left: 2px solid var(--bio-warn, #ffb454);
-  color: var(--bio-warn, #ffb454);
-  white-space: pre-wrap;
-}
-.bio-roots-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.bio-roots-row {
-  padding: 12px 14px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 8px;
-  background: #111821;
-}
-.bio-roots-row.is-missing {
-  border-color: #7a3b3b;
-}
-.bio-roots-row-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.bio-roots-name {
-  color: var(--bio-text, #d8e2ec);
-  font-size: 13px;
-  font-weight: 600;
-}
-.bio-roots-badge {
-  flex: none;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: #1b2836;
-  color: #9fb3c6;
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-.bio-roots-badge.is-default {
-  background: var(--bio-sel, #17384a);
-  color: var(--bio-accent, #4cc2ff);
-}
-.bio-roots-badge.is-missing {
-  background: #3a1f1f;
-  color: #ff9d9d;
-}
-.bio-roots-status-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.bio-roots-spacer {
-  flex: 1 1 auto;
-}
-.bio-roots-actions {
-  flex: none;
-  display: flex;
-  gap: 6px;
-}
-.bio-roots-actions button {
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--bio-muted, #7d8b9a);
-  font: inherit;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-.bio-roots-actions button:hover:not(:disabled) {
-  background: var(--bio-row, #141b23);
-  border-color: var(--bio-muted, #7d8b9a);
-  color: var(--bio-text, #d8e2ec);
-}
-.bio-roots-actions button.is-danger {
-  border-color: var(--bio-error, #ff6b6b);
-  color: var(--bio-error, #ff6b6b);
-}
-.bio-roots-actions button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.bio-roots-path {
-  margin-top: 8px;
-  overflow: hidden;
-  color: var(--bio-muted, #7d8b9a);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.5px;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.bio-roots-error-detail {
-  margin-top: 4px;
-  color: #ff9d9d;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.bio-roots-inline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-}
-.bio-roots-inline input {
-  flex: 1 1 180px;
-  min-width: 0;
-  height: 30px;
-  padding: 0 9px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 6px;
-  background: var(--bio-field, #0d1218);
-  color: var(--bio-text, #d8e2ec);
-  font: inherit;
-}
-.bio-roots-inline input:focus,
-.bio-roots-field input:focus {
-  outline: none;
-  border-color: var(--bio-accent, #4cc2ff);
-  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.28);
-}
-.bio-roots-confirm {
-  margin-top: 10px;
-  padding: 8px 10px;
-  border: 1px solid #6b3a3a;
-  border-radius: 6px;
-  background: #1c1113;
-  color: #ffc9c9;
-  white-space: pre-wrap;
-}
-.bio-roots-add {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 8px;
-  background: #111821;
-}
-.bio-roots-add-title {
-  color: var(--bio-text, #d8e2ec);
-  font-size: 13px;
-  font-weight: 600;
-}
-.bio-roots-add-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-flow: row dense;
-  gap: 12px 14px;
-}
-.bio-roots-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-.bio-roots-field.is-full {
-  grid-column: 1 / -1;
-}
-.bio-roots-field label {
-  color: var(--bio-muted, #7d8b9a);
-  font-size: 11.5px;
-}
-.bio-roots-field input {
-  box-sizing: border-box;
-  width: 100%;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--bio-line, #26313d);
-  border-radius: 6px;
-  background: var(--bio-field, #0d1218);
-  color: var(--bio-text, #d8e2ec);
-  font: inherit;
-  font-size: 12.5px;
-}
-.bio-roots-add-actions {
-  display: flex;
-  justify-content: flex-end;
-}
-.bio-roots-add-actions button {
-  height: 32px;
-  padding: 0 16px;
-  border: 1px solid var(--bio-accent-dim, #1d4a63);
-  border-radius: 6px;
-  background: var(--bio-accent, #4cc2ff);
-  color: #0b1117;
-  font: inherit;
-  font-size: 12.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.bio-roots-add-actions button:hover:not(:disabled) {
-  filter: brightness(1.08);
-}
-.bio-roots-add-actions button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.bio-roots-status {
-  margin: 0;
-  min-height: 16px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.bio-roots-status.is-ok {
-  color: var(--bio-ok, #5dd39e);
-}
-.bio-roots-status.is-error {
-  color: var(--bio-error, #ff6b6b);
-}
-@media (max-width: 720px) {
-  .bio-roots-add-fields {
-    grid-template-columns: 1fr;
-  }
-}
-`
-
 /** 建一个元素；文本一律 `textContent`（根名/路径不会被当成 HTML）。 */
 function el(doc, tag, className, text) {
   const element = doc.createElement(tag)
@@ -722,6 +480,10 @@ function el(doc, tag, className, text) {
  *
  * `title` / `description` 是 getter：外壳每次渲染设置页都会重新读，切语言后
  * 分区标题也跟着变。
+ *
+ * P1b：根记录/添加表单改用 `Card` / `Field` / `TextInput` / `Button` /
+ * `StatusChip` 原语；原语由设置分区上下文注入（本模块也被 Node 单测直接
+ * import，不能写 `/vendor/bio-ui` 这类浏览器绝对路径）。
  */
 export function createWorkspaceRootsSection(options = {}) {
   return {
@@ -735,14 +497,12 @@ export function createWorkspaceRootsSection(options = {}) {
     order: 30,
     group: 'project',
     icon: '▤',
-    render(container) {
+    render(container, context) {
       const doc = container.ownerDocument ?? globalThis.document
-      // 样式注入由宿主通过 facade 传入（P0 统一注入器）。本模块被 Node 测试
-      // 直接 import，不能写 `/vendor/bio-ui` 这类浏览器绝对路径；没有注入器时
-      // 只跳过样式（测试只测逻辑），生产装配始终由 app.js 传入。
-      if (typeof options.injectStylesOnce === 'function') {
-        options.injectStylesOnce('bio-demo.workspace-roots', ROOTS_STYLES, { doc })
-      }
+      const { Button, Card, Field, Spacer, StatusChip, TextInput, Toolbar } = context.ui
+      // `options` 保留旧调用方签名（app.js 仍传 injectStylesOnce）；迁移后
+      // 根目录分区自己的 CSS 已删除，这个选项不再使用。
+      void options
 
       const root = el(doc, 'div', 'bio-roots')
       root.setAttribute('data-role', 'workspace-roots')
@@ -762,6 +522,13 @@ export function createWorkspaceRootsSection(options = {}) {
       const draft = { name: '', path: '', id: '' }
       let busy = false
       let loadToken = 0
+      /** 本次 render 创建的原语句柄；重绘前逐个 destroy，避免监听/样式泄漏。 */
+      let disposables = []
+
+      const track = (handle) => {
+        disposables.push(handle)
+        return handle
+      }
 
       const setStatus = (text, kind = '') => {
         status.textContent = typeof text === 'string' ? text : ''
@@ -770,11 +537,17 @@ export function createWorkspaceRootsSection(options = {}) {
 
       const currentRoot = (id) => snapshot.roots.find((item) => item.id === id)
 
-      const request = (action, fields) =>
-        rootsRequest({ action, fields })
+      const request = (action, fields) => rootsRequest({ action, fields })
 
       const applySnapshot = (next) => {
         snapshot = next
+      }
+
+      /** 状态 chip：色调只表达语义，文案仍来自 i18n。 */
+      const chip = (text, tone, role) => {
+        const handle = track(StatusChip({ text, tone }))
+        if (role !== undefined) handle.element.dataset['role'] = role
+        return handle.element
       }
 
       const renderRootRow = (item) => {
@@ -782,154 +555,170 @@ export function createWorkspaceRootsSection(options = {}) {
         row.dataset['rootId'] = item.id
         row.dataset['role'] = 'roots-row'
 
+        const card = track(Card({ padding: 'sm' }))
         const head = el(doc, 'div', 'bio-roots-row-head')
         const name = el(doc, 'span', 'bio-roots-name', item.name)
         name.dataset['role'] = 'roots-row-name'
         head.append(name)
         if (item.isDefault) {
-          const badge = el(doc, 'span', 'bio-roots-badge is-default', t('roots.default-badge'))
-          badge.dataset['role'] = 'roots-default-badge'
-          head.append(badge)
+          head.append(chip(t('roots.default-badge'), 'info', 'roots-default-badge'))
         }
-        head.append(el(doc, 'span', 'bio-roots-spacer'))
+        head.append(track(Spacer()).element)
 
         // 状态拆成三枚 chip（存在 / 可写 / 项目数），比一整行复合徽标好扫读。
         const statusChips = el(doc, 'span', 'bio-roots-status-chips')
-        const chips = [
-          item.exists ? t('roots.exists') : t('roots.missing'),
-          item.writable ? t('roots.writable') : t('roots.readonly'),
-          t('roots.projects', {
-            count: Number.isFinite(item.projectCount) ? String(item.projectCount) : '0',
-          }),
-        ]
-        chips.forEach((text, index) => {
-          const chip = el(
-            doc,
-            'span',
-            `bio-roots-badge${index === 0 && !item.exists ? ' is-missing' : ''}`,
-            text,
-          )
-          if (index === 0) chip.dataset['role'] = 'roots-row-status'
-          statusChips.append(chip)
-        })
+        statusChips.append(
+          chip(
+            item.exists ? t('roots.exists') : t('roots.missing'),
+            item.exists ? 'ok' : 'error',
+            'roots-row-status',
+          ),
+          chip(item.writable ? t('roots.writable') : t('roots.readonly'), item.writable ? 'ok' : 'warn'),
+          chip(
+            t('roots.projects', {
+              count: Number.isFinite(item.projectCount) ? String(item.projectCount) : '0',
+            }),
+            'muted',
+          ),
+        )
         head.append(statusChips)
 
-        const actions = el(doc, 'span', 'bio-roots-actions')
-        const renameButton = el(doc, 'button', undefined, t('roots.rename'))
-        renameButton.type = 'button'
-        renameButton.dataset['action'] = 'rename-root'
-        renameButton.addEventListener('click', () => {
-          renamingId = item.id
-          renameValue = item.name
-          pendingRemoveId = null
-          render()
-        })
-        const removeButton = el(doc, 'button', 'is-danger', t('roots.remove'))
-        removeButton.type = 'button'
-        removeButton.dataset['action'] = 'remove-root'
-        removeButton.disabled = item.isDefault || busy
-        if (item.isDefault) removeButton.title = t('roots.default-protected')
-        removeButton.addEventListener('click', () => {
-          pendingRemoveId = item.id
-          renamingId = null
-          render()
-        })
-        actions.append(renameButton, removeButton)
-        head.append(actions)
-        row.append(head)
+        const renameButton = track(
+          Button({
+            label: t('roots.rename'),
+            size: 'sm',
+            onClick: () => {
+              renamingId = item.id
+              renameValue = item.name
+              pendingRemoveId = null
+              render()
+            },
+          }),
+        )
+        renameButton.element.dataset['action'] = 'rename-root'
+        const removeButton = track(
+          Button({
+            label: t('roots.remove'),
+            size: 'sm',
+            variant: 'danger',
+            disabled: item.isDefault || busy,
+            ...(item.isDefault ? { title: t('roots.default-protected') } : {}),
+            onClick: () => {
+              pendingRemoveId = item.id
+              renamingId = null
+              render()
+            },
+          }),
+        )
+        removeButton.element.dataset['action'] = 'remove-root'
+        head.append(renameButton.element, removeButton.element)
+        card.body.append(head)
 
         const pathLine = el(doc, 'div', 'bio-roots-path', item.path)
         pathLine.title = item.path
         pathLine.dataset['role'] = 'roots-row-path'
-        row.append(pathLine)
+        card.body.append(pathLine)
 
         if (item.error !== undefined) {
-          row.append(el(doc, 'div', 'bio-roots-error-detail', item.error))
+          card.body.append(el(doc, 'div', 'bio-roots-error-detail', item.error))
         }
 
         if (renamingId === item.id) {
-          const inline = el(doc, 'div', 'bio-roots-inline')
-          const input = el(doc, 'input')
-          input.type = 'text'
-          input.value = renameValue
-          input.maxLength = ROOT_NAME_MAX_LENGTH
-          input.dataset['role'] = 'roots-rename-input'
-          input.addEventListener('input', () => {
-            renameValue = input.value
-          })
-          const save = el(doc, 'button', undefined, t('roots.save'))
-          save.type = 'button'
-          save.dataset['action'] = 'rename-save'
-          save.disabled = busy
-          save.addEventListener('click', () => {
-            void submitRename(item)
-          })
-          const cancel = el(doc, 'button', undefined, t('roots.cancel'))
-          cancel.type = 'button'
-          cancel.dataset['action'] = 'rename-cancel'
-          cancel.addEventListener('click', () => {
-            renamingId = null
-            render()
-          })
-          inline.append(input, save, cancel)
-          row.append(inline)
+          const input = track(
+            TextInput({
+              value: renameValue,
+              ariaLabel: t('roots.rename'),
+              onInput: (value) => {
+                renameValue = value
+              },
+            }),
+          )
+          input.input.maxLength = ROOT_NAME_MAX_LENGTH
+          input.element.dataset['role'] = 'roots-rename-input'
+          const save = track(
+            Button({
+              label: t('roots.save'),
+              size: 'sm',
+              disabled: busy,
+              onClick: () => {
+                void submitRename(item)
+              },
+            }),
+          )
+          save.element.dataset['action'] = 'rename-save'
+          const cancel = track(
+            Button({
+              label: t('roots.cancel'),
+              size: 'sm',
+              onClick: () => {
+                renamingId = null
+                render()
+              },
+            }),
+          )
+          cancel.element.dataset['action'] = 'rename-cancel'
+          const inline = track(
+            Toolbar({ children: [input.element, save.element, cancel.element] }),
+          )
+          inline.element.classList.add('bio-roots-inline')
+          card.body.append(inline.element)
         }
 
         if (pendingRemoveId === item.id) {
           const confirm = el(doc, 'div', 'bio-roots-confirm', removeConfirmText(item))
           confirm.dataset['role'] = 'roots-remove-confirm'
-          const inline = el(doc, 'div', 'bio-roots-inline')
-          const confirmButton = el(doc, 'button', undefined, t('roots.confirm-remove'))
-          confirmButton.type = 'button'
-          confirmButton.dataset['action'] = 'remove-confirm'
-          confirmButton.disabled = busy
-          confirmButton.addEventListener('click', () => {
-            void submitRemove(item)
-          })
-          const cancel = el(doc, 'button', undefined, t('roots.cancel'))
-          cancel.type = 'button'
-          cancel.dataset['action'] = 'remove-cancel'
-          cancel.addEventListener('click', () => {
-            pendingRemoveId = null
-            render()
-          })
-          inline.append(confirmButton, cancel)
-          row.append(confirm, inline)
+          const confirmButton = track(
+            Button({
+              label: t('roots.confirm-remove'),
+              size: 'sm',
+              variant: 'danger',
+              disabled: busy,
+              onClick: () => {
+                void submitRemove(item)
+              },
+            }),
+          )
+          confirmButton.element.dataset['action'] = 'remove-confirm'
+          const cancel = track(
+            Button({
+              label: t('roots.cancel'),
+              size: 'sm',
+              onClick: () => {
+                pendingRemoveId = null
+                render()
+              },
+            }),
+          )
+          cancel.element.dataset['action'] = 'remove-cancel'
+          const inline = track(
+            Toolbar({ children: [confirmButton.element, cancel.element] }),
+          )
+          inline.element.classList.add('bio-roots-inline')
+          card.body.append(confirm, inline.element)
         }
 
+        row.append(card.element)
         return row
       }
 
       const renderAddForm = () => {
-        const form = el(doc, 'div', 'bio-roots-add')
-        form.dataset['role'] = 'roots-add'
-        form.append(el(doc, 'div', 'bio-roots-add-title', t('roots.add-title')))
+        const card = track(Card({ title: t('roots.add-title') }))
+        card.element.dataset['role'] = 'roots-add'
 
         const field = (labelText, input, placeholder, role, full = false) => {
-          const row = el(doc, 'div', `bio-roots-field${full ? ' is-full' : ''}`)
-          const label = el(doc, 'label', undefined, labelText)
-          input.type = 'text'
-          input.placeholder = placeholder
-          input.dataset['role'] = role
-          row.append(label, input)
-          return row
+          const control = input.input
+          control.placeholder = placeholder
+          control.dataset['role'] = role
+          const wrapper = el(doc, 'div', `bio-roots-field${full ? ' is-full' : ''}`)
+          wrapper.append(
+            track(Field({ label: labelText, control: input.element })).element,
+          )
+          return wrapper
         }
-        const nameInput = el(doc, 'input')
-        nameInput.value = draft.name
-        nameInput.maxLength = ROOT_NAME_MAX_LENGTH
-        nameInput.addEventListener('input', () => {
-          draft.name = nameInput.value
-        })
-        const pathInput = el(doc, 'input')
-        pathInput.value = draft.path
-        pathInput.addEventListener('input', () => {
-          draft.path = pathInput.value
-        })
-        const idInput = el(doc, 'input')
-        idInput.value = draft.id
-        idInput.addEventListener('input', () => {
-          draft.id = idInput.value
-        })
+        const nameInput = track(TextInput({ value: draft.name, onInput: (value) => (draft.name = value) }))
+        nameInput.input.maxLength = ROOT_NAME_MAX_LENGTH
+        const pathInput = track(TextInput({ value: draft.path, onInput: (value) => (draft.path = value) }))
+        const idInput = track(TextInput({ value: draft.id, onInput: (value) => (draft.id = value) }))
 
         const fields = el(doc, 'div', 'bio-roots-add-fields')
         fields.append(
@@ -944,24 +733,32 @@ export function createWorkspaceRootsSection(options = {}) {
           field(t('roots.id-label'), idInput, t('roots.id-placeholder'), 'roots-add-id'),
         )
 
-        const addButton = el(doc, 'button', undefined, busy ? t('roots.adding') : t('roots.add'))
-        addButton.type = 'button'
-        addButton.dataset['action'] = 'add-root'
-        addButton.disabled = busy
-        addButton.addEventListener('click', () => {
-          void submitAdd()
-        })
-        const actions = el(doc, 'div', 'bio-roots-add-actions')
-        actions.append(addButton)
-        form.append(fields, actions)
-        return form
+        const addButton = track(
+          Button({
+            label: busy ? t('roots.adding') : t('roots.add'),
+            variant: 'primary',
+            disabled: busy,
+            onClick: () => {
+              void submitAdd()
+            },
+          }),
+        )
+        addButton.element.dataset['action'] = 'add-root'
+        const toolbar = track(Toolbar({ align: 'end', children: [addButton.element] }))
+        card.body.append(fields, toolbar.element)
+        return card.element
+      }
+
+      /** 清掉上一次 render 创建的 DOM/监听；status 元素本身保留。 */
+      const resetRendered = () => {
+        for (const handle of disposables.reverse()) handle.destroy()
+        disposables = []
+        root.textContent = ''
+        root.append(status)
       }
 
       function render() {
-        // 只重画内容，不重画 status 元素本身（避免丢掉 is-error/is-ok 类之外
-        // 的滚动位置；内容高度很小，直接重建即可）。
-        root.textContent = ''
-        root.append(status)
+        resetRendered()
         if (snapshot.configPath !== '') {
           const note = el(doc, 'p', 'bio-roots-note', t('roots.config', { path: snapshot.configPath }))
           note.dataset['role'] = 'roots-config-path'
@@ -1068,7 +865,7 @@ export function createWorkspaceRootsSection(options = {}) {
       return () => {
         loadToken += 1
         unsubscribe()
-        style.remove()
+        resetRendered()
         root.remove()
       }
     },
