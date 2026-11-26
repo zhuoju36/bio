@@ -104,7 +104,7 @@ p110 夹具是一份真实可求解的混合模型（`StructModelStore` 生成 v
 - 1 根与体块不共结点的框架悬臂（混合模型）；
 - 体块 `points` 全部省略；框架 #4 额外带 `vertices`（触发
   `member-vertices-ignored` warning，用来验诊断码可读）；
-- 3 个不共线结点固定（支座锚点走 `memberVertices` 回退）；
+- 3 个不共线结点固定（支座锚点走 `memberAnchorPoints` 回退）；
 - 3 条平动节点荷载 + 1 条 `linear-add` 组合；
 - 真 femrs 求解：恒载结果含 3 个体单元的 `solidStresses`（hex8 ×2、tet4 ×1）。
 
