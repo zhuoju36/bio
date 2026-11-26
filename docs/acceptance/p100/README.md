@@ -154,11 +154,11 @@ interface CaseMassSource {
 | `pnpm test` | 通过 |
 | `check:styles` | 新增违规 **0**（新对话框用 `setAttribute('style')` 写法，沿用 time-function-dialog 的约定） |
 | i18n 覆盖率 | 66.5%（阈值 65.9%） |
-| src 测试 | 2890（基线 2868） |
+| src 测试 | 2897（基线 2868） |
 | packages/*/test | 289（基线 289） |
 | workbench client | 832（基线 822） |
 | demo src | 588（基线 582） |
-| analysis | 849（基线 837） |
+| analysis | 854（基线 837） |
 | model | 529（基线 515） |
 | norm-cn | 156（基线 156） |
 
@@ -170,7 +170,8 @@ interface CaseMassSource {
   同结点求和、`fz/g` 换算、legacy 不产 IR、错误分支、改名同步、CRUD 撤销；
 - `packages/bio-struct-solver-femrs/src/mass-source.integration.test.ts`：
   真实内核的 1/√2 对拍、`selfWeight=false`、NodalLoad 派生转质量、
-  时程 / 反应谱路径；
+  时程 / 反应谱路径；`solver.test.ts` 另加替身断言（密度清零 + 6 分量
+  `addNodalMass` 调用）；
 - `packages/bio-plugin-struct-workbench/client/test/mass-source-dialog.test.js`：
   对话框纯函数 / 校验 / 模型树分组 / 工况下拉；
 - `examples/bio-demo-web/src/definitions.test.ts` 与

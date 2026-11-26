@@ -2647,3 +2647,94 @@ test('IR 强制位移：多条同 (结点, 自由度) 不判重（按自由度�
   })
   assert.ok(issues.some((issue) => issue.code === 'prescribed-displacement-invalid'))
 })
+
+/* ───────────────────── IR 质量源（派生产出 / 手写 IR）───────────────────── */
+
+function modalWithMassSource(massSource: unknown): AnalysisModel {
+  return {
+    ...validModel(),
+    dofs: 6,
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSourceName: '设备', method: 'eigen' },
+        // 运行时坏输入：类型断言只为构造坏 IR。
+        massSource: massSource as never,
+      },
+    ],
+  }
+}
+
+test('IR 质量源：合法 selfWeight + 6 分量节点质量不报问题', () => {
+  const report = validateAnalysisModel(
+    modalWithMassSource({
+      selfWeight: false,
+      nodalMasses: [{ node: 2, values: [1000, 1000, 1000, 0, 0, 0] }],
+    }),
+    types(),
+  )
+  assert.equal(report.issues.filter((issue) => issue.code.startsWith('masssource')).length, 0)
+})
+
+test('IR 质量源：结点不存在 / 分量负数 / 6 分量个数不对 → 各自可操作 error', () => {
+  const missingNode = validateAnalysisModel(
+    modalWithMassSource({
+      selfWeight: true,
+      nodalMasses: [{ node: 999, values: [1, 0, 0, 0, 0, 0] }],
+    }),
+    types(),
+  )
+  assert.ok(missingNode.issues.some((issue) => issue.code === 'masssource-node-missing'))
+
+  const negative = validateAnalysisModel(
+    modalWithMassSource({
+      selfWeight: true,
+      nodalMasses: [{ node: 2, values: [1, -1, 0, 0, 0, 0] }],
+    }),
+    types(),
+  )
+  assert.ok(negative.issues.some((issue) => issue.code === 'masssource-values-invalid'))
+
+  const wrongLength = validateAnalysisModel(
+    modalWithMassSource({
+      selfWeight: true,
+      nodalMasses: [{ node: 2, values: [1, 0, 0] }],
+    }),
+    types(),
+  )
+  assert.ok(wrongLength.issues.some((issue) => issue.code === 'masssource-values-invalid'))
+})
+
+test('IR 质量源：selfWeight=false 且没有质量 → error；3 自由度给转动 → error', () => {
+  const empty = validateAnalysisModel(
+    modalWithMassSource({ selfWeight: false, nodalMasses: [] }),
+    types(),
+  )
+  assert.ok(empty.issues.some((issue) => issue.code === 'masssource-empty'))
+
+  const rotationModel = modalWithMassSource({
+    selfWeight: true,
+    nodalMasses: [{ node: 2, values: [0, 0, 0, 5, 0, 0] }],
+  })
+  const rotation = validateAnalysisModel({ ...rotationModel, dofs: 3 }, types())
+  assert.ok(rotation.issues.some((issue) => issue.code === 'masssource-rotation-unsupported'))
+})
+
+test('IR 质量源：静力 / 屈曲工况带 massSource → warning（不参与求解，但不静默）', () => {
+  const model = validModel()
+  const report = validateAnalysisModel(
+    {
+      ...model,
+      cases: [
+        {
+          ...linearCase('恒载'),
+          massSource: { selfWeight: true, nodalMasses: [] },
+        },
+      ],
+    },
+    types(),
+  )
+  const issue = report.issues.find((candidate) => candidate.code === 'masssource-not-applicable')
+  assert.equal(issue?.severity, 'warning')
+})

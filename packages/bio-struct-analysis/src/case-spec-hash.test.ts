@@ -113,3 +113,34 @@ test('inputHash：组合的规范类别 category 参与哈希（P3 新增字段�
   // 会让旧结果看起来仍然有效。
   assert.notEqual(hashAnalysisModel(fundamental), hashAnalysisModel(unclassified))
 })
+
+test('inputHash：解析后的 massSource（自重开关 / 节点质量）必须进哈希', () => {
+  const base: AnalysisCase = {
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, massSourceName: '设备', method: 'eigen' },
+    massSource: { selfWeight: true, nodalMasses: [] },
+  }
+  const withMass: AnalysisCase = {
+    ...base,
+    massSource: {
+      selfWeight: true,
+      nodalMasses: [{ node: 2, values: [1000, 1000, 1000, 0, 0, 0] }],
+    },
+  }
+  const noSelfWeight: AnalysisCase = {
+    ...base,
+    massSource: { selfWeight: false, nodalMasses: [] },
+  }
+  assert.notEqual(hashAnalysisModel(modelWith(base)), hashAnalysisModel(modelWith(withMass)))
+  assert.notEqual(hashAnalysisModel(modelWith(base)), hashAnalysisModel(modelWith(noSelfWeight)))
+  // 同一输入（对象键序无关）必须得到同一哈希。
+  const reordered: AnalysisCase = {
+    ...base,
+    massSource: {
+      nodalMasses: [{ values: [1000, 1000, 1000, 0, 0, 0], node: 2 }],
+      selfWeight: true,
+    },
+  }
+  assert.equal(hashAnalysisModel(modelWith(withMass)), hashAnalysisModel(modelWith(reordered)))
+})

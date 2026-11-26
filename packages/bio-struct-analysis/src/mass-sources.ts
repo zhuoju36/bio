@@ -304,6 +304,8 @@ export function massSourceDefinitionFrom(
               readonly target: { readonly member: number; readonly end: 'i' | 'j' }
               readonly components: readonly number[]
             }
+            // 断言说明：上面已确认 components 是长度 6 的数组且每项是有限数，
+            // 断言只把下标读取从 `number | undefined` 收窄成 `number`。
             return {
               target: { member: mass.target.member, end: mass.target.end },
               components: [

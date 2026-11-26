@@ -1292,6 +1292,8 @@ export function massSourceDefinitionRequest(
               readonly target: { readonly member: number; readonly end: 'i' | 'j' }
               readonly components: readonly number[]
             }
+            // 断言说明：massSourceDefinitionIssues 已确认 components 是长度 6
+            // 的有限数数组；这里只做形状拷贝。
             return {
               target: { member: mass.target.member, end: mass.target.end },
               components: [
