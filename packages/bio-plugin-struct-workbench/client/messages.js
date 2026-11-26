@@ -317,6 +317,9 @@ export const workbenchMessages = {
     'workbench.isolated.delete-confirm': '确定删除孤立节点 {index}？删除后可用 Ctrl+Z 撤销。',
     'workbench.isolated.delete-unavailable': '当前没有结构视口（bio-plugin-struct 未装配），无法删除孤立节点。',
     'workbench.tree.support-with-springs': '{preset}（弹簧 {springs}）',
+    'workbench.tree.support-with-dofs': '{preset}（{dofs}）',
+    'workbench.tree.support-dofs': '固定 {dofs}',
+    'workbench.tree.support-spring-dofs': '弹簧 {dofs}',
     'workbench.tree.more': '显示更多（还有 {count} 个）…',
     'workbench.tree.stage-banner': '当前阶段：阶段 {index} · {name}',
     'workbench.tree.stage-banner-detail': '（{active} / {total} 构件）',
@@ -351,6 +354,7 @@ export const workbenchMessages = {
     'workbench.support.roller': '滚动',
     'workbench.support.spring': '弹簧',
     'workbench.support.one-way': '单向',
+    'workbench.support.custom': '自定义',
 
     // ── 属性面板（右栏） ──────────────────────────────────────────────
     'workbench.properties.title': '属性',
@@ -477,6 +481,13 @@ export const workbenchMessages = {
     'workbench.properties.support.preset': '预设',
     'workbench.properties.support.dofs': '固定自由度',
     'workbench.properties.support.no-dofs': '无（弹簧支座）',
+    'workbench.properties.support.spring-dofs': '弹簧自由度',
+    'workbench.properties.support.dofs-edit': '自由度（勾选 = 固定）',
+    'workbench.properties.support.dofs-hint': '任一手动组合会切换到「自定义」预设；同一自由度固定 + 弹簧会报冲突。',
+    'workbench.properties.support.dofs-apply': '应用自由度',
+    'workbench.properties.support.dofs-saved': '已更新自由度',
+    'workbench.properties.support.dofs-unchanged': '没有改动',
+    'workbench.properties.support.dofs-empty': '至少勾选一个自由度，或给该支座保留弹簧刚度。',
     'workbench.properties.support.springs': '弹簧刚度（N/m、N·m/rad）',
     'workbench.properties.support.settlement': '沉降（m、rad）',
     'workbench.properties.axes.title': '局部坐标轴',
@@ -1744,6 +1755,9 @@ export const workbenchMessages = {
     'workbench.isolated.delete-confirm': 'Delete isolated node {index}? You can undo it with Ctrl+Z.', // needs-review
     'workbench.isolated.delete-unavailable': 'No structural viewport is available (bio-plugin-struct is not assembled); cannot delete the isolated node.', // needs-review
     'workbench.tree.support-with-springs': '{preset} (springs {springs})', // needs-review
+    'workbench.tree.support-with-dofs': '{preset} ({dofs})', // needs-review
+    'workbench.tree.support-dofs': 'Fixed {dofs}', // needs-review
+    'workbench.tree.support-spring-dofs': 'Springs {dofs}', // needs-review
     'workbench.tree.more': 'Show more ({count} remaining)…', // needs-review
     'workbench.tree.stage-banner': 'Current stage: stage {index} · {name}', // needs-review
     'workbench.tree.stage-banner-detail': ' ({active} / {total} members)', // needs-review
@@ -1776,6 +1790,7 @@ export const workbenchMessages = {
     'workbench.support.roller': 'Roller', // needs-review
     'workbench.support.spring': 'Spring', // needs-review
     'workbench.support.one-way': 'One-way', // needs-review
+    'workbench.support.custom': 'Custom', // needs-review
 
     'workbench.properties.title': 'Properties', // needs-review
     'workbench.properties.panel': 'Properties', // needs-review
@@ -1899,6 +1914,13 @@ export const workbenchMessages = {
     'workbench.properties.support.preset': 'Preset', // needs-review
     'workbench.properties.support.dofs': 'Fixed DOFs', // needs-review
     'workbench.properties.support.no-dofs': 'None (spring support)', // needs-review
+    'workbench.properties.support.spring-dofs': 'Spring DOFs', // needs-review
+    'workbench.properties.support.dofs-edit': 'DOFs (checked = fixed)', // needs-review
+    'workbench.properties.support.dofs-hint': 'Any manual combination switches the preset to Custom; fixing and springing the same DOF is reported as a conflict.', // needs-review
+    'workbench.properties.support.dofs-apply': 'Apply DOFs', // needs-review
+    'workbench.properties.support.dofs-saved': 'DOFs updated', // needs-review
+    'workbench.properties.support.dofs-unchanged': 'No change', // needs-review
+    'workbench.properties.support.dofs-empty': 'Check at least one DOF, or keep a spring stiffness on this support.', // needs-review
     'workbench.properties.support.springs': 'Spring stiffness (N/m, N·m/rad)', // needs-review
     'workbench.properties.support.settlement': 'Settlement (m, rad)', // needs-review
     'workbench.properties.axes.title': 'Local axes', // needs-review

@@ -196,7 +196,22 @@ export const structMessages = {
     'struct.viewport.support.fixed': "固定（6 个自由度全固定）",
     'struct.viewport.support.pinned': "铰接（固定 3 个平动）",
     'struct.viewport.support.roller': "滚动（只约束竖向 Z）",
-    'struct.viewport.support.dof-note': "六个自由度开关随预设联动（只读）：文档 schema 要求预设与固定掩码一致，不能自由组合。",
+    'struct.viewport.support.spring': "弹性（弹簧刚度，不固定自由度）",
+    'struct.viewport.support.one-way': "单向（当前按只约束竖向 Z 处理）",
+    'struct.viewport.support.custom': "自定义（6 个自由度任选）",
+    'struct.viewport.support.dof-note': "勾选 = 固定该自由度，取消 = 释放；任一手动改动会把预设切换为「自定义」。有局部轴时按局部轴解释。同一自由度既固定又加弹簧会报冲突。",
+    'struct.viewport.support.spring-heading': "弹簧刚度（0 = 不设；平动 N/m、转动 N·m/rad）",
+    'struct.viewport.support.summary-fixed': "固定：{dofs}",
+    'struct.viewport.support.summary-free': "自由：{dofs}",
+    'struct.viewport.support.summary-spring': "弹簧：{dofs}",
+    'struct.viewport.support.summary-none': "无",
+    'struct.viewport.support.error.custom-empty': "自定义预设至少勾选一个自由度，或给至少一个正弹簧刚度（0 = 不设）。",
+    'struct.viewport.support.error.spring-required': "弹性预设必须至少给一个正弹簧刚度；否则等于一个什么都不约束的空支座。",
+    'struct.viewport.support.error.spring-invalid': "弹簧刚度必须是有限的非负数（0 = 不设）。",
+    'struct.viewport.support.legend-title': "支座自由度",
+    'struct.viewport.support.legend-translation': "箭头=平动固定",
+    'struct.viewport.support.legend-rotation': "环=转动固定",
+    'struct.viewport.support.legend-spring': "锯齿=弹簧",
     'struct.viewport.support.no-anchor': "这个点不属于任何构件端点。孤立节点不能直接加支座：请先连一根构件，再选它的端点。",
     'struct.viewport.support.anchor': "锚点：构件 #{id} 的 {end} 端",
     'struct.viewport.support.create-failed': "创建支座失败：{message}",
@@ -467,7 +482,22 @@ export const structMessages = {
     'struct.viewport.support.fixed': "Fixed (all 6 DOFs restrained)", // needs-review
     'struct.viewport.support.pinned': "Pinned (3 translations restrained)", // needs-review
     'struct.viewport.support.roller': "Roller (restrains vertical Z only)", // needs-review
-    'struct.viewport.support.dof-note': "The six DOF switches follow the preset (read-only): the document schema requires the preset and fixed mask to agree, so they cannot be combined freely.", // needs-review
+    'struct.viewport.support.spring': "Spring (stiffness; restrains no DOF)", // needs-review
+    'struct.viewport.support.one-way': "One-way (currently treated as restraining vertical Z only)", // needs-review
+    'struct.viewport.support.custom': "Custom (any of the 6 DOFs)", // needs-review
+    'struct.viewport.support.dof-note': "Checked = restrain that DOF, unchecked = free; any manual change switches the preset to Custom. With local axes the directions are local. Restraining and springing the same DOF is rejected as a conflict.", // needs-review
+    'struct.viewport.support.spring-heading': "Spring stiffness (0 = none; translation N/m, rotation N·m/rad)", // needs-review
+    'struct.viewport.support.summary-fixed': "Fixed: {dofs}", // needs-review
+    'struct.viewport.support.summary-free': "Free: {dofs}", // needs-review
+    'struct.viewport.support.summary-spring': "Springs: {dofs}", // needs-review
+    'struct.viewport.support.summary-none': "none", // needs-review
+    'struct.viewport.support.error.custom-empty': "A custom preset needs at least one restrained DOF or one positive spring stiffness (0 = none).", // needs-review
+    'struct.viewport.support.error.spring-required': "A spring preset needs at least one positive spring stiffness; otherwise it restrains nothing.", // needs-review
+    'struct.viewport.support.error.spring-invalid': "Spring stiffness must be a finite non-negative number (0 = none).", // needs-review
+    'struct.viewport.support.legend-title': "Support DOFs", // needs-review
+    'struct.viewport.support.legend-translation': "arrow = translation fixed", // needs-review
+    'struct.viewport.support.legend-rotation': "ring = rotation fixed", // needs-review
+    'struct.viewport.support.legend-spring': "zigzag = spring", // needs-review
     'struct.viewport.support.no-anchor': "This point is not a member end. An isolated node cannot take a support directly: connect a member first, then pick its end.", // needs-review
     'struct.viewport.support.anchor': "Anchor: member #{id}, end {end}", // needs-review
     'struct.viewport.support.create-failed': "Failed to create the support: {message}", // needs-review

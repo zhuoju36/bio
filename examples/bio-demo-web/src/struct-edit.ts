@@ -198,6 +198,7 @@ const PRESET_LABELS: Readonly<Record<SupportPreset, string>> = {
   roller: '滚动',
   spring: '弹性',
   'one-way': '单向',
+  custom: '自定义',
 }
 
 /* ────────────────────────────── 小工具 ────────────────────────────── */
@@ -2223,6 +2224,17 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     )
   }
 
+  const settlement = raw['settlement']
+  if (settlement !== undefined && !isSixDof(settlement)) {
+    issues.push(
+      issue(
+        'support-settlement-invalid',
+        `支座沉降必须是 6 个有限数（m、rad），实际 ${describeValue(settlement)}。`,
+        'support.settlement',
+      ),
+    )
+  }
+
   // 自定义预设的空组合：fixed=0 且没有正弹簧 / 非零沉降 = 什么都不约束。
   // 这里与服务端校验器 `support-custom-empty` 同一条判据；入口先拦一次，
   // 用户不用等一次往返才看到红框。
@@ -2241,16 +2253,6 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
     }
   }
 
-  const settlement = raw['settlement']
-  if (settlement !== undefined && !isSixDof(settlement)) {
-    issues.push(
-      issue(
-        'support-settlement-invalid',
-        `支座沉降必须是 6 个有限数（m、rad），实际 ${describeValue(settlement)}。`,
-        'support.settlement',
-      ),
-    )
-  }
 
   // 局部坐标轴（ADR-0027）：形状与几何都严格查；坏分量在错误里点名。
   const axesField = raw['axes']

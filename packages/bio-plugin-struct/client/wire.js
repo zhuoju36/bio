@@ -34,6 +34,12 @@
  * 因为一条坏构件整屏白掉（与 `geometry.js` 的契约一致）。
  */
 import { colorScale, distance, isVec3 } from './geometry.js'
+import {
+  perpendicularUnit,
+  rotationArcPoint,
+  rotationArcTangent,
+  supportDofSymbols,
+} from './support-symbols.js'
 
 /** 节点屏幕尺寸（CSS px，`sizeAttenuation: false` 时与距离无关）。 */
 export const WIRE_NODE_PIXELS = 5
@@ -62,6 +68,12 @@ export const WIRE_STYLE = Object.freeze({
   node: Object.freeze([0.347, 0.578, 0.807]),
   nodeSelected: Object.freeze([0.2, 0.72, 1]),
   support: Object.freeze([0.254, 0.31, 0.366]),
+  // 逐自由度符号的轴色：与实体模式 `palette.axisX/Y/Z` 同一工程约定
+  // （x 红 / y 绿 / z 蓝），线框与实体对同一自由度是同一个颜色。
+  axisX: Object.freeze([1, 0.353, 0.353]),
+  axisY: Object.freeze([0.302, 0.824, 0.353]),
+  axisZ: Object.freeze([0.353, 0.608, 1]),
+  spring: Object.freeze([0.478, 0.545, 0.608]),
 })
 
 /** 构件是否可作为一个线段画出（与 `buildMemberMesh` 的零长判据一致）。 */
@@ -372,19 +384,31 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
   }
 }
 
-/** 支座标记的几何尺度：节点下方一个小方块 + 两条斜腿（全是线）。 */
+/** 支座基座标记的几何尺度：节点下方一个小方块 + 两条斜腿（全是线）。 */
 const SUPPORT_SQUARE = 0.5
+
+/** 线框里逐自由度符号的轴色（与实体 `palette.axisX/Y/Z` 同色）。 */
+export function wireSupportColor(colorKey) {
+  return WIRE_STYLE[colorKey] ?? WIRE_STYLE.support
+}
 
 /**
  * 支座 → 极简线标记（一个 `LineSegments` 装全部支座）。
  *
- * 每处支座 6 段：水平小方块 4 段 + 两条从方块角点收向节点的斜腿 2 段。
- * 只画线、不画实体墩/锥/滚轴——那是实体模式的东西。
+ * 每处支座先画一个**小基座**（水平小方块 4 段 + 两条斜腿 2 段），再按
+ * {@link supportDofSymbols} 的逐自由度符号补简化线：
+ *  - 平动固定：一支直线 + 端部横挡（2 段），轴色；
+ *  - 转动固定：一段弧线（约 20 段）+ 端部两小段箭头，轴色；
+ *  - 弹簧自由度：一条锯齿（8 段），`WIRE_STYLE.spring`。
  *
- * @param {readonly {node:number}[]} restraints
+ * 无约束自由度不画；掩码为 0 的弹簧支座只有基座 + 锯齿。旧测试里
+ * `{ node }` 这种没有 `fixed` / `springs` 的畸形支座仍然只有基座 6 段。
+ *
+ * @param {readonly {node:number, fixed?:number, springs?:number[], axes?:object}[]} restraints
  * @param {Map<number, number[]>} coordsByNodeId
  * @param {number} unit 符号尺度（米）
- * @returns {{positions:Float32Array, colors:Float32Array, count:number, skipped:number}}
+ * @returns {{positions:Float32Array, colors:Float32Array, count:number, skipped:number,
+ *   symbols: {translation:number, rotation:number, spring:number}}}
  *   `count` = 线段数（顶点数 = 2 × count）。
  */
 export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
@@ -396,10 +420,11 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
   const scale = Number.isFinite(unit) && unit > 0 ? unit : 0.3
   const half = scale * SUPPORT_SQUARE * 0.5
   const height = scale * 1.2
-  const color = WIRE_STYLE.support
+  const baseColor = WIRE_STYLE.support
 
   const points = []
   const colors = []
+  const symbolCounts = { translation: 0, rotation: 0, spring: 0 }
   let count = 0
   let skipped = 0
   for (const restraint of list) {
@@ -416,7 +441,7 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
       [x + half, y + half, base],
       [x - half, y + half, base],
     ]
-    const pushSegment = (a, b) => {
+    const pushSegment = (a, b, color = baseColor) => {
       points.push(a[0], a[1], a[2], b[0], b[1], b[2])
       colors.push(color[0], color[1], color[2], color[0], color[1], color[2])
       count += 1
@@ -427,6 +452,73 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
     // 两条对角斜腿收向节点：远端支座的轮廓才看得出"撑在节点上"。
     pushSegment(corners[0], [x, y, z])
     pushSegment(corners[2], [x, y, z])
+
+    const built = supportDofSymbols(restraint, coords, scale)
+    for (const symbol of built.symbols) {
+      symbolCounts[symbol.kind] += 1
+      const color = wireSupportColor(symbol.colorKey)
+      const origin = symbol.origin
+      if (symbol.kind === 'translation') {
+        const tip = [
+          origin[0] + symbol.direction[0] * symbol.length,
+          origin[1] + symbol.direction[1] * symbol.length,
+          origin[2] + symbol.direction[2] * symbol.length,
+        ]
+        pushSegment(origin, tip, color)
+        // 端部挡块：横跨箭头方向的一小段，读作"顶住约束面"。
+        const side = perpendicularUnit(symbol.direction)
+        const halfStop = 0.14 * scale
+        pushSegment(
+          [tip[0] - side[0] * halfStop, tip[1] - side[1] * halfStop, tip[2] - side[2] * halfStop],
+          [tip[0] + side[0] * halfStop, tip[1] + side[1] * halfStop, tip[2] + side[2] * halfStop],
+          color,
+        )
+        continue
+      }
+      if (symbol.kind === 'rotation') {
+        const segments = 22
+        let previous = rotationArcPoint(symbol, symbol.startAngle)
+        for (let index = 1; index <= segments; index += 1) {
+          const theta = symbol.startAngle + (symbol.arc * index) / segments
+          const next = rotationArcPoint(symbol, theta)
+          pushSegment(previous, next, color)
+          previous = next
+        }
+        // 端部箭头：两小段，从弧终点回折出箭头形状。
+        const end = symbol.head.position
+        const tangent = rotationArcTangent(symbol, symbol.startAngle + symbol.arc)
+        const side = perpendicularUnit(tangent)
+        const headLength = 0.22 * scale
+        for (const sign of [-1, 1]) {
+          pushSegment(
+            end,
+            [
+              end[0] - tangent[0] * headLength + side[0] * headLength * 0.5 * sign,
+              end[1] - tangent[1] * headLength + side[1] * headLength * 0.5 * sign,
+              end[2] - tangent[2] * headLength + side[2] * headLength * 0.5 * sign,
+            ],
+            color,
+          )
+        }
+        continue
+      }
+      if (symbol.kind === 'spring') {
+        const side = perpendicularUnit(symbol.direction)
+        const segments = 8
+        let previous = origin
+        for (let index = 1; index <= segments; index += 1) {
+          const t = index / segments
+          const lateral = index === segments ? 0 : (index % 2 === 1 ? 1 : -1) * symbol.radius
+          const next = [
+            origin[0] + symbol.direction[0] * symbol.length * t + side[0] * lateral,
+            origin[1] + symbol.direction[1] * symbol.length * t + side[1] * lateral,
+            origin[2] + symbol.direction[2] * symbol.length * t + side[2] * lateral,
+          ]
+          pushSegment(previous, next, color)
+          previous = next
+        }
+      }
+    }
   }
 
   return {
@@ -434,6 +526,7 @@ export function wireSupportGeometry(restraints, coordsByNodeId, unit) {
     colors: new Float32Array(colors),
     count,
     skipped,
+    symbols: symbolCounts,
   }
 }
 

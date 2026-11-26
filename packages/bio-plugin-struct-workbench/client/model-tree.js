@@ -49,6 +49,7 @@ import {
   sectionLabel,
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
+import { supportDofSummary } from './support-display.js'
 import { usageCount } from './definitions-model.js'
 import {
   loadSectionShapesFromVendor,
@@ -118,6 +119,7 @@ const SUPPORT_PRESET_LABELS = {
   roller: 'workbench.support.roller',
   spring: 'workbench.support.spring',
   'one-way': 'workbench.support.one-way',
+  custom: 'workbench.support.custom',
 }
 
 const LOAD_CASE_KIND_LABELS = {
@@ -167,12 +169,19 @@ function supportTargetText(support) {
   })
 }
 
-/** 支座预设 + 弹簧的可读写法。 */
+/**
+ * 支座预设 + **自由度状态**的可读写法。
+ *
+ * 旧实现只显示预设名（"固定 / 铰接"），自定义组合则完全看不出来。现在统一追加
+ * 逐自由度摘要：`自定义（固定 UX UZ RX）` / `弹性（固定 无 · 弹簧 UZ）`。
+ * 弹簧刚度数值仍在属性面板看，树里只列**哪些自由度有弹簧**，避免一行太长。
+ */
 function supportPresetText(support) {
   const preset = labelFor(SUPPORT_PRESET_LABELS, support?.preset)
-  const springs = asArray(support?.springs).filter((value) => finiteNumber(value) !== undefined)
-  if (springs.length === 0) return preset
-  return t('workbench.tree.support-with-springs', { preset, springs: springs.join(' / ') })
+  return t('workbench.tree.support-with-dofs', {
+    preset,
+    dofs: supportDofSummary(support, t),
+  })
 }
 
 /** β 显示：文档缺省 0。 */
