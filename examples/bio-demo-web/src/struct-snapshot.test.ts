@@ -312,20 +312,35 @@ test('快照：memberToElements 派生失败时为 undefined（不把半截映�
   assert.equal(snapshot.memberToElements, undefined)
 })
 
-test('快照：派生失败原因原样下发（plate 面 → surface-behavior-plate-not-implemented）', () => {
+test('快照：派生失败原因原样下发（倾斜面 → inclined-surface-requires-p4-2）', () => {
   const plate = buildWorkspace('plate').document
+  // 把一块水平面抬成一个倾斜面：plate/membrane 只支持轴对齐面，派生必须原样报错。
   const document = {
     ...plate,
-    members: plate.members.map((member) =>
-      member.id === 1 ? { ...member, surface: { behavior: 'plate' as const } } : member,
-    ),
+    members: plate.members.map((member) => {
+      if (member.id !== 1) return member
+      const corners = member.corners
+      assert.ok(corners, 'plate 工作区的面必须有 corners')
+      const tilted = [
+        corners[0],
+        corners[1],
+        [corners[2][0], corners[2][1], corners[2][2] + 0.5] as const,
+        corners[3],
+      ] as const
+      return {
+        ...member,
+        surface: { behavior: 'plate' as const },
+        corners: tilted,
+        points: [tilted[0], tilted[2]] as const,
+      }
+    }),
   }
   const snapshot = buildStructSnapshot(fakeAnalysisService({ document: () => document }))
 
-  // 文档校验器不会报派生器的 fail-closed 码；属性面板要说明"为什么不能算"
+  // 文档校验器不会报派生器的错误；属性面板要说明"为什么不能算"
   // 只能引用这里下发的原文，不能自己写一句硬编码的"未实现"。
   assert.equal(typeof snapshot.derivationError, 'string')
-  assert.match(snapshot.derivationError ?? '', /surface-behavior-plate-not-implemented/)
+  assert.match(snapshot.derivationError ?? '', /inclined-surface-requires-p4-2/)
   assert.match(snapshot.derivationError ?? '', /构件 1 /)
   assert.equal(snapshot.memberToElements, undefined)
 })
@@ -1090,4 +1105,36 @@ test('快照：statuses 键名是 "__proto__" 时仍是自有数据，不污染�
   assert.ok(serialized !== undefined)
   assert.equal(Object.hasOwn(serialized, '__proto__'), true)
   assert.equal(Object.getPrototypeOf(serialized), Object.prototype)
+})
+
+test('快照：CaseResult.autoConstrained 转普通数组下发（纯板/纯膜诊断）', () => {
+  const base = sampleRun()
+  const run = sampleRun({
+    result: {
+      ...base.result,
+      cases: {
+        恒载: {
+          kind: 'static',
+          result: {
+            displacements: new Float64Array([0, 0, 0.001, 0, 0, 0]),
+            reactions: new Float64Array([0, 0, 1, 0, 0, 0]),
+            autoConstrained: [0, 1, 5],
+          },
+        },
+      },
+    },
+  })
+  const snapshot = buildStructSnapshot(
+    fakeAnalysisService({
+      document: () => buildWorkspace('plate').document,
+      result: () => run,
+      stale: false,
+      runChecks: () => [],
+    }),
+  )
+  assert.deepEqual(
+    snapshot.run?.result.cases['恒载']?.autoConstrained,
+    [0, 1, 5],
+    'TypedArray / readonly 数组都要在传输边界转成普通数组；UI 据此显示自动约束诊断',
+  )
 })

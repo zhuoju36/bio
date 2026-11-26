@@ -75,6 +75,14 @@ export interface SerializedCaseResult {
    * `N / V_y / V_z / T / M_y / M_z` 六列就靠这份数据，两处规则不能各写一份。
    */
   readonly localEndForces?: SolvedLocalEndForces
+  /**
+   * 零刚度自动约束的全局自由度编号（P4.1 纯板 / 纯膜）。
+   *
+   * 缺省 = 没有自动约束；界面必须据此提示（不能静默）。与 `/api/solve` 的
+   * `SolvedCase.autoConstrained` 同一口径，都由适配层从
+   * `CaseResult.autoConstrained` 转成普通数组。
+   */
+  readonly autoConstrained?: readonly number[]
 }
 
 /** 可序列化的求解结果。结构与 `SolveResult` 同形，只换了数组表示。 */
@@ -305,6 +313,10 @@ export function serializeAnalysisRun(
     const reactions = numbersOf(caseResult.reactions)
     const springForces = numbersOf(caseResult.springForces)
     const mass = numbersOf(caseResult.mass)
+    const autoConstrained =
+      caseResult.autoConstrained === undefined || caseResult.autoConstrained.length === 0
+        ? undefined
+        : [...caseResult.autoConstrained]
     // 缺省 → `undefined` → 条件展开省略整个键。端力尤其不能补空表：
     // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
     const localEndForces = endForcesOf(caseResult.localEndForces)
@@ -314,6 +326,7 @@ export function serializeAnalysisRun(
       ...(springForces === undefined ? {} : { springForces }),
       ...(mass === undefined ? {} : { mass }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
+      ...(autoConstrained === undefined ? {} : { autoConstrained }),
     }
   }
 

@@ -12,6 +12,8 @@ import {
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
   MAX_TIME_SERIES_POINTS,
+  MEMBRANE4_ELEMENT_TYPE,
+  PLATE4_ELEMENT_TYPE,
   PRINCIPAL_ANGLE_TOLERANCE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
@@ -27,6 +29,8 @@ import {
   projectPrincipalMoments,
   projectShearAreas,
   sectionAxesProblem,
+  isPlateMembraneElementType,
+  isQuadSurfaceElementType,
   isShellElementType,
   supportAxesResiduals,
   validateAnalysisModel,
@@ -150,6 +154,8 @@ export const FEMRS_SUPPORTED_TYPES = [
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
   'shell4',
   SHELL4_COROTATIONAL_ELEMENT_TYPE.id,
+  PLATE4_ELEMENT_TYPE.id,
+  MEMBRANE4_ELEMENT_TYPE.id,
   LINK_ELEMENT_TYPE.id,
 ] as const
 
@@ -635,6 +641,41 @@ function nodeAxesPathNameOfCase(loadCase: AnalysisCase): string | undefined {
   }
 }
 
+/**
+ * 纯板 / 纯膜的**分析路径门禁**（ADR-0029 §2.6）。
+ *
+ * P4.1 只承诺线性静力 + 模态。下面的入口需要共旋板 / 膜（非线性 / 弧长）、
+ * 几何刚度（P-Δ / 屈曲）或动力基准（时程 / 反应谱），内核的纯板 / 纯膜没有
+ * 这些能力：`solveNonlinear` / `solveBuckling` / `solveTransient` 对它们报
+ * `NOT_IMPLEMENTED`。适配层先拒绝，错误文案点名**单元、路径、替代方案**，
+ * 而不是把一条内核通用错误抛给用户。
+ *
+ * 放在 `#solveOneCase` 的入口而不是各 `#solve*` 里：所有路径都经过这里，
+ * 少一处漏加就会变成"某条路径静默按线性算"。
+ */
+function assertNoPlateMembraneForPath(
+  model: { readonly elements: readonly AnalysisElement[] },
+  pathLabel: string,
+): void {
+  const surfaces = model.elements.filter((element) =>
+    isPlateMembraneElementType(element.type),
+  )
+  if (surfaces.length === 0) return
+  const sample = surfaces
+    .slice(0, 5)
+    .map((element) => `${element.id}（${element.type}）`)
+    .join('、')
+  const more = surfaces.length > 5 ? ` 等 ${surfaces.length} 个` : ''
+  throw new Error(
+    `[NOT_IMPLEMENTED] ${pathLabel} 对纯板 / 纯膜显式拒绝：模型里有 ${sample}${more}。` +
+      'P4.1 的 plate4 / membrane4 只支持**线性静力与模态**——纯板没有膜刚度、' +
+      '纯膜没有弯曲刚度；非线性 / 弧长需要共旋板 / 膜，P-Δ / 屈曲需要几何刚度，' +
+      '时程 / 反应谱没有板 / 膜动力基准（均归 P4.2）。' +
+      '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+      '请改用 linear-static / modal 分析，或把这些面的行为改回 shell。',
+  )
+}
+
 /** 模型里只要有任一支座带 axes 就抛路径不可用的错误（附结点号）。 */
 function assertNoNodeAxes(model: AnalysisModel, pathName: string): void {
   for (const restraint of model.restraints ?? []) {
@@ -753,6 +794,11 @@ export class FemrsSolver implements StructSolverService {
     // 共旋壳：与线性壳同一套 props / 面荷载分量语义（内核两份入口逐位对齐），
     // 差别只在"几何非线性"与"必须走非线性 / 弧长入口"。声明同样只有一份。
     this.#types.register(SHELL4_COROTATIONAL_ELEMENT_TYPE)
+    // P4.1 纯板 / 纯膜：能力声明同样只有一份（契约包）。分量能力（plate 只收
+    // 法向压力、membrane 只收面内牵引；温度分量同理）由声明决定，派生 / IR
+    // 校验 / 适配层都读它，不在各处另写清单。
+    this.#types.register(PLATE4_ELEMENT_TYPE)
+    this.#types.register(MEMBRANE4_ELEMENT_TYPE)
     // 共旋单元的能力声明同样只有一份（契约包）。它们只在 nonlinear-static 下可用：
     // 用在哪条分析路径由本适配层的 `#buildGeometry` 把关，类型声明只表达
     // 分量语义与必需属性。
@@ -931,6 +977,9 @@ export class FemrsSolver implements StructSolverService {
    * `CaseOutcome`（判别联合），并保留各分支原本的结果字段。
    */
   #solveOneCase(module: FemrsModule, view: CaseSolveView): CaseOutcome {
+    if (view.analysisType !== 'linear' && view.analysisType !== 'modal') {
+      assertNoPlateMembraneForPath(view, `分析类型 ${view.analysisType}`)
+    }
     switch (view.analysisType) {
       case 'linear':
         return { kind: 'static', result: this.#solveCaseStatic(module, view) }
@@ -1044,6 +1093,8 @@ export class FemrsSolver implements StructSolverService {
     // ADR-0027：阶段化入口没有 setNodeAxes（`StagedFemModel` 也不该被悄悄当成
     // 全局轴模型算）。在任何内核调用 / 阶段模型构造之前就拒绝，并点名结点。
     assertNoNodeAxes(fullModel, '施工阶段（staged-construction，solveStaged）')
+    // P4.1：纯板 / 纯膜的阶段化没有内核入口，显式拒绝（不能按线性阶段凑合）。
+    assertNoPlateMembraneForPath(fullModel, '施工阶段（staged-construction）')
     // ── 0. 分析类型：阶段化只有非线性静力走这条入口 ──────────────
     // v4 没有模型级分析类型（ADR-0024 §1）：阶段序列走内核入口的判据是
     // "模型里有一条 nonlinear-static 工况"。线性阶段化是编排层逐阶段 `solve`
@@ -3040,6 +3091,8 @@ export class FemrsSolver implements StructSolverService {
     const massIsComplete =
       gravityFilter === undefined ||
       model.elements.every((element) => gravityFilter.has(element.id))
+    // 非空才写（见返回对象里的说明）。
+    const autoConstrained = autoConstrainedOf(result)
 
     return {
       displacements: result.displacements,
@@ -3050,6 +3103,9 @@ export class FemrsSolver implements StructSolverService {
       // 弹簧反力（结构 → 地面，与 reactions 反号）：设计要读"弹簧支座反力"。
       // 旧内核产物没有该字段 → 缺省，而不是补一组 0。
       ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
+      // 零刚度自动约束（P4.1 纯板 / 纯膜）：**非空才写**，避免给既有 shell/frame
+      // 结果平白增加一个空键、干扰逐位回归。非空时 UI 必须提示，不能静默。
+      ...(autoConstrained === undefined ? {} : { autoConstrained }),
     }
   }
 
@@ -3492,6 +3548,103 @@ export class FemrsSolver implements StructSolverService {
                 '`setShellMembraneLoad` 入口。请升级并重建 femrs 的 WASM 产物——' +
                 '本适配层需要 `setShellMembraneLoad(id, q1, q2)`（在壳单元加入模型之后调用）。' +
                 '不会静默只算法向压力：那会丢掉整片墙/板的面内荷载，结果却看起来正常。',
+            )
+          }
+          setMembraneLoad.call(femrsModel, element.id, surfaceLoad.q1, surfaceLoad.q2)
+        }
+        continue
+      }
+      if (isPlateMembraneElementType(element.type)) {
+        // P4.1 纯板 / 纯膜：与壳共用同一套 props（E/ν/t）与几何（4 个角点），
+        // 但内核入口与荷载能力不同：
+        //  - plate4：只有法向压力（pressure），面内牵引无传力路径；
+        //  - membrane4：只有面内牵引（setShellMembraneLoad），没有压力参数。
+        // 这里先挡路径：非线性 / 弧长等入口会在 `#solveOneCase` 前置拒绝，
+        // 但 `#buildGeometry` 也被其它路径（如模态内部）复用，兜一层更安全。
+        if (mode !== 'linear') {
+          throw new Error(
+            `[NOT_IMPLEMENTED] 单元 ${element.id} 是纯板/纯膜（${element.type}），` +
+              '不能进入非线性装配：P4.1 的纯板/纯膜只有小位移线性刚度，' +
+              '非线性 / 弧长需要共旋板/膜（P4.2）。请改用线性静力 / 模态。',
+          )
+        }
+        const [n1, n2, n3, n4] = element.nodes
+        if (n1 === undefined || n2 === undefined || n3 === undefined || n4 === undefined) {
+          throw new Error(
+            `单元 ${element.id}（${element.type}）的结点不足 4 个，无法构造面单元；` +
+              'IR 校验本应拦下，请检查是否绕过了 validateAnalysisModel。',
+          )
+        }
+        const props = this.#shellProperties(element)
+        const density = effectiveDensity(element) ?? 0
+        const surfaceLoad = shellSurfaceLoads.get(element.id)
+        const nodes: [number, number, number, number] = [n1, n2, n3, n4]
+        const pressure = surfaceLoad?.q3
+        const isPlate = element.type === PLATE4_ELEMENT_TYPE.id
+        if (isPlate) {
+          if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
+            throw new Error(
+              `surface-load-plate-in-plane-unsupported: 单元 ${element.id} 是纯板（plate4），` +
+                `但本工况有非零面内牵引 q1=${surfaceLoad.q1}、q2=${surfaceLoad.q2} N/m²：` +
+                '纯板没有膜刚度，面内牵引没有传力路径。IR 校验本应拦下；' +
+                '请把该面的行为改成 shell / membrane，或删除面内分量。',
+            )
+          }
+          const addPlate4 = femrsModel.addPlate4
+          if (typeof addPlate4 !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 是纯板（plate4），但当前 femrs WASM 产物没有 ` +
+                '`addPlate4` 入口。请升级并重建 femrs 的 WASM 产物（P4.1 需要 ' +
+                '`addPlate4(id, nodes, E, nu, t, density, pressure?)`）。' +
+                '不会静默改用 shell4——那会把"无膜刚度"算成"有膜刚度"。',
+            )
+          }
+          addPlate4.call(
+            femrsModel,
+            element.id,
+            nodes,
+            props.E,
+            props.nu,
+            props.thickness,
+            density,
+            pressure === 0 ? undefined : pressure,
+          )
+          continue
+        }
+        // 纯膜：没有 pressure 参数，法向压力必须显式拒绝。
+        if (pressure !== undefined && pressure !== 0) {
+          throw new Error(
+            `surface-load-membrane-normal-unsupported: 单元 ${element.id} 是纯膜（membrane4），` +
+              `但本工况有非零法向压力 q3=${pressure} N/m²：纯膜没有弯曲刚度，` +
+              '法向压力没有传力路径。IR 校验本应拦下；请把该面的行为改成 shell / plate，' +
+              '或删除法向分量。',
+          )
+        }
+        const addMembrane4 = femrsModel.addMembrane4
+        if (typeof addMembrane4 !== 'function') {
+          throw new Error(
+            `单元 ${element.id} 是纯膜（membrane4），但当前 femrs WASM 产物没有 ` +
+              '`addMembrane4` 入口。请升级并重建 femrs 的 WASM 产物（P4.1 需要 ' +
+              '`addMembrane4(id, nodes, E, nu, t, density)`）。' +
+              '不会静默改用 shell4——那会把"无弯曲刚度"算成"有弯曲刚度"。',
+          )
+        }
+        addMembrane4.call(
+          femrsModel,
+          element.id,
+          nodes,
+          props.E,
+          props.nu,
+          props.thickness,
+          density,
+        )
+        if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
+          const setMembraneLoad = femrsModel.setShellMembraneLoad
+          if (typeof setMembraneLoad !== 'function') {
+            throw new Error(
+              `单元 ${element.id}（membrane4）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
+                `q2=${surfaceLoad.q2} N/m²），但当前 femrs 产物没有 ` +
+                '`setShellMembraneLoad` 入口。请升级并重建 femrs 的 WASM 产物。',
             )
           }
           setMembraneLoad.call(femrsModel, element.id, surfaceLoad.q1, surfaceLoad.q2)
@@ -4346,6 +4499,46 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
 
+      if (isPlateMembraneElementType(element.type)) {
+        // P4.1 纯板 / 纯膜：内核有温度状态量，但分量能力受限——
+        //  - plate4：只接受梯度（均匀升温无膜刚度 → 不产生应力）；
+        //  - membrane4：只接受均匀升温（梯度无弯曲刚度 → 不产生曲率）。
+        // 派生 / IR 校验本应拦下；这里再挡一次，因为 `solve` 不是唯一入口。
+        const dtGradient = thermal.dtGradient ?? 0
+        if (element.type === PLATE4_ELEMENT_TYPE.id && thermal.dtUniform !== 0) {
+          throw new Error(
+            `temperature-plate-uniform-unsupported: 单元 ${thermal.element} 是纯板（plate4），` +
+              `但温度荷载给出非零均匀升温 dtUniform=${String(thermal.dtUniform)} K：` +
+              '纯板没有膜刚度，均匀升温不产生应力。纯板只接受温度梯度；' +
+              '需要均匀温度效应请把该面的行为改成 shell / membrane。',
+          )
+        }
+        if (element.type === MEMBRANE4_ELEMENT_TYPE.id && dtGradient !== 0) {
+          throw new Error(
+            `temperature-membrane-gradient-unsupported: 单元 ${thermal.element} 是纯膜（membrane4），` +
+              `但温度荷载给出非零梯度 dtGradient=${String(dtGradient)} K：` +
+              '纯膜没有弯曲刚度，梯度不产生曲率。纯膜只接受均匀升温；' +
+              '需要梯度效应请把该面的行为改成 shell / plate。',
+          )
+        }
+        if (thermal.sectionDepth !== undefined) {
+          throw new Error(
+            `temperature-section-depth-not-applicable: 单元 ${thermal.element}（${element.type}）` +
+              `给了 sectionDepth=${String(thermal.sectionDepth)}：面单元的温度梯度沿板厚，` +
+              '高度由厚度（props.thickness）决定，不需要 sectionDepth。请删除该键。',
+          )
+        }
+        setTemperature.call(
+          femrsModel,
+          thermal.element,
+          // 纯板只写梯度（dtUniform 必须为 0）；纯膜只写均匀项。
+          element.type === PLATE4_ELEMENT_TYPE.id ? 0 : thermal.dtUniform,
+          dtGradient,
+          thermal.alpha,
+        )
+        continue
+      }
+
       if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
         // 共旋壳**没有**温度入口（内核 setShellTemperature 对共旋框架报
         // NOT_IMPLEMENTED）。派生层与 IR 校验本应在出 IR / 求解前拦下；这里
@@ -4363,7 +4556,8 @@ export class FemrsSolver implements StructSolverService {
       if (element.type !== FRAME3D_ELEMENT_TYPE.id) {
         throw new Error(
           `temperature-element-unsupported: 单元 ${thermal.element}（${element.type}）没有温度入口；` +
-            '内核只对 frame3d / 线性 shell4 实现温度荷载。请重新派生或从工况里删除温度。',
+            '内核只对 frame3d / 线性 shell4 / plate4（仅梯度）/ membrane4（仅均匀升温）' +
+            '实现温度荷载。请重新派生或从工况里删除温度。',
         )
       }
 
@@ -5041,14 +5235,55 @@ function stagedStageEndForces(
  * `converged === true` 而不是布尔强转：缺失该字段的旧产物按"未收敛"对待，
  * 不能把 undefined 说成"收敛"。
  */
+/**
+ * 内核结果的**零刚度自动约束** → 契约的 `readonly number[]`（P4.1 纯板 / 纯膜）。
+ *
+ * - **缺省**（旧产物 / 替身没有该字段）→ `undefined`，表示"求解器没有导出"，
+ *   不是"没有自动约束"；
+ * - **空数组** → `undefined`：UI 的诊断只在非空时有意义，空数组会让既有
+ *   shell/frame 结果的序列化多出一个键（逐位回归会被无意义地扰动）；
+ * - **非空** → 校验为升序、非负整数后转普通数组（JSON 友好；跨 wasm 边界
+ *   不能把 `Uint32Array` 直接塞进结果契约）。
+ *
+ * 形状不对时显式失败：把一组坏下标交给 UI 会标错节点 / 分量，比不显示更糟。
+ */
+function autoConstrainedOf(result: {
+  readonly autoConstrained?: Uint32Array
+}): readonly number[] | undefined {
+  const raw: unknown = result.autoConstrained
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) && !(raw instanceof Uint32Array)) {
+    throw new Error(
+      'femrs 结果的 autoConstrained 不是 Uint32Array / 普通数组：无法把自动约束自由度交给诊断层。',
+    )
+  }
+  const list = Array.from(raw)
+  for (let index = 0; index < list.length; index += 1) {
+    const value = list[index]!
+    if (!Number.isInteger(value) || value < 0) {
+      throw new Error(
+        `femrs 结果的 autoConstrained[${index}] = ${String(value)} 非法：全局自由度编号必须是非负整数。`,
+      )
+    }
+    if (index > 0 && value <= list[index - 1]!) {
+      throw new Error(
+        'femrs 结果的 autoConstrained 不是严格升序：无法按自由度编号解释这组自动约束。',
+      )
+    }
+  }
+  return list.length === 0 ? undefined : list
+}
+
 function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
   const participation = modalParticipationOf(result)
+  const autoConstrained = autoConstrainedOf(result)
   return {
     frequencies: Array.from(result.frequencies),
     eigenvalues: Array.from(result.eigenvalues),
     modes: Array.from(result.modes),
     converged: result.converged === true,
     ...(participation === undefined ? {} : { participation }),
+    ...(autoConstrained === undefined ? {} : { autoConstrained }),
     // 人读口径的"逐阶参与比"由 **同一份** 原始数据归一化得到：
     // 在结果层再累加一遍前缀和必然与内核的 cumulativeRatios 漂移。
     ...(participation === undefined
@@ -5782,13 +6017,16 @@ function endForceBasisOf(
   // 转角坐标，与共旋梁柱同口径）。显式列出共旋壳，而不是靠 `path === 'nonlinear'`
   // 的缺省：线性路径里出现它虽然是错误（`#buildGeometry` 会先拒绝），但口径判定
   // 也不该依赖"另一处已经拒绝"这个前提。
-  if (isShellElementType(elementType)) return 'global'
+  // 纯板 / 纯膜与壳同一布局：内核只导出 4 节点 × 6 的**全局节点分量**，
+  // 没有独立的局部转角坐标（`Shell4::local_end_forces` 默认实现）。
+  if (isQuadSurfaceElementType(elementType)) return 'global'
   // Link 的 `local_end_forces` 默认实现就是"原样返回全局节点分量"，没有局部轴
   // （零长度单元没有唯一局部轴，内核刻意不做坐标变换）。所以标 `'global'`。
   if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
   throw new Error(
     `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
-      'femrs 适配层只为 frame3d（局部）、shell4 / shell4-corotational / link（全局）定义了口径；' +
+      'femrs 适配层只为 frame3d（局部）、shell4 / shell4-corotational / plate4 / ' +
+      'membrane4 / link（全局）定义了口径；' +
       '未知类型的端力不能被默认标成局部，否则下游会按错误坐标解释数值。',
   )
 }
