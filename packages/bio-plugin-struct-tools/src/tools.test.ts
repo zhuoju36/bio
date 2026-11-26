@@ -321,6 +321,8 @@ function fakeAnalysis(run: AnalysisRun): StructAnalysisService {
     documentIssues: notUsed('documentIssues'),
     run: async () => run,
     result: () => run,
+    // P9：worker 结果登记入口；本替身只服务 struct.run，不登记外部结果。
+    adoptRun: notUsed('adoptRun'),
     // 服务面新增删除工况结果（P3）：本替身只服务 struct.run，不删结果。
     deleteCaseResults: notUsed('deleteCaseResults'),
     // P73：解锁模型时清空全部结果缓存；本替身只服务 struct.run，不清结果。

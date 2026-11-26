@@ -600,6 +600,60 @@ export class StructWorkbench implements StructAnalysisService {
     return this.#currentInputHash() === run.inputHash ? run : undefined
   }
 
+  /**
+   * 登记一份在别处（worker 线程）算出来的结果。
+   *
+   * 为什么需要：P9 把求解搬进 worker 后，主线程的工作台不再 `run()`，但
+   * `/api/state`、结果面板、导出读的都是这里的缓存。没有这条登记通道，
+   * 结果是"求解成功、界面看不到"。
+   *
+   * 为什么先比 inputHash：结果的有效性在本项目只有一个判据——`inputHash`
+   * 与当前派生输入一致（ADR-0017 §一）。登记时比一次，`result()` 之后还会
+   * 再比一次；两处用同一个哈希，不存在第二套"结果是否有效"的真相。
+   * 对不上说明 worker 算的是另一份模型（例如客户端断开后文档被改过），
+   * 必须拒绝登记，而不是让界面把旧模型的结果贴到新模型上。
+   */
+  adoptRun(run: AnalysisRun): AnalysisRun {
+    this.#assertNotRunning('登记外部计算结果')
+    this.#requireStore()
+    if (this.#analysisBlocked) throw this.#analysisBlockedError()
+    if (
+      run === null ||
+      typeof run !== 'object' ||
+      typeof run.inputHash !== 'string' ||
+      run.inputHash === '' ||
+      run.result === undefined ||
+      run.result === null
+    ) {
+      throw new Error(
+        '拒绝登记外部计算结果：run 缺少 inputHash 或 result（不是一次完整的求解结果）。' +
+          '请检查 worker 回传的消息；这份数据不会被当作当前结果。',
+      )
+    }
+    const currentHash = this.#currentInputHash()
+    if (currentHash === undefined) {
+      throw new Error(
+        '拒绝登记外部计算结果：当前文档派生不出 inputHash（模型无法派生或存在未修复的文档错误），' +
+          '没有任何依据能证明这份结果对应当前模型。请先修正文档并重新求解。',
+      )
+    }
+    if (currentHash !== run.inputHash) {
+      throw new Error(
+        '拒绝登记外部计算结果：结果绑定的是另一份输入' +
+          `（结果 inputHash ${run.inputHash.slice(0, 12)}，当前文档 ${currentHash.slice(0, 12)}）。` +
+          '通常是求解期间文档被改过；请基于当前文档重新求解。',
+      )
+    }
+    // 与 `#execute` 的缓存段同形：只写结果槽，不发 document-changed。
+    // `#lastRunModel` 刻意不动：`deleteCaseResults()` 用 `?? 当前派生模型` 兜底，
+    // 这里再派生一次只会多一次无谓的计算。
+    this.#lastRun = run
+    this.#requireStore().clearInvalidation()
+    // 先缓存再通知：订阅方在事件里调用 `result()` 时不应看到 undefined。
+    this.#deps.emitResultChanged(run)
+    return run
+  }
+
   get stale(): boolean {
     // 打开就禁止分析时，不存在"过期的旧结果"这回事（`result()` 返回 undefined
     // 已经表达了"没有"）。与"当前文档坏到派生不了"不同：那种情况才判过期。

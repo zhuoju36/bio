@@ -793,6 +793,31 @@ export function createWorkbenchStore(options = {}) {
   }
 
   /**
+   * 求解**已取消**（用户主动停止）：进入 `cancelled`，不是失败。
+   *
+   * 为什么单独一个阶段而不是复用 `failed`：取消没有错误原文、没有错误计数，
+   * 结果面板不该把它当"求解失败"展示；胶囊与结果 banner 要能说"已取消/已停止"，
+   * 并且界面必须解除阻塞（可以立刻重新求解）。
+   *
+   * @param {{ elapsedMs?: number }} [outcome]
+   */
+  function cancelSolve(outcome = {}) {
+    const current = state.analysisStatus
+    const elapsedMs =
+      typeof outcome.elapsedMs === 'number' && Number.isFinite(outcome.elapsedMs)
+        ? outcome.elapsedMs
+        : null
+    return commitAnalysisStatus({
+      ...current,
+      phase: 'cancelled',
+      elapsedMs,
+      message: null,
+      completedCases: null,
+      updatedAt: Date.now(),
+    })
+  }
+
+  /**
    * 文档变了：**仅在已有结果时**进入 `stale`。
    *
    * 没有结果时文档编辑只是"还没算过"，把它标成过期会让用户以为算过又坏了。
@@ -1946,6 +1971,7 @@ export function createWorkbenchStore(options = {}) {
     beginSolve,
     completeSolve,
     failSolve,
+    cancelSolve,
     markAnalysisStale,
     resetAnalysisStatus,
     select,

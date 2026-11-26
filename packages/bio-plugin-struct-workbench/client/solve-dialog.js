@@ -6,8 +6,10 @@
  *
  *  - **模态**：走平台 `api.openDialog({ modal: true })`，复用它的遮罩与焦点
  *    陷阱；求解中 `onBeforeClose` 永远返回 false（Esc / 标题栏 ✕ 都关不掉），
- *    关闭按钮被显式禁用。没有取消按钮——服务端当前无法中断求解，给一个点了
- *    也不会停的按钮比不给更糟。
+ *    关闭按钮被显式禁用。**P9 起有「取消求解」按钮**：宿主提供
+ *    `source.runStream` + `source.cancelSolve` 时出现，点它调服务端
+ *    `POST /api/solve/cancel`（服务端 terminate worker）；流里返回
+ *    `{type:'cancelled'}` 后记录进入 `cancelled`、按钮复位、界面解除阻塞。
  *  - **实时日志**：宿主提供 `source.runStream` 时，NDJSON 的 `{type:'log'}`
  *    条目逐条追加；没有流能力时回退旧 `run`，窗口仍打开并说明"完成后显示摘要"。
  *  - **关闭后可重开**：最近一次运行的日志/摘要缓存在模块内存里（**不落盘**），
@@ -149,8 +151,9 @@ export const SOLVE_STYLES = `
 }
 
 /* 原语按钮自己带 display:inline-flex，会盖过 UA 的 [hidden]；这里显式收起
-   "查看结果/查看问题"这类按状态显隐的按钮。 */
+   "查看结果/查看问题/取消求解"这类按状态显隐的按钮。 */
 .bio-solve-actions .bio-ui-btn[hidden] { display: none; }
+.bio-solve-actions .bio-solve-button[hidden] { display: none; }
 
 /* 旧宿主没有 api.ui 时的按钮兜底：token 与 .bio-ui-btn--sm 对齐。 */
 .bio-solve-button {
@@ -252,6 +255,10 @@ export function createSolveRecord(options = {}) {
     logs: [],
     /** 宿主是否具备流式日志能力；false 时日志区只有一条说明 + 完成摘要。 */
     streamed: options.streamed === true,
+    /** 服务端首行 `{type:'start', solveId}` 给出的 id（取消用）；还没拿到为 null。 */
+    solveId: null,
+    /** 是否已经点过取消（按钮随后禁用，避免重复 POST）。 */
+    cancelRequested: false,
     solverId: null,
     elapsedMs: null,
     error: null,
@@ -330,6 +337,26 @@ export function failSolveRecord(record, message, options = {}) {
   return record
 }
 
+/**
+ * 求解**已取消**：用户主动停止，不是失败。
+ *
+ * 与 {@link failSolveRecord} 的区别是语义而不是文案：`error` 保持 `null`，
+ * 错误计数不加 1（没有发生错误），摘要与状态胶囊显示"已取消/已停止"，
+ * 界面解除阻塞。取消之后服务端没有产生任何结果，所以也不该出现"查看结果"。
+ */
+export function cancelSolveRecord(record, options = {}) {
+  if (record === null || typeof record !== 'object') return record
+  record.phase = 'cancelled'
+  record.finishedAt = Date.now()
+  record.elapsedMs =
+    typeof options.elapsedMs === 'number' && Number.isFinite(options.elapsedMs)
+      ? options.elapsedMs
+      : record.finishedAt - record.startedAt
+  record.error = null
+  record.cancelRequested = true
+  return record
+}
+
 /** `HH:MM:SS`；非法时间显示 `--:--:--`（不抛）。 */
 export function formatLogClock(at) {
   if (typeof at !== 'string' || at === '') return '--:--:--'
@@ -353,6 +380,20 @@ export function solveSummary(record) {
     }
   }
   const elapsed = formatElapsed(record.elapsedMs)
+  if (record.phase === 'cancelled') {
+    return {
+      phase: 'cancelled',
+      // 取消是用户意图，用 warn（"停下来了"）而不是 error（"出错了"）。
+      tone: 'warn',
+      label: t('workbench.solve.dialog.cancelled'),
+      detail:
+        elapsed === ''
+          ? t('workbench.solve.dialog.cancelled-hint')
+          : t('workbench.solve.dialog.cancelled-detail', { time: elapsed }),
+      showResults: false,
+      showIssues: false,
+    }
+  }
   if (record.phase === 'failed') {
     return {
       phase: 'failed',
@@ -758,7 +799,61 @@ export function openSolveDialog(api, options = {}) {
     role: 'close',
     onClick: onClose,
   })
-  footer.append(copyAction.element, issuesAction.element, resultsAction.element, closeAction.element)
+  /**
+   * 取消按钮（P9）。
+   *
+   * 只有两条都满足才创建：有流式端点（首行才能给 solveId）且宿主提供了
+   * `onCancel`。没有流能力时给一个"点了也不会停"的按钮比不给更糟——旧
+   * `/api/solve` 是非流式的，服务端也没有 id 可取消。
+   */
+  const canCancel = record.streamed === true && typeof options.onCancel === 'function'
+  let cancelling = false
+  const onCancelClick = async () => {
+    if (cancelling || record.phase !== 'solving') return
+    if (typeof options.onCancel !== 'function') return
+    cancelling = true
+    // 先禁用并把状态写进日志：取消是异步的（要等服务端 terminate），
+    // 用户需要看到"已经点了、正在停"，而不是按钮毫无反应。
+    cancelAction.setDisabled(true)
+    cancelAction.setTitle(t('workbench.solve.dialog.cancelling'))
+    appendLog({
+      at: new Date().toISOString(),
+      level: 'info',
+      scope: 'host',
+      message: t('workbench.solve.dialog.cancelling'),
+    })
+    try {
+      await options.onCancel({ solveId: record.solveId })
+    } catch (error) {
+      // 取消失败（worker 已经结束 / 网络错误）：**不解除阻塞**——流还没结束，
+      // 结果仍可能到达。把原文写进日志并把按钮恢复，让用户重试或继续等。
+      cancelling = false
+      cancelAction.setDisabled(false)
+      cancelAction.setTitle('')
+      appendLog({
+        at: new Date().toISOString(),
+        level: 'error',
+        scope: 'host',
+        message: t('workbench.solve.dialog.cancel-failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      })
+    }
+  }
+  const cancelAction = createActionButton(api, doc, t('workbench.solve.dialog.cancel'), {
+    role: 'cancel',
+    onClick: () => {
+      void onCancelClick()
+    },
+  })
+  cancelAction.setHidden(!canCancel)
+  footer.append(
+    cancelAction.element,
+    copyAction.element,
+    issuesAction.element,
+    resultsAction.element,
+    closeAction.element,
+  )
 
   const resetStall = () => {
     lastLogAt = Date.now()
@@ -792,6 +887,7 @@ export function openSolveDialog(api, options = {}) {
     copyAction.destroy()
     issuesAction.destroy()
     resultsAction.destroy()
+    cancelAction.destroy()
     closeAction.destroy()
     statusChip.destroy()
     if (headerClose !== null && headerClose !== undefined) {
@@ -847,6 +943,13 @@ export function openSolveDialog(api, options = {}) {
 
     resultsAction.setHidden(!summaryData.showResults)
     issuesAction.setHidden(!summaryData.showIssues)
+    // 取消只在"正在求解且宿主支持取消"时出现；点过一次后保持显示但禁用
+    //（用户能看到"正在取消"，而不是按钮凭空消失）。
+    cancelAction.setHidden(!(canCancel && record.phase === 'solving'))
+    if (record.phase === 'solving') {
+      cancelAction.setDisabled(cancelling)
+      if (!cancelling) cancelAction.setTitle('')
+    }
     const canClose = record.phase !== 'solving'
     closeAction.setDisabled(!canClose)
     closeAction.setTitle(canClose ? '' : t('workbench.solve.dialog.close-disabled'))
@@ -880,10 +983,29 @@ export function openSolveDialog(api, options = {}) {
       copyButton: copyAction.element,
       resultsButton: resultsAction.element,
       issuesButton: issuesAction.element,
+      cancelButton: cancelAction.element,
       closeButton: closeAction.element,
     },
     appendLog,
     render,
+    /**
+     * 记录服务端首行给的 solveId（取消按钮需要它）。
+     *
+     * 重开对话框时 record 里已有 solveId；这里只在首次流式开始调用一次。
+     * 传入非法值时保持 `null`（没有 id 就取消不了，界面按钮不出现）。
+     */
+    setSolveId(solveId) {
+      if (typeof solveId !== 'string' || solveId === '') return false
+      record.solveId = solveId
+      render()
+      return true
+    },
+    /** 程序化取消（测试 / 快捷键用）；没有 onCancel 或不在求解中时返回 false。 */
+    cancel() {
+      if (!canCancel || record.phase !== 'solving' || cancelling) return false
+      void onCancelClick()
+      return true
+    },
     finish(options = {}) {
       const wasSolving = record.phase === 'solving'
       finishSolveRecord(record, options)
@@ -904,6 +1026,26 @@ export function openSolveDialog(api, options = {}) {
             message: record.error ?? '',
           })
         }
+        render()
+      }
+      return record
+    },
+    /**
+     * 服务端**已确认**取消（流里收到 `{type:'cancelled'}`）后收尾。
+     *
+     * 与 `fail()` 的区别：不写 error 级别、不加错误计数、不显示"查看问题"。
+     * 日志补一条"已取消"，让用户看到"停了"而不是"对话框卡住了"。
+     */
+    cancelled(outcome = {}) {
+      const wasSolving = record.phase === 'solving'
+      cancelSolveRecord(record, outcome)
+      if (wasSolving) {
+        appendLog({
+          at: new Date().toISOString(),
+          level: 'info',
+          scope: 'run',
+          message: t('workbench.solve.dialog.cancelled'),
+        })
         render()
       }
       return record
@@ -988,12 +1130,12 @@ async function copyLogs(record, notify, doc) {
 /* ─────────────── 求解会话（命令层用这个） ─────────────── */
 
 /**
- * 开一次求解会话：建记录 → 打开模态 → 返回"追加日志 / 完成 / 失败"控制器。
+ * 开一次求解会话：建记录 → 打开模态 → 返回"追加日志 / 完成 / 失败 / 已取消"控制器。
  *
  * @param {object} api
  * @param {object} options 见 {@link openSolveDialog}
  * @returns {{ record: object, appendLog: Function, finish: Function, fail: Function,
- *   close: Function, dialog: object|undefined }}
+ *   cancelled: Function, setSolveId: Function, close: Function, dialog: object|undefined }}
  */
 export function createSolveSession(api, options = {}) {
   const dialog = openSolveDialog(api, options)
@@ -1016,6 +1158,16 @@ export function createSolveSession(api, options = {}) {
       if (dialog !== undefined) return dialog.fail(message, outcome)
       failSolveRecord(record, message, outcome)
       return record
+    },
+    /** 流里收到 `{type:'cancelled'}` 后调用：记录进入 cancelled，界面解除阻塞。 */
+    cancelled(outcome = {}) {
+      if (dialog !== undefined) return dialog.cancelled(outcome)
+      cancelSolveRecord(record, outcome)
+      return record
+    },
+    /** 流首行给了 solveId 时调用（取消按钮需要它）。 */
+    setSolveId(solveId) {
+      return dialog !== undefined ? dialog.setSolveId(solveId) : false
     },
     close() {
       dialog?.close()

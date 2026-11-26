@@ -1,0 +1,150 @@
+/**
+ * worker 内的**最小求解环境**（P9）——与主线程等价的那一份装配。
+ *
+ * 这里只做三件事：
+ *
+ *  1. 把 femrs 的 Node 目标产物**预先加载**一次（失败要给可操作消息，不能等
+ *     第一次求解才炸）；
+ *  2. 用**同一批注册表类**构造 `StructWorkbench`（不经过 cordis：worker 里没有
+ *     插件容器，而 `StructWorkbench` 本来就是可独立驱动的编排实现）；
+ *  3. 注册与主线程一致的特化（当前装配里只有 `multistory` 的 `storeyKind`）。
+ *
+ * ## 为什么特化必须与主线程一致
+ *
+ * `StructWorkbench.check()` 用特化注册表校验文档：分组种类未登记 →
+ * `group-kind-unknown`，项目声明的特化未装配 → `specialization-missing`。
+ * 这些是 warning，不阻断求解，但会改变日志与 `check()` 的结论——"worker 算出来
+ * 的结果和主线程一样"就只剩数字一样、诊断不一样，不能算等价。
+ * 所以 worker 启动时按主线程给的 id 逐项核对（见 `solve-worker.ts`）。
+ *
+ * ## 与主线程的差别（有意保留）
+ *
+ * 主线程还有指标 / 验算 / 库 / 组合生成器注册表（规范插件往里登记）。它们
+ * **不参与 `run()`**：`run()` 只用特化做文档检查、用求解器注册表选求解器。
+ * 这里给出空注册表而不是复制主线程的全部能力——worker 不解验算，复制只会
+ * 让"worker 环境"变成第二个装配根。真需要验算时应另开任务，而不是顺手在这里加。
+ */
+
+import { existsSync } from 'node:fs'
+import { isAbsolute, resolve } from 'node:path'
+
+import {
+  CheckRegistry,
+  LibraryRegistryImpl,
+  MetricRegistry,
+  StructSpecializationRegistry,
+  StructSolverRegistryImpl,
+} from '@zhuoju36/bio-struct-analysis'
+import type { StructSpecialization } from '@zhuoju36/bio-struct-analysis'
+import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
+import { MULTISTORY_SPECIALIZATION } from '@zhuoju36/bio-plugin-struct-multistory'
+import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
+import type { FemrsModule } from '@zhuoju36/bio-struct-solver-femrs'
+
+/**
+ * worker 会登记的特化。
+ *
+ * 只放**已经落地、且影响文档校验**的特化：目前就是多高层的 `storey` 分组种类。
+ * 将来有新的特化插件时，这里加一项，`solve-worker.test.ts` 的等价性用例会
+ * 通过"主线程 id ⊆ worker 已注册 id"的断言提醒不要漏。
+ */
+export const SOLVE_WORKER_SPECIALIZATIONS: readonly StructSpecialization[] = [
+  MULTISTORY_SPECIALIZATION,
+]
+
+/** 求解内核不可用（缺产物 / 不是 Node 目标 / 加载报错）。消息必须可操作。 */
+export class SolveKernelUnavailableError extends Error {
+  override readonly name = 'SolveKernelUnavailableError'
+
+  constructor(message: string) {
+    super(message)
+  }
+}
+
+/** 任意异常 → 一行可读文本（`String` 对畸形对象可能抛，这里不冒险）。 */
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  try {
+    return String(error)
+  } catch {
+    return '<无法显示的错误>'
+  }
+}
+
+/**
+ * 加载 femrs 的 Node 目标产物。
+ *
+ * 与 `createNodeLoader` 的分工：它负责 require + 形状检查；本函数负责
+ * **先看文件在不在**，并把失败翻译成"缺什么、怎么补"。直接把
+ * `MODULE_NOT_FOUND` 原样抛给用户，界面上只会看到一句 `Cannot find module`，
+ * 既不说是哪个内核，也不说怎么构建。
+ */
+export async function loadFemrsModule(modulePath: string): Promise<FemrsModule> {
+  const path = isAbsolute(modulePath) ? modulePath : resolve(process.cwd(), modulePath)
+  if (!existsSync(path)) {
+    throw new SolveKernelUnavailableError(
+      `找不到 femrs 的 WASM 内核：${path}。` +
+        '请先在 femrs 仓库构建 Node 目标产物：' +
+        'cargo build -p fem-wasm --target wasm32-unknown-unknown --release && ' +
+        'wasm-bindgen --target nodejs --out-dir crates/fem-wasm/pkg --out-name femrs ' +
+        'target/wasm32-unknown-unknown/release/fem_wasm.wasm；' +
+        '或用 FEMRS_MODULE 环境变量指向 femrs.js。',
+    )
+  }
+  try {
+    return await createNodeLoader({ modulePath: path })()
+  } catch (error) {
+    throw new SolveKernelUnavailableError(
+      `加载 femrs 的 WASM 内核失败：${path}：${messageOf(error)}。` +
+        '该文件可能不是 wasm-bindgen --target nodejs 的产物（需要导出 FemModel），' +
+        '或依赖的动态库缺失；请重新生成产物，或用 FEMRS_MODULE 指向正确的 femrs.js。',
+    )
+  }
+}
+
+/** 一个可独立求解的工作台。 */
+export interface SolveService {
+  readonly service: StructWorkbench
+  /** 已登记的特化 id（供一致性核对，顺序 = 登记顺序）。 */
+  readonly specializationIds: readonly string[]
+  /** 已加载的 femrs 内核（同时暴露版本，便于日志与诊断）。 */
+  readonly kernelVersion: string
+}
+
+/**
+ * 构造与主线程等价的最小求解环境。
+ *
+ * 内核**只加载一次**：`FemrsSolver` 的 `load` 直接返回已经加载好的模块。这样
+ * 启动期就能回答"内核在不在"，而不是让第一个 `run()` 去承担一次 require +
+ * WASM 初始化（那会把"环境没装好"伪装成"模型算不了"）。
+ */
+export async function createSolveService(options: {
+  readonly modulePath: string
+}): Promise<SolveService> {
+  const kernel = await loadFemrsModule(options.modulePath)
+
+  const solvers = new StructSolverRegistryImpl()
+  solvers.register(new FemrsSolver({ load: async () => kernel }))
+
+  const specializations = new StructSpecializationRegistry()
+  for (const spec of SOLVE_WORKER_SPECIALIZATIONS) specializations.register(spec)
+
+  const service = new StructWorkbench({
+    solvers,
+    specializations,
+    metrics: new MetricRegistry(),
+    checks: new CheckRegistry(),
+    libraries: new LibraryRegistryImpl(),
+    emitDocumentChanged: () => {},
+    emitResultChanged: () => {},
+  })
+
+  let kernelVersion = 'unknown'
+  try {
+    kernelVersion = kernel.version()
+  } catch {
+    // 内核没导出可用版本时保留 'unknown'：版本只是日志信息，不该让启动失败。
+  }
+
+  return { service, specializationIds: specializations.list().map((spec) => spec.id), kernelVersion }
+}
