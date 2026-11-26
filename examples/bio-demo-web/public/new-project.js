@@ -26,6 +26,8 @@
 
 import { registerCatalog, t } from '@zhuoju36/bio-i18n'
 
+import { loadRootsSnapshot, pickRootId } from './workspace-roots.js'
+
 /** 新建相关词条（宿主自己的命名空间，避免与插件 catalog 冲突）。 */
 export const FILE_ACTIONS_MESSAGES = {
   'zh-CN': {
@@ -34,6 +36,10 @@ export const FILE_ACTIONS_MESSAGES = {
     'file.group.file': '文件',
     'file.system': '系统',
     'file.dialog.location': '位置',
+    'file.dialog.root': '根目录',
+    'file.dialog.root-select-label': '工作区根目录',
+    'file.dialog.roots-load-failed': '读取工作区根目录失败：{message}',
+    'file.dialog.no-roots': '还没有工作区根目录；请先在「设置 → 工作区根目录」里添加一个。',
     'file.dialog.up': '上一级',
     'file.dialog.root': '根目录',
     'file.dialog.loading': '正在读取目录…',
@@ -64,6 +70,10 @@ export const FILE_ACTIONS_MESSAGES = {
     'file.group.file': 'File', // needs-review
     'file.system': 'System', // needs-review
     'file.dialog.location': 'Location', // needs-review
+    'file.dialog.root': 'Root', // needs-review
+    'file.dialog.root-select-label': 'Workspace root', // needs-review
+    'file.dialog.roots-load-failed': 'Reading workspace roots failed: {message}', // needs-review
+    'file.dialog.no-roots': 'No workspace roots yet; add one in Settings → Workspace roots first.', // needs-review
     'file.dialog.up': 'Up', // needs-review
     'file.dialog.root': 'Root', // needs-review
     'file.dialog.loading': 'Reading the folder…', // needs-review
@@ -97,6 +107,7 @@ export const NEW_PROJECT_ENDPOINTS = {
   files: '/api/workspace/files',
   create: '/api/workspace/create',
   workspaces: '/api/workspaces',
+  roots: '/api/workspace/roots',
 }
 
 /** 项目名最大长度（与 `src/workspace-projects.ts` 同值）。 */
@@ -267,28 +278,42 @@ export function validateProjectName(raw) {
 }
 
 /**
- * 目标路径预览（父目录 + 项目名；根目录下没有前缀 `/`）。
+ * 目标路径预览（`根名/父目录/项目名`；根名与父目录都可缺省）。
+ *
+ * 根名是**显示名**而不是路径：用户要确认的是"建在哪个根里"，不是再读一遍
+ * 绝对路径（根选择器已有 tooltip 显示完整路径）。
+ *
  * @param {unknown} parent
  * @param {unknown} name
+ * @param {unknown} [rootName]
  * @returns {string}
  */
-export function projectPathPreview(parent, name) {
+export function projectPathPreview(parent, name, rootName) {
   const base = normalizeDirectoryPath(parent)
   const trimmed = typeof name === 'string' ? name.trim() : ''
-  if (trimmed === '') return base === '' ? '…' : `${base}/…`
-  return base === '' ? trimmed : `${base}/${trimmed}`
+  const relative =
+    trimmed === '' ? (base === '' ? '…' : `${base}/…`) : base === '' ? trimmed : `${base}/${trimmed}`
+  return typeof rootName === 'string' && rootName !== '' ? `${rootName}/${relative}` : relative
 }
 
 /**
  * `GET /api/workspace/files?path=`：列目录（只要名字，文件由调用方过滤）。
- * @param {{ fetchImpl?: typeof fetch, path?: string }} [options]
+ * @param {{ fetchImpl?: typeof fetch, path?: string, rootId?: string }} [options]
  * @returns {Promise<{ ok: true, root: string, path: string, entries: string[], truncated: boolean } | { ok: false, status?: number, message: string }>}
  */
-export async function fetchProjectDirectories({ fetchImpl = globalThis.fetch, path = '' } = {}) {
+export async function fetchProjectDirectories({
+  fetchImpl = globalThis.fetch,
+  path = '',
+  rootId,
+} = {}) {
   if (typeof fetchImpl !== 'function') {
     return { ok: false, message: t('file.dialog.no-fetch') }
   }
-  const target = `${NEW_PROJECT_ENDPOINTS.files}?path=${encodeURIComponent(normalizeDirectoryPath(path))}`
+  // 根 id 缺省时不带 `root` 参数：服务端按 default 根处理（旧客户端兼容）。
+  const params = new URLSearchParams()
+  if (typeof rootId === 'string' && rootId !== '') params.set('root', rootId)
+  params.set('path', normalizeDirectoryPath(path))
+  const target = `${NEW_PROJECT_ENDPOINTS.files}?${params.toString()}`
   let response
   try {
     response = await fetchImpl(target, { headers: { accept: 'application/json' } })
@@ -326,10 +351,15 @@ export async function fetchProjectDirectories({ fetchImpl = globalThis.fetch, pa
 
 /**
  * `POST /api/workspace/create`。成功返回 `{ ok, id, name, path }`。
- * @param {{ fetchImpl?: typeof fetch, parent?: string, name?: string }} [options]
+ * @param {{ fetchImpl?: typeof fetch, parent?: string, name?: string, rootId?: string }} [options]
  * @returns {Promise<{ ok: true, id: string, name: string, path: string } | { ok: false, status?: number, message: string }>}
  */
-export async function createProjectRequest({ fetchImpl = globalThis.fetch, parent = '', name } = {}) {
+export async function createProjectRequest({
+  fetchImpl = globalThis.fetch,
+  parent = '',
+  name,
+  rootId,
+} = {}) {
   if (typeof fetchImpl !== 'function') {
     return { ok: false, message: t('file.dialog.no-fetch') }
   }
@@ -341,7 +371,11 @@ export async function createProjectRequest({ fetchImpl = globalThis.fetch, paren
     response = await fetchImpl(NEW_PROJECT_ENDPOINTS.create, {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'application/json' },
-      body: JSON.stringify({ parent: normalizeDirectoryPath(parent), name: validation.name }),
+      body: JSON.stringify({
+        parent: normalizeDirectoryPath(parent),
+        name: validation.name,
+        ...(typeof rootId === 'string' && rootId !== '' ? { root: rootId } : {}),
+      }),
     })
   } catch (error) {
     return { ok: false, message: messageOf(error) }
@@ -412,6 +446,7 @@ export async function loadWorkspaces({ fetchImpl = globalThis.fetch } = {}) {
  *   fetchImpl?: typeof fetch,
  *   parent?: string,
  *   name?: string,
+ *   rootId?: string,
  *   shell?: { setWorkspaces?: (workspaces: any[]) => void, selectWorkspace?: (id: string) => void },
  *   notify?: (message: string, kind?: string) => void,
  *   setStatus?: (text: string) => void,
@@ -425,11 +460,12 @@ export async function createProjectFlow({
   fetchImpl = globalThis.fetch,
   parent = '',
   name,
+  rootId,
   shell,
   notify,
   setStatus,
 } = {}) {
-  const created = await createProjectRequest({ fetchImpl, parent, name })
+  const created = await createProjectRequest({ fetchImpl, parent, name, ...(rootId === undefined ? {} : { rootId }) })
   if (!created.ok) return created
 
   const listed = await loadWorkspaces({ fetchImpl })
@@ -523,6 +559,29 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
   let entries = []
   let busy = false
   let loadToken = 0
+  /** 可选根（来自 `/api/workspace/roots`）与当前选择。 */
+  let roots = []
+  let rootId = null
+  let rootName = ''
+
+  // ── 根目录选择：项目建在哪个根里 ──────────────────────────────
+  const rootRow = elementOf(
+    doc,
+    'div',
+    undefined,
+    'display:flex;align-items:center;gap:6px;margin:0 0 8px;font:12px system-ui,sans-serif;color:#9fb3c6',
+  )
+  rootRow.className = 'bio-file-new-root-row'
+  const rootLabelEl = elementOf(doc, 'label', t('file.dialog.root'), 'flex:0 0 auto')
+  const rootSelect = elementOf(
+    doc,
+    'select',
+    undefined,
+    'flex:1 1 auto;min-width:0;height:26px;padding:0 6px;font:12px system-ui,sans-serif',
+  )
+  rootSelect.className = 'bio-file-new-root'
+  rootSelect.setAttribute('aria-label', t('file.dialog.root-select-label'))
+  rootRow.append(rootLabelEl, rootSelect)
 
   // ── 位置行：面包屑 + 上一级 ──────────────────────────────────
   const locationRow = elementOf(
@@ -612,7 +671,7 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
   createButton.className = 'bio-file-new-create'
   actions.append(cancelButton, createButton)
 
-  body.append(locationRow, list, nameRow, previewLine, errorLine)
+  body.append(rootRow, locationRow, list, nameRow, previewLine, errorLine)
   handle.footer.append(actions)
 
   const setError = (message) => {
@@ -625,7 +684,22 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
     }
   }
   const updatePreview = () => {
-    previewLine.textContent = `${t('file.dialog.preview')}：${projectPathPreview(currentPath, nameInput.value)}`
+    previewLine.textContent =
+      `${t('file.dialog.preview')}：` +
+      projectPathPreview(currentPath, nameInput.value, rootName)
+  }
+  const renderRootSelect = () => {
+    rootSelect.textContent = ''
+    for (const root of roots) {
+      const option = elementOf(doc, 'option', root.name)
+      option.value = root.id
+      option.title = root.path
+      option.label = `${root.name} — ${root.path}`
+      rootSelect.append(option)
+    }
+    if (rootId !== null) rootSelect.value = rootId
+    // 只有一个根时选择器没有可切换项，但仍显示当前根名（用户要确认建在哪）。
+    rootSelect.disabled = roots.length <= 1
   }
   const renderCrumbs = () => {
     crumbs.textContent = ''
@@ -688,7 +762,11 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
         'padding:10px;font:12px system-ui,sans-serif;color:#6f8399',
       ),
     )
-    const result = await fetchProjectDirectories({ fetchImpl: fetchFn, path: currentPath })
+    const result = await fetchProjectDirectories({
+      fetchImpl: fetchFn,
+      path: currentPath,
+      ...(rootId === null ? {} : { rootId }),
+    })
     // 快速连点：只认最后一次请求的响应，避免列表被前一次的慢响应覆盖。
     if (token !== loadToken) return
     if (!result.ok) {
@@ -753,6 +831,7 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
         fetchImpl: fetchFn,
         parent: currentPath,
         name: validation.name,
+        ...(rootId === null ? {} : { rootId }),
         shell,
         notify: (message, kind) => api.notify?.(message, kind),
         setStatus: (text) => api.setStatus?.(text),
@@ -772,6 +851,67 @@ export async function openNewProjectDialog({ api, shell, fetchImpl } = {}) {
   }
 
   nameInput.focus?.()
+
+  // 先读根列表：项目必须建在某个根里，没有根时明确告诉用户去哪加，
+  // 而不是让他在一个空目录树里点"创建"然后拿到 400。
+  const rootChoices = await loadRootsSnapshot({ fetchImpl: fetchFn })
+  if (!rootChoices.ok) {
+    roots = []
+    rootId = null
+    rootName = ''
+    renderRootSelect()
+    updatePreview()
+    setError(rootChoices.message)
+    createButton.disabled = true
+    list.textContent = ''
+    list.append(
+      elementOf(
+        doc,
+        'div',
+        rootChoices.message,
+        'padding:10px;font:12px system-ui,sans-serif;color:#ff8a8a;white-space:pre-wrap',
+      ),
+    )
+    return
+  }
+  roots = rootChoices.snapshot.roots
+  const initialRootId = pickRootId(roots, rootChoices.snapshot.defaultRootId)
+  if (initialRootId === null) {
+    renderRootSelect()
+    updatePreview()
+    setError(t('file.dialog.no-roots'))
+    createButton.disabled = true
+    list.textContent = ''
+    list.append(
+      elementOf(
+        doc,
+        'div',
+        t('file.dialog.no-roots'),
+        'padding:10px;font:12px system-ui,sans-serif;color:#ff8a8a',
+      ),
+    )
+    return
+  }
+  rootId = initialRootId
+  rootName = roots.find((root) => root.id === initialRootId)?.name ?? ''
+  renderRootSelect()
   updatePreview()
+
+  rootSelect.addEventListener('change', () => {
+    const nextId = rootSelect.value
+    const next = roots.find((root) => root.id === nextId)
+    if (next === undefined) return
+    // 切根 = 换一棵目录树：路径回到根、旧条目作废，再列新根。
+    rootId = next.id
+    rootName = next.name
+    currentPath = ''
+    entries = []
+    loadToken += 1
+    renderRootSelect()
+    renderCrumbs()
+    updatePreview()
+    void loadPath('')
+  })
+
   await loadPath('')
 }

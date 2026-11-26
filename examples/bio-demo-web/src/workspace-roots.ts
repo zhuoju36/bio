@@ -342,9 +342,14 @@ function slugFromName(name: string): string | undefined {
   return ascii
 }
 
-/** 在现有 id 集合里找一个没用过的自动 id。 */
+/**
+ * 在现有 id 集合里找一个没用过的自动 id。
+ *
+ * 数字从 2 起：`root-1` 容易被误读成"默认根"（默认根的 id 是 `default`），
+ * 从 2 开始对用户更不容易产生歧义。
+ */
 function nextAutoRootId(existing: ReadonlySet<string>): string {
-  let index = existing.size + 1
+  let index = 2
   while (existing.has(`root-${index}`)) index += 1
   return `root-${index}`
 }
