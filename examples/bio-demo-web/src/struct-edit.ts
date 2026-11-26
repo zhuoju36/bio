@@ -67,6 +67,8 @@ import {
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
   isFrameKind,
+  groupMembershipOf,
+  isGroupMembership,
   isSurfaceBehavior,
   isSurfaceKind,
   nodeKey,
@@ -81,6 +83,8 @@ import type {
   DocumentMember,
   DocumentMemberReleases,
   DocumentMemberSurface,
+  Group,
+  GroupMembership,
   MemberEnd,
   MemberEndOffsets,
   MemberKind,
@@ -181,6 +185,32 @@ export type MemberReferencesResult =
         readonly name?: string
       }
     })
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/** 通用编组端点的动作（构造/改名/删除 + 成员加入/移出）。 */
+export type GroupEditAction = StructEditAction | 'assign' | 'unassign'
+
+/**
+ * `POST /api/struct/groups` 的结果（ADR-0035）。
+ *
+ * 成功响应**带最新文档**（不只是 `issues`）：编组的成员关系只存在构件一侧，
+ * 客户端重画模型树 / 属性面板需要的正是"改完后的 members[].groupIds"。
+ * 只返回 issues 会让客户端在保存后自己猜成员关系，必然与 store 的规范化
+ * （去重升序、空集合合并成省略）分叉。
+ */
+export type GroupEditResult =
+  | {
+      readonly ok: true
+      readonly action: GroupEditAction
+      readonly id: number
+      readonly issues: readonly StructEditIssue[]
+      /** 改完之后该组的成员数（与模型树同一口径：从构件侧数）。 */
+      readonly memberCount: number
+      /** 改完后的完整文档；读回失败时缺省并给 `documentError`。 */
+      readonly document?: ProjectDocument
+      readonly documentError?: string
+      readonly notes?: readonly string[]
+    }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
 /**
@@ -2806,4 +2836,497 @@ export function linksRequest(service: StructEditService, payload: unknown): Stru
   } catch (error) {
     return fail([issue('create-link-failed', messageOf(error), 'link')])
   }
+}
+
+/* ─────────────────────────── 通用编组（ADR-0035） ─────────────────────────── */
+
+/**
+ * `POST /api/struct/groups` 的请求体解析：**通用显式编组**的 CRUD + 成员关系。
+ *
+ * ```
+ * { action:'create', group:{ name, kind?, membership?, parentId?, order?, attributes? }, memberIds? }
+ * { action:'update', id, group:{ name?, kind?, parentId?, order?, attributes? } }   // 部分补丁
+ * { action:'remove', id }
+ * { action:'assign'|'unassign', id, memberIds:[…] }
+ * ```
+ *
+ * ## 为什么新建默认 `membership: 'explicit'`
+ *
+ * 这条端点服务的是**用户显式定义的构件集合**（管理/选择/批量操作/后续分步施工
+ * 按组激活，SAP2000 Groups 语义）。`resolved`（特化分组）另有一套成员派生规则，
+ * 不通过这里创建；显式传 `resolved` 会被拒并指向契约（ADR-0035 D2）。
+ *
+ * ## 为什么成功响应带整份文档
+ *
+ * 成员关系只存在 `DocumentMember.groupIds`（单一真相源）。客户端保存后要重画
+ * 模型树/属性面板，必须拿到**规范化之后**的成员（去重升序、空集合省略），
+ * 自己按请求参数猜会与 store 分叉。
+ *
+ * ## 失败码
+ *
+ * 400 + `issues`（语法/引用问题）；锁定态由 HTTP 层在调用本函数前用 422 拒绝
+ * 并给出解锁路径（与其它编辑端点的 409 不同：编组是纯管理操作，任务要求 422）。
+ */
+/**
+ * 锁定态拒绝编组编辑的**唯一文案**（HTTP 层用 422）。
+ *
+ * 抽成函数而不是在 server.ts 里内联：锁定 422 + 解锁指引是任务契约的一部分，
+ * 单元测试要能直接钉住"状态码用 422、文案给出解锁路径"，而不是只能靠真机验收。
+ * 与其它编辑端点的 409 分开：编组是纯管理操作，请求本身完全合法，只是会话不可写。
+ */
+export function groupLockedError(): {
+  readonly code: 'model-locked'
+  readonly message: string
+  readonly field: 'document'
+} {
+  return {
+    code: 'model-locked',
+    message:
+      '模型已锁定：解锁后才能新建 / 修改 / 删除编组或调整成员。' +
+      '请在「模型」页解锁（有结果时会先确认删除结果）；查看、选择与求解不受影响。',
+    field: 'document',
+  }
+}
+
+export function groupsRequest(service: StructEditService, payload: unknown): GroupEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (
+    action !== 'create' &&
+    action !== 'update' &&
+    action !== 'remove' &&
+    action !== 'assign' &&
+    action !== 'unassign'
+  ) {
+    return fail([
+      issue(
+        'action-invalid',
+        `action=${describeValue(action)} 不受支持；可用值：create / update / remove / assign / unassign。`,
+        'action',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，编组编辑会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再改编组。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  if (action === 'create') {
+    const parsed = parseGroupCreate(payload['group'])
+    if (!parsed.ok) return fail(parsed.issues)
+    const memberIds = parseGroupMemberIds(payload['memberIds'], { required: false })
+    if (!memberIds.ok) return fail(memberIds.issues)
+    let createdId = 0
+    try {
+      service.edit((store) => {
+        if (memberIds.ids.length === 0) {
+          createdId = store.addGroup(parsed.definition)
+          return
+        }
+        // 建组 + 加成员是**一个用户动作**（一步撤销）：分开两次 edit 会让
+        // Ctrl+Z 先撤成员、再撤组，用户看到"组还在、人没了"的中间态。
+        store.transaction(`新建编组 ${parsed.definition.name}`, (transactionStore) => {
+          createdId = transactionStore.addGroup(parsed.definition)
+          transactionStore.assignMembersToGroup(createdId, memberIds.ids)
+        })
+      })
+    } catch (error) {
+      return fail([issue('group-create-failed', messageOf(error), 'group')])
+    }
+    return groupSuccess(service, action, createdId, [
+      `已新建编组「${parsed.definition.name}」` +
+        (memberIds.ids.length === 0 ? '' : `，并加入 ${memberIds.ids.length} 个构件`),
+    ])
+  }
+
+  const id = payload['id']
+  if (!isEntityId(id)) {
+    return fail([
+      issue('id-invalid', `${groupActionLabel(action)}需要正整数编组 id，实际 ${describeValue(id)}。`, 'id'),
+    ])
+  }
+  const group = document.groups.find((candidate) => candidate.id === id)
+  if (group === undefined) {
+    return fail([issue('group-not-found', `编组 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+  }
+
+  if (action === 'remove') {
+    try {
+      service.edit((store) => {
+        store.removeGroup(id)
+      })
+    } catch (error) {
+      return fail([issue('group-remove-failed', messageOf(error), 'id')])
+    }
+    return groupSuccess(service, action, id, [
+      '已删除编组；成员构件全部保留，只解除与该组的关联（可用撤销恢复）',
+    ])
+  }
+
+  if (action === 'update') {
+    const parsed = parseGroupUpdate(payload['group'], group)
+    if (!parsed.ok) return fail(parsed.issues)
+    try {
+      service.edit((store) => {
+        store.updateGroup(id, parsed.definition)
+      })
+    } catch (error) {
+      return fail([issue('group-update-failed', messageOf(error), 'group')])
+    }
+    return groupSuccess(service, action, id, [])
+  }
+
+  // assign / unassign
+  const memberIds = parseGroupMemberIds(payload['memberIds'], { required: true })
+  if (!memberIds.ok) return fail(memberIds.issues)
+  try {
+    service.edit((store) => {
+      if (action === 'assign') store.assignMembersToGroup(id, memberIds.ids)
+      else store.removeMembersFromGroup(id, memberIds.ids)
+    })
+  } catch (error) {
+    return fail([
+      issue(
+        action === 'assign' ? 'group-assign-failed' : 'group-unassign-failed',
+        messageOf(error),
+        'memberIds',
+      ),
+    ])
+  }
+  return groupSuccess(service, action, id, [
+    action === 'assign'
+      ? `已把 ${memberIds.ids.length} 个构件加入编组「${String(group.name)}」`
+      : `已从编组「${String(group.name)}」移除 ${memberIds.ids.length} 个构件（构件本身保留）`,
+  ])
+}
+
+/** 编组动作的中文名（错误文案用）。 */
+function groupActionLabel(action: GroupEditAction): string {
+  switch (action) {
+    case 'assign':
+      return '加入编组成员'
+    case 'unassign':
+      return '移除编组成员'
+    case 'update':
+      return '修改编组'
+    case 'remove':
+      return '删除编组'
+    default:
+      return '新建编组'
+  }
+}
+
+/** 成功响应：issues + 最新文档 + 成员数（读回失败如实说明，不假装 0 成员）。 */
+function groupSuccess(
+  service: StructEditService,
+  action: GroupEditAction,
+  id: number,
+  notes: readonly string[],
+): GroupEditResult {
+  let snapshot: ProjectDocument | undefined
+  let documentError: string | undefined
+  try {
+    snapshot = service.document()
+  } catch (error) {
+    documentError = messageOf(error)
+  }
+  const memberCount =
+    snapshot === undefined
+      ? 0
+      : snapshot.members.filter((member) =>
+          Array.isArray(member.groupIds) ? member.groupIds.includes(id) : false,
+        ).length
+  return {
+    ok: true,
+    action,
+    id,
+    issues: documentIssuesAfter(service),
+    memberCount,
+    ...(snapshot === undefined ? {} : { document: snapshot }),
+    ...(documentError === undefined ? {} : { documentError }),
+    ...(notes.length === 0 ? {} : { notes }),
+  }
+}
+
+/** 新建编组：默认 `membership: 'explicit'`、`kind: 'group'`（自由标签）。 */
+function parseGroupCreate(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly definition: Omit<Group, 'id'> }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'group-body-invalid',
+          `新建编组需要 group 对象（{ name, kind?, membership?, parentId?, order?, attributes? }），` +
+            `实际 ${describeValue(raw)}。`,
+          'group',
+        ),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const name = raw['name']
+  if (typeof name !== 'string' || name.trim() === '') {
+    issues.push(
+      issue('group-name-invalid', `编组名必须是非空字符串，实际 ${describeValue(name)}。`, 'group.name'),
+    )
+  }
+  const rawKind = raw['kind']
+  if (rawKind !== undefined && (typeof rawKind !== 'string' || rawKind.trim() === '')) {
+    issues.push(
+      issue(
+        'group-kind-invalid',
+        `groupId.kind 必须是非空字符串（通用编组的 kind 只是自由标签），实际 ${describeValue(rawKind)}。`,
+        'group.kind',
+      ),
+    )
+  }
+  const rawMembership = raw['membership']
+  let membership: GroupMembership = 'explicit'
+  if (rawMembership !== undefined) {
+    if (!isGroupMembership(rawMembership)) {
+      issues.push(
+        issue(
+          'group-membership-invalid',
+          `group.membership=${describeValue(rawMembership)} 非法：只接受 explicit / resolved；省略 = explicit。`,
+          'group.membership',
+        ),
+      )
+    } else if (rawMembership === 'resolved') {
+      issues.push(
+        issue(
+          'group-membership-not-explicit',
+          '本端点只创建通用编组（membership: explicit，成员由用户显式选择）；' +
+            '特化分组（resolved，成员由 GroupKindSpec.resolve() 派生）不走这里。',
+          'group.membership',
+        ),
+      )
+    } else {
+      membership = rawMembership
+    }
+  }
+  const parentId = parseOptionalGroupId(raw['parentId'], 'group.parentId', issues)
+  const order = parseOptionalOrder(raw['order'], issues)
+  const attributes = parseGroupAttributes(raw['attributes'], issues)
+  if (issues.length > 0) return { ok: false, issues }
+  return {
+    ok: true,
+    definition: {
+      kind: typeof rawKind === 'string' ? rawKind : 'group',
+      name: (name as string).trim(),
+      membership,
+      ...(parentId === undefined ? {} : { parentId }),
+      ...(order === undefined ? {} : { order }),
+      attributes,
+    },
+  }
+}
+
+/**
+ * 修改编组：**部分补丁**（只改给出的键）。
+ *
+ * 为什么不允许在 update 里改 `membership`：`explicit ↔ resolved` 会改变"成员
+ * 存在哪里"，不是字段改写而是语义切换；静默切换会把成员关系留成悬空引用
+ * （store 的 updateGroup 也会拒绝）或让特化分组多出一批不该有的显式成员。
+ * 要换语义就新建一个组再迁移成员，用户能看清每一步。
+ */
+function parseGroupUpdate(
+  raw: unknown,
+  previous: Group,
+):
+  | { readonly ok: true; readonly definition: Omit<Group, 'id'> }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'group-body-invalid',
+          `修改编组需要 group 对象（可只给要改的键：name / kind / parentId / order / attributes），` +
+            `实际 ${describeValue(raw)}。`,
+          'group',
+        ),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const has = (key: string): boolean => Object.hasOwn(raw, key)
+  const name = has('name') ? raw['name'] : previous.name
+  if (typeof name !== 'string' || name.trim() === '') {
+    issues.push(
+      issue('group-name-invalid', `编组名必须是非空字符串，实际 ${describeValue(name)}。`, 'group.name'),
+    )
+  }
+  const kind = has('kind') ? raw['kind'] : previous.kind
+  if (typeof kind !== 'string' || kind.trim() === '') {
+    issues.push(
+      issue(
+        'group-kind-invalid',
+        `group.kind 必须是非空字符串（通用编组的 kind 只是自由标签），实际 ${describeValue(kind)}。`,
+        'group.kind',
+      ),
+    )
+  }
+  if (has('membership')) {
+    const requested = raw['membership']
+    if (
+      !isGroupMembership(requested) ||
+      requested !== groupMembershipOf(previous)
+    ) {
+      issues.push(
+        issue(
+          'group-membership-immutable',
+          `不能在修改编组时改 membership（当前 ${groupMembershipOf(previous)}，请求 ${describeValue(requested)}）：` +
+            '显式成员与特化派生是两套语义。请新建一个目标语义的编组并迁移成员。',
+          'group.membership',
+        ),
+      )
+    }
+  }
+  const parentId = has('parentId')
+    ? parseOptionalGroupId(raw['parentId'], 'group.parentId', issues)
+    : previous.parentId
+  const order = has('order') ? parseOptionalOrder(raw['order'], issues) : previous.order
+  const attributes = has('attributes')
+    ? parseGroupAttributes(raw['attributes'], issues)
+    : previous.attributes
+  if (issues.length > 0) return { ok: false, issues }
+  return {
+    ok: true,
+    definition: {
+      kind: kind as string,
+      name: (name as string).trim(),
+      ...(previous.membership === undefined ? {} : { membership: previous.membership }),
+      ...(parentId === undefined ? {} : { parentId }),
+      ...(order === undefined ? {} : { order }),
+      attributes,
+    },
+  }
+}
+
+/** 可选编组 id：`null` = 清除，缺省 = 不设置；给值必须是正整数。 */
+function parseOptionalGroupId(
+  raw: unknown,
+  field: string,
+  issues: StructEditIssue[],
+): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!isEntityId(raw)) {
+    issues.push(
+      issue('group-parent-invalid', `${field}=${describeValue(raw)} 必须是正整数编组 id（或 null 清除）。`, field),
+    )
+    return undefined
+  }
+  return raw
+}
+
+/** 可选排序值：`null` = 清除；给值必须是有限数（NaN 会让树排序不可预测）。 */
+function parseOptionalOrder(raw: unknown, issues: StructEditIssue[]): number | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    issues.push(
+      issue('group-order-invalid', `group.order=${describeValue(raw)} 必须是有限数值（或 null 清除）。`, 'group.order'),
+    )
+    return undefined
+  }
+  return raw
+}
+
+/** attributes 原样存（通用层不解释语义）；非对象 / 数组是坏形状。 */
+function parseGroupAttributes(
+  raw: unknown,
+  issues: StructEditIssue[],
+): Readonly<Record<string, unknown>> {
+  if (raw === undefined) return {}
+  if (!isRecord(raw)) {
+    issues.push(
+      issue('group-attributes-invalid', `group.attributes 必须是对象，实际 ${describeValue(raw)}。`, 'group.attributes'),
+    )
+    return {}
+  }
+  return raw
+}
+
+/**
+ * 编组成员 id 列表：正整数、去重（按集合归一）、升序。
+ *
+ * `required` = assign / unassign 必须有非空列表；新建时缺省 = 先建空组。
+ * 非正整数一次列全；重复项静默归一（与 store 的集合语义一致）。
+ */
+function parseGroupMemberIds(
+  raw: unknown,
+  options: { readonly required: boolean },
+):
+  | { readonly ok: true; readonly ids: readonly number[] }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (raw === undefined) {
+    if (!options.required) return { ok: true, ids: [] }
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'group-member-ids-invalid',
+          '加入 / 移除编组成员需要 memberIds 数组（正整数构件 id）；' +
+            '要加"当前选中"由客户端把选中的 id 列表传上来。',
+          'memberIds',
+        ),
+      ],
+    }
+  }
+  if (!Array.isArray(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue('group-member-ids-invalid', `memberIds 必须是数组，实际 ${describeValue(raw)}。`, 'memberIds'),
+      ],
+    }
+  }
+  if (raw.length === 0) {
+    if (!options.required) return { ok: true, ids: [] }
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'group-member-ids-empty',
+          'memberIds 是空数组：没有要加入 / 移除的构件，不该占用一个撤销步；' +
+            '要清空成员请用 setGroupMembers（客户端按"设为当前选中"重建）。',
+          'memberIds',
+        ),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const unique = new Set<number>()
+  for (const [index, candidate] of raw.entries()) {
+    if (!isEntityId(candidate)) {
+      issues.push(
+        issue(
+          'group-member-id-invalid',
+          `memberIds[${index}]=${describeValue(candidate)} 不是正整数构件 id。`,
+          `memberIds[${index}]`,
+        ),
+      )
+      continue
+    }
+    unique.add(candidate)
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  return { ok: true, ids: [...unique].sort((a, b) => a - b) }
 }
