@@ -1,0 +1,281 @@
+/**
+ * 属性面板「面行为」（`DocumentMember.surface.behavior`）：
+ * 读值 / 只对面出现 / 写回既有编辑命令 / 锁定 / 非法 / 未实现状态。
+ *
+ * 这些用例锁的是**决策点**：
+ *  - 只有 `surface` 出现下拉；frame / solid 没有（不造一个点了会报错的入口）；
+ *  - 当前值来自文档（缺省 shell），写回走 `POST /api/struct/members`
+ *    的既有 `edit()`（撤销 / 文档事件 / 与求解互斥都在服务端）；
+ *  - 本地非法值、锁定态、无改动：零请求；
+ *  - plate / membrane / solid 的"未实现"提示优先引用**服务端派生原文**，
+ *    没有原文时只说明该行为的派生契约，不写死一句假话。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { t } from '../i18n.js'
+import {
+  SURFACE_BEHAVIOR_OPTIONS,
+  buildProperties,
+  buildSurfaceBehaviorEdit,
+  renderProperties,
+  submitMemberSurfaceBehavior,
+} from '../properties.js'
+import { collectElements, createStubDocument } from './dom-stub.js'
+import { renderDom } from '../vdom.js'
+import { sampleDocument } from './fixtures.js'
+
+const CORNERS = [
+  [0, 0, 4],
+  [6, 0, 4],
+  [6, 6, 4],
+  [0, 6, 4],
+]
+
+/** 把 B1 改成面（四个角点 + 可选 surface.behavior）。 */
+function surfaceDocument(behavior) {
+  const document = sampleDocument()
+  document.members = document.members.map((member) =>
+    member.id === 3
+      ? {
+          ...member,
+          kind: 'surface',
+          corners: CORNERS,
+          points: [CORNERS[0], CORNERS[2]],
+          ...(behavior === undefined ? {} : { surface: { behavior } }),
+        }
+      : member,
+  )
+  return document
+}
+
+function solidDocument() {
+  const document = sampleDocument()
+  document.members = document.members.map((member) =>
+    member.id === 3 ? { ...member, kind: 'solid' } : member,
+  )
+  return document
+}
+
+function selectOf(root) {
+  return collectElements(root, (element) => element.dataset?.field === 'member-surface-behavior')[0]
+}
+
+function applyButton(root) {
+  return collectElements(root, (element) => element.dataset?.action === 'save-member-surface-behavior')[0]
+}
+
+function statusText(root) {
+  return (
+    collectElements(root, (element) => element.dataset?.role === 'surface-behavior-status')[0]
+      ?.textContent ?? ''
+  )
+}
+
+function noticeText(root, role) {
+  return (
+    collectElements(root, (element) => element.dataset?.role === role)[0]?.textContent ?? ''
+  )
+}
+
+/** 记录请求的 fetch 替身（默认成功）。 */
+function recordingFetch(respond = () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })) {
+  const calls = []
+  const fetch = async (url, init = {}) => {
+    calls.push({ url, body: init.body === undefined ? undefined : JSON.parse(init.body) })
+    return respond(url, init)
+  }
+  return { calls, fetch }
+}
+
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+test('面行为：可选值就是 shell / plate / membrane / none，顺序固定', () => {
+  assert.deepEqual(SURFACE_BEHAVIOR_OPTIONS, ['shell', 'plate', 'membrane', 'none'])
+})
+
+test('面行为：面构件显示下拉，缺省值 shell；框架不出现编辑块', () => {
+  const document = surfaceDocument()
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
+  assert.ok(properties.surfaceBehaviorEdit, '面必须有 surfaceBehaviorEdit')
+  assert.equal(properties.surfaceBehaviorEdit.value, 'shell')
+  const row = properties.rows.find((item) => item.label === t('workbench.surfaceBehavior'))
+  assert.equal(row?.value, t('workbench.surfaceBehavior.shell'))
+
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  assert.equal(selectOf(root)?.value, 'shell')
+  assert.ok(applyButton(root), '必须有「应用」按钮')
+
+  // 框架没有这个入口。
+  const frame = buildProperties({ document: sampleDocument(), selection: { kind: 'member', id: 3 } })
+  assert.equal(frame.surfaceBehaviorEdit, undefined)
+})
+
+test('面行为：读取文档里的 plate / membrane / none；plate 显示未实现提示', () => {
+  for (const behavior of ['plate', 'membrane']) {
+    const document = surfaceDocument(behavior)
+    const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
+    assert.equal(properties.surfaceBehaviorEdit.value, behavior)
+    const root = renderDom(
+      renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+      createStubDocument(),
+    )
+    assert.equal(selectOf(root).value, behavior)
+    assert.match(
+      noticeText(root, 'surface-behavior-not-implemented'),
+      /未实现/,
+      `${behavior} 必须显示"未实现"`,
+    )
+  }
+
+  const none = surfaceDocument('none')
+  const noneRoot = renderDom(
+    renderProperties({ document: none, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  assert.equal(selectOf(noneRoot).value, 'none')
+  assert.match(noticeText(noneRoot, 'surface-behavior-load-only'), /只导荷/)
+})
+
+test('面行为：服务端派生原文（指向本构件）优先显示，不写死提示', () => {
+  const document = surfaceDocument('plate')
+  const view = {
+    document,
+    selection: { kind: 'member', id: 3 },
+    derivationError:
+      'surface-behavior-plate-not-implemented: 构件 3 是面，刚度行为 plate（只有板弯曲、没有膜刚度）。femrs 没有纯板单元。',
+  }
+  const properties = buildProperties(view)
+  assert.match(properties.surfaceBehaviorEdit.serverError, /femrs 没有纯板单元/)
+  const root = renderDom(renderProperties(view), createStubDocument())
+  assert.match(noticeText(root, 'surface-behavior-server-detail'), /femrs 没有纯板单元/)
+})
+
+test('面行为：派生原文指向别的构件时不冒充本构件的错误', () => {
+  const document = surfaceDocument('plate')
+  const view = {
+    document,
+    selection: { kind: 'member', id: 3 },
+    derivationError: 'surface-behavior-plate-not-implemented: 构件 9 是面，刚度行为 plate。',
+  }
+  const properties = buildProperties(view)
+  assert.equal(properties.surfaceBehaviorEdit.serverError, undefined)
+  const root = renderDom(renderProperties(view), createStubDocument())
+  assert.equal(noticeText(root, 'surface-behavior-server-detail'), '')
+  assert.match(noticeText(root, 'surface-behavior-not-implemented'), /未实现/)
+})
+
+test('面行为：写回走 /api/struct/members 的既有命令并刷新（一次请求）', async () => {
+  const document = surfaceDocument()
+  const { calls, fetch } = recordingFetch()
+  let refreshed = 0
+  const view = {
+    document,
+    selection: { kind: 'member', id: 3 },
+    api: { fetch },
+    refresh: () => {
+      refreshed += 1
+    },
+  }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  selectOf(root).value = 'plate'
+  applyButton(root).dispatch('click')
+  await flush()
+
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url, '/api/struct/members')
+  assert.deepEqual(calls[0].body, {
+    action: 'update',
+    id: 3,
+    member: { surface: { behavior: 'plate' } },
+  })
+  assert.match(statusText(root), /已保存/)
+  assert.equal(refreshed, 1, '成功后必须 refresh 面板')
+})
+
+test('面行为：无改动 / 非法值 / 锁定态都是零请求', async () => {
+  // 无改动
+  {
+    const document = surfaceDocument('none')
+    const { calls, fetch } = recordingFetch()
+    const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
+    const root = renderDom(renderProperties(view), createStubDocument())
+    applyButton(root).dispatch('click')
+    await flush()
+    assert.equal(calls.length, 0, '值没变不该发请求')
+    assert.equal(statusText(root), t('workbench.properties.surfaceBehavior.unchanged'))
+  }
+  // 非法值（外部把 select 改成未知值）
+  {
+    const document = surfaceDocument('shell')
+    const { calls, fetch } = recordingFetch()
+    const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
+    const root = renderDom(renderProperties(view), createStubDocument())
+    selectOf(root).value = 'beam'
+    applyButton(root).dispatch('click')
+    await flush()
+    assert.equal(calls.length, 0, '非法值不该发请求')
+    assert.equal(statusText(root), t('workbench.properties.surfaceBehavior.invalid'))
+    const direct = await submitMemberSurfaceBehavior(view, 3, 'beam')
+    assert.equal(direct.ok, false)
+    assert.equal(direct.error.code, 'surface-behavior-invalid')
+  }
+  // 锁定态：控件保留但禁用，点「应用」只给原因
+  {
+    const document = surfaceDocument('shell')
+    const { calls, fetch } = recordingFetch()
+    const view = {
+      document,
+      selection: { kind: 'member', id: 3 },
+      locked: true,
+      api: { fetch },
+      refresh: () => {},
+    }
+    const root = renderDom(renderProperties(view), createStubDocument())
+    assert.equal(selectOf(root).disabled, true, '锁定态控件保留但禁用')
+    selectOf(root).value = 'none'
+    applyButton(root).dispatch('click')
+    await flush()
+    assert.equal(calls.length, 0, '锁定态零写请求')
+    assert.match(statusText(root), /锁定/)
+  }
+})
+
+test('面行为：服务端 issue（member-surface-*）按失败显示，不谎称已保存', async () => {
+  const document = surfaceDocument('shell')
+  const { fetch } = recordingFetch(() => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      issues: [{ code: 'member-surface-behavior-invalid', severity: 'error', message: '面行为非法' }],
+    }),
+  }))
+  const view = { document, selection: { kind: 'member', id: 3 }, api: { fetch }, refresh: () => {} }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  selectOf(root).value = 'none'
+  applyButton(root).dispatch('click')
+  await flush()
+  assert.equal(statusText(root), '面行为非法')
+})
+
+test('体块：显示"未实现（等 P5）"状态；有派生原文时一并显示', () => {
+  const document = solidDocument()
+  const properties = buildProperties({ document, selection: { kind: 'member', id: 3 } })
+  const row = properties.rows.find((item) => item.label === t('workbench.properties.implementation'))
+  assert.match(row?.value ?? '', /P5|未实现/)
+
+  const view = {
+    document,
+    selection: { kind: 'member', id: 3 },
+    derivationError: 'solid-not-implemented: 构件 3 是体块（solid）。femrs 有 hex8/tet4，但文档层还没有体块几何。',
+  }
+  const root = renderDom(renderProperties(view), createStubDocument())
+  assert.match(noticeText(root, 'implementation-error'), /hex8\/tet4/)
+  assert.equal(selectOf(root), undefined, '体块没有面行为下拉')
+})

@@ -157,6 +157,39 @@ test('模型树：面进独立分组', () => {
   assert.match(labelsOf(model, 'slabs')[0], /面 #9/)
 })
 
+test('模型树：面行为写进行标签（板/膜/只导荷），体块进独立分组', () => {
+  const surfaceBase = {
+    points: [
+      [0, 0, 0],
+      [4, 0, 4],
+    ],
+    corners: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 0, 4],
+      [0, 0, 4],
+    ],
+  }
+  const document = sampleDocument({
+    members: [
+      { id: 1, kind: 'surface', surface: { behavior: 'plate' }, ...surfaceBase },
+      { id: 2, kind: 'surface', surface: { behavior: 'membrane' }, ...surfaceBase },
+      { id: 3, kind: 'surface', surface: { behavior: 'none' }, ...surfaceBase },
+      { id: 4, kind: 'surface', ...surfaceBase },
+      { id: 5, kind: 'solid', points: surfaceBase.points },
+    ],
+  })
+  const model = buildModelTree({ document })
+  assert.deepEqual(
+    groupOf(model, 'slabs').items.map((item) => item.label),
+    ['面（板） #1', '面（膜） #2', '面（只导荷） #3', '面 #4'],
+  )
+  // 只导荷的面不派生单元：行 detail 明确标出（不靠用户猜）。
+  assert.match(groupOf(model, 'slabs').items[2].detail ?? '', /只导荷/)
+  assert.equal(groupOf(model, 'solids').count, 1)
+  assert.match(groupOf(model, 'solids').items[0].label, /体块 #5/)
+})
+
 test('模型树：荷载组按"样式 → 工况 → 组合"三层计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   const loads = groupOf(model, 'loads')

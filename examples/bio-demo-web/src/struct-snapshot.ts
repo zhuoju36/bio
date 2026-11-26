@@ -225,6 +225,15 @@ export interface StructSnapshot {
    * `undefined` = 读不到（尚未打开文档 / 文档禁止分析 / 派生失败）。
    */
   readonly derivationFingerprint?: string
+  /**
+   * 派生失败的原因（服务端原文）；`null` = 没有失败（含"还没派生"）。
+   *
+   * 为什么需要它：`plate` / `membrane` / `solid` 在 P1 是**派生层 fail-closed**
+   * （`surface-behavior-plate-not-implemented` 等），文档校验器不会报这些码。
+   * 属性面板要如实说明"为什么现在不能算"，只能引用派生层的原文，不能自己写
+   * 一句硬编码的"未实现"——那会在 P4/P5 接通后变成假话。
+   */
+  readonly derivationError: string | null
   /** 结果是否过期。过期时 `run` 一定为 `undefined`。 */
   readonly stale: boolean
   /** 已登记的验算规格（元数据）；`undefined` = 读不到。 */
@@ -432,8 +441,10 @@ export function buildStructSnapshot(
   let memberToElements: Readonly<Record<string, readonly number[]>> | undefined
   let derivationFingerprint: string | undefined
   let warnings: readonly DerivedWarning[] | undefined
+  let derivationError: string | undefined
   if (document !== null && !analysisBlocked) {
     const summary = cache.summarize(document)
+    if (summary === undefined) derivationError = cache.errorOf(document)
     if (summary !== undefined) {
       derivationFingerprint = summary.fingerprint
       memberToElements = Object.fromEntries(
@@ -507,6 +518,7 @@ export function buildStructSnapshot(
     analysisBlocked,
     ...(memberToElements === undefined ? {} : { memberToElements }),
     ...(derivationFingerprint === undefined ? {} : { derivationFingerprint }),
+    derivationError: derivationError ?? null,
     run,
     resultError,
     stale,

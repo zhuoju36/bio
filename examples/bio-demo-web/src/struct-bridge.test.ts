@@ -250,6 +250,40 @@ test('桥/快照：documentIssues 原样暴露；读不到 → undefined（不�
   assert.equal(missing.source.documentIssues(), undefined)
 })
 
+test('桥/快照：derivationError 原样暴露；缺字段 / 空串 / 非字符串 → null', async () => {
+  const message = 'surface-behavior-plate-not-implemented: 构件 3 是面，刚度行为 plate。'
+  const { source } = createBridge(async () => snapshotWith({ derivationError: message }))
+  await source.ready()
+  assert.equal(source.derivationError(), message)
+
+  const missing = createBridge(async () => snapshotWith())
+  await missing.source.ready()
+  assert.equal(missing.source.derivationError(), null, '缺字段 = 没有失败，不是编造一条')
+
+  const empty = createBridge(async () => snapshotWith({ derivationError: '' }))
+  await empty.source.ready()
+  assert.equal(empty.source.derivationError(), null)
+
+  const wrong = createBridge(async () => snapshotWith({ derivationError: 42 }))
+  await wrong.source.ready()
+  assert.equal(wrong.source.derivationError(), null)
+})
+
+test('store：derivationError 读入 state；缺字段 → null（不是空串）', async () => {
+  const message = 'solid-not-implemented: 构件 2 是体块（solid）。'
+  const { source, emit } = createBridge(async () => snapshotWith({ derivationError: message }))
+  await source.ready()
+
+  const store = createWorkbenchStore()
+  store.connect(source)
+  assert.equal(store.state.derivationError, message)
+  store.disconnect()
+
+  const plain = createWorkbenchStore()
+  plain.connect(createBridge(async () => snapshotWith()).source)
+  assert.equal(plain.state.derivationError, null)
+})
+
 test('桥/快照：memberToElements 还原为 Map<number, number[]>；缺字段/坏形状 → undefined', async () => {
   const { source } = createBridge(async () =>
     snapshotWith({ memberToElements: { '1': [1, 2], '2': [3] } }),

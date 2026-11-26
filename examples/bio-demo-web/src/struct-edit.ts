@@ -64,7 +64,10 @@ import {
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   StructSpecializationRegistry,
+  DEFAULT_SURFACE_BEHAVIOR,
   isFrameKind,
+  isSurfaceBehavior,
+  isSurfaceKind,
   nodeKey,
   parseReleaseEnd,
   releaseMechanismIssues,
@@ -76,6 +79,7 @@ import type {
   DocumentLink,
   DocumentMember,
   DocumentMemberReleases,
+  DocumentMemberSurface,
   MemberEnd,
   MemberEndOffsets,
   MemberKind,
@@ -553,6 +557,81 @@ function parseSegmentsField(
 }
 
 /**
+ * `surface`（面刚度行为）的形状 / 适用范围校验。
+ *
+ * 只允许写在 `kind === 'surface'` 的构件上；`surface.behavior` 的取值是
+ * `shell / plate / membrane / none`（缺省 shell）。与校验器同一组错误码：
+ *
+ *  - 非面构件 → `member-surface-behavior-not-applicable`；
+ *  - 不是对象 / 出现未知键 → `member-surface-invalid`；
+ *  - 行为名非法 → `member-surface-behavior-invalid`。
+ *
+ * **规范化**：`shell` 与空对象都等于"缺省"，写成"删除该键"的补丁——同一份
+ * 物理模型不该有 `{behavior:'shell'}` 与缺字段两种逐位不同的 JSON；`null`
+ * 同理表示清空。plate / membrane 仍可写入（文档层允许），派生层再 fail-closed
+ * 并给出"未实现"的可操作原因，编辑端点不替派生裁决"能不能算"。
+ */
+function parseSurfaceField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  issues: StructEditIssue[],
+): FieldOutcome<DocumentMemberSurface> {
+  if (!hasOwn(raw, 'surface')) return { kind: 'absent' }
+  const value = raw['surface']
+  if (kind !== undefined && !isSurfaceKind(kind)) {
+    issues.push(
+      issue(
+        'member-surface-behavior-not-applicable',
+        `${memberLabel(id, kind)} 给出了 surface（面刚度行为），但该字段只对**面**有语义：` +
+          '框架没有面内刚度可切换，体块的单元行为等 P5。请删除 surface，或把 kind 改为 surface。',
+        'member.surface',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (value === null) return { kind: 'clear' }
+  if (!isRecord(value)) {
+    issues.push(
+      issue(
+        'member-surface-invalid',
+        `${memberLabel(id, kind)} 的 surface 必须是对象 { behavior?: 'shell' | 'plate' | 'membrane' | 'none' }` +
+          `（或 null 清空）；实际 ${describeValue(value)}。`,
+        'member.surface',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  for (const key of Object.keys(value)) {
+    if (key === 'behavior') continue
+    issues.push(
+      issue(
+        'member-surface-invalid',
+        `${memberLabel(id, kind)} 的 surface 含未知键 ${JSON.stringify(key)}：只接受 behavior。`,
+        `member.surface.${key}`,
+      ),
+    )
+  }
+  const behavior = value['behavior']
+  if (behavior === undefined || behavior === null) return { kind: 'clear' }
+  if (!isSurfaceBehavior(behavior)) {
+    issues.push(
+      issue(
+        'member-surface-behavior-invalid',
+        `${memberLabel(id, kind)} 的 surface.behavior=${describeValue(behavior)} 非法：` +
+          '只接受 shell（壳）/ plate（板）/ membrane（膜）/ none（只导荷）。' +
+          '静默按 shell 计算会让用户以为换了刚度行为。',
+        'member.surface.behavior',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  // shell 是缺省：写成删除键，不把等价异形留在文档里。
+  if (behavior === DEFAULT_SURFACE_BEHAVIOR) return { kind: 'clear' }
+  return { kind: 'value', value: { behavior } }
+}
+
+/**
  * `offsets`（端部刚臂偏移，米、**全局坐标**）的形状/适用范围校验。
  *
  * 与校验器同一口径：非框架（面 / 体块）→ `member-offsets-not-applicable`；不是对象或某端不是
@@ -849,6 +928,8 @@ function parseMemberDefinition(
   const releasesField = parseReleasesField(raw, undefined, validKind, issues)
   // create 不解析 taper（文档层的变截面定义由导入 / 专门入口写），所以这里没有冲突。
   const segmentsField = parseSegmentsField(raw, undefined, validKind, undefined, issues)
+  // 点画只造 frame；显式给 surface 时按"该字段不适用"拒绝，不静默忽略。
+  parseSurfaceField(raw, undefined, validKind, issues)
   if (
     issues.length > 0 ||
     points === undefined ||
@@ -1043,6 +1124,10 @@ function parseMemberUpdate(
   )
   if (segmentsField.kind === 'clear') patch.segments = undefined
   else if (segmentsField.kind === 'value') patch.segments = segmentsField.value
+
+  const surfaceField = parseSurfaceField(raw, previous.id, effectiveKind, issues)
+  if (surfaceField.kind === 'clear') patch.surface = undefined
+  else if (surfaceField.kind === 'value') patch.surface = surfaceField.value
 
   if (issues.length > 0) return { ok: false, issues }
   if (Object.keys(patch).length === 0) {

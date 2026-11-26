@@ -425,6 +425,28 @@ export const workbenchMessages = {
     'workbench.properties.releases.network-error': '保存端部释放失败（网络错误）：{message}',
     'workbench.properties.releases.http-error': '保存端部释放被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     'workbench.tree.released': '铰',
+    // ── 面行为（surface.behavior）编辑：属性面板下拉 ─────────────────
+    'workbench.properties.surfaceBehavior.title': '面行为',
+    'workbench.properties.surfaceBehavior.hint':
+      '决定这个面派生什么：壳派生 shell4；只导荷不派生单元、只把面荷载传给周边框架；板 / 膜需等 P4 内核。',
+    'workbench.properties.surfaceBehavior.save': '应用',
+    'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
+    'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
+    'workbench.properties.surfaceBehavior.invalid': '面行为只能是壳 / 板 / 膜 / 只导荷。',
+    'workbench.properties.surfaceBehavior.no-fetch': '当前环境没有 fetch，无法保存面行为。',
+    'workbench.properties.surfaceBehavior.http-error': '保存面行为失败（HTTP {status}），服务端没有给出可读原因。',
+    'workbench.properties.surfaceBehavior.network-error': '保存面行为失败（网络错误）：{message}',
+    'workbench.properties.surfaceBehavior.shell': '壳（shell）：派生 shell4（Q4 膜 + MITC4 弯）。',
+    'workbench.properties.surfaceBehavior.load-only':
+      '只导荷（none）：不派生单元、不参与刚度；面荷载按导荷规则传给周边框架。',
+    'workbench.properties.surfaceBehavior.not-implemented':
+      '派生未实现（P4 内核）：板 / 膜单元尚未接通，下一轮求解会显式拒绝。请先用「壳」或「只导荷」。',
+    'workbench.properties.surfaceBehavior.not-implemented-server': '服务端派生原文：{message}',
+    'workbench.properties.surfaceBehavior.derivation-other':
+      '当前文档不可派生，但服务端原因没有指向这个构件（可能来自其它构件）。',
+    'workbench.properties.solid-not-implemented': '未实现（等 P5）：体块可编辑、可保存，但派生与求解会显式拒绝。',
+    'workbench.properties.implementation': '实现状态',
+    'workbench.properties.derivation-error': '当前文档不可派生（服务端原文）：{message}',
     // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
     'workbench.entity-support': '支座 #{id}',
     'workbench.properties.support-title': '支座 #{id}',
@@ -1600,6 +1622,28 @@ export const workbenchMessages = {
     'workbench.properties.releases.network-error': 'Saving end releases failed (network error): {message}', // needs-review
     'workbench.properties.releases.http-error': 'Saving end releases was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.tree.released': 'hinge', // needs-review
+    // ── Surface behaviour editor (surface.behavior) ──────────────────
+    'workbench.properties.surfaceBehavior.title': 'Surface behaviour', // needs-review
+    'workbench.properties.surfaceBehavior.hint':
+      'Decides what this surface derives: shell derives shell4; loads-only derives no element and only transfers surface loads to the surrounding frames; plate / membrane wait for the P4 kernel.', // needs-review
+    'workbench.properties.surfaceBehavior.save': 'Apply', // needs-review
+    'workbench.properties.surfaceBehavior.saved': 'Surface behaviour saved: {behavior}.', // needs-review
+    'workbench.properties.surfaceBehavior.unchanged': 'Already matches the document; nothing changed.', // needs-review
+    'workbench.properties.surfaceBehavior.invalid': 'Surface behaviour must be shell / plate / membrane / loads only.', // needs-review
+    'workbench.properties.surfaceBehavior.no-fetch': 'No fetch in this environment; cannot save the surface behaviour.', // needs-review
+    'workbench.properties.surfaceBehavior.http-error': 'Saving the surface behaviour failed (HTTP {status}) and the server gave no readable reason.', // needs-review
+    'workbench.properties.surfaceBehavior.network-error': 'Saving the surface behaviour failed (network error): {message}', // needs-review
+    'workbench.properties.surfaceBehavior.shell': 'Shell: derives shell4 (Q4 membrane + MITC4 bending).', // needs-review
+    'workbench.properties.surfaceBehavior.load-only':
+      'Loads only (none): derives no element and contributes no stiffness; surface loads are transferred to the surrounding frames by the load-distribution rules.', // needs-review
+    'workbench.properties.surfaceBehavior.not-implemented':
+      'Derivation not implemented yet (P4 kernel): plate / membrane elements are not wired up, so the next solve will be rejected explicitly. Use Shell or Loads only for now.', // needs-review
+    'workbench.properties.surfaceBehavior.not-implemented-server': 'Original server derivation error: {message}', // needs-review
+    'workbench.properties.surfaceBehavior.derivation-other':
+      'The document cannot be derived, but the server reason does not point at this member (it may come from another member).', // needs-review
+    'workbench.properties.solid-not-implemented': 'Not implemented (waiting for P5): solids can be edited and saved, but derivation and solving are rejected explicitly.', // needs-review
+    'workbench.properties.implementation': 'Implementation', // needs-review
+    'workbench.properties.derivation-error': 'The document cannot be derived (original server message): {message}', // needs-review
     // ── Support properties / local axes (ADR-0027) ──────────────────
     'workbench.entity-support': 'Support #{id}', // needs-review
     'workbench.properties.support-title': 'Support #{id}', // needs-review

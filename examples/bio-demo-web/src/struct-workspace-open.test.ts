@@ -627,6 +627,7 @@ test('状态读取：真实 StructSnapshot 形状能被读出文档/结果/问�
     warnings: [],
     analysisBlocked: false,
     derivationFingerprint: 'default/v28',
+    derivationError: null,
     memberToElements: {},
     run: {
       solverId: 'femrs',
