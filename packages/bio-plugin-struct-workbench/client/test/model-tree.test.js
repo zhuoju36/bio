@@ -64,11 +64,11 @@ test('模型树：默认折叠规则——节点折叠、构件展开、施工�
   assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
 })
 
-test('模型树：十一个分组按"材料→截面→实例"顺序出现，都带计数', () => {
+test('模型树：十二个分组按"材料→截面→时程函数→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['materials', 'sections', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'time-functions', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
   assert.deepEqual(
     model.groups.slice(0, 2).map((group) => group.key),
@@ -77,11 +77,33 @@ test('模型树：十一个分组按"材料→截面→实例"顺序出现，都
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.time-functions'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
   }
+})
+
+test('模型树：时程函数组显示名称 / 类型 / 引用数，点击可打开编辑', () => {
+  const document = sampleDocument()
+  document.timeFunctions = [
+    { id: 60, name: '正弦 1Hz', kind: 'trig', a: 1, b: 1, c: 0 },
+    { id: 61, name: '记录', kind: 'table', points: [{ t: 0, a: 0 }, { t: 1, a: 2 }] },
+  ]
+  const model = buildModelTree({
+    document,
+    definitionsUsage: { materials: {}, sections: {}, functions: { 60: 2 } },
+  })
+  const group = groupOf(model, 'time-functions')
+  assert.equal(group.count, 2)
+  assert.equal(group.items[0].label, '正弦 1Hz · 简谐（a·sin(2πt/b + c)） · a=1, b=1 s, c=0')
+  assert.equal(group.items[0].detail, '引用 2 处')
+  assert.equal(group.items[1].detail, '未被引用')
+  assert.equal(group.items[1].timeFunction.name, '记录', '行上带函数对象，点击行可打开编辑')
+
+  const empty = buildModelTree({ document: { ...document, timeFunctions: [] } })
+  assert.equal(groupOf(empty, 'time-functions').count, 0)
+  assert.match(groupOf(empty, 'time-functions').empty, /时程函数/)
 })
 
 test('模型树：结点由构件控制点按容差合并派生（6 个唯一结点）', () => {
@@ -531,7 +553,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['materials', 'sections', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'time-functions', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
   )
 })
 

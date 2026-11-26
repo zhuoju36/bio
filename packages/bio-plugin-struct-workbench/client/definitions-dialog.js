@@ -243,7 +243,7 @@ function resolveConfirm(fn) {
  * 返回的 `handle` 是平台句柄；本文件不 import `bio-ui`（客户端插件只依赖
  * facade 的 `api.openDialog`），测试用同形的替身即可。
  */
-function createDialogFrame(api, options) {
+export function createDialogFrame(api, options) {
   const confirmFn = resolveConfirm(options.confirm)
   const handle = api.openDialog({
     id: options.id,
@@ -339,7 +339,7 @@ function createDialogFrame(api, options) {
 /* ─────────────────────────── 通用绘制 ─────────────────────────── */
 
 /** 清掉一组输入框的红框，再按错误清单标红。 */
-function paintFieldErrors(elements, errors) {
+export function paintFieldErrors(elements, errors) {
   for (const element of elements.values()) {
     if (element === undefined || element === null) continue
     element.className = String(element.className ?? '').replace(/\s*is-invalid/g, '')
@@ -357,7 +357,7 @@ function paintFieldErrors(elements, errors) {
 }
 
 /** 更新"应用/确定"的可用性（非法参数时禁用提交）。 */
-function setSubmitEnabled(frame, enabled) {
+export function setSubmitEnabled(frame, enabled) {
   frame.applyButton.disabled = !enabled
   frame.confirmButton.disabled = !enabled
 }

@@ -1156,6 +1156,17 @@ export function attachDefinitionCommands(source, options = {}) {
     }
   }
 
+  async function saveTimeFunction(payload) {
+    const result = await postJson('/api/struct/definitions/time-function', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      kind: 'time-function',
+      action: result.payload?.action,
+      id: result.payload?.id,
+    }
+  }
+
   async function importDefinition(payload) {
     const result = await postJson('/api/struct/definitions/import', payload)
     if (!result.ok) return result
@@ -1167,6 +1178,7 @@ export function attachDefinitionCommands(source, options = {}) {
     libraries,
     saveMaterial,
     saveSection,
+    saveTimeFunction,
     importDefinition,
   })) {
     Object.defineProperty(source, name, {

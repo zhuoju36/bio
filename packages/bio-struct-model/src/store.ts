@@ -19,6 +19,7 @@ import {
   migrateProjectDocument,
   nodeKey,
   supportAxesResiduals,
+  timeFunctionWaveformIssues,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -40,6 +41,7 @@ import type {
   SixDof,
   Support,
   SupportPreset,
+  TimeFunction,
 } from '@zhuoju36/bio-struct-analysis'
 
 /**
@@ -815,6 +817,11 @@ function maxEntityId(model: StructModel): number {
     // `#assertNextIdFresh` 与 `normalizeDocument` 发出已被 Link 占用的编号。
     model.links === undefined ? [] : requireCollection(model.links, 'links'),
     model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
+    // 时程函数与样式共用文档级 nextId：漏掉它会让 `#assertNextIdFresh` 与
+    // `normalizeDocument` 发出已被函数占用的编号。
+    model.timeFunctions === undefined
+      ? []
+      : requireCollection(model.timeFunctions, 'timeFunctions'),
     // 工况与组合在 v4 里**没有实体 id**（ADR-0024 §1/§4）：名字就是身份键，
     // 不参与 nextId 高水位，也不参与 id 查重。
   ] as readonly (readonly { readonly id: number }[])[]
@@ -863,6 +870,10 @@ function normalizeDocument(model: StructModel): ProjectDocument {
       ? {}
       : { isolatedNodes: requireCollection(model.isolatedNodes, 'isolatedNodes') }),
     patterns: model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
+    // 可选字段：缺省 = 没有时程函数。只写"给了"的情况，保持旧文档逐位不变。
+    ...(model.timeFunctions === undefined
+      ? {}
+      : { timeFunctions: requireCollection(model.timeFunctions, 'timeFunctions') }),
     loadCases:
       model.loadCases === undefined ? [] : requireCollection(model.loadCases, 'loadCases'),
     loadCombinations:
@@ -947,6 +958,65 @@ function replaceByName<T extends { readonly name: string }>(
   entity: T,
 ): readonly T[] {
   return entities.map((candidate) => (candidate.name === entity.name ? entity : candidate))
+}
+
+/**
+ * 时程函数被哪些工况引用（用于删除保护与改名时的引用同步）。
+ *
+ * 新式输入只有两个引用点：`spec.timeHistoryLoads[].function` 与
+ * `spec.groundMotionFunction.function`。legacy 内联波形没有函数引用。
+ */
+function timeFunctionReferenceNames(
+  loadCases: readonly DocumentLoadCase[],
+  functionName: string,
+): readonly string[] {
+  const names: string[] = []
+  for (const loadCase of loadCases) {
+    if (loadCase.type !== 'time-history') continue
+    const spec = loadCase.spec
+    const referencedByLoads = (spec.timeHistoryLoads ?? []).some(
+      (entry) => entry.function === functionName,
+    )
+    const referencedByGroundMotion =
+      spec.groundMotionFunction !== undefined &&
+      spec.groundMotionFunction.function === functionName
+    if (referencedByLoads || referencedByGroundMotion) names.push(loadCase.name)
+  }
+  return names
+}
+
+/**
+ * 整体替换一个工况的**时程函数引用名**（改名时与函数本体同一条撤销命令）。
+ *
+ * 只改 `time-history` 工况的新式字段；legacy 内联波形不动。
+ */
+function renameTimeFunctionReference(
+  loadCase: DocumentLoadCase,
+  from: string,
+  to: string,
+): DocumentLoadCase {
+  if (loadCase.type !== 'time-history') return loadCase
+  const spec = loadCase.spec
+  let changed = false
+  const timeHistoryLoads = spec.timeHistoryLoads?.map((entry) => {
+    if (entry.function !== from) return entry
+    changed = true
+    return { ...entry, function: to }
+  })
+  const groundMotionFunction =
+    spec.groundMotionFunction !== undefined && spec.groundMotionFunction.function === from
+      ? { ...spec.groundMotionFunction, function: to }
+      : spec.groundMotionFunction
+  if (groundMotionFunction !== spec.groundMotionFunction) changed = true
+  if (!changed) return loadCase
+  return {
+    ...loadCase,
+    spec: {
+      ...spec,
+      ...(timeHistoryLoads === undefined ? {} : { timeHistoryLoads }),
+      ...(groundMotionFunction === undefined ? {} : { groundMotionFunction }),
+    },
+  }
 }
 
 /** 按名字删除数组里的一个实体。 */
@@ -2721,6 +2791,161 @@ export class StructModelStore {
         }
       }),
     )
+  }
+
+  /* ─────────────────────────── 时程函数 CRUD ─────────────────────────── */
+
+  /** 当前文档的时程函数（只读；缺省 = 空数组）。 */
+  timeFunctions(): readonly TimeFunction[] {
+    return this.#doc.timeFunctions ?? []
+  }
+
+  /** 按 id 取时程函数；不存在返回 `undefined`。 */
+  getTimeFunction(id: number): TimeFunction | undefined {
+    return (this.#doc.timeFunctions ?? []).find((entry) => entry.id === id)
+  }
+
+  /**
+   * 新建时程函数，返回分配到的 id。
+   *
+   * 名字唯一（工况按名字引用，与荷载样式同一约定）；波形参数走
+   * `timeFunctionWaveformIssues`——与文档校验、编辑端点**同一份实现**，
+   * 不会出现"界面能存、打开文档才报坏"的两套标准。
+   */
+  addTimeFunction(definition: Omit<TimeFunction, 'id'>): number {
+    this.#assertTimeFunctionDefinition(definition, undefined)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.#runCommand(
+      defineCommand(`新建时程函数 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const timeFunction: TimeFunction = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          timeFunctions: [...(before.timeFunctions ?? []), timeFunction],
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            timeFunctions: removeById(this.#doc.timeFunctions ?? [], allocation.id),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * 整体替换一个时程函数——可撤销。
+   *
+   * 改名必须**同一条命令内**把引用一起改掉（与荷载样式同一取舍）：只改函数会让
+   * 工况引用悬空，先拒绝改名又逼用户手工逐条改引用。
+   */
+  updateTimeFunction(id: number, definition: Omit<TimeFunction, 'id'>): void {
+    const previous = this.getTimeFunction(id)
+    if (previous === undefined) throw new Error(`未知时程函数: ${id}`)
+    this.#assertTimeFunctionDefinition(definition, id)
+    const next: TimeFunction = { ...definition, id }
+    const renamed = definition.name !== previous.name
+    const renamedCases = renamed
+      ? this.#doc.loadCases.map((loadCase) =>
+          renameTimeFunctionReference(loadCase, previous.name, definition.name),
+        )
+      : this.#doc.loadCases
+    const previousCases = this.#doc.loadCases
+    const before = this.#doc.timeFunctions ?? []
+
+    this.#runCommand(
+      defineCommand(`改时程函数 ${id}`, () => {
+        this.#doc = {
+          ...this.#doc,
+          timeFunctions: replaceById(before, next),
+          ...(renamed ? { loadCases: renamedCases } : {}),
+        }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            timeFunctions: replaceById(this.#doc.timeFunctions ?? [], previous),
+            ...(renamed ? { loadCases: previousCases } : {}),
+          }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 删除时程函数——可撤销；仍被时程工况引用时拒绝并列出工况名。
+   *
+   * 级联清空引用会让工况悄悄少一条激励，算出来偏小却没有任何提示。
+   */
+  removeTimeFunction(id: number): void {
+    const timeFunction = this.getTimeFunction(id)
+    if (timeFunction === undefined) throw new Error(`未知时程函数: ${id}`)
+    const references = timeFunctionReferenceNames(this.#doc.loadCases, timeFunction.name)
+    if (references.length > 0) {
+      throw new Error(
+        `时程函数 ${timeFunction.name}（id ${id}）仍被 ${references.length} 个时程工况引用：` +
+          `${references.map((name) => JSON.stringify(name)).join('、')}。` +
+          '请先把这些工况的时程荷载 / 地面加速度函数改到别的函数，再删除它。',
+      )
+    }
+    const before = this.#doc.timeFunctions ?? []
+    this.#runCommand(
+      defineCommand(`删时程函数 ${id}`, () => {
+        this.#doc = { ...this.#doc, timeFunctions: removeById(before, id) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, timeFunctions: before }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /**
+   * 时程函数定义守卫（名字非空 / 唯一 + 波形参数）。
+   *
+   * `selfId` 用于更新时排除自己（自己不算重名）。
+   */
+  #assertTimeFunctionDefinition(
+    definition: Omit<TimeFunction, 'id'>,
+    selfId: number | undefined,
+  ): void {
+    const name = definition.name
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error(
+        `时程函数缺少名字（name 必须是非空字符串，实际 ${String(name)}）：` +
+          '工况按名字引用时程函数，名字缺失等于无法被引用。',
+      )
+    }
+    const duplicate = (this.#doc.timeFunctions ?? []).some(
+      (entry) => entry.id !== selfId && entry.name === name,
+    )
+    if (duplicate) {
+      throw new Error(
+        `时程函数名 ${JSON.stringify(name)} 已存在：工况按名字引用函数，名字必须唯一。请换一个名字。`,
+      )
+    }
+    if (definition.note !== undefined && typeof definition.note !== 'string') {
+      throw new Error('时程函数的 note 必须是字符串（备注不参与计算）。')
+    }
+    const issues = timeFunctionWaveformIssues(
+      definition,
+      `时程函数 ${JSON.stringify(name)}`,
+      'timeFunction',
+    )
+    const first = issues[0]
+    if (first !== undefined) {
+      throw new Error(`${first.code}: ${first.message}`)
+    }
   }
 
   /**

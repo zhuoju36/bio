@@ -1,0 +1,39 @@
+启动演示服务：http://127.0.0.1:5149/，数据 /tmp/p97b-data，工作区 /tmp/p97b-workspace
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5149
+PASS 工作区 portal-frame 已打开
+截图 p97b-01-function-dialog.png
+PASS 模型树出现「时程函数」组
+PASS 模型树显示函数名
+截图 p97b-02-model-tree-function.png
+PASS POST /api/struct/patterns 建节点样式：HTTP 200 {"ok":true,"action":"create","patternId":13}
+截图 p97b-03-th-case.png
+PASS 时程工况对话框是新式「样式 + 函数」输入
+PASS 工况保存为 timeHistoryLoads（样式名）
+PASS 工况保存为 groundMotionFunction（UZ）
+PASS 函数删除保护给出引用原因：时程函数「正弦 1Hz」被 1 个时程工况引用（"时程-P97B"），不能删除。请先把这些工况的时程荷载 / 地面加速度函数改到别的函数，再删除。
+PASS 删除失败窗口不关闭
+求解按钮：{"disabled":false,"text":"求解"}
+点求解后的窗口：分析运行 — 门式刚架 ✕ 求解器 femrs · 3 个工况 · 开始 19:26:19 求解完成 · 2 条警告 耗时 202 ms 19:26:19 INFO request 收到求解请求：工作区「portal-frame」、文档「门式刚架」、全部 3 个工况。 19:26:19 INFO run 开始求解：文档「门式刚架」，本次目标 全部 3 个工况。 19:26:19 INFO model 模型检查与派生完成：5 个节点、4 个单元、3 个工况；文档 warning 0、派生 warning 0；耗时 18 ms。 19:26:19 INFO case:恒载 工况「恒载」（线性静力）
+state 顶层键：document, documentError, documentIssues, warnings, analysisBlocked, memberToElements, derivationFingerprint, derivationError, run, resultError, stale, checkSpecs, checks, checksError, history, locked（HTTP 200）
+求解结果工况：时程-P97B
+PASS 真机返回时程结果（peak.displacements）
+PASS 时程响应非零（不是自由振动全零）：peak=[0,0,0,0,0,0,3.331017545199681e-7,0,7.373021575589194e-8,0,-0.00000460342324010784,0,2.7594603933401237e-7,0,0.000012630235155944053,0,-1.4562838036155439e-7,0,2.1871153681414291e-7,0,-9.0015167544089
+截图 p97b-04-results.png
+PASS 删除新式工况（为旧内联对拍腾出唯一时程工况）：HTTP 200
+PASS 创建旧内联时程工况：HTTP 200 {"ok":true,"action":"create","caseName":"时程-旧内联"}
+求解按钮：{"disabled":false,"text":"求解"}
+点求解后的窗口：分析运行 — 门式刚架 ✕ 求解器 femrs · 3 个工况 · 开始 19:26:24 求解完成 · 2 条警告 耗时 51 ms 19:26:24 INFO request 收到求解请求：工作区「portal-frame」、文档「门式刚架」、全部 3 个工况。 19:26:24 INFO run 开始求解：文档「门式刚架」，本次目标 全部 3 个工况。 19:26:24 INFO model 模型检查与派生完成：5 个节点、4 个单元、3 个工况；文档 warning 0、派生 warning 0；耗时 1 ms。 19:26:24 INFO case:恒载 工况「恒载」（线性静力）开始
+state 顶层键：document, documentError, documentIssues, warnings, analysisBlocked, memberToElements, derivationFingerprint, derivationError, run, resultError, stale, checkSpecs, checks, checksError, history, locked（HTTP 200）
+求解结果工况：时程-旧内联
+PASS 旧内联 vs 新式：peak 相对误差 < 1e-9
+解锁后锁状态：{"ok":true,"locked":false,"history":{"canUndo":true,"canRedo":false,"undoLabel":"新建工况「时程-旧内联」","undoSteps":5,"redoSteps":0,"bytes":9487,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
+PASS 求解后自动锁定，可通过「模型 → 解锁」恢复编辑
+点工况节点后的 toast：结果已清空，模型已解锁。
+最近 console error：Failed to load resource: the server responded with a status of 400 (Bad Request)
+dialog：["struct-workbench.case"]
+PASS 旧文档打开显示只读提示：旧版逐点时程输入（1 条） · 含内联地面运动
+PASS 旧版逐点编辑器不再出现
+截图 p97b-05-legacy.png
+PASS 浏览器控制台无脚本 error（400 删除保护除外）
+PASS 页面无意外 4xx/5xx
+验收结果：19/19 通过

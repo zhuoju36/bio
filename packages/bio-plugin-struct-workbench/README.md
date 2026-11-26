@@ -259,3 +259,59 @@ FEMRS_MODULE=/path/to/femrs.js node --test packages/bio-plugin-struct-workbench/
   **workbench 之后装载的特化插件立即生效**、三个槽位的错误形状都在装配期显式失败）；
 - `femrs.integration.test.ts`：真机门式刚架 → `run()` → 反力平衡
   （恒载 ΣRz = 180 000 N、风载 ΣRx = −20 000 N、基本组合 216 000 N / −28 000 N）。
+
+## 时程函数（SAP2000 风格）
+
+时程输入不再要求"在工况里逐点填波形"。文档层新增**可复用的时程函数**
+（`ProjectDocument.timeFunctions?`），工况按名字引用它：
+
+```ts
+// 文档层
+timeFunctions: [
+  { id: 60, name: '正弦 1Hz', kind: 'trig', a: 1, b: 1, c: 0 },
+  { id: 61, name: '记录', kind: 'table', points: [{ t: 0, a: 0 }, { t: 0.1, a: 1 }] },
+]
+// 时程工况
+spec: {
+  timeHistoryLoads: [{ pattern: '柱顶节点', function: '正弦 1Hz', scale: 2 }],
+  groundMotionFunction: { dof: 'UZ', function: '记录', scale: 0.5 },
+}
+```
+
+### 语义
+
+对 `timeHistoryLoads` 里的每条绑定，读取**荷载样式里的 NodalLoad**，按构件端点
+解析成派生结点，再为每个非零分量生成一条 IR `TimeSeriesLoad`：
+
+```text
+幅值 = 荷载分量 × 函数波形 × scale
+```
+
+- `const` / `linear` 缩放 a（以及 linear 的 b）；`trig` 只缩放 a，**周期 / 相位
+  是形状参数、不随荷载大小变化**；`table` 逐点乘幅值。
+- 同一结点 / 自由度被多条绑定命中时产生多条 IR；内核 `addPattern` /
+  `addPatternTable` 是叠加语义，结果等于代数和。
+- `groundMotionFunction` 与旧内联地面运动同口径：`a` / `points[].a` 是
+  **基底加速度 m/s²**，scale 只乘幅值。
+- 样式里出现线 / 面 / 温度 / 应变 / 强制位移 → **显式失败**（"时程荷载暂只支持
+  节点荷载样式"），不静默忽略。
+
+### 新旧兼容
+
+- 旧字段 `spec.loads` / `spec.groundMotion` **保留**（legacy）：旧文档仍能打开、
+  派生、求解；界面不再提供逐点编辑，只显示只读提示与「清除旧定义」。
+- 同一工况**禁止同时**给新旧字段（会被施加两次）：文档校验与派生双重拒绝。
+- `formatVersion` 保持 5：`timeFunctions` 是可选字段，旧文档不丢、不需要迁移。
+- 派生对拍：同一波形 / 幅值下，新旧输入产生**逐位相同**的 IR；真机 femrs
+  位移历史相对误差 < 1e-9（`packages/bio-struct-solver-femrs/src/th-functions.integration.test.ts`）。
+
+### 端点
+
+```text
+GET  /api/struct/definitions              → { materials, sections, timeFunctions, usage }
+POST /api/struct/definitions/time-function
+     { action: 'create' | 'update' | 'delete', id?, timeFunction? }
+```
+
+所有写操作走 `service.edit()`（可撤销、发 `document-changed`、与求解互斥）；
+删除被时程工况引用的函数会被拒绝并点名工况。改名时同一条命令内同步工况引用。

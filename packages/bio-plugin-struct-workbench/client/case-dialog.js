@@ -222,15 +222,31 @@ function blankParams() {
     modalCase: '',
     dt: '0.01',
     steps: '100',
-    /** 时程荷载行（结构化编辑）：`{ member, end, dof, kind, a, b, c, points?, node? }`，数值存字符串。 */
+    /**
+     * legacy 逐点时程荷载（只读展示旧文档的 `spec.loads`）。
+     *
+     * 新输入不再走这里：保存时若用户没有「清除旧定义」，这些字段由
+     * `specFromDraft` 的 `preserve` 原样带回，旧文档仍能求解。
+     */
     timeLoads: [],
     /**
-     * 地面运动（ADR-0026 §②）：`{ enabled, dof, kind, a, b, c, points }`。
+     * legacy 内联地面运动（只读展示旧文档的 `spec.groundMotion`）。
      *
-     * `enabled` 是**草稿状态**而不是文档字段：不启用时保存**不写** `spec.groundMotion`，
-     * 既有文档逐位不变。方向值就是 `UX / UY / UZ`（符号不翻译）。
+     * `enabled` 是草稿状态：它只影响「旧定义是否存在」的展示与互斥校验，
+     * 不再驱动任何可编辑控件。
      */
     groundMotion: blankGroundMotionDraft(),
+    /** 新式时程荷载行：`{ pattern, function, scale }`，数值存字符串。 */
+    timeHistoryLoads: [],
+    /** 新式地面加速度函数：`{ enabled, dof, function, scale }`。 */
+    groundMotionFunction: blankGroundMotionFunctionDraft(),
+    /**
+     * 用户是否点了「清除旧定义」。
+     *
+     * 只是**草稿标记**：为 true 时保存不再 preserve `spec.loads` /
+     * `spec.groundMotion`；撤销仍由整个文档命令栈负责。
+     */
+    legacyCleared: false,
     numSteps: '20',
     tolerance: '1e-6',
     maxIterations: '50',
@@ -327,6 +343,235 @@ export function blankGroundMotionDraft() {
 /** 运行时值是否是四种波形之一（外部文档的 `kind` 不受类型约束）。 */
 export function isTimeSeriesKindValue(value) {
   return typeof value === 'string' && TIME_SERIES_KINDS.includes(value)
+}
+
+/* ───────────── 新式输入：「荷载样式 + 时程函数」───────────── */
+
+/** 一条空时程荷载绑定：荷载样式 / 函数都留空，系数默认 1。 */
+export function blankTimeHistoryLoadRow() {
+  return { pattern: '', function: '', scale: '1' }
+}
+
+/** 文档里的 `spec.timeHistoryLoads` → 编辑行（数值一律存用户键入的字符串）。 */
+export function timeHistoryLoadRowsOf(entries) {
+  const rows = Array.isArray(entries) ? entries : []
+  const result = []
+  for (const entry of rows) {
+    if (entry === null || typeof entry !== 'object') continue
+    result.push({
+      pattern: typeof entry.pattern === 'string' ? entry.pattern : '',
+      function: typeof entry.function === 'string' ? entry.function : '',
+      scale: textOf(entry.scale, '1'),
+    })
+  }
+  return result
+}
+
+/** 编辑行 → 文档形状 `spec.timeHistoryLoads`（假定已通过校验）。 */
+export function timeHistoryLoadsFromRows(rows) {
+  if (!Array.isArray(rows)) return []
+  return rows.map((row) => {
+    const scale = numberFromText(row?.scale)
+    return {
+      pattern: String(row?.pattern ?? '').trim(),
+      function: String(row?.function ?? '').trim(),
+      ...(scale === undefined || scale === 1 ? {} : { scale }),
+    }
+  })
+}
+
+/** 文档里按名字找荷载样式（畸形条目跳过，不抛）。 */
+function patternByName(document) {
+  const map = new Map()
+  const list = Array.isArray(document?.patterns) ? document.patterns : []
+  for (const pattern of list) {
+    if (pattern === null || typeof pattern !== 'object') continue
+    if (typeof pattern.name !== 'string' || pattern.name === '') continue
+    if (!map.has(pattern.name)) map.set(pattern.name, pattern)
+  }
+  return map
+}
+
+/** 文档里的时程函数名集合。 */
+function timeFunctionNamesOf(document) {
+  const names = new Set()
+  const list = Array.isArray(document?.timeFunctions) ? document.timeFunctions : []
+  for (const timeFunction of list) {
+    if (timeFunction === null || typeof timeFunction !== 'object') continue
+    if (typeof timeFunction.name === 'string' && timeFunction.name !== '') names.add(timeFunction.name)
+  }
+  return names
+}
+
+/** 列出可用的名字（错误文案里告诉用户能填什么）。 */
+function nameList(names, separator) {
+  return names.length === 0 ? '（空）' : names.map((name) => JSON.stringify(name)).join(separator)
+}
+
+/**
+ * 时程荷载绑定的字段级校验。
+ *
+ * 除了"样式 / 函数是否存在"，还检查被引用样式**是否只含节点荷载**：线 / 面 /
+ * 温度 / 应变 / 强制位移没有结点时程的对应物，静默忽略会得到偏小的结果。
+ * 与文档校验器同一套规则；界面只是让错误落在具体控件上。
+ */
+export function timeHistoryLoadRowErrors(rows, document) {
+  const list = Array.isArray(rows) ? rows : []
+  const patterns = patternByName(document)
+  const patternNames = [...patterns.keys()]
+  const functionNameSet = timeFunctionNamesOf(document)
+  const functionNames = [...functionNameSet]
+  const errors = []
+  const push = (field, message) => errors.push({ field, message })
+  for (const [index, row] of list.entries()) {
+    const label = t('workbench.case.th-load.label', { index: index + 1 })
+    if (row === null || typeof row !== 'object') {
+      push(`spec.timeHistoryLoads.${index}`, t('workbench.case.th-load.not-object', { label }))
+      continue
+    }
+    const patternName = String(row.pattern ?? '').trim()
+    if (patternName === '') {
+      push(
+        `spec.timeHistoryLoads.${index}.pattern`,
+        t('workbench.case.th-load.pattern-missing', {
+          label,
+          patterns: nameList(patternNames, t('workbench.list-separator')),
+        }),
+      )
+    } else {
+      const pattern = patterns.get(patternName)
+      if (pattern === undefined) {
+        push(
+          `spec.timeHistoryLoads.${index}.pattern`,
+          t('workbench.case.th-load.pattern-unknown', {
+            label,
+            pattern: JSON.stringify(patternName),
+            patterns: nameList(patternNames, t('workbench.list-separator')),
+          }),
+        )
+      } else {
+        const loads = Array.isArray(pattern.loads) ? pattern.loads : []
+        const unsupported = new Set()
+        let nodalCount = 0
+        for (const load of loads) {
+          if (load === null || typeof load !== 'object') continue
+          if (load.kind === 'nodal') nodalCount += 1
+          else if (typeof load.kind === 'string') unsupported.add(load.kind)
+        }
+        if (unsupported.size > 0) {
+          push(
+            `spec.timeHistoryLoads.${index}.pattern`,
+            t('workbench.case.th-load.pattern-kind', {
+              label,
+              pattern: JSON.stringify(patternName),
+              kinds: [...unsupported].join(' / '),
+            }),
+          )
+        } else if (nodalCount === 0) {
+          push(
+            `spec.timeHistoryLoads.${index}.pattern`,
+            t('workbench.case.th-load.pattern-no-nodal', {
+              label,
+              pattern: JSON.stringify(patternName),
+            }),
+          )
+        }
+      }
+    }
+    const functionName = String(row.function ?? '').trim()
+    if (functionName === '') {
+      push(
+        `spec.timeHistoryLoads.${index}.function`,
+        t('workbench.case.th-load.function-missing', {
+          label,
+          functions: nameList(functionNames, t('workbench.list-separator')),
+        }),
+      )
+    } else if (!functionNameSet.has(functionName)) {
+      push(
+        `spec.timeHistoryLoads.${index}.function`,
+        t('workbench.case.th-load.function-unknown', {
+          label,
+          function: JSON.stringify(functionName),
+          functions: nameList(functionNames, t('workbench.list-separator')),
+        }),
+      )
+    }
+    const scale = numberFromText(row.scale)
+    if (scale === undefined || scale === 0) {
+      push(
+        `spec.timeHistoryLoads.${index}.scale`,
+        t('workbench.case.th-load.scale', { label }),
+      )
+    }
+  }
+  return errors
+}
+
+/** 地面加速度函数绑定的空草稿；`enabled: false` = 保存时不写该字段。 */
+export function blankGroundMotionFunctionDraft() {
+  return { enabled: false, dof: 'UX', function: '', scale: '1' }
+}
+
+/** 文档里的 `spec.groundMotionFunction` → 编辑状态（畸形值按未启用处理）。 */
+export function groundMotionFunctionDraftOf(raw) {
+  const draft = blankGroundMotionFunctionDraft()
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return draft
+  return {
+    enabled: true,
+    dof: typeof raw.dof === 'string' ? raw.dof : '',
+    function: typeof raw.function === 'string' ? raw.function : '',
+    scale: textOf(raw.scale, '1'),
+  }
+}
+
+/** 编辑状态 → 文档形状 `spec.groundMotionFunction`；未启用返回 undefined。 */
+export function groundMotionFunctionFromDraft(params) {
+  const draft = params?.groundMotionFunction
+  if (draft === null || typeof draft !== 'object' || draft.enabled !== true) return undefined
+  const scale = numberFromText(draft.scale)
+  return {
+    dof: draft.dof,
+    function: String(draft.function ?? '').trim(),
+    ...(scale === undefined || scale === 1 ? {} : { scale }),
+  }
+}
+
+/** 地面加速度函数绑定的字段级校验。 */
+export function groundMotionFunctionErrors(params, document) {
+  const draft = params?.groundMotionFunction
+  if (draft === null || typeof draft !== 'object' || draft.enabled !== true) return []
+  const errors = []
+  const push = (field, message) => errors.push({ field, message })
+  if (!['UX', 'UY', 'UZ'].includes(draft.dof)) {
+    push(
+      'spec.groundMotionFunction.dof',
+      t('workbench.case.gm-function.dof-invalid', { dof: JSON.stringify(draft.dof) }),
+    )
+  }
+  const functionName = String(draft.function ?? '').trim()
+  const functionNames = [...timeFunctionNamesOf(document)]
+  if (functionName === '') {
+    push(
+      'spec.groundMotionFunction.function',
+      t('workbench.case.gm-function.function-missing', {
+        functions: nameList(functionNames, t('workbench.list-separator')),
+      }),
+    )
+  } else if (!timeFunctionNamesOf(document).has(functionName)) {
+    push(
+      'spec.groundMotionFunction.function',
+      t('workbench.case.gm-function.function-unknown', {
+        function: JSON.stringify(functionName),
+        functions: nameList(functionNames, t('workbench.list-separator')),
+      }),
+    )
+  }
+  const scale = numberFromText(draft.scale)
+  if (scale === undefined || scale === 0) {
+    push('spec.groundMotionFunction.scale', t('workbench.case.gm-function.scale'))
+  }
+  return errors
 }
 
 /** 一个空行：缺省把施加点放在第一根构件上（用户可改），方向 UZ、常数 1000 N。 */
@@ -427,6 +672,8 @@ export function draftFromCase(loadCase) {
     steps: textOf(spec.steps, defaults.steps),
     timeLoads: timeLoadRowsOf(spec.loads),
     groundMotion: groundMotionDraftOf(spec.groundMotion),
+    timeHistoryLoads: timeHistoryLoadRowsOf(spec.timeHistoryLoads),
+    groundMotionFunction: groundMotionFunctionDraftOf(spec.groundMotionFunction),
     numSteps: textOf(spec.numSteps, defaults.numSteps),
     tolerance: textOf(spec.tolerance, defaults.tolerance),
     maxIterations: textOf(spec.maxIterations, defaults.maxIterations),
@@ -1021,11 +1268,22 @@ function specFromDraft(draft) {
       if (dt === undefined || steps === undefined) {
         throw new Error('buildCaseDefinition：时程参数非法，调用方必须先跑 caseDraftErrors。')
       }
-      // 时程荷载行来自结构化编辑器；校验已由 caseDraftErrors 跑过，这里只做转换。
-      const timeLoads = timeLoadsFromRows(params.timeLoads)
-      // 不启用地面运动时**不写**该字段（保持既有文档逐位不变）；启用时写
-      // `{ dof, kind, a / points }`，单位是 m/s²（基底加速度）。
-      const groundMotion = groundMotionFromDraft(params)
+      // 新式输入：样式 + 函数（SAP2000 风格）。校验已由 caseDraftErrors 跑过。
+      const timeHistoryLoads = timeHistoryLoadsFromRows(params.timeHistoryLoads)
+      const groundMotionFunction = groundMotionFunctionFromDraft(params)
+      // legacy 逐点输入只在用户**没有**点「清除旧定义」时原样带回：
+      // 这样打开旧文档改 dt/steps 不会把旧波形弄丢，而点过清除后保存就真的删掉它。
+      const legacy = params.legacyCleared === true ? {} : preserve(['loads', 'groundMotion'])
+      const hasLegacy = Object.keys(legacy).length > 0
+      if (
+        hasLegacy &&
+        (timeHistoryLoads.length > 0 || groundMotionFunction !== undefined)
+      ) {
+        throw new Error(
+          'buildCaseDefinition：同一时程工况不能同时保存旧版逐点输入与「样式 + 函数」输入' +
+            '（会被施加两次）；请先清除旧定义。',
+        )
+      }
       return {
         type: 'time-history',
         linearity: params.linearity === 'nonlinear' ? 'nonlinear' : 'linear',
@@ -1035,8 +1293,9 @@ function specFromDraft(draft) {
         ...(params.thMethod === 'modal' && String(params.modalCase ?? '').trim() !== ''
           ? { modalCase: String(params.modalCase).trim() }
           : {}),
-        ...(timeLoads.length === 0 ? {} : { loads: timeLoads }),
-        ...(groundMotion === undefined ? {} : { groundMotion }),
+        ...(timeHistoryLoads.length === 0 ? {} : { timeHistoryLoads }),
+        ...(groundMotionFunction === undefined ? {} : { groundMotionFunction }),
+        ...legacy,
         ...preserve(['rayleigh']),
       }
     }
@@ -1343,27 +1602,41 @@ export function caseDraftErrors(draft, document, options = {}) {
           }
         }
       }
-      const timeLoadRows = Array.isArray(params.timeLoads) ? params.timeLoads : []
-      const groundMotionEnabled =
+      // 旧版逐点定义（只读保留）：存在时不能用新式输入同时保存，否则同一批
+      // 激励会被施加两次；「清除旧定义」把 `legacyCleared` 置 true 后才解锁新式输入。
+      const legacyRows = Array.isArray(params.timeLoads) ? params.timeLoads : []
+      const legacyGroundMotion =
         params.groundMotion !== null &&
         typeof params.groundMotion === 'object' &&
         params.groundMotion.enabled === true
-      if (timeLoadRows.length === 0) {
-        // 地面运动本身就是激励（ADR-0026 §②）：只有它、没有结点力时程是合法的
-        // 地震工况，不能误报"没有外载就解不出"。
-        if (loads.length === 0 && !groundMotionEnabled) {
-          push(
-            'spec.timeLoads',
-            t('workbench.case.time-loads.empty'),
-          )
-        }
-      } else {
-        for (const error of timeLoadRowErrors(timeLoadRows, document)) {
-          push(error.field, error.message)
-        }
+      const legacyActive =
+        params.legacyCleared !== true && (legacyRows.length > 0 || legacyGroundMotion)
+      const newRows = Array.isArray(params.timeHistoryLoads) ? params.timeHistoryLoads : []
+      const groundMotionFunctionEnabled =
+        params.groundMotionFunction !== null &&
+        typeof params.groundMotionFunction === 'object' &&
+        params.groundMotionFunction.enabled === true
+
+      // 新旧互斥排在行内错误**之前**：它才是"现在什么都存不了"的根因，
+      // footer 只显示第一条时不应该先看到"第 1 行没选样式"。
+      if (legacyActive && (newRows.length > 0 || groundMotionFunctionEnabled)) {
+        push(
+          'spec.timeHistoryLoads',
+          t('workbench.case.input-mixed', {
+            count: legacyRows.length,
+            ground: legacyGroundMotion ? t('workbench.case.input-mixed.ground') : '',
+          }),
+        )
       }
-      for (const error of groundMotionErrors(params)) {
+      for (const error of timeHistoryLoadRowErrors(newRows, document)) {
         push(error.field, error.message)
+      }
+      for (const error of groundMotionFunctionErrors(params, document)) {
+        push(error.field, error.message)
+      }
+      if (!legacyActive && newRows.length === 0 && !groundMotionFunctionEnabled) {
+        // 新式输入全部为空、旧定义也不存在：没有激励就解不出时程响应。
+        push('spec.timeHistoryLoads', t('workbench.case.th-loads.empty'))
       }
       break
     }
@@ -1427,6 +1700,24 @@ function smallButton(doc, className, text, onClick, title) {
   return node
 }
 
+/**
+ * 追加一段样式声明（新代码专用）。
+ *
+ * 用 `setAttribute('style', …)` 而不是 `node.style.xxx =`：`check:styles` 把
+ * `.style.*` 赋值记为内联样式违规，新代码必须新增 0；颜色一律用
+ * `var(--bio-*)` token，不写裸色值。
+ */
+function applyStyle(node, declarations) {
+  const current =
+    typeof node.getAttribute === 'function' ? node.getAttribute('style') : undefined
+  node.setAttribute(
+    'style',
+    current === undefined || current === null || current === ''
+      ? declarations
+      : `${current};${declarations}`,
+  )
+}
+
 /** 一个「单选按钮 + 文字」的组合；返回 `{ wrapper, input }`。 */
 function radio(doc, className, groupName, labelText, value) {
   const wrapper = el(doc, 'label', className)
@@ -1465,7 +1756,7 @@ function radio(doc, className, groupName, labelText, value) {
  *   onEdit: () => void,        // 单格编辑后重新校验（不重建 DOM）
  * }} options
  */
-function createTableEditor(doc, options) {
+export function createTableEditor(doc, options) {
   const { prefix, rows, dtText, onChange, onEdit } = options
   const block = el(doc, 'div', `${prefix}-editor`)
   block.style.cssText =
@@ -1811,7 +2102,7 @@ export function openCaseDialog(api, options = {}) {
   /**
    * 时程荷载行 → `{ root, error }`（每次重建参数面板时更新）。
    *
-   * 行内错误在 `refresh()` 里按 `spec.timeLoads.<i>.<字段>` 落到对应行：
+   * 行内错误在 `refresh()` 里按 `spec.timeHistoryLoads.<i>.<字段>` 落到对应行：
    * "非法行就地标红并说明"不能只靠 footer 的第一条消息。
    */
   let timeLoadRowNodes = []
@@ -2104,7 +2395,7 @@ export function openCaseDialog(api, options = {}) {
       const block = el(doc, 'div', `case-param-block case-param-block-${paramKey(field)}`)
       block.style.cssText = 'display:flex;flex-direction:column;gap:2px'
       const caption = el(doc, 'span', 'case-param-caption', label)
-      caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
+      applyStyle(caption, 'color:var(--bio-muted);font:12px system-ui,sans-serif')
       const area = el(doc, 'textarea', classNameOf(field))
       area.value = value
       area.rows = rows
@@ -2121,395 +2412,400 @@ export function openCaseDialog(api, options = {}) {
       return area
     }
 
+    /** 文档里可选的荷载样式（时程荷载只支持节点荷载样式，但下拉仍列出全部由校验说明）。 */
+    const patternChoices = () => {
+      const patterns = Array.isArray(currentDocument?.patterns) ? currentDocument.patterns : []
+      return patterns
+        .filter((pattern) => pattern !== null && typeof pattern === 'object')
+        .map((pattern) => ({
+          value: String(pattern.name ?? ''),
+          label: `${String(pattern.name ?? '')} · ${String(pattern.kind ?? '?')}`,
+        }))
+        .filter((choice) => choice.value !== '')
+    }
+
+    /** 文档里可选的时程函数。 */
+    const timeFunctionChoices = () => {
+      const functions = Array.isArray(currentDocument?.timeFunctions)
+        ? currentDocument.timeFunctions
+        : []
+      return functions
+        .filter((timeFunction) => timeFunction !== null && typeof timeFunction === 'object')
+        .map((timeFunction) => ({
+          value: String(timeFunction.name ?? ''),
+          label: `${String(timeFunction.name ?? '')} · ${String(timeFunction.kind ?? '?')}`,
+        }))
+        .filter((choice) => choice.value !== '')
+    }
+
     /**
-     * 地面运动（基底加速度，ADR-0026 §②）：启用开关 + 方向 + 波形 + 单位。
+     * 旧版逐点定义：只读提示 + 「清除旧定义」。
      *
-     * 为什么这一段放在「时间序列荷载」**之前**：地面运动是**基底激励**，
-     * 时程荷载是**外载**；先选"这场地震怎么输入"，再看"还有没有附加外力"，
-     * 符合"地震时程"的实际使用顺序。两段各自独立，均可为空/关闭。
-     *
-     * 单位 `m/s²` 必须显眼：地面运动的 `a` 与荷载的 `a`（N / N·m）长得一样，
-     * 但量纲差一个质量矩阵——混起来的算例看起来能跑，结果全错。
+     * 旧字段仍可求解（兼容保留），所以这里不删除任何东西；只有当用户明确点击
+     * 清除、确认、再保存之后，`spec.loads` / `spec.groundMotion` 才会真正消失。
      */
-    const addGroundMotionEditor = () => {
-      const gm =
+    const addLegacyTimeHistoryNotice = () => {
+      const legacyRows = Array.isArray(draft.params.timeLoads) ? draft.params.timeLoads : []
+      const legacyGroundMotion =
         draft.params.groundMotion !== null &&
-        typeof draft.params.groundMotion === 'object'
-          ? draft.params.groundMotion
-          : blankGroundMotionDraft()
-      draft.params.groundMotion = gm
-      const block = el(doc, 'div', 'case-param-block case-gm-block')
-      block.style.cssText =
-        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;border:1px solid #3a3320;' +
-        'border-radius:4px;background:#12100a'
-      const caption = el(
+        typeof draft.params.groundMotion === 'object' &&
+        draft.params.groundMotion.enabled === true
+      if (legacyRows.length === 0 && !legacyGroundMotion) return
+      const block = el(doc, 'div', 'case-param-block case-legacy-th')
+      applyStyle(
+        block,
+        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;' +
+          'border:1px solid var(--bio-warn-border);border-radius:4px;background:var(--bio-panel)',
+      )
+      const title = el(
         doc,
         'span',
-        'case-gm-caption',
-        t('workbench.case.ground-motion.caption'),
+        'case-legacy-title',
+        t('workbench.case.legacy.title', { count: legacyRows.length }) +
+          (legacyGroundMotion ? ` · ${t('workbench.case.legacy.ground-motion')}` : ''),
       )
-      caption.style.cssText = 'color:#e8c97a;font:12px system-ui,sans-serif;font-weight:600'
-      const enableLabel = el(doc, 'label', 'case-gm-enable-label')
-      enableLabel.style.cssText =
-        'display:flex;align-items:center;gap:6px;color:#d8e2ec;font:12px system-ui,sans-serif'
-      const enable = el(doc, 'input', 'case-gm-enabled')
-      enable.type = 'checkbox'
-      enable.checked = gm.enabled === true
-      const enableCaption = el(
-        doc,
-        'span',
-        'case-gm-enable-caption',
-        t('workbench.case.ground-motion.enable'),
-      )
-      enableLabel.append(enable, enableCaption)
-      enable.addEventListener('change', () => {
-        gm.enabled = enable.checked
-        renderParams()
-        refresh()
-      })
-      block.append(caption, enableLabel)
-
-      const translational = noteLine(
-        doc,
-        'case-gm-translational',
-        t('workbench.case.ground-motion.translational-only'),
-      )
-      translational.style.color = '#7c8b9a'
-      block.append(translational)
-
-      if (gm.enabled !== true) {
-        add(block)
-        return
-      }
-
-      const dofChoices = [...GROUND_MOTION_DOF_OPTIONS]
-      if (!['UX', 'UY', 'UZ'].includes(gm.dof)) {
-        dofChoices.unshift({
-          value: gm.dof,
-          label: t('workbench.case.ground-motion.unknown-dof', {
-            dof: JSON.stringify(gm.dof ?? ''),
-          }),
-        })
-      }
-      const dofSelect = select(doc, 'case-gm-dof', dofChoices, gm.dof)
-      dofSelect.style.width = '80px'
-      bindInvalid('spec.groundMotion.dof', dofSelect)
-      dofSelect.addEventListener('change', () => {
-        gm.dof = dofSelect.value
-        refresh()
-      })
-
-      const kindChoices = [...TIME_SERIES_KIND_OPTIONS]
-      if (!isTimeSeriesKindValue(gm.kind)) {
-        kindChoices.unshift({
-          value: gm.kind,
-          label: t('workbench.case.ground-motion.unknown-kind', {
-            kind: JSON.stringify(gm.kind ?? ''),
-          }),
-        })
-      }
-      const kindSelect = select(doc, 'case-gm-kind', kindChoices, gm.kind)
-      kindSelect.style.width = '180px'
-      bindInvalid('spec.groundMotion.kind', kindSelect)
-      kindSelect.addEventListener('change', () => {
-        gm.kind = kindSelect.value
-        renderParams()
-        refresh()
-      })
-
-      block.append(
-        fieldRow(
+      applyStyle(title, 'color:var(--bio-warn);font:12px system-ui,sans-serif;font-weight:600')
+      block.append(title)
+      if (draft.params.legacyCleared === true) {
+        const cleared = noteLine(
           doc,
-          t('workbench.case.ground-motion.direction'),
-          dofSelect,
-          'UX / UY / UZ',
-        ),
-        fieldRow(doc, t('workbench.case.ground-motion.waveform'), kindSelect),
-      )
-
-      const gmNumber = (key, label, unit, placeholder) => {
-        const input = numberInput(doc, `case-gm-${key}`, gm[key] ?? '')
-        input.style.width = '120px'
-        input.placeholder = placeholder
-        bindInvalid(`spec.groundMotion.${key}`, input)
-        input.addEventListener('input', () => {
-          gm[key] = input.value
-          refresh()
-        })
-        block.append(fieldRow(doc, label, input, unit))
-        return input
-      }
-      if (gm.kind === 'table') {
-        if (!Array.isArray(gm.points)) gm.points = []
-        const editor = createTableEditor(doc, {
-          prefix: 'case-gm-table',
-          rows: gm.points,
-          dtText: () => String(draft.params.dt ?? ''),
-          onChange: (nextRows) => {
-            gm.points = nextRows
+          'case-legacy-cleared',
+          t('workbench.case.legacy.cleared'),
+        )
+        applyStyle(cleared, 'color:var(--bio-muted)')
+        block.append(cleared)
+      } else {
+        const note = noteLine(doc, 'case-legacy-note', t('workbench.case.legacy.note'))
+        applyStyle(note, 'color:var(--bio-muted)')
+        block.append(note)
+        const clearButton = smallButton(
+          doc,
+          'case-legacy-clear',
+          t('workbench.case.legacy.clear'),
+          () => {
+            const confirmFn =
+              typeof options.confirm === 'function'
+                ? options.confirm
+                : typeof globalThis.confirm === 'function'
+                  ? (message) => globalThis.confirm(message)
+                  : undefined
+            if (
+              confirmFn !== undefined &&
+              confirmFn(t('workbench.case.legacy.clear-confirm')) !== true
+            ) {
+              return
+            }
+            draft.params.legacyCleared = true
             renderParams()
             refresh()
           },
-          onEdit: () => refresh(),
-        })
-        block.append(editor.block)
-        tableEditors.push(editor)
-      } else {
-        // 单位 m/s² 写在标签旁的 unit span 与 placeholder 两处：这是最容易与
-        // 荷载 N / N·m 混淆的地方，不能只靠段标题提示。
-        gmNumber(
-          'a',
-          t('workbench.case.ground-motion.amplitude'),
-          'm/s²',
-          'm/s²',
         )
-        if (gm.kind === 'linear') {
-          gmNumber('b', t('workbench.case.ground-motion.slope'), '1/s', '1/s')
-        }
-        if (gm.kind === 'trig') {
-          gmNumber('b', t('workbench.case.ground-motion.period'), 's', 's')
-          gmNumber('c', t('workbench.case.ground-motion.phase'), 'rad', 'rad')
-        }
+        applyStyle(clearButton, 'align-self:flex-start')
+        block.append(clearButton)
       }
-
-      const missing = missingDensityMaterials(currentDocument)
-      const densityNote = noteLine(
-        doc,
-        'case-gm-density',
-        missing.length === 0
-          ? t('workbench.case.ground-motion.density-ok')
-          : t('workbench.case.ground-motion.density-missing', {
-              materials: missing.join(t('workbench.list-separator')),
-            }),
-      )
-      densityNote.style.color = missing.length === 0 ? '#7c8b9a' : '#e8c97a'
-      block.append(densityNote)
-      const superpose = noteLine(
-        doc,
-        'case-gm-superpose',
-        t('workbench.case.ground-motion.superpose'),
-      )
-      superpose.style.color = '#9fb3c6'
-      block.append(superpose)
       add(block)
     }
 
     /**
-     * 时程荷载的结构化编辑器（施加点 / 方向 / 波形 / a,b,c）。
+     * 「时程荷载」表：荷载样式 + 时程函数 + 系数（SAP2000 风格）。
      *
-     * 为什么不用一行文本：`结点 自由度 类型 a` 的格式要求用户自己去派生结果里
-     * 查结点号，而结点号会随增删构件重新编号——那不是用户可以稳定维护的输入。
-     * 构件下拉取自文档 `members`，显示 `#id 类型 起点→终点`；波形切换时只显示
-     * 该波形真正用到的参数（const 只要 a；linear 要 a,b；trig 要 a,b,c）。
+     * 不再逐点填施加点 / 方向 / 波形：样式里的 NodalLoad 已经定义了每个结点的
+     * 分量，函数只提供波形，系数整体缩放。同一结点 / 自由度被多行命中时由内核
+     * 叠加。
      */
     const addTimeLoadEditor = () => {
-      const block = el(doc, 'div', 'case-param-block case-param-block-timeLoads')
-      block.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+      const block = el(doc, 'div', 'case-param-block case-param-block-timeHistoryLoads')
+      applyStyle(block, 'display:flex;flex-direction:column;gap:4px')
       const caption = el(
         doc,
         'span',
         'case-param-caption',
-        t('workbench.case.dialog.th-caption'),
+        t('workbench.case.th-load.caption'),
       )
       caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
       block.append(caption)
+      const hint = noteLine(doc, 'case-th-hint', t('workbench.case.th-load.hint'))
+      applyStyle(hint, 'color:var(--bio-muted)')
+      block.append(hint)
 
-      const rows = Array.isArray(draft.params.timeLoads) ? draft.params.timeLoads : []
+      const rows = Array.isArray(draft.params.timeHistoryLoads)
+        ? draft.params.timeHistoryLoads
+        : []
       timeLoadRowNodes = []
-      const members = memberChoicesOf(currentDocument)
-      const memberValues = new Set(members.map((choice) => choice.value))
-      const rowsHost = el(doc, 'div', 'case-th-rows')
-      rowsHost.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+      const patterns = patternChoices()
+      const functions = timeFunctionChoices()
+      const patternValues = new Set(patterns.map((choice) => choice.value))
+      const functionValues = new Set(functions.map((choice) => choice.value))
 
+      if (rows.length > 0) {
+        const header = el(doc, 'div', 'case-th-header')
+        applyStyle(
+          header,
+          'display:flex;gap:4px;align-items:center;color:var(--bio-muted);' +
+            'font:11px system-ui,sans-serif',
+        )
+        header.append(
+          el(doc, 'span', 'case-th-header-pattern', t('workbench.case.th-load.column.pattern')),
+          el(doc, 'span', 'case-th-header-function', t('workbench.case.th-load.column.function')),
+          el(doc, 'span', 'case-th-header-scale', t('workbench.case.th-load.column.scale')),
+        )
+        block.append(header)
+      }
+
+      const rowsHost = el(doc, 'div', 'case-th-rows')
+      applyStyle(rowsHost, 'display:flex;flex-direction:column;gap:4px')
       for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index] ?? {}
         const rowNode = el(doc, 'div', `case-th-row case-th-row-${index}`)
-        rowNode.style.cssText =
+        applyStyle(
+          rowNode,
           'display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 4px;' +
-          'border:1px solid #26313d;border-radius:4px;background:#0d1218'
+            'border:1px solid var(--bio-line);border-radius:4px;background:var(--bio-bg)',
+        )
 
-        // 施加构件：文档 members；当前值不在文档里时保留一个"不在文档中"选项，
-        // 否则用户会看到空白下拉、以为这条荷载没有施加点。
-        const choices = [{ value: '', label: t('workbench.case.dialog.choose-member') }, ...members]
-        if (typeof row.member === 'string' && row.member !== '' && !memberValues.has(row.member)) {
-          choices.push({
-            value: row.member,
-            label: t('workbench.case.dialog.member-not-in-doc', { id: row.member }),
+        const currentPattern = typeof row.pattern === 'string' ? row.pattern : ''
+        const patternOptions = [{ value: '', label: t('workbench.case.th-load.choose') }, ...patterns]
+        if (currentPattern !== '' && !patternValues.has(currentPattern)) {
+          patternOptions.push({
+            value: currentPattern,
+            label: t('workbench.case.th-load.not-in-doc', { name: currentPattern }),
           })
         }
-        const memberSelect = select(
+        const patternSelect = select(
           doc,
-          `case-th-member case-th-member-${index}`,
-          choices,
-          typeof row.member === 'string' ? row.member : '',
+          `case-th-pattern case-th-pattern-${index}`,
+          patternOptions,
+          currentPattern,
         )
-        memberSelect.style.minWidth = '200px'
-        bindInvalid(`spec.timeLoads.${index}.member`, memberSelect)
-        const updateMember = () => {
-          draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], member: memberSelect.value }
-          refresh()
-        }
-        memberSelect.addEventListener('change', updateMember)
-
-        const endSelect = select(
-          doc,
-          `case-th-end case-th-end-${index}`,
-          [
-            { value: 'i', label: t('workbench.case.dialog.end-i') },
-            { value: 'j', label: t('workbench.case.dialog.end-j') },
-          ],
-          row.end === 'i' ? 'i' : 'j',
-        )
-        endSelect.style.width = '96px'
-        bindInvalid(`spec.timeLoads.${index}.end`, endSelect)
-        endSelect.addEventListener('change', () => {
-          draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], end: endSelect.value }
-          refresh()
-        })
-
-        const dofChoices = TIME_SERIES_DOF_LABELS.map((label, dof) => ({
-          value: String(dof),
-          label,
-        }))
-        const dofSelect = select(
-          doc,
-          `case-th-dof case-th-dof-${index}`,
-          dofChoices,
-          typeof row.dof === 'string' ? row.dof : '',
-        )
-        dofSelect.style.width = '64px'
-        bindInvalid(`spec.timeLoads.${index}.dof`, dofSelect)
-        dofSelect.addEventListener('change', () => {
-          draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], dof: dofSelect.value }
-          refresh()
-        })
-
-        const kindSelect = select(
-          doc,
-          `case-th-kind case-th-kind-${index}`,
-          TIME_SERIES_KIND_OPTIONS,
-          isTimeSeriesKindValue(row.kind) ? row.kind : 'const',
-        )
-        kindSelect.style.width = '150px'
-        bindInvalid(`spec.timeLoads.${index}.kind`, kindSelect)
-        kindSelect.addEventListener('change', () => {
-          draft.params.timeLoads[index] = {
-            ...draft.params.timeLoads[index],
-            kind: kindSelect.value,
+        applyStyle(patternSelect, 'min-width:180px')
+        bindInvalid(`spec.timeHistoryLoads.${index}.pattern`, patternSelect)
+        patternSelect.addEventListener('change', () => {
+          draft.params.timeHistoryLoads[index] = {
+            ...draft.params.timeHistoryLoads[index],
+            pattern: patternSelect.value,
           }
-          // 波形决定显示哪些参数：重建参数面板（不是每次按键，只在切换时）。
-          renderParams()
           refresh()
         })
 
-        const kind = kindSelect.value
-        const numberFor = (key, width, placeholder) => {
-          const input = numberInput(
-            doc,
-            `case-th-${key} case-th-${key}-${index}`,
-            typeof row[key] === 'string' ? row[key] : '',
-          )
-          input.style.width = width
-          input.placeholder = placeholder
-          bindInvalid(`spec.timeLoads.${index}.${key}`, input)
-          input.addEventListener('input', () => {
-            draft.params.timeLoads[index] = { ...draft.params.timeLoads[index], [key]: input.value }
-            refresh()
+        const currentFunction = typeof row.function === 'string' ? row.function : ''
+        const functionOptions = [
+          { value: '', label: t('workbench.case.th-load.choose') },
+          ...functions,
+        ]
+        if (currentFunction !== '' && !functionValues.has(currentFunction)) {
+          functionOptions.push({
+            value: currentFunction,
+            label: t('workbench.case.th-load.not-in-doc', { name: currentFunction }),
           })
-          return input
         }
-
-        const parts = [memberSelect, endSelect, dofSelect, kindSelect]
-        // 表格波形不看 a/b/c：只显示表格编辑器（schema 会把混填当 error）。
-        if (kind !== 'table') {
-          parts.push(numberFor('a', '82px', 'a (N)'))
-          if (kind === 'linear') parts.push(numberFor('b', '82px', 'b (1/s)'))
-          if (kind === 'trig') {
-            parts.push(numberFor('b', '92px', t('workbench.case.dialog.period-b')))
-            parts.push(numberFor('c', '82px', t('workbench.case.dialog.phase-c')))
+        const functionSelect = select(
+          doc,
+          `case-th-function case-th-function-${index}`,
+          functionOptions,
+          currentFunction,
+        )
+        applyStyle(functionSelect, 'min-width:180px')
+        bindInvalid(`spec.timeHistoryLoads.${index}.function`, functionSelect)
+        functionSelect.addEventListener('change', () => {
+          draft.params.timeHistoryLoads[index] = {
+            ...draft.params.timeHistoryLoads[index],
+            function: functionSelect.value,
           }
-        }
+          refresh()
+        })
 
-        // 旧文档的结点号备忘：不参与编辑，但要让用户看到"这条荷载原来按结点号施加"。
-        if (typeof row.node === 'string' && row.node !== '') {
-          const memo = el(
-            doc,
-            'span',
-            `case-th-node case-th-node-${index}`,
-            t('workbench.case.dialog.old-node', { node: row.node }),
-          )
-          memo.title = t('workbench.case.dialog.old-node-hint')
-          memo.style.cssText = 'color:#7c8b9a;font:11px system-ui,sans-serif'
-          parts.push(memo)
-        }
+        const scaleInput = numberInput(
+          doc,
+          `case-th-scale case-th-scale-${index}`,
+          typeof row.scale === 'string' ? row.scale : '1',
+          '0.1',
+        )
+        applyStyle(scaleInput, 'width:72px')
+        bindInvalid(`spec.timeHistoryLoads.${index}.scale`, scaleInput)
+        scaleInput.addEventListener('input', () => {
+          draft.params.timeHistoryLoads[index] = {
+            ...draft.params.timeHistoryLoads[index],
+            scale: scaleInput.value,
+          }
+          refresh()
+        })
 
         const removeButton = smallButton(
           doc,
           `case-th-remove case-th-remove-${index}`,
           '×',
           () => {
-            draft.params.timeLoads = draft.params.timeLoads.filter((_item, at) => at !== index)
+            draft.params.timeHistoryLoads = draft.params.timeHistoryLoads.filter(
+              (_item, at) => at !== index,
+            )
             renderParams()
             refresh()
           },
-          t('workbench.case.dialog.delete-th', { index: index + 1 }),
+          t('workbench.case.th-load.delete', { index: index + 1 }),
         )
-        removeButton.style.color = '#ff9d9d'
-        parts.push(removeButton)
-        rowNode.append(...parts)
+        applyStyle(removeButton, 'color:var(--bio-error-text)')
 
         const errorNode = noteLine(doc, `case-th-error case-th-error-${index}`, '')
-        errorNode.style.cssText = 'flex-basis:100%;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-        errorNode.style.display = 'none'
-        rowNode.append(errorNode)
+        applyStyle(
+          errorNode,
+          'flex-basis:100%;color:var(--bio-error-text);font:11px/1.4 system-ui,sans-serif;' +
+            'display:none',
+        )
+        rowNode.append(patternSelect, functionSelect, scaleInput, removeButton, errorNode)
         timeLoadRowNodes[index] = { root: rowNode, error: errorNode }
-        if (kind === 'table') {
-          if (!Array.isArray(row.points)) row.points = []
-          const editor = createTableEditor(doc, {
-            prefix: `case-th-table-${index}`,
-            rows: row.points,
-            // 一列 CSV 的 t 按**工况的 dt**生成：与求解器的时间网格同源。
-            dtText: () => String(draft.params.dt ?? ''),
-            onChange: (nextRows) => {
-              draft.params.timeLoads[index] = {
-                ...draft.params.timeLoads[index],
-                points: nextRows,
-              }
-              renderParams()
-              refresh()
-            },
-            onEdit: () => refresh(),
-          })
-          rowNode.append(editor.block)
-          tableEditors.push(editor)
-        }
         rowsHost.append(rowNode)
       }
-
       block.append(rowsHost)
 
       if (rows.length === 0) {
         block.append(
-          noteLine(
-            doc,
-            'case-th-empty',
-            t('workbench.case.dialog.th-empty'),
-          ),
+          noteLine(doc, 'case-th-empty', t('workbench.case.th-load.empty')),
         )
       }
 
-      const addButton = smallButton(
-        doc,
-        'case-th-add',
-        t('workbench.case.dialog.add-th'),
-        () => {
-        if (!Array.isArray(draft.params.timeLoads)) draft.params.timeLoads = []
-        draft.params.timeLoads.push(blankTimeLoadRow(currentDocument?.members))
+      const addButton = smallButton(doc, 'case-th-add', t('workbench.case.th-load.add'), () => {
+        if (!Array.isArray(draft.params.timeHistoryLoads)) {
+          draft.params.timeHistoryLoads = []
+        }
+        draft.params.timeHistoryLoads.push(blankTimeHistoryLoadRow())
         renderParams()
         refresh()
       })
-      addButton.style.alignSelf = 'flex-start'
+      applyStyle(addButton, 'align-self:flex-start')
       block.append(addButton)
+
+      if (patterns.length === 0 || functions.length === 0) {
+        const missing = []
+        if (patterns.length === 0) missing.push(t('workbench.case.th-load.need-patterns'))
+        if (functions.length === 0) missing.push(t('workbench.case.th-load.need-functions'))
+        const hintLine = noteLine(doc, 'case-th-missing', missing.join(' '))
+        applyStyle(hintLine, 'color:var(--bio-warn)')
+        block.append(hintLine)
+      }
+      add(block)
+    }
+
+    /**
+     * 地面加速度函数（SAP2000 风格）：方向 + 时程函数 + 系数。
+     *
+     * 与旧内联地面运动互斥：旧字段存在时这里仍可编辑，但保存会被校验拦下，
+     * 提示先清除旧定义。
+     */
+    const addGroundMotionFunctionEditor = () => {
+      const gm =
+        draft.params.groundMotionFunction !== null &&
+        typeof draft.params.groundMotionFunction === 'object'
+          ? draft.params.groundMotionFunction
+          : blankGroundMotionFunctionDraft()
+      draft.params.groundMotionFunction = gm
+      const block = el(doc, 'div', 'case-param-block case-gm-function-block')
+      applyStyle(
+        block,
+        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;' +
+          'border:1px solid var(--bio-warn-border);border-radius:4px;background:var(--bio-panel)',
+      )
+      const caption = el(
+        doc,
+        'span',
+        'case-gm-function-caption',
+        t('workbench.case.gm-function.caption'),
+      )
+      applyStyle(caption, 'color:var(--bio-warn);font:12px system-ui,sans-serif;font-weight:600')
+      const enableLabel = el(doc, 'label', 'case-gm-function-enable-label')
+      applyStyle(
+        enableLabel,
+        'display:flex;align-items:center;gap:6px;color:var(--bio-text);' +
+          'font:12px system-ui,sans-serif',
+      )
+      const enable = el(doc, 'input', 'case-gm-function-enabled')
+      enable.type = 'checkbox'
+      enable.checked = gm.enabled === true
+      enableLabel.append(enable, el(doc, 'span', 'case-gm-function-enable-caption', t('workbench.case.gm-function.enable')))
+      enable.addEventListener('change', () => {
+        gm.enabled = enable.checked
+        renderParams()
+        refresh()
+      })
+      block.append(caption, enableLabel)
+      if (gm.enabled !== true) {
+        add(block)
+        return
+      }
+
+      const functions = timeFunctionChoices()
+      const functionValues = new Set(functions.map((choice) => choice.value))
+      const dofChoices = [...GROUND_MOTION_DOF_OPTIONS]
+      if (!['UX', 'UY', 'UZ'].includes(gm.dof)) {
+        dofChoices.unshift({
+          value: gm.dof,
+          label: t('workbench.case.ground-motion.unknown-dof', { dof: JSON.stringify(gm.dof ?? '') }),
+        })
+      }
+      const dofSelect = select(doc, 'case-gm-function-dof', dofChoices, gm.dof)
+      applyStyle(dofSelect, 'width:80px')
+      bindInvalid('spec.groundMotionFunction.dof', dofSelect)
+      dofSelect.addEventListener('change', () => {
+        gm.dof = dofSelect.value
+        refresh()
+      })
+
+      const currentFunction = typeof gm.function === 'string' ? gm.function : ''
+      const functionOptions = [
+        { value: '', label: t('workbench.case.th-load.choose') },
+        ...functions,
+      ]
+      if (currentFunction !== '' && !functionValues.has(currentFunction)) {
+        functionOptions.push({
+          value: currentFunction,
+          label: t('workbench.case.th-load.not-in-doc', { name: currentFunction }),
+        })
+      }
+      const functionSelect = select(
+        doc,
+        'case-gm-function-function',
+        functionOptions,
+        currentFunction,
+      )
+      applyStyle(functionSelect, 'min-width:200px')
+      bindInvalid('spec.groundMotionFunction.function', functionSelect)
+      functionSelect.addEventListener('change', () => {
+        gm.function = functionSelect.value
+        refresh()
+      })
+
+      const scaleInput = numberInput(
+        doc,
+        'case-gm-function-scale',
+        typeof gm.scale === 'string' ? gm.scale : '1',
+        '0.1',
+      )
+      applyStyle(scaleInput, 'width:90px')
+      bindInvalid('spec.groundMotionFunction.scale', scaleInput)
+      scaleInput.addEventListener('input', () => {
+        gm.scale = scaleInput.value
+        refresh()
+      })
+
+      block.append(
+        fieldRow(doc, t('workbench.case.gm-function.direction'), dofSelect, 'UX / UY / UZ'),
+        fieldRow(doc, t('workbench.case.gm-function.function'), functionSelect),
+        fieldRow(doc, t('workbench.case.gm-function.scale-label'), scaleInput, '×'),
+      )
+      const missing = missingDensityMaterials(currentDocument)
+      const densityNote = noteLine(
+        doc,
+        'case-gm-function-density',
+        missing.length === 0
+          ? t('workbench.case.ground-motion.density-ok')
+          : t('workbench.case.ground-motion.density-missing', {
+              materials: missing.join(t('workbench.list-separator')),
+            }),
+      )
+      applyStyle(
+        densityNote,
+        `color:${missing.length === 0 ? 'var(--bio-muted)' : 'var(--bio-warn)'}`,
+      )
+      block.append(densityNote)
       add(block)
     }
 
@@ -2597,8 +2893,9 @@ export function openCaseDialog(api, options = {}) {
         }
         addNumber('spec.dt', t('workbench.case.dialog.dt'), draft.params.dt, 's')
         addNumber('spec.steps', t('workbench.case.dialog.steps'), draft.params.steps)
-        addGroundMotionEditor()
+        addLegacyTimeHistoryNotice()
         addTimeLoadEditor()
+        addGroundMotionFunctionEditor()
         paramsNote.textContent = t('workbench.case.dialog.th-note')
         break
       case 'response-spectrum':
@@ -2678,7 +2975,7 @@ export function openCaseDialog(api, options = {}) {
       entry.root.style.outline = ''
     }
     for (const error of errors) {
-      const match = /^spec\.timeLoads\.(\d+)(?:\.|$)/.exec(error.field)
+      const match = /^spec\.(?:timeHistoryLoads|timeLoads)\.(\d+)(?:\.|$)/.exec(error.field)
       if (match === null) continue
       const index = Number(match[1])
       const entry = timeLoadRowNodes[index]

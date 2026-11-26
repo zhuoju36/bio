@@ -89,7 +89,11 @@ import type {
   Support,
   TemperatureLoad,
   DisplacementLoad,
+  TimeFunction,
 } from './document.ts'
+// 时程函数的波形规则必须与编辑端点 / 派生层**同一份实现**：三处各写一遍必然
+// 漂移成"界面能存、校验说坏、派生又按另一套算"。
+import { inspectTimeFunctionWaveform } from './time-functions.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
@@ -2084,6 +2088,12 @@ export function validateProjectDocument(
     }
   }
   const patterns = arrayOf<LoadPattern>(doc.patterns, 'patterns', add)
+  // `timeFunctions` 是**可选**字段（本字段引入之前的文档没有它）：缺省 = 没有
+  // 时程函数，旧文档的 legacy 内联波形照常可算。显式给了非数组仍是坏数据。
+  const timeFunctions =
+    doc.timeFunctions === undefined
+      ? []
+      : arrayOf<TimeFunction>(doc.timeFunctions, 'timeFunctions', add)
   const loadCases = arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
   const loadCombinations = arrayOf<DocumentLoadCombination>(
     doc.loadCombinations,
@@ -2194,6 +2204,7 @@ export function validateProjectDocument(
     supports,
     links,
     patterns,
+    timeFunctions,
   ])
   if (!Number.isInteger(doc.nextId) || doc.nextId < 1) {
     add(
@@ -2245,6 +2256,17 @@ export function validateProjectDocument(
     '荷载样式',
     add,
   )
+  // ── 时程函数：id / 名字唯一 + 波形参数 ─────────────────────────────
+  // 名字是工况引用的身份键（与荷载样式同一约定），重名会让"引用的是哪条波形"
+  // 变成不确定；id 与其它实体共用 nextId，按集合分别查重。
+  collectIds<TimeFunction>(
+    timeFunctions,
+    'time-function-duplicate',
+    'time-function-id-invalid',
+    '时程函数',
+    add,
+  )
+  checkTimeFunctionDefinitions(timeFunctions, add)
   // ── 工况 / 组合的**名字**唯一（v4 没有实体 id，名字就是身份键） ────
   // 重名会让"组合引用哪条工况""改哪条工况的结果要失效谁"变成不确定；
   // 两种情况都必须是 error，不能靠"后写覆盖"。
@@ -2325,6 +2347,22 @@ export function validateProjectDocument(
     if (!Number.isInteger(id) || id <= 0) continue
     // 重名由 pattern-name-duplicate 单独报；这里取第一条，收集口径不制造第二个问题。
     if (!patternIdByName.has(name)) patternIdByName.set(name, id)
+  }
+  // 按名字引用样式（`timeHistoryLoads[].pattern`）需要完整对象：只按名字查 id
+  // 不够——还要检查"这个样式里到底有没有节点荷载"。
+  const patternByName = new Map<string, LoadPattern>()
+  for (const pattern of patterns) {
+    const name: unknown = pattern['name']
+    if (typeof name !== 'string' || name.length === 0) continue
+    if (!patternByName.has(name)) patternByName.set(name, pattern)
+  }
+  // 时程函数的名字索引：波形非法不影响"这个引用是否悬空"（另由 time-function-*
+  // 问题码报告），所以这里只按名字收集。
+  const timeFunctionByName = new Map<string, TimeFunction>()
+  for (const timeFunction of timeFunctions) {
+    const name: unknown = timeFunction['name']
+    if (typeof name !== 'string' || name.length === 0) continue
+    if (!timeFunctionByName.has(name)) timeFunctionByName.set(name, timeFunction)
   }
   const referencedPatternIds = new Set<number>()
   /** 只被使用阶段工况引用的样式 id（全模型自重口径）。 */
@@ -4243,7 +4281,7 @@ export function validateProjectDocument(
       )
     }
 
-    // ── 时程荷载（spec.loads）与静态荷载的关系 ─────────────────────
+    // ── 时程输入（legacy 内联 vs 新「样式 + 函数」） ─────────────────
     const rawTimeSeries: unknown = isRecord(rawSpec) ? rawSpec['loads'] : undefined
     const timeSeriesCount =
       type === 'time-history'
@@ -4253,17 +4291,35 @@ export function validateProjectDocument(
     // 这里只判"声明了没有"；合法性由 checkDocumentGroundMotion 报自己的码。
     const declaredGroundMotion =
       type === 'time-history' && isRecord(rawSpec) && rawSpec['groundMotion'] !== undefined
+    // 新式输入：`timeHistoryLoads` + `groundMotionFunction`（SAP2000 风格）。
+    // 与 legacy 字段**互斥**：同时给会被双倍施加，结果直接错——必须显式拒绝。
+    const functionInputs =
+      type === 'time-history' && isRecord(rawSpec)
+        ? checkTimeHistoryFunctionInputs(
+            rawSpec,
+            caseLabel,
+            subject,
+            patternByName,
+            timeFunctionByName,
+            add,
+          )
+        : undefined
+    const declaredFunctionLoads = (functionInputs?.loadCount ?? 0) > 0
+    const declaredFunctionGroundMotion = functionInputs?.groundMotionDeclared === true
     if (
       type === 'time-history' &&
       refCount === 0 &&
       timeSeriesCount === 0 &&
-      !declaredGroundMotion
+      !declaredGroundMotion &&
+      !declaredFunctionLoads &&
+      !declaredFunctionGroundMotion
     ) {
       add(
         'case-loads-empty',
-        `${caseLabel} 是时程工况，但既没有引用荷载样式、也没有时间序列荷载（spec.loads）、` +
-          '也没有地面运动（spec.groundMotion）；没有外载就解不出时程响应（自由振动或全零）。' +
-          '请补上 spec.loads、spec.groundMotion 或 loads。',
+        `${caseLabel} 是时程工况，但没有任何激励：既没有「样式 + 时程函数」的时程荷载` +
+          '（spec.timeHistoryLoads）、也没有地面加速度函数（spec.groundMotionFunction）；' +
+          'legacy 的 spec.loads / spec.groundMotion 也没有给。' +
+          '没有外载就解不出时程响应（自由振动或全零）。请至少给一条激励。',
         'error',
         subject,
       )
@@ -4271,13 +4327,17 @@ export function validateProjectDocument(
     if (
       type === 'time-history' &&
       refCount > 0 &&
-      (timeSeriesCount > 0 || declaredGroundMotion)
+      (timeSeriesCount > 0 ||
+        declaredGroundMotion ||
+        declaredFunctionLoads ||
+        declaredFunctionGroundMotion)
     ) {
       add(
         'case-patterns-in-time-history',
-        `${caseLabel} 同时给了静态样式引用（loads）与时程输入（spec.loads / spec.groundMotion）：` +
-          '时程分析只按时间序列荷载与地面运动施加，静态样式展开出的荷载会被**忽略**' +
-          '（不叠加、也不报错）。请删除 loads，或把静态荷载改写成 const 类型的时间序列荷载。',
+        `${caseLabel} 同时给了静态样式引用（loads）与时程输入` +
+          '（spec.loads / spec.groundMotion / spec.timeHistoryLoads / spec.groundMotionFunction）：' +
+          '时程分析只按时间序列激励施加，静态样式展开出的荷载会被**忽略**' +
+          '（不叠加、也不报错）。请删除 loads——新式时程荷载通过 spec.timeHistoryLoads 引用样式。',
         'warning',
         subject,
       )
@@ -5973,6 +6033,301 @@ function checkTablePoints(
     previous = t
   }
   return true
+}
+
+/**
+ * 时程函数的**定义级**校验：id / 名字唯一与可读性 + 波形参数。
+ *
+ * 波形规则不在这里重写：{@link inspectTimeFunctionWaveform} 是文档校验、
+ * 编辑端点与派生层共用的唯一实现。
+ */
+function checkTimeFunctionDefinitions(functions: readonly TimeFunction[], add: AddIssue): void {
+  const names = new Set<string>()
+  functions.forEach((timeFunction, index) => {
+    const rawName: unknown = timeFunction['name']
+    const name = typeof rawName === 'string' ? rawName : ''
+    const label =
+      name === ''
+        ? `时程函数 timeFunctions[${index}]`
+        : `时程函数 ${JSON.stringify(name)}`
+    const subject = name === '' ? `timeFunctions[${index}]` : name
+    if (name.trim() === '') {
+      add(
+        'time-function-name-invalid',
+        `timeFunctions[${index}].name 必须是非空字符串（实际 ${describeValue(rawName)}）；` +
+          '工况按名字引用时程函数，名字缺失等于无法被引用。',
+        'error',
+        subject,
+      )
+    } else if (names.has(name)) {
+      add(
+        'time-function-name-duplicate',
+        `时程函数名 ${JSON.stringify(name)} 重复；工况按名字引用函数，` +
+          '重名会让"引用的是哪条波形"变成不确定。请改名。',
+        'error',
+        subject,
+      )
+    } else {
+      names.add(name)
+    }
+
+    const note: unknown = timeFunction['note']
+    if (note !== undefined && typeof note !== 'string') {
+      add(
+        'time-function-note-invalid',
+        `${label} 的 note=${describeValue(note)} 必须是字符串（备注不参与计算）；请修正或删除。`,
+        'warning',
+        subject,
+      )
+    }
+
+    const inspected = inspectTimeFunctionWaveform(
+      timeFunction,
+      label,
+      `timeFunctions[${index}]`,
+    )
+    for (const issue of inspected.issues) {
+      add(issue.code, issue.message, 'error', subject)
+    }
+  })
+}
+
+/** `timeHistoryLoads` / `groundMotionFunction` 的检查结果（主循环用它判空激励）。 */
+interface TimeHistoryFunctionInputs {
+  /** 声明的时程荷载条数（含非法条目：只要声明了就不该再报"没有激励"）。 */
+  readonly loadCount: number
+  /** 是否声明了地面加速度函数（合法性由本函数自己的问题码表达）。 */
+  readonly groundMotionDeclared: boolean
+}
+
+/**
+ * 时程工况新式输入（「样式 + 函数」）的校验。
+ *
+ * 与 legacy `spec.loads` / `spec.groundMotion` **互斥**：同一工况同时给新旧字段
+ * 会让同一批荷载被施加两次（内联一次、函数一次），结果直接错，所以是 error。
+ *
+ * 样式只支持节点荷载：线 / 面 / 温度 / 应变 / 强制位移一旦出现在被引用的样式里，
+ * 就显式报错并点名是哪种——静默忽略会得到"看起来算完、实际偏小"的结果。
+ */
+function checkTimeHistoryFunctionInputs(
+  spec: Readonly<Record<string, unknown>>,
+  caseLabel: string,
+  subject: string,
+  patternByName: ReadonlyMap<string, LoadPattern>,
+  timeFunctionByName: ReadonlyMap<string, TimeFunction>,
+  add: AddIssue,
+): TimeHistoryFunctionInputs {
+  const rawLoads: unknown = spec['timeHistoryLoads']
+  const rawGroundMotion: unknown = spec['groundMotionFunction']
+  const hasLegacy = spec['loads'] !== undefined || spec['groundMotion'] !== undefined
+  const hasFunctionInputs = rawLoads !== undefined || rawGroundMotion !== undefined
+  if (hasLegacy && hasFunctionInputs) {
+    add(
+      'case-time-history-input-mode-mixed',
+      `${caseLabel} 同时给了 legacy 逐点输入（spec.loads / spec.groundMotion）与` +
+        '新式「样式 + 函数」输入（spec.timeHistoryLoads / spec.groundMotionFunction）：' +
+        '两套输入会让同一批激励被**施加两次**，时程结果直接错。' +
+        '请二选一：新文档用样式 + 函数（推荐），旧文档要保留逐点定义就先清除新式字段。',
+      'error',
+      subject,
+    )
+  }
+
+  /** 参与系数：缺省 1；显式给出时必须是有限非零数（0 等于不施加，会静默消失）。 */
+  const checkScale = (value: unknown, path: string): void => {
+    if (value === undefined) return
+    if (!isFiniteNumber(value) || value === 0) {
+      add(
+        'time-history-scale-invalid',
+        `${caseLabel} 的 ${path}=${describeValue(value)} 非法：系数必须是有限的非零数` +
+          '（缺省 1；0 等于不施加该荷载，会在结果里静默消失）。',
+        'error',
+        subject,
+      )
+    }
+  }
+
+  let loadCount = 0
+  if (rawLoads !== undefined) {
+    const label = `${caseLabel} 的 spec.timeHistoryLoads`
+    if (!Array.isArray(rawLoads)) {
+      add(
+        'time-history-loads-invalid',
+        `${label} 必须是数组（实际 ${describeValue(rawLoads)}）：` +
+          '每项是 { pattern: 荷载样式名, function: 时程函数名, scale?: 系数 }。',
+        'error',
+        subject,
+      )
+    } else {
+      loadCount = rawLoads.length
+      rawLoads.forEach((entry, index) => {
+        const rowLabel = `${label} 第 ${index + 1} 项`
+        if (!isRecord(entry)) {
+          add(
+            'time-history-load-invalid',
+            `${rowLabel} 必须是对象（实际 ${describeValue(entry)}）：` +
+              '应为 { pattern, function, scale? }。',
+            'error',
+            subject,
+          )
+          return
+        }
+        const patternName: unknown = entry['pattern']
+        let pattern: LoadPattern | undefined
+        if (typeof patternName !== 'string' || patternName.trim() === '') {
+          add(
+            'time-history-pattern-missing',
+            `${rowLabel} 缺少非空字符串 pattern（荷载样式名）；` +
+              `现有样式：${[...patternByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
+            'error',
+            subject,
+          )
+        } else {
+          pattern = patternByName.get(patternName)
+          if (pattern === undefined) {
+            add(
+              'time-history-pattern-missing',
+              `${rowLabel} 引用了不存在的荷载样式 ${JSON.stringify(patternName)}；` +
+                '工况按名字绑定样式，样式被删掉 / 改名后必须同步修正。' +
+                `现有样式：${[...patternByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
+              'error',
+              subject,
+            )
+          }
+        }
+
+        const functionName: unknown = entry['function']
+        if (typeof functionName !== 'string' || functionName.trim() === '') {
+          add(
+            'time-history-function-missing',
+            `${rowLabel} 缺少非空字符串 function（时程函数名）；` +
+              `现有函数：${[...timeFunctionByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空，请先在「定义 → 时程函数…」新建）'}。`,
+            'error',
+            subject,
+          )
+        } else if (!timeFunctionByName.has(functionName)) {
+          add(
+            'time-history-function-missing',
+            `${rowLabel} 引用了不存在的时程函数 ${JSON.stringify(functionName)}；` +
+              '工况按名字绑定函数，函数被删掉 / 改名后必须同步修正。' +
+              `现有函数：${[...timeFunctionByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
+            'error',
+            subject,
+          )
+        }
+        checkScale(entry['scale'], `timeHistoryLoads[${index}].scale`)
+
+        if (pattern !== undefined) {
+          const patternLabel =
+            `${rowLabel} 引用的荷载样式 ${JSON.stringify(typeof patternName === 'string' ? patternName : '?')}`
+          checkTimeHistoryPatternNodesOnly(pattern, patternLabel, subject, add)
+        }
+      })
+    }
+  }
+
+  let groundMotionDeclared = false
+  if (rawGroundMotion !== undefined) {
+    groundMotionDeclared = true
+    const label = `${caseLabel} 的 spec.groundMotionFunction`
+    if (!isRecord(rawGroundMotion)) {
+      add(
+        'groundmotion-function-invalid',
+        `${label} 必须是对象（实际 ${describeValue(rawGroundMotion)}）：` +
+          "应为 { dof: 'UX' | 'UY' | 'UZ', function: 时程函数名, scale?: 系数 }。",
+        'error',
+        subject,
+      )
+    } else {
+      const dof: unknown = rawGroundMotion['dof']
+      if (!isGroundMotionDof(dof)) {
+        add(
+          'groundmotion-function-dof-invalid',
+          `${label} 的 dof=${describeValue(dof)} 非法：只支持平动方向 ` +
+            `${GROUND_MOTION_DOFS.join(' / ')}（X / Y / Z 向基底加速度）；` +
+            '转动地面运动没有工程含义。',
+          'error',
+          subject,
+        )
+      }
+      const functionName: unknown = rawGroundMotion['function']
+      if (typeof functionName !== 'string' || functionName.trim() === '') {
+        add(
+          'groundmotion-function-missing',
+          `${label} 缺少非空字符串 function（时程函数名）；` +
+            `现有函数：${[...timeFunctionByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
+          'error',
+          subject,
+        )
+      } else if (!timeFunctionByName.has(functionName)) {
+        add(
+          'groundmotion-function-missing',
+          `${label} 引用了不存在的时程函数 ${JSON.stringify(functionName)}；` +
+            `现有函数：${[...timeFunctionByName.keys()].map((name) => JSON.stringify(name)).join('、') || '（空）'}。`,
+          'error',
+          subject,
+        )
+      }
+      checkScale(rawGroundMotion['scale'], 'groundMotionFunction.scale')
+    }
+  }
+
+  return { loadCount, groundMotionDeclared }
+}
+
+/**
+ * 被时程荷载引用的样式必须**只含节点荷载**。
+ *
+ * 线 / 面 / 温度 / 应变 / 强制位移没有"结点自由度上的时间函数"这一对应物；
+ * 静默忽略会让用户以为满荷载的工况其实只施加了一部分。错误消息点名具体种类，
+ * 用户才知道该拆样式还是换输入方式。
+ */
+function checkTimeHistoryPatternNodesOnly(
+  pattern: LoadPattern,
+  patternLabel: string,
+  subject: string,
+  add: AddIssue,
+): void {
+  const loads: unknown = pattern['loads']
+  if (!Array.isArray(loads)) {
+    add(
+      'time-history-pattern-loads-invalid',
+      `${patternLabel} 的 loads 必须是数组（实际 ${describeValue(loads)}）；` +
+        '无法判断其中是否只有节点荷载。',
+      'error',
+      subject,
+    )
+    return
+  }
+  const unsupported = new Set<string>()
+  let nodalCount = 0
+  for (const load of loads) {
+    if (!isRecord(load)) continue
+    const kind: unknown = load['kind']
+    if (kind === 'nodal') {
+      nodalCount += 1
+    } else if (typeof kind === 'string' && kind.length > 0) {
+      unsupported.add(kind)
+    }
+  }
+  if (unsupported.size > 0) {
+    add(
+      'time-history-pattern-kind-unsupported',
+      `${patternLabel} 含 ${[...unsupported].join(' / ')} 荷载；` +
+        '时程荷载暂只支持**节点荷载**样式。请把时程荷载拆到只含 nodal 荷载的样式上，' +
+        '或把这些荷载改写成等效节点时程荷载（目前不做自动等效，避免静默近似）。',
+      'error',
+      subject,
+    )
+  } else if (nodalCount === 0) {
+    add(
+      'time-history-pattern-no-nodal',
+      `${patternLabel} 里没有节点荷载（loads 为空或只有其它种类）：` +
+        '该样式不会产生任何时程外力。请补上 NodalLoad，或换一个含节点荷载的样式。',
+      'error',
+      subject,
+    )
+  }
 }
 
 /**

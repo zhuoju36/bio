@@ -66,6 +66,7 @@ import {
   librariesSnapshot,
   materialDefinitionRequest,
   sectionDefinitionRequest,
+  timeFunctionDefinitionRequest,
 } from './src/definitions.ts'
 import {
   NO_CAPABILITIES,
@@ -2629,6 +2630,7 @@ async function handleRequest(
     for (const endpoint of [
       '/api/struct/definitions/material',
       '/api/struct/definitions/section',
+      '/api/struct/definitions/time-function',
       '/api/struct/definitions/import',
     ] as const) {
       if (url.pathname !== endpoint || request.method !== 'POST') continue
@@ -2662,7 +2664,9 @@ async function handleRequest(
           ? materialDefinitionRequest(host.ctx.structAnalysis, payload)
           : endpoint === '/api/struct/definitions/section'
             ? sectionDefinitionRequest(host.ctx.structAnalysis, payload)
-            : undefined
+            : endpoint === '/api/struct/definitions/time-function'
+              ? timeFunctionDefinitionRequest(host.ctx.structAnalysis, payload)
+              : undefined
       if (attempt !== undefined) {
         // 材料 / 截面（含删除）都是文档编辑：成功后记一步，标签由
         // `describeOperation` 给出（`修改材料 C30（#2）`）。

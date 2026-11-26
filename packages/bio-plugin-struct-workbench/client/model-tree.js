@@ -67,6 +67,7 @@ import { deriveNodes, readPoint } from './nodes.js'
 import { hasMemberReleases } from './releases.js'
 import { activeMemberIdSet, readStages } from './stages.js'
 import { store as defaultStore } from './store.js'
+import { openTimeFunctionDialog, timeFunctionRowLabel } from './time-function-dialog.js'
 import { HEADING_STYLE, NOTE_STYLE } from './styles.js'
 import { toDisplayAngle, toDisplayPoint } from './units.js'
 import { h } from './vdom.js'
@@ -448,6 +449,34 @@ export function buildModelTree(view) {
     canOpenDefinitions,
   )
 
+  // ── 时程函数（SAP2000 风格的可复用波形）──────────────────────────
+  // 与材料 / 截面不同，时程函数**不参与构件引用**：引用它的是时程工况的
+  // 新式输入（timeHistoryLoads[].function / groundMotionFunction.function）。
+  // 行可点击直接打开函数对话框（编辑 / 看引用数都在那里）。
+  const timeFunctions = asArray(document.timeFunctions)
+  const timeFunctionUsage = view?.definitionsUsage
+  const timeFunctionItems = createLazyArray(timeFunctions.length, (index) => {
+    const timeFunction = timeFunctions[index]
+    const id = finiteNumber(timeFunction?.id) ?? 0
+    const count = usageCount(timeFunctionUsage, 'time-function', id)
+    return {
+      kind: 'time-function',
+      id,
+      label: timeFunctionRowLabel(timeFunction),
+      detail:
+        count > 0
+          ? t('workbench.time-function.tree-usage', { count })
+          : t('workbench.time-function.tree-unused'),
+      timeFunction,
+      selected: false,
+      selectable: true,
+    }
+  })
+  const timeFunctionEmpty = {
+    text: t('workbench.tree.empty-time-functions') + ' · ' + t('workbench.tree.empty-time-functions-hint'),
+    action: canOpenDefinitions ? { kind: 'open-time-function' } : undefined,
+  }
+
   // ── 支座 ────────────────────────────────────────────────────
   const supports = asArray(document.supports).filter((support) => {
     if (activeIds === null) return true
@@ -598,6 +627,15 @@ export function buildModelTree(view) {
       items: sectionItems,
       empty: sectionEmpty.text,
       emptyAction: sectionEmpty.action,
+      selectable: true,
+    },
+    {
+      key: 'time-functions',
+      label: t('workbench.tree.time-functions'),
+      count: timeFunctionItems.length,
+      items: timeFunctionItems,
+      empty: timeFunctionEmpty.text,
+      emptyAction: timeFunctionEmpty.action,
       selectable: true,
     },
     {
@@ -939,6 +977,34 @@ function openDefinitionDialog(kind, view) {
   }
 }
 
+/**
+ * 打开时程函数对话框（模型树行 / 空组提示共用）。
+ *
+ * 与定义对话框同一入口；失败只提示，不让树的点击把面板带崩。
+ */
+function openTimeFunctionTreeDialog(view, timeFunction) {
+  const api = view?.api
+  if (api === null || typeof api !== 'object' || typeof api.openDialog !== 'function') {
+    return false
+  }
+  try {
+    openTimeFunctionDialog(api, {
+      source: view?.source,
+      ...(timeFunction === undefined ? {} : { timeFunction }),
+      onSaved: () => view?.ui?.refresh?.(),
+    })
+    return true
+  } catch (error) {
+    api.notify?.(
+      t('workbench.time-function.dialog-open-failed', {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+      'error',
+    )
+    return false
+  }
+}
+
 /** 一行的点击语义：组头折叠、条目选中/切阶段、"显示更多"追加。 */
 function handleTreeRowClick(row, view) {
   if (row === undefined) return
@@ -955,6 +1021,8 @@ function handleTreeRowClick(row, view) {
     // 但仍要把"去哪新建"变成一次点击）。
     if (row.action?.kind === 'open-definition') {
       openDefinitionDialog(row.action.definition, view)
+    } else if (row.action?.kind === 'open-time-function') {
+      openTimeFunctionTreeDialog(view, undefined)
     }
     return
   }
@@ -965,6 +1033,10 @@ function handleTreeRowClick(row, view) {
     if (typeof view?.onStageChange !== 'function') return
     if (item.kind === 'stage-all') view.onStageChange(null)
     else if (item.selectable !== false) view.onStageChange(item.id)
+    return
+  }
+  if (item.kind === 'time-function') {
+    openTimeFunctionTreeDialog(view, item.timeFunction)
     return
   }
   if (item.kind === 'section' || item.kind === 'material') {

@@ -46,6 +46,8 @@ import {
   isSupportAxesShape,
   isTaperKind,
   isTimeSeriesKind,
+  indexTimeFunctionsByName,
+  normalizeTimeFunctionWaveform,
   isValidPrincipalAngle,
   nodeKey,
   parseReleaseEnd,
@@ -99,6 +101,10 @@ import type {
   SurfaceLoad,
   TaperKind,
   TemperatureLoad,
+  TimeFunction,
+  TimeFunctionWaveform,
+  TimeHistoryPatternLoad,
+  GroundMotionFunctionRef,
   TimeSeriesLoad,
   TimeSeriesPoint,
 } from '@zhuoju36/bio-struct-analysis'
@@ -5242,6 +5248,13 @@ function deriveLoadCases(
   loadOnlyCorners: ReadonlyMap<number, readonly [Point3, Point3, Point3, Point3]>,
   context: AnchorContext,
   dofs: number,
+  /**
+   * 文档的时程函数（可选）：新式时程输入按名字引用它。
+   *
+   * 默认空数组让施工阶段的增量工况（只用 linear-static）不必传；阶段派生
+   * 本身也不会读时程输入。
+   */
+  timeFunctions: readonly TimeFunction[] = [],
 ): DerivedLoadCases {
   // 荷载展开的最终闸口：即使将来有调用方绕过 `deriveAnalysisModel` 直接进到这里
   // （例如单独派生荷载），也不能把温度 / 预应力 / 移动荷载当外力展开。
@@ -5347,10 +5360,12 @@ function deriveLoadCases(
       context,
       dofs,
       infos,
+      patterns,
+      timeFunctions,
     )
     // 地面运动与荷载时程**同时生效**（ADR-0026 §②），所以"只有地面运动"也是
     // 合法的时程工况——不能按"没有 spec.loads"拒绝。
-    const groundMotion = deriveGroundMotion(analysisCase, name)
+    const groundMotion = deriveGroundMotion(analysisCase, name, timeFunctions)
 
     // 施加载荷的类型：没有荷载的工况算出来是零，却会以"已求解"的身份进结果。
     // 例外：时程外载来自 spec.loads / spec.groundMotion（允许不带静态样式）；
@@ -5767,6 +5782,266 @@ function describeAvailableMembers(members: ReadonlyMap<number, StructMember>): s
 }
 
 /**
+ * 新式时程荷载：`spec.timeHistoryLoads`（「荷载样式 + 时程函数」）→ IR。
+ *
+ * ## 映射
+ *
+ * 对每条绑定：
+ *  - 解析 `pattern` / `function`（按名字，名字是身份键）；
+ *  - 逐条读取样式里的 **NodalLoad**，按构件端点解析成派生结点号
+ *    （与结点荷载 / 旧时程荷载共用 `resolveAnchor`）；
+ *  - 每个非零分量生成一条 IR `TimeSeriesLoad`：
+ *    `幅值 = 荷载分量 × 函数波形 × scale`。
+ *
+ * `const` / `linear` 的 a（以及 linear 的 b）乘幅值；`trig` 只乘 a（周期 / 相位
+ * 是波形的形状，不随荷载大小变化）；`table` 逐点乘幅值。同一结点 / 自由度被
+ * 多条绑定命中时产生多条 IR —— 内核 `addPattern` / `addPatternTable` 是**叠加**
+ * 语义，与"同一结点同自由度多条叠加"的要求一致。
+ *
+ * 样式里出现线 / 面 / 温度 / 应变 / 强制位移时**显式失败**（不静默忽略）：
+ * 漏施加一类荷载会得到"看起来算完、实际偏小"的结果。
+ */
+function deriveTimeSeriesFromFunctions(
+  entries: readonly TimeHistoryPatternLoad[],
+  caseName: string,
+  patterns: readonly LoadPattern[],
+  timeFunctions: readonly TimeFunction[],
+  members: ReadonlyMap<number, StructMember>,
+  context: AnchorContext,
+  dofs: number,
+): readonly TimeSeriesLoad[] | undefined {
+  if (entries.length === 0) return undefined
+
+  const patternByName = new Map<string, LoadPattern>()
+  for (const pattern of patterns) {
+    const name: unknown = pattern['name']
+    if (typeof name !== 'string' || name.length === 0) continue
+    if (!patternByName.has(name)) patternByName.set(name, pattern)
+  }
+  const functionByName = indexTimeFunctionsByName(timeFunctions)
+  const waveformCache = new Map<string, TimeFunctionWaveform>()
+  const waveformOf = (timeFunction: TimeFunction): TimeFunctionWaveform => {
+    const cached = waveformCache.get(timeFunction.name)
+    if (cached !== undefined) return cached
+    const normalized = normalizeTimeFunctionWaveform(
+      timeFunction,
+      `时程函数 ${JSON.stringify(timeFunction.name)}`,
+    )
+    waveformCache.set(timeFunction.name, normalized)
+    return normalized
+  }
+
+  const loads: TimeSeriesLoad[] = []
+  entries.forEach((entry, index) => {
+    const label = `时程工况 ${JSON.stringify(caseName)} 的 spec.timeHistoryLoads 第 ${index + 1} 项`
+    if (!isRecord(entry)) {
+      throw new Error(
+        `time-history-load-invalid: ${label} 必须是对象（实际 ${describeValue(entry)}）；` +
+          '应为 { pattern, function, scale? }。',
+      )
+    }
+    const patternName: unknown = entry['pattern']
+    if (typeof patternName !== 'string' || patternName.trim() === '') {
+      throw new Error(
+        `time-history-pattern-missing: ${label} 缺少非空字符串 pattern（荷载样式名）；` +
+          `现有样式：${describePatternNames(patterns)}。`,
+      )
+    }
+    const pattern = patternByName.get(patternName)
+    if (pattern === undefined) {
+      throw new Error(
+        `time-history-pattern-missing: ${label} 引用了不存在的荷载样式 ` +
+          `${JSON.stringify(patternName)}；现有样式：${describePatternNames(patterns)}。`,
+      )
+    }
+    const functionName: unknown = entry['function']
+    if (typeof functionName !== 'string' || functionName.trim() === '') {
+      throw new Error(
+        `time-history-function-missing: ${label} 缺少非空字符串 function（时程函数名）；` +
+          `现有函数：${describeTimeFunctionNames(timeFunctions)}。`,
+      )
+    }
+    const timeFunction = functionByName.get(functionName)
+    if (timeFunction === undefined) {
+      throw new Error(
+        `time-history-function-missing: ${label} 引用了不存在的时程函数 ` +
+          `${JSON.stringify(functionName)}；现有函数：${describeTimeFunctionNames(timeFunctions)}。`,
+      )
+    }
+    const rawScale: unknown = entry['scale']
+    const scale = rawScale === undefined ? 1 : rawScale
+    if (typeof scale !== 'number' || !Number.isFinite(scale) || scale === 0) {
+      throw new Error(
+        `time-history-scale-invalid: ${label} 的 scale=${describeValue(rawScale)} 非法：` +
+          '系数必须是有限的非零数（缺省 1；0 等于不施加该荷载，会在结果里静默消失）。',
+      )
+    }
+    const waveform = waveformOf(timeFunction)
+
+    const rawLoads: unknown = pattern['loads']
+    if (!Array.isArray(rawLoads)) {
+      throw new Error(
+        `time-history-pattern-loads-invalid: ${label} 引用的荷载样式 ` +
+          `${JSON.stringify(patternName)} 的 loads 不是数组（实际 ${describeValue(rawLoads)}）。`,
+      )
+    }
+    let nodalCount = 0
+    const loadCountBefore = loads.length
+    for (const load of rawLoads) {
+      if (!isRecord(load)) {
+        throw new Error(
+          `time-history-pattern-loads-invalid: ${label} 引用的荷载样式 ` +
+            `${JSON.stringify(patternName)} 里有一条荷载不是对象（实际 ${describeValue(load)}）。`,
+        )
+      }
+      const kind: unknown = load['kind']
+      if (kind !== 'nodal') {
+        throw new Error(
+          `time-history-pattern-kind-unsupported: ${label} 引用的荷载样式 ` +
+            `${JSON.stringify(patternName)} 含 ${describeValue(kind)} 荷载；` +
+            '时程荷载暂只支持**节点荷载**样式。请把时程荷载拆到只含 nodal 荷载的样式，' +
+            '或把这些荷载改写成等效节点时程荷载（不做自动等效，避免静默近似）。',
+        )
+      }
+      nodalCount += 1
+
+      const components: unknown = load['components']
+      if (!isRecord(components)) {
+        throw new Error(
+          `nodal-load-invalid: ${label} 引用的样式 ${JSON.stringify(patternName)} 里有一条节点荷载缺少 ` +
+            `components（实际 ${describeValue(components)}）；请按 { fx, fy, fz, mx, my, mz } 给出。`,
+        )
+      }
+      // 施加点与结点荷载同一套锚定：构件端点 → 派生结点（ADR-0017 §七）。
+      const anchor = resolveAnchor(
+        members,
+        context,
+        load['member'],
+        load['end'],
+        `${label} 的节点荷载（样式 ${JSON.stringify(patternName)}）`,
+      )
+      for (const [dof, key] of NODAL_COMPONENT_KEYS.entries()) {
+        const raw: unknown = components[key]
+        if (raw === undefined) continue
+        if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+          throw new Error(
+            `nodal-load-invalid: ${label} 引用的样式 ${JSON.stringify(patternName)} 的分量 ` +
+              `${key}=${describeValue(raw)} 不是有限数值；NaN / Infinity 会产生无意义的时程。`,
+          )
+        }
+        if (raw === 0) continue
+        const amplitude = raw * scale
+        if (!Number.isFinite(amplitude)) {
+          throw new Error(
+            `load-factor-overflow: ${label} 引用的样式 ${JSON.stringify(patternName)} 的分量 ` +
+              `${key}（${formatNumber(raw)}）乘 scale（${formatNumber(scale)}）后不是有限数值。`,
+          )
+        }
+        appendScaledSeries(loads, waveform, anchor.node, dof, amplitude, label, dofs)
+      }
+    }
+    if (nodalCount === 0) {
+      throw new Error(
+        `time-history-pattern-no-nodal: ${label} 引用的荷载样式 ${JSON.stringify(patternName)} 里` +
+          '没有节点荷载（loads 为空或只有其它种类）：该绑定不会产生任何时程外力。',
+      )
+    }
+    if (loads.length === loadCountBefore) {
+      throw new Error(
+        `time-history-pattern-no-effective-load: ${label} 引用的荷载样式 ` +
+          `${JSON.stringify(patternName)} 的所有节点荷载分量都是 0，这条绑定不产生时程外力；` +
+          '请补上非零分量，或删除这条绑定。',
+      )
+    }
+  })
+  return loads.length === 0 ? undefined : loads
+}
+
+/**
+ * 把「函数波形 × 幅值」写成一条 IR `TimeSeriesLoad`。
+ *
+ * 幅值只乘**形状的系数**：`const` 的 a、`linear` 的 a/b、`trig` 的 a、`table` 的
+ * 每个 a；`trig` 的周期 b / 相位 c 不动（它们描述形状，不随荷载大小缩放）。
+ */
+function appendScaledSeries(
+  loads: TimeSeriesLoad[],
+  waveform: TimeFunctionWaveform,
+  node: number,
+  dof: number,
+  scale: number,
+  label: string,
+  dofs: number,
+): void {
+  if (dof >= dofs) {
+    throw new Error(
+      `timeseries-dof-out-of-range: ${label} 的节点荷载分量对应自由度 ${dof}，` +
+        `但模型每结点只有 dofs=${String(dofs)} 个自由度；派生不做静默截断。` +
+        '请把规则 dofs 设为 6，或删除该分量。',
+    )
+  }
+  const kind = waveform.kind
+  if (kind === 'table') {
+    const points = waveform.points
+    if (points === undefined) {
+      throw new Error(
+        `time-function-invalid: ${label} 的 table 波形缺少采样点（内部不一致）；请报告这个缺陷。`,
+      )
+    }
+    loads.push({
+      node,
+      dof,
+      kind,
+      points: points.map((point) => ({ t: point.t, a: point.a * scale })),
+    })
+    return
+  }
+  const a = waveform.a
+  if (a === undefined || !Number.isFinite(a)) {
+    throw new Error(
+      `time-function-a-invalid: ${label} 的函数波形是 ${kind}（闭式），但缺少有限的 a。`,
+    )
+  }
+  if (kind === 'trig') {
+    const b = waveform.b
+    if (b === undefined) {
+      throw new Error(
+        `time-function-period-invalid: ${label} 的 trig 波形缺少正的周期 b。`,
+      )
+    }
+    loads.push({
+      node,
+      dof,
+      kind,
+      a: a * scale,
+      b,
+      ...(waveform.c === undefined ? {} : { c: waveform.c }),
+    })
+    return
+  }
+  if (kind === 'linear') {
+    loads.push({ node, dof, kind, a: a * scale, b: (waveform.b ?? 0) * scale })
+    return
+  }
+  loads.push({ node, dof, kind: 'const', a: a * scale })
+}
+
+/** 可用样式名的可读清单（错误消息里告诉用户能填什么）。 */
+function describePatternNames(patterns: readonly LoadPattern[]): string {
+  const names = patterns
+    .map((pattern) => pattern['name'])
+    .filter((name): name is string => typeof name === 'string' && name.length > 0)
+  return names.length === 0 ? '（空）' : names.map((name) => JSON.stringify(name)).join('、')
+}
+
+/** 可用时程函数名的可读清单。 */
+function describeTimeFunctionNames(timeFunctions: readonly TimeFunction[]): string {
+  const names = timeFunctions
+    .map((timeFunction) => timeFunction['name'])
+    .filter((name): name is string => typeof name === 'string' && name.length > 0)
+  return names.length === 0 ? '（空）' : names.map((name) => JSON.stringify(name)).join('、')
+}
+
+/**
  * 文档工况的 `timeSeries` → IR 的 `TimeSeriesLoad[]`。
  *
  * ## 施加点解析（v4 时程荷载的关键规则）
@@ -5796,12 +6071,38 @@ function deriveTimeSeries(
   context: AnchorContext,
   dofs: number,
   infos: DerivationInfo[],
+  patterns: readonly LoadPattern[],
+  timeFunctions: readonly TimeFunction[],
 ): readonly TimeSeriesLoad[] | undefined {
+  // 只有 time-history 工况带时程输入；其它类型即使给了也不会被读成时程荷载。
+  if (loadCase.type !== 'time-history') return undefined
+  const spec = loadCase.spec
+  // 新旧字段互斥：同时给会让同一批激励被施加两次（内联一次、函数一次），
+  // 结果直接错。文档校验已报；派生是公开入口，再挡一次。
+  const hasLegacy = spec.loads !== undefined || spec.groundMotion !== undefined
+  const hasFunction =
+    spec.timeHistoryLoads !== undefined || spec.groundMotionFunction !== undefined
+  if (hasLegacy && hasFunction) {
+    throw new Error(
+      `case-time-history-input-mode-mixed: 时程工况 ${JSON.stringify(caseName)} 同时给了 legacy ` +
+        '逐点输入（spec.loads / spec.groundMotion）与新式「样式 + 函数」输入' +
+        '（spec.timeHistoryLoads / spec.groundMotionFunction）；两套输入会让同一批激励被' +
+        '**施加两次**，时程结果直接错。请二选一。',
+    )
+  }
+  if (spec.timeHistoryLoads !== undefined) {
+    return deriveTimeSeriesFromFunctions(
+      spec.timeHistoryLoads,
+      caseName,
+      patterns,
+      timeFunctions,
+      members,
+      context,
+      dofs,
+    )
+  }
   // 时程外载在 v4 的 `spec.loads`（ADR-0024 §1），不是工况顶层的 `timeSeries`。
-  // 只有 time-history 工况带它；其它类型即使给了 `spec.loads`（判别联合不允许）
-  // 也不会被读成时程荷载。
-  const raw: unknown =
-    loadCase.type === 'time-history' ? loadCase.spec.loads : undefined
+  const raw: unknown = spec.loads
   if (raw === undefined) return undefined
   if (!Array.isArray(raw)) {
     throw new Error(
@@ -6066,10 +6367,27 @@ function tablePointsOf(
 function deriveGroundMotion(
   loadCase: AnalysisCase,
   caseName: string,
+  timeFunctions: readonly TimeFunction[],
 ): GroundMotionLoad | undefined {
   // 与 `spec.loads` 同一入口约定：只有 time-history 工况读它。
-  const raw: unknown =
-    loadCase.type === 'time-history' ? loadCase.spec.groundMotion : undefined
+  if (loadCase.type !== 'time-history') return undefined
+  const spec = loadCase.spec
+  if (spec.groundMotionFunction !== undefined) {
+    // 新旧互斥：同时给等于同一个地面运动被施加两次（内联 + 函数），结果直接错。
+    if (spec.groundMotion !== undefined) {
+      throw new Error(
+        `case-time-history-input-mode-mixed: 时程工况 ${JSON.stringify(caseName)} 同时给了 ` +
+          'legacy 内联地面运动（spec.groundMotion）与新式地面加速度函数' +
+          '（spec.groundMotionFunction）；请二选一（新文档用函数）。',
+      )
+    }
+    return deriveGroundMotionFromFunction(
+      spec.groundMotionFunction,
+      caseName,
+      timeFunctions,
+    )
+  }
+  const raw: unknown = spec.groundMotion
   if (raw === undefined) return undefined
   const label = `荷载工况 ${JSON.stringify(caseName)} 的地面运动`
   if (!isRecord(raw)) {
@@ -6146,6 +6464,100 @@ function deriveGroundMotion(
     ...(b === undefined ? {} : { b }),
     ...(c === undefined ? {} : { c }),
   }
+}
+
+/**
+ * 新式地面加速度：`spec.groundMotionFunction`（方向 + 函数 + 系数）→ IR。
+ *
+ * 与 legacy 内联 `spec.groundMotion` 完全同口径：`a` / `points[].a` 的单位是
+ * **基底加速度 m/s²**，派生不做质量换算（内核按 `−M·r·a_g` 处理）。
+ * 系数只乘幅值 / 采样点；`trig` 的周期与相位是形状参数，不缩放。
+ */
+function deriveGroundMotionFromFunction(
+  ref: GroundMotionFunctionRef,
+  caseName: string,
+  timeFunctions: readonly TimeFunction[],
+): GroundMotionLoad {
+  const label = `时程工况 ${JSON.stringify(caseName)} 的 spec.groundMotionFunction`
+  if (!isRecord(ref)) {
+    throw new Error(
+      `groundmotion-function-invalid: ${label} 必须是对象（实际 ${describeValue(ref)}）；` +
+        "应为 { dof: 'UX' | 'UY' | 'UZ', function: 时程函数名, scale?: 系数 }。",
+    )
+  }
+  const dof: unknown = ref['dof']
+  if (!isGroundMotionDof(dof)) {
+    throw new Error(
+      `groundmotion-function-dof-invalid: ${label} 的 dof=${describeValue(dof)} 不被识别；` +
+        '只支持平动方向 UX / UY / UZ（X / Y / Z 向基底加速度）。',
+    )
+  }
+  const functionName: unknown = ref['function']
+  if (typeof functionName !== 'string' || functionName.trim() === '') {
+    throw new Error(
+      `groundmotion-function-missing: ${label} 缺少非空字符串 function（时程函数名）；` +
+        `现有函数：${describeTimeFunctionNames(timeFunctions)}。`,
+    )
+  }
+  const functionByName = indexTimeFunctionsByName(timeFunctions)
+  const timeFunction = functionByName.get(functionName)
+  if (timeFunction === undefined) {
+    throw new Error(
+      `groundmotion-function-missing: ${label} 引用了不存在的时程函数 ` +
+        `${JSON.stringify(functionName)}；现有函数：${describeTimeFunctionNames(timeFunctions)}。`,
+    )
+  }
+  const rawScale: unknown = ref['scale']
+  const scale = rawScale === undefined ? 1 : rawScale
+  if (typeof scale !== 'number' || !Number.isFinite(scale) || scale === 0) {
+    throw new Error(
+      `groundmotion-function-scale-invalid: ${label} 的 scale=${describeValue(rawScale)} 非法：` +
+        '系数必须是有限的非零数（缺省 1；0 等于没有地面运动）。',
+    )
+  }
+  const waveform = normalizeTimeFunctionWaveform(
+    timeFunction,
+    `时程函数 ${JSON.stringify(timeFunction.name)}`,
+  )
+  const kind = waveform.kind
+  if (kind === 'table') {
+    const points = waveform.points
+    if (points === undefined) {
+      throw new Error(
+        `groundmotion-function-invalid: ${label} 的 table 波形缺少采样点（内部不一致）；请报告这个缺陷。`,
+      )
+    }
+    return {
+      dof,
+      kind,
+      points: points.map((point) => ({ t: point.t, a: point.a * scale })),
+    }
+  }
+  const a = waveform.a
+  if (a === undefined || !Number.isFinite(a)) {
+    throw new Error(
+      `groundmotion-function-invalid: ${label} 的函数波形是 ${kind}（闭式），但缺少有限的 a。`,
+    )
+  }
+  if (kind === 'trig') {
+    const b = waveform.b
+    if (b === undefined) {
+      throw new Error(
+        `groundmotion-function-invalid: ${label} 的 trig 波形缺少正的周期 b。`,
+      )
+    }
+    return {
+      dof,
+      kind,
+      a: a * scale,
+      b,
+      ...(waveform.c === undefined ? {} : { c: waveform.c }),
+    }
+  }
+  if (kind === 'linear') {
+    return { dof, kind, a: a * scale, b: (waveform.b ?? 0) * scale }
+  }
+  return { dof, kind: 'const', a: a * scale }
 }
 
 /* ───────────────────────── 组合 → combinations ───────────────────────── */
@@ -6965,6 +7377,11 @@ export function deriveAnalysisModel(
     model.links === undefined ? [] : requireCollection<DocumentLink>(model.links, 'links')
   const patterns =
     model.patterns === undefined ? [] : requireCollection<LoadPattern>(model.patterns, 'patterns')
+  // 时程函数是**可选**字段：旧文档没有它，legacy 内联波形照常派生。
+  const timeFunctions =
+    model.timeFunctions === undefined
+      ? []
+      : requireCollection<TimeFunction>(model.timeFunctions, 'timeFunctions')
   const loadCasesInput =
     model.loadCases === undefined
       ? []
@@ -7753,6 +8170,7 @@ export function deriveAnalysisModel(
     loadOnlyCorners,
     anchorContext,
     dofs,
+    timeFunctions,
   )
   const { gravityPatternsByCase } = derivedCases
   assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)
