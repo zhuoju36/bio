@@ -148,14 +148,6 @@ function outlineDimensionSpecs(shape, params) {
   }
 }
 
-/** 通用元素构造：文本一律 `textContent`（用户数据不会被当 HTML 执行）。 */
-function el(doc, tag, className, text) {
-  const node = doc.createElement(tag)
-  if (className) node.className = className
-  if (text !== undefined) node.textContent = text
-  return node
-}
-
 /** 把异常折成一行文本。 */
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
