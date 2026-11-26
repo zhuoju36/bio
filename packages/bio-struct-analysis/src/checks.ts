@@ -66,9 +66,9 @@ import type { SolveResult } from './solver.ts'
  *
  * 三个字段缺一不可，原因是它们各自回答一个不同的问题：
  *
- *  - `document`：工程语义（构件种类、楼层分组、项目声明了哪些规范）；
+ *  - `document`：工程语义（构件种类、分组、项目声明了哪些规范）；
  *  - `model`：几何与自由度布局——`result` 里的位移是**按 dof 下标的扁平数组**，
- *    没有结点坐标就无法把它归到楼层/构件（与 `MetricSpec.compute` 同理）；
+ *    没有结点坐标就无法把它归到分组/构件（与 `MetricSpec.compute` 同理）；
  *  - `result`：实际算出来的位移/内力（及其 `provenance`）。
  *
  * 调用方保证 `model` 与 `result` 来自**同一次**求解：`result` 的 `provenance.inputHash`

@@ -1174,6 +1174,55 @@ export interface CompositePart {
 }
 
 /**
+ * 截面用途：框架截面还是面截面（`SectionDef.kind`）。
+ *
+ * - `frame`：按形状尺寸（或 `properties`）算 `A/Iu/Iv/J`，供梁柱使用；
+ * - `surface`：只用 `params.thickness`（膜 `E·t`、弯 `E·t³/(12(1−ν²))`），
+ *   形状尺寸不作为必填，给了也不参与计算。
+ *
+ * ## 为什么 `kind` 是可选的，`undefined` 表示"旧文档"
+ *
+ * 这个字段是**后加**的：在它之前，截面用途完全由"谁引用它"推断
+ * （`validate-document.ts` 的 `surfaceSectionIds` / `frameSectionIds`）。
+ * 旧文档没有这个键，行为必须逐位不变——因此 `kind` 只在显式给出时写进文档，
+ * 序列化 / `inputHash` 都不会因为这次改动而发生任何变化。
+ *
+ * ## 与"按引用推断"的关系
+ *
+ * `undefined` 不是"没有用途"，而是"用途继续按引用推断"（见
+ * {@link sectionKindOf}）。显式 `surface` 与旧文档的"只带 thickness 的截面"
+ * 语义相同：**两者都只被面引用时，只要求 `params.thickness`**。区别只在
+ * 显式标注后，校验器不必等"被面引用"才允许缺形状尺寸。
+ */
+export const SECTION_KINDS = ['frame', 'surface'] as const
+
+/** 截面用途（运行时值来自外部文档，不受类型约束）。 */
+export type SectionKind = (typeof SECTION_KINDS)[number]
+
+/** 运行时值是否是已登记的截面用途（`undefined` 返回 false：那是"未标注"）。 */
+export function isSectionKind(value: unknown): value is SectionKind {
+  return typeof value === 'string' && (SECTION_KINDS as readonly string[]).includes(value)
+}
+
+/**
+ * 截面定义的**显式**用途；`undefined` 表示旧文档（按引用推断）。
+ *
+ * 畸形值（例如把 `surface` 拼错）返回 `undefined` 而不是抛错：校验器要把
+ * `section-kind-invalid` 报出来并继续，UI 只读打开坏文档也不能崩。
+ * "非法值"与"未标注"的区别由校验器自己按原始值判断（它要报错，不能都当成
+ * 合法缺省）。
+ */
+export function sectionKindOf(section: { readonly kind?: unknown } | null | undefined): SectionKind | undefined {
+  const value = section?.kind
+  return isSectionKind(value) ? value : undefined
+}
+
+/** 是否**显式**声明为面截面（`kind: 'surface'`）；旧文档一律 false。 */
+export function isSurfaceSection(section: { readonly kind?: unknown } | null | undefined): boolean {
+  return sectionKindOf(section) === 'surface'
+}
+
+/**
  * 截面定义。
  *
  * ⚠️ **全部尺寸存米（SI）**。界面按工程习惯显示为 mm，但换算只发生在 UI 层：
@@ -1184,6 +1233,12 @@ export interface SectionDef {
   readonly id: number
   /** 显示名，如 `KL-1 300×600`。 */
   readonly name: string
+  /**
+   * 截面用途；省略 = 旧文档，按引用推断（见 {@link SECTION_KINDS}）。
+   *
+   * 只在显式给出时写进文档：旧文档的序列化结果与 `inputHash` 逐位不变。
+   */
+  readonly kind?: SectionKind
   readonly shape: SectionShape
   /**
    * 形状参数（米）。
@@ -1201,8 +1256,8 @@ export interface SectionDef {
    * **不按形状尺寸猜**（见 `derive.ts` 的 `shellThickness`）。
    *
    * `thickness` 是**附加**在形状参数表之外的契约键：文档校验器只在"该截面被板/墙引用"
-   * 时不把它当未知键，也不同时要求形状的必填尺寸。一个只被板/墙引用的截面可以只有
-   * `{ thickness: 0.2 }`；同一截面若同时被梁柱引用，则仍需形状参数（两种用途各自可算）。
+   * 或"`kind: 'surface'` 显式标注"时不把它当未知键，也不同时要求形状的必填尺寸。一个只被板/墙
+   * 引用的截面可以只有 `{ thickness: 0.2 }`；同一截面若同时被梁柱引用，则仍需形状参数（两种用途各自可算）。
    */
   readonly params: Readonly<Record<string, number>>
   /**
@@ -3057,23 +3112,25 @@ export interface DocumentLoadCombination {
 
 
 /**
- * 通用分组。
+ * 通用分组：**不透明容器**。
  *
- * 核心不定义"楼层"：只定义分组，`kind` 与 `attributes` 的解释权归特化插件
- * （ADR-0017 §三）。这样新增桥梁的"跨"、塔架的"节间"不需要动通用文档结构。
+ * 核心不定义任何具体种类的语义：`kind` 与 `attributes` 的含义、成员如何归属，
+ * 全部由**声明该种类的特化**解释（ADR-0017 §三、ADR-0033）。新增一种组织轴
+ * 不需要动通用文档结构。
  *
- * **成员归属不存**，由特化在查询时用 `GroupKindSpec.resolve()` 算：
- * 楼层归属是几何派生的，存下来在几何一改之后就过期了。
+ * 成员归属**不存**在文档里，由特化在查询时用 `GroupKindSpec.resolve()` 算；
+ * 这样归属不会在几何/属性改动后过期。通用编组（用户显式选择集）是另一套
+ * 语义（见 ADR-0033），不与这里的特化分组混用。
  */
 export interface Group {
   /** 分组编号，同一类实体中唯一，删除不复用。 */
   readonly id: number
-  /** 分组种类标识，如 `storey`、`span`、`panel`、`array`。 */
+  /** 分组种类标识：由提供它的特化声明、跨特化全局唯一；核心不解释其语义。 */
   readonly kind: string
   readonly name: string
-  /** 父分组 id（层级：阵列 → 支架）。 */
+  /** 父分组 id（层级由特化定义）。 */
   readonly parentId?: number
-  /** 排序值（楼层按标高、跨按里程）。 */
+  /** 排序值：排序口径由特化定义。 */
   readonly order?: number
   /** 特化自己的属性；核心只负责存与显示。 */
   readonly attributes: Readonly<Record<string, JsonValue>>

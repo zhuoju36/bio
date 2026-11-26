@@ -1,9 +1,11 @@
 /**
  * 特化插件契约 —— 通用核之外的"结构类型"能力。
  *
- * 多高层、桥梁、塔架、光伏**互相并列**：核心不认识"楼层"，只认识"分组"，
- * `kind` 与 `attributes` 的解释权归特化插件
- * （[ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §三、§四）。
+ * 各结构类型（多高层、桥梁、塔架、光伏……）**互相并列**：核心不定义任何
+ * 具体组织轴，只认识"分组"这个不透明容器，`kind` 与 `attributes` 的解释权
+ * 归特化插件
+ * （[ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §三、§四、
+ * [ADR-0033](../../../docs/adr/0033-generic-groups-vs-specialization-axes.md)）。
  *
  * 这套"模型声明需要什么、插件声明懂什么、两者一比"的模式与
  * `ElementTypeRegistry` 完全同构——复用已验证的模式，不发明新的。
@@ -27,9 +29,9 @@ import type { Group, ProjectDocument } from './document.ts'
  * （ADR-0017 §五），而不是让整块数据消失。
  */
 export interface GroupKindSpec {
-  /** 种类标识，如 `storey`、`span`、`panel`、`array`；跨特化全局唯一。 */
+  /** 种类标识：跨特化全局唯一；核心不解释其语义。 */
   readonly kind: string
-  /** 界面显示名，如 `楼层`。 */
+  /** 界面显示名（由该特化提供的本地化名称，通用层不内置任何种类名）。 */
   readonly label: string
   /**
    * `Group.attributes` 的字段描述。
@@ -41,12 +43,12 @@ export interface GroupKindSpec {
   /**
    * 成员解析：给定分组与文档，算出属于它的构件 id。
    *
-   * 归属**不存**在文档里，因为它是几何派生的：楼层归属由构件标高落在层间带内决定，
-   * 几何一改存储就过期。查询时现算才是唯一不会撒谎的形态。
+   * 归属**不存**在文档里，因为它由该种类的规则派生（例如按几何带归属）；
+   * 模型一改，存储就过期。查询时现算才是唯一不会撒谎的形态。
    */
   resolve(group: Group, doc: ProjectDocument): readonly number[]
   /**
-   * 新建分组时的自动取值（例如按已有构件标高生成楼层表）。
+   * 新建分组时的自动取值（由该种类按自己的规则给出建议，例如按几何生成一组候选）。
    *
    * 返回的分组由调用方负责分配 id 与写入文档；这里只给建议值。
    */

@@ -5,7 +5,6 @@ import {
   formatNumber,
   parseDisplayNumber,
   toDisplayDensity,
-  toDisplayElevation,
   toDisplayForce,
   toDisplayLength,
   toDisplayLineLoad,
@@ -67,11 +66,6 @@ test('密度保持 kg/m³，不做单位换算', () => {
 test('线荷载与面荷载：N/m → kN/m、N/m² → kN/m²', () => {
   assert.equal(toDisplayLineLoad(5000), '5 kN/m')
   assert.equal(toDisplaySurfaceLoad(2000), '2 kN/m²')
-})
-
-test('楼层标高按米显示（不是 mm）', () => {
-  assert.equal(toDisplayElevation(3.6), '3.6 m')
-  assert.equal(toDisplayElevation(0), '0 m')
 })
 
 test('toDisplayMeasure 按结果自带单位选择换算，不假定一定是长度', () => {

@@ -249,17 +249,6 @@ export function toSISurfaceLoad(kilonewtonsPerSquareMetre) {
 }
 
 /**
- * 楼层标高 / 层高：米 → 米。
- *
- * 楼层标高是**工程标高**（3.600 m），不是构件截面尺寸；这里刻意显示 m 而不是 mm，
- * 但换算仍在同一文件里，面板不许自己拼单位。
- */
-export function toDisplayElevation(metres) {
-  if (!isFiniteNumber(metres)) return '—'
-  return `${formatNumber(metres)} m`
-}
-
-/**
  * 构件长度：米 → 米（表格 `L / m` 列）。
  *
  * 与 `toDisplayLength` 分开：构件长度在工程表格里习惯按 m 读（4.000），

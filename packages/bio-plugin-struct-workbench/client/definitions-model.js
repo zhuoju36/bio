@@ -26,6 +26,7 @@
  * 而用户无从判断哪个是真的。
  */
 
+import { isSurfaceSectionDefinition, surfaceSectionThickness } from './labels.js'
 import { formatNumber } from './units.js'
 
 /** 材料种类（与 `MATERIAL_KINDS` 对应；顺序即下拉顺序）。 */
@@ -34,6 +35,39 @@ export const MATERIAL_KIND_OPTIONS = [
   { value: 'steel', label: '钢' },
   { value: 'composite', label: '组合' },
 ]
+
+/**
+ * 截面类型（存进 `SectionDef.kind`）。
+ *
+ * 顺序即对话框顶部下拉的顺序：**框架截面是缺省**（绝大多数截面是梁柱截面），
+ * 面截面是后加的第二种用途。框架截面保存时**不写** `kind`——旧文档因此保持
+ * 逐位不变；面截面保存时写 `kind: 'surface'`（见 `validateSectionDraft`）。
+ */
+export const SECTION_KIND_OPTIONS = [
+  { value: 'frame', label: '框架截面' },
+  { value: 'surface', label: '面截面' },
+]
+
+/** 面截面的厚度参数键（文档层米；界面按 mm 输入）。 */
+export const SURFACE_THICKNESS_PARAM = 'thickness'
+
+/** 拾取草稿的截面类型；未知值按框架截面（旧草稿没有这个字段）。 */
+export function draftSectionKind(draft) {
+  return draft?.kind === 'surface' ? 'surface' : 'frame'
+}
+
+/** 面截面厚度的**界面值**（mm）；草稿里存米。 */
+export function surfaceThicknessMmText(draft) {
+  const thickness = parseNumberText(draft?.params?.[SURFACE_THICKNESS_PARAM])
+  return Number.isFinite(thickness) && thickness > 0 ? formatNumber(thickness * 1000) : ''
+}
+
+/** 自动名：`面 200`（与生成器 `slabSectionName` 同一写法）。 */
+export function surfaceSectionAutoName(thicknessMm) {
+  const value = Number(thicknessMm)
+  if (!Number.isFinite(value) || value <= 0) return ''
+  return `面 ${formatNumber(value)}`
+}
 
 /** GPa → Pa：文档层存 Pa，界面按 GPa 输入（工程习惯）。 */
 export const E_GPA_TO_PA = 1e9
@@ -48,9 +82,11 @@ export const SHAPE_NEEDS_EXTRA_DATA = {
  * 形状参数表**之外**、但必须原样保留的 `params` 键。
  *
  * `thickness` 是板/墙截面用的壳厚（见 `SectionDef.params` 的说明）：它不是任何
- * 形状的尺寸参数，对话框也不编辑它，但一次"改 b×h"不能把它丢掉——否则被板/墙
- * 引用的截面立刻缺壳厚、派生直接失败。所以草稿会带着它、校验放行它、
- * 原样写回请求体（服务端也接受这个键）。
+ * 形状的尺寸参数。框架截面形态下对话框不编辑它，但一次"改 b×h"不能把它丢掉
+ * ——否则被板/墙引用的截面立刻缺壳厚、派生直接失败。所以草稿会带着它、校验
+ * 放行它、原样写回请求体（服务端也接受这个键）。
+ *
+ * 面截面形态下它反过来是**唯一可编辑**的字段（单位换算：界面 mm、草稿/文档米）。
  */
 export const EXTRA_SECTION_PARAM_KEYS = ['thickness']
 
@@ -134,8 +170,15 @@ export function copyMaterialDraft(draft) {
  * 必填参数仍是空串（让校验报"必填"），没有建议值的可选参数不出现（让
  * `compute()` 的派生默认生效）。预填值不会绕过 `validateSectionDraft`——
  * 用户改坏它照样红框。
+ *
+ * `kind` 取 `'frame'` / `'surface'`：面截面的草稿只有厚度一个参数，形状固定
+ * 写 `rect`（契约要求 `shape` 必填，而面截面不看形状尺寸；保存时也按这个
+ * 规范形态写回）。
  */
-export function blankSectionDraft(shapes) {
+export function blankSectionDraft(shapes, kind = 'frame') {
+  if (kind === 'surface') {
+    return { name: '', kind: 'surface', shape: 'rect', params: { [SURFACE_THICKNESS_PARAM]: '' } }
+  }
   const spec = editableShapes(shapes)[0]
   const params = {}
   if (spec !== undefined) {
@@ -148,12 +191,33 @@ export function blankSectionDraft(shapes) {
       }
     }
   }
-  return { name: '', shape: spec?.kind ?? '', params }
+  return { name: '', kind: 'frame', shape: spec?.kind ?? '', params }
 }
 
-/** 截面定义 → 草稿（参数值转字符串；未知形状原样保留，由校验给出可操作错误）。 */
+/**
+ * 截面定义 → 草稿（参数值转字符串；未知形状原样保留，由校验给出可操作错误）。
+ *
+ * **旧文档的"只带 thickness 的截面"自动进入面截面形态**（见
+ * `isSurfaceSectionDefinition`）：它没有 `kind`，但只被面构件引用、参数里只有
+ * 厚度；不这样推断的话，打开它就会走框架截面形态、因为缺 b/h 而无法保存。
+ * 面截面草稿只保留 thickness——形状尺寸不参与计算，保存时按规范形态写回
+ * `shape: 'rect'`。
+ */
 export function sectionDraftOf(section) {
   const source = section ?? {}
+  const surface = isSurfaceSectionDefinition(source)
+  if (surface) {
+    const thickness = surfaceSectionThickness(source)
+    return {
+      name: typeof source.name === 'string' ? source.name : '',
+      kind: 'surface',
+      shape: 'rect',
+      params: {
+        [SURFACE_THICKNESS_PARAM]:
+          thickness === undefined ? '' : String(thickness),
+      },
+    }
+  }
   const params = {}
   if (source.params !== null && typeof source.params === 'object') {
     for (const [key, value] of Object.entries(source.params)) {
@@ -162,6 +226,7 @@ export function sectionDraftOf(section) {
   }
   return {
     name: typeof source.name === 'string' ? source.name : '',
+    kind: 'frame',
     shape: typeof source.shape === 'string' ? source.shape : '',
     params,
   }
@@ -384,6 +449,15 @@ export function validateSectionDraft(draft, options = {}) {
     errors.push({ field: 'name', message: `截面名称「${name}」已存在，请换一个名字。` })
   }
 
+  // 面截面是另一套口径：只用厚度，形状固定写 rect、不要求 b/h，也不调
+  // compute()（面不按形状算 A/Iu/Iv/J）。与框架截面分支完全分开，避免
+  // "形状参数表有必填项"的规则漏进面截面。
+  if (draftSectionKind(draft) === 'surface') {
+    // 名称错误不阻断厚度校验：两格都错时用户应该一次看到两条，而不是补完
+    // 名称才发现厚度没填。
+    return validateSurfaceSectionDraft(draft, name, errors)
+  }
+
   const spec = findShapeSpec(shapes, draft.shape)
   if (spec === undefined) {
     const needs = SHAPE_NEEDS_EXTRA_DATA[draft.shape]
@@ -475,6 +549,84 @@ export function validateSectionDraft(draft, options = {}) {
     ...(errors.length === 0 ? { values: { name, shape: spec.kind, params } } : {}),
     preview,
   }
+}
+
+/**
+ * 面截面草稿的校验（与框架截面分支完全独立）。
+ *
+ * 只认一个参数：`params.thickness`（草稿里存**米**，界面输入 mm）。形状固定
+ * 写 `rect`——契约要求 `SectionDef.shape` 必填，而面截面不看形状尺寸，所以
+ * 这里不查形状注册表、不要求 b/h。除厚度之外的参数（从框架形态切过来时遗留
+ * 的 b/h…）明确报错：它们不参与计算，静默丢弃会让人以为"这两项生效了"。
+ */
+function validateSurfaceSectionDraft(draft, name, errors) {
+  const raw =
+    typeof draft.params?.[SURFACE_THICKNESS_PARAM] === 'string'
+      ? draft.params[SURFACE_THICKNESS_PARAM]
+      : ''
+  let thickness
+  if (raw.trim() === '') {
+    errors.push({
+      field: `params.${SURFACE_THICKNESS_PARAM}`,
+      message: '面截面厚度必填（mm，必须为正）。',
+    })
+  } else {
+    thickness = parseNumberText(raw)
+    if (!isPositiveFinite(thickness)) {
+      errors.push({
+        field: `params.${SURFACE_THICKNESS_PARAM}`,
+        message: `面截面厚度必须为正（mm），当前 ${raw.trim()}。`,
+      })
+    }
+  }
+  for (const key of Object.keys(draft.params ?? {})) {
+    if (key === SURFACE_THICKNESS_PARAM) continue
+    errors.push({
+      field: `params.${key}`,
+      message: `面截面只用厚度（t），不编辑形状参数「${key}」。`,
+    })
+  }
+
+  const preview =
+    errors.length > 0
+      ? { ok: false, message: errors[0].message }
+      : { ok: true, rows: surfacePreviewRows(thickness) }
+
+  return {
+    errors,
+    ...(errors.length === 0
+      ? {
+          values: {
+            name,
+            kind: 'surface',
+            shape: 'rect',
+            params: { [SURFACE_THICKNESS_PARAM]: thickness },
+          },
+        }
+      : {}),
+    preview,
+  }
+}
+
+/** 面截面的预览行：只显示厚度（单位 mm，界面口径）。 */
+export function surfacePreviewRows(thickness) {
+  if (!isPositiveFinite(thickness)) return []
+  const mm = thickness * 1000
+  return [{ key: SURFACE_THICKNESS_PARAM, label: '厚度 t', unit: 'mm', value: mm, text: formatNumber(mm) }]
+}
+
+/**
+ * 切换到面截面形态时重建参数：只保留厚度（米），形状固定 rect。
+ *
+ * 厚度**保留**（框架截面的 `thickness` 是给引用它的面用的，切到面截面后
+ * 同一份厚度正是要编辑的值）；b/h 等形状尺寸不参与面截面计算，丢弃。
+ */
+export function reshapeSurfaceDraftParams(draft) {
+  const existing =
+    typeof draft?.params?.[SURFACE_THICKNESS_PARAM] === 'string'
+      ? draft.params[SURFACE_THICKNESS_PARAM]
+      : ''
+  return { [SURFACE_THICKNESS_PARAM]: existing }
 }
 
 /** 把 `ComputedSection` 折成预览行；只列算出来的字段（算不出的省略，不填 0）。 */
