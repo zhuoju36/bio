@@ -15,12 +15,11 @@
  *   ⑦ 控制台 0 error。
  *
  * 用法（仓库根）：
- *   FEMRS_MODULE=/tmp/p106-femrs/femrs.js node docs/ui-mockups/real/p106-acceptance.mjs
+ *   node docs/ui-mockups/real/p106-acceptance.mjs
  *
- * 注：2026-11-26 22:07 并行任务把 fem-wasm 产物重建成 web 目标（ESM + default
- * init），createNodeLoader 仍按 nodejs CJS 产物加载；本次验收用
- * /tmp/p106-femrs/femrs.js 垫片（initSync 后导出同形命名导出）跑真实求解。
- * 仓库代码与 femrs 产物未改。
+ * fem-wasm 产物必须是 `wasm-pack --target nodejs` 的 CJS 产物（createNodeLoader
+ * 用 require 加载；浏览器不直接加载 femrs）。CTO 已把 pkg 重建为 nodejs 目标，
+ * 本脚本使用默认路径即可。
  *
  * 说明：求解中的截图为了稳定复现，仅对客户端 `/api/solve/stream` 请求注入 1s
  * 延迟（请求仍由真实服务端执行）；完成/失败/重开都是真实链路。
@@ -83,6 +82,7 @@ const child = spawn(process.execPath, ['server.ts'], {
   stdio: ['ignore', 'pipe', 'pipe'],
 })
 note(`演示服务 PID=${child.pid}（端口 ${PORT}，数据 ${DATA_DIR}）`)
+note(`FEMRS_MODULE=${FEMRS_MODULE}（nodejs 目标 CJS 产物）`)
 let buffer = ''
 child.stdout.setEncoding('utf8')
 child.stdout.on('data', (chunk) => {

@@ -17,11 +17,8 @@
 ## 环境
 
 - 端口 5149；`BIO_DATA_DIR=/tmp/p106-data`、`BIO_WORKSPACE_DIR=/tmp/p106-workspace`、
-  `FEMRS_MODULE=/tmp/p106-femrs/femrs.js`（脚本每次起服务前清空）。
-- **femrs 产物目标变化（外部）**：并行任务把 `fem-wasm/pkg` 重建成 web 目标
-  （ESM + default init），而 `createNodeLoader` 仍按 nodejs CJS 产物加载，直接使用
-  会报"缺少 FemModel"。本次用 `/tmp/p106-femrs/femrs.js` 垫片（`initSync` 同步
-  实例化 wasm、导出同形命名导出）跑真实求解；仓库代码与 femrs 产物未改。
+  `FEMRS_MODULE=.../femrs/crates/fem-wasm/pkg/femrs.js`（默认 nodejs CJS 产物；
+  脚本每次起服务前清空）。
 - 基线性能：detached worktree `/tmp/bio-before-p106` @ `c8c6cd0` + 端口 5148。
 - 复跑：`node docs/ui-mockups/real/p106-acceptance.mjs`（自起服务、自清理）。
 
@@ -55,8 +52,8 @@
   求解 422；模态 chip「求解失败」，摘要保留
   `section-missing: 构件 1 引用了不存在的截面 99999…` 完整原文，关闭可用、查看问题出现。
 - **100k**：生成 100113 构件并打开；构件组头显示 100113（懒加载不截断组头计数）；
-  DOM 行 45（滚动后 56）；滚动 120 帧 median 16.70ms / p95 18.10ms / max 20.20ms；
-  选择切换 5 次中位 279.6ms。
+  DOM 行 45（滚动后 56）；滚动 120 帧 median 16.70ms / p95 17.60ms / max 20.90ms；
+  选择切换 5 次中位 280.6ms。
 - 控制台 0 error（过滤 WebGL/GPU stall/favicon）。
 
 ## 性能：迁移前 / 后（100k 构件）
@@ -64,9 +61,9 @@
 | 指标 | 基线 `c8c6cd0`（5148） | P2b（5149） |
 |---|---|---|
 | DOM 行数 | 56 | 56 |
-| 滚动 median / p95 / max | 16.70 / 17.60 / 22.30 ms | 16.70 / 18.00 / 22.80 ms |
-| 选择 5 次（ms） | 971.8 / 315.6 / 267.2 / 279.8 / 275.4 | 958.1 / 308.4 / 254.4 / 271.4 / 327.2 |
-| 选择中位 | 279.8 ms | 308.4 ms |
+| 滚动 median / p95 / max | 16.70 / 17.60 / 22.30 ms | 16.70 / 17.60 / 20.90 ms |
+| 选择 5 次（ms） | 971.8 / 315.6 / 267.2 / 279.8 / 275.4 | 1002.9 / 270.3 / 272.8 / 285.8 / 280.6 |
+| 选择中位 | 279.8 ms | 280.6 ms |
 
 两条分支的滚动帧与选择中位同量级；首轮 ~1s 是冷启动（100k 整树重算 + 属性面板 +
 视口选择事件），非 P2b 引入。Node 侧（DOM 替身）挂载 40.4ms、滚动 0.01ms/帧、
@@ -80,5 +77,5 @@
 - 模型树没有右键菜单与锁定提示可迁：右键不绑定事件、锁 UI 在功能区/状态栏/属性面板；
   真机只验证行为不受影响。
 - 100k 文档由 `/api/struct/generate` 生成（服务端 ~1.3s，打开 ~4s），不在日常交互路径。
-- femrs 产物目标变化导致的 loader 不兼容属外部问题（默认 `pnpm test` 的真机
-  femrs 用例会因此失败）；本报告全量测试用同一垫片环境跑，修复归属见设计文档 §7。
+- fem-wasm 产物目标必须是 nodejs（CJS）；CTO 已重建，默认 `pnpm test` 与本次
+  真机均无需垫片（浏览器不直接加载 femrs）。

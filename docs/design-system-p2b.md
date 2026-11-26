@@ -99,7 +99,7 @@
 | `node --test .../client/test/solve-dialog.test.js` | **19 / 19**（17 + 2：原语路径、样式 token/注入一次） |
 | `node --test .../client/test/model-tree.test.js` | **45 / 45**（40 + 5：空态类、筛选条、组头结构/行无内联、按钮、10 万基准） |
 | workbench client 全量 | **857 / 857** |
-| 全仓 `pnpm test`（`FEMRS_MODULE=/tmp/p106-femrs/femrs.js`，见 §7） | src **2909**（pass 2886 / skip 23）、test **289**、workbench **857**、demo **642**，fail 0 |
+| 全仓 `pnpm test`（默认 `FEMRS_MODULE`，nodejs 目标） | src **2909**（pass 2886 / skip 23）、test **289**、workbench **857**、demo **642**，fail 0 |
 | `pnpm run typecheck` | 通过（25 个 tsconfig + 检查脚本） |
 | i18n 覆盖率 | **66.5%**（未新增词条；README 文案用中文注释） |
 
@@ -121,10 +121,10 @@
 |---|---|---|---|
 | DOM 行数（视口 1000px） | 56 | 56 | 不变 |
 | 滚动帧中位 | 16.70 ms | 16.70 ms | 不变 |
-| 滚动帧 p95 | 17.60 ms | 18.00 ms | 同量级（噪声） |
-| 滚动帧 max | 22.30 ms | 22.80 ms | 同量级（噪声） |
-| 选择切换（5 次） | 971.8 / 315.6 / 267.2 / 279.8 / 275.4 ms | 958.1 / 308.4 / 254.4 / 271.4 / 327.2 ms | 中位 279.8 → **308.4 ms**（同量级，首轮冷启动占主导） |
-| 选择中位 | 279.8 ms | 308.4 ms | 同量级（±10%） |
+| 滚动帧 p95 | 17.60 ms | 17.60 ms | 不变 |
+| 滚动帧 max | 22.30 ms | 20.90 ms | 不退化 |
+| 选择切换（5 次） | 971.8 / 315.6 / 267.2 / 279.8 / 275.4 ms | 1002.9 / 270.3 / 272.8 / 285.8 / 280.6 ms | 中位 279.8 → **280.6 ms**（不变） |
+| 选择中位 | 279.8 ms | 280.6 ms | 不变 |
 | Node 侧 100k 挂载 / 滚动 | — | 40.4 ms / 0.01 ms 每帧（DOM 替身） | 通过 |
 
 选择切换的 ~1s 首轮是冷启动（属性面板 + 视口选择事件 + 整树 100k 重算），
@@ -157,14 +157,10 @@
   ~1.3s / ~4s（服务端），不在日常交互路径上。
 - 本任务没有改 `model-tree.js` 的虚拟列表/数据逻辑，也没有改 `api.ui` 契约；
   旧宿主仍走原 vnode/DOM 路径。
-- **验收环境的外部变化**：2026-11-26 22:07 并行任务把
-  `femrs/crates/fem-wasm/pkg` 重建成 wasm-bindgen **web 目标**（ESM + default
-  init），而 `bio-struct-solver-femrs` 的 `createNodeLoader` 仍按
-  `wasm-pack --target nodejs` 的 CJS 产物加载（`loaded.default ?? loaded` 后
-  检查 `FemModel`），于是 default 变成 init 函数、求解报
-  "该模块不是 femrs 的 WASM 产物（缺少 FemModel）"。本任务**没有改** femrs 或
-  loader；真机验收用 `/tmp/p106-femrs/femrs.js` 垫片（`initSync` 同步实例化
-  wasm 后导出同形命名导出）跑通真实求解。修复归属在 femrs 产物目标或
-  `createNodeLoader`（需要 `await module.default()` 或改回 nodejs 产物）。
-  **因此默认 `pnpm test` 会在这批真机 femrs 测试上失败（与本分支改动无关）**；
-  本报告的全量测试是带 `FEMRS_MODULE=/tmp/p106-femrs/femrs.js` 跑的。
+- **fem-wasm 产物目标约定**：`createNodeLoader` 按 `wasm-pack --target nodejs`
+  的 CJS 产物加载（`require` 后检查 `FemModel`），浏览器不直接加载 femrs。
+  开发中期并行任务曾把 `femrs/crates/fem-wasm/pkg` 重建成 web 目标（ESM +
+  default init），导致真机 femrs 测试报"缺少 FemModel"；**CTO 已重建为 nodejs
+  目标**（`require()` 直接拿到 `FemModel`、`default` 不再是 async init），
+  本报告的全量 `pnpm test` 与 p106 真机均使用默认 `FEMRS_MODULE`
+  （`.../femrs/crates/fem-wasm/pkg/femrs.js`）跑通，无需垫片。

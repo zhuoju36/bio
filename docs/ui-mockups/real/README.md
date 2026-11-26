@@ -49,7 +49,7 @@ detached worktree + 5148）：对话框标题栏 ✕ 改原语 `IconButton`，fo
 按钮统一 26px/6px/`--bio-accent`；求解日志的动作按钮/状态 chip 改用
 `Button`/`StatusChip`（旧宿主退回 token 类），P93 的不可关闭/实时日志/重开语义
 不变；模型树行/组头/空态/筛选条改 token 类、行内删除改真实 button，虚拟列表与
-10 万构件行数/滚动帧不变（选择中位 279.8 → 308.4 ms（同量级））。真机 **53 / 53**，控制台
+10 万构件行数/滚动帧不变（选择中位 279.8 → 280.6 ms）。真机 **53 / 53**，控制台
 0 error；全仓测试 src 2909 / test 289 / workbench 857 / demo 642，i18n 66.5%，
 check:styles 1129 → 978（−151），新增 0。明细见验收文档与
 [`docs/design-system-p2b.md`](../../design-system-p2b.md)。
