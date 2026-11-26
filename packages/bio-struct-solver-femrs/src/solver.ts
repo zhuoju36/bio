@@ -101,7 +101,6 @@ import type {
   FemrsModule,
   FemrsNonlinearResult,
   FemrsPDeltaResult,
-  FemrsSolidStress,
   FemrsStagedModel,
   FemrsTransientResult,
 } from './module.ts'
