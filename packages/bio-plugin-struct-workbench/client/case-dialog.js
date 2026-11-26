@@ -60,6 +60,7 @@ import {
   resolveSource,
 } from './load-editor-dialog.js'
 import { memberKindLabel } from './labels.js'
+import { memberAnchorPoints } from './nodes.js'
 import { formatNumber } from './units.js'
 import {
   MAX_TIME_SERIES_TABLE_POINTS,
@@ -804,7 +805,8 @@ function memberChoicesOf(document) {
     const kindLabel = memberKindLabel(member)
     const name = typeof member.name === 'string' && member.name !== '' ? ` · ${member.name}` : ''
     // 端点坐标写成简短文本：用户要能认出"这根是左边那根柱"。
-    const points = Array.isArray(member.points) ? member.points : []
+    // 走 memberAnchorPoints：体块的 points 可省略，锚点回退到首末顶点。
+    const points = memberAnchorPoints(member) ?? []
     const first = Array.isArray(points[0]) ? points[0] : undefined
     const last = Array.isArray(points[points.length - 1]) ? points[points.length - 1] : undefined
     const coordinates =

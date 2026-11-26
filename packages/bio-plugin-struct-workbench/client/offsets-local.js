@@ -44,6 +44,8 @@
  * - 返回的三个基向量是**单位正交右手基**，往返误差只来自浮点（≤ 1e-15）。
  */
 
+import { memberAnchorPoints } from './nodes.js'
+
 /** 与 `geometry.ts` 的 `FRAME_AXIS_VERTICAL_TOLERANCE` 同值（米）。 */
 const FRAME_AXIS_VERTICAL_TOLERANCE = 1e-12
 
@@ -90,7 +92,7 @@ function rotateVector(w, axis, angle) {
  * @returns {{ e1: readonly number[], u: readonly number[], v: readonly number[], beta: number } | undefined}
  */
 export function memberLocalFrame(member) {
-  const rawPoints = Array.isArray(member?.points) ? member.points : []
+  const rawPoints = memberAnchorPoints(member) ?? []
   if (rawPoints.length < 2) return undefined
   const first = finitePoint(rawPoints[0])
   const last = finitePoint(rawPoints[rawPoints.length - 1])

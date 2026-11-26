@@ -73,6 +73,7 @@ import { t } from './i18n.js'
 
 import { createLazyArray } from './lazy-array.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { memberAnchorPoints } from './nodes.js'
 import { createPanel } from './panel.js'
 import {
   LOAD_CASE_KIND_LABELS,
@@ -307,10 +308,19 @@ function isFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-/** 构件长度（米）：只有杆件有"杆长"，板/墙的两点是**对角角点**，量它不是长度。 */
+/**
+ * 构件长度（米）：只有杆件有"杆长"。
+ *
+ * - 面：两个 `points` 是**对角角点**，量它不是长度；
+ * - 体块：端部锚点只是"能施加支座/结点荷载的那个结点"，两锚点间距离是体块的
+ *   对角线长度，不是构件长度。体块后接 `vertices[0]` / `vertices[last]` 回退，
+ *   因此这里显式返回 `undefined`，绝不把对角线显示成 L。
+ */
 export function memberLength(member) {
-  if (isSurfaceKind(member?.kind)) return undefined
-  const points = asArray(member?.points)
+  if (isSurfaceKind(member?.kind) || member?.kind === 'solid') return undefined
+  // 框架的 `points` 是几何来源；走 memberAnchorPoints 是为了不再散落"直接读
+  // member.points"的假设（缺 points 的体块在其它入口也复用同一函数）。
+  const points = memberAnchorPoints(member) ?? []
   if (points.length < 2) return undefined
   const first = points[0]
   const last = points[points.length - 1]
