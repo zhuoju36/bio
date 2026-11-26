@@ -2,8 +2,23 @@
  * **荷载编辑对话框**：施加/编辑一条荷载，以及样式 / 工况 / 组合的简表编辑。
  *
  * 这一层补的是"手动建模的最后一个缺口"：此前用户只能靠轴网生成时勾"楼板 + 恒载"
- * 造荷载，给已有模型补一条风荷载必须重跑生成器。现在从功能区「荷载 → 施加荷载」
- * 进入；旧右栏「分析 → 荷载」面板已按用户裁决移除。
+ * 造荷载，给已有模型补一条风荷载必须重跑生成器。现在从功能区「荷载」页的三个
+ * 独立入口进入（**节点荷载 / 框架荷载 / 面荷载**）；旧右栏「分析 → 荷载」面板
+ * 已按用户裁决移除。
+ *
+ * ## 三个入口、一个对话框
+ *
+ * 荷载页的三条命令都打开本文件这一个编辑器，但各自传入 `initialType` +
+ * `lockType: true`：
+ *
+ *  - 类型行变成**只读展示**（不再有单选按钮）——从「节点荷载」点进来却在下拉里
+ *    换成面荷载，是用户最容易犯的错，而且保存后才发现类型不对；
+ *  - 对话框标题就是该类型的名字，平台按**类型各一个稳定 id** 保证单实例；
+ *  - 目标从 store 的选中对象预填：选中框架 → 框架荷载；选中面 → 面荷载；
+ *    选中节点 / 支座端点 → 节点荷载的 `member + end`（按 member id 最小规范化）。
+ *
+ * 从底栏荷载表「编辑」既有荷载时不锁定类型：那条荷载的类型已经由文档决定，
+ * 编辑器要允许用户看到并修正它。
  *
  * ## 对话框分工
  *
@@ -16,9 +31,9 @@
  *
  * ## 为什么荷载表单要按类型切换字段
  *
- * 三类荷载的字段不是"同一张表的可选列"，而是**不同的物理量**：线荷载是 N/m、
- * 集中力是 N 的六个分量、面荷载是 N/m²。把三套字段同时摆出来，用户会在
- * "线荷载"下填 `q`、在"集中力"下也填 `q`——填错了不会报错，只会算出一个
+ * 三类荷载的字段不是"同一张表的可选列"，而是**不同的物理量**：框架荷载是 N/m、
+ * 节点荷载是 N 的六个分量、面荷载是 N/m²。把三套字段同时摆出来，用户会在
+ * "框架荷载"下填 `q`、在"节点荷载"下也填 `q`——填错了不会报错，只会算出一个
  * 看起来正常的错误结果。所以类型一变就重建相关行（只显示该类型真实的字段）。
  *
  * ## 单位换算只在 `units.js`
@@ -37,38 +52,84 @@
  * ## 目标与"位置"的现实约束
  *
  * 文档层的 `NodalLoad` 锚在**构件端点**（`member + end`），不锚在任意节点/比例位置。
- * 因此集中力的位置只提供「起点 i / 终点 j」；「跨中 / 按比例」在文档层无法表达，
+ * 因此节点荷载的位置只提供「起点 i / 终点 j」；「跨中 / 按比例」在文档层无法表达，
  * 界面上把它们**显式标注为不可用并说明修法**（先把构件在跨中打断），
  * 而不是悄悄映射到 i 端——那会让用户以为荷载施加在了跨中。
+ *
+ * 派生结点 / 支座选中可以映射到构件端点；**孤立节点 `isolatedNodes` 不进分析 IR**，
+ * 本对话框明确说"不能施加节点荷载"，不给假入口（见 `load-target.js`）。
  */
 
 import { t } from './i18n.js'
 
-import { isFrameKind, isSurfaceKind, memberKindLabel, sectionLabel } from './labels.js'
+import { memberKindLabel, sectionLabel } from './labels.js'
+import {
+  LOAD_TYPE_LABELS,
+  LOAD_TYPE_VALUES,
+  compatibleMembers,
+  endLabelKey,
+  endpointAnchorsAt,
+  endpointPointOf,
+  loadApplyTitle,
+  loadTypeLabel,
+  memberAcceptsLoad,
+  normalizeLoadType,
+  resolveLoadTarget,
+} from './load-target.js'
 import {
   toSIForce,
   toSILineLoad,
   toSISurfaceLoad,
 } from './units.js'
 
-/** 对话框稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
+// `memberAcceptsLoad` / `compatibleMembers` 由本文件导出至今（其它客户端模块
+// 与测试按旧路径引用）。实现已挪到 `load-target.js`，这里转出保持单一来源。
+export { compatibleMembers, memberAcceptsLoad }
+
+/**
+ * 对话框稳定 id（平台按 id 保证单实例 + 记忆位置）。
+ *
+ * 三个施加入口各用一个 id：同一 id 重复 `openDialog` 只会把旧窗口提到最前，
+ * 不会按新命令重建类型（否则"点节点荷载却看到上次的框架荷载对话框"）。
+ * 通用 id 留给底栏荷载表的「编辑」入口。
+ */
 export const LOAD_DIALOG_IDS = {
   apply: 'struct-workbench.loads.apply',
+  applyNodal: 'struct-workbench.loads.apply.nodal',
+  applyFrame: 'struct-workbench.loads.apply.frame',
+  applySurface: 'struct-workbench.loads.apply.surface',
   pattern: 'struct-workbench.loads.pattern',
   case: 'struct-workbench.loads.case',
   combination: 'struct-workbench.loads.combination',
+}
+
+/** 荷载类型 → 施加入口对话框 id；未知类型退回通用 id。 */
+export function applyDialogIdFor(type) {
+  if (type === 'nodal') return LOAD_DIALOG_IDS.applyNodal
+  if (type === 'line') return LOAD_DIALOG_IDS.applyFrame
+  if (type === 'surface') return LOAD_DIALOG_IDS.applySurface
+  return LOAD_DIALOG_IDS.apply
 }
 
 /** 施加荷载窗口尺寸（任务书要求 560×420）。 */
 const APPLY_DIALOG_SIZE = { width: 560, height: 420 }
 const SIMPLE_DIALOG_SIZE = { width: 460, height: 360 }
 
-/** 荷载类型（与文档层 `Load['kind']` 一一对应；温度荷载不在本表单里）。 */
-export const LOAD_TYPE_OPTIONS = [
-  { value: 'line', label: '线荷载' },
-  { value: 'nodal', label: '集中力' },
-  { value: 'surface', label: '面荷载' },
-]
+/**
+ * 荷载类型（与文档层 `Load['kind']` 一一对应；温度荷载不在本表单里）。
+ *
+ * 名称存 i18n key：语言切换后重开窗口要显示对应语言；`label` 只在渲染时
+ * 由 `loadTypeLabel()` 求值，避免模块顶层把语言拍死。
+ */
+export const LOAD_TYPE_OPTIONS = LOAD_TYPE_VALUES.map((value) => ({
+  value,
+  labelKey: LOAD_TYPE_LABELS[value],
+  // 用 getter 而不是模块顶层 t()：语言切换后重新打开对话框要显示对应语言
+  // （顶层求值会把启动时的语言写死，和 labels.js 的 labelFor 同一理由）。
+  get label() {
+    return loadTypeLabel(value)
+  },
+}))
 
 /** 样式种类（与 `LOAD_CASE_KINDS` 同一套中文名）。 */
 export const LOAD_CASE_KIND_OPTIONS = [
@@ -125,26 +186,8 @@ export function blankLoadDraft(overrides = {}) {
 }
 
 /**
- * 构件种类是否适合该荷载类型。
- *
- *  - 面荷载：面（含 `behavior: none` 的只导荷面）；
- *  - 线荷载：框架；
- *  - 集中力：框架与面（锚在构件端点 / 面结点，由派生映射）。
- * 体块在 P1 fail-closed、没有单元，不提供任何荷载入口。
+ * 构件长度（多段控制点按折线长度求和；无法计算返回 undefined）。
  */
-export function memberAcceptsLoad(kind, type) {
-  if (type === 'surface') return isSurfaceKind(kind)
-  if (type === 'line') return isFrameKind(kind)
-  return isFrameKind(kind) || isSurfaceKind(kind)
-}
-
-/** 该类型可选的构件（文档顺序）。 */
-export function compatibleMembers(document, type) {
-  const members = Array.isArray(document?.members) ? document.members : []
-  return members.filter((member) => memberAcceptsLoad(member?.kind, type))
-}
-
-/** 构件长度（多段控制点按折线长度求和；无法计算返回 undefined）。 */
 export function memberLength(member) {
   const points = Array.isArray(member?.points) ? member.points : []
   let length = 0
@@ -266,12 +309,16 @@ export function loadDraftErrors(draft, document) {
       message: `构件 #${String(draft.memberId)} 不在当前文档中，请重新选择。`,
     })
   } else if (!memberAcceptsLoad(member.kind, draft.type)) {
+    const kind = memberKindLabel(member)
+    const id = String(member.id)
     errors.push({
       field: 'load.member',
       message:
         draft.type === 'surface'
-          ? `面荷载只能施加在面构件（surface）上，构件 #${String(member.id)} 是${memberKindLabel(member)}。`
-          : `线荷载只能施加在框架构件（frame）上，构件 #${String(member.id)} 是${memberKindLabel(member)}。`,
+          ? `面荷载只能施加在面构件（surface）上，构件 #${id} 是${kind}。`
+          : draft.type === 'line'
+            ? `框架荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。`
+            : `节点荷载只能施加在框架或面构件上（锚在构件端点 i / j），构件 #${id} 是${kind}。`,
     })
   }
 
@@ -295,7 +342,7 @@ export function loadDraftErrors(draft, document) {
   } else if (draft.type === 'nodal' && si === 0) {
     errors.push({
       field: 'load.components',
-      message: '集中力的分量不能为 0：这条荷载不会产生任何作用，请给出非零数值。',
+      message: '节点荷载的分量不能为 0：这条荷载不会产生任何作用，请给出非零数值。',
     })
   }
 
@@ -307,13 +354,13 @@ export function loadDraftErrors(draft, document) {
       errors.push({
         field: 'load.direction',
         message:
-          '线荷载目前只支持**局部**方向：派生层拿不到单元类型的局部轴，无法把全局方向折算成杆件荷载。' +
-          '请把坐标系切到「局部」，或用等效结点集中力表达。',
+          '框架荷载目前只支持**局部**方向：派生层拿不到单元类型的局部轴，无法把全局方向折算成杆件荷载。' +
+          '请把坐标系切到「局部」，或用等效节点荷载表达。',
       })
     } else if (draft.axis === 'x') {
       errors.push({
         field: 'load.direction',
-        message: '线荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
+        message: '框架荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
       })
     }
   } else if (draft.type !== 'nodal') {
@@ -323,7 +370,7 @@ export function loadDraftErrors(draft, document) {
   } else if (draft.end !== 'i' && draft.end !== 'j') {
     errors.push({
       field: 'load.end',
-      message: '集中力只能施加在构件端点（起点 i / 终点 j）。',
+      message: '节点荷载只能施加在构件端点（起点 i / 终点 j）。',
     })
   }
   return errors
@@ -466,6 +513,8 @@ export function setInvalid(element, invalid) {
  * @param {{
  *   source?: object,
  *   target?: { kind?: string, id?: number },
+ *   initialType?: 'nodal' | 'line' | 'surface',
+ *   lockType?: boolean,
  *   initial?: { patternId: number, loadIndex: number, load: object },
  *   displayMode?: () => string,
  *   onChanged?: () => void,
@@ -503,16 +552,31 @@ export function openLoadEditorDialog(api, options = {}) {
     options.initial?.patternId ??
     (Array.isArray(document_.patterns) ? document_.patterns[0]?.id : undefined) ??
     ''
-  let draft = options.initial
+  /**
+   * `initialType` 只影响**新建**；编辑既有荷载时类型由那条荷载决定，锁定类型
+   * 也不适用（用户需要看到真实类型并可选地改正它）。
+   */
+  const editingInitial = options.initial !== undefined
+  const requestedType = normalizeLoadType(options.initialType)
+  const initialType = editingInitial
+    ? normalizeLoadType(options.initial.load?.kind) ?? 'line'
+    : requestedType ?? 'line'
+  const lockType = !editingInitial && options.lockType === true
+  const targetResolution = editingInitial
+    ? { memberId: '', end: 'i', note: '', problem: '' }
+    : resolveLoadTarget(document_, options.target, initialType)
+  let draft = editingInitial
     ? draftFromLoad(options.initial.patternId, options.initial.loadIndex, options.initial.load)
     : blankLoadDraft({
         patternId: initialPatternId,
-        memberId:
-          options.target?.kind === 'member' && typeof options.target.id === 'number'
-            ? options.target.id
-            : (compatibleMembers(document_, 'line')[0]?.id ?? ''),
+        type: initialType,
+        memberId: targetResolution.memberId,
+        end: targetResolution.end,
       })
-  let editing = options.initial
+  /** 从选中对象解析出的说明；用户改过目标后不再成立，清掉。 */
+  let selectionNote = targetResolution.note
+  let selectionProblem = targetResolution.problem
+  let editing = editingInitial
     ? { patternId: options.initial.patternId, loadIndex: options.initial.loadIndex }
     : null
   let saving = false
@@ -520,8 +584,15 @@ export function openLoadEditorDialog(api, options = {}) {
   let dirty = false
 
   const handle = api.openDialog({
-    id: LOAD_DIALOG_IDS.apply,
-    title: editing === null ? t('workbench.load.apply') : t('workbench.loads.edit-load'),
+    // 三个施加入口各一个 id：同一 id 的 `openDialog` 只会把旧窗口提到最前，
+    // 不会按新命令重建类型。通用 id 留给底栏荷载表的「编辑」入口。
+    id: editing === null && lockType ? applyDialogIdFor(draft.type) : LOAD_DIALOG_IDS.apply,
+    title:
+      editing !== null
+        ? t('workbench.loads.edit-load')
+        : requestedType !== undefined
+          ? loadApplyTitle(requestedType)
+          : t('workbench.load.apply'),
     ...APPLY_DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
@@ -540,6 +611,8 @@ export function openLoadEditorDialog(api, options = {}) {
 
   const targetSelect = el(doc, 'select', 'load-target')
   const targetText = noteLine(doc, 'load-target-detail', '')
+  const targetHint = noteLine(doc, 'load-target-hint', '')
+  targetHint.style.color = '#e0b06a'
   const styleSelect = el(doc, 'select', 'load-pattern')
   const openNewPattern = () => {
     openPatternDialog(api, {
@@ -561,22 +634,32 @@ export function openLoadEditorDialog(api, options = {}) {
   const typeRow = el(doc, 'div', 'load-type-row')
   typeRow.style.cssText = 'display:flex;align-items:center;gap:10px;min-height:26px'
   typeRow.append(el(doc, 'span', 'load-label', '类型'))
-  for (const type of LOAD_TYPE_OPTIONS) {
-    const label = el(doc, 'label', 'load-type-option', type.label)
-    label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;cursor:pointer'
-    const input = el(doc, 'input', `load-type-input load-type-${type.value}`)
-    input.type = 'radio'
-    input.name = 'load-type'
-    input.value = type.value
-    input.checked = draft.type === type.value
-    input.addEventListener('change', () => {
-      if (!input.checked) return
-      draft.type = type.value
-      switchType()
-    })
-    label.append(input)
-    typeInputs.set(type.value, input)
-    typeRow.append(label)
+  if (lockType) {
+    // 锁定类型：显示"是哪种"，但不给可切换的单选按钮。下拉里换错类型不会
+    // 报错、只会保存出另一种物理量，是用户最容易犯且最难自查的错。
+    const locked = el(doc, 'span', 'load-type-locked', loadTypeLabel(draft.type))
+    const lockedNote = el(doc, 'span', 'load-type-locked-hint', t('workbench.loads.type-locked'))
+    lockedNote.title = t('workbench.loads.type-locked-hint')
+    lockedNote.style.cssText = 'color:#7d8b9a;font:11px system-ui,sans-serif'
+    typeRow.append(locked, lockedNote)
+  } else {
+    for (const type of LOAD_TYPE_OPTIONS) {
+      const label = el(doc, 'label', 'load-type-option', type.label)
+      label.style.cssText = 'display:inline-flex;align-items:center;gap:4px;cursor:pointer'
+      const input = el(doc, 'input', `load-type-input load-type-${type.value}`)
+      input.type = 'radio'
+      input.name = 'load-type'
+      input.value = type.value
+      input.checked = draft.type === type.value
+      input.addEventListener('change', () => {
+        if (!input.checked || lockType) return
+        draft.type = type.value
+        switchType()
+      })
+      label.append(input)
+      typeInputs.set(type.value, input)
+      typeRow.append(label)
+    }
   }
 
   const directionSelect = select(doc, 'load-direction', SURFACE_AXIS_OPTIONS, draft.axis)
@@ -636,6 +719,9 @@ export function openLoadEditorDialog(api, options = {}) {
       return
     }
     draft.end = endSelect.value
+    // 用户已经自己选了端点：从选中对象解析出的"已规范化到…"不再成立。
+    selectionNote = ''
+    selectionProblem = ''
     dirty = true
     refresh()
   })
@@ -644,7 +730,8 @@ export function openLoadEditorDialog(api, options = {}) {
   const nodalNote = noteLine(
     doc,
     'load-nodal-note',
-    '集中力只能锚在构件端点（起点 i / 终点 j）。跨中施加请先把构件在跨中打断。',
+    '节点荷载只能锚在构件端点（起点 i / 终点 j）。跨中施加请先把构件在跨中打断。' +
+      '孤立节点不进分析 IR，不能施加节点荷载。',
   )
 
   const valueInput = numberInput(doc, 'load-value', draft.value)
@@ -680,6 +767,7 @@ export function openLoadEditorDialog(api, options = {}) {
   root.append(
     fieldRow(doc, '目标', targetSelect),
     targetText,
+    targetHint,
     styleRow,
     typeRow,
     directionRow,
@@ -703,7 +791,10 @@ export function openLoadEditorDialog(api, options = {}) {
 
   targetSelect.addEventListener('change', () => {
     const id = Number(targetSelect.value)
-    draft.memberId = Number.isFinite(id) ? id : ''
+    draft.memberId = Number.isFinite(id) && targetSelect.value !== '' ? id : ''
+    // 手工改目标后，选中对象给的预填说明就不成立了；共享端点提示仍会现算。
+    selectionNote = ''
+    selectionProblem = ''
     dirty = true
     refresh()
   })
@@ -759,14 +850,25 @@ export function openLoadEditorDialog(api, options = {}) {
     if (line) draft.coordinate = 'local'
   }
 
+  /** 空列表的可操作提示：按类型说清"缺什么、去哪补"，不用一句通用文案。 */
+  function noCompatibleHint(type) {
+    if (type === 'surface') return t('workbench.loads.no-compatible.surface')
+    if (type === 'line') return t('workbench.loads.no-compatible.line')
+    return t('workbench.loads.no-compatible.nodal')
+  }
+
   function switchType() {
-    // 换类型后原构件可能不兼容（例如从线荷载切到面荷载）：自动落到第一根可用构件。
+    if (lockType) return
+    // 换类型后原构件可能不兼容（例如从框架荷载切到面荷载）：自动落到第一根可用构件。
     const members = compatibleMembers(document_, draft.type)
     if (members.length === 0) {
       draft.memberId = ''
     } else if (!members.some((member) => member.id === draft.memberId)) {
       draft.memberId = members[0].id
     }
+    // 类型变了，选中对象给的预填说明不再成立（框架荷载的"选中面不兼容"不等于面荷载的结论）。
+    selectionNote = ''
+    selectionProblem = ''
     valueUnit.textContent = unitOf(draft.type)
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
@@ -779,7 +881,15 @@ export function openLoadEditorDialog(api, options = {}) {
     const members = compatibleMembers(document_, draft.type)
     targetSelect.replaceChildren()
     if (members.length === 0) {
-      const option = el(doc, 'option', '', t('workbench.loads.no-compatible-members'))
+      const option = el(doc, 'option', '', noCompatibleHint(draft.type))
+      option.value = ''
+      targetSelect.append(option)
+      targetSelect.value = ''
+      targetText.textContent = noCompatibleHint(draft.type)
+      return
+    }
+    if (draft.memberId === '' || !members.some((member) => member.id === draft.memberId)) {
+      const option = el(doc, 'option', '', t('workbench.loads.choose-target'))
       option.value = ''
       targetSelect.append(option)
     }
@@ -791,7 +901,8 @@ export function openLoadEditorDialog(api, options = {}) {
     }
     if (draft.memberId !== '') targetSelect.value = String(draft.memberId)
     const member = members.find((candidate) => candidate.id === draft.memberId)
-    targetText.textContent = describeTarget(document_, member)
+    targetText.textContent =
+      member === undefined ? t('workbench.loads.target-required') : describeTarget(document_, member)
   }
 
   function renderPatterns() {
@@ -820,6 +931,54 @@ export function openLoadEditorDialog(api, options = {}) {
     return loadDraftErrors(draft, document_)
   }
 
+  /**
+   * 目标下方的说明行：选中对象的预填解释 + **当前端点**的共享结点提示。
+   *
+   * 共享结点提示是**现算**的：用户可能先接受节点规范化的目标，再手工改选
+   * 另一根构件的端点；那时要立刻告诉他"这个端点也是共结点的，规范锚点是
+   * 哪个"，而不是保留一句过期的"已规范化到…"。
+   */
+  function updateTargetHint() {
+    const parts = []
+    if (selectionProblem !== '') parts.push(selectionProblem)
+    else if (selectionNote !== '') parts.push(selectionNote)
+    const members = Array.isArray(document_?.members) ? document_.members : []
+    const member = members.find((candidate) => candidate?.id === draft.memberId)
+    if (draft.type === 'nodal' && member !== undefined) {
+      const point = endpointPointOf(member, draft.end)
+      const anchors = endpointAnchorsAt(document_, point).filter((anchor) =>
+        memberAcceptsLoad(anchor.member.kind, 'nodal'),
+      )
+      if (anchors.length > 1) {
+        const canonical = anchors[0]
+        const endText = t(endLabelKey(draft.end))
+        if (canonical.member.id === member.id && canonical.end === draft.end) {
+          parts.push(
+            t('workbench.loads.target.shared-canonical', {
+              member: String(member.id),
+              end: endText,
+            }),
+          )
+        } else {
+          parts.push(
+            t('workbench.loads.target.shared-endpoint', {
+              member: String(member.id),
+              end: endText,
+              count: String(anchors.length),
+              canonicalMember: String(canonical.member.id),
+              canonicalEnd: t(endLabelKey(canonical.end)),
+            }),
+          )
+        }
+      }
+      if (member.kind === 'surface') {
+        parts.push(t('workbench.loads.target.surface-nodal'))
+      }
+    }
+    targetHint.textContent = parts.join(' ')
+    targetHint.style.color = selectionProblem !== '' ? '#ff9d9d' : '#e0b06a'
+  }
+
   function refresh() {
     const errors = currentErrors()
     const fields = new Map([
@@ -831,7 +990,7 @@ export function openLoadEditorDialog(api, options = {}) {
     for (const [field, element] of fields) {
       setInvalid(element, errors.some((error) => error.field === field))
     }
-    // 数值框同时承载线/面荷载的 `q` 与集中力的 `components`：两个字段名
+    // 数值框同时承载框架/面荷载的 `q` 与节点荷载的 `components`：两个字段名
     // 不能各标一次（后一次会清掉前一次的红框），必须合并判断。
     setInvalid(
       valueInput,
@@ -847,6 +1006,7 @@ export function openLoadEditorDialog(api, options = {}) {
     nodalRow.style.display = draft.type === 'nodal' ? '' : 'none'
     nodalNote.style.display = draft.type === 'nodal' ? '' : 'none'
     valueUnit.textContent = unitOf(draft.type)
+    updateTargetHint()
     handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))
   }
 

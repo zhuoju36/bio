@@ -128,3 +128,36 @@ test('术语 P2：通用词条值里不再出现结构角色词（梁/柱/墙/�
     }
   }
 })
+
+test('荷载三入口：命令标题 / 类型名中英成对，旧「线荷载 / 集中力」通用词条已清理', () => {
+  const pairs = [
+    ['workbench.load.apply.nodal', '节点荷载', 'Nodal load'],
+    ['workbench.load.apply.frame', '框架荷载', 'Frame load'],
+    ['workbench.load.apply.surface', '面荷载', 'Surface load'],
+    ['workbench.load.type.nodal', '节点荷载', 'Nodal load'],
+    ['workbench.load.type.frame', '框架荷载', 'Frame load'],
+    ['workbench.load.type.surface', '面荷载', 'Surface load'],
+  ]
+  for (const [key, zh, en] of pairs) {
+    assert.equal(workbenchMessages['zh-CN'][key], zh, `${key} 中文`)
+    assert.equal(workbenchMessages['en-US'][key], en, `${key} 英文`)
+  }
+  // 类型锁定的只读说明也必须是成对词条（不在硬编码中文里漂移）。
+  for (const key of ['workbench.loads.type-locked', 'workbench.loads.type-locked-hint']) {
+    assert.equal(typeof workbenchMessages['zh-CN'][key], 'string', `缺中文词条 ${key}`)
+    assert.equal(typeof workbenchMessages['en-US'][key], 'string', `缺英文词条 ${key}`)
+  }
+  // 旧的通用空列表文案已由按类型的 no-compatible.* 取代，不能留孤儿。
+  assert.equal(workbenchMessages['zh-CN']['workbench.loads.no-compatible-members'], undefined)
+  assert.equal(workbenchMessages['en-US']['workbench.loads.no-compatible-members'], undefined)
+  // 用户可见名称统一：位置说明不再出现「线荷载 / 集中力」。
+  assert.doesNotMatch(workbenchMessages['zh-CN']['workbench.loads.line-local-only'], /线荷载/)
+  assert.match(workbenchMessages['zh-CN']['workbench.loads.line-local-only'], /框架荷载/)
+  // 底栏荷载表的「类型」列也统一成同一套名称（不是只剩对话框新）。
+  assert.equal(workbenchMessages['zh-CN']['workbench.tables.nodal-load'], '节点荷载')
+  assert.equal(workbenchMessages['zh-CN']['workbench.line-load'], '框架荷载')
+  assert.equal(workbenchMessages['zh-CN']['workbench.area-load'], '面荷载')
+  assert.equal(workbenchMessages['en-US']['workbench.tables.nodal-load'], 'Nodal load')
+  assert.equal(workbenchMessages['en-US']['workbench.line-load'], 'Frame load')
+  assert.equal(workbenchMessages['en-US']['workbench.area-load'], 'Surface load')
+})
