@@ -755,7 +755,7 @@ export const workbenchMessages = {
     'workbench.loads.target.node-missing':
       '选中的节点 #{node} 已不在当前文档的派生节点里（可能构件刚被删除）：请重新选择。',
     'workbench.loads.target.node-solid':
-      '节点 #{node} 只属于体块构件（{members}）：体块当前未派生单元，不能施加节点荷载。',
+      '节点 #{node} 只属于体块构件（{members}）：体块能派生实体单元，但本次 UI 的荷载入口只对框架 / 面开放（体块无转动自由度）；体块的节点荷载需直接写在文档里。',
     'workbench.loads.target.node-not-endpoint':
       '节点 #{node} 是构件 {members} 的中间控制点或非端点角点：文档层节点荷载只能锚在构件首/末端点（points[0] / points[last]）。请先把构件在该节点处打断，或改选构件端点。',
     'workbench.loads.target.node-link-only':
@@ -2306,7 +2306,7 @@ export const workbenchMessages = {
     'workbench.loads.target.node-missing':
       'Selected node #{node} is no longer among the derived nodes of this document (a member may just have been deleted); select again.', // needs-review
     'workbench.loads.target.node-solid':
-      'Node #{node} belongs only to solid members ({members}); solids derive no elements yet, so they cannot take a nodal load.', // needs-review
+      'Node #{node} belongs only to solid members ({members}); solids do derive solid elements, but this UI only offers load entry points for frames / surfaces (solids have no rotational DOFs); nodal loads on solids must be written into the document directly.', // needs-review
     'workbench.loads.target.node-not-endpoint':
       'Node #{node} is an interior control point or a non-end corner of member {members}: a document-level nodal load can only anchor at the first/last control point (points[0] / points[last]). Split the member at that node first, or choose a member endpoint.', // needs-review
     'workbench.loads.target.node-link-only':

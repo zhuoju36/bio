@@ -89,6 +89,7 @@ import {
   solidElementTypeOf,
   solidVertexCount,
 } from './labels.js'
+import { isSolidIssueCode, solidIssueCodeText } from './solid-diagnostics.js'
 import { store as defaultStore } from './store.js'
 import { activeMemberIdSet, filterMembersByStage } from './stages.js'
 import { splitMaxAbsComponent } from './results.js'
@@ -1347,6 +1348,14 @@ export function buildIssueTable(view, range) {
     } else if (typeof issue?.subject === 'string' && issue.subject.length > 0) {
       subjectText = issue.subject
     }
+    const code = typeof issue?.code === 'string' ? issue.code : t('workbench.tables.no-code')
+    const message =
+      typeof issue?.message === 'string' ? issue.message : t('workbench.tables.no-message')
+    // 体块诊断（solid-* / member-vertices-*）：code 列保留机器可读原文（可引用、
+    // 可搜索），title 补一句人话名 + 服务端原文。没有映射的码不硬猜。
+    const codeTitle = isSolidIssueCode(code)
+      ? `${solidIssueCodeText(code)}\n${message}`
+      : message
     return {
       id: index,
       kind: 'issue',
@@ -1361,8 +1370,8 @@ export function buildIssueTable(view, range) {
               ? t('workbench.tables.severity-error-title')
               : t('workbench.tables.severity-warning-title'),
         },
-        { text: typeof issue?.code === 'string' ? issue.code : t('workbench.tables.no-code') },
-        { text: typeof issue?.message === 'string' ? issue.message : t('workbench.tables.no-message') },
+        { text: code, title: codeTitle },
+        { text: message },
         { text: subjectText },
       ],
     }

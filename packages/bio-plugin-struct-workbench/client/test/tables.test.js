@@ -309,6 +309,32 @@ test('校验问题表：code/severity/message/subject 映射；可关联对象�
   assert.match(table.note, /2 条错误、2 条警告/)
 })
 
+test('校验问题表：体块诊断码保留原文，title 补人话名与服务端原因', () => {
+  const table = buildIssueTable({
+    document: sampleDocument(),
+    documentIssues: [
+      {
+        code: 'solid-density-missing',
+        severity: 'error',
+        subject: 3,
+        message: '构件 3（solid）引用的材料缺少密度。',
+      },
+      {
+        code: 'member-vertices-degenerate',
+        severity: 'warning',
+        subject: 4,
+        message: '构件 4（solid，8 点）的顶点几何退化。',
+      },
+    ],
+  })
+  const codeCell = table.rows[0].cells[1]
+  assert.equal(codeCell.text, 'solid-density-missing', 'code 原文必须保留（可引用 / 可搜索）')
+  assert.match(codeCell.title, /密度/, 'title 补人话名')
+  assert.match(codeCell.title, /缺少密度/, 'title 也带服务端原文')
+  assert.deepEqual(table.rows[0].selection, { kind: 'member', id: 3 })
+  assert.deepEqual(table.rows[1].selection, { kind: 'member', id: 4 })
+})
+
 test('校验问题表：读不到清单时明确"无法读取"，不显示成"没有问题"', () => {
   const table = buildIssueTable({ document: sampleDocument(), documentIssues: undefined })
   assert.match(table.empty.title, /无法读取校验问题/)
