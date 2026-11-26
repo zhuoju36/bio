@@ -163,6 +163,8 @@ interface RecordedArcLengthCall {
 
 interface RecordedModel {
   ndf: number
+  /** `addNodalMass` 收到的集中质量（按调用顺序）。 */
+  nodalMasses: { node: number; comp: number; mass: number }[]
   frames: RecordedFrame[]
   corotationalFrames: RecordedCorotationalFrame[]
   corotationalTrusses: RecordedCorotationalTruss[]
@@ -330,6 +332,7 @@ function makeFakeModule(
     constraints: { node: number; comp: number; value: number }[] = []
     springs: { node: number; comp: number; k: number }[] = []
     loads: { node: number; comp: number; value: number }[] = []
+    nodalMasses: { node: number; comp: number; mass: number }[] = []
     frameLoads: { id: number; comp: string; q1: number; q2: number }[] = []
     temperatures: { id: number; dtUniform: number; dtGradient: number; alpha: number }[] = []
     initialStrains: { id: number; eps0: number }[] = []
@@ -596,6 +599,9 @@ function makeFakeModule(
       // 测试替身故意模拟"旧内核产物没有 mass"：契约里 `FemrsStaticResult.mass` 是
       // 必有字段，但运行时的旧产物没有它。断言只用于构造这个运行时形状。
       return result as unknown as FemrsStaticResult
+    }
+    addNodalMass(node: number, comp: number, mass: number): void {
+      this.nodalMasses.push({ node, comp, mass })
     }
     solveStatic(): FemrsStaticResult {
       return this.#result()
@@ -4610,6 +4616,57 @@ test('求解：modal 分派到 solveModal，cases 为空，频率/特征值/振�
   assert.deepEqual(models[0]!.loads, [], '模态分析不应施加荷载')
   assert.ok(models[0]!.fixed.has(1), '模态分析仍要施加约束')
   assert.deepEqual(models[0]!.modalCalls, [3], 'numModes 应传给内核')
+})
+
+test('求解：massSource 按工况清零密度并逐分量调用 addNodalMass（替身断言）', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const source = {
+    selfWeight: false,
+    nodalMasses: [{ node: 2, values: [100, 200, 300, 4, 5, 6] }],
+  }
+  const model: AnalysisModel = {
+    ...base,
+    cases: [{ ...base.cases![0]!, massSource: source }],
+  }
+  await solver.solve(model).then(toLegacyResult)
+
+  // 按工况把密度清零：不改变共享 IR，只影响这次建模。
+  assert.equal(models[0]!.frames[0]!.density, 0, 'selfWeight=false 时元素密度必须为 0')
+  assert.deepEqual(
+    models[0]!.nodalMasses,
+    [
+      { node: 2, comp: 0, mass: 100 },
+      { node: 2, comp: 1, mass: 200 },
+      { node: 2, comp: 2, mass: 300 },
+      { node: 2, comp: 3, mass: 4 },
+      { node: 2, comp: 4, mass: 5 },
+      { node: 2, comp: 5, mass: 6 },
+    ],
+    '6 个分量都应通过 addNodalMass 交给内核（转动 mass 单位 kg·m²）',
+  )
+})
+
+test('求解：massSource.selfWeight=true 保留密度，附加质量仍叠加', async () => {
+  const { module, models } = makeFakeModule({ modal: fakeModalResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = modalModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases![0]!,
+        massSource: {
+          selfWeight: true,
+          nodalMasses: [{ node: 2, values: [1000, 0, 0, 0, 0, 0] }],
+        },
+      },
+    ],
+  }
+  await solver.solve(model).then(toLegacyResult)
+  assert.equal(models[0]!.frames[0]!.density, 7850, 'selfWeight=true 时应保留材料密度')
+  assert.deepEqual(models[0]!.nodalMasses, [{ node: 2, comp: 0, mass: 1000 }])
 })
 
 test('求解：modal 缺 density 显式失败（说明哪个材料没有密度）', async () => {

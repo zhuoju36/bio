@@ -153,7 +153,9 @@ test('草稿：从既有工况预填名称 / 类型 / 样式引用 / 专属参�
 
   const modal = draftFromCase(document.loadCases[2])
   assert.equal(modal.params.numModes, '6')
-  assert.equal(modal.params.massSource, 'dead')
+  // 旧文档的 legacy 值原样回填；新 UI 的命名源字段缺省为空（= 材料密度）。
+  assert.equal(modal.params.legacyMassSource, 'dead')
+  assert.equal(modal.params.massSourceName, '')
   assert.equal(modal.params.method, 'eigen')
 })
 
@@ -269,7 +271,8 @@ test('对话框：预填文档里的工况，类型参数随类型切换重建',
   typeSelect.value = 'modal'
   typeSelect.dispatch('change')
   assert.equal(byClass(record.root, 'case-param-spec-numModes').value, '6')
-  assert.equal(byClass(record.root, 'case-param-spec-massSource').value, 'dead')
+  // 新 UI 的默认是「默认（材料密度）」：下拉值为空，不写 legacy / 命名源。
+  assert.equal(byClass(record.root, 'case-param-spec-massSourceName').value, '')
   assert.equal(byClass(record.root, 'case-param-spec-method').value, 'eigen')
 })
 

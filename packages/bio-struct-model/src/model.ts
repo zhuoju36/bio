@@ -30,6 +30,7 @@ import type {
   DocumentMember,
   Group,
   LoadPattern,
+  MassSourceDef,
   MaterialDef,
   Point3,
   ProjectDocument,
@@ -97,6 +98,12 @@ export interface StructModel {
    * legacy 内联波形不依赖本字段，旧文档照常派生 / 求解。
    */
   readonly timeFunctions?: readonly TimeFunction[]
+  /**
+   * 命名质量源（模态 / 时程 / 反应谱的「质量从哪来」）。
+   *
+   * 可选：缺省 = 只有材料密度质量，旧文档的派生结果与输入哈希逐位不变。
+   */
+  readonly massSources?: readonly MassSourceDef[]
   readonly loadCases?: readonly DocumentLoadCase[]
   readonly loadCombinations?: readonly DocumentLoadCombination[]
   readonly analysisConfig?: AnalysisConfig

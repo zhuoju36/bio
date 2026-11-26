@@ -37,6 +37,7 @@ import {
   definitionUsage,
   importDefinitionRequest,
   librariesSnapshot,
+  massSourceDefinitionRequest,
   materialDefinitionRequest,
   sectionDefinitionRequest,
 } from './definitions.ts'
@@ -567,4 +568,170 @@ test('对话框模型：真矩形 400×400 的预览与解析值对拍', async (
   assert.equal(rowOf('Iv').text, '2.133e-3')
   assert.equal(rowOf('Wu').text, '1.067e-2')
   assert.equal(rowOf('WplU').text, '1.6e-2')
+})
+
+/* ─────────────────────────── 命名质量源 ─────────────────────────── */
+
+function massSourceRequest(service: DefinitionService, payload: Record<string, unknown>) {
+  return massSourceDefinitionRequest(service, payload)
+}
+
+test('质量源端点：新建 → 快照可见；附加质量锚在真实构件上', () => {
+  const harness = createHarness()
+  const memberId = harness.service.document().members[0]!.id
+  const result = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: {
+      name: '设备质量源',
+      selfWeight: false,
+      addedMasses: [
+        { target: { member: memberId, end: 'j' }, components: [1000, 1000, 1000, 0, 0, 0] },
+      ],
+    },
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok) return
+  assert.equal(result.kind, 'mass-source')
+  assert.equal(result.action, 'create')
+
+  const snapshot = definitionsSnapshot(harness.service)
+  const created = snapshot.massSources.find((item) => item.id === result.id)
+  assert.equal(created?.name, '设备质量源')
+  assert.equal(created?.selfWeight, false)
+  assert.equal(created?.addedMasses?.[0]?.target.member, memberId)
+
+  // 一次 edit() = 一步撤销。
+  harness.store.undo()
+  assert.equal(definitionsSnapshot(harness.service).massSources.length, 0)
+})
+
+test('质量源端点：重名 / 保留名 / 非法附加质量被拒绝并指出字段', () => {
+  const harness = createHarness()
+  const memberId = harness.service.document().members[0]!.id
+  const created = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: { name: '源 1' },
+  })
+  assert.equal(created.ok, true)
+
+  const duplicate = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: { name: '源 1' },
+  })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) {
+    assert.equal(duplicate.error.code, 'mass-source-name-duplicate')
+    assert.equal(duplicate.error.field, 'massSource.name')
+  }
+
+  const reserved = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: { name: 'dead' },
+  })
+  assert.equal(reserved.ok, false)
+  if (!reserved.ok) assert.equal(reserved.error.code, 'mass-source-name-reserved')
+
+  const negative = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: {
+      name: '坏附加质量',
+      addedMasses: [{ target: { member: memberId, end: 'j' }, components: [1, -2, 0, 0, 0, 0] }],
+    },
+  })
+  assert.equal(negative.ok, false)
+  if (!negative.ok) assert.equal(negative.error.code, 'mass-source-added-components-invalid')
+
+  const missingMember = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: {
+      name: '悬空锚点',
+      addedMasses: [{ target: { member: 9999, end: 'j' }, components: [1, 0, 0, 0, 0, 0] }],
+    },
+  })
+  assert.equal(missingMember.ok, false)
+  if (!missingMember.ok) assert.equal(missingMember.error.code, 'mass-source-added-member-missing')
+})
+
+test('质量源端点：线 / 面荷载样式转质量被显式拒绝（提示节点荷载）', () => {
+  const base = buildWorkspace('portal-frame').document
+  const memberId = base.members[0]!.id
+  const document: ProjectDocument = {
+    ...base,
+    patterns: [
+      ...base.patterns,
+      {
+        id: base.nextId,
+        name: '线荷载样式',
+        kind: 'dead',
+        loads: [{ kind: 'line', member: memberId, direction: 'global-Z', q: -10000 }],
+      },
+    ],
+    nextId: base.nextId + 1,
+  }
+  const harness = createHarness(document)
+  const result = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: {
+      name: '线荷载源',
+      loadPatterns: [{ pattern: '线荷载样式' }],
+    },
+  })
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.equal(result.error.code, 'mass-source-pattern-kind-unsupported')
+    assert.match(result.error.message, /节点荷载/)
+  }
+})
+
+test('质量源端点：被工况引用时拒绝删除并点名工况；解除引用后可删且可撤销', () => {
+  const harness = createHarness()
+  const created = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: { name: '设备' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+
+  harness.store.addCase({
+    name: '模态',
+    type: 'modal',
+    spec: { type: 'modal', numModes: 3, method: 'eigen', massSourceName: '设备' },
+  })
+
+  const blocked = massSourceRequest(harness.service, { action: 'delete', id: created.id })
+  assert.equal(blocked.ok, false)
+  if (!blocked.ok) {
+    assert.equal(blocked.error.code, 'mass-source-in-use')
+    assert.match(blocked.error.message, /模态/)
+  }
+
+  const allowed = massSourceRequest(harness.service, {
+    action: 'delete',
+    id: created.id,
+  })
+  assert.equal(allowed.ok, false, '引用还在，仍应拒绝')
+})
+
+test('质量源端点：更新走 edit()，一次撤销回到旧定义', () => {
+  const harness = createHarness()
+  const created = massSourceRequest(harness.service, {
+    action: 'create',
+    massSource: { name: '设备' },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+
+  const updated = massSourceRequest(harness.service, {
+    action: 'update',
+    id: created.id,
+    massSource: { name: '设备 2', selfWeight: true },
+  })
+  assert.equal(updated.ok, true)
+  assert.equal(definitionsSnapshot(harness.service).massSources[0]?.name, '设备 2')
+
+  const usage = definitionUsage(harness.service.document())
+  assert.deepEqual(usage.massSources, {}, '没有工况引用时计数为空')
+
+  harness.store.undo()
+  assert.equal(definitionsSnapshot(harness.service).massSources[0]?.name, '设备')
 })

@@ -55,6 +55,7 @@ import {
   parseReleaseEnd,
   releaseMechanismIssues,
   sectionHeight,
+  STANDARD_GRAVITY,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisCase,
@@ -62,6 +63,7 @@ import type {
   AnalysisModel,
   AnalysisNode,
   AnalysisType,
+  CaseMassSource,
   CaseLoadRef,
   CaseSpec,
   CaseType,
@@ -81,6 +83,7 @@ import type {
   LoadCase,
   LoadEntry,
   LoadPattern,
+  MassSourceDef,
   MaterialDef,
   MemberEnd,
   NodalLoad,
@@ -5220,13 +5223,287 @@ interface DerivedLoadCases {
  * 断言说明：两个字段取自**同一条** `AnalysisCase`（判别联合的同一分支），
  * 合并后仍然是那一分支；不在这里做任何类型转换以外的语义改写。
  */
-function withCaseIdentity(payload: LoadCase, source: AnalysisCase): AnalysisCase {
+function withCaseIdentity(
+  payload: LoadCase,
+  source: AnalysisCase,
+  massSource: CaseMassSource | undefined,
+): AnalysisCase {
   return {
     ...payload,
     type: source.type,
     spec: source.spec,
     ...(source.continuesFrom === undefined ? {} : { continuesFrom: source.continuesFrom }),
+    ...(massSource === undefined ? {} : { massSource }),
   } as AnalysisCase
+}
+
+/**
+ * 解析一条工况的命名质量源 → IR {@link CaseMassSource}。
+ *
+ * ## 只有动力分析消费它
+ *
+ * `massSourceName` 只对 `modal` / `time-history` / `response-spectrum` 生效；
+ * 其它类型返回 `undefined`（静力 / 屈曲结果不由质量决定）。文档校验对
+ * 其它类型上的该字段报 warning——字段仍然可见，不是静默删除。
+ *
+ * ## 换算规则（本期明确边界）
+ *
+ * - `selfWeight`：缺省 `true`；`false` 由适配层按工况把单元密度清零；
+ * - `addedMasses`：按构件端点解析到派生结点，6 分量**求和**；
+ * - `loadPatterns`：只接受样式里的 `NodalLoad`，取全局 Z 分量 `fz`（N），
+ *   `m = |fz| × factor / g`，加到该结点**三个平动分量**（转动不加密）；
+ *   线 / 面 / 温度 / 应变 / 强制位移显式失败（不静默忽略）。
+ */
+function resolveCaseMassSource(args: {
+  readonly analysisCase: AnalysisCase
+  readonly patterns: readonly LoadPattern[]
+  readonly patternByName: ReadonlyMap<string, LoadPattern>
+  readonly massSourceByName: ReadonlyMap<string, MassSourceDef>
+  readonly members: ReadonlyMap<number, StructMember>
+  readonly context: AnchorContext
+  readonly dofs: number
+}): CaseMassSource | undefined {
+  const { analysisCase, patternByName, massSourceByName, members, context, dofs } = args
+  const spec: unknown = analysisCase.spec
+  if (!isRecord(spec)) return undefined
+  const rawName: unknown = spec['massSourceName']
+  if (rawName === undefined) return undefined
+  const caseName = analysisCase.name
+
+  if (analysisCase.type !== 'modal' && analysisCase.type !== 'time-history' && analysisCase.type !== 'response-spectrum') {
+    // 静力 / 屈曲不消费质量源；文档校验已对大材小用报 warning。
+    return undefined
+  }
+  if (typeof rawName !== 'string' || rawName.trim() === '') {
+    throw new Error(
+      `mass-source-name-invalid: 工况 ${JSON.stringify(caseName)} 的 spec.massSourceName ` +
+        `必须是非空字符串（实际 ${describeValue(rawName)}）。`,
+    )
+  }
+  if (spec['massSource'] !== undefined) {
+    throw new Error(
+      `mass-source-conflict: 工况 ${JSON.stringify(caseName)} 同时给了 legacy spec.massSource ` +
+        `（${describeValue(spec['massSource'])}）与 spec.massSourceName（${JSON.stringify(rawName)}）；` +
+        '两套质量源并存时"按哪个算"无法从文档看出来。请只保留一种。',
+    )
+  }
+  const definition = massSourceByName.get(rawName)
+  if (definition === undefined) {
+    const available = [...massSourceByName.keys()]
+    throw new Error(
+      `mass-source-not-found: 工况 ${JSON.stringify(caseName)} 引用的质量源 ` +
+        `${JSON.stringify(rawName)} 不存在；` +
+        (available.length > 0
+          ? `现有质量源：${available.map((name) => JSON.stringify(name)).join('、')}。`
+          : '文档里还没有任何命名质量源（请在「定义 → 质量源…」里新建）。'),
+    )
+  }
+
+  /** 结点 → 6 分量累计质量；同结点 / 同分量**求和**，不静默覆盖。 */
+  const masses = new Map<number, number[]>()
+  const addMass = (node: number, values: readonly number[]): void => {
+    let target = masses.get(node)
+    if (target === undefined) {
+      target = [0, 0, 0, 0, 0, 0]
+      masses.set(node, target)
+    }
+    for (let component = 0; component < 6; component += 1) {
+      const value = values[component] ?? 0
+      if (value !== 0) target[component] = (target[component] ?? 0) + value
+    }
+  }
+
+  const label = `工况 ${JSON.stringify(caseName)} 的质量源 ${JSON.stringify(rawName)}`
+
+  // ── 附加节点质量 ───────────────────────────────────────────────
+  const rawAdded: unknown = definition['addedMasses']
+  if (rawAdded !== undefined) {
+    if (!Array.isArray(rawAdded)) {
+      throw new Error(`mass-source-added-invalid: ${label} 的 addedMasses 必须是数组。`)
+    }
+    rawAdded.forEach((rawMass, index) => {
+      const entryLabel = `${label} 的 addedMasses[${index}]`
+      if (!isRecord(rawMass)) throw new Error(`mass-source-added-invalid: ${entryLabel} 必须是对象。`)
+      const target: unknown = rawMass['target']
+      if (!isRecord(target)) {
+        throw new Error(
+          `mass-source-added-target-invalid: ${entryLabel} 缺少施加点 target` +
+            '（应为 { member: 构件 id, end: "i" | "j" }）。',
+        )
+      }
+      const memberId: unknown = target['member']
+      if (
+        typeof memberId !== 'number' ||
+        !Number.isInteger(memberId) ||
+        memberId <= 0 ||
+        !members.has(memberId)
+      ) {
+        throw new Error(
+          `mass-source-added-member-missing: ${entryLabel} 的 target.member=` +
+            `${describeValue(memberId)} 不在当前文档中。` +
+            `可用构件：${describeAvailableMembers(members)}。`,
+        )
+      }
+      const end: unknown = target['end']
+      if (end !== 'i' && end !== 'j') {
+        throw new Error(
+          `mass-source-added-end-invalid: ${entryLabel} 的 target.end=${describeValue(end)} 不被识别；` +
+            '可用值：i / j。',
+        )
+      }
+      const components: unknown = rawMass['components']
+      if (!Array.isArray(components) || components.length !== 6) {
+        throw new Error(
+          `mass-source-added-components-invalid: ${entryLabel} 的 components 必须是 6 个分量` +
+            ` [mX, mY, mZ, rX, rY, rZ]，实际 ${describeValue(components)}。`,
+        )
+      }
+      const values: number[] = []
+      let anyPositive = false
+      for (const [componentIndex, value] of components.entries()) {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+          throw new Error(
+            `mass-source-added-components-invalid: ${entryLabel} 的 components[${componentIndex}]=` +
+              `${describeValue(value)} 非法：必须是有限非负数。`,
+          )
+        }
+        if (value > 0) anyPositive = true
+        values.push(value)
+      }
+      if (!anyPositive) {
+        throw new Error(
+          `mass-source-added-components-zero: ${entryLabel} 的 components 全为 0；` +
+            '请至少给一个非零分量，或删掉这条附加质量。',
+        )
+      }
+      if (dofs < 6 && (values[3] !== 0 || values[4] !== 0 || values[5] !== 0)) {
+        throw new Error(
+          `mass-source-added-rotation-unsupported: ${entryLabel} 给了转动惯量` +
+            `（rX=${values[3]} / rY=${values[4]} / rZ=${values[5]}），但本模型每结点只有 ` +
+            `${dofs} 个自由度、没有转动自由度。请删掉转动分量，或把模型改为 6 自由度。`,
+        )
+      }
+      const anchor = resolveAnchor(members, context, memberId, end, `${entryLabel} 的施加点`)
+      addMass(anchor.node, values)
+    })
+  }
+
+  // ── 荷载样式 → 质量 ────────────────────────────────────────────
+  const rawPatterns: unknown = definition['loadPatterns']
+  if (rawPatterns !== undefined) {
+    if (!Array.isArray(rawPatterns)) {
+      throw new Error(`mass-source-patterns-invalid: ${label} 的 loadPatterns 必须是数组。`)
+    }
+    rawPatterns.forEach((rawRef, index) => {
+      const entryLabel = `${label} 的 loadPatterns[${index}]`
+      if (!isRecord(rawRef)) {
+        throw new Error(`mass-source-pattern-invalid: ${entryLabel} 必须是对象。`)
+      }
+      const patternName: unknown = rawRef['pattern']
+      if (typeof patternName !== 'string' || patternName.trim() === '') {
+        throw new Error(
+          `mass-source-pattern-missing: ${entryLabel} 的 pattern 必须是非空样式名` +
+            `（实际 ${describeValue(patternName)}）。`,
+        )
+      }
+      const rawFactor: unknown = rawRef['factor']
+      const factor = rawFactor === undefined ? 1 : rawFactor
+      if (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 0) {
+        throw new Error(
+          `mass-source-factor-invalid: ${entryLabel} 的 factor=${describeValue(rawFactor)} 非法：` +
+            '必须是有限非负数（缺省 1）。',
+        )
+      }
+      const pattern = patternByName.get(patternName)
+      if (pattern === undefined) {
+        const available = [...patternByName.keys()]
+        throw new Error(
+          `mass-source-pattern-missing: ${entryLabel} 引用了不存在的荷载样式 ` +
+            `${JSON.stringify(patternName)}；` +
+            (available.length > 0
+              ? `现有样式：${available.map((name) => JSON.stringify(name)).join('、')}。`
+              : '文档里还没有任何荷载样式。'),
+        )
+      }
+      const loads: unknown = pattern['loads']
+      if (!Array.isArray(loads) || loads.length === 0) {
+        throw new Error(
+          `mass-source-pattern-empty: ${entryLabel} 引用的样式 ${JSON.stringify(patternName)} ` +
+            '没有任何荷载，转不出质量。',
+        )
+      }
+      for (const rawLoad of loads) {
+        if (!isRecord(rawLoad)) {
+          throw new Error(`document-malformed: 样式 ${JSON.stringify(patternName)} 里有一条荷载不是对象。`)
+        }
+        const kind: unknown = rawLoad['kind']
+        if (kind !== 'nodal') {
+          throw new Error(
+            `mass-source-pattern-kind-unsupported: ${entryLabel} 引用的样式 ` +
+              `${JSON.stringify(patternName)} 里有 ${describeValue(kind)} 荷载：` +
+              '本期质量源只支持**节点荷载**（NodalLoad，按全局 Z 分量 fz/g 转质量）。' +
+              '线荷载 / 面荷载请先折算成节点荷载，或改用附加节点质量 addedMasses；' +
+              '静默忽略会让质量偏小、频率偏高。',
+          )
+        }
+        const components: unknown = rawLoad['components']
+        if (!isRecord(components)) {
+          throw new Error(
+            `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载缺少 components。`,
+          )
+        }
+        const fz: unknown = components['fz']
+        if (fz !== undefined && (typeof fz !== 'number' || !Number.isFinite(fz))) {
+          throw new Error(
+            `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
+              `fz=${describeValue(fz)} 不是有限数值。`,
+          )
+        }
+        const force = typeof fz === 'number' ? Math.abs(fz) : 0
+        const mass = (force * factor) / STANDARD_GRAVITY
+        if (mass === 0) continue
+        const loadMember: unknown = rawLoad['member']
+        const loadEnd: unknown = rawLoad['end']
+        if (
+          typeof loadMember !== 'number' ||
+          !Number.isInteger(loadMember) ||
+          loadMember <= 0 ||
+          (loadEnd !== 'i' && loadEnd !== 'j')
+        ) {
+          throw new Error(
+            `mass-source-pattern-load-invalid: 样式 ${JSON.stringify(patternName)} 的节点荷载 ` +
+              `施加点非法（member=${describeValue(loadMember)}、end=${describeValue(loadEnd)}）。`,
+          )
+        }
+        const anchor = resolveAnchor(
+          members,
+          context,
+          loadMember,
+          loadEnd,
+          `${entryLabel} 的节点荷载`,
+        )
+        // 竖向荷载 → 质量：三个平动分量都加同一个 m（与 SAP2000 的节点质量
+        // 在三个平动方向都生效一致），转动分量不加密。
+        addMass(anchor.node, [mass, mass, mass, 0, 0, 0])
+      }
+    })
+  }
+
+  const nodalMasses = [...masses.entries()]
+    .filter(([, values]) => values.some((value) => value !== 0))
+    .sort(([left], [right]) => left - right)
+    .map(([node, values]) => ({ node, values: [...values] }))
+
+  const selfWeight = definition['selfWeight'] !== false
+  if (!selfWeight && nodalMasses.length === 0) {
+    throw new Error(
+      `mass-source-empty: ${label} 的 selfWeight=false，但荷载样式与附加质量都没有贡献任何质量；` +
+        '该工况的质量矩阵将全为零、频率 / 时程无意义。请补上附加质量或节点荷载样式，' +
+        '或把 selfWeight 改回 true。',
+    )
+  }
+
+  return { selfWeight, nodalMasses }
 }
 
 /**
@@ -5289,6 +5566,11 @@ function deriveLoadCases(
    * 本身也不会读时程输入。
    */
   timeFunctions: readonly TimeFunction[] = [],
+  /**
+   * 文档的命名质量源（可选）：模态 / 时程 / 反应谱工况的 `spec.massSourceName`
+   * 按名字引用它。缺省空数组让只做静力展开的调用方不必传。
+   */
+  massSources: readonly MassSourceDef[] = [],
 ): DerivedLoadCases {
   // 荷载展开的最终闸口：即使将来有调用方绕过 `deriveAnalysisModel` 直接进到这里
   // （例如单独派生荷载），也不能把温度 / 预应力 / 移动荷载当外力展开。
@@ -5307,6 +5589,19 @@ function deriveLoadCases(
   const seenNames = new Set<string>()
   /** 非阻断信息；随 DerivationResult 返回（见 DerivationInfo）。 */
   const infos: DerivationInfo[] = []
+  /** 命名质量源（按名字，第一条同名生效；重名由文档校验器报）。 */
+  const massSourceByName = new Map<string, MassSourceDef>()
+  for (const massSource of massSources) {
+    const massSourceName: unknown = massSource['name']
+    if (typeof massSourceName !== 'string' || massSourceName.length === 0) continue
+    if (!massSourceByName.has(massSourceName)) massSourceByName.set(massSourceName, massSource)
+  }
+  const patternByName = new Map<string, LoadPattern>()
+  for (const pattern of patterns) {
+    const patternName: unknown = pattern['name']
+    if (typeof patternName !== 'string') continue
+    if (!patternByName.has(patternName)) patternByName.set(patternName, pattern)
+  }
 
   for (const [index, loadCase] of input.entries()) {
     if (!isRecord(loadCase)) {
@@ -5708,6 +6003,19 @@ function deriveLoadCases(
     // 都会在这里被发现，而且消息里能看到各自的样式名。
     assertNoNodalConflicts(groups, name)
 
+    // 质量源：只对**要装配质量矩阵**的工况解析（模态 / 时程 / 反应谱）。
+    // 其它类型即使给了 massSourceName 也不进 IR——静力 / 屈曲结果不由质量决定，
+    // 文档校验会对此报 warning（不是静默丢弃：工况上的字段仍然可见）。
+    const massSource = resolveCaseMassSource({
+      analysisCase,
+      patterns,
+      patternByName,
+      massSourceByName,
+      members,
+      context,
+      dofs,
+    })
+
     const payload: LoadCase = {
       name,
       forces,
@@ -5733,7 +6041,7 @@ function deriveLoadCases(
       // 造一个 0 出来只会让零贡献的工况看起来也启用了自重。
       ...(gravityTotal === 0 ? {} : { gravity: gravityTotal }),
     }
-    cases.push(withCaseIdentity(payload, analysisCase))
+    cases.push(withCaseIdentity(payload, analysisCase, massSource))
     if (gravityTotal !== 0) gravityPatternsByCase.set(name, gravitySources)
   }
 
@@ -7416,6 +7724,11 @@ export function deriveAnalysisModel(
     model.timeFunctions === undefined
       ? []
       : requireCollection<TimeFunction>(model.timeFunctions, 'timeFunctions')
+  // 命名质量源同样是可选字段：旧文档没有它，行为与改造前逐位一致。
+  const massSources =
+    model.massSources === undefined
+      ? []
+      : requireCollection<MassSourceDef>(model.massSources, 'massSources')
   const loadCasesInput =
     model.loadCases === undefined
       ? []
@@ -8205,6 +8518,7 @@ export function deriveAnalysisModel(
     anchorContext,
     dofs,
     timeFunctions,
+    massSources,
   )
   const { gravityPatternsByCase } = derivedCases
   assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)

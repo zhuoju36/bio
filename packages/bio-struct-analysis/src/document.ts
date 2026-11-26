@@ -2092,6 +2092,99 @@ export interface TimeFunction {
 }
 
 /**
+ * 质量源里的**附加节点质量**：锚在构件端点上（与 `NodalLoad` 同一套锚定），
+ * 派生时按端点坐标落到分析结点（同坐标按 member id 最小、`i` 优先规范化）。
+ *
+ * `components` 是 6 个分量 `[mX, mY, mZ, rX, rY, rZ]`：
+ * 前三个是**平动质量**（kg），后三个是**转动惯量**（kg·m²）。至少一个非零。
+ * 同一结点同一分量被多条附加质量命中时**求和**，不静默覆盖。
+ */
+export interface AddedNodalMass {
+  /** 施加点：构件端点（i = 第一个控制点，j = 最后一个控制点）。 */
+  readonly target: {
+    /** 构件 id。 */
+    readonly member: number
+    /** 构件端部。 */
+    readonly end: MemberEnd
+  }
+  /** 6 分量质量 `[mX, mY, mZ, rX, rY, rZ]`，kg / kg·m²；必须有限非负、至少一个非零。 */
+  readonly components: SixDof
+}
+
+/**
+ * 质量源对荷载样式的引用。
+ *
+ * `factor` 乘到该样式转出的质量上（缺省 `1`，必须有限非负）。
+ */
+export interface MassSourcePatternRef {
+  /** 引用的荷载样式名（必须存在于 `document.patterns`）。 */
+  readonly pattern: string
+  /** 质量缩放系数，缺省 `1`；必须有限非负。 */
+  readonly factor?: number
+}
+
+/**
+ * **命名质量源**（模态 / 时程 / 反应谱的「质量从哪来」）。
+ *
+ * ## 为什么要有它
+ *
+ * 在它之前，动力分析的质量**只来自材料密度 × 体积**（femrs 的 lumped mass），
+ * 工况上的 `spec.massSource: 'dead' | 'dead+live'` 只被校验 / 哈希 / UI 使用，
+ * 派生与求解器都不读——选 dead 与 dead+live 得到完全相同的频率。命名质量源
+ * 真正改变质量矩阵：
+ *
+ *  - {@link selfWeight}：是否计入材料密度（自重）质量；缺省 `true`；
+ *  - {@link loadPatterns}：把节点荷载样式的**竖向分量**（fz）按 `/g` 转成质量
+ *    （本期只支持 `NodalLoad`，线 / 面荷载显式拒绝）；
+ *  - {@link addedMasses}：直接给节点附加质量 / 转动惯量（如设备、水箱）。
+ *
+ * ## legacy 兼容
+ *
+ * 工况上的 `spec.massSource: 'dead' | 'dead+live'` 是旧语义：**两者都只取
+ * 材料密度质量**（`dead+live` 也不会把活载转质量）。旧文档行为逐位不变；
+ * 新界面默认写 `spec.massSourceName`，两者同时给是校验错误——
+ * 两套质量源并存会让"到底按哪个算"无法从文档看出来。
+ */
+export interface MassSourceDef {
+  /** 实体 id，文档内唯一；删除不复用。 */
+  readonly id: number
+  /** 质量源名称，文档内唯一；工况按名字引用。 */
+  readonly name: string
+  /**
+   * 是否计入材料密度（自重）质量；缺省 `true`。
+   *
+   * `false` 时该工况的单元密度在适配层**按工况**清零（不改共享 IR），
+   * 因此质量只剩 `loadPatterns` 转来的质量与 `addedMasses`。
+   */
+  readonly selfWeight?: boolean
+  /**
+   * 按荷载样式转质量的引用；缺省 `[]`。
+   *
+   * 本期只支持样式里的 {@link NodalLoad}：取其**全局 Z 分量 fz（N）**，
+   * 质量 `m = |fz| / g` 加到该结点，**三个平动分量都加同一个 m**
+   * （与 SAP2000 的节点质量在三个平动方向都生效一致），转动不加密。
+   * 线 / 面 / 温度 / 应变 / 强制位移荷载**显式拒绝**（不静默忽略）。
+   */
+  readonly loadPatterns?: readonly MassSourcePatternRef[]
+  /** 附加节点质量（6 分量）；缺省 `[]`。 */
+  readonly addedMasses?: readonly AddedNodalMass[]
+}
+
+/**
+ * legacy 质量源取值（`spec.massSource`）。
+ *
+ * 保留读取与求解能力，但语义**固定为材料密度质量**：`dead+live` 不会把活载
+ * 转成质量（本字段引入时就是这个行为）。新文档请用 `spec.massSourceName`。
+ */
+export const LEGACY_MASS_SOURCE_VALUES = ['dead', 'dead+live'] as const
+
+/** 保留的质量源名：与 legacy 取值歧义，禁止用作命名质量源。 */
+export const RESERVED_MASS_SOURCE_NAMES: readonly string[] = LEGACY_MASS_SOURCE_VALUES
+
+/** 重力加速度（m/s²），荷载 → 质量换算用；与求解器缺省一致。 */
+export const STANDARD_GRAVITY = 9.80665
+
+/**
  * 时程工况里的一条「荷载样式 + 时程函数」绑定（SAP2000 风格）。
  *
  * 语义：对 `pattern` 里的**每一条节点荷载**（`NodalLoad`），按它的自由度把
@@ -2368,8 +2461,19 @@ export interface ModalCaseSpec {
   readonly type: 'modal'
   /** 提取阶数，≥1 的整数且 ≤ {@link MAX_MODAL_COUNT}。 */
   readonly numModes: number
-  /** 质量源：只取恒载 / 恒载 + 活载。 */
-  readonly massSource: MassSource
+  /**
+   * **legacy** 质量源：只取恒载 / 恒载 + 活载。
+   *
+   * 保留旧文档的读入口；语义固定为**材料密度质量**（`dead+live` 也不额外转
+   * 质量）。新文档请写 {@link massSourceName}，两者不得同时给出。
+   */
+  readonly massSource?: MassSource
+  /**
+   * **命名质量源**：引用 {@link ProjectDocument.massSources} 里的名字。
+   *
+   * 给出时必须存在；与 legacy {@link massSource} 互斥。省略两者 = 材料密度质量。
+   */
+  readonly massSourceName?: string
   /** 提取方法。 */
   readonly method: ModalMethod
 }
@@ -2405,6 +2509,13 @@ export interface ResponseSpectrumCaseSpec {
   readonly type: 'response-spectrum'
   /** 提供振型的模态工况名（必须存在且 `type === 'modal'`）。 */
   readonly modalCase: string
+  /**
+   * **命名质量源**（可选）：引用 {@link ProjectDocument.massSources} 里的名字。
+   *
+   * 给出时必须存在。省略 = 材料密度质量（与模态工况各自的源相互独立：
+   * 反应谱在自己的求解里重新装配质量矩阵，不能假设与模态工况一致）。
+   */
+  readonly massSourceName?: string
   /** 谱数据（内联点列或具名谱函数引用）。 */
   readonly spectrum: SpectrumInput
   /** 振型组合方式。 */
@@ -2453,6 +2564,12 @@ export interface TimeHistoryCaseSpec {
   readonly method: TimeHistoryMethod
   /** 模态叠加法使用的模态工况名（`method: 'modal'` 时**必填**）。 */
   readonly modalCase?: string
+  /**
+   * **命名质量源**（可选）：引用 {@link ProjectDocument.massSources} 里的名字。
+   *
+   * 给出时必须存在。省略 = 材料密度质量（legacy 行为逐位不变）。
+   */
+  readonly massSourceName?: string
   /** 时间步长（s），> 0。 */
   readonly dt: number
   /** 步数，≥1 的整数；总时长 = `dt × steps`。 */
@@ -3198,6 +3315,13 @@ export interface ProjectDocument {
    * 只有新式 `spec.timeHistoryLoads` / `spec.groundMotionFunction` 按名字引用它。
    */
   readonly timeFunctions?: readonly TimeFunction[]
+  /**
+   * 命名质量源（模态 / 时程 / 反应谱的「质量从哪来」）。
+   *
+   * **可选**：本字段引入之前的文档没有它，缺省等价于"只有材料密度质量"，
+   * 旧文档的派生结果与输入哈希逐位不变。工况按 `spec.massSourceName` 引用。
+   */
+  readonly massSources?: readonly MassSourceDef[]
   readonly loadCases: readonly DocumentLoadCase[]
   readonly loadCombinations: readonly DocumentLoadCombination[]
   // v3 的 `documentStages` 已删除：施工阶段是 `staged-construction` 工况的

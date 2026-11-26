@@ -214,7 +214,10 @@ export const SPECTRUM_INTERPOLATION_OPTIONS = Object.freeze([
 function blankParams() {
   return {
     numModes: '6',
-    massSource: 'dead',
+    /** 命名质量源（空 = 默认材料密度质量）。 */
+    massSourceName: '',
+    /** 旧文档的 legacy 值（'dead' | 'dead+live'）：只在打开旧文档时回填。 */
+    legacyMassSource: '',
     method: 'eigen',
     referenceCase: '',
     linearity: 'linear',
@@ -662,7 +665,10 @@ export function draftFromCase(loadCase) {
   const params = {
     ...defaults,
     numModes: textOf(spec.numModes, defaults.numModes),
-    massSource: typeof spec.massSource === 'string' ? spec.massSource : defaults.massSource,
+    massSourceName:
+      typeof spec.massSourceName === 'string' ? spec.massSourceName : defaults.massSourceName,
+    legacyMassSource:
+      typeof spec.massSource === 'string' ? spec.massSource : defaults.legacyMassSource,
     method: typeof spec.method === 'string' ? spec.method : defaults.method,
     referenceCase: typeof spec.referenceCase === 'string' ? spec.referenceCase : '',
     linearity: typeof spec.linearity === 'string' ? spec.linearity : defaults.linearity,
@@ -1204,6 +1210,24 @@ export function buildCaseDefinition(draft) {
   return definition
 }
 
+/**
+ * 质量源字段 → spec（modal / time-history / response-spectrum 共用）。
+ *
+ * 三种取值：
+ *  - 选命名源 → `massSourceName`；
+ *  - 选旧语义（只在打开含 legacy `spec.massSource` 的旧文档时出现）→ `massSource`；
+ *  - 默认 → 两个字段都不写（= 材料密度质量，与引入质量源之前的行为一致）。
+ *
+ * 绝不同时写两者：文档校验把它当错误，两套质量源并存时"按哪个算"无法从文档看出来。
+ */
+function massSourceSpecFields(params) {
+  const name = String(params?.massSourceName ?? '').trim()
+  if (name !== '') return { massSourceName: name }
+  const legacy = params?.legacyMassSource
+  if (legacy === 'dead' || legacy === 'dead+live') return { massSource: legacy }
+  return {}
+}
+
 /** 按类型构造 spec；同类型编辑时把本窗口不编辑的字段原样带回。 */
 function specFromDraft(draft) {
   const params = draft.params ?? blankParams()
@@ -1244,10 +1268,11 @@ function specFromDraft(draft) {
       if (numModes === undefined) {
         throw new Error('buildCaseDefinition：模态阶数非法，调用方必须先跑 caseDraftErrors。')
       }
+      const massSourceFields = massSourceSpecFields(params)
       return {
         type: 'modal',
         numModes,
-        massSource: params.massSource === 'dead+live' ? 'dead+live' : 'dead',
+        ...massSourceFields,
         method: params.method === 'ritz' ? 'ritz' : 'eigen',
       }
     }
@@ -1286,6 +1311,7 @@ function specFromDraft(draft) {
       }
       return {
         type: 'time-history',
+        ...massSourceSpecFields(params),
         linearity: params.linearity === 'nonlinear' ? 'nonlinear' : 'linear',
         method: params.thMethod === 'modal' ? 'modal' : 'direct',
         dt,
@@ -1300,12 +1326,14 @@ function specFromDraft(draft) {
       }
     }
     case 'response-spectrum': {
+      validateMassSourceSelection(params, document, push)
       const damping = numberFromText(params.damping)
       if (damping === undefined) {
         throw new Error('buildCaseDefinition：阻尼比非法，调用方必须先跑 caseDraftErrors。')
       }
       return {
         type: 'response-spectrum',
+        ...massSourceSpecFields(params),
         modalCase: String(params.modalCase ?? '').trim(),
         spectrum: spectrumFromDraft(params),
         combination:
@@ -1371,6 +1399,35 @@ function isContinuationPredecessor(loadCase) {
  * @param {{ editingName?: string }} [options] `editingName` = 正在编辑的工况名
  *   （同名不算重复、续算排除自己）。
  */
+/**
+ * 质量源选择校验：命名源必须存在；legacy 与命名源不能同时生效。
+ *
+ * 界面的下拉是"默认 / 已定义源 / （旧文档的）旧语义"三选一，正常操作不会
+ * 同时给出两者；这里兜住"编辑坏文档"与"程序里直接构造草稿"两种情形。
+ */
+function validateMassSourceSelection(params, document, push) {
+  const name = String(params?.massSourceName ?? '').trim()
+  const legacy = params?.legacyMassSource
+  const hasLegacy = legacy === 'dead' || legacy === 'dead+live'
+  if (name !== '' && hasLegacy) {
+    push('spec.massSourceName', t('workbench.case.mass.conflict'))
+    return
+  }
+  if (name === '') return
+  const sources = Array.isArray(document?.massSources) ? document.massSources : []
+  if (!sources.some((source) => source?.name === name)) {
+    push(
+      'spec.massSourceName',
+      t('workbench.case.mass.missing', {
+        name: JSON.stringify(name),
+        sources:
+          sources.map((source) => JSON.stringify(source?.name)).join(t('workbench.list-separator')) ||
+          t('workbench.case.mass.none'),
+      }),
+    )
+  }
+}
+
 export function caseDraftErrors(draft, document, options = {}) {
   const errors = []
   const push = (field, message) => errors.push({ field, message })
@@ -1530,6 +1587,7 @@ export function caseDraftErrors(draft, document, options = {}) {
       } else if (modes > MAX_MODAL_COUNT) {
         push('spec.numModes', t('workbench.case.spec.num-modes-max', { max: MAX_MODAL_COUNT }))
       }
+      validateMassSourceSelection(params, document, push)
       break
     }
     case 'buckling': {
@@ -2367,6 +2425,58 @@ export function openCaseDialog(api, options = {}) {
       add(fieldRow(doc, label, input))
       return input
     }
+    /**
+     * 质量源下拉：默认（材料密度）+ 已定义源 + 旧文档的 legacy 值。
+     *
+     * 为什么不能只列命名源：旧文档的 `spec.massSource` 必须能**原样看到并保留**，
+     * 否则打开旧文档改个阶数就会把 legacy 值悄悄换成默认。旧语义在下拉里显式
+     * 标注"= 材料密度"，避免用户以为它像命名源一样改变质量矩阵。
+     */
+    const addMassSourceSelect = (field, params) => {
+      const sources = Array.isArray(currentDocument?.massSources)
+        ? currentDocument.massSources
+        : []
+      const legacy = params.legacyMassSource
+      const hasLegacy = legacy === 'dead' || legacy === 'dead+live'
+      const choices = [
+        { value: '', get label() { return t('workbench.case.mass.default') } },
+        ...sources.map((source) => ({
+          value: String(source.name),
+          label: String(source.name),
+        })),
+      ]
+      if (hasLegacy) {
+        choices.push({
+          value: `legacy:${legacy}`,
+          get label() {
+            return t('workbench.case.mass.legacy', { value: String(legacy) })
+          },
+        })
+      }
+      const current =
+        params.massSourceName !== undefined && String(params.massSourceName) !== ''
+          ? String(params.massSourceName)
+          : hasLegacy
+            ? `legacy:${legacy}`
+            : ''
+      const control = select(doc, classNameOf(field), choices, current)
+      bindInvalid(field, control)
+      control.addEventListener('change', () => {
+        const value = control.value
+        if (value.startsWith('legacy:')) {
+          draft.params.legacyMassSource = value.slice('legacy:'.length)
+          draft.params.massSourceName = ''
+        } else {
+          draft.params.legacyMassSource = ''
+          draft.params.massSourceName = value
+        }
+        refresh()
+      })
+      // 不登记到 paramControls：readDraft 会用 control.value 覆盖草稿，而这里的
+      // 值是 'legacy:dead' 这类**界面编码**，不是文档字段。选择时已直接写草稿。
+      add(fieldRow(doc, t('workbench.case.mass.source'), control))
+      return control
+    }
     const addDatalistText = (field, label, value, names) => {
       const list = el(doc, 'datalist', `case-datalist-${paramKey(field)}`)
       list.id = `${CASE_DIALOG_ID}-${paramKey(field)}`
@@ -2840,19 +2950,14 @@ export function openCaseDialog(api, options = {}) {
         break
       case 'modal':
         addNumber('spec.numModes', t('workbench.case.dialog.num-modes'), draft.params.numModes)
-        addSelect(
-          'spec.massSource',
-          t('workbench.case.dialog.mass-source'),
-          MASS_SOURCE_OPTIONS,
-          draft.params.massSource,
-        )
+        addMassSourceSelect('spec.massSourceName', draft.params)
         addSelect(
           'spec.method',
           t('workbench.case.dialog.method'),
           MODAL_METHOD_OPTIONS,
           draft.params.method,
         )
-        paramsNote.textContent = t('workbench.case.dialog.modal-note')
+        paramsNote.textContent = t('workbench.case.dialog.modal-note') + ' ' + t('workbench.case.mass.note')
         break
       case 'buckling':
         addNumber(
@@ -2869,6 +2974,7 @@ export function openCaseDialog(api, options = {}) {
         paramsNote.textContent = t('workbench.case.dialog.reference-note')
         break
       case 'time-history':
+        addMassSourceSelect('spec.massSourceName', draft.params)
         addSelect(
           'spec.linearity',
           t('workbench.case.dialog.linearity'),
@@ -2899,6 +3005,7 @@ export function openCaseDialog(api, options = {}) {
         paramsNote.textContent = t('workbench.case.dialog.th-note')
         break
       case 'response-spectrum':
+        addMassSourceSelect('spec.massSourceName', draft.params)
         addDatalistText(
           'spec.modalCase',
           t('workbench.case.dialog.modal-case'),

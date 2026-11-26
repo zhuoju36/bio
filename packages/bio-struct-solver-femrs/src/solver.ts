@@ -47,6 +47,7 @@ import type {
   AnalysisType,
   ArcLengthOutcome,
   BucklingOutcome,
+  CaseMassSource,
   CaseOutcome,
   CaseResult,
   ChainSolveInput,
@@ -1937,7 +1938,10 @@ export class FemrsSolver implements StructSolverService {
 
     const femrsModel = new module.FemModel(model.dofs)
     // 模态不需要荷载（传 undefined 表示不施加任何单元荷载）。
-    this.#buildGeometry(femrsModel, model, undefined)
+    // 质量源决定本工况是否计入材料密度质量，并追加节点集中质量。
+    const massSource = model.loadCases[0]?.massSource
+    this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
+    this.#applyNodalMasses(femrsModel, model, '模态分析')
     this.#applyRestraints(femrsModel, model, 'linear', rejectNodeAxes('模态分析（modal）'))
 
     const result = femrsModel.solveModal(numModes)
@@ -1991,7 +1995,9 @@ export class FemrsSolver implements StructSolverService {
 
     const femrsModel = new module.FemModel(model.dofs)
     // 谱组合不需要荷载（传 undefined 表示不施加任何荷载）。
-    this.#buildGeometry(femrsModel, model, undefined)
+    const massSource = model.loadCases[0]?.massSource
+    this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
+    this.#applyNodalMasses(femrsModel, model, '反应谱分析')
     this.#applyRestraints(
       femrsModel,
       model,
@@ -2106,7 +2112,9 @@ export class FemrsSolver implements StructSolverService {
 
     const femrsModel = new module.FemModel(model.dofs)
     // 不施加静力荷载（单元 udl / 静力结点力都不进入瞬态分析）。
-    this.#buildGeometry(femrsModel, model, undefined)
+    const massSource = model.loadCases[0]?.massSource
+    this.#buildGeometry(femrsModel, model, undefined, 'linear', undefined, massSource)
+    this.#applyNodalMasses(femrsModel, model, '时程分析')
     this.#applyRestraints(
       femrsModel,
       model,
@@ -2821,7 +2829,24 @@ export class FemrsSolver implements StructSolverService {
    *
    * @param label 分析名称，用于把错误写成"模态分析需要质量" / "时程分析需要质量"
    */
-  #assertMass(model: AnalysisModel, label: string): void {
+  #assertMass(model: CaseSolveView, label: string): void {
+    const massSource = model.loadCases[0]?.massSource
+    // 质量源把自重质量关掉时，单元密度**本来就不写**（见 #buildGeometry），
+    // 再要求每个单元有 density 会拒绝一份合法的"只用附加质量"的模型。
+    // 反过来，此时必须确认附加质量真的非零，否则质量矩阵全零。
+    if (massSource?.selfWeight === false) {
+      const positive = massSource.nodalMasses.some((entry) =>
+        entry.values.some((value) => Number.isFinite(value) && value > 0),
+      )
+      if (!positive) {
+        throw new Error(
+          `${label}的质量源把 selfWeight 设为 false，但没有任何附加节点质量：` +
+            '质量矩阵将全为零，固有频率 / 位移历史无意义。' +
+            '请在质量源里补上 addedMasses / 节点荷载样式，或把 selfWeight 改回 true。',
+        )
+      }
+      return
+    }
     for (const element of model.elements) {
       if (this.#density(element) !== undefined) continue
       const fromProps = element.props?.['material']
@@ -2839,6 +2864,49 @@ export class FemrsSolver implements StructSolverService {
           '固有频率 / 位移历史无意义。' +
           '请在材料定义里补上 density（kg/m³），或改用线性静力分析。',
       )
+    }
+  }
+
+  /**
+   * 把本工况质量源里的**节点集中质量**交给内核（模态 / 时程 / 反应谱）。
+   *
+   * `values` 是 6 分量（kg / kg·m²），按模型自由度施加前 `dofs` 个：
+   *  - 6 自由度：平动 0..2 + 转动 3..5；
+   *  - 3 自由度：只有平动 0..2；转动分量非零时 IR 校验已拦，这里再兜一层
+   *    （`solve` 可以被绕过校验直接调用）。
+   *
+   * 内核 `addNodalMass` 是**累加**语义，同结点同分量已由派生求和成一条，
+   * 不会重复施加。
+   */
+  #applyNodalMasses(
+    femrsModel: FemrsModel,
+    model: CaseSolveView,
+    label: string,
+  ): void {
+    const massSource = model.loadCases[0]?.massSource
+    if (massSource === undefined) return
+    for (const entry of massSource.nodalMasses) {
+      for (const [component, value] of entry.values.entries()) {
+        if (component >= 6) break
+        if (component >= model.dofs) {
+          if (value !== 0) {
+            throw new Error(
+              `${label}的质量源在结点 ${entry.node} 的第 ${component} 自由度上给了 ` +
+                `质量 ${String(value)}，但模型每结点只有 ${model.dofs} 个自由度；` +
+                '转动惯量无处施加，会被静默丢掉。请删掉转动分量，或把模型改为 6 自由度。',
+            )
+          }
+          continue
+        }
+        if (value === 0) continue
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error(
+            `${label}的质量源在结点 ${entry.node}、分量 ${component} 上给了非法质量 ` +
+              `${String(value)}：必须是有限非负数。`,
+          )
+        }
+        femrsModel.addNodalMass(entry.node, component, value)
+      }
     }
   }
 
@@ -3065,6 +3133,14 @@ export class FemrsSolver implements StructSolverService {
      * （模态 / 时程的密度用于质量，与自重范围无关）。
      */
     gravityElements?: ReadonlySet<number>,
+    /**
+     * 本工况的质量源（只由模态 / 时程 / 反应谱传）。
+     *
+     * `selfWeight === false` 时**本工况**的单元密度一律置 0：质量只来自
+     * `addNodalMass`。这是一个**按工况的建模决定**，不改共享 IR——同一份 IR
+     * 里的静力工况仍然按材料密度施加自重/质量（静力不读质量源）。
+     */
+    massSource?: CaseMassSource,
   ): ReadonlyMap<number, FrameDeadLoad> {
     const coords = new Map<number, Vector3>()
     for (const node of model.nodes) {
@@ -3075,9 +3151,12 @@ export class FemrsSolver implements StructSolverService {
 
     // 单元密度：`gravityElements` 缺省时不动；给了范围时，未列出的单元传 0
     // （内核语义 `density > 0` 才产生自重与质量，所以 0 = 不施加）。
+    // `massSource.selfWeight === false` 更进一步：本工况完全不写密度。
     // 这里不重写自重装配——内核的 `self_weight` 是唯一的体积力实现
     // （杆件 ρ·A·g、壳 ρ·t·g 的角点分配）；改写它必然与内核漂移（ADR-0022 §二④）。
+    const massSelfWeight = massSource?.selfWeight !== false
     const effectiveDensity = (element: AnalysisElement): number | undefined => {
+      if (!massSelfWeight) return 0
       const density = this.#density(element)
       if (density === undefined) return undefined
       if (gravityElements === undefined) return density

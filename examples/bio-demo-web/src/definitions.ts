@@ -43,9 +43,12 @@ import {
   SECTION_SHAPE_KINDS,
   createBuiltinSectionShapeRegistry,
   inspectTimeFunctionWaveform,
+  massSourceDefinitionIssues,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   LibraryRegistry,
+  LoadPattern,
+  MassSourceDef,
   MaterialDef,
   MaterialKind,
   ProjectDocument,
@@ -114,6 +117,12 @@ export interface DefinitionUsage {
    * 删除保护也按它判断。legacy 内联波形没有函数引用，不计入。
    */
   readonly functions: Readonly<Record<string, number>>
+  /**
+   * 质量源被工况（`spec.massSourceName`）引用的次数（键是质量源 id 的字符串形式）。
+   *
+   * 与函数同一形状：删除保护、模型树"被 N 个工况引用"都用它。
+   */
+  readonly massSources: Readonly<Record<string, number>>
 }
 
 /** `GET /api/struct/definitions` 的载荷。 */
@@ -122,6 +131,8 @@ export interface DefinitionsSnapshot {
   readonly sections: readonly SectionDef[]
   /** 时程函数（SAP2000 风格的波形定义）；旧文档没有它 → 空数组。 */
   readonly timeFunctions: readonly TimeFunction[]
+  /** 命名质量源（模态 / 时程 / 反应谱）；旧文档没有它 → 空数组。 */
+  readonly massSources: readonly MassSourceDef[]
   readonly usage: DefinitionUsage
 }
 
@@ -266,7 +277,27 @@ export function definitionUsage(document: ProjectDocument): DefinitionUsage {
     const groundMotionFunction = spec['groundMotionFunction']
     if (isRecord(groundMotionFunction)) noteFunction(groundMotionFunction['function'])
   }
-  return { materials, sections, functions }
+  // 质量源按**工况引用**计数（`spec.massSourceName`）。
+  const massSourceIdByName = new Map<string, number>()
+  for (const massSource of Array.isArray(document.massSources) ? document.massSources : []) {
+    if (isEntityId(massSource.id) && isNonEmptyString(massSource.name)) {
+      if (!massSourceIdByName.has(massSource.name)) {
+        massSourceIdByName.set(massSource.name, massSource.id)
+      }
+    }
+  }
+  const massSources: Record<string, number> = {}
+  for (const loadCase of Array.isArray(document.loadCases) ? document.loadCases : []) {
+    if (!isRecord(loadCase)) continue
+    const spec = isRecord(loadCase.spec) ? loadCase.spec : undefined
+    const massSourceName = spec === undefined ? undefined : spec['massSourceName']
+    if (typeof massSourceName !== 'string') continue
+    const id = massSourceIdByName.get(massSourceName)
+    if (id === undefined) continue
+    const key = String(id)
+    massSources[key] = (massSources[key] ?? 0) + 1
+  }
+  return { materials, sections, functions, massSources }
 }
 
 /** 读一次定义快照（材料 / 截面 / 使用计数）。 */
@@ -276,6 +307,7 @@ export function definitionsSnapshot(service: DefinitionService): DefinitionsSnap
     materials: document.materials,
     sections: document.sections,
     timeFunctions: Array.isArray(document.timeFunctions) ? document.timeFunctions : [],
+    massSources: Array.isArray(document.massSources) ? document.massSources : [],
     usage: definitionUsage(document),
   }
 }
@@ -1084,6 +1116,219 @@ export function importDefinitionRequest(
     return {
       ok: false,
       error: { code: 'import-failed', message: messageOf(error), field: 'libraryId' },
+    }
+  }
+}
+
+/* ─────────────────────────── 质量源 ─────────────────────────── */
+
+/** 一次质量源编辑的结果。 */
+export type MassSourceMutation =
+  | {
+      readonly ok: true
+      readonly kind: 'mass-source'
+      readonly action: DefinitionAction
+      readonly id: number
+    }
+  | { readonly ok: false; readonly error: DefinitionError }
+
+/**
+ * 处理一次**命名质量源**编辑（create / update / delete）。
+ *
+ * 与材料 / 截面 / 时程函数同一套入口约定：
+ *  - 名字唯一、非空，且不能用 legacy 保留名（`dead` / `dead+live`）；
+ *  - 定义内容（自重开关、荷载样式可转质量、附加质量 6 分量）走契约包的
+ *    `massSourceDefinitionIssues`——与文档校验 / 派生同一份实现；
+ *  - 全部走 `service.edit()`（可撤销 + 发 document-changed + 与求解互斥）。
+ *
+ * 删除保护：仍被工况的 `spec.massSourceName` 引用时拒绝并点名工况——
+ * 级联改回默认质量会让频率悄悄变化，却没有任何提示。
+ */
+export function massSourceDefinitionRequest(
+  service: DefinitionService,
+  payload: unknown,
+): MassSourceMutation {
+  if (!isRecord(payload)) {
+    return { ok: false, error: { code: 'invalid-request', message: '请求体必须是对象。', field: 'body' } }
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'delete') {
+    return {
+      ok: false,
+      error: {
+        code: 'action-invalid',
+        message: `action 必须是 create / update / delete 之一，实际 ${describeValue(action)}。`,
+        field: 'action',
+      },
+    }
+  }
+
+  const document = currentDocument(service)
+  if (!document.ok) return { ok: false, error: document.error }
+  const doc = document.document
+  const massSources = Array.isArray(doc.massSources) ? doc.massSources : []
+
+  /** 引用了该质量源名的工况。 */
+  const referencesOf = (name: string): string[] => {
+    const names: string[] = []
+    for (const loadCase of doc.loadCases) {
+      if (!isRecord(loadCase)) continue
+      const spec = isRecord(loadCase.spec) ? loadCase.spec : undefined
+      if (spec === undefined) continue
+      if (spec['massSourceName'] === name && typeof loadCase.name === 'string') {
+        names.push(loadCase.name)
+      }
+    }
+    return names
+  }
+
+  if (action === 'delete') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return { ok: false, error: { code: 'id-invalid', message: `删除质量源需要正整数 id，实际 ${describeValue(id)}。`, field: 'id' } }
+    }
+    const massSource = massSources.find((item) => item.id === id)
+    if (massSource === undefined) {
+      return {
+        ok: false,
+        error: { code: 'mass-source-not-found', message: `质量源 id ${id} 不在当前文档中，可能已被删除。`, field: 'id' },
+      }
+    }
+    const references = referencesOf(massSource.name)
+    if (references.length > 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'mass-source-in-use',
+          message:
+            `质量源「${massSource.name}」被 ${references.length} 个工况引用` +
+            `（${references.map((name) => JSON.stringify(name)).join('、')}），不能删除。` +
+            '请先把这些工况改到别的质量源（或改回默认材料密度质量），再删除。',
+          field: 'id',
+        },
+      }
+    }
+    try {
+      service.edit((store) => {
+        store.removeMassSource(id)
+      })
+    } catch (error) {
+      return { ok: false, error: { code: 'mass-source-delete-failed', message: messageOf(error), field: 'id' } }
+    }
+    return { ok: true, kind: 'mass-source', action, id }
+  }
+
+  const rawTargetId = action === 'update' ? payload['id'] : undefined
+  const targetId = action === 'update' && isEntityId(rawTargetId) ? rawTargetId : undefined
+  if (action === 'update' && targetId === undefined) {
+    return { ok: false, error: { code: 'id-invalid', message: `更新质量源需要正整数 id，实际 ${describeValue(rawTargetId)}。`, field: 'id' } }
+  }
+  const existing = targetId === undefined ? undefined : massSources.find((item) => item.id === targetId)
+  if (action === 'update' && existing === undefined) {
+    return { ok: false, error: { code: 'mass-source-not-found', message: `质量源 id ${describeValue(targetId)} 不在当前文档中，可能已被删除。`, field: 'id' } }
+  }
+
+  const raw = payload['massSource']
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'mass-source-invalid',
+        message: '缺少 massSource 对象：请求体应形如 {"action":"create","massSource":{...}}。',
+        field: 'massSource',
+      },
+    }
+  }
+  const name = isNonEmptyString(raw['name']) ? raw['name'].trim() : ''
+  if (name === '') {
+    return { ok: false, error: { code: 'mass-source-name-invalid', message: '质量源名称不能为空。', field: 'massSource.name' } }
+  }
+  if (massSources.some((item) => item.id !== existing?.id && item.name.trim() === name)) {
+    return {
+      ok: false,
+      error: {
+        code: 'mass-source-name-duplicate',
+        message: `质量源名称「${name}」已存在，请换一个名字（工况按名字引用质量源，重名无法区分）。`,
+        field: 'massSource.name',
+      },
+    }
+  }
+
+  // 单条定义内容：与文档校验 / 派生同一份实现。上下文的样式 / 构件来自当前文档。
+  const patternByName = new Map<string, LoadPattern>()
+  for (const pattern of doc.patterns) {
+    if (!patternByName.has(pattern.name)) patternByName.set(pattern.name, pattern)
+  }
+  const memberIds = new Set(doc.members.map((member) => member.id))
+  const issues = massSourceDefinitionIssues(
+    { ...raw, id: existing?.id ?? 0 },
+    `质量源 ${JSON.stringify(name)}`,
+    'massSource',
+    { patternByName, memberIds },
+  )
+  const firstIssue = issues[0]
+  if (firstIssue !== undefined) {
+    return { ok: false, error: { code: firstIssue.code, message: firstIssue.message, field: firstIssue.field } }
+  }
+
+  // 规范化形状：只写用户真正给出的字段（缺省语义保持在文档层）。
+  const definition: Omit<MassSourceDef, 'id'> = {
+    name,
+    ...(typeof raw['selfWeight'] === 'boolean' ? { selfWeight: raw['selfWeight'] } : {}),
+    ...(Array.isArray(raw['loadPatterns'])
+      ? {
+          loadPatterns: raw['loadPatterns'].map((entry) => {
+            const ref = entry as { readonly pattern: string; readonly factor?: number }
+            return ref.factor === undefined
+              ? { pattern: ref.pattern }
+              : { pattern: ref.pattern, factor: ref.factor }
+          }),
+        }
+      : {}),
+    ...(Array.isArray(raw['addedMasses'])
+      ? {
+          addedMasses: raw['addedMasses'].map((entry) => {
+            const mass = entry as {
+              readonly target: { readonly member: number; readonly end: 'i' | 'j' }
+              readonly components: readonly number[]
+            }
+            // 断言说明：massSourceDefinitionIssues 已确认 components 是长度 6
+            // 的有限数数组；这里只做形状拷贝。
+            return {
+              target: { member: mass.target.member, end: mass.target.end },
+              components: [
+                mass.components[0]!,
+                mass.components[1]!,
+                mass.components[2]!,
+                mass.components[3]!,
+                mass.components[4]!,
+                mass.components[5]!,
+              ] as const,
+            }
+          }),
+        }
+      : {}),
+  }
+
+  try {
+    if (action === 'create') {
+      let createdId = 0
+      service.edit((store) => {
+        createdId = store.addMassSource(definition)
+      })
+      return { ok: true, kind: 'mass-source', action, id: createdId }
+    }
+    if (targetId === undefined) {
+      return { ok: false, error: { code: 'id-invalid', message: '更新质量源需要正整数 id。', field: 'id' } }
+    }
+    service.edit((store) => {
+      store.updateMassSource(targetId, definition)
+    })
+    return { ok: true, kind: 'mass-source', action, id: targetId }
+  } catch (error) {
+    return {
+      ok: false,
+      error: { code: `${action}-mass-source-failed`, message: messageOf(error), field: 'massSource' },
     }
   }
 }

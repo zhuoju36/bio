@@ -80,6 +80,7 @@ import type {
   Load,
   LoadPattern,
   MaterialDef,
+  MassSourceDef,
   MemberEnd,
   NodalLoad,
   NotImplementedPatternKind,
@@ -95,6 +96,9 @@ import type {
 // 时程函数的波形规则必须与编辑端点 / 派生层**同一份实现**：三处各写一遍必然
 // 漂移成"界面能存、校验说坏、派生又按另一套算"。
 import { inspectTimeFunctionWaveform } from './time-functions.ts'
+// 质量源的单条定义校验必须与 store 写入口**同一份实现**：两处各写一遍必然
+// 漂移成"界面能存、打开文档才报坏"。
+import { massSourceDefinitionIssues } from './mass-sources.ts'
 // 端部释放的写法/机构规则必须与 IR 校验、派生**同一份实现**：
 // 三处各写一遍必然漂移成"文档说合法、IR 说机构"。
 import { parseReleaseEnd, releaseMechanismIssues } from './releases.ts'
@@ -2095,6 +2099,11 @@ export function validateProjectDocument(
     doc.timeFunctions === undefined
       ? []
       : arrayOf<TimeFunction>(doc.timeFunctions, 'timeFunctions', add)
+  // `massSources` 同样是**可选**字段：旧文档没有它，缺省 = 只有材料密度质量。
+  const massSources =
+    doc.massSources === undefined
+      ? []
+      : arrayOf<MassSourceDef>(doc.massSources, 'massSources', add)
   const loadCases = arrayOf<DocumentLoadCase>(doc.loadCases, 'loadCases', add)
   const loadCombinations = arrayOf<DocumentLoadCombination>(
     doc.loadCombinations,
@@ -2206,6 +2215,7 @@ export function validateProjectDocument(
     links,
     patterns,
     timeFunctions,
+    massSources,
   ])
   if (!Number.isInteger(doc.nextId) || doc.nextId < 1) {
     add(
@@ -2268,6 +2278,14 @@ export function validateProjectDocument(
     add,
   )
   checkTimeFunctionDefinitions(timeFunctions, add)
+  // ── 质量源：id / 名字唯一 + 荷载样式 / 附加质量引用 ─────────────────
+  collectIds<MassSourceDef>(
+    massSources,
+    'mass-source-duplicate',
+    'mass-source-id-invalid',
+    '质量源',
+    add,
+  )
   // ── 工况 / 组合的**名字**唯一（v4 没有实体 id，名字就是身份键） ────
   // 重名会让"组合引用哪条工况""改哪条工况的结果要失效谁"变成不确定；
   // 两种情况都必须是 error，不能靠"后写覆盖"。
@@ -2364,6 +2382,15 @@ export function validateProjectDocument(
     const name: unknown = timeFunction['name']
     if (typeof name !== 'string' || name.length === 0) continue
     if (!timeFunctionByName.has(name)) timeFunctionByName.set(name, timeFunction)
+  }
+  // ── 质量源：定义本身的引用（样式 / 构件 / 6 分量） ──────────────────
+  // 必须在 patternByName 之后：判断"样式里是不是只有节点荷载"要读样式内容。
+  checkMassSourceDefinitions(massSources, patternByName, memberIds, add)
+  /** 合法的质量源名集合（工况引用检查用；非法定义已在上面报过）。 */
+  const massSourceNames = new Set<string>()
+  for (const massSource of massSources) {
+    const name: unknown = massSource['name']
+    if (typeof name === 'string' && name.length > 0) massSourceNames.add(name)
   }
   const referencedPatternIds = new Set<number>()
   /** 只被使用阶段工况引用的样式 id（全模型自重口径）。 */
@@ -4220,7 +4247,7 @@ export function validateProjectDocument(
       add(
         'case-spec-missing',
         `${caseLabel} 缺少 spec（${type} 的专属参数）；每种工况类型都有必填参数，` +
-          '请按该类型的 spec 补齐（例如 modal 需要 numModes / massSource / method）。',
+          '请按该类型的 spec 补齐（例如 modal 需要 numModes / method，质量源 massSourceName 可选）。',
         'error',
         subject,
       )
@@ -4233,7 +4260,7 @@ export function validateProjectDocument(
         subject,
       )
     } else {
-      checkCaseSpec(loadCase, rawSpec, caseLabel, subject, caseByName, add)
+      checkCaseSpec(loadCase, rawSpec, caseLabel, subject, caseByName, massSourceNames, add)
     }
 
     // ── 荷载样式引用（名字） ───────────────────────────────────────
@@ -4892,8 +4919,71 @@ function checkCaseSpec(
   caseLabel: string,
   subject: string,
   caseByName: ReadonlyMap<string, DocumentLoadCase>,
+  massSourceNames: ReadonlySet<string>,
   add: AddIssue,
 ): void {
+  /**
+   * 命名质量源引用检查：给了就必须存在。
+   *
+   * 与 legacy `massSource` 的互斥由各分支自己报（反应谱没有 legacy 字段）。
+   * 质量源只对动力分析有意义，所以这里只在 modal / time-history /
+   * response-spectrum 三个类型里调用。
+   */
+  const checkMassSourceName = (): void => {
+    const rawName: unknown = spec['massSourceName']
+    if (rawName === undefined) return
+    if (typeof rawName !== 'string' || rawName.trim().length === 0) {
+      add(
+        'mass-source-name-invalid',
+        `${caseLabel} 的 spec.massSourceName 必须是非空字符串（实际 ${describeValue(rawName)}）；` +
+          '它引用文档里一条命名质量源，空名字无法定位。',
+        'error',
+        subject,
+      )
+      return
+    }
+    if (!massSourceNames.has(rawName)) {
+      const available = [...massSourceNames]
+      add(
+        'mass-source-not-found',
+        `${caseLabel} 的质量源 ${JSON.stringify(rawName)} 不存在；` +
+          (available.length > 0
+            ? `现有质量源：${available.map((name) => JSON.stringify(name)).join('、')}。`
+            : '文档里还没有任何命名质量源（请在「定义 → 质量源…」里新建）。'),
+        'error',
+        subject,
+      )
+    }
+  }
+  // 质量源只对需要质量矩阵的分析有意义；其它类型给出可操作的 warning
+  // （不是静默忽略——用户会以为"设了质量源"对静力/屈曲有影响）。
+  if (
+    loadCase.type !== 'modal' &&
+    loadCase.type !== 'time-history' &&
+    loadCase.type !== 'response-spectrum' &&
+    spec['massSourceName'] !== undefined
+  ) {
+    add(
+      'masssource-not-applicable',
+      `${caseLabel}（${caseTypeLabel(loadCase.type)}）给了 spec.massSourceName：` +
+        '质量源只影响需要质量矩阵的分析（模态 / 时程 / 反应谱），对静力 / 屈曲结果没有任何作用。',
+      'warning',
+      subject,
+    )
+  }
+  /** legacy `massSource` 与命名源的互斥。 */
+  const checkMassSourceExclusive = (): void => {
+    if (spec['massSourceName'] === undefined) return
+    if (spec['massSource'] === undefined) return
+    add(
+      'mass-source-conflict',
+      `${caseLabel} 同时给了 spec.massSource（legacy）与 spec.massSourceName（命名源）；` +
+        '两套质量源并存时"按哪个算"无法从文档看出来。请只保留一种：' +
+        '旧文档的 legacy 语义固定为材料密度质量，新文档请用 massSourceName。',
+      'error',
+      subject,
+    )
+  }
   const requireCaseOfType = (
     rawCase: unknown,
     field: string,
@@ -4972,15 +5062,23 @@ function checkCaseSpec(
         MAX_MODAL_COUNT,
       )
       const massSource: unknown = spec['massSource']
-      if (massSource !== 'dead' && massSource !== 'dead+live') {
+      if (
+        massSource !== undefined &&
+        massSource !== 'dead' &&
+        massSource !== 'dead+live'
+      ) {
         add(
           'case-field-invalid',
           `${caseLabel} 的 spec.massSource=${describeValue(massSource)} 非法；` +
-            "只接受 'dead'（仅恒载）或 'dead+live'（恒载 + 活载）。",
+            "只接受 'dead'（仅恒载）或 'dead+live'（恒载 + 活载）。" +
+            '⚠️ 这是 legacy 语义：两者都只取材料密度质量（dead+live 也不额外转质量）；' +
+            '要真正改变质量矩阵请用 spec.massSourceName 引用命名质量源。',
           'error',
           subject,
         )
       }
+      checkMassSourceExclusive()
+      checkMassSourceName()
       const method: unknown = spec['method']
       if (method !== 'eigen' && method !== 'ritz') {
         add(
@@ -4995,6 +5093,7 @@ function checkCaseSpec(
 
     case 'response-spectrum': {
       requireCaseOfType(spec['modalCase'], 'spec.modalCase', ['modal'])
+      checkMassSourceName()
       const combination: unknown = spec['combination']
       if (combination !== 'cqc' && combination !== 'srss' && combination !== 'abs') {
         add(
@@ -5139,6 +5238,7 @@ function checkCaseSpec(
     }
 
     case 'time-history': {
+      checkMassSourceName()
       const linearity: unknown = spec['linearity']
       if (linearity !== 'linear' && linearity !== 'nonlinear') {
         add(
@@ -6076,6 +6176,52 @@ function checkTablePoints(
     previous = t
   }
   return true
+}
+
+/**
+ * 命名质量源的**定义级**校验：名字唯一 + 单条定义内容。
+ *
+ * 单条内容（自重开关、样式可转质量、附加质量 6 分量）由
+ * {@link massSourceDefinitionIssues} 统一实现——与 store 的写入口共用一份，
+ * 不会出现"界面能存、打开才报坏"的两套标准。这里只补**跨条目**的名字唯一性。
+ */
+function checkMassSourceDefinitions(
+  massSources: readonly MassSourceDef[],
+  patternByName: ReadonlyMap<string, LoadPattern>,
+  memberIds: ReadonlySet<number>,
+  add: AddIssue,
+): void {
+  const context = { patternByName, memberIds }
+  const names = new Set<string>()
+  massSources.forEach((massSource, index) => {
+    const rawName: unknown = massSource['name']
+    const name = typeof rawName === 'string' ? rawName : ''
+    const label =
+      name === '' ? `质量源 massSources[${index}]` : `质量源 ${JSON.stringify(name)}`
+    const subject = name === '' ? `massSources[${index}]` : name
+    if (name.trim() === '') {
+      add(
+        'mass-source-name-invalid',
+        `massSources[${index}].name 必须是非空字符串（实际 ${describeValue(rawName)}）；` +
+          '工况按名字引用质量源，名字缺失等于无法被引用。',
+        'error',
+        subject,
+      )
+    } else if (names.has(name)) {
+      add(
+        'mass-source-name-duplicate',
+        `质量源名 ${JSON.stringify(name)} 重复；工况按名字引用质量源，` +
+          '重名会让"引用的是哪一条"变成不确定。请改名。',
+        'error',
+        subject,
+      )
+    } else {
+      names.add(name)
+    }
+    for (const issue of massSourceDefinitionIssues(massSource, label, `massSources[${index}]`, context)) {
+      add(issue.code, issue.message, 'error', subject)
+    }
+  })
 }
 
 /**

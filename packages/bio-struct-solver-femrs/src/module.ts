@@ -353,6 +353,19 @@ export interface FemrsArcLengthResult {
 /** femrs 的模型对象。 */
 export interface FemrsModel {
   addNode(id: number, x: number, y: number, z: number): void
+  /**
+   * 给结点加**集中质量**（模态 / 时程 / 反应谱用）。
+   *
+   * 语义以 `femrs/crates/fem-wasm/src/lib.rs` 的 `add_nodal_mass` 与内核
+   * `Model::add_nodal_mass` 为准：
+   *  - `node` 必须是已加入模型的结点，否则报 `UNKNOWN_NODE`；
+   *  - `comp` 是**每结点自由度序号**（0..ndf−1）：6 自由度模型里 0..2 是平动质量、
+   *    3..5 是转动惯量；3 自由度模型只接受 0..2；
+   *  - `mass` 的单位随自由度：平动 kg、转动 kg·m²；**累加**语义（重复调用相加，
+   *    不是覆盖）；
+   *  - 与材料密度产生的 lumped mass **相加**，共同组成质量矩阵。
+   */
+  addNodalMass(node: number, comp: number, mass: number): void
   addTruss(id: number, n1: number, n2: number, e: number, a: number): void
   /**
    * 添加空间刚架单元（2 结点，每结点 6 自由度）。
