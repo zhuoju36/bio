@@ -22,6 +22,7 @@ import { RESULT_VIEWS } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isPointerProfile } from './pointer-profile.js'
+import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
 import { t } from './i18n.js'
 
 const listeners = new Set()
@@ -326,6 +327,22 @@ export const store = {
   /** 施工阶段未激活的构件 id；空数组 = 全部激活。 */
   inactiveMemberIds: [],
   /**
+   * 「显示 / 隐藏选中构件」的**瞬态隐藏集合**（构件 id）。
+   *
+   * 与 `inactiveMemberIds` 的区别：未激活是**施工阶段**的模型属性（求解也
+   * 受影响，来自服务端）；隐藏纯粹是"看什么"的视图状态——
+   *
+   *  - 不进文档、不进撤销、不写 `localStorage`：刷新页面即恢复全部可见；
+   *  - 不影响求解、验算、模型树与构件表（用户要求"隐藏只是视图状态"）；
+   *  - 编辑/刷新几何时按 id 保持（同一构件继续隐藏），构件被删除时由
+   *    `refreshGeometry()` 用 `pruneHiddenMembers()` 清掉；
+   *  - 换工作区清空：id 只在文档内唯一，沿用 A 的隐藏集合到 B 会误隐藏。
+   *
+   * 用 `Set<number>` 而不是数组：视口每次 `sync()` 都要按 id 查隐藏，数组
+   * 的 `includes` 在 10 万构件下是整屏级别的开销。
+   */
+  hiddenMemberIds: new Set(),
+  /**
    * 结构工作台的文档快照（`/api/struct/state` 的 `document`）。
    *
    * 为什么视口需要它：`/api/state` 只给派生 IR（构件端点、截面**名**），
@@ -460,6 +477,9 @@ export const store = {
     this.modeOrder = 1
     this.geometry = null
     this.inactiveMemberIds = []
+    // 换工作区清空隐藏集合：构件 id 只在文档内唯一，沿用上一个模型的隐藏
+    // 集合会误隐藏新模型里同号的构件（那正是"打开新模型却少了两根"的来源）。
+    this.hiddenMemberIds = new Set()
     this.setStatus('正在加载模型…')
     this.emit()
 
@@ -591,6 +611,9 @@ export const store = {
         this.document = payload.projectDocument
         this.documentError = null
       }
+      // 隐藏集合按 id 跟着编辑走：改截面、加构件、刷新快照都保持隐藏；被删除
+      // 的构件自动移出（否则 HUD 会报一个不存在的隐藏构件、"显示全部"永远可点）。
+      this.hiddenMemberIds = pruneHiddenMembers(this.hiddenMemberIds, payload.members)
       // 几何变了，按旧结点编号算出的结果一律不再展示。
       //
       // 状态文案区分两件事：**结果被这次编辑弄失效**（P73 解锁后清过结果，
@@ -1027,6 +1050,25 @@ export const store = {
   setInactiveMembers(ids) {
     this.inactiveMemberIds = Array.isArray(ids) ? [...ids] : []
     this.emit()
+  },
+
+  /**
+   * 写隐藏集合（「显示/隐藏选中构件」的唯一写入口）。
+   *
+   * 接受任意可迭代的 id（命令传 `hideMembers()` / `showMembers()` 算出的新
+   * 集合，刷新几何传 `pruneHiddenMembers()` 的结果），由 `normalizeMemberIds`
+   * 收敛为 `Set<number>`。**同一个集合不 emit**：命令与快捷键会重复写同一个
+   * 状态，重复重建 10 万构件的线框没有意义。
+   *
+   * @param {unknown} ids
+   * @returns {boolean} 是否真的变了（变了才 emit）
+   */
+  setHiddenMembers(ids) {
+    const next = normalizeMemberIds(ids)
+    if (sameMemberIds(this.hiddenMemberIds, next)) return false
+    this.hiddenMemberIds = next
+    this.emit()
+    return true
   },
 
   setStatus(text) {
