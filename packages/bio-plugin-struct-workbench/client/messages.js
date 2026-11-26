@@ -665,6 +665,65 @@ export const workbenchMessages = {
     'workbench.section-title': '截面 {name}',
     'workbench.material-title': '材料 {name}',
     'workbench.group-title': '分组 {name}',
+
+    // ── 通用编组（P7.1 / ADR-0035）：显式成员集合 ───────────────────
+    'workbench.group.groups': '编组',
+    'workbench.group.command-create': '新建编组',
+    'workbench.group.command-rename': '重命名编组',
+    'workbench.group.command-delete': '删除编组',
+    'workbench.group.command-assign': '加入编组',
+    'workbench.group.command-unassign': '从编组移除',
+    'workbench.group.select-first': '请先在模型树选中一个编组（或点击编组行过滤），再执行这个命令。',
+    'workbench.group.select-members-first': '请先选中至少一个构件。',
+    'workbench.group.no-groups': '文档里还没有通用编组；先点「新建编组」。',
+    'workbench.group.no-member-groups': '选中的构件不在任何通用编组里。',
+    'workbench.group.solving-disabled': '求解进行中：文档暂时不可编辑，请等求解结束。',
+    'workbench.group.save-unavailable':
+      '当前宿主没有提供编组写接口（缺 /api/struct/groups），无法保存编组。',
+    'workbench.group.dialog-unavailable':
+      '当前宿主没有提供对话框能力（api.openDialog），无法编辑编组。',
+    'workbench.group.dialog-open-failed': '编组窗口打不开：{message}',
+    'workbench.group.create-title': '新建编组',
+    'workbench.group.rename-title': '重命名编组',
+    'workbench.group.delete-title': '删除编组',
+    'workbench.group.assign-title': '加入编组',
+    'workbench.group.unassign-title': '从编组移除',
+    'workbench.group.create-confirm': '创建',
+    'workbench.group.rename-confirm': '重命名',
+    'workbench.group.delete-confirm': '删除',
+    'workbench.group.assign-confirm': '加入',
+    'workbench.group.unassign-confirm': '移除',
+    'workbench.group.name': '名称',
+    'workbench.group.name-placeholder': '例如：A 区',
+    'workbench.group.target': '目标编组',
+    'workbench.group.default-name': '编组 {index}',
+    'workbench.group.create-lead': '将从当前选中的 {count} 个构件创建编组。',
+    'workbench.group.create-lead-empty': '当前没有选中构件：会创建一个空编组，之后可再往里加。',
+    'workbench.group.rename-lead': '只改名称；成员与编组类型保持不变。',
+    'workbench.group.delete-lead':
+      '删除编组「{name}」？组内 {count} 个构件会保留，只解除与该组的关联；这一步可以撤销。',
+    'workbench.group.assign-lead': '把当前选中的 {count} 个构件加入所选编组。',
+    'workbench.group.unassign-lead': '把当前选中的 {count} 个构件从所选编组移出；构件本身保留。',
+    'workbench.group.name-required': '编组名不能为空。',
+    'workbench.group.saved': '编组已保存',
+    'workbench.group.save-rejected': '编组保存被拒绝（没有给出原因）。',
+    'workbench.group.save-failed': '编组保存失败：{message}',
+    // 属性面板：通用编组只显示名称 / 成员数 / 类型分布 / 备注（ADR-0033 D1，
+    // 不出现标高 / 层高这类特化字段）。
+    'workbench.group.membership': '类型',
+    'workbench.group.membership-explicit': '通用编组（显式成员）',
+    'workbench.group.member-count': '成员数',
+    'workbench.group.member-kinds': '成员类型分布',
+    'workbench.group.member-kinds-value': '框架 {frame} / 面 {surface} / 体块 {solid}',
+    'workbench.group.note': '备注',
+    'workbench.tree.groups': '编组',
+    'workbench.tree.group-count': '{count} 个编组',
+    'workbench.tree.group-members': '{count} 根',
+    'workbench.tree.empty-groups': '文档里没有通用编组 · 选中构件后点「新建编组」',
+    'workbench.tree.group-missing-notice': '这个编组已不在文档中（可能已被删除），请重新选择。',
+    'workbench.tables.group-filter': '编组「{label}」（{count} 根）',
+    'workbench.tables.empty-group-title': '该编组没有成员',
+    'workbench.tables.empty-group-hint': '清除过滤后可看到全部构件；也可以把构件加入这个编组。',
     'workbench.count-items': '{count} 个',
     'workbench.count-roots': '{count} 根',
     'workbench.list-separator': '、',
@@ -2299,6 +2358,60 @@ export const workbenchMessages = {
     'workbench.section-title': 'Section {name}', // needs-review
     'workbench.material-title': 'Material {name}', // needs-review
     'workbench.group-title': 'Group {name}', // needs-review
+
+    // ── Generic explicit groups (P7.1 / ADR-0035) ──────────────────
+    'workbench.group.groups': 'Groups', // needs-review
+    'workbench.group.command-create': 'New group', // needs-review
+    'workbench.group.command-rename': 'Rename group', // needs-review
+    'workbench.group.command-delete': 'Delete group', // needs-review
+    'workbench.group.command-assign': 'Add to group', // needs-review
+    'workbench.group.command-unassign': 'Remove from group', // needs-review
+    'workbench.group.select-first': 'Select a group in the model tree first (or click a group row to filter), then run this command.', // needs-review
+    'workbench.group.select-members-first': 'Select at least one member first.', // needs-review
+    'workbench.group.no-groups': 'This document has no generic groups yet; click "New group" first.', // needs-review
+    'workbench.group.no-member-groups': 'The selected members are not in any generic group.', // needs-review
+    'workbench.group.solving-disabled': 'A solve is running: the document cannot be edited until it finishes.', // needs-review
+    'workbench.group.save-unavailable': 'This host does not provide the group write API (/api/struct/groups), so groups cannot be saved.', // needs-review
+    'workbench.group.dialog-unavailable': 'This host does not provide dialogs (api.openDialog), so groups cannot be edited.', // needs-review
+    'workbench.group.dialog-open-failed': 'Cannot open the group dialog: {message}', // needs-review
+    'workbench.group.create-title': 'New group', // needs-review
+    'workbench.group.rename-title': 'Rename group', // needs-review
+    'workbench.group.delete-title': 'Delete group', // needs-review
+    'workbench.group.assign-title': 'Add to group', // needs-review
+    'workbench.group.unassign-title': 'Remove from group', // needs-review
+    'workbench.group.create-confirm': 'Create', // needs-review
+    'workbench.group.rename-confirm': 'Rename', // needs-review
+    'workbench.group.delete-confirm': 'Delete', // needs-review
+    'workbench.group.assign-confirm': 'Add', // needs-review
+    'workbench.group.unassign-confirm': 'Remove', // needs-review
+    'workbench.group.name': 'Name', // needs-review
+    'workbench.group.name-placeholder': 'e.g. Zone A', // needs-review
+    'workbench.group.target': 'Target group', // needs-review
+    'workbench.group.default-name': 'Group {index}', // needs-review
+    'workbench.group.create-lead': 'Create a group from the {count} selected members.', // needs-review
+    'workbench.group.create-lead-empty': 'No members are selected: an empty group will be created and can be filled later.', // needs-review
+    'workbench.group.rename-lead': 'Only the name changes; members and the group type stay as they are.', // needs-review
+    'workbench.group.delete-lead': 'Delete group "{name}"? Its {count} members are kept; only the association is removed. This can be undone.', // needs-review
+    'workbench.group.assign-lead': 'Add the {count} selected members to the chosen group.', // needs-review
+    'workbench.group.unassign-lead': 'Remove the {count} selected members from the chosen group; the members themselves are kept.', // needs-review
+    'workbench.group.name-required': 'The group name cannot be empty.', // needs-review
+    'workbench.group.saved': 'Group saved', // needs-review
+    'workbench.group.save-rejected': 'The group save was rejected without a reason.', // needs-review
+    'workbench.group.save-failed': 'Saving the group failed: {message}', // needs-review
+    'workbench.group.membership': 'Type', // needs-review
+    'workbench.group.membership-explicit': 'Generic group (explicit members)', // needs-review
+    'workbench.group.member-count': 'Member count', // needs-review
+    'workbench.group.member-kinds': 'Member types', // needs-review
+    'workbench.group.member-kinds-value': 'Frames {frame} / Surfaces {surface} / Solids {solid}', // needs-review
+    'workbench.group.note': 'Note', // needs-review
+    'workbench.tree.groups': 'Groups', // needs-review
+    'workbench.tree.group-count': '{count} groups', // needs-review
+    'workbench.tree.group-members': '{count} members', // needs-review
+    'workbench.tree.empty-groups': 'No generic groups in this document · select members and click "New group"', // needs-review
+    'workbench.tree.group-missing-notice': 'This group is no longer in the document (it may have been deleted); select it again.', // needs-review
+    'workbench.tables.group-filter': 'Group "{label}" ({count} members)', // needs-review
+    'workbench.tables.empty-group-title': 'This group has no members', // needs-review
+    'workbench.tables.empty-group-hint': 'Clear the filter to see all members, or add members to this group.', // needs-review
     'workbench.count-items': '{count}', // needs-review
     'workbench.count-roots': '{count}', // needs-review
     'workbench.list-separator': ', ', // needs-review
