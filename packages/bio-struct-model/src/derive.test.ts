@@ -1847,9 +1847,9 @@ test('导荷：非矩形虚面显式失败（矩形公式不能套到斜四边�
   )
 })
 
-test('派生：体块 fail-closed、未知种类显式拒绝；框架按 frame3d 派生（ADR-0028）', () => {
-  // 4 → 5：brace/truss 不再是独立 kind（迁移成 frame + 两端释放），所以这里
-  // 只保留两条仍然成立的边界：solid 在 P1 fail-closed、未知 kind 显式拒绝。
+test('派生：体块缺 vertices 显式拒绝、未知种类显式拒绝；框架按 frame3d 派生（ADR-0028）', () => {
+  // 4 → 5：brace/truss 不再是独立 kind（迁移成 frame + 两端释放）。P5.1 起
+  // solid 是可派生种类（顶点 4 / 8 点），但**没有 vertices 就不能猜几何**。
   const solid: StructModel = {
     name: 'solid',
     sections: [BEAM_SECTION],
@@ -1858,8 +1858,8 @@ test('派生：体块 fail-closed、未知种类显式拒绝；框架按 frame3d
       { id: 1, kind: 'solid', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
     ],
   }
-  assert.throws(() => deriveAnalysisModel(solid), /solid-not-implemented/, 'solid 必须 fail-closed')
-  assert.equal(isSupportedByDefaultRules('solid'), false)
+  assert.throws(() => deriveAnalysisModel(solid), /member-vertices-required/, 'solid 缺几何必须 fail-closed')
+  assert.equal(isSupportedByDefaultRules('solid'), true)
 
   const unknown = {
     name: 'unknown',
@@ -1890,7 +1890,7 @@ test('派生：可自定义规则（例如把板映射到自定义单元类型�
     ...DEFAULT_RULES,
     elementTypeFor: (member) => (member.kind === 'surface' ? 'shell4' : 'frame3d'),
     propsFor: (_member, { section }) => ({
-      section: section.name,
+      section: section?.name ?? '（无截面）',
       b: 0.2,
       h: 0.2,
       bDir: [1, 0, 0],

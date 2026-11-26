@@ -9,6 +9,7 @@ import {
   FRAME3D_ELEMENT_TYPE,
   FRAME3D_LOAD_COMPONENTS,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
+  HEX8_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
   MAX_MODAL_COUNT,
@@ -26,6 +27,8 @@ import {
   SHELL4_MEMBRANE_Q2_COMPONENT,
   SHELL4_PRESSURE_COMPONENT,
   SHELL_THICKNESS_PARAM,
+  SOLID_VERTEX_COUNTS,
+  TET4_ELEMENT_TYPE,
   SUPPORT_PRESETS,
   SUPPORT_PRESET_FIXED,
   supportPresetFixed,
@@ -45,6 +48,8 @@ import {
   isFrameKind,
   isNotImplementedCaseType,
   isPlateMembraneElementType,
+  isSolidElementType,
+  isSolidKind,
   isQuadSurfaceElementType,
   isSurfaceBehavior,
   isSurfaceKind,
@@ -55,10 +60,13 @@ import {
   massSourceLoadIssue,
   normalizeTimeFunctionWaveform,
   isValidPrincipalAngle,
+  memberAnchorPoints,
   nodeKey,
   parseReleaseEnd,
   releaseMechanismIssues,
   sectionHeight,
+  solidElementTypeForVertexCount,
+  solidVolumeIssue,
   STANDARD_GRAVITY,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -106,6 +114,7 @@ import type {
   SpectrumCombineOptions,
   SpectrumDirectionInput,
   Support,
+  SolidElementTypeId,
   SupportPreset,
   SurfaceLoad,
   TaperKind,
@@ -193,7 +202,15 @@ export interface DerivationRules {
 
 /** 派生解析出的定义；规则与属性构造都从它取值，而不是从构件上的原始字段猜。 */
 export interface ResolvedDefinitions {
-  readonly section: SectionDef
+  /**
+   * 构件引用的截面。
+   *
+   * **体块（solid）没有 `section`**：三维实体的刚度只由材料 `E/ν` 与 `vertices`
+   * 几何决定，没有"截面特性"可解释。把它做成可选而不是伪造一个空截面，
+   * 是为了让自定义 `propsFor` 在体块分支里必须显式处理"没有截面"这件事——
+   * 读 `definitions.section.name` 会在体块上崩，而不是静默拿到一个假截面。
+   */
+  readonly section?: SectionDef
   readonly material: MaterialDef
   /**
    * 文档里的材料表（id → `MaterialDef`）。
@@ -266,34 +283,43 @@ function isPoint3(value: unknown): value is Point3 {
  *    必须显式说清。
  */
 function assertPoints(member: StructMember, type: string): void {
-  if (!Array.isArray(member.points)) {
+  const points = memberAnchorPoints(member)
+  if (points === undefined) {
+    if (isSolidKind(member.kind)) {
+      // 体块的 points 可省略，但缺 vertices 时 `solidTypeFor` 已先报
+      // member-vertices-required；走到这里说明 vertices 也不是合法数组。
+      throw new Error(
+        `构件 ${member.id}（solid）没有可用的控制点（points 可省略，但必须给出合法的 vertices）；` +
+          '请先修正体块几何。',
+      )
+    }
     throw new Error(
       `构件 ${member.id}（${member.kind}）的 points 必须是数组（实际 ${describeValue(member.points)}）；` +
         '请先修正控制点。',
     )
   }
-  if (member.points.length < 2) {
+  if (points.length < 2) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）至少需要两个控制点，实际 ${member.points.length}`,
+      `构件 ${member.id}（${member.kind}）至少需要两个控制点，实际 ${points.length}`,
     )
   }
   if (
     (type === 'frame3d' || type === FRAME3D_COROTATIONAL_ELEMENT_TYPE.id) &&
-    member.points.length !== 2
+    points.length !== 2
   ) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）派生为 ${type} 需要恰好 2 个控制点，实际 ${member.points.length}；` +
+      `构件 ${member.id}（${member.kind}）派生为 ${type} 需要恰好 2 个控制点，实际 ${points.length}；` +
         '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
     )
   }
-  if (isQuadSurfaceElementType(type) && member.points.length !== 2) {
+  if (isQuadSurfaceElementType(type) && points.length !== 2) {
     throw new Error(
       `构件 ${member.id}（${member.kind}）派生为 ${type} 时 points 表示两个**对角角点**，必须恰好 2 个，` +
-        `实际 ${member.points.length}；面单元（壳 / 纯板 / 纯膜）的四个结点请写在 corners 上` +
+        `实际 ${points.length}；面单元（壳 / 纯板 / 纯膜）的四个结点请写在 corners 上` +
         '（沿周边顺序），不要把它们塞进 points——那会让"构件端点"锚点与单元结点各说各话。',
     )
   }
-  for (const [index, point] of member.points.entries()) {
+  for (const [index, point] of points.entries()) {
     if (!isPoint3(point)) {
       throw new Error(
         `构件 ${member.id}（${member.kind}）的第 ${index + 1} 个控制点必须是 3 个有限数值（米），` +
@@ -543,7 +569,7 @@ function assertMemberKindFields(member: StructMember): void {
     throw new Error(
       `member-segments-not-applicable: 构件 ${member.id} 的种类是 ${member.kind}，` +
         '却给出了 segments（构件级细分段数）；沿杆长等分只对框架（kind=frame）有意义——' +
-        '面派生 shell4 或只导荷、体块 P1 fail-closed。请删除 segments，或把 kind 改成 frame。',
+        '面派生 shell4 或只导荷、体块是常刚度单元（几何由 vertices 决定）。请删除 segments，或把 kind 改成 frame。',
     )
   }
   const legacyBehavior = (member as unknown as Readonly<Record<string, unknown>>)['behavior']
@@ -725,14 +751,214 @@ function surfaceNoneHasNoElement(member: StructMember): Error {
   )
 }
 
-/** 体块在 P1 只做 fail-closed 占位（几何契约留 P5）。 */
-function solidNotImplemented(member: StructMember): Error {
+/**
+ * 体块（solid）在 P5.1 不接受的分析类型（ADR-0030 D5）。
+ *
+ * `hex8` / `tet4` 只有线弹性刚度：没有共旋 / 塑性 / 几何刚度 / 动力基准。
+ * 模态在 `declaredAnalysisType` 里映射成 `linear`（`analysisConfig` 只区分共旋类），
+ * 所以这里 `analysisType !== 'linear'` 恰好放行线性静力 + 模态、拒绝
+ * nonlinear-static / arc-length / p-delta / pushover。
+ */
+function solidAnalysisUnsupported(member: StructMember, analysisType: AnalysisType): Error {
   return new Error(
-    `solid-not-implemented: 构件 ${member.id} 是体块（solid）。femrs 有 hex8/tet4，` +
-      '但文档层还没有体块几何、适配层未接线，且 AnalysisModel.dofs 是全模型统一值——' +
-      '框架（6 自由度/结点）与体块（3 平动）混用需要结点自由度映射。' +
-      'P1 不产出体块单元（fail-closed）；请等 P5，或改用面 / 框架。',
+    `solid-analysis-unsupported: 构件 ${member.id} 是体块（solid），本次派生的分析类型是 ` +
+      `${analysisType}；P5.1 的 hex8 / tet4 只支持**线性静力与模态**。` +
+      '实体单元没有几何非线性（hex8_tl 归 P5.2）、没有材料非线性（Hex8J2 归 P5b），' +
+      '非线性 / 弧长 / P-Δ / pushover 都没有实体装配路径。' +
+      '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+      '请把分析类型改回 linear（或 modal），或把该体块改用面 / 框架近似。',
   )
+}
+
+/** 体块在错误字段 / 错误几何下的可操作错误（顶点相关）。 */
+function solidVerticesRequired(member: StructMember): Error {
+  return new Error(
+    `member-vertices-required: 构件 ${member.id}（solid）缺少 vertices（体块顶点，米）：` +
+      'solid 必须给出 **4 个**顶点（tetra → tet4）或 **8 个**顶点（hexa → hex8），' +
+      '顺序即内核结点顺序（' +
+      `${HEX8_ELEMENT_TYPE.id}: 底面 1-2-3-4 自外法向看逆时针、顶面 5-6-7-8 与底面一一对应；` +
+      `${TET4_ELEMENT_TYPE.id}: 基面 1-2-3 自顶点 4 看逆时针）。` +
+      'points 只有两个锚点、推不出体积几何（那是面的口径）。请补上 vertices，或改用框架 / 面。',
+  )
+}
+
+/**
+ * 体块的单元类型选型：顶点数 4 → `tet4`、8 → `hex8`（ADR-0030 D2）。
+ *
+ * 与 `solidVertices` 分成两步：`elementTypeFor` 只需要点数（选型），几何 / 体积 /
+ * 锚点由派生主循环再校验。但两者都必须在**派生入口**失败——`elementTypeFor`
+ * 是公开规则的一部分，调用方可以只调它。
+ */
+function solidTypeFor(member: StructMember, analysisType: AnalysisType): string {
+  if (analysisType !== 'linear') throw solidAnalysisUnsupported(member, analysisType)
+  const raw: unknown = member.vertices
+  if (raw === undefined) throw solidVerticesRequired(member)
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `member-vertices-count-invalid: 构件 ${member.id}（solid）的 vertices 必须是数组` +
+        `（实际 ${describeValue(raw)}）：4 个顶点 → ${TET4_ELEMENT_TYPE.id}，` +
+        `8 个顶点 → ${HEX8_ELEMENT_TYPE.id}，每个顶点是 3 个有限数值（米）。`,
+    )
+  }
+  const typeId = solidElementTypeForVertexCount(raw.length)
+  if (typeId === undefined) {
+    throw new Error(
+      `member-vertices-count-invalid: 构件 ${member.id}（solid）的顶点个数是 ${raw.length}，` +
+        `但实体单元只接受 ${SOLID_VERTEX_COUNTS.join(' 或 ')} 个：4 个 → ${TET4_ELEMENT_TYPE.id}，` +
+        `8 个 → ${HEX8_ELEMENT_TYPE.id}。楔形（6 结点）与二次单元（hex20 / tet10）不在 P5.1，` +
+        '不要按最近的点数硬塞；请补齐 / 删减顶点。',
+    )
+  }
+  return typeId
+}
+
+/** 三维点守卫：3 个有限数值（米）。 */
+function isFinitePoint3(value: unknown): value is Point3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((component) => typeof component === 'number' && Number.isFinite(component))
+  )
+}
+
+/**
+ * 体块顶点：读取、校验并返回**与单元类型对应的顶点顺序**（派生侧，ADR-0030 D2）。
+ *
+ * 与文档校验器 `checkMemberVertices` 同一套判据（这里抛异常、那里报问题清单）：
+ *  - 点数 4 / 8；
+ *  - 每点 3 个有限数；
+ *  - 两两不重合（结点合并容差内，派生会合并成同一结点）；
+ *  - 有符号体积非零且为正（负 = 顺序反了；femrs 对 Jacobian 取绝对值、不会报错）。
+ *
+ * 另外核对显式 `points`：体块超过 2 个锚点、或与首末顶点不一致都显式失败——
+ * 支座 / 结点荷载按锚点找结点，两份几何各说各话时锚点会落空。
+ */
+function solidVertices(
+  member: StructMember,
+  tolerance: number,
+): { readonly vertices: readonly Point3[]; readonly type: SolidElementTypeId } {
+  const raw: unknown = member.vertices
+  if (raw === undefined) throw solidVerticesRequired(member)
+  if (!Array.isArray(raw)) {
+    throw new Error(
+      `member-vertices-count-invalid: 构件 ${member.id}（solid）的 vertices 必须是数组` +
+        `（实际 ${describeValue(raw)}）。请按 4 / 8 个三维点（米）给出。`,
+    )
+  }
+  const typeId = solidElementTypeForVertexCount(raw.length)
+  if (typeId === undefined) {
+    throw new Error(
+      `member-vertices-count-invalid: 构件 ${member.id}（solid）的顶点个数是 ${raw.length}，` +
+        `但实体单元只接受 ${SOLID_VERTEX_COUNTS.join(' 或 ')} 个（4 → tet4、8 → hex8）。`,
+    )
+  }
+  const badIndex = raw.findIndex((point) => !isFinitePoint3(point))
+  if (badIndex >= 0) {
+    throw new Error(
+      `member-vertices-invalid: 构件 ${member.id}（solid）的第 ${badIndex + 1} 个顶点必须是 3 个有限数值（米），` +
+        `实际 ${describeValue(raw[badIndex])}；NaN / Infinity 会污染整张刚度矩阵。`,
+    )
+  }
+  const vertices = raw as readonly Point3[]
+
+  for (let i = 0; i < vertices.length; i += 1) {
+    for (let j = i + 1; j < vertices.length; j += 1) {
+      const a = vertices[i]
+      const b = vertices[j]
+      if (a !== undefined && b !== undefined && nodeKey(a, tolerance) === nodeKey(b, tolerance)) {
+        throw new Error(
+          `member-vertices-duplicate: 构件 ${member.id}（solid）的第 ${i + 1} 个与第 ${j + 1} 个顶点` +
+            `在结点容差（${tolerance} m）内重合；派生会把它们合并成同一结点、单元退化。` +
+            '请检查坐标与顺序：同一个结点不能在单元里出现两次。',
+        )
+      }
+    }
+  }
+
+  const volumeIssue = solidVolumeIssue(vertices)
+  if (volumeIssue !== undefined) {
+    const ordered =
+      typeId === HEX8_ELEMENT_TYPE.id
+        ? 'hex8：底面 1-2-3-4 自外法向看逆时针，顶面 5-6-7-8 与底面同名结点沿厚度方向一一对应'
+        : 'tet4：基面 1-2-3 自顶点 4 看逆时针（基面外法向背离顶点 4）'
+    throw new Error(
+      `member-vertices-degenerate: 构件 ${member.id}（solid，${vertices.length} 点）的顶点几何退化` +
+        (volumeIssue === 'inverted' ? '（有符号体积为负：结点顺序反了 / 左手系）' : '（体积为零或近零：共面 / 共线 / 重合）') +
+        `。femrs 对 Jacobian 取绝对值、不会报错，但结果不可解释。请按右手法则重排：${ordered}。`,
+    )
+  }
+
+  // 体块的锚点：显式 points 必须恰好 2 个且等于首末顶点；省略时由 vertices 推出。
+  const points: unknown = member.points
+  if (points !== undefined) {
+    if (!Array.isArray(points) || points.length !== 2) {
+      throw new Error(
+        `member-points-invalid: 构件 ${member.id}（solid）显式给出 points 时必须是**恰好 2 个**锚点` +
+          `（i = vertices[0]、j = vertices[last]），实际 ${describeValue(points)}；` +
+          '体块的几何来源是 vertices，points 只是支座 / 结点荷载的锚点。' +
+          '请删到 2 个，或省略 points（锚点自动取首末顶点）。',
+      )
+    }
+    const first = points[0]
+    const last = points[1]
+    const anchorFirst = vertices[0]
+    const anchorLast = vertices[vertices.length - 1]
+    if (
+      isFinitePoint3(first) &&
+      isFinitePoint3(last) &&
+      anchorFirst !== undefined &&
+      anchorLast !== undefined &&
+      (nodeKey(first, tolerance) !== nodeKey(anchorFirst, tolerance) ||
+        nodeKey(last, tolerance) !== nodeKey(anchorLast, tolerance))
+    ) {
+      throw new Error(
+        `member-points-vertices-mismatch: 构件 ${member.id}（solid）的 points 与 vertices 不一致：` +
+          `points 首点 ${formatPoint(first)} 应等于 vertices[0] ${formatPoint(anchorFirst)}，` +
+          `points 末点 ${formatPoint(last)} 应等于 vertices[last] ${formatPoint(anchorLast)}` +
+          `（结点容差 ${tolerance} m）。体块单元结点来自 vertices，而支座 / 结点荷载按 points 找结点；` +
+          '两份几何各说各话时锚点会落空。请把 points 改成首末顶点，或直接省略 points。',
+      )
+    }
+  }
+
+  return { vertices, type: typeId }
+}
+
+/**
+ * 材料没给泊松比时，**体块**使用的默认 ν。
+ *
+ * 与壳同一个理由（见 {@link SHELL_DEFAULT_POISSON}）：`addHex8` / `addTet4` 的
+ * `nu` 是必填 f64，内核没有缺省；派生不写就只能由适配层编一个值，那样
+ * "材料没给 ν"与"材料给了 0.2"在结果里再也分不开。显式写进 props 让它进
+ * `inputHash` 与计算书，至少可追溯。
+ */
+const SOLID_DEFAULT_POISSON = 0.2
+
+/** 体块 → `hex8` / `tet4` 的单元属性：只有 ν（E / density 由 `elementPropsFor` 统一补）。 */
+function solidProps(material: MaterialDef): Readonly<Record<string, unknown>> {
+  return { nu: material.nu ?? SOLID_DEFAULT_POISSON }
+}
+
+/**
+ * 体块不允许"绕自身轴转角 / 端部刚臂"这类框架字段（派生侧最后一道闸）。
+ *
+ * 文档校验器对 `beta` / `offsets` 只按"非框架"报通用错误；派生是公开入口，
+ * 这里给出体块专属说明——静默忽略会让用户以为朝向或刚臂已经生效。
+ */
+function assertNoSolidOrientation(member: StructMember): void {
+  if (member.beta !== undefined) {
+    throw new Error(
+      `member-beta-not-applicable: 构件 ${member.id}（solid）给出了 beta（绕自身轴转角）；` +
+        '体块的朝向由 vertices 的结点顺序表达，没有"绕自身轴转"的截面自由度。' +
+        '请删除 beta，或按右手法则重排 vertices。',
+    )
+  }
+  if (member.offsets !== undefined) {
+    throw new Error(
+      `member-offsets-not-applicable: 构件 ${member.id}（solid）给出了 offsets（端部刚臂偏移）；` +
+        '体块没有"构件端面相对节点"的语义（单元结点就是 vertices）。请删除 offsets。',
+    )
+  }
 }
 
 /** 内置截面形状注册表：`sectionProps` 的"按形状算"路径只认它。 */
@@ -1216,12 +1442,12 @@ function resolveTaperStations(
   sections: readonly SectionDef[],
 ): { readonly kind: TaperKind; readonly stations: readonly ResolvedTaperStation[] } {
   const label = `构件 ${member.id}（${member.kind}）的 taper`
-  // 面派生 shell4 / 只导荷，体块 P1 fail-closed：它们都没有"沿杆长变截面"
+  // 面派生 shell4 / 只导荷，体块按顶点常刚度：它们都没有"沿杆长变截面"
   // 的细分语义，硬按框架切开会让用户以为变截面生效。
   if (!isFrameKind(member.kind)) {
     throw new Error(
       `taper-member-kind-unsupported: ${label}：变截面只对框架（kind=frame）有意义；` +
-        '面派生 shell4（没有沿杆长），体块 P1 fail-closed。' +
+        '面派生 shell4（没有沿杆长），体块按顶点常刚度（没有变截面语义）。' +
         '请把 kind 改成 frame，或删除 taper。',
     )
   }
@@ -1657,6 +1883,7 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  * | 梁 / 柱（`plasticHinge`） | `frame3d` | `frame3d-plastic`（仅 `nonlinear-static`；`arc-length` 仍是共旋 + warning） |
  * | 板 / 墙 | `shell4` | **`shell4-corotational`** |
  * | Link / 支座 | `link` / — | 不变 |
+ * | 体块（solid） | `hex8`（8 点）/ `tet4`（4 点） | 显式失败（P5.1 无实体非线性） |
  * | load-only 虚面 | 不派生单元 | 不派生单元 |
  *
  * 不在这张表里的种类（支撑 / 桁架杆 / 基础）默认规则一律显式失败：它们需要只受轴力
@@ -1715,7 +1942,10 @@ export const DEFAULT_RULES: DerivationRules = {
           return plateMembraneTypeFor(member, 'membrane', analysisType)
       }
     }
-    if (member.kind === 'solid') throw solidNotImplemented(member)
+    if (isSolidKind(member.kind)) {
+      // 4 点 → tet4、8 点 → hex8；分析类型只允许线性静力 / 模态（modal 映射为 linear）。
+      return solidTypeFor(member, analysisType)
+    }
     throw new Error(
       `默认派生规则不支持构件种类 ${String(member.kind)}（构件 ${member.id}）：` +
         '通用层的构件种类只有 frame / surface / solid（ADR-0028）。' +
@@ -1723,6 +1953,19 @@ export const DEFAULT_RULES: DerivationRules = {
     )
   },
   propsFor: (member, { section, material, materials, analysisType }) => {
+    // 体块：刚度只由 E / ν 与 vertices 决定，没有截面、没有 bDir/hDir/厚度。
+    // 先走体块分支再检查 section，避免把"体块没有截面"误报成缺少截面。
+    if (isSolidKind(member.kind)) {
+      assertNoSolidOrientation(member)
+      assertNoPlasticHinge(member)
+      return solidProps(material)
+    }
+    if (section === undefined) {
+      throw new Error(
+        `派生内部不一致：构件 ${member.id}（${member.kind}）不是体块，却没有解析到截面；` +
+          '请报告这个缺陷。',
+      )
+    }
     // 面走壳分支：只给 E/ν/t，不碰截面特性（面用不上 A/Iu/Iv/J）。
     if (isSurfaceKind(member.kind)) {
       const behavior = memberSurfaceBehavior(member)
@@ -1737,7 +1980,6 @@ export const DEFAULT_RULES: DerivationRules = {
       assertNoPlasticHinge(member)
       return shellProps(member, section, material)
     }
-    if (member.kind === 'solid') throw solidNotImplemented(member)
     if (!isFrameKind(member.kind)) {
       throw new Error(
         `默认派生规则不支持构件种类 ${String(member.kind)}（构件 ${member.id}）：` +
@@ -2281,7 +2523,7 @@ function assertNoSectionOrientation(member: StructMember): void {
  * 塑性铰只对框架有意义（派生侧的最后一道闸）。
  *
  * 文档校验器已报 error，但 `deriveAnalysisModel` 是公开入口，演示与测试会绕过
- * 校验器。面派生 `shell4` 或只导荷（没有集中塑性铰），体块 P1 fail-closed。
+ * 校验器。面派生 `shell4` 或只导荷（没有集中塑性铰），体块派生 hex8 / tet4（不读 plasticHinge）。
  * 静默忽略会让用户以为那根构件设了铰。
  */
 function assertNoPlasticHinge(member: StructMember): void {
@@ -2289,7 +2531,7 @@ function assertNoPlasticHinge(member: StructMember): void {
   if (isFrameKind(member.kind)) return
   throw new Error(
     `plastic-hinge-not-applicable: 构件 ${member.id}（${member.kind}）声明了 plasticHinge，` +
-      '但塑性铰只对框架（kind=frame）有意义（面派生 shell4 或只导荷、体块 P1 fail-closed，' +
+      '但塑性铰只对框架（kind=frame）有意义（面派生 shell4 或只导荷、体块派生 hex8 / tet4 且不读 plasticHinge，' +
       '都没有集中塑性铰）。请删除 plasticHinge，或把构件改成 frame。',
   )
 }
@@ -2508,7 +2750,7 @@ function resolveDensity(material: MaterialDef): number | undefined {
  */
 function elementPropsFor(
   member: StructMember,
-  section: SectionDef,
+  section: SectionDef | undefined,
   material: MaterialDef,
   materials: ReadonlyMap<number, MaterialDef>,
   density: number | undefined,
@@ -2516,7 +2758,14 @@ function elementPropsFor(
   analysisType: AnalysisType,
 ): Record<string, unknown> {
   return {
-    ...rules.propsFor(member, { section, material, materials, analysisType }),
+    ...rules.propsFor(member, {
+      // `section` 只在体块上缺省；`exactOptionalPropertyTypes` 下不能把
+      // `undefined` 显式塞进可选属性，所以条件展开。
+      ...(section === undefined ? {} : { section }),
+      material,
+      materials,
+      analysisType,
+    }),
     E: material.E,
     // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
     // 只写 gravity 系数而没有 density 会让内核把自重当 0（静默偏小）。
@@ -2862,10 +3111,13 @@ function endpointPoint(member: StructMember, end: unknown, label: string): Point
         '可用值：i（第一个控制点）/ j（最后一个控制点）。',
     )
   }
-  const points = member.points
-  if (!Array.isArray(points) || points.length === 0) {
+  // 体块的 points 可以省略：锚点回退到 vertices[0] / vertices[last]（ADR-0030 D2）。
+  // 与文档校验器共用 `memberAnchorPoints`，避免"校验按 points、派生按 vertices"分裂。
+  const points = memberAnchorPoints(member)
+  if (points === undefined) {
     throw new Error(
-      `${label}：构件 ${member.id} 没有控制点，无法定位 ${end} 端；请先修正构件几何。`,
+      `${label}：构件 ${member.id} 没有控制点（块体的 points 可省略，但必须给出 vertices），` +
+        `无法定位 ${end} 端；请先修正构件几何。`,
     )
   }
   const point = end === 'i' ? points[0] : points[points.length - 1]
@@ -3129,6 +3381,24 @@ function deriveRestraints(
           )
         }
       }
+    }
+
+    // 体块：指定位移（沉降）在 P5.1 没有实现。实体结点只有平动自由度，
+    // 指定位移会与"零刚度自动约束"的语义冲突（被自动约束的自由度不能同时被
+    // 指定为非零值）；转动分量更是无自由度。支座 `fixed` / 弹簧仍然可用。
+    if (
+      isSolidKind(anchor.member.kind) &&
+      settlement !== undefined &&
+      settlement.some((value) => value !== 0)
+    ) {
+      throw new Error(
+        `solid-settlement-unsupported: ${label} 锚在体块构件 ${anchor.member.id} 的 ${anchor.end} 端，` +
+          '并给出了非零沉降 / 指定位移：P5.1 不支持对实体施加指定位移' +
+          '（实体结点只有平动自由度，纯实体结点的转动分量由内核自动约束，' +
+          '平动指定位移与自动约束语义冲突）。' +
+          '请改用支座固定（fixed 掩码）或弹簧约束该结点，或把指定位移折算成结点力；' +
+          '体块的指定位移归 P5.2。',
+      )
     }
 
     // 局部坐标轴只查**形状**：单位性 / 正交性 / 右手性由文档校验器
@@ -3546,6 +3816,24 @@ function appendNodalLoad(
     )
   }
 
+  // 实体结点没有转动自由度：在体块构件端点施加弯矩没有传力路径
+  // （该结点若只被实体单元引用，内核会把转动分量零刚度自动约束，荷载 INVALID_MODEL）。
+  // 与框架共结点时框架提供转动刚度，但那条路径的语义是**铰接**（实体不传弯矩），
+  // 所以这里仍按 ADR-0030 D6 fail-closed，避免用户以为弯矩传进了实体。
+  if (isSolidKind(anchor.member.kind)) {
+    const rotational = values.slice(3).some((value) => value !== 0)
+    if (rotational) {
+      throw new Error(
+        `solid-rotational-load-unsupported: ${label} 在体块构件 ${anchor.member.id} 的端点施加了` +
+          '转动分量（mx / my / mz），但实体结点没有转动自由度：纯实体结点的转动分量会被' +
+          '内核零刚度自动约束隐式固定、荷载没有传力路径（内核报 INVALID_MODEL）；' +
+          '与框架共结点时实体-框架按**铰接**连接，弯矩不会传入实体。' +
+          '请把弯矩折算成作用在实体面上的**平动结点力**（力偶），' +
+          '或改用刚性连接 / MPC（P5.2）表达刚接。',
+      )
+    }
+  }
+
   for (const [dof, value] of values.entries()) {
     // 0 表示"该分量不施加"，不需要在 IR 里生成一条 0 荷载。
     if (value !== 0) forces.push({ node: anchor.node, dof, value })
@@ -3614,6 +3902,20 @@ function appendLineLoad(
         '文档里没有这个构件，或它没有被默认规则派生为单元（当前只支持梁/柱 → frame3d）。' +
         '请修正引用，或自定义 DerivationRules。',
     )
+  }
+  // 线荷载是"沿杆轴每米集度"，实体单元没有这个入口（也没有分布荷载 / 面压力，
+  // 那些归 P5.2 的体荷载 / 面压力）。静默折算成结点力会改变荷载分布，
+  // 而且派生层不知道实体结点力的合理分配方式——显式失败并给替代方案。
+  for (const elementId of elements) {
+    const element = elementById.get(elementId)
+    if (element !== undefined && isSolidElementType(element.type)) {
+      throw new Error(
+        `solid-line-load-unsupported: ${label} 作用于体块构件 ${line.member}（单元 ${elementId}，` +
+          `${element.type}）：实体单元没有分布荷载入口（线荷载 / 面压力 / 体荷载归 P5.2）。` +
+          '静默丢掉这条荷载会让结果偏小且不报错。' +
+          '请把该荷载折算成结点力（NodalLoad 的平动分量），或改用自重（材料密度 + gravity）。',
+      )
+    }
   }
 
   const q: unknown = line.q
@@ -3910,8 +4212,11 @@ function appendSurfaceLoad(
       `surface-load-element-unsupported: ${label}：面荷载只能作用于板/墙` +
         `（派生为 ${SHELL4_ELEMENT_TYPE.id} / ${SHELL4_COROTATIONAL_ELEMENT_TYPE.id} / ` +
         `${PLATE4_ELEMENT_TYPE.id} / ${MEMBRANE4_ELEMENT_TYPE.id} 的单元），` +
-        `而构件 ${member.id}（${member.kind}）派生为 ${element.type}。杆件没有可以承受面荷载的面；` +
-        '请把这条荷载施加到板上，或改用线荷载（LineLoad，沿杆轴每米集度）。',
+        `而构件 ${member.id}（${member.kind}）派生为 ${element.type}。` +
+        (isSolidElementType(element.type)
+          ? '实体单元没有面压力入口（P5.2 的体块面压力），线荷载 / 面荷载都不支持；' +
+            '请把面荷载折算成结点力（平动分量），或改用自重。'
+          : '杆件没有可以承受面荷载的面；请把这条荷载施加到板上，或改用线荷载（LineLoad，沿杆轴每米集度）。'),
     )
   }
 
@@ -4153,6 +4458,16 @@ function appendTemperatureLoad(
           '请报告这个缺陷。',
       )
     }
+    // 体块没有温度状态量（内核 setElementTemperature 走 trait 默认实现、NOT_IMPLEMENTED）。
+    // 温度是约束应变、不能折算成等效外荷载，所以只能显式拒绝（P5.2）。
+    if (isSolidElementType(element.type)) {
+      throw new Error(
+        `solid-thermal-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}（实体单元），` +
+          'P5.1 的 hex8 / tet4 没有温度状态量（内核 setElementTemperature 报 NOT_IMPLEMENTED）。' +
+          '温度是约束应变，不能折算成等效外荷载；请删除该条温度荷载（实体温度归 P5.2），' +
+          '或把该构件改用 shell4（板 / 墙的温度已接通）。',
+      )
+    }
     const owner = temperatureOwners.get(elementId)
     if (owner !== undefined) {
       throw new Error(
@@ -4365,7 +4680,8 @@ function appendStrainLoad(
       throw new Error(
         `strain-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
           '内核只对线性 frame3d（以及 frame2d / truss / cable）实现 setElementInitialStrain；' +
-          '共旋梁柱 / 集中塑性铰 / 壳 / Link / 共旋桁架都没有初应变状态量。' +
+          '共旋梁柱 / 集中塑性铰 / 壳 / Link / 共旋桁架 / 实体单元都没有初应变状态量' +
+          '（实体的初应变归 P5.2）。' +
           '请改用 linear 分析（梁柱派生线性 frame3d），或从该工况删除应变荷载。' +
           '不会静默按"没有应变"算——那会让"加了应变"与"没加"结果完全一样。',
       )
@@ -4457,8 +4773,10 @@ function appendDisplacementLoad(
     throw new Error(
       `displacement-load-not-frame: ${label}：构件 ${anchor.member.id} 是 ${anchor.member.kind}，` +
         '但强制节点位移只允许施加在框架构件（frame）的端点上——' +
-        '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同，混用会得到' +
-        '"看着在约束、方向却错了"的结果。请改选一根梁 / 柱。',
+        '壳 / 体块角点的转动自由度与 frame 的全局转角语义不同；' +
+        '实体结点没有转动自由度，P5.1 也不支持对体块施加指定位移（P5.2）。' +
+        '混用会得到"看着在约束、方向却错了"的结果。请改选一根梁 / 柱，' +
+        '或改用支座（Support）约束实体结点。',
     )
   }
 
@@ -8073,8 +8391,11 @@ export function deriveAnalysisModel(
   // **显式拒绝**（"混合离散需要 P4 的按工况单元分派"），而不是静默用共旋单元
   // 解一个线性题——那会给出不同的刚度却看起来正常。
   const caseAnalysisTypes = new Set<AnalysisType>()
+  /** 工况类型（原始值，用于体块的分析路径门禁；不依赖 spec 是否畸形）。 */
+  const declaredCaseEntries: { readonly name: unknown; readonly type: CaseType }[] = []
   for (const loadCase of loadCasesInput) {
     if (!isRecord(loadCase) || !isCaseType(loadCase.type)) continue
+    declaredCaseEntries.push({ name: loadCase.name, type: loadCase.type })
     try {
       // 断言说明：这里只读 `type` / `spec`；`caseAnalysisType` 是纯函数，
       // 上游已确认 type 是已知 CaseType，spec 结构由文档校验与下面的派生兜底。
@@ -8093,6 +8414,38 @@ export function deriveAnalysisModel(
         : caseAnalysisTypes.has('pushover')
           ? 'pushover'
           : 'linear'
+
+  // ── 体块的分析路径门禁（ADR-0030 D5）──────────────────────────────
+  // 只允许 linear-static / modal。这里用**原始工况类型**而不是
+  // `declaredAnalysisType`：后者把 staged-construction 映射成 linear，
+  // 无法区分"线性静力"与"施工阶段 / 时程 / 反应谱"。
+  const solidMembers = members.filter((member) => isSolidKind(member.kind))
+  if (solidMembers.length > 0) {
+    const unsupportedCases = declaredCaseEntries.filter(
+      (entry) => entry.type !== 'linear-static' && entry.type !== 'modal',
+    )
+    if (unsupportedCases.length > 0) {
+      const list = unsupportedCases
+        .slice(0, 5)
+        .map((entry) => `${describeValue(entry.name)}（${entry.type}）`)
+        .join('、')
+      const more = unsupportedCases.length > 5 ? ` 等 ${unsupportedCases.length} 条` : ''
+      throw new Error(
+        `solid-analysis-unsupported: 模型里有体块（solid，构件 ${solidMembers
+          .slice(0, 5)
+          .map((member) => member.id)
+          .join('、')}${solidMembers.length > 5 ? ' 等' : ''}），` +
+          `但工况 ${list}${more} 的分析类型不是线性静力 / 模态；` +
+          'P5.1 的 hex8 / tet4 只支持**线性静力与模态**：实体单元没有几何非线性' +
+          '（hex8_tl 归 P5.2）、没有材料非线性（Hex8J2 归 P5b），非线性 / 弧长 / 屈曲 /' +
+          'P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
+          '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+          '请把这些工况改成 linear-static / modal，或把体块构件移出模型。',
+      )
+    }
+  }
+  /** 体块是否需要材料密度：模态的质量只来自材料密度（静力不读质量，除非有自重）。 */
+  const solidRequiresMass = caseAnalysisTypes.has('modal')
 
   const nodes: AnalysisNode[] = []
   const elements: AnalysisElement[] = []
@@ -8247,6 +8600,53 @@ export function deriveAnalysisModel(
               '若本来就不需要铰，请删除 plasticHinge。',
       })
     }
+    // ── 体块（hex8 / tet4）：顶点即结点 ───────────────────────────
+    // 放在变截面 / 壳分支之前：体块没有变截面、没有 corners、没有厚度，
+    // 几何只有 `vertices`（顺序即内核结点顺序）。`points` 只是可省略的锚点，
+    // 在 `solidVertices` 里与首末顶点核对。
+    if (isSolidElementType(type)) {
+      assertNoSolidOrientation(member)
+      const { vertices } = solidVertices(member, rules.nodeTolerance)
+      const { material } = resolveMaterial(member, materials)
+      // 密度只影响自重与集中质量。模态的分析类型在这里被映射成 linear，
+      // 所以单独用 `solidRequiresMass` 判断"这次派生需要质量矩阵"。
+      const density = resolveDensity(material)
+      if (solidRequiresMass && density === undefined) {
+        throw new Error(
+          `solid-density-missing: 构件 ${member.id}（solid）引用的材料 ${material.name}` +
+            `（id ${material.id}）没有 density（kg/m³）。本模型含模态工况，` +
+            '实体的质量只来自材料密度（集中质量 ρV）；缺密度会让整块体块的质量为 0，' +
+            '频率偏高甚至得到刚体模态，而结果看起来"已经算完"。' +
+            '请在材料定义里补上质量密度，或把模型里的模态工况改为线性静力（不读质量）。',
+        )
+      }
+      registerMaterialUse(materialUse, material, member.id)
+      // 顶点按 nodeKey 合并成结点：与梁端 / 柱端 / 相邻构件重合时复用同一结点，
+      // 这正是"实体-框架共结点 = 铰接"的建模入口（框架提供转动刚度）。
+      const nodeIds = vertices.map(nodeOf)
+      elementId += 1
+      const elementProps = elementPropsFor(
+        member,
+        undefined,
+        material,
+        materialById,
+        density,
+        rules,
+        declaredAnalysisType,
+      )
+      elements.push({
+        id: elementId,
+        type,
+        nodes: nodeIds,
+        material: material.name,
+        props: elementProps,
+      })
+      memberToElements.set(member.id, [elementId])
+      memberToNodes.set(member.id, nodeIds)
+      memberById.set(member.id, member)
+      continue
+    }
+
     // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
     // 在这里一次性取出并校验，后面的 props 与结点都从同一份角点来。
     // ── 变截面：派生细分 + 阶梯化截面 ────────────────────────────
@@ -8697,6 +9097,48 @@ export function deriveAnalysisModel(
     }
   }
 
+  // ── 体块的连接语义：实体-框架共结点 = 铰接（ADR-0030 D4）────────
+  // 实体结点没有转动自由度：纯实体结点的 rx/ry/rz 会被内核零刚度自动约束
+  // 隐式固定（结果 `autoConstrained` 会列出）；与框架/面共结点时框架提供转动
+  // 刚度、不触发约束，于是框架端传给结点的弯矩**没有实体侧刚度承接**——
+  // 这在物理上是铰接，不是刚接。必须让用户看见，不能静默当成刚接
+  // （那会少传弯矩且没有任何提示）；刚接需要刚性连接 / MPC（P5.2）。
+  const solidElementCount = elements.filter((element) => isSolidElementType(element.type)).length
+  if (solidElementCount > 0) {
+    const solidNodeSet = new Set<number>()
+    const otherNodeSet = new Set<number>()
+    for (const element of elements) {
+      for (const node of element.nodes) {
+        if (isSolidElementType(element.type)) solidNodeSet.add(node)
+        else otherNodeSet.add(node)
+      }
+    }
+    const shared = [...solidNodeSet].filter((node) => otherNodeSet.has(node))
+    warnings.push({
+      code: 'solid-rotational-dof-auto-constrained',
+      message:
+        `模型含 ${solidElementCount} 个实体单元（hex8 / tet4）：实体结点没有转动自由度，` +
+        '未连接框架/面的实体结点，其 rx/ry/rz 会由内核按零刚度规则**隐式固定**并列入结果的 ' +
+        '`autoConstrained`。它们不是用户加的支座，UI / 计算书必须能解释；' +
+        '若某自由度确实需要转动，请用框架 / 壳连接该结点（共结点）或等 P5.2 的刚性连接。',
+    })
+    if (shared.length > 0) {
+      const sample = shared
+        .slice(0, 5)
+        .map((node) => node)
+        .join('、')
+      warnings.push({
+        code: 'solid-frame-connection-hinged',
+        message:
+          `实体与框架 / 面有 ${shared.length} 个**共结点**（结点 ${sample}${shared.length > 5 ? ' 等' : ''}）：` +
+          '实体结点没有转动自由度，框架端传给结点的弯矩没有实体侧刚度承接，' +
+          '因此二者按**铰接**连接，不是刚接。' +
+          '若设计假定是刚接，当前模型会少传弯矩；刚接需要刚性连接 / MPC（P5.2），' +
+          '不能靠共结点近似。若设计假定就是铰接，请确认这一提示与预期一致。',
+      })
+    }
+  }
+
   // ── 剔除孤立结点 ──────────────────────────────────────────────
   // `load-only` 虚面会落下四角点结点，但只有"边上确实有梁/柱经过"的角点才会被
   // 单元用到。只属于虚面的孤立结点没有任何刚度（对角元为 0），带进 femrs 会让
@@ -8759,6 +9201,27 @@ export function deriveAnalysisModel(
     tolerance: rules.nodeTolerance,
   }
   const restraints = deriveRestraints(supports, memberById, anchorContext, dofs)
+
+  // 实体 + 结点局部坐标轴互斥（ADR-0030 D3 / P5.1）：6 自由度含实体模型里，
+  // 实体结点的转动分量靠内核"零刚度自动约束"隐式固定，而自动约束按**全局分量**
+  // 判定；结点局部轴会改变自由度基，内核在装配阶段直接拒绝（且文案是 P4.1 纯板/
+  // 纯膜的，会误导实体用户）。派生层先给出实体专属消息与替代方案。
+  if (elements.some((element) => isSolidElementType(element.type))) {
+    const withAxes = restraints.filter((restraint) => restraint.axes !== undefined)
+    if (withAxes.length > 0) {
+      throw new Error(
+        `solid-node-axes-unsupported: 模型里有体块（solid）构造出的实体单元，同时支座 ` +
+          `${withAxes
+            .slice(0, 5)
+            .map((restraint) => restraint.node)
+            .join('、')}${withAxes.length > 5 ? ' 等' : ''} 带局部坐标轴（axes）：` +
+          '实体结点的转动分量由内核零刚度自动约束隐式固定，自动约束按**全局分量**判定，' +
+          '结点局部轴会改变自由度基——两者互斥。请删除这些支座的 axes（把斜向约束分解到' +
+          '全局分量），或把相关结点改用框架 / 壳承接（框架提供转动刚度，转动分量不再被' +
+          '自动约束）；斜向方向约束归 P5.2。适配层不会静默忽略 axes。',
+      )
+    }
+  }
 
   // ── 悬空端点：某个结点只有一条 Link 提供刚度 ────────────────────
   // 这是用户最自然的用法（"在悬臂端和 1 mm 外的一点之间加一条 kz 弹簧"）却会在
@@ -8951,13 +9414,13 @@ export function deriveAnalysisModel(
  * 构件种类是否被默认规则支持。
  *
  * 支持 = 这种维度有默认离散化路径：`frame` → `frame3d`，`surface` → `shell4`
- * （`surface.behavior = shell`）或显式不派生单元（`none`）。`surface` 的
- * `plate` / `membrane` 与 `solid` 在 P1 fail-closed——那是**行为 / 能力**问题，
- * 不是"种类不认识"。
+ * / `plate4` / `membrane4`（或 `none` 不派生单元），`solid` → `hex8` / `tet4`
+ * （P5.1，ADR-0030）。**行为 / 能力**问题（例如纯板在非线性下不可用）不是
+ * "种类不认识"，不会改变本问题的答案。
  *
- * `surface` / `frame` 的具体行为还要求数据条件（`corners`、`params.thickness`），
- * 那些是派生时才检查的条件，不影响本问题的答案。
+ * `surface` / `frame` / `solid` 的具体行为还要求数据条件（`corners`、
+ * `params.thickness`、`vertices`），那些是派生时才检查的条件。
  */
 export function isSupportedByDefaultRules(kind: MemberKind): boolean {
-  return isFrameKind(kind) || isSurfaceKind(kind)
+  return isFrameKind(kind) || isSurfaceKind(kind) || isSolidKind(kind)
 }
