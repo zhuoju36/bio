@@ -1,0 +1,322 @@
+演示服务 PID=2340745（端口 5199，数据 /tmp/p116-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5199
+演示服务已启动：http://127.0.0.1:5199/
+PASS 夹具：门式刚架 4 根构件：members=4
+PASS 夹具：文档初始没有编组（干净起点）
+PASS 夹具：文档严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 页面加载：门式刚架进入工作台（树 / 画布就绪）
+PASS 命令状态：选中首段 3 根构件后「新建编组」可用
+PASS 服务端：首段组建好并拿到数字 id：12
+PASS 契约：首段组 membership=explicit：{"kind":"group","name":"编组 1","membership":"explicit","attributes":{},"id":12}
+PASS 成员关系：首段组含 3 根构件（构件侧 groupIds 单一真相源）：[1,2,4]
+PASS 重命名：首段组名称写入文档
+PASS 服务端：次段组建好并拿到数字 id：13
+PASS 成员关系：次段组含 1 根构件：[3]
+PASS 重命名：次段组名称写入文档
+PASS 服务端：文档里恰好 2 个显式编组
+PASS 模型树：首段组行 3 根：首段组3 根
+PASS 模型树：次段组行 1 根：次段组1 根
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/staged-group/docs/ui-mockups/real/p116-01-groups.png
+PASS 功能区：工况定义命令存在（施工阶段从这里建）
+PASS 工况对话框：显示可用显式编组（首段组 id · 名称 · 3 根）：可用显式编组（id · 名称 · 成员数）：12 · 首段组 · 3 根；13 · 次段组 · 1 根
+PASS 工况对话框：显示可用显式编组（次段组 id · 名称 · 1 根）：可用显式编组（id · 名称 · 成员数）：12 · 首段组 · 3 根；13 · 次段组 · 1 根
+PASS 工况对话框：帮助文案说明 activateGroups / deactivateGroups 两个新字段：阶段只写**增量**：activates / activateGroups = 本阶段新增激活的构件 id / 显式编组 id，deactivates / deactivateGroups = 本阶段拆除的构件 / 显式编组，loads = 本阶段新增荷载样式。编组展开在派生期完成，文档里不存展开结果。
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/staged-group/docs/ui-mockups/real/p116-02-stage-dialog.png
+PASS 服务端：staged-construction 工况已保存："按组施工"
+PASS 契约：阶段 JSON 按组写入（activateGroups = 首段组 / 次段组 id）：[[12],[13]]
+PASS 契约：文档里不存展开结果（阶段只有组 id，没有 activates 镜像）：[{"name":"阶段 1 · 首段","activateGroups":[12],"loads":[{"pattern":"风载样式","factor":1}]},{"name":"阶段 2 · 次段","activateGroups":[13],"loads":[{"pattern":"恒载样式","factor":1}]}]
+PASS 模型树：阶段行 2 条：2
+PASS 模型树：施工阶段组计数 2 个阶段：▾施工阶段2 个阶段
+PASS 模型树：阶段 1 计数 = 组展开后的 3 根：3 根新增构件
+PASS 模型树：阶段 2 计数 = 组展开后的 1 根：1 根新增构件
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/staged-group/docs/ui-mockups/real/p116-03-stage-tree.png
+PASS 服务：struct.run_staged 工具可用
+PASS 求解：按组阶段真机求解成功，2 个阶段：2
+PASS 求解：使用真 femrs 内核：femrs
+PASS 求解：阶段结果未过期：false
+PASS 求解：逐阶段新增构件 = 3 / 1（组展开正确进入求解）：[3,1]
+PASS 求解：阶段摘要带累计位移 / 反力数值：{"maxDisplacement":{"translation":{"value":0.01125000000000009,"componentIndex":14,"unit":"m"},"rotation":{"value":0.003750000000000033,"componentIndex":10,"unit":"rad"}},"maxReaction":{"translation":{"value":30000.000000000466,"componentIndex":0,"unit":"N"},"rotation":{"value":120000.00000000146,"componentIndex":4,"unit":"N·m"}}}
+按组阶段摘要：[{"name":"阶段 1 · 首段","activeMembers":3,"activeElementCount":3,"maxDisplacement":{"translation":{"value":0.01125000000000009,"componentIndex":14,"unit":"m"},"rotation":{"value":0.003750000000000033,"componentIndex":10,"unit":"rad"}},"maxReaction":{"translation":{"value":30000.000000000466,"componentIndex":0,"unit":"N"},"rotation":{"value":120000.00000000146,"componentIndex":4,"unit":"N·m"}},"maxBendingMoment":{"value":-120000.00000000146,"componentIndex":5,"elementId":1,"unit":"N·m"},"maxAxialForce":{"value":1.1051988014089828e-10,"componentIndex":6,"elementId":1,"unit":"N"},"inputHash":"472b9f3d"},{"name":"阶段 2 · 次段","activeMembers":1,"activeElementCount":4,"maxDisplacement":{"translation":{"value":0.012324318244776561,"componentIndex":14,"unit":"m"},"rotation":{"value":0.004137101052073235,"componentIndex":10,"unit":"rad"}},"maxReaction":{"translation":{"value":29999.999999999978,"componentIndex":26,"unit":"N"},"rotation":{"value":108290.69047829689,"componentIndex":4,"unit":"N·m"}},"maxBendingMoment":{"value":-108290.69047829689,"componentIndex":5,"elementId":1,"unit":"N·m"},"maxAxialForce":{"value":-29999.999999999978,"componentIndex":6,"elementId":4,"unit":"N"},"inputHash":"a1b39f3f"}]
+PASS 编辑：同一工况改为手写 member id 保存成功：{"ok":true,"action":"update","caseName":"按组施工"}
+PASS 契约：手写写法写入 activates（与展开后的构件 id 相同）：[[1,2,4],[3]]
+PASS 求解：手写 id 阶段真机求解成功，2 个阶段：2
+PASS 一致性：按组与手写 id 的阶段哈希逐位相同：02669343 vs 02669343
+PASS 一致性：逐阶段摘要（位移 / 反力 / 端力 / 新增构件 / 单位）逐位相同：[{"stageId":1,"name":"阶段 1 · 首段","inputHash":"472b9f3d","activeMembers":3,"activeElementCount":3,"newElementCount":3,"maxDisplacement":{"translation":{"value":0.01125000000000009,"componentIndex":14,"unit":"m"},"rotation":{"value":0.003750000000000033,"componentIndex":10,"unit":"rad"}},"maxReaction":{"translation":{"value":30000.000000000466,"componentIndex":0,"unit":"N"},"rotation":{"value":12000
+PASS 一致性：第 1 阶段位移 / 反力 / 端力数值相同：[0.01125000000000009,30000.000000000466,-120000.00000000146,1.1051988014089828e-10] vs [0.01125000000000009,30000.000000000466,-120000.00000000146,1.1051988014089828e-10]
+第 1 阶段数值：|δ|max=0.01125000000000009，|R|max=30000.000000000466，|M|max=-120000.00000000146，|N|max=1.1051988014089828e-10
+PASS 一致性：第 2 阶段位移 / 反力 / 端力数值相同：[0.012324318244776561,29999.999999999978,-108290.69047829689,-29999.999999999978] vs [0.012324318244776561,29999.999999999978,-108290.69047829689,-29999.999999999978]
+第 2 阶段数值：|δ|max=0.012324318244776561，|R|max=29999.999999999978，|M|max=-108290.69047829689，|N|max=-29999.999999999978
+PASS 模型树：改写后阶段行仍为 2 条
+PASS 模型树：手写阶段 1 计数仍为 3 根：3 根新增构件
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/staged-group/docs/ui-mockups/real/p116-04-hand-written.png
+PASS 非法组：对话框错误点名未知组 id：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
+PASS 非法组：对话框错误说明组不存在：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
+PASS 非法组：「确定」按钮禁用（不把坏 JSON 发到服务端）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/staged-group/docs/ui-mockups/real/p116-05-invalid-group.png
+PASS 非法组：未保存，文档仍是手写 id 写法
+PASS 壳组夹具：plate 工作区有面构件
+PASS 壳组：校验端点返回 200（读问题清单，不是崩溃）：200
+PASS 壳组：报 stage-group-non-2node：["stage-group-non-2node"]
+PASS 壳组：文案点名编组「板组」：荷载工况 "壳组施工" 的第 1 个阶段 通过 编组 9001（板组） 激活 构件 1（surface），但施工阶段只支持 2 结点单元（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与派生都没有它们的分阶段装配路径（staged_supported = false）。改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。
+PASS 壳组：文案说明只支持 2 结点单元 + 替代方案（P5.2 / 一次成型）：荷载工况 "壳组施工" 的第 1 个阶段 通过 编组 9001（板组） 激活 构件 1（surface），但施工阶段只支持 2 结点单元（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与派生都没有它们的分阶段装配路径（staged_supported = false）。改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。
+PASS 控制台 0 非预期 error
+
+结果：51/51 通过（首段组 12，次段组 13）
+
+[
+  {
+    "label": "夹具：门式刚架 4 根构件",
+    "pass": true,
+    "detail": "members=4"
+  },
+  {
+    "label": "夹具：文档初始没有编组（干净起点）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "夹具：文档严格打开成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"mode\":\"strict\",\"analysisBlocked\":false,\"issues\":[],\"documentIssues\":[]}"
+  },
+  {
+    "label": "页面加载：门式刚架进入工作台（树 / 画布就绪）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "命令状态：选中首段 3 根构件后「新建编组」可用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "服务端：首段组建好并拿到数字 id",
+    "pass": true,
+    "detail": "12"
+  },
+  {
+    "label": "契约：首段组 membership=explicit",
+    "pass": true,
+    "detail": "{\"kind\":\"group\",\"name\":\"编组 1\",\"membership\":\"explicit\",\"attributes\":{},\"id\":12}"
+  },
+  {
+    "label": "成员关系：首段组含 3 根构件（构件侧 groupIds 单一真相源）",
+    "pass": true,
+    "detail": "[1,2,4]"
+  },
+  {
+    "label": "重命名：首段组名称写入文档",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "服务端：次段组建好并拿到数字 id",
+    "pass": true,
+    "detail": "13"
+  },
+  {
+    "label": "成员关系：次段组含 1 根构件",
+    "pass": true,
+    "detail": "[3]"
+  },
+  {
+    "label": "重命名：次段组名称写入文档",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "服务端：文档里恰好 2 个显式编组",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "模型树：首段组行 3 根",
+    "pass": true,
+    "detail": "首段组3 根"
+  },
+  {
+    "label": "模型树：次段组行 1 根",
+    "pass": true,
+    "detail": "次段组1 根"
+  },
+  {
+    "label": "功能区：工况定义命令存在（施工阶段从这里建）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "工况对话框：显示可用显式编组（首段组 id · 名称 · 3 根）",
+    "pass": true,
+    "detail": "可用显式编组（id · 名称 · 成员数）：12 · 首段组 · 3 根；13 · 次段组 · 1 根"
+  },
+  {
+    "label": "工况对话框：显示可用显式编组（次段组 id · 名称 · 1 根）",
+    "pass": true,
+    "detail": "可用显式编组（id · 名称 · 成员数）：12 · 首段组 · 3 根；13 · 次段组 · 1 根"
+  },
+  {
+    "label": "工况对话框：帮助文案说明 activateGroups / deactivateGroups 两个新字段",
+    "pass": true,
+    "detail": "阶段只写**增量**：activates / activateGroups = 本阶段新增激活的构件 id / 显式编组 id，deactivates / deactivateGroups = 本阶段拆除的构件 / 显式编组，loads = 本阶段新增荷载样式。编组展开在派生期完成，文档里不存展开结果。"
+  },
+  {
+    "label": "服务端：staged-construction 工况已保存",
+    "pass": true,
+    "detail": "\"按组施工\""
+  },
+  {
+    "label": "契约：阶段 JSON 按组写入（activateGroups = 首段组 / 次段组 id）",
+    "pass": true,
+    "detail": "[[12],[13]]"
+  },
+  {
+    "label": "契约：文档里不存展开结果（阶段只有组 id，没有 activates 镜像）",
+    "pass": true,
+    "detail": "[{\"name\":\"阶段 1 · 首段\",\"activateGroups\":[12],\"loads\":[{\"pattern\":\"风载样式\",\"factor\":1}]},{\"name\":\"阶段 2 · 次段\",\"activateGroups\":[13],\"loads\":[{\"pattern\":\"恒载样式\",\"factor\":1}]}]"
+  },
+  {
+    "label": "模型树：阶段行 2 条",
+    "pass": true,
+    "detail": "2"
+  },
+  {
+    "label": "模型树：施工阶段组计数 2 个阶段",
+    "pass": true,
+    "detail": "▾施工阶段2 个阶段"
+  },
+  {
+    "label": "模型树：阶段 1 计数 = 组展开后的 3 根",
+    "pass": true,
+    "detail": "3 根新增构件"
+  },
+  {
+    "label": "模型树：阶段 2 计数 = 组展开后的 1 根",
+    "pass": true,
+    "detail": "1 根新增构件"
+  },
+  {
+    "label": "服务：struct.run_staged 工具可用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "求解：按组阶段真机求解成功，2 个阶段",
+    "pass": true,
+    "detail": "2"
+  },
+  {
+    "label": "求解：使用真 femrs 内核",
+    "pass": true,
+    "detail": "femrs"
+  },
+  {
+    "label": "求解：阶段结果未过期",
+    "pass": true,
+    "detail": "false"
+  },
+  {
+    "label": "求解：逐阶段新增构件 = 3 / 1（组展开正确进入求解）",
+    "pass": true,
+    "detail": "[3,1]"
+  },
+  {
+    "label": "求解：阶段摘要带累计位移 / 反力数值",
+    "pass": true,
+    "detail": "{\"maxDisplacement\":{\"translation\":{\"value\":0.01125000000000009,\"componentIndex\":14,\"unit\":\"m\"},\"rotation\":{\"value\":0.003750000000000033,\"componentIndex\":10,\"unit\":\"rad\"}},\"maxReaction\":{\"translation\":{\"value\":30000.000000000466,\"componentIndex\":0,\"unit\":\"N\"},\"rotation\":{\"value\":120000.00000000146,\"componentIndex\":4,\"unit\":\"N·m\"}}}"
+  },
+  {
+    "label": "编辑：同一工况改为手写 member id 保存成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"update\",\"caseName\":\"按组施工\"}"
+  },
+  {
+    "label": "契约：手写写法写入 activates（与展开后的构件 id 相同）",
+    "pass": true,
+    "detail": "[[1,2,4],[3]]"
+  },
+  {
+    "label": "求解：手写 id 阶段真机求解成功，2 个阶段",
+    "pass": true,
+    "detail": "2"
+  },
+  {
+    "label": "一致性：按组与手写 id 的阶段哈希逐位相同",
+    "pass": true,
+    "detail": "02669343 vs 02669343"
+  },
+  {
+    "label": "一致性：逐阶段摘要（位移 / 反力 / 端力 / 新增构件 / 单位）逐位相同",
+    "pass": true,
+    "detail": "[{\"stageId\":1,\"name\":\"阶段 1 · 首段\",\"inputHash\":\"472b9f3d\",\"activeMembers\":3,\"activeElementCount\":3,\"newElementCount\":3,\"maxDisplacement\":{\"translation\":{\"value\":0.01125000000000009,\"componentIndex\":14,\"unit\":\"m\"},\"rotation\":{\"value\":0.003750000000000033,\"componentIndex\":10,\"unit\":\"rad\"}},\"maxReaction\":{\"translation\":{\"value\":30000.000000000466,\"componentIndex\":0,\"unit\":\"N\"},\"rotation\":{\"value\":12000"
+  },
+  {
+    "label": "一致性：第 1 阶段位移 / 反力 / 端力数值相同",
+    "pass": true,
+    "detail": "[0.01125000000000009,30000.000000000466,-120000.00000000146,1.1051988014089828e-10] vs [0.01125000000000009,30000.000000000466,-120000.00000000146,1.1051988014089828e-10]"
+  },
+  {
+    "label": "一致性：第 2 阶段位移 / 反力 / 端力数值相同",
+    "pass": true,
+    "detail": "[0.012324318244776561,29999.999999999978,-108290.69047829689,-29999.999999999978] vs [0.012324318244776561,29999.999999999978,-108290.69047829689,-29999.999999999978]"
+  },
+  {
+    "label": "模型树：改写后阶段行仍为 2 条",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "模型树：手写阶段 1 计数仍为 3 根",
+    "pass": true,
+    "detail": "3 根新增构件"
+  },
+  {
+    "label": "非法组：对话框错误点名未知组 id",
+    "pass": true,
+    "detail": "第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。"
+  },
+  {
+    "label": "非法组：对话框错误说明组不存在",
+    "pass": true,
+    "detail": "第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。"
+  },
+  {
+    "label": "非法组：「确定」按钮禁用（不把坏 JSON 发到服务端）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "非法组：未保存，文档仍是手写 id 写法",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "壳组夹具：plate 工作区有面构件",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "壳组：校验端点返回 200（读问题清单，不是崩溃）",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "label": "壳组：报 stage-group-non-2node",
+    "pass": true,
+    "detail": "[\"stage-group-non-2node\"]"
+  },
+  {
+    "label": "壳组：文案点名编组「板组」",
+    "pass": true,
+    "detail": "荷载工况 \"壳组施工\" 的第 1 个阶段 通过 编组 9001（板组） 激活 构件 1（surface），但施工阶段只支持 2 结点单元（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与派生都没有它们的分阶段装配路径（staged_supported = false）。改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。"
+  },
+  {
+    "label": "壳组：文案说明只支持 2 结点单元 + 替代方案（P5.2 / 一次成型）",
+    "pass": true,
+    "detail": "荷载工况 \"壳组施工\" 的第 1 个阶段 通过 编组 9001（板组） 激活 构件 1（surface），但施工阶段只支持 2 结点单元（框架 / 桁架 / 索）；壳 / 实体（面 / 体块构件）的阶段化属于 P5.2，当前内核与派生都没有它们的分阶段装配路径（staged_supported = false）。改法：① 把壳 / 实体从该编组移出，按组分步只覆盖杆件；② 改用一次成型（删掉施工阶段做一次性分析）；③ 等 P5.2 的壳 / 实体阶段化。"
+  },
+  {
+    "label": "控制台 0 非预期 error",
+    "pass": true,
+    "detail": ""
+  }
+]
