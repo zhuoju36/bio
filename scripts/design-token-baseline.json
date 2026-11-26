@@ -1,10 +1,10 @@
 {
   "version": 1,
-  "generatedAt": "2026-11-26T10:01:47.831Z",
-  "scannedFiles": 255,
+  "generatedAt": "2026-11-26T11:07:20.685Z",
+  "scannedFiles": 259,
   "totals": {
-    "color": 799,
-    "inlineStyle": 528,
+    "color": 756,
+    "inlineStyle": 523,
     "globalSelector": 14,
     "styleTag": 2
   },
@@ -102,46 +102,6 @@
         "fingerprints": {
           "style.cssText": 2,
           "style.display": 2
-        }
-      }
-    },
-    "examples/bio-demo-web/public/settings-sections.js": {
-      "inlineStyle": {
-        "total": 5,
-        "fingerprints": {
-          "style.flex": 1,
-          "style.maxWidth": 1,
-          "style.whiteSpace": 2,
-          "style.wordBreak": 1
-        }
-      }
-    },
-    "examples/bio-demo-web/public/workspace-roots.js": {
-      "color": {
-        "total": 43,
-        "fingerprints": {
-          "#0b1117": 1,
-          "#0d1218": 2,
-          "#111821": 2,
-          "#141b23": 1,
-          "#17384a": 1,
-          "#1b2836": 1,
-          "#1c1113": 1,
-          "#1d4a63": 1,
-          "#26313d": 5,
-          "#3a1f1f": 1,
-          "#4cc2ff": 3,
-          "#5dd39e": 1,
-          "#6b3a3a": 1,
-          "#7a3b3b": 1,
-          "#7d8b9a": 5,
-          "#9fb3c6": 1,
-          "#d8e2ec": 6,
-          "#ff6b6b": 3,
-          "#ff9d9d": 2,
-          "#ffb454": 2,
-          "#ffc9c9": 1,
-          "rgba(76,194,255,0.28)": 1
         }
       }
     },

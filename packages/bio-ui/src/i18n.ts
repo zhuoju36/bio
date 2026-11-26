@@ -19,12 +19,14 @@
  *
  * 设置分区的 `title` / `description` 是注册时给的字符串，但它们是**界面
  * 文案**：切到英文后，设置抽屉里的这一项也应变成英文。用 getter 每次读取
- * 时经 `t()` 求值，外壳重画设置导航时自然拿到新语言；不用为了这一个分区
- * 改 `SettingsSection` 的公共契约（那会让所有插件都多一种写法）。
+ * 时经 `t()` 求值，外壳重画设置导航时自然拿到新语言。P1b 起设置分区还会
+ * 收到 `{ ui }` 上下文（原语与 schema 渲染器），语言分区也直接用
+ * `Field + Select`，不再自拼 label/select。
  */
 
 import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@zhuoju36/bio-i18n'
 import type { Locale } from '@zhuoju36/bio-i18n'
+import { Field, Select } from './primitives.ts'
 import type { SettingsSection } from './types.ts'
 import './messages.ts'
 
@@ -127,42 +129,34 @@ export function createLanguageSettingsSection(store?: LocaleStore): SettingsSect
     order: 10,
     group: 'interface',
     icon: '⌘',
-    render(container) {
-      const doc = container.ownerDocument
-      const label = doc.createElement('label')
-      label.className = 'bio-settings-field'
-      const caption = doc.createElement('span')
-      caption.className = 'bio-settings-label'
-      caption.textContent = t('settings.language')
-      const select = doc.createElement('select')
-      select.className = 'bio-settings-select'
-      select.id = 'bio-settings-locale'
-      // 稳定 id/name：Playwright 复核与将来的无障碍标签都靠它定位，
-      // 不依赖 "第几个 select"。
-      select.name = 'locale'
-      for (const [value, text] of [
-        ['zh-CN', '中文（zh-CN）'],
-        ['en-US', 'English（en-US）'],
-      ] as const) {
-        const option = doc.createElement('option')
-        option.value = value
-        option.textContent = text
-        select.append(option)
-      }
-      select.value = getLocale()
-      select.addEventListener('change', () => {
-        const next = select.value
-        // 下拉值来自我们自己写死的 option，理论上一定合法；仍然用白名单
-        // 兜住"开发者工具改了 value、或浏览器自动填充了脏值"。
-        if (!isLocale(next)) return
-        changeLocale(next, store)
+    render(container, context) {
+      const { Field, Select } = context.ui
+      const select = Select({
+        id: 'bio-settings-locale',
+        name: 'locale',
+        ariaLabel: t('settings.language'),
+        options: [
+          { value: 'zh-CN', label: '中文（zh-CN）' },
+          { value: 'en-US', label: 'English（en-US）' },
+        ],
+        value: getLocale(),
+        onChange: (next) => {
+          // 下拉值来自我们自己写死的 option，理论上一定合法；仍然用白名单
+          // 兜住"开发者工具改了 value、或浏览器自动填充了脏值"。
+          if (!isLocale(next)) return
+          changeLocale(next, store)
+        },
       })
-      label.append(caption, select)
-      const hint = doc.createElement('p')
-      hint.className = 'bio-muted'
-      hint.textContent = t('settings.language.hint')
-      container.append(label, hint)
-      return () => {}
+      const field = Field({
+        label: t('settings.language'),
+        hint: t('settings.language.hint'),
+        control: select.element,
+      })
+      container.append(field.element)
+      return () => {
+        select.destroy()
+        field.destroy()
+      }
     },
   }
 }

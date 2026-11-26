@@ -30,7 +30,11 @@
  * {@link RegionContribution} 往里挂贡献，外壳负责时序与卸载。
  */
 
+import type { ConfigDescribe } from '@zhuoju36/bio-core'
+
+import type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
 import type { LocaleStore } from './i18n.ts'
+import type { UiPrimitives } from './primitives.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import type { Ribbon, RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 
@@ -233,6 +237,27 @@ export interface PanelDescriptor {
  */
 export type SettingsSectionGroup = 'interface' | 'model' | 'plugins' | 'project'
 
+/**
+ * 设置分区可用的界面套件。
+ *
+ * 平台把 `bio-ui` 的原语与 schema 表单渲染器一起注入，而不是让分区自己
+ * `import` 浏览器绝对路径：插件客户端模块是服务端原样下发的，Node 单测也
+ * 直接 import 这些 JS（没有 `/vendor/...`）。注入后同一份代码在浏览器与
+ * 单测里都能装配（单测传替身即可）。
+ */
+export interface SettingsUi extends UiPrimitives {
+  renderConfigForm(
+    container: HTMLElement,
+    schema: ConfigDescribe,
+    options: ConfigFormOptions,
+  ): ConfigFormHandle
+}
+
+/** 设置分区渲染上下文。 */
+export interface SettingsSectionContext {
+  readonly ui: SettingsUi
+}
+
 /** 设置页里的一块分区。 */
 export interface SettingsSection {
   readonly id: string
@@ -245,7 +270,7 @@ export interface SettingsSection {
   /** 导航项图标（一个字形）；缺省用分组图标。 */
   readonly icon?: string
   /** 渲染到容器；返回卸载函数。 */
-  render(container: HTMLElement): () => void
+  render(container: HTMLElement, context: SettingsSectionContext): () => void
 }
 
 /** 外壳选项。 */
