@@ -719,8 +719,10 @@ async function copyLogs(record, notify, doc) {
  */
 export function createSolveSession(api, options = {}) {
   const dialog = openSolveDialog(api, options)
-  const record = dialog?.record ?? lastRecord ?? createSolveRecord(options)
-  if (dialog === undefined) lastRecord = record
+  // 没有 openDialog 的宿主也要推进缓存：**新起一条记录**，绝不能复用上一次的
+  // `lastRecord`（那会把上一次的日志/结论套到这次请求上）。
+  const record = dialog?.record ?? createSolveRecord(options)
+  lastRecord = record
   return {
     record,
     appendLog(entry) {

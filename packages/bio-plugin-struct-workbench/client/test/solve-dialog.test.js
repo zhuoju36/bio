@@ -354,3 +354,16 @@ test('openSolveDialog：宿主没有 openDialog 时返回 undefined，不崩', (
   assert.equal(openSolveDialog({}, {}), undefined)
   assert.equal(openSolveDialog(null, {}), undefined)
 })
+
+
+test('无 openDialog 的宿主：每次求解新建记录，不复用上一次的日志', () => {
+  resetSolveDialogForTests()
+  const api = { notify() {} }
+  const first = createSolveSession(api, { streamed: false, caseCount: 1 })
+  first.appendLog({ level: 'info', scope: 'run', message: '第一次运行' })
+  first.finish({ elapsedMs: 1, issues: [] })
+  const second = createSolveSession(api, { streamed: true, caseCount: 9 })
+  assert.notEqual(second.record, first.record, '新求解必须是新记录')
+  assert.equal(second.record.logs.length, 0, '不能把上一次的日志带过来')
+  assert.equal(second.record.caseCount, 9)
+})

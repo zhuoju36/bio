@@ -132,7 +132,7 @@ worker/可中断后，这个并发窗口才会在演示服务上自然可见。
 |---|---|
 | `packages/*/src/*.test.ts` | 2779（基线 2775，+4 workbench） |
 | `packages/*/test/*.test.js` | 277（不变） |
-| workbench client | 794（基线 777，+17） |
+| workbench client | 795（基线 777，+18） |
 | demo `src/*.test.ts` | 571（基线 560，+11） |
 | struct-analysis | 825（不变） |
 | struct-model | 501（不变） |
