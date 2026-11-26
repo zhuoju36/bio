@@ -50,6 +50,7 @@ import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
 import { createModelLockRegistrar, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
+import { createGroupCommands } from './group-commands.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
 import { createResultViewLink } from './result-view-link.js'
@@ -744,6 +745,8 @@ export const workbenchClient = {
     registerDefinitionCommands(api, source, disposers)
     registerCaseDefinitionCommands(api, source, disposers)
     registerApplyLoadCommands(api, source, disposers)
+    const groupCommands = createGroupCommands({ api, source, store })
+    registerRibbonCommands(api, groupCommands.commands, { label: '编组', disposers })
 
     // 「编辑」组的撤销 / 重做：与「轴网生成」同在模型页，但排在最前。
     // 历史状态由服务端快照的 `history` 提供（按钮 enabled），这里的命令

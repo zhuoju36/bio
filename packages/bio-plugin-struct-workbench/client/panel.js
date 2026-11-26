@@ -162,6 +162,9 @@ export function createPanel(options) {
           store.selectDefinition?.(selection?.kind, selection?.id),
         // 底栏「过滤中… 清除」：只撤过滤，不动当前选择（画布仍高亮那 N 根）。
         onClearDefinitionFilter: () => store.clearDefinitionFilter?.(),
+        // 点模型树的通用编组行：选中编组 + 选中成员 + 构件表过滤（见 store.selectGroup）。
+        onGroupSelect: (id) => store.selectGroup?.(id),
+        onClearGroupFilter: () => store.clearGroupFilter?.(),
         // 工况树选中：功能区「运行选中工况」读同一个 store 字段。
         onSelectCase: (name) => store.selectCase(name),
         // 荷载条目单独记：点荷载行时构件选中保持不变（属性仍显示它作用的构件）。

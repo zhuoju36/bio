@@ -1265,6 +1265,51 @@ export function attachDefinitionCommands(source, options = {}) {
 }
 
 /**
+ * 把**通用编组命令**挂到数据源上（P7.1 / ADR-0035）。
+ *
+ * ```
+ * POST /api/struct/groups { action:'create'|'update'|'remove'|'assign'|'unassign', … }
+ *   → { ok, action, id, memberCount, document, issues, notes? }
+ * ```
+ *
+ * 编组是**文档内容**：写它必须走服务端 `service.edit()`（撤销栈、
+ * `struct/document-changed`、与求解互斥）。客户端不缓存组，也不在本地改
+ * `members[].groupIds`——成功响应带服务端规范化后的整份文档，需要时直接刷新快照。
+ *
+ * 返回 `{ ok, action, id, memberCount, issues, notes, document }` 或
+ * `{ ok:false, error }`：对话框据此在窗口内显示原因（锁定 422 / 成员已删除 /
+ * 文档不自洽），不关窗。
+ */
+export function attachGroupCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+
+  async function saveGroup(payload) {
+    const result = await postJson('/api/struct/groups', payload)
+    if (!result.ok) return result
+    const body = result.payload ?? {}
+    return {
+      ok: true,
+      action: body.action,
+      id: body.id,
+      memberCount: body.memberCount,
+      document: body.document,
+      issues: Array.isArray(body.issues) ? body.issues : [],
+      ...(Array.isArray(body.notes) ? { notes: body.notes } : {}),
+    }
+  }
+
+  Object.defineProperty(source, 'saveGroup', {
+    value: saveGroup,
+    enumerable: true,
+    configurable: true,
+    writable: false,
+  })
+  return source
+}
+
+/**
  * 把**清空求解结果**挂到数据源上（解锁模型确认删除结果后调用）。
  *
  * ```
@@ -1441,7 +1486,9 @@ export function createHttpStructWorkbenchSource(options = {}) {
 
   const source = createStructWorkbenchSource({ load, subscribe })
   const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
-  const withLoads = attachLoadCommands(withDefinitions, { baseUrl, fetch: fetchImpl })
+  // P7.1：通用编组的写命令（显式成员集合；成功后客户端重读快照）。
+  const withGroups = attachGroupCommands(withDefinitions, { baseUrl, fetch: fetchImpl })
+  const withLoads = attachLoadCommands(withGroups, { baseUrl, fetch: fetchImpl })
   // P73：清空全部结果（解锁模型确认后调用）。与荷载/定义命令分开挂：它们都是
   // 写命令，但这条不是文档编辑（不清文档、不进撤销栈），语义上与锁更近。
   const withResults = attachResultCommands(withLoads, { baseUrl, fetch: fetchImpl })
