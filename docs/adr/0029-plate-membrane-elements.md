@@ -1,6 +1,6 @@
 # ADR-0029：纯板（plate）与纯膜（membrane）单元
 
-- **状态**：提议（P4 可行性审计结论；待 CTO 裁决后转「已接受」）
+- **状态**：**已接受（P4.1 范围）**（CTO 2026-11-26 裁决：独立 IR 类型 + 内核 ShellBehavior；P4.1 只支持轴对齐面、线性静力/模态；纯板/纯膜不保留人工 θz；零刚度自动约束；非法温度分量显式拒绝；倾斜面/非线性归 P4.2）
 - **日期**：2026-11-26
 - **影响**：femrs 内核（单元刚度构成、零刚度自由度处理、wasm 导出）、bio IR 单元类型、派生与校验、适配层、界面解锁、验收基准
 - **关联**：[ADR-0017](0017-struct-core-and-specializations.md)、[ADR-0021](0021-sign-conventions.md) §5.2、[ADR-0025](0025-triangular-shell-element.md)、`docs/struct-data-inventory.md`
