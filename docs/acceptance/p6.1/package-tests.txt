@@ -1,0 +1,41 @@
+$ node --test packages/bio-struct-from-draft/src/*.test.ts
+✔ 确定性：同一份图纸两次计划逐位相同（含 JSON 序列化） (2.644515ms)
+✔ 确定性：图层规则键的书写顺序不影响结果 (1.321208ms)
+✔ 端到端：真实结构平面图 → 结构模型 (64.974267ms)
+✔ 端到端：提取出的构件可被结构模型接受 (106.974604ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 409.801016
+
+$ node --test examples/bio-demo-web/src/dxf-import.test.ts
+✔ 坏规则：连接缺刚度 → 422 dxf-stiffness-missing，不改文档 (1.141806ms)
+✔ 解析失败（不是 DXF）→ 422 dxf-parse-failed (0.928405ms)
+✔ 没有打开文档 → 400 document-missing；未装配工作台 → 503 (0.698204ms)
+✔ 请求体畸形：非对象 / 未知 action / 缺 rules / 缺 file 都是可读 400 (0.711904ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 351.533086
+
+$ node --test packages/bio-plugin-struct-workbench/client/test/dxf-import-dialog.test.js
+✔ 对话框：改参数后必须重新预览（防"看到的数字不是要写入的那份"） (4.220924ms)
+✔ 对话框：锁定态给出原因并禁用确认导入 (2.290913ms)
+✔ 对话框：服务端拒绝时显示可读错误（含 issues），不静默 (1.71501ms)
+✔ 对话框：宿主没有 openDialog 时返回 available=false（不假装打开） (0.450903ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 175.531092
