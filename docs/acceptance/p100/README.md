@@ -114,6 +114,16 @@ interface CaseMassSource {
 | 模态-质量源（恒载样式 fz=−60 kN + 附加 3×20000 kg，`selfWeight=true`） | 1.956936470 Hz |
 | 模态-legacy（`massSource:'dead+live'`） | 5.776943534 Hz（与默认逐位相同） |
 
+模态结果里的总质量与参与比也随质量源变化：
+
+| 工况 | 总质量（X/Y/Z，kg） | 累计参与比（X/Y/Z） |
+|---|---|---|
+| 模态-默认 | 4300 / 4300 / 4300 | 0.9999994 / 1.0 / 0.34797 |
+| 模态-质量源 | 30418.3 / 30418.3 / 30418.3 | 0.9999965 / 1.0 / 0.95278 |
+
+总质量增加 = 恒载样式 fz 转质量（60000/9.80665 ≈ 6118.3 kg）+ 附加质量
+3×20000 kg 平动 + …；Z 向参与比从 0.348 提到 0.953（质量分布改变）。
+
 ## 5. 真机验收（Playwright + demo server 5146）
 
 服务端：`PORT=5146 BIO_DATA_DIR=/tmp/p100-data BIO_WORKSPACE_DIR=/tmp/p100-workspaces FEMRS_MODULE=<femrs pkg>/femrs.js node examples/bio-demo-web/server.ts`
