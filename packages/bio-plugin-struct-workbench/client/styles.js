@@ -12,7 +12,7 @@
 export const HEADING_STYLE =
   'margin:0 0 8px;font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:#7d8b9a'
 
-/** 二级标题（楼层名、工况名、组合名）。 */
+/** 二级标题（分组名、工况名、组合名）。 */
 export const SUBHEADING_STYLE = 'margin:12px 0 4px;font-size:12px;color:#d6e2ee'
 
 /** 说明性小字。 */

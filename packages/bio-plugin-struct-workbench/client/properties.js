@@ -56,7 +56,6 @@ import {
   parseDisplayNumber,
   toDisplayAngle,
   toDisplayDensity,
-  toDisplayElevation,
   toDisplayLength,
   toDisplayModulus,
   toDisplayPoint,
@@ -88,13 +87,6 @@ const MATERIAL_KIND_LABELS = {
   concrete: 'workbench.material.concrete',
   steel: 'workbench.material.steel',
   composite: 'workbench.material.composite',
-}
-
-const GROUP_KIND_LABELS = {
-  storey: 'workbench.group.storey',
-  span: 'workbench.group.span',
-  panel: 'workbench.group.panel',
-  array: 'workbench.group.array',
 }
 
 /**
@@ -3034,8 +3026,6 @@ export function buildProperties(view) {
       }
     }
     const attributes = group.attributes ?? {}
-    const elevation = finiteNumber(attributes['elevation'])
-    const height = finiteNumber(attributes['height'])
     const order = finiteNumber(group.order)
     return {
       empty: false,
@@ -3044,12 +3034,10 @@ export function buildProperties(view) {
       rows: [
         row(t('workbench.entity'), t('workbench.entity-group', { id: String(group.id) })),
         row(t('workbench.name'), String(group.name ?? '—')),
-        row(t('workbench.kind'), labelFor(GROUP_KIND_LABELS, group.kind)),
+        // 分组种类与 attributes 的语义由声明它的特化解释：通用面板只原样显示，
+        // 不内置「楼层 / 跨 / 面板 / 阵列」这类语义，也不按 kind 特判字段。
+        row(t('workbench.kind'), String(group.kind ?? '—')),
         ...(order === undefined ? [] : [row(t('workbench.order'), String(order))]),
-        ...(elevation === undefined
-          ? []
-          : [row(t('workbench.elevation'), toDisplayElevation(elevation))]),
-        ...(height === undefined ? [] : [row(t('workbench.storey-height'), toDisplayElevation(height))]),
         row(t('workbench.properties.title'), JSON.stringify(attributes)),
       ],
     }

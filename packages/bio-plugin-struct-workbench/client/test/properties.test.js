@@ -126,16 +126,16 @@ test('属性：材料 E 为 NaN 时显示破折号，不抛异常、不显示 Na
   assert.doesNotMatch(vnodeText(renderProperties({ document })), /NaN/)
 })
 
-test('属性：分组显示标高与层高，属性 JSON 原样可见', () => {
+test('属性：分组原样显示 kind 与 attributes，不内置种类语义', () => {
   const properties = buildProperties({
     document: sampleDocument(),
     selection: { kind: 'group', id: 30 },
   })
-  assert.equal(valueOf(properties, t('workbench.link.name')), '2层')
-  assert.equal(valueOf(properties, t('workbench.kind')), t('workbench.group.storey'))
-  assert.equal(valueOf(properties, t('workbench.elevation')), '4 m')
-  assert.equal(valueOf(properties, t('workbench.storey-height')), '3.6 m')
-  assert.match(valueOf(properties, t('workbench.properties.title')), /"elevation":4/)
+  assert.equal(valueOf(properties, t('workbench.link.name')), '北区')
+  assert.equal(valueOf(properties, t('workbench.kind')), 'zone')
+  // 楼层 / 层高这类字段语义属特化：通用属性面板不得按 kind 特判。
+  assert.doesNotMatch(vnodeText(renderProperties({ document: sampleDocument() })), /层高/)
+  assert.match(valueOf(properties, t('workbench.properties.title')), /"note":"B"/)
 })
 
 test('属性：未知选中类型给出可读消息，不静默空白', () => {
