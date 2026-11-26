@@ -1231,8 +1231,8 @@ export function createAssistantPanel(options = {}) {
         doc.removeEventListener('keydown', onDocKeyDown)
         input.removeEventListener('keydown', onInputKeyDown)
         input.removeEventListener('input', resetRecall)
-        // 注入器只在本次真正插入时返回 dispose；已有同 id 样式时是 no-op，
-        // 不能把别的面板实例/宿主插的样式删掉。
+        // 注入器按引用计数管理：即使本次没有真正插入（已有同 id 样式），
+        // 也会接管一个引用；卸载时减计数，不会误删别的面板仍在用的样式。
         disposeStyles()
         root.remove()
       }

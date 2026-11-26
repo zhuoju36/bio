@@ -160,8 +160,8 @@ node scripts/check-design-tokens.mjs --json        # 机器可读
 node scripts/check-design-tokens.mjs --strict      # 全局选择器警告也失败
 ```
 
-`pnpm run typecheck` 已串入 `node scripts/check-design-tokens.mjs`，CI 不需要
-额外接线。
+`pnpm run typecheck` 已串入 `node scripts/check-design-tokens.mjs --self-test`，
+CI 不需要额外接线；`check:styles` 也会先跑同一套规则自检。
 
 ### 3.2 扫描范围
 
