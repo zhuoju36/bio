@@ -536,23 +536,50 @@ const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
 const SHELL_THICKNESS_PARAM = 'thickness'
 
 /**
+ * 截面用途（与契约包 `SECTION_KINDS` 同义）。
+ *
+ * 端点自己列一份而不是 import 常量：`SECTION_KINDS` 来自服务端 TS 包，而本文件
+ * 的职责只是"把请求体收窄到契约允许的值"。两边漂移由测试
+ * `definitions.test.ts` 的 `kind` 用例钉住（契约新增值而这里没跟上会先红）。
+ */
+const SECTION_KIND_VALUES = ['frame', 'surface'] as const
+
+type SectionKindValue = (typeof SECTION_KIND_VALUES)[number]
+
+/** 运行时值是否是已登记的截面用途（`undefined` 表示"未提交"）。 */
+function isSectionKindValue(value: unknown): value is SectionKindValue {
+  return typeof value === 'string' && (SECTION_KIND_VALUES as readonly string[]).includes(value)
+}
+
+/**
  * 校验形状参数（键集、必填、正值），再用形状公式算一次。
  *
  * `compute()` 抛错是**几何不成立**（腹板净高 ≤ 0、圆管内径 < 0……），
  * 与"参数漏填"一样都是 400：不拦会把一个算不出来的截面写进文档，
  * 直到下一次派生才炸，而那时用户已经找不到是哪次编辑造成的。
+ *
+ * ## `kind: 'surface'` 走另一套口径
+ *
+ * 面截面只用 `params.thickness`：不要求形状尺寸（b/h…），也不调 `compute()`
+ * ——按形状算 A/Iu/Iv/J 对面截面没有意义，缺 b/h 时还会直接抛错。给了的形状
+ * 参数仍逐个校验（正值），但**不参与计算**。这与 `validate-document.ts` 的
+ * 口径一致：显式面截面只需要厚度。
  */
 function validateSectionParams(
   shape: SectionShape,
   raw: unknown,
   preservedThickness: number | undefined,
+  kind: SectionKindValue | undefined,
 ): { readonly ok: true; readonly params: Readonly<Record<string, number>> } | { readonly ok: false; readonly error: DefinitionError } {
   if (!isRecord(raw)) {
     return {
       ok: false,
       error: {
         code: 'section-params-invalid',
-        message: '缺少 section.params 对象：形状参数必须以 { "b": 0.3, "h": 0.6 } 的形式给出（单位米）。',
+        message:
+          kind === 'surface'
+            ? '缺少 section.params 对象：面截面的厚度必须以 { "thickness": 0.15 } 的形式给出（单位米）。'
+            : '缺少 section.params 对象：形状参数必须以 { "b": 0.3, "h": 0.6 } 的形式给出（单位米）。',
         field: 'section.params',
       },
     }
@@ -571,6 +598,7 @@ function validateSectionParams(
     }
   }
 
+  const surface = kind === 'surface'
   const params: Record<string, number> = {}
   // 断言只为拿到 `[键, 参数元数据]` 的元组类型：`Object.entries` 在
   // `noUncheckedIndexedAccess` 下会退化成 `[string, unknown][]`，而
@@ -578,7 +606,8 @@ function validateSectionParams(
   for (const [key, meta] of Object.entries(spec.params) as [string, SectionParamSpec][]) {
     const value = raw[key]
     if (value === undefined || value === null) {
-      if (meta.required) {
+      // 面截面不要求形状尺寸：厚度才是它唯一的必需参数。
+      if (meta.required && !surface) {
         return {
           ok: false,
           error: {
@@ -620,7 +649,7 @@ function validateSectionParams(
     }
   }
 
-  // 壳厚不是形状参数，但板/墙引用它时必须保留；只接受正值。
+  // 壳厚不是形状参数，但面截面必须有；框架截面引用它时也必须保留。
   const thickness = raw[SHELL_THICKNESS_PARAM]
   if (thickness !== undefined && thickness !== null) {
     if (!isPositiveFinite(thickness)) {
@@ -634,11 +663,26 @@ function validateSectionParams(
       }
     }
     params[SHELL_THICKNESS_PARAM] = thickness
+  } else if (surface) {
+    // 面截面的厚度必填：缺失/非法都返回同一条可操作错误（指向输入框）。
+    return {
+      ok: false,
+      error: {
+        code: 'section-param-missing',
+        message:
+          '面截面必须有厚度（params.thickness，单位米，必须为正）；' +
+          '壳只用厚度算膜刚度 E·t 与弯曲刚度 E·t³/(12(1−ν²))。',
+        field: `section.params.${SHELL_THICKNESS_PARAM}`,
+      },
+    }
   } else if (preservedThickness !== undefined) {
     // 对话框只编辑形状尺寸；把已有的壳厚带上，否则改一次 `b` 就把板/墙截面
     // 的厚度弄丢了，派生立刻报缺少 thickness。
     params[SHELL_THICKNESS_PARAM] = preservedThickness
   }
+
+  // 面截面不按形状算特性：缺 b/h 是正常的，交给形状公式只会抛错。
+  if (surface) return { ok: true, params }
 
   try {
     const computed = spec.compute(params)
@@ -781,21 +825,47 @@ export function sectionDefinitionRequest(
   // `section-shapes.ts` 的说明），上面的 includes 已经把拼错的形状挡掉了。
   const shapeKind = shape as SectionShape
 
+  // ── 截面用途（kind）────────────────────────────────────────────
+  // 省略 = **保留**原值（与 thickness 的保留同一语义）：一次只改名字 / 尺寸的
+  // update 不该把"这是面截面"的标注悄悄抹掉，那会让校验口径从 surface 退回
+  // "按引用推断"。显式给出时必须合法。
+  const submittedKind = raw['kind']
+  if (
+    submittedKind !== undefined &&
+    submittedKind !== null &&
+    !isSectionKindValue(submittedKind)
+  ) {
+    return fail(
+      'section-kind-invalid',
+      `截面类型必须是 ${SECTION_KIND_VALUES.join(' / ')} 之一（或省略），实际 ${describeValue(submittedKind)}。`,
+      'section.kind',
+    )
+  }
+  const preservedKind = isSectionKindValue(existing?.kind) ? existing.kind : undefined
+  const kind = isSectionKindValue(submittedKind) ? submittedKind : preservedKind
+
   const preservedThickness = existing?.params[SHELL_THICKNESS_PARAM]
   const checked = validateSectionParams(
     shapeKind,
     raw['params'],
     typeof preservedThickness === 'number' ? preservedThickness : undefined,
+    kind,
   )
   if (!checked.ok) return { ok: false, error: checked.error }
 
+  // 用途变化也算"几何语义变了"：框架 → 面之后旧截面的 properties 不再代表
+  // 这个截面（面只用厚度），保留它会让同一条定义同时挂着两套语义。
   const geometryUnchanged =
     existing !== undefined &&
     existing.shape === shapeKind &&
+    preservedKind === kind &&
     sameParams(existing.params, checked.params)
 
   const definition: Omit<SectionDef, 'id'> = {
     name,
+    // 只在显式给出（含保留原值）时写 kind：旧文档逐位不变，旧结果不会因为
+    // 一次无关编辑而改变序列化形状。
+    ...(kind === undefined ? {} : { kind }),
     shape: shapeKind,
     params: checked.params,
     // 几何没变（例如只改名字）时保留显式特性：库导入的型钢表值可能比名义尺寸

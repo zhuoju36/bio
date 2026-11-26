@@ -413,13 +413,13 @@ test('新建截面草稿：取第一个可编辑形状，只预置必填参数�
   const draft = blankSectionDraft([{ kind: 'polygon', label: '任意多边形', params: {}, compute: () => ({}) }, hSpec()])
   assert.equal(draft.shape, 'h')
   assert.deepEqual(draft.params, { h: '', b: '', tw: '', tf: '' })
-  assert.deepEqual(blankSectionDraft([]), { name: '', shape: '', params: {} })
+  assert.deepEqual(blankSectionDraft([]), { name: '', kind: 'frame', shape: '', params: {} })
 })
 
 test('新建截面草稿：有 defaultValue 的参数预填成字符串（含可选参数）', () => {
   const specs = defaultedSpecs()
   const rect = blankSectionDraft([specs.rect])
-  assert.deepEqual(rect, { name: '', shape: 'rect', params: { b: '0.3', h: '0.6' } })
+  assert.deepEqual(rect, { name: '', kind: 'frame', shape: 'rect', params: { b: '0.3', h: '0.6' } })
 
   const h = blankSectionDraft([specs.h])
   // 必填参数全部非空；h 的 bb/tb 是可选参数，但有预填建议（= b / tf）。
@@ -432,6 +432,7 @@ test('新建截面草稿：有 defaultValue 的参数预填成字符串（含可
   // polygon / composite 需要额外几何，不在可编辑清单里，也不预填任何值。
   assert.deepEqual(blankSectionDraft([specs.polygon, specs.composite]), {
     name: '',
+    kind: 'frame',
     shape: '',
     params: {},
   })

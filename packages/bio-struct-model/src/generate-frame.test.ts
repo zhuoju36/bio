@@ -794,3 +794,50 @@ test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）——单构�
   // 仍留一个很松的绝对上限：捕捉"几百毫秒 → 几十秒"级别的病态回归。
   assert.ok(bigElapsed < 30_000, `总耗时 ${bigElapsed.toFixed(0)} ms 超过 30 s，疑似病态回归`)
 })
+
+/* ─────────────── 面截面：新建写 kind，旧文档可复用 ─────────────── */
+
+test('生成楼板：新建的面截面显式写 kind:surface，参数只有 thickness（米）', () => {
+  const store = emptyStore()
+  generateFrame(store, baseOptions())
+  const slab = store.snapshot().sections.find((section) => section.name === '面 150')
+  assert.ok(slab, '应当建出 面 150')
+  assert.equal(slab.kind, 'surface')
+  assert.equal(slab.shape, 'rect')
+  assert.deepEqual(slab.params, { thickness: 0.15 })
+})
+
+test('生成楼板：旧文档的"面 150"（无 kind、只有 thickness）按名复用，不重复建截面', () => {
+  const store = emptyStore()
+  // 旧生成器 / 手改文档留下的截面：没有 kind，只有厚度。
+  const oldId = store.addSection({
+    name: '面 150',
+    shape: 'rect',
+    params: { thickness: 0.15 },
+  })
+  const report = generateFrame(store, baseOptions())
+  const sections = store.snapshot().sections
+  const slabs = sections.filter((section) => section.name === '面 150')
+  assert.equal(slabs.length, 1, '同名旧面截面必须复用，而不是再建一条')
+  assert.equal(slabs[0]?.id, oldId)
+  assert.equal(slabs[0]?.kind, undefined, '复用旧截面不应顺手补写 kind（旧文档保持原样）')
+  assert.equal(
+    report.created?.sections.includes('面 150') ?? false,
+    false,
+    '复用的截面不应出现在"本次新建"里',
+  )
+})
+
+test('生成楼板：同名截面是 kind:frame 时显式失败（不静默把梁截面当楼板）', () => {
+  const store = emptyStore()
+  store.addSection({
+    name: '面 150',
+    kind: 'frame',
+    shape: 'rect',
+    params: { b: 0.4, h: 0.8, thickness: 0.15 },
+  })
+  assert.throws(
+    () => generateFrame(store, baseOptions()),
+    /kind 是 frame（框架截面）/u,
+  )
+})
