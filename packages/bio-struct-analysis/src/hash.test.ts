@@ -493,3 +493,39 @@ test('哈希：温度荷载进入 inputHash（Δt / ΔT / α / 截面高度任�
     assert.notEqual(hashAnalysisModel(variant), baseHash)
   }
 })
+
+test('哈希：工况级 prescribedDisplacements 参与 inputHash（结点 / 分量 / 有无都区分）', () => {
+  const base = baseModel()
+  const first = base.cases![0]!
+  const withPrescribed = (entries: unknown): AnalysisModel => ({
+    ...base,
+    cases: [
+      { ...first, prescribedDisplacements: entries as never },
+      base.cases![1]!,
+    ],
+  })
+
+  const none = hashAnalysisModel(base)
+  const ux001 = hashAnalysisModel(
+    withPrescribed([{ node: 2, values: [0.01, 0, 0, 0, 0, 0] }]),
+  )
+  const ux002 = hashAnalysisModel(
+    withPrescribed([{ node: 2, values: [0.02, 0, 0, 0, 0, 0] }]),
+  )
+  const node1 = hashAnalysisModel(
+    withPrescribed([{ node: 1, values: [0.01, 0, 0, 0, 0, 0] }]),
+  )
+  const rz = hashAnalysisModel(
+    withPrescribed([{ node: 2, values: [0.01, 0, 0, 0, 0, 0.001] }]),
+  )
+
+  assert.notEqual(none, ux001, '新增字段必须改变哈希')
+  assert.notEqual(ux001, ux002, '分量值必须进哈希')
+  assert.notEqual(ux001, node1, '结点 id 必须进哈希')
+  assert.notEqual(ux001, rz, '转动分量必须进哈希')
+  assert.equal(
+    ux001,
+    hashAnalysisModel(withPrescribed([{ node: 2, values: [0.01, 0, 0, 0, 0, 0] }])),
+    '同一输入必须得到同一哈希',
+  )
+})

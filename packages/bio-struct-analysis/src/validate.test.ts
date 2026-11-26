@@ -2523,3 +2523,127 @@ test('IR 温度荷载：畸形输入（非数组 / 非对象 / 坏 id）→ 报�
   })
   assert.ok(issues.some((issue) => issue.code === 'temperature-load-invalid'))
 })
+
+/* ────────────────────── 强制节点位移（IR 层） ────────────────────── */
+
+/** 在「恒载」里挂工况级强制位移；默认 3 自由度（validModel 的 dofs）。 */
+function withPrescribed(
+  entries: readonly unknown[],
+  options: { readonly analysis?: Parameters<typeof caseOfType>[0]; readonly dofs?: number } = {},
+): AnalysisModel {
+  const base = validModel()
+  const analysis = options.analysis ?? 'linear-static'
+  return {
+    ...base,
+    ...(options.dofs === undefined ? {} : { dofs: options.dofs }),
+    cases: [
+      { ...caseOfType(analysis), prescribedDisplacements: entries as never },
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+    ],
+  }
+}
+
+test('IR 强制位移：linear-static / p-delta 合法（长度 = dofs、全部有限）', () => {
+  for (const analysis of ['linear-static', 'p-delta'] as const) {
+    const issues = validateAnalysisModel(
+      withPrescribed([{ node: 3, values: [0.01, 0, -0.002] }], { analysis }),
+    ).issues
+    assert.equal(
+      issues.some((issue) => issue.code.startsWith('prescribed-displacement-')),
+      false,
+      `${analysis} 的合法强制位移不应报问题，实际：${codes(issues).join(', ')}`,
+    )
+  }
+})
+
+test('IR 强制位移：模态 / 屈曲 / 时程 / 非线性 → 显式 error（不静默忽略）', () => {
+  for (const analysis of ['modal', 'buckling', 'time-history', 'nonlinear-static', 'arc-length'] as const) {
+    const issues = validateAnalysisModel(
+      withPrescribed([{ node: 3, values: [0.01, 0, 0] }], { analysis }),
+    ).issues
+    assert.ok(
+      issues.some((issue) => issue.code === 'prescribed-displacement-analysis-unsupported'),
+      `${analysis} 应拒绝强制位移，实际：${codes(issues).join(', ')}`,
+    )
+  }
+})
+
+test('IR 强制位移：长度 / 非有限 / 全零 / 缺结点 / 弹簧冲突 → 各自可操作 error', () => {
+  const lengthIssues = validateAnalysisModel(
+    withPrescribed([{ node: 3, values: [0.01, 0, 0, 0.001, 0, 0] }]),
+  ).issues
+  const lengthIssue = lengthIssues.find(
+    (issue) => issue.code === 'prescribed-displacement-length',
+  )
+  assert.ok(lengthIssue, '缺长度错误码')
+  assert.match(lengthIssue?.message ?? '', /3 个自由度/)
+
+  const invalidValue = validateAnalysisModel(
+    withPrescribed([{ node: 3, values: [0.01, Number.NaN, 0] }]),
+  ).issues.find((issue) => issue.code === 'prescribed-displacement-value-invalid')
+  assert.ok(invalidValue, '缺非有限分量错误码')
+
+  const empty = validateAnalysisModel(
+    withPrescribed([{ node: 3, values: [0, 0, 0] }]),
+  ).issues.find((issue) => issue.code === 'prescribed-displacement-empty')
+  assert.ok(empty, '缺全零错误码')
+
+  const missing = validateAnalysisModel(
+    withPrescribed([{ node: 999, values: [0.01, 0, 0] }]),
+  ).issues.find((issue) => issue.code === 'node-missing')
+  assert.ok(missing, '缺结点不存在错误码')
+
+  // 同一自由度非零弹簧 + 强制位移 → 物理矛盾（内核会报 INVALID_MODEL）。
+  const base = validModel()
+  const springConflict = validateAnalysisModel({
+    ...base,
+    restraints: [
+      ...(base.restraints ?? []),
+      { node: 3, fixed: 0, springs: [0, 1000, 0] },
+    ],
+    cases: [
+      {
+        ...caseOfType('linear-static'),
+        prescribedDisplacements: [{ node: 3, values: [0, 0.01, 0] }],
+      },
+      linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+    ],
+  }).issues.filter((issue) => issue.code === 'prescribed-displacement-springs-conflict')
+  assert.equal(springConflict.length, 1)
+  assert.match(springConflict[0]?.message ?? '', /弹簧/)
+})
+
+test('IR 强制位移：多条同 (结点, 自由度) 不判重（按自由度累加），畸形输入不抛 TypeError', () => {
+  const allowed = validateAnalysisModel(
+    withPrescribed([
+      { node: 3, values: [0.01, 0, 0] },
+      { node: 3, values: [0.005, 0, 0] },
+    ]),
+  ).issues
+  assert.equal(
+    allowed.some((issue) => issue.code.includes('duplicate')),
+    false,
+    '强制位移的重复应由适配层累加，IR 校验不判重',
+  )
+
+  let issues: readonly { code: string }[] = []
+  assert.doesNotThrow(() => {
+    issues = validateAnalysisModel(
+      foreign<AnalysisModel>({
+        ...validModel(),
+        cases: [
+          { ...caseOfType('linear-static'), prescribedDisplacements: { node: 3 } },
+          linearCase('活载', { forces: [{ node: 4, dof: 1, value: -500 }] }),
+        ],
+      }),
+    ).issues
+  })
+  assert.ok(issues.some((issue) => issue.code === 'prescribed-displacements-invalid'))
+
+  assert.doesNotThrow(() => {
+    issues = validateAnalysisModel(
+      withPrescribed([null, 5, { node: 'three', values: [0.01] }]),
+    ).issues
+  })
+  assert.ok(issues.some((issue) => issue.code === 'prescribed-displacement-invalid'))
+})

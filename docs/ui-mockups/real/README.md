@@ -285,3 +285,20 @@ env。设置页新增「工作区根目录」：列出名称/路径/存在/可�
 真机 **70 / 70** 通过，控制台 0 error；锁定态五条命令零保存请求；选中面时
 温度 / 应变 / 框架按钮都只预选框架并给可读提示。明细（组 / 命令契约、温度
 字段与求解数字、应变文档/IR/派生/适配契约、测试数字、遗留）见验收文档。
+
+`p87-*.png` + `p87-forced-displacement.md` + `p87-acceptance.mjs` + `p87-verify-log.txt`
+—— 按工况的**强制节点位移**（方案 B）验收（分支 `feat-forced-displacement`，基线
+`main@3b69d6b`，端口 **5157**）：文档层新增 `DisplacementLoad`
+（`kind:'displacement'`，构件端点 + 六分量，只 frame），派生进 IR
+`LoadCase.prescribedDisplacements`（`node` + 长度 = `dofs` 的 `values`），适配层
+在 `#applyRestraints` 之后逐自由度 `setConstraint`（不改 femrs）。同工况同结点/
+自由度多来源**线性累加**；与模型级 `Support.settlement` 同自由度时**工况值覆盖**；
+非零弹簧 + 强制位移显式拒绝。只支持 `linear-static` / `p-delta`（非线性 / 弧长 /
+阶段 / 模态 / 屈曲 / 时程 / 反应谱显式拒绝）。真机轴杆 L=6 m、E=210 GPa、
+A=0.02 m²、δ=0.01 m → N=EAδ/L=**7.0e6 N**（相对误差 <1e-9），两工况组合按叠加，
+p-delta 同样通过。荷载页「节点荷载」组新增第二个大按钮「强制节点位移」（order 25，
+类型锁定、六分量 m/rad、行内校验），荷载表类型列显示「强制节点位移」；门式刚架
+柱顶 ux=0.01 后位移 1.074e-3 → 1.0e-2 m、反力最大 3.0e4 → 2.098e5 N；撤销/重做、
+锁定零请求、孤立节点提示、选中面拒绝都通过。真机 **51 / 51**，控制台 0 error；
+src 2745 / workbench 770 / analysis 825 / model 501，i18n 62.8%。明细（契约 /
+累加覆盖规则 / 支持类型 / 数值对拍 / 遗留）见验收文档。

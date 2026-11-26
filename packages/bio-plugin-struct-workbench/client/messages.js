@@ -664,7 +664,7 @@ export const workbenchMessages = {
     'workbench.loads.strain-note':
       'ε0 是沿杆长均匀的初始（无应力）应变，无量纲：负值 = 预张（受约束时轴力 N>0），正值 = 预压；内核按 N = −E·A·ε0（两端固定）计算。支持科学计数法（如 -5e-4）。',
     'workbench.loads.displacement-note':
-      '强制节点位移是**按工况**的指定位移（不是模型级的支座沉降）：平动 m、转动 rad，沿全局坐标正方向。空 = 0，至少要填一个非零分量；同一结点同一自由度的多个来源按工况系数累加。只支持框架端点的 linear-static / p-delta；同一自由度有非零弹簧时会被拒绝。',
+      '强制节点位移是**按工况**的指定位移（不是模型级的支座沉降）：平动 m、转动 rad，沿全局坐标正方向。空 = 0，至少要填一个非零分量；同一节点同一自由度的多个来源按工况系数累加。只支持框架端点的 linear-static / p-delta；同一自由度有非零弹簧时会被拒绝。',
     'workbench.loads.temperature-required':
       '温度荷载必须给出均匀升温 dtUniform（K，可以带负号表示降温）。只需要梯度时填 0，并在 dtGradient 填梯度。',
     'workbench.loads.temperature-alpha-rule':

@@ -4354,6 +4354,105 @@ test('应变荷载：畸形条目（null / 标量）不抛 TypeError，报 docum
   )
 })
 
+/* ──────────────────────── 强制节点位移（文档层） ──────────────────────── */
+
+test('强制节点位移：合法（六分量 / 只给一个）→ 无 displacement-load-* error', () => {
+  for (const components of [
+    { ux: 0.01 },
+    { uy: -0.005, rz: 0.002 },
+    { ux: 0.01, uy: 0.02, uz: 0.03, rx: 0.001, ry: 0.002, rz: 0.003 },
+  ]) {
+    const issues = validateProjectIssues(
+      docWithLoads([{ kind: 'displacement', member: 1, end: 'i', components }]),
+      baseRegistries(),
+    )
+    assert.equal(
+      issues.filter((issue) => issue.code.startsWith('displacement-load-')).length,
+      0,
+      `合法强制位移不应报 displacement-load 问题，实际：${codes(issues).join(', ')}`,
+    )
+  }
+})
+
+test('强制节点位移：非 frame / 缺构件 / 非法端 / 非有限 / 全零 → 可操作 error', () => {
+  const base = baseDocument()
+  const surfaceDoc: ProjectDocument = imported({
+    ...base,
+    members: base.members.map((member, index) =>
+      index === 0
+        ? {
+            ...member,
+            kind: 'surface',
+            points: [
+              [0, 0, 0],
+              [6, 0, 0],
+              [6, 0, 1],
+              [0, 0, 1],
+            ],
+          }
+        : member,
+    ),
+    patterns: [
+      {
+        ...first(base.patterns),
+        loads: [{ kind: 'displacement', member: 1, end: 'i', components: { ux: 0.01 } }],
+      },
+      ...base.patterns.slice(1),
+    ],
+  })
+  const notFrame = validateProjectIssues(surfaceDoc, baseRegistries()).find(
+    (issue) => issue.code === 'displacement-load-not-frame',
+  )
+  assert.equal(notFrame?.severity, 'error')
+  assert.match(notFrame?.message ?? '', /frame/)
+
+  const issues = validateProjectIssues(
+    docWithLoads([
+      { kind: 'displacement', member: 999, end: 'i', components: { ux: 0.01 } },
+      { kind: 'displacement', member: 1, end: 'x', components: { ux: 0.01 } },
+      { kind: 'displacement', member: 1, end: 'i', components: { ux: Number.NaN } },
+      { kind: 'displacement', member: 1, end: 'i', components: { ux: 0, uy: 0 } },
+      { kind: 'displacement', member: 1, end: 'i', components: {} },
+    ]),
+    baseRegistries(),
+  )
+  assert.ok(issues.some((issue) => issue.code === 'load-member-missing'))
+  assert.ok(issues.some((issue) => issue.code === 'load-end-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'displacement-load-component-invalid'))
+  assert.ok(issues.some((issue) => issue.code === 'displacement-load-empty'))
+})
+
+test('强制节点位移：同一样式内重复不报冲突（按结点/自由度线性累加）', () => {
+  const issues = validateProjectIssues(
+    docWithLoads([
+      { kind: 'displacement', member: 1, end: 'i', components: { ux: 0.01 } },
+      { kind: 'displacement', member: 1, end: 'i', components: { ux: 0.005 } },
+    ]),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.filter((issue) => issue.code === 'nodal-load-conflict').length,
+    0,
+    '强制位移是线性边条件，同结点多来源应累加而不是报冲突',
+  )
+})
+
+test('强制节点位移：畸形条目（null / 缺 components）不抛 TypeError，报错后继续', () => {
+  let issues: readonly DocumentIssue[] = []
+  assert.doesNotThrow(() => {
+    issues = validateProjectIssues(
+      docWithLoads([
+        null,
+        { kind: 'displacement', member: 1, end: 'i' },
+        { kind: 'displacement', member: 1, end: 'i', components: [] },
+      ]),
+      baseRegistries(),
+    )
+  }, '校验器承诺对畸形输入不抛异常')
+  assert.ok(issues.some((issue) => issue.code === 'document-malformed'))
+  assert.ok(issues.some((issue) => issue.code === 'displacement-load-components-invalid'))
+})
+
 /* ─────────────── 分析设置：质量源 / 模态阶数 / 屈曲参考工况 ─────────────── */
 
 

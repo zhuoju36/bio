@@ -630,6 +630,32 @@ test('荷载表：列出所有样式下的所有荷载（样式 / 目标 / 类�
   assert.equal(wind.cells[4].text, '30 kN')
 })
 
+test('荷载表：强制节点位移的类型列 / 分量 / 数值（m 与 rad 分开）', () => {
+  const table = buildLoadTable({
+    document: sampleDocument({
+      patterns: [
+        {
+          id: 40,
+          name: '位移样式',
+          kind: 'dead',
+          loads: [
+            {
+              kind: 'displacement',
+              member: 3,
+              end: 'j',
+              components: { ux: 0.01, rz: -0.002 },
+            },
+          ],
+        },
+      ],
+    }),
+  })
+  const row = table.rows[0]
+  assert.equal(row.cells[2].text, t('workbench.displacement-load'))
+  assert.equal(row.cells[3].text, 'ux')
+  assert.equal(row.cells[4].text, '0.01 m')
+})
+
 test('荷载表：删除按钮把样式 id + 下标交给 ui.deleteLoad（表格不自己发请求）', () => {
   const calls = []
   const view = {

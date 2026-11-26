@@ -2368,6 +2368,35 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
     () => store.addLoad(id, { kind: 'strain', member: 3, eps0: 0 }),
     /eps0 是 0/,
   )
+  // 强制节点位移：构件 / 端部 / 分量有限性 / 全零都在入口拒绝。
+  assert.throws(
+    () => store.addLoad(id, { kind: 'displacement', member: 999, end: 'i', components: { ux: 0.01 } }),
+    /构件 #999 不存在/,
+  )
+  assert.throws(
+    () => store.addLoad(id, { kind: 'displacement', member: 3, end: 'x', components: { ux: 0.01 } } as never),
+    /端部 end="x" 必须是 i 或 j/,
+  )
+  assert.throws(
+    () =>
+      store.addLoad(id, {
+        kind: 'displacement',
+        member: 3,
+        end: 'i',
+        components: { ux: Number.NaN },
+      }),
+    /components\.ux=NaN/,
+  )
+  assert.throws(
+    () =>
+      store.addLoad(id, {
+        kind: 'displacement',
+        member: 3,
+        end: 'i',
+        components: { ux: 0, ry: 0 },
+      }),
+    /六个分量全为零/,
+  )
   const surfaceDoc = baseDocument()
   const mutableSections = surfaceDoc.sections as unknown as Array<
     (typeof surfaceDoc.sections)[number]
@@ -2404,6 +2433,16 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
     () => surfaceStore.addLoad(surfacePattern, { kind: 'strain', member: 4, eps0: -1e-4 }),
     /应变荷载只能施加在框架构件（frame）上/,
   )
+  assert.throws(
+    () =>
+      surfaceStore.addLoad(surfacePattern, {
+        kind: 'displacement',
+        member: 4,
+        end: 'i',
+        components: { ux: 0.01 },
+      }),
+    /强制节点位移只能施加在框架构件（frame）的端点上/,
+  )
   // 未知方向 / 未知荷载种类也不能写进文档。
   assert.throws(
     () => store.addLoad(id, { kind: 'line', member: 3, direction: 'up', q: -1 } as never),
@@ -2430,6 +2469,26 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
   assert.equal(store.getPattern(id)?.loads.length, 1, '失败的编辑不得留下条目')
   assert.equal(store.undo(), true, '只有 addPattern 那一步可撤销；失败的编辑没进命令栈')
   assert.equal(store.getPattern(id), undefined)
+})
+
+test('强制节点位移：合法条目可写入并撤销（只保存非零分量）', () => {
+  const store = createStore()
+  const id = store.addPattern(newPattern())
+  const index = store.addLoad(id, {
+    kind: 'displacement',
+    member: 3,
+    end: 'j',
+    components: { ux: 0.01, rz: -0.002 },
+  })
+  assert.equal(index, 1)
+  assert.deepEqual(store.getPattern(id)?.loads[1], {
+    kind: 'displacement',
+    member: 3,
+    end: 'j',
+    components: { ux: 0.01, rz: -0.002 },
+  })
+  assert.equal(store.undo(), true)
+  assert.equal(store.getPattern(id)?.loads.length, 1, '撤销移除刚加的强制位移')
 })
 
 test('应变荷载：合法条目可写入并撤销，负值 = 预张', () => {

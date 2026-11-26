@@ -932,3 +932,120 @@ test('应变荷载入口：字段可见、科学计数法提交、锁定态类�
   })
   assert.equal(record.isClosed(), true, '「确定」保存成功后关窗')
 })
+
+/* ─────────────────── 强制节点位移入口 ─────────────────── */
+
+test('强制节点位移入口：标题/id/锁定类型、六分量可见、数值与温度/应变行隐藏', () => {
+  const doc = createStubDocument()
+  const { api, host } = makeApi(doc, createSource(sampleDocument()))
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    initialType: 'displacement',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  const record = host.last()
+
+  assert.equal(record.options.title, '强制节点位移')
+  assert.equal(record.options.id, LOAD_DIALOG_IDS.applyDisplacement)
+  assert.equal(applyDialogIdFor('displacement'), LOAD_DIALOG_IDS.applyDisplacement)
+  assert.equal(byClass(record.root, 'load-type-locked').textContent, '强制节点位移')
+  assert.equal(findByClass(record.root, 'load-type-input').length, 0, '锁定时不出现类型单选')
+  for (const key of ['ux', 'uy', 'uz', 'rx', 'ry', 'rz']) {
+    assert.notEqual(
+      byClass(record.root, `load-displacement-${key}`).parentNode.style.display,
+      'none',
+      `${key} 行应可见`,
+    )
+  }
+  assert.equal(byClass(record.root, 'load-value').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-dt-uniform').parentNode.style.display, 'none')
+  assert.equal(byClass(record.root, 'load-eps0').parentNode.style.display, 'none')
+  // 位置行（端点 i/j）仍可见：强制位移锚在构件端点。
+  assert.notEqual(byClass(record.root, 'load-end').parentNode.style.display, 'none')
+  assert.match(byClass(record.root, 'load-displacement-note').textContent, /按工况/)
+})
+
+test('强制节点位移入口：填 ux/rz → POST 只含非零分量，单位不换算', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'displacement',
+    lockType: true,
+    target: { kind: 'member', id: 3 },
+  })
+  const record = host.last()
+
+  byClass(record.root, 'load-displacement-ux').value = '0.01'
+  byClass(record.root, 'load-displacement-ux').dispatch('input')
+  byClass(record.root, 'load-displacement-rz').value = '-0.002'
+  byClass(record.root, 'load-displacement-rz').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(source.calls.saveLoad[0], {
+    action: 'add',
+    patternId: 40,
+    load: {
+      kind: 'displacement',
+      member: 3,
+      end: 'i',
+      components: { ux: 0.01, rz: -0.002 },
+    },
+  })
+})
+
+test('强制节点位移：全空 / 非法数值 → 行内错误、提交禁用；只 frame', () => {
+  const document = documentWithSurface()
+  const base = {
+    ...blankLoadDraft({ patternId: 40, memberId: 3, type: 'displacement' }),
+  }
+  const empty = loadDraftErrors(base, document)
+  assert.ok(
+    empty.some((error) => error.field === 'load.ux' && /全为空或全零/.test(error.message)),
+    `全空应报"至少一个非零"，实际：${JSON.stringify(empty)}`,
+  )
+
+  const invalid = loadDraftErrors({ ...base, ux: 'abc' }, document)
+  assert.ok(invalid.some((error) => error.field === 'load.ux' && /有限数值/.test(error.message)))
+
+  const notFrame = loadDraftErrors({ ...base, memberId: 9, ux: '0.01' }, document)
+  assert.ok(
+    notFrame.some(
+      (error) => error.field === 'load.member' && /只能施加在框架构件/.test(error.message),
+    ),
+    `面构件必须拒绝，实际：${JSON.stringify(notFrame)}`,
+  )
+
+  const payload = buildLoadPayload({ ...base, ux: '0.01', uz: '', rx: '0', ry: '', rz: '0.002' })
+  assert.deepEqual(payload, {
+    kind: 'displacement',
+    member: 3,
+    end: 'i',
+    components: { ux: 0.01, rz: 0.002 },
+  })
+})
+
+test('强制节点位移：编辑既有荷载时回填六个分量，不丢 rx/ry/rz', () => {
+  const draft = draftFromLoad(40, 0, {
+    kind: 'displacement',
+    member: 3,
+    end: 'j',
+    components: { ux: 0.01, rz: -0.002 },
+  })
+  assert.equal(draft.type, 'displacement')
+  assert.equal(draft.memberId, 3)
+  assert.equal(draft.end, 'j')
+  assert.equal(draft.ux, '0.01')
+  assert.equal(draft.rz, '-0.002')
+  assert.equal(draft.uy, '')
+  // 回填后原样提交（空分量仍省略），形状与文档层一致。
+  assert.deepEqual(buildLoadPayload(draft), {
+    kind: 'displacement',
+    member: 3,
+    end: 'j',
+    components: { ux: 0.01, rz: -0.002 },
+  })
+})
