@@ -14,6 +14,7 @@
 import {
   createShell,
   createClientToolRegistry,
+  injectStylesOnce,
   listDialogs,
   closeDialog,
   loadClientPlugins,
@@ -61,6 +62,10 @@ const clientTools = createClientToolRegistry({
 const api = {
   shell,
   tools: clientTools,
+  // 统一的 `<style>` 注入（P0）。客户端插件是服务端原样下发的浏览器模块，
+  // 不能 import bio-ui；注入器因此经由 facade 暴露，插件只管传稳定 id + CSS，
+  // 由 bio-ui 保证同一文档只插一次、卸载语义一致。
+  injectStylesOnce: (id, css, options) => injectStylesOnce(id, css, options),
   registerPanel: (panel) => shell.registerPanel(panel),
   registerRegionContribution: (contribution) => shell.registerRegionContribution(contribution),
   registerSettingsSection: (section) => shell.registerSettingsSection(section),
@@ -162,7 +167,9 @@ api.registerRibbonCommand({
 // 应用级设置（平台约定与插件配置两类的后者由 /api/settings 驱动）
 shell.registerSettingsSection(modelSettings)
 // 工作区根目录：多根命名空间是宿主能力（文件管理器 / 新建项目 / 左栏列表共用）。
-shell.registerSettingsSection(createWorkspaceRootsSection())
+shell.registerSettingsSection(
+  createWorkspaceRootsSection({ injectStylesOnce: api.injectStylesOnce }),
+)
 createPluginSettingsSections()
   .load()
   .then((sections) => {

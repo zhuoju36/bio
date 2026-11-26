@@ -20,6 +20,7 @@ import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
 import type { RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 import { SHELL_STYLES } from './styles.ts'
+import { injectStylesOnce } from './inject-styles.ts'
 import { applyStoredLocale, createLanguageSettingsSection } from './i18n.ts'
 
 /**
@@ -217,9 +218,9 @@ export function createShell(options: ShellOptions): Shell {
     return element
   }
 
-  const style = h('style')
-  style.textContent = SHELL_STYLES
-  doc.head.appendChild(style)
+  // 样式按文档幂等注入：同一页面创建第二个外壳时不重复插 `<style>`。
+  // 返回值只在本次真正插入时存在；`destroy()` 只移除自己插的那份。
+  const disposeStyles = injectStylesOnce('bio-ui.shell', SHELL_STYLES, { doc })
 
   root.classList.add('bio-root')
   root.textContent = ''
@@ -1575,7 +1576,7 @@ export function createShell(options: ShellOptions): Shell {
       }
       settingsUnmounts = []
       root.textContent = ''
-      style.remove()
+      disposeStyles?.()
     },
   }
 

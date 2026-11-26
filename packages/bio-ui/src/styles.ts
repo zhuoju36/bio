@@ -12,26 +12,16 @@
  *
  * 尺寸不是写死的：左/右栏宽度、底栏高度由 `createShell` 写到 `.bio-shell`
  * 的 CSS 变量上（`--bio-left-width` 等），拖拽/持久化只改状态，不改样式表。
+ *
+ * **色值不在本文件**：`.bio-root` 的 `--bio-*` 变量由 `tokens.ts` 的
+ * `tokensCss()` 生成后拼在字符串开头；下面的规则只写 `var(--bio-*)`，
+ * 不再手写 hex/rgba。新增颜色请改 `tokens.ts`，不要在这里加。
  */
-export const SHELL_STYLES = `
-.bio-root {
-  --bio-bg: #10151c;
-  --bio-panel: #161d26;
-  --bio-line: #26313d;
-  --bio-text: #d8e2ec;
-  --bio-muted: #7d8b9a;
-  --bio-accent: #4cc2ff;
-  --bio-accent-dim: #1d4a63;
-  --bio-warn: #ffb454;
-  --bio-error: #ff6b6b;
-  --bio-ok: #5dd39e;
-  /* 表格与控件内部色（设计稿 row / row-alt / sel） */
-  --bio-row: #141b23;
-  --bio-row-alt: #121820;
-  --bio-sel: #17384a;
-  --bio-field: #0d1218;
-  --bio-bar: #0f1620;
+import { tokensCss } from './tokens.ts'
 
+export const SHELL_STYLES = `${tokensCss()}
+
+.bio-root {
   height: 100%;
   color: var(--bio-text);
   background: var(--bio-bg);
@@ -201,7 +191,7 @@ export const SHELL_STYLES = `
   gap: 9px;
   padding: 0 12px;
   background: var(--bio-bar);
-  border-top: 1px solid #2a6a8c;
+  border-top: 1px solid var(--bio-accent-border);
   border-bottom: 1px solid var(--bio-accent-dim);
 }
 
@@ -294,15 +284,15 @@ export const SHELL_STYLES = `
   padding: 2px 7px;
   border: 1px solid var(--bio-line);
   border-radius: 999px;
-  background: #131c26;
-  color: #a9b8c6;
+  background: var(--bio-chip-bg);
+  color: var(--bio-text-dim);
   font-size: 11.5px;
   white-space: nowrap;
 }
 
 .bio-chip.is-accent {
-  border-color: #2a6a8c;
-  color: #bfe6ff;
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
 }
 
 .bio-chip.is-num {
@@ -364,7 +354,7 @@ export const SHELL_STYLES = `
   padding: 4px 7px;
   border: 1px solid var(--bio-line);
   border-radius: 5px;
-  background: #121922;
+  background: var(--bio-control-bg);
   color: var(--bio-text);
   font: inherit;
   font-size: 12px;
@@ -400,15 +390,15 @@ export const SHELL_STYLES = `
 }
 
 .bio-left-tab:hover {
-  background: #121922;
+  background: var(--bio-control-bg);
   border-color: var(--bio-line);
   color: var(--bio-text);
 }
 
 .bio-left-tab.is-active {
   background: var(--bio-accent-dim);
-  border-color: #2a6a8c;
-  color: #dff3ff;
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text-strong);
 }
 
 .bio-left-tab-icon {
@@ -491,7 +481,7 @@ export const SHELL_STYLES = `
 }
 
 .bio-icon-button:hover {
-  background: #121922;
+  background: var(--bio-control-bg);
   border-color: var(--bio-line);
   color: var(--bio-text);
 }
@@ -558,7 +548,7 @@ export const SHELL_STYLES = `
 }
 
 .bio-stack-section-head:hover {
-  background: #141c25;
+  background: var(--bio-panel-hover);
   color: var(--bio-text);
 }
 
@@ -663,7 +653,7 @@ export const SHELL_STYLES = `
   align-items: center;
   gap: 12px;
   padding: 0 10px;
-  background: #0c1117;
+  background: var(--bio-status-bg);
   border-top: 1px solid var(--bio-line);
   color: var(--bio-muted);
   font-size: 11.5px;
@@ -691,13 +681,13 @@ export const SHELL_STYLES = `
 
 .bio-status-toggle:hover {
   color: var(--bio-text);
-  border-color: #3a4b5c;
+  border-color: var(--bio-line-hover);
 }
 
 .bio-status-toggle.is-active {
   background: var(--bio-accent-dim);
-  border-color: #2a6a8c;
-  color: #bfe6ff;
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
 }
 
 .bio-status-toggle:disabled {
@@ -722,16 +712,16 @@ export const SHELL_STYLES = `
   padding: 8px 12px;
   border-radius: 4px;
   border: 1px solid var(--bio-line);
-  background: #1a222c;
+  background: var(--bio-toast-bg);
   color: var(--bio-text);
   font-size: 12px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 20px var(--bio-shadow);
   transition: opacity 0.24s ease, transform 0.24s ease;
 }
 
 .bio-toast-error {
   border-color: var(--bio-error);
-  color: #ffd7d7;
+  color: var(--bio-error-text);
 }
 
 .bio-toast.is-leaving {
@@ -770,7 +760,7 @@ export const SHELL_STYLES = `
 .bio-table td {
   height: 26px;
   padding: 0 10px;
-  border-bottom: 1px solid #1b232d;
+  border-bottom: 1px solid var(--bio-table-line);
   text-align: left;
   white-space: nowrap;
 }
@@ -795,7 +785,7 @@ export const SHELL_STYLES = `
 }
 
 .bio-table tbody tr:hover td {
-  background: #18222d;
+  background: var(--bio-row-hover);
 }
 
 .bio-edit {
@@ -818,7 +808,7 @@ export const SHELL_STYLES = `
   display: none;
   align-items: center;
   justify-content: center;
-  background: rgba(8, 11, 15, 0.62);
+  background: var(--bio-overlay);
   z-index: 30;
 }
 
@@ -848,7 +838,7 @@ export const SHELL_STYLES = `
   border: 1px solid var(--bio-line);
   border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 64px var(--bio-shadow-strong);
 }
 
 .bio-settings-header {
@@ -860,7 +850,7 @@ export const SHELL_STYLES = `
   gap: 16px;
   padding: 0 18px 0 22px;
   border-bottom: 1px solid var(--bio-line);
-  background: #131a22;
+  background: var(--bio-surface);
 }
 
 .bio-settings-heading {
@@ -925,7 +915,7 @@ export const SHELL_STYLES = `
   gap: 2px;
   padding: 10px 10px 16px;
   border-right: 1px solid var(--bio-line);
-  background: #131a22;
+  background: var(--bio-surface);
   overflow-y: auto;
 }
 
@@ -1050,7 +1040,7 @@ export const SHELL_STYLES = `
   gap: 16px;
   padding: 0 22px;
   border-top: 1px solid var(--bio-line);
-  background: #131a22;
+  background: var(--bio-surface);
 }
 
 .bio-settings-footer-note {
@@ -1064,7 +1054,7 @@ export const SHELL_STYLES = `
   border: 1px solid var(--bio-accent-dim);
   border-radius: 6px;
   background: var(--bio-accent);
-  color: #0b1117;
+  color: var(--bio-on-accent);
   font: inherit;
   font-size: 12.5px;
   font-weight: 600;
@@ -1077,7 +1067,7 @@ export const SHELL_STYLES = `
 
 .bio-settings-done:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.35);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
 }
 
 /* 设置页里的分组卡片：内容都进卡片，卡片之间由 content 的 gap 分隔。 */
@@ -1085,7 +1075,7 @@ export const SHELL_STYLES = `
   padding: 16px 18px;
   border: 1px solid var(--bio-line);
   border-radius: 8px;
-  background: #111821;
+  background: var(--bio-card);
 }
 
 .bio-settings-card-head {
@@ -1172,7 +1162,7 @@ export const SHELL_STYLES = `
 .bio-settings-row-control input[type="text"]:focus {
   outline: none;
   border-color: var(--bio-accent);
-  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.28);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
 }
 
 .bio-settings-actions {
@@ -1334,7 +1324,7 @@ export const SHELL_STYLES = `
 
 .bio-config-override {
   padding: 0 4px;
-  border: 1px solid #4a3a1c;
+  border: 1px solid var(--bio-warn-border);
   border-radius: 3px;
   color: var(--bio-warn);
   font-size: 10px;
@@ -1380,7 +1370,7 @@ export const SHELL_STYLES = `
 .bio-config-field select:focus {
   outline: none;
   border-color: var(--bio-accent);
-  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.28);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring-soft);
 }
 
 .bio-config-secret {
@@ -1446,14 +1436,14 @@ export const SHELL_STYLES = `
   content: "";
   width: 9px;
   height: 5px;
-  border-bottom: 2px solid #0b1117;
-  border-left: 2px solid #0b1117;
+  border-bottom: 2px solid var(--bio-on-accent);
+  border-left: 2px solid var(--bio-on-accent);
   transform: translateY(-1px) rotate(-45deg);
 }
 
 .bio-settings input[type="checkbox"]:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.35);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
 }
 
 /* 布尔字段：复选框与标签同一行 */
@@ -1612,7 +1602,7 @@ export const SHELL_STYLES = `
 .bio-button.is-primary {
   border-color: var(--bio-accent-dim);
   background: var(--bio-accent);
-  color: #0b1117;
+  color: var(--bio-on-accent);
   font-weight: 600;
 }
 
@@ -1634,7 +1624,7 @@ export const SHELL_STYLES = `
 
 .bio-button:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(76, 194, 255, 0.35);
+  box-shadow: 0 0 0 2px var(--bio-focus-ring);
 }
 
 .bio-button:disabled {

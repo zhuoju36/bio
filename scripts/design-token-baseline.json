@@ -1,0 +1,1046 @@
+{
+  "version": 1,
+  "generatedAt": "2026-11-26T10:01:47.831Z",
+  "scannedFiles": 255,
+  "totals": {
+    "color": 799,
+    "inlineStyle": 528,
+    "globalSelector": 14,
+    "styleTag": 2
+  },
+  "files": {
+    "examples/bio-demo-web/public/app.js": {
+      "color": {
+        "total": 14,
+        "fingerprints": {
+          "#121a23": 1,
+          "#16222e": 1,
+          "#2a3644": 1,
+          "#2e2415": 1,
+          "#33506e": 1,
+          "#3a1d1d": 1,
+          "#7f95aa": 1,
+          "#9fb3c6": 2,
+          "#d8e2ec": 1,
+          "#e0a23c": 1,
+          "#ff6b6b": 1,
+          "#ffd7d7": 1,
+          "#ffe6b8": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 4,
+        "fingerprints": {
+          "style.cssText": 4
+        }
+      }
+    },
+    "examples/bio-demo-web/public/bench.html": {
+      "color": {
+        "total": 21,
+        "fingerprints": {
+          "#0b1015": 1,
+          "#16202a": 1,
+          "#26313d": 2,
+          "#3a4b5d": 1,
+          "#4cc2ff": 2,
+          "#6b4a12": 1,
+          "#7d93a7": 2,
+          "#9fe8ff": 1,
+          "#cfe0ef": 1,
+          "#dcecff": 1,
+          "#e8f4ff": 1,
+          "#ff7a6b": 1,
+          "#ffc857": 1,
+          "#ffcf7a": 1,
+          "rgba(0,0,0,0.45)": 1,
+          "rgba(10,15,20,0.86)": 2,
+          "rgba(46,36,21,0.9)": 1
+        }
+      },
+      "globalSelector": {
+        "total": 5,
+        "fingerprints": {
+          "body": 1,
+          "button": 3,
+          "html": 1
+        }
+      }
+    },
+    "examples/bio-demo-web/public/index.html": {
+      "color": {
+        "total": 1,
+        "fingerprints": {
+          "#10151c": 1
+        }
+      },
+      "globalSelector": {
+        "total": 2,
+        "fingerprints": {
+          "body": 1,
+          "html": 1
+        }
+      }
+    },
+    "examples/bio-demo-web/public/new-project.js": {
+      "color": {
+        "total": 14,
+        "fingerprints": {
+          "#0f151c": 1,
+          "#2a3644": 1,
+          "#6f8399": 2,
+          "#7f95aa": 1,
+          "#8fc7ff": 1,
+          "#9fb3c6": 3,
+          "#d8e2ec": 1,
+          "#ff8a8a": 3,
+          "#ffb454": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 4,
+        "fingerprints": {
+          "style.cssText": 2,
+          "style.display": 2
+        }
+      }
+    },
+    "examples/bio-demo-web/public/settings-sections.js": {
+      "inlineStyle": {
+        "total": 5,
+        "fingerprints": {
+          "style.flex": 1,
+          "style.maxWidth": 1,
+          "style.whiteSpace": 2,
+          "style.wordBreak": 1
+        }
+      }
+    },
+    "examples/bio-demo-web/public/workspace-roots.js": {
+      "color": {
+        "total": 43,
+        "fingerprints": {
+          "#0b1117": 1,
+          "#0d1218": 2,
+          "#111821": 2,
+          "#141b23": 1,
+          "#17384a": 1,
+          "#1b2836": 1,
+          "#1c1113": 1,
+          "#1d4a63": 1,
+          "#26313d": 5,
+          "#3a1f1f": 1,
+          "#4cc2ff": 3,
+          "#5dd39e": 1,
+          "#6b3a3a": 1,
+          "#7a3b3b": 1,
+          "#7d8b9a": 5,
+          "#9fb3c6": 1,
+          "#d8e2ec": 6,
+          "#ff6b6b": 3,
+          "#ff9d9d": 2,
+          "#ffb454": 2,
+          "#ffc9c9": 1,
+          "rgba(76,194,255,0.28)": 1
+        }
+      }
+    },
+    "packages/bio-plugin-ai/client/panel.js": {
+      "styleTag": {
+        "total": 1,
+        "fingerprints": {
+          "el('style')": 1
+        }
+      }
+    },
+    "packages/bio-plugin-ai/client/styles.js": {
+      "color": {
+        "total": 72,
+        "fingerprints": {
+          "#0b1118": 1,
+          "#0c1117": 1,
+          "#0e1a24": 1,
+          "#111923": 1,
+          "#12313f": 4,
+          "#131c26": 1,
+          "#141c25": 1,
+          "#18212b": 1,
+          "#1b1710": 1,
+          "#1b2836": 1,
+          "#1c5f83": 1,
+          "#1d4a63": 1,
+          "#26313d": 9,
+          "#2a2418": 1,
+          "#2a6a8c": 2,
+          "#2a8fbf": 1,
+          "#4a3a1c": 1,
+          "#4cc2ff": 4,
+          "#5a4520": 2,
+          "#5dd39e": 4,
+          "#7d8b9a": 10,
+          "#9fd0ea": 1,
+          "#a9b8c6": 4,
+          "#bfe6ff": 2,
+          "#d8e2ec": 3,
+          "#eaf8ff": 1,
+          "#ff6b6b": 2,
+          "#ffb454": 1,
+          "#ffd08f": 1,
+          "#ffd9a0": 5,
+          "rgba(0,0,0,0.35)": 1,
+          "rgba(0,0,0,0.45)": 1,
+          "rgba(255,208,143,0.45)": 1
+        }
+      }
+    },
+    "packages/bio-plugin-cad/client/context-menu.js": {
+      "color": {
+        "total": 5,
+        "fingerprints": {
+          "#1b222c": 1,
+          "#2a3340": 1,
+          "#333d4a": 1,
+          "#d8e2ec": 1,
+          "rgba(0,0,0,0.45)": 1
+        }
+      }
+    },
+    "packages/bio-plugin-cad/client/layers.js": {
+      "color": {
+        "total": 8,
+        "fingerprints": {
+          "#0d1218": 1,
+          "#4cc2ff": 1,
+          "#5f6b78": 1,
+          "#7d8b9a": 1,
+          "#8e9aa8": 2,
+          "#d8e2ec": 1,
+          "#ff8080": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 6,
+        "fingerprints": {
+          "style.cssText": 5,
+          "style.flex": 1
+        }
+      }
+    },
+    "packages/bio-plugin-cad/client/viewport.js": {
+      "color": {
+        "total": 7,
+        "fingerprints": {
+          "#10151c": 1,
+          "#26313d": 2,
+          "#7d8b9a": 2,
+          "rgba(13,18,24,.82)": 2
+        }
+      }
+    },
+    "packages/bio-plugin-cad/client/viewport/paint.js": {
+      "color": {
+        "total": 23,
+        "fingerprints": {
+          "#0d1117": 1,
+          "#10151c": 1,
+          "#4cc2ff": 4,
+          "#5f6b78": 1,
+          "#7d8b9a": 1,
+          "#7dffa8": 2,
+          "#7fb2ff": 1,
+          "#8e9aa8": 2,
+          "#d8e2ec": 1,
+          "#ff5c5c": 1,
+          "#ff6b6b": 1,
+          "#ff8080": 1,
+          "#ff8f5a": 1,
+          "#ffb454": 1,
+          "#ffffff": 1,
+          "rgba(125,255,168,0.12)": 1,
+          "rgba(130,150,170,0.16)": 1,
+          "rgba(76,194,255,0.12)": 1
+        }
+      }
+    },
+    "packages/bio-plugin-files/client/file-panel.js": {
+      "color": {
+        "total": 21,
+        "fingerprints": {
+          "#101922": 1,
+          "#16202b": 1,
+          "#17384a": 1,
+          "#1a2834": 1,
+          "#1e4a62": 1,
+          "#22303d": 2,
+          "#2a3a49": 1,
+          "#2f6b8a": 2,
+          "#4cc2ff": 2,
+          "#8296a8": 5,
+          "#d7e2ec": 3,
+          "#ffb4b4": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 3,
+        "fingerprints": {
+          "style.paddingLeft": 3
+        }
+      },
+      "styleTag": {
+        "total": 1,
+        "fingerprints": {
+          "createElement('style')": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/analysis-commands.js": {
+      "color": {
+        "total": 1,
+        "fingerprints": {
+          "#4cc2ff": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/case-dialog.js": {
+      "color": {
+        "total": 51,
+        "fingerprints": {
+          "#0a0f14": 1,
+          "#0d1218": 2,
+          "#12100a": 1,
+          "#121922": 1,
+          "#17212c": 1,
+          "#1f2a35": 1,
+          "#26313d": 6,
+          "#2f4a63": 1,
+          "#3a3320": 1,
+          "#6f8093": 2,
+          "#7c8b9a": 7,
+          "#9fb3c6": 9,
+          "#d8e2ec": 5,
+          "#e05c5c": 1,
+          "#e8c97a": 2,
+          "#ff9d9d": 9,
+          "rgba(224,92,92,0.35)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 75,
+        "fingerprints": {
+          "style.alignItems": 1,
+          "style.alignSelf": 1,
+          "style.borderColor": 2,
+          "style.color": 9,
+          "style.cssText": 44,
+          "style.display": 4,
+          "style.minWidth": 2,
+          "style.outline": 2,
+          "style.width": 10
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/case-tree.js": {
+      "color": {
+        "total": 17,
+        "fingerprints": {
+          "#121922": 1,
+          "#17212c": 1,
+          "#26313d": 1,
+          "#2f4a63": 2,
+          "#3f9d5a": 1,
+          "#4cc2ff": 1,
+          "#7c8b9a": 3,
+          "#7d8b9a": 1,
+          "#9fb3c6": 1,
+          "#d8e2ec": 2,
+          "#e0584c": 1,
+          "#e0a23c": 2
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/combination-dialog.js": {
+      "color": {
+        "total": 7,
+        "fingerprints": {
+          "#121922": 1,
+          "#26313d": 1,
+          "#9fb3c6": 1,
+          "#d8e2ec": 1,
+          "#ff9d9d": 3
+        }
+      },
+      "inlineStyle": {
+        "total": 11,
+        "fingerprints": {
+          "style.color": 2,
+          "style.cssText": 7,
+          "style.minWidth": 1,
+          "style.width": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/definitions-dialog.js": {
+      "color": {
+        "total": 42,
+        "fingerprints": {
+          "#0b1117": 1,
+          "#0f151c": 2,
+          "#121922": 3,
+          "#1c2732": 1,
+          "#1d4a63": 1,
+          "#22303d": 1,
+          "#26313d": 6,
+          "#5b6b7a": 1,
+          "#6f8093": 5,
+          "#7c8b9a": 5,
+          "#9fb3c6": 3,
+          "#bfe6ff": 1,
+          "#d8e2ec": 4,
+          "#e05c5c": 1,
+          "#ff9d9d": 5,
+          "rgba(159,179,198,0.22)": 1,
+          "rgba(224,92,92,0.35)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 43,
+        "fingerprints": {
+          "style.borderColor": 2,
+          "style.color": 3,
+          "style.cssText": 31,
+          "style.display": 2,
+          "style.outline": 2,
+          "style.padding": 1,
+          "style.width": 2
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/file-commands.js": {
+      "color": {
+        "total": 8,
+        "fingerprints": {
+          "#111a22": 1,
+          "#17384a": 1,
+          "#1d4a63": 1,
+          "#9fb3c6": 2,
+          "#c7d5e2": 2,
+          "#d8e2ec": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 8,
+        "fingerprints": {
+          "style.cssText": 8
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/generate-dialog.js": {
+      "color": {
+        "total": 35,
+        "fingerprints": {
+          "#0f151c": 1,
+          "#22303d": 1,
+          "#26313d": 3,
+          "#3f7d9c": 3,
+          "#4cc2ff": 2,
+          "#7c8b9a": 11,
+          "#9fb3c6": 4,
+          "#bfe6ff": 1,
+          "#c6d4e2": 2,
+          "#e05c5c": 1,
+          "#ff9d9d": 3,
+          "rgba(224,92,92,0.35)": 1,
+          "rgba(76,194,255,0.06)": 1,
+          "rgba(76,194,255,0.16)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 37,
+        "fingerprints": {
+          "style.borderColor": 2,
+          "style.color": 2,
+          "style.cssText": 31,
+          "style.outline": 2
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/labels.js": {
+      "color": {
+        "total": 6,
+        "fingerprints": {
+          "#4cc2ff": 1,
+          "#7bd88f": 1,
+          "#9aa7b4": 1,
+          "#c0a080": 1,
+          "#c792ea": 1,
+          "#e0b06a": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/load-commands.js": {
+      "color": {
+        "total": 5,
+        "fingerprints": {
+          "#17384a": 1,
+          "#1d4a63": 1,
+          "#7d8b9a": 1,
+          "#9fb3c6": 1,
+          "#d8e2ec": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 5,
+        "fingerprints": {
+          "style.cssText": 5
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/load-editor-dialog.js": {
+      "color": {
+        "total": 24,
+        "fingerprints": {
+          "#121922": 1,
+          "#26313d": 2,
+          "#6f8093": 1,
+          "#7c8b9a": 1,
+          "#7d8b9a": 3,
+          "#9fb3c6": 1,
+          "#d8e2ec": 2,
+          "#e05c5c": 1,
+          "#e0b06a": 2,
+          "#ff9d9d": 9,
+          "rgba(224,92,92,0.35)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 44,
+        "fingerprints": {
+          "style.borderColor": 2,
+          "style.color": 8,
+          "style.cssText": 19,
+          "style.display": 12,
+          "style.outline": 2,
+          "style.width": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/manual-check.html": {
+      "color": {
+        "total": 11,
+        "fingerprints": {
+          "#0b0f14": 1,
+          "#121923": 1,
+          "#14283a": 1,
+          "#1a3348": 1,
+          "#241f12": 1,
+          "#24303c": 1,
+          "#4cc2ff": 1,
+          "#7d8b9a": 1,
+          "#8a6d2f": 1,
+          "#d6e2ee": 1,
+          "#f0d79a": 1
+        }
+      },
+      "globalSelector": {
+        "total": 7,
+        "fingerprints": {
+          "*": 1,
+          "body": 1,
+          "button": 2,
+          "code": 1,
+          "h1": 1,
+          "header": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/model-tree.js": {
+      "color": {
+        "total": 17,
+        "fingerprints": {
+          "#17384a": 2,
+          "#2a6a8c": 1,
+          "#4cc2ff": 2,
+          "#7d8b9a": 4,
+          "#9fb0c0": 1,
+          "#bfe6ff": 1,
+          "#c3cfdb": 1,
+          "#d6e2ee": 1,
+          "#eaf6ff": 1,
+          "#ff9a9a": 3
+        }
+      },
+      "inlineStyle": {
+        "total": 64,
+        "fingerprints": {
+          "style.borderLeft": 2,
+          "style.color": 7,
+          "style.cursor": 1,
+          "style.display": 15,
+          "style.flex": 10,
+          "style.fontSize": 5,
+          "style.fontWeight": 1,
+          "style.marginLeft": 4,
+          "style.minWidth": 4,
+          "style.overflow": 4,
+          "style.paddingLeft": 2,
+          "style.textDecoration": 2,
+          "style.textOverflow": 4,
+          "style.whiteSpace": 1,
+          "style.width": 2
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/panel.js": {
+      "inlineStyle": {
+        "total": 2,
+        "fingerprints": {
+          "style.cssText": 2
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/properties.js": {
+      "color": {
+        "total": 71,
+        "fingerprints": {
+          "#121a22": 2,
+          "#16202a": 1,
+          "#173244": 2,
+          "#1b2530": 2,
+          "#22303d": 1,
+          "#2c3a48": 5,
+          "#2f6b8a": 2,
+          "#3f5163": 1,
+          "#47627c": 1,
+          "#5f7386": 2,
+          "#7a2f35": 1,
+          "#7a5a2f": 1,
+          "#7c8b9a": 10,
+          "#7d8b9a": 3,
+          "#8fa3b6": 1,
+          "#8fa9c0": 5,
+          "#9fb3c6": 4,
+          "#a9c3d8": 4,
+          "#c05050": 3,
+          "#c3d2e0": 1,
+          "#cfe0ef": 1,
+          "#cfe9ff": 2,
+          "#d7e2ec": 2,
+          "#d8b46a": 2,
+          "#d8e4f0": 2,
+          "#e0b06a": 1,
+          "#ff9d9d": 5,
+          "#ffb4b8": 1,
+          "#ffd9a0": 1,
+          "rgba(40,16,18,.9)": 1,
+          "rgba(40,32,16,.9)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 8,
+        "fingerprints": {
+          "style.borderColor": 3,
+          "style.color": 5
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/results.js": {
+      "color": {
+        "total": 13,
+        "fingerprints": {
+          "#0d1218": 2,
+          "#17212c": 1,
+          "#1c2732": 1,
+          "#26313d": 2,
+          "#2a1515": 1,
+          "#2f4a63": 1,
+          "#3a4a5a": 1,
+          "#9fb3c6": 1,
+          "#d6e2ee": 1,
+          "#d8e2ec": 1,
+          "#ff6b6b": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/solve-dialog.js": {
+      "color": {
+        "total": 29,
+        "fingerprints": {
+          "#0b1116": 1,
+          "#0f2419": 1,
+          "#111a22": 3,
+          "#17384a": 1,
+          "#1d303d": 1,
+          "#1d4a63": 1,
+          "#1f6b3a": 1,
+          "#241d0f": 1,
+          "#24485c": 3,
+          "#2a1111": 1,
+          "#4cc2ff": 1,
+          "#8a2f2f": 1,
+          "#8a6420": 1,
+          "#9fb3c6": 2,
+          "#c7d5e2": 2,
+          "#c9f0d6": 1,
+          "#d8e2ec": 3,
+          "#e8b04b": 1,
+          "#ff9b8f": 1,
+          "#ffd6d0": 1,
+          "#ffe6b8": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 19,
+        "fingerprints": {
+          "style.cssText": 12,
+          "style.display": 7
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/styles.js": {
+      "color": {
+        "total": 12,
+        "fingerprints": {
+          "#12251b": 1,
+          "#241f12": 1,
+          "#2a1515": 1,
+          "#2f6b4f": 1,
+          "#7d8b9a": 2,
+          "#8a6d2f": 1,
+          "#a8e6c1": 1,
+          "#d6e2ee": 1,
+          "#f0d79a": 1,
+          "#ff6b6b": 1,
+          "#ffd7d7": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/tables.js": {
+      "color": {
+        "total": 30,
+        "fingerprints": {
+          "#0d1218": 2,
+          "#10151c": 2,
+          "#121922": 1,
+          "#161d26": 1,
+          "#17384a": 1,
+          "#1b232d": 2,
+          "#1d2733": 1,
+          "#241f12": 1,
+          "#26313d": 3,
+          "#2a1515": 1,
+          "#2a6a8c": 1,
+          "#2f4a63": 1,
+          "#4cc2ff": 1,
+          "#7d8b9a": 5,
+          "#bfe6ff": 1,
+          "#d6e2ee": 3,
+          "#ff6b6b": 1,
+          "#ff9d9d": 1,
+          "#ffb454": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 14,
+        "fingerprints": {
+          "style.background": 2,
+          "style.color": 2,
+          "style.cssText": 2,
+          "style.height": 2,
+          "style.overflow": 2,
+          "style.textAlign": 2,
+          "style.textOverflow": 2
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/time-history-view.js": {
+      "color": {
+        "total": 6,
+        "fingerprints": {
+          "#0d1218": 1,
+          "#1c2732": 1,
+          "#2f4a63": 1,
+          "#5ad1ff": 1,
+          "#7c8b9a": 1,
+          "#9fb3c6": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/unlock-dialog.js": {
+      "color": {
+        "total": 8,
+        "fingerprints": {
+          "#111a22": 1,
+          "#17384a": 1,
+          "#1d4a63": 1,
+          "#9fb3c6": 1,
+          "#c7d5e2": 2,
+          "#d8e2ec": 1,
+          "#e8b04b": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 6,
+        "fingerprints": {
+          "style.cssText": 6
+        }
+      }
+    },
+    "packages/bio-plugin-struct-workbench/client/vdom.js": {
+      "inlineStyle": {
+        "total": 1,
+        "fingerprints": {
+          "style.cssText": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/balance-section.js": {
+      "color": {
+        "total": 3,
+        "fingerprints": {
+          "#7d8b9a": 2,
+          "#e0a35a": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 3,
+        "fingerprints": {
+          "style.cssText": 3
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/deformation-scale.js": {
+      "color": {
+        "total": 14,
+        "fingerprints": {
+          "#16202b": 2,
+          "#173244": 1,
+          "#2f6b8a": 1,
+          "#33414e": 3,
+          "#8fa3b5": 1,
+          "#9fb0c0": 1,
+          "#cfe0ee": 1,
+          "#cfe9ff": 1,
+          "#d8e2ec": 2,
+          "#ff9d9d": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 10,
+        "fingerprints": {
+          "style.cssText": 9,
+          "style.display": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/geometry.js": {
+      "color": {
+        "total": 3,
+        "fingerprints": {
+          "#4dd25a": 1,
+          "#5a9bff": 1,
+          "#ff5a5a": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/legend-layout.js": {
+      "color": {
+        "total": 1,
+        "fingerprints": {
+          "rgb(${math.round(r*255)": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/prompt.js": {
+      "color": {
+        "total": 24,
+        "fingerprints": {
+          "#16202b": 1,
+          "#241417": 1,
+          "#2f3d4b": 1,
+          "#33414e": 1,
+          "#35506b": 1,
+          "#4cc2ff": 1,
+          "#5c3438": 1,
+          "#6fd08c": 1,
+          "#7a2f35": 1,
+          "#7a5a25": 1,
+          "#7d8b9a": 1,
+          "#9fb0c0": 1,
+          "#cfe0ee": 1,
+          "#d8e2ec": 2,
+          "#e0a23c": 1,
+          "#ff6b6b": 1,
+          "#ffb4b8": 2,
+          "#ffd9a0": 1,
+          "rgba(15,24,33,.96)": 1,
+          "rgba(22,32,43,.9)": 1,
+          "rgba(32,26,14,.96)": 1,
+          "rgba(40,16,18,.96)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 28,
+        "fingerprints": {
+          "style.alignItems": 1,
+          "style.background": 1,
+          "style.border": 1,
+          "style.borderRadius": 1,
+          "style.boxSizing": 1,
+          "style.color": 1,
+          "style.cssText": 8,
+          "style.cursor": 1,
+          "style.display": 5,
+          "style.font": 1,
+          "style.gap": 1,
+          "style.opacity": 1,
+          "style.overflow": 1,
+          "style.padding": 1,
+          "style.pointerEvents": 1,
+          "style.userSelect": 1,
+          "style.whiteSpace": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/scene.js": {
+      "color": {
+        "total": 7,
+        "fingerprints": {
+          "#0b1015": 1,
+          "#0d1218": 1,
+          "#e8f2fb": 1,
+          "rgba(10,15,20,0.55)": 1,
+          "rgba(10,15,20,0.82)": 1,
+          "rgba(70,92,112,0.35)": 1,
+          "rgba(70,92,112,0.9)": 1
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/toast.js": {
+      "inlineStyle": {
+        "total": 5,
+        "fingerprints": {
+          "style.display": 2,
+          "style.opacity": 3
+        }
+      }
+    },
+    "packages/bio-plugin-struct/client/viewport.js": {
+      "color": {
+        "total": 81,
+        "fingerprints": {
+          "#0b1015": 2,
+          "#0d1218": 1,
+          "#16202b": 2,
+          "#173244": 1,
+          "#17384a": 1,
+          "#1d2a35": 1,
+          "#241417": 1,
+          "#26313d": 4,
+          "#2f6b8a": 1,
+          "#33414e": 5,
+          "#35506b": 1,
+          "#42d392": 2,
+          "#4cc2ff": 2,
+          "#5c4721": 1,
+          "#5f6d7a": 1,
+          "#6f7d8a": 1,
+          "#7a2f35": 2,
+          "#7a5a25": 1,
+          "#7d8b9a": 9,
+          "#8d9aa7": 1,
+          "#8fb8d8": 1,
+          "#9fb0c0": 7,
+          "#bfe6ff": 1,
+          "#c08a45": 1,
+          "#c8d6e2": 1,
+          "#cfe0ee": 2,
+          "#cfe9ff": 1,
+          "#d8e2ec": 6,
+          "#dcecff": 1,
+          "#e6c98f": 1,
+          "#ffb4b8": 2,
+          "#ffd9a0": 1,
+          "rgb(${math.round(r*255)": 1,
+          "rgba(0,0,0,.45)": 1,
+          "rgba(0,0,0,.55)": 1,
+          "rgba(0,0,0,.75)": 1,
+          "rgba(13,18,24,.82)": 1,
+          "rgba(13,18,24,.9)": 1,
+          "rgba(13,18,24,.92)": 3,
+          "rgba(13,18,24,.97)": 1,
+          "rgba(13,18,24,.98)": 1,
+          "rgba(38,29,16,.85)": 1,
+          "rgba(40,16,18,.9)": 1,
+          "rgba(46,36,14,.9)": 1,
+          "rgba(66,211,146,.12)": 1,
+          "rgba(76,194,255,.10)": 1
+        }
+      },
+      "inlineStyle": {
+        "total": 110,
+        "fingerprints": {
+          "style.background": 3,
+          "style.border": 1,
+          "style.borderColor": 1,
+          "style.cssText": 62,
+          "style.display": 31,
+          "style.height": 1,
+          "style.left": 4,
+          "style.top": 5,
+          "style.width": 2
+        }
+      }
+    },
+    "packages/bio-ui/src/dialog.ts": {
+      "color": {
+        "total": 22,
+        "fingerprints": {
+          "#121922": 1,
+          "#131a22": 2,
+          "#161d26": 1,
+          "#18222d": 1,
+          "#1d4a63": 1,
+          "#235a78": 1,
+          "#26313d": 4,
+          "#2a6a8c": 1,
+          "#3a4b5c": 1,
+          "#4cc2ff": 2,
+          "#bfe6ff": 1,
+          "#d8e2ec": 2,
+          "#ffb454": 1,
+          "rgba(0,0,0,0.5)": 2,
+          "rgba(8,11,15,0.55)": 1
+        }
+      }
+    },
+    "packages/bio-ui/src/ribbon.ts": {
+      "color": {
+        "total": 22,
+        "fingerprints": {
+          "#0f1620": 1,
+          "#161d26": 2,
+          "#17384a": 2,
+          "#1d4a63": 1,
+          "#26313d": 2,
+          "#4cc2ff": 4,
+          "#5dd39e": 1,
+          "#7d8b9a": 3,
+          "#d8e2ec": 2,
+          "#e6c98f": 1,
+          "#ff6b6b": 1,
+          "#ffb454": 1,
+          "rgba(0,0,0,0.45)": 1
+        }
+      }
+    },
+    "packages/bio-ui/src/shell.ts": {
+      "inlineStyle": {
+        "total": 13,
+        "fingerprints": {
+          "style.display": 12,
+          "style.width": 1
+        }
+      }
+    }
+  }
+}

@@ -723,7 +723,7 @@ function el(doc, tag, className, text) {
  * `title` / `description` 是 getter：外壳每次渲染设置页都会重新读，切语言后
  * 分区标题也跟着变。
  */
-export function createWorkspaceRootsSection() {
+export function createWorkspaceRootsSection(options = {}) {
   return {
     id: WORKSPACE_ROOTS_SECTION_ID,
     get title() {
@@ -737,15 +737,19 @@ export function createWorkspaceRootsSection() {
     icon: '▤',
     render(container) {
       const doc = container.ownerDocument ?? globalThis.document
-      const style = doc.createElement('style')
-      style.textContent = ROOTS_STYLES
+      // 样式注入由宿主通过 facade 传入（P0 统一注入器）。本模块被 Node 测试
+      // 直接 import，不能写 `/vendor/bio-ui` 这类浏览器绝对路径；没有注入器时
+      // 只跳过样式（测试只测逻辑），生产装配始终由 app.js 传入。
+      if (typeof options.injectStylesOnce === 'function') {
+        options.injectStylesOnce('bio-demo.workspace-roots', ROOTS_STYLES, { doc })
+      }
 
       const root = el(doc, 'div', 'bio-roots')
       root.setAttribute('data-role', 'workspace-roots')
       const status = el(doc, 'p', 'bio-roots-status')
       status.dataset['role'] = 'roots-status'
       root.append(status)
-      container.append(style, root)
+      container.append(root)
 
       /** 最近一次服务端快照。 */
       let snapshot = { roots: [], defaultRootId: undefined, warnings: [], configPath: '' }
