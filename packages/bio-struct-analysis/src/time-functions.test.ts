@@ -87,7 +87,7 @@ function baseDocument(): ProjectDocument {
   }
 }
 
-function issuesOf(document: ProjectDocument): DocumentIssue[] {
+function issuesOf(document: ProjectDocument): readonly DocumentIssue[] {
   return validateProjectDocument(document, REGISTRIES).issues
 }
 
@@ -237,17 +237,19 @@ test('时程工况：样式 / 函数不存在时报 error 并点名', () => {
 })
 
 test('时程工况：样式含线荷载 / 没有节点荷载 → 明确拒绝', () => {
-  const document = baseDocument()
-  document.patterns = [
-    ...document.patterns,
-    {
-      id: 4,
-      name: '线样式',
-      kind: 'live',
-      loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -5 }],
-    },
-    { id: 5, name: '空样式', kind: 'live', loads: [] },
-  ]
+  const document = {
+    ...baseDocument(),
+    patterns: [
+      ...baseDocument().patterns,
+      {
+        id: 4,
+        name: '线样式',
+        kind: 'live',
+        loads: [{ kind: 'line', member: 1, direction: 'global-Z', q: -5 }],
+      },
+      { id: 5, name: '空样式', kind: 'live', loads: [] },
+    ],
+  }
   const spec = {
     type: 'time-history',
     linearity: 'linear',

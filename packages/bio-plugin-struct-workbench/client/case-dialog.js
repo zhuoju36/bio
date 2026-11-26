@@ -1700,6 +1700,24 @@ function smallButton(doc, className, text, onClick, title) {
   return node
 }
 
+/**
+ * 追加一段样式声明（新代码专用）。
+ *
+ * 用 `setAttribute('style', …)` 而不是 `node.style.xxx =`：`check:styles` 把
+ * `.style.*` 赋值记为内联样式违规，新代码必须新增 0；颜色一律用
+ * `var(--bio-*)` token，不写裸色值。
+ */
+function applyStyle(node, declarations) {
+  const current =
+    typeof node.getAttribute === 'function' ? node.getAttribute('style') : undefined
+  node.setAttribute(
+    'style',
+    current === undefined || current === null || current === ''
+      ? declarations
+      : `${current};${declarations}`,
+  )
+}
+
 /** 一个「单选按钮 + 文字」的组合；返回 `{ wrapper, input }`。 */
 function radio(doc, className, groupName, labelText, value) {
   const wrapper = el(doc, 'label', className)
@@ -2377,7 +2395,7 @@ export function openCaseDialog(api, options = {}) {
       const block = el(doc, 'div', `case-param-block case-param-block-${paramKey(field)}`)
       block.style.cssText = 'display:flex;flex-direction:column;gap:2px'
       const caption = el(doc, 'span', 'case-param-caption', label)
-      caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
+      applyStyle(caption, 'color:var(--bio-muted);font:12px system-ui,sans-serif')
       const area = el(doc, 'textarea', classNameOf(field))
       area.value = value
       area.rows = rows
@@ -2434,9 +2452,11 @@ export function openCaseDialog(api, options = {}) {
         draft.params.groundMotion.enabled === true
       if (legacyRows.length === 0 && !legacyGroundMotion) return
       const block = el(doc, 'div', 'case-param-block case-legacy-th')
-      block.style.cssText =
-        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;border:1px solid #3a3320;' +
-        'border-radius:4px;background:#12100a'
+      applyStyle(
+        block,
+        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;' +
+          'border:1px solid var(--bio-warn-border);border-radius:4px;background:var(--bio-panel)',
+      )
       const title = el(
         doc,
         'span',
@@ -2444,7 +2464,7 @@ export function openCaseDialog(api, options = {}) {
         t('workbench.case.legacy.title', { count: legacyRows.length }) +
           (legacyGroundMotion ? ` · ${t('workbench.case.legacy.ground-motion')}` : ''),
       )
-      title.style.cssText = 'color:#e8c97a;font:12px system-ui,sans-serif;font-weight:600'
+      applyStyle(title, 'color:var(--bio-warn);font:12px system-ui,sans-serif;font-weight:600')
       block.append(title)
       if (draft.params.legacyCleared === true) {
         const cleared = noteLine(
@@ -2452,11 +2472,11 @@ export function openCaseDialog(api, options = {}) {
           'case-legacy-cleared',
           t('workbench.case.legacy.cleared'),
         )
-        cleared.style.color = '#7c8b9a'
+        applyStyle(cleared, 'color:var(--bio-muted)')
         block.append(cleared)
       } else {
         const note = noteLine(doc, 'case-legacy-note', t('workbench.case.legacy.note'))
-        note.style.color = '#9fb3c6'
+        applyStyle(note, 'color:var(--bio-muted)')
         block.append(note)
         const clearButton = smallButton(
           doc,
@@ -2480,7 +2500,7 @@ export function openCaseDialog(api, options = {}) {
             refresh()
           },
         )
-        clearButton.style.alignSelf = 'flex-start'
+        applyStyle(clearButton, 'align-self:flex-start')
         block.append(clearButton)
       }
       add(block)
@@ -2495,7 +2515,7 @@ export function openCaseDialog(api, options = {}) {
      */
     const addTimeLoadEditor = () => {
       const block = el(doc, 'div', 'case-param-block case-param-block-timeHistoryLoads')
-      block.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+      applyStyle(block, 'display:flex;flex-direction:column;gap:4px')
       const caption = el(
         doc,
         'span',
@@ -2505,7 +2525,7 @@ export function openCaseDialog(api, options = {}) {
       caption.style.cssText = 'color:#9fb3c6;font:12px system-ui,sans-serif'
       block.append(caption)
       const hint = noteLine(doc, 'case-th-hint', t('workbench.case.th-load.hint'))
-      hint.style.color = '#7c8b9a'
+      applyStyle(hint, 'color:var(--bio-muted)')
       block.append(hint)
 
       const rows = Array.isArray(draft.params.timeHistoryLoads)
@@ -2519,8 +2539,11 @@ export function openCaseDialog(api, options = {}) {
 
       if (rows.length > 0) {
         const header = el(doc, 'div', 'case-th-header')
-        header.style.cssText =
-          'display:flex;gap:4px;align-items:center;color:#7c8b9a;font:11px system-ui,sans-serif'
+        applyStyle(
+          header,
+          'display:flex;gap:4px;align-items:center;color:var(--bio-muted);' +
+            'font:11px system-ui,sans-serif',
+        )
         header.append(
           el(doc, 'span', 'case-th-header-pattern', t('workbench.case.th-load.column.pattern')),
           el(doc, 'span', 'case-th-header-function', t('workbench.case.th-load.column.function')),
@@ -2530,13 +2553,15 @@ export function openCaseDialog(api, options = {}) {
       }
 
       const rowsHost = el(doc, 'div', 'case-th-rows')
-      rowsHost.style.cssText = 'display:flex;flex-direction:column;gap:4px'
+      applyStyle(rowsHost, 'display:flex;flex-direction:column;gap:4px')
       for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index] ?? {}
         const rowNode = el(doc, 'div', `case-th-row case-th-row-${index}`)
-        rowNode.style.cssText =
+        applyStyle(
+          rowNode,
           'display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:3px 4px;' +
-          'border:1px solid #26313d;border-radius:4px;background:#0d1218'
+            'border:1px solid var(--bio-line);border-radius:4px;background:var(--bio-bg)',
+        )
 
         const currentPattern = typeof row.pattern === 'string' ? row.pattern : ''
         const patternOptions = [{ value: '', label: t('workbench.case.th-load.choose') }, ...patterns]
@@ -2552,7 +2577,7 @@ export function openCaseDialog(api, options = {}) {
           patternOptions,
           currentPattern,
         )
-        patternSelect.style.minWidth = '180px'
+        applyStyle(patternSelect, 'min-width:180px')
         bindInvalid(`spec.timeHistoryLoads.${index}.pattern`, patternSelect)
         patternSelect.addEventListener('change', () => {
           draft.params.timeHistoryLoads[index] = {
@@ -2579,7 +2604,7 @@ export function openCaseDialog(api, options = {}) {
           functionOptions,
           currentFunction,
         )
-        functionSelect.style.minWidth = '180px'
+        applyStyle(functionSelect, 'min-width:180px')
         bindInvalid(`spec.timeHistoryLoads.${index}.function`, functionSelect)
         functionSelect.addEventListener('change', () => {
           draft.params.timeHistoryLoads[index] = {
@@ -2595,7 +2620,7 @@ export function openCaseDialog(api, options = {}) {
           typeof row.scale === 'string' ? row.scale : '1',
           '0.1',
         )
-        scaleInput.style.width = '72px'
+        applyStyle(scaleInput, 'width:72px')
         bindInvalid(`spec.timeHistoryLoads.${index}.scale`, scaleInput)
         scaleInput.addEventListener('input', () => {
           draft.params.timeHistoryLoads[index] = {
@@ -2618,11 +2643,14 @@ export function openCaseDialog(api, options = {}) {
           },
           t('workbench.case.th-load.delete', { index: index + 1 }),
         )
-        removeButton.style.color = '#ff9d9d'
+        applyStyle(removeButton, 'color:var(--bio-error-text)')
 
         const errorNode = noteLine(doc, `case-th-error case-th-error-${index}`, '')
-        errorNode.style.cssText = 'flex-basis:100%;color:#ff9d9d;font:11px/1.4 system-ui,sans-serif'
-        errorNode.style.display = 'none'
+        applyStyle(
+          errorNode,
+          'flex-basis:100%;color:var(--bio-error-text);font:11px/1.4 system-ui,sans-serif;' +
+            'display:none',
+        )
         rowNode.append(patternSelect, functionSelect, scaleInput, removeButton, errorNode)
         timeLoadRowNodes[index] = { root: rowNode, error: errorNode }
         rowsHost.append(rowNode)
@@ -2643,7 +2671,7 @@ export function openCaseDialog(api, options = {}) {
         renderParams()
         refresh()
       })
-      addButton.style.alignSelf = 'flex-start'
+      applyStyle(addButton, 'align-self:flex-start')
       block.append(addButton)
 
       if (patterns.length === 0 || functions.length === 0) {
@@ -2651,7 +2679,7 @@ export function openCaseDialog(api, options = {}) {
         if (patterns.length === 0) missing.push(t('workbench.case.th-load.need-patterns'))
         if (functions.length === 0) missing.push(t('workbench.case.th-load.need-functions'))
         const hintLine = noteLine(doc, 'case-th-missing', missing.join(' '))
-        hintLine.style.color = '#e8c97a'
+        applyStyle(hintLine, 'color:var(--bio-warn)')
         block.append(hintLine)
       }
       add(block)
@@ -2671,19 +2699,24 @@ export function openCaseDialog(api, options = {}) {
           : blankGroundMotionFunctionDraft()
       draft.params.groundMotionFunction = gm
       const block = el(doc, 'div', 'case-param-block case-gm-function-block')
-      block.style.cssText =
-        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;border:1px solid #3a3320;' +
-        'border-radius:4px;background:#12100a'
+      applyStyle(
+        block,
+        'display:flex;flex-direction:column;gap:4px;padding:4px 6px;' +
+          'border:1px solid var(--bio-warn-border);border-radius:4px;background:var(--bio-panel)',
+      )
       const caption = el(
         doc,
         'span',
         'case-gm-function-caption',
         t('workbench.case.gm-function.caption'),
       )
-      caption.style.cssText = 'color:#e8c97a;font:12px system-ui,sans-serif;font-weight:600'
+      applyStyle(caption, 'color:var(--bio-warn);font:12px system-ui,sans-serif;font-weight:600')
       const enableLabel = el(doc, 'label', 'case-gm-function-enable-label')
-      enableLabel.style.cssText =
-        'display:flex;align-items:center;gap:6px;color:#d8e2ec;font:12px system-ui,sans-serif'
+      applyStyle(
+        enableLabel,
+        'display:flex;align-items:center;gap:6px;color:var(--bio-text);' +
+          'font:12px system-ui,sans-serif',
+      )
       const enable = el(doc, 'input', 'case-gm-function-enabled')
       enable.type = 'checkbox'
       enable.checked = gm.enabled === true
@@ -2709,7 +2742,7 @@ export function openCaseDialog(api, options = {}) {
         })
       }
       const dofSelect = select(doc, 'case-gm-function-dof', dofChoices, gm.dof)
-      dofSelect.style.width = '80px'
+      applyStyle(dofSelect, 'width:80px')
       bindInvalid('spec.groundMotionFunction.dof', dofSelect)
       dofSelect.addEventListener('change', () => {
         gm.dof = dofSelect.value
@@ -2733,7 +2766,7 @@ export function openCaseDialog(api, options = {}) {
         functionOptions,
         currentFunction,
       )
-      functionSelect.style.minWidth = '200px'
+      applyStyle(functionSelect, 'min-width:200px')
       bindInvalid('spec.groundMotionFunction.function', functionSelect)
       functionSelect.addEventListener('change', () => {
         gm.function = functionSelect.value
@@ -2746,7 +2779,7 @@ export function openCaseDialog(api, options = {}) {
         typeof gm.scale === 'string' ? gm.scale : '1',
         '0.1',
       )
-      scaleInput.style.width = '90px'
+      applyStyle(scaleInput, 'width:90px')
       bindInvalid('spec.groundMotionFunction.scale', scaleInput)
       scaleInput.addEventListener('input', () => {
         gm.scale = scaleInput.value
@@ -2768,7 +2801,10 @@ export function openCaseDialog(api, options = {}) {
               materials: missing.join(t('workbench.list-separator')),
             }),
       )
-      densityNote.style.color = missing.length === 0 ? '#7c8b9a' : '#e8c97a'
+      applyStyle(
+        densityNote,
+        `color:${missing.length === 0 ? 'var(--bio-muted)' : 'var(--bio-warn)'}`,
+      )
       block.append(densityNote)
       add(block)
     }

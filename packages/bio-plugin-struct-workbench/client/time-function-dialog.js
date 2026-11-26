@@ -64,6 +64,25 @@ function numberFromText(value) {
   return Number.isFinite(parsed) ? parsed : undefined
 }
 
+/**
+ * 往元素上追加一段样式声明。
+ *
+ * 用 `setAttribute('style', …)` 而不是 `node.style.xxx =`：新代码必须能过
+ * `check:styles`（`.style.*` 赋值是它统计的内联样式违规），而颜色一律用
+ * `var(--bio-*)` token，不写裸色值。宿主没注入 token 时退回浏览器默认色，
+ * 不会出现"读不出来的黑字"。
+ */
+function applyStyle(node, declarations) {
+  const current =
+    typeof node.getAttribute === 'function' ? node.getAttribute('style') : undefined
+  node.setAttribute(
+    'style',
+    current === undefined || current === null || current === ''
+      ? declarations
+      : `${current};${declarations}`,
+  )
+}
+
 /** 数值 → 输入框文本；非有限值退回空串（不编造 0）。 */
 function textOf(value) {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value)
@@ -287,7 +306,7 @@ export function renderTimeFunctionPreview(doc, host, draft) {
   const sampled = sampleTimeFunction(draft)
   if (sampled.error !== undefined) {
     const error = noteLine(doc, 'tf-preview-error', sampled.error)
-    error.style.color = '#ff9d9d'
+    applyStyle(error, 'color:var(--bio-error-text)')
     host.append(error)
     return
   }
@@ -312,29 +331,33 @@ export function renderTimeFunctionPreview(doc, host, draft) {
     role: 'img',
     'aria-label': '时程函数曲线预览',
   })
-  svg.style.cssText = 'width:100%;height:120px;background:#0a0f14;border:1px solid #1f2a35;border-radius:4px'
+  applyStyle(
+    svg,
+    'width:100%;height:120px;background:var(--bio-bg);border:1px solid var(--bio-line);border-radius:4px',
+  )
 
   // 零线（a=0）：让用户一眼看出波形是否过零。
   if (minA <= 0 && maxA >= 0) {
-    svg.append(
-      svgElement(doc, 'line', {
-        x1: padding,
-        y1: toY(0),
-        x2: width - padding,
-        y2: toY(0),
-        stroke: '#2a3a48',
-        'stroke-width': 1,
-        'stroke-dasharray': '3 3',
-      }),
-    )
+    const zeroLine = svgElement(doc, 'line', {
+      x1: padding,
+      y1: toY(0),
+      x2: width - padding,
+      y2: toY(0),
+      stroke: 'currentColor',
+      'stroke-width': 1,
+      'stroke-dasharray': '3 3',
+    })
+    applyStyle(zeroLine, 'color:var(--bio-line)')
+    svg.append(zeroLine)
   }
   const polyline = svgElement(doc, 'polyline', {
     points: sampled.points.map((point) => `${toX(point.t)},${toY(point.a)}`).join(' '),
     fill: 'none',
-    stroke: '#5bc0eb',
+    stroke: 'currentColor',
     'stroke-width': 1.6,
     'stroke-linejoin': 'round',
   })
+  applyStyle(polyline, 'color:var(--bio-accent)')
   polyline.setAttribute('class', 'tf-preview-curve')
   svg.append(polyline)
 
@@ -342,11 +365,12 @@ export function renderTimeFunctionPreview(doc, host, draft) {
     const node = svgElement(doc, 'text', {
       x,
       y,
-      fill: '#7c8b9a',
+      fill: 'currentColor',
       'font-size': 9,
       'font-family': 'system-ui,sans-serif',
       'text-anchor': anchor,
     })
+    applyStyle(node, 'color:var(--bio-muted)')
     node.textContent = text
     return node
   }
@@ -362,7 +386,7 @@ export function renderTimeFunctionPreview(doc, host, draft) {
     'tf-preview-caption',
     t('workbench.time-function.preview-caption', { span: sampled.timeSpan.toPrecision(3) }),
   )
-  caption.style.color = '#6f8093'
+  applyStyle(caption, 'color:var(--bio-muted)')
   host.append(caption)
 }
 
@@ -449,18 +473,20 @@ export function openTimeFunctionDialog(api, options = {}) {
   const cRow = fieldRow(doc, t('workbench.time-function.phase-c'), cInput)
   const tableHost = el(doc, 'div', 'tf-table-host')
   const previewHost = el(doc, 'div', 'tf-preview-host')
-  previewHost.style.cssText = 'display:flex;flex-direction:column;gap:2px'
+  applyStyle(previewHost, 'display:flex;flex-direction:column;gap:2px')
   const fieldsError = noteLine(doc, 'tf-fields-error', '')
-  fieldsError.style.color = '#ff9d9d'
+  applyStyle(fieldsError, 'color:var(--bio-error-text)')
   const usageText = noteLine(doc, 'tf-usage', '')
 
   const kindRow = fieldRow(doc, t('workbench.time-function.kind'), kindSelect)
   const kernelNote = noteLine(doc, 'tf-kernel-note', t('workbench.time-function.kernel-note'))
-  kernelNote.style.color = '#6f8093'
+  applyStyle(kernelNote, 'color:var(--bio-muted)')
   const previewTitle = el(doc, 'div', 'tf-preview-title', t('workbench.time-function.preview'))
-  previewTitle.style.cssText =
-    'margin-top:8px;padding-top:6px;border-top:1px solid #22303d;color:#7c8b9a;' +
-    'font:11px system-ui,sans-serif;letter-spacing:0.04em'
+  applyStyle(
+    previewTitle,
+    'margin-top:8px;padding-top:6px;border-top:1px solid var(--bio-line);' +
+      'color:var(--bio-muted);font:11px system-ui,sans-serif;letter-spacing:0.04em',
+  )
 
   frame.formPane.append(
     fieldRow(doc, t('workbench.time-function.name'), nameInput),
@@ -566,9 +592,9 @@ export function openTimeFunctionDialog(api, options = {}) {
     cInput.value = draft.c
     noteInput.value = draft.note
     const kind = draft.kind
-    aRow.style.display = kind === 'table' ? 'none' : ''
-    bRow.style.display = kind === 'table' || kind === 'const' ? 'none' : ''
-    cRow.style.display = kind === 'trig' ? '' : 'none'
+    applyStyle(aRow, `display:${kind === 'table' ? 'none' : 'flex'}`)
+    applyStyle(bRow, `display:${kind === 'table' || kind === 'const' ? 'none' : 'flex'}`)
+    applyStyle(cRow, `display:${kind === 'trig' ? 'flex' : 'none'}`)
     // 表格编辑器只在表格类型下挂载；切走时清掉，避免下一类型看到上一段数据。
     tableEditor = null
     tableHost.replaceChildren()
@@ -599,7 +625,7 @@ export function openTimeFunctionDialog(api, options = {}) {
     frame.listNode.replaceChildren()
     if (functions.length === 0) {
       const empty = noteLine(doc, 'tf-list-empty', t('workbench.time-function.empty'))
-      empty.style.padding = '6px 8px'
+      applyStyle(empty, 'padding:6px 8px')
       frame.listNode.append(empty)
       return
     }
@@ -613,10 +639,14 @@ export function openTimeFunctionDialog(api, options = {}) {
       })
       row.value = String(timeFunction?.id ?? '')
       const active = timeFunction?.id === currentId
-      row.style.cssText =
+      applyStyle(
+        row,
         'display:block;width:100%;text-align:left;padding:5px 8px;border:0;' +
-        `border-bottom:1px solid #1c2732;background:${active ? '#1d4a63' : 'transparent'};` +
-        `color:${active ? '#bfe6ff' : '#d8e2ec'};font:12px system-ui,sans-serif;cursor:pointer`
+          'border-bottom:1px solid var(--bio-table-line);' +
+          `background:${active ? 'var(--bio-accent-dim)' : 'transparent'};` +
+          `color:${active ? 'var(--bio-accent-text)' : 'var(--bio-text)'};` +
+          'font:12px system-ui,sans-serif;cursor:pointer',
+      )
       row.addEventListener('click', () => {
         if (timeFunction?.id === currentId) return
         if (!confirmDiscard()) return

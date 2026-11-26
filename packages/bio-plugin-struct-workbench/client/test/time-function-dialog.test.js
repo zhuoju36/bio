@@ -255,7 +255,11 @@ test('对话框：表格类型出现表格编辑器；添加行后保存 points'
   byClass(record.root, 'tf-kind').dispatch('change')
   assert.ok(maybeClass(record.root, 'tf-table-editor'), '表格类型必须出现表格编辑器')
   // a/b/c 行按类型显隐（不重建控件，避免焦点丢失）：表格类型下整行 display:none。
-  assert.equal(byClass(record.root, 'tf-a').parentNode.style.display, 'none', '表格类型隐藏 a 行')
+  assert.match(
+    byClass(record.root, 'tf-a').parentNode.getAttribute('style') ?? '',
+    /display:none/,
+    '表格类型隐藏 a 行',
+  )
 
   byClass(record.root, 'tf-table-add').dispatch('click')
   byClass(record.root, 'tf-table-t-0').value = '0'
