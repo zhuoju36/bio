@@ -489,6 +489,29 @@ export const workbenchMessages = {
     'workbench.properties.solid.boundary':
       'P5.2 能力边界：面压力 / 温度 / 几何非线性暂不支持；应力云图、等值面与结点平均也尚未提供。体块创建 / 顶点编辑归 P5.1b / P6。',
     'workbench.properties.solid.vertices-hint': '顶点坐标为只读值（米），按文档顺序显示；顶点编辑需要扩展更新接口，归 P5.1b。',
+
+    // ── 体块诊断码（P5.1）：code 在属性/校验表里也要能读 ─────────────
+    'workbench.issue.code.solid-analysis-unsupported': '当前分析类型不支持体块（P5.1 只支持线性静力 / 模态）',
+    'workbench.issue.code.solid-element-analysis-unsupported': '实体单元不参与该分析类型',
+    'workbench.issue.code.solid-element-load-unsupported': '实体单元不支持该荷载类型',
+    'workbench.issue.code.solid-initial-strain-unsupported': '实体单元不支持初应变荷载',
+    'workbench.issue.code.solid-prescribed-displacement-unsupported': '实体单元不支持强制位移',
+    'workbench.issue.code.solid-restraint-axes-unsupported': '实体单元不支持带局部坐标轴的支座',
+    'workbench.issue.code.solid-rotational-load-unsupported': '实体单元没有转动自由度，不能施加转动分量',
+    'workbench.issue.code.solid-temperature-unsupported': '实体单元不支持温度荷载',
+    'workbench.issue.code.solid-thermal-unsupported': '实体单元不支持热膨胀',
+    'workbench.issue.code.solid-line-load-unsupported': '实体单元不支持线荷载（框架荷载）',
+    'workbench.issue.code.solid-node-axes-unsupported': '实体单元结点不能使用局部坐标轴',
+    'workbench.issue.code.solid-settlement-unsupported': '实体单元不支持支座沉降',
+    'workbench.issue.code.solid-density-missing': '体块材料缺少密度（模态 / 自重需要）',
+    'workbench.issue.code.solid-rotational-dof-auto-constrained': '实体结点没有转动刚度，转动自由度被自动约束',
+    'workbench.issue.code.solid-frame-connection-hinged': '实体与框架共结点按铰接（实体无转动自由度）',
+    'workbench.issue.code.member-vertices-required': '体块缺少 vertices',
+    'workbench.issue.code.member-vertices-count-invalid': '体块顶点数必须是 4 或 8',
+    'workbench.issue.code.member-vertices-invalid': '体块顶点必须是 3 个有限数值',
+    'workbench.issue.code.member-vertices-duplicate': '体块存在重合顶点',
+    'workbench.issue.code.member-vertices-degenerate': '体块几何退化（体积为零或顶点顺序错误）',
+    'workbench.issue.code.member-vertices-ignored': '非体块构件带了 vertices（派生不会使用）',
     // ── 支座属性 / 局部坐标轴（ADR-0027） ─────────────────────────
     'workbench.entity-support': '支座 #{id}',
     'workbench.properties.support-title': '支座 #{id}',
@@ -2002,6 +2025,29 @@ export const workbenchMessages = {
     'workbench.properties.solid.boundary':
       'P5.2 limits: surface pressure / temperature / geometric nonlinearity are not supported yet; stress contours, isosurfaces and nodal averaging are also not provided. Solid creation / vertex editing belongs to P5.1b / P6.', // needs-review
     'workbench.properties.solid.vertices-hint': 'Vertex coordinates are read-only (metres), in document order; vertex editing needs an update-API extension and belongs to P5.1b.', // needs-review
+
+    // ── Solid diagnostic codes (P5.1) ───────────────────────────────
+    'workbench.issue.code.solid-analysis-unsupported': 'This analysis type does not support solids (P5.1: linear static / modal only)', // needs-review
+    'workbench.issue.code.solid-element-analysis-unsupported': 'Solid elements do not take part in this analysis type', // needs-review
+    'workbench.issue.code.solid-element-load-unsupported': 'Solid elements do not support this load type', // needs-review
+    'workbench.issue.code.solid-initial-strain-unsupported': 'Solid elements do not support initial strain loads', // needs-review
+    'workbench.issue.code.solid-prescribed-displacement-unsupported': 'Solid elements do not support prescribed displacements', // needs-review
+    'workbench.issue.code.solid-restraint-axes-unsupported': 'Solid elements do not support supports with local axes', // needs-review
+    'workbench.issue.code.solid-rotational-load-unsupported': 'Solid elements have no rotational DOFs; rotational components cannot be applied', // needs-review
+    'workbench.issue.code.solid-temperature-unsupported': 'Solid elements do not support temperature loads', // needs-review
+    'workbench.issue.code.solid-thermal-unsupported': 'Solid elements do not support thermal expansion', // needs-review
+    'workbench.issue.code.solid-line-load-unsupported': 'Solid elements do not support line (frame) loads', // needs-review
+    'workbench.issue.code.solid-node-axes-unsupported': 'Solid-element nodes cannot use local axes', // needs-review
+    'workbench.issue.code.solid-settlement-unsupported': 'Solid elements do not support support settlement', // needs-review
+    'workbench.issue.code.solid-density-missing': 'The solid material has no density (needed for modal / self-weight)', // needs-review
+    'workbench.issue.code.solid-rotational-dof-auto-constrained': 'Solid nodes have no rotational stiffness; rotational DOFs are auto-constrained', // needs-review
+    'workbench.issue.code.solid-frame-connection-hinged': 'A shared solid-frame node is hinged (solids have no rotational DOFs)', // needs-review
+    'workbench.issue.code.member-vertices-required': 'The solid is missing vertices', // needs-review
+    'workbench.issue.code.member-vertices-count-invalid': 'A solid must have exactly 4 or 8 vertices', // needs-review
+    'workbench.issue.code.member-vertices-invalid': 'Each solid vertex must be three finite numbers', // needs-review
+    'workbench.issue.code.member-vertices-duplicate': 'The solid has duplicate vertices', // needs-review
+    'workbench.issue.code.member-vertices-degenerate': 'The solid geometry is degenerate (zero volume or wrong vertex order)', // needs-review
+    'workbench.issue.code.member-vertices-ignored': 'A non-solid member carries vertices (ignored by derivation)', // needs-review
     // ── Support properties / local axes (ADR-0027) ──────────────────
     'workbench.entity-support': 'Support #{id}', // needs-review
     'workbench.properties.support-title': 'Support #{id}', // needs-review

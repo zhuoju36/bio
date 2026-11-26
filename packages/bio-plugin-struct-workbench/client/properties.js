@@ -22,7 +22,10 @@ import {
   isFrameKind,
   isSurfaceKind,
   memberKindLabel,
+  solidElementTypeOf,
+  solidVertexCount,
 } from './labels.js'
+import { solidIssueCodeText, solidIssuesOf } from './solid-diagnostics.js'
 import {
   formatLinkPoint,
   linkStiffnessRows,
@@ -2326,6 +2329,7 @@ export function buildProperties(view) {
 
     const section = findDocumentById(document, 'sections', member.sectionId)
     const material = findDocumentById(document, 'materials', member.materialId)
+    const isSolid = member?.kind === 'solid'
     const rows = [
       row(t('workbench.entity'), t('workbench.entity-member', { id: String(member.id) })),
       row(
@@ -2335,10 +2339,33 @@ export function buildProperties(view) {
       row(t('workbench.kind'), memberKindLabel(member)),
     ]
 
+    // 体块：单元类型由顶点数决定（4 → tet4、8 → hex8），把"这会派生成什么"
+    // 与顶点数放在属性最前面。顶点坐标只读、按文档顺序给全（落在"更多属性"
+    // 折叠区，8 个顶点不会把高频项挤出 240px 的分区体）。
+    if (isSolid) {
+      const vertexCount = solidVertexCount(member)
+      const elementType = solidElementTypeOf(member)
+      rows.push(row(t('workbench.properties.solid.element'), elementType ?? '—'))
+      rows.push(row(t('workbench.properties.solid.vertices'), String(vertexCount)))
+      const vertices = asArray(member.vertices)
+      for (let index = 0; index < vertices.length; index += 1) {
+        rows.push(
+          row(
+            t('workbench.properties.solid.vertex', { index: String(index + 1) }),
+            toDisplayPoint(vertices[index]),
+          ),
+        )
+      }
+    }
+
     // NaN/Infinity 的引用 id 与"没填"同义：显示"未指定"，不显示 #NaN。
     const sectionId = finiteNumber(member.sectionId)
     const materialId = finiteNumber(member.materialId)
-    if (sectionId === undefined) {
+    // 体块不引用截面：刚度只由材料（E / ν / density）与 vertices 决定。显示
+    // "未指定"会让人以为补一个截面就能改刚度，所以显式写"不适用"。
+    if (isSolid) {
+      rows.push(row(t('workbench.section'), t('workbench.properties.solid.section-na')))
+    } else if (sectionId === undefined) {
       rows.push(row(t('workbench.section'), t('workbench.unspecified')))
     } else if (section === undefined) {
       rows.push(row(t('workbench.section'), `#${String(sectionId)}${t('workbench.not-in-document')}`))
@@ -2411,17 +2438,6 @@ export function buildProperties(view) {
         ),
       )
     }
-    // 体块：P1 只做失败占位——把"能编辑、不能算"说清楚，不让用户以为
-    // 界面漏了入口。真实派生原因在 `implementationError`（服务端原文）。
-    if (member?.kind === 'solid') {
-      rows.push(
-        row(
-          t('workbench.properties.implementation'),
-          t('workbench.properties.solid-not-implemented'),
-        ),
-      )
-    }
-
     // 构件级细分段数：只对 frame 出现（面 / 体块没有"沿杆长"，见
     // `buildMemberSegmentsEdit`）。缺省 1 也显式显示，让用户知道它没被细分过。
     const segmentsEdit = buildMemberSegmentsEdit(view, member)
@@ -2438,11 +2454,12 @@ export function buildProperties(view) {
     // 面行为各有独立编辑区块，不再重复占一行。
     const highLabels = [
       t('workbench.kind'),
+      t('workbench.properties.solid.element'),
+      t('workbench.properties.solid.vertices'),
       t('workbench.section'),
       t('workbench.material'),
       'β',
       t('workbench.offset'),
-      t('workbench.properties.implementation'),
     ]
     const highRows = highLabels
       .map((label) => rows.find((item) => item.label === label))
@@ -2457,16 +2474,18 @@ export function buildProperties(view) {
       : undefined
 
     const surfaceBehaviorEdit = buildSurfaceBehaviorEdit(view, member)
-    const derivationError =
-      typeof view?.derivationError === 'string' && view.derivationError.length > 0
-        ? view.derivationError
-        : undefined
-    const implementationError =
-      member.kind === 'solid' &&
-      derivationError !== undefined &&
-      derivationError.includes(`构件 ${String(member.id)} `)
-        ? derivationError
-        : undefined
+    // 体块的能力边界与连接假定：UI 必须写清"实体无转动自由度、共结点是铰接"，
+    // 不能让用户按刚接假定读结果。诊断来自同一份 documentIssues（服务端原文
+    // 逐字显示，code 经 solid-diagnostics 映射成人话）——不再从派生错误字符串
+    // 里"投射"某一行，那条路径只覆盖一次求解、刷新就消失。
+    const solidNotes = isSolid
+      ? [
+          t('workbench.properties.solid.hinged'),
+          t('workbench.properties.solid.boundary'),
+          t('workbench.properties.solid.vertices-hint'),
+        ]
+      : undefined
+    const solidIssues = isSolid ? solidIssuesOf(view?.documentIssues, member.id) : undefined
 
     const memberName =
       typeof member.name === 'string' && member.name.length > 0 ? ` · ${member.name}` : ''
@@ -2482,7 +2501,8 @@ export function buildProperties(view) {
       ...(segmentsEdit === undefined ? {} : { segmentsEdit }),
       ...(releasesEdit === undefined ? {} : { releasesEdit }),
       ...(surfaceBehaviorEdit === undefined ? {} : { surfaceBehaviorEdit }),
-      ...(implementationError === undefined ? {} : { implementationError }),
+      ...(solidNotes === undefined ? {} : { solidNotes }),
+      ...(solidIssues === undefined ? {} : { solidIssues }),
     }
   }
 
@@ -4333,6 +4353,27 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
+  // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
+  for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
+    children.push(h('p', { class: 'bio-properties-hint' }, note))
+  }
+  // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
+  for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
+    const error = issue?.severity === 'error'
+    children.push(
+      h(
+        'p',
+        {
+          class: error
+            ? 'bio-properties-warning-text is-error'
+            : 'bio-properties-warning-text',
+          dataset: { code: String(issue?.code ?? '') },
+        },
+        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+      ),
+    )
+  }
+
   // 六自由度：放在行列表之前（分区体只有 240px，放最后会被滚出视野）。
   if (properties.dofsEdit !== undefined) {
     const dofsEdit = properties.dofsEdit
@@ -4367,21 +4408,6 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     const edit = properties.surfaceBehaviorEdit
     children.push(
       ephemeralSlot(host, (doc) => buildSurfaceBehaviorBlock(ui, doc, edit, view)),
-    )
-  }
-
-  if (properties.implementationError !== undefined) {
-    children.push(
-      cachedSlot(
-        host,
-        'implementation-error',
-        (doc) => buildCardBlock(ui, doc, 'bio-properties-warning'),
-        (entry) =>
-          entry.update(
-            t('workbench.properties.implementation'),
-            properties.implementationError,
-          ),
-      ),
     )
   }
 
@@ -4556,6 +4582,22 @@ export function renderProperties(view) {
         `${warning.code}\n${warning.message}`,
       ),
     ),
+    ...(Array.isArray(properties.solidNotes) ? properties.solidNotes : []).map((note) =>
+      h('p', { class: 'bio-properties-hint' }, note),
+    ),
+    ...(Array.isArray(properties.solidIssues) ? properties.solidIssues : []).map((issue) =>
+      h(
+        'p',
+        {
+          class:
+            issue?.severity === 'error'
+              ? 'bio-properties-warning-text is-error'
+              : 'bio-properties-warning-text',
+          dataset: { code: String(issue?.code ?? '') },
+        },
+        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+      ),
+    ),
     // 支座的六自由度复选框放在行列表**之前**：属性面板分区体只有 240px 高，
     // 放最后会被 scroll 截掉——用户看不到"可以直接勾"，等于入口不存在。
     properties.dofsEdit === undefined
@@ -4563,17 +4605,6 @@ export function renderProperties(view) {
       : renderSupportDofsEditor(properties.dofsEdit, view),
     visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
     renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
-    properties.implementationError === undefined
-      ? null
-      : h(
-          'p',
-          {
-            class: 'bio-properties-warning',
-            dataset: { role: 'implementation-error' },
-            style: WARNING_STYLE,
-          },
-          properties.implementationError,
-        ),
     renderSegmentsEditor(properties.segmentsEdit, view),
     renderReleasesEditor(properties.releasesEdit, view),
     properties.axesEdit === undefined
