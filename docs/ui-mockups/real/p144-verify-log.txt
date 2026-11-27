@@ -1,0 +1,65 @@
+演示服务 PID=3020427（端口 5204，数据 /tmp/p144-arch-data，工作区 /tmp/p144-arch-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5204
+演示服务已启动：http://127.0.0.1:5204/
+PASS 初始 /api/profile 可读：200
+PASS 默认 profile 仍是 struct：struct
+PASS /api/profile 的 availableProfiles 含 arch-scheme：struct / cad-only / arch-scheme
+PASS 切换专业对话框列出「建筑方案」：结构设计（当前） | 仅 CAD | 建筑方案
+截图 p144-01-profile-switch.png
+PASS 整页重载后三维 CAD 面板已挂载
+PASS 切换后 /api/profile 可读：200
+PASS 切换后 profile = arch-scheme：arch-scheme
+PASS profile 名称 = 建筑方案：建筑方案
+PASS 装配报告只有 bio-plugin-cad3d（无 struct / CAD / AI）：["bio-plugin-cad3d"]
+PASS 客户端模块只有三维 CAD：["bio-plugin-cad3d"]
+PASS 能力表只有 cad3d：{"cad":false,"cad3d":true,"struct":false,"structAnalysis":false,"ai":false}
+PASS arch-scheme 下 /api/struct/state = 503：503
+PASS arch-scheme 下 /api/draft = 503（无 CAD2D）：503
+PASS arch-scheme 下 /api/tools 不含 struct 工具：0
+PASS 页面标题含「建筑方案」：bio · 建筑方案
+PASS 三维 CAD 视口面板恰好一个
+PASS 主屏有三维 canvas
+PASS 没有结构工作台视口面板
+PASS 没有 AI 助手面板
+PASS 没有 AI 能力时 AI 常驻条隐藏
+PASS 功能区没有 struct.* 命令
+PASS 功能区没有 CAD2D 命令
+PASS 没有 2D 图纸面板
+截图 p144-02-arch-viewport.png
+内核状态：HTTP 404 {"error":{"code":"api-route-not-found","message":"接口不存在：/api/solid/status。如果这是新功能，服务端可能仍在运行旧版本，请重启/升级后重试。","path":"/api/solid/status"}}
+PASS 内核未就绪的 HTTP 状态可判定（503 未就绪 / 404 端点未合并）：404
+PASS 状态栏显示「三维内核未就绪」：三维内核未就绪
+PASS 内核未就绪时「立方体 1m」禁用
+PASS 禁用命令带 tooltip 原因：接口不存在：/api/solid/status。如果这是新功能，服务端可能仍在运行旧版本，请重启/升级后重试。
+PASS 视口显示未就绪说明（仍保留网格背景）
+PASS 未就绪说明不是空文案
+PASS 空网格画布仍有尺寸：{"x":0,"y":122,"width":1600,"height":901}
+截图 p144-03-kernel-not-ready.png
+PASS 内核未就绪时「导入 STEP…」禁用
+PASS 内核未就绪时「导出 STEP」禁用
+截图 p144-04-kernel-not-ready-file.png
+SKIP ③ 创建/网格化/体积/布尔/STEP（内核未就绪）：status=404
+SKIP ⑤ 删除全部回到空网格（内核未就绪）：无体可删
+SKIP ⑤ 非法 STEP 错误原文（内核未就绪，导入命令禁用）：命令不可点，不能伪造一次"失败"
+PASS 浏览器控制台 0 非预期 error
+PASS 除预期的内核/旧端点外无 4xx/5xx
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p144-arch-workspace；配置 /tmp/p144-arch-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5204
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 30 ms（cpu 34 ms）
+[bio-demo] profile 切换：struct → arch-scheme（11 ms）
+
+合计：34/34 PASS；3 SKIP
+- SKIP ③ 创建/网格化/体积/布尔/STEP（内核未就绪）：status=404
+- SKIP ⑤ 删除全部回到空网格（内核未就绪）：无体可删
+- SKIP ⑤ 非法 STEP 错误原文（内核未就绪，导入命令禁用）：命令不可点，不能伪造一次"失败"
+
+FAILED:
+（无）
+
+SKIPPED:
+- ③ 创建/网格化/体积/布尔/STEP（内核未就绪）：status=404
+- ⑤ 删除全部回到空网格（内核未就绪）：无体可删
+- ⑤ 非法 STEP 错误原文（内核未就绪，导入命令禁用）：命令不可点，不能伪造一次"失败"
