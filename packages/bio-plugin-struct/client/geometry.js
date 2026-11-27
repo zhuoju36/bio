@@ -540,10 +540,26 @@ function dimColor(color) {
  * 顶点数、索引数不变、三角形退化（面积 0）。界面据此要么不画，要么画一条
  * 贴着轴的线；绝不能因为没有内力就返回 NaN 或空几何把整组图元搞坏。
  *
+ * ## `colorSign`：零点两侧各自纯色
+ *
+ * 弯矩跨零时视口会把采样在精确零点切成两段（`loads.splitStationsAtZero`），
+ * 每段传入 `colorSign: +1/-1`：**所有桩号**（包括 `value === 0` 的共享零点）
+ * 都用该符号的颜色，不再按各自 `value` 的符号上色。这样两段相接处是一条
+ * 干净的分界线，而不是一个"从暖色渐变到冷色"的四边形。不传时保持原来的
+ * `flagColor(value)` 行为逐位不变。
+ *
+ * ## `maxAbs` 归一化
+ *
+ * 同一条内力图被切成多段时，各段必须用**同一个**最大绝对值归一化，否则每段
+ * 都会各自顶到 `maxOffset`，两段振幅比例失真、图线在零点处"折"一下。
+ * 视口把整根构件的 `maxAbs` 传进来；不传时退化为本段自己的最大值（旧行为）。
+ *
  * @param {{
  *   from:number[], to:number[], planeDir:number[],
  *   stations: readonly {s:number, value:number}[],
- *   maxOffset:number
+ *   maxOffset:number,
+ *   colorSign?: 1|-1,
+ *   maxAbs?: number
  * }} options `s` 是 [0,1] 的轴向相对位置（不是米）。
  * @returns {{
  *   positions:Float32Array, colors:Float32Array,
@@ -551,7 +567,7 @@ function dimColor(color) {
  *   maxAbs:number, zero:boolean
  * }|null}
  */
-export function internalForceFlag({ from, to, planeDir, stations, maxOffset }) {
+export function internalForceFlag({ from, to, planeDir, stations, maxOffset, colorSign, maxAbs: normalization }) {
   if (!isVec3(from) || !isVec3(to) || !Array.isArray(stations)) return null
   const plane = normalize(planeDir, [0, 0, 1])
   if (!(norm(plane) > EPS)) return null
@@ -567,7 +583,11 @@ export function internalForceFlag({ from, to, planeDir, stations, maxOffset }) {
   let maxAbs = 0
   for (const station of valid) maxAbs = Math.max(maxAbs, Math.abs(station.value))
   const amplitude = Number.isFinite(maxOffset) && maxOffset > 0 ? maxOffset : 0
-  const scale = maxAbs > EPS ? amplitude / maxAbs : 0
+  // 分段绘制时用整根构件的最大值；非法/缺省时退回本段最大值（旧行为）。
+  const normalizer = Number.isFinite(normalization) && normalization > EPS ? normalization : maxAbs
+  const scale = normalizer > EPS ? amplitude / normalizer : 0
+  const forcedColor =
+    colorSign === 1 ? FLAG_POSITIVE_COLOR : colorSign === -1 ? FLAG_NEGATIVE_COLOR : null
 
   const positions = new Float32Array(valid.length * 2 * 3)
   const colors = new Float32Array(valid.length * 2 * 3)
@@ -575,7 +595,7 @@ export function internalForceFlag({ from, to, planeDir, stations, maxOffset }) {
   for (let index = 0; index < valid.length; index += 1) {
     const station = valid[index]
     const base = lerp(from, to, station.s)
-    const color = flagColor(station.value)
+    const color = forcedColor ?? flagColor(station.value)
     const faded = dimColor(color)
     positions.set(base, index * 6)
     colors.set(faded, index * 6)
@@ -598,7 +618,7 @@ export function internalForceFlag({ from, to, planeDir, stations, maxOffset }) {
     indices[cursor + 5] = nextBase
     cursor += 6
   }
-  return { positions, colors, indices, curve, maxAbs, zero: !(maxAbs > EPS) }
+  return { positions, colors, indices, curve, maxAbs: normalizer, zero: !(maxAbs > EPS) }
 }
 
 /**
