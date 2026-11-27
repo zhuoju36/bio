@@ -48,7 +48,7 @@ import { subscribeLocale, t } from './i18n.js'
 import { openGenerateDialog } from './generate-dialog.js'
 import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
-import { createModelLockRegistrar, guardModelEdit, withModelLock } from './model-lock.js'
+import { createModelLockStatusItem, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
 import {
   SPAN_POINT_TYPE,
@@ -789,6 +789,35 @@ function registerRibbonCommands(api, commands, { label, disposers }) {
   return failed
 }
 
+/**
+ * 注册一条**状态栏常驻状态项**（P7.14：求解状态 / 模型锁）。
+ *
+ * 状态栏是可选平台能力：没有 `registerStatusItem` 的宿主（测试替身 /
+ * 嵌入式装配）照常跑功能区与面板，不因为注册不了状态项就中断装配。
+ * 但**重复 id 是真错**（骨架占位或别的插件占了同一个 id）：显式提示，
+ * 与 `registerRibbonCommands` 同一口径。
+ *
+ * @param {object} api
+ * @param {object} item `bio-ui` 的 StatusItem
+ * @param {{ label: string, disposers: (() => void)[] }} options
+ * @returns {object|null} 注册成功时返回 `{ update, dispose }`
+ */
+function registerStatusItem(api, item, { label, disposers }) {
+  const register = api.registerStatusItem
+  if (typeof register !== 'function') return null
+  try {
+    const handle = register(item)
+    disposers.push(() => handle.dispose())
+    return handle
+  } catch (error) {
+    api.notify?.(
+      `${label}状态项注册失败：${error instanceof Error ? error.message : String(error)}`,
+      'error',
+    )
+    return null
+  }
+}
+
 export const workbenchClient = {
   id: 'bio-plugin-struct-workbench',
   apply(api) {
@@ -854,15 +883,8 @@ export const workbenchClient = {
       )
     }
 
-    // 「模型 → 编辑 → 锁定模型」：会话级模型锁。放在「模型」页末尾，与
-    // 编辑类命令同组；标题/图标随锁状态重注册（见 model-lock.js）。
-    const modelLock = createModelLockRegistrar({
-      api,
-      store,
-      targetWindow: typeof window === 'undefined' ? undefined : window,
-    })
-    disposers.push(() => modelLock.dispose())
-
+    // 「模型 → 编辑 → 锁定模型」：会话级模型锁。P7.14 起入口搬到状态栏，
+    // 这里不再注册功能区按钮；动作实现仍在 model-lock.js（见下面的状态项）。
     registerGenerateCommand(api, source, disposers)
     registerDefinitionCommands(api, source, disposers)
     registerCaseDefinitionCommands(api, source, disposers)
@@ -887,6 +909,32 @@ export const workbenchClient = {
     // ── 「分析」/「荷载」/「定义库」/「文件」页真命令 ───────────────
     const analysis = createAnalysisCommands({ api, source, store })
     registerRibbonCommands(api, analysis.commands, { label: '分析', disposers })
+
+    // ── 状态栏常驻状态项（P7.14）：求解状态 + 模型锁 ──────────────
+    //
+    // 两条都是"跨页常驻的事实"：在任意页签都能看到算没算过、能不能改模型。
+    // 它们不再占功能区按钮（求解组省出一条命令位，锁定按钮也不必切回模型页）；
+    // 文案/颜色是函数，store 一变化就 `update()`——外壳只重建各自那个按钮。
+    const statusHandles = [
+      registerStatusItem(api, analysis.statusItem, { label: '求解状态', disposers }),
+      registerStatusItem(api, createModelLockStatusItem({ api, store }), {
+        label: '模型锁',
+        disposers,
+      }),
+    ].filter((handle) => handle !== null)
+    if (statusHandles.length > 0 && typeof store?.subscribe === 'function') {
+      disposers.push(
+        store.subscribe(() => {
+          for (const handle of statusHandles) {
+            try {
+              handle.update()
+            } catch (error) {
+              console.warn('[bio-workbench-client] 状态栏状态项刷新失败', error)
+            }
+          }
+        }),
+      )
+    }
 
     // 「结果」页的工况/组合选择器：选项来自 `run.result.cases`，切换通过
     // `bio:struct-set-case` 交给视口（本插件不直接依赖 bio-plugin-struct）。

@@ -177,6 +177,12 @@ export const bioUiMessages = {
     'bio-ui.shell.27': "未知面板：{p0}",
     'bio-ui.shell.28': "[bio-ui] 设置分区卸载失败",
     'bio-ui.shell.29': "面板 {p0} 不能注册到 top 槽位：top 槽位保留给平台功能区（platform.ribbon），插件面板请使用 left / right / bottom",
+    'bio-ui.shell.30': "状态项 {p0} 的 text() 必须返回字符串",
+    'bio-ui.shell.31': "状态项 {p0} 的状态函数抛错：{p1}",
+    'bio-ui.shell.32': "registerStatusItem 需要一个带非空 id 的对象",
+    'bio-ui.shell.33': "状态项 {p0} 缺少 text()：状态栏没有可显示的文案",
+    'bio-ui.shell.34': "状态项 id 重复：{p0}",
+    'bio-ui.shell.35': "[bio-ui] 状态项 {p0} 的 onClick 抛错：{p1}",
     // 客户端工具注册表（bio-ui/src/client-tools.ts）的契约错误。
     // 这些消息会直接进 AI 面板/控制台，必须能跟着界面语言切换。
     'bio-ui.tools.1': "客户端工具必须是一个对象",

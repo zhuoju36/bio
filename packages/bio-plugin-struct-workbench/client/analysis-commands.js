@@ -1,5 +1,5 @@
 /**
- * 「分析」选项卡的 **4 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
+ * 「分析」选项卡的 **5 条真命令 + 1 个明确占位**（`struct.analysis.*`）。
  *
  * | id | 行为 |
  * |---|---|
@@ -9,6 +9,9 @@
  * | `struct.analysis.model-check` | 调数据源的 `check()`（缺则 `documentIssues()`），报 error/warning/info |
  * | `struct.analysis.balance-check` | 有结果时把结果区滚到「整体平衡校核」并 flash |
  * | `struct.analysis.settings` | **本轮不实现**：注册成显式占位（`planned`），tooltip 说明去向 |
+ *
+ * 求解状态**不是功能区命令**（P7.14）：`statusItem` 由宿主注册进状态栏
+ * （`api.registerStatusItem`），文案/颜色/点击落点与旧胶囊完全一致。
  *
  * ## 为什么不在这里做计算
  *
@@ -33,7 +36,11 @@
  * 找不到就**明说缺哪个接口**，不假装已执行。
  */
 
-import { countIssueSeverities, describeAnalysisStatus } from './analysis-status.js'
+import {
+  analysisStatusItemText,
+  countIssueSeverities,
+  describeAnalysisStatus,
+} from './analysis-status.js'
 import { readStages } from './stages.js'
 import { t } from './i18n.js'
 import {
@@ -68,9 +75,6 @@ const ICONS = {
   ),
   check: svg('<path d="M4 12l5 6L20 5"/>'),
   balance: svg('<path d="M12 3v18M4 7h16M7 7l-3 7h6zM17 7l-3 7h6z"/>'),
-  // 求解状态胶囊的图标：仪表盘。颜色/符号由命令 title（✓/⚠/✕/…）与 tone 表达，
-  // 图标本身保持不变——冻结在注册时会错过状态切换，动态换图标还得重建按钮。
-  status: svg('<path d="M4 18a8 8 0 1 1 16 0"/><path d="M12 14l4-4"/>'),
 }
 
 const ANALYSIS_TAB = 'analysis'
@@ -762,28 +766,6 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
 
   const commands = [
     {
-      // **唯一的常驻求解状态指示**（按 CTO 收窄）：颜色 + 图标 + 文字 + 用时/
-      // 警告/错误计数都在按钮标题上；底栏与结果面板不再各画一套。
-      // 求解中禁用；完成点开结果，有警告点开校验问题，失败点开结果并定位原文，
-      // 过期只提示重新求解（不展示旧数字）。
-      id: 'struct.analysis.status',
-      title: () => describeAnalysisStatus(store?.state?.analysisStatus).ribbonTitle,
-      tab: ANALYSIS_TAB,
-      group: 'solve',
-      groupLabel: () => t('workbench.group.solve'),
-      order: 9,
-      size: 'small',
-      icon: ICONS.status,
-      // 功能区按钮按状态着色（ok / warn / error / muted / info）；函数在
-      // `ribbon.refresh()` 时重新求值，避免注册时冻结成初始灰色。
-      tone: () => describeAnalysisStatus(store?.state?.analysisStatus).tone,
-      enabled: () => store?.state?.analysisStatus?.phase !== 'solving',
-      disabledReason: () => t('workbench.analysis.status.disabled-solving'),
-      run() {
-        activateStatus()
-      },
-    },
-    {
       id: 'struct.analysis.solve',
       title: () => t('workbench.analysis.solve'),
       tab: ANALYSIS_TAB,
@@ -871,8 +853,45 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
     },
   ]
 
+  /**
+   * 状态栏里的**求解状态项**（P7.14：从功能区搬下来）。
+   *
+   * 功能区只放"执行动作"的命令；"算过没有、算得怎么样"是常驻状态，塞进
+   * 按钮会让 6 条真命令挤在一起、状态还被挤到最左边。搬到状态栏后：
+   *  - 文案用 `analysisStatusItemText()`（idle 是"尚未求解"，完成带耗时，
+   *    警告/失败/过期/取消各有自己的说法）；
+   *  - 颜色用同一套 `tone`（ok / warn / error / muted / info）；
+   *  - 点击走**同一个** `activateStatus()`：完成点开结果、有警告点开校验问题、
+   *    失败定位错误原文——不新增第二套跳转逻辑；
+   *  - 求解中禁用（旧胶囊同样禁用），完成后恢复可点。
+   *
+   * `commandId` 保留原来的 command id：p114 等验收脚本按
+   * `[data-command="struct.analysis.status"]` 找它。
+   */
+  const statusItem = {
+    id: 'struct.analysis.status',
+    commandId: 'struct.analysis.status',
+    text: () => analysisStatusItemText(store?.state?.analysisStatus),
+    // tooltip 是"不点击也能看到原文"的落点：失败保留服务端消息、过期保留
+    // 失效原因；其余状态与状态行同一句（不重复）。
+    title: () => {
+      const described = describeAnalysisStatus(store?.state?.analysisStatus)
+      return typeof described.message === 'string' && described.message !== ''
+        ? described.message
+        : analysisStatusItemText(store?.state?.analysisStatus)
+    },
+    tone: () => describeAnalysisStatus(store?.state?.analysisStatus).tone,
+    enabled: () => store?.state?.analysisStatus?.phase !== 'solving',
+    order: 0,
+    onClick() {
+      activateStatus()
+    },
+  }
+
   return {
     commands,
+    /** 状态栏常驻状态项（宿主用 `api.registerStatusItem` 注册）。 */
+    statusItem,
     isRunning: () => running,
     solve,
     solveCase,

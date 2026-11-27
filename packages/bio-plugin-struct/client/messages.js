@@ -105,7 +105,7 @@ export const structMessages = {
     'struct.model.drawing': '绘制中',
 
     // ── 模型锁（消费工作台的会话级锁；视口只保留镜像） ────────────────
-    'struct.lock.blocked': '模型已锁定：解锁后才能{action}（工具栏「模型」页 → 解锁）。',
+    'struct.lock.blocked': '模型已锁定：解锁后才能{action}（点状态栏「🔒 模型已锁定」）。',
     'struct.lock.action.draw': '绘制构件/节点/支座',
     'struct.lock.action.delete': '删除对象',
     'struct.lock.action.drag': '拖动/移动对象',
@@ -436,7 +436,7 @@ export const structMessages = {
     'struct.model.support': 'Support', // needs-review
     'struct.model.drawing': 'Drawing', // needs-review
 
-    'struct.lock.blocked': 'Model is locked: unlock to {action} (Model tab in the ribbon → Unlock).', // needs-review
+    'struct.lock.blocked': 'Model is locked: unlock to {action} (click “🔒 Model locked” in the status bar).', // needs-review
     'struct.lock.action.draw': 'draw members/joints/supports', // needs-review
     'struct.lock.action.delete': 'delete objects', // needs-review
     'struct.lock.action.drag': 'drag/move objects', // needs-review
