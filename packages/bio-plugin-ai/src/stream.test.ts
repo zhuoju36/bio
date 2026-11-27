@@ -180,6 +180,47 @@ test('requestChatCompletionStream：真的发 stream:true，并把字节流聚�
   assert.equal(reply.message.content, '流式成功')
 })
 
+test('requestChatCompletionStream：planner / reviewer 的 JSON 模式真的发 response_format（真实模型不守围栏时靠它兜底）', async () => {
+  let body: Record<string, unknown> | undefined
+  const fetchImpl: StreamFetchLike = async (_url, init) => {
+    body = JSON.parse(init.body ?? '{}') as Record<string, unknown>
+    const bytes = new TextEncoder().encode(sse(delta('{"verdict":"pass","findings":[]}', 'stop')) + sse('[DONE]'))
+    return {
+      ok: true,
+      status: 200,
+      text: async () => '',
+      json: async () => ({}),
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes)
+          controller.close()
+        },
+      }),
+    }
+  }
+  const reply = await requestChatCompletionStream({
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'secret',
+    model: 'fake-model',
+    request: { messages: [{ role: 'user', content: '复核' }] },
+    jsonMode: true,
+    fetchImpl,
+  })
+  assert.deepEqual(body?.['response_format'], { type: 'json_object' })
+  assert.equal(reply.message.content, '{"verdict":"pass","findings":[]}')
+
+  // 不传 jsonMode（普通对话 / modeler）时不能带 response_format：
+  // 那会把"自然语言回复"也强行变成 JSON。
+  await requestChatCompletionStream({
+    baseUrl: 'https://example.test/v1',
+    apiKey: 'secret',
+    model: 'fake-model',
+    request: { messages: [{ role: 'user', content: '你好' }] },
+    fetchImpl,
+  })
+  assert.equal(body?.['response_format'], undefined)
+})
+
 test('requestChatCompletionStream：HTTP 失败把服务商原文带出来', async () => {
   const fetchImpl: StreamFetchLike = async () =>
     ({
