@@ -335,3 +335,184 @@ test('成功响应：issues 是文档校验结果（空数组 = 文档自洽）�
   if (!result.ok) return
   assert.deepEqual(result.issues, [], '自洽文档不应带任何 issue')
 })
+
+/* ───────────────── P7.4：连接 / 节点成员 ───────────────── */
+
+/** 在基础夹具上加一条连接（id 9，端点 (0,0,0)–(0,4,0)，都落在构件 1 的端点上）。 */
+function linkedDocument(): ProjectDocument {
+  return {
+    ...baseDocument(),
+    nextId: 10,
+    links: [
+      {
+        id: 9,
+        positions: [
+          [0, 0, 0],
+          [0, 4, 0],
+        ],
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+      },
+    ],
+  }
+}
+
+function createLinkedHarness(): Harness {
+  const store = StructModelStore.from(linkedDocument())
+  return {
+    store,
+    service: {
+      document: () => store.snapshot(),
+      edit: (mutate) => {
+        mutate(store)
+      },
+    },
+  }
+}
+
+test('create + assign：构件 / 连接 / 节点一次写入，分类计数与一步撤销', () => {
+  const { service, store } = createLinkedHarness()
+  const created = groupsRequest(service, {
+    action: 'create',
+    group: { name: '混合组' },
+    memberIds: [1],
+    nodeRefs: [
+      [0, 4, 0],
+      [0, 0, 0],
+    ],
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  assert.deepEqual(created.counts, { members: 1, links: 0, nodes: 2 })
+  assert.equal(created.memberCount, 1)
+  assert.equal(created.nodeCount, 2)
+  assert.equal(created.linkCount, 0)
+  assert.deepEqual(
+    created.document?.groups[0]?.nodeRefs,
+    [
+      [0, 0, 0],
+      [0, 4, 0],
+    ],
+    '节点引用按 (x,y,z) 字典序规范化（服务端与 store 同口径）',
+  )
+  assert.match((created.notes ?? []).join(' '), /1 个构件、2 个节点引用/)
+
+  const assigned = groupsRequest(service, {
+    action: 'assign',
+    id: created.id,
+    memberIds: [],
+    linkIds: [9],
+  })
+  assert.equal(assigned.ok, true, JSON.stringify(assigned))
+  if (!assigned.ok) return
+  assert.deepEqual(assigned.counts, { members: 1, links: 1, nodes: 2 })
+  assert.deepEqual(store.getLink(9)?.groupIds, [created.id])
+
+  // 建组 + 成员 = 一步；连接加入 = 第二步。撤销两步回到空文档。
+  assert.equal(store.undo(), true)
+  assert.equal(store.getLink(9)?.groupIds, undefined)
+  assert.equal(store.undo(), true)
+  assert.equal(store.getGroup(created.id), undefined)
+})
+
+test('assign 只给 linkIds / nodeRefs 也合法；unassign 三类一起移除', () => {
+  const { service, store } = createLinkedHarness()
+  const created = groupsRequest(service, {
+    action: 'create',
+    group: { name: '组' },
+    memberIds: [1, 2],
+    linkIds: [9],
+    nodeRefs: [[0, 0, 0]],
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  assert.deepEqual(created.counts, { members: 2, links: 1, nodes: 1 })
+
+  const removed = groupsRequest(service, {
+    action: 'unassign',
+    id: created.id,
+    memberIds: [1],
+    linkIds: [9],
+    nodeRefs: [[0, 0, 0]],
+  })
+  assert.equal(removed.ok, true, JSON.stringify(removed))
+  if (!removed.ok) return
+  assert.deepEqual(removed.counts, { members: 1, links: 0, nodes: 0 })
+  assert.equal(store.getLink(9)?.groupIds, undefined)
+  assert.equal(store.getGroup(created.id)?.nodeRefs, undefined)
+
+  assert.equal(store.undo(), true)
+  assert.deepEqual(store.getLink(9)?.groupIds, [created.id])
+  assert.equal(store.getGroup(created.id)?.nodeRefs?.length, 1)
+})
+
+test('坏 linkIds / 坏 nodeRefs：显式失败且不改文档', () => {
+  const { service, store } = createLinkedHarness()
+  const created = groupsRequest(service, { action: 'create', group: { name: '组' } })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  const before = store.snapshot()
+
+  expectFailure(
+    groupsRequest(service, { action: 'assign', id: created.id, linkIds: [99] }),
+    'group-link-missing',
+  )
+  expectFailure(
+    groupsRequest(service, { action: 'assign', id: created.id, linkIds: [0] }),
+    'group-link-id-invalid',
+  )
+  expectFailure(
+    groupsRequest(service, { action: 'assign', id: created.id, linkIds: 'x' }),
+    'group-link-ids-invalid',
+  )
+  expectFailure(
+    groupsRequest(service, {
+      action: 'assign',
+      id: created.id,
+      nodeRefs: [[0, 0, Number.NaN]],
+    }),
+    'group-node-refs-invalid',
+  )
+  // 三类全空（空数组等价于省略）：不该占用撤销步，报同一个"没有对象"的错。
+  expectFailure(
+    groupsRequest(service, {
+      action: 'assign',
+      id: created.id,
+      memberIds: [],
+      linkIds: [],
+      nodeRefs: [],
+    }),
+    'group-member-ids-empty',
+  )
+  assert.deepEqual(store.snapshot(), before, '所有失败路径都不写文档')
+})
+
+test('update 改名保留 nodeRefs（部分补丁不能把组侧成员丢掉）', () => {
+  const { service } = createLinkedHarness()
+  const created = groupsRequest(service, {
+    action: 'create',
+    group: { name: '旧名' },
+    nodeRefs: [[0, 0, 0]],
+  })
+  assert.equal(created.ok, true, JSON.stringify(created))
+  if (!created.ok) return
+  const renamed = groupsRequest(service, {
+    action: 'update',
+    id: created.id,
+    group: { name: '新名' },
+  })
+  assert.equal(renamed.ok, true, JSON.stringify(renamed))
+  if (!renamed.ok) return
+  assert.equal(renamed.document?.groups[0]?.name, '新名')
+  assert.deepEqual(renamed.document?.groups[0]?.nodeRefs, [[0, 0, 0]])
+})
+
+test('nodeRefs 挂在 resolved 组上：create 明确拒绝（不静默丢掉节点成员）', () => {
+  const { service } = createLinkedHarness()
+  expectFailure(
+    groupsRequest(service, {
+      action: 'create',
+      group: { name: '特化组', membership: 'resolved', nodeRefs: [[0, 0, 0]] },
+    }),
+    'group-membership-not-explicit',
+  )
+})
