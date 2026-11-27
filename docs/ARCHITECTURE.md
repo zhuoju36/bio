@@ -465,16 +465,20 @@ MyProject.dsp/                    ← zip 容器
 | **P4** | 协调层落地：空间索引 + 第一个跨专业 checker | 演示"加一个插件即可参与协调" | ⬜ |
 | **P5** | 渲染与出图参考实现；智能体起草计算书 | 端到端演示跑通 | ⬜ |
 
+> **P6–P10（本表写下之后执行）**：DXF 导入导出、面截面与编辑工作台、三维 CAD（OCCT wasm）、
+> 求解 Worker、AI 运行时。逐项内容与验收数字见 `docs/p6*`–`docs/p10*` 交付说明与
+> `docs/ui-mockups/real/` 的验收记录；本表不再逐行回填，避免与那些一手记录出现两份口径。
+
 ### 8.1 P1 交付说明
 
 | 交付物 | 位置 |
 |---|---|
-| Cordis 适配层与门面服务 | `packages/host/src/services.ts` |
-| 平台事件表并入 Cordis 事件系统 | `packages/host/src/events.ts` |
-| 宿主（`createHost`） | `packages/host/src/host.ts` |
-| 插件清单校验、依赖拓扑排序、装载 | `packages/host/src/manifest.ts` |
-| 插件面向的单一依赖面与 `PluginContext` 扩展点 | `packages/sdk/src/index.ts` |
-| 可运行示例（程序化装载 + 清单装载） | `examples/hello-plugin/` |
+| Cordis 适配层与门面服务 | `packages/bio-host/src/services.ts` |
+| 平台事件表并入 Cordis 事件系统 | `packages/bio-host/src/events.ts` |
+| 宿主（`createHost`） | `packages/bio-host/src/host.ts` |
+| 插件清单校验、依赖拓扑排序、装载 | `packages/bio-host/src/manifest.ts` |
+| 插件面向的单一依赖面与 `PluginContext` 扩展点 | `packages/bio-sdk/src/index.ts` |
+| 可运行示例（程序化装载 + 清单装载） | `examples/bio-example-hello-plugin/` |
 
 依赖版本**精确锁定**：`cordis@4.0.0-rc.13`、`@cordisjs/plugin-loader@1.0.0-rc.9`。
 升级需走 `rfcs/` 流程（见 Q5 的结论）。

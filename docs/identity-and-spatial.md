@@ -1,6 +1,6 @@
 # 标识与空间契约
 
-> 对应实现：`packages/core/src/identity.ts`、`packages/core/src/spatial.ts`
+> 对应实现：`packages/bio-core/src/identity.ts`、`packages/bio-core/src/spatial.ts`
 > 状态：**v0.1 草案**
 > 术语（结点 / 节点 / 空间节点 的区分）见 [terminology.md](terminology.md)
 
@@ -59,7 +59,7 @@ newGuid(): IfcGuid
 ```
 
 **往返保证**：`decodeIfcGuid(encodeIfcGuid(u)) === u`，`encodeIfcGuid(decodeIfcGuid(g)) === g`。
-单元测试 `packages/core/src/core.test.ts` 对此做了 64 次随机往返断言。
+单元测试 `packages/bio-core/src/core.test.ts` 对此做了 64 次随机往返断言。
 
 ### 1.4 品牌类型
 
