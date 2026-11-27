@@ -142,6 +142,12 @@ export const displaySettings = {
         label: '显示自重箭头（体积力，按相对重量）',
         hint: t('struct.settings.gravityHelp'),
       },
+      {
+        get: () => store.colorByGroup === true,
+        set: (checked) => store.setColorByGroup(checked),
+        label: t('struct.view.colorByGroup'),
+        hint: t('struct.settings.colorByGroupHelp'),
+      },
     ].map((entry) => {
       const checkbox = Checkbox({
         checked: entry.get(),

@@ -66,8 +66,11 @@ import {
   supportPresetFixed,
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
+  SHELL_THICKNESS_PARAM,
   isFrameKind,
+  isSolidKind,
   groupMembershipOf,
+  isGroupColor,
   isGroupMembership,
   isSurfaceBehavior,
   isSurfaceKind,
@@ -210,6 +213,48 @@ export type GroupEditResult =
       readonly document?: ProjectDocument
       readonly documentError?: string
       readonly notes?: readonly string[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/**
+ * 「按组赋值」可选的属性（P7.3）。
+ *
+ * 只有这四项：截面 / 材料 / 端部释放 / 面行为——它们都是**单值属性**，同一批
+ * 构件赋同一个值才有意义。荷载 / 边界条件不是"属性"而是独立实体（按组施加
+ * 荷载属于后续任务），不在本端点范围。
+ */
+export const GROUP_BATCH_FIELDS = ['sectionId', 'materialId', 'releases', 'surface'] as const
+
+export type GroupBatchField = (typeof GROUP_BATCH_FIELDS)[number]
+
+/** 一个被跳过的构件的如实说明（种类不适用 / 未知种类）。 */
+export interface GroupBatchSkipped {
+  readonly id: number
+  readonly kind: string
+  readonly reason: string
+}
+
+/**
+ * `POST /api/struct/groups/batch-assign` 的结果。
+ *
+ * `updated` / `skipped` 是**两条并存的真实清单**：批量赋值只对适用构件种类
+ * 生效（面行为只作用面；截面 / 材料按构件种类过滤），被跳过的构件必须如实
+ * 报数——静默忽略会让用户以为"整组都改了"。
+ */
+export type GroupBatchAssignResult =
+  | {
+      readonly ok: true
+      readonly action: 'batch-assign'
+      readonly groupId: number
+      readonly field: GroupBatchField
+      /** 实际写入的构件数（= 一条撤销命令里 updateMember 的条数）。 */
+      readonly updated: number
+      /** 本次跳过的构件（种类不适用），按文档顺序。 */
+      readonly skipped: readonly GroupBatchSkipped[]
+      readonly issues: readonly StructEditIssue[]
+      readonly notes?: readonly string[]
+      readonly document?: ProjectDocument
+      readonly documentError?: string
     }
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
@@ -3133,6 +3178,7 @@ function parseGroupCreate(
   const parentId = parseOptionalGroupId(raw['parentId'], 'group.parentId', issues)
   const order = parseOptionalOrder(raw['order'], issues)
   const attributes = parseGroupAttributes(raw['attributes'], issues)
+  checkGroupColor(attributes, true, issues)
   if (issues.length > 0) return { ok: false, issues }
   return {
     ok: true,
@@ -3215,6 +3261,9 @@ function parseGroupUpdate(
   const attributes = has('attributes')
     ? parseGroupAttributes(raw['attributes'], issues)
     : previous.attributes
+  // resolved 组不参与按组着色（`attributes` 的字段语义由特化 schema 管辖），
+  // 所以只在显式编组上要求 `color` 合法。
+  checkGroupColor(attributes, groupMembershipOf(previous) === 'explicit', issues)
   if (issues.length > 0) return { ok: false, issues }
   return {
     ok: true,
@@ -3273,6 +3322,36 @@ function parseGroupAttributes(
   // undefined / 函数 / Symbol；BigInt 会在 JSON.parse 阶段就失败）。这里只需
   // 把 `unknown` 收窄到契约的 JSON 值类型，不做二次解释（通用层零语义）。
   return raw as Group['attributes']
+}
+
+/**
+ * 显式编组显示颜色（`attributes.color`）的**服务端**校验。
+ *
+ * 与文档校验器 `group-color-invalid` 同一条契约（`isGroupColor`）：界面漏判时
+ * 服务端必须拦得住，否则一个坏字符串会写进文档、之后按组着色时被静默跳过。
+ * `applicable` = false（resolved 组）时不校验：`attributes` 的字段语义归特化。
+ *
+ * 颜色**只影响显示**，不进 `hashAnalysisModel`：编组本身不进 IR，改颜色不会让
+ * 已算结果过期（详见 `docs/p7.3-staged-editor-and-group-ui.md`）。
+ */
+function checkGroupColor(
+  attributes: Group['attributes'],
+  applicable: boolean,
+  issues: StructEditIssue[],
+): void {
+  if (!applicable) return
+  if (!Object.hasOwn(attributes, 'color')) return
+  const color: unknown = attributes['color']
+  if (isGroupColor(color)) return
+  issues.push(
+    issue(
+      'group-color-invalid',
+      `group.attributes.color=${describeValue(color)} 非法：必须是 6 位十六进制的 ` +
+        '`#rrggbb`（大小写均可，例如 `#4cc2ff`）。3 位缩写 / 8 位带 alpha / 颜色名都不接受；' +
+        '删除该键 = 该组不参与按组着色。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果。',
+      'group.attributes.color',
+    ),
+  )
 }
 
 /**
@@ -3340,4 +3419,385 @@ function parseGroupMemberIds(
   }
   if (issues.length > 0) return { ok: false, issues }
   return { ok: true, ids: [...unique].sort((a, b) => a - b) }
+}
+
+/* ─────────────────────── 按组批量赋值（P7.3） ─────────────────────── */
+
+/**
+ * 锁定态拒绝「按组赋值」的文案（HTTP 层用 422）。
+ *
+ * 与 {@link groupLockedError} 分开：批量赋值改的是**构件属性**，解锁路径与
+ * 编辑构件一致；把两句合一会让"编组管理"和"批量改属性"共用一条不精确的提示。
+ */
+export function groupBatchAssignLockedError(): {
+  readonly code: 'model-locked'
+  readonly message: string
+  readonly field: 'document'
+} {
+  return {
+    code: 'model-locked',
+    message:
+      '模型已锁定：解锁后才能对编组批量赋值（截面 / 材料 / 端部释放 / 面行为）。' +
+      '请在「模型」页解锁（有结果时会先确认删除结果）；查看、选择与求解不受影响。',
+    field: 'document',
+  }
+}
+
+/** 构件种类的中文名（跳过原因用；与界面 labels 同一套措辞）。 */
+function batchKindLabel(kind: unknown): string {
+  if (kind === 'frame') return '框架'
+  if (kind === 'surface') return '面'
+  if (kind === 'solid') return '体块'
+  return typeof kind === 'string' && kind !== '' ? kind : '未知种类'
+}
+
+/**
+ * 截面能赋给哪类构件（框架 / 面），由**文档校验的同一套口径**推出：
+ *
+ *  - 显式 `kind: 'surface'` 只能给面（校验 `section-kind-surface-used-by-frame`
+ *    拒绝框架引用它）；
+ *  - 显式 `kind: 'frame'` 能给框架；另有 `params.thickness` 时也能给面
+ *    （历史墙 / 板截面就是这么两用的，文档校验允许）；
+ *  - **没有 `kind` 的旧文档截面**：有 b×h 或 `properties` → 可作框架截面；
+ *    有 `params.thickness` → 可作面截面。两者可同时成立。
+ *
+ * 为什么不用客户端标签那套"只认显式 kind"的显示口径：显示口径要把旧截面归类，
+ * 批量赋值要回答的是"赋给这根构件会不会造出非法文档"——后者只能按校验规则算。
+ */
+function sectionUsability(section: SectionDefLike): { frame: boolean; surface: boolean } {
+  const params = isRecord(section.params) ? section.params : {}
+  const thickness = params[SHELL_THICKNESS_PARAM]
+  const surfaceUsable = typeof thickness === 'number' && Number.isFinite(thickness) && thickness > 0
+  const hasProperties = isRecord(section.properties)
+  const b = params['b']
+  const h = params['h']
+  const frameUsable =
+    hasProperties || (typeof b === 'number' && Number.isFinite(b) && typeof h === 'number' && Number.isFinite(h))
+  if (section.kind === 'surface') return { frame: false, surface: true }
+  if (section.kind === 'frame') return { frame: true, surface: surfaceUsable }
+  return { frame: frameUsable, surface: surfaceUsable }
+}
+
+/** `sectionUsability` 的入参形状（只读用途与参数）。 */
+interface SectionDefLike {
+  readonly kind?: string
+  readonly params?: Readonly<Record<string, unknown>>
+  readonly properties?: unknown
+}
+
+/**
+ * 该字段是否能作用到这种构件（返回 `undefined` = 适用）。
+ *
+ * 这是「按组赋值」的**适用范围单一决策点**：界面提示 / 服务端过滤 / 测试都
+ * 读这一条规则，避免"界面说会改 3 根、服务端只改 2 根"这类静默偏差。
+ */
+function batchFieldSkipReason(
+  field: GroupBatchField,
+  member: DocumentMember,
+  sectionTarget: { frame: boolean; surface: boolean } | undefined,
+): string | undefined {
+  const kind = member.kind
+  switch (field) {
+    case 'sectionId':
+      if (isSurfaceKind(kind)) {
+        return sectionTarget?.surface === true
+          ? undefined
+          : '面构件不能引用该截面：它没有 params.thickness（面构件派生壳单元只用厚度）'
+      }
+      if (isFrameKind(kind)) {
+        return sectionTarget?.frame === true
+          ? undefined
+          : '框架构件不能引用该截面：没有 b×h / properties，派生不出 A/Iu/Iv/J'
+      }
+      return `${batchKindLabel(kind)}不引用截面：刚度只由材料与顶点决定`
+    case 'materialId':
+      if (isFrameKind(kind) || isSurfaceKind(kind) || isSolidKind(kind)) return undefined
+      return `${batchKindLabel(kind)}没有材料属性`
+    case 'releases':
+      return isFrameKind(kind)
+        ? undefined
+        : `${batchKindLabel(kind)}没有构件端部：端部释放只对杆系构件有语义`
+    case 'surface':
+      return isSurfaceKind(kind)
+        ? undefined
+        : `${batchKindLabel(kind)}不是面构件：面刚度行为只对面有语义`
+    default:
+      return '未知字段'
+  }
+}
+
+/**
+ * **按组批量赋值**：把同一个属性值一次性应用到显式编组的全部适用成员。
+ *
+ * ```
+ * POST /api/struct/groups/batch-assign
+ * { groupId: 12, field: 'sectionId'|'materialId'|'releases'|'surface', value: … }
+ * ```
+ *
+ * ## 一条 store.edit = 一步撤销
+ *
+ * N 条 `updateMember` 包在 `store.transaction` 里：撤销一次回到整批动作之前。
+ * 逐条 edit 会让 Ctrl+Z 一次只退一根，用户看到的"按组赋值"变成了 N 次操作。
+ *
+ * ## 适用构件种类过滤（如实报告跳过）
+ *
+ * | 字段 | 适用构件 | 跳过 |
+ * |---|---|---|
+ * | `sectionId` | 面截面 → 面；框架截面 → 框架 | 体块不引用截面；截面用途与构件种类不符 |
+ * | `materialId` | 框架 / 面 / 体块 | 未知种类 |
+ * | `releases` | 框架 | 面 / 体块没有构件端部 |
+ * | `surface` | 面 | 框架 / 体块没有面刚度行为 |
+ *
+ * 跳过的构件**逐根**写进 `skipped`（id / kind / 原因）；静默忽略会让用户以为
+ * "整组都改了"。
+ *
+ * ## 为什么先校验整批、再写入
+ *
+ * `edit()` 回调里抛错时前面的写入已经进了命令栈；字段级校验必须在 `edit()`
+ * 之前完成（与 `membersBatchUpdateRequest` 同一理由）。任一构件校验失败 →
+ * 整批拒绝，不写、不记步。
+ */
+export function groupBatchAssignRequest(
+  service: StructEditService,
+  payload: unknown,
+): GroupBatchAssignResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const groupId = payload['groupId']
+  if (!isEntityId(groupId)) {
+    return fail([
+      issue(
+        'group-id-invalid',
+        `groupId 必须是正整数编组 id，实际 ${describeValue(groupId)}。`,
+        'groupId',
+      ),
+    ])
+  }
+  const field = payload['field']
+  if (
+    field !== 'sectionId' &&
+    field !== 'materialId' &&
+    field !== 'releases' &&
+    field !== 'surface'
+  ) {
+    return fail([
+      issue(
+        'batch-field-invalid',
+        `field=${describeValue(field)} 不受支持；可用值：${GROUP_BATCH_FIELDS.join(' / ')}。`,
+        'field',
+      ),
+    ])
+  }
+  if (!Object.hasOwn(payload, 'value')) {
+    return fail([
+      issue(
+        'batch-value-missing',
+        `缺少 value：批量赋值必须给出目标值（${field === 'sectionId' || field === 'materialId' ? '正整数 id' : '对象'}）。`,
+        'value',
+      ),
+    ])
+  }
+  const value: unknown = payload['value']
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，批量赋值会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再对编组赋值。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const group = document.groups.find((candidate) => candidate.id === groupId)
+  if (group === undefined) {
+    return fail([
+      issue('group-not-found', `编组 id ${groupId} 不在当前文档中，可能已被删除。`, 'groupId'),
+    ])
+  }
+  if (groupMembershipOf(group) !== 'explicit') {
+    return fail([
+      issue(
+        'group-not-explicit',
+        `编组 ${groupId}（${String(group.name ?? '')}）是特化分组（membership=` +
+          `${describeValue(group.membership)}，缺省 = resolved）：成员由 GroupKindSpec.resolve() ` +
+          '派生，不是用户显式选择集。按组赋值只接受 membership: explicit 的通用编组——' +
+          '派生成员会随几何 / 插件版本变化，按它批量改属性会把改动落到用户没选的构件上。',
+        'groupId',
+      ),
+    ])
+  }
+  const groupMembers = document.members.filter(
+    (member) => Array.isArray(member.groupIds) && member.groupIds.includes(groupId),
+  )
+  if (groupMembers.length === 0) {
+    return fail([
+      issue(
+        'group-empty',
+        `编组 ${groupId}（${String(group.name ?? '')}）没有成员，没有可赋值的构件；` +
+          '请先用「加入编组」把构件放进去。',
+        'groupId',
+      ),
+    ])
+  }
+
+  // ── 目标值本身的校验（与构件数量无关：空组 / 全部跳过时也要报） ──────
+  const valueIssues: StructEditIssue[] = []
+  let sectionTarget: { frame: boolean; surface: boolean } | undefined
+  if (field === 'sectionId') {
+    const section = isEntityId(value)
+      ? document.sections.find((candidate) => candidate.id === value)
+      : undefined
+    if (!isEntityId(value) || section === undefined) {
+      valueIssues.push(
+        issue(
+          'batch-value-invalid',
+          `截面 id=${describeValue(value)} 不是当前文档里的截面；` +
+            `可用截面：${document.sections.map((item) => `#${item.id} ${item.name}`).join('、') || '（没有）'}。`,
+          'value',
+        ),
+      )
+    } else {
+      sectionTarget = sectionUsability(section)
+    }
+  } else if (field === 'materialId') {
+    const material = isEntityId(value)
+      ? document.materials.find((candidate) => candidate.id === value)
+      : undefined
+    if (!isEntityId(value) || material === undefined) {
+      valueIssues.push(
+        issue(
+          'batch-value-invalid',
+          `材料 id=${describeValue(value)} 不是当前文档里的材料；` +
+            `可用材料：${document.materials.map((item) => `#${item.id} ${item.name}`).join('、') || '（没有）'}。`,
+          'value',
+        ),
+      )
+    }
+  } else if (field === 'surface') {
+    if (!isRecord(value) || !isSurfaceBehavior(value['behavior'])) {
+      valueIssues.push(
+        issue(
+          'batch-value-invalid',
+          `面的目标值必须是 { behavior: 'shell' | 'plate' | 'membrane' | 'none' }，实际 ` +
+            `${describeValue(value)}。`,
+          'value',
+        ),
+      )
+    }
+  } else {
+    // releases：先校验形状，避免"组里没有杆件 → 坏值也被当成成功"。
+    if (!isRecord(value)) {
+      valueIssues.push(
+        issue(
+          'batch-value-invalid',
+          '端部释放的目标值必须是对象 { i?: dof[], j?: dof[] }（空对象 = 清除两端释放），' +
+            `实际 ${describeValue(value)}。`,
+          'value',
+        ),
+      )
+    } else {
+      const unknownKeys = Object.keys(value).filter((key) => key !== 'i' && key !== 'j')
+      if (unknownKeys.length > 0) {
+        valueIssues.push(
+          issue(
+            'batch-value-invalid',
+            `端部释放含未知端 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}：只接受 i / j。`,
+            'value',
+          ),
+        )
+      } else {
+        const subject = { codePrefix: 'member-release', subject: '编组批量赋值' } as const
+        const parsedEnds: Record<'i' | 'j', readonly ReleaseDof[]> = { i: [], j: [] }
+        for (const end of MEMBER_ENDS) {
+          const parsed = parseReleaseEnd(value[end], end, subject)
+          for (const releaseIssue of parsed.issues) {
+            valueIssues.push(issue(releaseIssue.code, releaseIssue.message, 'value'))
+          }
+          parsedEnds[end] = parsed.dofs
+        }
+        for (const mechanism of releaseMechanismIssues(parsedEnds.i, parsedEnds.j, subject)) {
+          valueIssues.push(issue(mechanism.code, mechanism.message, 'value'))
+        }
+      }
+    }
+  }
+  if (valueIssues.length > 0) return fail(valueIssues)
+
+  // ── 逐构件：适用种类 + 与单构件编辑**同一套**字段校验 ──────────────
+  const rawPatch: Record<string, unknown> = { [field]: value }
+  const patches: { id: number; patch: MemberDefinitionPatch }[] = []
+  const skipped: GroupBatchSkipped[] = []
+  const issues: StructEditIssue[] = []
+  for (const member of groupMembers) {
+    const reason = batchFieldSkipReason(field, member, sectionTarget)
+    if (reason !== undefined) {
+      skipped.push({ id: member.id, kind: String(member.kind ?? '?'), reason })
+      continue
+    }
+    const parsed = parseMemberUpdate(rawPatch, document, member)
+    if (!parsed.ok) {
+      for (const entry of parsed.issues) {
+        issues.push({ ...entry, field: `member.${field}` })
+      }
+      continue
+    }
+    patches.push({ id: member.id, patch: parsed.patch })
+  }
+  if (issues.length > 0) return fail(issues)
+  if (patches.length === 0) {
+    const kinds = [...new Set(groupMembers.map((member) => batchKindLabel(member.kind)))].join('、')
+    return fail([
+      issue(
+        'group-no-applicable-members',
+        `编组 ${groupId}（${String(group.name ?? '')}）的 ${groupMembers.length} 个构件（${kinds}）` +
+          `都不适用该字段（${field}）：没有写入任何构件，也没有产生撤销步。` +
+          `适用规则：截面按构件种类与截面用途匹配；材料对框架 / 面 / 体块都适用；` +
+          '端部释放只对框架；面行为只对面。',
+        'groupId',
+      ),
+    ])
+  }
+
+  try {
+    service.edit((store) => {
+      store.transaction(`按组赋值 ${String(group.name ?? `#${groupId}`)}（${patches.length} 个构件）`, (transactionStore) => {
+        for (const entry of patches) transactionStore.updateMember(entry.id, entry.patch, 'patch')
+      })
+    })
+  } catch (error) {
+    return fail([issue('group-batch-assign-failed', messageOf(error), 'groupId')])
+  }
+
+  let snapshot: ProjectDocument | undefined
+  let documentError: string | undefined
+  try {
+    snapshot = service.document()
+  } catch (error) {
+    documentError = messageOf(error)
+  }
+  const notes = [
+    `已对编组「${String(group.name ?? `#${groupId}`)}」的 ${patches.length} 个构件批量赋值` +
+      (skipped.length === 0 ? '' : `，跳过 ${skipped.length} 个不适用构件`) +
+      '（一次撤销可整批回退）',
+  ]
+  return {
+    ok: true,
+    action: 'batch-assign',
+    groupId,
+    field: field as GroupBatchField,
+    updated: patches.length,
+    skipped,
+    issues: documentIssuesAfter(service),
+    notes,
+    ...(snapshot === undefined ? {} : { document: snapshot }),
+    ...(documentError === undefined ? {} : { documentError }),
+  }
 }

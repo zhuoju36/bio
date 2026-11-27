@@ -1,0 +1,546 @@
+演示服务 PID=2451430（端口 5219，数据 /tmp/p119-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5219
+演示服务已启动：http://127.0.0.1:5219/
+PASS 夹具：门式刚架 4 根构件：members=4
+PASS 夹具：文档初始没有编组（干净起点）
+PASS 夹具：两个截面（用于按组赋值后能看出变化）
+PASS 夹具：文档严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 页面加载：门式刚架进入工作台（树 / 画布就绪）
+PASS 服务端：首段组建好并拿到数字 id：12
+PASS 成员关系：首段组含 3 根构件：[1,2,4]
+PASS 服务端：次段组建好并拿到数字 id：13
+PASS 重命名：两个编组名称写入文档
+PASS 命令状态：选中编组后「编组颜色」可用
+PASS 颜色对话框：至少 8 个预设色板色块：8
+PASS 契约：首段组颜色写入 Group.attributes.color：{"color":"#4cc2ff"}
+PASS 契约：颜色是 attributes 的键，没有塞多余字段：{"color":"#4cc2ff"}
+PASS 契约：自定义 hex 颜色写入次段组：{"color":"#7bd88f"}
+PASS 模型树：首段组行带色块 data-swatch：#4cc2ff
+PASS 模型树：次段组行带色块 data-swatch：#7bd88f
+PASS 属性面板：编组区块显示颜色行：属性 ▾ 属性 分组 次段组 实体 分组 #13 名称 次段组 类型 通用编组（显式成员） 成员数 1 成员类型分布 框架 1 / 面 0 / 体块 0 显示颜色 #7bd88f 选择颜色… 按组赋值… 分析 ▾ 工况树 2 条工况 · 1 条组合 · 已完成 0 / 未运行 2 / 无法启动 0 / 未完成 0 状态：已完成 / 未运行 / 无法启动 / 未完成；右键节点可运行、删结果、删工况。 恒载 线性静力 未运行 风载 线性静力 未运行 ▸ 基本组合 组合 未运行 结果 ▾ 尚未求解 点「求解」（F5）后这里显示结果。 尚未求解，暂无可校核的反力。 工作区 ▾ 工作区 项目 刷新 项目 · /tmp/p119-workspace 空目录 只读 · 不创建、不修改、不删除文件
+PASS 属性面板：提供「选择颜色…」入口
+PASS 属性面板：提供「按组赋值…」入口
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p119-01-group-colors.png
+PASS 视图：开启「按组着色」后 HUD 出现图例：原始构架
+按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
+PASS 图例：首段组 → 颜色（3 根）：原始构架
+按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
+PASS 图例：次段组 → 颜色（1 根）：原始构架
+按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
+PASS 图例：说明未分组构件用默认色：原始构架
+按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p119-02-color-by-group.png
+PASS 兼容：按组着色下切实体显示模式（材质按组色）
+PASS 兼容：切回点线显示模式
+PASS 关闭：图例消失（恢复默认着色）：原始构架 · 已选 1 个构件
+PASS 结构化编辑器：默认结构编辑模式，初始 1 个阶段
+PASS 结构化编辑器：新增到 3 个阶段：3
+PASS 预览：第 1 阶段活动集 = 首段组展开 3 根：阶段活动集预览（前 1 阶段并集 − 已拆除）：3 个构件 · 编组展开：#12（3 根）
+PASS 预览：第 2 阶段并集 = 4 根：阶段活动集预览（前 2 阶段并集 − 已拆除）：4 个构件 · 编组展开：#13（1 根）
+PASS 预览：显示编组展开明细（id + 成员数）：阶段活动集预览（前 1 阶段并集 − 已拆除）：3 个构件 · 编组展开：#12（3 根）
+PASS JSON 模式：显示当前结构的序列化（3 个阶段）：254
+PASS JSON 模式：第 1 阶段的 activateGroups 与结构编辑一致：[12]
+PASS JSON 模式：第 3 阶段的荷载行同步过去：[{"pattern":"恒载样式","factor":1}]
+PASS JSON → 结构：切回后阶段名与编组选择保留
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p119-03-stage-editor.png
+PASS 结构化编辑器：合法 3 阶段时「确定」可用（校验通过）
+PASS 服务端：staged-construction 工况已保存：三段施工
+PASS 契约：阶段序列 3 项：3
+PASS 契约：第 1 阶段只写 activateGroups（首段组 id）：[12]
+PASS 契约：第 2 阶段只写 activateGroups（次段组 id）：[13]
+PASS 契约：第 3 阶段写增量荷载（样式 + 系数）：[{"pattern":"恒载样式","factor":1}]
+PASS 契约：文档里不存展开结果（阶段只有组 id，没有 activates 镜像）：[null,null,null]
+PASS 模型树：阶段行 3 条：3
+PASS 模型树：施工阶段组计数 3 个阶段：▾ 施工阶段 3 个阶段
+PASS 模型树：阶段 1 计数 = 首段组展开 3 根：3 根新增构件
+PASS 模型树：阶段 2 计数 = 次段组展开 1 根：1 根新增构件
+PASS 服务：struct.run_staged 工具可用
+PASS 求解：结构化阶段真机求解成功：{"ok":true,"name":"struct.run_staged","result":{"stageCount":3,"inputHash":"b8c92003","solverId":"femrs","derivedFingerprint":"default/v29","elapsedMs":58,"ranAt":"2026-11-27T01:05:08.495Z","stale":false,"note":"3 个施工阶段已求解（求解器 femrs，耗时 58 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 
+PASS 求解：3 个阶段：3
+PASS 求解：使用真 femrs 内核：femrs
+PASS 求解：逐阶段新增构件 = 3 / 1 / 0（按组展开正确进入求解）：[3,1,0]
+PASS 求解：阶段摘要带累计位移 / 反力数值：{"translation":{"value":0,"componentIndex":0,"unit":"m"},"rotation":{"value":0,"componentIndex":3,"unit":"rad"}}
+结构化阶段摘要：[{"name":"第 1 段","activeMembers":3,"maxDisplacement":{"translation":{"value":0,"componentIndex":0,"unit":"m"},"rotation":{"value":0,"componentIndex":3,"unit":"rad"}},"maxReaction":{"translation":{"value":0,"componentIndex":0,"unit":"N"},"rotation":{"value":0,"componentIndex":3,"unit":"N·m"}},"inputHash":"431766f4"},{"name":"第 2 段","activeMembers":1,"maxDisplacement":{"translation":{"value":0,"componentIndex":0,"unit":"m"},"rotation":{"value":0,"componentIndex":3,"unit":"rad"}},"maxReaction":{"translation":{"value":0,"componentIndex":0,"unit":"N"},"rotation":{"value":0,"componentIndex":3,"unit":"N·m"}},"inputHash":"0d68b345"},{"name":"第 3 段","activeMembers":0,"maxDisplacement":{"translation":{"value":0.001074318244776471,"componentIndex":14,"unit":"m"},"rotation":{"value":0.0003871010520732029,"componentIndex":22,"unit":"rad"}},"maxReaction":{"translation":{"value":30000,"componentIndex":2,"unit":"N"},"rotation":{"value":11709.309521704561,"componentIndex":4,"unit":"N·m"}},"inputHash":"20c33879"}]
+PASS 编辑：同一工况改为手写 member id 保存成功：{"ok":true,"action":"update","caseName":"三段施工"}
+PASS 契约：手写写法写入 activates（与展开后的构件 id 相同）：[[1,2,4],[3],null]
+PASS 求解：手写 id 阶段真机求解成功
+PASS 一致性：按组与手写 id 的阶段哈希逐位相同：b8c92003 vs b8c92003
+PASS 一致性：逐阶段摘要（位移 / 反力 / 端力 / 新增构件 / 单位）逐位相同：[{"stageId":1,"name":"第 1 段","inputHash":"431766f4","activeMembers":3,"activeElementCount":3,"newElementCount":3,"maxDisplacement":{"translation":{"value":0,"componentIndex":0,"unit":"m"},"rotation":{"value":0,"componentIndex":3,"unit":"rad"}},"maxReaction":{"translation":{"value":0,"componentIndex"
+PASS 模型树：手写 id 后阶段计数仍与展开结果一致（3 根）
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p119-04-stage-tree-solved.png
+PASS 结构化编辑器：打开既有工况仍是结构编辑模式
+PASS 结构化编辑器：deactivateGroups 文档级合法（「确定」可用；分析期由 ADR-0036 拒绝）
+PASS 契约：deactivateGroups 由结构化编辑器写入文档：[13]
+PASS 结构化编辑器：拆除阶段给出「求解会忽略拆除」的显式提醒：注意：本阶段声明了拆除（deactivates / deactivateGroups）。文档层合法，但当前内核的分步施工入口只支持活动集单调增长（ADR-0036 D5 / P5.2 遗留）：求解会忽略拆除。需要「拆后」的结构，请单独建工况或模型。
+PASS 预览：拆除次段组后第 3 阶段活动集 = 3 根（4 − 1）：阶段活动集预览（前 3 阶段并集 − 已拆除）：3 个构件 · 编组展开：#13（1 根）
+PASS 撤销：一次撤销退回加 deactivateGroups 之前：200
+PASS 撤销后：文档不再有 deactivateGroups
+PASS 非法组：阶段卡片内联错误点名未知组 id：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
+PASS 非法组：错误说明组不存在（可操作）：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
+PASS 非法组：「确定」禁用（不把坏阶段发到服务端）
+SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p119-05-invalid-group.png
+PASS 非法组：未保存，文档仍保持手写 id 版本（未被污染的 99999 写回）：{"name":"第 1 段","activates":[1,2,4],"loads":[]}
+PASS 非法颜色：端点返回 400：400
+PASS 非法颜色：错误码 group-color-invalid 且给出 #rrggbb 修法：{"ok":false,"issues":[{"code":"group-color-invalid","message":"group.attributes.color=\"red\" 非法：必须是 6 位十六进制的 `#rrggbb`（大小写均可，例如 `#4cc2ff`）。3 位缩写 / 8 位带 alpha / 颜色名都不接受；删除该键 = 该组不参与按组着色。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果。","field":"group.attributes.color","severity":"error"}]}
+PASS 命令状态：选中编组后「按组赋值」可用
+PASS 按组赋值：对话框显示编组与属性下拉
+PASS 按组赋值-截面：组内 3 根构件全部更新到目标截面：[[1,7],[2,7],[4,7]]
+PASS 按组赋值-截面：确实改了（不是"目标 == 原值"的假通过）：[[1,6],[2,7],[4,6]]
+PASS 按组赋值：一步撤销成功（整批一条命令）：200
+PASS 按组赋值：撤销一次整批回退（每根回到原截面）：[[1,6],[2,7],[4,6]]
+PASS 按组赋值：再撤销一步回到"按组赋值之前"的另一条编辑（证明整批只占一步）：200
+PASS 按组赋值-材料：组内构件材料为目标材料（C30 #5）：[5,5,5]
+PASS 按组赋值-材料：一步撤销
+PASS 锁定：模型锁定成功：200
+PASS 锁定：按组赋值返回 422（不是 500 / 静默成功）：422
+PASS 锁定：422 文案给出解锁路径：{"error":{"code":"model-locked","message":"模型已锁定：解锁后才能对编组批量赋值（截面 / 材料 / 端部释放 / 面行为）。请在「模型」页解锁（有结果时会先确认删除结果）；查看、选择与求解不受影响。","field":"document"}}
+PASS 解锁：模型解锁成功：200
+PASS 编组选中：视口 HUD 显示已选 3 个构件：原始构架 · 已选 3 个构件
+PASS H 隐藏：组内 3 根构件隐藏（P8 联动）：原始构架 · 已选 3 个构件 · 已隐藏 3 个构件（其中 3 个不可见但仍可编辑）
+PASS Shift+A：组内构件恢复显示：原始构架 · 已选 3 个构件
+PASS 控制台 0 非预期 error
+
+结果：88/88 通过（首段组 12，次段组 13）
+
+[
+  {
+    "label": "夹具：门式刚架 4 根构件",
+    "pass": true,
+    "detail": "members=4"
+  },
+  {
+    "label": "夹具：文档初始没有编组（干净起点）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "夹具：两个截面（用于按组赋值后能看出变化）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "夹具：文档严格打开成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"mode\":\"strict\",\"analysisBlocked\":false,\"issues\":[],\"documentIssues\":[]}"
+  },
+  {
+    "label": "页面加载：门式刚架进入工作台（树 / 画布就绪）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "服务端：首段组建好并拿到数字 id",
+    "pass": true,
+    "detail": "12"
+  },
+  {
+    "label": "成员关系：首段组含 3 根构件",
+    "pass": true,
+    "detail": "[1,2,4]"
+  },
+  {
+    "label": "服务端：次段组建好并拿到数字 id",
+    "pass": true,
+    "detail": "13"
+  },
+  {
+    "label": "重命名：两个编组名称写入文档",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "命令状态：选中编组后「编组颜色」可用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "颜色对话框：至少 8 个预设色板色块",
+    "pass": true,
+    "detail": "8"
+  },
+  {
+    "label": "契约：首段组颜色写入 Group.attributes.color",
+    "pass": true,
+    "detail": "{\"color\":\"#4cc2ff\"}"
+  },
+  {
+    "label": "契约：颜色是 attributes 的键，没有塞多余字段",
+    "pass": true,
+    "detail": "{\"color\":\"#4cc2ff\"}"
+  },
+  {
+    "label": "契约：自定义 hex 颜色写入次段组",
+    "pass": true,
+    "detail": "{\"color\":\"#7bd88f\"}"
+  },
+  {
+    "label": "模型树：首段组行带色块 data-swatch",
+    "pass": true,
+    "detail": "#4cc2ff"
+  },
+  {
+    "label": "模型树：次段组行带色块 data-swatch",
+    "pass": true,
+    "detail": "#7bd88f"
+  },
+  {
+    "label": "属性面板：编组区块显示颜色行",
+    "pass": true,
+    "detail": "属性 ▾ 属性 分组 次段组 实体 分组 #13 名称 次段组 类型 通用编组（显式成员） 成员数 1 成员类型分布 框架 1 / 面 0 / 体块 0 显示颜色 #7bd88f 选择颜色… 按组赋值… 分析 ▾ 工况树 2 条工况 · 1 条组合 · 已完成 0 / 未运行 2 / 无法启动 0 / 未完成 0 状态：已完成 / 未运行 / 无法启动 / 未完成；右键节点可运行、删结果、删工况。 恒载 线性静力 未运行 风载 线性静力 未运行 ▸ 基本组合 组合 未运行 结果 ▾ 尚未求解 点「求解」（F5）后这里显示结果。 尚未求解，暂无可校核的反力。 工作区 ▾ 工作区 项目 刷新 项目 · /tmp/p119-workspace 空目录 只读 · 不创建、不修改、不删除文件"
+  },
+  {
+    "label": "属性面板：提供「选择颜色…」入口",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "属性面板：提供「按组赋值…」入口",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "视图：开启「按组着色」后 HUD 出现图例",
+    "pass": true,
+    "detail": "原始构架\n按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件"
+  },
+  {
+    "label": "图例：首段组 → 颜色（3 根）",
+    "pass": true,
+    "detail": "原始构架\n按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件"
+  },
+  {
+    "label": "图例：次段组 → 颜色（1 根）",
+    "pass": true,
+    "detail": "原始构架\n按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件"
+  },
+  {
+    "label": "图例：说明未分组构件用默认色",
+    "pass": true,
+    "detail": "原始构架\n按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件"
+  },
+  {
+    "label": "兼容：按组着色下切实体显示模式（材质按组色）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "兼容：切回点线显示模式",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "关闭：图例消失（恢复默认着色）",
+    "pass": true,
+    "detail": "原始构架 · 已选 1 个构件"
+  },
+  {
+    "label": "结构化编辑器：默认结构编辑模式，初始 1 个阶段",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "结构化编辑器：新增到 3 个阶段",
+    "pass": true,
+    "detail": "3"
+  },
+  {
+    "label": "预览：第 1 阶段活动集 = 首段组展开 3 根",
+    "pass": true,
+    "detail": "阶段活动集预览（前 1 阶段并集 − 已拆除）：3 个构件 · 编组展开：#12（3 根）"
+  },
+  {
+    "label": "预览：第 2 阶段并集 = 4 根",
+    "pass": true,
+    "detail": "阶段活动集预览（前 2 阶段并集 − 已拆除）：4 个构件 · 编组展开：#13（1 根）"
+  },
+  {
+    "label": "预览：显示编组展开明细（id + 成员数）",
+    "pass": true,
+    "detail": "阶段活动集预览（前 1 阶段并集 − 已拆除）：3 个构件 · 编组展开：#12（3 根）"
+  },
+  {
+    "label": "JSON 模式：显示当前结构的序列化（3 个阶段）",
+    "pass": true,
+    "detail": "254"
+  },
+  {
+    "label": "JSON 模式：第 1 阶段的 activateGroups 与结构编辑一致",
+    "pass": true,
+    "detail": "[12]"
+  },
+  {
+    "label": "JSON 模式：第 3 阶段的荷载行同步过去",
+    "pass": true,
+    "detail": "[{\"pattern\":\"恒载样式\",\"factor\":1}]"
+  },
+  {
+    "label": "JSON → 结构：切回后阶段名与编组选择保留",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "结构化编辑器：合法 3 阶段时「确定」可用（校验通过）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "服务端：staged-construction 工况已保存",
+    "pass": true,
+    "detail": "三段施工"
+  },
+  {
+    "label": "契约：阶段序列 3 项",
+    "pass": true,
+    "detail": "3"
+  },
+  {
+    "label": "契约：第 1 阶段只写 activateGroups（首段组 id）",
+    "pass": true,
+    "detail": "[12]"
+  },
+  {
+    "label": "契约：第 2 阶段只写 activateGroups（次段组 id）",
+    "pass": true,
+    "detail": "[13]"
+  },
+  {
+    "label": "契约：第 3 阶段写增量荷载（样式 + 系数）",
+    "pass": true,
+    "detail": "[{\"pattern\":\"恒载样式\",\"factor\":1}]"
+  },
+  {
+    "label": "契约：文档里不存展开结果（阶段只有组 id，没有 activates 镜像）",
+    "pass": true,
+    "detail": "[null,null,null]"
+  },
+  {
+    "label": "模型树：阶段行 3 条",
+    "pass": true,
+    "detail": "3"
+  },
+  {
+    "label": "模型树：施工阶段组计数 3 个阶段",
+    "pass": true,
+    "detail": "▾ 施工阶段 3 个阶段"
+  },
+  {
+    "label": "模型树：阶段 1 计数 = 首段组展开 3 根",
+    "pass": true,
+    "detail": "3 根新增构件"
+  },
+  {
+    "label": "模型树：阶段 2 计数 = 次段组展开 1 根",
+    "pass": true,
+    "detail": "1 根新增构件"
+  },
+  {
+    "label": "服务：struct.run_staged 工具可用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "求解：结构化阶段真机求解成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"name\":\"struct.run_staged\",\"result\":{\"stageCount\":3,\"inputHash\":\"b8c92003\",\"solverId\":\"femrs\",\"derivedFingerprint\":\"default/v29\",\"elapsedMs\":58,\"ranAt\":\"2026-11-27T01:05:08.495Z\",\"stale\":false,\"note\":\"3 个施工阶段已求解（求解器 femrs，耗时 58 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 "
+  },
+  {
+    "label": "求解：3 个阶段",
+    "pass": true,
+    "detail": "3"
+  },
+  {
+    "label": "求解：使用真 femrs 内核",
+    "pass": true,
+    "detail": "femrs"
+  },
+  {
+    "label": "求解：逐阶段新增构件 = 3 / 1 / 0（按组展开正确进入求解）",
+    "pass": true,
+    "detail": "[3,1,0]"
+  },
+  {
+    "label": "求解：阶段摘要带累计位移 / 反力数值",
+    "pass": true,
+    "detail": "{\"translation\":{\"value\":0,\"componentIndex\":0,\"unit\":\"m\"},\"rotation\":{\"value\":0,\"componentIndex\":3,\"unit\":\"rad\"}}"
+  },
+  {
+    "label": "编辑：同一工况改为手写 member id 保存成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"action\":\"update\",\"caseName\":\"三段施工\"}"
+  },
+  {
+    "label": "契约：手写写法写入 activates（与展开后的构件 id 相同）",
+    "pass": true,
+    "detail": "[[1,2,4],[3],null]"
+  },
+  {
+    "label": "求解：手写 id 阶段真机求解成功",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "一致性：按组与手写 id 的阶段哈希逐位相同",
+    "pass": true,
+    "detail": "b8c92003 vs b8c92003"
+  },
+  {
+    "label": "一致性：逐阶段摘要（位移 / 反力 / 端力 / 新增构件 / 单位）逐位相同",
+    "pass": true,
+    "detail": "[{\"stageId\":1,\"name\":\"第 1 段\",\"inputHash\":\"431766f4\",\"activeMembers\":3,\"activeElementCount\":3,\"newElementCount\":3,\"maxDisplacement\":{\"translation\":{\"value\":0,\"componentIndex\":0,\"unit\":\"m\"},\"rotation\":{\"value\":0,\"componentIndex\":3,\"unit\":\"rad\"}},\"maxReaction\":{\"translation\":{\"value\":0,\"componentIndex\""
+  },
+  {
+    "label": "模型树：手写 id 后阶段计数仍与展开结果一致（3 根）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "结构化编辑器：打开既有工况仍是结构编辑模式",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "结构化编辑器：deactivateGroups 文档级合法（「确定」可用；分析期由 ADR-0036 拒绝）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "契约：deactivateGroups 由结构化编辑器写入文档",
+    "pass": true,
+    "detail": "[13]"
+  },
+  {
+    "label": "结构化编辑器：拆除阶段给出「求解会忽略拆除」的显式提醒",
+    "pass": true,
+    "detail": "注意：本阶段声明了拆除（deactivates / deactivateGroups）。文档层合法，但当前内核的分步施工入口只支持活动集单调增长（ADR-0036 D5 / P5.2 遗留）：求解会忽略拆除。需要「拆后」的结构，请单独建工况或模型。"
+  },
+  {
+    "label": "预览：拆除次段组后第 3 阶段活动集 = 3 根（4 − 1）",
+    "pass": true,
+    "detail": "阶段活动集预览（前 3 阶段并集 − 已拆除）：3 个构件 · 编组展开：#13（1 根）"
+  },
+  {
+    "label": "撤销：一次撤销退回加 deactivateGroups 之前",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "label": "撤销后：文档不再有 deactivateGroups",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "非法组：阶段卡片内联错误点名未知组 id",
+    "pass": true,
+    "detail": "第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。"
+  },
+  {
+    "label": "非法组：错误说明组不存在（可操作）",
+    "pass": true,
+    "detail": "第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。"
+  },
+  {
+    "label": "非法组：「确定」禁用（不把坏阶段发到服务端）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "非法组：未保存，文档仍保持手写 id 版本（未被污染的 99999 写回）",
+    "pass": true,
+    "detail": "{\"name\":\"第 1 段\",\"activates\":[1,2,4],\"loads\":[]}"
+  },
+  {
+    "label": "非法颜色：端点返回 400",
+    "pass": true,
+    "detail": "400"
+  },
+  {
+    "label": "非法颜色：错误码 group-color-invalid 且给出 #rrggbb 修法",
+    "pass": true,
+    "detail": "{\"ok\":false,\"issues\":[{\"code\":\"group-color-invalid\",\"message\":\"group.attributes.color=\\\"red\\\" 非法：必须是 6 位十六进制的 `#rrggbb`（大小写均可，例如 `#4cc2ff`）。3 位缩写 / 8 位带 alpha / 颜色名都不接受；删除该键 = 该组不参与按组着色。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果。\",\"field\":\"group.attributes.color\",\"severity\":\"error\"}]}"
+  },
+  {
+    "label": "命令状态：选中编组后「按组赋值」可用",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "按组赋值：对话框显示编组与属性下拉",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "按组赋值-截面：组内 3 根构件全部更新到目标截面",
+    "pass": true,
+    "detail": "[[1,7],[2,7],[4,7]]"
+  },
+  {
+    "label": "按组赋值-截面：确实改了（不是\"目标 == 原值\"的假通过）",
+    "pass": true,
+    "detail": "[[1,6],[2,7],[4,6]]"
+  },
+  {
+    "label": "按组赋值：一步撤销成功（整批一条命令）",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "label": "按组赋值：撤销一次整批回退（每根回到原截面）",
+    "pass": true,
+    "detail": "[[1,6],[2,7],[4,6]]"
+  },
+  {
+    "label": "按组赋值：再撤销一步回到\"按组赋值之前\"的另一条编辑（证明整批只占一步）",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "label": "按组赋值-材料：组内构件材料为目标材料（C30 #5）",
+    "pass": true,
+    "detail": "[5,5,5]"
+  },
+  {
+    "label": "按组赋值-材料：一步撤销",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "锁定：模型锁定成功",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "label": "锁定：按组赋值返回 422（不是 500 / 静默成功）",
+    "pass": true,
+    "detail": "422"
+  },
+  {
+    "label": "锁定：422 文案给出解锁路径",
+    "pass": true,
+    "detail": "{\"error\":{\"code\":\"model-locked\",\"message\":\"模型已锁定：解锁后才能对编组批量赋值（截面 / 材料 / 端部释放 / 面行为）。请在「模型」页解锁（有结果时会先确认删除结果）；查看、选择与求解不受影响。\",\"field\":\"document\"}}"
+  },
+  {
+    "label": "解锁：模型解锁成功",
+    "pass": true,
+    "detail": "200"
+  },
+  {
+    "label": "编组选中：视口 HUD 显示已选 3 个构件",
+    "pass": true,
+    "detail": "原始构架 · 已选 3 个构件"
+  },
+  {
+    "label": "H 隐藏：组内 3 根构件隐藏（P8 联动）",
+    "pass": true,
+    "detail": "原始构架 · 已选 3 个构件 · 已隐藏 3 个构件（其中 3 个不可见但仍可编辑）"
+  },
+  {
+    "label": "Shift+A：组内构件恢复显示",
+    "pass": true,
+    "detail": "原始构架 · 已选 3 个构件"
+  },
+  {
+    "label": "控制台 0 非预期 error",
+    "pass": true,
+    "detail": ""
+  }
+]

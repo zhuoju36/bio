@@ -9,4 +9,5 @@
 export * from './extract.ts'
 export * from './segments.ts'
 export * from './plan-dxf.ts'
+export * from './triangulate.ts'
 export * from './export-dxf.ts'

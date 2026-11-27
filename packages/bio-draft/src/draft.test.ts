@@ -80,3 +80,118 @@ test('契约：后端标识写进服务（供溯源）', async () => {
   assert.equal(service.backend, 'memory')
   assert.equal(typeof service.version, 'string')
 })
+
+/* ───────────────── P6.2：面来源 / 真实 Z / $INSUNITS ───────────────── */
+
+test('契约：旧六种 kind 的 points 布局逐位不变', async () => {
+  const document = await sampleService().open(new Uint8Array([1]))
+  assert.deepEqual(document.entities()[0]!.points, [0, 0, 6, 0])
+  assert.deepEqual(document.entities()[2]!.points, [0, 0, 0.3])
+  // 新增字段缺省时不出现（旧后端输出逐位不变）
+  assert.equal('points3d' in document.entities()[0]!, false)
+  assert.equal(document.insunits, undefined)
+})
+
+test('契约：face3d / hatch / polyline3d 走可选字段，points 为空', () => {
+  const json = JSON.stringify({
+    format: 'dxf',
+    layers: ['面'],
+    entities: [
+      {
+        kind: 'face3d',
+        raw_type: '3DFACE',
+        layer: '面',
+        points3d: [0, 0, 1, 4, 0, 1, 4, 3, 1],
+      },
+      {
+        kind: 'hatch',
+        raw_type: 'HATCH',
+        layer: '面',
+        loops: [
+          [[0, 0, 2], [4, 0, 2], [4, 3, 2], [0, 3, 2]],
+          [[1, 1, 2], [2, 1, 2], [2, 2, 2]],
+        ],
+        arcApprox: true,
+      },
+      { kind: 'polyline3d', raw_type: 'POLYLINE', layer: '面', points3d: [0, 0, 0, 1, 0, 1], closed: true },
+    ],
+    bbox: [0, 0, 4, 3],
+    skipped: 0,
+    insunits: 6,
+  })
+  const document = createDocumentFromJson(json)
+  const [face, hatch, polyline] = document.entities()
+  assert.equal(face!.kind, 'face3d')
+  assert.deepEqual(face!.points3d, [0, 0, 1, 4, 0, 1, 4, 3, 1])
+  assert.deepEqual(face!.points, [])
+  assert.equal(hatch!.loops?.length, 2, '两个环（外环 + 岛）按文件顺序保留')
+  assert.equal(hatch!.loops?.[0]!.length, 4)
+  assert.equal(hatch!.arcApprox, true)
+  assert.equal(polyline!.closed, true)
+  assert.equal(document.insunits, 6, '$INSUNITS 如实转达，不做单位映射')
+})
+
+test('契约：没有坐标的新 kind 按 points3d / loops 的 xy 参与包围盒查询', () => {
+  const json = JSON.stringify({
+    format: 'dxf',
+    layers: ['面'],
+    entities: [
+      { kind: 'face3d', raw_type: '3DFACE', layer: '面', points3d: [100, 100, 1, 104, 100, 1, 104, 103, 1] },
+      { kind: 'hatch', raw_type: 'HATCH', layer: '面', loops: [[[0, 0, 2], [4, 0, 2], [4, 3, 2]]] },
+    ],
+    bbox: [0, 0, 104, 103],
+    skipped: 0,
+  })
+  const document = createDocumentFromJson(json)
+  const near = document.entities({ bbox: { minX: -1, minY: -1, maxX: 5, maxY: 5 } })
+  assert.equal(near.length, 1)
+  assert.equal(near[0]!.kind, 'hatch')
+})
+
+test('契约：畸形图元降级而不是抛异常（缺字段 / null / NaN / 未知 kind）', () => {
+  const json = JSON.stringify({
+    format: 'dxf',
+    layers: ['0', 7, null],
+    entities: [
+      { kind: 'line', raw_type: 'LINE', layer: '0', points: [0, 0, 1, Number.NaN] },
+      { kind: 'hatch', raw_type: 'HATCH', layer: '0', loops: 'nonsense' },
+      { kind: 'face3d', raw_type: '3DFACE', layer: '0', points3d: [0, 0, 0, 1, 0] },
+      { kind: 'brand-new-kind', raw_type: 'NEW', layer: '0', points: [0, 0, 1, 1] },
+      { kind: 'circle', raw_type: 'CIRCLE', layer: '0', points: null, elevation: 'high' },
+      null,
+    ],
+    bbox: null,
+    skipped: 'many',
+    insunits: 0,
+  })
+  const document = createDocumentFromJson(json)
+  // `null` 图元也是畸形输入：整条丢弃，其余继续（不抛 TypeError）
+  assert.equal(document.entities().length, 5)
+  assert.deepEqual(document.layers, ['0'], '非字符串图层名被过滤')
+  assert.equal(document.skipped, 0, '非法 skipped 退成 0')
+  assert.equal(document.insunits, undefined, '0（无单位）与缺失同义')
+  const line = document.entities()[0]!
+  assert.equal(line.kind, 'line')
+  assert.deepEqual(line.points, [], '含 NaN 的坐标整段丢掉，保留图元身份')
+  const hatch = document.entities()[1]!
+  assert.equal(hatch.kind, 'hatch')
+  assert.equal('loops' in hatch, false)
+  const face = document.entities()[2]!
+  assert.equal('points3d' in face, false, '长度不是 3 的倍数的顶点整段丢掉')
+  assert.equal(document.entities()[3]!.kind, 'other', '不认识的 kind 退成 other')
+  assert.equal(document.entities()[4]!.kind, 'circle')
+  assert.equal('elevation' in document.entities()[4]!, false)
+})
+
+test('契约：内存后端可产出新 kind 与 $INSUNITS（UI 联调 / 测试用）', async () => {
+  const backend = createMemoryBackend({
+    entities: [
+      { kind: 'hatch', rawType: 'HATCH', layer: '填充', points: [], loops: [[[0, 0, 0], [2, 0, 0], [2, 2, 0]]] },
+    ],
+    insunits: 4,
+  })
+  const document = await createDraftService(backend).open(new Uint8Array([1]))
+  assert.equal(document.insunits, 4)
+  assert.equal(document.entities()[0]!.loops?.length, 1)
+  assert.deepEqual(document.bbox, { minX: 0, minY: 0, maxX: 2, maxY: 2 })
+})
