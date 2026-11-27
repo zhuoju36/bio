@@ -2,6 +2,10 @@ import { Service } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import { defineConfig } from '@zhuoju36/bio-core'
 
+import { createFakeProvider, loadFakeScriptFromFile } from './fake-provider.ts'
+import type { FakeProvider } from './fake-provider.ts'
+import { requestChatCompletionStream } from './stream.ts'
+
 /**
  * AI 助手插件（服务端半边）。
  *
@@ -57,8 +61,8 @@ export const AI_CONFIG = defineConfig({
   },
 })
 
-/** 当前支持的服务商。 */
-export type AiProvider = 'deepseek' | 'kimi'
+/** 当前支持的服务商。`fake` **只能**由环境变量开启（见 `resolveAiConnection`）。 */
+export type AiProvider = 'deepseek' | 'kimi' | 'fake'
 
 /** 一个服务商的默认连接参数（纯数据，便于设置页说明与单测）。 */
 export interface AiProviderPreset {
@@ -97,6 +101,14 @@ export const PROVIDER_PRESETS = {
     baseUrl: 'https://api.moonshot.cn/v1',
     model: 'kimi-k3.1-pro',
     apiKeyEnv: ['MOONSHOT_API_KEY', 'KIMI_API_KEY'],
+  },
+  // 仅测试 / 演示：`AI_PROVIDER=fake` 时启用脚本化回复。没有密钥、不发网络请求；
+  // 配置里的 provider 下拉框不列出它（生产配置无法选中）。
+  fake: {
+    label: 'Fake（测试）',
+    baseUrl: 'fake://scripted',
+    model: 'fake-scripted',
+    apiKeyEnv: [],
   },
 } as const satisfies Record<AiProvider, AiProviderPreset>
 
@@ -139,7 +151,9 @@ export function resolveAiConnection(
   config: AiConnectionConfig = {},
   env: AiEnvironment = process.env,
 ): ResolvedAiConnection {
-  const provider: AiProvider = config.provider === 'kimi' ? 'kimi' : 'deepseek'
+  // 假 provider 只认环境变量：它绕过网络与密钥，绝不能由界面配置选中。
+  const provider: AiProvider =
+    env['AI_PROVIDER'] === 'fake' ? 'fake' : config.provider === 'kimi' ? 'kimi' : 'deepseek'
   const preset = PROVIDER_PRESETS[provider]
 
   const configuredBaseUrl = config.baseUrl?.trim() ?? ''
@@ -231,6 +245,21 @@ export interface AiVerifyResult {
   readonly error?: string
 }
 
+/** 三个协作角色；普通对话（队长）不带角色。 */
+export type AiRole = 'planner' | 'modeler' | 'reviewer'
+
+/**
+ * 一次模型调用的附加选项。
+ *
+ * `role` 只用于**假 provider** 的脚本匹配与日志，真实供应商的请求体里不会带；
+ * `onDelta` 只在流式调用里回调正文增量。
+ */
+export interface ChatOptions {
+  readonly role?: AiRole
+  readonly signal?: AbortSignal
+  readonly onDelta?: (text: string) => void
+}
+
 /** `ctx.ai` 的服务面。 */
 export interface AiService {
   /** 解析后的服务商。 */
@@ -241,8 +270,15 @@ export interface AiService {
   readonly model: string
   /** 是否配了可用的密钥。 */
   readonly configured: boolean
-  /** 转发一轮对话。 */
-  chat(request: ChatRequest): Promise<ChatReply>
+  /** 转发一轮对话（非流式）。 */
+  chat(request: ChatRequest, options?: ChatOptions): Promise<ChatReply>
+  /**
+   * 转发一轮对话并**流式**回调正文增量。
+   *
+   * 返回值与 `chat` 同形（含完整 tool_calls）：调用方只需要在 `onDelta` 里
+   * 转发，结束时拿同一条 assistant 消息继续工具循环。
+   */
+  chatStream(request: ChatRequest, options?: ChatOptions): Promise<ChatReply>
   /**
    * 校验连接与密钥：`GET {baseUrl}/models`，**不调用 `/chat`**（避免扣费）。
    *
@@ -507,6 +543,10 @@ export default class AiPlugin extends Service implements AiService {
   readonly model: string
   private readonly baseUrl: string
   private readonly apiKey: string | undefined
+  /** 假 provider 的脚本路径；`undefined` = 不是 fake 模式。 */
+  private readonly fakeScriptPath: string | undefined
+  /** 懒加载的假 provider（读脚本是异步的，构造器不能 await）。 */
+  private fakeProvider: Promise<FakeProvider> | null = null
 
   constructor(ctx: Context, config: AiPluginConfig = {}) {
     super(ctx, 'ai')
@@ -518,13 +558,33 @@ export default class AiPlugin extends Service implements AiService {
     this.baseUrl = connection.baseUrl
     this.model = connection.model
     this.apiKey = connection.apiKey
+    this.fakeScriptPath =
+      connection.provider === 'fake' ? process.env['AI_FAKE_SCRIPT'] : undefined
   }
 
   get configured(): boolean {
-    return this.apiKey !== undefined
+    // fake 不需要密钥：状态接口必须说"可用"，否则面板会在发送前拦下测试。
+    return this.provider === 'fake' || this.apiKey !== undefined
   }
 
-  async chat(request: ChatRequest): Promise<ChatReply> {
+  /** 懒加载假 provider；脚本读失败会在第一次调用时报出可操作错误。 */
+  private fake(): Promise<FakeProvider> {
+    if (this.fakeProvider === null) {
+      this.fakeProvider = loadFakeScriptFromFile(this.fakeScriptPath).then((script) =>
+        createFakeProvider(script),
+      )
+    }
+    return this.fakeProvider
+  }
+
+  async chat(request: ChatRequest, options: ChatOptions = {}): Promise<ChatReply> {
+    if (this.provider === 'fake') {
+      const provider = await this.fake()
+      return provider.chat(request, {
+        ...(options.role === undefined ? {} : { role: options.role }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+      })
+    }
     return requestChatCompletion({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
@@ -534,7 +594,30 @@ export default class AiPlugin extends Service implements AiService {
     })
   }
 
+  async chatStream(request: ChatRequest, options: ChatOptions = {}): Promise<ChatReply> {
+    if (this.provider === 'fake') {
+      const provider = await this.fake()
+      return provider.chatStream(request, {
+        ...(options.role === undefined ? {} : { role: options.role }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
+      })
+    }
+    return requestChatCompletionStream({
+      baseUrl: this.baseUrl,
+      apiKey: this.apiKey,
+      model: this.model,
+      provider: this.provider,
+      request,
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
+    })
+  }
+
   async verify(): Promise<AiVerifyResult> {
+    if (this.provider === 'fake') {
+      return { ok: true, latencyMs: 0, models: [this.model], modelFound: true }
+    }
     return verifyAiConnection({
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
