@@ -91,16 +91,74 @@ test('IR 实体：合法的线性静力 hex8 / tet4 模型不报问题', () => {
   assert.deepEqual(codes(tet), [])
 })
 
-test('IR 实体：非线性的分析类型 → solid-element-analysis-unsupported（点名 P5.2）', () => {
-  for (const type of ['nonlinear-static', 'buckling', 'time-history', 'staged-construction']) {
-    const issue = find(
-      hexModel({ cases: [{ name: 'x', type, spec: { type } } as unknown as AnalysisCase] }),
-      'solid-element-analysis-unsupported',
-    )
-    assert.ok(issue, `${type} 必须拒绝实体`)
-    assert.match(issue.message, /线性静力与模态/)
-    assert.match(issue.message, /P5\.2/)
+test('IR 实体：线性 hex8 进非线性 → solid-linear-element-in-nonlinear（点名 hex8-tl）', () => {
+  const issue = find(
+    hexModel({
+      cases: [{ name: 'x', type: 'nonlinear-static', spec: { type: 'nonlinear-static' } } as unknown as AnalysisCase],
+    }),
+    'solid-linear-element-in-nonlinear',
+  )
+  assert.ok(issue)
+  assert.match(issue.message, /hex8-tl/)
+  assert.match(issue.message, /重新派生|线性静力/)
+})
+
+test('IR 实体：tet4 进非线性 → 明确"没有 TL 四面体"并给替代', () => {
+  const model = hexModel({
+    elements: [
+      {
+        id: 1,
+        type: 'tet4',
+        nodes: [1, 2, 4, 5],
+        props: { E: 200e9, nu: 0.3 },
+      },
+    ],
+    cases: [
+      { name: 'x', type: 'nonlinear-static', spec: { type: 'nonlinear-static' } } as unknown as AnalysisCase,
+    ],
+  })
+  const issue = find(model, 'solid-linear-element-in-nonlinear')
+  assert.ok(issue)
+  assert.match(issue.message, /tet4 没有几何非线性版本/)
+  assert.match(issue.message, /六面体/)
+})
+
+test('IR 实体：hex8-tl 进屈曲 / 时程 / 阶段 → solid-geometric-element-analysis-unsupported', () => {
+  for (const type of ['buckling', 'time-history', 'staged-construction']) {
+    const model = hexModel({
+      elements: [
+        {
+          id: 1,
+          type: 'hex8-tl',
+          nodes: [1, 2, 3, 4, 5, 6, 7, 8],
+          props: { E: 200e9, nu: 0.3 },
+        },
+      ],
+      cases: [{ name: 'x', type, spec: { type } } as unknown as AnalysisCase],
+    })
+    const issue = find(model, 'solid-geometric-element-analysis-unsupported')
+    assert.ok(issue, `${type} 必须拒绝 hex8-tl`)
+    assert.match(issue.message, /hex8-tl/)
   }
+})
+
+test('IR 实体：hex8-tl 进模态 → 拒绝（无 TL 一致质量）', () => {
+  const model = hexModel({
+    elements: [
+      {
+        id: 1,
+        type: 'hex8-tl',
+        nodes: [1, 2, 3, 4, 5, 6, 7, 8],
+        props: { E: 200e9, nu: 0.3 },
+      },
+    ],
+    cases: [
+      { name: 'x', type: 'modal', spec: { type: 'modal', numModes: 3 } } as unknown as AnalysisCase,
+    ],
+  })
+  const issue = find(model, 'solid-geometric-element-analysis-unsupported')
+  assert.ok(issue)
+  assert.match(issue.message, /模态/)
 })
 
 test('IR 实体：单元分布荷载 → solid-element-load-unsupported（不报"分量个数应为 0"）', () => {
@@ -116,24 +174,42 @@ test('IR 实体：单元分布荷载 → solid-element-load-unsupported（不报
   assert.equal(all.some((candidate) => candidate.code === 'element-load-components'), false)
 })
 
-test('IR 实体：温度 / 初应变荷载 → 各自一条实体专属 error（不重复通用消息）', () => {
-  const temperature = hexModel({
+test('IR 实体：线性实体的均匀升温合法；梯度 / hex8-tl 温度显式拒绝', () => {
+  // P5.2：线性 hex8 / tet4 支持**均匀升温**（setSolidTemperature）。
+  const uniform = hexModel({
     cases: [
       linearCase({ temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5 }] }),
     ],
   })
-  const temperatureIssues = validateAnalysisModel(temperature, registry()).issues
-  const tempIssue = temperatureIssues.find(
-    (candidate) => candidate.code === 'solid-temperature-unsupported',
-  )
-  assert.ok(tempIssue)
-  assert.match(tempIssue.message, /NOT_IMPLEMENTED/)
-  assert.match(tempIssue.message, /P5\.2/)
-  assert.equal(
-    temperatureIssues.some((candidate) => candidate.code === 'temperature-element-unsupported'),
-    false,
-    '实体温度只报一条专属消息，不再叠一条通用消息',
-  )
+  const uniformCodes = codes(uniform)
+  assert.equal(uniformCodes.includes('solid-temperature-unsupported'), false)
+  assert.equal(uniformCodes.includes('temperature-element-unsupported'), false)
+
+  // 梯度对实体没有定义 → 显式拒绝。
+  const gradient = hexModel({
+    cases: [
+      linearCase({
+        temperatureLoads: [{ element: 1, dtUniform: 10, dtGradient: 5, alpha: 1.2e-5 }],
+      }),
+    ],
+  })
+  assert.ok(find(gradient, 'temperature-solid-gradient-unsupported'))
+
+  // hex8-tl 没有温度入口。
+  const tl = hexModel({
+    elements: [
+      {
+        id: 1,
+        type: 'hex8-tl',
+        nodes: [1, 2, 3, 4, 5, 6, 7, 8],
+        props: { E: 200e9, nu: 0.3 },
+      },
+    ],
+    cases: [
+      linearCase({ temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5 }] }),
+    ],
+  })
+  assert.ok(find(tl, 'solid-temperature-unsupported'))
 
   const strain = hexModel({
     cases: [linearCase({ initialStrainLoads: [{ element: 1, eps0: -1e-3 }] })],

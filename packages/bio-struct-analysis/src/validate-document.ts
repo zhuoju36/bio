@@ -59,7 +59,10 @@ import {
   TAPER_MIN_SEGMENTS,
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
+  RIGID_LINK_DOF_KEYS,
+  RIGID_LINK_DOFS_ALL,
   SOLID_VERTEX_COUNTS,
+  defaultRigidLinkDofs,
   isGroundMotionDof,
   isFrameKind,
   groupMembershipOf,
@@ -72,8 +75,10 @@ import {
   isSurfaceKind,
   isSupportAxesShape,
   isTimeSeriesKind,
+  memberAnchorKindAt,
   memberAnchorPoints,
   nodeKey,
+  rigidLinkDofList,
   solidElementTypeForVertexCount,
   solidSignedVolume,
   solidVolumeIssue,
@@ -88,6 +93,8 @@ import type {
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
+  DocumentRigidLink,
+  FacePressureLoad,
   Group,
   Load,
   LoadPattern,
@@ -105,6 +112,9 @@ import type {
   DisplacementLoad,
   TimeFunction,
 } from './document.ts'
+// 面压力的"面编号合法范围"必须与**派生 / IR 校验 / 适配层**同一份实现：
+// 三处各写一份 `count === 8 ? 6 : 4` 迟早漂移成"文档接受面 5、内核报越界"。
+import { solidFaceCountOf } from './element-types.ts'
 // 时程函数的波形规则必须与编辑端点 / 派生层**同一份实现**：三处各写一遍必然
 // 漂移成"界面能存、校验说坏、派生又按另一套算"。
 import { inspectTimeFunctionWaveform } from './time-functions.ts'
@@ -1161,6 +1171,11 @@ function checkLoads(
       }
       continue
     }
+    if (load.kind === 'face-pressure') {
+      hasExternal = true
+      checkFacePressureLoad(load, owner, memberIds, memberById, subject, add)
+      continue
+    }
 
     // 静态类型这里只剩 NodalLoad，但运行时可能来自更新版本的未知 kind。
     const rawKind: unknown = load.kind
@@ -1503,6 +1518,98 @@ function checkDisplacementLoad(
 }
 
 /**
+ * 单条**实体面压力荷载**的字段校验（文档层，P5.2 / ADR-0040）。
+ *
+ * 只判断"字段本身是否可解释、目标是否可能是体块"：
+ *  - `member` 必须存在、且必须是 `kind === 'solid'`（面 / 框架没有"实体面"）；
+ *  - `face` 必须是整数且在**该体块顶点数**对应的范围内（8 点 → 1–6、4 点 → 1–4）；
+ *  - `q` 必须是有限数（0 允许但无作用，见下）。
+ *
+ * 顶点数是"体块会派生为 hex8 还是 tet4"的**唯一**文档层依据；顶点本身畸形时
+ * 由 `checkMemberVertices` 报，这里不重复报面范围（没有可靠的面数可判）。
+ *
+ * `q = 0` 不报错：它与"不施加"等价，但推导出的 0 可能来自样式系数 ×0 的叠加，
+ * 逐条报错会误伤"按工况系数缩放"的正常用法；派生层在合并后按 `q === 0` 跳过
+ * （不写进 IR，也不会让"净压力为零"看起来像施压）。
+ *
+ * 面压力**只在静力路径施加**（线性 / 非线性静力 / 弧长）；模态不消费静力荷载，
+ * 由派生层与 IR 校验按分析类型显式拒绝，不在文档层（文档层看不到工况引用关系）。
+ */
+function checkFacePressureLoad(
+  load: FacePressureLoad,
+  owner: string,
+  memberIds: ReadonlySet<number>,
+  memberById: ReadonlyMap<number, DocumentMember>,
+  subject: number,
+  add: AddIssue,
+): void {
+  const memberLabel = `构件 ${formatScalar(load.member)}`
+
+  const face = load.face
+  if (!memberIds.has(load.member)) {
+    add(
+      'load-member-missing',
+      `${owner} 的实体面压力荷载引用了不存在的构件 ${formatScalar(load.member)}；` +
+        '请修正引用，否则这组荷载会被静默丢掉。',
+      'error',
+      subject,
+    )
+  }
+
+  if (!isFiniteNumber(load.q)) {
+    add(
+      'face-pressure-q-invalid',
+      `${owner} 的${memberLabel}实体面压力 q=${describeValue(load.q)} 必须是有限数值（N/m²）；` +
+        'NaN / Infinity 会一路流进内力向量，让整条工况结果变成 NaN。',
+      'error',
+      subject,
+    )
+  }
+
+  const member = memberById.get(load.member)
+  if (member === undefined) return
+
+  if (!isSolidKind(member.kind)) {
+    add(
+      'face-pressure-member-not-solid',
+      `${owner} 的实体面压力作用在${memberLabel}（${String(member.kind)}）上：` +
+        '面压力只能作用于体块（solid）。板 / 墙的面荷载请用「面荷载」（kind: surface，' +
+        '按方向投影到壳的局部系）；框架没有"面"。',
+      'error',
+      member.id,
+    )
+    return
+  }
+
+  const vertices: unknown = member.vertices
+  if (!Array.isArray(vertices)) return // 顶点缺失由 member-vertices-required 报
+  const solidType = solidElementTypeForVertexCount(vertices.length)
+  const faceCount = solidType === undefined ? undefined : solidFaceCountOf(solidType)
+  if (faceCount === undefined) return // 顶点数非法由 member-vertices-count-invalid 报
+
+  if (!Number.isInteger(face)) {
+    add(
+      'face-pressure-face-invalid',
+      `${owner} 的${memberLabel}实体面压力面编号 face=${describeValue(face)} 必须是整数；` +
+        `可用面编号：1–${faceCount}（${solidType}，见 ADR-0040 的面编号表）。`,
+      'error',
+      member.id,
+    )
+    return
+  }
+  if (face < 1 || face > faceCount) {
+    add(
+      'face-pressure-face-invalid',
+      `${owner} 的${memberLabel}实体面压力面编号 face=${formatScalar(face)} 越界：` +
+        `该体块有 ${vertices.length} 个顶点 → 派生为 ${solidType}，合法面编号是 1–${faceCount}。` +
+        '面编号从 1 开始、结点顺序满足右手定则指向外法向（见 ADR-0040）。',
+      'error',
+      member.id,
+    )
+  }
+}
+
+/**
  * 单条**温度荷载**的字段校验（文档层）。
  *
  * 只判断"字段本身是否可解释"：
@@ -1562,6 +1669,29 @@ function checkTemperatureLoad(
       `${owner} 的${memberLabel}温度荷载 dtUniform 与 dtGradient 都是 0：` +
         '这条荷载不产生任何约束应变，却会以"施加了温度"的身份进入模型。' +
         '请给出非零升温或梯度，或删除该条荷载。',
+      'error',
+      subject,
+    )
+  }
+
+  // 实体（solid）只支持**均匀升温**：三维体没有唯一的"方向 / 截面高度"来定义
+  // 温度梯度（内核 setElementTemperature 对实体报 INVALID_MODEL）。文档层先拦，
+  // 用户改文档时就能看到；派生 / IR 校验 / 适配层再各挡一次。
+  const gradientValue = load.dtGradient
+  if (
+    load.member !== undefined &&
+    memberById.get(load.member) !== undefined &&
+    isSolidKind(memberById.get(load.member)?.kind) &&
+    isFiniteNumber(gradientValue) &&
+    gradientValue !== 0
+  ) {
+    add(
+      'temperature-solid-gradient-unsupported',
+      `${owner} 的${memberLabel}温度荷载给了温度梯度 dtGradient=${describeValue(gradientValue)} K：` +
+        '体块（solid）只支持**均匀升温**——实体温度是 `ε0 = α·Δt·[1,1,1,0,0,0]`，' +
+        '没有"沿截面高度"的梯度定义（内核明确拒绝非零梯度）。' +
+        '请把 dtGradient 改成 0（或缺省），只保留 dtUniform；' +
+        '需要沿厚度的温度梯度请改用壳 / 板单元。',
       'error',
       subject,
     )
@@ -1739,6 +1869,184 @@ function checkLinks(
           '请至少给一个非零刚度，或删除这个 Link。',
         'error',
         typeof linkId === 'number' ? linkId : undefined,
+      )
+    }
+  }
+}
+
+/**
+ * 刚性连接端点落在哪类**文档实体**上（决定默认掩码与"转动是否有意义"）。
+ *
+ * 判据与派生层"坐标 → 派生结点"同一套 `nodeKey` 容差：
+ *  - `solid`：体块的**任一顶点**（或 `points` 回退锚点）；
+ *  - `frame`：框架的 `points` 首末点；
+ *  - `surface`：面的角点；
+ *  - `link`：一条 Link 的两端坐标（Link 也产生派生结点）；
+ *  - `unknown`：不落在任何会派生结点的实体上（派生时会找不到结点 → error）。
+ */
+type RigidLinkAnchorKind = 'solid' | 'frame' | 'surface' | 'link' | 'unknown'
+
+/**
+ * 刚性连接端点落在哪类**文档实体**上。
+ *
+ * 构件锚点（体块顶点 / 框架端点 / 面角点）由契约的
+ * {@link memberAnchorKindAt} 判定（与派生同一套 `nodeKey` 容差）；
+ * 这里再补一类 `link`——Link 的两端也会产生派生结点，刚性连接可以接到它上面。
+ */
+function rigidLinkAnchorKindOf(
+  point: Point3,
+  members: readonly DocumentMember[],
+  links: readonly DocumentLink[],
+): RigidLinkAnchorKind {
+  const key = nodeKey(point)
+  for (const link of links) {
+    const positions: unknown = link.positions
+    if (!Array.isArray(positions)) continue
+    for (const position of positions) {
+      if (isPoint3(position) && nodeKey(position) === key) return 'link'
+    }
+  }
+  return memberAnchorKindAt(point, members)
+}
+
+/**
+ * 校验**刚性连接**（P5.2 / ADR-0040）。
+ *
+ * | 问题 | 后果 | 级别 |
+ * |---|---|---|
+ * | 条目不是对象 / 缺 id | 无法定位、无法引用 | error |
+ * | `positions` 不是两个三维有限点 | 派生 `nodeKey` 得到 `NaN`，坏坐标会并成同一结点 | error |
+ * | 两坐标落在同一结点（容差内） | 自连接 `u = u` 无作用；**共结点即刚接**，不需要再写刚性连接 | error |
+ * | `dofs` 不是 1–63 的整数（位 0–5） | 未知位会被静默截断或内核报错 | error |
+ * | 端点不落在任何构件端点 / 体块顶点 / Link 端 | 派生找不到结点，MPC 无的放矢 | error |
+ * | 实体-框架连接显式包含转动位 | 实体没有转动刚度，**不传递弯矩**（不报错但须提示） | warning |
+ *
+ * ## 为什么自连接是 error（与 Link 的 warning 不同）
+ *
+ * Link 是弹簧：同结点自连接的刚度贡献为零，但内核接受、不影响其它自由度，
+ * 所以只提示。刚性连接是**约束**：`u_slave = u_master` 在同一自由度上恒成立，
+ * 对结果没有任何作用，却会让用户误以为"已经刚接"。两段框架共用结点本来就
+ * 是刚接（派生按坐标合并），写一条同坐标刚性连接只说明用户对结点合并的理解
+ * 有问题——报 error 并指出"共结点即刚接"才是可操作的反馈。
+ *
+ * ## 默认掩码
+ *
+ * `dofs` 省略时按端点类型定（{@link defaultRigidLinkDofs}）：任一端是实体 → 3 平动，
+ * 否则 6 自由度。这里同时把**有效掩码**写进提示信息，用户不必去猜"省省略到底是几"。
+ */
+function checkRigidLinks(
+  rawLinks: readonly unknown[],
+  members: readonly DocumentMember[],
+  links: readonly DocumentLink[],
+  add: AddIssue,
+): void {
+  for (const link of rawLinks) {
+    if (!isRecord(link)) {
+      add(
+        'rigid-link-malformed',
+        `刚性连接条目必须是对象（实际 ${describeValue(link)}）；无法读取 id / positions / dofs，已跳过该条。`,
+        'error',
+      )
+      continue
+    }
+    const linkId: unknown = link['id']
+    const subject = typeof linkId === 'number' ? linkId : undefined
+
+    const positions: unknown = link['positions']
+    let ends: readonly [Point3, Point3] | undefined
+    if (!Array.isArray(positions) || positions.length !== 2) {
+      add(
+        'rigid-link-positions-invalid',
+        `刚性连接 ${formatScalar(linkId)} 的 positions 必须是**两个**坐标（每个 [x,y,z]，米）；` +
+          `实际 ${describeValue(positions)}。刚性连接用坐标对表达两端（文档层结点是派生产物）。`,
+        'error',
+        subject,
+      )
+    } else {
+      const first: unknown = positions[0]
+      const second: unknown = positions[1]
+      if (!isPoint3(first) || !isPoint3(second)) {
+        add(
+          'rigid-link-positions-invalid',
+          `刚性连接 ${formatScalar(linkId)} 的坐标必须是 3 个有限数（米）：` +
+            `实际 ${describeValue(!isPoint3(first) ? first : second)}；` +
+            'NaN / Infinity 会让结点合并键失真，多个坏坐标会并成同一个结点。',
+          'error',
+          subject,
+        )
+      } else {
+        ends = [first, second]
+      }
+    }
+
+    let mask: number | undefined
+    let maskExplicit = false
+    if (Object.hasOwn(link, 'dofs') && link['dofs'] !== undefined) {
+      const dofs = rigidLinkDofList(link['dofs'])
+      if (dofs === undefined) {
+        add(
+          'rigid-link-dofs-invalid',
+          `刚性连接 ${formatScalar(linkId)} 的 dofs=${describeValue(link['dofs'])} 非法：` +
+            '必须是 1–63 的整数（6 位掩码，bit0 = uX … bit5 = θZ，至少一位、不能有越界位）。' +
+            `可用写法：${String(RIGID_LINK_DOFS_ALL)}（6 自由度）/ ${String(
+              defaultRigidLinkDofs(true),
+            )}（只平动）。`,
+          'error',
+          subject,
+        )
+      } else {
+        maskExplicit = true
+        mask = 0
+        for (const dof of dofs) mask |= 1 << dof
+      }
+    }
+
+    if (ends === undefined) {
+      // 坐标形状坏了：无法判断自连接 / 端点类型，剩余的检查跳过这条。
+      continue
+    }
+    const [p1, p2] = ends
+    if (nodeKey(p1) === nodeKey(p2)) {
+      add(
+        'rigid-link-self-connection',
+        `刚性连接 ${formatScalar(linkId)} 的两个坐标落在同一个结点（默认容差 ${NODE_SNAP_TOLERANCE} m）：` +
+          '`u = u` 恒成立，对结果没有任何作用。**两段框架/构件共用结点本来就是刚接**' +
+          '（派生按坐标合并结点），不需要再写一条刚性连接；' +
+          '要给"错开的两个结点"做刚接，请让两个坐标的间距大于结点容差（例如 1 mm）。',
+        'error',
+        subject,
+      )
+      continue
+    }
+
+    const kindFirst = rigidLinkAnchorKindOf(p1, members, links)
+    const kindSecond = rigidLinkAnchorKindOf(p2, members, links)
+    for (const [index, kind] of [kindFirst, kindSecond].entries()) {
+      if (kind !== 'unknown') continue
+      add(
+        'rigid-link-anchor-missing',
+        `刚性连接 ${formatScalar(linkId)} 的第 ${formatScalar(index + 1)} 个端点 ` +
+          `${formatPoint(index === 0 ? p1 : p2)} 不落在任何能派生结点的实体上：` +
+          '文档层结点是派生产物，刚性连接的两端必须是构件端点 / 体块顶点 / Link 端点。' +
+          '请把端点移到已有构件上（或先建构件），派生不会为孤立的刚性连接端点新建结点。',
+        'error',
+        subject,
+      )
+    }
+
+    const touchesSolid = kindFirst === 'solid' || kindSecond === 'solid'
+    const effectiveMask = mask ?? defaultRigidLinkDofs(touchesSolid)
+    if (maskExplicit && touchesSolid && (effectiveMask & 0b111000) !== 0) {
+      add(
+        'rigid-link-solid-rotation-not-transferred',
+        `刚性连接 ${formatScalar(linkId)} 有一端落在体块（实体）上，却显式绑定了转动自由度 ` +
+          `（dofs=${String(effectiveMask)} 含 bit3–5）：实体结点没有转动刚度，` +
+          '把它的转动与框架转动绑在一起**不会传递弯矩**，仍等价于铰接。' +
+          '若本意是"看起来刚接"，请改成只绑平动（dofs=' +
+          `${String(defaultRigidLinkDofs(true))}），或改用多点运动学 MPC ` +
+          '（θ = (u_a − u_b)/h，把框架转角写成两个实体结点平动的组合）。',
+        'warning',
+        subject,
       )
     }
   }
@@ -2263,6 +2571,12 @@ export function validateProjectDocument(
   // 会抛 TypeError，违反"校验器不抛异常"的承诺）。
   const rawLinks = doc.links === undefined ? [] : arrayOf<unknown>(doc.links, 'links', add)
   const links = rawLinks.filter((link): link is DocumentLink => isRecord(link))
+  // `rigidLinks` 同样是**可选**字段（P5.2 / ADR-0040）：缺省 = 没有刚性连接，
+  // 旧文档逐位不变；显式给了 `null` / 标量仍是坏数据。与 links 同口径保留
+  // **未过滤**原始条目，让 checkRigidLinks 对 `null` / 字符串报 `rigid-link-malformed`。
+  const rawRigidLinks =
+    doc.rigidLinks === undefined ? [] : arrayOf<unknown>(doc.rigidLinks, 'rigidLinks', add)
+  const rigidLinks = rawRigidLinks.filter((link): link is DocumentRigidLink => isRecord(link))
   // `isolatedNodes` 同样是**可选**字段；显式给了 `null` / 标量仍是坏数据。
   // 这里不用 `arrayOf`：它的元素契约是"对象"，而本字段的元素是 `[x,y,z]` 数组，
   // 交给 checkIsolatedNodes 逐条报 `node-malformed` 才能指出是第几条坏。
@@ -2536,6 +2850,13 @@ export function validateProjectDocument(
   // 的既有 id 空间约定一致：引用字段本身带类型（`member` / `sectionId` / Link id
   // 不会出现在同一个字段里），跨类同号不造成引用歧义。
   collectIds<DocumentLink>(links, 'link-duplicate', 'link-id-invalid', 'Link', add)
+  collectIds<DocumentRigidLink>(
+    rigidLinks,
+    'rigid-link-duplicate',
+    'rigid-link-id-invalid',
+    '刚性连接',
+    add,
+  )
 
   const materialById = new Map<number, MaterialDef>()
   for (const material of materials) materialById.set(material.id, material)
@@ -4544,6 +4865,9 @@ export function validateProjectDocument(
 
   // ── Link：坐标、刚度、自连接提示 ─────────────────────────────────
   checkLinks(rawLinks, add)
+
+  // ── 刚性连接（P5.2 / ADR-0040）：坐标、掩码、自连接、端点类型与默认掩码 ──
+  checkRigidLinks(rawRigidLinks, members, links, add)
 
   // ── 孤立结点：点画锚点的形状与重复/被端点取代提示 ─────────────────
   checkIsolatedNodes(rawIsolatedNodes, members, add)
@@ -6660,6 +6984,21 @@ export function validateForAnalysis(
     ? doc.members.filter((member) => isRecord(member) && isSolidKind(member['kind']))
     : []
   const hasSolid = solidMembers.length > 0
+  /**
+   * 体块的顶点数分布（P5.2）：4 点 → `tet4`（**没有**几何非线性版本），
+   * 8 点 → `hex8`（非线性下派生 `hex8-tl`）。顶点数非法时不在本函数报
+   * （`member-vertices-count-invalid` 已报），这里只按合法点数控替代方案。
+   */
+  const solidVertexCounts = solidMembers
+    .map((member) => {
+      const vertices: unknown = (member as { readonly vertices?: unknown }).vertices
+      return Array.isArray(vertices) ? vertices.length : undefined
+    })
+    .filter((count): count is number => count === 4 || count === 8)
+  const hasTet4Solid = solidVertexCounts.includes(4)
+  /** 本模型里出现过的实体分析路径（modal 与几何非线性共用同一份单元表）。 */
+  let solidHasModalCase = false
+  let solidHasGeometricCase = false
 
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
@@ -6678,18 +7017,49 @@ export function validateForAnalysis(
       )
     }
 
-    if (hasSolid && type !== 'linear-static' && type !== 'modal') {
-      add(
-        'solid-analysis-unsupported',
-        `${caseLabel} 的分析类型是 ${String(type)}，但模型里有体块（solid）构件：` +
-          'P5.1 的 hex8 / tet4 只支持**线性静力与模态**——实体单元没有几何非线性' +
-          '（hex8_tl 归 P5.2）、没有材料非线性（Hex8J2 归 P5b）、没有温度 / 面压力入口，' +
-          '非线性 / 弧长 / 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
-          '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-          '请把该工况改成 linear-static / modal，或先把体块构件移出模型。',
-        'error',
-        name,
-      )
+    if (hasSolid) {
+      // P5.2 的实体路径（ADR-0040 §2）：
+      //   线性静力 / 模态：线性实体（hex8 / tet4）；
+      //   非线性静力 / 弧长：**只有** hex8-tl（8 点六面体），tet4 没有 TL 版本；
+      //   屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段：任何实体都没有装配路径。
+      const solution =
+        type === 'nonlinear-static' && isRecord(loadCase['spec'])
+          ? ((loadCase['spec']['solution'] ?? 'standard') as unknown)
+          : undefined
+      if (type === 'modal') solidHasModalCase = true
+      const geometricPath =
+        type === 'nonlinear-static' && (solution === 'standard' || solution === 'arc-length')
+      if (geometricPath) solidHasGeometricCase = true
+
+      if (type === 'linear-static') {
+        // 线性实体与 hex8-tl 都能解；无需额外放行检查。
+      } else if (type === 'modal') {
+        // 模态只接受线性实体；hex8-tl 出现在模态的拒绝由"混用"检查兜底。
+      } else if (geometricPath) {
+        if (hasTet4Solid) {
+          add(
+            'solid-tet4-nonlinear-unsupported',
+            `${caseLabel} 是非线性静力 / 弧长，但模型里有 4 顶点体块（派生 tet4）：` +
+              '几何非线性实体只有**六面体**版本（hex8-tl），四面体没有 TL 单元。' +
+              '请把该体块改成 8 顶点六面体，或把该工况改成 linear-static。',
+            'error',
+            name,
+          )
+        }
+      } else {
+        add(
+          'solid-analysis-unsupported',
+          `${caseLabel} 的分析类型是 ${String(type)}${solution === undefined ? '' : `（solution=${String(solution)}）`}，` +
+            '但模型里有体块（solid）构件：P5.2 的实体只支持**线性静力 / 模态**与' +
+            '**几何非线性静力 / 弧长**（后者要求 8 顶点 hex8 → hex8-tl）。' +
+            '屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
+            '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+            '请把该工况改成 linear-static / nonlinear-static（standard 或 arc-length）/ modal，' +
+            '或先把体块构件移出该分析路径。',
+          'error',
+          name,
+        )
+      }
     }
 
     const continuesFrom: unknown = loadCase['continuesFrom']
@@ -6739,6 +7109,53 @@ export function validateForAnalysis(
         }
       }
     }
+  }
+
+  // 刚性连接（MPC）只在内核的**静力线性**装配里生效：模态 / 屈曲 / 时程 /
+  // 反应谱 / P-Δ / 非线性 / 弧长 / 施工阶段都没有 MPC 入口。文档级按**工况**
+  // 报出来，用户在点运行前就知道哪条工况不能用刚性连接（而不是求解时才失败）。
+  const rigidLinks = Array.isArray(doc.rigidLinks)
+    ? doc.rigidLinks.filter((entry) => isRecord(entry))
+    : []
+  if (rigidLinks.length > 0) {
+    for (const loadCase of loadCases) {
+      if (!isRecord(loadCase)) continue
+      const rawName: unknown = loadCase['name']
+      const name = typeof rawName === 'string' && rawName.length > 0 ? rawName : '(未命名工况)'
+      let path: string
+      try {
+        path = caseAnalysisType(loadCase as unknown as AnalysisCase)
+      } catch {
+        continue // 畸形 spec 已由工况参数检查报告
+      }
+      if (path === 'linear') continue
+      add(
+        'rigid-link-analysis-unsupported',
+        `荷载工况 ${JSON.stringify(name)} 的分析类型是 ${path}，但文档里有 ${rigidLinks.length} 条` +
+          '刚性连接（MPC）：内核 addMPC 只在**静力线性**装配里生效，其余路径没有对应的' +
+          '约束一致化。请把该工况改成 linear-static，或删除刚性连接（删掉后两端按铰接传力）。' +
+          '注意：同一份文档里可以同时有线性与其它工况，但**只有线性工况**能用刚性连接。',
+        'error',
+        name,
+      )
+    }
+  }
+
+  // 模态与几何非线性**共用同一份单元表**：有几何非线性工况时 8 顶点体块会派生
+  // hex8-tl，而 hex8-tl 没有模态路径（无 TL 一致质量）。这种混合模型必须在
+  // 文档层就拒绝——让用户拆成两份模型，而不是等派生出 hex8-tl 后模态报一条
+  // "单元类型不支持"的错（那条错会指向单元类型，用户却不知道是自己混了工况）。
+  if (hasSolid && solidHasModalCase && solidHasGeometricCase) {
+    add(
+      'solid-modal-nonlinear-model-mixed',
+      '模型里同时有**模态**工况与**几何非线性**（nonlinear-static / arc-length）工况，' +
+        '而 8 顶点体块在几何非线性下会派生 hex8-tl——hex8-tl 没有模态路径' +
+        '（内核没有 TL 一致质量 / 预应力模态）。一份模型只有一张单元表，' +
+        '不能在同一个体块上同时满足两种离散。' +
+        '请把模态与几何非线性拆成两份模型，或把模态工况改成线性静力。',
+      'error',
+      'loadCases',
+    )
   }
 
   return { ok: !issues.some((issue) => issue.severity === 'error'), issues }
