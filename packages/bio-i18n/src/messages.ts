@@ -59,7 +59,8 @@ export const PLATFORM_MESSAGES = {
     // R1 表里的「仅编辑」只是同义占位，接线时以界面实际用词为准。
     'status.editOnly': '只能编辑',
     'status.warnings': '警告',
-    'status.modelLocked': '模型已锁定 · 编辑已停用（点状态栏锁定项解锁）',
+    // 撤销/重做在锁定态被拦时的提示（不是状态栏常驻文字：锁由状态栏最左按钮表达）。
+    'status.modelLocked': '模型已锁定：解锁后才能撤销/重做（点状态栏最左侧「解锁」）。',
     // 撤销 / 重做（宿主快捷键与功能区共用：标签来自服务端历史步）
     'status.undo': '撤销',
     'status.redo': '重做',
@@ -133,7 +134,7 @@ export const PLATFORM_MESSAGES = {
     'status.solved': 'Solved', // needs-review
     'status.editOnly': 'Edit only', // needs-review
     'status.warnings': 'Warnings', // needs-review
-    'status.modelLocked': 'Model locked · editing disabled (click the lock item in the status bar)', // needs-review
+    'status.modelLocked': 'Model locked: unlock before undo/redo (click “Unlock” at the far left of the status bar).', // needs-review
     'status.undo': 'Undo', // needs-review
     'status.redo': 'Redo', // needs-review
     'status.undo.done': 'Undone: {label}', // needs-review
