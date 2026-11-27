@@ -1,4 +1,4 @@
-演示服务 PID=3156687（端口 5210，数据 /tmp/p149-beam-data，工作区 /tmp/p149-beam-workspace）
+演示服务 PID=3222719（端口 5210，数据 /tmp/p149-beam-data，工作区 /tmp/p149-beam-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5210
 PASS 简支梁已加载（节点 2）：bio 文件 建模 定义 荷载 分析 结果 视图 工具 ⌃ 新建 打开… 保存 另存为… 文件 导入… 导入 DXF… 
 PASS 简支梁已加载（框架 1）：bio 文件 建模 定义 荷载 分析 结果 视图 工具 ⌃ 新建 打开… 保存 另存为… 文件 导入… 导入 DXF… 
@@ -56,9 +56,9 @@ PASS 页面无意外 4xx/5xx
 服务端日志末尾：
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 33 ms（cpu 35 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 31 ms（cpu 33 ms）
 [bio-demo] /api/state 构建 #2 workspace=default:简支梁-线荷载 4 ms（cpu 4 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 5 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 9 ms（cpu 4 ms）
 [bio-demo] /api/state 构建 #4 workspace=default:简支梁-线荷载 3 ms（cpu 3 ms）
 
 合计：44/44 PASS
