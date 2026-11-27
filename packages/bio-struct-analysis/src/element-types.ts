@@ -864,14 +864,62 @@ export function isHex8TlElementType(type: string): boolean {
 }
 
 /**
- * 是否是**任何一种实体单元**（线性 `hex8` / `tet4` + 几何非线性 `hex8-tl`）。
+ * femrs **P5.2b 材料非线性六面体实体 `hex8-j2`**（J2 等向硬化弹塑性）的能力声明。
+ *
+ * 内核入口 `addHex8J2(id, nodes[8], e, nu, fy, h?, density?)`（P5.2b）：
+ *  - `nodeCount = 8` / 结点顺序：与 `hex8` / `hex8-tl` **完全相同**（同一套参考构形、
+ *    同一套 2×2×2 Gauss 点）；
+ *  - `requiredProps = ['E', 'nu', 'fy']`：`fy`（Pa，初始屈服应力）是 J2 模型必需；
+ *    `hardening`（H，Pa）**故意不进 `requiredProps`**：缺省 0 = 理想塑性，
+ *    与内核 `h` 参数的缺省一致；
+ *  - `loadComponents = 0` / `supportedLoadComponents = []`：内核没有分布荷载入口。
+ *
+ * ## 能力边界（P5.2b / ADR-0049）
+ *
+ * | 能力 | hex8-j2 | 说明 |
+ * |---|---|---|
+ * | 非线性静力 `solveNonlinear` | ✅ | Newton + 载荷增量；每步 commit/rollback 塑性状态 |
+ * | 弧长法 `solveArcLength` | ✅ | 越过极限点跟踪完整路径 |
+ * | 应力恢复 `solidStresses` | ✅ | 已提交塑性状态 + von Mises + `equivalentPlasticStrain` |
+ * | 线性静力 `solveStatic` | ❌ | 内核显式 `NOT_IMPLEMENTED`；必须走非线性入口 |
+ * | 模态 / 屈曲 / P-Δ / 时程 / 施工阶段 / 响应谱 | ❌ | 内核入口显式拒绝 |
+ * | 面压力 / 温度 / 初应变 | ❌ | 无对应入口（需要时用 hex8 / hex8-tl） |
+ * | 与 `hex8-tl` 混用 | ❌ | 几何 + 材料耦合未实现，派生 / IR / 适配三层拒绝 |
+ *
+ * ## 为什么 IR 类型是 `hex8-j2`，内核 kind 是 `hex8_j2`
+ *
+ * IR 的单元类型 id 统一用连字符（`hex8-tl`、`frame3d-corotational`）；内核
+ * `solidStresses` 的 `kind` 用下划线（Rust 标识符风格）。适配层负责两者映射，
+ * 结果契约 `ElementSolidStress.kind` 保留**内核口径** `'hex8_j2'`，让"结果来自
+ * 哪个内核单元"可直接追溯。
+ */
+export const HEX8_J2_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'hex8-j2',
+  nodeCount: 8,
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'nu', 'fy'],
+  description:
+    '8 结点六面体实体（J2 等向硬化弹塑性，小应变；每结点 3 平动自由度；' +
+    '非线性静力 / 弧长；应力恢复含等效塑性应变；无线性静力 / 模态 / 面压力 / 温度）',
+}
+
+/** 是否是材料非线性实体 `hex8-j2`。 */
+export function isHex8J2ElementType(type: string): boolean {
+  return type === HEX8_J2_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否是**任何一种实体单元**（线性 `hex8` / `tet4` + 几何非线性 `hex8-tl` +
+ * 材料非线性 `hex8-j2`）。
  *
  * 用于"实体专属"的通用规则：结点只有平动（零刚度自动约束）、转动荷载无传力路径、
  * 面压力面编号、实体结点局部轴互斥等。**不要**用它做"拒绝非线性路径"的门禁——
- * 那要按 {@link isSolidElementType}（线性实体）与 {@link isHex8TlElementType} 分开判。
+ * 那要按 {@link isSolidElementType}（线性实体）、{@link isHex8TlElementType} 与
+ * {@link isHex8J2ElementType} 分开判。
  */
 export function isAnySolidElementType(type: string): boolean {
-  return isSolidElementType(type) || isHex8TlElementType(type)
+  return isSolidElementType(type) || isHex8TlElementType(type) || isHex8J2ElementType(type)
 }
 
 /**

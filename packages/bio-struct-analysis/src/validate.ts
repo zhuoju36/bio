@@ -24,6 +24,7 @@ import {
   isSolidElementType,
   isAnySolidElementType,
   isHex8TlElementType,
+  isHex8J2ElementType,
   solidFaceCountOf,
   temperatureCapabilityOf,
 } from './element-types.ts'
@@ -3637,7 +3638,9 @@ function checkFacePressures(
     if (faceCount === undefined) {
       add(
         'face-pressure-element-unsupported',
-        `${label} 的单元 ${elementId}（${element.type}）不是实体单元：面压力只作用于 hex8 / hex8-tl（6 面）/ tet4（4 面）。` +
+        `${label} 的单元 ${elementId}（${element.type}）不是可施加面压力的实体单元：` +
+          '面压力只作用于 hex8 / hex8-tl（6 面）/ tet4（4 面）；hex8-j2 没有面压力入口' +
+          '（材料非线性单元不读 facePressures）。' +
           '板 / 墙的面荷载请用 ElementLoad 的壳分量（局部 q1/q2/q3）；框架没有"面"。',
         elementId,
       )
@@ -3800,17 +3803,20 @@ function checkSolidCase(
 }
 
 /**
- * 实体单元的「**单元类型 × 分析路径**」门禁（P5.2 / ADR-0040 §2）。
+ * 实体单元的「**单元类型 × 分析路径**」门禁（P5.2 / ADR-0040 §2；P5.2b / ADR-0049）。
  *
- * | 分析类型 | 线性 `hex8` / `tet4` | `hex8-tl` |
- * |---|---|---|
- * | linear | ✅ | ✅（零构形切线 = 线性实体） |
- * | nonlinear-static / arc-length | ❌ → 点名改派 `hex8-tl` | ✅ |
- * | modal | ✅（线性实体；P5.1） | ❌（无 TL 一致质量） |
- * | buckling / p-delta / time-history / response-spectrum / pushover | ❌ | ❌ |
+ * | 分析类型 | 线性 `hex8` / `tet4` | `hex8-tl` | `hex8-j2` |
+ * |---|---|---|---|
+ * | linear | ✅ | ✅（零构形切线 = 线性实体） | ❌（内核无 solveStatic 入口） |
+ * | nonlinear-static / arc-length | ❌ → 点名改派 | ✅ | ✅ |
+ * | modal | ✅（线性实体；P5.1） | ❌（无 TL 一致质量） | ❌（无模态状态量） |
+ * | buckling / p-delta / time-history / response-spectrum / pushover | ❌ | ❌ | ❌ |
  *
- * `tet4` 在非线性下的拒绝要单独说清"没有 TL 四面体"——让用户去"改派 `hex8_tl`"
+ * `tet4` 在非线性下的拒绝要单独说清"没有 TL / J2 四面体"——让用户去"改派 `hex8_tl`"
  * 是行不通的（顶点数不够），必须给"改用六面体或线性静力"的替代。
+ *
+ * `hex8_tl` 与 `hex8_j2` **不能混用**：几何 + 材料耦合（有限应变 J2）内核未实现。
+ * 这条按单元集合判一次，与"同一模型几何 / 材料非线性混用"是同一件事的 IR 侧兜底。
  */
 function checkSolidElementPaths(
   model: AnalysisModel,
@@ -3820,21 +3826,52 @@ function checkSolidElementPaths(
   const solids = model.elements.filter((element) => isAnySolidElementType(element.type))
   if (solids.length === 0) return
   const hex8Tl = solids.filter((element) => isHex8TlElementType(element.type))
+  const hex8J2 = solids.filter((element) => isHex8J2ElementType(element.type))
   const linearSolids = solids.filter((element) => isSolidElementType(element.type))
 
+  // 几何 + 材料耦合未做：同一份模型里出现两种非线性实体时显式拒绝。
+  if (hex8Tl.length > 0 && hex8J2.length > 0) {
+    add(
+      'solid-tl-j2-mixed',
+      `模型里同时有几何非线性实体 ${hex8Tl
+        .slice(0, 3)
+        .map((element) => `${element.id}（hex8-tl）`)
+        .join('、')} 与材料非线性实体 ${hex8J2
+        .slice(0, 3)
+        .map((element) => `${element.id}（hex8-j2）`)
+        .join('、')}：几何 + 材料耦合（有限应变 J2）本期未实现，内核会显式拒绝。` +
+        '一份模型只能选一种非线性：几何非线性（hex8-tl）或材料非线性（hex8-j2）。' +
+        '请把两类单元拆成两份模型。',
+      'elements',
+    )
+  }
+
   for (const declaredType of analysisTypes) {
-    if (declaredType === 'linear') continue
+    if (declaredType === 'linear') {
+      // 线性静力：线性实体与 hex8-tl 都可以（零构形切线）；hex8-j2 没有线性入口。
+      for (const element of hex8J2) {
+        add(
+          'solid-j2-in-linear',
+          `单元 ${element.id}（hex8-j2）不能进入线性静力：J2 单元只有非线性静力 / 弧长` +
+            '入口（内核 solveStatic 对 hex8_j2 报 NOT_IMPLEMENTED）。' +
+            '它必须沿非线性路径求解——请把该工况改成 nonlinear-static / arc-length，' +
+            '或改用线性实体（hex8 / tet4）做线性分析。',
+          element.id,
+        )
+      }
+      continue
+    }
     if (declaredType === 'nonlinear-static' || declaredType === 'arc-length') {
       for (const element of linearSolids) {
         add(
           'solid-linear-element-in-nonlinear',
           `单元 ${element.id}（${element.type}）是**线性**实体，但分析类型是 ` +
-            `${declaredType}：非线性路径只接受几何非线性实体 hex8-tl` +
+            `${declaredType}：非线性路径只接受几何非线性实体 hex8-tl 或材料非线性实体 hex8-j2` +
             '（线性实体的切线在零构形取一次就固定，跑非线性等价于小位移解）。' +
             (element.type === 'hex8'
-              ? '请重新派生（把工况设为 nonlinear-static / arc-length 时 8 顶点体块会自动派生 hex8-tl），' +
+              ? '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会派生 hex8-tl 或 hex8-j2），' +
                 '或改用线性静力。'
-              : '**tet4 没有几何非线性版本**（hex8_tl 只覆盖六面体）：' +
+              : '**tet4 没有几何非线性版本**（hex8_tl 只覆盖六面体；材料非线性 hex8_j2 同样只覆盖六面体）：' +
                 '请把该体块改成 8 顶点六面体，或改用线性静力。') ,
           element.id,
         )
@@ -3842,13 +3879,13 @@ function checkSolidElementPaths(
       continue
     }
     if (declaredType === 'modal') {
-      for (const element of hex8Tl) {
+      for (const element of [...hex8Tl, ...hex8J2]) {
         add(
           'solid-geometric-element-analysis-unsupported',
-          `单元 ${element.id}（hex8-tl）不能进入模态分析：内核没有 TL 一致质量 / ` +
-            '预应力模态语义，频率会缺一块质量（偏高）且结果看起来正常。' +
-            '请把模态工况与非线性工况拆开建模——模态请用线性实体（hex8 / tet4），' +
-            '非线性请单独一份模型。',
+          `单元 ${element.id}（${element.type}）不能进入模态分析：` +
+            '内核没有几何非线性实体的 TL 一致质量 / 预应力模态语义，也没有 J2 单元的' +
+            '模态状态量；频率会缺一块质量（偏高）且结果看起来正常。' +
+            '请把模态与非线化工况拆开建模——模态请用线性实体（hex8 / tet4）。',
           element.id,
         )
       }
@@ -3861,7 +3898,7 @@ function checkSolidElementPaths(
       add(
         'solid-geometric-element-analysis-unsupported',
         `单元 ${element.id}（${element.type}）不能进入 ${declaredType} 分析：` +
-          '实体单元只有静力（线性 / 几何非线性 / 弧长）与线性实体的模态入口；' +
+          '实体单元只有静力（线性 / 几何非线性 / 材料非线性 / 弧长）与线性实体的模态入口；' +
           '屈曲 / P-Δ / 时程 / 反应谱 / pushover 都没有实体装配路径。' +
           '请改用线性静力 / 非线性静力 / 弧长，或把实体单元移出该分析路径。',
         element.id,
