@@ -110,9 +110,9 @@ function timeHistoryCaseNamesOf(document) {
 /**
  * 从结果对象里按顺序取工况/组合名。
  *
- * 用 `Object.keys` 保持求解器返回的顺序（`cases[0]` 是视口默认显示的那条，
- * 顺序一旦被排序打乱，"初始选中"就和画布对不上了）。时程工况追加在这些
- * 静态结果之后（见文件头的两处来源）。
+ * 顺序 = **文档里的工况顺序**（与视口默认回退同一口径），文档里没有的结果
+ * 条目（组合 / 旧文档残留）排在其后。时程工况追加在这些静态结果之后
+ * （见文件头的两处来源）。
  *
  * @param {unknown} run `AnalysisRun`
  * @returns {{ value: string, label: string }[]}
@@ -137,8 +137,31 @@ export function caseEntries(run, document) {
   const documentCases = caseNamesOf(document?.loadCases)
   const documentCombinations = caseNamesOf(document?.loadCombinations)
 
+  // 选项顺序 = **文档里的工况顺序**（恒载 / 活载 / 风…），不是求解器返回顺序。
+  //
+  // 为什么：一次"全部求解"会先算屈曲参考（它是屈曲分析的依赖工况），
+  // `result.cases` 的第一条往往是它；按结果顺序排会让下拉默认停在"屈曲参考"，
+  // 而视口的默认回退已经按文档顺序选恒载——两边不一致，而且用户认得的顺序
+  // 本来就是文档里的工况表。结果里有、文档里没有的（组合 / 旧文档残留）排在
+  // 文档工况之后，仍按结果顺序。
+  const resultNames = Object.keys(casesRecord).filter(
+    (name) => typeof name === 'string' && name !== '',
+  )
+  const documentCaseOrder = Array.isArray(document?.loadCases)
+    ? document.loadCases
+        .map((item) => (item !== null && typeof item === 'object' && typeof item.name === 'string' ? item.name : undefined))
+        .filter((name) => name !== undefined)
+    : []
+  const orderedNames = []
+  for (const name of documentCaseOrder) {
+    if (resultNames.includes(name) && !orderedNames.includes(name)) orderedNames.push(name)
+  }
+  for (const name of resultNames) {
+    if (!orderedNames.includes(name)) orderedNames.push(name)
+  }
+
   const entries = []
-  for (const name of Object.keys(casesRecord)) {
+  for (const name of orderedNames) {
     if (typeof name !== 'string' || name === '') continue
     let label = name
     if (documentCombinations.has(name)) {
@@ -193,10 +216,21 @@ export function caseAvailability(state) {
   if (state.run === null || state.run === undefined) return '尚未求解'
   const result = state.run.result
   if (result !== null && typeof result === 'object') {
-    if (result.modal !== undefined && result.modal !== null) {
+    // **只有"结果里确实没有工况/组合"时**才说"本次是模态/屈曲分析"。
+    // 一次"全部求解"通常同时产出静力工况 + 模态 + 屈曲（屈曲参考本身就是
+    // 一条静力工况），此时 cases 非空、下拉必须可用；旧实现见到 modal /
+    // buckling 就禁用下拉，用户看着屈曲参考的变形却切不到恒载/风载。
+    const caseCount =
+      (result.cases !== null && typeof result.cases === 'object'
+        ? Object.keys(result.cases).length
+        : 0) +
+      (result.combinations !== null && typeof result.combinations === 'object'
+        ? Object.keys(result.combinations).length
+        : 0)
+    if (caseCount === 0 && result.modal !== undefined && result.modal !== null) {
       return '本次为模态分析：结果不按工况 / 组合给出'
     }
-    if (result.buckling !== undefined && result.buckling !== null) {
+    if (caseCount === 0 && result.buckling !== undefined && result.buckling !== null) {
       return '本次为屈曲分析：结果不按工况 / 组合给出'
     }
   }

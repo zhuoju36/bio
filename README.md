@@ -71,7 +71,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
-| [P147](docs/ui-mockups/real/p147-acceptance.mjs) | 变形视图：原始构形开关（默认关）+ 步/阶次下拉跟随工况——时程 501 步（t = k×dt）、线性静力 1 步、模态 6 阶；求解选中工况后视口自动跟到该工况 | 30/30（`p147-acceptance.mjs`，端口 5208） |
+| [P147](docs/ui-mockups/real/p147-acceptance.mjs) | 变形视图：原始构形开关（默认关）+ 步/阶次下拉跟随工况——时程 501 步（t = k×dt）、线性静力 1 步、模态 6 阶；求解选中工况后视口自动跟到该工况；全部求解后工况下拉仍可用、默认恒载 | 38/38（`p147-acceptance.mjs`，端口 5208） |
 | [P146](docs/ui-mockups/real/p146-acceptance.mjs) | SAP2000 `.s2k` 导出：35 MB 样例导入 → 导出（m / mm）→ HTTP 重新导入 round-trip → 文件页命令 / 对话框 / 下载 | 69/69（`p146-acceptance.mjs`，端口 5206） |
 | [P96](docs/ui-mockups/real/p96-toolnames.md) | 模型侧工具函数名规范化：点号→下划线、64 位截断+短 hash、撞名 `_2`；模型返回后映射回真实名；带点名导致 DeepSeek/Kimi 400 的真实修复 | 42/42（`p96-acceptance.mjs`，端口 5178/5177） |
 | [P94](docs/ui-mockups/real/p94-ai-feedback.md) | AI 助手发送后的可见反馈：发送即展开、工具行标签、完成标记、错误原文、折叠条 spinner/未读点、未配置「去设置」 | 38/38（`p94-acceptance.mjs`，端口 5150/5149） |

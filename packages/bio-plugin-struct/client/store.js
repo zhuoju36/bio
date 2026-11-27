@@ -1422,6 +1422,7 @@ export function applySelectRequest(detail) {
  */
 export function applySolutionPayload(payload) {
   if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
+  const previousCase = store.caseName
   store.solution = payload
   // 与求解响应的落地口径一致：整份替换模态数据，新结果没有 modal 就清空。
   store.setModal(payload.modal)
@@ -1436,8 +1437,24 @@ export function applySolutionPayload(payload) {
   // （结果在 `timeHistories` / `modal` / `buckling` 里），把空数组当"当前工况
   // 不存在"会把 caseName 清成 null，随后变形视图按静力单步处理——时程的 501
   // 帧下拉直接消失。当前工况由工作台的工况选择事件维护，这里不越权清空。
+  //
+  // 回退时按**文档里的工况顺序**挑（恒载 / 活载 / 风…），不是按求解器返回
+  // 顺序：一次"全部求解"里屈曲参考工况会先被算出来，`cases` 的第一条往往是
+  // 它（一条为屈曲准备的单位荷载工况），直接显示它的变形既不是设计工况，
+  // 放大后也像"几份形状叠在一起"。文档顺序才是用户认得的工况顺序。
   if (names.length > 0 && (store.caseName === null || !names.includes(store.caseName))) {
-    store.caseName = names[0]
+    const documentOrder = Array.isArray(store.document?.loadCases)
+      ? store.document.loadCases
+          .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
+          .filter((name) => name !== undefined)
+      : []
+    const preferred = documentOrder.find((name) => names.includes(name))
+    store.caseName = preferred ?? names[0]
+  }
+  // 工况名被这里改了（全部求解后的默认回退）就必须通知工作台的选择器：
+  // 否则画布已画恒载、下拉还停在求解器返回的第一条（屈曲参考），两边口径分叉。
+  if (store.caseName !== previousCase && typeof store.caseName === 'string') {
+    broadcastCaseChanged(store.caseName)
   }
   const elapsed = typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)
     ? Math.round(payload.elapsedMs)
