@@ -5,7 +5,8 @@
  *
  *  - 3 个 `corners` → `shell3`（3 结点、props = E / ν / thickness）；
  *  - 4 个 `corners` 仍走 `shell4`（旧四角面文档的 IR 逐位不变）；
- *  - 三角面 + `plate` / `membrane` / `none` 在派生层显式拒绝；
+ *  - 三角面 + `none`（只导荷）在派生层显式拒绝；`plate` / `membrane` 的
+ *    三角版本（P4.2b）见 `derive-triangle-plate-membrane.test.ts`；
  *  - 面荷载 / 温度 / 自重 / 非线性分析路径对 `shell3` 显式拒绝；
  *  - `density` **不写进 props**（内核 addShell3 没有这个参数，写进去就是假承诺）。
  */
@@ -129,21 +130,22 @@ test('派生：三角面的两个锚点仍是 corners[0] / corners[2]（3 点时
 
 /* ───────────────────────── 行为限制 ───────────────────────── */
 
-test('派生：三角面 + plate / membrane / none 都显式拒绝（P4.2 / P6.3 边界）', () => {
-  for (const behavior of ['plate', 'membrane', 'none'] as const) {
-    const base = triangleModel()
-    const model: StructModel = {
-      ...base,
-      members: [{ ...base.members[0]!, surface: { behavior } }],
-    }
-    assert.throws(
-      () => deriveAnalysisModel(model),
-      (error: unknown) =>
-        error instanceof Error &&
-        /surface-triangle-behavior-unsupported|surface-behavior-none/.test(error.message),
-      `${behavior} 在三角面上必须 fail-closed`,
-    )
+test('派生：三角面 + none（只导荷）仍显式拒绝（P4.2b 只补了板 / 膜）', () => {
+  // 三角板 / 三角膜（plate3 / membrane3 与共旋版）见
+  // `derive-triangle-plate-membrane.test.ts`；只导荷的 45° 屈服线按矩形四边
+  // 推导，三角面仍没有对应规则，必须 fail-closed。
+  const base = triangleModel()
+  const model: StructModel = {
+    ...base,
+    members: [{ ...base.members[0]!, surface: { behavior: 'none' } }],
   }
+  assert.throws(
+    () => deriveAnalysisModel(model),
+    (error: unknown) =>
+      error instanceof Error &&
+      /surface-triangle-behavior-unsupported|surface-behavior-none/.test(error.message),
+    'none 在三角面上必须 fail-closed',
+  )
 })
 
 test('派生：三角面 + 分析类型 nonlinear-static / arc-length / modal 都拒绝（内核没有这些路径）', () => {

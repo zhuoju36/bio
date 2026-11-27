@@ -369,9 +369,170 @@ export const MEMBRANE4_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
     '必须用非线性静力 / 弧长入口求解）',
 }
 
+/**
+ * femrs **P4.2b 纯三角板 `plate3`**（3 结点、每结点 6 自由度）的能力声明。
+ *
+ * 内核入口 `addPlate3(id, nodes[3], e, nu, thickness, density, pressure?)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，复用 `Shell3` 的 DKT 弯曲 + 把 CST 膜与
+ * 钻孔项**排除出积分**——被抑制分量为精确 0）。与 P4.1 的 `Plate4` 同构，只是
+ * 三角（DKT / CST）而非四边形（MITC4 / Q4）。
+ *
+ * ## 能力边界（P4.2b，与 plate4 同一套规则）
+ *
+ * | 能力 | plate3 | 处理 |
+ * |---|---|---|
+ * | 面朝向 | **任意平面**（三角形三点必共面，没有"翘曲"这一情形） | 零面积 / 共线显式拒绝 |
+ * | 法向压力 `q3` | ✅ | `addPlate3` 的 `pressure` 参数（一致节点力 `(A/3)·q·e3`） |
+ * | 面内牵引 `q1/q2` | ❌ | 纯板没有膜刚度；IR 校验按 `supportedLoadComponents` 机械拒绝 |
+ * | 温度均匀 `Δt` | ❌ | 无膜刚度，均匀升温不产生应力；显式拒绝 |
+ * | 温度梯度 `ΔT` | ✅ | 自由曲率 `κ0 = α·ΔT/t` → 弯曲 |
+ * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 弧长 → 共旋版 {@link PLATE3_COROTATIONAL_ELEMENT_TYPE}；屈曲 / P-Δ / 时程 / 阶段显式拒绝 |
+ * | 质量 | 平动集中质量 `ρtA/3` | `density > 0` 时参与质量与自重 |
+ *
+ * `loadComponents` 与 `supportedLoadComponents` 的语义与 `plate4` 完全一致
+ * （局部 `[qx,qy,qz]`，N/m²；只支持下标 2）——同一份 `ElementLoad` 结构能被所有
+ * 面单元复用，"支持哪些分量"由声明表达。
+ */
+export const PLATE3_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'plate3',
+  nodeCount: 3,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 只有法向压力（局部 q3）。面内牵引无传力路径。
+  supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '3 结点纯三角板（DKT 弯曲，无膜刚度，每结点 6 自由度；' +
+    '任意平面（三角形恒平面，零面积拒绝）；' +
+    '只接受局部法向压力 qz 与温度梯度；仅线性静力 / 模态）',
+}
+
+/**
+ * femrs **P4.2b 纯三角膜 `membrane3`**（3 结点、每结点 6 自由度）的能力声明。
+ *
+ * 内核入口 `addMembrane3(id, nodes[3], e, nu, thickness, density)`（复用 `Shell3`
+ * 的 CST 面内刚度，DKT 弯曲与钻孔项**排除出积分**，被抑制分量为精确 0）。
+ * 面内牵引走 `setShellMembraneLoad(id, q1, q2)`（与纯膜 `membrane4` 同一入口）。
+ *
+ * ## 能力边界（P4.2b，与 membrane4 同一套规则）
+ *
+ * | 能力 | membrane3 | 处理 |
+ * |---|---|---|
+ * | 面朝向 | **任意平面**（自动结点局部基） | 零面积 / 共线显式拒绝 |
+ * | 面内牵引 `q1/q2` | ✅ | `setShellMembraneLoad` |
+ * | 法向压力 `q3` | ❌ | 纯膜无横向刚度；IR 校验机械拒绝 |
+ * | 温度均匀 `Δt` | ✅ | 自由膨胀 / 约束应力 |
+ * | 温度梯度 `ΔT` | ❌ | 无弯曲刚度，梯度不产生曲率；显式拒绝 |
+ * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 弧长 → {@link MEMBRANE3_COROTATIONAL_ELEMENT_TYPE}；其余显式拒绝 |
+ * | 质量 | 平动集中质量 `ρtA/3` | `density > 0` 时参与质量与自重 |
+ */
+export const MEMBRANE3_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'membrane3',
+  nodeCount: 3,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 只有面内牵引（局部 q1/q2）。法向压力无横向刚度。
+  supportedLoadComponents: [SHELL4_MEMBRANE_Q1_COMPONENT, SHELL4_MEMBRANE_Q2_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '3 结点纯三角膜（CST 面内平面应力，无弯曲刚度，每结点 6 自由度；' +
+    '任意平面（自动结点局部基，零面积拒绝）；' +
+    '只接受面内牵引 qx/qy 与均匀升温；仅线性静力 / 模态）',
+}
+
+/**
+ * femrs **P4.2b 共旋纯三角板 `plate3-corotational`**（3 结点、每结点 6 自由度）。
+ *
+ * 内核入口 `addPlate3Corotational(id, nodes[3], e, nu, thickness, density, pressure?)`：
+ * 外层是与 P4.2 共旋四边形壳**同一套**的共旋框架（参考局部系、节点旋转四元数
+ * 平均、矩阵对数），内层是 DKT 弯曲刚度。参数与线性 `addPlate3` 逐位对齐。
+ *
+ * ## 能力边界（P4.2b，与 plate4-corotational 同一套规则）
+ *
+ * | 能力 | plate3-corotational | 说明 |
+ * |---|---|---|
+ * | 非线性静力 / 弧长 | ✅ | 唯一能进这两条路径的纯三角板 |
+ * | 线性静力 `solveStatic` | ✅ | 零构形切线 = 线性 `plate3`（内核实测相对差 5.3e-14） |
+ * | 面朝向 | **任意平面** | 与线性版同一套自动结点局部基 |
+ * | 法向压力 `q3` | ✅ | **死荷载**（按参考构形、初始局部法向） |
+ * | 面内牵引 `q1/q2` | ❌ | 纯板没有膜刚度 |
+ * | 温度 | ❌ | 共旋下温度自由应变的客观性未实现（内核 `NOT_IMPLEMENTED`） |
+ * | 模态 / 屈曲 / P-Δ / 时程 / 施工阶段 | ❌ | 入口显式 `NOT_IMPLEMENTED` |
+ * | 质量 | 平动集中质量 | `ρtA/3`（参考投影面积） |
+ */
+export const PLATE3_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'plate3-corotational',
+  nodeCount: 3,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 与线性纯三角板同一套分量语义：只有法向压力（局部 q3）。
+  supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '共旋 3 结点纯三角板（几何非线性：大位移 / 大转动、小应变；DKT 弯曲，' +
+    '无膜刚度；任意平面；只接受局部法向压力 qz；不支持温度；' +
+    '必须用非线性静力 / 弧长入口求解）',
+}
+
+/**
+ * femrs **P4.2b 共旋纯三角膜 `membrane3-corotational`**（3 结点、每结点 6 自由度）。
+ *
+ * 内核入口 `addMembrane3Corotational(id, nodes[3], e, nu, thickness, density)`：
+ * 外层共旋框架 + `Shell3` 的 CST 局部刚度。面内牵引走
+ * `setShellMembraneLoad`（与线性纯三角膜同一入口，**死荷载**）。
+ *
+ * 能力边界与 `membrane4-corotational` 相同：非线性静力 / 弧长可用（面内大位移、
+ * 小应变），线性静力等价于线性版；模态 / 屈曲 / P-Δ / 时程 / 阶段与温度都显式拒绝。
+ */
+export const MEMBRANE3_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'membrane3-corotational',
+  nodeCount: 3,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 与线性纯三角膜同一套分量语义：只有面内牵引（局部 q1/q2）。
+  supportedLoadComponents: [SHELL4_MEMBRANE_Q1_COMPONENT, SHELL4_MEMBRANE_Q2_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '共旋 3 结点纯三角膜（几何非线性：面内大位移、小应变；CST 面内平面应力，' +
+    '无弯曲刚度；任意平面；只接受面内牵引 qx/qy；不支持温度；' +
+    '必须用非线性静力 / 弧长入口求解）',
+}
+
 /** 是否是 P4.1 的**线性**纯板类型（`plate4`）。 */
 export function isPlate4ElementType(type: string): boolean {
   return type === PLATE4_ELEMENT_TYPE.id
+}
+
+/** 是否是 P4.2b 的**线性**纯三角板类型（`plate3`）。 */
+export function isPlate3ElementType(type: string): boolean {
+  return type === PLATE3_ELEMENT_TYPE.id
+}
+
+/** 是否是 P4.2b 的**线性**纯三角膜类型（`membrane3`）。 */
+export function isMembrane3ElementType(type: string): boolean {
+  return type === MEMBRANE3_ELEMENT_TYPE.id
+}
+
+/** 是否是 P4.2b 的**共旋**纯三角板类型（`plate3-corotational`）。 */
+export function isPlate3CorotationalElementType(type: string): boolean {
+  return type === PLATE3_COROTATIONAL_ELEMENT_TYPE.id
+}
+
+/** 是否是 P4.2b 的**共旋**纯三角膜类型（`membrane3-corotational`）。 */
+export function isMembrane3CorotationalElementType(type: string): boolean {
+  return type === MEMBRANE3_COROTATIONAL_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否是**三角**纯板 / 纯膜（3 结点，线性 + 共旋）。
+ *
+ * 与四边形纯板 / 纯膜的差别只有**结点数**（3 vs 4）与对应的内核入口：
+ * 面荷载 / 温度 / 路径 / 自动局部基**规则完全相同**。把"是不是三角"写成一处，
+ * 是为了让"按几个结点取几何、用哪个内核入口"这类判断只维护一份。
+ */
+export function isTrianglePlateMembraneElementType(type: string): boolean {
+  return (
+    isPlate3ElementType(type) ||
+    isMembrane3ElementType(type) ||
+    isPlate3CorotationalElementType(type) ||
+    isMembrane3CorotationalElementType(type)
+  )
 }
 
 /** 是否是 P4.1 的**线性**纯膜类型（`membrane4`）。 */
@@ -389,55 +550,93 @@ export function isMembrane4CorotationalElementType(type: string): boolean {
   return type === MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id
 }
 
-/** 是否是任何一种纯板（线性 `plate4` + 共旋 `plate4-corotational`）。 */
+/**
+ * 是否是任何一种纯板（线性 / 共旋 × 三角 / 四边形）。
+ *
+ * ⚠️ 三角与四边形的**内核入口与几何**不同（`addPlate3` vs `addPlate4`，
+ * 3 vs 4 个结点），但荷载 / 温度 / 路径 / 自动局部基的**规则**相同。
+ * 需要"按几个结点取几何"时必须再用 {@link isTrianglePlateMembraneElementType}
+ * 分开，不能只靠这一个判断。
+ */
 export function isPlateElementType(type: string): boolean {
-  return isPlate4ElementType(type) || isPlate4CorotationalElementType(type)
+  return (
+    isPlate4ElementType(type) ||
+    isPlate4CorotationalElementType(type) ||
+    isPlate3ElementType(type) ||
+    isPlate3CorotationalElementType(type)
+  )
 }
 
-/** 是否是任何一种纯膜（线性 `membrane4` + 共旋 `membrane4-corotational`）。 */
+/** 是否是任何一种纯膜（线性 / 共旋 × 三角 / 四边形）。 */
 export function isMembraneElementType(type: string): boolean {
-  return isMembrane4ElementType(type) || isMembrane4CorotationalElementType(type)
+  return (
+    isMembrane4ElementType(type) ||
+    isMembrane4CorotationalElementType(type) ||
+    isMembrane3ElementType(type) ||
+    isMembrane3CorotationalElementType(type)
+  )
 }
 
 /**
- * 是否是任何一种纯板 / 纯膜类型（线性 + 共旋）。
+ * 是否是任何一种纯板 / 纯膜类型（线性 / 共旋 × 三角 / 四边形）。
  *
- * 它们共享一整套**几何 / 荷载 / 温度**约束：四角点、任意平面（翘曲拒绝）、
- * 荷载分量受限、由内核零刚度自动约束、与用户结点局部轴互斥。把判断写成一处，
- * 派生 / 校验 / 适配层就不会各写一份而漂移（漂移的后果是某条路径静默按 shell4 算）。
+ * 它们共享一整套**荷载 / 温度 / 路径**约束：荷载分量受限、由内核零刚度自动约束、
+ * 与用户结点局部轴互斥；几何上三角恒平面（无翘曲判定）、四边形任意平面但翘曲拒绝。
+ * 把判断写成一处，派生 / 校验 / 适配层就不会各写一份而漂移（漂移的后果是某条
+ * 路径静默按 shell4 算）。
  *
  * ⚠️ **不要**用它做"只允许线性静力 / 模态"的门禁：那要按
  * {@link isLinearPlateMembraneElementType} 与
  * {@link isCorotationalPlateMembraneElementType} 分开判——共旋版本恰恰
  * **不能**进线性静力路径以外的模态 / 屈曲，而线性版本不能进非线性。
+ * 也**不要**用它判断"是不是 4 个结点"：那要用
+ * {@link isQuadSurfaceElementType} / {@link isTrianglePlateMembraneElementType}。
  */
 export function isPlateMembraneElementType(type: string): boolean {
   return isPlateElementType(type) || isMembraneElementType(type)
 }
 
-/** 是否是 P4.1 的线性纯板 / 纯膜（只允许线性静力 + 模态）。 */
+/** 是否是**线性**纯板 / 纯膜（三角 + 四边形；只允许线性静力 + 模态）。 */
 export function isLinearPlateMembraneElementType(type: string): boolean {
-  return isPlate4ElementType(type) || isMembrane4ElementType(type)
+  return (
+    isPlate4ElementType(type) ||
+    isMembrane4ElementType(type) ||
+    isPlate3ElementType(type) ||
+    isMembrane3ElementType(type)
+  )
 }
 
-/** 是否是 P4.2 的共旋纯板 / 纯膜（只允许非线性静力 + 弧长）。 */
+/** 是否是**共旋**纯板 / 纯膜（三角 + 四边形；只允许非线性静力 + 弧长）。 */
 export function isCorotationalPlateMembraneElementType(type: string): boolean {
-  return isPlate4CorotationalElementType(type) || isMembrane4CorotationalElementType(type)
+  return (
+    isPlate4CorotationalElementType(type) ||
+    isMembrane4CorotationalElementType(type) ||
+    isPlate3CorotationalElementType(type) ||
+    isMembrane3CorotationalElementType(type)
+  )
 }
 
 /**
- * 是否是**四边形面单元**：完整壳（线性 / 共旋）+ 纯板 + 纯膜。
+ * 是否是**四边形面单元**：完整壳（线性 / 共旋）+ 四边形纯板 + 四边形纯膜。
  *
  * 它们需要同一套派生几何（4 个 `corners`、壳 props、局部 `e1/e2/e3` 投影）
  * 与同一套端力口径（全局节点分量）。差异只在"刚度含哪些项、允许哪些荷载 /
  * 温度 / 分析路径"——那些由类型声明与适配层分别把关，不能混进几何判断。
  *
- * **三角壳 `shell3` 不在其中**：它只有 3 个结点、内核入口是另一套
- * （`addShell3`，没有压力 / 膜荷载 / 密度参数），用 `isQuadSurfaceElementType`
- * 判断"要不要按 4 角点取几何"的地方必须让它走自己的分支。
+ * **三角单元不在其中**：三角壳 `shell3` / 三角板 `plate3` / 三角膜 `membrane3`
+ * 只有 3 个结点、内核入口是另一套（`addShell3` / `addPlate3` / `addMembrane3`），
+ * 用本判断决定"要不要按 4 角点取几何"的地方必须让它们走自己的分支
+ * （见 {@link isTrianglePlateMembraneElementType} 与
+ * {@link isShell3ElementType}）。
  */
 export function isQuadSurfaceElementType(type: string): boolean {
-  return isShellElementType(type) || isPlateMembraneElementType(type)
+  return (
+    isShellElementType(type) ||
+    isPlate4ElementType(type) ||
+    isPlate4CorotationalElementType(type) ||
+    isMembrane4ElementType(type) ||
+    isMembrane4CorotationalElementType(type)
+  )
 }
 
 /**
@@ -504,14 +703,19 @@ export function isShell3ElementType(type: string): boolean {
 }
 
 /**
- * 是否是**任何一种面单元**（三角壳 / 四边形壳 / 纯板 / 纯膜）。
+ * 是否是**任何一种面单元**（三角壳 / 四边形壳 / 三角板 / 三角膜 / 四边形板膜）。
  *
  * 把"面"写成一个判断，是为了让"面荷载只能作用于面单元"这类跨类型规则只
- * 维护一处——`shell3` 加入后，任何 `isQuadSurfaceElementType(...)` 的地方都
- * 要重新想一遍"三角面怎么办"，而这正是本节要消灭的漂移点。
+ * 维护一处——`shell3` / `plate3` / `membrane3` 加入后，任何
+ * `isQuadSurfaceElementType(...)` 的地方都要重新想一遍"三角面怎么办"，
+ * 而这正是本节要消灭的漂移点。
  */
 export function isSurfaceElementType(type: string): boolean {
-  return isQuadSurfaceElementType(type) || isShell3ElementType(type)
+  return (
+    isQuadSurfaceElementType(type) ||
+    isShell3ElementType(type) ||
+    isTrianglePlateMembraneElementType(type)
+  )
 }
 
 /**
@@ -746,13 +950,17 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
     case SHELL4_ELEMENT_TYPE.id:
       return { uniform: true, gradient: true }
     case PLATE4_ELEMENT_TYPE.id:
+    case PLATE3_ELEMENT_TYPE.id:
       // 纯板无膜刚度：均匀升温不产生应力，只接受沿板厚的梯度。
       return { uniform: false, gradient: true }
     case MEMBRANE4_ELEMENT_TYPE.id:
+    case MEMBRANE3_ELEMENT_TYPE.id:
       // 纯膜无弯曲刚度：温度梯度不产生曲率，只接受均匀升温。
       return { uniform: true, gradient: false }
     case PLATE4_COROTATIONAL_ELEMENT_TYPE.id:
     case MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id:
+    case PLATE3_COROTATIONAL_ELEMENT_TYPE.id:
+    case MEMBRANE3_COROTATIONAL_ELEMENT_TYPE.id:
       // P4.2 共旋板 / 膜：**任何温度分量都不支持**。共旋框架要把自由曲率 /
       // 自由应变旋转到当前构形才客观，内核文档明确"温度自由曲率的客观性未实现"
       // （setElementTemperature 对共旋框架报 NOT_IMPLEMENTED）。
