@@ -7,8 +7,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { AnalysisModel } from './model.ts'
 import { staticResultOf } from './solver.ts'
 import type { CaseResult, ElementEndForceBasis, SolveResult } from './solver.ts'
-import { elementStressExtremes, maxNormalStressByCase } from './stress.ts'
-import type { ElementStressComplete, ElementStressExtremes, ElementStressSkipped } from './stress.ts'
+import { elementStressExtremes, frameStressComponents, maxNormalStressByCase } from './stress.ts'
+import type {
+  ElementStressComplete,
+  ElementStressExtremes,
+  ElementStressSkipped,
+  FrameStressComponentValues,
+} from './stress.ts'
 
 /**
  * 端力 → 截面应力测试。
@@ -1362,3 +1367,151 @@ test(
     )
   },
 )
+
+/* ─────────────────────── 框架应力分量（frameStressComponents） ─────────────────────── */
+
+/** 取单单元、单工况的分量结果，并收窄出"有数值"分支。 */
+function componentsOf(
+  values: readonly number[],
+  props: Readonly<Record<string, unknown>> = BASE_PROPS,
+): FrameStressComponentValues {
+  const items = frameStressComponents(beamAlongX(props), single(values))
+  const item = items[0]
+  assert.ok(item !== undefined, '应有单元结果')
+  if (item.skipped !== undefined) assert.fail(`期望有分量，实际被跳过：${item.skipped}`)
+  return item
+}
+
+test('分量·轴拉：axial = N/A（两端相等，Pa），剪应力与 vm 只剩轴向项', () => {
+  const P = 180e3
+  const item = componentsOf(force12({ 0: -P, 6: P }))
+  const expected = P / AREA
+  // P/A = 180e3 / 0.18 = 1.0e6 Pa；单位必须是 Pa（不是 MPa）。
+  checkClose(item.axial.i, expected, 'i 端轴向')
+  checkClose(item.axial.j, expected, 'j 端轴向')
+  assert.equal(item.shearY.i, 0, 'i 端 y 向剪应力为 0')
+  assert.equal(item.shearY.j, 0, 'j 端 y 向剪应力为 0')
+  assert.equal(item.shearZ.i, 0, 'i 端 z 向剪应力为 0')
+  assert.equal(item.shearZ.j, 0, 'j 端 z 向剪应力为 0')
+  checkClose(item.vonMises.i, expected, 'i 端 vm = |σ|')
+  checkClose(item.vonMises.j, expected, 'j 端 vm = |σ|')
+  assert.equal(item.vonMises.i >= 0, true, 'vm 非负')
+})
+
+test('分量·轴压：axial 为负，vm 取 |σ|', () => {
+  const P = 180e3
+  const item = componentsOf(force12({ 0: P, 6: -P }))
+  checkClose(item.axial.i, -P / AREA, 'i 端轴向（压为负）')
+  checkClose(item.axial.j, -P / AREA, 'j 端轴向（压为负）')
+  checkClose(item.vonMises.i, P / AREA, 'vm 用 σ²，仍是正数')
+})
+
+test('分量·剪力：shearY = |local[1]|/As2、shearZ = |local[2]|/As3（i 端），j 端取 7/8', () => {
+  const Vy = 60e3
+  const Vz = -90e3
+  // i 端：local[1]/local[2]；j 端：local[7]/local[8]（等值反号，取绝对值后相同）。
+  const item = componentsOf(force12({ 1: Vy, 2: Vz, 7: -Vy, 8: -Vz }))
+  checkClose(item.shearY.i, Math.abs(Vy) / ASU, 'i 端 τy')
+  checkClose(item.shearY.j, Math.abs(Vy) / ASU, 'j 端 τy')
+  checkClose(item.shearZ.i, Math.abs(Vz) / ASV, 'i 端 τz')
+  checkClose(item.shearZ.j, Math.abs(Vz) / ASV, 'j 端 τz')
+  const expectedVm = Math.sqrt(3 * ((Vy / ASU) ** 2 + (Vz / ASV) ** 2))
+  checkClose(item.vonMises.i, expectedVm, 'vm = sqrt(3·(τy²+τz²))')
+  checkClose(item.vonMises.j, expectedVm, 'j 端 vm 相同')
+})
+
+test('分量·纯弯：von Mises = 四角纤维 |σ| 最大者 = M·c_v/I_y', () => {
+  const My = 54e3
+  // i 端取 −local[4]、j 端取 +local[10]：两端点都设成同一截面弯矩 My。
+  const item = componentsOf(force12({ 4: -My, 10: My }))
+  const expected = (My * CV) / IU
+  checkClose(item.axial.i, 0, '无轴力')
+  checkClose(item.vonMises.i, expected, 'i 端 vm = M·c_v/I_y')
+  checkClose(item.vonMises.j, expected, 'j 端（local[10] = +My）vm 相同')
+})
+
+test('分量·手算：轴力 + 单向弯曲 + 两向剪力的冯米斯合成', () => {
+  const P = 120e3
+  const My = 30e3
+  const Vy = 24e3
+  const Vz = 18e3
+  const item = componentsOf(force12({ 0: -P, 1: Vy, 2: Vz, 4: -My }))
+  // i 端 σ 的四角极值 = N/A + M_y·(±c_v)/I_y，|σ| 最大者取受拉侧。
+  const sigma = P / AREA + (My * CV) / IU
+  const tauY = Vy / ASU
+  const tauZ = Vz / ASV
+  const expected = Math.sqrt(sigma ** 2 + 3 * (tauY ** 2 + tauZ ** 2))
+  checkClose(item.axial.i, P / AREA, '轴向')
+  checkClose(item.shearY.i, tauY, 'τy')
+  checkClose(item.shearZ.i, tauZ, 'τz')
+  checkClose(item.vonMises.i, expected, 'vm 手算对拍')
+})
+
+test('分量·Iyz ≠ 0：|σ| 最大者走完整耦合公式（与 normalWithIyz 的单端版本一致）', () => {
+  const beta = Math.PI / 6
+  const props = orientedProps(beta)
+  const My = 54e3
+  const item = componentsOf(force12({ 4: -My }), props)
+
+  const cos = Math.cos(beta)
+  const sin = Math.sin(beta)
+  const inertia = {
+    Iy: IU * cos * cos + IV * sin * sin,
+    Iz: IU * sin * sin + IV * cos * cos,
+    Iyz: (IU - IV) * sin * cos,
+  }
+  // 同一端的四角纤维里 |σ| 最大者（含耦合项）。
+  let handMaxAbs = 0
+  let handSigned = 0
+  for (const point of cornerCoords(beta)) {
+    const value = coupledBending({ my: My, mz: 0 }, point, inertia)
+    if (Math.abs(value) > Math.abs(handMaxAbs)) {
+      handMaxAbs = Math.abs(value)
+      handSigned = value
+    }
+  }
+  checkClose(item.vonMises.i, Math.abs(handSigned), 'vm = |σ|（无剪力时）')
+  // 与极值出口的含耦合端点对齐：i 端的四角极值必须落在同一对数值里。
+  const extremes = expectComplete(elementStressExtremes(beamAlongX(props), single(force12({ 4: -My })))[0])
+  const withIyz = expectWithIyz(extremes)
+  assert.ok(
+    Math.abs(Math.abs(handSigned) - Math.max(Math.abs(withIyz.min), Math.abs(withIyz.max))) <
+      1e-6 * Math.max(1, Math.abs(handSigned)),
+    '分量出口的 |σ| 最大者必须与含 Iyz 的极值出口对得上',
+  )
+})
+
+test('分量·skipped：非 frame3d / 缺端力 / 缺 props 与极值出口同一套判定（不给数值）', () => {
+  const shellModel: AnalysisModel = {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [6, 0, 0] },
+    ],
+    elements: [{ id: 1, type: 'shell4', nodes: [1, 2], props: {} }],
+  }
+  const shell = frameStressComponents(shellModel, caseFrom([{ id: 1, values: new Array(24).fill(0), type: 'shell4' }]))[0]
+  assert.ok(shell !== undefined && shell.skipped !== undefined)
+  assert.equal('axial' in shell, false, 'skipped 分支不得带任何数值字段')
+  const shellExtreme = expectSkipped(elementStressExtremes(shellModel, caseFrom([{ id: 1, values: new Array(24).fill(0), type: 'shell4' }]))[0])
+  assert.equal(shell.skipped, shellExtreme.skipped, '两个出口必须给同一原因')
+
+  const missing = frameStressComponents(beamAlongX(), {})[0]
+  assert.ok(missing !== undefined && missing.skipped !== undefined)
+  const missingExtreme = expectSkipped(elementStressExtremes(beamAlongX(), {})[0])
+  assert.equal(missing.skipped, missingExtreme.skipped, '缺端力时原因同源')
+
+  const noA = frameStressComponents(beamAlongX({ ...BASE_PROPS, A: undefined }), single(force12({})))[0]
+  assert.ok(noA !== undefined && noA.skipped !== undefined)
+  assert.match(noA.skipped, /A/)
+})
+
+test('分量·approximations：缺 Asu/Asv 时与极值出口同样标注 5/6·A', () => {
+  const props: Record<string, unknown> = { ...BASE_PROPS }
+  delete props['Asu']
+  delete props['Asv']
+  const item = componentsOf(force12({ 1: 6e3 }), props)
+  assert.ok(item.approximations !== undefined && item.approximations.length === 1)
+  assert.match(item.approximations[0]!, /5\/6·A/)
+  checkClose(item.shearY.i, 6e3 / (SHEAR_FACTOR * AREA), '默认剪切面积 5/6·A')
+})
