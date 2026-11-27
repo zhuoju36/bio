@@ -380,8 +380,7 @@ export function dispatchResultsCleared(targetWindow, cleared) {
  * 状态栏项 {@link createModelLockStatusItem} 直接复用这里的 `run()`：切换锁、
  * 解锁确认、删结果提示、失败原文、自动解锁广播都只有一份实现。保留
  * `title`/`icon` 是为了让动作测试仍能读到"当前是锁定还是解锁"，状态栏的
- * 文案由 {@link createModelLockStatusItem} 自己拼（未锁"锁定模型"、已锁
- * "🔒 模型已锁定"）。
+ * 按钮文案由 {@link createModelLockStatusItem} 自己拼（未锁"锁定"、已锁"解锁"）。
  *
  * ## 锁动作一律先走服务端（P104）
  *
@@ -425,10 +424,14 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
     targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
 
   /**
-   * 切换成功后的回执/状态栏/功能区刷新（三条都是可选宿主能力）。
+   * 切换成功后的回执/功能区刷新（两条都是可选宿主能力）。
    *
    * 回执走 `announceInfo`：结构插件在时是画布顶部的短 toast；它不在 / 视口
    * 没挂载时由 `announceInfo` 退回平台通知，命令不会"静默成功"。
+   *
+   * **不再写 `api.setStatus`**：锁状态由状态栏最左侧的按钮本身表达（文案
+   * 「解锁/锁定」），再加一条「模型已锁定 · 编辑已停用…」的文字回执就是同一
+   * 动作播报两次（用户 UI 裁决：有这个按钮就不需要对应的文字状态说明）。
    */
   const refreshAfterSwitch = (locked) => {
     try {
@@ -437,12 +440,9 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
         t(locked ? 'workbench.lock.locked-notice' : 'workbench.lock.unlocked-notice'),
         windowRef,
       )
-      api?.setStatus?.(
-        t(locked ? 'workbench.lock.status-locked' : 'workbench.lock.status-unlocked'),
-      )
       api?.shell?.ribbon?.refresh?.()
     } catch (error) {
-      // 状态栏/功能区刷新是可选宿主能力：失败不影响锁已经切换。
+      // 功能区刷新是可选宿主能力：失败不影响锁已经切换。
       console.warn('[bio-workbench-client] 模型锁切换后的界面刷新失败', error)
     }
   }
@@ -579,9 +579,9 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
         return
       }
       try {
-        // "结果已清空、模型已解锁"同样是信息回执：顶部 toast，不再落到右下角。
+        // "结果已清空、模型已解锁"同样是信息回执：顶部 toast，不再落到右下角，
+        // 也不写状态栏文字——锁状态由最左侧按钮表达。
         announceInfo(api, t('workbench.lock.results-cleared'), windowRef)
-        api?.setStatus?.(t('workbench.lock.status-unlocked'))
         api?.shell?.ribbon?.refresh?.()
       } catch {
         // 同上：提示失败不影响已解锁的事实。
@@ -602,11 +602,18 @@ function messageOf(error) {
  * 看到当前不能改模型；放在「模型」页末尾意味着必须切回模型页才能看到/解锁。
  * 状态栏项点一下仍是同一条 toggle 流程（有结果时先确认删除）。
  *
+ * 为什么在状态栏**最左**（`leading: true`）且文案是**动作**：用户裁决「状态栏
+ * 的解锁按钮放在最左边，有这个按钮就状态栏中就不用有对应的文字状态说明了」。
+ * 按钮本身就是状态，所以不再另写一条「模型已锁定 · 编辑已停用…」。
+ *
  * 文案与颜色的语义：
- *  - 未锁 → "锁定模型"，muted（中性，不抢眼）；
- *  - 已锁 → "🔒 模型已锁定"，tone=error（红色文字 + 边框 + 浅红底）：锁定是
+ *  - 未锁 → "锁定"（动作），muted（中性，不抢眼）；
+ *  - 已锁 → "解锁"（动作），tone=error（红色文字 + 边框 + 浅红底）：锁定是
  *    "现在不能改"的硬约束，必须一眼可见；
  *  - 请求在途（lockPending）→ 禁用，防连点。
+ *
+ * 命令自身的 `title()`（"锁定模型/解锁模型"）不变，供功能区/测试使用；
+ * 状态栏按钮的 tooltip 说明点击后果（锁定时会先确认删除结果）。
  *
  * 动作直接复用 {@link createModelLockCommand} 的 `run()`：解锁确认、删结果
  * 提示、失败原文、自动解锁广播都只有一份实现，不在状态栏重写一遍。
@@ -619,6 +626,7 @@ export function createModelLockStatusItem({ store, api, targetWindow } = {}) {
   return {
     id: 'struct.model.toggle-lock',
     commandId: 'struct.model.toggle-lock',
+    leading: true,
     text: () =>
       store.state?.locked === true
         ? t('workbench.lock.statusbar-locked')
