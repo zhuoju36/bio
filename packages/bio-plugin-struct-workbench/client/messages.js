@@ -1132,7 +1132,7 @@ export const workbenchMessages = {
     'workbench.loads.span.position-hint': '0–1；0 / 1 表示端点（不打断，按端部节点荷载处理）',
     'workbench.loads.span.distance': '距 i 端',
     'workbench.loads.span.components': '分量（N / N·m，全局坐标）',
-    'workbench.loads.span.preview': '将在 {point} 处打断构件 #{member}（新 #{newId}），并在该节点施加 {components}',
+    'workbench.loads.span.preview': '将在 {point} 处打断构件 #{member}（新建一段），并在该节点施加 {components}',
     'workbench.loads.span.preview-endpoint': '位置在构件 #{member} 的 {end} 端：不打断，直接施加端部节点荷载 {components}',
     'workbench.loads.span.preview-reuse': '位置 {point} 已有节点：复用该节点（不打断），施加 {components}',
     'workbench.loads.span.preview-blocked': '构件 #{member} 不能打断：{reason}',
@@ -3345,7 +3345,7 @@ export const workbenchMessages = {
     'workbench.loads.span.distance': 'Distance from i', // needs-review
     'workbench.loads.span.components': 'Components (N / N·m, global)', // needs-review
     'workbench.loads.span.preview':
-      'Will split member #{member} at {point} (new #{newId}) and apply {components} at that node', // needs-review
+      'Will split member #{member} at {point} (new segment) and apply {components} at that node', // needs-review
     'workbench.loads.span.preview-endpoint':
       'Position is end {end} of member #{member}: no split, apply end nodal load {components}', // needs-review
     'workbench.loads.span.preview-reuse':

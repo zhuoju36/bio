@@ -3365,7 +3365,6 @@ export function openLoadEditorDialog(api, options = {}) {
         t('workbench.loads.span.preview', {
           point: `(${pointText})`,
           member: String(memberId),
-          newId: '新',
           components: componentsText,
         }),
       )
