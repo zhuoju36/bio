@@ -43,7 +43,8 @@ function emptyDocument(): ProjectDocument {
     codes: [],
     nextId: 1,
     members: [],
-    sections: [],
+    frameSections: [],
+    surfaceSections: [],
     materials: [],
     groups: [],
     supports: [],
@@ -186,7 +187,10 @@ test('modelCsv：BOM + CRLF，三张表的表头逐字对齐契约', () => {
   const sections = sectionsOf(csv)
   assert.deepEqual([...sections.keys()], ['结点', '构件', '荷载'])
   assert.deepEqual(sections.get('结点')?.[0], '编号,X(m),Y(m),Z(m),名称')
-  assert.deepEqual(sections.get('构件')?.[0], '编号,类型,截面,材料,β,L(m),起点,终点')
+  assert.deepEqual(
+    sections.get('构件')?.[0],
+    '编号,类型,截面类别,截面,材料,β,L(m),起点,终点',
+  )
   assert.deepEqual(sections.get('荷载')?.[0], '样式,构件,类型,分量,数值,单位')
 })
 
@@ -199,8 +203,8 @@ test('modelCsv：结点数/构件数/荷载行与文档一致，截面与材料�
   assert.equal(members, document.members.length)
 
   const memberRows = sections.get('构件')?.slice(1) ?? []
-  assert.deepEqual(memberRows[0], '1,frame,截面 400×400,C30,0,4,"0,0,0","0,0,4"')
-  assert.deepEqual(memberRows[1], '2,frame,截面 300×600,C30,0,3,"0,0,4","3,0,4"')
+  assert.deepEqual(memberRows[0], '1,frame,框架,截面 400×400,C30,0,4,"0,0,0","0,0,4"')
+  assert.deepEqual(memberRows[1], '2,frame,框架,截面 300×600,C30,0,3,"0,0,4","3,0,4"')
 
   // 两条结点荷载各拆成一行：分量单独列出来，Excel 才能筛选/求和。
   const loadRows = sections.get('荷载')?.slice(1) ?? []
@@ -212,14 +216,14 @@ test('modelCsv：结点数/构件数/荷载行与文档一致，截面与材料�
 
 test('modelCsv：名称里的逗号/引号被转义，不会把列数撑开', () => {
   const document = portalFrame()
-  const sections = document.sections.map((section, index) =>
+  const frameSections = document.frameSections.map((section, index) =>
     index === 0 ? { ...section, name: '截面, "特" 400' } : section,
   )
-  const changed = { ...document, sections }
+  const changed = { ...document, frameSections }
   const rows = sectionsOf(modelCsv(changed)).get('构件')?.slice(1) ?? []
   assert.equal(rows[0]?.includes('"截面, ""特"" 400"'), true)
-  // 表头 8 列：转义后第一行仍是 8 个字段（用 CSV 解析器数，不是 split(',')）。
-  assert.equal(splitCsvLine(rows[0] ?? '').length, 8)
+  // 表头 9 列：转义后第一行仍是 8 个字段（用 CSV 解析器数，不是 split(',')）。
+  assert.equal(splitCsvLine(rows[0] ?? '').length, 9)
 })
 
 test('modelCsv：空文档也有三张表的表头（空表头不是截断）', () => {

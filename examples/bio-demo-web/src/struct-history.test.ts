@@ -170,9 +170,9 @@ test('标签：每类端点的操作名都可读，且用编辑前的文档补�
       '修改材料 C30（#5）',
     ],
     [
-      '/api/struct/definitions/section',
+      '/api/struct/definitions/frame-section',
       { action: 'delete', id: 7 },
-      '删除截面 300×600（#7）',
+      '删除框架截面 300×600（#7）',
     ],
     ['/api/struct/definitions/import', { kind: 'section' }, '导入截面定义'],
     ['/api/struct/groups', { action: 'create', group: { name: '编组 1' } }, '新建编组「编组 1」'],
@@ -209,7 +209,7 @@ test('recordEditRequest：失败 / 没有旧文档 / 未带 group 都不产生�
 
 test('构件：create → undo/redo', () => {
   const fixture = buildWorkspace('portal-frame').document
-  const sectionId = fixture.sections[0]?.id
+  const sectionId = fixture.frameSections[0]?.id
   const materialId = fixture.materials[0]?.id
   assert.ok(sectionId !== undefined && materialId !== undefined)
   const payload = {
@@ -382,8 +382,8 @@ test('定义（材料 / 截面）：create / update / delete → undo/redo', () 
     id: 7,
     section: { name: '截面 300×600', shape: 'rect', params: { b: 0.35, h: 0.6 } },
   }
-  expectUndoRedo('截面 update', '/api/struct/definitions/section', sectionUpdate, (service) =>
-    sectionDefinitionRequest(service, sectionUpdate),
+  expectUndoRedo('框架截面 update', '/api/struct/definitions/frame-section', sectionUpdate, (service) =>
+    sectionDefinitionRequest(service, 'frame', sectionUpdate),
   )
 
   // delete 前置：先建一个没人引用的材料，再删它。
@@ -566,7 +566,7 @@ test('内存上限：总字节超限淘汰最旧；单份快照超上限也保�
 
 test('大文档（9800 构件）：快照字节与撤销耗时可测量，不无限增长', () => {
   const fixture = buildWorkspace('portal-frame').document
-  const sectionId = fixture.sections[0]?.id
+  const sectionId = fixture.frameSections[0]?.id
   const materialId = fixture.materials[0]?.id
   assert.ok(sectionId !== undefined && materialId !== undefined)
   const memberCount = 9800

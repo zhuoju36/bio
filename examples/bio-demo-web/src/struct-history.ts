@@ -162,7 +162,7 @@ function memberNameIn(previous: ProjectDocument | undefined, id: number | undefi
 /** 从**操作前**文档里找定义名（材料 / 截面）。 */
 function definitionNameIn(
   previous: ProjectDocument | undefined,
-  collection: 'materials' | 'sections',
+  collection: 'materials' | 'frameSections' | 'surfaceSections',
   id: number | undefined,
 ): string | undefined {
   if (previous === undefined || id === undefined) return undefined
@@ -346,18 +346,20 @@ function namedDefinitionLabel(
 
 /** 材料 / 截面定义的一步标签。 */
 function definitionLabel(
-  kind: '材料' | '截面',
+  kind: '材料' | '框架截面' | '面截面',
   action: string | undefined,
   payload: Record<string, unknown> | undefined,
   previous: ProjectDocument | undefined,
 ): string {
   const body = asRecord(payload?.[kind === '材料' ? 'material' : 'section'])
   const id = idOf(payload?.['id'])
-  const name = textOf(body?.['name']) ?? definitionNameIn(
-    previous,
-    kind === '材料' ? 'materials' : 'sections',
-    id,
-  )
+  const collection =
+    kind === '材料' ? 'materials' : kind === '框架截面' ? 'frameSections' : 'surfaceSections'
+  const rawName = textOf(body?.['name']) ?? definitionNameIn(previous, collection, id)
+  // 截面名习惯写成「截面 300×600」；标签已经带类别前缀（框架截面 / 面截面），
+  // 再拼一个「截面」会变成「删除框架截面 截面 300×600」。这里去掉重复的名词前缀。
+  const name =
+    rawName === undefined || kind === '材料' ? rawName : rawName.replace(/^截面\s*/u, '')
   if (action === 'create') return `新建${kind}${name === undefined ? '' : `「${name}」`}`
   if (action === 'update') {
     if (id === undefined) return `修改${kind}${name === undefined ? '' : `「${name}」`}`
@@ -420,8 +422,10 @@ export function describeOperation(
       return caseLikeLabel('组合', action, record)
     case '/api/struct/definitions/material':
       return definitionLabel('材料', action, record, previous)
-    case '/api/struct/definitions/section':
-      return definitionLabel('截面', action, record, previous)
+    case '/api/struct/definitions/frame-section':
+      return definitionLabel('框架截面', action, record, previous)
+    case '/api/struct/definitions/surface-section':
+      return definitionLabel('面截面', action, record, previous)
     case '/api/struct/definitions/time-function':
       return namedDefinitionLabel(
         action,

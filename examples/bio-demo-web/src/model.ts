@@ -7,7 +7,8 @@ import type {
   NodalLoad,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   Support,
   SurfaceLoad,
 } from '@zhuoju36/bio-struct-analysis'
@@ -125,8 +126,8 @@ interface MemberSpec {
   readonly points: readonly (readonly [number, number, number])[]
 }
 
-/** 截面记号 → 米制 `SectionDef`；换算只在装配处发生一次。 */
-function sectionDefinition(id: number, notation: string): SectionDef {
+/** 截面记号 → 米制框架截面 `FrameSectionDef`；换算只在装配处发生一次。 */
+function sectionDefinition(id: number, notation: string): FrameSectionDef {
   const { b, h } = parseSection(notation)
   return {
     id,
@@ -147,7 +148,7 @@ function assemble(
   specs: readonly MemberSpec[],
   overrides: Readonly<Record<string, string>>,
 ): StructModel {
-  const sections: SectionDef[] = []
+  const frameSections: FrameSectionDef[] = []
   const sectionIdByNotation = new Map<string, number>()
   const members: StructMember[] = []
 
@@ -155,9 +156,9 @@ function assemble(
     const notation = overrides[String(spec.id)] ?? spec.section
     let sectionId = sectionIdByNotation.get(notation)
     if (sectionId === undefined) {
-      sectionId = FIRST_SECTION_ID + sections.length
+      sectionId = FIRST_SECTION_ID + frameSections.length
       sectionIdByNotation.set(notation, sectionId)
-      sections.push(sectionDefinition(sectionId, notation))
+      frameSections.push(sectionDefinition(sectionId, notation))
     }
     members.push({
       id: spec.id,
@@ -169,7 +170,7 @@ function assemble(
     })
   }
 
-  return { name, members, sections, materials: [CONCRETE_C30] }
+  return { name, members, frameSections, surfaceSections: [], materials: [CONCRETE_C30] }
 }
 
 /** 固接支座：锚在构件端点上，派生时落到共享结点（ADR-0017 §七）。 */
@@ -354,14 +355,13 @@ const CONCRETE_C30_SHELL: MaterialDef = {
   alphaT: 1.0e-5,
 }
 
-const PLATE_SECTION: SectionDef = {
+const PLATE_SECTION: SurfaceSectionDef = {
   id: PLATE_SECTION_ID,
   name: '板 150',
-  shape: 'rect',
   params: { thickness: 0.15 },
 }
 
-const EDGE_BEAM_SECTION: SectionDef = {
+const EDGE_BEAM_SECTION: FrameSectionDef = {
   id: EDGE_BEAM_SECTION_ID,
   name: '边梁 200×400',
   shape: 'rect',
@@ -493,7 +493,8 @@ function plateModel(): StructModel {
   return {
     name: '四边简支方板',
     members,
-    sections: [PLATE_SECTION, EDGE_BEAM_SECTION],
+    frameSections: [EDGE_BEAM_SECTION],
+    surfaceSections: [PLATE_SECTION],
     materials: [CONCRETE_C30_SHELL],
     supports,
     patterns: [{ id: PLATE_PATTERN_ID, name: '面荷载样式', kind: 'dead', loads: surfaceLoads }],
@@ -513,14 +514,14 @@ const STAGED_PATTERN_1_ID = 40
 const STAGED_PATTERN_2_ID = 41
 const STAGED_PATTERN_3_ID = 42
 
-const STAGED_COLUMN_SECTION: SectionDef = {
+const STAGED_COLUMN_SECTION: FrameSectionDef = {
   id: STAGED_COLUMN_SECTION_ID,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const STAGED_BEAM_SECTION: SectionDef = {
+const STAGED_BEAM_SECTION: FrameSectionDef = {
   id: STAGED_BEAM_SECTION_ID,
   name: '梁 300×600',
   shape: 'rect',
@@ -648,7 +649,8 @@ function twoStoryStagedModel(): StructModel {
   return {
     name: '两层框架（三阶段）',
     members,
-    sections: [STAGED_COLUMN_SECTION, STAGED_BEAM_SECTION],
+    frameSections: [STAGED_COLUMN_SECTION, STAGED_BEAM_SECTION],
+    surfaceSections: [],
     materials: [STAGED_MATERIAL],
     supports,
     patterns: [
@@ -807,7 +809,7 @@ const STEEL_Q355: MaterialDef = {
 }
 
 /** 钢管 Φ180×8（米）：正放四角锥的弦杆/腹杆统一用同一种管，够做性能夹具。 */
-const TRUSS_SECTION: SectionDef = {
+const TRUSS_SECTION: FrameSectionDef = {
   id: TRUSS_SECTION_ID,
   name: '钢管 Φ180×8',
   shape: 'ring',
@@ -976,7 +978,8 @@ function spaceTrussModel(): StructModel {
   return {
     name: '大跨度网架',
     members,
-    sections: [TRUSS_SECTION],
+    frameSections: [TRUSS_SECTION],
+    surfaceSections: [],
     materials: [STEEL_Q355],
     supports,
     patterns: [

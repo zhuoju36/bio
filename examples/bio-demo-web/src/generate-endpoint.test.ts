@@ -70,7 +70,7 @@ test('replace（缺省）：从零生成 48 节点 / 87 构件 / 12 支座，且
     ['C30'],
   )
   assert.deepEqual(
-    result.document.sections.map((section) => section.name).sort(),
+    result.document.frameSections.map((section) => section.name).sort(),
     ['竖向框架 400×400', '水平框架 300×600'].sort(),
   )
   // "生成后不自动求解"：文档里没有结果（结果从不入文档），响应也不带结果。
@@ -87,7 +87,8 @@ test('replace：只保留基准文档的身份，旧构件/定义/荷载全部�
   // 含板：87 根梁柱 + 3 层 × (3×2) 跨 = 18 块板。
   assert.equal(first.document.members.length, 105)
   assert.equal(first.report.slabs, 18)
-  assert.ok(first.document.sections.length >= 3)
+  assert.ok(first.document.frameSections.length >= 2)
+    assert.ok(first.document.surfaceSections.length >= 1)
 
   const second = expectSuccess(
     generateRequest({ document: first.document, options: baseOptions() }),

@@ -123,7 +123,8 @@ function fixtureDocument(): ProjectDocument {
         materialId: C30.id,
       },
     ],
-    sections: [FRAME_SECTION, SURFACE_SECTION],
+    frameSections: [FRAME_SECTION, SURFACE_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },

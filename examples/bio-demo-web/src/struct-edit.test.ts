@@ -59,7 +59,8 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -265,8 +266,7 @@ test('构件 update / remove：走 store、可撤销；删除被引用时给可�
 const WALL_SECTION = {
   id: 2,
   name: '墙 200',
-  shape: 'rect' as const,
-  params: { b: 4, h: 3, thickness: 0.2 },
+  params: { thickness: 0.2 },
 }
 
 /** 一块四面墙 + 一根梁的合法文档（墙用来验证"板/墙不接受 β/offsets"）。 */
@@ -298,7 +298,8 @@ function wallDocument(): ProjectDocument {
         corners,
       },
     ],
-    sections: [SECTION, WALL_SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [WALL_SECTION],
     nextId: 3,
   })
 }

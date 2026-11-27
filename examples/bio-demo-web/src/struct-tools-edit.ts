@@ -617,7 +617,19 @@ function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
           patternLoads: [...references.patternLoads],
           timeSeriesLoads: [...references.timeSeriesLoads],
         },
-        sections: document.sections.map((section) => ({ id: section.id, name: section.name })),
+        // 截面分两类（ADR-0045）：清单里直接带类别，AI 不再需要猜。
+        sections: [
+          ...document.frameSections.map((section) => ({
+            id: section.id,
+            name: section.name,
+            category: 'frame' as const,
+          })),
+          ...document.surfaceSections.map((section) => ({
+            id: section.id,
+            name: section.name,
+            category: 'surface' as const,
+          })),
+        ],
         materials: document.materials.map((material) => ({ id: material.id, name: material.name })),
       }
     },

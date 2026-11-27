@@ -1001,12 +1001,14 @@ function parseMemberDefinition(
         'member.sectionId',
       ),
     )
-  } else if (document.sections.every((candidate) => candidate.id !== sectionId)) {
+  } else if (document.frameSections.every((candidate) => candidate.id !== sectionId)) {
+    // 点画只能创建框架构件（DRAWABLE_MEMBER_KINDS），所以这里只查框架截面。
+    // 引用到面截面 id 与「悬空」是同一个错误：两类截面不能互换（ADR-0045）。
     issues.push(
       issue(
         'member-section-missing',
-        `截面 id ${sectionId} 不在当前文档里（可能已被删除）。` +
-          `可用截面：${document.sections.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
+        `截面 id ${sectionId} 不是当前文档里的框架截面（可能已被删除，或它是面截面）。` +
+          `可用框架截面：${document.frameSections.map((candidate) => `#${candidate.id} ${candidate.name}`).join('、') || '（没有）'}。`,
         'member.sectionId',
       ),
     )
@@ -1189,8 +1191,13 @@ function parseMemberUpdate(
   }
 
   // ── sectionId / materialId：给了必须是存在的正整数；null 不清空 ─────
+  // 截面按**构件类别**解析到对应集合（ADR-0045）：把面截面赋给框架构件
+  // 在编辑入口就被拒绝，不留下「能存、求解才炸」的文档。
+  const sectionCollection =
+    effectiveKind === 'surface' ? document.surfaceSections : document.frameSections
+  const sectionLabel = effectiveKind === 'surface' ? '面截面' : '框架截面'
   for (const [key, label, collection] of [
-    ['sectionId', '截面', document.sections],
+    ['sectionId', sectionLabel, sectionCollection],
     ['materialId', '材料', document.materials],
   ] as const) {
     if (!hasOwn(raw, key)) continue
@@ -3801,37 +3808,15 @@ function batchKindLabel(kind: unknown): string {
 }
 
 /**
- * 截面能赋给哪类构件（框架 / 面），由**文档校验的同一套口径**推出：
+ * 截面能赋给哪类构件（框架 / 面）。
  *
- *  - 显式 `kind: 'surface'` 只能给面（校验 `section-kind-surface-used-by-frame`
- *    拒绝框架引用它）；
- *  - 显式 `kind: 'frame'` 能给框架；另有 `params.thickness` 时也能给面
- *    （历史墙 / 板截面就是这么两用的，文档校验允许）；
- *  - **没有 `kind` 的旧文档截面**：有 b×h 或 `properties` → 可作框架截面；
- *    有 `params.thickness` → 可作面截面。两者可同时成立。
- *
- * 为什么不用客户端标签那套"只认显式 kind"的显示口径：显示口径要把旧截面归类，
- * 批量赋值要回答的是"赋给这根构件会不会造出非法文档"——后者只能按校验规则算。
+ * 拆成两个集合后这是**集合归属**，不再需要按 kind / params 推断：
+ * `frameSections` 里的只能给框架构件，`surfaceSections` 里的只能给面构件
+ * （ADR-0045）。批量赋值按这个结果过滤混合编组：落在另一类上的成员逐个
+ * 报告，而不是把非法引用写进文档。
  */
-function sectionUsability(section: SectionDefLike): { frame: boolean; surface: boolean } {
-  const params = isRecord(section.params) ? section.params : {}
-  const thickness = params[SHELL_THICKNESS_PARAM]
-  const surfaceUsable = typeof thickness === 'number' && Number.isFinite(thickness) && thickness > 0
-  const hasProperties = isRecord(section.properties)
-  const b = params['b']
-  const h = params['h']
-  const frameUsable =
-    hasProperties || (typeof b === 'number' && Number.isFinite(b) && typeof h === 'number' && Number.isFinite(h))
-  if (section.kind === 'surface') return { frame: false, surface: true }
-  if (section.kind === 'frame') return { frame: true, surface: surfaceUsable }
-  return { frame: frameUsable, surface: surfaceUsable }
-}
-
-/** `sectionUsability` 的入参形状（只读用途与参数）。 */
-interface SectionDefLike {
-  readonly kind?: string
-  readonly params?: Readonly<Record<string, unknown>>
-  readonly properties?: unknown
+function sectionUsability(category: 'frame' | 'surface'): { frame: boolean; surface: boolean } {
+  return category === 'frame' ? { frame: true, surface: false } : { frame: false, surface: true }
 }
 
 /**
@@ -4001,20 +3986,30 @@ export function groupBatchAssignRequest(
   const valueIssues: StructEditIssue[] = []
   let sectionTarget: { frame: boolean; surface: boolean } | undefined
   if (field === 'sectionId') {
-    const section = isEntityId(value)
-      ? document.sections.find((candidate) => candidate.id === value)
+    // 两类截面共享 id 空间，所以同一个数字只会在一个集合里命中。
+    const frameSection = isEntityId(value)
+      ? document.frameSections.find((candidate) => candidate.id === value)
       : undefined
+    const surfaceSection =
+      frameSection === undefined && isEntityId(value)
+        ? document.surfaceSections.find((candidate) => candidate.id === value)
+        : undefined
+    const section = frameSection ?? surfaceSection
     if (!isEntityId(value) || section === undefined) {
+      const available = [
+        ...document.frameSections.map((item) => `#${item.id} ${item.name}（框架）`),
+        ...document.surfaceSections.map((item) => `#${item.id} ${item.name}（面）`),
+      ]
       valueIssues.push(
         issue(
           'batch-value-invalid',
           `截面 id=${describeValue(value)} 不是当前文档里的截面；` +
-            `可用截面：${document.sections.map((item) => `#${item.id} ${item.name}`).join('、') || '（没有）'}。`,
+            `可用截面：${available.join('、') || '（没有）'}。`,
           'value',
         ),
       )
     } else {
-      sectionTarget = sectionUsability(section)
+      sectionTarget = sectionUsability(frameSection === undefined ? 'surface' : 'frame')
     }
   } else if (field === 'materialId') {
     const material = isEntityId(value)

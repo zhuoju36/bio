@@ -1067,7 +1067,7 @@ test('真机：编辑文档 → stale=true 且结果清空；再 run → stale=f
 
   // 改梁截面（300×600 → 300×650）：派生 IR 变，inputHash 随之变化。
   workbench.edit((store) => {
-    store.updateSection(7, {
+    store.updateFrameSection(7, {
       name: '截面 300×650',
       shape: 'rect',
       params: { b: 0.3, h: 0.65 },

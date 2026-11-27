@@ -94,7 +94,7 @@ function hostOpenWorkspace(
  */
 function drawMember(service: StructAnalysisService, session: DocumentSession) {
   const previous = service.document()
-  const section = previous.sections[0]
+  const section = previous.frameSections[0]
   const material = previous.materials[0]
   assert.ok(section, '夹具必须有截面')
   assert.ok(material, '夹具必须有材料')

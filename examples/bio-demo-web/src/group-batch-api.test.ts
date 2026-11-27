@@ -42,8 +42,6 @@ const FRAME_SECTION_2 = {
 const SURFACE_SECTION = {
   id: 2,
   name: '楼板 150',
-  kind: 'surface' as const,
-  shape: 'rect' as const,
   params: { thickness: 0.15 },
 }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
@@ -105,7 +103,8 @@ function baseDocument(): ProjectDocument {
         groupIds: [1],
       },
     ],
-    sections: [FRAME_SECTION, SURFACE_SECTION, FRAME_SECTION_2],
+    frameSections: [FRAME_SECTION, FRAME_SECTION_2],
+    surfaceSections: [SURFACE_SECTION],
     materials: [C30, Q345],
     groups: [{ id: 1, kind: 'group', name: '首段组', membership: 'explicit', attributes: {} }],
     supports: [],

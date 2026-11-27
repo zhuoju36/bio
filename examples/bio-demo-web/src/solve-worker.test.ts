@@ -109,10 +109,10 @@ function mixedDocument(): ProjectDocument {
   const model = {
     name: 'P9 混合夹具（框架 + 面 + 体块）',
     materials: [{ id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }],
-    sections: [
+    frameSections: [
       { id: 2, name: '梁 300×300', shape: 'rect' as const, params: { b: 0.3, h: 0.3 } },
-      { id: 3, name: '板 150', shape: 'rect' as const, params: { thickness: 0.15 } },
     ],
+    surfaceSections: [{ id: 3, name: '板 150', params: { thickness: 0.15 } }],
     members: [
       {
         id: 1,
