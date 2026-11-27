@@ -1,0 +1,102 @@
+演示服务已启动（BIO_PROFILE=struct）
+PASS POST /api/struct/open 打开 portal-frame
+PASS portal-frame 有 4 根构件：4
+PASS B1（#2）初始为 (0,0,4)–(3,0,4)
+PASS POST /api/solve 求解成功（结果过期基线）：HTTP 200
+PASS 刚求解完的结果不过期
+PASS POST /api/struct/groups 建「节点组」（2 个节点引用）
+PASS 「节点组」有 2 个节点引用：[[0,0,4],[3,0,4]]
+PASS 页面稳定后重建「节点组」（2 个节点引用）
+PASS 浏览器会话里重新求解（过期基线）：HTTP 200
+PASS 再次解锁模型
+PASS 解锁后结果仍在且不过期
+PASS 功能区有「移动…」命令
+PASS 功能区有「旋转…」命令
+PASS 空选时「移动…」禁用
+PASS 禁用原因说明"先选中对象"：先在视口或模型树选中构件 / 节点 / 连接，再使用变换。
+── ① 选梁移动：拆开共享节点，柱不动 ──
+PASS 选中 B1 后「移动…」启用
+PASS 对话框显示选择摘要（1 个构件）
+PASS 打开即显示影响预览（Δ=0 → 没有对象移动）
+PASS ΔZ=1 后影响预览：移动 1 个构件、2 个节点
+PASS 影响预览写明拆开 2 处共享节点
+PASS ΔZ=1 是合法数字（无字段错误）
+截图 p131-01-move-dialog-preview.png
+PASS B1 两端到 z=5：[[0,0,5],[3,0,5]]
+PASS C1 柱留在原坐标（共享节点被拆开）：[[0,0,0],[0,0,4]]
+PASS B2 梁留在原坐标（共享节点被拆开）：[[3,0,4],[6,0,4]]
+PASS C2 柱不动
+PASS 变换后求解结果标记过期
+PASS 过期结果不再随快照下发
+PASS 撤销标签 = 移动 1 个构件（拆开 2 节点）：移动 1 个构件（拆开 2 节点）
+PASS 组 nodeRefs 重写到新坐标（0,0,5）/（3,0,5）：[[0,0,5],[3,0,5]]
+PASS 本场景还没建连接（引用跟随在③验证）
+PASS 跨中节点荷载仍锚在 B1 的 j 端（随构件走，不重复移动）：{"kind":"nodal","member":2,"end":"j","components":{"fz":-60000}}
+PASS 柱顶风荷载仍锚在 C1（柱没动）
+PASS 两个支座仍在（锚在构件端，随构件自动跟随）：2
+PASS 支座目标仍是 1.i / 4.i（未悬空）
+截图 p131-02-move-applied-split.png
+── ⑦ 撤销：一步回退 ──
+PASS 一步撤销变换成功
+PASS 撤销的是"移动 1 个构件（拆开 2 节点）"这一步：移动 1 个构件（拆开 2 节点）
+PASS 撤销后 B1 几何完全回退
+PASS 撤销后组 nodeRefs 也回到旧坐标：[[0,0,4],[3,0,4]]
+PASS 撤销后结果重新对应当前文档（按 inputHash 恢复，不标记过期）
+截图 p131-07-undo-restored.png
+── ② 框选整榀移动：整块刚性、无分裂 ──
+PASS 框选 4 根后「移动…」启用
+PASS 预览：移动 4 个构件、5 个节点：移动 4 个构件、5 个节点；重写 4 个组节点引用。
+PASS 预览不再提示拆开（引用该节点的对象全部选中）
+PASS C1 整体上移 1 m：[[0,0,1],[0,0,5]]
+PASS B1 与柱顶共享的节点没有分裂（梁端 = 柱顶）：[[0,0,5],[3,0,5]]
+PASS C2 整体上移 1 m
+PASS 撤销标签 = 移动 4 个构件（无"拆开"后缀）：移动 4 个构件
+PASS 整榀移动后结果过期
+截图 p131-03-whole-frame-moved.png
+PASS 整榀移动一步撤销
+PASS POST /api/struct/links 建连接（端点落在共享节点 (3,0,4)）
+PASS 连接 id 是正整数：14
+── ③ 联动：柱顶与连接端点一起跟随 ──
+PASS 联动预览：移动 3 个构件、2 个节点：移动 3 个构件、2 个节点；移动 1 条连接；重写 4 个组节点引用。
+PASS 联动不拆开共享节点
+PASS C1 柱顶随梁上移（柱被拉长）：[[0,0,0],[0,0,5]]
+PASS B2 起点随共享节点上移、远端不动：[[3,0,5],[6,0,4]]
+PASS C2 不受影响
+PASS 连接端点随共享节点移动（联动）：[[3,0,5],[3,0,4.001]]
+PASS 连接另一端不动
+PASS 联动撤销标签 = 移动 3 个构件：移动 3 个构件
+截图 p131-04-linked-columns-follow.png
+PASS 联动移动一步撤销
+PASS POST /api/struct/links 删除连接（收尾）
+── ④ 绕竖轴旋转 90° ──
+PASS 旋转面板显示旋转中心选项
+PASS 旋转预览：1 个节点改变坐标（(0,0,4) 落在 Z 轴上不动）：旋转 1 个构件、1 个节点；拆开 1 处共享节点；重写 2 个组节点引用。
+PASS 旋转预览写明拆开 1 处共享节点
+截图 p131-05-rotate-dialog.png
+PASS B1 绕 Z 轴 90° 后为 (0,0,4)–(0,3,4)：[[0,0,4],[0,3,4]]
+PASS 旋转保长（3.0 m）：3
+PASS C1 不动（共享节点被拆开）
+PASS B2 不动（共享节点被拆开）
+PASS 旋转撤销标签 = 旋转 1 个构件（拆开 1 节点）：旋转 1 个构件（拆开 1 节点）
+PASS 旋转一步撤销
+── ⑤ 影响预览：会被拒绝 → 应用禁用 ──
+PASS 预览明确写出"这次变换会被拒绝"
+PASS 拒绝原因可操作（零长度构件）：这次变换会被拒绝：构件 2（frame）的两个端点 (3, 0, 4) m 与 (3, 0, 4) m 在结点合并容差（0.000001 m）内重合；派生会得到零长度单元。请修正控制点。
+PASS 「应用」被禁用（不会写坏文档）
+截图 p131-06-blocked-preview.png
+PASS 取消后文档一个字节都没变
+PASS 被拒绝的变换不占撤销步：删除连接 #14
+PASS POST /api/struct/transform kind=mirror → 400（本轮不做原地镜像）：HTTP 400
+PASS mirror 的拒绝消息指向后续的镜像复制能力：kind="mirror" 不受支持；可用值：translate（平移）/ rotate（旋转）。原地镜像（mirror）本轮未实现：几何反射会改变截面手性与面角点绕向，镜像改由后续的"镜像复制"能力提供（ADR-0047）。
+PASS dryRun 预览返回 counts
+PASS dryRun 计数含拆开 2 处共享节点：{"joints":2,"members":1,"points":2,"links":0,"rigidLinks":0,"isolatedNodes":0,"groupRefs":4,"splitNodes":2,"mergedNodes":0}
+PASS dryRun 不写文档
+PASS 锁定模型（收尾契约检查）
+PASS 锁定期间 dryRun 预览仍可用（预览不是编辑）：HTTP 200
+PASS 锁定期间写入变换 → 422 model-locked：HTTP 422
+PASS 解锁模型（收尾）
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error
+PASS 服务端日志无未处理异常
+
+P131 验收：86/86 PASS

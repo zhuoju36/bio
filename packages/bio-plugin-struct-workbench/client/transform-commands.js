@@ -1,0 +1,174 @@
+/**
+ * 三维变换（P7.9）的功能区命令：**移动…** / **旋转…**。
+ *
+ * 从 `index.js` 拆出来是为可测：命令契约（id / tab / enabled / disabledReason /
+ * run 实际打开的对话框）要能在不起完整客户端插件的情况下断言——"空选禁用"
+ * "锁定拦截"这两类决策点最容易在重构里悄悄失效。
+ *
+ * ## 放在「建模」页的「变换」组
+ *
+ * 变换是**改几何**：与轴网生成、编组同属建模动作，且都读"当前选择"。放在
+ * 建模页用户不用先切页；命令只出现在选中构件 / 节点 / 连接之后（空选时禁用
+ * 并说明原因，不打开一个不知道怎么用的窗口）。
+ *
+ * ## 两层拦截
+ *
+ * `enabled()` 让按钮灰掉并给出原因（只读宿主 / 空选 / 锁定 / 求解中）；
+ * `run()` 仍走 `guardModelEdit` 再挡一次——按钮状态是渲染时的快照，另一个窗口
+ * 可能刚锁定模型。两层读的是同一份 store 状态。
+ */
+
+import { t } from './i18n.js'
+import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
+import { deriveNodes } from './nodes.js'
+import { openTransformDialog } from './transform-dialog.js'
+
+/** 「移动…」图标：十字箭头。 */
+const MOVE_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 3v18M3 12h18"/><path d="M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5"/>' +
+  '<path d="M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/></svg>'
+
+/** 「旋转…」图标：带箭头的圆弧（与移动图标形状不同，不只靠文字区分）。 */
+const ROTATE_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4h-4"/><circle cx="12" cy="12" r="1.4"/></svg>'
+
+/** 变换命令的动作名：与其它对话框保存同一口径（锁定 / 求解文案一致）。 */
+const EDIT_ACTION = 'dialog-save'
+
+/**
+ * 注册「移动…」「旋转…」两条命令。
+ *
+ * @param {{ api: object, source: object, store: object }} options
+ * @returns {{ commands: object[], dispose: () => void }}
+ */
+export function createTransformCommands({ api, source, store }) {
+  const notify = (message, kind) => api.notify?.(message, kind)
+
+  const selectedMemberIds = () => {
+    const members = store.state.selectionSet?.members
+    const ids = []
+    for (const candidate of Array.isArray(members) ? members : []) {
+      const id = Number(candidate)
+      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    }
+    return ids
+  }
+  const selectedNodeIds = () => {
+    const nodes = store.state.selectionSet?.nodes
+    const ids = []
+    for (const candidate of Array.isArray(nodes) ? nodes : []) {
+      const id = Number(candidate)
+      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    }
+    if (store.state.selection?.kind === 'node') {
+      const id = Number(store.state.selection.id)
+      if (Number.isInteger(id) && id > 0 && !ids.includes(id)) ids.push(id)
+    }
+    return ids
+  }
+  const selectedLinkIds = () => {
+    if (store.state.selection?.kind !== 'link') return []
+    const id = Number(store.state.selection.id)
+    return Number.isInteger(id) && id > 0 ? [id] : []
+  }
+  /** 当前选择是否至少有一个可变换对象（构件 / 派生结点 / 连接）。 */
+  const hasSelection = () => {
+    if (selectedMemberIds().length > 0) return true
+    if (selectedLinkIds().length > 0) return true
+    // 结点 id 是派生顺序号：文档里读不到对应坐标时不算"选中了节点"
+    // （否则会打开一个对空集合的变换面板）。
+    const ids = new Set(selectedNodeIds())
+    if (ids.size === 0) return false
+    return deriveNodes(store.state.document).nodes.some((node) => ids.has(node.id))
+  }
+  const canTransform = () => typeof source?.transform === 'function' && hasSelection()
+
+  const disabledReason = () => {
+    if (typeof source?.transform !== 'function') return t('workbench.transform.unavailable')
+    if (hasSelection()) {
+      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
+      return t('workbench.transform.solving-disabled')
+    }
+    return t('workbench.transform.blocked-empty')
+  }
+  const allowed = () => canTransform() && canEditModel(store.state, EDIT_ACTION)
+
+  const open = (initial) => {
+    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    try {
+      openTransformDialog(api, { source, store, initial })
+    } catch (error) {
+      notify(
+        t('workbench.transform.dialog-failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+        'error',
+      )
+    }
+  }
+
+  const commands = [
+    {
+      id: 'struct.model.transform.translate',
+      title: () => t('workbench.transform.move'),
+      tab: 'model',
+      group: 'transform',
+      groupLabel: () => t('workbench.transform.group'),
+      order: 20,
+      icon: MOVE_ICON,
+      enabled: allowed,
+      disabledReason,
+      run() {
+        open('translate')
+      },
+    },
+    {
+      id: 'struct.model.transform.rotate',
+      title: () => t('workbench.transform.rotate'),
+      tab: 'model',
+      group: 'transform',
+      groupLabel: () => t('workbench.transform.group'),
+      order: 21,
+      icon: ROTATE_ICON,
+      enabled: allowed,
+      disabledReason,
+      run() {
+        open('rotate')
+      },
+    },
+  ]
+
+  /**
+   * 选择变化 → 重算按钮 enabled。
+   *
+   * 宿主的 `ribbon.refresh()` 只在 `struct/document-changed` / `result-changed`
+   * 时被调用（见 demo `app.js`），**选择**只是工作台 store 的内部状态。不补这条
+   * 订阅，"先在画布选中构件、按钮还是灰的"——用户会以为功能没实现。这里只在
+   * 选择签名真的变化时 refresh，避免每次面板通知都重算整条功能区。
+   */
+  const selectionSignature = () => {
+    const selection = store.state.selection
+    const primary = selection === null || selection === undefined ? '' : `${selection.kind}:${selection.id}`
+    const members = (store.state.selectionSet?.members ?? []).join(',')
+    const nodes = (store.state.selectionSet?.nodes ?? []).join(',')
+    return `${primary}|${members}|${nodes}`
+  }
+  let lastSignature = selectionSignature()
+  const unsubscribe = store.subscribe?.(() => {
+    const next = selectionSignature()
+    if (next === lastSignature) return
+    lastSignature = next
+    api.refreshRibbon?.()
+  })
+
+  return {
+    commands,
+    dispose() {
+      if (typeof unsubscribe === 'function') unsubscribe()
+    },
+  }
+}
