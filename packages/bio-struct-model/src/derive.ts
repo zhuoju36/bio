@@ -8264,6 +8264,7 @@ function expandStagedGroupReferences(
   loadCases: readonly DocumentLoadCase[],
   members: readonly StructMember[],
   groups: readonly Group[],
+  links: readonly DocumentLink[],
 ): StagedGroupExpansion {
   const stagedIndexes: number[] = []
   for (const [index, loadCase] of loadCases.entries()) {
@@ -8357,6 +8358,24 @@ function expandStagedGroupReferences(
       const groupMemberIds = (memberIdsByGroup.get(value) ?? []).filter((memberId) =>
         memberById.has(memberId),
       )
+      // 施工阶段只激活**构件**（P7.4）：连接与节点引用不是可激活的单元。
+      // 静默忽略会让"这一阶段装了这个组"与用户看到的成员数脱节，所以显式失败
+      // 并点名组与成员类型计数（用户据此拆出只含构件的组，或直接写构件 id）。
+      const linkCount = links.filter(
+        (link) =>
+          isRecord(link) &&
+          Array.isArray(link.groupIds) &&
+          link.groupIds.includes(value),
+      ).length
+      const nodeCount = Array.isArray(group.nodeRefs) ? group.nodeRefs.length : 0
+      if (linkCount > 0 || nodeCount > 0) {
+        throw new Error(
+          `stage-group-non-member-references: ${stageLabel} 的 ${field} 引用了 ${groupLabelOf(value)}，` +
+            `但该组含 构件 ${(memberIdsByGroup.get(value) ?? []).length} 个 / 连接 ${linkCount} 条 / ` +
+            `节点引用 ${nodeCount} 个；施工阶段按组只展开**构件**（连接与节点不是可激活的单元，` +
+            '也不参与分阶段装配）。请把该组拆成只含构件的组，或改用构件 id（activates / deactivates）直接写。',
+        )
+      }
       if (groupMemberIds.length === 0) {
         throw new Error(
           `stage-group-empty: ${stageLabel} 的 ${field} 引用了 ${groupLabelOf(value)}，` +
@@ -9287,6 +9306,7 @@ export function deriveAnalysisModel(
     rawLoadCasesInput,
     members,
     Array.isArray(model.groups) ? model.groups : [],
+    links,
   )
   const loadCasesInput = stagedGroupExpansion.loadCases
   const combinationsInput =

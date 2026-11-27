@@ -271,3 +271,67 @@ test('畸形输入：activateGroups 不是数组 → document-malformed（不静
   ]
   assert.throws(() => deriveAnalysisModel(malformed as unknown as StructModel), /document-malformed/)
 })
+
+/* ───────────────── P7.4：含连接 / 节点的组不能用于施工阶段 ───────────────── */
+
+function deriveErrorOf(model: StructModel): string {
+  try {
+    deriveAnalysisModel(model)
+  } catch (error) {
+    return (error as Error).message
+  }
+  return ''
+}
+
+test('施工阶段按组：组里有连接 → 显式拒绝（stage-group-non-member-references，点名组与计数）', () => {
+  const model: StructModel = {
+    ...document(membersWithGroupIds(), groups(), GROUP_STAGES),
+    // 连接挂在组 32 上（该组第 2 阶段按组激活）。
+    links: [
+      {
+        id: 41,
+        positions: [
+          [3, 0, 0],
+          [3, 1, 0],
+        ],
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+        groupIds: [32],
+      },
+    ],
+  }
+  const message = deriveErrorOf(model)
+  assert.match(message, /stage-group-non-member-references/)
+  assert.match(message, /编组 32（第 2 段组）/)
+  assert.match(message, /连接 1 条/)
+  assert.match(message, /节点引用 0 个/)
+})
+
+test('施工阶段按组：组里有 nodeRefs → 显式拒绝并点名节点数', () => {
+  const groupList = groups().map((group) =>
+    group.id === 31 ? { ...group, nodeRefs: [[0, 0, 0]] } : group,
+  ) as unknown as readonly Group[]
+  const model = document(membersWithGroupIds(), groupList, GROUP_STAGES)
+  const message = deriveErrorOf(model)
+  assert.match(message, /stage-group-non-member-references/)
+  assert.match(message, /编组 31（第 1 段组）/)
+  assert.match(message, /节点引用 1 个/)
+})
+
+test('施工阶段按组：只含构件的组不受影响（连接/节点规则不扩大到普通场景）', () => {
+  const model: StructModel = {
+    ...document(membersWithGroupIds(), groups(), GROUP_STAGES),
+    // 连接存在但不在任何组里：阶段展开只看组内成员，不应误报。
+    links: [
+      {
+        id: 41,
+        positions: [
+          [0, 0, 0],
+          [3, 0, 0],
+        ],
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+      },
+    ],
+  }
+  const derived = deriveAnalysisModel(model)
+  assert.equal(derived.stages?.length, 4, '按组阶段仍然能派生')
+})
