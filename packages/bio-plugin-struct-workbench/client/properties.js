@@ -1852,6 +1852,20 @@ function normalizeSurfaceBehavior(value) {
     : 'shell'
 }
 
+/** 读取构件的面行为（缺省 / 未知 = shell，与服务端同义）；非面构件返回 undefined。 */
+function memberSurfaceBehaviorOf(member) {
+  if (!isSurfaceKind(member?.kind)) return undefined
+  const surface = member?.surface
+  return normalizeSurfaceBehavior(
+    surface !== null && typeof surface === 'object' ? surface.behavior : undefined,
+  )
+}
+
+/** 角点个数（非数组按 0；只用于区分三角面 / 四角面）。 */
+function surfaceCornerCountOf(member) {
+  return Array.isArray(member?.corners) ? member.corners.length : 0
+}
+
 /**
  * 面行为编辑块的数据（纯函数）：只有单选的**面**才有。
  *
@@ -1878,9 +1892,13 @@ export function buildSurfaceBehaviorEdit(view, member) {
       : undefined
   const corners = Array.isArray(member?.corners) ? member.corners.length : 0
   const triangle = corners === 3
+  const orientation = surfaceOrientationInfo(member)
   return {
     memberId,
     value: normalizeSurfaceBehavior(member?.surface?.behavior),
+    // 倾斜面：纯板 / 纯膜的结点局部基由内核自动生成（P4.2），界面据此提示；
+    // 三角形 / 坐标不合法时为 false（不编造朝向）。
+    inclined: orientation?.inclined === true,
     locked: !canEditModel(view, 'property-apply'),
     // 三角面只允许 `shell`（派生 shell3）：纯板 / 纯膜是四结点单元、只导荷的
     // 45° 屈服线按矩形四边推导。下拉里给一个"选了就报错"的选项不是"可编辑"，
@@ -1900,6 +1918,50 @@ export function buildSurfaceBehaviorEdit(view, member) {
  * 这里显示角点坐标，是为了让"这块面到底建在哪"可核对（导入后的第一件事），
  * 而不是让用户在这里拖点。
  */
+/**
+ * 面的**朝向**信息（P4.2）：法向是否沿全局轴（轴对齐），供界面提示
+ * 「倾斜面由内核自动生成结点局部基」。
+ *
+ * 与内核 / 派生层同一判据：`e3 = normalize((p3−p1)×(p4−p2))`，非主分量 ≤ 1e-9
+ * 即轴对齐。只在 4 角点且坐标合法时给出；三角形（3 角点）不算——三角面只允许
+ * shell，不参与纯板 / 纯膜。
+ */
+export function surfaceOrientationInfo(member) {
+  if (!isSurfaceKind(member?.kind)) return undefined
+  const corners = Array.isArray(member?.corners) ? member.corners : []
+  if (corners.length !== 4) return undefined
+  const points = []
+  for (const corner of corners) {
+    if (!Array.isArray(corner) || corner.length !== 3) return undefined
+    if (!corner.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+      return undefined
+    }
+    points.push(corner)
+  }
+  const [p1, p2, p3, p4] = points
+  const d1 = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
+  const d2 = [p4[0] - p2[0], p4[1] - p2[1], p4[2] - p2[2]]
+  const normal = [
+    d1[1] * d2[2] - d1[2] * d2[1],
+    d1[2] * d2[0] - d1[0] * d2[2],
+    d1[0] * d2[1] - d1[1] * d2[0],
+  ]
+  const length = Math.hypot(normal[0], normal[1], normal[2])
+  if (!Number.isFinite(length) || length <= 0) return undefined
+  const e3 = normal.map((value) => value / length)
+  const tolerance = 1e-9
+  const axisAligned = [0, 1, 2].some((axis) => {
+    if (Math.abs(e3[axis]) < 1 - tolerance) return false
+    return [0, 1, 2].every(
+      (other) => other === axis || Math.abs(e3[other]) <= tolerance,
+    )
+  })
+  return {
+    inclined: !axisAligned,
+    normal: e3,
+  }
+}
+
 export function buildSurfaceGeometryInfo(member) {
   if (!isSurfaceKind(member?.kind)) return undefined
   const corners = Array.isArray(member?.corners) ? member.corners : []
@@ -2729,6 +2791,34 @@ export function buildProperties(view) {
           ),
         )
       }
+    }
+
+    // 面构件：单元类型由**面行为 + 分析类型**决定（P4.1 / P4.2）。把"这会派生成
+    // 什么"直接写在属性里：用户改行为 / 改分析类型后能当场看到结果，而不是等
+    // 求解报错。倾斜面不改变类型（线性版 / 共旋版都支持任意平面）。
+    if (member?.kind === 'surface') {
+      const type = view?.document?.analysisConfig?.type
+      const nonlinear = type === 'nonlinear-static' || type === 'arc-length'
+      let elementType
+      switch (memberSurfaceBehaviorOf(member)) {
+        case 'none':
+          elementType = t('workbench.properties.member.element-load-only')
+          break
+        case 'plate':
+          elementType = nonlinear ? 'plate4-corotational' : 'plate4'
+          break
+        case 'membrane':
+          elementType = nonlinear ? 'membrane4-corotational' : 'membrane4'
+          break
+        default:
+          elementType =
+            surfaceCornerCountOf(member) === 3
+              ? 'shell3'
+              : nonlinear
+                ? 'shell4-corotational'
+                : 'shell4'
+      }
+      rows.push(row(t('workbench.properties.solid.element'), elementType))
     }
 
     // NaN/Infinity 的引用 id 与"没填"同义：显示"未指定"，不显示 #NaN。
@@ -4507,10 +4597,26 @@ function surfaceBehaviorNotices(edit) {
       },
     ]
   }
-  // plate / membrane 已接通：不再显示"未实现"提示。派生契约写在区块 description
-  // （hint）里，用户选中后下一轮求解会按该行为派生；失败时上面的 serverError
-  // 分支显示派生 / 校验原文（倾斜面、非法荷载 / 温度）。
-  if (edit.value === 'plate' || edit.value === 'membrane') return []
+  // plate / membrane（P4.1 / P4.2）：能力提示 + 倾斜面自动局部基提示。
+  // 派生契约也写在区块 description（hint）里；失败时上面的 serverError 分支
+  // 显示派生 / 校验原文（翘曲面、非法荷载 / 温度、axes 互斥等）。
+  if (edit.value === 'plate' || edit.value === 'membrane') {
+    const notices = [
+      {
+        role: 'surface-behavior-plate-membrane',
+        text: t('workbench.properties.surfaceBehavior.plate-membrane'),
+        error: false,
+      },
+    ]
+    if (edit.inclined === true) {
+      notices.push({
+        role: 'surface-behavior-inclined',
+        text: t('workbench.properties.surfaceBehavior.inclined'),
+        error: false,
+      })
+    }
+    return notices
+  }
   if (edit.value === 'none') {
     return [
       {

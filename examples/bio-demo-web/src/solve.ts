@@ -136,6 +136,20 @@ export interface SolvedCase {
    * 自由度被隐式固定了。编号 `d = nodeIndex * dofs + comp`（`nodeIndex` 从 0 起）。
    */
   readonly autoConstrained?: readonly number[]
+  /**
+   * **倾斜纯板 / 纯膜的自动结点局部基**（P4.2；与 `autoConstrained` 同一位置/语义）。
+   *
+   * 每个结点 `{ node, axes }`，`axes` 是行主序 9 个数（`e1/e2/e3` 在全局中的方向）。
+   * 只有倾斜纯板 / 纯膜会生成；轴对齐模型**缺省**（不出现该键，旧结果逐位不变）。
+   * 与 `autoConstrained` 配套：倾斜结点的约束分量要按这里的局部基解释。
+   */
+  readonly autoLocalAxes?: readonly SolvedAutoLocalAxis[]
+}
+
+/** 一个结点的自动局部基（P4.2；`axes` 行主序 9 个数）。 */
+export interface SolvedAutoLocalAxis {
+  readonly node: number
+  readonly axes: readonly number[]
 }
 
 /** 响应里关于"算的是哪份文档"的信息。 */
@@ -311,6 +325,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
     const solidStressesSkipped = solidStressSkipsOf(value.solidStressesSkipped)
     const springForces = value.springForces
     const autoConstrained = value.autoConstrained
+    const autoLocalAxes = value.autoLocalAxes
     return {
       name,
       displacements: value.displacements ? Array.from(value.displacements) : [],
@@ -327,6 +342,16 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
       ...(autoConstrained === undefined || autoConstrained.length === 0
         ? {}
         : { autoConstrained: Array.from(autoConstrained) }),
+      // 倾斜面自动局部基：缺省 → 键不出现（轴对齐模型 / 旧求解器），
+      // 不补空数组（那会让旧结果序列化改变）。
+      ...(autoLocalAxes === undefined || autoLocalAxes.length === 0
+        ? {}
+        : {
+            autoLocalAxes: autoLocalAxes.map((entry) => ({
+              node: entry.node,
+              axes: Array.from(entry.axes),
+            })),
+          }),
     }
   })
 }
