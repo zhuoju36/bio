@@ -1,14 +1,14 @@
-样例：/home/zhuoju36/software-automation/bio-wt/p718/samples/shantou.s2k（34.3 MB）
-演示服务 PID=3082579（端口 5206，数据 /tmp/p146-s2k-export-data，工作区 /tmp/p146-s2k-export-workspace）
+样例：/home/zhuoju36/software-automation/bio/samples/shantou.s2k（34.3 MB）
+演示服务 PID=3103159（端口 5206，数据 /tmp/p146-s2k-export-data，工作区 /tmp/p146-s2k-export-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5206
 演示服务已启动：http://127.0.0.1:5206/
 PASS 初始工作区 /api/state 可读
 PASS 初始工作区交给工作台打开（登记归属）
 样例 base64 长度 45.7 MB
-导入样例耗时 4983 ms（含上传 + 解析 / 映射 / 校验 / 打开）
+导入样例耗时 5398 ms（含上传 + 解析 / 映射 / 校验 / 打开）
 PASS 导入样例：200：{"ok":true,"action":"apply","report":{"source":{"file":"C:\\Users\\52-huang-zj.TJADRI\\Desktop\\shantou.s2k","program":"SAP2000","version":"23.0.0"},"units":"N, mm, C","counts":{"joints":5762,"frames"
 PASS 导入样例：25475 构件：25475
-导出（m）耗时 1478 ms，字节 7332553
+导出（m）耗时 743 ms，字节 7332553
 PASS 导出 m：200：{"ok":true,"format":"s2k","filename":"shantou.s2k","text":"File shantou.s2k was saved on export by bio (P7.18 s2k export)\n\nTABLE:  \"PROGRAM CONTROL\"\n   ProgramName=SAP2000   Version=23.0.0   Curr
 PASS 导出 m：format=s2k：s2k
 PASS 导出 m：filename 以 .s2k 结尾：shantou.s2k
@@ -35,7 +35,7 @@ PASS 导出 m：JOINT COORDINATES 行数 = stats.joints：5724 / 5724
 PASS 导出 m：CONNECTIVITY - FRAME 行数 = stats.frames
 PASS 导出 m：CONNECTIVITY - AREA 行数 = stats.areas
 PASS 导出 m：CurrUnits = N, m, C
-PASS 导出 m：耗时 < 30 s：1478 ms
+PASS 导出 m：耗时 < 30 s：743 ms
 PASS round-trip：preview 200：{"ok":true,"action":"preview","report":{"source":{"file":"shantou.s2k","program":"SAP2000","version":"23.0.0"},"units":"N, m, C","counts":{"joints":5724,"frames":17340,"areas":8083,"members":25423,"ma
 PASS round-trip：节点数一致：5724 / 5724
 PASS round-trip：框架数一致：17340 / 17340
@@ -83,8 +83,8 @@ PASS 页面无意外 4xx/5xx
 bio 最小 UI 已启动: http://127.0.0.1:5206
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 32 ms（cpu 35 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 1654 ms（cpu 2470 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 36 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 1459 ms（cpu 2332 ms）
 
 合计：69/69 PASS
 
