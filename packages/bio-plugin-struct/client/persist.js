@@ -14,6 +14,8 @@
  * 默认值本身就是契约的一部分（用户裁决：默认"点线"、不显示荷载与信息
  * 标签、不显示支座；网格保留），所以集中写在这里而不是各调用点。
  */
+/** 结构化模型着色方式的白名单来自纯函数模块，避免设置 / store 各写一份。 */
+import { isColorMode } from './model-color.js'
 import { DEFAULT_POINTER_PROFILE, isPointerProfile } from './pointer-profile.js'
 
 /** 偏好键带版本号：字段语义变了就换键，旧值自然失效。 */
@@ -28,10 +30,11 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showSupports: false,
   showGrid: true,
   /**
-   * 「按组着色」开关（P7.3）：默认关。颜色是**显示偏好**，与显示模式同一层，
-   * 因此随其它显示开关一起进本地偏好；文档里的组颜色才进文档。
+   * 非结果视图的着色方式（P153）：`default` 用原默认色；结果视图永远用自己
+   * 的色阶，这个偏好只在 `resultView === 'none'` 生效。颜色是**显示偏好**，
+   * 与显示模式同一层；文档里的组颜色才进文档。
    */
-  colorByGroup: false,
+  colorMode: 'default',
   /** 鼠标交互习惯：Rhino（左键框选、右键拖旋转）为默认。 */
   pointerProfile: DEFAULT_POINTER_PROFILE,
   /**
@@ -43,24 +46,21 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   scale: 1,
 })
 
-const BOOLEAN_KEYS = [
-  'showLoads',
-  'showGravity',
-  'showLabels',
-  'showSupports',
-  'showGrid',
-  'colorByGroup',
-]
+const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
 
 /**
  * 任意输入 → 合法的显示偏好（不抛异常）。
  *
  * 只认已知字段与已知模式：旧版本多出来的字段忽略，坏类型回落默认值。
  *
+ * 旧偏好迁移：P7.3 的布尔 `colorByGroup === true` 等价于 `colorMode === 'group'`。
+ * 写回只写 `colorMode`（单一真相源），不再保留布尔字段。
+ *
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid', showLoads:boolean, showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
- *            colorByGroup:boolean, pointerProfile:'rhino'|'sap',
+ *            colorMode:'default'|'material'|'section'|'type'|'group',
+ *            pointerProfile:'rhino'|'sap',
  *            deformationScaleMode:'auto'|'custom', scale:number}}
  */
 export function normalizeDisplaySettings(raw) {
@@ -71,6 +71,12 @@ export function normalizeDisplaySettings(raw) {
   }
   for (const key of BOOLEAN_KEYS) {
     if (typeof source[key] === 'boolean') settings[key] = source[key]
+  }
+  // 新字段优先；旧布尔字段只在"没有新的合法 colorMode"时迁移，避免双来源。
+  if (isColorMode(source.colorMode)) {
+    settings.colorMode = source.colorMode
+  } else if (source.colorByGroup === true) {
+    settings.colorMode = 'group'
   }
   // 坏 profile（旧版本没这个字段 / 手改成未知值）回落 rhino，而不是让视口
   // 自己去猜"左键到底该框选还是旋转"。

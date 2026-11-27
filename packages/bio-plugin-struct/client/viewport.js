@@ -114,7 +114,8 @@ import {
   deletePlanTitle,
 } from './delete-flow.js'
 import { buildModelDisplay } from './display.js'
-import { groupColorMap } from './group-color.js'
+import { linearRgbCss } from './group-color.js'
+import { modelColorMap } from './model-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
 import { formatDeformationScale } from './deformation-scale.js'
 import {
@@ -932,33 +933,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let extent = 6
     let cloudValues = null // { map: Map<number, number>, min, max } 或 null
     /**
-     * 「按组着色」（P7.3）：`{ colors: Map<memberId, [r,g,b]>, legend: [...] }`。
+     * 非结果视图的模型着色（P153）：`{ colors: Map<memberId, [r,g,b]>,
+     * linkColors: Map<linkId, [r,g,b]>, legend: [...] }`；默认方式为 `null`。
      *
      * **只在原始模型视图**着色——结果视图的位移 / 内力 / 应力色阶有自己的语义，
-     * 叠一层组色会让"红 = 拉力还是组色"无法分辨（见 `group-color.js`）。
+     * 叠一层模型色会让"红 = 拉力还是材料色"无法分辨（见 `model-color.js`）。
      * 由 `rebuildModel` 从当前文档现算，图例只读它。
      */
-    let groupColoring = null
+    let modelColoring = null
     /**
-     * 组色实体材质缓存：同一种颜色只建一份材质（1000 根同组构件不该有 1000 份
-     * `MeshStandardMaterial`）。每次重建模型时整批释放（材质不挂在 `groups`
-     * 上，`clearGroup` 不会碰它们）。
+     * 模型色实体材质缓存：同一种颜色只建一份材质（1000 根同材料构件不该有
+     * 1000 份 `MeshStandardMaterial`）。每次重建模型时整批释放（材质不挂在
+     * `groups` 上，`clearGroup` 不会碰它们）。
      */
-    const groupMaterialCache = new Map()
-    const disposeGroupMaterials = () => {
-      for (const material of groupMaterialCache.values()) material.dispose()
-      groupMaterialCache.clear()
+    const colorMaterialCache = new Map()
+    const disposeColorMaterials = () => {
+      for (const material of colorMaterialCache.values()) material.dispose()
+      colorMaterialCache.clear()
     }
-    const groupMaterialFor = (rgb) => {
+    const colorMaterialFor = (rgb) => {
       const key = rgb.map((value) => Number(value).toFixed(6)).join(',')
-      const cached = groupMaterialCache.get(key)
+      const cached = colorMaterialCache.get(key)
       if (cached !== undefined) return cached
       const material = new THREE.MeshStandardMaterial({
         color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2]),
         metalness: 0.16,
         roughness: 0.58,
       })
-      groupMaterialCache.set(key, material)
+      colorMaterialCache.set(key, material)
       return material
     }
     /**
@@ -1312,11 +1314,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const baseMaterialFor = (mesh) => {
-      // 按组着色：未激活 / 选中仍走原来的材质（前者是幽灵、后者是选中色），
-      // 其余构件按组色；组色材质按颜色缓存（见 `groupMaterialFor`）。
-      const groupColor =
-        groupColoring === null ? undefined : groupColoring.colors.get(mesh.userData.memberId)
-      if (Array.isArray(groupColor) && groupColor.length >= 3) return groupMaterialFor(groupColor)
+      // 模型着色：未激活 / 选中仍走原来的材质（前者是幽灵、后者是选中色），
+      // 其余构件按当前着色方式；颜色材质按颜色缓存（见 `colorMaterialFor`）。
+      const modelColor =
+        modelColoring === null ? undefined : modelColoring.colors.get(mesh.userData.memberId)
+      if (Array.isArray(modelColor) && modelColor.length >= 3) return colorMaterialFor(modelColor)
       if (mesh.userData.plate) return palette.plate
       return palette.beam
     }
@@ -1682,8 +1684,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * ## 颜色
      *
-     * 默认灰蓝；按组着色开启时用 `groupColorMap().linkColors`（与构件同一份
-     * "文档顺序第一个显式组"规则）。颜色写在顶点色 attribute 里，材质共享。
+     * 默认灰蓝；按分组着色时用 `modelColorMap().linkColors`（与构件同一份
+     * "文档顺序第一个显式组"规则）。材料 / 截面模式下连接没有归属，保持
+     * 默认链接色。颜色写在顶点色 attribute 里，材质共享。
      * 这里**不**把连接放进拾取批次：连接没有截面/端点手柄，拾取语义与构件
      * 不同，选择入口仍走模型树（与 P5 一致），P7.4 只补绘制与高亮。
      */
@@ -1712,7 +1715,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const positions = new Float32Array(segments.length * 6)
       const colors = new Float32Array(segments.length * 6)
       const linkColors =
-        groupColoring === null ? null : groupColoring.linkColors
+        modelColoring === null ? null : modelColoring.linkColors
       // 选中 / 编组高亮的连接直接写进**同一个顶点色批次**：1px 的叠加线在
       // 同色深度的基础线上会被遮蔽（实测高亮层不可见），而基础批次一定渲染。
       // 连接数量级很小（几十条），每次选择变化重建一批是廉价的。
@@ -1781,12 +1784,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       wireObjects = { members: null, nodes: null, plates: null }
       notes.model = []
       cloudValues = cloudWanted() ? readCloudValues() : null
-      // 「按组着色」只在原始模型视图生效；结果视图保留自己的色阶。
-      groupColoring =
-        store.colorByGroup === true && store.resultView === 'none'
-          ? groupColorMap(store.document)
+      // 模型着色只在原始模型视图生效；结果视图保留自己的色阶。
+      const colorMode = store.colorMode
+      modelColoring =
+        colorMode !== undefined && colorMode !== 'default' && store.resultView === 'none'
+          ? modelColorMap(store.document, colorMode, store.geometry ?? null)
           : null
-      disposeGroupMaterials()
+      disposeColorMaterials()
 
       const geometry = store.geometry
       if (geometry === null) {
@@ -1861,7 +1865,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 拾取、框选、包围盒因此都不会碰到它们。
           hiddenIds: hiddenMemberSet(),
           cloud: store.displayMode === 'wire' ? cloudValues : null,
-          groupColors: groupColoring === null ? null : groupColoring.colors,
+          groupColors: modelColoring === null ? null : modelColoring.colors,
         },
         {
           solidMember: (visual) => {
@@ -3494,42 +3498,64 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         colorbar.style.display = 'none'
         return
       }
-      const addDot = (color, label) => {
+      const addDot = (color, label, role = '') => {
         const dot = document.createElement('span')
         dot.style.cssText =
           `display:inline-block;width:9px;height:9px;border-radius:2px;background:${color};` +
           'margin:0 4px 0 8px;vertical-align:middle;'
+        // 自动化验收要数「当前着色方式有几个色块」；给模型色图例的圆点一个
+        // 稳定的数据标记，不靠 style 嗅探。
+        if (role !== '') dot.dataset.legendRole = role
         hud.append(dot, document.createTextNode(label))
       }
+      const colorMode = store.colorMode ?? 'default'
+      hud.dataset.colorMode = colorMode
+      hud.dataset.colorLegendCount = '0'
       addDot('#8fb8d8', t('struct.viewport.legend.original'))
-      // 「按组着色」图例：编组 → 颜色（加上"未分组按默认色"），与画布同一份
-      // `groupColoring`；关闭开关时整块不出现。
-      if (store.colorByGroup === true && store.resultView === 'none') {
+      // 模型着色图例：当前方式 → 颜色（含未匹配说明），与画布同一份
+      // `modelColoring`；默认方式 / 结果视图下整块不出现。
+      if (colorMode !== 'default' && store.resultView === 'none') {
+        hud.dataset.colorLegendCount = String(modelColoring === null ? 0 : modelColoring.legend.length)
         hud.append(document.createElement('br'))
         const title = document.createElement('span')
         applyStyle(title, 'color:var(--bio-muted);')
-        title.textContent = `${t('struct.viewport.legend.group-title')}：`
+        title.textContent = `${
+          colorMode === 'group'
+            ? t('struct.viewport.legend.group-title')
+            : t(`struct.viewport.legend.color-title.${colorMode}`)
+        }：`
         hud.append(title)
-        const legend = groupColoring === null ? [] : groupColoring.legend
+        const legend = modelColoring === null ? [] : modelColoring.legend
         if (legend.length === 0) {
-          hud.append(document.createTextNode(t('struct.viewport.legend.group-none')))
+          hud.append(document.createTextNode(t('struct.viewport.legend.color-none')))
         } else {
           const shown = legend.slice(0, 8)
           for (const entry of shown) {
-            // 图例数 = 构件 + 连接（组色只作用于这两类可绘制成员；节点没有颜色语义）。
-            addDot(entry.color, `${entry.name}（${entry.memberCount + (entry.linkCount ?? 0)}）`)
+            // 图例数 = 构件 + 连接（模型色只作用于这两类可绘制成员；节点没有颜色语义）。
+            addDot(
+              linearRgbCss(entry.rgb ?? []),
+              `${entry.name}（${entry.memberCount + (entry.linkCount ?? 0)}）`,
+              'model-color',
+            )
           }
           if (legend.length > shown.length) {
             hud.append(
               document.createTextNode(
-                ` ${t('struct.viewport.legend.group-more', { count: legend.length - shown.length })}`,
+                ` ${t('struct.viewport.legend.color-more', { count: legend.length - shown.length })}`,
               ),
             )
           }
-          const note = document.createElement('span')
-          applyStyle(note, 'color:var(--bio-text-dim);margin-left:8px;')
-          note.textContent = t('struct.viewport.legend.group-ungrouped')
-          hud.append(note)
+          const unmatched = modelColoring === null ? 0 : modelColoring.unmatchedMemberCount
+          // 分组模式即使 0 根未分组也保留这句说明（旧 P7.3 图例一直有它，
+          // 用户已经把它当作"还有默认色对象"的固定提示）。
+          if (unmatched > 0 || colorMode === 'group') {
+            const note = document.createElement('span')
+            applyStyle(note, 'color:var(--bio-text-dim);margin-left:8px;')
+            note.textContent = t(`struct.viewport.legend.color-unmatched.${colorMode}`, {
+              count: unmatched,
+            })
+            hud.append(note)
+          }
         }
       }
       // 支座图例：只在支座图层打开且模型里真有支座时出现，说明"直箭头=平动
@@ -6439,6 +6465,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       showUndeformed: undefined,
       showLoads: undefined,
       showGravity: undefined,
+      colorMode: undefined,
       resultView: undefined,
       deformationContour: undefined,
       frameStress: undefined,
@@ -6492,6 +6519,15 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const scaleChanged =
         store.scale !== last.scale || store.deformationScaleMode !== last.deformationScaleMode
       const viewChanged = store.resultView !== last.resultView
+      // 着色方式是**显示层**状态：变了只重建模型/图例，不重算结果、不求解。
+      const colorModeChanged = store.colorMode !== last.colorMode
+      // 只有"进入/离开原始模型视图且当前不是默认色"才需要重建模型换色；
+      // 结果视图之间互切（变形→内力→应力）与模型色无关，不能因此重建整个
+      // 模型（10 万构件的重建成本是秒级）。
+      const colorViewChanged =
+        viewChanged &&
+        (store.colorMode ?? 'default') !== 'default' &&
+        (last.resultView === 'none' || store.resultView === 'none')
       // 变形着色模式只影响变形视图，但切换后必须重算顶点色与色标；
       // 不重建模型（10 万构件的线框与模式无关）。
       const contourChanged = store.deformationContour !== last.deformationContour
@@ -6538,6 +6574,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showLabels: store.showLabels,
         showSupports: store.showSupports,
         showGrid: store.showGrid,
+        colorMode: store.colorMode,
         resultView: store.resultView,
         deformationContour: store.deformationContour,
         frameStress: store.frameStress,
@@ -6582,7 +6619,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           inactiveChanged ||
           hiddenChanged ||
           cloudNeedsModelRebuild ||
-          modeChanged
+          modeChanged ||
+          colorModeChanged ||
+          colorViewChanged
         ) {
           // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
           // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则
@@ -6598,7 +6637,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             solutionChanged ||
             caseChanged ||
             scaleChanged ||
-            viewChanged ||
             contourChanged ||
             frameStressChanged ||
             modalChanged ||
@@ -6670,7 +6708,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       toastView.destroy()
       // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
-      disposeGroupMaterials()
+      disposeColorMaterials()
       disposeDraw()
       if (rafId !== 0) cancelAnimationFrame(rafId)
       observer.disconnect()
