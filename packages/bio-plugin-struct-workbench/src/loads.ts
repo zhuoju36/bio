@@ -43,6 +43,9 @@ import {
   COMBINATION_KINDS,
   isCombinationCategory,
   LOAD_CASE_KINDS,
+  memberAnchorPoints,
+  nodeKey,
+  NODE_SNAP_TOLERANCE,
   StructSpecializationRegistry,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -51,12 +54,15 @@ import type {
   CombinationKind,
   DocumentIssue,
   DocumentLoadCase,
+  DocumentMember,
   Load,
   LoadCaseKind,
   LoadPattern,
+  MemberEnd,
+  Point3,
   ProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
-import type { StructModelStore } from '@zhuoju36/bio-struct-model'
+import type { SplitMemberResult, StructModelStore } from '@zhuoju36/bio-struct-model'
 
 /**
  * 本模块**真正用到**的服务面（`ctx.structAnalysis` 与测试替身都满足）。
@@ -158,6 +164,12 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 数值的可读文本（保留 6 位有效数字；坐标 / 集度在提示里够用，不显示浮点尾巴）。 */
+function formatNumber(value: number): string {
+  if (!Number.isFinite(value)) return String(value)
+  return String(Number(value.toPrecision(6)))
+}
+
 function fail(code: string, message: string, field: string): { readonly ok: false; readonly error: LoadError } {
   return { ok: false, error: { code, message, field } }
 }
@@ -246,16 +258,23 @@ function readLoadPayload(
   return { ok: true, load: raw as unknown as Load }
 }
 
-/** 一条荷载编辑请求。 */
-export function loadsRequest(service: LoadService, payload: unknown): LoadMutation {
+/** 一条荷载编辑请求（add / update / remove / apply / apply-span-point）。 */
+export function loadsRequest(
+  service: LoadService,
+  payload: unknown,
+): LoadMutation | LoadApplyResult | SpanPointApplyResult {
   if (!isRecord(payload)) {
     return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
   }
   const action = payload['action']
+  // 按当前选择施加（P6.5）与跨内集中力（P6.6）与 add/update/remove 同一条端点：
+  // 它们都是"一次文档编辑"，HTTP 层只负责锁定 / 求解互斥与历史记账。
+  if (action === 'apply') return loadApplyRequest(service, payload)
+  if (action === 'apply-span-point') return spanPointApplyRequest(service, payload)
   if (action !== 'add' && action !== 'update' && action !== 'remove') {
     return fail(
       'action-invalid',
-      `action=${describeValue(action)} 不受支持；可用值：add / update / remove。`,
+      `action=${describeValue(action)} 不受支持；可用值：add / update / remove / apply / apply-span-point。`,
       'action',
     )
   }
@@ -335,7 +354,743 @@ export function loadsRequest(service: LoadService, payload: unknown): LoadMutati
   return { ok: true, action: 'remove', patternId, loadIndex }
 }
 
-/* ─────────────────────────── 荷载样式 ─────────────────────────── */
+/* ─────────────── 按当前选择施加 / 跨内集中力（P6.5 / P6.6） ─────────────── */
+
+/**
+ * 施加模式（P6.5 §2）。
+ *
+ * - `append`：在目标对象上新增荷载条目，保留既有（默认）；
+ * - `replace`：先删除**本样式内、同一 load kind、同一目标对象**上的既有条目，
+ *   再新增。别的样式、别的类型、别的目标一律不动。
+ *
+ * 跨内集中力（P6.6）v1 **只支持 append**：既有结点荷载没有 id，无法稳健识别
+ * "哪条是上次的跨内集中力"，覆盖会把用户在同一个结点上手加的分量一起删掉。
+ */
+export type LoadApplyMode = 'append' | 'replace'
+
+/** 一个被跳过 / 拒绝的目标（`target` 是请求体里的可读引用，`reason` 说明原因）。 */
+export interface ApplyTargetSkip {
+  readonly target: string
+  readonly reason: string
+}
+
+/** `POST /api/struct/loads { action:'apply' }` 的载荷（P6.5）。 */
+export interface LoadApplyResult {
+  readonly ok: true
+  readonly action: 'apply'
+  readonly mode: LoadApplyMode
+  /** 新写入的荷载条目数（= 兼容目标数）。 */
+  readonly applied: number
+  /** `replace` 模式删掉的既有条目数；`append` 恒为 0。 */
+  readonly replaced: number
+  readonly skipped: readonly ApplyTargetSkip[]
+  readonly notes: readonly string[]
+}
+
+/** 跨内集中力的计数（P6.6）：打断了几根、新建了几段、复用了几处既有节点。 */
+export interface SpanPointCounts {
+  readonly targets: number
+  readonly split: number
+  readonly created: number
+  readonly reused: number
+  readonly loads: number
+}
+
+/** `POST /api/struct/loads { action:'apply-span-point' }` 的载荷（P6.6）。 */
+export interface SpanPointApplyResult {
+  readonly ok: true
+  readonly action: 'apply-span-point'
+  readonly patternId: number
+  readonly applied: number
+  readonly counts: SpanPointCounts
+  /** 本次打断的构件（原 id / 新 id / 打断点），供界面显示"新 #17"。 */
+  readonly splits: readonly SplitMemberResult[]
+  readonly skipped: readonly ApplyTargetSkip[]
+  readonly notes: readonly string[]
+}
+
+/** 结点荷载 / 强制位移的六个分量名（与文档层 `components` 同序）。 */
+const NODAL_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz'] as const
+
+/** 构件种类是否接受某类荷载（与客户端 `load-target.js` 同一份判定）。 */
+function memberAcceptsLoadKind(memberKind: string | undefined, loadKind: string): boolean {
+  if (loadKind === 'surface') return memberKind === 'surface'
+  if (loadKind === 'face-pressure') return memberKind === 'solid'
+  if (loadKind === 'temperature') return memberKind === 'frame' || memberKind === 'solid'
+  if (loadKind === 'line' || loadKind === 'strain' || loadKind === 'displacement') {
+    return memberKind === 'frame'
+  }
+  // nodal：框架与面都锚在构件端点（面取 corners[0] / corners[2]）。
+  return memberKind === 'frame' || memberKind === 'surface'
+}
+
+/** 某个坐标上的全部构件端点锚点（`{ memberId, end }`），按 member id 升序、i 在先。 */
+function endpointAnchorsAt(
+  document: ProjectDocument,
+  point: Point3,
+): readonly { readonly memberId: number; readonly end: MemberEnd }[] {
+  const key = nodeKey(point)
+  const anchors: { memberId: number; end: MemberEnd }[] = []
+  for (const member of document.members) {
+    const controlPoints = memberAnchorPoints(member)
+    if (controlPoints === undefined || controlPoints.length === 0) continue
+    const first = controlPoints[0]
+    const last = controlPoints[controlPoints.length - 1]
+    if (first !== undefined && nodeKey(first) === key) anchors.push({ memberId: member.id, end: 'i' })
+    if (last !== undefined && nodeKey(last) === key) anchors.push({ memberId: member.id, end: 'j' })
+  }
+  anchors.sort((left, right) => {
+    if (left.memberId !== right.memberId) return left.memberId - right.memberId
+    return left.end === right.end ? 0 : left.end === 'i' ? -1 : 1
+  })
+  return anchors
+}
+
+/**
+ * 坐标上的**规范锚点**：在"该类型荷载可施加"的端点里取 member id 最小、i 优先。
+ *
+ * 与客户端 `resolveNodeAnchor` / 文档层 `NodalLoad` 注释同一条规则：
+ * 同一物理结点只应有一条声明，编辑器 / 工具 / 服务端必须选出同一个。
+ */
+function canonicalEndpointAt(
+  document: ProjectDocument,
+  point: Point3,
+  loadKind: string,
+): { readonly memberId: number; readonly end: MemberEnd } | undefined {
+  for (const anchor of endpointAnchorsAt(document, point)) {
+    const member = document.members.find((candidate) => candidate.id === anchor.memberId)
+    if (member === undefined) continue
+    if (memberAcceptsLoadKind(member.kind, loadKind)) return anchor
+  }
+  return undefined
+}
+
+/** 坐标是否是孤立节点（孤立节点不进分析 IR，结点荷载必须显式拒绝）。 */
+function isolatedNodeAt(document: ProjectDocument, point: Point3): boolean {
+  const key = nodeKey(point)
+  const nodes = document.isolatedNodes ?? []
+  return nodes.some((candidate) => nodeKey(candidate) === key)
+}
+
+/** 3 数坐标；畸形返回 `undefined`（调用方按"跳过并说明"处理）。 */
+function readPoint3(value: unknown): Point3 | undefined {
+  if (!Array.isArray(value) || value.length !== 3) return undefined
+  const [x, y, z] = value
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof z !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z)
+  ) {
+    return undefined
+  }
+  return [x, y, z]
+}
+
+/** 解析 `targets`：memberIds / surfaceIds / joints。畸形项进入 `skipped`。 */
+function readApplyTargets(
+  raw: unknown,
+  skipped: ApplyTargetSkip[],
+): {
+  readonly memberIds: readonly number[]
+  readonly surfaceIds: readonly number[]
+  readonly joints: readonly Point3[]
+} {
+  const record = isRecord(raw) ? raw : {}
+  if (!isRecord(raw)) {
+    skipped.push({
+      target: 'targets',
+      reason: `缺少 targets 对象（实际 ${describeValue(raw)}）：需要 { memberIds, surfaceIds, joints }。`,
+    })
+  }
+  const memberIds: number[] = []
+  const surfaceIds: number[] = []
+  const joints: Point3[] = []
+  const readIds = (value: unknown, field: string, into: number[]): void => {
+    if (value === undefined) return
+    if (!Array.isArray(value)) {
+      skipped.push({
+        target: field,
+        reason: `${field} 必须是 id 数组（实际 ${describeValue(value)}）。`,
+      })
+      return
+    }
+    for (const item of value) {
+      if (typeof item === 'number' && Number.isInteger(item) && item > 0) into.push(item)
+      else skipped.push({ target: `${field} 中的 ${describeValue(item)}`, reason: '不是正整数构件 id。' })
+    }
+  }
+  readIds(record['memberIds'], 'memberIds', memberIds)
+  readIds(record['surfaceIds'], 'surfaceIds', surfaceIds)
+  const rawJoints = record['joints']
+  if (rawJoints !== undefined) {
+    if (!Array.isArray(rawJoints)) {
+      skipped.push({
+        target: 'joints',
+        reason: `joints 必须是坐标数组（实际 ${describeValue(rawJoints)}）。`,
+      })
+    } else {
+      for (const item of rawJoints) {
+        const point = readPoint3(item)
+        if (point === undefined) {
+          skipped.push({
+            target: `joints 中的 ${describeValue(item)}`,
+            reason: '必须是 3 个有限数（米，全局坐标）。',
+          })
+          continue
+        }
+        joints.push(point)
+      }
+    }
+  }
+  return { memberIds, surfaceIds, joints }
+}
+
+/** 一条解析完成、可施加的目标。 */
+interface ApplyTarget {
+  /** replace 的去重键：同类荷载在同一目标对象上只保留一组。 */
+  readonly key: string
+  readonly memberId: number
+  readonly end?: MemberEnd
+  readonly label: string
+}
+
+/** 目标去重键：结点荷载按解析后的锚点（member + end），其余按构件。 */
+function targetKeyOf(memberId: number, end: MemberEnd | undefined): string {
+  return end === undefined ? `member:${String(memberId)}` : `member:${String(memberId)}:end:${end}`
+}
+
+/** 既有荷载条目的目标键（与 {@link targetKeyOf} 同口径，用于 replace 的删除范围）。 */
+function existingLoadTargetKey(load: Load): string {
+  if (load.kind === 'nodal' || load.kind === 'displacement') {
+    return targetKeyOf(load.member, load.end)
+  }
+  return targetKeyOf(load.member, undefined)
+}
+
+/** 按目标实例化荷载（服务端的 member / end 由目标决定，不接受请求体里的 member）。 */
+function instantiateLoad(load: Load, target: ApplyTarget): Load {
+  const member = target.memberId
+  switch (load.kind) {
+    case 'nodal': {
+      if (target.end === undefined) {
+        throw new Error(
+          `结点荷载施加到构件 #${String(member)} 时缺少端部 i / j：` +
+            '请给出端部，或改选节点（服务端按坐标簇解析规范锚点）。',
+        )
+      }
+      return { ...load, member, end: target.end }
+    }
+    case 'displacement': {
+      if (target.end === undefined) {
+        throw new Error(
+          `强制节点位移施加到构件 #${String(member)} 时缺少端部 i / j：请给出端部。`,
+        )
+      }
+      return { ...load, member, end: target.end }
+    }
+    case 'line':
+      return { ...load, member }
+    case 'surface':
+      return { ...load, member }
+    case 'temperature':
+      return { ...load, member }
+    case 'strain':
+      return { ...load, member }
+    case 'face-pressure':
+      return { ...load, member }
+  }
+}
+
+/** 荷载 kind 是否只锚在构件端点上（决定目标解析与 replace 键）。 */
+function isEndAnchoredKind(kind: string): boolean {
+  return kind === 'nodal' || kind === 'displacement'
+}
+
+/**
+ * `action:'apply'`：把一条荷载施加到**当前选择解析出的目标**上（P6.5）。
+ *
+ * 目标解析（与设计文档 §1 一致）：
+ *  - `memberIds` / `surfaceIds`：直接按构件 id，逐目标检查种类兼容；
+ *  - `joints`：按坐标簇找**规范锚点**（最低构件 id、i 优先），只能承载
+ *    结点荷载 / 强制位移；孤立节点显式拒绝（不进分析 IR）。
+ *
+ * 一条命令 = 一步撤销：`replace` 的删除 + 新增在同一个 `store.transaction` 里
+ * 提交，失败整体回滚；写之前先用 `validateProjectDocument` 比较"新增 error"。
+ */
+export function loadApplyRequest(
+  service: LoadService,
+  payload: Record<string, unknown>,
+): LoadApplyResult | { readonly ok: false; readonly error: LoadError } {
+  const patternId = payload['patternId']
+  if (!isEntityId(patternId)) {
+    return fail(
+      'pattern-invalid',
+      `patternId=${describeValue(patternId)} 不是正整数：荷载挂在某个样式上，请先选样式。`,
+      'patternId',
+    )
+  }
+  const mode: LoadApplyMode =
+    payload['mode'] === 'replace' ? 'replace' : payload['mode'] === 'append' || payload['mode'] === undefined ? 'append' : 'append'
+  if (payload['mode'] !== undefined && payload['mode'] !== 'append' && payload['mode'] !== 'replace') {
+    return fail(
+      'mode-invalid',
+      `mode=${describeValue(payload['mode'])} 不受支持；可用值：append（叠加，默认）/ replace（覆盖）。`,
+      'mode',
+    )
+  }
+  const parsedLoad = readLoadPayload(payload['load'])
+  if (!parsedLoad.ok) return parsedLoad
+  const load = parsedLoad.load
+  const kind = typeof load.kind === 'string' ? load.kind : ''
+  if (!['nodal', 'line', 'surface', 'temperature', 'strain', 'face-pressure', 'displacement'].includes(kind)) {
+    return fail(
+      'load-invalid',
+      `荷载种类 kind=${describeValue(load.kind)} 不被识别：可用值：nodal / line / surface / ` +
+        'temperature / strain / face-pressure / displacement。',
+      'load.kind',
+    )
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current
+  const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
+  if (pattern === undefined) {
+    return fail(
+      'pattern-missing',
+      `荷载样式 #${String(patternId)} 不存在：请先刷新荷载面板（GET /api/struct/loads）。`,
+      'patternId',
+    )
+  }
+
+  const skipped: ApplyTargetSkip[] = []
+  const notes: string[] = []
+  const targets = readApplyTargets(payload['targets'], skipped)
+  const resolved: ApplyTarget[] = []
+  const seen = new Set<string>()
+  const addTarget = (target: ApplyTarget): void => {
+    if (seen.has(target.key)) return
+    seen.add(target.key)
+    resolved.push(target)
+  }
+
+  // 构件 / 面目标：合并去重后逐个检查种类。
+  for (const memberId of [...targets.memberIds, ...targets.surfaceIds]) {
+    const member = current.document.members.find((candidate) => candidate.id === memberId)
+    if (member === undefined) {
+      skipped.push({ target: `构件 #${String(memberId)}`, reason: '不在当前文档中。' })
+      continue
+    }
+    if (!memberAcceptsLoadKind(member.kind, kind)) {
+      skipped.push({
+        target: `构件 #${String(memberId)}`,
+        reason: `${member.kind} 构件不接受 ${kind} 荷载。`,
+      })
+      continue
+    }
+    const end = isEndAnchoredKind(kind) ? readEnd(load) : undefined
+    if (isEndAnchoredKind(kind) && end === undefined) {
+      skipped.push({
+        target: `构件 #${String(memberId)}`,
+        reason: `${
+          kind === 'nodal' ? '结点荷载' : '强制节点位移'
+        }必须指明端部 i / j（跨内位置请用「跨内集中力」）。`,
+      })
+      continue
+    }
+    addTarget({
+      key: targetKeyOf(memberId, end),
+      memberId,
+      ...(end === undefined ? {} : { end }),
+      label: `构件 #${String(memberId)}`,
+    })
+  }
+
+  // 节点目标：只能承载结点荷载 / 强制位移，按坐标簇解析规范锚点。
+  for (const point of targets.joints) {
+    const label = `节点 (${point.map((value) => formatNumber(value)).join(', ')})`
+    if (!isEndAnchoredKind(kind)) {
+      skipped.push({
+        target: label,
+        reason: `节点选择只支持结点荷载 / 强制节点位移；${kind} 荷载请选构件或面。`,
+      })
+      continue
+    }
+    const anchors = endpointAnchorsAt(current.document, point)
+    const canonical = canonicalEndpointAt(current.document, point, kind)
+    if (canonical === undefined) {
+      skipped.push({
+        target: label,
+        reason: isolatedNodeAt(current.document, point)
+          ? '孤立节点不进分析 IR，不能施加结点荷载；请在构件端点施加。'
+          : '该坐标上没有可作为锚点的构件端点（结点荷载锚在构件端 i / j）。',
+      })
+      continue
+    }
+    if (anchors.length > 1) {
+      notes.push(
+        `${label} 有 ${String(anchors.length)} 个构件端，荷载锚在构件 #${String(canonical.memberId)} ` +
+          `的 ${canonical.end} 端（最低构件 id、i 优先）。`,
+      )
+    }
+    addTarget({
+      key: targetKeyOf(canonical.memberId, canonical.end),
+      memberId: canonical.memberId,
+      end: canonical.end,
+      label,
+    })
+  }
+
+  if (resolved.length === 0) {
+    return fail(
+      'load-no-targets',
+      '没有可施加的目标：' +
+        (skipped.length === 0
+          ? '当前选择为空，或所有目标都与该荷载类型不兼容。请先选中构件 / 面 / 节点。'
+          : skipped.map((entry) => `${entry.target}：${entry.reason}`).join('；')),
+      'targets',
+    )
+  }
+
+  const newLoads: Load[] = []
+  for (const target of resolved) {
+    try {
+      newLoads.push(instantiateLoad(load, target))
+    } catch (error) {
+      return fail('load-invalid', messageOf(error), 'load')
+    }
+  }
+
+  // replace 删除范围：同一 pattern、同一 kind、同一目标对象（结点荷载按解析后的锚点）。
+  const removeIndexes: number[] = []
+  if (mode === 'replace') {
+    const targetKeys = new Set(resolved.map((target) => target.key))
+    pattern.loads.forEach((existing, index) => {
+      if (existing.kind !== kind) return
+      if (!targetKeys.has(existingLoadTargetKey(existing))) return
+      removeIndexes.push(index)
+    })
+  }
+  const removed = new Set(removeIndexes)
+  const nextLoads = [...pattern.loads.filter((_load, index) => !removed.has(index)), ...newLoads]
+
+  // 写前预检：候选文档不允许**新增** error（坏文档仍允许修）。
+  const candidate: ProjectDocument = {
+    ...current.document,
+    patterns: current.document.patterns.map((candidatePattern) =>
+      candidatePattern.id === patternId ? { ...candidatePattern, loads: nextLoads } : candidatePattern,
+    ),
+  }
+  const added = newDocumentErrors(current.document, candidate)
+  if (added.length > 0) return documentErrorsToFailure(added, 'load-invalid', 'load')
+
+  try {
+    service.edit((store) => {
+      store.transaction(
+        mode === 'replace'
+          ? `覆盖 ${String(removeIndexes.length)} 条并施加 ${String(newLoads.length)} 个荷载`
+          : `施加 ${String(newLoads.length)} 个荷载`,
+        () => {
+          // 倒序删除：下标来自同一份文档，正序删会让后面的条目整体前移。
+          for (const index of [...removeIndexes].sort((left, right) => right - left)) {
+            store.removeLoad(patternId, index)
+          }
+          for (const next of newLoads) store.addLoad(patternId, next)
+        },
+      )
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    return fail(codeOfLoadMessage(message), message, fieldOfLoadMessage(message))
+  }
+
+  return {
+    ok: true,
+    action: 'apply',
+    mode,
+    applied: newLoads.length,
+    replaced: removeIndexes.length,
+    skipped,
+    notes,
+  }
+}
+
+/** 读请求体里 `load.end`（只接受 i / j；其余按"没给"处理）。 */
+function readEnd(load: Load): MemberEnd | undefined {
+  if (load.kind !== 'nodal' && load.kind !== 'displacement') return undefined
+  return load.end === 'i' || load.end === 'j' ? load.end : undefined
+}
+
+/**
+ * `action:'apply-span-point'`：在构件跨内施加**集中力**（P6.6 产品变通）。
+ *
+ * 内核 `frame3d` 没有单元内点荷载，所以在荷载位置**自动打断**构件、再用既有
+ * 结点荷载表达。打断与荷载在同一个事务里提交：失败整体回滚，一步撤销。
+ *
+ * - 位置正好在端点（结点容差内）→ 不打断，直接按该端节点荷载处理；
+ * - 该坐标已有结点（相邻构件端点 / 之前已打断）→ **复用**规范锚点、不再打断；
+ * - 变截面 / `segments > 1` / 非框架构件 / 位置越界 → 整批显式拒绝（不部分写入）。
+ *
+ * 只支持叠加（`replace` 会被拒绝）：既有结点荷载没有 id，无法稳健识别
+ * "上一次的跨内集中力"，覆盖会顺手删掉用户在同一结点手加的分量。
+ */
+export function spanPointApplyRequest(
+  service: LoadService,
+  payload: Record<string, unknown>,
+): SpanPointApplyResult | { readonly ok: false; readonly error: LoadError } {
+  const patternId = payload['patternId']
+  if (!isEntityId(patternId)) {
+    return fail(
+      'pattern-invalid',
+      `patternId=${describeValue(patternId)} 不是正整数：跨内集中力也要挂在某个荷载样式上。`,
+      'patternId',
+    )
+  }
+  if (payload['mode'] === 'replace') {
+    return fail(
+      'mode-invalid',
+      '跨内集中力只支持叠加（append）：既有结点荷载没有 id，覆盖会删掉同一结点上手加的其它分量。' +
+        '请先删除旧荷载再施加。',
+      'mode',
+    )
+  }
+  const rawMembers = payload['memberIds']
+  if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+    return fail(
+      'member-invalid',
+      `memberIds=${describeValue(rawMembers)} 必须是非空的构件 id 数组：跨内集中力的目标来自当前选择。`,
+      'memberIds',
+    )
+  }
+  const memberIds: number[] = []
+  const seen = new Set<number>()
+  for (const item of rawMembers) {
+    if (typeof item !== 'number' || !Number.isInteger(item) || item <= 0) {
+      return fail(
+        'member-invalid',
+        `memberIds 含非正整数 ${describeValue(item)}：请给出构件 id 数组。`,
+        'memberIds',
+      )
+    }
+    if (seen.has(item)) continue
+    seen.add(item)
+    memberIds.push(item)
+  }
+  const at = payload['at']
+  if (typeof at !== 'number' || !Number.isFinite(at) || at < 0 || at > 1) {
+    return fail(
+      'position-invalid',
+      `at=${describeValue(at)} 必须是 0–1 之间的有限数（i→j 的比例）：0 / 1 表示端点，` +
+        '端点请直接用端部结点荷载。',
+      'at',
+    )
+  }
+  const rawComponents = payload['components']
+  if (!isRecord(rawComponents)) {
+    return fail(
+      'load-invalid',
+      `components=${describeValue(rawComponents)} 必须是对象：{ fx?, fy?, fz?, mx?, my?, mz? }（N / N·m）。`,
+      'components',
+    )
+  }
+  const components: Record<string, number> = {}
+  let hasNonZero = false
+  for (const key of NODAL_COMPONENT_KEYS) {
+    const value = rawComponents[key]
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return fail(
+        'load-invalid',
+        `分量 components.${key}=${describeValue(value)} 不是有限数值：NaN / Infinity 会污染求解。`,
+        `components.${key}`,
+      )
+    }
+    if (value === 0) continue
+    components[key] = value
+    hasNonZero = true
+  }
+  if (!hasNonZero) {
+    return fail(
+      'load-invalid',
+      '六个分量全为空或全零：这条集中力不产生任何作用。请至少给一个非零分量。',
+      'components',
+    )
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current
+  const pattern = current.document.patterns.find((candidate) => candidate.id === patternId)
+  if (pattern === undefined) {
+    return fail(
+      'pattern-missing',
+      `荷载样式 #${String(patternId)} 不存在：请先刷新荷载面板（GET /api/struct/loads）。`,
+      'patternId',
+    )
+  }
+
+  // ── 写前逐目标校验：非框架 / 变截面 / 细分 / 缺失一律整批拒绝 ──
+  for (const memberId of memberIds) {
+    const member = current.document.members.find((candidate) => candidate.id === memberId)
+    if (member === undefined) {
+      return fail('member-invalid', `构件 #${String(memberId)} 不在当前文档中。`, 'memberIds')
+    }
+    if (member.kind !== 'frame') {
+      return fail(
+        'member-invalid',
+        `构件 #${String(memberId)} 是 ${member.kind} 构件：跨内集中力只对框架（frame）有"位置"语义。`,
+        'memberIds',
+      )
+    }
+    if (member.taper !== undefined) {
+      return fail(
+        'member-invalid',
+        `构件 #${String(memberId)} 是变截面构件（taper）：跨内集中力需要在荷载位置打断，` +
+          '变截面构件请先删除变截面定义（改为常截面）再施加。',
+        'memberIds',
+      )
+    }
+    if (member.segments !== undefined && member.segments > 1) {
+      return fail(
+        'member-invalid',
+        `构件 #${String(memberId)} 已按 segments=${String(member.segments)} 细分：` +
+          '跨内集中力会再打断一次，两套分段机制叠加会让段数无法解释。请先把 segments 改回 1。',
+        'memberIds',
+      )
+    }
+    const controlPoints = memberAnchorPoints(member)
+    if (controlPoints === undefined || controlPoints.length !== 2) {
+      return fail(
+        'member-invalid',
+        `构件 #${String(memberId)} 的控制点不是恰好 2 个，无法按比例定位跨内位置。`,
+        'memberIds',
+      )
+    }
+  }
+
+  const splits: SplitMemberResult[] = []
+  const notes: string[] = []
+  let applied = 0
+  let reused = 0
+  try {
+    service.edit((store) => {
+      store.transaction(
+        `跨内集中力（${String(memberIds.length)} 个构件）`,
+        () => {
+          for (const memberId of memberIds) {
+            const member = store.get(memberId)
+            if (member === undefined) continue
+            const controlPoints = memberAnchorPoints(member)
+            if (controlPoints === undefined || controlPoints.length !== 2) continue
+            const start = controlPoints[0]!
+            const finish = controlPoints[1]!
+            const point: Point3 = [
+              start[0] + (finish[0] - start[0]) * at,
+              start[1] + (finish[1] - start[1]) * at,
+              start[2] + (finish[2] - start[2]) * at,
+            ]
+            const atStart = nodeKey(point) === nodeKey(start)
+            const atFinish = nodeKey(point) === nodeKey(finish)
+            const pointLabel = `构件 #${String(memberId)} 的 ${atStart ? 'i' : atFinish ? 'j' : `${formatNumber(at)}L`} 处`
+            let anchor: { readonly memberId: number; readonly end: MemberEnd } | undefined
+            if (atStart || atFinish) {
+              // 端点：不打断，直接按端部节点荷载处理（设计文档 §1）。
+              anchor = canonicalEndpointAt(store.snapshot(), point, 'nodal')
+              if (anchor === undefined) {
+                throw new Error(
+                  `${pointLabel} 没有可作为结点荷载锚点的构件端点。`,
+                )
+              }
+              // 端点：节点本来就在（构件端），不再新建节点，计入"复用"。
+              reused += 1
+            } else {
+              const existing = endpointAnchorsAt(store.snapshot(), point)
+              if (existing.length > 0) {
+                // 已有结点（相邻构件端点 / 之前打断过）：复用规范锚点，不再打断。
+                anchor = canonicalEndpointAt(store.snapshot(), point, 'nodal')
+                if (anchor === undefined) {
+                  throw new Error(
+                    `${pointLabel} 已有结点，但该结点的构件都不接受结点荷载。`,
+                  )
+                }
+                const targetMember = store.get(memberId)
+                const targetPoints = targetMember === undefined ? undefined : memberAnchorPoints(targetMember)
+                const isTargetEndpoint =
+                  targetPoints !== undefined &&
+                  targetPoints.some((candidate) => nodeKey(candidate) === nodeKey(point))
+                if (!isTargetEndpoint) {
+                  notes.push(
+                    `${pointLabel} 已有结点，按设计复用该结点（不打断）：` +
+                      `荷载锚在构件 #${String(anchor.memberId)} 的 ${anchor.end} 端。` +
+                      '注意该位置不是目标构件的端部，集中力由共享该结点的构件承担。',
+                  )
+                }
+                reused += 1
+              } else {
+                const split = store.splitMember(memberId, at)
+                splits.push(split)
+                anchor = canonicalEndpointAt(store.snapshot(), split.point, 'nodal') ?? {
+                  memberId,
+                  end: 'j',
+                }
+                notes.push(
+                  `在 ${formatPoint(split.point)} 处打断构件 #${String(memberId)}：` +
+                    `新建 #${String(split.newMemberId)}，荷载锚在构件 #${String(anchor.memberId)} 的 ${anchor.end} 端。`,
+                )
+              }
+            }
+            store.addLoad(patternId, {
+              kind: 'nodal',
+              member: anchor.memberId,
+              end: anchor.end,
+              components: { ...components },
+            })
+            applied += 1
+          }
+          // 事务内校验：本次编辑新增了文档 error 就抛错整体回滚（不留下半完成的分段）。
+          const after = store.snapshot()
+          const added = newDocumentErrors(current.document, after)
+          if (added.length > 0) {
+            throw new LoadFieldError(
+              added.map((issue) => issue.message).join('\n'),
+              fieldOfDocumentIssue(added[0]!),
+            )
+          }
+        },
+      )
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    const field = error instanceof LoadFieldError ? error.field : 'memberIds'
+    return fail(codeOfLoadMessage(message), message, field)
+  }
+
+  return {
+    ok: true,
+    action: 'apply-span-point',
+    patternId,
+    applied,
+    counts: {
+      targets: memberIds.length,
+      split: splits.length,
+      created: splits.length,
+      reused,
+      loads: applied,
+    },
+    splits,
+    skipped: [],
+    notes,
+  }
+}
+
+/** 坐标的可读文本（米，3 位小数；预览与 notes 共用）。 */
+function formatPoint(point: Point3): string {
+  return `(${point.map((value) => formatNumber(value)).join(', ')})`
+}
+
+/** 荷载样式 / 工况 / 组合的编辑端点（下一节）。 */
+
 
 /** 解析 `pattern` 对象；只做形状与样式字段校验，`loads` 逐条交给 store。 */
 function readPatternDefinition(
