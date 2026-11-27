@@ -1,20 +1,21 @@
 禁用服务 已启动：bio 最小 UI 已启动: http://127.0.0.1:5311
 主服务 已启动：bio 最小 UI 已启动: http://127.0.0.1:5310
-status 首次加载耗时 1882 ms
+status 首次加载耗时 2170 ms
 PASS ① status 返回 200：200
 PASS ① status 是 JSON
 PASS ① status.ok=true
 PASS ① version=opencascade.js@1.1.1：opencascade.js@1.1.1
 PASS ① wasmBytes > 60 MB：65864037
 PASS ① 线性内存 ≥ 64 MB：67108864
-PASS ① 报告进程 RSS：643629056
+PASS ① 报告进程 RSS：651558912
 PASS ① 初始 bodies=0：0
-PASS ① 报告启动耗时 loadMs：1684.6875100000002
+PASS ① 报告启动耗时 loadMs：1985.5591719999998
 PASS ② box 创建 200 + ok
 PASS ② 返回 bodyId：body-1
 PASS ② volume=1000：999.9999999999998
 PASS ② area=600：599.9999999999999
 PASS ② 包围盒 [0,0,0]–[10,10,10]：{"min":[0,0,0],"max":[10,10,10]}
+PASS ② mass.bbox 与 bounds 同值（并行 UI 契约别名）：{"min":[0,0,0],"max":[10,10,10]}
 PASS ② 面数 6：6
 PASS ② cylinder 创建成功
 PASS ② sphere 体积 4/3πr³（带 position）：523.5987755982989
@@ -88,7 +89,7 @@ PASS ⑨ 主服务 stderr 0 未处理异常
 PASS ⑨ 禁用服务 stderr 0 未处理异常
 PASS ⑨ 全流程结束后内核仍健康
 
-合计：83/83 PASS
+合计：84/84 PASS
 
 FAILED:
 （无）

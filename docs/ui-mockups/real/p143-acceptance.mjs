@@ -254,6 +254,11 @@ try {
     '② 包围盒 [0,0,0]–[10,10,10]',
     JSON.stringify(boxBounds),
   )
+  expect(
+    JSON.stringify(box.json?.mass?.bbox) === JSON.stringify(boxBounds),
+    '② mass.bbox 与 bounds 同值（并行 UI 契约别名）',
+    JSON.stringify(box.json?.mass?.bbox),
+  )
   expect(box.json?.faceCount === 6, '② 面数 6', String(box.json?.faceCount))
 
   const cylinder = await requestJson(BASE, 'POST', '/api/solid/create', {
