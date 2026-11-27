@@ -41,6 +41,7 @@
 | Ribbon 框架 + 45 条占位 | `bio-ui` + `public/ribbon-skeleton.js` | 禁用但可见，带 `planned` 文案 |
 | 非模态对话框 | `bio-ui/src/dialog.ts` | 单实例、拖动、尺寸记忆、`Esc` 关栈顶 |
 | 3D 视口（点线/实体） | `bio-plugin-struct/client` | 三维支座/箭头/内力旗/变形叠加（实体模式） |
+| 非结果视图着色方式 | `bio-plugin-struct/client/model-color.js` | 默认 / 按材料 / 按截面 / 按对象类型 / 按分组；颜色只影响显示、不重新求解，结果视图色阶优先。材料 / 截面按 id 生成确定性颜色（文档无持久颜色字段），分组优先 `attributes.color`，见 [model-color-modes.md](model-color-modes.md)（P153） |
 | 工作平面（CPlane） | `bio-plugin-struct/client/workplane.js` | 网格跟随、`W` 循环（XY/XZ/YZ）、落点读数。**不做楼层锁定**——通用结构 profile 不含楼层概念，多高层插件尚未开始 |
 | 模型树（八组）+ 底栏四表 | `bio-plugin-struct-workbench/client` | 均虚拟化：10 万行只渲染 ~50 行 |
 | 右栏分段堆叠（属性/分析/结果/文件） | `bio-ui` stack 布局 | 段高固定（用户可拖分隔条、双击恢复）；最后一段吃剩余高度；内容超出在段内滚动，窗口不足时整栏滚动。拖拽上限只由其它段**当前实际高度**决定（折叠段按标题行算），见 [right-stack-height.md](right-stack-height.md)（P152） |
