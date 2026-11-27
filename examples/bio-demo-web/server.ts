@@ -62,6 +62,9 @@ import type { BenchPresetId } from './src/bench.ts'
 import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
 import type { GenerateRequestBody } from './src/generate-endpoint.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
+import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
+import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
+import type { PlanToolInfo } from './src/ai-plan.ts'
 import {
   definitionsSnapshot,
   importDefinitionRequest,
@@ -358,6 +361,16 @@ const runtime = createProfileRuntime(host, { root: HERE })
 const bootReport = await runtime.apply(profile)
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
+
+/**
+ * AI 会话与事件日志（ADR-0039）：内存 + `DATA_DIR/ai-sessions/<id>.json` 原子落盘。
+ * 启动时加载，进程重启后仍能恢复消息、计划与任务状态（事件按 2 MB 上限裁剪）。
+ */
+const aiSessions = new AiSessionStore({
+  dir: join(DATA_DIR, 'ai-sessions'),
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
+await aiSessions.load()
 
 // ── 可变激活态 ────────────────────────────────────────────────
 //
@@ -1853,6 +1866,256 @@ async function handleRequest(
       }
       const result = await aiVerifyResponse(host.ctx.ai)
       json(response, result.status, result.body)
+      return
+    }
+
+    // ── AI 会话运行时（ADR-0039）：先建会话，再流式对话 ──
+    //
+    // 设计取舍：模型返回一次 = 一个 step；step 之间由浏览器决定要不要继续
+    // （工具在浏览器 / Node 两侧执行，服务端看不到完整循环）。因此服务端只存
+    // 事件与快照，不驱动循环；停止由 `POST .../stop` abort 在途 provider。
+    if (url.pathname === '/api/ai/session' && request.method === 'POST') {
+      let payload: { id?: unknown } = {}
+      try {
+        payload = JSON.parse(await readBody(request)) as { id?: unknown }
+      } catch {
+        json(response, 400, { error: '请求体不是合法 JSON' })
+        return
+      }
+      try {
+        const snapshot = aiSessions.create(
+          typeof payload.id === 'string' && payload.id !== '' ? payload.id : undefined,
+        )
+        json(response, 200, { session: snapshot })
+      } catch (error) {
+        if (error instanceof AiSessionError) {
+          json(response, 400, { error: error.message, code: error.code })
+          return
+        }
+        throw error
+      }
+      return
+    }
+
+    const aiSessionRest = url.pathname.startsWith('/api/ai/session/')
+      ? url.pathname.slice('/api/ai/session/'.length)
+      : null
+    if (aiSessionRest !== null) {
+      const [rawId, action] = aiSessionRest.split('/')
+      if (!isValidSessionId(rawId)) {
+        json(response, 400, { error: '会话 id 形状不合法' })
+        return
+      }
+      const sessionId = rawId
+      if (!aiSessions.has(sessionId)) {
+        json(response, 404, { error: `会话 ${sessionId} 不存在或已过期。` })
+        return
+      }
+
+      if (action === undefined && request.method === 'GET') {
+        const snapshot = aiSessions.get(sessionId)
+        if (snapshot === undefined) {
+          json(response, 404, { error: `会话 ${sessionId} 不存在。` })
+          return
+        }
+        json(response, 200, { session: snapshot })
+        return
+      }
+
+      if (action === 'events' && request.method === 'GET') {
+        const after = Number(url.searchParams.get('after') ?? '0')
+        const limit = Number(url.searchParams.get('limit') ?? '500')
+        json(
+          response,
+          200,
+          aiSessions.events(
+            sessionId,
+            Number.isFinite(after) ? after : 0,
+            Number.isFinite(limit) ? limit : 500,
+          ),
+        )
+        return
+      }
+
+      if (action === 'messages' && request.method === 'POST') {
+        let payload: { messages?: unknown } = {}
+        try {
+          payload = JSON.parse(await readBody(request)) as { messages?: unknown }
+        } catch {
+          json(response, 400, { error: '请求体不是合法 JSON' })
+          return
+        }
+        if (!Array.isArray(payload.messages)) {
+          json(response, 400, { error: 'messages 必须是数组' })
+          return
+        }
+        json(response, 200, { session: aiSessions.setMessages(sessionId, payload.messages) })
+        return
+      }
+
+      if (action === 'events' && request.method === 'POST') {
+        let payload: { events?: unknown } = {}
+        try {
+          payload = JSON.parse(await readBody(request)) as { events?: unknown }
+        } catch {
+          json(response, 400, { error: '请求体不是合法 JSON' })
+          return
+        }
+        if (!Array.isArray(payload.events)) {
+          json(response, 400, { error: 'events 必须是数组' })
+          return
+        }
+        try {
+          const accepted = aiSessions.appendClientEvents(sessionId, payload.events)
+          json(response, 200, { accepted, cursor: accepted.at(-1)?.seq ?? aiSessions.events(sessionId, 0).cursor })
+        } catch (error) {
+          if (error instanceof AiSessionError) {
+            json(response, 400, { error: error.message, code: error.code })
+            return
+          }
+          throw error
+        }
+        return
+      }
+
+      if (action === 'stop' && request.method === 'POST') {
+        json(response, 200, { session: aiSessions.stop(sessionId) })
+        return
+      }
+
+      if (action === 'plan' && request.method === 'POST') {
+        let payload: {
+          action?: unknown
+          plan?: unknown
+          reason?: unknown
+          availableTools?: unknown
+        } = {}
+        try {
+          payload = JSON.parse(await readBody(request)) as typeof payload
+        } catch {
+          json(response, 400, { error: '请求体不是合法 JSON' })
+          return
+        }
+        const tools: PlanToolInfo[] = []
+        if (Array.isArray(payload.availableTools)) {
+          for (const item of payload.availableTools) {
+            if (item === null || typeof item !== 'object') continue
+            const record = item as Record<string, unknown>
+            if (typeof record['name'] !== 'string' || record['name'] === '') continue
+            tools.push({
+              name: record['name'],
+              impact: typeof record['impact'] === 'string' ? record['impact'] : 'unknown',
+            })
+          }
+        }
+        const result =
+          payload.action === 'propose'
+            ? aiSessions.proposePlan(sessionId, payload.plan, tools)
+            : payload.action === 'approve'
+              ? aiSessions.approvePlan(sessionId, tools)
+              : payload.action === 'return'
+                ? aiSessions.returnPlan(sessionId, payload.reason)
+                : payload.action === 'resume'
+                  ? aiSessions.resumePlan(sessionId)
+                  : null
+        if (result === null) {
+          json(response, 400, { error: 'action 只能是 propose / approve / return / resume' })
+          return
+        }
+        if (!result.ok) {
+          json(response, result.status, {
+            error: result.error,
+            code: result.code,
+            ...(result.issues === undefined ? {} : { issues: result.issues }),
+          })
+          return
+        }
+        json(response, 200, { session: result.snapshot })
+        return
+      }
+
+      json(response, 404, { error: `未知的会话端点：${url.pathname}` })
+      return
+    }
+
+    if (url.pathname === '/api/ai/chat/stream' && request.method === 'POST') {
+      if (!capabilities.ai) {
+        json(response, 503, { error: `当前 profile（${profileId}）没有装配 AI 插件。` })
+        return
+      }
+      if (!host.ctx.ai.configured) {
+        json(response, 502, {
+          error:
+            '缺少模型 API Key：请在设置里填「API Key」，或设置 DEEPSEEK_API_KEY / MOONSHOT_API_KEY 环境变量。',
+        })
+        return
+      }
+      let parsed: ReturnType<typeof parseChatStreamBody>
+      try {
+        parsed = parseChatStreamBody(await readBody(request))
+      } catch {
+        json(response, 400, { error: '请求体读取失败' })
+        return
+      }
+      if (!parsed.ok) {
+        json(response, 400, { error: parsed.error })
+        return
+      }
+      if (parsed.sessionId !== undefined && !aiSessions.has(parsed.sessionId)) {
+        json(response, 404, { error: `会话 ${parsed.sessionId} 不存在；先 POST /api/ai/session。` })
+        return
+      }
+
+      response.writeHead(200, {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'cache-control': 'no-store',
+        // 反向代理 / 浏览器不要缓冲：停止语义依赖 delta 真的逐段到达
+        'x-accel-buffering': 'no',
+      })
+      const writer = createNdjsonWriter(response)
+      const abort = new AbortController()
+      // 客户端断开（关页面 / AbortController）→ abort provider。用 response 的
+      // close 而不是 request 的：POST body 读完后 request 也会 close。
+      const onClose = () => {
+        if (response.writableEnded !== true) abort.abort()
+      }
+      response.on('close', onClose)
+      request.on('aborted', onClose)
+      if (parsed.sessionId !== undefined) aiSessions.registerStream(parsed.sessionId, abort)
+      const sessionId = parsed.sessionId
+      try {
+        const outcome = await runChatStream({
+          ai: host.ctx.ai,
+          request: parsed.request,
+          ...(parsed.role === undefined ? {} : { role: parsed.role }),
+          ...(sessionId === undefined ? {} : { sessionId }),
+          signal: abort.signal,
+          emit: (event) => writer.emit(event),
+          ...(sessionId === undefined
+            ? {}
+            : {
+                lifecycle: {
+                  begin: () => {
+                    aiSessions.beginStep(sessionId, parsed.role)
+                  },
+                  delta: (text: string) => {
+                    aiSessions.recordAssistantText(sessionId, parsed.role, text)
+                  },
+                  finish: (detail: { finishReason?: string; aborted?: boolean }) => {
+                    aiSessions.finishStep(sessionId, parsed.role, detail)
+                  },
+                },
+              }),
+        })
+        if (outcome.status === 'error') {
+          // 流已经开始（HTTP 200），错误只能写事件；日志留一份便于排障。
+          console.warn(`[bio-demo] AI 流失败：${outcome.error ?? '未知错误'}`)
+        }
+      } finally {
+        if (sessionId !== undefined) aiSessions.unregisterStream(sessionId, abort)
+        response.off('close', onClose)
+        writer.end()
+      }
       return
     }
 
