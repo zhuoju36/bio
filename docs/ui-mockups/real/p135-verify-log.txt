@@ -1,0 +1,53 @@
+演示服务已启动（BIO_PROFILE=struct）
+PASS POST /api/struct/open 打开验收夹具
+── ① 选 2 根框架施加梯形线荷载 ──
+PASS 选中 2 根框架后「框架荷载」启用
+PASS 对话框没有「目标构件」选择器
+PASS 顶部有只读的"已选"摘要
+PASS 摘要计数：框架 2
+PASS 摘要说明本次将施加 2 个框架荷载
+截图 p135-01-dialog-selection.png
+PASS 合力预览 = L(q1+q2)/2 = 3×(-30)/2 = -45 kN（L 取第一根目标构件）：合力 L(q1+q2)/2 = -45 kN（L = 3 m）
+PASS 2 条线荷载都是梯形：q=-10000、q2=-20000 N/m（局部 z）：[{"kind":"line","direction":"local-z","q":-10000,"q2":-20000,"member":2},{"kind":"line","direction":"local-z","q":-10000,"q2":-20000,"member":3}]
+截图 p135-02-applied.png
+── ② 覆盖模式 + 一步撤销 ──
+PASS 覆盖模式预览：将覆盖 2 条既有荷载
+PASS 覆盖后旧梯形被删、新 2 条均布线荷载写入（q=-12000，无 q2）
+PASS 覆盖 = 一条命令（历史只 +1 步）：1 → 2
+PASS 一步撤销覆盖+新增整批
+PASS 撤销后回到覆盖前的梯形荷载：[[-10000,-20000],[-10000,-20000]]
+截图 p135-03-undo.png
+── ③ 面荷载 + 混合选择计数 ──
+PASS 选中面时摘要计数：面 1
+PASS 面荷载施加成功（目标来自选择）
+PASS 混合选择摘要：框架 1、面 1
+PASS 混合选择：不兼容跳过 1 个
+PASS 混合选择只对兼容对象施加（面被跳过并计数）
+截图 p135-04-mixed.png
+── ④ 选节点 → 规范锚点 ──
+PASS 节点摘要提到节点 #2（[0,0,4]）
+PASS 摘要说明按 member id 最小规范化
+PASS 锚点是构件 #1 的 j 端
+PASS 结点荷载锚在构件 #1 的 j 端、fz=-50000：{"kind":"nodal","end":"j","components":{"fz":-50000},"member":1}
+截图 p135-05-node-anchor.png
+── ⑤ 空选择 / 孤立节点 ──
+PASS 空选择时「框架荷载」禁用
+PASS 禁用原因说明"先选中对象"：没有选中任何对象：请先在视口 / 模型树里选中构件、面或节点。
+PASS 孤立节点时「节点荷载」禁用
+PASS 孤立节点的禁用原因说明"不进分析 IR"：选中的是孤立节点 #1：孤立节点不进分析 IR，不能施加节点荷载（NodalLoad 只能锚在构件端点 i/j）。请选择构件 / 构件端点，或先把节点连到构件上。
+PASS API：孤立锚点显式拒绝（400 + 可操作原因）：400
+── ⑥ 锁定 422 ──
+PASS 锁定模型
+PASS 锁定期间 apply 被 422 拒绝：422
+── ⑦ 三角形简支梁解析对拍 ──
+PASS 打开三角形简支梁夹具
+PASS 施加三角形线荷载（q=0, q2=-10000 N/m）
+PASS 三角形简支梁求解成功：200 {"workspaceId":"三角形简支梁","origin":"workbench","document":{"formatVersion":6,"guid":"2v4uFk4T1AXPArZIb2nL5e","name":"三角形简支梁"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[6,0,0]}],"derivationFingerprint":"default/v30","elapsedMs":41,"solverId":"femrs","inputHash":"ac9396e1","cases":[{"name":"三角","displacements":[0,0,0,0,0.00025868148148148156,0,0,0,0,0,-0.0002968740740740741,0],"rea
+PASS 反力合力 = L(q1+q2)/2 = 30 kN：30000
+PASS 三角形反力比 Ri:Rj = 1:2：10000 / 20000
+PASS 跨中弯矩 = wL²/16 = 22.5 kN·m：22500
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error
+PASS 服务端日志无未处理异常
+
+P135 验收：38/38 PASS
