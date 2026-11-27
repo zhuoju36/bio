@@ -42,6 +42,7 @@ const VIEW_OPTIONS = [
   ['deformation', 'struct.viewport.view.deformation'],
   ...Object.entries(RESULT_FORCE_VIEWS).map(([view]) => [view, `struct.result.${view}`]),
   ['stress', 'struct.viewport.view.stress'],
+  ['frameStress', 'struct.settings.resultView.frameStress'],
   ['mode', 'struct.viewport.view.mode'],
 ]
 

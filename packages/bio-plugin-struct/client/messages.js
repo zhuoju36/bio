@@ -157,6 +157,15 @@ export const structMessages = {
     'struct.result.need-solve': '暂无结果：请先在「分析」页点求解',
     'struct.result.modeShape': '振型',
     'struct.result.stress': '应力',
+    // 框架应力（P148）：按钮 + 分量下拉 + 禁用原因（只在框架应力视图可用）。
+    'struct.result.frameStress': '框架应力',
+    'struct.result.frameStress.component': '分量',
+    'struct.result.frameStress.component.disabled': '只在框架应力视图可用',
+    'struct.result.frameStress.component.toast': '应力分量：{label}',
+    'struct.frameStress.component.axial': '轴向应力',
+    'struct.frameStress.component.shearY': 'y 向剪应力',
+    'struct.frameStress.component.shearZ': 'z 向剪应力',
+    'struct.frameStress.component.vonMises': '冯米斯应力',
     'struct.result.order': '阶次',
     // 变形视图的「原始构形」开关（默认关）与步/阶次下拉（用户 2026-11-27 裁决）。
     'struct.result.undeformed': '原始构形',
@@ -181,6 +190,7 @@ export const structMessages = {
     'struct.result.torsion': '扭矩 T',
     // 设置分区「结果视图」下拉的选项文案（与功能区按钮不同：多一句解释）
     'struct.settings.resultView.none': '原始模型（不显示结果）',
+    'struct.settings.resultView.frameStress': '框架应力（按截面应力分量着色）',
     // 设置行说明：只解释这一项影响什么，不重复标题
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
     'struct.settings.pointerHelp': '左键拖拽与右键菜单的手感，切换立即生效。',
@@ -352,6 +362,16 @@ export const structMessages = {
     'struct.contour.max': '最大 {value}',
     'struct.viewport.deformation.no-values': '变形云图：无法从位移数组取结点{symbol}（自由度或长度不合法），本条只画橙色变形线、不做数值着色',
     'struct.viewport.stress.title': '利用率 / 应力',
+    // 框架应力云图：标题/脚注写清口径；空态/错误不画假云图。
+    'struct.viewport.frameStress.title': '框架应力 · {component} (MPa)',
+    'struct.viewport.frameStress.note':
+      '框架截面平均剪应力 |V|/A_s，不含扭转与翼缘局部剪应力；Pa 换算为 MPa',
+    'struct.viewport.frameStress.degenerate': '当前分量全为 0',
+    'struct.viewport.frameStress.loading': '框架应力：正在读取…',
+    'struct.viewport.frameStress.empty': '框架应力：当前工况没有可显示的框架应力数据',
+    'struct.viewport.frameStress.error': '框架应力：{message}',
+    'struct.viewport.frameStress.no-members':
+      '框架应力：模型里没有可着色的框架构件（跳过 {skipped} 个单元）',
     'struct.viewport.mode.legend-title': '振型（归一化）· 按 {symbol} 着色',
     'struct.viewport.mode.positive': '正',
     'struct.viewport.mode.negative': '负',
@@ -498,6 +518,14 @@ export const structMessages = {
     'struct.result.need-solve': 'No results yet: run the solve from the Analysis tab first', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review
     'struct.result.stress': 'Stress', // needs-review
+    'struct.result.frameStress': 'Frame stress', // needs-review
+    'struct.result.frameStress.component': 'Component', // needs-review
+    'struct.result.frameStress.component.disabled': 'Available in the frame-stress view only', // needs-review
+    'struct.result.frameStress.component.toast': 'Stress component: {label}', // needs-review
+    'struct.frameStress.component.axial': 'Axial stress', // needs-review
+    'struct.frameStress.component.shearY': 'Shear stress in y', // needs-review
+    'struct.frameStress.component.shearZ': 'Shear stress in z', // needs-review
+    'struct.frameStress.component.vonMises': 'von Mises stress', // needs-review
     'struct.result.order': 'Mode', // needs-review
     'struct.result.undeformed': 'Undeformed shape', // needs-review
     'struct.result.undeformed.shown': 'Undeformed shape shown', // needs-review
@@ -519,6 +547,7 @@ export const structMessages = {
     'struct.result.axial': 'Axial N', // needs-review
     'struct.result.torsion': 'Torsion T', // needs-review
     'struct.settings.resultView.none': 'Undeformed model (no results)', // needs-review
+    'struct.settings.resultView.frameStress': 'Frame stress (coloured by section stress component)', // needs-review
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
     'struct.settings.pointerHelp': 'Left-drag and right-menu feel; applies immediately.', // needs-review
     'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
@@ -677,6 +706,13 @@ export const structMessages = {
     'struct.contour.max': 'Max {value}', // needs-review
     'struct.viewport.deformation.no-values': 'Deformed contour: cannot read nodal {symbol} from the displacement array (invalid DOFs or length); only the orange deformation lines are drawn, without value colouring', // needs-review
     'struct.viewport.stress.title': 'Utilization / stress', // needs-review
+    'struct.viewport.frameStress.title': 'Frame stress · {component} (MPa)', // needs-review
+    'struct.viewport.frameStress.note': 'Frame-section average shear |V|/A_s; torsion and local flange shear excluded; Pa shown as MPa', // needs-review
+    'struct.viewport.frameStress.degenerate': 'The current component is all zero', // needs-review
+    'struct.viewport.frameStress.loading': 'Frame stress: loading…', // needs-review
+    'struct.viewport.frameStress.empty': 'Frame stress: no frame-stress data for the current case', // needs-review
+    'struct.viewport.frameStress.error': 'Frame stress: {message}', // needs-review
+    'struct.viewport.frameStress.no-members': 'Frame stress: no colour-able frame members in the model ({skipped} elements skipped)', // needs-review
     'struct.viewport.mode.legend-title': 'Mode shape (normalized) · coloured by {symbol}', // needs-review
     'struct.viewport.mode.positive': 'Positive', // needs-review
     'struct.viewport.mode.negative': 'Negative', // needs-review

@@ -141,6 +141,7 @@ import {
   s2kImportRequest,
 } from './src/s2k-import.ts'
 import { S2K_EXPORT_ENDPOINT, s2kExportRequest } from './src/s2k-export.ts'
+import { FRAME_STRESS_ENDPOINT, frameStressRequest } from './src/frame-stress.ts'
 import {
   SOLID_MAX_IMPORT_BYTES,
   base64LengthWithin,
@@ -2705,6 +2706,47 @@ async function handleRequest(
       // 历史属于**会话**而不是文档，所以拼在快照上（`stateWithHistory`）：
       // 每次请求都读当前栈顶，不会被快照的并发去重缓存拖成旧值。
       json(response, 200, stateWithHistory(await structSnapshots('struct/state'), documentSession))
+      return
+    }
+
+    // ── 框架应力云图（P148）──────────────────────────────────────
+    //
+    //   GET /api/struct/frame-stress?case=<工况名>
+    //     → 200 { ok:true, caseName, units:'Pa', members, skipped, notes }
+    //
+    // 只读、**允许锁定态**（与导出/检查一致）：只读工作台缓存
+    // （`derivedModel()` 含 memberToElements + `result()`），不写文档/结果，
+    // 不占撤销栈。状态码口径在 `src/frame-stress.ts`（纯函数，可测）：
+    // 503 没有结构工作台 / 409 无文档或无结果 / 422 工况不存在或非静力。
+    if (url.pathname === FRAME_STRESS_ENDPOINT) {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/frame-stress 只接受 GET。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法读取框架应力。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      const result = await frameStressRequest({
+        ...(service === undefined ? {} : { service }),
+        caseName: url.searchParams.get('case') ?? '',
+      })
+      json(response, result.status, result.body)
       return
     }
 

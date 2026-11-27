@@ -574,6 +574,9 @@ export const RESULT_VIEWS = Object.freeze([
   'axial',
   'torsion',
   'stress',
+  // 框架应力（P148）：按**框架单元截面**的应力分量着色，与旧的 `stress`
+  // （构件利用率，目前没有生产方）是两个视图，不能互相冒充。
+  'frameStress',
   'mode',
 ])
 

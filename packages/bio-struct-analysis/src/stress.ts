@@ -328,6 +328,61 @@ export interface ElementStressSkipped {
  */
 export type ElementStressExtremes = ElementStressComplete | ElementStressSkipped
 
+/**
+ * 一个单元两端的一对标量（i / j 端）。
+ *
+ * 为什么用固定字段而不是数组：分量图例/表格按名字读（`.i` / `.j`），
+ * 数组下标 0/1 与"第几个单元"混在一起时极易读错端。
+ */
+export interface FrameStressEndValues {
+  readonly i: number
+  readonly j: number
+}
+
+/**
+ * 一个框架单元在**某工况下的截面应力分量**（Pa，弹性、线截面假定）。
+ *
+ * 口径逐字固定（图例/文档与 `docs/frame-stress.md` 同源）：
+ *
+ *  - `axial`：`N/A`，**拉为正、压为负**；i 端 `−local[0]/A`、j 端 `+local[6]/A`；
+ *  - `shearY`：`|V_y|/As2`（Timoshenko **平均**剪应力；i 端 `|local[1]|/As2`、
+ *    j 端 `|local[7]|/As2`），取绝对值；
+ *  - `shearZ`：`|V_z|/As3`（i 端 `|local[2]|/As3`、j 端 `|local[8]|/As3`），取绝对值；
+ *  - `vonMises`：该端**四角纤维正应力中 |σ| 最大者**（轴力 + 双向弯矩，含 `Iyz`
+ *    耦合）与同端两个剪应力分量合成：`σ_vm = sqrt(σ² + 3·(τ_y² + τ_z²))`。
+ *    不含扭转剪应力、不含翼缘局部剪应力。
+ *
+ * 剪应力与 `elementStressExtremes` 的 `shearMax` 同口径（`|V|/A_s`），只是这里
+ * 保留**分量**与**端**，供云图按构件两端着色。
+ */
+export interface FrameStressComponentValues {
+  /** 单元 id。 */
+  readonly elementId: number
+  /** 轴向正应力（Pa，拉正压负）。 */
+  readonly axial: FrameStressEndValues
+  /** 局部 y 向剪应力（Pa，取绝对值）。 */
+  readonly shearY: FrameStressEndValues
+  /** 局部 z 向剪应力（Pa，取绝对值）。 */
+  readonly shearZ: FrameStressEndValues
+  /** 冯米斯应力（Pa，非负）。 */
+  readonly vonMises: FrameStressEndValues
+  /** 本次用到的近似（例如缺 `Asu/Asv` 时按 `5/6·A` 兜底）；空数组省略。 */
+  readonly approximations?: readonly string[]
+  /** 成功时不出现（判别联合见 {@link FrameStressComponentSkipped}）。 */
+  readonly skipped?: undefined
+}
+
+/** 该单元给不出分量时应说明原因（**不产出数值**：缺端力 ≠ 应力为零）。 */
+export interface FrameStressComponentSkipped {
+  /** 单元 id。 */
+  readonly elementId: number
+  /** 可操作的原因（与 `elementStressExtremes` 同一套判定）。 */
+  readonly skipped: string
+}
+
+/** 框架单元应力分量的逐单元结果。 */
+export type FrameStressComponents = FrameStressComponentValues | FrameStressComponentSkipped
+
 /** `maxNormalStressByCase` 的一项：某工况里绝对值最大的合总正应力。 */
 export interface CaseMaxNormalStress {
   /** 工况/组合名（原样取自结果键）。 */
@@ -356,20 +411,54 @@ export function elementStressExtremes(
   model: AnalysisModel,
   caseResult: CaseResult,
 ): readonly ElementStressExtremes[] {
+  const access = frameElementAccess(model, caseResult)
+  if (!access.ok) {
+    return model.elements.map((element) => skipped(element.id, access.reason))
+  }
+  return model.elements.map((element) =>
+    elementStress(
+      element,
+      access.endForces,
+      access.segmentByElementId,
+      access.nodeById,
+      access.filteredSegments,
+    ),
+  )
+}
+
+/** 一张端力表的逐单元访问结构；失败时给整表同一原因。 */
+type FrameElementAccess =
+  | {
+      readonly ok: true
+      readonly endForces: ElementLocalEndForces
+      readonly segmentByElementId: ReadonlyMap<number, number>
+      readonly nodeById: ReadonlyMap<number, Vector3>
+      readonly filteredSegments: readonly LocalBasisEndForceSkip[]
+    }
+  | { readonly ok: false; readonly reason: string }
+
+/**
+ * 把 `CaseResult` 变成"逐单元怎么取端力"的只读访问结构。
+ *
+ * 两个结果出口（{@link elementStressExtremes} / {@link frameStressComponents}）
+ * 都从这里进；缺端力或 CSR 不自洽时**整表**给同一原因——一处坏掉就是整表不可信，
+ * 逐单元再编不同的理由只会让读者以为是个别单元的问题。
+ */
+function frameElementAccess(model: AnalysisModel, caseResult: CaseResult): FrameElementAccess {
   // 统一入口：线性表的局部段 + 非线性参考工况里塑性铰的局部段，两表合并、过滤全局段。
   // 只读 localEndForces 会让塑性铰（端力在 globalEndForces、bases=local）拿不到端力。
   const access = localBasisEndForces(caseResult)
   const endForces = access.table
   if (endForces === undefined) {
-    const reason = describeMissingEndForces(caseResult.localEndForcesOmission, access.missing)
-    return model.elements.map((element) => skipped(element.id, reason))
+    return {
+      ok: false,
+      reason: describeMissingEndForces(caseResult.localEndForcesOmission, access.missing),
+    }
   }
 
   // CSR 全局自洽：一处坏掉就整表不可信，逐单元再报同一原因（与包络的判定口径一致）。
   const layoutProblem = describeEndForceLayoutProblem(endForces)
-  if (layoutProblem !== undefined) {
-    return model.elements.map((element) => skipped(element.id, layoutProblem))
-  }
+  if (layoutProblem !== undefined) return { ok: false, reason: layoutProblem }
 
   // 单元 id → 切段下标。求解器按模型单元顺序导出，但这里按 id 查找：
   // 混合单元类型的模型里"第几个单元"与"第几段"不一定同序，按下标硬套会张冠李戴。
@@ -383,10 +472,7 @@ export function elementStressExtremes(
   for (const node of model.nodes) {
     if (isVector3(node.coords)) nodeById.set(node.id, node.coords)
   }
-
-  return model.elements.map((element) =>
-    elementStress(element, endForces, segmentByElementId, nodeById, access.skipped),
-  )
+  return { ok: true, endForces, segmentByElementId, nodeById, filteredSegments: access.skipped }
 }
 
 /**
@@ -448,99 +534,133 @@ function isMoreSevere(candidate: number, current: number): boolean {
 
 /* ─────────────────────────── 单单元 ─────────────────────────── */
 
+/** 单单元应力恢复所需的几何 / 截面 / 端力读取器（极值与分量两个出口共用）。 */
+interface FrameStressInputs {
+  readonly section: StressSection
+  readonly iy: number
+  readonly iz: number
+  readonly iyz: number
+  readonly det: number
+  readonly asY: number
+  readonly asZ: number
+  readonly local: (offset: number) => number
+  /** 截面几何基（`bDir/hDir`，单位正交、垂直于杆轴）。 */
+  readonly u: Vector3
+  readonly v: Vector3
+  /** femrs 局部轴 `ey/ez`（逐主轴单向组合的投影用）。 */
+  readonly ey: Vector3
+  readonly ez: Vector3
+  /** `bDir/hDir` 与局部 y/z 的方向余弦（四角纤维坐标用）。 */
+  readonly dotEyU: number
+  readonly dotEyV: number
+  readonly dotEzU: number
+  readonly dotEzV: number
+}
+
+type FrameStressInputsResult =
+  | { readonly ok: true; readonly inputs: FrameStressInputs }
+  | { readonly ok: false; readonly reason: string }
+
 /**
- * 单个单元的应力恢复。
+ * 解析一个单元的应力恢复输入；不满足条件时返回**可读原因**（不抛异常）。
  *
- * 顺序是刻意的：**先判单元类型与端力布局，再碰 props**——
- * 前者决定"这套公式是否适用"，后者只在适用时才需要。
+ * 这里是所有 `skipped` 判定的**唯一实现**：类型、端力布局、结点与局部轴、
+ * 截面特性、投影惯性矩/惯性积、投影剪切面积。{@link elementStressExtremes}
+ * 与 {@link frameStressComponents} 都从这里拿输入，所以同一份结果不可能
+ * 出现"极值跳过、分量却给出数值"的两套判定。
  */
-function elementStress(
+function resolveFrameStressInputs(
   element: AnalysisElement,
   endForces: ElementLocalEndForces,
   segmentByElementId: ReadonlyMap<number, number>,
   nodeById: ReadonlyMap<number, Vector3>,
   filteredSegments: readonly LocalBasisEndForceSkip[],
-): ElementStressExtremes {
+): FrameStressInputsResult {
   const segment = segmentByElementId.get(element.id)
   if (segment === undefined) {
     // 统一入口已把异口径段（全局节点分量等）滤掉并留下原因：优先用它，
     // 否则会退化成"端力表里没有这个单元"，读的人会误以为模型对不上。
     const filtered = filteredSegments.find((item) => item.elementId === element.id)
-    if (filtered !== undefined) return skipped(element.id, filtered.reason)
-    return skipped(
-      element.id,
-      `端力表里没有单元 ${element.id}：` +
+    if (filtered !== undefined) return { ok: false, reason: filtered.reason }
+    return {
+      ok: false,
+      reason:
+        `端力表里没有单元 ${element.id}：` +
         'localEndForces / globalEndForces 的局部段都不含该单元。' +
         '端力与模型的单元集合必须一致——缺一段说明这不是同一份模型的解，' +
         '按下标读会读到别的单元的端力。请用同一模型重算，或检查结果缓存是否过期。',
-    )
+    }
   }
 
   // 口径已由统一入口过滤（这里只会有 local 段）；类型仍决定公式是否适用。
-  // 布局自洽性已在 elementStressExtremes 里校验，这里的下标都在界内。
+  // 布局自洽性已在调用方校验，这里的下标都在界内。
   const tableType = endForces.types[segment]!
   if (!isFrame3dLocalType(tableType) || !isFrame3dLocalType(element.type)) {
     const modelHint =
       element.type === tableType ? '' : `（模型单元类型是「${element.type}」，与端力表不一致）`
-    return skipped(
-      element.id,
-      `未支持该单元类型的应力恢复：单元 ${element.id} 的类型是「${element.type}」，` +
+    return {
+      ok: false,
+      reason:
+        `未支持该单元类型的应力恢复：单元 ${element.id} 的类型是「${element.type}」，` +
         `端力表标注为「${tableType}」${modelHint}；` +
         '当前只支持 frame3d / frame3d-plastic（12 元组局部端力）。' +
         '壳/实体等单元的应力恢复需要各自的形函数与材料矩阵，是另一套算法；' +
         '不要用杆件的 12 元组公式硬套。',
-    )
+    }
   }
 
   const start = endForces.offsets[segment]!
   const end = endForces.offsets[segment + 1]!
   const length = end - start
   if (length !== FRAME3D_END_FORCE_COUNT) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 是 frame3d / frame3d-plastic，但端力段长是 ${length} 而不是 12：` +
+    return {
+      ok: false,
+      reason:
+        `单元 ${element.id} 是 frame3d / frame3d-plastic，但端力段长是 ${length} 而不是 12：` +
         '12 元组对应 [u,v,w,rx,ry,rz]×2。段长不对说明端力不是 frame3d 的局部元组，' +
         '按 0–11 取分量会读出别的物理量。',
-    )
+    }
   }
 
   // ── 两端结点与 femrs 局部轴 ──────────────────────────────
   const firstNode = element.nodes[0]
   const secondNode = element.nodes[1]
   if (firstNode === undefined || secondNode === undefined) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 的结点不足两个（nodes = [${element.nodes.join(', ')}]）：` +
+    return {
+      ok: false,
+      reason:
+        `单元 ${element.id} 的结点不足两个（nodes = [${element.nodes.join(', ')}]）：` +
         'frame3d 必须连接 i / j 两个结点才能定义局部轴。',
-    )
+    }
   }
   const p1 = nodeById.get(firstNode)
   const p2 = nodeById.get(secondNode)
   if (p1 === undefined || p2 === undefined) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 引用的结点（${firstNode} / ${secondNode}）在模型里找不到或坐标非法：` +
+    return {
+      ok: false,
+      reason:
+        `单元 ${element.id} 引用的结点（${firstNode} / ${secondNode}）在模型里找不到或坐标非法：` +
         '定不出局部轴，端力的局部 y/z 分量没有意义。',
-    )
+    }
   }
   // 结点坐标在上面的 `nodeById` 构建时已保证是有限数（`isVector3`），
   // 所以逐分量相等就是长度为零。结果层不能抛异常，先转成 skipped；
   // 其余情形交给共享的 `frameAxes`（与 femrs 内核逐位同式）。
   if (p1[0] === p2[0] && p1[1] === p2[1] && p1[2] === p2[2]) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 的两端结点重合（长度为零）：定不出局部轴，端力不可能有物理意义。`,
-    )
+    return {
+      ok: false,
+      reason: `单元 ${element.id} 的两端结点重合（长度为零）：定不出局部轴，端力不可能有物理意义。`,
+    }
   }
-  const { e1: ex, e2: ey, e3: ez } = frameAxes(p1, p2)
+  const axes = frameAxes(p1, p2)
+  const { e2: ey, e3: ez } = axes
 
   // ── 截面特性（A/Iu/Iv + 纤维距离 + 剪切面积） ──────────────
-  const section = stressSection(element, ex)
-  if (typeof section === 'string') return skipped(element.id, section)
+  const section = stressSection(element, axes.e1)
+  if (typeof section === 'string') return { ok: false, reason: section }
 
   // ── 局部 y/z 系惯性矩与惯性积 ─────────────────────────────
-  const u = section.u
-  const v = section.v
+  const { u, v } = section
   // 四角纤维的局部 y/z 坐标（与投影共用同一组方向余弦）。
   const dotEyU = dot(ey, u)
   const dotEyV = dot(ey, v)
@@ -557,12 +677,13 @@ function elementStress(
   const iy = section.Iy ?? projectedMoments.I2
   const iz = section.Iz ?? projectedMoments.I3
   if (!(iy > 0) || !(iz > 0)) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 的局部 y/z 系惯性矩为 Iy=${formatNumber(iy)}、Iz=${formatNumber(iz)}：` +
+    return {
+      ok: false,
+      reason:
+        `单元 ${element.id} 的局部 y/z 系惯性矩为 Iy=${formatNumber(iy)}、Iz=${formatNumber(iz)}：` +
         '必须为正的有限数（新 IR 直接用 props 的 Iy/Iz；旧 IR 由 Iu/Iv 按 bDir/hDir 投影）。' +
         '截面方向 bDir/hDir 必须与杆轴垂直、并张成垂直于杆轴的平面，否则弯曲应力无从谈起。',
-    )
+    }
   }
 
   // 惯性积：缺省 = 0；显式 0 与浮点残差（例如 beta=90° 的 cos(π/2)）同样按 0 处理，
@@ -575,14 +696,15 @@ function elementStress(
   // K = Iy·Iz − Iyz² 是截面惯性矩矩阵的行列式；非正定 ⇒ 弯曲刚度矩阵退化/不定。
   const det = iyz === 0 ? iy * iz : iy * iz - iyz * iyz
   if (!(det > 0) || !Number.isFinite(det)) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 的截面惯性矩矩阵退化或非正定：Iy·Iz − Iyz² = ${formatNumber(det)}` +
+    return {
+      ok: false,
+      reason:
+        `单元 ${element.id} 的截面惯性矩矩阵退化或非正定：Iy·Iz − Iyz² = ${formatNumber(det)}` +
         `（Iy=${formatNumber(iy)}、Iz=${formatNumber(iz)}、Iyz=${formatNumber(iyz)}）。` +
         '物理上必须 Iy·Iz > Iyz² 且两者都是正的有限数，否则两个弯曲平面耦合后的' +
         '刚度矩阵退化或不定，解出来的位移与应力都没有意义。出现它说明 props 的 ' +
         'Iy/Iz/Iyz（或 Iu/Iv 与 sectionAngle）自相矛盾，请检查派生结果或外部 IR。',
-    )
+    }
   }
 
   const projectedShear = projectShearAreas(
@@ -593,21 +715,117 @@ function elementStress(
   const asY = projectedShear.As2
   const asZ = projectedShear.As3
   if (!(asY > 0) || !(asZ > 0)) {
-    return skipped(
-      element.id,
-      `单元 ${element.id} 的 Asu/Asv 投影到 femrs 局部轴后为 ${formatNumber(asY)} / ${formatNumber(asZ)}：` +
+    return {
+      ok: false,
+      reason:
+        `单元 ${element.id} 的 Asu/Asv 投影到 femrs 局部轴后为 ${formatNumber(asY)} / ${formatNumber(asZ)}：` +
         '投影后的剪切面积必须为正（或 Infinity）。为 0 说明 bDir/hDir 与杆轴的关系不成立。',
-    )
+    }
   }
 
-  // ── 端力取值 ────────────────────────────────────────────
   const local = (offset: number): number => endForces.values[start + offset]!
-  const axialAt = (end: ElementEnd): number =>
-    (end === 'i' ? -local(0) : local(6)) / section.A
+  return {
+    ok: true,
+    inputs: {
+      section,
+      iy,
+      iz,
+      iyz,
+      det,
+      asY,
+      asZ,
+      local,
+      u,
+      v,
+      ey,
+      ez,
+      dotEyU,
+      dotEyV,
+      dotEzU,
+      dotEzV,
+    },
+  }
+}
+
+/** 一端的轴向正应力（Pa，拉正压负）：i 端 `−local[0]/A`、j 端 `+local[6]/A`。 */
+function axialStressAt(inputs: FrameStressInputs, end: ElementEnd): number {
+  return (end === 'i' ? -inputs.local(0) : inputs.local(6)) / inputs.section.A
+}
+
+/** 一端的截面内力矩（不是节点力矩本身；符号见文件头）。 */
+function sectionMomentAt(
+  inputs: FrameStressInputs,
+  end: ElementEnd,
+): { readonly my: number; readonly mz: number } {
+  return end === 'i'
+    ? { my: -inputs.local(4), mz: -inputs.local(5) }
+    : { my: inputs.local(10), mz: inputs.local(11) }
+}
+
+/**
+ * 一端的四角纤维正应力（顺序固定：`(+cU,+cV)`、`(+cU,−cV)`、`(−cU,+cV)`、`(−cU,−cV)`）。
+ *
+ * `coupled=false` 是既有语义（忽略 `Iyz`），`true` 是含耦合的完整公式；
+ * 两者在 `Iyz = 0` 时逐位相同（由 `stress.test.ts` 的 deepEqual 钉住）。
+ */
+function cornerStressesAt(
+  inputs: FrameStressInputs,
+  end: ElementEnd,
+  coupled: boolean,
+): readonly number[] {
+  const { section, iy, iz, iyz, det, dotEyU, dotEyV, dotEzU, dotEzV } = inputs
+  const moment = sectionMomentAt(inputs, end)
+  const axialStress = axialStressAt(inputs, end)
+  const values: number[] = []
+  for (const signU of [1, -1] as const) {
+    for (const signV of [1, -1] as const) {
+      const uCoord = signU * section.cU
+      const vCoord = signV * section.cV
+      const y = uCoord * dotEyU + vCoord * dotEyV
+      const z = uCoord * dotEzU + vCoord * dotEzV
+      values.push(
+        coupled
+          ? axialStress +
+              ((iz * moment.my + iyz * moment.mz) * z) / det -
+              ((iy * moment.mz + iyz * moment.my) * y) / det
+          : axialStress + (moment.my * z) / iy - (moment.mz * y) / iz,
+      )
+    }
+  }
+  return values
+}
+
+/**
+ * 单个单元的应力恢复（极值口径）。
+ *
+ * 顺序是刻意的：**先判单元类型与端力布局，再碰 props**——
+ * 前者决定"这套公式是否适用"，后者只在适用时才需要。
+ * 判定与截面解析已抽到 {@link resolveFrameStressInputs}，与分量出口
+ * {@link frameStressComponents} 共用同一份，避免两处各判一遍。
+ */
+function elementStress(
+  element: AnalysisElement,
+  endForces: ElementLocalEndForces,
+  segmentByElementId: ReadonlyMap<number, number>,
+  nodeById: ReadonlyMap<number, Vector3>,
+  filteredSegments: readonly LocalBasisEndForceSkip[],
+): ElementStressExtremes {
+  const resolved = resolveFrameStressInputs(
+    element,
+    endForces,
+    segmentByElementId,
+    nodeById,
+    filteredSegments,
+  )
+  if (!resolved.ok) return skipped(element.id, resolved.reason)
+  const inputs = resolved.inputs
+  const { section, iyz, asY, asZ, local } = inputs
+  const { u, v, ey, ez } = inputs
+
+  // ── 端力取值 ────────────────────────────────────────────
+  const axialAt = (end: ElementEnd): number => axialStressAt(inputs, end)
   const momentAt = (end: ElementEnd): { readonly my: number; readonly mz: number } =>
-    end === 'i'
-      ? { my: -local(4), mz: -local(5) }
-      : { my: local(10), mz: local(11) }
+    sectionMomentAt(inputs, end)
 
   const ends: readonly ElementEnd[] = ['i', 'j']
   const axialCandidates: readonly { readonly value: number; readonly end: ElementEnd }[] =
@@ -648,30 +866,11 @@ function elementStress(
   const corners: { readonly value: number; readonly end: ElementEnd }[] = []
   const cornersWithIyz: { readonly value: number; readonly end: ElementEnd }[] = []
   for (const end of ends) {
-    const moment = momentAt(end)
-    const axialStress = axialAt(end)
-    for (const signU of [1, -1] as const) {
-      for (const signV of [1, -1] as const) {
-        const uCoord = signU * section.cU
-        const vCoord = signV * section.cV
-        const y = uCoord * dotEyU + vCoord * dotEyV
-        const z = uCoord * dotEzU + vCoord * dotEzV
-        corners.push({
-          value: axialStress + (moment.my * z) / iy - (moment.mz * y) / iz,
-          end,
-        })
-        if (iyz !== 0) {
-          // 见文件头「惯性积 Iyz」一节：由 ∫σ=N、∫zσ=M_y、−∫yσ=M_z 解出的
-          // a、b 代回 σ = N/A + a·y + b·z。
-          cornersWithIyz.push({
-            value:
-              axialStress +
-              ((iz * moment.my + iyz * moment.mz) * z) / det -
-              ((iy * moment.mz + iyz * moment.my) * y) / det,
-            end,
-          })
-        }
-      }
+    for (const value of cornerStressesAt(inputs, end, false)) corners.push({ value, end })
+    // 见文件头「惯性积 Iyz」一节：由 ∫σ=N、∫zσ=M_y、−∫yσ=M_z 解出的
+    // a、b 代回 σ = N/A + a·y + b·z。
+    if (iyz !== 0) {
+      for (const value of cornerStressesAt(inputs, end, true)) cornersWithIyz.push({ value, end })
     }
   }
   const normal = extremesOf(corners)
@@ -727,6 +926,102 @@ function elementStress(
     ...(section.approximations.length === 0
       ? {}
       : { approximations: section.approximations }),
+  }
+}
+
+/* ─────────────────────────── 框架应力分量 ─────────────────────────── */
+
+/**
+ * 逐 **frame 单元**恢复截面应力分量（Pa；轴向保留符号，剪应力/冯米斯非负）。
+ *
+ * 与 {@link elementStressExtremes} 共用 {@link frameElementAccess} +
+ * {@link resolveFrameStressInputs}：同一套 `skipped` 判定、同一组截面特性与
+ * 投影惯性矩（含 `Iyz` 耦合）。差别只在**输出形状**——极值出口给 min/max，
+ * 这里给两端的四分量，供演示服务端聚合成构件云图。
+ *
+ * 纯函数，不抛异常；单位 Pa（文档层 SI），客户端显示时才换算 MPa。
+ */
+export function frameStressComponents(
+  model: AnalysisModel,
+  caseResult: CaseResult,
+): readonly FrameStressComponents[] {
+  const access = frameElementAccess(model, caseResult)
+  if (!access.ok) {
+    return model.elements.map((element) => ({
+      elementId: element.id,
+      skipped: access.reason,
+    }))
+  }
+  return model.elements.map((element) => {
+    const resolved = resolveFrameStressInputs(
+      element,
+      access.endForces,
+      access.segmentByElementId,
+      access.nodeById,
+      access.filteredSegments,
+    )
+    if (!resolved.ok) return { elementId: element.id, skipped: resolved.reason }
+    return frameStressOfElement(element.id, resolved.inputs)
+  })
+}
+
+/** 一端的四个应力分量。 */
+interface FrameStressAtEnd {
+  readonly axial: number
+  readonly shearY: number
+  readonly shearZ: number
+  readonly vonMises: number
+}
+
+/**
+ * 一端的四分量：轴力 `N/A`、两向平均剪应力 `|V|/A_s`、以及由**四角纤维
+ * |σ| 最大者**与两个剪应力合成的冯米斯应力。
+ *
+ * 「|σ| 最大者」取的是**有符号**的 σ（再平方进 vm），所以受拉/受压侧的选择
+ * 不影响 vm 的数值——但保留符号能让单测直接对拍四角公式。
+ */
+function frameStressAtEnd(inputs: FrameStressInputs, end: ElementEnd): FrameStressAtEnd {
+  const { asY, asZ, iyz } = inputs
+  const axial = axialStressAt(inputs, end)
+  const shearY = Math.abs(inputs.local(end === 'i' ? 1 : 7)) / asY
+  const shearZ = Math.abs(inputs.local(end === 'i' ? 2 : 8)) / asZ
+  let sigma = 0
+  let hasCorner = false
+  for (const value of cornerStressesAt(inputs, end, iyz !== 0)) {
+    if (!hasCorner || Math.abs(value) > Math.abs(sigma)) {
+      sigma = value
+      hasCorner = true
+    }
+  }
+  const vonMises = Math.sqrt(sigma * sigma + 3 * (shearY * shearY + shearZ * shearZ))
+  return { axial, shearY, shearZ, vonMises }
+}
+
+/** 把一端的四分量装成单元级结果；非有限值一律跳过（不给假数）。 */
+function frameStressOfElement(
+  elementId: number,
+  inputs: FrameStressInputs,
+): FrameStressComponents {
+  const i = frameStressAtEnd(inputs, 'i')
+  const j = frameStressAtEnd(inputs, 'j')
+  const values = [i.axial, i.shearY, i.shearZ, i.vonMises, j.axial, j.shearY, j.shearZ, j.vonMises]
+  if (!values.every((value) => Number.isFinite(value))) {
+    return {
+      elementId,
+      skipped:
+        `单元 ${elementId} 的框架应力分量出现非有限值（端力或截面特性里可能有未校验的极端数）。` +
+        '结果不可信时不给应力——跳过坏值再报一个"看起来正常"的分量等于把坏结果洗白。',
+    }
+  }
+  return {
+    elementId,
+    axial: { i: i.axial, j: j.axial },
+    shearY: { i: i.shearY, j: j.shearY },
+    shearZ: { i: i.shearZ, j: j.shearZ },
+    vonMises: { i: i.vonMises, j: j.vonMises },
+    ...(inputs.section.approximations.length === 0
+      ? {}
+      : { approximations: inputs.section.approximations }),
   }
 }
 
