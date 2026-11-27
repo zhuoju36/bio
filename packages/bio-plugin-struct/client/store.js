@@ -640,6 +640,12 @@ export const store = {
           this.timeHistories = normalizeTimeHistories(snapshot.timeHistories)
           this.resultStep = 1
         }
+        // P150：打开项目时 `/api/struct/state` 可能已带有服务端恢复的 run
+        // （重启后不求解）。只在 store 还没有结果时应用：求解响应与新快照
+        // 谁先到都可以，后到的旧快照不能覆盖新结果。
+        if (this.solution === null && snapshot !== null && typeof snapshot === 'object') {
+          applySnapshotRun(snapshot.run)
+        }
       }
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
@@ -1642,6 +1648,59 @@ export function applySolutionPayload(payload) {
     void store.ensureFrameStress()
   }
   return true
+}
+
+/**
+ * 把 `/api/struct/state` 里的**已恢复结果**（`snapshot.run`）落回视口 store。
+ *
+ * 为什么需要单独一层：`/api/solve` 返回的是 `{ cases: [...] }` 数组，而
+ * `/api/struct/state.run` 是 `SerializedAnalysisRun`（`result.cases` 按名字索引，
+ * 内含 modal / buckling / timeHistories）。不转换的话，重启恢复后服务端有结果、
+ * 浏览器却仍显示“尚未求解”——P150 的结果持久化只在服务端生效。
+ *
+ * 只在 `solution === null`（打开项目）时调用；求解响应/刷新两条通道后到者
+ * 不能覆盖新结果（`refreshDocument` 的调用点负责判空）。
+ *
+ * @param {unknown} run `StructSnapshot.run`（SerializedAnalysisRun）
+ * @returns {boolean} 是否应用
+ */
+export function applySnapshotRun(run) {
+  if (!isRecord(run) || !isRecord(run.result)) return false
+  const rawCases = run.result.cases
+  if (!isRecord(rawCases)) return false
+  const cases = []
+  for (const [name, item] of Object.entries(rawCases)) {
+    if (typeof name !== 'string' || name === '' || !isRecord(item)) continue
+    cases.push({ name, ...item })
+  }
+  const modal = run.result.modal
+  const buckling = run.result.buckling
+  const timeHistories = run.result.timeHistories
+  const hasTime =
+    isRecord(timeHistories) && Object.keys(timeHistories).length > 0
+  // 没有任何可显示结果（只有 not-run 状态表）时不要造一个空 solution：
+  // 那会让界面从“尚未求解”变成“有结果但没有任何工况”。
+  if (cases.length === 0 && !isRecord(modal) && !isRecord(buckling) && !hasTime) {
+    return false
+  }
+  const applied = applySolutionPayload({
+    cases,
+    ...(isRecord(run.result.statuses) ? { statuses: run.result.statuses } : {}),
+    ...(isRecord(run.result.problems) ? { problems: run.result.problems } : {}),
+    ...(isRecord(run.result.provenance) ? { provenance: run.result.provenance } : {}),
+    ...(isRecord(modal) ? { modal } : {}),
+    ...(isRecord(buckling) ? { buckling } : {}),
+    ...(isRecord(timeHistories) ? { timeHistories } : {}),
+    ...(typeof run.solverId === 'string' ? { solverId: run.solverId } : {}),
+    ...(typeof run.inputHash === 'string' ? { inputHash: run.inputHash } : {}),
+    ...(typeof run.elapsedMs === 'number' ? { elapsedMs: run.elapsedMs } : {}),
+  })
+  if (applied && cases.length === 0 && store.caseName === null && hasTime) {
+    // 只有时程结果时没有静力工况名；把当前工况落到第一条时程，步/帧下拉才有
+    // 可查的历史（与 solve-case 的 setCase 事件同一结果）。
+    store.caseName = Object.keys(timeHistories)[0] ?? null
+  }
+  return applied
 }
 
 /**
