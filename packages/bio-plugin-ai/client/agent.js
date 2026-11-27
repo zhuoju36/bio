@@ -20,6 +20,17 @@
  * 界面还没有机会画卡片；所以这里把循环**暂停**，由调用方在用户点了"应用"之后
  * 调 `apply()` 继续同一个会话（`cancel()` 丢弃并告诉模型"用户取消了"）。
  *
+ * ## 停止 / 中途补充 / 计划执行（ADR-0039）
+ *
+ * - `signal`：`AbortController` 的中止信号。检查点在**每个 step 之前**、模型
+ *   返回之后、每个工具调用之后——停止后不再发起新 step；在途只读结果丢弃并标
+ *   `cancelled`；**已经执行的写操作不回滚**（`writesApplied` 交给界面说明）。
+ * - `takeSteers`：每个 step 边界调用一次，返回用户中途补充的指令；它们作为
+ *   user 消息（带"（用户中途补充）"标记）注入**下一次**模型调用。
+ * - `autoApplyWrites`：计划被用户批准后执行写任务时使用。提案事件仍然发出
+ *   （审计与界面都要看到），但不再暂停等第二次点击——计划批准就是那次确认；
+ *   不可撤销操作仍逐条走 `onConfirm`。
+ *
  * 其余三条刻意的决定（与旧版一致）：
  *
  * 1. **工具结果回给模型的是规范值（JSON），不是给人看的那句话。**
@@ -384,8 +395,23 @@ export function createAgent(options) {
   }
 
   /** 执行一次只读调用，发 `tool` 事件并返回规范值。`name` 已经是真实名。 */
-  const invokeRead = async (state, name, args, impact) => {
+  const invokeRead = async (state, name, args, impact, signal) => {
     const outcome = await callTool(state.tools, name, args, undefined)
+    // 停止后到达的只读结果**丢掉**：它不是用户要的答案，继续显示会让人
+    // 误以为"停止前它算完了"。
+    if (signal?.aborted === true) {
+      state.onEvent({
+        type: 'tool',
+        name,
+        ok: false,
+        message: '已停止：这次只读调用的结果已丢弃',
+        arguments: args,
+        impact,
+        readOnly: true,
+        cancelled: true,
+      })
+      return { ok: false, error: '已停止：结果丢弃', cancelled: true }
+    }
     state.onEvent({
       type: 'tool',
       name,
@@ -457,6 +483,7 @@ export function createAgent(options) {
       }
     }
 
+    if (outcome.ok === true) state.writesApplied += 1
     state.onEvent({
       type: 'tool',
       name,
@@ -552,13 +579,27 @@ export function createAgent(options) {
       const { impact } = classifyImpact(name, declarations)
 
       if (impact === 'read') {
-        const outcome = await invokeRead(state, name, parsed.args, impact)
+        const outcome = await invokeRead(state, name, parsed.args, impact, state.signal)
         state.messages.push(toolMessage(call, outcome))
+        if (state.signal?.aborted === true) return stoppedResult(state)
         continue
       }
 
-      // 变更类：先暂停。工具一次都不能调——这就是"提案"的含义。
+      // 变更类：先建提案（预览 / 影响面始终要给用户看）。
       const proposal = await buildProposal(state, name, parsed.args, impact)
+
+      // 计划执行：用户已经批准了整份计划（含这条写任务的验收标准），
+      // 提案不再暂停——否则一条计划要点几十次"应用"。不可撤销操作仍由
+      // invokeChange 里的 onConfirm 逐条确认。
+      if (state.autoApplyWrites === true) {
+        state.onEvent({ type: 'proposal', proposal, autoApplied: true })
+        const outcome = await invokeChange(state, name, parsed.args, impact)
+        state.messages.push(toolMessage(call, outcome))
+        if (state.signal?.aborted === true) return stoppedResult(state)
+        continue
+      }
+
+      // 交互式对话：先暂停。工具一次都不能调——这就是"提案"的含义。
       state.pending = {
         call,
         name,
@@ -573,18 +614,73 @@ export function createAgent(options) {
     return null
   }
 
+  /** 停止结果：保留消息与"已生效的写"计数，调用方据此向用户说明。 */
+  const stoppedResult = (state) => {
+    const text =
+      state.writesApplied > 0
+        ? `已停止；此前 ${state.writesApplied} 项修改已生效（不可自动回滚，可用撤销恢复）。`
+        : '已停止；本次没有修改模型。'
+    state.onEvent({ type: 'stopped', text, writesApplied: state.writesApplied })
+    session = null
+    return {
+      status: 'stopped',
+      text,
+      messages: state.messages,
+      writesApplied: state.writesApplied,
+    }
+  }
+
+  /** 在下一个 step 边界注入中途补充的指令。 */
+  const injectSteers = (state) => {
+    if (state.steps === 0) return
+    if (typeof state.takeSteers !== 'function') return
+    let steers = []
+    try {
+      steers = state.takeSteers()
+    } catch {
+      steers = []
+    }
+    if (!Array.isArray(steers) || steers.length === 0) return
+    for (const raw of steers) {
+      const text = typeof raw === 'string' ? raw : raw?.content
+      if (typeof text !== 'string' || text.trim() === '') continue
+      const marked = `（用户中途补充）${text}`
+      state.messages.push({ role: 'user', content: marked })
+      state.onEvent({ type: 'steer', text, message: marked })
+    }
+  }
+
   /** 循环主体：对话 → 工具 → 再对话，直到结论、上限或提案暂停。 */
   const continueLoop = async (state) => {
     while (state.steps < maxSteps) {
+      if (state.signal?.aborted === true) return stoppedResult(state)
+      injectSteers(state)
       state.steps += 1
       state.onEvent({ type: 'step', step: state.steps })
 
       // 传副本：调用方（或测试）拿到的请求不应该被后续 push 追改，
       // 否则"当时发出去的是什么"会变成不可复现的问题。
-      const reply = await chat({
-        messages: [...state.messages],
-        tools: state.schemas.length === 0 ? undefined : state.schemas,
-      })
+      const reply = await chat(
+        {
+          messages: [...state.messages],
+          tools: state.schemas.length === 0 ? undefined : state.schemas,
+          ...(state.role === undefined ? {} : { role: state.role }),
+        },
+        {
+          ...(state.signal === undefined ? {} : { signal: state.signal }),
+          onDelta: (text) => {
+            if (typeof text === 'string' && text !== '') state.onEvent({ type: 'delta', text })
+          },
+        },
+      )
+      if (state.signal?.aborted === true) {
+        const message = reply?.message ?? reply
+        const content = message?.content ?? null
+        if (typeof content === 'string' && content !== '') {
+          state.messages.push({ role: 'assistant', content })
+        }
+        return stoppedResult(state)
+      }
       const message = reply?.message ?? reply
       const content = message?.content ?? null
       const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : []
@@ -640,6 +736,7 @@ export function createAgent(options) {
       })
     }
     state.messages.push(toolMessage(pending.call, outcome))
+    if (state.signal?.aborted === true) return stoppedResult(state)
 
     const paused = await processCalls(state, pending.rest, 0)
     if (paused !== null) return paused
@@ -652,10 +749,14 @@ export function createAgent(options) {
      *
      * @param userText 用户这次说的话
      * @param runOptions.history 之前的对话（不含系统提示词）
-     * @param runOptions.onEvent 进度回调：`step` / `tool` / `proposal` / `confirm` /
-     *   `assistant` / `no-tools`
-     * @returns `{ status, text?, proposal?, messages }`；`status` 为
-     *   `done` / `limit` / `proposal` / `no-tools`
+     * @param runOptions.onEvent 进度回调：`step` / `delta` / `steer` / `tool` /
+     *   `proposal` / `confirm` / `assistant` / `stopped` / `no-tools`
+     * @param runOptions.signal 中止信号：停止后不再发起新 step
+     * @param runOptions.takeSteers 每个 step 边界取用户中途补充的指令
+     * @param runOptions.autoApplyWrites 计划批准后自动应用写提案（不可逆仍二次确认）
+     * @param runOptions.role 交给 chat 的角色（planner / modeler / reviewer）
+     * @returns `{ status, text?, proposal?, messages, writesApplied? }`；`status` 为
+     *   `done` / `limit` / `proposal` / `stopped` / `no-tools`
      */
     async run(userText, runOptions = {}) {
       if (session !== null && session.pending !== null) {
@@ -700,6 +801,11 @@ export function createAgent(options) {
           toToolSchema(fn, toolNames.modelNameByReal.get(fn.name) ?? fn.name),
         ),
         pending: null,
+        signal: runOptions.signal,
+        takeSteers: runOptions.takeSteers,
+        autoApplyWrites: runOptions.autoApplyWrites === true,
+        role: runOptions.role,
+        writesApplied: 0,
       }
       return continueLoop(session)
     },
