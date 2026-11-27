@@ -27,7 +27,7 @@ import { endDisplacementsOf } from './end-displacements.ts'
 import type { SolvedElementEndDisplacements } from './end-displacements.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
-import { solidStressesOf } from './solid-stress.ts'
+import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
 import type { SolvedSolidStress } from './solid-stress.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
@@ -308,6 +308,7 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
     // 这里只负责序列化；缺省 → 键不出现，不补空表。
     const elementEndDisplacements = endDisplacementsOf(value.elementEndDisplacements)
     const solidStresses = solidStressesOf(value.solidStresses)
+    const solidStressesSkipped = solidStressSkipsOf(value.solidStressesSkipped)
     const springForces = value.springForces
     const autoConstrained = value.autoConstrained
     return {
@@ -320,6 +321,8 @@ function casesOf(result: SolveResult): readonly SolvedCase[] {
       ...(elementEndDisplacements === undefined ? {} : { elementEndDisplacements }),
       // 实体应力：缺省 → 键不出现（组合结果没有该字段，不是"应力为零"）。
       ...(solidStresses === undefined ? {} : { solidStresses }),
+      // P5.2：hex8-tl 没有应力恢复 → 显式 skipped（含原因），不是应力 0。
+      ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
       // 自动约束：非空 → 普通数组；缺省 = 没有，不补空数组（见 SolvedCase）。
       ...(autoConstrained === undefined || autoConstrained.length === 0
         ? {}
