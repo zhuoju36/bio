@@ -248,8 +248,6 @@ test('members translate：拒绝时文档与撤销栈都不变（刚性连接锚
   // 落在 (0,0,0)，会让刚性连接继续有锚点，所以这里单独造一份没有 Link 的文档。
   const document: ProjectDocument = {
     ...baseDocument(),
-    links: undefined,
-    isolatedNodes: undefined,
   }
   delete (document as { links?: unknown }).links
   delete (document as { isolatedNodes?: unknown }).isolatedNodes
