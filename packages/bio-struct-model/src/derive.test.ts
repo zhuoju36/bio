@@ -154,7 +154,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.cases?.length, 0)
   assert.equal(
     result.fingerprint,
-    'default/v28',
+    'default/v29',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -967,7 +967,7 @@ test('派生：shell4 的 points 必须恰好是两个对角角点（4 个会被
       },
     ],
   })
-  assert.throws(() => deriveAnalysisModel(model), /points 表示两个\*\*对角角点\*\*/)
+  assert.throws(() => deriveAnalysisModel(model), /points 表示两个\*\*锚点角点\*\*/)
 })
 
 /* ─────────── behavior='load-only'：虚面不参与刚度，只做导荷 ─────────── */

@@ -20,6 +20,7 @@ import {
   PRINCIPAL_ANGLE_RANGE,
   MEMBRANE4_ELEMENT_TYPE,
   PLATE4_ELEMENT_TYPE,
+  SHELL3_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_LOAD_COMPONENTS,
@@ -49,6 +50,8 @@ import {
   isFrameKind,
   isNotImplementedCaseType,
   isPlateMembraneElementType,
+  isShell3ElementType,
+  isSurfaceElementType,
   isSolidElementType,
   isSolidKind,
   isQuadSurfaceElementType,
@@ -69,6 +72,7 @@ import {
   sectionHeight,
   solidElementTypeForVertexCount,
   solidVolumeIssue,
+  surfaceCornerCount,
   STANDARD_GRAVITY,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -282,7 +286,7 @@ function isPoint3(value: unknown): value is Point3 {
  *  - 默认规则产出的两结点杆单元（`frame3d` 与共旋 `frame3d-corotational`）**恰好两个结点**：
  *    3/4 个控制点会被切成 3/4 结点，IR 校验发现不了，到求解器才拒绝——错误离原因太远；
  *  - `shell4` 的 `points` 是**两个对角角点**（壳的 4 个结点在 `corners` 上，
- *    见 {@link shellCorners}）：多于/少于两个都意味着"用户以为 points 就是壳结点"，
+ *    见 {@link surfaceCorners}）：多于/少于两个都意味着"用户以为 points 就是壳结点"，
  *    必须显式说清。
  */
 function assertPoints(member: StructMember, type: string): void {
@@ -315,10 +319,10 @@ function assertPoints(member: StructMember, type: string): void {
         '多控制点请拆成多根构件，或改用能表达多结点的单元类型（自定义 DerivationRules.elementTypeFor）。',
     )
   }
-  if (isQuadSurfaceElementType(type) && points.length !== 2) {
+  if (isSurfaceElementType(type) && points.length !== 2) {
     throw new Error(
-      `构件 ${member.id}（${member.kind}）派生为 ${type} 时 points 表示两个**对角角点**，必须恰好 2 个，` +
-        `实际 ${points.length}；面单元（壳 / 纯板 / 纯膜）的四个结点请写在 corners 上` +
+      `构件 ${member.id}（${member.kind}）派生为 ${type} 时 points 表示两个**锚点角点**，必须恰好 2 个，` +
+        `实际 ${points.length}；面单元（三角壳 / 壳 / 纯板 / 纯膜）的 3/4 个结点请写在 corners 上` +
         '（沿周边顺序），不要把它们塞进 points——那会让"构件端点"锚点与单元结点各说各话。',
     )
   }
@@ -398,38 +402,43 @@ function assertDocumentLink(link: DocumentLink): void {
 }
 
 /**
- * 板 / 墙的四个角点 —— `shell4` 的 4 个结点。
+ * 面构件的角点 —— 三角面（3 个，`shell3`）/ 四角面（4 个，`shell4` / `plate4` / `membrane4`）。
  *
  * ## 为什么这里是"硬要求"而不是回退到 `points`
  *
- * `points` 契约只有两个角点，而壳需要 4 个结点。用两个角点 + 宽度方向推导其余两点
- * 会**隐含矩形假设**并引入新的方向字段（见 `DocumentMember.corners` 的完整取舍）；
- * 这里选择显式四角点：缺 `corners` 就报错，绝不按"大概是个矩形"猜。
+ * `points` 契约只有两个角点，而面单元需要 3 / 4 个结点。用两个角点 + 宽度方向推导
+ * 其余点会**隐含矩形假设**并引入新的方向字段（见 `DocumentMember.corners` 的完整取舍）；
+ * 这里选择显式角点：缺 `corners` 就报错，绝不按"大概是个矩形"猜。
  *
  * ## 校验内容
  *
- *  - 恰好 4 个合法三维点（米）；
- *  - **与 `points` 一致**：`points[0]` ↔ `corners[0]`、`points[last]` ↔ `corners[2]`
- *    （结点容差内）。壳结点来自 `corners`，而构件端点锚点（支座 / 结点荷载）
+ *  - **恰好 3 或 4 个**合法三维点（米）；5 个及以上既不是三角面也不是四角面；
+面单元结点来自 `corners`，而构件端点锚点（支座 / 结点荷载）
  *    按 `points` 落结点——两者不一致时锚点会落在不存在的坐标上，
  *    或（更糟）被当成另一根构件的结点。必须在派生阶段显式失败。
- *  - 相邻角点在结点容差内不重合、四边形面积非零：否则 `nodeOf` 会把两个角点合并
+ *  - 相邻角点在结点容差内不重合、面积非零：否则 `nodeOf` 会把两个角点合并
  *    成同一结点，内核收到退化单元才报错，错误离原因太远。
  *
  * 共面性**不**在这里阻断：内核 `Shell4` 用对角线叉积定法向，会把翘曲四边形投影到
  * 自己的局部平面（近似）；文档校验对非共面给 warning（`member-corners-non-planar`）。
+ * 三角面三点自然共面，没有这条检查。
+ *
+ * 顺序**不做**自交判定：自交多边形（"8"字形）的 Newell 面积可能非零，三角化
+ * 阶段（`plan-dxf.ts` 的耳切）会把它判成"非简单多边形"并 skipped；文档层手写
+ * 一块自交面属于用户明确的错误几何，派生只保证"面积非零、结点不重合"。
  */
-function shellCorners(
-  member: StructMember,
-  tolerance: number,
-): readonly [Point3, Point3, Point3, Point3] {
+export type SurfaceCornerSet =
+  | readonly [Point3, Point3, Point3]
+  | readonly [Point3, Point3, Point3, Point3]
+
+function surfaceCorners(member: StructMember, tolerance: number): SurfaceCornerSet {
   const raw: unknown = member.corners
-  if (!Array.isArray(raw) || raw.length !== 4) {
+  if (!Array.isArray(raw) || (raw.length !== 3 && raw.length !== 4)) {
     throw new Error(
-      `shell-corners-missing: 构件 ${member.id}（${member.kind}）派生为 shell4 需要 4 个角点 corners，` +
-        `实际 ${describeValue(raw)}。points 只有两个角点，不能靠"宽度方向"推出另外两个——` +
-        '那会隐含板/墙必为矩形的假设，非矩形时算出来的角点是错的且不会报错。' +
-        '请显式给出 corners（沿周边顺序的 4 个点，米）。',
+      `shell-corners-missing: 构件 ${member.id}（${member.kind}）派生为面单元需要 3 或 4 个角点 corners，` +
+        `实际 ${describeValue(raw)}。points 只有两个角点，不能靠"宽度方向"推出其余角点——` +
+        '那会隐含面必为矩形（或三角形）的假设，形状不对时算出来的角点是错的且不会报错。' +
+        '请显式给出 corners（沿周边顺序，米）：3 个 → shell3（三角面），4 个 → shell4 / plate4 / membrane4。',
     )
   }
   const items: readonly unknown[] = raw
@@ -441,8 +450,8 @@ function shellCorners(
       )
     }
   }
-  // 断言说明：长度已确认是 4、且逐点用 isPoint3 校验过；顺序就是文档给出的顺序。
-  const corners = items as readonly [Point3, Point3, Point3, Point3]
+  // 断言说明：长度已确认是 3 或 4、且逐点用 isPoint3 校验过；顺序就是文档给出的顺序。
+  const corners = items as unknown as SurfaceCornerSet
 
   const first = member.points[0]
   const last = member.points[member.points.length - 1]
@@ -453,13 +462,16 @@ function shellCorners(
     )
   }
   const sameNode = (a: Point3, b: Point3): boolean => nodeKey(a, tolerance) === nodeKey(b, tolerance)
+  // 锚点是 corners[0] 与 corners[2]（四角面的"对角角点"，P1 起的既有口径）。
+  // 三角面的 corners[2] 恰好是最后一个角点——同一条公式，不需要新增规则，
+  // 旧四角面文档因此逐位不变。
   if (!sameNode(first, corners[0]) || !sameNode(last, corners[2])) {
     throw new Error(
       `shell-corners-inconsistent: 构件 ${member.id}（${member.kind}）的 points 与 corners 不一致：` +
         `points 首点 (${first.join(', ')}) 应等于 corners[0] (${corners[0].join(', ')})，` +
         `points 末点 (${last.join(', ')}) 应等于 corners[2] (${corners[2].join(', ')})` +
-        `（结点容差 ${tolerance} m）。壳结点来自 corners，而构件端点锚点按 points 找结点；` +
-        '两份几何各说各话时，支座/荷载会锚到不存在的结点上。请把 points 改成对角角点。',
+        `（结点容差 ${tolerance} m）。面单元结点来自 corners，而构件端点锚点按 points 找结点；` +
+        '两份几何各说各话时，支座/荷载会锚到不存在的结点上。请把 points 改成首角点 / 对角角点。',
     )
   }
 
@@ -469,8 +481,8 @@ function shellCorners(
     if (sameNode(corner, next)) {
       throw new Error(
         `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的 corners 第 ${index + 1} 个与第 ` +
-          `${((index + 1) % 4) + 1} 个角点在结点容差（${tolerance} m）内重合；` +
-          '两个角点会被合并成同一结点，壳单元退化成三角形/零面积。请修正几何。',
+          `${((index + 1) % corners.length) + 1} 个角点在结点容差（${tolerance} m）内重合；` +
+          '两个角点会被合并成同一结点，面单元退化成零面积（三角面）/ 退化四边形。请修正几何。',
       )
     }
   }
@@ -504,9 +516,29 @@ function shellCorners(
   // 相对阈值：面积量级是 edgeScale²；零面积/共线在这里就挡住，不留给内核。
   if (edgeScale <= 0 || doubleArea <= 1e-12 * edgeScale * edgeScale) {
     throw new Error(
-      `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的四个 corners 共线或面积为零` +
-        `（2×面积 = ${doubleArea}，最长边 ${edgeScale} m）；壳单元的雅可比会为零，内核必然拒绝。` +
+      `member-corners-degenerate: 构件 ${member.id}（${member.kind}）的 ${corners.length} 个 corners 共线或面积为零` +
+        `（2×面积 = ${doubleArea}，最长边 ${edgeScale} m）；面单元的雅可比会为零，内核必然拒绝。` +
         '请检查角点顺序与坐标。',
+    )
+  }
+  return corners
+}
+
+/**
+ * 只导荷虚面的四个角点（导荷规则按矩形四边推导，必须有四条边）。
+ *
+ * 三角面**没有**只导荷路径：45° 屈服线分配是按矩形四边推导的，三角面要么
+ * 走 `shell3`（默认行为 shell），要么显式拒绝（`surface-triangle-behavior-*`）。
+ * 这里单独包一层，是为了让"哪条路径只要四角面"在类型上就能看出来。
+ */
+function quadCorners(member: StructMember, tolerance: number): readonly [Point3, Point3, Point3, Point3] {
+  const corners = surfaceCorners(member, tolerance)
+  if (corners.length !== 4) {
+    throw new Error(
+      `surface-triangle-behavior-unsupported: 构件 ${member.id}（${member.kind}）只有 3 个角点（三角面），` +
+        `但它需要四条边（surface.behavior='none' 的导荷按矩形四边推导）。` +
+        '三角面只允许 behavior=shell（派生 shell3）；只导荷 / 纯板 / 纯膜都没有三角面实现（P4.2）。' +
+        '请把该面补成 4 个角点（四边形），或把行为改回 shell。',
     )
   }
   return corners
@@ -751,6 +783,48 @@ function surfaceNoneHasNoElement(member: StructMember): Error {
       '它不派生任何单元，不应该走到单元选型 / 属性构造。' +
       '默认派生死会跳过它并把面荷载折算成周边框架的线荷载；' +
       '若你看到本错误，说明自定义 DerivationRules 绕过了派生入口的只导荷判定。',
+  )
+}
+
+/**
+ * 三角面（3 个 `corners`）**只允许** `surface.behavior = 'shell'`（派生 `shell3`）。
+ *
+ * 三角面的 `plate` / `membrane` / `none` 在 P4.1 里没有实现：纯板 / 纯膜是
+ * 四结点单元，只导荷面的 45° 屈服线规则也按矩形四边推导。把三角面"补成"四角面
+ * 会改变面积与刚度，而且没有任何地方会报错——所以派生在出 IR 之前显式失败。
+ */
+function triangleBehaviorUnsupported(member: StructMember, behavior: SurfaceBehavior): Error {
+  const alternative =
+    behavior === 'none'
+      ? '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则（P6.3 的网格编辑器也不改变这一点）。'
+      : `纯板 / 纯膜是 P4.1 的四结点单元（${PLATE4_ELEMENT_TYPE.id} / ${MEMBRANE4_ELEMENT_TYPE.id}），三角板膜归 P4.2。`
+  return new Error(
+    `surface-triangle-behavior-unsupported: 构件 ${member.id}（${member.kind}）的 corners 只有 3 个` +
+      `（三角面），但面刚度行为是 ${behavior}；三角面只允许 shell（派生 ${SHELL3_ELEMENT_TYPE.id}）。` +
+      alternative +
+      '请把该面补成 4 个角点（四边形），或把行为改回 shell。',
+  )
+}
+
+/**
+ * 三角壳（`shell3`）只支持**线性静力**。
+ *
+ * 内核 `addShell3` 只有线弹性刚度：没有共旋（非线性 / 弧长）、没有几何刚度
+ * `K_g`（屈曲 / P-Δ）、不收密度（模态质量恒为 0）。派生在这里显式拒绝，
+ * 而不是把模型交给求解器、让用户看到一条定位不到文档字段的错误。
+ *
+ * 与纯板 / 纯膜不同，**模态也不行**：它们的质量来自密度（`addPlate4` 收 density），
+ * 而 `addShell3` 没有这个参数，三角壳的质量恒为 0 —— 模态结果会是一条"有频率
+ * 但没有三角面质量"的假结果。
+ */
+function shell3AnalysisUnsupported(member: StructMember, analysisType: AnalysisType): Error {
+  return new Error(
+    `surface-triangle-analysis-unsupported: 构件 ${member.id}（${member.kind}）是三角面，` +
+      `派生为 ${SHELL3_ELEMENT_TYPE.id}，但本次派生的分析类型是 ${analysisType}：` +
+      '内核 addShell3 只有线弹性刚度——没有共旋单元（非线性 / 弧长）、没有几何刚度 K_g' +
+      '（屈曲 / P-Δ）、没有密度参数（模态质量恒为 0，频率会偏高）。' +
+      '三角面只在 **linear** 分析下可用；需要其它分析路径时请把该面改成四边形（shell4 / 纯板 / 纯膜）。' +
+      '按线性单元凑合求解会得到看起来正常、物理错误的结果。',
   )
 }
 
@@ -1873,7 +1947,7 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  *    得到，共旋壳的切线只对 Newton 大位移路径有意义；
  *    `p-delta` / `linear` / `modal` / `buckling` / `time-history` / `response-spectrum`
  *    下板墙一律是线性 `shell4`。壳需要 4 个结点，所以板/墙构件必须给 `corners`
- *    四角点（见 {@link shellCorners}）与带 `params.thickness` 的截面；
+ *    角点（见 {@link surfaceCorners}）与带 `params.thickness` 的截面；
  *  - **其余种类显式失败**：支撑 / 桁架杆需要只受轴力的单元（femrs 有 `truss`，
  *    本适配层尚未接通），基础需要弹簧/实体；按 `frame3d` 算会多出不存在弯矩，
  *    "看起来能算、实际错了"，所以不猜。
@@ -1923,8 +1997,21 @@ export const DEFAULT_RULES: DerivationRules = {
         : 'frame3d'
     }
     if (isSurfaceKind(member.kind)) {
-      switch (memberSurfaceBehavior(member)) {
+      // 三角面（3 个 corners）只允许 shell → shell3；其它行为显式 fail-closed
+      // （纯板 / 纯膜是四结点单元，只导荷的 45° 屈服线按矩形四边推导）。
+      const cornerCount = surfaceCornerCount(member.corners)
+      const behavior = memberSurfaceBehavior(member)
+      if (cornerCount === 3 && behavior !== 'shell') {
+        throw triangleBehaviorUnsupported(member, behavior)
+      }
+      switch (behavior) {
         case 'shell':
+          // 三角面（3 结点）→ shell3：内核 addShell3 只有线性刚度，所以只放行
+          // linear；其它分析类型在派生阶段就显式失败（见 shell3AnalysisUnsupported）。
+          if (cornerCount === 3) {
+            if (analysisType !== 'linear') throw shell3AnalysisUnsupported(member, analysisType)
+            return SHELL3_ELEMENT_TYPE.id
+          }
           // 与框架同一个立场：几何非线性分析里"只让框架大位移、面仍是小位移"
           // 会让"面大位移"名不副实。内核自 `addShell4Corotational` 起有了共旋
           // MITC4 壳，两条非线性路径（力控制的 nonlinear-static 与 λ 未知量的
@@ -1940,8 +2027,10 @@ export const DEFAULT_RULES: DerivationRules = {
         case 'none':
           throw surfaceNoneHasNoElement(member)
         case 'plate':
+          if (cornerCount === 3) throw triangleBehaviorUnsupported(member, 'plate')
           return plateMembraneTypeFor(member, 'plate', analysisType)
         case 'membrane':
+          if (cornerCount === 3) throw triangleBehaviorUnsupported(member, 'membrane')
           return plateMembraneTypeFor(member, 'membrane', analysisType)
       }
     }
@@ -2139,6 +2228,12 @@ export const DEFAULT_RULES: DerivationRules = {
   //             **没有阶段的文档 IR 逐位不变**（`stages` 字段根本不出现，
   //             `inputHash` 与 v26 相同）；只有阶段化文档的派生结果形状变了，
   //             所以提升指纹。本版**不接求解器**：阶段子模型只产出 IR 与哈希。
+  //  v28 → v29：**三角面进入派生（P6.2，ADR-0038）**。面构件的 `corners` 放宽为
+  //             3 或 4 个：3 个派生 **`shell3`**（新的单元类型，props 为
+  //             E / ν / thickness，**不带 density**），4 个仍走既有 shell4 /
+  //             plate4 / membrane4（IR 逐位不变）。三角面的面荷载 / 温度 / 自重 /
+  //             非线*** 分析路径在派生阶段显式拒绝。没有三角面的文档 IR 逐位不变，
+  //             所以只有含三角面的文档需要让旧结果过期。
   //  v27 → v28：**工况即分析（ADR-0024）**。文档 → IR 的映射整体改了形状：
   //             `analysisType` + `loadCases: LoadCase[]` 变成
   //             `cases: AnalysisCase[]`（每条工况自带 `type` 与 `spec`）；
@@ -2147,7 +2242,7 @@ export const DEFAULT_RULES: DerivationRules = {
   //             `isolatedNodes` 只服务画布/吸附，**不进 IR**。
   //             这些都是"同一份文档派生出不同 IR"的变化——旧结果不能复用，
   //             否则会拿 v3 形状的结果去配 v4 的模型。
-  fingerprint: 'default/v28',
+  fingerprint: 'default/v29',
 }
 
 /** 派生结果。 */
@@ -3088,6 +3183,46 @@ function assertSelfWeightMaterials(
       `但 ${detail} 没有 density（kg/m³）。` +
       'femrs 内核在 density 缺失时把自重当 0，结果会看起来正常却整体偏小。' +
       '请在材料定义里补上质量密度，或把不施加自重的样式的 selfWeightMultiplier 置 0。',
+  )
+}
+
+/**
+ * 三角壳（`shell3`）不能承受自重（ADR-0038）。
+ *
+ * 内核 `addShell3` **没有 density 参数**（`addShell4` 有），所以三角壳的自重
+ * 恒为 0。若静默接受一个带 gravity 的工况，模型的重量会整体偏小、结果看起来
+ * 完全正常——正是仓库里反复强调的静默错误。
+ *
+ * 为什么不在"顺手把自重折算成结点力"：自重的体积力分配必须与内核
+ * `self_weight` 同一套装配（ρ·t·A·g 的角点分配），在派生层重写一份必然漂移；
+ * 与共旋单元 / P-Δ 的既有立场一致——**折算成等效结点力是调用方的显式工程判断**。
+ */
+function assertShell3SelfWeight(
+  elements: readonly AnalysisElement[],
+  loadCases: readonly LoadCase[],
+  gravityPatternsByCase: ReadonlyMap<string, readonly string[]>,
+): void {
+  const triangles = elements.filter((element) => isShell3ElementType(element.type))
+  if (triangles.length === 0) return
+  const gravityCases = loadCases.filter((loadCase) => (loadCase.gravity ?? 0) !== 0)
+  if (gravityCases.length === 0) return
+  const caseNames = gravityCases
+    .map((loadCase) => {
+      const sources = gravityPatternsByCase.get(loadCase.name) ?? []
+      return sources.length > 0 ? `${loadCase.name}（自重来自 ${sources.join('、')}）` : loadCase.name
+    })
+    .join('、')
+  const sample = triangles
+    .slice(0, 5)
+    .map((element) => `${element.id}（${element.type}）`)
+    .join('、')
+  const more = triangles.length > 5 ? ` 等 ${triangles.length} 个` : ''
+  throw new Error(
+    `shell3-self-weight-unsupported: 工况 ${caseNames} 要算自重，但模型里有三角壳 ` +
+      `（${sample}${more}）：内核 addShell3 **没有 density 参数**，三角壳的自重恒为 0，` +
+      '接受它会让整块三角面的自重凭空消失、结果整体偏小且不报错。' +
+      '请把三角面的自重折算成等效结点力（按 ρ·t·A·g 均分到 3 个角点）写进该工况的 forces，' +
+      '或把该面补成 4 个角点（四边形 → shell4，内核按 ρ·t·A·g 自动装配）。',
   )
 }
 
@@ -4061,7 +4196,7 @@ interface ShellLocalFrame {
  * 由壳四角点建立局部正交基（见 {@link ShellLocalFrame}）。
  *
  * 结点顺序取 IR 的 `element.nodes`（= 派生时 `corners` 的周边顺序 1→2→3→4）：
- * 与内核拿到的是同一组坐标、同一顺序。这里绝不能改用 `shellCorners` 的 Newell
+ * 与内核拿到的是同一组坐标、同一顺序。这里绝不能改用 `surfaceCorners` 的 Newell
  * 面积向量（公式不同，只有同向性一致），否则投影与内核的 `e1/e2` 会差一个转角。
  */
 function shellLocalFrame(element: AnalysisElement, coords: NodeCoordinateMap): ShellLocalFrame {
@@ -4229,6 +4364,20 @@ function appendSurfaceLoad(
     throw new Error(
       `${label}：派生内部不一致——构件 ${member.id} 映射到单元 ${elementId}，` +
         '但该单元不在派生结果中。请报告这个缺陷。',
+    )
+  }
+  if (isShell3ElementType(element.type)) {
+    // 三角壳没有面荷载入口：内核 `addShell3` 只有 `(id, nodes, E, ν, t)` 五个参数，
+    // 没有压力、也没有膜荷载（`setShellMembraneLoad` 对它走 trait 默认实现报
+    // NOT_IMPLEMENTED）。这里显式拒绝并给出两条可执行的替代路径，而不是把荷载
+    // 写进 IR 让求解器报一条定位不到文档字段的错。
+    throw new Error(
+      `surface-load-triangle-unsupported: ${label}：构件 ${member.id}（${member.kind}）是三角面，` +
+        `派生为 ${SHELL3_ELEMENT_TYPE.id}（CST 膜 + DKT 弯曲），但内核 addShell3 **没有面荷载入口**：` +
+        '它没有 pressure 参数，setShellMembraneLoad 对它也报 NOT_IMPLEMENTED。' +
+        '静默丢掉这条荷载会让整块三角面的荷载消失，而结果看起来完全正常。' +
+        '请二选一：① 把面荷载折算成等效结点力（均布压力 q 下每个角点 q·A/3，沿面法向）' +
+        '写进该工况的 forces；② 把该面补成 4 个角点（四边形 → shell4，压力与膜荷载都有内核入口）。',
     )
   }
   if (!isQuadSurfaceElementType(element.type)) {
@@ -4544,6 +4693,17 @@ function appendTemperatureLoad(
       continue
     }
 
+    if (isShell3ElementType(element.type)) {
+      // 三角壳没有温度入口（`setShellTemperature` 对它走 trait 默认实现、报
+      // NOT_IMPLEMENTED）。温度是约束应变，不能折算成等效外荷载，只能显式拒绝。
+      throw new Error(
+        `temperature-triangle-unsupported: ${label}：构件 ${member.id}（${member.kind}）派生为 ` +
+          `${SHELL3_ELEMENT_TYPE.id}（三角壳），但**三角壳不支持温度荷载**：` +
+          '内核 setShellTemperature / setElementTemperature 对 Shell3 走默认实现、报 NOT_IMPLEMENTED。' +
+          '温度是约束应变、没有等价外荷载可折算；请从该工况删除这条温度荷载，' +
+          '或把该面补成 4 个角点（四边形 → shell4，均匀升温与梯度都已接通）。',
+      )
+    }
     if (element.type === SHELL4_COROTATIONAL_ELEMENT_TYPE.id) {
       // 共旋壳**没有**温度入口（内核显式 NOT_IMPLEMENTED）。派生层在出 IR 之前
       // 就拒绝，而不是把温度写进 IR、等求解器报一条定位不到文档字段的错误。
@@ -4618,7 +4778,7 @@ function appendTemperatureLoad(
       `temperature-element-unsupported: ${label}：构件 ${member.id} 派生为 ${element.type}，` +
         '内核只对 frame3d（梁 / 柱）、shell4（板 / 墙）、plate4（纯板，仅梯度）与 ' +
         'membrane4（纯膜，仅均匀升温）实现温度荷载；' +
-        '共旋梁柱 / 共旋壳 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
+        '共旋梁柱 / 共旋壳 / 三角壳 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量。' +
         '请把温度荷载施加到梁 / 柱 / 板 / 墙，或从该工况里删除它。',
     )
   }
@@ -4934,7 +5094,7 @@ function formatPoint(point: Point3): string {
   return `(${formatNumber(point[0])}, ${formatNumber(point[1])}, ${formatNumber(point[2])})`
 }
 
-/** 两点连线的单位向量；零长度显式失败（shellCorners 已挡相邻角点重合）。 */
+/** 两点连线的单位向量；零长度显式失败（surfaceCorners 已挡相邻角点重合）。 */
 function unitVector(from: Point3, to: Point3): [number, number, number] {
   const delta = subtract3(to, from)
   const length = Math.hypot(delta[0], delta[1], delta[2])
@@ -4964,10 +5124,10 @@ function faceEdges(
 }
 
 /**
- * 虚面的单位法向（Newell 公式，与 {@link shellCorners} 的算法一致）。
+ * 虚面的单位法向（Newell 公式，与 {@link surfaceCorners} 的算法一致）。
  *
  * `local-z` 面荷载沿 +n 为正：正反角点顺序会翻转 n，与结构板派生 shell4 时
- * 内核的 +n 约定相同。`shellCorners` 已保证面积非零，这里仍防一手非有限值。
+ * 内核的 +n 约定相同。`surfaceCorners` 已保证面积非零，这里仍防一手非有限值。
  */
 function faceUnitNormal(
   corners: readonly [Point3, Point3, Point3, Point3],
@@ -5395,7 +5555,7 @@ function planLoadOnlySplits(
         if (face === undefined || !isLoadOnlyMember(face)) continue
         let corners = cornerCache.get(memberId)
         if (corners === undefined) {
-          corners = shellCorners(face, tolerance)
+          corners = quadCorners(face, tolerance)
           cornerCache.set(memberId, corners)
         }
         const edges = faceEdges(corners)
@@ -8496,6 +8656,24 @@ function buildStagedModels(ctx: StageBuildContext): readonly DerivedStage[] {
       newElementIds,
     })
 
+    // 阶段自重要走内核 `beginStage(gravity)`（按单元密度装配）：三角壳没有密度
+    // 参数，参与阶段自重就会静默少算。派生在生成子模型之前 fail-closed。
+    if (stageCase !== undefined && (stageCase.gravity ?? 0) !== 0) {
+      const triangleIds = ctx.analysis.elements
+        .filter((element) => newElementIds.includes(element.id) && isShell3ElementType(element.type))
+        .map((element) => element.id)
+      if (triangleIds.length > 0) {
+        throw new Error(
+          `施工阶段 ${stageName}（id ${stage.id}）要算自重（Σ 样式的 selfWeightMultiplier × 系数 ≠ 0），` +
+            '但本阶段新激活的单元里有三角壳（' +
+            `${triangleIds.slice(0, 5).map((id) => `${id}（${SHELL3_ELEMENT_TYPE.id}）`).join('、')}` +
+            `${triangleIds.length > 5 ? ` 等 ${triangleIds.length} 个` : ''}）：` +
+            '内核 addShell3 没有 density 参数，三角壳的自重恒为 0，阶段子模型会少算这部分重量。' +
+            '请把三角面的自重折算成等效结点力写进该阶段的荷载，或把该面补成 4 个角点（四边形 → shell4）。',
+        )
+      }
+    }
+
     const stageModel: AnalysisModel = {
       dofs: ctx.dofs,
       nodes: ctx.analysis.nodes.filter((node) => activeNodes.has(node.id)),
@@ -8817,6 +8995,39 @@ export function deriveAnalysisModel(
       )
     }
   }
+  // ── 三角面的分析路径门禁（P6.2 / ADR-0038）──────────────────────
+  // `shell3` 只支持**线性静力**：内核 addShell3 没有共旋单元（非线性 / 弧长）、
+  // 没有几何刚度 K_g（屈曲 / P-Δ）、不收密度（模态质量恒为 0）、没有动力基准
+  // （时程 / 反应谱）、施工阶段要按阶段施加自重。
+  //
+  // 与体块一样用**原始工况类型**而不是 `declaredAnalysisType`：后者把
+  // modal / 时程 / 反应谱 / 施工阶段一律收敛成 `linear`，元素选型那一层根本
+  // 看不到它们——而"模态里三角面质量恒为 0"正是**静默**错误（频率偏高、
+  // 振型正常，看不出少了什么）。
+  const triangleMembers = members.filter(
+    (member) => isSurfaceKind(member.kind) && surfaceCornerCount(member.corners) === 3,
+  )
+  if (triangleMembers.length > 0) {
+    const unsupportedCases = declaredCaseEntries.filter((entry) => entry.type !== 'linear-static')
+    if (unsupportedCases.length > 0) {
+      const list = unsupportedCases
+        .slice(0, 5)
+        .map((entry) => `${describeValue(entry.name)}（${entry.type}）`)
+        .join('、')
+      const more = unsupportedCases.length > 5 ? ` 等 ${unsupportedCases.length} 条` : ''
+      throw new Error(
+        `surface-triangle-analysis-unsupported: 模型里有三角面（3 个角点，构件 ` +
+          `${triangleMembers.slice(0, 5).map((member) => member.id).join('、')}` +
+          `${triangleMembers.length > 5 ? ' 等' : ''}），但工况 ${list}${more} 的分析类型不是线性静力；` +
+          `内核 addShell3（${SHELL3_ELEMENT_TYPE.id}）只有线弹性刚度：没有共旋单元（非线性 / 弧长）、` +
+          '没有几何刚度 K_g（屈曲 / P-Δ）、**不收密度**（模态质量恒为 0、频率偏高）、' +
+          '没有动力基准（时程 / 反应谱），施工阶段还要按阶段施加自重。' +
+          '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+          '请把这些工况改成 linear-static，或把三角面补成 4 个角点（四边形 → shell4）。',
+      )
+    }
+  }
+
   /** 体块是否需要材料密度：模态的质量只来自材料密度（静力不读质量，除非有自重）。 */
   const solidRequiresMass = caseAnalysisTypes.has('modal')
 
@@ -8907,9 +9118,9 @@ export function deriveAnalysisModel(
       // 虚面同样没有"构件端部"：释放若被静默丢掉，用户会以为板边的梁端已经铰接。
       assertNoReleases(member, '它是 load-only 虚面，不派生任何单元')
       // 与板/墙派生 shell4 共用同一份几何/points 校验：虚面同样用两个对角角点
-      // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 shellCorners。
+      // 作为构件端点锚点、用 corners 定义四条边。错误文案仍来自 surfaceCorners。
       assertPoints(member, SHELL4_ELEMENT_TYPE.id)
-      const corners = shellCorners(member, rules.nodeTolerance)
+      const corners = quadCorners(member, rules.nodeTolerance)
       loadOnlyCorners.set(member.id, corners)
       memberToNodes.set(member.id, corners.map(nodeOf))
       memberById.set(member.id, member)
@@ -9362,24 +9573,29 @@ export function deriveAnalysisModel(
       continue
     }
 
-    // 壳的 4 个结点来自显式 corners；`points` 只是两个对角角点（构件端点锚点身份）。
-    // 线性壳与共旋壳的结点集合/顺序完全相同（内核两份实现的局部系与角点约定一致），
-    // 所以这里按"是不是壳"判断，而不是按某一个类型 id。
-    const corners = isQuadSurfaceElementType(type)
-      ? shellCorners(member, rules.nodeTolerance)
+    // 面单元的 3 / 4 个结点来自显式 corners；`points` 只是两个锚点角点。
+    // 三角壳 / 线性壳 / 共旋壳 / 纯板 / 纯膜都按**真实的角点顺序**落结点
+    // （各内核入口的局部系约定都要求"沿周边顺序"）。
+    const corners = isSurfaceElementType(type)
+      ? surfaceCorners(member, rules.nodeTolerance)
       : undefined
     // P4.1 纯板 / 纯膜只支持轴对齐平面四边形：法向沿 ±X/±Y/±Z、|e1·e3| ≤ 1e-9。
     // 内核也在装配时检查（INCLINED_SURFACE_NOT_SUPPORTED），但派生层先拦能
     // 点名**构件 id / 行为 / 法向**（内核只知道单元 id 与节点坐标）。
     if (corners !== undefined && isPlateMembraneElementType(type)) {
+      if (corners.length !== 4) throw triangleBehaviorUnsupported(member, memberSurfaceBehavior(member))
       assertAxisAlignedSurface(member, type, corners)
     }
     const section = resolveSection(member, sections)
     const { material } = resolveMaterial(member, materials)
     // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
     const density = resolveDensity(material)
+    // 三角壳**不写 density**：内核 `addShell3` 没有这个参数，写进 props 会让人
+    // 以为"自重 / 质量已经施加"，而求解器根本读不到它。自重工况在下面显式拒绝
+    // （`assertShell3SelfWeight`），不靠"密度写了但没用上"这种静默降级。
+    const propDensity = isShell3ElementType(type) ? undefined : density
     registerMaterialUse(materialUse, material, member.id)
-    // 壳结点按 corners 的周边顺序落结点；frame3d 仍是 points 的 i/j 两端。
+    // 面单元结点按 corners 的周边顺序落结点；frame3d 仍是 points 的 i/j 两端。
     const nodeIds = (corners === undefined ? member.points : corners).map(nodeOf)
 
     elementId += 1
@@ -9391,7 +9607,7 @@ export function deriveAnalysisModel(
       section,
       material,
       materialById,
-      density,
+      propDensity,
       rules,
       declaredAnalysisType,
     )
@@ -9683,6 +9899,7 @@ export function deriveAnalysisModel(
   )
   const { gravityPatternsByCase } = derivedCases
   assertSelfWeightMaterials(materialUse, derivedCases.cases, gravityPatternsByCase)
+  assertShell3SelfWeight(elements, derivedCases.cases, gravityPatternsByCase)
   let cases = derivedCases.cases
   let combinations = deriveCombinations(combinationsInput, cases)
 
