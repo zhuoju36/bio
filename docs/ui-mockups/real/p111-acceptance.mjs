@@ -608,6 +608,16 @@ try {
       await wait(120)
     }
   }
+  // P7.7：默认全部折叠；构件行只在「框架」组展开时进入扁平数组。点一次展开
+  //（箭头判断，避免重复点击把组折回去）。
+  const membersGroup = page.locator('[data-group-header="members"]').first()
+  if ((await membersGroup.count()) > 0) {
+    const text = (await membersGroup.textContent()) ?? ''
+    if (text.startsWith('▸')) {
+      await membersGroup.click()
+      await wait(300)
+    }
+  }
   await wait(300)
   const memberRows = await page.locator('[data-item-kind="member"]').count()
   expect(memberRows >= 5, '模型树渲染出构件行（虚拟列表可见行）', String(memberRows))

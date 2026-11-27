@@ -281,6 +281,9 @@ try {
   async function openWorkspace() {
     await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240_000 })
     await waitForTree()
+    // P7.7：模型树默认全部折叠；编组行在「编组」组里，先按需展开
+    //（其它组由 expandTreeGroup 在用到时展开）。
+    await expandTreeGroup('groups')
   }
 
   async function activateTab(label) {
@@ -347,9 +350,10 @@ try {
   async function expandTreeGroup(key) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) return false
+    // 折叠箭头就是状态：▾ = 已展开（不靠 aria 属性，组头是普通行）。
     const expanded = await page.evaluate((wanted) => {
       const element = document.querySelector(`[data-group-header="${wanted}"]`)
-      return element?.getAttribute('aria-expanded') === 'true'
+      return (element?.textContent ?? '').startsWith('▾')
     }, key)
     if (expanded !== true) {
       await header.click({ force: true })
