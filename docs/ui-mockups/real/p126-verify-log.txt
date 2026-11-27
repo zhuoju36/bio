@@ -11,7 +11,8 @@ PASS 工具表包含 struct.rotate_members
 PASS 工具表包含 struct.copy_members
 PASS 工具表包含 struct.array_members
 PASS 工具表包含 struct.mirror_copy
-PASS 工具表有 27 个 struct 工具：27
+PASS 工具表包含 struct.add_span_point_load
+PASS 工具表有 28 个 struct 工具：28
 PASS help.list 只读调用成功
 PASS help.list 报告 10 个主题：10
 PASS 主题含 geometry-move
@@ -47,7 +48,7 @@ PASS 第二条调用生成 translate_members 提案：待确认变更 / 2 项
 PASS 提案卡显示受影响构件数
 PASS 提案卡说明一步撤销
 PASS 提案卡说明旧结果过期
-PASS 浏览器会话 id 可读：s-2deffbc2119431a4
+PASS 浏览器会话 id 可读：s-741d3ad3f50e7917
 截图 p126-01-help-get.png
 PASS help.get 在 translate_members 之前（先查手册再写）
 PASS help.get 的执行记录来自手册正文
@@ -79,4 +80,4 @@ PASS 页面无未捕获异常
 PASS 控制台 0 条非预期 error
 PASS 服务端日志无未处理异常
 
-P126 验收：71/71 PASS
+P126 验收：72/72 PASS
