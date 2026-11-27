@@ -95,8 +95,8 @@ test('创建成功：create → tessellate，mass / 网格进入会话', async (
   const createCall = calls.find((call) => call.path === SOLID_ENDPOINTS.create)
   assert.deepEqual(createCall.body, {
     kind: 'box',
-    size: { x: 1, y: 1, z: 1 },
-    position: { x: 0, y: 0, z: 0 },
+    size: [1, 1, 1],
+    position: [0, 0, 0],
   })
   const tessellateCall = calls.find((call) => call.path === SOLID_ENDPOINTS.tessellate)
   assert.deepEqual(tessellateCall.body, { bodyId: 7 })
@@ -168,14 +168,15 @@ test('刷新已有 body：syncExistingBodies 拉网格，单个失败不影响�
 test('导出 STEP：JSON base64 / 纯文本都接受，错误透出原文', async () => {
   const stepText = 'ISO-10303-21;\nEND-ISO-10303-21;\n'
   const routes = {
-    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [] }),
+    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: 1, bodyIds: [7] }),
     [SOLID_ENDPOINTS.exportStep]: () => response(200, { ok: true, fileName: 'a.step', dataBase64: 'QUJD' }),
   }
-  const { fetchImpl } = mockFetch(routes)
+  const { fetchImpl, calls } = mockFetch(routes)
   const session = createSolidSession({ fetchImpl })
   await session.refreshStatus()
   const exported = await session.exportStep()
   assert.deepEqual(exported, { ok: true, fileName: 'a.step', dataBase64: 'QUJD' })
+  assert.deepEqual(calls.find((call) => call.path === SOLID_ENDPOINTS.exportStep).body, { bodyId: '7', format: 'step' })
 
   routes[SOLID_ENDPOINTS.exportStep] = () => response(200, stepText)
   const raw = await session.exportStep()
@@ -203,5 +204,5 @@ test('导入 STEP：把响应里的 bodyId/bodyIds/bodies 收集并网格化', a
   assert.deepEqual(imported.bodyIds, [3, 'b'])
   assert.equal(session.getState().bodies.length, 2)
   const importCall = calls.find((call) => call.path === SOLID_ENDPOINTS.importStep)
-  assert.deepEqual(importCall.body, { name: 'a.step', dataBase64: 'QUJD' })
+  assert.deepEqual(importCall.body, { format: 'step', dataBase64: 'QUJD' })
 })

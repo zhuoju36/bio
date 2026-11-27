@@ -410,7 +410,9 @@ export function createSolidSession(options = {}) {
     if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
     let response
     try {
-      const bodyId = state.bodies.length > 0 ? state.bodies[0].bodyId : undefined
+      const bodyId = state.bodies.length > 0
+        ? state.bodies[0].bodyId
+        : (state.kernel.bodyIds?.[0] ?? undefined)
       if (bodyId === undefined) {
         return fail('没有可导出的三维体：先创建或导入一个体。', 'solid-nothing-to-export')
       }
