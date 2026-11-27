@@ -168,7 +168,8 @@ test(
   async (t) => {
     const store = new StructModelStore({
       name: '质量源端到端',
-      sections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+      frameSections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+      surfaceSections: [],
       materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
       members: [
         {
@@ -345,7 +346,8 @@ function frameDocument(options: {
         }))
   return {
     name: '线荷载转质量',
-    sections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+    frameSections: [{ id: 2, name: 'S', shape: 'rect', params: { b: B, h: H } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
     members: [
       {
@@ -453,7 +455,8 @@ test(
             }))
       return {
         name: '面荷载转质量',
-        sections: [{ id: 7, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+        frameSections: [],
+        surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
         materials: [{ id: 3, name: 'C30', kind: 'concrete', E, density: DENSITY }],
         members: [
           {

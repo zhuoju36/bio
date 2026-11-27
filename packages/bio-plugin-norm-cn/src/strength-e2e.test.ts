@@ -13,7 +13,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
@@ -79,7 +79,7 @@ const L = 3
  * 矩形截面的 `Asu = Asv = 5/6·A`，正好满足该单元的既有能力边界。
  * 规范表按 100 mm 厚取 >80~100 档（fy=315、f=270 MPa）。
  */
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: '钢板 100×300',
   shape: 'rect',
@@ -147,7 +147,8 @@ function cantileverDocument(load: number): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [Q355],
     groups: [],
     supports: [support(7, 1, 'i')],

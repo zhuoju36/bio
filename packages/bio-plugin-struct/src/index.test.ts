@@ -12,7 +12,7 @@ import type { StructService } from './index.ts'
  * 结构插件的**配置 → 定义 → 提取**链路。
  *
  * 这个包在 T4 之前零测试；这里钉住四件最容易漂移的事：
- *  1. 配置的毫米截面生成 `SectionDef`（米），id 与提取出的构件引用一致；
+ *  1. 配置的毫米截面生成 `FrameSectionDef`（米），id 与提取出的构件引用一致；
  *  2. 提取可从调用方给的 `firstId` 续号，不会二次提取时重复发号；
  *  3. 提取规则只认构件图层，其余图元如实进 `skipped`；
  *  4. **服务面只剩提取**：`derive` / `solve` 已删除（T7c），不得悄悄长回来。
@@ -43,18 +43,18 @@ async function startStruct(): Promise<{
   return { host, struct }
 }
 
-test('插件：配置截面生成米制 SectionDef，材料生成 MaterialDef', async () => {
+test('插件：配置截面生成米制 FrameSectionDef，材料生成 MaterialDef', async () => {
   const { host, struct } = await startStruct()
   try {
     assert.deepEqual(
-      struct.definitions.sections.map((section) => section.id),
+      struct.definitions.frameSections.map((section) => section.id),
       [2, 3],
       '梁截面 2、柱截面 3；材料占 1',
     )
-    const beam = struct.definitions.sections[0]!
+    const beam = struct.definitions.frameSections[0]!
     assert.equal(beam.shape, 'rect')
     assert.deepEqual(beam.params, { b: 0.3, h: 0.6 }, '300x600 mm → 0.3×0.6 m')
-    const column = struct.definitions.sections[1]!
+    const column = struct.definitions.frameSections[1]!
     assert.deepEqual(column.params, { b: 0.4, h: 0.4 })
 
     const material = struct.definitions.materials[0]!
@@ -70,7 +70,7 @@ test('插件：提取出的构件引用 definitions 里的 id，没有悬空引�
   const { host, struct } = await startStruct()
   try {
     const result = struct.extract(await openDraft())
-    const sectionIds = new Set(struct.definitions.sections.map((section) => section.id))
+    const sectionIds = new Set(struct.definitions.frameSections.map((section) => section.id))
     const materialIds = new Set(struct.definitions.materials.map((material) => material.id))
 
     assert.equal(result.members.length, 2)

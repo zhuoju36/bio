@@ -13,7 +13,7 @@ import type {
   AnalysisModel,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SolveResult,
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
@@ -29,7 +29,7 @@ import type { AnalysisRun, StructDocumentChangedPayload } from './services.ts'
  * "ctx 那一半"接对了：槽位名、依赖注入、事件载荷、dispose 的注销。
  */
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 2,
   name: '梁 300×600',
   shape: 'rect',
@@ -61,7 +61,8 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     groups: [],
     supports: [],

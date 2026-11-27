@@ -23,7 +23,7 @@ import type {
   Group,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SixDof,
 } from '@zhuoju36/bio-struct-analysis'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
@@ -38,14 +38,14 @@ import type { DxfExportResult } from './export-dxf.ts'
 
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
 
-const FRAME_SECTION: SectionDef = {
+const FRAME_SECTION: FrameSectionDef = {
   id: 10,
   name: '400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const SURFACE_SECTION: SectionDef = {
+const SURFACE_SECTION: FrameSectionDef = {
   id: 11,
   name: '板 t=200',
   shape: 'rect',
@@ -156,7 +156,8 @@ function fixtureDocument(): ProjectDocument {
     codes: [],
     nextId: 10,
     members,
-    sections: [FRAME_SECTION, SURFACE_SECTION],
+    frameSections: [FRAME_SECTION, SURFACE_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: GROUPS,
     supports: [

@@ -16,7 +16,8 @@ import type {
   ElementLocalEndForces,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   SolveResult,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -42,7 +43,7 @@ import {
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const HW300: SectionDef = {
+const HW300: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
@@ -74,7 +75,8 @@ function steelBeam(overrides: Partial<DocumentMember> = {}): DocumentMember {
 
 function documentWith(
   members: readonly DocumentMember[],
-  options: { readonly sections?: readonly SectionDef[]; readonly materials?: readonly MaterialDef[] } = {},
+  options: { readonly frameSections?: readonly FrameSectionDef[]
+    readonly surfaceSections?: readonly SurfaceSectionDef[]; readonly materials?: readonly MaterialDef[] } = {},
 ): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -86,7 +88,8 @@ function documentWith(
     codes: [],
     nextId: 100,
     members,
-    sections: options.sections ?? [HW300],
+    frameSections: options.frameSections ?? [HW300],
+    surfaceSections: options.surfaceSections ?? [],
     materials: options.materials ?? [Q355],
     groups: [],
     supports: [],
@@ -432,11 +435,11 @@ test('抗弯：结果没有任何工况 → skipped，说明没有可验算的�
 })
 
 test('抗弯：截面参数是 NaN → skipped 且点名 params（判据不抛异常）', () => {
-  const broken: SectionDef = { ...HW300, params: { h: 0.3, b: Number.NaN, tw: 0.01, tf: 0.015 } }
+  const broken: FrameSectionDef = { ...HW300, params: { h: 0.3, b: Number.NaN, tw: 0.01, tf: 0.015 } }
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
-      documentWith([steelBeam()], { sections: [broken] }),
+      documentWith([steelBeam()], { frameSections: [broken] }),
       resultWith({ 恒载: { localEndForces: endForces({ myI: 1 }) } }),
     ),
   )
@@ -595,19 +598,19 @@ test('抗弯多段：每个工况/组合各自取自己的控制段（组合与�
  *  - 段 1 中点 at=0.75 → h = 0.6 + (0.3−0.6)×0.75 = 0.375 m
  *    W = 0.01×0.375²/6 = 2.34375e-4 m³，M_e = W·f = 71 484.375 N·m。
  */
-const TAPER_ROOT: SectionDef = {
+const TAPER_ROOT: FrameSectionDef = {
   id: 21,
   name: '变截面根部',
   shape: 'rect',
   params: { b: 0.01, h: 0.6 },
 }
-const TAPER_TIP: SectionDef = {
+const TAPER_TIP: FrameSectionDef = {
   id: 22,
   name: '变截面端部',
   shape: 'rect',
   params: { b: 0.01, h: 0.3 },
 }
-const TAPER_SECTIONS: readonly SectionDef[] = [TAPER_ROOT, TAPER_TIP]
+const TAPER_SECTIONS: readonly FrameSectionDef[] = [TAPER_ROOT, TAPER_TIP]
 
 function taperBeam(kind: 'linear' | 'stepped'): DocumentMember {
   return {
@@ -651,7 +654,7 @@ test('抗弯变截面（linear）：段截面按段中点插值尺寸，控制�
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
-      documentWith([taperBeam('linear')], { sections: TAPER_SECTIONS }),
+      documentWith([taperBeam('linear')], { frameSections: TAPER_SECTIONS }),
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
@@ -701,11 +704,11 @@ test('抗弯变截面（stepped）：每段取下侧桩号截面，W 不插值',
     },
     taperSegments: 1,
   }
-  const mid: SectionDef = { id: 23, name: '变截面中部', shape: 'rect', params: { b: 0.01, h: 0.45 } }
+  const mid: FrameSectionDef = { id: 23, name: '变截面中部', shape: 'rect', params: { b: 0.01, h: 0.45 } }
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
-      documentWith([steppedBeam], { sections: [...TAPER_SECTIONS, mid] }),
+      documentWith([steppedBeam], { frameSections: [...TAPER_SECTIONS, mid] }),
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
@@ -729,7 +732,7 @@ test('抗弯变截面（stepped）：每段取下侧桩号截面，W 不插值',
 })
 
 test('抗弯变截面（linear + 显式 properties）：段 W 无法唯一重建 → skipped + 改法', () => {
-  const propsSection = (id: number, name: string): SectionDef => ({
+  const propsSection = (id: number, name: string): FrameSectionDef => ({
     id,
     name,
     shape: 'rect',
@@ -740,7 +743,8 @@ test('抗弯变截面（linear + 显式 properties）：段 W 无法唯一重建
     [steelBendingStrengthCheck],
     contextWith(
       documentWith([taperBeam('linear')], {
-        sections: [propsSection(21, '显式特性根部'), propsSection(22, '显式特性端部')],
+        frameSections: [propsSection(21, '显式特性根部'), propsSection(22, '显式特性端部')],
+        surfaceSections: [],
       }),
       resultWith({ 恒载: {} }),
       TAPER_MODEL,
@@ -765,7 +769,7 @@ test('抗弯多段：派生 props.Wu 与重建段截面不一致 → skipped（�
   const [result] = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
-      documentWith([taperBeam('linear')], { sections: TAPER_SECTIONS }),
+      documentWith([taperBeam('linear')], { frameSections: TAPER_SECTIONS }),
       resultWith({
         恒载: {
           localEndForces: endForcesFor([
@@ -803,7 +807,7 @@ test('抗弯多段：CheckContext 没有 memberElements → 显式 skipped，不
   const tapered = runChecks(
     [steelBendingStrengthCheck],
     contextWith(
-      documentWith([taperBeam('linear')], { sections: TAPER_SECTIONS }),
+      documentWith([taperBeam('linear')], { frameSections: TAPER_SECTIONS }),
       resultWith({ 恒载: {} }),
       TAPER_MODEL,
     ),

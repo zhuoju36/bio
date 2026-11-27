@@ -7,7 +7,7 @@ import type {
   DocumentMember,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { proposePlasticHinges } from './capacity-proposals.ts'
@@ -29,14 +29,14 @@ import { proposePlasticHinges } from './capacity-proposals.ts'
  *    `my = 11250`、`mz = 2250 N·m`。
  */
 
-const HW300: SectionDef = {
+const HW300: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
 }
 
-const RECT_20x100: SectionDef = {
+const RECT_20x100: FrameSectionDef = {
   id: 12,
   name: '板 20×100',
   shape: 'rect',
@@ -81,7 +81,8 @@ function documentWith(
     codes: [],
     nextId: 30,
     members,
-    sections: [HW300, RECT_20x100],
+    frameSections: [HW300, RECT_20x100],
+    surfaceSections: [],
     materials: [STEEL, CONCRETE, COMPOSITE, STEEL_235],
     groups: [],
     supports: [],

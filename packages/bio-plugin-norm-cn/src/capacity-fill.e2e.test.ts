@@ -14,7 +14,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
@@ -77,7 +77,7 @@ const L = 3
  * 矩形近似取 `κ·A`；H 型钢的 `Asu/Asv` 与 `5/6·A` 不等，适配层会显式拒绝。
  * 100 mm 厚落在 GB 50017-2017 表 4.4.1 的 >80~100 档（fy=315 MPa）。
  */
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: '钢板 100×300',
   shape: 'rect',
@@ -174,7 +174,8 @@ function cantileverDocument(analysisType: AnalysisType, load: number): ProjectDo
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [STEEL],
     groups: [],
     supports: [support(7, 1, 'i')],

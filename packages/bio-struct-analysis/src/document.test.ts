@@ -28,8 +28,8 @@ import type {
 } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
-  // v4 → v5（构件按维度命名，ADR-0028）：读 4 | 5、写 5；v3 及更早仍显式拒绝。
-  assert.equal(FORMAT_VERSION, 5)
+  // v5 → v6（截面拆两类，ADR-0045）：读 4 | 5 | 6、写 6；v3 及更早仍显式拒绝。
+  assert.equal(FORMAT_VERSION, 6)
   assert.equal(CONVENTIONS, 'bio/v1')
 })
 

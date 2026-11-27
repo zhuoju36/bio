@@ -121,9 +121,8 @@ function baseDocument(args: {
     members,
     frameSections: [
       { id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
-      { id: 4, kind: 'surface', name: '板 150', shape: 'rect', params: { thickness: 0.15 } },
     ],
-    surfaceSections: [],
+    surfaceSections: [{ id: 4, name: '板 150', params: { thickness: 0.15 } }],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
     groups: args.groups ?? [],
     supports: [],

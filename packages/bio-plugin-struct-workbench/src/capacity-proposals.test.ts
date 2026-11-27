@@ -14,7 +14,7 @@ import {
 import type {
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -42,7 +42,7 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
@@ -68,7 +68,8 @@ function document(): ProjectDocument {
       { id: 2, kind: 'frame', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
       { id: 3, kind: 'frame', name: 'C1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [0, 3, 0]] },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [STEEL],
     groups: [],
     supports: [],

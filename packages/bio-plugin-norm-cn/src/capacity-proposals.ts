@@ -39,7 +39,7 @@ import type {
   DocumentMember,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { plasticMomentCapacityOutcome } from './capacity.ts'
@@ -200,7 +200,7 @@ export function proposePlasticHinges(
       continue
     }
 
-    const section = findById(doc.sections, member['sectionId'])
+    const section = findById(doc.frameSections, member['sectionId'])
     if (section === undefined) {
       notes.push(
         `${label} 的 sectionId=${describeValue(member['sectionId'])} 在文档里找不到截面：` +
@@ -480,7 +480,7 @@ function memberNameOf(member: DocumentMember): string {
   return typeof name === 'string' ? name : ''
 }
 
-function sectionNameOf(section: SectionDef): string {
+function sectionNameOf(section: FrameSectionDef): string {
   const name = section.name
   return typeof name === 'string' ? name : ''
 }

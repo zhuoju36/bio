@@ -21,6 +21,7 @@ import type {
   Point3,
   Restraint,
   FrameSectionDef,
+  SurfaceSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 

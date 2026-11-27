@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import type {
   MaterialDef,
-  SectionDef,
+  FrameSectionDef,
   SectionProperties,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -28,14 +28,14 @@ import {
 
 const STEEL: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
 
-const HW300: SectionDef = {
+const HW300: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
   params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
 }
 
-const RECT_20x100: SectionDef = {
+const RECT_20x100: FrameSectionDef = {
   id: 12,
   name: '板 20×100',
   shape: 'rect',
@@ -104,7 +104,7 @@ test('显式 properties 给出 WplU/WplV 时优先使用，不按 params 重算'
     WplU: 1e-3,
     WplV: 2e-4,
   }
-  const section: SectionDef = { ...RECT_20x100, properties }
+  const section: FrameSectionDef = { ...RECT_20x100, properties }
   const capacity = plasticMomentCapacity(section, { ...STEEL, name: 'Q235' }, 'Q235')
   assert.ok(capacity)
   // 厚度仍从 params 读出（20 mm → fy=225 MPa），但 Wpl 用显式值。
@@ -113,7 +113,7 @@ test('显式 properties 给出 WplU/WplV 时优先使用，不按 params 重算'
 })
 
 test('显式 properties 缺 WplU/WplV → undefined，并说明"不会退回形状公式"', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     ...HW300,
     properties: { A: 0.0111, Iu: 1.8e-4, Iv: 9.4e-5, J: 1.4e-6 },
   }
@@ -134,7 +134,7 @@ test('显式 properties 缺 Wu/Wv → 弹性承载力 undefined（不拿 I 反�
     WplU: 1.46e-3,
     WplV: 6.8e-4,
   }
-  const section: SectionDef = { ...HW300, properties }
+  const section: FrameSectionDef = { ...HW300, properties }
   assert.equal(elasticMomentCapacity(section, STEEL, 'Q355'), undefined)
 })
 
@@ -174,7 +174,7 @@ test('抗剪：矩形 20×100 + Q235 → fv·(5/6·A) = 1.2e8 × 1.66667e-3 = 2e
 })
 
 test('显式 properties 缺 Asu/Asv → 抗剪 undefined（不按 5/6·A 兜底）', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     ...HW300,
     properties: { A: 0.0111, Iu: 1.8e-4, Iv: 9.4e-5, J: 1.4e-6 },
   }
@@ -207,9 +207,9 @@ test('混凝土材料 → undefined，说明 GB 50017 不适用于混凝土', ()
 })
 
 test('未知形状 → undefined 且不抛异常（畸形文档也是合法输入）', () => {
-  const section: SectionDef = { id: 20, name: '怪截面', shape: 'rect', params: { b: 0.2, h: 0.4 } }
+  const section: FrameSectionDef = { id: 20, name: '怪截面', shape: 'rect', params: { b: 0.2, h: 0.4 } }
   // 运行期把 shape 改坏：类型系统挡不住外部 JSON。
-  const broken = { ...section, shape: 'hexagon' } as unknown as SectionDef
+  const broken = { ...section, shape: 'hexagon' } as unknown as FrameSectionDef
   assert.doesNotThrow(() => plasticMomentCapacity(broken, STEEL, 'Q355'))
   const outcome = plasticMomentCapacityOutcome(broken, STEEL, 'Q355')
   assert.equal(outcome.available, false)
@@ -219,7 +219,7 @@ test('未知形状 → undefined 且不抛异常（畸形文档也是合法输�
 })
 
 test('params 含 NaN → undefined 且原因点名参数（不污染下游）', () => {
-  const broken: SectionDef = {
+  const broken: FrameSectionDef = {
     id: 21,
     name: '坏截面',
     shape: 'rect',
@@ -234,7 +234,7 @@ test('params 含 NaN → undefined 且原因点名参数（不污染下游）', 
 })
 
 test('厚度超出表范围（>100 mm）→ undefined，不内插/外推', () => {
-  const thick: SectionDef = { id: 22, name: '厚板', shape: 'rect', params: { b: 0.2, h: 0.2 } }
+  const thick: FrameSectionDef = { id: 22, name: '厚板', shape: 'rect', params: { b: 0.2, h: 0.2 } }
   const outcome = plasticMomentCapacityOutcome(thick, STEEL, 'Q355')
   assert.equal(outcome.available, false)
   if (outcome.available) return
@@ -250,7 +250,7 @@ test('截面推不出厚度时取保守厚档，并在输入快照里标记 thic
     WplU: 1e-3,
     WplV: 1e-3,
   }
-  const section: SectionDef = { id: 23, name: '无厚度信息', shape: 'polygon', params: {}, properties }
+  const section: FrameSectionDef = { id: 23, name: '无厚度信息', shape: 'polygon', params: {}, properties }
   const outcome = plasticMomentCapacityOutcome(section, STEEL, 'Q355')
   assert.equal(outcome.available, true)
   if (!outcome.available) return

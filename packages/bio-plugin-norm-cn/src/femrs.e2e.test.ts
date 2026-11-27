@@ -13,7 +13,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 import { MultistoryPlugin } from '@zhuoju36/bio-plugin-struct-multistory'
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
@@ -55,14 +55,14 @@ const SKIP =
 
 /* ─────────────────────────── 门式刚架文档 ─────────────────────────── */
 
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
@@ -142,7 +142,8 @@ function portalFrameDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [
       { id: 20, kind: 'storey', name: '1层', order: 0, attributes: { elevation: 0, height: 4 } },
