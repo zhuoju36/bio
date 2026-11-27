@@ -457,6 +457,34 @@ test('对话框：旋转 tab 打开时轴默认 Z、角度默认 90，应用发 
   assert.equal(host.last().isClosed(), true)
 })
 
+test('对话框：旋转中心 / 轴的下拉值进入请求（必须每次现读，不能只用打开时的默认）', async () => {
+  const doc = createStubDocument()
+  const { source, calls } = createTransformSource()
+  const { api, host } = makeApi(doc, source)
+  const store = { state: { ...memberSelection(), locked: false } }
+  const handle = openTransformDialog(api, { source, store, initial: 'rotate' })
+  await flush(0)
+
+  const pivot = byClass(host.last().root, 'transform-pivot-mode')
+  pivot.value = 'origin'
+  pivot.dispatch('change')
+  await flush(300)
+  assert.deepEqual(calls.preview.at(-1).pivot, [0, 0, 0], '选"全局原点"后请求带 pivot=[0,0,0]')
+
+  const axis = byClass(host.last().root, 'transform-axis-mode')
+  axis.value = 'custom'
+  axis.dispatch('change')
+  const ax = byClass(host.last().root, 'transform-axis-x')
+  ax.value = '0'
+  ax.dispatch('input')
+  const ay = byClass(host.last().root, 'transform-axis-y')
+  ay.value = '1'
+  ay.dispatch('input')
+  await flush(300)
+  assert.deepEqual(calls.preview.at(-1).axis, [0, 1, 1], '自定义向量进入请求')
+  handle.close()
+})
+
 test('对话框：写入失败（锁定 / 会被拒绝）不关窗，原地显示服务端原因', async () => {
   const doc = createStubDocument()
   const { source } = createTransformSource({
