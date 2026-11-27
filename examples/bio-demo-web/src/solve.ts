@@ -370,6 +370,13 @@ function resolveInput(
     session,
     workspaceRoot,
   )
+  if (resolved.derived === undefined) {
+    // 求解路径不允许降级：读路径（`/api/state`）可以返回"文档 + 派生错误"让
+    // 用户去修，但求解必须显式失败，不能拿空 IR 去算。
+    throw new Error(
+      resolved.derivationError ?? '文档无法派生，无法求解：请先修正文档问题。',
+    )
+  }
   return {
     workspaceId: resolved.info.id,
     document: resolved.document,
