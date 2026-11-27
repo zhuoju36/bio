@@ -14,7 +14,7 @@ import { dirname, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { modalOf, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { hashAnalysisModel, modalOf, staticResultOf } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisCase,
   AnalysisElement,
@@ -59,18 +59,67 @@ const PLATE_PROPS: Readonly<Record<string, unknown>> = {
 }
 
 /** n×n 纯板网格（L×L，XY 平面）；返回模型与结点 id 函数。 */
+/** 面局部基（行 = e1/e2/e3，在全局中的方向；右手正交）。 */
+interface SurfaceFrame {
+  readonly e1: readonly [number, number, number]
+  readonly e2: readonly [number, number, number]
+  readonly e3: readonly [number, number, number]
+}
+
+/**
+ * 法向 `(1,1,1)/√3` 的倾斜面局部基（P4.2 基准 1/3 的朝向）。
+ *
+ * 构造方式与内核测试一致：先取 `e3`，再用与全局 Z 的叉积得到 `e1`，最后
+ * `e2 = e3 × e1`。这样 `(x, y, 0)` 映射到倾斜平面，且该点坐标的 `e3` 分量恒为 0。
+ */
+const TILTED_FRAME: SurfaceFrame = (() => {
+  const e3: [number, number, number] = [
+    1 / Math.sqrt(3),
+    1 / Math.sqrt(3),
+    1 / Math.sqrt(3),
+  ]
+  const cross = (
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+  ): [number, number, number] => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ]
+  const normalize = (v: readonly [number, number, number]): [number, number, number] => {
+    const length = Math.hypot(v[0], v[1], v[2])
+    return [v[0] / length, v[1] / length, v[2] / length]
+  }
+  const e1 = normalize(cross(e3, [0, 0, 1]))
+  const e2 = normalize(cross(e3, e1))
+  return { e1, e2, e3 }
+})()
+
 function plateSquareModel(
   n: number,
-  options: { readonly cases: AnalysisModel['cases']; readonly pressure?: number },
+  options: {
+    readonly cases: AnalysisModel['cases']
+    readonly pressure?: number
+    /** 倾斜面局部基；缺省 = 水平面（旧轴对齐模型）。 */
+    readonly frame?: SurfaceFrame
+  },
 ): { readonly model: AnalysisModel; readonly id: (i: number, j: number) => number } {
   const length = 10
   const nodes: AnalysisNode[] = []
   const id = (i: number, j: number): number => j * (n + 1) + i + 1
+  const frame = options.frame
   for (let j = 0; j <= n; j += 1) {
     for (let i = 0; i <= n; i += 1) {
+      const x = (i * length) / n
+      const y = (j * length) / n
       nodes.push({
         id: id(i, j),
-        coords: [(i * length) / n, (j * length) / n, 0],
+        coords:
+          frame === undefined
+            ? [x, y, 0]
+            : [0, 1, 2].map(
+                (k) => x * frame.e1[k]! + y * frame.e2[k]!,
+              ) as [number, number, number],
       })
     }
   }
@@ -307,105 +356,242 @@ test('真机：混合板 + 框架共享结点不被过度约束（共享结点�
   }
 })
 
-test('真机：倾斜纯板 fail-closed（IR 层显式拒绝，不静默求解）', { skip: SKIP }, async () => {
-  const model: AnalysisModel = {
+test('真机：倾斜（1,1,1）/√3 纯板线性挠度 = 水平参照（相对 < 1e-6），autoLocalAxes 透出', { skip: SKIP }, async () => {
+  const n = 4
+  const flat = plateSquareModel(n, { cases: linearCase(), pressure: -1000 })
+  const tilted = plateSquareModel(n, {
+    cases: linearCase(),
+    pressure: -1000,
+    frame: TILTED_FRAME,
+  })
+  assert.notEqual(
+    hashAnalysisModel(flat.model),
+    hashAnalysisModel(tilted.model),
+    '倾斜面与水平面必须是不同 IR（坐标参与哈希）',
+  )
+
+  const flatResult = staticResultOf((await solver().solve(flat.model)).cases['恒载'])
+  const tiltedResult = staticResultOf((await solver().solve(tilted.model)).cases['恒载'])
+  assert.ok(flatResult?.displacements && tiltedResult?.displacements)
+  const center = flat.id(n / 2, n / 2) - 1
+  const wFlat = flatResult.displacements[center * 6 + 2]!
+  // 倾斜面的局部法向挠度 = 全局位移 · e3。
+  let wTilted = 0
+  for (let k = 0; k < 3; k += 1) {
+    wTilted += tiltedResult.displacements[center * 6 + k]! * TILTED_FRAME.e3[k]!
+  }
+  const relative = Math.abs((wTilted - wFlat) / wFlat)
+  assert.ok(wFlat < 0, '压力向下时中心挠度应为负')
+  assert.ok(
+    relative < 1e-6,
+    `倾斜法向挠度 ${wTilted.toExponential(9)} m 与水平 ${wFlat.toExponential(9)} m 相差 ${relative.toExponential(3)}（容差 1e-6）`,
+  )
+
+  // 自动局部基：倾斜模型 25 个结点（5×5），轴对齐模型为空/缺省。
+  const axes = tiltedResult.autoLocalAxes
+  assert.ok(axes !== undefined, '倾斜纯板必须透出 autoLocalAxes')
+  assert.equal(axes.length, (n + 1) ** 2, '倾斜纯板每个结点都有一条自动局部基')
+  assert.equal(flatResult.autoLocalAxes, undefined, '轴对齐纯板不得出现 autoLocalAxes')
+  for (const entry of axes) {
+    assert.equal(entry.axes.length, 9, `结点 ${entry.node} 的局部基必须是 9 个数`)
+    // 行主序 e1/e2/e3：每行单位、两两正交、右手（e1×e2=e3）。
+    const rows = [0, 1, 2].map((row) => entry.axes.slice(row * 3, row * 3 + 3))
+    for (const row of rows) {
+      assert.ok(
+        Math.abs(Math.hypot(row[0]!, row[1]!, row[2]!) - 1) < 1e-12,
+        '局部基每行必须是单位向量',
+      )
+    }
+    const dot = (a: readonly number[], b: readonly number[]): number =>
+      a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!
+    assert.ok(Math.abs(dot(rows[0]!, rows[1]!)) < 1e-12, 'e1 ⊥ e2')
+    assert.ok(Math.abs(dot(rows[0]!, rows[2]!)) < 1e-12, 'e1 ⊥ e3')
+    // e3 必须等于倾斜面法向（同一列结点共享同一朝向）。
+    for (let k = 0; k < 3; k += 1) {
+      assert.ok(
+        Math.abs(rows[2]![k]! - TILTED_FRAME.e3[k]!) < 1e-12,
+        `结点 ${entry.node} 的 e3 必须等于面法向 (1,1,1)/√3`,
+      )
+    }
+  }
+})
+
+test('真机：倾斜（1,1,1）/√3 纯板模态频率 = 水平参照（相对 < 1e-6）', { skip: SKIP }, async () => {
+  const flat = plateSquareModel(4, { cases: modalCase() })
+  const tilted = plateSquareModel(4, { cases: modalCase(), frame: TILTED_FRAME })
+  const flatModal = modalOf(await solver().solve(flat.model), '模态')
+  const tiltedModal = modalOf(await solver().solve(tilted.model), '模态')
+  assert.ok(flatModal?.frequencies[0] !== undefined, '水平参照必须给出一阶频率')
+  assert.ok(tiltedModal?.frequencies[0] !== undefined, '倾斜模型必须给出一阶频率')
+  for (let mode = 0; mode < flatModal.frequencies.length; mode += 1) {
+    const flatFrequency = flatModal.frequencies[mode]!
+    const tiltedFrequency = tiltedModal.frequencies[mode]!
+    const relative = Math.abs((tiltedFrequency - flatFrequency) / flatFrequency)
+    assert.ok(
+      relative < 1e-6,
+      `第 ${mode + 1} 阶频率 倾斜 ${tiltedFrequency} vs 水平 ${flatFrequency}，相对 ${relative.toExponential(3)}（容差 1e-6）`,
+    )
+  }
+  assert.equal(
+    tiltedModal.autoLocalAxes?.length,
+    25,
+    '倾斜纯板模态结果也要透出 25 个结点自动局部基（振型已旋回全局）',
+  )
+  assert.equal(flatModal.autoLocalAxes, undefined, '轴对齐模态不得出现 autoLocalAxes')
+})
+
+/** 悬臂板条（与 femrs `tests/plate_membrane_corotational.rs` 同一几何 / 荷载）。 */
+function cantileverStripModel(nx: number): AnalysisModel {
+  const l = 10
+  const b = 1
+  const nodes: AnalysisNode[] = []
+  const id = (i: number, j: number): number => j * (nx + 1) + i + 1
+  for (let j = 0; j <= 1; j += 1) {
+    for (let i = 0; i <= nx; i += 1) {
+      nodes.push({ id: id(i, j), coords: [(i * l) / nx, j * b, 0] })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  const elementLoads: ElementLoad[] = []
+  for (let i = 0; i < nx; i += 1) {
+    elements.push({
+      id: i + 1,
+      type: 'plate4-corotational',
+      nodes: [id(i, 0), id(i + 1, 0), id(i + 1, 1), id(i, 1)],
+      props: { E: 200e9, nu: 0.3, thickness: 0.2, density: 7850 },
+    })
+    elementLoads.push({ element: i + 1, components: [0, 0, -2.0e5] })
+  }
+  return {
     dofs: 6,
-    nodes: [
-      { id: 1, coords: [0, 0, 0] },
-      { id: 2, coords: [1, 0, 0] },
-      { id: 3, coords: [1, Math.SQRT1_2, Math.SQRT1_2] },
-      { id: 4, coords: [0, Math.SQRT1_2, Math.SQRT1_2] },
+    nodes,
+    elements,
+    restraints: [
+      { node: id(0, 0), fixed: 0b111111 },
+      { node: id(0, 1), fixed: 0b111111 },
     ],
-    elements: [
+    cases: [
       {
-        id: 1,
-        type: 'plate4',
-        nodes: [1, 2, 3, 4],
-        props: PLATE_PROPS,
+        name: '非线性',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 4,
+          maxIterations: 50,
+          tolerance: 1e-6,
+          loadApplication: 'full',
+        },
+        elementLoads,
       },
     ],
-    restraints: [{ node: 1, fixed: 0b111111 }],
-    cases: linearCase(),
   }
-  await assert.rejects(
-    () => solver().solve(model),
-    /inclined-surface-requires-p4-2|INCLINED_SURFACE_NOT_SUPPORTED/,
+}
+
+test('真机：共旋悬臂板大挠度 = 内核基准（8 段 −1.965699 m，相对 < 2e-3）', { skip: SKIP }, async () => {
+  const nx = 8
+  const model = cantileverStripModel(nx)
+  const result = await solver().solve(model)
+  const caseResult = staticResultOf(result.cases['非线性'])
+  assert.ok(caseResult?.displacements)
+  const tip = nx + 1 + nx + 1 // j=1, i=nx
+  const w = caseResult.displacements[(tip - 1) * 6 + 2]!
+  const expected = -1.965699
+  const relative = Math.abs((w - expected) / expected)
+  assert.ok(
+    relative < 2e-3,
+    `共旋悬臂板 tip 挠度 ${w.toExponential(9)} m 与内核基准 ${expected} m 相差 ${relative.toExponential(3)}（容差 2e-3）`,
+  )
+  // 网格收敛：16 段应比 8 段再刚一点（内核基准 −1.9769286）。
+  const fine = staticResultOf(
+    (await solver().solve(cantileverStripModel(16))).cases['非线性'],
+  )
+  const wFine = fine!.displacements[((16 + 1 + 16 + 1 - 1) * 6) + 2]!
+  assert.ok(
+    Math.abs((wFine + 1.9769286) / 1.9769286) < 2e-3,
+    `16 段 tip 挠度 ${wFine} 与内核基准 −1.9769286 不符`,
+  )
+  assert.ok(wFine < w, '网格加密应更刚（挠度绝对值更小）')
+})
+
+test('真机：纯膜均匀升温全约束应力 = −EαΔt/(1−ν)（相对 < 1e-9）', { skip: SKIP }, async () => {
+  const n = 2
+  const l = 2
+  const t = 0.1
+  const e = 200e9
+  const nu = 0.3
+  const alpha = 1.2e-5
+  const dt = 30
+  const id = (i: number, j: number): number => j * (n + 1) + i + 1
+  const nodes: AnalysisNode[] = []
+  for (let j = 0; j <= n; j += 1) {
+    for (let i = 0; i <= n; i += 1) {
+      nodes.push({ id: id(i, j), coords: [(i * l) / n, (j * l) / n, 0] })
+    }
+  }
+  const elements: AnalysisElement[] = []
+  for (let j = 0; j < n; j += 1) {
+    for (let i = 0; i < n; i += 1) {
+      elements.push({
+        id: j * n + i + 1,
+        type: 'membrane4',
+        nodes: [id(i, j), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1)],
+        props: { E: e, nu, thickness: t, density: 7850 },
+      })
+    }
+  }
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes,
+    elements,
+    restraints: nodes.map((node) => ({ node: node.id, fixed: 0b111111 })),
+    cases: [
+      {
+        name: '温度',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        temperatureLoads: elements.map((element) => ({
+          element: element.id,
+          dtUniform: dt,
+          alpha,
+        })),
+      },
+    ],
+  }
+  const caseResult = staticResultOf((await solver().solve(model)).cases['温度'])
+  assert.ok(caseResult?.reactions)
+  let fx = 0
+  for (let j = 0; j <= n; j += 1) fx += caseResult.reactions[(id(n, j) - 1) * 6]!
+  const sigma = fx / (t * l)
+  const expected = (-e * alpha * dt) / (1 - nu)
+  const relative = Math.abs((sigma - expected) / expected)
+  assert.ok(
+    relative < 1e-9,
+    `纯膜均匀升温全约束应力 ${sigma} Pa 与解析 ${expected} Pa 相差 ${relative.toExponential(3)}（容差 1e-9）`,
   )
 })
 
-test('真机：纯板面内牵引 / 均匀升温、纯膜法向压力 / 梯度都被显式拒绝', { skip: SKIP }, async () => {
-  const plate: AnalysisModel = {
-    dofs: 6,
-    nodes: [
-      { id: 1, coords: [0, 0, 0] },
-      { id: 2, coords: [1, 0, 0] },
-      { id: 3, coords: [1, 1, 0] },
-      { id: 4, coords: [0, 1, 0] },
-    ],
-    elements: [
-      { id: 1, type: 'plate4', nodes: [1, 2, 3, 4], props: PLATE_PROPS },
-    ],
-    restraints: [{ node: 1, fixed: 0b111111 }],
-    cases: [
-      {
-        name: '面内',
-        type: 'linear-static',
-        spec: { type: 'linear-static' },
-        elementLoads: [{ element: 1, components: [800, 0, 0] }],
-      },
-    ],
-  }
-  await assert.rejects(
-    () => solver().solve(plate),
-    /element-load-component-unsupported|纯板/,
+test('真机：轴对齐纯板旧结果逐位不变（autoLocalAxes 缺省 + 位移探针 + inputHash 冻结）', { skip: SKIP }, async () => {
+  const { model } = plateSquareModel(4, { cases: linearCase(), pressure: -1000 })
+  // 冻结的 IR 哈希：P4.2 不得改变轴对齐纯板的 IR（坐标 / 单元 / 荷载都未变）。
+  assert.equal(hashAnalysisModel(model), 'a2f1dc31', '轴对齐纯板 IR 哈希必须不变')
+  const caseResult = staticResultOf((await solver().solve(model)).cases['恒载'])
+  assert.ok(caseResult?.displacements)
+  assert.equal(
+    Object.hasOwn(caseResult, 'autoLocalAxes'),
+    false,
+    '轴对齐纯板结果不得新增 autoLocalAxes 键（旧结果逐位不变）',
   )
-
-  const plateTemperature: AnalysisModel = {
-    ...plate,
-    cases: [
-      {
-        name: '均匀升温',
-        type: 'linear-static',
-        spec: { type: 'linear-static' },
-        temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5 }],
-      },
-    ],
+  // 位移探针：冻结中心 / 边中 / 角点的 Z 位移（与 P4.1 逐位一致）。
+  const probes: readonly (readonly [number, number])[] = [
+    [13, -0.000271915880315396], // 中心结点（i=j=2）
+    [7, -0.00013775963723416173], // 左边界中点
+    [8, -0.00019338679505128412], // 内部结点
+  ]
+  for (const [nodeId, expected] of probes) {
+    assert.equal(
+      caseResult.displacements[(nodeId - 1) * 6 + 2],
+      expected,
+      `结点 ${nodeId} 的 Z 位移必须与 P4.1 逐位一致`,
+    )
   }
-  await assert.rejects(
-    () => solver().solve(plateTemperature),
-    /temperature-plate-uniform-unsupported|纯板/,
-  )
-
-  const membrane: AnalysisModel = {
-    ...plate,
-    elements: [{ id: 1, type: 'membrane4', nodes: [1, 2, 3, 4], props: PLATE_PROPS }],
-    cases: [
-      {
-        name: '法向',
-        type: 'linear-static',
-        spec: { type: 'linear-static' },
-        elementLoads: [{ element: 1, components: [0, 0, -5000] }],
-      },
-    ],
-  }
-  await assert.rejects(
-    () => solver().solve(membrane),
-    /element-load-component-unsupported|纯膜/,
-  )
-
-  const membraneTemperature: AnalysisModel = {
-    ...membrane,
-    cases: [
-      {
-        name: '梯度',
-        type: 'linear-static',
-        spec: { type: 'linear-static' },
-        temperatureLoads: [{ element: 1, dtUniform: 0, dtGradient: 20, alpha: 1.2e-5 }],
-      },
-    ],
-  }
-  await assert.rejects(
-    () => solver().solve(membraneTemperature),
-    /temperature-membrane-gradient-unsupported|纯膜/,
-  )
 })

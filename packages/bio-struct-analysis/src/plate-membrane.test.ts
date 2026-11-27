@@ -1,20 +1,25 @@
 /**
- * P4.1 纯板 / 纯膜（`plate4` / `membrane4`）的**契约层**测试。
+ * P4.1 / P4.2 纯板 / 纯膜（`plate4` / `membrane4` / 共旋版）的**契约层**测试。
  *
- * 这里钉的是 ADR-0029 的决策点，不是"能不能注册"：
+ * 这里钉的是 ADR-0029 / ADR-0041 的决策点：
  *  - 单元类型声明的结点数 / 分量语义 / 支持分量（板只收法向压力、膜只收面内牵引）；
- *  - 温度分量能力（板只收梯度、膜只收均匀升温）——非法组合必须显式拒绝；
- *  - 轴对齐平面校验（法向沿 ±X/±Y/±Z、平面性 ≤ 1e-9）——倾斜/翘曲 fail-closed；
- *  - 分析路径（仅线性静力 + 模态）——其它路径显式拒绝；
+ *  - 温度分量能力（板只收梯度、膜只收均匀升温；共旋版无温度）——非法组合显式拒绝；
+ *  - 平面性校验（翘曲 ≤ 1e-9 拒绝）——**倾斜 / 竖直平面现在允许**（P4.2）；
+ *  - 分析路径：线性静力 / 模态只允许线性版，非线性 / 弧长只允许共旋版；
+ *  - 支座局部轴（axes）与纯板 / 纯膜互斥；
  *  - 畸形输入（缺坐标 / 非有限 / 退化）**报问题并继续**，不抛 TypeError。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  MEMBRANE4_COROTATIONAL_ELEMENT_TYPE,
   MEMBRANE4_ELEMENT_TYPE,
+  PLATE4_COROTATIONAL_ELEMENT_TYPE,
   PLATE4_ELEMENT_TYPE,
   ElementTypeRegistry,
+  isCorotationalPlateMembraneElementType,
+  isPlateMembraneElementType,
   temperatureCapabilityOf,
 } from './element-types.ts'
 import type { AnalysisCase, AnalysisModel, AnalysisNode } from './model.ts'
@@ -39,11 +44,13 @@ function registry(): ElementTypeRegistry {
   const types = new ElementTypeRegistry()
   types.register(PLATE4_ELEMENT_TYPE)
   types.register(MEMBRANE4_ELEMENT_TYPE)
+  types.register(PLATE4_COROTATIONAL_ELEMENT_TYPE)
+  types.register(MEMBRANE4_COROTATIONAL_ELEMENT_TYPE)
   return types
 }
 
 function surfaceModel(
-  type: 'plate4' | 'membrane4',
+  type: 'plate4' | 'membrane4' | 'plate4-corotational' | 'membrane4-corotational',
   options: {
     readonly nodes?: readonly AnalysisNode[]
     readonly cases?: AnalysisModel['cases']
@@ -72,7 +79,12 @@ function codes(model: AnalysisModel): readonly string[] {
 }
 
 test('P4.1 单元声明：plate4 / membrane4 都是 4 结点、6 自由度、3 个面荷载分量', () => {
-  for (const spec of [PLATE4_ELEMENT_TYPE, MEMBRANE4_ELEMENT_TYPE]) {
+  for (const spec of [
+    PLATE4_ELEMENT_TYPE,
+    MEMBRANE4_ELEMENT_TYPE,
+    PLATE4_COROTATIONAL_ELEMENT_TYPE,
+    MEMBRANE4_COROTATIONAL_ELEMENT_TYPE,
+  ]) {
     assert.equal(spec.nodeCount, 4, `${spec.id} 必须是四边形（4 结点）`)
     assert.equal(spec.loadComponents, 3, `${spec.id} 复用壳的局部 [qx,qy,qz] 三分量语义`)
     assert.deepEqual([...(spec.requiredProps ?? [])].sort(), ['E', 'nu', 'thickness'])
@@ -83,6 +95,19 @@ test('P4.1 单元声明：plate4 / membrane4 都是 4 结点、6 自由度、3 �
     [0, 1],
     '纯膜只收面内牵引 q1/q2',
   )
+  // 共旋版与线性版同一套分量语义：板只收压力、膜只收面内牵引。
+  assert.deepEqual([...PLATE4_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents], [2])
+  assert.deepEqual([...MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.supportedLoadComponents], [0, 1])
+  for (const type of [
+    PLATE4_ELEMENT_TYPE.id,
+    MEMBRANE4_ELEMENT_TYPE.id,
+    PLATE4_COROTATIONAL_ELEMENT_TYPE.id,
+    MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id,
+  ]) {
+    assert.equal(isPlateMembraneElementType(type), true, `${type} 属于纯板 / 纯膜`)
+  }
+  assert.equal(isCorotationalPlateMembraneElementType('plate4-corotational'), true)
+  assert.equal(isCorotationalPlateMembraneElementType('plate4'), false)
 })
 
 test('P4.1 温度能力：板只收梯度、膜只收均匀升温，其它类型没有温度状态量', () => {
@@ -90,6 +115,9 @@ test('P4.1 温度能力：板只收梯度、膜只收均匀升温，其它类型
   assert.deepEqual(temperatureCapabilityOf('membrane4'), { uniform: true, gradient: false })
   assert.deepEqual(temperatureCapabilityOf('shell4'), { uniform: true, gradient: true })
   assert.equal(temperatureCapabilityOf('link'), undefined)
+  // P4.2：共旋版**任何温度分量都不支持**（内核 NOT_IMPLEMENTED）。
+  assert.equal(temperatureCapabilityOf('plate4-corotational'), undefined)
+  assert.equal(temperatureCapabilityOf('membrane4-corotational'), undefined)
 })
 
 test('P4.1 轴对齐板 / 膜：IR 校验通过', () => {
@@ -103,16 +131,55 @@ test('P4.1 轴对齐板 / 膜：IR 校验通过', () => {
   }
 })
 
-test('P4.1 倾斜面：IR 显式拒绝（inclined-surface-requires-p4-2 + 内核错误码）', () => {
-  for (const type of ['plate4', 'membrane4'] as const) {
+test('P4.2 倾斜面：IR 校验通过（倾斜 / 竖直平面不再拒绝）', () => {
+  // 线性版走线性静力、共旋版走非线性静力（同一份倾斜几何）。
+  const nonlinearCase: AnalysisCase = {
+    name: '非线性',
+    type: 'nonlinear-static',
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      maxIterations: 10,
+      tolerance: 1e-6,
+      loadApplication: 'full',
+    },
+  }
+  for (const type of [
+    'plate4',
+    'membrane4',
+    'plate4-corotational',
+    'membrane4-corotational',
+  ] as const) {
+    const corotational = isCorotationalPlateMembraneElementType(type)
     const report = validateAnalysisModel(
-      surfaceModel(type, { nodes: INCLINED }),
+      surfaceModel(type, {
+        nodes: INCLINED,
+        ...(corotational ? { cases: [nonlinearCase] } : {}),
+      }),
       registry(),
     )
-    const issue = report.issues.find((candidate) => candidate.code === 'inclined-surface-requires-p4-2')
-    assert.ok(issue, `${type} 的倾斜面必须被拒绝`)
+    assert.equal(
+      report.ok,
+      true,
+      `${type} 的倾斜面必须通过：` + report.issues.map((issue) => `${issue.code}: ${issue.message}`).join('; '),
+    )
+  }
+})
+
+test('P4.2 翘曲面：IR 显式拒绝（surface-warped-unsupported + 内核错误码）', () => {
+  // 第 3 个角点抬离平面：四个角点不共面。
+  const warped: readonly AnalysisNode[] = [
+    { id: 1, coords: [0, 0, 0] },
+    { id: 2, coords: [1, 0, 0] },
+    { id: 3, coords: [1, 1, 0.2] },
+    { id: 4, coords: [0, 1, 0] },
+  ]
+  for (const type of ['plate4', 'membrane4'] as const) {
+    const report = validateAnalysisModel(surfaceModel(type, { nodes: warped }), registry())
+    const issue = report.issues.find((candidate) => candidate.code === 'surface-warped-unsupported')
+    assert.ok(issue, `${type} 的翘曲面必须被拒绝`)
     assert.match(issue.message, /INCLINED_SURFACE_NOT_SUPPORTED/)
-    assert.match(issue.message, /P4\.2/)
+    assert.match(issue.message, /翘曲/)
   }
 })
 
@@ -235,23 +302,75 @@ test('P4.1 温度：板只允许梯度、膜只允许均匀升温', () => {
   )
 })
 
-test('P4.1 分析路径：非线性 / 屈曲 / P-Δ / 时程 / 施工阶段都被拒绝，模态允许', () => {
-  // 每条用例只关心"类型是否允许"，spec 必须通过类型检查；参数合法性由别的
-  // 测试覆盖（这里不重复断言）。
-  const unsupported: readonly (readonly AnalysisCase[])[] = [
-    [
-      {
-        name: '非线性',
-        type: 'nonlinear-static',
-        spec: {
-          type: 'nonlinear-static',
-          numSteps: 10,
-          maxIterations: 10,
-          tolerance: 1e-6,
-          loadApplication: 'full',
+test('P4.2 分析路径：线性静力 / 模态只允许线性版；非线性 / 弧长只允许共旋版', () => {
+  const nonlinearCase: AnalysisCase = {
+    name: '非线性',
+    type: 'nonlinear-static',
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      maxIterations: 10,
+      tolerance: 1e-6,
+      loadApplication: 'full',
+    },
+  }
+  // 线性版 + 非线性：拒绝（内核 ensure_no_linear_plate_or_membrane）。
+  const linearInNonlinear = validateAnalysisModel(
+    surfaceModel('plate4', { cases: [nonlinearCase] }),
+    registry(),
+  )
+  assert.ok(
+    linearInNonlinear.issues.some((issue) => issue.code === 'surface-element-analysis-unsupported'),
+    '线性纯板出现在非线性路径必须被拒绝',
+  )
+  // 共旋版 + 非线性：通过。
+  for (const type of ['plate4-corotational', 'membrane4-corotational'] as const) {
+    const report = validateAnalysisModel(surfaceModel(type, { cases: [nonlinearCase] }), registry())
+    assert.equal(
+      report.ok,
+      true,
+      report.issues.map((issue) => `${issue.code}: ${issue.message}`).join('; '),
+    )
+  }
+  // 共旋版 + 线性静力：拒绝（共旋切线只对 Newton 大位移路径有意义）。
+  const corotationalInLinear = validateAnalysisModel(surfaceModel('plate4-corotational'), registry())
+  assert.ok(
+    corotationalInLinear.issues.some(
+      (issue) => issue.code === 'surface-element-analysis-unsupported',
+    ),
+    '共旋纯板出现在线性静力必须被拒绝',
+  )
+  // 共旋版 + 模态：拒绝。
+  const corotationalInModal = validateAnalysisModel(
+    surfaceModel('membrane4-corotational', {
+      cases: [{ name: '模态', type: 'modal', spec: { type: 'modal', numModes: 6, method: 'eigen' } }],
+    }),
+    registry(),
+  )
+  assert.ok(
+    corotationalInModal.issues.some(
+      (issue) => issue.code === 'surface-element-analysis-unsupported',
+    ),
+    '共旋纯膜出现在模态必须被拒绝',
+  )
+
+  // 线性版 + 模态：允许。
+  const modal = validateAnalysisModel(
+    surfaceModel('membrane4', {
+      cases: [
+        {
+          name: '模态',
+          type: 'modal',
+          spec: { type: 'modal', numModes: 6, method: 'eigen' },
         },
-      },
-    ],
+      ],
+    }),
+    registry(),
+  )
+  assert.equal(modal.ok, true, modal.issues.map((issue) => issue.message).join('; '))
+
+  // 屈曲 / P-Δ / 时程 / 阶段：两种版本都不支持。
+  const unsupported: readonly (readonly AnalysisCase[])[] = [
     [
       {
         name: '屈曲',
@@ -294,25 +413,142 @@ test('P4.1 分析路径：非线性 / 屈曲 / P-Δ / 时程 / 施工阶段都�
       },
     ],
   ]
-  for (const cases of unsupported) {
-    const report = validateAnalysisModel(surfaceModel('plate4', { cases }), registry())
-    assert.ok(
-      report.issues.some((issue) => issue.code === 'surface-element-analysis-unsupported'),
-      `${String(cases[0]?.type)} 必须被拒绝`,
-    )
+  for (const type of ['plate4', 'plate4-corotational'] as const) {
+    for (const cases of unsupported) {
+      const report = validateAnalysisModel(surfaceModel(type, { cases }), registry())
+      assert.ok(
+        report.issues.some((issue) => issue.code === 'surface-element-analysis-unsupported'),
+        `${String(cases[0]?.type)} + ${type} 必须被拒绝`,
+      )
+    }
   }
+})
 
-  const modal = validateAnalysisModel(
-    surfaceModel('membrane4', {
-      cases: [
+test('P4.2 温度：共旋板 / 膜 + 任意温度都显式拒绝（共旋版温度未实现）', () => {
+  for (const type of ['plate4-corotational', 'membrane4-corotational'] as const) {
+    for (const temperature of [
+      { dtUniform: 10 },
+      { dtUniform: 0, dtGradient: 20 },
+    ] as const) {
+      const report = validateAnalysisModel(
+        surfaceModel(type, {
+          cases: [
+            {
+              name: '温度',
+              type: 'linear-static',
+              spec: { type: 'linear-static' },
+              temperatureLoads: [{ element: 1, alpha: 1.2e-5, ...temperature }],
+            },
+          ],
+        }),
+        registry(),
+      )
+      const issue = report.issues.find(
+        (candidate) =>
+          candidate.code === 'temperature-element-unsupported' &&
+          /共旋版温度未实现/.test(candidate.message),
+      )
+      assert.ok(
+        issue,
+        `${type} 的温度必须被拒绝并点名"共旋版温度未实现"：` +
+          report.issues.map((candidate) => candidate.code).join(', '),
+      )
+    }
+  }
+})
+
+test('P4.2 支座局部轴（axes）与纯板 / 纯膜互斥（IR 层显式拒绝）', () => {
+  for (const type of ['plate4', 'plate4-corotational'] as const) {
+    const model: AnalysisModel = {
+      ...surfaceModel(type, { nodes: INCLINED }),
+      restraints: [
         {
-          name: '模态',
-          type: 'modal',
-          spec: { type: 'modal', numModes: 6, method: 'eigen' },
+          node: 1,
+          fixed: 0b111111,
+          axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
         },
       ],
-    }),
-    registry(),
+    }
+    const report = validateAnalysisModel(model, registry())
+    const issue = report.issues.find(
+      (candidate) => candidate.code === 'plate-membrane-restraint-axes-unsupported',
+    )
+    assert.ok(issue, `${type} + axes 必须被拒绝`)
+    assert.match(issue.message, /自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell/)
+  }
+  // 壳 + axes 不受影响（自动基只由纯板 / 纯膜生成）。
+  const shellModel: AnalysisModel = {
+    ...surfaceModel('plate4'),
+    elements: [
+      {
+        id: 1,
+        type: 'shell4',
+        nodes: [1, 2, 3, 4],
+        props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    restraints: [
+      {
+        node: 1,
+        fixed: 0b111111,
+        axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
+      },
+    ],
+  }
+  const shellReport = validateAnalysisModel(shellModel, registry())
+  assert.ok(
+    !shellReport.issues.some((issue) =>
+      issue.code.startsWith('plate-membrane-restraint-axes'),
+    ),
+    '壳 + axes 必须仍允许',
   )
-  assert.equal(modal.ok, true, modal.issues.map((issue) => issue.message).join('; '))
+})
+
+test('P4.2 共旋单元荷载分量：与线性版同一套拒绝规则', () => {
+  const plate = surfaceModel('plate4-corotational', {
+    cases: [
+      {
+        name: '面内',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          maxIterations: 10,
+          tolerance: 1e-6,
+          loadApplication: 'full',
+        },
+        elementLoads: [{ element: 1, components: [100, 0, 0] }],
+      },
+    ],
+  })
+  const plateCodes = codes(plate)
+  assert.ok(plateCodes.includes('element-load-component-unsupported'), plateCodes.join(', '))
+  assert.match(
+    validateAnalysisModel(plate, registry()).issues.find(
+      (issue) => issue.code === 'element-load-component-unsupported',
+    )?.message ?? '',
+    /共旋|plate4-corotational/,
+  )
+
+  const membrane = surfaceModel('membrane4-corotational', {
+    cases: [
+      {
+        name: '法向',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          maxIterations: 10,
+          tolerance: 1e-6,
+          loadApplication: 'full',
+        },
+        elementLoads: [{ element: 1, components: [0, 0, -5000] }],
+      },
+    ],
+  })
+  const membraneCodes = codes(membrane)
+  assert.ok(
+    membraneCodes.includes('element-load-component-unsupported'),
+    membraneCodes.join(', '),
+  )
 })
