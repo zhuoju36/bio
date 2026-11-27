@@ -2269,10 +2269,12 @@ function planTransform(document: ProjectDocument, command: unknown): TransformPl
   const warnings: string[] = []
   if (!changed) {
     warnings.push(
-      parsed.kind === 'translate'
-        ? '平移后没有节点改变坐标（平移量为 0）：没有对象移动，不占撤销步。'
-        : `旋转 ${String(parsed.angle ?? 0)}° 没有改变任何节点坐标` +
-            '（角度为 0，或选中对象都落在旋转轴上）：没有对象移动，不占撤销步。',
+      buckets.length === 0
+        ? '当前文档里还没有任何节点（joint）：请先画构件或点出节点，再变换。'
+        : parsed.kind === 'translate'
+          ? '平移后没有节点改变坐标（平移量为 0）：没有对象移动，不占撤销步。'
+          : `旋转 ${String(parsed.angle ?? 0)}° 没有改变任何节点坐标` +
+              '（角度为 0，或选中对象都落在旋转轴上）：没有对象移动，不占撤销步。',
     )
   }
   if (mergedNodes > 0) {

@@ -1,9 +1,9 @@
-演示服务 PID=2765213（端口 5227，数据 /tmp/p127-data）
+演示服务 PID=2820919（端口 5227，数据 /tmp/p127-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5227
 演示服务已启动：http://127.0.0.1:5227/
 PASS 页面加载：两层框架（三阶段）进入工作台（树 / 画布就绪）
 PASS 夹具：工作区文档有构件：members=24
-FAIL ① 树只有 15 个组头行：headers=16
+PASS ① 树只有 16 个组头行（P7.8 截面拆两组）：headers=16
 PASS ① 没有子行（全部折叠）：items=0
 PASS ① 没有荷载子标题（折叠时）
 PASS ① 没有「显示更多」（懒加载只在展开的列表组里）
@@ -16,7 +16,7 @@ PASS ① 「全部展开」有 aria-label：展开全部分组（含施工阶段
 PASS ① 「全部折叠」有 title：折叠全部分组，只保留组头与计数
 PASS ① 「全部展开」可用
 PASS ① 「全部折叠」可用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p127-01-default-collapsed.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p127-01-default-collapsed.png
 PASS ② 展开后出现子行：items=15
 PASS ② 组头数不变（滚完整棵树仍是 15）：headers=16
 PASS ② 所有组（含动态施工阶段）都展开：{"materials":"▾","frame-sections":"▾","surface-sections":"▾","groups":"▾","time-functions":"▾","mass-sources":"▾","nodes":"▾","members":"▾","slabs":"▾","solids":"▾","supports":"▾","constraints":"▾","rigid-links":"▾","prestress":"▾","loads":"▾","stages":"▾"}
@@ -25,13 +25,13 @@ PASS ② 构件行可见（框架组展开）：member rows=24
 PASS ② 荷载组展开后出现「样式 / 工况 / 组合」子标题
 PASS ② 动态组：3 个施工阶段行也展开：stage rows=3
 PASS ② 施工阶段计数仍为 3 个阶段：施工阶段3 个阶段
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p127-02-expand-all.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p127-02-expand-all.png
 PASS ③ 组头数仍为 15：headers=16
 PASS ③ 没有子行（全部折叠）：items=0
 PASS ③ 子标题也收起
 PASS ③ 所有组头回到折叠箭头 ▸：{"materials":"▸","frame-sections":"▸","surface-sections":"▸","groups":"▸","time-functions":"▸","mass-sources":"▸","nodes":"▸","members":"▸","slabs":"▸","solids":"▸","supports":"▸","constraints":"▸","rigid-links":"▸","prestress":"▸","loads":"▸","stages":"▸"}
 PASS ③ 折叠后组头计数仍在：施工阶段3 个阶段
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p127-03-collapse-all.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p127-03-collapse-all.png
 PASS ④ 单组手动展开生效：▾
 PASS ④ 该组出现子行
 PASS ④ 其它组仍折叠
@@ -42,7 +42,7 @@ PASS ⑤ 其它组保持折叠（不一并展开）
 PASS ⑤ 选中的构件行可见
 PASS ⑤ 选中行带高亮（is-selected）：bio-tree-row bio-tree-item is-selectable is-selected
 PASS ⑤ 自动展开不改构件组计数：框架24
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p127-04-auto-expand-selection.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p127-04-auto-expand-selection.png
 PASS ⑤ 「全部折叠」不被自动展开挡住
 PASS ⑤ 换一个选择后再次自动展开
 PASS 截图 p127-01 已生成（非空）
@@ -52,5 +52,5 @@ PASS 截图 p127-04 已生成（非空）
 PASS 控制台：0 非预期 error
 PASS 网络：没有失败请求
 
-结果：45/46 PASS
-日志：/home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p127-verify-log.txt
+结果：46/46 PASS
+日志：/home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p127-verify-log.txt

@@ -723,6 +723,41 @@ try {
     'dryRun 不写文档',
   )
 
+  /* ── 锁定期间：预览可用、写入 422 ── */
+  const lockedNow = await api('api/struct/lock', {
+    method: 'POST',
+    body: JSON.stringify({ locked: true }),
+  })
+  expect(lockedNow.status === 200 && lockedNow.body?.locked === true, '锁定模型（收尾契约检查）')
+  const previewWhileLocked = await api('api/struct/transform', {
+    method: 'POST',
+    body: JSON.stringify({
+      kind: 'translate',
+      targets: { memberIds: [2] },
+      delta: [0, 0, 1],
+      dryRun: true,
+    }),
+  })
+  expect(
+    previewWhileLocked.status === 200 && previewWhileLocked.body?.ok === true,
+    '锁定期间 dryRun 预览仍可用（预览不是编辑）',
+    `HTTP ${previewWhileLocked.status}`,
+  )
+  const writeWhileLocked = await api('api/struct/transform', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'translate', targets: { memberIds: [2] }, delta: [0, 0, 1] }),
+  })
+  expect(
+    writeWhileLocked.status === 422 && writeWhileLocked.body?.error?.code === 'model-locked',
+    '锁定期间写入变换 → 422 model-locked',
+    `HTTP ${writeWhileLocked.status}`,
+  )
+  const unlockedAtEnd = await api('api/struct/lock', {
+    method: 'POST',
+    body: JSON.stringify({ locked: false }),
+  })
+  expect(unlockedAtEnd.status === 200 && unlockedAtEnd.body?.locked === false, '解锁模型（收尾）')
+
   /* ── 收尾：控制台 / 服务端日志 ── */
   expect(pageErrors.length === 0, '页面无未捕获异常', pageErrors.slice(0, 2).join(' | '))
   expect(consoleErrors.length === 0, '控制台 0 条非预期 error', consoleErrors.slice(0, 3).join(' | '))

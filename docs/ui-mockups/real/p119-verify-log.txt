@@ -1,4 +1,4 @@
-演示服务 PID=2764127（端口 5219，数据 /tmp/p119-data）
+演示服务 PID=2819563（端口 5219，数据 /tmp/p119-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5219
 演示服务已启动：http://127.0.0.1:5219/
 PASS 夹具：门式刚架 4 根构件：members=4
@@ -20,7 +20,7 @@ PASS 模型树：次段组行带色块 data-swatch：#7bd88f
 PASS 属性面板：编组区块显示颜色行：属性 ▾ 属性 分组 次段组 实体 分组 #13 名称 次段组 类型 通用编组（显式成员） 成员数 1 成员类型分布 框架 1 / 面 0 / 体块 0 / 连接 0 / 节点 0 节点成员 0 个（其中 0 悬空） 显示颜色 #7bd88f 选择颜色… 按组赋值… 分析 ▾ 工况树 2 条工况 · 1 条组合 · 已完成 0 / 未运行 2 / 无法启动 0 / 未完成 0 状态：已完成 / 未运行 / 无法启动 / 未完成；右键节点可运行、删结果、删工况。 恒载 线性静力 未运行 风载 线性静力 未运行 ▸ 基本组合 组合 未运行 结果 ▾ 尚未求解 点「求解」（F5）后这里显示结果。 尚未求解，暂无可校核的反力。 工作区 ▾ 工作区 项目 刷新 项目 · /tmp/p119-workspace 空目录 只读 · 不创建、不修改、不删除文件
 PASS 属性面板：提供「选择颜色…」入口
 PASS 属性面板：提供「按组赋值…」入口
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p119-01-group-colors.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p119-01-group-colors.png
 PASS 视图：开启「按组着色」后 HUD 出现图例：原始构架
 按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
 PASS 图例：首段组 → 颜色（3 根）：原始构架
@@ -29,7 +29,7 @@ PASS 图例：次段组 → 颜色（1 根）：原始构架
 按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
 PASS 图例：说明未分组构件用默认色：原始构架
 按组着色：首段组（3）次段组（1）未分组按默认色 · 已选 1 个构件
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p119-02-color-by-group.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p119-02-color-by-group.png
 PASS 兼容：按组着色下切实体显示模式（材质按组色）
 PASS 兼容：切回点线显示模式
 PASS 关闭：图例消失（恢复默认着色）：原始构架 · 已选 1 个构件
@@ -42,7 +42,7 @@ PASS JSON 模式：显示当前结构的序列化（3 个阶段）：254
 PASS JSON 模式：第 1 阶段的 activateGroups 与结构编辑一致：[12]
 PASS JSON 模式：第 3 阶段的荷载行同步过去：[{"pattern":"恒载样式","factor":1}]
 PASS JSON → 结构：切回后阶段名与编组选择保留
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p119-03-stage-editor.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p119-03-stage-editor.png
 PASS 结构化编辑器：合法 3 阶段时「确定」可用（校验通过）
 PASS 服务端：staged-construction 工况已保存：三段施工
 PASS 契约：阶段序列 3 项：3
@@ -55,7 +55,7 @@ PASS 模型树：施工阶段组计数 3 个阶段：▾ 施工阶段 3 个阶�
 PASS 模型树：阶段 1 计数 = 首段组展开 3 根：3 根新增构件
 PASS 模型树：阶段 2 计数 = 次段组展开 1 根：1 根新增构件
 PASS 服务：struct.run_staged 工具可用
-PASS 求解：结构化阶段真机求解成功：{"ok":true,"name":"struct.run_staged","result":{"stageCount":3,"inputHash":"b8c92003","solverId":"femrs","derivedFingerprint":"default/v29","elapsedMs":60,"ranAt":"2026-11-27T06:44:07.859Z","stale":false,"note":"3 个施工阶段已求解（求解器 femrs，耗时 60 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 
+PASS 求解：结构化阶段真机求解成功：{"ok":true,"name":"struct.run_staged","result":{"stageCount":3,"inputHash":"b8c92003","solverId":"femrs","derivedFingerprint":"default/v29","elapsedMs":66,"ranAt":"2026-11-27T08:25:22.743Z","stale":false,"note":"3 个施工阶段已求解（求解器 femrs，耗时 66 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 
 PASS 求解：3 个阶段：3
 PASS 求解：使用真 femrs 内核：femrs
 PASS 求解：逐阶段新增构件 = 3 / 1 / 0（按组展开正确进入求解）：[3,1,0]
@@ -67,7 +67,7 @@ PASS 求解：手写 id 阶段真机求解成功
 PASS 一致性：按组与手写 id 的阶段哈希逐位相同：b8c92003 vs b8c92003
 PASS 一致性：逐阶段摘要（位移 / 反力 / 端力 / 新增构件 / 单位）逐位相同：[{"stageId":1,"name":"第 1 段","inputHash":"431766f4","activeMembers":3,"activeElementCount":3,"newElementCount":3,"maxDisplacement":{"translation":{"value":0,"componentIndex":0,"unit":"m"},"rotation":{"value":0,"componentIndex":3,"unit":"rad"}},"maxReaction":{"translation":{"value":0,"componentIndex"
 PASS 模型树：手写 id 后阶段计数仍与展开结果一致（3 根）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p119-04-stage-tree-solved.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p119-04-stage-tree-solved.png
 PASS 结构化编辑器：打开既有工况仍是结构编辑模式
 PASS 结构化编辑器：deactivateGroups 文档级合法（「确定」可用；分析期由 ADR-0036 拒绝）
 PASS 契约：deactivateGroups 由结构化编辑器写入文档：[13]
@@ -78,7 +78,7 @@ PASS 撤销后：文档不再有 deactivateGroups
 PASS 非法组：阶段卡片内联错误点名未知组 id：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
 PASS 非法组：错误说明组不存在（可操作）：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
 PASS 非法组：「确定」禁用（不把坏阶段发到服务端）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p119-05-invalid-group.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p79/docs/ui-mockups/real/p119-05-invalid-group.png
 PASS 非法组：未保存，文档仍保持手写 id 版本（未被污染的 99999 写回）：{"name":"第 1 段","activates":[1,2,4],"loads":[]}
 PASS 非法颜色：端点返回 400：400
 PASS 非法颜色：错误码 group-color-invalid 且给出 #rrggbb 修法：{"ok":false,"issues":[{"code":"group-color-invalid","message":"group.attributes.color=\"red\" 非法：必须是 6 位十六进制的 `#rrggbb`（大小写均可，例如 `#4cc2ff`）。3 位缩写 / 8 位带 alpha / 颜色名都不接受；删除该键 = 该组不参与按组着色。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果。","field":"group.attributes.color","severity":"error"}]}
@@ -341,7 +341,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "求解：结构化阶段真机求解成功",
     "pass": true,
-    "detail": "{\"ok\":true,\"name\":\"struct.run_staged\",\"result\":{\"stageCount\":3,\"inputHash\":\"b8c92003\",\"solverId\":\"femrs\",\"derivedFingerprint\":\"default/v29\",\"elapsedMs\":60,\"ranAt\":\"2026-11-27T06:44:07.859Z\",\"stale\":false,\"note\":\"3 个施工阶段已求解（求解器 femrs，耗时 60 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 "
+    "detail": "{\"ok\":true,\"name\":\"struct.run_staged\",\"result\":{\"stageCount\":3,\"inputHash\":\"b8c92003\",\"solverId\":\"femrs\",\"derivedFingerprint\":\"default/v29\",\"elapsedMs\":66,\"ranAt\":\"2026-11-27T08:25:22.743Z\",\"stale\":false,\"note\":\"3 个施工阶段已求解（求解器 femrs，耗时 66 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 "
   },
   {
     "label": "求解：3 个阶段",

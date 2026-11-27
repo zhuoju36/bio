@@ -91,8 +91,12 @@ PASS mirror 的拒绝消息指向后续的镜像复制能力：kind="mirror" 不
 PASS dryRun 预览返回 counts
 PASS dryRun 计数含拆开 2 处共享节点：{"joints":2,"members":1,"points":2,"links":0,"rigidLinks":0,"isolatedNodes":0,"groupRefs":4,"splitNodes":2,"mergedNodes":0}
 PASS dryRun 不写文档
+PASS 锁定模型（收尾契约检查）
+PASS 锁定期间 dryRun 预览仍可用（预览不是编辑）：HTTP 200
+PASS 锁定期间写入变换 → 422 model-locked：HTTP 422
+PASS 解锁模型（收尾）
 PASS 页面无未捕获异常
 PASS 控制台 0 条非预期 error
 PASS 服务端日志无未处理异常
 
-P131 验收：82/82 PASS
+P131 验收：86/86 PASS

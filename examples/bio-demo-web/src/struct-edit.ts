@@ -1947,13 +1947,15 @@ export type TransformEditResult =
       readonly counts: TransformCounts
       /** 需要用户知道的 warning（拆开共享节点 / 与已有节点合并 / 没有对象移动）。 */
       readonly warnings: readonly string[]
-      /** 文档校验结果（error + warning）；dry-run 时给"变换后**会**有的问题"。 */
+      /** 当前文档的校验结果（error + warning）；dry-run 与写入都读同一份口径。 */
       readonly issues: readonly StructEditIssue[]
       /**
-       * 只读预览：若真的应用**会被拒绝**的 error（空数组 = 可以应用）。
+       * 只读预览：若真的应用**会被拒绝**的 error（变换后新引入的零长度 / 几何退化；
+       * 空数组 = 可以应用）。
        *
        * `dryRun` 时与 `ok: true` 并存：预览本身算成功，只是这次变换不可应用；
        * 界面据此禁用「应用」并显示原因，而不是把预览整个标成失败。
+       * 非 dry-run 不会出现本字段（那时要么写入成功，要么整条拒绝）。
        */
       readonly blocked?: readonly StructEditIssue[]
     }
