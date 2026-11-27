@@ -147,6 +147,8 @@ import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
+  arrayRequest,
+  cloneRequest,
   groupBatchAssignLockedError,
   groupBatchAssignRequest,
   groupLockedError,
@@ -3025,6 +3027,66 @@ async function handleRequest(
     // 锁定态 422（与 P7.5 几何移动、groups、dxf-apply 同约定）：请求语法与内容
     // 都合理，只是当前会话不可写。内容级失败（参数 / 目标不存在 / 变换后新出现
     // 文档 error）一律 400 + `{ ok:false, issues }`，消息原样来自 store。
+    // ── 复制 / 阵列（P7.10，设计文档 §12、ADR-0048）──────────────────
+    //
+    //   POST /api/struct/clone  { targets:{memberIds?|linkIds?}, transform?, options?, dryRun? }
+    //   POST /api/struct/array  { memberIds, kind:'linear'|'circular', …, options?, dryRun? }
+    //
+    // 与 transform 同一套约定：`edit()` 写入（可撤销 / 发 document-changed /
+    // 与求解互斥），成功后 `recordEditRequest` 压一步撤销；`dryRun: true` 只算
+    // 影响预览（不写文档、不占撤销步、不发事件），锁定 / 求解期间也允许。
+    // 真正写入的锁定态返回 **422**（请求本身合理，只是会话不可写）；内容级失败
+    // （未知 id / 数量超限 / 参数非法 / 新引入文档 error）返回 400 + issues。
+    if (url.pathname === '/api/struct/clone' || url.pathname === '/api/struct/array') {
+      const endpoint = url.pathname
+      const actionName = endpoint === '/api/struct/clone' ? '复制' : '阵列'
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              `（bio-plugin-struct-workbench），无法${actionName}模型。`,
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${endpoint} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const dryRun = isRecord(payload) && payload['dryRun'] === true
+      if (!dryRun) {
+        if (respondModelLocked(response, documentSession, `${actionName}模型`, 422)) return
+        if (respondSolveInProgress(response, `${actionName}模型`)) return
+      }
+      const service = host.ctx.structAnalysis
+      const previous = readWorkbenchDocument(host.ctx)
+      const result =
+        endpoint === '/api/struct/clone'
+          ? cloneRequest(service, payload)
+          : arrayRequest(service, payload)
+      // 预览不是编辑：不压撤销点（压了 Ctrl+Z 会"撤掉空气"）。
+      if (!dryRun) {
+        recordEditRequest(documentSession, endpoint, payload, previous, result.ok)
+      }
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
     if (url.pathname === '/api/struct/transform') {
       if (!capabilities.structAnalysis) {
         json(response, 503, {

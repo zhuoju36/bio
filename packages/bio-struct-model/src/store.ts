@@ -20,6 +20,7 @@ import {
   isGroupMembership,
   isSupportAxesShape,
   massSourceDefinitionIssues,
+  memberAnchorPoints,
   migrateProjectDocument,
   nodeKey,
   normalizeNodeRefs,
@@ -1840,6 +1841,9 @@ function translationMapper(delta: Point3): TransformMapper {
   }
 }
 
+/** 恒等映射：复制不带 transform 时用（副本与原件完全重合，但几何是独立数组）。 */
+const identityMapper: TransformMapper = { point: (point) => [point[0], point[1], point[2]] }
+
 /**
  * 把 `Math.cos/sin` 在 0 / ±1 附近的结果**吸附到精确值**。
  *
@@ -2340,6 +2344,1051 @@ export function transformCommandLabel(kind: TransformKind, counts: TransformCoun
       : `${String(counts.joints)} 个节点`
   const split = counts.splitNodes > 0 ? `（拆开 ${String(counts.splitNodes)} 节点）` : ''
   return `${action} ${subject}${split}`
+}
+
+/* ─────────────────────── 复制 / 阵列（P7.10） ─────────────────────── */
+
+/**
+ * `cloneSelection` 的目标选择（P7.10）。
+ *
+ * 复制**只接受显式 id**，没有 `all`：复制整个模型是"把模型翻一倍"，
+ * 没有对应用户动作，也看不出复制出来的副本要放哪；一次复制必须有明确的目标
+ * 集合。`memberIds` / `linkIds` 至少给一个非空数组（空数组不是"什么都不复制"
+ * 而是调用方写错了，与 `TransformTargets` 同一口径）。
+ *
+ * `linkIds` 只接受 `DocumentLink`：刚性连接是 MPC（多结点约束），复制它需要
+ * 同时决定从属 / 主结点集合，不在本轮的"连接复制"范围内——传刚性连接 id 会
+ * 显式失败并说明，而不是悄悄跳过。
+ */
+export interface CloneTargets {
+  /** 要复制的构件 id；省略 = 不按构件复制。 */
+  readonly memberIds?: readonly number[]
+  /** 要复制的连接 id（`DocumentLink.id`）；省略 = 不复制连接。 */
+  readonly linkIds?: readonly number[]
+}
+
+/**
+ * 复制时一次性施加在**副本**上的刚体变换（平移 / 旋转）。
+ *
+ * 与 `transformSelection` 共用同一套矩阵语义（长度米、角度度、轴内部归一化、
+ * `pivot` 省略 = 副本源几何的包围盒中心）。**不做反射**：镜像会翻转手性
+ * （frame 交换 i/j、面角点反向），是本轮明确不做的事（P7.11 镜像复制）。
+ *
+ * 变换只作用于副本；原件（源）几何逐位不变——这是"复制"与"原地变换"的分界。
+ */
+export interface CloneTransform {
+  readonly kind: TransformKind
+  /** `translate` 的平移量（米，全局坐标）。 */
+  readonly delta?: Point3
+  /** 旋转中心（米）；省略 = 源几何包围盒中心。 */
+  readonly pivot?: Point3
+  /** 旋转轴（任意非零向量，内部归一化）；`rotate` 必填。 */
+  readonly axis?: Point3
+  /** 旋转角（度，右手定则为正）；`rotate` 必填。 */
+  readonly angle?: number
+}
+
+/**
+ * 复制的附属对象策略。
+ *
+ * 三个开关的缺省值是设计文档 §12.1 的裁决，不是随手取的：
+ *  - `copySupports` / `copyLoads` 缺省 **true**：支座与荷载锚在构件端上，
+ *    "复制一根带支座的柱"却得到一个没有支座的新柱，用户几乎是必然要手动补；
+ *  - `addToGroups` 缺省 **false**：编组是用户显式定义的集合（ADR-0035），
+ *    复制几何不等于"我也想把副本算进这个组"，默认加入会让"编组 = 我选的这些"
+ *    悄悄失效。
+ */
+export interface CloneOptions {
+  /** 复制锚在副本构件端的支座（默认 true）。 */
+  readonly copySupports?: boolean
+  /** 把引用副本构件的荷载条目复制到**同一荷载样式**（默认 true）。 */
+  readonly copyLoads?: boolean
+  /** 副本加入原构件 / 连接所在的编组（默认 false）。 */
+  readonly addToGroups?: boolean
+}
+
+/**
+ * 一次复制 / 阵列的**分类计数**（口径写死在类型旁边，理由同
+ * {@link GeometryMoveCounts}：同一个"复制了 N 个"不能在工具、服务端与界面之间
+ * 各说各话）。
+ *
+ *  - `members` / `links` / `supports` / `loads`：**新建**的实体条数；
+ *  - `groups`：新增的"副本 — 编组"成员关系数（`addToGroups` 时按每根构件 /
+ *    每条连接原有的 `groupIds` 逐条计数，不是编组个数）；
+ *  - `mergedNodes`：副本节点坐标与**复制前**文档已有节点坐标重合（1e-6 m 容差）
+ *    的**不同坐标数**。重合不是错误（求解本就会把同坐标合并成同一结点），
+ *    但必须报出来——"复制了 1 m 却忘了填偏移"会得到一堆完全重合的构件；
+ *  - `skipped`：`skippedLinks` / `skippedSupports` / `skippedLoads` 之和，
+ *    即**候选但无法安全复制**的条目（不静默丢弃，见各分支说明）。
+ */
+export interface CloneCounts {
+  readonly members: number
+  readonly links: number
+  readonly supports: number
+  readonly loads: number
+  readonly groups: number
+  readonly mergedNodes: number
+  readonly skipped: number
+  readonly skippedLinks: number
+  readonly skippedSupports: number
+  readonly skippedLoads: number
+}
+
+/** 只读字段的可变副本（计划过程中累加计数用；对外仍是只读视图）。 */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] }
+
+/** {@link CloneCounts} 的全零值。 */
+export function emptyCloneCounts(): CloneCounts {
+  return {
+    members: 0,
+    links: 0,
+    supports: 0,
+    loads: 0,
+    groups: 0,
+    mergedNodes: 0,
+    skipped: 0,
+    skippedLinks: 0,
+    skippedSupports: 0,
+    skippedLoads: 0,
+  }
+}
+
+/** 一次成功的复制：分类计数 + 需要用户知道的 warning（不阻断写入）。 */
+export interface CloneResult {
+  readonly counts: CloneCounts
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 复制的**预览**结果（不写文档、不占撤销步、不发事件）。
+ *
+ * `blocked` 与执行同源（都来自 `introducedErrors`）：空数组 = 可以应用。
+ */
+export interface ClonePreview {
+  readonly counts: CloneCounts
+  readonly warnings: readonly string[]
+  readonly blocked: readonly DocumentIssue[]
+}
+
+/** `cloneSelection` 的命令参数。 */
+export interface CloneCommand {
+  readonly targets: CloneTargets
+  readonly transform?: CloneTransform
+  readonly options?: CloneOptions
+}
+
+/** 阵列的种类：线性（方向 + 间距） / 圆形（中心 + 轴 + 总角度）。 */
+export type ArrayKind = 'linear' | 'circular'
+
+/**
+ * 阵列一次最多生成的**副本份数**（不含原件）。
+ *
+ * 200 是防误操作的上限而不是性能上限：线性阵列每份都完整复制构件及其支座 /
+ * 荷载，200 份 × 若干构件已经是一个需要显式确认的规模；再大请分几次做，
+ * 让用户看得见每一步。超限**显式拒绝**（不截断），截断会让"我填了 500"
+ * 悄悄变成 200 份。
+ */
+export const MAX_ARRAY_COPIES = 200
+
+/**
+ * `arraySelection` 的命令参数（P7.10）。
+ *
+ * ## `count` 不含原件（已定口径）
+ *
+ * `count` = **生成的副本份数**，原件不计入。于是：
+ *
+ *  - 线性阵列 `count = 3` → 原件 1 份 + 副本 3 份（位于 `spacing × 1,2,3`）；
+ *  - 圆形阵列 `count = 4` → 原件 1 份 + 副本 4 份（位于 `totalAngle × 1/4,
+ *    2/4, 3/4, 4/4`）。
+ *
+ * ## 圆形阵列的角度口径
+ *
+ * **角度步长 = `totalAngle / count`**：总角度从**原件位置**开始、到**最后一个
+ * 副本**结束（含首尾），等分成 `count` 段。因此 `totalAngle = 360, count = 3`
+ * 得到 0° / 120° / 240° 三份副本（正好绕一圈且不与原件重合）；`totalAngle = 90,
+ * count = 3` 得到 30° / 60° / 90°。选择 `/count` 而不是 `/(count-1)` 的理由：
+ * "总角度"描述的是排布覆盖的扇区，原件占扇区起点，`/(count-1)` 会让最后一份
+ * 副本与原件在 360° 时**重合**，也把"原件也在角度范围内"这件事表达错了。
+ */
+export interface ArrayCommand {
+  /** 要阵列的构件 id（非空、正整数、不重复）。 */
+  readonly memberIds: readonly number[]
+  /** 可选：一起阵列的连接 id（两端都在每份副本几何内才复制）。 */
+  readonly linkIds?: readonly number[]
+  readonly kind: ArrayKind
+  /** 线性阵列的方向（任意非零向量，内部归一化）。 */
+  readonly direction?: Point3
+  /** 线性阵列的间距（米；可为负 = 反方向）。 */
+  readonly spacing?: number
+  /** 圆形阵列的中心（米）。 */
+  readonly center?: Point3
+  /** 圆形阵列的轴（任意非零向量，内部归一化）。 */
+  readonly axis?: Point3
+  /** 圆形阵列的总角度（度；步长 = totalAngle / count）。 */
+  readonly totalAngle?: number
+  /** 生成的副本份数（**不含原件**；1–{@link MAX_ARRAY_COPIES}）。 */
+  readonly count?: number
+  readonly options?: CloneOptions
+}
+
+/** 阵列的计数：复制计数 + 生成的副本份数。 */
+export interface ArrayCounts extends CloneCounts {
+  /** 实际生成的副本份数（= `count`，每份包含选中的全部构件）。 */
+  readonly copies: number
+}
+
+/** 一次成功的阵列。 */
+export interface ArrayResult {
+  readonly counts: ArrayCounts
+  readonly warnings: readonly string[]
+}
+
+/** 阵列的预览（不写文档）。 */
+export interface ArrayPreview {
+  readonly counts: ArrayCounts
+  readonly warnings: readonly string[]
+  readonly blocked: readonly DocumentIssue[]
+}
+
+/** 复制 / 阵列里已经解析完成的选项（缺省值已展开）。 */
+interface ResolvedCopyOptions {
+  readonly copySupports: boolean
+  readonly copyLoads: boolean
+  readonly addToGroups: boolean
+}
+
+/** 解析完成的目标集合（保持文档顺序，id 分配因此可预测）。 */
+interface CopySources {
+  readonly members: readonly StructMember[]
+  readonly links: readonly DocumentLink[]
+  readonly options: ResolvedCopyOptions
+}
+
+/** 一次复制计划的内部结果（不写 store）。 */
+interface CopyPlanInternal {
+  readonly counts: CloneCounts
+  readonly warnings: readonly string[]
+  readonly blocked: readonly DocumentIssue[]
+  readonly document: ProjectDocument
+  readonly createdMemberIds: readonly number[]
+  readonly changed: boolean
+}
+
+/** id 列表的通用解析：非空、正整数、不重复（消息带字段名与用法）。 */
+function parseEntityIdList(
+  value: unknown,
+  field: string,
+  noun: string,
+  hint: string,
+): readonly number[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) {
+    throw new Error(
+      `${field} 必须是${noun} id 的数组（正整数），实际 ${describeValue(value)}；` +
+        '单条也请写成数组，例如 [3]。',
+    )
+  }
+  if (value.length === 0) {
+    throw new Error(
+      `${field} 是空数组：空数组不会复制任何对象，不是"什么都不做"的意思。` +
+        `请给出至少一个${noun} id，或省略该字段。${hint}`,
+    )
+  }
+  const ids: number[] = []
+  for (const [index, candidate] of value.entries()) {
+    if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
+      throw new Error(
+        `${field}[${String(index)}]=${describeValue(candidate)} 不是正整数${noun} id；` +
+          '请用文档里的真实编号。' +
+          hint,
+      )
+    }
+    if (ids.includes(candidate)) {
+      throw new Error(
+        `${field}[${String(index)}]=${String(candidate)} 与同一批的另一条重复：` +
+          `一次复制里同一个${noun}只能出现一次。`,
+      )
+    }
+    ids.push(candidate)
+  }
+  return ids
+}
+
+/** 构件 id 的可用值提示（错误消息里给出"去哪查、现在有哪些"）。 */
+function cloneMemberIdHint(document: ProjectDocument): string {
+  const shown = document.members.slice(0, 10).map((member) => `#${String(member.id)}`)
+  const rest = document.members.length > shown.length ? ' …' : ''
+  return shown.length === 0
+    ? '当前文档还没有构件：请先画构件再复制。'
+    : `当前构件 id：${shown.join('、')}${rest}（用 struct.get_document 查完整清单）。`
+}
+
+/** 连接 id 的可用值提示。 */
+function cloneLinkIdHint(document: ProjectDocument): string {
+  const links = document.links ?? []
+  const shown = links.slice(0, 10).map((link) => `#${String(link.id)}`)
+  const rest = links.length > shown.length ? ' …' : ''
+  return shown.length === 0
+    ? '当前文档还没有连接（Link）：只有 DocumentLink 能被复制。'
+    : `当前连接 id：${shown.join('、')}${rest}（用 struct.get_document 查完整清单）。`
+}
+
+/** 解析复制选项（缺省值见 {@link CloneOptions}）。 */
+function parseCloneOptions(raw: unknown): ResolvedCopyOptions {
+  if (raw === undefined) return { copySupports: true, copyLoads: true, addToGroups: false }
+  if (!isRecord(raw)) {
+    throw new Error(
+      '复制选项 options 必须是对象 { copySupports?, copyLoads?, addToGroups? }，' +
+        `实际 ${describeValue(raw)}；不复制附属对象就显式写 false。`,
+    )
+  }
+  const booleanOf = (key: string, fallback: boolean): boolean => {
+    const value: unknown = raw[key]
+    if (value === undefined) return fallback
+    if (typeof value !== 'boolean') {
+      throw new Error(
+        `options.${key} 必须是布尔值 true / false，实际 ${describeValue(value)}；` +
+          '字符串 "true" 不会被当成开关。',
+      )
+    }
+    return value
+  }
+  return {
+    copySupports: booleanOf('copySupports', true),
+    copyLoads: booleanOf('copyLoads', true),
+    addToGroups: booleanOf('addToGroups', false),
+  }
+}
+
+/** 解析目标集合；错误一次给出可操作原因（未知 id / 空的 id 数组 / 刚性连接）。 */
+function resolveCopySources(
+  document: ProjectDocument,
+  rawTargets: unknown,
+  rawOptions: unknown,
+): CopySources {
+  if (!isRecord(rawTargets)) {
+    throw new Error(
+      '复制需要 targets = { memberIds?, linkIds? }（至少给一个非空数组），' +
+        `实际 ${describeValue(rawTargets)}。`,
+    )
+  }
+  const memberIds = parseEntityIdList(
+    rawTargets['memberIds'],
+    'targets.memberIds',
+    '构件',
+    cloneMemberIdHint(document),
+  )
+  const linkIds = parseEntityIdList(
+    rawTargets['linkIds'],
+    'targets.linkIds',
+    '连接',
+    cloneLinkIdHint(document),
+  )
+  if (memberIds === undefined && linkIds === undefined) {
+    throw new Error(
+      '复制需要至少一个目标：targets.memberIds 或 targets.linkIds 至少要给一个非空数组。' +
+        '空选择不产生副本，也不该占用一个撤销步。',
+    )
+  }
+
+  const selectedMembers = new Set(memberIds ?? [])
+  const members = document.members.filter((member) => selectedMembers.has(member.id))
+  const missingMembers = [...selectedMembers].filter(
+    (id) => members.every((member) => member.id !== id),
+  )
+  if (missingMembers.length > 0) {
+    throw new Error(
+      `复制被拒绝：targets.memberIds 里有不存在的构件 ${missingMembers.join('、')}。` +
+        '构件可能已被删除、或编号抄错；' +
+        cloneMemberIdHint(document),
+    )
+  }
+
+  const selectedLinks = new Set(linkIds ?? [])
+  const links: DocumentLink[] = []
+  for (const id of selectedLinks) {
+    const link = (document.links ?? []).find((candidate) => candidate.id === id)
+    if (link !== undefined) {
+      links.push(link)
+      continue
+    }
+    const rigid = (document.rigidLinks ?? []).find((candidate) => candidate.id === id)
+    if (rigid !== undefined) {
+      throw new Error(
+        `连接 #${String(id)} 是**刚性连接**（MPC），本轮的复制只支持半刚性 Link。` +
+          '刚性连接复制要同时决定主从结点集合，不在 P7.10 范围；' +
+          '请从 targets.linkIds 里去掉它（其余 Link 仍可复制），或先只复制构件。',
+      )
+    }
+    throw new Error(
+      `复制被拒绝：targets.linkIds 里有不存在的连接 ${String(id)}。` +
+      cloneLinkIdHint(document),
+    )
+  }
+
+  return {
+    members,
+    links,
+    options: parseCloneOptions(rawOptions),
+  }
+}
+
+/** 解析复制变换（与 `transformSelection` 同一套矩阵语义，但不做反射）。 */
+function parseCloneTransform(raw: unknown): CloneTransform | undefined {
+  if (raw === undefined) return undefined
+  if (!isRecord(raw)) {
+    throw new Error(
+      'transform 必须是对象 { kind:"translate", delta } 或 ' +
+        `{ kind:"rotate", pivot?, axis, angle }，实际 ${describeValue(raw)}；` +
+        '不施加变换请省略 transform（副本与原件完全重合）。',
+    )
+  }
+  const kind: unknown = raw['kind']
+  if (kind === 'translate') {
+    const rawDelta: unknown = raw['delta']
+    if (!isPoint3(rawDelta)) {
+      throw new Error(
+        `平移复制需要 transform.delta = [dx, dy, dz]（米，全局坐标），` +
+          `实际 ${describeValue(rawDelta)}。`,
+      )
+    }
+    return { kind, delta: [rawDelta[0], rawDelta[1], rawDelta[2]] }
+  }
+  if (kind === 'rotate') {
+    const rawAngle: unknown = raw['angle']
+    if (typeof rawAngle !== 'number' || !Number.isFinite(rawAngle)) {
+      throw new Error(
+        `旋转复制需要 transform.angle（度，右手定则为正），实际 ${describeValue(rawAngle)}。`,
+      )
+    }
+    const rawAxis: unknown = raw['axis']
+    if (!isPoint3(rawAxis)) {
+      throw new Error(
+        `旋转复制需要 transform.axis = [ax, ay, az]（任意非零向量；绕竖轴写 [0,0,1]），` +
+          `实际 ${describeValue(rawAxis)}。`,
+      )
+    }
+    if (!(Math.hypot(rawAxis[0], rawAxis[1], rawAxis[2]) > 0)) {
+      throw new Error(
+        '旋转轴 axis 不能是零向量：没有确定的旋转方向。' +
+          '绕全局 X / Y / Z 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+      )
+    }
+    const rawPivot: unknown = raw['pivot']
+    let pivot: Point3 | undefined
+    if (rawPivot !== undefined) {
+      if (!isPoint3(rawPivot)) {
+        throw new Error(
+          `pivot 必须是 3 个有限数（米，全局坐标），实际 ${describeValue(rawPivot)}；` +
+            '省略 pivot = 源几何包围盒中心。',
+        )
+      }
+      pivot = [rawPivot[0], rawPivot[1], rawPivot[2]]
+    }
+    return {
+      kind,
+      axis: [rawAxis[0], rawAxis[1], rawAxis[2]],
+      angle: rawAngle,
+      ...(pivot === undefined ? {} : { pivot }),
+    }
+  }
+  throw new Error(
+    `transform.kind=${describeValue(kind)} 不受支持；可用的复制变换只有 ` +
+      'translate（平移）/ rotate（旋转）。**镜像复制**会翻转手性（frame 交换 i/j、' +
+      '面角点反向），是后续任务（P7.11），本轮不做。',
+  )
+}
+
+/**
+ * 复制名称：`B1-副本` / 阵列第 k 份 `B1-副本k`，重名时继续加序号。
+ *
+ * 名称只是显示与溯源（不参与计算），但**两份同名构件**在模型树里无法区分，
+ * 所以复制时主动避让：先试 `基础名-副本`，被占用就 `副本2`、`副本3`…
+ * 无名的构件保持无名（不硬造一个名字）。
+ */
+function copyMemberName(
+  base: string | undefined,
+  takenNames: Set<string>,
+  copyNumber: number | undefined,
+): string | undefined {
+  if (typeof base !== 'string' || base === '') return undefined
+  const stem = copyNumber === undefined ? '副本' : `副本${String(copyNumber)}`
+  let candidate = `${base}-${stem}`
+  let serial = 2
+  while (takenNames.has(candidate)) {
+    candidate = `${base}-${stem}${String(serial)}`
+    serial += 1
+  }
+  takenNames.add(candidate)
+  return candidate
+}
+
+/** 文档里已有的全部节点坐标键（合并计数用；只读一次）。 */
+function collectDocumentPointKeys(document: ProjectDocument): Set<string> {
+  const keys = new Set<string>()
+  const add = (point: unknown): void => {
+    if (isPoint3(point)) keys.add(nodeKey(point))
+  }
+  for (const member of document.members) {
+    for (const field of MEMBER_GEOMETRY_FIELDS) {
+      const list: unknown = member[field]
+      if (!Array.isArray(list)) continue
+      for (const point of list) add(point)
+    }
+  }
+  for (const link of document.links ?? []) {
+    for (const point of link.positions ?? []) add(point)
+  }
+  for (const rigidLink of document.rigidLinks ?? []) {
+    for (const point of rigidLink.positions ?? []) add(point)
+  }
+  for (const point of document.isolatedNodes ?? []) add(point)
+  return keys
+}
+
+/**
+ * 复制一根构件：换 id / 换名字 / 变换几何，其余字段（kind、截面、材料、beta、
+ * 偏移、释放、细分、面行为、变截面、塑性铰、origin …）**原样保留**。
+ *
+ * 用 `...member` 而不是手抄字段清单：手抄清单每加一个构件字段就漏一次，
+ * 而漏掉的字段会让副本"看起来对、算出来不同"。几何与名字是唯一需要重写的东西。
+ */
+function copyMember(
+  member: StructMember,
+  id: number,
+  mapper: TransformMapper,
+  addToGroups: boolean,
+  name: string | undefined,
+): StructMember {
+  const {
+    groupIds,
+    name: _originalName,
+    points,
+    corners,
+    vertices,
+    offsets,
+    id: _originalId,
+    ...rest
+  } = member
+  void _originalName
+  void _originalId
+  const nextPoints = points.map((point) => (isPoint3(point) ? mapper.point(point) : point))
+  const nextCorners =
+    Array.isArray(corners) && corners.length > 0
+      // 断言安全：只逐项替换原有角点、不增删，因此 3 / 4 个角点的形状不变
+      // （与 `rewriteMemberGeometry` 同一立场）。
+      ? (corners.map((point) => (isPoint3(point) ? mapper.point(point) : point)) as unknown as SurfaceCorners)
+      : undefined
+  const nextVertices =
+    Array.isArray(vertices) && vertices.length > 0
+      ? vertices.map((point) => (isPoint3(point) ? mapper.point(point) : point))
+      : undefined
+  // 端部刚臂是**全局向量**（见 DocumentMember.offsets）：整体刚性复制时跟着旋转，
+  // 平移不改变向量。只旋转整根构件才做这一步（复制永远是整根，所以直接跟随）。
+  const mapVector = mapper.vector
+  const nextOffsets =
+    offsets === undefined || mapVector === undefined
+      ? offsets
+      : {
+          ...(isPoint3(offsets.i) ? { i: mapVector(offsets.i) } : {}),
+          ...(isPoint3(offsets.j) ? { j: mapVector(offsets.j) } : {}),
+        }
+  return {
+    ...rest,
+    id,
+    ...(name === undefined ? {} : { name }),
+    points: nextPoints,
+    ...(nextCorners === undefined ? {} : { corners: nextCorners }),
+    ...(nextVertices === undefined ? {} : { vertices: nextVertices }),
+    ...(nextOffsets === undefined ? {} : { offsets: nextOffsets }),
+    ...(addToGroups && Array.isArray(groupIds) && groupIds.length > 0
+      ? { groupIds: [...groupIds] }
+      : {}),
+  }
+}
+
+/** 复制一条连接：换 id，两端坐标换成副本几何里的对应点。 */
+function copyLink(
+  link: DocumentLink,
+  id: number,
+  positions: readonly [Point3, Point3],
+  addToGroups: boolean,
+): DocumentLink {
+  const { groupIds, id: _originalId, positions: _positions, ...rest } = link
+  void _positions
+  void _originalId
+  return {
+    ...rest,
+    id,
+    positions,
+    ...(addToGroups && Array.isArray(groupIds) && groupIds.length > 0
+      ? { groupIds: [...groupIds] }
+      : {}),
+  }
+}
+
+/** 复制一个支座：换 id、目标构件改成副本 id；端部（i/j）与其余字段不变。 */
+function copySupport(support: Support, id: number, memberId: number): Support {
+  const { id: _originalId, target, ...rest } = support
+  void _originalId
+  return { ...rest, id, target: { ...target, member: memberId } }
+}
+
+/**
+ * 构造一次复制计划（**纯函数**）：展开目标 → 逐份副本分配 id 与几何 →
+ * 复制支座 / 荷载 / 连接 → 拼新文档 → 预检新引入的 error。
+ *
+ * `transforms` 是每份副本的刚体变换（clone 给 1 个；阵列按方向 / 角度生成 N 个）。
+ * 一条计划 = 一条撤销命令；任何一份的变换非法或新引入文档 error 都让整条计划被拒。
+ *
+ * ## 为什么不逐份调用 clone
+ *
+ * 逐份调用会为每份各压一个撤销步（撤销一次只退一份）、各做一次文档校验与依赖
+ * 重建；阵列 200 份会把一次用户动作变成 200 步历史。这里一次扫描源集合、
+ * 一次拼文档、一次预检——"一条命令 / 一步撤销"是硬约束。
+ */
+function planCopy(
+  document: ProjectDocument,
+  sources: CopySources,
+  transforms: readonly (CloneTransform | undefined)[],
+  copies: number,
+): CopyPlanInternal {
+  // 计数在计划过程中累加；对外返回的 `CloneCounts` 是只读视图。
+  const counts: Mutable<CloneCounts> = { ...emptyCloneCounts() }
+  const warnings: string[] = []
+  const createdMemberIds: number[] = []
+  const existingPointKeys = collectDocumentPointKeys(document)
+  const mergedPointKeys = new Set<string>()
+  const takenNames = new Set<string>()
+  for (const member of document.members) {
+    if (typeof member.name === 'string' && member.name !== '') takenNames.add(member.name)
+  }
+
+  const nextMembers: StructMember[] = [...document.members]
+  const nextLinks: DocumentLink[] = [...(document.links ?? [])]
+  const nextSupports: Support[] = [...document.supports]
+  const nextPatterns = document.patterns.map((pattern) => ({
+    ...pattern,
+    loads: [...pattern.loads] as Load[],
+  }))
+  /** 每份副本：源构件 id → 副本构件 id；源坐标键 → 副本坐标。 */
+  interface CopyInstance {
+    readonly memberIdBySource: ReadonlyMap<number, number>
+    readonly pointByKey: ReadonlyMap<string, Point3>
+  }
+  const instances: CopyInstance[] = []
+  let cursor = document.nextId
+  const allocate = (): number => {
+    if (!Number.isInteger(cursor) || cursor < 1) {
+      throw new Error(
+        `文档的 id 计数器非法（nextId=${String(cursor)}）：继续分配只会制造重复编号，` +
+          '请先修复文档的 nextId（应为正整数且大于现有全部实体 id）。',
+      )
+    }
+    const allocation = allocateEntityId({ nextId: cursor })
+    cursor = allocation.nextId
+    return allocation.id
+  }
+
+  for (const [instanceIndex, transform] of transforms.entries()) {
+    // clone 的副本序号从 1 起；阵列的副本序号按份数递增（1..count）。
+    const copyNumber = copies === 1 ? undefined : instanceIndex + 1
+    const mapper: TransformMapper =
+      transform === undefined
+        ? identityMapper
+        : transform.kind === 'translate'
+          ? translationMapper(transform.delta ?? [0, 0, 0])
+          : rotationMapper(
+              transform.pivot ?? boundingBoxCenter(copySourcePoints(sources)) ?? [0, 0, 0],
+              transform.axis ?? [0, 0, 1],
+              transform.angle ?? 0,
+            )
+    const memberIdBySource = new Map<number, number>()
+    const pointByKey = new Map<string, Point3>()
+    for (const member of sources.members) {
+      const id = allocate()
+      memberIdBySource.set(member.id, id)
+      const name = copyMemberName(member.name, takenNames, copyNumber)
+      nextMembers.push(copyMember(member, id, mapper, sources.options.addToGroups, name))
+      createdMemberIds.push(id)
+      counts.members += 1
+      if (sources.options.addToGroups && Array.isArray(member.groupIds)) {
+        counts.groups += member.groupIds.length
+      }
+      // 记录源坐标 → 副本坐标（连接两端 / 端点锚点都按同一份映射重定位）；
+      // 同时统计"副本坐标与复制前已有节点重合"的不同坐标数。
+      for (const field of MEMBER_GEOMETRY_FIELDS) {
+        const list: unknown = member[field]
+        if (!Array.isArray(list)) continue
+        for (const point of list) {
+          if (!isPoint3(point)) continue
+          const sourceKey = nodeKey(point)
+          const mapped = mapper.point(point)
+          pointByKey.set(sourceKey, mapped)
+          const mappedKey = nodeKey(mapped)
+          if (existingPointKeys.has(mappedKey)) mergedPointKeys.add(mappedKey)
+        }
+      }
+    }
+    instances.push({ memberIdBySource, pointByKey })
+  }
+
+  // ── 连接：两端都落在该份副本的几何里才复制；单端 → 跳过并计数 ──
+  for (const instance of instances) {
+    for (const link of sources.links) {
+      const positions = link.positions
+      if (!Array.isArray(positions) || positions.length !== 2) {
+        throw new Error(
+          `连接 #${String(link.id)} 的端点几何无法解析（positions 必须是两个坐标），` +
+            '复制它需要知道两端落在哪里。请先修好该连接（或从选择中移除）再复制。',
+        )
+      }
+      const first = positions[0]
+      const second = positions[1]
+      if (!isPoint3(first) || !isPoint3(second)) {
+        throw new Error(
+          `连接 #${String(link.id)} 的端点几何无法解析（positions 里不是 3 个有限数），` +
+            '复制它需要知道两端落在哪里。请先修好该连接（或从选择中移除）再复制。',
+        )
+      }
+      const nextFirst = instance.pointByKey.get(nodeKey(first))
+      const nextSecond = instance.pointByKey.get(nodeKey(second))
+      if (nextFirst === undefined || nextSecond === undefined) {
+        counts.skippedLinks += 1
+        continue
+      }
+      const id = allocate()
+      nextLinks.push(copyLink(link, id, [nextFirst, nextSecond], sources.options.addToGroups))
+      counts.links += 1
+      if (sources.options.addToGroups && Array.isArray(link.groupIds)) {
+        counts.groups += link.groupIds.length
+      }
+    }
+  }
+
+  // ── 支座：只复制锚在副本构件上的；锚点解析不出来时跳过并计数 ──
+  if (sources.options.copySupports) {
+    for (const instance of instances) {
+      for (const support of document.supports) {
+        // 运行时防御：`SupportTarget` 类型上只有 member-end，但文档来自磁盘 /
+        // 外部导入，畸形 target 不能在这里抛 TypeError。
+        const rawTarget: unknown = support.target
+        if (!isRecord(rawTarget)) continue
+        const targetMember = rawTarget['member']
+        if (typeof targetMember !== 'number') continue
+        const newMemberId = instance.memberIdBySource.get(targetMember)
+        if (newMemberId === undefined) continue
+        const sourceMember = sources.members.find((member) => member.id === targetMember)
+        if (sourceMember === undefined || memberAnchorPoint(sourceMember, rawTarget['end']) === undefined) {
+          counts.skippedSupports += 1
+          continue
+        }
+        nextSupports.push(copySupport(support, allocate(), newMemberId))
+        counts.supports += 1
+      }
+    }
+  }
+
+  // ── 荷载：引用副本构件的条目复制到同一荷载样式；pattern 引用不变 ──
+  if (sources.options.copyLoads) {
+    for (const instance of instances) {
+      for (const [patternIndex, pattern] of document.patterns.entries()) {
+        const target = nextPatterns[patternIndex]
+        if (target === undefined) continue
+        for (const load of pattern.loads) {
+          const newMemberId = instance.memberIdBySource.get(load.member)
+          if (newMemberId === undefined) continue
+          // 节点 / 强制位移荷载锚在**构件端**：端部语义由 end 决定，member 换新 id
+          // 就够；畸形 end 的条目仍原样复制（文档校验会报错），不在这里猜。
+          target.loads.push({ ...load, member: newMemberId })
+          counts.loads += 1
+        }
+      }
+    }
+  }
+
+  counts.mergedNodes = mergedPointKeys.size
+  counts.skipped = counts.skippedLinks + counts.skippedSupports + counts.skippedLoads
+
+  const nextDocument: ProjectDocument = {
+    ...document,
+    nextId: cursor,
+    ...(counts.members === 0 ? {} : { members: nextMembers }),
+    ...(counts.links === 0 ? {} : { links: nextLinks }),
+    ...(counts.supports === 0 ? {} : { supports: nextSupports }),
+    ...(counts.loads === 0 ? {} : { patterns: nextPatterns }),
+  }
+  const changed = counts.members + counts.links > 0
+  if (!changed) {
+    warnings.push(
+      counts.skipped > 0
+        ? `没有生成任何副本：${String(counts.skipped)} 个候选条目都因为端点 / 锚点不在副本集合内被跳过。`
+        : '没有生成任何副本：目标集合里没有可复制的对象。',
+    )
+  }
+  if (counts.mergedNodes > 0) {
+    warnings.push(
+      `复制后有 ${String(counts.mergedNodes)} 个副本节点与已有节点重合（1e-6 m 容差内会合并成同一结点）：` +
+        '若本意是挪开，请填写非零偏移 / 间距。',
+    )
+  }
+  if (counts.skipped > 0) {
+    const parts: string[] = []
+    if (counts.skippedLinks > 0) parts.push(`${String(counts.skippedLinks)} 条连接（只有一端在副本几何内）`)
+    if (counts.skippedSupports > 0) parts.push(`${String(counts.skippedSupports)} 个支座（锚点无法解析）`)
+    if (counts.skippedLoads > 0) parts.push(`${String(counts.skippedLoads)} 条荷载（锚点无法解析）`)
+    warnings.push(`已跳过${parts.join('、')}：这些条目的锚点不在副本集合内，不会复制到副本上。`)
+  }
+  if (transforms.length > 0 && transforms.every((transform) => transform !== undefined && isZeroCloneTransform(transform))) {
+    warnings.push('副本与原件完全重合（变换量为 0）：两份几何叠在一起，求解会把同坐标合并成同一结点。')
+  }
+
+  return {
+    counts,
+    warnings,
+    blocked: changed ? introducedErrors(document, nextDocument) : [],
+    document: changed ? nextDocument : document,
+    createdMemberIds,
+    changed,
+  }
+}
+
+/** 复制变换是否为零增量（平移 delta 全 0，或旋转角 0）。 */
+function isZeroCloneTransform(transform: CloneTransform): boolean {
+  if (transform.kind === 'rotate') return transform.angle === 0
+  const delta = transform.delta
+  return delta === undefined || (delta[0] === 0 && delta[1] === 0 && delta[2] === 0)
+}
+
+/** 源构件的全部控制点（旋转 pivot 缺省时算包围盒中心用）。 */
+function copySourcePoints(sources: CopySources): readonly Point3[] {
+  const points: Point3[] = []
+  for (const member of sources.members) {
+    for (const field of MEMBER_GEOMETRY_FIELDS) {
+      const list: unknown = member[field]
+      if (!Array.isArray(list)) continue
+      for (const point of list) {
+        if (isPoint3(point)) points.push(point)
+      }
+    }
+  }
+  for (const link of sources.links) {
+    const positions = link.positions
+    if (!Array.isArray(positions)) continue
+    for (const point of positions) {
+      if (isPoint3(point)) points.push(point)
+    }
+  }
+  return points
+}
+
+/** 构件端（i = 第一个锚点、j = 最后一个锚点）；解析不出来返回 `undefined`。 */
+function memberAnchorPoint(member: StructMember, end: unknown): Point3 | undefined {
+  if (end !== 'i' && end !== 'j') return undefined
+  const anchors = memberAnchorPoints(member)
+  if (anchors === undefined) return undefined
+  return end === 'i' ? anchors[0] : anchors[anchors.length - 1]
+}
+
+/** 复制命令的撤销标签（只数构件；没有构件时退成连接条数）。 */
+export function cloneCommandLabel(counts: CloneCounts): string {
+  if (counts.members > 0) return `复制 ${String(counts.members)} 个构件`
+  if (counts.links > 0) return `复制 ${String(counts.links)} 条连接`
+  return '复制'
+}
+
+/** 阵列命令的撤销标签（副本份数 = count，不含原件）。 */
+export function arrayCommandLabel(kind: ArrayKind, counts: ArrayCounts): string {
+  const action = kind === 'circular' ? '圆形阵列' : '线性阵列'
+  return `${action} ${String(counts.copies)} 个副本`
+}
+
+/** 复制被拒绝的可操作消息（整条回滚、列出新出现的 error）。 */
+function copyRejected(action: string, errors: readonly DocumentIssue[]): Error {
+  return new Error(
+    `${action}被拒绝：复制后文档会新出现 ${String(errors.length)} 个 error` +
+      '（零长度构件 / 端点几何退化 / 引用悬空等），已整条回滚，文档与撤销栈都没有变化：\n' +
+      errors
+        .slice(0, 6)
+        .map((issue) => `- ${issue.code}: ${issue.message}`)
+        .join('\n') +
+      (errors.length > 6 ? `\n…另有 ${String(errors.length - 6)} 项。` : '') +
+      '\n请换一个偏移 / 目标集合，或先修好源构件的几何再试。',
+  )
+}
+
+/** 解析并计划一次复制（纯函数，预览与执行共用）。 */
+function planClone(document: ProjectDocument, command: unknown): CopyPlanInternal {
+  if (!isRecord(command)) {
+    throw new Error(
+      '复制需要 { targets: { memberIds?, linkIds? }, transform?, options? } 对象，' +
+        `实际 ${describeValue(command)}。`,
+    )
+  }
+  const sources = resolveCopySources(document, command['targets'], command['options'])
+  const transform = parseCloneTransform(command['transform'])
+  return planCopy(document, sources, [transform], 1)
+}
+
+/**
+ * 解析并计划一次阵列（纯函数，预览与执行共用）。
+ *
+ * 阵列 = 同一组源对象、N 份不同刚体变换的复制，**一条命令 / 一步撤销**：
+ * 线性沿 `direction` 每份再走 `spacing`；圆形绕 `center`/`axis` 每份转
+ * `totalAngle / count`（角度口径见 {@link ArrayCommand}）。
+ */
+function planArray(document: ProjectDocument, command: unknown): CopyPlanInternal & {
+  readonly copies: number
+} {
+  if (!isRecord(command)) {
+    throw new Error(
+      '阵列需要 { memberIds, kind:"linear"|"circular", … } 对象，' +
+        `实际 ${describeValue(command)}。`,
+    )
+  }
+  const memberIds = parseEntityIdList(
+    command['memberIds'],
+    'memberIds',
+    '构件',
+    cloneMemberIdHint(document),
+  )
+  if (memberIds === undefined) {
+    throw new Error(
+      '阵列需要 memberIds：要阵列哪些构件必须显式给出（非空正整数数组）。' +
+        cloneMemberIdHint(document),
+    )
+  }
+  const sources = resolveCopySources(
+    document,
+    { memberIds, ...(command['linkIds'] === undefined ? {} : { linkIds: command['linkIds'] }) },
+    command['options'],
+  )
+  const kind: unknown = command['kind']
+  if (kind !== 'linear' && kind !== 'circular') {
+    throw new Error(
+      `阵列种类 kind=${describeValue(kind)} 不被支持；可用值：linear（线性阵列）/ ` +
+        'circular（圆形阵列）。"沿路径 / 曲线"的阵列本轮不做。',
+    )
+  }
+  const rawCount: unknown = command['count']
+  if (typeof rawCount !== 'number' || !Number.isInteger(rawCount) || rawCount < 1) {
+    throw new Error(
+      `阵列需要 count = 副本份数（正整数，**不含原件**），实际 ${describeValue(rawCount)}；` +
+        '例如线性阵列 3 份副本 + 原件 1 份，请填 count: 3。',
+    )
+  }
+  if (rawCount > MAX_ARRAY_COPIES) {
+    throw new Error(
+      `阵列副本份数 count=${String(rawCount)} 超过上限 ${String(MAX_ARRAY_COPIES)}：` +
+        '一次生成这么多副本既难核对也难撤销。请分批生成（每次 ≤ ' +
+        `${String(MAX_ARRAY_COPIES)}），或改用更少的份数。`,
+    )
+  }
+
+  const transforms: CloneTransform[] = []
+  if (kind === 'linear') {
+    const rawDirection: unknown = command['direction']
+    if (!isPoint3(rawDirection)) {
+      throw new Error(
+        `线性阵列需要 direction = [dx, dy, dz]（方向向量，例如 [1,0,0]），` +
+          `实际 ${describeValue(rawDirection)}。`,
+      )
+    }
+    const length = Math.hypot(rawDirection[0], rawDirection[1], rawDirection[2])
+    if (!(length > 0)) {
+      throw new Error(
+        '线性阵列的 direction 不能是零向量：没有确定的阵列方向。' +
+          '沿 X / Y / Z 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+      )
+    }
+    const unit: Point3 = [
+      rawDirection[0] / length,
+      rawDirection[1] / length,
+      rawDirection[2] / length,
+    ]
+    const rawSpacing: unknown = command['spacing']
+    if (typeof rawSpacing !== 'number' || !Number.isFinite(rawSpacing)) {
+      throw new Error(
+        `线性阵列需要 spacing（间距，米），实际 ${describeValue(rawSpacing)}。`,
+      )
+    }
+    if (rawSpacing === 0) {
+      throw new Error(
+        '线性阵列的 spacing 不能是 0：所有副本会与原件完全重合，等于复制了 N 份同一位置。' +
+          '要精确叠一份请用「复制」并给零偏移（会提示重合）。',
+      )
+    }
+    for (let index = 1; index <= rawCount; index += 1) {
+      const step = rawSpacing * index
+      transforms.push({
+        kind: 'translate',
+        delta: [unit[0] * step, unit[1] * step, unit[2] * step],
+      })
+    }
+  } else {
+    const rawCenter: unknown = command['center']
+    if (!isPoint3(rawCenter)) {
+      throw new Error(
+        `圆形阵列需要 center = [x, y, z]（旋转中心，米），实际 ${describeValue(rawCenter)}。`,
+      )
+    }
+    const rawAxis: unknown = command['axis']
+    if (!isPoint3(rawAxis)) {
+      throw new Error(
+        `圆形阵列需要 axis = [ax, ay, az]（旋转轴，任意非零向量；绕竖轴写 [0,0,1]），` +
+          `实际 ${describeValue(rawAxis)}。`,
+      )
+    }
+    if (!(Math.hypot(rawAxis[0], rawAxis[1], rawAxis[2]) > 0)) {
+      throw new Error('圆形阵列的 axis 不能是零向量：没有确定的旋转轴。')
+    }
+    const rawTotalAngle: unknown = command['totalAngle']
+    if (typeof rawTotalAngle !== 'number' || !Number.isFinite(rawTotalAngle)) {
+      throw new Error(
+        `圆形阵列需要 totalAngle（总角度，度），实际 ${describeValue(rawTotalAngle)}。`,
+      )
+    }
+    if (rawTotalAngle === 0) {
+      throw new Error(
+        '圆形阵列的 totalAngle 不能是 0：所有副本会与原件完全重合，等于复制了 N 份同一位置。',
+      )
+    }
+    // 角度步长 = totalAngle / count：总角度从原件位置（0°）到最后一个副本。
+    const stepAngle = rawTotalAngle / rawCount
+    for (let index = 1; index <= rawCount; index += 1) {
+      transforms.push({
+        kind: 'rotate',
+        pivot: [rawCenter[0], rawCenter[1], rawCenter[2]],
+        axis: [rawAxis[0], rawAxis[1], rawAxis[2]],
+        angle: stepAngle * index,
+      })
+    }
+  }
+  const plan = planCopy(document, sources, transforms, rawCount)
+  return { ...plan, copies: rawCount }
+}
+
+/**
+ * 预览一次复制：**不写文档、不占撤销步、不发事件**。
+ *
+ * 与 `cloneSelection` 共用 {@link planClone}：对话框的"将新建 N 构件、M 支座、
+ * K 荷载条目"必须与真正执行同源。
+ *
+ * @throws 参数非法 / 目标不存在 / 变换非法时抛出（与执行同一条消息）。
+ */
+export function previewClone(document: ProjectDocument, command: unknown): ClonePreview {
+  const plan = planClone(document, command)
+  return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
+}
+
+/** 预览一次阵列（不写文档、不占撤销步）；与执行共用 {@link planArray}。 */
+export function previewArray(document: ProjectDocument, command: unknown): ArrayPreview {
+  const plan = planArray(document, command)
+  return {
+    counts: { ...plan.counts, copies: plan.copies },
+    warnings: plan.warnings,
+    blocked: plan.blocked,
+  }
 }
 
 /* ─────────────────── 通用编组成员关系（ADR-0035） ─────────────────── */
@@ -3406,6 +4455,114 @@ export class StructModelStore {
    */
   previewTransform(command: TransformCommand): TransformPreview {
     return previewTransform(this.#doc, command)
+  }
+
+  /**
+   * **复制（clone，P7.10）**——选中构件 / 连接生成**新 id** 的副本，原件不动。
+   *
+   * ## 一条命令 = 一步撤销
+   *
+   * 整个复制（构件 + 连接 + 支座 + 复制到荷载样式里的荷载条目）拼在一份新文档里、
+   * 由**一个** `defineCommand` 写入；撤销整体恢复旧文档（含 `nextId`），
+   * 重做重放同一条命令。失败（参数非法 / 新引入文档 error）在写入前抛出，
+   * 文档与撤销栈都没有变化。
+   *
+   * ## 全部走 `nextId` 分配
+   *
+   * 构件、连接、支座都从文档级 `nextId` 高水位顺序发号（`allocateEntityId`）；
+   * **荷载条目没有 id**（`LoadPattern.loads` 按下标寻址，契约如此），副本被
+   * 追加到**同一荷载样式**末尾，pattern 引用不变。删除过的编号不复用
+   * （与 `addMember` 同一发号器）。
+   *
+   * ## 会复制什么、跳过什么
+   *
+   *  - 构件：几何（points / corners / vertices）、kind、截面 / 材料引用、名称
+   *    （自动加 `-副本` / `-副本k` 后缀并避让重名）、beta、刚臂偏移、释放、
+   *    细分、面行为、变截面、塑性铰、origin 全部原样复制；旋转复制时刚臂偏移
+   *    作为全局向量一起转；
+   *  - 连接：仅当**两端**都落在该份副本的构件几何上才复制（端点换成副本坐标）；
+   *    只有一端 → 跳过并计入 `skippedLinks`（不静默丢弃，warning 会说明）；
+   *  - 支座：只复制锚在副本构件端的（`member-end`）；`copySupports` 缺省 true；
+   *  - 荷载：引用副本构件的条目复制到同一荷载样式（节点 / 强制位移的 member
+   *    重映射、端部不变；线 / 面 / 温度 / 应变 / 实体面压力的 member 重映射）；
+   *    `copyLoads` 缺省 true；
+   *  - 编组：`addToGroups` 缺省 false；true 时副本保留原 `groupIds`。
+   *
+   * ## 预检与回滚
+   *
+   * 写前用 `validateProjectDocument` 比较**新引入**的 error（零长度 / 几何退化 /
+   * 引用悬空）：有则整条拒绝。只比较新增，坏文档里既有的 error 不会让复制莫名失败。
+   *
+   * @throws 参数非法 / 目标不存在 / 变换非法 / 复制后新出现 error 时抛出。
+   */
+  cloneSelection(command: CloneCommand): CloneResult {
+    const before = this.#doc
+    const plan = planClone(before, command)
+    if (plan.blocked.length > 0) {
+      throw copyRejected(cloneCommandLabel(plan.counts), plan.blocked)
+    }
+    // 没有生成任何对象（例如只选了连接、两端都不在副本集合内）不占撤销步。
+    if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
+    this.#assertNextIdFresh()
+    const label = cloneCommandLabel(plan.counts)
+    const createdIds = [...plan.createdMemberIds]
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = plan.document
+        this.#afterMemberBatch(createdIds, true)
+        return () => {
+          this.#doc = before
+          this.#afterMemberBatch(createdIds, true)
+        }
+      }),
+    )
+    return { counts: plan.counts, warnings: plan.warnings }
+  }
+
+  /** 预览一次复制（不写文档、不占撤销步、不发事件）。 */
+  previewClone(command: CloneCommand): ClonePreview {
+    return previewClone(this.#doc, command)
+  }
+
+  /**
+   * **阵列（P7.10）**：把选中构件按线性方向 / 圆形角度生成 `count` 份副本。
+   *
+   * `count` **不含原件**；圆形阵列角度步长 = `totalAngle / count`（口径见
+   * {@link ArrayCommand}）。每一份都是完整的复制（几何 + 可选支座 / 荷载 /
+   * 编组），但**整批一条命令 / 一步撤销**：不存在"撤销一次只退一份"。
+   *
+   * 数量上限 {@link MAX_ARRAY_COPIES}（200），超限显式拒绝而不是截断。
+   *
+   * @throws 参数非法 / 目标不存在 / 数量超限 / 阵列后新出现 error 时抛出。
+   */
+  arraySelection(command: ArrayCommand): ArrayResult {
+    const before = this.#doc
+    const plan = planArray(before, command)
+    if (plan.blocked.length > 0) {
+      throw copyRejected(arrayCommandLabel(command.kind, { ...plan.counts, copies: plan.copies }), plan.blocked)
+    }
+    if (!plan.changed) {
+      return { counts: { ...plan.counts, copies: plan.copies }, warnings: plan.warnings }
+    }
+    this.#assertNextIdFresh()
+    const label = arrayCommandLabel(command.kind, { ...plan.counts, copies: plan.copies })
+    const createdIds = [...plan.createdMemberIds]
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = plan.document
+        this.#afterMemberBatch(createdIds, true)
+        return () => {
+          this.#doc = before
+          this.#afterMemberBatch(createdIds, true)
+        }
+      }),
+    )
+    return { counts: { ...plan.counts, copies: plan.copies }, warnings: plan.warnings }
+  }
+
+  /** 预览一次阵列（不写文档、不占撤销步、不发事件）。 */
+  previewArray(command: ArrayCommand): ArrayPreview {
+    return previewArray(this.#doc, command)
   }
 
   /**

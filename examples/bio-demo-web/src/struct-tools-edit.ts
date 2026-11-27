@@ -55,6 +55,8 @@ import type { StructAnalysisService } from '@zhuoju36/bio-plugin-struct-workbenc
 
 import type { DocumentSession } from './current-document.ts'
 import {
+  arrayRequest,
+  cloneRequest,
   memberReferencesRequest,
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
@@ -64,7 +66,7 @@ import {
   unknownMemberUpdateFields,
   MEMBER_UPDATE_FIELDS,
 } from './struct-edit.ts'
-import { previewTransform, transformCommandLabel } from '@zhuoju36/bio-struct-model'
+import { previewArray, previewClone, previewTransform, transformCommandLabel } from '@zhuoju36/bio-struct-model'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {
@@ -1565,6 +1567,450 @@ function rotateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
+/* ─────────────────── 复制 / 阵列（P7.10）：工具 ─────────────────── */
+
+/** 复制计数的输出字段（与 store 的 `CloneCounts` 同一口径）。 */
+const COPY_COUNT_FIELDS = {
+  counts: {
+    type: 'object' as const,
+    required: true as const,
+    properties: {
+      members: { type: 'number' as const, required: true as const, description: '新建的构件数' },
+      links: { type: 'number' as const, required: true as const, description: '新建的连接数（两端都在副本几何内）' },
+      supports: { type: 'number' as const, required: true as const, description: '复制的支座数' },
+      loads: { type: 'number' as const, required: true as const, description: '复制的荷载条目数（进入同一荷载样式）' },
+      groups: { type: 'number' as const, required: true as const, description: '新增的编组成员关系数' },
+      mergedNodes: {
+        type: 'number' as const,
+        required: true as const,
+        description: '副本节点与已有节点重合（1e-6 m 容差）的不同坐标数',
+      },
+      skipped: { type: 'number' as const, required: true as const, description: '因锚点 / 端点不在副本集合内被跳过的条目总数' },
+    },
+  },
+} as const
+
+/** 阵列计数的输出字段（复制计数 + 副本份数）。 */
+const ARRAY_COUNT_FIELDS = {
+  counts: {
+    type: 'object' as const,
+    required: true as const,
+    properties: {
+      copies: { type: 'number' as const, required: true as const, description: '生成的副本份数（**不含原件**）' },
+      members: { type: 'number' as const, required: true as const, description: '新建的构件数（份数 × 每份构件数）' },
+      links: { type: 'number' as const, required: true as const, description: '新建的连接数' },
+      supports: { type: 'number' as const, required: true as const, description: '复制的支座数' },
+      loads: { type: 'number' as const, required: true as const, description: '复制的荷载条目数' },
+      groups: { type: 'number' as const, required: true as const, description: '新增的编组成员关系数' },
+      mergedNodes: { type: 'number' as const, required: true as const, description: '与已有节点重合的不同坐标数' },
+      skipped: { type: 'number' as const, required: true as const, description: '被跳过的条目总数' },
+    },
+  },
+} as const
+
+/** 复制 / 阵列共用的附属对象开关（缺省值由 store 决定，工具显式透传）。 */
+const COPY_OPTION_PARAMS = {
+  copySupports: {
+    type: 'boolean' as const,
+    description: '复制锚在副本构件端的支座（缺省 true；false 只复制几何）',
+  },
+  copyLoads: {
+    type: 'boolean' as const,
+    description: '把引用副本构件的荷载条目复制到同一荷载样式（缺省 true；false 只复制几何）',
+  },
+}
+
+/** 复制计数的可读文本（`新建 2 个构件、1 个支座、3 条荷载条目`）。 */
+function copyCountsText(counts: {
+  readonly members?: number
+  readonly links?: number
+  readonly supports?: number
+  readonly loads?: number
+  readonly groups?: number
+  readonly mergedNodes?: number
+  readonly skipped?: number
+}): string {
+  const number = (value: number | undefined): number => (Number.isFinite(value) ? Number(value) : 0)
+  const parts = [`新建 ${String(number(counts.members))} 个构件`]
+  if (number(counts.supports) > 0) parts.push(`复制 ${String(number(counts.supports))} 个支座`)
+  if (number(counts.loads) > 0) parts.push(`复制 ${String(number(counts.loads))} 条荷载条目`)
+  if (number(counts.links) > 0) parts.push(`复制 ${String(number(counts.links))} 条连接`)
+  if (number(counts.groups) > 0) parts.push(`加入 ${String(number(counts.groups))} 处编组`)
+  if (number(counts.mergedNodes) > 0) {
+    parts.push(`${String(number(counts.mergedNodes))} 个副本节点与已有节点重合`)
+  }
+  if (number(counts.skipped) > 0) parts.push(`跳过 ${String(number(counts.skipped))} 个锚点不在副本内的条目`)
+  return parts.join('、')
+}
+
+/** 复制 / 阵列的一步历史标签（与 store 的 `cloneCommandLabel` 同口径）。 */
+function copyLabelOf(
+  payload: { readonly targets: { readonly memberIds?: readonly number[] } },
+  previous: ProjectDocument,
+): string {
+  try {
+    const members = previewClone(previous, payload).counts.members
+    return `复制 ${String(members)} 个构件`
+  } catch {
+    return '复制构件'
+  }
+}
+
+/**
+ * 复制工具（P7.10）：选中构件生成新 id 副本 + 可选偏移。
+ *
+ * 与 `struct.translate_members` 的分工：平移**改原件**，复制**留原件、造新对象**。
+ * 需要"再放一根一样的梁"时不要用 add_member 手抄坐标（会丢截面 / 释放 / 偏移，
+ * 也写不出"复制带支座荷载"的语义）。
+ */
+function copyMembersTool(deps: StructEditToolDeps): ToolDescriptor {
+  const buildPayload = (args: {
+    readonly memberIds: readonly number[]
+    readonly dx: number
+    readonly dy: number
+    readonly dz: number
+    readonly copySupports?: boolean
+    readonly copyLoads?: boolean
+    readonly addToGroups?: boolean
+  }) => {
+    if (!Array.isArray(args.memberIds) || args.memberIds.length === 0) {
+      throw new ToolDomainError(
+        'memberIds 不能为空：复制必须给出至少一个构件 id（用 struct.get_document 查真实 id）。',
+      )
+    }
+    const delta = asPoint3([args.dx, args.dy, args.dz], '偏移 offset')
+    return {
+      targets: { memberIds: [...args.memberIds] },
+      transform: { kind: 'translate' as const, delta },
+      options: {
+        copySupports: args.copySupports !== false,
+        copyLoads: args.copyLoads !== false,
+        addToGroups: args.addToGroups === true,
+      },
+    }
+  }
+
+  return defineTool({
+    name: 'struct.copy_members',
+    impact: 'reversible',
+    description:
+      '**复制**构件：生成新 id 的副本，**原件不动**（要移动原件请用 struct.translate_members）。' +
+      '偏移 offset = (dx, dy, dz)（米，全局坐标）一次性作用在副本上；' +
+      '副本完整复制几何 / 截面 / 材料 / 名称（自动加「-副本」后缀）/ beta / 端部释放 / 细分 / 面行为。' +
+      'copySupports / copyLoads 缺省 **true**：锚在副本构件端的支座、引用副本构件的荷载条目' +
+      '（节点 / 线 / 面 / 温度 / 应变 / 强制位移）复制到**同一荷载样式**；' +
+      'addToGroups 缺省 **false**（编组是显式集合，复制几何不等于加入原编组）。' +
+      '一条命令 = 一步撤销；全部新 id 由文档 nextId 分配；复制后新出现零长度 / 引用悬空时整条拒绝。' +
+      '**不做镜像**（镜像复制是 P7.11）；不复制刚性连接。旧求解结果会过期。',
+    parameters: {
+      memberIds: {
+        type: 'array',
+        required: true,
+        items: { type: 'number', integer: true },
+        description: '要复制的构件 id 数组（正整数、非空、不重复；用 struct.get_document 查）',
+      },
+      dx: { type: 'number', required: true, description: '副本的 X 向偏移（米；0 = 与原件同位置）' },
+      dy: { type: 'number', required: true, description: '副本的 Y 向偏移（米）' },
+      dz: { type: 'number', required: true, description: '副本的 Z 向偏移（米；向上为正）' },
+      copySupports: COPY_OPTION_PARAMS.copySupports,
+      copyLoads: COPY_OPTION_PARAMS.copyLoads,
+      addToGroups: {
+        type: 'boolean',
+        description: '副本加入原构件所在编组（缺省 false）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ...EDIT_SUMMARY_FIELDS, ...COPY_COUNT_FIELDS },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text: `已复制 ${String(args.memberIds.length)} 个构件（${copyCountsText(value.counts)}）；${value.note}`,
+        },
+      ],
+    },
+    preview(args) {
+      let payload
+      try {
+        payload = buildPayload(args)
+      } catch (error) {
+        return {
+          target: '复制构件',
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数不完整：本工具不会凭空复制任何对象。请补齐 memberIds / dx / dy / dz。',
+        }
+      }
+      const document = documentOf(deps)
+      if (document === undefined) return undefined
+      try {
+        const preview = previewClone(document, payload)
+        return {
+          target: transformTargetLabel(document, args.memberIds),
+          changes: [
+            { field: '偏移', to: formatDelta(payload.transform.delta) },
+            {
+              field: '附属对象',
+              to:
+                `支座：${payload.options.copySupports ? '复制' : '不复制'}；` +
+                `荷载：${payload.options.copyLoads ? '复制' : '不复制'}；` +
+                `编组：${payload.options.addToGroups ? '加入原编组' : '不加入'}`,
+            },
+            { field: '影响', to: copyCountsText(preview.counts) },
+          ],
+          impact:
+            `将${copyCountsText(preview.counts)}；新 id、原件不动；一条命令 = 一步撤销；` +
+            '现有求解结果将标记过期',
+          ...(preview.blocked.length === 0
+            ? {}
+            : {
+                warning:
+                  `应用会被拒绝：${preview.blocked[0]?.message ?? '复制后文档会新出现 error'}。` +
+                  '请改偏移或目标集合。',
+              }),
+        }
+      } catch (error) {
+        return {
+          target: transformTargetLabel(document, args.memberIds),
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数或目标非法：修正后再调用，不要重试同一个调用。',
+        }
+      }
+    },
+    execute(args) {
+      const payload = buildPayload(args)
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) => copyLabelOf(payload, previous),
+        (analysis) => cloneRequest(analysis, payload),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) {
+        throw new ToolDomainError('复制构件被拒绝：看 issues 里的原因（未知 id / 参数非法 / 新引入文档 error）。')
+      }
+      const analysis = requireAnalysis(deps)
+      return {
+        ...summarize(analysis, session, {
+          changed:
+            value.counts.members + value.counts.links + value.counts.supports + value.counts.loads,
+          ids: [...args.memberIds],
+          fields: ['members', 'links', 'supports', 'patterns', 'nextId'],
+          recorded,
+          note:
+            `已复制 ${String(args.memberIds.length)} 个构件（${copyCountsText(value.counts)}）` +
+            `，偏移 ${formatDelta(payload.transform.delta)}`,
+        }),
+        counts: value.counts,
+      }
+    },
+  })
+}
+
+/**
+ * 阵列工具（P7.10）：线性 / 圆形生成 `count` 份副本。
+ *
+ * `count` **不含原件**；圆形角度步长 = `totalAngle / count`（总角度从原件位置到
+ * 最后一个副本）；上限 200；整批一条命令 / 一步撤销。
+ */
+function arrayMembersTool(deps: StructEditToolDeps): ToolDescriptor {
+  /** 工具请求体（`POST /api/struct/array` 同形；线性 / 圆形各自的可选字段）。 */
+  type ArrayToolPayload = {
+    readonly memberIds: readonly number[]
+    readonly kind: 'linear' | 'circular'
+    readonly direction?: Point3
+    readonly spacing?: number
+    readonly center?: Point3
+    readonly axis?: Point3
+    readonly totalAngle?: number
+    readonly count: number
+    readonly options: { readonly copySupports: boolean; readonly copyLoads: boolean }
+  }
+  const buildPayload = (args: {
+    readonly memberIds: readonly number[]
+    readonly kind: 'linear' | 'circular'
+    readonly direction?: readonly number[]
+    readonly spacing?: number
+    readonly center?: readonly number[]
+    readonly axis?: readonly number[]
+    readonly totalAngle?: number
+    readonly count: number
+    readonly copySupports?: boolean
+    readonly copyLoads?: boolean
+  }): ArrayToolPayload => {
+    if (!Array.isArray(args.memberIds) || args.memberIds.length === 0) {
+      throw new ToolDomainError(
+        'memberIds 不能为空：阵列必须给出至少一个构件 id（用 struct.get_document 查真实 id）。',
+      )
+    }
+    if (!Number.isInteger(args.count) || args.count < 1) {
+      throw new ToolDomainError(
+        `count 必须是 ≥ 1 的整数（副本份数，**不含原件**），实际 ${String(args.count)}。`,
+      )
+    }
+    if (args.count > 200) {
+      throw new ToolDomainError(
+        `count=${String(args.count)} 超过上限 200：请分批生成，或减少份数（一次生成太多既难核对也难撤销）。`,
+      )
+    }
+    return {
+      memberIds: [...args.memberIds],
+      kind: args.kind,
+      ...(args.kind === 'linear'
+        ? {
+            direction:
+              args.direction === undefined ? [1, 0, 0] : asPoint3(args.direction, '阵列方向 direction'),
+            spacing: args.spacing ?? 1,
+          }
+        : {
+            center: args.center === undefined ? [0, 0, 0] : asPoint3(args.center, '阵列中心 center'),
+            axis: args.axis === undefined ? [0, 0, 1] : asPoint3(args.axis, '旋转轴 axis'),
+            totalAngle: args.totalAngle ?? 360,
+          }),
+      count: args.count,
+      options: {
+        copySupports: args.copySupports !== false,
+        copyLoads: args.copyLoads !== false,
+      },
+    }
+  }
+
+  return defineTool({
+    name: 'struct.array_members',
+    impact: 'reversible',
+    description:
+      '**阵列**构件：按线性方向或圆形角度生成 count 份**新 id** 副本（原件不动）。' +
+      'count 是**副本份数，不含原件**（count=3 → 原件 1 份 + 副本 3 份）；上限 **200**。' +
+      '线性：direction（单位向量，缺省 [1,0,0]）+ spacing（米，第 k 份偏移 spacing×k）；' +
+      '圆形：center（缺省原点）+ axis（缺省 [0,0,1]）+ totalAngle（度，缺省 360），' +
+      '角度步长 = totalAngle / count，即总角度从原件位置到最后一个副本。' +
+      '每份副本完整复制构件及支座 / 荷载条目（copySupports / copyLoads 缺省 true，进入同一荷载样式）。' +
+      '整批**一条命令 = 一步撤销**；失败整批回滚；旧求解结果会过期。' +
+      '不阵列刚性连接；"沿路径 / 曲线"的阵列不做。',
+    parameters: {
+      memberIds: {
+        type: 'array',
+        required: true,
+        items: { type: 'number', integer: true },
+        description: '要阵列的构件 id 数组（正整数、非空、不重复）',
+      },
+      kind: {
+        type: 'string',
+        required: true,
+        enum: ['linear', 'circular'],
+        description: 'linear（线性：direction + spacing）/ circular（圆形：center + axis + totalAngle）',
+      },
+      count: {
+        type: 'number',
+        integer: true,
+        required: true,
+        description: '副本份数（**不含原件**；1–200）',
+      },
+      direction: OPTIONAL_POINT_PARAM(
+        '线性阵列方向 [dx,dy,dz]（任意非零向量，内部归一化；缺省 [1,0,0] = +X）',
+      ),
+      spacing: { type: 'number', description: '线性阵列间距（米，可为负 = 反方向；缺省 1；不能为 0）' },
+      center: OPTIONAL_POINT_PARAM('圆形阵列中心 [x,y,z]（米；缺省 [0,0,0]）'),
+      axis: OPTIONAL_POINT_PARAM('圆形阵列旋转轴 [ax,ay,az]（任意非零向量；缺省 [0,0,1] = 竖轴）'),
+      totalAngle: { type: 'number', description: '圆形阵列总角度（度，缺省 360；步长 = totalAngle / count）' },
+      copySupports: COPY_OPTION_PARAMS.copySupports,
+      copyLoads: COPY_OPTION_PARAMS.copyLoads,
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ...EDIT_SUMMARY_FIELDS, ...ARRAY_COUNT_FIELDS },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已生成 ${String(value.counts.copies)} 份副本` +
+            `（${args.kind === 'linear' ? '线性' : '圆形'}，${copyCountsText(value.counts)}）；${value.note}`,
+        },
+      ],
+    },
+    preview(args) {
+      let payload
+      try {
+        payload = buildPayload(args)
+      } catch (error) {
+        return {
+          target: '阵列构件',
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数不完整：本工具不会凭空生成副本。请补齐 memberIds / kind / count。',
+        }
+      }
+      const document = documentOf(deps)
+      if (document === undefined) return undefined
+      try {
+        const preview = previewArray(document, payload)
+        return {
+          target: transformTargetLabel(document, args.memberIds),
+          changes: [
+            {
+              field: '阵列',
+              to:
+                payload.kind === 'linear'
+                  ? `线性：方向 [${payload.direction
+                      ?.map((value) => String(Number(value.toPrecision(6))))
+                      .join(', ')}]，间距 ${String(payload.spacing)} m`
+                  : `圆形：中心 [${payload.center
+                      ?.map((value) => String(Number(value.toPrecision(6))))
+                      .join(', ')}]，轴 [${payload.axis
+                      ?.map((value) => String(Number(value.toPrecision(6))))
+                      .join(', ')}]，总角度 ${String(payload.totalAngle)}°`,
+            },
+            { field: '副本份数', to: `${String(payload.count)} 份（不含原件）` },
+            { field: '影响', to: copyCountsText(preview.counts) },
+          ],
+          impact:
+            `将生成 ${String(payload.count)} 份副本（${copyCountsText(preview.counts)}）；` +
+            '整批一条命令 = 一步撤销；现有求解结果将标记过期',
+          ...(preview.blocked.length === 0
+            ? {}
+            : {
+                warning:
+                  `应用会被拒绝：${preview.blocked[0]?.message ?? '阵列后文档会新出现 error'}。` +
+                  '请改方向 / 间距 / 角度 / 目标集合。',
+              }),
+        }
+      } catch (error) {
+        return {
+          target: transformTargetLabel(document, args.memberIds),
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数或目标非法：修正后再调用，不要重试同一个调用。',
+        }
+      }
+    },
+    execute(args) {
+      const payload = buildPayload(args)
+      const { value, recorded, session } = runEdit(
+        deps,
+        () => `${args.kind === 'linear' ? '线性阵列' : '圆形阵列'} ${String(args.count)} 个副本`,
+        (analysis) => arrayRequest(analysis, payload),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) {
+        throw new ToolDomainError('阵列被拒绝：看 issues 里的原因（未知 id / 数量超限 / 参数非法 / 新引入文档 error）。')
+      }
+      const analysis = requireAnalysis(deps)
+      return {
+        ...summarize(analysis, session, {
+          changed: value.counts.members + value.counts.links + value.counts.supports + value.counts.loads,
+          ids: [...args.memberIds],
+          fields: ['members', 'links', 'supports', 'patterns', 'nextId'],
+          recorded,
+          note:
+            `已生成 ${String(value.counts.copies)} 份副本（${args.kind === 'linear' ? '线性' : '圆形'}）` +
+            `，${copyCountsText(value.counts)}`,
+        }),
+        counts: value.counts,
+      }
+    },
+  })
+}
+
 /**
  * 变换目标的可读标签（`整个模型` / `构件 #1、#2 等 5 个`）。
  *
@@ -1810,6 +2256,8 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     moveJointTool(deps),
     translateMembersTool(deps),
     rotateMembersTool(deps),
+    copyMembersTool(deps),
+    arrayMembersTool(deps),
     updateMemberTool(deps),
     updateMembersTool(deps),
     deleteMembersTool(deps),
@@ -1829,6 +2277,8 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.move_joint',
   'struct.translate_members',
   'struct.rotate_members',
+  'struct.copy_members',
+  'struct.array_members',
   'struct.update_member',
   'struct.update_members',
   'struct.delete_members',
