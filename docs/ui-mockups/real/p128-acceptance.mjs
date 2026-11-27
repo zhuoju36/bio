@@ -423,11 +423,9 @@ try {
   async function expandTreeGroup(key) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) return false
-    const expanded = await page.evaluate((wanted) => {
-      const element = document.querySelector(`[data-group-header="${wanted}"]`)
-      return element?.getAttribute('aria-expanded') === 'true'
-    }, key)
-    if (expanded !== true) {
+    // P7.7 的组头没有 aria-expanded，展开态看箭头文本（▸ 折叠 / ▾ 展开）。
+    const text = (await header.textContent()) ?? ''
+    if (text.startsWith('▸')) {
       await header.click({ force: true })
       await page.waitForTimeout(400)
     }
@@ -480,6 +478,9 @@ try {
   expect(/\b1\b/.test(frameHeader), '② 「框架截面」组计数 = 1', frameHeader)
   expect(/\b1\b/.test(surfaceHeader), '② 「面截面」组计数 = 1', surfaceHeader)
 
+  // P7.7：模型树默认全部折叠，定义组也要先展开再取行。
+  await expandTreeGroup('frame-sections')
+  await expandTreeGroup('surface-sections')
   const frameRow10 = await sectionRow('frame', 10)
   const surfaceRow11 = await sectionRow('surface', 11)
   expect((await frameRow10.count()) === 1, '② 框架截面行存在（id 10）')
