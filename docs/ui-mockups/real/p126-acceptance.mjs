@@ -267,7 +267,10 @@ try {
   expect(helpList?.impact === 'read' && helpGet?.impact === 'read', 'help.* 在工具表里是 read', JSON.stringify({ list: helpList?.impact, get: helpGet?.impact }))
   expect(helpList?.owner === 'help' && helpGet?.owner === 'help', 'help.* 的 owner=help')
   expect(listed.some((tool) => tool.name === 'struct.translate_members'), '工具表包含 struct.translate_members')
-  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 23, '工具表有 23 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
+  // P7.9 起多一个 struct.rotate_members（23 → 24）：这行的意义是"新增工具必须
+  // 同步手册与验收"，不是钉死数字；改工具表时两处一起改。
+  expect(listed.some((tool) => tool.name === 'struct.rotate_members'), '工具表包含 struct.rotate_members')
+  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 24, '工具表有 24 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
 
   const listCall = await api('api/tools/call', {
     method: 'POST',

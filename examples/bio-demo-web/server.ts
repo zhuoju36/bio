@@ -3044,7 +3044,6 @@ async function handleRequest(
         })
         return
       }
-      if (respondModelLocked(response, documentSession, '变换模型', 422)) return
       const body = await readBody(request)
       let payload: unknown
       try {
@@ -3055,12 +3054,18 @@ async function handleRequest(
         })
         return
       }
+      // `dryRun` 只算影响预览：**不写文档**，因此锁定 / 求解期间也允许（预览不是
+      // 编辑）。真正写入仍受锁与求解互斥约束。
+      const dryRun = isRecord(payload) && payload['dryRun'] === true
+      if (!dryRun) {
+        if (respondModelLocked(response, documentSession, '变换模型', 422)) return
+        if (respondSolveInProgress(response, '变换模型')) return
+      }
       const service = host.ctx.structAnalysis
-      if (respondSolveInProgress(response, '变换模型')) return
       const previous = readWorkbenchDocument(host.ctx)
       const result = transformRequest(service, payload)
       // 预览不是编辑：不压撤销点（压了 Ctrl+Z 会"撤掉空气"）。
-      if (!(isRecord(payload) && payload['dryRun'] === true)) {
+      if (!dryRun) {
         recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       }
       json(response, result.ok ? 200 : 400, result)
