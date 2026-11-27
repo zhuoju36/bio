@@ -104,8 +104,16 @@ import type {
   SupportAxes,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
-import { collectMemberReferences, previewTransform } from '@zhuoju36/bio-struct-model'
+import { collectMemberReferences, previewArray, previewClone, previewTransform } from '@zhuoju36/bio-struct-model'
 import type {
+  ArrayCommand,
+  ArrayCounts,
+  ArrayPreview,
+  ArrayResult,
+  CloneCommand,
+  CloneCounts,
+  ClonePreview,
+  CloneResult,
   GeometryMoveCounts,
   MemberCascadeRemoval,
   MemberDefinitionPatch,
@@ -2073,6 +2081,287 @@ export function transformRequest(
   return {
     ok: true,
     action: 'transform',
+    kind,
+    counts: result.counts,
+    warnings: result.warnings,
+    issues: documentIssuesAfter(service),
+  }
+}
+
+/* ───────────────────── 复制 / 阵列：请求（P7.10） ───────────────────── */
+
+/**
+ * 从复制 / 阵列的可操作错误里猜一个**字段路径**。
+ *
+ * 语义校验（id 存在、正数、方向非零、数量上限、变换参数）全部在 store 里，
+ * 端点只按消息里的字段名归类，消息原文透传——两边各写一份校验必然漂移。
+ */
+function copyIssueField(message: string): string {
+  const target = /targets\.(memberIds|linkIds)/.exec(message)
+  if (target?.[1] !== undefined) return `targets.${target[1]}`
+  if (/\boptions\.(\w+)/.test(message)) {
+    const name = /\boptions\.(\w+)/.exec(message)?.[1]
+    if (name !== undefined) return `options.${name}`
+  }
+  if (/\bdelta\b/.test(message)) return 'transform.delta'
+  if (/\btransform\b/.test(message)) return 'transform'
+  if (/\bcount\b/.test(message)) return 'count'
+  if (/\bdirection\b/.test(message)) return 'direction'
+  if (/\bspacing\b/.test(message)) return 'spacing'
+  if (/\bcenter\b/.test(message)) return 'center'
+  if (/\baxis\b/.test(message)) return 'axis'
+  if (/\btotalAngle\b/.test(message)) return 'totalAngle'
+  if (/\bkind\b/.test(message)) return 'kind'
+  if (/\bmemberIds\b/.test(message)) return 'memberIds'
+  if (/\blinkIds\b/.test(message)) return 'linkIds'
+  return 'request'
+}
+
+/** 阵列端点的字段名是顶层 `memberIds` / `linkIds`（store 的消息来自通用解析器）。 */
+function arrayIssueField(message: string): string {
+  return copyIssueField(message).replace(/^targets\./, '')
+}
+
+/** 复制后新出现文档 error 的字段级转换（前缀 `clone-` 便于脚本区分）。 */
+function copyBlockedIssues(blocked: readonly DocumentIssue[]): readonly StructEditIssue[] {
+  return blocked.map((candidate) =>
+    issue(
+      `clone-blocked-${candidate.code}`,
+      candidate.message,
+      typeof candidate.subject === 'string' ? candidate.subject : 'request',
+    ),
+  )
+}
+
+/**
+ * `POST /api/struct/clone` 的结果（P7.10）。
+ *
+ * 成功带**分类计数**（口径见 store 的 `CloneCounts`）与 warning；`dryRun: true`
+ * 是影响预览——只算不写、不占撤销步，`blocked` 列出"若应用会被拒绝"的 error。
+ */
+export type CloneEditResult =
+  | {
+      readonly ok: true
+      readonly action: 'clone'
+      readonly counts: CloneCounts
+      readonly warnings: readonly string[]
+      readonly issues: readonly StructEditIssue[]
+      readonly dryRun?: boolean
+      readonly blocked?: readonly StructEditIssue[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/** `POST /api/struct/array` 的结果（计数包含 `copies` = 副本份数，不含原件）。 */
+export type ArrayEditResult =
+  | {
+      readonly ok: true
+      readonly action: 'array'
+      readonly kind: 'linear' | 'circular'
+      readonly counts: ArrayCounts
+      readonly warnings: readonly string[]
+      readonly issues: readonly StructEditIssue[]
+      readonly dryRun?: boolean
+      readonly blocked?: readonly StructEditIssue[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/** 校验 `dryRun` 形状；非布尔直接给出字段错误（避免 `"false"` 被当预览）。 */
+function readDryRun(payload: Record<string, unknown>): {
+  readonly ok: true
+  readonly dryRun: boolean
+} | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  const raw: unknown = payload['dryRun']
+  if (raw === undefined) return { ok: true, dryRun: false }
+  if (typeof raw !== 'boolean') {
+    return {
+      ok: false,
+      issues: [issue('dry-run-invalid', `dryRun 必须是布尔值，实际 ${describeValue(raw)}。`, 'dryRun')],
+    }
+  }
+  return { ok: true, dryRun: raw }
+}
+
+/**
+ * 处理一次**复制**——`POST /api/struct/clone`。
+ *
+ * 请求体（与设计文档 §12.1 同形）：
+ *
+ * ```jsonc
+ * {
+ *   "targets": { "memberIds": [..], "linkIds": [..] },  // 至少一个非空
+ *   "transform": { "kind": "translate", "delta": [dx,dy,dz] }
+ *              | { "kind": "rotate", "pivot"?, "axis": [..], "angle": 90 },
+ *   "options": { "copySupports": true, "copyLoads": true, "addToGroups": false },
+ *   "dryRun": true                                     // 可选：只算不写
+ * }
+ * ```
+ *
+ * 字段级语义校验、id 分配、失败回滚全部交给 store（`cloneSelection` /
+ * `previewClone`）：HTTP、AI 工具、界面读**同一份**判定与同一条消息。
+ */
+export function cloneRequest(service: StructEditService, payload: unknown): CloneEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const dryRun = readDryRun(payload)
+  if (!dryRun.ok) return fail(dryRun.issues)
+  if (!isRecord(payload['targets'])) {
+    return fail([
+      issue(
+        'targets-invalid',
+        `targets 必须是对象 { memberIds?, linkIds? }，实际 ${describeValue(payload['targets'])}。`,
+        'targets',
+      ),
+    ])
+  }
+  // 命令字段形状由 store 校验；这里只透传已知字段（拼错的键不会静默生效）。
+  const command: CloneCommand = {
+    targets: payload['targets'] as unknown as CloneCommand['targets'],
+    ...(payload['transform'] === undefined
+      ? {}
+      : { transform: payload['transform'] as unknown as NonNullable<CloneCommand['transform']> }),
+    ...(payload['options'] === undefined
+      ? {}
+      : { options: payload['options'] as unknown as NonNullable<CloneCommand['options']> }),
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+
+  if (dryRun.dryRun) {
+    let preview: ClonePreview
+    try {
+      preview = previewClone(current.document, command as unknown)
+    } catch (error) {
+      const message = messageOf(error)
+      return fail([issue('clone-preview-failed', message, copyIssueField(message))])
+    }
+    return {
+      ok: true,
+      action: 'clone',
+      dryRun: true,
+      counts: preview.counts,
+      warnings: preview.warnings,
+      issues: documentIssuesAfter(service),
+      blocked: copyBlockedIssues(preview.blocked),
+    }
+  }
+
+  let result: CloneResult | undefined
+  try {
+    service.edit((store) => {
+      result = store.cloneSelection(command)
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    return fail([issue('clone-rejected', message, copyIssueField(message))])
+  }
+  if (result === undefined) {
+    return fail([
+      issue('clone-failed', '复制没有返回结果：服务层拒绝执行且没有给出原因。', 'request'),
+    ])
+  }
+  return {
+    ok: true,
+    action: 'clone',
+    counts: result.counts,
+    warnings: result.warnings,
+    issues: documentIssuesAfter(service),
+  }
+}
+
+/**
+ * 处理一次**阵列**——`POST /api/struct/array`。
+ *
+ * 请求体（与设计文档 §12.2 同形）：
+ *
+ * ```jsonc
+ * {
+ *   "memberIds": [..],
+ *   "kind": "linear" | "circular",
+ *   "direction": [..], "spacing": 2, "count": 3,           // linear
+ *   "center": [..], "axis": [..], "totalAngle": 360, "count": 4, // circular
+ *   "options": { "copySupports": true, "copyLoads": true },
+ *   "dryRun": true
+ * }
+ * ```
+ *
+ * `count` **不含原件**；圆形角度步长 = `totalAngle / count`；上限 200。
+ */
+export function arrayRequest(service: StructEditService, payload: unknown): ArrayEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const dryRun = readDryRun(payload)
+  if (!dryRun.ok) return fail(dryRun.issues)
+  const kind: unknown = payload['kind']
+  if (kind !== 'linear' && kind !== 'circular') {
+    return fail([
+      issue(
+        'kind-invalid',
+        `阵列种类 kind=${describeValue(kind)} 不被支持；可用值：linear（线性阵列）/ ` +
+          'circular（圆形阵列）。"沿路径 / 曲线"的阵列本轮不做。',
+        'kind',
+      ),
+    ])
+  }
+  const command: ArrayCommand = {
+    memberIds: payload['memberIds'] as unknown as ArrayCommand['memberIds'],
+    kind,
+    ...(payload['linkIds'] === undefined ? {} : { linkIds: payload['linkIds'] as unknown as readonly number[] }),
+    ...(payload['direction'] === undefined
+      ? {}
+      : { direction: payload['direction'] as unknown as Point3 }),
+    ...(payload['spacing'] === undefined ? {} : { spacing: payload['spacing'] as number }),
+    ...(payload['center'] === undefined ? {} : { center: payload['center'] as unknown as Point3 }),
+    ...(payload['axis'] === undefined ? {} : { axis: payload['axis'] as unknown as Point3 }),
+    ...(payload['totalAngle'] === undefined ? {} : { totalAngle: payload['totalAngle'] as number }),
+    ...(payload['count'] === undefined ? {} : { count: payload['count'] as number }),
+    ...(payload['options'] === undefined
+      ? {}
+      : { options: payload['options'] as unknown as NonNullable<ArrayCommand['options']> }),
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+
+  if (dryRun.dryRun) {
+    let preview: ArrayPreview
+    try {
+      preview = previewArray(current.document, command as unknown)
+    } catch (error) {
+      const message = messageOf(error)
+      return fail([issue('array-preview-failed', message, arrayIssueField(message))])
+    }
+    return {
+      ok: true,
+      action: 'array',
+      kind,
+      dryRun: true,
+      counts: preview.counts,
+      warnings: preview.warnings,
+      issues: documentIssuesAfter(service),
+      blocked: copyBlockedIssues(preview.blocked),
+    }
+  }
+
+  let result: ArrayResult | undefined
+  try {
+    service.edit((store) => {
+      result = store.arraySelection(command)
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    return fail([issue('array-rejected', message, arrayIssueField(message))])
+  }
+  if (result === undefined) {
+    return fail([
+      issue('array-failed', '阵列没有返回结果：服务层拒绝执行且没有给出原因。', 'request'),
+    ])
+  }
+  return {
+    ok: true,
+    action: 'array',
     kind,
     counts: result.counts,
     warnings: result.warnings,

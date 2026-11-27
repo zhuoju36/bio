@@ -44,7 +44,15 @@
  */
 
 import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
-import { previewTransform, transformCommandLabel } from '@zhuoju36/bio-struct-model'
+import {
+  arrayCommandLabel,
+  cloneCommandLabel,
+  emptyCloneCounts,
+  previewArray,
+  previewClone,
+  previewTransform,
+  transformCommandLabel,
+} from '@zhuoju36/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 
@@ -332,6 +340,46 @@ function transformLabel(
   }
 }
 
+/**
+ * 复制的一步标签（`复制 2 个构件`）。
+ *
+ * 计数从**操作前**文档用与执行同源的 `previewClone` 算；算不出来（请求体畸形 /
+ * 目标已被删除）时退成"复制"——标签只是展示，不能因为算不出计数让一次成功
+ * 编辑丢历史，也不能用错数字误导用户。
+ */
+function cloneLabel(
+  record: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  if (previous !== undefined) {
+    try {
+      return cloneCommandLabel(previewClone(previous, record).counts)
+    } catch {
+      // 落到下面的兜底：仍尽量给出构件条数。
+    }
+  }
+  const targets = asRecord(record?.['targets'])
+  const memberIds = targets?.['memberIds']
+  const links = targets?.['linkIds']
+  if (Array.isArray(memberIds) && memberIds.length > 0) return `复制 ${memberIds.length} 个构件`
+  if (Array.isArray(links) && links.length > 0) return `复制 ${links.length} 条连接`
+  return '复制'
+}
+
+/**
+ * 阵列的一步标签（`线性阵列 3 个副本` / `圆形阵列 4 个副本`）。
+ *
+ * 副本份数就是请求体的 `count`（**不含原件**），不需要读操作前文档；非法 count
+ * 退成"阵列"（真正的拒绝由 store 负责，这里只记账）。
+ */
+function arrayLabel(record: Record<string, unknown> | undefined): string {
+  const kind = textOf(record?.['kind']) === 'circular' ? 'circular' : 'linear'
+  const raw = record?.['count']
+  const copies = typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : 0
+  if (copies === 0) return kind === 'circular' ? '圆形阵列' : '线性阵列'
+  return arrayCommandLabel(kind, { ...emptyCloneCounts(), copies })
+}
+
 /** 从**操作前**文档里找编组名。 */
 function groupNameIn(previous: ProjectDocument | undefined, id: number | undefined): string | undefined {
   if (previous === undefined || id === undefined) return undefined
@@ -438,6 +486,10 @@ export function describeOperation(
       return groupBatchAssignLabel(record, previous)
     case '/api/struct/transform':
       return transformLabel(record, previous)
+    case '/api/struct/clone':
+      return cloneLabel(record, previous)
+    case '/api/struct/array':
+      return arrayLabel(record)
     case '/api/struct/loads':
       return loadsLabel(action, record)
     case '/api/struct/patterns':
