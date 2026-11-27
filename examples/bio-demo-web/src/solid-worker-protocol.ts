@@ -1,0 +1,143 @@
+/**
+ * 主线程 ↔ OCCT worker 的内部协议。
+ *
+ * 这个协议**不是** `bio-solid` 契约：契约是 `SolidKernel`（可换原生后端），
+ * 这里只是本实现的进程内消息格式，字段可以随 worker 调整。
+ *
+ * 约定：
+ * - 一个请求一个 `id`，回复必须带同一个 `id`；
+ * - 失败回复是 `{ok:false,error}`，错误是 `bio-solid` 的值类型；
+ * - import 的字节用 Transferable（`ArrayBuffer`）传，避免 64 MB 复制；
+ * - 启动成功/失败各有一条主动消息（`ready` / `init-error`），主线程据此
+ *   决定"懒启动"完成还是返回 503。
+ */
+
+import type {
+  BooleanOp,
+  ImportFormat,
+  IoFormat,
+  PrimitiveKind,
+  SolidErrorCode,
+  SolidKernelError,
+  SolidRay,
+  TessellationOptions,
+} from '@zhuoju36/bio-solid'
+
+/** worker 支持的操作名（与 `solid-kernel.ts` 一一对应）。 */
+export const SOLID_WORKER_OPS = [
+  'status',
+  'create',
+  'boolean',
+  'transform',
+  'tessellate',
+  'query',
+  'import',
+  'export',
+  'dispose',
+] as const
+
+/** 操作名。 */
+export type SolidWorkerOp = (typeof SOLID_WORKER_OPS)[number]
+
+/** 启动参数（主线程通过 `workerData` 传入）。 */
+export interface SolidWorkerInitData {
+  /** wasm 线性内存预算（字节）。超过后拒绝新建体。 */
+  readonly maxHeapBytes: number
+  /** body 数上限。 */
+  readonly maxBodies: number
+  /** 覆盖 opencascade.js dist 目录（自定义构建 / 验收隔离）。 */
+  readonly occtDir?: string
+}
+
+/** 主线程 → worker。 */
+export interface SolidWorkerRequest {
+  readonly id: number
+  readonly op: SolidWorkerOp
+  readonly payload: unknown
+}
+
+/** worker 启动成功的主动消息。 */
+export interface SolidWorkerReady {
+  readonly type: 'ready'
+  readonly version: string
+  readonly wasmBytes: number
+  readonly loadMs: number
+  readonly heapBytes: number
+  readonly rssBytes: number
+}
+
+/** worker 启动失败。之后所有请求都以 `solid-kernel-unavailable` 拒绝。 */
+export interface SolidWorkerInitError {
+  readonly type: 'init-error'
+  readonly error: SolidKernelError
+}
+
+/** 单个请求的回复。 */
+export interface SolidWorkerReply {
+  readonly type: 'reply'
+  readonly id: number
+  readonly ok: boolean
+  readonly result?: unknown
+  readonly error?: SolidKernelError
+}
+
+/** worker → 主线程。 */
+export type SolidWorkerMessage = SolidWorkerReady | SolidWorkerInitError | SolidWorkerReply
+
+/* ───────────── 各操作的 payload（主线程填、worker 校验） ───────────── */
+
+export interface StatusPayload {}
+
+export interface CreatePayload {
+  readonly kind: PrimitiveKind
+  readonly size: readonly number[]
+  readonly position?: readonly number[]
+}
+
+export interface BooleanPayload {
+  readonly op: BooleanOp
+  readonly a: string
+  readonly b: string
+}
+
+export interface RotatePayload {
+  readonly axis: readonly number[]
+  readonly angle: number
+  readonly center?: readonly number[]
+}
+
+export interface TransformPayload {
+  readonly bodyId: string
+  readonly translate?: readonly number[]
+  readonly rotate?: RotatePayload
+  readonly scale?: number
+}
+
+export interface TessellatePayload {
+  readonly bodyId: string
+  readonly options?: TessellationOptions
+}
+
+export interface QueryPayload {
+  readonly bodyId: string
+  readonly kind: 'mass' | 'bbox' | 'valid' | 'ray'
+  readonly withInertia?: boolean
+  readonly ray?: SolidRay
+}
+
+export interface ImportPayload {
+  readonly format: ImportFormat
+  readonly bytes: Uint8Array
+}
+
+export interface ExportPayload {
+  readonly bodyId: string
+  readonly format: IoFormat
+}
+
+export interface DisposePayload {
+  readonly bodyId: string
+}
+
+/** worker 内部失败时携带的稳定错误码（测试断言用）。 */
+export type SolidWorkerErrorCode = SolidErrorCode
