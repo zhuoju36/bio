@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { applyLockChanged, canEditViewport, installLockMirror } from '../../../bio-plugin-struct/client/lock-guard.js'
+import { STRUCT_INFO_EVENT } from '../announce.js'
 import { translate } from '../i18n.js'
 import {
   LOCK_CHANGED_EVENT,
@@ -840,8 +841,15 @@ test('自动锁：result-changed 带来新结果 → 写服务端锁定一次，
   assert.ok(api.notifications.at(-1).message.includes('求解完成'), api.notifications.at(-1).message)
   assert.ok(api.notifications.at(-1).message.includes('解锁'), '提示必须说明解锁的后果')
   assert.ok(api.statuses.at(-1).includes('模型已锁定'))
-  assert.equal(win.dispatched.at(-1).type, LOCK_CHANGED_EVENT)
-  assert.equal(win.dispatched.at(-1).detail.locked, true)
+  const lockChanged = win.dispatched.find((event) => event.type === LOCK_CHANGED_EVENT)
+  assert.ok(lockChanged, '锁状态变化必须广播给视口')
+  assert.equal(lockChanged.detail.locked, true)
+  // 回执走跨插件通道：本替身没有结构插件监听 → announceInfo 退回平台通知，
+  // 事件本身必须真的派发出去（有插件时就是顶部 toast）。
+  assert.ok(
+    win.dispatched.some((event) => event.type === STRUCT_INFO_EVENT),
+    '自动锁回执应派发 bio:struct-info',
+  )
 
   // 幂等：同一份结果再来一次事件（SSE 重连 / 两条通道）不重复请求、不重复提示。
   const notes = api.notifications.length
@@ -850,6 +858,59 @@ test('自动锁：result-changed 带来新结果 → 写服务端锁定一次，
   assert.equal(store.state.locked, true)
   assert.deepEqual(source.lockCalls, [true], '已锁定不能重复发请求')
   assert.equal(api.notifications.length, notes)
+})
+
+test('自动锁：结构插件在时回执走顶部 toast，不再弹右下角 .bio-toast', async () => {
+  const win = createWindow()
+  const shown = []
+  win.addEventListener(STRUCT_INFO_EVENT, (event) => {
+    shown.push(event.detail.message)
+    event.detail.handled = true
+  })
+  const store = createWorkbenchStore({ targetWindow: win })
+  const { api } = createDialogApi()
+  store.setApi(api)
+  const source = createResultSource()
+  store.connect(source)
+
+  source.current = makeRun()
+  source.fire('struct/result-changed', {})
+  await flush()
+
+  assert.equal(store.state.locked, true)
+  assert.equal(shown.length, 1, '自动锁只回执一条')
+  assert.ok(shown[0].includes('求解完成'), shown[0])
+  assert.deepEqual(api.notifications, [], '顶部 toast 接住后不能再弹右下角')
+})
+
+test('手动锁定/解锁：结构插件在时回执只走顶部 toast', async () => {
+  const win = createWindow()
+  const shown = []
+  win.addEventListener(STRUCT_INFO_EVENT, (event) => {
+    shown.push(event.detail.message)
+    event.detail.handled = true
+  })
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  store.connect(source)
+  const notified = []
+  const command = createModelLockCommand({
+    store,
+    api: { notify: (message, kind) => notified.push({ message, kind }) },
+    targetWindow: win,
+  })
+
+  await command.run()
+  assert.equal(store.state.locked, true)
+  assert.equal(shown.length, 1, '手动锁只回执一条')
+  assert.ok(shown[0].includes('模型已锁定'), shown[0])
+  assert.deepEqual(notified, [], '不再弹右下角 .bio-toast')
+
+  await command.run()
+  assert.equal(store.state.locked, false)
+  assert.equal(shown.length, 2, '解锁同样只回执一条')
+  assert.ok(shown[1].includes('已解锁'), shown[1])
+  assert.deepEqual(notified, [])
 })
 
 test('自动锁：服务端拒绝时保持未锁定并如实提示（不能假装锁上）', async () => {
