@@ -421,6 +421,11 @@ export const workbenchMessages = {
 
     // ── 模型树（左栏） ────────────────────────────────────────────────
     'workbench.tree.title': '模型',
+    'workbench.tree.expand-all': '全部展开',
+    'workbench.tree.collapse-all': '全部折叠',
+    'workbench.tree.expand-all-title': '展开全部分组（含施工阶段等动态分组）',
+    'workbench.tree.collapse-all-title': '折叠全部分组，只保留组头与计数',
+    'workbench.tree.actions-empty': '模型树里没有分组，无法展开或折叠',
     'workbench.tree.panel': '模型树',
     'workbench.tree.nodes': '节点',
     'workbench.tree.members': '框架',
@@ -2395,6 +2400,11 @@ export const workbenchMessages = {
     'workbench.link.missing': "Selected link #{id} is not in the current document (it may have been deleted); select it again.", // needs-review
 
     'workbench.tree.title': 'Model', // needs-review
+    'workbench.tree.expand-all': 'Expand all', // needs-review
+    'workbench.tree.collapse-all': 'Collapse all', // needs-review
+    'workbench.tree.expand-all-title': 'Expand every group (including dynamic groups such as construction stages)', // needs-review
+    'workbench.tree.collapse-all-title': 'Collapse every group, leaving only headers and counts', // needs-review
+    'workbench.tree.actions-empty': 'The model tree has no groups to expand or collapse', // needs-review
     'workbench.tree.panel': 'Model tree', // needs-review
     'workbench.tree.nodes': 'Nodes', // needs-review
     'workbench.tree.members': 'Frames', // needs-review
