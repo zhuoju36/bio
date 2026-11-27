@@ -24,12 +24,15 @@ import {
   loadLabel,
   maxLoadMagnitudes,
   memberDirectionVector,
+  memberLineLoads,
   nodalForceVector,
   plateDirectionVector,
   resolveNodalPoint,
   sectionForcesFromTuple,
   selfWeightEntries,
+  splitStationsAtZero,
 } from './loads.js'
+import { memberBasis } from './geometry.js'
 
 const close = (actual, expected, tolerance = 1e-9) =>
   assert.ok(
@@ -634,4 +637,299 @@ test('compressLinearStations：同号 11 桩号的三角带顶点数从 22 降�
   const compressed = compressLinearStations(dense)
   assert.equal(dense.length, 11)
   assert.equal(compressed.length, 2)
+})
+
+/* ───────────── 跨间线荷载：解析分布 / 闭包 / 零点 / 方向投影 ───────────── */
+
+/** 由截面内力（stress.ts 口径）反构 12 元组，只填测试要用的分量。 */
+function tupleFromSectionForces(i = {}, j = {}) {
+  const tuple = new Array(12).fill(0)
+  // i 端：N=−t[0]、Vy=t[1]、Vz=t[2]、T=−t[3]、My=−t[4]、Mz=−t[5]
+  if (i.N !== undefined) tuple[0] = -i.N
+  if (i.Vy !== undefined) tuple[1] = i.Vy
+  if (i.Vz !== undefined) tuple[2] = i.Vz
+  if (i.T !== undefined) tuple[3] = -i.T
+  if (i.My !== undefined) tuple[4] = -i.My
+  if (i.Mz !== undefined) tuple[5] = -i.Mz
+  // j 端：N=t[6]、Vy=−t[7]、Vz=−t[8]、T=t[9]、My=t[10]、Mz=t[11]
+  if (j.N !== undefined) tuple[6] = j.N
+  if (j.Vy !== undefined) tuple[7] = -j.Vy
+  if (j.Vz !== undefined) tuple[8] = -j.Vz
+  if (j.T !== undefined) tuple[9] = j.T
+  if (j.My !== undefined) tuple[10] = j.My
+  if (j.Mz !== undefined) tuple[11] = j.Mz
+  return tuple
+}
+
+const zeroDistributed = () => ({
+  x: { q1: 0, q2: 0 },
+  y: { q1: 0, q2: 0 },
+  z: { q1: 0, q2: 0 },
+})
+
+/** 找最接近 s 的桩号（解析根可能落在任意位置）。 */
+function stationAt(stations, s) {
+  let best = stations[0]
+  for (const station of stations) {
+    if (Math.abs(station.s - s) < Math.abs(best.s - s)) best = station
+  }
+  return best
+}
+
+test('expandCaseLoads：当前 schema 按名字引用（loads[].pattern / factors 对象）', () => {
+  const document = {
+    patterns: [
+      {
+        id: 10,
+        name: '恒载样式',
+        kind: 'dead',
+        selfWeightMultiplier: 1,
+        loads: [
+          { kind: 'line', member: 1, direction: 'local-z', q: -10_000 },
+          { kind: 'line', member: 1, direction: 'local-z', q: -5000, q2: -15_000 },
+        ],
+      },
+      { id: 11, name: '活载样式', kind: 'live', loads: [
+        { kind: 'line', member: 1, direction: 'local-z', q: -2000 },
+      ] },
+    ],
+    loadCases: [
+      { name: '恒载', type: 'linear-static', loads: [{ pattern: '恒载样式', factor: 1 }], spec: {} },
+      { name: '活载', type: 'linear-static', loads: [{ pattern: '活载样式', factor: 1.5 }], spec: {} },
+    ],
+    loadCombinations: [
+      {
+        name: '基本组合',
+        kind: 'linear-add',
+        factors: { 恒载: 1.2, 活载: 1.4 },
+      },
+    ],
+  }
+  const direct = expandCaseLoads(document, '恒载')
+  assert.equal(direct.error, null)
+  assert.equal(direct.entries.length, 2)
+  close(direct.entries[0].factor, 1)
+  close(direct.selfWeightMultiplier, 1)
+  const combination = expandCaseLoads(document, '基本组合')
+  assert.equal(combination.error, null)
+  // 恒载 2 条 × 1.2 + 活载 1 条 × (1.4×1.5)。
+  assert.equal(combination.entries.length, 3)
+  close(combination.entries[0].factor, 1.2)
+  close(combination.entries[2].factor, 1.4 * 1.5)
+  // 引用不存在的样式名：可读原因，不静默吞掉。
+  const broken = {
+    ...document,
+    loadCases: [{ name: '坏工况', type: 'linear-static', loads: [{ pattern: '不存在', factor: 1 }], spec: {} }],
+  }
+  assert.match(expandCaseLoads(broken, '坏工况').error, /「不存在」/)
+})
+
+test('memberLineLoads：UDL / 梯形 / 系数求和与方向投影（local 直接取）', () => {
+  const entries = [
+    { load: { kind: 'line', member: 1, direction: 'local-z', q: -10_000 }, factor: 1 },
+    { load: { kind: 'line', member: 1, direction: 'local-z', q: -5000, q2: -15_000 }, factor: 0.5 },
+    // 其它构件 / 非线荷载不参与。
+    { load: { kind: 'line', member: 2, direction: 'local-z', q: 99_999 }, factor: 1 },
+    { load: { kind: 'surface', member: 1, direction: 'global-Z', q: -1 }, factor: 1 },
+  ]
+  const basis = memberBasis([0, 0, 0], [6, 0, 0], [0, 1, 0])
+  const distributed = memberLineLoads(entries, 1, basis, 6)
+  assert.deepEqual(distributed.warnings, [])
+  close(distributed.z.q1, -10_000 + -5000 * 0.5)
+  close(distributed.z.q2, -10_000 + -15_000 * 0.5)
+  close(distributed.x.q1, 0)
+  close(distributed.y.q1, 0)
+
+  // 方向非法 / 强度非法：跳过并给 warning，不把方向当 0。
+  const bad = memberLineLoads(
+    [
+      { load: { kind: 'line', member: 1, direction: 'local-q', q: 1000 }, factor: 1 },
+      { load: { kind: 'line', member: 1, direction: 'local-z', q: Number.NaN }, factor: 1 },
+      { load: { kind: 'line', member: 1, direction: 'local-z', q: 1, q2: Infinity }, factor: 1 },
+    ],
+    1,
+    basis,
+    6,
+  )
+  close(bad.z.q1, 0)
+  assert.equal(bad.warnings.length, 3)
+  assert.match(bad.warnings[0], /方向/)
+  assert.match(bad.warnings[1], /i 端集度/)
+  assert.match(bad.warnings[2], /j 端集度/)
+})
+
+test('memberLineLoads：global 方向用局部基投影（水平梁 / 竖柱）', () => {
+  // 水平梁沿 +X：bDir=(0,1,0) → 局部 y=global Y、局部 z=global Z。
+  const beam = memberBasis([0, 0, 0], [6, 0, 0], [0, 1, 0])
+  const beamLoad = memberLineLoads(
+    [{ load: { kind: 'line', member: 1, direction: 'global-Z', q: -10_000 }, factor: 1 }],
+    1,
+    beam,
+    6,
+  )
+  close(beamLoad.z.q1, -10_000)
+  close(beamLoad.y.q1, 0)
+  close(beamLoad.x.q1, 0)
+
+  // 竖柱沿 +Z：局部 x=global Z（轴力）、局部 y=global X、局部 z=global Y。
+  const column = memberBasis([0, 0, 0], [0, 0, 6], [1, 0, 0])
+  const columnLoad = memberLineLoads(
+    [
+      { load: { kind: 'line', member: 2, direction: 'global-Z', q: -9000 }, factor: 1 },
+      { load: { kind: 'line', member: 2, direction: 'global-X', q: 5000 }, factor: 1 },
+      { load: { kind: 'line', member: 2, direction: 'global-Y', q: 7000 }, factor: 1 },
+    ],
+    2,
+    column,
+    6,
+  )
+  close(columnLoad.x.q1, -9000)
+  close(columnLoad.y.q1, 5000)
+  close(columnLoad.z.q1, 7000)
+  // local-z 直接取局部 z，不经过全局投影。
+  const local = memberLineLoads(
+    [{ load: { kind: 'line', member: 2, direction: 'local-z', q: -3000 }, factor: 1 }],
+    2,
+    column,
+    6,
+  )
+  close(local.z.q1, -3000)
+  close(local.x.q1, 0)
+})
+
+test('UDL 简支梁：Vy 线性到 −30 kN、Mz(3)=45 kN·m、两端回到端力', () => {
+  const L = 6
+  const q = -10_000
+  const table = endForcesOf(tupleFromSectionForces({ Vy: 30_000, Mz: 0 }, { Vy: -30_000, Mz: 0 }))
+  const distributed = { ...zeroDistributed(), y: { q1: q, q2: q } }
+  const shear = internalForceSamples(table, 7, 'Vy', 16, undefined, { distributed, length: L })
+  assert.equal(shear.error, null)
+  close(stationAt(shear.stations, 0).value, 30_000)
+  close(stationAt(shear.stations, 1).value, -30_000)
+  // 剪力线性：中点 = 0。
+  close(stationAt(shear.stations, 0.5).value, 0)
+
+  const moment = internalForceSamples(table, 7, 'Mz', 16, undefined, { distributed, length: L })
+  assert.equal(moment.error, null)
+  assert.ok(moment.stations.length >= 17, `解析采样至少 17 点，实际 ${moment.stations.length}`)
+  close(stationAt(moment.stations, 0).value, 0)
+  close(stationAt(moment.stations, 1).value, 0)
+  close(stationAt(moment.stations, 0.5).value, 45_000, 1e-6)
+  close(moment.maxAbs, 45_000, 1e-6)
+  // 弯矩二次：s=0.25 处 = 30·1.5 − 5·1.5² = 33.75 kN·m，不是直线插值 22.5。
+  close(stationAt(moment.stations, 0.25).value, 33_750, 1e-6)
+  close(stationAt(moment.stations, 0.75).value, 33_750, 1e-6)
+})
+
+test('梯形荷载：手算 R_i=25 kN、M_mid=45 kN·m，与解析公式逐位对拍', () => {
+  const L = 6
+  const q1 = -5000
+  const q2 = -15_000
+  // 手算：ΣQ = −60 kN；对 j 端取矩 R_i·L = −∫q(L−x) → R_i = 25 kN。
+  const table = endForcesOf(tupleFromSectionForces({ Vy: 25_000, Mz: 0 }, { Vy: -35_000, Mz: 0 }))
+  const distributed = { ...zeroDistributed(), y: { q1, q2 } }
+  const shear = internalForceSamples(table, 7, 'Vy', 16, undefined, { distributed, length: L })
+  assert.equal(shear.error, null)
+  close(stationAt(shear.stations, 0).value, 25_000)
+  close(stationAt(shear.stations, 1).value, -35_000)
+  // 梯形剪力是二次：s=0.25 处 = 25 − 5·1.5 − 10·1.5²/12... 直接手算：
+  // Qy(1.5) = −5000·1.5 + (−10000)·2.25/(2·6) → Vy = 25000 − 7500 − 1875 = 15625 N。
+  close(stationAt(shear.stations, 0.25).value, 15_625, 1e-6)
+
+  const moment = internalForceSamples(table, 7, 'Mz', 16, undefined, { distributed, length: L })
+  assert.equal(moment.error, null)
+  close(stationAt(moment.stations, 0).value, 0)
+  close(stationAt(moment.stations, 1).value, 0)
+  // M(3) = 25·3 − 5·9/2 − 10·27/36 = 75 − 22.5 − 7.5 = 45 kN·m。
+  close(stationAt(moment.stations, 0.5).value, 45_000, 1e-6)
+  // M(1.5) = 25·1.5 − 5·2.25/2 − 10·3.375/36 = 37.5 − 5.625 − 0.9375 = 30.9375 kN·m。
+  close(stationAt(moment.stations, 0.25).value, 30_937.5, 1e-6)
+  // 峰值不在跨中（剪力零点在 x≈3.245），采样最大略大于 M_mid=45 kN·m。
+  assert.ok(moment.maxAbs > 45_000 && moment.maxAbs < 45_500, `maxAbs=${moment.maxAbs}`)
+})
+
+test('未知自重残余：端力差推出均布 q=−10 kN/m 并闭合', () => {
+  const L = 6
+  // 求解结果只给端力（跨间自重的 q 不在文档显式荷载里）。
+  const table = endForcesOf(tupleFromSectionForces({ Vy: 30_000, Mz: 0 }, { Vy: -30_000, Mz: 0 }))
+  const sampled = internalForceSamples(table, 7, 'Mz', 16, undefined, {
+    distributed: zeroDistributed(),
+    length: L,
+  })
+  assert.equal(sampled.error, null)
+  close(stationAt(sampled.stations, 0.5).value, 45_000, 1e-6)
+  close(stationAt(sampled.stations, 1).value, 0, 1e-6)
+})
+
+test('未知非均布荷载：端力与"均布 + 已知线性"不闭合 → 不产采样', () => {
+  const L = 6
+  // 端力来自 q1=−5 / q2=−15 的梯形，但显式分布给 0：残余只能反推出均布
+  // −10 kN/m，M(L) = 25·6 − 10·36/2 = −30 kN·m ≠ 0，必须拒绝而不是画假图。
+  const table = endForcesOf(tupleFromSectionForces({ Vy: 25_000, Mz: 0 }, { Vy: -35_000, Mz: 0 }))
+  const sampled = internalForceSamples(table, 7, 'Mz', 16, undefined, {
+    distributed: zeroDistributed(),
+    length: L,
+  })
+  assert.equal(sampled.stations, null)
+  assert.match(sampled.error, /端力与分布荷载不自洽/)
+  assert.match(sampled.error, /非均布/)
+})
+
+test('零点分段：端弯矩 +40/−40 的线性 M 在 L/2 分成两段、各含零点', () => {
+  const segments = splitStationsAtZero([
+    { s: 0, value: 40_000 },
+    { s: 0.5, value: 0 },
+    { s: 1, value: -40_000 },
+  ])
+  assert.equal(segments.length, 2)
+  assert.deepEqual(segments.map((segment) => segment.sign), [1, -1])
+  for (const segment of segments) {
+    assert.equal(segment.stations.length, 2)
+    assert.ok(segment.stations.some((station) => station.value === 0 && station.s === 0.5))
+  }
+
+  // 只有两个端点、没有显式零点时，也在 L/2 插值出精确零点。
+  const interpolated = splitStationsAtZero([
+    { s: 0, value: 40_000 },
+    { s: 1, value: -40_000 },
+  ])
+  assert.equal(interpolated.length, 2)
+  close(interpolated[0].stations[1].s, 0.5)
+  close(interpolated[1].stations[0].s, 0.5)
+  // 同号 / 全零都只有一段，不凭空切开。
+  assert.equal(splitStationsAtZero([{ s: 0, value: 1 }, { s: 1, value: 2 }]).length, 1)
+  assert.equal(splitStationsAtZero([{ s: 0, value: 0 }, { s: 1, value: 0 }]).length, 1)
+})
+
+test('零点分段：三次弯矩的三个根全部收进采样并切成四段', () => {
+  const L = 4
+  // M(x) = 1000·(x−1)(x−2)(x−3) = 1000x³ − 6000x² + 11000x − 6000。
+  // 对照公式：q1 = −12k、q2 = +12k、Vy_i = 11k、Mz_i = −6k、Mz_j = +6k。
+  const k = 1000
+  const q1 = -12 * k
+  const q2 = 12 * k
+  const table = endForcesOf(
+    tupleFromSectionForces({ Vy: 11 * k, Mz: -6 * k }, { Vy: 11 * k, Mz: 6 * k }),
+  )
+  const distributed = { ...zeroDistributed(), y: { q1, q2 } }
+  const sampled = internalForceSamples(table, 7, 'Mz', 17, undefined, { distributed, length: L })
+  assert.equal(sampled.error, null)
+  for (const s of [0.25, 0.5, 0.75]) {
+    close(stationAt(sampled.stations, s).value, 0, 1e-6)
+  }
+  close(stationAt(sampled.stations, 0).value, -6000, 1e-6)
+  close(stationAt(sampled.stations, 1).value, 6000, 1e-6)
+  const segments = splitStationsAtZero(sampled.stations)
+  assert.equal(segments.length, 4)
+  assert.deepEqual(segments.map((segment) => segment.sign), [-1, 1, -1, 1])
+})
+
+test('回归：不传 options 时线性路径逐位不变（11 桩号 / 端点平均）', () => {
+  for (const component of ['N', 'Vy', 'Vz', 'T', 'My', 'Mz']) {
+    const legacy = internalForceSamples(END_FORCES, 7, component)
+    assert.equal(legacy.stations.length, 11)
+    close(legacy.stations[0].value, sectionForcesFromTuple(END_FORCES.values).i[component])
+    close(legacy.stations[10].value, sectionForcesFromTuple(END_FORCES.values).j[component])
+    close(legacy.stations[5].value, (legacy.stations[0].value + legacy.stations[10].value) / 2)
+  }
 })
