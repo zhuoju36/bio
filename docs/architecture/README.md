@@ -77,3 +77,14 @@ python3 docs/architecture/draw-struct-architecture.py
    选择持久化（`BIO_PROFILE` > `DATA_DIR/active-profile.json` > 默认 `struct`）。
 4. **专业隔离**：struct 故意不装 CAD；跨专业不混改文档。需要图纸能力时切 profile，
    而不是在 struct 里塞一个 CAD 依赖。
+
+## 代码仓库
+
+| 仓库 | 本地目录 | 远程（只推送 `main`） |
+|---|---|---|
+| bio 平台 | `software-automation/bio` | https://github.com/zhuoju36/bio.git |
+| fem-rs 内核 | `software-automation/fem-rs`（旧名 `femrs` 保留软链） | https://github.com/zhuoju36/fem-rs.git |
+| draft-rs 图纸 | `software-automation/draft-rs` | https://github.com/zhuoju36/draft-rs.git |
+
+约定：**只推送 `main` 分支**；功能开发在 worktree + feature 分支完成，经独立复核后合并 main，再推送。
+验收截图不入库（`.gitignore`），由 `pXXX-acceptance.mjs` 本地/CI 生成。
