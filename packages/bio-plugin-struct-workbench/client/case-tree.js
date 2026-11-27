@@ -486,6 +486,10 @@ function openNodeDialog(view, node) {
         source: view.source,
         case: node.loadCase,
         onSaved: () => view?.refresh?.(),
+        // 结构化阶段编辑器「从当前选择加入激活」的输入（P7.3）。
+        selectedMemberIds: Array.isArray(view.selectionSet?.members)
+          ? view.selectionSet.members
+          : [],
       })
     }
   } catch (error) {

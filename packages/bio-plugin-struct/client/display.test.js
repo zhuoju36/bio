@@ -433,3 +433,33 @@ test('持久化：坏 JSON / 坏字段 / 抛错的 storage 都回落默认值，
   assert.deepEqual(guarded.load(), { ...DEFAULT_DISPLAY_SETTINGS })
   assert.equal(guarded.save({ displayMode: 'solid' }), false)
 })
+
+test('按组着色：groupColors 透传给 wire 批次（实体模式不碰材质）', () => {
+  const colors = new Map([[7, [1, 0, 0]]])
+  const calls = []
+  const result = buildModelDisplay(
+    {
+      mode: 'wire',
+      visuals: [{ kind: 'member', member: { id: 7, from: [0, 0, 0], to: [1, 0, 0], kind: 'frame' } }],
+      groupColors: colors,
+    },
+    {
+      wireMembers: (members, options) => {
+        calls.push(options)
+        return { object: null }
+      },
+    },
+  )
+  assert.equal(result.path, 'wire')
+  assert.equal(calls[0].groupColors, colors)
+  // 实体模式：display 不负责换材质（组色材质由视口按同一份映射换）。
+  const solid = buildModelDisplay(
+    {
+      mode: 'solid',
+      visuals: [{ kind: 'member', member: { id: 7, from: [0, 0, 0], to: [1, 0, 0] } }],
+      groupColors: colors,
+    },
+    { solidMember: () => ({}) },
+  )
+  assert.equal(solid.memberObjects.length, 1)
+})

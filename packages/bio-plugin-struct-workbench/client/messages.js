@@ -761,6 +761,59 @@ export const workbenchMessages = {
     'workbench.group.assign-lead': '把当前选中的 {count} 个构件加入所选编组。',
     'workbench.group.unassign-lead': '把当前选中的 {count} 个构件从所选编组移出；构件本身保留。',
     'workbench.group.name-required': '编组名不能为空。',
+    // ── 编组显示颜色 / 按组赋值（P7.3）──────────────────────────────
+    'workbench.group.color': '显示颜色',
+    'workbench.group.color-none': '未设置（不参与按组着色）',
+    'workbench.group.color-title': '编组颜色：{name}',
+    'workbench.group.color-lead': '颜色只影响显示（模型树色块 / 视口按组着色），不影响分析与结果。',
+    'workbench.group.color-hex-placeholder': '自定义 #rrggbb',
+    'workbench.group.color-invalid': '颜色必须写成 6 位十六进制的 #rrggbb 形式（任意颜色）。',
+    'workbench.group.color-clear': '不设颜色',
+    'workbench.group.color-confirm': '保存颜色',
+    'workbench.group.color-action': '选择颜色…',
+    'workbench.group.color.preset.blue': '蓝',
+    'workbench.group.color.preset.cyan': '青',
+    'workbench.group.color.preset.green': '绿',
+    'workbench.group.color.preset.amber': '琥珀',
+    'workbench.group.color.preset.yellow': '黄',
+    'workbench.group.color.preset.red': '红',
+    'workbench.group.color.preset.purple': '紫',
+    'workbench.group.color.preset.gray': '灰',
+    'workbench.group.command-color': '编组颜色',
+    'workbench.group.command-batch-assign': '按组赋值…',
+    'workbench.group.batch-action': '按组赋值…',
+    'workbench.group.batch-unavailable':
+      '当前宿主没有提供按组赋值接口（缺 /api/struct/groups/batch-assign），无法批量赋值。',
+    'workbench.group.batch-no-groups': '文档里还没有显式编组；先新建一个编组并加入构件。',
+    'workbench.group.batch-title': '按组赋值',
+    'workbench.group.batch-lead':
+      '选一个显式编组与一个属性，把同一个值应用到该组全部适用构件（一条撤销可整批回退）。',
+    'workbench.group.batch.group': '编组',
+    'workbench.group.batch.group-option': '{name}（{count} 根）',
+    'workbench.group.batch.group-hint': '「{name}」当前有 {count} 个成员；不适用该属性的构件会如实跳过。',
+    'workbench.group.batch.field': '属性',
+    'workbench.group.batch.field.section': '截面',
+    'workbench.group.batch.field.material': '材料',
+    'workbench.group.batch.field.releases': '端部释放',
+    'workbench.group.batch.field.surface': '面行为',
+    'workbench.group.batch.value': '目标值',
+    'workbench.group.batch.confirm': '应用（一步撤销）',
+    'workbench.group.batch.no-sections': '当前文档没有截面定义，无法赋值截面。',
+    'workbench.group.batch.no-materials': '当前文档没有材料定义，无法赋值材料。',
+    'workbench.group.batch.section-option': '#{id} {name}（{kind}）',
+    'workbench.group.batch.section-frame': '框架截面',
+    'workbench.group.batch.section-surface': '面截面',
+    'workbench.group.batch.end.i': 'i 端',
+    'workbench.group.batch.end.j': 'j 端',
+    'workbench.group.batch.releases-hint':
+      '勾选要释放的自由度（ux/uy/uz 平动、rx 扭转、ry/rz 弯曲）；两端都不勾 = 清除端部释放。',
+    'workbench.group.batch.behavior.shell': '壳（shell）',
+    'workbench.group.batch.behavior.plate': '板（plate）',
+    'workbench.group.batch.behavior.membrane': '膜（membrane）',
+    'workbench.group.batch.behavior.none': '只导荷（none）',
+    'workbench.group.batch.summary': '已对编组批量赋值 {updated} 个构件（一步撤销可整批回退）。',
+    'workbench.group.batch.summary-skipped': '已更新 {updated} 个构件，跳过 {skipped} 个不适用构件：{reasons}',
+    'workbench.group.color-saved': '编组颜色已保存。',
     'workbench.group.saved': '编组已保存',
     'workbench.group.save-rejected': '编组保存被拒绝（没有给出原因）。',
     'workbench.group.save-failed': '编组保存失败：{message}',
@@ -1537,6 +1590,61 @@ export const workbenchMessages = {
     'workbench.case.dialog.stages-groups': "可用显式编组（id · 名称 · 成员数）：{list}",
     'workbench.case.dialog.stages-groups-empty': "当前文档没有显式编组；要按组激活，请先在「编组」里建一个成员非空的显式编组（activateGroups / deactivateGroups 只接受 membership: explicit 的组）。",
     'workbench.case.dialog.stages-group-item': "{id} · {name} · {count} 根",
+    // ── 施工阶段结构化编辑器（P7.3）─────────────────────────────────
+    'workbench.stage.mode-structured': "结构编辑",
+    'workbench.stage.mode-json': "JSON",
+    'workbench.stage.mode-hint': "两种模式编辑的是同一份阶段序列：切到 JSON 看到的是当前结构的序列化；JSON 里有语法错误时切不回结构编辑（不覆盖已编辑的结构）。",
+    'workbench.stage.add': "+ 添加阶段",
+    'workbench.stage.delete': "删除阶段 {index}",
+    'workbench.stage.delete-short': "删除",
+    'workbench.stage.move-up': "上移阶段 {index}",
+    'workbench.stage.move-up-short': "上移",
+    'workbench.stage.move-down': "下移阶段 {index}",
+    'workbench.stage.move-down-short': "下移",
+    'workbench.stage.title': "阶段 {index}",
+    'workbench.stage.name': "阶段名",
+    'workbench.stage.name-placeholder': "例如：第 1 段",
+    'workbench.stage.activates': "新增激活构件（手写 id）",
+    'workbench.stage.deactivates': "拆除构件（手写 id）",
+    'workbench.stage.activate-groups': "新增激活编组",
+    'workbench.stage.deactivate-groups': "拆除编组",
+    'workbench.stage.add-current': "从当前选择加入激活",
+    'workbench.stage.add-current-deactivate': "从当前选择加入拆除",
+    'workbench.stage.switch-back-failed': "JSON 有错误，不能切回结构编辑（结构编辑的内容未被覆盖）：{message}",
+    'workbench.stage.add-current-none': "没有选中构件：先在模型树或画布选择构件，再加入本阶段。",
+    'workbench.stage.add-current-done': "已把 {count} 个构件加入阶段 {index} 的激活列表。",
+    'workbench.stage.group-hint': "只列显式编组（membership: explicit）：resolved（特化分组）的成员由派生规则算，不能当施工计划里的显式集合。",
+    'workbench.stage.group-empty': "当前文档没有显式编组；可先手工写构件 id，或到「编组」里建一个显式编组。",
+    'workbench.stage.group-option': "{id} · {name} · {count} 根",
+    'workbench.stage.group-option-empty': "{id} · {name} · 空组",
+    'workbench.stage.loads': "本阶段新增荷载",
+    'workbench.stage.add-load': "+ 添加荷载",
+    'workbench.stage.load-pattern': "荷载样式",
+    'workbench.stage.load-factor': "系数",
+    'workbench.stage.load-remove': "删除阶段 {index} 的第 {row} 条荷载",
+    'workbench.stage.preview': "阶段活动集预览（前 {index} 阶段并集 − 已拆除）：{active} 个构件",
+    'workbench.stage.preview-groups': "编组展开：{list}",
+    'workbench.stage.preview-no-groups': "本阶段没有编组引用",
+    'workbench.stage.default-name': "阶段 {index}",
+    'workbench.stage.label': "第 {index} 个阶段",
+    'workbench.stage.json-empty': "阶段 JSON 为空：施工阶段至少要有一个阶段。",
+    'workbench.stage.json-invalid': "阶段 JSON 解析失败：{message}",
+    'workbench.stage.json-array': "阶段 JSON 必须是数组（数组顺序 = 施工顺序），例如 [{ \"name\": \"第 1 段\" }]。",
+    'workbench.stage.json-empty-array': "阶段 JSON 是空数组：施工阶段至少要有一个阶段。",
+    'workbench.stage.json-object': "阶段 JSON 的第 {index} 项不是对象：每个阶段必须是 { name, activates?, … } 这样的对象。",
+    'workbench.stage.name-required': "{label} 缺少阶段名：阶段名是阶段结果的键，必须非空。",
+    'workbench.stage.name-duplicate': "{label} 的阶段名「{name}」与第 {first} 个阶段重复：阶段名是阶段结果的键，重名会互相覆盖。",
+    'workbench.stage.member-id-invalid': "{label} 的 {field} 含非法构件 id {value}：必须是正整数（文档层构件 id）。",
+    'workbench.stage.member-missing': "{label} 的 {field} 引用了不存在的构件 {member}：阶段只能按文档里真实存在的构件 id 激活 / 拆除。",
+    'workbench.stage.member-both': "{label} 同时激活与拆除了构件 {members}：同一阶段内的激活 / 拆除没有先后顺序（阶段只写增量集合），同一构件不能既装又拆，请拆成两个阶段。",
+    'workbench.stage.activate-deactivated': "{label} 重新激活了构件 {member}，但它在更早的阶段已被拆除：v4 的工况步不支持「拆了再装」。",
+    'workbench.stage.member-duplicate': "{label} 重复激活构件 {member}（已在第 {previous} 个阶段激活）：同一构件只能激活一次。",
+    'workbench.stage.deactivate-inactive': "{label} 拆除了构件 {member}，但它还没有被任何阶段激活：拆除一个不存在的刚度没有语义。",
+    'workbench.stage.first-empty': "{label} 没有激活任何构件：第 1 个阶段必须有初始结构（第 2 阶段起可以是纯加载阶段）。",
+    'workbench.stage.load-pattern': "{label} 的第 {index} 条荷载没有选荷载样式：增量荷载必须引用一个已存在的样式。",
+    'workbench.stage.load-factor': "{label} 的第 {index} 条荷载系数非法：必须是有限数字。",
+    'workbench.stage.group-problem': "{label} 的 {field} 有编组问题（{code}）：请检查引用的显式编组是否存在、是否有成员。",
+    'workbench.stage.deactivate-unsupported': "注意：本阶段声明了拆除（deactivates / deactivateGroups）。文档层合法，但当前内核的分步施工入口只支持活动集单调增长（ADR-0036 D5 / P5.2 遗留）：求解会忽略拆除。需要「拆后」的结构，请单独建工况或模型。",
     'workbench.case.dialog.not-implemented': "该类型尚未实现，不能设置参数。",
     'workbench.case.dialog.inherit-note': "继承时本工况荷载是**增量**：位移 / 应力 / 内力 / 非线性历史从前置工况末态继续。",
     'workbench.case.dialog.save-failed': "保存失败，但服务端没有给出原因。",
@@ -2529,6 +2637,56 @@ export const workbenchMessages = {
     'workbench.group.assign-lead': 'Add the {count} selected members to the chosen group.', // needs-review
     'workbench.group.unassign-lead': 'Remove the {count} selected members from the chosen group; the members themselves are kept.', // needs-review
     'workbench.group.name-required': 'The group name cannot be empty.', // needs-review
+    // ── Group display color / batch assignment (P7.3) ───────────────
+    'workbench.group.color': 'Display color', // needs-review
+    'workbench.group.color-none': 'Not set (not used for coloring)', // needs-review
+    'workbench.group.color-title': 'Group color: {name}', // needs-review
+    'workbench.group.color-lead': 'Color only affects display (tree swatch / color by group in the viewport), not analysis or results.', // needs-review
+    'workbench.group.color-hex-placeholder': 'custom #rrggbb', // needs-review
+    'workbench.group.color-invalid': 'Color must be 6 hex digits as #rrggbb.', // needs-review
+    'workbench.group.color-clear': 'No color', // needs-review
+    'workbench.group.color-confirm': 'Save color', // needs-review
+    'workbench.group.color-action': 'Choose color…', // needs-review
+    'workbench.group.color.preset.blue': 'Blue', // needs-review
+    'workbench.group.color.preset.cyan': 'Cyan', // needs-review
+    'workbench.group.color.preset.green': 'Green', // needs-review
+    'workbench.group.color.preset.amber': 'Amber', // needs-review
+    'workbench.group.color.preset.yellow': 'Yellow', // needs-review
+    'workbench.group.color.preset.red': 'Red', // needs-review
+    'workbench.group.color.preset.purple': 'Purple', // needs-review
+    'workbench.group.color.preset.gray': 'Gray', // needs-review
+    'workbench.group.command-color': 'Group color', // needs-review
+    'workbench.group.command-batch-assign': 'Assign by group…', // needs-review
+    'workbench.group.batch-action': 'Assign by group…', // needs-review
+    'workbench.group.batch-unavailable': 'This host does not provide the batch-assignment API (/api/struct/groups/batch-assign).', // needs-review
+    'workbench.group.batch-no-groups': 'There are no explicit groups yet; create a group and add members first.', // needs-review
+    'workbench.group.batch-title': 'Assign by group', // needs-review
+    'workbench.group.batch-lead': 'Pick an explicit group and a property, then apply one value to every applicable member of the group (a single undo reverts the whole batch).', // needs-review
+    'workbench.group.batch.group': 'Group', // needs-review
+    'workbench.group.batch.group-option': '{name} ({count} members)', // needs-review
+    'workbench.group.batch.group-hint': '"{name}" currently has {count} members; members the property does not apply to are reported as skipped.', // needs-review
+    'workbench.group.batch.field': 'Property', // needs-review
+    'workbench.group.batch.field.section': 'Section', // needs-review
+    'workbench.group.batch.field.material': 'Material', // needs-review
+    'workbench.group.batch.field.releases': 'End releases', // needs-review
+    'workbench.group.batch.field.surface': 'Surface behavior', // needs-review
+    'workbench.group.batch.value': 'Target value', // needs-review
+    'workbench.group.batch.confirm': 'Apply (one undo)', // needs-review
+    'workbench.group.batch.no-sections': 'This document has no section definitions, so no section can be assigned.', // needs-review
+    'workbench.group.batch.no-materials': 'This document has no material definitions, so no material can be assigned.', // needs-review
+    'workbench.group.batch.section-option': '#{id} {name} ({kind})', // needs-review
+    'workbench.group.batch.section-frame': 'frame section', // needs-review
+    'workbench.group.batch.section-surface': 'surface section', // needs-review
+    'workbench.group.batch.end.i': 'End i', // needs-review
+    'workbench.group.batch.end.j': 'End j', // needs-review
+    'workbench.group.batch.releases-hint': 'Check the degrees of freedom to release (ux/uy/uz translation, rx torsion, ry/rz bending); none checked on both ends clears the releases.', // needs-review
+    'workbench.group.batch.behavior.shell': 'Shell', // needs-review
+    'workbench.group.batch.behavior.plate': 'Plate', // needs-review
+    'workbench.group.batch.behavior.membrane': 'Membrane', // needs-review
+    'workbench.group.batch.behavior.none': 'Load-only (none)', // needs-review
+    'workbench.group.batch.summary': 'Assigned the property to {updated} members of the group (one undo reverts the batch).', // needs-review
+    'workbench.group.batch.summary-skipped': 'Updated {updated} members, skipped {skipped} non-applicable members: {reasons}', // needs-review
+    'workbench.group.color-saved': 'Group color saved.', // needs-review
     'workbench.group.saved': 'Group saved', // needs-review
     'workbench.group.save-rejected': 'The group save was rejected without a reason.', // needs-review
     'workbench.group.save-failed': 'Saving the group failed: {message}', // needs-review
@@ -3293,6 +3451,61 @@ export const workbenchMessages = {
     'workbench.case.dialog.stages-groups': "Available explicit groups (id · name · member count): {list}", // needs-review
     'workbench.case.dialog.stages-groups-empty': "The current document has no explicit groups. To activate by group, create a non-empty explicit group under Groups first (activateGroups / deactivateGroups accept only membership: explicit groups).", // needs-review
     'workbench.case.dialog.stages-group-item': "{id} · {name} · {count} members", // needs-review
+    // ── Structured stage editor (P7.3) ───────────────────────────────
+    'workbench.stage.mode-structured': "Structured", // needs-review
+    'workbench.stage.mode-json': "JSON", // needs-review
+    'workbench.stage.mode-hint': "Both modes edit the same stage sequence: switching to JSON shows the current sequence serialized; if the JSON has a syntax error you cannot switch back to the structured editor (your structured edits are not overwritten).", // needs-review
+    'workbench.stage.add': "+ Add stage", // needs-review
+    'workbench.stage.delete': "Delete stage {index}", // needs-review
+    'workbench.stage.delete-short': "Delete", // needs-review
+    'workbench.stage.move-up': "Move stage {index} up", // needs-review
+    'workbench.stage.move-up-short': "Up", // needs-review
+    'workbench.stage.move-down': "Move stage {index} down", // needs-review
+    'workbench.stage.move-down-short': "Down", // needs-review
+    'workbench.stage.title': "Stage {index}", // needs-review
+    'workbench.stage.name': "Stage name", // needs-review
+    'workbench.stage.name-placeholder': "e.g. Segment 1", // needs-review
+    'workbench.stage.activates': "Activate members (explicit ids)", // needs-review
+    'workbench.stage.deactivates': "Deactivate members (explicit ids)", // needs-review
+    'workbench.stage.activate-groups': "Activate groups", // needs-review
+    'workbench.stage.deactivate-groups': "Deactivate groups", // needs-review
+    'workbench.stage.add-current': "Add current selection to activation", // needs-review
+    'workbench.stage.add-current-deactivate': "Add current selection to deactivation", // needs-review
+    'workbench.stage.switch-back-failed': "The JSON has errors, so it cannot switch back to the structured editor (your structured edits were not overwritten): {message}", // needs-review
+    'workbench.stage.add-current-none': "No members selected: select members in the model tree or viewport first, then add them to this stage.", // needs-review
+    'workbench.stage.add-current-done': "Added {count} members to stage {index} activation.", // needs-review
+    'workbench.stage.group-hint': "Only explicit groups are listed (membership: explicit): resolved (specialization) groups derive their members from rules and cannot be an explicit staged set.", // needs-review
+    'workbench.stage.group-empty': "This document has no explicit groups; type member ids manually, or create an explicit group under Groups.", // needs-review
+    'workbench.stage.group-option': "{id} · {name} · {count} members", // needs-review
+    'workbench.stage.group-option-empty': "{id} · {name} · empty", // needs-review
+    'workbench.stage.loads': "Loads added in this stage", // needs-review
+    'workbench.stage.add-load': "+ Add load", // needs-review
+    'workbench.stage.load-pattern': "Load pattern", // needs-review
+    'workbench.stage.load-factor': "Factor", // needs-review
+    'workbench.stage.load-remove': "Delete load {row} of stage {index}", // needs-review
+    'workbench.stage.preview': "Stage active set preview (union of the first {index} stages minus deactivated): {active} members", // needs-review
+    'workbench.stage.preview-groups': "Group expansion: {list}", // needs-review
+    'workbench.stage.preview-no-groups': "No group references in this stage", // needs-review
+    'workbench.stage.default-name': "Stage {index}", // needs-review
+    'workbench.stage.label': "Stage {index}", // needs-review
+    'workbench.stage.json-empty': "Stage JSON is empty: staged construction needs at least one stage.", // needs-review
+    'workbench.stage.json-invalid': "Stage JSON failed to parse: {message}", // needs-review
+    'workbench.stage.json-array': "Stage JSON must be an array (array order = construction order), e.g. [{ \"name\": \"Segment 1\" }].", // needs-review
+    'workbench.stage.json-empty-array': "Stage JSON is an empty array: staged construction needs at least one stage.", // needs-review
+    'workbench.stage.json-object': "Item {index} of the stage JSON is not an object: each stage must be an object such as { name, activates?, … }.", // needs-review
+    'workbench.stage.name-required': "{label} has no stage name: the stage name is the result key and must be non-empty.", // needs-review
+    'workbench.stage.name-duplicate': "{label} uses stage name \"{name}\", which duplicates stage {first}: the stage name is the result key and duplicates overwrite each other.", // needs-review
+    'workbench.stage.member-id-invalid': "The {field} of {label} contains an invalid member id {value}: it must be a positive integer (document member id).", // needs-review
+    'workbench.stage.member-missing': "The {field} of {label} references member {member}, which does not exist: stages can only activate / deactivate member ids that exist in the document.", // needs-review
+    'workbench.stage.member-both': "{label} both activates and deactivates members {members}: activation and deactivation in one stage have no ordering (a stage is an incremental set), so the same member cannot be added and removed at once. Split them into two stages.", // needs-review
+    'workbench.stage.activate-deactivated': "{label} reactivates member {member}, which was deactivated in an earlier stage: v4 case steps do not support remove-then-reinstall.", // needs-review
+    'workbench.stage.member-duplicate': "{label} activates member {member} again (already activated in stage {previous}): each member can be activated only once.", // needs-review
+    'workbench.stage.deactivate-inactive': "{label} deactivates member {member}, which no stage has activated yet: removing stiffness that does not exist has no meaning.", // needs-review
+    'workbench.stage.first-empty': "{label} activates no members: the first stage needs the initial structure (stages after that may be load-only).", // needs-review
+    'workbench.stage.load-pattern': "Load {index} of {label} has no load pattern: incremental loads must reference an existing pattern.", // needs-review
+    'workbench.stage.load-factor': "Load {index} of {label} has an invalid factor: it must be a finite number.", // needs-review
+    'workbench.stage.group-problem': "The {field} of {label} has a group problem ({code}): check that the referenced explicit group exists and has members.", // needs-review
+    'workbench.stage.deactivate-unsupported': "Note: this stage declares deactivation (deactivates / deactivateGroups). That is legal in the document, but the kernel staged entry currently supports only a monotonically growing active set (ADR-0036 D5 / P5.2 follow-up): solving ignores deactivation. Build the post-removal structure as a separate case or model.", // needs-review
     'workbench.case.dialog.not-implemented': "This type is not implemented; parameters cannot be set.", // needs-review
     'workbench.case.dialog.inherit-note': "When continuing, this case's loads are **incremental**: displacement / stress / internal forces / nonlinear history continue from the predecessor end state.", // needs-review
     'workbench.case.dialog.save-failed': "Save failed, but the server gave no reason.", // needs-review

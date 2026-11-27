@@ -337,7 +337,16 @@ function registerCaseDefinitionCommands(api, source, disposers) {
           return
         }
         try {
-          openCaseDialog(api, { source, onSaved: () => store.refresh() })
+          openCaseDialog(api, {
+            source,
+            onSaved: () => store.refresh(),
+            // 「从当前选择加入激活」需要打开对话框那一刻的选中构件（结构化阶段
+            // 编辑器，P7.3）。对话框不订阅后续选择变化：施工阶段是文档编辑，
+            // 边选边加会让"这一阶段装了什么"随光标漂移。
+            selectedMemberIds: Array.isArray(store.state.selectionSet?.members)
+              ? store.state.selectionSet.members
+              : [],
+          })
         } catch (error) {
           api.notify?.(
             `工况定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,

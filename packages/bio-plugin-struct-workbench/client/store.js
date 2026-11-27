@@ -1375,13 +1375,27 @@ export function createWorkbenchStore(options = {}) {
     const links = normalizeSelectionIds(source.links)
     const supports = normalizeSelectionIds(source.supports)
     const isolatedNodes = normalizeSelectionIndexes(source.isolatedNodes)
+    // 点编组行会先写 `selection.kind='group'`，再请求视口选中成员；视口回播
+    // `bio:struct-selection-changed` 时若把主选中改回"最后一根构件"，属性面板
+    // 就从"编组"跳成"构件"——用户点的是组，看到的却是某根梁。这里做一次对齐：
+    // **回播的成员集合恰好等于当前编组**时保留编组选中。
+    const currentSelection = state.selection
+    const currentGroup =
+      currentSelection?.kind === 'group' ? explicitGroupById(currentSelection.id) : undefined
+    const groupMembersNow = currentGroup === undefined ? [] : groupMembers(positiveId(currentGroup.id))
+    const sameSet =
+      members.length === groupMembersNow.length &&
+      members.every((id) => groupMembersNow.includes(id))
+    const keepGroup = currentGroup !== undefined && members.length > 0 && sameSet
     state.selectionSet = { members, nodes }
     const primaryMember = members.at(-1)
     const primaryNode = nodes.at(-1)
     const primaryLink = links.at(-1)
     const primarySupport = supports.at(-1)
     const primaryIsolated = isolatedNodes.at(-1)
-    if (primaryMember !== undefined) state.selection = { kind: 'member', id: primaryMember }
+    if (keepGroup && currentGroup !== undefined && positiveId(currentGroup.id) !== undefined) {
+      state.selection = { kind: 'group', id: positiveId(currentGroup.id) }
+    } else if (primaryMember !== undefined) state.selection = { kind: 'member', id: primaryMember }
     else if (primaryNode !== undefined) state.selection = { kind: 'node', id: primaryNode }
     else if (primaryLink !== undefined) state.selection = { kind: 'link', id: primaryLink }
     else if (primarySupport !== undefined) state.selection = { kind: 'support', id: primarySupport }

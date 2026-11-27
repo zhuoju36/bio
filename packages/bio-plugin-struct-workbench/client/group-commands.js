@@ -10,9 +10,11 @@ import {
   openAssignGroupDialog,
   openCreateGroupDialog,
   openDeleteGroupDialog,
+  openGroupColorDialog,
   openRenameGroupDialog,
   openUnassignGroupDialog,
 } from './group-dialog.js'
+import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 
@@ -101,7 +103,26 @@ export function createGroupCommands({ api, source, store }) {
     }
     return t('workbench.group.default-name', { index: used.size + 1 })
   }
-  const refreshAfterSave = () => store.refresh()
+  /**
+   * 组编辑成功后：刷新工作台快照，并通知视口重拉文档 / 几何。
+   *
+   * 为什么需要后者：视口的文档来自 `/api/state.projectDocument`，它只在
+   * "文档被替换 / 几何变化"时重读；编组颜色与成员关系在**视口**里影响
+   * 按组着色与阶段幽灵，不通知的话用户会看到"颜色改了、画布没变"。
+   * 事件名与 `properties.js` 的 `GEOMETRY_CHANGED_EVENT` 同一个（视口插件
+   * 已经在监听），这里不新造通道。
+   */
+  const refreshAfterSave = () => {
+    store.refresh()
+    try {
+      const target = typeof globalThis === 'object' ? globalThis.window : undefined
+      if (target !== null && target !== undefined && typeof CustomEvent === 'function') {
+        target.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
+      }
+    } catch {
+      // 没有窗口（Node 测试）/ 无 CustomEvent：只刷新工作台快照。
+    }
+  }
 
   const commands = [
     {
@@ -219,12 +240,72 @@ export function createGroupCommands({ api, source, store }) {
       },
     },
     {
+      id: 'struct.group.color',
+      title: () => t('workbench.group.command-color'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 44,
+      icon,
+      enabled: () => allowed() && selectedGroup() !== undefined,
+      disabledReason: () => {
+        if (!canSave() || store.state.locked === true) return disabledReason()
+        return selectedGroup() === undefined
+          ? t('workbench.group.select-first')
+          : t('workbench.group.solving-disabled')
+      },
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        const group = selectedGroup()
+        if (group === undefined) {
+          notify(t('workbench.group.select-first'), 'info')
+          return
+        }
+        openGroupColorDialog(api, {
+          source,
+          group,
+          color: group.attributes?.color,
+          onSaved: refreshAfterSave,
+        })
+      },
+    },
+    {
+      id: 'struct.group.batch-assign',
+      title: () => t('workbench.group.command-batch-assign'),
+      tab: 'model',
+      group: 'groups',
+      groupLabel: () => t('workbench.group.groups'),
+      order: 45,
+      icon,
+      enabled: () => allowed() && documentGroups().length > 0,
+      disabledReason: () => {
+        if (!canSave() || store.state.locked === true) return disabledReason()
+        return documentGroups().length === 0
+          ? t('workbench.group.no-groups')
+          : t('workbench.group.solving-disabled')
+      },
+      run() {
+        if (!guardModelEdit(store.state, editAction, notify)) return
+        const groups = documentGroups().map((group) => ({
+          ...group,
+          memberCount: memberCountOf(group.id),
+        }))
+        void openGroupBatchAssignDialog(api, {
+          source,
+          document: store.state.document,
+          groups,
+          group: selectedGroup(),
+          onSaved: refreshAfterSave,
+        })
+      },
+    },
+    {
       id: 'struct.group.unassign',
       title: () => t('workbench.group.command-unassign'),
       tab: 'model',
       group: 'groups',
       groupLabel: () => t('workbench.group.groups'),
-      order: 44,
+      order: 46,
       icon,
       enabled: () => allowed() && groupsContainingSelection().length > 0,
       disabledReason: () => {

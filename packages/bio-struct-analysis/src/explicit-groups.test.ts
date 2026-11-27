@@ -17,7 +17,7 @@ import { test } from 'node:test'
 
 import { encodeIfcGuid } from '@zhuoju36/bio-core'
 
-import { CONVENTIONS, FORMAT_VERSION } from './document.ts'
+import { CONVENTIONS, FORMAT_VERSION, groupColorOf, isGroupColor } from './document.ts'
 import type { DocumentMember, Group, ProjectDocument } from './document.ts'
 import { StructSpecializationRegistry } from './specialization.ts'
 import type { DocumentIssue, DocumentRegistries } from './validate-document.ts'
@@ -278,4 +278,89 @@ test('membership explicit 且 groupIds 省略：合法（空编组）', () => {
     emptyRegistries(),
   )
   assert.equal(empty.ok, true, JSON.stringify(empty.issues))
+})
+
+/* ──────────────── 7. 显式编组显示颜色（P7.3，attributes.color） ──────────────── */
+
+test('组颜色契约：isGroupColor 只接受 #rrggbb（6 位十六进制，大小写均可）', () => {
+  assert.equal(isGroupColor('#4cc2ff'), true)
+  assert.equal(isGroupColor('#4CC2FF'), true)
+  assert.equal(isGroupColor('#000000'), true)
+  // 3 位缩写 / 8 位 alpha / 颜色名 / 缺 # / 非字符串一律不是合法颜色。
+  for (const bad of ['#abc', '#4cc2ff00', 'red', '4cc2ff', '#4cc2f', '', null, 12, {}, []]) {
+    assert.equal(isGroupColor(bad), false, `isGroupColor(${JSON.stringify(bad)}) 应为 false`)
+  }
+})
+
+test('组颜色契约：groupColorOf 只读 explicit 组，非法值读成 undefined（不抛）', () => {
+  const explicit = { id: 1, name: '组', kind: 'zone', membership: 'explicit', attributes: { color: '#4cc2ff' } } as Group
+  assert.equal(groupColorOf(explicit), '#4cc2ff')
+  // resolved（含缺省 membership）不参与按组着色：attributes 的字段语义由特化解释。
+  const resolved = { id: 2, name: '层', kind: 'floor', attributes: { color: '#4cc2ff' } } as Group
+  assert.equal(groupColorOf(resolved), undefined)
+  // 非法颜色 / attributes 坏形状：读成 undefined，报错责任在校验器。
+  assert.equal(groupColorOf({ ...explicit, attributes: { color: '#abc' } } as Group), undefined)
+  assert.equal(groupColorOf({ ...explicit, attributes: null } as unknown as Group), undefined)
+  assert.equal(groupColorOf({ ...explicit, attributes: { color: 12 } } as unknown as Group), undefined)
+  assert.equal(groupColorOf(null), undefined)
+  assert.equal(groupColorOf(undefined), undefined)
+})
+
+test('组颜色校验：合法颜色不报错，序列化逐位保留用户输入的大小写', () => {
+  const document = withGroup({
+    id: 1,
+    kind: 'zone',
+    name: '编组 1',
+    membership: 'explicit',
+    attributes: { color: '#4CC2FF' },
+  })
+  const report = validateProjectDocument(document, emptyRegistries())
+  assert.equal(report.ok, true, JSON.stringify(report.issues))
+  assert.equal(
+    JSON.stringify(document.groups[0]),
+    JSON.stringify({
+      id: 1,
+      kind: 'zone',
+      name: '编组 1',
+      membership: 'explicit',
+      attributes: { color: '#4CC2FF' },
+    }),
+    '校验是只读的：不能顺手把颜色改成小写',
+  )
+})
+
+test('组颜色校验：非法值报 group-color-invalid（error），文案给出 #rrggbb 与修法', () => {
+  for (const bad of ['red', '#abc', '#4cc2ff00', '4cc2ff', 12, null]) {
+    const document = withGroup({
+      id: 1,
+      kind: 'zone',
+      name: '编组 1',
+      membership: 'explicit',
+      attributes: { color: bad },
+    })
+    const report = validateProjectDocument(document, emptyRegistries())
+    const issue = report.issues.find((entry) => entry.code === 'group-color-invalid')
+    assert.ok(issue !== undefined, `${JSON.stringify(bad)} 应报 group-color-invalid，实际 ${report.issues
+      .map((entry) => entry.code)
+      .join(',')}`)
+    assert.equal(issue.severity, 'error')
+    assert.equal(issue.subject, 1, '问题要能定位到具体编组 id')
+    assert.ok(issue.message.includes('#rrggbb'), issue.message)
+    assert.ok(issue.message.includes('不影响分析'), issue.message)
+  }
+})
+
+test('组颜色校验：resolved 组不参与（attributes.color 由特化 schema 管辖）', () => {
+  // 未注册 kind 的 resolved 组：这里只应出现 group-kind-unknown 降级 warning，
+  // 不能因为 attributes.color 形状而多报 group-color-invalid。
+  const document = withGroup({
+    id: 1,
+    kind: 'zone',
+    name: '特化分组',
+    attributes: { color: 'red' },
+  })
+  const report = validateProjectDocument(document, emptyRegistries())
+  const found = report.issues.map((entry) => entry.code)
+  assert.ok(found.includes('group-kind-unknown'), found.join(','))
+  assert.equal(found.includes('group-color-invalid'), false, found.join(','))
 })
