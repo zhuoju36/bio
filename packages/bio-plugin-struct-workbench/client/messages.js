@@ -19,6 +19,8 @@ export const workbenchMessages = {
     // `groupLabel: () => t(...)` 在渲染/refresh 时重新求值。
     'workbench.define.material': '材料…',
     'workbench.define.section': '截面…',
+    'workbench.define.frame-section': '框架截面…',
+    'workbench.define.surface-section': '面截面…',
     'workbench.define.case': '工况…',
     'workbench.define.combination': '组合…',
     'workbench.define.with-count': '{label}（{count}）',
@@ -495,10 +497,16 @@ export const workbenchMessages = {
     'workbench.tree.stage-problem': '当前阶段 #{id} 不在当前文档中，已显示全部构件。',
     // ── 截面 / 材料（只读定义组） ────────────────────────────────────
     'workbench.tree.sections': '截面',
+    'workbench.tree.frame-sections': '框架截面',
+    'workbench.tree.surface-sections': '面截面',
     'workbench.tree.materials': '材料',
     'workbench.tree.empty-sections': '还没有定义截面',
+    'workbench.tree.empty-frame-sections': '还没有框架截面',
+    'workbench.tree.empty-surface-sections': '还没有面截面',
     'workbench.tree.empty-materials': '还没有定义材料',
     'workbench.tree.empty-sections-hint': '在「定义 → 截面…」里新建',
+    'workbench.tree.empty-frame-sections-hint': '在「定义 → 框架截面…」里新建',
+    'workbench.tree.empty-surface-sections-hint': '在「定义 → 面截面…」里新建',
     'workbench.tree.empty-materials-hint': '在「定义 → 材料…」里新建',
     'workbench.tree.definition-usage': '被 {count} 根引用',
     'workbench.tree.definition-unused': '未被引用',
@@ -790,6 +798,10 @@ export const workbenchMessages = {
     'workbench.member-title': '构件 #{id}',
     'workbench.solid-title': '体块 #{id}',
     'workbench.node-title': '节点 #{id}',
+    'workbench.definitions.frame-section': '框架截面',
+    'workbench.definitions.surface-section': '面截面',
+    'workbench.definitions.frame-section-title': '定义框架截面',
+    'workbench.definitions.surface-section-title': '定义面截面',
     'workbench.section-title': '截面 {name}',
     'workbench.material-title': '材料 {name}',
     'workbench.group-title': '分组 {name}',
@@ -2123,6 +2135,8 @@ export const workbenchMessages = {
 
     'workbench.define.material': 'Materials…', // needs-review
     'workbench.define.section': 'Sections…', // needs-review
+    'workbench.define.frame-section': 'Frame sections…', // needs-review
+    'workbench.define.surface-section': 'Surface sections…', // needs-review
     'workbench.define.case': 'Load cases…', // needs-review
     'workbench.define.combination': 'Load combinations…', // needs-review
     'workbench.define.with-count': '{label} ({count})', // needs-review
@@ -2468,10 +2482,16 @@ export const workbenchMessages = {
     'workbench.tree.extra-groups': 'The document has {count} other groups ({kinds}). The generic tree lists only the containers; membership and kind semantics belong to the specialisation that declares them.', // needs-review
     'workbench.tree.stage-problem': 'Current stage #{id} is not in the current document; showing all members.', // needs-review
     'workbench.tree.sections': 'Sections', // needs-review
+    'workbench.tree.frame-sections': 'Frame sections', // needs-review
+    'workbench.tree.surface-sections': 'Surface sections', // needs-review
     'workbench.tree.materials': 'Materials', // needs-review
     'workbench.tree.empty-sections': 'No sections defined yet', // needs-review
+    'workbench.tree.empty-frame-sections': 'No frame sections defined yet', // needs-review
+    'workbench.tree.empty-surface-sections': 'No surface sections defined yet', // needs-review
     'workbench.tree.empty-materials': 'No materials defined yet', // needs-review
     'workbench.tree.empty-sections-hint': 'Create one in Define → Section…', // needs-review
+    'workbench.tree.empty-frame-sections-hint': 'Create one in Define → Frame sections…', // needs-review
+    'workbench.tree.empty-surface-sections-hint': 'Create one in Define → Surface sections…', // needs-review
     'workbench.tree.empty-materials-hint': 'Create one in Define → Material…', // needs-review
     'workbench.tree.definition-usage': 'Referenced by {count} members', // needs-review
     'workbench.tree.definition-unused': 'Not referenced', // needs-review
@@ -2747,6 +2767,10 @@ export const workbenchMessages = {
     'workbench.member-title': 'Member #{id}', // needs-review
     'workbench.solid-title': 'Solid #{id}', // needs-review
     'workbench.node-title': 'Node #{id}', // needs-review
+    'workbench.definitions.frame-section': 'Frame sections', // needs-review
+    'workbench.definitions.surface-section': 'Surface sections', // needs-review
+    'workbench.definitions.frame-section-title': 'Define frame section', // needs-review
+    'workbench.definitions.surface-section-title': 'Define surface section', // needs-review
     'workbench.section-title': 'Section {name}', // needs-review
     'workbench.material-title': 'Material {name}', // needs-review
     'workbench.group-title': 'Group {name}', // needs-review

@@ -88,7 +88,7 @@ export const SHAPE_NEEDS_EXTRA_DATA = {
  *
  * 面截面形态下它反过来是**唯一可编辑**的字段（单位换算：界面 mm、草稿/文档米）。
  */
-export const EXTRA_SECTION_PARAM_KEYS = ['thickness']
+
 
 /* ────────────────────────────── 数值 ────────────────────────────── */
 
@@ -203,9 +203,13 @@ export function blankSectionDraft(shapes, kind = 'frame') {
  * 面截面草稿只保留 thickness——形状尺寸不参与计算，保存时按规范形态写回
  * `shape: 'rect'`。
  */
-export function sectionDraftOf(section) {
+export function sectionDraftOf(section, category) {
   const source = section ?? {}
-  const surface = isSurfaceSectionDefinition(source)
+  // 对话框按类别打开（框架 / 面两个入口），类别由调用方给定；只在不给类别时
+  // 才退回"按 thickness 推断"（测试与旧调用点）。
+  const surface =
+    category === 'surface' ||
+    (category !== 'frame' && isSurfaceSectionDefinition(source))
   if (surface) {
     const thickness = surfaceSectionThickness(source)
     return {
@@ -221,6 +225,8 @@ export function sectionDraftOf(section) {
   const params = {}
   if (source.params !== null && typeof source.params === 'object') {
     for (const [key, value] of Object.entries(source.params)) {
+      // thickness 属于面截面集合；框架截面草稿不带它（服务端也会拒绝）。
+      if (key === SURFACE_THICKNESS_PARAM) continue
       if (typeof value === 'number' && Number.isFinite(value)) params[key] = String(value)
     }
   }
@@ -326,10 +332,8 @@ export function reshapeDraftParams(draft, shapeSpec) {
     const defaultValue = typeof meta[key]?.defaultValue === 'number' ? meta[key].defaultValue : undefined
     params[key] = defaultValue === undefined ? '' : String(defaultValue)
   }
-  // 额外契约键（壳厚）与形状无关：切形状不该把它清掉。
-  for (const key of EXTRA_SECTION_PARAM_KEYS) {
-    if (typeof draft.params?.[key] === 'string') params[key] = draft.params[key]
-  }
+  // 框架截面的参数只有形状尺寸；thickness 属于面截面集合（ADR-0045），
+  // 切形状时不需要、也不该把它带过来。
   return params
 }
 
@@ -501,30 +505,20 @@ export function validateSectionDraft(draft, options = {}) {
     params[key] = value
   }
 
-  // 壳厚不是形状尺寸参数，但必须原样保留/回写（服务端同样接受这个键）。
-  // 它只允许正数；空串表示"没有壳厚"，与"没填"同义。
-  for (const key of EXTRA_SECTION_PARAM_KEYS) {
-    const raw = typeof draft.params?.[key] === 'string' ? draft.params[key] : ''
-    if (raw.trim() === '') continue
-    const value = parseNumberText(raw)
-    if (!isPositiveFinite(value)) {
-      errors.push({
-        field: `params.${key}`,
-        message: `面截面厚度 ${key} 必须为正（m），当前 ${raw.trim()}。`,
-      })
-      continue
-    }
-    params[key] = value
-  }
 
   // 未知参数（切换形状后旧形状遗留的键）不参与 compute，但静默忽略会让用户
   // 以为它还生效；明确报出来，指向具体键。
-  const known = new Set([...Object.keys(spec.params ?? {}), ...EXTRA_SECTION_PARAM_KEYS])
+  // 框架截面只认形状参数表：`thickness` 属于面截面集合（ADR-0045），
+  // 出现在这里说明用户把面截面数据填到了框架截面，报未知参数并指路。
+  const known = new Set(Object.keys(spec.params ?? {}))
   for (const key of Object.keys(draft.params ?? {})) {
     if (known.has(key)) continue
     errors.push({
       field: `params.${key}`,
-      message: `当前形状「${spec.label ?? spec.kind}」没有参数「${key}」。`,
+      message:
+        key === SURFACE_THICKNESS_PARAM
+          ? `框架截面不接受厚度（t）：面厚度请用「面截面」入口新建 / 编辑。`
+          : `当前形状「${spec.label ?? spec.kind}」没有参数「${key}」。`,
     })
   }
 
@@ -596,10 +590,10 @@ function validateSurfaceSectionDraft(draft, name, errors) {
     errors,
     ...(errors.length === 0
       ? {
+          // 用途由端点资源表达（frame-section / surface-section），请求体
+          // 只留面截面真正拥有的字段：名称 + 厚度（米）。
           values: {
             name,
-            kind: 'surface',
-            shape: 'rect',
             params: { [SURFACE_THICKNESS_PARAM]: thickness },
           },
         }
@@ -656,15 +650,21 @@ export function previewRows(computed) {
 
 /** 从 `usage` 快照读某个定义被多少根构件引用；读不到按 0（新建的定义）。 */
 export function usageCount(usage, kind, id) {
+  // 截面按类别查各自的计数表（`frameSections` / `surfaceSections`）：
+  // 两个集合独立计数，界面上两组的"被 N 根引用"不能混用（ADR-0045）。
   const table =
     usage?.[
       kind === 'material'
         ? 'materials'
-        : kind === 'time-function'
-          ? 'functions'
-          : kind === 'mass-source'
-            ? 'massSources'
-            : 'sections'
+        : kind === 'frame-section'
+          ? 'frameSections'
+          : kind === 'surface-section'
+            ? 'surfaceSections'
+            : kind === 'time-function'
+              ? 'functions'
+              : kind === 'mass-source'
+                ? 'massSources'
+                : 'sections'
     ]
   if (table === null || typeof table !== 'object') return 0
   const count = table[String(id)]

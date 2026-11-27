@@ -212,14 +212,22 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   const valueHost = kit.element('div', 'group-batch-value')
   root.append(valueHost)
 
-  const sections = Array.isArray(document?.sections) ? document.sections : []
+  // 两类截面共享 id 空间、各自独立（ADR-0045）：下拉里按类别分组列出，
+  // 混合编组里落在另一类上的构件会被服务端逐个报告（不是静默跳过）。
+  const frameSections = Array.isArray(document?.frameSections) ? document.frameSections : []
+  const surfaceSections = Array.isArray(document?.surfaceSections) ? document.surfaceSections : []
   const materials = Array.isArray(document?.materials) ? document.materials : []
-  const sectionOptions = sections.map((section) => ({
+  const sectionOptions = [
+    ...frameSections.map((section) => ({ section, surface: false })),
+    ...surfaceSections.map((section) => ({ section, surface: true })),
+  ].map(({ section, surface }) => ({
     value: String(section.id),
     label: t('workbench.group.batch.section-option', {
       id: String(section.id),
       name: String(section.name ?? ''),
-      kind: section?.kind === 'surface' ? t('workbench.group.batch.section-surface') : t('workbench.group.batch.section-frame'),
+      kind: surface
+        ? t('workbench.group.batch.section-surface')
+        : t('workbench.group.batch.section-frame'),
     }),
   }))
   const materialOptions = materials.map((material) => ({

@@ -186,19 +186,28 @@ test('buildDxfRules：目标类型可以是面（P6.2），面层同样带截面
 
 test('definitionOptions：只从文档已有定义生成候选，不猜', () => {
   const options = definitionOptions({
-    sections: [
+    frameSections: [
       { id: 4, name: '400x400' },
       { id: 5, name: '300x600' },
       { id: 0, name: 'bad' },
     ],
     materials: [{ id: 2, name: 'C30' }],
   })
+  // 框架截面进 frameSections、面截面进 surfaceSections（ADR-0045）；
+  // 合并的 sections 供"全部候选"展示，类别随行给出。
   assert.deepEqual(options.sections, [
-    { id: 4, label: '400x400（#4）' },
-    { id: 5, label: '300x600（#5）' },
+    { id: 4, category: 'frame', label: '400x400（#4）' },
+    { id: 5, category: 'frame', label: '300x600（#5）' },
   ])
+  assert.deepEqual(options.frameSections, options.sections)
+  assert.deepEqual(options.surfaceSections, [])
   assert.deepEqual(options.materials, [{ id: 2, label: 'C30（#2）' }])
-  assert.deepEqual(definitionOptions(undefined), { sections: [], materials: [] })
+  assert.deepEqual(definitionOptions(undefined), {
+    sections: [],
+    frameSections: [],
+    surfaceSections: [],
+    materials: [],
+  })
 })
 
 test('base64FromBytes / readDxfFile：字节编码正确，DWG / 空文件被拒绝', async () => {
@@ -294,7 +303,7 @@ function createHarness({ locked = false, reportOf: inventoryReport = undefined }
       }
     },
   }
-  const store = { state: { locked, document: { sections: [{ id: 4, name: '400x400' }], materials: [{ id: 2, name: 'C30' }] } } }
+  const store = { state: { locked, document: { frameSections: [{ id: 4, name: '400x400' }], materials: [{ id: 2, name: 'C30' }] } } }
   return { api, client, store, handle, calls, openOptions }
 }
 

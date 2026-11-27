@@ -158,6 +158,32 @@ function findDocumentById(document, collection, id) {
 }
 
 /**
+ * 取一条构件引用的截面定义。
+ *
+ * 按构件 `kind` 选集合（ADR-0045）：框架构件只看 frameSections、面构件只看
+ * surfaceSections；找不到（畸形 / 旧快照）再跨集合兜底——属性面板只负责展示，
+ * 不能因为数据坏就整块显示 `#id`。
+ */
+function findMemberSectionDefinition(document, member) {
+  const sectionId = finiteNumber(member?.sectionId)
+  if (sectionId === undefined) return undefined
+  const scopedKey = member?.kind === 'surface' ? 'surfaceSections' : 'frameSections'
+  return (
+    findDocumentById(document, scopedKey, sectionId) ??
+    findDocumentById(document, 'frameSections', sectionId) ??
+    findDocumentById(document, 'surfaceSections', sectionId)
+  )
+}
+
+/** 按 id 在两类截面里找一条定义（选中一条截面行时用；共享 id 空间）。 */
+function findSectionDefinitionById(document, id) {
+  return (
+    findDocumentById(document, 'frameSections', id) ??
+    findDocumentById(document, 'surfaceSections', id)
+  )
+}
+
+/**
  * 派生结点按文档快照缓存（P2 性能）。
  *
  * `deriveNodes` 会遍历全部构件/支座/Link 并按容差合并结点；10 万构件时它是
@@ -241,7 +267,7 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
   if (sectionRef.state === 'missing') {
     rows.push(row(t('workbench.common-section'), t('workbench.unspecified')))
   } else if (sectionRef.state === 'same') {
-    const section = findDocumentById(document, 'sections', sectionRef.id)
+    const section = findMemberSectionDefinition(document, { kind: members[0]?.kind, sectionId: sectionRef.id })
     rows.push(
       row(
         t('workbench.common-section'),
@@ -2004,7 +2030,7 @@ export function buildSurfaceGeometryInfo(member) {
  * 定义"，所有引用它的面一起变。所以这里走定义端点（可撤销、发文档事件、
  * 与求解互斥与定义对话框完全一样），而不是构件编辑端点。
  */
-export const SECTION_DEFINITION_ENDPOINT = '/api/struct/definitions/section'
+export const SECTION_DEFINITION_ENDPOINT = '/api/struct/definitions/surface-section'
 
 /**
  * 面构件厚度编辑块的数据（纯函数）。
@@ -2091,11 +2117,10 @@ export async function submitSectionThickness(view, edit, thicknessMetres) {
   const fetchPayload = {
     action: 'update',
     id: edit.sectionId,
+    // 面截面资源只认 name + params.thickness（ADR-0045）：不再写 kind / shape。
     section: {
       name: edit.sectionName,
-      kind: 'surface',
-      shape: edit.sectionShape,
-      params: { ...edit.sectionParams, thickness: thicknessMetres },
+      params: { thickness: thicknessMetres },
     },
   }
   let response
@@ -2778,7 +2803,7 @@ export function buildProperties(view) {
       }
     }
 
-    const section = findDocumentById(document, 'sections', member.sectionId)
+    const section = findMemberSectionDefinition(document, member)
     const material = findDocumentById(document, 'materials', member.materialId)
     const isSolid = member?.kind === 'solid'
     const rows = [
@@ -3126,7 +3151,7 @@ export function buildProperties(view) {
   }
 
   if (kind === 'section') {
-    const section = findDocumentById(document, 'sections', id)
+    const section = findSectionDefinitionById(document, id)
     if (section === undefined) {
       return {
         empty: false,
