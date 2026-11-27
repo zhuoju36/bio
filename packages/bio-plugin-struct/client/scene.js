@@ -84,6 +84,9 @@ export function createPalette() {
       }),
     ),
     edge: make(new THREE.LineBasicMaterial({ color: 0x9fe8ff })),
+    // 连接（Link）线（P7.4）：基础批次用顶点色（按组着色 / 默认色都写在
+    // attribute 里，材质只建一次）；选中 / 编组高亮用另一根共享材质。
+    linkBase: make(new THREE.LineBasicMaterial({ vertexColors: true })),
     handle: make(
       new THREE.MeshStandardMaterial({
         color: 0x86e9ff,

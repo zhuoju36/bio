@@ -731,14 +731,30 @@ export function buildModelTree(view) {
   const explicitGroupIds = new Set(
     explicitGroups.map((group) => finiteNumber(group?.id)).filter((id) => id !== undefined),
   )
+  // 三类成员分别计数（P7.4）：构件 / 连接挂对象侧 `groupIds`，节点引用存在组侧
+  // `nodeRefs`。树行显示"成员总数 = 构件 + 连接 + 节点"——只数构件会让用户以为
+  // 加进去的连接 / 节点没生效。
   const groupMemberCounts = new Map()
+  const bumpCount = (groupId, field) => {
+    const wanted = finiteNumber(groupId)
+    if (wanted === undefined || !explicitGroupIds.has(wanted)) return
+    const current = groupMemberCounts.get(wanted) ?? { members: 0, links: 0, nodes: 0 }
+    current[field] += 1
+    groupMemberCounts.set(wanted, current)
+  }
   for (const member of members) {
     if (!Array.isArray(member?.groupIds)) continue
-    for (const groupId of member.groupIds) {
-      const wanted = finiteNumber(groupId)
-      if (wanted === undefined || !explicitGroupIds.has(wanted)) continue
-      groupMemberCounts.set(wanted, (groupMemberCounts.get(wanted) ?? 0) + 1)
-    }
+    for (const groupId of member.groupIds) bumpCount(groupId, 'members')
+  }
+  for (const link of asArray(document.links)) {
+    if (!Array.isArray(link?.groupIds)) continue
+    for (const groupId of link.groupIds) bumpCount(groupId, 'links')
+  }
+  for (const group of explicitGroups) {
+    const id = finiteNumber(group?.id)
+    if (id === undefined) continue
+    const nodeRefs = Array.isArray(group?.nodeRefs) ? group.nodeRefs : []
+    for (let index = 0; index < nodeRefs.length; index += 1) bumpCount(id, 'nodes')
   }
   const activeGroupFilter =
     view?.groupFilter !== null && typeof view?.groupFilter === 'object'
@@ -747,7 +763,8 @@ export function buildModelTree(view) {
   const groupItems = createLazyArray(explicitGroups.length, (index) => {
     const group = explicitGroups[index]
     const id = finiteNumber(group?.id) ?? 0
-    const count = groupMemberCounts.get(id) ?? 0
+    const counts = groupMemberCounts.get(id) ?? { members: 0, links: 0, nodes: 0 }
+    const total = counts.members + counts.links + counts.nodes
     const name = typeof group?.name === 'string' && group.name !== '' ? group.name : `#${id}`
     return {
       kind: 'group',
@@ -755,7 +772,12 @@ export function buildModelTree(view) {
       label: name,
       // 显示颜色（P7.3）：只影响显示；`''` = 未设置（行内不画色块）。
       swatch: groupColorOf(group),
-      detail: t('workbench.tree.group-members', { count }),
+      detail: t('workbench.tree.group-members-total', {
+        total,
+        members: counts.members,
+        links: counts.links,
+        nodes: counts.nodes,
+      }),
       // 点击编组 = 选中该组 + 构件表过滤到成员；选中态与过滤态一致，
       // 这样按 id 重画（文档变更后）不会丢掉高亮。
       selected: finiteNumber(activeGroupFilter?.id) === id || isSelected('group', id),

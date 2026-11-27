@@ -51,7 +51,7 @@
 | 连接关系 | 谁和谁相连 | 现在隐含在"端点坐标相同"里 | 🔶 由派生合并 |
 | 孤立结点 | `isolatedNodes?: Point3[]`（只存坐标） | **点画锚点，不是分析实体**：派生不写进 IR、不能直接加支座/荷载（`SupportTarget` 只允许 `member-end`）；连上构件后同坐标条目应在同一撤销步里删除。与构件端点/另一个孤立结点重合只报 warning；坏坐标报 `node-malformed` | ✅ 文档字段 + 仓库 CRUD（可撤销）+ 视口吸附/绘制；`nodeKey` 容差 1e-6 m |
 | 分组归属（特化） | （不存）由 `GroupKindSpec.resolve()` 算 | `Group.membership` 缺省 = `resolved`；楼层/跨/节间/阵列等轴由声明该 `kind` 的特化解释（ADR-0033） | ✅ 契约与校验保留；通用层不解释成员 |
-| 通用编组（显式成员） | `Group.membership:'explicit'` + `DocumentMember.groupIds: number[]` | **单一真相源**：成员挂构件，组里不存 `memberIds`；写入去重升序、空集合省略；删组在同一命令里清引用，删构件天然清理（ADR-0035） | ✅ 契约/校验/存储命令/`POST /api/struct/groups`/模型树「编组」组 + 构件表过滤 + 属性面板 + 功能区 5 命令；后续 P7.2 分步施工按组 |
+| 通用编组（显式成员） | `Group.membership:'explicit'` + `DocumentMember.groupIds: number[]` + `DocumentLink.groupIds: number[]` + `Group.nodeRefs: Point3[]`（P7.4） | **单一真相源**：构件 / 连接成员挂对象侧；节点在文档层没有实体，只能按坐标引用（P7.4 的显式例外，ADR-0042）。写入去重升序、空集合省略；节点坐标按 `nodeKey` 量化 / 去重 / (x,y,z) 排序；删组在同一命令里清构件与连接引用、丢弃 nodeRefs，删构件 / 删连接天然清理（ADR-0035 / ADR-0042） | ✅ 契约/校验/存储命令/`POST /api/struct/groups`/模型树「编组」组（构件 + 连接 + 节点计数）+ 构件表过滤 + 属性面板分类计数（含悬空）；后续分步施工只展开构件 |
 
 ### ② 材料与截面
 
@@ -80,7 +80,7 @@
 | 沉降 | `settlement: number[6]` | 支座沉降工况 | ✅ `Support.settlement` → IR → femrs `setConstraint`（线性/非线性）；时程分析以零初始构形积分，非零沉降**显式拒绝** |
 | 支座局部坐标轴 | `Support.axes: { x, y, z }`（`Vec3 = [number, number, number]`） | 三行 = 局部 x/y/z 轴在**全局**中的方向余弦（右手单位正交基，三行单位 / 两两正交 / det = +1）；给出后该支座的 `fixed` 掩码、`springs`、`settlement` 分量改按**局部系**解释（位序仍是 `[uX,uY,uZ,rX,rY,rZ]`），`settlement` 正方向改为沿局部轴正方向；缺省 = 全局轴（[ADR-0027](adr/0027-node-local-axes.md)） | ✅ 文档字段 + 校验 `support-axes-invalid/-not-unit/-not-orthogonal/-left-handed`（容差 1e-9，与内核同口径）+ 派生原样透传 `Restraint.axes` + store CRUD（设置/替换/清除）+ `inputHash` 覆盖；内核装配与其余分析路径的 fail-closed 由内核分支实现 |
 | 节点刚接/铰接 | 半刚性转动刚度 | 与"端部释放"分工：释放是构件端，节点是交汇处 | 🔶 `DocumentLink` 可表达两端坐标**错开**（≫ 结点容差）的弹簧连接；同坐标的零长度半刚性节点仍表达不了（派生按坐标容差合并结点） |
-| 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并 |
+| 线性连接（Link） | `DocumentLink: { id, name?, positions: [Point3, Point3], stiffness: SixDof, groupIds?: number[] }` | 两结点**全局坐标**对角刚度 `k1..k6`（`0` = 该分量不连接；N/m、N·m/rad）；`groupIds` 与构件同构（P7.4） | ✅ 派生 `link` 单元 → 内核 `addLink`；两端坐标按容差与既有结点合并；视口绘制连接线并按组着色 / 高亮 |
 | 基础 | `type, size, depth, bearingCapacity, pileType` | 地基基础（后续插件） | ➖ |
 
 ### ④ 荷载与组合

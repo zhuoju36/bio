@@ -78,6 +78,7 @@ import {
   isSurfaceBehavior,
   isSurfaceKind,
   nodeKey,
+  normalizeNodeRefs,
   parseReleaseEnd,
   releaseMechanismIssues,
   supportAxesResiduals,
@@ -211,8 +212,18 @@ export type GroupEditResult =
       readonly action: GroupEditAction
       readonly id: number
       readonly issues: readonly StructEditIssue[]
-      /** 改完之后该组的成员数（与模型树同一口径：从构件侧数）。 */
+      /** 改完之后该组的**构件**成员数（与模型树同一口径：从构件侧数）。 */
       readonly memberCount: number
+      /** 改完之后该组的连接成员数（连接侧 `groupIds`）。 */
+      readonly linkCount: number
+      /** 改完之后该组的节点引用数（组侧 `nodeRefs`）。 */
+      readonly nodeCount: number
+      /** 分类计数（树行 / 属性面板的"成员总数 = 构件 + 连接 + 节点"同一口径）。 */
+      readonly counts: {
+        readonly members: number
+        readonly links: number
+        readonly nodes: number
+      }
       /** 改完后的完整文档；读回失败时缺省并给 `documentError`。 */
       readonly document?: ProjectDocument
       readonly documentError?: string
@@ -231,10 +242,22 @@ export const GROUP_BATCH_FIELDS = ['sectionId', 'materialId', 'releases', 'surfa
 
 export type GroupBatchField = (typeof GROUP_BATCH_FIELDS)[number]
 
-/** 一个被跳过的构件的如实说明（种类不适用 / 未知种类）。 */
+/**
+ * 一个被跳过的**成员对象**的如实说明。
+ *
+ * P7.4 起编组可以含连接与节点引用，而批量赋值只作用于构件：连接逐条、节点逐项
+ * 记进 `skipped`（`target` 区分是哪一类），不静默跳过——否则用户会以为整组都改了。
+ * 节点没有实体 id，`id` 用它在 `nodeRefs` 里的 1 基序号，`point` 给出坐标。
+ */
 export interface GroupBatchSkipped {
+  /** 构件 / 连接 id；节点引用用 1 基序号。 */
   readonly id: number
+  /** `frame` / `surface` / `solid` / `link` / `node`。 */
   readonly kind: string
+  /** 成员对象类别；缺省 = member（旧响应不带该字段）。 */
+  readonly target?: 'member' | 'link' | 'node'
+  /** 节点引用的坐标（米）；仅 `target: 'node'` 时给出。 */
+  readonly point?: Point3
   readonly reason: string
 }
 
@@ -2987,10 +3010,18 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     if (!parsed.ok) return fail(parsed.issues)
     const memberIds = parseGroupMemberIds(payload['memberIds'], { required: false })
     if (!memberIds.ok) return fail(memberIds.issues)
+    const linkIds = parseGroupLinkIds(payload['linkIds'], document)
+    if (!linkIds.ok) return fail(linkIds.issues)
+    const nodeRefs = parseGroupNodeRefs(payload['nodeRefs'])
+    if (!nodeRefs.ok) return fail(nodeRefs.issues)
     let createdId = 0
     try {
       service.edit((store) => {
-        if (memberIds.ids.length === 0) {
+        if (
+          memberIds.ids.length === 0 &&
+          linkIds.ids.length === 0 &&
+          (nodeRefs.nodeRefs === undefined || nodeRefs.nodeRefs.length === 0)
+        ) {
           createdId = store.addGroup(parsed.definition)
           return
         }
@@ -2998,7 +3029,11 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
         // Ctrl+Z 先撤成员、再撤组，用户看到"组还在、人没了"的中间态。
         store.transaction(`新建编组 ${parsed.definition.name}`, (transactionStore) => {
           createdId = transactionStore.addGroup(parsed.definition)
-          transactionStore.assignMembersToGroup(createdId, memberIds.ids)
+          // 建组时若给了成员，三类的写入与建组是**一个用户动作**（一步撤销）。
+          transactionStore.assignMembersToGroup(createdId, memberIds.ids, {
+            linkIds: linkIds.ids,
+            ...(nodeRefs.nodeRefs === undefined ? {} : { nodeRefs: nodeRefs.nodeRefs }),
+          })
         })
       })
     } catch (error) {
@@ -3006,7 +3041,14 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     }
     return groupSuccess(service, action, createdId, [
       `已新建编组「${parsed.definition.name}」` +
-        (memberIds.ids.length === 0 ? '' : `，并加入 ${memberIds.ids.length} 个构件`),
+        (() => {
+          const parts = groupReferenceParts({
+            members: memberIds.ids.length,
+            links: linkIds.ids.length,
+            nodes: nodeRefs.nodeRefs?.length ?? 0,
+          })
+          return parts === '' ? '' : `，并加入 ${parts}`
+        })(),
     ])
   }
 
@@ -3047,13 +3089,41 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
     return groupSuccess(service, action, id, [])
   }
 
-  // assign / unassign
-  const memberIds = parseGroupMemberIds(payload['memberIds'], { required: true })
+  // assign / unassign：三类成员（构件 / 连接 / 节点引用，P7.4）
+  //
+  // 至少给一类：全空时不该占一个撤销步。三类一起给时由 store 的同一命令写入
+  // （一步撤销），响应回分类计数，客户端不自己猜。
+  const memberIds = parseGroupMemberIds(payload['memberIds'], { required: false })
   if (!memberIds.ok) return fail(memberIds.issues)
+  const linkIds = parseGroupLinkIds(payload['linkIds'], document)
+  if (!linkIds.ok) return fail(linkIds.issues)
+  const nodeRefs = parseGroupNodeRefs(payload['nodeRefs'])
+  if (!nodeRefs.ok) return fail(nodeRefs.issues)
+  const refs = nodeRefs.nodeRefs
+  if (
+    memberIds.ids.length === 0 &&
+    linkIds.ids.length === 0 &&
+    (refs === undefined || refs.length === 0)
+  ) {
+    return fail([
+      issue(
+        'group-member-ids-empty',
+        'memberIds / linkIds / nodeRefs 都是空的：没有要加入 / 移除的对象，' +
+          '不该占用一个撤销步。要清空组的构件成员请用「设为当前选中」重建。',
+        'memberIds',
+      ),
+    ])
+  }
+  // 显式给空数组与"省略"等价（不写字段），不占用撤销步；上面已拦"三类全空"。
+
   try {
     service.edit((store) => {
-      if (action === 'assign') store.assignMembersToGroup(id, memberIds.ids)
-      else store.removeMembersFromGroup(id, memberIds.ids)
+      const extra = {
+        linkIds: linkIds.ids,
+        ...(refs === undefined ? {} : { nodeRefs: refs }),
+      }
+      if (action === 'assign') store.assignMembersToGroup(id, memberIds.ids, extra)
+      else store.removeMembersFromGroup(id, memberIds.ids, extra)
     })
   } catch (error) {
     return fail([
@@ -3064,10 +3134,15 @@ export function groupsRequest(service: StructEditService, payload: unknown): Gro
       ),
     ])
   }
+  const counts = {
+    members: memberIds.ids.length,
+    links: linkIds.ids.length,
+    nodes: refs?.length ?? 0,
+  }
   return groupSuccess(service, action, id, [
     action === 'assign'
-      ? `已把 ${memberIds.ids.length} 个构件加入编组「${String(group.name)}」`
-      : `已从编组「${String(group.name)}」移除 ${memberIds.ids.length} 个构件（构件本身保留）`,
+      ? `已把 ${groupReferenceParts(counts)} 加入编组「${String(group.name)}」`
+      : `已从编组「${String(group.name)}」移除 ${groupReferenceParts(counts)}（对象本身保留）`,
   ])
 }
 
@@ -3107,12 +3182,25 @@ function groupSuccess(
       : snapshot.members.filter((member) =>
           Array.isArray(member.groupIds) ? member.groupIds.includes(id) : false,
         ).length
+  const linkCount =
+    snapshot === undefined
+      ? 0
+      : (snapshot.links ?? []).filter((link) =>
+          Array.isArray(link.groupIds) ? link.groupIds.includes(id) : false,
+        ).length
+  const nodeCount =
+    snapshot === undefined
+      ? 0
+      : (snapshot.groups.find((group) => group.id === id)?.nodeRefs ?? []).length
   return {
     ok: true,
     action,
     id,
     issues: documentIssuesAfter(service),
     memberCount,
+    linkCount,
+    nodeCount,
+    counts: { members: memberCount, links: linkCount, nodes: nodeCount },
     ...(snapshot === undefined ? {} : { document: snapshot }),
     ...(documentError === undefined ? {} : { documentError }),
     ...(notes.length === 0 ? {} : { notes }),
@@ -3262,6 +3350,12 @@ function parseGroupUpdate(
     ? parseOptionalGroupId(raw['parentId'], 'group.parentId', issues)
     : previous.parentId
   const order = has('order') ? parseOptionalOrder(raw['order'], issues) : previous.order
+  let nodeRefs: readonly Point3[] | undefined = previous.nodeRefs
+  if (has('nodeRefs')) {
+    const parsed = parseGroupNodeRefs(raw['nodeRefs'])
+    if (parsed.ok) nodeRefs = parsed.nodeRefs
+    else issues.push(...parsed.issues)
+  }
   const attributes = has('attributes')
     ? parseGroupAttributes(raw['attributes'], issues)
     : previous.attributes
@@ -3277,9 +3371,135 @@ function parseGroupUpdate(
       ...(previous.membership === undefined ? {} : { membership: previous.membership }),
       ...(parentId === undefined ? {} : { parentId }),
       ...(order === undefined ? {} : { order }),
+      ...(nodeRefs === undefined ? {} : { nodeRefs }),
       attributes,
     },
   }
+}
+
+/**
+ * 编组的**节点引用**（P7.4）：按坐标引用派生结点。
+ *
+ * 服务端与 store 同一口径：每项必须是 3 个有限数；写入前经 `normalizeNodeRefs`
+ * 量化、去重、按 (x,y,z) 排序（保证同一输入逐位相同）。重复输入按集合归一
+ * （与构件 id 的去重一致），不报错；**坏坐标**逐条报 `group-node-refs-invalid`。
+ *
+ * 悬空引用**不在写入口拒绝**：几何改动后引用变悬空只报文档 warning
+ * （`group-node-ref-dangling`），否则用户会卡在"删不掉也改不了"的循环里。
+ */
+function parseGroupNodeRefs(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly nodeRefs: readonly Point3[] | undefined }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (raw === undefined) return { ok: true, nodeRefs: undefined }
+  if (!Array.isArray(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'group-node-refs-invalid',
+          `group.nodeRefs 必须是坐标数组（每个 [x, y, z]，米），实际 ${describeValue(raw)}。`,
+          'group.nodeRefs',
+        ),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const points: Point3[] = []
+  for (const [index, entry] of raw.entries()) {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 3 ||
+      entry.some((value) => typeof value !== 'number' || !Number.isFinite(value))
+    ) {
+      issues.push(
+        issue(
+          'group-node-refs-invalid',
+          `group.nodeRefs[${index}]=${describeValue(entry)} 不是 3 个有限数（米）；` +
+            '节点按坐标引用，坐标必须能落到一个真实位置（坐标可以为 0，负坐标也合法）。',
+          `group.nodeRefs[${index}]`,
+        ),
+      )
+      continue
+    }
+    points.push([entry[0], entry[1], entry[2]])
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  // normalizeNodeRefs 在形状检查之后不会再抛（全项已是 3 个有限数）；空数组
+  // 归一成 `undefined` = 不写字段（与构件 groupIds 的空集合口径一致）。
+  const normalized = normalizeNodeRefs(points)
+  return { ok: true, nodeRefs: normalized.length === 0 ? undefined : normalized }
+}
+
+/**
+ * 编组的**连接成员 id**（P7.4）：正整数、去重、升序、必须存在。
+ *
+ * 与构件 id 同一套校验（区别只在"存在性"查 `links`）；空 / 省略 = 没有连接成员。
+ * 连接被删除后组上的引用会随对象消失（成员只存连接一侧），所以这里只需要拦
+ * "请求里写了一条不存在的连接"。
+ */
+function parseGroupLinkIds(
+  raw: unknown,
+  document: ProjectDocument,
+):
+  | { readonly ok: true; readonly ids: readonly number[] }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (raw === undefined) return { ok: true, ids: [] }
+  if (!Array.isArray(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue('group-link-ids-invalid', `linkIds 必须是数组，实际 ${describeValue(raw)}。`, 'linkIds'),
+      ],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const unique = new Set<number>()
+  for (const [index, candidate] of raw.entries()) {
+    if (!isEntityId(candidate)) {
+      issues.push(
+        issue(
+          'group-link-id-invalid',
+          `linkIds[${index}]=${describeValue(candidate)} 不是正整数连接 id。`,
+          `linkIds[${index}]`,
+        ),
+      )
+      continue
+    }
+    unique.add(candidate)
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  const ids = [...unique].sort((a, b) => a - b)
+  const existing = new Set((document.links ?? []).map((link) => link.id))
+  const missing = ids.filter((id) => !existing.has(id))
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'group-link-missing',
+          `linkIds 引用了不存在的连接：${missing.map((id) => `#${id}`).join('、')}。` +
+            '连接可能已被删除，请刷新后重新选择。',
+          'linkIds',
+        ),
+      ],
+    }
+  }
+  return { ok: true, ids }
+}
+
+/** 三类成员计数的可读清单（`2 个构件、1 条连接`；全 0 时为空串）。 */
+function groupReferenceParts(counts: {
+  readonly members: number
+  readonly links: number
+  readonly nodes: number
+}): string {
+  const parts: string[] = []
+  if (counts.members > 0) parts.push(`${counts.members} 个构件`)
+  if (counts.links > 0) parts.push(`${counts.links} 条连接`)
+  if (counts.nodes > 0) parts.push(`${counts.nodes} 个节点引用`)
+  return parts.join('、')
 }
 
 /** 可选编组 id：`null` = 清除，缺省 = 不设置；给值必须是正整数。 */
@@ -3743,7 +3963,7 @@ export function groupBatchAssignRequest(
   for (const member of groupMembers) {
     const reason = batchFieldSkipReason(field, member, sectionTarget)
     if (reason !== undefined) {
-      skipped.push({ id: member.id, kind: String(member.kind ?? '?'), reason })
+      skipped.push({ id: member.id, kind: String(member.kind ?? '?'), target: 'member', reason })
       continue
     }
     const parsed = parseMemberUpdate(rawPatch, document, member)
@@ -3755,6 +3975,29 @@ export function groupBatchAssignRequest(
     }
     patches.push({ id: member.id, patch: parsed.patch })
   }
+  // 连接 / 节点引用不是构件：批量赋值没有可作用的属性，逐项如实计入 skipped。
+  for (const link of document.links ?? []) {
+    if (!Array.isArray(link.groupIds) || !link.groupIds.includes(groupId)) continue
+    skipped.push({
+      id: link.id,
+      kind: 'link',
+      target: 'link',
+      reason:
+        '连接不是构件：没有截面 / 材料 / 端部释放 / 面行为可赋值；连接只参与编组与显示' +
+        '（不参与施工阶段，也不进分析单元表）。',
+    })
+  }
+  const nodeRefs = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
+  for (const [index, point] of nodeRefs.entries()) {
+    skipped.push({
+      id: index + 1,
+      kind: 'node',
+      target: 'node',
+      point,
+      reason: '节点按坐标引用、不是构件：没有可批量赋值的属性（节点只参与编组与选择高亮）。',
+    })
+  }
+
   if (issues.length > 0) return fail(issues)
   if (patches.length === 0) {
     const kinds = [...new Set(groupMembers.map((member) => batchKindLabel(member.kind)))].join('、')
@@ -3789,7 +4032,7 @@ export function groupBatchAssignRequest(
   }
   const notes = [
     `已对编组「${String(group.name ?? `#${groupId}`)}」的 ${patches.length} 个构件批量赋值` +
-      (skipped.length === 0 ? '' : `，跳过 ${skipped.length} 个不适用构件`) +
+      (skipped.length === 0 ? '' : `，跳过 ${skipped.length} 个不适用成员对象（构件 / 连接 / 节点）`) +
       '（一次撤销可整批回退）',
   ]
   return {
