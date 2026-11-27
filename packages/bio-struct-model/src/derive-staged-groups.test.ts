@@ -16,7 +16,7 @@ import type {
   Group,
   LoadPattern,
   MaterialDef,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -24,7 +24,7 @@ import { deriveAnalysisModel } from './derive.ts'
 import type { DerivedStage } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 4,
   name: '400×400',
   shape: 'rect',
@@ -95,7 +95,8 @@ function document(
   }
   return {
     name: '三段悬臂（按组）',
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     members,
     groups: [...groupList],

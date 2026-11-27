@@ -64,7 +64,7 @@ import type {
   NodalLoad,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -358,7 +358,7 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     )
   }
 
-  const sections: SectionDef[] = [
+  const frameSections: FrameSectionDef[] = [
     { id: columnSectionId, name: '柱 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } },
     { id: beamSectionId, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
   ]
@@ -417,7 +417,8 @@ export function buildBenchDocument(options: BenchModelOptions): ProjectDocument 
     codes: [],
     nextId: loadCaseId + 1,
     members,
-    sections,
+    frameSections,
+    surfaceSections: [],
     materials,
     groups: [],
     supports,

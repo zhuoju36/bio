@@ -253,7 +253,7 @@ export interface DocumentValidationResult {
   readonly ok: boolean
   readonly issues: readonly DocumentIssue[]
   /** 来源版本（v4 起恒为 undefined；兼容位，P3 删除）。 */
-  readonly migratedFrom?: 4
+  readonly migratedFrom?: 4 | 5
 }
 
 export function validateDocumentRequest(raw: unknown): DocumentValidationResult {

@@ -25,6 +25,7 @@ import {
   normalizeNodeRefs,
   rigidLinkDofList,
   supportAxesResiduals,
+  sectionCategoryOfMemberKind,
   timeFunctionWaveformIssues,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -45,11 +46,13 @@ import type {
   MemberEnd,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SectionCategory,
   SixDof,
   Support,
   SupportPreset,
   SurfaceCorners,
+  SurfaceSectionDef,
   TimeFunction,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -496,7 +499,8 @@ const DEFAULT_ANALYSIS_CONFIG: AnalysisConfig = {
 /** 顶层集合字段（F1 的最小可开性检查与 `maxEntityId` 共用）。 */
 const DOCUMENT_COLLECTIONS = [
   'members',
-  'sections',
+  'frameSections',
+  'surfaceSections',
   'materials',
   'groups',
   'supports',
@@ -875,9 +879,9 @@ export function assertOpenable(document: unknown): asserts document is ProjectDo
   if (document['formatVersion'] !== FORMAT_VERSION) {
     throw new Error(
       `format-version-unsupported: 文档格式版本 ${describeValue(document['formatVersion'])} 不受支持` +
-        `（本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5）；已拒绝打开，` +
+        `（本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5 | v6）；已拒绝打开，` +
         '避免按错误结构读取数据后仍然算出结果。' +
-        'v4 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
+        'v4 / v5 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
         '更早的版本是破坏性变更（ADR-0024），需要重建。',
     )
   }
@@ -925,9 +929,9 @@ const FILE_LEVEL_ERROR_CODES: ReadonlySet<string> = new Set([
  * 内置特化一个都不装，没装配的项目特化只报 warning（ADR-0017 §五）。
  */
 /**
- * 打开路径的版本迁移：v4 → v5（ADR-0028），v5 幂等原样返回。
+ * 打开路径的版本迁移：v4 → v5 → v6（ADR-0028 + ADR-0045），v6 幂等原样返回。
  *
- * 迁移错误（非对象 / 版本不在 4 | 5）原样抛给调用方：错误码 / 文案与
+ * 迁移错误（非对象 / 版本不在 4 | 5 | 6）原样抛给调用方：错误码 / 文案与
  * `assertOpenable` 的 `document-malformed` / `format-version-unsupported` 同一口径，
  * 且迁移函数不做业务校验，畸形集合仍由 `validateProjectDocument` 报告。
  */
@@ -937,9 +941,11 @@ function migrateOpenDocument(document: unknown): {
 } {
   if (!isRecord(document)) return { document, issues: [] }
   const version: unknown = document['formatVersion']
-  // 只把"可能是 v4 / v5"的输入交给迁移；其余版本（含缺失）保持原样，
+  // 只把"可能是 v4 / v5 / v6"的输入交给迁移；其余版本（含缺失）保持原样，
   // 让 `assertOpenable` 报出与既有行为一致的文件层错误。
-  if (version !== 4 && version !== FORMAT_VERSION) return { document, issues: [] }
+  if (version !== 4 && version !== 5 && version !== FORMAT_VERSION) {
+    return { document, issues: [] }
+  }
   const migrated = migrateProjectDocument(document)
   return { document: migrated.document, issues: migrated.issues }
 }
@@ -973,9 +979,12 @@ function maxEntityId(model: StructModel): number {
   let max = 0
   const collections = [
     requireCollection(model.members, 'members'),
-    model.sections === undefined
+    model.frameSections === undefined
       ? []
-      : requireCollection(model.sections, 'sections'),
+      : requireCollection(model.frameSections, 'frameSections'),
+    model.surfaceSections === undefined
+      ? []
+      : requireCollection(model.surfaceSections, 'surfaceSections'),
     model.materials === undefined
       ? []
       : requireCollection(model.materials, 'materials'),
@@ -1032,7 +1041,15 @@ function normalizeDocument(model: StructModel): ProjectDocument {
       ...normalizeMemberDefinition(member),
       id: member.id,
     })),
-    sections: model.sections === undefined ? [] : requireCollection(model.sections, 'sections'),
+    // 两类截面是**独立集合**（ADR-0045）：缺省都写空数组，往返不丢字段。
+    frameSections:
+      model.frameSections === undefined
+        ? []
+        : requireCollection(model.frameSections, 'frameSections'),
+    surfaceSections:
+      model.surfaceSections === undefined
+        ? []
+        : requireCollection(model.surfaceSections, 'surfaceSections'),
     materials:
       model.materials === undefined ? [] : requireCollection(model.materials, 'materials'),
     groups: model.groups === undefined ? [] : requireCollection(model.groups, 'groups'),
@@ -1873,14 +1890,50 @@ export class StructModelStore {
     return findBy(this.#doc.members, id)
   }
 
-  /** 全部截面定义。 */
-  sections(): readonly SectionDef[] {
-    return this.#doc.sections
+  /** 全部框架截面定义。 */
+  frameSections(): readonly FrameSectionDef[] {
+    return this.#doc.frameSections
   }
 
-  /** 按 id 取截面定义。 */
-  getSection(id: number): SectionDef | undefined {
-    return findBy(this.#doc.sections, id)
+  /** 全部面截面定义。 */
+  surfaceSections(): readonly SurfaceSectionDef[] {
+    return this.#doc.surfaceSections
+  }
+
+  /** 按 id 取框架截面。 */
+  getFrameSection(id: number): FrameSectionDef | undefined {
+    return findBy(this.#doc.frameSections, id)
+  }
+
+  /** 按 id 取面截面。 */
+  getSurfaceSection(id: number): SurfaceSectionDef | undefined {
+    return findBy(this.#doc.surfaceSections, id)
+  }
+
+  /**
+   * 按类别 + id 取截面定义。
+   *
+   * 唯一入口：调用方**必须**先知道要哪一类（通常来自构件 `kind` 或界面上的
+   * 两个入口）。给一个不分类别的 `getSection(id)` 会让"框架构件取到面截面"
+   * 重新变成可能——那正是拆成两个集合要消灭的错误（ADR-0045）。
+   */
+  sectionById(category: 'frame', id: number): FrameSectionDef | undefined
+  sectionById(category: 'surface', id: number): SurfaceSectionDef | undefined
+  sectionById(
+    category: SectionCategory,
+    id: number,
+  ): FrameSectionDef | SurfaceSectionDef | undefined
+  sectionById(
+    category: SectionCategory,
+    id: number,
+  ): FrameSectionDef | SurfaceSectionDef | undefined {
+    return category === 'frame' ? this.getFrameSection(id) : this.getSurfaceSection(id)
+  }
+
+  /** 构件 `kind` 对应的截面类别（`solid` 返回 `undefined`）。 */
+  sectionCategoryOf(memberId: number): SectionCategory | undefined {
+    const member = this.get(memberId)
+    return member === undefined ? undefined : sectionCategoryOfMemberKind(member.kind)
   }
 
   /** 全部材料定义。 */
@@ -2271,10 +2324,27 @@ export class StructModelStore {
   setSection(id: number, sectionId: number | undefined): void {
     const member = this.get(id)
     if (!member) throw new Error(`未知构件: ${id}`)
-    if (sectionId !== undefined && this.getSection(sectionId) === undefined) {
-      throw new Error(
-        `构件 ${id} 不能引用不存在的截面 ${sectionId}：请先创建该截面定义，或改引用到已有截面。`,
-      )
+    if (sectionId !== undefined) {
+      // 按构件 `kind` 选集合：把面截面 id 赋给框架构件在这里就被拒绝，
+      // 不等校验、更不等求解（ADR-0045 的核心要求）。
+      const category = sectionCategoryOfMemberKind(member.kind)
+      if (category === undefined) {
+        throw new Error(
+          `构件 ${id}（${describeValue(member.kind)}）不引用截面；` +
+            'solid 的刚度只由材料与顶点几何决定，请删除 sectionId 而不是给它赋值。',
+        )
+      }
+      if (this.sectionById(category, sectionId) === undefined) {
+        const other = category === 'frame' ? this.getSurfaceSection(sectionId) : this.getFrameSection(sectionId)
+        throw new Error(
+          `构件 ${id}（${String(member.kind)}）不能引用` +
+            (other === undefined
+              ? `不存在的${category === 'frame' ? '框架' : '面'}截面 ${sectionId}`
+              : `${category === 'frame' ? '面' : '框架'}截面 ${sectionId}`) +
+            `：${category === 'frame' ? '框架构件只能引用框架截面' : '面构件只能引用面截面'}，` +
+            '请先创建对应类别的截面定义，或改引用到已有截面。',
+        )
+      }
     }
     const previous = member.sectionId
     if (previous === sectionId) return
@@ -3352,27 +3422,27 @@ export class StructModelStore {
     )
   }
 
-  /* ─────────────────────────── 截面定义 CRUD ─────────────────────────── */
+  /* ─────────────────── 截面定义 CRUD（框架 / 面两套） ─────────────────── */
 
   /**
-   * 新建截面定义，返回分配到的 id。
+   * 新建框架截面，返回分配到的 id。
    *
-   * id 走契约包的 `allocateEntityId`（单一 `nextId` 高水位），删除不回退；
-   * 一次调用 = 一个撤销步。
+   * id 走契约包的 `allocateEntityId`（单一 `nextId` 高水位，两类截面共享，
+   * ADR-0045），删除不回退；一次调用 = 一个撤销步。
    */
-  addSection(definition: Omit<SectionDef, 'id'>): number {
+  addFrameSection(definition: Omit<FrameSectionDef, 'id'>): number {
     this.#assertNextIdFresh()
     let createdId = 0
     this.#runCommand(
-      defineCommand(`新建截面 ${definition.name}`, () => {
+      defineCommand(`新建框架截面 ${definition.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
         createdId = allocation.id
-        const section: SectionDef = { ...definition, id: allocation.id }
+        const section: FrameSectionDef = { ...definition, id: allocation.id }
         this.#doc = {
           ...before,
           nextId: allocation.nextId,
-          sections: [...before.sections, section],
+          frameSections: [...before.frameSections, section],
         }
         return () => {
           // 撤销"新建"要把计数器也退回去：否则重做会换一个 id，
@@ -3381,7 +3451,7 @@ export class StructModelStore {
           this.#doc = {
             ...this.#doc,
             nextId: before.nextId,
-            sections: removeById(this.#doc.sections, allocation.id),
+            frameSections: removeById(this.#doc.frameSections, allocation.id),
           }
         }
       }),
@@ -3389,51 +3459,125 @@ export class StructModelStore {
     return createdId
   }
 
-  /** 整体替换一个截面定义——可撤销；引用了它的构件会失效。 */
-  updateSection(id: number, definition: Omit<SectionDef, 'id'>): void {
-    const previous = this.getSection(id)
-    if (!previous) throw new Error(`未知截面: ${id}`)
-    const next: SectionDef = { ...definition, id }
+  /** 新建面截面（只有厚度口径），返回分配到的 id。 */
+  addSurfaceSection(definition: Omit<SurfaceSectionDef, 'id'>): number {
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.#runCommand(
+      defineCommand(`新建面截面 ${definition.name}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const section: SurfaceSectionDef = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          surfaceSections: [...before.surfaceSections, section],
+        }
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            nextId: before.nextId,
+            surfaceSections: removeById(this.#doc.surfaceSections, allocation.id),
+          }
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /** 整体替换一个框架截面——可撤销；引用了它的框架构件会失效。 */
+  updateFrameSection(id: number, definition: Omit<FrameSectionDef, 'id'>): void {
+    const previous = this.getFrameSection(id)
+    if (!previous) throw new Error(`未知框架截面: ${id}`)
+    const next: FrameSectionDef = { ...definition, id }
 
     this.#runCommand(
-      defineCommand(`改截面 ${id}`, () => {
-        this.#doc = { ...this.#doc, sections: replaceById(this.#doc.sections, next) }
-        this.#invalidateSectionUsers(id)
+      defineCommand(`改框架截面 ${id}`, () => {
+        this.#doc = { ...this.#doc, frameSections: replaceById(this.#doc.frameSections, next) }
+        this.#invalidateSectionUsers('frame', id)
         return () => {
-          this.#doc = { ...this.#doc, sections: replaceById(this.#doc.sections, previous) }
-          this.#invalidateSectionUsers(id)
+          this.#doc = { ...this.#doc, frameSections: replaceById(this.#doc.frameSections, previous) }
+          this.#invalidateSectionUsers('frame', id)
+        }
+      }),
+    )
+  }
+
+  /** 整体替换一个面截面——可撤销；引用了它的面构件会失效。 */
+  updateSurfaceSection(id: number, definition: Omit<SurfaceSectionDef, 'id'>): void {
+    const previous = this.getSurfaceSection(id)
+    if (!previous) throw new Error(`未知面截面: ${id}`)
+    const next: SurfaceSectionDef = { ...definition, id }
+
+    this.#runCommand(
+      defineCommand(`改面截面 ${id}`, () => {
+        this.#doc = { ...this.#doc, surfaceSections: replaceById(this.#doc.surfaceSections, next) }
+        this.#invalidateSectionUsers('surface', id)
+        return () => {
+          this.#doc = { ...this.#doc, surfaceSections: replaceById(this.#doc.surfaceSections, previous) }
+          this.#invalidateSectionUsers('surface', id)
         }
       }),
     )
   }
 
   /**
-   * 删除截面定义——可撤销。
+   * 删除框架截面——可撤销。
    *
    * **仍被构件引用时拒绝删除**，而不是级联清空引用：级联会让二十根梁悄悄
    * 变成"没有截面"，下一次显式派生才炸，而报告里看不出是谁删的。
    * 错误信息列出引用它的构件，用户先改引用再删。
    */
-  removeSection(id: number): void {
-    const section = this.getSection(id)
-    if (!section) throw new Error(`未知截面: ${id}`)
-    const references = this.#doc.members.filter((member) => member.sectionId === id)
-    if (references.length > 0) {
-      const names = references.map((member) => `${member.id}（${member.name ?? member.kind}）`).join('、')
-      throw new Error(
-        `截面 ${section.name}（id ${id}）仍被 ${references.length} 个构件引用：${names}。` +
-          '请先把这些构件的 sectionId 改到别的截面或清除，再删除该截面定义。',
-      )
-    }
-    const before = this.#doc.sections
+  removeFrameSection(id: number): void {
+    const section = this.getFrameSection(id)
+    if (!section) throw new Error(`未知框架截面: ${id}；可能已被删除。`)
+    this.#assertSectionUnreferenced('frame', id, section.name)
 
     this.#runCommand(
-      defineCommand(`删截面 ${id}`, () => {
-        this.#doc = { ...this.#doc, sections: removeById(this.#doc.sections, id) }
+      defineCommand(`删框架截面 ${id}`, () => {
+        this.#doc = { ...this.#doc, frameSections: removeById(this.#doc.frameSections, id) }
         return () => {
-          this.#doc = { ...this.#doc, sections: before }
+          this.#doc = {
+            ...this.#doc,
+            frameSections: [...this.#doc.frameSections, section],
+          }
         }
       }),
+    )
+  }
+
+  /** 删除面截面——可撤销；被面构件引用时拒绝删除（理由同上）。 */
+  removeSurfaceSection(id: number): void {
+    const section = this.getSurfaceSection(id)
+    if (!section) throw new Error(`未知面截面: ${id}；可能已被删除。`)
+    this.#assertSectionUnreferenced('surface', id, section.name)
+
+    this.#runCommand(
+      defineCommand(`删面截面 ${id}`, () => {
+        this.#doc = { ...this.#doc, surfaceSections: removeById(this.#doc.surfaceSections, id) }
+        return () => {
+          this.#doc = {
+            ...this.#doc,
+            surfaceSections: [...this.#doc.surfaceSections, section],
+          }
+        }
+      }),
+    )
+  }
+
+  /** 删除前的引用检查：只查**同类**构件。 */
+  #assertSectionUnreferenced(category: SectionCategory, id: number, name: string): void {
+    const references = this.#doc.members.filter(
+      (member) =>
+        member.sectionId === id && sectionCategoryOfMemberKind(member.kind) === category,
+    )
+    if (references.length === 0) return
+    const names = references.map((member) => `${member.id}（${member.name ?? member.kind}）`).join('、')
+    const label = category === 'frame' ? '框架截面' : '面截面'
+    throw new Error(
+      `${label} ${name}（id ${id}）仍被 ${references.length} 个构件引用：${names}。` +
+        '请先把这些构件的 sectionId 改到别的截面或清除，再删除该截面定义。',
     )
   }
 
@@ -4948,9 +5092,11 @@ export class StructModelStore {
   }
 
   /** 引用了某截面的构件全部失效。 */
-  #invalidateSectionUsers(sectionId: number): void {
+  #invalidateSectionUsers(category: SectionCategory, sectionId: number): void {
     for (const member of this.#doc.members) {
-      if (member.sectionId === sectionId) this.invalidateMember(member.id)
+      if (member.sectionId !== sectionId) continue
+      if (sectionCategoryOfMemberKind(member.kind) !== category) continue
+      this.invalidateMember(member.id)
     }
   }
 
@@ -5056,11 +5202,30 @@ export class StructModelStore {
           '请修正控制点，让首末端点落在不同位置。',
       )
     }
-    if (definition.sectionId !== undefined && this.getSection(definition.sectionId) === undefined) {
-      throw new Error(
-        `构件不能引用不存在的截面 ${definition.sectionId}：请先创建该截面定义，` +
-          '或改引用到已有截面（批量改截面正是引用化的目的）。',
-      )
+    if (definition.sectionId !== undefined) {
+      // 新增/修改构件的引用守卫按 `kind` 选集合（ADR-0045）：
+      // 把面截面 id 赋给框架构件在编辑入口就失败，不留下"能存、求解才炸"的文档。
+      const category = sectionCategoryOfMemberKind(definition.kind)
+      if (category === undefined) {
+        throw new Error(
+          `构件（${describeValue(definition.kind)}）不引用截面：` +
+            'solid 的刚度只由材料与顶点几何决定，请删除 sectionId。',
+        )
+      }
+      if (this.sectionById(category, definition.sectionId) === undefined) {
+        const other =
+          category === 'frame'
+            ? this.getSurfaceSection(definition.sectionId)
+            : this.getFrameSection(definition.sectionId)
+        throw new Error(
+          `构件不能引用${other === undefined ? '不存在的' : '另一类别的'}` +
+            `${category === 'frame' ? '框架' : '面'}截面 ${definition.sectionId}：` +
+            (other === undefined
+              ? '请先创建该截面定义，或改引用到已有截面（批量改截面正是引用化的目的）。'
+              : `${category === 'frame' ? '框架构件只能引用框架截面' : '面构件只能引用面截面'}，` +
+                '请新建一条对应类别的截面并改指向它。'),
+        )
+      }
     }
     if (
       definition.materialId !== undefined &&

@@ -15,7 +15,8 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   Support,
   SupportAxes,
 } from './document.ts'
@@ -64,10 +65,11 @@ function baseDocument(): ProjectDocument {
         materialId: 1,
       },
     ],
-    sections: [
+    frameSections: [
       { id: 1, name: 'KL-1 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
       { id: 2, name: 'KZ-1 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
+    surfaceSections: [],
     materials: [
       {
         id: 1,
@@ -163,7 +165,7 @@ function librarySection(
   id: number,
   entryId: string,
   libraryVersion = '2024-11',
-): SectionDef {
+): FrameSectionDef {
   return {
     id,
     name: entryId,
@@ -422,7 +424,8 @@ test('每类实体的 id 重复都被检出', () => {
   const bad: ProjectDocument = {
     ...doc,
     members: [...doc.members, { ...first(doc.members) }],
-    sections: [...doc.sections, { ...first(doc.sections) }],
+    frameSections: [...doc.frameSections, { ...first(doc.frameSections) }],
+    surfaceSections: [],
     materials: [...doc.materials, { ...first(doc.materials) }],
     groups: [...doc.groups, { ...first(doc.groups) }],
     supports: [...doc.supports, { ...first(doc.supports) }],
@@ -459,7 +462,7 @@ test('构件引用不存在的截面与材料被检出（subject 指向引用方
   }
   const issues = validateProjectIssues(bad, baseRegistries())
 
-  const sectionIssue = issues.find((issue) => issue.code === 'section-missing')
+  const sectionIssue = issues.find((issue) => issue.code === 'frame-section-missing')
   assert.equal(sectionIssue?.subject, 1)
   assert.match(sectionIssue?.message ?? '', /99/)
   const materialIssue = issues.find((issue) => issue.code === 'material-missing')
@@ -557,7 +560,8 @@ test('每类实体 id 必须是正整数', () => {
   const bad: ProjectDocument = {
     ...doc,
     members: [{ ...first(doc.members), id: 0 }, ...doc.members.slice(1)],
-    sections: [{ ...first(doc.sections), id: -1 }, ...doc.sections.slice(1)],
+    frameSections: [{ ...first(doc.frameSections), id: -1 }, ...doc.frameSections.slice(1)],
+    surfaceSections: [],
     materials: [{ ...first(doc.materials), id: 2.5 }],
     groups: [{ ...first(doc.groups), id: Number.NaN }],
     supports: [{ ...first(doc.supports), id: 0 }],
@@ -1691,7 +1695,7 @@ test('同一材料库条目但库版本不同：独立的 version-mismatch，不
 test('同一截面库条目、定义一致时视为复用，不报警', () => {
   const doc = baseDocument()
   const sections = [librarySection(1, 'HW300x300'), librarySection(2, 'HW300x300')]
-  const issues = validateProjectIssues({ ...doc, sections }, baseRegistries())
+  const issues = validateProjectIssues({ ...doc, frameSections: sections }, baseRegistries())
 
   assert.equal(issues.some((candidate) => candidate.code === 'section-origin-modified'), false)
   assert.equal(issues.some((candidate) => candidate.code === 'section-origin-version-mismatch'), false)
@@ -1699,12 +1703,12 @@ test('同一截面库条目、定义一致时视为复用，不报警', () => {
 
 test('同一截面库条目被手工改过：section-origin-modified', () => {
   const doc = baseDocument()
-  const changed: SectionDef = {
+  const changed: FrameSectionDef = {
     ...librarySection(2, 'HW300x300'),
     params: { h: 0.35, b: 0.3, tw: 0.01, tf: 0.015 },
   }
   const issues = validateProjectIssues(
-    { ...doc, sections: [librarySection(1, 'HW300x300'), changed] },
+    { ...doc, frameSections: [librarySection(1, 'HW300x300'), changed] },
     baseRegistries(),
   )
 
@@ -1720,7 +1724,7 @@ test('同一截面库条目但库版本不同：section-origin-version-mismatch'
     librarySection(1, 'HW300x300', '2024-11'),
     librarySection(2, 'HW300x300', '2024-12'),
   ]
-  const issues = validateProjectIssues({ ...doc, sections }, baseRegistries())
+  const issues = validateProjectIssues({ ...doc, frameSections: sections }, baseRegistries())
 
   const issue = issues.find((candidate) => candidate.code === 'section-origin-version-mismatch')
   assert.equal(issue?.severity, 'warning')
@@ -1730,7 +1734,7 @@ test('同一截面库条目但库版本不同：section-origin-version-mismatch'
 
 test('F3：非法 origin 报 warning，不静默当成无来源', () => {
   const doc = baseDocument()
-  const section2 = first(doc.sections.filter((section) => section.id === 2))
+  const section2 = first(doc.frameSections.filter((section) => section.id === 2))
   const report = validateProjectDocument(
     imported({
       materials: [
@@ -1744,10 +1748,11 @@ test('F3：非法 origin 报 warning，不静默当成无来源', () => {
           origin: { kind: 'library', libraryId: 'gb-basic' },
         },
       ],
-      sections: [
+      frameSections: [
         { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 }, origin: { kind: 'unknown' } },
         section2,
       ],
+      surfaceSections: [],
     }),
     baseRegistries(),
   )
@@ -1773,13 +1778,14 @@ test('F3：非法 origin 报 warning，不静默当成无来源', () => {
   )
 })
 
-test('SectionDef.properties 缺项或非正被检出，完整正数通过', () => {
+test('FrameSectionDef.properties 缺项或非正被检出，完整正数通过', () => {
   const doc = baseDocument()
   const bad = imported({
-    sections: [
+    frameSections: [
       { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 }, properties: { A: 0.18 } },
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 }, properties: { A: 0, Iu: -1, Iv: 1, J: 1 } },
     ],
+    surfaceSections: [],
   })
   const badIssues = validateProjectIssues(bad, baseRegistries()).filter(
     (candidate) => candidate.code === 'section-properties-invalid',
@@ -1790,7 +1796,7 @@ test('SectionDef.properties 缺项或非正被检出，完整正数通过', () =
   assert.match(badIssues[0]?.message ?? '', /A\/Iu\/Iv\/J/)
 
   const good = imported({
-    sections: [
+    frameSections: [
       {
         id: 1,
         name: 'S1',
@@ -1806,6 +1812,7 @@ test('SectionDef.properties 缺项或非正被检出，完整正数通过', () =
         properties: { A: 0.16, Iu: 0.00213, Iv: 0.00213, J: 0.0036 },
       },
     ],
+    surfaceSections: [],
   })
   assert.equal(
     validateProjectIssues(good, baseRegistries()).some(
@@ -1817,7 +1824,7 @@ test('SectionDef.properties 缺项或非正被检出，完整正数通过', () =
 
 test('截面形状：已知形状的完整参数通过校验（不需要 properties）', () => {
   const doc = imported({
-    sections: [
+    frameSections: [
       // 十个形状各来一条合法参数：校验不能把"有公式可算"的形状误报成缺特性。
       { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 } },
       { id: 2, name: 'S2', shape: 'circle', params: { d: 0.5 } },
@@ -1841,6 +1848,7 @@ test('截面形状：已知形状的完整参数通过校验（不需要 propert
         ],
       },
     ],
+    surfaceSections: [],
   })
   const sectionIssues = validateProjectIssues(doc, baseRegistries()).filter((issue) =>
     issue.code.startsWith('section-'),
@@ -1850,7 +1858,7 @@ test('截面形状：已知形状的完整参数通过校验（不需要 propert
 
 test('截面形状：缺必备参数、参数非正、未知参数键分别报 error / error / warning', () => {
   const doc = imported({
-    sections: [
+    frameSections: [
       // 缺 tw / tf（形状 h 的腹板厚与翼缘厚）
       { id: 1, name: '缺腹板', shape: 'h', params: { h: 0.3, b: 0.3 } },
       // 尺寸填成负数
@@ -1858,6 +1866,7 @@ test('截面形状：缺必备参数、参数非正、未知参数键分别报 e
       // 拼错的键（bf 应是 b 在 rect 里，或 t 在 box 里）
       { id: 3, name: '拼错键', shape: 'box', params: { b: 0.2, h: 0.2, t: 0.012, thickness: 0.01 } },
     ],
+    surfaceSections: [],
   })
   const issues = validateProjectIssues(doc, baseRegistries())
   const missing = issues.find((issue) => issue.code === 'section-params-missing')
@@ -1880,17 +1889,18 @@ test('截面形状：缺必备参数、参数非正、未知参数键分别报 e
 
 test('截面形状：未知形状在"没有 properties"时是 error、"有 properties"时降级为 warning', () => {
   const computableByProperties = imported({
-    sections: [
+    frameSections: [
       {
         id: 1,
         name: '旧形状名',
-        shape: 'H' as unknown as SectionDef['shape'],
+        shape: 'H' as unknown as FrameSectionDef['shape'],
         params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
         properties: { A: 0.0117, Iu: 1.9933e-4, Iv: 6.752e-5, J: 7.65e-7 },
       },
       // 构件 2 引用的截面，保持文档其余部分自洽（否则会混进 section-missing）。
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
+    surfaceSections: [],
   })
   const withProperties = validateProjectIssues(computableByProperties, baseRegistries())
   const warning = withProperties.find((issue) => issue.code === 'section-shape-unknown')
@@ -1899,15 +1909,16 @@ test('截面形状：未知形状在"没有 properties"时是 error、"有 prope
   assert.match(warning?.message ?? '', /rect \/ circle \/ ring/u, '消息给出可用形状清单')
 
   const withoutProperties = imported({
-    sections: [
+    frameSections: [
       {
         id: 1,
         name: '算不出的形状',
-        shape: 'I-beam' as unknown as SectionDef['shape'],
+        shape: 'I-beam' as unknown as FrameSectionDef['shape'],
         params: { h: 0.3, b: 0.2 },
       },
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
+    surfaceSections: [],
   })
   const error = validateProjectIssues(withoutProperties, baseRegistries()).find(
     (issue) => issue.code === 'section-shape-unknown',
@@ -1954,7 +1965,8 @@ function compositeDocument(section: Record<string, unknown>): ProjectDocument {
   const doc = baseDocument()
   return {
     ...doc,
-    sections: [section as unknown as SectionDef, doc.sections[1]!],
+    frameSections: [section as unknown as FrameSectionDef, doc.frameSections[1]!],
+    surfaceSections: [],
     materials: [...doc.materials, STEEL_MATERIAL],
   }
 }
@@ -2101,7 +2113,7 @@ test('组合截面：offset 必须是两个有限数；polygon 分区要有合�
 
 test('组合截面：非 composite 却给了 parts 报 error（避免分区被静默忽略）', () => {
   const doc = imported({
-    sections: [
+    frameSections: [
       {
         id: 1,
         name: '矩形误给分区',
@@ -2111,6 +2123,7 @@ test('组合截面：非 composite 却给了 parts 报 error（避免分区被�
       },
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
+    surfaceSections: [],
   })
   const issue = validateProjectIssues(doc, baseRegistries()).find(
     (candidate) => candidate.code === 'section-parts-unexpected',
@@ -2174,12 +2187,13 @@ test('组合截面：畸形 parts（不是数组 / 分区是 null）只报问题
 
 test('截面主轴转角：非有限数或越界被检出，π/2 合法、−π/2 不合法', () => {
   const doc = imported({
-    sections: [
+    frameSections: [
       { id: 1, name: '越界', shape: 'rect', params: { b: 0.3, h: 0.6 }, principalAngle: 1.6 },
       { id: 2, name: 'NaN', shape: 'rect', params: { b: 0.3, h: 0.6 }, principalAngle: Number.NaN },
       { id: 3, name: '上边界', shape: 'angle', params: { a: 0.1, b: 0.1, t: 0.01 }, principalAngle: Math.PI / 2 },
       { id: 4, name: '下边界', shape: 'angle', params: { a: 0.1, b: 0.1, t: 0.01 }, principalAngle: -Math.PI / 2 },
     ],
+    surfaceSections: [],
   })
   const issues = validateProjectIssues(doc, baseRegistries()).filter(
     (issue) => issue.code === 'section-principal-angle-invalid',
@@ -2195,7 +2209,7 @@ test('截面主轴转角：非有限数或越界被检出，π/2 合法、−π/
 
 test('截面形状：多边形缺轮廓或轮廓点非法被检出', () => {
   const doc = imported({
-    sections: [
+    frameSections: [
       { id: 1, name: '缺轮廓', shape: 'polygon', params: {} },
       {
         id: 2,
@@ -2219,6 +2233,7 @@ test('截面形状：多边形缺轮廓或轮廓点非法被检出', () => {
         ],
       },
     ],
+    surfaceSections: [],
   })
   const issues = validateProjectIssues(doc, baseRegistries()).filter(
     (issue) => issue.code === 'section-outline-invalid',
@@ -2233,7 +2248,7 @@ test('截面形状：多边形缺轮廓或轮廓点非法被检出', () => {
 
 test('截面形状：给了 properties 时不再要求 params 齐全（显式特性是权威值）', () => {
   const doc = imported({
-    sections: [
+    frameSections: [
       {
         id: 1,
         name: '只有特性',
@@ -2243,6 +2258,7 @@ test('截面形状：给了 properties 时不再要求 params 齐全（显式特
       },
       { id: 2, name: 'S2', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
+    surfaceSections: [],
   })
   const issues = validateProjectIssues(doc, baseRegistries()).filter((issue) =>
     issue.code.startsWith('section-'),
@@ -2363,7 +2379,7 @@ test('删除最高 id 后 nextId 不回退：已删除的编号不会被重新�
   const edited: ProjectDocument = {
     ...doc,
     members: doc.members.filter((member) => member.id !== 2),
-    sections: doc.sections.filter((section) => section.id !== 2),
+    frameSections: doc.frameSections.filter((section) => section.id !== 2),
     supports: doc.supports.filter((support) => support.target.member !== 2),
     loadCases: doc.loadCases.filter((loadCase) => loadCase.name !== '活载'),
     loadCombinations: [{ ...combination, factors: remainingFactors }],
@@ -2463,7 +2479,8 @@ test('空文档是合法的（没有任何实体时 nextId 可以是 1）', () =
     codes: [],
     nextId: 1,
     members: [],
-    sections: [],
+    frameSections: [],
+    surfaceSections: [],
     materials: [],
     groups: [],
     supports: [],
@@ -2767,7 +2784,7 @@ test('多个问题一次性全部返回，而不是只报第一个', () => {
   const found = new Set(codes(validateProjectIssues(bad, baseRegistries())))
 
   assert.ok(found.has('conventions-mismatch'))
-  assert.ok(found.has('section-missing'))
+  assert.ok(found.has('frame-section-missing'))
   assert.ok(found.has('group-kind-unknown'))
 })
 
@@ -2786,9 +2803,10 @@ function docWithSlab(
   const base = baseDocument()
   return imported({
     nextId: 4,
-    sections: [
-      ...base.sections,
-      { id: 3, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 }, ...sectionOverrides },
+    frameSections: [...base.frameSections],
+    // 板用的截面进 surfaceSections（面截面只有厚度，没有 shape）。
+    surfaceSections: [
+      { id: 3, name: '板 t=200', params: { thickness: 0.2 }, ...sectionOverrides },
     ],
     members: [
       ...base.members,
@@ -3174,11 +3192,10 @@ test('surface.behavior = none：同一截面同时被 shell 面与只导荷面�
   const base = baseDocument()
   const doc = imported({
     nextId: 5,
-    sections: [
-      ...base.sections,
-      { id: 3, name: '面 t=200', shape: 'rect', params: { thickness: 0.2 } },
-      { id: 4, name: '只导荷面（同截面）', shape: 'rect', params: {} },
-    ],
+    frameSections: [...base.frameSections],
+    // 同一条面截面（id 4，缺厚度）同时被 shell 面与只导荷面引用：
+    // shell 侧需要厚度，所以仍要报 section-thickness-missing。
+    surfaceSections: [{ id: 4, name: '面（缺厚度）', params: {} }],
     members: [
       ...base.members,
       {
@@ -3246,10 +3263,11 @@ function docWithTaper(
   if (beam === undefined) throw new Error('测试夹具缺梁')
   return imported({
     nextId: 4,
-    sections: [
-      ...base.sections,
+    frameSections: [
+      ...base.frameSections,
       { id: 3, name: 'KL-2 300×300', shape: 'rect', params: { b: 0.3, h: 0.3 } },
     ],
+    surfaceSections: [],
     members: [
       {
         ...beam,
@@ -3385,7 +3403,7 @@ test('变截面：at 非有限 / 越界报 error，且不因一个坏桩号漏�
     }),
     baseRegistries(),
   )
-  const missing = dangling.issues.find((candidate) => candidate.code === 'section-missing')
+  const missing = dangling.issues.find((candidate) => candidate.code === 'frame-section-missing')
   assert.equal(missing?.severity, 'error')
   assert.ok(missing?.message.includes('taper.stations[1]'), '文案必须指出是哪个桩号悬空')
 })
@@ -3862,7 +3880,7 @@ test('端部释放：P-Δ（solution: p-delta）走线性 frame3d，不按共旋
 
 test('端部释放：v5 文档写出 → 读回仍是同一份释放', () => {
   const doc = withFirstMember({ releases: { i: ['ry', 'rz'] } })
-  assert.equal(doc.formatVersion, 5, 'releases 形状不变，v5 沿用')
+  assert.equal(doc.formatVersion, 6, 'releases 形状不变，v6 沿用')
   const roundTripped = JSON.parse(JSON.stringify(doc)) as ProjectDocument
   assert.deepEqual(
     roundTripped.members[0]?.releases,
@@ -3905,7 +3923,8 @@ test('截面朝向：beta=0 + 几何非线性不报错（没有转角就没有 I
 test('截面朝向：beta 与 principalAngle 允许同时出现（派生相加成 sectionAngle）', () => {
   const base = baseDocument()
   const patched = imported({
-    sections: [{ ...first(base.sections), principalAngle: 0.1 }, ...base.sections.slice(1)],
+    frameSections: [{ ...first(base.frameSections), principalAngle: 0.1 }, ...base.frameSections.slice(1)],
+    surfaceSections: [],
     members: [{ ...first(base.members), beta: 0.2 }, ...base.members.slice(1)],
   })
   const issues = issuesOf(patched)
@@ -4443,7 +4462,7 @@ test('properties.h：非正 / 非有限 → error（温度梯度用的高度必�
   for (const h of [0, -0.3, Number.NaN]) {
     const doc: ProjectDocument = {
       ...base,
-      sections: base.sections.map((section, index) =>
+      frameSections: base.frameSections.map((section, index) =>
         index === 0
           ? {
               ...section,
@@ -5485,10 +5504,10 @@ test('质量源：畸形输入（缺字段 / null / NaN）报问题而不抛 Typ
   assert.ok(issues.some((issue) => issue.code === 'mass-source-patterns-invalid'))
 })
 
-/* ─────────────── 截面用途（kind）与面厚度口径 ─────────────── */
+/* ─────────────── 截面分两类（框架 / 面）与面厚度口径 ─────────────── */
 
 /** 面构件（4 角点，沿周边顺序）：派生 shell4，需要带 thickness 的截面。 */
-function surfaceMember(id: number, sectionId: number): DocumentMember {
+function surfaceMember(id: number, sectionId: number, behavior?: 'none'): DocumentMember {
   return {
     id,
     kind: 'surface',
@@ -5505,141 +5524,139 @@ function surfaceMember(id: number, sectionId: number): DocumentMember {
     ],
     sectionId,
     materialId: 1,
+    ...(behavior === undefined ? {} : { surface: { behavior } }),
   }
 }
 
 /**
- * baseDocument + 一块面（或替换它的截面 / 构件）。
+ * baseDocument + 一块面，并允许整表给出面截面。
  *
- * `sections` 由调用方整表给出，便于测"同一截面被面 / 框架混用"。
+ * 框架截面与面截面是**两个独立集合**（ADR-0045）：这个夹具让调用方分别给出
+ * 两个集合，用来测"混用 / 悬空 / 重复"三种错误。
  */
 function surfaceDocument(
-  sections: readonly SectionDef[],
+  extraSurfaceSections: readonly SurfaceSectionDef[],
   members: readonly DocumentMember[] = [surfaceMember(3, 3)],
+  extraFrameSections: readonly FrameSectionDef[] = [],
 ): ProjectDocument {
   const base = baseDocument()
   return {
     ...base,
     nextId: 10,
     members: [...base.members, ...members],
-    sections: [...base.sections, ...sections],
+    frameSections: [...base.frameSections, ...extraFrameSections],
+    surfaceSections: [...base.surfaceSections, ...extraSurfaceSections],
   }
 }
 
-test('截面 kind：surface + 合法厚度 → 无截面问题（不要求 rect 的 b/h）', () => {
-  const doc = surfaceDocument([
-    { id: 3, name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
-  ])
+test('面截面：合法厚度 → 无截面问题（不要求任何形状尺寸）', () => {
+  const doc = surfaceDocument([{ id: 3, name: '面 150', params: { thickness: 0.15 } }])
   const issues = validateProjectIssues(doc, baseRegistries()).filter((issue) =>
     issue.code.startsWith('section-'),
   )
   assert.deepEqual(issues, [])
 })
 
-test('截面 kind：surface 缺厚度 → section-thickness-missing（哪怕还没有构件引用）', () => {
-  const doc = surfaceDocument(
-    [{ id: 3, name: '面 150', kind: 'surface', shape: 'rect', params: {} }],
-    [],
-  )
+test('面截面：被参与刚度的面引用但缺厚度 → section-thickness-missing', () => {
+  const doc = surfaceDocument([{ id: 3, name: '面 150', params: {} }])
   const issues = validateProjectIssues(doc, baseRegistries()).filter(
     (issue) => issue.code === 'section-thickness-missing',
   )
   assert.equal(issues.length, 1)
   assert.equal(issues[0]?.subject, 3)
-  assert.match(issues[0]?.message ?? '', /kind: 'surface'/u)
   assert.match(issues[0]?.message ?? '', /params 缺少 thickness/u)
 })
 
-test('截面 kind：非法值 → section-kind-invalid，且报错后继续校验（不抛异常）', () => {
+test('面截面：只被只导荷面（behavior=none）引用时缺厚度不报错', () => {
   const doc = surfaceDocument(
-    [
-      {
-        id: 3,
-        name: '面 150',
-        // 外部文档不受类型约束：拼错的大小写必须被点名，而不是当成"未标注"。
-        kind: 'Surface',
-        shape: 'rect',
-        params: { thickness: 0.15 },
-      } as unknown as SectionDef,
-    ],
-    [],
+    [{ id: 3, name: '只导荷面', params: {} }],
+    [surfaceMember(3, 3, 'none')],
   )
-  const issues = validateProjectIssues(doc, baseRegistries())
-  const invalid = issues.filter((issue) => issue.code === 'section-kind-invalid')
-  assert.equal(invalid.length, 1)
-  assert.equal(invalid[0]?.severity, 'error')
-  assert.equal(invalid[0]?.subject, 3)
-  assert.match(invalid[0]?.message ?? '', /surface \/ frame|frame \/ surface/u)
-  // 非法 kind 不改变"按引用推断"的既有口径：没有任何构件引用时仍按框架截面
-  // 要求形状尺寸（说明校验没有因为一条坏 kind 就跳过参数检查）。
-  assert.equal(
-    issues.some((issue) => issue.code === 'section-params-missing'),
-    true,
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-thickness-missing',
   )
+  assert.deepEqual(issues, [])
 })
 
-test('截面 kind：框架构件引用 surface → 点名截面与构件，并给出改法', () => {
+test('面截面：params 里有多余形状参数 → section-params-unknown（提示建框架截面）', () => {
   const doc = surfaceDocument([
-    { id: 3, name: '楼板 150', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
+    { id: 3, name: '面 150', params: { thickness: 0.15, b: 0.3, h: 0.6 } },
   ])
-  // 让梁 1 也引用这个面截面：面 + 框架混用是不允许的。
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-params-unknown',
+  )
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0]?.severity, 'warning')
+  assert.match(issues[0]?.message ?? '', /b \/ h/u)
+  assert.match(issues[0]?.message ?? '', /框架截面/u)
+})
+
+test('面截面：厚度非正 → section-thickness-invalid', () => {
+  const doc = surfaceDocument([{ id: 3, name: '面 150', params: { thickness: 0 } }])
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-thickness-invalid',
+  )
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0]?.subject, 3)
+})
+
+test('引用解析：框架构件引用面截面 → frame-section-missing（编辑期就报，不等求解）', () => {
+  const doc = surfaceDocument([{ id: 3, name: '楼板 150', params: { thickness: 0.15 } }])
+  // 让梁 1 也引用这个面截面：两个集合不能互换。
   const members = doc.members.map((member) =>
     member.id === 1 ? { ...member, sectionId: 3 } : member,
   )
   const issues = validateProjectIssues({ ...doc, members }, baseRegistries())
-  const error = issues.find((issue) => issue.code === 'section-kind-surface-used-by-frame')
-  assert.ok(error, '应当报 section-kind-surface-used-by-frame')
+  const error = issues.find((issue) => issue.code === 'frame-section-missing')
+  assert.ok(error, '应当报 frame-section-missing')
+  assert.equal(error.subject, 1)
+  assert.match(error.message, /该 id 是面截面/u)
+  assert.match(error.message, /框架构件只能引用框架截面/u)
+})
+
+test('引用解析：面构件引用框架截面 → surface-section-missing（提示新建面截面）', () => {
+  const doc = surfaceDocument([], [surfaceMember(3, 2)])
+  const issues = validateProjectIssues(doc, baseRegistries())
+  const error = issues.find((issue) => issue.code === 'surface-section-missing')
+  assert.ok(error, '应当报 surface-section-missing')
   assert.equal(error.subject, 3)
-  assert.match(error.message, /楼板 150/u)
-  assert.match(error.message, /#1/u)
-  assert.match(error.message, /改到别的框架截面/u)
-  // 不再叠加"缺 b/h"：同一个根因只需要一条可操作的错误。
-  assert.equal(
-    issues.some(
-      (issue) => issue.subject === 3 && issue.code === 'section-params-missing',
-    ),
-    false,
-  )
+  assert.match(error.message, /该 id 是框架截面/u)
+  assert.match(error.message, /新建一条面截面/u)
 })
 
-test('截面 kind：面引用 kind:frame 且无厚度沿用 thickness-missing；有厚度则历史兼容放行', () => {
-  const withoutThickness = surfaceDocument([
-    { id: 3, name: '旧框架截面', kind: 'frame', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-  ])
-  const missing = validateProjectIssues(withoutThickness, baseRegistries()).filter(
-    (issue) => issue.subject === 3 && issue.code.startsWith('section-'),
+test('重复 id：同一个 id 出现在两个集合 → section-duplicate（跨集合共享 id 空间）', () => {
+  const doc = surfaceDocument(
+    [{ id: 2, name: '面 150', params: { thickness: 0.15 } }],
+    [surfaceMember(3, 2)],
   )
-  assert.deepEqual(
-    missing.map((issue) => issue.code),
-    ['section-thickness-missing'],
-  )
-
-  const withThickness = surfaceDocument([
-    {
-      id: 3,
-      name: '旧框架截面',
-      kind: 'frame',
-      shape: 'rect',
-      params: { b: 0.3, h: 0.6, thickness: 0.15 },
-    },
-  ])
-  const allowed = validateProjectIssues(withThickness, baseRegistries()).filter(
-    (issue) => issue.subject === 3 && issue.code.startsWith('section-'),
-  )
-  assert.deepEqual(allowed, [])
-})
-
-test('截面 kind：旧文档（无 kind）只带 thickness 仍然合法；序列化逐位不含 kind', () => {
-  const sections = [
-    { id: 3, name: '面 150', shape: 'rect', params: { thickness: 0.15 } } as SectionDef,
-  ]
-  const doc = surfaceDocument(sections)
   const issues = validateProjectIssues(doc, baseRegistries()).filter(
-    (issue) => issue.code.startsWith('section-'),
+    (issue) => issue.code === 'section-duplicate',
   )
-  assert.deepEqual(issues, [], '旧文档的"只带 thickness 的截面"必须继续合法')
-  // 校验是只读的：跑完序列化结果与输入逐位一致，且旧截图里不冒出 kind。
-  const serialised = JSON.parse(JSON.stringify(doc.sections.slice(-1))) as unknown[]
-  assert.deepEqual(serialised, [{ id: 3, name: '面 150', shape: 'rect', params: { thickness: 0.15 } }])
-  assert.equal(JSON.stringify(doc.sections).includes('"kind":"surface"'), false)
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0]?.subject, 2)
+  assert.match(issues[0]?.message ?? '', /共享 id 空间/u)
+})
+
+test('框架截面：params 里出现 thickness → section-params-unknown，提示改到面截面', () => {
+  const doc = surfaceDocument(
+    [],
+    [],
+    [{ id: 9, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6, thickness: 0.15 } }],
+  )
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-params-unknown',
+  )
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0]?.severity, 'warning')
+  assert.match(issues[0]?.message ?? '', /面截面/u)
+})
+
+test('面截面：类型上不存在 shape / properties，校验不要求形状尺寸', () => {
+  const section: SurfaceSectionDef = { id: 3, name: '面 150', params: { thickness: 0.15 } }
+  assert.equal('shape' in section, false)
+  const doc = surfaceDocument([section])
+  const issues = validateProjectIssues(doc, baseRegistries()).filter(
+    (issue) => issue.code === 'section-params-missing',
+  )
+  assert.deepEqual(issues, [])
 })

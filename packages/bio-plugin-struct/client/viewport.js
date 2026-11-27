@@ -1274,11 +1274,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return corners
     }
 
-    const sectionSizeOf = (member) => G.sectionSize(member, store.document?.sections)
+    // 框架截面进 frameSections、面截面进 surfaceSections（ADR-0045）。
+    const sectionSizeOf = (member) => G.sectionSize(member, store.document?.frameSections)
     // `/api/state` 的构件行不带 `sectionId`（那是文档成员的字段），所以第二个来源
     // 必须经 `docMemberOf` 把单元接回文档，否则 16 块板都会退回默认 0.2 m。
     const thicknessOf = (member) =>
-      G.plateThickness(member, store.document?.sections, docMemberOf(member))
+      G.plateThickness(member, store.document?.surfaceSections, docMemberOf(member))
     const memberKindOf = (member) => {
       if (isPlateMember(member)) return 'surface'
       const kind = docMemberOf(member)?.kind
@@ -4040,10 +4041,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       memberLength.value = Number.isFinite(length) ? length.toFixed(3) : ''
       // 两点绘制只能造一维构件：类型恒为 frame，不再按几何猜"柱/梁"。
       memberKind.value = 'frame'
-      fillSelect(memberSection, document.sections, (item) => `#${item.id} ${item.name}`)
+      // 两点绘制只能造框架构件（kind 恒为 frame）：下拉只列**框架截面**，
+      // 面截面不可选（选了也会被编辑端点拒绝，不等求解）。
+      fillSelect(memberSection, document.frameSections, (item) => `#${item.id} ${item.name}`)
       fillSelect(memberMaterial, document.materials, (item) => `#${item.id} ${item.name}`)
       memberHint.textContent =
-        document.sections.length === 0 || document.materials.length === 0
+        document.frameSections.length === 0 || document.materials.length === 0
           ? t('struct.viewport.member.no-defs')
           : ''
       memberError.style.display = 'none'

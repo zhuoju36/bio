@@ -23,7 +23,7 @@ import type {
   ElementLocalEndForces,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SolveOptions,
   SolveResult,
   StructSolverService,
@@ -46,7 +46,7 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 文档夹具 ─────────────────────────── */
 
-const SECTION: SectionDef = { id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
+const SECTION: FrameSectionDef = { id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
 const MATERIAL: MaterialDef = { id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }
 
 /**
@@ -96,7 +96,8 @@ function twoStageDocument(overrides: {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     groups: [],
     supports: [{ id: 5, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
@@ -473,14 +474,14 @@ test('阶段缓存：文档编辑后阶段结果过期（stagedResult 为空、s
 
   // 改截面（影响阶段子 IR 的 props → 阶段哈希变化）。
   workbench.edit((store) => {
-    store.updateSection(2, { ...SECTION, params: { b: 0.3, h: 0.7 } })
+    store.updateFrameSection(2, { ...SECTION, params: { b: 0.3, h: 0.7 } })
   })
   assert.equal(workbench.stagedResult(), undefined, '过期结果绝不返回')
   assert.equal(workbench.stagedStale, true)
 
   // 改回去：哈希回到原值，结果重新可用（撤销不需要重算）。
   workbench.edit((store) => {
-    store.updateSection(2, SECTION)
+    store.updateFrameSection(2, SECTION)
   })
   assert.equal(workbench.stagedResult(), staged)
   assert.equal(workbench.stagedStale, false)

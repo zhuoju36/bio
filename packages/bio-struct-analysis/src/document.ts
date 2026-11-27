@@ -59,16 +59,24 @@ import type { ReleaseDof } from './model.ts'
  * `beam/column → frame`、`wall/slab → surface` 的默认派生**IR 逐位不变**；
  * 只有 `brace/truss → frame` 会补两端 `ry`+`rz` 释放（保留"只受轴力"语义），
  * 这类文档的 IR 与 `inputHash` 会改变，旧结果必须过期（迁移 issue 会点名）。
+ *
+ * `5 → 6`：**框架截面与面截面拆成两个独立集合**（P7.8 / ADR-0045）。
+ * `ProjectDocument.sections` 删除，改为 {@link ProjectDocument.frameSections} 与
+ * {@link ProjectDocument.surfaceSections}；旧的 `SectionDef.kind`（可选、按引用推断）
+ * 随之删除——两个集合本身就是用途，编辑期就不可能把面截面挂到框架构件上。
+ * **v5 → v6 提供迁移**（`migrate-document.ts`）：按旧 `kind`、是否被面构件引用、
+ * 以及"有 thickness 但缺形状必需尺寸"把每条截面拆进对应集合，**id 原样保留**
+ * （`nextId` 不变，两类共享同一 id 空间）；每条构件的 `sectionId` 不重写。
  */
-export const FORMAT_VERSION = 5
+export const FORMAT_VERSION = 6
 
 /**
- * 迁移函数能读取的格式版本：**读 4 | 5，写 5**。
+ * 迁移函数能读取的格式版本：**读 4 | 5 | 6，写 6**。
  *
- * `4` 由 {@link migrateProjectDocument} 机械迁移；`5` 原样返回（幂等）。
- * 写出一律 {@link FORMAT_VERSION}，文档里不再出现旧 kind。
+ * `4` / `5` 由 {@link migrateProjectDocument} 机械迁移（v4→v5→v6 链式）；
+ * `6` 原样返回（幂等）。写出一律 {@link FORMAT_VERSION}。
  */
-export const READABLE_FORMAT_VERSIONS = [4, 5] as const
+export const READABLE_FORMAT_VERSIONS = [4, 5, 6] as const
 
 /** 普通对象守卫（外部文档 / 磁盘 JSON 运行时不可信）。 */
 function isRecordValue(value: unknown): value is Record<string, unknown> {
@@ -635,7 +643,7 @@ export function isFrameKind(kind: unknown): boolean {
 }
 
 /**
- * 面构件截面在 `SectionDef.params` 里表示**面厚度**的键（米）。
+ * 面构件截面在 `SurfaceSectionDef.params` 里表示**面厚度**的键（米）。
  *
  * 为什么单列一个参数键而不是复用形状尺寸：面的厚度与"截面 b/h"不是同一件事，
  * 按 `rect` 的较小尺寸猜厚度会隐含"面是矩形、且薄的边就是厚度"的假设
@@ -734,7 +742,7 @@ export const MEMBER_SEGMENTS_MAX = 64
 export interface TaperStation {
   /** 沿杆长的归一化位置，0 = i 端，1 = j 端。 */
   readonly at: number
-  /** 该位置处的截面定义 id（必须指向文档中存在的 `SectionDef`）。 */
+  /** 该位置处的截面定义 id（必须指向文档中存在的框架截面定义 `FrameSectionDef`）。 */
   readonly sectionId: number
 }
 
@@ -1027,12 +1035,12 @@ export interface DocumentMember {
   /**
    * 绕构件**自身轴**的转角（弧度，右手定则，正方向 `i → j`）。
    *
-   * 与截面的 {@link SectionDef.principalAngle} **相加**：后者是截面主轴相对
+   * 与截面的 {@link FrameSectionDef.principalAngle} **相加**：后者是截面主轴相对
    * 轮廓轴的转角（截面自身的几何属性），`beta` 是把截面装到构件上时的额外
    * 转动。派生把两者合成为 `props.sectionAngle`（可追溯的总转角），并由此
    * 算出局部 `Iy/Iz/Iyz`（惯性积）——非零 `Iyz` 让两个弯曲平面耦合。
    *
-   * 缺省 0（= 截面方向由 {@link SectionDef} 与构件几何决定）。
+   * 缺省 0（= 截面方向由 {@link FrameSectionDef} 与构件几何决定）。
    *
    * ## 为什么必须进文档
    *
@@ -1255,7 +1263,7 @@ export interface DocumentPlasticHinge {
  *    会在 `shape: 'H'` 与 `params.h` 之间制造"大小写靠人记"的隐性错误；
  *  - `T` → `tee`：`T` 与厚度 `t` 在视觉与输入上无法区分；
  *  - `composite` 是**唯一一个不描述单一几何、而描述"多个分区"**的形状：
- *    它的构成不放在 `params`，而是放在 `SectionDef.parts`（见 {@link CompositePart}）。
+ *    它的构成不放在 `params`，而是放在 `FrameSectionDef.parts`（见 {@link CompositePart}）。
  *    它不进截面库的 `SECTION_SHAPES` 清单——库条目没有 `parts` 字段，
  *    导入一条没有分区的组合截面等于一张空壳。
  */
@@ -1343,7 +1351,7 @@ export interface SectionProperties {
  * 的语义完全相同——物理量/截面参数完整写入文档，不是引用。
  *
  * **导入即快照**：从库选一条后，`MaterialDef` 的 `E/nu/density/alphaT`、
- * `SectionDef` 的 `shape/params/properties` **完整写入文档**，不是引用。
+ * `FrameSectionDef` 的 `shape/params/properties` **完整写入文档**，不是引用。
  * 库升级不改已有项目——项目要能独立存盘，几年后打开还是同样的数。
  *
  * `origin` 只用于溯源与去重，**不驱动任何计算**。
@@ -1400,76 +1408,69 @@ export interface CompositePart {
   readonly offset?: readonly [number, number]
   /** 分区角色，用于验算取用与计算书表述；缺省按 `'other'` 处理。 */
   readonly role?: CompositePartRole
-  /** 轮廓点列（米，逆时针，首尾不必重复）；`shape: 'polygon'` 时用，语义同 `SectionDef.outline`。 */
+  /** 轮廓点列（米，逆时针，首尾不必重复）；`shape: 'polygon'` 时用，语义同 `FrameSectionDef.outline`。 */
   readonly outline?: readonly (readonly [number, number])[]
 }
 
 /**
- * 截面用途：框架截面还是面截面（`SectionDef.kind`）。
+ * 截面类别：**框架截面**还是**面截面**。
  *
- * - `frame`：按形状尺寸（或 `properties`）算 `A/Iu/Iv/J`，供梁柱使用；
- * - `surface`：只用 `params.thickness`（膜 `E·t`、弯 `E·t³/(12(1−ν²))`），
- *   形状尺寸不作为必填，给了也不参与计算。
+ * ## 为什么拆成两个集合（P7.8 / ADR-0045）
  *
- * ## 为什么 `kind` 是可选的，`undefined` 表示"旧文档"
+ * 拆之前框架截面与面截面混在 `document.sections` 里，用途靠可选的 `kind` 字段
+ * 或"谁引用它"推断。两条路都能在编辑期写出"框架构件引用面截面"的文档——
+ * 用户改一处 `kind` 就能让一个原本能算的模型在**求解时**才失败，报错点离
+ * 出错点隔了半张模型的编辑历史。
  *
- * 这个字段是**后加**的：在它之前，截面用途完全由"谁引用它"推断
- * （`validate-document.ts` 的 `surfaceSectionIds` / `frameSectionIds`）。
- * 旧文档没有这个键，行为必须逐位不变——因此 `kind` 只在显式给出时写进文档，
- * 序列化 / `inputHash` 都不会因为这次改动而发生任何变化。
+ * 现在用途由**存放位置**决定：{@link ProjectDocument.frameSections} 只装
+ * {@link FrameSectionDef}，{@link ProjectDocument.surfaceSections} 只装
+ * {@link SurfaceSectionDef}。编辑期就不可能把面截面挂到框架构件上——
+ * 类型系统与校验器同时保证，不依赖用户记得改 `kind`。
  *
- * ## 与"按引用推断"的关系
+ * ## 共享 id 空间
  *
- * `undefined` 不是"没有用途"，而是"用途继续按引用推断"（见
- * {@link sectionKindOf}）。显式 `surface` 与旧文档的"只带 thickness 的截面"
- * 语义相同：**两者都只被面引用时，只要求 `params.thickness`**。区别只在
- * 显式标注后，校验器不必等"被面引用"才允许缺形状尺寸。
+ * `nextId` 仍跨全部实体发号，`sectionId` 在两类截面之间也**唯一**：
+ * 引用字段只带数字 id（`member.sectionId` / `taper.stations[].sectionId`），
+ * 两类各自编号会让同一个数字在"框架"与"面"里指向两条不同定义，
+ * 而校验器只看 id 根本分不出用户想指哪一条。因此删除截面同样不回退计数器，
+ * 与其它实体一致。校验器对**两组合并**查重。
  */
-export const SECTION_KINDS = ['frame', 'surface'] as const
+export const SECTION_CATEGORIES = ['frame', 'surface'] as const
 
-/** 截面用途（运行时值来自外部文档，不受类型约束）。 */
-export type SectionKind = (typeof SECTION_KINDS)[number]
+/** 截面类别（运行时值来自外部文档，不受类型约束）。 */
+export type SectionCategory = (typeof SECTION_CATEGORIES)[number]
 
-/** 运行时值是否是已登记的截面用途（`undefined` 返回 false：那是"未标注"）。 */
-export function isSectionKind(value: unknown): value is SectionKind {
-  return typeof value === 'string' && (SECTION_KINDS as readonly string[]).includes(value)
+/** 运行时值是否是已登记的截面类别。 */
+export function isSectionCategory(value: unknown): value is SectionCategory {
+  return typeof value === 'string' && (SECTION_CATEGORIES as readonly string[]).includes(value)
 }
 
 /**
- * 截面定义的**显式**用途；`undefined` 表示旧文档（按引用推断）。
+ * 构件种类 → 它引用的截面类别。
  *
- * 畸形值（例如把 `surface` 拼错）返回 `undefined` 而不是抛错：校验器要把
- * `section-kind-invalid` 报出来并继续，UI 只读打开坏文档也不能崩。
- * "非法值"与"未标注"的区别由校验器自己按原始值判断（它要报错，不能都当成
- * 合法缺省）。
+ * `solid` 不引用截面（刚度只由材料与顶点几何决定），返回 `undefined`。
+ * 这张映射是**唯一口径**：校验器、派生、store、界面都从这里取，不各自写一遍
+ * "frame 用这个、surface 用那个"——那样迟早有一处漏掉 `solid`。
  */
-export function sectionKindOf(section: { readonly kind?: unknown } | null | undefined): SectionKind | undefined {
-  const value = section?.kind
-  return isSectionKind(value) ? value : undefined
-}
-
-/** 是否**显式**声明为面截面（`kind: 'surface'`）；旧文档一律 false。 */
-export function isSurfaceSection(section: { readonly kind?: unknown } | null | undefined): boolean {
-  return sectionKindOf(section) === 'surface'
+export function sectionCategoryOfMemberKind(kind: unknown): SectionCategory | undefined {
+  if (isFrameKind(kind)) return 'frame'
+  if (isSurfaceKind(kind)) return 'surface'
+  return undefined
 }
 
 /**
- * 截面定义。
+ * 框架截面定义（梁 / 柱 / 任意一维构件用）。
+ *
+ * 口径：**形状 + 参数 → `A/Iu/Iv/J`**（或直接给 `properties`）。
  *
  * ⚠️ **全部尺寸存米（SI）**。界面按工程习惯显示为 mm，但换算只发生在 UI 层：
  * 文档里若混进 mm，一处定义会让二十根梁的刚度差 1000 倍，而且不会有任何报错。
  */
-export interface SectionDef {
-  /** 截面编号，同一类实体中唯一，删除不复用。 */
+export interface FrameSectionDef {
+  /** 截面编号，跨框架/面两类截面唯一，删除不复用。 */
   readonly id: number
   /** 显示名，如 `KL-1 300×600`。 */
   readonly name: string
-  /**
-   * 截面用途；省略 = 旧文档，按引用推断（见 {@link SECTION_KINDS}）。
-   *
-   * 只在显式给出时写进文档：旧文档的序列化结果与 `inputHash` 逐位不变。
-   */
-  readonly kind?: SectionKind
   readonly shape: SectionShape
   /**
    * 形状参数（米）。
@@ -1479,16 +1480,8 @@ export interface SectionDef {
    * **参数表与校验口径的唯一来源**是 `section-shapes.ts` 的 `SectionShapeSpec.params`，
    * 这里不重复列清单（两处手维护必然漂移）。
    *
-   * ## 板 / 墙截面：`params.thickness`（米）
-   *
-   * 被板/墙构件引用的截面**必须**给出 `thickness`（{@link SHELL_THICKNESS_PARAM}）：
-   * 壳单元只用厚度（膜刚度 `E·t`、弯曲刚度 `E·t³/(12(1−ν²))`），不用 `A/Iu/Iv/J`，
-   * 也不需要形状的 `b/h`。派生层从 `params.thickness` 取壳厚，缺失或非正一律显式失败，
-   * **不按形状尺寸猜**（见 `derive.ts` 的 `shellThickness`）。
-   *
-   * `thickness` 是**附加**在形状参数表之外的契约键：文档校验器只在"该截面被板/墙引用"
-   * 或"`kind: 'surface'` 显式标注"时不把它当未知键，也不同时要求形状的必填尺寸。一个只被板/墙
-   * 引用的截面可以只有 `{ thickness: 0.2 }`；同一截面若同时被梁柱引用，则仍需形状参数（两种用途各自可算）。
+   * 面厚度不在这里：面截面是另一个集合（{@link SurfaceSectionDef}），
+   * 它只用 `params.thickness`，不走形状公式。
    */
   readonly params: Readonly<Record<string, number>>
   /**
@@ -1548,6 +1541,109 @@ export interface SectionDef {
 }
 
 /**
+ * 面截面定义（壳体 / 板 / 膜 / 只导荷面用）。
+ *
+ * 口径：**只认厚度**（`params.thickness`，米）。膜刚度 `E·t`、
+ * 弯曲刚度 `E·t³/(12(1−ν²))` 都只需要厚度，不需要 `A/Iu/Iv/J`，
+ * 也不需要形状的 `b/h`。
+ *
+ * 为什么把形状/特性**整个拿掉**：留在类型里会让用户以为"填了 b/h 的面截面
+ * 能当框架截面用"或反过来；派生根本不会读它们，静默忽略是比报错更坏的结果。
+ * 需要矩形尺寸时请建一条框架截面。
+ *
+ * **`surface.behavior = 'none'` 的面同样可以有面截面**：它不派生单元、
+ * 不需要厚度，但截面 id 仍是构件溯源信息；校验器只对**参与刚度**的面要求
+ * 厚度（见 `validate-document.ts`）。
+ */
+export interface SurfaceSectionDef {
+  /** 截面编号，跨框架/面两类截面唯一，删除不复用。 */
+  readonly id: number
+  /** 显示名，如 `板 120` / `墙 200`（界面按 mm 习惯命名，存储仍是米）。 */
+  readonly name: string
+  /**
+   * 面参数（米）。唯一有语义的键是 `thickness`（{@link SHELL_THICKNESS_PARAM}）；
+   * 其它键不参与计算，校验器按"不认识的键"报 warning。
+   */
+  readonly params: Readonly<Record<string, number>>
+  /** 截面来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
+  readonly origin?: DefinitionOrigin
+}
+
+/**
+ * 运行时判别：一条截面定义属于框架截面还是面截面。
+ *
+ * 判别依据是 `shape` 字段是否存在——框架截面必须有形状，面截面**根本没有**这个
+ * 字段（不是可选）。派生在拿到 `DerivationRules` 传入的联合类型截面时用它窄化；
+ * 不要用 `'shape' in section` 直接窄化：TS 把它推成 `SurfaceSectionDef & {shape: unknown}`，
+ * 不是 `FrameSectionDef`。
+ */
+export function isFrameSectionDefinition(
+  section: FrameSectionDef | SurfaceSectionDef,
+): section is FrameSectionDef {
+  return 'shape' in section
+}
+
+/** 运行时判别：这条截面定义是面截面（见 {@link isFrameSectionDefinition}）。 */
+export function isSurfaceSectionDefinition(
+  section: FrameSectionDef | SurfaceSectionDef,
+): section is SurfaceSectionDef {
+  return !('shape' in section)
+}
+
+/** 两个截面集合（按类别查询时的最小输入）。 */
+export type SectionCollections = Pick<ProjectDocument, 'frameSections' | 'surfaceSections'>
+
+/** 按 id 取框架截面；畸形集合返回 `undefined`（校验器另有报告）。 */
+export function frameSectionById(
+  doc: SectionCollections,
+  id: number,
+): FrameSectionDef | undefined {
+  const list: unknown = doc.frameSections
+  if (!Array.isArray(list)) return undefined
+  return list.find(
+    (candidate): candidate is FrameSectionDef =>
+      isRecordValue(candidate) && candidate['id'] === id,
+  )
+}
+
+/** 按 id 取面截面；畸形集合返回 `undefined`（校验器另有报告）。 */
+export function surfaceSectionById(
+  doc: SectionCollections,
+  id: number,
+): SurfaceSectionDef | undefined {
+  const list: unknown = doc.surfaceSections
+  if (!Array.isArray(list)) return undefined
+  return list.find(
+    (candidate): candidate is SurfaceSectionDef =>
+      isRecordValue(candidate) && candidate['id'] === id,
+  )
+}
+
+/** 按类别 + id 取截面定义（重载让调用方拿到具体类型，不必自己断言）。 */
+export function sectionById(
+  doc: SectionCollections,
+  category: 'frame',
+  id: number,
+): FrameSectionDef | undefined
+export function sectionById(
+  doc: SectionCollections,
+  category: 'surface',
+  id: number,
+): SurfaceSectionDef | undefined
+export function sectionById(
+  doc: SectionCollections,
+  category: SectionCategory,
+  id: number,
+): FrameSectionDef | SurfaceSectionDef | undefined
+export function sectionById(
+  doc: SectionCollections,
+  category: SectionCategory,
+  id: number,
+): FrameSectionDef | SurfaceSectionDef | undefined {
+  return category === 'frame' ? frameSectionById(doc, id) : surfaceSectionById(doc, id)
+}
+
+/**
  * 截面**高度**（m，沿 h 方向 = 单元局部 z）参数名：形状 → `params` 键。
  *
  * 只有"截面沿 h 方向有一个天然外廓尺寸"的形状才有名字：
@@ -1591,7 +1687,7 @@ const SECTION_HEIGHT_PARAM: Readonly<Record<SectionShape, string | undefined>> =
  * 本函数**不抛异常**：畸形输入（`properties` 不是对象、`params` 缺键/NaN、
  * `outline` 不是点列）统一返回 `undefined`；具体哪一处坏了由文档校验器报告。
  */
-export function sectionHeight(section: SectionDef): number | undefined {
+export function sectionHeight(section: FrameSectionDef): number | undefined {
   const properties: unknown = section.properties
   if (isRecordValue(properties)) {
     const explicit = properties['h']
@@ -4185,10 +4281,30 @@ export interface ProjectDocument {
    * 单一计数器给所有实体类型发号，实际分配不会跨类重号；
    * 校验按集合分别查重复，因为引用字段本身带类型（`member` / `sectionId` …），
    * 跨类同号不会造成引用歧义。
+   *
+   * **例外：两类截面共享同一个 id 空间**（ADR-0045）。`sectionId` 只有一个数字，
+   * 框架截面与面截面各自编号会让同一个数字指向两条定义，而引用字段分不出用户
+   * 想指哪一条；所以 {@link frameSections} 与 {@link surfaceSections} 的 id
+   * 必须**合并查重**。
    */
   readonly nextId: number
   readonly members: readonly DocumentMember[]
-  readonly sections: readonly SectionDef[]
+  /**
+   * 框架截面（梁 / 柱 / 一维构件引用的截面）。
+   *
+   * 与 {@link surfaceSections} 是**两个物理独立**的集合（ADR-0045）：
+   * 构件按 `kind` 决定去哪个集合解析 `sectionId`，不存在"一条截面两用"。
+   * 两类共享 id 空间（见 {@link nextId}）。
+   */
+  readonly frameSections: readonly FrameSectionDef[]
+  /**
+   * 面截面（壳 / 板 / 膜 / 只导荷面引用的截面），口径只有厚度。
+   *
+   * 与 {@link frameSections} 分开存放：面截面只有 `params.thickness`，
+   * 框架截面只有形状参数（或 `properties`）。混在一个数组里靠可选 `kind`
+   * 推断用途，正是"改错用途要到求解才失败"的根源（ADR-0045）。
+   */
+  readonly surfaceSections: readonly SurfaceSectionDef[]
   readonly materials: readonly MaterialDef[]
   readonly groups: readonly Group[]
   readonly supports: readonly Support[]

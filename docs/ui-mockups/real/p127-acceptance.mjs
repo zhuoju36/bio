@@ -301,7 +301,7 @@ try {
   /* ─────────────── ① 首次打开：所有组折叠 ─────────────── */
 
   const headerTotal = await headerCount()
-  expect(headerTotal === 15, '① 树只有 15 个组头行', `headers=${headerTotal}`)
+  expect(headerTotal === 16, '① 树只有 16 个组头行（P7.8 截面拆两组）', `headers=${headerTotal}`)
   expect((await itemCount()) === 0, '① 没有子行（全部折叠）', `items=${await itemCount()}`)
   expect((await childHeaderCount()) === 0, '① 没有荷载子标题（折叠时）')
   expect((await moreCount()) === 0, '① 没有「显示更多」（懒加载只在展开的列表组里）')

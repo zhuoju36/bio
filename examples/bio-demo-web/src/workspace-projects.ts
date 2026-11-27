@@ -45,7 +45,11 @@ import {
 } from 'node:fs'
 import { basename, isAbsolute, join, posix, relative, resolve } from 'node:path'
 
-import type { MaterialDef, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type {
+  FrameSectionDef,
+  MaterialDef,
+  ProjectDocument,
+} from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 /** 项目文件固定名（在目录里就是"这是一个工作区"的标记）。 */
@@ -365,7 +369,7 @@ export function createEmptyProjectDocument(name: string): ProjectDocument {
     // 密度给上：后续做模态/时程时不用再被"材料缺 density"挡住（与夹具同值）。
     density: 2500,
   }
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 2,
     name: '400×400',
     shape: 'rect',
@@ -374,7 +378,8 @@ export function createEmptyProjectDocument(name: string): ProjectDocument {
   return new StructModelStore({
     name,
     members: [],
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [material],
   }).snapshot()
 }

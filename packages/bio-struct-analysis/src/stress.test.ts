@@ -1019,7 +1019,8 @@ test(
     const h = 0.6
     const document = {
       name: '悬臂梁',
-      sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b, h } }],
+      frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b, h } }],
+      surfaceSections: [],
       materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
       members: [
         {
@@ -1112,7 +1113,8 @@ test(
     const h = 0.6
     const document = {
       name: '两单元固端梁',
-      sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b, h } }],
+      frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b, h } }],
+      surfaceSections: [],
       materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
       members: [
         {
@@ -1226,7 +1228,8 @@ test(
     const beta = Math.PI / 6
     const document = {
       name: '斜交悬臂',
-      sections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b, h } }],
+      frameSections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b, h } }],
+      surfaceSections: [],
       materials: [{ id: 3, name: 'Q355', kind: 'steel', E, nu: 0.3 }],
       members: [
         {

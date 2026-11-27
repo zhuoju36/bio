@@ -110,8 +110,8 @@ function createDefinitionsSource() {
           timeFunctions: [{ id: 60, name: '正弦', kind: 'trig', a: 1, b: 0.5, c: 0 }],
           massSources: [{ id: 7, name: '设备源', selfWeight: true, loadPatterns: [], addedMasses: [] }],
           materials: [],
-          sections: [],
-          usage: { functions: { 60: 1 }, massSources: { 7: 1 }, materials: {}, sections: {} },
+          frameSections: [],
+          usage: { functions: { 60: 1 }, massSources: { 7: 1 }, materials: {}, frameSections: {} },
         },
       }
     },

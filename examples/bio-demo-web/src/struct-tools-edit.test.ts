@@ -73,7 +73,8 @@ function baseDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION_1, SECTION_2],
+    frameSections: [SECTION_1, SECTION_2],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -193,7 +194,7 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
     const value = member.value as {
       member: { id: number; name?: string; sectionId?: number }
       references: { total: number; patternLoads: readonly unknown[] }
-      sections: readonly { id: number }[]
+      sections: readonly { id: number; category: 'frame' | 'surface' }[]
       materials: readonly { id: number }[]
     }
     assert.equal(value.member.id, 1)
@@ -201,7 +202,14 @@ test('只读：get_member 返回完整字段与引用；list_loads 给出 patter
     assert.equal(value.member.sectionId, 1)
     assert.equal(value.references.total, 1)
     assert.equal(value.references.patternLoads.length, 1)
-    assert.deepEqual(value.sections.map((section) => section.id), [1, 2])
+    assert.deepEqual(
+      value.sections.map((section) => section.id),
+      [1, 2],
+    )
+    assert.deepEqual(
+      value.sections.map((section) => section.category),
+      ['frame', 'frame'],
+    )
     assert.deepEqual(value.materials.map((material) => material.id), [1])
   }
 

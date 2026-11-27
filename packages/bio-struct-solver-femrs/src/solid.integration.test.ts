@@ -525,7 +525,8 @@ test('真机：派生 → 求解端到端——体块 + 3 根支撑框架，反�
         ],
       },
     ],
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [material],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 2, end: 'j' }, preset: 'fixed', fixed: 0b111111 },

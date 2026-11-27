@@ -12,7 +12,7 @@ import type {
   AnalysisNode,
   GroundMotionLoad,
   Restraint,
-  SectionDef,
+  FrameSectionDef,
   SectionProperties,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -56,7 +56,8 @@ function cantilever(): StructModel {
   // 截面/材料是文档定义引用（ADR-0017 §六），不再是 `section: '300x600'` 字面量。
   return {
     name: '悬臂梁',
-    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
     members: [
       {
@@ -634,13 +635,14 @@ function cantileverWithProperties(properties: SectionProperties): StructModel {
   const base = cantilever()
   return {
     ...base,
-    sections: [{ id: 2, name: '特性截面', shape: 'rect', params: {}, properties }],
+    frameSections: [{ id: 2, name: '特性截面', shape: 'rect', params: {}, properties }],
+    surfaceSections: [],
   }
 }
 
 /** 把悬臂梁文档的截面换成给定形状（构件仍引用 id 2，材料不变）。 */
-function cantileverWithSection(section: SectionDef): StructModel {
-  return { ...cantilever(), sections: [section] }
+function cantileverWithSection(section: FrameSectionDef): StructModel {
+  return { ...cantilever(), frameSections: [section] }
 }
 
 /** 派生 props 里的数值键；缺了或不是有限数就让测试直接失败，而不是断言 NaN。 */
@@ -1623,7 +1625,8 @@ test('集成：多条时程工况各自独立求解（v4 每个工况自带类�
 function twoSpanSettlementDocument(delta: number): StructModel {
   return {
     name: '两跨连续梁（中支座沉降）',
-    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
     members: [
       {
@@ -1986,7 +1989,8 @@ test('集成：zed 截面派生后带 Iyz 并成功求解（主轴转角不再�
 function orientationCantilever(memberPatch: Record<string, unknown> = {}): StructModel {
   return {
     name: '截面朝向悬臂 400×200',
-    sections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b: 0.4, h: 0.2 } }],
+    frameSections: [{ id: 2, name: '梁 400×200', shape: 'rect', params: { b: 0.4, h: 0.2 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.0e11, nu: 0.3 }],
     members: [
       {
@@ -2166,9 +2170,10 @@ function plasticColumnDocument(
 ): StructModel {
   return {
     name: `塑性铰悬臂柱（${analysisType}）`,
-    sections: [
+    frameSections: [
       { id: 2, name: '柱 400×400', shape: 'rect', params: { b: PLASTIC_SIDE, h: PLASTIC_SIDE } },
     ],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'Q235', kind: 'steel', E: PLASTIC_E, nu: PLASTIC_NU }],
     members: [
       {
@@ -2637,7 +2642,8 @@ function thermalShellModel(dtUniform: number): AnalysisModel {
 function thermalDocument(): StructModel {
   return {
     name: '两端固定温度杆',
-    sections: [{ id: 1, name: '杆 200×200', shape: 'rect', params: { b: 0.2, h: 0.2 } }],
+    frameSections: [{ id: 1, name: '杆 200×200', shape: 'rect', params: { b: 0.2, h: 0.2 } }],
+    surfaceSections: [],
     materials: [
       { id: 2, name: '钢', kind: 'steel', E: THERMAL_E, nu: 0.3, alphaT: THERMAL_ALPHA },
     ],
@@ -3118,7 +3124,8 @@ function strainFrameModel(options: {
 function strainDocument(): StructModel {
   return {
     name: '两端固定应变杆',
-    sections: [{ id: 1, name: '杆 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
+    frameSections: [{ id: 1, name: '杆 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
+    surfaceSections: [],
     materials: [{ id: 2, name: '钢', kind: 'steel', E: STRAIN_E, nu: 0.3 }],
     members: [
       { id: 1, kind: 'frame', sectionId: 1, materialId: 2, points: [[0, 0, 0], [STRAIN_L, 0, 0]] },
@@ -4653,7 +4660,8 @@ test('集成：SDOF 表格地面运动（半正弦脉冲）峰值与内核测试
 function releasedBeamDocument(): StructModel {
   return {
     name: '简支梁（支座端铰）',
-    sections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
     members: [
       {

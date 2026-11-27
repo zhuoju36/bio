@@ -1006,7 +1006,7 @@ export class StructWorkbench implements StructAnalysisService {
     const store = this.#requireStore()
 
     const existing = store
-      .sections()
+      .frameSections()
       .find(
         (section) =>
           isFromLibraryEntry(section.origin, libraryId, entryId) &&
@@ -1016,7 +1016,7 @@ export class StructWorkbench implements StructAnalysisService {
 
     let createdId = 0
     this.edit((editable) => {
-      createdId = editable.addSection(definition)
+      createdId = editable.addFrameSection(definition)
     })
     return createdId
   }

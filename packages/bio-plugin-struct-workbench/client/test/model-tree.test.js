@@ -64,20 +64,38 @@ test('模型树：默认全部折叠（含施工阶段；动态组不再按内�
   )
 })
 
-test('模型树：十四个分组按"材料→截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
+test('模型树：十五个分组按"材料→框架截面→面截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'rigid-links', 'prestress', 'loads', 'stages'],
+    [
+      'materials',
+      'frame-sections',
+      'surface-sections',
+      'groups',
+      'time-functions',
+      'mass-sources',
+      'nodes',
+      'members',
+      'slabs',
+      'solids',
+      'supports',
+      'constraints',
+      'rigid-links',
+      'prestress',
+      'loads',
+      'stages',
+    ],
   )
   assert.deepEqual(
-    model.groups.slice(0, 2).map((group) => group.key),
-    ['materials', 'sections'],
+    model.groups.slice(0, 3).map((group) => group.key),
+    ['materials', 'frame-sections', 'surface-sections'],
     '材料/截面放最前，且材料在截面之前（截面要选材料）',
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.materials'), t('workbench.tree.frame-sections'),
+      t('workbench.tree.surface-sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -92,7 +110,7 @@ test('模型树：时程函数组显示名称 / 类型 / 引用数，点击可�
   ]
   const model = buildModelTree({
     document,
-    definitionsUsage: { materials: {}, sections: {}, functions: { 60: 2 } },
+    definitionsUsage: { materials: {}, frameSections: {}, functions: { 60: 2 } },
   })
   const group = groupOf(model, 'time-functions')
   assert.equal(group.count, 2)
@@ -397,7 +415,7 @@ test('模型树：标题下没有摘要行（summary 字段已删除，防止加
 
 test('模型树：空文档 / 未打开文档不崩，提示可操作', () => {
   const empty = buildModelTree({
-    document: { members: [], groups: [], sections: [], materials: [], supports: [] },
+    document: { members: [], groups: [], frameSections: [], materials: [], supports: [] },
   })
   assert.equal(empty.empty, false)
   assert.match(empty.message, /文档里没有构件、节点或支座/)
@@ -561,7 +579,7 @@ function emptyDoc() {
   return {
     members: [],
     groups: [],
-    sections: [],
+    frameSections: [],
     materials: [],
     supports: [],
     patterns: [],
@@ -656,7 +674,24 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'rigid-links', 'prestress', 'loads', 'stages'],
+    [
+      'materials',
+      'frame-sections',
+      'surface-sections',
+      'groups',
+      'time-functions',
+      'mass-sources',
+      'nodes',
+      'members',
+      'slabs',
+      'solids',
+      'supports',
+      'constraints',
+      'rigid-links',
+      'prestress',
+      'loads',
+      'stages',
+    ],
   )
 })
 

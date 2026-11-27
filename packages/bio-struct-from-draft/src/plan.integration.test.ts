@@ -78,10 +78,11 @@ test('端到端：提取出的构件可被结构模型接受', { skip: SKIP }, a
       sectionId: isVertical(member) ? 101 : 100,
       materialId: 102,
     })),
-    sections: [
+    frameSections: [
       { id: 100, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
       { id: 101, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
     ],
+    surfaceSections: [],
     materials: [{ id: 102, name: 'C30', kind: 'concrete', E: 3.0e10 }],
   })
   const derived = store.derive()

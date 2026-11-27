@@ -116,9 +116,9 @@ function plateModel() {
   }
   return {
     name: 'P112 面厚度板',
-    sections: [
-      { id: 1, name: '面 150', kind: 'surface', shape: 'rect', params: { thickness: T150 } },
-    ],
+    // P7.8：面截面是独立集合（ADR-0045），只有厚度、没有 kind/shape。
+    frameSections: [],
+    surfaceSections: [{ id: 1, name: '面 150', params: { thickness: T150 } }],
     materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }],
     members,
     supports: [
@@ -166,7 +166,8 @@ async function emptyDocument() {
   return new StructModelStore({
     name: 'P112 生成楼板',
     members: [],
-    sections: [],
+    frameSections: [],
+    surfaceSections: [],
     materials: [],
     supports: [],
     patterns: [],
@@ -304,18 +305,23 @@ try {
   /* ─────────────── 0. 夹具：板模型打开并测 t=150 基线挠度 ─────────────── */
   const document = await plateDocument()
   expect(
-    document.formatVersion === 5 && document.members.length === 4,
-    '夹具：StructModelStore 造出 v5 板模型（4 个壳单元）',
+    document.formatVersion === 6 && document.members.length === 4,
+    '夹具：StructModelStore 造出 v6 板模型（4 个壳单元）',
     `formatVersion=${String(document.formatVersion)}`,
   )
-  const plateSection = document.sections.find((item) => item.id === 1)
+  const plateSection = document.surfaceSections.find((item) => item.id === 1)
   expect(
-    plateSection?.kind === 'surface' &&
+    plateSection !== undefined &&
       plateSection.params.thickness === T150 &&
       plateSection.params.b === undefined &&
       plateSection.params.h === undefined,
-    '夹具：面截面只有 thickness（kind:surface，无 b/h）',
+    '夹具：面截面只有 thickness（surfaceSections，无 b/h）',
     JSON.stringify(plateSection),
+  )
+  expect(
+    document.frameSections.length === 0,
+    '夹具：板模型没有框架截面（两集合独立）',
+    String(document.frameSections.length),
   )
   const openResult = await postJson('/api/struct/open', {
     document,
@@ -474,69 +480,33 @@ try {
   expect(true, '页面加载：板模型进入工作台（树 / 画布就绪）')
 
   await activateTab('定义')
-  await clickCommand('struct.define.section')
+  await clickCommand('struct.define.surface-section')
   await waitDialog('.defs-root')
-  expect((await page.locator('.defs-kind').count()) === 1, '定义对话框：顶部有「截面类型」下拉')
-  expect(
-    (await page.locator('.defs-kind option').evaluateAll((options) =>
-      options.map((option) => option.value),
-    )).join(',') === 'frame,surface',
-    '定义对话框：类型选项为 框架截面 / 面截面',
-  )
-  // 对话框打开时会自动选中第一个定义（这里是旧文档的「面 150」）：它没有
-  // kind、只有 thickness，应自动进入面截面形态——这正是"旧截面可编辑"的入口。
-  expect(
-    (await page.locator('.defs-kind').inputValue()) === 'surface',
-    '定义对话框：旧「只带 thickness 的截面」自动进入面截面形态',
-    await page.locator('.defs-kind').inputValue(),
-  )
+  // P7.8：框架截面与面截面是**两个入口**（ADR-0045）；面截面窗口没有「截面类型」下拉。
+  expect((await page.locator('.defs-kind').count()) === 0, '定义对话框：没有跨类「截面类型」下拉')
+  // 对话框打开时会自动选中第一个面截面（旧文档的「面 150」）：它没有 kind / shape，
+  // 只有 thickness，仍应进入面截面形态——这正是"旧截面可编辑"的入口。
   expect(
     (await page.locator('.defs-surface-thickness').inputValue()) === '150',
-    '定义对话框：旧截面厚度 150 mm 回填',
+    '定义对话框：面截面厚度 150 mm 回填',
     await page.locator('.defs-surface-thickness').inputValue(),
   )
-  expect((await page.locator('.defs-param').count()) === 0, '定义对话框：旧面截面不显示 b/h')
+  expect((await page.locator('.defs-param').count()) === 0, '定义对话框：面截面不显示 b/h')
 
-  // 新建：沿用当前形态（正在编辑面截面，连续新建面截面时不用每次切类型）。
+  // 新建：本窗口固定面截面口径（不会跳回框架）。
   await page.locator('.defs-new').click()
   await page.waitForTimeout(300)
-  expect(
-    (await page.locator('.defs-kind').inputValue()) === 'surface',
-    '定义对话框：新建沿用当前形态（面截面）',
-  )
   expect(
     (await page.locator('.defs-surface-thickness').inputValue()) === '',
     '定义对话框：新建的面截面厚度为空',
   )
   expect(await page.locator('.defs-confirm').isDisabled(), '定义对话框：新建时缺厚度不能保存')
-
-  // 切到框架形态：参数行出现、厚度区块隐藏（两种形态同一套骨架）。
-  await page.locator('.defs-kind').selectOption('frame')
-  await page.waitForTimeout(300)
-  expect((await page.locator('.defs-param').count()) === 2, '定义对话框：框架截面显示 b/h 两行')
-  expect(
-    await page.locator('.defs-group-surface').isHidden(),
-    '定义对话框：框架形态不显示厚度区块',
-  )
-
-  await page.locator('.defs-kind').selectOption('surface')
-  await page.waitForTimeout(300)
-  expect((await page.locator('.defs-param').count()) === 0, '面截面形态：隐藏 b/h 形状参数行')
-  expect(
-    (await page.locator('.defs-shape').isHidden()) === true,
-    '面截面形态：形状下拉隐藏（形状固定 rect）',
-  )
   expect(
     await page.locator('.defs-group-surface').isVisible(),
     '面截面形态：显示厚度区块',
   )
   const thicknessUnit = await page.locator('.defs-group-surface .bio-form-unit').allTextContents()
   expect(thicknessUnit.includes('mm'), '面截面形态：厚度单位 mm', thicknessUnit.join(','))
-  expect(
-    (await page.locator('.defs-surface-thickness').inputValue()) === '',
-    '面截面形态：厚度初始为空（必填）',
-  )
-  expect(await page.locator('.defs-confirm').isDisabled(), '面截面形态：缺厚度时确定禁用')
 
   await page.locator('.defs-surface-thickness').fill('200')
   await page.waitForTimeout(300)
@@ -557,13 +527,17 @@ try {
   await closeDialog()
 
   const definitionsAfterCreate = await getJson('/api/struct/definitions')
-  const created = (definitionsAfterCreate.sections ?? []).find((item) => item.name === '面 200')
+  const created = (definitionsAfterCreate.surfaceSections ?? []).find((item) => item.name === '面 200')
   expect(created !== undefined, '面截面：GET /definitions 返回新定义')
   if (created !== undefined) {
-    expect(created.kind === 'surface', '面截面：文档写入 kind:surface', JSON.stringify(created))
     expect(
-      created.shape === 'rect' && created.params?.thickness === 0.2,
-      '面截面：文档写入 shape:rect / params.thickness = 0.2 m',
+      created.kind === undefined && created.shape === undefined,
+      '面截面：定义只有厚度（没有 kind / shape）',
+      JSON.stringify(created),
+    )
+    expect(
+      created.params?.thickness === 0.2,
+      '面截面：文档写入 params.thickness = 0.2 m',
       JSON.stringify(created.params),
     )
     expect(
@@ -577,7 +551,7 @@ try {
 
   // 树上的截面组：新定义显示 `t=200 mm`（不是名字、不是「矩形」）。
   // P7.7：默认全部折叠，先展开截面组。
-  await ensureGroupExpanded('sections')
+  await ensureGroupExpanded('surface-sections')
   const createdRow = await sectionRow(createdId ?? -1)
   expect((await createdRow.count()) === 1, '模型树：截面组出现新面截面行')
   const createdRowText = ((await createdRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
@@ -597,7 +571,7 @@ try {
   const filterRow = await sectionRow(createdId ?? -1)
   if ((await filterRow.count()) === 0) {
     // 组可能被折叠：展开截面组。
-    const header = page.locator('[data-group-header="sections"]')
+    const header = page.locator('[data-group-header="surface-sections"]')
     if ((await header.count()) > 0) await header.first().click()
     await page.waitForTimeout(300)
   }
@@ -649,10 +623,17 @@ try {
   await page.waitForSelector('.gen-root', { state: 'detached', timeout: 60_000 }).catch(() => {})
 
   const stateAfterGenerate = await getJson(`/api/state?workspace=${WORKSPACE}`)
-  const generatedSections = stateAfterGenerate.projectDocument?.sections ?? []
+  const generatedSections = [
+    ...(stateAfterGenerate.projectDocument?.frameSections ?? []),
+    ...(stateAfterGenerate.projectDocument?.surfaceSections ?? []),
+  ]
   const slabSection = generatedSections.find((item) => item.name === '面 150')
   expect(slabSection !== undefined, '生成：文档里出现面 150 截面')
-  expect(slabSection?.kind === 'surface', '生成：面 150 显式写 kind:surface', JSON.stringify(slabSection))
+  expect(
+    (stateAfterGenerate.projectDocument?.surfaceSections ?? []).some((item) => item.name === '面 150'),
+    '生成：面 150 落在 surfaceSections',
+    JSON.stringify(slabSection),
+  )
   expect(
     slabSection?.params?.thickness === T150 && slabSection?.params?.b === undefined,
     '生成：面 150 只有 thickness = 0.15 m',
@@ -664,7 +645,7 @@ try {
   expect(surfaceMembers.length > 0, '生成：文档里有面构件（楼板）', `count=${surfaceMembers.length}`)
 
   await page.waitForTimeout(1200)
-  await ensureGroupExpanded('sections')
+  await ensureGroupExpanded('surface-sections')
   const slabRow = await sectionRow(slabSection?.id)
   expect((await slabRow.count()) === 1, '生成后模型树：截面组出现 面 150')
   const slabRowText = ((await slabRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
@@ -716,10 +697,10 @@ try {
   )
 
   const documentsAfterEdit = await getJson('/api/struct/definitions')
-  const edited = (documentsAfterEdit.sections ?? []).find((item) => item.id === 1)
+  const edited = (documentsAfterEdit.surfaceSections ?? []).find((item) => item.id === 1)
   expect(
-    edited?.params?.thickness === T250 && edited?.kind === 'surface',
-    '属性面板：文档写入 params.thickness = 0.25 m（kind 仍 surface）',
+    edited?.params?.thickness === T250 && edited?.kind === undefined,
+    '属性面板：文档写入 params.thickness = 0.25 m（面截面仍无 kind）',
     JSON.stringify(edited),
   )
   await page.waitForTimeout(1000)
@@ -728,7 +709,7 @@ try {
     '属性面板：厚度行同步为 250 mm',
     await propertyValue('厚度'),
   )
-  await ensureGroupExpanded('sections')
+  await ensureGroupExpanded('surface-sections')
   const treeSectionRow = await sectionRow(1)
   const treeText = ((await treeSectionRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
   expect(treeText.includes('t=250 mm'), '模型树：截面行同步为 t=250 mm', treeText)
@@ -826,7 +807,9 @@ try {
   await page.waitForTimeout(600)
   const lockedStatus = await page.locator('[data-role="surface-thickness-status"]').first().textContent()
   expect(/锁定/.test(lockedStatus), '锁定态：点应用被拒并给出锁定原因', lockedStatus)
-  const stillSurface = (await getJson('/api/struct/definitions')).sections.find((item) => item.id === 1)
+  const stillSurface = (await getJson('/api/struct/definitions')).surfaceSections.find(
+    (item) => item.id === 1,
+  )
   expect(stillSurface?.params?.thickness === T250, '锁定态：文档厚度未被改写', JSON.stringify(stillSurface?.params))
 
   await clickCommand('struct.model.toggle-lock')

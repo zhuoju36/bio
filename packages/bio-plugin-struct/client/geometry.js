@@ -156,7 +156,7 @@ export function memberFrame(member) {
  * 20 m 以上的矩形截面在建筑结构里不存在，而 20 mm 以下的截面也不存在，
  * 所以这条分界不会误判有工程意义的输入。
  *
- * 它不是几何真值来源：只要文档里有 `SectionDef.params`，就优先用后者。
+ * 它不是几何真值来源：只要文档里有 `FrameSectionDef.params`，就优先用后者。
  *
  * @param {unknown} text
  * @returns {{b:number, h:number}|null}
@@ -182,7 +182,7 @@ function positive(value) {
 /**
  * 构件截面尺寸（米），按可信度从高到低：
  *  1. 派生 IR 直接给了 `b`/`h`（`/api/state` 未来的字段）；
- *  2. 文档 `sections` 里该构件的 `SectionDef.params`（**权威 SI 值**）；
+ *  2. 文档 `frameSections` / `surfaceSections` 里该构件的 `FrameSectionDef.params` / `SurfaceSectionDef.params`（**权威 SI 值**）；
  *  3. 截面名里的毫米记号（演示文档的 `截面 300×600`）；
  *  4. 兜底 `0.3 × 0.5`（并标记来源，界面据此提示"按默认截面显示"）。
  *

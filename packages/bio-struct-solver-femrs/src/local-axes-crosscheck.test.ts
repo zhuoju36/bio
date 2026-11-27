@@ -106,7 +106,8 @@ const DIRECTIONS: readonly DirectionCase[] = [
 function beamModel(point: Point3): StructModel {
   return {
     name: '局部轴交叉对拍',
-    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
     members: [{ id: 1, kind: 'frame', sectionId: 2, materialId: 3, points: [[0, 0, 0], point] }],
   }

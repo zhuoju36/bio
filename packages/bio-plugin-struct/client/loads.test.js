@@ -80,7 +80,7 @@ function fixtureDocument() {
         ],
       },
     ],
-    sections: [{ id: 7, name: '截面 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 7, name: '截面 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
     materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     members: [
       { id: 1, kind: 'frame', points: [[0, 0, 0], [0, 0, 4]], sectionId: 7, materialId: 5 },

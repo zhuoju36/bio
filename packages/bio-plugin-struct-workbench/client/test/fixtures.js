@@ -97,7 +97,7 @@ export function sampleDocument(overrides = {}) {
         ],
       },
     ],
-    sections: [SECTION_RECT, SECTION_LIBRARY],
+    frameSections: [SECTION_RECT, SECTION_LIBRARY],
     materials: [MATERIAL_C30],
     groups: [
       // 通用分组的夹具：`kind` 与 `attributes` 由声明它的特化解释，通用层只当容器。
@@ -292,8 +292,11 @@ export function createFakeSource(options = {}) {
               ok: true,
               definitions: {
                 materials: Array.isArray(document?.materials) ? document.materials : [],
-                sections: Array.isArray(document?.sections) ? document.sections : [],
-                usage: usage ?? { materials: {}, sections: {} },
+                frameSections: Array.isArray(document?.frameSections) ? document.frameSections : [],
+                surfaceSections: Array.isArray(document?.surfaceSections)
+                  ? document.surfaceSections
+                  : [],
+                usage: usage ?? { materials: {}, frameSections: {}, surfaceSections: {} },
               },
             }
           },
@@ -508,7 +511,7 @@ export function v4Document(overrides = {}) {
         ],
       },
     ],
-    sections: [SECTION_RECT],
+    frameSections: [SECTION_RECT],
     materials: [MATERIAL_C30],
     groups: [],
     supports: [],

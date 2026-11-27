@@ -286,9 +286,11 @@ test('端到端：editable 打开坏文档 → 快照 analysisBlocked=true → s
 
 test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 issue', () => {
   const current = portalFrame()
+  const { frameSections, surfaceSections, ...rest } = current
   const v4 = {
-    ...current,
+    ...rest,
     formatVersion: 4,
+    sections: [...frameSections, ...surfaceSections],
     members: current.members.map((member, index) =>
       index === 0 ? { ...member, kind: 'beam' as const } : member,
     ),
@@ -300,7 +302,7 @@ test('open：v4 文档自动迁移，响应带 migratedFrom=4 与迁移汇总 is
   assert.equal(opened.migratedFrom, 4)
   assert.ok(hasCode(opened.issues, 'document-migrated'), '打开响应必须带迁移汇总')
   assert.ok(hasCode(opened.documentIssues, 'document-migrated'), '展示口径同样可见')
-  assert.equal(buildStructSnapshot(workbench).document?.formatVersion, 5)
+  assert.equal(buildStructSnapshot(workbench).document?.formatVersion, 6)
 })
 
 test('端到端：strict 打开好文档 → 快照 analysisBlocked=false（可分析）', async () => {

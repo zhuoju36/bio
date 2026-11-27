@@ -15,7 +15,8 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
@@ -62,7 +63,7 @@ const SKIP =
 const E = 3.0e10
 
 /** 剪切与轴向"无限刚"的截面特性：让 Timoshenko 退化为 Euler–Bernoulli。 */
-function rigidAxialProperties(I: number, J: number): NonNullable<SectionDef['properties']> {
+function rigidAxialProperties(I: number, J: number): NonNullable<FrameSectionDef['properties']> {
   return { A: 1e6, Iu: I, Iv: I, J, Asu: 1e8, Asv: 1e8 }
 }
 
@@ -79,7 +80,8 @@ function linePattern(id: number, name: string, member: number, q: number): LoadP
 function baseDocument(args: {
   readonly name: string
   readonly members: ProjectDocument['members']
-  readonly sections: readonly SectionDef[]
+  readonly sections: readonly FrameSectionDef[]
+    readonly surfaceSections?: readonly SurfaceSectionDef[]
   readonly materials: readonly MaterialDef[]
   readonly supports: readonly Support[]
   readonly patterns: readonly LoadPattern[]
@@ -97,7 +99,8 @@ function baseDocument(args: {
     codes: [],
     nextId: 100,
     members: args.members,
-    sections: args.sections,
+    frameSections: args.sections,
+    surfaceSections: args.surfaceSections ?? [],
     materials: args.materials,
     groups: args.groups ?? [],
     supports: args.supports,
@@ -231,7 +234,7 @@ const EI_A = 1e7 // N·m²
 
 function cantileverDocument(withStages: boolean): ProjectDocument {
   const I = EI_A / E
-  const sections: readonly SectionDef[] = [
+  const sections: readonly FrameSectionDef[] = [
     { id: 2, name: 'A-EB', shape: 'rect', params: {}, properties: rigidAxialProperties(I, 2e-4) },
   ]
   const materials: readonly MaterialDef[] = [{ id: 3, name: 'A-钢', kind: 'steel', E }]
@@ -374,7 +377,7 @@ test('算例 A（真机）：三段悬臂——阶段弯矩/挠度 = 闭式值�
 /* ───────────────────────── 算例 B：两层框架 ───────────────────────── */
 
 function frameDocument(withStages: boolean): ProjectDocument {
-  const columnSection: SectionDef = {
+  const columnSection: FrameSectionDef = {
     id: 2,
     name: '柱（EI）',
     shape: 'rect',
@@ -382,7 +385,7 @@ function frameDocument(withStages: boolean): ProjectDocument {
     // 柱 EI = 3e10 × 1e-3 = 3e7 N·m²；梁 EI = 4 倍。
     properties: { A: 1e7, Iu: 1e-3, Iv: 1e-3, J: 2e-3, Asu: 1e8, Asv: 1e8 },
   }
-  const beamSection: SectionDef = {
+  const beamSection: FrameSectionDef = {
     id: 3,
     name: '梁（4EI）',
     shape: 'rect',
@@ -523,7 +526,7 @@ test('算例 B（真机）：两层框架——下柱柱顶 15.000→12.391、�
 function parallelBarsDocument(withStageTwoLoad: boolean): ProjectDocument {
   const k = 1e8 // 任一刚度：两根相同即可
   const area = 0.01
-  const sections: readonly SectionDef[] = [
+  const sections: readonly FrameSectionDef[] = [
     {
       id: 2,
       name: 'C-轴向',
@@ -646,22 +649,21 @@ test('算例 C（真机）：阶段 2 不加载时，新构件内力恰好 0、�
 /* ──────────────── 算例 D：单阶段自重 = 一次性 gravity ──────────────── */
 
 function selfWeightDocument(withStages: boolean): ProjectDocument {
-  const columnSection: SectionDef = {
+  const columnSection: FrameSectionDef = {
     id: 2,
     name: 'D-柱',
     shape: 'rect',
     params: { b: 0.4, h: 0.4 },
   }
-  const beamSection: SectionDef = {
+  const beamSection: FrameSectionDef = {
     id: 3,
     name: 'D-梁',
     shape: 'rect',
     params: { b: 0.3, h: 0.6 },
   }
-  const wallSection: SectionDef = {
+  const wallSection: SurfaceSectionDef = {
     id: 4,
     name: 'D-墙',
-    shape: 'rect',
     params: { thickness: 0.2 },
   }
   const materials: readonly MaterialDef[] = [
@@ -701,7 +703,8 @@ function selfWeightDocument(withStages: boolean): ProjectDocument {
   return baseDocument({
     name: '算例 D：单阶段自重',
     members,
-    sections: [columnSection, beamSection, wallSection],
+    sections: [columnSection, beamSection],
+    surfaceSections: [wallSection],
     materials,
     supports: [fixedSupport(5, 1, 'i'), fixedSupport(6, 2, 'i')],
     patterns,

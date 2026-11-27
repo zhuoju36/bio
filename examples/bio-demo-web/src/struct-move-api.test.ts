@@ -15,13 +15,13 @@ import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { membersRequest, nodesRequest } from './struct-edit.ts'
 import type { StructEditResult, StructEditService } from './struct-edit.ts'
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 1,
   name: '300×600',
   shape: 'rect',
@@ -79,7 +79,8 @@ function baseDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],

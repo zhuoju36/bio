@@ -2357,7 +2357,8 @@ async function handleRequest(
       const store = new StructModelStore({
         name: `来自图纸：${fixture.title}`,
         members: [...result.members],
-        sections: host.ctx.struct.definitions.sections,
+        frameSections: host.ctx.struct.definitions.frameSections,
+        surfaceSections: host.ctx.struct.definitions.surfaceSections,
         materials: host.ctx.struct.definitions.materials,
       })
       const derived = store.derive()
@@ -3692,7 +3693,9 @@ async function handleRequest(
 
     for (const endpoint of [
       '/api/struct/definitions/material',
-      '/api/struct/definitions/section',
+      // 截面按类别拆成两个资源（ADR-0045）：编辑时不可能把面截面挂到框架构件上。
+      '/api/struct/definitions/frame-section',
+      '/api/struct/definitions/surface-section',
       '/api/struct/definitions/time-function',
       '/api/struct/definitions/mass-source',
       '/api/struct/definitions/import',
@@ -3726,9 +3729,11 @@ async function handleRequest(
       const attempt =
         endpoint === '/api/struct/definitions/material'
           ? materialDefinitionRequest(host.ctx.structAnalysis, payload)
-          : endpoint === '/api/struct/definitions/section'
-            ? sectionDefinitionRequest(host.ctx.structAnalysis, payload)
-            : endpoint === '/api/struct/definitions/time-function'
+          : endpoint === '/api/struct/definitions/frame-section'
+            ? sectionDefinitionRequest(host.ctx.structAnalysis, 'frame', payload)
+            : endpoint === '/api/struct/definitions/surface-section'
+              ? sectionDefinitionRequest(host.ctx.structAnalysis, 'surface', payload)
+              : endpoint === '/api/struct/definitions/time-function'
               ? timeFunctionDefinitionRequest(host.ctx.structAnalysis, payload)
               : endpoint === '/api/struct/definitions/mass-source'
                 ? massSourceDefinitionRequest(host.ctx.structAnalysis, payload)

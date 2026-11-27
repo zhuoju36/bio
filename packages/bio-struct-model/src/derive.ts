@@ -66,9 +66,9 @@ import {
   isHex8TlElementType,
   isSolidKind,
   isQuadSurfaceElementType,
+  isFrameSectionDefinition,
   isSurfaceBehavior,
   isSurfaceKind,
-  isSurfaceSection,
   isSupportAxesShape,
   isTaperKind,
   defaultRigidLinkDofs,
@@ -134,7 +134,8 @@ import type {
   ResponseSpectrumPoint,
   ResponseSpectrumSpec,
   Restraint,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   SectionProperties,
   SixDof,
   SpectrumCombineOptions,
@@ -236,7 +237,7 @@ export interface ResolvedDefinitions {
    * 是为了让自定义 `propsFor` 在体块分支里必须显式处理"没有截面"这件事——
    * 读 `definitions.section.name` 会在体块上崩，而不是静默拿到一个假截面。
    */
-  readonly section?: SectionDef
+  readonly section?: FrameSectionDef | SurfaceSectionDef
   readonly material: MaterialDef
   /**
    * 文档里的材料表（id → `MaterialDef`）。
@@ -1084,7 +1085,7 @@ function assertNoSolidOrientation(member: StructMember): void {
 const SECTION_SHAPE_REGISTRY = createBuiltinSectionShapeRegistry()
 
 /** 可操作的截面缺失说明：告诉用户缺的是哪一项、去哪里补。 */
-function missingSectionSource(section: SectionDef): string {
+function missingSectionSource(section: FrameSectionDef): string {
   return (
     `截面 ${section.name}（id ${section.id}）既没有可用的 properties，也无法按形状计算特性：` +
     'properties 需要 A/Iu/Iv/J 齐全且 > 0；' +
@@ -1121,7 +1122,7 @@ const RECT_SHEAR_FACTOR = 5 / 6
  * 在分析模型里是可查的，换求解器也不会悄悄换成另一套假设。
  */
 function sectionShearArea(
-  section: SectionDef,
+  section: FrameSectionDef,
   properties: Readonly<Record<string, unknown>>,
   key: 'Asu' | 'Asv',
   area: number,
@@ -1149,7 +1150,7 @@ function sectionShearArea(
  * 形状公式路径不需要本函数：`computed.WplU/WplV` 由白名单循环直接转写。
  */
 function sectionPlasticModulus(
-  section: SectionDef,
+  section: FrameSectionDef,
   properties: Readonly<Record<string, unknown>>,
   key: 'WplU' | 'WplV',
 ): number | undefined {
@@ -1173,7 +1174,7 @@ function sectionPlasticModulus(
  * 显式给出时必须是 `(−π/2, π/2]` 内的有限数——填错**不会报错、只会让弯曲刚度
  * 分配到错误方向**，所以必须在这里显式拒绝，而不是把 NaN/越界值传进刚度矩阵。
  */
-function sectionPrincipalAngle(section: SectionDef): number | undefined {
+function sectionPrincipalAngle(section: FrameSectionDef): number | undefined {
   const value = section.principalAngle
   if (value === undefined) return undefined
   if (!isValidPrincipalAngle(value)) {
@@ -1247,7 +1248,7 @@ interface SectionComputeInputs {
  * 内核没有单元偏心，传过去也无处安放。
  */
 function sectionProps(
-  section: SectionDef,
+  section: FrameSectionDef,
   inputs: SectionComputeInputs,
   beta = 0,
 ): Readonly<Record<string, unknown>> {
@@ -1467,7 +1468,7 @@ const SHELL_DEFAULT_POISSON = 0.2
 /**
  * 板 / 墙截面的**壳厚度**（米）。
  *
- * 唯一来源是 `SectionDef.params.thickness`（见 `document.ts` 的 `SHELL_THICKNESS_PARAM`）。
+ * 唯一来源是 `FrameSectionDef.params.thickness`（见 `document.ts` 的 `SHELL_THICKNESS_PARAM`）。
  * 缺失或非法一律显式失败——**不**按形状尺寸猜：
  * "取矩形截面的较小尺寸当厚度"隐含"板/墙是矩形、且薄的一边就是厚度"的假设，
  * 对梯形墙、带洞口的板、以及竖向墙（b/h 与厚度无关）都是错的，而且不会报错。
@@ -1475,7 +1476,7 @@ const SHELL_DEFAULT_POISSON = 0.2
  * 错误码 `shell-section-thickness-missing` / `shell-section-thickness-invalid`
  * 稳定可检索，消息直接告诉用户该补哪个键。
  */
-function shellThickness(member: StructMember, section: SectionDef): number {
+function shellThickness(member: StructMember, section: SurfaceSectionDef): number {
   const params: unknown = section.params
   if (!isRecord(params)) {
     throw new Error(
@@ -1513,7 +1514,7 @@ function shellThickness(member: StructMember, section: SectionDef): number {
  */
 function shellProps(
   member: StructMember,
-  section: SectionDef,
+  section: SurfaceSectionDef,
   material: MaterialDef,
 ): Readonly<Record<string, unknown>> {
   return {
@@ -1531,14 +1532,14 @@ function shellProps(
 /** 已解析的桩号：归一化位置 + 截面定义。 */
 interface ResolvedTaperStation {
   readonly at: number
-  readonly section: SectionDef
+  readonly section: FrameSectionDef
 }
 
 /** 一个计划好的分段：参数区间与**段中点**处的截面。 */
 interface TaperSegmentPlan {
   readonly startAt: number
   readonly endAt: number
-  readonly section: SectionDef
+  readonly section: FrameSectionDef
 }
 
 /** 一个变截面构件的离散计划。 */
@@ -1558,7 +1559,7 @@ interface TaperPlan {
 function resolveTaperStations(
   member: StructMember,
   taper: unknown,
-  sections: readonly SectionDef[],
+  sections: readonly FrameSectionDef[],
 ): { readonly kind: TaperKind; readonly stations: readonly ResolvedTaperStation[] } {
   const label = `构件 ${member.id}（${member.kind}）的 taper`
   // 面派生 shell4 / 只导荷，体块按顶点常刚度：它们都没有"沿杆长变截面"
@@ -1687,7 +1688,7 @@ function resolveTaperSegments(member: StructMember, rawSegments: unknown): numbe
  * 整根构件上会悄悄改变弯曲刚度的分配方向。这种情况直接显式失败，让用户两端
  * 都写（或都不写）。
  */
-function sharedPrincipalAngle(a: SectionDef, b: SectionDef, label: string): number | undefined {
+function sharedPrincipalAngle(a: FrameSectionDef, b: FrameSectionDef, label: string): number | undefined {
   if (a.principalAngle === undefined && b.principalAngle === undefined) return undefined
   if (a.principalAngle === undefined || b.principalAngle === undefined) {
     throw new Error(
@@ -1700,7 +1701,7 @@ function sharedPrincipalAngle(a: SectionDef, b: SectionDef, label: string): numb
     throw new Error(
       `taper-principal-angle-mismatch: ${label}：截面「${a.name}」的 principalAngle=${formatNumber(a.principalAngle)}` +
         `与「${b.name}」的 ${formatNumber(b.principalAngle)} 不同；变截面不支持主轴转角沿杆长插值` +
-        '（跨 ±π/2 的插值没有唯一含义）。请统一两端转角，或用 SectionDef.properties 显式给出折算后的特性。',
+        '（跨 ±π/2 的插值没有唯一含义）。请统一两端转角，或用 FrameSectionDef.properties 显式给出折算后的特性。',
     )
   }
   return a.principalAngle
@@ -1714,8 +1715,8 @@ function sharedPrincipalAngle(a: SectionDef, b: SectionDef, label: string): numb
  * h 线性变化时 I 是三次曲线），插值特性会在每一段都引入与"真实变截面"的偏差。
  */
 function interpolateParams(
-  a: SectionDef,
-  b: SectionDef,
+  a: FrameSectionDef,
+  b: FrameSectionDef,
   t: number,
   memberId: number,
 ): Record<string, number> {
@@ -1727,7 +1728,7 @@ function interpolateParams(
         `与「${b.name}」（id ${b.id}）同为形状 ${a.shape}，但 params 的键不同` +
         `（${keysA.join(' / ') || '空'} vs ${keysB.join(' / ') || '空'}）；` +
         '同形状插值要求两端给出同一组尺寸键。请补齐缺失的尺寸（如翼缘 bb/tb），' +
-        '或改用 SectionDef.properties 直接给出两端特性（派生改为插值特性并给出近似警告）。',
+        '或改用 FrameSectionDef.properties 直接给出两端特性（派生改为插值特性并给出近似警告）。',
     )
   }
   const params: Record<string, number> = {}
@@ -1775,12 +1776,12 @@ function numericProperty(
  * {@link planTaperedMember}），让"这段构件的截面是插值近似"留在结果里。
  */
 function interpolateSectionProperties(
-  a: SectionDef,
-  b: SectionDef,
+  a: FrameSectionDef,
+  b: FrameSectionDef,
   t: number,
   inputs: SectionComputeInputs,
   label: string,
-): SectionDef {
+): FrameSectionDef {
   const propsA = sectionProps(a, inputs)
   const propsB = sectionProps(b, inputs)
   const lerp = (key: string): number =>
@@ -1814,7 +1815,7 @@ function interpolateSectionProperties(
 }
 
 /** 相邻两截面能否走"插值尺寸参数"这条路（同形状、无显式特性、无外部几何）。 */
-function canInterpolateParams(a: SectionDef, b: SectionDef): boolean {
+function canInterpolateParams(a: FrameSectionDef, b: FrameSectionDef): boolean {
   if (a.shape !== b.shape) return false
   // composite 的构成在 parts、polygon 的构成在 outline：都不在 params 里，
   // 插值 params 得到的是"只有形状名、没有构成"的空截面，会算出错误的特性。
@@ -1834,13 +1835,13 @@ function canInterpolateParams(a: SectionDef, b: SectionDef): boolean {
 function taperSectionAtMidpoint(
   member: StructMember,
   kind: TaperKind,
-  a: SectionDef,
-  b: SectionDef,
+  a: FrameSectionDef,
+  b: FrameSectionDef,
   localT: number,
   inputs: SectionComputeInputs,
   warnings: DerivationWarning[],
   warnedPairs: Set<string>,
-): SectionDef {
+): FrameSectionDef {
   if (kind === 'stepped') return a
   const label =
     `构件 ${member.id} 的变截面桩号区间（截面「${a.name}」→「${b.name}」）`
@@ -1892,7 +1893,7 @@ function planTaperedMember(
   member: StructMember,
   taper: unknown,
   rawSegments: unknown,
-  sections: readonly SectionDef[],
+  sections: readonly FrameSectionDef[],
   inputs: SectionComputeInputs,
   warnings: DerivationWarning[],
 ): TaperPlan {
@@ -2120,17 +2121,14 @@ export const DEFAULT_RULES: DerivationRules = {
           '通用层的构件种类只有 frame / surface / solid（ADR-0028）。',
       )
     }
-    // 框架构件引用显式面截面（`kind: 'surface'`）：面截面只有厚度，派生不出框架
-    // 需要的 A/Iu/Iv/J。文档校验器已报 `section-kind-surface-used-by-frame`；派生
-    // 是公开入口（不经校验器也能调，见 AGENTS §3），这里必须同样 fail-closed——
-    // 若截面恰好还带着 b/h，按形状算会"看起来能算"，但用户明确标了它是面截面，
-    // 静默按框架截面算等于忽略这个标注。
-    if (isSurfaceSection(section)) {
+    // 框架构件拿到面截面：类型上不该发生（调用方按 member.kind 选集合），
+    // 但 DerivationRules 是公开扩展点，自定义规则可能把两集合搞混。派生
+    // fail-closed 并点名"哪一类截面"，而不是按厚度猜 A/Iu/Iv/J（ADR-0045）。
+    if (!isFrameSectionDefinition(section)) {
       throw new Error(
-        `section-kind-surface-used-by-frame: 构件 ${member.id}（${member.kind}）引用的截面 ` +
-          `${section.name}（id ${section.id}）标成了面截面（kind: 'surface'）；` +
-          '面截面只用 params.thickness，派生不出框架需要的 A/Iu/Iv/J。' +
-          '请把该构件的 sectionId 改到框架截面，或把截面的 kind 改成 frame（或删除 kind）并补齐形状尺寸（或直接给 properties）。',
+        `frame-section-category-mismatch: 构件 ${member.id}（${member.kind}）拿到了面截面 ` +
+          `${section.name}（id ${section.id}）；面截面只有 params.thickness，` +
+          '派生不出框架需要的 A/Iu/Iv/J。请给该构件引用 frameSections 里的框架截面。',
       )
     }
     const beta = memberBeta(member)
@@ -2825,21 +2823,50 @@ function geometricSectionFrame(member: StructMember): SectionFrame {
  * 缺 `sectionId`、引用悬空都**显式失败**：缺截面时用"默认截面"会让不同构件
  * 悄悄共用同一种刚度，而那正是 ADR-0017 §六要消灭的"字面量语义"。
  */
-function resolveSection(
+function resolveFrameSection(
   member: StructMember,
-  sections: readonly SectionDef[],
-): SectionDef {
+  sections: readonly FrameSectionDef[],
+): FrameSectionDef {
   if (member.sectionId === undefined) {
     throw new Error(
       `构件 ${member.id}（${member.kind}）没有 sectionId：派生需要截面属性（b/h 或 A/Iu/Iv/J）。` +
-        '请先创建 SectionDef 并在构件上引用它；缺截面时不按"默认截面"静默处理。',
+        '请先创建框架截面（frameSections）并在构件上引用它；缺截面时不按"默认截面"静默处理。',
     )
   }
   const section = sections.find((candidate) => candidate.id === member.sectionId)
   if (section === undefined) {
     throw new Error(
-      `构件 ${member.id} 引用了不存在的截面 ${member.sectionId}：文档里没有这个截面定义。` +
-        '请补上定义，或把构件改引用到已有截面（批量改截面正是引用化的目的）。',
+      `构件 ${member.id}（${member.kind}）引用了不存在的框架截面 ${member.sectionId}：` +
+        'frameSections 里没有这个编号的定义。' +
+        '请补上框架截面定义，或把构件改引用到已有截面（批量改截面正是引用化的目的）。' +
+        '若该 id 其实是一条面截面，请创建对应的框架截面——两类截面不能互换（ADR-0045）。',
+    )
+  }
+  return section
+}
+
+/**
+ * 解析**面**构件的截面定义（面截面集合）。
+ *
+ * 面构件只认 `surfaceSections`：面截面只有厚度，派生 shell/plate/membrane 时
+ * 只读 `params.thickness`。引用悬空（包括引用了框架截面 id）一律显式失败。
+ */
+function resolveSurfaceSection(
+  member: StructMember,
+  sections: readonly SurfaceSectionDef[],
+): SurfaceSectionDef {
+  if (member.sectionId === undefined) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）没有 sectionId：派生需要壳厚度（params.thickness）。` +
+        '请先创建面截面（surfaceSections）并在构件上引用它。',
+    )
+  }
+  const section = sections.find((candidate) => candidate.id === member.sectionId)
+  if (section === undefined) {
+    throw new Error(
+      `构件 ${member.id}（${member.kind}）引用了不存在的面截面 ${member.sectionId}：` +
+        'surfaceSections 里没有这个编号的定义。' +
+        '请创建一条面截面（只有厚度）并改引用它；框架截面不能当面子用（ADR-0045）。',
     )
   }
   return section
@@ -2911,7 +2938,7 @@ function resolveDensity(material: MaterialDef): number | undefined {
  */
 function elementPropsFor(
   member: StructMember,
-  section: SectionDef | undefined,
+  section: FrameSectionDef | SurfaceSectionDef | undefined,
   material: MaterialDef,
   materials: ReadonlyMap<number, MaterialDef>,
   density: number | undefined,
@@ -9258,10 +9285,16 @@ export function deriveAnalysisModel(
   const model: DerivationDocument = documentV4
   const dofs = resolveDofs(rules)
   const members = requireCollection<StructMember>(model.members, 'members')
-  const sections =
-    model.sections === undefined
+  // 两类截面是**独立集合**（ADR-0045）：框架构件只查 frameSections，
+  // 面构件只查 surfaceSections；solid 不查任何截面。
+  const frameSections =
+    model.frameSections === undefined
       ? []
-      : requireCollection<SectionDef>(model.sections, 'sections')
+      : requireCollection<FrameSectionDef>(model.frameSections, 'frameSections')
+  const surfaceSections =
+    model.surfaceSections === undefined
+      ? []
+      : requireCollection<SurfaceSectionDef>(model.surfaceSections, 'surfaceSections')
   const materials =
     model.materials === undefined
       ? []
@@ -9757,7 +9790,7 @@ export function deriveAnalysisModel(
         member,
         member.taper,
         member.taperSegments,
-        sections,
+        frameSections,
         { materials: materialById, referenceModulus: material.E },
         warnings,
       )
@@ -9897,7 +9930,7 @@ export function deriveAnalysisModel(
             '请改用 linear 分析，或把面荷载换成结点集中力。',
         )
       }
-      const section = resolveSection(member, sections)
+      const section = resolveFrameSection(member, frameSections)
       const { material } = resolveMaterial(member, materials)
       // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
       const density = resolveDensity(material)
@@ -9987,7 +10020,7 @@ export function deriveAnalysisModel(
               : '请改用默认规则，或删除 segments。'),
         )
       }
-      const section = resolveSection(member, sections)
+      const section = resolveFrameSection(member, frameSections)
       const { material } = resolveMaterial(member, materials)
       // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
       const density = resolveDensity(material)
@@ -10083,7 +10116,11 @@ export function deriveAnalysisModel(
       if (corners.length !== 4) throw triangleBehaviorUnsupported(member, memberSurfaceBehavior(member))
       assertPlanarSurface(member, type, corners)
     }
-    const section = resolveSection(member, sections)
+    // 单段构件可能是框架（常截面梁柱）也可能是面（壳/板/膜）：按 `kind` 选集合。
+    // 两类截面不能互换，所以这里必须显式分派，而不是"先找 frame 再退 surface"。
+    const section = isSurfaceKind(member.kind)
+      ? resolveSurfaceSection(member, surfaceSections)
+      : resolveFrameSection(member, frameSections)
     const { material } = resolveMaterial(member, materials)
     // 密度只影响自重，但非法值会在 gravity ≠ 0 时污染结果；给出时必须为正。
     const density = resolveDensity(material)
@@ -10114,7 +10151,8 @@ export function deriveAnalysisModel(
     // 截面高度只对 frame3d 的温度梯度有意义；壳的梯度沿板厚（thickness），
     // Link / 桁架根本没有温度入口。无条件记录也不影响没有温度荷载的模型
     // （它不进 props / IR，只在温度荷载展开时使用）。
-    if (type === FRAME3D_ELEMENT_TYPE.id) {
+    // 只对框架截面取高度：面截面没有形状尺寸，温度梯度沿厚度（thickness）。
+    if (type === FRAME3D_ELEMENT_TYPE.id && isFrameSectionDefinition(section)) {
       const frameHeight = sectionHeight(section)
       if (frameHeight !== undefined) elementSectionHeight.set(elementId, frameHeight)
     }

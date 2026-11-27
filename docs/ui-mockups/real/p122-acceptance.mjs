@@ -62,8 +62,8 @@ const wait = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms))
 /* ─────────────────────── 夹具：倾斜 / 水平板条 ─────────────────────── */
 
 const STEEL = { id: 1, name: '钢', kind: 'steel', E: 200e9, nu: 0.3, density: 7850, alphaT: 1.2e-5 }
-const PLATE_SECTION = { id: 10, name: '板 200', shape: 'rect', params: { thickness: 0.2 } }
-const MEMBRANE_SECTION = { id: 11, name: '膜 100', shape: 'rect', params: { thickness: 0.1 } }
+const PLATE_SECTION = { id: 10, name: '板 200', params: { thickness: 0.2 } }
+const MEMBRANE_SECTION = { id: 11, name: '膜 100', params: { thickness: 0.1 } }
 
 /** 法向 (1,1,1)/√3 的右手正交基。 */
 const TILTED = (() => {
@@ -167,7 +167,8 @@ function stripDocument({ frame, behavior = 'plate', q, mode }) {
   return {
     name: mode === 'modal' ? 'P122 倾斜板条（模态）' : mode === 'nonlinear' ? 'P122 共旋板条' : 'P122 倾斜板条',
     members,
-    sections: [PLATE_SECTION],
+    frameSections: [],
+    surfaceSections: [PLATE_SECTION],
     materials: [STEEL],
     supports,
     patterns:
@@ -218,7 +219,8 @@ function membraneDocument() {
         surface: { behavior: 'none' },
       },
     ],
-    sections: [MEMBRANE_SECTION],
+    frameSections: [],
+    surfaceSections: [MEMBRANE_SECTION],
     materials: [STEEL],
     supports: [
       { id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
@@ -365,8 +367,8 @@ try {
     ['membrane', membrane],
   ]) {
     expect(
-      document.formatVersion === 5 && Array.isArray(document.members) && document.members.length >= 2,
-      `夹具：${label} 是 v5 且含 ≥2 构件`,
+      document.formatVersion === 6 && Array.isArray(document.members) && document.members.length >= 2,
+      `夹具：${label} 是 v6 且含 ≥2 构件`,
       `formatVersion=${String(document.formatVersion)}，members=${String(document.members?.length)}`,
     )
   }

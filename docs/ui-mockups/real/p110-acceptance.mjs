@@ -87,7 +87,7 @@ const TET = [
 ]
 
 /**
- * 模型 → 完整 v5 文档（用契约包的 `StructModelStore.snapshot()` 补齐必填字段）。
+ * 模型 → 完整 v6 文档（用契约包的 `StructModelStore.snapshot()` 补齐必填字段）。
  *
  * 用 dist 产物而不是手写 JSON：schema 一旦变化（formatVersion / nextId /
  * analysisConfig），手写清单必然漂移；验收脚本要验的是界面，不是 schema。
@@ -119,7 +119,8 @@ async function mixedDocument() {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     // 稳定约束：3 个不共线结点固定（体块没有 points，支座锚点回退到首末顶点）。
     supports: [
@@ -233,8 +234,8 @@ try {
   /* ─────────────── 0. 夹具：打开混合模型 / 组合 / 求解 ─────────────── */
   const document = await mixedDocument()
   expect(
-    document.formatVersion === 5 && document.members.length === 4,
-    '夹具：StructModelStore 造出 v5 混合模型（4 构件）',
+    document.formatVersion === 6 && document.members.length === 4,
+    '夹具：StructModelStore 造出 v6 混合模型（4 构件）',
     `formatVersion=${String(document.formatVersion)}`,
   )
   const openResult = await postJson('/api/struct/open', {

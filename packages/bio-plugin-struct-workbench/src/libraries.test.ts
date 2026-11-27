@@ -50,7 +50,8 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     codes: [],
     nextId: 1,
     members: [],
-    sections: [],
+    frameSections: [],
+    surfaceSections: [],
     materials: [],
     groups: [],
     supports: [],
@@ -350,7 +351,7 @@ test('importSection：返回 id，shape/params/properties 全量复制并写 ori
   workbench.open(blankDocument())
 
   const id = workbench.importSection('gb-cn', 'HW300x300')
-  const section = workbench.document().sections[0]
+  const section = workbench.document().frameSections[0]
   assert.equal(section?.id, id)
   assert.equal(section?.name, 'HW300x300', '截面实体名同样取 entryId')
   assert.equal(section?.shape, 'h')
@@ -365,7 +366,7 @@ test('importSection：返回 id，shape/params/properties 全量复制并写 ori
 
   const again = workbench.importSection('gb-cn', 'HW300x300')
   assert.equal(again, id)
-  assert.equal(workbench.document().sections.length, 1)
+  assert.equal(workbench.document().frameSections.length, 1)
 })
 
 test('importSection：参数被手工改过 → 再导入新建一条，旧截面保留', () => {
@@ -375,15 +376,15 @@ test('importSection：参数被手工改过 → 再导入新建一条，旧截�
 
   const originalId = workbench.importSection('gb-cn', 'HW300x300')
   workbench.edit((store) => {
-    const section = store.getSection(originalId)
+    const section = store.getFrameSection(originalId)
     if (section === undefined) throw new Error('夹具错误：刚导入的截面不存在')
-    store.updateSection(originalId, { ...section, params: { ...section.params, h: 0.31 } })
+    store.updateFrameSection(originalId, { ...section, params: { ...section.params, h: 0.31 } })
   })
 
   const newId = workbench.importSection('gb-cn', 'HW300x300')
 
   assert.notEqual(newId, originalId)
-  const sections = workbench.document().sections
+  const sections = workbench.document().frameSections
   assert.equal(sections.length, 2)
   assert.equal(sections.find((section) => section.id === originalId)?.params['h'], 0.31)
   assert.equal(sections.find((section) => section.id === newId)?.params['h'], 0.3)
@@ -446,7 +447,7 @@ test('importSection：库条目参数不全导致算不出来的截面，导入�
   workbench.open(blankDocument())
 
   assert.throws(() => workbench.importSection('gb-cn', 'HW200x200'), /必需参数缺失/u)
-  assert.equal(workbench.document().sections.length, 0, '失败时不得留下半条定义')
+  assert.equal(workbench.document().frameSections.length, 0, '失败时不得留下半条定义')
 })
 
 test('未打开文档时导入显式失败', () => {

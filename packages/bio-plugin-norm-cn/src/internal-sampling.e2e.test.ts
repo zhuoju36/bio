@@ -25,7 +25,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SolveResult,
   StructSolverService,
   Support,
@@ -72,8 +72,8 @@ const SKIP =
 const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3, density: 7850 }
 
 /** 6 m 简支梁截面：W = 0.09×0.21²/6 = 6.615e-4 m³，厚 90 mm → f=270 MPa，M_e≈178.6 kN·m。 */
-const BEAM_SECTION: SectionDef = { id: 11, name: '梁 90×210', shape: 'rect', params: { b: 0.09, h: 0.21 } }
-const COLUMN_SECTION: SectionDef = { id: 12, name: '柱 90×200', shape: 'rect', params: { b: 0.09, h: 0.2 } }
+const BEAM_SECTION: FrameSectionDef = { id: 11, name: '梁 90×210', shape: 'rect', params: { b: 0.09, h: 0.21 } }
+const COLUMN_SECTION: FrameSectionDef = { id: 12, name: '柱 90×200', shape: 'rect', params: { b: 0.09, h: 0.2 } }
 
 const SPAN = 6
 const UDL = 50_000
@@ -102,7 +102,7 @@ function baseDocument(
   patterns: readonly LoadPattern[],
   loadCases: readonly DocumentLoadCase[],
   loadCombinations: readonly DocumentLoadCombination[] = [],
-  sections: readonly SectionDef[] = [BEAM_SECTION],
+  frameSections: readonly FrameSectionDef[] = [BEAM_SECTION],
 ): ProjectDocument {
   return {
     formatVersion: FORMAT_VERSION,
@@ -114,7 +114,8 @@ function baseDocument(
     codes: [],
     nextId: 60,
     members,
-    sections,
+    frameSections,
+    surfaceSections: [],
     materials: [Q355],
     groups: [],
     supports,

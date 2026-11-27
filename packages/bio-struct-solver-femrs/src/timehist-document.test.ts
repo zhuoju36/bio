@@ -105,9 +105,10 @@ function columnDocument(
   const segment = COLUMN.length / COLUMN.segments
   return {
     name: '悬臂柱（文档层时程端到端）',
-    sections: [
+    frameSections: [
       { id: 2, name: '柱 400×400', shape: 'rect', params: { b: COLUMN.b, h: COLUMN.h } },
     ],
+    surfaceSections: [],
     materials: [
       {
         id: 3,

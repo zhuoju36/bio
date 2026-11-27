@@ -134,7 +134,8 @@ function axesDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [],
+    frameSections: [],
+    surfaceSections: [],
     materials: [],
     groups: [],
     supports: [

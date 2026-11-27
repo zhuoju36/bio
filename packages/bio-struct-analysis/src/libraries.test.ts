@@ -31,7 +31,7 @@ import type {
 /**
  * 取截面定义的**几何部分**（`sameSectionDefinition` 的比较口径）。
  *
- * 测试夹具是完整 `SectionDef`（带 name/id/origin 与可选字段），而比较函数只吃
+ * 测试夹具是完整 `FrameSectionDef`（带 name/id/origin 与可选字段），而比较函数只吃
  * `SectionGeometry`。在 exactOptionalPropertyTypes 下，把"带可选属性的对象展开"
  * 直接传给参数会因 `T | undefined` 而报错；这个 helper 逐字段挑出几何量，
  * 既让类型成立，也把"改名不影响去重"的测试意图写清楚。
@@ -252,7 +252,7 @@ test('sectionFromLibrary：shape / params / properties 全量复制，origin 正
   assert.equal('id' in definition, false)
 })
 
-test('sectionFromLibrary：params / properties 是复制，改库条目不影响已生成的 SectionDef', () => {
+test('sectionFromLibrary：params / properties 是复制，改库条目不影响已生成的 FrameSectionDef', () => {
   const entry: SectionLibraryEntry = {
     ...SECTION_ENTRY,
     params: { ...SECTION_ENTRY.params },
@@ -377,7 +377,7 @@ test('sectionFromLibrary：composite 一律拒绝（库条目没有 parts，导�
       error instanceof Error &&
       /组合截面不能来自截面库/u.test(error.message) &&
       /parts/u.test(error.message) &&
-      /SectionDef/u.test(error.message),
+      /FrameSectionDef/u.test(error.message),
   )
 })
 

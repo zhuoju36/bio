@@ -89,7 +89,7 @@ test('state：每个演示工作区都同时给摘要与完整文档，完整文
 
     // 正文：真正的文档实体都在，不是另一份摘要。
     assert.ok(response.projectDocument.members.length > 0, `${workspace.id} 没有构件`)
-    assert.ok(response.projectDocument.sections.length > 0, `${workspace.id} 没有截面`)
+    assert.ok(response.projectDocument.frameSections.length > 0, `${workspace.id} 没有截面`)
     assert.ok(response.projectDocument.materials.length > 0, `${workspace.id} 没有材料`)
 
     // 过一遍真正的传输边界：JSON 里不允许有 TypedArray / Map 的残影。
@@ -104,7 +104,7 @@ test('state：portal-frame 的完整文档带截面/材料定义引用与荷载�
   const response = buildStateResponse('portal-frame')
   const document = response.projectDocument
 
-  const sectionIds = new Set(document.sections.map((section) => section.id))
+  const sectionIds = new Set(document.frameSections.map((section) => section.id))
   const materialIds = new Set(document.materials.map((material) => material.id))
   for (const member of document.members) {
     // 截面 / 材料引用可缺省（变截面构件只有 `taper`，未指定材料的构件也合法），

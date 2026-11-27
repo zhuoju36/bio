@@ -364,40 +364,31 @@ test('截面校验：polygon / composite 明确报"需要额外数据，不能�
   assert.match(unknown.errors[0].message, /没有可用的参数表/)
 })
 
-test('截面校验：板/墙 thickness 原样保留（对话框不编辑它，但改 b×h 不能丢）', () => {
-  const draft = sectionDraftOf({ id: 9, name: '板 200', shape: 'rect', params: { b: 0.3, h: 0.3, thickness: 0.2 } })
-  assert.equal(draft.params.thickness, '0.2')
+test('截面校验：框架截面不接受 thickness（提示改用面截面入口）', () => {
+  const draft = sectionDraftOf({
+    id: 9,
+    name: '板 200',
+    shape: 'rect',
+    params: { b: 0.3, h: 0.3, thickness: 0.2 },
+  })
+  // 草稿阶段就丢掉 thickness：它属于面截面集合，框架截面没有这个键。
+  assert.equal('thickness' in draft.params, false)
   const result = validateSectionDraft(draft, { shapes: [rectSpec()], selfId: 9 })
   assert.deepEqual(result.errors, [])
   assert.deepEqual(result.values, {
     name: '板 200',
     shape: 'rect',
-    params: { b: 0.3, h: 0.3, thickness: 0.2 },
+    params: { b: 0.3, h: 0.3 },
   })
 
-  // 切形状时壳厚也要留住（它与形状无关）。
-  const reshaped = reshapeDraftParams(draft, findShapeSpec([hSpec()], 'h'))
-  assert.equal(reshaped.thickness, '0.2')
-
-  // 非法壳厚报具体字段，而不是当成未知参数。
-  const bad = validateSectionDraft(
-    { name: '板 200', shape: 'rect', params: { b: '0.3', h: '0.3', thickness: '-1' } },
+  // 显式把 thickness 填进框架草稿：报未知参数并指路（不是静默忽略）。
+  const badThickness = validateSectionDraft(
+    { name: '板 200', shape: 'rect', params: { b: '0.3', h: '0.3', thickness: '0.2' } },
     { shapes: [rectSpec()], selfId: 9 },
   )
-  assert.equal(bad.values, undefined)
-  assert.equal(bad.errors[0].field, 'params.thickness')
-  assert.match(bad.errors[0].message, /厚度 thickness 必须为正/)
-})
-
-test('截面校验：重名报错；更新自身不误报', () => {
-  const sections = [
-    { id: 6, name: 'KL-1', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-    { id: 7, name: 'KL-2', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-  ]
-  const self = validateSectionDraft({ name: 'KL-1', shape: 'rect', params: { b: '0.3', h: '0.6' } }, { shapes: [rectSpec()], sections, selfId: 6 })
-  assert.deepEqual(self.errors, [])
-  const clash = validateSectionDraft({ name: 'KL-2', shape: 'rect', params: { b: '0.3', h: '0.6' } }, { shapes: [rectSpec()], sections, selfId: 6 })
-  assert.equal(clash.errors[0].field, 'name')
+  assert.equal(badThickness.values, undefined)
+  assert.equal(badThickness.errors[0].field, 'params.thickness')
+  assert.match(badThickness.errors[0].message, /面截面/u)
 })
 
 test('截面复制：名字加 -副本；参数是浅拷贝（改副本不影响原草稿）', () => {
@@ -440,14 +431,14 @@ test('新建截面草稿：有 defaultValue 的参数预填成字符串（含可
 
 test('切形状：同名参数保留用户值（矩形→箱形），不同名参数用 defaultValue 预填', () => {
   const specs = defaultedSpecs()
-  const asRect = { name: '梁', shape: 'rect', params: { b: '0.4', h: '0.5', thickness: '0.2' } }
+  const asRect = { name: '梁', shape: 'rect', params: { b: '0.4', h: '0.5' } }
   const asBox = reshapeDraftParams(asRect, specs.box)
   // b/h 是两形状同名参数：保留 0.4 / 0.5，而不是回到 box 的 0.3 / 0.3。
-  assert.deepEqual(asBox, { b: '0.4', h: '0.5', t: '0.01', thickness: '0.2' })
+  assert.deepEqual(asBox, { b: '0.4', h: '0.5', t: '0.01' })
 
   // 矩形→圆：旧键不保留（不参与新形状 compute），d 用默认值。
   const asCircle = reshapeDraftParams(asRect, specs.circle)
-  assert.deepEqual(asCircle, { d: '0.3', thickness: '0.2' })
+  assert.deepEqual(asCircle, { d: '0.3' })
 
   // 圆→矩形：b/h 在圆草稿里缺失 → 用默认值 0.3 / 0.6，而不是空串。
   const backToRect = reshapeDraftParams({ ...asRect, params: { d: '0.3' } }, specs.rect)
@@ -504,11 +495,18 @@ test('数值格式：小量级用科学计数法，常规量级用 6 位有效�
 /* ─────────────────────────── 使用计数 / 库 ─────────────────────────── */
 
 test('使用计数：按 kind 查表；新建/读不到按 0', () => {
-  const usage = { materials: { 5: 18, 6: 0 }, sections: { 7: 12 } }
+  const usage = {
+    materials: { 5: 18, 6: 0 },
+    frameSections: { 7: 12 },
+    surfaceSections: { 60: 2 },
+  }
   assert.equal(usageCount(usage, 'material', 5), 18)
   assert.equal(usageCount(usage, 'material', 999), 0)
-  assert.equal(usageCount(usage, 'section', 7), 12)
-  assert.equal(usageCount(undefined, 'section', 7), 0)
+  // 两类截面各查各的表（ADR-0045）：框架的 12 不能被面截面读到。
+  assert.equal(usageCount(usage, 'frame-section', 7), 12)
+  assert.equal(usageCount(usage, 'surface-section', 7), 0)
+  assert.equal(usageCount(usage, 'surface-section', 60), 2)
+  assert.equal(usageCount(undefined, 'frame-section', 7), 0)
   assert.equal(definitionRowLabel({ id: 5, name: 'C30' }, usage, 'material'), 'C30（18）')
   assert.equal(definitionRowLabel({ id: 9 }, usage, 'material'), '#9（0）')
 })

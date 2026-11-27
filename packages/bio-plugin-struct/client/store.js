@@ -353,7 +353,7 @@ export const store = {
    * 结构工作台的文档快照（`/api/struct/state` 的 `document`）。
    *
    * 为什么视口需要它：`/api/state` 只给派生 IR（构件端点、截面**名**），
-   * 没有 `SectionDef.params`（真实 b/h）、没有荷载样式、没有板/墙角点。
+   * 没有 `FrameSectionDef.params`（真实 b/h）、没有荷载样式、没有板/墙角点。
    * 这些恰恰是"按真实截面画盒子、画荷载箭头、画有厚度的板"所必需的。
    * 读取是只读 GET，不改变工作台状态。
    */
