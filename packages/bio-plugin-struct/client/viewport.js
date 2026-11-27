@@ -2899,6 +2899,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       deformationLegend = null
       modeLegend = null
       const caseResult = store.activeCase()
+      // 时程工况没有 `cases` 条目：它的位移在 `timeHistories[工况]` 的第
+      // `resultStep` 帧。合成一个只带 displacements 的临时对象给变形图用，
+      // 内力/应力视图仍只认静力 `caseResult`（时程没有端力/应力）。
+      const deformationCase = (() => {
+        if (caseResult !== null) return caseResult
+        const displacements =
+          typeof store.activeDisplacements === 'function' ? store.activeDisplacements() : null
+        if (displacements === null || displacements === undefined) return null
+        if (!Array.isArray(displacements) && !ArrayBuffer.isView(displacements)) return null
+        return { displacements }
+      })()
 
       // 原构形与变形图：默认同时显示；取消"显示原构形"时隐藏实体构件，
       // 只留下变形云图（与真实软件的"仅显示变形后"一致）。
@@ -2921,14 +2932,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 无结果也允许切视图（Ribbon 不禁用）：不画空场景，也不再显示
         // 「暂无结果」提示（用户要求结果视图的黄色说明全部移出界面）。
         cloudValues = null
+      } else if (store.resultView === 'deformation') {
+        // 放在 `caseResult === null` 之前：时程工况本来就没有 `cases` 条目，
+        // 但它有逐帧位移，必须照样画变形图。
+        if (deformationCase !== null) {
+          const drawn = rebuildDeformation(deformationCase)
+          wireFrame = drawn?.wire ?? null
+        }
       } else if (caseResult === null) {
         // 有结果、但当前工况不在结果里：不画上一工况的图，也不显示提示。
         cloudValues = null
-      } else if (store.resultView === 'deformation') {
-        if (caseResult !== null) {
-          const drawn = rebuildDeformation(caseResult)
-          wireFrame = drawn?.wire ?? null
-        }
       } else if (L.isForceView(store.resultView)) {
         const built = rebuildInternalForces(caseResult, store.resultView)
         wireFrame = built?.wire ?? null
@@ -2947,8 +2960,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const updateVisibility = () => {
       const deformationHidden =
         store.resultView === 'deformation' &&
-        store.solution !== null &&
-        store.activeCase() !== null
+        (typeof store.hasAvailableResult === 'function'
+          ? store.hasAvailableResult('deformation')
+          : store.solution !== null && store.activeCase() !== null)
       const modeHidden = store.resultView === 'mode' && store.modal !== null
       const hideOriginal = (deformationHidden || modeHidden) && !store.showUndeformed
       groups.members.visible = !hideOriginal
@@ -6099,6 +6113,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       modal: undefined,
       buckling: undefined,
       modeOrder: undefined,
+      resultStep: undefined,
+      timeHistories: undefined,
       inactive: '',
       hidden: '',
       cloud: false,
@@ -6149,6 +6165,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const modalChanged = store.modal !== last.modal
       const bucklingChanged = store.buckling !== last.buckling
       const modeOrderChanged = store.modeOrder !== last.modeOrder
+      // 时程步：换帧与换一份时程历史都必须重建变形图（同一个下拉驱动）。
+      const resultStepChanged = store.resultStep !== last.resultStep
+      const timeHistoriesChanged = store.timeHistories !== last.timeHistories
       const selectionChanged = selectionKeyOf() !== last.selectionKey
       const loadsToggle = store.showLoads !== last.showLoads
       const gravityToggle = store.showGravity !== last.showGravity
@@ -6183,6 +6202,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         modal: store.modal,
         buckling: store.buckling,
         modeOrder: store.modeOrder,
+        resultStep: store.resultStep,
+        timeHistories: store.timeHistories,
         inactive: inactiveKey,
         hidden: hiddenSignature,
         cloud,
@@ -6236,7 +6257,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             contourChanged ||
             modalChanged ||
             bucklingChanged ||
-            modeOrderChanged
+            modeOrderChanged ||
+            resultStepChanged ||
+            timeHistoriesChanged
           ) {
             rebuildResults()
           }
