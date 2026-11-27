@@ -1132,3 +1132,50 @@ test('P2b 模型树（10 万构件）：挂载/滚动/选择切换基准，行�
   )
   unmount()
 })
+
+/* ───────────────── P6.2：三角面的行标签与单元类型 ───────────────── */
+
+test('模型树：三角面行写出 shell3 · 3 点（不是笼统的"面"）', () => {
+  const triangle = [
+    [0, 0, 4],
+    [6, 0, 4],
+    [0, 6, 4],
+  ]
+  const document = sampleDocument({
+    members: [
+      {
+        id: 9,
+        kind: 'surface',
+        name: '填充区',
+        corners: triangle,
+        points: [triangle[0], triangle[2]],
+      },
+    ],
+  })
+  const model = buildModelTree({ document })
+  const item = groupOf(model, 'slabs').items[0]
+  assert.match(item.label, /面 #9 · 填充区/)
+  assert.equal(item.detail, 'shell3 · 3 点', '三角面必须在树上标出派生成 shell3')
+})
+
+test('模型树：角点数不合法（5 个）如实写出期望值，不硬塞成四角面', () => {
+  const five = [
+    [0, 0, 4],
+    [6, 0, 4],
+    [6, 6, 4],
+    [0, 6, 4],
+    [3, 3, 4],
+  ]
+  const document = sampleDocument({
+    members: [
+      {
+        id: 9,
+        kind: 'surface',
+        corners: five,
+        points: [five[0], five[2]],
+      },
+    ],
+  })
+  const model = buildModelTree({ document })
+  assert.match(groupOf(model, 'slabs').items[0].detail ?? '', /5 个角点.*3 或 4/)
+})

@@ -1,5 +1,6 @@
 /**
- * 「导入 DXF」对话框（P6.1，ADR-0031）：**两步**声明 + 预览 + 确认导入。
+ * 「导入 DXF」对话框（P6.1 线 → 框架 / 连接；P6.2 区域 → 面，ADR-0031 / ADR-0038）：
+ * **两步**声明 + 预览 + 确认导入。
  *
  * 布局与 SAP2000 的 DXF 导入同一范式（不照抄它的小部件）：
  *
@@ -7,9 +8,9 @@
  * 文件      [选择 .dxf 文件…] plan.dxf
  * 图纸单位  [mm ▾]   吸附容差 [1] mm   整圆分段 [16]
  * ── 图层映射（DXF 图层名不区分大小写）──────────────────────────
- * 图层 | 图元 | 目标（忽略/框架/连接） | 标高 m | 截面 | 材料 | 连接刚度
+ * 图层 | 图元 | 目标（忽略/框架/连接/面） | 标高偏移 m | 截面 | 材料 | 连接刚度
  * ──────────────────────────────────────────────────────────────
- * 预览结果：框架 26 · 连接 1 · 图元 8 · 跳过 2 · 吸附 2 对 · 重复 2
+ * 预览结果：框架 26 · 连接 1 · 面 3（三角 1 / 四角 1 / 三角化 1） · 图元 8 · 跳过 2
  * 跳过明细 / 按层统计 / 说明
  *                                    [取消] [预览] [确认导入]
  * ```
@@ -59,6 +60,21 @@ export const DEFAULT_DXF_ARC_SEGMENTS = 16
 
 /** 段数上限（与转换层 `MAX_DXF_ARC_SEGMENTS` 同值；服务端才是权威）。 */
 export const MAX_ARC_SEGMENTS = 1024
+
+/**
+ * DXF `$INSUNITS` → 本对话框的图纸单位（与转换层的映射同口径）。
+ *
+ * 只映射**恰好能无损表达**的五种：1 英寸 / 2 英尺 / 4 毫米 / 5 厘米 / 6 米。
+ * 其余（0 无单位、英里、码、分米、美制测量英尺……）返回 `undefined`——
+ * 不猜（猜错整张图差 1000 倍且不报错，见 ADR-0038）。
+ */
+export const INSUNITS_UNITS = Object.freeze({
+  1: 'in',
+  2: 'ft',
+  4: 'mm',
+  5: 'cm',
+  6: 'm',
+})
 
 /** 下拉里"未指定"的哨兵值（空串 = 不写 sectionId / materialId）。 */
 export const NO_DEFINITION = ''
@@ -310,7 +326,7 @@ export function parseStiffnessInput(text) {
  *   units?: string,
  *   snapMillimetres?: string,
  *   arcSegments?: string,
- *   layers: readonly { name: string, target: string, z?: string, sectionId?: string, materialId?: string, stiffness?: string }[],
+ *   layers: readonly { name: string, target: string, zOffset?: string, sectionId?: string, materialId?: string, stiffness?: string }[],
  * }} input
  * @returns {{ ok: true, rules: object } | { ok: false, field: string, message: string }}
  */
@@ -359,26 +375,27 @@ export function buildDxfRules(input) {
     const name = typeof row.name === 'string' ? row.name.trim() : ''
     if (name === '') continue
     const target = row.target
-    if (target !== 'ignore' && target !== 'frame' && target !== 'link') {
+    if (target !== 'ignore' && target !== 'frame' && target !== 'link' && target !== 'surface') {
       return {
         ok: false,
         field: `layers.${name}.target`,
         message: t('workbench.dxf.target-invalid', { layer: name }),
       }
     }
-    const z = row.z === undefined || row.z === '' ? 0 : Number(row.z)
-    if (!Number.isFinite(z)) {
+    // P6.2：`z` 改名为 `zOffset`（可选偏移，米，缺省 0）。空串 = 0。
+    const zOffset = row.zOffset === undefined || row.zOffset === '' ? 0 : Number(row.zOffset)
+    if (!Number.isFinite(zOffset)) {
       return {
         ok: false,
-        field: `layers.${name}.z`,
+        field: `layers.${name}.zOffset`,
         message: t('workbench.dxf.z-invalid', { layer: name }),
       }
     }
     if (target === 'ignore') {
-      layers[name] = { target, z }
+      layers[name] = { target, zOffset }
       continue
     }
-    const rule = { target, z }
+    const rule = { target, zOffset }
     const sectionId = parseOptionalId(row.sectionId)
     const materialId = parseOptionalId(row.materialId)
     if (sectionId !== undefined) rule.sectionId = sectionId
@@ -483,6 +500,10 @@ export function reportLines(report) {
   const summary = t('workbench.dxf.report.summary', {
     frames: number(report.frames),
     links: number(report.links),
+    faces: number(report.faces),
+    triangles: number(report.triangles),
+    quads: number(report.quads),
+    triangulated: number(report.triangulated),
     entities: number(report.entities),
     skipped: number(report.skippedTotal),
     snap: number(report.snapPairs),
@@ -498,6 +519,10 @@ export function reportLines(report) {
           name: String(layer?.name ?? ''),
           frames: number(layer?.frames),
           links: number(layer?.links),
+          faces: number(layer?.faces),
+          triangles: number(layer?.triangles),
+          quads: number(layer?.quads),
+          triangulated: number(layer?.triangulated),
           skipped: number(layer?.skipped),
           duplicates: number(layer?.duplicates),
         }),
@@ -622,6 +647,8 @@ export function openDxfImportDialog(options = {}) {
   }
 
   const form = defaultDxfForm()
+  /** 用户是否手动改过单位：改过之后不再被 `$INSUNITS` 预填覆盖。 */
+  let unitsTouched = false
   /** @type {{ name: string, dataBase64: string, bytes: number } | null} */
   let file = null
   /** 图层行（由服务端返回的 layers 统计生成）。 */
@@ -749,7 +776,7 @@ export function openDxfImportDialog(options = {}) {
   layersTable.className = 'bio-dxf-layers'
   const layersHead = doc.createElement('thead')
   const headRow = doc.createElement('tr')
-  for (const key of ['layer', 'entities', 'target', 'z', 'section', 'material', 'stiffness']) {
+  for (const key of ['layer', 'entities', 'target', 'zOffset', 'section', 'material', 'stiffness']) {
     headRow.append(el(doc, 'th', undefined, t(`workbench.dxf.col.${key}`)))
   }
   layersHead.append(headRow)
@@ -840,7 +867,7 @@ export function openDxfImportDialog(options = {}) {
       const targetCell = el(doc, 'td')
       const targetSelect = doc.createElement('select')
       targetSelect.dataset.role = 'dxf-target'
-      for (const target of ['ignore', 'frame', 'link']) {
+      for (const target of ['ignore', 'frame', 'link', 'surface']) {
         const option = doc.createElement('option')
         option.value = target
         option.textContent = t(`workbench.dxf.target.${target}`)
@@ -855,7 +882,7 @@ export function openDxfImportDialog(options = {}) {
       targetCell.append(targetSelect)
       tr.append(targetCell)
 
-      tr.append(inputCell(doc, row, 'z', 'dxf-z', String(row.z)))
+      tr.append(inputCell(doc, row, 'zOffset', 'dxf-z', String(row.zOffset)))
       tr.append(selectCell(doc, row, 'sectionId', 'dxf-section', definitions.sections))
       tr.append(selectCell(doc, row, 'materialId', 'dxf-material', definitions.materials))
 
@@ -998,6 +1025,26 @@ export function openDxfImportDialog(options = {}) {
     }
   }
 
+  /**
+   * 按图纸 `$INSUNITS` 预填单位（P6.2）。
+   *
+   * 只在用户**没有手动改过**单位时生效：`$INSUNITS` 是图纸的声明，属于"建议值"，
+   * 用户选了别的单位（例如图纸忘了写单位、实际是 mm）就不该被覆盖回去。
+   * 服务端报告里的 `units` 已经是"本次实际使用的单位"，`insunits` 才代表图纸声明。
+   */
+  function adoptUnits(report) {
+    if (unitsTouched) return ''
+    // 用**图纸声明**（`insunits`）而不是"本次用到的 units"：读图层表那一次请求
+    // 总带着表单默认单位（mm），报告里的 `units` 只反映那个默认值，拿它预填
+    // 永远等于当前值。`insunits` 才是图纸自己写的单位。
+    const insunits = typeof report?.insunits === 'number' ? report.insunits : undefined
+    const units = insunits === undefined ? undefined : INSUNITS_UNITS[insunits]
+    if (units === undefined || !DXF_UNITS.includes(units)) return ''
+    if (unitsSelect.value === units) return ''
+    unitsSelect.value = units
+    return t('workbench.dxf.units-prefilled', { unit: units })
+  }
+
   /** 用服务端返回的图层统计重建表格（保留用户已填的映射）。 */
   function adoptLayers(report) {
     const previous = new Map(rows.map((row) => [row.name, row]))
@@ -1007,7 +1054,7 @@ export function openDxfImportDialog(options = {}) {
         name: String(layer.name ?? ''),
         entities: Number.isFinite(layer.entities) ? layer.entities : 0,
         target: old?.target ?? 'ignore',
-        z: old?.z ?? '0',
+        zOffset: old?.zOffset ?? '0',
         sectionId: old?.sectionId,
         materialId: old?.materialId,
         stiffness: old?.stiffness ?? '',
@@ -1020,9 +1067,11 @@ export function openDxfImportDialog(options = {}) {
     const response = await request('preview')
     if (response === undefined) return
     adoptLayers(response.report)
+    const prefilled = adoptUnits(response.report)
     previewed = true
     renderReport(response.report)
-    status.textContent = t('workbench.dxf.previewed')
+    status.textContent =
+      prefilled === '' ? t('workbench.dxf.previewed') : `${prefilled} ${t('workbench.dxf.previewed')}`
     syncControls()
   }
 
@@ -1083,10 +1132,12 @@ export function openDxfImportDialog(options = {}) {
           return
         }
         adoptLayers(response.report)
-        status.textContent = t('workbench.dxf.inventory', {
+        const prefilled = adoptUnits(response.report)
+        const inventory = t('workbench.dxf.inventory', {
           layers: rows.length,
           entities: Number.isFinite(response.report?.entities) ? response.report.entities : 0,
         })
+        status.textContent = prefilled === '' ? inventory : `${prefilled} ${inventory}`
       } catch (error) {
         showError(messageOf(error))
       } finally {
@@ -1096,7 +1147,10 @@ export function openDxfImportDialog(options = {}) {
     })()
   })
 
-  unitsSelect.addEventListener('change', markDirty)
+  unitsSelect.addEventListener('change', () => {
+    unitsTouched = true
+    markDirty()
+  })
   snapInput.addEventListener('input', markDirty)
   arcInput.addEventListener('input', markDirty)
 
