@@ -142,3 +142,72 @@ kernels 独立发版。
 
 **建议顺序**：P0 → P1 → P3 → P4（先把"可发布、可安装、可验证"跑通），再做 P2（CLI/管理器），
 最后 P5。插件管理器依赖稳定 manifest，宜后置。
+
+## 9. 精确包清单与发布波次（2026-11-27 核对版）
+
+当前 21 个包全部 `private: true`、有 `exports` 但**没有 `main`**；`bio-sdk` 反向依赖
+`bio-core`/`bio-host`（发布前需反转）；`struct` profile 的 solver 入口仍是 app 内
+`./src/femrs-plugin.ts`（必须变成包导出）。
+
+### 9.1 公共包（28 个）
+
+| 波次 | 包 | 内容 | 依赖/peer |
+|---|---|---|---|
+| W0 | `@zhuoju36/bio-sdk` | 插件/客户端契约类型（**应零依赖**） | — |
+| W0 | `bio-core` | cordis 运行时/能力图/工具注册表/命令事件 | sdk |
+| W0 | `bio-i18n` | i18n 运行时 | core |
+| W0 | `bio-settings` | 设置存储 | core |
+| W0 | `bio-draft` | 通用图纸模型 | core |
+| W0 | `bio-ui` | 设计令牌/面板原语 | core, i18n |
+| W0 | `bio-host` | 浏览器外壳/客户端插件装载 | core, sdk, settings |
+| W1 | `bio-struct-analysis` | 文档契约/校验/IR | sdk |
+| W1 | `bio-struct-model` | store/derive | analysis |
+| W1 | `bio-struct-orchestrator` | 工况依赖图/编排 | analysis |
+| W1 | `bio-struct-solver-femrs` | femrs 适配（库 + plugin 导出） | analysis, model, orchestrator, **femrs-wasm** |
+| W1 | `bio-struct-from-draft` | DXF→文档提取 | draft, analysis |
+| W1 | `@zhuoju36/femrs-wasm` | 预构建 wasm + JS 绑定 | —（Rust 仓发布） |
+| W1 | `@zhuoju36/draft-rs-wasm` | DXF 读写 wasm | — |
+| W2 | `bio-plugin-struct-workbench` | 装配根/服务面 + client | analysis, model; peer sdk/core/ui |
+| W2 | `bio-plugin-struct` | 图纸提取插件 | analysis, from-draft |
+| W2 | `bio-plugin-struct-multistory` | 层分组/指标特化 | analysis; peer sdk |
+| W2 | `bio-plugin-struct-tools` | AI 工具表 + 手册 | analysis, model |
+| W2 | `bio-plugin-norm-cn` | GB 判据（漂移角/组合/钢构件） | analysis, model |
+| W2 | `bio-plugin-library-cn` | 材料/截面库 | analysis |
+| W2 | `bio-plugin-files` | 文件/工作区面板（client） | peer sdk |
+| W2 | `bio-plugin-ai` | AI 运行时 + 面板 | peer sdk/core |
+| W2 | `bio-plugin-cad` | CAD 插件（cad-only profile） | peer sdk |
+| W3 | `bio-bundle-struct` | `bio.patch.yml` + 精确依赖全部 struct 插件 | 插件们 |
+| W3 | `bio-bundle-cad` | CAD 基线 bundle | cad 插件 |
+| W3 | `bio-profile-struct` | `BioProfile` 数据 + clientModules | bundle-struct |
+| W3 | `bio-profile-cad-only` | `BioProfile` 数据 | bundle-cad |
+| W3 | `@zhuoju36/bio` | **CLI + server + web 外壳 + profile/插件装载**（bin `bio`） | base；不硬依赖专业 |
+
+私有：`examples/*`、`acceptance/*`、`scripts/*`、`docs/*`。
+
+### 9.2 发布顺序（拓扑）
+
+```
+W0 sdk → core/i18n/settings/draft → ui → host
+W1 struct-analysis → model/orchestrator → solver-femrs (+femrs-wasm, draft-rs-wasm)
+W2 plugins（workbench → solver-plugin? 实际 solver-femrs 已含 plugin 导出）
+W3 bundles → profiles → app @zhuoju36/bio
+```
+
+`changesets` 按依赖图排序发布；bundle 锁**精确版本**，profile 只锁 bundle；`bio.config.json`
+记录解析后的精确版本。
+
+### 9.3 依赖方向修正（发布前必做）
+
+| 问题 | 现状 | 修正 |
+|---|---|---|
+| `bio-sdk` 反向依赖 | sdk deps: core, host | sdk 只留类型；core/host 依赖 sdk |
+| 求解器入口在 app 内 | `./src/femrs-plugin.ts` | 由 `bio-struct-solver-femrs` 导出 `plugin` |
+| wasm 路径靠 env | `FEMRS_MODULE`/`DRAFT_MODULE` | 默认从 `femrs-wasm`/`draft-rs-wasm` 解析；env 仅覆盖 |
+| 客户端模块路径 | 从源码目录服务 | 按包 `exports["./client"]` 解析 |
+| `main` 缺失 | 全部无 `main` | 加 `main` + `types`（兼容旧工具链） |
+
+### 9.4 命名
+
+- 现在沿用 `@zhuoju36/*`；**1.0 前**统一改一次 npm scope（如 `@bio/*`），避免插件生态起来后改名。
+- CLI 包固定 `@zhuoju36/bio`（bin `bio`）；插件命名 `@zhuoju36/bio-plugin-<name>`；
+  专业库 `@zhuoju36/bio-<domain>-*`；profile/bundle `@zhuoju36/bio-profile-*` / `bio-bundle-*`。
