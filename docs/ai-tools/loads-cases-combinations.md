@@ -15,7 +15,7 @@
 | kind | 关键字段 | 单位/说明 |
 |---|---|---|
 | `nodal` | `member` + `end` + 全局分量 | 力 N、力矩 N·m；至少一个分量非零 |
-| `line` | `member` + `direction` + `q` | N/m；沿 direction 正向为正 |
+| `line` | `member` + `direction` + `q` / 可选 `q2` | N/m；`q` = i 端集度、`q2` = j 端集度；缺省 q2 = 均布 |
 | `surface` | `member` + `direction` + `q` | N/m²；面荷载集度 |
 | `face-pressure` | `member`（solid）+ `face` + `q` | N/m²；正 q 沿该面**外法向**（拉为正） |
 | `temperature` | `member` + `dtUniform` / `dtGradient` / `alpha` | K；负值为降温 |
@@ -50,6 +50,31 @@
 3. `struct.remove_load` 按“样式 id + 下标”删除；删除后后面的条目前移，**不要缓存旧下标**。
 4. 每次增删 = 一步撤销；参数错误/样式不存在时整条拒绝、不记步。
 
+### 5.1 线荷载分布形式（q1/q2）
+
+- `q` 是**i 端**集度、`q2` 是**j 端**集度（都沿 `direction` 正向为正）：
+  - 均布：只给 `q`（旧写法，逐位兼容），或 `q2 === q`；
+  - 三角形：`q: 0, q2: q`（i 端为零）或 `q: q, q2: 0`（j 端为零）；
+  - 梯形：`q ≠ q2`。
+- 派生把 `q` 写进 IR `components`、`q2` 写进 `ramp`，适配层调用内核
+  `setFrameLoad(id, axis, q1, q2)`；方向仍只支持 `local-y` / `local-z`。
+- 两端都是 0 会以 `line-load-empty` 显式失败（不造一条全零荷载）。
+- 合力 `L(q1+q2)/2`，别把 `q` 当成“整根构件的总力”。
+
+## 5.2 跨内集中力（自动打断构件）
+
+- 内核 `frame3d` 没有单元内点荷载，`struct.add_span_point_load` 用**产品变通**：
+  在位置 `at`（0–1，i→j 比例）处**打断构件**，再用节点荷载表达集中力。
+- **打断 + 荷载同一条命令 = 一步撤销**；返回 `split` / `created` / `reused` 与
+  新构件 id（`newMemberIds`）。
+- 位置正好在端点（容差内）→ 不打断，直接端部节点荷载；位置已有节点
+  （相邻构件端点 / 之前打断过）→ 复用该节点、不再打断。
+- 只支持叠加：既有节点荷载没有 id，覆盖会删掉同一节点上手加的其它分量。
+- 变截面 `taper` / `segments > 1` / 非框架构件 → 整批显式拒绝（不做部分写入）。
+- 打断后原 j 端的支座 / 节点荷载 / 强制位移改锚第二段 j 端；线荷载按位置线性
+  拆分（均布保持、梯形保持）；编组与施工阶段同时包含两段。
+- 位置用比例而不是距离：不同构件杆长不同，距离换比例请自己按目标构件 L 算。
+
 ## 6. 求解与结果
 
 - `struct.run` 默认解全部工况与组合；`caseName` 只调试单个工况，拼错会列出可用名称。
@@ -58,4 +83,4 @@
 
 ## 相关工具（真实名）
 
-`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.remove_load`、`struct.get_member`、`struct.run`、`struct.query_result`、`struct.check`
+`struct.get_document`、`struct.list_loads`、`struct.add_load`、`struct.add_span_point_load`、`struct.remove_load`、`struct.get_member`、`struct.run`、`struct.query_result`、`struct.check`

@@ -64,19 +64,23 @@
 import { t } from './i18n.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
-import { memberAnchorPoints } from './nodes.js'
+import { memberAnchorPoints, nodeKey } from './nodes.js'
 import {
   LOAD_TYPE_LABELS,
   LOAD_TYPE_VALUES,
+  SPAN_POINT_TYPE,
   compatibleMembers,
+  countSelection,
   endLabelKey,
   endpointAnchorsAt,
   endpointPointOf,
   loadApplyTitle,
   loadTypeLabel,
   memberAcceptsLoad,
+  noCompatibleSelectionText,
   normalizeLoadType,
   resolveLoadTarget,
+  resolveSelectionTargets,
 } from './load-target.js'
 import {
   toSIForce,
@@ -104,6 +108,7 @@ export const LOAD_DIALOG_IDS = {
   applySurface: 'struct-workbench.loads.apply.surface',
   applyFacePressure: 'struct-workbench.loads.apply.face-pressure',
   applyDisplacement: 'struct-workbench.loads.apply.displacement',
+  applySpanPoint: 'struct-workbench.loads.apply.span-point',
   pattern: 'struct-workbench.loads.pattern',
   case: 'struct-workbench.loads.case',
   combination: 'struct-workbench.loads.combination',
@@ -118,6 +123,7 @@ export function applyDialogIdFor(type) {
   if (type === 'surface') return LOAD_DIALOG_IDS.applySurface
   if (type === 'face-pressure') return LOAD_DIALOG_IDS.applyFacePressure
   if (type === 'displacement') return LOAD_DIALOG_IDS.applyDisplacement
+  if (type === 'span-point') return LOAD_DIALOG_IDS.applySpanPoint
   return LOAD_DIALOG_IDS.apply
 }
 
@@ -196,6 +202,49 @@ export function displacementUnitOf(key) {
   return key.startsWith('r') ? 'rad' : 'm'
 }
 
+/** 跨内集中力的六个分量（与结点荷载 / 文档 `components` 同序）。 */
+export const SPAN_COMPONENT_KEYS = ['fx', 'fy', 'fz', 'mx', 'my', 'mz']
+
+/** 分量的单位（平动 N、转动 N·m；界面按 kN / kN·m 收，提交前 ×1000）。 */
+export function spanComponentUnit(key) {
+  return key.startsWith('m') ? 'kN·m' : 'kN'
+}
+
+/**
+ * 解析跨内集中力的位置：`at`（0–1）优先，否则用距 i 端距离 ÷ 杆长。
+ *
+ * 多个目标构件时距离含义不同（每根杆长可能不同），所以距离输入只在**第一根**
+ * 目标构件上换算成比例；预览会按各杆分别显示坐标。返回 `undefined` 表示
+ * 读不出（由校验行给出可操作原因）。
+ */
+export function spanPositionOf(draft, member) {
+  const atText = String(draft.at ?? '').trim()
+  if (atText !== '') {
+    const at = parseOptionalNumber(atText)
+    return at === undefined ? undefined : at
+  }
+  const distanceText = String(draft.spanDistance ?? '').trim()
+  if (distanceText === '') return undefined
+  const distance = parseOptionalNumber(distanceText)
+  if (distance === undefined) return undefined
+  const length = memberLength(member)
+  if (length === undefined || length <= 0) return undefined
+  return distance / length
+}
+
+/** 比例位置 → 构件上的坐标（线性插值；端点外不裁剪，由校验负责）。 */
+export function spanPointOf(member, at) {
+  const anchors = memberAnchorPoints(member)
+  if (anchors === undefined || anchors.length !== 2) return undefined
+  const [start, finish] = anchors
+  if (start === undefined || finish === undefined) return undefined
+  return [
+    start[0] + (finish[0] - start[0]) * at,
+    start[1] + (finish[1] - start[1]) * at,
+    start[2] + (finish[2] - start[2]) * at,
+  ]
+}
+
 /** 一条荷载草稿；数值保留**用户键入的原文**，校验时才转数。 */
 export function blankLoadDraft(overrides = {}) {
   return {
@@ -216,6 +265,26 @@ export function blankLoadDraft(overrides = {}) {
     alpha: '',
     /** 应变荷载：均匀初始应变（无量纲），保留用户键入原文（支持科学计数法）。 */
     eps0: '',
+    /**
+     * 线荷载 **j 端集度**的界面原文；留空 = 均布（= q1）。
+     *
+     * 与 `value`（i 端集度）分开存而不是拼成 `q1`/`q2` 两个数字：用户键入的
+     * "1e3" / "1,000" 这类文本要能在校验前原样保留，错误提示才能指回那一格。
+     */
+    value2: '',
+    /** 施加模式（P6.5）：`append` 叠加（默认） / `replace` 覆盖。 */
+    mode: 'append',
+    /** 跨内集中力（P6.6）：位置 a/L 的界面原文（0–1）。 */
+    at: '',
+    /** 跨内集中力：距 i 端距离（m，界面原文；与 `at` 互相换算）。 */
+    spanDistance: '',
+    /**
+     * 跨内集中力：六个分量（N / N·m，全局坐标），保留用户键入原文。
+     *
+     * 与结点荷载的"分量下拉 + 一个数值"不同：跨内集中力允许同时给平动与转动，
+     * 下拉只能表达一个分量。
+     */
+    spanComponents: { fx: '', fy: '', fz: '', mx: '', my: '', mz: '' },
     /**
      * 强制节点位移：六个分量，保留用户键入原文。
      *
@@ -424,6 +493,11 @@ export function draftFromLoad(patternId, loadIndex, load) {
       axis,
       coordinate: isLocal ? 'local' : 'global',
       value: fromSIValue(load.kind, load.q),
+      // 只有线荷载有 q2；面荷载是均布压力，读不到也不该伪造一个值。
+      value2:
+        load.kind === 'line' && typeof load.q2 === 'number' && Number.isFinite(load.q2)
+          ? fromSIValue('line', load.q2)
+          : '',
     })
   }
   return blankLoadDraft({ patternId, loadIndex })
@@ -433,21 +507,74 @@ export function draftFromLoad(patternId, loadIndex, load) {
  * 草稿校验：返回 `{ field, message }[]`（空数组 = 可提交）。
  *
  * 纯函数：测试与界面共用同一套判定；`field` 用于标红对应控件。
+ *
+ * `options.editing` 为 `true` 时按"编辑一条既有荷载"校验（必须有 memberId）；
+ * 缺省 / `false` 时是 P6.5 的"按当前选择施加"：目标来自选择快照，草稿里没有
+ * 构件，也不该要求用户在下拉里选一个。
  */
-export function loadDraftErrors(draft, document) {
+export function loadDraftErrors(draft, document, options = {}) {
   const errors = []
+  const editing = options.editing === true
   const members = Array.isArray(document?.members) ? document.members : []
   const patterns = Array.isArray(document?.patterns) ? document.patterns : []
 
+  // 跨内集中力（P6.6）没有"文档层荷载 kind"，字段与其它类型完全不同：
+  // 位置 + 六分量。目标来自选择（界面另算兼容数），这里只校验可提交性。
+  if (draft.type === SPAN_POINT_TYPE) {
+    const atText = String(draft.at ?? '').trim()
+    const distanceText = String(draft.spanDistance ?? '').trim()
+    if (atText === '' && distanceText === '') {
+      errors.push({ field: 'load.at', message: t('workbench.loads.span.no-position') })
+    } else {
+      const at = atText === '' ? undefined : parseOptionalNumber(atText)
+      const distance = distanceText === '' ? undefined : parseOptionalNumber(distanceText)
+      if (atText !== '' && (at === undefined || at < 0 || at > 1)) {
+        errors.push({ field: 'load.at', message: t('workbench.loads.span.position-invalid') })
+      }
+      if (distanceText !== '' && (distance === undefined || distance < 0)) {
+        errors.push({ field: 'load.spanDistance', message: t('workbench.loads.span.distance-invalid') })
+      }
+    }
+    let hasNonZero = false
+    for (const key of SPAN_COMPONENT_KEYS) {
+      const text = String(draft.spanComponents?.[key] ?? '')
+      if (text.trim() === '') continue
+      const value = parseOptionalNumber(text)
+      if (value === undefined) {
+        errors.push({
+          field: `load.spanComponents.${key}`,
+          message: t('workbench.loads.span.components-invalid', { key }),
+        })
+        continue
+      }
+      if (value !== 0) hasNonZero = true
+    }
+    if (errors.length === 0 && !hasNonZero) {
+      errors.push({ field: 'load.spanComponents', message: t('workbench.loads.span.components-empty') })
+    }
+    if (draft.patternId === '' || draft.patternId === undefined) {
+      errors.push({ field: 'patternId', message: '请选择荷载样式：它决定这组荷载进哪条工况。' })
+    } else if (!patterns.some((candidate) => candidate?.id === draft.patternId)) {
+      errors.push({
+        field: 'patternId',
+        message: `荷载样式 #${String(draft.patternId)} 不在当前文档中，请重新选择。`,
+      })
+    }
+    return errors
+  }
+
   const member = members.find((candidate) => candidate?.id === draft.memberId)
-  if (draft.memberId === '' || draft.memberId === undefined) {
-    errors.push({ field: 'load.member', message: '请选择目标构件：荷载必须施加在某根构件上。' })
-  } else if (member === undefined) {
-    errors.push({
-      field: 'load.member',
-      message: `构件 #${String(draft.memberId)} 不在当前文档中，请重新选择。`,
-    })
-  } else if (!memberAcceptsLoad(member.kind, draft.type)) {
+  if (editing) {
+    if (draft.memberId === '' || draft.memberId === undefined) {
+      errors.push({ field: 'load.member', message: '请选择目标构件：荷载必须施加在某根构件上。' })
+    } else if (member === undefined) {
+      errors.push({
+        field: 'load.member',
+        message: `构件 #${String(draft.memberId)} 不在当前文档中，请重新选择。`,
+      })
+    }
+  }
+  if (member !== undefined && !memberAcceptsLoad(member.kind, draft.type)) {
     const kind = memberKindLabel(member)
     const id = String(member.id)
     errors.push({
@@ -674,6 +801,20 @@ export function loadDraftErrors(draft, document) {
         message: '框架荷载暂不提供局部 x（轴向均布）：当前内核只声明了横向 qy/qz。请改用局部 y / 局部 z。',
       })
     }
+    // j 端集度：留空 = 均布（= q1）；给了必须是有限数，且两端不能同时为 0
+    // （派生层 line-load-empty 会让整条工况失败，入口就拦住）。
+    const q2Text = String(draft.value2 ?? '')
+    if (q2Text.trim() !== '') {
+      const q2 = parseOptionalNumber(q2Text)
+      if (q2 === undefined) {
+        errors.push({ field: 'load.q2', message: t('workbench.loads.line.q2-invalid') })
+      } else {
+        const q1 = toSIValue('line', draft.value)
+        if (q1 !== undefined && q1 === 0 && q2 === 0) {
+          errors.push({ field: 'load.q2', message: t('workbench.loads.line.q1-q2-zero') })
+        }
+      }
+    }
   } else if (draft.type !== 'nodal') {
     if (directionOf(draft.coordinate, draft.axis) === undefined) {
       errors.push({ field: 'load.direction', message: '请选择坐标系与分量方向。' })
@@ -766,7 +907,52 @@ export function buildLoadPayload(draft) {
   if (direction === undefined) {
     throw new Error('buildLoadPayload：方向非法，调用方必须先跑 loadDraftErrors。')
   }
+  // 线荷载的 j 端集度：留空 = 均布（不写 q2，旧文档逐位不变）；与 q1 相同也
+  // 不写（语义等价，少一个文档键）。只有真正不同的两端集度才落文档。
+  if (draft.type === 'line') {
+    const q2Text = String(draft.value2 ?? '')
+    if (q2Text.trim() === '') return { kind: 'line', member, direction, q: si }
+    const q2SI = toSILineLoad(q2Text)
+    if (q2SI === undefined) {
+      throw new Error('buildLoadPayload：线荷载 q2 非法，调用方必须先跑 loadDraftErrors。')
+    }
+    return q2SI === si
+      ? { kind: 'line', member, direction, q: si }
+      : { kind: 'line', member, direction, q: si, q2: q2SI }
+  }
   return { kind: draft.type, member, direction, q: si }
+}
+
+/**
+ * `apply` 请求的 `load`：把草稿里的 `member` 去掉——目标由 `targets` 决定，
+ * 服务端逐目标填入 member / end。带上草稿的 member（施加模式下是空串）
+ * 除了让请求体自相矛盾没有别的作用。
+ */
+export function buildApplyLoadPayload(draft) {
+  const payload = buildLoadPayload(draft)
+  const { member: _member, ...rest } = payload
+  // 结点荷载 / 强制位移的端部由用户选（选中框架时作用于该端）；目标来自节点时
+  // 服务端按规范锚点覆盖。
+  return rest
+}
+
+/**
+ * 跨内集中力（P6.6）的请求体：位置 + 六分量。
+ *
+ * 位置只送比例 `at`：距离（m）在不同杆长上含义不同，多目标时必须由服务端
+ * 按各自杆长定位——界面输入的距离在第一根目标构件上换算成比例（见
+ * {@link spanPositionOf}）。
+ */
+export function buildSpanPointPayload(draft, at) {
+  const components = {}
+  for (const key of SPAN_COMPONENT_KEYS) {
+    const text = String(draft.spanComponents?.[key] ?? '')
+    if (text.trim() === '') continue
+    const value = parseOptionalNumber(text)
+    if (value === undefined || value === 0) continue
+    components[key] = value * 1000
+  }
+  return { at, components }
 }
 
 /* ─────────────────────────── DOM 小工具 ─────────────────────────── */
@@ -2331,25 +2517,60 @@ export function openLoadEditorDialog(api, options = {}) {
    * 也不适用（用户需要看到真实类型并可选地改正它）。
    */
   const editingInitial = options.initial !== undefined
-  const requestedType = normalizeLoadType(options.initialType)
+  const requestedType =
+    options.initialType === SPAN_POINT_TYPE
+      ? SPAN_POINT_TYPE
+      : normalizeLoadType(options.initialType)
   const initialType = editingInitial
     ? normalizeLoadType(options.initial.load?.kind) ?? 'line'
     : requestedType ?? 'line'
   const lockType = !editingInitial && options.lockType === true
+  /**
+   * 选择快照（P6.5）：**打开对话框这一刻**的选中对象。之后用户改选择不影响本次，
+   * 否则"填表期间点了一下画布"就会把目标换掉。`options.selectionSet` 由命令层
+   * 传入；旧调用点只有单对象 `target`，这里降级成等价集合。
+   */
+  const selectionSnapshot =
+    options.selectionSet !== undefined && options.selectionSet !== null
+      ? {
+          members: Array.isArray(options.selectionSet.members)
+            ? [...options.selectionSet.members]
+            : [],
+          nodes: Array.isArray(options.selectionSet.nodes) ? [...options.selectionSet.nodes] : [],
+        }
+      : options.target !== undefined && options.target !== null
+        ? {
+            members:
+              options.target.kind === 'member' && typeof options.target.id === 'number'
+                ? [options.target.id]
+                : [],
+            nodes:
+              options.target.kind === 'node' && typeof options.target.id === 'number'
+                ? [options.target.id]
+                : [],
+          }
+        : { members: [], nodes: [] }
+  /**
+   * 孤立节点（`isolatedNodes` 的下标，0 合法）：它不进分析 IR，不能作为结点
+   * 荷载锚点。`selectionSet` 里没有它（视口广播把 members / nodes 与 isolated
+   * 分开），所以单独记下来，摘要里给一句"为什么不能施加"。
+   */
+  const isolatedSelection =
+    options.target?.kind === 'isolated-node' && Number.isInteger(Number(options.target.id))
+      ? Number(options.target.id)
+      : undefined
+  // 编辑既有荷载：目标就是那条荷载引用的构件，与当前选择无关。
   const targetResolution = editingInitial
     ? { memberId: '', end: 'i', note: '', problem: '' }
-    : resolveLoadTarget(document_, options.target, initialType)
+    : { memberId: '', end: 'i', note: '', problem: '' }
   let draft = editingInitial
     ? draftFromLoad(options.initial.patternId, options.initial.loadIndex, options.initial.load)
     : blankLoadDraft({
         patternId: initialPatternId,
         type: initialType,
-        memberId: targetResolution.memberId,
         end: targetResolution.end,
       })
-  /** 从选中对象解析出的说明；用户改过目标后不再成立，清掉。 */
-  let selectionNote = targetResolution.note
-  let selectionProblem = targetResolution.problem
+  /** 选择解析的说明（锚点规范化 / 跳过原因）；施加模式下每次 refresh 现算。 */
   let editing = editingInitial
     ? { patternId: options.initial.patternId, loadIndex: options.initial.loadIndex }
     : null
@@ -2381,10 +2602,9 @@ export function openLoadEditorDialog(api, options = {}) {
   const kit = createDialogKit(api, doc)
   const root = el(doc, 'div', 'bio-dialog-form bio-dialog-form--scroll bio-dialog-form--padded load-root')
 
-  /* ── 目标 / 样式 ─────────────────────────────────────────── */
-  const targetSelect = kit.select({ className: 'load-target' })
-  const targetText = kit.note('load-target-detail', '')
-  const targetHint = kit.note('load-target-hint', '')
+  /* ── 目标（来自当前选择，只读） / 样式 / 施加模式 ───────────── */
+  const selectionSummary = kit.note('load-selection-summary', '')
+  const selectionDetail = kit.note('load-selection-detail', '')
   const styleSelect = kit.select({ className: 'load-pattern' })
   const openNewPattern = () => {
     openPatternDialog(api, {
@@ -2404,12 +2624,6 @@ export function openLoadEditorDialog(api, options = {}) {
     variant: 'secondary',
     onClick: openNewPattern,
   })
-  const targetField = kit.field({
-    label: '目标',
-    row: true,
-    control: targetSelect,
-    className: 'load-target-field',
-  })
   const styleField = kit.field({
     label: '荷载样式',
     row: true,
@@ -2417,6 +2631,41 @@ export function openLoadEditorDialog(api, options = {}) {
     className: 'load-style-field',
   })
   styleField.controlSlot.append(newPatternButton.element)
+
+  /*
+   * 施加模式（P6.5 §2）：默认叠加。覆盖只删"本样式 / 同 load kind / 同目标"
+   * 的既有条目——别的样式与别的类型不动，这一点由服务端保证、预览如实说
+   * "将覆盖 N 条"。
+   */
+  const modeInputs = new Map()
+  const modeRow = el(doc, 'div', 'bio-form-radio-row load-mode-row')
+  for (const mode of [
+    { value: 'append', labelKey: 'workbench.loads.mode.append' },
+    { value: 'replace', labelKey: 'workbench.loads.mode.replace' },
+  ]) {
+    const label = el(doc, 'label', 'bio-form-radio load-mode-option')
+    const input = el(doc, 'input', `bio-form-radio-input load-mode-input load-mode-${mode.value}`)
+    input.type = 'radio'
+    input.name = 'load-mode'
+    input.value = mode.value
+    input.checked = draft.mode === mode.value
+    input.addEventListener('change', () => {
+      if (!input.checked) return
+      draft.mode = mode.value
+      dirty = true
+      refresh()
+    })
+    label.append(input, el(doc, 'span', 'load-mode-option-label', t(mode.labelKey)))
+    modeInputs.set(mode.value, input)
+    modeRow.append(label)
+  }
+  const modeField = kit.field({
+    label: t('workbench.loads.mode'),
+    row: true,
+    control: { element: modeRow },
+    className: 'load-mode-field',
+  })
+  const modeNote = kit.note('load-mode-note', '')
 
   /* ── 类型（锁定入口只读；通用入口用单选） ─────────────────── */
   const typeInputs = new Map()
@@ -2544,6 +2793,104 @@ export function openLoadEditorDialog(api, options = {}) {
     className: 'load-value-row',
   })
 
+  /* ── 线荷载分布形式（P6.5 §7.3）：i / j 两端集度 + 快捷形状 + 合力预览 ── */
+  const lineQ2Input = kit.number({ className: 'load-value2', value: draft.value2 })
+  const lineQ2Row = kit.field({
+    label: t('workbench.loads.line.q2'),
+    control: lineQ2Input,
+    unit: 'kN/m',
+    hint: t('workbench.loads.line.q2-hint'),
+    className: 'load-value2-row',
+  })
+  const lineShapeRow = el(doc, 'div', 'bio-form-control load-line-shape-row')
+  const lineShapeButtons = new Map()
+  for (const shape of [
+    { value: 'uniform', labelKey: 'workbench.loads.line.shape-uniform' },
+    { value: 'triangle', labelKey: 'workbench.loads.line.shape-triangle' },
+    { value: 'trapezoid', labelKey: 'workbench.loads.line.shape-trapezoid' },
+  ]) {
+    const shapeButton = kit.button({
+      label: t(shape.labelKey),
+      className: `load-line-shape load-line-shape-${shape.value}`,
+      variant: 'secondary',
+      onClick: () => applyLineShape(shape.value),
+    })
+    lineShapeButtons.set(shape.value, shapeButton)
+    lineShapeRow.append(shapeButton.element)
+  }
+  const lineShapeField = kit.field({
+    label: '分布形式',
+    row: true,
+    control: { element: lineShapeRow },
+    className: 'load-line-shape-field',
+  })
+  const lineResultant = kit.note('load-line-resultant', t('workbench.loads.line.resultant-unknown'))
+
+  /* ── 跨内集中力（P6.6）：位置 + 六分量 ────────────────────── */
+  const spanAtInput = kit.number({ className: 'load-span-at', value: draft.at })
+  const spanDistanceInput = kit.number({
+    className: 'load-span-distance',
+    value: draft.spanDistance,
+  })
+  const spanAtControls = el(doc, 'div', 'bio-form-control')
+  spanAtControls.append(
+    spanAtInput.element,
+    el(doc, 'span', 'bio-form-unit', 'a/L'),
+    spanDistanceInput.element,
+    el(doc, 'span', 'bio-form-unit', 'm'),
+  )
+  const spanPositionRow = kit.field({
+    label: t('workbench.loads.span.position'),
+    row: true,
+    control: { element: spanAtControls },
+    hint: t('workbench.loads.span.position-hint'),
+    className: 'load-span-position-row',
+  })
+  const spanComponentInputs = new Map()
+  const spanComponentRows = []
+  const spanComponentRowByKey = new Map()
+  for (const key of SPAN_COMPONENT_KEYS) {
+    const input = kit.number({
+      className: `load-span-component load-span-${key}`,
+      value: draft.spanComponents?.[key] ?? '',
+    })
+    input.native.addEventListener('input', () => {
+      draft.spanComponents[key] = input.value
+      dirty = true
+      refresh()
+    })
+    const row = kit.field({
+      label: key.toUpperCase(),
+      control: input,
+      unit: spanComponentUnit(key),
+      className: `load-span-component-${key}-row`,
+    })
+    spanComponentInputs.set(key, input)
+    spanComponentRows.push(row)
+    spanComponentRowByKey.set(key, row)
+  }
+  const spanComponentsNote = kit.note('load-span-components-note', t('workbench.loads.span.components'))
+  const spanPreview = kit.note('load-span-preview', '')
+  spanAtInput.native.addEventListener('input', () => {
+    draft.at = spanAtInput.value
+    // 位置与距离互斥：改了 a/L 就清掉距离，避免两个输入各说一套。
+    if (spanAtInput.value.trim() !== '') {
+      draft.spanDistance = ''
+      spanDistanceInput.setValue('')
+    }
+    dirty = true
+    refresh()
+  })
+  spanDistanceInput.native.addEventListener('input', () => {
+    draft.spanDistance = spanDistanceInput.value
+    if (spanDistanceInput.value.trim() !== '') {
+      draft.at = ''
+      spanAtInput.setValue('')
+    }
+    dirty = true
+    refresh()
+  })
+
   const dtUniformInput = kit.number({ className: 'load-dt-uniform', value: draft.dtUniform })
   const dtGradientInput = kit.number({ className: 'load-dt-gradient', value: draft.dtGradient })
   const alphaInput = kit.number({ className: 'load-alpha', value: draft.alpha })
@@ -2615,17 +2962,25 @@ export function openLoadEditorDialog(api, options = {}) {
   const statusLine = kit.note('load-status', '')
 
   root.append(
-    targetField.element,
-    targetText,
-    targetHint,
+    selectionSummary,
+    selectionDetail,
     styleField.element,
     typeField.element,
+    modeField.element,
+    modeNote,
     directionRow.element,
     nodalRow.element,
     nodalNote,
     faceRow.element,
     faceNote,
     valueRow.element,
+    lineQ2Row.element,
+    lineShapeField.element,
+    lineResultant,
+    spanPositionRow.element,
+    spanComponentsNote,
+    ...spanComponentRows.map((field) => field.element),
+    spanPreview,
     dtUniformRow.element,
     dtGradientRow.element,
     alphaRow.element,
@@ -2665,14 +3020,6 @@ export function openLoadEditorDialog(api, options = {}) {
   footerActions.append(cancelButton.element, applyButton.element, confirmButton.element)
   handle.footer.append(footerError, footerActions)
 
-  targetSelect.native.addEventListener('change', () => {
-    const id = Number(targetSelect.value)
-    draft.memberId = Number.isFinite(id) && targetSelect.value !== '' ? id : ''
-    selectionNote = ''
-    selectionProblem = ''
-    dirty = true
-    refresh()
-  })
   styleSelect.native.addEventListener('change', () => {
     if (styleSelect.value === '__new__') {
       styleSelect.setValue(String(draft.patternId ?? ''))
@@ -2705,8 +3052,6 @@ export function openLoadEditorDialog(api, options = {}) {
       return
     }
     draft.end = endSelect.value
-    selectionNote = ''
-    selectionProblem = ''
     dirty = true
     refresh()
   })
@@ -2717,6 +3062,11 @@ export function openLoadEditorDialog(api, options = {}) {
   })
   valueInput.native.addEventListener('input', () => {
     draft.value = valueInput.value
+    dirty = true
+    refresh()
+  })
+  lineQ2Input.native.addEventListener('input', () => {
+    draft.value2 = lineQ2Input.value
     dirty = true
     refresh()
   })
@@ -2763,25 +3113,8 @@ export function openLoadEditorDialog(api, options = {}) {
     if (line) draft.coordinate = 'local'
   }
 
-  function noCompatibleHint(type) {
-    if (type === 'surface') return t('workbench.loads.no-compatible.surface')
-    if (type === 'line') return t('workbench.loads.no-compatible.line')
-    if (type === 'temperature') return t('workbench.loads.no-compatible.temperature')
-    if (type === 'strain') return t('workbench.loads.no-compatible.strain')
-    if (type === 'displacement') return t('workbench.loads.no-compatible.displacement')
-    return t('workbench.loads.no-compatible.nodal')
-  }
-
   function switchType() {
     if (lockType) return
-    const members = compatibleMembers(document_, draft.type)
-    if (members.length === 0) {
-      draft.memberId = ''
-    } else if (!members.some((member) => member.id === draft.memberId)) {
-      draft.memberId = members[0].id
-    }
-    selectionNote = ''
-    selectionProblem = ''
     valueUnit.textContent = unitOf(draft.type)
     signHint.textContent =
       draft.type === 'nodal'
@@ -2792,29 +3125,266 @@ export function openLoadEditorDialog(api, options = {}) {
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
     renderDirectionControls()
-    renderTargets()
     refresh()
   }
 
-  function renderTargets() {
-    const members = compatibleMembers(document_, draft.type)
-    targetSelect.setOptions([])
-    if (members.length === 0) {
-      targetSelect.setOptions([{ value: '', label: noCompatibleHint(draft.type) }], '')
-      targetText.textContent = noCompatibleHint(draft.type)
+  /**
+   * 选择快照 → `apply` 目标（每次 refresh 现算一次）。
+   *
+   * 快照固定、文档可能刚变（上一次施加写了荷载），所以"目标"要按**当前文档**
+   * 重新解析 id → 构件；但选中的 id 集合不再跟随视口变化。
+   */
+  let resolvedSelection = null
+  function resolveTargetsNow() {
+    if (editing !== null) {
+      resolvedSelection = null
+      return null
+    }
+    resolvedSelection = resolveSelectionTargets(document_, selectionSnapshot, draft.type)
+    return resolvedSelection
+  }
+
+  /** 线荷载快捷形状：均布 / 三角形（i 端 0）/ 梯形（只提示填 q2）。 */
+  function applyLineShape(shape) {
+    const q1 = String(draft.value ?? '')
+    const q2 = String(draft.value2 ?? '')
+    if (shape === 'uniform') {
+      draft.value2 = ''
+      lineQ2Input.setValue('')
+    } else if (shape === 'triangle') {
+      const base = q2.trim() === '' ? q1 : q2
+      draft.value = '0'
+      draft.value2 = base
+      valueInput.setValue('0')
+      lineQ2Input.setValue(base)
+    }
+    dirty = true
+    refresh()
+  }
+
+  /** 只读摘要：`已选：框架 3、面 1、体块 0、节点 2 → 本次将施加 3 个线荷载；不兼容跳过 2 个`。 */
+  function renderSelectionSummary() {
+    if (editing !== null) {
+      const member = (Array.isArray(document_?.members) ? document_.members : []).find(
+        (candidate) => candidate?.id === draft.memberId,
+      )
+      selectionSummary.textContent =
+        member === undefined
+          ? `编辑既有荷载：目标构件 #${String(draft.memberId)}（已不在文档中）`
+          : `编辑既有荷载：${describeTarget(document_, member)}`
+      selectionDetail.textContent = ''
+      selectionDetail.dataset.tone = ''
       return
     }
-    const options = []
-    if (draft.memberId === '' || !members.some((member) => member.id === draft.memberId)) {
-      options.push({ value: '', label: t('workbench.loads.choose-target') })
+    const resolved = resolvedSelection
+    if (resolved === null) return
+    const counts = resolved.counts
+    const countsText = t('workbench.loads.selection.counts', {
+      frames: String(counts.frames),
+      surfaces: String(counts.surfaces),
+      solids: String(counts.solids),
+      nodes: String(counts.nodes),
+    })
+    if (resolved.compatible === 0) {
+      // 孤立节点的原因比"没有兼容对象"具体：明确说它不进分析 IR、不给假入口。
+      const reason =
+        isolatedSelection === undefined
+          ? resolved.reason
+          : t('workbench.loads.target.isolated', { index: String(isolatedSelection + 1) })
+      selectionSummary.textContent = `${t('workbench.loads.selection.title')}：${countsText} → ${reason}`
+      selectionDetail.textContent = resolved.skippedReasons.join(' ')
+      selectionDetail.dataset.tone = 'error'
+      return
     }
-    for (const member of members) {
-      options.push({ value: String(member.id), label: describeTarget(document_, member) })
+    const appliedText =
+      draft.type === SPAN_POINT_TYPE
+        ? `→ 本次将打断 ${String(resolved.compatible)} 根框架并施加跨内集中力`
+        : t('workbench.loads.selection.applied', {
+            count: String(resolved.compatible),
+            type: loadTypeLabel(draft.type),
+          })
+    const skippedText =
+      resolved.skipped > 0
+        ? t('workbench.loads.selection.skipped', { count: String(resolved.skipped) })
+        : ''
+    selectionSummary.textContent =
+      `${t('workbench.loads.selection.title')}：${countsText} ${appliedText}${skippedText}`
+    const detail = [...resolved.skippedReasons, ...resolved.notes]
+    selectionDetail.textContent = detail.join(' ')
+    selectionDetail.dataset.tone = resolved.skipped > 0 ? 'warn' : ''
+  }
+
+  /** 当前 pattern 中会被 `replace` 删掉的既有条目数（与服务端同一判据）。 */
+  function replaceableCount(resolved) {
+    if (resolved === null || draft.mode !== 'replace' || editing !== null) return 0
+    const patterns = Array.isArray(document_?.patterns) ? document_.patterns : []
+    const pattern = patterns.find((candidate) => candidate?.id === draft.patternId)
+    if (pattern === undefined) return 0
+    const keys = new Set()
+    const loadKind = draft.type === SPAN_POINT_TYPE ? 'nodal' : draft.type
+    for (const memberId of resolved.targets.memberIds) {
+      keys.add(`member:${String(memberId)}`)
+      if (loadKind === 'nodal' || loadKind === 'displacement') {
+        keys.add(`member:${String(memberId)}:end:${draft.end}`)
+      }
     }
-    targetSelect.setOptions(options, draft.memberId === '' ? '' : String(draft.memberId))
-    const member = members.find((candidate) => candidate.id === draft.memberId)
-    targetText.textContent =
-      member === undefined ? t('workbench.loads.target-required') : describeTarget(document_, member)
+    for (const memberId of resolved.targets.surfaceIds) keys.add(`member:${String(memberId)}`)
+    // 节点目标在服务端解析成锚点；客户端按坐标找规范锚点，口径与 load-target 一致。
+    for (const point of resolved.targets.joints) {
+      const key = nodeKey(point)
+      const members = Array.isArray(document_?.members) ? document_.members : []
+      for (const member of members) {
+        const anchors = memberAnchorPoints(member)
+        if (anchors === undefined || anchors.length === 0) continue
+        const first = anchors[0]
+        const last = anchors[anchors.length - 1]
+        if (first !== undefined && nodeKey(first) === key) {
+          keys.add(`member:${String(member.id)}:end:i`)
+          break
+        }
+        if (last !== undefined && nodeKey(last) === key) {
+          keys.add(`member:${String(member.id)}:end:j`)
+          break
+        }
+      }
+    }
+    let count = 0
+    for (const load of Array.isArray(pattern.loads) ? pattern.loads : []) {
+      if (load?.kind !== loadKind) continue
+      const key =
+        load.kind === 'nodal' || load.kind === 'displacement'
+          ? `member:${String(load.member)}:end:${load.end}`
+          : `member:${String(load.member)}`
+      if (keys.has(key)) count += 1
+    }
+    return count
+  }
+
+  /** 线荷载合力预览 `L(q1+q2)/2`（杆长取第一根目标构件；编辑时取荷载的构件）。 */
+  function renderLinePreview() {
+    if (draft.type !== 'line') {
+      lineResultant.textContent = ''
+      return
+    }
+    const members = Array.isArray(document_?.members) ? document_.members : []
+    const firstId =
+      draft.memberId !== ''
+        ? draft.memberId
+        : resolvedSelection !== null && resolvedSelection.targets.memberIds.length > 0
+          ? resolvedSelection.targets.memberIds[0]
+          : resolvedSelection !== null && resolvedSelection.targets.surfaceIds.length > 0
+            ? resolvedSelection.targets.surfaceIds[0]
+            : ''
+    const member = members.find((candidate) => candidate?.id === firstId)
+    const length = memberLength(member)
+    const q1 = toSILineLoad(draft.value)
+    const q2Text = String(draft.value2 ?? '')
+    const q2 = q2Text.trim() === '' ? q1 : toSILineLoad(q2Text)
+    if (length === undefined || length <= 0 || q1 === undefined || q2 === undefined) {
+      lineResultant.textContent = t('workbench.loads.line.resultant-unknown')
+      return
+    }
+    const resultant = ((q1 + q2) / 2) * length
+    lineResultant.textContent = t('workbench.loads.line.resultant', {
+      value: String(Number((resultant / 1000).toPrecision(6))),
+      length: String(Number(length.toPrecision(6))),
+    })
+  }
+
+  /** 跨内集中力预览：每个目标一行"打断哪根 / 新 id / 是否复用"，以及不可打断的原因。 */
+  function renderSpanPreview() {
+    if (draft.type !== SPAN_POINT_TYPE) {
+      spanPreview.textContent = ''
+      return
+    }
+    const resolved = resolvedSelection
+    if (resolved === null || resolved.compatible === 0) {
+      spanPreview.textContent = ''
+      return
+    }
+    const members = Array.isArray(document_?.members) ? document_.members : []
+    const lines = []
+    for (const memberId of resolved.targets.memberIds) {
+      const member = members.find((candidate) => candidate?.id === memberId)
+      if (member === undefined) continue
+      if (member.taper !== undefined) {
+        lines.push(
+          t('workbench.loads.span.preview-blocked', {
+            member: String(memberId),
+            reason: '变截面（taper）构件不能打断；请先改为常截面。',
+          }),
+        )
+        continue
+      }
+      if (member.segments !== undefined && member.segments > 1) {
+        lines.push(
+          t('workbench.loads.span.preview-blocked', {
+            member: String(memberId),
+            reason: `已按 segments=${String(member.segments)} 细分；请先把 segments 改回 1。`,
+          }),
+        )
+        continue
+      }
+      const at = spanPositionOf(draft, member)
+      if (at === undefined) {
+        lines.push(t('workbench.loads.span.no-position'))
+        continue
+      }
+      const point = spanPointOf(member, at)
+      if (point === undefined) continue
+      const anchors = memberAnchorPoints(member)
+      const start = anchors?.[0]
+      const finish = anchors?.[anchors.length - 1]
+      const atStart = start !== undefined && nodeKey(point) === nodeKey(start)
+      const atFinish = finish !== undefined && nodeKey(point) === nodeKey(finish)
+      const componentsText = spanComponentsText()
+      const pointText = point.map((value) => String(Number(value.toPrecision(6)))).join(', ')
+      if (atStart || atFinish) {
+        lines.push(
+          t('workbench.loads.span.preview-endpoint', {
+            member: String(memberId),
+            end: atStart ? 'i' : 'j',
+            components: componentsText,
+          }),
+        )
+        continue
+      }
+      const existing = endpointAnchorsAt(document_, point)
+      if (existing.length > 0) {
+        lines.push(
+          t('workbench.loads.span.preview-reuse', {
+            point: `(${pointText})`,
+            components: componentsText,
+          }),
+        )
+        continue
+      }
+      // 新 id 由服务端发号；客户端只显示"将新建一段"，避免伪造一个可能与实际
+      // 分配不一致的编号（预览说 #17、实际 #18 是最难解释的一类不一致）。
+      lines.push(
+        t('workbench.loads.span.preview', {
+          point: `(${pointText})`,
+          member: String(memberId),
+          newId: '新',
+          components: componentsText,
+        }),
+      )
+    }
+    spanPreview.textContent = lines.join('\n')
+    spanPreview.dataset.tone = ''
+  }
+
+  /** 六分量的可读文本（kN / kN·m）。 */
+  function spanComponentsText() {
+    const parts = []
+    for (const key of SPAN_COMPONENT_KEYS) {
+      const text = String(draft.spanComponents?.[key] ?? '')
+      if (text.trim() === '') continue
+      const value = parseOptionalNumber(text)
+      if (value === undefined || value === 0) continue
+      parts.push(`${key}=${text} ${spanComponentUnit(key) === 'kN·m' ? 'kN·m' : 'kN'}`)
+    }
+    return parts.length === 0 ? '（未填分量）' : parts.join(', ')
   }
 
   function renderPatterns() {
@@ -2831,61 +3401,20 @@ export function openLoadEditorDialog(api, options = {}) {
   }
 
   function currentErrors() {
-    return loadDraftErrors(draft, document_)
-  }
-
-  /**
-   * 目标下方的说明行：选中对象的预填解释 + **当前端点**的共享结点提示。
-   *
-   * 共享结点提示是**现算**的：用户可能先接受节点规范化的目标，再手工改选
-   * 另一根构件的端点；那时要立刻告诉他"这个端点也是共结点的，规范锚点是
-   * 哪个"，而不是保留一句过期的"已规范化到…"。
-   */
-  function updateTargetHint() {
-    const parts = []
-    if (selectionProblem !== '') parts.push(selectionProblem)
-    else if (selectionNote !== '') parts.push(selectionNote)
-    const members = Array.isArray(document_?.members) ? document_.members : []
-    const member = members.find((candidate) => candidate?.id === draft.memberId)
-    if ((draft.type === 'nodal' || draft.type === 'displacement') && member !== undefined) {
-      const point = endpointPointOf(member, draft.end)
-      const anchors = endpointAnchorsAt(document_, point).filter((anchor) =>
-        memberAcceptsLoad(anchor.member.kind, draft.type),
-      )
-      if (anchors.length > 1) {
-        const canonical = anchors[0]
-        const endText = t(endLabelKey(draft.end))
-        if (canonical.member.id === member.id && canonical.end === draft.end) {
-          parts.push(
-            t('workbench.loads.target.shared-canonical', {
-              member: String(member.id),
-              end: endText,
-            }),
-          )
-        } else {
-          parts.push(
-            t('workbench.loads.target.shared-endpoint', {
-              member: String(member.id),
-              end: endText,
-              count: String(anchors.length),
-              canonicalMember: String(canonical.member.id),
-              canonicalEnd: t(endLabelKey(canonical.end)),
-            }),
-          )
-        }
-      }
-      if (member.kind === 'surface') {
-        parts.push(t('workbench.loads.target.surface-nodal'))
-      }
-    }
-    targetHint.textContent = parts.join(' ')
-    targetHint.dataset.tone = selectionProblem !== '' ? 'error' : 'warn'
+    return loadDraftErrors(draft, document_, { editing: editing !== null })
   }
 
   function refresh() {
-    const errors = currentErrors()
+    resolveTargetsNow()
+    const targetProblem =
+      editing === null && resolvedSelection !== null && resolvedSelection.compatible === 0
+        ? resolvedSelection.reason
+        : ''
+    const errors = [
+      ...(targetProblem === '' ? [] : [{ field: 'targets', message: targetProblem }]),
+      ...currentErrors(),
+    ]
     const fields = new Map([
-      ['load.member', targetSelect],
       ['patternId', styleSelect],
       ['load.direction', directionSelect],
       ['load.end', endSelect],
@@ -2894,9 +3423,15 @@ export function openLoadEditorDialog(api, options = {}) {
       ['load.alpha', alphaInput],
       ['load.eps0', eps0Input],
       ['load.face', faceInput],
+      ['load.q2', lineQ2Input],
+      ['load.at', spanAtInput],
+      ['load.spanDistance', spanDistanceInput],
     ])
     for (const [key, input] of displacementInputs) {
       fields.set(`load.${key}`, input)
+    }
+    for (const [key, input] of spanComponentInputs) {
+      fields.set(`load.spanComponents.${key}`, input)
     }
     const firstByField = new Map()
     for (const error of errors) {
@@ -2911,7 +3446,6 @@ export function openLoadEditorDialog(api, options = {}) {
       firstByField.get('load.q') ?? firstByField.get('load.components') ?? ''
     valueInput.setInvalid(valueError !== '')
     valueRow.setError(valueError)
-    targetField.setError(firstByField.get('load.member') ?? '')
     styleField.setError(firstByField.get('patternId') ?? '')
     directionRow.setError(firstByField.get('load.direction') ?? '')
     nodalRow.setError(firstByField.get('load.end') ?? '')
@@ -2920,16 +3454,26 @@ export function openLoadEditorDialog(api, options = {}) {
     alphaRow.setError(firstByField.get('load.alpha') ?? '')
     eps0Row.setError(firstByField.get('load.eps0') ?? '')
     faceRow.setError(firstByField.get('load.face') ?? '')
+    lineQ2Row.setError(firstByField.get('load.q2') ?? '')
+    spanPositionRow.setError(
+      firstByField.get('load.at') ?? firstByField.get('load.spanDistance') ?? '',
+    )
     for (const [key] of displacementInputs) {
       const row = documentRows.get(key)
       if (row !== undefined) row.setError(firstByField.get(`load.${key}`) ?? '')
     }
+    for (const [key] of spanComponentInputs) {
+      const row = spanComponentRowByKey.get(key)
+      if (row !== undefined) row.setError(firstByField.get(`load.spanComponents.${key}`) ?? '')
+    }
     const first = errors[0]
     const mappedFields = new Set([
-      'load.member', 'patternId', 'load.direction', 'load.end',
+      'patternId', 'load.direction', 'load.end',
       'load.dtUniform', 'load.dtGradient', 'load.alpha', 'load.eps0',
-      'load.face', 'load.q', 'load.components',
+      'load.face', 'load.q', 'load.components', 'load.q2', 'load.at',
+      'load.spanDistance', 'load.spanComponents',
       ...DISPLACEMENT_DRAFT_KEYS.map((key) => `load.${key}`),
+      ...SPAN_COMPONENT_KEYS.map((key) => `load.spanComponents.${key}`),
     ])
     errorLine.element.hidden =
       first === undefined || mappedFields.has(first.field)
@@ -2941,7 +3485,8 @@ export function openLoadEditorDialog(api, options = {}) {
     confirmButton.setLabel(saving ? t('workbench.dialog.submitting') : t('dialog.ok'))
     // 字段按类型互斥显示：框架荷载给分量/坐标系、节点荷载与强制位移给位置、
     // 温度给温差、应变给 ε0。把无关行藏起来而不是禁用，避免用户以为"填了就会生效"。
-    directionRow.setVisible(draft.type === 'line' || draft.type === 'surface')
+    const line = draft.type === 'line'
+    directionRow.setVisible(line || draft.type === 'surface')
     const anchorsAtEndpoint = draft.type === 'nodal' || draft.type === 'displacement'
     nodalRow.setVisible(anchorsAtEndpoint)
     nodalNote.hidden = draft.type !== 'nodal'
@@ -2949,19 +3494,52 @@ export function openLoadEditorDialog(api, options = {}) {
     faceRow.setVisible(facePressure)
     faceNote.hidden = !facePressure
     valueRow.setVisible(
-      draft.type === 'nodal' ||
-        draft.type === 'line' ||
-        draft.type === 'surface' ||
-        facePressure,
+      draft.type === 'nodal' || line || draft.type === 'surface' || facePressure,
     )
+    lineQ2Row.setVisible(line)
+    lineShapeField.setVisible(line)
+    lineResultant.hidden = !line
+    const span = draft.type === SPAN_POINT_TYPE
+    spanPositionRow.setVisible(span)
+    spanComponentsNote.hidden = !span
+    for (const row of spanComponentRows) row.setVisible(span)
+    spanPreview.hidden = !span
+    // 施加模式只对"文档层荷载"有意义：跨内集中力只支持叠加（见设计文档），
+    // 编辑既有荷载时更没有"模式"可言。
+    const modeVisible = editing === null && !span
+    modeField.setVisible(modeVisible)
+    modeNote.hidden = !modeVisible
+    if (modeVisible) {
+      const replaced = replaceableCount(resolvedSelection)
+      modeNote.textContent =
+        draft.mode === 'replace'
+          ? replaced > 0
+            ? t('workbench.loads.mode.replace-preview', { count: String(replaced) })
+            : t('workbench.loads.mode.replace-none')
+          : ''
+      modeNote.dataset.tone = draft.mode === 'replace' ? 'warn' : ''
+    } else if (span) {
+      modeNote.hidden = false
+      modeNote.textContent = t('workbench.loads.mode.span-append-only')
+      modeNote.dataset.tone = ''
+    }
     const temperature = draft.type === 'temperature'
-    // P5.2：体块只支持**均匀升温**（梯度对三维体没有定义）。目标改成体块时
+    // P5.2：体块只支持**均匀升温**（梯度对三维体没有定义）。目标全是体块时
     // 立刻把梯度归零并禁用该行——留着上一任目标的梯度会让用户以为它会生效，
     // 而派生 / 内核会直接拒绝。
-    const temperatureMember = (Array.isArray(document_?.members) ? document_.members : []).find(
-      (candidate) => candidate?.id === draft.memberId,
-    )
-    const solidTemperature = temperature && temperatureMember?.kind === 'solid'
+    const members = Array.isArray(document_?.members) ? document_.members : []
+    const selectedTemperatureMembers =
+      editing === null
+        ? (selectionSnapshot.members ?? [])
+            .map((id) => members.find((candidate) => candidate?.id === id))
+            .filter((candidate) => candidate !== undefined)
+        : [members.find((candidate) => candidate?.id === draft.memberId)].filter(
+            (candidate) => candidate !== undefined,
+          )
+    const solidTemperature =
+      temperature &&
+      selectedTemperatureMembers.length > 0 &&
+      selectedTemperatureMembers.every((candidate) => candidate?.kind === 'solid')
     if (solidTemperature && String(draft.dtGradient ?? '').trim() !== '0') {
       draft.dtGradient = '0'
       dtGradientInput.setValue('0')
@@ -2987,10 +3565,18 @@ export function openLoadEditorDialog(api, options = {}) {
         : draft.type === 'face-pressure'
           ? '正 q 沿该面外法向（拉为正）'
           : t('workbench.loads.sign-hint-axis')
-    updateTargetHint()
+    renderSelectionSummary()
+    renderLinePreview()
+    renderSpanPreview()
     handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))
   }
 
+  /**
+   * 保存成功后的收尾：刷新文档 / 面板；编辑既有荷载时回到"新建"语义。
+   *
+   * 施加模式**不关窗**（可以连续施加多条），所以这里不重置选择快照——
+   * 用户还能对同一批目标继续施加另一种类型（换命令会开另一个对话框）。
+   */
   async function afterSave(savedPatternId) {
     dirty = false
     editing = null
@@ -3004,23 +3590,47 @@ export function openLoadEditorDialog(api, options = {}) {
     }
     reloadDocument()
     if (typeof options.onChanged === 'function') options.onChanged()
-    renderTargets()
     renderPatterns()
-    draft.patternId = savedPatternId
-    styleSelect.setValue(String(savedPatternId))
-    // 本仓库视口的荷载箭头只受「显示荷载」开关控制，点线/实体两种模式都画
-    // （viewport.js::rebuildLoads 不按 displayMode 分支），所以这里不再说
-    // "切实体才看得到"。
-    const hint = '荷载已施加（若画布看不到箭头，请确认「显示荷载」开关已打开）'
-    statusLine.textContent = hint
-    api.setStatus?.(hint)
+    if (typeof savedPatternId === 'number' && savedPatternId > 0) {
+      draft.patternId = savedPatternId
+      styleSelect.setValue(String(savedPatternId))
+    }
     refresh()
+  }
+
+  /** `apply` 成功提示：施加 / 覆盖 / 跳过 / 锚点说明。 */
+  function applyResultText(result) {
+    let text = t('workbench.loads.apply.result', { applied: String(result.applied ?? 0) })
+    if ((result.replaced ?? 0) > 0) {
+      text += t('workbench.loads.apply.result-replaced', { replaced: String(result.replaced) })
+    }
+    const skipped = Array.isArray(result.skipped) ? result.skipped.length : 0
+    if (skipped > 0) {
+      text += t('workbench.loads.apply.result-skipped', { skipped: String(skipped) })
+    }
+    const notes = Array.isArray(result.notes) ? result.notes : []
+    if (notes.length > 0) text += t('workbench.loads.apply.notes', { notes: notes.join('；') })
+    return text
+  }
+
+  /** `apply-span-point` 成功提示：打断 / 新建 / 荷载 / 复用。 */
+  function spanResultText(result) {
+    const counts = result.counts ?? {}
+    let text = t('workbench.loads.span.applied', {
+      split: String(counts.split ?? 0),
+      created: String(counts.created ?? 0),
+      loads: String(counts.loads ?? result.applied ?? 0),
+    })
+    const notes = Array.isArray(result.notes) ? result.notes : []
+    if (notes.length > 0) text += `（${notes.join('；')}）`
+    return text
   }
 
   async function save(closeAfter) {
     if (saving) return false
     const errors = currentErrors()
-    if (errors.length > 0) {
+    const compatible = editing !== null ? 1 : resolvedSelection?.compatible ?? 0
+    if (errors.length > 0 || (editing === null && compatible === 0)) {
       refresh()
       return false
     }
@@ -3028,14 +3638,72 @@ export function openLoadEditorDialog(api, options = {}) {
     footerError.hidden = true
     footerError.textContent = ''
     refresh()
-    const load = buildLoadPayload(draft)
-    const body =
-      editing === null
-        ? { action: 'add', patternId: draft.patternId, load }
-        : { action: 'update', patternId: editing.patternId, loadIndex: editing.loadIndex, load }
+    const patternId = draft.patternId
     let result
     try {
-      result = await source.saveLoad(body)
+      if (editing !== null) {
+        result = await source.saveLoad({
+          action: 'update',
+          patternId: editing.patternId,
+          loadIndex: editing.loadIndex,
+          load: buildLoadPayload(draft),
+        })
+      } else if (draft.type === SPAN_POINT_TYPE) {
+        if (typeof source.applySpanPointLoad !== 'function') {
+          result = {
+            ok: false,
+            error: {
+              code: 'bridge-missing',
+              message: '当前宿主桥接层没有 applySpanPointLoad：请升级 struct-workbench-bridge.js。',
+              field: 'span-point',
+            },
+          }
+        } else {
+          const memberIds = Array.isArray(resolvedSelection?.targets.memberIds)
+            ? [...resolvedSelection.targets.memberIds]
+            : []
+          const members = Array.isArray(document_?.members) ? document_.members : []
+          const firstMember = members.find((candidate) => candidate?.id === memberIds[0])
+          const at = spanPositionOf(draft, firstMember)
+          if (at === undefined || memberIds.length === 0) {
+            result = {
+              ok: false,
+              error: {
+                code: 'position-invalid',
+                message: t('workbench.loads.span.no-position'),
+                field: 'at',
+              },
+            }
+          } else {
+            result = await source.applySpanPointLoad({
+              patternId,
+              memberIds,
+              at,
+              components: buildSpanPointPayload(draft, at).components,
+            })
+          }
+        }
+      } else if (typeof source.applyLoad !== 'function') {
+        result = {
+          ok: false,
+          error: {
+            code: 'bridge-missing',
+            message: '当前宿主桥接层没有 applyLoad：请升级 struct-workbench-bridge.js。',
+            field: 'targets',
+          },
+        }
+      } else {
+        result = await source.applyLoad({
+          patternId,
+          load: buildApplyLoadPayload(draft),
+          targets: {
+            memberIds: [...(resolvedSelection?.targets.memberIds ?? [])],
+            surfaceIds: [...(resolvedSelection?.targets.surfaceIds ?? [])],
+            joints: (resolvedSelection?.targets.joints ?? []).map((point) => [...point]),
+          },
+          mode: draft.mode,
+        })
+      }
     } catch (error) {
       result = { ok: false, error: { code: 'save-failed', message: messageOf(error), field: 'load' } }
     }
@@ -3047,13 +3715,20 @@ export function openLoadEditorDialog(api, options = {}) {
       refresh()
       return false
     }
-    await afterSave(draft.patternId)
+    const hint =
+      editing !== null
+        ? '荷载已更新（按 Ctrl+Z 可撤销）'
+        : draft.type === SPAN_POINT_TYPE
+          ? spanResultText(result)
+          : applyResultText(result)
+    statusLine.textContent = hint
+    api.setStatus?.(hint)
+    await afterSave(patternId)
     if (closeAfter) handle.close()
     return true
   }
 
   renderDirectionControls()
-  renderTargets()
   renderPatterns()
   refresh()
   return handle

@@ -87,7 +87,15 @@ function makeApi(doc, source, extra = {}) {
 }
 
 function createSource(document, overrides = {}) {
-  const calls = { saveLoad: [], savePattern: [], saveCase: [], saveCombination: [], reload: 0 }
+  const calls = {
+    saveLoad: [],
+    applyLoad: [],
+    applySpanPointLoad: [],
+    savePattern: [],
+    saveCase: [],
+    saveCombination: [],
+    reload: 0,
+  }
   const source = {
     calls,
     document: () => overrides.document?.() ?? document,
@@ -98,6 +106,40 @@ function createSource(document, overrides = {}) {
       calls.saveLoad.push(payload)
       if (typeof overrides.saveLoad === 'function') return overrides.saveLoad(payload)
       return { ok: true, action: payload.action, patternId: payload.patternId, loadIndex: 1 }
+    },
+    async applyLoad(payload) {
+      calls.applyLoad.push(payload)
+      if (typeof overrides.applyLoad === 'function') return overrides.applyLoad(payload)
+      return {
+        ok: true,
+        action: 'apply',
+        mode: payload.mode ?? 'append',
+        applied: 1,
+        replaced: 0,
+        skipped: [],
+        notes: [],
+      }
+    },
+    async applySpanPointLoad(payload) {
+      calls.applySpanPointLoad.push(payload)
+      if (typeof overrides.applySpanPointLoad === 'function')
+        return overrides.applySpanPointLoad(payload)
+      return {
+        ok: true,
+        action: 'apply-span-point',
+        patternId: payload.patternId,
+        applied: (payload.memberIds ?? []).length,
+        counts: {
+          targets: (payload.memberIds ?? []).length,
+          split: (payload.memberIds ?? []).length,
+          created: (payload.memberIds ?? []).length,
+          reused: 0,
+          loads: (payload.memberIds ?? []).length,
+        },
+        splits: [],
+        skipped: [],
+        notes: [],
+      }
     },
     async savePattern(payload) {
       calls.savePattern.push(payload)
@@ -219,8 +261,10 @@ test('草稿：集中力六个分量全零 / 缺目标也在提交前拦下', ()
     loadDraftErrors({ ...draft, value: '0' }, document)[0]?.message ?? '',
     /分量不能为 0/,
   )
+  // P6.5：施加模式下目标来自选择（草稿里没有构件），只有"编辑既有荷载"
+  // 才要求 memberId；这里显式用 editing 口径验证那条分支仍然拦得住。
   assert.match(
-    loadDraftErrors({ ...draft, memberId: '' }, document)[0]?.message ?? '',
+    loadDraftErrors({ ...draft, memberId: '' }, document, { editing: true })[0]?.message ?? '',
     /请选择目标构件/,
   )
 })
@@ -404,7 +448,10 @@ test('施加荷载：切到集中力只显示位置字段，单位变 kN', () =>
 test('施加荷载：数值非法 → 红框 + 中文错误 + 提交禁用；改成合法后恢复', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(sampleDocument()))
-  openLoadEditorDialog(api, { source: api.structWorkbench })
+  openLoadEditorDialog(api, {
+    source: api.structWorkbench,
+    selectionSet: { members: [3], nodes: [] },
+  })
   const record = host.last()
 
   const value = byClass(record.root, 'load-value')
@@ -426,7 +473,10 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
   const doc = createStubDocument()
   const source = createSource(sampleDocument())
   const { api, host, statuses } = makeApi(doc, source)
-  const handle = openLoadEditorDialog(api, { source, target: { kind: 'member', id: 3 } })
+  const handle = openLoadEditorDialog(api, {
+    source,
+    selectionSet: { members: [3], nodes: [] },
+  })
   const record = host.last()
 
   byClass(record.root, 'load-value').value = '-10'
@@ -434,14 +484,14 @@ test('施加荷载「应用」：不关窗、按 SI 提交、状态栏说明箭�
   byClass(record.footer, 'load-apply').dispatch('click')
   await flush()
 
-  assert.equal(source.calls.saveLoad.length, 1, '应用发一次 POST')
-  assert.deepEqual(source.calls.saveLoad[0], {
-    action: 'add',
+  assert.equal(source.calls.applyLoad.length, 1, '应用发一次 POST')
+  assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
-    load: { kind: 'line', member: 3, direction: 'local-z', q: -10_000 },
+    load: { kind: 'line', direction: 'local-z', q: -10_000 },
+    targets: { memberIds: [3], surfaceIds: [], joints: [] },
+    mode: 'append',
   })
-  assert.match(statuses.at(-1) ?? '', /荷载已施加/)
-  assert.match(statuses.at(-1) ?? '', /箭头/)
+  assert.match(statuses.at(-1) ?? '', /已施加 1 条荷载/)
   assert.equal(record.isClosed(), false, '「应用」不关窗，可以连续加多条')
   assert.equal(handle, record.handle)
 })
@@ -450,7 +500,7 @@ test('施加荷载：集中力按端点提交，位置只给 i/j', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
-  openLoadEditorDialog(api, { source, target: { kind: 'member', id: 3 } })
+  openLoadEditorDialog(api, { source, selectionSet: { members: [3], nodes: [] } })
   const record = host.last()
 
   const nodalRadio = maybeClass(record.root, 'load-type-nodal')
@@ -473,10 +523,11 @@ test('施加荷载：集中力按端点提交，位置只给 i/j', async () => {
   byClass(record.footer, 'load-apply').dispatch('click')
   await flush()
 
-  assert.deepEqual(source.calls.saveLoad[0], {
-    action: 'add',
+  assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
-    load: { kind: 'nodal', member: 3, end: 'j', components: { fz: -60_000 } },
+    load: { kind: 'nodal', end: 'j', components: { fz: -60_000 } },
+    targets: { memberIds: [3], surfaceIds: [], joints: [] },
+    mode: 'append',
   })
 })
 
@@ -513,13 +564,13 @@ test('施加荷载：编辑既有荷载用 update + 原下标，且不允许换�
 test('施加荷载：服务端错误在 footer 原样显示，窗口不关', async () => {
   const doc = createStubDocument()
   const source = createSource(sampleDocument(), {
-    saveLoad: () => ({
+    applyLoad: () => ({
       ok: false,
       error: { code: 'load-target-missing', message: '构件 #999 不存在：结点荷载必须施加在已有构件上。', field: 'load.member' },
     }),
   })
   const { api, host } = makeApi(doc, source)
-  openLoadEditorDialog(api, { source, target: { kind: 'member', id: 3 } })
+  openLoadEditorDialog(api, { source, selectionSet: { members: [3], nodes: [] } })
   const record = host.last()
 
   byClass(record.root, 'load-value').value = '-10'
@@ -561,43 +612,54 @@ test('节点荷载入口：标题/对话框 id/只读类型行都对，类型单
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN')
 })
 
-test('节点荷载入口：选中构件端点节点 → 按 member id 最小规范化并显示说明', () => {
+test('节点荷载入口：选中节点 → 目标以坐标发送，摘要说明规范锚点', async () => {
+  const doc = createStubDocument()
+  const source = createSource(sampleDocument())
+  const { api, host } = makeApi(doc, source)
+  openLoadEditorDialog(api, {
+    source,
+    initialType: 'nodal',
+    lockType: true,
+    // [0,0,4] 是构件 1 j 与构件 3 i 的共享节点；客户端不再预选某个构件端点，
+    // 而是把坐标交给服务端，由它按"member id 最小、i 优先"解析规范锚点。
+    selectionSet: { members: [], nodes: [2] },
+  })
+  const record = host.last()
+  assert.match(byClass(record.root, 'load-selection-summary').textContent, /已选/)
+  assert.match(byClass(record.root, 'load-selection-summary').textContent, /节点 1/)
+  const detail = byClass(record.root, 'load-selection-detail').textContent
+  assert.match(detail, /节点 #2/)
+  assert.match(detail, /member id 最小/)
+  assert.match(detail, /构件 #1 的 终点 j 端/)
+
+  byClass(record.root, 'load-value').value = '-50'
+  byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.footer, 'load-apply').dispatch('click')
+  await flush()
+  assert.deepEqual(source.calls.applyLoad[0].targets, {
+    memberIds: [],
+    surfaceIds: [],
+    joints: [[0, 0, 4]],
+  })
+})
+
+test('节点荷载入口：空选择 → 摘要给可操作提示、提交禁用', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(sampleDocument()))
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'nodal',
     lockType: true,
-    target: { kind: 'node', id: 2 }, // [0,0,4]：构件 1 j / 构件 3 i
   })
   const record = host.last()
-  assert.equal(byClass(record.root, 'load-target').value, '1')
-  assert.equal(byClass(record.root, 'load-end').value, 'j')
-  const hint = byClass(record.root, 'load-target-hint').textContent
-  assert.match(hint, /节点 #2/)
-  assert.match(hint, /member id 最小/)
-  assert.match(hint, /构件 #1 的 终点 j 端/)
+  assert.match(
+    byClass(record.root, 'load-selection-summary').textContent,
+    /没有可施加节点荷载的选中对象/,
+  )
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
-test('节点荷载入口：选中非规范端点时提示规范锚点，但不改用户明确选择', () => {
-  const doc = createStubDocument()
-  const { api, host } = makeApi(doc, createSource(sampleDocument()))
-  openLoadEditorDialog(api, {
-    source: api.structWorkbench,
-    initialType: 'nodal',
-    lockType: true,
-    target: { kind: 'member', id: 3 },
-  })
-  const record = host.last()
-  assert.equal(byClass(record.root, 'load-target').value, '3')
-  byClass(record.root, 'load-end').value = 'i'
-  byClass(record.root, 'load-end').dispatch('change')
-  const hint = byClass(record.root, 'load-target-hint').textContent
-  assert.match(hint, /共节点/)
-  assert.match(hint, /规范化锚点是构件 #1 的 终点 j 端/)
-})
-
-test('节点荷载入口：孤立节点如实说不支持，且不预填任何目标', () => {
+test('节点荷载入口：孤立节点如实说不支持（不进分析 IR），提交禁用', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(sampleDocument()))
   openLoadEditorDialog(api, {
@@ -607,71 +669,62 @@ test('节点荷载入口：孤立节点如实说不支持，且不预填任何�
     target: { kind: 'isolated-node', id: 0 },
   })
   const record = host.last()
-  assert.equal(byClass(record.root, 'load-target').value, '')
-  assert.match(byClass(record.root, 'load-target-hint').textContent, /孤立节点 #1/)
-  assert.match(byClass(record.root, 'load-target-hint').textContent, /不进分析 IR/)
-  assert.match(byClass(record.root, 'load-error').textContent, /请选择目标构件/)
+  const summary = byClass(record.root, 'load-selection-summary').textContent
+  assert.match(summary, /孤立节点 #1/)
+  assert.match(summary, /不进分析 IR/)
+  assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
-test('面荷载入口：只列面构件；单位 kN/m²；选中框架时给可读提示并落到面', () => {
+test('面荷载入口：选中面 → 目标只含面，框架跳过并计数', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(documentWithSurface()))
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'surface',
     lockType: true,
-    // 选中框架 #1：面荷载不能落在它上面 → 预选唯一的面上，并说明原因。
-    target: { kind: 'member', id: 1 },
+    selectionSet: { members: [1, 9], nodes: [] },
   })
   const record = host.last()
   assert.equal(record.options.title, '面荷载')
   assert.equal(record.options.id, LOAD_DIALOG_IDS.applySurface)
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN/m²')
-  assert.equal(byClass(record.root, 'load-target').value, '9')
-  assert.deepEqual(
-    byClass(record.root, 'load-target').childNodes.map((option) => option.value),
-    ['9'],
-    '面荷载下拉里不应出现框架构件',
-  )
-  assert.match(byClass(record.root, 'load-target-hint').textContent, /不能施加面荷载/)
+  const summary = byClass(record.root, 'load-selection-summary').textContent
+  assert.match(summary, /框架 1、面 1/)
+  assert.match(summary, /本次将施加 1 个面荷载/)
+  assert.match(summary, /不兼容跳过 1 个/)
 })
 
-test('框架荷载入口：选中面时不把面写进目标；提示已预选框架', () => {
+test('框架荷载入口：选中面 + 框架 → 只对框架施加，面跳过并说明', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(documentWithSurface()))
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'line',
     lockType: true,
-    target: { kind: 'member', id: 9 },
+    selectionSet: { members: [9, 3], nodes: [] },
   })
   const record = host.last()
   assert.equal(record.options.title, '框架荷载')
   assert.equal(record.options.id, LOAD_DIALOG_IDS.applyFrame)
-  const target = byClass(record.root, 'load-target')
-  assert.equal(target.value, '1', '落到第一根框架')
-  assert.equal(
-    target.childNodes.some((option) => option.value === '9'),
-    false,
-    '面构件不应出现在框架荷载下拉里',
-  )
-  assert.match(byClass(record.root, 'load-target-hint').textContent, /不能施加框架荷载/)
+  const summary = byClass(record.root, 'load-selection-summary').textContent
+  assert.match(summary, /本次将施加 1 个框架荷载/)
+  assert.match(summary, /不兼容跳过 1 个/)
 })
 
-test('面荷载入口：文档没有面时空列表给可操作提示，提交禁用', () => {
+test('面荷载入口：文档没有可施加的面 → 摘要说明原因、提交禁用', () => {
   const doc = createStubDocument()
   const { api, host } = makeApi(doc, createSource(sampleDocument()))
   openLoadEditorDialog(api, {
     source: api.structWorkbench,
     initialType: 'surface',
     lockType: true,
+    selectionSet: { members: [1], nodes: [] },
   })
   const record = host.last()
-  const target = byClass(record.root, 'load-target')
-  assert.equal(target.childNodes.length, 1)
-  assert.match(target.childNodes[0].textContent, /没有可施加面荷载的面构件/)
-  assert.match(byClass(record.root, 'load-target-detail').textContent, /没有可施加面荷载的面构件/)
-  assert.match(byClass(record.root, 'load-error').textContent, /请选择目标构件/)
+  assert.match(
+    byClass(record.root, 'load-selection-summary').textContent,
+    /没有可施加面荷载的选中对象|面荷载只能施加在面构件/,
+  )
   assert.equal(byClass(record.footer, 'load-apply').disabled, true)
 })
 
@@ -680,22 +733,25 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   const source = createSource(sampleDocument())
   const { api, host } = makeApi(doc, source)
 
-  // 节点荷载：节点 #2 → 规范化到构件 #1 j 端。
+  // 节点荷载：节点 #2 → 服务端解析规范锚点（构件 #1 j 端）。
   openLoadEditorDialog(api, {
     source,
     initialType: 'nodal',
     lockType: true,
-    target: { kind: 'node', id: 2 },
+    selectionSet: { members: [], nodes: [2] },
   })
   let record = host.last()
   byClass(record.root, 'load-value').value = '-50'
   byClass(record.root, 'load-value').dispatch('input')
+  byClass(record.root, 'load-end').value = 'j'
+  byClass(record.root, 'load-end').dispatch('change')
   byClass(record.footer, 'load-confirm').dispatch('click')
   await flush()
-  assert.deepEqual(source.calls.saveLoad[0], {
-    action: 'add',
+  assert.deepEqual(source.calls.applyLoad[0], {
     patternId: 40,
-    load: { kind: 'nodal', member: 1, end: 'j', components: { fz: -50_000 } },
+    load: { kind: 'nodal', end: 'j', components: { fz: -50_000 } },
+    targets: { memberIds: [], surfaceIds: [], joints: [[0, 0, 4]] },
+    mode: 'append',
   })
   assert.equal(record.isClosed(), true)
 
@@ -704,7 +760,7 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
     source,
     initialType: 'line',
     lockType: true,
-    target: { kind: 'member', id: 3 },
+    selectionSet: { members: [3], nodes: [] },
   })
   record = host.last()
   assert.equal(record.options.title, '框架荷载')
@@ -712,10 +768,10 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   byClass(record.root, 'load-value').dispatch('input')
   byClass(record.footer, 'load-confirm').dispatch('click')
   await flush()
-  assert.deepEqual(source.calls.saveLoad[1], {
-    action: 'add',
-    patternId: 40,
-    load: { kind: 'line', member: 3, direction: 'local-z', q: -10_000 },
+  assert.deepEqual(source.calls.applyLoad[1].load, {
+    kind: 'line',
+    direction: 'local-z',
+    q: -10_000,
   })
 
   // 面荷载：整体系 Z，-2 kN/m²。
@@ -725,7 +781,7 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
     source: surfaceSource,
     initialType: 'surface',
     lockType: true,
-    target: { kind: 'member', id: 9 },
+    selectionSet: { members: [9], nodes: [] },
   })
   record = surfaceApi.host.last()
   byClass(record.root, 'load-value').value = '-2'
@@ -735,10 +791,10 @@ test('三条施加入口端到端：节点 / 框架 / 面各提交一条形状�
   coordinate.dispatch('change')
   byClass(record.footer, 'load-confirm').dispatch('click')
   await flush()
-  assert.deepEqual(surfaceSource.calls.saveLoad[0], {
-    action: 'add',
-    patternId: 40,
-    load: { kind: 'surface', member: 9, direction: 'global-Z', q: -2_000 },
+  assert.deepEqual(surfaceSource.calls.applyLoad[0].load, {
+    kind: 'surface',
+    direction: 'global-Z',
+    q: -2_000,
   })
 })
 
@@ -907,7 +963,7 @@ test('温度荷载入口：填温差 / 梯度 / alpha → POST 形状与文档�
     source,
     initialType: 'temperature',
     lockType: true,
-    target: { kind: 'member', id: 3 },
+    selectionSet: { members: [3], nodes: [] },
   })
   const record = host.last()
 
@@ -920,10 +976,11 @@ test('温度荷载入口：填温差 / 梯度 / alpha → POST 形状与文档�
   byClass(record.footer, 'load-apply').dispatch('click')
   await flush()
 
-  assert.deepEqual(source.calls.saveLoad[0], {
-    action: 'add',
-    patternId: 40,
-    load: { kind: 'temperature', member: 3, dtUniform: 20, dtGradient: -10, alpha: 1.2e-5 },
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'temperature',
+    dtUniform: 20,
+    dtGradient: -10,
+    alpha: 1.2e-5,
   })
 })
 
@@ -935,7 +992,7 @@ test('应变荷载入口：字段可见、科学计数法提交、锁定态类�
     source,
     initialType: 'strain',
     lockType: true,
-    target: { kind: 'member', id: 3 },
+    selectionSet: { members: [3], nodes: [] },
   })
   const record = host.last()
 
@@ -953,10 +1010,9 @@ test('应变荷载入口：字段可见、科学计数法提交、锁定态类�
   byClass(record.footer, 'load-confirm').dispatch('click')
   await flush()
 
-  assert.deepEqual(source.calls.saveLoad[0], {
-    action: 'add',
-    patternId: 40,
-    load: { kind: 'strain', member: 3, eps0: -5e-4 },
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'strain',
+    eps0: -5e-4,
   })
   assert.equal(record.isClosed(), true, '「确定」保存成功后关窗')
 })
@@ -1002,7 +1058,7 @@ test('强制节点位移入口：填 ux/rz → POST 只含非零分量，单位�
     source,
     initialType: 'displacement',
     lockType: true,
-    target: { kind: 'member', id: 3 },
+    selectionSet: { members: [3], nodes: [] },
   })
   const record = host.last()
 
@@ -1013,15 +1069,10 @@ test('强制节点位移入口：填 ux/rz → POST 只含非零分量，单位�
   byClass(record.footer, 'load-apply').dispatch('click')
   await flush()
 
-  assert.deepEqual(source.calls.saveLoad[0], {
-    action: 'add',
-    patternId: 40,
-    load: {
-      kind: 'displacement',
-      member: 3,
-      end: 'i',
-      components: { ux: 0.01, rz: -0.002 },
-    },
+  assert.deepEqual(source.calls.applyLoad[0].load, {
+    kind: 'displacement',
+    end: 'i',
+    components: { ux: 0.01, rz: -0.002 },
   })
 })
 
