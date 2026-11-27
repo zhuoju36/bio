@@ -1,0 +1,3058 @@
+/**
+ * SAP2000 `.s2k` 导入（P7.17，ADR-0053）的**纯函数层**：解析 → 映射计划 →
+ * 预览 / 应用两阶段请求。HTTP 帧在 `server.ts`，界面在
+ * `bio-plugin-struct-workbench/client/s2k-import-dialog.js`。
+ *
+ * ## 格式与容错
+ *
+ * `.s2k` 是 TABLE 分块文本：`TABLE:  "名称"`、每行 `Key=Value`、值可带引号
+ * （引号内可含空格）、物理行尾 ` _` 表示续行。导出的是"选中的数据库表"，因此
+ * **表集合不保证齐全**：缺表降级并给出 warning，未知表名也报出来，不静默。
+ *
+ * 解析器对大小写与多余空格容错（同一张表在不同版本里后缀不同，例如
+ * `MATERIAL PROPERTIES 01 - GENERAL`），表名按"大写 + 压空格"归一化后按
+ * **精确名 → 同前缀最短名**查找；键名按"先原样、后忽略大小写"查找。
+ *
+ * ## 单位
+ *
+ * `CurrUnits` 决定数值单位（样例 `N, mm, C`）。文档层一律 SI（N、m、Pa），
+ * 换算是本模块的职责；不支持的单位**显式 422 并点名**，不猜。
+ *
+ * ## 映射决策（与设计文档 §4 的差异，已记入 ADR-0053）
+ *
+ *  - **SAP 局部轴方向 ↔ 本仓库局部轴**：SAP 的局部 3 轴对本仓库的 **local-y**
+ *    （`u` / 截面宽方向），局部 2 轴对本仓库的 **local-z**（`v` / 截面高方向）。
+ *    依据是截面对照：`I33 → Iu`（强轴，绕水平轴）在 SAP 里正是"绕局部 3 轴"，
+ *    而本仓库 `Iu` 是绕 `bDir = e2`（水平）的惯性矩。因此
+ *    `Dir=Local 3` 的线荷载必须落在 `local-y`，而不是 `local-z`；否则风荷载
+ *    会被当成竖向荷载。设计文档 §4 写的"Local 2/3 直接 → local-y/local-z"
+ *    与它自己的 `I33 → Iu` 映射矛盾，这里按**物理一致**实现。
+ *  - **beta（`FRAME LOCAL AXES` 的 `Angle`）**：SAP 的局部 2/3 轴是"默认基再
+ *    绕 1 轴转 Angle"。本仓库的 `local-y/z` 是**几何轴**（`frameAxes`，与截面
+ *    `beta` 无关，见 `bio-struct-model/src/derive.ts` 的说明）。所以：
+ *    - 全局方向 / Gravity 荷载：直接投影到几何 `e2/e3`，**不**旋转 beta
+ *      （旋转会把一份全局竖向荷载转成斜向，样例里 Angle=180 的构件会反向）；
+ *    - `Dir=Local 2/3` 荷载：先把 SAP 的旋转轴按 beta 求出方向向量，再投影到
+ *      几何 `e2/e3`（等价于"从 SAP 局部轴解释荷载、换算回全局、再分解"）。
+ *
+ * ## 替换语义，不是编辑
+ *
+ * apply 构建**全新文档**（新 `guid`、`nextId` 从 1 重发）并 `service.open()`：
+ * 整份替换当前模型，不合并、不 append。它不是 `edit()` 命令，所以**不压撤销点**；
+ * 旧文档的撤销历史由路由层随替换清空（与"打开文件"同一语义）。UI 必须明确
+ * 告诉用户"将替换当前模型"。
+ */
+
+import { newGuid } from '@zhuoju36/bio-core'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  NODE_SNAP_TOLERANCE,
+  StructSpecializationRegistry,
+  frameAxes,
+  nodeKey,
+  validateProjectDocument,
+} from '@zhuoju36/bio-struct-analysis'
+import type {
+  DocumentIssue,
+  DocumentMember,
+  FrameSectionDef,
+  Group,
+  LineLoad,
+  Load,
+  LoadCaseKind,
+  LoadPattern,
+  MaterialDef,
+  MaterialKind,
+  NodalLoad,
+  Point3,
+  ProjectDocument,
+  ReleaseDof,
+  SectionProperties,
+  Support,
+  SurfaceSectionDef,
+  SurfaceLoad,
+  Vector3,
+} from '@zhuoju36/bio-struct-analysis'
+
+/* ─────────────────────────── 常量与错误 ─────────────────────────── */
+
+/** 端点路径（与其它结构端点同风格）。 */
+export const S2K_IMPORT_ENDPOINT = '/api/struct/import-s2k'
+
+/** 原始 `.s2k` 字节上限：64 MB（样例 35 MB；base64 后约 86 MB）。 */
+export const MAX_S2K_BYTES = 64 * 1024 * 1024
+
+/** 解析期错误（文件根本不是 S2K / 空文件）→ HTTP 400。 */
+export class S2kParseError extends Error {
+  override readonly name = 'S2kParseError'
+  readonly code: string
+  readonly field: string
+
+  constructor(code: string, message: string, field = 'file') {
+    super(message)
+    this.code = code
+    this.field = field
+  }
+}
+
+/** 映射期错误（单位不支持 / 空模型）→ HTTP 422。 */
+export class S2kPlanError extends Error {
+  override readonly name = 'S2kPlanError'
+  readonly code: string
+  readonly field: string
+
+  constructor(code: string, message: string, field = 'file') {
+    super(message)
+    this.code = code
+    this.field = field
+  }
+}
+
+/* ───────────────────────────── 解析 ───────────────────────────── */
+
+/** 一行 S2K 记录：键值对 + 起始物理行号（1 基，诊断用）。 */
+export interface S2kRow {
+  readonly values: Readonly<Record<string, string>>
+  readonly line: number
+}
+
+/** 一张表：原始名 + 归一化键 + 行。 */
+export interface S2kTable {
+  readonly name: string
+  readonly key: string
+  readonly rows: readonly S2kRow[]
+}
+
+/** `CurrUnits` 解析结果（原始文本 + 结构化分量）。 */
+export interface S2kUnits {
+  readonly raw: string
+  readonly force: string
+  readonly length: string
+  readonly temperature: string
+}
+
+/** 文件头信息（只用于报告，不参与映射）。 */
+export interface S2kSourceInfo {
+  readonly file?: string
+  readonly program?: string
+  readonly version?: string
+}
+
+/** `parseS2k` 的结果。 */
+export interface S2kParsed {
+  /** 归一化表名 → 表。 */
+  readonly tables: ReadonlyMap<string, S2kTable>
+  /** `PROGRAM CONTROL` 的 `CurrUnits`；缺失时 `undefined`（映射期显式报错）。 */
+  readonly units: S2kUnits | undefined
+  readonly source: S2kSourceInfo
+  /** 物理行数（诊断用）。 */
+  readonly lineCount: number
+  /** 表名（原始大小写，按出现顺序）。 */
+  readonly tableNames: readonly string[]
+}
+
+const TABLE_LINE = /^[ \t]*TABLE:[ \t]*"?(.*?)"?[ \t]*$/
+
+/** 表名归一化：大写、压多余空格、去首尾。 */
+export function normalizeTableKey(name: string): string {
+  return name.trim().replace(/\s+/gu, ' ').toUpperCase()
+}
+
+/** 安全取字符串（`String` 对 `null` 会得到 "null"，这里不需要那种宽容）。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 去掉行尾续行标记。
+ *
+ * 只在 `_` 是**独立的尾 token**、且不在引号内时才算续行：值本身可能以 `_`
+ * 结尾（名字、Notes），把那种当成续行会把两行拼成一条无法解释的记录。
+ */
+function stripContinuation(line: string): { readonly text: string; readonly continued: boolean } {
+  if (line.length === 0 || line[line.length - 1] !== '_') return { text: line, continued: false }
+  // 引号状态：序列里最后一个字符是 `_`；若它落在引号内就不是续行。
+  let inQuotes = false
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === '"') inQuotes = !inQuotes
+  }
+  if (inQuotes) return { text: line, continued: false }
+  const before = line.slice(0, -1)
+  // 续行标记前必须是空白（或整行只有一个 `_`）；`Key=a_b` 是值的一部分。
+  if (before.length > 0 && !/\s/u.test(before[before.length - 1] ?? '')) {
+    return { text: line, continued: false }
+  }
+  return { text: before.trimEnd(), continued: true }
+}
+
+/**
+ * 一行（已拼好续行）→ 键值对。
+ *
+ * 规则：
+ *  - 键 = `=` 前的非空白串（SAP 的键不含空格）；
+ *  - 值 = 引号内任意文本（含空格），或到下一个空白为止；
+ *  - **重复键保留首个**：SAP 导出的同一行内不该重复；若出现（手改文件），
+ *    取首个比"后者覆盖前者"更可预测，也不会让前一个值悄悄消失成空。
+ *  - 没有 `=` 的 token 跳过（畸形行仍可尽量读出别的字段，不整行丢弃）。
+ */
+export function parseS2kRowText(text: string): Readonly<Record<string, string>> {
+  const values: Record<string, string> = {}
+  const length = text.length
+  let index = 0
+  // 逐字符用 charCodeAt 判空白而不是正则：35 MB 的文件里这个函数要跑上百万次，
+  // 每次一个 `/\s/.test()` 会让解析从亚秒级掉到数秒级。
+  const spaceAt = (position: number): boolean => {
+    const code = text.charCodeAt(position)
+    return code === 32 || code === 9 || code === 10 || code === 13
+  }
+  while (index < length) {
+    while (index < length && spaceAt(index)) index += 1
+    if (index >= length) break
+    const keyStart = index
+    while (index < length && text[index] !== '=' && !spaceAt(index)) index += 1
+    if (index >= length) break
+    if (text[index] !== '=') {
+      while (index < length && !spaceAt(index)) index += 1
+      continue
+    }
+    const key = text.slice(keyStart, index)
+    index += 1
+    let value = ''
+    if (index < length && text[index] === '"') {
+      index += 1
+      const valueStart = index
+      while (index < length && text[index] !== '"') index += 1
+      value = text.slice(valueStart, index)
+      if (index < length) index += 1
+    } else {
+      const valueStart = index
+      while (index < length && !spaceAt(index)) index += 1
+      value = text.slice(valueStart, index)
+    }
+    if (key !== '' && values[key] === undefined) values[key] = value
+  }
+  return values
+}
+
+/**
+ * 解析整份 `.s2k` 文本。
+ *
+ * @throws {S2kParseError} 文本为空、或根本没有 `TABLE:` 段（不是 S2K）。
+ */
+export function parseS2k(text: string): S2kParsed {
+  if (typeof text !== 'string') {
+    throw new S2kParseError('s2k-parse-failed', '导入内容不是文本；请确认选择的是 .s2k 文件。')
+  }
+  if (text.trim() === '') {
+    throw new S2kParseError('s2k-parse-failed', '文件是空的（0 个非空字符），没有任何 TABLE 段。')
+  }
+  const lines = text.split(/\r?\n/u)
+  const tables = new Map<string, S2kTable>()
+  const tableNames: string[] = []
+  let current: { name: string; rows: S2kRow[]; key: string } | undefined
+  let pending: { text: string; line: number } | undefined
+  let header = ''
+
+  const flush = (): void => {
+    if (pending === undefined) return
+    const row = pending
+    pending = undefined
+    if (current === undefined) return
+    const values = parseS2kRowText(row.text)
+    if (Object.keys(values).length === 0) return
+    current.rows.push({ values, line: row.line })
+  }
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const raw = lines[index] ?? ''
+    const match = TABLE_LINE.exec(raw)
+    if (match !== null) {
+      flush()
+      const name = (match[1] ?? '').replace(/"$/u, '').trim()
+      if (name === '') continue
+      const key = normalizeTableKey(name)
+      const existing = tables.get(key)
+      if (existing !== undefined) {
+        // 同名表重复出现（SAP 偶尔分段导出）：行合并到同一张表，不丢数据。
+        current = { name: existing.name, rows: existing.rows as S2kRow[], key }
+      } else {
+        const table: { name: string; rows: S2kRow[]; key: string } = { name, rows: [], key }
+        tables.set(key, table)
+        tableNames.push(name)
+        current = table
+      }
+      continue
+    }
+    const trimmed = raw.trim()
+    if (trimmed === '') {
+      flush()
+      continue
+    }
+    if (current === undefined) {
+      if (header === '') header = trimmed
+      continue
+    }
+    if (pending !== undefined) {
+      const part = stripContinuation(trimmed)
+      pending.text = `${pending.text} ${part.text}`.trimEnd()
+      if (!part.continued) flush()
+      continue
+    }
+    const part = stripContinuation(trimmed)
+    pending = { text: part.text, line: index + 1 }
+    if (!part.continued) flush()
+  }
+  flush()
+
+  if (tables.size === 0) {
+    throw new S2kParseError(
+      's2k-not-s2k',
+      '文件里没有任何 `TABLE: "名称"` 段，无法按 SAP2000 .s2k 解析。' +
+        '请确认选择的是 SAP2000 导出的 .s2k 文本文件（不是 .$2k 二进制、不是 ETABS .e2k）。',
+    )
+  }
+  return {
+    tables,
+    units: readUnits(tables),
+    source: readSource(tables, header),
+    lineCount: lines.length,
+    tableNames,
+  }
+}
+
+/** `PROGRAM CONTROL` 的 `CurrUnits`（不做支持性判断：那是映射期的事）。 */
+function readUnits(tables: ReadonlyMap<string, S2kTable>): S2kUnits | undefined {
+  const table = tables.get('PROGRAM CONTROL')
+  const row = table?.rows[0]
+  if (row === undefined) return undefined
+  const raw = field(row, 'CurrUnits')
+  if (raw === undefined || raw.trim() === '') return undefined
+  const parts = raw.split(',').map((part) => part.trim())
+  return {
+    raw: raw.trim(),
+    force: parts[0] ?? '',
+    length: parts[1] ?? '',
+    temperature: parts.slice(2).join(', '),
+  }
+}
+
+/** 文件头 + `PROGRAM CONTROL` 的程序名 / 版本。 */
+function readSource(
+  tables: ReadonlyMap<string, S2kTable>,
+  header: string,
+): S2kSourceInfo {
+  const row = tables.get('PROGRAM CONTROL')?.rows[0]
+  const fileMatch = /^File\s+(.*?)\s+was saved on\b/u.exec(header)
+  const program = row === undefined ? undefined : field(row, 'ProgramName')
+  const version = row === undefined ? undefined : field(row, 'Version')
+  return {
+    ...(fileMatch !== null && (fileMatch[1] ?? '') !== '' ? { file: fileMatch[1] } : {}),
+    ...(program === undefined || program === '' ? {} : { program }),
+    ...(version === undefined || version === '' ? {} : { version }),
+  }
+}
+
+/**
+ * 按名称取表（导出表名带后缀，例如 `MATERIAL PROPERTIES 01 - GENERAL`）。
+ *
+ * 先精确匹配归一化名；否则取所有"以它开头"的表里名称最短的那个（最接近）。
+ */
+export function s2kTableOf(parsed: S2kParsed, name: string): S2kTable | undefined {
+  const key = normalizeTableKey(name)
+  const exact = parsed.tables.get(key)
+  if (exact !== undefined) return exact
+  let best: S2kTable | undefined
+  let bestKey = ''
+  for (const [candidateKey, table] of parsed.tables) {
+    // 只接受" `-` 后缀"的变体（`MATERIAL PROPERTIES 01 - GENERAL`）。不能用
+    // 任意前缀：`AREA LOADS - UNIFORM TO FRAME` 也以 `AREA LOADS - UNIFORM `
+    // 开头，把它当成 `AREA LOADS - UNIFORM` 会静默读错一张表。
+    if (!candidateKey.startsWith(`${key} -`)) continue
+    if (best === undefined || candidateKey.length < bestKey.length) {
+      best = table
+      bestKey = candidateKey
+    }
+  }
+  return best
+}
+
+/**
+ * 取字段：先原样，再忽略大小写。
+ *
+ * 样例里键名就是 SAP 的原样拼写（`Frame`、`FOverLA`）。忽略大小写只是容错，
+ * 命中概率低，所以放在慢路径上——25k 行 × 多次取值的热路径仍是 O(1)。
+ */
+export function field(row: S2kRow, name: string): string | undefined {
+  const direct = row.values[name]
+  if (direct !== undefined) return direct
+  const upper = name.toUpperCase()
+  for (const key of Object.keys(row.values)) {
+    if (key.toUpperCase() === upper) return row.values[key]
+  }
+  return undefined
+}
+
+/** 数值字段；缺失 / 非有限数返回 `undefined`（调用方决定警告还是跳过）。 */
+export function numberField(row: S2kRow, name: string): number | undefined {
+  const raw = field(row, name)
+  if (raw === undefined || raw.trim() === '') return undefined
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : undefined
+}
+
+/** `Yes` / `No` 字段（大小写不敏感）；其它值按 `false`（并可由调用方报告）。 */
+export function boolField(row: S2kRow, name: string): boolean {
+  const raw = field(row, name)
+  return raw !== undefined && raw.trim().toLowerCase() === 'yes'
+}
+
+/**
+ * 取表并记录"用过"（报告里的 `tables.used`）。
+ *
+ * 返回 `undefined` = 文件里没有这张表；调用方降级并说明。
+ */
+function useTable(
+  parsed: S2kParsed,
+  used: Set<string>,
+  name: string,
+): S2kTable | undefined {
+  const table = s2kTableOf(parsed, name)
+  if (table !== undefined) used.add(table.name)
+  return table
+}
+
+/* ───────────────────────────── 单位 ───────────────────────────── */
+
+/** 支持的单位制换算因子（内部用；单位制由 `CurrUnits` 决定）。 */
+export interface S2kUnitScale {
+  readonly units: S2kUnits
+  readonly lengthToM: number
+  readonly forceToN: number
+  readonly areaToM2: number
+  readonly inertiaToM4: number
+  readonly sectionModulusToM3: number
+  readonly modulusToPa: number
+  readonly momentToNm: number
+  readonly lineLoadToNm: number
+  readonly surfaceLoadToNm2: number
+  /** `UnitMass`（质量/体积）→ kg/m³。 */
+  readonly unitMassToKgM3: number
+  /** `UnitWeight`（力/体积）→ N/m³。 */
+  readonly unitWeightToNm3: number
+}
+
+/** 重力加速度（SAP 用 9.80665；由 `UnitWeight` 折算密度时用它）。 */
+const GRAVITY = 9.80665
+
+/**
+ * `CurrUnits` → 换算因子。
+ *
+ * 支持 `N`/`kN` × `mm`/`m`（设计文档要求的最小集合）。温度单位不参与任何
+ * 导入量（本期不导入温度荷载），只原样记录。
+ *
+ * @throws {S2kPlanError} 单位缺失 / 不支持时点名实际值。
+ */
+export function unitScaleOf(units: S2kUnits | undefined): S2kUnitScale {
+  if (units === undefined) {
+    throw new S2kPlanError(
+      's2k-units-missing',
+      '文件缺少 `PROGRAM CONTROL` 的 `CurrUnits`（单位制），无法把数值换算到 SI。' +
+        '请在 SAP2000 里重新导出（导出时带上 Program Control 表）。',
+      'units',
+    )
+  }
+  const force = units.force.trim().toUpperCase()
+  const length = units.length.trim().toUpperCase()
+  const forceToN = force === 'N' ? 1 : force === 'KN' ? 1e3 : undefined
+  const lengthToM = length === 'MM' ? 1e-3 : length === 'M' ? 1 : undefined
+  if (forceToN === undefined || lengthToM === undefined) {
+    throw new S2kPlanError(
+      's2k-units-unsupported',
+      `单位制 "CurrUnits=${units.raw}" 不受支持：本程序支持 N / kN 与 mm / m 的组合` +
+        '（N, mm / N, m / kN, mm / kN, m；样例是 "N, mm, C"）。' +
+        '请导出时把 SAP2000 的单位制改成其中一种后重新导出，不要手工改数字。',
+      'units',
+    )
+  }
+  const areaToM2 = lengthToM ** 2
+  const inertiaToM4 = lengthToM ** 4
+  return {
+    units,
+    lengthToM,
+    forceToN,
+    areaToM2,
+    inertiaToM4,
+    sectionModulusToM3: lengthToM ** 3,
+    modulusToPa: forceToN / areaToM2,
+    momentToNm: forceToN * lengthToM,
+    lineLoadToNm: forceToN / lengthToM,
+    surfaceLoadToNm2: forceToN / areaToM2,
+    // 质量单位 = 力单位 /（长度单位 / s²）。N/mm 下是 1000 kg，kN/m 下是 1000 kg，
+    // 即 `forceToN / lengthToM`；再除以体积单位长度³。
+    unitMassToKgM3: forceToN / lengthToM / lengthToM ** 3,
+    unitWeightToNm3: forceToN / lengthToM ** 3,
+  }
+}
+
+/* ───────────────────────────── 报告 ───────────────────────────── */
+
+/** 一条可操作警告（与文档 issue 同形，界面按 `code` 折叠）。 */
+export interface S2kWarning {
+  readonly code: string
+  readonly message: string
+  readonly field?: string
+}
+
+/** 一类被跳过的数据（计数 + 示例，界面折叠展示）。 */
+export interface S2kSkipGroup {
+  readonly code: string
+  readonly count: number
+  readonly reason: string
+  readonly examples: readonly string[]
+}
+
+/** 导入规模（预览 / 应用共用同一份）。 */
+export interface S2kImportCounts {
+  /** `JOINT COORDINATES` 的行数（S2K joint 数，不是文档实体）。 */
+  readonly joints: number
+  readonly frames: number
+  readonly areas: number
+  /** 构件总数（框架 + 面）。 */
+  readonly members: number
+  readonly materials: number
+  readonly frameSections: number
+  readonly surfaceSections: number
+  readonly supports: number
+  readonly patterns: number
+  /** 荷载条目总数（结点力 + 线荷载 + 面荷载）。 */
+  readonly loads: number
+  readonly groups: number
+}
+
+/** 包围盒（米）。 */
+export interface S2kBbox {
+  readonly min: Point3
+  readonly max: Point3
+}
+
+export interface S2kImportReport {
+  readonly source: S2kSourceInfo
+  /** 本次实际使用的单位制原文。 */
+  readonly units: string
+  readonly counts: S2kImportCounts
+  readonly bbox?: S2kBbox
+  readonly tables: {
+    readonly total: number
+    readonly used: readonly string[]
+    readonly missing: readonly string[]
+  }
+  readonly warnings: readonly S2kWarning[]
+  readonly skipped: readonly S2kSkipGroup[]
+  readonly notes: readonly string[]
+}
+
+/** 计划（候选文档 + 报告）。 */
+export interface S2kImportPlan {
+  readonly document: ProjectDocument
+  readonly report: S2kImportReport
+}
+
+/** 计划选项。 */
+export interface S2kPlanOptions {
+  /** 新文档名；缺省取文件名（去扩展名）。 */
+  readonly name?: string
+  /** 特化插件 id 列表；缺省空（替换语义下不沿用旧文档的插件集合）。 */
+  readonly specializations?: readonly string[]
+  /** 规范 id 列表；缺省空。 */
+  readonly codes?: readonly string[]
+}
+
+/* ─────────────────────── 报告收集器（内部） ─────────────────────── */
+
+const MAX_EXAMPLES = 5
+
+class Collector {
+  readonly warnings: S2kWarning[] = []
+  readonly #skipped = new Map<string, { count: number; reason: string; examples: string[] }>()
+
+  warn(code: string, message: string, field?: string): void {
+    this.warnings.push(field === undefined ? { code, message } : { code, message, field })
+  }
+
+  skip(code: string, reason: string, example?: string): void {
+    const existing = this.#skipped.get(code)
+    if (existing === undefined) {
+      this.#skipped.set(code, {
+        count: 1,
+        reason,
+        examples: example === undefined ? [] : [example],
+      })
+      return
+    }
+    existing.count += 1
+    if (example !== undefined && existing.examples.length < MAX_EXAMPLES) {
+      existing.examples.push(example)
+    }
+  }
+
+  /** 已经按大类统计过的跳过（例如整张表不导入）：不逐条累加。 */
+  skipMany(code: string, count: number, reason: string, examples: readonly string[]): void {
+    if (count <= 0) return
+    this.#skipped.set(code, {
+      count,
+      reason,
+      examples: examples.slice(0, MAX_EXAMPLES),
+    })
+  }
+
+  skipped(): readonly S2kSkipGroup[] {
+    return [...this.#skipped.entries()]
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([code, group]) => ({
+        code,
+        count: group.count,
+        reason: group.reason,
+        examples: group.examples,
+      }))
+  }
+}
+
+/* ─────────────────────── 名称 / 数值小工具（内部） ─────────────────────── */
+
+/** 标签（S2K 的 Frame / Area / Joint 名）原样去首尾空白。 */
+function labelOf(row: S2kRow, name: string): string | undefined {
+  const raw = field(row, name)
+  if (raw === undefined) return undefined
+  const trimmed = raw.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+/** 正有限数。 */
+function positive(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value) && value > 0
+}
+
+/** 有限数（可为零 / 负）。 */
+function finite(value: number | undefined): value is number {
+  return value !== undefined && Number.isFinite(value)
+}
+
+/** 保证角点顺序不退化：相邻两点重合的角点会生成退化单元。 */
+function degenerateCorners(corners: readonly Point3[]): boolean {
+  for (let index = 0; index < corners.length; index += 1) {
+    const current = corners[index]
+    const next = corners[(index + 1) % corners.length]
+    if (current === undefined || next === undefined) return true
+    if (Math.hypot(current[0] - next[0], current[1] - next[1], current[2] - next[2]) <= NODE_SNAP_TOLERANCE) {
+      return true
+    }
+  }
+  return false
+}
+
+/** 取 `Joint1`…`Joint4` 这些按索引的键（S2K 的键名固定，不按行序猜）。 */
+function jointKeyAt(index: number): string {
+  return `Joint${index + 1}`
+}
+
+/* ───────────────────────── 材料定义（内部） ───────────────────────── */
+
+const MATERIAL_KIND_OF: Readonly<Record<string, MaterialKind>> = {
+  steel: 'steel',
+  concrete: 'concrete',
+  rebar: 'steel',
+  tendon: 'steel',
+  aluminum: 'steel',
+  coldformed: 'steel',
+  // `other` 类型（SAP 的 `Other`）在本仓库没有对应 kind：按钢处理并警告。
+  other: 'steel',
+}
+
+interface MaterialBuild {
+  readonly definitions: MaterialDef[]
+  readonly byName: Map<string, number>
+}
+
+function buildMaterials(
+  parsed: S2kParsed,
+  scale: S2kUnitScale,
+  used: Set<string>,
+  collector: Collector,
+): MaterialBuild {
+  const definitions: MaterialDef[] = []
+  const byName = new Map<string, number>()
+  const general = useTable(parsed, used, 'MATERIAL PROPERTIES 01')
+  const basic = useTable(parsed, used, 'MATERIAL PROPERTIES 02')
+  if (general === undefined) {
+    if (basic !== undefined && basic.rows.length > 0) {
+      collector.warn(
+        's2k-table-missing',
+        '文件有材料力学属性表（MATERIAL PROPERTIES 02），但没有 MATERIAL PROPERTIES 01（材料名 / 类型），' +
+          '无法判断材料种类与名称；已跳过全部材料定义（构件将没有 materialId）。',
+        'tables',
+      )
+    }
+    return { definitions, byName }
+  }
+
+  const basicByName = new Map<string, S2kRow>()
+  for (const row of basic?.rows ?? []) {
+    const name = labelOf(row, 'Material')
+    if (name !== undefined && !basicByName.has(name)) basicByName.set(name, row)
+  }
+
+  const unknownTypes = new Set<string>()
+  let skippedNoModulus = 0
+  let implausibleDensity = 0
+  for (const row of general.rows) {
+    const name = labelOf(row, 'Material')
+    if (name === undefined || byName.has(name)) continue
+    const typeRaw = (labelOf(row, 'Type') ?? '').trim().toLowerCase()
+    const kind = MATERIAL_KIND_OF[typeRaw]
+    if (kind === undefined) unknownTypes.add(labelOf(row, 'Type') ?? '<空>')
+    const mechanics = basicByName.get(name)
+    const modulus = mechanics === undefined ? undefined : numberField(mechanics, 'E1')
+    if (!positive(modulus)) {
+      skippedNoModulus += 1
+      continue
+    }
+    const E = modulus * scale.modulusToPa
+    if (!positive(E)) {
+      skippedNoModulus += 1
+      continue
+    }
+    const nuRaw = mechanics === undefined ? undefined : numberField(mechanics, 'U12')
+    const alphaRaw = mechanics === undefined ? undefined : numberField(mechanics, 'A1')
+    const unitMass = mechanics === undefined ? undefined : numberField(mechanics, 'UnitMass')
+    const unitWeight = mechanics === undefined ? undefined : numberField(mechanics, 'UnitWeight')
+    const density = densityOf(unitMass, unitWeight, scale)
+    if (density !== undefined && (density < 100 || density > 30000)) implausibleDensity += 1
+
+    const definition: MaterialDef = {
+      id: definitions.length + 1,
+      name,
+      kind: kind ?? 'steel',
+      E,
+      ...(finite(nuRaw) && nuRaw > 0 && nuRaw < 0.5 ? { nu: nuRaw } : {}),
+      ...(density === undefined ? {} : { density }),
+      ...(finite(alphaRaw) && alphaRaw > 0 ? { alphaT: alphaRaw } : {}),
+    }
+    definitions.push(definition)
+    byName.set(name, definition.id)
+  }
+
+  if (unknownTypes.size > 0) {
+    collector.warn(
+      'material-kind-unknown',
+      `材料类型 ${[...unknownTypes].join('、')} 不在已知集合（Steel / Concrete / Rebar / Tendon / Aluminum / ColdFormed）里；` +
+        '已按 steel 导入（材料刚度只由 E / ν / 密度决定，kind 只影响验算语义）。',
+      'materials',
+    )
+  }
+  if (skippedNoModulus > 0) {
+    collector.warn(
+      'material-modulus-missing',
+      `${skippedNoModulus} 个材料缺少有效的 E1（弹性模量），已跳过；引用它们的构件将没有 materialId（求解会要求补材料）。`,
+      'materials',
+    )
+  }
+  if (implausibleDensity > 0) {
+    collector.warn(
+      'material-density-implausible',
+      `${implausibleDensity} 个材料按 ` +
+        '`UnitMass` / `UnitWeight` 换算出的密度不在 100–30000 kg/m³ 内（例如 SAP 里同一材料混用了两套单位）。' +
+        '已按换算值原样导入以示忠实；若该模型启用自重（selfWeightMultiplier ≠ 0），请逐条核对材料密度。',
+      'materials',
+    )
+  }
+  return { definitions, byName }
+}
+
+/**
+ * 密度：优先 `UnitMass`（质量/体积），缺失时用 `UnitWeight / g`。
+ *
+ * 两个字段在 SAP 里都可能被用户改坏（样例的 STEEL：UnitMass=0、UnitWeight=76.8，
+ * 显然是把 kN/m³ 填进了 N/mm³）。这里只做**换算**，合理性交给调用方警告。
+ */
+function densityOf(
+  unitMass: number | undefined,
+  unitWeight: number | undefined,
+  scale: S2kUnitScale,
+): number | undefined {
+  if (positive(unitMass)) {
+    const density = unitMass * scale.unitMassToKgM3
+    if (Number.isFinite(density) && density > 0) return density
+  }
+  if (positive(unitWeight)) {
+    const density = (unitWeight * scale.unitWeightToNm3) / GRAVITY
+    if (Number.isFinite(density) && density > 0) return density
+  }
+  return undefined
+}
+
+/* ───────────────────────── 截面定义（内部） ───────────────────────── */
+
+interface FrameSectionInfo {
+  readonly id: number
+  readonly name: string
+  /** 截面自带的材料名（SAP 的 `Material` 字段）；缺省 = 未指定。 */
+  readonly materialName?: string
+}
+
+interface TaperInfo {
+  readonly startSectionId: number
+  readonly endSectionId: number
+  readonly materialName?: string
+}
+
+interface SurfaceSectionInfo {
+  readonly id: number
+  readonly name: string
+  readonly materialName?: string
+}
+
+interface SectionBuild {
+  readonly frameSections: FrameSectionDef[]
+  readonly surfaceSections: SurfaceSectionDef[]
+  readonly frameByName: Map<string, FrameSectionInfo>
+  readonly taperByName: Map<string, TaperInfo>
+  readonly surfaceByName: Map<string, SurfaceSectionInfo>
+  /** 下一可用截面 id（框架 / 面共享 id 空间，ADR-0045）。 */
+  readonly nextId: number
+}
+
+/** 由表里的 `Area/TorsConst/I33/I22` 组装显式截面特性（mm→SI）。 */
+function propertiesFromRow(
+  row: S2kRow,
+  scale: S2kUnitScale,
+  options: { readonly shear: boolean },
+): SectionProperties | undefined {
+  const area = numberField(row, 'Area')
+  const torsion = numberField(row, 'TorsConst')
+  const i33 = numberField(row, 'I33')
+  const i22 = numberField(row, 'I22')
+  if (!positive(area) || !positive(torsion) || !positive(i33) || !positive(i22)) return undefined
+  const as2 = options.shear ? numberField(row, 'AS2') : undefined
+  const as3 = options.shear ? numberField(row, 'AS3') : undefined
+  const s33 = numberField(row, 'S33')
+  const s22 = numberField(row, 'S22')
+  const z33 = numberField(row, 'Z33')
+  const z22 = numberField(row, 'Z22')
+  return {
+    A: area * scale.areaToM2,
+    J: torsion * scale.inertiaToM4,
+    Iu: i33 * scale.inertiaToM4,
+    Iv: i22 * scale.inertiaToM4,
+    // SAP 的 3 轴 ↔ 本仓库 u 轴（见文件头），所以 Asu ← AS3、Asv ← AS2。
+    ...(positive(as3) ? { Asu: as3 * scale.areaToM2 } : {}),
+    ...(positive(as2) ? { Asv: as2 * scale.areaToM2 } : {}),
+    ...(positive(s33) ? { Wu: s33 * scale.sectionModulusToM3 } : {}),
+    ...(positive(s22) ? { Wv: s22 * scale.sectionModulusToM3 } : {}),
+    ...(positive(z33) ? { WplU: z33 * scale.sectionModulusToM3 } : {}),
+    ...(positive(z22) ? { WplV: z22 * scale.sectionModulusToM3 } : {}),
+  }
+}
+
+/** 截面几何参数（米）。形状注册表只认它自己的键，所以这里逐形状显式给。 */
+function shapeParams(
+  shape: string,
+  row: S2kRow,
+  scale: S2kUnitScale,
+  collector: Collector,
+): Readonly<Record<string, number>> | undefined {
+  if (shape === 'Pipe') {
+    const d = numberField(row, 't3')
+    const t = numberField(row, 'tw')
+    if (!positive(d) || !positive(t)) return undefined
+    if (2 * t >= d) {
+      // 壁厚 ≥ 半径根本构不成圆管：`ring` 的形状公式会抛错，派生随即失败。
+      // 在导入期就跳过并说明，不要写出一份"能打开、算不了"的文档。
+      collector.warn(
+        'frame-section-invalid-geometry',
+        `圆管截面「${labelOf(row, 'SectionName') ?? '?'}」的外径 ${d} 与壁厚 ${t}（同单位）不成立（内径 = d − 2t ≤ 0）；已跳过该截面。`,
+        'sections',
+      )
+      return undefined
+    }
+    return { d: d * scale.lengthToM, t: t * scale.lengthToM }
+  }
+  if (shape === 'Box/Tube') {
+    const h = numberField(row, 't3')
+    const b = numberField(row, 't2')
+    const tw = numberField(row, 'tw')
+    const tf = numberField(row, 'tf')
+    if (!positive(h) || !positive(b) || !positive(tw)) return undefined
+    if (2 * tw >= Math.min(b, h)) {
+      collector.warn(
+        'frame-section-invalid-geometry',
+        `箱形截面「${labelOf(row, 'SectionName') ?? '?'}」的壁厚 ${tw} 不小于 b / h 的一半；内净尺寸 ≤ 0，已跳过该截面。`,
+        'sections',
+      )
+      return undefined
+    }
+    if (positive(tf) && Math.abs(tf - tw) > 1e-9) {
+      // 本仓库的 box 形状只有一个厚度；刚度以表里的特性为准（properties 权威），
+      // 形状参数只用于显示与截面高度。取腹板厚并说明，绝不静默当成等厚。
+      collector.warn(
+        'frame-section-box-thickness-mismatch',
+        `箱形截面「${labelOf(row, 'SectionName') ?? '?'}」的翼缘厚 tf=${tf} 与腹板厚 tw=${tw} 不等；` +
+          '刚度按表里的 A/J/I33/I22 导入（权威），形状参数按腹板厚显示。需要精确几何显示请另建组合截面。',
+        'sections',
+      )
+    }
+    return {
+      b: b * scale.lengthToM,
+      h: h * scale.lengthToM,
+      t: tw * scale.lengthToM,
+    }
+  }
+  return undefined
+}
+
+function buildSections(
+  parsed: S2kParsed,
+  scale: S2kUnitScale,
+  used: Set<string>,
+  collector: Collector,
+): SectionBuild {
+  const frameSections: FrameSectionDef[] = []
+  const surfaceSections: SurfaceSectionDef[] = []
+  const frameByName = new Map<string, FrameSectionInfo>()
+  const taperByName = new Map<string, TaperInfo>()
+  const surfaceByName = new Map<string, SurfaceSectionInfo>()
+  let cursor = 1
+
+  const general = useTable(parsed, used, 'FRAME SECTION PROPERTIES 01')
+  const nonprismaticNames = new Set<string>()
+  const shapeCounts = new Map<string, number>()
+  let sdCount = 0
+  let propertiesMissing = 0
+  let autoSelectSections = 0
+
+  for (const row of general?.rows ?? []) {
+    const name = labelOf(row, 'SectionName')
+    if (name === undefined || frameByName.has(name)) continue
+    const materialName = labelOf(row, 'Material')
+    const shape = (labelOf(row, 'Shape') ?? '').trim()
+    if (shape === 'Nonprismatic') {
+      // 非变截面定义本身不含几何：几何在 05 表（StartSect / EndSect）。
+      nonprismaticNames.add(name)
+      continue
+    }
+    if (shape === 'AutoSelect' || shape === 'N.A.' || shape === '') {
+      autoSelectSections += 1
+      continue
+    }
+    if (shape !== 'Pipe' && shape !== 'Box/Tube' && shape !== 'SD Section') {
+      shapeCounts.set(shape, (shapeCounts.get(shape) ?? 0) + 1)
+      continue
+    }
+
+    const properties = propertiesFromRow(row, scale, { shear: true })
+    const params = shapeParams(shape, row, scale, collector)
+    if (shape === 'SD Section') {
+      // SD 截面没有可读的几何尺寸，只有面积 / 惯性矩。用等效圆**仅用于显示**
+      // （树/属性面板要一个形状名），刚度完全由 `properties` 决定。
+      if (!positive(numberField(row, 'Area'))) {
+        propertiesMissing += 1
+        continue
+      }
+      const areaSI = (numberField(row, 'Area') ?? 0) * scale.areaToM2
+      if (properties === undefined || !positive(areaSI)) {
+        propertiesMissing += 1
+        continue
+      }
+      sdCount += 1
+      const d = Math.sqrt((4 * areaSI) / Math.PI)
+      const section: FrameSectionDef = {
+        id: cursor,
+        name,
+        shape: 'circle',
+        params: { d },
+        properties,
+      }
+      cursor += 1
+      frameSections.push(section)
+      frameByName.set(name, {
+        id: section.id,
+        name,
+        ...(materialName === undefined ? {} : { materialName }),
+      })
+      continue
+    }
+
+    if (params === undefined) {
+      shapeCounts.set(`${shape}（缺少尺寸）`, (shapeCounts.get(`${shape}（缺少尺寸）`) ?? 0) + 1)
+      continue
+    }
+    if (properties === undefined) propertiesMissing += 1
+    const section: FrameSectionDef = {
+      id: cursor,
+      name,
+      shape: shape === 'Pipe' ? 'ring' : 'box',
+      params,
+      ...(properties === undefined ? {} : { properties }),
+    }
+    cursor += 1
+    frameSections.push(section)
+    frameByName.set(name, {
+      id: section.id,
+      name,
+      ...(materialName === undefined ? {} : { materialName }),
+    })
+  }
+
+  if (shapeCounts.size > 0) {
+    collector.warn(
+      'frame-section-shape-not-imported',
+      `以下框架截面形状本期不导入（只支持 Pipe / Box·Tube / SD Section / Nonprismatic）：` +
+        [...shapeCounts.entries()].map(([shapeName, count]) => `${shapeName}×${count}`).join('、') +
+        '。引用它们的构件只导入几何与材料，截面留空（会显示为未指定截面）。',
+      'sections',
+    )
+  }
+  if (propertiesMissing > 0) {
+    collector.warn(
+      'frame-section-properties-missing',
+      `${propertiesMissing} 个框架截面缺少完整的 A / TorsConst / I33 / I22，无法建立截面特性；` +
+        (frameSections.length === 0
+          ? '这些截面已跳过。'
+          : '这些截面已按形状参数导入（刚度由形状公式重算，可能与 SAP 里的有效特性不同）。'),
+      'sections',
+    )
+  }
+  if (sdCount > 0) {
+    collector.warn(
+      'frame-section-sd-display-circle',
+      `${sdCount} 个 SD Section（Section Designer）只导入了表里的面积 / 扭转常数 / I33 / I22；` +
+        '显示形状用等效圆代替（真实轮廓不在 s2k 的截面特性表里），刚度与 SAP 一致。',
+      'sections',
+    )
+  }
+  if (autoSelectSections > 0) {
+    collector.warn(
+      'frame-section-autoselect-not-imported',
+      `${autoSelectSections} 条框架截面是 AutoSelect（自动选截面列表），本期不导入；引用它们的构件不留截面。`,
+      'sections',
+    )
+  }
+
+  // ── 非变截面（表 05：StartSect / EndSect）──
+  const nonprismatic = useTable(parsed, used, 'FRAME SECTION PROPERTIES 05')
+  const taperRowsByName = new Map<string, S2kRow[]>()
+  for (const row of nonprismatic?.rows ?? []) {
+    const name = labelOf(row, 'SectionName')
+    if (name === undefined) continue
+    const list = taperRowsByName.get(name)
+    if (list === undefined) taperRowsByName.set(name, [row])
+    else list.push(row)
+  }
+  let multiSegment = 0
+  let approximated = 0
+  let taperMissing = 0
+  for (const name of nonprismaticNames) {
+    const rows = taperRowsByName.get(name)
+    if (rows === undefined || rows.length === 0) {
+      taperMissing += 1
+      continue
+    }
+    const sorted = [...rows].sort(
+      (left, right) => (numberField(left, 'SegmentNum') ?? 1) - (numberField(right, 'SegmentNum') ?? 1),
+    )
+    const first = sorted[0]
+    const last = sorted[sorted.length - 1]
+    if (first === undefined || last === undefined) {
+      taperMissing += 1
+      continue
+    }
+    if (sorted.length > 1 || (numberField(first, 'NumSegments') ?? 1) > 1) multiSegment += 1
+    if (field(first, 'EI33Var') !== undefined && (field(first, 'EI33Var') ?? '').toLowerCase() !== 'linear') {
+      approximated += 1
+    }
+    const startName = labelOf(first, 'StartSect')
+    const endName = labelOf(last, 'EndSect')
+    const start = startName === undefined ? undefined : frameByName.get(startName)
+    const end = endName === undefined ? undefined : frameByName.get(endName)
+    if (start === undefined || end === undefined) {
+      taperMissing += 1
+      continue
+    }
+    taperByName.set(name, {
+      startSectionId: start.id,
+      endSectionId: end.id,
+      ...(start.materialName === undefined
+        ? end.materialName === undefined
+          ? {}
+          : { materialName: end.materialName }
+        : { materialName: start.materialName }),
+    })
+  }
+  if (taperMissing > 0) {
+    collector.warn(
+      'taper-section-missing',
+      `${taperMissing} 个 Nonprismatic 截面缺少可解析的 StartSect / EndSect（05 表缺行或引用的截面不在 01 表），` +
+        '这些变截面已跳过；引用它们的构件只导入几何。',
+      'sections',
+    )
+  }
+  if (multiSegment > 0) {
+    collector.warn(
+      'taper-multi-segment',
+      `${multiSegment} 个 Nonprismatic 截面由多段组成；本期按"第一段起点 → 最后一段终点"建一条线性变截面，` +
+        '中间段的截面变化被近似。',
+      'sections',
+    )
+  }
+  if (approximated > 0) {
+    collector.warn(
+      'taper-variation-approximated',
+      `${approximated} 个 Nonprismatic 截面的刚度变化方式不是 Linear（EI33Var=Parabolic 等）；` +
+        '本程序的 taper 只支持线性 / 阶梯插值，已按**线性**导入，结果与 SAP 会有差异。',
+      'sections',
+    )
+  }
+
+  // ── 面截面 ──
+  const areaSections = useTable(parsed, used, 'AREA SECTION PROPERTIES')
+  let tinyThickness = 0
+  let invalidThickness = 0
+  for (const row of areaSections?.rows ?? []) {
+    const name = labelOf(row, 'Section')
+    if (name === undefined || surfaceByName.has(name)) continue
+    const thickness = numberField(row, 'Thickness')
+    if (!positive(thickness)) {
+      invalidThickness += 1
+      continue
+    }
+    const thicknessM = thickness * scale.lengthToM
+    if (thicknessM < 5e-4) tinyThickness += 1
+    const section: SurfaceSectionDef = {
+      id: cursor,
+      name,
+      params: { thickness: thicknessM },
+    }
+    cursor += 1
+    const materialName = labelOf(row, 'Material')
+    surfaceSections.push(section)
+    surfaceByName.set(name, {
+      id: section.id,
+      name,
+      ...(materialName === undefined ? {} : { materialName }),
+    })
+  }
+  if (invalidThickness > 0) {
+    collector.warn(
+      'surface-section-invalid',
+      `${invalidThickness} 个面截面缺少有效的 Thickness（> 0）；已跳过，引用它们的面构件不留截面。`,
+      'sections',
+    )
+  }
+  if (tinyThickness > 0) {
+    collector.warn(
+      'surface-thickness-tiny',
+      `${tinyThickness} 个面截面的厚度小于 0.5 mm（样例里 A-Roof 等是 0.0001 mm → 1e-7 m）。` +
+        '这是 SAP 里"用极薄壳充当导荷面"的常见写法，已按原值导入；参与刚度会让壳体几乎无刚度，' +
+        '若只想导荷请把面行为改成「只导荷」。',
+      'sections',
+    )
+  }
+
+  return {
+    frameSections,
+    surfaceSections,
+    frameByName,
+    taperByName,
+    surfaceByName,
+    nextId: cursor,
+  }
+}
+
+/* ───────────────────────── 局部轴（内部） ───────────────────────── */
+
+/**
+ * SAP 的默认局部基（绕 1 轴旋转 `beta` 之前）在本仓库几何基 `(u, v)` 下的表达。
+ *
+ * SAP：局部 2 轴对水平杆是"竖直向上"、局部 3 轴水平；对**竖直杆**，局部 2 轴
+ * 平行全局 X。本仓库：`u = e2` 恒在全局 XY 平面内（水平）、`v = e1 × u`。
+ * 由两者定义可推出：
+ *  - 非竖直杆：`SAP2 = +v`、`SAP3 = −u`；
+ *  - 竖直杆：`SAP2 = +u`、`SAP3 = +v`。
+ * 用样例核对：杆沿 −Y、`Angle=180` 时 `SAP3' = +X`，与 SAP 里"风沿 +X"一致。
+ */
+function sapDefaultBasis(e1: Vector3, u: Vector3, v: Vector3): {
+  readonly axis2: Vector3
+  readonly axis3: Vector3
+} {
+  const horizontal = Math.hypot(e1[0], e1[1])
+  if (horizontal > 1e-9) return { axis2: v, axis3: [-u[0], -u[1], -u[2]] }
+  return { axis2: u, axis3: v }
+}
+
+/** 绕 `e1` 按右手定则转 `beta`（与派生层 `rotateVector(frame.u, ex, beta)` 同式）。 */
+function rotateAbout(axis: Vector3, vector: Vector3, angle: number): Vector3 {
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const crossValue: Vector3 = [
+    axis[1] * vector[2] - axis[2] * vector[1],
+    axis[2] * vector[0] - axis[0] * vector[2],
+    axis[0] * vector[1] - axis[1] * vector[0],
+  ]
+  const dot = axis[0] * vector[0] + axis[1] * vector[1] + axis[2] * vector[2]
+  return [
+    vector[0] * cos + crossValue[0] * sin + axis[0] * dot * (1 - cos),
+    vector[1] * cos + crossValue[1] * sin + axis[1] * dot * (1 - cos),
+    vector[2] * cos + crossValue[2] * sin + axis[2] * dot * (1 - cos),
+  ]
+}
+
+/** 把 SAP 的一条局部分量（1 / 2 / 3）转成**本仓库几何基**下的单位向量。 */
+function sapDirectionInBio(
+  axis: 1 | 2 | 3,
+  axes: { readonly e1: Vector3; readonly u: Vector3; readonly v: Vector3 },
+  beta: number,
+): Vector3 {
+  if (axis === 1) return axes.e1
+  const basis = sapDefaultBasis(axes.e1, axes.u, axes.v)
+  if (axis === 2) return rotateAbout(axes.e1, basis.axis2, beta)
+  return rotateAbout(axes.e1, basis.axis3, beta)
+}
+
+/* ───────────────────────── 主计划（内部数据） ───────────────────────── */
+
+/** 一个构件端点的锚（支座 / 结点荷载共用）。 */
+interface Anchor {
+  readonly member: number
+  readonly end: 'i' | 'j'
+}
+
+/** 较优锚：构件 id 最小，同 id 时 i 端优先（与 P6.5 的"规范锚点"同口径）。 */
+function betterAnchor(current: Anchor | undefined, candidate: Anchor): Anchor {
+  if (current === undefined) return candidate
+  if (candidate.member < current.member) return candidate
+  if (candidate.member > current.member) return current
+  // 同一根构件的两端落在同一坐标（零长度杆）时取 i 端。
+  return candidate.end === 'i' ? candidate : current
+}
+
+/** 已建框架的几何（线荷载投影用）。 */
+interface FrameGeometry {
+  readonly memberId: number
+  readonly p1: Point3
+  readonly p2: Point3
+  readonly beta: number
+}
+
+/* ───────────────────────────── 计划 ───────────────────────────── */
+
+/**
+ * 解析结果 → 候选文档 + 报告。
+ *
+ * @throws {S2kPlanError} 单位缺失 / 不支持、没有任何可导入的构件。
+ */
+export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): S2kImportPlan {
+  const scale = unitScaleOf(parsed.units)
+  const collector = new Collector()
+  const used = new Set<string>()
+
+  // ── 材料 / 截面 ──
+  const materialBuild = buildMaterials(parsed, scale, used, collector)
+  const sectionBuild = buildSections(parsed, scale, used, collector)
+
+  // ── 节点坐标 ──
+  const jointTable = useTable(parsed, used, 'JOINT COORDINATES')
+  const jointCoords = new Map<string, Point3>()
+  let joints = 0
+  let jointInvalid = 0
+  for (const row of jointTable?.rows ?? []) {
+    const name = labelOf(row, 'Joint')
+    if (name === undefined) continue
+    joints += 1
+    const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
+    const globalX = numberField(row, 'GlobalX')
+    const globalY = numberField(row, 'GlobalY')
+    const globalZ = numberField(row, 'GlobalZ')
+    let point: Point3 | undefined
+    if (finite(globalX) && finite(globalY) && finite(globalZ)) {
+      point = [globalX * scale.lengthToM, globalY * scale.lengthToM, globalZ * scale.lengthToM]
+    } else if (coordSys === 'GLOBAL') {
+      const x = numberField(row, 'XorR') ?? numberField(row, 'X')
+      const y = numberField(row, 'Y')
+      const z = numberField(row, 'Z')
+      if (finite(x) && finite(y) && finite(z)) {
+        point = [x * scale.lengthToM, y * scale.lengthToM, z * scale.lengthToM]
+      }
+    }
+    if (point === undefined) {
+      jointInvalid += 1
+      continue
+    }
+    if (!jointCoords.has(name)) jointCoords.set(name, point)
+  }
+  if (jointInvalid > 0) {
+    collector.warn(
+      's2k-joint-coordinates-invalid',
+      `${jointInvalid} 个节点没有可解析的全局坐标（缺 GlobalX/Y/Z，且不是 GLOBAL 坐标系）；已跳过。`,
+      'joints',
+    )
+  }
+
+  // ── 赋值 / 释放 / 局部轴 映射 ──
+  const frameAssignments = useTable(parsed, used, 'FRAME SECTION ASSIGNMENTS')
+  const frameAssignmentByName = new Map<string, { section: string; material?: string }>()
+  for (const row of frameAssignments?.rows ?? []) {
+    const frame = labelOf(row, 'Frame')
+    if (frame === undefined || frameAssignmentByName.has(frame)) continue
+    const section = labelOf(row, 'AnalSect') ?? labelOf(row, 'DesignSect')
+    if (section === undefined) continue
+    const matProp = labelOf(row, 'MatProp')
+    frameAssignmentByName.set(frame, {
+      section,
+      ...(matProp === undefined || matProp.toUpperCase() === 'DEFAULT' ? {} : { material: matProp }),
+    })
+  }
+
+  const areaAssignments = useTable(parsed, used, 'AREA SECTION ASSIGNMENTS')
+  const areaAssignmentByName = new Map<string, { section: string; material?: string }>()
+  for (const row of areaAssignments?.rows ?? []) {
+    const area = labelOf(row, 'Area')
+    if (area === undefined || areaAssignmentByName.has(area)) continue
+    const section = labelOf(row, 'Section')
+    if (section === undefined) continue
+    const matProp = labelOf(row, 'MatProp')
+    areaAssignmentByName.set(area, {
+      section,
+      ...(matProp === undefined || matProp.toUpperCase() === 'DEFAULT' ? {} : { material: matProp }),
+    })
+  }
+
+  const releaseTable = useTable(parsed, used, 'FRAME RELEASE ASSIGNMENTS 1')
+  const releasesByFrame = new Map<string, { i: ReleaseDof[]; j: ReleaseDof[] }>()
+  const RELEASE_KEYS: readonly (readonly [string, ReleaseDof])[] = [
+    ['PI', 'ux'],
+    ['V2I', 'uy'],
+    ['V3I', 'uz'],
+    ['TI', 'rx'],
+    ['M2I', 'ry'],
+    ['M3I', 'rz'],
+    ['PJ', 'ux'],
+    ['V2J', 'uy'],
+    ['V3J', 'uz'],
+    ['TJ', 'rx'],
+    ['M2J', 'ry'],
+    ['M3J', 'rz'],
+  ]
+  let partialFix = 0
+  let releaseMechanism = 0
+  if (releaseTable !== undefined) {
+    for (const row of releaseTable.rows) {
+      const frame = labelOf(row, 'Frame')
+      if (frame === undefined) continue
+      if (boolField(row, 'PartialFix')) {
+        partialFix += 1
+        collector.skip(
+          'release-partial-fix',
+          'SAP 的部分释放（PartialFix=Yes，半刚性端部）本期不支持，已跳过该构件的端部释放。',
+          frame,
+        )
+        continue
+      }
+      const i: ReleaseDof[] = []
+      const j: ReleaseDof[] = []
+      for (const [key, dof] of RELEASE_KEYS) {
+        if (!boolField(row, key)) continue
+        if (key.endsWith('I')) i.push(dof)
+        else j.push(dof)
+      }
+      if (i.length === 0 && j.length === 0) continue
+      // 两端同时释放同一平动 / 扭转是机构（文档校验会报 error）。与其让整次导入
+      // 422，不如跳过这一根构件的释放并说明——几何仍然有用。
+      const mechanism = i.some((dof) => (dof === 'ux' || dof === 'uy' || dof === 'uz' || dof === 'rx') && j.includes(dof))
+      if (mechanism) {
+        releaseMechanism += 1
+        collector.skip(
+          'release-mechanism',
+          '两端同时释放同一平动 / 扭转自由度会形成机构（文档校验不允许），已跳过该构件的释放、保留几何。',
+          frame,
+        )
+        continue
+      }
+      releasesByFrame.set(frame, { i, j })
+    }
+  }
+  if (partialFix > 0) {
+    collector.warn(
+      'release-partial-fix',
+      `${partialFix} 根框架带部分释放（PartialFix=Yes）；半刚性端部本期不导入，这些构件的端部按刚接处理。`,
+      'releases',
+    )
+  }
+  if (releaseMechanism > 0) {
+    collector.warn(
+      'release-mechanism',
+      `${releaseMechanism} 根框架的释放组合构成机构，已跳过它们的释放（几何照常导入）。`,
+      'releases',
+    )
+  }
+
+  const localAxesTable = useTable(parsed, used, 'FRAME LOCAL AXES ASSIGNMENTS 1')
+  const betaByFrame = new Map<string, number>()
+  let advanceAxes = 0
+  if (localAxesTable !== undefined) {
+    for (const row of localAxesTable.rows) {
+      const frame = labelOf(row, 'Frame')
+      if (frame === undefined) continue
+      if (boolField(row, 'AdvanceAxes')) {
+        advanceAxes += 1
+        collector.warn(
+          'beta-advance-axes',
+          'FRAME LOCAL AXES 里有 AdvanceAxes=Yes（高级轴：轴由两个点或向量定义）；' +
+            '本期只导入 Angle（绕杆轴的转角），高级轴定义被忽略。',
+          'beta',
+        )
+      }
+      const angle = numberField(row, 'Angle')
+      if (finite(angle)) betaByFrame.set(frame, (angle * Math.PI) / 180)
+    }
+  }
+
+  // ── 荷载样式 ──
+  const patterns: LoadPattern[] = []
+  const patternIdByName = new Map<string, number>()
+  const patternLoads = new Map<number, Load[]>()
+  const patternTable = useTable(parsed, used, 'LOAD PATTERN DEFINITIONS')
+  let unknownPatternKind = 0
+  let unsupportedPatternKind = 0
+  for (const row of patternTable?.rows ?? []) {
+    const name = labelOf(row, 'LoadPat')
+    if (name === undefined || patternIdByName.has(name)) continue
+    const designType = (labelOf(row, 'DesignType') ?? '').trim().toLowerCase()
+    const kind = loadKindOf(designType)
+    if (kind === undefined) {
+      unknownPatternKind += 1
+    } else if (kind === 'prestress' || kind === 'moving') {
+      unsupportedPatternKind += 1
+      collector.skipMany(
+        'pattern-kind-not-imported',
+        unsupportedPatternKind,
+        `SAP 的 ${designType === '' ? '其它' : designType} 样式（预应力 / 移动荷载）本期没有对应机制，整条样式不导入。`,
+        [name],
+      )
+      continue
+    }
+    const selfWeight = numberField(row, 'SelfWtMult')
+    const id = patterns.length + 1
+    const pattern: LoadPattern = {
+      id,
+      name,
+      kind: kind ?? 'dead',
+      ...(positive(selfWeight) ? { selfWeightMultiplier: selfWeight } : {}),
+      loads: [],
+    }
+    patterns.push(pattern)
+    patternLoads.set(id, [])
+    patternIdByName.set(name, id)
+  }
+  if (unknownPatternKind > 0) {
+    collector.warn(
+      'pattern-kind-unknown',
+      `${unknownPatternKind} 个荷载样式的 DesignType 不在已知映射里；已按 dead（恒载）导入并保留荷载，请到荷载页确认种类。` +
+        '（LoadCaseKind 没有 `other` 这一档，`dead` 是唯一不引入额外假定的选择。）',
+      'patterns',
+    )
+  }
+
+  // ── 框架 / 面 构件 ──
+  const members: DocumentMember[] = []
+  const frameGeometryByLabel = new Map<string, FrameGeometry>()
+  const memberIdByFrameLabel = new Map<string, number>()
+  const memberIdByAreaLabel = new Map<string, number>()
+  /** 每个 joint 名上最优的构件端点（按构件 id / i 优先）。 */
+  const anchorByJoint = new Map<string, Anchor>()
+  /** 坐标（nodeKey）→ 最优构件端点（跨重复 joint 名兜底）。 */
+  const anchorByNode = new Map<string, Anchor>()
+  let memberCursor = 1
+
+  const connectivity = useTable(parsed, used, 'CONNECTIVITY - FRAME')
+  if (connectivity === undefined && (s2kTableOf(parsed, 'CONNECTIVITY - AREA')?.rows.length ?? 0) > 0) {
+    collector.warn(
+      's2k-table-missing',
+      '文件里有面连通表（CONNECTIVITY - AREA），但没有 CONNECTIVITY - FRAME：框架构件无法导入。',
+      'tables',
+    )
+  }
+  let curvedFrames = 0
+  let zeroLengthFrames = 0
+  let unknownJointFrames = 0
+  let framesWithoutAssignment = 0
+  let framesUnknownSection = 0
+  let framesUnknownMaterial = 0
+  for (const row of connectivity?.rows ?? []) {
+    const label = labelOf(row, 'Frame')
+    if (label === undefined || memberIdByFrameLabel.has(label)) continue
+    if (boolField(row, 'IsCurved')) {
+      curvedFrames += 1
+      collector.skip('frame-curved', '曲线框架构件本期不导入（s2k 只给端点，没有曲线几何）。', label)
+      continue
+    }
+    const jointI = labelOf(row, 'JointI')
+    const jointJ = labelOf(row, 'JointJ')
+    const p1 = jointI === undefined ? undefined : jointCoords.get(jointI)
+    const p2 = jointJ === undefined ? undefined : jointCoords.get(jointJ)
+    if (p1 === undefined || p2 === undefined) {
+      unknownJointFrames += 1
+      collector.skip(
+        'frame-unknown-joint',
+        '框架引用的节点不在 JOINT COORDINATES 里（导出表不完整）；跳过该构件。',
+        label,
+      )
+      continue
+    }
+    if (Math.hypot(p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2]) <= NODE_SNAP_TOLERANCE) {
+      zeroLengthFrames += 1
+      collector.skip('frame-zero-length', '两端点重合（零长度框架）；跳过该构件。', label)
+      continue
+    }
+
+    const assignment = frameAssignmentByName.get(label)
+    let sectionId: number | undefined
+    let taper: { kind: 'linear'; stations: readonly { at: number; sectionId: number }[] } | undefined
+    let materialName = assignment?.material
+    if (assignment === undefined) {
+      framesWithoutAssignment += 1
+      collector.skip(
+        'frame-section-assignment-missing',
+        '框架没有截面赋值（FRAME SECTION ASSIGNMENTS 缺行）；只导入几何与（若可推出）材料。',
+        label,
+      )
+    } else {
+      const direct = sectionBuild.frameByName.get(assignment.section)
+      const taperInfo = sectionBuild.taperByName.get(assignment.section)
+      if (taperInfo !== undefined) {
+        taper = {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: taperInfo.startSectionId },
+            { at: 1, sectionId: taperInfo.endSectionId },
+          ],
+        }
+        if (materialName === undefined && taperInfo.materialName !== undefined) {
+          materialName = taperInfo.materialName
+        }
+      } else if (direct !== undefined) {
+        sectionId = direct.id
+        if (materialName === undefined && direct.materialName !== undefined) {
+          materialName = direct.materialName
+        }
+      } else {
+        framesUnknownSection += 1
+        collector.skip(
+          'frame-section-unknown',
+          '框架引用的截面不在导入的截面定义里（形状不支持 / 缺表）；只导入几何。',
+          `${label} → ${assignment.section}`,
+        )
+      }
+    }
+    const materialId = materialName === undefined ? undefined : materialBuild.byName.get(materialName)
+    if (materialName !== undefined && materialId === undefined) {
+      framesUnknownMaterial += 1
+      collector.skip(
+        'frame-material-unknown',
+        '框架的材料名不在导入的材料定义里；构件没有 materialId。',
+        `${label} → ${materialName}`,
+      )
+    }
+    const releases = releasesByFrame.get(label)
+    const beta = betaByFrame.get(label)
+    const id = memberCursor
+    memberCursor += 1
+    const member: DocumentMember = {
+      id,
+      kind: 'frame',
+      // 名称带来源前缀：SAP 的 Frame / Area 编号各自从 1 开始，两套编号会撞名
+      // （同名的框架与面），带前缀才能在树/表格里无歧义地追溯回 s2k。
+      name: `Frame ${label}`,
+      points: [p1, p2],
+      ...(sectionId === undefined ? {} : { sectionId }),
+      ...(materialId === undefined ? {} : { materialId }),
+      ...(taper === undefined ? {} : { taper }),
+      ...(releases === undefined
+        ? {}
+        : releases.i.length === 0
+          ? { releases: { j: releases.j } }
+          : releases.j.length === 0
+            ? { releases: { i: releases.i } }
+            : { releases: { i: releases.i, j: releases.j } }),
+      ...(beta === undefined || beta === 0 ? {} : { beta }),
+    }
+    members.push(member)
+    frameGeometryByLabel.set(label, { memberId: id, p1, p2, beta: beta ?? 0 })
+    memberIdByFrameLabel.set(label, id)
+    if (jointI !== undefined) {
+      anchorByJoint.set(jointI, betterAnchor(anchorByJoint.get(jointI), { member: id, end: 'i' }))
+      anchorByNode.set(nodeKey(p1), betterAnchor(anchorByNode.get(nodeKey(p1)), { member: id, end: 'i' }))
+    }
+    if (jointJ !== undefined) {
+      anchorByJoint.set(jointJ, betterAnchor(anchorByJoint.get(jointJ), { member: id, end: 'j' }))
+      anchorByNode.set(nodeKey(p2), betterAnchor(anchorByNode.get(nodeKey(p2)), { member: id, end: 'j' }))
+    }
+  }
+  if (curvedFrames > 0) collector.warn('frame-curved', `${curvedFrames} 根曲线框架未导入。`, 'frames')
+  if (zeroLengthFrames > 0) collector.warn('frame-zero-length', `${zeroLengthFrames} 根零长度框架未导入。`, 'frames')
+  if (unknownJointFrames > 0) {
+    collector.warn(
+      'frame-unknown-joint',
+      `${unknownJointFrames} 根框架引用的节点不在 JOINT COORDINATES 里；未导入。`,
+      'frames',
+    )
+  }
+  if (framesWithoutAssignment > 0) {
+    collector.warn(
+      'frame-section-assignment-missing',
+      `${framesWithoutAssignment} 根框架没有截面赋值；已导入几何，截面留空。`,
+      'frames',
+    )
+  }
+  if (framesUnknownSection > 0) {
+    collector.warn(
+      'frame-section-unknown',
+      `${framesUnknownSection} 根框架引用的截面无法解析（形状不支持或表不完整）；已导入几何，截面留空。`,
+      'frames',
+    )
+  }
+  if (framesUnknownMaterial > 0) {
+    collector.warn(
+      'frame-material-unknown',
+      `${framesUnknownMaterial} 根框架的材料名无法解析；这些构件没有 materialId。`,
+      'frames',
+    )
+  }
+
+  // ── 面构件 ──
+  const areaConnectivity = useTable(parsed, used, 'CONNECTIVITY - AREA')
+  let areaCount = 0
+  let areaUnknownJoint = 0
+  let areaCornerCount = 0
+  let areaDegenerate = 0
+  let areasWithoutSection = 0
+  let areasUnknownMaterial = 0
+  for (const row of areaConnectivity?.rows ?? []) {
+    const label = labelOf(row, 'Area')
+    if (label === undefined || memberIdByAreaLabel.has(label)) continue
+    const count = numberField(row, 'NumJoints')
+    const corners: Point3[] = []
+    const cornerLimit = count !== undefined && Number.isInteger(count) && count >= 3 && count <= 4 ? count : 4
+    for (let index = 0; index < cornerLimit; index += 1) {
+      const joint = labelOf(row, jointKeyAt(index))
+      const point = joint === undefined ? undefined : jointCoords.get(joint)
+      if (point === undefined) {
+        corners.length = 0
+        break
+      }
+      corners.push(point)
+    }
+    if (corners.length === 0) {
+      areaUnknownJoint += 1
+      collector.skip('area-unknown-joint', '面引用的节点不在 JOINT COORDINATES 里；跳过该面。', label)
+      continue
+    }
+    if (count !== 3 && count !== 4) {
+      // >4 角的面先不三角化：s2k 的角点顺序不保证凸性，自动三角化会产出
+      // 无法与用户意图对照的单元。跳过并计数（设计文档允许"尝试三角化或
+      // warning 跳过"——这里选跳过，保证可追溯）。
+      areaCornerCount += 1
+      collector.skip('area-corner-count', '角点数不是 3 或 4 的面本期不导入（不自动三角化）。', label)
+      continue
+    }
+    if (degenerateCorners(corners)) {
+      areaDegenerate += 1
+      collector.skip('area-degenerate', '面的角点相邻重合 / 面积为 0；跳过该面。', label)
+      continue
+    }
+
+    const assignment = areaAssignmentByName.get(label)
+    let sectionId: number | undefined
+    let materialName = assignment?.material
+    if (assignment === undefined) {
+      areasWithoutSection += 1
+    } else {
+      const section = sectionBuild.surfaceByName.get(assignment.section)
+      if (section === undefined) {
+        areasWithoutSection += 1
+      } else {
+        sectionId = section.id
+        if (materialName === undefined && section.materialName !== undefined) {
+          materialName = section.materialName
+        }
+      }
+    }
+    const materialId = materialName === undefined ? undefined : materialBuild.byName.get(materialName)
+    if (materialName !== undefined && materialId === undefined) {
+      areasUnknownMaterial += 1
+    }
+    const id = memberCursor
+    memberCursor += 1
+    // 断言说明：上面已按 `NumJoints` 校验 `corners.length` 只能是 3 或 4，
+    // 且 `degenerateCorners` 保证了角点都非空；这里下标必然存在。
+    const cornersTuple =
+      corners.length === 3
+        ? ([corners[0]!, corners[1]!, corners[2]!] as const)
+        : ([corners[0]!, corners[1]!, corners[2]!, corners[3]!] as const)
+    const member: DocumentMember = {
+      id,
+      kind: 'surface',
+      name: `Area ${label}`,
+      // 锚点口径与文档契约同一条公式：points[0]=corners[0]、points[last]=corners[2]。
+      points: [corners[0]!, corners[2]!],
+      corners: cornersTuple,
+      ...(sectionId === undefined ? {} : { sectionId }),
+      ...(materialId === undefined ? {} : { materialId }),
+    }
+    members.push(member)
+    areaCount += 1
+    memberIdByAreaLabel.set(label, id)
+  }
+  if (areaUnknownJoint > 0) {
+    collector.warn('area-unknown-joint', `${areaUnknownJoint} 个面引用的节点不在 JOINT COORDINATES 里；未导入。`, 'areas')
+  }
+  if (areaCornerCount > 0) {
+    collector.warn(
+      'area-corner-count',
+      `${areaCornerCount} 个面的角点数不是 3 或 4；本期不自动三角化，未导入（需要的话请在 SAP 里先剖分）。`,
+      'areas',
+    )
+  }
+  if (areaDegenerate > 0) {
+    collector.warn('area-degenerate', `${areaDegenerate} 个面的角点退化（相邻重合 / 零面积）；未导入。`, 'areas')
+  }
+  if (areasWithoutSection > 0) {
+    collector.warn(
+      'area-section-assignment-missing',
+      `${areasWithoutSection} 个面没有可解析的截面赋值；已导入几何，截面留空（求解前需要指定面截面）。`,
+      'areas',
+    )
+  }
+  if (areasUnknownMaterial > 0) {
+    collector.warn('area-material-unknown', `${areasUnknownMaterial} 个面的材料名无法解析；这些构件没有 materialId。`, 'areas')
+  }
+
+  // ── 支座 ──
+  const restraintTable = useTable(parsed, used, 'JOINT RESTRAINT ASSIGNMENTS')
+  const supports: Support[] = []
+  const supportByNode = new Map<string, { mask: number; anchor: Anchor; joint: string }>()
+  let supportsUnknownJoint = 0
+  let supportsNoMember = 0
+  let supportsEmpty = 0
+  let supportsMerged = 0
+  const supportCodes: readonly (readonly [string, number])[] = [
+    ['U1', 0b000001],
+    ['U2', 0b000010],
+    ['U3', 0b000100],
+    ['R1', 0b001000],
+    ['R2', 0b010000],
+    ['R3', 0b100000],
+  ]
+  for (const row of restraintTable?.rows ?? []) {
+    const joint = labelOf(row, 'Joint')
+    if (joint === undefined) continue
+    let mask = 0
+    for (const [key, bit] of supportCodes) {
+      if (boolField(row, key)) mask |= bit
+    }
+    if (mask === 0) {
+      supportsEmpty += 1
+      collector.skip('support-empty', '节点的 U1…R3 全是 No（没有约束自由度）；跳过该支座。', joint)
+      continue
+    }
+    const point = jointCoords.get(joint)
+    if (point === undefined) {
+      supportsUnknownJoint += 1
+      collector.skip('support-unknown-joint', '支座引用的节点不在 JOINT COORDINATES 里；跳过该支座。', joint)
+      continue
+    }
+    const key = nodeKey(point)
+    const anchor = anchorByJoint.get(joint) ?? anchorByNode.get(key)
+    if (anchor === undefined) {
+      supportsNoMember += 1
+      collector.skip(
+        'support-no-member',
+        '该节点上没有任何框架构件端点（支座锚在构件端点上）；跳过该支座。',
+        joint,
+      )
+      continue
+    }
+    const existing = supportByNode.get(key)
+    if (existing !== undefined) {
+      if (existing.mask !== mask) supportsMerged += 1
+      existing.mask |= mask
+      continue
+    }
+    supportByNode.set(key, { mask, anchor, joint })
+  }
+  for (const entry of supportByNode.values()) {
+    const id = supports.length + 1
+    const support: Support = {
+      id,
+      target: { kind: 'member-end', member: entry.anchor.member, end: entry.anchor.end },
+      preset: 'custom',
+      fixed: entry.mask,
+    }
+    supports.push(support)
+  }
+  if (supportsUnknownJoint > 0) {
+    collector.warn('support-unknown-joint', `${supportsUnknownJoint} 个支座引用的节点不存在；未导入。`, 'supports')
+  }
+  if (supportsNoMember > 0) {
+    collector.warn(
+      'support-no-member',
+      `${supportsNoMember} 个支座所在节点没有任何框架构件端点（可能是只连面的节点）；未导入（支座只能锚在构件端点上）。`,
+      'supports',
+    )
+  }
+  if (supportsEmpty > 0) collector.warn('support-empty', `${supportsEmpty} 个支座没有任何约束自由度；未导入。`, 'supports')
+  if (supportsMerged > 0) {
+    collector.warn(
+      'support-mask-merged',
+      `${supportsMerged} 组重复节点（同坐标多个 joint）上的支座掩码不同，已按**并集**合并为一个支座。`,
+      'supports',
+    )
+  }
+
+  // ── 结点力 ──
+  const jointLoads = useTable(parsed, used, 'JOINT LOADS - FORCE')
+  /**
+   * 结点力累加器：同一物理节点 + 同一荷载样式的多条声明**求和**（SAP 的语义是
+   * 叠加；不求和就会得到"看起来正常、偏小"的结果）。最后再按"至少一个非零分量"
+   * 组建成 `NodalLoad`——分量全零的荷载没有物理意义，校验器也不接受。
+   */
+  interface NodalAccumulator {
+    readonly member: number
+    readonly end: 'i' | 'j'
+    fx: number
+    fy: number
+    fz: number
+    mx: number
+    my: number
+    mz: number
+  }
+  const nodalByKey = new Map<string, NodalAccumulator>()
+  let jointLoadsUnknownJoint = 0
+  let jointLoadsNoMember = 0
+  let jointLoadsCoordSys = 0
+  let jointLoadsZero = 0
+  const forceField = (row: S2kRow, key: string): number => {
+    const value = numberField(row, key)
+    return finite(value) ? value * scale.forceToN : 0
+  }
+  const momentField = (row: S2kRow, key: string): number => {
+    const value = numberField(row, key)
+    return finite(value) ? value * scale.momentToNm : 0
+  }
+  for (const row of jointLoads?.rows ?? []) {
+    const joint = labelOf(row, 'Joint')
+    if (joint === undefined) continue
+    const patternName = labelOf(row, 'LoadPat')
+    const patternId = patternName === undefined ? undefined : patternIdByName.get(patternName)
+    if (patternId === undefined) {
+      collector.skip(
+        'load-unknown-pattern',
+        '荷载引用的荷载样式不在 LOAD PATTERN DEFINITIONS 里（或该样式未导入）；跳过该条荷载。',
+        `${joint} → ${patternName ?? '?'}`,
+      )
+      continue
+    }
+    const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
+    if (coordSys !== 'GLOBAL') {
+      jointLoadsCoordSys += 1
+      collector.skip('joint-load-coordsys', '结点力只支持 GLOBAL 坐标系；其它坐标系本期不导入。', joint)
+      continue
+    }
+    const point = jointCoords.get(joint)
+    if (point === undefined) {
+      jointLoadsUnknownJoint += 1
+      collector.skip('joint-load-unknown-joint', '结点力引用的节点不存在；跳过。', joint)
+      continue
+    }
+    const anchor = anchorByJoint.get(joint) ?? anchorByNode.get(nodeKey(point))
+    if (anchor === undefined) {
+      jointLoadsNoMember += 1
+      collector.skip('joint-load-no-member', '结点力所在节点没有框架构件端点（荷载只能锚在构件端点上）；跳过。', joint)
+      continue
+    }
+    const add = {
+      fx: forceField(row, 'F1'),
+      fy: forceField(row, 'F2'),
+      fz: forceField(row, 'F3'),
+      mx: momentField(row, 'M1'),
+      my: momentField(row, 'M2'),
+      mz: momentField(row, 'M3'),
+    }
+    if (add.fx === 0 && add.fy === 0 && add.fz === 0 && add.mx === 0 && add.my === 0 && add.mz === 0) {
+      jointLoadsZero += 1
+      collector.skip('joint-load-zero', '结点力的六个分量全为 0；跳过。', joint)
+      continue
+    }
+    const key = `${patternId}|${nodeKey(point)}`
+    const existing = nodalByKey.get(key)
+    if (existing !== undefined) {
+      existing.fx += add.fx
+      existing.fy += add.fy
+      existing.fz += add.fz
+      existing.mx += add.mx
+      existing.my += add.my
+      existing.mz += add.mz
+      continue
+    }
+    nodalByKey.set(key, {
+      member: anchor.member,
+      end: anchor.end,
+      ...add,
+    })
+  }
+  if (jointLoadsUnknownJoint > 0) {
+    collector.warn('joint-load-unknown-joint', `${jointLoadsUnknownJoint} 条结点力引用的节点不存在；未导入。`, 'loads')
+  }
+  if (jointLoadsNoMember > 0) {
+    collector.warn(
+      'joint-load-no-member',
+      `${jointLoadsNoMember} 条结点力所在节点没有框架构件端点；未导入（结点力只能锚在构件端点上）。`,
+      'loads',
+    )
+  }
+  if (jointLoadsCoordSys > 0) {
+    collector.warn('joint-load-coordsys', `${jointLoadsCoordSys} 条结点力不是 GLOBAL 坐标系；未导入。`, 'loads')
+  }
+  if (jointLoadsZero > 0) collector.warn('joint-load-zero', `${jointLoadsZero} 条结点力全为 0；未导入。`, 'loads')
+
+  let loadCount = 0
+  for (const [key, accumulator] of nodalByKey) {
+    // 求和后可能互相抵消回 0：这种"两条方向相反的荷载"不写进文档。
+    if (
+      accumulator.fx === 0 &&
+      accumulator.fy === 0 &&
+      accumulator.fz === 0 &&
+      accumulator.mx === 0 &&
+      accumulator.my === 0 &&
+      accumulator.mz === 0
+    ) {
+      continue
+    }
+    const patternId = Number(key.split('|')[0])
+    const bucket = patternLoads.get(patternId)
+    if (bucket === undefined) continue
+    const load: NodalLoad = {
+      kind: 'nodal',
+      member: accumulator.member,
+      end: accumulator.end,
+      components: {
+        ...(accumulator.fx === 0 ? {} : { fx: accumulator.fx }),
+        ...(accumulator.fy === 0 ? {} : { fy: accumulator.fy }),
+        ...(accumulator.fz === 0 ? {} : { fz: accumulator.fz }),
+        ...(accumulator.mx === 0 ? {} : { mx: accumulator.mx }),
+        ...(accumulator.my === 0 ? {} : { my: accumulator.my }),
+        ...(accumulator.mz === 0 ? {} : { mz: accumulator.mz }),
+      },
+    }
+    bucket.push(load)
+    loadCount += 1
+  }
+
+  // ── 框架分布荷载 ──
+  const frameLoads = useTable(parsed, used, 'FRAME LOADS - DISTRIBUTED')
+  let frameLoadPartial = 0
+  let frameLoadAxial = 0
+  let frameLoadUnknownFrame = 0
+  let frameLoadType = 0
+  let frameLoadCoordSys = 0
+  for (const row of frameLoads?.rows ?? []) {
+    const frameLabel = labelOf(row, 'Frame')
+    if (frameLabel === undefined) continue
+    const patternName = labelOf(row, 'LoadPat')
+    const patternId = patternName === undefined ? undefined : patternIdByName.get(patternName)
+    if (patternId === undefined) {
+      collector.skip(
+        'load-unknown-pattern',
+        '荷载引用的荷载样式不在 LOAD PATTERN DEFINITIONS 里（或该样式未导入）；跳过该条荷载。',
+        `${frameLabel} → ${patternName ?? '?'}`,
+      )
+      continue
+    }
+    const geometry = frameGeometryByLabel.get(frameLabel)
+    if (geometry === undefined) {
+      frameLoadUnknownFrame += 1
+      collector.skip('frame-load-unknown-frame', '分布荷载引用的框架没有导入（几何缺失）；跳过。', frameLabel)
+      continue
+    }
+    const type = (labelOf(row, 'Type') ?? 'Force').toUpperCase()
+    if (type !== 'FORCE') {
+      frameLoadType += 1
+      collector.skip('frame-load-type', '框架分布荷载只支持 Type=Force；位移型 / 其它类型本期不导入。', frameLabel)
+      continue
+    }
+    const distType = (labelOf(row, 'DistType') ?? '').toUpperCase()
+    const relA = numberField(row, 'RelDistA')
+    const relB = numberField(row, 'RelDistB')
+    if (distType !== 'RELDIST' || !toleranceZero(relA, 0) || !toleranceZero(relB, 1)) {
+      frameLoadPartial += 1
+      collector.skip(
+        'frame-load-partial',
+        '框架分布荷载只支持全跨（DistType=RelDist 且 RelDistA=0 / RelDistB=1）；部分长度本期不导入（不静默截断）。',
+        frameLabel,
+      )
+      continue
+    }
+    const qA = numberField(row, 'FOverLA')
+    const qB = numberField(row, 'FOverLB')
+    if (!finite(qA) || !finite(qB)) {
+      frameLoadType += 1
+      collector.skip('frame-load-type', '框架分布荷载缺少有效的 FOverLA / FOverLB；跳过。', frameLabel)
+      continue
+    }
+    const direction = frameLoadDirection(row, collector)
+    if (direction === undefined) {
+      frameLoadCoordSys += 1
+      collector.skip(
+        'frame-load-direction',
+        '框架分布荷载的方向不是 Gravity / 全局轴 / 本地 2·3 轴；本期不导入。',
+        frameLabel,
+      )
+      continue
+    }
+    const axes = frameAxes(geometry.p1, geometry.p2)
+    const u = axes.e2
+    const v = axes.e3
+    let unit: Vector3
+    if (direction.kind === 'global') {
+      // 全局 / 重力方向：直接投影到几何轴，**不**旋转 beta（见文件头）。
+      unit = direction.vector
+    } else {
+      unit = sapDirectionInBio(direction.axis, { e1: axes.e1, u, v }, geometry.beta)
+    }
+    const qAN = qA * scale.lineLoadToNm
+    const qBN = qB * scale.lineLoadToNm
+    const alongX = (value: number): number => value * (unit[0] * axes.e1[0] + unit[1] * axes.e1[1] + unit[2] * axes.e1[2])
+    const qxMax = Math.max(Math.abs(alongX(qAN)), Math.abs(alongX(qBN)))
+    const qMax = Math.max(Math.abs(qAN), Math.abs(qBN))
+    if (qMax === 0) continue
+    if (qxMax > 1e-9 * qMax) {
+      frameLoadAxial += 1
+      collector.skip(
+        'frame-load-axial',
+        '该分布荷载包含沿杆轴的分量（局部 x），本程序的线荷载只有局部 y/z；整条荷载未导入，不静默丢分量。',
+        frameLabel,
+      )
+      continue
+    }
+    const dot =
+      unit[0] * u[0] + unit[1] * u[1] + unit[2] * u[2]
+    const dotZ =
+      unit[0] * v[0] + unit[1] * v[1] + unit[2] * v[2]
+    const qyA = qAN * dot
+    const qyB = qBN * dot
+    const qzA = qAN * dotZ
+    const qzB = qBN * dotZ
+    const bucket = patternLoads.get(patternId)
+    if (bucket === undefined) continue
+    // 分量阈值按**相对量级**取：单位向量点积的浮点尾差（~1e-17）不该生成
+    // 一条 q≈0 的线荷载——那会让"荷载条数"虚高，也会给求解器送去无意义的
+    // 零荷载。
+    const componentEps = 1e-12 * qMax
+    if (Math.abs(qyA) > componentEps || Math.abs(qyB) > componentEps) {
+      bucket.push(lineLoad(geometry.memberId, 'local-y', qyA, qyB))
+      loadCount += 1
+    }
+    if (Math.abs(qzA) > componentEps || Math.abs(qzB) > componentEps) {
+      bucket.push(lineLoad(geometry.memberId, 'local-z', qzA, qzB))
+      loadCount += 1
+    }
+  }
+  if (frameLoadPartial > 0) {
+    collector.warn(
+      'frame-load-partial',
+      `${frameLoadPartial} 条框架分布荷载只覆盖部分长度（RelDistA/B 不是 0/1）；未导入（不静默截断）。` +
+        '需要的话请在 SAP 里把它拆成两段全跨荷载后重新导出。',
+      'loads',
+    )
+  }
+  if (frameLoadAxial > 0) {
+    collector.warn(
+      'frame-load-axial',
+      `${frameLoadAxial} 条框架分布荷载含轴向分量（斜杆 / 竖杆上的竖向荷载、或 Local 1）；` +
+        '本程序的线荷载只有局部 y/z，整条未导入。可改用等效结点力。',
+      'loads',
+    )
+  }
+  if (frameLoadUnknownFrame > 0) {
+    collector.warn('frame-load-unknown-frame', `${frameLoadUnknownFrame} 条分布荷载引用的框架未导入；未导入。`, 'loads')
+  }
+  if (frameLoadType > 0) {
+    collector.warn('frame-load-type', `${frameLoadType} 条框架分布荷载的类型 / 数值不受支持；未导入。`, 'loads')
+  }
+  if (frameLoadCoordSys > 0) {
+    collector.warn('frame-load-direction', `${frameLoadCoordSys} 条框架分布荷载的方向不受支持；未导入。`, 'loads')
+  }
+
+  // ── 面均布荷载 ──
+  const areaLoads = useTable(parsed, used, 'AREA LOADS - UNIFORM')
+  const surfaceByKey = new Map<string, { member: number; direction: 'global-Z' | 'local-z'; q: number }>()
+  let areaLoadUnsupported = 0
+  let areaLoadUnknownArea = 0
+  for (const row of areaLoads?.rows ?? []) {
+    const areaLabel = labelOf(row, 'Area')
+    if (areaLabel === undefined) continue
+    const patternName = labelOf(row, 'LoadPat')
+    const patternId = patternName === undefined ? undefined : patternIdByName.get(patternName)
+    if (patternId === undefined) {
+      collector.skip(
+        'load-unknown-pattern',
+        '荷载引用的荷载样式不在 LOAD PATTERN DEFINITIONS 里（或该样式未导入）；跳过该条荷载。',
+        `${areaLabel} → ${patternName ?? '?'}`,
+      )
+      continue
+    }
+    const memberId = memberIdByAreaLabel.get(areaLabel)
+    if (memberId === undefined) {
+      areaLoadUnknownArea += 1
+      collector.skip('area-load-unknown-area', '面荷载引用的面没有导入；跳过。', areaLabel)
+      continue
+    }
+    const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
+    const dir = (labelOf(row, 'Dir') ?? '').trim().toLowerCase()
+    const value = numberField(row, 'UnifLoad')
+    if (!finite(value) || value === 0) {
+      areaLoadUnsupported += 1
+      collector.skip('area-load-unsupported', '面均布荷载的数值缺失或为 0；跳过。', areaLabel)
+      continue
+    }
+    let direction: 'global-Z' | 'local-z' | undefined
+    let q = 0
+    if (coordSys === 'GLOBAL' && dir === 'gravity') {
+      // Gravity 是"向下"：文档层的 global-Z 正方向向上，所以取负号。
+      direction = 'global-Z'
+      q = -value * scale.surfaceLoadToNm2
+    } else if (coordSys === 'LOCAL' && dir === '3') {
+      direction = 'local-z'
+      q = value * scale.surfaceLoadToNm2
+    }
+    if (direction === undefined) {
+      areaLoadUnsupported += 1
+      collector.skip(
+        'area-load-unsupported',
+        '面均布荷载只支持 Dir=Gravity（全局 Z 向下）与 Local 3（局部法向）；其它方向本期不导入。',
+        areaLabel,
+      )
+      continue
+    }
+    const key = `${patternId}|${memberId}|${direction}`
+    const existing = surfaceByKey.get(key)
+    if (existing !== undefined) {
+      existing.q += q
+      continue
+    }
+    surfaceByKey.set(key, { member: memberId, direction, q })
+  }
+  for (const [key, accumulator] of surfaceByKey) {
+    // 求和后为 0 = 同一样式上正反两条等值荷载；不写进文档。
+    if (accumulator.q === 0) continue
+    const patternId = Number(key.split('|')[0])
+    const bucket = patternLoads.get(patternId)
+    if (bucket === undefined) continue
+    const load: SurfaceLoad = {
+      kind: 'surface',
+      member: accumulator.member,
+      direction: accumulator.direction,
+      q: accumulator.q,
+    }
+    bucket.push(load)
+    loadCount += 1
+  }
+  if (areaLoadUnsupported > 0) {
+    collector.warn(
+      'area-load-unsupported',
+      `${areaLoadUnsupported} 条面均布荷载的方向 / 数值不受支持（只支持 Gravity 与 Local 3）；未导入。`,
+      'loads',
+    )
+  }
+  if (areaLoadUnknownArea > 0) {
+    collector.warn('area-load-unknown-area', `${areaLoadUnknownArea} 条面荷载引用的面未导入；未导入。`, 'loads')
+  }
+
+  // 把荷载写回样式（保持样式顺序与 id）。
+  const finalPatterns: LoadPattern[] = patterns.map((pattern) => ({
+    ...pattern,
+    loads: patternLoads.get(pattern.id) ?? [],
+  }))
+
+  // ── 编组（GROUPS 1 定义 + GROUPS 2 Frame/Area 归属）──
+  const groupDefinition = useTable(parsed, used, 'GROUPS 1')
+  const groupAssignments = useTable(parsed, used, 'GROUPS 2')
+  const knownGroupNames = new Set<string>()
+  for (const row of groupDefinition?.rows ?? []) {
+    const name = labelOf(row, 'GroupName')
+    if (name !== undefined) knownGroupNames.add(name)
+  }
+  const groupMembers = new Map<string, Set<number>>()
+  let groupJointAssignments = 0
+  let groupOtherAssignments = 0
+  let groupMissingAssignments = 0
+  for (const row of groupAssignments?.rows ?? []) {
+    const groupName = labelOf(row, 'GroupName')
+    if (groupName === undefined) continue
+    const objectType = (labelOf(row, 'ObjectType') ?? '').toUpperCase()
+    const objectLabel = labelOf(row, 'ObjectLabel')
+    if (objectType === 'JOINT') {
+      groupJointAssignments += 1
+      continue
+    }
+    if (objectType !== 'FRAME' && objectType !== 'AREA') {
+      groupOtherAssignments += 1
+      continue
+    }
+    if (objectLabel === undefined) continue
+    const memberId =
+      objectType === 'FRAME'
+        ? memberIdByFrameLabel.get(objectLabel)
+        : memberIdByAreaLabel.get(objectLabel)
+    if (memberId === undefined) {
+      groupMissingAssignments += 1
+      continue
+    }
+    let set = groupMembers.get(groupName)
+    if (set === undefined) {
+      set = new Set()
+      groupMembers.set(groupName, set)
+    }
+    set.add(memberId)
+  }
+  const groups: Group[] = []
+  const groupIdByName = new Map<string, number>()
+  for (const [name, memberSet] of [...groupMembers.entries()].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )) {
+    if (memberSet.size === 0) continue
+    const id = groups.length + 1
+    const group: Group = {
+      id,
+      // 通用编组（ADR-0035）的 kind 是自由标签；`s2k` 标明来源，便于用户区分
+      // 手工编组与导入编组。核心 / 派生都不解释它。
+      kind: 's2k',
+      name,
+      membership: 'explicit',
+      attributes: {},
+    }
+    groups.push(group)
+    groupIdByName.set(name, id)
+  }
+  // 成员挂对象侧（单一真相源）：去重升序写 `groupIds`。
+  const groupIdsByMember = new Map<number, number[]>()
+  for (const [name, memberSet] of groupMembers) {
+    const groupId = groupIdByName.get(name)
+    if (groupId === undefined) continue
+    for (const memberId of memberSet) {
+      const list = groupIdsByMember.get(memberId)
+      if (list === undefined) groupIdsByMember.set(memberId, [groupId])
+      else list.push(groupId)
+    }
+  }
+  const membersWithGroups: DocumentMember[] = members.map((member) => {
+    const ids = groupIdsByMember.get(member.id)
+    if (ids === undefined) return member
+    const sorted = [...new Set(ids)].sort((left, right) => left - right)
+    return { ...member, groupIds: sorted }
+  })
+  if (groupJointAssignments > 0) {
+    collector.skipMany(
+      'group-joint-not-imported',
+      groupJointAssignments,
+      'GROUPS 2 里的 Joint 编组成员本期不导入（文档层的结点是按坐标合并的派生产物，不是实体）。',
+      [],
+    )
+  }
+  if (groupOtherAssignments > 0) {
+    collector.skipMany(
+      'group-other-not-imported',
+      groupOtherAssignments,
+      'GROUPS 2 里 Frame / Area / Joint 之外的成员（Link / Solid / Cable 等）本期不导入。',
+      [],
+    )
+  }
+  if (groupMissingAssignments > 0) {
+    collector.warn(
+      'group-member-missing',
+      `${groupMissingAssignments} 条编组成员指向未导入的构件（被跳过 / 不在连通表里）；已忽略。`,
+      'groups',
+    )
+  }
+  // GROUPS 1 里没有成员的定义不建空组（SAP 的 ALL 等自动组也这样处理）。
+  const unusedGroupNames = [...knownGroupNames].filter((name) => !groupIdByName.has(name))
+  if (unusedGroupNames.length > 0) {
+    collector.warn(
+      'group-empty-not-imported',
+      `${unusedGroupNames.length} 个编组在 GROUPS 2 里没有可导入的 Frame / Area 成员（含 SAP 的自动组 ALL），未建空组：` +
+        `${unusedGroupNames.slice(0, 5).join('、')}${unusedGroupNames.length > 5 ? '…' : ''}。`,
+      'groups',
+    )
+  }
+
+  // ── 不导入的表（计数 + 示例，不静默）──
+  countTableSkip(parsed, collector, 'LOAD CASE DEFINITIONS', 'load-case-not-imported', '工况', 'LoadCase')
+  countTableSkip(parsed, collector, 'COMBINATION DEFINITIONS', 'combination-not-imported', '荷载组合', 'ComboName')
+  countTableSkip(parsed, collector, 'CONSTRAINT DEFINITIONS - DIAPHRAGM', 'diaphragm-not-imported', '隔板约束', 'Constraint')
+  countTableSkip(parsed, collector, 'CONNECTIVITY - LINK', 'link-not-imported', '连接单元（Link）', 'Link')
+  countTableSkip(parsed, collector, 'CABLE SECTION DEFINITIONS', 'cable-not-imported', '索截面', 'CableSect')
+  countTableSkip(parsed, collector, 'TENDON SECTION DEFINITIONS', 'tendon-not-imported', '腱截面', 'TendonSect')
+  countTableSkip(parsed, collector, 'AREA LOADS - UNIFORM TO FRAME', 'area-load-to-frame-not-imported', '面的导荷到框架荷载', 'Area')
+  countTableSkip(parsed, collector, 'GROUPS 3', 'group-mass-not-imported', '编组的质量 / 重量', 'GroupName')
+  countTableSkip(parsed, collector, 'SOLID PROPERTY DEFINITIONS', 'solid-not-imported', '实体属性', 'SolidProp')
+  const overwrite = s2kTableOf(parsed, 'OVERWRITES - STEEL DESIGN')
+  if (overwrite !== undefined && overwrite.rows.length > 0) {
+    collector.skipMany(
+      'design-data-not-imported',
+      overwrite.rows.length,
+      '设计属性 / 覆盖项（Steel Design Overwrites 等）本期不导入；结构与荷载照常导入，设计参数需要在本程序里重新设置。',
+      [],
+    )
+  }
+
+  // ── 缺表 / 未知表 ──
+  const missing: string[] = []
+  const expect = (name: string, condition: boolean): void => {
+    if (condition && s2kTableOf(parsed, name) === undefined) missing.push(name)
+  }
+  expect('JOINT COORDINATES', members.length > 0)
+  expect('MATERIAL PROPERTIES 01', members.length > 0)
+  expect('FRAME SECTION PROPERTIES 01', members.some((member) => member.kind === 'frame'))
+  expect('AREA SECTION PROPERTIES', members.some((member) => member.kind === 'surface'))
+  expect('LOAD PATTERN DEFINITIONS', true)
+  for (const name of missing) {
+    collector.warn(
+      's2k-table-missing',
+      `文件缺少 ${name} 表：对应的数据无法导入（文件可能是"只导出部分表"的 s2k）。`,
+      'tables',
+    )
+  }
+  const unknownTables: string[] = []
+  for (const [key, table] of parsed.tables) {
+    if (RECOGNIZED_TABLE_PREFIXES.some((prefix) => key.startsWith(prefix))) continue
+    unknownTables.push(table.name)
+  }
+  if (unknownTables.length > 0) {
+    collector.warn(
+      's2k-table-unknown',
+      `${unknownTables.length} 个表名不在已知清单里，已忽略：` +
+        `${unknownTables.slice(0, 5).join('、')}${unknownTables.length > 5 ? '…' : ''}。` +
+        '（不影响已知表的导入；如果里面有需要的数据，请报告表名。）',
+      'tables',
+    )
+  }
+
+  // ── 文档 ──
+  const frameSections = sectionBuild.frameSections
+  const surfaceSections = sectionBuild.surfaceSections
+  const maxId = maxEntityId([
+    frameSections.map((section) => section.id),
+    surfaceSections.map((section) => section.id),
+    materialBuild.definitions.map((material) => material.id),
+    membersWithGroups.map((member) => member.id),
+    supports.map((support) => support.id),
+    finalPatterns.map((pattern) => pattern.id),
+    groups.map((group) => group.id),
+    [],
+  ])
+  const documentName = documentNameOf(parsed, options.name)
+  const document: ProjectDocument = {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: documentName,
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: options.specializations === undefined ? [] : [...options.specializations],
+    codes: options.codes === undefined ? [] : [...options.codes],
+    nextId: maxId + 1,
+    members: membersWithGroups,
+    frameSections,
+    surfaceSections,
+    materials: materialBuild.definitions,
+    groups,
+    supports,
+    patterns: finalPatterns,
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+
+  const frames = framesCount(membersWithGroups)
+  const importedAreas = membersWithGroups.length - frames
+  if (membersWithGroups.length === 0) {
+    throw new S2kPlanError(
+      's2k-nothing-to-import',
+      '文件里没有任何可导入的构件：需要 JOINT COORDINATES 与 CONNECTIVITY - FRAME / AREA，' +
+        '且节点坐标、截面等能被解析。请检查导出时是否勾选了这些表。',
+      'file',
+    )
+  }
+
+  // ── 报告 ──
+  const bbox = bboxOf(jointCoords, membersWithGroups)
+  const notes: string[] = [
+    '文档一律 SI（米 / N / Pa）；数值已按 CurrUnits 换算。',
+    '这是一次**整份替换**：候选文档使用新 guid，导入不会与当前模型合并。',
+    '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性不在本期范围（见 skipped 明细）。',
+  ]
+  if (groups.length > 0) {
+    notes.push('编组按 GROUPS 2 的 Frame / Area 成员建立（explicit，kind=s2k）；Joint 组不导入。')
+  }
+
+  const report: S2kImportReport = {
+    source: parsed.source,
+    units: scale.units.raw,
+    counts: {
+      joints,
+      frames,
+      areas: importedAreas,
+      members: membersWithGroups.length,
+      materials: materialBuild.definitions.length,
+      frameSections: frameSections.length,
+      surfaceSections: surfaceSections.length,
+      supports: supports.length,
+      patterns: finalPatterns.length,
+      loads: loadCount,
+      groups: groups.length,
+    },
+    ...(bbox === undefined ? {} : { bbox }),
+    tables: {
+      total: parsed.tables.size,
+      used: [...used].sort(),
+      missing,
+    },
+    warnings: collector.warnings,
+    skipped: collector.skipped(),
+    notes,
+  }
+  return { document, report }
+}
+
+/* ───────────────────────── 计划辅助（内部） ───────────────────────── */
+
+/** 已知表名前缀：不在清单里的表会报 `s2k-table-unknown`。 */
+const RECOGNIZED_TABLE_PREFIXES: readonly string[] = [
+  'PROGRAM CONTROL',
+  'ACTIVE DEGREES OF FREEDOM',
+  'ANALYSIS OPTIONS',
+  'COORDINATE SYSTEMS',
+  'GRID LINES',
+  'MATERIAL PROPERTIES',
+  'FRAME SECTION PROPERTIES',
+  'AREA SECTION PROPERTIES',
+  'AREA SECTION PROPERTY',
+  'SOLID PROPERTY DEFINITIONS',
+  'LINK PROPERTY DEFINITIONS',
+  'LINK PROPERTY ASSIGNMENTS',
+  'SECTION DESIGNER PROPERTIES',
+  'CABLE SECTION DEFINITIONS',
+  'TENDON SECTION DEFINITIONS',
+  'REBAR SIZES',
+  'LOAD PATTERN DEFINITIONS',
+  'AUTO WAVE',
+  'FUNCTION -',
+  'CONSTRAINT DEFINITIONS',
+  'GROUPS',
+  'JOINT PATTERN DEFINITIONS',
+  'MASS SOURCE',
+  'LOAD CASE DEFINITIONS',
+  'CASE -',
+  'COMBINATION DEFINITIONS',
+  'AUTO COMBINATION',
+  'JOINT COORDINATES',
+  'CONNECTIVITY -',
+  'JOINT CONSTRAINT ASSIGNMENTS',
+  'JOINT RESTRAINT ASSIGNMENTS',
+  'JOINT LOADS -',
+  'FRAME SECTION ASSIGNMENTS',
+  'FRAME RELEASE ASSIGNMENTS',
+  'FRAME LOCAL AXES ASSIGNMENTS',
+  'FRAME OUTPUT STATION ASSIGNMENTS',
+  'FRAME AUTO MESH ASSIGNMENTS',
+  'FRAME LOAD TRANSFER OPTIONS',
+  'FRAME LOADS -',
+  'FRAME DESIGN PROCEDURES',
+  'OVERWRITES -',
+  'AREA SECTION ASSIGNMENTS',
+  'AREA LOADS -',
+  'PREFERENCES -',
+  'OPTIONS -',
+  'DATABASE FORMAT TYPES',
+  'PROJECT INFORMATION',
+  'MATERIAL LIST',
+  'STEEL DESIGN',
+  'CONCRETE DESIGN',
+  'ALUMINUM DESIGN',
+  'COLD FORMED DESIGN',
+  'BRIDGE',
+]
+
+/** SAP 的 `DesignType` → 本仓库 `LoadCaseKind`；未知返回 `undefined`。 */
+function loadKindOf(designType: string): LoadCaseKind | undefined {
+  switch (designType) {
+    case 'dead':
+      return 'dead'
+    case 'live':
+    case 'rooflive':
+    case 'reduciblelive':
+    case 'live load':
+      return 'live'
+    case 'wind':
+      return 'wind'
+    case 'snow':
+      return 'snow'
+    case 'quake':
+    case 'seismic':
+    case 'earthquake':
+      return 'seismic'
+    case 'temperature':
+    case 'temp':
+      return 'temperature'
+    case 'prestress':
+      return 'prestress'
+    case 'moving':
+      return 'moving'
+    case '':
+      return undefined
+    default:
+      return undefined
+  }
+}
+
+/** 带容差的"等于"（SAP 的 RelDist 常带浮点尾差，如 0.499999998）。 */
+function toleranceZero(value: number | undefined, target: number): boolean {
+  if (value === undefined) return false
+  return Math.abs(value - target) <= 1e-6
+}
+
+/** 线荷载：i 端集度 `q`，两端不同时写 `q2`。 */
+function lineLoad(member: number, direction: 'local-y' | 'local-z', q: number, q2: number): LineLoad {
+  const same = Math.abs(q - q2) <= 1e-9 * Math.max(1, Math.abs(q), Math.abs(q2))
+  return {
+    kind: 'line',
+    member,
+    direction,
+    q,
+    ...(same ? {} : { q2 }),
+  }
+}
+
+/** 框架分布荷载的方向（内部）。 */
+type FrameLoadDirection =
+  | { readonly kind: 'global'; readonly vector: Vector3 }
+  | { readonly kind: 'local'; readonly axis: 1 | 2 | 3 }
+
+/**
+ * 方向解析：
+ *  - `Gravity` → 全局 −Z；
+ *  - `CoordSys=GLOBAL` + `Dir=X/Y/Z`（或 1/2/3）→ 全局轴正向；
+ *  - `CoordSys=Local` + `Dir=1/2/3` → SAP 局部轴（1 是轴向，后续会被拒）。
+ */
+function frameLoadDirection(
+  row: S2kRow,
+  _collector: Collector,
+): FrameLoadDirection | undefined {
+  const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
+  const dir = (labelOf(row, 'Dir') ?? '').trim().toUpperCase()
+  if (dir === 'GRAVITY') return { kind: 'global', vector: [0, 0, -1] }
+  if (coordSys === 'GLOBAL') {
+    const index = dir === 'X' || dir === '1' ? 0 : dir === 'Y' || dir === '2' ? 1 : dir === 'Z' || dir === '3' ? 2 : undefined
+    if (index === undefined) return undefined
+    const vector: [number, number, number] = [0, 0, 0]
+    vector[index] = 1
+    return { kind: 'global', vector }
+  }
+  if (coordSys === 'LOCAL') {
+    if (dir === '1') return { kind: 'local', axis: 1 }
+    if (dir === '2') return { kind: 'local', axis: 2 }
+    if (dir === '3') return { kind: 'local', axis: 3 }
+    return undefined
+  }
+  return undefined
+}
+
+/** 表整张不导入：计数 + 示例（键名按表定）。 */
+function countTableSkip(
+  parsed: S2kParsed,
+  collector: Collector,
+  tableName: string,
+  code: string,
+  what: string,
+  exampleKey: string,
+): void {
+  const table = s2kTableOf(parsed, tableName)
+  if (table === undefined || table.rows.length === 0) return
+  const examples: string[] = []
+  for (const row of table.rows) {
+    const example = labelOf(row, exampleKey)
+    if (example !== undefined && !examples.includes(example)) examples.push(example)
+    if (examples.length >= MAX_EXAMPLES) break
+  }
+  collector.skipMany(code, table.rows.length, `${what}本期不导入（只导入模型、荷载样式与荷载本身）。`, examples)
+}
+
+/** 文档名：调用方给的优先，否则文件名（去 `.s2k`），再否则通用名。 */
+function documentNameOf(parsed: S2kParsed, given: string | undefined): string {
+  if (given !== undefined && given.trim() !== '') {
+    // 用户选文件时给的名字可能带扩展名；文档名不带扩展名（与工作台其它文档一致）。
+    return given.trim().replace(/\.s2k$/iu, '')
+  }
+  const file = parsed.source.file
+  if (file !== undefined) {
+    const base = file.split(/[\\/]/u).pop() ?? file
+    const withoutExtension = base.replace(/\.s2k$/iu, '')
+    if (withoutExtension.trim() !== '') return withoutExtension.trim()
+  }
+  return 'SAP2000 导入模型'
+}
+
+/** 最大实体 id（空集合返回 0）。 */
+function maxEntityId(lists: readonly (readonly number[])[]): number {
+  let max = 0
+  for (const list of lists) {
+    for (const id of list) {
+      if (Number.isFinite(id) && id > max) max = id
+    }
+  }
+  return max
+}
+
+function framesCount(members: readonly DocumentMember[]): number {
+  let count = 0
+  for (const member of members) if (member.kind === 'frame') count += 1
+  return count
+}
+
+/** 包围盒：优先用节点坐标（含未连构件的节点），没有时退回构件点。 */
+function bboxOf(
+  jointCoords: ReadonlyMap<string, Point3>,
+  members: readonly DocumentMember[],
+): S2kBbox | undefined {
+  const points: Point3[] = [...jointCoords.values()]
+  if (points.length === 0) {
+    for (const member of members) for (const point of member.points) points.push(point)
+  }
+  if (points.length === 0) return undefined
+  const min: [number, number, number] = [Infinity, Infinity, Infinity]
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity]
+  for (const point of points) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      const value = point[axis] ?? 0
+      if (value < (min[axis] ?? Infinity)) min[axis] = value
+      if (value > (max[axis] ?? -Infinity)) max[axis] = value
+    }
+  }
+  if (!min.every((value) => Number.isFinite(value)) || !max.every((value) => Number.isFinite(value))) {
+    return undefined
+  }
+  return { min, max }
+}
+
+/* ───────────────────────── 请求（preview / apply） ───────────────────────── */
+
+/** 本模块真正用到的编排服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
+export interface S2kImportService {
+  /** 当前文档（深副本）。未打开时抛可操作错误。 */
+  document(): ProjectDocument
+  /** 整份替换当前文档（发 `struct/document-changed`）。 */
+  open(document: ProjectDocument): void
+}
+
+/** 端点返回的一条问题（与 DXF 导入同形）。 */
+export interface S2kImportIssue {
+  readonly code: string
+  readonly message: string
+  readonly field: string
+  readonly severity?: DocumentIssue['severity']
+}
+
+/** apply 之后返回的摘要（读回文档后的真实数字）。 */
+export interface S2kImportApplied {
+  readonly guid: string
+  readonly name: string
+  readonly members: number
+  readonly frameSections: number
+  readonly surfaceSections: number
+  readonly materials: number
+  /** 替换前文档的构件数（`null` = 应用时本来没有文档）。 */
+  readonly membersBefore: number | null
+}
+
+/** 撤销语义说明：替换文档不是编辑，不压撤销点。 */
+export interface S2kImportSession {
+  readonly undo: 'none'
+  readonly reason: string
+  /** 路由层是否把旧文档的撤销历史清空（与"打开文件"一致）。 */
+  readonly history?: 'cleared'
+}
+
+export interface S2kImportSuccessBody {
+  readonly ok: true
+  readonly action: 'preview' | 'apply'
+  readonly report: S2kImportReport
+  readonly applied?: S2kImportApplied
+  /** 写入后文档的剩余问题（warning / error；apply 才有）。 */
+  readonly issues?: readonly S2kImportIssue[]
+  /** 替换语义说明（apply 才有）。 */
+  readonly session?: S2kImportSession
+}
+
+export interface S2kImportFailureBody {
+  readonly ok: false
+  readonly error: {
+    readonly code: string
+    readonly message: string
+    readonly field: string
+  }
+  readonly issues?: readonly S2kImportIssue[]
+}
+
+export type S2kImportStatus = 200 | 400 | 409 | 413 | 422 | 500 | 503
+
+export interface S2kImportResponse {
+  readonly status: S2kImportStatus
+  readonly body: S2kImportSuccessBody | S2kImportFailureBody
+}
+
+export interface S2kImportRequestOptions {
+  /** 请求体（`JSON.parse` 的结果，运行时不可信）。 */
+  readonly payload: unknown
+  /** 结构工作台服务面；未装配时 503。 */
+  readonly service?: S2kImportService | undefined
+  /** 服务端模型锁（只拦 apply）。 */
+  readonly locked?: boolean
+  /** 求解在途（只拦 apply）。 */
+  readonly solving?: boolean
+  /**
+   * 写入前一刻的回调：`(candidate, previous)`。
+   *
+   * 路由层用它登记文档归属 / 撤销历史（`DocumentSession.recordOpen`）。与 DXF
+   * 的 `onWillWrite` 同一时序：在 `open()` 之前同步调用，期间没有 await，拿到
+   * 的就是真正被替换的那一份。
+   */
+  readonly onWillReplace?: (candidate: ProjectDocument, previous: ProjectDocument) => void
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function describeValue(value: unknown): string {
+  if (value === undefined) return 'undefined'
+  try {
+    const json = JSON.stringify(value)
+    if (json !== undefined) return json.length > 80 ? `${json.slice(0, 77)}…` : json
+  } catch {
+    // 循环引用 / BigInt。
+  }
+  return `<${typeof value}>`
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  try {
+    return String(error)
+  } catch {
+    return '<无法显示的错误>'
+  }
+}
+
+function failureResponse(
+  status: S2kImportStatus,
+  code: string,
+  message: string,
+  field: string,
+  issues?: readonly S2kImportIssue[],
+): S2kImportResponse {
+  return {
+    status,
+    body: {
+      ok: false,
+      error: { code, message, field },
+      ...(issues === undefined || issues.length === 0 ? {} : { issues }),
+    },
+  }
+}
+
+/** `base64` 的严格形态：标准字母表、长度是 4 的倍数、至多两个 `=` 收尾。 */
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u
+
+interface DecodedFile {
+  readonly name: string
+  readonly bytes: Uint8Array
+}
+
+function parseFile(
+  raw: unknown,
+): { readonly ok: true; readonly file: DecodedFile } | { readonly ok: false; readonly response: S2kImportResponse } {
+  if (!isRecordValue(raw)) {
+    return {
+      ok: false,
+      response: failureResponse(
+        400,
+        's2k-file-missing',
+        `缺少 file 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+          '{"action":"preview","file":{"name":"model.s2k","dataBase64":"RmlsZSA…"}}。',
+        'file',
+      ),
+    }
+  }
+  const name = typeof raw['name'] === 'string' && raw['name'].trim() !== '' ? raw['name'].trim() : 'model.s2k'
+  const dataBase64 = raw['dataBase64']
+  if (typeof dataBase64 !== 'string' || dataBase64 === '') {
+    return {
+      ok: false,
+      response: failureResponse(
+        400,
+        's2k-file-empty',
+        `file.dataBase64 必须是非空 base64 字符串（实际 ${describeValue(dataBase64)}）；请重新选择 .s2k 文件。`,
+        'file.dataBase64',
+      ),
+    }
+  }
+  const estimated = Math.floor((dataBase64.length * 3) / 4)
+  if (estimated > MAX_S2K_BYTES) {
+    return {
+      ok: false,
+      response: failureResponse(
+        413,
+        's2k-file-too-large',
+        `S2K 文件过大：约 ${(estimated / 1024 / 1024).toFixed(1)} MB，上限 ` +
+          `${(MAX_S2K_BYTES / 1024 / 1024).toFixed(0)} MB。请拆分模型或只导出需要的表。`,
+        'file.dataBase64',
+      ),
+    }
+  }
+  if (dataBase64.length % 4 !== 0 || !BASE64.test(dataBase64)) {
+    return {
+      ok: false,
+      response: failureResponse(
+        400,
+        's2k-file-base64-invalid',
+        'file.dataBase64 不是合法的 base64（长度必须是 4 的倍数，且只含 A–Z a–z 0–9 + / =）；' +
+          '请重新选择文件（不要发送 data: 前缀）。',
+        'file.dataBase64',
+      ),
+    }
+  }
+  const bytes = new Uint8Array(Buffer.from(dataBase64, 'base64'))
+  if (bytes.byteLength === 0) {
+    return {
+      ok: false,
+      response: failureResponse(
+        400,
+        's2k-file-empty',
+        'file.dataBase64 解码后是空文件；请确认选择的是 .s2k 文本文件。',
+        'file.dataBase64',
+      ),
+    }
+  }
+  if (bytes.byteLength > MAX_S2K_BYTES) {
+    return {
+      ok: false,
+      response: failureResponse(
+        413,
+        's2k-file-too-large',
+        `S2K 文件过大：${(bytes.byteLength / 1024 / 1024).toFixed(1)} MB，上限 ` +
+          `${(MAX_S2K_BYTES / 1024 / 1024).toFixed(0)} MB。`,
+        'file.dataBase64',
+      ),
+    }
+  }
+  return { ok: true, file: { name, bytes } }
+}
+
+/** 文档问题 → 端点问题（保留 code 与 severity，界面按字段定位）。 */
+function issuesOfDocument(issues: readonly DocumentIssue[]): readonly S2kImportIssue[] {
+  return issues.map((issue) => ({
+    code: issue.code,
+    message: issue.message,
+    field: typeof issue.subject === 'string' ? issue.subject : 'document',
+    severity: issue.severity,
+  }))
+}
+
+/**
+ * 处理一次导入请求（纯异步函数，无 HTTP 依赖）。
+ *
+ * @returns 状态码 + 响应体；**不抛异常**（异常一律折成可读失败）。
+ */
+export async function s2kImportRequest(options: S2kImportRequestOptions): Promise<S2kImportResponse> {
+  const payload = options.payload
+  if (!isRecordValue(payload)) {
+    return failureResponse(400, 'request-invalid', '请求体必须是 JSON 对象。', 'body')
+  }
+  const action = payload['action']
+  if (action !== 'preview' && action !== 'apply') {
+    return failureResponse(
+      400,
+      's2k-action-invalid',
+      `action=${describeValue(action)} 不受支持；可用值：preview（只算不写）/ apply（替换当前文档）。`,
+      'action',
+    )
+  }
+  const service = options.service
+  if (service === undefined) {
+    return failureResponse(
+      503,
+      'capability-missing',
+      '当前 profile 没有装配结构工作台（bio-plugin-struct-workbench），无法导入 SAP2000 .s2k。',
+      'document',
+    )
+  }
+  const decoded = parseFile(payload['file'])
+  if (!decoded.ok) return decoded.response
+
+  // 锁定 / 求解只拦**写入**：preview 不碰文档（与"查看类操作照常"同一约定）。
+  if (action === 'apply' && options.locked === true) {
+    return failureResponse(
+      422,
+      'model-locked',
+      '模型已锁定，导入会整份替换文档，因此被拒绝（文档一个字节都没有改）。' +
+        '请先解锁：模型 → 编辑 → 解锁模型（或 POST /api/struct/lock {"locked":false}）。预览不受影响。',
+      'document',
+    )
+  }
+  if (action === 'apply' && options.solving === true) {
+    return failureResponse(
+      422,
+      'solve-in-progress',
+      '正在计算：求解期间不能替换模型，请等它结束后重试（预览不受影响）。',
+      'document',
+    )
+  }
+
+  // decode：S2K 是文本；UTF-8 容错（名字里可能有中文，非 UTF-8 文件仍尽量解析）。
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(decoded.file.bytes)
+  let parsed: S2kParsed
+  try {
+    parsed = parseS2k(text)
+  } catch (error) {
+    if (error instanceof S2kParseError) {
+      return failureResponse(400, error.code, error.message, error.field)
+    }
+    return failureResponse(
+      400,
+      's2k-parse-failed',
+      `解析 S2K 失败（${decoded.file.name}）：${messageOf(error)}。` +
+        '请确认文件是 SAP2000 导出的文本 .s2k，且没有被截断。',
+      'file',
+    )
+  }
+
+  let plan: S2kImportPlan
+  try {
+    plan = planS2kImport(parsed, { name: documentNameOf(parsed, decoded.file.name) })
+  } catch (error) {
+    if (error instanceof S2kPlanError) {
+      return failureResponse(422, error.code, error.message, error.field)
+    }
+    return failureResponse(
+      422,
+      's2k-plan-failed',
+      `S2K 映射失败：${messageOf(error)}。请把该文件与这条消息一并报告（文件可能包含未覆盖的写法）。`,
+      'file',
+    )
+  }
+
+  const report = plan.report
+  if (action === 'preview') {
+    return { status: 200, body: { ok: true, action, report } }
+  }
+
+  // apply：必须有当前文档（替换语义要求"有东西可替换"），并记录替换前后快照。
+  let previous: ProjectDocument
+  try {
+    previous = service.document()
+  } catch (error) {
+    return failureResponse(
+      400,
+      'document-missing',
+      `还没有打开项目文档，无法导入 S2K：${messageOf(error)}。` +
+        '请先打开一个工作区（或调用 POST /api/struct/open）。',
+      'document',
+    )
+  }
+
+  let validation: ReturnType<typeof validateProjectDocument>
+  try {
+    validation = validateProjectDocument(plan.document, {
+      specializations: new StructSpecializationRegistry(),
+    })
+  } catch (error) {
+    return failureResponse(
+      422,
+      's2k-candidate-invalid',
+      `候选文档无法校验（${messageOf(error)}），已取消导入。`,
+      'document',
+    )
+  }
+  const errors = validation.issues.filter((issue) => issue.severity === 'error')
+  if (errors.length > 0) {
+    return failureResponse(
+      422,
+      's2k-candidate-invalid',
+      `导入后有 ${errors.length} 个 error：已取消导入，当前文档没有任何改动。` +
+        '请按下面的问题检查 s2k 文件（常见原因：截面 / 材料引用、面的角点退化、支座目标重复）。',
+      'document',
+      issuesOfDocument(errors),
+    )
+  }
+
+  options.onWillReplace?.(plan.document, previous)
+  try {
+    service.open(plan.document)
+  } catch (error) {
+    return failureResponse(
+      422,
+      's2k-open-failed',
+      `工作台拒绝打开导入的文档：${messageOf(error)}。当前文档没有被替换。`,
+      'document',
+    )
+  }
+
+  let after: ProjectDocument
+  try {
+    after = service.document()
+  } catch (error) {
+    return failureResponse(
+      500,
+      's2k-readback-failed',
+      `导入已应用，但读回文档失败：${messageOf(error)}。请刷新页面确认结果。`,
+      'document',
+    )
+  }
+
+  const applied: S2kImportApplied = {
+    guid: after.guid,
+    name: after.name,
+    members: after.members.length,
+    frameSections: after.frameSections.length,
+    surfaceSections: after.surfaceSections.length,
+    materials: after.materials.length,
+    membersBefore: previous.members.length,
+  }
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      action,
+      report,
+      applied,
+      issues: issuesOfDocument(validation.issues),
+      session: {
+        undo: 'none',
+        reason:
+          '导入是整份替换当前文档，不是编辑命令，因此不产生撤销步（撤销栈由路由层随替换清空，' +
+          '与"打开文件"一致）。要回到导入前的模型请重新打开原文件。',
+      },
+    },
+  }
+}
