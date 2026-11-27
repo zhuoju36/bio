@@ -60,9 +60,11 @@ import {
   membersBatchUpdateRequest,
   membersRequest,
   nodesRequest,
+  transformRequest,
   unknownMemberUpdateFields,
   MEMBER_UPDATE_FIELDS,
 } from './struct-edit.ts'
+import { previewTransform, transformCommandLabel } from '@zhuoju36/bio-struct-model'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {
@@ -395,6 +397,12 @@ const MOVE_COUNT_FIELDS = {
       links: { type: 'number' as const, required: true as const, description: '端点被平移的连接数' },
       rigidLinks: { type: 'number' as const, required: true as const, description: '端点被平移的刚性连接数' },
       isolatedNodes: { type: 'number' as const, required: true as const, description: '被平移的孤立节点数' },
+      // 下面四项只在走 P7.9 节点簇语义（`mode` / `struct.rotate_members`）时给出：
+      // 旧的"只改这些构件"平移没有共享节点概念，不能凭空报 0。
+      joints: { type: 'number' as const, description: '坐标真的变了的节点簇数（mode 变换时给出）' },
+      groupRefs: { type: 'number' as const, description: '被重写的组节点引用数（mode 变换时给出）' },
+      splitNodes: { type: 'number' as const, description: '被拆开的共享节点数（mode 变换时给出）' },
+      mergedNodes: { type: 'number' as const, description: '与已有节点重合而合并的节点数（mode 变换时给出）' },
     },
   },
 } as const
@@ -1099,6 +1107,111 @@ function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
+/* ─────────────────── 三维变换（P7.9）：共享片段 ─────────────────── */
+
+/** 联动策略的枚举说明（`translate_members.mode` 与 `rotate_members.mode` 共用）。 */
+const TRANSFORM_MODE_PARAM = {
+  type: 'string' as const,
+  enum: ['auto' as const, 'linked' as const, 'detach' as const],
+  description:
+    '共享节点的处理方式：auto（按“引用该节点的对象是否全部在选中集”自动决定——全选 → 整块刚性移动；' +
+    '部分选中 → 只改选中对象，共享节点被拆开）、linked（该坐标上的所有引用一起移动）、' +
+    'detach（只改选中对象的引用）。省略 = auto。',
+}
+
+const TRANSFORM_MODE_HINT = {
+  auto: '自动（全选整块移动 / 部分选中拆开）',
+  linked: '联动（共享坐标上的全部引用跟随）',
+  detach: '强制分离（只改选中对象）',
+} as const
+
+/** 可选的三数数组参数（`pivot` 用；省略有明确默认值）。 */
+const OPTIONAL_POINT_PARAM = (description: string) =>
+  ({
+    type: 'array' as const,
+    items: { type: 'number' as const },
+    description,
+  }) as const
+
+/** `ids`（省略 = 整个模型）→ 变换目标。 */
+function transformTargets(
+  ids: readonly number[] | undefined,
+): { readonly memberIds?: readonly number[]; readonly all?: true } {
+  return ids === undefined ? { all: true } : { memberIds: [...ids] }
+}
+
+/**
+ * 一次变换的工具请求体（与 `POST /api/struct/transform` 同形）。
+ *
+ * 工具只做"参数收窄 + 可操作错误"，语义与计数全部交给 `transformRequest`
+ * （与 HTTP 端点、界面同一条链）。
+ */
+interface TransformToolPayload {
+  readonly kind: 'translate' | 'rotate'
+  readonly targets: { readonly memberIds?: readonly number[]; readonly all?: true }
+  readonly mode?: 'auto' | 'linked' | 'detach'
+  readonly delta?: Point3
+  readonly pivot?: Point3
+  readonly axis?: Point3
+  readonly angle?: number
+}
+
+/**
+ * 变换计数的可读文本（`旋转 2 个构件；3 个节点；拆开 2 处共享节点`）。
+ *
+ * 参数形状按**可选**处理：输出 schema 里 `joints` / `splitNodes` 等四项只在
+ * P7.9 节点簇语义下出现（旧的"只改这些构件"平移没有共享节点概念），渲染函数
+ * 因此要能接受不含它们的对象，缺省按 0 显示而不是猜一个数。
+ */
+interface TransformCountsLike {
+  readonly members?: number
+  readonly joints?: number
+  readonly links?: number
+  readonly rigidLinks?: number
+  readonly splitNodes?: number
+  readonly mergedNodes?: number
+  readonly groupRefs?: number
+}
+
+function transformCountsText(kind: 'translate' | 'rotate', counts: TransformCountsLike): string {
+  const number = (value: number | undefined): number => (Number.isFinite(value) ? Number(value) : 0)
+  const action = kind === 'rotate' ? '旋转' : '移动'
+  const parts = [`${action} ${String(number(counts.members))} 个构件`, `${String(number(counts.joints))} 个节点`]
+  if (number(counts.splitNodes) > 0) parts.push(`拆开 ${String(number(counts.splitNodes))} 处共享节点`)
+  if (number(counts.mergedNodes) > 0) parts.push(`与 ${String(number(counts.mergedNodes))} 个已有节点合并`)
+  const links = number(counts.links) + number(counts.rigidLinks)
+  if (links > 0) parts.push(`连接 ${String(links)} 条`)
+  if (number(counts.groupRefs) > 0) parts.push(`组节点引用 ${String(number(counts.groupRefs))} 个`)
+  return parts.join('；')
+}
+
+/**
+ * 变换工具的一步历史标签：`旋转 2 个构件（拆开 3 节点）`。
+ *
+ * 计数值必须由 `previewTransform`（与执行同源）在**操作前文档**上算；算不出来
+ * 时退回通用文案——标签只是展示，不能因为算不出计数让一次成功编辑丢历史。
+ */
+function transformLabelOf(
+  kind: 'translate' | 'rotate',
+  payload: TransformToolPayload,
+  previous: ProjectDocument,
+): string {
+  try {
+    return transformCommandLabel(kind, previewTransform(previous, payload).counts)
+  } catch {
+    return kind === 'rotate' ? '旋转构件' : '平移构件'
+  }
+}
+
+/** 平移 / 旋转共用的失败描述（`issuesText` 之外再补一句动作名）。 */
+function transformDomainError(kind: 'translate' | 'rotate'): ToolDomainError {
+  return new ToolDomainError(
+    kind === 'rotate'
+      ? '旋转构件被拒绝：看 issues 里的原因（零长度 / 几何退化 / 参数非法），修正后重试。'
+      : '平移构件被拒绝：看 issues 里的原因（零长度 / 几何退化 / 参数非法），修正后重试。',
+  )
+}
+
 function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
     name: 'struct.translate_members',
@@ -1106,7 +1219,11 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
     description:
       '平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"）。' +
       '省略 ids = 整个模型：所有构件几何 + 所有连接 Link 端点 + 所有刚性连接端点 + ' +
-      '所有孤立节点一起加增量；给定 ids = 只平移这些构件的几何，连接与孤立节点不动。' +
+      '所有孤立节点一起加增量；给定 ids = 只平移这些构件的几何，连接与孤立节点不动' +
+      '（缺省语义，等价于强制分离）。' +
+      '给 mode 才启用 P7.9 的**节点簇语义**：auto（引用该坐标的对象全选 → 整块刚性移动；' +
+      '部分选中 → 只改选中对象，共享节点被拆开并如实报数）、linked（共享坐标上的全部引用一起跟随）、' +
+      'detach（只改选中对象）。此时返回值多出 joints / splitNodes / mergedNodes / groupRefs。' +
       '一条命令 = 一步撤销；移动后文档新出现零长度构件 / 连接锚点悬空时整条拒绝。' +
       '**禁止**用逐根 struct.update_member 拼整体平移（那会写出 N 步历史且无法表达逐根不同坐标）。' +
       '旧求解结果会过期。',
@@ -1120,6 +1237,7 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
       dx: { type: 'number', required: true, description: 'X 向平移量（米）' },
       dy: { type: 'number', required: true, description: 'Y 向平移量（米）' },
       dz: { type: 'number', required: true, description: 'Z 向平移量（米；向上为正）' },
+      mode: TRANSFORM_MODE_PARAM,
     },
     output: {
       schema: {
@@ -1156,11 +1274,45 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
           warning: '空 ids 不会平移任何对象：要整体平移请省略 ids。',
         }
       }
+      const target = transformTargetLabel(document, args.ids)
+      const mode = args.mode
+      if (mode !== undefined) {
+        // mode 变换：计数由服务端同一个 planTransform 算（拆开 / 合并 / 组引用）。
+        const payload: TransformToolPayload = {
+          kind: 'translate',
+          targets: transformTargets(args.ids),
+          mode,
+          delta: parsed,
+        }
+        try {
+          const preview = previewTransform(document, payload)
+          return {
+            target,
+            changes: [
+              { field: '平移', to: formatDelta(parsed) },
+              { field: '共享节点', to: TRANSFORM_MODE_HINT[mode] },
+              { field: '受影响', to: transformCountsText('translate', preview.counts) },
+            ],
+            impact:
+              `将${transformCountsText('translate', preview.counts)}（Δt = ${formatDelta(parsed)}）；` +
+              '一条命令 = 一步撤销；现有求解结果将标记过期',
+            ...(preview.blocked.length === 0
+              ? {}
+              : {
+                  warning:
+                    `应用会被拒绝：${preview.blocked[0]?.message ?? '变换后文档会新出现 error'}。` +
+                    '请改位移或选择集。',
+                }),
+          }
+        } catch (error) {
+          return {
+            target,
+            changes: [{ field: '参数', to: messageOf(error) }],
+            warning: '参数或目标非法：修正后再调用，不要重试同一个调用。',
+          }
+        }
+      }
       const counts = translateMoveCounts(document, args.ids)
-      const target =
-        args.ids === undefined
-          ? '整个模型'
-          : `构件 ${args.ids.slice(0, 5).map((id) => `#${id}`).join('、')}${args.ids.length > 5 ? ` 等 ${args.ids.length} 个` : ''}`
       return {
         target,
         changes: [
@@ -1170,6 +1322,13 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         impact:
           `将平移 ${formatMoveCounts(counts)}（Δt = ${formatDelta(parsed)}）；` +
           '一条命令 = 一步撤销；现有求解结果将标记过期',
+        ...(mode === undefined
+          ? {
+              warning:
+                '不带 mode 时只改这些构件的几何：共享节点上的连接 / 锚点留在原坐标（强制分离语义）；' +
+                '要让共享坐标一起跟随，请给 mode = linked。',
+            }
+          : {}),
       }
     },
     execute(args) {
@@ -1179,6 +1338,36 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
         )
       }
       const delta = asPoint3([args.dx, args.dy, args.dz], '平移量 delta')
+      const mode = args.mode
+      if (mode !== undefined) {
+        const payload: TransformToolPayload = {
+          kind: 'translate',
+          targets: transformTargets(args.ids),
+          mode,
+          delta,
+        }
+        const { value, recorded, session } = runEdit(
+          deps,
+          (previous) => transformLabelOf('translate', payload, previous),
+          (analysis) => transformRequest(analysis, payload),
+          (result) => issuesText(result.ok ? [] : result.issues),
+        )
+        if (!value.ok) throw transformDomainError('translate')
+        const analysis = requireAnalysis(deps)
+        const counts = value.counts
+        return {
+          ...summarize(analysis, session, {
+            changed: changedEntitiesOf(counts),
+            ids: args.ids === undefined ? [] : [...args.ids],
+            fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+            recorded,
+            note:
+              `已平移${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
+              ` Δ=${formatDelta(delta)}（${transformCountsText('translate', counts)}）`,
+          }),
+          counts,
+        }
+      }
       const { value, recorded, session } = runEdit(
         deps,
         (previous) =>
@@ -1218,6 +1407,183 @@ function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
       }
     },
   })
+}
+
+/**
+ * 旋转工具（P7.9）：绕任意轴刚性旋转构件。
+ *
+ * 与 `translate_members` 的分工：平移回答"挪多远"，旋转回答"绕哪根轴、转多少
+ * 度、绕哪个中心"。两者共用同一套节点簇语义（`mode`）与同一份计数（
+ * 拆开 / 合并），因为"转一下"同样会让共享节点分裂。
+ *
+ * **不做镜像**：原地反射会改变截面手性与面角点绕向，产品里更常见的是镜像复制，
+ * 拆到后续任务（ADR-0047）。参数里也没有 scale——缩放不在本轮范围。
+ */
+function rotateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
+  const buildPayload = (args: {
+    readonly ids?: readonly number[]
+    readonly mode?: 'auto' | 'linked' | 'detach'
+    readonly pivot?: readonly number[]
+    readonly axis: readonly number[]
+    readonly angle: number
+  }): TransformToolPayload => {
+    if (args.ids !== undefined && args.ids.length === 0) {
+      throw new ToolDomainError(
+        'ids 为空数组：它不会旋转任何东西。要整体旋转请**省略** ids；只转部分构件请给出正整数 id。',
+      )
+    }
+    const axis = asPoint3(args.axis, '旋转轴 axis')
+    const pivot = args.pivot === undefined ? undefined : asPoint3(args.pivot, '旋转中心 pivot')
+    return {
+      kind: 'rotate',
+      targets: transformTargets(args.ids),
+      ...(args.mode === undefined ? {} : { mode: args.mode }),
+      ...(pivot === undefined ? {} : { pivot }),
+      axis,
+      angle: args.angle,
+    }
+  }
+
+  return defineTool({
+    name: 'struct.rotate_members',
+    impact: 'reversible',
+    description:
+      '绕任意轴**旋转**构件（整根刚性旋转：长度不变、截面方位角 beta 不变）。' +
+      '角度单位是**度**，右手定则为正（绕竖轴转平面常用 +90）。' +
+      'pivot 省略 = 选中对象的**包围盒中心**；显式给 [0,0,0] 才是绕全局原点。' +
+      'axis 是任意非零向量，例如绕竖轴 [0,0,1]。' +
+      '省略 ids = 整个模型；给 ids 只旋转这些构件。' +
+      'mode 决定共享节点怎么处理：auto（缺省，按引用是否全选决定整块移动 / 拆开）、' +
+      'linked（共享坐标上的全部引用一起跟随）、detach（只改选中对象）。' +
+      '支座 / 节点荷载锚在构件端，随构件走；组的节点引用会同步重写；旧求解结果会过期。' +
+      '一条命令 = 一步撤销；旋转后与其他节点重合会按 1e-6 m 自动合并；' +
+      '若让别的构件退化（零长度等）整条拒绝。' +
+      '**不做镜像**：原地镜像会改变截面手性与面角点绕向，改由后续的“镜像复制”能力提供。',
+    parameters: {
+      ids: {
+        type: 'array',
+        items: { type: 'number', integer: true },
+        description: '要旋转的构件 id 数组（正整数、非空、不重复）；**省略 = 整个模型**',
+      },
+      mode: TRANSFORM_MODE_PARAM,
+      pivot: OPTIONAL_POINT_PARAM(
+        '旋转中心 [x,y,z]（米，全局坐标）；省略 = 选中对象包围盒中心，[0,0,0] = 全局原点',
+      ),
+      axis: POINT_PARAM(
+        '旋转轴 [x,y,z]（任意非零向量，内部归一化；例如绕竖轴 [0,0,1]、绕全局 X 轴 [1,0,0]）',
+      ),
+      angle: {
+        type: 'number',
+        required: true,
+        description: '旋转角（度，右手定则为正；例如绕竖轴转平面 90）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ...EDIT_SUMMARY_FIELDS, ...MOVE_COUNT_FIELDS },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已旋转${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
+            ` ${String(Number(args.angle.toPrecision(6)))}°（${transformCountsText('rotate', value.counts)}）；${value.note}`,
+        },
+      ],
+    },
+    preview(args) {
+      let payload: TransformToolPayload
+      try {
+        payload = buildPayload(args)
+      } catch (error) {
+        return {
+          target: '旋转构件',
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数不完整：本工具不会凭空旋转任何对象。请补齐 axis / angle。',
+        }
+      }
+      const document = documentOf(deps)
+      if (document === undefined) return undefined
+      const target = transformTargetLabel(document, args.ids)
+      const pivotLabel =
+        payload.pivot === undefined ? '选中对象包围盒中心' : `${formatJointPoint(payload.pivot)} m`
+      try {
+        const preview = previewTransform(document, payload)
+        return {
+          target,
+          changes: [
+            { field: '角度', to: `${String(Number(args.angle.toPrecision(6)))}°` },
+            { field: '旋转轴', to: `[${payload.axis?.map((value) => String(Number(value.toPrecision(6)))).join(', ')}]` },
+            { field: '旋转中心', to: pivotLabel },
+            { field: '共享节点', to: TRANSFORM_MODE_HINT[payload.mode ?? 'auto'] },
+            { field: '受影响', to: transformCountsText('rotate', preview.counts) },
+          ],
+          impact:
+            `将${transformCountsText('rotate', preview.counts)}；一条命令 = 一步撤销；` +
+            '现有求解结果将标记过期',
+          ...(preview.blocked.length === 0
+            ? {}
+            : {
+                warning:
+                  `应用会被拒绝：${preview.blocked[0]?.message ?? '变换后文档会新出现 error'}。` +
+                  '请改角度 / 旋转中心 / 选择集。',
+              }),
+        }
+      } catch (error) {
+        return {
+          target,
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数或目标非法：修正后再调用，不要重试同一个调用。',
+        }
+      }
+    },
+    execute(args) {
+      const payload = buildPayload(args)
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) => transformLabelOf('rotate', payload, previous),
+        (analysis) => transformRequest(analysis, payload),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw transformDomainError('rotate')
+      const analysis = requireAnalysis(deps)
+      const counts = value.counts
+      return {
+        ...summarize(analysis, session, {
+          changed: changedEntitiesOf(counts),
+          ids: args.ids === undefined ? [] : [...args.ids],
+          fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+          recorded,
+          note:
+            `已旋转${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
+            ` ${String(Number(args.angle.toPrecision(6)))}°（${transformCountsText('rotate', counts)}）`,
+        }),
+        counts,
+      }
+    },
+  })
+}
+
+/**
+ * 变换目标的可读标签（`整个模型` / `构件 #1、#2 等 5 个`）。
+ *
+ * 预览里读不到文档时也能给出目标文本（不依赖文档），所以 id 列表就够；
+ * 构件名要从文档里查，这里用 `#id` 保持"与工具参数一一对应"。
+ */
+function transformTargetLabel(
+  document: ProjectDocument | undefined,
+  ids: readonly number[] | undefined,
+): string {
+  if (ids === undefined) return '整个模型'
+  const shown = ids.slice(0, 5).map((id) => `#${String(id)}`).join('、')
+  const rest = ids.length > 5 ? ` 等 ${String(ids.length)} 个` : ''
+  const missing = document === undefined
+    ? []
+    : ids.filter((id) => (document.members ?? []).every((member) => member.id !== id))
+  return missing.length === 0
+    ? `构件 ${shown}${rest}`
+    : `构件 ${shown}${rest}（其中 ${String(missing.length)} 个不在文档中）`
 }
 
 /* ────────────────────────────── 荷载编辑 ────────────────────────────── */
@@ -1443,6 +1809,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     listLoadsTool(deps),
     moveJointTool(deps),
     translateMembersTool(deps),
+    rotateMembersTool(deps),
     updateMemberTool(deps),
     updateMembersTool(deps),
     deleteMembersTool(deps),
@@ -1461,6 +1828,7 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.list_loads',
   'struct.move_joint',
   'struct.translate_members',
+  'struct.rotate_members',
   'struct.update_member',
   'struct.update_members',
   'struct.delete_members',

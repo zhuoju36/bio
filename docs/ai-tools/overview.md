@@ -21,7 +21,7 @@
 
 - 手册：`help.list`、`help.get`。
 - 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`。
-- 几何移动：`struct.translate_members`（整体或指定构件平移）、`struct.move_joint`（移动一个坐标簇）。
+- 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
 - 荷载：`struct.add_load`、`struct.remove_load`。
 - 求解/验算/结果：`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`。
@@ -52,4 +52,4 @@
 
 ## 相关工具（真实名）
 
-`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`
+`help.list`、`help.get`、`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`、`struct.run`、`struct.check`、`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.update_member`、`struct.update_members`、`struct.add_member`、`struct.delete_members`、`struct.add_load`、`struct.remove_load`、`struct.undo`、`struct.redo`、`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`、`struct.run_staged`、`struct.capacity`
