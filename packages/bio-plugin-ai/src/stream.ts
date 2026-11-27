@@ -230,6 +230,14 @@ export interface StreamCompletionOptions {
   readonly request: { readonly messages: readonly ChatMessage[]; readonly tools?: readonly unknown[] }
   readonly signal?: AbortSignal
   readonly onDelta?: (text: string) => void
+  /**
+   * 要求供应商返回合法 JSON 对象（OpenAI 兼容的 `response_format: json_object`）。
+   *
+   * 只给 planner / reviewer 用：它们的整个输出就是计划 / verdict JSON，真实模型
+   * 偶尔会漏掉围栏、在 JSON 前后写解释段，甚至输出非法 JSON。JSON 模式把
+   * "结构正确"从提示词约束升级为协议约束；工具调用仍可同时使用（已实测）。
+   */
+  readonly jsonMode?: boolean
   readonly fetchImpl?: StreamFetchLike
 }
 
@@ -254,6 +262,9 @@ export async function requestChatCompletionStream(
   if (options.request.tools !== undefined && options.request.tools.length > 0) {
     body['tools'] = options.request.tools
     body['tool_choice'] = 'auto'
+  }
+  if (options.jsonMode === true) {
+    body['response_format'] = { type: 'json_object' }
   }
 
   // 两个中止源取"或"：调用方主动停止（面板 / 关闭页面）与超时。
