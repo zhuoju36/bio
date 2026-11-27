@@ -67,8 +67,8 @@ test('创建请求体：立方体 1m / 圆柱 ⌀1m×1m，按已有体数排开'
     size: [...CYLINDER_SIZE],
     position: [3, 0, 0],
   })
-  assert.deepEqual(positionForIndex(-3), { x: 0, y: 0, z: 0 })
-  assert.deepEqual(positionForIndex(NaN), { x: 0, y: 0, z: 0 })
+  assert.deepEqual(positionForIndex(-3), [0, 0, 0])
+  assert.deepEqual(positionForIndex(NaN), [0, 0, 0])
   assert.throws(() => createBodyPayload('sphere'), /未知实体类型/)
 })
 
