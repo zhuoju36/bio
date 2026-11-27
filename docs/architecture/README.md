@@ -37,3 +37,43 @@ python3 docs/architecture/draw-struct-architecture.py
 
 脚本需要 Pillow 与文泉驿正黑（`/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc`）。
 架构变动时同步更新本 README 与脚本中的分层文字，再重新生成 PNG。
+
+## Profile 与平台公共底座的关系
+
+**结论：组合关系，不是继承，也不是代码分叉。**
+
+```
+平台公共底座（专业中立）
+  bio-core    插件运行时 / 能力图 / profile-layer-manifest 契约 / 工具注册表 / 命令·事件
+  bio-host    浏览器外壳 / 客户端插件装载 / API facade / 降级报告
+  bio-sdk     客户端与插件契约类型
+  bio-ui      设计令牌与面板原语   bio-i18n / bio-settings / bio-draft（通用图纸模型）
+        ▲ 提供扩展点（服务注册表 · 工具注册表 · 面板槽位 · 能力标签）
+        │ 单向依赖：底座 ← 专业包；底座源码不 import 任何 struct 包
+        │
+  profile = struct（声明式清单，不含实现）
+  BioProfile { id, name, description, layers: ProfileLayer[] }
+  ProfileLayer { bundle, manifests: PluginManifest[] }   ← 后层可覆盖/禁用前层
+        │
+  STRUCT_PROFILE = [ AI_LAYER, STRUCT_LAYER ]
+    ├ bio-plugin-struct-workbench   provides: structSolvers / structSpecializations
+    │                               / structMetrics / structAnalysis
+    ├ bio-plugin-struct-solver-femrs provides: structSolvers   requires: workbench
+    ├ bio-plugin-struct-multistory   provides: 特化/指标
+    ├ bio-plugin-struct              提供图纸提取（struct.extract）
+    ├ bio-plugin-struct-tools        只登记工具（struct.tools）
+    └ bio-plugin-files               纯客户端面板
+  AI_LAYER（bio-plugin-ai）是**平台公共层**，struct 与 cad-only 共用。
+```
+
+**四条边界规则**
+
+1. **底座不知道专业**：`bio-core`/`bio-host`/`bio-sdk`/`bio-ui` 不 import `bio-struct-*`；
+   专业包只依赖底座契约（服务面、工具协议、设计令牌）。
+2. **清单即装配**：profile 只声明 `entry/provides/capabilities/requires/client/config`；
+   装载顺序由能力图与注入推导，缺根时装配报告**如实失败/降级**，不靠隐式顺序。
+3. **同一时刻一个 active profile**：HTTP 层按 `capabilities` 决定挂载哪些端点（缺失返回 503）；
+   客户端按 `clientModules` 装载；切换 = `dispose → apply → 整页重载`，失败回滚，
+   选择持久化（`BIO_PROFILE` > `DATA_DIR/active-profile.json` > 默认 `struct`）。
+4. **专业隔离**：struct 故意不装 CAD；跨专业不混改文档。需要图纸能力时切 profile，
+   而不是在 struct 里塞一个 CAD 依赖。
