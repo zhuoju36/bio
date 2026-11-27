@@ -71,6 +71,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P152](docs/ui-mockups/real/p152-acceptance.mjs) | 右栏堆叠分区拖拽上限只由其它面板**当前实际高度**决定：折叠段按标题行（28px + 边框）计入、grow 段折叠不再扣 120；1600×1400、右栏可用 1251px 时结果段 636 → 1058 → 1150px | 21/21（`p152-acceptance.mjs`，端口 5213） |
 | [P150](docs/ui-mockups/real/p150-acceptance.mjs) | 服务端权威的结果持久化：每工况求解后写 `<DATA_DIR>/struct-results/<guid>/<inputHash>.bin.gz`（gzip + v8，按工况名合并）；重启后只打开项目即恢复 run/两工况/frame-stress；删单工况重写、清空结果=内存+磁盘同删、重启不复活；每 guid 保 3 版 / 全局 512 MiB 配额 | 29/29（`p150-acceptance.mjs`，端口 5212；结果 12.3 KB、保存 0.50–0.58 s、恢复 open 139 ms） |
 | [P149](docs/ui-mockups/real/p149-acceptance.mjs) | 跨间线荷载解析内力图：均布 → 二次弯矩、梯形 → 三次弯矩；端力闭包（不自洽不画）+ 自重均布残余推断；弯矩零点在精确位置切成两段、两侧纯色。示例简支梁 6 m：恒载 L/2=−45 kN·m、活载 L/2=−45 / L/4=−30.9375 kN·m、端弯矩 ±40 零点 s=0.5 | 44/44（`p149-acceptance.mjs`，端口 5210） |
 | [P148](docs/ui-mockups/real/p148-acceptance.mjs) | 结果页独立「框架应力」分组 + 四个分量按钮（轴向 / y 向剪 / z 向剪 / 冯米斯）：按框架截面应力给构件 i→j 渐变着色；Pa→MPa 色标、锁定态只读；柱轴向 `N/A` 手算对拍 | 66/66（`p148-acceptance.mjs`，端口 5209） |
@@ -112,6 +113,7 @@ bio/
 │   ├── ui-design-spec.md         ← **UI 设计规范（SSOT）：所有前端必须遵循**
 │   ├── ui-layer.md               ← UI 层（L5）设计
 │   ├── ui-plan.md                ← 界面路线与现状（含远期：桌面打包）
+│   ├── right-stack-height.md     ← 右栏堆叠分区的高度上限口径（P152）
 │   ├── ui-shared-components.md   ← UI 共享部分与基础插件
 │   ├── dwg-integration.md        ← DWG/DXF 集成调研与方案
 │   ├── cad-base-plugin.md        ← CAD 编辑作为基础插件

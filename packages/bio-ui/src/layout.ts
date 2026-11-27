@@ -60,11 +60,12 @@ export const DEFAULT_SLOT_SIZES = {
  * 与栏宽一样，尺寸来自鼠标坐标与持久化值，必须夹取：
  *
  *  - 下限 80：再矮就只剩标题行，拖拽手感像“拖没了”；
- *  - 上限 800：单段再高也没有意义，且把一次误拖（例如从 4K 屏切回笔记本）
- *    记成 3000px，会让整条右栏永远只在滚动。真正的上限由拖拽时的可用高度
- *    决定（{@link STACK_GROW_MIN_HEIGHT}），这里只是持久化的绝对护栏。
+ *  - 上限 4000：**只是持久化护栏**，避免一个越界值让整条右栏永远只在滚动。
+ *    拖拽/键盘的真实上限由**其它段当前实际高度 + 分隔条**决定（见 `shell.ts`
+ *    的 `clampSectionHeightForSlot`），所以不能写死成“单段再高没有意义”的
+ *    800：其它段折叠后，一段可以合理拉到整条右栏的高度。
  */
-export const STACK_SECTION_SIZE_LIMITS = { min: 80, max: 800 } as const
+export const STACK_SECTION_SIZE_LIMITS = { min: 80, max: 4000 } as const
 
 /**
  * 分段默认高度（px），按**分区 key** 查：属性表单行多，给得比分析高。
@@ -82,11 +83,15 @@ export const DEFAULT_STACK_SECTION_HEIGHTS: Readonly<Record<string, number>> = {
 export const DEFAULT_STACK_SECTION_HEIGHT = 220
 
 /**
- * 最后一段（`is-grow`）的**最小**高度（px）。
+ * 最后一段（`is-grow`）**展开时**的最小高度（px）。
  *
  * 拖动相邻分隔条时，外壳给下方 grow 段保留这个高度：窗口再矮也不会把最后
  * 一段压成 0（那等于内容消失且没有任何滚动补偿）。固定段总高超过可用高度时，
  * 由 stack body 整体滚动兜底（见 `styles.ts` 的 `.bio-slot.is-stack`）。
+ *
+ * 例外：grow 段**折叠**时只剩标题行（约 28px），此时不再扣这个保底——
+ * 否则“其它面板都折叠”仍被扣 120，目标段永远拉不到底（见 `shell.ts` 的
+ * `clampSectionHeightForSlot`）。
  */
 export const STACK_GROW_MIN_HEIGHT = 120
 

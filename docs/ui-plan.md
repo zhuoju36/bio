@@ -43,7 +43,7 @@
 | 3D 视口（点线/实体） | `bio-plugin-struct/client` | 三维支座/箭头/内力旗/变形叠加（实体模式） |
 | 工作平面（CPlane） | `bio-plugin-struct/client/workplane.js` | 网格跟随、`W` 循环（XY/XZ/YZ）、落点读数。**不做楼层锁定**——通用结构 profile 不含楼层概念，多高层插件尚未开始 |
 | 模型树（八组）+ 底栏四表 | `bio-plugin-struct-workbench/client` | 均虚拟化：10 万行只渲染 ~50 行 |
-| 右栏分段堆叠（属性/分析/结果/文件） | `bio-ui` stack 布局 | 段高固定（用户可拖分隔条、双击恢复）；最后一段吃剩余高度；内容超出在段内滚动，窗口不足时整栏滚动 |
+| 右栏分段堆叠（属性/分析/结果/文件） | `bio-ui` stack 布局 | 段高固定（用户可拖分隔条、双击恢复）；最后一段吃剩余高度；内容超出在段内滚动，窗口不足时整栏滚动。拖拽上限只由其它段**当前实际高度**决定（折叠段按标题行算），见 [right-stack-height.md](right-stack-height.md)（P152） |
 | AI 条（提案 → 确认 → 执行） | `bio-plugin-ai/client` | 只读直接执行；变更出提案 |
 | 属性/荷载/结果/校验问题 | `bio-plugin-struct-workbench/client` | 只读 + 部分引用编辑 |
 
