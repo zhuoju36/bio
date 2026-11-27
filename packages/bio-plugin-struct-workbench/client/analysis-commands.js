@@ -848,7 +848,10 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       tab: ANALYSIS_TAB,
       group: 'check',
       groupLabel: () => t('workbench.group.check'),
-      order: 20,
+      // 检查组排在求解组**之前**（P7.14）：先检查、再求解。
+      // 组顺序取组内最小 order（ribbon.ts 的 orderedGroups），所以这里必须
+      // 小于求解组的 9，而不是只跟同组的 balance-check 比大小。
+      order: 1,
       icon: ICONS.check,
       run() {
         void modelCheck()
@@ -860,7 +863,7 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
       tab: ANALYSIS_TAB,
       group: 'check',
       groupLabel: () => t('workbench.group.check'),
-      order: 21,
+      order: 2,
       icon: ICONS.balance,
       run() {
         balanceCheck()
