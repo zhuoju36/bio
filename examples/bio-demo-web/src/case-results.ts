@@ -57,8 +57,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** 解析成功的返回值（与失败共用 `ok` 判别）。 */
+export interface ParsedCaseResults {
+  readonly ok: true
+  readonly caseNames: readonly string[]
+}
+
 /**
- * 解析请求体并调用服务。
+ * 只解析请求体，不调用服务。
+ *
+ * P150 起接线要先删/重写持久化文件、成功后再删内存结果，所以"解析"与"执行"
+ * 必须能分开；HTTP 层拿解析结果去走带事务顺序的接线，而
+ * {@link caseResultsRequest} 仍是"解析 + 直接调用服务"的旧入口（单测与不需要
+ * 持久化的调用方继续用）。
  *
  * 两种写法都接受：
  * ```json
@@ -67,10 +78,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * ```
  * 批量形式是为"删整条链的结果"准备的；单条形式是右键菜单的最小请求。
  */
-export function caseResultsRequest(
-  service: Pick<StructAnalysisService, 'deleteCaseResults'>,
-  payload: unknown,
-): CaseResultsRemoved | CaseResultsFailure {
+export function parseCaseResultsRequest(payload: unknown): ParsedCaseResults | CaseResultsFailure {
   if (!isRecord(payload)) return fail('request-invalid', '请求体必须是 JSON 对象。', 'body')
   const action = payload['action']
   if (action !== 'remove') {
@@ -106,26 +114,57 @@ export function caseResultsRequest(
       'caseName',
     )
   }
-  let run: AnalysisRun
-  try {
-    run = service.deleteCaseResults(names)
-  } catch (error) {
-    const message = messageOf(error)
-    const code = message.includes('没有结果可删除')
-      ? 'case-result-missing'
-      : message.includes('已过期')
-        ? 'result-stale'
-        : message.includes('还没有成功求解')
-          ? 'no-result'
-          : 'case-result-invalid'
-    return fail(code, message, code === 'result-stale' ? 'result' : 'caseName')
-  }
+  return { ok: true, caseNames: names }
+}
+
+/**
+ * 把服务异常翻成可操作错误（HTTP 层与带持久化的接线共用这一份分类）。
+ *
+ * 分类只做**可操作性**区分：没有结果 / 已过期 / 没算过 / 其它。字段定位里
+ * `result-stale` 指向 `result`（是结果过期，不是工况名写错）。
+ */
+export function caseResultsFailureOf(error: unknown): CaseResultsFailure {
+  const message = messageOf(error)
+  const code = message.includes('没有结果可删除')
+    ? 'case-result-missing'
+    : message.includes('已过期')
+      ? 'result-stale'
+      : message.includes('还没有成功求解')
+        ? 'no-result'
+        : 'case-result-invalid'
+  return fail(code, message, code === 'result-stale' ? 'result' : 'caseName')
+}
+
+/** 删除成功响应：把服务返回的状态表带回去（界面立刻重画徽标）。 */
+export function caseResultsSuccess(
+  caseNames: readonly string[],
+  run: Pick<AnalysisRun, 'result'>,
+): CaseResultsRemoved {
   return {
     ok: true,
     action: 'remove',
-    caseNames: names,
+    caseNames,
     statuses: Object.fromEntries(
       Object.entries(run.result.statuses ?? {}).map(([name, status]) => [name, String(status)]),
     ),
+  }
+}
+
+/**
+ * 解析请求体并**直接**调用服务（P150 之前的入口）。
+ *
+ * 不带持久化事务：需要"先删/重写结果文件、成功后再删内存"的接线请用
+ * `result-persistence.ts` 的 `deleteCaseResults`（它复用同一份解析与错误分类）。
+ */
+export function caseResultsRequest(
+  service: Pick<StructAnalysisService, 'deleteCaseResults'>,
+  payload: unknown,
+): CaseResultsRemoved | CaseResultsFailure {
+  const parsed = parseCaseResultsRequest(payload)
+  if (!parsed.ok) return parsed
+  try {
+    return caseResultsSuccess(parsed.caseNames, service.deleteCaseResults(parsed.caseNames))
+  } catch (error) {
+    return caseResultsFailureOf(error)
   }
 }
