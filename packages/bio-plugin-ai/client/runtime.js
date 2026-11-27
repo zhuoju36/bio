@@ -61,6 +61,8 @@ const DEFAULT_MAX_STEPS = 8
 const DEFAULT_ROLE_MAX_STEPS = 6
 /** 复核最多轮数（needs_revision 后可修复的轮次）。 */
 const MAX_REVIEW_ROUNDS = 2
+/** 只读任务并发上限（写任务仍然独占）。 */
+const MAX_CONCURRENT_READS = 2
 
 /** 异常 → 一行可显示文本。 */
 function messageOf(error) {
@@ -169,10 +171,10 @@ export function createSessionRuntime(options = {}) {
     void promise.finally(() => pendingAppends.delete(promise))
   }
 
-  const syncMessages = () => {
+  const syncMessages = (messages = state.history) => {
     if (session === null) return
     try {
-      const promise = Promise.resolve(session.syncMessages(state.history)).catch(() => null)
+      const promise = Promise.resolve(session.syncMessages(messages)).catch(() => null)
       pendingAppends.add(promise)
       void promise.finally(() => pendingAppends.delete(promise))
     } catch {
@@ -240,8 +242,10 @@ export function createSessionRuntime(options = {}) {
     } catch (error) {
       // 角色 turn 的异常折成"这一步失败"，由执行器决定重试/暂停；
       // 往上抛会让整个计划以未捕获异常结束，用户只看到一句网络错误。
-      emit({ type: 'error', role, taskId, message: messageOf(error) })
-      return { status: 'error', text: messageOf(error), messages: [] }
+      // 用户停止导致的 abort 不是错误：静默返回 stopped，别在界面刷红字。
+      const stopped = stopRequested || (error instanceof Error && error.name === 'AbortError')
+      if (!stopped) emit({ type: 'error', role, taskId, message: messageOf(error) })
+      return { status: stopped ? 'stopped' : 'error', text: messageOf(error), messages: [] }
     } finally {
       emit({ type: 'role_finished', role, label: ROLE_LABELS[role], taskId })
     }
@@ -264,11 +268,16 @@ export function createSessionRuntime(options = {}) {
     state.pendingAgent = null
     state.pendingTurnId = null
     state.lastTurn = { id: turnId, status: 'running', startedAt: now() }
+    // 用户消息先同步到快照：刷新/关页面时，服务端至少要能恢复
+    // "用户说了什么、turn 停在哪里"，而不是只剩一个空的 interrupted 标记。
+    // 注意**不能**把它先塞进 state.history：agent.run 会再追加一次当前 user，
+    // 历史里就会出现两条同样的指令（刷新恢复时可见）。
     emit({ type: 'turn_started', turnId, text })
     append([
       { type: 'turn_started', data: { turnId, text } },
       { type: 'session_note', data: { text: '队长开始一轮对话' } },
     ])
+    syncMessages([...state.history, { role: 'user', content: text }])
     try {
       const result = await agent.run(text, {
         history: state.history,
@@ -284,10 +293,13 @@ export function createSessionRuntime(options = {}) {
       finishTurn(turnId, result, text)
       return result
     } catch (error) {
-      emit({ type: 'error', message: messageOf(error) })
-      append([{ type: 'session_note', data: { text: `turn 失败：${messageOf(error)}` } }])
-      finishTurn(turnId, { status: 'error', messages: [] }, text)
-      return { status: 'error', text: messageOf(error), messages: [] }
+      const stopped = stopRequested || (error instanceof Error && error.name === 'AbortError')
+      if (!stopped) {
+        emit({ type: 'error', message: messageOf(error) })
+        append([{ type: 'session_note', data: { text: `turn 失败：${messageOf(error)}` } }])
+      }
+      finishTurn(turnId, { status: stopped ? 'stopped' : 'error', messages: [] }, text)
+      return { status: stopped ? 'stopped' : 'error', text: messageOf(error), messages: [] }
     } finally {
       if (state.lastTurn?.id === turnId && state.lastTurn.status === 'running') {
         state.lastTurn = { ...state.lastTurn, status: 'finished' }
@@ -371,6 +383,9 @@ export function createSessionRuntime(options = {}) {
 
   /** turn 收尾：历史、事件、消息同步，然后自动发 followup。 */
   const finishTurn = (turnId, result, text) => {
+    // 旧的 turn 收尾迟到（例如停止后新 turn 已经开跑）：丢掉它的状态写入，
+    // 只保留已经 emit 的流式内容，避免把新 turn 的界面冲成"已停止"。
+    if (state.lastTurn !== null && state.lastTurn.id !== turnId) return
     const status = result?.status ?? 'done'
     const stopped = status === 'stopped'
     const waiting = status === 'proposal'
@@ -465,7 +480,7 @@ export function createSessionRuntime(options = {}) {
         return result
       } catch (error) {
         const stopped = stopRequested || (error instanceof Error && error.name === 'AbortError')
-        emit({ type: 'error', message: messageOf(error) })
+        if (!stopped) emit({ type: 'error', message: messageOf(error) })
         state.pendingAgent = null
         state.pendingTurnId = null
         finishTurn(turnId, { status: stopped ? 'stopped' : 'error', messages: [] })
@@ -520,6 +535,7 @@ export function createSessionRuntime(options = {}) {
       try {
         emit({ type: 'turn_started', role: 'planner', text, planMode: true })
         append([{ type: 'turn_started', role: 'planner', data: { text, planMode: true } }])
+        syncMessages([...state.history, { role: 'user', content: text }])
         const result = await runRoleTurn({
           role: 'planner',
           userMessage: buildPlanUserMessage(text),
@@ -678,7 +694,15 @@ export function createSessionRuntime(options = {}) {
     return { ok: true }
   }
 
-  /** 执行器：DAG 调度 + 预算 + 失败暂停。 */
+  /**
+   * 执行器：DAG 调度 + 预算 + 失败暂停。
+   *
+   * 并发规则（由调度器判定，执行器只负责填满槽位）：
+   * - 只读任务最多 **2 路并发**（`claimable()` 返回最多 2 条）；
+   * - 写任务串行且**独占**：有任务在跑时不会启动写任务，写任务在跑时也不启动
+   *   任何其它任务（文档锁语义）；
+   * - 依赖满足才启动；失败重试 1 次后暂停并汇报。
+   */
   const executePlan = async () => {
     const plan = state.plan
     if (plan === null || state.scheduler === null) return { ok: false, error: '没有可执行的计划' }
@@ -705,6 +729,16 @@ export function createSessionRuntime(options = {}) {
       emit({ type: 'plan_paused', reason, plan, tasks: state.taskStatus })
     }
 
+    /** 在跑的任务：taskId → Promise<{task, outcome}>。只读最多 2 条。 */
+    const inflight = new Map()
+    const startTask = (task) => {
+      const promise = executeTask(task, { completed })
+        .then((outcome) => ({ task, outcome }))
+        .catch((error) => ({ task, outcome: { reason: messageOf(error) } }))
+        .finally(() => inflight.delete(task.id))
+      inflight.set(task.id, promise)
+    }
+
     try {
       for (;;) {
         if (stopRequested) {
@@ -713,25 +747,39 @@ export function createSessionRuntime(options = {}) {
           emit({ type: 'plan_halted', plan, tasks: state.taskStatus })
           return { ok: false, status: 'stopped' }
         }
-        const budget = budgetExceeded()
-        if (budget !== null) {
-          pause(budget)
-          return { ok: false, status: 'paused', reason: budget }
+        // 预算只在没有在跑任务时判：不能把已经开始的 turn 从中间砍掉
+        if (inflight.size === 0) {
+          const budget = budgetExceeded()
+          if (budget !== null) {
+            pause(budget)
+            return { ok: false, status: 'paused', reason: budget }
+          }
         }
-        const task = scheduler.next()
-        if (task === null) break
-        const outcome = await executeTask(task, { completed })
-        if (outcome === 'stopped') {
+        if (inflight.size < MAX_CONCURRENT_READS) {
+          for (const task of scheduler.claimable()) {
+            if (inflight.size >= MAX_CONCURRENT_READS) break
+            if (task.writes && inflight.size > 0) break
+            startTask(task)
+            if (task.writes) break
+          }
+        }
+        if (inflight.size === 0) break
+        const settled = await Promise.race([...inflight.values()])
+        if (stopRequested || settled.outcome === 'stopped') {
+          // 让其它在跑的只读任务也收到 abort 后收尾，避免留下未登记状态
+          await Promise.allSettled([...inflight.values()])
           scheduler.halt()
           setPlanStatus('halted', '用户停止')
           emit({ type: 'plan_halted', plan, tasks: state.taskStatus })
           return { ok: false, status: 'stopped' }
         }
-        if (outcome !== 'done') {
-          pause(outcome.reason ?? '任务失败')
-          return { ok: false, status: 'paused', reason: outcome.reason }
+        if (settled.outcome === 'done') {
+          completed.add(settled.task.id)
+          continue
         }
-        completed.add(task.id)
+        pause(settled.outcome.reason ?? '任务失败')
+        await Promise.allSettled([...inflight.values()])
+        return { ok: false, status: 'paused', reason: settled.outcome.reason }
       }
 
       if (scheduler.planState() === 'done' || allTasksDone(plan, state.taskStatus)) {
@@ -959,6 +1007,15 @@ export function createSessionRuntime(options = {}) {
       abort?.abort()
     } catch {
       // 已经 abort
+    }
+    // 等当前 turn / 计划执行真正收尾，再对外宣布"已停止"。
+    // 否则旧的 finishTurn 会在新 turn 开始之后才跑，把新 turn 的状态/历史冲掉。
+    if (activeRun !== null) {
+      try {
+        await activeRun
+      } catch {
+        // 停止路径上的异常不再上抛
+      }
     }
     if (state.scheduler !== null && (state.planStatus === 'running' || state.planStatus === 'approved')) {
       state.scheduler.halt()
