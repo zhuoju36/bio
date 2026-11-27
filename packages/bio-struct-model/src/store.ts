@@ -3909,7 +3909,7 @@ function parseMirrorPlane(raw: unknown): { readonly plane: MirrorPlane; readonly
   const length = Math.hypot(rawNormal[0], rawNormal[1], rawNormal[2])
   if (!Number.isFinite(length) || !(length > 0)) {
     throw new Error(
-      '镜像平面的法向 normal 不能是零向量：没有确定的镜像面。' +
+      '镜像平面 plane.normal 不能是零向量：没有确定的镜像面。' +
         'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
     )
   }
