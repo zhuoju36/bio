@@ -1,0 +1,422 @@
+/**
+ * `POST /api/struct/export-dxf` 的**契约测试**（P6.4）。
+ *
+ * 锁的是"一次导出能不能被信任"的决策点：
+ *
+ *  - 成功返回的 base64 字节可被 `draft_io.read_drawing` **原样读回**，图元 /
+ *    图层 / 坐标与转换层一致；
+ *  - 锁定态**允许**导出（只读命令，不占撤销栈、不改文档）；
+ *  - 缺内核 / 旧产物缺 `write_dxf` → 503 + 构建 / 配置步骤；
+ *  - 选择范围的未知构件 id、非法单位 / 图层模式 / 布尔选项 → 400；
+ *  - 空模型 / 无可表达几何 → 422 并带回 skipped 原因。
+ *
+ * 内核用真实的 draft-rs 产物；找不到时整组 skip（契约测试用替身 writer 覆盖，
+ * 但"字节能被 read_drawing 读回"必须用真 wasm 验证）。
+ */
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
+import type { DraftDocument } from '@zhuoju36/bio-draft'
+import type { Point3, ProjectDocument, SixDof } from '@zhuoju36/bio-struct-analysis'
+import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+
+import {
+  DXF_EXPORT_ENDPOINT,
+  createDxfWriter,
+  dxfExportRequest,
+  resetDxfWriterCache,
+} from './dxf-export.ts'
+import type {
+  DxfExportRequestOptions,
+  DxfExportResponse,
+  DxfExportService,
+  DxfWriter,
+} from './dxf-export.ts'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const MODULE_CANDIDATES = [
+  resolve(HERE, '../../../draft-rs/pkg/draft_io.js'),
+  resolve(HERE, '../../../../draft-rs/pkg/draft_io.js'),
+  resolve(HERE, '../../../../../draft-rs/pkg/draft_io.js'),
+  resolve(process.cwd(), '../draft-rs/pkg/draft_io.js'),
+]
+const MODULE_PATH = MODULE_CANDIDATES.find((candidate) => existsSync(candidate))
+const SKIP =
+  MODULE_PATH === undefined ? '未找到 draft-io 的 wasm 产物（先在 draft-rs 构建）' : false
+
+const CUBE: readonly Point3[] = [
+  [30, 0, 0],
+  [31, 0, 0],
+  [31, 1, 0],
+  [30, 1, 0],
+  [30, 0, 1],
+  [31, 0, 1],
+  [31, 1, 1],
+  [30, 1, 1],
+]
+
+const SURFACE_CORNERS: readonly [Point3, Point3, Point3, Point3] = [
+  [0, 0, 4],
+  [4, 0, 4],
+  [4, 3, 4],
+  [0, 3, 4],
+]
+
+const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, nu: 0.2, density: 2500 }
+const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect' as const, params: { b: 0.4, h: 0.4 } }
+const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
+
+function fixtureDocument(): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: '0123456789012345678901' as ProjectDocument['guid'],
+    name: 'P6.4 混合模型',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 10,
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        name: 'F1',
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+        sectionId: FRAME_SECTION.id,
+        materialId: C30.id,
+        groupIds: [1, 2],
+      },
+      {
+        id: 2,
+        kind: 'surface',
+        name: 'S1',
+        points: [SURFACE_CORNERS[0], SURFACE_CORNERS[2]],
+        corners: SURFACE_CORNERS,
+        sectionId: SURFACE_SECTION.id,
+        materialId: C30.id,
+        groupIds: [1],
+      },
+      {
+        id: 3,
+        kind: 'solid',
+        name: 'V1',
+        points: [CUBE[0]!, CUBE[7]!],
+        vertices: CUBE,
+        materialId: C30.id,
+        groupIds: [2],
+      },
+      {
+        id: 4,
+        kind: 'frame',
+        name: 'F2',
+        points: [
+          [6, 0, 4],
+          [6, 3, 4],
+        ],
+        materialId: C30.id,
+      },
+    ],
+    sections: [FRAME_SECTION, SURFACE_SECTION],
+    materials: [C30],
+    groups: [
+      { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },
+      { id: 2, kind: 'zone', name: 'B 区', membership: 'explicit', attributes: {} },
+    ],
+    supports: [{ id: 1, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],
+    links: [
+      {
+        id: 1,
+        name: 'L1',
+        positions: [
+          [10, 0, 0],
+          [13, 0, 0],
+        ],
+        stiffness: [1e6, 0, 0, 0, 0, 0] as SixDof,
+      },
+    ],
+    isolatedNodes: [[20, 0, 0]],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+}
+
+interface Harness {
+  readonly service: DxfExportService
+  readonly writer: DxfWriter
+}
+
+function harness(document: ProjectDocument = fixtureDocument()): Harness {
+  return {
+    service: { document: () => document },
+    writer: createDxfWriter({ DXF_MODULE: MODULE_PATH ?? '<missing>' }),
+  }
+}
+
+function request(
+  payload: unknown,
+  options: Partial<DxfExportRequestOptions> & { readonly writer?: DxfWriter; readonly doc?: ProjectDocument } = {},
+): Promise<DxfExportResponse> {
+  const base = harness(options.doc ?? fixtureDocument())
+  return dxfExportRequest({
+    payload,
+    ...(options.service === undefined ? { service: base.service } : { service: options.service }),
+    writer: options.writer ?? base.writer,
+    ...(options.locked === undefined ? {} : { locked: options.locked }),
+  })
+}
+
+function bytesOf(response: DxfExportResponse): Uint8Array {
+  assert.equal(response.body.ok, true)
+  if (!response.body.ok) throw new Error('unreachable')
+  assert.match(response.body.bytesBase64, /^[A-Za-z0-9+/]+={0,2}$/)
+  return new Uint8Array(Buffer.from(response.body.bytesBase64, 'base64'))
+}
+
+async function readback(bytes: Uint8Array): Promise<DraftDocument> {
+  const backend = createDraftNodeBackend({ modulePath: MODULE_PATH! })
+  return createDraftService(backend).open(bytes)
+}
+
+const ALL = {
+  scope: 'all',
+  units: 'm',
+  layerMode: 'kind',
+  includeLinks: true,
+  includeSupports: true,
+  includeNodes: true,
+} as const
+
+test('端点常量：与路由一致', () => {
+  assert.equal(DXF_EXPORT_ENDPOINT, '/api/struct/export-dxf')
+})
+
+test('导出成功：200 + bytesBase64 + stats / layers / skipped；字节可被 read_drawing 读回', { skip: SKIP }, async () => {
+  const response = await request(ALL)
+  assert.equal(response.status, 200, JSON.stringify(response.body))
+  const body = response.body
+  assert.equal(body.ok, true)
+  if (!body.ok) return
+
+  assert.equal(body.format, 'dxf')
+  assert.equal(body.filename, 'P6.4 混合模型.dxf')
+  assert.ok(body.bytes > 1000, `DXF 字节数应 > 1000，实际 ${body.bytes}`)
+  assert.equal(body.stats.members, 4) // 框架 ×2 + 面 ×1 + 体块 ×1
+  assert.equal(body.stats.bySource.solid, 1)
+  assert.equal(body.stats.bySource.link, 1)
+  assert.equal(body.stats.bySource.support, 1)
+  assert.ok(body.stats.entities > 0)
+  assert.ok(body.layers.some((layer) => layer.name === 'FRAME'))
+  assert.ok(body.skipped.some((entry) => entry.code === 'solid-face-not-exported'))
+  assert.ok(body.notes.some((note) => note.includes('二维')))
+
+  const bytes = bytesOf(response)
+  const drawing = await readback(bytes)
+  assert.equal(drawing.format, 'dxf')
+  assert.equal(drawing.skipped, 0, '写出的图元都应在 draft-io 支持的范围内')
+  assert.equal(drawing.entities().length, body.stats.entities)
+  // 默认图层 "0" + 导出的 6 个图层
+  assert.equal(drawing.layers.length, body.layers.length + 1)
+
+  const line = drawing.entities().find((entity) => entity.kind === 'line' && entity.layer === 'FRAME')
+  assert.ok(line !== undefined)
+  assert.ok(
+    line.points.every((value, index) => Math.abs(value - [0, 0, 6, 0][index]!) < 1e-9),
+    JSON.stringify(line.points),
+  )
+  const polyline = drawing.entities().find(
+    (entity) => entity.kind === 'polyline' && entity.layer === 'SURFACE',
+  )
+  assert.ok(polyline !== undefined)
+  assert.deepEqual(polyline.points, [0, 0, 4, 0, 4, 3, 0, 3, 0, 0])
+})
+
+test('锁定态允许导出（只读命令，不因模型锁拒绝）', { skip: SKIP }, async () => {
+  const response = await request(ALL, { locked: true })
+  assert.equal(response.status, 200)
+  assert.equal(response.body.ok, true)
+})
+
+test('选择范围：只导所选构件；未知 id → 400', { skip: SKIP }, async () => {
+  const selected = await request({
+    ...ALL,
+    scope: 'selection',
+    memberIds: [1],
+  })
+  assert.equal(selected.status, 200, JSON.stringify(selected.body))
+  if (!selected.body.ok) return
+  assert.equal(selected.body.stats.members, 1)
+  assert.equal(selected.body.stats.bySource.frame, 1)
+  assert.equal(selected.body.stats.bySource.surface, undefined)
+  assert.equal(selected.body.stats.bySource.solid, undefined)
+  // L1 两端不在框架 1 的结点上（10,0 / 13,0），连接不导出
+  assert.equal(selected.body.stats.bySource.link, undefined)
+  // 支座 1 锚在框架 1 的 i 端
+  assert.equal(selected.body.stats.bySource.support, 1)
+
+  const unknown = await request({ ...ALL, scope: 'selection', memberIds: [9999] })
+  assert.equal(unknown.status, 400)
+  assert.equal(unknown.body.ok, false)
+  if (!unknown.body.ok) {
+    assert.equal(unknown.body.error.code, 'dxf-member-ids-unknown')
+    assert.match(unknown.body.error.message, /#9999/)
+  }
+})
+
+test('mm 单位：坐标 ×1000，可读回', { skip: SKIP }, async () => {
+  const response = await request({ ...ALL, units: 'mm' })
+  assert.equal(response.status, 200)
+  const drawing = await readback(bytesOf(response))
+  const line = drawing.entities().find((entity) => entity.kind === 'line' && entity.layer === 'FRAME')
+  assert.ok(line !== undefined)
+  assert.deepEqual(line.points, [0, 0, 6000, 0])
+})
+
+test('三种图层模式：kind / section / group 的图层名与计数', { skip: SKIP }, async () => {
+  const kind = await request(ALL)
+  assert.equal(kind.status, 200)
+  if (!kind.body.ok) return
+  const kindNames = kind.body.layers.map((layer) => layer.name)
+  assert.ok(kindNames.includes('FRAME') && kindNames.includes('SURFACE') && kindNames.includes('SOLID'))
+
+  const section = await request({ ...ALL, layerMode: 'section' })
+  assert.equal(section.status, 200)
+  if (!section.body.ok) return
+  const sectionNames = section.body.layers.map((layer) => layer.name)
+  assert.ok(sectionNames.includes('FRAME-10'))
+  assert.ok(sectionNames.includes('SURFACE-11'))
+  // 框架 2 没有截面
+  assert.ok(sectionNames.includes('FRAME-UNSET'))
+
+  const group = await request({ ...ALL, layerMode: 'group' })
+  assert.equal(group.status, 200)
+  if (!group.body.ok) return
+  const groupNames = group.body.layers.map((layer) => layer.name)
+  assert.ok(groupNames.includes('GROUP-1'))
+  assert.ok(groupNames.includes('GROUP-2'))
+  assert.ok(groupNames.includes('UNGROUPED'))
+  assert.ok(group.body.notes.some((note) => note.includes('多个编组')))
+})
+
+test('缺内核 → 503 + 构建 / 配置指引', async () => {
+  const response = await request(ALL, {
+    writer: {
+      ok: false,
+      code: 'dxf-module-missing',
+      message: '未配置 DXF 内核：请设置 DXF_MODULE=.../draft_io.js',
+    },
+  })
+  assert.equal(response.status, 503)
+  assert.equal(response.body.ok, false)
+  if (!response.body.ok) {
+    assert.equal(response.body.error.code, 'dxf-module-missing')
+    assert.match(response.body.error.message, /DXF_MODULE/)
+  }
+})
+
+test('旧产物缺 write_dxf → 503（不是 422 模型错误）', async () => {
+  const response = await request(ALL, {
+    writer: {
+      ok: true,
+      modulePath: '<old>',
+      write: () => {
+        throw new Error('draft-io 产物不支持写出（缺少 write_dxf）——请重新生成 wasm')
+      },
+    },
+  })
+  assert.equal(response.status, 503)
+  assert.equal(response.body.ok, false)
+  if (!response.body.ok) {
+    assert.equal(response.body.error.code, 'dxf-write-unsupported')
+    assert.match(response.body.error.message, /wasm-pack/)
+  }
+})
+
+test('写字节失败（其它原因）→ 422 dxf-write-failed', async () => {
+  const response = await request(ALL, {
+    writer: {
+      ok: true,
+      modulePath: '<broken>',
+      write: () => {
+        throw new Error('第 0 个图元的类型不支持写出')
+      },
+    },
+  })
+  assert.equal(response.status, 422)
+  assert.equal(response.body.ok, false)
+  if (!response.body.ok) assert.equal(response.body.error.code, 'dxf-write-failed')
+})
+
+test('错误参数：scope / units / layerMode / 布尔选项 / 选择范围缺 memberIds 都 400', async () => {
+  const cases: readonly [unknown, string][] = [
+    [{ ...ALL, scope: 'viewport' }, 'dxf-scope-invalid'],
+    [{ ...ALL, units: 'ft' }, 'dxf-units-invalid'],
+    [{ ...ALL, layerMode: 'color' }, 'dxf-layer-mode-invalid'],
+    [{ ...ALL, includeLinks: 'yes' }, 'dxf-export-option-invalid'],
+    [{ ...ALL, scope: 'selection' }, 'dxf-member-ids-invalid'],
+    [{ ...ALL, memberIds: [1] }, 'dxf-member-ids-unexpected'],
+    [{ ...ALL, scope: 'selection', memberIds: [0] }, 'dxf-member-ids-invalid'],
+  ]
+  for (const [payload, code] of cases) {
+    const response = await request(payload)
+    assert.equal(response.status, 400, `${code}: ${JSON.stringify(response.body)}`)
+    assert.equal(response.body.ok, false)
+    if (!response.body.ok) assert.equal(response.body.error.code, code)
+  }
+  const notObject = await request('not-an-object')
+  assert.equal(notObject.status, 400)
+  if (!notObject.body.ok) assert.equal(notObject.body.error.code, 'request-invalid')
+})
+
+test('能力缺失 / 没有文档：503 / 409', async () => {
+  const noCapability = await dxfExportRequest({
+    payload: ALL,
+    writer: createDxfWriter({ DXF_MODULE: MODULE_PATH ?? '<missing>' }),
+  })
+  assert.equal(noCapability.status, 503)
+  if (!noCapability.body.ok) assert.equal(noCapability.body.error.code, 'capability-missing')
+
+  const noDocument = await request(ALL, {
+    service: {
+      document: () => {
+        throw new Error('还没有打开文档')
+      },
+    },
+  })
+  assert.equal(noDocument.status, 409)
+  if (!noDocument.body.ok) assert.equal(noDocument.body.error.code, 'document-missing')
+})
+
+test('空模型 / 无几何可导出 → 422 dxf-nothing-to-export + 跳过原因', async () => {
+  const empty: ProjectDocument = {
+    ...fixtureDocument(),
+    members: [],
+    links: [],
+    supports: [],
+    isolatedNodes: [],
+  }
+  const response = await request(ALL, { doc: empty })
+  assert.equal(response.status, 422)
+  assert.equal(response.body.ok, false)
+  if (!response.body.ok) {
+    assert.equal(response.body.error.code, 'dxf-nothing-to-export')
+    assert.match(response.body.error.message, /没有可写出的几何/)
+  }
+})
+
+test('构建与路由不得共用同一个 writer 缓存污染（reset 后仍可用）', { skip: SKIP }, async () => {
+  resetDxfWriterCache()
+  const response = await request(ALL)
+  assert.equal(response.status, 200)
+})
