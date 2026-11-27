@@ -84,7 +84,8 @@ function model(
     readonly loadCases?: NonNullable<StructModel['loadCases']>
     readonly patterns?: readonly LoadPattern[]
     readonly supports?: StructModel['supports']
-    readonly sections?: StructModel['sections']
+    readonly frameSections?: StructModel['frameSections']
+    readonly surfaceSections?: StructModel['surfaceSections']
   } = {},
 ): StructModel {
   return {
@@ -94,7 +95,8 @@ function model(
     loadCases: patch.loadCases ?? linearCase(),
     patterns: patch.patterns ?? [DEFAULT_PATTERN],
     supports: patch.supports ?? [],
-    ...(patch.sections === undefined ? {} : { sections: patch.sections }),
+    ...(patch.frameSections === undefined ? {} : { frameSections: patch.frameSections }),
+    ...(patch.surfaceSections === undefined ? {} : { surfaceSections: patch.surfaceSections }),
   }
 }
 
@@ -525,7 +527,8 @@ test('派生 solid：自动约束 / 铰接提示（warning）——纯实体与�
         },
       ],
       // 框架需要截面：塞一个矩形截面定义（体块本身不读它）。
-      sections: [{ id: 1, name: '梁', shape: 'rect', params: { b: 0.3, h: 0.3 } }],
+      frameSections: [{ id: 1, name: '梁', shape: 'rect', params: { b: 0.3, h: 0.3 } }],
+      surfaceSections: [],
     }),
   )
   const hinged = mixed.warnings.find((warning) => warning.code === 'solid-frame-connection-hinged')

@@ -9,7 +9,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -29,7 +29,7 @@ import { StructModelStore } from './store.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
@@ -99,7 +99,8 @@ function baseDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [COLUMN_SECTION],
+    frameSections: [COLUMN_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [SUPPORT],

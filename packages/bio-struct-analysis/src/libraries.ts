@@ -17,7 +17,7 @@
  *
  * ### 一、导入即快照，不是引用
  *
- * 从库选一条 → 物理量**完整写入** `MaterialDef` / `SectionDef`，并用 `origin`
+ * 从库选一条 → 物理量**完整写入** `MaterialDef` / `FrameSectionDef`，并用 `origin`
  * 记下来源。文档里不存"指向库条目"的指针。
  *
  * 为什么必须复制：
@@ -72,7 +72,7 @@ import type {
   DefinitionOrigin,
   MaterialDef,
   MaterialKind,
-  SectionDef,
+  FrameSectionDef,
   SectionProperties,
   SectionShape,
 } from './document.ts'
@@ -129,8 +129,8 @@ export interface MaterialLibraryEntry {
  * 一条截面库条目：几何与特性，**不含材料、不含强度**。
  *
  * `entryId` 是稳定标识（`'HW300x300'`），会原样写进 `origin.entryId`，
- * **同时成为文档里的 `SectionDef.name`**；`name` 只是库选择列表的显示名。
- * `params` 与 `SectionDef.params` 同形（单位**米**，界面显示 mm 是 UI 的事）；
+ * **同时成为文档里的 `FrameSectionDef.name`**；`name` 只是库选择列表的显示名。
+ * `params` 与 `FrameSectionDef.params` 同形（单位**米**，界面显示 mm 是 UI 的事）；
  * `properties` 给出时 `A/Iu/Iv/J` 必须齐全且为正。
  */
 export interface SectionLibraryEntry {
@@ -343,14 +343,14 @@ function assertLibrarySpec(library: unknown): asserts library is LibrarySpec {
 export type MaterialSnapshot = Omit<MaterialDef, 'id' | 'origin'>
 
 /** 截面定义里可以被库提供的那部分（不含 id/origin）。 */
-export type SectionSnapshot = Omit<SectionDef, 'id' | 'origin'>
+export type SectionSnapshot = Omit<FrameSectionDef, 'id' | 'origin'>
 
 /** 材料定义参与"物理量是否相同"比较的字段（与文档校验器同一口径）。 */
 export type MaterialPhysics = Pick<MaterialDef, 'E' | 'nu' | 'density' | 'alphaT'>
 
 /** 截面定义参与"是否同一条定义"比较的字段（与文档校验器同一口径）。 */
 export type SectionGeometry = Pick<
-  SectionDef,
+  FrameSectionDef,
   'shape' | 'params' | 'properties' | 'principalAngle' | 'outline'
 >
 
@@ -403,7 +403,7 @@ export function materialFromLibrary(
 }
 
 /**
- * 把截面库条目**复制**成 `SectionDef`（不含 `id`）并写 `origin`。
+ * 把截面库条目**复制**成 `FrameSectionDef`（不含 `id`）并写 `origin`。
  *
  * `params`、`properties` 与 `outline` 做一层复制：库的条目对象通常被多个调用方共享，
  * 不复制的话，任何一处改动库数据都会改到已导入的文档实体，
@@ -574,10 +574,10 @@ function sectionEntryProblems(entry: SectionLibraryEntry): readonly string[] {
   if (shape === 'composite') {
     // 组合截面需要 `parts`，而库条目（`SectionLibraryEntry`）没有这个字段：
     // 导入后只会得到一张没有分区的空壳，派生时才发现"算不出来"。
-    // 这里**显式拒绝**，并指向正确的构造方式（直接在文档里建 SectionDef）。
+    // 这里**显式拒绝**，并指向正确的构造方式（直接在文档里建 FrameSectionDef）。
     problems.push(
       '组合截面不能来自截面库：库条目没有 parts 字段，导入只会得到没有分区的空壳；' +
-        '请直接在文档里创建 shape = composite 的 SectionDef 并给出 parts' +
+        '请直接在文档里创建 shape = composite 的 FrameSectionDef 并给出 parts' +
         '（复合截面是"几何构成 + 材料"的组合，不是一种可复用的标准型号）',
     )
   } else if (!includesValue(SECTION_SHAPES, shape)) {

@@ -36,7 +36,8 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   SectionProperties,
   Support,
   SupportAxes,
@@ -83,14 +84,14 @@ import { StructModelStore } from './store.ts'
  * 构件只给 `sectionId`/`materialId`。缺引用、缺属性一律显式失败，不猜值。
  */
 
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
@@ -102,7 +103,8 @@ const C30: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: 3.0e10 }
 function portalFrame(): StructModel {
   return {
     name: '门式刚架',
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       {
@@ -187,7 +189,8 @@ test('派生：重合的端点合并为同一结点', () => {
 test('派生：容差内的坐标视为同一点', () => {
   const model: StructModel = {
     name: '容差',
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] },
@@ -231,7 +234,8 @@ test('派生：截面来自 params（按形状公式算 A/Iu/Iv/J），方向由
 function singleMemberProps(points: readonly [Point3, Point3]): Readonly<Record<string, unknown>> {
   const model: StructModel = {
     name: '单杆截面方向',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points }],
   }
@@ -349,7 +353,8 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
   // `hashAnalysisModel` 算过的：水平 / 竖直构件的 IR 只要有一位变化，这里就失败。
   const horizontal: StructModel = {
     name: '逐位基准',
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] }],
   }
@@ -369,7 +374,8 @@ test('派生：水平梁 / 竖直柱的 props 与 inputHash 逐位不变（v=ex�
 
   const vertical: StructModel = {
     name: '逐位基准',
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [0, 0, 4]] }],
   }
@@ -450,7 +456,7 @@ test('派生：竖直柱（向下）的截面基是内核右手基（v = (0,−1
 })
 
 test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params 覆盖', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '圆形 500',
     shape: 'circle',
@@ -459,7 +465,8 @@ test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params
   }
   const model: StructModel = {
     name: '特性截面',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -475,7 +482,7 @@ test('派生：截面直接给 properties 时输出 A/Iu/Iv/J，且不被 params
 })
 
 test('派生：properties 与 params 同时给出时 properties 优先，不混用两套截面', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '矩形 300×600（带特性）',
     shape: 'rect',
@@ -484,7 +491,8 @@ test('派生：properties 与 params 同时给出时 properties 优先，不混�
   }
   const model: StructModel = {
     name: '双来源',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -522,7 +530,7 @@ test('派生：形状路径写 WplU/WplV（m³）且参与 inputHash（改塑性
 })
 
 test('派生：properties 给出 WplU/WplV 时原样转写（properties 权威），非法值显式失败', () => {
-  const sectionWith = (properties: SectionProperties): SectionDef => ({
+  const sectionWith = (properties: SectionProperties): FrameSectionDef => ({
     id: 9,
     name: '矩形 300×600（带塑性模量）',
     shape: 'rect',
@@ -531,7 +539,8 @@ test('派生：properties 给出 WplU/WplV 时原样转写（properties 权威�
   })
   const modelWith = (properties: SectionProperties): StructModel => ({
     name: '显式塑性模量',
-    sections: [sectionWith(properties)],
+    frameSections: [sectionWith(properties)],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -559,7 +568,7 @@ test('派生：properties 给出 WplU/WplV 时原样转写（properties 权威�
 })
 
 test('派生：properties 缺 A/Iu/Iv/J 时显式失败', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '坏特性',
     shape: 'rect',
@@ -569,7 +578,8 @@ test('派生：properties 缺 A/Iu/Iv/J 时显式失败', () => {
   }
   const model: StructModel = {
     name: '坏特性',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -579,10 +589,11 @@ test('派生：properties 缺 A/Iu/Iv/J 时显式失败', () => {
 })
 
 test('派生：矩形截面缺 b/h 时显式失败并说明补什么', () => {
-  const section: SectionDef = { id: 9, name: '缺尺寸', shape: 'rect', params: { b: 0.3 } }
+  const section: FrameSectionDef = { id: 9, name: '缺尺寸', shape: 'rect', params: { b: 0.3 } }
   const model: StructModel = {
     name: '缺尺寸',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -599,10 +610,11 @@ test('派生：形状未知且没有 properties 时显式失败，并列出可�
     name: '旧形状名',
     shape: 'H',
     params: { h: 0.3, b: 0.3, tw: 0.01, tf: 0.015 },
-  } as unknown as SectionDef
+  } as unknown as FrameSectionDef
   const model: StructModel = {
     name: '未知形状',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -618,10 +630,11 @@ test('派生：形状未知且没有 properties 时显式失败，并列出可�
 })
 
 test('派生：circle 只给 params 也能算（不再要求写死 properties）', () => {
-  const section: SectionDef = { id: 9, name: '圆形 500', shape: 'circle', params: { d: 0.5 } }
+  const section: FrameSectionDef = { id: 9, name: '圆形 500', shape: 'circle', params: { d: 0.5 } }
   const model: StructModel = {
     name: '圆形',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 9, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -636,7 +649,8 @@ test('派生：circle 只给 params 也能算（不再要求写死 properties）
 test('派生：构件缺 sectionId 时显式失败，不按默认截面处理', () => {
   const model: StructModel = {
     name: '缺截面',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -648,19 +662,21 @@ test('派生：构件缺 sectionId 时显式失败，不按默认截面处理', 
 test('派生：sectionId 悬空时显式失败', () => {
   const model: StructModel = {
     name: '悬空截面',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   }
-  assert.throws(() => deriveAnalysisModel(model), /不存在的截面 999/)
+  assert.throws(() => deriveAnalysisModel(model), /不存在的框架截面 999/)
 })
 
 test('派生：构件缺 materialId 时显式失败，不猜 E', () => {
   const model: StructModel = {
     name: '缺材料',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, points: [[0, 0, 4], [6, 0, 4]] },
@@ -672,7 +688,8 @@ test('派生：构件缺 materialId 时显式失败，不猜 E', () => {
 test('派生：materialId 悬空时显式失败', () => {
   const model: StructModel = {
     name: '悬空材料',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, materialId: 999, points: [[0, 0, 4], [6, 0, 4]] },
@@ -687,7 +704,8 @@ test('派生：材料缺 E 或 E 非法时显式失败，绝不猜一个值', ()
   const missingE = { id: 6, name: '坏材料', kind: 'concrete' } as unknown as MaterialDef
   const modelWithMissing: StructModel = {
     name: '缺 E',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [missingE],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -711,13 +729,12 @@ test('派生：材料缺 E 或 E 非法时显式失败，绝不猜一个值', ()
 /**
  * 板截面：`params.thickness` 是壳厚的**唯一**来源。
  *
- * 形状名仍写 `rect` 只是标识：壳派生只读 `thickness`，不按形状算 A/Iu/Iv/J
- * （文档校验器对"只被板/墙引用"的截面不要求 b/h，见 validate-document.ts）。
+ * 面截面（`surfaceSections`）没有 `shape`——面派生只读厚度，接口上就不给
+ * "填形状尺寸"留位置（ADR-0045）。
  */
-const SLAB_SECTION: SectionDef = {
+const SLAB_SECTION: SurfaceSectionDef = {
   id: 7,
   name: '板 t=200',
-  shape: 'rect',
   params: { thickness: 0.2 },
 }
 
@@ -733,7 +750,8 @@ const SLAB_CORNERS = [
 function slabModel(patch: Partial<StructModel> = {}): StructModel {
   return {
     name: '板',
-    sections: [SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {
@@ -788,7 +806,8 @@ test('派生：板 → shell4，4 个结点来自显式 corners，props 为 E / 
 test('派生：墙 → shell4，材料给了 ν 时用材料值，不被 0.2 覆盖', () => {
   const model: StructModel = {
     name: '墙',
-    sections: [{ id: 8, name: '墙 t=300', shape: 'rect', params: { thickness: 0.3 } }],
+    frameSections: [],
+    surfaceSections: [{ id: 8, name: '墙 t=300', params: { thickness: 0.3 } }],
     materials: [{ ...C30, nu: 0.25 }],
     members: [
       {
@@ -911,7 +930,9 @@ test('派生：corners 相邻点重合 / 共线时显式失败（不退化成零
 
 test('派生：板/墙截面缺 params.thickness 时显式失败，不按 b/h 猜', () => {
   const model = slabModel({
-    sections: [BEAM_SECTION],
+    // 面截面只有厚度口径：给了一个空 params 的面截面，派生必须显式失败。
+    frameSections: [],
+    surfaceSections: [{ id: 5, name: '无厚度面截面', params: {} }],
     members: [
       {
         id: 1,
@@ -932,9 +953,8 @@ test('派生：板/墙截面缺 params.thickness 时显式失败，不按 b/h �
 test('派生：板/墙截面厚度非正 / NaN 时显式失败', () => {
   for (const thickness of [0, -0.2, Number.NaN]) {
     const model = slabModel({
-      sections: [
-        { id: 9, name: '坏板截面', shape: 'rect', params: { thickness } },
-      ],
+      frameSections: [],
+      surfaceSections: [{ id: 9, name: '坏板截面', params: { thickness } }],
       members: [
         {
           id: 1,
@@ -978,10 +998,9 @@ test('派生：shell4 的 points 必须恰好是两个对角角点（4 个会被
  * load-only 不派生 `shell4`，壳厚对它没有意义；文档校验也按 behavior 区分
  * （见 validate-document.test.ts）。这里用它钉住"派生真的没读截面"。
  */
-const VIRTUAL_SECTION: SectionDef = {
+const VIRTUAL_SECTION: SurfaceSectionDef = {
   id: 8,
   name: '虚面（不参刚，无壳厚）',
-  shape: 'rect',
   params: {},
 }
 
@@ -1008,7 +1027,8 @@ function rectangularVirtualModel(width: number, height: number, patch: Partial<S
   ]
   return {
     name: '虚面导荷',
-    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
     materials: [C30],
     members: [
       {
@@ -1098,7 +1118,8 @@ test('load-only：只被虚面用到的孤立结点被剔除（不带进刚度�
   // 若保留就是零刚度孤立结点，femrs 会得到奇异矩阵。
   const model: StructModel = {
     name: '孤立结点',
-    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
     materials: [C30],
     members: [
       {
@@ -1166,7 +1187,8 @@ test('load-only → structural 对比：元素数 4→5、虚面变成 shell4（
   const base = virtualSlabModel()
   const structural: StructModel = {
     ...base,
-    sections: [BEAM_SECTION, SLAB_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [SLAB_SECTION],
     members: base.members.map((member) => {
       if (member.id !== 1) return member
       // 切换成 shell：把只导荷的 surface.behavior='none' 去掉，走缺省 shell。
@@ -1494,7 +1516,8 @@ test('导荷：相邻两块虚面共享一根梁时逐条累加（同一梁上�
   ]
   const model: StructModel = {
     name: '两块虚面共享梁',
-    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
     materials: [C30],
     members: [
       {
@@ -1610,7 +1633,8 @@ test('导荷（虚墙 local-z）：法向面荷载按边投影到梁/柱，合�
   ]
   const model: StructModel = {
     name: '虚墙导荷',
-    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
     materials: [C30],
     members: [
       {
@@ -1698,7 +1722,8 @@ test('导荷（双向板 + 变截面梁）：桩号与导荷折点取并集，�
   const base = rectangularVirtualModel(6, 4)
   const model: StructModel = {
     ...base,
-    sections: [BEAM_SECTION, VIRTUAL_SECTION, TAPER_ROOT_SECTION, TAPER_TIP_SECTION],
+    frameSections: [BEAM_SECTION, TAPER_ROOT_SECTION, TAPER_TIP_SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
     members: base.members.map((member) =>
       member.id === 2
         ? {
@@ -1802,7 +1827,8 @@ test('导荷：单构件切分超过 8 段时显式失败（不静默少切、�
   }
   const model: StructModel = {
     name: '四块虚墙共用一根柱',
-    sections: [BEAM_SECTION, VIRTUAL_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [VIRTUAL_SECTION],
     materials: [C30],
     members,
     patterns: [
@@ -1852,7 +1878,8 @@ test('派生：体块缺 vertices 显式拒绝、未知种类显式拒绝；框�
   // solid 是可派生种类（顶点 4 / 8 点），但**没有 vertices 就不能猜几何**。
   const solid: StructModel = {
     name: 'solid',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'solid', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
@@ -1863,7 +1890,8 @@ test('派生：体块缺 vertices 显式拒绝、未知种类显式拒绝；框�
 
   const unknown = {
     name: 'unknown',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'truss', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
@@ -1874,7 +1902,8 @@ test('派生：体块缺 vertices 显式拒绝、未知种类显式拒绝；框�
   // 同一根一维构件在新 schema 下就是 frame，按 frame3d 派生。
   const frame: StructModel = {
     name: 'frame',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 0], [6, 0, 0]] },
@@ -1909,7 +1938,8 @@ test('派生：可自定义规则（例如把板映射到自定义单元类型�
 test('派生：frame3d 要求恰好 2 个控制点，3/4 个不再拖到求解器才拒绝', () => {
   const model: StructModel = {
     name: '三控制点梁',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       {
@@ -1931,7 +1961,8 @@ test('派生：frame3d 要求恰好 2 个控制点，3/4 个不再拖到求解�
 test('派生：坐标必须是有限数值，NaN 不会静默通过', () => {
   const model: StructModel = {
     name: 'NaN 坐标',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [Number.NaN, 0, 4]] },
@@ -1943,7 +1974,8 @@ test('派生：坐标必须是有限数值，NaN 不会静默通过', () => {
 test('派生：points 为 null 时抛可操作错误，不是原生 TypeError', () => {
   const model = {
     name: '坏 points',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: null }],
   } as unknown as StructModel
@@ -1961,7 +1993,8 @@ test('派生：members 为 null 时抛可操作错误，指出字段名', () => 
 test('派生：控制点不足时显式失败', () => {
   const model: StructModel = {
     name: '坏构件',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [{ id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 0]] }],
   }
@@ -1995,7 +2028,8 @@ test('坐标量化：跨量化边界的两点不合并，即使欧氏距离小�
   // 这正是 nodeKey 用逐轴量化而非欧氏距离的原因，派生必须与校验器一致。
   const model: StructModel = {
     name: '量化边界',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0.0000004, 0, 0], [6, 0, 0]] },
@@ -2065,7 +2099,7 @@ const CFST_A_EQ = CFST_N * CFST_A_STEEL + CFST_A_CORE
 const CFST_I_EQ = CFST_N * CFST_I_STEEL + CFST_I_CORE
 const CFST_AS_EQ = CFST_N * 0.5 * CFST_A_STEEL + 0.9 * CFST_A_CORE
 
-const CFST_SECTION: SectionDef = {
+const CFST_SECTION: FrameSectionDef = {
   id: 20,
   name: 'CFST Φ400×12',
   shape: 'composite',
@@ -2085,7 +2119,8 @@ const CFST_SECTION: SectionDef = {
 function cfstModel(memberMaterialId: number, steelE = CFST_STEEL.E): StructModel {
   return {
     name: 'CFST 柱',
-    sections: [CFST_SECTION],
+    frameSections: [CFST_SECTION],
+    surfaceSections: [],
     materials: [CFST_CONCRETE, { ...CFST_STEEL, E: steelE }],
     members: [
       {
@@ -2173,13 +2208,14 @@ test('派生（复合截面）：改一块分区的材料 E 会改变 inputHash�
 })
 
 test('派生（复合截面）：给 properties 时走权威值，不做换算也不写 composite 明细', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     ...CFST_SECTION,
     properties: { A: 0.2, Iu: 0.003, Iv: 0.003, J: 0.006 },
   }
   const model: StructModel = {
     ...cfstModel(CFST_CONCRETE.id),
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
   }
   const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
   assert.equal(propertyOf(props, 'A'), 0.2)
@@ -2188,7 +2224,7 @@ test('派生（复合截面）：给 properties 时走权威值，不做换算�
 })
 
 test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 includes-open 且钢的扭转贡献 < 5%', () => {
-  const srcSection: SectionDef = {
+  const srcSection: FrameSectionDef = {
     id: CFST_SECTION.id,
     name: 'SRC 600×800 + H400×400',
     shape: 'composite',
@@ -2204,7 +2240,8 @@ test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 include
   }
   const model: StructModel = {
     ...cfstModel(CFST_CONCRETE.id),
-    sections: [srcSection],
+    frameSections: [srcSection],
+    surfaceSections: [],
   }
   const props = deriveAnalysisModel(model).model.elements[0]!.props ?? {}
 
@@ -2240,7 +2277,7 @@ test('派生（复合截面）：SRC 用居中 H 型钢可算，J 标记 include
 })
 
 test('派生（复合截面）：整体开口组合（两块 H，无闭口/实心分区）显式失败', () => {
-  const pureOpen: SectionDef = {
+  const pureOpen: FrameSectionDef = {
     id: CFST_SECTION.id,
     name: '整体开口组合',
     shape: 'composite',
@@ -2262,7 +2299,8 @@ test('派生（复合截面）：整体开口组合（两块 H，无闭口/实�
   }
   const model: StructModel = {
     ...cfstModel(CFST_CONCRETE.id),
-    sections: [pureOpen],
+    frameSections: [pureOpen],
+    surfaceSections: [],
   }
   assert.throws(() => deriveAnalysisModel(model), /整体开口截面/u)
   assert.throws(() => deriveAnalysisModel(model), /properties/u)
@@ -3441,28 +3479,28 @@ test(
 
 /* ───────────────────────── 变截面：派生细分 ───────────────────────── */
 
-const TAPER_ROOT_SECTION: SectionDef = {
+const TAPER_ROOT_SECTION: FrameSectionDef = {
   id: 11,
   name: '变截面根部 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
 
-const TAPER_TIP_SECTION: SectionDef = {
+const TAPER_TIP_SECTION: FrameSectionDef = {
   id: 12,
   name: '变截面端部 300×300',
   shape: 'rect',
   params: { b: 0.3, h: 0.3 },
 }
 
-const TAPER_MID_SECTION: SectionDef = {
+const TAPER_MID_SECTION: FrameSectionDef = {
   id: 13,
   name: '变截面中部 300×450',
   shape: 'rect',
   params: { b: 0.3, h: 0.45 },
 }
 
-const TAPER_CIRCLE_SECTION: SectionDef = {
+const TAPER_CIRCLE_SECTION: FrameSectionDef = {
   id: 14,
   name: '圆截面 D300',
   shape: 'circle',
@@ -3484,12 +3522,13 @@ function taperedCantilever(
 ): StructModel {
   return {
     name: '变截面悬臂',
-    sections: [
+    frameSections: [
       TAPER_ROOT_SECTION,
       TAPER_TIP_SECTION,
       TAPER_MID_SECTION,
       TAPER_CIRCLE_SECTION,
     ],
+    surfaceSections: [],
     materials: [TAPER_MATERIAL],
     members: [
       {
@@ -3634,7 +3673,8 @@ test('变截面：中间结点走 nodeKey 合并（与其它构件端点重合�
   // at=0.5 → x=3 处加一根柱，端点与变截面梁的中间结点重合。
   const model: StructModel = {
     ...base,
-    sections: [...(base.sections ?? []), COLUMN_SECTION],
+    frameSections: [...(base.frameSections ?? []), COLUMN_SECTION],
+    surfaceSections: [],
     members: [
       ...base.members,
       {
@@ -3866,7 +3906,8 @@ test('soleElementOf：单段构件返回唯一单元，变截面构件显式抛�
 function restraintCantilever(support: Support): StructModel {
   return {
     name: '支座派生',
-    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10 }],
     members: [
       {
@@ -4762,10 +4803,8 @@ test('派生：非 frame 构件带应变 → 显式拒绝（strain-element-unsup
         ],
       },
     ],
-    sections: [
-      ...base.sections,
-      { id: 6, name: '板 150', shape: 'rect', params: { b: 1, h: 0.15, thickness: 0.15 } },
-    ],
+    frameSections: [...base.frameSections],
+    surfaceSections: [{ id: 6, name: '板 150', params: { thickness: 0.15 } }],
     patterns: [
       {
         ...firstPattern(base),
@@ -4817,7 +4856,8 @@ test('变截面：单构件总段数 > 256 → 派生显式失败（桩号与份
 function orientedCantilever(member: Record<string, unknown> = {}): StructModel {
   return {
     name: '截面朝向悬臂',
-    sections: [ORIENT_SECTION],
+    frameSections: [ORIENT_SECTION],
+    surfaceSections: [],
     materials: [ORIENT_MATERIAL],
     members: [
       {
@@ -5016,7 +5056,7 @@ test('截面朝向：纤维数值积分对拍 Iy/Iz/Iyz（< 1e-8，含 Richardso
 
 test('截面朝向：beta 与 principalAngle 相加（非对称角钢，用 sectionAngle=0 判别符号）', () => {
   // 不等边角钢：Iu≠Iv 且 principalAngle≈0.414866 rad（斜主轴，非对称截面）。
-  const angleSection: SectionDef = {
+  const angleSection: FrameSectionDef = {
     id: 33,
     name: 'L 120×80×10',
     shape: 'angle',
@@ -5024,7 +5064,8 @@ test('截面朝向：beta 与 principalAngle 相加（非对称角钢，用 sect
   }
   const model = (beta: number): StructModel => ({
     name: '角钢朝向',
-    sections: [angleSection],
+    frameSections: [angleSection],
+    surfaceSections: [],
     materials: [ORIENT_MATERIAL],
     members: [
       {
@@ -5122,7 +5163,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
   )
 
   // 板 / 墙：beta 与 offsets 都没有对应的自由度；派生入口再拦一次。
-  const shellSection: SectionDef = {
+  const shellSection: FrameSectionDef = {
     id: 34,
     name: '板厚 200',
     shape: 'rect',
@@ -5154,7 +5195,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
 })
 
 test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被拦，不等内核 NOT_IMPLEMENTED', () => {
-  const angleSection: SectionDef = {
+  const angleSection: FrameSectionDef = {
     id: 41,
     name: 'L 120×80×10',
     shape: 'angle',
@@ -5162,7 +5203,8 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
   }
   const model: StructModel = withCaseAnalysis({
     name: '非线性斜主轴',
-    sections: [angleSection],
+    frameSections: [angleSection],
+    surfaceSections: [],
     materials: [ORIENT_MATERIAL],
     members: [
       {
@@ -5192,7 +5234,7 @@ test('共旋单元：形状公式给出的斜主轴（angle）在派生期就被
   )
 })
 
-const ORIENT_SECTION: SectionDef = {
+const ORIENT_SECTION: FrameSectionDef = {
   id: 31,
   name: '朝向矩形 400×200',
   shape: 'rect',
@@ -5506,7 +5548,8 @@ function fullDocumentWithPatternKind(kind: LoadCaseKind): ProjectDocument {
         ],
       },
     ],
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -5611,13 +5654,14 @@ test('温度梯度：frame3d 从形状参数取截面高度并写进 sectionDept
 
 test('温度梯度：properties.h 优先于形状参数（显式特性是权威）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
-  const customSection: SectionDef = {
+  const customSection: FrameSectionDef = {
     ...BEAM_SECTION,
     properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 1e-4, h: 0.5 },
   }
   const withExplicitHeight: ProjectDocument = {
     ...doc,
-    sections: [COLUMN_SECTION, customSection],
+    frameSections: [COLUMN_SECTION, customSection],
+    surfaceSections: [],
     patterns: [
       {
         ...firstPattern(doc),
@@ -5676,7 +5720,7 @@ test('温度梯度：普通矩形截面的 alpha 非法（0 / 负）→ 显式�
 test('温度梯度：截面高度取不到 → 显式失败（不按矩形等效 sqrt(12·I/A) 反算）', () => {
   const doc = fullDocumentWithPatternKind('temperature')
   // 显式特性 + params 缺 h：派生按 properties 算刚度，但没有可用的截面高度。
-  const noHeightSection: SectionDef = {
+  const noHeightSection: FrameSectionDef = {
     id: 5,
     name: '自定义截面（未给高度）',
     shape: 'rect',
@@ -5685,7 +5729,8 @@ test('温度梯度：截面高度取不到 → 显式失败（不按矩形等效
   }
   const withoutHeight: ProjectDocument = {
     ...doc,
-    sections: [COLUMN_SECTION, noHeightSection],
+    frameSections: [COLUMN_SECTION, noHeightSection],
+    surfaceSections: [],
     patterns: [
       {
         ...firstPattern(doc),
@@ -5929,7 +5974,8 @@ test('回归：dead / live / wind / snow 被引用时可打开、可派生，不
 function lineLoadOnBeam(direction: LoadDirection): StructModel {
   return {
     name: '线荷载方向',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 5, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -5997,7 +6043,7 @@ test('local-y / local-z 线荷载照常派生（守卫只挡轴向分量，不�
  * `principalAngle` 显式给出时覆盖形状公式的几何值（`sectionProps` 的约定），
  * 且不改变 Iu/Iv——所以三组夹具只有 `sectionAngle = beta + principalAngle` 不同。
  */
-const BETA_ANGLE_SECTION: SectionDef = {
+const BETA_ANGLE_SECTION: FrameSectionDef = {
   id: 35,
   name: 'L 200×100×20（β 与 φp 同向夹具）',
   shape: 'angle',
@@ -6010,7 +6056,8 @@ function betaAngleProps(options: {
 }): Readonly<Record<string, unknown>> {
   const model: StructModel = {
     name: 'β 与主轴转角',
-    sections: [{ ...BETA_ANGLE_SECTION, principalAngle: options.principalAngle }],
+    frameSections: [{ ...BETA_ANGLE_SECTION, principalAngle: options.principalAngle }],
+    surfaceSections: [],
     materials: [ORIENT_MATERIAL],
     members: [
       {
@@ -6116,7 +6163,8 @@ function plateWithCorners(
 ): StructModel {
   return {
     name: '板',
-    sections: [SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {
@@ -6139,7 +6187,8 @@ function wallWithCorners(
 ): StructModel {
   return {
     name: '墙',
-    sections: [SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {
@@ -6357,7 +6406,7 @@ test('面荷载：派生出的面内牵引 ElementLoad 通过 IR 校验（能力
  * 三个构件同截面同材料，三个施工阶段逐段激活并施加该段自重（ADR-0022 §八
  * 算例 A 的模型；本文件只验派生结构，不求解）。
  */
-const STAGE_SECTION: SectionDef = {
+const STAGE_SECTION: FrameSectionDef = {
   id: 4,
   // 注意：截面名进单元 props（`section`），因此它参与 inputHash；
   // 下面的 47434354 基线是用这个名字抓的，改名会让基线失去意义。
@@ -6377,7 +6426,8 @@ const STAGE_MATERIAL: MaterialDef = {
 function stagedCantilever(): StructModel {
   return {
     name: '三段悬臂（阶段）',
-    sections: [STAGE_SECTION],
+    frameSections: [STAGE_SECTION],
+    surfaceSections: [],
     materials: [STAGE_MATERIAL],
     members: [
       { id: 1, kind: 'frame', sectionId: 4, materialId: 6, points: [[0, 0, 0], [3, 0, 0]] },

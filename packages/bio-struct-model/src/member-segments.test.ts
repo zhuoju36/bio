@@ -28,13 +28,13 @@ import type {
   DocumentLoadCase,
   LoadPattern,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import { StructModelStore } from './store.ts'
 
-const SECTION: SectionDef = { id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
+const SECTION: FrameSectionDef = { id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }
 
 /** 一根框架构件的最小文档；额外字段按构件覆盖。 */
 function documentOf(
@@ -54,7 +54,8 @@ function documentOf(
     codes: [],
     nextId: 100,
     members,
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [
       { id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 },
     ],
@@ -444,7 +445,8 @@ test('store：segments:1 写入时规范化删除；segments:4 保留', () => {
   const store = new StructModelStore({
     name: '规范化',
     members: [frame()],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [{ id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }],
   })
   store.updateMember(1, { segments: 1 }, 'patch')

@@ -17,7 +17,7 @@ import type { StructModel } from './model.ts'
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
 
-const SLAB_SECTION = { id: 7, name: '板 t=200', shape: 'rect' as const, params: { thickness: 0.2 } }
+const SLAB_SECTION = { id: 7, name: '板 t=200', params: { thickness: 0.2 } }
 const C30 = { id: 6, name: 'C30', kind: 'concrete' as const, E: 3.0e10, density: 2500 }
 
 /** 三角面：corners[0] / corners[1] / corners[2]，锚点 = corners[0] / corners[2]。 */
@@ -37,7 +37,8 @@ const QUAD = [
 function triangleModel(patch: Partial<StructModel> = {}): StructModel {
   return {
     name: '三角面',
-    sections: [SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {
@@ -56,7 +57,8 @@ function triangleModel(patch: Partial<StructModel> = {}): StructModel {
 function quadModel(patch: Partial<StructModel> = {}): StructModel {
   return {
     name: '四角面',
-    sections: [SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {

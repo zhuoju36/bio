@@ -20,7 +20,7 @@ import type {
   NodalLoad,
   Point3,
   Restraint,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -43,14 +43,14 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
@@ -71,7 +71,8 @@ const C30_DENSE: MaterialDef = { ...C30, density: 2500 }
 function frame(extra: Partial<StructModel> = {}): StructModel {
   return {
     name: '门式刚架',
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       {
@@ -683,10 +684,9 @@ test('线荷载：q=0 显式失败，不产出全零 ElementLoad', () => {
 /* ───────────────────── 面荷载 → 壳单元法向压力（T19） ───────────────────── */
 
 /** 板截面：壳派生只读 params.thickness（与 derive.test.ts 的板截面同一约定）。 */
-const SURFACE_SLAB_SECTION: SectionDef = {
+const SURFACE_SLAB_SECTION: SurfaceSectionDef = {
   id: 7,
   name: '板 t=200',
-  shape: 'rect',
   params: { thickness: 0.2 },
 }
 
@@ -724,7 +724,8 @@ function plateModel(
 ): StructModel {
   return {
     name: '板',
-    sections: [SURFACE_SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SURFACE_SLAB_SECTION],
     materials: [C30],
     members: [
       {
@@ -1149,10 +1150,11 @@ test('材料：density 进入单元 props（自重的前提）', () => {
  */
 
 /** 单根梁夹具：只给一个截面定义，构件引用它。 */
-function singleBeam(section: SectionDef): StructModel {
+function singleBeam(section: FrameSectionDef): StructModel {
   return {
     name: '单梁',
-    sections: [section],
+    frameSections: [section],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: section.id, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
@@ -1192,7 +1194,7 @@ test('截面：矩形 b/h 路径按 κ·A 输出 Asu/Asv（κ = 5/6，与内核�
 })
 
 test('截面：properties 给了 Asu/Asv 时原样使用（不当成 κ·A 近似）', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: 'HW300 近似',
     shape: 'h',
@@ -1213,7 +1215,7 @@ test('截面：properties 给了 Asu/Asv 时原样使用（不当成 κ·A 近�
 })
 
 test('截面：properties 没给剪切面积时按 κ·A 兜底（矩形精确、H/箱形是近似）', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '特性截面',
     shape: 'circle',
@@ -1426,7 +1428,8 @@ test('端到端：门式刚架走 from(doc) → derive → validate → femrs，
   //    恒载走**线荷载**、风载走**结点荷载**，正好把两条映射链都带进真实求解。
   const document: StructModel = {
     name: '门式刚架（端到端）',
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     // 自重工况要求材料有质量密度；C30_DENSE = 2500 kg/m³。
     materials: [C30_DENSE],
     members: [
@@ -1719,7 +1722,8 @@ test('端部释放：未知分量 / 重复 → 派生层显式失败，不静默
 test('端部释放：板 / 壳等非 frame 构件带释放 → 派生层显式失败（不静默丢）', () => {
   const slab: StructModel = {
     name: '单板',
-    sections: [{ id: 1, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+    frameSections: [],
+    surfaceSections: [{ id: 1, name: '板 t=200', params: { thickness: 0.2 } }],
     materials: [C30],
     members: [
       {
