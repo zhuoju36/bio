@@ -119,10 +119,11 @@ test('非法参数：服务端 message 原样返回（不改成"操作失败"）
   assert.equal(session.getState().bodies.length, 0)
 })
 
-test('清空：逐个 dispose，本地网格清空；失败原因透出', async () => {
+test('清空：本地网格 ∪ status 里的体都 dispose；失败原因透出', async () => {
   let disposed = 0
   const { fetchImpl } = mockFetch({
-    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [] }),
+    // status 里还有一个"别处建出来、本地没网格"的体 99：清空也要把它算上。
+    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [{ bodyId: 99 }] }),
     [SOLID_ENDPOINTS.create]: ({ calls }) =>
       response(200, { ok: true, bodyId: calls.filter((call) => call.path === SOLID_ENDPOINTS.create).length }),
     [SOLID_ENDPOINTS.tessellate]: () => response(200, { ok: true, mesh: MESH }),
@@ -143,7 +144,7 @@ test('清空：逐个 dispose，本地网格清空；失败原因透出', async 
   assert.equal(result.ok, false)
   assert.equal(result.message, 'body 2 正被布尔操作引用')
   assert.equal(session.getState().bodies.length, 0, '本地画布仍清空，残留交给下一次 status 如实显示')
-  assert.equal(disposed, 2)
+  assert.equal(disposed, 3, '两个本地体 + status 里的体 99')
 })
 
 test('刷新已有 body：syncExistingBodies 拉网格，单个失败不影响其它', async () => {

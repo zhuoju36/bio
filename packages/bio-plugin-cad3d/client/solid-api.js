@@ -178,7 +178,8 @@ export function normalizeTessellation(payload) {
   const vertexCount = mesh.positions.length / 3
 
   let normals = null
-  if (mesh.normals !== undefined) {
+  // `null` 与"缺字段"同义：内核可能显式返回 null（没有法线时由客户端计算）。
+  if (mesh.normals !== undefined && mesh.normals !== null) {
     if (!isFiniteArray(mesh.normals) || mesh.normals.length !== mesh.positions.length) {
       return invalid('mesh.normals 长度与 positions 不一致。')
     }
@@ -186,7 +187,7 @@ export function normalizeTessellation(payload) {
   }
 
   let indices = null
-  if (mesh.indices !== undefined) {
+  if (mesh.indices !== undefined && mesh.indices !== null) {
     if (
       !Array.isArray(mesh.indices) ||
       mesh.indices.length === 0 ||

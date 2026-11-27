@@ -116,11 +116,17 @@ test('网格校验：错字段只报原因、不抛异常', () => {
   }
 })
 
-test('网格校验：没有法线时保留 null（视口自行 computeVertexNormals）', () => {
-  const result = normalizeTessellation(tessellation({ normals: undefined, indices: undefined }))
-  assert.equal(result.ok, true)
-  assert.equal(result.mesh.normals, null)
-  assert.equal(result.mesh.indices, null)
+test('网格校验：没有法线/索引时保留 null（显式 null 与缺字段同义）', () => {
+  for (const [normals, indices] of [
+    [undefined, undefined],
+    [null, null],
+    [undefined, null],
+  ]) {
+    const result = normalizeTessellation(tessellation({ normals, indices }))
+    assert.equal(result.ok, true)
+    assert.equal(result.mesh.normals, null)
+    assert.equal(result.mesh.indices, null)
+  }
 })
 
 test('边线归一化：扁平 / 点数组 / 线段数组，认不出时 null', () => {
