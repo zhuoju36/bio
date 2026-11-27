@@ -2,7 +2,7 @@
 
 > 状态：**v0.1 草案**（2026-11-18）
 > 本文是平台的**锚定文档**。任何与本文冲突的实现都视为 bug；需要改变本文的决策，走 `rfcs/` 流程。
-> 配套文档：[协调服务契约](coordination-spi.md) · [标识与空间](identity-and-spatial.md) · [IFC profile 指南](ids-profile-guide.md) · [ADR](adr/)
+> 配套文档：[UI 设计规范](ui-design-spec.md) · [协调服务契约](coordination-spi.md) · [标识与空间](identity-and-spatial.md) · [IFC profile 指南](ids-profile-guide.md) · [ADR](adr/)
 
 ---
 

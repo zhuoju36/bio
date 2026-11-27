@@ -247,3 +247,17 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 ```
 
 工具清单与当前文档状态**不得写死进静态提示词**（必须动态注入，避免漂移）。
+
+---
+
+## 9. 前端 UI 规范（硬规则）
+
+所有前端改动（`packages/*/client`、`bio-ui`、`examples/bio-demo-web/public`、新插件 UI）
+**必须**遵守 [`docs/ui-design-spec.md`](docs/ui-design-spec.md)：
+
+- 颜色/间距/字号/控件高/圆角/动效只用 `--bio-*` token；**禁止**硬编码色值与魔法字号；
+- 优先使用 `bio-ui` 原语；新增共享组件必须进 `bio-ui` + UI-kit + 规范 §4；
+- 反馈通道按规范 §5 分工，禁止同一动作重复播报；
+- 新页面/组件/插件合并前对照规范 §13 验收清单，附真机截图；
+- `pnpm run check:styles` 新增违规必须为 0；历史基线只允许减少；
+- 例外必须在代码注释写 `UI-SPEC-WAIVER: <原因>` 并在规范附录登记，禁止静默绕过。

@@ -102,6 +102,7 @@ bio/
 │   ├── identity-and-spatial.md  ← 标识与空间契约
 │   ├── ids-profile-guide.md     ← IFC profile 指南
 │   ├── terminology.md            ← 中英文术语约定（唯一权威）
+│   ├── ui-design-spec.md         ← **UI 设计规范（SSOT）：所有前端必须遵循**
 │   ├── ui-layer.md               ← UI 层（L5）设计
 │   ├── ui-plan.md                ← 界面路线与现状（含远期：桌面打包）
 │   ├── ui-shared-components.md   ← UI 共享部分与基础插件
