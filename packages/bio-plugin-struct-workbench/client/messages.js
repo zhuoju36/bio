@@ -116,12 +116,17 @@ export const workbenchMessages = {
     'workbench.edit.redo-rejected': '重做失败：服务端没有给出原因。',
     'workbench.lock.lock': '锁定模型',
     'workbench.lock.unlock': '解锁模型',
+    // P7.14：锁的入口从「模型」页搬到状态栏，这两条是状态栏项的文案。
+    'workbench.lock.statusbar-lock': '锁定模型',
+    'workbench.lock.statusbar-locked': '🔒 模型已锁定',
+    'workbench.lock.statusbar-lock-title': '锁定模型：锁定后停用所有改文档的入口（查看、选择、求解与结果照常）。',
+    'workbench.lock.statusbar-locked-title': '模型已锁定：编辑入口已停用。点这里解锁；有求解结果时会先确认删除结果。',
     'workbench.lock.locked-notice': '模型已锁定：编辑入口已停用，查看、选择、视图、结果与求解照常。',
     'workbench.lock.unlocked-notice': '已解锁模型：编辑入口恢复。',
-    'workbench.lock.status-locked': '模型已锁定 · 编辑已停用（模型页 → 解锁）',
+    'workbench.lock.status-locked': '模型已锁定 · 编辑已停用（点状态栏锁定项解锁）',
     'workbench.lock.status-unlocked': '模型已解锁 · 编辑恢复',
     'workbench.lock.auto-unlocked': '文档已替换，模型锁已自动解除（锁只属于旧模型）。',
-    'workbench.lock.blocked': '模型已锁定：解锁后才能{action}（工具栏「模型」页 → 解锁）。',
+    'workbench.lock.blocked': '模型已锁定：解锁后才能{action}（点状态栏「🔒 模型已锁定」）。',
     'workbench.lock.blocked-solving': '求解进行中，暂时不能{action}：等本次请求结束后再试。服务端无法中途取消。',
     'workbench.lock.action.edit': '修改模型',
     'workbench.lock.action.property-apply': '应用属性修改',
@@ -2621,12 +2626,16 @@ export const workbenchMessages = {
     'workbench.edit.redo-rejected': 'Redo failed: the server gave no reason.', // needs-review
     'workbench.lock.lock': 'Lock model', // needs-review
     'workbench.lock.unlock': 'Unlock model', // needs-review
+    'workbench.lock.statusbar-lock': 'Lock model', // needs-review
+    'workbench.lock.statusbar-locked': '🔒 Model locked', // needs-review
+    'workbench.lock.statusbar-lock-title': 'Lock model: disables every document-editing entry (view, selection, solving and results keep working).', // needs-review
+    'workbench.lock.statusbar-locked-title': 'Model locked: editing is disabled. Click to unlock; if results exist you will be asked to confirm deleting them.', // needs-review
     'workbench.lock.locked-notice': 'Model locked: editing entries are disabled; view, selection, views, results and solving still work.', // needs-review
     'workbench.lock.unlocked-notice': 'Model unlocked: editing entries are restored.', // needs-review
-    'workbench.lock.status-locked': 'Model locked · editing disabled (Model tab → Unlock)', // needs-review
+    'workbench.lock.status-locked': 'Model locked · editing disabled (click the lock item in the status bar)', // needs-review
     'workbench.lock.status-unlocked': 'Model unlocked · editing restored', // needs-review
     'workbench.lock.auto-unlocked': 'The document was replaced, so the model lock was released automatically (a lock belongs to one model).', // needs-review
-    'workbench.lock.blocked': 'Model is locked: unlock to {action} (Model tab in the ribbon → Unlock).', // needs-review
+    'workbench.lock.blocked': 'Model is locked: unlock to {action} (click “🔒 Model locked” in the status bar).', // needs-review
     'workbench.lock.blocked-solving': 'Solving is in progress; cannot {action} until this request finishes. The server cannot cancel mid-run.', // needs-review
     'workbench.lock.action.edit': 'modify the model', // needs-review
     'workbench.lock.action.property-apply': 'apply property changes', // needs-review

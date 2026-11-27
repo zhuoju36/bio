@@ -16,6 +16,7 @@ import test from 'node:test'
 
 import {
   BALANCE_SECTION_SELECTOR,
+  RESULT_VIEW_EVENT,
   RESULTS_PANEL_ID,
   countIssueSeverities,
   createAnalysisCommands,
@@ -23,8 +24,10 @@ import {
   formatIssueCounts,
   formatModelCheckMessage,
   formatSolveStatus,
+  isCleanSolve,
   resolveSourceMethod,
   revealBalanceSection,
+  revealCleanSolve,
 } from '../analysis-commands.js'
 import { translate } from '../i18n.js'
 import { resetSolveDialogForTests } from '../solve-dialog.js'
@@ -38,6 +41,7 @@ function createApi() {
   const notifications = []
   const statuses = []
   const opened = []
+  const tabs = []
   let refreshes = 0
   const api = {
     notify(message, kind = 'info') {
@@ -51,13 +55,46 @@ function createApi() {
         refresh() {
           refreshes += 1
         },
+        setActiveTab(id) {
+          tabs.push(id)
+        },
       },
       openPanel(id) {
         opened.push(id)
       },
     },
   }
-  return { api, notifications, statuses, opened, refreshCount: () => refreshes }
+  return { api, notifications, statuses, opened, tabs, refreshCount: () => refreshes }
+}
+
+/**
+ * 与平台同形的非模态对话框句柄（只够求解模态渲染 + 记录 close() 次数）。
+ *
+ * `solve-dialog.js` 在没有 `api.openDialog` 时也会跑（只是不画窗口），
+ * P7.15 要断言"自动关闭"就必须真的有一个窗口可关。
+ */
+function createDialogHost() {
+  let closes = 0
+  const api = {
+    notify: () => {},
+    openDialog() {
+      const doc = createStubDocument()
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      const handle = {
+        root,
+        body,
+        footer,
+        close() {
+          closes += 1
+          return true
+        },
+      }
+      return handle
+    },
+  }
+  return { api, closeCount: () => closes }
 }
 
 function createStore({
@@ -105,9 +142,21 @@ function createStore({
       })
     },
     completeSolve(outcome = {}) {
+      // 与真实 store 同口径：问题计数来自 `state.documentIssues`；数据源没给
+      // 清单时 `issuesKnown=false`（P7.15 的"不知道就不自动关"依赖它）。
+      const issues = store.state.documentIssues
+      const counts = Array.isArray(issues) ? countIssueSeverities(issues) : null
       Object.assign(analysisStatus, {
         phase: 'done',
         elapsedMs: outcome.elapsedMs ?? null,
+        warnings: Number.isInteger(outcome.warnings)
+          ? outcome.warnings
+          : (counts?.warning ?? 0),
+        errors: Number.isInteger(outcome.errors) ? outcome.errors : (counts?.error ?? 0),
+        issuesKnown:
+          typeof outcome.issuesKnown === 'boolean'
+            ? outcome.issuesKnown
+            : counts !== null,
         message: null,
         updatedAt: 2,
       })
@@ -285,7 +334,7 @@ test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
+test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占位一致（状态已搬去状态栏）', () => {
   const { api } = createApi()
   const store = createStore()
   const { commands } = createAnalysisCommands({
@@ -294,15 +343,15 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     store,
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 7)
+  assert.equal(byId.size, 6)
   const expected = [
-    ['struct.analysis.status', 'solve', 'workbench.group.solve', 9],
     ['struct.analysis.solve', 'solve', 'workbench.group.solve', 10],
     ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
     ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 12],
     ['struct.analysis.settings', 'solve', 'workbench.group.solve', 13],
-    ['struct.analysis.model-check', 'check', 'workbench.group.check', 20],
-    ['struct.analysis.balance-check', 'check', 'workbench.group.check', 21],
+    // 检查组 order 1/2 < 求解组 9–13：分析页必须是「检查 → 求解」。
+    ['struct.analysis.model-check', 'check', 'workbench.group.check', 1],
+    ['struct.analysis.balance-check', 'check', 'workbench.group.check', 2],
   ]
   for (const [id, group, labelKey, order] of expected) {
     const command = byId.get(id)
@@ -313,7 +362,7 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
   }
-  // 6 条真命令 + 1 个显式占位。
+  // 5 条真命令 + 1 个显式占位；求解状态不再是功能区命令。
   assert.equal(byId.get('struct.analysis.settings').run, undefined)
   assert.equal(
     byId.get('struct.analysis.settings').planned,
@@ -321,17 +370,56 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
   )
   assert.equal(typeof byId.get('struct.analysis.solve').run, 'function')
   assert.equal(byId.get('struct.analysis.solve').shortcut, 'F5')
-  // 状态胶囊：求解中禁用，标题/颜色随状态函数求值。
-  const status = byId.get('struct.analysis.status')
-  assert.equal(typeof status.title, 'function')
-  assert.equal(typeof status.tone, 'function')
-  store.state.analysisStatus.phase = 'solving'
-  assert.equal(status.enabled(), false)
-  store.state.analysisStatus.phase = 'done'
-  assert.equal(status.enabled(), true)
-  assert.match(status.title(), /求解完成/)
+  assert.equal(byId.has('struct.analysis.status'), false, '状态项不能继续注册到功能区')
 })
 
+test('状态项：id/commandId 沿用旧命令 id，文案/颜色/点击落点与旧胶囊同源', () => {
+  const { api, notifications } = createApi()
+  const store = createStore()
+  const { statusItem } = createAnalysisCommands({ api, source: {}, store })
+
+  // p114 等验收脚本按这个 data-command 找状态项，id 不能改。
+  assert.equal(statusItem.id, 'struct.analysis.status')
+  assert.equal(statusItem.commandId, 'struct.analysis.status')
+  assert.equal(statusItem.order, 0, '求解状态排在模型锁之前')
+  assert.equal(statusItem.text(), '尚未求解')
+  assert.equal(statusItem.tone(), 'muted')
+
+  // 完成 + 耗时；warning 时用 warn 并且文案说明有几条。
+  store.state.analysisStatus.phase = 'done'
+  store.state.analysisStatus.elapsedMs = 66
+  store.state.analysisStatus.issuesKnown = true
+  store.state.analysisStatus.warnings = 0
+  assert.equal(statusItem.text(), '求解完成 · 66 ms')
+  assert.equal(statusItem.tone(), 'ok')
+
+  store.state.analysisStatus.warnings = 2
+  assert.match(statusItem.text(), /求解完成 · 2 条警告 · 66 ms/)
+  assert.equal(statusItem.tone(), 'warn')
+
+  // 失败：原文进 tooltip（不改写），状态行只说"求解失败"。
+  store.state.analysisStatus.phase = 'failed'
+  store.state.analysisStatus.message = '构件 #7 的截面不存在'
+  assert.equal(statusItem.text(), '求解失败')
+  assert.equal(statusItem.title(), '构件 #7 的截面不存在')
+  assert.equal(statusItem.tone(), 'error')
+
+  // 求解中禁用（旧胶囊同样禁用）；完成/失败可点。
+  store.state.analysisStatus.phase = 'solving'
+  assert.equal(statusItem.enabled(), false)
+  store.state.analysisStatus.phase = 'stale'
+  assert.equal(statusItem.enabled(), true)
+  assert.equal(statusItem.text(), '结果已过期 · 模型已修改')
+
+  // 点击复用同一个 activateStatus：未求解时给出可操作提示（不是什么都不发生）。
+  store.state.analysisStatus.phase = 'idle'
+  notifications.length = 0
+  statusItem.onClick()
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /还没有求解结果/)
+})
+
+/* ────────────────────────────── 求解 ────────────────────────────── */
 /* ────────────────────────────── 求解 ────────────────────────────── */
 
 test('求解：调 source.run，状态机写 done + 耗时，不重复写底栏小字', async () => {
@@ -353,6 +441,172 @@ test('求解：调 source.run，状态机写 done + 耗时，不重复写底栏�
   assert.deepEqual(statuses, [])
   assert.equal(store.refreshes.count, 1)
   assert.deepEqual(notifications, [])
+})
+
+test('isCleanSolve：done + issuesKnown + 0 warning/0 error 才算干净', () => {
+  const clean = { phase: 'done', issuesKnown: true, warnings: 0, errors: 0 }
+  assert.equal(isCleanSolve(clean), true)
+  // 每一条都是必要条件：缺一不可。
+  assert.equal(isCleanSolve({ ...clean, phase: 'solving' }), false)
+  assert.equal(isCleanSolve({ ...clean, phase: 'failed' }), false)
+  assert.equal(isCleanSolve({ ...clean, issuesKnown: false }), false)
+  assert.equal(isCleanSolve({ ...clean, warnings: 1 }), false)
+  assert.equal(isCleanSolve({ ...clean, errors: 1 }), false)
+  // 畸形输入不抛。
+  for (const value of [undefined, null, {}, 'done', 42]) {
+    assert.equal(isCleanSolve(value), false, `畸形状态 ${String(value)} 不能算干净`)
+  }
+})
+
+test('revealCleanSolve：顺序 close → 切「结果」页 → 派发 deformation；缺能力不抛', () => {
+  const order = []
+  const target = new EventTarget()
+  target.addEventListener(RESULT_VIEW_EVENT, (event) => {
+    order.push(`event:${event.detail?.view}`)
+  })
+  const dispatched = revealCleanSolve({
+    api: {
+      shell: {
+        ribbon: {
+          setActiveTab: (id) => order.push(`tab:${id}`),
+        },
+      },
+    },
+    session: { close: () => order.push('close') },
+    targetWindow: target,
+  })
+  assert.equal(dispatched, true)
+  assert.deepEqual(order, ['close', 'tab:result', 'event:deformation'])
+
+  // 宿主能力缺失：不抛、不假装派发。
+  assert.equal(revealCleanSolve({}), false)
+  // 关闭抛错不阻断切页与事件（结果已经入库，窗口关不掉只是小问题）。
+  const fallback = []
+  assert.equal(
+    revealCleanSolve({
+      api: { shell: { ribbon: { setActiveTab: (id) => fallback.push(id) } } },
+      session: {
+        close() {
+          throw new Error('dialog gone')
+        },
+      },
+      targetWindow: (() => {
+        const fake = new EventTarget()
+        fake.addEventListener(RESULT_VIEW_EVENT, () => fallback.push('event'))
+        return fake
+      })(),
+    }),
+    true,
+  )
+  assert.deepEqual(fallback, ['result', 'event'])
+})
+
+test('自动收尾：干净求解 → 关对话框、切「结果」页、派发 deformation（不额外 toast）', async () => {
+  const { api, notifications, tabs } = createApi()
+  const host = createDialogHost()
+  const events = []
+  const target = new EventTarget()
+  target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+
+  const store = createStore({ documentIssues: [] })
+  const controller = createAnalysisCommands({
+    api: { ...api, openDialog: host.api.openDialog },
+    source: { run: () => ({ elapsedMs: 5 }) },
+    store,
+    targetWindow: target,
+  })
+  assert.equal(await controller.solve(), true)
+  assert.equal(host.closeCount(), 1, '对话框自动关闭（日志缓存保留，胶囊仍可重开）')
+  assert.deepEqual(tabs, ['result'], '功能区切到「结果」页')
+  assert.deepEqual(events, [{ view: 'deformation' }], '请视口显示变形')
+  assert.deepEqual(notifications, [], '状态栏已显示结果：不额外弹提示')
+})
+
+test('自动收尾边界：有 warning 时对话框保留、不切页、不切变形', async () => {
+  for (const issues of [
+    [{ severity: 'warning' }],
+    [{ severity: 'error' }],
+  ]) {
+    const { api, tabs } = createApi()
+    const host = createDialogHost()
+    const events = []
+    const target = new EventTarget()
+    target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+    const store = createStore({ documentIssues: issues })
+    const controller = createAnalysisCommands({
+      api: { ...api, openDialog: host.api.openDialog },
+      source: { run: () => ({ elapsedMs: 3 }) },
+      store,
+      targetWindow: target,
+    })
+    assert.equal(await controller.solve(), true)
+    assert.equal(host.closeCount(), 0, '有 warning/error 不自动关')
+    assert.deepEqual(tabs, [], '不自动切「结果」页')
+    assert.deepEqual(events, [], '不自动切变形')
+  }
+})
+
+test('自动收尾边界：issuesKnown=false（数据源没给清单）保守不动', async () => {
+  const { api, tabs } = createApi()
+  const host = createDialogHost()
+  const events = []
+  const target = new EventTarget()
+  target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+  const store = createStore() // documentIssues 为 undefined
+  const controller = createAnalysisCommands({
+    api: { ...api, openDialog: host.api.openDialog },
+    source: { run: () => ({ elapsedMs: 3 }) },
+    store,
+    targetWindow: target,
+  })
+  assert.equal(await controller.solve(), true)
+  assert.equal(store.state.analysisStatus.issuesKnown, false)
+  assert.equal(host.closeCount(), 0, '不知道有没有问题就不自动关')
+  assert.deepEqual(tabs, [])
+  assert.deepEqual(events, [])
+})
+
+test('自动收尾边界：求解失败 → 保留对话框并显示原文，不切变形', async () => {
+  const { api, tabs } = createApi()
+  const host = createDialogHost()
+  const events = []
+  const target = new EventTarget()
+  target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+  const store = createStore({ documentIssues: [] })
+  const controller = createAnalysisCommands({
+    api: { ...api, openDialog: host.api.openDialog },
+    source: {
+      run() {
+        throw new Error('构件 #7 的截面不存在')
+      },
+    },
+    store,
+    targetWindow: target,
+  })
+  assert.equal(await controller.solve(), false)
+  assert.equal(host.closeCount(), 0)
+  assert.deepEqual(tabs, [])
+  assert.deepEqual(events, [])
+  assert.equal(store.state.analysisStatus.phase, 'failed')
+})
+
+test('自动收尾边界：逐阶段求解不自动切页/切变形（阶段结果视图不同）', async () => {
+  const { api, tabs } = createApi()
+  const host = createDialogHost()
+  const events = []
+  const target = new EventTarget()
+  target.addEventListener(RESULT_VIEW_EVENT, (event) => events.push(event.detail))
+  const store = createStore({ document: stagedDocument(), documentIssues: [] })
+  const controller = createAnalysisCommands({
+    api: { ...api, openDialog: host.api.openDialog },
+    source: { runStaged: () => ({ elapsedMs: 9, stages: [{ name: '一层' }] }) },
+    store,
+    targetWindow: target,
+  })
+  assert.equal(await controller.solveStaged(), true)
+  assert.equal(host.closeCount(), 0, '逐阶段求解保持对话框（现状）')
+  assert.deepEqual(tabs, [])
+  assert.deepEqual(events, [], '逐阶段结果不自动切变形')
 })
 
 test('求解：没有 run 时回退 source.solve', async () => {

@@ -330,3 +330,27 @@ export function describeAnalysisStatus(status) {
     elapsedMs: elapsed,
   }
 }
+
+/**
+ * 状态栏状态项的**一行文案**（P7.14：求解状态从功能区搬进状态栏）。
+ *
+ * 与功能区按钮的区别：状态栏没有图标槽，所以把"发生了什么"与"多久/几条警告"
+ * 都压进这一行；`ribbonTitle` 里 idle 是"求解状态"（功能区按钮需要说明自己
+ * 是什么），状态栏则需要直接说"尚未求解"——否则用户不知道那一格在讲什么。
+ *
+ * 文案来源仍是 {@link describeAnalysisStatus}：底栏胶囊、结果 banner 与这里
+ * 共用同一套 label/meta，不会出现"一处说完成、一处说失败"。
+ *
+ * @param {object|undefined|null} status `store.state.analysisStatus`
+ * @returns {string}
+ */
+export function analysisStatusItemText(status) {
+  const described = describeAnalysisStatus(status)
+  // done + warning：label 已经是「求解完成 · N 条警告」，而 meta 的前半段又是
+  // 「N 条警告」——再拼一次会得到"2 条警告 · 2 条警告"。这里只补耗时。
+  if (described.phase === 'done' && described.warnings > 0) {
+    const elapsedText = formatElapsed(described.elapsedMs)
+    return elapsedText === '' ? described.label : `${described.label} · ${elapsedText}`
+  }
+  return described.meta === '' ? described.label : `${described.label} · ${described.meta}`
+}
