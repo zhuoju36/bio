@@ -5,7 +5,7 @@
 
 [![status](https://img.shields.io/badge/status-v0.1%20draft-orange)]()
 [![license](https://img.shields.io/badge/license-MIT-blue)]()
-[![test](https://img.shields.io/badge/tests-3500%20passing-brightgreen)]()
+[![test](https://img.shields.io/badge/tests-3508%20passing-brightgreen)]()
 
 ---
 
