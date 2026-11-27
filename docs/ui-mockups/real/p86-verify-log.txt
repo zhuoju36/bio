@@ -1,38 +1,40 @@
 P86 真机验收（受控 profile 切换，方案 A）
-时间：2026-11-26T04:00:48.052Z
+时间：2026-11-27T12:43:26.291Z
 端口：5157；数据目录：/tmp/p86-data；工作区：/tmp/p86-workspace
-结果：50 / 50 通过
+结果：51 / 51 通过
 
-P86 服务 #1（无 BIO_PROFILE）：演示服务 PID=1828667（端口 5157，数据 /tmp/p86-data）
+P86 服务 #1（无 BIO_PROFILE）：演示服务 PID=3033333（端口 5157，数据 /tmp/p86-data）
   server: [bio-demo] 工作区根 1 个；默认根 /tmp/p86-workspace；配置 /tmp/p86-data/workspace-roots.json
   server: profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 PASS /api/profile 启动可读：HTTP 200
 PASS 初始 profile = struct：struct
-PASS availableProfiles 为 struct / cad-only 两项：[{"id":"struct","name":"结构设计"},{"id":"cad-only","name":"仅 CAD"}]
+PASS availableProfiles 为 struct / cad-only / arch-scheme 三项：[{"id":"struct","name":"结构设计"},{"id":"cad-only","name":"仅 CAD"},{"id":"arch-scheme","name":"建筑方案"}]
 PASS /api/profile 响应 cache-control: no-store：no-store
 PASS 初始 /api/struct/state = 200：200
 PASS 创建磁盘项目成功：HTTP 200
 PASS 项目 id 可判定：default:p86项目
 PASS 项目 project.json 已落盘：p86项目
 PASS ribbon 有「切换专业」命令（文件 → 系统）
-  server: [bio-demo] /api/state 构建 #1 workspace=portal-frame 104 ms（cpu 98 ms）
+  server: [bio-demo] /api/state 构建 #1 workspace=portal-frame 25 ms（cpu 27 ms）
 PASS 门式刚架文档已打开：4 构件
 PASS 刚打开项目时没有「● 未保存」标记
 PASS 编辑构件 beta 成功（产生未保存状态）
+  server: [bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 3 ms）
 PASS 状态栏出现「● 未保存」
-PASS 切换菜单列出 2 个 profile：2
-PASS 当前 profile 有「（当前）」标记：结构设计（当前） | 仅 CAD
+PASS 切换菜单列出 3 个 profile：3
+PASS 当前 profile 有「（当前）」标记：结构设计（当前） | 仅 CAD | 建筑方案
 PASS 另一 profile 可选（仅 CAD）
+PASS 第三个 profile 可选（建筑方案）
 截图 p86-01-switch-menu.png
 PASS 二次确认包含「未保存修改会丢失」：切换将关闭当前项目，未保存修改会丢失。 /  / 确定切换到所选专业吗？
 PASS 取消后没有发出 /api/profile/switch 请求
 PASS 取消后仍为 struct
 PASS 取消后未保存标记仍在（没有丢状态）
-  server: [bio-demo] profile 切换：struct → cad-only（176 ms）
+  server: [bio-demo] profile 切换：struct → cad-only（49 ms）
 PASS 确认切换前也弹出未保存确认：切换将关闭当前项目，未保存修改会丢失。 /  / 确定切换到所选专业吗？
 PASS 切换后 /api/profile = cad-only
 PASS 切换后 clientModules 只剩 cad-only 的插件：["bio-plugin-cad","bio-plugin-ai"]
-PASS 切换后能力表反转（cad/ai true，structAnalysis false）：{"cad":true,"struct":false,"structAnalysis":false,"ai":true}
+PASS 切换后能力表反转（cad/ai true，structAnalysis false）：{"cad":true,"cad3d":false,"struct":false,"structAnalysis":false,"ai":true}
 PASS cad-only 下旧 /api/struct/state = 503：503
 PASS 旧端点的 503 是可操作消息（缺什么 + 怎么换）：当前 profile（cad-only）没有装配结构工作台（bio-plugin-struct-workbench），没有可显示的结构文档与结果。可在「文件 → 系统 → 切换专业」换到包含该能力的 profile。
 PASS cad-only 下 /api/state = 503：503
@@ -47,44 +49,47 @@ PASS 状态栏显示 profile cad-only：profile cad-only · 客户端插件 2 ·
 截图 p86-02-cad-profile.png
 PASS 503 响应页显示可操作原因
 截图 p86-03-old-endpoints-503.png
-  server: [bio-demo] profile 切换：cad-only → struct（55 ms）
+  server: [bio-demo] profile 切换：cad-only → struct（21 ms）
 PASS cad-only 页面没有未保存标记，切回不弹确认
-  server: [bio-demo] /api/state 构建 #2 workspace=portal-frame 17 ms（cpu 7 ms）
 PASS 切回后 /api/profile = struct
 PASS 切回后能力表恢复（structAnalysis true）
+  server: [bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 9 ms）
 PASS 切回后 /api/struct/state = 200 且有文档：4 构件
-PASS 切回后 CAD 基线端点仍可用（CAD 是两个 profile 的基线）
+PASS 切回 struct 后 /api/draft = 503（struct 不装 CAD2D）
 PASS 切换前后项目文件仍在磁盘上：/tmp/p86-workspace/p86项目/project.json
 PASS 切回后项目重新出现在工作区列表：default:p86项目
-  server: [bio-demo] /api/state 构建 #3 workspace=default:p86项目 31 ms（cpu 11 ms）
+  server: [bio-demo] /api/state 构建 #4 workspace=default:p86项目 3 ms（cpu 3 ms）
 PASS 切回后可从工作区打开原项目（/api/state 200）：200
 截图 p86-04-switch-back.png
-  server: [bio-demo] profile 切换：struct → cad-only（24 ms）
+  server: [bio-demo] profile 切换：struct → cad-only（8 ms）
 PASS 再次切到 cad-only（用于重启验证）：200
 PASS active-profile.json 已原子写入 cad-only
 服务 #1 已停止
-P86 服务 #2（同一 DATA_DIR，无 BIO_PROFILE）：演示服务 PID=1828847（端口 5157，数据 /tmp/p86-data）
+P86 服务 #2（同一 DATA_DIR，无 BIO_PROFILE）：演示服务 PID=3033647（端口 5157，数据 /tmp/p86-data）
   server: [bio-demo] 工作区根 1 个；默认根 /tmp/p86-workspace；配置 /tmp/p86-data/workspace-roots.json
+  server: [bio-demo] DRAFT 预检通过：profile cad-only 需要 CAD，内核 /home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js（来源 DRAFT_MODULE）
   server: profile: cad-only（仅 CAD）；来源 persisted（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 PASS 重启后保持上次选择的 profile（cad-only）
 PASS 启动日志标明来源 persisted：profile: cad-only（仅 CAD）；来源 persisted（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 PASS 页面没有非预期 4xx/5xx（503 为切换期预期）：{"unexpected":[],"expected":["503 http://127.0.0.1:5157/api/struct/state"]}
 PASS 控制台 0 error（除预期 503）：[]
 
-P86 真机验收：50 / 50 通过
+P86 真机验收：51 / 51 通过
 
 ── 服务端日志 ──
 [bio-demo] 工作区根 1 个；默认根 /tmp/p86-workspace；配置 /tmp/p86-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5157
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
-装配: bio-plugin-cad, bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 104 ms（cpu 98 ms）
-[bio-demo] profile 切换：struct → cad-only（176 ms）
-[bio-demo] profile 切换：cad-only → struct（55 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 17 ms（cpu 7 ms）
-[bio-demo] /api/state 构建 #3 workspace=default:p86项目 31 ms（cpu 11 ms）
-[bio-demo] profile 切换：struct → cad-only（24 ms）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 25 ms（cpu 27 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] profile 切换：struct → cad-only（49 ms）
+[bio-demo] profile 切换：cad-only → struct（21 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 9 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:p86项目 3 ms（cpu 3 ms）
+[bio-demo] profile 切换：struct → cad-only（8 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p86-workspace；配置 /tmp/p86-data/workspace-roots.json
+[bio-demo] DRAFT 预检通过：profile cad-only 需要 CAD，内核 /home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js（来源 DRAFT_MODULE）
 bio 最小 UI 已启动: http://127.0.0.1:5157
 profile: cad-only（仅 CAD）；来源 persisted（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-cad, bio-plugin-ai
