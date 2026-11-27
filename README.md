@@ -1,7 +1,7 @@
-# bio
+# BiO —— Building in One
 
-> 面向建筑工程设计的**联邦式专业插件平台**。
-> 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；BIM（IFC）是交换视图，不是真相来源。
+> AI驱动、面向工程领域的**插件化设计平台**。
+> 核心只提供运行时、共享契约与协调层；各专业模型由插件各自提供；以BIM（IFC）作为交换视图。
 
 [![status](https://img.shields.io/badge/status-v0.1%20draft-orange)]()
 [![license](https://img.shields.io/badge/license-MIT-blue)]()
@@ -11,18 +11,31 @@
 
 ## 这是什么
 
-建筑、结构、水、暖、电——五个专业，五套语义。传统做法是塞进一个通用 BIM 模型，
-结果退化成"最低公分母 + 无类型属性袋"。
+BiO的目标是通过现代设计和开源模式为传统工程带来变革。
 
-**bio 走联邦路线**：
+每个人都可以借助AI在BiO上开发适合自己的工作流的、定制化的插件组合，而拜托传统工程设计商业软件费用昂贵、生态封闭、界面老旧的糟糕体验。
 
-- 各专业持有**自己的**模型，形状贴合本专业语义（结构模型原生就是结点/单元/约束/荷载集）；
-- 跨专业问题在模型**之外**由协调层解决；
-- IFC 只是各专业模型的**有损投影**，随时可重新生成；
-- 核心是**契约**，不是某个具体实现——插件只依赖 `@zhuoju36/bio-core`。
+**原生AI驱动**
+
+AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具契约。
+
+**人机协作设计**
+
+在用于实际工程中图纸、三维模型的精细的修改操作中，AI操作远不如人直接操作快捷。因此在AI驱动的之外，提供传统软件的操作界面，便于人工介入提高效率。
+
+**按需定制、即插即用**
+
+受Deepseek Harness一切皆插件的理念启发，基于Cordis的插件化架构实现专业插件集合的热插拔，根据需要随时切换工作台。
+
+**联邦合作路线**：
+
+同一平台上，跨越不同专业、不同设计习惯，核心是**契约**，不是某个具体实现——插件只依赖 `@zhuoju36/bio-core`。
 
 新增一个专业插件，它**立刻**参与跨专业协调，不需要任何中心化集成。
-这就是平台的全部价值主张。
+
+**现代化的用户体验**
+
+摆脱过去专业软件一成不变的老旧界面，现代化的前端设计和性能优化，保障最佳用户体验。
 
 ## 当前状态
 
@@ -128,35 +141,6 @@ bio/
 
 依赖方向严格单向：`sdk → host → core`；结构域契约包 `struct-analysis → core`（不反向依赖任何具体专业模型）。
 
-## 核心设计决策
-
-二十二条 ADR，附完整论证：
-
-| ADR | 决策 | 一句话理由 |
-|---|---|---|
-| [0001](docs/adr/0001-federated-discipline-models.md) | 联邦式专业模型，而非统一 BIM 模型 | 统一模型会退化为最低公分母；结构模型原生就该是分析模型 |
-| [0002](docs/adr/0002-cordis-adapter-layer.md) | Cordis 置于适配层之下 | 上游仍是 RC 且明说 API 不稳定；插件不应被上游 breaking change 击穿 |
-| [0003](docs/adr/0003-ifc-as-exchange-view.md) | IFC 是交换视图，不是真相 | IFC 在交换上无与伦比，在建模上力不从心；新增实体类型会终结互操作性 |
-| [0004](docs/adr/0004-license-constraints.md) | 禁用 xeokit（AGPL-3.0） | 核心一旦 AGPL，用户的闭源专业插件就无处可去 |
-| [0005](docs/adr/0005-platform-facade-and-manifest.md) | 单一门面 `ctx.bio` + 平台自有清单层 | 平铺通用名槽位会让撞名风险由全体插件承担；清单要承载 `sdkRange`/`trustLevel` |
-| [0006](docs/adr/0006-vertical-recompute-horizontal-reconciliation.md) | 纵向重算，横向核对 | 跨专业没有依赖边，横向只做矛盾核对——协调层因此无状态、无失效逻辑 |
-| [0007](docs/adr/0007-engineering-model-vs-analysis-model.md) | 工程模型与分析模型分层 | 梁≠frame 单元、工程节点≠FEM 结点、轴线无 FEM 对应物；换求解器只重新派生 IR |
-| [0008](docs/adr/0008-ui-layer.md) | UI 独立成 L5 层，与渲染分离 | 核心要能无头运行；渲染是可替换的；UI 撤销是"当前活动专业"的 |
-| [0009](docs/adr/0009-ui-shared-components.md) | L5 内部分三层：机制/共享组件/专业内容 | 共享性由**依赖**决定，不由专业决定；共享组件做基础插件而非库 |
-| [0010](docs/adr/0010-dwg-as-exchange-layer.md) | DWG/DXF 是 2D 图纸交换层，与 IFC 同级 | 交换格式归 L1x、专业语义归 L2；不采用第三方文档模型当真相 |
-| [0011](docs/adr/0011-cad-editing-as-base-profession.md) | CAD 编辑是「基础专业」，L2 分两类 | 它有持久文档 + 编辑运行时，不是无状态能力；工程专业可软依赖它 |
-| [0012](docs/adr/0012-discipline-profiles.md) | 专业 profile 是装配层的命名组合 | 同一二进制、不同专业得到不同工作环境；CAD 基线自动进入每个 profile |
-| [0013](docs/adr/0013-settings-from-config-schema.md) | 设置从插件 Config schema 派生 | 加设置不写界面代码；cordis 接受 Standard Schema，bio 零依赖自写 schema |
-| [0014](docs/adr/0014-loader-as-runtime-engine.md) | cordis loader 做运行时引擎，条目模型仍归 bio | 要它的热更新，不要丢信任级别与软依赖；`ctx.baseUrl` 顺序错了条目会静默不挂载 |
-| [0015](docs/adr/0015-client-side-plugins.md) | 客户端插件：界面也归插件 | 换 profile 必须同时换掉能力与界面；插件加载失败要持久可见 |
-| [0016](docs/adr/0016-llm-as-caller.md) | LLM 是一等调用方，不是一等层 | 模型可以选路、不能算数；契约先于模型，MCP 只是外部 host 的一扇门 |
-| [0017](docs/adr/0017-struct-core-and-specializations.md) | 通用结构核心与特化插件：三层数据与编排 | 楼层/跨/节间不是普适概念；结果过期比报错危险得多 |
-| [0018](docs/adr/0018-norm-checks-as-plugins.md) | 规范验算是一类可插拔插件 | 特化与规范正交：绑在一起是 N×M，解耦是 N+M；核心不含条文 |
-| [0019](docs/adr/0019-material-and-section-libraries.md) | 材料与截面库是可插拔插件 | 库升级不该静默改变已完成的计算：导入即快照，不是引用 |
-| [0020](docs/adr/0020-load-patterns.md) | 荷载样式层：Pattern → Case → Combination | 与 SAP2000 同构；组合只引用工况，不嵌套 |
-| [0021](docs/adr/0021-sign-conventions.md) | 符号与内力约定：一个概念一个名字 | 下标即所属轴；柱与梁的同一分量指向可能相反，必须写明 |
-| [0022](docs/adr/0022-construction-stages.md) | 施工阶段：增量载荷 + 零应力安装状态 | 一次成型不承担安装前变形；非线性阶段化已实现，壳/拆除后置 |
-
 ## 设计原则
 
 每条原则都附带"因此我们拒绝什么"——不能否决方案的原则不是原则。
@@ -168,42 +152,7 @@ bio/
 5. **确定性优先于智能** —— 进入计算书的数值必须来自确定性求解器，并带来源标记
 6. **显式失败优先于静默降级** —— 读不懂就说读不懂
 
-## 许可
-
-**MIT**（单一许可，不再提供 Apache-2.0 选项）。
-
-选 MIT 而不是双许可的理由：本项目没有专利条款需求，双许可只增加使用者的
-选择成本；MIT 与我们的全部依赖兼容，**闭源专业插件可以自由使用本平台**。
-
-**核心只依赖宽松许可的组件**（MIT / BSD / MPL-2.0 / LGPL-3.0 / Apache-2.0），
-其中 MPL/LGPL 类依赖保持"动态链接/不修改"的使用方式。
-新增依赖前必须先查许可证——见 [ADR-0004](docs/adr/0004-license-constraints.md)。
-
-本仓库**不包含**任何标准或规范文本。GB/T、JGJ、CJJ 等可能受著作权保护，
-其内容由用户自行获取；平台只定义 `ctx.norm` 的 SPI。
-
-## 命名与发布
-
-| 项 | 状态（2026-11-18 实测） |
-|---|---|
-| 仓库名 | `bio`（Building-in-One） |
-| npm 裸名 | `bio` —— **已被占用**（bio parser），不可用 |
-| npm 作用域 | `@zhuoju36` —— npm 账号存在，全部包名可用 |
-| npm 包 | `@zhuoju36/bio-core` · `-host` · `-sdk` · `-struct-analysis` |
-| GitHub 账号/组织名 | `bio` —— 待注册 |
-
-> 选 `@zhuoju36` 作用域有两个原因：裸名 `bio` 已被占用；
-> 且个人作用域发布零摩擦（不需要先建组织）。
-> 包名带 `bio-` 前缀是为了在 npm 上一眼看出归属。
-
-## 参与
-
-- **契约变更** → 走 [`rfcs/`](rfcs/README.md) 流程，不要直接改代码
-- **架构决策** → `docs/adr/`，格式参照现有四则
-- **示例** → `examples/`，必须零配置可跑
-- **任何改动** → `pnpm test && pnpm run typecheck` 必须绿
-
 ## 相关项目
 
-- [`femrs`](../femrs) —— Rust 结构有限元内核 → WASM → TS，本项目的求解器内核
-- [`draft-rs`](../draft-rs) —— DXF/DWG 读取内核 → WASM，本项目的图纸 I/O
+- [`femrs`](../femrs) —— Rust 结构有限元内核 → WASM → TS，为本项目开发的Rust结构有限元求解器内核
+- [`draft-rs`](../draft-rs) —— DXF/DWG 读取内核 → WASM，本项目的二维图纸操作 I/O

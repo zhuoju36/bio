@@ -19,3 +19,6 @@ playwright-report/
 .env
 .env.*
 *.local
+
+# SAP2000 样例模型（用户提供，勿入库）
+samples/
