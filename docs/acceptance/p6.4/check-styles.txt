@@ -1,0 +1,7 @@
+$ node scripts/check-design-tokens.mjs --self-test
+[design-tokens] 扫描范围：packages/<包>/{src,client} + examples/bio-demo-web/public
+[design-tokens] 扫描 275 个文件；现状（含基线）：color 442 / inlineStyle 228 / globalSelector 14 / styleTag 2
+[design-tokens] 基线 scripts/design-token-baseline.json（266 个文件）：color 442 / inlineStyle 228 / globalSelector 14 / styleTag 2
+[design-tokens] 按包：bio-demo-web 65 / bio-plugin-ai 73 / bio-plugin-cad 49 / bio-plugin-files 25 / bio-plugin-struct 280 / bio-plugin-struct-workbench 159 / bio-ui 35
+[design-tokens] 新增违规：0 ✅（基线之外没有恶化）
+[design-tokens] 提示：历史违规由基线承接；清理后运行 `pnpm run check:styles:update-baseline` 收紧基线。

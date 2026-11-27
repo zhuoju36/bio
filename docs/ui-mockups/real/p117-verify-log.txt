@@ -1,0 +1,141 @@
+夹具：v5，5 构件 / 1 连接
+演示服务就绪 http://127.0.0.1:5179/
+PASS 夹具：文档校验请求 200：200
+PASS 夹具：混合模型无 error（面 / 体块 / 连接 / 支座 / 编组都合法）：[]
+PASS 夹具：混合模型严格打开成功：200
+PASS 导出全部（m / kind）：200：200
+PASS 导出全部：ok:true
+PASS 文件名以 .dxf 结尾：P117 混合模型.dxf
+PASS 文件名取自文档名（中文保留）：P117 混合模型.dxf
+PASS DXF 字节数 > 1000：54618 B
+导出字节 54618 B，base64 72824 字符
+PASS read_drawing：格式 dxf
+PASS read_drawing：0 个未支持图元（写出内容都在 writer 能力内）
+PASS 图层数 = 导出图层 + DXF 默认图层 0：7 vs 6+1
+PASS 图层 FRAME 存在
+PASS 图层 SURFACE 存在
+PASS 图层 SOLID 存在
+PASS 图层 LINK 存在
+PASS 图层 SUPPORT 存在
+PASS 图层 NODE 存在
+PASS 图元数：响应 stats = read_drawing：46/46
+PASS 构件数：框架 2 + 面 1 + 体块 2 = 5：5
+PASS 体块 2 个（hex8 + tet4）：2
+PASS FRAME：2 条线（两根水平框架）：2
+PASS FRAME：F1 坐标为源 (0,0)-(6,0)（1e-6 内）
+PASS FRAME：F2 坐标为源 (6,0)-(6,3)（1e-6 内）
+PASS FRAME：points3d 保留真实 Z（F1 = z 0）
+PASS SURFACE：1 条闭合多段线
+PASS SURFACE：四角按顺序闭合 + 重复首点
+PASS SURFACE：四角同 Z → OCS elevation = 4（真实标高）：4
+PASS SOLID：hex8 12 条棱 + tet4 6 条棱 = 18：18
+PASS SOLID：hex8 底棱 (10,0)-(11,0)
+PASS SOLID：tet4 基棱 (20,0)-(21,0)
+PASS SOLID：hex8 竖棱 points3d 保留 z 0→1
+PASS LINK：1 条线（连接）
+PASS LINK：L1 坐标为源 (30,0)-(33,0)
+PASS LINK：points3d 保留两端 Z
+PASS SUPPORT：2 个点（支座）
+PASS SUPPORT：面端支座锚在 (4,3)（corners[2]）
+PASS SUPPORT：point3d 保留 Z = 4
+PASS NODE：22 个去重结点：22
+PASS NODE：孤立结点 point3d = (40,0,0)
+PASS skipped：体块面未写出（hex8 6 + tet4 4）：{"solidFaceSkipped":10,"codes":["solid-face-not-exported","solid-face-not-exported"]}
+PASS notes：说明 DXF 是二维、Z 只作图层标高
+PASS bbox 覆盖到孤立结点 x=40：{"minX":0,"minY":0,"maxX":40,"maxY":3}
+PASS 导出 mm：200：200
+PASS mm：框架坐标 ×1000（(0,0)-(6000,0)）
+PASS mm：图层标高仍是米（SURFACE elevationM = 4）：{"name":"SURFACE","entities":1,"elevationM":4}
+PASS mm：points3d 也 ×1000
+PASS 导出 section 模式：200：200
+PASS section：FRAME-10 存在
+PASS section：SURFACE-11 存在
+PASS section：夹具框架都有截面，不出现 FRAME-UNSET
+PASS 导出 group 模式：200：200
+PASS group：GROUP-1 存在
+PASS group：GROUP-2 存在
+PASS group：未分组构件落 UNGROUPED
+PASS group：多组取第一个并报告（#1）
+PASS 选择范围（#1）：200：200
+PASS 选择范围：只导出 1 根构件：1
+PASS 选择范围：两端不在所选构件的连接不导出
+PASS 选择范围：锚在所选构件的支座导出
+PASS 选择范围：FRAME 1 条线
+PASS 错误参数：selection 缺 memberIds → 400：400
+PASS 错误参数：units=ft → 400：400
+PASS 错误参数：layerMode=color → 400：400
+PASS 错误参数：includeLinks=yes → 400：400
+PASS 锁定模型 200：200
+PASS 锁定态导出仍 200（只读命令）：200
+PASS 解锁 200：200
+PASS 往返导出（不含支座/结点）：200：200
+PASS 往返导入 apply：200：200
+PASS 往返导入：frames 2 / links 1（FRAME / LINK 回读成功）：{"frames":2,"links":1,"membersBefore":5,"membersAfter":7,"linksBefore":1,"linksAfter":2,"memberIds":[12,13],"linkIds":[14]}
+PASS 往返导入：SURFACE（1 多段线）+ SOLID（18 线）如实记 layer-ignored skipped：{"skippedCodes":["layer-ignored"],"total":19}
+导入后 /api/state：status=200 origin=workbench members=7 error=
+PASS 往返导入后 /api/state 200：200
+PASS 往返导入：新增 2 根框架（FRAME-F1/F2）：2
+PASS 往返导入：FRAME-F1 坐标回到源 (0,0,0)-(6,0,0)（1e-6 m）：[[0,0,0],[6,0,0]]
+PASS 往返导入后一步撤销：200：200
+撤销后 /api/state：status=200 origin=workbench members=5 error=
+PASS 撤销后 /api/state 200：200
+PASS 撤销后回到夹具（5 构件 + 1 连接）：5/1
+页面加载后 /api/state：status=200 origin=workbench members=5 error=
+PASS 页面加载后工作台仍是夹具模型（5 构件）：5
+PASS 文件页出现「导出 DXF…」命令
+PASS 命令标题为「导出 DXF…」
+PASS 导出 DXF 对话框已打开
+PASS 对话框默认：范围 = 全部模型
+PASS 对话框默认：单位 = m
+PASS 对话框默认：图层 = 按构件类型
+PASS 对话框默认：包含连接
+PASS 对话框默认：不包含支座
+截图 p117-01-export-dialog.png
+PASS 对话框：图层模式可切到「按截面」
+截图 p117-02-export-options.png
+PASS 浏览器真实触发下载（Playwright 拿到文件）
+PASS 下载文件字节数 > 1000：54981 B
+PASS 下载文件名以 .dxf 结尾：P117 混合模型.dxf
+PASS 下载文件：section 模式图层 FRAME-10
+PASS 下载文件：section 模式图层 SURFACE-11
+PASS 下载文件：包含支座 / 结点图层
+PASS 下载文件：mm 坐标 ×1000（含 points3d）
+PASS 导出后界面出现文件名（提示 / 状态栏）：档里还没有工况或组合：点「定义 → 工况…」新建。结果▾尚未求解点「求解」（F5）后这里显示结果。尚未求解，暂无可校核的反力。工作区▾工作区项目刷新项目 · /tmp/p117-dxf-workspace空目录只读 · 不创建、不修改、不删除文件已导出 P117 混合模型.dxf：46 个图元、6 个图层，跳过 10 项。左栏右栏底栏设置改动即时生效，无需保存✕设置即时生效完成
+    
+  
+
+
+截图 p117-03-exported.png
+PASS 选中构件后「当前选中」可选
+PASS 「当前选中」显示 1 根：当前选中构件（1 根）
+PASS 选择范围提示「已选中 1 根构件」
+截图 p117-04-selection-scope.png
+PASS 选择范围下载文件：仅 1 条 FRAME 线（F1）：[{"kind":"line","raw_type":"LINE","layer":"FRAME","points":[0,0,6,0],"points3d":[0,0,0,6,0,0]}]
+PASS 打开空模型：200：200
+PASS 空模型导出：错误文案说明没有可写出的几何：当前模型没有可写出的几何：请先建构件，或检查「包含连接 / 支座 / 结点」等选项。（scope=all、units=m、layerMode=kind、includeLinks=true、includeSupports=false、includeNodes=false）
+PASS 空模型失败后仍可重试（按钮未禁用）
+截图 p117-05-empty-model-error.png
+PASS 没有 DXF_MODULE 时 struct profile 照常启动（启动不依赖导出内核）
+PASS 没有内核时 /api/state 仍正常：200
+PASS 没有内核时打开文档仍正常：200
+PASS 没有内核时导出 503 dxf-module-missing：503
+PASS 503 文案给出构建 / 配置步骤
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx（空模型导出的 422 已预期）
+
+汇总：109/109 通过
+
+服务端日志（末尾 40 行）：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p117-dxf-workspace；配置 /tmp/p117-dxf-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5179
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 4 ms（cpu 14 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 10 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] 工作区根 1 个；默认根 /tmp/p117-dxf-nomodule-workspace；配置 /tmp/p117-dxf-nomodule-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5180
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 36 ms）
