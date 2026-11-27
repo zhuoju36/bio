@@ -51,6 +51,7 @@ import { createLoadCommands } from './load-commands.js'
 import { createModelLockRegistrar, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
 import { createGroupCommands } from './group-commands.js'
+import { createTransformCommands } from './transform-commands.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
 import { createResultViewLink } from './result-view-link.js'
@@ -807,6 +808,13 @@ export const workbenchClient = {
     const groupCommands = createGroupCommands({ api, source, store })
     registerRibbonCommands(api, groupCommands.commands, { label: '编组', disposers })
     disposers.push(groupCommands.dispose)
+
+    // P7.9 三维变换：移动… / 旋转…（建模页「变换」组）。选中构件 / 节点 / 连接
+    // 后启用；判定与写文档全在服务端（预览 dryRun、应用 transform），客户端
+    // 只收集数值参数——节点共享/拆开的计数不能两边各算一份。
+    const transformCommands = createTransformCommands({ api, source, store })
+    registerRibbonCommands(api, transformCommands.commands, { label: '三维变换', disposers })
+    disposers.push(transformCommands.dispose)
 
     // 「编辑」组的撤销 / 重做：与「轴网生成」同在模型页，但排在最前。
     // 历史状态由服务端快照的 `history` 提供（按钮 enabled），这里的命令

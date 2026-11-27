@@ -1383,6 +1383,76 @@ export function attachGroupCommands(source, options = {}) {
 }
 
 /**
+ * 把**三维变换**挂到数据源上（P7.9 / 设计文档 §4.2）。
+ *
+ * ```
+ * POST /api/struct/transform { kind:'translate'|'rotate', targets, mode?,
+ *                              delta?|pivot?/axis?/angle?, dryRun? }
+ *   → { ok, action:'transform', kind, counts, warnings, issues, blocked?, dryRun? }
+ * ```
+ *
+ * 两个方法，语义不同：
+ *
+ *  - `transform(payload)`：**写**文档（服务端 `service.edit()`：撤销栈、
+ *    `document-changed`、与求解互斥），锁定 / 求解期间被客户端的兜底闸门拦住；
+ *  - `previewTransform(payload)`：只算影响预览（内部强制 `dryRun: true`），
+ *    不写文档、不占撤销步、不发事件——**锁定期间也照常可用**（预览不是编辑）。
+ *
+ * 为什么预览也走 HTTP：哪些共享节点会被拆开、会不会与已有节点合并，只有服务端
+ * 的节点簇判定知道；客户端再算一遍必然与执行结果漂移（设计文档 §3.2）。
+ *
+ * 与其它写命令一样失败**不抛**：对话框要在原地显示"变换后会出现零长度构件"
+ * 这类中文原因并保持打开，统一返回 `{ ok:false, error, issues }`。
+ */
+export function attachTransformCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+
+  async function transform(payload) {
+    const result = await postJson('/api/struct/transform', payload)
+    if (!result.ok) return result
+    const body = result.payload ?? {}
+    return {
+      ok: true,
+      action: body.action,
+      kind: body.kind,
+      counts: body.counts,
+      warnings: Array.isArray(body.warnings) ? body.warnings : [],
+      issues: Array.isArray(body.issues) ? body.issues : [],
+      ...(Array.isArray(body.blocked) ? { blocked: body.blocked } : {}),
+    }
+  }
+
+  async function previewTransform(payload) {
+    const body = payload !== null && typeof payload === 'object' ? payload : {}
+    const result = await postJson('/api/struct/transform', { ...body, dryRun: true })
+    if (!result.ok) return result
+    const response = result.payload ?? {}
+    return {
+      ok: true,
+      action: response.action,
+      kind: response.kind,
+      dryRun: true,
+      counts: response.counts,
+      warnings: Array.isArray(response.warnings) ? response.warnings : [],
+      issues: Array.isArray(response.issues) ? response.issues : [],
+      blocked: Array.isArray(response.blocked) ? response.blocked : [],
+    }
+  }
+
+  for (const [name, fn] of Object.entries({ transform, previewTransform })) {
+    Object.defineProperty(source, name, {
+      value: fn,
+      enumerable: true,
+      configurable: true,
+      writable: false,
+    })
+  }
+  return source
+}
+
+/**
  * 把**清空求解结果**挂到数据源上（解锁模型确认删除结果后调用）。
  *
  * ```
@@ -1561,7 +1631,9 @@ export function createHttpStructWorkbenchSource(options = {}) {
   const withDefinitions = attachDefinitionCommands(source, { baseUrl, fetch: fetchImpl })
   // P7.1：通用编组的写命令（显式成员集合；成功后客户端重读快照）。
   const withGroups = attachGroupCommands(withDefinitions, { baseUrl, fetch: fetchImpl })
-  const withLoads = attachLoadCommands(withGroups, { baseUrl, fetch: fetchImpl })
+  // P7.9 三维变换：transform（写）+ previewTransform（dryRun 只读预览）。
+  const withTransform = attachTransformCommands(withGroups, { baseUrl, fetch: fetchImpl })
+  const withLoads = attachLoadCommands(withTransform, { baseUrl, fetch: fetchImpl })
   // P73：清空全部结果（解锁模型确认后调用）。与荷载/定义命令分开挂：它们都是
   // 写命令，但这条不是文档编辑（不清文档、不进撤销栈），语义上与锁更近。
   const withResults = attachResultCommands(withLoads, { baseUrl, fetch: fetchImpl })
