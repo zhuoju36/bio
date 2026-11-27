@@ -1,0 +1,180 @@
+── 生成脚本（/tmp 隔离）──
+✓ 三层框架示例：生成并通过校验
+  构件 75（柱 27 / 梁 36 / 面 12） / 支座 9
+  编组：1F(#90)、2F(#91)、3F(#92)
+  荷载样式（6）：恒载[dead]、活载[live]、风X[wind]、风Y[wind]、温度[temperature]、屈曲参考荷载[dead]
+  工况（10）：恒载[linear-static]、活载[linear-static]、风X[linear-static]、风Y[linear-static]、温度[linear-static]、屈曲参考[linear-static]、模态[modal]、反应谱[response-spectrum]、屈曲[buckling]、时程[time-history]
+  组合（4）：组合1：1.2恒+1.4活、组合2：1.0恒+1.0风X、组合3：1.0恒+1.0风Y、组合4：1.2恒+1.4活+0.84风X
+  派生：单元 75、结点 36、工况 10、阶段 0
+  校验：0 error / 0 warning；严格打开往返通过
+  JSON：50.3 KB
+✓ 三层框架示例（几何非线性）：生成并通过校验
+  构件 75（柱 27 / 梁 36 / 面 12） / 支座 9
+  编组：（无）
+  荷载样式（1）：恒活折算[dead]
+  工况（1）：几何非线性[nonlinear-static]
+  组合（0）：（无）
+  派生：单元 75、结点 36、工况 1、阶段 0
+  校验：0 error / 0 warning；严格打开往返通过
+  JSON：25.7 KB
+✓ 三层框架示例（三阶段施工）：生成并通过校验
+  构件 75（柱 27 / 梁 36 / 面 12） / 支座 9
+  编组：1F(#88)、2F(#89)、3F(#90)
+  荷载样式（4）：恒载[dead]、施工恒载-1F[dead]、施工恒载-2F[dead]、施工恒载-3F[dead]
+  工况（2）：恒载[linear-static]、三阶段施工[staged-construction]
+  组合（0）：（无）
+  派生：单元 99、结点 72、工况 2、阶段 3
+  校验：0 error / 0 warning；严格打开往返通过
+  JSON：31.3 KB
+  样本 → /tmp/p145-samples/three-story-frame.project.json
+  样本 → /tmp/p145-samples/three-story-frame-nonlinear.project.json
+  样本 → /tmp/p145-samples/three-story-frame-staged.project.json
+  工作区 → /tmp/p145-workspace/三层框架示例/project.json（新建）
+  工作区 → /tmp/p145-workspace/三层框架示例（几何非线性）/project.json（新建）
+  工作区 → /tmp/p145-workspace/三层框架示例（三阶段施工）/project.json（新建）
+PASS 生成脚本 exit 0：status=0
+PASS 生成：主样本通过 validate + derive
+PASS 生成：几何非线性样本通过 validate + derive
+PASS 生成：三阶段样本通过 validate + derive
+PASS 生成：三份文档都是 0 error：["0 error / 0 warning","0 error / 0 warning","0 error / 0 warning"]
+PASS 主样本文件已写出：/tmp/p145-samples/three-story-frame.project.json
+PASS 几何非线性样本文件已写出：/tmp/p145-samples/three-story-frame-nonlinear.project.json
+PASS 三阶段样本文件已写出：/tmp/p145-samples/three-story-frame-staged.project.json
+PASS 主样本 JSON < 200 KB：51511 B
+PASS 主样本 validate 0 error：[]
+PASS 几何非线性样本 validate 0 error：[]
+PASS 三阶段样本 validate 0 error：[]
+PASS 主样本 formatVersion = 6：6
+PASS 主样本 75 构件：75
+PASS 主样本 9 支座（3×3 柱脚）：9
+PASS 主样本 3 个显式编组：3
+PASS 主样本 10 条工况：10
+PASS 主样本 4 条组合：4
+PASS 主样本 6 条荷载样式：6
+PASS 主样本 27 根柱（3 层 × 3×3）：27
+PASS 主样本 36 根梁（每层 12 根 × 3）：36
+PASS 主样本 12 块 120mm 四角板：12
+PASS 主样本 4 个标高、总高 10.8 m（3 层）：[0,3.6,7.2,10.8]
+PASS 主样本楼板是四角壳面（120mm，shell4）
+PASS 主样本派生 75 单元：75
+PASS 主样本单元：frame3d 63 + shell4 12：{"frame3d":63,"shell4":12}
+PASS 主样本派生 36 结点：36
+PASS 主样本不含施工阶段（按设计）
+PASS 组合4 的风X 系数 = 0.6 × 1.4 = 0.84：{"恒载":1.2,"活载":1.4,"风X":0.84}
+PASS 几何非线性样本派生共旋单元（整张单元表）：{"frame3d-corotational":63,"shell4-corotational":12}
+PASS 几何非线性样本只有一条 nonlinear-static 工况
+PASS 三阶段样本派生 3 个阶段：3
+PASS 每阶段新增激活 21 个构件（9 柱 + 12 梁）：[21,21,21]
+PASS 阶段子模型单元 33 / 66 / 99（单调增长）：[33,66,99]
+PASS 阶段子模型结点 30 / 51 / 72：[30,51,72]
+PASS 三阶段都按 1F/2F/3F 显式编组激活：{"stages":[[88],[89],[90]],"groups":[88,89,90]}
+PASS 三阶段样本 12 块只导荷虚面（behavior none）
+PASS 三份样本只使用已实现工况类型（未写入 NOT_IMPLEMENTED）：linear-static,modal,response-spectrum,buckling,time-history,nonlinear-static,staged-construction
+演示服务 PID=3043541（端口 5205，数据 /tmp/p145-data，工作区 /tmp/p145-workspace）
+演示服务已启动：http://127.0.0.1:5205/
+PASS /api/workspaces 可读：200
+PASS 工作区列表包含「三层框架示例」
+PASS 工作区列表包含「三层框架示例（几何非线性）」
+PASS 工作区列表包含「三层框架示例（三阶段施工）」
+PASS 主工作区 /api/state 可读
+PASS 主工作区 75 构件：75
+PASS 主工作区 9 支座：9
+PASS 主工作区 3 编组：3
+PASS 恒载 linear-static 求解完成：200
+PASS 恒载最大竖向位移 ≈ 0.9336 mm：0.933618 mm
+PASS 恒载竖向反力合计 ≈ 4979.9 kN：4979.9 kN
+PASS 活载 linear-static 求解完成
+PASS 活载最大竖向位移 ≈ 0.1779 mm：0.177879 mm
+PASS 模态求解完成
+PASS 模态 6 阶：6
+PASS 模态 1 阶 ≈ 4.1149 Hz：4.114909718001086
+PASS 模态 3 阶 ≈ 4.5608 Hz：4.560822062854526
+PASS 模态 6 阶 ≈ 12.767 Hz：12.766948202690937
+PASS 模态特征值迭代收敛
+PASS 时程求解完成
+PASS 时程 dt=0.01 s、steps=500：0.01/500
+PASS 时程历史 501 帧，每帧 = 全模型自由度：501 帧 × 216
+PASS 时程 UX 峰值 ≈ 3.552 mm：3.55231 mm
+PASS 时程地面运动 UX / trig
+PASS 屈曲求解完成
+PASS 屈曲 1 阶因子 ≈ 449.93（相对无自重参考荷载）：449.9269316602114
+PASS 反应谱求解完成（服务端 statuses）
+PASS 反应谱自动先解前置模态
+PASS 反应谱响应的模态前置结果可用
+PASS 反应谱结果不随 HTTP 契约下发（宿主/结果契约缺口，已文档标注）
+PASS 几何非线性求解完成
+PASS 几何非线性最大竖向位移 ≈ 0.6211 mm：0.621149 mm
+PASS 几何非线性耗时 < 15 s：1954 ms
+PASS 三阶段工作区的一次成型恒载可解
+PASS 三阶段施工走单工况入口 → 422：422
+PASS 三阶段施工的 422 原因点名 solveStaged（可操作）：求解失败（求解器 femrs）：工况 "三阶段施工" 是施工阶段（staged-construction）：阶段序列由 `solveStaged` 一次算完（阶段之间的状态传递与安装构形必须由内核处理），不能用单工况入口逐阶段独立求解。请通
+PASS 主样本一次求解全部工况 → 200：200
+PASS 一次求解：10 条工况全部 finished：{"恒载":"finished","活载":"finished","风X":"finished","风Y":"finished","温度":"finished","屈曲参考":"finished","模态":"finished","反应谱":"finished","屈曲":"finished","时程":"finished"}
+PASS 一次求解产出 4 条组合结果：4
+PASS 组合结果位移长度 216（36 结点 × 6 自由度）
+PASS 一次求解无 problems
+PASS 一次求解全部工况耗时 < 10 s：423 ms
+一次求解耗时 423 ms；组合：组合1：1.2恒+1.4活、组合2：1.0恒+1.0风X、组合3：1.0恒+1.0风Y、组合4：1.2恒+1.4活+0.84风X
+── 主工作区：树 / 工况树 / 逐类求解 ──
+PASS 模型树「框架」= 63（27 柱 + 36 梁）：63
+PASS 模型树「面」= 12（120mm 壳板）：12
+PASS 模型树「支座」= 9：9
+PASS 模型树「节点」= 36：36
+PASS 模型树「编组」= 3 个：3 个编组
+PASS 模型树展开后出现 1F / 2F / 3F 三个楼层编组：1F,2F,3F
+PASS 工况树 10 条工况
+PASS 工况树 4 条组合
+PASS 工况树：6 条线性静力：["线性静力","线性静力","线性静力","线性静力","线性静力","线性静力","模态","反应谱","屈曲","时程"]
+PASS 工况树：模态 + 反应谱
+PASS 工况树：屈曲 + 时程
+截图 p145-01-main-tree.png
+PASS 结果面板：恒载最大竖向位移 0.933618 mm：求解器 femrs · 99 ms · 每结点 6 自由度 · 输入哈希 bd153d6a本次只求解工况「恒载」；其余工况与组合未包含在这份结果里。荷载组合「组合1：1.2恒+1.4活」已跳过：引用了未求解的工况：活载荷载组合「组合2：1.
+PASS 结果面板标明只求解工况「恒载」
+截图 p145-02-dead-result.png
+PASS 结果面板：模态频率表出现
+PASS 结果面板：1 阶频率 4.11 Hz：求解器 femrs · 98 ms · 每结点 6 自由度 · 输入哈希 bd153d6a本次只求解工况「模态」；其余工况与组合未包含在这份结果里。荷载组合「组合1：1.2恒+1.4活」已跳过：引用了未求解的工况：恒载、活载荷载组合「组合2：1.0恒+1.0风X」已跳过：引用了未求解的工况：恒载、风X荷载组合「组合3：
+截图 p145-03-modal.png
+PASS 结果面板：时程结果区出现
+PASS 结果面板：dt=0.01 / steps=500
+PASS 结果面板：峰值表出现
+PASS 时程曲线 canvas 已渲染（视口 canvas + 曲线 canvas）：2
+截图 p145-04-time-history.png
+PASS 结果面板：屈曲结果区出现
+PASS 结果面板：屈曲因子约 450：求解器 femrs · 173 ms · 每结点 6 自由度 · 输入哈希 bd153d6a本次只求解工况「屈曲」；其余工况与组合未包含在这份结果里。荷载组合「组合1：1.2恒+1.4活」已跳过：引用了未求解的工况：恒载、活载荷载组合「组合2：1.0恒+1.0风X」已跳过：引用了未求解的工况：恒载、风X荷载组合「组合3
+截图 p145-05-buckling.png
+PASS 工况树：反应谱状态已完成
+PASS 反应谱求解后结果面板显示前置于模态的振型结果
+反应谱：服务端完成，但结果面板只能显示前置模态（无谱结果视图，见文档已知限制 4）
+截图 p145-06-response-spectrum.png
+── 几何非线性工作区 ──
+PASS 几何非线性：模型树「面」= 12
+PASS 几何非线性结果：0.621149 mm：求解器 femrs · 1188 ms · 每结点 6 自由度 · 输入哈希 faeb4152本次只求解工况「几何非线性」；其余工况与组合未包含在这份结果里。工况「几何非线性」平动最大值0.621149 mm（结点 32 · uZ）转动最大值8.52e-5 rad（结点 35 · rX）最大反力（平动）647.859 
+截图 p145-07-nonlinear.png
+── 三阶段施工工作区 ──
+PASS 三阶段：模型树「施工阶段」= 3 个阶段
+PASS 三阶段：模型树「面」= 12 块虚面
+PASS 三阶段：模型树「框架」= 63
+PASS 三阶段：工况树出现「施工阶段」类型：["线性静力","施工阶段"]
+PASS 三阶段：树里展开出 3 个阶段：阶段 1 · 第 1 阶段：1F；阶段 2 · 第 2 阶段：2F；阶段 3 · 第 3 阶段：3F
+截图 p145-08-staged-tree.png
+PASS 逐阶段：宿主缺 runStaged 桥接 → 界面明确报缺入口：当前宿主没有提供逐阶段求解入口（数据源缺 source.runStaged / source.solveStaged）：请宿主桥接工作台编排服务的 runStaged()。
+PASS 逐阶段：缺入口时不弹求解对话框
+截图 p145-09-staged-no-runstaged.png
+PASS 控制台 0 条 error
+PASS 页面 0 条未捕获异常
+
+── 服务端日志（尾部 20 行）──
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p145-workspace；配置 /tmp/p145-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5205
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=default:三层框架示例 56 ms（cpu 75 ms）
+  [bio-demo] /api/state 构建 #2 workspace=default:三层框架示例 10 ms（cpu 13 ms）
+  [bio-demo] /api/state 构建 #3 workspace=default:三层框架示例（几何非线性） 8 ms（cpu 8 ms）
+  [bio-demo] /api/state 构建 #4 workspace=default:三层框架示例 14 ms（cpu 41 ms）
+  [bio-demo] /api/state 构建 #5 workspace=default:三层框架示例（三阶段施工） 27 ms（cpu 34 ms）
+  [bio-demo] /api/state 构建 #6 workspace=default:三层框架示例（几何非线性） 8 ms（cpu 11 ms）
+  [bio-demo] /api/state 构建 #7 workspace=default:三层框架示例 8 ms（cpu 8 ms）
+
+检查项 114：PASS 114，FAIL 0
+截图：p145-01…09
