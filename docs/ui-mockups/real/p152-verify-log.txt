@@ -1,4 +1,4 @@
-演示服务 PID=3170116（端口 5213，数据 /tmp/p152-stack-data，工作区 /tmp/p152-stack-workspace）
+演示服务 PID=3202937（端口 5213，数据 /tmp/p152-stack-data，工作区 /tmp/p152-stack-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5213
 PASS 量到右栏可用高度：1251px
 PASS 右栏四段齐全（属性/分析/结果/文件）：properties,analysis,results,files
@@ -29,10 +29,10 @@ PASS 页面无意外 4xx/5xx
 服务端日志末尾：
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 106 ms（cpu 79 ms）
-[bio-demo] /api/state 构建 #2 workspace=default:简支梁-线荷载 24 ms（cpu 8 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 17 ms（cpu 5 ms）
-[bio-demo] /api/state 构建 #4 workspace=default:简支梁-线荷载 5 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 35 ms（cpu 40 ms）
+[bio-demo] /api/state 构建 #2 workspace=default:简支梁-线荷载 4 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:简支梁-线荷载 2 ms（cpu 2 ms）
 
 合计：21/21 PASS
 
