@@ -1,0 +1,40 @@
+演示服务 PID=3170116（端口 5213，数据 /tmp/p152-stack-data，工作区 /tmp/p152-stack-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5213
+PASS 量到右栏可用高度：1251px
+PASS 右栏四段齐全（属性/分析/结果/文件）：properties,analysis,results,files
+PASS 「结果」不是最后一段（上方有分隔条）
+PASS 三条可见分隔条（最后一段 grow 不挂）：3
+PASS 分隔条实际高度 5px：5,5,5
+PASS aria-valuemax 是持久化护栏 4000（不是拖拽上限 800）：4000,4000,4000
+初始：可用 1251px；段 properties=260 / analysis=220 / results=220 / files=536(grow)
+PASS 全展开：读到结果段高度
+PASS 全展开：结果段上限 = H − 属性 260 − 分析 220 − 分隔条 15 − grow 保底 120：实际 636px，预测 636px（H=1251）
+  before（全展开）结果段：636px；旧口径 636px
+PASS 「属性/分析」已折叠（只留标题行）
+PASS 折叠段实际高度 ≈ 28px 标题行（+1px 边框）：29px
+PASS 折叠其它段后：上限只扣它们的实际标题高度（不再按 260/220 占位）：实际 1058px，预测 1058px
+PASS 折叠属性/分析后结果段明显增高（>300px）：+422px
+  after（折叠属性/分析）结果段：1058px，比全展开 +422px；旧口径仍会按 260+220 扣，预测 636px
+PASS 「文件」是最后一段且已折叠
+PASS grow 段折叠后只留标题行（不再占 120）：28px
+PASS 结果段接近「右栏可用高度 − 其它段标题高度 − 分隔条」：实际 1150px，预测 1150px
+PASS 折叠 grow 段后结果段再增（≈120 − 28 = 92px）：+92px
+PASS 结果段高度超过旧固定上限 800：1150px
+PASS 各段实际高度 + 分隔条 ≈ 右栏可用高度（不溢出）：占用 1251px / 可用 1251px
+  after（文件也折叠）结果段：1150px；三段折叠高度 86px + 结果 + 分隔条 15 = 1251px（可用 1251px）
+  before/after 像素：636px → 1058px → 1150px；旧口径（存储高度 + 无条件 120）预测上限 636px
+PASS Home 恢复默认 220 后 ArrowDown = 228（键盘夹取同一口径，不跳回 800）：declared=228px
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx
+服务端日志末尾：
+profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 106 ms（cpu 79 ms）
+[bio-demo] /api/state 构建 #2 workspace=default:简支梁-线荷载 24 ms（cpu 8 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 17 ms（cpu 5 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:简支梁-线荷载 5 ms（cpu 4 ms）
+
+合计：21/21 PASS
+
+FAILED:
+（无）
