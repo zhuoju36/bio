@@ -44,3 +44,4 @@
 | [0035](0035-generic-explicit-groups.md) | 通用显式编组——成员单一真相源、两条成员语义、批量命令与撤销 | 已接受（P7.1） | 2026-11-27 |
 | [0036](0036-staged-construction-by-group.md) | 按组分步施工——阶段写显式编组，展开在派生期 | 已接受（P7.2） | 2026-11-27 |
 | [0037](0037-dxf-export.md) | 结构模型导出 DXF（P6.4）——与导入对称的二维映射、图层策略、不可表达项、往返约束 | 已接受（P6.4） | 2026-11-27 |
+| [0039](0039-ai-session-runtime-and-roles.md) | AI 会话运行时——turn/step、停止、steer/followup 队列、计划先审批后执行、planner/modeler/reviewer 三角色 | 已接受（P10） | 2026-11-27 |
