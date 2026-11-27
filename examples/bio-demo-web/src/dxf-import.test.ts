@@ -544,7 +544,7 @@ function documentWithSlabSection(): ProjectDocument {
     sections: [
       SECTION,
       // 显式 `kind: 'surface'`：面截面只用 params.thickness，不按形状算 A/Iu/Iv/J。
-      { id: 3, name: '板 t=200', kind: 'surface' as const, params: { thickness: 0.2 } },
+      { id: 3, name: '板 t=200', kind: 'surface' as const, shape: 'rect' as const, params: { thickness: 0.2 } },
     ],
   })
 }
