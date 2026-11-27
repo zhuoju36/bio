@@ -578,6 +578,11 @@ async function readBody(request: import('node:http').IncomingMessage): Promise<s
   return (await readBodyBytes(request)).toString('utf8')
 }
 
+/** 普通对象守卫（排除 null / 数组）；路由层解析请求体后判 action 用。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 /** 原始字节：列式二进制通道用。 */
 async function readBodyBytes(request: import('node:http').IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = []
@@ -597,7 +602,8 @@ function json(response: import('node:http').ServerResponse, status: number, payl
 }
 
 /**
- * 服务端锁的 HTTP 兜底：锁定态下写文档路由一律 409。
+ * 服务端锁的 HTTP 兜底：锁定态下写文档路由默认 409；P7.5 的几何移动
+ * （`nodes.move` / `members.translate`）用 422（与 groups / dxf-apply 同约定）。
  *
  * 与 AI 工具里的 `model-locked` 同一口径（可操作文案）。409 而非 403：请求
  * 本身合法，只是当前状态不允许；解锁后重试即可。
@@ -608,9 +614,10 @@ function respondModelLocked(
   response: import('node:http').ServerResponse,
   session: DocumentSession,
   action: string,
+  status: 409 | 422 = 409,
 ): boolean {
   if (!session.locked) return false
-  json(response, 409, {
+  json(response, status, {
     error: {
       code: 'model-locked',
       message:
@@ -2815,8 +2822,8 @@ async function handleRequest(
 
     // ── 3D 点画：构件 / 孤立结点 / 支座 / Link 的编辑端点 ───────────
     //
-    //   POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
-    //   POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
+    //   POST /api/struct/members     { action:'create'|'update'|'remove'|'translate', member?, id?, ids?, delta? }
+    //   POST /api/struct/nodes       { action:'create'|'remove'|'move', point?, index?, from?, delta? }
     //   POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
     //   POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
     //   POST /api/struct/rigid-links { action:'create'|'update'|'remove', rigidLink?, id?, patch? }
@@ -2857,8 +2864,6 @@ async function handleRequest(
         })
         return
       }
-      // 服务端锁兜底：即使客户端漏了守卫，也不能在锁定态写文档。
-      if (respondModelLocked(response, documentSession, '编辑模型')) return
       const body = await readBody(request)
       let payload: unknown
       try {
@@ -2867,6 +2872,18 @@ async function handleRequest(
         json(response, 400, {
           error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
         })
+        return
+      }
+      // 服务端锁兜底：即使客户端漏了守卫，也不能在锁定态写文档。
+      //
+      // P7.5 的几何移动按「参数合法、只是会话不可写」的约定返回 **422**
+      // （与 groups / dxf-apply 一致）；原有 create/update/remove 保持 409
+      // （P89 契约，p104 验收钉住）。同一个路由因此要先解析 action 再判锁。
+      const action = isRecord(payload) ? payload['action'] : undefined
+      const geometryMove =
+        (url.pathname === '/api/struct/nodes' && action === 'move') ||
+        (url.pathname === '/api/struct/members' && action === 'translate')
+      if (respondModelLocked(response, documentSession, '编辑模型', geometryMove ? 422 : 409)) {
         return
       }
       const service = host.ctx.structAnalysis
