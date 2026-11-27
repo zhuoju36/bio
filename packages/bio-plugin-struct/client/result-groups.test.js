@@ -88,6 +88,7 @@ test('结果页分组：三个物理量组 id 与成员集合', () => {
     'struct.result.mode-order',
     'struct.result.scale-mode',
     'struct.result.contour',
+    'struct.result.undeformed',
   ]))
   assert.deepEqual(new Set(grouped.ids('internal-force')), new Set([
     'struct.result.moment-my',

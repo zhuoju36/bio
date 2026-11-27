@@ -1,36 +1,52 @@
 /**
- * 「结果」页的**模态振型**命令组：视图按钮 `struct.result.mode`（振型）+
- * 阶次下拉 `struct.result.mode-order`。
+ * 「结果」页的**变形 / 振型**数据依赖命令：振型视图按钮
+ * `struct.result.mode` + 步/阶次下拉 `struct.result.mode-order`。
+ *
+ * ## 下拉跟着当前工况类型走（用户 2026-11-27 裁决）
+ *
+ * 同一条下拉在不同视图/工况下是不同语义，选项由 `result-step.js` 的
+ * `stepAvailability` 统一决定：
+ *
+ * | 当前视图 / 工况 | 选项 | 选中值 |
+ * |---|---|---|
+ * | 振型视图 + 模态结果 | 第 1…n 阶（带频率） | `store.modeOrder` |
+ * | 变形视图 + 时程工况 | 第 1…(steps+1) 步（带 t） | `store.resultStep` |
+ * | 变形视图 + 线性静力 | 只有 1 步（终态） | `store.resultStep` |
+ * | 变形视图 + 非线性静力 | 只有 1 步，标题写「仅末态」 | `store.resultStep` |
+ * | 内力 / 应力 / 原始模型 | 禁用并说明只用于变形与振型 | — |
+ *
+ * 非线性静力只有末态是**内核限制**（`NonlinearOutcome.displacements` 只有
+ * 最终构形，`loadSteps` 只是诊断计数）；这里如实显示 1 步并在标题里写明，
+ * 不拿步数伪造多步。
  *
  * ## 为什么单独一个模块（而不是加进 `createResultCommands`）
  *
- * 其它 8 个结果视图的可用性与数据无关（无结果也允许切，视口写"暂无结果"）；
- * 振型不同：
+ * 其它结果视图的可用性与数据无关（无结果也允许切，视口写"暂无结果"）；
+ * 振型 / 时程不同：
  *
- *  - **阶次下拉**必须按当前 `modal.frequencies` 动态生成选项，没有模态数据时
- *    禁用并说明原因——它是**数据依赖**的命令，不是静态视图按钮；
+ *  - **下拉**必须按当前数据动态生成选项，没有数据时禁用并说明原因；
  *  - 振型按钮点击后的提示要引用 `modal` / `buckling`（频率、归一化说明、
  *    "屈曲只有因子"），逻辑集中在本模块，`view-commands.js` 不必认识模态数据。
  *
- * 这和 `bio-plugin-struct-workbench` 把「工况/组合」下拉单独放在
- * `case-commands.js` 是同一个分层理由：**静态视图命令**与**数据依赖选择器**
- * 分开。两个模块都通过 `createRibbonCommandRegistrar` 接到同一个功能区。
- *
  * ## 视图按钮为什么不禁用
  *
- * 与既有 8 个视图命令同一取舍：`enabled: false` 在 bio-ui 里是"禁用"，
+ * 与既有结果视图命令同一取舍：`enabled: false` 在 bio-ui 里是"禁用"，
  * 按钮会灰掉、tooltip 变成"当前不可用"，用户会以为振型功能坏了。没有模态
- * 数据时按钮照常可点，点击 + 画布左下角都明确写「当前结果没有模态数据
- * （先做模态分析）」——这正是验收要求的第 4 条。
+ * 数据时按钮照常可点，点击后明确说「当前结果没有模态数据（先做模态分析）」。
  *
- * ## 阶次下拉的禁用
+ * ## 下拉的禁用
  *
- * 下拉**必须**禁用：没有选项时点开只能是空菜单（更糟的是让用户以为"点了
- * 就能选"）。禁用原因按优先级给：`modesOmitted` 的服务端原因 → 没有模态
- * 数据 → 没有可选项。
+ * 没有选项时**必须**禁用：点开空菜单比灰掉更糟。禁用原因按优先级给：
+ * 数据自身原因（截断 / 没有时程结果 / `modesOmitted`）→ 视图不适用。
  */
 import { t } from './i18n.js'
-import { modeAvailability, modeOptions, modePromptText, modeUnavailablePrompt } from './mode.js'
+import { modePromptText, modeUnavailablePrompt } from './mode.js'
+import {
+  parseStepValue,
+  stepAvailability,
+  stepOptionsOf,
+  timeHistoryOf,
+} from './result-step.js'
 import { RESULT_GROUP_DEFORMATION, RESULT_TAB } from './view-commands.js'
 
 /** 结果视图枚举（store 白名单见 `loads.js` 的 `RESULT_VIEWS`）。 */
@@ -38,13 +54,13 @@ export const MODE_RESULT_VIEW = 'mode'
 
 export const MODE_VIEW_COMMAND_ID = 'struct.result.mode'
 export const MODE_ORDER_COMMAND_ID = 'struct.result.mode-order'
-/** 与「变形」同组：用户裁决把变形/振型/阶次放在「变形与模态」组。 */
+/** 与「变形」同组：用户裁决把变形/振型/步阶放在「变形与模态」组。 */
 export const MODE_COMMAND_GROUP = RESULT_GROUP_DEFORMATION
 /** 分组标题（函数）：切语言后由 `refresh()` 现算，不在注册时冻结。 */
 export const MODE_COMMAND_GROUP_LABEL = () => t('struct.group.deformation')
-/** 变形 = 10；振型紧跟其后 = 11，阶次下拉 = 12。 */
+/** 变形 = 10；振型紧跟其后 = 11，步/阶次下拉 = 12（原始构形开关 = 15）。 */
 export const MODE_VIEW_ORDER = 11
-/** 阶次下拉是「变形与模态」组最后一条（下一组「内力」从 20 起）。 */
+/** 步/阶次下拉是「变形与模态」组里紧跟振型的一条（下一组「内力」从 20 起）。 */
 export const MODE_ORDER_ORDER = 12
 
 /** 24×24 Inline SVG：一条带结点的振型曲线（与视图页图标同一套画法）。 */
@@ -81,7 +97,7 @@ export function modeToastText(modal, order) {
 }
 
 /**
- * 生成振型命令组。
+ * 生成振型 / 步阶命令组。
  *
  * @param {{
  *   store: object,
@@ -98,7 +114,7 @@ export function modeToastText(modal, order) {
  */
 export function createModeCommands({ store, report = () => {}, api } = {}) {
   if (store === null || typeof store !== 'object') {
-    throw new Error('createModeCommands 需要结构数据层 store（读 modal / modeOrder）')
+    throw new Error('createModeCommands 需要结构数据层 store（读 modal / modeOrder / resultStep）')
   }
 
   const say = (message) => {
@@ -111,10 +127,30 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   /** 当前阶次：坏值回退到 1（store 已保证合法，这里只防旧替身/外部脚本）。 */
   const orderOf = () =>
     Number.isInteger(store.modeOrder) && store.modeOrder >= 1 ? store.modeOrder : 1
+  /** 当前结果步：坏值回退到 1。 */
+  const stepOf = () =>
+    Number.isInteger(store.resultStep) && store.resultStep >= 1 ? store.resultStep : 1
+  /** 当前时程历史（没有时 `null`）。 */
+  const timeHistoryOfStore = () => timeHistoryOf(store.timeHistories, store.caseName)
+  /** 当前工况类型（旧替身没有方法时按未知处理）。 */
+  const caseTypeOf = () => (typeof store.caseTypeOf === 'function' ? store.caseTypeOf() : null)
+  /** 当前下拉语义（mode / time / static / none）。 */
+  const availabilityOf = () =>
+    typeof store.stepAvailability === 'function'
+      ? store.stepAvailability()
+      : stepAvailability({
+          resultView: store.resultView,
+          caseType: caseTypeOf(),
+          timeHistory: timeHistoryOfStore(),
+          modal: modalOf(),
+        })
+  const isModeView = () => store.resultView === MODE_RESULT_VIEW
+  const isStepView = () => isModeView() || store.resultView === 'deformation'
 
-  const unavailableReason = () => modeAvailability(modalOf())
-  /** 没有模态数据时给空选项：下拉禁用，不让人点开一个空菜单。 */
-  const options = () => (unavailableReason() === null ? modeOptions(modalOf()) : [])
+  const options = () => {
+    const availability = availabilityOf()
+    return stepOptionsOf(availability, { modal: modalOf(), timeHistory: timeHistoryOfStore() })
+  }
 
   /** 功能区是可选平台能力：没有它只是按钮文字不更新，不影响 store。 */
   function refreshRibbon() {
@@ -161,15 +197,26 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
   }
 
   /**
-   * 阶次下拉。
+   * 步 / 阶次下拉。
    *
-   * `value` 是字符串化阶次（功能区下拉的契约），`select()` 只接受正整数，
-   * 非法的脚本调用忽略——不把 `NaN` 写成当前阶次。
+   * `value` 是字符串化的 1 起序号（功能区下拉的契约）：
+   *  - 振型视图 → 模态阶次（写 `store.setModeOrder`）；
+   *  - 变形视图 → 时程帧 / 静力单步（写 `store.setResultStep`）。
+   *
+   * 非法脚本调用忽略——不把 `NaN` 写成当前状态。
    */
   const order = {
     id: MODE_ORDER_COMMAND_ID,
     kind: 'dropdown',
-    title: () => t('struct.result.order'),
+    title: () => {
+      if (isModeView()) return t('struct.result.order')
+      const availability = availabilityOf()
+      // 非线性 / 施工阶段只有末态：标题直接写清楚，不让人以为"下拉坏了"。
+      if (availability.kind === 'static' && availability.reason !== null) {
+        return t('struct.result.step.finalTitle')
+      }
+      return t('struct.result.step')
+    },
     tab: RESULT_TAB,
     group: MODE_COMMAND_GROUP,
     groupLabel: MODE_COMMAND_GROUP_LABEL,
@@ -178,50 +225,78 @@ export function createModeCommands({ store, report = () => {}, api } = {}) {
     options,
     selected() {
       const list = options()
-      const value = String(orderOf())
+      if (list.length === 0) return undefined
+      const value = String(isModeView() ? orderOf() : stepOf())
       return list.some((choice) => choice.value === value) ? value : list[0]?.value
     },
     select(value) {
-      const parsed = typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
-      if (!Number.isInteger(parsed) || parsed < 1) return
-      store.setModeOrder(parsed)
-      const reason = modeUnavailablePrompt(modalOf(), store.buckling)
-      // 切完立刻把新阶次的短说明写进 toast：只换形状不说明"第几阶、频率多少"，
-      // 用户无法确认自己看的是哪一阶（完整归一化说明在画布图例里）。
-      say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
+      const parsed = parseStepValue(value)
+      if (parsed === null) return
+      if (isModeView()) {
+        store.setModeOrder(parsed)
+        const reason = modeUnavailablePrompt(modalOf(), store.buckling)
+        say(reason === null ? modeToastText(modalOf(), orderOf()) : reason)
+      } else if (isStepView()) {
+        const availability = availabilityOf()
+        if (availability.count <= 0) return
+        store.setResultStep(parsed)
+        // 单步（非线性/静力）选择后说明限制，而不是假装切换了一个状态。
+        if (availability.reason !== null) say(availability.reason)
+        else if (availability.kind === 'time') {
+          const index = Math.min(Math.max(parsed, 1), availability.count) - 1
+          const history = timeHistoryOfStore()
+          const dt = history !== null && typeof history.dt === 'number' ? history.dt : 0
+          const time = Number((index * dt).toFixed(3))
+          say(t('struct.result.stepToast.time', { n: index + 1, t: String(time) }))
+        } else {
+          say(t('struct.result.stepToast.final'))
+        }
+      }
       refreshRibbon()
     },
-    enabled: () => unavailableReason() === null && options().length > 0,
+    enabled: () => isStepView() && options().length > 0,
     disabledReason: () => {
-      const reason = unavailableReason()
-      if (reason !== null) return reason
-      // 有模态数据却没有可选项：理论上不会发生（modeCount 来自 modes.length），
-      // 保留显式原因而不是让 bio-ui 退回"没有可选项"。
-      return options().length === 0 ? '模态结果里没有可选的阶次' : null
+      const availability = availabilityOf()
+      if (availability.reason !== null) return availability.reason
+      if (!isStepView()) return t('struct.result.step.viewOnly')
+      if (options().length === 0) return t('struct.result.step.none')
+      return null
     },
   }
 
   /**
-   * 模态数据/阶次变化后刷新功能区（下拉选项与按钮文字）。
+   * 数据变化后刷新功能区（下拉选项与标题）。
    *
-   * 必须订阅：`modal` 随求解/快照异步到达，宿主不保证在每条数据变化后都调
-   * `ribbon.refresh()`。只在 `modal` 引用或 `modeOrder` 真的变了才刷新——store
-   * 每次选中/悬停都会 emit，无条件刷新会让功能区每帧重建。
+   * 必须订阅：`modal` / `timeHistories` 随求解/快照异步到达，宿主不保证在
+   * 每条数据变化后都调 `ribbon.refresh()`。只在相关字段真的变了才刷新——
+   * store 每次选中/悬停都会 emit，无条件刷新会让功能区每帧重建。
    */
   let disposeStore = () => {}
   if (typeof store.subscribe === 'function') {
-    let lastModal = modalOf()
-    let lastOrder = orderOf()
-    let lastBuckling = store.buckling
+    let last = {
+      modal: modalOf(),
+      order: orderOf(),
+      step: stepOf(),
+      buckling: store.buckling,
+      resultView: store.resultView,
+      timeHistories: store.timeHistories,
+      document: store.document,
+      caseName: store.caseName,
+    }
     const off = store.subscribe(() => {
-      const modal = modalOf()
-      const currentOrder = orderOf()
-      if (modal === lastModal && currentOrder === lastOrder && store.buckling === lastBuckling) {
-        return
+      const next = {
+        modal: modalOf(),
+        order: orderOf(),
+        step: stepOf(),
+        buckling: store.buckling,
+        resultView: store.resultView,
+        timeHistories: store.timeHistories,
+        document: store.document,
+        caseName: store.caseName,
       }
-      lastModal = modal
-      lastOrder = currentOrder
-      lastBuckling = store.buckling
+      const changed = Object.keys(next).some((key) => next[key] !== last[key])
+      if (!changed) return
+      last = next
       refreshRibbon()
     })
     if (typeof off === 'function') disposeStore = off
