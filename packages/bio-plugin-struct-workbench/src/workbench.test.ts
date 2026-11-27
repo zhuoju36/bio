@@ -429,6 +429,12 @@ test('derivedModel：纯读出口——现算、不发事件、不进命令栈�
   assert.ok(derived !== undefined, '打开且可派生的文档必须给出派生结果')
   assert.equal(derived.model.elements.length, 1, 'IR 与文档一致（一根梁）')
   assert.ok(derived.fingerprint.length > 0, '必须带派生规则指纹')
+  // 结果层要把逐单元应力聚合回构件：映射必须一起转出（不是只给 model/fingerprint）。
+  assert.deepEqual(
+    [...(derived.memberToElements.get(1) ?? [])],
+    derived.model.elements.map((element) => element.id),
+    '构件 1 → 它派生出的单元（沿杆长顺序）',
+  )
 
   assert.equal(store.commands.size, commandsBefore, '只读出口不得进命令栈')
   assert.equal(store.derived, storeDerivedBefore, '只读出口不得刷新 store 的派生缓存')

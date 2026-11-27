@@ -454,7 +454,14 @@ export class StructWorkbench implements StructAnalysisService {
    * 只读查询不该因为"当前文档坏到派生不了"而把调用方炸掉，
    * 与 `result()` / `stale` 对坏文档的处理同一口径。
    */
-  derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined {
+  derivedModel():
+    | {
+        readonly model: AnalysisModel
+        readonly fingerprint: string
+        /** 构件 id → 按沿杆长顺序的单元 id 列表（见 `DerivationResult.memberToElements`）。 */
+        readonly memberToElements: ReadonlyMap<number, readonly number[]>
+      }
+    | undefined {
     const store = this.#store
     if (store === undefined) return undefined
     // 宽松打开的坏文档没有"可分析的模型"：只读出口只表现为 undefined，
@@ -471,7 +478,13 @@ export class StructWorkbench implements StructAnalysisService {
       ) {
         return undefined
       }
-      return { model: derived.model, fingerprint: derived.fingerprint }
+      return {
+        model: derived.model,
+        fingerprint: derived.fingerprint,
+        // 结果层要把逐单元应力聚合回构件：i 端取第一个单元、j 端取最后一个。
+        // 只转出 model/fingerprint 会让调用方按结点猜构件，变截面构件必然错。
+        memberToElements: derived.memberToElements,
+      }
     } catch {
       return undefined
     }
