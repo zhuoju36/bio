@@ -32,7 +32,7 @@ import { parseSection } from '@zhuoju36/bio-struct-model'
  *
  * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §六，
  * 配置里的截面**不再以 `'300x600'` 字面量塞进构件**：插件在加载时把它解析成
- * `SectionDef`（`params` 存**米**），材料解析成 `MaterialDef`，
+ * `FrameSectionDef`（`params` 存**米**），材料解析成 `MaterialDef`，
  * 提取出的构件只带 `sectionId` / `materialId` 引用。配置仍然是"毫米记号"，
  * 但那是**输入格式**，换算一次发生在 {@link sectionDefinition} 里。
  *
@@ -49,7 +49,7 @@ export const STRUCT_CONFIG = defineConfig({
       default: '300x600',
       pattern: '^\\d+[x×]\\d+$',
       volatile: true,
-      description: '格式「宽x高」，单位毫米；加载时转成 SectionDef（米）',
+      description: '格式「宽x高」，单位毫米；加载时转成 FrameSectionDef（米）',
     },
     columnSection: {
       kind: 'string',
@@ -57,7 +57,7 @@ export const STRUCT_CONFIG = defineConfig({
       default: '400x400',
       pattern: '^\\d+[x×]\\d+$',
       volatile: true,
-      description: '格式「宽x高」，单位毫米；加载时转成 SectionDef（米）',
+      description: '格式「宽x高」，单位毫米；加载时转成 FrameSectionDef（米）',
     },
     beamZ: { kind: 'number', label: '梁标高（m）', default: 4, min: 0, max: 20, step: 0.5, volatile: true },
     columnBaseZ: { kind: 'number', label: '柱底标高（m）', default: 0, min: -10, max: 10, step: 0.5 },
@@ -160,7 +160,7 @@ const ELASTIC_MODULUS: Readonly<Record<string, number>> = {
 }
 
 /**
- * 把配置里的"毫米记号"（如 `300x600`）转成 `SectionDef`。
+ * 把配置里的"毫米记号"（如 `300x600`）转成 `FrameSectionDef`。
  *
  * 文档层一律 SI（米）：换算只在这里发生一次。若把 mm 写进文档，
  * 一处定义会让二十根梁的刚度差 1000 倍，而且不会有任何报错。

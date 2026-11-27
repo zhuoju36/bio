@@ -1043,7 +1043,7 @@ export interface WorkspaceModel {
    * 来源版本（**当前装配恒为 undefined**）：装配出的工作区文档就是 v5。
    * 字段保留只是响应形状位；真正 v4 → v5 的迁移在 {@link loadProjectDocument}。
    */
-  readonly migratedFrom?: 4
+  readonly migratedFrom?: 4 | 5
   readonly store: StructModelStore
   readonly derived: DerivationResult
   /** 供界面显示用的 IR（`derived.model` 本身）。 */

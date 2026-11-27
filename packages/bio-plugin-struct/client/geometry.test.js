@@ -156,10 +156,11 @@ test('plateThickness：文档 Slab 的截面厚度能送到棱柱（0.15 m，不
   // sectionId，必须靠 documentMember 接回文档。
   const document = {
     members: [{ id: 1, kind: 'surface', sectionId: 3 }],
-    sections: [{ id: 3, name: '板 150', shape: 'rect', params: { thickness: 0.15 } }],
+    // 面截面进 surfaceSections（ADR-0045）：只有厚度、没有 shape。
+    surfaceSections: [{ id: 3, name: '板 150', params: { thickness: 0.15 } }],
   }
   const member = { id: 1, type: 'shell4' }
-  const thickness = plateThickness(member, document.sections, document.members[0])
+  const thickness = plateThickness(member, document.surfaceSections, document.members[0])
   assert.deepEqual(thickness, { thickness: 0.15, source: 'section' })
   // 棱柱真的用了 0.15（plateSolid 的默认值同样是 0.2，单独断言它不吃默认值）。
   const solid = plateSolid([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], thickness.thickness)
@@ -168,14 +169,14 @@ test('plateThickness：文档 Slab 的截面厚度能送到棱柱（0.15 m，不
 
 test('plateThickness：壳单元 props.thickness 优先于文档（更贴近求解器实际值）', () => {
   const document = {
-    sections: [{ id: 3, params: { thickness: 0.15 } }],
+    surfaceSections: [{ id: 3, params: { thickness: 0.15 } }],
   }
   assert.deepEqual(
-    plateThickness({ thickness: 0.12 }, document.sections, { sectionId: 3 }),
+    plateThickness({ thickness: 0.12 }, document.surfaceSections, { sectionId: 3 }),
     { thickness: 0.12, source: 'unit' },
   )
   assert.deepEqual(
-    plateThickness({ props: { thickness: 0.18 } }, document.sections, { sectionId: 3 }),
+    plateThickness({ props: { thickness: 0.18 } }, document.surfaceSections, { sectionId: 3 }),
     { thickness: 0.18, source: 'unit' },
   )
 })

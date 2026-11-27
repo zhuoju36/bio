@@ -3836,12 +3836,12 @@ function batchFieldSkipReason(
       if (isSurfaceKind(kind)) {
         return sectionTarget?.surface === true
           ? undefined
-          : '面构件不能引用该截面：它没有 params.thickness（面构件派生壳单元只用厚度）'
+          : '面构件不能引用框架截面（frameSections）：面派生只用 params.thickness'
       }
       if (isFrameKind(kind)) {
         return sectionTarget?.frame === true
           ? undefined
-          : '框架构件不能引用该截面：没有 b×h / properties，派生不出 A/Iu/Iv/J'
+          : '框架构件不能引用面截面（surfaceSections）：派生不出 A/Iu/Iv/J'
       }
       return `${batchKindLabel(kind)}不引用截面：刚度只由材料与顶点决定`
     case 'materialId':

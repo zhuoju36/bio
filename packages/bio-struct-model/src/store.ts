@@ -879,9 +879,9 @@ export function assertOpenable(document: unknown): asserts document is ProjectDo
   if (document['formatVersion'] !== FORMAT_VERSION) {
     throw new Error(
       `format-version-unsupported: 文档格式版本 ${describeValue(document['formatVersion'])} 不受支持` +
-        `（本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5）；已拒绝打开，` +
+        `（本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5 | v6）；已拒绝打开，` +
         '避免按错误结构读取数据后仍然算出结果。' +
-        'v4 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
+        'v4 / v5 文档请经由 `StructModelStore.open` / `migrateProjectDocument` 迁移；' +
         '更早的版本是破坏性变更（ADR-0024），需要重建。',
     )
   }
@@ -929,9 +929,9 @@ const FILE_LEVEL_ERROR_CODES: ReadonlySet<string> = new Set([
  * 内置特化一个都不装，没装配的项目特化只报 warning（ADR-0017 §五）。
  */
 /**
- * 打开路径的版本迁移：v4 → v5（ADR-0028），v5 幂等原样返回。
+ * 打开路径的版本迁移：v4 → v5 → v6（ADR-0028 + ADR-0045），v6 幂等原样返回。
  *
- * 迁移错误（非对象 / 版本不在 4 | 5）原样抛给调用方：错误码 / 文案与
+ * 迁移错误（非对象 / 版本不在 4 | 5 | 6）原样抛给调用方：错误码 / 文案与
  * `assertOpenable` 的 `document-malformed` / `format-version-unsupported` 同一口径，
  * 且迁移函数不做业务校验，畸形集合仍由 `validateProjectDocument` 报告。
  */
@@ -941,9 +941,11 @@ function migrateOpenDocument(document: unknown): {
 } {
   if (!isRecord(document)) return { document, issues: [] }
   const version: unknown = document['formatVersion']
-  // 只把"可能是 v4 / v5"的输入交给迁移；其余版本（含缺失）保持原样，
+  // 只把"可能是 v4 / v5 / v6"的输入交给迁移；其余版本（含缺失）保持原样，
   // 让 `assertOpenable` 报出与既有行为一致的文件层错误。
-  if (version !== 4 && version !== FORMAT_VERSION) return { document, issues: [] }
+  if (version !== 4 && version !== 5 && version !== FORMAT_VERSION) {
+    return { document, issues: [] }
+  }
   const migrated = migrateProjectDocument(document)
   return { document: migrated.document, issues: migrated.issues }
 }

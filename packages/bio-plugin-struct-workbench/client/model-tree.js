@@ -659,7 +659,7 @@ export function buildModelTree(view) {
 
   // ── 截面 / 材料（**只读**定义，回答"这个截面被哪些构件用"） ──────
   //
-  // 这两组列的是文档里的定义实体（`document.sections/materials`），不是派生
+  // 这些组列的是文档里的定义实体（`document.frameSections/surfaceSections/materials`），不是派生
   // 出来的东西；行不可编辑/删除——编辑入口仍在功能区「定义」对话框。
   // 引用计数以服务端 usage 为准（`GET /api/struct/definitions`）；还没读到时
   // 先显示"未被引用"，到达后 store 重画（组不会消失）。

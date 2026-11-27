@@ -347,7 +347,8 @@ export function selfWeightEntries(document, caseName, members) {
   if (!(expanded.selfWeightMultiplier > 0)) {
     return { multiplier: expanded.selfWeightMultiplier, entries: [], error: expanded.error }
   }
-  const sections = asArray(document?.sections)
+  // 自重只对框架构件（面积 × 长度）；截面来自 frameSections（ADR-0045）。
+  const sections = asArray(document?.frameSections)
   const materials = asArray(document?.materials)
   const entries = []
   for (const member of asArray(members)) {

@@ -121,7 +121,14 @@ test('定义命令：saveMaterial / saveSection POST JSON，成功返回 {kind, 
     section: { name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
   })
   assert.deepEqual(section, { ok: true, kind: 'section', action: 'update', id: 7 })
-  assert.match(requestAt(requests, 1).url, /\/api\/struct\/definitions\/section$/)
+  assert.match(requestAt(requests, 1).url, /\/api\/struct\/definitions\/frame-section$/)
+
+  // 面截面走另一个资源：category 决定端点，而不是请求体里的 kind。
+  await source.saveSection(
+    { action: 'create', section: { name: '面 150', params: { thickness: 0.15 } } },
+    'surface',
+  )
+  assert.match(requestAt(requests, 2).url, /\/api\/struct\/definitions\/surface-section$/)
 })
 
 test('定义命令：400 的 error 原样透出（code/message/field 都不改写）', async () => {
