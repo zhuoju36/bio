@@ -1,0 +1,95 @@
+禁用服务 已启动：bio 最小 UI 已启动: http://127.0.0.1:5311
+主服务 已启动：bio 最小 UI 已启动: http://127.0.0.1:5310
+status 首次加载耗时 2170 ms
+PASS ① status 返回 200：200
+PASS ① status 是 JSON
+PASS ① status.ok=true
+PASS ① version=opencascade.js@1.1.1：opencascade.js@1.1.1
+PASS ① wasmBytes > 60 MB：65864037
+PASS ① 线性内存 ≥ 64 MB：67108864
+PASS ① 报告进程 RSS：651558912
+PASS ① 初始 bodies=0：0
+PASS ① 报告启动耗时 loadMs：1985.5591719999998
+PASS ② box 创建 200 + ok
+PASS ② 返回 bodyId：body-1
+PASS ② volume=1000：999.9999999999998
+PASS ② area=600：599.9999999999999
+PASS ② 包围盒 [0,0,0]–[10,10,10]：{"min":[0,0,0],"max":[10,10,10]}
+PASS ② mass.bbox 与 bounds 同值（并行 UI 契约别名）：{"min":[0,0,0],"max":[10,10,10]}
+PASS ② 面数 6：6
+PASS ② cylinder 创建成功
+PASS ② sphere 体积 4/3πr³（带 position）：523.5987755982989
+PASS ③ cut 返回 200 + ok
+PASS ③ cut 产生新 bodyId：body-4
+PASS ③ cut 体积 = 1000 − πr²h/4：803.6504591506377
+PASS ③ cut 体积小于原 box
+PASS ③ cut 面数 7：7
+PASS ③ valid=true
+PASS ③ tessellate 返回 200 + ok
+PASS ③ 三角形数 > 0：112
+PASS ③ triangleCount = indices/3
+PASS ③ positions/normals 等长
+PASS ③ positions 长度 = 3×顶点数（自洽）：126
+PASS ③ faceOfTriangle 长度 = 三角形数
+PASS ③ indices 全部落在顶点范围内
+PASS ③ faceId 全部落在面数内：faceCount=7
+PASS ③ 边线非空：30
+PASS ③ 每条边线至少 2 点且坐标三元组完整
+PASS ③ 法线是单位向量（抽样 200 个顶点）
+网格：112 三角形 / 7 面 / 30 条边；顶点 126；positions 378 个数
+PASS ④ ray query 200
+PASS ④ ray 命中（非 null）：{"faceId":3,"point":[8,8,0],"distance":10}
+PASS ④ 命中 faceId 落在 [0, faceCount)：3
+PASS ④ 命中距离 10 m：10
+PASS ④ 命中点 z=0（box 底面）：0
+PASS ④ 未命中返回 hit=null
+PASS ⑤ 平移后包围盒整体 +100 m：{"min":[100,-1.2246467991473533e-15,0],"max":[110,10,10]}
+PASS ⑤ 缩放 2 后体积 ×8：6429.203673205102
+PASS ⑤ STEP 导出 200
+PASS ⑤ STEP base64 非空：25792
+PASS ⑤ STEP 头 ISO-10303-21：ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((
+PASS ⑤ STEP 导入 200
+PASS ⑤ STEP 往返体积相对误差 < 1e-6：0.00e+0
+PASS ⑤ BREP 导出 200
+PASS ⑤ BREP 往返体积一致
+PASS ⑤ STL 导出 200
+PASS ⑤ STL 是 ASCII solid 头："solid body-4\n  facet"
+PASS ⑤ IGES 导出可用：17892
+PASS ⑤ IGES 导入按已知绑定缺陷返回 422（不假装成功）：422 solid-import-failed
+PASS ⑥ 不存在 body → 404：404
+PASS ⑥ 错误码 solid-body-not-found
+PASS ⑥ 错误带 field=bodyId
+PASS ⑥ 坏尺寸 → 400：400
+PASS ⑥ 错误码 solid-invalid-parameter
+PASS ⑥ 错误指向 size[1]：size[1]
+PASS ⑥ 未知基本体 → 400 field=kind
+PASS ⑥ 坏 JSON → 400
+PASS ⑥ 未知 query kind → 400 field=kind
+PASS ⑥ 坏 base64 → 400
+PASS ⑥ 缺 dataBase64 → 400 field=dataBase64
+PASS ⑥ 声明 200 MB 请求体 → 413：413
+PASS ⑥ 413 错误码 solid-too-large
+PASS ⑥ 未知导出格式 → 400 field=format
+PASS ⑦ dispose 返回 ok
+PASS ⑦ 再次 dispose → 404
+PASS ⑦ 未 dispose 的 box 仍可用
+PASS ⑦ 5 个并发 create 全部成功且 bodyId 唯一：5
+PASS ⑦ 重启前有存活 body：10
+PASS ⑦ _restart 返回 ok
+PASS ⑦ 重启后 body 表清空：0
+PASS ⑦ 重启后自动恢复服务（体积 8）：7.999999999999998
+PASS ⑧ BIO_SOLID_DISABLE=1 时 status → 503：503
+PASS ⑧ 503 响应 ok=false
+PASS ⑧ 503 错误码 solid-kernel-unavailable
+PASS ⑧ 503 附带安装/构建指引：三维内核被显式禁用（BIO_SOLID_DISABLE=1）。需要 examples/bio-demo-web 安装 opencascade.js@1.1.1（pnpm install），并保证 dist/opencascade.wasm.
+PASS ⑧ 能力缺失时 create → 503
+PASS ⑨ 主服务 stderr 0 未处理异常
+PASS ⑨ 禁用服务 stderr 0 未处理异常
+PASS ⑨ 全流程结束后内核仍健康
+
+合计：84/84 PASS
+
+FAILED:
+（无）
