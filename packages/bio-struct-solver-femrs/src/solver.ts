@@ -16,6 +16,7 @@ import {
   MEMBRANE4_ELEMENT_TYPE,
   PLATE4_ELEMENT_TYPE,
   PRINCIPAL_ANGLE_TOLERANCE,
+  SHELL3_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   SHELL4_MEMBRANE_Q1_COMPONENT,
@@ -33,6 +34,7 @@ import {
   sectionAxesProblem,
   isPlateMembraneElementType,
   isQuadSurfaceElementType,
+  isShell3ElementType,
   isShellElementType,
   isSolidElementType,
   supportAxesResiduals,
@@ -157,6 +159,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   FRAME3D_COROTATIONAL_ELEMENT_TYPE.id,
   FRAME3D_PLASTIC_ELEMENT_TYPE.id,
   TRUSS_COROTATIONAL_ELEMENT_TYPE.id,
+  SHELL3_ELEMENT_TYPE.id,
   'shell4',
   SHELL4_COROTATIONAL_ELEMENT_TYPE.id,
   PLATE4_ELEMENT_TYPE.id,
@@ -692,6 +695,37 @@ function assertNoPlateMembraneForPath(
 }
 
 /**
+ * 三角壳（`shell3`）的**分析路径门禁**（P6.2 / ADR-0038）。
+ *
+ * 内核 `addShell3` 只有线弹性刚度：没有共旋（非线性 / 弧长）、没有几何刚度
+ * `K_g`（屈曲 / P-Δ）、没有密度（模态质量恒为 0）、没有动力基准（时程 / 反应谱）。
+ * 因此只有 `linear` 一条路可用。IR 校验已经按工况类型拒绝一遍，这里再挡一次：
+ * `solveCase` 可以被绕过校验直接调用，而"模态里三角面没有质量"是**静默**的
+ * （频率偏高、振型正常，看不出少了什么）。
+ *
+ * 放在 `#solveOneCase` 入口而不是各 `#solve*` 里：所有路径都经过这里。
+ */
+function assertNoShell3ForPath(
+  model: { readonly elements: readonly AnalysisElement[] },
+  pathLabel: string,
+): void {
+  const triangles = model.elements.filter((element) => isShell3ElementType(element.type))
+  if (triangles.length === 0) return
+  const sample = triangles
+    .slice(0, 5)
+    .map((element) => `${element.id}（${element.type}）`)
+    .join('、')
+  const more = triangles.length > 5 ? ` 等 ${triangles.length} 个` : ''
+  throw new Error(
+    `[NOT_IMPLEMENTED] ${pathLabel} 对三角壳（shell3）显式拒绝：模型里有 ${sample}${more}。` +
+      '内核 addShell3 只有线弹性刚度——没有共旋单元（非线性 / 弧长）、没有几何刚度 K_g' +
+      '（P-Δ / 屈曲）、没有密度（模态质量恒为 0）、没有动力基准（时程 / 反应谱）。' +
+      '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+      '请改用线性静力，或把三角面补成 4 个角点（四边形 → shell4，各条路径都有对应单元）。',
+  )
+}
+
+/**
  * 实体单元 + 结点局部坐标轴（`Support.axes`）的**互斥门禁**（ADR-0030 D3/P5.1）。
  *
  * 6 自由度含实体模型里，实体结点没有转动自由度：`rx/ry/rz` 由内核按
@@ -876,6 +910,11 @@ export class FemrsSolver implements StructSolverService {
     // "面内牵引（setShellMembraneLoad）+ 法向压力（addShell4 的 pressure）"
     // 两个独立入口的如实表达。
     this.#types.register(SHELL4_ELEMENT_TYPE)
+    // 三角壳（P6.2 / ADR-0038）：能力声明同样只有一份（契约包）。内核入口
+    // `addShell3(id, nodes[3], E, ν, t)` 没有压力 / 膜荷载 / 密度 / 温度 / K_g，
+    // 声明里的 `loadComponents = 3` + `supportedLoadComponents = []` 就是这件事的
+    // 如实表达（分量语义与壳相同，但没有一个入口）。
+    this.#types.register(SHELL3_ELEMENT_TYPE)
     // 共旋壳：与线性壳同一套 props / 面荷载分量语义（内核两份入口逐位对齐），
     // 差别只在"几何非线性"与"必须走非线性 / 弧长入口"。声明同样只有一份。
     this.#types.register(SHELL4_COROTATIONAL_ELEMENT_TYPE)
@@ -1073,6 +1112,11 @@ export class FemrsSolver implements StructSolverService {
       assertNoPlateMembraneForPath(view, `分析类型 ${view.analysisType}`)
       assertNoSolidForPath(view, `分析类型 ${view.analysisType}`)
     }
+    // 三角壳（shell3）比纯板 / 纯膜更窄：模态也不行（内核不收密度 ⇒ 质量恒为 0）。
+    // 因此这条门禁对**所有非线性**路径生效，包括 modal。
+    if (view.analysisType !== 'linear') {
+      assertNoShell3ForPath(view, `分析类型 ${view.analysisType}`)
+    }
     switch (view.analysisType) {
       case 'linear':
         return { kind: 'static', result: this.#solveCaseStatic(module, view) }
@@ -1191,6 +1235,8 @@ export class FemrsSolver implements StructSolverService {
     assertNoNodeAxes(fullModel, '施工阶段（staged-construction，solveStaged）')
     // P4.1：纯板 / 纯膜的阶段化没有内核入口，显式拒绝（不能按线性阶段凑合）。
     assertNoPlateMembraneForPath(fullModel, '施工阶段（staged-construction）')
+    // 三角壳同理（阶段自重按密度装配，而 addShell3 没有 density 参数）。
+    assertNoShell3ForPath(fullModel, '施工阶段（staged-construction）')
     // ── 0. 分析类型：阶段化只有非线性静力走这条入口 ──────────────
     // v4 没有模型级分析类型（ADR-0024 §1）：阶段序列走内核入口的判据是
     // "模型里有一条 nonlinear-static 工况"。线性阶段化是编排层逐阶段 `solve`
@@ -3622,6 +3668,71 @@ export class FemrsSolver implements StructSolverService {
           }
           addTet4.call(femrsModel, element.id, nodes, solid.E, solid.nu, density)
         }
+        continue
+      }
+      if (isShell3ElementType(element.type)) {
+        // 三角壳（P6.2 / ADR-0038）：内核 `addShell3(id, nodes[3], E, ν, t)`。
+        // 这个入口**没有** density / pressure 参数，也没有共旋 / 几何刚度 / 温度，
+        // 所以只有线性静力 + 结点荷载这一条路。各条能力边界的门禁在
+        // `#solveOneCase` / IR 校验里先跑一遍，这里按"适配层是公开入口"的口径
+        // 再挡一次——被绕过校验直接调用 `solveCase` 时不能静默按线性算。
+        if (mode !== 'linear') {
+          throw new Error(
+            `[NOT_IMPLEMENTED] 单元 ${element.id} 是三角壳（${SHELL3_ELEMENT_TYPE.id}），不能进入非线性装配：` +
+              '内核 addShell3 只有线弹性刚度（没有共旋单元、没有几何刚度 K_g）。' +
+              '请改用线性静力，或把该面补成 4 个角点（四边形 → shell4，有线性与共旋两个入口）。',
+          )
+        }
+        const nodes = [element.nodes[0], element.nodes[1], element.nodes[2]]
+        if (nodes.some((node) => node === undefined)) {
+          throw new Error(
+            `单元 ${element.id}（${element.type}）的结点不足 3 个，无法构造三角壳；` +
+              'IR 校验本应按 nodeCount 拦下，请检查是否绕过了 validateAnalysisModel。',
+          )
+        }
+        const shell3 = this.#shellProperties(element)
+        // 面荷载：内核没有压力 / 膜荷载入口。IR 校验按 `supportedLoadComponents = []`
+        // 机械拒绝；这里再点名一次（`solve` 不是唯一入口）。
+        const surfaceLoad = shellSurfaceLoads.get(element.id)
+        if (
+          surfaceLoad !== undefined &&
+          (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0 || surfaceLoad.q3 !== 0)
+        ) {
+          throw new Error(
+            `surface-load-triangle-unsupported: 单元 ${element.id} 是三角壳（${element.type}），` +
+              `但本工况有面荷载 [q1=${surfaceLoad.q1}, q2=${surfaceLoad.q2}, q3=${surfaceLoad.q3}] N/m²：` +
+              '内核 addShell3 没有 pressure 参数、setShellMembraneLoad 对它也报 NOT_IMPLEMENTED，' +
+              '面荷载没有传力路径。请把面荷载折算成等效结点力（q·A/3，沿法向）写进工况 forces，' +
+              '或把该面补成 4 个角点（四边形 → shell4）。',
+          )
+        }
+        // 杆件式分布荷载（components 0..5）也不该落在三角壳上：IR 按
+        // `loadComponents = 3` 拒绝，这里再挡一次（`solve` 不是唯一入口）。
+        if (distributedLoads.has(element.id)) {
+          throw new Error(
+            `element-load-triangle-unsupported: 单元 ${element.id} 是三角壳（${element.type}），` +
+              '但本工况给它加了分布荷载：内核 addShell3 没有任何分布荷载入口。' +
+              '请删除该条荷载，或把荷载折算成结点力。',
+          )
+        }
+        // 自重：内核不收 density，三角壳的自重恒为 0。IR 校验按 gravity 拦；
+        // 这里对"直接调 solveCase"的情形再挡一次（loadCase 可能带 gravity）。
+        if ((loadCase?.gravity ?? 0) !== 0) {
+          throw new Error(
+            `shell3-self-weight-unsupported: 工况「${loadCase?.name ?? ''}」带 gravity=` +
+              `${String(loadCase?.gravity)}，但单元 ${element.id} 是三角壳（${element.type}）：` +
+              '内核 addShell3 没有 density 参数，三角壳的自重恒为 0（结果会整体偏小且不报错）。' +
+              '请把三角面的自重折算成等效结点力写进该工况的 forces，' +
+              '或把该面补成 4 个角点（四边形 → shell4）。',
+          )
+        }
+        femrsModel.addShell3(
+          element.id,
+          nodes as [number, number, number],
+          shell3.E,
+          shell3.nu,
+          shell3.thickness,
+        )
         continue
       }
       if (isShellElementType(element.type)) {
@@ -6320,6 +6431,9 @@ function endForceBasisOf(
   // 纯板 / 纯膜与壳同一布局：内核只导出 4 节点 × 6 的**全局节点分量**，
   // 没有独立的局部转角坐标（`Shell4::local_end_forces` 默认实现）。
   if (isQuadSurfaceElementType(elementType)) return 'global'
+  // 三角壳（P6.2）：内核 `Shell3::local_end_forces` 用默认实现，返回
+  // **3 结点 × 6 的全局节点分量**（18 元组），没有独立局部转角坐标。
+  if (isShell3ElementType(elementType)) return 'global'
   // Link 的 `local_end_forces` 默认实现就是"原样返回全局节点分量"，没有局部轴
   // （零长度单元没有唯一局部轴，内核刻意不做坐标变换）。所以标 `'global'`。
   if (elementType === LINK_ELEMENT_TYPE.id) return 'global'
@@ -6330,8 +6444,8 @@ function endForceBasisOf(
   if (isSolidElementType(elementType)) return 'global'
   throw new Error(
     `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
-      'femrs 适配层只为 frame3d（局部）、shell4 / shell4-corotational / plate4 / ' +
-      'membrane4 / link（全局）定义了口径；' +
+      'femrs 适配层只为 frame3d（局部）、shell3 / shell4 / shell4-corotational / ' +
+      'plate4 / membrane4 / link（全局）定义了口径；' +
       '未知类型的端力不能被默认标成局部，否则下游会按错误坐标解释数值。',
   )
 }
