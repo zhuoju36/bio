@@ -1050,7 +1050,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 结果视图的描述/警告按用户要求不再上界面（画布左下角只报数据问题）；
      * `model`/`loads` 里是重建路径现算的字符串，切语言/重建时统一重渲染。
      */
-    const notes = { model: [], loads: [] }
+    const notes = { model: [], loads: [], force: [] }
 
     /**
      * 同一原因只打一次 warning（去重规则在 `deformation.js` 里，Node 测试可覆盖）。
@@ -2771,19 +2771,34 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       return drawn
     }
 
-    /** 当前工况里带跨间荷载（线荷载）的构件 id：端力线性插值在它们身上不成立。 */
-    const memberIdsWithLineLoads = () => {
-      const set = new Set()
-      // 荷载开关关掉时 `loadEntries` 是空的，但内力图的线性假设仍要知道
-      // "这根构件上有没有跨间线荷载"，所以按需重新展开一次（纯引用展开）。
-      let entries = loadEntries
-      if (entries.length === 0 && store.document !== null) {
-        entries = L.expandCaseLoads(store.document, store.caseName).entries
+    /**
+     * 当前工况的线荷载，按**文档构件 id** 分组。
+     *
+     * 内存里的 `geometry.members` 是**按单元**的行（变截面构件一根会派生多行），
+     * 而线荷载锚在文档构件上；这里按构件分组，循环里每行只需查一次
+     * （解析分布还会按 `构件 id | 单元长度` 缓存，见 `rebuildInternalForces`）。
+     *
+     * 荷载图层关掉时 `loadEntries` 是空的，但内力图仍需知道"哪些构件有跨间
+     * 荷载"，所以按需重新展开一次（纯引用展开，不重新求解）。
+     */
+    const lineLoadData = () => {
+      const map = new Map()
+      // 一定要走一次 `expandCaseLoads`：除了线荷载，还要拿 **selfWeightMultiplier**
+      // 判断"有没有未知均布自重"。只看 `loadEntries`（荷载图层的数据）会把
+      // 自重工况漏掉——自重不是文档 LineLoad 条目，端力里却有它。
+      const expansion =
+        store.document === null
+          ? { entries: [], selfWeightMultiplier: 0 }
+          : L.expandCaseLoads(store.document, store.caseName)
+      for (const entry of expansion.entries) {
+        const load = entry?.load
+        if (load === null || typeof load !== 'object' || load.kind !== 'line') continue
+        if (!Number.isFinite(load.member)) continue
+        const list = map.get(load.member)
+        if (list === undefined) map.set(load.member, [entry])
+        else list.push(entry)
       }
-      for (const entry of entries) {
-        if (entry.load?.kind === 'line' && Number.isFinite(entry.load.member)) set.add(entry.load.member)
-      }
-      return set
+      return { byMember: map, selfWeightMultiplier: expansion.selfWeightMultiplier }
     }
 
     /**
@@ -2901,11 +2916,32 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * `RESULT_FORCE_VIEWS`）：这里不再"按控制分量择一"——用户点
      * 「弯矩 M_y」就只画 My，点「弯矩 M_z」就只画 Mz。
      *
-     * 每个构件都按**自身**最大绝对值归一化到 `maxOffset`（见
+     * ## 两条采样路径
+     *
+     *  - **无跨间线荷载**：`forceViewFor(..., 10)` 的线性插值 + `compressLinearStations`
+     *    （与改造前逐位一致，9800 根构件的主路径不变慢）；
+     *  - **有跨间线荷载**：`memberLineLoads` 把文档线荷载投影成局部 `q1/q2`，
+     *    `forceViewFor(..., 16, ..., {distributed, length})` 走解析公式（均布 →
+     *    二次弯矩、梯形 → 三次弯矩），并按解析零点补采样。
+     *
+     * 每根构件按**自身**最大绝对值归一化到 `maxOffset`（见
      * `geometry.internalForceFlag`），所以"最大偏移"是旗面距轴线的最大距离，
      * 各视图相同；分量为 0 的构件画出来是贴着轴线的零线（不报错）。
+     *
+     * ## 零点分色
+     *
+     * 解析路径由 `forceViewFor` 返回 `strips`（`splitStationsAtZero`）：每段一个
+     * `internalForceFlag`，`colorSign` 让段内所有顶点（含共享零点）用同一侧颜色。
+     * 线性弯矩跨零时也在精确零点切成两段——形状不变（零点落在线段上），只是
+     * 不再是跨零渐变；同号 / 非弯矩视图仍走原来的单 flag，逐点不变。
+     *
+     * ## 闭包失败
+     *
+     * 端力与分布荷载对不上（未知非均布荷载 / 方向投影错误）时 `stations:null`：
+     * 不画这一根，按原因聚合成一行 notes（最多一行），控制台只打一次。
      */
     const rebuildInternalForces = (caseResult, view) => {
+      notes.force = []
       if (!L.isForceView(view)) {
         warnOnce(`内力图不可用：未知结果视图 ${String(view)}。`)
         return
@@ -2921,8 +2957,22 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const explicitIndex =
         explicit === null ? null : L.buildMemberForceIndex(explicit, spec.component)
       const endForceIndex = localEndForces === null ? null : L.buildEndForceIndex(localEndForces)
-      const lineLoadMembers = memberIdsWithLineLoads()
+      // 线荷载按构件分组；解析分布按 `构件 id | 单元长度` 缓存（变截面构件一根
+      // 会派生多个单元行，长度不同时不能复用同一份 q1/q2）。
+      const lineLoadDataResult = lineLoadData()
+      const lineLoadsByMember = lineLoadDataResult.byMember
+      // 自重是内核按密度施加的均布荷载，不在文档 LineLoad 里；有自重系数时
+      // 即使没有显式线荷载也要走解析路径，让端力差反推的均布残余参与闭合。
+      const selfWeightActive = Math.abs(lineLoadDataResult.selfWeightMultiplier) > 0
+      const distributedCache = new Map()
+      const diagramWarnings = new Map()
+      const noteDiagramWarning = (key, message) => {
+        const existing = diagramWarnings.get(key)
+        if (existing === undefined) diagramWarnings.set(key, { count: 1, message })
+        else existing.count += 1
+      }
       const maxOffset = Math.max(0.18, extent * 0.12)
+      const isMoment = spec.component === 'My' || spec.component === 'Mz'
       // 两种显示模式都画填充带：实体模式每构件一个 Group；点线模式把**全部**
       // 构件的旗面压进一个非索引 Mesh（1 个 draw call），曲线仍单独进曲线批次。
       // 点线模式的填充材质更淡、polygonOffset + depthWrite:false，线框骨架
@@ -2934,29 +2984,126 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const fillColors = []
       // 内力图同样按隐藏集合过滤：构件看不见了，它的弯矩旗面也不该挂在空中。
       const hidden = hiddenMemberSet()
+      /** 一片旗面 → 曲线批次 / 填充批次 / 实体组；两条路径共用同一份 flag。 */
+      const pushFlag = (flag) => {
+        if (wire) {
+          curves.push(flag.curve)
+          const quads = G.forceFlagQuads(flag)
+          fillPositions.push(quads.positions)
+          fillColors.push(quads.colors)
+        } else {
+          groups.internalForces.add(buildForceFlag(flag, palette))
+        }
+      }
+      const maxAbsOf = (stations) => {
+        let maxAbs = 0
+        for (const station of stations) {
+          if (Number.isFinite(station.value)) maxAbs = Math.max(maxAbs, Math.abs(station.value))
+        }
+        return maxAbs
+      }
 
       for (const member of store.geometry?.members ?? []) {
         if (hidden.has(member.id)) continue
         if (isPlateMember(member)) continue
         let stations = null
+        /** 整根构件的归一化基数：分段绘制时各段共用，振幅比例不失真。 */
+        let commonMaxAbs = 0
+        let strips = null
+        let basis = null
         if (explicitIndex !== null) {
           const entry = explicitIndex.get(member.id)
           // `memberForces` 与端力表是**同一套截面内力口径**，所以同样按视图符号
           // 换算；两条数据通道不能各有一套符号，否则换数据源图就镜像。
-          if (entry !== undefined) stations = L.signedStations(entry.stations, spec.sign)
+          if (entry !== undefined) {
+            stations = L.signedStations(entry.stations, spec.sign)
+            commonMaxAbs = maxAbsOf(stations)
+          }
         } else if (localEndForces !== null && endForceIndex !== null && Number.isFinite(member.elementId)) {
-          // 跨间线荷载的端力线性插值不成立：不画一条错的直线。
-          if (lineLoadMembers.has(member.id)) continue
-          const sampled = L.forceViewFor(localEndForces, member.elementId, view, 10, endForceIndex)
-          if (sampled.stations !== null) stations = sampled.stations
+          basis = G.memberBasis(member.from, member.to, member.bDir)
+          let distributed = null
+          const lineEntries = lineLoadsByMember.get(member.id)
+          if (lineEntries !== undefined || selfWeightActive) {
+            const cacheKey = `${member.id}|${basis.length}|${lineEntries === undefined ? 'self' : 'line'}`
+            distributed = distributedCache.get(cacheKey)
+            if (distributed === undefined) {
+              distributed =
+                lineEntries === undefined
+                  ? {
+                      x: { q1: 0, q2: 0 },
+                      y: { q1: 0, q2: 0 },
+                      z: { q1: 0, q2: 0 },
+                      warnings: [],
+                    }
+                  : L.memberLineLoads(lineEntries, member.id, basis, basis.length)
+              distributedCache.set(cacheKey, distributed)
+            }
+            for (const warning of distributed.warnings) {
+              noteDiagramWarning(`build:${warning.replace(/#\d+/g, '#…')}`, warning)
+            }
+          }
+          const sampled = L.forceViewFor(
+            localEndForces,
+            member.elementId,
+            view,
+            distributed === null ? 10 : 16,
+            endForceIndex,
+            distributed === null ? undefined : { distributed, length: basis.length },
+          )
+          if (sampled.stations === null) {
+            // 只有"有跨间荷载"时才是图本身不可信；无荷载的缺端力沿用旧行为
+            // （静默跳过，不把它算成闭包失败）。
+            if (distributed !== null) {
+              const message = sampled.error ?? '内力采样失败'
+              const key = /不自洽/.test(message) ? 'closure' : `error:${message.replace(/#\d+/g, '#…')}`
+              noteDiagramWarning(key, message)
+            }
+            continue
+          }
+          stations = sampled.stations
+          commonMaxAbs = sampled.maxAbs
+          strips = sampled.strips
         }
         if (stations === null) continue
-        // 内力沿杆长线性时，11 个桩号的折线与 2 个端点完全重合；压到最少桩号
-        // 可把每构件的三角形数从 20 降到 2（同号）/6（跨零翻转）；9800 构件
-        // = 196k → 约 47k，
-        // 形状/颜色/翻转位置与逐点绘制等价（见 loads.js 的 compressLinearStations）。
-        stations = L.compressLinearStations(stations)
-        const basis = G.memberBasis(member.from, member.to, member.bDir)
+        if (strips === null) {
+          // 内力沿杆长线性时，11 个桩号的折线与 2 个端点完全重合；压到最少桩号
+          // 可把每构件的三角形数从 20 降到 2（同号）/6（跨零翻转）。
+          stations = L.compressLinearStations(stations)
+          // 弯矩跨零：在精确零点切成两段、两侧各自纯色（零点落在线段上，
+          // 形状不变）。非弯矩视图保持原来的单 flag（逐点不变）。
+          // 先看符号再切：绝大多数弯矩同号，没必要为它们分配分段数组
+          // （9800 根构件的主路径只多两次小循环）。
+          if (isMoment) {
+            let positive = false
+            let negative = false
+            for (const station of stations) {
+              if (station.value > 0) positive = true
+              else if (station.value < 0) negative = true
+              if (positive && negative) break
+            }
+            if (positive && negative) {
+              const split = L.splitStationsAtZero(stations)
+              if (split.length > 1) strips = split
+            }
+          }
+        }
+        if (basis === null) basis = G.memberBasis(member.from, member.to, member.bDir)
+        if (!(basis.length > 0)) continue
+        if (strips !== null) {
+          for (const strip of strips) {
+            const flag = G.internalForceFlag({
+              from: member.from,
+              to: member.to,
+              planeDir: basis[spec.axis],
+              stations: strip.stations,
+              maxOffset,
+              colorSign: strip.sign,
+              maxAbs: commonMaxAbs,
+            })
+            if (flag !== null) pushFlag(flag)
+          }
+          continue
+        }
         const flag = G.internalForceFlag({
           from: member.from,
           to: member.to,
@@ -2965,16 +3112,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           maxOffset,
         })
         if (flag === null) continue
-        if (wire) {
-          curves.push(flag.curve)
-          // 曲线与填充来自**同一个** flag：颜色/绕向不会各算一套而漂移。
-          const quads = G.forceFlagQuads(flag)
-          fillPositions.push(quads.positions)
-          fillColors.push(quads.colors)
-        } else {
-          groups.internalForces.add(buildForceFlag(flag, palette))
-        }
+        pushFlag(flag)
       }
+
+      // 汇总：闭合失败只写一行（"N 根…"），其它原因去重后各一行；控制台各一次。
+      // 不逐根刷屏，也不因为一根坏构件把整张图清空。
+      const closure = diagramWarnings.get('closure')
+      if (closure !== undefined) {
+        const message = `${closure.count} 根构件的内力图因端力/分布荷载不闭合已跳过`
+        notes.force.push(message)
+        warnOnce(message)
+      }
+      for (const [key, item] of diagramWarnings) {
+        if (key === 'closure') continue
+        const message = item.count > 1 ? `${item.message}（${item.count} 处）` : item.message
+        notes.force.push(message)
+        warnOnce(item.message)
+      }
+
       // 线框模式：曲线摊成线段、填充摊成三角形，一起交给**同一对**可复用对象
       // 上传（不建新几何）。没有可画构件时 wireFrame 为 null，fill 通道随之隐藏，
       // 原始模型（none）视图因此不会残留上一视图的旗面。
@@ -3023,6 +3178,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const rebuildResults = () => {
       clearGroup(groups.deformed)
       clearGroup(groups.internalForces)
+      // 内力图的汇总提示只在本次结果重建里有效：切到别的视图不能把上一张图的
+      // "N 根构件不闭合"留在左下角。
+      notes.force = []
       /** 线框模式本次要上传的结果数据；null = 当前视图没有可画的叠加图元。 */
       let wireFrame = null
       // 色标数据每次结果重建都先清空：当前视图不是变形/振型时不能留下上一份范围。
@@ -3591,6 +3749,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (frameStressMessage !== null) lines.push(frameStressMessage)
       for (const line of notes.model) lines.push(String(line))
       for (const line of notes.loads) lines.push(String(line))
+      for (const line of notes.force) lines.push(String(line))
       // 最多显示 4 条：多了会盖住模型，完整信息在控制台/报告里。
       for (const line of lines.slice(0, 4)) {
         const item = document.createElement('div')
