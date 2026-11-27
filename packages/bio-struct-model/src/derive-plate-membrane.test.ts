@@ -1,14 +1,16 @@
 /**
- * P4.1：面行为 `plate` / `membrane` 的**派生**测试。
+ * P4.1 / P4.2：面行为 `plate` / `membrane` 的**派生**测试。
  *
- * 钉住 ADR-0029 的派生契约：
- *  - `plate` → `plate4`、`membrane` → `membrane4`（独立 IR 类型，不再 fail-closed）；
- *  - 几何仍是 `corners` 四角点，但**仅轴对齐平面**（倾斜 / 翘曲显式失败，
- *    错误点名构件 id、行为、法向）；
+ * 钉住 ADR-0029 / ADR-0041 的派生契约：
+ *  - `plate` / `membrane` → 线性 `plate4` / `membrane4`（线性静力 / 模态）；
+ *  - 非线性静力 / 弧长 → 共旋 `plate4-corotational` / `membrane4-corotational`；
+ *  - 几何仍是 `corners` 四角点，**倾斜 / 竖直平面现在允许**（P4.2 内核自动结点
+ *    局部基），只有**翘曲（非平面）**四边形仍显式失败；
  *  - 荷载只投影到该类型支持的分量（板: 法向压力；膜: 面内牵引），
  *    非法分量**派生期**失败，不静默丢弃；
- *  - 温度分量受限（板只梯度、膜只均匀）；
- *  - 非线性 / 弧长 / P-Δ 派生期拒绝（纯板 / 纯膜只有线性刚度，P4.2 才有共旋）；
+ *  - 温度分量受限（板只梯度、膜只均匀；共旋版任何温度都拒绝）；
+ *  - P-Δ / 屈曲 / 时程 / 阶段派生期显式拒绝并点名替代；
+ *  - 支座 `Support.axes` 与纯板 / 纯膜互斥（内核自动局部基）；
  *  - 混合模型（板 + 框架）不产生任何人工约束——自动约束是内核行为。
  */
 import assert from 'node:assert/strict'
@@ -138,14 +140,34 @@ test('派生：板的法向压力只写分量 2；膜的面内牵引只写分量
   assert.deepEqual([...elementLoadsOf(membrane)[0]!.components], [800, 0, 0])
 })
 
-test('派生：倾斜面显式失败，点名构件 / 行为 / 法向（inclined-surface-requires-p4-2）', () => {
+test('派生：倾斜 / 竖直面线性派生成功（P4.2 去掉轴对齐限制）', () => {
+  for (const behavior of ['plate', 'membrane'] as const) {
+    const inclined = deriveAnalysisModel(surfaceModel(behavior, INCLINED))
+    assert.equal(
+      inclined.model.elements[0]?.type,
+      behavior === 'plate' ? 'plate4' : 'membrane4',
+      `${behavior} 的倾斜面线性分析应派生线性单元（自动局部基由内核生成）`,
+    )
+    const vertical = deriveAnalysisModel(surfaceModel(behavior, VERTICAL))
+    assert.ok(vertical.model.elements[0], `${behavior} 的竖直面也应派生成功`)
+  }
+})
+
+test('派生：翘曲（非平面）四边形仍显式失败，点名构件与平面性', () => {
+  // 第 3 个角点抬离平面：|e1·e3| > 1e-9。
+  const warped: readonly [Point3, Point3, Point3, Point3] = [
+    [0, 0, 0],
+    [6, 0, 0],
+    [6, 4, 1],
+    [0, 4, 0],
+  ]
   for (const behavior of ['plate', 'membrane'] as const) {
     assert.throws(
-      () => deriveAnalysisModel(surfaceModel(behavior, INCLINED)),
+      () => deriveAnalysisModel(surfaceModel(behavior, warped)),
       new RegExp(
-        `inclined-surface-requires-p4-2[\\s\\S]*构件 1[\\s\\S]*${behavior}[\\s\\S]*法向 e3[\\s\\S]*P4\\.2`,
+        `surface-warped-unsupported[\\s\\S]*构件 1[\\s\\S]*${behavior}[\\s\\S]*平面`,
       ),
-      `${behavior} 的倾斜面必须在派生期失败`,
+      `${behavior} 的翘曲面必须在派生期失败`,
     )
   }
 })
@@ -195,28 +217,168 @@ test('派生：纯板只接受温度梯度、纯膜只接受均匀升温，另�
   )
 })
 
-test('派生：非线性 / 弧长 / P-Δ 下纯板 / 纯膜的单元选型显式拒绝', () => {
-  const cases: readonly DocumentLoadCase[] = [
-    {
-      name: '非线性',
+test('派生：非线性 / 弧长派生共旋板 / 膜（P4.2 选型）', () => {
+  const nonlinearCase: DocumentLoadCase = {
+    name: '非线性',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '非线性样式' }],
+    spec: {
       type: 'nonlinear-static',
-      loads: [{ pattern: '非线性样式' }],
-      spec: {
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 10,
+      loadApplication: 'full',
+    },
+  }
+  for (const behavior of ['plate', 'membrane'] as const) {
+    const model = surfaceModel(behavior, INCLINED, {
+      patterns: [{ id: 10, name: '非线性样式', kind: 'dead', loads: [] }],
+      loadCases: [nonlinearCase],
+    })
+    const result = deriveAnalysisModel(model)
+    assert.equal(
+      result.model.elements[0]?.type,
+      behavior === 'plate' ? 'plate4-corotational' : 'membrane4-corotational',
+      `${behavior} 的非线性分析应派生共旋版`,
+    )
+    assert.equal(result.model.elements[0]?.props?.['thickness'], 0.2)
+  }
+
+  // 弧长法同样派共旋版。
+  const arcLength = surfaceModel('plate', HORIZONTAL, {
+    patterns: [{ id: 10, name: '非线性样式', kind: 'dead', loads: [] }],
+    loadCases: [
+      {
+        name: '弧长',
         type: 'nonlinear-static',
-        numSteps: 10,
-        tolerance: 1e-6,
-        maxIterations: 10,
-        loadApplication: 'full',
+        loads: [{ pattern: '非线性样式' }],
+        spec: {
+          type: 'nonlinear-static',
+          solution: 'arc-length',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 10,
+          loadApplication: 'full',
+        },
       },
+    ],
+  })
+  assert.equal(deriveAnalysisModel(arcLength).model.elements[0]?.type, 'plate4-corotational')
+})
+
+test('派生：P-Δ / 屈曲 / 时程 / 施工阶段显式拒绝纯板 / 纯膜（点名替代）', () => {
+  const pDelta: DocumentLoadCase = {
+    name: '二阶',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '样式' }],
+    spec: {
+      type: 'nonlinear-static',
+      solution: 'p-delta',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 10,
+      loadApplication: 'full',
+    },
+  }
+  const unsupportedCases: readonly {
+    readonly label: string
+    readonly loadCase: DocumentLoadCase
+    readonly expected: RegExp
+  }[] = [
+    {
+      label: 'p-delta',
+      loadCase: pDelta,
+      expected: /surface-behavior-plate-analysis-unsupported[\s\S]*p-delta/,
+    },
+    {
+      label: 'buckling',
+      loadCase: {
+        name: '屈曲',
+        type: 'buckling',
+        loads: [{ pattern: '样式' }],
+        spec: { type: 'buckling', numModes: 1, method: 'eigen', referenceCase: '样式' },
+      } as DocumentLoadCase,
+      expected: /surface-behavior-analysis-unsupported[\s\S]*buckling/,
+    },
+    {
+      label: 'time-history',
+      loadCase: {
+        name: '时程',
+        type: 'time-history',
+        loads: [{ pattern: '样式' }],
+        spec: { type: 'time-history', method: 'direct', linearity: 'linear', dt: 0.01, steps: 10 },
+      } as DocumentLoadCase,
+      expected: /surface-behavior-analysis-unsupported[\s\S]*time-history/,
+    },
+    {
+      label: 'staged-construction',
+      loadCase: {
+        name: '阶段',
+        type: 'staged-construction',
+        loads: [{ pattern: '样式' }],
+        spec: { type: 'staged-construction', stages: [{ name: '阶段 1' }] },
+      } as DocumentLoadCase,
+      expected: /surface-behavior-analysis-unsupported[\s\S]*staged-construction/,
     },
   ]
-  const model = surfaceModel('plate', HORIZONTAL, {
-    patterns: [{ id: 10, name: '非线性样式', kind: 'dead', loads: [] }],
-    loadCases: cases,
+  for (const { label, loadCase, expected } of unsupportedCases) {
+    const model = surfaceModel('plate', HORIZONTAL, {
+      patterns: [{ id: 10, name: '样式', kind: 'dead', loads: [] }],
+      loadCases: [loadCase],
+    })
+    assert.throws(() => deriveAnalysisModel(model), expected, `${label} 必须在派生期显式失败`)
+  }
+})
+
+test('派生：共旋板 / 膜 + 任意温度都显式拒绝（共旋版温度未实现）', () => {
+  const nonlinearCase: DocumentLoadCase = {
+    name: '非线性温度',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '温度样式' }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 10,
+      loadApplication: 'full',
+    },
+  }
+  for (const load of [
+    { dtUniform: 10 },
+    { dtUniform: 0, dtGradient: 20 },
+  ] as const) {
+    const model = surfaceModel('plate', HORIZONTAL, {
+      patterns: [
+        {
+          id: 10,
+          name: '温度样式',
+          kind: 'temperature',
+          loads: [{ kind: 'temperature', member: 1, alpha: 1.2e-5, ...load }],
+        },
+      ],
+      loadCases: [nonlinearCase],
+    })
+    assert.throws(
+      () => deriveAnalysisModel(model),
+      /temperature-plate-membrane-corotational-unsupported[\s\S]*共旋版温度未实现/,
+    )
+  }
+})
+
+test('派生：支座 axes 与纯板 / 纯膜互斥（点名去掉 axes 或改用 shell）', () => {
+  const model = surfaceModel('plate', INCLINED, {
+    supports: [
+      {
+        id: 1,
+        target: { kind: 'member-end', member: 1, end: 'i' },
+        preset: 'fixed',
+        axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
+      },
+    ],
   })
   assert.throws(
     () => deriveAnalysisModel(model),
-    /surface-behavior-plate-analysis-unsupported[\s\S]*nonlinear-static[\s\S]*线性静力/,
+    /plate-membrane-restraint-axes-unsupported[\s\S]*自动局部基[\s\S]*去掉 axes 或改用 shell/,
   )
 })
 

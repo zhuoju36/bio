@@ -1,6 +1,7 @@
 # ADR-0029：纯板（plate）与纯膜（membrane）单元
 
-- **状态**：**已接受（P4.1 范围）**（CTO 2026-11-26 裁决：独立 IR 类型 + 内核 ShellBehavior；P4.1 只支持轴对齐面、线性静力/模态；纯板/纯膜不保留人工 θz；零刚度自动约束；非法温度分量显式拒绝；倾斜面/非线性归 P4.2）
+- **状态**：**已接受（P4.1 范围）**；**P4.2 已超出本 ADR 的"仅轴对齐 / 线性"边界**，见 [ADR-0041](0041-plate-membrane-p4.2-integration.md)
+  （CTO 2026-11-26 裁决：独立 IR 类型 + 内核 ShellBehavior；P4.1 只支持轴对齐面、线性静力/模态；纯板/纯膜不保留人工 θz；零刚度自动约束；非法温度分量显式拒绝；倾斜面/非线性归 P4.2）
 - **日期**：2026-11-26
 - **影响**：femrs 内核（单元刚度构成、零刚度自由度处理、wasm 导出）、bio IR 单元类型、派生与校验、适配层、界面解锁、验收基准
 - **关联**：[ADR-0017](0017-struct-core-and-specializations.md)、[ADR-0021](0021-sign-conventions.md) §5.2、[ADR-0025](0025-triangular-shell-element.md)、`docs/struct-data-inventory.md`
@@ -468,3 +469,21 @@ IR 用 `plate4` / `membrane4` 两个独立类型；femrs 内部用
   不是纯板/纯膜。
 - `docs/p4-plate-membrane-audit.md`：本 ADR 的审计报告、原型数字与复现命令。
 - femrs 原型分支：`feat-p4-plate-membrane`（独立 worktree，提交 `66d6db0`，不合并）。
+
+---
+
+## 附录 A：P4.2 更新（2026-11-27，ADR-0041）
+
+本 ADR 正文描述的是 **P4.1 边界**；P4.2 之后下列条目已改变：
+
+| 条目 | P4.1 | P4.2（ADR-0041） |
+|---|---|---|
+| 面朝向 | 仅轴对齐 ±X/±Y/±Z | **任意平面**；内核对倾斜结点自动生成局部基；轴对齐逐位不变；翘曲仍拒绝 |
+| 分析路径 | 线性静力 / 模态 | 仍只有这两条**线性版**；新增共旋版接入**非线性静力 / 弧长**；屈曲 / P-Δ / 时程 / 阶段仍拒绝 |
+| 单元类型 | `plate4` / `membrane4` | 新增 `plate4-corotational` / `membrane4-corotational` |
+| 结果诊断 | `autoConstrained` | 新增 `autoLocalAxes`（倾斜结点自动局部基；轴对齐为空/缺省） |
+| 用户 `axes` | 内核隐式拒绝 | 文档校验 / 派生 / IR / 适配四层显式拒绝，统一可操作消息 |
+| 温度 | 板梯度 / 膜均匀升温 | 线性版保持；**共旋版任何温度都拒绝**（点名"共旋版温度未实现"） |
+
+正文中"仅轴对齐 / 倾斜归 P4.2 / 非线性归 P4.2"的表述在 P4.2 之后**不再成立**，
+只作历史记录保留。新的能力边界以 ADR-0041 与 femrs `docs/plate-membrane.md` 为准。

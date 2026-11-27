@@ -4499,6 +4499,18 @@ export function validateProjectDocument(
   }
 
   // ── 支座：目标、预设、掩码、弹簧、按物理结点合并 ─────────────────
+  // 纯板 / 纯膜 + 用户局部轴互斥（P4.2）：倾斜纯板 / 纯膜的结点局部基由内核按
+  // 面法向自动生成，用户 axes 会与它冲突（内核 NOT_IMPLEMENTED，不静默覆盖）。
+  // 这里先算一遍"哪些面会派生纯板 / 纯膜"，支座循环里逐条报出。
+  const plateMembraneMemberIds = members
+    .filter((member) => {
+      if (!isSurfaceKind(member.kind)) return false
+      const surface: unknown = member.surface
+      if (!isRecord(surface)) return false
+      const behavior: unknown = surface['behavior']
+      return behavior === 'plate' || behavior === 'membrane'
+    })
+    .map((member) => member.id)
   const supportGroups = new Map<string, SupportGroup>()
   for (const support of supports) {
     const target = support.target
@@ -4619,6 +4631,22 @@ export function validateProjectDocument(
     // 都是 error：方向错一个角度，反力大小可能看不出异常而方向已经错了。
     const rawAxes: unknown = support.axes
     if (rawAxes !== undefined) {
+      if (plateMembraneMemberIds.length > 0) {
+        // 与形状校验分开报：形状再对，axes 与纯板 / 纯膜的自动局部基也互斥。
+        add(
+          'support-axes-plate-membrane-unsupported',
+          `支座 ${formatScalar(support.id)} 带局部坐标轴（axes），但文档里有纯板 / 纯膜面` +
+            `（构件 ${plateMembraneMemberIds.slice(0, 5).map((id) => formatScalar(id)).join('、')}` +
+            `${plateMembraneMemberIds.length > 5 ? ' 等' : ''}）：` +
+            '内核自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell。' +
+            '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需输入、结果里以 ' +
+            'autoLocalAxes 透出），用户 axes 会与它冲突（内核报 NOT_IMPLEMENTED，' +
+            '不会静默覆盖任意一套）。需要斜向支座时请把方向分解到全局分量，' +
+            '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。',
+          'error',
+          support.id,
+        )
+      }
       if (!isSupportAxesShape(rawAxes)) {
         add(
           'support-axes-invalid',
@@ -6996,6 +7024,18 @@ export function validateForAnalysis(
     })
     .filter((count): count is number => count === 4 || count === 8)
   const hasTet4Solid = solidVertexCounts.includes(4)
+
+  // 纯板 / 纯膜面（P4.2）：分析路径gate 与实体同一立场——文档级在"点运行前"报。
+  const plateMembraneMembers: unknown[] = Array.isArray(doc.members)
+    ? doc.members.filter((member) => {
+        if (!isRecord(member) || !isSurfaceKind(member['kind'])) return false
+        const surface: unknown = member['surface']
+        if (!isRecord(surface)) return false
+        const behavior: unknown = surface['behavior']
+        return behavior === 'plate' || behavior === 'membrane'
+      })
+    : []
+  const hasPlateMembrane = plateMembraneMembers.length > 0
   /** 本模型里出现过的实体分析路径（modal 与几何非线性共用同一份单元表）。 */
   let solidHasModalCase = false
   let solidHasGeometricCase = false
@@ -7056,6 +7096,34 @@ export function validateForAnalysis(
             '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
             '请把该工况改成 linear-static / nonlinear-static（standard 或 arc-length）/ modal，' +
             '或先把体块构件移出该分析路径。',
+          'error',
+          name,
+        )
+      }
+    }
+
+    if (hasPlateMembrane) {
+      // 纯板 / 纯膜的可用路径只有两条：linear / modal（线性单元）与
+      // nonlinear-static（standard / arc-length，共旋单元）。其余一律 fail-closed，
+      // 并点名替代方案（线性 / 非线性，或改用 shell）。
+      const solution =
+        type === 'nonlinear-static' && isRecord(loadCase['spec'])
+          ? ((loadCase['spec']['solution'] ?? 'standard') as unknown)
+          : undefined
+      const geometricPath =
+        type === 'nonlinear-static' && (solution === undefined || solution === 'standard' || solution === 'arc-length')
+      const supported =
+        type === 'linear-static' || type === 'modal' || geometricPath
+      if (!supported) {
+        add(
+          'surface-behavior-analysis-unsupported',
+          `${caseLabel} 的分析类型是 ${String(type)}${solution === undefined ? '' : `（solution=${String(solution)}）`}，` +
+            '但模型里有纯板 / 纯膜面：纯板 / 纯膜只支持 **linear / modal**（线性 plate4 / membrane4）' +
+            '与 **nonlinear-static（standard / arc-length）**（共旋 plate4-corotational / ' +
+            'membrane4-corotational）。屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有纯板膜的装配路径；' +
+            '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+            '请把该工况改成 linear-static / modal / nonlinear-static（standard 或 arc-length），' +
+            '或把这些面的行为改回 shell。',
           'error',
           name,
         )

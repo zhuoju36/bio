@@ -85,6 +85,19 @@ export interface FemrsStaticResult {
    * 需要报告"（模型里没有纯板 / 纯膜时内核也会给空数组）。
    */
   readonly autoConstrained?: Uint32Array
+  /**
+   * **倾斜纯板 / 纯膜的自动结点局部基**（P4.2；内核 `StaticResult.autoLocalAxes`）。
+   *
+   * 每个结点 9 个（行主序 `e1/e2/e3`），结点号在
+   * {@link autoLocalAxisNodes}；轴对齐模型里两个数组都是空的。
+   * 与 {@link autoConstrained} 配套：倾斜结点的约束分量按这里的局部基解释。
+   *
+   * **可选**：早于 P4.2 的 femrs 产物没有这个字段；缺了就当作"内核没有导出
+   * 自动局部基"，不是"没有倾斜面"。
+   */
+  readonly autoLocalAxes?: Float64Array
+  /** 自动局部基对应的结点号（与 {@link autoLocalAxes} 同时出现/缺省）。 */
+  readonly autoLocalAxisNodes?: Uint32Array
 }
 
 /**
@@ -176,6 +189,10 @@ export interface FemrsModalResult {
    * 其上的集中质量随自由度一起消去。**可选**（旧产物没有该字段）。
    */
   readonly autoConstrained?: Uint32Array
+  /** 倾斜纯板 / 纯膜的自动结点局部基（P4.2；口径同 {@link FemrsStaticResult.autoLocalAxes}）。 */
+  readonly autoLocalAxes?: Float64Array
+  /** 自动局部基对应的结点号（与 {@link autoLocalAxes} 同时出现/缺省）。 */
+  readonly autoLocalAxisNodes?: Uint32Array
 }
 
 /**
@@ -883,6 +900,51 @@ export interface FemrsModel {
    * **可选**：早于 P4.1 的产物没有该导出；适配层做能力检测并显式提示升级。
    */
   addMembrane4(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+  ): void
+  /**
+   * 添加 **P4.2 共旋纯板单元 `Plate4Corotational`**（4 节点，只弯曲 + 横向剪切）。
+   *
+   * 参数与 {@link addPlate4} **逐位一致**（`id, nodes, e, nu, thickness, density,
+   * pressure?`）；差别是外层共旋框架：**必须**用 `solveNonlinear` /
+   * `solveArcLength` 求解（`solveStatic` 在零构形取一次切线，等价于线性纯板）。
+   *
+   * 能力边界（P4.2）：
+   *  - 面朝向：任意平面（自动结点局部基）；
+   *  - 荷载：只接受 `pressure`（死荷载、按参考构形法向）；
+   *  - 温度：不支持（内核 `NOT_IMPLEMENTED`）；
+   *  - 模态 / 屈曲 / P-Δ / 时程 / 施工阶段：`NOT_IMPLEMENTED`；
+   *  - 结果：`solveStatic` / `solveModal` 的自动局部基字段同线性纯板；
+   *    非线性结果不导出自动局部基（内核只有线性 / 模态结果带该字段）。
+   *
+   * **可选**：早于 P4.2 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addPlate4Corotational?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 添加 **P4.2 共旋纯膜单元 `Membrane4Corotational`**（4 节点，面内刚度）。
+   *
+   * 参数与 {@link addMembrane4} 相同（`id, nodes, e, nu, thickness, density`，
+   * **没有 pressure**）；面内牵引仍走 {@link setShellMembraneLoad}（在单元加入
+   * 模型之后调用）。**必须**用 `solveNonlinear` / `solveArcLength` 求解。
+   *
+   * 能力边界同共旋纯板，差别是只有面内刚度（法向压力无传力路径）。
+   *
+   * **可选**：早于 P4.2 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addMembrane4Corotational?(
     id: number,
     nodes: readonly number[],
     e: number,
