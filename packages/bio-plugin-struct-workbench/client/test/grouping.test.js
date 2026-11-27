@@ -197,6 +197,11 @@ test('面板：点编组行触发 store.selectGroup（选中成员 + 过滤构�
     workspaceId: null,
     flash() {},
   })
+  // P7.7：默认全部折叠，先展开（编组组才会列出组行）。
+  collectElements(
+    container,
+    (element) => element.dataset.action === 'expand-all',
+  )[0].dispatch('click')
   const row = collectElements(
     container,
     (element) => element.dataset.itemKind === 'group' && element.dataset.itemId === '50',
