@@ -67,8 +67,11 @@ import {
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
   SHELL_THICKNESS_PARAM,
+  RIGID_LINK_DOF_KEYS,
+  defaultRigidLinkDofs,
   isFrameKind,
   isSolidKind,
+  rigidLinkDofList,
   groupMembershipOf,
   isGroupColor,
   isGroupMembership,
@@ -84,6 +87,7 @@ import type {
   DocumentIssue,
   DocumentLink,
   DocumentMember,
+  DocumentRigidLink,
   DocumentMemberReleases,
   DocumentMemberSurface,
   Group,
@@ -3799,5 +3803,280 @@ export function groupBatchAssignRequest(
     notes,
     ...(snapshot === undefined ? {} : { document: snapshot }),
     ...(documentError === undefined ? {} : { documentError }),
+  }
+}
+
+/* ─────────────────────── 刚性连接（P5.2 / ADR-0040）─────────────────────── */
+
+/** 刚性连接的 6 个自由度名（错误消息与界面共用；位序与文档掩码一致）。 */
+const RIGID_LINK_DOF_LABELS = RIGID_LINK_DOF_KEYS.map((key) => key.toUpperCase())
+
+function formatRigidLinkPoint(point: Point3): string {
+  return `(${point.map((value) => value.toFixed(3)).join(', ')})`
+}
+
+/**
+ * 解析并校验一条刚性连接定义（create 的 `rigidLink`）。
+ *
+ * 与文档校验 / store 入口同一口径：两个三维有限点、两坐标不落进同一结点、
+ * `dofs`（若给）是 1–63 的六位掩码。**端点是否落在已有构件上不在这里拦**：
+ * 文档校验会给 `rigid-link-anchor-missing`，且"先建连接、后补构件"是常见的
+ * 编辑顺序。
+ */
+function parseRigidLinkDefinition(
+  raw: unknown,
+): { readonly ok: true; readonly definition: Omit<DocumentRigidLink, 'id'> } | {
+  readonly ok: false
+  readonly issues: readonly StructEditIssue[]
+} {
+  const issues: StructEditIssue[] = []
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [
+        issue(
+          'rigid-link-invalid',
+          `缺少 rigidLink 对象（实际 ${describeValue(raw)}）：请求体应形如 ` +
+            '{"action":"create","rigidLink":{"positions":[[0,0,0],[1e-3,0,0]],"dofs":7}}。' +
+            '刚性连接用两个坐标表达两端（文档层没有结点实体）。',
+          'rigidLink',
+        ),
+      ],
+    }
+  }
+
+  let name: string | undefined
+  const rawName = raw['name']
+  if (rawName !== undefined && rawName !== null) {
+    if (typeof rawName !== 'string' || rawName.trim() === '') {
+      issues.push(
+        issue('rigid-link-name-invalid', `名称必须是非空字符串（或省略），实际 ${describeValue(rawName)}。`, 'rigidLink.name'),
+      )
+    } else {
+      name = rawName.trim()
+    }
+  }
+
+  let positions: readonly [Point3, Point3] | undefined
+  const rawPositions = raw['positions']
+  if (!Array.isArray(rawPositions) || rawPositions.length !== 2) {
+    issues.push(
+      issue(
+        'rigid-link-positions-invalid',
+        `刚性连接必须给出**两个**坐标 [p1, p2]（米），实际 ${describeValue(rawPositions)}。`,
+        'rigidLink.positions',
+      ),
+    )
+  } else {
+    const first: unknown = rawPositions[0]
+    const second: unknown = rawPositions[1]
+    if (!isPoint3(first)) {
+      issues.push(issue('rigid-link-point-invalid', `端点 1 坐标 ${describeValue(first)} 不是 3 个有限数（米）。`, 'rigidLink.positions[0]'))
+    }
+    if (!isPoint3(second)) {
+      issues.push(issue('rigid-link-point-invalid', `端点 2 坐标 ${describeValue(second)} 不是 3 个有限数（米）。`, 'rigidLink.positions[1]'))
+    }
+    if (isPoint3(first) && isPoint3(second)) {
+      if (nodeKey(first, NODE_SNAP_TOLERANCE) === nodeKey(second, NODE_SNAP_TOLERANCE)) {
+        issues.push(
+          issue(
+            'rigid-link-self-connection',
+            `两个坐标 ${formatRigidLinkPoint(first)} / ${formatRigidLinkPoint(second)} 落在同一个结点` +
+              `（容差 ${NODE_SNAP_TOLERANCE} m）：自连接 u = u 恒成立，对结果没有作用。` +
+              '共用结点本来就是刚接；要做错开两结点的刚接，请让间距大于容差（例如 1 mm）。',
+            'rigidLink.positions',
+          ),
+        )
+      }
+      positions = [first, second]
+    }
+  }
+
+  let dofs: number | undefined
+  if (Object.hasOwn(raw, 'dofs') && raw['dofs'] !== undefined && raw['dofs'] !== null) {
+    const list = rigidLinkDofList(raw['dofs'])
+    if (list === undefined) {
+      issues.push(
+        issue(
+          'rigid-link-dofs-invalid',
+          `dofs=${describeValue(raw['dofs'])} 非法：必须是 1–63 的整数（六位掩码，bit0 = UX … bit5 = RZ，至少一位）。` +
+            `可用：${defaultRigidLinkDofs(true)}（只平动）/ ${defaultRigidLinkDofs(false)}（6 自由度）。`,
+          'rigidLink.dofs',
+        ),
+      )
+    } else {
+      let mask = 0
+      for (const dof of list) mask |= 1 << dof
+      dofs = mask
+    }
+  }
+
+  if (issues.length > 0 || positions === undefined) return { ok: false, issues }
+  return {
+    ok: true,
+    definition: {
+      positions,
+      ...(name === undefined ? {} : { name }),
+      ...(dofs === undefined ? {} : { dofs }),
+    },
+  }
+}
+
+/** 解析 `updateRigidLink` 的 patch；`dofs: null` 表示回到自动。 */
+function parseRigidLinkPatch(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly patch: { name?: string | null; positions?: readonly [Point3, Point3]; dofs?: number | null } }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      issues: [issue('rigid-link-patch-invalid', `缺少 patch 对象（实际 ${describeValue(raw)}）。`, 'patch')],
+    }
+  }
+  const issues: StructEditIssue[] = []
+  const allowed = new Set(['name', 'positions', 'dofs'])
+  const unknownKeys = Object.keys(raw).filter((key) => !allowed.has(key))
+  if (unknownKeys.length > 0) {
+    issues.push(
+      issue(
+        'rigid-link-patch-unknown-field',
+        `patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；可改字段只有 name / positions / dofs。`,
+        'patch',
+      ),
+    )
+  }
+  let name: string | null | undefined
+  if (Object.hasOwn(raw, 'name')) {
+    const value = raw['name']
+    if (value === null || (typeof value === 'string' && value.trim() === '')) name = null
+    else if (typeof value === 'string') name = value.trim()
+    else {
+      issues.push(issue('rigid-link-name-invalid', `name 必须是非空字符串或 null，实际 ${describeValue(value)}。`, 'patch.name'))
+    }
+  }
+  let positions: readonly [Point3, Point3] | undefined
+  if (Object.hasOwn(raw, 'positions') && raw['positions'] !== undefined) {
+    const value = raw['positions']
+    if (!Array.isArray(value) || value.length !== 2 || !isPoint3(value[0]) || !isPoint3(value[1])) {
+      issues.push(issue('rigid-link-positions-invalid', `positions 必须是两个三维有限点，实际 ${describeValue(value)}。`, 'patch.positions'))
+    } else {
+      if (nodeKey(value[0], NODE_SNAP_TOLERANCE) === nodeKey(value[1], NODE_SNAP_TOLERANCE)) {
+        issues.push(issue('rigid-link-self-connection', '两个坐标落在同一结点上：自连接 u = u 无作用。', 'patch.positions'))
+      }
+      positions = [value[0], value[1]]
+    }
+  }
+  let dofs: number | null | undefined
+  if (Object.hasOwn(raw, 'dofs')) {
+    const value = raw['dofs']
+    if (value === null) dofs = null
+    else {
+      const list = rigidLinkDofList(value)
+      if (list === undefined) {
+        issues.push(issue('rigid-link-dofs-invalid', `dofs=${describeValue(value)} 非法：必须是 1–63 的整数或 null（自动）。`, 'patch.dofs'))
+      } else {
+        let mask = 0
+        for (const dof of list) mask |= 1 << dof
+        dofs = mask
+      }
+    }
+  }
+  if (issues.length > 0) return { ok: false, issues }
+  const patch = {
+    ...(name === undefined ? {} : { name }),
+    ...(positions === undefined ? {} : { positions }),
+    ...(dofs === undefined ? {} : { dofs }),
+  }
+  if (Object.keys(patch).length === 0) {
+    return {
+      ok: false,
+      issues: [issue('rigid-link-patch-empty', 'patch 没有任何可改字段（name / positions / dofs 至少给一个）。', 'patch')],
+    }
+  }
+  return { ok: true, patch }
+}
+
+/**
+ * 处理一次刚性连接编辑（create / update / remove）。
+ *
+ * 与 `linksRequest` 同一套流程：文档先自检、`service.edit()` 可撤销、成功后
+ * 把文档校验结果与派生 warning 随响应带出。**模型锁**由 HTTP 层在调用前拒绝
+ * （与其它编辑端点一致），本函数只处理"请求语法 / 内容"。
+ */
+export function rigidLinksRequest(service: StructEditService, payload: unknown): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const action = payload['action']
+  if (action !== 'create' && action !== 'update' && action !== 'remove') {
+    return fail([
+      issue('action-invalid', `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`, 'action'),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，新建/修改刚性连接会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单），再改刚性连接。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const existing = Array.isArray(document.rigidLinks) ? document.rigidLinks : []
+  const hasId = (id: number): boolean => existing.some((candidate) => candidate.id === id)
+
+  if (action === 'remove') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `删除刚性连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    if (!hasId(id)) {
+      return fail([issue('rigid-link-not-found', `刚性连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    try {
+      service.edit((store) => store.removeRigidLink(id))
+    } catch (error) {
+      return fail([issue('remove-rigid-link-failed', messageOf(error), 'id')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
+  }
+
+  if (action === 'update') {
+    const id = payload['id']
+    if (!isEntityId(id)) {
+      return fail([issue('id-invalid', `更新刚性连接需要正整数 id，实际 ${describeValue(id)}。`, 'id')])
+    }
+    if (!hasId(id)) {
+      return fail([issue('rigid-link-not-found', `刚性连接 id ${id} 不在当前文档中，可能已被删除。`, 'id')])
+    }
+    const parsed = parseRigidLinkPatch(payload['patch'])
+    if (!parsed.ok) return fail(parsed.issues)
+    try {
+      service.edit((store) => store.updateRigidLink(id, parsed.patch))
+    } catch (error) {
+      return fail([issue('update-rigid-link-failed', messageOf(error), 'patch')])
+    }
+    return { ok: true, action, id, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
+  }
+
+  const parsed = parseRigidLinkDefinition(payload['rigidLink'])
+  if (!parsed.ok) return fail(parsed.issues)
+  try {
+    let createdId = 0
+    service.edit((store) => {
+      createdId = store.addRigidLink(parsed.definition)
+    })
+    return { ok: true, action, id: createdId, issues: documentIssuesAfter(service), ...derivedWarningsAfter(service) }
+  } catch (error) {
+    return fail([issue('create-rigid-link-failed', messageOf(error), 'rigidLink')])
   }
 }
