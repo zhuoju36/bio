@@ -13,10 +13,11 @@
  *    struct profile，FEMRS_MODULE 指向本机构建产物）。
  *
  * 验收点（与 P104 任务 D 一一对应）：
- *  1. 界面「锁定模型」→ `GET /api/struct/lock` locked=true；刷新页面仍锁定；
- *     界面「解锁模型」→ false；锁切换本身发 `POST /api/struct/lock`，不是只改本地；
+ *  1. 界面状态栏**最左**的锁按钮「锁定」→ `GET /api/struct/lock` locked=true；
+ *     刷新页面仍锁定；按钮变「解锁」→ false；锁切换本身发
+ *     `POST /api/struct/lock`，不是只改本地；
  *  2. 服务端直接 `POST /api/struct/lock true`（模拟 AI/脚本）→ 客户端**无需刷新**
- *     自动变锁；此时走界面编辑入口零写请求、文档不变；
+ *     自动变锁（最左按钮变「解锁」）；此时走界面编辑入口零写请求、文档不变；
  *  3. 服务端锁定时 AI 工具（`/api/tools/call`）被拒、HTTP 编辑/撤销 409
  *     `model-locked`（P89 的 409 与工具锁契约未破坏）；
  *  4. 求解成功 → 客户端自动锁 → 服务端 locked=true；解锁（有结果）先
@@ -25,6 +26,12 @@
  *  5. 切工作区（服务端打开新文档释放锁）→ 锁复位；切 profile（新
  *     `DocumentSession`）→ 锁复位；
  *  6. 控制台 0 error。
+ *
+ * 锁的判据是**按钮**而不是状态文本（用户 UI 裁决：有这个按钮就不需要对应的
+ * 文字状态说明）：`.bio-status-leading` 里的
+ * `[data-command="struct.model.toggle-lock"]` 文案是「锁定/解锁」，且它的
+ * `getBoundingClientRect().left` 必须小于 `.bio-status-text` 的 left；状态栏
+ * 文本不得再出现「模型已锁定 / 模型已解锁」。
  *
  * 截图：p104-01-lock-sync.png、p104-02-server-lock-pushed.png、
  *       p104-03-unlock-clear.png、p104-04-refresh-persist.png
@@ -180,13 +187,45 @@ try {
   }
   const wait = (ms) => page.waitForTimeout(ms)
   const statusText = () => page.locator('.bio-status-text').innerText()
+  const lockButton = () =>
+    page.locator('.bio-status-leading [data-command="struct.model.toggle-lock"]').first()
+  /** 锁状态判据①：最左按钮的动作文案（未锁「锁定」/ 已锁「解锁」）。 */
+  const lockText = async () => (await lockButton().innerText()).trim()
+  /** 锁状态判据②：按钮 tooltip 说明点击后果（不再依赖状态文本）。 */
+  const lockTitle = async () => ((await lockButton().getAttribute('title')) ?? '').trim()
+  /**
+   * 锁状态判据③：按钮确实在最左——在 `.bio-status-leading` 内，且左边沿小于
+   * `.bio-status-text` 的左边沿。用真实布局矩形，不是 DOM 顺序的自说自话。
+   */
+  const lockGeometry = async () =>
+    page.evaluate(() => {
+      const button = document.querySelector(
+        '.bio-status-leading [data-command="struct.model.toggle-lock"]',
+      )
+      const text = document.querySelector('.bio-status-text')
+      if (!(button instanceof HTMLElement) || !(text instanceof HTMLElement)) return null
+      const buttonRect = button.getBoundingClientRect()
+      const textRect = text.getBoundingClientRect()
+      return {
+        inLeading: button.parentElement?.classList.contains('bio-status-leading') === true,
+        buttonLeft: Math.round(buttonRect.left * 100) / 100,
+        textLeft: Math.round(textRect.left * 100) / 100,
+      }
+    })
+  /** 状态栏文本里不得再有锁状态说明（允许求解/操作回执）。 */
+  const expectNoLockStatusText = async (label) => {
+    const shown = await statusText()
+    expect(
+      !shown.includes('模型已锁定') && !shown.includes('模型已解锁'),
+      label,
+      shown.replaceAll('\n', ' | '),
+    )
+  }
   const toastText = async () => {
     const toast = page.locator('.bio-vtoast')
     if ((await toast.count()) === 0) return ''
     return (await toast.first().innerText()).trim()
   }
-  const toolTitle = async (commandId) =>
-    (await page.locator(`[data-command="${commandId}"]`).first().innerText()).trim()
   const tab = async (name) => {
     await page.getByText(name, { exact: true }).first().click()
     await wait(250)
@@ -213,8 +252,21 @@ try {
     const response = await api('api/struct/lock')
     return response.status === 200 ? response.body?.locked === true : null
   }
-  const workbenchReady = async () =>
-    (await page.locator('.bio-slot-left .bio-tree-row[data-item-kind="member"]').count()) > 0
+  /**
+   * 工作台就绪 = 左栏模型树已经出现构件行。
+   *
+   * 树的分组默认**折叠**（只画组头与计数），构件行要展开后才渲染；本脚本
+   * 后面要按 `[data-item-kind="member"][data-item-id="1"]` 选构件，所以先点
+   * 「全部展开」。展开是幂等的：每次重试点一下没有副作用，页面刷新后也会
+   * 自动再展开一次。
+   */
+  const workbenchReady = async () => {
+    const memberRows = page.locator('.bio-slot-left .bio-tree-row[data-item-kind="member"]')
+    if ((await memberRows.count()) > 0) return true
+    const expandAll = page.locator('.bio-model-tree-action[data-action="expand-all"]')
+    if ((await expandAll.count()) > 0) await expandAll.first().click().catch(() => {})
+    return (await memberRows.count()) > 0
+  }
   const memberCount = async () => {
     const payload = await api('api/struct/state')
     return Array.isArray(payload.body?.document?.members)
@@ -230,9 +282,25 @@ try {
   await page.goto(BASE, { waitUntil: 'load', timeout: 60_000 })
   await waitUntil(workbenchReady, '工作台模型树就绪')
   await tab('建模')
+  await waitUntil(async () => (await lockButton().count()) === 1, '状态栏最左锁按钮就绪')
   expect((await serverLock()) === false, '首屏 GET /api/struct/lock 为未锁定')
   expect((await stateLocked()) === false, '/api/struct/state 下发 locked=false')
-  expect((await toolTitle('struct.model.toggle-lock')).includes('锁定模型'), '首屏按钮是「锁定模型」')
+  const initialLock = await lockText()
+  expect(initialLock === '锁定', '首屏最左按钮是「锁定」', initialLock)
+  expect(
+    (await lockTitle()).includes('锁定后停用'),
+    '未锁按钮 tooltip 说明点击锁定模型的后果',
+    await lockTitle(),
+  )
+  const initialGeometry = await lockGeometry()
+  expect(
+    initialGeometry !== null &&
+      initialGeometry.inLeading === true &&
+      initialGeometry.buttonLeft < initialGeometry.textLeft,
+    '锁按钮在 .bio-status-leading 内且位于 .bio-status-text 左侧',
+    JSON.stringify(initialGeometry),
+  )
+  await expectNoLockStatusText('首屏状态栏没有锁状态文字')
 
   /* ── ① 界面锁定 → 服务端真的 locked=true ── */
   const lockPostsBefore = lockPosts.length
@@ -244,18 +312,31 @@ try {
     '界面锁定发出 POST /api/struct/lock {locked:true}',
     lockPosts.at(-1) ?? '',
   )
-  const lockedStatus = await statusText()
-  expect(lockedStatus.includes('模型已锁定'), '锁定后状态栏给出持久提示', lockedStatus)
-  expect((await toolTitle('struct.model.toggle-lock')).includes('解锁模型'), '锁定后按钮变「解锁模型」')
+  await waitUntil(async () => (await lockText()) === '解锁', '锁定后最左按钮变「解锁」')
+  const lockedTitle = await lockTitle()
+  expect(
+    lockedTitle.includes('模型已锁定') && lockedTitle.includes('点击解锁'),
+    '锁定后按钮 tooltip 说明模型已锁定、点击解锁',
+    lockedTitle,
+  )
+  await expectNoLockStatusText('锁定后状态栏不写锁状态文字（按钮即状态）')
+  const lockedGeometry = await lockGeometry()
+  expect(
+    lockedGeometry !== null &&
+      lockedGeometry.inLeading === true &&
+      lockedGeometry.buttonLeft < lockedGeometry.textLeft,
+    '锁定后按钮仍在最左（left 小于状态文本 left）',
+    JSON.stringify(lockedGeometry),
+  )
   await shot('p104-01-lock-sync.png')
 
   /* ── ② 刷新页面 → 仍锁定（不再"刷新即解锁"） ── */
   await page.reload({ waitUntil: 'load', timeout: 60_000 })
   await waitUntil(workbenchReady, '刷新后工作台就绪')
-  await waitUntil(async () => (await statusText()).includes('模型已锁定'), '刷新后状态栏恢复锁定')
+  await waitUntil(async () => (await lockText()) === '解锁', '刷新后最左按钮恢复「解锁」')
   expect((await serverLock()) === true, '刷新后服务端仍 locked=true')
   expect((await stateLocked()) === true, '刷新后 /api/struct/state.locked=true')
-  expect((await toolTitle('struct.model.toggle-lock')).includes('解锁模型'), '刷新后按钮仍是「解锁模型」')
+  await expectNoLockStatusText('刷新后状态栏仍没有锁状态文字')
   // 刷新后 3D 视口比模型树晚一拍；等画布画出来再截图（与 P54 的等待口径一致）。
   await wait(2500)
   await shot('p104-04-refresh-persist.png')
@@ -263,7 +344,8 @@ try {
   /* ── ③ 界面解锁 → 服务端 false；再由服务端反向推锁给客户端 ── */
   await command('struct.model.toggle-lock')
   await waitUntil(async () => (await serverLock()) === false, '界面解锁写到服务端')
-  expect((await statusText()).includes('模型已解锁') || !(await statusText()).includes('模型已锁定'), '解锁后状态栏不再显示锁定')
+  await waitUntil(async () => (await lockText()) === '锁定', '解锁后最左按钮变回「锁定」')
+  await expectNoLockStatusText('解锁后状态栏仍没有锁状态文字')
 
   const pushed = await api('api/struct/lock', {
     method: 'POST',
@@ -271,11 +353,11 @@ try {
     body: JSON.stringify({ locked: true }),
   })
   expect(pushed.status === 200 && pushed.body?.locked === true, '服务端直接 POST 锁定成功（模拟 AI/脚本）')
-  await waitUntil(async () => (await statusText()).includes('模型已锁定'), 'SSE 推锁后客户端自动变锁（无需刷新）')
-  expect((await toolTitle('struct.model.toggle-lock')).includes('解锁模型'), '服务端推锁后按钮自动变「解锁模型」')
+  await waitUntil(async () => (await lockText()) === '解锁', 'SSE 推锁后客户端自动变锁（无需刷新）')
   expect((await stateLocked()) === true, '服务端推锁后 /api/struct/state.locked=true')
+  await expectNoLockStatusText('服务端推锁后状态栏仍没有锁状态文字')
   // 上一步界面解锁的 toast 还在（约 6 s 自动消失）；等它退掉再截图，
-  // 否则画面会同时出现"已解锁"toast 与"已锁定"状态栏，看起来自相矛盾。
+  // 否则画面会同时出现"已解锁"toast 与红色的「解锁」按钮，看起来自相矛盾。
   await wait(4200)
   await shot('p104-02-server-lock-pushed.png')
 
@@ -286,7 +368,7 @@ try {
     body: JSON.stringify({ locked: false }),
   })
   expect(unlocked.body?.locked === false, '服务端直接解锁成功')
-  await waitUntil(async () => !(await statusText()).includes('模型已锁定'), '服务端解锁后客户端自动跟随')
+  await waitUntil(async () => (await lockText()) === '锁定', '服务端解锁后客户端自动跟随')
 
   /* ── ④ 求解 → 自动锁 → 服务端 locked=true；解锁先清结果再解锁 ── */
   await tab('分析')
@@ -296,9 +378,10 @@ try {
     return state.body?.run !== undefined && state.body?.run !== null
   }, '求解完成（有结果）', 120_000, 500)
   await waitUntil(async () => (await serverLock()) === true, '求解后自动锁写到服务端')
-  // 状态栏更新在锁请求的回执之后，与"服务端已 locked"有一拍微任务差。
-  await waitUntil(async () => (await statusText()).includes('模型已锁定'), '求解后状态栏显示自动锁定', 10_000)
-  note(`自动锁后服务端 locked=true（GET /api/struct/lock），状态栏已显示锁定`)
+  // 状态栏按钮更新在锁请求的回执之后，与"服务端已 locked"有一拍微任务差。
+  await waitUntil(async () => (await lockText()) === '解锁', '求解后最左按钮显示自动锁定', 10_000)
+  await expectNoLockStatusText('求解自动锁后状态栏不写锁状态文字')
+  note(`自动锁后服务端 locked=true（GET /api/struct/lock），最左按钮为「解锁」`)
 
   // 求解命令会留一个「求解日志」对话框；关掉再切页签。
   await closeDialogs()
@@ -322,15 +405,20 @@ try {
     JSON.stringify(order),
   )
   expect(lockPosts.length === lockWritesBeforeClear + 1, '解锁只发一次锁请求', String(lockPosts.length - lockWritesBeforeClear))
-  expect(!(await statusText()).includes('模型已锁定'), '解锁后状态栏回到未锁定')
+  await waitUntil(async () => (await lockText()) === '锁定', '解锁后最左按钮回到「锁定」')
+  await expectNoLockStatusText('解锁后状态栏仍没有锁状态文字')
   await shot('p104-03-unlock-clear.png')
 
   /* ── ④′ 再次锁定：锁定态零写请求 + AI/HTTP 同一把锁 ── */
   await command('struct.model.toggle-lock')
   await waitUntil(async () => (await serverLock()) === true, '再次锁定（准备验证零写请求）')
+  await waitUntil(async () => (await lockText()) === '解锁', '再次锁定后按钮为「解锁」')
   // ③′ 锁定态下走界面编辑入口：零写请求，文档不变。
   const membersBefore = await memberCount()
   const writesBeforeBlocked = writeRequests.length
+  // 求解后的 reload 会把模型树重新折叠；点构件前再确保展开（workbenchReady
+  // 幂等地点「全部展开」）。
+  await waitUntil(workbenchReady, '锁定态编辑入口验证前模型树就绪')
   await page
     .locator('.bio-slot-left .bio-tree-row[data-item-kind="member"][data-item-id="1"]')
     .first()
@@ -394,9 +482,9 @@ try {
     return state.body?.document?.name === '悬臂梁'
   }, '切到悬臂梁工作区')
   await waitUntil(async () => (await serverLock()) === false, '切工作区后服务端锁复位')
-  expect(!(await statusText()).includes('模型已锁定'), '切工作区后界面不再显示锁定')
-  expect((await toolTitle('struct.model.toggle-lock')).includes('锁定模型'), '切工作区后按钮回到「锁定模型」')
-  note('切工作区 → 服务端 locked=false、界面解锁：锁复位')
+  await waitUntil(async () => (await lockText()) === '锁定', '切工作区后按钮回到「锁定」')
+  await expectNoLockStatusText('切工作区后状态栏仍没有锁状态文字')
+  note('切工作区 → 服务端 locked=false、最左按钮回到「锁定」：锁复位')
 
   /* ── ⑥ 切 profile → 锁复位（新 DocumentSession） ── */
   // 先关浏览器：切换 profile 会 dispose 旧插件，长连接/轮询的预期 503 不该计入
