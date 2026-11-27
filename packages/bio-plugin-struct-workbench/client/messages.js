@@ -30,6 +30,7 @@ export const workbenchMessages = {
     'workbench.load.apply.temperature': '温度荷载',
     'workbench.load.apply.strain': '应变荷载',
     'workbench.load.apply.surface': '面荷载',
+    'workbench.load.apply.face-pressure': '实体面压力',
     'workbench.load.apply.displacement': '强制节点位移',
     // 荷载类型的显示名（对话框只读类型行 / 错误文案共用）。
     'workbench.load.type.nodal': '节点荷载',
@@ -37,7 +38,42 @@ export const workbenchMessages = {
     'workbench.load.type.temperature': '温度荷载',
     'workbench.load.type.strain': '应变荷载',
     'workbench.load.type.surface': '面荷载',
+    'workbench.load.type.face-pressure': '实体面压力',
     'workbench.load.type.displacement': '强制节点位移',
+
+    // 刚性连接（P5.2 / ADR-0040）——模型树 / 属性面板 / 对话框。
+    'workbench.rigid-link.tree-group': '刚性连接',
+    'workbench.rigid-link.tree-empty': '还没有刚性连接（MPC 自由度相等约束）',
+    'workbench.rigid-link.label': '刚性连接 #{id}',
+    'workbench.rigid-link.detail': '{dofs} · {first} → {second}',
+    'workbench.rigid-link.delete': '删除',
+    'workbench.rigid-link.delete-title': '删除刚性连接 #{id}（可撤销）',
+    'workbench.rigid-link.delete-confirm': '确定删除刚性连接 #{id}？删除后两端不再绑定（按铰接传力）。',
+    'workbench.rigid-link.deleted': '已删除刚性连接 #{id}',
+    'workbench.rigid-link.edit': '编辑刚性连接…',
+    'workbench.rigid-link.missing': '刚性连接 #{id} 不在当前文档中。',
+    'workbench.rigid-link.id': '编号',
+    'workbench.rigid-link.name': '名称',
+    'workbench.rigid-link.master': '主端（master）',
+    'workbench.rigid-link.slave': '从端（slave）',
+    'workbench.rigid-link.endpoint1': '端点 1（主端）',
+    'workbench.rigid-link.endpoint2': '端点 2（从端）',
+    'workbench.rigid-link.dofs': '绑定自由度',
+    'workbench.rigid-link.dofs-auto': '自动（按端点类型：实体 3 平动 / 其他 6 自由度）',
+    'workbench.rigid-link.dofs-all': '6 自由度（UX/UY/UZ/RX/RY/RZ，框架-框架刚接）',
+    'workbench.rigid-link.dofs-translation': '只平动 3（UX/UY/UZ，实体-框架）',
+    'workbench.rigid-link.no-dof': '没有自由度',
+    'workbench.rigid-link.six-dof': '6 自由度',
+    'workbench.rigid-link.three-translation': '3 平动',
+    'workbench.rigid-link.custom-dof': '{count} 个自由度',
+    'workbench.rigid-link.endpoints-required': '请选择两端的锚点（构件端点 / 体块顶点 / Link 端点）。',
+    'workbench.rigid-link.source-of-mask': '掩码来源',
+    'workbench.rigid-link.mask-explicit': '文档显式给出',
+    'workbench.rigid-link.mask-auto': '自动（按端点类型）',
+    'workbench.rigid-link.analysis-scope': '分析范围',
+    'workbench.rigid-link.analysis-scope-value': '仅静力线性（MPC 只在单次静力线性装配里生效）',
+    'workbench.rigid-link.limitation': '能力边界',
+    'workbench.rigid-link.scope-note': '实体-框架只能约束平动：实体没有转动刚度，绑转动也不传递弯矩（仍等价铰接）。需要弯矩刚接请用多点运动学 MPC（θ=(u_a−u_b)/h）。',
     'workbench.case.kind.load-case': '工况',
     'workbench.case.kind.combination': '组合',
     'workbench.case.selector-title': '工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）',
@@ -322,6 +358,7 @@ export const workbenchMessages = {
     'workbench.line-load': "框架荷载",
     'workbench.area-load': "面荷载",
     'workbench.temperature-load': "温度荷载",
+    'workbench.face-pressure-load': "实体面压力",
     'workbench.strain-load': "应变荷载",
     'workbench.displacement-load': "强制节点位移",
     'workbench.pattern': "样式",
@@ -2046,13 +2083,48 @@ export const workbenchMessages = {
     'workbench.load.apply.temperature': 'Temperature load', // needs-review
     'workbench.load.apply.strain': 'Strain load', // needs-review
     'workbench.load.apply.surface': 'Surface load', // needs-review
+    'workbench.load.apply.face-pressure': 'Solid face pressure', // needs-review
     'workbench.load.apply.displacement': 'Prescribed nodal displacement', // needs-review
     'workbench.load.type.nodal': 'Nodal load', // needs-review
     'workbench.load.type.frame': 'Frame load', // needs-review
     'workbench.load.type.temperature': 'Temperature load', // needs-review
     'workbench.load.type.strain': 'Strain load', // needs-review
     'workbench.load.type.surface': 'Surface load', // needs-review
+    'workbench.load.type.face-pressure': 'Solid face pressure', // needs-review
     'workbench.load.type.displacement': 'Prescribed nodal displacement', // needs-review
+
+    'workbench.rigid-link.tree-group': 'Rigid links', // needs-review
+    'workbench.rigid-link.tree-empty': 'No rigid links (MPC equal-DOF constraints)', // needs-review
+    'workbench.rigid-link.label': 'Rigid link #{id}', // needs-review
+    'workbench.rigid-link.detail': '{dofs} · {first} → {second}', // needs-review
+    'workbench.rigid-link.delete': 'Delete', // needs-review
+    'workbench.rigid-link.delete-title': 'Delete rigid link #{id} (undoable)', // needs-review
+    'workbench.rigid-link.delete-confirm': 'Delete rigid link #{id}? The two ends stop being tied (they will act as a hinge).', // needs-review
+    'workbench.rigid-link.deleted': 'Deleted rigid link #{id}', // needs-review
+    'workbench.rigid-link.edit': 'Edit rigid link…', // needs-review
+    'workbench.rigid-link.missing': 'Rigid link #{id} is not in the current document.', // needs-review
+    'workbench.rigid-link.id': 'Id', // needs-review
+    'workbench.rigid-link.name': 'Name', // needs-review
+    'workbench.rigid-link.master': 'Master', // needs-review
+    'workbench.rigid-link.slave': 'Slave', // needs-review
+    'workbench.rigid-link.endpoint1': 'Endpoint 1 (master)', // needs-review
+    'workbench.rigid-link.endpoint2': 'Endpoint 2 (slave)', // needs-review
+    'workbench.rigid-link.dofs': 'Bound DOFs', // needs-review
+    'workbench.rigid-link.dofs-auto': 'Auto (solid: 3 translations / others: 6 DOFs)', // needs-review
+    'workbench.rigid-link.dofs-all': '6 DOFs (UX/UY/UZ/RX/RY/RZ, frame-frame rigid)', // needs-review
+    'workbench.rigid-link.dofs-translation': 'Translations only (UX/UY/UZ, solid-frame)', // needs-review
+    'workbench.rigid-link.no-dof': 'No DOFs', // needs-review
+    'workbench.rigid-link.six-dof': '6 DOFs', // needs-review
+    'workbench.rigid-link.three-translation': '3 translations', // needs-review
+    'workbench.rigid-link.custom-dof': '{count} DOFs', // needs-review
+    'workbench.rigid-link.endpoints-required': 'Choose both anchors (member end / solid vertex / link end).', // needs-review
+    'workbench.rigid-link.source-of-mask': 'Mask source', // needs-review
+    'workbench.rigid-link.mask-explicit': 'Explicit in document', // needs-review
+    'workbench.rigid-link.mask-auto': 'Auto (by endpoint type)', // needs-review
+    'workbench.rigid-link.analysis-scope': 'Analysis scope', // needs-review
+    'workbench.rigid-link.analysis-scope-value': 'Linear static only (MPC works only in a one-shot linear assembly)', // needs-review
+    'workbench.rigid-link.limitation': 'Limitation', // needs-review
+    'workbench.rigid-link.scope-note': 'Solid-frame ties can only constrain translations: solids have no rotational stiffness, so binding rotations does not transfer moment (still a hinge). For moment-rigid connection use multi-point kinematics θ=(u_a−u_b)/h.', // needs-review
     'workbench.case.kind.load-case': 'Case', // needs-review
     'workbench.case.kind.combination': 'Combination', // needs-review
     'workbench.case.selector-title': 'Case / combination (only cases that are **finished and have results** are listed; unfinished / unrun cases are not here — check the Case tree panel for their status and reason)', // needs-review
@@ -2212,6 +2284,7 @@ export const workbenchMessages = {
     'workbench.line-load': "Frame load", // needs-review
     'workbench.area-load': "Surface load", // needs-review
     'workbench.temperature-load': "Temperature load", // needs-review
+    'workbench.face-pressure-load': "Solid face pressure", // needs-review
     'workbench.strain-load': "Strain load", // needs-review
     'workbench.displacement-load': "Prescribed displacement", // needs-review
     'workbench.pattern': "Pattern", // needs-review

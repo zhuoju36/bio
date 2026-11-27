@@ -289,6 +289,7 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
       loadCommands.map((command) => command.id).sort(),
       [
         'struct.load.apply.displacement',
+        'struct.load.apply.face-pressure',
         'struct.load.apply.frame',
         'struct.load.apply.nodal',
         'struct.load.apply.strain',
@@ -322,6 +323,7 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
         'struct.load.apply.temperature',
         'struct.load.apply.strain',
         'struct.load.apply.surface',
+        'struct.load.apply.face-pressure',
         'struct.load.remove',
       ],
     )
@@ -330,10 +332,10 @@ test('定义入口唯一性：样式/工况/组合各一条，且都在 define �
     assert.equal(commands.get('struct.load.apply.temperature')?.size, 'small')
     assert.equal(commands.get('struct.load.apply.strain')?.size, 'small')
     assert.deepEqual(
-      ['nodal', 'displacement', 'frame', 'temperature', 'strain', 'surface'].map((type) =>
-        commands.get(`struct.load.apply.${type}`)?.title(),
+      ['nodal', 'displacement', 'frame', 'temperature', 'strain', 'surface', 'face-pressure'].map(
+        (type) => commands.get(`struct.load.apply.${type}`)?.title(),
       ),
-      ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '面荷载'],
+      ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '面荷载', '实体面压力'],
     )
     for (const command of loadCommands.filter((candidate) => candidate.group !== 'unload')) {
       assert.equal(command.title().length > 0, true)
@@ -584,20 +586,20 @@ test('六条施加命令：标题/分组/大小/类型锁定传参/选中对象�
     },
   })
 
-  assert.equal(commands.length, 6)
+  assert.equal(commands.length, 7)
   assert.deepEqual(
     APPLY_LOAD_ENTRIES.map((entry) => entry.type),
-    ['nodal', 'displacement', 'line', 'temperature', 'strain', 'surface'],
+    ['nodal', 'displacement', 'line', 'temperature', 'strain', 'surface', 'face-pressure'],
   )
   assert.deepEqual(
     APPLY_LOAD_ENTRIES.map((entry) => entry.group),
-    ['nodal', 'nodal', 'frame', 'frame', 'frame', 'surface'],
+    ['nodal', 'nodal', 'frame', 'frame', 'frame', 'surface', 'surface'],
   )
   assert.deepEqual(
     commands.map((command) => command.title()),
-    ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '面荷载'],
+    ['节点荷载', '强制节点位移', '框架荷载', '温度荷载', '应变荷载', '面荷载', '实体面压力'],
   )
-  assert.deepEqual(commands.map((command) => command.order), [20, 25, 30, 31, 32, 40])
+  assert.deepEqual(commands.map((command) => command.order), [20, 25, 30, 31, 32, 40, 41])
   assert.deepEqual(commands.map((command) => command.size), [
     'large',
     'large',
@@ -605,18 +607,19 @@ test('六条施加命令：标题/分组/大小/类型锁定传参/选中对象�
     'small',
     'small',
     'large',
+    'small',
   ])
-  assert.equal(new Set(commands.map((command) => command.icon)).size, 6, '六个图标应能区分')
+  assert.equal(new Set(commands.map((command) => command.icon)).size, 7, '七个图标应能区分')
   for (const command of commands) {
     assert.equal(command.tab, 'load')
     assert.equal(command.enabled(), true)
     command.run()
   }
 
-  assert.equal(opened.length, 6)
+  assert.equal(opened.length, 7)
   assert.deepEqual(
     opened.map((options) => options.initialType),
-    ['nodal', 'displacement', 'line', 'temperature', 'strain', 'surface'],
+    ['nodal', 'displacement', 'line', 'temperature', 'strain', 'surface', 'face-pressure'],
   )
   for (const options of opened) {
     assert.equal(options.lockType, true, '每个入口都必须锁定类型')
@@ -642,7 +645,7 @@ test('锁定态：六条施加命令都零请求、不打开对话框、给可�
   })
   for (const command of commands) command.run()
   assert.equal(opens, 0, '模型锁定时一条对话框都不开')
-  assert.equal(notifications.length, 6)
+  assert.equal(notifications.length, 7)
   for (const notification of notifications) {
     assert.equal(notification.kind, 'info')
     assert.match(notification.message, /模型已锁定/)

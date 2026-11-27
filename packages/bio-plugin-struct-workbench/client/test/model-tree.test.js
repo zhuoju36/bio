@@ -69,7 +69,7 @@ test('模型树：十四个分组按"材料→截面→编组→时程函数→�
   const model = buildModelTree({ document: sampleDocument() })
   assert.deepEqual(
     model.groups.map((group) => group.key),
-    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'rigid-links', 'prestress', 'loads', 'stages'],
   )
   assert.deepEqual(
     model.groups.slice(0, 2).map((group) => group.key),
@@ -78,7 +78,7 @@ test('模型树：十四个分组按"材料→截面→编组→时程函数→�
   )
   assert.deepEqual(
     model.groups.map((group) => group.label),
-    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
+    [t('workbench.tree.materials'), t('workbench.tree.sections'), t('workbench.tree.groups'), t('workbench.tree.time-functions'), t('workbench.tree.mass-sources'), t('workbench.tree.nodes'), t('workbench.tree.members'), t('workbench.tree.slabs'), t('workbench.tree.solids'), t('workbench.tree.supports'), t('workbench.tree.constraints'), t('workbench.rigid-link.tree-group'), t('workbench.tree.prestress'), t('workbench.tree.loads'), t('workbench.tree.stages')],
   )
   for (const group of model.groups) {
     assert.equal(typeof group.count, 'number', `${group.key} 需要计数徽标`)
@@ -595,6 +595,9 @@ test('模型树行样式：子标题 11px，树内文字不超过 12px', () => {
   const { container, unmount } = mountTree(store)
 
   // 荷载组默认折叠；展开后才有「样式/工况/组合」子标题（child-header）。
+  // 先折叠默认展开的构件组，让「荷载」组头进入虚拟列表视口（新增刚性连接组后
+  // 组数从 14 变 15，原视口高度装不下所有组头）。
+  click(findElement(container, 'groupHeader', 'members'))
   click(findElement(container, 'groupHeader', 'loads'))
   const childHeader = collectElements(
     container,
@@ -631,7 +634,7 @@ test('模型树拍平：组头行永远在扁平数组里（折叠时只剩组�
   assert.ok(rows.every((row) => row.kind === 'group-header'))
   assert.deepEqual(
     rows.map((row) => row.groupKey),
-    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'prestress', 'loads', 'stages'],
+    ['materials', 'sections', 'groups', 'time-functions', 'mass-sources', 'nodes', 'members', 'slabs', 'solids', 'supports', 'constraints', 'rigid-links', 'prestress', 'loads', 'stages'],
   )
 })
 

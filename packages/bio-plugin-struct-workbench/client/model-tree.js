@@ -70,6 +70,12 @@ import {
   requestLinkDelete,
   requestLinkEdit,
 } from './link-model.js'
+import {
+  requestRigidLinkDelete,
+  requestRigidLinkEdit,
+  rigidLinkTreeDetail,
+  rigidLinkTreeLabel,
+} from './rigid-link-model.js'
 import { requestIsolatedNodeDelete, requestSupportDelete } from './object-actions.js'
 import { createPanel } from './panel.js'
 import { deriveNodes, readPoint } from './nodes.js'
@@ -880,6 +886,29 @@ export function buildModelTree(view) {
     }),
   ]
 
+  // ── 刚性连接（P5.2 / ADR-0040）：独立的「刚性连接」组 ─────────
+  // 与 Link（弹簧）不同：这是 MPC 约束（自由度相等）。单列一组而不是混进
+  // 「约束」：约束组里已有刚性楼板假定与 Link，再塞 MPC 会让"哪个是默认假定、
+  // 哪个是显式建模"看起来一样。
+  const rigidLinks = asArray(document.rigidLinks)
+  const rigidLinkItems = rigidLinks.map((link) => {
+    const id = finiteNumber(link?.id) ?? 0
+    const name = textOf(link?.name)
+    return {
+      kind: 'rigid-link',
+      id,
+      label: `${rigidLinkTreeLabel(link)}${name === undefined ? '' : ` · ${name}`}`,
+      detail: rigidLinkTreeDetail(link, document),
+      title: `${rigidLinkTreeLabel(link)} · ${rigidLinkTreeDetail(link, document)}`,
+      selected: isSelected('rigid-link', id),
+      rigidLink: link,
+    }
+  })
+  const rigidLinkEmpty = {
+    text: t('workbench.rigid-link.tree-empty'),
+    action: canOpenDefinitions ? { kind: 'open-rigid-link' } : undefined,
+  }
+
   // ── 预应力 / 索 ─────────────────────────────────────────────
   const prestressPatterns = asArray(document.patterns).filter(
     (pattern) => pattern?.kind === 'prestress',
@@ -1078,6 +1107,15 @@ export function buildModelTree(view) {
       count: constraintItems.length,
       items: constraintItems,
       empty: t('workbench.tree.empty-constraints'),
+    },
+    {
+      key: 'rigid-links',
+      label: t('workbench.rigid-link.tree-group'),
+      count: rigidLinkItems.length,
+      items: rigidLinkItems,
+      empty: rigidLinkEmpty.text,
+      emptyAction: rigidLinkEmpty.action,
+      selectable: true,
     },
     {
       key: 'prestress',
@@ -1455,6 +1493,8 @@ function handleTreeRowClick(row, view) {
       openTimeFunctionTreeDialog(view, undefined)
     } else if (row.action?.kind === 'open-mass-source') {
       openMassSourceTreeDialog(view, undefined)
+    } else if (row.action?.kind === 'open-rigid-link') {
+      requestRigidLinkEdit(view, undefined)
     }
     return
   }
@@ -1495,6 +1535,10 @@ function handleTreeRowClick(row, view) {
     // 先选中（属性面板显示这条连接），再打开同一个刚度对话框（编辑模式）。
     view.onSelect({ kind: 'link', id: item.id })
     requestLinkEdit(view, item.link ?? { id: item.id })
+  } else if (item.kind === 'rigid-link') {
+    // 刚性连接：先选中（属性面板显示 dofs 与限制），再打开编辑对话框。
+    view.onSelect({ kind: 'rigid-link', id: item.id })
+    requestRigidLinkEdit(view, item.rigidLink ?? { id: item.id })
   }
 }
 
@@ -1523,6 +1567,15 @@ function createTreeRowFactory(ownerDocument, rows, view) {
           // 删除是行内动作：不能同时触发"打开编辑对话框"。
           event.stopPropagation()
           requestLinkDelete(view, row.item.link ?? { id: row.item.id })
+          return
+        }
+        if (
+          action === 'delete-rigid-link' &&
+          row?.kind === 'item' &&
+          row.item?.kind === 'rigid-link'
+        ) {
+          event.stopPropagation()
+          requestRigidLinkDelete(view, row.item.rigidLink ?? { id: row.item.id })
           return
         }
         if (action === 'delete-support' && row?.kind === 'item' && row.item?.kind === 'support') {
@@ -1618,6 +1671,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       : item.kind === 'node' ||
         item.kind === 'member' ||
         item.kind === 'link' ||
+        item.kind === 'rigid-link' ||
         item.kind === 'support' ||
         item.kind === 'isolated' ||
         // 截面/材料行只读但可点击（选中引用它的构件），没有编辑/删除动作。
@@ -1629,7 +1683,7 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (item.kind === 'section' || item.kind === 'material') {
       className += ' bio-tree-definition'
     }
-    if (item.kind === 'link') className += ' bio-tree-link'
+    if (item.kind === 'link' || item.kind === 'rigid-link') className += ' bio-tree-link'
     if (item.selected === true) {
       className += isStage ? ' is-active' : ' is-selected'
     }
@@ -1671,6 +1725,13 @@ function createTreeRowFactory(ownerDocument, rows, view) {
       action.dataset.action = 'delete-link'
       action.dataset.itemId = String(item.id)
       action.title = t('workbench.link.delete-title', { id: String(item.id) })
+      element.title = `${label.textContent} · ${item.detail ?? ''}`
+    } else if (item.kind === 'rigid-link') {
+      action.className = 'bio-tree-row-action is-visible'
+      action.textContent = t('workbench.rigid-link.delete')
+      action.dataset.action = 'delete-rigid-link'
+      action.dataset.itemId = String(item.id)
+      action.title = t('workbench.rigid-link.delete-title', { id: String(item.id) })
       element.title = `${label.textContent} · ${item.detail ?? ''}`
     } else if (item.kind === 'support') {
       // 与连接行同一套行内删除样式：始终贴右、红色、悬停说明可撤销。

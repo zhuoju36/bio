@@ -1526,6 +1526,13 @@ function loadCells(load) {
       value: toDisplaySurfaceLoad(load.q),
     }
   }
+  if (load.kind === 'face-pressure') {
+    return {
+      type: t('workbench.face-pressure-load'),
+      component: `面 ${Number.isInteger(load.face) ? load.face : '?'}（外法向）`,
+      value: toDisplaySurfaceLoad(load.q),
+    }
+  }
   if (load.kind === 'temperature') {
     return {
       type: t('workbench.temperature-load'),
