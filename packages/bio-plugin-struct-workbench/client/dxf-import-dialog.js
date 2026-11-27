@@ -1,5 +1,6 @@
 /**
- * 「导入 DXF」对话框（P6.1，ADR-0031）：**两步**声明 + 预览 + 确认导入。
+ * 「导入 DXF」对话框（P6.1 线 → 框架 / 连接；P6.2 区域 → 面，ADR-0031 / ADR-0038）：
+ * **两步**声明 + 预览 + 确认导入。
  *
  * 布局与 SAP2000 的 DXF 导入同一范式（不照抄它的小部件）：
  *
@@ -59,6 +60,21 @@ export const DEFAULT_DXF_ARC_SEGMENTS = 16
 
 /** 段数上限（与转换层 `MAX_DXF_ARC_SEGMENTS` 同值；服务端才是权威）。 */
 export const MAX_ARC_SEGMENTS = 1024
+
+/**
+ * DXF `$INSUNITS` → 本对话框的图纸单位（与转换层的映射同口径）。
+ *
+ * 只映射**恰好能无损表达**的五种：1 英寸 / 2 英尺 / 4 毫米 / 5 厘米 / 6 米。
+ * 其余（0 无单位、英里、码、分米、美制测量英尺……）返回 `undefined`——
+ * 不猜（猜错整张图差 1000 倍且不报错，见 ADR-0038）。
+ */
+export const INSUNITS_UNITS = Object.freeze({
+  1: 'in',
+  2: 'ft',
+  4: 'mm',
+  5: 'cm',
+  6: 'm',
+})
 
 /** 下拉里"未指定"的哨兵值（空串 = 不写 sectionId / materialId）。 */
 export const NO_DEFINITION = ''
@@ -1018,8 +1034,12 @@ export function openDxfImportDialog(options = {}) {
    */
   function adoptUnits(report) {
     if (unitsTouched) return ''
-    const units = typeof report?.units === 'string' ? report.units : ''
-    if (units === '' || !DXF_UNITS.includes(units)) return ''
+    // 用**图纸声明**（`insunits`）而不是"本次用到的 units"：读图层表那一次请求
+    // 总带着表单默认单位（mm），报告里的 `units` 只反映那个默认值，拿它预填
+    // 永远等于当前值。`insunits` 才是图纸自己写的单位。
+    const insunits = typeof report?.insunits === 'number' ? report.insunits : undefined
+    const units = insunits === undefined ? undefined : INSUNITS_UNITS[insunits]
+    if (units === undefined || !DXF_UNITS.includes(units)) return ''
     if (unitsSelect.value === units) return ''
     unitsSelect.value = units
     return t('workbench.dxf.units-prefilled', { unit: units })

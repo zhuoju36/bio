@@ -384,8 +384,9 @@ test('对话框：选文件 → 读出图层表 → 设置目标 → 预览 → 
 
 test('对话框：目标下拉包含「面」，且单位按 $INSUNITS 预填（用户改过就不再覆盖）', async () => {
   const { api, client, store, handle, calls } = createHarness({
-    // 服务端报告：图纸 $INSUNITS=6 → 单位 m。
-    reportOf: () => reportOf({ units: 'm', insunits: 6 }),
+    // 服务端报告：图纸 $INSUNITS=6 → 单位 m（读图层表那一次请求带的是默认 mm，
+    // 报告里的 units 是 mm —— 预填必须看 insunits）。
+    reportOf: () => reportOf({ units: 'mm', insunits: 6 }),
   })
   const done = openDxfImportDialog({ api, client, store, formatIssues: () => '' })
   const fileInput = byRole(handle.body, 'dxf-file')[0]

@@ -281,20 +281,20 @@ try {
     layers,
   })
   const PHASE_A_RULES = rulesOf({
-    BEAM: { target: 'frame', z: 0, sectionId, materialId },
-    COLUMN: { target: 'frame', z: 0, sectionId, materialId },
-    CIRCLE: { target: 'frame', z: 0, sectionId, materialId },
-    POLY: { target: 'frame', z: 0, sectionId, materialId },
-    LINK: { target: 'link', z: 0, stiffness: [0, 0, 0, 0, 0, 1e6] },
-    TEXT: { target: 'ignore', z: 0 },
+    BEAM: { target: 'frame', zOffset: 0, sectionId, materialId },
+    COLUMN: { target: 'frame', zOffset: 0, sectionId, materialId },
+    CIRCLE: { target: 'frame', zOffset: 0, sectionId, materialId },
+    POLY: { target: 'frame', zOffset: 0, sectionId, materialId },
+    LINK: { target: 'link', zOffset: 0, stiffness: [0, 0, 0, 0, 0, 1e6] },
+    TEXT: { target: 'ignore', zOffset: 0 },
   })
   const PHASE_B_RULES = rulesOf({
-    BEAM: { target: 'frame', z: 0, sectionId, materialId },
-    COLUMN: { target: 'frame', z: 0, sectionId, materialId },
-    CIRCLE: { target: 'ignore', z: 0 },
-    POLY: { target: 'ignore', z: 0 },
-    LINK: { target: 'link', z: 0, stiffness: [0, 0, 0, 0, 0, 1e6] },
-    TEXT: { target: 'ignore', z: 0 },
+    BEAM: { target: 'frame', zOffset: 0, sectionId, materialId },
+    COLUMN: { target: 'frame', zOffset: 0, sectionId, materialId },
+    CIRCLE: { target: 'ignore', zOffset: 0 },
+    POLY: { target: 'ignore', zOffset: 0 },
+    LINK: { target: 'link', zOffset: 0, stiffness: [0, 0, 0, 0, 0, 1e6] },
+    TEXT: { target: 'ignore', zOffset: 0 },
   })
   const envelope = (action, rules) =>
     JSON.stringify({
@@ -393,7 +393,7 @@ try {
   const badSection = await api('api/struct/import-dxf', {
     method: 'POST',
     body: envelope('apply', rulesOf({
-      BEAM: { target: 'frame', z: 0, sectionId: 9999, materialId },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: 9999, materialId },
     })),
   })
   expect(
@@ -407,7 +407,7 @@ try {
   )
   const nothing = await api('api/struct/import-dxf', {
     method: 'POST',
-    body: envelope('apply', rulesOf({ TEXT: { target: 'ignore', z: 0 } })),
+    body: envelope('apply', rulesOf({ TEXT: { target: 'ignore', zOffset: 0 } })),
   })
   expect(
     nothing.status === 422 && nothing.body?.error?.code === 'dxf-nothing-to-import',
@@ -471,12 +471,13 @@ try {
   )
 
   /** 设置一个图层的映射（每次改动会重建行，所以逐行重新取 locator）。 */
-  async function setLayer(layer, { target, z, section, material, stiffness }) {
+  async function setLayer(layer, { target, zOffset, section, material, stiffness }) {
     const row = () => dialog.locator(`tr[data-layer="${layer}"]`)
     await row().locator('select[data-role="dxf-target"]').selectOption(target)
     await wait(120)
-    if (z !== undefined) {
-      await row().locator('input[data-role="dxf-z"]').fill(String(z))
+    if (zOffset !== undefined) {
+      // P6.2 起标高列是「标高偏移」（zOffset），不再是 P6.1 的绝对标高 z。
+      await row().locator('input[data-role="dxf-z"]').fill(String(zOffset))
       await wait(60)
     }
     if (section !== undefined) {
@@ -493,11 +494,11 @@ try {
     }
   }
 
-  await setLayer('BEAM', { target: 'frame', z: 0, section: sectionId, material: materialId })
-  await setLayer('COLUMN', { target: 'frame', z: 0, section: sectionId, material: materialId })
-  await setLayer('CIRCLE', { target: 'frame', z: 0, section: sectionId, material: materialId })
-  await setLayer('POLY', { target: 'frame', z: 0, section: sectionId, material: materialId })
-  await setLayer('LINK', { target: 'link', z: 0, stiffness: '0,0,0,0,0,1e6' })
+  await setLayer('BEAM', { target: 'frame', zOffset: 0, section: sectionId, material: materialId })
+  await setLayer('COLUMN', { target: 'frame', zOffset: 0, section: sectionId, material: materialId })
+  await setLayer('CIRCLE', { target: 'frame', zOffset: 0, section: sectionId, material: materialId })
+  await setLayer('POLY', { target: 'frame', zOffset: 0, section: sectionId, material: materialId })
+  await setLayer('LINK', { target: 'link', zOffset: 0, stiffness: '0,0,0,0,0,1e6' })
   await setLayer('TEXT', { target: 'ignore' })
   expect(
     (await dialog.locator('tr[data-layer="BEAM"] select[data-role="dxf-target"]').inputValue()) === 'frame',

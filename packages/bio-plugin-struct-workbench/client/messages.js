@@ -125,7 +125,7 @@ export const workbenchMessages = {
     // ── DXF 导入（P6.1，ADR-0031）─────────────────────────────────────
     'workbench.file.importDxf': '导入 DXF…',
     'workbench.file.action.importDxf': '导入 DXF',
-    'workbench.dxf.title': '导入 DXF（线 → 框架 / 连接）',
+    'workbench.dxf.title': '导入 DXF（线 → 框架 / 连接；区域 → 面）',
     'workbench.dxf.choose': '选择 .dxf 文件…',
     'workbench.dxf.no-file': '尚未选择文件',
     'workbench.dxf.file-size': '{name}（{size}）',
@@ -134,7 +134,7 @@ export const workbenchMessages = {
     'workbench.dxf.arc-segments': '整圆分段数',
     'workbench.dxf.hint':
       '坐标按图纸单位缩放到米；端点按吸附容差合并（默认 {snap}，SAP2000 的 Auto Merge Tolerance），0 = 不吸附。' +
-      '目标类型支持框架 / 连接 / **面**：闭合多段线、3DFACE 与单环 HATCH 会变成三角面或四角面（n>4 三角化）；' +
+      '目标类型支持框架 / 连接 / 面：闭合多段线、3DFACE 与单环 HATCH 会变成三角面或四角面（n>4 三角化）；' +
       '真实 Z 取图元的 z，叠加上「标高偏移」；图纸没写单位时必须选。',
     'workbench.dxf.layers-hint':
       '图层映射：未列出的图层默认忽略；DXF 图层名不区分大小写。先选文件，再点「预览」读取图纸图层。',
@@ -1781,7 +1781,7 @@ export const workbenchMessages = {
     // ── DXF import (P6.1, ADR-0031) ───────────────────────────────────
     'workbench.file.importDxf': 'Import DXF…', // needs-review
     'workbench.file.action.importDxf': 'Import DXF', // needs-review
-    'workbench.dxf.title': 'Import DXF (lines → frames / links)', // needs-review
+    'workbench.dxf.title': 'Import DXF (lines → frames / links; regions → surfaces)', // needs-review
     'workbench.dxf.choose': 'Choose a .dxf file…', // needs-review
     'workbench.dxf.no-file': 'No file selected', // needs-review
     'workbench.dxf.file-size': '{name} ({size})', // needs-review
