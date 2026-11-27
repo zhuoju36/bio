@@ -252,7 +252,14 @@ test('派生：非线性 / 弧长派生共旋板 / 膜（P4.2 选型）', () => 
         name: '弧长',
         type: 'nonlinear-static',
         loads: [{ pattern: '非线性样式' }],
-        spec: { type: 'nonlinear-static', solution: 'arc-length' },
+        spec: {
+          type: 'nonlinear-static',
+          solution: 'arc-length',
+          numSteps: 10,
+          tolerance: 1e-6,
+          maxIterations: 10,
+          loadApplication: 'full',
+        },
       },
     ],
   })
@@ -264,46 +271,60 @@ test('派生：P-Δ / 屈曲 / 时程 / 施工阶段显式拒绝纯板 / 纯膜�
     name: '二阶',
     type: 'nonlinear-static',
     loads: [{ pattern: '样式' }],
-    spec: { type: 'nonlinear-static', solution: 'p-delta' },
+    spec: {
+      type: 'nonlinear-static',
+      solution: 'p-delta',
+      numSteps: 10,
+      tolerance: 1e-6,
+      maxIterations: 10,
+      loadApplication: 'full',
+    },
   }
-  for (const [label, loadCase, expected] of [
-    ['p-delta', pDelta, /surface-behavior-plate-analysis-unsupported[\s\S]*p-delta/],
-    [
-      'buckling',
-      {
+  const unsupportedCases: readonly {
+    readonly label: string
+    readonly loadCase: DocumentLoadCase
+    readonly expected: RegExp
+  }[] = [
+    {
+      label: 'p-delta',
+      loadCase: pDelta,
+      expected: /surface-behavior-plate-analysis-unsupported[\s\S]*p-delta/,
+    },
+    {
+      label: 'buckling',
+      loadCase: {
         name: '屈曲',
         type: 'buckling',
         loads: [{ pattern: '样式' }],
-        spec: { type: 'buckling', numModes: 1, method: 'eigen' },
-      },
-      /surface-behavior-analysis-unsupported[\s\S]*buckling/,
-    ],
-    [
-      'time-history',
-      {
+        spec: { type: 'buckling', numModes: 1, method: 'eigen', referenceCase: '样式' },
+      } as DocumentLoadCase,
+      expected: /surface-behavior-analysis-unsupported[\s\S]*buckling/,
+    },
+    {
+      label: 'time-history',
+      loadCase: {
         name: '时程',
         type: 'time-history',
         loads: [{ pattern: '样式' }],
-        spec: { type: 'time-history', method: 'newmark', duration: 1, steps: 10 },
-      },
-      /surface-behavior-analysis-unsupported[\s\S]*time-history/,
-    ],
-    [
-      'staged-construction',
-      {
+        spec: { type: 'time-history', method: 'direct', linearity: 'linear', dt: 0.01, steps: 10 },
+      } as DocumentLoadCase,
+      expected: /surface-behavior-analysis-unsupported[\s\S]*time-history/,
+    },
+    {
+      label: 'staged-construction',
+      loadCase: {
         name: '阶段',
         type: 'staged-construction',
         loads: [{ pattern: '样式' }],
-        spec: { type: 'staged-construction', stages: [] },
-      },
-      /surface-behavior-analysis-unsupported[\s\S]*staged-construction/,
-    ],
-  ]) {
+        spec: { type: 'staged-construction', stages: [{ name: '阶段 1' }] },
+      } as DocumentLoadCase,
+      expected: /surface-behavior-analysis-unsupported[\s\S]*staged-construction/,
+    },
+  ]
+  for (const { label, loadCase, expected } of unsupportedCases) {
     const model = surfaceModel('plate', HORIZONTAL, {
       patterns: [{ id: 10, name: '样式', kind: 'dead', loads: [] }],
-      // 断言说明：上表每项都是该类型的合法文档工况，`DocumentLoadCase` 是
-      // 判别联合，这里按 label 分支构造；类型标注由对象字面量保证。
-      loadCases: [loadCase as DocumentLoadCase],
+      loadCases: [loadCase],
     })
     assert.throws(() => deriveAnalysisModel(model), expected, `${label} 必须在派生期显式失败`)
   }

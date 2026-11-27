@@ -505,7 +505,8 @@ test('真机：共旋悬臂板大挠度 = 内核基准（8 段 −1.965699 m，�
   const fine = staticResultOf(
     (await solver().solve(cantileverStripModel(16))).cases['非线性'],
   )
-  const wFine = fine!.displacements[((16 + 1 + 16 + 1 - 1) * 6) + 2]!
+  assert.ok(fine?.displacements !== undefined, '16 段模型必须给出位移')
+  const wFine = fine.displacements[((16 + 1 + 16 + 1 - 1) * 6) + 2] ?? Number.NaN
   assert.ok(
     Math.abs((wFine + 1.9769286) / 1.9769286) < 2e-3,
     `16 段 tip 挠度 ${wFine} 与内核基准 −1.9769286 不符`,
