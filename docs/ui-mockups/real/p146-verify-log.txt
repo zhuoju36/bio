@@ -1,0 +1,92 @@
+样例：/home/zhuoju36/software-automation/bio-wt/p718/samples/shantou.s2k（34.3 MB）
+演示服务 PID=3082579（端口 5206，数据 /tmp/p146-s2k-export-data，工作区 /tmp/p146-s2k-export-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5206
+演示服务已启动：http://127.0.0.1:5206/
+PASS 初始工作区 /api/state 可读
+PASS 初始工作区交给工作台打开（登记归属）
+样例 base64 长度 45.7 MB
+导入样例耗时 4983 ms（含上传 + 解析 / 映射 / 校验 / 打开）
+PASS 导入样例：200：{"ok":true,"action":"apply","report":{"source":{"file":"C:\\Users\\52-huang-zj.TJADRI\\Desktop\\shantou.s2k","program":"SAP2000","version":"23.0.0"},"units":"N, mm, C","counts":{"joints":5762,"frames"
+PASS 导入样例：25475 构件：25475
+导出（m）耗时 1478 ms，字节 7332553
+PASS 导出 m：200：{"ok":true,"format":"s2k","filename":"shantou.s2k","text":"File shantou.s2k was saved on export by bio (P7.18 s2k export)\n\nTABLE:  \"PROGRAM CONTROL\"\n   ProgramName=SAP2000   Version=23.0.0   Curr
+PASS 导出 m：format=s2k：s2k
+PASS 导出 m：filename 以 .s2k 结尾：shantou.s2k
+PASS 导出 m：bytes = UTF-8 字节数：7332553 / 7332553
+PASS 导出 m：框架 17340（17392 − 52 taper）：17340
+PASS 导出 m：面 8083：8083
+PASS 导出 m：构件 25423：25423
+PASS 导出 m：材料 13：13
+PASS 导出 m：框架截面 82：82
+PASS 导出 m：面截面 5：5
+PASS 导出 m：荷载样式 6：6
+PASS 导出 m：19 张表：19
+PASS 导出 m：支座 0 < n ≤ 48：36
+PASS 导出 m：释放 0 < n ≤ 266：266
+PASS 导出 m：β 0 < n ≤ 73：73
+PASS 导出 m：荷载 0 < n ≤ 803：751
+PASS 导出 m：52 根 taper 构件跳过并计数：[["frame-taper-not-exported",52],["group-member-not-exported",52],["nodal-load-not-exported",52],["support-not-exported",12]]
+PASS 导出 m：样例没有 SD 回退（全部原生形状）
+PASS 导出 m：没有数值非法 warning
+PASS 导出 m：没有重名材料 warning
+PASS 导出 m：没有重名截面 warning
+PASS 导出 m：parseS2k 读出 19 张表：19
+PASS 导出 m：JOINT COORDINATES 行数 = stats.joints：5724 / 5724
+PASS 导出 m：CONNECTIVITY - FRAME 行数 = stats.frames
+PASS 导出 m：CONNECTIVITY - AREA 行数 = stats.areas
+PASS 导出 m：CurrUnits = N, m, C
+PASS 导出 m：耗时 < 30 s：1478 ms
+PASS round-trip：preview 200：{"ok":true,"action":"preview","report":{"source":{"file":"shantou.s2k","program":"SAP2000","version":"23.0.0"},"units":"N, m, C","counts":{"joints":5724,"frames":17340,"areas":8083,"members":25423,"ma
+PASS round-trip：节点数一致：5724 / 5724
+PASS round-trip：框架数一致：17340 / 17340
+PASS round-trip：面数一致：8083 / 8083
+PASS round-trip：构件数一致：25423 / 25423
+PASS round-trip：材料 13：13
+PASS round-trip：框架截面 82：82
+PASS round-trip：面截面 5：5
+PASS round-trip：荷载样式 6：6
+PASS round-trip：荷载 > 0：751
+PASS round-trip：编组 0 < n ≤ 16：16
+PASS round-trip：单位 N, m, C：N, m, C
+PASS round-trip：没有缺表：[]
+PASS round-trip：没有未知表 warning
+PASS round-trip：没有缺表 warning
+PASS round-trip：没有"形状不支持"warning
+PASS round-trip：只出现样例数据本身的既有 warning：material-density-implausible,surface-thickness-tiny
+PASS round-trip：截面特性没有丢
+PASS 导出 mm：200
+PASS 导出 mm：CurrUnits = N, mm, C
+PASS 导出 mm：首节点 X 是 m 导出的 1000 倍：149.999955247 → 149999.955247
+PASS 导出 mm：重新导入 200
+PASS 导出 mm：重导入节点数与 m 相同：5724 / 5724
+PASS 导出 mm：重导入框架数与 m 相同
+PASS 导出 mm：重导入面数与 m 相同
+PASS 非法单位：400 s2k-export-units-invalid：400 {"ok":false,"error":{"code":"s2k-export-units-invalid","message":"units=\"ft\" 不受支持；可用值：m（默认，米 / N）/ mm（毫米 / N）。","field
+PASS 导出不修改文档（仍是 25475 构件）：25475
+PASS 文件页出现「导出 SAP2000…」命令
+截图 p146-03-s2k-file-command.png
+PASS SAP2000 导出对话框已打开
+PASS 对话框默认单位 m
+PASS 对话框常驻「不导出范围」说明
+截图 p146-01-s2k-export-dialog.png
+浏览器下载：shantou.s2k（7332553 字节）→ /tmp/p146-exported.s2k
+PASS 浏览器下载文件非空：7332553 字节
+PASS 下载文件名以 .s2k 结尾：shantou.s2k
+PASS 下载文件可被 parseS2k 解析（19 张表）：19
+PASS 下载文件框架行数 = 导出 stats：17340 / 17340
+截图 p146-02-s2k-exported.png
+PASS 浏览器导出后文档仍是 25475 构件：25475
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p146-s2k-export-workspace；配置 /tmp/p146-s2k-export-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5206
+profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 32 ms（cpu 35 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 1654 ms（cpu 2470 ms）
+
+合计：69/69 PASS
+
+FAILED:
+（无）
