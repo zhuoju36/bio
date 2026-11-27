@@ -290,6 +290,8 @@ export const workbenchMessages = {
 
     // ── DXF 导出（P6.4，ADR-0037）─────────────────────────────────────
     'workbench.file.exportDxf': '导出 DXF…',
+    'workbench.file.exportS2k': '导出 SAP2000…',
+    'workbench.file.action.exportS2k': '导出 SAP2000',
     'workbench.file.action.exportDxf': '导出 DXF',
     'workbench.dxfExport.title': '导出 DXF（结构模型 → 二维图纸）',
     'workbench.dxfExport.scope': '导出范围',
@@ -325,7 +327,30 @@ export const workbenchMessages = {
     'workbench.dxfExport.success': '已导出 {name}：{entities} 个图元、{layers} 个图层{skipped}。',
     'workbench.dxfExport.success-skipped': '，跳过 {count} 项',
 
-    // ── 文件页（9 条命令） ────────────────────────────────────────────
+    // ── SAP2000 .s2k 导出（P7.18，ADR-0055）────────────────────────────
+    'workbench.s2kExport.title': '导出 SAP2000 (.s2k)',
+    'workbench.s2kExport.units': '数值单位',
+    'workbench.s2kExport.units-invalid': '数值单位 {units} 不受支持；可用值：m / mm。',
+    'workbench.s2kExport.hint':
+      '导出为 SAP2000 可打开的 .s2k 文本（TABLE 分块）。数值按所选单位写出，文档层仍是 SI（m / N / Pa）。',
+    'workbench.s2kExport.excluded':
+      '不导出：工况 / 组合、体块、Link / 刚性连接、变截面（taper）、只导荷面；' +
+      '全局方向线荷载、支座弹簧 / 沉降 / 局部轴会跳过并计数（对话框下方提示，导出响应里也有明细）。',
+    'workbench.s2kExport.locked': '模型已锁定：导出是只读命令，仍可导出。',
+    'workbench.s2kExport.export': '导出 .s2k',
+    'workbench.s2kExport.working': '正在导出…',
+    'workbench.s2kExport.no-dialog': '当前宿主没有对话框能力，无法导出 SAP2000。',
+    'workbench.s2kExport.no-document': '还没有打开项目文档：请先打开一个工作区，再导出 SAP2000。',
+    'workbench.s2kExport.failed-unknown': '导出请求失败，但服务端没有给出原因。',
+    'workbench.s2kExport.bad-response': '导出响应缺少 text / filename，未下载任何文件。',
+    'workbench.s2kExport.no-download': '当前宿主没有提供下载能力，无法保存 .s2k。',
+    'workbench.s2kExport.download-failed': '.s2k 已生成，但下载失败：{message}',
+    'workbench.s2kExport.success': '已导出 {name}：{members} 个构件、{bytes} 字节{skipped}。',
+    'workbench.s2kExport.success-skipped': '，跳过 {count} 项',
+    'workbench.s2kExport.warnings': '；{count} 条警告',
+    'workbench.s2kExport.exported': '已导出 {name}（{bytes} 字节）',
+
+    // ── 文件页（11 条命令） ───────────────────────────────────────────
     'workbench.file.open': '打开…',
     'workbench.file.save': '保存',
     'workbench.file.saveAs': '另存为…',
@@ -2497,6 +2522,8 @@ export const workbenchMessages = {
 
     // ── DXF export (P6.4, ADR-0037) ───────────────────────────────────
     'workbench.file.exportDxf': 'Export DXF…', // needs-review
+    'workbench.file.exportS2k': 'Export SAP2000…', // needs-review
+    'workbench.file.action.exportS2k': 'Export SAP2000', // needs-review
     'workbench.file.action.exportDxf': 'Export DXF', // needs-review
     'workbench.dxfExport.title': 'Export DXF (structural model → 2D drawing)', // needs-review
     'workbench.dxfExport.scope': 'Export scope', // needs-review
@@ -2532,6 +2559,30 @@ export const workbenchMessages = {
     'workbench.dxfExport.download-failed': 'DXF generated, but the download failed: {message}', // needs-review
     'workbench.dxfExport.success': 'Exported {name}: {entities} entities, {layers} layers{skipped}.', // needs-review
     'workbench.dxfExport.success-skipped': ', {count} skipped', // needs-review
+
+    // ── SAP2000 .s2k export (P7.18, ADR-0055) ─────────────────────────
+    'workbench.s2kExport.title': 'Export SAP2000 (.s2k)', // needs-review
+    'workbench.s2kExport.units': 'Numeric units', // needs-review
+    'workbench.s2kExport.units-invalid': 'Unsupported units {units}; use m / mm.', // needs-review
+    'workbench.s2kExport.hint':
+      'Writes a SAP2000-readable .s2k text (TABLE blocks). Numbers use the chosen units; ' +
+      'the document stays SI (m / N / Pa).', // needs-review
+    'workbench.s2kExport.excluded':
+      'Not exported: load cases / combinations, solids, links / rigid links, tapers, load-only surfaces; ' +
+      'global-direction line loads and support springs / settlements / local axes are skipped and counted.', // needs-review
+    'workbench.s2kExport.locked': 'The model is locked: export is read-only and still available.', // needs-review
+    'workbench.s2kExport.export': 'Export .s2k', // needs-review
+    'workbench.s2kExport.working': 'Exporting…', // needs-review
+    'workbench.s2kExport.no-dialog': 'This host has no dialog capability, so SAP2000 export is unavailable.', // needs-review
+    'workbench.s2kExport.no-document': 'No project document is open: open a workspace before exporting SAP2000.', // needs-review
+    'workbench.s2kExport.failed-unknown': 'The export request failed without a server message.', // needs-review
+    'workbench.s2kExport.bad-response': 'The export response has no text / filename; nothing was downloaded.', // needs-review
+    'workbench.s2kExport.no-download': 'This host provides no download capability, so the .s2k cannot be saved.', // needs-review
+    'workbench.s2kExport.download-failed': 'The .s2k was generated but the download failed: {message}', // needs-review
+    'workbench.s2kExport.success': 'Exported {name}: {members} members, {bytes} bytes{skipped}.', // needs-review
+    'workbench.s2kExport.success-skipped': ', {count} skipped', // needs-review
+    'workbench.s2kExport.warnings': '; {count} warnings', // needs-review
+    'workbench.s2kExport.exported': 'Exported {name} ({bytes} bytes)', // needs-review
 
     'workbench.define.material': 'Materials…', // needs-review
     'workbench.define.section': 'Sections…', // needs-review

@@ -69,6 +69,7 @@ import type {
   ProjectDocument,
   ReleaseDof,
   SectionProperties,
+  SectionShape,
   Support,
   SurfaceSectionDef,
   SurfaceLoad,
@@ -807,6 +808,24 @@ interface SurfaceSectionInfo {
   readonly materialName?: string
 }
 
+/** SAP 有原生列语义、本期会读回来的框架截面形状。 */
+const SAP_FRAME_SHAPES: ReadonlySet<string> = new Set([
+  'Pipe',
+  'Box/Tube',
+  'Rectangular',
+  'Circle',
+  'I/Wide Flange',
+])
+
+/** SAP Shape → 本仓库 `SectionShape`（列语义见 `shapeParams`）。 */
+const BIO_SHAPE_OF_SAP: Readonly<Record<string, SectionShape>> = {
+  Pipe: 'ring',
+  'Box/Tube': 'box',
+  Rectangular: 'rect',
+  Circle: 'circle',
+  'I/Wide Flange': 'h',
+}
+
 interface SectionBuild {
   readonly frameSections: FrameSectionDef[]
   readonly surfaceSections: SurfaceSectionDef[]
@@ -900,6 +919,40 @@ function shapeParams(
       t: tw * scale.lengthToM,
     }
   }
+  if (shape === 'Rectangular') {
+    // SAP：t3 = 截面高 h、t2 = 宽 b（与 Pipe 的 t3=外径同一"最大尺寸在第 3 轴"口径）。
+    const h = numberField(row, 't3')
+    const b = numberField(row, 't2')
+    if (!positive(h) || !positive(b)) return undefined
+    return { b: b * scale.lengthToM, h: h * scale.lengthToM }
+  }
+  if (shape === 'Circle') {
+    const d = numberField(row, 't3')
+    if (!positive(d)) return undefined
+    return { d: d * scale.lengthToM }
+  }
+  if (shape === 'I/Wide Flange') {
+    const h = numberField(row, 't3')
+    const b = numberField(row, 't2')
+    const tw = numberField(row, 'tw')
+    const tf = numberField(row, 'tf')
+    if (!positive(h) || !positive(b) || !positive(tw) || !positive(tf)) return undefined
+    if (h - tf - tf <= 0) {
+      // SAP 的 I 形行没有 bb/tb 列：两翼缘等厚，腹板净高 = h − 2·tf。
+      collector.warn(
+        'frame-section-invalid-geometry',
+        `工字形截面「${labelOf(row, 'SectionName') ?? '?'}」的腹板净高 h − 2tf = ${h - 2 * tf}（同单位）≤ 0；翼缘厚超过截面高，已跳过该截面。`,
+        'sections',
+      )
+      return undefined
+    }
+    return {
+      h: h * scale.lengthToM,
+      b: b * scale.lengthToM,
+      tw: tw * scale.lengthToM,
+      tf: tf * scale.lengthToM,
+    }
+  }
   return undefined
 }
 
@@ -937,7 +990,7 @@ function buildSections(
       autoSelectSections += 1
       continue
     }
-    if (shape !== 'Pipe' && shape !== 'Box/Tube' && shape !== 'SD Section') {
+    if (!SAP_FRAME_SHAPES.has(shape) && shape !== 'SD Section') {
       shapeCounts.set(shape, (shapeCounts.get(shape) ?? 0) + 1)
       continue
     }
@@ -980,10 +1033,17 @@ function buildSections(
       continue
     }
     if (properties === undefined) propertiesMissing += 1
+    const bioShape = BIO_SHAPE_OF_SAP[shape]
+    if (bioShape === undefined) {
+      // 上面已用 SAP_FRAME_SHAPES 白名单拦住；这里再挡一次，避免将来加形状时
+      // 只改了白名单、忘了映射而把钢管静默当箱形。
+      shapeCounts.set(`${shape}（缺少映射）`, (shapeCounts.get(`${shape}（缺少映射）`) ?? 0) + 1)
+      continue
+    }
     const section: FrameSectionDef = {
       id: cursor,
       name,
-      shape: shape === 'Pipe' ? 'ring' : 'box',
+      shape: bioShape,
       params,
       ...(properties === undefined ? {} : { properties }),
     }
@@ -999,7 +1059,7 @@ function buildSections(
   if (shapeCounts.size > 0) {
     collector.warn(
       'frame-section-shape-not-imported',
-      `以下框架截面形状本期不导入（只支持 Pipe / Box·Tube / SD Section / Nonprismatic）：` +
+      '以下框架截面形状本期不导入（只支持 Pipe / Box·Tube / Rectangular / Circle / I·Wide Flange / SD Section / Nonprismatic）：' +
         [...shapeCounts.entries()].map(([shapeName, count]) => `${shapeName}×${count}`).join('、') +
         '。引用它们的构件只导入几何与材料，截面留空（会显示为未指定截面）。',
       'sections',

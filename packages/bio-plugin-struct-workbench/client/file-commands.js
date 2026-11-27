@@ -1,6 +1,6 @@
 /**
- * 「文件」选项卡的 10 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF /
- * 导入 SAP2000 / 库导入 / 导出结果 / 导出 DXF / 导出模型。
+ * 「文件」选项卡的 11 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF /
+ * 导入 SAP2000 / 库导入 / 导出结果 / 导出 DXF / 导出 SAP2000 / 导出模型。
  *
  * | id | 分组 | 行为 |
  * |---|---|---|
@@ -13,6 +13,7 @@
  * | `struct.file.import-library` | 导入 | 打开材料库/截面库导入（复用定义对话框的 openLibrary 入口） |
  * | `struct.file.export-results` | 导出 | 多工况先选工况 → 下载 `results.csv?case=` |
  * | `struct.file.export-dxf` | 导出 | 结构模型 → 二维 DXF（P6.4，ADR-0037）：范围 / 单位 / 图层 / 点，直接下载 |
+ * | `struct.file.export-s2k` | 导出 | 结构模型 → SAP2000 `.s2k`（P7.18，ADR-0055）：单位 / 直接下载（只读） |
  * | `struct.file.export-model` | 导出 | 下载 `model.csv` |
  *
  * ## 为什么客户端插件直接 fetch 这些端点
@@ -60,6 +61,7 @@
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openDxfExportDialog, exportSummaryOf } from './dxf-export-dialog.js'
+import { openS2kExportDialog, s2kExportSummaryOf } from './s2k-export-dialog.js'
 import { openDxfImportDialog } from './dxf-import-dialog.js'
 import { openS2kImportDialog } from './s2k-import-dialog.js'
 import { t } from './i18n.js'
@@ -90,6 +92,11 @@ export const FILE_ENDPOINTS = {
    * 只读命令：锁定 / 求解中也能用；返回 base64 字节由客户端触发下载。
    */
   exportDxf: '/api/struct/export-dxf',
+  /**
+   * SAP2000 `.s2k` 导出（P7.18）：`{ units:'m'|'mm' }` → 文本 + 统计。
+   * 只读命令：锁定 / 求解中也能用；返回的 `text` 由客户端编码成 Blob 下载。
+   */
+  exportS2k: '/api/struct/export-s2k',
   /**
    * 把当前文档写回**磁盘项目**的 `project.json`（宿主端点）。
    *
@@ -851,6 +858,46 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     return { ...body, ok: true, issues }
   }
 
+  /**
+   * `POST /api/struct/export-s2k`：结构模型 → SAP2000 `.s2k` 文本。
+   *
+   * 与 DXF 导出同一条约定：失败永远是 `{ok:false,message,issues,skipped}`，
+   * 成功把服务端的 text / filename / stats / skipped 原样带出（文本由对话框编码下载）。
+   */
+  async function exportS2k(payload) {
+    let response
+    try {
+      response = await requireFetch()(url.exportS2k, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    const body = await readJson(response)
+    const issues = Array.isArray(body?.issues) ? body.issues : []
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(body, response.status),
+        issues,
+        skipped: Array.isArray(body?.skipped) ? body.skipped : [],
+      }
+    }
+    if (body === null || typeof body !== 'object' || body.ok !== true) {
+      // 200 但形状不认识：不把"没读懂响应"当成"导出成功"（决策不能猜）。
+      return {
+        ok: false,
+        status: response.status,
+        message: t('workbench.s2kExport.bad-response'),
+        issues,
+      }
+    }
+    return { ...body, ok: true, issues }
+  }
+
   return {
     getDocument,
     openDocument,
@@ -859,6 +906,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     exportResults,
     exportModel,
     exportDxf,
+    exportS2k,
     saveWorkspaceProject,
     importDxf,
     importS2k,
@@ -1440,6 +1488,7 @@ export function createFileCommands({
     导出结果: 'workbench.file.action.exportResults',
     导出模型: 'workbench.file.action.exportModel',
     '导出 DXF': 'workbench.file.action.exportDxf',
+    '导出 SAP2000': 'workbench.file.action.exportS2k',
     '导入 DXF': 'workbench.file.action.importDxf',
     '导入 SAP2000': 'workbench.file.action.importS2k',
   }
@@ -1974,6 +2023,45 @@ export function createFileCommands({
     }
   }
 
+  /**
+   * 导出 SAP2000 `.s2k`（`struct.file.export-s2k`，P7.18）。
+   *
+   * 只读命令：**不**过 `guardModelEdit`，锁定 / 求解中照常导出（服务端也不拦）。
+   * 对话框成功后浏览器直接下载；成功提示由对话框 `notify` 播报（避免同一动作
+   * 两次播报），这里只更新状态栏。
+   */
+  async function exportS2k() {
+    try {
+      const result = await openS2kExportDialog({
+        api,
+        client: fileClient,
+        store,
+        t,
+        notify,
+        download: downloadFileFn,
+        formatIssues,
+      })
+      if (result?.exported !== true) {
+        if (result?.available === false) {
+          notify(t('workbench.s2kExport.no-dialog'), 'error')
+          return false
+        }
+        notify(t('workbench.file.cancelled', { action: actionLabel('导出 SAP2000') }), 'info')
+        return false
+      }
+      const summary = s2kExportSummaryOf(result.response)
+      setStatus(
+        t('workbench.s2kExport.exported', {
+          name: summary.name,
+          bytes: summary.bytes,
+        }),
+      )
+      return true
+    } catch (error) {
+      return fail('导出 SAP2000', messageOf(error))
+    }
+  }
+
   /** 每条命令的 `run` 都要吞异常：功能区不接 Promise 的 rejection。 */
   const run = (fn) => () => {
     const pending = fn()
@@ -2104,6 +2192,20 @@ export function createFileCommands({
       run: run(exportDxf),
     },
     {
+      id: 'struct.file.export-s2k',
+      title: () => t('workbench.file.exportS2k'),
+      tab: FILE_TAB,
+      group: EXPORT_GROUP,
+      groupLabel: () => t('workbench.group.export'),
+      // 67：在「导出 DXF」(65) 之后、「模型 CSV」(70) 之前——都是导出，
+      // 但 s2k 是整份模型交换文件、CSV 是表格。只读：锁定 / 求解中仍可导出，
+      // 因此不设 enabled（只有下载能力缺失时对话框自己报错）。
+      order: 67,
+      size: 'small',
+      icon: ICONS.exportDxf,
+      run: run(exportS2k),
+    },
+    {
       id: 'struct.file.export-model',
       title: () => t('workbench.file.exportModel'),
       tab: FILE_TAB,
@@ -2127,6 +2229,7 @@ export function createFileCommands({
     importLibrary,
     exportResults,
     exportDxf,
+    exportS2k,
     exportModel,
   }
 }

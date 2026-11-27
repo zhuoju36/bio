@@ -140,6 +140,7 @@ import {
   S2K_IMPORT_ENDPOINT,
   s2kImportRequest,
 } from './src/s2k-import.ts'
+import { S2K_EXPORT_ENDPOINT, s2kExportRequest } from './src/s2k-export.ts'
 import {
   SOLID_MAX_IMPORT_BYTES,
   base64LengthWithin,
@@ -3332,6 +3333,72 @@ async function handleRequest(
         payload,
         ...(service === undefined ? {} : { service }),
         writer: createDxfWriter(),
+        locked: documentSession.locked,
+      })
+      json(response, result.status, result.body)
+      return
+    }
+
+    // ── SAP2000 .s2k 导出（P7.18，ADR-0055）──────────────────────
+    //
+    //   POST /api/struct/export-s2k
+    //        { units?: 'm'|'mm' }
+    //     → 200 { ok:true, format:'s2k', filename, text, bytes, stats, bbox,
+    //             warnings, skipped, notes }
+    //
+    // 与 DXF 导出同一范式、**只读语义**：不写文档、不占撤销栈、不因模型锁 /
+    // 求解中被拒绝（锁定态照常导出）。逻辑与状态码在 `src/s2k-export.ts`
+    // （纯函数，可测）：400 选项非法 / 409 无文档 / 422 空模型 / 503 能力缺失。
+    // 请求体只是选项（几百字节）：1 MB 上限只用于挡住畸形 / 恶意请求。
+    if (url.pathname === S2K_EXPORT_ENDPOINT) {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/export-s2k 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法导出 SAP2000 .s2k。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const declaredLength = Number(request.headers['content-length'] ?? 0)
+      const maxBodyBytes = 1024 * 1024
+      if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+        json(response, 413, {
+          error: {
+            code: 's2k-export-request-too-large',
+            message: `请求体 ${(declaredLength / 1024).toFixed(0)} KB 超过上限 1 MB；导出选项本身只有几百字节，请检查请求。`,
+            field: 'body',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      const result = await s2kExportRequest({
+        payload,
+        ...(service === undefined ? {} : { service }),
         locked: documentSession.locked,
       })
       json(response, result.status, result.body)
