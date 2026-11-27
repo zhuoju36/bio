@@ -14,6 +14,7 @@ import {
   sectionFromLibrary,
   validateAnalysisModel,
   validateCombinationGeneration,
+  validateForAnalysis,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -2056,15 +2057,24 @@ export class StructWorkbench implements StructAnalysisService {
     const snapshot = store.snapshot()
     log('info', 'run', `开始逐阶段求解：文档「${snapshot.name}」。`)
 
-    // ── 1. 模型检查（与 run() 同一口径：只拦 error） ──────────────
-    const documentReport = this.check()
-    const documentErrors = documentReport.issues.filter(
+    // ── 1. 模型检查（文档级 + 分析入口级，只拦 error） ────────────
+    //
+    // 为什么用 `validateForAnalysis` 而不是 `check()`：施工阶段有**分析入口级**
+    // 门禁（例如 `deactivateGroups`/`deactivates`——内核 staged 只支持活动集
+    // 单调增长），它们只在"要算"时才有意义，不属于文档能否存盘。P7.2 曾把它
+    // 写在 `validateForAnalysis` 里但没有任何生产调用方，结果真机求解"成功"而
+    // 拆除被静默忽略（inputHash 与无拆除相同）。这里把它接进阶段化求解入口，
+    // 与派生层同一份校验实现，不另写一套条件。
+    const analysisReport = validateForAnalysis(snapshot, {
+      specializations: this.#specializations,
+    })
+    const analysisErrors = analysisReport.issues.filter(
       (issue) => issue.severity === 'error',
     )
-    if (documentErrors.length > 0) {
+    if (analysisErrors.length > 0) {
       throw new Error(
-        `文档存在问题，已停止阶段化求解（${documentErrors.length} 项 error）：\n` +
-          documentErrors.map(formatIssue).join('\n') +
+        `文档存在问题，已停止阶段化求解（${analysisErrors.length} 项 error）：\n` +
+          analysisErrors.map(formatIssue).join('\n') +
           '\n施工阶段依赖文档的构件 / 荷载 / 支座定义；请先修正上述问题（可调用 check() 查看完整清单）。',
       )
     }
