@@ -651,9 +651,10 @@ export function buildModelTree(view) {
     if (member?.kind === 'surface' && member?.surface?.behavior === 'none') {
       detailParts.push(t('workbench.tree.load-only-shell'))
     }
-    // 面：单元类型由角点数 + 刚度行为决定（3 点 → shell3、4 点按行为 → shell4 /
-    // plate4 / membrane4）。三角面是 P6.2 的新形状，行上标出来用户才知道
-    // "这块面是三角壳、不是四角壳"；点数不合法时如实说出期望值。
+    // 面：单元类型由角点数 + 刚度行为决定（3 点按行为 → shell3 / plate3 /
+    // membrane3；4 点 → shell4 / plate4 / membrane4）。三角面是 P6.2 的形状、
+    // P4.2b 起还能是三角板 / 三角膜；行上标出来用户才知道"这块面派生成什么"，
+    // 点数不合法时如实说出期望值。
     if (member?.kind === 'surface') {
       const count = surfaceCornerCountOf(member)
       const elementType = elementTypeLabel(member)

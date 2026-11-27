@@ -512,6 +512,9 @@ export const TEMPERATURE_ELEMENT_TYPES = [
   'shell4',
   'plate4',
   'membrane4',
+  // P4.2b：三角纯板 / 纯膜与四边形版同一套温度分量规则（板只梯度、膜只均匀）。
+  'plate3',
+  'membrane3',
   // P5.2：线性实体只支持**均匀升温**（`setSolidTemperature`）；`hex8-tl` 没有
   // 温度入口、不在清单里。分量能力（均匀 / 梯度）由 `temperatureCapabilityOf`
   // 集中给出（实体只有 uniform）。

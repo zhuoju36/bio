@@ -933,14 +933,19 @@ try {
     .locator('.bio-properties select[data-field="member-surface-behavior"] option')
     .evaluateAll((options) => options.map((option) => option.value))
   if (behaviorOptions.length > 0) {
+    // P4.2b（ADR-0046）：三角面的 plate / membrane 已有 3 结点实现
+    // （plate3 / membrane3），只有只导荷（none）仍按矩形四边推导而拒绝。
     expect(
-      behaviorOptions.length === 1 && behaviorOptions[0] === 'shell',
-      '属性面板：三角面的面行为只有 shell（plate/membrane/none 会 fail-closed）',
+      behaviorOptions.includes('shell') &&
+        behaviorOptions.includes('plate') &&
+        behaviorOptions.includes('membrane') &&
+        !behaviorOptions.includes('none'),
+      '属性面板：三角面可选 shell / plate / membrane（只导荷仍 fail-closed）',
       behaviorOptions.join(','),
     )
   } else {
-    // 原语面板路径用原生 select；若当前宿主渲染的是另一套控件，至少确认"没有 plate 选项"。
-    expect(!/plate/.test(propertiesText), '属性面板：三角面不提供 plate 选项')
+    // 原语面板路径用原生 select；若当前宿主渲染的是另一套控件，至少确认提示已更新。
+    expect(/plate3|membrane3/.test(propertiesText), '属性面板：三角面提示已写明 plate3 / membrane3')
   }
   // 把只读几何块滚进可视区再截图：截图要能证明"三角面的角点在这里看得见"，
   // 而不是只证明 DOM 里有这段文字。

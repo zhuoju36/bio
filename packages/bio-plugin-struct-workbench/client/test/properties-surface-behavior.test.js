@@ -433,10 +433,10 @@ function triangleDocument(behavior) {
   return document
 }
 
-test('面行为：三角面只给 shell 一个选项（Plate / membrane / none 会 fail-closed）', () => {
+test('面行为：三角面给 shell / plate / membrane 三个选项（只导荷仍 fail-closed）', () => {
   const edit = buildSurfaceBehaviorEdit({}, triangleDocument().members.find((m) => m.id === 3))
   assert.equal(edit.triangle, true)
-  assert.deepEqual(edit.options, ['shell'])
+  assert.deepEqual(edit.options, ['shell', 'plate', 'membrane'])
   assert.equal(edit.value, 'shell')
   // 四角面仍是四个选项：三角面的限制不能扩散到四角面。
   const quad = buildSurfaceBehaviorEdit({}, surfaceDocument().members.find((m) => m.id === 3))
@@ -444,7 +444,7 @@ test('面行为：三角面只给 shell 一个选项（Plate / membrane / none �
   assert.deepEqual(quad.options, SURFACE_BEHAVIOR_OPTIONS)
 })
 
-test('面行为：三角面渲染出"为什么只能 shell"的说明（不是静默少两个选项）', () => {
+test('面行为：三角面渲染出"派生 shell3 / plate3 / membrane3 + 温度限制"的说明', () => {
   const document = triangleDocument()
   const root = renderDom(
     renderProperties({ document, selection: { kind: 'member', id: 3 } }),
@@ -457,7 +457,67 @@ test('面行为：三角面渲染出"为什么只能 shell"的说明（不是静
   assert.equal(notices.length, 1)
   assert.match(notices[0].textContent, /三角面/)
   assert.match(notices[0].textContent, /shell3/)
-  assert.match(notices[0].textContent, /P4\.2|4 个角点/)
+  assert.match(notices[0].textContent, /plate3/)
+  assert.match(notices[0].textContent, /membrane3/)
+  assert.match(notices[0].textContent, /倾斜/)
+  assert.match(notices[0].textContent, /温度/)
+})
+
+test('三角面属性：单元类型按行为与分析类型显示 plate3 / membrane3（含共旋）', () => {
+  const linear = triangleDocument('plate')
+  const valueOf = (document) =>
+    buildProperties({ document, selection: { kind: 'member', id: 3 } }).rows.find(
+      (item) => item.label === t('workbench.properties.solid.element'),
+    )?.value
+  assert.equal(valueOf(linear), 'plate3', '线性三角板 → plate3')
+  assert.equal(valueOf(triangleDocument('membrane')), 'membrane3', '线性三角膜 → membrane3')
+  assert.equal(valueOf(triangleDocument('shell')), 'shell3', '三角壳仍是 shell3')
+
+  const nonlinear = (document) => ({
+    ...document,
+    loadCases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        spec: { type: 'nonlinear-static' },
+        loads: [],
+      },
+    ],
+  })
+  assert.equal(valueOf(nonlinear(triangleDocument('plate'))), 'plate3-corotational')
+  assert.equal(valueOf(nonlinear(triangleDocument('membrane'))), 'membrane3-corotational')
+  assert.equal(valueOf(nonlinear(triangleDocument('shell'))), 'shell3')
+})
+
+test('三角面属性：倾斜三角板提示"倾斜允许 / 自动局部基"（不再只对四角面提示）', () => {
+  const document = triangleDocument('plate')
+  document.members = document.members.map((member) =>
+    member.id === 3
+      ? {
+          ...member,
+          corners: [
+            [0, 0, 4],
+            [6, 0, 4],
+            [0, 6, 8],
+          ],
+          points: [
+            [0, 0, 4],
+            [0, 6, 8],
+          ],
+        }
+      : member,
+  )
+  const orientation = buildSurfaceBehaviorEdit(
+    {},
+    document.members.find((member) => member.id === 3),
+  )
+  assert.equal(orientation.triangle, true)
+  assert.equal(orientation.inclined, true, '倾斜三角面必须被识别为 inclined')
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  assert.match(noticeText(root, 'surface-behavior-inclined'), /倾斜面自动局部基|自动生成结点局部基/)
 })
 
 test('面几何：三角面显示只读角点坐标 + "网格编辑器归 P6.3"', () => {

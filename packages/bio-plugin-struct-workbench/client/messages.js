@@ -629,9 +629,11 @@ export const workbenchMessages = {
     'workbench.tree.released': '铰',
     // ── 面行为（surface.behavior）编辑：属性面板下拉 ─────────────────
     'workbench.properties.surfaceBehavior.triangle':
-      '这是**三角面**（3 个角点）：只允许 shell（派生 shell3，CST 膜 + DKT 弯曲）。' +
-      '纯板 / 纯膜是四节点单元（三角板 / 三角膜未实现），只导荷的 45° 屈服线按矩形四边推导；' +
-      '需要板 / 膜 / 只导荷请把该面补成 4 个角点（或回 CAD 改轮廓后重导）。',
+      '这是**三角面**（3 个角点）：壳派生 shell3、板派生 plate3、膜派生 membrane3；' +
+      '非线性静力 / 弧长时板 / 膜用共旋三角版（plate3-corotational / membrane3-corotational）。' +
+      '倾斜面允许——内核按面法向自动生成结点局部基（结果里显示「倾斜面自动局部基」）。' +
+      '纯板只接受法向压力与温度梯度、纯膜只接受面内牵引与均匀升温，共旋三角版不支持温度。' +
+      '只导荷（none）不支持三角面（45° 屈服线按矩形四边推导）；需要只导荷请把该面补成 4 个角点。',
     'workbench.properties.surfaceGeometry.title': '几何（只读）',
     'workbench.properties.surfaceGeometry.shape': '三角面 · {count} 个角点',
     'workbench.properties.surfaceGeometry.readonly':
@@ -639,8 +641,9 @@ export const workbenchMessages = {
       '要改轮廓请回 CAD 改后重导；面网格编辑器（拖点 / 细分）归 P6.3。',
     'workbench.properties.surfaceBehavior.title': '面行为',
     'workbench.properties.surfaceBehavior.hint':
-      '决定这个面派生什么：壳派生 shell4（**三角面派生 shell3**）；板派生 plate4（纯弯曲，非线性时用共旋 plate4-corotational）；膜派生 membrane4（纯面内，非线性时用共旋 membrane4-corotational）；只导荷不派生单元、只把面荷载传给周边框架。' +
-      '板 / 膜支持倾斜面（内核按面法向自动生成结点局部基，无需输入）；线性 / 模态用线性版，非线性静力 / 弧长用共旋版；屈曲 / 时程 / 施工阶段不支持。三角面只允许壳。',
+      '决定这个面派生什么：壳派生 shell4（三角面派生 shell3）；板派生 plate4 / plate3（纯弯曲，非线性时用共旋 plate4-corotational / plate3-corotational）；膜派生 membrane4 / membrane3（纯面内，非线性时用共旋 membrane4-corotational / membrane3-corotational）；只导荷不派生单元、只把面荷载传给周边框架。' +
+      '板 / 膜支持倾斜面（内核按面法向自动生成结点局部基，无需输入；三角面同样适用）；线性 / 模态用线性版，非线性静力 / 弧长用共旋版；屈曲 / 时程 / 施工阶段不支持。' +
+      '三角面允许壳 / 板 / 膜，只导荷仍不支持（导荷规则按矩形四边推导）。',
     'workbench.properties.surfaceBehavior.save': '应用',
     'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
     'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
@@ -651,8 +654,8 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.shell':
       '壳（shell）：派生 shell4（Q4 膜 + MITC4 弯），下一轮求解按此行为。',
     'workbench.properties.surfaceBehavior.plate-membrane':
-      '板 / 膜：线性静力 / 模态派生线性 plate4 / membrane4；非线性静力 / 弧长派生共旋 plate4-corotational / membrane4-corotational。' +
-      '倾斜面（任意平面）由内核按面法向自动生成结点局部基；翘曲面不支持。' +
+      '板 / 膜：线性静力 / 模态派生线性 plate4 / membrane4（三角面为 plate3 / membrane3）；非线性静力 / 弧长派生共旋 plate4-corotational / membrane4-corotational（三角面为 plate3-corotational / membrane3-corotational）。' +
+      '倾斜面（任意平面）由内核按面法向自动生成结点局部基；四角面翘曲不支持（三角形恒平面）。' +
       '纯板只接受法向压力与温度梯度，纯膜只接受面内牵引与均匀升温；共旋版不支持温度。' +
       '屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段不支持板 / 膜（改用 shell）。支座带局部轴（axes）时不能与板 / 膜共存。',
     'workbench.properties.surfaceBehavior.inclined':
@@ -2613,9 +2616,11 @@ export const workbenchMessages = {
     'workbench.tree.released': 'hinge', // needs-review
     // ── Surface behaviour editor (surface.behavior) ──────────────────
     'workbench.properties.surfaceBehavior.triangle':
-      'This is a **triangle surface** (3 corners): only shell is allowed (derived as shell3, CST membrane + DKT bending). ' +
-      'Plate / membrane are four-node elements (triangular plate/membrane is P4.2) and the load-only 45° yield-line rule assumes four rectangle edges; ' +
-      'add a fourth corner (or re-import a changed outline from CAD) for plate / membrane / load-only.', // needs-review
+      'This is a **triangle surface** (3 corners): shell derives shell3, plate derives plate3, membrane derives membrane3; ' +
+      'nonlinear static / arc-length uses the corotational triangle variants (plate3-corotational / membrane3-corotational). ' +
+      'Inclined planes are allowed — the kernel generates nodal local bases from the surface normal (the results show "inclined-surface automatic local bases"). ' +
+      'A pure plate accepts normal pressure and temperature gradient only; a pure membrane accepts in-plane traction and uniform temperature only; the corotational triangle variants do not support temperature. ' +
+      'Loads-only (none) is not supported on triangle surfaces (the 45° yield-line rule assumes four rectangle edges); add a fourth corner for loads-only.', // needs-review
     'workbench.properties.surfaceGeometry.title': 'Geometry (read-only)', // needs-review
     'workbench.properties.surfaceGeometry.shape': 'Triangle surface · {count} corners', // needs-review
     'workbench.properties.surfaceGeometry.readonly':
@@ -2623,7 +2628,7 @@ export const workbenchMessages = {
       'change the outline in CAD and re-import; the surface mesh editor belongs to P6.3.', // needs-review
     'workbench.properties.surfaceBehavior.title': 'Surface behaviour', // needs-review
     'workbench.properties.surfaceBehavior.hint':
-      'Decides what this surface derives: shell derives shell4 (triangle surfaces derive shell3); plate derives plate4 (pure bending, corotational plate4-corotational for nonlinear); membrane derives membrane4 (pure in-plane, corotational membrane4-corotational for nonlinear); loads-only derives no element and only transfers surface loads to the surrounding frames. Plate / membrane support inclined planes (the kernel generates nodal local bases automatically); linear / modal use the linear variants, nonlinear static / arc-length use the corotational variants; buckling / time history / staged construction are not supported. Triangle surfaces allow shell only.', // needs-review
+      'Decides what this surface derives: shell derives shell4 (triangle surfaces derive shell3); plate derives plate4 / plate3 (pure bending, corotational plate4-corotational / plate3-corotational for nonlinear); membrane derives membrane4 / membrane3 (pure in-plane, corotational membrane4-corotational / membrane3-corotational for nonlinear); loads-only derives no element and only transfers surface loads to the surrounding frames. Plate / membrane support inclined planes (the kernel generates nodal local bases automatically; triangle surfaces included); linear / modal use the linear variants, nonlinear static / arc-length use the corotational variants; buckling / time history / staged construction are not supported. Triangle surfaces allow shell / plate / membrane; loads-only is still not supported (the distribution rule assumes four rectangle edges).', // needs-review
     'workbench.properties.surfaceBehavior.save': 'Apply', // needs-review
     'workbench.properties.surfaceBehavior.saved': 'Surface behaviour saved: {behavior}.', // needs-review
     'workbench.properties.surfaceBehavior.unchanged': 'Already matches the document; nothing changed.', // needs-review
@@ -2634,7 +2639,7 @@ export const workbenchMessages = {
     'workbench.properties.surfaceBehavior.shell':
       'Shell: derives shell4 (Q4 membrane + MITC4 bending); the next solve uses this behaviour.', // needs-review
     'workbench.properties.surfaceBehavior.plate-membrane':
-      'Plate / membrane: linear static / modal derives linear plate4 / membrane4; nonlinear static / arc-length derives corotational plate4-corotational / membrane4-corotational. Inclined planes (any plane) get automatic nodal local bases from the kernel; warped quads are not supported. Pure plate accepts normal pressure and temperature gradient only; pure membrane accepts in-plane traction and uniform temperature only; the corotational variants do not support temperature. Buckling / P-Delta / time history / response spectrum / staged construction are not supported (use shell). Supports with local axes cannot coexist with plate / membrane.', // needs-review
+      'Plate / membrane: linear static / modal derives linear plate4 / membrane4 (plate3 / membrane3 on triangle surfaces); nonlinear static / arc-length derives corotational plate4-corotational / membrane4-corotational (plate3-corotational / membrane3-corotational on triangle surfaces). Inclined planes (any plane) get automatic nodal local bases from the kernel; warped quads are not supported (triangles are always planar). Pure plate accepts normal pressure and temperature gradient only; pure membrane accepts in-plane traction and uniform temperature only; the corotational variants do not support temperature. Buckling / P-Delta / time history / response spectrum / staged construction are not supported (use shell). Supports with local axes cannot coexist with plate / membrane.', // needs-review
     'workbench.properties.surfaceBehavior.inclined':
       'This surface is not axis-aligned: the kernel generates a local basis for each of its nodes from the surface normal (no local axes input needed); the results panel shows "inclined-surface automatic local bases (N nodes)". Do not give its supports local axes (axes) — kernel automatic bases and user nodal axes are mutually exclusive.', // needs-review
     'workbench.properties.surfaceBehavior.load-only':

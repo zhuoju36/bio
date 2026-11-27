@@ -3857,25 +3857,23 @@ export function validateProjectDocument(
     // 任何计算的 materialId。
     const loadOnly = isSurfaceKind(member.kind) && surfaceBehavior === 'none'
 
-    // ── 三角面只允许 shell（ADR-0038）────────────────────────────
-    // 三角面派生 `shell3`（CST 膜 + DKT 弯曲）；`plate` / `membrane` 是 P4.1 的
-    // 四结点单元、`none` 的 45° 屈服线导荷规则按矩形四边推导，三者都没有三角面
-    // 的实现。这里显式 fail-closed 而不是"把三角面补成四角面"（那会改变面积与
-    // 刚度，且没有任何地方会报错）。
+    // ── 三角面只允许 shell / plate / membrane（P4.2b）────────────────
+    // 三角面派生 3 结点单元：shell → shell3、plate → plate3、membrane →
+    // membrane3（非线性 / 弧长时板 / 膜派共旋三角版）。`none`（只导荷）仍然拒绝：
+    // 45° 屈服线导荷规则按矩形四边推导，三角面没有对应规则。这里显式 fail-closed
+    // 而不是"把三角面补成四角面"（那会改变面积与刚度，且没有任何地方会报错）。
     if (
       isSurfaceKind(member.kind) &&
       surfaceCornerCount(member.corners) === 3 &&
-      surfaceBehavior !== 'shell'
+      surfaceBehavior === 'none'
     ) {
       add(
         'member-corners-triangle-behavior-unsupported',
         `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 corners 只有 3 个（三角面），` +
-          `但 surface.behavior=${formatScalar(surfaceBehavior)}；三角面**只允许 shell**` +
-          '（派生 shell3：CST 膜 + DKT 弯曲）。' +
-          (surfaceBehavior === 'none'
-            ? '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。'
-            : '纯板 / 纯膜是 P4.1 的四结点单元（plate4 / membrane4），三角板膜归 P4.2。') +
-          '请把该面补成 4 个角点（四边形），或把行为改回 shell。',
+          '但 surface.behavior=none（只导荷）；只导荷面的 45° 屈服线分配按矩形四边推导，' +
+          '三角面没有对应规则。' +
+          '三角面允许 shell / plate / membrane（分别派生 shell3 / plate3 / membrane3）。' +
+          '请把该面补成 4 个角点（四边形），或把行为改成 shell / plate / membrane。',
         'error',
         member.id,
       )
@@ -4474,9 +4472,9 @@ export function validateProjectDocument(
             ? `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）声明了 surface.behavior='none'（只导荷面），` +
                 `但缺少 4 个角点 corners（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
                 '导荷需要用四个角点定义四条边、把面荷载换算成周边梁的线荷载，' +
-                'points 只有两个角点推不出另外两个。请显式给出 corners，或把 behavior 改回 shell。'
+                'points 只有两个角点推不出另外两个。请显式给出 corners，或把 behavior 改回 shell / plate / membrane。'
             : `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为面单元需要 3 或 4 个角点 corners` +
-                `（沿周边顺序，米；实际 ${describeValue(corners)}）：3 个 → shell3（三角面），` +
+                `（沿周边顺序，米；实际 ${describeValue(corners)}）：3 个 → shell3 / plate3 / membrane3（三角面），` +
                 '4 个 → shell4 / plate4 / membrane4（四角面）。' +
                 'points 只有两个角点，不能靠"宽度方向"推出其余角点——那会隐含面必为矩形的假设。',
           'error',

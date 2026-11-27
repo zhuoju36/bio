@@ -2885,30 +2885,39 @@ test('板/墙：corners 是 5 个点（既非三角面也非四角面）时报 m
   assert.ok(codes(issues).includes('member-corners-missing'))
 })
 
-test('板/墙：三角面 + plate / membrane / none 都在文档层 fail-closed（P4.2 / P6.3 边界）', () => {
-  for (const behavior of ['plate', 'membrane', 'none'] as const) {
-    const issues = validateProjectIssues(
-      docWithSlab({
-        points: [
-          [0, 0, 0],
-          [6, 4, 0],
-        ],
-        corners: [
-          [0, 0, 0],
-          [6, 0, 0],
-          [6, 4, 0],
-        ],
-        surface: { behavior },
-      }),
-      baseRegistries(),
-    )
+test('板/墙：三角面 + none（只导荷）在文档层仍 fail-closed；plate / membrane 合法（P4.2b）', () => {
+  const triangleSlab = (behavior: 'plate' | 'membrane' | 'none') =>
+    docWithSlab({
+      points: [
+        [0, 0, 0],
+        [6, 4, 0],
+      ],
+      corners: [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 4, 0],
+      ],
+      surface: { behavior },
+    })
+  // 只导荷的 45° 屈服线按矩形四边推导，三角面没有对应规则。
+  for (const behavior of ['none'] as const) {
+    const issues = validateProjectIssues(triangleSlab(behavior), baseRegistries())
     const issue = issues.find(
       (candidate) => candidate.code === 'member-corners-triangle-behavior-unsupported',
     )
     assert.ok(issue !== undefined, `${behavior} 在三角面上必须报错`)
     assert.equal(issue?.severity, 'error')
     assert.match(issue?.message ?? '', /三角面/)
-    assert.match(issue?.message ?? '', /shell/)
+    assert.match(issue?.message ?? '', /plate3|membrane3/)
+  }
+  // plate / membrane（P4.2b）是合法组合：文档校验不再报"只允许 shell"。
+  for (const behavior of ['plate', 'membrane'] as const) {
+    const issues = validateProjectIssues(triangleSlab(behavior), baseRegistries())
+    assert.equal(
+      issues.some((candidate) => candidate.code === 'member-corners-triangle-behavior-unsupported'),
+      false,
+      `${behavior} 在三角面上不应再报"只允许 shell"`,
+    )
   }
 })
 
