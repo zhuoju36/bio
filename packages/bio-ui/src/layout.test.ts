@@ -3,11 +3,16 @@ import { test } from 'node:test'
 
 import {
   DEFAULT_SLOT_SIZES,
+  DEFAULT_STACK_SECTION_HEIGHT,
+  DEFAULT_STACK_SECTION_HEIGHTS,
   LAYOUT_STORAGE_KEY,
   SLOT_SIZE_LIMITS,
+  STACK_SECTION_SIZE_LIMITS,
   clampSlotSize,
+  clampStackSectionHeight,
   createMemoryLayoutStore,
   createShellLayout,
+  defaultStackSectionHeight,
   parseLayoutState,
 } from './layout.ts'
 
@@ -93,6 +98,7 @@ test('布局：持久化值损坏时退回默认布局并告警，不抛错', ()
     bottom: 148,
     collapsed: { left: false, right: false, bottom: false },
     collapsedSections: {},
+    stackHeights: {},
     dialogs: {},
     ribbon: { tab: '', collapsed: false },
   })
@@ -348,4 +354,108 @@ test('布局：功能区相同状态不重复通知', () => {
     { tab: 'model', collapsed: false },
     { tab: 'model', collapsed: true },
   ])
+})
+
+// ── 堆叠分区高度（P7.12 右侧栏固定高度） ──────────────────────
+
+test('布局：分区高度默认值与设计一致（属性 260 / 分析 220），未登记分区用通用默认', () => {
+  assert.equal(defaultStackSectionHeight('properties'), 260)
+  assert.equal(defaultStackSectionHeight('analysis'), 220)
+  assert.equal(defaultStackSectionHeight('results'), DEFAULT_STACK_SECTION_HEIGHT)
+  assert.equal(defaultStackSectionHeight('plug.some-panel'), DEFAULT_STACK_SECTION_HEIGHT)
+  assert.deepEqual(DEFAULT_STACK_SECTION_HEIGHTS, { properties: 260, analysis: 220 })
+  // 默认状态不预填：只有用户真正拖过的分区才进持久化值
+  assert.deepEqual(createShellLayout().state.stackHeights, {})
+})
+
+test('布局：分区高度夹到 80–800 并取整', () => {
+  assert.equal(clampStackSectionHeight(10), STACK_SECTION_SIZE_LIMITS.min)
+  assert.equal(clampStackSectionHeight(9999), STACK_SECTION_SIZE_LIMITS.max)
+  assert.equal(clampStackSectionHeight(260.4), 260)
+  assert.equal(clampStackSectionHeight(260.6), 261)
+  assert.equal(clampStackSectionHeight(Number.NaN), DEFAULT_STACK_SECTION_HEIGHT)
+  assert.equal(clampStackSectionHeight(Number.POSITIVE_INFINITY), DEFAULT_STACK_SECTION_HEIGHT)
+})
+
+test('布局：setSectionHeight 夹取/取整并通知订阅，相同值不重复通知', () => {
+  const layout = createShellLayout()
+  const seen: Array<number | undefined> = []
+  layout.subscribe((state) => seen.push(state.stackHeights['properties']))
+
+  layout.setSectionHeight('properties', 300.4)
+  layout.setSectionHeight('properties', 300.4)
+  assert.equal(layout.state.stackHeights['properties'], 300)
+
+  layout.setSectionHeight('properties', 10)
+  assert.equal(layout.state.stackHeights['properties'], STACK_SECTION_SIZE_LIMITS.min)
+  assert.deepEqual(seen, [300, 80])
+})
+
+test('布局：setSectionHeight 对空 key / 非有限值告警并忽略，不抛错', () => {
+  const warnings: string[] = []
+  const layout = createShellLayout({ warn: (message) => warnings.push(message) })
+
+  layout.setSectionHeight('', 300)
+  layout.setSectionHeight('properties', Number.NaN)
+  layout.setSectionHeight('analysis', Number.POSITIVE_INFINITY)
+
+  assert.deepEqual(layout.state.stackHeights, {})
+  assert.ok(warnings.length >= 3, `应逐条告警，实际：${warnings.join(' | ')}`)
+})
+
+test('布局：分区高度与折叠状态存在同一个 storage 对象里，刷新后恢复', () => {
+  const store = createMemoryLayoutStore()
+  const first = createShellLayout({ store })
+  first.setSize('right', 400)
+  first.setSectionHeight('properties', 320)
+  first.setSectionHeight('analysis', 180)
+
+  const raw = store.get(LAYOUT_STORAGE_KEY)
+  assert.ok(raw !== null)
+  const persisted = JSON.parse(raw) as {
+    right: number
+    collapsedSections: Record<string, boolean>
+    stackHeights: Record<string, number>
+  }
+  // 同一个 key：高度不能挤掉栏宽/折叠状态，也不新开 storage key
+  assert.equal(persisted.right, 400)
+  assert.equal(persisted.collapsedSections['properties'], undefined)
+  assert.deepEqual(persisted.stackHeights, { properties: 320, analysis: 180 })
+
+  const second = createShellLayout({ store })
+  assert.equal(second.state.stackHeights['properties'], 320)
+  assert.equal(second.state.stackHeights['analysis'], 180)
+})
+
+test('布局：stackHeights 解析——越界值夹取、坏值逐项告警跳过、默认 {}', () => {
+  const warnings: string[] = []
+  const state = parseLayoutState(
+    JSON.stringify({
+      left: 300,
+      stackHeights: {
+        properties: 5000,
+        analysis: 10,
+        results: 'tall',
+        '': 260,
+        missing: null,
+        'plug.x': 260.7,
+      },
+    }),
+    (message) => warnings.push(message),
+  )
+
+  assert.equal(state.stackHeights['properties'], STACK_SECTION_SIZE_LIMITS.max, '越界值应夹取')
+  assert.equal(state.stackHeights['analysis'], STACK_SECTION_SIZE_LIMITS.min)
+  assert.equal(state.stackHeights['results'], undefined, '非数字应告警跳过')
+  assert.equal(state.stackHeights[''], undefined, '空 key 应告警跳过')
+  assert.equal(state.stackHeights['missing'], undefined, 'null 应告警跳过')
+  assert.equal(state.stackHeights['plug.x'], 261, '合法值应取整')
+  assert.equal(state.left, 300, '坏分区高度不能连累其它布局字段')
+  assert.ok(warnings.length >= 3, `应逐项报告畸形分区高度，实际：${warnings.join(' | ')}`)
+
+  // 整个字段不是对象：当作没存过，而不是让应用起不来
+  const arrayValue = parseLayoutState(JSON.stringify({ stackHeights: ['260'] }), () => {})
+  assert.deepEqual(arrayValue.stackHeights, {})
+  const missing = parseLayoutState('{}', () => {})
+  assert.deepEqual(missing.stackHeights, {})
 })
