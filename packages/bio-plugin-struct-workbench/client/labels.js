@@ -361,12 +361,14 @@ export function sectionDefinitionLabel(document, sectionId, category) {
       : category === 'frame'
         ? document?.frameSections
         : undefined
-  const section =
-    findById(collection, sectionId) ??
-    findById(document?.frameSections, sectionId) ??
-    findById(document?.surfaceSections, sectionId)
+  const frameSection = findById(document?.frameSections, sectionId)
+  const surfaceSection = findById(document?.surfaceSections, sectionId)
+  const section = findById(collection, sectionId) ?? frameSection ?? surfaceSection
   if (section === undefined) return `#${String(sectionId)}（不在文档中）`
-  if (category === 'surface') return surfaceSectionLabel(section)
+  // 未给类别时按**集合归属**判断（过滤条 / 表头只拿 id）：面截面显示 t 标签，
+  // 不能退回"当作框架截面读 shape"。
+  const surface = category === 'surface' || (category === undefined && surfaceSection !== undefined)
+  if (surface) return surfaceSectionLabel(section)
   const params = section?.params ?? {}
   if (section?.shape === 'rect') {
     const b = finiteNumber(params['b'])

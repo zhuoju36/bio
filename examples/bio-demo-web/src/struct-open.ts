@@ -88,7 +88,7 @@ export interface OpenSuccess {
    * 文件页的「打开」要提示用户"已升级"，所以打开逻辑把版本门的结论带出来；
    * 静默升级等于让用户以为自己打开的还是原文件（ADR-0020 §五）。
    */
-  readonly migratedFrom?: 4
+  readonly migratedFrom?: 4 | 5
 }
 
 /** 打开失败：请求不可解释、文件层 error、或 strict 下存在内容层 error。 */
@@ -207,7 +207,7 @@ export function openRequest(
   // 版本门：v1 → v2 自动升级，其它版本显式拒绝。与 `/api/solve` 共用
   // `loadProjectDocument`，不在 HTTP 层另写一套迁移/版本判断。
   let loaded: ProjectDocument
-  let migratedFrom: 4 | undefined
+  let migratedFrom: 4 | 5 | undefined
   let migrationIssues: readonly DocumentIssue[] = []
   try {
     const gate = loadProjectDocument(request.document)

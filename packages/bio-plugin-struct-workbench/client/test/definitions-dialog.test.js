@@ -1033,6 +1033,29 @@ test('面截面对话框：编辑已有面截面，自动名随厚度同步后�
   assert.deepEqual(calls.savedSectionCategories, ['surface'])
 })
 
+test('面截面对话框：服务端拒绝时 footer 显示原因、窗口不关闭', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.frameSections = []
+  const serverError = {
+    code: 'definition-in-use',
+    message: '面截面 面 200 被 2 根构件引用，不能删除。',
+    field: 'id',
+  }
+  const { source } = createSource(store, {
+    saveSection: () => ({ ok: false, error: serverError }),
+  })
+  const { api, host } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()], category: 'surface' })
+  await flush()
+  typeInto(byClass(handle.root, 'defs-surface-thickness'), '200')
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.match(byClass(handle.footer, 'defs-footer-error').textContent, /被 2 根构件引用/u)
+  assert.equal(host.last().isClosed(), false, '保存失败不得关闭窗口')
+})
+
 test('两个截面窗口互不串类：各自的列表只来自对应集合', async () => {
   const doc = createStubDocument()
   const store = createDefinitionsStore()

@@ -222,6 +222,36 @@ test('往返：派生不写回文档，二次 snapshot 完全一致', () => {
   assert.equal(store.derived?.model.elements.length, 3)
 })
 
+test('打开：v5 文档自动迁移到 v6（sections → 两个集合，id 不变）', () => {
+  const current = baseDocument()
+  const { frameSections, surfaceSections, ...rest } = current
+  const legacy = {
+    ...rest,
+    formatVersion: 5,
+    nextId: 13,
+    sections: [
+      ...frameSections,
+      // 一条旧面截面（v5 用可选 kind 表达，迁移按 kind 拆走）。
+      { id: 12, name: '板 t=200', kind: 'surface', shape: 'rect', params: { thickness: 0.2 } },
+    ],
+  }
+  const result = StructModelStore.open(legacy as unknown as ProjectDocument)
+  const snapshot = result.store.snapshot()
+  assert.equal(snapshot.formatVersion, FORMAT_VERSION)
+  assert.equal(snapshot.frameSections.length, frameSections.length)
+  assert.deepEqual(
+    snapshot.frameSections.map((section) => section.id),
+    frameSections.map((section) => section.id),
+    'v5 → v6 不改框架截面 id',
+  )
+  assert.deepEqual(snapshot.surfaceSections, [{ id: 12, name: '板 t=200', params: { thickness: 0.2 } }])
+  assert.equal('sections' in snapshot, false, '迁移后不再有 sections')
+  assert.ok(
+    result.issues.some((issue) => issue.code === 'document-migrated'),
+    '自动迁移要暴露汇总 issue',
+  )
+})
+
 test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存', () => {
   const store = createStore()
   store.derive()
