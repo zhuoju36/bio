@@ -72,12 +72,13 @@ function resultCommands() {
   )
 }
 
-test('结果页分组：三个物理量组 id 与成员集合', () => {
+test('结果页分组：四个物理量组 id 与成员集合', () => {
   const grouped = groupOf(resultCommands())
 
   assert.equal(grouped.names.includes('deformation'), true)
   assert.equal(grouped.names.includes('internal-force'), true)
   assert.equal(grouped.names.includes('stress'), true)
+  assert.equal(grouped.names.includes('frame-stress'), true)
   // 旧实现把所有视图命令都放在「显示」；拆分后不能留残余。
   assert.equal(grouped.names.includes('display'), false)
 
@@ -98,12 +99,14 @@ test('结果页分组：三个物理量组 id 与成员集合', () => {
     'struct.result.axial',
     'struct.result.torsion',
   ]))
+  assert.deepEqual(new Set(grouped.ids('stress')), new Set(['struct.result.stress']))
   assert.deepEqual(
-    new Set(grouped.ids('stress')),
+    new Set(grouped.ids('frame-stress')),
     new Set([
-      'struct.result.stress',
-      'struct.result.frame-stress',
-      'struct.result.frame-stress-component',
+      'struct.result.frame-stress.axial',
+      'struct.result.frame-stress.shear-y',
+      'struct.result.frame-stress.shear-z',
+      'struct.result.frame-stress.von-mises',
     ]),
   )
   assert.deepEqual(new Set(grouped.ids('output')), new Set([
@@ -120,15 +123,16 @@ test('结果页分组：三个物理量组 id 与成员集合', () => {
   assert.equal(labelOf('deformation'), translate('zh-CN', 'struct.group.deformation'))
   assert.equal(labelOf('internal-force'), translate('zh-CN', 'struct.group.internal-force'))
   assert.equal(labelOf('stress'), translate('zh-CN', 'struct.group.stress'))
+  assert.equal(labelOf('frame-stress'), translate('zh-CN', 'struct.group.frameStress'))
   assert.equal(labelOf('output'), translate('zh-CN', 'struct.group.output'))
 })
 
-test('结果页分组顺序：变形与模态 → 内力 → 应力 → 输出（跨包工况 90 排最后）', () => {
+test('结果页分组顺序：变形与模态 → 内力 → 应力 → 框架应力 → 输出（跨包工况 90 排最后）', () => {
   const grouped = groupOf(resultCommands())
-  assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'stress', 'output'])
+  assert.deepEqual(grouped.names, ['deformation', 'internal-force', 'stress', 'frame-stress', 'output'])
   const ranks = grouped.names.map((name) => grouped.rank(name))
   // 变形与模态组现在从「原始模型」的 order 9 起（变形是 10）。
-  assert.deepEqual(ranks, [9, 20, 30, 40])
+  assert.deepEqual(ranks, [9, 20, 30, 31, 40])
   // 组序必须严格递增；相等/逆序都会让功能区换位置。
   assert.deepEqual(ranks, [...ranks].sort((a, b) => a - b))
   assert.equal(new Set(ranks).size, ranks.length, '组最小 order 不能相同')

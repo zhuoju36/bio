@@ -66,11 +66,6 @@
  * 文件（见该函数的注释），而不是让整个注册流程抛错。
  */
 import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
-import {
-  FRAME_STRESS_COMPONENTS,
-  FRAME_STRESS_COMPONENT_KEYS,
-  isFrameStressComponent,
-} from './frame-stress.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
@@ -574,6 +569,7 @@ export const RESULT_TAB = 'result'
 export const RESULT_GROUP_DEFORMATION = 'deformation'
 export const RESULT_GROUP_FORCE = 'internal-force'
 export const RESULT_GROUP_STRESS = 'stress'
+export const RESULT_GROUP_FRAME_STRESS = 'frame-stress'
 export const RESULT_GROUP_OUTPUT = 'output'
 
 /**
@@ -620,6 +616,7 @@ function forceViewCommand(id, view, order, icon) {
  * | 变形与模态 | 原始模型 / 变形 / 振型 / 阶次 / **放大** / **着色** | 9–14 |
  * | 内力 | 弯矩 M_y / M_z、剪力 V_y / V_z、轴力 N、扭矩 T | 20–25 |
  * | 应力 | 应力 | 30 |
+ * | 框架应力 | 轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力 | 31–34 |
  * | 输出 | 结果表 / 报告… | 40–41 |
  * | 工况 | 工况 / 组合下拉（workbench） | 90 |
  *
@@ -669,14 +666,48 @@ export const RESULT_VIEW_COMMANDS = [
     icon: ICONS.stress,
   },
   {
-    id: 'struct.result.frame-stress',
+    id: 'struct.result.frame-stress.axial',
     view: 'frameStress',
-    label: '框架应力',
-    titleKey: 'struct.result.frameStress',
-    group: RESULT_GROUP_STRESS,
-    groupLabel: () => t('struct.group.stress'),
+    component: 'axial',
+    label: '轴向应力',
+    titleKey: 'struct.frameStress.component.axial',
+    group: RESULT_GROUP_FRAME_STRESS,
+    groupLabel: () => t('struct.group.frameStress'),
     order: 31,
-    // 与「应力」共用同一个图标：两者都是应力云图，图标不必造第二个。
+    icon: ICONS.axial,
+  },
+  {
+    id: 'struct.result.frame-stress.shear-y',
+    view: 'frameStress',
+    component: 'shearY',
+    label: 'y 向剪应力',
+    titleKey: 'struct.frameStress.component.shearY',
+    group: RESULT_GROUP_FRAME_STRESS,
+    groupLabel: () => t('struct.group.frameStress'),
+    order: 32,
+    icon: ICONS.shearDiagram,
+  },
+  {
+    id: 'struct.result.frame-stress.shear-z',
+    view: 'frameStress',
+    component: 'shearZ',
+    label: 'z 向剪应力',
+    titleKey: 'struct.frameStress.component.shearZ',
+    group: RESULT_GROUP_FRAME_STRESS,
+    groupLabel: () => t('struct.group.frameStress'),
+    order: 33,
+    icon: ICONS.shearDiagram,
+  },
+  {
+    id: 'struct.result.frame-stress.von-mises',
+    view: 'frameStress',
+    component: 'vonMises',
+    label: '冯米斯应力',
+    titleKey: 'struct.frameStress.component.vonMises',
+    group: RESULT_GROUP_FRAME_STRESS,
+    groupLabel: () => t('struct.group.frameStress'),
+    order: 34,
+    // von Mises 是综合应力：用「应力」的图标，与单一分量区分。
     icon: ICONS.stress,
   },
 ]
@@ -821,15 +852,18 @@ export function createResultCommands({
   const isContourView = () => store.resultView === 'deformation' || store.resultView === 'mode'
 
   const viewCommands = RESULT_VIEW_COMMANDS.map(
-    ({ id, view, titleKey, group, groupLabel, order, icon }) => ({
+    ({ id, view, component, titleKey, group, groupLabel, order, icon }) => ({
       id,
       // 小按钮（图标 + 文字横排，宽度自适应）：标题保持纯名称，不再拼 `✓ `
       // 前缀——`✓` 由 bio-ui 的恒定 1em 勾选槽表达，切视图时按钮宽度不变。
       size: 'small',
       // 函数标题：`refresh()` 会在语言变化后重新求值。
       title: () => t(titleKey),
-      // 勾选态现读 store（当前视图 = 勾选），不缓存注册时的快照。
-      checked: () => store.resultView === view,
+      // 勾选态现读 store（当前视图 + 当前分量 = 勾选），不缓存注册时的快照。
+      // 框架应力的四个按钮共用 view，必须再比 component，否则四个会一起亮。
+      checked: () =>
+        store.resultView === view &&
+        (component === undefined || store.frameStressComponent === component),
       tab: RESULT_TAB,
       group,
       groupLabel,
@@ -843,12 +877,14 @@ export function createResultCommands({
         // ——两个提示共用画布顶部同一个 toast，后一句会把指路提示盖掉。
         const available =
           typeof store.hasAvailableResult === 'function' ? store.hasAvailableResult(view) : true
+        // 框架应力按分量拆按钮：先写分量再切视图，首次取数与首帧着色都用对分量。
+        if (component !== undefined) store.setFrameStressComponent?.(component)
         store.setResultView(view)
         // 结果表跟随视图切分量。矩阵外的视图（none / stress / mode）不派发：
         // 「原始模型」尤其不能清空用户当前的分量——它只是"不看结果"，不是"换
         // 一个结果分量"。target 必须用注入的那个（否则单测/宿主都拿不到事件）。
-        const component = RESULT_VIEW_COMPONENTS[view]
-        if (component !== undefined) requestResultView(component, target)
+        const tableComponent = RESULT_VIEW_COMPONENTS[view]
+        if (tableComponent !== undefined) requestResultView(tableComponent, target)
         return available ? say(`结果视图：${t(titleKey)}`) : ''
       },
     }),
@@ -983,43 +1019,6 @@ export function createResultCommands({
     },
   }
 
-  /**
-   * 「分量」下拉（order 32，紧跟「框架应力」）。
-   *
-   * 四个选项与服务端 `frameStressComponents` 的分量一一对应：轴向 / y 向剪 /
-   * z 向剪 / 冯米斯。只在框架应力视图启用；其它视图下**禁用并说明原因**
-   * （隐藏会让用户以为功能被删了）。
-   *
-   * 不重新请求数据：四个分量来自同一份 payload，切换只改 store 的
-   * `frameStressComponent`，视口按新分量重算颜色与范围。
-   */
-  const frameStressComponent = {
-    id: 'struct.result.frame-stress-component',
-    kind: 'dropdown',
-    title: () => t('struct.result.frameStress.component'),
-    tab: RESULT_TAB,
-    group: RESULT_GROUP_STRESS,
-    groupLabel: () => t('struct.group.stress'),
-    order: 32,
-    size: 'small',
-    options: () =>
-      FRAME_STRESS_COMPONENTS.map((value) => ({
-        value,
-        label: t(FRAME_STRESS_COMPONENT_KEYS[value]),
-      })),
-    selected: () =>
-      isFrameStressComponent(store.frameStressComponent) ? store.frameStressComponent : 'axial',
-    select(value) {
-      if (!isFrameStressComponent(value)) return
-      store.setFrameStressComponent?.(value)
-      refreshRibbon()
-      return say(t('struct.result.frameStress.component.toast', { label: t(FRAME_STRESS_COMPONENT_KEYS[value]) }))
-    },
-    enabled: () => store.resultView === 'frameStress',
-    disabledReason: () =>
-      store.resultView === 'frameStress' ? null : t('struct.result.frameStress.component.disabled'),
-  }
-
   const table = {
     id: 'struct.result.table',
     title: () => t('struct.result.table'),
@@ -1061,7 +1060,6 @@ export function createResultCommands({
     scaleMode,
     contour,
     undeformed,
-    frameStressComponent,
     table,
     reportCommand,
   ]

@@ -1,5 +1,5 @@
 /**
- * P148 真机验收：结果页「框架应力」按钮 + 分量下拉 + 按截面应力着色云图。
+ * P148 真机验收：结果页独立「框架应力」分组 + 四个分量按钮 + 按截面应力着色云图。
  *
  * 用法（仓库根目录；先 `pnpm run build`）：
  *
@@ -42,10 +42,10 @@ const FEMRS_MODULE =
 const LOG_PATH = resolve(HERE, 'p148-verify-log.txt')
 
 const COMPONENTS = [
-  ['axial', '轴向应力', 'p148-01-axial.png'],
-  ['shearY', 'y 向剪应力', 'p148-02-sheary.png'],
-  ['shearZ', 'z 向剪应力', 'p148-03-shearz.png'],
-  ['vonMises', '冯米斯应力', 'p148-04-vonmises.png'],
+  ['axial', '轴向应力', 'p148-01-axial.png', 'axial'],
+  ['shearY', 'y 向剪应力', 'p148-02-sheary.png', 'shear-y'],
+  ['shearZ', 'z 向剪应力', 'p148-03-shearz.png', 'shear-z'],
+  ['vonMises', '冯米斯应力', 'p148-04-vonmises.png', 'von-mises'],
 ]
 
 const log = []
@@ -230,44 +230,49 @@ try {
   /* ── ② 点「框架应力」→ 端点 200 ── */
   await page.locator('.bio-shell-ribbon-tab', { hasText: '结果' }).first().click()
   await wait(300)
-  const frameStressCommand = page.locator('[data-command="struct.result.frame-stress"]').first()
-  expect((await frameStressCommand.count()) > 0, '结果页出现「框架应力」按钮')
+  const axialCommand = page.locator('[data-command="struct.result.frame-stress.axial"]').first()
+  expect((await axialCommand.count()) > 0, '结果页出现「轴向应力」按钮')
+  const ribbonText = await page.locator('.bio-shell-ribbon').innerText()
+  expect(ribbonText.includes('框架应力'), '框架应力是独立分组标题', ribbonText.slice(0, 160))
+  expect(
+    (await page.locator('[data-command="struct.result.frame-stress-component"]').count()) === 0,
+    '不再有分量下拉（改为四个按钮）',
+  )
   const responsePromise = page.waitForResponse(
     (response) => response.url().includes('/api/struct/frame-stress') && response.status() === 200,
     { timeout: 60_000 },
   )
-  await frameStressCommand.click()
+  await axialCommand.click()
   const response = await responsePromise
   await wait(1000)
   expect(response.status() === 200, 'GET /api/struct/frame-stress 200')
   state = await readState()
-  expect(state.view === 'frameStress', '切到框架应力视图', String(state.view))
+  expect(state.view === 'frameStress' && state.component === 'axial', '切到框架应力视图（轴向）', `${state.view}/${state.component}`)
   expect(state.payload !== null, 'store.frameStress 已落地')
   expect(state.errors.frameStress === null, '没有读取错误', String(state.errors.frameStress))
   expect(state.payload.units === 'Pa', 'payload 单位是 Pa（客户端换算 MPa）', String(state.payload.units))
   expect(state.payload.caseName === '恒载', 'payload 回显工况名', String(state.payload.caseName))
   expect(Array.isArray(state.payload.members) && state.payload.members.length > 0, 'members 非空', String(state.payload.members?.length))
-  expect((await page.locator('[data-command="struct.result.frame-stress-component"]').first().isEnabled()), '「分量」下拉在框架应力视图启用')
+  for (const [, label, , suffix] of COMPONENTS) {
+    expect(
+      (await page.locator(`[data-command="struct.result.frame-stress.${suffix}"]`).count()) === 1,
+      `结果页有「${label}」按钮`,
+    )
+  }
   const payloadMemberCount = state.payload.members.length
   const payloadBytes = JSON.stringify(state.payload).length
   note(`payload：${payloadMemberCount} 个构件 / ${payloadBytes} 字符`)
 
   /* ── ③ 四个分量：图例与 payload 范围一致 ── */
-  const componentButton = page.locator('[data-command="struct.result.frame-stress-component"]').first()
-  const selectComponent = async (key, label) => {
-    await componentButton.click()
-    await wait(350)
-    const options = page.locator('[role="option"]')
-    const labels = await options.allInnerTexts()
-    const index = labels.findIndex((text) => text.trim() === label)
-    expect(index >= 0, `分量下拉里有「${label}」`, labels.join(' / '))
-    await options.nth(index).click()
+  const clickComponent = async (suffix, label) => {
+    const button = page.locator(`[data-command="struct.result.frame-stress.${suffix}"]`).first()
+    expect(await button.isEnabled(), `「${label}」按钮可用`)
+    await button.click()
     await wait(700)
-    return labels
   }
 
-  for (const [component, label, screenshot] of COMPONENTS) {
-    await selectComponent(component, label)
+  for (const [component, label, screenshot, suffix] of COMPONENTS) {
+    await clickComponent(suffix, label)
     state = await readState()
     expect(state.component === component, `store.frameStressComponent = ${component}`, String(state.component))
     const title = `框架应力 · ${label} (MPa)`
@@ -364,7 +369,7 @@ try {
   })
   expect(lockResponse.status === 200 && lockResponse.body.locked === true, '模型已锁定', JSON.stringify(lockResponse.body))
   await wait(500)
-  await selectComponent('shearY', 'y 向剪应力')
+  await clickComponent('shear-y', 'y 向剪应力')
   state = await readState()
   expect(state.payload !== null && state.errors.frameStress === null, '锁定后仍能切分量（不重新求解）')
   const lockedEndpoint = await page.evaluate(async () => {

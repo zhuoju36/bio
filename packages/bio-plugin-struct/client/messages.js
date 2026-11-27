@@ -45,6 +45,7 @@ export const structMessages = {
     'struct.group.deformation': '变形与模态',
     'struct.group.internal-force': '内力',
     'struct.group.stress': '应力',
+    'struct.group.frameStress': '框架应力',
     'struct.group.output': '输出',
     'struct.group.display': '显示',
     'struct.group.view': '视图',
@@ -158,10 +159,6 @@ export const structMessages = {
     'struct.result.modeShape': '振型',
     'struct.result.stress': '应力',
     // 框架应力（P148）：按钮 + 分量下拉 + 禁用原因（只在框架应力视图可用）。
-    'struct.result.frameStress': '框架应力',
-    'struct.result.frameStress.component': '分量',
-    'struct.result.frameStress.component.disabled': '只在框架应力视图可用',
-    'struct.result.frameStress.component.toast': '应力分量：{label}',
     'struct.frameStress.component.axial': '轴向应力',
     'struct.frameStress.component.shearY': 'y 向剪应力',
     'struct.frameStress.component.shearZ': 'z 向剪应力',
@@ -416,6 +413,7 @@ export const structMessages = {
     'struct.group.deformation': 'Deformation & Modes', // needs-review
     'struct.group.internal-force': 'Internal Forces', // needs-review
     'struct.group.stress': 'Stress', // needs-review
+    'struct.group.frameStress': 'Frame stress', // needs-review
     'struct.group.output': 'Output', // needs-review
     'struct.group.display': 'Display', // needs-review
     'struct.group.view': 'View', // needs-review
@@ -518,10 +516,6 @@ export const structMessages = {
     'struct.result.need-solve': 'No results yet: run the solve from the Analysis tab first', // needs-review
     'struct.result.modeShape': 'Mode shape', // needs-review
     'struct.result.stress': 'Stress', // needs-review
-    'struct.result.frameStress': 'Frame stress', // needs-review
-    'struct.result.frameStress.component': 'Component', // needs-review
-    'struct.result.frameStress.component.disabled': 'Available in the frame-stress view only', // needs-review
-    'struct.result.frameStress.component.toast': 'Stress component: {label}', // needs-review
     'struct.frameStress.component.axial': 'Axial stress', // needs-review
     'struct.frameStress.component.shearY': 'Shear stress in y', // needs-review
     'struct.frameStress.component.shearZ': 'Shear stress in z', // needs-review
