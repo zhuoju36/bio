@@ -1,0 +1,113 @@
+{
+  "formatVersion": 6,
+  "guid": "p149-simply-supported-beam-0001",
+  "name": "简支梁-线荷载",
+  "units": "SI",
+  "conventions": "bio/v1",
+  "specializations": [],
+  "codes": [],
+  "nextId": 20,
+  "members": [
+    {
+      "kind": "frame",
+      "points": [
+        [0, 0, 0],
+        [6, 0, 0]
+      ],
+      "sectionId": 1,
+      "materialId": 1,
+      "id": 1
+    }
+  ],
+  "frameSections": [
+    {
+      "name": "矩形 300×600",
+      "shape": "rect",
+      "params": { "b": 0.3, "h": 0.6 },
+      "id": 1
+    }
+  ],
+  "surfaceSections": [],
+  "materials": [
+    {
+      "name": "Q355",
+      "kind": "steel",
+      "E": 206000000000,
+      "nu": 0.3,
+      "density": 7850,
+      "alphaT": 0.000012,
+      "id": 1
+    }
+  ],
+  "groups": [],
+  "supports": [
+    {
+      "target": { "kind": "member-end", "member": 1, "end": "i" },
+      "preset": "custom",
+      "fixed": 15,
+      "id": 2
+    },
+    {
+      "target": { "kind": "member-end", "member": 1, "end": "j" },
+      "preset": "custom",
+      "fixed": 4,
+      "id": 3
+    }
+  ],
+  "patterns": [
+    {
+      "name": "恒载",
+      "kind": "dead",
+      "loads": [
+        { "kind": "line", "member": 1, "direction": "local-z", "q": -10000 }
+      ],
+      "id": 10
+    },
+    {
+      "name": "活载",
+      "kind": "live",
+      "loads": [
+        { "kind": "line", "member": 1, "direction": "local-z", "q": -5000, "q2": -15000 }
+      ],
+      "id": 11
+    },
+    {
+      "name": "端弯矩",
+      "kind": "dead",
+      "loads": [
+        { "kind": "nodal", "member": 1, "end": "i", "components": { "my": 40000 } },
+        { "kind": "nodal", "member": 1, "end": "j", "components": { "my": 40000 } }
+      ],
+      "id": 12
+    }
+  ],
+  "loadCases": [
+    {
+      "name": "恒载",
+      "type": "linear-static",
+      "loads": [{ "pattern": "恒载", "factor": 1 }],
+      "spec": { "type": "linear-static" }
+    },
+    {
+      "name": "活载",
+      "type": "linear-static",
+      "loads": [{ "pattern": "活载", "factor": 1 }],
+      "spec": { "type": "linear-static" }
+    },
+    {
+      "name": "端弯矩",
+      "type": "linear-static",
+      "loads": [{ "pattern": "端弯矩", "factor": 1 }],
+      "spec": { "type": "linear-static" }
+    }
+  ],
+  "loadCombinations": [],
+  "analysisConfig": {
+    "discretization": {},
+    "assumptions": {
+      "rigidDiaphragm": false,
+      "planeSection": true,
+      "slabInplaneStiffness": false
+    }
+  }
+}
