@@ -195,3 +195,44 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 - 不把 UI 逻辑写进编排服务（编排要能被 CLI 与工具表复用）；
 - 不在没有 ADR 支撑的情况下自行引入新的分层或新包；
 - 不静默降级：缺插件、缺指标、缺条文时一律**显式报告**（`skipped` + 原因）。
+
+---
+
+## 8. AI 助手提示词与工具维护
+
+**两层，不要混写**：
+
+- **系统提示词**是产品运行时契约（每次请求注入、按 token 计费、给结构助手看）：
+  `packages/bio-plugin-ai/client/prompts/struct-domain.js`（结构领域）+ `roles.js`（角色叠加）
+  + `agent.js`（基础规则与动态上下文）。领域正文（joint/node 术语、文档对象关系、
+  单位符号、能力边界、工作流、结果解读）**只写在这里**。
+- **AGENTS.md 是开发代理的工作规则**（给改仓库的代理看，不发给产品 AI）：指路、
+  修改流程、验证门槛、安全规则。**不要在本文件复制提示词正文**——两处文本必然漂移。
+
+**改提示词 = 改产品行为，必须走验证**：
+
+1. 改提示词/工具描述时，同步检查工具 schema 与影响面（`impact`）是否仍然准确；
+2. 写工具的参数必须声明 `required: true`；客户端会在提案前校验，空参不得生成确认卡；
+3. 跑 `pnpm test`（含提示词/工具单测）、`pnpm run typecheck`、`pnpm run check:styles`、
+   `node docs/ui-mockups/real/p120-acceptance.mjs`（fake，口径不变）；
+4. 有真实 Key 时再跑 `p124-real-ai-smoke.mjs` / `p125-real-smoke.mjs`；**无 Key 必须
+   自动 SKIP 且 exit 0**，不能把"没跑"伪装成"通过"；
+5. 术语必须遵守 `scripts/check-joint-node-wording.mjs`：**节点 = joint**（文档坐标簇，
+   不是实体）、**结点 = node**（派生有限元结点）；
+6. 改动理由记入 `docs/adr/0039`（运行时/角色）或 `docs/adr/0043`（几何移动/提示词分层）
+   附录，不在 AGENTS.md 里复述设计。
+
+**密钥纪律**：API Key 绝不写入仓库、commit、日志、脚本、夹具或文档；只能在启动隔离
+测试服务时通过环境变量或 `/tmp/ai-key.env`（`chmod 600`）注入，用完立即删除，并确认
+`git status` 干净。
+
+**分层组装**（改哪一层改哪一层，不要互相抄）：
+
+```
+基础规则 (agent.js DEFAULT_SYSTEM_PROMPT)
++ 结构领域 (prompts/struct-domain.js)
++ 角色叠加 (roles.js: planner / modeler / reviewer)
++ 动态上下文 (当前文档摘要 / 选择 / 校验 issues / 结果是否过期 / 工具表 / 锁定 / profile 能力)
+```
+
+工具清单与当前文档状态**不得写死进静态提示词**（必须动态注入，避免漂移）。
