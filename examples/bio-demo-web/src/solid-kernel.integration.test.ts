@@ -69,6 +69,19 @@ describe('OCCT wasm 内核（真机）', () => {
     near(box.mass.centroid[1], 5, 1e-9)
     near(box.mass.centroid[2], 5, 1e-9)
     assert.equal(box.faceCount, 6)
+
+    const bbox = await kernel.query(box.bodyId, { kind: 'bbox' })
+    assert.deepEqual(bbox, { kind: 'bbox', bounds: { min: [0, 0, 0], max: [10, 10, 10] } })
+
+    // 惯性矩（密度按 1）：立方体绕质心 Ixx = m(y²+z²)/12 = 1000×200/12。
+    const withInertia = await kernel.query(box.bodyId, { kind: 'mass', withInertia: true })
+    assert.equal(withInertia.kind, 'mass')
+    if (withInertia.kind === 'mass') {
+      assert.equal(withInertia.mass.inertia?.length, 9)
+      near(withInertia.mass.inertia?.[0] ?? 0, 1000 * (100 + 100) / 12, 1e-6)
+      near(withInertia.mass.inertia?.[4] ?? 0, 1000 * (100 + 100) / 12, 1e-6)
+      near(withInertia.mass.inertia?.at(-1) ?? 0, 1000 * (100 + 100) / 12, 1e-6)
+    }
     assert.ok((await kernel.dispose(box.bodyId)) === true)
   })
 
