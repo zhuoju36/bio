@@ -46,7 +46,7 @@ import {
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
-import { deriveNodes, findNode } from './nodes.js'
+import { deriveNodes, findNode, nodeKey } from './nodes.js'
 import {
   SUPPORT_DOF_NAMES,
   SUPPORT_PRESET_MASKS as SUPPORT_PRESET_MASKS_LOCAL,
@@ -3285,6 +3285,36 @@ export function buildProperties(view) {
           counts[member.kind] += 1
         }
       }
+      // 连接成员（P7.4）：与构件同构，挂在连接侧 groupIds。
+      const links = asArray(document.links).filter(
+        (link) =>
+          Array.isArray(link?.groupIds) &&
+          link.groupIds.some((groupId) => finiteNumber(groupId) === group.id),
+      )
+      // 节点成员（P7.4）：按坐标引用。悬空数 = 文档几何锚点 + 孤立结点里都找不到的
+      // 条目数——与校验器 `group-node-ref-dangling` 同一口径，面板显示"其中 M 悬空"。
+      const nodeRefs = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
+      const anchorKeys = new Set(
+        derivedNodesOf(document).nodes.map((node) => nodeKey(node.point)),
+      )
+      for (const point of asArray(document.isolatedNodes)) {
+        if (!Array.isArray(point) || point.length < 3) continue
+        if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
+        anchorKeys.add(nodeKey([point[0], point[1], point[2]]))
+      }
+      let danglingNodes = 0
+      for (const point of nodeRefs) {
+        if (!Array.isArray(point) || point.length !== 3) {
+          danglingNodes += 1
+          continue
+        }
+        if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+          danglingNodes += 1
+          continue
+        }
+        if (!anchorKeys.has(nodeKey([point[0], point[1], point[2]]))) danglingNodes += 1
+      }
+      const totalMembers = members.length + links.length + nodeRefs.length
       const note = typeof attributes['note'] === 'string' ? attributes['note'] : ''
       // 显示颜色（P7.3）：只影响显示；非法值读成"未设置"，报错责任在校验器 /
       // 颜色对话框（属性面板是只读的，不在这里替用户猜一个颜色）。
@@ -3297,20 +3327,29 @@ export function buildProperties(view) {
           row(t('workbench.entity'), t('workbench.entity-group', { id: String(group.id) })),
           row(t('workbench.name'), String(group.name ?? '—')),
           row(t('workbench.group.membership'), t('workbench.group.membership-explicit')),
-          row(t('workbench.group.member-count'), String(members.length)),
+          row(t('workbench.group.member-count'), String(totalMembers)),
           row(
             t('workbench.group.member-kinds'),
             t('workbench.group.member-kinds-value', {
               frame: counts.frame,
               surface: counts.surface,
               solid: counts.solid,
+              links: links.length,
+              nodes: nodeRefs.length,
+            }),
+          ),
+          row(
+            t('workbench.group.node-count'),
+            t('workbench.group.node-count-value', {
+              count: nodeRefs.length,
+              dangling: danglingNodes,
             }),
           ),
           row(t('workbench.group.color'), color === '' ? t('workbench.group.color-none') : color),
           ...(note === '' ? [] : [row(t('workbench.group.note'), note)]),
         ],
         // 面板里的两个入口：选颜色 / 按组赋值（写文档仍走服务端 edit()）。
-        groupActions: { group, memberCount: members.length },
+        groupActions: { group, memberCount: totalMembers },
       }
     }
     return {

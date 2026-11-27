@@ -15,6 +15,7 @@ import {
   openUnassignGroupDialog,
 } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
+import { deriveNodes } from './nodes.js'
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 
@@ -74,18 +75,74 @@ export function createGroupCommands({ api, source, store }) {
       ? [...new Set(members.filter((id) => Number.isInteger(id) && id > 0))]
       : []
   }
-  const memberCountOf = (groupId) => store.groupMembers?.(groupId)?.length ?? 0
+  /**
+   * 当前选中的连接（单条；视口选择一次只能有一条连接）。
+   *
+   * 连接行与视口连接选择都落到 `store.state.selection.kind = 'link'`，所以命令
+   * 不需要区分"从树点"还是"从画布点"。
+   */
+  const selectedLinkIds = () => {
+    if (store.state.selection?.kind !== 'link') return []
+    const id = Number(store.state.selection.id)
+    return Number.isInteger(id) && id > 0 ? [id] : []
+  }
+  /**
+   * 当前选中的派生结点 → 坐标（编组节点成员按坐标引用，不存结点 id）。
+   *
+   * 结点 id 是**本次视图的顺序号**（派生结点无持久身份），写进文档会在增删构件
+   * 后指向另一个结点；所以这里当场用 `deriveNodes` 换成坐标。与模型树节点组
+   * 同一份派生函数，树上选中的行与命令拿到的坐标不会分裂。
+   */
+  const selectedNodeRefs = () => {
+    const ids = new Set()
+    const nodes = store.state.selectionSet?.nodes
+    if (Array.isArray(nodes)) {
+      for (const id of nodes) {
+        if (Number.isInteger(id) && id > 0) ids.add(id)
+      }
+    }
+    const primary = store.state.selection
+    if (primary?.kind === 'node') {
+      const id = Number(primary.id)
+      if (Number.isInteger(id) && id > 0) ids.add(id)
+    }
+    if (ids.size === 0) return []
+    const derived = deriveNodes(store.state.document).nodes
+    const byId = new Map(derived.map((node) => [node.id, node.point]))
+    return [...ids]
+      .map((id) => byId.get(id))
+      .filter((point) => Array.isArray(point))
+      .map((point) => [point[0], point[1], point[2]])
+  }
+  const selectedObjectCount = () =>
+    selectedMemberIds().length + selectedLinkIds().length + selectedNodeRefs().length
+  const referenceCountsOf = (groupId) =>
+    store.groupReferenceCounts?.(groupId) ?? { members: 0, links: 0, nodes: 0 }
+  const totalCountOf = (groupId) => {
+    const counts = referenceCountsOf(groupId)
+    return counts.members + counts.links + counts.nodes
+  }
   const groupsContainingSelection = () => {
-    const selected = new Set(selectedMemberIds())
+    const members = new Set(selectedMemberIds())
+    const links = new Set(selectedLinkIds())
+    const nodeKeys = new Set(
+      selectedNodeRefs().map((point) => point.map((value) => Math.round(value / 1e-6)).join(',')),
+    )
     return documentGroups()
+      .filter((group) => {
+        if (store.groupMembers?.(group.id)?.some((memberId) => members.has(memberId)) === true) {
+          return true
+        }
+        if (store.groupLinks?.(group.id)?.some((linkId) => links.has(linkId)) === true) return true
+        const refs = store.groupNodeRefs?.(group.id) ?? []
+        return refs.some((point) =>
+          nodeKeys.has(point.map((value) => Math.round(value / 1e-6)).join(',')),
+        )
+      })
       .map((group) => ({
         ...group,
-        memberCount: memberCountOf(group.id),
-        containsSelected: store
-          .groupMembers?.(group.id)
-          ?.some((memberId) => selected.has(memberId)) === true,
+        memberCount: totalCountOf(group.id),
       }))
-      .filter((group) => group.containsSelected)
   }
   const disabledReason = () => {
     if (!canSave()) return t('workbench.group.save-unavailable')
@@ -141,6 +198,8 @@ export function createGroupCommands({ api, source, store }) {
           openCreateGroupDialog(api, {
             source,
             memberIds: selectedMemberIds(),
+            linkIds: selectedLinkIds(),
+            nodeRefs: selectedNodeRefs(),
             initialName: suggestGroupName(),
             onSaved: refreshAfterSave,
           })
@@ -204,7 +263,7 @@ export function createGroupCommands({ api, source, store }) {
         openDeleteGroupDialog(api, {
           source,
           group,
-          memberCount: memberCountOf(group.id),
+          memberCount: totalCountOf(group.id),
           onSaved: refreshAfterSave,
         })
       },
@@ -217,11 +276,10 @@ export function createGroupCommands({ api, source, store }) {
       groupLabel: () => t('workbench.group.groups'),
       order: 43,
       icon,
-      enabled: () =>
-        allowed() && selectedMemberIds().length > 0 && documentGroups().length > 0,
+      enabled: () => allowed() && selectedObjectCount() > 0 && documentGroups().length > 0,
       disabledReason: () => {
         if (!canSave() || store.state.locked === true) return disabledReason()
-        if (selectedMemberIds().length === 0) return t('workbench.group.select-members-first')
+        if (selectedObjectCount() === 0) return t('workbench.group.select-objects-first')
         return documentGroups().length === 0
           ? t('workbench.group.no-groups')
           : t('workbench.group.solving-disabled')
@@ -232,9 +290,11 @@ export function createGroupCommands({ api, source, store }) {
           source,
           groups: documentGroups().map((group) => ({
             ...group,
-            memberCount: memberCountOf(group.id),
+            memberCount: totalCountOf(group.id),
           })),
           memberIds: selectedMemberIds(),
+          linkIds: selectedLinkIds(),
+          nodeRefs: selectedNodeRefs(),
           onSaved: refreshAfterSave,
         })
       },
@@ -288,7 +348,7 @@ export function createGroupCommands({ api, source, store }) {
         if (!guardModelEdit(store.state, editAction, notify)) return
         const groups = documentGroups().map((group) => ({
           ...group,
-          memberCount: memberCountOf(group.id),
+          memberCount: totalCountOf(group.id),
         }))
         void openGroupBatchAssignDialog(api, {
           source,
@@ -310,7 +370,7 @@ export function createGroupCommands({ api, source, store }) {
       enabled: () => allowed() && groupsContainingSelection().length > 0,
       disabledReason: () => {
         if (!canSave() || store.state.locked === true) return disabledReason()
-        if (selectedMemberIds().length === 0) return t('workbench.group.select-members-first')
+        if (selectedObjectCount() === 0) return t('workbench.group.select-objects-first')
         return t('workbench.group.no-member-groups')
       },
       run() {
@@ -319,6 +379,8 @@ export function createGroupCommands({ api, source, store }) {
           source,
           groups: groupsContainingSelection(),
           memberIds: selectedMemberIds(),
+          linkIds: selectedLinkIds(),
+          nodeRefs: selectedNodeRefs(),
           onSaved: refreshAfterSave,
         })
       },

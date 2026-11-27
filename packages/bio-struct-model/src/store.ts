@@ -22,6 +22,7 @@ import {
   massSourceDefinitionIssues,
   migrateProjectDocument,
   nodeKey,
+  normalizeNodeRefs,
   rigidLinkDofList,
   supportAxesResiduals,
   timeFunctionWaveformIssues,
@@ -80,6 +81,20 @@ import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult, DerivationRules } from './derive.ts'
 import { isProjectDocument } from './model.ts'
 import type { StructMember, StructModel } from './model.ts'
+
+/**
+ * 编组命令可接受的**三类成员对象**（P7.4）。
+ *
+ * 构件 / 连接是"对象侧存 groupIds"，节点是"组侧存坐标"（见 `Group.nodeRefs`）。
+ * 分成三个可选字段而不是一个混合数组：id 空间与坐标空间不能混在同一个数组里，
+ * 类型层也不该让调用方去猜"第 3 项是 id 还是点"。
+ */
+export interface GroupReferenceSelection {
+  /** 连接 id（`DocumentLink.id`，正整数）。 */
+  readonly linkIds?: readonly number[]
+  /** 节点引用坐标（米；写入时按 `nodeKey` 容差量化去重）。 */
+  readonly nodeRefs?: readonly Point3[]
+}
 
 /** 替换构件截面引用；`undefined` 表示清除该属性（而不是把键设为 undefined）。 */
 function withSection(member: StructMember, sectionId: number | undefined): StructMember {
@@ -1082,12 +1097,90 @@ function assertGroupMembership(definition: Omit<Group, 'id'>): void {
 }
 
 /** 两次构件数组是否**逐项同一引用**（`withGroupMembership` 无变化时返回原对象）。 */
-function sameMemberArray(
-  before: readonly DocumentMember[],
-  after: readonly DocumentMember[],
-): boolean {
+function sameEntityArray<T>(before: readonly T[], after: readonly T[]): boolean {
   if (before.length !== after.length) return false
-  return before.every((member, index) => member === after[index])
+  return before.every((entry, index) => entry === after[index])
+}
+
+/** 编组是否已有成员关系（构件 / 连接 / 节点引用任一）；用于 updateGroup 的守卫。 */
+function hasGroupReferences(
+  members: readonly DocumentMember[],
+  links: readonly DocumentLink[],
+  nodeRefs: readonly Point3[],
+  groupId: number,
+): { readonly members: readonly DocumentMember[]; readonly links: readonly DocumentLink[] } {
+  return {
+    members: members.filter(
+      (member) => Array.isArray(member.groupIds) && member.groupIds.includes(groupId),
+    ),
+    links: links.filter(
+      (link) => Array.isArray(link.groupIds) && link.groupIds.includes(groupId),
+    ),
+  }
+}
+
+/**
+ * 读一个组的节点引用（**宽容**读：手改文档里的畸形条目跳过）。
+ *
+ * 写路径（assign / remove）要在"文档可能被手改过"的前提下仍能工作：畸形条目
+ * 由校验器报 `group-node-refs-invalid`，store 不替它崩掉整次编辑，也不把它静默
+ * 规范化掉——直接跳过，下一次写入会只保留合法项（校验器仍会先报过问题）。
+ */
+function validNodeRefsOf(group: Group): readonly Point3[] {
+  const raw: unknown = group.nodeRefs
+  if (!Array.isArray(raw)) return []
+  return raw.filter(
+    (entry): entry is Point3 =>
+      Array.isArray(entry) &&
+      entry.length === 3 &&
+      entry.every((value) => typeof value === 'number' && Number.isFinite(value)),
+  )
+}
+
+/**
+ * 替换一个组的 `nodeRefs`；`undefined` / 空数组表示**删除该可选字段**。
+ *
+ * 与 `withLinks` 同理：空数组不能写进文档，否则同一成员集合有两种 JSON，
+ * 撤销 / 快照比较会把"空集合"看成一次改动。无变化时返回原对象。
+ */
+function withGroupNodeRefs(group: Group, nodeRefs: readonly Point3[] | undefined): Group {
+  const current = validNodeRefsOf(group)
+  const next = nodeRefs === undefined ? [] : normalizeNodeRefs(nodeRefs)
+  const unchanged =
+    next.length === current.length &&
+    next.every(
+      (point, index) =>
+        point[0] === current[index]?.[0] &&
+        point[1] === current[index]?.[1] &&
+        point[2] === current[index]?.[2],
+    )
+  if (unchanged) return group
+  if (next.length === 0) {
+    const { nodeRefs: _nodeRefs, ...rest } = group
+    void _nodeRefs
+    return rest
+  }
+  return { ...group, nodeRefs: next }
+}
+
+/** 编组定义写入前的 nodeRefs 守卫：只允许 explicit 组，且每项必须是 3 个有限数。 */
+function normalizeGroupNodeRefsDefinition(
+  definition: Omit<Group, 'id'>,
+): Omit<Group, 'id'> {
+  if (definition.nodeRefs === undefined) return definition
+  const normalized = normalizeNodeRefs(definition.nodeRefs)
+  if (normalized.length === 0) {
+    const { nodeRefs: _nodeRefs, ...rest } = definition
+    void _nodeRefs
+    return rest
+  }
+  if (definition.membership !== 'explicit') {
+    throw new Error(
+      `分组 ${definition.name} 的 nodeRefs（节点成员）只允许成员语义为 explicit 的通用编组；` +
+        'membership 缺省 = resolved（成员由特化规则派生），不能再叠一套按坐标的显式成员。',
+    )
+  }
+  return { ...definition, nodeRefs: normalized }
 }
 
 /**
@@ -1100,11 +1193,11 @@ function sameMemberArray(
  * 运行时 `groupIds` 可能是畸形值（手改文档）：非数组按"没有成员关系"处理，
  * 下一次写入会把它收敛成规范数组；校验器在打开/编辑前已经报过问题。
  */
-function withGroupMembership(
-  member: DocumentMember,
+function withGroupMembership<T extends { readonly groupIds?: readonly number[] }>(
+  member: T,
   groupId: number,
   present: boolean,
-): DocumentMember {
+): T {
   const current = Array.isArray(member.groupIds) ? member.groupIds : []
   const next = present
     ? [...new Set([...current, groupId])].sort((a, b) => a - b)
@@ -1115,7 +1208,8 @@ function withGroupMembership(
   if (next.length === 0) {
     const { groupIds: _groupIds, ...rest } = member
     void _groupIds
-    return rest
+    // 断言说明：只删除了可选字段 groupIds，剩下的形状仍是 T。
+    return rest as T
   }
   return { ...member, groupIds: next }
 }
@@ -2926,15 +3020,16 @@ export class StructModelStore {
    */
   addGroup(definition: Omit<Group, 'id'>): number {
     assertGroupMembership(definition)
-    this.#assertParentExists(definition.parentId)
+    const normalized = normalizeGroupNodeRefsDefinition(definition)
+    this.#assertParentExists(normalized.parentId)
     this.#assertNextIdFresh()
     let createdId = 0
     this.#runCommand(
-      defineCommand(`新建分组 ${definition.name}`, () => {
+      defineCommand(`新建分组 ${normalized.name}`, () => {
         const before = this.#doc
         const allocation = allocateEntityId(before)
         createdId = allocation.id
-        const group: Group = { ...definition, id: allocation.id }
+        const group: Group = { ...normalized, id: allocation.id }
         this.#doc = {
           ...before,
           nextId: allocation.nextId,
@@ -2967,28 +3062,47 @@ export class StructModelStore {
     const previous = this.getGroup(id)
     if (!previous) throw new Error(`未知分组: ${id}`)
     assertGroupMembership(definition)
-    this.#assertParentExists(definition.parentId)
-    if (definition.parentId === id) {
-      throw new Error(`分组 ${id}（${definition.name}）不能把自己设为父分组；模型树会成环。`)
+    const normalized = normalizeGroupNodeRefsDefinition(definition)
+    this.#assertParentExists(normalized.parentId)
+    if (normalized.parentId === id) {
+      throw new Error(`分组 ${id}（${normalized.name}）不能把自己设为父分组；模型树会成环。`)
     }
-    this.#assertNoCycle(id, definition.parentId)
-    if (membershipOf(previous) === 'explicit' && membershipOf(definition) !== 'explicit') {
-      const members = this.#doc.members.filter((member) =>
-        Array.isArray(member.groupIds) && member.groupIds.includes(id),
+    this.#assertNoCycle(id, normalized.parentId)
+    if (membershipOf(previous) === 'explicit' && membershipOf(normalized) !== 'explicit') {
+      const references = hasGroupReferences(
+        this.#doc.members,
+        this.#doc.links ?? [],
+        validNodeRefsOf(previous),
+        id,
       )
-      if (members.length > 0) {
-        const labels = members
+      const nodeCount = validNodeRefsOf(previous).length
+      if (references.members.length > 0 || references.links.length > 0 || nodeCount > 0) {
+        const labels = references.members
           .slice(0, 5)
-          .map((member) => `#${member.id}`)
+          .map((member) => `构件 #${member.id}`)
           .join('、')
+        const linkLabels = references.links
+          .slice(0, 5)
+          .map((link) => `连接 #${link.id}`)
+          .join('、')
+        const parts = [
+          references.members.length > 0
+            ? `构件 ${references.members.length} 个（${labels}${references.members.length > 5 ? ' 等' : ''}）`
+            : '',
+          references.links.length > 0
+            ? `连接 ${references.links.length} 条（${linkLabels}${references.links.length > 5 ? ' 等' : ''}）`
+            : '',
+          nodeCount > 0 ? `节点引用 ${nodeCount} 个` : '',
+        ].filter((part) => part !== '')
         throw new Error(
-          `分组 ${previous.name}（id ${id}）仍有 ${members.length} 个显式成员（${labels}` +
-            `${members.length > 5 ? ' 等' : ''}）；改成 resolved（成员由特化规则派生）会把这些` +
-            '显式成员关系留成悬空引用。请先用 removeMembersFromGroup 清空成员，或保持 explicit。',
+          `分组 ${previous.name}（id ${id}）仍有显式成员：${parts.join(' / ')}。` +
+            '改成 resolved（成员由特化规则派生）会把这些显式成员关系留成悬空引用。' +
+            '请先清空成员（构件 / 连接用 removeMembersFromGroup / removeLinksFromGroup，' +
+            '节点引用用 removeNodesFromGroup），或保持 explicit。',
         )
       }
     }
-    const next: Group = { ...definition, id }
+    const next: Group = { ...normalized, id }
 
     this.#runCommand(
       defineCommand(`改分组 ${id}`, () => {
@@ -3024,89 +3138,176 @@ export class StructModelStore {
     }
     const beforeGroups = this.#doc.groups
     const beforeMembers = this.#doc.members
-    const nextMembers =
-      membershipOf(group) === 'explicit'
-        ? beforeMembers.map((member) => withGroupMembership(member, id, false))
-        : beforeMembers
+    const beforeLinks = this.#doc.links
+    const explicit = membershipOf(group) === 'explicit'
+    const nextMembers = explicit
+      ? beforeMembers.map((member) => withGroupMembership(member, id, false))
+      : beforeMembers
+    // 连接同构（P7.4）：删组后连接上的悬空 groupIds 会让校验报
+    // `link-group-missing`，所以同一条命令里清掉。节点引用存在组自身上，
+    // 组被删除即消失，不需要单独清理。
+    // 注意 `links` 是**可选**字段：没有连接时不能顺手写出 `links: []`，否则
+    // "删一个组"会让旧文档多一个空数组字段（逐位比较 / 快照往返都会变）。
+    const nextLinks =
+      explicit && beforeLinks !== undefined
+        ? beforeLinks.map((link) => withGroupMembership(link, id, false))
+        : beforeLinks
 
     this.#runCommand(
       defineCommand(`删分组 ${id}`, () => {
-        this.#doc = {
-          ...this.#doc,
-          groups: removeById(this.#doc.groups, id),
-          members: nextMembers,
-        }
+        this.#doc = withLinks(
+          {
+            ...this.#doc,
+            groups: removeById(this.#doc.groups, id),
+            members: nextMembers,
+          },
+          nextLinks,
+        )
         return () => {
-          this.#doc = { ...this.#doc, groups: beforeGroups, members: beforeMembers }
+          this.#doc = withLinks(
+            { ...this.#doc, groups: beforeGroups, members: beforeMembers },
+            beforeLinks,
+          )
         }
       }),
     )
   }
 
   /**
-   * 把一批构件加入一个**显式编组**（一条命令 = 一步撤销）。
+   * 把一批**成员对象**加入一个显式编组（一条命令 = 一步撤销，P7.1 / P7.4）。
    *
-   * 校验（全部在写入前完成，一次不写）：
-   *  - 组存在且 `membership: explicit`——把构件塞进特化分组会让"成员存在哪里"
-   *    出现两种解释（ADR-0035 D2）；
-   *  - `memberIds` 非空、正整数、去重（重复输入按集合归一）、构件都存在。
+   * 三类成员：
+   *  - 构件（`memberIds`）：成员存在 `DocumentMember.groupIds`；
+   *  - 连接（`linkIds`）：成员存在 `DocumentLink.groupIds`，与构件同构；
+   *  - 节点（`nodeRefs`）：按坐标引用（`Group.nodeRefs`），是"成员单一真相源在
+   *    对象侧"的显式例外——文档层没有结点实体可以挂 id（见 `Group.nodeRefs`）。
    *
-   * @throws 任一校验失败时抛出可操作错误；此时文档与撤销栈都没有变化。
+   * ## 校验先于写入
+   *
+   * 组存在且 `membership: explicit`；id 必须是正整数、去重、存在；节点坐标必须是
+   * 3 个有限数并按 `nodeKey` 容差量化去重。任一失败时**一个都不写**，文档与撤销栈
+   * 都不变。三类可以一起给，也可以只给其中一类。
+   *
+   * @throws 任一校验失败时抛出可操作错误。
    */
-  assignMembersToGroup(groupId: number, memberIds: readonly number[]): void {
+  assignMembersToGroup(
+    groupId: number,
+    memberIds: readonly number[],
+    extra: GroupReferenceSelection = {},
+  ): void {
     const group = this.#requireExplicitGroup(groupId, '加入成员')
-    const ids = this.#normalizeGroupMemberIds(memberIds, '加入编组')
-    const beforeMembers = this.#doc.members
-    const wanted = new Set(ids)
-    const nextMembers = beforeMembers.map((member) =>
-      wanted.has(member.id)
-        ? withGroupMembership(member, groupId, true)
-        : member,
-    )
-    if (sameMemberArray(beforeMembers, nextMembers)) return
-    this.#runCommand(
-      defineCommand(`把 ${ids.length} 个构件加入编组 ${group.name}`, () => {
-        this.#doc = { ...this.#doc, members: nextMembers }
-        return () => {
-          this.#doc = { ...this.#doc, members: beforeMembers }
-        }
-      }),
-    )
+    const linkIds = this.#normalizeGroupLinkIds(extra.linkIds ?? [], '加入编组')
+    const nodeRefs = normalizeNodeRefs(extra.nodeRefs ?? [])
+    const ids = this.#normalizeGroupMemberIds(memberIds, '加入编组', {
+      allowEmpty: linkIds.length > 0 || nodeRefs.length > 0,
+    })
+    this.#applyGroupReferenceChange(groupId, group, {
+      memberIds: ids,
+      linkIds,
+      nodeRefs,
+      present: true,
+    })
   }
 
-  /**
-   * 把一批构件移出一个显式编组（一条命令 = 一步撤销）。
-   *
-   * 构件不存在 / 组不是 explicit 时显式失败；构件本来就不在该组里不报错
-   * （按集合语义，移除一个不属于集合的元素是无操作）。
-   */
-  removeMembersFromGroup(groupId: number, memberIds: readonly number[]): void {
+  /** 把一批成员对象移出一个显式编组（一条命令 = 一步撤销；P7.4 起含连接 / 节点）。 */
+  removeMembersFromGroup(
+    groupId: number,
+    memberIds: readonly number[],
+    extra: GroupReferenceSelection = {},
+  ): void {
     const group = this.#requireExplicitGroup(groupId, '移除成员')
-    const ids = this.#normalizeGroupMemberIds(memberIds, '移出编组')
-    const beforeMembers = this.#doc.members
-    const wanted = new Set(ids)
-    const nextMembers = beforeMembers.map((member) =>
-      wanted.has(member.id)
-        ? withGroupMembership(member, groupId, false)
+    const linkIds = this.#normalizeGroupLinkIds(extra.linkIds ?? [], '移出编组')
+    const nodeRefs = normalizeNodeRefs(extra.nodeRefs ?? [])
+    const ids = this.#normalizeGroupMemberIds(memberIds, '移出编组', {
+      allowEmpty: linkIds.length > 0 || nodeRefs.length > 0,
+    })
+    this.#applyGroupReferenceChange(groupId, group, {
+      memberIds: ids,
+      linkIds,
+      nodeRefs,
+      present: false,
+    })
+  }
+
+  /**
+   * assign / remove 的共同写入路径：一次算出三份新集合，变化时只压**一条**命令。
+   *
+   * 抽出来是为了保证"加 2 构件 + 1 连接 + 2 节点"只占一个撤销步（任务契约）；
+   * 三个独立命令会让 Ctrl+Z 出现"节点没了、连接还在"的中间态。
+   */
+  #applyGroupReferenceChange(
+    groupId: number,
+    group: Group,
+    change: {
+      readonly memberIds: readonly number[]
+      readonly linkIds: readonly number[]
+      readonly nodeRefs: readonly Point3[]
+      readonly present: boolean
+    },
+  ): void {
+    const before = this.#doc
+    const wantedMembers = new Set(change.memberIds)
+    const wantedLinks = new Set(change.linkIds)
+    const nextMembers = before.members.map((member) =>
+      wantedMembers.has(member.id)
+        ? withGroupMembership(member, groupId, change.present)
         : member,
     )
-    if (sameMemberArray(beforeMembers, nextMembers)) return
+    const beforeLinks = before.links ?? []
+    const nextLinks = beforeLinks.map((link) =>
+      wantedLinks.has(link.id) ? withGroupMembership(link, groupId, change.present) : link,
+    )
+    const existingNodeRefs = validNodeRefsOf(group)
+    const nextNodeRefs = change.present
+      ? normalizeNodeRefs([...existingNodeRefs, ...change.nodeRefs])
+      : existingNodeRefs.filter(
+          (ref) => !change.nodeRefs.some((point) => nodeKey(point) === nodeKey(ref)),
+        )
+    const nextGroup = withGroupNodeRefs(group, nextNodeRefs)
+    const membersChanged = !sameEntityArray(before.members, nextMembers)
+    const linksChanged = !sameEntityArray(beforeLinks, nextLinks)
+    const groupChanged = nextGroup !== group
+    if (!membersChanged && !linksChanged && !groupChanged) return
+
+    const parts: string[] = []
+    if (change.memberIds.length > 0) parts.push(`${change.memberIds.length} 个构件`)
+    if (change.linkIds.length > 0) parts.push(`${change.linkIds.length} 条连接`)
+    if (change.nodeRefs.length > 0) parts.push(`${change.nodeRefs.length} 个节点引用`)
+    const label = change.present
+      ? `把 ${parts.join('、')} 加入编组 ${group.name}`
+      : `从编组 ${group.name} 移除 ${parts.join('、')}`
+
     this.#runCommand(
-      defineCommand(`从编组 ${group.name} 移除 ${ids.length} 个构件`, () => {
-        this.#doc = { ...this.#doc, members: nextMembers }
+      defineCommand(label, () => {
+        this.#doc = withLinks(
+          {
+            ...this.#doc,
+            members: membersChanged ? nextMembers : this.#doc.members,
+            groups: groupChanged ? replaceById(this.#doc.groups, nextGroup) : this.#doc.groups,
+          },
+          linksChanged ? nextLinks : this.#doc.links,
+        )
         return () => {
-          this.#doc = { ...this.#doc, members: beforeMembers }
+          this.#doc = withLinks(
+            {
+              ...this.#doc,
+              members: before.members,
+              groups: before.groups,
+            },
+            before.links,
+          )
         }
       }),
     )
   }
 
   /**
-   * 把编组的成员**整体设为** `memberIds`（一条命令 = 一步撤销）。
+   * 把编组的**构件成员**整体设为 `memberIds`（一条命令 = 一步撤销）。
    *
-   * 与 assign / remove 的差别：调用方给的是"改完后的完整成员集"，因此尚未在组里
-   * 的构件被加入、不在名单里的现有成员被移出——适合"按当前选中重建组"以及后续
-   * P7.2 分步施工按组激活的集合语义。`memberIds` 为空表示清空该组成员（但组本身保留）。
+   * 与 assign / remove 的差别：调用方给的是"改完后的完整构件集"，因此尚未在组里
+   * 的构件被加入、不在名单里的现有构件被移出——适合"按当前选中重建组"以及 P7.2
+   * 分步施工按组激活的集合语义。`memberIds` 为空表示清空该组的**构件**成员，
+   * 连接与节点引用不受影响（保留，而不是被静默清掉）。组本身保留。
    */
   setGroupMembers(groupId: number, memberIds: readonly number[]): void {
     const group = this.#requireExplicitGroup(groupId, '设置成员')
@@ -3120,7 +3321,7 @@ export class StructModelStore {
       if (shouldHave === has) return member
       return withGroupMembership(member, groupId, shouldHave)
     })
-    if (sameMemberArray(beforeMembers, nextMembers)) return
+    if (sameEntityArray(beforeMembers, nextMembers)) return
     this.#runCommand(
       defineCommand(`设置编组 ${group.name} 的成员（${ids.length} 个）`, () => {
         this.#doc = { ...this.#doc, members: nextMembers }
@@ -3129,6 +3330,42 @@ export class StructModelStore {
         }
       }),
     )
+  }
+
+  /**
+   * 规范化一批连接 id：正整数、去重、升序、全部存在。
+   *
+   * 与构件 id 同一口径（区别只在"存在性"查的是 `links`）。允许空数组：assign /
+   * remove 可以只给连接或节点，不必凑一个构件 id。
+   */
+  #normalizeGroupLinkIds(linkIds: readonly number[], action: string): readonly number[] {
+    if (!Array.isArray(linkIds)) {
+      throw new Error(`${action}需要连接 id 数组（linkIds），实际 ${typeof linkIds}。`)
+    }
+    const invalid: number[] = []
+    const unique = new Set<number>()
+    for (const raw of linkIds) {
+      if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+        invalid.push(Number.NaN)
+        continue
+      }
+      unique.add(raw)
+    }
+    if (invalid.length > 0) {
+      throw new Error(
+        `${action}的 linkIds 含 ${invalid.length} 个非法值：必须是正整数连接 id；` +
+          '0 / 负数 / 小数 / 字符串 / NaN 都无法定位到连接。',
+      )
+    }
+    const ids = [...unique].sort((a, b) => a - b)
+    const missing = ids.filter((id) => this.getLink(id) === undefined)
+    if (missing.length > 0) {
+      throw new Error(
+        `${action}引用了不存在的连接：${missing.map((id) => `#${id}`).join('、')}。` +
+          '连接可能已被删除，请刷新后重新选择。',
+      )
+    }
+    return ids
   }
 
   /** 组必须存在且为显式编组；否则给出可操作错误。 */

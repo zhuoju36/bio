@@ -1,0 +1,69 @@
+演示服务 PID=2610366（端口 5223，数据 /tmp/p123-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5223
+演示服务已启动：http://127.0.0.1:5223/
+PASS 夹具：门式刚架 4 根构件：members=4
+PASS 夹具：文档初始没有编组（干净起点）
+PASS 夹具：文档严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 夹具：连接（Link）创建成功：{"ok":true,"action":"create","id":12,"issues":[],"warnings":[{"code":"link-dangling-endpoint","message":"连接单元 #5（Link 12）的端点 j (3.000, 0.000, 0.000) 只被该连接单元引用，没
+PASS 夹具：连接拿到正整数 id：12
+PASS 页面加载：门式刚架进入工作台（树 / 画布就绪）
+PASS 建组：服务端分配正整数 id：13
+PASS 建组：构件成员 2 个（成员只存对象侧 groupIds）：[1,2]
+PASS 建组：重命名写入文档
+PASS 模型树：展开「约束」组（连接行所在）
+PASS 模型树：连接行可见（id 与文档一致）
+PASS 命令：选中连接后「加入编组」可用（不是"没有可加入的选中对象"）
+PASS 连接成员：连接侧 groupIds 写入编组：[12]
+PASS 连接成员：就是验收用的那条连接
+PASS 树行：成员总数 = 2 构件 + 1 连接：验收组
+3 个成员（构件 2 · 连接 1 · 节点 0）
+PASS 模型树：展开「节点」组（派生结点行）
+PASS 模型树：派生节点行可见（行 id = 本次视图顺序号）
+PASS 节点成员：2 个坐标引用写入 Group.nodeRefs：[[6,0,0],[6,0,4]]
+PASS 节点成员：按 (x,y,z) 字典序规范化（6,0,0 在 6,0,4 前）：[[6,0,0],[6,0,4]]
+PASS 树行：成员总数 = 构件 + 连接 + 节点 = 5：验收组
+5 个成员（构件 2 · 连接 1 · 节点 2）
+PASS 属性面板：显示成员数
+PASS 属性面板：分类计数 = 框架 2 / 连接 1 / 节点 2：属性 | ▾ | 属性 |  | 分组 验收组 |  | 实体 | 分组 #13 | 名称 | 验收组 | 类型 | 通用编组（显式成员）
+PASS 属性面板：节点行给出悬空数（当前 0）：属性 | ▾ | 属性 |  | 分组 验收组 |  | 实体 | 分组 #13 | 名称 | 验收组 | 类型 | 通用编组（显式成员）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p74/docs/ui-mockups/real/p123-01-tree-counts.png
+PASS 视口：画布可见（组高亮与连接线在同一画布上）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p74/docs/ui-mockups/real/p123-02-properties-counts.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p74/docs/ui-mockups/real/p123-03-group-highlight.png
+PASS 持久化：刷新后组 / 2 构件 / 1 连接 / 2 节点引用都在
+PASS 持久化：刷新后树行计数仍为 5：验收组
+5 个成员（构件 2 · 连接 1 · 节点 2）
+PASS 施工阶段：含连接 / 节点的组被拒绝（400）：400
+PASS 施工阶段：错误码 case-invalid（文档校验拒绝）：case-invalid
+PASS 施工阶段：消息点名组名：荷载工况 "施工验收" 的第 1 个阶段 通过 编组 13（验收组） 激活，但该组含 构件 2 个 / 连接 1 条 / 节点引用 2 个；施工阶段按组只展开**构件**（连接与节点不是可激活的单元，也不参与分阶段装配）。请把该组拆成只含构件的组，或改用构件 id（activates / deactivates）直接写。
+PASS 施工阶段：消息点名连接数：荷载工况 "施工验收" 的第 1 个阶段 通过 编组 13（验收组） 激活，但该组含 构件 2 个 / 连接 1 条 / 节点引用 2 个；施工阶段按组只展开**构件**（连接与节点不是可激活的单元，也不参与分阶段装配）。请把该组拆成只含构件的组，或改用构件 id（activates / deactivates）直接写。
+PASS 施工阶段：消息点名节点数：荷载工况 "施工验收" 的第 1 个阶段 通过 编组 13（验收组） 激活，但该组含 构件 2 个 / 连接 1 条 / 节点引用 2 个；施工阶段按组只展开**构件**（连接与节点不是可激活的单元，也不参与分阶段装配）。请把该组拆成只含构件的组，或改用构件 id（activates / deactivates）直接写。
+PASS 施工阶段：给出可操作改法（拆组 / 改用构件 id）
+PASS 按组赋值：材料下拉可见
+PASS 按组赋值：回执如实报告跳过 3 个对象（1 连接 + 2 节点）：已更新 2 个构件，跳过 3 个不适用构件：连接不是构件：没有截面 / 材料 / 端部释放 / 面行为可赋值；连接只参与编组与显示（不参与施工阶段，也不进分析单元表）。；节点按坐标引用、不是构件：没有可批量赋值的属性（节点只参与编组与选择高亮）。
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p74/docs/ui-mockups/real/p123-05-batch-assign.png
+PASS 按组赋值：批量端点成功：{"ok":true,"action":"batch-assign","groupId":13,"field":"releases","updated":2,"skipped":[{"id":12,"kind":"link","target":"link","reason":"连接不是构件：没有截面 / 材料 / 端部
+PASS 按组赋值：只改 2 根构件（连接 / 节点不是构件）：2
+PASS 按组赋值：连接逐条计入 skipped：1
+PASS 按组赋值：节点逐项计入 skipped：2
+PASS 按组赋值：连接跳过原因可操作
+PASS 按组赋值：节点跳过原因可操作
+PASS 按组赋值：2 根构件的端部释放真的写入：[{"i":["ry","rz"]},{"i":["ry","rz"]}]
+PASS 按组赋值：节点引用不受影响（仍 2 个）
+PASS 删连接：接口成功（连接对象删除，groupIds 随对象消失）：{"ok":true,"action":"remove","id":12,"issues":[],"warnings":[]}
+PASS 删连接：编组本身保留
+PASS 删连接：组内连接数归零，不留悬空 groupIds
+PASS 删连接：树行计数降到 4：验收组
+4 个成员（构件 2 · 连接 0 · 节点 2）
+PASS 移动几何：柱 3 / 柱 4 改坐标成功（原 (6,0,0)/(6,0,4) 不再是节点）：{"ok":true,"action":"update","id":4,"issues":[{"code":"group-node-ref-dangling","message":"编组 13（验收组） 引用的节点 (6, 0, 0) m 在当前几何里找不到（构件端点 / 板墙角点 / 体块顶点 / 连接端点 / 孤立
+PASS 悬空：两个节点引用各报一条 group-node-ref-dangling：["group-node-ref-dangling","group-node-ref-dangling"]
+PASS 悬空：级别是 warning（几何改动不该让文档打不开）：["warning","warning"]
+PASS 悬空：文档仍可分析/编辑（analysisBlocked 未被 warning 触发）：false
+PASS 悬空：引用本身不被自动删除（等用户处理）
+PASS 属性面板：节点 2 个（其中 2 悬空）：属性 | ▾ | 属性 |  | 分组 验收组 |  | 实体 | 分组 #13 | 名称 | 验收组 | 类型 | 通用编组（显式成员）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p74/docs/ui-mockups/real/p123-04-dangling-warning.png
+PASS 控制台：0 非预期 error
+PASS 网络：除"施工阶段按组被拒"的 400 外没有失败请求
+
+结果：54/54 PASS
+日志：/home/zhuoju36/software-automation/bio-wt/p74/docs/ui-mockups/real/p123-verify-log.txt

@@ -109,3 +109,46 @@ test('groupColorMap：畸形文档不抛，空结果', () => {
   assert.equal(noColors.colors.size, 0)
   assert.deepEqual(noColors.legend, [])
 })
+
+/* ───────────────── P7.4：连接按组着色（节点无颜色语义） ───────────────── */
+
+test('groupColorMap：连接与构件同一套"文档顺序第一个显式组"规则，图例分别计数', () => {
+  const document = {
+    groups: [
+      { id: 12, name: 'A', membership: 'explicit', attributes: { color: '#4cc2ff' } },
+      { id: 13, name: 'B', membership: 'explicit', attributes: { color: '#7bd88f' } },
+    ],
+    members: [
+      { id: 1, groupIds: [12] },
+      { id: 2, groupIds: [13, 12] },
+    ],
+    links: [
+      { id: 70, groupIds: [13] },
+      { id: 71, groupIds: [12, 13] },
+    ],
+    // 节点引用不是可绘制颜色成员：不应出现在图例计数里。
+    isolatedNodes: [],
+  }
+  document.groups[0].nodeRefs = [[0, 0, 0]]
+  const map = groupColorMap(document)
+  assert.equal(map.linkHexColors.get(70), '#7bd88f')
+  assert.equal(map.linkHexColors.get(71), '#4cc2ff', '按文档组顺序取第一个')
+  assert.equal(map.linkColors.has(72), false)
+  assert.deepEqual(
+    map.legend.map((entry) => [entry.id, entry.memberCount, entry.linkCount]),
+    [
+      [12, 2, 1],
+      [13, 0, 1],
+    ],
+  )
+})
+
+test('groupColorMap：畸形 links 不抛，连接颜色表为空', () => {
+  for (const links of [null, 'x', [null, 1, { id: 'x' }], [{ id: 70, groupIds: 'x' }]]) {
+    const map = groupColorMap({
+      groups: [{ id: 12, membership: 'explicit', attributes: { color: '#4cc2ff' } }],
+      links,
+    })
+    assert.equal(map.linkColors.size, 0)
+  }
+})

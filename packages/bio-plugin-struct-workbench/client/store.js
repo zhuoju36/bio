@@ -103,6 +103,18 @@ export const STRUCT_EVENTS = {
  */
 export const VIEWPORT_SELECT_EVENT = 'bio:struct-select-request'
 
+/**
+ * 工作台 → 视口：**编组选中**时高亮它的连接成员与节点成员（P7.4）。
+ *
+ * 为什么需要单独一条事件：视口的"选择"语义只有构件 / 结点 / 连接 / 支座
+ * （`selectedLink` 一次一个），而编组可以同时含多条连接与多个按坐标引用的
+ * 节点。把它们塞进 `bio:struct-select-request` 会与"当前选中"混为一谈——
+ * 用户点的是编组，属性面板显示的是组，画布却把组里第一条连接当成主选中。
+ * 这条事件只表达**高亮集合**（`linkIds` / `nodeRefs` / `memberIds`），
+ * 不改变视口的选择状态；视口没装时无人接收，工作台自己的树/属性照常工作。
+ */
+export const GROUP_HIGHLIGHT_EVENT = 'bio:struct-group-highlight'
+
 const VIEWPORT_SELECT_KINDS = new Set(['member', 'node', 'link', 'support', 'isolated-node'])
 
 /** 规范化正整数 id；非法返回 `undefined`（不抛异常，跨包边界不信任输入）。 */
@@ -155,6 +167,64 @@ export function requestViewportSelection(
   } catch (error) {
     // 派发失败不影响本地选中：属性/树已经按本 store 更新，最多画布晚一拍。
     console.warn('[bio-workbench-client] 选择请求派发失败', error)
+    return false
+  }
+}
+
+/**
+ * 派发"高亮这个编组的成员"（只影响绘制，不改变选择）。
+ *
+ * `null` / 空载荷 = 清除上一次的编组高亮（用户改选别的对象时必须清，否则
+ * 画布会继续亮着上一组）。
+ *
+ * @param {{ members?: Iterable<number>, links?: Iterable<number>,
+ *           nodeRefs?: Iterable<readonly number[]> } | null | undefined} detail
+ * @param {Window|undefined|null} targetWindow
+ * @returns {boolean} 是否真的派发
+ */
+export function requestGroupHighlight(
+  detail,
+  targetWindow = typeof globalThis === 'object' ? globalThis.window : undefined,
+) {
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function' ||
+    typeof CustomEvent !== 'function'
+  ) {
+    return false
+  }
+  const source = detail !== null && typeof detail === 'object' ? detail : {}
+  const normalizeIds = (value) => {
+    if (value === null || value === undefined || typeof value !== 'object') return []
+    const ids = []
+    for (const raw of value) {
+      const id = positiveId(raw)
+      if (id !== undefined && !ids.includes(id)) ids.push(id)
+    }
+    return ids
+  }
+  const nodeRefs = []
+  if (source.nodeRefs !== null && source.nodeRefs !== undefined && typeof source.nodeRefs === 'object') {
+    for (const point of source.nodeRefs) {
+      if (!Array.isArray(point) || point.length < 3) continue
+      if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
+      nodeRefs.push([point[0], point[1], point[2]])
+    }
+  }
+  try {
+    targetWindow.dispatchEvent(
+      new CustomEvent(GROUP_HIGHLIGHT_EVENT, {
+        detail: {
+          members: normalizeIds(source.members),
+          links: normalizeIds(source.links),
+          nodeRefs,
+        },
+      }),
+    )
+    return true
+  } catch (error) {
+    console.warn('[bio-workbench-client] 编组高亮派发失败', error)
     return false
   }
 }
@@ -1353,6 +1423,8 @@ export function createWorkbenchStore(options = {}) {
     // 视口那份选择（见 `VIEWPORT_SELECT_EVENT`）。材料/截面不是几何对象，
     // `requestViewportSelection` 会拒绝，不会误清画布选择。
     requestViewportSelection(state.selection)
+    // 离开编组选中：清掉画布上的编组高亮（连接线 / 节点标记），否则会一直亮。
+    if (state.selection?.kind !== 'group') requestGroupHighlight(null)
     emit()
   }
 
@@ -1594,6 +1666,59 @@ export function createWorkbenchStore(options = {}) {
     return ids
   }
 
+  /**
+   * 某个通用编组的**连接**成员（按文档顺序、去重）。
+   *
+   * 与 `groupMembers` 同构：成员关系只存连接一侧（`DocumentLink.groupIds`），
+   * 组不存在 / 不是显式编组时返回空数组（不抛异常）。
+   */
+  function groupLinks(id) {
+    const wanted = positiveId(id)
+    if (wanted === undefined || explicitGroupById(wanted) === undefined) return []
+    const links = Array.isArray(state.document?.links) ? state.document.links : []
+    const ids = []
+    const seen = new Set()
+    for (const link of links) {
+      const belongs =
+        Array.isArray(link?.groupIds) && link.groupIds.some((groupId) => positiveId(groupId) === wanted)
+      if (!belongs) continue
+      const linkId = positiveId(link?.id)
+      if (linkId === undefined || seen.has(linkId)) continue
+      seen.add(linkId)
+      ids.push(linkId)
+    }
+    return ids
+  }
+
+  /**
+   * 某个通用编组的**节点引用**（按坐标；组里存的就是规范顺序）。
+   *
+   * 只读宽容：非 3 个有限数的条目跳过（校验器报 `group-node-refs-invalid`），
+   * 界面不因一条手改坏数据整组不显示。
+   */
+  function groupNodeRefs(id) {
+    const wanted = positiveId(id)
+    if (wanted === undefined) return []
+    const group = explicitGroupById(wanted)
+    if (group === undefined) return []
+    const raw = Array.isArray(group.nodeRefs) ? group.nodeRefs : []
+    const refs = []
+    for (const point of raw) {
+      if (!Array.isArray(point) || point.length !== 3) continue
+      if (!point.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
+      refs.push([point[0], point[1], point[2]])
+    }
+    return refs
+  }
+
+  /** 分类计数（树行 / 属性面板的"成员总数 = 构件 + 连接 + 节点"同一口径）。 */
+  function groupReferenceCounts(id) {
+    const members = groupMembers(id)
+    const links = groupLinks(id)
+    const nodes = groupNodeRefs(id)
+    return { members: members.length, links: links.length, nodes: nodes.length }
+  }
+
   /** 编组被删除 / 换文档后清掉指向它的过滤态。 */
   function reconcileGroupFilter() {
     const filter = state.groupFilter
@@ -1638,6 +1763,13 @@ export function createWorkbenchStore(options = {}) {
         members,
       })
     }
+    // 编组高亮：构件成员走上面的选择通道，连接与按坐标引用的节点走**只看不改选**
+    // 的高亮通道（视口选择一次只能有一条连接 / 一个结点）。
+    requestGroupHighlight({
+      members,
+      links: groupLinks(wanted),
+      nodeRefs: groupNodeRefs(wanted),
+    })
     return { ok: true, count: members.length }
   }
 
@@ -2102,6 +2234,9 @@ export function createWorkbenchStore(options = {}) {
     clearGroupFilter,
     /** 某个通用编组的成员 id（属性面板/模型树计数共用同一口径）。 */
     groupMembers,
+    groupLinks,
+    groupNodeRefs,
+    groupReferenceCounts,
     /** 异步重取定义使用计数；返回是否拿到可用快照（测试与宿主可 await）。 */
     refreshDefinitionUsage: scheduleDefinitionUsage,
     setDefinitionsUsage,
