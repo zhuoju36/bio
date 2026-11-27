@@ -3,7 +3,7 @@
 [server] profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 [server] 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
 演示服务就绪 http://127.0.0.1:5229/
-[server] [bio-demo] /api/state 构建 #1 workspace=portal-frame 30 ms（cpu 33 ms）
+[server] [bio-demo] /api/state 构建 #1 workspace=portal-frame 42 ms（cpu 44 ms）
 PASS GET /api/state 200：200
 PASS 基准文档带材料 / 截面定义
 PASS 打开文档：三角板（水平）：线性 + 模态：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
@@ -48,7 +48,7 @@ PASS 旧模型：结果溯源里 shell3 / shell4 两种旧单元都在
 PASS 旧模型：shell4 位移探针与 P4.2b 之前逐位一致：-0.000003233731814151342
 旧模型位移探针：{"shell4W":-0.000003233731814151342,"shell3W":0}
 PASS 浏览器重新打开：三角面 / 四角面 / 三角壳混合模型：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-[server] [bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 4 ms）
+[server] [bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 4 ms）
 PASS 模型树：三角板行显示 plate3 · 3 点：模型全部展开全部折叠▸材料1▸框架截面2▸面截面1▸编组▸时程函数▸质量源▸节点21▸框架▾面6面（板） #1 · 倾斜三角板plate3 · 3 点板 t=200 · t=200 mm面（膜） #2 · 三角膜membrane3 · 3 点板 t=200 · t=200 mm面 #3 · 四角壳shell4 · 4 点板 t=200 · t=200 mm面 #4 · 三角壳shell3 · 3 点板 t=200 · t=200 mm面（板） #5 · 四角纯板plate4 · 4 点板 t=200 · t=200 mm面（膜） #6 · 四角纯膜membrane4 · 4 点板 t=200 
 PASS 模型树：三角膜行显示 membrane3 · 3 点
 PASS 模型树：三角壳行仍显示 shell3 · 3 点
@@ -64,7 +64,7 @@ PASS 属性面板：三角面提示写明温度限制
 PASS 属性面板：倾斜三角面提示"自动生成结点局部基"
 PASS 属性面板：三角面的面行为可选 shell / plate / membrane（只导荷不提供）：shell,plate,membrane
 截图 p129-02-properties-triangle-plate.png
-PASS 结果面板：显示「倾斜面自动局部基（N 个结点）」：求解器 femrs · 47 ms · 每结点 6 自由度 · 输入哈希 248673fd工况「恒载」平动最大值0.871029 mm（结点 2 · uZ）转动最大值2.19e-4 rad（结点 2 · rY）最大反力（平动）18 kN（结点 16 · uZ）最大反力（转动）28.1301 kN·m（结点 1 · rY）自动约束 21 个自由度（纯板 / 纯膜的零刚度面内 / 横向自由度，由内核隐式固定，不是用户加的支座；它们与显式支座一样计入反力）。结点 / 分量（按模型结点顺序，最多显示前 10 个）：结点 2 · UX、结点 2 · UY、结点 2 · RZ、结点 5 · UZ、结点 5
+PASS 结果面板：显示「倾斜面自动局部基（N 个结点）」：求解器 femrs · 55 ms · 每结点 6 自由度 · 输入哈希 248673fd工况「恒载」平动最大值0.871029 mm（结点 2 · uZ）转动最大值2.19e-4 rad（结点 2 · rY）最大反力（平动）18 kN（结点 16 · uZ）最大反力（转动）28.1301 kN·m（结点 1 · rY）自动约束 21 个自由度（纯板 / 纯膜的零刚度面内 / 横向自由度，由内核隐式固定，不是用户加的支座；它们与显式支座一样计入反力）。结点 / 分量（按模型结点顺序，最多显示前 10 个）：结点 2 · UX、结点 2 · UY、结点 2 · RZ、结点 5 · UZ、结点 5
 PASS 结果面板：显示恒载工况结果
 PASS 结果面板：给出位移摘要
 截图 p129-03-results-auto-local-axes.png
@@ -74,7 +74,7 @@ PASS 属性面板：非线性工况下三角板显示 plate3-corotational：属�
 PASS 属性面板：提示"非线性用共旋版"
 截图 p129-04-properties-corotational.png
 PASS 浏览器重新打开：旧模型：四角壳 + 三角壳：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-[server] [bio-demo] /api/state 构建 #4 workspace=portal-frame 1 ms（cpu 1 ms）
+[server] [bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 2 ms）
 PASS 旧模型树：四角壳仍是 shell4 · 4 点
 PASS 旧模型树：三角壳仍是 shell3 · 3 点
 PASS 旧模型：shell4 位移探针在浏览器文档下同样可求解

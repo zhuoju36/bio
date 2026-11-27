@@ -1,4 +1,4 @@
-演示服务 PID=2893625（端口 5228，数据 /tmp/p128-data）
+演示服务 PID=2863947（端口 5228，数据 /tmp/p128-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5228
 演示服务已启动：http://127.0.0.1:5228/
 PASS 夹具：旧文档是 v5：5
@@ -19,7 +19,7 @@ PASS ① 面截面没有 shape / kind（用途由集合表达）：{"id":11,"nam
 PASS ① 迁移不丢构件（4 根）：4
 PASS ① 构件 sectionId 未重写、仍指向对应集合
 PASS ① 迁移后文档无 error（documentIssues 干净）
-PASS ① 迁移后的文档仍能求解（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"06GWfLWaf7evGYLdTAxD5k","name":"P128 旧 v5 混合截面"},"dofs":6,"nodes":[{"id
+PASS ① 迁移后的文档仍能求解（真 femrs）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"3x7$GAvC97JeLSmgY1cYA4","name":"P128 旧 v5 混合截面"},"dofs":6,"nodes":[{"id
 PASS ① 求解结果含 1 个工况
 PASS ① 求解结果工况名 = 恒载
 PASS ① 求解结果带位移向量（真求解过，不是空结果）：48
@@ -41,19 +41,19 @@ PASS ② 框架截面行标签 = 300×600：300×600被 3 根引用
 PASS ② 面截面行标签 = t=150 mm：板 t=150 · t=150 mm被 1 根引用
 PASS ② 面截面不在框架组（标签不串）：300×600被 3 根引用
 PASS ② 框架截面不在面组（标签不串）：板 t=150 · t=150 mm被 1 根引用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p128-01-tree-two-groups.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p128-01-tree-two-groups.png
 PASS ③ 两点构件对话框打开：1
 PASS ③ 框架构件截面下拉含框架截面 #10：#10 300×600
 PASS ③ 框架构件截面下拉不含面截面 #11：#10 300×600
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p128-02-frame-member-dropdown.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p128-02-frame-member-dropdown.png
 PASS ⑦ 面构件属性面板有厚度行：属性 ▾ 属性 构件 #4 · S1 种类 面 单元类型 shell4 截面 板 t=150 #11 厚度 150 mm 材料 C30 #1 面行为 决定这个面派生什么：壳派生 shell4（三角面派生 shell3）；板派生 plate4 / plate3（纯弯曲，非线性时用共旋 plate4-corotational / plate3-corotational）；膜派生 membrane4 /
 PASS ⑦ 厚度 = 150 mm（来自 surfaceSections）：属性 ▾ 属性 构件 #4 · S1 种类 面 单元类型 shell4 截面 板 t=150 #11 厚度 150 mm 材料 C30 #1 面行为 决定这个面派生什么：壳派生 shell4（三角面派生 shell3）；板派生 plate4 / plate3（纯弯曲，非线性时用共旋 plate4-corotational / plate3-corotational）；膜派生 membrane4 /
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p128-03-surface-property-thickness.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p128-03-surface-property-thickness.png
 PASS ⑤ 面截面定义窗口打开：1
 PASS ⑤ 面截面窗口的列表有面截面：板 t=150（1）
 PASS ⑤ 面截面窗口不列框架截面（不能跨类编辑）：板 t=150（1）
 PASS ⑤ 面截面窗口只编辑厚度（有「厚度」字段）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p128-04-surface-definition-dialog.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p128-04-surface-definition-dialog.png
 PASS ④ 面截面 id 赋给新建框架构件 → 4xx：400
 PASS ④ 错误可操作（点名框架截面 / 面截面）：截面 id 11 不是当前文档里的框架截面（可能已被删除，或它是面截面）。可用框架截面：#10 300×600。
 PASS ④ 把框架构件的截面改成面截面 → 4xx：400
@@ -75,7 +75,7 @@ PASS ⑤ 删除未被引用的面截面成功
 PASS ⑤ 删除未被引用的框架截面成功
 PASS ⑤ 删除后框架截面组计数回到 1：▸框架截面1
 PASS ⑤ 删除后面截面组计数回到 1：▸面截面1
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p128-05-sections-after-create.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p128-05-sections-after-create.png
 PASS ⑥ DXF 导出（section 模式）200：{"ok":true,"format":"dxf","filename":"P128 旧 v5 混合截面.dxf","bytesBase64":"ICAwDQpTRUNUSU9ODQogIDINCkhFQURFUg0KICA5DQokQUNBRFZFUg0KICAxDQpBQzEwMzINCiAgOQ0KJEFDQUR
 PASS ⑥ section 图层含 FRAME-10：FRAME-10,NODE,SUPPORT,SURFACE-11
 PASS ⑥ section 图层含 SURFACE-11：FRAME-10,NODE,SUPPORT,SURFACE-11
@@ -84,4 +84,4 @@ PASS ⑧ 控制台：0 非预期 error
 PASS ⑧ 网络：没有非预期失败请求
 
 结果：76/76 PASS
-日志：/home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p128-verify-log.txt
+日志：/home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p128-verify-log.txt
