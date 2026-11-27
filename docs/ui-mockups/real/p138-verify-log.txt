@@ -1,0 +1,463 @@
+演示服务 PID=2950955（端口 5238，数据 /tmp/p138-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5238
+演示服务已启动：http://127.0.0.1:5238/
+PASS 夹具：门式刚架 4 根构件：members=4
+PASS 夹具：文档严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
+PASS 页面加载：门式刚架进入工作台
+PASS 右栏至少有属性/分析/结果三段：4
+PASS 段 key 是 properties / analysis / results（与折叠状态同口径）：properties,analysis,results,files
+PASS 属性段初始高度 = 260px：260px
+PASS 分析段初始高度 = 220px：220px
+PASS 结果段（非最后一段）默认 220px：220px
+PASS 最后一段 is-grow（吃剩余高度）：files
+PASS grow 段初始高度 > 120px：136px
+PASS 三个已知段都带 is-sized（显式高度）
+PASS grow 段不写显式高度
+PASS 所有段 + 分隔条刚好填满 stack body（grow 段吃剩余）：260+220+220+136+15 vs 851
+PASS 相邻段之间有 N−1 条分隔条：3 vs 3
+PASS 分隔条高 5px（真机 boundingBox）：5
+PASS 分隔条光标 row-resize
+PASS 分隔条 role="separator"（可访问）
+PASS 分隔条 aria-orientation="horizontal"
+PASS 分隔条 aria-valuenow = 260：260
+PASS 每段 body 都是 overflow:auto（段内滚动）
+PASS body 不再有 240px 内容封顶：none
+PASS stack body 纵向可滚（窗口不足的兜底）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p138-01-initial-fixed-heights.png
+PASS 选中构件 #1 → 属性面板显示“构件 #1”：属性
+
+构件 #1 · C1
+
+种类
+框架
+截面
+截面 400×400 #6
+材料
+C30 #5
+β
+0°
+→
+
+绕构件自身轴转角（度；右手定则，正方向 i→j）
+
+偏心
+i
+x
+y
+z
+mm
+全局：X 0.000 / Y 0.000 / 
+PASS 选中构件后所有段高度完全不变（不随内容跳动）：260,220,220,136 vs 260,220,220,136
+PASS 构件属性内容超出 → 属性段 body 出现滚动条：627 > 231
+PASS 属性段 body 可视高度 = 260 − 28 标题 − 1 边框：231
+PASS 属性面板渲染出属性行：3
+PASS 选中构件 #3 → 属性面板切换：属性
+
+构件 #3 · B2
+
+种类
+框架
+截面
+截面 300×600 #7
+材料
+C30 #5
+β
+0°
+→
+
+绕构件自身轴转角（度；右手定则，正方向 i→j）
+
+偏心
+i
+x
+y
+z
+mm
+全局：X 0.000 / Y 0.000 / 
+PASS 两个构件的属性内容确实不同
+PASS 切换构件（内容不同）后所有段高度仍完全不变：260,220,220,136 vs 260,220,220,136
+PASS 选中节点 #1 → 属性面板显示“节点 #1”：属性
+
+节点 #1
+
+坐标
+(0, 0, 0) m
+关联构件
+1 根
+关联支座
+1 个
+更多属性…（2 项）
+PASS 结点属性面板仍渲染出属性行：3
+PASS 结点属性内容长度与构件不同：440 vs 54
+PASS 构件 → 结点：属性内容高度（行数）确实变化，段高仍不变：627 → 231
+PASS 构件 → 结点（内容行数变化）后所有段高度仍不变：260,220,220,136 vs 260,220,220,136
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p138-02-selection-no-jump.png
+PASS 拖拽属性/分析分隔条向下 → 属性段变高：260 → 276
+PASS 拖拽高度被夹到“给 grow 段留 120px”的上限（不压扁下方）：276 vs max 276
+PASS 下方面板（分析段）高度不变（拖拽只改上方段）：220 → 220
+PASS grow 段（最后一段）相应变矮，差值等于上段增量：136 → 120
+PASS 拖拽后所有段 + 分隔条仍填满 stack body
+PASS 拖拽后 aria-valuenow 与真实高度同步：276
+PASS pointerup 后布局持久化 stackHeights.properties = 新高度：{"properties":276}
+PASS grow 段不写显式高度；其它段仍保留默认：{"properties":276}
+PASS 刷新后右栏段数不变：4
+PASS 刷新后属性段高度保留（读回 stackHeights）：276 vs 276
+PASS 刷新后分析段仍是 220px：220px
+PASS 刷新后结果段仍是 220px：220px
+PASS 刷新后最后一段仍是 grow
+PASS 刷新后分隔条 aria 值随读回的高度更新：276
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p138-03-drag-persisted.png
+PASS 点击属性段标题 → 折叠
+PASS 折叠后属性段 body 隐藏
+PASS 折叠后只剩 28px 标题行：28px
+PASS 折叠段整体高度 ≈ 标题行 + 1px 边框：29px
+PASS 折叠属性段后分析段高度不变：220 → 220
+PASS 折叠属性段后结果段高度不变：220 → 220
+PASS 折叠属性段后 grow 段接住空出来的高度：120 → 367
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p138-04-collapsed.png
+PASS 再次点击展开属性段
+PASS 展开后属性段恢复拖拽高度：276 vs 276
+PASS 窗口变矮后所有段仍存在（不消失）
+PASS 窗口变矮后没有 0 高度段：[276,220,220,120]
+PASS 每个段都 ≥80px（固定段保底）：[276,220,220,120]
+PASS grow 段保底 120px：120px
+PASS 固定段没被压扁（高度仍是拖拽后的值）：[276,220,220,120]
+PASS 固定段总和超过可用高度 → stack body 整体纵向滚动（而不是压扁段）：851 > 271
+PASS 小窗口下没有被自动折叠的段
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p138-05-small-window.png
+PASS 控制台 0 非预期 error
+
+结果：66/66 通过
+
+[
+  {
+    "label": "夹具：门式刚架 4 根构件",
+    "pass": true,
+    "detail": "members=4"
+  },
+  {
+    "label": "夹具：文档严格打开成功",
+    "pass": true,
+    "detail": "{\"ok\":true,\"mode\":\"strict\",\"analysisBlocked\":false,\"issues\":[],\"documentIssues\":[]}"
+  },
+  {
+    "label": "页面加载：门式刚架进入工作台",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "右栏至少有属性/分析/结果三段",
+    "pass": true,
+    "detail": "4"
+  },
+  {
+    "label": "段 key 是 properties / analysis / results（与折叠状态同口径）",
+    "pass": true,
+    "detail": "properties,analysis,results,files"
+  },
+  {
+    "label": "属性段初始高度 = 260px",
+    "pass": true,
+    "detail": "260px"
+  },
+  {
+    "label": "分析段初始高度 = 220px",
+    "pass": true,
+    "detail": "220px"
+  },
+  {
+    "label": "结果段（非最后一段）默认 220px",
+    "pass": true,
+    "detail": "220px"
+  },
+  {
+    "label": "最后一段 is-grow（吃剩余高度）",
+    "pass": true,
+    "detail": "files"
+  },
+  {
+    "label": "grow 段初始高度 > 120px",
+    "pass": true,
+    "detail": "136px"
+  },
+  {
+    "label": "三个已知段都带 is-sized（显式高度）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "grow 段不写显式高度",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "所有段 + 分隔条刚好填满 stack body（grow 段吃剩余）",
+    "pass": true,
+    "detail": "260+220+220+136+15 vs 851"
+  },
+  {
+    "label": "相邻段之间有 N−1 条分隔条",
+    "pass": true,
+    "detail": "3 vs 3"
+  },
+  {
+    "label": "分隔条高 5px（真机 boundingBox）",
+    "pass": true,
+    "detail": "5"
+  },
+  {
+    "label": "分隔条光标 row-resize",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "分隔条 role=\"separator\"（可访问）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "分隔条 aria-orientation=\"horizontal\"",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "分隔条 aria-valuenow = 260",
+    "pass": true,
+    "detail": "260"
+  },
+  {
+    "label": "每段 body 都是 overflow:auto（段内滚动）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "body 不再有 240px 内容封顶",
+    "pass": true,
+    "detail": "none"
+  },
+  {
+    "label": "stack body 纵向可滚（窗口不足的兜底）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "选中构件 #1 → 属性面板显示“构件 #1”",
+    "pass": true,
+    "detail": "属性\n\n构件 #1 · C1\n\n种类\n框架\n截面\n截面 400×400 #6\n材料\nC30 #5\nβ\n0°\n→\n\n绕构件自身轴转角（度；右手定则，正方向 i→j）\n\n偏心\ni\nx\ny\nz\nmm\n全局：X 0.000 / Y 0.000 / "
+  },
+  {
+    "label": "选中构件后所有段高度完全不变（不随内容跳动）",
+    "pass": true,
+    "detail": "260,220,220,136 vs 260,220,220,136"
+  },
+  {
+    "label": "构件属性内容超出 → 属性段 body 出现滚动条",
+    "pass": true,
+    "detail": "627 > 231"
+  },
+  {
+    "label": "属性段 body 可视高度 = 260 − 28 标题 − 1 边框",
+    "pass": true,
+    "detail": "231"
+  },
+  {
+    "label": "属性面板渲染出属性行",
+    "pass": true,
+    "detail": "3"
+  },
+  {
+    "label": "选中构件 #3 → 属性面板切换",
+    "pass": true,
+    "detail": "属性\n\n构件 #3 · B2\n\n种类\n框架\n截面\n截面 300×600 #7\n材料\nC30 #5\nβ\n0°\n→\n\n绕构件自身轴转角（度；右手定则，正方向 i→j）\n\n偏心\ni\nx\ny\nz\nmm\n全局：X 0.000 / Y 0.000 / "
+  },
+  {
+    "label": "两个构件的属性内容确实不同",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "切换构件（内容不同）后所有段高度仍完全不变",
+    "pass": true,
+    "detail": "260,220,220,136 vs 260,220,220,136"
+  },
+  {
+    "label": "选中节点 #1 → 属性面板显示“节点 #1”",
+    "pass": true,
+    "detail": "属性\n\n节点 #1\n\n坐标\n(0, 0, 0) m\n关联构件\n1 根\n关联支座\n1 个\n更多属性…（2 项）"
+  },
+  {
+    "label": "结点属性面板仍渲染出属性行",
+    "pass": true,
+    "detail": "3"
+  },
+  {
+    "label": "结点属性内容长度与构件不同",
+    "pass": true,
+    "detail": "440 vs 54"
+  },
+  {
+    "label": "构件 → 结点：属性内容高度（行数）确实变化，段高仍不变",
+    "pass": true,
+    "detail": "627 → 231"
+  },
+  {
+    "label": "构件 → 结点（内容行数变化）后所有段高度仍不变",
+    "pass": true,
+    "detail": "260,220,220,136 vs 260,220,220,136"
+  },
+  {
+    "label": "拖拽属性/分析分隔条向下 → 属性段变高",
+    "pass": true,
+    "detail": "260 → 276"
+  },
+  {
+    "label": "拖拽高度被夹到“给 grow 段留 120px”的上限（不压扁下方）",
+    "pass": true,
+    "detail": "276 vs max 276"
+  },
+  {
+    "label": "下方面板（分析段）高度不变（拖拽只改上方段）",
+    "pass": true,
+    "detail": "220 → 220"
+  },
+  {
+    "label": "grow 段（最后一段）相应变矮，差值等于上段增量",
+    "pass": true,
+    "detail": "136 → 120"
+  },
+  {
+    "label": "拖拽后所有段 + 分隔条仍填满 stack body",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "拖拽后 aria-valuenow 与真实高度同步",
+    "pass": true,
+    "detail": "276"
+  },
+  {
+    "label": "pointerup 后布局持久化 stackHeights.properties = 新高度",
+    "pass": true,
+    "detail": "{\"properties\":276}"
+  },
+  {
+    "label": "grow 段不写显式高度；其它段仍保留默认",
+    "pass": true,
+    "detail": "{\"properties\":276}"
+  },
+  {
+    "label": "刷新后右栏段数不变",
+    "pass": true,
+    "detail": "4"
+  },
+  {
+    "label": "刷新后属性段高度保留（读回 stackHeights）",
+    "pass": true,
+    "detail": "276 vs 276"
+  },
+  {
+    "label": "刷新后分析段仍是 220px",
+    "pass": true,
+    "detail": "220px"
+  },
+  {
+    "label": "刷新后结果段仍是 220px",
+    "pass": true,
+    "detail": "220px"
+  },
+  {
+    "label": "刷新后最后一段仍是 grow",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "刷新后分隔条 aria 值随读回的高度更新",
+    "pass": true,
+    "detail": "276"
+  },
+  {
+    "label": "点击属性段标题 → 折叠",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "折叠后属性段 body 隐藏",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "折叠后只剩 28px 标题行",
+    "pass": true,
+    "detail": "28px"
+  },
+  {
+    "label": "折叠段整体高度 ≈ 标题行 + 1px 边框",
+    "pass": true,
+    "detail": "29px"
+  },
+  {
+    "label": "折叠属性段后分析段高度不变",
+    "pass": true,
+    "detail": "220 → 220"
+  },
+  {
+    "label": "折叠属性段后结果段高度不变",
+    "pass": true,
+    "detail": "220 → 220"
+  },
+  {
+    "label": "折叠属性段后 grow 段接住空出来的高度",
+    "pass": true,
+    "detail": "120 → 367"
+  },
+  {
+    "label": "再次点击展开属性段",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "展开后属性段恢复拖拽高度",
+    "pass": true,
+    "detail": "276 vs 276"
+  },
+  {
+    "label": "窗口变矮后所有段仍存在（不消失）",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "窗口变矮后没有 0 高度段",
+    "pass": true,
+    "detail": "[276,220,220,120]"
+  },
+  {
+    "label": "每个段都 ≥80px（固定段保底）",
+    "pass": true,
+    "detail": "[276,220,220,120]"
+  },
+  {
+    "label": "grow 段保底 120px",
+    "pass": true,
+    "detail": "120px"
+  },
+  {
+    "label": "固定段没被压扁（高度仍是拖拽后的值）",
+    "pass": true,
+    "detail": "[276,220,220,120]"
+  },
+  {
+    "label": "固定段总和超过可用高度 → stack body 整体纵向滚动（而不是压扁段）",
+    "pass": true,
+    "detail": "851 > 271"
+  },
+  {
+    "label": "小窗口下没有被自动折叠的段",
+    "pass": true,
+    "detail": ""
+  },
+  {
+    "label": "控制台 0 非预期 error",
+    "pass": true,
+    "detail": ""
+  }
+]
