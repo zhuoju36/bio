@@ -324,9 +324,87 @@ export function isPlateMembraneElementType(type: string): boolean {
  * 它们需要同一套派生几何（4 个 `corners`、壳 props、局部 `e1/e2/e3` 投影）
  * 与同一套端力口径（全局节点分量）。差异只在"刚度含哪些项、允许哪些荷载 /
  * 温度 / 分析路径"——那些由类型声明与适配层分别把关，不能混进几何判断。
+ *
+ * **三角壳 `shell3` 不在其中**：它只有 3 个结点、内核入口是另一套
+ * （`addShell3`，没有压力 / 膜荷载 / 密度参数），用 `isQuadSurfaceElementType`
+ * 判断"要不要按 4 角点取几何"的地方必须让它走自己的分支。
  */
 export function isQuadSurfaceElementType(type: string): boolean {
   return isShellElementType(type) || isPlateMembraneElementType(type)
+}
+
+/**
+ * femrs **三角壳 `shell3`**（CST 膜 + DKT 弯曲 + 钻孔，3 结点 6 自由度）的能力声明。
+ *
+ * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到 `fem_core::element::shell3::Shell3::new`），
+ * 自 ADR-0025 起在内核里存在，**P6.2 才把它接进 bio**（面导入需要三角面）。
+ *
+ * ## 签名反推：能做什么、不能做什么
+ *
+ * 与 `addShell4`（`id, nodes[4], e, nu, t, density, pressure?`）对比，`addShell3`
+ * 的签名**少了三个参数**，这不是"本期先省掉"，而是内核这一入口的当前事实：
+ *
+ * | 能力 | `addShell4` | `addShell3` | 后果 |
+ * |---|---|---|---|
+ * | 线性刚度（膜 + 弯曲） | ✅ | ✅ | 可求解 |
+ * | 法向压力 `pressure` | ✅ 参数 | ❌ 无参数 | 面荷载**没有**传力路径 |
+ * | 面内牵引 `setShellMembraneLoad` | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` | 膜荷载**没有**入口 |
+ * | 材料密度 `density` | ✅ 参数 | ❌ 无参数 | **自重 / 质量恒为 0** |
+ * | 温度 `setShellTemperature` | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` | 温度**没有**入口 |
+ * | 几何刚度 `K_g`（屈曲 / P-Δ） | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` | 屈曲 / P-Δ **不可用** |
+ * | 共旋（大位移） | ✅ 另一入口 | ❌ | 非线性 / 弧长**不可用** |
+ *
+ * 因此：
+ *  - `nodeCount = 3`：结点按 1→2→3 沿周边顺序（与 `corners` 顺序一致）；
+ *  - `requiredProps = ['E', 'nu', 'thickness']`：与壳同一套刚度参数；
+ *  - `loadComponents = 3` / `supportedLoadComponents = []`：分量**语义**与
+ *    `shell4` 完全相同（局部 `[qx,qy,qz]`，N/m²），但**一个都没有内核入口**。
+ *    这样 IR 里的 `ElementLoad` 结构仍能被所有面单元复用，"支持哪些分量"由
+ *    声明表达；非零分量会被校验器机械拒绝（派生层在此之前就给出更可操作的
+ *    错误，见 `derive.ts` 的 `appendSurfaceLoad`）。
+ *  - 密度**故意不进 `requiredProps`**：不是"缺省 0"，而是内核根本不收；
+ *    自重 / 模态质量对 `shell3` 恒为 0，所以派生层在出 IR 之前就显式拒绝
+ *    （不把 density 写进 props 冒充"已经施加"）。
+ *
+ * ## 能力边界（ADR-0038）
+ *
+ * | 能力 | shell3 | 处理 |
+ * |---|---|---|
+ * | 线性静力 `solveStatic` | ✅ | 唯一可用入口 |
+ * | 结点荷载（平动 / 转动各 6 分量） | ✅ | 由派生层折算成 IR `forces` |
+ * | 面荷载（压力 / 膜荷载） | ❌ | 派生 / IR 校验 fail-closed，给出替代（四角面 shell4 / 折算结点力） |
+ * | 自重 / 质量 | ❌ | 派生 fail-closed（投影到杆系 / 四角面，或折算结点力） |
+ * | 温度 / 初应变 | ❌ | 内核 `NOT_IMPLEMENTED`，派生 / IR / 适配三层拒绝 |
+ * | 模态 / 屈曲 / P-Δ / 非线性 / 弧长 / 时程 / 反应谱 / 施工阶段 | ❌ | 内核没有对应装配路径，逐层显式拒绝 |
+ * | 端力输出 | ✅ | 全局 18 分量（3 结点 × 6），`bases = 'global'`（与壳同口径） |
+ */
+export const SHELL3_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'shell3',
+  nodeCount: 3,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 一个分量都没有内核入口（addShell3 没有压力参数、setShellMembraneLoad 不支持它）。
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '3 结点三角壳（CST 膜 + DKT 弯曲 + 钻孔，每结点 6 自由度；' +
+    '仅线性静力 + 结点荷载；内核没有压力 / 膜荷载 / 密度 / 温度 / 几何刚度入口）',
+}
+
+/** 是否是三角壳 `shell3`（P6.2 面导入的三角面单元）。 */
+export function isShell3ElementType(type: string): boolean {
+  return type === SHELL3_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否是**任何一种面单元**（三角壳 / 四边形壳 / 纯板 / 纯膜）。
+ *
+ * 把"面"写成一个判断，是为了让"面荷载只能作用于面单元"这类跨类型规则只
+ * 维护一处——`shell3` 加入后，任何 `isQuadSurfaceElementType(...)` 的地方都
+ * 要重新想一遍"三角面怎么办"，而这正是本节要消灭的漂移点。
+ */
+export function isSurfaceElementType(type: string): boolean {
+  return isQuadSurfaceElementType(type) || isShell3ElementType(type)
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
   SHELL4_ELEMENT_TYPE,
   isPlateMembraneElementType,
+  isShell3ElementType,
   isShellElementType,
   isSolidElementType,
   temperatureCapabilityOf,
@@ -427,6 +428,11 @@ export function validateAnalysisModel(
   const solidElementIds = new Set(
     model.elements.filter((element) => isSolidElementType(element.type)).map((element) => element.id),
   )
+  // 三角壳（P6.2）：能力边界比实体更窄（只有线性静力 + 结点荷载），
+  // 判据同样按运行时单元类型，不信任"派生一定干净"。
+  const shell3ElementIds = new Set(
+    model.elements.filter((element) => isShell3ElementType(element.type)).map((element) => element.id),
+  )
   // 实体 + 结点局部坐标轴互斥：自动约束按全局分量判定，局部轴会改变自由度基
   // （内核在装配阶段直接拒绝）。这里先给 IR 级 error，用户不必等求解；
   // 判据与内核一致：只要有实体单元、且任一约束带 axes 就冲突。
@@ -647,8 +653,10 @@ export function validateAnalysisModel(
       const spec = element ? types?.get(element.type) : undefined
       // 实体单元没有分布荷载入口：由 `checkSolidCase` 统一报
       // `solid-element-load-unsupported`（含"改用什么"），不在分量个数层面
-      // 报一条"应为 0 个"的机械消息。
+      // 报一条"应为 0 个"的机械消息。三角壳同理（`shell3` 由
+      // `checkShell3Case` 报 `shell3-element-load-unsupported`）。
       if (element !== undefined && isSolidElementType(element.type)) continue
+      if (element !== undefined && isShell3ElementType(element.type)) continue
       if (spec && elementLoad.components.length !== spec.loadComponents) {
         add(
           'element-load-components',
@@ -675,6 +683,7 @@ export function validateAnalysisModel(
     checkGravityElements(loadCase, elementIds, add)
     checkPlateMembranePath(model, loadCase, declaredType, add)
     checkSolidCase(loadCase, elementById, solidElementIds, solidOnlyNodes, add)
+    checkShell3Case(loadCase, elementById, shell3ElementIds, add)
     // ── 时程结果的内存预算（逐工况）────────────────────────────────
     // 放在荷载校验之后单独算：它同时依赖积分步数（该工况的 spec）、结点数与 dofs。
     checkTimeHistoryMemory(model, declaredType, analysisOptionsByCase.get(loadCase.name), dofs, add)
@@ -3530,6 +3539,98 @@ function checkSolidCase(
         '请改成平动结点力；若确实需要传递弯矩，那是实体-框架**刚接**，' +
         '需要刚性连接 / MPC（P5.2），不能用共结点近似。',
       force.node,
+    )
+  }
+}
+
+/**
+ * 三角壳 `shell3` 的**分析路径与荷载能力边界**（ADR-0038）。
+ *
+ * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)` 只有线弹性刚度：
+ * 没有压力参数、没有膜荷载入口（`set_membrane_load` 走 trait 默认实现）、
+ * 没有密度参数（自重 / 质量恒为 0）、没有温度、没有几何刚度 `K_g`。
+ * 因此 bio 侧只承诺**线性静力 + 结点荷载**，其余一律显式拒绝。
+ *
+ * 为什么逐条点名而不是只靠单元类型的机械声明：这些能力差异在
+ * {@link SHELL3_ELEMENT_TYPE} 里已经写过一次，但 IR 里的**荷载种类**（自重系数、
+ * 温度、初应变、分析类型）不在单元声明里，机械判断看不到它们。IR 是求解器的
+ * 权威输入、可以由调用方直接构造，所以这里按运行时数据再判一次。
+ */
+function checkShell3Case(
+  loadCase: AnalysisCase,
+  elementById: ReadonlyMap<number, AnalysisElement>,
+  shell3ElementIds: ReadonlySet<number>,
+  add: AddIssue,
+): void {
+  if (shell3ElementIds.size === 0) return
+  const label = `工况「${loadCase.name}」`
+  const sample = [...shell3ElementIds]
+    .slice(0, 5)
+    .map((id) => `${id}（${elementById.get(id)?.type ?? 'shell3'}）`)
+    .join('、')
+  const more = shell3ElementIds.size > 5 ? ` 等 ${shell3ElementIds.size} 个` : ''
+
+  // 只用线性静力：模态要质量（内核不收密度 ⇒ 质量恒为 0）、屈曲 / P-Δ 要 K_g、
+  // 非线性 / 弧长要共旋单元、时程 / 反应谱要动力基准、施工阶段要按阶段施加自重。
+  if (loadCase.type !== 'linear-static') {
+    add(
+      'shell3-case-type-unsupported',
+      `${label} 的分析类型是 ${loadCase.type}，但模型里有三角壳（shell3：${sample}${more}）：` +
+        '内核 `addShell3` 只有线弹性刚度，**没有**质量（不收密度）、**没有**几何刚度 K_g、' +
+        '**没有**共旋 / 塑性 / 动力基准、施工阶段还要按阶段施加自重。' +
+        '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+        '请改用 linear-static（三角面只在这一条路径上可用），' +
+        '或用四角面（shell4）替代三角面，或换用支持三角壳非线性的求解器。',
+      loadCase.name,
+    )
+  }
+
+  if ((loadCase.gravity ?? 0) !== 0) {
+    add(
+      'shell3-gravity-unsupported',
+      `${label} 带 gravity=${String(loadCase.gravity)}（自重），但模型里有三角壳（shell3：${sample}${more}）：` +
+        '内核 `addShell3` **没有 density 参数**，三角壳的自重恒为 0——' +
+        '静默接受会让整块三角面的自重凭空消失，结果整体偏小且不报错。' +
+        '请把三角面的自重折算成等效结点力（按 ρ·t·A·g 均分到 3 个结点）写进该工况的 forces，' +
+        '或改用四角面（shell4，内核按 ρ·t·A·g 自动装配）。',
+      loadCase.name,
+    )
+  }
+
+  for (const elementLoad of loadCase.elementLoads ?? []) {
+    if (!shell3ElementIds.has(elementLoad.element)) continue
+    add(
+      'shell3-element-load-unsupported',
+      `${label} 给三角壳 ${elementLoad.element} 加了分布荷载 ` +
+        `[${elementLoad.components.join(', ')}]：内核 addShell3 没有压力参数、` +
+        'setShellMembraneLoad 也不支持它（trait 默认实现报 NOT_IMPLEMENTED），' +
+        '面荷载没有任何传力路径；静默丢掉会让整块面的荷载消失而结果看起来正常。' +
+        '请把面荷载折算成等效结点力（q·A/3，法向分量）写进该工况的 forces，' +
+        '或把该面改用 4 个角点（四边形 → shell4，压力与膜荷载都有内核入口）。',
+      elementLoad.element,
+    )
+  }
+
+  for (const temperature of loadCase.temperatureLoads ?? []) {
+    if (!shell3ElementIds.has(temperature.element)) continue
+    add(
+      'shell3-temperature-unsupported',
+      `${label} 给三角壳 ${temperature.element} 加了温度荷载：` +
+        '内核 setShellTemperature / setElementTemperature 对 Shell3 走 trait 默认实现、' +
+        '报 NOT_IMPLEMENTED。温度是约束应变，不能折算成等效外荷载；' +
+        '请删除该条荷载（三角壳温度未接通），或把该面改用四角面（shell4 支持均匀升温与梯度）。',
+      temperature.element,
+    )
+  }
+
+  for (const strain of loadCase.initialStrainLoads ?? []) {
+    if (!shell3ElementIds.has(strain.element)) continue
+    add(
+      'shell3-initial-strain-unsupported',
+      `${label} 给三角壳 ${strain.element} 加了初始应变：` +
+        `内核 setElementInitialStrain 只对 ${INITIAL_STRAIN_ELEMENT_TYPES.join(' / ')} 实现，` +
+        'Shell3 走默认实现、报 NOT_IMPLEMENTED。请删除该条荷载，或改施加结点力。',
+      strain.element,
     )
   }
 }
