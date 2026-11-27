@@ -19,7 +19,7 @@
  * （`examples/bio-demo-web/src/end-forces.ts`）；没有端力时视口仍显式提示，
  * 不画假图。
  */
-import { isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
+import { dot, isVec3, normalize, norm, sectionSize, sub } from './geometry.js'
 
 /** 全局方向名 → 单位向量（方向名来自 `LOAD_DIRECTIONS`）。 */
 const GLOBAL_DIRECTIONS = {
@@ -83,6 +83,96 @@ export function plateDirectionVector(direction, axes) {
 }
 
 /**
+ * 把一条工况里的**线荷载**投影到某根构件的局部轴（i 端起算的梯形分布）。
+ *
+ * 返回的两端集度 `q1`（i 端）/ `q2`（j 端）单位 N/m，正号 = 局部正方向，
+ * 已经乘过工况/组合的 `factor`。这是内力图解析采样的输入，也是
+ * "跨间有荷载就不能再线性插值"的唯一判定来源。
+ *
+ * ## 方向投影
+ *
+ *  - `local-x/y/z`：直接落到对应局部轴（`axis/width/height`）；
+ *  - `global-X/Y/Z`：用构件局部基投影 `q·axis`、`q·width`、`q·height`
+ *    （即 `memberBasis` 给出的内核局部 x/y/z）。
+ *
+ * 多条目**求和**；`factor` 乘进强度。方向名不认识 / 缺强度 / 坏 `q2` 都返回
+ * 可读 `warning` 并跳过该条——**不把方向当 0**：静默当 0 会把一根实际受荷的
+ * 构件画成"内力为零"，比不画危险得多。
+ *
+ * @param {readonly {load:object, factor:number}[]} entries `expandCaseLoads().entries`
+ * @param {number} memberId 文档构件 id（`load.member`）
+ * @param {{axis:number[], width:number[], height:number[], length:number}} basis
+ * @param {number} length 构件长度（米）
+ * @returns {{
+ *   x:{q1:number,q2:number}, y:{q1:number,q2:number}, z:{q1:number,q2:number},
+ *   warnings:string[]
+ * }}
+ */
+export function memberLineLoads(entries, memberId, basis, length) {
+  const distributed = {
+    x: { q1: 0, q2: 0 },
+    y: { q1: 0, q2: 0 },
+    z: { q1: 0, q2: 0 },
+  }
+  const warnings = []
+  if (!Number.isFinite(memberId)) {
+    warnings.push('线荷载缺少构件编号，无法投影到局部轴，已跳过')
+    return { ...distributed, warnings }
+  }
+  const validBasis =
+    basis !== null &&
+    typeof basis === 'object' &&
+    isVec3(basis.axis) &&
+    isVec3(basis.width) &&
+    isVec3(basis.height)
+  if (!validBasis) {
+    warnings.push(`构件 #${String(memberId)} 的局部基无效，无法投影线荷载，已跳过`)
+    return { ...distributed, warnings }
+  }
+  if (!(typeof length === 'number' && Number.isFinite(length) && length > 0)) {
+    warnings.push(`构件 #${String(memberId)} 的长度 ${String(length)} 非法，无法解析线荷载，已跳过`)
+    return { ...distributed, warnings }
+  }
+
+  for (const entry of asArray(entries)) {
+    const load = entry?.load
+    if (load === null || typeof load !== 'object' || load.kind !== 'line') continue
+    if (load.member !== memberId) continue
+    const q1 = load.q
+    if (!(typeof q1 === 'number' && Number.isFinite(q1))) {
+      warnings.push(`构件 #${String(memberId)} 的线荷载 i 端集度非法（${String(q1)}），已跳过该条`)
+      continue
+    }
+    let q2 = q1
+    if (load.q2 !== undefined) {
+      if (!(typeof load.q2 === 'number' && Number.isFinite(load.q2))) {
+        warnings.push(`构件 #${String(memberId)} 的线荷载 j 端集度非法（${String(load.q2)}），已跳过该条`)
+        continue
+      }
+      q2 = load.q2
+    }
+    const direction = memberDirectionVector(load.direction, basis)
+    if (direction === null) {
+      warnings.push(
+        `构件 #${String(memberId)} 的线荷载方向「${String(load.direction)}」无法解析，已跳过该条`,
+      )
+      continue
+    }
+    const factor = finiteFactor(entry.factor)
+    const components = {
+      x: dot(direction, basis.axis),
+      y: dot(direction, basis.width),
+      z: dot(direction, basis.height),
+    }
+    for (const axis of ['x', 'y', 'z']) {
+      distributed[axis].q1 += q1 * factor * components[axis]
+      distributed[axis].q2 += q2 * factor * components[axis]
+    }
+  }
+  return { ...distributed, warnings }
+}
+
+/**
  * 按名字把工况/组合展开成 `{ load, factor }` 列表。
  *
  * 约束与文档层一致：
@@ -90,6 +180,19 @@ export function plateDirectionVector(direction, axes) {
  *  - 组合引用工况，系数相乘（`组合系数 × 工况里对该样式的系数`）；
  *  - 缺工况 / 缺样式 / 缺组合系数都是**可显示的错误**，返回 `error` 文本，
  *    同时返回已经展开出来的部分——界面能说"缺哪一条"，而不是整块空白。
+ *
+ * ## 两种文档形状都要读
+ *
+ * 当前 schema（v4+，`document.ts` 的 `CaseLoadRef` / `DocumentLoadCombination`）
+ * 按**名字**引用：`loadCase.loads[{ pattern, factor }]`、
+ * `combination.factors{ 工况名: 系数 }`。v3 的客户端测试夹具仍按**数字 id**：
+ * `loadCase.patterns[{ patternId, factor }]`、`factors[{ caseId, factor }]`。
+ *
+ * 这里同时接受两者：schema 迁移只改了文档，这个纯函数是**显示层**，不能因为
+ * 文档升级就把荷载箭头整批静默清零——`patterns` 为空时展开结果是空数组、
+ * `error` 仍是 null，界面会显示"没有荷载"而不是"读不懂"。
+ * 有 `loads` 时以它为准（当前 schema 的字段），两者同时出现属于坏文档，
+ * 不叠加成双份荷载。
  *
  * @param {object|null} document 文档快照（`/api/struct/state` 的 `document`）
  * @param {string|null} caseName 当前工况或组合名
@@ -116,14 +219,50 @@ export function expandCaseLoads(document, caseName) {
   let selfWeightMultiplier = 0
   const problems = []
 
+  // 样式索引：当前 schema 按名字引用、v3 夹具按 id 引用。只建一次，
+  // 循环里 O(1) 查表（与 `buildMemberForceIndex` 同一取舍）。
+  const patternById = new Map()
+  const patternByName = new Map()
+  for (const pattern of patterns) {
+    if (pattern === null || typeof pattern !== 'object') continue
+    if (Number.isFinite(pattern.id) && !patternById.has(pattern.id)) patternById.set(pattern.id, pattern)
+    if (typeof pattern.name === 'string' && !patternByName.has(pattern.name)) {
+      patternByName.set(pattern.name, pattern)
+    }
+  }
+
+  /**
+   * 工况引用的样式列表（统一成 `{ pattern, reference, describe }`）。
+   *
+   * 优先 `loads`（当前 schema）；没有时才读 v3 的 `patterns`。坏条目返回
+   * `null` 由调用方跳过，与原来的 `continue` 等价。
+   */
+  const patternRefsOf = (loadCase) => {
+    if (Array.isArray(loadCase?.loads)) {
+      return loadCase.loads.map((reference) => {
+        if (reference === null || typeof reference !== 'object') return null
+        const name = typeof reference.pattern === 'string' ? reference.pattern : ''
+        return { pattern: patternByName.get(name), reference, describe: `样式「${name}」` }
+      })
+    }
+    return asArray(loadCase?.patterns).map((reference) => {
+      if (reference === null || typeof reference !== 'object') return null
+      return {
+        pattern: patternById.get(reference.patternId),
+        reference,
+        describe: `样式 #${String(reference.patternId)}`,
+      }
+    })
+  }
+
   /** 展开一条工况：`outerFactor` 是组合给它的系数（直接选工况时为 1）。 */
   const expandCase = (loadCase, outerFactor) => {
-    for (const reference of asArray(loadCase?.patterns)) {
-      if (reference === null || typeof reference !== 'object') continue
-      const factor = finiteFactor(reference.factor) * outerFactor
-      const pattern = patterns.find((item) => item !== null && typeof item === 'object' && item.id === reference.patternId)
+    for (const resolved of patternRefsOf(loadCase)) {
+      if (resolved === null) continue
+      const factor = finiteFactor(resolved.reference.factor) * outerFactor
+      const pattern = resolved.pattern
       if (pattern === undefined) {
-        problems.push(`工况「${String(loadCase?.name ?? '?')}」引用的荷载样式 #${String(reference.patternId)} 不在文档中`)
+        problems.push(`工况「${String(loadCase?.name ?? '?')}」引用的荷载${resolved.describe} 不在文档中`)
         continue
       }
       selfWeightMultiplier += finiteMultiplier(pattern.selfWeightMultiplier) * factor
@@ -154,17 +293,32 @@ export function expandCaseLoads(document, caseName) {
     (item) => item !== null && typeof item === 'object' && item.name === caseName,
   )
   if (combination !== undefined) {
-    for (const factorEntry of asArray(combination.factors)) {
-      if (factorEntry === null || typeof factorEntry !== 'object') continue
-      const factor = finiteFactor(factorEntry.factor)
-      const loadCase = cases.find(
-        (item) => item !== null && typeof item === 'object' && item.id === factorEntry.caseId,
-      )
-      if (loadCase === undefined) {
-        problems.push(`组合「${caseName}」引用的工况 #${String(factorEntry.caseId)} 不在文档中`)
-        continue
+    const factors = combination.factors
+    if (Array.isArray(factors)) {
+      // v3 夹具：`[{ caseId, factor }]`。
+      for (const factorEntry of factors) {
+        if (factorEntry === null || typeof factorEntry !== 'object') continue
+        const loadCase = cases.find(
+          (item) => item !== null && typeof item === 'object' && item.id === factorEntry.caseId,
+        )
+        if (loadCase === undefined) {
+          problems.push(`组合「${caseName}」引用的工况 #${String(factorEntry.caseId)} 不在文档中`)
+          continue
+        }
+        expandCase(loadCase, finiteFactor(factorEntry.factor))
       }
-      expandCase(loadCase, factor)
+    } else if (factors !== null && typeof factors === 'object') {
+      // 当前 schema：`{ 工况名: 系数 }`。
+      for (const [caseKey, rawFactor] of Object.entries(factors)) {
+        const loadCase = cases.find(
+          (item) => item !== null && typeof item === 'object' && item.name === caseKey,
+        )
+        if (loadCase === undefined) {
+          problems.push(`组合「${caseName}」引用的工况「${caseKey}」不在文档中`)
+          continue
+        }
+        expandCase(loadCase, finiteFactor(rawFactor))
+      }
     }
     return {
       kind: 'combination',
@@ -665,6 +819,9 @@ export function buildMemberForceIndex(memberForces, component) {
  * @param {number} [samples]
  * @param {{index: Map<number, number>|null, error: string|null}} [tableIndex]
  *   可选的一次性端力索引（逐构件画图时传，避免 9800 次线性扫）
+ * @param {{distributed?: object|null, length?: number}} [options]
+ *   有跨间线荷载时传 `{distributed, length}`（见 {@link memberLineLoads}）；
+ *   缺省 = 原来的线性插值路径，逐位不变。
  * @returns {{
  *   component: string|null,
  *   axis: 'width'|'height'|null,
@@ -672,9 +829,10 @@ export function buildMemberForceIndex(memberForces, component) {
  *   stations: {s:number, value:number}[]|null,
  *   maxAbs: number,
  *   error: string|null,
+ *   strips: {stations:{s:number,value:number}[], sign:1|-1}[]|null,
  * }}
  */
-export function forceViewFor(localEndForces, elementId, view, samples = 10, tableIndex) {
+export function forceViewFor(localEndForces, elementId, view, samples = 10, tableIndex, options) {
   if (!isForceView(view)) {
     return {
       component: null,
@@ -683,10 +841,11 @@ export function forceViewFor(localEndForces, elementId, view, samples = 10, tabl
       stations: null,
       maxAbs: 0,
       error: `未知内力视图 ${String(view)}（可用：${Object.keys(RESULT_FORCE_VIEWS).join(' / ')}）。`,
+      strips: null,
     }
   }
   const spec = RESULT_FORCE_VIEWS[view]
-  const sampled = internalForceSamples(localEndForces, elementId, spec.component, samples, tableIndex)
+  const sampled = internalForceSamples(localEndForces, elementId, spec.component, samples, tableIndex, options)
   if (sampled.stations === null) {
     return {
       component: spec.component,
@@ -695,38 +854,331 @@ export function forceViewFor(localEndForces, elementId, view, samples = 10, tabl
       stations: null,
       maxAbs: 0,
       error: sampled.error,
+      strips: null,
     }
   }
+  const stations = signedStations(sampled.stations, spec.sign)
+  // `strips` 只对解析分布计算：线性路径由视口按需（弯矩跨零时）调用
+  // `splitStationsAtZero`，避免给 9800 根无荷载构件每次多切一遍。
+  const strips =
+    options !== undefined && options !== null && options.distributed !== undefined && options.distributed !== null
+      ? splitStationsAtZero(stations)
+      : null
   return {
     component: spec.component,
     axis: spec.axis,
     sign: spec.sign,
-    stations: signedStations(sampled.stations, spec.sign),
+    stations,
     maxAbs: sampled.maxAbs,
     error: null,
+    strips,
+  }
+}
+
+/* ───────────── 跨间线荷载：解析分布 + 端力闭包 ───────────── */
+
+/** 解析采样支持的分量（与 {@link sectionForcesFromTuple} 的键一致）。 */
+const ANALYTIC_COMPONENTS = ['N', 'Vy', 'Vz', 'T', 'My', 'Mz']
+
+/**
+ * 校验并复制一份局部分布荷载。
+ *
+ * 解析公式只认 `{x,y,z}` 三个局部轴、每个轴 `{q1,q2}`（N/m）。字段缺失 / NaN
+ * 一律返回 `null`，调用方报"分布荷载数据不完整"——**不把缺字段当 0**。
+ *
+ * @returns {{x:{q1:number,q2:number}, y:{q1:number,q2:number}, z:{q1:number,q2:number}, length:number}|null}
+ */
+function readDistributed(distributed, length) {
+  if (!(typeof length === 'number' && Number.isFinite(length) && length > 0)) return null
+  if (distributed === null || typeof distributed !== 'object') return null
+  const axes = {}
+  for (const axis of ['x', 'y', 'z']) {
+    const pair = distributed[axis]
+    if (pair === null || typeof pair !== 'object') return null
+    if (!(typeof pair.q1 === 'number' && Number.isFinite(pair.q1))) return null
+    if (!(typeof pair.q2 === 'number' && Number.isFinite(pair.q2))) return null
+    axes[axis] = { q1: pair.q1, q2: pair.q2 }
+  }
+  return { x: axes.x, y: axes.y, z: axes.z, length }
+}
+
+/**
+ * 解析内力公式（局部轴、x 从 i 端起、L = 单元长度）：
+ *
+ * ```text
+ * Qx(x) = qx1·x + (qx2−qx1)·x²/(2L)      N(x)  = N_i − Qx(x)
+ * Qy(x) = qy1·x + (qy2−qy1)·x²/(2L)      Vy(x) = Vy_i + Qy(x)
+ * Qz(x) = qz1·x + (qz2−qz1)·x²/(2L)      Vz(x) = Vz_i + Qz(x)
+ * Mz(x) = Mz_i + Vy_i·x + qy1·x²/2 + (qy2−qy1)·x³/(6L)
+ * My(x) = My_i − ( Vz_i·x + qz1·x²/2 + (qz2−qz1)·x³/(6L) )
+ * T(x)  = T_i
+ * ```
+ *
+ * 梯形 `q(s) = q1 + (q2 − q1)·s/L`：积分一次得剪力（二次），再积分得弯矩
+ * （三次）；均布（`q1 === q2`）退化为剪力线性、弯矩二次。
+ */
+function analyticValue(component, forces, q, x) {
+  const L = q.length
+  switch (component) {
+    case 'N':
+      return forces.i.N - (q.x.q1 * x + ((q.x.q2 - q.x.q1) * x * x) / (2 * L))
+    case 'Vy':
+      return forces.i.Vy + (q.y.q1 * x + ((q.y.q2 - q.y.q1) * x * x) / (2 * L))
+    case 'Vz':
+      return forces.i.Vz + (q.z.q1 * x + ((q.z.q2 - q.z.q1) * x * x) / (2 * L))
+    case 'Mz':
+      return (
+        forces.i.Mz +
+        forces.i.Vy * x +
+        (q.y.q1 * x * x) / 2 +
+        ((q.y.q2 - q.y.q1) * x * x * x) / (6 * L)
+      )
+    case 'My':
+      return (
+        forces.i.My -
+        (forces.i.Vz * x +
+          (q.z.q1 * x * x) / 2 +
+          ((q.z.q2 - q.z.q1) * x * x * x) / (6 * L))
+      )
+    case 'T':
+      return forces.i.T
+    default:
+      return Number.NaN
   }
 }
 
 /**
- * 端力 → 沿构件的内力采样（11 个桩号）。
+ * 用端力差反推**未知均布分量**（主要是自重），加到 q1/q2 上。
  *
- * 这是**后处理**：只适用于"构件上没有跨间荷载"的 frame3d 单元——此时剪力/轴力
- * 恒定、弯矩沿杆长线性变化。构件上有线荷载/面荷载时分布是二次/三次的，
- * 视口会跳过该构件并说明原因，而不是画一条错的直线。
+ * 自重 `ρ·A·g` 是均布荷载，但客户端没有密度 / 面积，也不该重新求一次解。
+ * 端力差已经唯一确定了**均布部分的总和**：
+ *
+ * ```text
+ * residualQy = (Vy_j − Vy_i) − ∫qy_explicit      qy_self = residualQy / L
+ * residualQz = (Vz_j − Vz_i) − ∫qz_explicit      qz_self = residualQz / L
+ * residualQx = (N_i − N_j) − ∫qx_explicit        qx_self = residualQx / L
+ * ```
+ *
+ * 把它均摊到两端后，剪力 / 轴力在 x=L 处**必然**闭合；弯矩是否闭合仍由
+ * {@link closureProblem} 判定——未知的**非均布**荷载（例如少读了一段梯形荷载）
+ * 会让弯矩不闭合，被拒绝而不是画一条假曲线。
+ */
+function addResidualUniform(forces, q) {
+  const L = q.length
+  const qxSelf = (forces.i.N - forces.j.N - ((q.x.q1 + q.x.q2) * L) / 2) / L
+  const qySelf = (forces.j.Vy - forces.i.Vy - ((q.y.q1 + q.y.q2) * L) / 2) / L
+  const qzSelf = (forces.j.Vz - forces.i.Vz - ((q.z.q1 + q.z.q2) * L) / 2) / L
+  return {
+    x: { q1: q.x.q1 + qxSelf, q2: q.x.q2 + qxSelf },
+    y: { q1: q.y.q1 + qySelf, q2: q.y.q2 + qySelf },
+    z: { q1: q.z.q1 + qzSelf, q2: q.z.q2 + qzSelf },
+    length: L,
+  }
+}
+
+/** 端力闭包容差：绝对 1e-6，或相对 1e-6 取大（N / N·m）。 */
+function closureTolerance(actual, expected) {
+  return Math.max(1e-6, 1e-6 * Math.max(Math.abs(actual), Math.abs(expected)))
+}
+
+/**
+ * 六个分量在 x=L 处是否回到 j 端；不闭合返回可读原因。
+ *
+ * 为什么六个都查：只查当前视图的分量时，方向投影错误（例如把 local-y 当
+ * local-z）可能让某个非当前分量的弯矩悄悄错掉；六条一起查是"这张图整体可信"
+ * 的最小判据。
+ */
+function closureProblem(forces, q) {
+  if (q === null) return '分布荷载数据不完整（需要 x/y/z 三个局部轴的 {q1,q2} 与单元长度）。'
+  const atEnd = {}
+  for (const component of ANALYTIC_COMPONENTS) atEnd[component] = analyticValue(component, forces, q, q.length)
+  const checks = [
+    ['N', atEnd.N, forces.j.N],
+    ['Vy', atEnd.Vy, forces.j.Vy],
+    ['Vz', atEnd.Vz, forces.j.Vz],
+    ['T', atEnd.T, forces.j.T],
+    ['My', atEnd.My, forces.j.My],
+    ['Mz', atEnd.Mz, forces.j.Mz],
+  ]
+  for (const [label, actual, expected] of checks) {
+    if (Math.abs(actual - expected) > closureTolerance(actual, expected)) {
+      return (
+        '端力与分布荷载不自洽（可能是非均布/未知跨间荷载）：' +
+        `${label} 在 x=L 处 ${actual.toExponential(6)} ≠ j 端 ${expected.toExponential(6)}`
+      )
+    }
+  }
+  return null
+}
+
+/**
+ * 解析分量的零点（(0,L) 内的 x 坐标）。
+ *
+ * 密集扫描 + 二分：512 个区间先找符号变化，再对每个区间二分到 1e-12·L；
+ * 同号的局部极小（三次曲线可能只是与零轴相切、不变号）用三分搜索再收一次。
+ * 结果按升序去重。三次弯矩最多 3 个根，全部收。
+ *
+ * 全零分量直接返回空——没有必要为一条零线制造 500 个"根"。
+ */
+function analyticRoots(evaluate, length) {
+  const intervals = 512
+  const xs = new Array(intervals + 1)
+  const values = new Array(intervals + 1)
+  let maxAbs = 0
+  for (let index = 0; index <= intervals; index += 1) {
+    const x = (index / intervals) * length
+    xs[index] = x
+    const value = evaluate(x)
+    values[index] = value
+    maxAbs = Math.max(maxAbs, Math.abs(value))
+  }
+  const tolerance = Math.max(1e-6, maxAbs * 1e-9)
+  if (!(maxAbs > tolerance)) return []
+
+  const roots = []
+  const push = (x) => {
+    if (x > length * 1e-9 && x < length * (1 - 1e-9)) roots.push(x)
+  }
+  for (let index = 0; index <= intervals; index += 1) {
+    if (Math.abs(values[index]) <= tolerance) push(xs[index])
+  }
+  for (let index = 0; index < intervals; index += 1) {
+    const left = values[index]
+    const right = values[index + 1]
+    if ((left < 0 && right > 0) || (left > 0 && right < 0)) {
+      let low = xs[index]
+      let high = xs[index + 1]
+      let lowValue = left
+      for (let step = 0; step < 80; step += 1) {
+        const middle = (low + high) / 2
+        const value = evaluate(middle)
+        if (value === 0) {
+          low = middle
+          high = middle
+          break
+        }
+        if ((lowValue < 0 && value > 0) || (lowValue > 0 && value < 0)) {
+          high = middle
+        } else {
+          low = middle
+          lowValue = value
+        }
+      }
+      push((low + high) / 2)
+    }
+  }
+  // 相切根：|f| 在同号区间内取局部极小且接近零。三次曲线最多 3 个根，
+  // 这类扫描/三分只在有荷载的构件上跑，成本可忽略。
+  for (let index = 1; index < intervals; index += 1) {
+    const value = Math.abs(values[index])
+    if (value > Math.abs(values[index - 1]) || value > Math.abs(values[index + 1])) continue
+    if (values[index] === 0) continue
+    let low = xs[index - 1]
+    let high = xs[index + 1]
+    for (let step = 0; step < 80; step += 1) {
+      const third = (high - low) / 3
+      const left = low + third
+      const right = high - third
+      if (Math.abs(evaluate(left)) <= Math.abs(evaluate(right))) high = right
+      else low = left
+    }
+    const best = (low + high) / 2
+    if (Math.abs(evaluate(best)) <= tolerance) push(best)
+  }
+
+  roots.sort((a, b) => a - b)
+  const unique = []
+  const epsilon = length * 1e-8
+  for (const root of roots) {
+    if (unique.length === 0 || root - unique[unique.length - 1] > epsilon) unique.push(root)
+  }
+  return unique
+}
+
+/**
+ * 有跨间线荷载时的解析采样（0、L、至少 16 个等分点 + 该分量的全部内部零点）。
+ *
+ * 先把显式分布与"端力差反推的均布残余"合起来，再查六个分量的端力闭包；
+ * 不闭合直接返回 `null` 采样与原因，绝不画一条端点对不上的曲线。
+ */
+function analyticSamples(forces, component, distributed, length, samples) {
+  const explicit = readDistributed(distributed, length)
+  if (explicit === null) {
+    return { stations: null, error: '分布荷载数据不完整（需要 x/y/z 三个局部轴的 {q1,q2} 与有限单元长度）。', maxAbs: 0 }
+  }
+  const q = addResidualUniform(forces, explicit)
+  const problem = closureProblem(forces, q)
+  if (problem !== null) return { stations: null, error: problem, maxAbs: 0 }
+
+  const count = Number.isFinite(samples) ? Math.max(16, Math.floor(samples)) : 16
+  const fractions = []
+  for (let index = 0; index <= count; index += 1) fractions.push(index / count)
+  const roots = analyticRoots((x) => analyticValue(component, forces, q, x), length)
+  for (const root of roots) fractions.push(root / length)
+  fractions.sort((a, b) => a - b)
+  const uniqueFractions = []
+  for (const fraction of fractions) {
+    if (uniqueFractions.length === 0 || fraction - uniqueFractions[uniqueFractions.length - 1] > 1e-9) {
+      uniqueFractions.push(fraction)
+    }
+  }
+
+  const stations = []
+  let maxAbs = 0
+  for (const fraction of uniqueFractions) {
+    const value = analyticValue(component, forces, q, fraction * length)
+    stations.push({ s: fraction, value })
+    maxAbs = Math.max(maxAbs, Math.abs(value))
+  }
+  return { stations, error: null, maxAbs }
+}
+
+/**
+ * 端力 → 沿构件的内力采样。
+ *
+ * ## 两条路径
+ *
+ *  - **无跨间荷载**（不传 `options.distributed`）：原来的线性插值，10 段 /
+ *    11 个桩号，输出逐位不变——9800 根构件的主路径不能被本功能拖慢。
+ *  - **有跨间线荷载**（`options = { distributed, length }`）：按解析公式采样。
+ *    均布 → 剪力线性、弯矩二次；梯形 / 三角形 → 剪力二次、弯矩三次。
+ *    至少 16 段（17 个等分点），并补上该分量在 (0,L) 内的全部零点（密集扫描
+ *    + 二分，见 {@link analyticRoots}），让视口能在**精确零点**处分色。
+ *
+ * 解析路径先加"端力差反推的均布残余"（自重等未知均布荷载），再查六个分量在
+ * x=L 处是否回到 j 端；不闭合返回 `stations:null` 与可读原因，视口跳过并汇总
+ * ——不画一条端点对不上的假图。
  *
  * @param {object|null} localEndForces `CaseResult.localEndForces`
  * @param {number} elementId 派生后的单元 id（`geometry.members[].elementId`）
  * @param {'N'|'Vy'|'Vz'|'T'|'My'|'Mz'} component 键名与 {@link sectionForcesFromTuple} 一致
- * @param {number} [samples] 分段数（缺省 10 → 11 个桩号）
+ * @param {number} [samples] 分段数（线性路径缺省 10；解析路径至少 16）
  * @param {{index: Map<number, number>|null, error: string|null}} [tableIndex]
  *   可选的一次性端力索引（{@link buildEndForceIndex}）
+ * @param {{distributed?: object|null, length?: number}} [options]
+ *   有跨间线荷载时传 `{distributed, length}`（见 {@link memberLineLoads}）
  * @returns {{stations:{s:number, value:number}[], error:null, maxAbs:number}|{stations:null, error:string, maxAbs:number}}
  */
-export function internalForceSamples(localEndForces, elementId, component, samples = 10, tableIndex) {
+export function internalForceSamples(
+  localEndForces,
+  elementId,
+  component,
+  samples = 10,
+  tableIndex,
+  options,
+) {
   const resolved = localElementEndForces(localEndForces, elementId, tableIndex)
   if (resolved.tuple === null) return { stations: null, error: resolved.error, maxAbs: 0 }
   const forces = sectionForcesFromTuple(resolved.tuple)
   if (forces === null) return { stations: null, error: '端力元组不是 12 个有限数。', maxAbs: 0 }
+  if (!ANALYTIC_COMPONENTS.includes(component)) {
+    return { stations: null, error: `端力里没有分量 ${String(component)}。`, maxAbs: 0 }
+  }
+  const distributed = options?.distributed
+  if (distributed !== undefined && distributed !== null) {
+    return analyticSamples(forces, component, distributed, options?.length, samples)
+  }
+
   const start = forces.i[component]
   const end = forces.j[component]
   if (!Number.isFinite(start) || !Number.isFinite(end)) {
@@ -742,6 +1194,94 @@ export function internalForceSamples(localEndForces, elementId, component, sampl
     maxAbs = Math.max(maxAbs, Math.abs(value))
   }
   return { stations, error: null, maxAbs }
+}
+
+/**
+ * 按零 / 符号变化把内力采样切成若干**连续**段，每段带一个正负号。
+ *
+ * 用途：弯矩跨零时，旧实现是一条三角带在零附近做**颜色渐变**（前一个桩号
+ * 正、后一个桩号负），零点位置看起来是"糊"的。这里在零点处切开，两侧各自
+ * 纯色（`geometry.internalForceFlag` 的 `colorSign`），零点作为**共享端点**
+ * 同时出现在两段里。
+ *
+ * 规则：
+ *  - 相邻两个非零桩号异号 → 在两者之间**插值**一个 `value:0` 的精确零点；
+ *  - 已有零桩号（解析根 / 端点）→ 直接作为切点，下一段从它开始；
+ *  - 容差内的值归成 0（缺省 `max(1e-12, maxAbs·1e-9)`，与
+ *    {@link compressLinearStations} 同口径）；全零或单侧只有一段，`sign` 取 +1；
+ *  - 段内符号按绝对值最大的桩号判定；零值本身不决定符号。
+ *
+ * 采样值**不改**（除容差内归零），只决定怎样分段/上色。视口把每段的
+ * `sign` 传给 `internalForceFlag.colorSign`。
+ *
+ * @param {readonly {s:number, value:number}[]|null|undefined} stations
+ * @param {number} [tolerance] 零容差（内力单位）；缺省按最大绝对值取相对容差
+ * @returns {{stations:{s:number, value:number}[], sign:1|-1}[]}
+ */
+export function splitStationsAtZero(stations, tolerance) {
+  if (!Array.isArray(stations)) return []
+  const valid = []
+  for (const station of stations) {
+    if (station === null || typeof station !== 'object') continue
+    if (!Number.isFinite(station.s) || !Number.isFinite(station.value)) continue
+    valid.push({ s: station.s, value: station.value })
+  }
+  if (valid.length === 0) return []
+  // 桩号按 s 升序：切段依赖相邻关系，调用方给的反序 / 乱序输入不能切成
+  // "回头"的段（几何上会产生自交的旗面）。
+  valid.sort((a, b) => a.s - b.s)
+  let maxAbs = 0
+  for (const station of valid) maxAbs = Math.max(maxAbs, Math.abs(station.value))
+  const zeroTolerance =
+    typeof tolerance === 'number' && Number.isFinite(tolerance) && tolerance >= 0
+      ? tolerance
+      : Math.max(1e-12, maxAbs * 1e-9)
+  const normalized = valid.map((station) => ({
+    s: station.s,
+    value: Math.abs(station.value) <= zeroTolerance ? 0 : station.value,
+  }))
+  const signOf = (value) => (value >= 0 ? 1 : -1)
+  const allZero = normalized.every((station) => station.value === 0)
+  if (allZero || normalized.length === 1) {
+    return [{ stations: normalized, sign: normalized[0].value >= 0 ? 1 : -1 }]
+  }
+
+  const segments = []
+  let current = [normalized[0]]
+  let currentSign = normalized[0].value === 0 ? 0 : signOf(normalized[0].value)
+  for (let index = 1; index < normalized.length; index += 1) {
+    const previous = normalized[index - 1]
+    const station = normalized[index]
+    if (
+      previous.value === 0 &&
+      station.value !== 0 &&
+      currentSign !== 0 &&
+      signOf(station.value) !== currentSign
+    ) {
+      // 零桩号是共享切点：上一段以它收尾，下一段从它开始。
+      if (current.length >= 2) segments.push({ stations: current, sign: currentSign })
+      current = [previous, station]
+      currentSign = signOf(station.value)
+      continue
+    }
+    if (previous.value !== 0 && station.value !== 0 && signOf(previous.value) !== signOf(station.value)) {
+      // 采样跨零但没有落在零点上：线性插值出精确零点（线性 / 三次曲线在
+      // 一个采样区间内至多一个根；解析路径已把根显式采进来，这里主要兜底
+      // 显式 `memberForces` 的粗采样）。
+      const t = previous.value / (previous.value - station.value)
+      const zero = { s: previous.s + (station.s - previous.s) * t, value: 0 }
+      current.push(zero)
+      if (current.length >= 2) segments.push({ stations: current, sign: currentSign })
+      current = [zero, station]
+      currentSign = signOf(station.value)
+      continue
+    }
+    current.push(station)
+    if (currentSign === 0 && station.value !== 0) currentSign = signOf(station.value)
+  }
+  if (current.length >= 2) segments.push({ stations: current, sign: currentSign === 0 ? 1 : currentSign })
+  if (segments.length === 0) return [{ stations: normalized, sign: normalized[0].value >= 0 ? 1 : -1 }]
+  return segments
 }
 
 /**
