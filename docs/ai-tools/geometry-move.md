@@ -1,17 +1,18 @@
-# 几何移动：整体平移 vs 节点移动 vs 逐根修改
+# 几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 逐根修改
 
-> 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。
+> 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。
 
-## 1. 三个工具的区别（先选对工具）
+## 1. 四个工具的区别（先选对工具）
 
 | 场景 | 用哪个 | 范围 |
 |---|---|---|
 | 整个模型平移（如“整体向上 1 m”） | `struct.translate_members`，省略 `ids` | 全部构件几何 + 全部 Link / 刚性连接端点 + 全部孤立节点 |
 | 指定一批构件平移 | `struct.translate_members` + `ids` | 只平移这些构件的几何；连接与孤立锚点**不动** |
 | 移动一个坐标簇（节点） | `struct.move_joint` | 该坐标上所有引用一起移动 |
+| 绕任意轴旋转（角度用度） | `struct.rotate_members` | 指定构件（或整个模型）；共享节点按 `mode` 联动或拆开 |
 | 改一根构件的端点/单个字段 | `struct.update_member` | 只改这一根；共享节点可能被拆开 |
 
-**不要**用逐根 `struct.update_member` 拼整体平移或节点移动：会写出 N 步历史，中途失败会留下半移动模型，且共享节点会裂开。
+**不要**用逐根 `struct.update_member` 拼整体平移、节点移动或旋转：会写出 N 步历史，中途失败会留下半移动模型，且共享节点会裂开。
 
 ## 2. 整体平移（最常用）
 
@@ -25,32 +26,65 @@
 1. `struct.list_joints` 查准坐标，确认要移动哪个坐标簇；分页用 `limit` / `offset`。
 2. `struct.move_joint` 给 `from`（节点坐标）与 `delta`（平移量），例如
    `{ "from": [0, 0, 4], "delta": [0, 0, 1] }`。
-3. 该坐标上的构件端点/角点/顶点、Link、刚性连接、孤立节点**一起**移动；支座与结点荷载锚在构件端，随构件移动。
+3. 该坐标上的构件端点/角点/顶点、Link、刚性连接、孤立节点**一起**移动；支座与节点荷载锚在构件端，随构件移动。
 4. 一条命令 = 一步撤销，历史标签是“移动节点 (x, y, z)”。
 
-## 4. 逐根修改（什么时候才可以）
+## 4. 旋转（`struct.rotate_members`）
+
+- **角度单位是度**，右手定则为正：绕全局 Z 轴转平面写 `angle: 90`。
+- **轴**：任意非零向量 `axis`（内部归一化）。绕竖轴 `[0,0,1]`、绕全局 X 轴 `[1,0,0]`。
+- **中心**：`pivot` 省略 = 选中对象的**包围盒中心**（“绕自己转”）；写 `[0,0,0]` 才是绕全局原点；也可以给任意点。
+- **整根刚性旋转**：构件长度不变、截面方位角 `beta` 不变；支座局部轴**不会**自动跟着转（要改请显式改支座）。
+- 例：把梁 #3 绕竖轴转 90° → `{ "ids": [3], "axis": [0,0,1], "angle": 90 }`；
+  绕自身包围盒中心转 30° → `{ "ids": [3], "axis": [0,0,1], "angle": 30 }`（省略 pivot）。
+- **荷载方向不变**：旋转模型不等于旋转荷载方向；锚在构件端的节点荷载随构件位置走，但全局方向的分量保持原值。
+- 旋转后与其他节点重合（1e-6 m 内）会**自动合并**，返回 `mergedNodes`；让别的构件退化成零长度时整条拒绝。
+- **不做镜像**：原地反射会改变截面手性与面角点绕向，产品里的镜像改由后续的“镜像复制”提供（ADR-0047）；工具层面没有 mirror 参数。
+
+## 5. 共享节点：联动还是拆开（`mode`）
+
+`struct.rotate_members` 与 `struct.translate_members`（给了 `mode` 时）按**节点簇**处理：节点是坐标簇，不是实体。
+
+| `mode` | 行为 |
+|---|---|
+| `auto`（缺省） | 引用该坐标的对象**全部**在选中集 → 整块刚性移动；只有部分在选中集 → 只改选中对象，共享节点被拆开 |
+| `linked` | 该坐标上的**全部**引用一起移动（未选中的柱顶也跟着走） |
+| `detach` | 只改选中对象的引用；未选中的留在原坐标 |
+
+返回的 `counts` 里：
+
+- `joints`：坐标真的变了的节点簇数；
+- `splitNodes`：被拆开的共享节点数（**必须转告用户**：柱顶留在了原坐标）；
+- `mergedNodes`：与已有节点重合而合并的节点数；
+- `groupRefs`：被重写的组节点引用数（组的节点成员按坐标保存，坐标变了会悬空）。
+
+`struct.translate_members` **省略 `mode`** 时是旧语义：只改这些构件的几何，连接与孤立锚点不动（等价于强制分离），返回 `members/points/links/rigidLinks/isolatedNodes` 五项计数。要“共享节点一起动”就给 `mode: "linked"`。
+
+## 6. 逐根修改（什么时候才可以）
 
 - 只改一根构件的截面/材料/名称/beta/释放/细分等字段：`struct.update_member`。
 - 确实只改一根构件的几何、且其端点是**独享**的（没有其它构件/连接共享）：可以改 `points`。
 - 如果端点与其它对象共享，应改用 `struct.move_joint`（移动共享节点）或 `struct.translate_members`（移动整根）。
 - 多根构件应用同一补丁用 `struct.update_members`（一次一步历史）；每根坐标不同则不能用它。
 
-## 5. 陷阱清单
+## 7. 陷阱清单
 
-- **共享节点**：同一坐标被两根构件引用时，只改一根会拆开节点，求解结果异常或派生 warning。
-- **连接与孤立锚点**：`struct.translate_members` 指定 `ids` 时不会移动它们；整体平移才一起走。
-- **零长度构件**：移动后新出现零长度构件（或连接锚点悬空）时整条命令拒绝，文档与撤销栈都不变。
-- **既有 error 不背锅**：预检只拦“本次移动新引入”的 error；文档原有 error 不会让移动莫名失败。
-- **结果过期**：任何几何移动都会让 `inputHash` 变、旧结果过期；引用数值前先 `struct.run`。
+- **共享节点**：同一坐标被两根构件引用时，只改一根会拆开节点，求解结果异常或派生 warning。用 `mode: linked` 让柱顶跟随，或先确认 `splitNodes` 是不是你要的。
+- **连接与孤立锚点**：`struct.translate_members` 指定 `ids` 且不给 `mode` 时不会移动它们；整体平移或 `mode: linked` 才一起走。
+- **零长度构件**：变换后新出现零长度构件（或连接锚点悬空）时整条命令拒绝，文档与撤销栈都不变。
+- **既有 error 不背锅**：预检只拦“本次变换新引入”的 error；文档原有 error 不会让命令莫名失败。
+- **结果过期**：任何几何变换都会让 `inputHash` 变、旧结果过期；引用数值前先 `struct.run`。
 - **节点不存在**：`struct.move_joint` 会失败并列出可用坐标；不要换一个猜测坐标重试。
 - **坐标容差**：节点按 1e-6 m 匹配；写坐标前先 `struct.list_joints` 拿逐位一致的值。
+- **浮点残差**：右角（90° / 180°）的三角函数已吸附到精确值，旋转后坐标不会出现 `1.8e-16` 这类噪声；其他角度仍可能有尾差，属正常。
 
-## 6. 撤销与确认
+## 8. 撤销与确认
 
-- 两个移动工具都是 `reversible`：先提案，用户应用后才执行；一条命令只占一步历史。
+- 移动 / 旋转工具都是 `reversible`：先提案，用户应用后才执行；一条命令只占一步历史。
+- 历史标签带计数：`移动 2 个构件（拆开 3 节点）` / `旋转 1 个构件` / `整体平移模型`。
 - 撤销用 `struct.undo`，重做用 `struct.redo`；它们与应用内 Ctrl+Z/Ctrl+Y 共用历史。
-- 锁定或求解进行中，移动会被拒绝；先解锁或等求解结束。
+- 锁定或求解进行中，移动 / 旋转会被拒绝；先解锁或等求解结束。
 
 ## 相关工具（真实名）
 
-`struct.translate_members`、`struct.move_joint`、`struct.list_joints`、`struct.update_member`、`struct.update_members`、`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`
+`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.list_joints`、`struct.update_member`、`struct.update_members`、`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`
