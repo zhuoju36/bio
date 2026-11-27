@@ -1,10 +1,10 @@
-演示服务 PID=2352136（端口 5209，数据 /tmp/p112-data）
+演示服务 PID=2581084（端口 5209，数据 /tmp/p112-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5209
 演示服务已启动：http://127.0.0.1:5209/
 PASS 夹具：StructModelStore 造出 v5 板模型（4 个壳单元）：formatVersion=5
 PASS 夹具：面截面只有 thickness（kind:surface，无 b/h）：{"id":1,"name":"面 150","kind":"surface","shape":"rect","params":{"thickness":0.15}}
 PASS 夹具：板模型严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 夹具：t=150 真机求解成功且自由角点下挠：δ150=-0.011416177777781342，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"3EZvchSRn34eGyTMYYChpp","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
+PASS 夹具：t=150 真机求解成功且自由角点下挠：δ150=-0.011416177777781342，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"3Y4pJ56nD6Zf_gNdPPRQPj","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
 基线挠度 δ150 = -0.011416177777781342 m（t=150 mm）
 PASS 页面加载：板模型进入工作台（树 / 画布就绪）
 PASS 定义对话框：顶部有「截面类型」下拉
@@ -52,7 +52,7 @@ PASS 生成后模型树：截面组出现 面 150
 PASS 生成后模型树：面 150 显示 t=150 mm：t=150 mm被 18 根引用
 SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-03-generated-tree.png
 PASS 属性：板模型重新打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 属性：改前构件表截面列 t=150 mm：["#1","面","—","t=150 mm","C30","0°","—","OK"]
+PASS 属性：改前构件表截面列 t=150 mm：["#1","面","shell4 · 4","t=150 mm","C30","0°","—","OK"]
 PASS 属性面板：选中面构件 P00（种类=面）：面
 PASS 属性面板：厚度行显示 150 mm：150 mm
 PASS 属性面板：厚度区块有 mm 输入框
@@ -61,9 +61,9 @@ PASS 属性面板：面截面的厚度可就地编辑
 PASS 属性面板：文档写入 params.thickness = 0.25 m（kind 仍 surface）：{"name":"面 150","kind":"surface","shape":"rect","params":{"thickness":0.25},"id":1}
 PASS 属性面板：厚度行同步为 250 mm：250 mm
 PASS 模型树：截面行同步为 t=250 mm：面 150 · t=250 mm被 4 根引用
-PASS 构件表：截面列同步为 面 150 · t=250 mm：["#1","面","—","面 150 · t=250 mm","C30","0°","—","OK"]
+PASS 构件表：截面列同步为 面 150 · t=250 mm：["#1","面","shell4 · 4","面 150 · t=250 mm","C30","0°","—","OK"]
 SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-04-property-thickness.png
-PASS 求解：t=250 真机求解成功：δ250=-0.0024806399999997963，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"0HSvwgGZzE082UZC1eN7Cs","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
+PASS 求解：t=250 真机求解成功：δ250=-0.0024806399999997963，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"0H7CS8o1n2XPpSZWkng7BJ","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
 挠度比 δ150/δ250 = 4.602110，理论 (250/150)³ = 4.629630，偏差 0.594%（容差 2.0%）
 PASS 求解：同模型 t=150 / t=250 板挠度比 ≈ (250/150)³（容差 2%）：ratio=4.602110 expected=4.629630 deviation=0.594%
 PASS 求解：挠度比处于 t³ 量级（4.4–4.85，排除"厚度没进刚度"）：4.602110
@@ -104,7 +104,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "夹具：t=150 真机求解成功且自由角点下挠",
     "pass": true,
-    "detail": "δ150=-0.011416177777781342，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"3EZvchSRn34eGyTMYYChpp\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
+    "detail": "δ150=-0.011416177777781342，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"3Y4pJ56nD6Zf_gNdPPRQPj\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
   },
   {
     "label": "页面加载：板模型进入工作台（树 / 画布就绪）",
@@ -324,7 +324,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "属性：改前构件表截面列 t=150 mm",
     "pass": true,
-    "detail": "[\"#1\",\"面\",\"—\",\"t=150 mm\",\"C30\",\"0°\",\"—\",\"OK\"]"
+    "detail": "[\"#1\",\"面\",\"shell4 · 4\",\"t=150 mm\",\"C30\",\"0°\",\"—\",\"OK\"]"
   },
   {
     "label": "属性面板：选中面构件 P00（种类=面）",
@@ -369,12 +369,12 @@ PASS 控制台 0 非预期 error
   {
     "label": "构件表：截面列同步为 面 150 · t=250 mm",
     "pass": true,
-    "detail": "[\"#1\",\"面\",\"—\",\"面 150 · t=250 mm\",\"C30\",\"0°\",\"—\",\"OK\"]"
+    "detail": "[\"#1\",\"面\",\"shell4 · 4\",\"面 150 · t=250 mm\",\"C30\",\"0°\",\"—\",\"OK\"]"
   },
   {
     "label": "求解：t=250 真机求解成功",
     "pass": true,
-    "detail": "δ250=-0.0024806399999997963，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"0HSvwgGZzE082UZC1eN7Cs\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
+    "detail": "δ250=-0.0024806399999997963，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"0H7CS8o1n2XPpSZWkng7BJ\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
   },
   {
     "label": "求解：同模型 t=150 / t=250 板挠度比 ≈ (250/150)³（容差 2%）",

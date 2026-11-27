@@ -1,4 +1,4 @@
-演示服务 PID=2451430（端口 5219，数据 /tmp/p119-data）
+演示服务 PID=2582293（端口 5219，数据 /tmp/p119-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5219
 演示服务已启动：http://127.0.0.1:5219/
 PASS 夹具：门式刚架 4 根构件：members=4
@@ -55,7 +55,7 @@ PASS 模型树：施工阶段组计数 3 个阶段：▾ 施工阶段 3 个阶�
 PASS 模型树：阶段 1 计数 = 首段组展开 3 根：3 根新增构件
 PASS 模型树：阶段 2 计数 = 次段组展开 1 根：1 根新增构件
 PASS 服务：struct.run_staged 工具可用
-PASS 求解：结构化阶段真机求解成功：{"ok":true,"name":"struct.run_staged","result":{"stageCount":3,"inputHash":"b8c92003","solverId":"femrs","derivedFingerprint":"default/v29","elapsedMs":58,"ranAt":"2026-11-27T01:05:08.495Z","stale":false,"note":"3 个施工阶段已求解（求解器 femrs，耗时 58 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 
+PASS 求解：结构化阶段真机求解成功：{"ok":true,"name":"struct.run_staged","result":{"stageCount":3,"inputHash":"b8c92003","solverId":"femrs","derivedFingerprint":"default/v29","elapsedMs":67,"ranAt":"2026-11-27T03:20:06.843Z","stale":false,"note":"3 个施工阶段已求解（求解器 femrs，耗时 67 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 
 PASS 求解：3 个阶段：3
 PASS 求解：使用真 femrs 内核：femrs
 PASS 求解：逐阶段新增构件 = 3 / 1 / 0（按组展开正确进入求解）：[3,1,0]
@@ -341,7 +341,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "求解：结构化阶段真机求解成功",
     "pass": true,
-    "detail": "{\"ok\":true,\"name\":\"struct.run_staged\",\"result\":{\"stageCount\":3,\"inputHash\":\"b8c92003\",\"solverId\":\"femrs\",\"derivedFingerprint\":\"default/v29\",\"elapsedMs\":58,\"ranAt\":\"2026-11-27T01:05:08.495Z\",\"stale\":false,\"note\":\"3 个施工阶段已求解（求解器 femrs，耗时 58 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 "
+    "detail": "{\"ok\":true,\"name\":\"struct.run_staged\",\"result\":{\"stageCount\":3,\"inputHash\":\"b8c92003\",\"solverId\":\"femrs\",\"derivedFingerprint\":\"default/v29\",\"elapsedMs\":67,\"ranAt\":\"2026-11-27T03:20:06.843Z\",\"stale\":false,\"note\":\"3 个施工阶段已求解（求解器 femrs，耗时 67 ms，阶段哈希 b8c92003）；阶段结果不喂使用阶段验算（struct.check 会 skipped），要验算请先 "
   },
   {
     "label": "求解：3 个阶段",
