@@ -40,6 +40,13 @@
  * 时不重注册**——它调用 `ribbon.refresh()`，让功能区就地更新勾选槽与
  * `aria-disabled`/tooltip。
  *
+ * ## 命令回执走哪条通道
+ *
+ * 视图页命令（显示模式 / 图层开关 / 预设 / 缩放 / 工作平面）都是**不需要下一步
+ * 操作**的回执：`index.js` 把 `report` 接到画布顶部居中的 `.bio-vtoast`（与结果
+ * 视图、模型锁同一条通道），不再占用带「取消 Esc」的 32px 提示条。提示条只留给
+ * 点画命令（下一步 / 长度 / 取消，见 `draw-hint.js`）和求解进度。
+ *
  * ## 快捷键
  *
  * 只填 `shortcut` 供 bio-ui 放进 tooltip——真正的按键绑定在视口里（`M/W/F/1/2/3`
@@ -74,7 +81,13 @@ import {
 /** 视图命令都挂在 `view` 选项卡。 */
 export const VIEW_TAB = 'view'
 
-/** 提示条回 idle 的延迟（ms）：命令结果只作短暂回声，不长期占着画布顶部。 */
+/**
+ * 点画命令提示条的暂停回执时长（ms）。
+ *
+ * P7.13 起视图页命令的回执已改走顶部 toast，这个常量只服务 `index.js` 里
+ * `modelCommands` 的提示条兜底（视口未挂载等）；保留名字以免改动已注册的
+ * 调用方与测试。
+ */
 export const VIEW_COMMAND_FEEDBACK_MS = 1500
 
 /** 24×24 Inline SVG（与骨架同一套画法，`currentColor` 跟随按钮态）。 */
@@ -202,7 +215,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     shortcut: 'M',
     run() {
       store.toggleDisplayMode()
-      return say(`已切换到${displayModeLabel(store.displayMode)}显示`)
+      return say(
+        t('struct.view.displayMode.toast', { mode: displayModeLabel(store.displayMode) }),
+      )
     },
   }
 
@@ -213,7 +228,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
    * 两次会得到同一个值——那正是"勾选态靠缓存"的经典 bug。标题保持纯名称，
    * 勾选态由 `checked` 现读同一个字段：槽位恒定占位，开关不会改变按钮宽度。
    */
-  const toggle = ({ id, labelKey, noun, icon, order, read, write }) => ({
+  const toggle = ({ id, labelKey, nounKey, icon, order, read, write }) => ({
     id,
     title: () => t(labelKey),
     checked: () => read() === true,
@@ -226,14 +241,18 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     run() {
       const next = !(read() === true)
       write(next)
-      return say(next ? `已显示${noun}` : `已隐藏${noun}`)
+      return say(
+        t(next ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
+          label: t(nounKey),
+        }),
+      )
     },
   })
 
   const loads = toggle({
     id: 'struct.view.loads',
     labelKey: 'struct.view.showLoads',
-    noun: '荷载',
+    nounKey: 'struct.view.noun.loads',
     icon: ICONS.loads,
     order: 11,
     read: () => store.showLoads,
@@ -243,7 +262,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const labels = toggle({
     id: 'struct.view.labels',
     labelKey: 'struct.view.showLabels',
-    noun: '标签',
+    nounKey: 'struct.view.noun.labels',
     icon: ICONS.labels,
     order: 12,
     read: () => store.showLabels,
@@ -253,7 +272,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const supports = toggle({
     id: 'struct.view.supports',
     labelKey: 'struct.view.showSupports',
-    noun: '支座',
+    nounKey: 'struct.view.noun.supports',
     icon: ICONS.supports,
     order: 13,
     read: () => store.showSupports,
@@ -263,7 +282,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   const grid = toggle({
     id: 'struct.view.grid',
     labelKey: 'struct.view.grid',
-    noun: '网格',
+    nounKey: 'struct.view.noun.grid',
     icon: ICONS.grid,
     order: 14,
     read: () => store.showGrid,
@@ -387,7 +406,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   }
 
   /** 相机预设：与视口里 `1/2/3` 完全等价（透视 / 立面 / 平面）。 */
-  const preset = (id, messageKey, order, index, icon, done) => ({
+  const preset = (id, messageKey, order, index, icon, doneKey) => ({
     id,
     title: () => t(messageKey),
     tab: VIEW_TAB,
@@ -398,7 +417,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     icon,
     shortcut: String(index),
     run() {
-      return say(viewport.preset(index) === true ? done : '没有可显示的模型')
+      return say(
+        viewport.preset(index) === true ? t(doneKey) : t('struct.view.no-model'),
+      )
     },
   })
 
@@ -408,7 +429,7 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     20,
     1,
     ICONS.perspective,
-    '已切换到透视视图',
+    'struct.view.perspective.done',
   )
   const elevation = preset(
     'struct.view.elevation',
@@ -416,9 +437,16 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     21,
     2,
     ICONS.elevation,
-    '已切换到立面视图',
+    'struct.view.elevation.done',
   )
-  const plan = preset('struct.view.plan', 'struct.view.plan', 22, 3, ICONS.plan, '已切换到平面视图')
+  const plan = preset(
+    'struct.view.plan',
+    'struct.view.plan',
+    22,
+    3,
+    ICONS.plan,
+    'struct.view.plan.done',
+  )
 
   const zoomFit = {
     id: 'struct.view.zoom-fit',
@@ -431,7 +459,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     icon: ICONS.zoom,
     shortcut: 'F',
     run() {
-      return say(viewport.fit() === true ? '已缩放到全部' : '没有可缩放的模型')
+      return say(
+        viewport.fit() === true ? t('struct.view.zoomFit.done') : t('struct.view.no-zoom'),
+      )
     },
   }
 
@@ -468,8 +498,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
       const label = viewport.cycleWorkplane()
       return say(
         typeof label === 'string' && label !== ''
-          ? `工作平面：${label}`
-          : '工作平面未切换（视口尚未挂载）',
+          ? t('struct.view.workplane', { label })
+          : t('struct.view.workplane.not-mounted'),
       )
     },
   }

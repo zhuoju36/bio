@@ -68,6 +68,24 @@ export const structMessages = {
     'struct.view.plan': '平面',
     'struct.view.zoomFit': '缩放到全部',
     'struct.view.workplane': '工作平面：{label}',
+    'struct.view.workplane.not-mounted': '工作平面未切换（视口尚未挂载）',
+    // 视图页命令的完成回执（顶部 toast；都不需要下一步操作）。
+    'struct.view.displayMode.toast': '已切换到{mode}显示',
+    'struct.view.perspective.done': '已切换到透视视图',
+    'struct.view.elevation.done': '已切换到立面视图',
+    'struct.view.plan.done': '已切换到平面视图',
+    'struct.view.no-model': '没有可显示的模型',
+    'struct.view.zoomFit.done': '已缩放到全部',
+    'struct.view.no-zoom': '没有可缩放的模型',
+    // 显示开关的信息回执：动词 + 名词分开，中英各自组句（不要拼半句英文）。
+    'struct.view.toggle.shown': '已显示{label}',
+    'struct.view.toggle.hidden': '已隐藏{label}',
+    'struct.view.noun.loads': '荷载',
+    'struct.view.noun.labels': '标签',
+    'struct.view.noun.supports': '支座',
+    'struct.view.noun.grid': '网格',
+    'struct.view.noun.gravity': '自重',
+    'struct.view.noun.undeformed': '原始构形',
     // 显示/隐藏选中构件（瞬态视图状态；命令、HUD、快捷键共用这批文案）
     'struct.view.hideSelected': '隐藏选中',
     'struct.view.showSelected': '显示选中',
@@ -386,6 +404,22 @@ export const structMessages = {
     'struct.view.plan': 'Plan', // needs-review
     'struct.view.zoomFit': 'Zoom to fit', // needs-review
     'struct.view.workplane': 'Work plane: {label}', // needs-review
+    'struct.view.workplane.not-mounted': 'Work plane unchanged (viewport is not mounted)', // needs-review
+    'struct.view.displayMode.toast': 'Switched to {mode} display', // needs-review
+    'struct.view.perspective.done': 'Switched to perspective view', // needs-review
+    'struct.view.elevation.done': 'Switched to elevation view', // needs-review
+    'struct.view.plan.done': 'Switched to plan view', // needs-review
+    'struct.view.no-model': 'No model to display', // needs-review
+    'struct.view.zoomFit.done': 'Zoomed to fit', // needs-review
+    'struct.view.no-zoom': 'No model to zoom to', // needs-review
+    'struct.view.toggle.shown': 'Showing {label}', // needs-review
+    'struct.view.toggle.hidden': 'Hiding {label}', // needs-review
+    'struct.view.noun.loads': 'loads', // needs-review
+    'struct.view.noun.labels': 'labels', // needs-review
+    'struct.view.noun.supports': 'supports', // needs-review
+    'struct.view.noun.grid': 'grid', // needs-review
+    'struct.view.noun.gravity': 'self-weight', // needs-review
+    'struct.view.noun.undeformed': 'undeformed shape', // needs-review
     'struct.view.hideSelected': 'Hide selected', // needs-review
     'struct.view.showSelected': 'Show selected', // needs-review
     'struct.view.showAll': 'Show all', // needs-review
