@@ -120,6 +120,13 @@ test('面板：模型树挂载后按类型分组显示节点与构件', () => {
   state.setDocument(sampleDocument())
   const { container, unmount, flushes } = mountPanel(createModelTreePanel(state))
 
+  // P7.7：默认全部折叠；展开后才有构件行文本。
+  assert.doesNotMatch(container.textContent, /C1/, '默认全折叠：不渲染条目行')
+  collectElements(
+    container,
+    (element) => element.dataset.action === 'expand-all',
+  )[0].dispatch('click')
+
   const text = container.textContent
   assert.match(text, /节点/)
   assert.match(text, /框架/)
@@ -139,6 +146,12 @@ test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字
   const tree = mountPanel(createModelTreePanel(state))
   const properties = mountPanel(createPropertiesPanel(state))
   assert.match(properties.container.textContent, /未选中实体/)
+
+  // P7.7：默认全部折叠，先展开再点构件行。
+  collectElements(
+    tree.container,
+    (element) => element.dataset.action === 'expand-all',
+  )[0].dispatch('click')
 
   const memberRow = collectElements(
     tree.container,
@@ -185,6 +198,11 @@ test('事件：struct/document-changed 后模型树重渲染（重新读源）',
   const source = createFakeSource({ document: sampleDocument() })
   state.connect(source)
   const { container } = mountPanel(createModelTreePanel(state))
+  // P7.7：默认全部折叠；本用例验的是文档变更后条目重画，先展开。
+  collectElements(
+    container,
+    (element) => element.dataset.action === 'expand-all',
+  )[0].dispatch('click')
   assert.match(container.textContent, /B2 悬空/)
 
   source.setDocument(
@@ -315,6 +333,11 @@ test('装配：apply(api) 拿到数据源后，注册的面板能显示文档并
   const dispose = plugin.apply(api)
   const treePanel = panels.find((panel) => panel.id === 'struct-workbench.model-tree')
   const { container } = mountPanel(treePanel)
+  // P7.7：默认全部折叠；展开后才有条目行文本。
+  collectElements(
+    container,
+    (element) => element.dataset.action === 'expand-all',
+  )[0].dispatch('click')
   assert.match(container.textContent, /C1/)
   assert.equal(source.listenerCount(STRUCT_EVENTS.documentChanged), 1)
 

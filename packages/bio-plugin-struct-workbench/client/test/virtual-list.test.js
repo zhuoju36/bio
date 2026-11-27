@@ -148,6 +148,28 @@ test('虚拟列表：setRowHeight 重新算窗口并撑开占位高度', () => {
   assert.equal(content.style.height, `${1000 * 40}px`)
 })
 
+test('虚拟列表（overlay）：行 top 是内容绝对坐标，滚动后行不会被画到内容顶部', () => {
+  const harness = createHarness()
+  harness.list.setCount(1000)
+  scrollTo(harness.host, 500 * ROW_HEIGHT)
+
+  const rows = harness.rows()
+  const first = rows[0]
+  assert.equal(first.dataset.index, String(500 - OVERSCAN))
+  // content 的高度是 count × 行高，行必须落在同一个内容坐标系里；相对
+  // renderStart 定位会让窗口起点一过 overscan，整屏行都跑到内容顶部。
+  assert.equal(
+    first.style.top,
+    `${(500 - OVERSCAN) * ROW_HEIGHT}px`,
+    '首行 top = index × 行高（不是相对渲染窗口）',
+  )
+  const target = rows.find((element) => element.dataset.index === '500')
+  assert.ok(target, '目标行应被渲染')
+  assert.equal(target.style.top, `${500 * ROW_HEIGHT}px`)
+  // 浏览器把与 scrollTop 同坐标的行放在视口顶部——两者相差不到一行。
+  assert.ok(Math.abs(500 * ROW_HEIGHT - harness.host.scrollTop) < ROW_HEIGHT)
+})
+
 test('虚拟列表：scrollToIndex 把目标行滚进视口', () => {
   const harness = createHarness()
   harness.list.setCount(1000)

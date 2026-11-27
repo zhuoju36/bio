@@ -422,13 +422,25 @@ try {
       .evaluate((row) => [...row.children].map((cell) => cell.textContent ?? ''))
   }
 
+  /** P7.7：模型树默认全部折叠；需要某组的行时先展开（按箭头判断，幂等）。 */
+  async function ensureGroupExpanded(key) {
+    const header = page.locator(`[data-group-header="${key}"]`).first()
+    if ((await header.count()) === 0) return false
+    const text = (await header.textContent()) ?? ''
+    if (text.startsWith('▸')) {
+      await header.click({ force: true })
+      await page.waitForTimeout(350)
+    }
+    return true
+  }
+
   async function selectTreeMember(id) {
     const selector = `[data-item-kind="member"][data-item-id="${id}"]`
     if ((await page.locator(selector).count()) === 0) {
-      const header = page.locator('[data-group-header="members"]')
-      if ((await header.count()) > 0) {
-        await header.first().click()
-        await page.waitForTimeout(250)
+      // P7.7：默认全部折叠；目标可能是框架 / 面 / 体块行，按 kind 展开对应组
+      //（函数不知道 id 的 kind，三组都按需展开；已展开的不要点，否则会折回去）。
+      for (const key of ['members', 'solids', 'slabs']) {
+        await ensureGroupExpanded(key)
       }
     }
     // 树是虚拟列表 + 求解后会重画：等一拍再取行，避免拿着被卸载的节点操作。
@@ -508,6 +520,8 @@ try {
   // 模型树 / 体块属性
   const solidsHeader = page.locator('[data-group-header="solids"]')
   expect((await solidsHeader.count()) === 1, '模型树：体块组存在')
+  // P7.7：默认全部折叠；体块 #1 在「体块」组里，先展开再选行。
+  await ensureGroupExpanded('solids')
   await selectTreeMember(1)
   expect(
     (await page.locator('.bio-properties').textContent()).includes('体块 #1'),
@@ -688,6 +702,8 @@ try {
   }
   const rigidHeader = page.locator('[data-group-header="rigid-links"]')
   expect((await rigidHeader.count()) === 1, '模型树：刚性连接独立分组存在')
+  // P7.7：默认全部折叠；刚性连接行在组里，先展开再读行 / 点行。
+  await ensureGroupExpanded('rigid-links')
   expect(
     (await rigidHeader.first().textContent()).includes('刚性连接'),
     '模型树：分组名为「刚性连接」',

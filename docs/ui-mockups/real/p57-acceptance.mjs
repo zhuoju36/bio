@@ -103,7 +103,7 @@ const command = async (id) => {
 }
 const statusText = () => page.locator('.bio-status-text').innerText()
 /**
- * 选中一个支座：支座组默认折叠（`DEFAULT_COLLAPSED` 含 supports），先展开再点。
+ * 选中一个支座：P7.7 起所有组默认折叠，先展开支座组再点。
  * 组已经展开时不再点（再点会折叠）。
  */
 const selectSupport = async (id) => {

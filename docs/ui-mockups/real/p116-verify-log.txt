@@ -1,4 +1,4 @@
-演示服务 PID=2581816（端口 5209，数据 /tmp/p116-data）
+演示服务 PID=2711707（端口 5209，数据 /tmp/p116-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5209
 演示服务已启动：http://127.0.0.1:5209/
 PASS 夹具：门式刚架 4 根构件：members=4
@@ -14,14 +14,14 @@ PASS 服务端：次段组建好并拿到数字 id：13
 PASS 成员关系：次段组含 1 根构件：[3]
 PASS 重命名：次段组名称写入文档
 PASS 服务端：文档里恰好 2 个显式编组
-PASS 模型树：首段组行 3 根：首段组3 根
-PASS 模型树：次段组行 1 根：次段组1 根
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p116-01-groups.png
+PASS 模型树：首段组行 3 根：首段组3 个成员（构件 3 · 连接 0 · 节点 0）
+PASS 模型树：次段组行 1 根：次段组1 个成员（构件 1 · 连接 0 · 节点 0）
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p116-01-groups.png
 PASS 功能区：工况定义命令存在（施工阶段从这里建）
 PASS 工况对话框：显示可用显式编组（首段组 id · 名称 · 3 根）：可用显式编组（id · 名称 · 成员数）：12 · 首段组 · 3 根；13 · 次段组 · 1 根
 PASS 工况对话框：显示可用显式编组（次段组 id · 名称 · 1 根）：可用显式编组（id · 名称 · 成员数）：12 · 首段组 · 3 根；13 · 次段组 · 1 根
 PASS 工况对话框：帮助文案说明 activateGroups / deactivateGroups 两个新字段：阶段只写**增量**：activates / activateGroups = 本阶段新增激活的构件 id / 显式编组 id，deactivates / deactivateGroups = 本阶段拆除的构件 / 显式编组，loads = 本阶段新增荷载样式。编组展开在派生期完成，文档里不存展开结果。
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p116-02-stage-dialog.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p116-02-stage-dialog.png
 PASS 服务端：staged-construction 工况已保存："按组施工"
 PASS 契约：阶段 JSON 按组写入（activateGroups = 首段组 / 次段组 id）：[[12],[13]]
 PASS 契约：文档里不存展开结果（阶段只有组 id，没有 activates 镜像）：[{"name":"阶段 1 · 首段","activateGroups":[12],"loads":[{"pattern":"风载样式","factor":1}]},{"name":"阶段 2 · 次段","activateGroups":[13],"loads":[{"pattern":"恒载样式","factor":1}]}]
@@ -29,7 +29,7 @@ PASS 模型树：阶段行 2 条：2
 PASS 模型树：施工阶段组计数 2 个阶段：▾施工阶段2 个阶段
 PASS 模型树：阶段 1 计数 = 组展开后的 3 根：3 根新增构件
 PASS 模型树：阶段 2 计数 = 组展开后的 1 根：1 根新增构件
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p116-03-stage-tree.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p116-03-stage-tree.png
 PASS 服务：struct.run_staged 工具可用
 PASS 求解：按组阶段真机求解成功，2 个阶段：2
 PASS 求解：使用真 femrs 内核：femrs
@@ -48,11 +48,11 @@ PASS 一致性：第 2 阶段位移 / 反力 / 端力数值相同：[0.012324318
 第 2 阶段数值：|δ|max=0.012324318244776561，|R|max=29999.999999999978，|M|max=-108290.69047829689，|N|max=-29999.999999999978
 PASS 模型树：改写后阶段行仍为 2 条
 PASS 模型树：手写阶段 1 计数仍为 3 根：3 根新增构件
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p116-04-hand-written.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p116-04-hand-written.png
 PASS 非法组：对话框错误点名未知组 id：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
 PASS 非法组：对话框错误说明组不存在：第 1 个阶段的 activateGroups 引用了不存在的显式编组 99999；请先在「编组」里建组，或删掉这一项。
 PASS 非法组：「确定」按钮禁用（不把坏 JSON 发到服务端）
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p116-05-invalid-group.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p116-05-invalid-group.png
 PASS 非法组：未保存，文档仍是手写 id 写法
 PASS 壳组夹具：plate 工作区有面构件
 PASS 壳组：校验端点返回 200（读问题清单，不是崩溃）：200
@@ -132,12 +132,12 @@ PASS 控制台 0 非预期 error
   {
     "label": "模型树：首段组行 3 根",
     "pass": true,
-    "detail": "首段组3 根"
+    "detail": "首段组3 个成员（构件 3 · 连接 0 · 节点 0）"
   },
   {
     "label": "模型树：次段组行 1 根",
     "pass": true,
-    "detail": "次段组1 根"
+    "detail": "次段组1 个成员（构件 1 · 连接 0 · 节点 0）"
   },
   {
     "label": "功能区：工况定义命令存在（施工阶段从这里建）",
