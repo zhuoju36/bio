@@ -10,13 +10,13 @@
  *
  * | 端点 | 请求体 |
  * |---|---|
- * | `POST /api/solid/create` | `{ kind: 'box' \| 'cylinder', size: {...}, position: {x,y,z} }` |
+ * | `POST /api/solid/create` | `{ kind: 'box' \| 'cylinder', size: [...], position: [...] }` |
  * | `POST /api/solid/boolean` | `{ op, a, b }` |
  * | `POST /api/solid/tessellate` | `{ bodyId, chord?, angle? }` |
  * | `POST /api/solid/dispose` | `{ bodyId }` |
  *
- * 尺寸以**米**为单位（文档层 SI，ADR-0017）；box 的 `size` 是 `{x,y,z}`，
- * cylinder 是 `{diameter,height}`。`position` 是新体中心（米），用于让多个
+ * 尺寸以**米**为单位（文档层 SI，ADR-0017）；box 的 `size` 是 `[dx,dy,dz]`，
+ * cylinder 是 `[radius,height]`（P8.0 kernel 契约）。`position` 是新体中心 `[x,y,z]`（米），用于让多个
  * 新建体不重叠——视口仍只画内核返回的网格，不在客户端"补"或"摆"几何。
  *
  * 导入/导出 STEP 的端点（`/api/solid/import`、`/api/solid/export`）不在
@@ -36,10 +36,10 @@ export const SOLID_ENDPOINTS = Object.freeze({
 })
 
 /** 立方体尺寸：1 m × 1 m × 1 m（命令「立方体 1m」）。 */
-export const BOX_SIZE = Object.freeze({ x: 1, y: 1, z: 1 })
+export const BOX_SIZE = Object.freeze([1, 1, 1])
 
 /** 圆柱尺寸：⌀1 m × 高 1 m（命令「圆柱 ⌀1m×1m」）。 */
-export const CYLINDER_SIZE = Object.freeze({ diameter: 1, height: 1 })
+export const CYLINDER_SIZE = Object.freeze([0.5, 1])
 
 /**
  * 新体的初始位置：沿 X 轴排开，避免多个新建立方体完全重叠（重叠后
@@ -47,7 +47,7 @@ export const CYLINDER_SIZE = Object.freeze({ diameter: 1, height: 1 })
  */
 export function positionForIndex(index) {
   const safe = Number.isInteger(index) && index >= 0 ? index : 0
-  return { x: safe * 1.5, y: 0, z: 0 }
+  return [safe * 1.5, 0, 0]
 }
 
 /**
@@ -55,14 +55,14 @@ export function positionForIndex(index) {
  *
  * @param {'box'|'cylinder'} kind
  * @param {number} [index] 当前已有体数（决定初始位置）
- * @returns {{kind:string,size:object,position:{x:number,y:number,z:number}}}
+ * @returns {{kind:string,size:number[],position:number[]}}
  */
 export function createBodyPayload(kind, index = 0) {
   if (kind === 'box') {
-    return { kind, size: { ...BOX_SIZE }, position: positionForIndex(index) }
+    return { kind, size: [...BOX_SIZE], position: positionForIndex(index) }
   }
   if (kind === 'cylinder') {
-    return { kind, size: { ...CYLINDER_SIZE }, position: positionForIndex(index) }
+    return { kind, size: [...CYLINDER_SIZE], position: positionForIndex(index) }
   }
   throw new Error(`未知实体类型：${String(kind)}`)
 }
