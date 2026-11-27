@@ -16,8 +16,8 @@ PASS step_started / step_finished 事件成对出现
 ── ② 生成中停止 ──
 PASS 写操作先生成提案卡（不执行）
 PASS 停止前已经有增量正文：长度 14
-PASS 停止后 1.2 s 内没有新 token：14 → 14
-PASS 停止前已显示的增量保留：14 → 14
+PASS 停止后 1.2 s 内没有新 token：26 → 26
+PASS 停止前已显示的增量保留：14 → 26
 PASS 界面标注"已停止；此前 1 项修改已生效"
 PASS 停止后发送按钮恢复「发送」
 PASS 停止后输入框立即可用
@@ -77,11 +77,11 @@ PASS 所有检查项通过
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 30 ms（cpu 33 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 29 ms（cpu 31 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）
 [stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
 [stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 2 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 3 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p120-ai-runtime-workspace；配置 /tmp/p120-ai-runtime-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
