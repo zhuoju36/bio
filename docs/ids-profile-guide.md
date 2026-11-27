@@ -1,6 +1,6 @@
 # IFC profile 指南
 
-> 对应实现：`packages/core/src/profile.ts`
+> 对应实现：`packages/bio-core/src/profile.ts`
 > 状态：**v0.1 草案**
 
 ---

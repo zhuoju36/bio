@@ -5,7 +5,7 @@
 
 [![status](https://img.shields.io/badge/status-v0.1%20draft-orange)]()
 [![license](https://img.shields.io/badge/license-MIT-blue)]()
-[![test](https://img.shields.io/badge/tests-7%20passing-brightgreen)]()
+[![test](https://img.shields.io/badge/tests-3500%20passing-brightgreen)]()
 
 ---
 
@@ -47,10 +47,11 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 | **P0** | 仓库骨架 + 契约包（标识/空间/模型/协调/profile/事件/插件清单/版本范围） | ✅ |
 | **P1** | Cordis 宿主适配层 + 插件装载 + 事件桥接 + SDK 边界 | ✅ |
 | **P2** | 结构专业模型 + `femrs` 接入 `ctx.solver` | ✅ |
-| P2.5 | 3D 界面（三层布局 + 组合点 + Ribbon 骨架）、施工阶段（线性 + 几何非线性） | ✅ 进行中 |
+| P2.5 | 3D 界面（三层布局 + 组合点 + Ribbon 骨架）、施工阶段（线性 + 几何非线性） | ✅ |
 | P3 | IFC 交换框架：profile + IDS + 投影器 + CI 校验 | ⬜ |
 | P4 | 协调层落地：空间索引 + 第一个跨专业 checker | ⬜ |
 | P5 | 渲染出图 + 智能体起草计算书 + 端到端演示 | 🟡 部分（AI 面板 + 提案→确认→执行） |
+| P6–P10 | DXF 导入导出、面截面与编辑工作台、三维 CAD（OCCT wasm）、求解 Worker、AI 运行时 | ✅ 已交付（逐项见 `docs/p6*`–`docs/p10*` 与 `docs/ui-mockups/real/`） |
 
 ### 已经能做的事
 
@@ -61,6 +62,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 | 荷载 | 样式 → 工况 → 组合三层（与 SAP2000 同构）；面荷载、温度、预应力、支座沉降 |
 | 结果 | 位移、反力、端力（六分量，含局部轴口径说明）、内力图、变形、施工阶段累计/增量 |
 | 界面 | 三栏 + 底栏表格 + AI 条；默认**点线**显示（构件 1 个 draw call、结点 1 个）；工作平面（CPlane）与楼层锁定 |
+| 三维 CAD | OCCT wasm 实体内核（拉伸 / 布尔 / 网格 / STEP 导入导出）+ three.js 视口；`arch-scheme` 建筑方案 profile 只装三维 CAD |
 | 数值纪律 | 每个特性都有解析解/基准/独立路径对拍；缺数据显式报错，不静默零 |
 
 > 路线图详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8。

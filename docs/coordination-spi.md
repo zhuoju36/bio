@@ -1,6 +1,6 @@
 # 协调服务契约（`ctx.coordination`）
 
-> 对应实现：`packages/core/src/coordination.ts`
+> 对应实现：`packages/bio-core/src/coordination.ts`
 > 状态：**v0.1 草案**
 
 ---
