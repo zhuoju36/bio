@@ -299,6 +299,28 @@ async function main() {
     await openAnalysisTab(normal.page)
     await clickSolve(normal.page)
     await normal.page.waitForSelector('.bio-solve-dialog', { timeout: 30_000 })
+    // P7.15：无 warning/error 的常规求解成功后对话框**自动关闭**、切「结果」
+    // 页并显示变形。这里等"摘要 is-ok 或对话框已关"，再从状态栏项重开本次
+    // 日志继续断言流式日志/摘要（P93 的日志缓存仍在）。
+    await normal.page.waitForFunction(
+      () => {
+        const dialog = document.querySelector('.bio-solve-dialog')
+        if (dialog === null) return true
+        const summary = document.querySelector('.bio-solve-summary')
+        return summary !== null && summary.className.includes('is-ok')
+      },
+      null,
+      { timeout: 120_000 },
+    )
+    const autoClosed = await normal.page.evaluate(
+      () => document.querySelector('.bio-solve-dialog') === null,
+    )
+    expect(autoClosed, '① 无 warning 求解成功后对话框自动关闭（P7.15）')
+    if (autoClosed) {
+      // 状态栏项点击 = 重开本次求解日志（activateStatus 的既有语义）。
+      await normal.page.locator('[data-command="struct.analysis.status"]').click()
+      await normal.page.waitForSelector('.bio-solve-dialog', { timeout: 15_000 })
+    }
     await waitForSummary(normal.page, 'is-ok')
     const normalState = await modalState(normal.page)
     expect(normalState.present, '① 求解模态打开')

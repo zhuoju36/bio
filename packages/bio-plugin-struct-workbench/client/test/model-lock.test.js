@@ -21,7 +21,7 @@ import {
   blockedNotice,
   canEditModel,
   createModelLockCommand,
-  createModelLockRegistrar,
+  createModelLockStatusItem,
   guardModelEdit,
   isModelEditAction,
   withModelLock,
@@ -211,14 +211,15 @@ test('blockedNotice：两种语言都给出动作占位 + 解锁路径', () => {
   assert.ok(zh.includes('模型已锁定'), zh)
   assert.ok(zh.includes('应用属性修改'), zh)
   assert.ok(zh.includes('解锁'), '提示必须指出怎么解锁')
-  assert.ok(zh.includes('「模型」'), '提示必须指出解锁按钮在哪一页')
+  // P7.14：锁入口在状态栏（不再要求切回「模型」页）。
+  assert.ok(zh.includes('状态栏'), '提示必须指出解锁入口在状态栏')
 
   const en = translate('en-US', 'workbench.lock.blocked', {
     action: translate('en-US', 'workbench.lock.action.property-apply'),
   })
   assert.match(en, /locked/i)
   assert.match(en, /[Uu]nlock/)
-  assert.match(en, /Model tab/)
+  assert.match(en, /status bar/i)
 })
 
 test('guardModelEdit：锁定 → 提示并返回 false；解锁 → 直接放行', () => {
@@ -586,33 +587,73 @@ test('createModelLockCommand：请求在途时禁用并可读拒绝第二次点�
   assert.equal(command.enabled(), true)
 })
 
-test('createModelLockRegistrar：锁变化时重注册（图标/标题跟着换），dispose 注销', () => {
+test('createModelLockStatusItem：未锁 muted「锁定模型」，已锁 error「🔒 模型已锁定」', () => {
   const win = createWindow()
   const store = createWorkbenchStore({ targetWindow: win })
-  const registered = []
-  const disposed = []
-  let refreshes = 0
-  const api = {
-    registerRibbonCommand(command) {
-      registered.push(command)
-      return () => disposed.push(command.id)
-    },
-    shell: { ribbon: { refresh: () => (refreshes += 1) } },
-    notify: () => {},
-  }
-  const registrar = createModelLockRegistrar({ api, store, targetWindow: win })
-  assert.equal(registered.length, 1)
-  assert.equal(registered[0].title(), '锁定模型')
+  const item = createModelLockStatusItem({ store, targetWindow: win })
+
+  // id / data-command 沿用旧命令 id：p121 / p139 等验收脚本按它找按钮。
+  assert.equal(item.id, 'struct.model.toggle-lock')
+  assert.equal(item.commandId, 'struct.model.toggle-lock')
+  assert.equal(item.order, 10)
+  assert.equal(item.text(), '锁定模型')
+  assert.equal(item.tone(), 'muted')
+  assert.equal(item.enabled(), true, '空闲时可点：它是唯一的解锁入口')
+  assert.match(item.title(), /锁定后停用/)
 
   store.setLocked(true)
-  assert.equal(registered.length, 2, '锁定后应重注册（图标是注册时快照）')
-  assert.equal(registered[1].title(), '解锁模型')
-  assert.notEqual(registered[1].icon, registered[0].icon)
-  assert.equal(disposed.length, 1)
-  assert.equal(refreshes, 1)
+  assert.equal(item.text(), '🔒 模型已锁定')
+  assert.equal(item.tone(), 'error', '锁定态必须用红色 error tone')
+  assert.match(item.title(), /点这里解锁/)
+  assert.match(item.text(), /已锁定/)
 
-  registrar.dispose()
-  assert.equal(disposed.length, 2)
+})
+
+test('createModelLockStatusItem：请求在途时禁用（防连点），完成后恢复', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  let release
+  source.lockResponse = () =>
+    new Promise((resolve) => {
+      release = () => resolve({ ok: true, locked: true, changed: true })
+    })
+  store.connect(source)
+  const item = createModelLockStatusItem({ store, targetWindow: win, api: {} })
+
+  const first = store.requestLock(true)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(store.state.lockPending, true)
+  assert.equal(item.enabled(), false, '在途时状态项必须禁用')
+
+  release()
+  await first
+  assert.equal(item.enabled(), true, '完成后恢复可点')
+  assert.equal(item.text(), '🔒 模型已锁定')
+})
+
+test('createModelLockStatusItem：点击复用 createModelLockCommand.run（先 POST 再改状态）', async () => {
+  const win = createWindow()
+  const store = createWorkbenchStore({ targetWindow: win })
+  const source = createResultSource()
+  store.connect(source)
+  const notified = []
+  const item = createModelLockStatusItem({
+    store,
+    targetWindow: win,
+    api: {
+      notify: (message, kind) => notified.push({ message, kind }),
+      setStatus: () => {},
+      shell: { ribbon: { refresh: () => {} } },
+    },
+  })
+
+  item.onClick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(source.lockCalls, [true], '锁定必须真的写服务端')
+  assert.equal(store.state.locked, true)
+  assert.equal(item.text(), '🔒 模型已锁定')
+  assert.ok(notified.at(-1).message.includes('模型已锁定'))
 })
 
 test('withModelLock：求解期间写方法零调用，错误码 solve-in-progress（P93）', async () => {
