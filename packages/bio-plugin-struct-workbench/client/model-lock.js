@@ -176,6 +176,9 @@ const WRITE_METHOD_ACTIONS = Object.freeze({
   // 通用编组（P7.1）：与其它定义/编辑对话框同一动作名；锁定期间兜底返回失败，
   // 原 saveGroup 一次都不调用（零写请求）。
   saveGroup: 'dialog-save',
+  // P7.9 三维变换：平移 / 旋转在锁定与求解期间都必须被兜底闸门拦住（零写请求）。
+  // 只拦截**写**入口；影响预览走 `previewTransform`（dryRun），不在本表里。
+  transform: 'dialog-save',
   generate: 'generate',
   generateCombinations: 'generate',
   undo: 'undo',

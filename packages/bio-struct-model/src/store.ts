@@ -155,6 +155,169 @@ export interface TranslateMembersCommand {
   readonly delta: Point3
 }
 
+/* ─────────────────────── 三维变换（P7.9） ─────────────────────── */
+
+/**
+ * 三维变换的种类（P7.9）。
+ *
+ * 只有**平移**与**旋转**。镜像**不在本轮**：原地镜像要同时改几何与手性
+ * （`frame` 交换 i/j、面角点反向、体块拒绝），而产品里更常见的镜像形式是
+ * **镜像复制**（复制一份并反射、生成新 id）；两者共用同一套矩阵与计数，但
+ * 复制还牵扯"支座/荷载要不要一起复制"与 id 分配，因此拆到后续任务
+ * （见 `docs/adr/0047-geometry-transform-tools.md`、设计文档 §10）。
+ */
+export type TransformKind = 'translate' | 'rotate'
+
+/**
+ * 节点簇的**联动策略**（设计文档 §8.2）。
+ *
+ * - `auto`（缺省）：按"引用该节点的对象是否**全部**在选中集里"自动决定——
+ *   全部在 → 整块刚性移动；只有部分在 → 只改选中对象的引用（拆开共享节点）；
+ *   节点被显式选中 → 该坐标上的所有引用一起动；
+ * - `linked`：只要选中了该坐标上的任一对象，该坐标上的**所有**引用一起动；
+ * - `detach`：只改选中对象的引用，未选中的留在原坐标（强制拆开）。
+ *
+ * 三种模式都遵守同一条原则（§8.1）：**选构件 = 移动构件本身；选节点 = 移动
+ * 节点（其全部引用）**。
+ */
+export type TransformMode = 'auto' | 'linked' | 'detach'
+
+/**
+ * 变换的目标选择（设计文档 §1.1 / §4.2）。
+ *
+ * 展开单位是**节点簇集合**：构件 → 它的控制点（frame points / surface
+ * corners / solid vertices）、连接 → 端点坐标、`points` → 直接给定的坐标簇。
+ * `all: true` 表示整个模型。
+ *
+ * 同一件事只有一种写法：`all` 与具体目标**不能同时给**（否则"以谁为准"
+ * 没有答案），`memberIds` / `linkIds` 也不能是空数组（空数组不是"什么都不动"
+ * 而是调用方写错了）。
+ */
+export interface TransformTargets {
+  /** 构件 id；省略 = 不按构件选择。 */
+  readonly memberIds?: readonly number[]
+  /**
+   * 连接 id（`DocumentLink` 与 `DocumentRigidLink` 共用 id 空间，按实际类型
+   * 各自解析）；省略 = 不按连接选择。
+   */
+  readonly linkIds?: readonly number[]
+  /** 显式选中的节点坐标（米；按 `nodeKey` 容差匹配到坐标簇）。 */
+  readonly points?: readonly Point3[]
+  /**
+   * 显式选中的节点簇键（`nodeKey` 的结果，形如 `"0,0,4000000"`）。
+   *
+   * 给已经持有键的调用方（工具 / 脚本 / 单测）用；一般调用请用 {@link points}，
+   * 坐标更直观也不依赖内部量化口径。
+   */
+  readonly jointKeys?: readonly string[]
+  /** 整个模型：全部构件 / 连接 / 刚性连接 / 孤立锚点。 */
+  readonly all?: boolean
+}
+
+/**
+ * 一次三维变换的**分类计数**（口径写死在类型旁边，理由同
+ * {@link GeometryMoveCounts}：同一个"移动了 N 个构件"不能在工具、服务端与
+ * 界面之间各说各话）。
+ *
+ * **节点簇**是坐标（按 {@link NODE_SNAP_TOLERANCE} 合并后的坐标簇），不是
+ * 派生结点、也不是文档实体——文档层没有结点实体（见 `isolatedNodes` 的说明）。
+ *
+ *  - `joints`：坐标真的变了的**节点簇**数（一个坐标簇只计 1，不论被多少对象引用）；
+ *  - `members`：几何真的变了的**构件**数（同一根构件多个控制点命中只计 1）；
+ *  - `points`：被改写坐标的**构件控制点引用**数（`points` / `corners` / `vertices`
+ *    各出现一次算一次；面的 `points[0]` 与 `corners[0]` 是同一物理节点但分属两个
+ *    字段，两处都写，因此计 2——与 `GeometryMoveCounts.points` 同一口径）；
+ *  - `links` / `rigidLinks`：有端点坐标被改写的连接 / 刚性连接**条数**；
+ *  - `isolatedNodes`：被改写的孤立锚点条目数；
+ *  - `groupRefs`：被改写的 `Group.nodeRefs` 引用条目数（跨全部组求和）；
+ *  - `splitNodes`：被**拆开**的节点簇数（该坐标上部分引用走了、部分留下）；
+ *  - `mergedNodes`：变换后与某个**未移动**节点簇重合、按 1e-6 m 容差合并的节点簇数
+ *    （合并后写入的是那个已有节点的精确坐标，不再有"两个相差 1e-16 的坐标"）。
+ */
+export interface TransformCounts {
+  readonly joints: number
+  readonly members: number
+  readonly points: number
+  readonly links: number
+  readonly rigidLinks: number
+  readonly isolatedNodes: number
+  readonly groupRefs: number
+  readonly splitNodes: number
+  readonly mergedNodes: number
+}
+
+/** {@link TransformCounts} 的全零值（无对象命中 / 变换后坐标没变时返回它）。 */
+export function emptyTransformCounts(): TransformCounts {
+  return {
+    joints: 0,
+    members: 0,
+    points: 0,
+    links: 0,
+    rigidLinks: 0,
+    isolatedNodes: 0,
+    groupRefs: 0,
+    splitNodes: 0,
+    mergedNodes: 0,
+  }
+}
+
+/**
+ * `transformSelection` 的命令参数（P7.9）。
+ *
+ * 变换矩阵由 `kind` 与对应参数唯一确定：
+ *
+ *  - `translate`：`delta`（米，全局坐标）；
+ *  - `rotate`：`angle`（**度**，右手定则为正）绕 `pivot` 与 `axis`。
+ *
+ * `pivot` 省略 = 选中对象（实际参与变换的节点簇）**包围盒中心**——这是数值面板
+ * 的默认选项，也让"绕自己转"在 API / 工具里有一种确定写法。显式给 `[0,0,0]`
+ * 才是绕全局原点。
+ *
+ * 角度用度而不是弧度：UI、API、工具三处都写度（设计文档 §9），只有内部算
+ * Rodrigues 时才换算；如果在这层收弧度，"界面填 90"与"接口传 90"会表达
+ * 两个完全不同的旋转。
+ */
+export interface TransformCommand {
+  readonly kind: TransformKind
+  readonly targets: TransformTargets
+  /** 联动策略；缺省 `auto`（见 {@link TransformMode}）。 */
+  readonly mode?: TransformMode
+  /** `translate` 的平移量（米，全局坐标）。 */
+  readonly delta?: Point3
+  /** 旋转中心（米）；省略 = 参与变换的节点簇包围盒中心。 */
+  readonly pivot?: Point3
+  /** 旋转轴（任意非零向量，内部归一化）；`rotate` 必填。 */
+  readonly axis?: Point3
+  /** 旋转角（度，右手定则为正）；`rotate` 必填。 */
+  readonly angle?: number
+}
+
+/** 一次成功的变换：分类计数 + 需要用户知道的 warning（不阻断写入）。 */
+export interface TransformResult {
+  readonly counts: TransformCounts
+  readonly warnings: readonly string[]
+}
+
+/**
+ * 变换的**预览**结果（不写文档）。
+ *
+ * UI 的"影响预览"必须与真正执行同源：节点共享关系的判定（哪些节点会拆开、
+ * 会不会与已有节点合并）由 store 算，客户端自己再写一遍必然漂移（设计文档 §3.2）。
+ *
+ * `blocked` 是"如果真的应用会被拒绝"的 error 清单（零长度构件 / 几何退化等）；
+ * 空数组 = 可以应用。它与 `transformSelection` 抛出的拒绝同源（`introducedErrors`）。
+ */
+export interface TransformPreview {
+  readonly counts: TransformCounts
+  readonly warnings: readonly string[]
+  readonly blocked: readonly DocumentIssue[]
+}
+
+/** 构件几何字段（变换与收集坐标共用一份清单，避免两处漏字段）。 */
+const MEMBER_GEOMETRY_FIELDS = ['points', 'corners', 'vertices'] as const
+
+type MemberGeometryField = (typeof MEMBER_GEOMETRY_FIELDS)[number]
+
 /** 替换构件截面引用；`undefined` 表示清除该属性（而不是把键设为 undefined）。 */
 function withSection(member: StructMember, sectionId: number | undefined): StructMember {
   const { sectionId: _omitted, ...rest } = member
@@ -1324,6 +1487,861 @@ function findBy<T extends { readonly id: number }>(
   return entities.find((candidate) => candidate.id === id)
 }
 
+/* ─────────────── 三维变换：节点簇语义与矩阵（P7.9） ─────────────── */
+
+/** 引用一个节点簇的对象（构件控制点 / 连接端点 / 孤立锚点）。 */
+interface TransformNodeRef {
+  readonly kind: 'member' | 'link' | 'rigidLink' | 'isolated'
+  /** 构件 / 连接 / 刚性连接的 id；孤立锚点用它在 `isolatedNodes` 里的下标。 */
+  readonly ownerId: number
+  /** 引用在这次变换里的稳定身份（`m:<id>:points:<i>` 等）。 */
+  readonly refKey: string
+}
+
+/** 一个节点簇：按 {@link nodeKey} 合并后的坐标 + 引用它的全部对象。 */
+interface TransformNodeBucket {
+  readonly key: string
+  readonly point: Point3
+  readonly refs: TransformNodeRef[]
+}
+
+function memberRefKey(memberId: number, field: MemberGeometryField, index: number): string {
+  return `m:${String(memberId)}:${field}:${String(index)}`
+}
+
+function linkRefKey(linkId: number, index: number): string {
+  return `l:${String(linkId)}:${String(index)}`
+}
+
+function rigidLinkRefKey(rigidLinkId: number, index: number): string {
+  return `r:${String(rigidLinkId)}:${String(index)}`
+}
+
+function isolatedRefKey(index: number): string {
+  return `s:${String(index)}`
+}
+
+/**
+ * 收集文档里的**全部节点簇**（坐标按 `nodeKey` 去重）与各自的引用对象。
+ *
+ * 顺序刻意按对象类型分组（构件 → Link → 刚性连接 → 孤立锚点），与
+ * {@link collectJointCoordinates} 一致：错误消息里先列用户刚画过的构件端点。
+ */
+function collectTransformNodeBuckets(document: ProjectDocument): TransformNodeBucket[] {
+  const byKey = new Map<string, TransformNodeBucket>()
+  const add = (point: unknown, ref: TransformNodeRef): void => {
+    if (!isPoint3(point)) return
+    const key = nodeKey(point)
+    const bucket = byKey.get(key)
+    if (bucket === undefined) {
+      byKey.set(key, { key, point: [point[0], point[1], point[2]], refs: [ref] })
+      return
+    }
+    bucket.refs.push(ref)
+  }
+  for (const member of document.members) {
+    for (const field of MEMBER_GEOMETRY_FIELDS) {
+      const list: unknown = member[field]
+      if (!Array.isArray(list)) continue
+      for (let index = 0; index < list.length; index += 1) {
+        add(list[index], {
+          kind: 'member',
+          ownerId: member.id,
+          refKey: memberRefKey(member.id, field, index),
+        })
+      }
+    }
+  }
+  for (const link of document.links ?? []) {
+    const positions: unknown = link.positions
+    if (!Array.isArray(positions)) continue
+    for (let index = 0; index < positions.length; index += 1) {
+      add(positions[index], { kind: 'link', ownerId: link.id, refKey: linkRefKey(link.id, index) })
+    }
+  }
+  for (const rigidLink of document.rigidLinks ?? []) {
+    const positions: unknown = rigidLink.positions
+    if (!Array.isArray(positions)) continue
+    for (let index = 0; index < positions.length; index += 1) {
+      add(positions[index], {
+        kind: 'rigidLink',
+        ownerId: rigidLink.id,
+        refKey: rigidLinkRefKey(rigidLink.id, index),
+      })
+    }
+  }
+  const isolated: unknown = document.isolatedNodes
+  if (Array.isArray(isolated)) {
+    for (let index = 0; index < isolated.length; index += 1) {
+      add(isolated[index], { kind: 'isolated', ownerId: index, refKey: isolatedRefKey(index) })
+    }
+  }
+  return [...byKey.values()]
+}
+
+/** 把未知值读成坐标数组；任何一项不合法就抛可操作错误。 */
+function parseTransformPoints(raw: unknown, field: string): readonly Point3[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(
+      `${field} 必须是非空坐标数组（每项 [x,y,z]，米；按 1e-6 m 容差匹配节点簇），` +
+        `实际 ${describeValue(raw)}。`,
+    )
+  }
+  const points: Point3[] = []
+  for (const [index, candidate] of raw.entries()) {
+    if (!isPoint3(candidate)) {
+      throw new Error(
+        `${field}[${index}]=${describeValue(candidate)} 不是 3 个有限数（米）；` +
+          '请先用 struct.list_joints 查当前文档的节点坐标，不要猜。',
+      )
+    }
+    points.push([candidate[0], candidate[1], candidate[2]])
+  }
+  return points
+}
+
+/** 把未知值读成**非空、不重复的正整数 id** 列表；省略返回 `undefined`。 */
+function parseTransformIds(raw: unknown, field: string): readonly number[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(
+      `${field} 必须是非空正整数数组，实际 ${describeValue(raw)}；` +
+        '省略该字段表示"不按这一类选择"（空数组不是"什么都不动"）。',
+    )
+  }
+  const ids: number[] = []
+  for (const [index, candidate] of raw.entries()) {
+    if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
+      throw new Error(
+        `${field}[${index}]=${describeValue(candidate)} 不是正整数 id；` +
+          '请先用 struct.get_document 查真实 id。',
+      )
+    }
+    if (ids.includes(candidate)) {
+      throw new Error(`${field}[${index}]=${candidate} 与同一批的另一条重复：同一个对象只能出现一次。`)
+    }
+    ids.push(candidate)
+  }
+  return ids
+}
+
+/** 把未知值读成节点簇键数组（`nodeKey` 的字符串形式）。 */
+function parseTransformJointKeys(raw: unknown): readonly string[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(
+      `targets.jointKeys 必须是非空字符串数组（nodeKey），实际 ${describeValue(raw)}；` +
+        '一般请改用 targets.points（坐标数组）。',
+    )
+  }
+  const keys: string[] = []
+  for (const [index, candidate] of raw.entries()) {
+    if (typeof candidate !== 'string' || candidate === '') {
+      throw new Error(`targets.jointKeys[${index}]=${describeValue(candidate)} 不是非空字符串。`)
+    }
+    keys.push(candidate)
+  }
+  return keys
+}
+
+/** 解析后的变换命令（目标已经展开成三类 id 集合 + 显式坐标键）。 */
+interface ParsedTransform {
+  readonly kind: TransformKind
+  readonly mode: TransformMode
+  readonly all: boolean
+  readonly memberIds: ReadonlySet<number>
+  readonly linkIds: ReadonlySet<number>
+  readonly rigidLinkIds: ReadonlySet<number>
+  readonly explicitKeys: ReadonlySet<string>
+  readonly delta: Point3 | undefined
+  readonly pivot: Point3 | undefined
+  readonly axis: Point3 | undefined
+  readonly angle: number | undefined
+}
+
+/**
+ * 校验并解析一次变换命令（**不**读文档结构，只校验命令自身与 id 存在性）。
+ *
+ * 错误消息一律说明"改哪个字段、改成什么"，因为服务端 / 工具 / 界面共用这一份
+ * 消息：错误里出现"出错了"就没人能改对。
+ */
+function parseTransformCommand(document: ProjectDocument, command: unknown): ParsedTransform {
+  if (!isRecord(command)) {
+    throw new Error(
+      '变换需要 { kind, targets, … } 对象：kind = translate | rotate；' +
+        'targets = { memberIds? , linkIds?, points?, all? }。',
+    )
+  }
+  const kind: unknown = command['kind']
+  if (kind !== 'translate' && kind !== 'rotate') {
+    throw new Error(
+      `kind=${describeValue(kind)} 不受支持；可用值：translate（平移）/ rotate（旋转）。` +
+        '原地镜像（mirror）本轮未实现：几何反射会改变截面手性与面角点绕向，' +
+        '镜像改由后续的"镜像复制"能力提供（ADR-0047）。',
+    )
+  }
+  const rawMode: unknown = command['mode'] ?? 'auto'
+  if (rawMode !== 'auto' && rawMode !== 'linked' && rawMode !== 'detach') {
+    throw new Error(
+      `mode=${describeValue(rawMode)} 不受支持；可用值：` +
+        'auto（按"引用该节点的对象是否全选"自动联动 / 拆开）、' +
+        'linked（共享节点的全部引用一起动）、detach（只改选中对象的引用）。',
+    )
+  }
+
+  const targets: unknown = command['targets']
+  if (!isRecord(targets)) {
+    throw new Error(
+      `targets 必须是对象（实际 ${describeValue(targets)}）：` +
+        '{ memberIds?: number[], linkIds?: number[], points?: [x,y,z][], all?: true }。',
+    )
+  }
+  const rawAll: unknown = targets['all']
+  if (rawAll !== undefined && typeof rawAll !== 'boolean') {
+    throw new Error(`targets.all 必须是布尔值，实际 ${describeValue(rawAll)}。`)
+  }
+  const all = rawAll === true
+  const memberIdList = parseTransformIds(targets['memberIds'], 'targets.memberIds')
+  const linkIdList = parseTransformIds(targets['linkIds'], 'targets.linkIds')
+  const pointList = parseTransformPoints(targets['points'], 'targets.points')
+  const jointKeyList = parseTransformJointKeys(targets['jointKeys'])
+  const hasConcrete =
+    memberIdList !== undefined ||
+    linkIdList !== undefined ||
+    pointList !== undefined ||
+    jointKeyList !== undefined
+  if (all && hasConcrete) {
+    throw new Error(
+      'targets 同时给了 all: true 与具体目标：这是两种互斥的选择方式，' +
+        '请只给一种（整个模型用 all: true；部分对象用 memberIds / linkIds / points）。',
+    )
+  }
+  if (!all && !hasConcrete) {
+    throw new Error(
+      '没有选中任何对象：targets 需要 memberIds / linkIds / points / jointKeys 之一，' +
+        '或 all: true（整个模型）。',
+    )
+  }
+
+  const memberIds = new Set<number>()
+  for (const id of memberIdList ?? []) {
+    if (findBy(document.members, id) === undefined) {
+      throw new Error(
+        `targets.memberIds 里有不存在的构件 ${id}（可能已被删除或编号抄错）；` +
+          '请先用 struct.get_document 重新定位构件 id。',
+      )
+    }
+    memberIds.add(id)
+  }
+  const linkIds = new Set<number>()
+  const rigidLinkIds = new Set<number>()
+  for (const id of linkIdList ?? []) {
+    if (findBy(document.links ?? [], id) !== undefined) {
+      linkIds.add(id)
+      continue
+    }
+    if (findBy(document.rigidLinks ?? [], id) !== undefined) {
+      rigidLinkIds.add(id)
+      continue
+    }
+    throw new Error(
+      `targets.linkIds 里有不存在的连接 / 刚性连接 ${id}；` +
+        '连接与刚性连接共用 id 空间，请用 struct.get_document 查真实 id。',
+    )
+  }
+  const explicitKeys = new Set<string>()
+  for (const point of pointList ?? []) explicitKeys.add(nodeKey(point))
+  for (const key of jointKeyList ?? []) explicitKeys.add(key)
+
+  if (kind === 'translate') {
+    const delta: unknown = command['delta']
+    if (!isPoint3(delta)) {
+      throw new Error(
+        `平移需要 delta = [dx, dy, dz]（米，全局坐标；Z 向上），实际 ${describeValue(delta)}。`,
+      )
+    }
+    return {
+      kind,
+      mode: rawMode,
+      all,
+      memberIds,
+      linkIds,
+      rigidLinkIds,
+      explicitKeys,
+      delta: [delta[0], delta[1], delta[2]],
+      pivot: undefined,
+      axis: undefined,
+      angle: undefined,
+    }
+  }
+
+  const rawAngle: unknown = command['angle']
+  if (typeof rawAngle !== 'number' || !Number.isFinite(rawAngle)) {
+    throw new Error(
+      `旋转需要 angle（度，右手定则为正；例如绕竖轴 90° 写 90），实际 ${describeValue(rawAngle)}。`,
+    )
+  }
+  const rawAxis: unknown = command['axis']
+  if (!isPoint3(rawAxis)) {
+    throw new Error(
+      `旋转需要 axis = [ax, ay, az]（任意非零向量；例如绕竖轴转写 [0,0,1]），` +
+        `实际 ${describeValue(rawAxis)}。`,
+    )
+  }
+  const axisLength = Math.hypot(rawAxis[0], rawAxis[1], rawAxis[2])
+  if (!(axisLength > 0)) {
+    throw new Error(
+      '旋转轴 axis 不能是零向量：没有确定的旋转方向。' +
+        '绕全局 X / Y / Z 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+    )
+  }
+  const rawPivot: unknown = command['pivot']
+  let pivot: Point3 | undefined
+  if (rawPivot !== undefined) {
+    if (!isPoint3(rawPivot)) {
+      throw new Error(
+        `pivot 必须是 3 个有限数（米，全局坐标；例如 [0,0,0]），实际 ${describeValue(rawPivot)}；` +
+          '省略 pivot = 选中对象包围盒中心。',
+      )
+    }
+    pivot = [rawPivot[0], rawPivot[1], rawPivot[2]]
+  }
+  return {
+    kind,
+    mode: rawMode,
+    all,
+    memberIds,
+    linkIds,
+    rigidLinkIds,
+    explicitKeys,
+    delta: undefined,
+    pivot,
+    axis: [rawAxis[0], rawAxis[1], rawAxis[2]],
+    angle: rawAngle,
+  }
+}
+
+/** 坐标/向量的仿射变换：`point` 用于坐标，`vector` 用于全局向量（旋转轴偏移）。 */
+interface TransformMapper {
+  readonly point: (point: Point3) => Point3
+  /**
+   * 旋转时把**全局向量**（构件端部刚臂偏移 `offsets`）一起转；平移不改变偏移。
+   *
+   * 为什么偏移要跟着转：端面位置是"节点坐标 + 偏移"，刚性旋转构件时端面必须
+   * 跟着构件转，否则旋转后刚臂会指向一个与构件无关的方向。
+   */
+  readonly vector?: (vector: Point3) => Point3
+}
+
+function translationMapper(delta: Point3): TransformMapper {
+  return {
+    point: (point) => [point[0] + delta[0], point[1] + delta[1], point[2] + delta[2]],
+  }
+}
+
+/**
+ * 把 `Math.cos/sin` 在 0 / ±1 附近的结果**吸附到精确值**。
+ *
+ * 结构里的旋转绝大多数是 90° / 180° 的倍数，而这些角的 cos/sin 数学上就是
+ * 0 / ±1；JS 的 `Math.cos(Math.PI / 2)` 是 6.1e-17，代进 Rodrigues 会让
+ * `(3,0,4)` 变成 `(1.8e-16,3,4)`——坐标在文档里显示成 `1.8e-16`，用户会以为
+ * 几何坏了，导出 / diff 也平白多出一处"改了 1e-16"。
+ *
+ * 阈值 1e-15 远大于双精度在 0 附近的舍入误差（~1e-17）、远小于任何工程角度
+ * 的正弦（0.001° 也有 1.7e-5），因此只吸收"本来应该是 0 / ±1"的数值噪声。
+ */
+function snapTrig(value: number): number {
+  if (Math.abs(value) < 1e-15) return 0
+  if (Math.abs(value - 1) < 1e-15) return 1
+  if (Math.abs(value + 1) < 1e-15) return -1
+  return value
+}
+
+/** 绕任意轴旋转（Rodrigues 公式）；`axis` 已经过非零校验，这里归一化。 */
+function rotationMapper(pivot: Point3, axis: Point3, angleDegrees: number): TransformMapper {
+  const length = Math.hypot(axis[0], axis[1], axis[2])
+  const k: Point3 = [axis[0] / length, axis[1] / length, axis[2] / length]
+  const radians = (angleDegrees * Math.PI) / 180
+  const cos = snapTrig(Math.cos(radians))
+  const sin = snapTrig(Math.sin(radians))
+  const rotate = (vector: Point3): Point3 => {
+    const dot = k[0] * vector[0] + k[1] * vector[1] + k[2] * vector[2]
+    const crossX = k[1] * vector[2] - k[2] * vector[1]
+    const crossY = k[2] * vector[0] - k[0] * vector[2]
+    const crossZ = k[0] * vector[1] - k[1] * vector[0]
+    const scale = dot * (1 - cos)
+    return [
+      vector[0] * cos + crossX * sin + k[0] * scale,
+      vector[1] * cos + crossY * sin + k[1] * scale,
+      vector[2] * cos + crossZ * sin + k[2] * scale,
+    ]
+  }
+  return {
+    point: (point) => {
+      const rotated = rotate([
+        point[0] - pivot[0],
+        point[1] - pivot[1],
+        point[2] - pivot[2],
+      ])
+      return [pivot[0] + rotated[0], pivot[1] + rotated[1], pivot[2] + rotated[2]]
+    },
+    vector: rotate,
+  }
+}
+
+/** 一组点的包围盒中心；没有点时返回 `undefined`（调用方给出可操作错误）。 */
+function boundingBoxCenter(points: readonly Point3[]): Point3 | undefined {
+  if (points.length === 0) return undefined
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (const point of points) {
+    minX = Math.min(minX, point[0])
+    minY = Math.min(minY, point[1])
+    minZ = Math.min(minZ, point[2])
+    maxX = Math.max(maxX, point[0])
+    maxY = Math.max(maxY, point[1])
+    maxZ = Math.max(maxZ, point[2])
+  }
+  return [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2]
+}
+
+/** 按 `nodeKey` 去重（合并后两个锚点可能落到同一坐标，文档里只保留一条）。 */
+function dedupeNodePoints(points: readonly Point3[]): readonly Point3[] {
+  const seen = new Set<string>()
+  const out: Point3[] = []
+  for (const point of points) {
+    const key = nodeKey(point)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(point)
+  }
+  return out
+}
+
+/** 构件的全部控制点是否都在这轮变换里改了坐标（= 整根刚性变换）。 */
+function memberRigidlyMoved(
+  member: StructMember,
+  newPointByRef: ReadonlyMap<string, Point3>,
+): boolean {
+  let occurrences = 0
+  for (const field of MEMBER_GEOMETRY_FIELDS) {
+    const list: unknown = member[field]
+    if (!Array.isArray(list)) continue
+    for (let index = 0; index < list.length; index += 1) {
+      occurrences += 1
+      if (!newPointByRef.has(memberRefKey(member.id, field, index))) return false
+    }
+  }
+  return occurrences > 0
+}
+
+/**
+ * 重写一根构件的几何（`points` / `corners` / `vertices`），返回新构件与改写的
+ * 控制点引用数；没有任何引用命中时返回 `undefined`（保持原对象，避免给快照造
+ * 无意义的新数组）。
+ */
+function rewriteMemberGeometry(
+  member: StructMember,
+  newPointByRef: ReadonlyMap<string, Point3>,
+  mapVector: ((vector: Point3) => Point3) | undefined,
+): { readonly member: StructMember; readonly points: number } | undefined {
+  let points = 0
+  const rewriteList = (field: MemberGeometryField): readonly Point3[] | undefined => {
+    const list: unknown = member[field]
+    if (!Array.isArray(list)) return undefined
+    let touched = 0
+    const next = list.map((point, index) => {
+      if (!isPoint3(point)) return point
+      const replacement = newPointByRef.get(memberRefKey(member.id, field, index))
+      if (replacement === undefined) return point
+      touched += 1
+      return replacement
+    })
+    if (touched === 0) return undefined
+    points += touched
+    return next
+  }
+  const nextPoints = rewriteList('points')
+  const nextCorners = rewriteList('corners')
+  const nextVertices = rewriteList('vertices')
+  if (points === 0) return undefined
+
+  // 只有整根构件刚性变换时端部刚臂才跟着转：只移动一端（拆开共享节点）时构件
+  // 形状已被改变，此时旋转偏移会让端面跑到一个与两端几何无关的位置。
+  let nextOffsets = member.offsets
+  const currentOffsets = member.offsets
+  if (mapVector !== undefined && memberRigidlyMoved(member, newPointByRef)) {
+    const i = isPoint3(currentOffsets?.i) ? mapVector(currentOffsets.i) : undefined
+    const j = isPoint3(currentOffsets?.j) ? mapVector(currentOffsets.j) : undefined
+    if (i !== undefined || j !== undefined) {
+      nextOffsets = {
+        ...(i === undefined ? {} : { i }),
+        ...(j === undefined ? {} : { j }),
+      }
+    }
+  }
+
+  return {
+    member: {
+      ...member,
+      // 与 `translateMemberGeometry` 同一立场：可选的 `points` / `corners` /
+      // `vertices` 不能在省略时写成 `undefined`，否则快照往返会多出一个键。
+      ...(nextPoints === undefined ? {} : { points: nextPoints }),
+      // 上面只逐项替换**原有数组**的元素、不增删，因此形状（3 / 4 个角点）不变，
+      // 收窄成 `SurfaceCorners` 是安全的。
+      ...(nextCorners === undefined ? {} : { corners: nextCorners as SurfaceCorners }),
+      ...(nextVertices === undefined ? {} : { vertices: nextVertices }),
+      ...(nextOffsets === undefined || nextOffsets === currentOffsets
+        ? {}
+        : { offsets: nextOffsets }),
+    },
+    points,
+  }
+}
+
+/** 重写一条 Link / 刚性连接的两端坐标；两端都没命中返回 `undefined`。 */
+function rewriteTransformPositions(
+  positions: unknown,
+  refKeyOf: (index: number) => string,
+  newPointByRef: ReadonlyMap<string, Point3>,
+): readonly [Point3, Point3] | undefined {
+  if (!Array.isArray(positions) || positions.length !== 2) return undefined
+  const first = positions[0]
+  const second = positions[1]
+  if (!isPoint3(first) || !isPoint3(second)) return undefined
+  const nextFirst = newPointByRef.get(refKeyOf(0)) ?? first
+  const nextSecond = newPointByRef.get(refKeyOf(1)) ?? second
+  if (nextFirst === first && nextSecond === second) return undefined
+  return [
+    [nextFirst[0], nextFirst[1], nextFirst[2]],
+    [nextSecond[0], nextSecond[1], nextSecond[2]],
+  ]
+}
+
+/** 一次变换的内部计划：文档、计数、warning 与拒绝清单（不写 store）。 */
+interface TransformPlanInternal {
+  readonly kind: TransformKind
+  readonly counts: TransformCounts
+  readonly warnings: readonly string[]
+  readonly blocked: readonly DocumentIssue[]
+  /** 变换后的文档；`changed: false` 时与输入是同一个对象。 */
+  readonly document: ProjectDocument
+  readonly changedMemberIds: readonly number[]
+  readonly changed: boolean
+}
+
+/**
+ * 三维变换的**核心计划**：展开节点簇 → 按联动策略决定谁动 → 应用矩阵 →
+ * 重写文档 → 预检。
+ *
+ * 纯函数、不碰 store：`previewTransform`（预览）与 `transformSelection`（写入）
+ * 共用这一份判定，界面自己再算一遍"会拆开几个节点"必然与执行结果漂移。
+ *
+ * ## 节点簇的移动判定（设计文档 §8.2）
+ *
+ * 每个坐标簇只问两个问题：**谁引用了它**、**这些引用里谁被选中**。
+ *  - 显式选中该坐标（`points` / `jointKeys`）→ 全部引用一起动；
+ *  - `linked`：任一引用被选中 → 全部引用一起动；
+ *  - `auto`：全部引用被选中 → 一起动；只有部分 → 只改选中对象的引用（拆开）；
+ *  - `detach`：只改选中对象的引用（未选中的留在原坐标）。
+ *
+ * **孤立锚点**（`isolatedNodes`）不参与"是否全选"的判定，它跟随所在坐标簇：
+ * 它不是分析对象、没有独立的选择语义，留一个旧坐标的锚点在原地只会让人以为
+ * 那里还有一个结点。
+ */
+function planTransform(document: ProjectDocument, command: unknown): TransformPlanInternal {
+  const parsed = parseTransformCommand(document, command)
+  const buckets = collectTransformNodeBuckets(document)
+  const bucketByKey = new Map(buckets.map((bucket) => [bucket.key, bucket]))
+  for (const key of parsed.explicitKeys) {
+    if (bucketByKey.has(key)) continue
+    throw new Error(
+      `显式选中的节点（${key}）不存在：按 1e-6 m 容差没有匹配到任何坐标簇。` +
+        jointHint(document),
+    )
+  }
+
+  const isSelected = (ref: TransformNodeRef): boolean => {
+    if (parsed.all) return true
+    if (ref.kind === 'member') return parsed.memberIds.has(ref.ownerId)
+    if (ref.kind === 'link') return parsed.linkIds.has(ref.ownerId)
+    if (ref.kind === 'rigidLink') return parsed.rigidLinkIds.has(ref.ownerId)
+    // 孤立锚点没有独立选择语义（见 planTransform 的说明）。
+    return false
+  }
+
+  /** 每个坐标簇：是否整体移动、以及部分移动时真正改坐标的引用。 */
+  const bucketAllMove = new Map<string, boolean>()
+  const bucketSelectedRefs = new Map<string, readonly TransformNodeRef[]>()
+  for (const bucket of buckets) {
+    const explicit = parsed.explicitKeys.has(bucket.key)
+    const governed = bucket.refs.filter((ref) => ref.kind !== 'isolated')
+    const selected = governed.filter(isSelected)
+    let allMove = false
+    if (explicit) allMove = true
+    // 只有孤立锚点的坐标簇：它不是分析对象、没有独立选择语义，只有 `all: true`
+    // 或显式选中该坐标才移动（`linked` / `auto` 在这里没有"引用对象"可选）。
+    else if (governed.length === 0) allMove = parsed.all
+    else if (parsed.mode === 'linked') allMove = selected.length > 0
+    else if (parsed.mode === 'auto') allMove = selected.length === governed.length
+    // detach：无论选中多少，都只改选中的引用（allMove 保持 false）。
+    bucketAllMove.set(bucket.key, allMove)
+    bucketSelectedRefs.set(bucket.key, selected)
+  }
+
+  const candidates = buckets.filter(
+    (bucket) =>
+      bucketAllMove.get(bucket.key) === true ||
+      (bucketSelectedRefs.get(bucket.key)?.length ?? 0) > 0,
+  )
+  if (candidates.length === 0 && buckets.length > 0) {
+    throw new Error(
+      '选中对象没有可用的控制点：它们没有几何（`points` / `corners` / `vertices` 都读不到），' +
+        '无法确定要移动哪些节点。请先补好几何，或改用 targets.points 指定节点坐标。',
+    )
+  }
+
+  let pivot = parsed.pivot
+  if (parsed.kind === 'rotate' && pivot === undefined) {
+    pivot = boundingBoxCenter(candidates.map((bucket) => bucket.point))
+    if (pivot === undefined) {
+      throw new Error(
+        '选中对象没有可用的节点坐标，算不出包围盒中心作为旋转中心；请显式给 pivot（米）。',
+      )
+    }
+  }
+  const mapper: TransformMapper =
+    parsed.kind === 'translate'
+      ? translationMapper(parsed.delta ?? [0, 0, 0])
+      : rotationMapper(pivot ?? [0, 0, 0], parsed.axis ?? [0, 0, 1], parsed.angle ?? 0)
+
+  // 坐标簇按 `nodeKey` 判断"是否真的动了"：容差内的微小移动（镜像面内的点、
+  // 旋转轴上的点）不写进文档，避免制造 1e-16 级噪声与假的撤销步。
+  const actualMoves: { readonly bucket: TransformNodeBucket; readonly next: Point3 }[] = []
+  for (const bucket of candidates) {
+    const next = mapper.point(bucket.point)
+    if (nodeKey(next) === bucket.key) continue
+    actualMoves.push({ bucket, next })
+  }
+  const movedKeys = new Set(actualMoves.map((move) => move.bucket.key))
+
+  // 变换后仍然存在的旧坐标：没动的簇，以及"部分拆开"时留在原处的旧坐标。
+  // 新坐标落在这些坐标上 = 与已有节点重合（1e-6 m 容差），合并到已有精确坐标。
+  const occupied = new Map<string, Point3>()
+  for (const bucket of buckets) {
+    if (!movedKeys.has(bucket.key)) {
+      occupied.set(bucket.key, bucket.point)
+      continue
+    }
+    if (bucketAllMove.get(bucket.key) === true) continue
+    const governed = bucket.refs.filter((ref) => ref.kind !== 'isolated')
+    if (governed.some((ref) => !isSelected(ref))) occupied.set(bucket.key, bucket.point)
+  }
+
+  let mergedNodes = 0
+  const finalPointByKey = new Map<string, Point3>()
+  for (const move of actualMoves) {
+    const nextKey = nodeKey(move.next)
+    const existing = occupied.get(nextKey)
+    if (existing !== undefined) {
+      mergedNodes += 1
+      finalPointByKey.set(move.bucket.key, existing)
+      continue
+    }
+    finalPointByKey.set(move.bucket.key, move.next)
+  }
+
+  // 真正改坐标的引用：整体移动 = 全部引用；部分移动 = 选中引用 + 孤立锚点。
+  const movingRefKeys = new Set<string>()
+  let splitNodes = 0
+  for (const move of actualMoves) {
+    const allMove = bucketAllMove.get(move.bucket.key) === true
+    if (!allMove) {
+      const governed = move.bucket.refs.filter((ref) => ref.kind !== 'isolated')
+      if (governed.some((ref) => !isSelected(ref))) splitNodes += 1
+      for (const ref of bucketSelectedRefs.get(move.bucket.key) ?? []) {
+        movingRefKeys.add(ref.refKey)
+      }
+    } else {
+      for (const ref of move.bucket.refs) movingRefKeys.add(ref.refKey)
+    }
+    for (const ref of move.bucket.refs) {
+      if (ref.kind === 'isolated') movingRefKeys.add(ref.refKey)
+    }
+  }
+
+  const newPointByRef = new Map<string, Point3>()
+  for (const move of actualMoves) {
+    const next = finalPointByKey.get(move.bucket.key)
+    if (next === undefined) continue
+    for (const ref of move.bucket.refs) {
+      if (movingRefKeys.has(ref.refKey)) newPointByRef.set(ref.refKey, next)
+    }
+  }
+
+  // ── 重写构件几何 ──
+  const changedMemberIds: number[] = []
+  let points = 0
+  const nextMembers = document.members.map((member) => {
+    const rewritten = rewriteMemberGeometry(member, newPointByRef, mapper.vector)
+    if (rewritten === undefined) return member
+    changedMemberIds.push(member.id)
+    points += rewritten.points
+    return rewritten.member
+  })
+
+  // ── 重写连接 / 刚性连接端点 ──
+  let links = 0
+  const nextLinks = (document.links ?? []).map((link) => {
+    const positions = rewriteTransformPositions(link.positions, (index) =>
+      linkRefKey(link.id, index),
+    newPointByRef)
+    if (positions === undefined) return link
+    links += 1
+    return { ...link, positions }
+  })
+  let rigidLinks = 0
+  const nextRigidLinks = (document.rigidLinks ?? []).map((rigidLink) => {
+    const positions = rewriteTransformPositions(rigidLink.positions, (index) =>
+      rigidLinkRefKey(rigidLink.id, index),
+    newPointByRef)
+    if (positions === undefined) return rigidLink
+    rigidLinks += 1
+    return { ...rigidLink, positions }
+  })
+
+  // ── 重写孤立锚点（跟随所在坐标簇；合并后去重） ──
+  let isolatedNodes = 0
+  const isolatedSource = document.isolatedNodes ?? []
+  const nextIsolated = isolatedSource.map((point, index) => {
+    if (!isPoint3(point)) return point
+    const replacement = newPointByRef.get(isolatedRefKey(index))
+    if (replacement === undefined) return point
+    isolatedNodes += 1
+    return replacement
+  })
+
+  // ── 重写所有组的节点引用（坐标引用必须跟着坐标走，否则悬空） ──
+  let groupRefs = 0
+  const rewriteGroup = (group: Group): Group => {
+    const refs = validNodeRefsOf(group)
+    if (refs.length === 0) return group
+    let touched = false
+    const next = refs.map((point) => {
+      const replacement = finalPointByKey.get(nodeKey(point))
+      if (replacement === undefined) return point
+      touched = true
+      groupRefs += 1
+      return replacement
+    })
+    if (!touched) return group
+    return withGroupNodeRefs(group, next)
+  }
+  const nextGroups = document.groups.map(rewriteGroup)
+  const groupsChanged = nextGroups.some((group, index) => group !== document.groups[index])
+
+  const nextDocument: ProjectDocument = {
+    ...document,
+    ...(changedMemberIds.length === 0 ? {} : { members: nextMembers }),
+    ...(links === 0 ? {} : { links: nextLinks }),
+    ...(rigidLinks === 0 ? {} : { rigidLinks: nextRigidLinks }),
+    ...(isolatedNodes === 0 ? {} : { isolatedNodes: dedupeNodePoints(nextIsolated) }),
+    ...(groupsChanged ? { groups: nextGroups } : {}),
+  }
+
+  const counts: TransformCounts = {
+    joints: actualMoves.length,
+    members: changedMemberIds.length,
+    points,
+    links,
+    rigidLinks,
+    isolatedNodes,
+    groupRefs,
+    splitNodes,
+    mergedNodes,
+  }
+  const changed = counts.joints > 0
+  const warnings: string[] = []
+  if (!changed) {
+    warnings.push(
+      buckets.length === 0
+        ? '当前文档里还没有任何节点（joint）：请先画构件或点出节点，再变换。'
+        : parsed.kind === 'translate'
+          ? '平移后没有节点改变坐标（平移量为 0）：没有对象移动，不占撤销步。'
+          : `旋转 ${String(parsed.angle ?? 0)}° 没有改变任何节点坐标` +
+              '（角度为 0，或选中对象都落在旋转轴上）：没有对象移动，不占撤销步。',
+    )
+  }
+  if (mergedNodes > 0) {
+    warnings.push(
+      `变换后有 ${String(mergedNodes)} 个节点与已有节点重合，已按 1e-6 m 容差合并到已有坐标。`,
+    )
+  }
+  if (splitNodes > 0) {
+    warnings.push(
+      `有 ${String(splitNodes)} 个共享节点被拆开：未选中的对象留在原坐标，` +
+        '选中的对象移到新坐标（撤销一步可整体回退）。',
+    )
+  }
+  return {
+    kind: parsed.kind,
+    counts,
+    warnings,
+    blocked: changed ? introducedErrors(document, nextDocument) : [],
+    document: changed ? nextDocument : document,
+    changedMemberIds,
+    changed,
+  }
+}
+
+/**
+ * 预览一次三维变换：**不写文档、不占撤销步、不发事件**。
+ *
+ * 与 `transformSelection` 共用 {@link planTransform}：UI 的"移动 N 构件；拆开 M
+ * 处共享节点；与 K 个节点合并"必须与真正执行同源，否则预览与实际结果迟早分叉。
+ *
+ * @throws 参数非法 / 目标不存在 / 选中对象没有可用几何时抛出（与执行同一条消息）。
+ */
+export function previewTransform(document: ProjectDocument, command: unknown): TransformPreview {
+  const plan = planTransform(document, command)
+  return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
+}
+
+/** 变换被拒绝的可操作消息（说明整条回滚、列出新出现的 error）。 */
+function transformRejected(action: string, errors: readonly DocumentIssue[]): Error {
+  return new Error(
+    `${action}被拒绝：变换后文档会新出现 ${String(errors.length)} 个 error` +
+      '（零长度构件 / 几何退化等），已整条回滚，文档与撤销栈都没有变化：\n' +
+      errors
+        .slice(0, 6)
+        .map((issue) => `- ${issue.code}: ${issue.message}`)
+        .join('\n') +
+      (errors.length > 6 ? `\n…另有 ${String(errors.length - 6)} 项。` : '') +
+      '\n请换一个位移 / 旋转角 / 选择集，或先修好相关几何再试。',
+  )
+}
+
+/**
+ * 变换命令的中文标签（store 撤销栈与演示历史的**同一份**文案）。
+ *
+ * 口径与 {@link TransformCounts} 对齐：构件数为 0（只动了连接 / 锚点）时按
+ * 节点数说，避免出现"移动 0 个构件"这种看不懂的标签。
+ */
+export function transformCommandLabel(kind: TransformKind, counts: TransformCounts): string {
+  const action = kind === 'rotate' ? '旋转' : '移动'
+  const subject =
+    counts.members > 0
+      ? `${String(counts.members)} 个构件`
+      : `${String(counts.joints)} 个节点`
+  const split = counts.splitNodes > 0 ? `（拆开 ${String(counts.splitNodes)} 节点）` : ''
+  return `${action} ${subject}${split}`
+}
+
 /* ─────────────────── 通用编组成员关系（ADR-0035） ─────────────────── */
 
 /**
@@ -2313,6 +3331,81 @@ export class StructModelStore {
       }),
     )
     return counts
+  }
+
+  /**
+   * **三维变换（P7.9）**：平移 / 旋转选中的构件、节点或连接——一条命令 = 一步撤销。
+   *
+   * ## 操作单位是节点簇，不是构件
+   *
+   * 文档层的节点是按坐标合并出来的坐标簇（见 `ProjectDocument.isolatedNodes` 的
+   * 技术债说明）。变换必须先把它**展开成节点簇集合**，再按 `mode` 决定每个坐标
+   * 上哪些引用跟着走（{@link TransformMode} / 设计文档 §8.2）：
+   *
+   *  - `auto`：引用该节点的对象**全部**在选中集 → 整块刚性移动；只有部分 →
+   *    只改选中对象的引用（共享节点被拆开）；节点被显式选中 → 全部引用一起动；
+   *  - `linked`：任一引用被选中 → 该坐标上的全部引用一起动；
+   *  - `detach`：只改选中对象的引用，未选中的留在原坐标。
+   *
+   * 构件只移动一端时，共享的那个坐标在文档里就分裂成"老坐标（未选对象）"与
+   * "新坐标（选中对象）"两簇——这正是"把一根梁从柱顶挪开"想要的结果。
+   *
+   * ## 会重写什么
+   *
+   * 构件几何（`points` / `corners` / `vertices`，旋转时还有刚性变换后的端部
+   * 刚臂 `offsets`）、`DocumentLink` / `DocumentRigidLink` 的 `positions`、
+   * `isolatedNodes`、**所有 `Group.nodeRefs`**（坐标引用不跟着改就会悬空，P7.4
+   * 的 warning）。支座与结点荷载锚在**构件端**（`SupportTarget` 只允许
+   * `member-end`），构件端随节点走，因此它们自动跟随——不要重复移动。
+   *
+   * ## 预检与回滚
+   *
+   * 写前用 `validateProjectDocument` 比较**新引入**的 error（零长度构件 / 几何
+   * 退化 / 重复或悬空引用）：有则整条拒绝，文档与撤销栈都不变。只比较"新增"
+   * 而不是"全部 error"，是为了让 editable 打开的坏文档也能被移动修好。
+   *
+   * ## 计数
+   *
+   * 见 {@link TransformCounts}（节点簇 / 构件 / 控制点引用 / 连接 / 刚性连接 /
+   * 孤立锚点 / 组引用 / 拆开 / 合并）。
+   *
+   * @throws 命令非法 / 目标不存在 / 变换后新出现 error 时抛出（消息可操作）。
+   */
+  transformSelection(command: TransformCommand): TransformResult {
+    const before = this.#doc
+    const plan = planTransform(before, command)
+    if (plan.blocked.length > 0) {
+      throw transformRejected(
+        transformCommandLabel(plan.kind, plan.counts),
+        plan.blocked,
+      )
+    }
+    // 没有对象真的移动时不占撤销步（与 `moveJoint` / `translateMembers` 同口径）。
+    if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
+
+    const label = transformCommandLabel(plan.kind, plan.counts)
+    const refreshIds = [...plan.changedMemberIds]
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = plan.document
+        this.#refreshAfterMemberEdit(refreshIds)
+        return () => {
+          this.#doc = before
+          this.#refreshAfterMemberEdit(refreshIds)
+        }
+      }),
+    )
+    return { counts: plan.counts, warnings: plan.warnings }
+  }
+
+  /**
+   * 预览一次变换（不写文档、不占撤销步、不发 `document-changed`）。
+   *
+   * UI 的"影响预览"读这一份：哪些节点会拆开、会不会与已有节点合并，都必须由
+   * 与执行**同一个**判定给出（见 {@link previewTransform}）。
+   */
+  previewTransform(command: TransformCommand): TransformPreview {
+    return previewTransform(this.#doc, command)
   }
 
   /**

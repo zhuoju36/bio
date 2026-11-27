@@ -161,7 +161,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：13 个编辑工具，名字与顺序稳定；三个只读 + 八个可逆 + undo/redo', () => {
+test('工具表：14 个编辑工具，名字与顺序稳定；三个只读 + 九个可逆 + undo/redo', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -171,6 +171,7 @@ test('工具表：13 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.list_loads:read',
       'struct.move_joint:reversible',
       'struct.translate_members:reversible',
+      'struct.rotate_members:reversible',
       'struct.update_member:reversible',
       'struct.update_members:reversible',
       'struct.delete_members:reversible',
@@ -499,6 +500,7 @@ test('工具 schema：move_joint / translate_members / list_joints 的必填参�
   const harness = createHarness()
   const move = toolNamed(harness, 'struct.move_joint')
   const translate = toolNamed(harness, 'struct.translate_members')
+  const rotate = toolNamed(harness, 'struct.rotate_members')
   const list = toolNamed(harness, 'struct.list_joints')
 
   assert.equal(move.impact, 'reversible')
@@ -517,6 +519,19 @@ test('工具 schema：move_joint / translate_members / list_joints 的必填参�
   assert.doesNotMatch(move.description, /结点/)
   assert.match(translate.description, /整体平移/)
   assert.match(translate.description, /省略 ids/)
+  // 旋转工具（P7.9）：轴与角度必填，pivot / mode 可选；描述写明单位、pivot 默认
+  // 与"本轮不做镜像"。
+  assert.equal(rotate.impact, 'reversible')
+  assert.equal(rotate.parameters['axis']?.required, true)
+  assert.equal(rotate.parameters['angle']?.required, true)
+  assert.notEqual(rotate.parameters['pivot']?.required, true, 'pivot 省略 = 包围盒中心')
+  assert.notEqual(rotate.parameters['mode']?.required, true)
+  assert.match(rotate.description, /度/)
+  assert.match(rotate.description, /包围盒中心/)
+  assert.match(rotate.description, /镜像/)
+  assert.match(rotate.description, /共享节点/)
+  assert.doesNotMatch(rotate.description, /结点/)
+  assert.notEqual(translate.parameters['mode']?.required, true, 'translate 的 mode 可选')
 })
 
 test('preview：translate_members 省略 ids 给出"将平移 N 个构件、…"的可读摘要', () => {
@@ -710,6 +725,192 @@ test('execute：ids 只平移指定构件；空 ids / 未知节点 / 未知构�
   })
   assert.equal(missingMember.ok, false)
   if (!missingMember.ok) assert.match(missingMember.error, /不存在的构件 99/)
+})
+
+test('preview：rotate_members 给出角度 / 轴 / 旋转中心与拆开计数', () => {
+  const harness = createHarness()
+  const preview = toolNamed(harness, 'struct.rotate_members').preview?.({
+    ids: [1],
+    axis: [0, 0, 1],
+    angle: 90,
+  })
+  assert.ok(preview)
+  assert.equal(preview.target, '构件 #1')
+  assert.ok(preview.changes?.some((change) => change.field === '角度' && change.to === '90°'))
+  assert.ok(preview.changes?.some((change) => change.field === '旋转轴'))
+  assert.ok(
+    preview.changes?.some(
+      (change) => change.field === '旋转中心' && /包围盒中心/.test(String(change.to ?? '')),
+    ),
+  )
+  assert.match(preview.impact ?? '', /旋转 1 个构件/)
+  assert.match(preview.impact ?? '', /一步撤销/)
+  assert.match(preview.impact ?? '', /过期/)
+})
+
+test('execute：rotate_members 绕竖轴 90°（度），保长、1 步历史、标签可读', async () => {
+  const harness = createHarness()
+  const result = await call(harness, 'struct.rotate_members', {
+    ids: [1],
+    axis: [0, 0, 1],
+    angle: 90,
+    pivot: [0, 0, 0],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result))
+  if (!result.ok) return
+  const counts = result.value['counts'] as Record<string, number>
+  assert.equal(counts['members'], 1)
+  assert.equal(counts['joints'], 1, '(0,0,0) 落在旋转轴上不动，只有远端改坐标')
+  assert.equal(counts['splitNodes'], 0, '两根梁不共享节点，旋转不拆开任何节点')
+  assert.equal(result.value['recorded'], true)
+  assert.equal(undoSteps(harness), 1)
+  assert.equal(harness.session.historyState().undoLabel, '旋转 1 个构件')
+  const document = harness.workbench.document()
+  // 绕 Z 轴 90°：(x,y) → (−y,x)；三角函数吸附到精确值，坐标里不出现 1e-16。
+  assert.deepEqual(document.members[0]?.points, [
+    [0, 0, 0],
+    [0, 6, 0],
+  ])
+  assert.deepEqual(document.members[1]?.points, [
+    [0, 4, 0],
+    [6, 4, 0],
+  ])
+  const undone = await call(harness, 'struct.undo', {})
+  assert.equal(undone.ok, true)
+  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+    [0, 0, 0],
+    [6, 0, 0],
+  ])
+})
+
+test('rotate_members：空 ids / 零轴 / 不存在的构件 → 领域失败，不写不记步', async () => {
+  const harness = createHarness()
+  const before = harness.workbench.document()
+  const empty = await call(harness, 'struct.rotate_members', {
+    ids: [],
+    axis: [0, 0, 1],
+    angle: 90,
+  })
+  assert.equal(empty.ok, false)
+  if (!empty.ok) assert.match(empty.error, /省略/)
+
+  const zeroAxis = await call(harness, 'struct.rotate_members', {
+    axis: [0, 0, 0],
+    angle: 90,
+  })
+  assert.equal(zeroAxis.ok, false)
+  if (!zeroAxis.ok) assert.match(zeroAxis.error, /零向量/)
+
+  const missing = await call(harness, 'struct.rotate_members', {
+    ids: [99],
+    axis: [0, 0, 1],
+    angle: 90,
+  })
+  assert.equal(missing.ok, false)
+  if (!missing.ok) assert.match(missing.error, /不存在的构件 99/)
+
+  assert.equal(undoSteps(harness), 0, '失败的调用不占历史')
+  assert.deepEqual(harness.workbench.document(), before)
+})
+
+/** 两根柱 + 一根梁共享 (0,0,4)：给"联动 / 拆开"两种语义用。 */
+function sharedNodeDocument(): ProjectDocument {
+  const document = baseDocument()
+  return {
+    ...document,
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        name: 'C1',
+        sectionId: SECTION_1.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [0, 0, 4],
+        ],
+      },
+      {
+        id: 2,
+        kind: 'frame',
+        name: 'B1',
+        sectionId: SECTION_1.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 4],
+          [3, 0, 4],
+        ],
+      },
+    ],
+    patterns: [],
+  }
+}
+
+test('translate_members + mode：不带 mode = 旧语义（只改这些构件，连接/锚点不动）', async () => {
+  const harness = createHarness(sharedNodeDocument())
+  const result = await call(harness, 'struct.translate_members', {
+    ids: [2],
+    dx: 0,
+    dy: 0,
+    dz: 1,
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (!result.ok) return
+  const counts = result.value['counts'] as Record<string, number>
+  assert.equal(counts['members'], 1)
+  assert.equal(counts['joints'], undefined, '旧语义没有节点簇计数')
+  assert.equal(harness.session.historyState().undoLabel, '平移 1 个构件')
+  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+})
+
+test('translate_members + mode=auto：只改选中对象并用拆开计数如实报告', async () => {
+  const harness = createHarness(sharedNodeDocument())
+  const result = await call(harness, 'struct.translate_members', {
+    ids: [2],
+    dx: 0,
+    dy: 0,
+    dz: 1,
+    mode: 'auto',
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (!result.ok) return
+  const counts = result.value['counts'] as Record<string, number>
+  assert.equal(counts['members'], 1)
+  assert.equal(counts['joints'], 2, '梁的两个端点坐标都变了')
+  assert.equal(counts['splitNodes'], 1, '梁端从柱顶拆开')
+  assert.equal(harness.session.historyState().undoLabel, '移动 1 个构件（拆开 1 节点）')
+  assert.deepEqual(harness.workbench.document().members[1]?.points, [
+    [0, 0, 5],
+    [3, 0, 5],
+  ])
+  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+    [0, 0, 0],
+    [0, 0, 4],
+  ])
+})
+
+test('translate_members + mode=linked：共享坐标上的全部引用一起跟随（柱被拉长）', async () => {
+  const harness = createHarness(sharedNodeDocument())
+  const result = await call(harness, 'struct.translate_members', {
+    ids: [2],
+    dx: 0,
+    dy: 0,
+    dz: 1,
+    mode: 'linked',
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (!result.ok) return
+  const counts = result.value['counts'] as Record<string, number>
+  assert.equal(counts['members'], 2)
+  assert.equal(counts['splitNodes'], 0)
+  assert.equal(harness.session.historyState().undoLabel, '移动 2 个构件')
+  assert.deepEqual(harness.workbench.document().members[0]?.points, [
+    [0, 0, 0],
+    [0, 0, 5],
+  ])
 })
 
 test('锁定：几何移动工具被拒，list_joints 只读仍可用', async () => {

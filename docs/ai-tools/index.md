@@ -8,9 +8,9 @@
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
-| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 25 |
+| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 26 |
 | [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 11 |
-| [几何移动：整体平移 vs 节点移动 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 9 |
+| [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 10 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 只能新建 frame，面/体块需在工作台或导入。 | 9 |
 | [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层、能增删样式里的荷载，不能建改工况/组合。 | 8 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 支座锚在构件端，Link 是两点弹簧，刚性连接是两点 MPC；当前 AI 工具面只读不写，编辑在工作台/HTTP。 | 6 |
@@ -19,7 +19,7 @@
 | [导入导出与项目文件：DXF、CSV、保存/打开与单位](import-export.md) | 项目保存/打开与 CSV 导出有 AI 工具；DXF 导入导出目前走工作台或 HTTP 端点。写盘类操作不可撤销，必须用户确认。 | 7 |
 | [错误与排障：常见拒绝、错误码与下一步](errors-troubleshooting.md) | 工具失败是**领域结果**，不是异常：读 `{ ok:false, error, issues }` 修正后重试；同一个坏调用不要重复三次。 | 13 |
 
-## 工具 → 主题（25 个）
+## 工具 → 主题（26 个）
 
 | 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |
 | --- | --- | --- | --- |
@@ -34,6 +34,7 @@
 | `struct.list_loads` | read | 列出当前文档的全部荷载样式与每条荷载（patternId + loadIndex + 荷载内容） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.move_joint` | reversible | 移动一个**节点（joint）**：节点是**坐标簇**，不是实体——该坐标上的所有引用对象（构件端点 / 面角点 / 体块顶点、连接 Link、刚性连接、孤立节点）会**一… | [overview](overview.md)、[geometry-move](geometry-move.md) |
 | `struct.translate_members` | reversible | 平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"） | [overview](overview.md)、[geometry-move](geometry-move.md) |
+| `struct.rotate_members` | reversible | 绕任意轴**旋转**构件（整根刚性旋转：长度不变、截面方位角 beta 不变） | [overview](overview.md)、[geometry-move](geometry-move.md) |
 | `struct.update_member` | reversible | 修改**单个构件**（补丁语义）：截面 / 材料 / 名称 / 方位角 / 端部释放 / 细分段数 / 端点 / 面行为 | [overview](overview.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.update_members` | reversible | 把**同一个补丁**批量应用到多个构件（ids + 同一 member 补丁） | [overview](overview.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.delete_members` | reversible | 按 id 批量删除构件 | [overview](overview.md)、[members-sections-materials](members-sections-materials.md) |

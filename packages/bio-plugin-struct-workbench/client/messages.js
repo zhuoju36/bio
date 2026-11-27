@@ -2027,6 +2027,76 @@ export const workbenchMessages = {
     'workbench.load.generate-note': "共 {count} 个生成器。生成组合会写入当前文档（可 Ctrl+Z 撤销）；已存在的同名组合会跳过。",
     'workbench.undo-suffix': '（Ctrl+Z 撤销）',
     'workbench.load.generator-label': "组合生成器",
+
+    // 三维变换（P7.9）：移动 / 旋转选中对象（数值面板）。
+    // 术语按 ADR-0028 / 提示词规范：结点 = node（派生有限元结点）、节点 = joint
+    // （文档坐标簇）。这里对用户说的是"节点"（joint），与"拆开共享节点"一致。
+    'workbench.transform.group': '变换',
+    'workbench.transform.move': '移动…',
+    'workbench.transform.rotate': '旋转…',
+    'workbench.transform.title': '移动 / 旋转选中对象',
+    'workbench.transform.selection': '选中：{members} 个构件、{nodes} 个节点、{links} 条连接',
+    'workbench.transform.tab.move': '移动',
+    'workbench.transform.tab.rotate': '旋转',
+    'workbench.transform.mode': '共享节点处理',
+    'workbench.transform.mode.auto': '自动（引用该节点的对象全选 → 整块移动；部分选中 → 只改选中对象）',
+    'workbench.transform.mode.linked': '联动（共享节点上的所有引用一起移动）',
+    'workbench.transform.mode.detach': '强制分离（只改选中对象的引用，未选中的留在原坐标）',
+    'workbench.transform.unit': '长度单位',
+    'workbench.transform.unit.m': '米（m）',
+    'workbench.transform.unit.mm': '毫米（mm）',
+    'workbench.transform.dx': 'ΔX',
+    'workbench.transform.dy': 'ΔY',
+    'workbench.transform.dz': 'ΔZ',
+    'workbench.transform.move-to': '移动到点（选择包围盒中心）',
+    'workbench.transform.to.x': '目标 X',
+    'workbench.transform.to.y': '目标 Y',
+    'workbench.transform.to.z': '目标 Z',
+    'workbench.transform.pivot': '旋转中心',
+    'workbench.transform.pivot.bbox': '选择包围盒中心（默认）',
+    'workbench.transform.pivot.origin': '全局原点',
+    'workbench.transform.pivot.point': '指定点',
+    'workbench.transform.pivot.x': '中心 X',
+    'workbench.transform.pivot.y': '中心 Y',
+    'workbench.transform.pivot.z': '中心 Z',
+    'workbench.transform.axis': '旋转轴',
+    'workbench.transform.axis.x': 'X 轴',
+    'workbench.transform.axis.y': 'Y 轴',
+    'workbench.transform.axis.z': 'Z 轴（竖直）',
+    'workbench.transform.axis.custom': '自定义向量',
+    'workbench.transform.axis.x-vector': '轴向量 X',
+    'workbench.transform.axis.y-vector': '轴向量 Y',
+    'workbench.transform.axis.z-vector': '轴向量 Z',
+    'workbench.transform.axis-zero': '旋转轴不能是零向量：没有确定的旋转方向。',
+    'workbench.transform.angle': '旋转角（度）',
+    'workbench.transform.angle-hint': '右手定则为正；绕竖轴转平面常用 +90°。',
+    'workbench.transform.apply': '应用',
+    'workbench.transform.applied': '已{action} {members} 个构件（拆开 {split} 节点）；{undo}',
+    'workbench.transform.apply-failed': '变换失败，但服务端没有给出原因。',
+    'workbench.transform.invalid-number': '「{field}」不是有效数字。',
+    'workbench.transform.dialog-hint': '一条命令 = 一步撤销。支座 / 节点荷载锚在构件端，随构件自动跟随；组的节点引用会同步重写；现有求解结果将标记过期。',
+    'workbench.transform.preview.idle': '影响预览：改参数后显示。',
+    'workbench.transform.preview.pending': '正在计算影响…',
+    'workbench.transform.preview-failed': '影响预览失败',
+    'workbench.transform.preview-unavailable': '当前宿主没有提供影响预览接口（缺 source.previewTransform），应用后仍会由服务端校验。',
+    'workbench.transform.preview.base': '{action} {members} 个构件、{joints} 个节点',
+    'workbench.transform.preview.split': '拆开 {count} 处共享节点',
+    'workbench.transform.preview.merge': '与 {count} 个已有节点合并',
+    'workbench.transform.preview.links': '移动 {count} 条连接',
+    'workbench.transform.preview.groups': '重写 {count} 个组节点引用',
+    'workbench.transform.preview.separator': '；',
+    'workbench.transform.preview.end': '。',
+    'workbench.transform.action.translate': '移动',
+    'workbench.transform.action.rotate': '旋转',
+    'workbench.transform.blocked': '这次变换会被拒绝：{message}',
+    'workbench.transform.blocked-empty': '先在视口或模型树选中构件 / 节点 / 连接，再使用变换。',
+    'workbench.transform.solving-disabled': '求解进行中：等它结束后再变换（变换会改文档，必须与求解互斥）。',
+    'workbench.transform.unavailable': '当前宿主没有提供三维变换接口（缺 /api/struct/transform）。',
+    'workbench.transform.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
+    'workbench.transform.dialog-failed': '变换窗口打不开：{message}',
+    'workbench.transform.document-failed': '读不到当前文档：{message}',
+    'workbench.transform.empty-selection': '当前没有选中可变换的对象：请先选构件 / 节点 / 连接。',
+    'workbench.transform.no-anchor': '选中对象没有可用的几何，算不出"移动到点"的参考中心。',
   },
   'en-US': {
 
@@ -3982,6 +4052,74 @@ export const workbenchMessages = {
     'workbench.load.generate-note': "{count} generators. Generating combinations writes to the current document (Ctrl+Z to undo); existing combinations with the same name are skipped.", // needs-review
     'workbench.undo-suffix': " (Ctrl+Z to undo)", // needs-review
     'workbench.load.generator-label': "Combination generator", // needs-review
+
+    // 3D transform (P7.9): move / rotate the selection (numeric panel).
+    'workbench.transform.group': 'Transform', // needs-review
+    'workbench.transform.move': 'Move…', // needs-review
+    'workbench.transform.rotate': 'Rotate…', // needs-review
+    'workbench.transform.title': 'Move / rotate selection', // needs-review
+    'workbench.transform.selection': 'Selected: {members} members, {nodes} nodes, {links} links', // needs-review
+    'workbench.transform.tab.move': 'Move', // needs-review
+    'workbench.transform.tab.rotate': 'Rotate', // needs-review
+    'workbench.transform.mode': 'Shared nodes', // needs-review
+    'workbench.transform.mode.auto': 'Automatic (all objects on a node selected → move as a block; partial → only the selection)', // needs-review
+    'workbench.transform.mode.linked': 'Linked (every reference on a shared node moves together)', // needs-review
+    'workbench.transform.mode.detach': 'Force detach (only the selected objects move; the rest stay)', // needs-review
+    'workbench.transform.unit': 'Length unit', // needs-review
+    'workbench.transform.unit.m': 'Meter (m)', // needs-review
+    'workbench.transform.unit.mm': 'Millimeter (mm)', // needs-review
+    'workbench.transform.dx': 'ΔX', // needs-review
+    'workbench.transform.dy': 'ΔY', // needs-review
+    'workbench.transform.dz': 'ΔZ', // needs-review
+    'workbench.transform.move-to': 'Move to point (selection bounding-box center)', // needs-review
+    'workbench.transform.to.x': 'Target X', // needs-review
+    'workbench.transform.to.y': 'Target Y', // needs-review
+    'workbench.transform.to.z': 'Target Z', // needs-review
+    'workbench.transform.pivot': 'Rotation center', // needs-review
+    'workbench.transform.pivot.bbox': 'Selection bounding-box center (default)', // needs-review
+    'workbench.transform.pivot.origin': 'Global origin', // needs-review
+    'workbench.transform.pivot.point': 'Specified point', // needs-review
+    'workbench.transform.pivot.x': 'Center X', // needs-review
+    'workbench.transform.pivot.y': 'Center Y', // needs-review
+    'workbench.transform.pivot.z': 'Center Z', // needs-review
+    'workbench.transform.axis': 'Rotation axis', // needs-review
+    'workbench.transform.axis.x': 'X axis', // needs-review
+    'workbench.transform.axis.y': 'Y axis', // needs-review
+    'workbench.transform.axis.z': 'Z axis (vertical)', // needs-review
+    'workbench.transform.axis.custom': 'Custom vector', // needs-review
+    'workbench.transform.axis.x-vector': 'Axis vector X', // needs-review
+    'workbench.transform.axis.y-vector': 'Axis vector Y', // needs-review
+    'workbench.transform.axis.z-vector': 'Axis vector Z', // needs-review
+    'workbench.transform.axis-zero': 'The rotation axis must not be a zero vector.', // needs-review
+    'workbench.transform.angle': 'Angle (degrees)', // needs-review
+    'workbench.transform.angle-hint': 'Positive is counter-clockwise (right-hand rule); +90° is common for rotating a plan about the vertical axis.', // needs-review
+    'workbench.transform.apply': 'Apply', // needs-review
+    'workbench.transform.applied': '{action}d {members} members ({split} nodes split); {undo}', // needs-review
+    'workbench.transform.apply-failed': 'The transform failed, but the server gave no reason.', // needs-review
+    'workbench.transform.invalid-number': '"{field}" is not a valid number.', // needs-review
+    'workbench.transform.dialog-hint': 'One command = one undo step. Supports and nodal loads are anchored to member ends and follow automatically; group node references are rewritten; existing results become stale.', // needs-review
+    'workbench.transform.preview.idle': 'Impact preview: shown after you change a value.', // needs-review
+    'workbench.transform.preview.pending': 'Computing impact…', // needs-review
+    'workbench.transform.preview-failed': 'Impact preview failed', // needs-review
+    'workbench.transform.preview-unavailable': 'This host provides no impact preview (source.previewTransform missing); the server still validates on apply.', // needs-review
+    'workbench.transform.preview.base': '{action} {members} members, {joints} nodes', // needs-review
+    'workbench.transform.preview.split': 'split {count} shared nodes', // needs-review
+    'workbench.transform.preview.merge': 'merge with {count} existing nodes', // needs-review
+    'workbench.transform.preview.links': '{count} links move', // needs-review
+    'workbench.transform.preview.groups': 'rewrite {count} group node references', // needs-review
+    'workbench.transform.preview.separator': '; ', // needs-review
+    'workbench.transform.preview.end': '.', // needs-review
+    'workbench.transform.action.translate': 'Move', // needs-review
+    'workbench.transform.action.rotate': 'Rotate', // needs-review
+    'workbench.transform.blocked': 'This transform would be rejected: {message}', // needs-review
+    'workbench.transform.blocked-empty': 'Select members / nodes / links in the viewport or model tree first.', // needs-review
+    'workbench.transform.solving-disabled': 'Solving is in progress; wait for it to finish (a transform edits the document and must not overlap a solve).', // needs-review
+    'workbench.transform.unavailable': 'This host provides no 3D transform interface (/api/struct/transform missing).', // needs-review
+    'workbench.transform.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
+    'workbench.transform.dialog-failed': 'Cannot open the transform dialog: {message}', // needs-review
+    'workbench.transform.document-failed': 'Cannot read the current document: {message}', // needs-review
+    'workbench.transform.empty-selection': 'Nothing selected to transform: select members / nodes / links first.', // needs-review
+    'workbench.transform.no-anchor': 'The selection has no usable geometry, so the "move to point" center cannot be computed.', // needs-review
   },
 }
 
