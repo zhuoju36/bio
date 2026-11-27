@@ -53,6 +53,8 @@
 | 分组归属（特化） | （不存）由 `GroupKindSpec.resolve()` 算 | `Group.membership` 缺省 = `resolved`；楼层/跨/节间/阵列等轴由声明该 `kind` 的特化解释（ADR-0033） | ✅ 契约与校验保留；通用层不解释成员 |
 | 通用编组（显式成员） | `Group.membership:'explicit'` + `DocumentMember.groupIds: number[]` + `DocumentLink.groupIds: number[]` + `Group.nodeRefs: Point3[]`（P7.4） | **单一真相源**：构件 / 连接成员挂对象侧；节点在文档层没有实体，只能按坐标引用（P7.4 的显式例外，ADR-0042）。写入去重升序、空集合省略；节点坐标按 `nodeKey` 量化 / 去重 / (x,y,z) 排序；删组在同一命令里清构件与连接引用、丢弃 nodeRefs，删构件 / 删连接天然清理（ADR-0035 / ADR-0042） | ✅ 契约/校验/存储命令/`POST /api/struct/groups`/模型树「编组」组（构件 + 连接 + 节点计数）+ 构件表过滤 + 属性面板分类计数（含悬空）；后续分步施工只展开构件 |
 
+> **显示颜色（P153）**：本轮**不给材料 / 截面加颜色字段**（避免 schema / 校验 / 迁移改动）。原始模型的「按材料 / 按截面」着色按 id 生成确定性颜色，将来定义上若出现可选颜色字段则优先；分组仍读 `attributes.color`，没有颜色时也按组 id 生成。颜色只影响显示，不进分析 IR / `inputHash`，见 [model-color-modes.md](model-color-modes.md)。
+
 ### ② 材料与截面
 
 | 数据 | 字段 | 说明 | 现状 |

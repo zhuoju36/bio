@@ -1,9 +1,9 @@
 /**
  * 设置分区「显示」的**回执**契约（P7.13）。
  *
- * 设置里的显示开关（网格 / 原始构形 / 荷载 / 标签 / 支座 / 自重 / 按组着色）
- * 与显示模式都只是视图偏好：改完立刻生效、没有下一步，所以必须在画布顶部
- * 的短回声里回执一句，而不是悄无声息或落到右下角通知。
+ * 设置里的显示开关（网格 / 原始构形 / 荷载 / 标签 / 支座 / 自重）、显示模式
+ * 与 P153 的「着色方式」下拉都只是视图偏好：改完立刻生效、没有下一步，所以
+ * 必须在画布顶部的短回声里回执一句，而不是悄无声息或落到右下角通知。
  *
  * 这里用最小 UI 原语替身（`Card` / `Checkbox` / `FormRow` / `Select`）渲染整个
  * 分区，然后真的触发控件的 `onChange`——断言的是"用户点一下会发生什么"，不是
@@ -83,7 +83,7 @@ function prepare() {
   store.setShowLabels(false)
   store.setShowSupports(false)
   store.setShowGravity(false)
-  store.setColorByGroup(false)
+  store.setColorMode('default')
 }
 
 /** 当前收到的回执。 */
@@ -101,7 +101,14 @@ const TOGGLE_INDEX = Object.freeze({
   labels: 3,
   supports: 4,
   gravity: 5,
-  colorByGroup: 6,
+})
+
+/** 下拉顺序与 settings.js 的 render 顺序一致：显示模式 / 鼠标 / 着色方式 / 结果视图。 */
+const SELECT_INDEX = Object.freeze({
+  displayMode: 0,
+  pointerProfile: 1,
+  colorMode: 2,
+  resultView: 3,
 })
 
 test('显示开关：勾选/取消都回执一句（名词取词条，不是硬编码英文）', () => {
@@ -147,19 +154,27 @@ test('显示开关：勾选/取消都回执一句（名词取词条，不是硬�
   }
 })
 
-test('按组着色：用自己的成句词条（不是"显示/隐藏 按组着色"）', () => {
+test('着色方式：下拉切换回执并写回 store；非法值不播报、外部变更同步 select', () => {
   prepare()
   const shown = capture()
   const view = mount()
   try {
-    const colorByGroup = view.checkboxes[TOGGLE_INDEX.colorByGroup]
-    colorByGroup.toggle(true)
-    assert.equal(store.colorByGroup, true)
-    assert.deepEqual(shown, [t('struct.view.colorByGroup.on')])
+    const colorMode = view.selects[SELECT_INDEX.colorMode]
+    assert.equal(colorMode.element.value, 'default')
 
-    colorByGroup.toggle(false)
-    assert.equal(shown[1], t('struct.view.colorByGroup.off'))
-    assert.equal(shown.length, 2)
+    colorMode.choose('material')
+    assert.equal(store.colorMode, 'material')
+    assert.deepEqual(shown, [
+      t('struct.view.colorMode.toast', { mode: t('struct.view.colorMode.material') }),
+    ])
+
+    colorMode.choose('rainbow')
+    assert.equal(store.colorMode, 'material', '非法值被 store 白名单挡住')
+    assert.equal(shown.length, 1, '没有真的切换就不回执')
+
+    // 设置分区订阅 store：其它入口（视图命令 / 快捷键）切模式后下拉同步。
+    store.setColorMode('group')
+    assert.equal(colorMode.element.value, 'group')
   } finally {
     view.dispose()
     installInfoNotice(null)

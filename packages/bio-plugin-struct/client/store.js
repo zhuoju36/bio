@@ -31,6 +31,7 @@ import {
   timeHistoryOf,
 } from './result-step.js'
 import { createDefaultDisplayPersistence } from './persist.js'
+import { isColorMode } from './model-color.js'
 import { isPointerProfile } from './pointer-profile.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
 import { t } from './i18n.js'
@@ -329,12 +330,22 @@ export const store = {
   /** 工作平面网格开关；默认开（属于交互反馈，不是模型信息）。 */
   showGrid: storedDisplay.showGrid,
   /**
-   * 「按组着色」：显式编组颜色（`Group.attributes.color`）决定构件颜色。
+   * 非结果视图的着色方式（P153）：`default` / `material` / `section` /
+   * `type` / `group`。
    *
-   * 默认关（用户裁决：默认点线 + 维度色）；只在**原始模型**视图生效——结果
-   * 视图的位移 / 内力 / 应力色阶有自己的语义，叠组色会让颜色含义不可分辨。
+   * 默认 `default`（原默认色）；只在**原始模型**视图生效——结果视图的位移 /
+   * 内力 / 应力色阶有自己的语义，叠模型色会让颜色含义不可分辨。
    */
-  colorByGroup: storedDisplay.colorByGroup,
+  colorMode: storedDisplay.colorMode,
+  /**
+   * 兼容旧命令 / 旧测试的只读视图：按组着色 = 当前着色方式为 `group`。
+   *
+   * 不再存独立的布尔字段（否则 `setColorByGroup` 与 `setColorMode` 会成为
+   * 两个真相源，切换后互相覆盖）。
+   */
+  get colorByGroup() {
+    return this.colorMode === 'group'
+  },
   /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
   showGravity: storedDisplay.showGravity,
   /**
@@ -1083,13 +1094,28 @@ export const store = {
     this.emit()
   },
 
-  /** 「按组着色」开关（纯视图状态；同一值不 emit，避免重复重建 10 万构件）。 */
-  setColorByGroup(value) {
-    const next = Boolean(value)
-    if (this.colorByGroup === next) return
-    this.colorByGroup = next
+  /**
+   * 切换模型着色方式（P153；纯视图状态）。
+   *
+   * 非法值直接忽略（不写坏偏好）；同一值不 emit——设置下拉、视图命令与
+   * 未来快捷键都会调它，重复重建 10 万构件没有意义。
+   */
+  setColorMode(mode) {
+    if (!isColorMode(mode)) return
+    if (this.colorMode === mode) return
+    this.colorMode = mode
     this.persistDisplay()
     this.emit()
+  },
+
+  /**
+   * 旧「按组着色」开关命令的等价委托（P7.3 → P153）。
+   *
+   * 语义保持不变：开 = 按分组，关 = 默认。非 group 的模式下"关"回到默认
+   * 而不是保留原模式——旧命令只有两态，不能猜用户想回到哪种模式。
+   */
+  setColorByGroup(value) {
+    this.setColorMode(Boolean(value) ? 'group' : 'default')
   },
 
   /**
@@ -1115,7 +1141,7 @@ export const store = {
       showLabels: this.showLabels,
       showSupports: this.showSupports,
       showGrid: this.showGrid,
-      colorByGroup: this.colorByGroup,
+      colorMode: this.colorMode,
       pointerProfile: this.pointerProfile,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
