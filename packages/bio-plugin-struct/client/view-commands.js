@@ -66,6 +66,11 @@
  * 文件（见该函数的注释），而不是让整个注册流程抛错。
  */
 import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
+import {
+  FRAME_STRESS_COMPONENTS,
+  FRAME_STRESS_COMPONENT_KEYS,
+  isFrameStressComponent,
+} from './frame-stress.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
@@ -663,6 +668,17 @@ export const RESULT_VIEW_COMMANDS = [
     order: 30,
     icon: ICONS.stress,
   },
+  {
+    id: 'struct.result.frame-stress',
+    view: 'frameStress',
+    label: '框架应力',
+    titleKey: 'struct.result.frameStress',
+    group: RESULT_GROUP_STRESS,
+    groupLabel: () => t('struct.group.stress'),
+    order: 31,
+    // 与「应力」共用同一个图标：两者都是应力云图，图标不必造第二个。
+    icon: ICONS.stress,
+  },
 ]
 
 /**
@@ -967,6 +983,43 @@ export function createResultCommands({
     },
   }
 
+  /**
+   * 「分量」下拉（order 32，紧跟「框架应力」）。
+   *
+   * 四个选项与服务端 `frameStressComponents` 的分量一一对应：轴向 / y 向剪 /
+   * z 向剪 / 冯米斯。只在框架应力视图启用；其它视图下**禁用并说明原因**
+   * （隐藏会让用户以为功能被删了）。
+   *
+   * 不重新请求数据：四个分量来自同一份 payload，切换只改 store 的
+   * `frameStressComponent`，视口按新分量重算颜色与范围。
+   */
+  const frameStressComponent = {
+    id: 'struct.result.frame-stress-component',
+    kind: 'dropdown',
+    title: () => t('struct.result.frameStress.component'),
+    tab: RESULT_TAB,
+    group: RESULT_GROUP_STRESS,
+    groupLabel: () => t('struct.group.stress'),
+    order: 32,
+    size: 'small',
+    options: () =>
+      FRAME_STRESS_COMPONENTS.map((value) => ({
+        value,
+        label: t(FRAME_STRESS_COMPONENT_KEYS[value]),
+      })),
+    selected: () =>
+      isFrameStressComponent(store.frameStressComponent) ? store.frameStressComponent : 'axial',
+    select(value) {
+      if (!isFrameStressComponent(value)) return
+      store.setFrameStressComponent?.(value)
+      refreshRibbon()
+      return say(t('struct.result.frameStress.component.toast', { label: t(FRAME_STRESS_COMPONENT_KEYS[value]) }))
+    },
+    enabled: () => store.resultView === 'frameStress',
+    disabledReason: () =>
+      store.resultView === 'frameStress' ? null : t('struct.result.frameStress.component.disabled'),
+  }
+
   const table = {
     id: 'struct.result.table',
     title: () => t('struct.result.table'),
@@ -1003,7 +1056,15 @@ export function createResultCommands({
     planned: '后续阶段',
   }
 
-  return [...viewCommands, scaleMode, contour, undeformed, table, reportCommand]
+  return [
+    ...viewCommands,
+    scaleMode,
+    contour,
+    undeformed,
+    frameStressComponent,
+    table,
+    reportCommand,
+  ]
 }
 
 /**

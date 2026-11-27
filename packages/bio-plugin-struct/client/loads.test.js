@@ -367,6 +367,7 @@ test('RESULT_FORCE_VIEWS / RESULT_VIEWS：六个内力视图的分量 / 平面 /
     'axial',
     'torsion',
     'stress',
+    'frameStress',
     'mode',
   ])
 })
@@ -433,6 +434,7 @@ test('hasResultOverlay：`none` 没有结果图层，9 个旧视图都有（纯�
     'axial',
     'torsion',
     'stress',
+    'frameStress',
     'mode',
   ])
   for (const view of legacy) {

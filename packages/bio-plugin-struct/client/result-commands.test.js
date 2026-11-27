@@ -14,9 +14,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { translate } from './i18n.js'
+import { structMessages } from './messages.js'
 import {
   RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_OUTPUT,
+  RESULT_GROUP_STRESS,
   RESULT_TABLE_TAB,
   RESULT_TAB,
   RESULT_VIEW_COMPONENTS,
@@ -34,10 +36,15 @@ function createStore(initial = 'deformation') {
   return {
     resultView: initial,
     showUndeformed: false,
+    frameStressComponent: 'axial',
     calls,
     setResultView(view) {
       calls.push(view)
       this.resultView = view
+    },
+    setFrameStressComponent(value) {
+      calls.push(`component:${String(value)}`)
+      this.frameStressComponent = value
     },
     setShowUndeformed(value) {
       calls.push(`undeformed:${String(value)}`)
@@ -106,9 +113,9 @@ test('requestTableTab：监听器把 handled 置 true 才算切换成功', () =>
 test('结果表 / 报告占位：id / tab / group / order 与结果页布局一致', () => {
   const commands = createResultCommands({ store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  // 9 个视图 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位。
+  // 10 个视图 + 放大/着色/原始构形 3 个命令 + 分量下拉 + 结果表 + 报告占位。
   // 视图命令本身在 view-commands.test.js；下拉在 deformation-commands.test.js。
-  assert.equal(byId.size, 14)
+  assert.equal(byId.size, 16)
 
   const table = byId.get('struct.result.table')
   assert.ok(table !== undefined)
@@ -212,21 +219,21 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
     label: '「结果」',
   })
   registrar.sync()
-  assert.equal(commands.size, 14)
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 14)
+  assert.equal(commands.size, 16)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 16)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
   assert.equal(checkedOf(commands.get('struct.result.deformation')), true)
 
   // 状态没变：重复 sync 不重建，也不刷新。
   registrar.sync()
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 14)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 16)
   assert.equal(refreshes.length, 0)
 
   // 切到弯矩 M_z：勾选态转移，但**标题全部不变** → 一条都不重注册；
   // 只调用一次 ribbon.refresh() 让功能区就地更新勾选槽（不重建按钮 = 不位移）。
   store.resultView = 'momentZ'
   registrar.sync()
-  assert.deepEqual(calls.slice(14), [], '切视图不应注销/重注册任何命令')
+  assert.deepEqual(calls.slice(16), [], '切视图不应注销/重注册任何命令')
   assert.equal(refreshes.length, 1)
   assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
   assert.equal(checkedOf(commands.get('struct.result.deformation')), false)
@@ -236,7 +243,7 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
   // 切到没有关联表格的视图（none）同样只 refresh。
   store.resultView = 'none'
   registrar.sync()
-  assert.deepEqual(calls.slice(14), [])
+  assert.deepEqual(calls.slice(16), [])
   assert.equal(refreshes.length, 2)
   assert.equal(checkedOf(commands.get('struct.result.none')), true)
 
@@ -291,4 +298,103 @@ test('原始构形开关：勾选态读 store，点击切换并回执（默认�
   assert.deepEqual(store.calls, ['undeformed:true', 'undeformed:false'])
   assert.equal(undeformed.checked(), false)
   assert.deepEqual(reports, ['已显示原始构形', '已隐藏原始构形，只看变形图'])
+})
+
+
+/* ─────────────────────────── 框架应力（P148） ─────────────────────────── */
+
+test('框架应力：视图按钮 order 31 + 分量下拉 order 32（同一「应力」组）', () => {
+  const store = createStore('frameStress')
+  const byId = new Map(
+    createResultCommands({ store }).map((command) => [command.id, command]),
+  )
+  const view = byId.get('struct.result.frame-stress')
+  assert.ok(view !== undefined)
+  assert.equal(view.tab, RESULT_TAB)
+  assert.equal(view.group, RESULT_GROUP_STRESS)
+  assert.equal(view.order, 31)
+  assert.equal(view.title(), translate('zh-CN', 'struct.result.frameStress'))
+  assert.equal(view.checked(), true, '当前视图是框架应力 → 勾选')
+  assert.match(view.icon, /^<svg /)
+
+  const component = byId.get('struct.result.frame-stress-component')
+  assert.ok(component !== undefined)
+  assert.equal(component.kind, 'dropdown')
+  assert.equal(component.order, 32)
+  assert.equal(component.title(), translate('zh-CN', 'struct.result.frameStress.component'))
+  assert.equal(component.enabled(), true, '框架应力视图下启用')
+  assert.equal(component.selected(), 'axial')
+  assert.deepEqual(
+    component.options().map((option) => option.value),
+    ['axial', 'shearY', 'shearZ', 'vonMises'],
+  )
+  assert.deepEqual(
+    component.options().map((option) => option.label),
+    [
+      translate('zh-CN', 'struct.frameStress.component.axial'),
+      translate('zh-CN', 'struct.frameStress.component.shearY'),
+      translate('zh-CN', 'struct.frameStress.component.shearZ'),
+      translate('zh-CN', 'struct.frameStress.component.vonMises'),
+    ],
+  )
+})
+
+test('框架应力·分量下拉：只在框架应力视图启用，其它视图禁用并说明原因', () => {
+  for (const view of ['none', 'deformation', 'momentY', 'stress', 'mode']) {
+    const store = createStore(view)
+    const component = createResultCommands({ store }).find(
+      (command) => command.id === 'struct.result.frame-stress-component',
+    )
+    assert.equal(component.enabled(), false, `${view} 下应禁用`)
+    assert.equal(
+      component.disabledReason(),
+      translate('zh-CN', 'struct.result.frameStress.component.disabled'),
+    )
+  }
+  const store = createStore('frameStress')
+  const component = createResultCommands({ store }).find(
+    (command) => command.id === 'struct.result.frame-stress-component',
+  )
+  assert.equal(component.disabledReason(), null)
+})
+
+test('框架应力·分量下拉：select 写 store 并回执；非法值忽略', () => {
+  const store = createStore('frameStress')
+  const reports = []
+  const component = createResultCommands({
+    store,
+    report: (message) => reports.push(message),
+  }).find((command) => command.id === 'struct.result.frame-stress-component')
+  component.select('shearZ')
+  assert.deepEqual(store.calls, ['component:shearZ'])
+  assert.equal(reports.at(-1), '应力分量：z 向剪应力')
+
+  component.select('shear') // 白名单外
+  assert.deepEqual(store.calls, ['component:shearZ'])
+})
+
+test('i18n：框架应力按钮 / 分量 / 禁用原因 / 图例中英都在', () => {
+  const keys = [
+    'struct.result.frameStress',
+    'struct.result.frameStress.component',
+    'struct.result.frameStress.component.disabled',
+    'struct.result.frameStress.component.toast',
+    'struct.frameStress.component.axial',
+    'struct.frameStress.component.shearY',
+    'struct.frameStress.component.shearZ',
+    'struct.frameStress.component.vonMises',
+    'struct.viewport.frameStress.title',
+    'struct.viewport.frameStress.note',
+    'struct.viewport.frameStress.loading',
+    'struct.viewport.frameStress.empty',
+    'struct.viewport.frameStress.error',
+    'struct.viewport.frameStress.no-members',
+    'struct.viewport.frameStress.degenerate',
+  ]
+  for (const key of keys) {
+    assert.equal(typeof structMessages['zh-CN'][key], 'string', `${key} 缺中文`)
+    assert.equal(typeof structMessages['en-US'][key], 'string', `${key} 缺英文`)
+    assert.notEqual(structMessages['zh-CN'][key], '')
+    assert.notEqual(structMessages['en-US'][key], '')
+  }
 })
