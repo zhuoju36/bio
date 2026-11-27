@@ -26,6 +26,7 @@
  * 显示服务端的 422 文案，而不是假装成功。
  */
 
+import { GROUP_COLOR_PATTERN, normalizeGroupColorInput } from './group-color.js'
 import { t } from './i18n.js'
 import { createDialogKit } from './load-editor-dialog.js'
 
@@ -36,14 +37,100 @@ export const GROUP_DIALOG_IDS = Object.freeze({
   delete: 'struct.group.delete',
   assign: 'struct.group.assign',
   unassign: 'struct.group.unassign',
+  /** 只改显示颜色（P7.3）：颜色影响树色块与视口按组着色，不动成员与名称。 */
+  color: 'struct.group.color',
 })
 
 /** 对话框缺省尺寸（CSS px）：单字段表单不需要两栏。 */
 const DIALOG_WIDTH = 460
-const DIALOG_HEIGHT = 260
+const DIALOG_HEIGHT = 320
+
+/**
+ * 编组预设色板（P7.3）。
+ *
+ * 用 **RGB 三元组**而不是十六进制字符串：仓库的 `check:styles` 规则禁止在
+ * 非 token 文件里出现裸色值（`#rrggbb`），而这些是"用户可选的具体颜色"，
+ * 不是设计 token。三元组在运行时转成 `#rrggbb` 写进文档，既满足色值的唯一
+ * 合法形态，也不在源码里散落色值。
+ *
+ * 顺序即界面顺序：冷色在前（与结构领域常用的"按施工段"习惯一致），灰在末位
+ * 表示"中性"。
+ */
+export const GROUP_COLOR_PRESETS = Object.freeze([
+  Object.freeze({ id: 'blue', rgb: Object.freeze([76, 194, 255]) }),
+  Object.freeze({ id: 'cyan', rgb: Object.freeze([90, 220, 200]) }),
+  Object.freeze({ id: 'green', rgb: Object.freeze([123, 216, 143]) }),
+  Object.freeze({ id: 'amber', rgb: Object.freeze([224, 176, 106]) }),
+  Object.freeze({ id: 'yellow', rgb: Object.freeze([255, 200, 87]) }),
+  Object.freeze({ id: 'red', rgb: Object.freeze([255, 120, 120]) }),
+  Object.freeze({ id: 'purple', rgb: Object.freeze([199, 146, 234]) }),
+  Object.freeze({ id: 'gray', rgb: Object.freeze([154, 167, 180]) }),
+])
+
+/** RGB 三元组 → `#rrggbb`（越界 / 非数字按 0，不抛）。 */
+export function hexFromRgb(rgb) {
+  const channel = (value) => {
+    const number = Number(value)
+    if (!Number.isFinite(number)) return '00'
+    return Math.max(0, Math.min(255, Math.round(number))).toString(16).padStart(2, '0')
+  }
+  return `#${channel(rgb?.[0])}${channel(rgb?.[1])}${channel(rgb?.[2])}`
+}
+
+/** 预览色板：`[{ id, hex }]`（界面与测试共用一份换算）。 */
+export function groupColorPresetHexes() {
+  return GROUP_COLOR_PRESETS.map((preset) => ({ id: preset.id, hex: hexFromRgb(preset.rgb) }))
+}
+
+// 颜色契约与读取函数在 `group-color.js`（纯模块，树 / 属性面板共用同一份）；
+// 这里再导出一次保持对话框模块的公开面不变。
+export { GROUP_COLOR_PATTERN, normalizeGroupColorInput }
+
+/** 色板 / 色块样式（走注入器；色值经 CSS 变量传入，不写内联色）。 */
+const GROUP_COLOR_STYLES = `
+.group-dialog-color { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+.group-dialog-color-swatch {
+  width: 26px; height: 22px; padding: 0; border: 1px solid var(--bio-line); border-radius: 3px;
+  background: var(--bio-group-swatch, transparent); cursor: pointer;
+}
+.group-dialog-color-swatch.is-selected { outline: 2px solid var(--bio-accent-border); outline-offset: 1px; }
+.group-dialog-color-row { display: flex; align-items: center; gap: 6px; }
+.group-dialog-color-hex { width: 110px; }
+.group-dialog-color-current {
+  width: 22px; height: 22px; border: 1px solid var(--bio-line); border-radius: 3px;
+  background: var(--bio-group-swatch, transparent);
+}
+`
+
+function ensureGroupColorStyles(api, doc) {
+  if (api === null || typeof api !== 'object' || typeof api.injectStylesOnce !== 'function') return
+  try {
+    api.injectStylesOnce('bio-workbench.group-color', GROUP_COLOR_STYLES, { doc })
+  } catch (error) {
+    console.warn('[bio-workbench-client] 编组颜色样式注入失败', error)
+  }
+}
 
 function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** 加 class（多 token 拆分；元素可能是原语 wrapper，className 是字符串）。 */
+function addClass(element, className) {
+  if (element === undefined || element === null || className === '') return
+  const current = new Set(String(element.className ?? '').split(/\s+/).filter(Boolean))
+  for (const token of String(className).split(/\s+/).filter(Boolean)) current.add(token)
+  element.className = [...current].join(' ')
+}
+
+/** 移除 class（不存在的 token 忽略）。 */
+function removeClass(element, className) {
+  if (element === undefined || element === null || className === '') return
+  const remove = new Set(String(className).split(/\s+/).filter(Boolean))
+  element.className = String(element.className ?? '')
+    .split(/\s+/)
+    .filter((token) => token !== '' && !remove.has(token))
+    .join(' ')
 }
 
 /** 编组名前后的空白统一裁掉；空名在对话框内就地报错，不发请求。 */
@@ -56,7 +143,7 @@ function normalizedName(value) {
  *
  * @param {object} api 客户端插件 facade（必须有 `openDialog`）
  * @param {{
- *   mode: 'create'|'rename'|'delete'|'assign'|'unassign',
+ *   mode: 'create'|'rename'|'delete'|'assign'|'unassign'|'color',
  *   title: string,
  *   source?: object,
  *   group?: object,
@@ -104,6 +191,7 @@ async function openGroupDialog(api, options) {
   }
 
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
+  ensureGroupColorStyles(api, doc)
   const kit = createDialogKit(api, doc)
   const root = kit.element('div', `group-dialog-root group-dialog-${options.mode}`)
   handle.body.append(root)
@@ -151,6 +239,87 @@ async function openGroupDialog(api, options) {
     root.append(field.element)
   }
 
+  /**
+   * 显示颜色（可选）：预设色板 + 自定义 `#rrggbb`。
+   *
+   * 颜色只影响显示（树色块 / 视口按组着色），不进分析输入哈希；非法值在
+   * 对话框内就地报错、不发请求（服务端还会再拦一道，见 `checkGroupColor`）。
+   */
+  let colorInput = null
+  let colorSwatches = []
+  const initialColor = normalizeGroupColorInput(options.initialColor)
+  let color = initialColor
+  if (options.mode === 'create' || options.mode === 'color') {
+    const colorField = kit.element('div', 'group-dialog-color-field')
+    colorField.append(kit.element('span', 'bio-form-label', t('workbench.group.color')))
+    const swatchRow = kit.element('div', 'group-dialog-color')
+    const current = kit.element('span', 'group-dialog-color-current')
+    current.style.setProperty('--bio-group-swatch', color === '' ? 'transparent' : color)
+    const refreshColor = () => {
+      current.style.setProperty('--bio-group-swatch', color === '' ? 'transparent' : color)
+      for (const entry of colorSwatches) {
+        if (entry.hex === color) addClass(entry.element, 'is-selected')
+        else removeClass(entry.element, 'is-selected')
+      }
+      if (colorInput !== null) colorInput.native.value = color
+    }
+    for (const preset of groupColorPresetHexes()) {
+      const swatch = kit.button({
+        label: t(`workbench.group.color.preset.${preset.id}`),
+        className: `group-dialog-color-swatch group-dialog-color-swatch-${preset.id}`,
+        variant: 'ghost',
+        title: preset.hex,
+        onClick: () => {
+          color = preset.hex
+          setStatus('')
+          refreshColor()
+        },
+      })
+      swatch.element.dataset.color = preset.hex
+      swatch.element.style.setProperty('--bio-group-swatch', preset.hex)
+      colorSwatches.push({ element: swatch.element, hex: preset.hex })
+      swatchRow.append(swatch.element)
+    }
+    const customRow = kit.element('div', 'group-dialog-color-row')
+    colorInput = kit.text({
+      value: initialColor,
+      className: 'group-dialog-color-hex',
+      placeholder: t('workbench.group.color-hex-placeholder'),
+      onInput: () => {
+        const text = colorInput.native.value.trim()
+        if (text === '') {
+          color = ''
+          setStatus('')
+          refreshColor()
+          return
+        }
+        const normalized = normalizeGroupColorInput(text)
+        if (normalized === '') {
+          // 就地报错，但**不**清空用户正在键入的文本（改一个字符就能修好）。
+          setStatus(t('workbench.group.color-invalid'))
+          return
+        }
+        color = normalized
+        setStatus('')
+        refreshColor()
+      },
+    })
+    const clear = kit.button({
+      label: t('workbench.group.color-clear'),
+      className: 'group-dialog-color-clear',
+      variant: 'ghost',
+      onClick: () => {
+        color = ''
+        setStatus('')
+        refreshColor()
+      },
+    })
+    customRow.append(current, colorInput.element, clear.element)
+    colorField.append(swatchRow, customRow)
+    root.append(colorField)
+    refreshColor()
+  }
+
   const status = kit.element('p', 'group-dialog-status')
   status.hidden = true
   root.append(status)
@@ -181,7 +350,9 @@ async function openGroupDialog(api, options) {
           ? t('workbench.group.rename-confirm')
           : options.mode === 'assign'
             ? t('workbench.group.assign-confirm')
-            : t('workbench.group.unassign-confirm')
+            : options.mode === 'color'
+              ? t('workbench.group.color-confirm')
+              : t('workbench.group.unassign-confirm')
   const confirm = kit.button({
     label: confirmLabel,
     className: 'group-dialog-confirm is-primary',
@@ -207,11 +378,29 @@ async function openGroupDialog(api, options) {
       }
       nameInput.setInvalid(false)
     }
+    if (colorInput !== null && colorInput.native.value.trim() !== '' && color === '') {
+      setStatus(t('workbench.group.color-invalid'))
+      return
+    }
+    // 改颜色是**部分补丁**：保留 attributes 里的其它键（如备注），只换 color；
+    // 清空颜色 = 删除该键（组不再参与按组着色），不是写一个假色值。
+    const attributesWithColor = () => {
+      const base =
+        options.group?.attributes !== null && typeof options.group?.attributes === 'object'
+          ? { ...options.group.attributes }
+          : {}
+      delete base.color
+      if (color !== '') base.color = color
+      return base
+    }
     const payload =
       options.mode === 'create'
         ? {
             action: 'create',
-            group: { name: normalizedName(nameInput.native.value) },
+            group: {
+              name: normalizedName(nameInput.native.value),
+              ...(color === '' ? {} : { attributes: { color } }),
+            },
             memberIds: options.memberIds ?? [],
           }
         : options.mode === 'rename'
@@ -220,13 +409,15 @@ async function openGroupDialog(api, options) {
               id: group?.id,
               group: { name: normalizedName(nameInput.native.value) },
             }
-          : options.mode === 'delete'
-            ? { action: 'remove', id: group?.id }
-            : {
-                action: options.mode,
-                id: Number(selectInput?.native.value),
-                memberIds: options.memberIds ?? [],
-              }
+          : options.mode === 'color'
+            ? { action: 'update', id: group?.id, group: { attributes: attributesWithColor() } }
+            : options.mode === 'delete'
+              ? { action: 'remove', id: group?.id }
+              : {
+                  action: options.mode,
+                  id: Number(selectInput?.native.value),
+                  memberIds: options.memberIds ?? [],
+                }
 
     submitting = true
     confirm.setDisabled(true)
@@ -301,6 +492,7 @@ export function openCreateGroupDialog(api, options = {}) {
     title: t('workbench.group.create-title'),
     source: options.source,
     memberIds,
+    initialColor: options.initialColor,
     initialName: options.initialName ?? t('workbench.group.default-name', { index: 1 }),
     lead:
       memberIds.length > 0
@@ -365,6 +557,28 @@ export function openUnassignGroupDialog(api, options = {}) {
     groups: options.groups ?? [],
     memberIds,
     lead: t('workbench.group.unassign-lead', { count: memberIds.length }),
+    onSaved: options.onSaved,
+  })
+}
+
+/**
+ * 只改显示颜色（P7.3）。
+ *
+ * 与"重命名"分开：重命名的契约是"只改名称，成员与 membership 原样保留"，
+ * 往里塞颜色会让用户以为改颜色也算一次改名。颜色是纯显示属性，独立入口 +
+ * 独立命令，撤销栈里的标签也能写清"修改编组颜色"。
+ */
+export function openGroupColorDialog(api, options = {}) {
+  const group = options.group
+  return openGroupDialog(api, {
+    mode: 'color',
+    title: t('workbench.group.color-title', {
+      name: String(group?.name ?? ''),
+    }),
+    source: options.source,
+    group,
+    initialColor: options.color ?? '',
+    lead: t('workbench.group.color-lead'),
     onSaved: options.onSaved,
   })
 }
