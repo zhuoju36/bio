@@ -243,9 +243,9 @@ test('对话框：选文件后自动预览，显示计数 / 单位 / 未导入�
 test('对话框：锁定态可预览、确认禁用并说明解锁路径', async () => {
   const { api, client, store, handle, calls } = createHarness({ locked: true })
   const done = openS2kImportDialog({ api, client, store, formatIssues: () => '' })
-  const error = byRole(handle.body, 's2k-error')[0]
-  assert.equal(error.hidden, false)
-  assert.match(error.textContent, /已锁定/)
+  const lockedNotice = byRole(handle.body, 's2k-locked')[0]
+  assert.equal(lockedNotice.hidden, false)
+  assert.match(lockedNotice.textContent, /已锁定/)
   assert.equal(byAction(handle.body, 's2k-confirm')[0].disabled, true)
 
   const fileInput = byRole(handle.body, 's2k-file')[0]
