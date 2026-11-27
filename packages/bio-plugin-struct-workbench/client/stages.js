@@ -194,6 +194,26 @@ function expandGroupIds(raw, field, document, index, problems) {
   return { groupIds, memberIds }
 }
 
+/**
+ * 展开一个阶段里的 `activateGroups` / `deactivateGroups`（**编辑器入口**）。
+ *
+ * 结构化阶段编辑器（`stage-editor.js`）校验的是**草稿行**，不是文档里的阶段，
+ * 但"哪些组能展开、为什么不能"只能有一份规则：未知组 / resolved 组 / 空组 /
+ * 展开后含非 2 结点单元都出自本文件。编辑器据此把问题定位到具体阶段与字段，
+ * 再自己补"成员是否存在 / 跨阶段"这类文档级检查。
+ *
+ * @param {object|null|undefined} document 当前项目文档
+ * @param {unknown} raw 阶段里的 `activateGroups` / `deactivateGroups` 原始值
+ * @param {'activateGroups'|'deactivateGroups'} field 字段名（问题定位用）
+ * @returns {{ groupIds: number[], memberIds: number[], problems: object[] }}
+ *   `problems` 的 code 与 {@link stageGroupIssues} 同口径（`stage-group-missing` 等）。
+ */
+export function expandStageGroupRefs(document, raw, field) {
+  const problems = []
+  const expanded = expandGroupIds(raw, field, document, groupIndex(document), problems)
+  return { groupIds: expanded.groupIds, memberIds: expanded.memberIds, problems }
+}
+
 function stageEntryOf(document, stage, index, id, kind) {
   const problems = []
   const source = isRecord(stage) ? stage : {}
