@@ -104,7 +104,13 @@ import type {
   SupportAxes,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
-import { collectMemberReferences, previewArray, previewClone, previewTransform } from '@zhuoju36/bio-struct-model'
+import {
+  collectMemberReferences,
+  previewArray,
+  previewClone,
+  previewMirrorCopy,
+  previewTransform,
+} from '@zhuoju36/bio-struct-model'
 import type {
   ArrayCommand,
   ArrayCounts,
@@ -115,6 +121,10 @@ import type {
   ClonePreview,
   CloneResult,
   GeometryMoveCounts,
+  MirrorCommand,
+  MirrorCounts,
+  MirrorPreview,
+  MirrorResult,
   MemberCascadeRemoval,
   MemberDefinitionPatch,
   MemberReferenceReport,
@@ -2122,11 +2132,25 @@ function arrayIssueField(message: string): string {
   return copyIssueField(message).replace(/^targets\./, '')
 }
 
+/** 镜像复制：平面 / 构件几何字段优先于通用复制字段。 */
+function mirrorIssueField(message: string): string {
+  const plane = /plane\.(point|normal)/.exec(message)
+  if (plane?.[0] !== undefined) return plane[0]
+  if (/\bplane\b/.test(message)) return 'plane'
+  if (/体块|solid|Jacobian/.test(message)) return 'targets.memberIds'
+  if (/corners/.test(message)) return 'targets.memberIds'
+  if (/points/.test(message)) return 'targets.memberIds'
+  return copyIssueField(message)
+}
+
 /** 复制后新出现文档 error 的字段级转换（前缀 `clone-` 便于脚本区分）。 */
-function copyBlockedIssues(blocked: readonly DocumentIssue[]): readonly StructEditIssue[] {
+function copyBlockedIssues(
+  blocked: readonly DocumentIssue[],
+  prefix = 'clone',
+): readonly StructEditIssue[] {
   return blocked.map((candidate) =>
     issue(
-      `clone-blocked-${candidate.code}`,
+      `${prefix}-blocked-${candidate.code}`,
       candidate.message,
       typeof candidate.subject === 'string' ? candidate.subject : 'request',
     ),
@@ -2158,6 +2182,26 @@ export type ArrayEditResult =
       readonly action: 'array'
       readonly kind: 'linear' | 'circular'
       readonly counts: ArrayCounts
+      readonly warnings: readonly string[]
+      readonly issues: readonly StructEditIssue[]
+      readonly dryRun?: boolean
+      readonly blocked?: readonly StructEditIssue[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/**
+ * `POST /api/struct/mirror-copy` 的结果（P7.11）。
+ *
+ * 计数口径见 store 的 `MirrorCounts`：`asymmetricMembers` = 镜像副本中截面不是
+ * 双对称的构件数（warning，不阻断）；`dryRun: true` 是影响预览——只算不写、
+ * 不占撤销步。实体内镜像 / 平面非法 / 新引入文档 error 一律 `ok:false + issues`
+ * （400，锁定 422 由路由层在真正写入前给出）。
+ */
+export type MirrorEditResult =
+  | {
+      readonly ok: true
+      readonly action: 'mirror-copy'
+      readonly counts: MirrorCounts
       readonly warnings: readonly string[]
       readonly issues: readonly StructEditIssue[]
       readonly dryRun?: boolean
@@ -2363,6 +2407,98 @@ export function arrayRequest(service: StructEditService, payload: unknown): Arra
     ok: true,
     action: 'array',
     kind,
+    counts: result.counts,
+    warnings: result.warnings,
+    issues: documentIssuesAfter(service),
+  }
+}
+
+/**
+ * 处理一次**镜像复制**——`POST /api/struct/mirror-copy`（P7.11）。
+ *
+ * 请求体（与设计文档 §10 / ADR-0050 同形）：
+ *
+ * ```jsonc
+ * {
+ *   "targets": { "memberIds": [..], "linkIds": [..] },   // 至少一个非空
+ *   "plane": { "point": [x,y,z], "normal": [nx,ny,nz] }, // X=0 → point [0,0,0] / normal [1,0,0]
+ *   "options": { "copySupports": true, "copyLoads": true, "addToGroups": false },
+ *   "dryRun": true                                       // 可选：只算不写
+ * }
+ * ```
+ *
+ * 镜像**只是复制方式**：原件逐位不动，副本拿新 id；手性处理只在副本上
+ * （frame 交换 i/j、surface 反转角点序、solid 拒绝、非双对称截面 warning）。
+ * 语义校验 / id 分配 / 失败回滚全部交给 store（`mirrorCopySelection` /
+ * `previewMirrorCopy`）：HTTP、AI 工具、界面读同一份判定与同一条消息。
+ */
+export function mirrorRequest(service: StructEditService, payload: unknown): MirrorEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const dryRun = readDryRun(payload)
+  if (!dryRun.ok) return fail(dryRun.issues)
+  if (!isRecord(payload['targets'])) {
+    return fail([
+      issue(
+        'targets-invalid',
+        `targets 必须是对象 { memberIds?, linkIds? }，实际 ${describeValue(payload['targets'])}。`,
+        'targets',
+      ),
+    ])
+  }
+  // 命令字段形状由 store 校验；这里只透传已知字段（拼错的键不会静默生效）。
+  const command: MirrorCommand = {
+    targets: payload['targets'] as unknown as MirrorCommand['targets'],
+    plane: payload['plane'] as unknown as MirrorCommand['plane'],
+    ...(payload['options'] === undefined
+      ? {}
+      : { options: payload['options'] as unknown as NonNullable<MirrorCommand['options']> }),
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+
+  if (dryRun.dryRun) {
+    let preview: MirrorPreview
+    try {
+      preview = previewMirrorCopy(current.document, command as unknown)
+    } catch (error) {
+      const message = messageOf(error)
+      return fail([issue('mirror-preview-failed', message, mirrorIssueField(message))])
+    }
+    return {
+      ok: true,
+      action: 'mirror-copy',
+      dryRun: true,
+      counts: preview.counts,
+      warnings: preview.warnings,
+      issues: documentIssuesAfter(service),
+      blocked: copyBlockedIssues(preview.blocked, 'mirror'),
+    }
+  }
+
+  let result: MirrorResult | undefined
+  try {
+    service.edit((store) => {
+      result = store.mirrorCopySelection(command)
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    return fail([issue('mirror-rejected', message, mirrorIssueField(message))])
+  }
+  if (result === undefined) {
+    return fail([
+      issue(
+        'mirror-failed',
+        '镜像复制没有返回结果：服务层拒绝执行且没有给出原因。',
+        'request',
+      ),
+    ])
+  }
+  return {
+    ok: true,
+    action: 'mirror-copy',
     counts: result.counts,
     warnings: result.warnings,
     issues: documentIssuesAfter(service),
