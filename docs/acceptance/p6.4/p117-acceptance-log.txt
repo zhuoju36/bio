@@ -112,7 +112,7 @@ PASS 选择范围提示「已选中 1 根构件」
 截图 p117-04-selection-scope.png
 PASS 选择范围下载文件：仅 1 条 FRAME 线（F1）：[{"kind":"line","raw_type":"LINE","layer":"FRAME","points":[0,0,6,0],"points3d":[0,0,0,6,0,0]}]
 PASS 打开空模型：200：200
-PASS 空模型导出：错误文案说明没有可写出的几何：当前模型没有可写出的几何：请先建构件，或检查「包含连接 / 支座 / 结点」等选项。（scope=all、units=m、layerMode=kind、includeLinks=true、includeSupports=false、includeNodes=false）
+PASS 空模型导出：错误文案说明没有可写出的几何：当前模型没有可写出的几何：请先建构件，或检查「包含连接 / 支座 / 节点」等选项。（scope=all、units=m、layerMode=kind、includeLinks=true、includeSupports=false、includeNodes=false）
 PASS 空模型失败后仍可重试（按钮未禁用）
 截图 p117-05-empty-model-error.png
 PASS 没有 DXF_MODULE 时 struct profile 照常启动（启动不依赖导出内核）
@@ -131,11 +131,11 @@ bio 最小 UI 已启动: http://127.0.0.1:5179
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
 [bio-demo] /api/state 构建 #1 workspace=portal-frame 4 ms（cpu 14 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 4 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 10 ms）
-[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 4 ms（cpu 14 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 5 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 2 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p117-dxf-nomodule-workspace；配置 /tmp/p117-dxf-nomodule-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 36 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 37 ms）
