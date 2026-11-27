@@ -22,6 +22,7 @@ import { createModelCommands } from './model-commands.js'
 import {
   RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_FORCE,
+  RESULT_GROUP_FRAME_STRESS,
   RESULT_GROUP_STRESS,
   RESULT_TAB,
   VIEW_COMMAND_FEEDBACK_MS,
@@ -711,7 +712,10 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
 
 /* ─────────────────────────── 「结果」页 9 条视图命令 ─────────────────────────── */
 
-/** 9 个结果视图：[命令 id, store 枚举, 按钮标题]（顺序即 order 9–80）。 */
+/**
+ * 13 个结果视图：[命令 id, store 枚举, 按钮标题, 框架应力分量?]
+ * （顺序即 order 9–34）。框架应力按分量拆成 4 个按钮，共用 frameStress 视图。
+ */
 const RESULT_VIEW_COMMANDS = [
   ['struct.result.none', 'none', '原始模型'],
   ['struct.result.deformation', 'deformation', '变形'],
@@ -722,7 +726,10 @@ const RESULT_VIEW_COMMANDS = [
   ['struct.result.axial', 'axial', '轴力 N'],
   ['struct.result.torsion', 'torsion', '扭矩 T'],
   ['struct.result.stress', 'stress', '应力'],
-  ['struct.result.frame-stress', 'frameStress', '框架应力'],
+  ['struct.result.frame-stress.axial', 'frameStress', '轴向应力', 'axial'],
+  ['struct.result.frame-stress.shear-y', 'frameStress', 'y 向剪应力', 'shearY'],
+  ['struct.result.frame-stress.shear-z', 'frameStress', 'z 向剪应力', 'shearZ'],
+  ['struct.result.frame-stress.von-mises', 'frameStress', '冯米斯应力', 'vonMises'],
 ]
 
 /** 结果命令的 store 替身：记录 `setResultView` 的枚举。 */
@@ -730,10 +737,15 @@ function createResultStore(initial = 'deformation') {
   const calls = []
   return {
     resultView: initial,
+    frameStressComponent: 'axial',
     calls,
     setResultView(view) {
       calls.push(view)
       this.resultView = view
+    },
+    setFrameStressComponent(value) {
+      calls.push(`component:${String(value)}`)
+      this.frameStressComponent = value
     },
   }
 }
@@ -743,7 +755,7 @@ const resultTitleOf = titleOf
 test('结果视图：9 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 16, '10 个视图 + 放大/着色/原始构形 3 个命令 + 分量下拉 + 结果表 + 报告占位')
+  assert.equal(byId.size, 18, '13 个视图（框架应力 4 个分量按钮）+ 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位')
   const expected = [
     ['struct.result.none', RESULT_GROUP_DEFORMATION, 9],
     ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],
@@ -754,16 +766,24 @@ test('结果视图：9 条命令注册，id / tab / group / order 与用户裁�
     ['struct.result.axial', RESULT_GROUP_FORCE, 24],
     ['struct.result.torsion', RESULT_GROUP_FORCE, 25],
     ['struct.result.stress', RESULT_GROUP_STRESS, 30],
-    ['struct.result.frame-stress', RESULT_GROUP_STRESS, 31],
+    ['struct.result.frame-stress.axial', RESULT_GROUP_FRAME_STRESS, 31],
+    ['struct.result.frame-stress.shear-y', RESULT_GROUP_FRAME_STRESS, 32],
+    ['struct.result.frame-stress.shear-z', RESULT_GROUP_FRAME_STRESS, 33],
+    ['struct.result.frame-stress.von-mises', RESULT_GROUP_FRAME_STRESS, 34],
   ]
   for (const [id, group, order] of expected) {
     const command = byId.get(id)
     assert.ok(command !== undefined, `缺少结果视图命令 ${id}`)
     // 标题是纯名称（分量在视图表里，run 的枚举在下一组测试里钉住）；勾选态由
     // checked() 表达：夹具 store 初始视图是 deformation，所以只有「变形」勾选。
-    const [, view, label] = RESULT_VIEW_COMMANDS.find(([commandId]) => commandId === id)
+    const [, view, label, component] = RESULT_VIEW_COMMANDS.find(
+      ([commandId]) => commandId === id,
+    )
     assert.equal(resultTitleOf(command), label)
-    assert.equal(checkedOf(command), view === 'deformation')
+    assert.equal(
+      checkedOf(command),
+      view === 'deformation' && (component === undefined || component === 'axial'),
+    )
     assert.equal(command.tab, RESULT_TAB)
     assert.equal(command.group, group)
     assert.equal(command.order, order)
@@ -786,19 +806,25 @@ test('结果视图：勾选态随当前视图变化（checked()），点击调 s
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
 
-  for (const [id, view, label] of RESULT_VIEW_COMMANDS) {
-    // 点之前：只有当前视图勾选；标题始终是纯名称。
-    for (const [otherId, otherView, otherLabel] of RESULT_VIEW_COMMANDS) {
+  for (const [id, view, label, component] of RESULT_VIEW_COMMANDS) {
+    // 点之前：只有当前视图（且当前分量）勾选；标题始终是纯名称。
+    for (const [otherId, otherView, otherLabel, otherComponent] of RESULT_VIEW_COMMANDS) {
       assert.equal(
         checkedOf(byId.get(otherId)),
-        otherView === store.resultView,
-        `${otherId} 的勾选态必须反映当前视图 ${store.resultView}`,
+        otherView === store.resultView &&
+          (otherComponent === undefined || otherComponent === store.frameStressComponent),
+        `${otherId} 的勾选态必须反映当前视图 ${store.resultView}/${store.frameStressComponent}`,
       )
       assert.equal(resultTitleOf(byId.get(otherId)), otherLabel, `${otherId} 的标题不得带勾选前缀`)
     }
 
     assert.equal(byId.get(id).run(), `结果视图：${label}`)
-    assert.deepEqual(store.calls, [view], '点击必须落到 store 的枚举，不是按钮文案')
+    // 框架应力按钮先写分量再切视图；其余视图只切视图。
+    assert.deepEqual(
+      store.calls,
+      component === undefined ? [view] : [`component:${component}`, view],
+      '点击必须落到 store 的枚举，不是按钮文案',
+    )
     assert.equal(reports.at(-1), `结果视图：${label}`)
     assert.equal(checkedOf(byId.get(id)), true)
     assert.equal(resultTitleOf(byId.get(id)), label)
@@ -807,8 +833,9 @@ test('结果视图：勾选态随当前视图变化（checked()），点击调 s
     reports.length = 0
   }
 
-  // 全部点完后当前视图是最后一个（框架应力）。
+  // 全部点完后当前视图是最后一个（框架应力 · 冯米斯）。
   assert.equal(store.resultView, 'frameStress')
+  assert.equal(store.frameStressComponent, 'vonMises')
 })
 
 test('原始模型：切到 none 后 store.resultView 为 none、勾选态转移；切回变形恢复', () => {

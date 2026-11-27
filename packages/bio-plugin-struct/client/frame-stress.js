@@ -15,7 +15,7 @@
  * 视口只认 store 里落地的那份 payload，本模块不请求、不缓存。
  */
 
-/** 四个应力分量的**唯一**白名单（下拉、视口、store 校验共用）。 */
+/** 四个应力分量的**唯一**白名单（功能区按钮、视口、store 校验共用）。 */
 export const FRAME_STRESS_COMPONENTS = Object.freeze([
   'axial',
   'shearY',
@@ -23,7 +23,7 @@ export const FRAME_STRESS_COMPONENTS = Object.freeze([
   'vonMises',
 ])
 
-/** 分量 → 词条 key（下拉与图例标题同源）。 */
+/** 分量 → 词条 key（功能区按钮与图例标题同源）。 */
 export const FRAME_STRESS_COMPONENT_KEYS = Object.freeze({
   axial: 'struct.frameStress.component.axial',
   shearY: 'struct.frameStress.component.shearY',

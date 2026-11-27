@@ -1,21 +1,60 @@
-演示服务 PID=3130004（端口 5209，数据 /tmp/p148-frame-data，工作区 /tmp/p148-frame-workspace）
+演示服务 PID=3131620（端口 5209，数据 /tmp/p148-frame-data，工作区 /tmp/p148-frame-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5209
 PASS 三层框架已加载（节点 36）：模型 全部展开 全部折叠 ▸ 材料 1 ▸ 框架截面 2 ▸ 面截面 1 ▸ 编
 PASS 「恒载」选中后「求解选中工况」可用
 PASS 恒载工况求解完成
 PASS 视口跟到「恒载」：恒载
 PASS 求解后框架应力尚未加载（等切视图再取）
-PASS 结果页出现「框架应力」按钮
+PASS 结果页出现「轴向应力」按钮
+PASS 框架应力是独立分组标题：bio
+文件
+建模
+定义
+荷载
+分析
+结果
+视图
+工具
+⌃
+原始模型
+变形
+振型
+第 1 步（终态）
+▾
+自适应（自动计算）
+▾
+位移矢量长度
+▾
+原始构形
+变形与模态
+弯矩 M_y
+弯矩 M_z
+剪力 V_y
+剪力 V_z
+轴力 N
+扭矩 T
+内力
+应力
+应力
+轴向应力
+y 向剪应力
+z 向剪应力
+冯米斯应力
+框架应
+PASS 不再有分量下拉（改为四个按钮）
 PASS GET /api/struct/frame-stress 200
-PASS 切到框架应力视图：frameStress
+PASS 切到框架应力视图（轴向）：frameStress/axial
 PASS store.frameStress 已落地
 PASS 没有读取错误：null
 PASS payload 单位是 Pa（客户端换算 MPa）：Pa
 PASS payload 回显工况名：恒载
 PASS members 非空：63
-PASS 「分量」下拉在框架应力视图启用
+PASS 结果页有「轴向应力」按钮
+PASS 结果页有「y 向剪应力」按钮
+PASS 结果页有「z 向剪应力」按钮
+PASS 结果页有「冯米斯应力」按钮
 payload：63 个构件 / 26249 字符
-PASS 分量下拉里有「轴向应力」：轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力
+PASS 「轴向应力」按钮可用
 PASS store.frameStressComponent = axial：axial
 PASS 图例标题「框架应力 · 轴向应力 (MPa)」：框架应力 · 轴向应力 (MPa) | 0.00645 | -1.98 | -3.96
 PASS axial 有可映射的范围
@@ -25,7 +64,7 @@ PASS axial 图例刻度包含 -3.96：框架应力 · 轴向应力 (MPa) | 0.006
 PASS axial 范围 min = payload min：-3961951.168607534 vs -3961951.168607534
 PASS axial 范围 max = payload max：6450.579612830044 vs 6450.579612830044
 轴向应力：min=-3.961951e+6 Pa、max=6.450580e+3 Pa、图例=[0.00645, -1.98, -3.96]
-PASS 分量下拉里有「y 向剪应力」：轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力
+PASS 「y 向剪应力」按钮可用
 PASS store.frameStressComponent = shearY：shearY
 PASS 图例标题「框架应力 · y 向剪应力 (MPa)」：框架应力 · y 向剪应力 (MPa) | 0.0688 | 0.0344 | 0.000
 PASS shearY 有可映射的范围
@@ -35,7 +74,7 @@ PASS shearY 图例刻度包含 0.000：框架应力 · y 向剪应力 (MPa) | 0.
 PASS shearY 范围 min = payload min：0 vs 0
 PASS shearY 范围 max = payload max：68786.87696430147 vs 68786.87696430147
 y 向剪应力：min=0.000000e+0 Pa、max=6.878688e+4 Pa、图例=[0.0688, 0.0344, 0.000]
-PASS 分量下拉里有「z 向剪应力」：轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力
+PASS 「z 向剪应力」按钮可用
 PASS store.frameStressComponent = shearZ：shearZ
 PASS 图例标题「框架应力 · z 向剪应力 (MPa)」：框架应力 · z 向剪应力 (MPa) | 0.0888 | 0.0444 | 0.000
 PASS shearZ 有可映射的范围
@@ -45,7 +84,7 @@ PASS shearZ 图例刻度包含 0.000：框架应力 · z 向剪应力 (MPa) | 0.
 PASS shearZ 范围 min = payload min：0 vs 0
 PASS shearZ 范围 max = payload max：88827.91600641178 vs 88827.91600641178
 z 向剪应力：min=0.000000e+0 Pa、max=8.882792e+4 Pa、图例=[0.0888, 0.0444, 0.000]
-PASS 分量下拉里有「冯米斯应力」：轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力
+PASS 「冯米斯应力」按钮可用
 PASS store.frameStressComponent = vonMises：vonMises
 PASS 图例标题「框架应力 · 冯米斯应力 (MPa)」：框架应力 · 冯米斯应力 (MPa) | 3.96 | 1.98 | 0.000
 PASS vonMises 有可映射的范围
@@ -60,23 +99,23 @@ PASS 柱 i 端轴向 = −local[0]/A（手算对拍）：-1516062.8100184014 vs 
 PASS 柱 j 端轴向 = +local[6]/A（手算对拍）：-1427802.9600184013 vs -1427802.9600184013（相对 0.00e+0）
 手算：构件 #5（0.5×0.5、A=0.25 m²；构件表共 75 行，含面），N_i=-3.790157e+5 N → σ_i=-1.516063e+6 Pa
 PASS 模型已锁定：{"ok":true,"locked":true,"changed":false,"history":{"canUndo":false,"canRedo":false,"undoSteps":0,"redoSteps":0,"bytes":0,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
-PASS 分量下拉里有「y 向剪应力」：轴向应力 / y 向剪应力 / z 向剪应力 / 冯米斯应力
+PASS 「y 向剪应力」按钮可用
 PASS 锁定后仍能切分量（不重新求解）
 PASS 锁定后端点仍 200（只读、不写文档/结果）：{"status":200,"ok":true}
 PASS 有框架应力请求的性能记录
-端点耗时：41 ms（transferSize=29749）
-PASS 端点耗时 < 30 s（7800 构件量级以内）：41 ms
+端点耗时：45 ms（transferSize=29749）
+PASS 端点耗时 < 30 s（7800 构件量级以内）：45 ms
 PASS 浏览器控制台 0 非预期 error
 PASS 页面无意外 4xx/5xx
 服务端日志末尾：
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 61 ms（cpu 68 ms）
-[bio-demo] /api/state 构建 #2 workspace=default:三层框架示例 34 ms（cpu 44 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 5 ms（cpu 5 ms）
-[bio-demo] /api/state 构建 #4 workspace=default:三层框架示例 25 ms（cpu 29 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 40 ms）
+[bio-demo] /api/state 构建 #2 workspace=default:三层框架示例 28 ms（cpu 36 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:三层框架示例 19 ms（cpu 23 ms）
 
-合计：61/61 PASS
+合计：66/66 PASS
 
 FAILED:
 （无）
