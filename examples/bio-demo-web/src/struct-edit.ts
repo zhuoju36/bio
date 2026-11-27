@@ -106,6 +106,7 @@ import type {
 } from '@zhuoju36/bio-struct-analysis'
 import { collectMemberReferences } from '@zhuoju36/bio-struct-model'
 import type {
+  GeometryMoveCounts,
   MemberCascadeRemoval,
   MemberDefinitionPatch,
   MemberReferenceReport,
@@ -128,8 +129,14 @@ export interface StructEditService {
   edit(mutate: (store: StructModelStore) => void): void
 }
 
-/** 编辑动作。 */
-export type StructEditAction = 'create' | 'update' | 'remove'
+/**
+ * 编辑动作。
+ *
+ * `move` / `translate` 是 P7.5 的几何移动：`nodes` 端点移动一个节点（joint），
+ * `members` 端点整体 / 按 id 平移构件。它们与 create/update/remove 共用同一套
+ * 成功 / 失败响应形状，客户端不必为移动单独写一套解析。
+ */
+export type StructEditAction = 'create' | 'update' | 'remove' | 'move' | 'translate'
 
 /** 一条可操作问题。`field` 指向请求体里的路径（客户端据此定位输入框）。 */
 export interface StructEditIssue {
@@ -172,6 +179,13 @@ export type StructEditResult =
        * "不知道"当成"没有悬空端点"。
        */
       readonly warningsError?: string
+      /**
+       * 几何移动（`action: 'move' | 'translate'`）的分类计数。
+       *
+       * 口径与 store 的 {@link GeometryMoveCounts} 同一份：构件数 / 控制点引用数 /
+       * Link 数 / 刚性连接数 / 孤立节点数。缺省 = 本次不是几何移动。
+       */
+      readonly counts?: GeometryMoveCounts
       /** 对人可见的动作说明（如"端点复用构件 3 的 j 端"）。 */
       readonly notes?: readonly string[]
       /**
@@ -196,7 +210,7 @@ export type MemberReferencesResult =
   | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
 
 /** 通用编组端点的动作（构造/改名/删除 + 成员加入/移出）。 */
-export type GroupEditAction = StructEditAction | 'assign' | 'unassign'
+export type GroupEditAction = 'create' | 'update' | 'remove' | 'assign' | 'unassign'
 
 /**
  * `POST /api/struct/groups` 的结果（ADR-0035）。
@@ -1276,11 +1290,16 @@ export function membersRequest(service: StructEditService, payload: unknown): St
     return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
   }
   const action = payload['action']
-  if (action !== 'create' && action !== 'update' && action !== 'remove') {
+  if (
+    action !== 'create' &&
+    action !== 'update' &&
+    action !== 'remove' &&
+    action !== 'translate'
+  ) {
     return fail([
       issue(
         'action-invalid',
-        `action=${describeValue(action)} 不受支持；可用值：create / update / remove。`,
+        `action=${describeValue(action)} 不受支持；可用值：create / update / remove / translate。`,
         'action',
       ),
     ])
@@ -1289,6 +1308,69 @@ export function membersRequest(service: StructEditService, payload: unknown): St
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
+
+  // ── translate（P7.5）：整体 / 按 id 平移构件 ──────────────────────
+  //
+  // 放在 `document-errors` 守卫**之前**：store 的移动命令自己做"只拦新引入
+  // error"的预检，允许在 editable 打开的坏文档上移动几何（那往往正是为了
+  // 修好它）。create / update 仍然要求文档先自洽，因为它们是点画写入。
+  if (action === 'translate') {
+    const delta = payload['delta']
+    if (!isPoint3(delta)) {
+      return fail([
+        issue(
+          'delta-invalid',
+          `平移量 delta 必须是 3 个有限数（米，全局坐标；例如 [0,0,1]），实际 ${describeValue(delta)}。`,
+          'delta',
+        ),
+      ])
+    }
+    let ids: readonly number[] | undefined
+    const rawIds = payload['ids']
+    if (rawIds !== undefined) {
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        return fail([
+          issue(
+            'ids-invalid',
+            `平移构件的 ids 必须是非空正整数数组（省略 = 整个模型），实际 ${describeValue(rawIds)}。`,
+            'ids',
+          ),
+        ])
+      }
+      const parsedIds: number[] = []
+      const idIssues: StructEditIssue[] = []
+      for (const [index, candidate] of rawIds.entries()) {
+        if (!isEntityId(candidate)) {
+          idIssues.push(
+            issue(
+              'id-invalid',
+              `ids[${index}]=${describeValue(candidate)} 不是正整数构件 id。`,
+              `ids[${index}]`,
+            ),
+          )
+          continue
+        }
+        parsedIds.push(candidate)
+      }
+      if (idIssues.length > 0) return fail(idIssues)
+      ids = parsedIds
+    }
+    let counts: GeometryMoveCounts | undefined
+    try {
+      service.edit((store) => {
+        counts = store.translateMembers(ids === undefined ? { delta } : { ids, delta })
+      })
+    } catch (error) {
+      return fail([issue('members-translate-failed', messageOf(error), 'delta')])
+    }
+    return {
+      ok: true,
+      action,
+      issues: documentIssuesAfter(service),
+      ...(counts === undefined ? {} : { counts }),
+    }
+  }
+
   const documentErrors = documentErrorsOf(document)
   if (documentErrors.length > 0) {
     return fail([
@@ -1712,11 +1794,11 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
     return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
   }
   const action = payload['action']
-  if (action !== 'create' && action !== 'remove') {
+  if (action !== 'create' && action !== 'remove' && action !== 'move') {
     return fail([
       issue(
         'action-invalid',
-        `action=${describeValue(action)} 不受支持；节点端点只支持 create / remove。`,
+        `action=${describeValue(action)} 不受支持；节点端点支持 create / remove / move。`,
         'action',
       ),
     ])
@@ -1725,6 +1807,49 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
   const current = currentDocument(service)
   if (!current.ok) return current.result
   const document = current.document
+
+  // ── move（P7.5）：移动一个节点（joint，按坐标定位的坐标簇）──────
+  //
+  // 与其它节点动作不同，它会平移**所有引用该坐标的对象**（构件端点、角点、
+  // 顶点、Link / 刚性连接端点、孤立节点），所以一次请求就是一整簇的移动。
+  // 节点不存在 / 移动后文档新出现 error 都由 store 给出可操作错误。
+  if (action === 'move') {
+    const from = payload['from']
+    if (!isPoint3(from)) {
+      return fail([
+        issue(
+          'node-from-invalid',
+          `移动节点的 from 必须是节点坐标 [x,y,z]（米），实际 ${describeValue(from)}；` +
+            '请先用 GET /api/struct/joints（或 AI 的 struct.list_joints）查坐标。',
+          'from',
+        ),
+      ])
+    }
+    const delta = payload['delta']
+    if (!isPoint3(delta)) {
+      return fail([
+        issue(
+          'delta-invalid',
+          `移动量 delta 必须是 3 个有限数（米，全局坐标），实际 ${describeValue(delta)}。`,
+          'delta',
+        ),
+      ])
+    }
+    let counts: GeometryMoveCounts | undefined
+    try {
+      service.edit((store) => {
+        counts = store.moveJoint({ from, delta })
+      })
+    } catch (error) {
+      return fail([issue('node-move-failed', messageOf(error), 'from')])
+    }
+    return {
+      ok: true,
+      action,
+      issues: documentIssuesAfter(service),
+      ...(counts === undefined ? {} : { counts }),
+    }
+  }
 
   if (action === 'remove') {
     const index = payload['index']
