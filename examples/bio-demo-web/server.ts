@@ -154,6 +154,7 @@ import type {
   CreateBodySpec,
   ImportFormat,
   IoFormat,
+  MassProperties,
   MeshData,
   SolidKernelError,
   SolidQuery,
@@ -688,6 +689,17 @@ function json(response: import('node:http').ServerResponse, status: number, payl
 
 /* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
 
+/**
+ * 质量属性的 HTTP 形态。
+ *
+ * 契约里叫 `bounds`（与 `bio-solid` 的 `MassProperties` 一致）；并行开发的
+ * `bio-plugin-cad3d` 最初按 `bbox` 命名，这里两者都给，避免客户端字段假设
+ * 不同而拿不到包围盒。两键同值，后续可只保留一个。
+ */
+function massToJson(mass: MassProperties): MassProperties & { bbox: MassProperties['bounds'] } {
+  return { ...mass, bbox: mass.bounds }
+}
+
 /** 网格的 TypedArray → JSON 数组（HTTP 边界；worker 内部保持 TypedArray）。 */
 function meshToJson(mesh: MeshData): {
   positions: number[]
@@ -781,7 +793,8 @@ async function handleSolidOperation(
         size: body.size,
         ...(body.position === undefined ? {} : { position: body.position }),
       } as unknown as CreateBodySpec
-      return { ok: true, ...(await solidKernel.create(spec)) }
+      const result = await solidKernel.create(spec)
+      return { ok: true, ...result, mass: massToJson(result.mass) }
     }
     case 'boolean': {
       const result = await solidKernel.boolean(
@@ -789,11 +802,11 @@ async function handleSolidOperation(
         body.a as BodyId,
         body.b as BodyId,
       )
-      return { ok: true, ...result }
+      return { ok: true, ...result, mass: massToJson(result.mass) }
     }
     case 'transform': {
       const result = await solidKernel.transform(body as unknown as TransformSpec)
-      return { ok: true, ...result }
+      return { ok: true, ...result, mass: massToJson(result.mass) }
     }
     case 'tessellate': {
       const options: TessellationOptions = {
@@ -825,7 +838,9 @@ async function handleSolidOperation(
               ? { kind: 'valid' }
               : { kind: 'ray', ray: body.ray as SolidRay }
       const result = await solidKernel.query(body.bodyId as BodyId, query)
-      return { ok: true, ...result }
+      return result.kind === 'mass'
+        ? { ok: true, ...result, mass: massToJson(result.mass) }
+        : { ok: true, ...result }
     }
     case 'import': {
       const format = body.format
@@ -849,7 +864,7 @@ async function handleSolidOperation(
       }
       const bytes = decodeBase64(dataBase64)
       const result = await solidKernel.import(format as ImportFormat, bytes)
-      return { ok: true, ...result }
+      return { ok: true, ...result, mass: massToJson(result.mass) }
     }
     case 'export': {
       const format = body.format
