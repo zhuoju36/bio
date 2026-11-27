@@ -132,4 +132,4 @@ CTO 定接口 → 派开发（worktree + 分支 + 文件所有权）
 本地求解（wasm → 桌面原生 sidecar）与远程求解（任务式服务）已单独规划：
 见 [roadmap-solve-backends.md](roadmap-solve-backends.md)。
 建议在 P5.2b 与工程质量之后启动；里程碑 L1/L2（本地大模型）、R0/R1（远程可用）、
-L3/R2/R3（规模与运维）、R4（混合路由），验收 p130–p132。
+L3/R2/R3（规模与运维）、R4（混合路由），验收 p133–p135。
