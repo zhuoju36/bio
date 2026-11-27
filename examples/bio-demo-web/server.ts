@@ -162,6 +162,7 @@ import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
 import { structEditTools } from './src/struct-tools-edit.ts'
 import { structProjectTools } from './src/struct-tools-project.ts'
+import { helpTools, listManualTopics } from './src/struct-tools-help.ts'
 import {
   STRUCT_EVENT_NAMES,
   StructEventHub,
@@ -176,6 +177,28 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC = join(HERE, 'public')
+/**
+ * AI 工具手册目录（仓库 `docs/ai-tools`）。
+ *
+ * `server.ts` 在 `examples/bio-demo-web`，`../../` 即仓库根；与
+ * `src/struct-tools-help.ts` 的默认路径同源，这里显式传入是为了让“服务端读哪
+ * 一份手册”在装配处可见（测试会注入自己的临时目录）。
+ */
+const AI_MANUAL_DIR = join(HERE, '../../docs/ai-tools')
+
+/**
+ * 手册主题数（动态上下文的一行提示用）。
+ *
+ * 读不到目录时返回 0，而不是让 `/api/ai/status` 失败：状态接口是 AI 面板的
+ * 基础设施，手册只影响“提示里多一句可查”，不该连模型状态都拿不到。
+ */
+function manualTopicCount(): number {
+  try {
+    return listManualTopics(AI_MANUAL_DIR).length
+  } catch {
+    return 0
+  }
+}
 const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
 const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
@@ -492,6 +515,17 @@ const structProjectToolHandles = structProjectTools({
   session: () => documentSession,
   projects: () => workspaceProjects,
 }).map((tool) => host.bio.tools.register(tool))
+
+/**
+ * 使用手册只读工具（P7.6，ADR-0044）：`help.list` / `help.get`。
+ *
+ * 手册内容从仓库 `docs/ai-tools/*.md` 现读，不打包进客户端；工具名挂 `help.*`
+ * 命名空间，由网关按 `structAnalysis` 能力过滤。它们不依赖文档会话，所以**不**
+ * 用 `currentStructAnalysis` 之类的懒取：文件路径在启动时确定一次。
+ */
+const helpToolHandles = helpTools({ docsDir: AI_MANUAL_DIR }).map((tool) =>
+  host.bio.tools.register(tool),
+)
 
 /**
  * 把 controller 发布的装配环境镜像到路由读取的变量。
@@ -1898,6 +1932,8 @@ async function handleRequest(
         provider: host.ctx.ai.provider,
         providerLabel: host.ctx.ai.providerLabel,
         model: host.ctx.ai.model,
+        // 手册篇数：面板把它塞进动态上下文（“手册主题：N 个”），不写死静态提示词。
+        manualTopics: manualTopicCount(),
       })
       return
     }
