@@ -626,6 +626,11 @@ export const ASSISTANT_STYLES = `
 }
 
 /* 队列条：抽屉标题与对话区之间 */
+.bio-ai-queue.is-hidden,
+.bio-ai-plan.is-hidden {
+  display: none;
+}
+
 .bio-ai-queue {
   flex: none;
   max-height: 96px;
@@ -769,6 +774,23 @@ export const ASSISTANT_STYLES = `
 .bio-ai-plan-review {
   color: var(--bio-muted);
   font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-plan-reviews {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-plan-review-round.is-pass {
+  color: var(--bio-ok);
+}
+
+.bio-ai-plan-review-round.is-needs_revision,
+.bio-ai-plan-review-round.is-reject {
+  color: var(--bio-error-text);
 }
 
 .bio-ai-plan-tasks {

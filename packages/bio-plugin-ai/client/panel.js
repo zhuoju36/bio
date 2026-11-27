@@ -211,6 +211,8 @@ export function createAssistantPanel(options = {}) {
       let planStatusValue = null
       let planReviewValue = null
       let planIssuesValue = []
+      /** 结果复核历史（每轮 verdict/findings），计划面板里留一份可审计的摘要。 */
+      let reviewLog = []
       let recallIndex = -1
       let recallDraft = ''
       /** 最近一次上下文快照：切语言时用它重画 chips（不重新读宿主状态）。 */
@@ -303,7 +305,9 @@ export function createAssistantPanel(options = {}) {
       modeButton.dataset['act'] = 'queue-mode-default'
       modeButton.title = 'running 中提交的指令：结束后发送（默认）；点一下改为下一步注入'
       const sendButton = el('button', 'bio-ai-send-btn', '发送')
-      sendButton.type = 'submit'
+      // type=button：Enter 触发的**隐式表单提交**不应被当成"点了发送按钮"
+      // （running 时点击=停止；若用 submit，Enter 会误触停止）。
+      sendButton.type = 'button'
       sendButton.dataset['act'] = 'send'
       sendButton.setAttribute('aria-label', '发送（运行中为停止）')
 
@@ -381,6 +385,7 @@ export function createAssistantPanel(options = {}) {
       planGoal.placeholder = '计划目标'
       planGoal.dataset['field'] = 'goal'
       const planReview = el('div', 'bio-ai-plan-review is-hidden', '')
+      const planReviews = el('div', 'bio-ai-plan-reviews is-hidden', '')
       const planTasks = el('div', 'bio-ai-plan-tasks', '')
       const planIssues = el('div', 'bio-ai-plan-issues is-hidden', '')
       const planActs = el('div', 'bio-ai-plan-acts')
@@ -401,7 +406,7 @@ export function createAssistantPanel(options = {}) {
       returnReason.placeholder = '退回原因（必填：说明要改哪一条）'
       returnReason.dataset['role'] = 'plan-return-reason'
       planActs.append(approvePlanButton, returnPlanButton, resumePlanButton, exitPlanButton)
-      planCard.append(planHead, planGoal, planReview, planTasks, planIssues, returnReason, planActs)
+      planCard.append(planHead, planGoal, planReview, planReviews, planTasks, planIssues, returnReason, planActs)
 
       root.append(form, proposalCard, drawer, planCard)
       container.append(root)
@@ -1146,6 +1151,25 @@ export function createAssistantPanel(options = {}) {
           setHidden(planReview, true)
         }
 
+        if (reviewLog.length === 0) {
+          setHidden(planReviews, true)
+          planReviews.replaceChildren()
+        } else {
+          setHidden(planReviews, false)
+          planReviews.replaceChildren()
+          for (const entry of reviewLog) {
+            const line = el(
+              'div',
+              `bio-ai-plan-review-round is-${entry.verdict}`,
+              `结果复核 第 ${entry.round} 轮：${entry.verdict}` +
+                (entry.findings.length === 0
+                  ? ''
+                  : `；${entry.findings.map((finding) => finding.problem).join('；')}`),
+            )
+            planReviews.append(line)
+          }
+        }
+
         planTasks.replaceChildren()
         for (const [index, task] of (planDraft.tasks ?? []).entries()) {
           const row = el('div', 'bio-ai-plan-task')
@@ -1316,6 +1340,7 @@ export function createAssistantPanel(options = {}) {
           planStatusValue = progress.planStatus ?? null
           planReviewValue = null
           planIssuesValue = []
+          reviewLog = []
           renderPlan()
         }
         setStatus('已恢复上次会话')
@@ -1352,6 +1377,10 @@ export function createAssistantPanel(options = {}) {
             setBar('busy', t('ai.state.thinking'))
             break
           case 'delta':
+            // planner / reviewer 的输出是结构化 JSON（计划 / verdict），
+            // 属于协议而非给用户读的话：计划与复核结论由面板呈现，
+            // 不把原始 JSON 倒进对话区。
+            if (progress.role === 'planner' || progress.role === 'reviewer') break
             appendDelta(progress.text, progress.role)
             break
           case 'steer':
@@ -1384,6 +1413,10 @@ export function createAssistantPanel(options = {}) {
             openDrawer()
             break
           case 'assistant':
+            if (progress.role === 'planner' || progress.role === 'reviewer') {
+              resetStream()
+              break
+            }
             finalizeAssistant(progress.text, progress.role)
             break
           case 'turn_waiting':
@@ -1426,8 +1459,11 @@ export function createAssistantPanel(options = {}) {
             planStatusValue = 'proposed'
             planReviewValue = null
             planIssuesValue = []
+            reviewLog = []
             renderPlan()
             planModeButton.className = 'bio-ai-planmode-btn'
+            planModeButton.textContent = '计划模式'
+            planModeButton.title = '先产出计划并审批，批准前不执行任何写入'
             setStatus('计划待审批：批准前不会执行任何写入')
             setBar('waiting', '计划待审批')
             break
@@ -1464,7 +1500,17 @@ export function createAssistantPanel(options = {}) {
             renderPlan()
             break
           case 'review_verdict':
+            if (progress.stage === 'plan') break
+            reviewLog = [
+              ...reviewLog,
+              {
+                round: progress.round ?? reviewLog.length + 1,
+                verdict: progress.verdict ?? 'unknown',
+                findings: Array.isArray(progress.findings) ? progress.findings : [],
+              },
+            ]
             appendReview(progress)
+            renderPlan()
             break
           case 'repair_started':
             appendNotice(

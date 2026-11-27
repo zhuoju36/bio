@@ -286,9 +286,10 @@ test('控制命令：running 中输入"停止"直接 interrupt，不入队', asy
   })
   const turn = runtime.submit('开始')
   await waitFor(() => step === 1, '模型调用开始')
-  const outcome = await runtime.submit('停止')
+  const stopping = runtime.submit('停止')
   release()
   await turn
+  const outcome = await stopping
   assert.equal(outcome.status, 'interrupted')
   assert.equal(runtime.queue.summary().total, 0, '控制命令不能进队列')
 })
@@ -584,4 +585,61 @@ test('恢复：从服务端快照恢复消息、计划与任务状态，并标�
   ])
   assert.ok(events.some((event) => event.type === 'restored'))
   assert.ok(events.some((event) => event.type === 'interrupted'))
+})
+
+test('DAG 并发：两个无依赖的只读任务同时启动（最多 2 路），写任务仍串行', async () => {
+  const plan = planObject({
+    tasks: [
+      {
+        id: 'T1',
+        title: '并发A',
+        objective: '并发A',
+        dependsOn: [],
+        assignee: 'modeler',
+        tools: ['struct.get_document'],
+        writes: false,
+        acceptance: [],
+      },
+      {
+        id: 'T2',
+        title: '并发B',
+        objective: '并发B',
+        dependsOn: [],
+        assignee: 'modeler',
+        tools: ['struct.get_document'],
+        writes: false,
+        acceptance: [],
+      },
+    ],
+  })
+  const pending = new Map()
+  const events = []
+  const runtime = createSessionRuntime({
+    streamChat: async (request) => {
+      const key = lastUser(request)
+      if (request.role === 'planner') return textReply(planJson(plan))
+      if (request.role === 'reviewer') return textReply(reviewJson('pass'))
+      if (request.role === 'modeler' && key.includes('【任务 T')) {
+        return new Promise((resolve) => {
+          pending.set(key.includes('并发A') ? 'T1' : 'T2', (text) => resolve(textReply(text)))
+        })
+      }
+      return textReply('未匹配')
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    onEvent: (event) => events.push(event),
+  })
+  runtime.setPlanMode(true)
+  await runtime.submit('计划模式：并发演示')
+  const running = runtime.approvePlan(runtime.planCopy())
+  await waitFor(() => pending.size === 2, '两个只读任务都发起了模型调用')
+  assert.equal(runtime.tasks.T1, 'running')
+  assert.equal(runtime.tasks.T2, 'running')
+  pending.get('T1')('T1 完成')
+  pending.get('T2')('T2 完成')
+  const result = await running
+  assert.equal(result.status, 'done')
+  assert.equal(runtime.tasks.T1, 'done')
+  assert.equal(runtime.tasks.T2, 'done')
+  assert.ok(events.some((event) => event.type === 'plan_done'))
 })

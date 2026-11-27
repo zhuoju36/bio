@@ -57,6 +57,8 @@ export interface FakeStep {
   readonly chunkChars?: number
   /** 永远不结束（只有 abort 才会停）。 */
   readonly neverEnd?: boolean
+  /** 让 provider 抛错（模拟上游失败；用于"任务失败 → 暂停"的验收）。 */
+  readonly error?: string
 }
 
 /** 一条匹配规则。 */
@@ -243,6 +245,7 @@ export function createFakeProvider(
     async chat(request, callOptions = {}) {
       const { step } = pickStep(request, callOptions.role)
       await wait(stepDelay(step), callOptions.signal)
+      if (typeof step.error === 'string' && step.error !== '') throw new Error(step.error)
       return replyOf(step)
     },
 
@@ -261,6 +264,11 @@ export function createFakeProvider(
           if (content !== '') callOptions.onDelta?.(content)
           emitted += content
         }
+      }
+
+      if (typeof step.error === 'string' && step.error !== '') {
+        await wait(delay, callOptions.signal)
+        throw new Error(step.error)
       }
 
       if (content !== '') {
