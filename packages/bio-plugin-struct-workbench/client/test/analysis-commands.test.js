@@ -29,6 +29,7 @@ import {
   revealBalanceSection,
   revealCleanSolve,
 } from '../analysis-commands.js'
+import { CASE_SET_EVENT } from '../case-commands.js'
 import { translate } from '../i18n.js'
 import { resetSolveDialogForTests } from '../solve-dialog.js'
 import { inactiveMemberIds, readStages } from '../stages.js'
@@ -899,6 +900,32 @@ test('运行选中工况：source.run 收到 { caseName }，状态机记录工�
   assert.deepEqual(calls, [{ caseName: '风载' }])
   assert.equal(store.state.analysisStatus.caseName, '风载')
   assert.deepEqual(statuses, [])
+})
+
+test('运行选中工况：成功后把该工况广播给视口（时程变形图按步显示的前提）', async () => {
+  const { api } = createApi()
+  const target = new EventTarget()
+  const seen = []
+  target.addEventListener(CASE_SET_EVENT, (event) => seen.push(event.detail))
+  const source = {
+    run() {
+      return { elapsedMs: 5, inputHash: 'h', result: { cases: {} } }
+    },
+  }
+  const document = sampleDocument({
+    loadCases: [
+      { name: '时程', type: 'time-history', spec: { type: 'time-history' }, loads: [] },
+    ],
+  })
+  const store = createStore({ document })
+  const controller = createAnalysisCommands({ api, source, store, targetWindow: target })
+  assert.equal(await controller.solveCase('时程'), true)
+  assert.deepEqual(seen, [{ caseName: '时程' }])
+
+  // 「全部求解」（不带 caseName）不派发：结果里有多条时由用户用下拉挑。
+  seen.length = 0
+  assert.equal(await controller.solve(), true)
+  assert.deepEqual(seen, [])
 })
 
 test('运行选中工况：工况不在文档里 / 没选中时不发请求，并说明怎么选', async () => {

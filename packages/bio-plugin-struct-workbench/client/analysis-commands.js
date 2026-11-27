@@ -42,6 +42,7 @@ import {
   describeAnalysisStatus,
 } from './analysis-status.js'
 import { readStages } from './stages.js'
+import { CASE_SET_EVENT } from './case-commands.js'
 import { t } from './i18n.js'
 import {
   createSolveSession,
@@ -333,6 +334,42 @@ export function dispatchResultView(view, targetWindow) {
     return true
   } catch (error) {
     console.warn('[bio-workbench-client] 广播结果视图事件失败', error)
+    return false
+  }
+}
+
+/**
+ * 把刚求解的工况广播给视口（`bio:struct-set-case`）。
+ *
+ * 为什么需要在求解成功后做：工况树选中只写工作台的 `caseSelection`（"要编辑 /
+ * 要运行哪条"），视口的 `caseName` 由「结果」页工况下拉显式切换才更新。时程
+ * 工况尤其明显——只解选中工况后，结果已经在 `timeHistories[工况]` 里，但视口
+ * 不知道当前是哪条，变形视图只能按"没有工况"处理（步下拉退化成 1 步）。
+ * 求解成功说明这条工况**就是**用户现在要看的结果，替用户点一次下拉。
+ *
+ * 只对 `solveCase`（带 caseName）派发；"全部求解"保持不变（结果里有多条时
+ * 由视口按第一条静力结果落，用户再用下拉挑）。
+ *
+ * @param {string} caseName
+ * @param {EventTarget|undefined|null} targetWindow
+ * @returns {boolean} 是否真的派发
+ */
+export function dispatchCaseSet(caseName, targetWindow) {
+  if (
+    typeof caseName !== 'string' ||
+    caseName === '' ||
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function'
+  ) {
+    return false
+  }
+  try {
+    if (typeof CustomEvent !== 'function') return false
+    targetWindow.dispatchEvent(new CustomEvent(CASE_SET_EVENT, { detail: { caseName } }))
+    return true
+  } catch (error) {
+    console.warn('[bio-workbench-client] 广播工况切换事件失败', error)
     return false
   }
 }
@@ -653,6 +690,8 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
         returned = await invokeLegacy()
       }
       refreshPanels()
+      // 只解选中工况时，让视口跟着切到这条工况（时程的逐帧变形依赖它）。
+      if (caseName !== undefined) dispatchCaseSet(caseName, resultEventTarget)
       // 成功的求解清掉上一次的错误：错误原文是对"上一次请求"的说明，
       // 留着会让人以为这次也失败了。
       store?.setSolveError?.(null)

@@ -158,6 +158,18 @@ export const structMessages = {
     'struct.result.modeShape': '振型',
     'struct.result.stress': '应力',
     'struct.result.order': '阶次',
+    // 变形视图的「原始构形」开关（默认关）与步/阶次下拉（用户 2026-11-27 裁决）。
+    'struct.result.undeformed': '原始构形',
+    'struct.result.undeformed.shown': '已显示原始构形',
+    'struct.result.undeformed.hidden': '已隐藏原始构形，只看变形图',
+    'struct.result.step': '步',
+    'struct.result.step.finalTitle': '步（仅末态）',
+    'struct.result.stepOption.time': '第 {n} 步 · t = {t} s',
+    'struct.result.stepOption.final': '第 1 步（终态）',
+    'struct.result.step.viewOnly': '步 / 阶次只用于变形与振型视图',
+    'struct.result.step.none': '当前没有可切换的结果状态（先求解）',
+    'struct.result.stepToast.time': '第 {n} 步（t = {t} s）',
+    'struct.result.stepToast.final': '第 1 步（终态）',
     'struct.result.table': '结果表',
     'struct.result.report': '报告…',
     // 内力视图：单位符号（M_y / V_z / N / T）不翻译
@@ -487,6 +499,17 @@ export const structMessages = {
     'struct.result.modeShape': 'Mode shape', // needs-review
     'struct.result.stress': 'Stress', // needs-review
     'struct.result.order': 'Mode', // needs-review
+    'struct.result.undeformed': 'Undeformed shape', // needs-review
+    'struct.result.undeformed.shown': 'Undeformed shape shown', // needs-review
+    'struct.result.undeformed.hidden': 'Undeformed shape hidden (deformed only)', // needs-review
+    'struct.result.step': 'Step', // needs-review
+    'struct.result.step.finalTitle': 'Step (final state only)', // needs-review
+    'struct.result.stepOption.time': 'Step {n} · t = {t} s', // needs-review
+    'struct.result.stepOption.final': 'Step 1 (final state)', // needs-review
+    'struct.result.step.viewOnly': 'Step / mode applies to the deformation and mode views only', // needs-review
+    'struct.result.step.none': 'No result state to switch (solve first)', // needs-review
+    'struct.result.stepToast.time': 'Step {n} (t = {t} s)', // needs-review
+    'struct.result.stepToast.final': 'Step 1 (final state)', // needs-review
     'struct.result.table': 'Results table', // needs-review
     'struct.result.report': 'Report…', // needs-review
     'struct.result.momentY': 'Bending M_y', // needs-review
