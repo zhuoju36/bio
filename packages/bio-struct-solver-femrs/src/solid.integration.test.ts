@@ -423,7 +423,7 @@ test('真机：失败路径消息——非线性 / 分布荷载 / 实体结点�
   }
   await assert.rejects(
     () => solver().solve(nonlinear),
-    /solid-element-analysis-unsupported[\s\S]*线性静力与模态/,
+    /solid-linear-element-in-nonlinear[\s\S]*hex8-tl/,
   )
   // 2) 分布荷载指向实体：没有入口，显式拒绝（不静默丢掉）。
   const elementLoad: AnalysisModel = {

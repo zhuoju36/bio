@@ -2806,6 +2806,7 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'plate4',
       'membrane4',
       'hex8',
+      'hex8-tl',
       'tet4',
       'link',
     ],
@@ -9315,7 +9316,7 @@ test('求解：solidStresses 结果缺单元 / 重复 / 类型不符 → 显式�
   const { module: missing } = makeFakeModule({ solidStressResult: [] })
   await assert.rejects(
     () => new FemrsSolver({ load: () => missing as never }).solve(hex8Model()),
-    /没有返回实体单元 1[\s\S]*覆盖模型的全部实体单元/,
+    /没有返回实体单元 1[\s\S]*覆盖模型的全部线性实体单元/,
   )
 
   const duplicate = [...fakeHexStress(), ...fakeHexStress()]
@@ -9340,7 +9341,7 @@ test('求解：solidStresses 结果缺单元 / 重复 / 类型不符 → 显式�
   )
 })
 
-test('求解：实体 + 非线性静力 → IR 校验显式拒绝（点名 P5.2 / 不静默降级）', async () => {
+test('求解：线性实体 + 非线性静力 → IR 校验显式拒绝（点名 hex8-tl / 不静默降级）', async () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   const model = mutable(hex8Model())
@@ -9353,7 +9354,7 @@ test('求解：实体 + 非线性静力 → IR 校验显式拒绝（点名 P5.2 
   ]
   await assert.rejects(
     () => solver.solve(model).then(toLegacyResult),
-    /solid-element-analysis-unsupported[\s\S]*P5\.2|solid-element-analysis-unsupported[\s\S]*线性静力与模态/,
+    /solid-linear-element-in-nonlinear[\s\S]*hex8-tl/,
   )
 })
 
