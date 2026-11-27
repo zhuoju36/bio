@@ -64,6 +64,13 @@ export const structMessages = {
     'struct.view.colorByGroup': '按组着色',
     'struct.view.colorByGroup.on': '已按编组颜色着色（未分组构件用默认色）',
     'struct.view.colorByGroup.off': '已恢复默认着色',
+    // P153：非结果视图的着色方式（原始模型才生效；结果视图有自己的色阶）。
+    'struct.view.colorMode.default': '默认（按框架/面）',
+    'struct.view.colorMode.material': '按材料',
+    'struct.view.colorMode.section': '按截面',
+    'struct.view.colorMode.type': '按对象类型',
+    'struct.view.colorMode.group': '按分组',
+    'struct.view.colorMode.toast': '着色方式：{mode}',
     'struct.view.perspective': '透视',
     'struct.view.elevation': '立面',
     'struct.view.plan': '平面',
@@ -199,6 +206,20 @@ export const structMessages = {
     'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
     'struct.settings.colorByGroupHelp':
       '用显式编组的显示颜色给构件着色（未分组用默认色）。只在原始模型视图生效；结果视图保留自己的色阶。',
+    // P153：着色方式下拉。材料 / 截面没有持久颜色字段，按 id 生成；分组优先用
+    // 组属性里的颜色，没有时也生成确定性颜色。
+    'struct.settings.colorMode': '着色方式',
+    'struct.settings.colorModeHelp':
+      '只在原始模型视图生效，切换不重新求解。材料 / 截面按 id 生成确定性颜色（定义上若将来有 color 字段则优先）；分组优先用组属性颜色。结果视图保留自己的色阶。',
+    'struct.color.material-fallback': '材料 #{id}',
+    'struct.color.frame-section-fallback': '框架截面 #{id}',
+    'struct.color.surface-section-fallback': '面截面 #{id}',
+    'struct.color.frame-section-name': '框架截面：{name}',
+    'struct.color.surface-section-name': '面截面：{name}',
+    'struct.color.type.frame': '框架构件',
+    'struct.color.type.surface': '面构件',
+    'struct.color.type.solid': '体块',
+    'struct.color.type.link': '连接',
     'struct.settings.resultViewHelp': '只切换显示，不重新求解。',
 
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
@@ -397,6 +418,16 @@ export const structMessages = {
     'struct.viewport.legend.group-ungrouped': "未分组按默认色",
     'struct.viewport.legend.group-none': "没有编组设色：在编组的属性里选择颜色",
     'struct.viewport.legend.group-more': "另有 {count} 个编组",
+    // P153：非结果视图的着色图例（每种模式一个标题；分组沿用旧标题）。
+    'struct.viewport.legend.color-title.material': "按材料着色",
+    'struct.viewport.legend.color-title.section': "按截面着色",
+    'struct.viewport.legend.color-title.type': "按对象类型着色",
+    'struct.viewport.legend.color-none': "当前着色方式没有可着色的对象",
+    'struct.viewport.legend.color-more': "另有 {count} 项",
+    'struct.viewport.legend.color-unmatched.material': "未指定材料的构件按默认色（{count} 根）",
+    'struct.viewport.legend.color-unmatched.section': "未指定截面的构件按默认色（{count} 根）",
+    'struct.viewport.legend.color-unmatched.type': "未识别类型的构件按默认色（{count} 根）",
+    'struct.viewport.legend.color-unmatched.group': "未分组按默认色（{count} 根）",
     'struct.viewport.legend.deformation': "变形 · {scaleText} · 按 {symbol} 着色",
     'struct.viewport.legend.scale.auto': "放大 ×{scale}（自适应）",
     'struct.viewport.legend.scale.real': "放大 ×1（真实比例）",
@@ -429,6 +460,12 @@ export const structMessages = {
     'struct.view.colorByGroup': 'Color by group', // needs-review
     'struct.view.colorByGroup.on': 'Coloring by group colors (members without a group keep the default color)', // needs-review
     'struct.view.colorByGroup.off': 'Restored the default coloring', // needs-review
+    'struct.view.colorMode.default': 'Default (frame/surface)', // needs-review
+    'struct.view.colorMode.material': 'By material', // needs-review
+    'struct.view.colorMode.section': 'By section', // needs-review
+    'struct.view.colorMode.type': 'By object type', // needs-review
+    'struct.view.colorMode.group': 'By group', // needs-review
+    'struct.view.colorMode.toast': 'Colouring: {mode}', // needs-review
     'struct.view.perspective': 'Perspective', // needs-review
     'struct.view.elevation': 'Elevation', // needs-review
     'struct.view.plan': 'Plan', // needs-review
@@ -551,6 +588,17 @@ export const structMessages = {
     'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
     'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
     'struct.settings.colorByGroupHelp': 'Color members by the display color of their explicit group (ungrouped members keep the default color). Only applies to the original-model view; result views keep their own color scales.', // needs-review
+    'struct.settings.colorMode': 'Colouring', // needs-review
+    'struct.settings.colorModeHelp': 'Applies to the original-model view only and never re-solves. Materials and sections get deterministic colours from their ids (a future valid colour field on the definition wins); groups prefer their display colour. Result views keep their own colour scales.', // needs-review
+    'struct.color.material-fallback': 'Material #{id}', // needs-review
+    'struct.color.frame-section-fallback': 'Frame section #{id}', // needs-review
+    'struct.color.surface-section-fallback': 'Surface section #{id}', // needs-review
+    'struct.color.frame-section-name': 'Frame section: {name}', // needs-review
+    'struct.color.surface-section-name': 'Surface section: {name}', // needs-review
+    'struct.color.type.frame': 'Frame members', // needs-review
+    'struct.color.type.surface': 'Surface members', // needs-review
+    'struct.color.type.solid': 'Solids', // needs-review
+    'struct.color.type.link': 'Links', // needs-review
     'struct.settings.resultViewHelp': 'Changes the view only; it does not re-solve.', // needs-review
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
@@ -735,6 +783,15 @@ export const structMessages = {
     'struct.viewport.legend.group-ungrouped': "Ungrouped members use the default color", // needs-review
     'struct.viewport.legend.group-none': "No group has a color yet: choose one in the group properties", // needs-review
     'struct.viewport.legend.group-more': "{count} more groups", // needs-review
+    'struct.viewport.legend.color-title.material': "Colored by material", // needs-review
+    'struct.viewport.legend.color-title.section': "Colored by section", // needs-review
+    'struct.viewport.legend.color-title.type': "Colored by object type", // needs-review
+    'struct.viewport.legend.color-none': "No objects to color in the current colouring mode", // needs-review
+    'struct.viewport.legend.color-more': "{count} more items", // needs-review
+    'struct.viewport.legend.color-unmatched.material': "Members without a material use the default color ({count})", // needs-review
+    'struct.viewport.legend.color-unmatched.section': "Members without a section use the default color ({count})", // needs-review
+    'struct.viewport.legend.color-unmatched.type': "Members with an unknown type use the default color ({count})", // needs-review
+    'struct.viewport.legend.color-unmatched.group': "Ungrouped members use the default color ({count})", // needs-review
     'struct.viewport.legend.deformation': 'Deformed · {scaleText} · coloured by {symbol}', // needs-review
     'struct.viewport.legend.scale.auto': 'scale ×{scale} (auto)', // needs-review
     'struct.viewport.legend.scale.real': 'scale ×1 (true scale)', // needs-review

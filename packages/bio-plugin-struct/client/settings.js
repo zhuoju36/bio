@@ -21,6 +21,7 @@
 import { t } from './i18n.js'
 import { notifyInfo } from './info.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
+import { COLOR_MODES } from './model-color.js'
 import { POINTER_PROFILES } from './pointer-profile.js'
 import { store } from './store.js'
 import { displayModeLabel } from './view-commands.js'
@@ -159,26 +160,15 @@ export const displaySettings = {
         hint: t('struct.settings.gravityHelp'),
         nounKey: 'struct.view.noun.gravity',
       },
-      {
-        get: () => store.colorByGroup === true,
-        set: (checked) => store.setColorByGroup(checked),
-        label: t('struct.view.colorByGroup'),
-        hint: t('struct.settings.colorByGroupHelp'),
-        // 着色开关有自己的成句词条（不是"显示/隐藏 按组着色"）。
-        notice: (checked) =>
-          t(checked ? 'struct.view.colorByGroup.on' : 'struct.view.colorByGroup.off'),
-      },
     ].map((entry) => {
       const checkbox = Checkbox({
         checked: entry.get(),
         onChange: (checked) => {
           entry.set(checked)
           notifyInfo(
-            entry.notice === undefined
-              ? t(checked ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
-                  label: t(entry.nounKey),
-                })
-              : entry.notice(checked),
+            t(checked ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
+              label: t(entry.nounKey),
+            }),
           )
         },
       })
@@ -191,6 +181,31 @@ export const displaySettings = {
           control: checkbox.element,
         }),
       }
+    })
+
+    // ── 着色方式（P153）──────────────────────────────────
+    // 旧「按组着色」复选框升级成下拉：材料 / 截面 / 对象类型 / 分组。
+    // 只在原始模型视图生效；结果视图的色阶优先，这里的偏好先记住不覆盖。
+    const colorModeSelect = Select({
+      id: 'bio-struct-color-mode',
+      options: COLOR_MODES.map((value) => ({
+        value,
+        label: t(`struct.view.colorMode.${value}`),
+      })),
+      value: store.colorMode,
+      onChange: (value) => {
+        store.setColorMode(value)
+        // 非法值被 store 忽略时不要播报"已切换"；只有真的落库才回执。
+        if (store.colorMode === value) {
+          notifyInfo(t('struct.view.colorMode.toast', { mode: t(`struct.view.colorMode.${value}`) }))
+        }
+      },
+    })
+    handles.push(colorModeSelect)
+    const colorMode = FormRow({
+      label: t('struct.settings.colorMode'),
+      hint: t('struct.settings.colorModeHelp'),
+      control: colorModeSelect.element,
     })
 
     // ── 结果视图 ─────────────────────────────────────────
@@ -206,7 +221,7 @@ export const displaySettings = {
       control: viewSelect.element,
     })
 
-    const rows = [mode, pointer, ...toggles.map((entry) => entry.row), view]
+    const rows = [mode, pointer, ...toggles.map((entry) => entry.row), colorMode, view]
     const card = Card({ children: rows.map((row) => row.element) })
     container.append(card.element)
 
@@ -214,6 +229,9 @@ export const displaySettings = {
       for (const entry of toggles) entry.sync()
       if (modeSelect.element.value !== store.displayMode) {
         modeSelect.update({ value: store.displayMode })
+      }
+      if (colorModeSelect.element.value !== store.colorMode) {
+        colorModeSelect.update({ value: store.colorMode })
       }
       if (pointerSelect.element.value !== store.pointerProfile) {
         pointerSelect.update({ value: store.pointerProfile })
