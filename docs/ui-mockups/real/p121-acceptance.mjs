@@ -789,12 +789,6 @@ try {
   expect((await editButton.count()) === 1, '属性面板：刚性连接有「编辑」入口')
   await editButton.click({ force: true })
   await page.waitForTimeout(800)
-  if ((await page.locator('.bio-dialog-layer .bio-dialog').count()) === 0) {
-    const toasts = await page.locator('.bio-toast').evaluateAll((nodes) =>
-      nodes.map((node) => node.textContent ?? ''),
-    )
-    note(`DEBUG 编辑未开框；toasts=${toasts.join(' | ')}；locked=${await page.locator('.bio-shell-lock, .bio-lock-button').count()}`)
-  }
   const editDialog = page.locator('.bio-dialog-layer .bio-dialog').last()
   expect(
     ((await editDialog.textContent()) ?? '').includes('编辑刚性连接 #2'),
