@@ -247,17 +247,29 @@ expect(opened.status === 200 && opened.body?.ok === true, '打开三层框架示
 /* ② 分别求解恒载、活载；每次响应返回时结果已经落盘 */
 async function solveCase(name) {
   const started = Date.now()
-  const response = await api('/api/solve', {
+  // 真实 UI（solve-dialog）走**流式**端点；验收必须覆盖这条路径，否则
+  // "界面求解成功、重启结果丢失"这种漏接线不会被发现（p150 首版就漏过）。
+  const response = await fetch(`${BASE}api/solve/stream`, {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
     body: jsonBody({ document, workspace: WORKSPACE_ID, caseName: name }),
+    signal: AbortSignal.timeout(180_000),
   })
+  const text = await response.text()
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line))
+  const resultLine = lines.find((line) => line.type === 'result')
+  const errorLine = lines.find((line) => line.type === 'error')
   const elapsed = Date.now() - started
   expect(
-    response.status === 200 && response.body?.error === undefined,
-    `求解「${name}」200`,
-    `${response.status}${response.body?.error === undefined ? '' : ` ${JSON.stringify(response.body.error).slice(0, 160)}`}`,
+    response.status === 200 && resultLine !== undefined && errorLine === undefined,
+    `流式求解「${name}」200 + result 行`,
+    `${response.status}${errorLine === undefined ? '' : ` ${JSON.stringify(errorLine.error).slice(0, 160)}`}`,
   )
-  return { elapsed, body: response.body }
+  return { elapsed, body: resultLine?.result }
 }
 
 const solveHeng = await solveCase('恒载')
@@ -359,6 +371,23 @@ try {
   await wait(2500)
   const pageText = await page.locator('body').innerText().catch(() => '')
   expect(/恒载/.test(pageText) && /活载/.test(pageText), 'UI 工况树里能看到恒载与活载', pageText.slice(0, 80).replace(/\n/g, ' '))
+  // 只检查工况树文字不够：服务端有 run、客户端 store 仍是 null 的话，画布/
+  // 结果面板依然显示“尚未求解”（P150 首版就漏了这层）。这里直接读视口 store。
+  const restoredStore = await page.evaluate(async () => {
+    const module = await import('/plugins/bio-plugin-struct/store.js')
+    const store = module.store
+    return {
+      solution: store.solution !== null,
+      cases: (store.solution?.cases ?? []).map((item) => item.name),
+      caseName: store.caseName,
+    }
+  })
+  expect(restoredStore.solution === true, 'UI 视口 store 已恢复 solution（不只是服务端有 run）', JSON.stringify(restoredStore))
+  expect(
+    restoredStore.cases.includes('恒载') && restoredStore.cases.includes('活载'),
+    'UI 视口 store 恢复两条工况',
+    JSON.stringify(restoredStore.cases),
+  )
   await page.screenshot({ path: SCREENSHOT_PATH })
   note(`截图：${SCREENSHOT_PATH}`)
   const unexpectedConsole = consoleErrors.filter(

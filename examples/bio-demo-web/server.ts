@@ -4318,6 +4318,10 @@ async function handleRequest(
         // 先登记进主线程工作台再写结果行：客户端收到结果后立刻读 `/api/state`
         // 时，快照里必须已经有这次结果（否则会看到"结果已过期/没有结果"）。
         host.ctx.structAnalysis.adoptRun(run)
+        // P150：流式端点也是真实 UI 的求解入口（solve-dialog 走这里），
+        // 必须与 `/api/solve` 一样先落盘再回结果行；否则界面求解成功但重启后
+        // 结果丢失（p150 首版只覆盖非流式端点，真实流程漏了）。
+        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run)
         writeLine({ type: 'result', result: solveResponseOf(prepared, run) })
       } catch (error) {
         if (error instanceof SolveWorkerError && error.code === SOLVE_CANCELLED) {
