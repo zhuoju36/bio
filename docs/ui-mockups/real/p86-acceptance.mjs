@@ -187,8 +187,8 @@ try {
   expect(initial.status === 200, '/api/profile 启动可读', `HTTP ${initial.status}`)
   expect(initial.body?.profile?.id === 'struct', '初始 profile = struct', initial.body?.profile?.id)
   expect(
-    Array.isArray(initial.body?.availableProfiles) && initial.body.availableProfiles.length === 2,
-    'availableProfiles 为 struct / cad-only 两项',
+    Array.isArray(initial.body?.availableProfiles) && initial.body.availableProfiles.length === 3,
+    'availableProfiles 为 struct / cad-only / arch-scheme 三项',
     JSON.stringify(initial.body?.availableProfiles),
   )
   expect(
@@ -271,10 +271,11 @@ try {
   await page.locator('[data-command="bio.profile.switch"]').click()
   await page.waitForSelector('.bio-profile-switch-list', { timeout: 15000 })
   const rowCount = await page.locator('.bio-profile-switch-row').count()
-  expect(rowCount === 2, '切换菜单列出 2 个 profile', String(rowCount))
+  expect(rowCount === 3, '切换菜单列出 3 个 profile', String(rowCount))
   const menuText = await page.locator('.bio-profile-switch-list').innerText()
   expect(menuText.includes('结构设计（当前）'), '当前 profile 有「（当前）」标记', menuText.replace(/\n/g, ' | '))
   expect(menuText.includes('仅 CAD'), '另一 profile 可选（仅 CAD）')
+  expect(menuText.includes('建筑方案'), '第三个 profile 可选（建筑方案）')
   await page.screenshot({ path: resolve(HERE, 'p86-01-switch-menu.png') })
   note('截图 p86-01-switch-menu.png')
 
