@@ -593,9 +593,20 @@ try {
     300,
   )
   await wait(800)
-  await page.locator('[data-tree-scroll="1"]').first().screenshot({
-    path: resolve(HERE, 'p142-03-s2k-tree.png'),
-  })
+  // 25k 构件的树会在导入后的 SSE/派生刷新里多次重挂，截图元素可能中途被替换。
+  // 重试取最新节点，避免把"元素 detach"当成验收失败（计数断言在上面已通过）。
+  let treeShot = false
+  for (let attempt = 0; attempt < 4 && !treeShot; attempt++) {
+    try {
+      const tree = page.locator('[data-tree-scroll="1"]').first()
+      await tree.waitFor({ state: 'visible', timeout: 15_000 })
+      await tree.screenshot({ path: resolve(HERE, 'p142-03-s2k-tree.png'), timeout: 30_000 })
+      treeShot = true
+    } catch {
+      await wait(1000)
+    }
+  }
+  expect(treeShot, '模型树截图成功（重挂重试）')
   note('截图 p142-03-s2k-tree.png（左栏模型树计数）')
 
   // 锁定态：命令仍可打开（预览可用），确认禁用并说明。
@@ -605,12 +616,14 @@ try {
   const lockCommand = page.locator('[data-command="struct.model.toggle-lock"]')
   await lockCommand.waitFor({ state: 'attached', timeout: 60_000 })
   await lockCommand.click()
+  // P7.14：锁定项已从功能区搬到状态栏，文案为「🔒 模型已锁定」（tone=error）；
+  // 选择器仍按 data-command 命中（状态栏项保留该属性）。
   await waitUntil(
-    async () => /解锁模型/.test(await lockCommand.innerText()),
-    'UI 锁定生效（命令标题变为「解锁模型」）',
+    async () => /已锁定/.test((await lockCommand.innerText()).trim()),
+    'UI 锁定生效（状态栏项显示「已锁定」）',
     30_000,
   )
-  note('UI 锁定生效（命令标题变为「解锁模型」）')
+  note('UI 锁定生效（状态栏项显示「已锁定」）')
   await openFileTab(page)
   await command.click()
   const lockedDialog = page.locator('.bio-dialog[data-dialog-id="struct-workbench.s2k-import"]')
@@ -648,8 +661,8 @@ try {
   await page.locator('.bio-shell-ribbon-tab[data-tab="model"]').first().click()
   await lockCommand.click()
   await waitUntil(
-    async () => /锁定模型/.test(await lockCommand.innerText()),
-    'UI 解锁生效（命令标题变回「锁定模型」）',
+    async () => /锁定模型/.test((await lockCommand.innerText()).trim()) && !/已锁定/.test(await lockCommand.innerText()),
+    'UI 解锁生效（状态栏项变回「锁定模型」）',
     30_000,
   )
 

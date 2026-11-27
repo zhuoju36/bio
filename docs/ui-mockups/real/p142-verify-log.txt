@@ -1,12 +1,12 @@
 样例：/home/zhuoju36/software-automation/bio-wt/p717/samples/shantou.s2k（34.3 MB）
-演示服务 PID=3002749（端口 5203，数据 /tmp/p142-s2k-data，工作区 /tmp/p142-s2k-workspace）
+演示服务 PID=3010750（端口 5203，数据 /tmp/p142-s2k-data，工作区 /tmp/p142-s2k-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5203
 演示服务已启动：http://127.0.0.1:5203/
 PASS 初始工作区 /api/state 可读
 PASS 初始工作区交给工作台打开（登记归属）
-导入前：guid=1OtS0K9Gj3fOnZJpQ3W7cg members=4
+导入前：guid=3fWqGyMC5DUROKaWkOjra3 members=4
 样例 base64 长度 45.7 MB
-preview 耗时 2518 ms（含 48 MB 上传）
+preview 耗时 2991 ms（含 48 MB 上传）
 PASS preview 返回 200：{"ok":true,"action":"preview","report":{"source":{"file":"C:\\Users\\52-huang-zj.TJADRI\\Desktop\\shantou.s2k","program":"SAP2000","version":"23.0.0"},"units":"N, mm, C","counts":{"joints":5762,"frame
 PASS preview 带 report
 PASS preview：节点 5762：5762
@@ -24,21 +24,21 @@ PASS preview：单位 N, mm, C：N, mm, C
 PASS preview：包围盒约 262.5 × 175.2 × 45.5 m：262.46 × 175.21 × 45.48
 PASS preview：关键 warning 可见（薄面 / SD 等效圆 / taper 近似 / 轴向荷载 / 部分长度）：material-density-implausible,frame-section-box-thickness-mismatch,frame-section-sd-display-circle,taper-variation-approximated,surface-thickness-tiny,frame-load-partial,frame-load-axial,group-empty-not-imported
 PASS preview：未导入类别可见（工况 / 组合 / 隔板 / Link / Joint 组 / 设计数据）：area-load-to-frame-not-imported,cable-not-imported,combination-not-imported,design-data-not-imported,diaphragm-not-imported,frame-load-axial,frame-load-partial,group-joint-not-imported,group-mass-not-imported,link-not-imported,load-case-not-imported,solid-not-imported,tendon-not-imported
-PASS preview 总耗时 < 5 s（含上传）：2518 ms
+PASS preview 总耗时 < 5 s（含上传）：2991 ms
 PASS preview：没有缺表（样例导出完整）：0
 PASS 锁定：apply → 422 model-locked：422 {"ok":false,"error":{"code":"model-locked","message":"模型已锁定，导入会整份替换文档，因此被拒绝（文档一个字节都没有改）。请先解锁：模型 → 编辑 → 解锁模型（或 POST /api/
 PASS 锁定：preview 照常 200：200
 PASS 锁定失败路径没有改文档：4
 PASS 超大：Content-Length 超限 → 413：413 {"error":{"code":"s2k-file-too-large","message":"请求体 86.3 MB 超过上限：原始 S2K 不能大于 64 MB。","field":"file.dataBase64"}}
 PASS 非 s2k：400 s2k-not-s2k：400 {"ok":false,"error":{"code":"s2k-not-s2k","message":"文件里没有任何 `TABLE: \"名称\"` 段，无法按 SAP2000 .s2k 解析。请确认选择的是 SAP2000 导出的 .
-apply 耗时 4297 ms（含 48 MB 上传 + 解析 / 映射 / 校验 / 打开）
+apply 耗时 4127 ms（含 48 MB 上传 + 解析 / 映射 / 校验 / 打开）
 PASS apply 返回 200：{"ok":true,"action":"apply","report":{"source":{"file":"C:\\Users\\52-huang-zj.TJADRI\\Desktop\\shantou.s2k","program":"SAP2000","version":"23.0.0"},"units":"N, mm, C","counts":{"joints":5762,"frames"
 PASS apply：读回构件 25475：25475
 PASS apply：返回替换前构件数：4
 PASS apply：新文档 guid 与旧文档不同
 PASS apply：session.undo = none（不产生撤销步）
 PASS apply：旧文档撤销历史已清空
-PASS apply 在 60 s 内完成：4297 ms
+PASS apply 在 60 s 内完成：4127 ms
 PASS /api/struct/state 可读
 PASS 读回：members 25475：25475
 PASS 读回：框架截面 82：82
@@ -77,8 +77,9 @@ PASS 模型树「编组」组 16 个编组：16 个编组
 PASS 视口 canvas 已渲染：1
 视口 HUD：原始构架
 截图 p142-02-s2k-model.png
+PASS 模型树截图成功（重挂重试）
 截图 p142-03-s2k-tree.png（左栏模型树计数）
-UI 锁定生效（命令标题变为「解锁模型」）
+UI 锁定生效（状态栏项显示「已锁定」）
 PASS 锁定态：对话框说明模型已锁定（预览后仍可见）：模型已锁定：可以预览，但「确认导入」不可用（导入会整份替换文档）。请先解锁：模型 → 编辑 → 解锁模型。
 PASS 锁定态：「确认导入」禁用
 PASS 锁定态：预览后「确认导入」仍禁用
@@ -91,13 +92,13 @@ PASS 页面无意外 4xx/5xx
 bio 最小 UI 已启动: http://127.0.0.1:5203
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 39 ms（cpu 41 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 1418 ms（cpu 1784 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 1358 ms（cpu 1603 ms）
-[bio-demo] /api/state 构建 #4 workspace=portal-frame 1432 ms（cpu 1758 ms）
-[bio-demo] /api/state 构建 #5 workspace=portal-frame 1491 ms（cpu 2176 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 36 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 1466 ms（cpu 2361 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 1373 ms（cpu 1688 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 1467 ms（cpu 1797 ms）
+[bio-demo] /api/state 构建 #5 workspace=portal-frame 1353 ms（cpu 1772 ms）
 
-合计：75/75 PASS
+合计：76/76 PASS
 
 FAILED:
 （无）
