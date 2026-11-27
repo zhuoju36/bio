@@ -3086,10 +3086,11 @@ export function openCaseDialog(api, options = {}) {
           NONLINEARITY_OPTIONS,
           draft.params.nonlinearity,
         )
-        paramsNote.textContent =
-          draft.params.nonlinearity === 'material'
-            ? t('workbench.case.dialog.nonlinearity-note')
-            : t('workbench.case.dialog.nonlinear-note')
+        // 非线性的两条说明**总是**显示：材料约束是"选了才提示"不够的——
+        // 用户可能先看到几何说明、再改成材料，而参数面板只在类型切换时重建。
+        paramsNote.textContent = `${t('workbench.case.dialog.nonlinear-note')} ${t(
+          'workbench.case.dialog.nonlinearity-note',
+        )}`
         break
       case 'modal':
         addNumber('spec.numModes', t('workbench.case.dialog.num-modes'), draft.params.numModes)
