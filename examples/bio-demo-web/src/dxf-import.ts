@@ -32,9 +32,6 @@
  * profile 照常启动，只有这条命令返回 503 并说明怎么构建 / 怎么配。
  */
 
-import { existsSync, statSync } from 'node:fs'
-import { isAbsolute } from 'node:path'
-
 import { createDraftNodeBackend, createDraftService } from '@zhuoju36/bio-draft'
 import type { DraftDocument } from '@zhuoju36/bio-draft'
 import {
@@ -54,17 +51,15 @@ import { DxfRulesError, planDxfImport } from '@zhuoju36/bio-struct-from-draft'
 import type { DxfImportPlan, DxfImportRules } from '@zhuoju36/bio-struct-from-draft'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
+import { DXF_MODULE_ENV, DXF_MODULE_FALLBACK_ENV, resolveDxfModule } from './dxf-module.ts'
+
+export { DXF_MODULE_ENV, DXF_MODULE_FALLBACK_ENV } from './dxf-module.ts'
+
 /** 端点路径（与 `src/document-api.ts` 的其它端点同风格）。 */
 export const DXF_IMPORT_ENDPOINT = '/api/struct/import-dxf'
 
 /** 原始 DXF 字节上限：20 MB（超过直接 413，不进 JSON 解析）。 */
 export const MAX_DXF_BYTES = 20 * 1024 * 1024
-
-/** 主环境变量：DXF 解析内核（draft-rs 的 `draft_io.js`）。 */
-export const DXF_MODULE_ENV = 'DXF_MODULE'
-
-/** 兼容回退：CAD 插件已经在用的 draft 内核变量。 */
-export const DXF_MODULE_FALLBACK_ENV = 'DRAFT_MODULE'
 
 /** 本模块真正用到的服务面（`ctx.structAnalysis` 与测试替身都满足）。 */
 export interface DxfImportService {
@@ -242,46 +237,19 @@ function failure(code: string, message: string): DxfOpenerFailure {
 export function createDxfOpener(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): DxfOpener {
-  const dxf = normalize(env[DXF_MODULE_ENV])
-  const draft = normalize(env[DXF_MODULE_FALLBACK_ENV])
-  const chosen = dxf ?? draft
-  if (chosen === undefined) {
-    return failure(
-      'dxf-module-missing',
-      `未配置 DXF 解析内核：请设置 ${DXF_MODULE_ENV}（或复用 ${DXF_MODULE_FALLBACK_ENV}）指向 ` +
-        'draft-rs 的 WASM 产物。步骤：① 在 draft-rs 仓库构建 Node 产物' +
-        '（`wasm-pack build --target nodejs`，产物是 `pkg/draft_io.js`）；' +
-        `② 启动演示服务前设 ${DXF_MODULE_ENV}=/绝对路径/draft-rs/pkg/draft_io.js。` +
-        '结构工作台本身不依赖它：只有「导入 DXF」这条命令需要这个内核。',
-    )
-  }
-  if (!isAbsolute(chosen)) {
-    return failure(
-      'dxf-module-unreadable',
-      `${dxf !== undefined ? DXF_MODULE_ENV : DXF_MODULE_FALLBACK_ENV}=${chosen} 不是绝对路径；` +
-        '相对路径会按进程工作目录解析，重启后可能指向别处。请改成绝对路径（例如 ' +
-        '/opt/draft-rs/pkg/draft_io.js）。',
-    )
-  }
-  if (!existsSync(chosen) || !statSync(chosen).isFile()) {
-    return failure(
-      'dxf-module-missing',
-      `${dxf !== undefined ? DXF_MODULE_ENV : DXF_MODULE_FALLBACK_ENV}=${chosen} 指向的` +
-        '文件不存在或不是普通文件。请确认已构建 draft-rs 的 Node 产物，并指向 `pkg/draft_io.js` 本身；' +
-        '结构工作台的其余功能不受影响。',
-    )
-  }
+  const resolved = resolveDxfModule(env)
+  if (!resolved.ok) return failure(resolved.code, resolved.message)
 
-  const cached = openers.get(chosen)
+  const cached = openers.get(resolved.path)
   if (cached !== undefined) return cached
 
-  const service = createDraftService(createDraftNodeBackend({ modulePath: chosen }))
+  const service = createDraftService(createDraftNodeBackend({ modulePath: resolved.path }))
   const opener: DxfDrawingOpener = {
     ok: true,
-    modulePath: chosen,
+    modulePath: resolved.path,
     open: (bytes) => service.open(bytes, 'dxf'),
   }
-  openers.set(chosen, opener)
+  openers.set(resolved.path, opener)
   return opener
 }
 
@@ -300,12 +268,6 @@ function describe(value: unknown): string {
     // 循环引用 / BigInt。
   }
   return `<${typeof value}>`
-}
-
-function normalize(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined
-  const trimmed = value.trim()
-  return trimmed === '' ? undefined : trimmed
 }
 
 function messageOf(error: unknown): string {
