@@ -1,0 +1,67 @@
+演示服务 PID=3148369（端口 5210，数据 /tmp/p149-beam-data，工作区 /tmp/p149-beam-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5210
+PASS 简支梁已加载（节点 2）：bio 文件 建模 定义 荷载 分析 结果 视图 工具 ⌃ 新建 打开… 保存 另存为… 文件 导入… 导入 DXF… 
+PASS 简支梁已加载（框架 1）：bio 文件 建模 定义 荷载 分析 结果 视图 工具 ⌃ 新建 打开… 保存 另存为… 文件 导入… 导入 DXF… 
+PASS 「恒载」选中后「求解选中工况」可用
+PASS 「恒载」/api/solve 200
+PASS 「恒载」求解完成
+PASS 结果页有「弯矩 M_y」按钮
+PASS 「恒载」构件未被跳过（stations 非 null）：null
+PASS 「恒载」当前结果视图 = momentY：momentY
+PASS 「恒载」识别到跨间线荷载：lineLoadCount=1
+PASS 「恒载」解析采样 ≥ 17 点：stationCount=17
+PASS 「恒载」跳过数 = 0：skipped=0
+PASS 「恒载」L/2 弯矩 = 45 kN·m：-45000（相对误差 0.00e+0）
+PASS 「恒载」L/4 弯矩 = 33.75 kN·m：-33750（相对误差 0.00e+0）
+PASS 「恒载」弯矩图不是直线（跨中与端部连线差 > 1 kN·m）：45000.0 N·m
+PASS 「恒载」notes 没有闭合失败提示
+恒载：端点=0/0 N·m、L/2=-45000 N·m、L/4=-33750 N·m、采样 17 点、压缩后 17 点、分段 1、跳过 0
+  x=L 闭合误差（N / N·m）：N=0.00e+0、Vy=0.00e+0、Vz=0.00e+0、T=0.00e+0、My=0.00e+0、Mz=0.00e+0
+PASS 「恒载」六分量 x=L 闭合误差 < 1e-4：N=0.00e+0、Vy=0.00e+0、Vz=0.00e+0、T=0.00e+0、My=0.00e+0、Mz=0.00e+0
+  截图：/home/zhuoju36/software-automation/bio-wt/p722/docs/ui-mockups/real/p149-01-udl-moment.png
+PASS 「活载」选中后「求解选中工况」可用
+PASS 「活载」/api/solve 200
+PASS 「活载」求解完成
+PASS 结果页有「弯矩 M_y」按钮
+PASS 「活载」构件未被跳过（stations 非 null）：null
+PASS 「活载」当前结果视图 = momentY：momentY
+PASS 「活载」识别到跨间线荷载：lineLoadCount=1
+PASS 「活载」解析采样 ≥ 17 点：stationCount=17
+PASS 「活载」跳过数 = 0：skipped=0
+PASS 「活载」L/2 弯矩 = 45 kN·m：-45000（相对误差 0.00e+0）
+PASS 「活载」L/4 弯矩 = 30.9375 kN·m：-30937.499999999996（相对误差 1.18e-16）
+PASS 「活载」弯矩图不是直线（跨中与端部连线差 > 1 kN·m）：45000.0 N·m
+PASS 「活载」notes 没有闭合失败提示
+活载：端点=3.637978807091713e-12/3.637978807091713e-12 N·m、L/2=-45000 N·m、L/4=-30937.499999999996 N·m、采样 17 点、压缩后 17 点、分段 1、跳过 0
+  x=L 闭合误差（N / N·m）：N=0.00e+0、Vy=0.00e+0、Vz=0.00e+0、T=0.00e+0、My=3.64e-12、Mz=0.00e+0
+PASS 「活载」六分量 x=L 闭合误差 < 1e-4：N=0.00e+0、Vy=0.00e+0、Vz=0.00e+0、T=0.00e+0、My=3.64e-12、Mz=0.00e+0
+  截图：/home/zhuoju36/software-automation/bio-wt/p722/docs/ui-mockups/real/p149-02-trapezoid-moment.png
+PASS 「端弯矩」选中后「求解选中工况」可用
+PASS 「端弯矩」/api/solve 200
+PASS 「端弯矩」求解完成
+PASS 结果页有「弯矩 M_y」按钮
+PASS 「端弯矩」构件未被跳过：null
+PASS 「端弯矩」没有跨间线荷载（走线性路径）
+PASS 「端弯矩」线性采样 11 点：stationCount=11
+PASS 「端弯矩」弯矩零点切成两段：stripCount=2（signs=-1/1）
+PASS 两段符号相反（纯色两侧）：-1/1
+PASS 零点在 L/2（s=0.5）且为两段共享端点：0.5,0.5
+PASS 两端弯矩 = ±40 kN·m（异号）：-40000 / 40000
+PASS 跨中弯矩 = 0：0
+端弯矩：端点 -40000 / 40000 N·m、跨中 0 N·m、零点 s=0.5,0.5、分段 2（-1/1）
+  x=L 闭合误差（N / N·m）：N=0.00e+0、Vy=0.00e+0、Vz=0.00e+0、T=0.00e+0、My=0.00e+0、Mz=0.00e+0
+  截图：/home/zhuoju36/software-automation/bio-wt/p722/docs/ui-mockups/real/p149-03-zero-split.png
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx
+服务端日志末尾：
+profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 35 ms（cpu 38 ms）
+[bio-demo] /api/state 构建 #2 workspace=default:简支梁-线荷载 4 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:简支梁-线荷载 3 ms（cpu 3 ms）
+
+合计：44/44 PASS
+
+FAILED:
+（无）
