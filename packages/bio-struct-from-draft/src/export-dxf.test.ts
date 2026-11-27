@@ -207,9 +207,6 @@ function entitiesOn(result: DxfExportResult, layer: string) {
   return result.entities.filter((entity) => entity.layer === layer)
 }
 
-function kindCount(result: DxfExportResult, kind: string): number {
-  return result.stats.byKind[kind] ?? 0
-}
 
 function skipSum(result: DxfExportResult, code: string): number {
   return result.skipped

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { StructModelStore, rectanglePrincipalMoments } from '@zhuoju36/bio-struct-model'
-import { elementStressExtremes, staticResultOf } from '@zhuoju36/bio-struct-analysis'
+import { elementStressExtremes } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisElement,
   AnalysisModel,
@@ -2084,7 +2084,6 @@ test(
   '真机：i 端轴向刚臂 e → 构件端面弯矩 P·L、节点弯矩 P·(L+e)（< 1e-9）',
   { skip: SKIP },
   async (t) => {
-    const E = 2.0e11
     const L = 4
     const P = 1000
     const ecc = 0.25
@@ -4554,7 +4553,7 @@ const GROUND_SDOF = (() => {
 const GROUND_TIP_Z_DOF = 8
 
 function groundMotionSdofModel(groundMotion?: GroundMotionLoad): AnalysisModel {
-  const { length, b, h, E, area, inertia, density, dt, steps, points } = GROUND_SDOF
+  const { length, b, h, E, area, inertia, density, dt, steps } = GROUND_SDOF
   return {
     dofs: 6,
     nodes: [

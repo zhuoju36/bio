@@ -15,7 +15,7 @@ import {
 } from '../model-tree.js'
 import { createWorkbenchStore } from '../store.js'
 import { collectElements, createStubDocument, vnodeText } from './dom-stub.js'
-import { sampleDocument, sampleDocumentWithStages, sampleLargeDocument, sampleStages } from './fixtures.js'
+import { sampleDocument, sampleDocumentWithStages, sampleLargeDocument } from './fixtures.js'
 
 /** 取某个分组。 */
 function groupOf(model, key) {

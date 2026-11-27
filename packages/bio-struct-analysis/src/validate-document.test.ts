@@ -1779,7 +1779,6 @@ test('F3：非法 origin 报 warning，不静默当成无来源', () => {
 })
 
 test('FrameSectionDef.properties 缺项或非正被检出，完整正数通过', () => {
-  const doc = baseDocument()
   const bad = imported({
     frameSections: [
       { id: 1, name: 'S1', shape: 'rect', params: { b: 0.3, h: 0.6 }, properties: { A: 0.18 } },
@@ -3569,89 +3568,6 @@ test('变截面：单构件总段数上限 256 —— 256 段合法，超出报 
   assert.ok(issue?.message.includes('320'), '文案要给出实际总段数')
   assert.equal(overLimit.ok, false)
 })
-
-/* ───────────────── 文档层时程分析：timeHistory + timeSeries ───────────────── */
-
-/** 时程文档：默认给一组合法积分参数，并只留一条带 timeSeries 的工况。 */
-function timeHistoryDocument(patch: {
-  readonly settings?: Record<string, unknown> | undefined
-  readonly loadCases?: unknown
-  readonly analysisType?: string
-} = {}): ProjectDocument {
-  const base = baseDocument()
-  return imported({
-    loadCases:
-      patch.loadCases ??
-      [
-        {
-          id: 1,
-          name: '时程',
-          patterns: [],
-          timeSeries: [{ node: 2, dof: 2, kind: 'const', a: -10000 }],
-        },
-      ],
-    // 时程分析不按组合叠加，组合清空以免引用被删掉的工况。
-    loadCombinations: [],
-    analysisConfig: {
-      ...base.analysisConfig,
-      type: patch.analysisType ?? 'time-history',
-      ...(patch.settings === undefined ? { timeHistory: { dt: 0.01, steps: 100 } } : patch.settings === null ? {} : { timeHistory: patch.settings }),
-    },
-  })
-}
-
-/* ────────────────────── P-Δ（p-delta）文档设置 ────────────────────── */
-
-/** 把 baseDocument 切成 p-delta，并按需挂 pDelta 参数（可传坏值模拟磁盘数据）。 */
-function pDeltaDocument(patch: {
-  readonly settings?: unknown
-  readonly analysisType?: string
-} = {}): ProjectDocument {
-  const base = baseDocument()
-  return imported({
-    analysisConfig: {
-      ...base.analysisConfig,
-      type: patch.analysisType ?? 'p-delta',
-      ...(patch.settings === undefined ? {} : { pDelta: patch.settings }),
-    },
-  })
-}
-
-/* ────────────────────── 反应谱（response-spectrum）文档设置 ────────────────────── */
-
-/** 一条合法的加速度谱（linear，两点）。 */
-function spectrumSpec(): Record<string, unknown> {
-  return {
-    points: [
-      { period: 0.1, value: 2 },
-      { period: 2, value: 0.5 },
-    ],
-    interpolation: 'linear',
-    kind: 'acceleration',
-  }
-}
-
-/** 把 baseDocument 切成 response-spectrum，并按需挂 responseSpectrum（可传坏值）。 */
-function responseSpectrumDocument(settings?: unknown): ProjectDocument {
-  const base = baseDocument()
-  return imported({
-    analysisConfig: {
-      ...base.analysisConfig,
-      type: 'response-spectrum',
-      ...(settings === undefined ? {} : { responseSpectrum: settings }),
-    },
-  })
-}
-
-/** 合法的组合设置（X 向 SRSS）。 */
-function spectrumSettings(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    method: 'SRSS',
-    directions: [{ dir: 0, spectrum: spectrumSpec() }],
-    ...overrides,
-  }
-}
-
 
 /* ────────────────────── 弧长法（arc-length）文档设置 ────────────────────── */
 

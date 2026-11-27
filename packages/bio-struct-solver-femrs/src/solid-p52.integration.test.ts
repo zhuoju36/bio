@@ -27,7 +27,6 @@ import type {
   AnalysisElement,
   AnalysisModel,
   AnalysisNode,
-  AnalysisMpc,
   Restraint,
 } from '@zhuoju36/bio-struct-analysis'
 

@@ -15,7 +15,7 @@ import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cpus, homedir, loadavg } from 'node:os'
 
-import type { DraftEntity, DraftGeometryEntity } from '@zhuoju36/bio-draft'
+import type { DraftGeometryEntity } from '@zhuoju36/bio-draft'
 import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import type {} from '@zhuoju36/bio-plugin-ai'
 import type {} from '@zhuoju36/bio-plugin-cad'
@@ -575,9 +575,7 @@ const structProjectToolHandles = structProjectTools({
  * 命名空间，由网关按 `structAnalysis` 能力过滤。它们不依赖文档会话，所以**不**
  * 用 `currentStructAnalysis` 之类的懒取：文件路径在启动时确定一次。
  */
-const helpToolHandles = helpTools({ docsDir: AI_MANUAL_DIR }).map((tool) =>
-  host.bio.tools.register(tool),
-)
+for (const tool of helpTools({ docsDir: AI_MANUAL_DIR })) host.bio.tools.register(tool)
 
 /**
  * 把 controller 发布的装配环境镜像到路由读取的变量。

@@ -11,13 +11,6 @@ import type { CadFiles, CadGeometry } from './tools.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-const line = (id: number, layer: string, points: readonly number[]): DraftGeometryEntity => ({
-  id,
-  kind: 'line',
-  rawType: 'LINE',
-  layer,
-  points,
-})
 
 /**
  * 几何替身。

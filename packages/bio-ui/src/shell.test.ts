@@ -1624,14 +1624,6 @@ test('AI 槽：body 带上 .bio-ai-body（styles.ts 里的类名不悬空）', (
 // 布局契约：功能区与状态栏是**通宽的行**，夹在中间的工作行才是三列；左/右栏
 // 从功能区下沿通到状态栏上沿。下面的断言钉住"谁在谁里面"，不依赖样式计算。
 
-/** 某个元素下按类名筛选后的直接子元素。 */
-function directChildren(element: StubElement, className: string): StubElement[] {
-  return element.childNodes.filter(
-    (child): child is StubElement =>
-      child instanceof StubElement && child.classList.contains(className),
-  )
-}
-
 test('结构：.bio-shell 直接子节点是「通宽功能区 / 三栏工作行 / 通宽状态栏」三行', () => {
   const { root } = createHarness()
   const shellEl = byClassOne(root, 'bio-shell')

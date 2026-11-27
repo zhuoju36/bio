@@ -12,14 +12,12 @@ import {
   StructSolverRegistryImpl,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
-  AnalysisModel,
   DefinitionOrigin,
   LibrarySpec,
   MaterialLibraryEntry,
   ProjectDocument,
   SectionLibraryEntry,
   SolveResult,
-  StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
 
 import type { StructDocumentChangedPayload } from './services.ts'

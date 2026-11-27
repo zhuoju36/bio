@@ -5,24 +5,16 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
-  CheckRegistry,
   FORMAT_VERSION,
-  LibraryRegistryImpl,
-  MetricRegistry,
-  StructSpecializationRegistry,
-  StructSolverRegistryImpl,
   hashAnalysisModel,
 } from '@zhuoju36/bio-struct-analysis'
 import { caseResultOf } from '@zhuoju36/bio-struct-analysis'
 import type { AnalysisModel, SolveResult } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
-import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 
 import { loadProjectDocument } from './document.ts'
-import { buildWorkspace, listWorkspaces } from './model.ts'
-import { solveRequest } from './solve.ts'
-import type { SolveResponse } from './solve.ts'
+import { buildWorkspace } from './model.ts'
 
 /**
  * 装配链路测试：**版本门** + 真机 femrs 求解。
@@ -64,32 +56,6 @@ const SKIP =
     ? '未找到 femrs 的 WASM 产物（先在其仓库执行 wasm-bindgen，或设 FEMRS_MODULE）'
     : false
 
-/** 用**真实的编排实现 + 真实 femrs 内核**建一个工作台（不需要 cordis）。 */
-function createWorkbench(modulePath: string): StructWorkbench {
-  const solvers = new StructSolverRegistryImpl()
-  solvers.register(new FemrsSolver({ load: createNodeLoader({ modulePath }) }))
-  return new StructWorkbench({
-    solvers,
-    specializations: new StructSpecializationRegistry(),
-    // 编排的验算入口（checkSpecs / runChecks）要按 id 取指标、按注册顺序跑条文；
-    // 本测试不跑验算，但装配根的两个注册表仍是必需依赖（缺件应在装配期就报）。
-    metrics: new MetricRegistry(),
-    checks: new CheckRegistry(),
-    // 材料/截面库注册表也是装配根的必需依赖（ADR-0019）：本测试不导入库，
-    // 但"缺件应在装配期就报"与上面两个注册表同理，给一个空表而不是省略。
-    libraries: new LibraryRegistryImpl(),
-    emitDocumentChanged: () => {},
-    emitResultChanged: () => {},
-  })
-}
-
-/** 工作台缓存的最近结果；拿不到就说明求解没成功（测试里直接失败）。 */
-function lastResult(workbench: StructWorkbench): SolveResult {
-  const run = workbench.result()
-  if (run === undefined) throw new Error('工作台没有可用结果：求解失败了？')
-  return run.result
-}
-
 /** 一个工况的位移分量最大值与反力分量和（与 /tmp 基准脚本同一口径）。 */
 function summarize(result: SolveResult, name: string): {
   maxU: number
@@ -112,11 +78,6 @@ function summarize(result: SolveResult, name: string): {
   return { maxU, sumRx, sumRz }
 }
 
-/** 位移按绝对值比（基准只记到 6 位有效数字）；反力按相对误差比。 */
-function close(actual: number, expected: number, kind: 'displacement' | 'reaction'): boolean {
-  if (kind === 'displacement') return Math.abs(actual - expected) <= 1e-9
-  return Math.abs(actual - expected) <= 1e-6 * Math.max(1, Math.abs(expected))
-}
 
 /* ─────────────────────────── 版本门（无需 femrs） ─────────────────────────── */
 
@@ -176,59 +137,6 @@ test('版本门：v3 文档显式拒绝，文案说明迁移入口与重建要�
 })
 
 /* ─────────────────────── 真机：两个演示工作区 + v1 升级 ─────────────────────── */
-
-/**
- * **Timoshenko 时代**基准（集成分支实测，真机 femrs）。
- *
- * 为什么数值变了（内核升级后的必然连带，逐项说明）：
- *  - 内核 `Frame3D` 默认含剪切变形（φ = 12EI/(G·As·L²)，As 缺省 κ·A），
- *    位移普遍变大；
- *  - 位移变化量：portal-frame 恒载 **+5.82%**、风载 **+3.03%**、
- *    基本组合 **+3.02%**；cantilever（6 m 悬臂）端部荷载 **+0.78%**。
- *    这些增幅与剪切挠度占比同量级：悬臂是 3EI/(G·As·L²)（0.78%），
- *    门式刚架还有 4 m 柱的轴/弯剪切贡献，故更高；
- *  - **反力一个都没变**（60000/0、0/−30000、72000/−42000）：剪切变形只加柔度，
- *    不改变静力平衡。反力若变了，说明有别的错，不能跟着改基准；
- *  - `inputHash` 全部改变：派生 props 新增 `nu`/`Asu`/`Asv`（即使材料没给 ν），
- *    IR 不再是旧字节。旧值对拍见下方 "As=∞ 复现迁移前的 Euler 基准" 用例。
- *
- * **基线再更新一次（派生指纹 v20/v21）**：
- *  - v20：`WplU/WplV`（塑性截面模量，m³，几何量）进 props，供规范验算取
- *    `M_p = W_pl·f_y` 的几何因子。它**不进刚度矩阵**，求解器不读；
- *  - v21：P-Δ 参数等于缺省值（20 / 1e-6）时不再写进 IR（省略与显式缺省同哈希）。
- *  这两项都只改变 IR 的"输入标识"，**位移/反力逐位未变**——若数值也变了，
- *  说明改动动了物理，应查错而不是改基准。下面三个 inputHash 是 v21 实测值。
- */
-const BASELINES = [
-  {
-    workspace: 'portal-frame',
-    inputHash: 'c28aa44e',
-    migratedFrom: undefined,
-    cases: {
-      恒载: { maxU: 1.0743182448e-3, sumRz: 60_000, sumRx: 0 },
-      风载: { maxU: 1.6484943476e-3, sumRz: 0, sumRx: -30_000 },
-      基本组合: { maxU: 2.3138597288e-3, sumRz: 72_000, sumRx: -42_000 },
-    },
-  },
-  {
-    workspace: 'cantilever',
-    inputHash: '0ee938ff',
-    migratedFrom: undefined,
-    cases: {
-      端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },
-    },
-  },
-  {
-    // 旧版文档：实体编号与 v2 悬臂梁一致，所以升级后派生出的 IR 逐字节相同——
-    // 连 inputHash 都必须相同；响应额外带 migratedFrom=1。
-    workspace: 'cantilever-v1',
-    inputHash: '0ee938ff',
-    migratedFrom: 4,
-    cases: {
-      端部荷载: { maxU: 8.9582222222e-3, sumRz: 20_000, sumRx: 0 },
-    },
-  },
-] as const
 
 /* ───────────── 退化路径：As=∞ 复现迁移前的 Euler 基准 ───────────── */
 

@@ -88,10 +88,6 @@ function withGroup(group: Group): ProjectDocument {
   return { ...baseDocument(), groups: [group] }
 }
 
-function withMembers(members: readonly DocumentMember[]): ProjectDocument {
-  return { ...baseDocument(), members }
-}
-
 /* ────────────────── 1. 缺省 = resolved / 旧文档不变 ────────────────── */
 
 test('membership 缺省：旧文档校验结果与显式写 resolved 一致，且不会被补写字段', () => {

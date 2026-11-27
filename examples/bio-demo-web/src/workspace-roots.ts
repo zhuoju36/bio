@@ -167,13 +167,6 @@ function messageOf(error: unknown): string {
   }
 }
 
-/** `node` 的 errno → 可读原因；不是已知 errno 时保留原始 message。 */
-function errnoCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) return undefined
-  const code = (error as { code?: unknown }).code
-  return typeof code === 'string' ? code : undefined
-}
-
 function rootInvalid(message: string, field = 'path'): WorkspaceRootError {
   return new WorkspaceRootError('workspace-root-invalid', message, 400, field)
 }

@@ -15,7 +15,6 @@ import type {
   MaterialLibraryEntry,
   SectionGeometry,
   SectionLibraryEntry,
-  SectionSnapshot,
 } from './libraries.ts'
 
 /**

@@ -31,7 +31,6 @@ import {
   ProfileSwitchController,
   appendProfileSwitchHint,
   applyProblem,
-  buildProfileEnvironment,
   capabilitiesOf,
   clientModulesOf,
   createActiveProfileStore,

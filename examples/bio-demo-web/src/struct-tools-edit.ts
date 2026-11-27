@@ -75,7 +75,7 @@ import {
   previewTransform,
   transformCommandLabel,
 } from '@zhuoju36/bio-struct-model'
-import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
+import type { StructEditIssue } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {
   collectDocumentJoints,

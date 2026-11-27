@@ -51,7 +51,7 @@ import { DxfRulesError, planDxfImport } from '@zhuoju36/bio-struct-from-draft'
 import type { DxfImportPlan, DxfImportRules } from '@zhuoju36/bio-struct-from-draft'
 import type { StructModelStore } from '@zhuoju36/bio-struct-model'
 
-import { DXF_MODULE_ENV, DXF_MODULE_FALLBACK_ENV, resolveDxfModule } from './dxf-module.ts'
+import { resolveDxfModule } from './dxf-module.ts'
 
 export { DXF_MODULE_ENV, DXF_MODULE_FALLBACK_ENV } from './dxf-module.ts'
 

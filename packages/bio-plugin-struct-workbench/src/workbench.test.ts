@@ -749,7 +749,7 @@ test('run 失败不覆盖上一次成功结果；修回输入后旧结果重新�
 /* ─────────────────────────── pick 失败转成可操作错误 ─────────────────────────── */
 
 test('pick 失败 no-solver：run 拒绝并说明装什么', async () => {
-  const { workbench, solvers } = createHarness()
+  const { workbench } = createHarness()
   workbench.open(beamDocument())
 
   await assert.rejects(workbench.run(), (error: unknown) => {

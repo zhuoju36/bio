@@ -1791,9 +1791,6 @@ export const SINGLE_MATERIAL_SECTION_SHAPES: readonly SectionShapeSpec[] = [
 
 /* ─────────────────────────── 复合（换算）截面 ─────────────────────────── */
 
-/** 分区角色的运行时清单（角色只影响表述，未知值一律按 `other`，不让脏数据进 props）。 */
-const COMPOSITE_PART_ROLES: readonly CompositePartRole[] = ['steel', 'concrete', 'liner', 'other']
-
 /** 角色守卫：TS 类型在运行时不存在，文档又可能来自手改 JSON。 */
 function isCompositePartRole(value: unknown): value is CompositePartRole {
   return (

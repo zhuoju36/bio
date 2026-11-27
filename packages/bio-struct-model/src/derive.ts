@@ -1,9 +1,4 @@
 import {
-  DEFAULT_ARCLENGTH,
-  DEFAULT_MODAL_COUNT,
-  DEFAULT_PDELTA,
-  DEFAULT_SPECTRUM_DAMPING_RATIO,
-  DEFAULT_SPECTRUM_TARGET_MASS_RATIO,
   DISPLACEMENT_COMPONENT_KEYS,
   FRAME3D_COROTATIONAL_ELEMENT_TYPE,
   FRAME3D_ELEMENT_TYPE,
@@ -14,7 +9,6 @@ import {
   HEX8_TL_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
-  MAX_MODAL_COUNT,
   MAX_TIME_SERIES_POINTS,
   MEMBER_SEGMENTS_MAX,
   MEMBER_SEGMENTS_MIN,
@@ -39,7 +33,6 @@ import {
   SOLID_VERTEX_COUNTS,
   TET4_ELEMENT_TYPE,
   SUPPORT_PRESETS,
-  SUPPORT_PRESET_FIXED,
   supportPresetFixed,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_MAX_SEGMENTS,
@@ -56,9 +49,7 @@ import {
   isCombinationKind,
   isGroundMotionDof,
   isFrameKind,
-  isNotImplementedCaseType,
   isCorotationalPlateMembraneElementType,
-  isLinearPlateMembraneElementType,
   isPlateElementType,
   isMembraneElementType,
   isPlateMembraneElementType,
@@ -67,7 +58,6 @@ import {
   isSolidElementType,
   isAnySolidElementType,
   isHex8TlElementType,
-  isHex8J2ElementType,
   isSolidKind,
   isFrameSectionDefinition,
   isSurfaceBehavior,
@@ -102,13 +92,11 @@ import type {
   AnalysisType,
   CaseMassSource,
   CaseLoadRef,
-  CaseSpec,
   CaseType,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentLink,
   DocumentRigidLink,
-  DocumentTimeSeriesLoad,
   DisplacementLoad,
   ElementFacePressure,
   ElementInitialStrain,
@@ -135,15 +123,11 @@ import type {
   Point3,
   ReleaseDof,
   SurfaceBehavior,
-  ResponseSpectrumPoint,
-  ResponseSpectrumSpec,
   Restraint,
   FrameSectionDef,
   SurfaceSectionDef,
   SectionProperties,
   SixDof,
-  SpectrumCombineOptions,
-  SpectrumDirectionInput,
   Support,
   SolidElementTypeId,
   SupportPreset,
@@ -757,11 +741,6 @@ function assertPlanarSurface(
         '倾斜 / 竖直**平面**已支持（不再要求轴对齐）。',
     )
   }
-}
-
-/** 纯板 / 纯膜（含共旋版）在错误消息里的行为名。 */
-function surfaceBehaviorLabel(type: string): string {
-  return isPlateElementType(type) ? 'plate（纯板）' : 'membrane（纯膜）'
 }
 
 /**

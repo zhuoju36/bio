@@ -53,7 +53,6 @@ import {
   isAnySolidElementType,
   isHex8TlElementType,
   isHex8J2ElementType,
-  solidFaceCountOf,
   supportAxesResiduals,
   validateAnalysisModel,
   hashStagedAnalysis,
@@ -81,7 +80,6 @@ import type {
   ChainSolveResult,
   ElementEndDisplacements,
   ElementEndForceBasis,
-  ElementFacePressure,
   ElementInitialStrain,
   ElementSolidStress,
   ElementSolidStressSkip,
@@ -91,7 +89,6 @@ import type {
   GroundMotionLoad,
   LoadCase,
   LoadEntry,
-  LocalEndForcesOmission,
   ModalOutcome,
   ModalParticipation,
   NonlinearOutcome,
@@ -107,7 +104,6 @@ import type {
   StagedSolveStageOutcome,
   StructSolverService,
   SolidStressPoint,
-  SupportAxes,
   TimeHistoryOutcome,
   TimeSeriesPoint,
 } from '@zhuoju36/bio-struct-analysis'
@@ -1530,7 +1526,7 @@ export class FemrsSolver implements StructSolverService {
     const previousElementIds = new Set<number>()
     const previousNodeIds = new Set<number>()
 
-    for (const [index, stage] of input.stages.entries()) {
+    for (const stage of input.stages) {
       const stageModel = stage.model
       const loadCases = stageModel.cases ?? []
       if (loadCases.length > 1) {
@@ -4621,7 +4617,7 @@ export class FemrsSolver implements StructSolverService {
   ): readonly [number, number, number, number, number, number] {
     const props = element.props ?? {}
     const values: number[] = []
-    for (const [index, key] of LINK_STIFFNESS_KEYS.entries()) {
+    for (const key of LINK_STIFFNESS_KEYS) {
       const value = props[key]
       if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
         throw new Error(

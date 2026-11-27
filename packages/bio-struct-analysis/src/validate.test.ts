@@ -15,10 +15,8 @@ import type {
   AnalysisCase,
   AnalysisElement,
   AnalysisModel,
-  AnalysisNode,
   ElementReleases,
   LoadCase,
-  Restraint,
 } from './model.ts'
 
 /**

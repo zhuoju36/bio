@@ -1193,15 +1193,13 @@ export function generateFrame(
       }))
       // 样式：已有则追加本批面荷载，否则新建。
       const existingPattern = loadLayer.existingPattern
-      let patternId: number
       if (existingPattern === undefined) {
-        patternId = editable.addPattern({
+        editable.addPattern({
           name: config.patternName,
           kind: 'dead',
           loads,
         })
       } else {
-        patternId = existingPattern.id
         editable.updatePattern(existingPattern.id, {
           name: existingPattern.name,
           kind: existingPattern.kind,

@@ -49,10 +49,8 @@ import {
   NOT_IMPLEMENTED_PATTERN_KINDS,
   SHELL_THICKNESS_PARAM,
   SURFACE_BEHAVIORS,
-  SPECTRUM_METHODS,
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
-  SUPPORT_PRESET_FIXED,
   supportPresetFixed,
   TAPER_DEFAULT_SEGMENTS,
   TAPER_KINDS,
@@ -60,7 +58,6 @@ import {
   TAPER_MIN_SEGMENTS,
   TAPER_STATION_MAX,
   TAPER_TOTAL_SEGMENTS_MAX,
-  RIGID_LINK_DOF_KEYS,
   RIGID_LINK_DOFS_ALL,
   SOLID_VERTEX_COUNTS,
   defaultRigidLinkDofs,
@@ -2924,7 +2921,7 @@ export function validateProjectDocument(
   )
   const groupIds = collectIds<Group>(groups, 'group-duplicate', 'group-id-invalid', '分组', add)
   collectIds<Support>(supports, 'support-duplicate', 'support-id-invalid', '支座', add)
-  const patternIds = collectIds<LoadPattern>(
+  collectIds<LoadPattern>(
     patterns,
     'pattern-duplicate',
     'pattern-id-invalid',

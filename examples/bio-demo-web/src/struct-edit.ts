@@ -62,12 +62,9 @@ import {
   NODE_SNAP_TOLERANCE,
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
-  SUPPORT_PRESET_FIXED,
   supportPresetFixed,
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
-  SHELL_THICKNESS_PARAM,
-  RIGID_LINK_DOF_KEYS,
   defaultRigidLinkDofs,
   isFrameKind,
   isSolidKind,
@@ -3177,11 +3174,6 @@ export function restraintsRequest(service: StructEditService, payload: unknown):
 /** 6 个刚度分量的名字（错误消息里点名 k1..k6，用户对照属性面板能直接找到）。 */
 const LINK_STIFFNESS_LABELS = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'] as const
 
-/** 坐标的 3 位小数形式（与派生 warning 同一精度，便于用户对照）。 */
-function formatLinkPoint(point: Point3): string {
-  return `(${point.map((value) => value.toFixed(3)).join(', ')})`
-}
-
 /**
  * 解析并校验一个 Link 定义（create 的 `link`、update 的合成结果）。
  *
@@ -4773,9 +4765,6 @@ export function groupBatchAssignRequest(
 }
 
 /* ─────────────────────── 刚性连接（P5.2 / ADR-0040）─────────────────────── */
-
-/** 刚性连接的 6 个自由度名（错误消息与界面共用；位序与文档掩码一致）。 */
-const RIGID_LINK_DOF_LABELS = RIGID_LINK_DOF_KEYS.map((key) => key.toUpperCase())
 
 function formatRigidLinkPoint(point: Point3): string {
   return `(${point.map((value) => value.toFixed(3)).join(', ')})`

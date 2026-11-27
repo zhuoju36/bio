@@ -43,20 +43,6 @@ async function makeRoot(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'bio-workspace-projects-'))
 }
 
-/** 断言异常是 `WorkspaceProjectError`，并返回它（顺带打印完整消息）。 */
-async function rejectionOf(promise: Promise<unknown>): Promise<WorkspaceProjectError> {
-  try {
-    await promise
-  } catch (error) {
-    assert.ok(
-      error instanceof WorkspaceProjectError,
-      `应抛 WorkspaceProjectError，实际：${String(error)}`,
-    )
-    return error
-  }
-  assert.fail('应抛异常，但没有抛')
-}
-
 function syncRejectionOf(fn: () => unknown): WorkspaceProjectError {
   try {
     fn()

@@ -31,9 +31,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisCase,
-  AnalysisModel,
   BucklingOutcome,
-  CaseOutcome,
   CaseResult,
   DocumentLoadCase,
   ModalOutcome,

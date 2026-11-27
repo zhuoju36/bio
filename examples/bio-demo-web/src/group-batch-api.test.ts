@@ -152,7 +152,7 @@ function memberOf(document: ProjectDocument, id: number) {
 /* ───────────────────── 1. 截面：只改框架，跳过面 ───────────────────── */
 
 test('按组赋值-截面：两根框架改为新截面，面构件如实跳过', () => {
-  const { service, store } = createHarness()
+  const { service } = createHarness()
   const result = groupBatchAssignRequest(service, {
     groupId: 1,
     field: 'sectionId',

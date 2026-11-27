@@ -322,7 +322,7 @@ test('打开失败：400 + issues → 通知可见、仍重读快照、状态与
     { code: 'material-E-invalid', severity: 'error', message: '材料 E 必须为正，请修正 1 号材料' },
     { code: 'section-width-invalid', severity: 'error', message: '截面宽度必须为正' },
   ]
-  const { impl, calls } = makeFetch({
+  const { impl } = makeFetch({
     state: () => jsonResponse({ projectDocument: { name: '门式刚架' } }),
     open: () =>
       jsonResponse(

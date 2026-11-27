@@ -8,7 +8,6 @@ import { newGuid } from '@zhuoju36/bio-core'
 import {
   CONVENTIONS,
   DEFAULT_ARCLENGTH,
-  DEFAULT_MODAL_COUNT,
   DEFAULT_PDELTA,
   ElementTypeRegistry,
   FORMAT_VERSION,
@@ -23,13 +22,10 @@ import {
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
-  AnalysisConfig,
   CaseType,
   NonlinearStaticCaseSpec,
   AnalysisModel,
-  ArcLengthSettings,
   DocumentLoadCase,
-  DocumentLoadCombination,
   LoadCaseKind,
   LoadDirection,
   LoadPattern,
@@ -42,7 +38,6 @@ import type {
   Support,
   SupportAxes,
   SurfaceLoad,
-  PDeltaSettings,
   TimeHistorySettings,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -2347,18 +2342,6 @@ const E2E_SKIP =
       : false
 
 /** 适配层的最小结构类型：只声明本文件用到的导出。 */
-interface E2EEndForces {
-  readonly values: Float64Array
-  readonly offsets: Uint32Array
-  readonly elementIds: Uint32Array
-}
-
-interface E2ECaseResult {
-  readonly displacements?: readonly number[]
-  readonly reactions?: Float64Array
-  readonly localEndForces?: E2EEndForces
-}
-
 interface E2ESolver {
   solve(model: AnalysisModel): Promise<import('@zhuoju36/bio-struct-analysis').SolveResult>
 }
@@ -2905,48 +2888,6 @@ test('派生：尚未实现的类型照样写进 IR，由 IR 校验显式拒绝�
   const result = deriveAnalysisModel(withAnalysisType('pushover'))
   assert.equal(specOf(result.model, 'nonlinear-static')?.['solution'], 'displacement-control')
 })
-
-/**
- * 反应谱文档夹具：在门式刚架上挂 `type: 'response-spectrum'` 与给定的组合设置。
- *
- * `settings` 故意声明为 `unknown`：这些用例要能构造磁盘/手改 JSON 那种畸形数据，
- * 类型系统在这里只会挡住"坏输入"的测试。断言附理由：只用于测试夹具。
- */
-function withResponseSpectrum(settings?: unknown): StructModel {
-  const base = withAnalysisType('response-spectrum')
-  return {
-    ...base,
-    analysisConfig: {
-      ...base.analysisConfig!,
-      ...(settings === undefined ? {} : { responseSpectrum: settings }),
-    } as unknown as AnalysisConfig,
-  }
-}
-
-/** 一条合法的加速度谱（linear，两点）。 */
-function spectrumSpec(): {
-  points: { period: number; value: number }[]
-  interpolation: 'linear'
-  kind: 'acceleration'
-} {
-  return {
-    points: [
-      { period: 0.1, value: 2 },
-      { period: 2, value: 0.5 },
-    ],
-    interpolation: 'linear',
-    kind: 'acceleration',
-  }
-}
-
-/** 合法的组合设置（X 向 SRSS），可按需覆盖单项。 */
-function spectrumSettings(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    method: 'SRSS',
-    directions: [{ dir: 0, spectrum: spectrumSpec() }],
-    ...overrides,
-  }
-}
 
 /* ────────────── 分析类型决定单元类型：p-delta 用线性单元 ────────────── */
 

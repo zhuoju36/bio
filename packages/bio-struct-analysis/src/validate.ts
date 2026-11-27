@@ -1,5 +1,4 @@
 import {
-  ANALYSIS_TYPES,
   MAX_MODAL_COUNT,
   SPECTRUM_METHODS,
   isCaseType,
@@ -8,19 +7,13 @@ import {
 import type { CaseType } from './document.ts'
 import {
   FRAME3D_ELEMENT_TYPE,
-  MEMBRANE4_COROTATIONAL_ELEMENT_TYPE,
-  MEMBRANE4_ELEMENT_TYPE,
-  PLATE4_COROTATIONAL_ELEMENT_TYPE,
-  PLATE4_ELEMENT_TYPE,
   SHELL4_COROTATIONAL_ELEMENT_TYPE,
-  SHELL4_ELEMENT_TYPE,
   isCorotationalPlateMembraneElementType,
   isLinearPlateMembraneElementType,
   isPlateElementType,
   isMembraneElementType,
   isPlateMembraneElementType,
   isShell3ElementType,
-  isShellElementType,
   isSolidElementType,
   isAnySolidElementType,
   isHex8TlElementType,
