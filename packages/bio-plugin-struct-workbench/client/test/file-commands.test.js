@@ -3,7 +3,7 @@
  *
  * 钉住的决策点：
  *
- *  1. 7 条命令的 id / tab / 分组 / order 与任务表一致；
+ *  1. 9 条命令的 id / tab / 分组 / order 与任务表一致；
  *  2. 打开：成功刷新面板并清「未保存」（窗口事件）；`analysisBlocked` 时把
  *     **issues 的 code/message** 显示出来并说"求解已禁用"；400 原样显示服务端文案；
  *  3. 保存：picker 可用时直接写盘；不可用时**明确提示"已改为下载"**；取消不算失败；
@@ -139,7 +139,7 @@ const DEFAULT_DOCUMENT_TEXT = JSON.stringify(
 )
 
 function createClient(overrides = {}) {
-  const calls = { open: [], validate: [], results: [], cases: 0, model: 0, workspaceSave: 0 }
+  const calls = { open: [], validate: [], results: [], exportDxf: [], cases: 0, model: 0, workspaceSave: 0 }
   const client = {
     // 缺省：当前不是磁盘项目 → 命令走既有的 picker/下载回落（既有用例的前提）。
     async saveWorkspaceProject() {
@@ -176,6 +176,18 @@ function createClient(overrides = {}) {
         ok: true,
         bytes: new TextEncoder().encode('\uFEFF# 模型'),
         fileName: 'm.csv',
+      }
+    },
+    async exportDxf(payload) {
+      calls.exportDxf.push(payload)
+      return {
+        ok: true,
+        filename: 'm.dxf',
+        bytesBase64: globalThis.btoa('DXF!'),
+        stats: { entities: 3, skipped: 1, byLayer: { FRAME: 3 } },
+        layers: [{ name: 'FRAME', entities: 3, elevationM: 0 }],
+        skipped: [{ code: 'solid-face-not-exported', count: 1, ids: [4], kind: 'solid', reason: '体块面' }],
+        notes: [],
       }
     },
     ...overrides,
@@ -252,7 +264,7 @@ function buildHarness({
 
 /* ────────────────────────────── 注册 ────────────────────────────── */
 
-test('文件命令：8 条的 id / tab / 分组 / order 与任务表一致', () => {
+test('文件命令：9 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
     ['struct.file.open', 'file', 10, 'workbench.file.open', 'large', 'workbench.group.file'],
@@ -262,6 +274,7 @@ test('文件命令：8 条的 id / tab / 分组 / order 与任务表一致', () 
     ['struct.file.import-dxf', 'import', 45, 'workbench.file.importDxf', 'small', 'workbench.group.import'],
     ['struct.file.import-library', 'import', 50, 'workbench.file.importLibrary', 'small', 'workbench.group.import'],
     ['struct.file.export-results', 'export', 60, 'workbench.file.exportResults', 'small', 'workbench.group.export'],
+    ['struct.file.export-dxf', 'export', 65, 'workbench.file.exportDxf', 'small', 'workbench.group.export'],
     ['struct.file.export-model', 'export', 70, 'workbench.file.exportModel', 'small', 'workbench.group.export'],
   ]
   assert.equal(controller.commands.length, expected.length)
@@ -283,7 +296,7 @@ test('文件命令：8 条的 id / tab / 分组 / order 与任务表一致', () 
   }
 })
 
-test('插件装配：apply 把文件页 7 条命令注册进功能区（tab=file）', () => {
+test('插件装配：apply 把文件页 9 条命令注册进功能区（tab=file）', () => {
   const commands = new Map()
   const notifications = []
   const api = {
@@ -317,6 +330,7 @@ test('插件装配：apply 把文件页 7 条命令注册进功能区（tab=file
     'struct.file.import-dxf',
     'struct.file.import-library',
     'struct.file.export-results',
+    'struct.file.export-dxf',
     'struct.file.export-model',
   ]) {
     assert.ok(commands.has(id), `插件装配后缺少 ${id}`)
@@ -1072,6 +1086,52 @@ test('createFileClient.exportModel：409 取 JSON 错误体里的原文', async 
   })
 })
 
+test('createFileClient.exportDxf：POST 选项原样发出，成功带回 base64；失败取服务端原文', async () => {
+  const routed = createFetch({
+    '/api/struct/export-dxf': makeResponse({
+      ok: true,
+      filename: 'm.dxf',
+      bytesBase64: 'RFhG',
+      stats: { entities: 1, skipped: 0, byLayer: { FRAME: 1 } },
+      layers: [],
+      skipped: [],
+    }),
+  })
+  const client = createFileClient({ fetch: routed.fetch })
+  const exported = await client.exportDxf({
+    scope: 'selection',
+    memberIds: [2, 1],
+    units: 'mm',
+    layerMode: 'group',
+    includeLinks: true,
+  })
+  assert.equal(exported.ok, true)
+  assert.equal(exported.filename, 'm.dxf')
+  assert.equal(exported.bytesBase64, 'RFhG')
+  assert.deepEqual(JSON.parse(routed.calls[0].options.body), {
+    scope: 'selection',
+    memberIds: [2, 1],
+    units: 'mm',
+    layerMode: 'group',
+    includeLinks: true,
+  })
+  assert.equal(routed.calls[0].options.method, 'POST')
+
+  const failure = createFetch({
+    '/api/struct/export-dxf': makeResponse(
+      { ok: false, error: { code: 'dxf-nothing-to-export', message: '没有可写出的几何', field: 'document' } },
+      { status: 422 },
+    ),
+  })
+  const failed = await createFileClient({ fetch: failure.fetch }).exportDxf({})
+  assert.deepEqual(failed, {
+    ok: false,
+    status: 422,
+    message: '没有可写出的几何',
+    issues: [],
+  })
+})
+
 /* ────────────────────────────── 写盘 / 下载 / 选文件 ────────────────────────────── */
 
 test('writeTextFile：picker 可用时直接写盘，绝不下载', async () => {
@@ -1343,4 +1403,74 @@ test('i18n：英文下文件页命令标题是 Open / Save / Save as，切回中
   }
   assert.equal(titleOf(open), '打开…')
   assert.equal(titleOf(saveAs), '另存为…')
+})
+
+/* ────────────────────────────── 导出 DXF（P6.4） ────────────────────────────── */
+
+test('导出 DXF：对话框默认值 → 服务端 payload → 下载 bytes（base64 解码）', async () => {
+  const doc = createStubDocument()
+  let handle = null
+  const apiHarness = createApi({
+    openDialog(options) {
+      handle = {
+        body: doc.createElement('div'),
+        root: doc.createElement('div'),
+        close() {
+          options.onClose?.()
+        },
+      }
+      return handle
+    },
+  })
+  const clientHarness = createClient()
+  const downloader = createDownloader()
+  const { controller, apiHarness: api } = buildHarness({
+    apiHarness,
+    client: clientHarness,
+    downloadFile: downloader,
+  })
+  assert.ok(handle === null)
+  const pending = controller.exportDxf()
+  assert.ok(handle !== null, '导出命令应打开对话框')
+
+  const confirm = collectElements(
+    handle.body,
+    (element) => element.dataset?.dxfExportAction === 'dxf-export-confirm',
+  )[0]
+  assert.ok(confirm !== undefined, '对话框应有「导出 DXF」按钮')
+  click(confirm)
+  for (let index = 0; index < 12; index += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  const ok = await pending
+  assert.equal(ok, true)
+
+  // 默认表单：全部 / m / kind / 含连接、不含支座、不含结点。
+  assert.deepEqual(clientHarness.calls.exportDxf, [
+    {
+      scope: 'all',
+      units: 'm',
+      layerMode: 'kind',
+      includeLinks: true,
+      includeSupports: false,
+      includeNodes: false,
+    },
+  ])
+  assert.equal(downloader.calls.length, 1)
+  const download = downloader.calls[0]
+  assert.equal(download.fileName, 'm.dxf')
+  assert.equal(download.mime, 'application/dxf')
+  assert.equal(download.bytes.byteLength, 4)
+  assert.equal(new TextDecoder().decode(download.bytes), 'DXF!')
+  assert.match(api.notifications.at(-1).message, /已导出 m\.dxf/)
+  assert.match(api.notifications.at(-1).message, /3 个图元/)
+  assert.match(api.notifications.at(-1).message, /跳过 1 项/)
+})
+
+test('导出 DXF：没有对话框能力 → 明确提示，不假装导出', async () => {
+  const { controller, apiHarness } = buildHarness()
+  // createApi() 默认没有 openDialog。
+  const ok = await controller.exportDxf()
+  assert.equal(ok, false)
+  assert.match(apiHarness.notifications.at(-1).message, /没有对话框能力/)
 })

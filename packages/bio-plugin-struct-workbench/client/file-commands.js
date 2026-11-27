@@ -1,5 +1,6 @@
 /**
- * 「文件」选项卡的 8 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF / 库导入 / 导出结果 / 导出模型。
+ * 「文件」选项卡的 9 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF / 库导入 /
+ * 导出结果 / 导出 DXF / 导出模型。
  *
  * | id | 分组 | 行为 |
  * |---|---|---|
@@ -10,6 +11,7 @@
  * | `struct.file.import-dxf` | 导入 | DXF 线 → 框架 / 连接（P6.1，ADR-0031）：预览 → 确认导入，追加构件、一步撤销 |
  * | `struct.file.import-library` | 导入 | 打开材料库/截面库导入（复用定义对话框的 openLibrary 入口） |
  * | `struct.file.export-results` | 导出 | 多工况先选工况 → 下载 `results.csv?case=` |
+ * | `struct.file.export-dxf` | 导出 | 结构模型 → 二维 DXF（P6.4，ADR-0037）：范围 / 单位 / 图层 / 点，直接下载 |
  * | `struct.file.export-model` | 导出 | 下载 `model.csv` |
  *
  * ## 为什么客户端插件直接 fetch 这些端点
@@ -56,6 +58,7 @@
  */
 
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
+import { openDxfExportDialog, exportSummaryOf } from './dxf-export-dialog.js'
 import { openDxfImportDialog } from './dxf-import-dialog.js'
 import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
@@ -75,6 +78,11 @@ export const FILE_ENDPOINTS = {
    * 预览与应用走同一个端点、同一份规则；服务端在 apply 时重新计算。
    */
   importDxf: '/api/struct/import-dxf',
+  /**
+   * DXF 导出（P6.4）：`{ scope, memberIds?, units, layerMode, includeLinks?, ... }`。
+   * 只读命令：锁定 / 求解中也能用；返回 base64 字节由客户端触发下载。
+   */
+  exportDxf: '/api/struct/export-dxf',
   /**
    * 把当前文档写回**磁盘项目**的 `project.json`（宿主端点）。
    *
@@ -745,6 +753,45 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     }
   }
 
+  /**
+   * `POST /api/struct/export-dxf`：结构模型 → DXF 字节（base64）。
+   *
+   * 返回形状与导入同一条约定：失败永远是 `{ok:false,message,issues}`，调用层
+   * 只有一条失败分支；成功把服务端的统计 / 图层 / skipped 原样带出。
+   */
+  async function exportDxf(payload) {
+    let response
+    try {
+      response = await requireFetch()(url.exportDxf, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    const body = await readJson(response)
+    const issues = Array.isArray(body?.issues) ? body.issues : []
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(body, response.status),
+        issues,
+      }
+    }
+    if (body === null || typeof body !== 'object' || body.ok !== true) {
+      // 200 但形状不认识：不把"没读懂响应"当成"导出成功"（决策不能猜）。
+      return {
+        ok: false,
+        status: response.status,
+        message: t('workbench.dxfExport.bad-response'),
+        issues,
+      }
+    }
+    return { ...body, ok: true, issues }
+  }
+
   return {
     getDocument,
     openDocument,
@@ -752,6 +799,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     readCaseNames,
     exportResults,
     exportModel,
+    exportDxf,
     saveWorkspaceProject,
     importDxf,
   }
@@ -1259,6 +1307,7 @@ const ICONS = {
   library: svg('<path d="M5 4h4v16H5zM11 4h4v16h-4zM17 5l3 14"/>'),
   results: svg('<path d="M4 4h16v16H4zM8 16v-4M12 16V8M16 16v-6"/>'),
   model: svg('<path d="M4 5h16v14H4zM4 10h16M4 15h16M10 5v14"/>'),
+  exportDxf: svg('<path d="M12 3v12M7 10l5 5 5-5M4 21h16"/>'),
 }
 
 /* ─────────────────────────── 命令 ─────────────────────────── */
@@ -1330,6 +1379,7 @@ export function createFileCommands({
     库导入: 'workbench.file.action.libraryImport',
     导出结果: 'workbench.file.action.exportResults',
     导出模型: 'workbench.file.action.exportModel',
+    '导出 DXF': 'workbench.file.action.exportDxf',
     '导入 DXF': 'workbench.file.action.importDxf',
   }
   function actionLabel(label) {
@@ -1761,6 +1811,48 @@ export function createFileCommands({
     }
   }
 
+  /**
+   * 导出 DXF（`struct.file.export-dxf`，P6.4）。
+   *
+   * 只读命令：**不**过 `guardModelEdit`，锁定 / 求解中照常导出（服务端也不拦）。
+   * 对话框成功后浏览器直接下载；这里只负责提示与状态栏。
+   */
+  async function exportDxf() {
+    try {
+      const result = await openDxfExportDialog({
+        api,
+        client: fileClient,
+        store,
+        downloadFile: downloadFileFn,
+        formatIssues,
+      })
+      if (result?.exported !== true) {
+        if (result?.available === false) {
+          notify(t('workbench.dxfExport.no-dialog'), 'error')
+          return false
+        }
+        notify(t('workbench.file.cancelled', { action: actionLabel('导出 DXF') }), 'info')
+        return false
+      }
+      const summary = exportSummaryOf(result.response)
+      const skipped =
+        summary.skipped > 0
+          ? t('workbench.dxfExport.success-skipped', { count: summary.skipped })
+          : ''
+      const message = t('workbench.dxfExport.success', {
+        name: summary.name,
+        entities: summary.entities,
+        layers: summary.layers,
+        skipped,
+      })
+      notify(message, 'info')
+      setStatus(message)
+      return true
+    } catch (error) {
+      return fail('导出 DXF', messageOf(error))
+    }
+  }
+
   /** 每条命令的 `run` 都要吞异常：功能区不接 Promise 的 rejection。 */
   const run = (fn) => () => {
     const pending = fn()
@@ -1855,6 +1947,19 @@ export function createFileCommands({
       run: run(exportResults),
     },
     {
+      id: 'struct.file.export-dxf',
+      title: () => t('workbench.file.exportDxf'),
+      tab: FILE_TAB,
+      group: EXPORT_GROUP,
+      groupLabel: () => t('workbench.group.export'),
+      // 65：在「导出结果」(60) 之后、「模型 CSV」(70) 之前——都是导出，
+      // 但 DXF 是几何、CSV 是表格。
+      order: 65,
+      size: 'small',
+      icon: ICONS.exportDxf,
+      run: run(exportDxf),
+    },
+    {
       id: 'struct.file.export-model',
       title: () => t('workbench.file.exportModel'),
       tab: FILE_TAB,
@@ -1876,6 +1981,7 @@ export function createFileCommands({
     importDxf,
     importLibrary,
     exportResults,
+    exportDxf,
     exportModel,
   }
 }
