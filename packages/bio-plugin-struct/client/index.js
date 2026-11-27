@@ -41,16 +41,26 @@
  *
  * ## 命令反馈
  *
- * 两条通道，按"回声需不需要取消"分工：
+ * 三条通道，按"回声需不需要取消 / 是不是错误"分工：
  *
- *  - **视图页命令 / 建模点画命令** → 画布顶部 32px 提示条（`prompt.js`）；
- *    `idle` 是整条隐藏，命令结果只作 1.5s 短暂回声，取消按钮可立即收掉。
- *  - **结果视图 / 振型 / 阶次** → 与 HUD 同一行、水平居中的短回声 toast
- *    （`toast.js`，1200ms 保持 + 200ms 淡出）。它们只是"切换成功"的回声，
- *    不需要撤销/取消，不该占用满宽提示条。
+ *  - **不需要下一步的信息回执** → 与 HUD 同一行、水平居中的短回声 toast
+ *    （`toast.js`，1200ms 保持 + 200ms 淡出）：视图页命令（显示模式 / 图层 /
+ *    预设 / 缩放 / 工作平面）、结果视图 / 振型 / 阶次、模型锁切换、显示开关。
+ *    它们只是"刚才那一下生效了"，不需要撤销/取消。
+ *  - **需要下一步的命令** → 画布顶部 32px 提示条（`prompt.js`）：建模点画
+ *    的下一步 / 长度 / 取消，以及求解进度。
+ *  - **错误 / 警告（需要用户处理）** → `api.notify(..., 'error')` 右下角通知
+ *    或对话框，**不**改成 toast：一闪而过的顶部回声会被当成"没事"。
  *
- * 两条通道都拿不到视口时（还没挂载/被收掉）退回 `api.notify`，保持"命令
+ * 所有通道都拿不到视口时（还没挂载/被收掉）退回 `api.notify`，保持"命令
  * 执行了"可见，不静默成功。
+ *
+ * ## 跨插件信息回执
+ *
+ * 工作台（`bio-plugin-struct-workbench`）没有视口引用，但也要报"模型已锁定"。
+ * 它派发窗口事件 `bio:struct-info`（`detail = { message, handled }`），本文件
+ * 用 `listenStructInfo` 接到同一条顶部 toast；`dispose` 时摘掉监听，重挂不会
+ * 重复弹。
  *
  * ## 工作平面标题
  *
@@ -63,6 +73,7 @@ import { balanceContribution } from './balance-section.js'
 import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
+import { installInfoNotice, listenStructInfo } from './info.js'
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -80,10 +91,10 @@ export default {
     // 本插件自己的界面偏好（变形放大、原始构架显隐）
     disposers.push(api.registerSettingsSection(displaySettings))
 
-    // ── 画布顶部提示条 + 「视图」页 10 条真命令 ─────────────────
+    // ── 画布顶部提示条：只留给**需要下一步/取消**的点画命令 ───────
     //
-    // 命令结果只做**短暂回声**：idle 态提示条整体隐藏（画布上方只留 HUD），
-    // 所以"已缩放到全部"这类结果只在 command 态停留 1.5s，取消按钮可立即收掉。
+    // P7.13 起视图页命令的回执改走顶部 toast；`flash` 仍是点画命令的兜底
+    // （视口未挂载 / 进入绘制态失败时的一句可读原因），带取消出口。
     let promptTimer = 0
     const idlePrompt = () => {
       clearTimeout(promptTimer)
@@ -102,11 +113,10 @@ export default {
       promptTimer = setTimeout(idlePrompt, VIEW_COMMAND_FEEDBACK_MS)
     }
     /**
-     * 结果页的短回声：有视口走顶部 toast，没有视口退回平台通知。
+     * 非操作性信息回执的统一出口：有视口走顶部 toast，没有视口退回平台通知。
      *
-     * 与 `flash` 分开是**有意为之**：结果视图/振型/阶次不需要取消，不能因为
-     * 图省事就复用满宽提示条；视图页命令（显示模式/图层/缩放/预设/工作平面）
-     * 仍走 `flash`，那类"下一步还要点"的命令需要提示条的位置与取消出口。
+     * 结果视图/振型/阶次、视图页命令、显示开关都走这里；只有"下一步还要点"
+     * 的点画命令留给 `flash` 的提示条（`prompt.js`）。
      */
     const toastResult = createResultToast({
       toast: (message) => viewportCommands.toast(message),
@@ -115,12 +125,15 @@ export default {
     // 「切到结果视图但没有结果」的提示走同一条画布 toast 通道：store 不依赖
     // DOM/视口，提示出口由装配层注入（切视图本身永远不触发求解）。
     installResultNotice(toastResult)
+    // 本插件自己的显示开关（settings.js）与工作台的锁回执共用这个出口。
+    installInfoNotice(toastResult)
 
+    // 视图页命令都是"不需要下一步"的回执：report 走顶部 toast（不再是提示条）。
     const viewCommands = createViewCommandRegistrar({
       api,
       store,
       viewport: viewportCommands,
-      report: flash,
+      report: toastResult,
     })
     // 「结果」页（8 条结果视图 + 结果表 + 报告占位，按物理量分为
     // 「变形与模态 / 内力 / 应力 / 输出」四组）：与视图命令共用注册器逻辑
@@ -157,6 +170,11 @@ export default {
       modelCommands.dispose()
       modeCommands.dispose()
     })
+
+    // 工作台（锁 / 自动锁）经窗口事件把信息回执交过来：落到同一条顶部 toast。
+    // 监听必须随插件卸载摘掉，否则重挂后同一个回执会被两个监听各弹一次。
+    disposers.push(() => installInfoNotice(null))
+    if (typeof window !== 'undefined') disposers.push(listenStructInfo(window))
 
     // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
     // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。

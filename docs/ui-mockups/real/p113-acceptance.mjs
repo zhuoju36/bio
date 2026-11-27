@@ -214,11 +214,6 @@ try {
     if ((await toast.count()) === 0) return ''
     return (await toast.innerText()).trim()
   }
-  const promptText = async () => {
-    const message = page.locator('.bio-vprompt-message').first()
-    if ((await message.count()) === 0) return ''
-    return (await message.innerText()).trim()
-  }
   const tab = async (name) => {
     await page.locator('[role="tab"]', { hasText: name }).first().click()
     await page.waitForTimeout(250)
@@ -455,17 +450,18 @@ try {
     '显示全部后「显示全部」重新禁用（没有隐藏项）',
   )
 
-  // 功能区命令与快捷键等价：点「隐藏选中」→ 提示条回执；再点「显示全部」。
+  // 功能区命令与快捷键等价：点「隐藏选中」→ 顶部 toast 回执；再点「显示全部」。
+  // P7.13：视图页命令的信息回执从 32px 提示条改到画布顶部 `.bio-vtoast`。
   await selectMembers([1, 3])
   await clickCommand('struct.view.hide-selected')
-  const promptHide = await promptText()
-  expect(promptHide.includes('已隐藏 2 个构件'), '功能区「隐藏选中」提示条回执', promptHide)
+  const promptHide = await toastText()
+  expect(promptHide.includes('已隐藏 2 个构件'), '功能区「隐藏选中」顶部 toast 回执', promptHide)
   expect((await hudText()).includes('已隐藏 2 个构件'), '功能区隐藏与 H 键写同一份隐藏集合')
   await clickCommand('struct.view.show-all')
-  const promptShowAll = await promptText()
+  const promptShowAll = await toastText()
   expect(
     promptShowAll.includes('已显示全部构件（2 个）'),
-    '功能区「显示全部」提示条回执',
+    '功能区「显示全部」顶部 toast 回执',
     promptShowAll,
   )
   expect(!(await hudText()).includes('已隐藏'), '显示全部后 HUD 隐藏计数消失')
