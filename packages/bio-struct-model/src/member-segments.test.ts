@@ -470,10 +470,10 @@ test('store：segments:1 写入时规范化删除；segments:4 保留', () => {
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FEMRS_PATH = [
   process.env['FEMRS_MODULE'],
-  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ].find((candidate) => candidate !== undefined && existsSync(candidate))
 const ADAPTER_ENTRY = resolve(HERE, '../../bio-struct-solver-femrs/dist/index.js')
 const E2E_SKIP =

@@ -40,10 +40,10 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 }
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
-  resolve(HERE, '../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ]
 
 const FEMRS_PATH = CANDIDATES.find((candidate) => existsSync(candidate))
@@ -2259,7 +2259,7 @@ test(
         alpha: PLASTIC_ALPHA,
       }),
     ).derive()
-    assert.equal(derived.fingerprint, 'default/v29')
+    assert.equal(derived.fingerprint, 'default/v30')
     assert.equal(derived.model.cases?.[0]?.type, 'nonlinear-static')
     assert.equal(derived.model.elements[0]?.type, 'frame3d-plastic')
     assert.deepEqual(

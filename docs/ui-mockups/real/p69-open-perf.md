@@ -83,7 +83,7 @@ const nodes = element.nodes.map((id) => analysis.nodes.find((node) => node.id ==
 
 - 服务：**本脚本自己起**（`node server.ts`，`PORT=5179`、`BIO_DATA_DIR=/tmp/bio-p69`），
   因此能读到服务端构建日志；求解器 `femrs 0.1.0`（WASM 产物在
-  `/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg`）。
+  `/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg`）。
 - 浏览器：Playwright Chromium 151 headless，视口 **1600×1000 CSS px、DPR 2**
   （与 p65 同口径），`/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome`。
 - 机器负载：本机同时跑着其它代理任务，**loadavg 22–32**（脚本每次记录）。

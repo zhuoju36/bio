@@ -200,6 +200,8 @@ interface RecordedModel {
   tet4s: RecordedSolid[]
   /** `addHex8TL` 收到的几何非线性实体（P5.2）。 */
   hex8tls: RecordedSolid[]
+  /** `addHex8J2` 收到的材料非线性实体（P5.2b）：fy / hardening 逐位记录。 */
+  hex8j2s: { id: number; nodes: number[]; e: number; nu: number; fy: number; hardening: number; density: number }[]
   /** `setHex8FacePressure` / `setTet4FacePressure` 收到的面压力（P5.2，按调用顺序）。 */
   facePressures: { id: number; face: number; q: number }[]
   /** `setSolidTemperature` 收到的实体温度（P5.2）。 */
@@ -309,6 +311,11 @@ function makeFakeModule(
      */
     readonly withSolidElements?: boolean
     /**
+     * 是否提供 `addHex8J2` 入口；缺省 `true`。
+     * `false` 模拟早于 P5.2b 的产物（适配层必须显式提示升级）。
+     */
+    readonly withJ2Element?: boolean
+    /**
      * 是否提供三角板 / 三角膜的四个构造入口；缺省 `true`。
      * `false` 模拟早于 P4.2b 的 femrs 产物（适配层必须显式提示升级）。
      */
@@ -415,6 +422,7 @@ function makeFakeModule(
     hex8s: RecordedSolid[] = []
     tet4s: RecordedSolid[] = []
     hex8tls: RecordedSolid[] = []
+    hex8j2s: { id: number; nodes: number[]; e: number; nu: number; fy: number; hardening: number; density: number }[] = []
     facePressures: { id: number; face: number; q: number }[] = []
     solidTemperatures: { id: number; dtUniform: number; alpha: number }[] = []
     mpcs: {
@@ -494,6 +502,10 @@ function makeFakeModule(
         // 模拟早于 P5.1、没有实体单元构造入口的产物。
         ;(this as unknown as { addHex8?: unknown }).addHex8 = undefined
         ;(this as unknown as { addTet4?: unknown }).addTet4 = undefined
+      }
+      if (options.withJ2Element === false) {
+        // 模拟早于 P5.2b、没有 J2 构造入口的产物。
+        ;(this as unknown as { addHex8J2?: unknown }).addHex8J2 = undefined
       }
       if (options.withTrianglePlateMembrane === false) {
         // 模拟早于 P4.2b、没有三角板 / 膜构造入口的产物。
@@ -793,6 +805,25 @@ function makeFakeModule(
       density: number,
     ): void {
       this.hex8tls.push({ id, nodes: [...nodes], e, nu, density })
+    }
+    addHex8J2(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      fy: number,
+      h?: number | null,
+      density?: number | null,
+    ): void {
+      this.hex8j2s.push({
+        id,
+        nodes: [...nodes],
+        e,
+        nu,
+        fy,
+        hardening: h ?? 0,
+        density: density ?? 0,
+      })
     }
     setHex8FacePressure(id: number, face: number, q: number): void {
       this.facePressures.push({ id, face, q })
@@ -3010,6 +3041,7 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'plate3-corotational',
       'membrane3-corotational',
       'hex8',
+      'hex8-j2',
       'hex8-tl',
       'tet4',
       'link',
@@ -3490,10 +3522,10 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 }
 const SHELL_FEMRS_CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
-  resolve(HERE, '../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ]
 const SHELL_FEMRS_PATH = SHELL_FEMRS_CANDIDATES.find((candidate) => existsSync(candidate))
 const SHELL_SKIP =
@@ -9916,7 +9948,7 @@ test('求解：solidStresses 结果缺单元 / 重复 / 类型不符 → 显式�
   const { module: missing } = makeFakeModule({ solidStressResult: [] })
   await assert.rejects(
     () => new FemrsSolver({ load: () => missing as never }).solve(hex8Model()),
-    /没有返回实体单元 1[\s\S]*覆盖模型的全部线性实体单元/,
+    /没有返回实体单元 1[\s\S]*覆盖模型的全部可恢复应力实体单元/,
   )
 
   const duplicate = [...fakeHexStress(), ...fakeHexStress()]
@@ -10099,4 +10131,161 @@ test('求解 P5.2：线性实体温度走 setSolidTemperature(dtUniform, alpha)'
   ])
   // 不能误调通用的 setElementTemperature（实体只有 setSolidTemperature 入口）。
   assert.equal(models[0]!.temperatures.length, 0)
+})
+
+/* ────────────────── P5.2b：材料非线性 hex8-j2 ────────────────── */
+
+/** 材料非线性实体的非线性结果：8 结点 × 6 自由度 = 48 个位移。 */
+function fakeJ2NonlinearResult(
+  overrides: Partial<FemrsNonlinearResult> = {},
+): FemrsNonlinearResult {
+  return fakeNonlinearResult({
+    displacements: new Float64Array(48),
+    ...overrides,
+  })
+}
+
+/** 一个 hex8_j2 单元的应力结果：塑性点带 εp / plastic。 */
+function fakeJ2Stress(): readonly unknown[] {
+  return [
+    {
+      element: 1,
+      kind: 'hex8_j2',
+      points: [
+        {
+          xi: -0.577,
+          eta: -0.577,
+          zeta: -0.577,
+          sigma: [-2.35e8, 0, 0, 0, 0, 0],
+          vonMises: 2.35e8,
+          equivalentPlasticStrain: 0.002,
+          plastic: true,
+        },
+        {
+          xi: 0.577,
+          eta: 0.577,
+          zeta: 0.577,
+          sigma: [-1e8, 0, 0, 0, 0, 0],
+          vonMises: 1e8,
+          equivalentPlasticStrain: 0,
+          plastic: false,
+        },
+      ],
+      centroid: {
+        xi: 0,
+        eta: 0,
+        zeta: 0,
+        sigma: [-1.68e8, 0, 0, 0, 0, 0],
+        vonMises: 1.68e8,
+        equivalentPlasticStrain: 0.001,
+        plastic: true,
+      },
+    },
+  ]
+}
+
+/** 材料非线性模型：一个 hex8-j2 单元 + 一条 material nonlinear-static 工况。 */
+function j2Model(patch: Partial<AnalysisModel> = {}): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: HEX_CUBE_NODES,
+    elements: [
+      {
+        id: 1,
+        type: 'hex8-j2',
+        nodes: [1, 2, 3, 4, 5, 6, 7, 8],
+        props: { E: 200e9, nu: 0.3, fy: 235e6, hardening: 2e9, density: 7850 },
+      },
+    ],
+    restraints: [{ node: 1, fixed: 0b111111 }],
+    cases: [
+      {
+        name: '恒载',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          tolerance: 1e-8,
+          maxIterations: 50,
+          loadApplication: 'full',
+          nonlinearity: 'material',
+        },
+        forces: [{ node: 7, dof: 2, value: -1000 }],
+      },
+    ],
+    ...patch,
+  } as AnalysisModel
+}
+
+test('求解 P5.2b：hex8-j2 走 addHex8J2（E/ν/fy/H/density 逐位），不误调 hex8 / hex8-tl', async () => {
+  const { module, models } = makeFakeModule({
+    nonlinear: fakeJ2NonlinearResult(),
+    solidStressResult: fakeJ2Stress(),
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(j2Model()).then(toLegacyResult)
+
+  const model = models[0]!
+  assert.equal(model.hex8j2s.length, 1, '材料非线性实体必须走 addHex8J2')
+  assert.equal(model.hex8s.length, 0, 'hex8-j2 不能误调 addHex8')
+  assert.equal(model.hex8tls.length, 0, 'hex8-j2 不能误调 addHex8TL')
+  const j2 = model.hex8j2s[0]!
+  assert.deepEqual(j2.nodes, [1, 2, 3, 4, 5, 6, 7, 8], '结点顺序必须原样传给内核')
+  assert.equal(j2.e, 200e9)
+  assert.equal(j2.nu, 0.3)
+  assert.equal(j2.fy, 235e6)
+  assert.equal(j2.hardening, 2e9)
+  assert.equal(j2.density, 7850)
+  // 非线性路径用收敛位移（48 = 8 结点 × 6 自由度）恢复塑性应力。
+  assert.deepEqual(model.solidStressCalls, [48])
+
+  const stresses = result.cases['恒载']?.solidStresses
+  assert.ok(stresses !== undefined, '材料非线性结果必须给出应力')
+  assert.equal(stresses[0]!.kind, 'hex8_j2')
+  assert.equal(stresses[0]!.maxEquivalentPlasticStrain, 0.002)
+  assert.equal(stresses[0]!.plastic, true)
+  assert.equal(stresses[0]!.points[0]!.plastic, true)
+  assert.equal(stresses[0]!.points[1]!.plastic, false)
+  assert.equal(stresses[0]!.points[1]!.equivalentPlasticStrain, 0)
+})
+
+test('求解 P5.2b：hex8-j2 进线性静力 / 模态 → 显式拒绝（不静默按弹性 / 几何算）', async () => {
+  const solver = () =>
+    new FemrsSolver({ load: () => makeFakeModule().module as never })
+  for (const loadCase of [
+    { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' } },
+    { name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3 } },
+  ] as const) {
+    await assert.rejects(
+      solver().solve(
+        j2Model({ cases: [loadCase as unknown as AnalysisCase] }),
+      ),
+      /hex8[-_]?j2|材料非线性/,
+    )
+  }
+})
+
+test('求解 P5.2b：hex8_tl 与 hex8_j2 混用 → 显式拒绝（几何 + 材料耦合未做）', async () => {
+  const solver = new FemrsSolver({
+    load: () => makeFakeModule({ nonlinear: fakeJ2NonlinearResult() }).module as never,
+  })
+  const mixed = j2Model({
+    elements: [
+      ...j2Model().elements,
+      { id: 2, type: 'hex8-tl', nodes: [1, 2, 3, 4, 5, 6, 7, 8], props: { E: 200e9, nu: 0.3 } },
+    ],
+  })
+  await assert.rejects(solver.solve(mixed), /几何 \+ 材料耦合|hex8-tl|hex8-j2/)
+})
+
+test('求解 P5.2b：wasm 产物缺 addHex8J2 → 显式提示升级（不静默退回其它实体）', async () => {
+  const { module } = makeFakeModule({
+    nonlinear: fakeJ2NonlinearResult(),
+    withJ2Element: false,
+  })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    solver.solve(j2Model()),
+    /addHex8J2[\s\S]*升级/,
+  )
 })

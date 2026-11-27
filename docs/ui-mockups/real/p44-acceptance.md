@@ -43,7 +43,7 @@
 ## 复现
 
 ```bash
-PORT=5304 FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+PORT=5304 FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts
 BIO_DEMO_URL=http://127.0.0.1:5304/ node docs/ui-mockups/real/p44-acceptance.mjs
 ```

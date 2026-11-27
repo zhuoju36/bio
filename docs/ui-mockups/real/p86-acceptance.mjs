@@ -42,7 +42,7 @@ const WORKSPACE_DIR = '/tmp/p86-workspace'
 const DRAFT_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js'
 const DRAFT_GEOM_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg-geom/draft_geom.js'
 const FEMRS_MODULE =
-  '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+  '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const LOG_PATH = resolve(HERE, 'p86-verify-log.txt')
 
 const log = []

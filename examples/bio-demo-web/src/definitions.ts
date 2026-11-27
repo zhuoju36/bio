@@ -426,6 +426,34 @@ function parseMaterialDefinition(
     }
   }
 
+  const fy = raw['fy']
+  if (fy !== undefined && fy !== null && !isPositiveFinite(fy)) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-fy-invalid',
+        message: `屈服强度 fy 必须为正（Pa，界面按 MPa 输入），实际 ${describeValue(fy)}。`,
+        field: 'material.fy',
+      },
+    }
+  }
+  const hardening = raw['hardening']
+  if (
+    hardening !== undefined &&
+    hardening !== null &&
+    (typeof hardening !== 'number' || !Number.isFinite(hardening) || hardening < 0)
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'material-hardening-invalid',
+        message: `等向硬化模量 hardening 必须是有限的非负数（Pa，缺省 0 = 理想塑性），` +
+          `实际 ${describeValue(hardening)}。`,
+        field: 'material.hardening',
+      },
+    }
+  }
+
   return {
     ok: true,
     value: {
@@ -435,6 +463,8 @@ function parseMaterialDefinition(
       ...(nu === undefined || nu === null ? {} : { nu }),
       ...(density === undefined || density === null ? {} : { density }),
       ...(alphaT === undefined || alphaT === null ? {} : { alphaT }),
+      ...(fy === undefined || fy === null ? {} : { fy }),
+      ...(hardening === undefined || hardening === null ? {} : { hardening }),
     },
   }
 }

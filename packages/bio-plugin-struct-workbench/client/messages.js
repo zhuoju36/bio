@@ -690,10 +690,13 @@ export const workbenchMessages = {
     'workbench.properties.solid.hinged':
       '与框架共结点按**铰接**连接：实体单元没有转动自由度，框架的转角不会传给体块，不能按刚接假定。',
     'workbench.properties.solid.boundary':
-      'P5.2 已接通：面压力（按面编号 + q）、实体均匀温度、几何非线性（hex8-tl，非线性 / 弧长）、' +
-      '刚性连接（MPC，仅静力线性）。尚未实现：hex8-tl 应力恢复（结果里显式 skipped）、' +
-      'tet4 几何非线性、材料非线性（hex8_j2）、应力云图 / 等值面 / 结点平均；' +
-      '体块创建 / 顶点编辑归 P5.1b / P6。',
+      'P5.2 / P5.2b 已接通：面压力（按面编号 + q）、实体均匀温度、几何非线性（hex8-tl）、' +
+      '材料非线性（hex8-j2，J2 等向硬化，应力含 εp / 塑性标记）、刚性连接（MPC，仅静力线性）。' +
+      '尚未实现：hex8-tl 应力恢复（结果里显式 skipped）、tet4 非线性、几何 + 材料耦合、' +
+      '随动硬化 / 损伤、应力云图 / 等值面 / 结点平均；体块创建 / 顶点编辑归 P5.1b / P6。',
+    'workbench.properties.solid.material-nonlinear':
+      '本模型声明了材料非线性：8 顶点体块派生 hex8-j2（J2 等向硬化弹塑性，要求材料 fy）。' +
+      '框架 / 面不支持材料非线性（会显式拒绝），且 hex8-j2 只能进非线性静力 / 弧长。',
     'workbench.properties.solid.vertices-hint': '顶点坐标为只读值（米），按文档顺序显示；顶点编辑需要扩展更新接口，归 P5.1b。',
 
     // ── 体块诊断码（P5.1）：code 在属性/校验表里也要能读 ─────────────
@@ -702,6 +705,15 @@ export const workbenchMessages = {
     'workbench.issue.code.solid-element-load-unsupported': '实体单元不支持该荷载类型（面压力用 facePressures）',
     'workbench.issue.code.solid-linear-element-in-nonlinear': '线性实体不能进非线性（改派 hex8-tl）',
     'workbench.issue.code.solid-tet4-nonlinear-unsupported': 'tet4 没有几何非线性版本（改六面体）',
+    'workbench.issue.code.solid-tet4-material-nonlinear-unsupported': 'tet4 没有材料非线性版本（改 8 顶点六面体）',
+    'workbench.issue.code.solid-material-nonlinear-requires-solid': '材料非线性只支持实体（模型里没有体块）',
+    'workbench.issue.code.solid-material-nonlinear-member-kind-unsupported': '材料非线性只支持实体（框架 / 面不支持）',
+    'workbench.issue.code.solid-material-nonlinear-mixed-analysis': '材料非线性不能与其它分析工况共用一份模型',
+    'workbench.issue.code.solid-material-nonlinear-path-unsupported': '材料非线性只支持 standard / 弧长',
+    'workbench.issue.code.solid-material-nonlinear-fy-missing': '材料非线性需要材料给出 fy',
+    'workbench.issue.code.solid-material-geometric-mixed': '几何与材料非线性不能混用（hex8_tl + hex8_j2）',
+    'workbench.issue.code.solid-tl-j2-mixed': '几何与材料非线性实体不能混用',
+    'workbench.issue.code.solid-j2-in-linear': '材料非线性实体不能进线性静力',
     'workbench.issue.code.solid-geometric-element-analysis-unsupported': '几何非线性实体不能进该分析路径',
     'workbench.issue.code.solid-temperature-unsupported': '该实体单元没有温度入口',
     'workbench.issue.code.temperature-solid-gradient-unsupported': '实体只支持均匀升温（无梯度）',
@@ -1281,6 +1293,10 @@ export const workbenchMessages = {
     'workbench.tables.col.element-id': '单元',
     'workbench.tables.col.element-kind': '类型',
     'workbench.tables.col.solid-max': 'max σ_vM / Pa',
+    'workbench.tables.col.solid-eps-p': 'max εp',
+    'workbench.tables.col.solid-plastic': '塑性',
+    'workbench.tables.solid-plastic-yes': '塑性',
+    'workbench.tables.solid-plastic-no': '弹性',
     'workbench.tables.col.sigma-xx': 'σxx / Pa',
     'workbench.tables.col.sigma-yy': 'σyy / Pa',
     'workbench.tables.col.sigma-zz': 'σzz / Pa',
@@ -1289,12 +1305,13 @@ export const workbenchMessages = {
     'workbench.tables.col.tau-zx': 'τzx / Pa',
     'workbench.tables.element-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tables.solid-stress-note':
-      'Pa，拉为正；max σ_vM 取全部积分点最大值，6 个分量为重心（参数原点）代表值。',
+      'Pa，拉为正；max σ_vM 取全部积分点最大值，6 个分量为重心（参数原点）代表值。' +
+      '材料非线性（hex8_j2）另给 max εp 与塑性标记（0 / 弹性表示未屈服）。',
     'workbench.tables.solid-stress-combination-note':
       '组合结果不叠加应力，只列单工况线性静力结果。',
     'workbench.tables.solid-stress-empty-title': '没有实体应力结果',
     'workbench.tables.solid-stress-empty-hint':
-      '实体应力只在单工况线性静力结果里输出；模型没有实体单元、求解器未导出，或本次只算了组合 / 非静力工况时，这里没有可显示的数据。',
+      '实体应力在线性静力与材料非线性（hex8_j2）的非线性静力 / 弧长结果里输出；模型没有实体单元、求解器未导出，或本次只算了组合 / 其它非静力工况时，这里没有可显示的数据。',
     'workbench.tables.solid-stress-unsolved-hint': '求解后这里按单元列出实体应力；组合结果不叠加应力。',
     'workbench.component.displacement': '位移',
     'workbench.component.axial': '轴力 N',
@@ -1670,6 +1687,14 @@ export const workbenchMessages = {
     'workbench.case.dialog.max-iterations': "迭代上限",
     'workbench.case.dialog.load-application': "荷载施加",
     'workbench.case.dialog.solution': "求解策略",
+    'workbench.case.dialog.nonlinearity': "非线性类型",
+    'workbench.case.dialog.nonlinearity-note': "材料非线性（J2）：仅实体 hex8 支持，派生 hex8-j2；框架 / 面不支持（会显式拒绝）。要求材料给出 fy（MPa），可为 H 指定硬化模量（缺省 0 = 理想塑性）。",
+    'workbench.case.nonlinearity.geometric': "几何（大位移）",
+    'workbench.case.nonlinearity.material': "材料 (J2)",
+    'workbench.case.spec.material-path': "材料非线性只在「力控制 Newton（standard）」或「弧长法（arc-length）」下可用，当前求解策略是「{solution}」。",
+    'workbench.case.spec.material-member-kind': "材料非线性仅支持实体（hex8-j2）：当前模型里有框架 / 面构件。请改用几何非线性或线性静力。",
+    'workbench.case.spec.material-no-solid': "材料非线性仅支持实体：当前模型里没有体块构件。",
+    'workbench.case.spec.material-tet4': "材料非线性只支持 8 顶点六面体（hex8-j2）：当前模型里有 4 顶点体块。",
     'workbench.case.dialog.nonlinear-note': "P-Δ / 弧长法的子参数沿用求解契约缺省值；需要改细分参数时请用工具表写入 JSON。",
     'workbench.case.dialog.num-modes': "模态阶数",
     'workbench.case.dialog.mass-source': "质量源",
@@ -2877,7 +2902,9 @@ export const workbenchMessages = {
     'workbench.properties.solid.hinged':
       'Shared nodes with frames are **hinged**: solid elements have no rotational DOFs, so a frame rotation is not transferred to the solid. Do not assume a rigid connection.', // needs-review
     'workbench.properties.solid.boundary':
-      'P5.2 shipped: face pressure (face id + q), uniform solid temperature, geometrically nonlinear hex8-tl (nonlinear / arc-length), rigid links (MPC, linear static only). Not yet: hex8-tl stress recovery (explicit skipped), tet4 geometric nonlinearity, material nonlinearity (hex8_j2), stress contours / node averaging; solid creation / vertex editing is P5.1b / P6.', // needs-review
+      'P5.2 / P5.2b shipped: face pressure (face id + q), uniform solid temperature, geometrically nonlinear hex8-tl, material nonlinearity (hex8-j2, J2 isotropic hardening; stress includes εp and a plastic flag), rigid links (MPC, linear static only). Not yet: hex8-tl stress recovery (explicit skipped), tet4 nonlinearity, geometric + material coupling, kinematic hardening / damage, stress contours / node averaging; solid creation / vertex editing is P5.1b / P6.', // needs-review
+    'workbench.properties.solid.material-nonlinear':
+      'This model declares material nonlinearity: 8-vertex solids derive hex8-j2 (J2 isotropic hardening plasticity; the material needs fy). Frames / surfaces do not support material nonlinearity (explicitly rejected), and hex8-j2 only runs in nonlinear-static / arc-length.', // needs-review
     'workbench.properties.solid.vertices-hint': 'Vertex coordinates are read-only (metres), in document order; vertex editing needs an update-API extension and belongs to P5.1b.', // needs-review
 
     // ── Solid diagnostic codes (P5.1) ───────────────────────────────
@@ -2886,6 +2913,15 @@ export const workbenchMessages = {
     'workbench.issue.code.solid-element-load-unsupported': 'Solid elements do not support this load type (use facePressures for face pressure)', // needs-review
     'workbench.issue.code.solid-linear-element-in-nonlinear': 'Linear solids cannot enter nonlinear analysis (use hex8-tl)', // needs-review
     'workbench.issue.code.solid-tet4-nonlinear-unsupported': 'tet4 has no geometrically nonlinear version (use hex8)', // needs-review
+    'workbench.issue.code.solid-tet4-material-nonlinear-unsupported': 'tet4 has no material nonlinear version (use an 8-vertex hexahedron)', // needs-review
+    'workbench.issue.code.solid-material-nonlinear-requires-solid': 'Material nonlinearity supports solids only (the model has no solid members)', // needs-review
+    'workbench.issue.code.solid-material-nonlinear-member-kind-unsupported': 'Material nonlinearity supports solids only (frames / surfaces are not supported)', // needs-review
+    'workbench.issue.code.solid-material-nonlinear-mixed-analysis': 'Material nonlinearity cannot share a model with other analysis cases', // needs-review
+    'workbench.issue.code.solid-material-nonlinear-path-unsupported': 'Material nonlinearity supports standard / arc-length only', // needs-review
+    'workbench.issue.code.solid-material-nonlinear-fy-missing': 'Material nonlinearity requires the material to define fy', // needs-review
+    'workbench.issue.code.solid-material-geometric-mixed': 'Geometric and material nonlinearity cannot be mixed (hex8_tl + hex8_j2)', // needs-review
+    'workbench.issue.code.solid-tl-j2-mixed': 'Geometrically and materially nonlinear solids cannot be mixed', // needs-review
+    'workbench.issue.code.solid-j2-in-linear': 'Materially nonlinear solids cannot enter linear static', // needs-review
     'workbench.issue.code.solid-geometric-element-analysis-unsupported': 'Geometrically nonlinear solids cannot enter this analysis path', // needs-review
     'workbench.issue.code.solid-temperature-unsupported': 'This solid element has no temperature entry', // needs-review
     'workbench.issue.code.temperature-solid-gradient-unsupported': 'Solids only support uniform temperature (no gradient)', // needs-review
@@ -3449,6 +3485,10 @@ export const workbenchMessages = {
     'workbench.tables.col.element-id': 'Element', // needs-review
     'workbench.tables.col.element-kind': 'Type', // needs-review
     'workbench.tables.col.solid-max': 'max σ_vM / Pa', // needs-review
+    'workbench.tables.col.solid-eps-p': 'max εp', // needs-review
+    'workbench.tables.col.solid-plastic': 'Plastic', // needs-review
+    'workbench.tables.solid-plastic-yes': 'Plastic', // needs-review
+    'workbench.tables.solid-plastic-no': 'Elastic', // needs-review
     'workbench.tables.col.sigma-xx': 'σxx / Pa', // needs-review
     'workbench.tables.col.sigma-yy': 'σyy / Pa', // needs-review
     'workbench.tables.col.sigma-zz': 'σzz / Pa', // needs-review
@@ -3457,12 +3497,12 @@ export const workbenchMessages = {
     'workbench.tables.col.tau-zx': 'τzx / Pa', // needs-review
     'workbench.tables.element-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tables.solid-stress-note':
-      'Pa, tension positive; max σ_vM is the maximum over all integration points; the six components are the centroid (parametric origin) representatives.', // needs-review
+      'Pa, tension positive; max σ_vM is the maximum over all integration points; the six components are the centroid (parametric origin) representatives. Material nonlinearity (hex8_j2) also reports max εp and a plastic flag (0 / elastic means no yielding).', // needs-review
     'workbench.tables.solid-stress-combination-note':
       'Combination results do not superpose stress; linear-static case results only.', // needs-review
     'workbench.tables.solid-stress-empty-title': 'No solid stress results', // needs-review
     'workbench.tables.solid-stress-empty-hint':
-      'Solid stress is only exported for single-case linear-static results; when the model has no solids, the solver did not export it, or only combinations / non-static cases were solved, there is nothing to show here.', // needs-review
+      'Solid stress is exported for linear-static results and for material-nonlinear (hex8_j2) nonlinear-static / arc-length results; when the model has no solids, the solver did not export it, or only combinations / other non-static cases were solved, there is nothing to show here.', // needs-review
     'workbench.tables.solid-stress-unsolved-hint': 'After solving, solid stress is listed per element here; combination results do not superpose stress.', // needs-review
     'workbench.component.displacement': 'Displacement', // needs-review
     'workbench.component.axial': 'Axial N', // needs-review
@@ -3837,6 +3877,14 @@ export const workbenchMessages = {
     'workbench.case.dialog.max-iterations': "Iteration cap", // needs-review
     'workbench.case.dialog.load-application': "Load application", // needs-review
     'workbench.case.dialog.solution': "Solution strategy", // needs-review
+    'workbench.case.dialog.nonlinearity': "Nonlinearity type", // needs-review
+    'workbench.case.dialog.nonlinearity-note': "Material nonlinearity (J2): solids with 8 vertices only, derived as hex8-j2; frames / surfaces are not supported and are rejected explicitly. The material needs fy (MPa) and may set the hardening modulus H (default 0 = perfectly plastic).", // needs-review
+    'workbench.case.nonlinearity.geometric': "Geometric (large displacement)", // needs-review
+    'workbench.case.nonlinearity.material': "Material (J2)", // needs-review
+    'workbench.case.spec.material-path': "Material nonlinearity is available only with force-controlled Newton (standard) or arc-length; the current solution strategy is {solution}.", // needs-review
+    'workbench.case.spec.material-member-kind': "Material nonlinearity supports solids only (hex8-j2): the model contains frame / surface members. Use geometric nonlinearity or linear static instead.", // needs-review
+    'workbench.case.spec.material-no-solid': "Material nonlinearity supports solids only: the current model has no solid members.", // needs-review
+    'workbench.case.spec.material-tet4': "Material nonlinearity supports 8-vertex hexahedra only (hex8-j2): the model contains 4-vertex solids.", // needs-review
     'workbench.case.dialog.nonlinear-note': "P-Δ / arc-length sub-parameters follow the solve-contract defaults; to change them, write JSON through the tool table.", // needs-review
     'workbench.case.dialog.num-modes': "Mode count", // needs-review
     'workbench.case.dialog.mass-source': "Mass source", // needs-review

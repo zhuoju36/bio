@@ -45,7 +45,7 @@ const DATA_DIR = '/tmp/p110-data'
 const WORKSPACE_DIR = '/tmp/p110-workspace'
 const FEMRS_MODULE =
   process.env.FEMRS_MODULE ??
-  '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+  '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const LOG_PATH = resolve(HERE, 'p110-verify-log.txt')
 
 const log = []
@@ -563,8 +563,10 @@ try {
     await stressButton.first().click()
     await page.waitForTimeout(500)
     const stressHeaders = await tableHeaders()
-    expect(stressHeaders.length === 10, '实体应力表：工况/单元/类型 + max + 6 分量（10 列）', stressHeaders.join(','))
+    expect(stressHeaders.length === 12, '实体应力表：工况/单元/类型 + max + εp + 塑性 + 6 分量（12 列）', stressHeaders.join(','))
     expect(stressHeaders.some((text) => /max σ_vM \/ Pa/.test(text)), '实体应力表：max von Mises 单位 Pa', stressHeaders.join(','))
+    expect(stressHeaders.some((text) => text.includes('εp')), '实体应力表：max εp 列（P5.2b）', stressHeaders.join(','))
+    expect(stressHeaders.some((text) => text.includes('塑性')), '实体应力表：塑性列（P5.2b）', stressHeaders.join(','))
     for (const symbol of ['σxx', 'σyy', 'σzz', 'τxy', 'τyz', 'τzx']) {
       expect(
         stressHeaders.some((text) => text.includes(symbol) && text.includes('Pa')),
@@ -581,7 +583,13 @@ try {
       '实体应力表：max von Mises 是数值文本（Pa）',
       hexRow[3],
     )
-    expect(hexRow.slice(4, 10).every((text) => text.length > 0 && text !== '—'), '实体应力表：6 个分量都有读数', JSON.stringify(hexRow.slice(4, 10)))
+    expect(
+      hexRow.slice(6, 12).every((text) => text.length > 0 && text !== '—'),
+      '实体应力表：6 个分量都有读数',
+      JSON.stringify(hexRow.slice(6, 12)),
+    )
+    // 线性实体（hex8 / tet4）的 εp / 塑性列显示 —（不适用，不是 0 / 弹性）。
+    expect(hexRow[4] === '—' && hexRow[5] === '—', '实体应力表：线性实体 εp / 塑性显示 —', JSON.stringify(hexRow.slice(4, 6)))
     const tetRow = await tableCells('solid-stress', '恒载:3')
     expect(tetRow[2] === 'tet4', '实体应力表：tet4 单元行（#3）显示类型', JSON.stringify(tetRow))
     // 组合行不出现。

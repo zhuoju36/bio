@@ -49,7 +49,7 @@ const BAD_BASE = `http://127.0.0.1:${BAD_PORT}/`
 const CHROME =
   process.env.CHROME_PATH ??
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const LOG_PATH = resolve(HERE, 'p114-verify-log.txt')
 const SOLVE_COMMAND = 'struct.analysis.solve'
 const STATUS_COMMAND = 'struct.analysis.status'
