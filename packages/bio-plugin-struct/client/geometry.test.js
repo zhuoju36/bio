@@ -608,3 +608,84 @@ test('supportAxesTriad：坏轴 / 坏节点 / 非法长度不抛异常', () => {
   close(fallback.length, SUPPORT_AXES_LENGTH)
   assert.equal(supportAxesTriad(TRIAD_45, [0, 0, 0], Number.NaN).length, SUPPORT_AXES_LENGTH)
 })
+
+test('internalForceFlag：colorSign 让所有桩号（含零点）用同一侧纯色', () => {
+  const stations = [
+    { s: 0, value: 40_000 },
+    { s: 0.5, value: 0 },
+    { s: 1, value: 0 },
+  ]
+  const positive = internalForceFlag({
+    from: [0, 0, 0],
+    to: [6, 0, 0],
+    planeDir: [0, 0, 1],
+    stations,
+    maxOffset: 1,
+    colorSign: 1,
+  })
+  assert.notEqual(positive, null)
+  // 零点（value=0）不再按 flagColor(0)=正色，而是跟随本段符号。
+  for (let index = 0; index < stations.length; index += 1) {
+    const offset = index * 6 + 3
+    closeVec(
+      Array.from(positive.colors.slice(offset, offset + 3)),
+      FLAG_POSITIVE_COLOR,
+      1e-6,
+    )
+  }
+  const negative = internalForceFlag({
+    from: [0, 0, 0],
+    to: [6, 0, 0],
+    planeDir: [0, 0, 1],
+    stations,
+    maxOffset: 1,
+    colorSign: -1,
+  })
+  for (let index = 0; index < stations.length; index += 1) {
+    const offset = index * 6 + 3
+    closeVec(
+      Array.from(negative.colors.slice(offset, offset + 3)),
+      FLAG_NEGATIVE_COLOR,
+      1e-6,
+    )
+  }
+
+  // 不给 colorSign：0 仍按旧口径（>=0 为正）上色，行为逐位不变。
+  const legacy = internalForceFlag({ from: [0, 0, 0], to: [6, 0, 0], planeDir: [0, 0, 1], stations, maxOffset: 1 })
+  closeVec(Array.from(legacy.colors.slice(0 * 6 + 3, 0 * 6 + 6)), FLAG_POSITIVE_COLOR, 1e-6)
+  closeVec(Array.from(legacy.colors.slice(1 * 6 + 3, 1 * 6 + 6)), FLAG_POSITIVE_COLOR, 1e-6)
+})
+
+test('internalForceFlag：maxAbs 让分段共用同一归一化，振幅比例不失真', () => {
+  const segment = [
+    { s: 0.5, value: 0 },
+    { s: 1, value: -10_000 },
+  ]
+  // 本段最大值 10k；整根构件最大值 40k（在另一段）→ 本段只应有 1/4 的最大偏移。
+  const shared = internalForceFlag({
+    from: [0, 0, 0],
+    to: [6, 0, 0],
+    planeDir: [0, 0, 1],
+    stations: segment,
+    maxOffset: 1.2,
+    maxAbs: 40_000,
+  })
+  assert.notEqual(shared, null)
+  assert.equal(shared.maxAbs, 40_000)
+  close(shared.positions[1 * 6 + 5], -1.2 * (10_000 / 40_000), 1e-6)
+
+  // 不传 maxAbs：仍是本段自己的最大值 → 顶到 maxOffset（旧行为）。
+  const own = internalForceFlag({
+    from: [0, 0, 0],
+    to: [6, 0, 0],
+    planeDir: [0, 0, 1],
+    stations: segment,
+    maxOffset: 1.2,
+  })
+  assert.equal(own.maxAbs, 10_000)
+  close(own.positions[1 * 6 + 5], -1.2, 1e-6)
+
+  // 顶点/索引形状不因 colorSign / maxAbs 改变。
+  const quads = forceFlagQuads(shared)
+  assert.equal(quads.positions.length, 6 * (segment.length - 1) * 3)
+})
