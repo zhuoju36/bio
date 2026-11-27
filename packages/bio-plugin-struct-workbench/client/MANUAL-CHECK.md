@@ -244,9 +244,10 @@ node --test client/test/*.test.js
 
 ## 文件页（2026-11，新增；`file-commands.js`）
 
-「文件」选项卡的 7 条真命令：打开 / 保存 / 另存为 / 导入 / 库导入 / 结果 CSV /
-模型 CSV。命令直接对接文件页 HTTP 端点（`document.json` / `document/open` /
-`document/validate` / `export/*.csv`），失败文案**原样**用服务端 message。
+「文件」选项卡的 9 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF /
+库导入 / 结果 CSV / 导出 DXF / 模型 CSV。命令直接对接文件页 HTTP 端点
+（`document.json` / `document/open` / `document/validate` / `import-dxf` /
+`export-dxf` / `export/*.csv`），失败文案**原样**用服务端 message。
 
 浏览器里应看到：
 
@@ -256,12 +257,16 @@ node --test client/test/*.test.js
    "已改为下载"。
 2. **导出模型 CSV**：下载 `门式刚架.csv`，文件头 3 字节是 `EF BB BF`（BOM）。
    没有 BOM 时 Excel 会按 GBK 解码、中文表头乱码。
-3. **导出结果 CSV**：状态里已有求解结果时点它——多工况会出现非模态下拉框
+3. **导出 DXF**：文件页 → 导出 → 导出 DXF…；默认"全部模型 / 米 / 按构件类型 /
+   含连接"，可切"当前选中构件"、毫米、按截面 / 按编组，以及包含支座 / 节点。
+   点「导出 DXF」应直接下载 `<文档名>.dxf`；空模型 / 缺 `DXF_MODULE` 时对话框
+   不关，显示服务端可操作错误。锁定态**仍可导出**（只读命令）。
+4. **导出结果 CSV**：状态里已有求解结果时点它——多工况会出现非模态下拉框
    选工况（选项与 `/api/struct/state` 的 `run.result.cases` 一致），单工况直接下载。
-4. **快捷键**：`Ctrl+S` 等同点击「保存」、`Ctrl+Shift+S` 等同「另存为」、
+5. **快捷键**：`Ctrl+S` 等同点击「保存」、`Ctrl+Shift+S` 等同「另存为」、
    `Ctrl+O` 等同「打开」；在输入框里按这些键**不**被接管；`F5` 仍然求解、
    `Ctrl+Z` 仍然撤销。
-5. **未保存标记**：改一处模型后，状态栏出现 `● 未保存`；保存成功后消失。
+6. **未保存标记**：改一处模型后，状态栏出现 `● 未保存`；保存成功后消失。
    判定用两条互补信号：`struct/document-changed` 的 `invalidated` 非空（改构件/
    荷载/支座等派生依赖），或文档的轻量签名（guid/名称/nextId/各集合条数）变化
    （新增材料/截面/工况这类只改文档、不改派生的操作）。**求解本身不会点亮标记**
