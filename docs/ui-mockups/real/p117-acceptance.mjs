@@ -580,10 +580,10 @@ try {
     snapTolerance: 0.001,
     arcSegments: 16,
     layers: {
-      FRAME: { target: 'frame', z: 0, sectionId: 10, materialId: 1 },
-      LINK: { target: 'link', z: 0, stiffness: [1e6, 0, 0, 0, 0, 0] },
-      SURFACE: { target: 'ignore', z: 0 },
-      SOLID: { target: 'ignore', z: 0 },
+      FRAME: { target: 'frame', zOffset: 0, sectionId: 10, materialId: 1 },
+      LINK: { target: 'link', zOffset: 0, stiffness: [1e6, 0, 0, 0, 0, 0] },
+      SURFACE: { target: 'ignore', zOffset: 0 },
+      SOLID: { target: 'ignore', zOffset: 0 },
     },
   }
   const imported = await api('api/struct/import-dxf', {
