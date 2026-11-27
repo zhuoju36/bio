@@ -152,7 +152,7 @@ export function openRigidLinkDialog(api, options = {}) {
   if (anchors.length < 2) {
     api.notify?.(
       '文档里可作刚性连接端点的锚点不足 2 个：请先建构件 / 体块（或 Link），' +
-        '刚性连接的两端必须落在已有结点上。',
+        '刚性连接的两端必须落在已有节点上。',
       'error',
     )
     return undefined
@@ -294,7 +294,7 @@ export function openRigidLinkDialog(api, options = {}) {
     } else if (draft.master === draft.slave) {
       list.push({
         field: 'rigid-link-endpoints',
-        message: `两端选的是同一个结点：自连接 u = u 无作用。共用结点本来就是刚接，不需要再建刚性连接。`,
+        message: `两端选的是同一个节点：自连接 u = u 无作用。共用节点本来就是刚接，不需要再建刚性连接。`,
       })
     }
     const { explicit, touchesSolid } = effectiveMask()

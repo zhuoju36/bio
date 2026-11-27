@@ -1536,9 +1536,10 @@ function handleTreeRowClick(row, view) {
     view.onSelect({ kind: 'link', id: item.id })
     requestLinkEdit(view, item.link ?? { id: item.id })
   } else if (item.kind === 'rigid-link') {
-    // 刚性连接：先选中（属性面板显示 dofs 与限制），再打开编辑对话框。
+    // 刚性连接：点行**只选中**（属性面板显示 dofs / 掩码来源 / 能力边界），
+    // 编辑走属性面板的「编辑刚性连接…」按钮——双击/单击就直接弹模态框会把
+    // 属性面板挡掉，用户反而看不到这条连接的定义。
     view.onSelect({ kind: 'rigid-link', id: item.id })
-    requestRigidLinkEdit(view, item.rigidLink ?? { id: item.id })
   }
 }
 

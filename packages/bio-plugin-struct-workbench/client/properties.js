@@ -35,6 +35,14 @@ import {
   linkWarnings,
   requestLinkEdit,
 } from './link-model.js'
+import {
+  effectiveRigidLinkMask,
+  formatRigidLinkPoint,
+  requestRigidLinkEdit,
+  rigidLinkDofSummary,
+  rigidLinkTreeLabel,
+  rigidLinkWarnings,
+} from './rigid-link-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'

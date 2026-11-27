@@ -257,11 +257,15 @@ export function memberLength(member) {
   return points.length >= 2 ? length : undefined
 }
 
-/** 目标描述：`构件 #12（梁 300×600，L=6.000 m）`。 */
+/** 目标描述：`构件 #12（梁 300×600，L=6.000 m）`；体块给顶点数（没有杆长 / 截面）。 */
 export function describeTarget(document, member) {
   if (member === undefined || member === null) return '未选择构件'
   const id = member.id
   const kind = memberKindLabel(member)
+  if (member.kind === 'solid') {
+    const vertices = Array.isArray(member.vertices) ? member.vertices : []
+    return `构件 #${String(id)}（${kind}，${String(vertices.length)} 顶点）`
+  }
   const section = sectionLabel(document, member)
   const length = memberLength(member)
   const lengthText =
@@ -2509,7 +2513,9 @@ export function openLoadEditorDialog(api, options = {}) {
     'bio-form-hint load-sign-hint',
     draft.type === 'nodal'
       ? t('workbench.loads.sign-hint-nodal')
-      : t('workbench.loads.sign-hint-axis'),
+      : draft.type === 'face-pressure'
+        ? '正 q 沿该面外法向（拉为正）'
+        : t('workbench.loads.sign-hint-axis'),
   )
   valueControls.append(signHint)
   const valueRow = kit.field({
@@ -2955,6 +2961,12 @@ export function openLoadEditorDialog(api, options = {}) {
     for (const row of displacementRows) row.setVisible(displacement)
     displacementNote.hidden = !displacement
     valueUnit.textContent = unitOf(draft.type)
+    signHint.textContent =
+      draft.type === 'nodal'
+        ? t('workbench.loads.sign-hint-nodal')
+        : draft.type === 'face-pressure'
+          ? '正 q 沿该面外法向（拉为正）'
+          : t('workbench.loads.sign-hint-axis')
     updateTargetHint()
     handle.setTitleSuffix?.(editing === null ? null : doc.createTextNode('编辑'))
   }
