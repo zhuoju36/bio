@@ -264,3 +264,16 @@ test('规则指纹：实体材料非线性升到 default/v30', () => {
   assert.equal(DEFAULT_RULES.fingerprint, 'default/v30')
   assert.equal(deriveAnalysisModel(model()).fingerprint, 'default/v30')
 })
+
+test('J2 派生：fy / H 变化都改变 inputHash（结果必须过期）', () => {
+  const base = deriveAnalysisModel(model())
+  const stronger = deriveAnalysisModel(
+    model({ materials: [{ ...STEEL, fy: 400e6 }] }),
+  )
+  const hardened = deriveAnalysisModel(
+    model({ materials: [{ ...STEEL, hardening: 2e9 }] }),
+  )
+  assert.notEqual(hashAnalysisModel(stronger.model), hashAnalysisModel(base.model))
+  assert.notEqual(hashAnalysisModel(hardened.model), hashAnalysisModel(base.model))
+  assert.notEqual(hashAnalysisModel(hardened.model), hashAnalysisModel(stronger.model))
+})
