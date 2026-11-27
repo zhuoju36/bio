@@ -144,6 +144,7 @@ function meshVolume(mesh) {
 
 /** status 里的 bodies 可能是数组（id 或对象）；返回可用的 id 列表。 */
 function bodyIdsOf(status) {
+  if (Array.isArray(status?.bodyIds)) return status.bodyIds.map(String)
   if (!Array.isArray(status?.bodies)) return []
   const ids = []
   for (const item of status.bodies) {
@@ -475,25 +476,35 @@ try {
     }
 
     // 布尔差（如实现）：结果体积应小于立方体。
+    // UI 新建的 box/cylinder 沿 X 轴错开（视口可见性），两者不相交；这里用
+    // 两个**同心**的 API body 验证 cut 的真实几何效果（与 p143 同一口径）。
     if (boxId === undefined || cylinderId === undefined) {
       skip('③ 布尔差体积减小（缺 bodyId）')
     } else {
-      const boolean = await postJson('/api/solid/boolean', {
-        op: 'difference',
-        a: boxId,
-        b: cylinderId,
+      const overlapBox = await postJson('/api/solid/create', {
+        kind: 'box', size: [1, 1, 1], position: [0, 0, 0],
       })
+      const overlapCylinder = await postJson('/api/solid/create', {
+        kind: 'cylinder', size: [0.5, 1], position: [0, 0, 0],
+      })
+      const boolean = overlapBox.json?.bodyId !== undefined && overlapCylinder.json?.bodyId !== undefined
+        ? await postJson('/api/solid/boolean', {
+            op: 'cut', a: overlapBox.json.bodyId, b: overlapCylinder.json.bodyId,
+          })
+        : { status: 500, text: '同心体创建失败' }
       if (boolean.status === 200 && boolean.json?.ok === true) {
-        expect(true, '布尔差 difference 返回 200')
+        expect(true, '布尔差 cut 返回 200')
         const resultId = boolean.json.bodyId
-        const tessellated = await postJson('/api/solid/tessellate', {
-          bodyId: resultId,
-        })
-        if (tessellated.status === 200 && tessellated.json?.ok === true) {
-          const volume = meshVolume(tessellated.json.mesh)
+        // 用内核质量特性而不是网格体积：cut 结果的面/网格三角化在 binding 层
+        // 可能有少量未更新，mass.volume 才是内核的权威 B-Rep 体积（p143 同口径）。
+        const mass = await postJson('/api/solid/query', { bodyId: resultId, kind: 'mass' })
+        const volume = mass.json?.mass?.volume ?? mass.json?.volume
+        if (mass.status === 200 && mass.json?.ok === true && Number.isFinite(volume)) {
           expect(volume < 1 - 1e-6, '布尔差结果体积 < 立方体 1 m³', String(volume))
+          const tessellated = await postJson('/api/solid/tessellate', { bodyId: resultId })
+          expect(tessellated.status === 200 && tessellated.json?.ok === true, '布尔差结果可 tessellate', tessellated.text.slice(0, 160))
         } else {
-          expect(false, '布尔差结果可 tessellate', tessellated.text.slice(0, 160))
+          expect(false, '布尔差结果可查询质量', mass.text.slice(0, 160))
         }
       } else {
         skip('③ 布尔差（内核未提供或拒绝）', `${boolean.status} ${boolean.text.slice(0, 160)}`)
@@ -501,7 +512,10 @@ try {
     }
 
     // 导出 STEP：先探测端点，避免把"未实现"当 UI 失败。
-    const exportProbe = await postJson('/api/solid/export', { format: 'step' })
+    const exportBody = boxId ?? cylinderId
+    const exportProbe = exportBody === undefined
+      ? { status: 0, text: '没有可导出的 body' }
+      : await postJson('/api/solid/export', { bodyId: exportBody, format: 'step' })
     if (exportProbe.status !== 200) {
       skip('③ 导出 STEP 可下载（端点未提供）', `${exportProbe.status} ${exportProbe.text.slice(0, 160)}`)
     } else {
