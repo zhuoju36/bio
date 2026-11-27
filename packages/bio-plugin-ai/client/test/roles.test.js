@@ -10,6 +10,8 @@ import { test } from 'node:test'
 import {
   ROLE_PROMPTS,
   buildPlanReviewUserMessage,
+  buildPlanRevisionUserMessage,
+  buildPlanUserMessage,
   buildResultReviewUserMessage,
   buildTaskUserMessage,
   createRoleTools,
@@ -107,11 +109,78 @@ test('reviewer verdict：散文 / 未知 verdict / needs_revision 无 findings �
   }
 })
 
+test('reviewer verdict：真实模型的大小写 / 连字符 / 中文三态都归一，其余仍拒绝', () => {
+  const cases = [
+    ['{"verdict":"PASS","findings":[]}', 'pass'],
+    ['{"verdict":"passed","findings":[]}', 'pass'],
+    ['{"verdict":"通过","findings":[]}', 'pass'],
+    ['{"verdict":"needs-revision","findings":[{"problem":"p","requiredFix":"f"}]}', 'needs_revision'],
+    ['{"verdict":"需修改","findings":[{"problem":"p","requiredFix":"f"}]}', 'needs_revision'],
+    ['{"verdict":"REJECT","findings":[]}', 'reject'],
+  ]
+  for (const [text, verdict] of cases) {
+    const parsed = parseReviewVerdict(text)
+    assert.equal(parsed.ok, true, text)
+    assert.equal(parsed.verdict, verdict, text)
+  }
+  const prose = parseReviewVerdict('{"verdict":"我认为可以","findings":[]}')
+  assert.equal(prose.ok, false)
+  assert.match(prose.error, /verdict 不合法/)
+})
+
+test('计划消息：把可用工具真实名交给 planner / reviewer，并禁止下划线函数名', () => {
+  const catalog = [
+    { name: 'struct.get_document', impact: 'read' },
+    { name: 'struct.update_member', impact: 'reversible' },
+  ]
+  const planMessage = buildPlanUserMessage('改名', catalog)
+  assert.match(planMessage, /可用工具（真实名，影响面）：struct\.get_document（read）/)
+  assert.match(planMessage, /tasks 只派给 modeler/)
+  const reviewMessage = buildPlanReviewUserMessage({ goal: 'g', tasks: [] }, catalog)
+  assert.match(reviewMessage, /struct\.update_member（reversible）/)
+  assert.match(reviewMessage, /tool 名是否真实存在/)
+  // 没有工具表时不能出现空的"可用工具"行
+  assert.doesNotMatch(buildPlanUserMessage('改名', []), /可用工具/)
+})
+
+test('计划修订消息：带上退回原因与上一版计划（退回不是从头再来）', () => {
+  const message = buildPlanRevisionUserMessage(
+    { goal: 'g', tasks: [{ id: 'T1' }] },
+    '补一条旧结果过期的验收',
+    [{ name: 'struct.get_document', impact: 'read' }],
+  )
+  assert.match(message, /^【计划修订】/)
+  assert.match(message, /退回原因：补一条旧结果过期的验收/)
+  assert.match(message, /上一版计划：.*"T1"/)
+  assert.match(message, /保留上一版里没被指出问题的任务/)
+})
+
+test('结果复核消息：把每条任务的验收标准交给 reviewer（否则无法判定）', () => {
+  const message = buildResultReviewUserMessage({
+    plan: { goal: '改名' },
+    tasks: [
+      {
+        id: 'T1',
+        title: '改名',
+        objective: '把构件 3 改名',
+        status: 'done',
+        acceptance: ['构件 3 名为 B2-REAL'],
+        lastMessage: '已完成',
+      },
+    ],
+    round: 1,
+  })
+  assert.match(message, /验收：构件 3 名为 B2-REAL/)
+  assert.match(message, /执行说明：已完成/)
+})
+
 test('角色提示：三个角色各自说清边界；planner 有 JSON 契约', () => {
   assert.match(ROLE_PROMPTS.planner, /只输出一个 JSON 对象/)
-  assert.match(ROLE_PROMPTS.planner, /写任务只能派给 modeler/)
+  assert.match(ROLE_PROMPTS.planner, /tasks 只派给 modeler/)
+  assert.match(ROLE_PROMPTS.planner, /真实工具名（带点号）/)
   assert.match(ROLE_PROMPTS.reviewer, /不得审自己的实现/)
   assert.match(ROLE_PROMPTS.reviewer, /只有只读工具/)
+  assert.match(ROLE_PROMPTS.reviewer, /findings 不得为空/)
   assert.match(ROLE_PROMPTS.modeler, /全部工具/)
 })
 

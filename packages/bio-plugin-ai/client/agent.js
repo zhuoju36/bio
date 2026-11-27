@@ -336,6 +336,14 @@ function messageOf(error) {
 function parseArguments(call) {
   const raw = call?.function?.arguments
   if (raw === undefined || raw === '') return { args: {} }
+  // 标准 OpenAI 兼容接口把 arguments 作为 JSON 字符串给出；但有些供应商 /
+  // 代理会直接给对象。两种都接受，畸形才报错——模型没必要因为传输形状被罚。
+  if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+    return { args: raw }
+  }
+  if (typeof raw !== 'string') {
+    return { error: '工具参数必须是 JSON 对象或 JSON 字符串' }
+  }
   try {
     const args = JSON.parse(raw)
     if (args === null || typeof args !== 'object' || Array.isArray(args)) {
