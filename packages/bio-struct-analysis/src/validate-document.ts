@@ -63,6 +63,7 @@ import {
   isGroundMotionDof,
   isFrameKind,
   groupMembershipOf,
+  isGroupColor,
   isGroupMembership,
   isNotImplementedCaseType,
   isSectionKind,
@@ -4985,6 +4986,24 @@ export function validateProjectDocument(
           'error',
           group.id,
         )
+      } else if (group.attributes['color'] !== undefined) {
+        // 显示颜色（P7.3）：`attributes.color` 是通用层**唯一**解释的键，契约只有
+        // 一条——`#rrggbb`。非法值不能静默忽略：界面会拿它去画组色块 / 按组着色，
+        // 一个坏字符串（`red`、`#abc`、`#40ff`）会让"这个组的颜色"变成两类解释
+        // （读函数按缺失处理、肉眼以为是颜色）。所以 here 报 error，而不是 warning。
+        const color: unknown = group.attributes['color']
+        if (!isGroupColor(color)) {
+          add(
+            'group-color-invalid',
+            `显式编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）的 attributes.color=` +
+              `${describeValue(color)} 非法：必须是 6 位十六进制的 \`#rrggbb\`（大小写均可，例如 ` +
+              '`#rrggbb` 形式）。3 位缩写 / 带 alpha 的 8 位 / 颜色名都不接受——它们会让同一份文档里的' +
+              '颜色有两种序列化。颜色只影响显示（树色块 / 视口按组着色），不影响分析与结果；' +
+              '请修正颜色或删除该键（删除 = 该组不参与按组着色）。',
+            'error',
+            group.id,
+          )
+        }
       }
     } else if (!spec) {
       const known = registries.specializations.groupKinds().map((kind) => kind.kind)
