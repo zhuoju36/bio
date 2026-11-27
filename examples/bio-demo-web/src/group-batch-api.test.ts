@@ -432,3 +432,58 @@ test('编组颜色：resolved 组的 attributes 不由颜色口径校验（归�
     false,
   )
 })
+
+/* ───────────────── P7.4：连接 / 节点只计入 skipped ───────────────── */
+
+test('按组赋值：组里的连接与节点引用逐项计入 skipped，只改构件', () => {
+  const document = baseDocument()
+  const withLink: ProjectDocument = {
+    ...document,
+    nextId: 10,
+    groups: [
+      {
+        ...(document.groups[0] as (typeof document.groups)[number]),
+        nodeRefs: [
+          [0, 0, 0],
+          [0, 0, 3],
+        ],
+      },
+    ],
+    links: [
+      {
+        id: 9,
+        positions: [
+          [0, 0, 0],
+          [0, 0, 3],
+        ],
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+        groupIds: [1],
+      },
+    ],
+  }
+  const { service } = createHarness(withLink)
+  const result = groupBatchAssignRequest(service, {
+    groupId: 1,
+    field: 'materialId',
+    value: 2,
+  })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  if (!result.ok) return
+  assert.equal(result.updated, 3, '只有三根构件被赋值')
+  const linkSkipped = result.skipped.filter((entry) => entry.target === 'link')
+  const nodeSkipped = result.skipped.filter((entry) => entry.target === 'node')
+  assert.equal(linkSkipped.length, 1, '连接逐条如实报告')
+  assert.equal(linkSkipped[0]?.id, 9)
+  assert.match(linkSkipped[0]?.reason ?? '', /连接不是构件/)
+  assert.equal(nodeSkipped.length, 2, '节点逐项如实报告')
+  assert.deepEqual(
+    nodeSkipped.map((entry) => entry.point),
+    [
+      [0, 0, 0],
+      [0, 0, 3],
+    ],
+  )
+  assert.match(nodeSkipped[0]?.reason ?? '', /节点按坐标引用/)
+  assert.match((result.notes ?? []).join(' '), /跳过 3 个不适用成员对象/)
+  for (const id of [1, 2, 3]) assert.equal(memberOf(result.document ?? document, id)?.materialId, 2)
+})

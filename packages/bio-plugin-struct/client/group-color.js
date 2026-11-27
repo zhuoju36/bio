@@ -100,52 +100,66 @@ export function coloredGroupsOf(document) {
  * @returns {{
  *   colors: Map<number, number[]>,
  *   hexColors: Map<number, string>,
- *   legend: { id: number, name: string, color: string, memberCount: number }[],
+ *   linkColors: Map<number, number[]>,
+ *   linkHexColors: Map<number, string>,
+ *   legend: { id: number, name: string, color: string, memberCount: number,
+ *             linkCount: number }[],
  * }}
- *   `colors` 只含**被着色**的构件（未分组 / 组无颜色的构件不在表里，视口按
- *   默认色画）；`legend` 只列有成员的组（空组不进图例，避免"图例有它、图上看
- *   不到"）。
+ *   `colors` / `linkColors` 只含**被着色**的构件 / 连接（未分组或组无颜色
+ *   的不在表里，视口按默认色画）；`legend` 只列有可见成员（构件或连接）的组
+ *   （空组不进图例，避免"图例有它、图上看不到"）。
+ *
+ * ## 为什么连接也着色，节点不
+ *
+ * 连接在视口里是一条可选择的真实图元（两个端点之间的线），"这个组在图上
+ * 的范围"必须包含它。节点成员是**按坐标引用的派生结点**，没有颜色语义
+ * （结点色属于选择/支座/结果图层）；给节点上组色会与"选中 = 青色"冲突，
+ * 所以组色只作用于构件与连接。
  */
 export function groupColorMap(document) {
   const { groups } = coloredGroupsOf(document)
   const colors = new Map()
   const hexColors = new Map()
+  const linkColors = new Map()
+  const linkHexColors = new Map()
   const memberCounts = new Map()
-  if (groups.length === 0) return { colors, hexColors, legend: [] }
-
-  // 构件 id → 它属于哪些组（只认文档里真实存在的构件；畸形行跳过）。
-  const groupIdsOfMember = new Map()
-  for (const member of asArray(document?.members)) {
-    if (member === null || typeof member !== 'object') continue
-    if (!positiveInteger(member.id)) continue
-    const ids = asArray(member.groupIds).filter((id) => positiveInteger(id))
-    if (ids.length === 0) continue
-    groupIdsOfMember.set(member.id, ids)
+  const linkCounts = new Map()
+  if (groups.length === 0) {
+    return { colors, hexColors, linkColors, linkHexColors, legend: [] }
   }
 
-  const coloredById = new Map()
-  for (const group of groups) coloredById.set(group.id, group)
-
-  for (const [memberId, groupIds] of groupIdsOfMember) {
-    const wanted = new Set(groupIds)
-    // 按文档 `groups` 顺序找第一个"有合法颜色且包含该构件"的显式组。
-    for (const group of groups) {
-      if (!wanted.has(group.id)) continue
-      if (colors.has(memberId)) break
-      colors.set(memberId, group.rgb)
-      hexColors.set(memberId, group.color)
-      memberCounts.set(group.id, (memberCounts.get(group.id) ?? 0) + 1)
-      break
+  // 构件 / 连接 id → 它属于哪些组（只认文档里真实存在的对象；畸形行跳过）。
+  // 两者同构：都从对象侧 `groupIds` 读，按文档组顺序取第一个有颜色的组。
+  const collect = (entries, colors, hexColors, counts) => {
+    for (const entry of asArray(entries)) {
+      if (entry === null || typeof entry !== 'object') continue
+      if (!positiveInteger(entry.id)) continue
+      const wanted = new Set(asArray(entry.groupIds).filter((id) => positiveInteger(id)))
+      if (wanted.size === 0) continue
+      for (const group of groups) {
+        if (!wanted.has(group.id)) continue
+        if (colors.has(entry.id)) break
+        colors.set(entry.id, group.rgb)
+        hexColors.set(entry.id, group.color)
+        counts.set(group.id, (counts.get(group.id) ?? 0) + 1)
+        break
+      }
     }
   }
+  collect(document?.members, colors, hexColors, memberCounts)
+  collect(document?.links, linkColors, linkHexColors, linkCounts)
 
   const legend = groups
-    .filter((group) => (memberCounts.get(group.id) ?? 0) > 0)
+    .filter(
+      (group) =>
+        (memberCounts.get(group.id) ?? 0) + (linkCounts.get(group.id) ?? 0) > 0,
+    )
     .map((group) => ({
       id: group.id,
       name: group.name,
       color: group.color,
       memberCount: memberCounts.get(group.id) ?? 0,
+      linkCount: linkCounts.get(group.id) ?? 0,
     }))
-  return { colors, hexColors, legend }
+  return { colors, hexColors, linkColors, linkHexColors, legend }
 }

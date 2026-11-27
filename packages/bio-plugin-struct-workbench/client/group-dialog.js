@@ -393,6 +393,16 @@ async function openGroupDialog(api, options) {
       if (color !== '') base.color = color
       return base
     }
+    // 三类成员（构件 / 连接 / 节点引用，P7.4）。节点成员按坐标提交，服务端
+    // 与 store 会再量化 / 去重 / 排序；空数组不发（省略 = 没有该类成员）。
+    const extraSelection = {
+      ...(Array.isArray(options.linkIds) && options.linkIds.length > 0
+        ? { linkIds: options.linkIds }
+        : {}),
+      ...(Array.isArray(options.nodeRefs) && options.nodeRefs.length > 0
+        ? { nodeRefs: options.nodeRefs }
+        : {}),
+    }
     const payload =
       options.mode === 'create'
         ? {
@@ -402,6 +412,7 @@ async function openGroupDialog(api, options) {
               ...(color === '' ? {} : { attributes: { color } }),
             },
             memberIds: options.memberIds ?? [],
+            ...extraSelection,
           }
         : options.mode === 'rename'
           ? {
@@ -417,6 +428,7 @@ async function openGroupDialog(api, options) {
                   action: options.mode,
                   id: Number(selectInput?.native.value),
                   memberIds: options.memberIds ?? [],
+                  ...extraSelection,
                 }
 
     submitting = true
@@ -477,6 +489,20 @@ function onEnter(input, handler) {
   })
 }
 
+/**
+ * 选中对象的可读清单（`2 个构件、1 条连接、1 个节点`）。
+ *
+ * 三类都要说清楚：只写"3 个对象"会让用户分不清自己选的是构件还是连接，
+ * 而编组对三类成员的后续行为不同（连接/节点不参与施工阶段与按组赋值）。
+ */
+function selectionLeadText(counts) {
+  const parts = []
+  if (counts.members > 0) parts.push(t('workbench.group.objects.members', { count: counts.members }))
+  if (counts.links > 0) parts.push(t('workbench.group.objects.links', { count: counts.links }))
+  if (counts.nodes > 0) parts.push(t('workbench.group.objects.nodes', { count: counts.nodes }))
+  return parts.join(t('workbench.list-separator'))
+}
+
 /* ─────────────────────────── 四个公开入口 ─────────────────────────── */
 
 /**
@@ -487,17 +513,26 @@ function onEnter(input, handler) {
  */
 export function openCreateGroupDialog(api, options = {}) {
   const memberIds = Array.isArray(options.memberIds) ? options.memberIds : []
+  const linkIds = Array.isArray(options.linkIds) ? options.linkIds : []
+  const nodeRefs = Array.isArray(options.nodeRefs) ? options.nodeRefs : []
+  const selectionText = selectionLeadText({
+    members: memberIds.length,
+    links: linkIds.length,
+    nodes: nodeRefs.length,
+  })
   return openGroupDialog(api, {
     mode: 'create',
     title: t('workbench.group.create-title'),
     source: options.source,
     memberIds,
+    linkIds,
+    nodeRefs,
     initialColor: options.initialColor,
     initialName: options.initialName ?? t('workbench.group.default-name', { index: 1 }),
     lead:
-      memberIds.length > 0
-        ? t('workbench.group.create-lead', { count: memberIds.length })
-        : t('workbench.group.create-lead-empty'),
+      selectionText === ''
+        ? t('workbench.group.create-lead-empty')
+        : t('workbench.group.create-lead-objects', { objects: selectionText }),
     onSaved: options.onSaved,
   })
 }
@@ -536,13 +571,19 @@ export function openDeleteGroupDialog(api, options = {}) {
 /** 把当前选中构件加入某个已有显式编组。 */
 export function openAssignGroupDialog(api, options = {}) {
   const memberIds = Array.isArray(options.memberIds) ? options.memberIds : []
+  const linkIds = Array.isArray(options.linkIds) ? options.linkIds : []
+  const nodeRefs = Array.isArray(options.nodeRefs) ? options.nodeRefs : []
   return openGroupDialog(api, {
     mode: 'assign',
     title: t('workbench.group.assign-title'),
     source: options.source,
     groups: options.groups ?? [],
     memberIds,
-    lead: t('workbench.group.assign-lead', { count: memberIds.length }),
+    linkIds,
+    nodeRefs,
+    lead: t('workbench.group.assign-lead-objects', {
+      objects: selectionLeadText({ members: memberIds.length, links: linkIds.length, nodes: nodeRefs.length }),
+    }),
     onSaved: options.onSaved,
   })
 }
@@ -550,13 +591,19 @@ export function openAssignGroupDialog(api, options = {}) {
 /** 把当前选中构件从某个编组移出（构件本身保留）。 */
 export function openUnassignGroupDialog(api, options = {}) {
   const memberIds = Array.isArray(options.memberIds) ? options.memberIds : []
+  const linkIds = Array.isArray(options.linkIds) ? options.linkIds : []
+  const nodeRefs = Array.isArray(options.nodeRefs) ? options.nodeRefs : []
   return openGroupDialog(api, {
     mode: 'unassign',
     title: t('workbench.group.unassign-title'),
     source: options.source,
     groups: options.groups ?? [],
     memberIds,
-    lead: t('workbench.group.unassign-lead', { count: memberIds.length }),
+    linkIds,
+    nodeRefs,
+    lead: t('workbench.group.unassign-lead-objects', {
+      objects: selectionLeadText({ members: memberIds.length, links: linkIds.length, nodes: nodeRefs.length }),
+    }),
     onSaved: options.onSaved,
   })
 }
