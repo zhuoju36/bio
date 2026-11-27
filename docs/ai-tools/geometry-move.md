@@ -1,6 +1,6 @@
-# 几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 逐根修改
+# 几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 vs 逐根修改
 
-> 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。
+> 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`（新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。
 
 ## 1. 四个工具的区别（先选对工具）
 
@@ -10,6 +10,8 @@
 | 指定一批构件平移 | `struct.translate_members` + `ids` | 只平移这些构件的几何；连接与孤立锚点**不动** |
 | 移动一个坐标簇（节点） | `struct.move_joint` | 该坐标上所有引用一起移动 |
 | 绕任意轴旋转（角度用度） | `struct.rotate_members` | 指定构件（或整个模型）；共享节点按 `mode` 联动或拆开 |
+| 复制一份并偏移（原件不动） | `struct.copy_members` | 指定构件；新 id 副本，可选复制支座 / 荷载 / 编组 |
+| 线性 / 圆形排列多份 | `struct.array_members` | 指定构件；`count` 份副本**不含原件**，上限 200 |
 | 改一根构件的端点/单个字段 | `struct.update_member` | 只改这一根；共享节点可能被拆开 |
 
 **不要**用逐根 `struct.update_member` 拼整体平移、节点移动或旋转：会写出 N 步历史，中途失败会留下半移动模型，且共享节点会裂开。
@@ -60,14 +62,38 @@
 
 `struct.translate_members` **省略 `mode`** 时是旧语义：只改这些构件的几何，连接与孤立锚点不动（等价于强制分离），返回 `members/points/links/rigidLinks/isolatedNodes` 五项计数。要“共享节点一起动”就给 `mode: "linked"`。
 
-## 6. 逐根修改（什么时候才可以）
+## 6. 复制（`struct.copy_members`）
+
+- **原件不动、副本拿新 id**（文档 `nextId` 分配）；要移动原件请用 `struct.translate_members`。
+- 偏移 `dx / dy / dz`（米）一次性作用在副本上；`0,0,0` = 完全重合（会提示重合，通常不是想要的）。
+- 副本完整复制：几何、`kind`、截面 / 材料引用、名称（自动加 `-副本` 后缀并避让重名）、`beta`、
+  端部刚臂偏移、释放、细分、面行为、变截面、塑性铰。
+- `copySupports` / `copyLoads` 缺省 **true**：锚在副本构件端的支座、引用副本构件的荷载条目
+  （节点 / 线 / 面 / 温度 / 应变 / 强制位移）复制到**同一荷载样式**；节点荷载的端部不变、
+  只把 `member` 换成副本 id。`addToGroups` 缺省 **false**（编组是显式集合，复制几何不等于加入原编组）。
+- 连接（Link）只有**两端都在副本几何内**才复制；单端会跳过并在 `counts.skipped` 里报数。
+- 一条命令 = 一步撤销；失败（未知 id / 新引入零长度 / 引用悬空）整条回滚。
+- **不做镜像**（镜像复制是 P7.11）；不复制刚性连接。
+
+## 7. 阵列（`struct.array_members`）
+
+- `count` 是**副本份数，不含原件**：`count: 3` → 原件 1 份 + 副本 3 份；上限 **200**（超限显式拒绝，不截断）。
+- 线性：`kind: "linear"` + `direction`（单位向量，缺省 `[1,0,0]`）+ `spacing`（米，第 k 份偏移 `spacing×k`）。
+- 圆形：`kind: "circular"` + `center`（缺省原点）+ `axis`（缺省 `[0,0,1]`）+ `totalAngle`（度，缺省 360）；
+  **角度步长 = totalAngle / count**（总角度从原件位置到最后一个副本），`totalAngle = 360, count = 3`
+  得到 120° / 240° / 360° 三份，不与原件重合。
+- 每份副本都完整复制构件与支座 / 荷载（`copySupports` / `copyLoads` 缺省 true）。
+- **整批一条命令 = 一步撤销**：不存在“撤销一次只退一份”。失败整批回滚。
+- “沿路径 / 曲线”的阵列不做。
+
+## 8. 逐根修改（什么时候才可以）
 
 - 只改一根构件的截面/材料/名称/beta/释放/细分等字段：`struct.update_member`。
 - 确实只改一根构件的几何、且其端点是**独享**的（没有其它构件/连接共享）：可以改 `points`。
 - 如果端点与其它对象共享，应改用 `struct.move_joint`（移动共享节点）或 `struct.translate_members`（移动整根）。
 - 多根构件应用同一补丁用 `struct.update_members`（一次一步历史）；每根坐标不同则不能用它。
 
-## 7. 陷阱清单
+## 9. 陷阱清单
 
 - **共享节点**：同一坐标被两根构件引用时，只改一根会拆开节点，求解结果异常或派生 warning。用 `mode: linked` 让柱顶跟随，或先确认 `splitNodes` 是不是你要的。
 - **连接与孤立锚点**：`struct.translate_members` 指定 `ids` 且不给 `mode` 时不会移动它们；整体平移或 `mode: linked` 才一起走。
@@ -78,13 +104,17 @@
 - **坐标容差**：节点按 1e-6 m 匹配；写坐标前先 `struct.list_joints` 拿逐位一致的值。
 - **浮点残差**：右角（90° / 180°）的三角函数已吸附到精确值，旋转后坐标不会出现 `1.8e-16` 这类噪声；其他角度仍可能有尾差，属正常。
 
-## 8. 撤销与确认
+## 10. 撤销与确认
 
 - 移动 / 旋转工具都是 `reversible`：先提案，用户应用后才执行；一条命令只占一步历史。
 - 历史标签带计数：`移动 2 个构件（拆开 3 节点）` / `旋转 1 个构件` / `整体平移模型`。
 - 撤销用 `struct.undo`，重做用 `struct.redo`；它们与应用内 Ctrl+Z/Ctrl+Y 共用历史。
-- 锁定或求解进行中，移动 / 旋转会被拒绝；先解锁或等求解结束。
+- 锁定或求解进行中，移动 / 旋转 / 复制 / 阵列都会被拒绝；先解锁或等求解结束。
+- 历史标签：`移动 2 个构件（拆开 3 节点）` / `旋转 1 个构件` / `复制 2 个构件` /
+  `线性阵列 3 个副本` / `圆形阵列 4 个副本`。
 
 ## 相关工具（真实名）
 
-`struct.translate_members`、`struct.rotate_members`、`struct.move_joint`、`struct.list_joints`、`struct.update_member`、`struct.update_members`、`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`
+`struct.translate_members`、`struct.rotate_members`、`struct.copy_members`、`struct.array_members`、
+`struct.move_joint`、`struct.list_joints`、`struct.update_member`、`struct.update_members`、
+`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`
