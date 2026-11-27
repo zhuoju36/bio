@@ -114,6 +114,32 @@ test('caseEntries：结果 cases 的键按原顺序，文档名字补「工况 /
   ])
 })
 
+test('caseEntries：按文档工况顺序排（全部求解时屈曲参考不再抢到第一）', () => {
+  const run = {
+    result: {
+      cases: {
+        屈曲参考: { displacements: [0] },
+        恒载: { displacements: [0] },
+        风X: { displacements: [0] },
+        基本组合: { displacements: [0] },
+      },
+    },
+  }
+  const document = {
+    loadCases: [
+      { name: '恒载', type: 'linear-static' },
+      { name: '屈曲参考', type: 'linear-static' },
+      { name: '风X', type: 'linear-static' },
+    ],
+    loadCombinations: [{ name: '基本组合', kind: 'linear-add' }],
+  }
+  assert.deepEqual(
+    caseEntries(run, document).map((entry) => entry.value),
+    ['恒载', '屈曲参考', '风X', '基本组合'],
+    '文档顺序优先；文档里没有的组合排在最后',
+  )
+})
+
 test('caseEntries：文档缺失 / 名字对不上时只显示名字，不猜类型', () => {
   const entries = caseEntries(caseRun(), undefined)
   assert.deepEqual(
@@ -148,6 +174,32 @@ test('caseAvailability：尚未求解 / 结果已过期 / 可用的三态文案'
   assert.equal(caseAvailability({ run: caseRun(), stale: true }), '结果已过期，请重新求解')
   assert.equal(caseAvailability({ run: caseRun(), stale: false }), null)
   assert.equal(caseAvailability(undefined), '尚未求解')
+})
+
+test('caseAvailability：全部求解（静力 + 模态 + 屈曲）仍可选工况；纯模态 / 纯屈曲才禁用', () => {
+  // 一次"全部求解"同时产出静力 cases、modal 与 buckling（屈曲参考本身就是
+  // 一条静力工况）。下拉必须可用，否则用户看着屈曲参考的变形切不到恒载。
+  const mixed = caseRun()
+  mixed.result.modal = { frequencies: [1], modes: [] }
+  mixed.result.buckling = { factors: [3] }
+  assert.equal(caseAvailability({ run: mixed, stale: false }), null)
+
+  const modalOnly = { result: { cases: {}, modal: { frequencies: [1], modes: [] } } }
+  assert.equal(
+    caseAvailability({ run: modalOnly, stale: false }),
+    '本次为模态分析：结果不按工况 / 组合给出',
+  )
+
+  const bucklingOnly = { result: { cases: {}, buckling: { factors: [3] } } }
+  assert.equal(
+    caseAvailability({ run: bucklingOnly, stale: false }),
+    '本次为屈曲分析：结果不按工况 / 组合给出',
+  )
+
+  // 只有时程结果（cases 为空、无 modal/buckling）：由 caseEntries 决定选项，
+  // 可用性本身不能禁用下拉。
+  const timeOnly = { result: { cases: {}, timeHistories: {} } }
+  assert.equal(caseAvailability({ run: timeOnly, stale: false }), null)
 })
 
 /* ────────────────────────────── 命令行为 ────────────────────────────── */
@@ -442,9 +494,10 @@ test('caseEntries：没有状态表（旧宿主）时退回不过滤，不把整
   const run = statusRun()
   delete run.result.statuses
   const entries = caseEntries(run, sampleDocument())
+  // 文档顺序优先：恒载 → 风载；组合不在 loadCases 里，排在最后。
   assert.deepEqual(
     entries.map((entry) => entry.value),
-    ['恒载', '基本组合', '风载'],
+    ['恒载', '风载', '基本组合'],
   )
 })
 

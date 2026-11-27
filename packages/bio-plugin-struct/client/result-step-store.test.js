@@ -104,6 +104,27 @@ test('时程：activeDisplacements 取当前帧；切换 emit 一次；越界夹
   }
 })
 
+test('全部求解：默认工况按文档顺序取（恒载），不是求解器先算出的屈曲参考', () => {
+  resetStore()
+  store.document = {
+    loadCases: [
+      { name: '恒载', type: 'linear-static' },
+      { name: '屈曲参考', type: 'linear-static' },
+      { name: '风X', type: 'linear-static' },
+    ],
+  }
+  // 求解器返回顺序把屈曲参考排在第一（它是屈曲分析的依赖工况）。
+  applySolutionPayload({
+    dofs: 6,
+    cases: [
+      { name: '屈曲参考', displacements: [0, 0, 0], reactions: [] },
+      { name: '恒载', displacements: [0, 0, 0], reactions: [] },
+      { name: '风X', displacements: [0, 0, 0], reactions: [] },
+    ],
+  })
+  assert.equal(store.caseName, '恒载', '回退到文档里第一条有结果的工况')
+})
+
 test('时程：换工况 / 新求解结果把步号复位到 1；新结果没有时程历史就清空', () => {
   timeHistoryStore()
   store.setResultStep(3)

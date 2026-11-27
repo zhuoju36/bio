@@ -257,6 +257,41 @@ try {
   await page.keyboard.press('Escape')
   await page.screenshot({ path: resolve(HERE, 'p147-04-modal-orders.png') })
 
+  /* ── ⑤ 全部求解：工况下拉仍可选，默认文档第一条（恒载） ── */
+  await page.locator('.bio-shell-ribbon-tab', { hasText: '分析' }).first().click()
+  await wait(300)
+  await page.locator('[data-command="struct.analysis.solve"]').first().click()
+  let solvedAll = false
+  for (let index = 0; index < 90; index += 1) {
+    await wait(500)
+    if (/求解完成/.test(await page.locator('body').innerText())) {
+      solvedAll = true
+      break
+    }
+  }
+  expect(solvedAll, '全部求解完成')
+  await wait(800)
+  const caseButton = page.locator('[data-command="struct.result.case"]').first()
+  expect(await caseButton.isEnabled(), '全部求解后工况/组合下拉仍可用（静力工况没被 modal/buckling 误禁用）')
+  const caseTitle = (await caseButton.innerText()).replace(/\n/g, ' ')
+  expect(caseTitle.includes('恒载'), '默认工况是文档第一条（恒载），不是屈曲参考', caseTitle)
+  await caseButton.click()
+  await wait(400)
+  const caseOptions = await page.locator('[role="option"]').allInnerTexts()
+  expect(caseOptions[0].includes('恒载'), '选项按文档顺序，恒载在第一位', caseOptions[0])
+  expect(caseOptions.some((label) => label.includes('时程')), '时程工况也在下拉里')
+  const windIndex = caseOptions.findIndex((label) => label.includes('风X'))
+  expect(windIndex > 0, '风X 可选择', String(windIndex))
+  await page.locator('[role="option"]').nth(windIndex).click()
+  await wait(800)
+  state = await storeState()
+  expect(state.caseName === '风X', '切换工况后视口跟到风X', String(state.caseName))
+  await page.locator('[data-command="struct.result.deformation"]').first().click()
+  await wait(600)
+  const orderText = (await orderButton().innerText()).replace(/\n/g, ' ')
+  expect(orderText.includes('第 1 步'), '风X 是线性静力：步下拉只有 1 步', orderText)
+  await page.screenshot({ path: resolve(HERE, 'p147-05-solve-all-case-selector.png') })
+
   const unexpectedConsole = consoleErrors.filter(
     (line) => !line.includes('favicon') && !line.includes('Download the React DevTools'),
   )
