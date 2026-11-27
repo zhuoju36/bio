@@ -21,6 +21,8 @@
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 import { deriveNodes } from './nodes.js'
+import { openArrayDialog } from './array-dialog.js'
+import { openCloneDialog } from './clone-dialog.js'
 import { openTransformDialog } from './transform-dialog.js'
 
 /** 「移动…」图标：十字箭头。 */
@@ -29,6 +31,22 @@ const MOVE_ICON =
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
   '<path d="M12 3v18M3 12h18"/><path d="M12 3l-2.5 2.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5"/>' +
   '<path d="M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/></svg>'
+
+/** 「复制…」图标：两张叠起来的纸（副本语义，与移动 / 旋转一眼可分）。 */
+const COPY_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="8" y="8" width="12" height="12" rx="1.5"/><path d="M16 8V5.5A1.5 1.5 0 0 0 14.5 4h-9A1.5 1.5 0 0 0 4 5.5v9A1.5 1.5 0 0 0 5.5 16H8"/></svg>'
+
+/** 「阵列…」图标：网格点阵（重复排布语义）。 */
+const ARRAY_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="4" y="4" width="4" height="4"/><rect x="10" y="4" width="4" height="4"/>' +
+  '<rect x="16" y="4" width="4" height="4"/><rect x="4" y="10" width="4" height="4"/>' +
+  '<rect x="10" y="10" width="4" height="4"/><rect x="16" y="10" width="4" height="4"/>' +
+  '<rect x="4" y="16" width="4" height="4"/><rect x="10" y="16" width="4" height="4"/>' +
+  '<rect x="16" y="16" width="4" height="4"/></svg>'
 
 /** 「旋转…」图标：带箭头的圆弧（与移动图标形状不同，不只靠文字区分）。 */
 const ROTATE_ICON =
@@ -86,6 +104,11 @@ export function createTransformCommands({ api, source, store }) {
     return deriveNodes(store.state.document).nodes.some((node) => ids.has(node.id))
   }
   const canTransform = () => typeof source?.transform === 'function' && hasSelection()
+  /** 复制：只认构件 / 连接（节点不是文档实体，复制节点没有意义）。 */
+  const hasCopySelection = () => selectedMemberIds().length > 0 || selectedLinkIds().length > 0
+  const canCopy = () => typeof source?.clone === 'function' && hasCopySelection()
+  /** 阵列：只阵列构件（连接没有长度 / 方向的工程含义）。 */
+  const canArray = () => typeof source?.array === 'function' && selectedMemberIds().length > 0
 
   const disabledReason = () => {
     if (typeof source?.transform !== 'function') return t('workbench.transform.unavailable')
@@ -96,6 +119,25 @@ export function createTransformCommands({ api, source, store }) {
     return t('workbench.transform.blocked-empty')
   }
   const allowed = () => canTransform() && canEditModel(store.state, EDIT_ACTION)
+  const copyAllowed = () => canCopy() && canEditModel(store.state, EDIT_ACTION)
+  const arrayAllowed = () => canArray() && canEditModel(store.state, EDIT_ACTION)
+
+  const copyDisabledReason = () => {
+    if (typeof source?.clone !== 'function') return t('workbench.clone.unavailable')
+    if (hasCopySelection()) {
+      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
+      return t('workbench.transform.solving-disabled')
+    }
+    return t('workbench.clone.blocked-empty')
+  }
+  const arrayDisabledReason = () => {
+    if (typeof source?.array !== 'function') return t('workbench.array.unavailable')
+    if (selectedMemberIds().length > 0) {
+      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
+      return t('workbench.transform.solving-disabled')
+    }
+    return t('workbench.array.blocked-empty')
+  }
 
   const open = (initial) => {
     if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
@@ -104,6 +146,34 @@ export function createTransformCommands({ api, source, store }) {
     } catch (error) {
       notify(
         t('workbench.transform.dialog-failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+        'error',
+      )
+    }
+  }
+
+  const openClone = () => {
+    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    try {
+      openCloneDialog(api, { source, store })
+    } catch (error) {
+      notify(
+        t('workbench.clone.dialog-failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+        'error',
+      )
+    }
+  }
+
+  const openArray = () => {
+    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    try {
+      openArrayDialog(api, { source, store })
+    } catch (error) {
+      notify(
+        t('workbench.array.dialog-failed', {
           message: error instanceof Error ? error.message : String(error),
         }),
         'error',
@@ -138,6 +208,34 @@ export function createTransformCommands({ api, source, store }) {
       disabledReason,
       run() {
         open('rotate')
+      },
+    },
+    {
+      id: 'struct.model.transform.copy',
+      title: () => t('workbench.clone.title-command'),
+      tab: 'model',
+      group: 'transform',
+      groupLabel: () => t('workbench.transform.group'),
+      order: 22,
+      icon: COPY_ICON,
+      enabled: copyAllowed,
+      disabledReason: copyDisabledReason,
+      run() {
+        openClone()
+      },
+    },
+    {
+      id: 'struct.model.transform.array',
+      title: () => t('workbench.array.title-command'),
+      tab: 'model',
+      group: 'transform',
+      groupLabel: () => t('workbench.transform.group'),
+      order: 23,
+      icon: ARRAY_ICON,
+      enabled: arrayAllowed,
+      disabledReason: arrayDisabledReason,
+      run() {
+        openArray()
       },
     },
   ]

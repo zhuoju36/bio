@@ -1453,6 +1453,76 @@ export function attachTransformCommands(source, options = {}) {
 }
 
 /**
+ * 把**复制 / 阵列**挂到数据源上（P7.10，设计文档 §12 / ADR-0048）。
+ *
+ * ```
+ * POST /api/struct/clone { targets, transform?, options?, dryRun? }
+ *   → { ok, action:'clone', counts, warnings, issues, blocked? }
+ * POST /api/struct/array { memberIds, kind:'linear'|'circular', …, options?, dryRun? }
+ *   → { ok, action:'array', kind, counts, warnings, issues, blocked? }
+ * ```
+ *
+ * 每个端点两个方法，语义与变换相同：
+ *
+ *  - `clone` / `array`：**写**文档（服务端 `service.edit()`：撤销栈、
+ *    `document-changed`、与求解互斥），锁定 / 求解期间被客户端兜底闸门拦住；
+ *  - `previewClone` / `previewArray`：只算影响预览（内部强制 `dryRun: true`），
+ *    不写文档、不占撤销步、不发事件——锁定期间也照常可用（预览不是编辑）。
+ *
+ * 为什么预览也走 HTTP："将新建 N 构件、M 支座、K 荷载条目"取决于副本几何与
+ * 既有对象的引用关系，只有服务端知道；失败**不抛**，对话框要原地显示原因。
+ */
+export function attachCopyCommands(source, options = {}) {
+  const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
+  const fetchImpl = options.fetch ?? globalThis.fetch
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+
+  async function send(endpoint, payload) {
+    const result = await postJson(endpoint, payload)
+    if (!result.ok) return result
+    const body = result.payload ?? {}
+    return {
+      ok: true,
+      action: body.action,
+      ...(body.kind === undefined ? {} : { kind: body.kind }),
+      counts: body.counts,
+      warnings: Array.isArray(body.warnings) ? body.warnings : [],
+      issues: Array.isArray(body.issues) ? body.issues : [],
+      ...(Array.isArray(body.blocked) ? { blocked: body.blocked } : {}),
+      ...(body.dryRun === true ? { dryRun: true } : {}),
+    }
+  }
+
+  async function clone(payload) {
+    return send('/api/struct/clone', payload)
+  }
+
+  async function previewClone(payload) {
+    const body = payload !== null && typeof payload === 'object' ? payload : {}
+    return send('/api/struct/clone', { ...body, dryRun: true })
+  }
+
+  async function array(payload) {
+    return send('/api/struct/array', payload)
+  }
+
+  async function previewArray(payload) {
+    const body = payload !== null && typeof payload === 'object' ? payload : {}
+    return send('/api/struct/array', { ...body, dryRun: true })
+  }
+
+  for (const [name, fn] of Object.entries({ clone, previewClone, array, previewArray })) {
+    Object.defineProperty(source, name, {
+      value: fn,
+      enumerable: true,
+      configurable: true,
+      writable: false,
+    })
+  }
+  return source
+}
+
+/**
  * 把**清空求解结果**挂到数据源上（解锁模型确认删除结果后调用）。
  *
  * ```
@@ -1633,7 +1703,9 @@ export function createHttpStructWorkbenchSource(options = {}) {
   const withGroups = attachGroupCommands(withDefinitions, { baseUrl, fetch: fetchImpl })
   // P7.9 三维变换：transform（写）+ previewTransform（dryRun 只读预览）。
   const withTransform = attachTransformCommands(withGroups, { baseUrl, fetch: fetchImpl })
-  const withLoads = attachLoadCommands(withTransform, { baseUrl, fetch: fetchImpl })
+  // P7.10 复制 / 阵列：clone / array（写）+ previewClone / previewArray（dryRun）。
+  const withCopy = attachCopyCommands(withTransform, { baseUrl, fetch: fetchImpl })
+  const withLoads = attachLoadCommands(withCopy, { baseUrl, fetch: fetchImpl })
   // P73：清空全部结果（解锁模型确认后调用）。与荷载/定义命令分开挂：它们都是
   // 写命令，但这条不是文档编辑（不清文档、不进撤销栈），语义上与锁更近。
   const withResults = attachResultCommands(withLoads, { baseUrl, fetch: fetchImpl })

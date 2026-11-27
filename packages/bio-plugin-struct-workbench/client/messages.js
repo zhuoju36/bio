@@ -2097,6 +2097,102 @@ export const workbenchMessages = {
     'workbench.transform.document-failed': '读不到当前文档：{message}',
     'workbench.transform.empty-selection': '当前没有选中可变换的对象：请先选构件 / 节点 / 连接。',
     'workbench.transform.no-anchor': '选中对象没有可用的几何，算不出"移动到点"的参考中心。',
+    // ── 复制 / 阵列（P7.10，ADR-0048）──────────────────────────────
+    'workbench.clone.title-command': '复制…',
+    'workbench.clone.title': '复制选中对象',
+    'workbench.clone.selection': '选中：{members} 个构件、{links} 条连接（节点随构件一起复制）',
+    'workbench.clone.unit': '长度单位',
+    'workbench.clone.dx': '偏移 ΔX',
+    'workbench.clone.dy': '偏移 ΔY',
+    'workbench.clone.dz': '偏移 ΔZ',
+    'workbench.clone.move-to': '复制到点（按包围盒中心）',
+    'workbench.clone.to.x': '目标 X',
+    'workbench.clone.to.y': '目标 Y',
+    'workbench.clone.to.z': '目标 Z',
+    'workbench.clone.copy-supports': '复制锚在副本构件端的支座',
+    'workbench.clone.copy-loads': '复制引用副本构件的荷载条目',
+    'workbench.clone.add-to-groups': '副本加入原编组（默认不加入）',
+    'workbench.clone.apply': '复制',
+    'workbench.clone.dialog-hint': '新对象获得新 id，原件不动；一条命令 = 一步撤销。',
+    'workbench.clone.preview.idle': '填写偏移后显示影响预览',
+    'workbench.clone.preview.pending': '正在计算影响预览…',
+    'workbench.clone.preview.base': '将新建 {members} 构件、{supports} 支座、{loads} 荷载条目',
+    'workbench.clone.preview.links': '{count} 条连接',
+    'workbench.clone.preview.groups': '加入 {count} 处编组',
+    'workbench.clone.preview.skipped': '跳过 {count} 个锚点不在副本内的条目',
+    'workbench.clone.preview.separator': '；',
+    'workbench.clone.preview-unavailable': '当前宿主没有提供复制预览（缺 previewClone）。',
+    'workbench.clone.preview-failed': '影响预览失败',
+    'workbench.clone.blocked': '这次复制会被拒绝：{message}',
+    'workbench.clone.apply-failed': '复制失败',
+    'workbench.clone.applied': '已复制 {members} 个构件、{supports} 个支座、{loads} 条荷载条目',
+    'workbench.clone.invalid-number': '{field} 必须是有限数值。',
+    'workbench.clone.no-anchor': '选中对象没有可用的几何，算不出"复制到点"的参考中心。',
+    'workbench.clone.empty-selection': '当前没有选中可复制的对象：请先选构件或连接。',
+    'workbench.clone.blocked-empty': '先在视口或模型树选中构件 / 连接，再复制。',
+    'workbench.clone.unavailable': '当前宿主没有提供复制接口（缺 /api/struct/clone）。',
+    'workbench.clone.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
+    'workbench.clone.dialog-failed': '复制窗口打不开：{message}',
+    'workbench.clone.document-failed': '读不到当前文档：{message}',
+    'workbench.array.title-command': '阵列…',
+    'workbench.array.title': '阵列选中构件',
+    'workbench.array.selection': '选中：{members} 个构件、{links} 条连接（阵列以构件为单位）',
+    'workbench.array.kind': '阵列方式',
+    'workbench.array.kind.linear': '线性（方向 + 间距）',
+    'workbench.array.kind.circular': '圆形（中心 + 轴 + 总角度）',
+    'workbench.array.direction': '方向',
+    'workbench.array.direction.x': 'X 轴',
+    'workbench.array.direction.y': 'Y 轴',
+    'workbench.array.direction.z': 'Z 轴',
+    'workbench.array.direction.custom': '自定义',
+    'workbench.array.direction.x-vector': '方向 X',
+    'workbench.array.direction.y-vector': '方向 Y',
+    'workbench.array.direction.z-vector': '方向 Z',
+    'workbench.array.direction-zero': '方向向量不能是零向量。',
+    'workbench.array.spacing': '间距（米）',
+    'workbench.array.spacing-zero': '间距不能是 0：所有副本会与原件完全重合。',
+    'workbench.array.center': '旋转中心',
+    'workbench.array.center.x': '中心 X',
+    'workbench.array.center.y': '中心 Y',
+    'workbench.array.center.z': '中心 Z',
+    'workbench.array.axis': '旋转轴',
+    'workbench.array.axis.x': 'X 轴',
+    'workbench.array.axis.y': 'Y 轴',
+    'workbench.array.axis.z': 'Z 轴',
+    'workbench.array.axis.custom': '自定义',
+    'workbench.array.axis.x-vector': '轴 X',
+    'workbench.array.axis.y-vector': '轴 Y',
+    'workbench.array.axis.z-vector': '轴 Z',
+    'workbench.array.axis-zero': '旋转轴不能是零向量。',
+    'workbench.array.total-angle': '总角度（度）',
+    'workbench.array.total-angle-zero': '总角度不能是 0：所有副本会与原件完全重合。',
+    'workbench.array.count': '副本份数（不含原件）',
+    'workbench.array.count-hint': '生成的副本份数，原件不计入；上限 {max}。',
+    'workbench.array.count-invalid': '副本份数必须是 ≥ 1 的整数。',
+    'workbench.array.count-limit': '副本份数不能超过 {max}。',
+    'workbench.array.limit-hint': '圆形角度步长 = 总角度 ÷ 份数；副本份数不含原件，上限 {max}。',
+    'workbench.array.copy-supports': '每份副本复制支座',
+    'workbench.array.copy-loads': '每份副本复制荷载条目',
+    'workbench.array.apply': '阵列',
+    'workbench.array.dialog-hint': '每份副本都是完整的复制（新 id）；整批一条命令 = 一步撤销。',
+    'workbench.array.preview.idle': '填写参数后显示影响预览',
+    'workbench.array.preview.pending': '正在计算影响预览…',
+    'workbench.array.preview.base': '将新建 {copies} 份副本：{members} 构件、{supports} 支座、{loads} 荷载条目',
+    'workbench.array.preview.links': '{count} 条连接',
+    'workbench.array.preview.skipped': '跳过 {count} 个锚点不在副本内的条目',
+    'workbench.array.preview.separator': '；',
+    'workbench.array.preview-unavailable': '当前宿主没有提供阵列预览（缺 previewArray）。',
+    'workbench.array.preview-failed': '影响预览失败',
+    'workbench.array.blocked': '这次阵列会被拒绝：{message}',
+    'workbench.array.apply-failed': '阵列失败',
+    'workbench.array.applied': '已生成 {copies} 份副本（共 {members} 个构件）',
+    'workbench.array.invalid-number': '{field} 必须是有限数值。',
+    'workbench.array.empty-selection': '当前没有选中可阵列的构件：请先选构件。',
+    'workbench.array.blocked-empty': '先在视口或模型树选中构件，再阵列。',
+    'workbench.array.unavailable': '当前宿主没有提供阵列接口（缺 /api/struct/array）。',
+    'workbench.array.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
+    'workbench.array.dialog-failed': '阵列窗口打不开：{message}',
+    'workbench.array.document-failed': '读不到当前文档：{message}',
   },
   'en-US': {
 
@@ -4120,6 +4216,102 @@ export const workbenchMessages = {
     'workbench.transform.document-failed': 'Cannot read the current document: {message}', // needs-review
     'workbench.transform.empty-selection': 'Nothing selected to transform: select members / nodes / links first.', // needs-review
     'workbench.transform.no-anchor': 'The selection has no usable geometry, so the "move to point" center cannot be computed.', // needs-review
+    // ── Copy / array (P7.10, ADR-0048) ─────────────────────────────
+    'workbench.clone.title-command': 'Copy…', // needs-review
+    'workbench.clone.title': 'Copy selected objects', // needs-review
+    'workbench.clone.selection': 'Selected: {members} members, {links} links (nodes are copied with their members)', // needs-review
+    'workbench.clone.unit': 'Length unit', // needs-review
+    'workbench.clone.dx': 'Offset ΔX', // needs-review
+    'workbench.clone.dy': 'Offset ΔY', // needs-review
+    'workbench.clone.dz': 'Offset ΔZ', // needs-review
+    'workbench.clone.move-to': 'Copy to point (by bounding-box centre)', // needs-review
+    'workbench.clone.to.x': 'Target X', // needs-review
+    'workbench.clone.to.y': 'Target Y', // needs-review
+    'workbench.clone.to.z': 'Target Z', // needs-review
+    'workbench.clone.copy-supports': 'Copy supports anchored on the copied member ends', // needs-review
+    'workbench.clone.copy-loads': 'Copy load entries that reference the copied members', // needs-review
+    'workbench.clone.add-to-groups': 'Add copies to the original groups (off by default)', // needs-review
+    'workbench.clone.apply': 'Copy', // needs-review
+    'workbench.clone.dialog-hint': 'Copies get new ids; originals stay untouched; one command = one undo step.', // needs-review
+    'workbench.clone.preview.idle': 'Enter an offset to see the impact preview', // needs-review
+    'workbench.clone.preview.pending': 'Computing impact preview…', // needs-review
+    'workbench.clone.preview.base': 'Will create {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.clone.preview.links': '{count} links', // needs-review
+    'workbench.clone.preview.groups': 'join {count} group memberships', // needs-review
+    'workbench.clone.preview.skipped': 'skip {count} entries whose anchor lies outside the copy set', // needs-review
+    'workbench.clone.preview.separator': '; ', // needs-review
+    'workbench.clone.preview-unavailable': 'This host provides no clone preview (previewClone missing).', // needs-review
+    'workbench.clone.preview-failed': 'Impact preview failed', // needs-review
+    'workbench.clone.blocked': 'This copy would be rejected: {message}', // needs-review
+    'workbench.clone.apply-failed': 'Copy failed', // needs-review
+    'workbench.clone.applied': 'Copied {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.clone.invalid-number': '{field} must be a finite number.', // needs-review
+    'workbench.clone.no-anchor': 'The selection has no usable geometry, so the "copy to point" centre cannot be computed.', // needs-review
+    'workbench.clone.empty-selection': 'Nothing selected to copy: select members or links first.', // needs-review
+    'workbench.clone.blocked-empty': 'Select members / links in the viewport or model tree first.', // needs-review
+    'workbench.clone.unavailable': 'This host provides no clone interface (/api/struct/clone missing).', // needs-review
+    'workbench.clone.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
+    'workbench.clone.dialog-failed': 'Cannot open the copy dialog: {message}', // needs-review
+    'workbench.clone.document-failed': 'Cannot read the current document: {message}', // needs-review
+    'workbench.array.title-command': 'Array…', // needs-review
+    'workbench.array.title': 'Array selected members', // needs-review
+    'workbench.array.selection': 'Selected: {members} members, {links} links (arrays operate on members)', // needs-review
+    'workbench.array.kind': 'Array type', // needs-review
+    'workbench.array.kind.linear': 'Linear (direction + spacing)', // needs-review
+    'workbench.array.kind.circular': 'Circular (centre + axis + total angle)', // needs-review
+    'workbench.array.direction': 'Direction', // needs-review
+    'workbench.array.direction.x': 'X axis', // needs-review
+    'workbench.array.direction.y': 'Y axis', // needs-review
+    'workbench.array.direction.z': 'Z axis', // needs-review
+    'workbench.array.direction.custom': 'Custom', // needs-review
+    'workbench.array.direction.x-vector': 'Direction X', // needs-review
+    'workbench.array.direction.y-vector': 'Direction Y', // needs-review
+    'workbench.array.direction.z-vector': 'Direction Z', // needs-review
+    'workbench.array.direction-zero': 'The direction vector cannot be zero.', // needs-review
+    'workbench.array.spacing': 'Spacing (m)', // needs-review
+    'workbench.array.spacing-zero': 'Spacing cannot be 0: every copy would coincide with the original.', // needs-review
+    'workbench.array.center': 'Centre of rotation', // needs-review
+    'workbench.array.center.x': 'Centre X', // needs-review
+    'workbench.array.center.y': 'Centre Y', // needs-review
+    'workbench.array.center.z': 'Centre Z', // needs-review
+    'workbench.array.axis': 'Rotation axis', // needs-review
+    'workbench.array.axis.x': 'X axis', // needs-review
+    'workbench.array.axis.y': 'Y axis', // needs-review
+    'workbench.array.axis.z': 'Z axis', // needs-review
+    'workbench.array.axis.custom': 'Custom', // needs-review
+    'workbench.array.axis.x-vector': 'Axis X', // needs-review
+    'workbench.array.axis.y-vector': 'Axis Y', // needs-review
+    'workbench.array.axis.z-vector': 'Axis Z', // needs-review
+    'workbench.array.axis-zero': 'The rotation axis cannot be zero.', // needs-review
+    'workbench.array.total-angle': 'Total angle (deg)', // needs-review
+    'workbench.array.total-angle-zero': 'Total angle cannot be 0: every copy would coincide with the original.', // needs-review
+    'workbench.array.count': 'Number of copies (excluding the original)', // needs-review
+    'workbench.array.count-hint': 'Copies to generate; the original is not counted; limit {max}.', // needs-review
+    'workbench.array.count-invalid': 'The number of copies must be an integer ≥ 1.', // needs-review
+    'workbench.array.count-limit': 'The number of copies cannot exceed {max}.', // needs-review
+    'workbench.array.limit-hint': 'Circular step = total angle ÷ copies; copies exclude the original; limit {max}.', // needs-review
+    'workbench.array.copy-supports': 'Copy supports for every instance', // needs-review
+    'workbench.array.copy-loads': 'Copy load entries for every instance', // needs-review
+    'workbench.array.apply': 'Array', // needs-review
+    'workbench.array.dialog-hint': 'Each instance is a full copy with new ids; the whole batch is one undo step.', // needs-review
+    'workbench.array.preview.idle': 'Fill in the parameters to see the impact preview', // needs-review
+    'workbench.array.preview.pending': 'Computing impact preview…', // needs-review
+    'workbench.array.preview.base': 'Will create {copies} copies: {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.array.preview.links': '{count} links', // needs-review
+    'workbench.array.preview.skipped': 'skip {count} entries whose anchor lies outside the copy set', // needs-review
+    'workbench.array.preview.separator': '; ', // needs-review
+    'workbench.array.preview-unavailable': 'This host provides no array preview (previewArray missing).', // needs-review
+    'workbench.array.preview-failed': 'Impact preview failed', // needs-review
+    'workbench.array.blocked': 'This array would be rejected: {message}', // needs-review
+    'workbench.array.apply-failed': 'Array failed', // needs-review
+    'workbench.array.applied': 'Created {copies} copies ({members} members in total)', // needs-review
+    'workbench.array.invalid-number': '{field} must be a finite number.', // needs-review
+    'workbench.array.empty-selection': 'Nothing selected to array: select members first.', // needs-review
+    'workbench.array.blocked-empty': 'Select members in the viewport or model tree first.', // needs-review
+    'workbench.array.unavailable': 'This host provides no array interface (/api/struct/array missing).', // needs-review
+    'workbench.array.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
+    'workbench.array.dialog-failed': 'Cannot open the array dialog: {message}', // needs-review
+    'workbench.array.document-failed': 'Cannot read the current document: {message}', // needs-review
   },
 }
 

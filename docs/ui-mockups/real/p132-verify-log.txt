@@ -1,0 +1,118 @@
+演示服务已启动（BIO_PROFILE=struct）
+PASS POST /api/struct/open 打开 portal-frame
+PASS portal-frame 有 4 根构件：4
+PASS portal-frame 有 2 个支座：2
+PASS portal-frame 的两个荷载样式各 1 条荷载
+PASS 文档带 nextId 高水位：12
+PASS 给 B1（#2）的 j 端加一个铰支座
+PASS 新支座拿到 id：12
+PASS 现在有 3 个支座
+PASS POST /api/struct/groups 建「主梁组」（成员 B2 #3）
+PASS B2（#3）在「主梁组」里：[13]
+PASS 功能区有「复制…」命令
+PASS 功能区有「阵列…」命令
+PASS 空选时「复制…」禁用
+PASS 复制禁用原因说明"先选中对象"：先在视口或模型树选中构件 / 连接，再复制。
+PASS 空选时「阵列…」禁用
+PASS 阵列禁用原因说明"先选中对象"：先在视口或模型树选中构件，再阵列。
+── ① 复制 B2（#3），偏移 ΔY = 1 m ──
+PASS 选中 B2 后「复制…」启用
+PASS 复制对话框显示选择摘要（1 个构件）
+PASS 复制对话框说明节点随构件复制
+PASS 「复制支座」缺省勾选
+PASS 「复制荷载」缺省勾选
+PASS 「加入原编组」缺省不勾选
+PASS 复制预览：1 构件 / 0 支座 / 0 荷载： | 取消 | 复制
+截图 p132-01-copy-dialog.png
+PASS 副本用文档 nextId 作为新 id：14
+PASS 副本几何 = 原件 + ΔY 1 m：[[3,1,4],[6,1,4]]
+PASS 原件 B2（#3）几何逐位不变
+PASS 原件编组成员关系不变
+PASS ③ 副本默认不加入原编组（groupIds 省略）
+PASS 副本名称自动加「-副本」后缀：B2-副本
+PASS nextId 前移 1：15
+截图 p132-02-copied-beam.png
+── ② 复制 B1（#2，带铰支座 + 节点荷载），偏移 ΔY = -1 m ──
+PASS 复制预览：1 构件 / 1 支座 / 1 荷载条目： | 取消 | 复制
+截图 p132-03-copy-support-load.png
+PASS ② 支座条目被复制（3 → 4）：4
+PASS 新支座锚在副本构件上：[{"id":8,"target":{"kind":"member-end","member":1,"end":"i"},"preset":"fixed"},{"id":9,"target":{"kind":"member-end","member":4,"end":"i"},"preset":"fixed"},{"target":{"kind":"member-end","member":2,"end":"j"},"preset":"pinned","id":12},{"preset":"pinned","id":16,"target":{"kind":"member-end","member":15,"end":"j"}}]
+PASS 新支座保留端部 j（i/j 不随复制改变）：j
+PASS ② 荷载条目被复制（2 → 3，进入同一荷载样式）：3
+PASS 副本荷载引用副本构件：[{"kind":"nodal","member":15,"end":"j","components":{"fz":-60000}}]
+PASS 节点荷载的 kind / end 保持（只换 member）：{"kind":"nodal","member":15,"end":"j","components":{"fz":-60000}}
+PASS 原件荷载未被改写/复制到原件上：[{"kind":"nodal","member":2,"end":"j","components":{"fz":-60000}}]
+PASS 不新建荷载样式（pattern 引用不变）
+PASS 原件 B1（#2）几何不变
+── ④a 线性阵列 B1（#2）：方向 +X、间距 2 m、3 份副本（不含原件） ──
+PASS 选中构件后「阵列…」启用
+PASS 阵列对话框写明"份数不含原件"
+PASS 阵列对话框提示数量上限 200
+PASS 阵列对话框有上限说明行
+PASS 阵列预览：将新建 3 份副本
+截图 p132-04-array-linear.png
+PASS ④ 线性阵列生成 3 份副本（原件不计入）：9
+PASS 第 1 份副本沿 +X 偏移 2 m：[[2,0,4],[5,0,4]]
+PASS 第 2 份副本偏移 4 m
+PASS 第 3 份副本偏移 6 m
+PASS 阵列不移动原件
+PASS POST /api/struct/undo 成功：HTTP 200
+PASS ⑤ 撤销标签 = 线性阵列 3 个副本：线性阵列 3 个副本
+PASS ⑤ 一次撤销回退整批 3 份副本：6
+PASS 撤销恢复 nextId（不留下编号空洞）：17
+── ④b 圆形阵列 B1（#2）：中心 (0,0,4)、轴 +Z、总角度 90°、3 份 ──
+  30° 副本端点：[2.598076211353316,1.4999999999999998,4]
+  60° 副本端点：[1.5000000000000004,2.598076211353316,4]
+  90° 副本端点：[0,3,4]
+PASS ④ 圆形阵列步长 = 总角度 / 份数（30° / 60° / 90°）
+PASS 圆形阵列绕 pivot (0,0,4) 旋转（pivot 上的端点不动）：[[0,0,4],[2.598076211353316,1.4999999999999998,4]]
+PASS 圆形阵列撤销标签 = 圆形阵列 3 个副本：圆形阵列 3 个副本
+截图 p132-05-array-circular.png
+── ⑧ 预览计数 vs 实际写入 ──
+PASS clone dryRun 返回 dryRun: true
+PASS clone 预览 members = 1：{"members":1,"links":0,"supports":1,"loads":1,"groups":0,"mergedNodes":0,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0}
+PASS clone 预览 supports = 1（锚在副本 j 端的支座）：{"members":1,"links":0,"supports":1,"loads":1,"groups":0,"mergedNodes":0,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0}
+PASS clone 预览 loads = 1：{"members":1,"links":0,"supports":1,"loads":1,"groups":0,"mergedNodes":0,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0}
+PASS clone dryRun 不写文档
+PASS clone 写入成功：HTTP 200
+PASS ⑧ clone 预览 members 与实际新增一致
+PASS ⑧ clone 预览 supports 与实际新增一致
+PASS ⑧ clone 预览 loads 与实际新增一致
+PASS array dryRun 返回 dryRun: true
+PASS array 预览 copies = 2（不含原件）：{"members":2,"links":0,"supports":2,"loads":2,"groups":0,"mergedNodes":0,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"copies":2}
+PASS array 预览 members = 2：{"members":2,"links":0,"supports":2,"loads":2,"groups":0,"mergedNodes":0,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"copies":2}
+PASS array 写入成功：HTTP 200
+PASS ⑧ array 预览 members 与实际新增一致
+PASS ⑧ 每份副本 1 根构件：新增数 = copies
+── ⑥ 无效请求 ──
+PASS ⑥ 数量超限（201）→ 400：HTTP 400
+PASS ⑥ 超限错误可操作（说明上限 200）：阵列副本份数 count=201 超过上限 200：一次生成这么多副本既难核对也难撤销。请分批生成（每次 ≤ 200），或改用更少的份数。
+PASS ⑥ 超限错误定位到 count 字段：count
+PASS ⑥ 未知构件 id → 400：HTTP 400
+PASS ⑥ 未知 id 错误可操作：复制被拒绝：targets.memberIds 里有不存在的构件 999。构件可能已被删除、或编号抄错；当前构件 id：#1、#2、#3、#4、#14、#15（用 struct.get_document 查完整清单）。
+PASS ⑥ 空 id 数组 → 400：HTTP 400
+PASS ⑥ 空数组错误说明"不是什么都不做"
+PASS ⑥ 零间距 → 400：HTTP 400
+PASS ⑥ 零间距错误可操作
+PASS ⑥ 全部无效请求后文档逐位不变
+PASS ⑥b 以 editable 打开带畸形 Link 的文档（内容级 error 允许打开）：HTTP 200
+PASS ⑥b 连接端点越界 → 400：HTTP 400
+PASS ⑥b 端点越界错误可操作（说明 positions 形状）：连接 #17 的端点几何无法解析（positions 必须是两个坐标），复制它需要知道两端落在哪里。请先修好该连接（或从选择中移除）再复制。
+PASS ⑥b 端点越界失败后文档不变
+PASS ⑥b 收尾重新打开 portal-frame
+── ⑦ 锁定契约 ──
+PASS 锁定模型
+PASS ⑦ 锁定期间复制 → 422 model-locked：HTTP 422
+PASS ⑦ 锁定期间阵列 → 422 model-locked：HTTP 422
+PASS ⑦ 锁定期间 dryRun 预览仍可用（预览不是编辑）：HTTP 200
+PASS ⑦ 锁定期间阵列 dryRun 预览仍可用：HTTP 200
+PASS 锁定期间文档没有被写（仍是 4 根构件）：4
+PASS 解锁模型（收尾）
+PASS 工具表包含 struct.copy_members
+PASS 工具表包含 struct.array_members
+截图 p132-06-after-undo.png
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error
+PASS 服务端日志无未处理异常
+
+P132 验收：99/99 PASS
