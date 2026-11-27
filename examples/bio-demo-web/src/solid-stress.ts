@@ -32,6 +32,10 @@ export interface SolvedSolidStressPoint {
   readonly zeta: number
   readonly sigma: readonly number[]
   readonly vonMises: number
+  /** 等效塑性应变 εp（无量纲）；只由 `hex8_j2` 给出。 */
+  readonly equivalentPlasticStrain?: number
+  /** 该点是否进入塑性；只由 `hex8_j2` 给出。 */
+  readonly plastic?: boolean
 }
 
 /** 一个实体单元的应力恢复结果（与 `ElementSolidStress` 逐字段相同）。 */
@@ -39,6 +43,10 @@ export interface SolvedSolidStress {
   readonly element: number
   readonly kind: string
   readonly maxVonMises: number
+  /** 全部点 / 重心中的最大 εp；只由 `hex8_j2` 给出。 */
+  readonly maxEquivalentPlasticStrain?: number
+  /** 是否有任一塑性点；只由 `hex8_j2` 给出。 */
+  readonly plastic?: boolean
   readonly points: readonly SolvedSolidStressPoint[]
   readonly centroid: SolvedSolidStressPoint
 }
@@ -51,6 +59,11 @@ function pointOf(point: ElementSolidStress['centroid']): SolvedSolidStressPoint 
     // `sigma` 是长度 6 的元组：`Array.from` 收在传输边界上（普通数组进 JSON）。
     sigma: Array.from(point.sigma),
     vonMises: point.vonMises,
+    // 塑性字段只在存在时透出：线性实体（hex8 / tet4）的结果逐位不变。
+    ...(point.equivalentPlasticStrain === undefined
+      ? {}
+      : { equivalentPlasticStrain: point.equivalentPlasticStrain }),
+    ...(point.plastic === undefined ? {} : { plastic: point.plastic }),
   }
 }
 
@@ -68,6 +81,10 @@ export function solidStressesOf(
     element: element.element,
     kind: element.kind,
     maxVonMises: element.maxVonMises,
+    ...(element.maxEquivalentPlasticStrain === undefined
+      ? {}
+      : { maxEquivalentPlasticStrain: element.maxEquivalentPlasticStrain }),
+    ...(element.plastic === undefined ? {} : { plastic: element.plastic }),
     points: element.points.map(pointOf),
     centroid: pointOf(element.centroid),
   }))

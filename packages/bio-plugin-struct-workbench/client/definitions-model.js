@@ -72,6 +72,9 @@ export function surfaceSectionAutoName(thicknessMm) {
 /** GPa → Pa：文档层存 Pa，界面按 GPa 输入（工程习惯）。 */
 export const E_GPA_TO_PA = 1e9
 
+/** 应力的界面单位换算：界面输入/显示 MPa，文档层存 Pa（本构 fy / 硬化模量）。 */
+export const STRESS_MPA_TO_PA = 1e6
+
 /** 不可在本对话框编辑的形状：需要形状参数之外的几何数据。 */
 export const SHAPE_NEEDS_EXTRA_DATA = {
   polygon: '轮廓点列（outline）',
@@ -137,7 +140,7 @@ export function formatSectionValue(value) {
 
 /** 新建材料时的初始草稿（E 给一个混凝土量级，避免空地一开始就满屏红）。 */
 export function blankMaterialDraft(kind = 'concrete') {
-  return { name: '', kind, E: '', nu: '', density: '', alphaT: '' }
+  return { name: '', kind, E: '', nu: '', density: '', alphaT: '', fy: '', hardening: '' }
 }
 
 /** 材料定义 → 草稿（E 换算成 GPa；可选字段为空串表示"未给"）。 */
@@ -154,6 +157,12 @@ export function materialDraftOf(material) {
     nu: typeof source.nu === 'number' ? String(source.nu) : '',
     density: typeof source.density === 'number' ? String(source.density) : '',
     alphaT: typeof source.alphaT === 'number' ? String(source.alphaT) : '',
+    // J2 本构参数（P5.2b）：文档层 Pa → 界面 MPa；未填 = 空串（不强制）。
+    fy: typeof source.fy === 'number' && Number.isFinite(source.fy) ? formatSectionValue(source.fy / STRESS_MPA_TO_PA) : '',
+    hardening:
+      typeof source.hardening === 'number' && Number.isFinite(source.hardening)
+        ? formatSectionValue(source.hardening / STRESS_MPA_TO_PA)
+        : '',
   }
 }
 
@@ -390,6 +399,23 @@ export function validateMaterialDraft(draft, options = {}) {
     errors.push({ field: 'alphaT', message: `线膨胀系数 αT 必须为正（1/K），当前 ${draft.alphaT.trim()}。` })
   }
 
+  // J2 本构参数（P5.2b）：都可留空（普通弹性材料不强制），但填了就必须合法。
+  // 界面单位是 MPa，保存进文档时换算成 Pa。
+  const fy = optionalNumber(draft.fy)
+  if (fy.state === 'invalid') {
+    errors.push({
+      field: 'fy',
+      message: `屈服强度 fy 必须为正（MPa），当前 ${draft.fy.trim()}；材料非线性（J2 实体）需要它。`,
+    })
+  }
+  const hardening = optionalNonNegativeNumber(draft.hardening)
+  if (hardening.state === 'invalid') {
+    errors.push({
+      field: 'hardening',
+      message: `等向硬化模量 H 必须是有限的非负数（MPa，0 = 理想塑性），当前 ${draft.hardening.trim()}。`,
+    })
+  }
+
   if (errors.length > 0) return { errors }
 
   return {
@@ -401,6 +427,8 @@ export function validateMaterialDraft(draft, options = {}) {
       ...(nu.state === 'value' ? { nu: nu.value } : {}),
       ...(density.state === 'value' ? { density: density.value } : {}),
       ...(alphaT.state === 'value' ? { alphaT: alphaT.value } : {}),
+      ...(fy.state === 'value' ? { fy: fy.value * STRESS_MPA_TO_PA } : {}),
+      ...(hardening.state === 'value' ? { hardening: hardening.value * STRESS_MPA_TO_PA } : {}),
     },
   }
 }
@@ -412,6 +440,19 @@ function optionalNumber(text) {
   if (typeof text !== 'string' || text.trim() === '') return { state: 'empty' }
   const value = parseNumberText(text)
   if (!Number.isFinite(value) || value <= 0) return { state: 'invalid' }
+  return { state: 'value', value }
+}
+
+/**
+ * 可选项：空 → 未给；合法**非负**数 → 值；其余 → invalid。
+ *
+ * 只给硬化模量 H 用：`0` 是合法且有意义的（理想塑性），不能套
+ * {@link optionalNumber} 的正数约束。
+ */
+function optionalNonNegativeNumber(text) {
+  if (typeof text !== 'string' || text.trim() === '') return { state: 'empty' }
+  const value = parseNumberText(text)
+  if (!Number.isFinite(value) || value < 0) return { state: 'invalid' }
   return { state: 'value', value }
 }
 

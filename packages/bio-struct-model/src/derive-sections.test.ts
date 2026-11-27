@@ -287,6 +287,7 @@ test('派生：自定义规则把面截面交给框架构件 → frame-section-c
         material: MATERIAL,
         materials: new Map([[MATERIAL.id, MATERIAL]]),
         analysisType: 'linear',
+        nonlinearity: 'geometric',
       }),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)

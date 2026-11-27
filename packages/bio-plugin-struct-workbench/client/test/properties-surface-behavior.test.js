@@ -555,3 +555,66 @@ test('面几何：四角面**不**冒追加的只读几何块（原有编辑行�
     [],
   )
 })
+
+test('体块属性：材料非线性显示 hex8_j2，几何非线性显示 hex8-tl（P5.2b）', () => {
+  const materialDoc = solidDocument()
+  materialDoc.loadCases = [
+    {
+      name: '材料非线性',
+      type: 'nonlinear-static',
+      loads: [],
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 20,
+        tolerance: 1e-6,
+        maxIterations: 50,
+        loadApplication: 'full',
+        nonlinearity: 'material',
+      },
+    },
+  ]
+  const material = buildProperties({
+    document: materialDoc,
+    selection: { kind: 'member', id: 3 },
+  })
+  const elementRow = material.rows.find(
+    (row) => row.label === t('workbench.properties.solid.element'),
+  )
+  assert.equal(elementRow.value, 'hex8_j2')
+  assert.ok(
+    material.solidNotes.some((note) =>
+      note.includes(t('workbench.properties.solid.material-nonlinear')),
+    ),
+    '材料非线性说明必须出现在体块属性里',
+  )
+
+  const geometricDoc = solidDocument()
+  geometricDoc.loadCases = [
+    {
+      name: '几何非线性',
+      type: 'nonlinear-static',
+      loads: [],
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 20,
+        tolerance: 1e-6,
+        maxIterations: 50,
+        loadApplication: 'full',
+      },
+    },
+  ]
+  const geometric = buildProperties({
+    document: geometricDoc,
+    selection: { kind: 'member', id: 3 },
+  })
+  assert.equal(
+    geometric.rows.find((row) => row.label === t('workbench.properties.solid.element')).value,
+    'hex8-tl',
+  )
+  // 线性文档仍是 hex8（旧行为逐位不变）。
+  const linear = buildProperties({ document: solidDocument(), selection: { kind: 'member', id: 3 } })
+  assert.equal(
+    linear.rows.find((row) => row.label === t('workbench.properties.solid.element')).value,
+    'hex8',
+  )
+})

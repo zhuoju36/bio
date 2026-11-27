@@ -253,6 +253,137 @@ test('buildCaseDefinition：模态写出 numModes / 质量源 / 方法，不认�
   )
 })
 
+test('非线性类型（P5.2b）：material 写进 spec，geometric（缺省）不写；旧文档保存逐位不变', () => {
+  const material = draftFromCase({
+    name: '材料非线性',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载样式', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 20,
+      tolerance: 1e-6,
+      maxIterations: 50,
+      loadApplication: 'full',
+      nonlinearity: 'material',
+    },
+  })
+  assert.equal(material.params.nonlinearity, 'material')
+  assert.deepEqual(buildCaseDefinition(material).spec, {
+    type: 'nonlinear-static',
+    numSteps: 20,
+    tolerance: 1e-6,
+    maxIterations: 50,
+    loadApplication: 'full',
+    nonlinearity: 'material',
+  })
+
+  const geometric = draftFromCase({
+    name: '几何非线性',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载样式', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 20,
+      tolerance: 1e-6,
+      maxIterations: 50,
+      loadApplication: 'full',
+    },
+  })
+  assert.equal(geometric.params.nonlinearity, 'geometric')
+  assert.equal('nonlinearity' in buildCaseDefinition(geometric).spec, false, '缺省不写键')
+  // 显式写 geometric 也归一成缺省（与省略同一份请求体）。
+  const explicit = draftFromCase({
+    name: '几何非线性',
+    type: 'nonlinear-static',
+    loads: [{ pattern: '恒载样式', factor: 1 }],
+    spec: {
+      type: 'nonlinear-static',
+      numSteps: 20,
+      tolerance: 1e-6,
+      maxIterations: 50,
+      loadApplication: 'full',
+      nonlinearity: 'geometric',
+    },
+  })
+  assert.equal('nonlinearity' in buildCaseDefinition(explicit).spec, false)
+})
+
+test('非线性类型校验（P5.2b）：材料非线性只接受实体 8 顶点 + standard / arc-length', () => {
+  const base = v4Document()
+  const solidDoc = {
+    ...base,
+    members: [
+      {
+        id: 1,
+        kind: 'solid',
+        materialId: 1,
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+          [1, 0, 1],
+          [1, 1, 1],
+          [0, 1, 1],
+        ],
+      },
+    ],
+    materials: [{ ...base.materials[0], fy: 355e6 }],
+  }
+  const draftFor = (patch = {}) =>
+    draftFromCase({
+      name: '材料非线性',
+      type: 'nonlinear-static',
+      loads: [{ pattern: '恒载样式', factor: 1 }],
+      spec: {
+        type: 'nonlinear-static',
+        numSteps: 20,
+        tolerance: 1e-6,
+        maxIterations: 50,
+        loadApplication: 'full',
+        nonlinearity: 'material',
+        ...patch,
+      },
+    })
+
+  // 合法：实体 + standard。
+  assert.deepEqual(
+    caseDraftErrors(draftFor(), solidDoc).filter((error) => error.field === 'spec.nonlinearity'),
+    [],
+  )
+  // arc-length 也合法。
+  assert.deepEqual(
+    caseDraftErrors(draftFor({ solution: 'arc-length' }), solidDoc).filter(
+      (error) => error.field === 'spec.nonlinearity',
+    ),
+    [],
+  )
+  // p-delta 不接受材料非线性。
+  assert.match(
+    caseDraftErrors(draftFor({ solution: 'p-delta' }), solidDoc).find(
+      (error) => error.field === 'spec.nonlinearity',
+    ).message,
+    /standard|arc-length/,
+  )
+  // 框架 / 面无实体 → 拒绝。
+  assert.ok(
+    caseDraftErrors(draftFor(), base).some(
+      (error) => error.field === 'spec.nonlinearity' && /实体/.test(error.message),
+    ),
+  )
+  // 4 顶点体块（tet4）→ 拒绝。
+  const tet4Doc = {
+    ...solidDoc,
+    members: [{ ...solidDoc.members[0], vertices: [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]] }],
+  }
+  assert.ok(
+    caseDraftErrors(draftFor(), tet4Doc).some(
+      (error) => error.field === 'spec.nonlinearity' && /8 顶点/.test(error.message),
+    ),
+  )
+})
+
 /* ─────────────────────────── 对话框行为 ─────────────────────────── */
 
 test('对话框：预填文档里的工况，类型参数随类型切换重建', () => {

@@ -200,6 +200,10 @@ export interface FemrsModalResult {
  *
  * `sigma = [σxx, σyy, σzz, τxy, τyz, τzx]`（Pa，拉为正），与材料矩阵的工程应变
  * 顺序一一对应；`xi/eta/zeta` 是参数坐标。
+ *
+ * `equivalentPlasticStrain` / `plastic` 只由 `hex8_j2`（P5.2b）给出；线性实体
+ * 返回 `null` / `false`（此处在类型上如实表达为可缺省，适配层只在数值 / 布尔
+ * 存在时透出，保证既有 hex8 / tet4 结果对象逐位不变）。
  */
 export interface FemrsSolidStressPoint {
   readonly xi: number
@@ -207,17 +211,20 @@ export interface FemrsSolidStressPoint {
   readonly zeta: number
   readonly sigma: readonly number[]
   readonly vonMises: number
+  readonly equivalentPlasticStrain?: number | null
+  readonly plastic?: boolean
 }
 
 /**
- * 一个实体单元的应力恢复结果（P5.1；内核 `Model::solid_stresses`）。
+ * 一个实体单元的应力恢复结果（P5.1；P5.2b 增加 `hex8_j2`）。
  *
- * - `points`：hex8 为 8 个 2×2×2 Gauss 点，tet4 为 1 个常应变点；
+ * - `points`：hex8 为 8 个 2×2×2 Gauss 点，tet4 为 1 个常应变点，
+ *   hex8_j2 为 8 个 Gauss 点（已提交塑性状态的返回映射应力）；
  * - `centroid`：参数原点 `(0,0,0)` 处的代表值（tet4 与积分点相同）。
  */
 export interface FemrsSolidStress {
   readonly element: number
-  readonly kind: 'hex8' | 'tet4'
+  readonly kind: 'hex8' | 'tet4' | 'hex8_j2'
   readonly points: readonly FemrsSolidStressPoint[]
   readonly centroid: FemrsSolidStressPoint
 }
@@ -805,6 +812,37 @@ export interface FemrsModel {
     nu: number,
     density: number,
   ): void
+  /**
+   * 添加**材料非线性六面体实体单元 `hex8_j2`**（J2 等向硬化弹塑性；P5.2b）。
+   *
+   * 参数：`id, nodes[8], e, nu, fy, h?, density?`：
+   *  - `fy`：初始屈服应力（Pa，von Mises，> 0）；
+   *  - `h`：等向硬化模量 `H`（Pa，缺省 0 = 理想塑性）；
+   *  - `density`：质量密度（kg/m³，缺省 0 = 无质量）。
+   *
+   * 结点顺序与参考构形与 {@link addHex8} / {@link addHex8TL} 完全相同。
+   *
+   * 能力边界：
+   *  - **非线性静力 `solveNonlinear` / 增量 `solveNonlinearIncremental` /
+   *    弧长 `solveArcLength`**：唯一可用的实体；
+   *  - `solveStatic` / `solveModal` / `solveBuckling` / `solvePDelta` /
+   *    `solveTransient` / 施工阶段 → `NOT_IMPLEMENTED`；
+   *  - 与 `hex8_tl` 混用 → 显式拒绝（几何 + 材料耦合未实现）；
+   *  - 无面压力 / 温度 / 初应变入口；
+   *  - 应力恢复走 {@link solidStresses}，塑料点带 `equivalentPlasticStrain` /
+   *    `plastic`（已提交塑性状态）。
+   *
+   * **可选**：早于 P5.2b 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addHex8J2?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    fy: number,
+    h?: number | null,
+    density?: number | null,
+  ): void
 
   /**
    * 设置 **hex8 / hex8_tl** 单元某个**面**的压力（P5.2）。
@@ -1167,6 +1205,13 @@ export interface FemrsModel {
    *  - 非线性入口 `solveNonlinear` 会把指定位移与荷载一起按 λ 路径加载。
    */
   setConstraint(node: number, comp: number, value: number): void
+  /**
+   * 指定位移的**便捷别名**（内核同一入口）：`prescribeNode(node, comp, value)`。
+   *
+   * 用于位移控制的基准测试与后续的位移控制分析；与 {@link setConstraint} 等价。
+   * **可选**：以本适配层只依赖 `setConstraint`，旧产物缺该别名不影响生产路径。
+   */
+  prescribeNode?(node: number, comp: number, value: number): void
   /**
    * 添加**弹簧支座**：把节点 `node` 的分量 `comp` 用刚度 `k` 连到地面。
    *
