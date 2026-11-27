@@ -550,7 +550,7 @@ export const workbenchMessages = {
       '要改轮廓请回 CAD 改后重导；面网格编辑器（拖点 / 细分）归 P6.3。',
     'workbench.properties.surfaceBehavior.title': '面行为',
     'workbench.properties.surfaceBehavior.hint':
-      '决定这个面派生什么：壳派生 shell4；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态。',
+      '决定这个面派生什么：壳派生 shell4（**三角面派生 shell3**）；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态，三角面只允许壳。',
     'workbench.properties.surfaceBehavior.save': '应用',
     'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
     'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
