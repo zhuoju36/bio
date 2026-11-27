@@ -174,3 +174,34 @@ test('计划校验：assignee 只能是三个角色；未知角色报错而不�
   if (result.ok) return
   assert.ok(result.issues.some((issue) => issue.code === 'task-assignee-invalid'))
 })
+
+test('计划校验：模型侧下划线工具名（真实 provider 的常见输出）在服务端反解成真实名', () => {
+  const plan = basePlan()
+  const first = plan.tasks[0] as Record<string, unknown>
+  const second = plan.tasks[1] as Record<string, unknown>
+  first.tools = ['struct_get_document']
+  second.tools = ['struct_update_member']
+  const result = validatePlan(plan, AVAILABLE)
+  assert.equal(result.ok, true, JSON.stringify(result.ok ? [] : result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.plan.tasks[0]?.tools, ['struct.get_document'])
+  assert.deepEqual(result.plan.tasks[1]?.tools, ['struct.update_member'])
+})
+
+test('计划校验：planner 任务不可执行（会产出另一份计划）→ 要求改派', () => {
+  const plan = basePlan()
+  ;(plan.tasks[0] as Record<string, unknown>).assignee = 'planner'
+  const result = validatePlan(plan, AVAILABLE)
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.ok(result.issues.some((issue) => issue.code === 'task-planner-not-executable'))
+})
+
+test('计划校验：不认识的下划线工具名仍然报"不存在"（不把拼写错误当合法工具）', () => {
+  const plan = basePlan()
+  ;(plan.tasks[0] as Record<string, unknown>).tools = ['struct_get_documents']
+  const result = validatePlan(plan, AVAILABLE)
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.ok(result.issues.some((issue) => issue.code === 'task-tool-unknown'))
+})
