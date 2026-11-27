@@ -48,21 +48,20 @@ function click(element) {
   element.dispatch('click')
 }
 
-test('模型树：默认折叠规则——节点折叠、构件展开、施工阶段有阶段时展开', () => {
+test('模型树：默认全部折叠（含施工阶段；动态组不再按内容展开）', () => {
   const plain = buildModelTree({ document: sampleDocument() })
-  const plainGroups = new Map(plain.groups.map((group) => [group.key, group]))
-  assert.equal(isCollapsedByDefault(plainGroups.get('nodes')), true, '17 个节点展开会挤掉下半栏')
-  assert.equal(isCollapsedByDefault(plainGroups.get('members')), false, '构件默认展开')
-  assert.equal(isCollapsedByDefault(plainGroups.get('materials')), false, '材料默认展开')
-  assert.equal(isCollapsedByDefault(plainGroups.get('sections')), false, '截面默认展开')
-  for (const key of ['slabs', 'supports', 'constraints', 'prestress', 'loads']) {
-    assert.equal(isCollapsedByDefault(plainGroups.get(key)), true, `${key} 默认折叠`)
+  for (const group of plain.groups) {
+    assert.equal(isCollapsedByDefault(group), true, `${group.key} 默认折叠`)
   }
-  assert.equal(isCollapsedByDefault(plainGroups.get('stages')), true, '没有阶段时折叠')
-
+  // 动态组（施工阶段）与将来新增的组都走同一条规则：不再按有没有内容判断。
   const staged = buildModelTree({ document: sampleDocumentWithStages() })
-  assert.equal(isCollapsedByDefault(groupOf(staged, 'stages')), false, '有阶段时默认展开')
-  assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段')
+  assert.equal(isCollapsedByDefault(groupOf(staged, 'stages')), true, '有阶段也默认折叠')
+  assert.equal(groupOf(staged, 'stages').countLabel, '3 个阶段', '折叠不影响组头计数')
+  assert.equal(
+    isCollapsedByDefault({ key: 'future-group', count: 5 }),
+    true,
+    '将来新增的组同样默认折叠',
+  )
 })
 
 test('模型树：十五个分组按"材料→框架截面→面截面→编组→时程函数→质量源→实例"顺序出现，都带计数', () => {
@@ -448,6 +447,8 @@ test('模型树：畸形实体不抛异常（缺 points、NaN id、unknown kind�
   const store = createWorkbenchStore()
   store.setDocument(document)
   const { container, unmount } = mountTree(store)
+  // P7.7：默认全部折叠，先展开才能看到条目行。
+  click(findElement(container, 'action', 'expand-all'))
   const text = container.textContent
   assert.match(text, /外星构件/)
   assert.doesNotMatch(text, /NaN|undefined/)
@@ -459,6 +460,8 @@ test('面板：点击构件行 → store.select(member)；点节点 → store.se
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
 
+  // P7.7：默认全部折叠，先展开构件组再点行。
+  click(findElement(container, 'groupHeader', 'members'))
   click(findElement(container, 'itemKind', 'member'))
   assert.deepEqual(store.state.selection, { kind: 'member', id: 1 })
 
@@ -474,31 +477,45 @@ test('面板：分组可折叠（▸/▾），折叠后内容收起、计数仍�
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
 
-  // 构件组默认展开
-  assert.match(container.textContent, /框架 #1/)
+  // P7.7：默认全部折叠。点一次展开构件组。
+  assert.equal(findElement(container, 'groupHeader', 'members').children[0].textContent, '▸')
+  assert.doesNotMatch(container.textContent, /框架 #1/)
   const header = findElement(container, 'groupHeader', 'members')
   click(header)
+  assert.match(container.textContent, /框架 #1/)
+  assert.equal(
+    findElement(container, 'groupHeader', 'members').children[0].textContent,
+    '▾',
+    '展开态箭头',
+  )
+
+  click(findElement(container, 'groupHeader', 'members'))
   assert.doesNotMatch(container.textContent, /框架 #1/, '折叠后不再列出构件')
   assert.match(container.textContent, /框架/, '分组标题与计数始终可见')
+  assert.equal(findElement(container, 'groupHeader', 'members').children[0].textContent, '▸')
 
   click(findElement(container, 'groupHeader', 'members'))
   assert.match(container.textContent, /框架 #1/, '再点一次展开')
   unmount()
 })
 
-test('面板：节点默认折叠、构件默认展开；折叠的组仍有计数，0 计数不占位', () => {
+test('面板：默认全部折叠；组头仍有计数，0 计数不占位', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocument())
   const { container, unmount } = mountTree(store)
 
   assert.doesNotMatch(container.textContent, /\(0, 0, 0\)/, '节点组默认折叠')
+  assert.doesNotMatch(container.textContent, /框架 #1/, '构件组默认折叠')
   assert.match(container.textContent, /节点6/, '折叠时标题仍给计数')
-  assert.match(container.textContent, /框架 #1/, '构件组默认展开')
+  assert.match(container.textContent, /框架4/, '构件计数仍在组头')
   assert.doesNotMatch(container.textContent, /面 0/, '0 计数不该占徽标位')
 
   click(findElement(container, 'groupHeader', 'nodes'))
   assert.match(container.textContent, /\(0, 0, 0\)/, '点开节点组后列出节点')
   assert.match(container.textContent, /\(6, 0, 9\)/)
+
+  click(findElement(container, 'groupHeader', 'members'))
+  assert.match(container.textContent, /框架 #1/, '点开构件组后列出构件')
   unmount()
 })
 
@@ -521,7 +538,7 @@ test('面板：手动展开状态跨重绘保留，换工作区时重置为默�
   unmount()
 })
 
-test('面板：施工阶段有阶段时默认展开，标题写"3 个阶段"；点阶段切换，再点"显示全部"清除', () => {
+test('面板：施工阶段有阶段也默认折叠，标题写"3 个阶段"；展开后点阶段切换，再点"显示全部"清除', () => {
   const store = createWorkbenchStore()
   store.setDocument(sampleDocumentWithStages())
   // 编组组头让树多一行：用更高的视口让"施工阶段"落在渲染窗口里（验的是阶段
@@ -531,7 +548,12 @@ test('面板：施工阶段有阶段时默认展开，标题写"3 个阶段"；�
   const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
 
   assert.match(container.textContent, /施工阶段3 个阶段/)
-  assert.match(container.textContent, /阶段 1 · 柱施工/, '施工阶段默认展开')
+  assert.doesNotMatch(container.textContent, /阶段 1 · 柱施工/, '施工阶段默认折叠')
+  // P7.7：默认全部折叠。展开构件组（后面要断言阶段筛选后 B1 可见），
+  // 再展开施工阶段（动态组，只有展开才列出阶段行）。
+  click(findElement(container, 'groupHeader', 'members'))
+  click(findElement(container, 'groupHeader', 'stages'))
+  assert.match(container.textContent, /阶段 1 · 柱施工/, '展开后列出阶段行')
 
   click(findElement(container, 'itemKind', 'stage'))
   assert.equal(store.state.currentStageId, 70)
@@ -707,6 +729,9 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   const container = document.createElement('div')
   const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
 
+  // P7.7：默认全部折叠，先「全部展开」再验虚拟窗口。
+  click(findElement(container, 'action', 'expand-all'))
+
   const rows = () => collectElements(container, (element) => element.dataset.index !== undefined)
   // 480 / 24 = 20 行可见；顶部没有上方缓冲 → 20 + 6 = 26 行。
   assert.equal(rows().length, 20 + 6)
@@ -726,8 +751,10 @@ test('模型树（10 万构件）：DOM 行数只受视口约束，不随构件�
   assert.equal(rows()[0].dataset.index, String(300 - 6))
 
   // 滚到构件组末尾：500 条之后是「显示更多」，再往后是其余组头——
-  // 组头行确实在扁平数组里，而不是被懒加载截掉。
-  scrollHost.scrollTop = 500 * 24
+  // 组头行确实在扁平数组里，而不是被懒加载截掉。改成默认全折叠后，
+  // 「全部展开」会在构件组前面多出其它组的行，所以窗口要覆盖
+  // "显示更多行 + 它之后的所有组头"（本夹具约第 514–539 行）。
+  scrollHost.scrollTop = 517 * 24
   scrollHost.dispatch('scroll')
   const text = container.textContent
   assert.match(text, /显示更多（还有 99 500 个）…/)
@@ -744,6 +771,9 @@ test('面板：点「显示更多」每次追加 500（501 条构件点一次就
   store.setDocument(sampleLargeDocument(501))
   const container = document.createElement('div')
   const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
+
+  // P7.7：默认全部折叠；「显示更多」只在展开的列表组里出现。
+  click(findElement(container, 'action', 'expand-all'))
 
   const more = () =>
     collectElements(container, (element) => element.dataset.action === 'show-more')[0]
@@ -1078,6 +1108,15 @@ test('P2b 模型树：组头/行内动作结构可断言，虚拟列表复用不
     workspaceId: null,
     flash() {},
   })
+
+  // P7.7：默认折叠 → 先「全部展开」再断言展开态箭头。
+  const collapsedHeader = collectElements(
+    container,
+    (element) => element.dataset.groupHeader === 'members',
+  )[0]
+  assert.equal(collapsedHeader.children[0].textContent, '▸', '默认折叠箭头')
+
+  click(findElement(container, 'action', 'expand-all'))
 
   const groupHeader = collectElements(
     container,

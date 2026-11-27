@@ -300,11 +300,23 @@ try {
       return (
         hud !== null &&
         !hud.textContent.includes('正在加载模型') &&
-        document.querySelectorAll('.bio-slot-left .bio-tree-row[data-item-kind="member"]').length > 0
+        document.querySelectorAll('[data-group-header]').length > 0
       )
     },
     null,
     { timeout: 120_000, polling: 150 },
+  )
+  // P7.7：模型树默认全部折叠；本文件多处按"4 根构件"数树行，先展开「框架」组。
+  const membersHeaderForRows = page.locator('[data-group-header="members"]').first()
+  if ((await membersHeaderForRows.count()) > 0) {
+    const text = (await membersHeaderForRows.textContent()) ?? ''
+    if (text.startsWith('▸')) await membersHeaderForRows.click({ force: true })
+  }
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('.bio-slot-left .bio-tree-row[data-item-kind="member"]').length > 0,
+    null,
+    { timeout: 30_000, polling: 150 },
   )
   await page.waitForTimeout(1200)
   expect(true, '页面加载：门式刚架 4 构件进入工作台（树 / 画布就绪）')

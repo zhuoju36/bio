@@ -62,6 +62,27 @@ test('角色工具：planner / reviewer 只拿到 read，调用写工具被拒�
   }
 })
 
+test('角色工具：help.list / help.get 是只读，planner / reviewer 都能查手册', async () => {
+  const helpTools = [
+    { name: 'help.list', impact: 'read', description: '列手册主题' },
+    { name: 'help.get', impact: 'read', description: '读手册主题' },
+  ]
+  const all = [...TOOLS, ...helpTools]
+  const base = {
+    list: () => all,
+    functions: () => all.map((tool) => ({ name: tool.name, description: tool.description, parameters: {} })),
+    call: async (name) => ({ ok: true, value: { name } }),
+  }
+  for (const role of ['planner', 'reviewer']) {
+    const tools = createRoleTools(role, base)
+    const names = tools.functions().map((fn) => fn.name)
+    assert.ok(names.includes('help.list'), `${role} 应能列手册主题`)
+    assert.ok(names.includes('help.get'), `${role} 应能读手册主题`)
+    assert.ok(!names.includes('struct.update_member'), `${role} 仍不能写`)
+  }
+  assert.equal(createRoleTools('modeler', base), base, 'modeler 不额外过滤手册')
+})
+
 test('角色工具：modeler 拿到全部工具；没有 impact 声明时按名字兜底分类', async () => {
   const base = fakeTools()
   assert.equal(createRoleTools('modeler', base), base)

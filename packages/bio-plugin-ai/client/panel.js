@@ -486,6 +486,11 @@ export function createAssistantPanel(options = {}) {
               ? { derivation: snapshot.derivationFingerprint }
               : {}),
             ...(typeof snapshot.run?.inputHash === 'string' ? { resultHash: snapshot.run.inputHash } : {}),
+            // 手册篇数来自 `/api/ai/status`（服务端读 docs/ai-tools 后下发）；
+            // 读不到就不显示这一行，不在客户端写死数字。
+            ...(Number.isInteger(statusSnapshot?.manualTopics) && statusSnapshot.manualTopics > 0
+              ? { manualTopics: statusSnapshot.manualTopics }
+              : {}),
             tools: catalog.length > 0 ? catalog : buildToolCatalog(tools),
             toolStatus: readToolStatus(tools),
           }

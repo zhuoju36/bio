@@ -32,7 +32,7 @@ PASS 锁定拒绝文案给解锁指引
 PASS 锁定态 preview 仍可用（只读）：200
 PASS 解锁 200：200
 PASS 候选文档校验失败 → 422 dxf-candidate-invalid：422
-PASS 候选失败列出 frame-section-missing（可操作）
+PASS 候选失败列出 section-missing（可操作）
 PASS 没有可导入内容 → 422 dxf-nothing-to-import：422
 PASS 所有拒绝路径都没有写文档（仍 4 构件）：4
 PASS 文件页出现「导入 DXF…」命令
@@ -63,10 +63,10 @@ PASS 闭合多段线含闭合段（POLY-F1 起点 = POLY-F4 终点）：[[27,2,0
 PASS 连接按图层规则写入（F–E，k6 = 1e6 N·m/rad）：{"name":"LINK-L1","positions":[[23,4,0],[23,0,0]],"stiffness":[0,0,0,0,0,1000000],"id":38}
 PASS 构件属性按规则引用文档已有截面 / 材料（不猜）
 PASS 模型树构件组显示 30 根框架
-PASS 模型树渲染出构件行（虚拟列表可见行）：17
-PASS 模型树显示导入构件名（BEAM-F1）：模型▸材料1▸框架截面2▸面截面▾编组文档里没有通用编组 · 选中构件后点「新建编组」▸时程函数▸质量源▸节点31▾框架30框架 #1 · C1400×400框架 #2 · B1300×600框架 #3 · B2300×600框架 #4 ·
+PASS 模型树渲染出构件行（虚拟列表可见行）：19
+PASS 模型树显示导入构件名（BEAM-F1）：模型全部展开全部折叠▸材料1▸截面2▸编组▸时程函数▸质量源▸节点31▾框架30框架 #1 · C1400×400框架 #2 · B1300×600框架 #3 · B2300×600框架 #4 · C2400×400框架 #12 · BEA
 截图 p111-03-after-import-tree.png
-PASS 模型树约束组显示 1 条连接（折叠框架组后可见）：模型▸材料1▸框架截面2▸面截面▾编组文档里没有通用编组 · 选中构件后点「新建编组」▸时程函数▸质量源▸节点31▸框架30▸面▾体块文档里没有体块。▸支座2▸约束1▾刚性连接还没有刚性连接（MPC 自由度相等约束）▸预应力 / 索▸荷载5▸施工阶段文档里没有分组。
+PASS 模型树约束组显示 1 条连接（折叠框架组后可见）：模型全部展开全部折叠▸材料1▸截面2▸编组▸时程函数▸质量源▸节点31▸框架30▸面▸体块▸支座2▸约束1▸刚性连接▸预应力 / 索▸荷载5▸施工阶段文档里没有分组。
 PASS 底栏构件表显示导入的构件行：19
 PASS 构件表列出新分配的构件 id（#12）：构件表结果表荷载表校验问题消息编号类型单元 / 顶点截面材料βL / m状态#1框架—400×400C300°4 mOK#2框架—300×600C300°3 mOK#3框架—300×600C300°3 mOK#4框架—400×400C300
 PASS 撤销一步 200：200
@@ -107,17 +107,17 @@ PASS 页面无意外 4xx/5xx
 bio 最小 UI 已启动: http://127.0.0.1:5189
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 43 ms（cpu 50 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 8 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 37 ms（cpu 40 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 4 ms）
 [bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 2 ms）
 [bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 3 ms）
-[bio-demo] /api/state 构建 #5 workspace=portal-frame 4 ms（cpu 4 ms）
-[bio-demo] /api/state 构建 #6 workspace=portal-frame 6 ms（cpu 9 ms）
+[bio-demo] /api/state 构建 #5 workspace=portal-frame 4 ms（cpu 5 ms）
+[bio-demo] /api/state 构建 #6 workspace=portal-frame 4 ms（cpu 6 ms）
 [bio-demo] /api/state 构建 #7 workspace=portal-frame 2 ms（cpu 2 ms）
-[bio-demo] /api/state 构建 #8 workspace=portal-frame 2 ms（cpu 2 ms）
-[bio-demo] /api/state 构建 #9 workspace=portal-frame 5 ms（cpu 6 ms）
+[bio-demo] /api/state 构建 #8 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #9 workspace=portal-frame 3 ms（cpu 3 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p111-dxf-nomodule-workspace；配置 /tmp/p111-dxf-nomodule-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5190
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 38 ms（cpu 42 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 32 ms（cpu 34 ms）
