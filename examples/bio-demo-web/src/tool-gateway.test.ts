@@ -110,6 +110,25 @@ test('过滤：cad-only 没有任何 struct 工具（即使注册表里还残留
   assert.equal(toolAvailableInProfile(CAD_SERVER_TOOL, CAPS_STRUCT), false, '无头 CAD 工具本阶段不暴露')
 })
 
+test('过滤：help.* 手册工具随 structAnalysis 能力暴露，cad-only 下不暴露', () => {
+  const HELP_LIST = defineTool({
+    name: 'help.list',
+    description: '列手册主题',
+    impact: 'read',
+    parameters: {},
+    execute: () => ({ total: 0 }),
+  })
+  const tools = [...TOOLS, HELP_LIST]
+  const listed = listServerTools(tools, CAPS_STRUCT)
+  const help = listed.find((tool) => tool.name === 'help.list')
+  assert.ok(help !== undefined, 'struct profile 应能看到 help.list')
+  assert.equal(help.owner, 'help')
+  assert.equal(help.impact, 'read')
+  assert.equal(toolAvailableInProfile(HELP_LIST, CAPS_CAD_ONLY), false, 'cad-only 不展示结构手册')
+  const resolved = resolveToolCall({ name: 'help.list', arguments: {} }, tools, CAPS_STRUCT)
+  assert.equal(resolved.ok, true, 'help.* 经网关可直接调用（只读，不需要 confirmed）')
+})
+
 test('调用：合法只读工具通过校验，参数原样交给执行层', () => {
   const resolved = resolveToolCall(
     { name: 'struct.run', arguments: { mode: 'linear' } },
