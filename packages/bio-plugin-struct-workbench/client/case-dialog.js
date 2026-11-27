@@ -61,6 +61,17 @@ import {
 } from './load-editor-dialog.js'
 import { memberKindLabel } from './labels.js'
 import { explicitGroupSummary, stageGroupIssues } from './stages.js'
+import {
+  insertStageRow,
+  moveStageRow,
+  newStageRow,
+  removeStageRow,
+  stageRowsFromJson,
+  stageRowsFromSpec,
+  stageRowsJson,
+  stageSpecFromRows,
+  validateStageRows,
+} from './stage-editor.js'
 import { memberAnchorPoints } from './nodes.js'
 import { formatNumber } from './units.js'
 import {
@@ -253,7 +264,18 @@ function blankParams() {
     spectrumName: '',
     damping: '0.05',
     combination: 'cqc',
+    /**
+     * 施工阶段的**JSON 高级模式**文本（P7.3 之后仍是可写入口）。
+     *
+     * 结构化模式是默认；`stagesRows` 才是结构化模式的真值，`stagesText` 是
+     * JSON 模式的真值。切换时按当前模式序列化 / 解析，非法 JSON 不会覆盖
+     * `stagesRows`（见 `switchStageMode`）。
+     */
     stagesText: '[]',
+    /** 结构化阶段编辑器的行（`stage-editor.js` 的 row 形状）。 */
+    stagesRows: [newStageRow(0)],
+    /** 阶段参数区当前模式：`'structured'`（默认）/ `'json'`（高级）。 */
+    stagesMode: 'structured',
   }
 }
 
@@ -693,6 +715,13 @@ export function draftFromCase(loadCase) {
     damping: textOf(spec.damping, defaults.damping),
     combination: typeof spec.combination === 'string' ? spec.combination : defaults.combination,
     stagesText: JSON.stringify(Array.isArray(spec.stages) ? spec.stages : [], null, 2),
+    // 打开既有工况时结构化行从文档阶段派生；畸形阶段按空集合（JSON 模式还能
+    // 看到原始值，切到 JSON 时按当前行重新序列化——见 stage-editor.js 文件头）。
+    stagesRows:
+      Array.isArray(spec.stages) && spec.stages.length > 0
+        ? stageRowsFromSpec(spec.stages)
+        : [newStageRow(0)],
+    stagesMode: 'structured',
   }
   return blankCaseDraft({
     name: typeof loadCase?.name === 'string' ? loadCase.name : '',
@@ -1415,6 +1444,16 @@ function specFromDraft(draft, document) {
       }
     }
     case 'staged-construction': {
+      // 结构化模式：校验与构建读同一份行数据（`validateStageRows` 已定位问题）；
+      // JSON 模式保留为高级入口，解析与编组前置校验仍走 `parseStages`。
+      if (params.stagesMode !== 'json') {
+        const checked = validateStageRows(document, params.stagesRows)
+        const first = checked.issues[0]
+        if (first !== undefined) {
+          throw new Error(`buildCaseDefinition：${first.message}`)
+        }
+        return { type: 'staged-construction', stages: stageSpecFromRows(params.stagesRows) }
+      }
       const parsed = parseStages(params.stagesText, document)
       if (parsed.error !== undefined) {
         throw new Error(`buildCaseDefinition：${parsed.error}`)
@@ -1804,6 +1843,13 @@ export function caseDraftErrors(draft, document, options = {}) {
       break
     }
     case 'staged-construction': {
+      // 结构化模式的问题逐条带 `spec.stages.<i>.<字段>`：对话框据此把红框打在
+      // 具体阶段的具体控件上，footer 只显示第一条（与其它参数一致）。
+      if (params.stagesMode !== 'json') {
+        const checked = validateStageRows(document, params.stagesRows)
+        for (const issue of checked.issues) push(issue.field, issue.message)
+        break
+      }
       const parsed = parseStages(params.stagesText, document)
       if (parsed.error !== undefined) push('spec.stagesText', parsed.error)
       break
@@ -2036,6 +2082,7 @@ export function createTableEditor(doc, options) {
  *   case?: object,                 // 编辑既有工况（按 name 定位）
  *   defaultType?: string,          // 新建时的默认类型
  *   defaultName?: string,          // 新建时的预填名称
+ *   selectedMemberIds?: number[],  // 结构化阶段「从当前选择加入激活」的快照
  *   onSaved?: (name: string) => void,
  * }} [options]
  */
@@ -2242,6 +2289,30 @@ export function openCaseDialog(api, options = {}) {
    * 这样逐格输入也能即时反馈，而不必每次按键都重建整块参数面板。
    */
   let tableEditors = []
+
+  /**
+   * 结构化阶段编辑器的控件登记：`spec.stages.<i>.<字段>` → 控件节点数组。
+   *
+   * 校验问题带完整字段路径（`stage-editor.js`），这里按路径把红框打回**具体
+   * 阶段的具体控件**——不能让用户在一个有 10 个阶段的表单里自己找"哪一项坏了"。
+   */
+  let stageFieldNodes = new Map()
+  /** 阶段卡片里的问题清单容器（每次重画阶段区时重建）。 */
+  let stageIssueHosts = []
+  /** 阶段卡片底部的「活动集预览」容器（每次重画阶段区时重建）。 */
+  let stagePreviewHosts = []
+
+  /** 从当前选择「加入本阶段激活」用的构件 id（打开对话框时的快照）。 */
+  const selectedMemberIds = Array.isArray(options.selectedMemberIds)
+    ? [
+        ...new Set(
+          options.selectedMemberIds.filter((id) => Number.isInteger(id) && id > 0),
+        ),
+      ]
+    : []
+
+  /** 模式切换失败时留在 JSON 模式的原因（重画后仍要看得见）。 */
+  let stageModeError = ''
 
   /** 从控件里读回草稿（参数部分读已渲染的输入框）。 */
   function readDraft() {
@@ -3069,21 +3140,512 @@ export function openCaseDialog(api, options = {}) {
         paramsNote.textContent = t('workbench.case.dialog.spectrum-note')
         break
       case 'staged-construction': {
-        addTextArea(
-          'spec.stagesText',
-          t('workbench.case.dialog.stages'),
-          draft.params.stagesText,
-          10,
-          '[\n  { "name": "第 1 段", "activateGroups": [12], "loads": [{ "pattern": "恒载", "factor": 1 }] },\n  { "name": "第 2 段", "activates": [7], "loads": [] }\n]',
-        )
-        stageGroupsNote = kit.note('case-param-stage-groups', '')
-        add(stageGroupsNote)
+        renderStagedParams()
         paramsNote.textContent = t('workbench.case.dialog.stages-note')
         break
       }
       default:
         paramsNote.textContent = t('workbench.case.dialog.not-implemented')
         break
+    }
+  }
+
+  /**
+   * 结构化阶段编辑器的样式（走注入器，不用内联样式：`check:styles` 只允许
+   * token 与运行时测量值写内联）。只用 token 变量，不写裸色值。
+   */
+  function ensureStageEditorStyles() {
+    if (typeof api.injectStylesOnce !== 'function') return
+    try {
+      api.injectStylesOnce('bio-workbench.case-stage-editor', STAGE_EDITOR_STYLES, { doc })
+    } catch (error) {
+      console.warn('[bio-workbench-client] 阶段编辑器样式注入失败', error)
+    }
+  }
+
+  /** 当前文档里的显式编组（结构化编辑器的下拉数据源）。 */
+  function stageGroupChoices() {
+    return explicitGroupSummary(currentDocument)
+  }
+
+  /**
+   * 切「结构编辑 / JSON」。
+   *
+   * 两条规则决定了这个函数为什么这么写：
+   *  1. 切到 JSON = 把**当前结构**序列化过去（不读旧文本，否则用户在结构里
+   *     改的字段会被上一次的 JSON 覆盖）；
+   *  2. 切回结构 = 只有 JSON 合法时才覆盖 `stagesRows`。非法 JSON **原地报错
+   *     并留在 JSON 模式**：用户刚手写的 JSON 与之前的结构编辑都不能丢。
+   */
+  function switchStageMode(target) {
+    const current = draft.params.stagesMode === 'json' ? 'json' : 'structured'
+    if (target === current) return
+    if (target === 'json') {
+      draft.params.stagesText = stageRowsJson(draft.params.stagesRows)
+      draft.params.stagesMode = 'json'
+      stageModeError = ''
+      renderParams()
+      refresh()
+      return
+    }
+    const parsed = stageRowsFromJson(draft.params.stagesText)
+    if (parsed.error !== undefined) {
+      stageModeError = t('workbench.stage.switch-back-failed', { message: parsed.error })
+      renderParams()
+      refresh()
+      return
+    }
+    draft.params.stagesRows = parsed.rows
+    draft.params.stagesMode = 'structured'
+    stageModeError = ''
+    renderParams()
+    refresh()
+  }
+
+  /** 改一个阶段行的字段（不重画整块参数区：输入框焦点、光标位置保留）。 */
+  function updateStageRow(index, patch) {
+    const rows = Array.isArray(draft.params.stagesRows) ? draft.params.stagesRows.slice() : []
+    if (rows[index] === undefined) return
+    rows[index] = { ...rows[index], ...patch }
+    draft.params.stagesRows = rows
+    refresh()
+  }
+
+  /** 结构性修改（增删阶段 / 排序 / 增删构件与荷载 / 改编组）：重画阶段区。 */
+  function applyStageRows(rows) {
+    draft.params.stagesRows = Array.isArray(rows) ? rows : []
+    renderParams()
+    refresh()
+  }
+
+  /**
+   * 读**当前**草稿行。
+   *
+   * 阶段卡片的 DOM 是上一次渲染时按 `rows` 建的；用户可能刚改过名称（只走
+   * refresh，不重画），此后点"上移 / 加荷载"必须基于最新行，否则会把刚才的
+   * 名称 / 荷载编辑覆盖回去（闭包里的 `rows` 是旧数组）。
+   */
+  function currentStageRows() {
+    return Array.isArray(draft.params.stagesRows) ? draft.params.stagesRows.slice() : []
+  }
+
+  /** 把当前选择并入某阶段的激活 / 拆除列表（去重）。 */
+  function addSelectionToStage(index, field) {
+    if (selectedMemberIds.length === 0) return
+    const rows = Array.isArray(draft.params.stagesRows) ? draft.params.stagesRows.slice() : []
+    const row = rows[index]
+    if (row === undefined) return
+    const merged = [...new Set([...(Array.isArray(row[field]) ? row[field] : []), ...selectedMemberIds])].sort(
+      (left, right) => left - right,
+    )
+    rows[index] = { ...row, [field]: merged }
+    applyStageRows(rows)
+  }
+
+  /** 移除某阶段某个构件 id（chip 上的 ×）。 */
+  function removeStageMember(index, field, memberId) {
+    const rows = Array.isArray(draft.params.stagesRows) ? draft.params.stagesRows.slice() : []
+    const row = rows[index]
+    if (row === undefined) return
+    rows[index] = {
+      ...row,
+      [field]: (Array.isArray(row[field]) ? row[field] : []).filter((id) => id !== memberId),
+    }
+    applyStageRows(rows)
+  }
+
+  /** 读多选下拉的选中值（正整数、去重升序）。 */
+  function readMultiSelect(select) {
+    // 真实 DOM 用 `selectedOptions`；Node DOM 替身只有 `children`（选项也是
+    // 元素），所以按"能拿到选项集合的最小集合"依次回退——测试与浏览器读同一份
+    // 逻辑，而不是在测试里另造一条路径。
+    const candidates =
+      select.selectedOptions !== undefined
+        ? select.selectedOptions
+        : select.options !== undefined
+          ? select.options
+          : (select.children ?? [])
+    const values = []
+    for (const option of candidates) {
+      if (option?.selected !== true) continue
+      const id = Number(option.value)
+      if (Number.isInteger(id) && id > 0 && !values.includes(id)) values.push(id)
+    }
+    return values.sort((left, right) => left - right)
+  }
+
+  /** 单个阶段的卡片：名称 / 手写 id / 编组 / 荷载 / 行内问题 / 活动集预览。 */
+  function buildStageCard(rows, index, groups) {
+    const prefix = `spec.stages.${index}`
+    const row = rows[index] ?? newStageRow(index)
+    const card = kit.element('div', `case-stage-card case-stage-card-${index}`)
+    card.dataset.stageIndex = String(index)
+
+    const register = (field, node) => {
+      const list = stageFieldNodes.get(field) ?? []
+      list.push(node)
+      stageFieldNodes.set(field, list)
+    }
+
+    /* ── 标题行：阶段号 + 名称 + 上移 / 下移 / 删除 ─────────────── */
+    const header = kit.element('div', 'case-stage-header')
+    const title = kit.element('span', 'case-stage-title', t('workbench.stage.title', { index: index + 1 }))
+    const nameInput = kit.text({
+      value: typeof row.name === 'string' ? row.name : '',
+      className: `case-stage-name case-stage-name-${index}`,
+    })
+    nameInput.native.placeholder = t('workbench.stage.name-placeholder')
+    register(`${prefix}.name`, nameInput.native)
+    nameInput.native.addEventListener('input', () => updateStageRow(index, { name: nameInput.value }))
+    const opButton = (className, labelKey, disabled, onClick) => {
+      const button = kit.button({
+        label: t(labelKey, { index: index + 1 }),
+        className: `case-stage-op ${className}`,
+        variant: 'ghost',
+        title: t(labelKey, { index: index + 1 }),
+        onClick,
+      })
+      if (disabled) button.setDisabled(true)
+      return button.element
+    }
+    const moveUp = opButton(`case-stage-up case-stage-up-${index}`, 'workbench.stage.move-up', index === 0, () => {
+      applyStageRows(moveStageRow(currentStageRows(), index, -1))
+    })
+    const moveDown = opButton(
+      `case-stage-down case-stage-down-${index}`,
+      'workbench.stage.move-down',
+      index === rows.length - 1,
+      () => {
+        applyStageRows(moveStageRow(currentStageRows(), index, 1))
+      },
+    )
+    const remove = opButton(
+      `case-stage-delete case-stage-delete-${index}`,
+      'workbench.stage.delete',
+      rows.length <= 1,
+      () => {
+        if (currentStageRows().length <= 1) return
+        applyStageRows(removeStageRow(currentStageRows(), index))
+      },
+    )
+    header.append(title, nameInput.element, moveUp, moveDown, remove)
+    card.append(header)
+
+    /* ── 构件：手写 id chips + 从当前选择加入 ──────────────────── */
+    const memberRow = (field, labelKey, addClass, addTitle) => {
+      const block = kit.element('div', `case-stage-members case-stage-members-${field}`)
+      const heading = kit.element('span', 'case-stage-field-label', t(labelKey))
+      const chips = kit.element('span', `case-stage-chips case-stage-chips-${index}-${field}`)
+      register(`${prefix}.${field}`, chips)
+      const ids = Array.isArray(row[field]) ? row[field] : []
+      if (ids.length === 0) {
+        chips.append(kit.element('span', 'case-stage-chip-empty', '—'))
+      }
+      for (const memberId of ids) {
+        const chip = kit.element('span', `case-stage-chip case-stage-chip-${memberId}`, `#${memberId}`)
+        const removeChip = kit.button({
+          label: '×',
+          className: 'case-stage-chip-remove',
+          variant: 'ghost',
+          title: t('workbench.stage.load-remove', { index: index + 1, row: memberId }),
+          onClick: () => removeStageMember(index, field, memberId),
+        })
+        removeChip.element.dataset.memberId = String(memberId)
+        chip.append(removeChip.element)
+        chips.append(chip)
+      }
+      const addCurrent = kit.button({
+        label: t(addTitle),
+        className: `${addClass}-${index}`,
+        variant: 'ghost',
+        title: selectedMemberIds.length === 0 ? t('workbench.stage.add-current-none') : undefined,
+        onClick: () => addSelectionToStage(index, field),
+      })
+      if (selectedMemberIds.length === 0) addCurrent.setDisabled(true)
+      block.append(heading, chips, addCurrent.element)
+      return block
+    }
+    card.append(memberRow('activates', 'workbench.stage.activates', 'case-stage-add-current', 'workbench.stage.add-current'))
+    card.append(
+      memberRow(
+        'deactivates',
+        'workbench.stage.deactivates',
+        'case-stage-add-deactivate',
+        'workbench.stage.add-current-deactivate',
+      ),
+    )
+
+    /* ── 编组：只列时显式编组（id · 名称 · 成员数） ─────────────── */
+    const groupRow = (field, labelKey) => {
+      const block = kit.element('div', `case-stage-groups-row case-stage-groups-row-${field}`)
+      const heading = kit.element('span', 'case-stage-field-label', t(labelKey))
+      const select = doc.createElement('select')
+      select.className = `case-stage-groups case-stage-groups-${index}-${field}`
+      select.multiple = true
+      select.size = Math.max(3, Math.min(6, groups.length))
+      select.dataset.field = field
+      const known = new Set()
+      for (const group of groups) {
+        known.add(group.id)
+        const option = doc.createElement('option')
+        option.value = String(group.id)
+        option.textContent =
+          group.memberCount === 0
+            ? t('workbench.stage.group-option-empty', { id: group.id, name: group.name })
+            : t('workbench.stage.group-option', {
+                id: group.id,
+                name: group.name,
+                count: group.memberCount,
+              })
+        option.selected = (Array.isArray(row[field]) ? row[field] : []).includes(group.id)
+        select.append(option)
+      }
+      // 悬空引用必须仍然显示：组被删掉后静默从下拉里消失，用户会以为它从未
+      // 写过，保存时又把一个"不存在的组"错误丢了。
+      for (const groupId of Array.isArray(row[field]) ? row[field] : []) {
+        if (known.has(groupId)) continue
+        const option = doc.createElement('option')
+        option.value = String(groupId)
+        option.textContent = `#${groupId}${t('workbench.not-in-document')}`
+        option.selected = true
+        select.append(option)
+      }
+      select.addEventListener('change', () => {
+        updateStageRow(index, { [field]: readMultiSelect(select) })
+      })
+      register(`${prefix}.${field}`, select)
+      block.append(heading, select)
+      if (groups.length === 0) {
+        block.append(kit.note('case-stage-groups-empty', t('workbench.stage.group-empty')))
+      }
+      return block
+    }
+    card.append(groupRow('activateGroups', 'workbench.stage.activate-groups'))
+    card.append(groupRow('deactivateGroups', 'workbench.stage.deactivate-groups'))
+
+    /* ── 荷载增量：样式 + 系数 ─────────────────────────────────── */
+    const loadsBlock = kit.element('div', 'case-stage-loads')
+    const loadsHeading = kit.element('span', 'case-stage-field-label', t('workbench.stage.loads'))
+    loadsBlock.append(loadsHeading)
+    const patternNames = [...patternNamesOf(currentDocument)]
+    const loads = Array.isArray(row.loads) ? row.loads : []
+    for (const [loadIndex, load] of loads.entries()) {
+      const loadRow = kit.element('div', `case-stage-load case-stage-load-${index}-${loadIndex}`)
+      const patternSelect = doc.createElement('select')
+      patternSelect.className = `case-stage-load-pattern case-stage-load-pattern-${index}-${loadIndex}`
+      const choices = patternNames.map((patternName) => ({ value: patternName, label: patternName }))
+      if (load.pattern !== '' && !patternNames.includes(load.pattern)) {
+        choices.unshift({ value: load.pattern, label: `${load.pattern}${t('workbench.not-in-document')}` })
+      }
+      for (const choice of choices) {
+        const option = doc.createElement('option')
+        option.value = choice.value
+        option.textContent = choice.label
+        option.selected = choice.value === load.pattern
+        patternSelect.append(option)
+      }
+      patternSelect.addEventListener('change', () => {
+        const next = (Array.isArray(row.loads) ? row.loads : []).slice()
+        next[loadIndex] = { ...next[loadIndex], pattern: patternSelect.value }
+        updateStageRow(index, { loads: next })
+      })
+      register(`${prefix}.loads.${loadIndex}.pattern`, patternSelect)
+      const factorInput = kit.number({
+        className: `case-stage-load-factor case-stage-load-factor-${index}-${loadIndex}`,
+        value: load.factor,
+      })
+      factorInput.native.addEventListener('input', () => {
+        const next = (Array.isArray(row.loads) ? row.loads : []).slice()
+        next[loadIndex] = { ...next[loadIndex], factor: factorInput.value }
+        updateStageRow(index, { loads: next })
+      })
+      register(`${prefix}.loads.${loadIndex}.factor`, factorInput.native)
+      const removeLoad = kit.button({
+        label: '×',
+        className: `case-stage-load-remove case-stage-load-remove-${index}-${loadIndex}`,
+        variant: 'danger',
+        title: t('workbench.stage.load-remove', { index: index + 1, row: loadIndex + 1 }),
+        onClick: () => {
+          const list = currentStageRows()
+          const entry = list[index]
+          if (entry === undefined) return
+          const next = (Array.isArray(entry.loads) ? entry.loads : []).slice()
+          next.splice(loadIndex, 1)
+          list[index] = { ...entry, loads: next }
+          applyStageRows(list)
+        },
+      })
+      loadRow.append(patternSelect, factorInput.element, removeLoad.element)
+      loadsBlock.append(loadRow)
+    }
+    const addLoad = kit.button({
+      label: t('workbench.stage.add-load'),
+      className: `case-stage-load-add case-stage-load-add-${index}`,
+      variant: 'ghost',
+      onClick: () => {
+        const list = currentStageRows()
+        const entry = list[index]
+        if (entry === undefined) return
+        list[index] = {
+          ...entry,
+          loads: [...(Array.isArray(entry.loads) ? entry.loads : []), { pattern: '', factor: '1' }],
+        }
+        applyStageRows(list)
+      },
+    })
+    loadsBlock.append(addLoad.element)
+    card.append(loadsBlock)
+
+    /* ── 活动集预览 + 行内问题 ─────────────────────────────────── */
+    const preview = kit.note(`case-stage-preview case-stage-preview-${index}`, '')
+    card.append(preview)
+    stagePreviewHosts.push({ index, host: preview })
+    const issues = kit.element('div', `case-stage-issues case-stage-issues-${index}`)
+    issues.hidden = true
+    card.append(issues)
+    stageIssueHosts.push({ index, host: issues })
+    return card
+  }
+
+  /** 重建「阶段列表 + 模式切换」整块参数区（staged 类型的 `renderParams` 内容）。 */
+  function renderStagedParams() {
+    ensureStageEditorStyles()
+    stageFieldNodes = new Map()
+    stageIssueHosts = []
+    stagePreviewHosts = []
+    stageGroupsNote = null
+    const mode = draft.params.stagesMode === 'json' ? 'json' : 'structured'
+    const root = kit.element('div', 'case-stage-editor')
+
+    const toolbar = kit.element('div', 'bio-form-toolbar case-stage-mode')
+    const modeButton = (target, labelKey, className) => {
+      const button = kit.button({
+        label: t(labelKey),
+        className: `${className}${mode === target ? ' is-active' : ''}`,
+        variant: mode === target ? 'primary' : 'ghost',
+        onClick: () => switchStageMode(target),
+      })
+      button.element.dataset.stageMode = target
+      return button.element
+    }
+    toolbar.append(
+      modeButton('structured', 'workbench.stage.mode-structured', 'case-stage-mode-structured'),
+      modeButton('json', 'workbench.stage.mode-json', 'case-stage-mode-json'),
+    )
+    root.append(toolbar)
+
+    const modeStatus = kit.status({ text: '', tone: 'error', className: 'case-stage-mode-status' })
+    modeStatus.element.hidden = stageModeError === ''
+    modeStatus.update(stageModeError)
+    root.append(modeStatus.element)
+
+    if (mode === 'json') {
+      const area = kit.textarea({
+        className: 'case-param-block-stagesText case-param-spec-stagesText',
+        value: draft.params.stagesText,
+        rows: 12,
+        placeholder:
+          '[\n  { "name": "第 1 段", "activateGroups": [12], "loads": [{ "pattern": "恒载", "factor": 1 }] },\n  { "name": "第 2 段", "activates": [7], "loads": [] }\n]',
+      })
+      bindInvalid('spec.stagesText', area)
+      area.native.addEventListener('input', () => {
+        draft.params.stagesText = area.value
+        refresh()
+      })
+      paramControls.stagesText = area
+      const block = kit.field({
+        label: t('workbench.case.dialog.stages'),
+        control: area,
+        className: 'case-param-block case-param-block-stagesText',
+      })
+      root.append(block.element)
+    } else {
+      const rows = Array.isArray(draft.params.stagesRows) ? draft.params.stagesRows : []
+      const groups = stageGroupChoices()
+      const list = kit.element('div', 'case-stage-list')
+      for (let index = 0; index < rows.length; index += 1) {
+        list.append(buildStageCard(rows, index, groups))
+      }
+      root.append(list)
+      const add = kit.button({
+        label: t('workbench.stage.add'),
+        className: 'case-stage-add',
+        onClick: () => {
+          const list = currentStageRows()
+          applyStageRows(insertStageRow(list, list.length - 1))
+        },
+      })
+      root.append(add.element)
+      root.append(kit.note('case-stage-group-hint', t('workbench.stage.group-hint')))
+    }
+
+    root.append(kit.note('case-stage-mode-hint', t('workbench.stage.mode-hint')))
+    const groupsNote = kit.note('case-param-stage-groups', '')
+    stageGroupsNote = groupsNote
+    root.append(groupsNote)
+    paramsHost.append(root)
+  }
+
+  /**
+   * 把阶段校验问题画到对应阶段的卡片上（红框 + 该阶段的问题清单）。
+   *
+   * 与 `paintTimeLoadErrors` 同一理由：footer 只有第一条，用户需要看到
+   * "第几个阶段的哪个字段坏了"。`preview` 同时用来写每张卡片底部的
+   * "阶段活动集预览（并集 + 编组展开成员数）"。
+   */
+  function paintStageErrors(issues, preview) {
+    for (const nodes of stageFieldNodes.values()) {
+      for (const node of nodes) {
+        node.setAttribute('aria-invalid', 'false')
+        removeClass(node, 'is-invalid')
+      }
+    }
+    for (const entry of stageIssueHosts) {
+      entry.host.textContent = ''
+      entry.host.hidden = true
+    }
+    for (const entry of stagePreviewHosts) {
+      const data = Array.isArray(preview) ? preview[entry.index] : undefined
+      if (data === undefined) {
+        entry.host.textContent = ''
+        continue
+      }
+      const groupText =
+        data.activateGroups.length + data.deactivateGroups.length === 0
+          ? t('workbench.stage.preview-no-groups')
+          : t('workbench.stage.preview-groups', {
+              list: [...data.activateGroups, ...data.deactivateGroups]
+                .map((group) => `#${group.groupId}（${group.memberCount} 根）`)
+                .join('、'),
+            })
+      entry.host.textContent = `${t('workbench.stage.preview', {
+        index: entry.index + 1,
+        active: data.activeCount,
+      })} · ${groupText}`
+    }
+    const byStage = new Map()
+    for (const issue of Array.isArray(issues) ? issues : []) {
+      const match = /^spec\.stages\.(\d+)\./.exec(issue.field)
+      if (match === null) continue
+      const index = Number(match[1])
+      const nodes = stageFieldNodes.get(issue.field)
+      if (nodes !== undefined) {
+        for (const node of nodes) {
+          node.setAttribute('aria-invalid', 'true')
+          addClass(node, 'is-invalid')
+        }
+      }
+      const list = byStage.get(index) ?? []
+      if (!list.includes(issue.message)) list.push(issue.message)
+      byStage.set(index, list)
+    }
+    for (const entry of stageIssueHosts) {
+      const messages = byStage.get(entry.index)
+      if (messages === undefined) continue
+      entry.host.hidden = false
+      for (const message of messages) {
+        entry.host.append(kit.element('p', 'case-stage-issue', message))
+      }
     }
   }
 
@@ -3163,6 +3725,12 @@ export function openCaseDialog(api, options = {}) {
 
     paintStageGroups()
     const errors = caseDraftErrors(draft, currentDocument, { editingName })
+    // 结构化阶段：问题与预览都来自 `stage-editor.js` 的同一次校验（红框打在
+    // 具体阶段的具体控件上，预览写每张卡片底部的活动集计数）。
+    if (draft.type === 'staged-construction' && draft.params.stagesMode !== 'json') {
+      const checked = validateStageRows(currentDocument, draft.params.stagesRows)
+      paintStageErrors(checked.issues, checked.preview)
+    }
     const messageOfField = new Map()
     for (const error of errors) {
       if (!messageOfField.has(error.field)) messageOfField.set(error.field, error.message)
@@ -3304,3 +3872,52 @@ export function openCaseDialog(api, options = {}) {
 
   return handle
 }
+
+/**
+ * 结构化阶段编辑器的样式（P7.3）。
+ *
+ * 为什么走 `api.injectStylesOnce` 而不是内联样式 / 裸 `<style>`：
+ * `pnpm run check:styles` 只允许 token 文件写色值、只允许几何/画布写内联样式；
+ * 面板样式统一由注入器带 `doc` 注入（与模型树 `ensureModelTreeStyles` 同构）。
+ * 这里的色值全部取 `var(--bio-*)` token，不出现裸十六进制。
+ */
+const STAGE_EDITOR_STYLES = `
+.bio-dialog .case-stage-editor { display: flex; flex-direction: column; gap: 8px; }
+.bio-dialog .case-stage-mode { gap: 6px; }
+.bio-dialog .case-stage-mode button { height: 24px; padding: 0 10px; }
+.bio-dialog .case-stage-mode button.is-active { border-color: var(--bio-accent-border); }
+.bio-dialog .case-stage-mode-status { margin: 0; }
+.bio-dialog .case-stage-list { display: flex; flex-direction: column; gap: 8px; }
+.bio-dialog .case-stage-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px; border: 1px solid var(--bio-line); border-radius: 4px;
+  background: var(--bio-row);
+}
+.bio-dialog .case-stage-header { display: flex; align-items: center; gap: 6px; }
+.bio-dialog .case-stage-title { font-weight: 600; white-space: nowrap; }
+.bio-dialog .case-stage-name { flex: 1 1 auto; min-width: 80px; }
+.bio-dialog .case-stage-op { height: 22px; padding: 0 8px; }
+.bio-dialog .case-stage-members,
+.bio-dialog .case-stage-groups-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.bio-dialog .case-stage-field-label { color: var(--bio-muted); white-space: nowrap; }
+.bio-dialog .case-stage-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.bio-dialog .case-stage-chip {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 0 2px 0 6px; border: 1px solid var(--bio-line); border-radius: 10px;
+}
+.bio-dialog .case-stage-chip-remove { height: 18px; padding: 0 4px; }
+.bio-dialog .case-stage-chip-empty { color: var(--bio-muted); }
+.bio-dialog .case-stage-groups { min-width: 220px; padding: 2px; }
+.bio-dialog .case-stage-loads { display: flex; flex-direction: column; gap: 4px; }
+.bio-dialog .case-stage-load { display: flex; align-items: center; gap: 6px; }
+.bio-dialog .case-stage-load-factor { width: 72px; }
+.bio-dialog .case-stage-issues {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 4px 6px; border-left: 3px solid var(--bio-error); background: var(--bio-row);
+}
+.bio-dialog .case-stage-issue { margin: 0; color: var(--bio-error-text); font-size: 11.5px; white-space: pre-wrap; }
+.bio-dialog .case-stage-preview { margin: 0; color: var(--bio-muted); }
+.bio-dialog .case-stage-group-hint { margin: 0; }
+.bio-dialog .case-stage-mode-hint { margin: 0; color: var(--bio-muted); }
+.bio-dialog .is-invalid { border-color: var(--bio-error); }
+`
