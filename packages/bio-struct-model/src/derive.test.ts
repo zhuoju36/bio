@@ -156,7 +156,7 @@ test('派生：构件 → 分析单元，且文档没给边界条件时不伪造
   assert.equal(result.model.cases?.length, 0)
   assert.equal(
     result.fingerprint,
-    'default/v29',
+    'default/v30',
     'v11 = 时程写进 analysisOptions + load-only 虚面无单元；v12 = 变截面按桩号 + taperSegments 细分；' +
       'v13 = nonlinear-static 时梁/柱派生共旋单元；v14 = 上述三条合并后的规则集；' +
       'v15 = 文档层时程输入（timeSeries）转写进 IR + 非线性含板/墙的警告；' +
@@ -2327,10 +2327,10 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
  */
 const FEMRS_PATH = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
-  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ].find((candidate) => existsSync(candidate))
 
 /** 求解器适配层**构建产物**（`tsc -b` 的产物；用 dist 而不是源码，避免跨包加载 TS）。 */
@@ -5187,6 +5187,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
             material: ORIENT_MATERIAL,
             materials: new Map(),
             analysisType: 'linear',
+            nonlinearity: 'geometric',
           },
         ),
       /面没有/,

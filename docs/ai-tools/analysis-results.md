@@ -12,7 +12,11 @@
 ## 2. 单元与分析路径边界（会被显式拒绝，别凭记忆断言）
 
 - **板/膜（P4.2 / P4.2b）**：四边形纯板/膜（`plate4`/`membrane4`）与三角纯板/膜（`plate3`/`membrane3`，面行为 `plate`/`membrane` + 3 个角点）规则相同——线性版只能走线性静力/模态；共旋版（`plate3-corotational`/`membrane3-corotational` 等）只能走非线性静力/弧长；屈曲/P-Δ/时程/反应谱/施工阶段**全部拒绝**。倾斜面允许（三角面恒平面、零面积拒绝；四角面翘曲拒绝 `surface-warped-unsupported`）；纯板只收法向压力+温度梯度、纯膜只收面内牵引+均匀升温，共旋版无温度；纯板/纯膜与用户支座局部轴互斥。三角面 + 面行为 `shell` 仍是 `shell3`，且只允许线性静力。
-- **实体（P5.2）**：线性 `hex8`/`tet4` 只走线性类；几何非线性/弧长用 8 点 `hex8-tl`；`tet4` 非线性拒绝并提示改六面体；`hex8-tl` 不支持模态/屈曲/P-Δ/时程/阶段；线性实体不支持非线性。
+- **实体（P5.2 / P5.2b）**：线性 `hex8`/`tet4` 只走线性类；几何非线性/弧长用 8 点 `hex8-tl`；
+  材料非线性（`nonlinear-static` 的 `spec.nonlinearity='material'`）用 8 点 `hex8-j2`，要求材料
+  `fy > 0`（`hardening` 缺省 0 = 理想塑性），只支持 standard / 弧长；`tet4` 非线性/材料非线性
+  拒绝并提示改六面体；`hex8-tl` / `hex8-j2` 都不支持模态/屈曲/P-Δ/时程/反应谱/阶段；
+  几何 + 材料耦合（混用）与框架/面材料非线性拒绝；线性实体不支持非线性。
 - **实体温度**：线性实体只均匀升温；梯度拒绝；`hex8-tl` 无温度入口。实体面压力只作用于 solid，且不支持模态。
 - **塑性铰**：只在 `nonlinear-static` 下派生；其它类型忽略，release 与非线性不兼容会拒绝。
 - **框架几何非线性**：`beta ≠ 0` 与构件偏移在 `nonlinear-static` 下不兼容（共旋单元没有这些入口）。
@@ -33,6 +37,10 @@
 - **过期只报 `stale=true`，不返回旧数值**；要数值就重新 `struct.run`。
 - `analysisBlocked=true` 时修文档后需要重新打开文档才恢复（不是改完立刻可算）。
 - 逐项明细：结果视图或 `struct.export_results`（位移/端力/反力/平衡四张表）。
+- **实体应力**：线性静力与材料非线性（`hex8-j2`）的非线性静力/弧长末态会带 `solidStresses`；
+  `hex8_j2` 的点/单元还带 `equivalentPlasticStrain` / `plastic`（`maxEquivalentPlasticStrain`），
+  线性实体不带这些字段（不适用，不是 0）；`hex8-tl` 的应力在 `solidStressesSkipped`（不是 0）。
+  组合结果不叠加应力；模态/屈曲/时程/反应谱没有实体应力。
 
 ## 5. 结果过期与 inputHash
 

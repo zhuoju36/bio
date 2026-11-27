@@ -201,6 +201,16 @@ export const NONLINEAR_SOLUTION_OPTIONS = Object.freeze([
   },
 ])
 
+/**
+ * 非线性静力的**非线性类型**（P5.2b / ADR-0049）。
+ *
+ * 缺省几何（旧文档逐位不变）；材料只支持实体 hex8-j2，框架 / 面会显式拒绝。
+ */
+export const NONLINEARITY_OPTIONS = Object.freeze([
+  { value: 'geometric', get label() { return t('workbench.case.nonlinearity.geometric') } },
+  { value: 'material', get label() { return t('workbench.case.nonlinearity.material') } },
+])
+
 /** 谱数据量纲。 */
 export const SPECTRUM_KIND_OPTIONS = Object.freeze([
   { value: 'acceleration', get label() { return t('workbench.case.spectrum-kind.acceleration') } },
@@ -258,6 +268,8 @@ function blankParams() {
     maxIterations: '50',
     loadApplication: 'full',
     solution: 'standard',
+    /** 非线性类型（P5.2b）：geometric（缺省）/ material（实体 J2）。 */
+    nonlinearity: 'geometric',
     spectrumKind: 'acceleration',
     spectrumInterpolation: 'linear',
     spectrumText: '',
@@ -700,6 +712,7 @@ export function draftFromCase(loadCase) {
     loadApplication:
       typeof spec.loadApplication === 'string' ? spec.loadApplication : defaults.loadApplication,
     solution: typeof spec.solution === 'string' ? spec.solution : defaults.solution,
+    nonlinearity: spec.nonlinearity === 'material' ? 'material' : defaults.nonlinearity,
     spectrumKind:
       spectrum?.kind === 'reference'
         ? 'reference'
@@ -1359,6 +1372,8 @@ function specFromDraft(draft, document) {
         ...(params.solution === undefined || params.solution === 'standard'
           ? {}
           : { solution: params.solution }),
+        // 只有材料非线性才写：缺省 geometric 时不写任何键，旧文档保存后逐位不变。
+        ...(params.nonlinearity === 'material' ? { nonlinearity: 'material' } : {}),
         ...preserve(['pDelta', 'arcLength', 'displacementControl']),
       }
     }
@@ -1686,6 +1701,34 @@ export function caseDraftErrors(draft, document, options = {}) {
       }
       if (positiveIntegerFromText(params.maxIterations) === undefined) {
         push('spec.maxIterations', t('workbench.case.spec.max-iterations'))
+      }
+      // 非线性类型（P5.2b）：材料只与 standard / arc-length 组合，且只支持实体。
+      if (params.nonlinearity === 'material') {
+        const path = params.solution === undefined ? 'standard' : params.solution
+        if (path !== 'standard' && path !== 'arc-length') {
+          push(
+            'spec.nonlinearity',
+            t('workbench.case.spec.material-path', {
+              solution: t(`workbench.case.solution.${String(path)}`),
+            }),
+          )
+        }
+        const members = Array.isArray(document?.members) ? document.members : []
+        const nonSolid = members.filter(
+          (member) => member?.kind === 'frame' || member?.kind === 'surface',
+        )
+        const solids = members.filter((member) => member?.kind === 'solid')
+        if (nonSolid.length > 0) {
+          push('spec.nonlinearity', t('workbench.case.spec.material-member-kind'))
+        } else if (solids.length === 0) {
+          push('spec.nonlinearity', t('workbench.case.spec.material-no-solid'))
+        } else if (
+          solids.some(
+            (member) => Array.isArray(member?.vertices) && member.vertices.length !== 8,
+          )
+        ) {
+          push('spec.nonlinearity', t('workbench.case.spec.material-tet4'))
+        }
       }
       break
     }
@@ -3037,7 +3080,17 @@ export function openCaseDialog(api, options = {}) {
           NONLINEAR_SOLUTION_OPTIONS,
           draft.params.solution,
         )
-        paramsNote.textContent = t('workbench.case.dialog.nonlinear-note')
+        addSelect(
+          'spec.nonlinearity',
+          t('workbench.case.dialog.nonlinearity'),
+          NONLINEARITY_OPTIONS,
+          draft.params.nonlinearity,
+        )
+        // 非线性的两条说明**总是**显示：材料约束是"选了才提示"不够的——
+        // 用户可能先看到几何说明、再改成材料，而参数面板只在类型切换时重建。
+        paramsNote.textContent = `${t('workbench.case.dialog.nonlinear-note')} ${t(
+          'workbench.case.dialog.nonlinearity-note',
+        )}`
         break
       case 'modal':
         addNumber('spec.numModes', t('workbench.case.dialog.num-modes'), draft.params.numModes)

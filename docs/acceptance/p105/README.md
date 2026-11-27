@@ -116,7 +116,7 @@ legacy `spec.massSource`（`dead` / `dead+live`）语义与旧文档结果不变
 PORT=5149 \
 BIO_DATA_DIR=/tmp/p105-data \
 BIO_WORKSPACE_DIR=/tmp/p105-workspaces \
-FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
 node examples/bio-demo-web/server.ts
 ```
 

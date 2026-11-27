@@ -80,7 +80,7 @@
 ```bash
 # 1) 本分支代码起演示（5399）
 cd /home/zhuoju36/software-automation/bio-wt/th2
-FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   PORT=5399 node examples/bio-demo-web/server.ts
 
 # 2) 另一个终端

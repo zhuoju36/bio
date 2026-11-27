@@ -6,7 +6,7 @@
 ```bash
 # 本 worktree、5499 起演示服务
 PORT=5499 BIO_DATA_DIR=/tmp/bio-p50 \
-FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts
 
 node docs/ui-mockups/real/p50-acceptance.mjs

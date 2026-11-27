@@ -4,7 +4,7 @@
  *
  * 用法（先在本 worktree 起演示服务，端口 5175）：
  *
- *   FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+ *   FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
  *     PORT=5175 BIO_DATA_DIR=/tmp/p72-bio-data node examples/bio-demo-web/server.ts
  *   BIO_DEMO_URL=http://127.0.0.1:5175/ node docs/ui-mockups/real/p72-acceptance.mjs
  *

@@ -33,7 +33,7 @@
 ## 2. 验收环境
 
 - 服务：本 worktree `node examples/bio-demo-web/server.ts`，`PORT=5182`，`BIO_DATA_DIR=/tmp/bio-p65`；
-  求解器 `femrs 0.1.0`（WASM 产物来自 `/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg`）。
+  求解器 `femrs 0.1.0`（WASM 产物来自 `/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg`）。
 - 浏览器：Playwright Chromium 151 headless，视口 **1600 × 1000 CSS px，DPR 2**（截图 2×）。
 - 夹具：`docs/ui-mockups/real/p65-acceptance.mjs`，日志 `p65-verify-log.txt`，原始指标 `p65-metrics.json`。
 
