@@ -2174,7 +2174,7 @@ function statusItemButtons(root: StubElement): StubElement[] {
   return byClass(root, 'bio-status-item')
 }
 
-test('状态项：位于状态文本之后、槽位开关之前；order 升序；data-command 命中', () => {
+test('状态项：leading 项在状态文本之前、普通项之后；order 升序；data-command 命中', () => {
   const { root, shell } = createHarness()
   try {
     const solving = shell.registerStatusItem({
@@ -2187,9 +2187,10 @@ test('状态项：位于状态文本之后、槽位开关之前；order 升序�
     const lock = shell.registerStatusItem({
       id: 'test.model.toggle-lock',
       commandId: 'struct.model.toggle-lock',
-      text: () => '锁定模型',
+      text: () => '锁定',
       tone: () => 'info',
       order: 10,
+      leading: true,
     })
 
     const bar = byClassOne(root, 'bio-status')
@@ -2197,30 +2198,49 @@ test('状态项：位于状态文本之后、槽位开关之前；order 升序�
     const rows = bar.childNodes.filter((node): node is StubElement => node instanceof StubElement)
     assert.deepEqual(
       rows.map((element) => element.className),
-      ['bio-status-text', 'bio-status-items', 'bio-status-toggles'],
-      '状态项容器必须在状态文本之后、槽位开关之前',
+      ['bio-status-leading', 'bio-status-text', 'bio-status-items', 'bio-status-toggles'],
+      'DOM 顺序：leading 容器 → 状态文本 → 常驻项 → 槽位开关',
+    )
+
+    const leadingHost = byClassOne(root, 'bio-status-leading')
+    const itemHost = byClassOne(root, 'bio-status-items')
+    assert.ok(leadingHost !== undefined)
+    assert.ok(itemHost !== undefined)
+    // 两个容器各自只装本分区的项：leading 不因 order 小就混进普通项区，反之亦然。
+    assert.deepEqual(
+      byClass(leadingHost, 'bio-status-item').map((button) => button.textContent),
+      ['锁定'],
+    )
+    assert.deepEqual(
+      byClass(itemHost, 'bio-status-item').map((button) => button.textContent),
+      ['尚未求解'],
     )
 
     const buttons = statusItemButtons(root)
     assert.equal(buttons.length, 2)
-    // order 小的在左：锁定项（10）在求解状态（20）之前，与注册顺序无关。
-    assert.deepEqual(buttons.map((button) => button.textContent), ['锁定模型', '尚未求解'])
+    // DOM 顺序先 leading 后普通项；各自内部再按 order。
+    assert.deepEqual(buttons.map((button) => button.textContent), ['锁定', '尚未求解'])
     assert.equal(buttons[0]!.dataset['command'], 'struct.model.toggle-lock')
     assert.equal(buttons[1]!.dataset['command'], 'struct.analysis.status')
     assert.equal(buttons[0]!.classList.contains('is-info'), true)
     assert.equal(buttons[1]!.classList.contains('is-muted'), true)
-    assert.equal(buttons[0]!.title, '锁定模型', '没给 title 时 tooltip 用文案')
+    assert.equal(buttons[0]!.title, '锁定', '没给 title 时 tooltip 用文案')
+    assert.equal(buttons[0]!.parentNode, leadingHost)
+    assert.equal(buttons[1]!.parentNode, itemHost)
 
-    // 注销：按钮移除，句柄重复点用安全；同 id 可再注册。
+    // 注销：按钮移除，句柄重复点用安全；同 id 可再注册（仍回同一分区）。
     lock.dispose()
     lock.dispose()
     assert.equal(statusItemButtons(root).length, 1)
+    assert.equal(leadingHost.childNodes.length, 0)
     const again = shell.registerStatusItem({
       id: 'test.model.toggle-lock',
-      text: () => '锁定模型',
+      text: () => '锁定',
       order: 10,
+      leading: true,
     })
     assert.equal(statusItemButtons(root).length, 2)
+    assert.equal(leadingHost.childNodes.length, 1, '再注册仍进 leading，不串到普通项区')
     again.dispose()
     solving.dispose()
     assert.equal(statusItemButtons(root).length, 0)
@@ -2234,6 +2254,84 @@ test('状态项：位于状态文本之后、槽位开关之前；order 升序�
       /状态项 id 重复/,
     )
   } finally {
+    shell.destroy()
+  }
+})
+
+test('状态项：leading 区独立按 order 排序；update/dispose/切语言两个容器都生效', () => {
+  const { root, shell } = createHarness()
+  try {
+    let text = '锁定'
+    const leadLate = shell.registerStatusItem({
+      id: 'test.lead.late',
+      text: () => (getLocale() === 'en-US' ? 'Lock' : text),
+      order: 20,
+      leading: true,
+    })
+    const leadEarly = shell.registerStatusItem({
+      id: 'test.lead.early',
+      text: () => (getLocale() === 'en-US' ? 'Unlock' : '解锁'),
+      order: 10,
+      leading: true,
+    })
+    const normal = shell.registerStatusItem({
+      id: 'test.normal',
+      text: () => (getLocale() === 'en-US' ? 'Not solved' : '尚未求解'),
+      order: 5,
+    })
+
+    const leadingHost = byClassOne(root, 'bio-status-leading')
+    const itemHost = byClassOne(root, 'bio-status-items')
+    assert.ok(leadingHost !== undefined)
+    assert.ok(itemHost !== undefined)
+    // leading 内部的 order 5/20 与普通项的 order 5 互不比较。
+    assert.deepEqual(
+      byClass(leadingHost, 'bio-status-item').map((button) => button.textContent),
+      ['解锁', '锁定'],
+    )
+    assert.deepEqual(
+      byClass(itemHost, 'bio-status-item').map((button) => button.textContent),
+      ['尚未求解'],
+    )
+
+    text = '点击解锁'
+    leadLate.update()
+    assert.deepEqual(
+      byClass(leadingHost, 'bio-status-item').map((button) => button.textContent),
+      ['解锁', '点击解锁'],
+      'update() 就地刷新 leading 项',
+    )
+    assert.deepEqual(
+      byClass(itemHost, 'bio-status-item').map((button) => button.textContent),
+      ['尚未求解'],
+      'leading 项的 update 不碰普通项',
+    )
+
+    setLocale('en-US')
+    assert.deepEqual(
+      byClass(leadingHost, 'bio-status-item').map((button) => button.textContent),
+      ['Unlock', 'Lock'],
+      '切语言刷新 leading 容器',
+    )
+    assert.deepEqual(
+      byClass(itemHost, 'bio-status-item').map((button) => button.textContent),
+      ['Not solved'],
+      '切语言刷新普通项容器',
+    )
+
+    leadEarly.dispose()
+    assert.deepEqual(
+      byClass(leadingHost, 'bio-status-item').map((button) => button.textContent),
+      ['Lock'],
+      'dispose() 只移除本分区的一个按钮',
+    )
+    assert.equal(byClass(itemHost, 'bio-status-item').length, 1)
+    leadLate.dispose()
+    normal.dispose()
+    assert.equal(leadingHost.childNodes.length, 0)
+    assert.equal(itemHost.childNodes.length, 0)
+  } finally {
+    setLocale('zh-CN')
     shell.destroy()
   }
 })
