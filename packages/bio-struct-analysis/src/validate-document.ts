@@ -78,6 +78,7 @@ import {
   solidVolumeIssue,
   supportAxesResiduals,
   surfaceBehaviorOf,
+  surfaceCornerCount,
 } from './document.ts'
 import type {
   CaseType,
@@ -563,9 +564,21 @@ function endpointPoint(member: DocumentMember, end: MemberEnd): Point3 | undefin
   return isPoint3(point) ? point : undefined
 }
 
-/** 四角点的运行时守卫：恰好 4 个合法三维点。 */
-function isCorners4(value: unknown): value is readonly [Point3, Point3, Point3, Point3] {
-  return Array.isArray(value) && value.length === 4 && value.every((point) => isPoint3(point))
+/**
+ * 面角点的运行时守卫：**3 或 4** 个合法三维点。
+ *
+ * 三角面（3 点）是 P6.2 新增的合法形状（ADR-0038）；5 个及以上既不是三角面
+ * 也不是四角面，必须让校验器报 `member-corners-missing`——按"最近的形状"
+ * 硬塞会改变面积与刚度。
+ */
+function isSurfaceCorners(
+  value: unknown,
+): value is readonly [Point3, Point3, Point3] | readonly [Point3, Point3, Point3, Point3] {
+  return (
+    Array.isArray(value) &&
+    (value.length === 3 || value.length === 4) &&
+    value.every((point) => isPoint3(point))
+  )
 }
 
 /**
@@ -742,15 +755,16 @@ function cross3(
 }
 
 /**
- * 四边形的 Newell 法向量（未归一化，`|N| = 2×面积`）。
+ * 多边形的 Newell 法向量（未归一化，`|N| = 2×面积`）；三角面 / 四角面通用。
  *
  * 以首点为原点做差：大坐标下直接算 `Σ p_i × p_{i+1}` 会有相消误差，
  * 而平移不改变闭合多边形的 Newell 和。
  */
-function quadNormal(
-  corners: readonly [Point3, Point3, Point3, Point3],
+function polygonNormal(
+  corners: readonly Point3[],
 ): [number, number, number] {
   const origin = corners[0]
+  if (origin === undefined) return [0, 0, 0]
   let nx = 0
   let ny = 0
   let nz = 0
@@ -3383,6 +3397,30 @@ export function validateProjectDocument(
     // 任何计算的 materialId。
     const loadOnly = isSurfaceKind(member.kind) && surfaceBehavior === 'none'
 
+    // ── 三角面只允许 shell（ADR-0038）────────────────────────────
+    // 三角面派生 `shell3`（CST 膜 + DKT 弯曲）；`plate` / `membrane` 是 P4.1 的
+    // 四结点单元、`none` 的 45° 屈服线导荷规则按矩形四边推导，三者都没有三角面
+    // 的实现。这里显式 fail-closed 而不是"把三角面补成四角面"（那会改变面积与
+    // 刚度，且没有任何地方会报错）。
+    if (
+      isSurfaceKind(member.kind) &&
+      surfaceCornerCount(member.corners) === 3 &&
+      surfaceBehavior !== 'shell'
+    ) {
+      add(
+        'member-corners-triangle-behavior-unsupported',
+        `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 corners 只有 3 个（三角面），` +
+          `但 surface.behavior=${formatScalar(surfaceBehavior)}；三角面**只允许 shell**` +
+          '（派生 shell3：CST 膜 + DKT 弯曲）。' +
+          (surfaceBehavior === 'none'
+            ? '只导荷面的 45° 屈服线分配按矩形四边推导，三角面没有对应规则。'
+            : '纯板 / 纯膜是 P4.1 的四结点单元（plate4 / membrane4），三角板膜归 P4.2。') +
+          '请把该面补成 4 个角点（四边形），或把行为改回 shell。',
+        'error',
+        member.id,
+      )
+    }
+
     // ── 端部释放（releases）──────────────────────────────────────
     // 字段是 v4 的可选字段：缺省 = 两端刚接（老文档不需要任何迁移，见
     // DocumentMemberReleases 的格式兼容说明）。一旦给出就必须能被完整解释：
@@ -3947,10 +3985,10 @@ export function validateProjectDocument(
       }
     }
 
-    // ── 面的四角点（面单元 4 个结点 / 只导荷面的四条边）──────────────
-    // 面需要 4 个结点，而 points 契约只有两个角点；corners 是唯一几何来源
-    // （不用"宽度方向"推——那隐含矩形假设）。这里的检查口径与 `derive.ts` 的
-    // `shellCorners` 保持一致：文档层先报出来，用户不必等点"运行分析"才看到。
+    // ── 面的角点（三角面 3 个 / 四角面 4 个）────────────────────────
+    // 面单元需要 3 / 4 个结点，而 points 契约只有两个角点；corners 是唯一几何
+    // 来源（不用"宽度方向"推——那隐含矩形假设）。这里的检查口径与 `derive.ts` 的
+    // `surfaceCorners` 保持一致：文档层先报出来，用户不必等点"运行分析"才看到。
     //
     // surface.behavior = 'none' 的面同样需要 corners：它不派生单元，但导荷要由
     // 四个角点定义四条边，才能把面荷载换算到周边框架上。所以检查保留，只是文案不同。
@@ -3958,30 +3996,33 @@ export function validateProjectDocument(
       if (Array.isArray(member.points) && member.points.length >= 2 && member.points.length !== 2) {
         add(
           'member-points-invalid',
-          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 表示两个**对角角点**，` +
-            `${loadOnly ? '只导荷面也要求' : '派生为 shell4 时也要求'}恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
-            `四个角点请写在 corners 上（沿周边顺序），不要塞进 points。`,
+          `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 表示两个**锚点角点**，` +
+            `${loadOnly ? '只导荷面也要求' : '派生为面单元时也要求'}恰好 2 个，实际 ${formatScalar(member.points.length)}；` +
+            `角点请写在 corners 上（沿周边顺序），不要塞进 points。`,
           'error',
           member.id,
         )
       }
 
       const corners = member.corners
-      if (!isCorners4(corners)) {
+      if (!isSurfaceCorners(corners)) {
         add(
           'member-corners-missing',
           loadOnly
             ? `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）声明了 surface.behavior='none'（只导荷面），` +
                 `但缺少 4 个角点 corners（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
                 '导荷需要用四个角点定义四条边、把面荷载换算成周边梁的线荷载，' +
-                'points 只有两个对角点推不出另外两个。请显式给出 corners，或把 behavior 改回 structural。'
-            : `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为 shell4 需要 4 个角点 corners` +
-                `（沿周边顺序的 4 个三维点，米；实际 ${describeValue(corners)}）；` +
-                'points 只有两个角点，不能靠"宽度方向"推出另外两个——那会隐含面必为矩形的假设。',
+                'points 只有两个角点推不出另外两个。请显式给出 corners，或把 behavior 改回 shell。'
+            : `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）派生为面单元需要 3 或 4 个角点 corners` +
+                `（沿周边顺序，米；实际 ${describeValue(corners)}）：3 个 → shell3（三角面），` +
+                '4 个 → shell4 / plate4 / membrane4（四角面）。' +
+                'points 只有两个角点，不能靠"宽度方向"推出其余角点——那会隐含面必为矩形的假设。',
           'error',
           member.id,
         )
       } else {
+        // 锚点 = corners[0] 与 corners[2]：四角面是"对角角点"（P1 起的既有口径，
+        // 旧文档逐位不变），三角面的 corners[2] 恰好是最后一个角点。同一条公式。
         const firstPoint = endpointPoint(member, 'i')
         const lastPoint = endpointPoint(member, 'j')
         if (
@@ -3994,12 +4035,12 @@ export function validateProjectDocument(
             'member-corners-inconsistent',
             `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 points 与 corners 不一致：` +
               `points 首点 ${formatPoint(firstPoint)} 应等于 corners[0] ${formatPoint(corners[0])}，` +
-              `points 末点 ${formatPoint(lastPoint)} 应等于 corners[2] ${formatPoint(corners[2])}` +
-              `（结点容差 ${NODE_SNAP_TOLERANCE} m）。` +
+              `points 末点 ${formatPoint(lastPoint)} 应等于 corners[2] ` +
+              `${formatPoint(corners[2])}（结点容差 ${NODE_SNAP_TOLERANCE} m）。` +
               (loadOnly
                 ? '虚面导荷的边来自 corners，而构件端点锚点按 points 找结点；两份几何各说各话时锚点会落空。'
-                : '壳结点来自 corners，而构件端点锚点按 points 找结点；两份几何各说各话时支座/荷载会锚到不存在的结点上。') +
-              '请把 points 改成对角角点。',
+                : '面单元结点来自 corners，而构件端点锚点按 points 找结点；两份几何各说各话时支座/荷载会锚到不存在的结点上。') +
+              '请把 points 改成首末角点。',
             'error',
             member.id,
           )
@@ -4009,27 +4050,30 @@ export function validateProjectDocument(
           const next = corners[(index + 1) % corners.length]
           return next !== undefined && nodeKey(corner) === nodeKey(next)
         })
-        const normal = quadNormal(corners)
+        const normal = polygonNormal(corners)
         const doubleArea = Math.hypot(normal[0], normal[1], normal[2])
+        const shape = corners.length === 3 ? '三角面（3 个角点）' : '四个角点'
         if (duplicateEdge >= 0) {
           add(
             'member-corners-degenerate',
             `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 corners 第 ` +
-              `${formatScalar(duplicateEdge + 1)} 个与第 ${formatScalar(((duplicateEdge + 1) % 4) + 1)} 个角点` +
-              `在结点容差（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一结点，壳单元退化。`,
+              `${formatScalar(duplicateEdge + 1)} 个与第 ` +
+              `${formatScalar(((duplicateEdge + 1) % corners.length) + 1)} 个角点` +
+              `在结点容差（${NODE_SNAP_TOLERANCE} m）内重合；派生会把它们合并成同一结点，单元退化。`,
             'error',
             member.id,
           )
         } else if (!Number.isFinite(doubleArea) || doubleArea === 0) {
           add(
             'member-corners-degenerate',
-            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的四个 corners 共线或面积为零` +
-              `（2×面积 = ${formatScalar(doubleArea)}）；壳单元的雅可比会为零，内核必然拒绝。`,
+            `构件 ${formatScalar(member.id)}（${formatScalar(member.kind)}）的 ${shape} 共线或面积为零` +
+              `（2×面积 = ${formatScalar(doubleArea)}）；单元的雅可比会为零，内核必然拒绝。`,
             'error',
             member.id,
           )
-        } else {
-          // 共面性：四个角点到平面（过 corners[0]、法向为 Newell 法向）的距离。
+        } else if (corners.length === 4) {
+          // 共面性只对四角面有意义：三点自然共面（三角壳的 DKT 弯曲按三结点平面
+          // 建立局部系，不存在"翘曲被抹平"这件事）。
           // 容差取"结点容差"与"面积的 1e-6 平方根"的较大者——大板上 CAD 尾差
           // 不应被当成翘曲，而小板上 1 µm 的翘曲也不该放过。
           const planeTolerance = Math.max(NODE_SNAP_TOLERANCE, 1e-6 * Math.sqrt(doubleArea))
