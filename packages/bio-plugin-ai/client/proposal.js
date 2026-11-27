@@ -144,9 +144,10 @@ export function summarizeProposal(proposal) {
     }
   } else if (inferred.length > 0) {
     for (const item of inferred) rows.push({ label: item.field, value: `→ ${item.to}` })
-  } else {
-    rows.push({ label: '字段', value: '（这次调用没有参数）' })
   }
+  // 没有参数**不补一行占位**：无参工具（撤销 / 重做）本来就该只显示影响面，
+  // "（这次调用没有参数）"会让用户以为模型漏了参数却仍可应用（P7.5 的根因之一）。
+  // 真正缺必填参数的调用在 agent 端就被拦下，不会走到提案卡。
 
   rows.push({
     label: '影响',

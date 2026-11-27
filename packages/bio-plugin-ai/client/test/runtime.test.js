@@ -717,3 +717,47 @@ test('DAG 并发：两个无依赖的只读任务同时启动（最多 2 路）�
   assert.equal(runtime.tasks.T2, 'done')
   assert.ok(events.some((event) => event.type === 'plan_done'))
 })
+
+test('系统提示分层：planner / modeler / reviewer 都带结构领域段与动态上下文', async () => {
+  const { handler } = planHandler()
+  const { runtime, requests } = harness({
+    handler,
+    runtimeOptions: {
+      getContext: () => ({
+        workspaceName: 'portal-frame',
+        selectedCount: 2,
+        locked: false,
+        tools: [{ name: 'WRONG.not_the_runtime_table', impact: 'read' }],
+      }),
+    },
+  })
+  runtime.setPlanMode(true)
+  const planned = await runtime.submit('计划模式：给门式刚架加一根梁')
+  assert.equal(planned.status, 'done')
+  await runtime.approvePlan(runtime.planCopy())
+  assert.equal(runtime.planStatus, 'done')
+
+  const calls = requests.map((entry) => entry.request)
+  const systems = calls.map((request) => request.messages?.[0]?.content ?? '')
+  assert.ok(systems.length >= 3, '至少 planner / reviewer / modeler 各一次')
+  for (const system of systems) {
+    assert.match(system, /节点 joint/, '每个角色都要有结构领域段')
+    assert.match(system, /【动态上下文】/)
+    assert.match(system, /工作区：portal-frame/)
+  }
+  const planner = calls.find((request) => request.role === 'planner')
+  assert.ok(planner)
+  const plannerSystem = planner.messages[0].content
+  assert.match(plannerSystem, /规划者/)
+  assert.match(plannerSystem, /struct\.get_document（read）/, '动态上下文列出实际工具')
+  assert.doesNotMatch(
+    plannerSystem,
+    /WRONG\.not_the_runtime_table/,
+    '动态工具目录必须按角色过滤后的工具表取，不能用调用方乱传的清单',
+  )
+  assert.doesNotMatch(plannerSystem, /struct\.update_member（reversible）/, 'planner 只拿到只读工具')
+  const modeler = calls.find((request) => request.role === 'modeler')
+  assert.ok(modeler)
+  assert.match(modeler.messages[0].content, /建模者/)
+  assert.match(modeler.messages[0].content, /struct\.update_member（reversible）/)
+})

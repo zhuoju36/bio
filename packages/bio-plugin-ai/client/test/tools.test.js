@@ -354,3 +354,54 @@ test('订阅：客户端注册表变化会转发（晚挂载的插件工具能�
   assert.ok(changed >= 1)
   assert.equal(tools.list().length, 2)
 })
+
+test('预览：服务端工具走 POST /api/tools/preview，只读、不调用工具执行', async () => {
+  const seen = []
+  const tools = createMergedTools({
+    fetch: async (url, init = {}) => {
+      if (url === '/api/tools') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, tools: [SERVER_TOOL] }) }
+      }
+      if (url === '/api/tools/preview') {
+        const body = JSON.parse(init.body)
+        seen.push(body)
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            name: body.name,
+            preview: {
+              target: '整个模型',
+              changes: [{ field: '平移', to: '(0, 0, 1) m' }],
+              impact: '将平移 2 个构件；一条命令 = 一步撤销',
+            },
+          }),
+        }
+      }
+      throw new Error(`未预期的 URL：${url}`)
+    },
+  })
+  await flush()
+  const preview = await tools.preview('struct.get_document', { limit: 5 })
+  assert.equal(seen.length, 1, '只发一次 preview 请求')
+  assert.deepEqual(seen[0], { name: 'struct.get_document', arguments: { limit: 5 } })
+  assert.equal(preview.target, '整个模型')
+  assert.match(preview.impact, /2 个构件/)
+})
+
+test('预览：未知工具 / 客户端注册表不支持 / 网络失败都返回 undefined（不挡住提案）', async () => {
+  const tools = createMergedTools({
+    registry: fakeRegistry([CLIENT_TOOL]),
+    fetch: async (url) => {
+      if (url === '/api/tools') {
+        return { ok: true, status: 200, json: async () => ({ ok: true, tools: [SERVER_TOOL] }) }
+      }
+      throw new Error('网络坏了')
+    },
+  })
+  await flush()
+  assert.equal(await tools.preview('struct.not_exists', {}), undefined)
+  assert.equal(await tools.preview('cad.get_state', {}), undefined)
+  assert.equal(await tools.preview('struct.get_document', {}), undefined)
+})

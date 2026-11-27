@@ -578,6 +578,11 @@ async function readBody(request: import('node:http').IncomingMessage): Promise<s
   return (await readBodyBytes(request)).toString('utf8')
 }
 
+/** 普通对象守卫（排除 null / 数组）；路由层解析请求体后判 action 用。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 /** 原始字节：列式二进制通道用。 */
 async function readBodyBytes(request: import('node:http').IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = []
@@ -597,7 +602,8 @@ function json(response: import('node:http').ServerResponse, status: number, payl
 }
 
 /**
- * 服务端锁的 HTTP 兜底：锁定态下写文档路由一律 409。
+ * 服务端锁的 HTTP 兜底：锁定态下写文档路由默认 409；P7.5 的几何移动
+ * （`nodes.move` / `members.translate`）用 422（与 groups / dxf-apply 同约定）。
  *
  * 与 AI 工具里的 `model-locked` 同一口径（可操作文案）。409 而非 403：请求
  * 本身合法，只是当前状态不允许；解锁后重试即可。
@@ -608,9 +614,10 @@ function respondModelLocked(
   response: import('node:http').ServerResponse,
   session: DocumentSession,
   action: string,
+  status: 409 | 422 = 409,
 ): boolean {
   if (!session.locked) return false
-  json(response, 409, {
+  json(response, status, {
     error: {
       code: 'model-locked',
       message:
@@ -1092,6 +1099,72 @@ async function handleRequest(
       })
       // 领域失败（参数问题 / 未求解 / 结果过期）走 200：AI 循环要读 issues 自修正。
       json(response, 200, toGatewayResponse(resolved.name, outcome))
+      return
+    }
+
+    /**
+     * 提案预览（P7.5）：`POST /api/tools/preview { name, arguments }`。
+     *
+     * 只读：调用工具的 `preview(args)` 拿"会改什么"（目标 / 逐项变更 / 影响文案），
+     * **不执行工具、不写文档、不占撤销步**。确认闸门在这里不适用——预览本身没有
+     * 副作用；它只借用 `resolveToolCall` 的工具存在性 / 能力 / 参数形状校验。
+     * 没有声明 preview 的工具返回 `preview:null`，客户端退化为按参数罗列。
+     */
+    if (url.pathname === '/api/tools/preview') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/tools/preview 只接受 POST（请求体 {"name":"…","arguments":{}}）。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'invalid-json',
+            message: '请求体不是合法 JSON；需要 {"name":"struct.translate_members","arguments":{}}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const base = isRecord(payload) ? payload : {}
+      // 预览不是执行：`confirmed:true` 只用于绕过"变更类必须先确认"这道闸门，
+      // 让只读的 preview 能拿到参数；工具的执行体不会被调用。
+      const resolved = resolveToolCall({ ...base, confirmed: true }, host.bio.tools.list(), capabilities)
+      if (!resolved.ok) {
+        json(response, resolved.status, {
+          error: {
+            code: resolved.code,
+            message: resolved.message,
+            ...(resolved.field === undefined ? {} : { field: resolved.field }),
+          },
+        })
+        return
+      }
+      if (resolved.tool.preview === undefined) {
+        json(response, 200, { ok: true, name: resolved.name, preview: null })
+        return
+      }
+      let preview: unknown
+      try {
+        preview = resolved.tool.preview(resolved.args) ?? null
+      } catch (error) {
+        json(response, 200, {
+          ok: false,
+          name: resolved.name,
+          error: { code: 'preview-failed', message: error instanceof Error ? error.message : String(error) },
+        })
+        return
+      }
+      json(response, 200, { ok: true, name: resolved.name, preview })
       return
     }
 
@@ -2815,8 +2888,8 @@ async function handleRequest(
 
     // ── 3D 点画：构件 / 孤立结点 / 支座 / Link 的编辑端点 ───────────
     //
-    //   POST /api/struct/members     { action:'create'|'update'|'remove', member?, id? }
-    //   POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
+    //   POST /api/struct/members     { action:'create'|'update'|'remove'|'translate', member?, id?, ids?, delta? }
+    //   POST /api/struct/nodes       { action:'create'|'remove'|'move', point?, index?, from?, delta? }
     //   POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
     //   POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
     //   POST /api/struct/rigid-links { action:'create'|'update'|'remove', rigidLink?, id?, patch? }
@@ -2857,8 +2930,6 @@ async function handleRequest(
         })
         return
       }
-      // 服务端锁兜底：即使客户端漏了守卫，也不能在锁定态写文档。
-      if (respondModelLocked(response, documentSession, '编辑模型')) return
       const body = await readBody(request)
       let payload: unknown
       try {
@@ -2867,6 +2938,18 @@ async function handleRequest(
         json(response, 400, {
           error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
         })
+        return
+      }
+      // 服务端锁兜底：即使客户端漏了守卫，也不能在锁定态写文档。
+      //
+      // P7.5 的几何移动按「参数合法、只是会话不可写」的约定返回 **422**
+      // （与 groups / dxf-apply 一致）；原有 create/update/remove 保持 409
+      // （P89 契约，p104 验收钉住）。同一个路由因此要先解析 action 再判锁。
+      const action = isRecord(payload) ? payload['action'] : undefined
+      const geometryMove =
+        (url.pathname === '/api/struct/nodes' && action === 'move') ||
+        (url.pathname === '/api/struct/members' && action === 'translate')
+      if (respondModelLocked(response, documentSession, '编辑模型', geometryMove ? 422 : 409)) {
         return
       }
       const service = host.ctx.structAnalysis

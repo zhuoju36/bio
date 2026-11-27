@@ -86,6 +86,7 @@ export function createMergedTools(options = {}) {
           : null
   const url = typeof options.url === 'string' ? options.url : '/api/tools'
   const callUrl = url.endsWith('/tools') ? `${url}/call` : '/api/tools/call'
+  const previewUrl = url.endsWith('/tools') ? `${url}/preview` : '/api/tools/preview'
   const signal = options.signal
 
   /** 服务端工具条目（已按 `/api/tools` 的响应形状归一）。 */
@@ -337,6 +338,40 @@ export function createMergedTools(options = {}) {
         bySource.set(entry.name, serverFunction(entry))
       }
       return [...bySource.values()]
+    },
+
+    /**
+     * 提案预览：**只读**，不执行工具。
+     *
+     * 服务端工具走 `POST /api/tools/preview`；客户端注册表有 `preview` 时直接调。
+     * 任何失败都返回 `undefined`——提案卡退化为"按参数罗列"，不能因为预览坏了
+     * 就挡住一次合法的变更确认。
+     */
+    async preview(name, args) {
+      const entry = merged().find((candidate) => candidate.name === name)
+      if (entry === undefined) return undefined
+      if (entry.source === 'client') {
+        if (registry === null || typeof registry.preview !== 'function') return undefined
+        try {
+          return await registry.preview(name, args)
+        } catch {
+          return undefined
+        }
+      }
+      if (fetchImpl === null) return undefined
+      try {
+        const response = await fetchImpl(previewUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ name, arguments: args ?? {} }),
+          ...(signal === undefined ? {} : { signal }),
+        })
+        const payload = await response.json().catch(() => null)
+        if (response?.ok !== true || !isRecord(payload)) return undefined
+        return isRecord(payload['preview']) ? payload['preview'] : undefined
+      } catch {
+        return undefined
+      }
     },
 
     async call(name, args, callOptions = {}) {

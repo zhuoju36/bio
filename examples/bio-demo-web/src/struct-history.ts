@@ -206,6 +206,12 @@ function membersLabel(
     if (id === undefined) return `修改构件${field === undefined ? '' : `的${field}`}`
     return `修改${entityRef('构件', id, name)}的${field ?? '属性'}`
   }
+  if (action === 'translate') {
+    const ids = payload?.['ids']
+    return Array.isArray(ids) && ids.length > 0
+      ? `平移 ${ids.length} 个构件`
+      : '整体平移模型'
+  }
   return '修改构件'
 }
 
@@ -216,6 +222,14 @@ function nodesLabel(action: string | undefined, payload: Record<string, unknown>
     typeof index === 'number' && Number.isInteger(index) && index >= 0 ? `#${index}` : ''
   if (action === 'create') return '新建节点'
   if (action === 'remove') return `删除节点${indexText === '' ? '' : ` ${indexText}`}`
+  if (action === 'move') {
+    const from = payload?.['from']
+    const text =
+      Array.isArray(from) && from.length === 3
+        ? `(${from.map((value) => (typeof value === 'number' ? String(Number(value.toPrecision(6))) : '?')).join(', ')})`
+        : ''
+    return `移动节点${text === '' ? '' : ` ${text}`}`
+  }
   return '修改节点'
 }
 
