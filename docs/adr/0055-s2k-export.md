@@ -1,0 +1,203 @@
+# ADR-0055 SAP2000 `.s2k` 导出——以导入器为契约的 TABLE 文本、形状映射与单位反算
+
+- 状态：**accepted（P7.18，2026-11-27）**
+- 关联：[ADR-0053](0053-s2k-import.md)（S2K 导入：TABLE 解析、单位白名单、局部轴换算）、
+  [ADR-0017](0017-struct-core-and-specializations.md)（文档层 SI / 实体 id / 引用化截面）、
+  [ADR-0037](0037-dxf-export.md)（DXF 导出：只读命令 + 直接下载的范式）、
+  [ADR-0045](0045-frame-surface-sections-split.md)（框架 / 面截面两个集合）、
+  [ADR-0035](0035-generic-explicit-groups.md)（通用显式编组：成员挂对象侧）
+- 设计：[docs/p7.18-sap2000-s2k-export.md](../p7.18-sap2000-s2k-export.md)
+- 交付：`examples/bio-demo-web/src/s2k-export.ts`（纯函数 / 请求）、
+  `examples/bio-demo-web/src/s2k-import.ts`（新增 Rectangular / Circle / I-Wide Flange 读回）、
+  `examples/bio-demo-web/server.ts`（`POST /api/struct/export-s2k`）、
+  `packages/bio-plugin-struct-workbench/client/s2k-export-dialog.js` + `file-commands.js`（命令与对话框）、
+  `docs/ui-mockups/real/p146-acceptance.mjs`（真机验收）、
+  `docs/p7.18-s2k-export-delivery.md`（交付说明）
+
+## 背景
+
+P7.17 完成了 `.s2k` 导入（ADR-0053）。本期要求反过来：把当前 `ProjectDocument`
+（SI）写成 SAP2000 可打开的 `.s2k` 文本，并在演示应用里提供命令 / 对话框 / 下载。
+
+**核心验收是 round-trip**：导出的文本必须能被**本仓库的导入器**重新导入，
+几何 / 材料 / 截面 / 支座 / 释放 / β / 荷载 / 编组不丢失、不悄悄变形。
+因此全部格式决策的**第一顺位**不是"某个 SAP 版本的文档怎么写"，而是
+"P7.17 的导入器实际读哪些表名 / 键名、怎么换算"。
+
+样例 `samples/shantou.s2k`（35 MB，用户提供、`samples/` 已 gitignore、不入库）
+仍是唯一的真实格式参照。
+
+## 决策
+
+### D1 表名 / 列名以**导入器实际读取的键**为唯一契约
+
+导出 19 张 SAP 完整表名的表（`MATERIAL PROPERTIES 01 - GENERAL`、
+`FRAME RELEASE ASSIGNMENTS 1 - GENERAL`、`GROUPS 1 - DEFINITIONS` 等）：
+
+| 表 | 键（导出 → 导入器读回） |
+|---|---|
+| `PROGRAM CONTROL` | `ProgramName` / `Version` / `CurrUnits` |
+| `JOINT COORDINATES` | `Joint` / `CoordSys` / `CoordType` / `XorR` / `Y` / `Z` / `GlobalX` / `GlobalY` / `GlobalZ` |
+| `CONNECTIVITY - FRAME` | `Frame` / `JointI` / `JointJ` / `IsCurved=No` / `Length` |
+| `CONNECTIVITY - AREA` | `Area` / `NumJoints` / `Joint1…Joint4` |
+| `MATERIAL PROPERTIES 01 - GENERAL` | `Material` / `Type` / `SymType` / `TempDepend` |
+| `MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES` | `Material` / `E1` / `G12` / `U12` / `A1` / `UnitMass` / `UnitWeight` |
+| `FRAME SECTION PROPERTIES 01 - GENERAL` | `SectionName` / `Material` / `Shape` / `t3` / `t2` / `tw` / `tf` / `Area` / `TorsConst` / `I33` / `I22` / `AS2` / `AS3` / `S33` / `S22` / `Z33` / `Z22` |
+| `AREA SECTION PROPERTIES` | `Section` / `Material` / `Thickness` / `BendThick` / `Type` |
+| `FRAME / AREA SECTION ASSIGNMENTS` | `Frame` / `AnalSect` / `DesignSect` / `MatProp`；`Area` / `Section` / `MatProp` |
+| `JOINT RESTRAINT ASSIGNMENTS` | `Joint` / `U1…R3=Yes/No` |
+| `FRAME RELEASE ASSIGNMENTS 1 - GENERAL` | `Frame` / `PI…M3J` / `PartialFix=No` |
+| `FRAME LOCAL AXES ASSIGNMENTS 1 - TYPICAL` | `Frame` / `Angle`（度）/ `AdvanceAxes=No` |
+| `LOAD PATTERN DEFINITIONS` | `LoadPat` / `DesignType` / `SelfWtMult` |
+| `JOINT LOADS - FORCE` | `Joint` / `LoadPat` / `CoordSys=GLOBAL` / `F1…M3` |
+| `FRAME LOADS - DISTRIBUTED` | `Frame` / `LoadPat` / `CoordSys=Local` / `Type=Force` / `Dir=2\|3` / `DistType=RelDist` / `RelDistA/B` / `FOverLA/B` |
+| `AREA LOADS - UNIFORM` | `Area` / `LoadPat` / `CoordSys` / `Dir` / `UnifLoad` |
+| `GROUPS 1 - DEFINITIONS` / `GROUPS 2 - ASSIGNMENTS` | `GroupName`；`GroupName` / `ObjectType` / `ObjectLabel` |
+
+表名带 ` - 后缀` 仍能被导入器的 `s2kTableOf`（按 `名字 -` 前缀匹配）读回；
+`MATERIAL PROPERTIES 01` 等无后缀名在 SAP 里并不存在，所以不为了"看起来短"
+而写非标准名。
+
+**被否**：按某个 SAP 版本的列序写裸列、不写后半段列。导入器按 token 读键，
+列序无关；但缺列（如 `I33`）会让 `propertiesFromRow` 静默丢掉特性，进而让
+round-trip 丢刚度。
+
+### D2 单位：复用导入器的 `unitScaleOf`，导出是"SI ÷ 同一批因子"
+
+文件单位支持 `N, m, C` 与 `N, mm, C`（与导入器白名单一致）。导出不另写一份
+换算表，而是调用 `unitScaleOf` 拿到 `lengthToM / areaToM2 / inertiaToM4 /
+modulusToPa / lineLoadToNm / …`，把 SI 值**除以**这些因子：
+
+| 量 | 导出（SI ÷） |
+|---|---|
+| 坐标 / 长度 / 厚度 | `lengthToM` |
+| 面积 / 剪切面积 | `areaToM2` |
+| 惯性矩 / 扭转常数 | `inertiaToM4` |
+| 截面模量 S / Z | `sectionModulusToM3` |
+| E / G | `modulusToPa` |
+| 力 / 力矩 | `1` / `momentToNm`（力单位恒 N） |
+| 线荷载 | `lineLoadToNm` |
+| 面荷载 | `surfaceLoadToNm2` |
+| 质量密度（`UnitMass`） | `unitMassToKgM3` |
+| 重量密度（`UnitWeight`） | `unitWeightToNm3`（密度 × g） |
+
+数值写 12 位有效数字（去尾零），远高于验收要求的 6 位；round-trip 实测相对
+误差 ~1e-12。文件头 `File … was saved on export by bio …` **不写真实时间**，
+同一份文档两次导出逐字节一致（便于比对 / 缓存）。
+
+密度同时写 `UnitMass` 与 `UnitWeight`（两者一致，导入器优先 `UnitMass`）；
+材料 `G12` 由 `E/(2(1+ν))` 反算（导入器不读，SAP 需要）。
+
+**被否**：在导出层再写一份"SI → 工程单位"的因子表。两处因子表必然漂移，
+一处写错就会出现"导出的模型静默差 1000 倍"。
+
+### D3 形状：五个列语义确定的原生形状 + SD Section 回退
+
+| 文档 shape | SAP Shape | 列 |
+|---|---|---|
+| `ring` | `Pipe` | t3=d, tw=t |
+| `box` | `Box/Tube` | t3=h, t2=b, tw=t, tf=t |
+| `rect` | `Rectangular` | t3=h, t2=b |
+| `circle` | `Circle` | t3=d |
+| 等翼缘 `h` | `I/Wide Flange` | t3=h, t2=b, tw, tf |
+
+其余（`channel` / `tee` / `angle` / `zed` / `polygon` / `composite`、
+**不等翼缘 `h`**、原生几何不成立的回退）一律写 `SD Section` +
+完整特性列（`Area/TorsConst/I33/I22/I23/AS2/AS3/S33/S22/Z33/Z22`）。
+
+理由：
+
+- 只有这五个形状有**真实样例或 SAP 标准列语义**作依据；`channel/tee/angle`
+  的 `t2/t3/tw/tf` 确切含义没有可靠依据，猜错会静默改变截面几何；
+- SD 行**刚度等价**（特性权威），SAP 仍能算；代价是 SAP 里显示为
+  "Section Designer 截面"而不是真实轮廓——这与 P7.17 导入 SD 时"显示用等效圆"
+  是同一个已知折衷；
+- SD 行的 `Area/TorsConst/I33/I22` 四项必须齐全且为正，否则导入器
+  `propertiesFromRow` 会跳过整条截面（round-trip 丢截面）。所以**特性算不出时
+  跳过截面并警告**，不写半截行；
+- 原生形状几何不成立（圆管 `2t ≥ d`、箱形 `2t ≥ min(b,h)`、H 形
+  `h − 2tf ≤ 0`）时回退 SD；若也没有特性，跳过该截面与引用它的构件。
+
+截面特性优先用 `section.properties`（用户 / 库给的权威值），缺失时用
+`section-shapes.ts` 的内置形状注册表算；`composite` 缺 `properties` 时用
+"第一个引用它的构件的材料"作参考模量计算并说明（同一截面被不同材料引用时
+只能取一个快照）。
+
+**被否**：给 `channel/tee/angle` 写原生 SAP Shape。列语义无依据，且本期导入器
+也不需要读回（round-trip 走 SD 即可）；为"看起来像原生截面"冒静默改刚度的风险
+不划算。
+
+### D4 荷载：按导入器的方向定义**反解**
+
+导入器（ADR-0053 D4）把 SAP 的局部 2/3 轴按 `beta` 旋转后投影到文档的
+几何 `local-y/z`；导出的线荷载必须按同一公式反解，一条文档线荷载可能拆成
+两条 SAP 行：
+
+- 水平构件（`hypot(e1.x, e1.y) > 1e-9`，与导入器 `sapDefaultBasis` 同判据）：
+  `Dir=2` 的值 = `−q_y·sinβ + q_z·cosβ`，`Dir=3` 的值 =
+  `−q_y·cosβ − q_z·sinβ`；
+- 竖直构件：默认基是 `SAP2=+u`、`SAP3=+v`，反解为
+  `Dir=2 = q_y·cosβ + q_z·sinβ`、`Dir=3 = −q_y·sinβ + q_z·cosβ`。
+
+重导入后按 `pattern + 构件 + direction` 求和，与原文档一致（单条荷载可能变成
+两条分量荷载，但合力相同）。只支持 `local-y` / `local-z`：`global-*` 与
+`local-x` 整条跳过并计数（文档派生也拒绝这些方向，不静默截断）。
+
+面荷载：`global-Z` → `Dir=Gravity`，`UnifLoad = −q / surfaceLoadToNm2`
+（导入器对 Gravity 取负号）；`local-z` → `CoordSys=Local`、`Dir=3`、
+`UnifLoad = q / surfaceLoadToNm2`。其它方向跳过并计数。
+
+节点力六个分量直写 `CoordSys=GLOBAL`。荷载样式只导出
+`dead/live/wind/snow/seismic/temperature`（`DesignType=Dead/Live/Wind/Snow/
+Quake/Temperature`）；`prestress` / `moving` 整条样式与其荷载跳过（SAP 的
+DesignType 没有对应机制，导入器也不接受）。
+
+### D5 支座 / 释放 / β
+
+- **支座**：按构件端点 / 面角点的坐标合并成 joint（`nodeKey` 容差与导入器一致），
+  同一坐标多个支座按掩码**并集**写一行（与导入器对重复 joint 的处理一致）。
+  `supportPresetFixed` 解析 preset（`fixed/pinned/roller/one-way`）；
+  `spring`（掩码 0）、沉降、局部轴、弹簧刚度都**跳过 / 警告**：s2k 的
+  `JOINT RESTRAINT` 只能表达固定掩码。
+- **释放**：只有确实有释放的框架写行；两端 6 自由度按导入器的 `RELEASE_KEYS`
+  映射（`PI→ux … M3J→rz`），键名本身带端点（不能把两端数组混查）。
+  两端同时释放同一平动 / 扭转（机构）跳过该构件的释放并计数。
+- **β**：只对 `β ≠ 0` 写 `Angle`（弧度 → 度）；β=0 不写行（导入器也归一成
+  "没有 β"）。
+
+### D6 排除项：逐类 warning + 计数，不写"看起来对"的近似
+
+**不导出**：体块（solid）、Link、刚性连接、只导荷面（`surface.behavior='none'`）、
+变截面（taper，不写半截 `Nonprismatic`）、工况 / 组合、孤立节点。
+
+变截面构件**整根跳过**而不是当常截面写：写常截面会让"看起来正常、刚度不对"，
+这是比"少一根梁"更坏的失败模式。
+
+刚臂偏移 / 集中塑性铰 / 支座弹簧 / 沉降 / 局部轴 / 编组的节点成员：**保留能
+表达的部分 + 明确警告**（例如刚臂偏移仍写几何，但 SAP 侧没有偏移；编组只写
+Frame/Area 成员）。
+
+### D7 只读命令 + 请求语义
+
+`POST /api/struct/export-s2k`，请求 `{ units?: 'm'|'mm' }`：
+
+- 200 `{ ok:true, format:'s2k', filename, text, bytes, stats, bbox, warnings,
+  skipped, notes }`；`text` 是 UTF-8 文本（不 base64），`bytes` 是 UTF-8 字节数；
+- **锁定态 / 求解中照常导出**（只读，不写文档、不占撤销栈）；`locked` 参数
+  只用于把这条决策显式化并由单测钉住；
+- 400：请求体非对象 / `units` 非法；409：没有打开文档；422：空模型
+  （`s2k-nothing-to-export`，带 skipped 明细）；503：profile 没装配工作台；
+- 请求体只是选项（几百字节），1 MB 上限只挡畸形请求。
+
+## 后果 / 遗留
+
+1. **SAP 侧未做真机打开验证**（本机无 SAP2000）。round-trip 以本仓库导入器为准；
+   表名 / 键名 / 数值都按导入器契约写，但"SAP 能打开且几何完全一致"只能由
+   有 SAP 的用户最终确认。
+2. SD Section 回退在 SAP 里显示为 Section Designer 截面；形状不是真实轮廓，
+   刚度由特性列保证。
+3. `channel/tee/angle` 的原生 SAP 列语义未核实，本期不写原生形状。
+4. 线荷载在 β≠0 时会拆成两条 SAP 行；重导入后是两条分量荷载（合力一致）。
+5. 支座 / 节点力在重导入时按"同一节点上构件 id 最小、i 端优先"重新锚定，
+   `target.member/end` 可能变化（文档层语义是节点约束，约束本身不变）。
+6. 编组节点成员（`Group.nodeRefs`）与工况 / 组合不在导出范围。
