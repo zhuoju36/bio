@@ -124,6 +124,7 @@ CTO 定接口 → 派开发（worktree + 分支 + 文件所有权）
 | T14 | 圆角修正：`h`/`channel`/`tee`/`angle` 增加可选 `r`，缩小与 GB 规格表 2–5% 的系统偏差 | 0019 | — | ⏳ |
 | T15 | 复合材料截面（期 1）：`SectionDef.parts` + 换算截面（钢管混凝土/钢骨混凝土） | 0019 | — | ⏳ 需契约演进 |
 | T16 | 派生指纹 v5→v6 已做；`principalAngle` 在适配层的**完整**应用（需内核支持任意截面轴） | 0017 §六 | — | ⏳ 等内核 |
+| T17 | 时程结果保留策略：按工况选择「每一步 / 仅最后一步」（SAP Results Saved 同类）；峰值始终保留，策略不进 inputHash | 0026 | — | ⏳ 设计已记录（[time-history-result-retention.md](time-history-result-retention.md)） |
 
 ---
 
