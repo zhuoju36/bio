@@ -1033,6 +1033,32 @@ test('面截面对话框：编辑已有面截面，自动名随厚度同步后�
   assert.deepEqual(calls.savedSectionCategories, ['surface'])
 })
 
+test('面截面对话框：空清单新建时保持面截面口径（形状就绪后仍是面）', async () => {
+  const doc = createStubDocument()
+  const store = createDefinitionsStore()
+  store.state.frameSections = []
+  store.state.surfaceSections = []
+  const { source, calls } = createSource(store)
+  const { api } = makeApi(doc, source)
+  const handle = openSectionDialog(api, { source, shapes: [rectSpec()], category: 'surface' })
+  await flush()
+  await flush()
+
+  // 形状注册表加载完成后重建草稿：类别不能被重置成框架。
+  assert.equal(findByClass(handle.root, 'defs-param').length, 0, '不应出现形状参数行')
+  assert.equal(byClass(handle.root, 'defs-group-surface').hidden, false)
+  typeInto(byClass(handle.root, 'defs-surface-thickness'), '120')
+  assert.equal(byClass(handle.footer, 'defs-confirm').disabled, false)
+  byClass(handle.footer, 'defs-apply').dispatch('click')
+  await flush()
+
+  assert.deepEqual(calls.saveSection[0], {
+    action: 'create',
+    section: { name: '面 120', params: { thickness: 0.12 } },
+  })
+  assert.deepEqual(calls.savedSectionCategories, ['surface'])
+})
+
 test('面截面对话框：服务端拒绝时 footer 显示原因、窗口不关闭', async () => {
   const doc = createStubDocument()
   const store = createDefinitionsStore()
