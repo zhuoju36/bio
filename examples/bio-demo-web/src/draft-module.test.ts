@@ -36,7 +36,7 @@ import {
   profileNeedsCad,
   resolveDraftModule,
 } from './draft-module.ts'
-import { CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+import { ARCH_SCHEME_PROFILE, CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
 
 /** 临时目录 + 一个真实 `.js` 文件；测试结束清理。 */
 function tempModule(t: { after: (fn: () => void) => void }): {
@@ -50,8 +50,10 @@ function tempModule(t: { after: (fn: () => void) => void }): {
   return { dir, modulePath }
 }
 
-test('profileNeedsCad：struct 不需要 CAD，cad-only 需要', () => {
+test('profileNeedsCad：struct / arch-scheme 不需要 CAD，cad-only 需要', () => {
   assert.equal(profileNeedsCad(STRUCT_PROFILE), false)
+  // arch-scheme 只装三维 CAD：不要求 draft-io，也不受 DRAFT_MODULE 预检影响。
+  assert.equal(profileNeedsCad(ARCH_SCHEME_PROFILE), false)
   assert.equal(profileNeedsCad(CAD_ONLY_PROFILE), true)
 })
 

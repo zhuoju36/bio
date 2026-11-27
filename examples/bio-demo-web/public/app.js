@@ -768,6 +768,11 @@ async function assemble() {
   // 插件装配前把 profile 挂到 facade：CAD 用它决定是否注册自己的功能区页签。
   api.profile = profile
 
+  // AI 槽是外壳**常驻**的 38px 输入条（见 bio-ui 的 slotVisible 注释），不会因为
+  // 没有 AI 插件自动消失。arch-scheme 明确"不含 AI"：没有 ai 能力时显式隐藏，
+  // 否则界面会留一个点了没反应的输入框（看起来像 AI 插件坏了）。
+  if (profile.capabilities?.ai !== true) shell.setSlotVisible('ai', false)
+
   const subtitle = document.querySelector('.bio-rail-subtitle')
   if (subtitle) subtitle.textContent = `Building-in-One · ${profile.profile.name}`
   document.title = `bio · ${profile.profile.name}`

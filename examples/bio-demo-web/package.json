@@ -12,6 +12,7 @@
     "@zhuoju36/bio-i18n": "workspace:*",
     "@zhuoju36/bio-plugin-ai": "workspace:*",
     "@zhuoju36/bio-plugin-cad": "workspace:*",
+    "@zhuoju36/bio-plugin-cad3d": "workspace:*",
     "@zhuoju36/bio-plugin-files": "workspace:*",
     "@zhuoju36/bio-plugin-struct": "workspace:*",
     "@zhuoju36/bio-plugin-struct-tools": "workspace:*",
@@ -19,10 +20,12 @@
     "@zhuoju36/bio-plugin-struct-workbench": "workspace:*",
     "@zhuoju36/bio-sdk": "workspace:*",
     "@zhuoju36/bio-settings": "workspace:*",
+    "@zhuoju36/bio-solid": "workspace:*",
     "@zhuoju36/bio-struct-analysis": "workspace:*",
     "@zhuoju36/bio-struct-from-draft": "workspace:*",
     "@zhuoju36/bio-struct-model": "workspace:*",
     "@zhuoju36/bio-struct-solver-femrs": "workspace:*",
+    "opencascade.js": "1.1.1",
     "three": "^0.187.0"
   },
   "scripts": {

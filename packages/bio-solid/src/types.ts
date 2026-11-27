@@ -1,0 +1,333 @@
+/**
+ * 三维实体内核契约（L2 基础专业）。
+ *
+ * 定位见 [ADR-0054](../../../docs/adr/0054-occt-wasm-first-3d-cad-kernel.md)：
+ * 浏览器只收网格、边线与拾取 ID；精确 B-Rep 在内核（先 wasm worker，
+ * 后续可换原生 OCCT）里，bio 上层只依赖本契约。
+ *
+ * 三条硬约束：
+ *
+ *  1. **不暴露第三方类型**。这里的 `MeshData` / `MassProperties` 是 bio 自己的
+ *     表示，不是 OCCT 的 `TopoDS_Shape` / `GProp_GProps`。换内核不改契约。
+ *  2. **单位一律 SI（米、平方米、立方米、千克）**。工程单位换算在 UI 层。
+ *  3. **边界是字节/JSON**。`Uint8Array` 只出现在 import/export 的字节边界；
+ *     HTTP 层负责 base64（见 `base64.ts`）。契约不依赖 DOM，也不依赖 Node。
+ */
+
+/**
+ * 三维点 / 向量：`[x, y, z]`（米）。
+ *
+ * 用定长元组而不是 `{x,y,z}`：网格与射线都是列式数据，
+ * 元组能直接展开成三个数，跨 JSON / TypedArray 边界时不会出现字段名漂移。
+ */
+export type Vec3 = readonly [number, number, number]
+
+/**
+ * 内核会话里的实体 id（**不是**文档层实体 id）。
+ *
+ * 由内核分配、在 dispose 之前唯一。文档层要持久化的是 STEP/IGES/BREP
+ * 字节或特征参数，不是这个 id——把会话 id 写进文档会让重开文档后引用悬空。
+ */
+export type BodyId = string
+
+/** 内核错误码。HTTP 层按它决定 400/404/422/503（见 `errors.ts`）。 */
+export const SOLID_ERROR_CODES = [
+  /** 内核不可用：缺少 wasm / 加载失败 / 被显式禁用。HTTP 503。 */
+  'solid-kernel-unavailable',
+  /** worker 崩溃（wasm trap / OOM 退出），请求可重试。HTTP 503。 */
+  'solid-kernel-crashed',
+  /** 单操作超时（主线程终止 worker 隔离）。HTTP 503。 */
+  'solid-timeout',
+  /** wasm 线性内存超过预算，拒绝继续建体。HTTP 503。 */
+  'solid-memory-limit',
+  /** 请求参数不合法（缺字段 / 非有限数 / 未知枚举）。HTTP 400。 */
+  'solid-invalid-parameter',
+  /** body 不存在或已 dispose。HTTP 404。 */
+  'solid-body-not-found',
+  /** 内核操作失败（布尔失败、形状为空、OCCT 异常）。HTTP 422。 */
+  'solid-operation-failed',
+  /** 导入失败（文件损坏 / 格式不匹配）。HTTP 422。 */
+  'solid-import-failed',
+  /** 导出失败。HTTP 422。 */
+  'solid-export-failed',
+  /** 该格式在本期不支持（例如 STL 导入）。HTTP 400。 */
+  'solid-unsupported-format',
+  /** 导入原始字节超过上限。HTTP 413（HTTP 层）/ 400（worker 层）。 */
+  'solid-too-large',
+  /** 网格结构不自洽（内核 bug 或调用方改了网格）。HTTP 422。 */
+  'solid-invalid-mesh',
+  /** worker 忙 / 队列请求过多。HTTP 503。 */
+  'solid-worker-busy',
+] as const
+
+/** 内核错误码。 */
+export type SolidErrorCode = (typeof SOLID_ERROR_CODES)[number]
+
+/**
+ * 结构化内核错误。
+ *
+ * 它是**值**不是 `Error` 子类：契约要在 worker / HTTP / 浏览器之间原样传输，
+ * `Error` 的 stack 跨结构化克隆会丢，子类也无法在 JSON 里辨识。
+ */
+export interface SolidKernelError {
+  readonly code: SolidErrorCode
+  readonly message: string
+  /** 出错的请求字段（`size`、`bodyId`、`format` …），便于前端定位。 */
+  readonly field?: string
+}
+
+/** 轴对齐包围盒（米）。 */
+export interface SolidBBox {
+  readonly min: Vec3
+  readonly max: Vec3
+}
+
+/**
+ * 质量属性。
+ *
+ * - `volume` / `area` 来自 OCCT 的 `GProp_GProps`（B-Rep 精确积分，
+ *   不受网格容差影响）；
+ * - `inertia` 是**关于质心**的 3×3 惯性矩阵，行主序 9 个数，单位 kg·m²；
+ *   只有需要时才算（`query.mass` 的 `withInertia` 未开时省略）。
+ */
+export interface MassProperties {
+  readonly volume: number
+  readonly area: number
+  readonly centroid: Vec3
+  readonly inertia?: readonly number[]
+  readonly bounds: SolidBBox
+}
+
+/** 网格细节层次。调用方只给 LOD 时由内核映射成 chord/angle。 */
+export const TESSELLATION_LODS = ['coarse', 'medium', 'fine'] as const
+export type TessellationLod = (typeof TESSELLATION_LODS)[number]
+
+/**
+ * 网格化参数。
+ *
+ * - `chord`：线性偏差（米）。曲面到弦的最大距离，越小越细；
+ * - `angle`：角度偏差（弧度）。相邻三角面法线夹角上限；
+ * - `lod`：预设。显式 `chord` / `angle` 优先于 `lod` 中对应的项。
+ *
+ * 缺省值由内核决定（`medium`：chord=0.005 m、angle≈0.5 rad）。真实零件
+ * 应按尺寸取 chord（例如 10 m 构件用 0.01 m，而不是 0.001 m）。
+ */
+export interface TessellationOptions {
+  readonly chord?: number
+  readonly angle?: number
+  readonly lod?: TessellationLod
+}
+
+/** 一条边线折线（世界坐标，米）。 */
+export interface MeshEdge {
+  /** 扁平坐标 `[x0,y0,z0, x1,y1,z1, …]`，每条边一份。 */
+  readonly points: Float32Array
+  /**
+   * 相邻面的 faceId（0 基，对应 `faceOfTriangle` 与 `tessellate.faceCount`）。
+   * 本期 may be omitted：B-Rep 边的邻接映射不在 P8.0 范围。
+   */
+  readonly faceIds?: Uint32Array
+}
+
+/**
+ * 三角网格。
+ *
+ * 列式布局：`positions` / `normals` 每 3 个数一个顶点，`indices` 每 3 个
+ * 是一个三角形的顶点下标。`faceOfTriangle` 每个三角形一项，指向
+ * `[0, faceCount)` 的 B-Rep 面序号（用于选择高亮与按面着色）。
+ *
+ * 顶点是**按面展开**的（不跨面共享）：同一位置的顶点在不同面上有不同法线，
+ * 这样才能保留 CAD 的硬边；代价是顶点数比焊接网格多。
+ */
+export interface MeshData {
+  readonly positions: Float32Array
+  readonly normals: Float32Array
+  readonly indices: Uint32Array
+  readonly faceOfTriangle: Uint32Array
+  readonly edges: readonly MeshEdge[]
+}
+
+/** 射线（世界坐标，米）。`direction` 由内核归一化，调用方不必先归一。 */
+export interface SolidRay {
+  readonly origin: Vec3
+  readonly direction: Vec3
+}
+
+/** 射线命中。`faceId` 是 B-Rep 面序号（与 `tessellate` 的 faceCount 同口径）。 */
+export interface RayHit {
+  readonly faceId: number
+  readonly point: Vec3
+  /** 沿射线方向的参数距离（米）；`point = origin + direction * distance`。 */
+  readonly distance: number
+  /** 命中处面法线（未定向，可能朝内）；内核能给时提供。 */
+  readonly normal?: Vec3
+}
+
+/** 交换格式。`stl` 本期只导出（STL 是无拓扑的三角面片，不是 B-Rep）。 */
+export const IO_FORMATS = ['step', 'iges', 'stl', 'brep'] as const
+export type IoFormat = (typeof IO_FORMATS)[number]
+
+/** 可导入的格式。STL 导入不在 P8.0 范围（见 ADR-0054 §4 的范围说明）。 */
+export const IMPORT_FORMATS = ['step', 'iges', 'brep'] as const
+export type ImportFormat = (typeof IMPORT_FORMATS)[number]
+
+/** 基本体种类。 */
+export const PRIMITIVE_KINDS = ['box', 'cylinder', 'cone', 'sphere'] as const
+export type PrimitiveKind = (typeof PRIMITIVE_KINDS)[number]
+
+/**
+ * 建体参数。
+ *
+ * `size` 的含义随 `kind`：
+ *
+ * | kind | size |
+ * |---|---|
+ * | `box` | `[dx, dy, dz]`（三边） |
+ * | `cylinder` | `[radius, height]`（第三项忽略） |
+ * | `cone` | `[radius1, radius2, height]` |
+ * | `sphere` | `[radius]` |
+ *
+ * 全部为 SI 米，必须有限且 > 0（cone 的 radius2 可为 0，得到尖锥）。
+ */
+export interface CreateBodySpec {
+  readonly kind: PrimitiveKind
+  readonly size: readonly number[]
+  /** 建体后平移（米）；缺省原点。 */
+  readonly position?: Vec3
+}
+
+/** 建体结果。 */
+export interface CreateBodyResult {
+  readonly bodyId: BodyId
+  readonly mass: MassProperties
+  /** B-Rep 面数（Faces）；选择/高亮用。 */
+  readonly faceCount: number
+}
+
+/** 布尔运算种类。 */
+export const BOOLEAN_OPS = ['union', 'cut', 'common'] as const
+export type BooleanOp = (typeof BOOLEAN_OPS)[number]
+
+/** 布尔结果：产生**新** body，输入 body 保留（调用方自己 dispose）。 */
+export interface BooleanResult {
+  readonly bodyId: BodyId
+  readonly mass: MassProperties
+  readonly faceCount: number
+}
+
+/** 旋转参数：绕 `axis` 过 `center`（缺省原点）旋转 `angle` 弧度。 */
+export interface RotateSpec {
+  readonly axis: Vec3
+  readonly angle: number
+  readonly center?: Vec3
+}
+
+/**
+ * 变换参数。
+ *
+ * 变换顺序固定为 **缩放 → 旋转 → 平移**（与常见 CAD 的"先缩放、再旋转、
+ * 再移动"一致），并就地替换 body 的几何（bodyId 不变）。
+ * `scale` 是绕原点的**均匀**缩放（非均匀缩放会让圆变椭圆，B-Rep 需 GTransform，
+ * P8.0 不做）。
+ */
+export interface TransformSpec {
+  readonly bodyId: BodyId
+  readonly translate?: Vec3
+  readonly rotate?: RotateSpec
+  readonly scale?: number
+}
+
+/** 变换结果。 */
+export interface TransformResult {
+  readonly bodyId: BodyId
+  readonly mass: MassProperties
+  readonly faceCount: number
+}
+
+/** 网格化结果。 */
+export interface TessellationResult {
+  readonly mesh: MeshData
+  readonly faceCount: number
+  /** = `faceOfTriangle.length` = `indices.length / 3`；冗余但便于前端断言。 */
+  readonly triangleCount: number
+}
+
+/** 查询参数（判别联合）。 */
+export type SolidQuery =
+  | { readonly kind: 'mass'; readonly withInertia?: boolean }
+  | { readonly kind: 'bbox' }
+  | { readonly kind: 'valid' }
+  | { readonly kind: 'ray'; readonly ray: SolidRay }
+
+/** 查询结果（与 {@link SolidQuery} 一一对应）。 */
+export type SolidQueryResult =
+  | { readonly kind: 'mass'; readonly mass: MassProperties }
+  | { readonly kind: 'bbox'; readonly bounds: SolidBBox }
+  | { readonly kind: 'valid'; readonly valid: boolean }
+  | { readonly kind: 'ray'; readonly hit: RayHit | null }
+
+/** 导入结果。 */
+export interface ImportResult {
+  readonly bodyId: BodyId
+  readonly mass: MassProperties
+  readonly faceCount: number
+}
+
+/** 导出结果：字节在契约里，base64 由 HTTP 边界做。 */
+export interface ExportResult {
+  readonly bytes: Uint8Array
+  /** 建议文件名（不含路径），例如 `body-3.step`。 */
+  readonly filename: string
+}
+
+/** 内核运行状态（`GET /api/solid/status` 的契约部分）。 */
+export interface SolidKernelStatus {
+  /** wasm 构建标识，例如 `opencascade.js@1.1.1`。 */
+  readonly version: string
+  /** wasm 二进制大小（字节，磁盘上）。 */
+  readonly wasmBytes: number
+  /** wasm 线性内存当前字节数；`rssBytes` 是进程常驻内存。 */
+  readonly memory: { readonly heapBytes: number; readonly rssBytes: number }
+  /** 当前存活的 body 数。 */
+  readonly bodies: number
+  /** 当前存活 body 的 id（可选；UI/验收用它定位新体，旧实现可只报数量）。 */
+  readonly bodyIds?: readonly string[]
+  /** 启动（含 wasm 编译）耗时，毫秒。 */
+  readonly loadMs: number
+}
+
+/**
+ * 内核（SPI）。
+ *
+ * 实现可以是 OCCT wasm worker（本期）、原生 OCCT sidecar（后续）或测试替身。
+ * 所有方法都可能以 {@link SolidKernelError} 拒绝；调用方按 `code` 分支，
+ * 不要按 message 字符串匹配。
+ */
+export interface SolidKernel {
+  readonly version: string
+  status(): Promise<SolidKernelStatus>
+  create(spec: CreateBodySpec): Promise<CreateBodyResult>
+  boolean(op: BooleanOp, a: BodyId, b: BodyId): Promise<BooleanResult>
+  transform(spec: TransformSpec): Promise<TransformResult>
+  tessellate(bodyId: BodyId, options?: TessellationOptions): Promise<TessellationResult>
+  query(bodyId: BodyId, query: SolidQuery): Promise<SolidQueryResult>
+  import(format: ImportFormat, bytes: Uint8Array): Promise<ImportResult>
+  export(bodyId: BodyId, format: IoFormat): Promise<ExportResult>
+  /** 释放 body；不存在时返回 `false`（幂等调用方的判据）。 */
+  dispose(bodyId: BodyId): Promise<boolean>
+  /** 关闭内核（释放 worker / wasm）。之后所有操作为 `solid-kernel-unavailable`。 */
+  close(): Promise<void>
+}
+
+/**
+ * 内核工厂（SPI）。
+ *
+ * 上层（profile / 服务端）通过它拿一个内核，而不是直接 import OCCT。
+ * 具体工厂决定 wasm 路径、worker 数、超时与内存预算。
+ */
+export interface SolidKernelFactory {
+  /** 工厂名，写进溯源。 */
+  readonly name: string
+  /** 创建一个内核会话；失败时以 {@link SolidKernelError} 拒绝。 */
+  create(): Promise<SolidKernel>
+}
