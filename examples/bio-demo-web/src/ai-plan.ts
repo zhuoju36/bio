@@ -99,6 +99,34 @@ function stringList(value: unknown): string[] {
   return out
 }
 
+/**
+ * 模型侧函数名（真实名的非法字符换成 `_`）。
+ *
+ * 与 `packages/bio-plugin-ai/client/agent.js` 的 `toModelToolName` 同一规则中
+ * 最常用的那一半：真实 provider 只会看到 `struct_get_document` 这种形式，
+ * 于是模型写计划时也常照抄它。这里只做"非法字符 → `_`"的反解；超过 64 位的
+ * 截断/哈希后缀不在服务端复核（当前工具名都远短于 64 位）。
+ */
+function modelToolName(realName: string): string {
+  return realName.replace(/[^A-Za-z0-9_-]/g, '_')
+}
+
+/**
+ * 把计划里的工具名反解成**工具表真实名**（不认识的原样保留，交给校验报问题）。
+ *
+ * 服务端是审批的权威，不能假设客户端已经规范化过：老客户端 / 手改计划 /
+ * 直接调 API 的脚本都可能带下划线名。只映射"能确定对应哪个真实工具"的值。
+ */
+function canonicalToolNames(values: readonly string[], toolImpact: ReadonlyMap<string, string>): string[] {
+  return values.map((value) => {
+    if (toolImpact.has(value)) return value
+    for (const name of toolImpact.keys()) {
+      if (modelToolName(name) === value) return name
+    }
+    return value
+  })
+}
+
 /** 正整数（容错：数字字符串也接受？不——显式写错要报，别猜）。 */
 function positiveInteger(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
@@ -193,6 +221,15 @@ export function validatePlan(
         `${assignee} 是只读角色，不能有写任务；写操作只能派给 modeler。`,
       )
     }
+    if (assignee === 'planner') {
+      // planner 的系统提示是"产出计划 JSON"；拿它执行普通任务只会得到另一份
+      // 计划，任务却记为 done——静默假成功。要求改派，别让它跑。
+      push(
+        'task-planner-not-executable',
+        `${field}.assignee`,
+        'planner 只产出计划、不执行任务：把这条改派给 modeler（独立复核由 reviewer 在计划完成后自动执行）。',
+      )
+    }
 
     const writes = raw['writes'] === true
     const acceptance = stringList(raw['acceptance'])
@@ -203,7 +240,7 @@ export function validatePlan(
         '写任务必须有验收标准（acceptance）：否则"做完了"不可判定。',
       )
     }
-    const tools = stringList(raw['tools'])
+    const tools = canonicalToolNames(stringList(raw['tools']), toolImpact)
     if (availableTools.length > 0) {
       for (const tool of tools) {
         const impact = toolImpact.get(tool)

@@ -14,6 +14,8 @@
  *   以便显式恢复；绝不静默改计划。
  */
 
+import { buildToolNameMap } from './agent.js'
+
 /** 三个角色（与服务端同一份裁决）。 */
 export const PLAN_ROLES = ['planner', 'modeler', 'reviewer']
 
@@ -42,6 +44,60 @@ function stringList(value) {
     if (text !== undefined) out.push(text)
   }
   return out
+}
+
+/**
+ * 模型侧函数名 → 工具表里的真实名。
+ *
+ * 真实 provider 看到的是**规范化后的**函数名（点号换成下划线，见 `agent.js`
+ * 的 `buildToolNameMap`），所以它写进计划 `tools` 字段的往往是
+ * `struct_get_document`，而不是真实名 `struct.get_document`。这既不是模型
+ * 违规、也不该让整份计划作废：按同一张映射表反解即可。
+ *
+ * 规则：
+ * - 已经是工具表里的真实名 → 原样保留；
+ * - 能按模型侧名字反解 → 换成真实名；
+ * - 都不匹配 → 原样保留，交给校验报"工具不存在"（不猜、不静默改写语义）。
+ *
+ * @param value 计划里写的工具名（可能带点、可能是下划线形式）
+ * @param catalog 可调用工具 `[{name, impact}]`
+ */
+export function canonicalToolName(value, catalog = []) {
+  if (typeof value !== 'string' || value === '') return value
+  const mapping = catalogNameMap(catalog)
+  const mapped = mapping.byModel.get(value)
+  return typeof mapped === 'string' ? mapped : value
+}
+
+/**
+ * 由工具表建立「模型名 → 真实名」映射（与 agent 建 schema 时同一份规则）。
+ *
+ * 抽成函数是为了让 `normalizePlan` 一次建表、多个任务复用；`agent.js` 的
+ * `buildToolNameMap` 是唯一实现，这里不复制规则。
+ */
+function catalogNameMap(catalog) {
+  const names = []
+  for (const tool of Array.isArray(catalog) ? catalog : []) {
+    if (tool !== null && typeof tool === 'object' && typeof tool.name === 'string' && tool.name !== '') {
+      names.push(tool.name)
+    }
+  }
+  return buildToolNameMap(names)
+}
+
+/**
+ * 把任务里的工具名统一成真实名（模型侧下划线名 → 带点真实名）。
+ *
+ * 只做名字映射，不做删除：仍然不认识的名字保留下来，让校验给出可操作的问题。
+ */
+function canonicalTools(values, catalog) {
+  if (!Array.isArray(values) || values.length === 0) return []
+  const mapping = catalogNameMap(catalog)
+  return values.map((value) => {
+    if (typeof value !== 'string') return value
+    const mapped = mapping.byModel.get(value)
+    return typeof mapped === 'string' ? mapped : value
+  })
 }
 
 /**
@@ -100,8 +156,15 @@ export function extractJsonObject(text) {
  *
  * 任务在缺 id 时补 `T{index+1}`，让面板还能编辑；真正提交时服务端仍会按
  * 原始 id 校验（补出来的 id 提交后是确定的，不会漂移）。
+ *
+ * `catalog` 给了时，任务里的工具名会从「模型侧下划线名」反解成真实名
+ * （真实 provider 会把 `struct.get_document` 发成 `struct_get_document`，
+ * 模型照着看到的函数名写计划是常态，不能因此让计划作废）。
+ *
+ * @param input 任意输入
+ * @param catalog 可调用工具 `[{name, impact}]`；省略时不做工具名反解
  */
-export function normalizePlan(input) {
+export function normalizePlan(input, catalog = []) {
   const raw = isRecord(input) ? input : {}
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : []
   const tasks = []
@@ -115,7 +178,7 @@ export function normalizePlan(input) {
       objective: textOf(task.objective) ?? '',
       dependsOn: stringList(task.dependsOn),
       assignee,
-      tools: stringList(task.tools),
+      tools: canonicalTools(stringList(task.tools), catalog),
       writes,
       acceptance: stringList(task.acceptance),
     })
@@ -209,11 +272,24 @@ export function validateClientPlan(plan, catalog = []) {
     } else if (task.assignee !== 'modeler' && task.writes === true) {
       push('task-readonly-role-writes', `${field}.writes`, `${task.assignee} 是只读角色，不能有写任务。`)
     }
+    if (task.assignee === 'planner') {
+      // 执行器给 planner 的系统提示是"产出计划 JSON"，拿它去跑一条普通任务
+      // 会得到一份看起来像在工作、实际没有执行任何东西的计划——静默假成功。
+      // 与其让它跑，不如在这里明确要求改派（面板可改）。
+      push(
+        'task-planner-not-executable',
+        `${field}.assignee`,
+        'planner 只产出计划、不执行任务：把这条改派给 modeler（独立复核由 reviewer 在计划完成后自动执行，不需要单列）。',
+      )
+    }
     if (task.writes === true && (!Array.isArray(task.acceptance) || task.acceptance.length === 0)) {
       push('task-write-needs-acceptance', `${field}.acceptance`, '写任务必须有验收标准（acceptance）。')
     }
     for (const tool of task.tools) {
-      const impact = impacts.get(tool)
+      // 校验同样接受模型侧下划线名：真实 provider 的计划里这是常态，
+      // 报"工具不存在"会让用户面对一份其实能跑的计划。
+      const realName = canonicalToolName(tool, catalog)
+      const impact = impacts.get(realName)
       if (catalog.length > 0 && impact === undefined) {
         push('task-tool-unknown', `${field}.tools`, `计划引用了不存在的工具 ${tool}。`)
       } else if ((task.assignee === 'planner' || task.assignee === 'reviewer') && impact !== undefined && impact !== 'read') {
@@ -241,14 +317,29 @@ export function validateClientPlan(plan, catalog = []) {
 /**
  * 从模型回复解析计划。
  *
- * @returns `{ ok:true, plan }` 或 `{ ok:false, error }`
+ * @param text 模型回复（可能有围栏 / 前后散文）
+ * @param catalog 可调用工具 `[{name, impact}]`；同时用于工具名反解与校验
+ * @returns `{ ok:true, plan, validation }` 或 `{ ok:false, error }`
  */
 export function parsePlanFromText(text, catalog = []) {
   const object = extractJsonObject(text)
   if (object === null) {
-    return { ok: false, error: '模型回复里没有找到计划 JSON（需要 goal / tasks / budget 对象）。' }
+    return {
+      ok: false,
+      error:
+        '模型回复里没有找到计划 JSON。计划必须是一个对象（goal / assumptions / risks / tasks / budget），可以放在 markdown 的 json 代码围栏里；请重新生成，或在回复里补一个合法 JSON。',
+    }
   }
-  const plan = normalizePlan(object)
+  // 模型有时会输出**别的** JSON（比如复核 verdict）。这不是"计划缺字段"，
+  // 而是"给错了东西"：直接说清楚，别让用户去猜为什么计划面板是空的。
+  if (!Array.isArray(object.tasks) && typeof object.goal !== 'string') {
+    const keys = Object.keys(object).slice(0, 6)
+    return {
+      ok: false,
+      error: `模型回复里的 JSON 不是计划对象（没有 goal / tasks；顶层字段：${keys.join('、') || '空'}）。请让它按计划 JSON 契约重新输出。`,
+    }
+  }
+  const plan = normalizePlan(object, catalog)
   const validation = validateClientPlan(plan, catalog)
   return { ok: true, plan, validation }
 }
