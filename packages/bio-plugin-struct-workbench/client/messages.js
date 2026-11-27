@@ -803,6 +803,10 @@ export const workbenchMessages = {
     'workbench.group.command-unassign': '从编组移除',
     'workbench.group.select-first': '请先在模型树选中一个编组（或点击编组行过滤），再执行这个命令。',
     'workbench.group.select-members-first': '请先选中至少一个构件。',
+    'workbench.group.select-objects-first': '当前没有可加入编组的选中对象：请先选中构件、连接或派生节点。',
+    'workbench.group.objects.members': '{count} 个构件',
+    'workbench.group.objects.links': '{count} 条连接',
+    'workbench.group.objects.nodes': '{count} 个节点',
     'workbench.group.no-groups': '文档里还没有通用编组；先点「新建编组」。',
     'workbench.group.no-member-groups': '选中的构件不在任何通用编组里。',
     'workbench.group.solving-disabled': '求解进行中：文档暂时不可编辑，请等求解结束。',
@@ -826,6 +830,9 @@ export const workbenchMessages = {
     'workbench.group.target': '目标编组',
     'workbench.group.default-name': '编组 {index}',
     'workbench.group.create-lead': '将从当前选中的 {count} 个构件创建编组。',
+    'workbench.group.create-lead-objects': '将从当前选择创建编组：{objects}。',
+    'workbench.group.assign-lead-objects': '把当前选中的对象加入所选编组：{objects}。',
+    'workbench.group.unassign-lead-objects': '把当前选中的对象从所选编组移出：{objects}；对象本身保留。',
     'workbench.group.create-lead-empty': '当前没有选中构件：会创建一个空编组，之后可再往里加。',
     'workbench.group.rename-lead': '只改名称；成员与编组类型保持不变。',
     'workbench.group.delete-lead':
@@ -895,11 +902,16 @@ export const workbenchMessages = {
     'workbench.group.membership-explicit': '通用编组（显式成员）',
     'workbench.group.member-count': '成员数',
     'workbench.group.member-kinds': '成员类型分布',
-    'workbench.group.member-kinds-value': '框架 {frame} / 面 {surface} / 体块 {solid}',
+    'workbench.group.member-kinds-value':
+      '框架 {frame} / 面 {surface} / 体块 {solid} / 连接 {links} / 节点 {nodes}',
+    'workbench.group.node-count': '节点成员',
+    'workbench.group.node-count-value': '{count} 个（其中 {dangling} 悬空）',
     'workbench.group.note': '备注',
     'workbench.tree.groups': '编组',
     'workbench.tree.group-count': '{count} 个编组',
     'workbench.tree.group-members': '{count} 根',
+    'workbench.tree.group-members-total':
+      '{total} 个成员（构件 {members} · 连接 {links} · 节点 {nodes}）',
     'workbench.tree.empty-groups': '文档里没有通用编组 · 选中构件后点「新建编组」',
     'workbench.tree.group-missing-notice': '这个编组已不在文档中（可能已被删除），请重新选择。',
     'workbench.tables.group-filter': '编组「{label}」（{count} 根）',
@@ -2748,6 +2760,11 @@ export const workbenchMessages = {
     'workbench.group.command-unassign': 'Remove from group', // needs-review
     'workbench.group.select-first': 'Select a group in the model tree first (or click a group row to filter), then run this command.', // needs-review
     'workbench.group.select-members-first': 'Select at least one member first.', // needs-review
+    'workbench.group.select-objects-first':
+      'Nothing selected that can be added to a group: select members, links or derived nodes first.', // needs-review
+    'workbench.group.objects.members': '{count} members', // needs-review
+    'workbench.group.objects.links': '{count} links', // needs-review
+    'workbench.group.objects.nodes': '{count} nodes', // needs-review
     'workbench.group.no-groups': 'This document has no generic groups yet; click "New group" first.', // needs-review
     'workbench.group.no-member-groups': 'The selected members are not in any generic group.', // needs-review
     'workbench.group.solving-disabled': 'A solve is running: the document cannot be edited until it finishes.', // needs-review
@@ -2769,6 +2786,10 @@ export const workbenchMessages = {
     'workbench.group.target': 'Target group', // needs-review
     'workbench.group.default-name': 'Group {index}', // needs-review
     'workbench.group.create-lead': 'Create a group from the {count} selected members.', // needs-review
+    'workbench.group.create-lead-objects': 'Create a group from the current selection: {objects}.', // needs-review
+    'workbench.group.assign-lead-objects': 'Add the selected objects to the chosen group: {objects}.', // needs-review
+    'workbench.group.unassign-lead-objects':
+      'Remove the selected objects from the chosen group: {objects}; the objects themselves are kept.', // needs-review
     'workbench.group.create-lead-empty': 'No members are selected: an empty group will be created and can be filled later.', // needs-review
     'workbench.group.rename-lead': 'Only the name changes; members and the group type stay as they are.', // needs-review
     'workbench.group.delete-lead': 'Delete group "{name}"? Its {count} members are kept; only the association is removed. This can be undone.', // needs-review
@@ -2832,11 +2853,16 @@ export const workbenchMessages = {
     'workbench.group.membership-explicit': 'Generic group (explicit members)', // needs-review
     'workbench.group.member-count': 'Member count', // needs-review
     'workbench.group.member-kinds': 'Member types', // needs-review
-    'workbench.group.member-kinds-value': 'Frames {frame} / Surfaces {surface} / Solids {solid}', // needs-review
+    'workbench.group.member-kinds-value':
+      'Frames {frame} / Surfaces {surface} / Solids {solid} / Links {links} / Nodes {nodes}', // needs-review
+    'workbench.group.node-count': 'Node members', // needs-review
+    'workbench.group.node-count-value': '{count} ({dangling} dangling)', // needs-review
     'workbench.group.note': 'Note', // needs-review
     'workbench.tree.groups': 'Groups', // needs-review
     'workbench.tree.group-count': '{count} groups', // needs-review
     'workbench.tree.group-members': '{count} members', // needs-review
+    'workbench.tree.group-members-total':
+      '{total} members (members {members} · links {links} · nodes {nodes})', // needs-review
     'workbench.tree.empty-groups': 'No generic groups in this document · select members and click "New group"', // needs-review
     'workbench.tree.group-missing-notice': 'This group is no longer in the document (it may have been deleted); select it again.', // needs-review
     'workbench.tables.group-filter': 'Group "{label}" ({count} members)', // needs-review

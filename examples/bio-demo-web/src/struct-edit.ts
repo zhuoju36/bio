@@ -3417,7 +3417,7 @@ function parseGroupNodeRefs(
         issue(
           'group-node-refs-invalid',
           `group.nodeRefs[${index}]=${describeValue(entry)} 不是 3 个有限数（米）；` +
-            '结点按坐标引用，坐标必须能落到一个真实位置（坐标可以为 0，负坐标也合法）。',
+            '节点按坐标引用，坐标必须能落到一个真实位置（坐标可以为 0，负坐标也合法）。',
           `group.nodeRefs[${index}]`,
         ),
       )
