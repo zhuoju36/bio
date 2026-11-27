@@ -128,6 +128,11 @@ import {
   dxfImportRequest,
 } from './src/dxf-import.ts'
 import {
+  DXF_EXPORT_ENDPOINT,
+  createDxfWriter,
+  dxfExportRequest,
+} from './src/dxf-export.ts'
+import {
   documentJsonResponse,
   documentOpenResponse,
   documentValidateResponse,
@@ -2468,6 +2473,76 @@ async function handleRequest(
       if (result.body.ok && result.body.action === 'apply') {
         recordEditRequest(documentSession, DXF_IMPORT_ENDPOINT, payload, writePrevious, true)
       }
+      json(response, result.status, result.body)
+      return
+    }
+
+    // ── DXF 导出（P6.4，ADR-0037）──────────────────────────────────
+    //
+    //   POST /api/struct/export-dxf
+    //        { scope:'all'|'selection', memberIds?, units:'m'|'mm',
+    //          layerMode:'kind'|'section'|'group',
+    //          includeLinks?, includeSupports?, includeNodes? }
+    //     → 200 { ok:true, bytesBase64, filename, stats, layers, bbox, skipped, notes }
+    //
+    // **只读命令**：不写文档、不占撤销栈、不因模型锁/求解中被拒绝（锁定态照常
+    // 允许导出）。内核（draft-rs 的 `draft_io.js`）在请求时解析：缺失时 503 并
+    // 说明怎么构建 / 怎么配；struct profile 启动不依赖它。逻辑与状态码在
+    // `src/dxf-export.ts`（纯函数，可测）。
+    if (url.pathname === DXF_EXPORT_ENDPOINT) {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/export-dxf 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法导出 DXF。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      // 请求体只有选项（几百字节）：1 MB 上限只用于挡住畸形 / 恶意请求，
+      // 不是对模型规模的限制（输出规模由模型决定）。
+      const declaredLength = Number(request.headers['content-length'] ?? 0)
+      const maxBodyBytes = 1024 * 1024
+      if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+        json(response, 413, {
+          error: {
+            code: 'dxf-export-request-too-large',
+            message: `请求体 ${(declaredLength / 1024).toFixed(0)} KB 超过上限 1 MB；导出选项本身只有几百字节，请检查请求。`,
+            field: 'body',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      const result = await dxfExportRequest({
+        payload,
+        ...(service === undefined ? {} : { service }),
+        writer: createDxfWriter(),
+        locked: documentSession.locked,
+      })
       json(response, result.status, result.body)
       return
     }
