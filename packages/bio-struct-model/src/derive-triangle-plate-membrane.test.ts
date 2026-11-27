@@ -234,18 +234,23 @@ test('派生：三角板 / 膜 + 屈曲 / 时程 / 施工阶段显式拒绝（�
     {
       name: '屈曲',
       type: 'buckling',
-      spec: { type: 'buckling', numModes: 1, method: 'eigen', referenceCase: '恒载' },
+      spec: { type: 'buckling', numModes: 1, referenceCase: '恒载' },
     },
     {
       name: '时程',
       type: 'time-history',
-      spec: { type: 'time-history', method: 'newmark', duration: 1, dt: 0.01, linearity: 'linear' },
+      spec: {
+        type: 'time-history',
+        linearity: 'linear',
+        method: 'direct',
+        dt: 0.01,
+        steps: 10,
+      },
     },
     {
       name: '施工',
       type: 'staged-construction',
-      spec: { type: 'staged-construction', stages: [{ name: 'S1' }] },
-      stagedPlan: [{ name: 'S1', activates: { members: [1] } }],
+      spec: { type: 'staged-construction', stages: [{ name: 'S1', activates: [1] }] },
     },
   ]
   for (const behavior of ['plate', 'membrane'] as const) {

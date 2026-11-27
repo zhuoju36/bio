@@ -187,6 +187,14 @@ interface RecordedModel {
   corotationalPlates: RecordedShell[]
   /** `addMembrane4Corotational` 收到的共旋纯膜（P4.2）；没有 pressure 参数。 */
   corotationalMembranes: RecordedShell[]
+  /** `addPlate3` 收到的三角纯板（P4.2b）。 */
+  plates3: RecordedShell[]
+  /** `addMembrane3` 收到的三角纯膜（P4.2b）；没有 pressure 参数。 */
+  membranes3: RecordedShell[]
+  /** `addPlate3Corotational` 收到的共旋三角纯板（P4.2b）。 */
+  corotationalPlates3: RecordedShell[]
+  /** `addMembrane3Corotational` 收到的共旋三角纯膜（P4.2b）；没有 pressure 参数。 */
+  corotationalMembranes3: RecordedShell[]
   /** `addHex8` / `addTet4` 收到的实体单元（P5.1）。 */
   hex8s: RecordedSolid[]
   tet4s: RecordedSolid[]
