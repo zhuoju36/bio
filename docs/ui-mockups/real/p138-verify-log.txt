@@ -1,4 +1,4 @@
-演示服务 PID=2950955（端口 5238，数据 /tmp/p138-data）
+演示服务 PID=2959799（端口 5238，数据 /tmp/p138-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5238
 演示服务已启动：http://127.0.0.1:5238/
 PASS 夹具：门式刚架 4 根构件：members=4
@@ -93,7 +93,7 @@ PASS 构件 → 结点：属性内容高度（行数）确实变化，段高仍�
 PASS 构件 → 结点（内容行数变化）后所有段高度仍不变：260,220,220,136 vs 260,220,220,136
 SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p712/docs/ui-mockups/real/p138-02-selection-no-jump.png
 PASS 拖拽属性/分析分隔条向下 → 属性段变高：260 → 276
-PASS 拖拽高度被夹到“给 grow 段留 120px”的上限（不压扁下方）：276 vs max 276
+PASS 拖拽高度按“给 grow 段留 120px”的上限夹取（不压扁下方）：276 vs 目标 276（上限 276）
 PASS 下方面板（分析段）高度不变（拖拽只改上方段）：220 → 220
 PASS grow 段（最后一段）相应变矮，差值等于上段增量：136 → 120
 PASS 拖拽后所有段 + 分隔条仍填满 stack body
@@ -311,9 +311,9 @@ PASS 控制台 0 非预期 error
     "detail": "260 → 276"
   },
   {
-    "label": "拖拽高度被夹到“给 grow 段留 120px”的上限（不压扁下方）",
+    "label": "拖拽高度按“给 grow 段留 120px”的上限夹取（不压扁下方）",
     "pass": true,
-    "detail": "276 vs max 276"
+    "detail": "276 vs 目标 276（上限 276）"
   },
   {
     "label": "下方面板（分析段）高度不变（拖拽只改上方段）",

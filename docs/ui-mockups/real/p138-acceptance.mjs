@@ -502,15 +502,17 @@ try {
         120,
     ),
   )
+  // 向下拖 40px 的目标是 300；可用高度不够时被夹到 expectedMax
+  const expectedProps = Math.min(300, expectedMax)
   await dragSplitter(0, 40)
   sections = await sectionInfo()
   const afterProps = heightOf(sections, 'properties')
   const afterLast = sections[sections.length - 1]?.height ?? 0
   expect(afterProps > beforeProps, '拖拽属性/分析分隔条向下 → 属性段变高', `${beforeProps} → ${afterProps}`)
   expect(
-    afterProps === expectedMax,
-    '拖拽高度被夹到“给 grow 段留 120px”的上限（不压扁下方）',
-    `${afterProps} vs max ${expectedMax}`,
+    afterProps === expectedProps,
+    '拖拽高度按“给 grow 段留 120px”的上限夹取（不压扁下方）',
+    `${afterProps} vs 目标 ${expectedProps}（上限 ${expectedMax}）`,
   )
   expect(
     Math.abs(heightOf(sections, 'analysis') - heightOf(beforeDrag, 'analysis')) <= 1,
