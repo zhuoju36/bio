@@ -31,6 +31,7 @@
 import { parentPort, workerData } from 'node:worker_threads'
 
 import {
+  SOLID_MAX_IMPORT_BYTES,
   errorFromUnknown,
   isFiniteNumber,
   normalizeVec3,
@@ -956,6 +957,14 @@ function opImport(oc: OcctModule, payload: unknown): unknown {
   const bytes = record.bytes
   if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
     throw solidError('solid-invalid-parameter', 'bytes 必须是非空 Uint8Array', 'bytes')
+  }
+  if (bytes.length > SOLID_MAX_IMPORT_BYTES) {
+    throw solidError(
+      'solid-too-large',
+      `导入原始字节 ${(bytes.length / 1024 / 1024).toFixed(1)} MB 超过 ` +
+        `${(SOLID_MAX_IMPORT_BYTES / 1024 / 1024).toFixed(0)} MB 上限。`,
+      'bytes',
+    )
   }
   const shape = importShape(oc, format, bytes)
   const bodyId = registerBody(shape)
