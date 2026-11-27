@@ -242,7 +242,7 @@ export const workbenchMessages = {
     'workbench.s2k.choose': '选择 .s2k 文件…',
     'workbench.s2k.no-file': '尚未选择文件',
     'workbench.s2k.replace-warning':
-      '注意：导入会**整份替换**当前模型（不合并、不追加）；该动作不是编辑命令，不产生撤销步。',
+      '注意：导入会整份替换当前模型（不合并、不追加）；该动作不是编辑命令，不产生撤销步。',
     'workbench.s2k.hint':
       '只接受 SAP2000 导出的文本 .s2k（单位由 CurrUnits 决定，文档一律换算为 SI 米 / N）。' +
       '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性本期不导入，导入前会在预览里逐类列出。',
@@ -2449,7 +2449,7 @@ export const workbenchMessages = {
     'workbench.s2k.choose': 'Choose a .s2k file…', // needs-review
     'workbench.s2k.no-file': 'No file selected', // needs-review
     'workbench.s2k.replace-warning':
-      'Note: importing **replaces the whole current model** (no merge, no append); it is not an edit command and creates no undo step.', // needs-review
+      'Note: importing replaces the whole current model (no merge, no append); it is not an edit command and creates no undo step.', // needs-review
     'workbench.s2k.hint':
       'Accepts SAP2000 text .s2k files only (units come from CurrUnits; the document is converted to SI metres / newtons). ' +
       'Load cases, combinations, diaphragms, link elements, cables, tendons and design data are not imported; the preview lists them by category.', // needs-review

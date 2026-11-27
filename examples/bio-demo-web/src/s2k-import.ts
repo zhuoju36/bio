@@ -275,6 +275,8 @@ export function parseS2k(text: string): S2kParsed {
       const existing = tables.get(key)
       if (existing !== undefined) {
         // 同名表重复出现（SAP 偶尔分段导出）：行合并到同一张表，不丢数据。
+        // 断言说明：`S2kTable.rows` 对外是只读数组，但 `tables` 里存放的实例在
+        // 解析期间就是同一个可变数组；除了这里也没有别的追加路径。
         current = { name: existing.name, rows: existing.rows as S2kRow[], key }
       } else {
         const table: { name: string; rows: S2kRow[]; key: string } = { name, rows: [], key }
@@ -525,7 +527,7 @@ export interface S2kImportCounts {
   readonly surfaceSections: number
   readonly supports: number
   readonly patterns: number
-  /** 荷载条目总数（结点力 + 线荷载 + 面荷载）。 */
+  /** 荷载条目总数（节点力 + 线荷载 + 面荷载）。 */
   readonly loads: number
   readonly groups: number
 }
@@ -760,8 +762,7 @@ function buildMaterials(
   if (implausibleDensity > 0) {
     collector.warn(
       'material-density-implausible',
-      `${implausibleDensity} 个材料按 ` +
-        '`UnitMass` / `UnitWeight` 换算出的密度不在 100–30000 kg/m³ 内（例如 SAP 里同一材料混用了两套单位）。' +
+      `${implausibleDensity} 个材料按 UnitMass / UnitWeight 换算出的密度不在 100–30000 kg/m³ 内（例如 SAP 里同一材料混用了两套单位）。` +
         '已按换算值原样导入以示忠实；若该模型启用自重（selfWeightMultiplier ≠ 0），请逐条核对材料密度。',
       'materials',
     )
@@ -818,8 +819,6 @@ interface SectionBuild {
   readonly frameByName: Map<string, FrameSectionInfo>
   readonly taperByName: Map<string, TaperInfo>
   readonly surfaceByName: Map<string, SurfaceSectionInfo>
-  /** 下一可用截面 id（框架 / 面共享 id 空间，ADR-0045）。 */
-  readonly nextId: number
 }
 
 /** 由表里的 `Area/TorsConst/I33/I22` 组装显式截面特性（mm→SI）。 */
@@ -1108,7 +1107,7 @@ function buildSections(
     collector.warn(
       'taper-variation-approximated',
       `${approximated} 个 Nonprismatic 截面的刚度变化方式不是 Linear（EI33Var=Parabolic 等）；` +
-        '本程序的 taper 只支持线性 / 阶梯插值，已按**线性**导入，结果与 SAP 会有差异。',
+        '本程序的 taper 只支持线性 / 阶梯插值，已按线性导入，结果与 SAP 会有差异。',
       'sections',
     )
   }
@@ -1164,7 +1163,6 @@ function buildSections(
     frameByName,
     taperByName,
     surfaceByName,
-    nextId: cursor,
   }
 }
 
@@ -1220,7 +1218,7 @@ function sapDirectionInBio(
 
 /* ───────────────────────── 主计划（内部数据） ───────────────────────── */
 
-/** 一个构件端点的锚（支座 / 结点荷载共用）。 */
+/** 一个构件端点的锚（支座 / 节点荷载共用）。 */
 interface Anchor {
   readonly member: number
   readonly end: 'i' | 'j'
@@ -1630,7 +1628,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
 
   // ── 面构件 ──
   const areaConnectivity = useTable(parsed, used, 'CONNECTIVITY - AREA')
-  let areaCount = 0
   let areaUnknownJoint = 0
   let areaCornerCount = 0
   let areaDegenerate = 0
@@ -1709,7 +1706,6 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       ...(materialId === undefined ? {} : { materialId }),
     }
     members.push(member)
-    areaCount += 1
     memberIdByAreaLabel.set(label, id)
   }
   if (areaUnknownJoint > 0) {
@@ -1813,15 +1809,15 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   if (supportsMerged > 0) {
     collector.warn(
       'support-mask-merged',
-      `${supportsMerged} 组重复节点（同坐标多个 joint）上的支座掩码不同，已按**并集**合并为一个支座。`,
+      `${supportsMerged} 组重复节点（同坐标多个 joint）上的支座掩码不同，已按并集合并为一个支座。`,
       'supports',
     )
   }
 
-  // ── 结点力 ──
+  // ── 节点力 ──
   const jointLoads = useTable(parsed, used, 'JOINT LOADS - FORCE')
   /**
-   * 结点力累加器：同一物理节点 + 同一荷载样式的多条声明**求和**（SAP 的语义是
+   * 节点力累加器：同一物理节点 + 同一荷载样式的多条声明**求和**（SAP 的语义是
    * 叠加；不求和就会得到"看起来正常、偏小"的结果）。最后再按"至少一个非零分量"
    * 组建成 `NodalLoad`——分量全零的荷载没有物理意义，校验器也不接受。
    */
@@ -1864,19 +1860,19 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
     if (coordSys !== 'GLOBAL') {
       jointLoadsCoordSys += 1
-      collector.skip('joint-load-coordsys', '结点力只支持 GLOBAL 坐标系；其它坐标系本期不导入。', joint)
+      collector.skip('joint-load-coordsys', '节点力只支持 GLOBAL 坐标系；其它坐标系本期不导入。', joint)
       continue
     }
     const point = jointCoords.get(joint)
     if (point === undefined) {
       jointLoadsUnknownJoint += 1
-      collector.skip('joint-load-unknown-joint', '结点力引用的节点不存在；跳过。', joint)
+      collector.skip('joint-load-unknown-joint', '节点力引用的节点不存在；跳过。', joint)
       continue
     }
     const anchor = anchorByJoint.get(joint) ?? anchorByNode.get(nodeKey(point))
     if (anchor === undefined) {
       jointLoadsNoMember += 1
-      collector.skip('joint-load-no-member', '结点力所在节点没有框架构件端点（荷载只能锚在构件端点上）；跳过。', joint)
+      collector.skip('joint-load-no-member', '节点力所在节点没有框架构件端点（荷载只能锚在构件端点上）；跳过。', joint)
       continue
     }
     const add = {
@@ -1889,7 +1885,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     }
     if (add.fx === 0 && add.fy === 0 && add.fz === 0 && add.mx === 0 && add.my === 0 && add.mz === 0) {
       jointLoadsZero += 1
-      collector.skip('joint-load-zero', '结点力的六个分量全为 0；跳过。', joint)
+      collector.skip('joint-load-zero', '节点力的六个分量全为 0；跳过。', joint)
       continue
     }
     const key = `${patternId}|${nodeKey(point)}`
@@ -1910,19 +1906,19 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     })
   }
   if (jointLoadsUnknownJoint > 0) {
-    collector.warn('joint-load-unknown-joint', `${jointLoadsUnknownJoint} 条结点力引用的节点不存在；未导入。`, 'loads')
+    collector.warn('joint-load-unknown-joint', `${jointLoadsUnknownJoint} 条节点力引用的节点不存在；未导入。`, 'loads')
   }
   if (jointLoadsNoMember > 0) {
     collector.warn(
       'joint-load-no-member',
-      `${jointLoadsNoMember} 条结点力所在节点没有框架构件端点；未导入（结点力只能锚在构件端点上）。`,
+      `${jointLoadsNoMember} 条节点力所在节点没有框架构件端点；未导入（节点力只能锚在构件端点上）。`,
       'loads',
     )
   }
   if (jointLoadsCoordSys > 0) {
-    collector.warn('joint-load-coordsys', `${jointLoadsCoordSys} 条结点力不是 GLOBAL 坐标系；未导入。`, 'loads')
+    collector.warn('joint-load-coordsys', `${jointLoadsCoordSys} 条节点力不是 GLOBAL 坐标系；未导入。`, 'loads')
   }
-  if (jointLoadsZero > 0) collector.warn('joint-load-zero', `${jointLoadsZero} 条结点力全为 0；未导入。`, 'loads')
+  if (jointLoadsZero > 0) collector.warn('joint-load-zero', `${jointLoadsZero} 条节点力全为 0；未导入。`, 'loads')
 
   let loadCount = 0
   for (const [key, accumulator] of nodalByKey) {
@@ -2008,7 +2004,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
       collector.skip('frame-load-type', '框架分布荷载缺少有效的 FOverLA / FOverLB；跳过。', frameLabel)
       continue
     }
-    const direction = frameLoadDirection(row, collector)
+    const direction = frameLoadDirection(row)
     if (direction === undefined) {
       frameLoadCoordSys += 1
       collector.skip(
@@ -2078,7 +2074,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector.warn(
       'frame-load-axial',
       `${frameLoadAxial} 条框架分布荷载含轴向分量（斜杆 / 竖杆上的竖向荷载、或 Local 1）；` +
-        '本程序的线荷载只有局部 y/z，整条未导入。可改用等效结点力。',
+        '本程序的线荷载只有局部 y/z，整条未导入。可改用等效节点力。',
       'loads',
     )
   }
@@ -2264,7 +2260,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
     collector.skipMany(
       'group-joint-not-imported',
       groupJointAssignments,
-      'GROUPS 2 里的 Joint 编组成员本期不导入（文档层的结点是按坐标合并的派生产物，不是实体）。',
+      'GROUPS 2 里的 Joint 编组成员本期不导入（文档层没有独立的节点实体（节点由构件端点按容差合并））。',
       [],
     )
   }
@@ -2399,7 +2395,7 @@ export function planS2kImport(parsed: S2kParsed, options: S2kPlanOptions = {}): 
   const bbox = bboxOf(jointCoords, membersWithGroups)
   const notes: string[] = [
     '文档一律 SI（米 / N / Pa）；数值已按 CurrUnits 换算。',
-    '这是一次**整份替换**：候选文档使用新 guid，导入不会与当前模型合并。',
+    '这是一次整份替换：候选文档使用新 guid，导入不会与当前模型合并。',
     '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性不在本期范围（见 skipped 明细）。',
   ]
   if (groups.length > 0) {
@@ -2555,10 +2551,7 @@ type FrameLoadDirection =
  *  - `CoordSys=GLOBAL` + `Dir=X/Y/Z`（或 1/2/3）→ 全局轴正向；
  *  - `CoordSys=Local` + `Dir=1/2/3` → SAP 局部轴（1 是轴向，后续会被拒）。
  */
-function frameLoadDirection(
-  row: S2kRow,
-  _collector: Collector,
-): FrameLoadDirection | undefined {
+function frameLoadDirection(row: S2kRow): FrameLoadDirection | undefined {
   const coordSys = (labelOf(row, 'CoordSys') ?? 'GLOBAL').toUpperCase()
   const dir = (labelOf(row, 'Dir') ?? '').trim().toUpperCase()
   if (dir === 'GRAVITY') return { kind: 'global', vector: [0, 0, -1] }

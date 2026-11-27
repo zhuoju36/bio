@@ -461,6 +461,7 @@ export function openS2kImportDialog(options = {}) {
   handle.body.append(content)
 
   const warning = el(doc, 'p', 'bio-s2k-warning', t('workbench.s2k.replace-warning'))
+  warning.dataset.role = 's2k-replace-warning'
 
   const fileRow = el(doc, 'div', 'bio-s2k-row')
   const fileInput = doc.createElement('input')
@@ -483,6 +484,11 @@ export function openS2kImportDialog(options = {}) {
   fileRow.append(chooseButton, fileInput, fileName)
 
   const hint = el(doc, 'p', 'bio-s2k-hint', t('workbench.s2k.hint'))
+  // 锁定提示单独一行：它是**持续状态**，不能被下一次 preview 的 showError('')
+  // 清掉（否则预览之后用户看不到"为什么确认按钮禁用"）。
+  const lockedNotice = el(doc, 'p', 'bio-s2k-warning', t('workbench.s2k.locked'))
+  lockedNotice.dataset.role = 's2k-locked'
+  lockedNotice.hidden = true
   const status = el(doc, 'p', 'bio-s2k-status', '')
   status.dataset.role = 's2k-status'
   const errorBox = el(doc, 'p', 'bio-s2k-error', '')
@@ -512,13 +518,10 @@ export function openS2kImportDialog(options = {}) {
   })
   actions.append(cancelButton, previewButton, confirmButton)
 
-  content.append(warning, fileRow, hint, status, errorBox, reportBox, actions)
+  content.append(warning, fileRow, hint, lockedNotice, status, errorBox, reportBox, actions)
 
   const locked = store?.state?.locked === true
-  if (locked) {
-    errorBox.textContent = t('workbench.s2k.locked')
-    errorBox.hidden = false
-  }
+  lockedNotice.hidden = !locked
 
   function setBusy(next) {
     busy = next
