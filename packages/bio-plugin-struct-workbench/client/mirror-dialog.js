@@ -429,11 +429,14 @@ export function openMirrorDialog(api, options = {}) {
     if (settled) return
     if (result === null || typeof result !== 'object' || result.ok !== true) {
       const issues = Array.isArray(result?.issues) ? result.issues : []
+      // 内容级拒绝（400）带的是 `issues`（逐字段原因），优先级高于 `error.message`：
+      // 桥接层对"有 HTTP 错误码但没有 error 对象"的响应会给一句通用的
+      // "HTTP 400，没有可读原因"，那条不该盖住真正的领域原因。
       const message =
+        (typeof issues[0]?.message === 'string' ? issues[0].message : undefined) ??
         (typeof result?.error?.message === 'string' && result.error.message !== ''
           ? result.error.message
           : undefined) ??
-        (typeof issues[0]?.message === 'string' ? issues[0].message : undefined) ??
         t('workbench.mirror.preview-failed')
       impact.textContent = t('workbench.mirror.preview-failed')
       setError(message)
@@ -482,11 +485,14 @@ export function openMirrorDialog(api, options = {}) {
     applying = false
     if (result === null || typeof result !== 'object' || result.ok !== true) {
       const issues = Array.isArray(result?.issues) ? result.issues : []
+      // 内容级拒绝（400）带的是 `issues`（逐字段原因），优先级高于 `error.message`：
+      // 桥接层对"有 HTTP 错误码但没有 error 对象"的响应会给一句通用的
+      // "HTTP 400，没有可读原因"，那条不该盖住真正的领域原因。
       const message =
+        (typeof issues[0]?.message === 'string' ? issues[0].message : undefined) ??
         (typeof result?.error?.message === 'string' && result.error.message !== ''
           ? result.error.message
           : undefined) ??
-        (typeof issues[0]?.message === 'string' ? issues[0].message : undefined) ??
         t('workbench.mirror.apply-failed')
       setError(message)
       applyButton.setDisabled(false)

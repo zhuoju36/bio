@@ -967,7 +967,9 @@ function historyFieldsOf(payload) {
  * 定义端点与荷载端点共用同一份：两边如果各写一套错误折算，迟早出现
  * "定义窗口能显示服务端中文原因、荷载窗口只显示 HTTP 500"的差异。
  */
-function createJsonRequester(baseUrl, fetchImpl) {
+function createJsonRequester(baseUrl, fetchImpl, options = {}) {
+  /** 错误响应是否连同原始 payload 一起返回（复制 / 阵列 / 镜像对话框读 issues 用）。 */
+  const includeErrorPayload = options.includeErrorPayload === true
   /** 统一请求：网络错误与 HTTP 错误都折成 `{ ok:false, error }`。 */
   async function requestJson(path, init = {}) {
     if (typeof fetchImpl !== 'function') {
@@ -1001,6 +1003,11 @@ function createJsonRequester(baseUrl, fetchImpl) {
     }
     if (!response.ok) {
       const error = payload?.error
+      // 内容级拒绝（400）通常是 `{ ok:false, issues }` 而没有 `error`：把原始
+      // payload 一并带回，调用方（复制 / 阵列 / 镜像对话框）才能显示 store 的
+      // 逐字段原因，而不是退化成"HTTP 400，没有可读原因"。
+      const carried =
+        includeErrorPayload && payload !== null && payload !== undefined ? { payload } : {}
       if (error !== null && typeof error === 'object' && typeof error.message === 'string') {
         return {
           ok: false,
@@ -1009,6 +1016,7 @@ function createJsonRequester(baseUrl, fetchImpl) {
             message: error.message,
             field: typeof error.field === 'string' ? error.field : 'body',
           },
+          ...carried,
         }
       }
       return {
@@ -1018,6 +1026,7 @@ function createJsonRequester(baseUrl, fetchImpl) {
           message: `${path} 返回 HTTP ${response.status}，但没有可读的错误原因。`,
           field: 'body',
         },
+        ...carried,
       }
     }
     return { ok: true, payload }
@@ -1480,11 +1489,22 @@ export function attachTransformCommands(source, options = {}) {
 export function attachCopyCommands(source, options = {}) {
   const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
   const fetchImpl = options.fetch ?? globalThis.fetch
-  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+  // 复制 / 阵列 / 镜像的 400 响应是 `{ ok:false, issues }`（没有 `error`）：
+  // 需要原始 payload 才能把逐字段原因显示到对话框。其余命令的返回形状保持不变。
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl, { includeErrorPayload: true })
 
   async function send(endpoint, payload) {
     const result = await postJson(endpoint, payload)
-    if (!result.ok) return result
+    if (!result.ok) {
+      // 400 的 `{ ok:false, issues }` 没有 `error`：把 issues 抬到返回值上，
+      // 复制 / 阵列 / 镜像对话框才能原地显示真实原因（例如"实体内镜像"）。
+      const failedBody = result.payload ?? {}
+      return {
+        ok: false,
+        error: result.error,
+        ...(Array.isArray(failedBody.issues) ? { issues: failedBody.issues } : {}),
+      }
+    }
     const body = result.payload ?? {}
     return {
       ok: true,
