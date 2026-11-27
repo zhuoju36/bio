@@ -2336,14 +2336,50 @@ export interface NodalLoad {
   }
 }
 
-/** 线荷载（梁上均布）。 */
+/**
+ * 线荷载（梁上分布荷载：均布 / 三角形 / 梯形）。
+ *
+ * ## 为什么是 `q` + 可选 `q2`，而不是 `q1` + `q2`
+ *
+ * `q` 是 v1 起的均布集度，历史文档、hash、既有测试与所有消费方都按这个键读。
+ * 把 `q` 改名为 `q1` 会让旧文档静默变成"缺少集度"，必须做迁移；而迁移会改
+ * 输入哈希、让所有已算结果过期——这类"纯改名"的代价不该由用户承担。
+ * 所以约定 **`q` = i 端集度（`q1` 的兼容别名）**，`q2` 可选（缺省 = 均布）。
+ *
+ * ## 分布形式
+ *
+ * | 形式 | 写法 | 派生 |
+ * |---|---|---|
+ * | 均布 | `{ q }`（旧文档）或 `{ q, q2: q }` | IR `components` 一个值，无 `ramp` |
+ * | 三角形 | `{ q: 0, q2: q }` / `{ q, q2: 0 }` | IR `components` + `ramp` |
+ * | 梯形 | `{ q, q2 }`（`q ≠ q2`） | IR `components` + `ramp` |
+ *
+ * `q2` 缺省走**既有均布路径**（逐位兼容：旧 IR 形状、旧哈希、旧结果都不变）；
+ * 给了 `q2` 时两条集度线性变化（i → j），适配层按内核
+ * `setFrameLoad(id, axis, q1, q2)` 的梯形闭式施加。
+ *
+ * 方向仍然只允许 `local-y` / `local-z`（派生层显式拒绝全局方向与局部 x）。
+ */
 export interface LineLoad {
   readonly kind: 'line'
   /** 作用构件 id。 */
   readonly member: number
   readonly direction: LoadDirection
-  /** 线荷载集度（N/m），沿 `direction` 正向为正。 */
+  /**
+   * **i 端**集度（N/m），沿 `direction` 正向为正。
+   *
+   * 名字保持 `q` 而不是 `q1`：见接口说明，避免旧文档迁移与结果失效。
+   */
   readonly q: number
+  /**
+   * **j 端**集度（N/m）；缺省 = `q`（均布）。
+   *
+   * 给出时与 `q` 线性变化（i → j）。派生层把 `q` 写入 IR `ElementLoad.components`、
+   * `q2` 写入 `ElementLoad.ramp`，适配层据此调用内核 `setFrameLoad`。
+   * 与 `q` 相同在语义上等价于均布，但**不会**被规范化删除——文档逐位保留用户
+   * 输入，只有派生层把 `q2 === q` 当均布处理。
+   */
+  readonly q2?: number
 }
 
 /** 面荷载（楼面 / 墙面）。 */

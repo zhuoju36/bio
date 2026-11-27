@@ -1172,6 +1172,20 @@ function checkLoads(
           subject,
         )
       }
+      // 只对线荷载读 q2（面荷载是均布压力，没有两端集度）。缺省 = 均布，
+      // 所以只有显式给出时才校验——旧文档因此逐位不变。
+      if (load.kind === 'line') {
+        const q2: unknown = load.q2
+        if (q2 !== undefined && !isFiniteNumber(q2)) {
+          add(
+            'load-magnitude-invalid',
+            `${owner} 的线荷载 j 端集度 q2=${describeValue(q2)} 必须是有限数值；` +
+              'NaN / Infinity 会一路流进求解。缺省 q2 表示均布，请省略该字段或给出有限值。',
+            'error',
+            subject,
+          )
+        }
+      }
       continue
     }
     if (load.kind === 'face-pressure') {
