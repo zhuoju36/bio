@@ -398,6 +398,9 @@ export function createAssistantPanel(options = {}) {
       const resumePlanButton = el('button', 'bio-ai-btn', '继续')
       resumePlanButton.type = 'button'
       resumePlanButton.dataset['act'] = 'plan-resume'
+      const revisePlanButton = el('button', 'bio-ai-btn', '按退回原因重生成')
+      revisePlanButton.type = 'button'
+      revisePlanButton.dataset['act'] = 'plan-revise'
       const exitPlanButton = el('button', 'bio-ai-btn is-ghost', '退出协作')
       exitPlanButton.type = 'button'
       exitPlanButton.dataset['act'] = 'plan-exit'
@@ -405,7 +408,7 @@ export function createAssistantPanel(options = {}) {
       returnReason.type = 'text'
       returnReason.placeholder = '退回原因（必填：说明要改哪一条）'
       returnReason.dataset['role'] = 'plan-return-reason'
-      planActs.append(approvePlanButton, returnPlanButton, resumePlanButton, exitPlanButton)
+      planActs.append(approvePlanButton, returnPlanButton, revisePlanButton, resumePlanButton, exitPlanButton)
       planCard.append(planHead, planGoal, planReview, planReviews, planTasks, planIssues, returnReason, planActs)
 
       root.append(form, proposalCard, drawer, planCard)
@@ -1271,10 +1274,13 @@ export function createAssistantPanel(options = {}) {
         approvePlanButton.disabled = !planEditable()
         returnPlanButton.disabled = !planEditable()
         returnReason.disabled = !planEditable()
+        // 只有"已退回"才有修订指令可执行；批准前没退回原因，点了也只会报错。
+        revisePlanButton.disabled = !(planStatusValue === 'returned' && planDraft !== null)
         resumePlanButton.disabled = !(planStatusValue === 'halted' || planStatusValue === 'paused')
         if (planStatusValue === 'done') {
           approvePlanButton.disabled = true
           returnPlanButton.disabled = true
+          revisePlanButton.disabled = true
           returnReason.disabled = true
         }
       }
@@ -1313,6 +1319,27 @@ export function createAssistantPanel(options = {}) {
         const result = await runtime.resumePlan()
         if (result.ok !== true) appendError(result.error ?? '恢复失败')
         refreshContext()
+      }
+
+      /**
+       * 按退回原因重生成计划。
+       *
+       * 退回的语义是"改哪一条"，重生成时必须把原因交给 planner；否则用户
+       * 只能自己在输入框里重打一遍，等于退回白点了。
+       */
+      const revisePlanFromPanel = async () => {
+        setStatus('重生成计划…')
+        setBar('busy', t('ai.state.thinking'))
+        try {
+          const result = await runtime.revisePlan()
+          if (result !== null && result !== undefined && result.ok === false && result.error !== undefined) {
+            appendError(String(result.error))
+          }
+        } catch (error) {
+          appendError(messageOf(error))
+        } finally {
+          refreshContext()
+        }
       }
 
       const exitPlanFromPanel = () => {
@@ -1831,6 +1858,7 @@ export function createAssistantPanel(options = {}) {
       approvePlanButton.addEventListener('click', () => void approvePlanFromPanel())
       returnPlanButton.addEventListener('click', () => void returnPlanFromPanel())
       resumePlanButton.addEventListener('click', () => void resumePlanFromPanel())
+      revisePlanButton.addEventListener('click', () => void revisePlanFromPanel())
       exitPlanButton.addEventListener('click', () => exitPlanFromPanel())
 
       applyButton.addEventListener('click', () => void applyProposal())

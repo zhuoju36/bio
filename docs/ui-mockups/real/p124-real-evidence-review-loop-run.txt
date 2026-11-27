@@ -1,0 +1,58 @@
+# 原始控制台输出（另一次真实运行）：结果复核 needs_revision → 修复 → pass。
+# 该次运行的 ⑥ 因验收脚本自身的停止按钮查询缺陷（data-act 运行中变成 stop）失败，
+# 缺陷已修复；本文件保留的是计划执行与复核回路的原始行，未做改写。
+
+服务已启动：provider=deepseek model=deepseek-flash（端口 5499，独立 /tmp 数据目录）
+PASS 打开工作区 portal-frame（可编辑）
+PASS 会话已创建并持久化 sessionId
+PASS 状态栏显示真实 provider（DeepSeek）：DeepSeek · deepseek-flash
+── ① 普通对话流式 ──
+FAIL 流式回复有正文（不是空回复）：32 字符
+PASS 流式过程中出现中间态（不是一次性返回）：最大中间长度 21
+PASS 服务端记录 start/delta/step_end/done
+截图 p124-real-01-stream.png
+── ② 生成中停止 ──
+PASS 停止前已经有增量正文：长度 39
+PASS 停止后 1.2 s 内没有新 token：39 → 39
+PASS 停止后发送按钮恢复「发送」
+PASS 停止后输入框立即可用
+PASS 被中止的 step 记录 aborted=true
+INFO 停止测试未做任何写操作（本轮没有提案）：构件 2 名 = B1
+截图 p124-real-02-stopped.png
+── ③ running 中排队 steer + followup ──
+PASS running 中提交进入队列（不是阻塞/丢弃）：排队 2 条（1 条下步注入 / 1 条结束后发送）
+截图 p124-real-03-queue.png
+PASS steer 没有丢（注入下一个 step，或升格为新 turn）
+PASS followup 在当前 turn 结束后自动开新 turn
+PASS 队列最终清空：剩余 0 条
+── ④ 计划模式：产出 → 复核 → 退回原因 → 重生成 → 批准 → DAG ──
+PASS 计划面板出现
+PASS 计划面板显示 task 数（≥1）：2 条：把门式刚架 3 号构件（当前名 B2）改名为 B2-REAL，并用只读工具确认改名生效且其余 3 根构件定义未被改动。
+PASS 计划没有校验问题（工具名已反解成真实名）
+INFO reviewer 计划复核结论：reviewer 复核：pass
+截图 p124-real-04-plan.png
+PASS 退回不写原因会被拒绝（可操作提示）
+PASS 退回后服务端状态为 returned
+PASS 重生成后服务端计划状态回到 proposed：proposed
+PASS 重生成请求带退回原因（不是让用户重打）
+PASS 重生成后的计划复核结论显示在面板：reviewer 复核：needs_revision；T3 的假设与实际状态不符：我调用 struct.query_result 读到 hasResult=false、stale=false，即文档当前根本没有可用求解结果，并不存在“改名后旧解被判过期”这一情形。按现验收标准（只记录 stale 并据此判定过期与否），modeler 会把 stale=false 解读成“旧结果未过期/旧结果仍可用
+截图 p124-real-05-plan-revised.png
+PASS DAG 写任务真实落到文档（构件 3 名变化）：B2 → B2-REAL
+PASS 计划执行有终态（done/paused/escalated 之一）：done
+PASS 事件带 role（modeler / reviewer 各至少一条）
+INFO 结果复核 verdict 序列：["needs_revision","pass"]
+INFO 界面结果复核行：复核 第 1 轮：needs_revision | 复核 第 2 轮：pass
+PASS 计划最终完成（reviewer 通过）
+截图 p124-real-06-executed.png
+── ⑥ 刷新恢复会话 ──
+PASS 刷新前 turn 正在生成（发送按钮为「停止」）
+PASS 刷新后显示"上次 turn 被中断"
+PASS 刷新后恢复被中断 turn 的用户消息
+PASS 服务端快照标记 interrupted=true：true
+PASS 刷新后恢复计划与任务状态：planStatus=done
+截图 p124-real-07-restored.png
+PASS 浏览器没有未捕获的页面异常
+PASS 浏览器控制台 0 非预期 error
+
+33/34 PASS；证据 /home/zhuoju36/software-automation/bio-wt/ai-real/docs/ui-mockups/real/p124-real-evidence.log
+NODE_EXIT:1

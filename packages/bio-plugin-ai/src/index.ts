@@ -249,6 +249,17 @@ export interface AiVerifyResult {
 export type AiRole = 'planner' | 'modeler' | 'reviewer'
 
 /**
+ * 这个角色是否应该要求供应商返回 JSON（`response_format: json_object`）。
+ *
+ * 只有 planner / reviewer 的整段输出是协议（计划 / verdict）：它们的结构
+ * 正确性是硬要求，用 JSON 模式把"提示词约束"升级成"协议约束"。modeler 与
+ * 队长要跟用户说话，强行 JSON 会把自然语言回复变成不可读的 JSON。
+ */
+export function jsonModeForRole(role?: AiRole): boolean {
+  return role === 'planner' || role === 'reviewer'
+}
+
+/**
  * 一次模型调用的附加选项。
  *
  * `role` 只用于**假 provider** 的脚本匹配与日志，真实供应商的请求体里不会带；
@@ -609,6 +620,9 @@ export default class AiPlugin extends Service implements AiService {
       model: this.model,
       provider: this.provider,
       request,
+      // planner / reviewer 的整段输出就是 JSON（计划 / verdict）：要求供应商
+      // 开 JSON 模式。真实 DeepSeek 实测可与 tools 同时使用；fake 走上面的分支。
+      ...(jsonModeForRole(options.role) ? { jsonMode: true } : {}),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
       ...(options.onDelta === undefined ? {} : { onDelta: options.onDelta }),
     })

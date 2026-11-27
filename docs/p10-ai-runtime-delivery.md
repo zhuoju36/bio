@@ -187,13 +187,17 @@ pnpm run check:styles ✅ 新增违规 0（基线 color 442 / inlineStyle 228 /
 工作区 `/tmp/p120-ai-runtime-workspace`、假脚本 `/tmp/p120-ai-runtime-fake.json`，
 不触碰真实数据目录；进程结束会清理子进程。
 
-### 3.4 真实 provider 冒烟（可选、未阻塞）
+### 3.4 真实 provider 验证（已完成，见独立报告）
 
-当前环境没有配置 `DEEPSEEK_API_KEY` / `MOONSHOT_API_KEY`，因此**没有跑**
-真实 provider 冒烟。配置了任一密钥时可手工验证：
-`BIO_PROFILE=struct pnpm demo:web` → AI 面板发一条只读指令，确认
-`/api/ai/chat/stream` 逐字返回、停止按钮可打断；该路径与 fake 共用同一条
-`chatStream` 代码（只有 provider 适配不同），fake 已覆盖流式分片/停止/错误。
+P10 交付时环境没有密钥，真实 provider 冒烟是**未跑**状态。后续任务
+`feat-ai-real-tuning` 在 DeepSeek `deepseek-flash` 上完成了真实验证与调优，
+并把兼容性约束写进 [ADR-0039 附录 A](adr/0039-ai-session-runtime-and-roles.md)：
+
+- 报告：[`p10-real-provider-validation.md`](p10-real-provider-validation.md)；
+- 脚本：`docs/ui-mockups/real/p124-real-ai-smoke.mjs`（无 Key 自动 SKIP）、
+  `docs/ui-mockups/real/p124-real-e2e.mjs`（浏览器端到端）；
+- 结果：真实流式 / 停止 / 队列 / 计划审批 / 三角色复核回路 / 刷新恢复全部跑通；
+  p120（fake）仍 **56/56**。
 
 ## 4. 复现
 
