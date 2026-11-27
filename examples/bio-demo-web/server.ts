@@ -136,6 +136,11 @@ import {
   dxfExportRequest,
 } from './src/dxf-export.ts'
 import {
+  MAX_S2K_BYTES,
+  S2K_IMPORT_ENDPOINT,
+  s2kImportRequest,
+} from './src/s2k-import.ts'
+import {
   documentJsonResponse,
   documentOpenResponse,
   documentValidateResponse,
@@ -2854,6 +2859,114 @@ async function handleRequest(
         recordEditRequest(documentSession, DXF_IMPORT_ENDPOINT, payload, writePrevious, true)
       }
       json(response, result.status, result.body)
+      return
+    }
+
+    // ── SAP2000 .s2k 导入（P7.17，ADR-0053）────────────────────────
+    //
+    //   POST /api/struct/import-s2k
+    //        { action:'preview'|'apply', file:{ name, dataBase64 } }
+    //     → 200 { ok:true, report, applied?, issues?, session? }
+    //
+    // 与 DXF 导入同一范式、**不同的写入语义**：
+    //  - preview 只算不写（锁定 / 求解期间也能看计划）；
+    //  - apply 构建一份**全新文档**并 `service.open()`——整份替换当前模型，
+    //    不合并、不 append。它不是 edit() 命令，**不压撤销点**；旧文档的撤销
+    //    历史随替换清空（与「打开文件」一致，见 `DocumentSession.recordOpen`）。
+    //  - 写入前用 `validateProjectDocument` 校验候选文档；有 error 就 422 列
+    //    issues，一个字节都不写。
+    //  - 原始文件上限 64 MB；先按 Content-Length 挡掉明显超限的请求体
+    //    （base64 后约 86 MB），避免为超限文件先读入内存。
+    //  - `service.open` 自身发 `struct/document-changed`（换文档），路由不再另发。
+    if (url.pathname === S2K_IMPORT_ENDPOINT) {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/struct/import-s2k 只接受 POST。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法导入 SAP2000 .s2k。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      const declaredLength = Number(request.headers['content-length'] ?? 0)
+      const maxBodyBytes = Math.ceil((MAX_S2K_BYTES * 4) / 3) + 1024 * 1024
+      if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+        json(response, 413, {
+          error: {
+            code: 's2k-file-too-large',
+            message:
+              `请求体 ${(declaredLength / 1024 / 1024).toFixed(1)} MB 超过上限：` +
+              `原始 S2K 不能大于 ${(MAX_S2K_BYTES / 1024 / 1024).toFixed(0)} MB。`,
+            field: 'file.dataBase64',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const requestedAction =
+        isRecord(payload) ? payload['action'] : undefined
+      const wantsWrite = requestedAction === 'apply'
+      const service = host.ctx.structAnalysis
+      // 替换前 / 后的文档快照：只有真正替换成功才用来登记归属、清撤销栈。
+      let replaced: ProjectDocument | undefined
+      let replacedPrevious: ProjectDocument | undefined
+      const result = await s2kImportRequest({
+        payload,
+        ...(service === undefined ? {} : { service }),
+        locked: documentSession.locked,
+        solving: solveWorkers.isRunning() || host.ctx.structAnalysis?.solving === true,
+        ...(wantsWrite
+          ? {
+              onWillReplace: (candidate: ProjectDocument, previous: ProjectDocument) => {
+                replaced = candidate
+                replacedPrevious = previous
+              },
+            }
+          : {}),
+      })
+      // 替换成功：登记归属并把旧文档的撤销历史清掉（替换不是编辑，见 ADR-0053）。
+      // 失败时文档没变，历史必须原样保留。
+      let responseBody: unknown = result.body
+      if (
+        result.body.ok &&
+        result.body.action === 'apply' &&
+        replaced !== undefined &&
+        replacedPrevious !== undefined
+      ) {
+        documentSession.recordOpen(
+          replacedPrevious,
+          replaced,
+          documentSession.active?.workspaceId,
+          { clear: true },
+        )
+        responseBody = {
+          ...result.body,
+          session: { ...(result.body.session ?? { undo: 'none', reason: '' }), history: 'cleared' },
+        }
+      }
+      json(response, result.status, responseBody)
       return
     }
 

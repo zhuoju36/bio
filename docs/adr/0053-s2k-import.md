@@ -1,0 +1,229 @@
+# ADR-0053 SAP2000 `.s2k` 导入——TABLE 文本映射、SI 换算与整份替换语义
+
+- 状态：**accepted（P7.17，2026-11-27）**
+- 关联：[ADR-0017](0017-struct-core-and-specializations.md)（三层数据 / `nextId` / inputHash）、
+  [ADR-0020](0020-load-patterns.md)（荷载样式 → 工况 → 组合；本期只导入样式与荷载）、
+  [ADR-0024](0024-load-cases-as-analysis.md)（工况即分析；本期不导入工况）、
+  [ADR-0045](0045-frame-surface-sections-split.md)（框架 / 面截面两个集合、共享 id 空间）、
+  [ADR-0031](0031-dxf-import.md)（DXF 导入的"预览 / 应用两阶段 + 写入前校验候选文档"范式）、
+  [ADR-0035](0035-generic-explicit-groups.md)（通用显式编组：成员挂对象侧）
+- 设计：[docs/p7.17-sap2000-s2k-import.md](../p7.17-sap2000-s2k-import.md)
+- 交付：`examples/bio-demo-web/src/s2k-import.ts`（解析 / 映射 / 请求）、
+  `examples/bio-demo-web/server.ts`（`POST /api/struct/import-s2k`）、
+  `packages/bio-plugin-struct-workbench/client/s2k-import-dialog.js` + `file-commands.js`（文件页命令与对话框）、
+  `docs/ui-mockups/real/p142-acceptance.mjs`（真机验收）、
+  `docs/p7.17-s2k-delivery.md`（交付说明）
+
+## 背景
+
+用户要求导入 SAP2000 的模型交换文件 `.s2k`（35 MB 样例，`samples/shantou.s2k`，
+用户提供、`samples/` 已 gitignore、**不入库**）。
+
+`.s2k` 是纯文本、按 `TABLE:` 分块的数据库表导出，和 ETABS `.e2k` 同族：
+
+```
+File <path> was saved on …
+TABLE:  "PROGRAM CONTROL"
+   ProgramName=SAP2000   Version=23.0.0   CurrUnits="N, mm, C"
+TABLE:  "JOINT COORDINATES"
+   Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0
+   …
+```
+
+两个格式事实决定了所有设计：
+
+1. **导出的是"选中的数据库表"**（CSI 文档明确），所以表集合不保证齐全：
+   导入必须按表名识别、缺表降级并说明，不能假设固定表序列。
+2. **值可带引号、长行以 ` _` 续行、同一行是 `Key=Value` 序列**：
+   解析器必须按 token 而不是按固定列宽/列序读；否则表增删一列就静默错位。
+
+样例规模（87 张表，`CurrUnits=N, mm, C`）与本期范围：
+
+| 表 | 行数 | 处理 |
+|---|---|---|
+| `JOINT COORDINATES` | 5762 | 节点坐标（mm→m） |
+| `CONNECTIVITY - FRAME` | 17392 | 框架 → `DocumentMember(kind:'frame')` |
+| `CONNECTIVITY - AREA` | 8083（8152 物理行，69 行续行） | 三角 / 四角面 |
+| `MATERIAL PROPERTIES 01 / 02` | 13 | 材料（name/kind/E/ν/密度/αT） |
+| `FRAME SECTION PROPERTIES 01 / 05` | 88 / 6 | Pipe / Box / SD / Nonprismatic |
+| `AREA SECTION PROPERTIES` | 5 | 面截面（厚度） |
+| `FRAME / AREA SECTION ASSIGNMENTS` | 17392 / 8083 | 构件 → 截面 / 材料 |
+| `JOINT RESTRAINT ASSIGNMENTS` | 48 | 支座（锚构件端点） |
+| `FRAME RELEASE / LOCAL AXES` | 266 / 73 | 端部释放 / beta |
+| `LOAD PATTERN DEFINITIONS` | 6 | 荷载样式 |
+| `JOINT LOADS - FORCE` / `FRAME LOADS - DISTRIBUTED` / `AREA LOADS - UNIFORM` | 188 / 2496 / 19 | 荷载 |
+| `GROUPS 1 / 2 / 3` | 19 / 25836 / 19 | 显式编组（只收 Frame / Area） |
+| `LOAD CASE / COMBINATION / DIAPHRAGM / LINK / CABLE / TENDON / OVERWRITES` | 18 / 682 / 23 / 60 / 1 / 1 / 17392 | 明确不导入（计数 + 示例） |
+
+## 决策
+
+### D1 解析：表名归一化 + token 化键值 + 续行，而不是固定列
+
+`parseS2k(text)` 返回 `Map<归一化表名, { name, rows: [{ values, line }] }>`：
+
+- **表名**：大写、压多余空格；查找时"精确名 → 以 `名字 -` 开头的后缀表中最短的一个"。
+  不能接受任意前缀：`AREA LOADS - UNIFORM TO FRAME` 也以 `AREA LOADS - UNIFORM `
+  开头，把它当成 `AREA LOADS - UNIFORM` 会静默读错一张表。
+- **行**：一行是 `Key=Value` 序列；值带引号时保留内部空格（`Notes="a b"`）。
+  键重复时**保留首个**（后值覆盖前值会让前一个字段静默消失）。
+- **续行**：物理行尾的 `_` 在**引号外且为独立 token** 时才是续行标记
+  （`Key=abc_` 里的 `_` 是值的一部分）。
+- **大小写容错**：键名先原样查、未命中再忽略大小写（SAP 各版本大小写不一致的
+  字段名不要求用户改文件）。
+- 非 S2K / 空文件 → `S2kParseError`（HTTP 400），不是"导入了 0 个构件"。
+
+**被否**：按 `TABLE` 的列序 / 固定列宽解析。表由导出勾选决定，列的增删在
+SAP 版本间真实发生；按列序读会把 `Material` 读成 `Section` 而**没有任何报错**。
+
+### D2 单位：`CurrUnits` 白名单，其余 422 点名
+
+样例 `N, mm, C`。文档层一律 SI（ADR-0017），换算只在导入层做一次：
+
+| 量 | 换算（N/mm → SI） |
+|---|---|
+| 长度 / 坐标 | `mm × 1e-3` → m |
+| 面积 / 剪切面积 | `mm² × 1e-6` → m² |
+| 惯性矩 / 扭转常数 | `mm⁴ × 1e-12` → m⁴ |
+| 截面模量（S/Z） | `mm³ × 1e-9` → m³ |
+| E / G | `N/mm² × 1e6` → Pa |
+| 力 / 力矩 | `N` / `N·mm × 1e-3` → N / N·m |
+| 线荷载 | `N/mm × 1e3` → N/m |
+| 面荷载 | `N/mm² × 1e6` → N/m² |
+| 质量密度 | `UnitMass`（质量/体积）× `forceToN / lengthToM⁴` → kg/m³ |
+| 重量密度 | `UnitWeight`（力/体积）× `forceToN / lengthToM³`，再除 `g = 9.80665` |
+
+支持 `N | kN` × `mm | m` 四种组合；**其它单位一律 422** 并点名实际值
+（`s2k-units-unsupported`）。不猜单位：猜错会让整模型差 1000 倍且不报错。
+
+密度优先 `UnitMass`、缺失时用 `UnitWeight / g`。样例的 `STEEL` 材料
+`UnitMass=0`、`UnitWeight=76.8`（显然把 kN/m³ 填进了 N/mm³），换算结果
+~7.8e9 kg/m³ —— **按原值导入 + warning**（`material-density-implausible`），
+不偷偷改成 7850：那是发明数据；若该模型启用自重，用户必须自己核对。
+
+### D3 截面：形状 + 表内特性双轨，SD 用等效圆仅显示
+
+- `Pipe` → `shape:'ring'`，`d=t3`、`t=tw`；
+- `Box/Tube` → `shape:'box'`，`b=t2`、`h=t3`、`t=tw`。本仓库的箱形只有一个
+  厚度；`tf ≠ tw` 时按 tw 显示并 warning，**刚度以表里的 A/J/I33/I22 为准**；
+- `SD Section`（Section Designer）→ `shape:'circle'`（等效圆仅用于树/属性面板
+  显示）+ 显式 `properties`（`A/TorsConst/I33/I22`，`I33→Iu`、`I22→Iv`），
+  并给一条"真实轮廓不在 s2k 里"的 warning；
+- `Nonprismatic` → `taper`：读 `FRAME SECTION PROPERTIES 05` 的
+  `StartSect/EndSect`，用 05 表两侧引用的**已有截面**建 `stations: [{at:0}, {at:1}]`
+  （不复制出两条重名截面）；`EI33Var=Parabolic` 等非线性变化只能按 `linear`
+  近似，warning 明说结果会与 SAP 有差异；
+- 形状不支持的截面（矩形 / 工字 / 槽钢 / 角钢…）**跳过并给 warning**：本库有
+  这些形状（`rect/h/channel/angle…`），但 s2k 的对应列名与单位没有在本期核实，
+  不猜；引用它们的构件只导入几何与材料。
+
+`properties` 四项（A/I/J/Iu/Iv）任一缺失或非正 → 不写 `properties`，退回形状
+公式并 warning；圆管 `2t ≥ d`、箱形 `2t ≥ min(b,h)` 的**几何不成立**直接跳过截面
+（否则文档能打开、派生必失败）。
+
+### D4 局部轴：按 SAP 的轴定义换算，不按设计文档字面的"2→y / 3→z"
+
+设计文档 §4 写"`Dir=Local 2/3` 直接 → `local-y/local-z`"；实现**没有**照做，
+因为与同一文档的 `I33 → Iu` 映射自相矛盾。推导：
+
+- SAP 矩形截面的 `I33 = t2·t3³/12`，即 **3 轴平行于 `t2`（宽）**；对水平构件，
+  竖向是 `t3`（高）→ SAP 局部 3 轴水平、局部 2 轴竖直（向上），与"局部 3 = 强轴"
+  的行业约定一致；
+- 本仓库 `u = e2` 恒在全局 XY 平面内（水平），`hDir = v = e3`；`Iu = ∫h²dA` 是
+  绕 `u`（水平）的惯性矩 → `I33 → Iu` 只有在 **SAP 3 轴 ↔ 本仓库 u（local-y）**
+  时才是同一个物理轴；
+- 竖直杆 SAP 的默认轴不同（局部 2 平行全局 X）。由两端点显式构造：
+  `SAP2/SAP3 = (+v, −u)`（非竖直）、`(+u, +v)`（竖直），`Angle` 绕 1 轴右手旋转。
+
+因此：
+
+- `Dir=Local 3` → 方向向量 `SAP3'`，投影到几何 `e2/e3` 得到 `local-y/local-z`
+  两个分量（对一个方向通常只有一个分量非零）；
+- `Dir=Local 2` 同理；
+- `Gravity` / `Dir=X/Y/Z` → 全局向量直接投影到几何 `e2/e3`，**不**旋转 `beta`：
+  本仓库的 `local-y/z` 是几何轴（`frameAxes`），`member.beta` 只旋转**截面**，
+  不旋转单元轴（见 `bio-struct-model/src/derive.ts`）。按 `beta` 旋转全局向量会
+  把 180° 构件的竖向荷载变成向上——样例里 73 根 `Angle=180` 的构件正是这种情况；
+- 斜杆 / 竖杆上的 `Gravity` 有沿杆轴分量（`local-x`），本仓库线荷载只有局部 y/z：
+  **整条跳过 + warning**（`frame-load-axial`，样例 1888 条），不静默丢一个分量；
+- 只支持全跨（`DistType=RelDist` 且 `RelDistA=0/1`）；部分长度同样整条跳过
+  （`frame-load-partial`，样例 8 条）。
+
+**被否**：把 `Dir=Local 2/3` 按数字直接映射。样例里 472 条风荷载（`Dir=3`）会
+被当成竖向荷载、`Gravity` 在 180° 构件上会反向——两者都不报错，只是算错。
+
+### D5 支座 / 荷载锚点：构件端点，最低 id、i 优先
+
+文档层的结点是派生产物（ADR-0017 §七），支座与结点荷载只能锚 `member-end`：
+
+- 建框架时记录每个 joint 名 / 每个 `nodeKey` 上的构件端点，取**构件 id 最小、
+  同 id 时 i 端优先**（与 P6.5 的规范锚点一致）；
+- 同一坐标（`nodeKey`）上的多个 joint 支座：掩码按**并集**合并为一条
+  （`support-mask-merged` warning）；不合并会触发 `support-target-duplicate`；
+- 节点没有框架端点（只连面 / 孤立）→ 支座 / 结点力跳过并计数（`support-no-member` /
+  `joint-load-no-member`）；结点力支持 `GLOBAL` 坐标系，其它坐标系跳过；
+- 同节点同样式的多条结点力**求和**（SAP 的语义是叠加），求和后全零则不写。
+
+### D6 ID 与整份替换
+
+- 构件 id 按 S2K Frame / Area 顺序从 1 连续（`Frame 2147` 的 name 保留 SAP 编号，
+  但文档 id 是导入顺序号）；截面 / 材料 / 支座 / 样式 / 编组各自从 1 连续；两类
+  截面共享 id 空间（ADR-0045）；`nextId = max(all ids) + 1`。
+- **apply = 整份替换**：构建全新 `ProjectDocument`（新 `guid`、`formatVersion` 当前、
+  `units:'SI'`、`conventions` 当前、`specializations/codes` 为空），在写入前用
+  `validateProjectDocument` 校验；有 error → 422 列 issues，一个字节都不写；
+  通过后 `service.open(candidate)`（`service.open` 自身发 `struct/document-changed`）。
+- **不是 `edit()` 命令，所以不压撤销点**；路由层在成功后调用
+  `DocumentSession.recordOpen(..., { clear: true })` 清空旧文档的撤销 / 重做栈
+  （与「打开文件」同一语义），并在响应 `session` 里说明。否则 Ctrl+Z 会"撤回"
+  另一份文档的某一步编辑，甚至让导入悄悄消失。
+- 锁定 / 求解中只拦 apply（422）：preview 不碰文档，锁定期间仍可看计划。
+
+### D7 失败与降级：凡是没导入的都报出来
+
+- 致命：不是 s2k（400）、单位缺失 / 不支持（422）、没有任何可导入构件（422）、
+  候选文档有 error（422 + issues）。
+- 降级：缺表 / 未知表（warning）、不支持的形状（跳过 + warning）、部分长度 /
+  轴向线荷载 / 非 GLOBAL 结点力（跳过 + 按类计数 + 示例）、工况 / 组合 / 隔板 /
+  Link / 索 / 腱 / 设计覆盖项（`skipped` 计数 + 示例）。
+- 报告结构：`counts`（joints/frames/areas/members/materials/frameSections/
+  surfaceSections/supports/patterns/loads/groups）、`units`、`bbox`、`tables{total,used,missing}`、
+  `warnings[{code,message}]`、`skipped[{code,count,reason,examples}]`、`notes`。
+
+### D8 规模与安全
+
+- 原始文件上限 **64 MB**（样例 35 MB）：HTTP 层先按 `Content-Length` 挡 413
+  （base64 上限 + 1 MB 余量），纯函数再按 base64 长度与解码后字节各挡一次。
+- 解析 / 映射是同步纯函数；样例实测解析 ~1.3 s、映射 ~0.34 s、候选校验 ~0.4 s、
+  整条 apply（含 48 MB base64 上传）~4.9 s。
+- 请求体一次读入内存（35 MB 文本 + 48 MB base64），进程峰值在百 MB 量级。
+- apply 是**一次整份替换**（没有增量合并），因此不存在"部分成功"；并发 apply 的
+  v1 语义是"最后写入者生效"（对话框同一时刻只开一个；服务端没有多用户身份，
+  与其它写路由一致）。
+
+## 被否方案
+
+1. **增量合并 / append 到当前模型**：s2k 的实体编号与当前文档无关，合并会制造
+   "同一坐标两套构件"与 id 冲突；用户明确只要替换。
+2. **导入工况与组合**：v4 起"工况即分析"（ADR-0024），SAP 的工况类型 / 续算 /
+   组合语义和本仓库不是一一对应；静默映射会把"看起来能算"的工况算成别的。
+   本期只导入样式与荷载，工况 / 组合按计数列在 `skipped`。
+3. **把 >4 角面自动三角化**：s2k 不保证角点凸性 / 顺序，自动三角化产物无法与
+   用户意图对照；本期跳过并计数（设计文档允许两选一）。
+4. **非 3/4 角面按四角面解释**：静默丢一个角点会改变面刚度与导荷路径。
+5. **忽略锁定 / 求解状态直接替换**：切换期间文档正在被派生 / 求解读取，
+   换掉会造成"结果配错模型"的分裂状态。
+6. **AI 工具入口**：文件导入属文件页（用户明确"本期不做 AI 导入工具"）。
+
+## 后果
+
+- 正向：35 MB / 25k 构件模型可在秒级导入，计数 / 警告 / 未导入类别全部可见；
+  单位、轴系、支座锚点、编组都按本仓库契约落位，`/api/state` 派生 0 error。
+- 代价 / 已知边界：
+  - 样例有 1888 条 `Gravity` 线荷载落在斜杆 / 竖杆上，含轴向分量，本期整条跳过
+    （需要的话请在 SAP 里改成等效结点力或局部横向荷载）；
+  - 8 条部分长度线荷载跳过；
+  - `Nonprismatic` 的抛物线刚度变化按线性近似；
+  - 不导入的 17392 条设计覆盖项 / 682 条组合等只给计数；
+  - 不提供增量合并、S2K 导出与 AI 工具（非目标）。
+- 回退：本 ADR 只新增一条端点与一个客户端对话框，删除即可回到"没有 s2k 导入"
+  的状态；文档层 / 派生层没有为它改任何契约。
