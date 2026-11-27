@@ -65,6 +65,37 @@ function positiveInteger(value) {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
+/** 编组显示名：空名 / 非字符串回落 `#id`（与模型树一致）。 */
+function groupNameOf(group) {
+  return typeof group.name === 'string' && group.name !== '' ? group.name : `#${group.id}`
+}
+
+/**
+ * 文档里所有**有效**的显式编组（保留可选颜色；按 `groups` 数组顺序）。
+ *
+ * `coloredGroupsOf` 只要"已经设色"的那部分；按组着色的**兜底调色板**需要
+ * 连没颜色的组也先列出来，所以这里单独一层。
+ */
+function explicitGroupsOf(document) {
+  const result = []
+  for (const group of asArray(document?.groups)) {
+    if (group === null || typeof group !== 'object') continue
+    if (group.membership !== 'explicit') continue
+    if (!positiveInteger(group.id)) continue
+    const attributes = group.attributes
+    const color =
+      attributes !== null && typeof attributes === 'object' && !Array.isArray(attributes)
+        ? attributes.color
+        : undefined
+    result.push({
+      id: group.id,
+      name: groupNameOf(group),
+      color: isGroupColorHex(color) ? color : null,
+    })
+  }
+  return result
+}
+
 /**
  * 文档里所有**有效**的显式编组颜色（按 `groups` 数组顺序）。
  *
@@ -73,37 +104,56 @@ function positiveInteger(value) {
  */
 export function coloredGroupsOf(document) {
   const result = []
-  for (const group of asArray(document?.groups)) {
-    if (group === null || typeof group !== 'object') continue
-    if (group.membership !== 'explicit') continue
-    if (!positiveInteger(group.id)) continue
-    const attributes = group.attributes
-    if (attributes === null || typeof attributes !== 'object' || Array.isArray(attributes)) continue
-    const color = attributes.color
-    if (!isGroupColorHex(color)) continue
-    const rgb = hexToLinearRgb(color)
+  for (const group of explicitGroupsOf(document)) {
+    if (group.color === null) continue
+    const rgb = hexToLinearRgb(group.color)
     if (rgb === null) continue
-    result.push({
-      id: group.id,
-      name: typeof group.name === 'string' && group.name !== '' ? group.name : `#${group.id}`,
-      color,
-      rgb,
-    })
+    result.push({ id: group.id, name: group.name, color: group.color, rgb })
   }
   return { groups: result }
+}
+
+/**
+ * 解析参与着色的编组 → 颜色。
+ *
+ * 默认只保留文档里已经设了合法颜色的组（P7.3 原行为）。`includeUncolored`
+ * 打开时，没颜色 / 颜色非法的组用 `fallbackColor(group)` 给出的颜色兜底；
+ * 兜底值也非法就直接跳过——宁可不上色，也不把坏值塞进顶点色。
+ */
+function groupsForMap(document, options) {
+  const includeUncolored = options?.includeUncolored === true
+  const fallbackColor =
+    typeof options?.fallbackColor === 'function' ? options.fallbackColor : null
+  const result = []
+  for (const group of explicitGroupsOf(document)) {
+    let color = group.color
+    if (color === null && includeUncolored && fallbackColor !== null) {
+      const fallback = fallbackColor({ id: group.id, name: group.name })
+      if (isGroupColorHex(fallback)) color = fallback
+    }
+    if (color === null) continue
+    const rgb = hexToLinearRgb(color)
+    if (rgb === null) continue
+    result.push({ id: group.id, name: group.name, color, rgb })
+  }
+  return result
 }
 
 /**
  * 构件 → 颜色映射 + 图例。
  *
  * @param {object|null|undefined} document
+ * @param {{ includeUncolored?: boolean,
+ *           fallbackColor?: (group: { id: number, name: string }) => string }} [options]
+ *   默认只给"已经设色的组"上色（P7.3 原行为）；`includeUncolored` 是给
+ *   P153「按分组着色」用的兜底：没有颜色的组按 `fallbackColor` 生成确定性色。
  * @returns {{
  *   colors: Map<number, number[]>,
  *   hexColors: Map<number, string>,
  *   linkColors: Map<number, number[]>,
  *   linkHexColors: Map<number, string>,
- *   legend: { id: number, name: string, color: string, memberCount: number,
- *             linkCount: number }[],
+ *   legend: { id: number, name: string, color: string, rgb: number[],
+ *             memberCount: number, linkCount: number }[],
  * }}
  *   `colors` / `linkColors` 只含**被着色**的构件 / 连接（未分组或组无颜色
  *   的不在表里，视口按默认色画）；`legend` 只列有可见成员（构件或连接）的组
@@ -116,8 +166,8 @@ export function coloredGroupsOf(document) {
  * （结点色属于选择/支座/结果图层）；给节点上组色会与"选中 = 青色"冲突，
  * 所以组色只作用于构件与连接。
  */
-export function groupColorMap(document) {
-  const { groups } = coloredGroupsOf(document)
+export function groupColorMap(document, options) {
+  const groups = groupsForMap(document, options)
   const colors = new Map()
   const hexColors = new Map()
   const linkColors = new Map()
@@ -158,6 +208,7 @@ export function groupColorMap(document) {
       id: group.id,
       name: group.name,
       color: group.color,
+      rgb: group.rgb,
       memberCount: memberCounts.get(group.id) ?? 0,
       linkCount: linkCounts.get(group.id) ?? 0,
     }))
