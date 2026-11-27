@@ -86,7 +86,7 @@ PASS 模型树面行写出 shell4 · 4 点（四角面）
 PASS 构件表「单元」列显示 shell3 · 3：构件表结果表荷载表校验问题消息编号类型单元 / 顶点截面材料βL / m状态#14框架—400×400C300°6 mOK#15面shell4 · 4板 t=200 · t=200 mmC300°—OK#16面shell3 · 3板 t=200 · t=200 mmC300°—OK#17面shell3 · 3板 t=200 · t=200 mmC300°—OK#18面shell3 · 3板 t=2
 PASS 构件表「单元」列显示 shell4 · 4
 PASS 找到一块三角面用于属性面板检查
-PASS 属性面板：三角面显示只读几何块：属性构件 #16 · FILLN-S1种类*面截面*板 t=200 #12厚度*200 mm材料*C30 #5面行为决定这个面派生什么：壳派生 shell4；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态。壳应用这是**三角面**（3 个角点）：只允许 shell（派生 shell3，CST 膜 + DKT 弯曲）。
+PASS 属性面板：三角面显示只读几何块：属性构件 #16 · FILLN-S1种类*面截面*板 t=200 #12厚度*200 mm材料*C30 #5面行为决定这个面派生什么：壳派生 shell4（**三角面派生 shell3**）；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态，三角面只允许壳。壳应用这是**三角面**（3 个角点）：只允许 shell（
 PASS 属性面板：只读几何说明网格编辑器归 P6.3
 PASS 属性面板：三角面的面行为只有 shell（plate/membrane/none 会 fail-closed）：shell
 PASS 属性面板：只读几何块列出角点坐标
@@ -104,13 +104,13 @@ PASS 页面无意外 4xx/5xx
 bio 最小 UI 已启动: http://127.0.0.1:5195
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 31 ms（cpu 34 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 2 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 9 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 25 ms（cpu 28 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 1 ms（cpu 2 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 4 ms）
 [bio-demo] /api/state 构建 #4 workspace=portal-frame 1 ms（cpu 1 ms）
 [bio-demo] /api/state 构建 #5 workspace=portal-frame 2 ms（cpu 3 ms）
-[bio-demo] /api/state 构建 #6 workspace=portal-frame 3 ms（cpu 8 ms）
+[bio-demo] /api/state 构建 #6 workspace=portal-frame 2 ms（cpu 2 ms）
 [bio-demo] /api/state 构建 #7 workspace=portal-frame 1 ms（cpu 1 ms）
-[bio-demo] /api/state 构建 #8 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #8 workspace=portal-frame 2 ms（cpu 3 ms）
 [bio-demo] /api/state 构建 #9 workspace=portal-frame 3 ms（cpu 3 ms）
 [bio-demo] /api/state 构建 #10 workspace=portal-frame 2 ms（cpu 3 ms）
