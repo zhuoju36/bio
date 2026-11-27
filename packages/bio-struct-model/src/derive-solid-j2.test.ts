@@ -165,7 +165,14 @@ test('J2 派生：材料缺 fy → 显式失败（不猜理想弹塑性 / 不退
   assert.throws(
     () =>
       deriveAnalysisModel(
-        model({ materials: [{ ...STEEL, fy: undefined }] }),
+        model({
+          materials: [
+            (() => {
+              const { fy: _omit, ...rest } = STEEL
+              return rest
+            })(),
+          ],
+        }),
       ),
     /solid-material-nonlinear-fy-missing[\s\S]*fy/,
   )
