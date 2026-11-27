@@ -593,7 +593,19 @@ export function openDxfExportDialog(options = {}) {
             ? response.message
             : t('workbench.dxfExport.failed-unknown')
         const issues = formatIssues(response?.issues ?? [])
-        showError(issues === '' ? message : `${message}；${issues}`)
+        // skipped 是"哪些几何写不了"的原因清单（服务端空模型 / 无几何时带回来）。
+        // 只取前 3 条：对话框不是日志，完整明细在服务端响应与验收日志里。
+        const reasons = Array.isArray(response?.skipped)
+          ? response.skipped
+              .map((entry) =>
+                entry !== null && typeof entry === 'object' && typeof entry.reason === 'string'
+                  ? entry.reason
+                  : '',
+              )
+              .filter((reason) => reason !== '')
+              .slice(0, 3)
+          : []
+        showError([message, issues, reasons.join('；')].filter((part) => part !== '').join('；'))
         return
       }
       const bytes = decodeBase64Bytes(response.bytesBase64)

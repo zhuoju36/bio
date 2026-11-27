@@ -1119,7 +1119,11 @@ test('createFileClient.exportDxf：POST 选项原样发出，成功带回 base64
 
   const failure = createFetch({
     '/api/struct/export-dxf': makeResponse(
-      { ok: false, error: { code: 'dxf-nothing-to-export', message: '没有可写出的几何', field: 'document' } },
+      {
+        ok: false,
+        error: { code: 'dxf-nothing-to-export', message: '没有可写出的几何', field: 'document' },
+        skipped: [{ code: 'surface-corners-unsupported', reason: '面 #3 的角点不是 3 或 4 个' }],
+      },
       { status: 422 },
     ),
   })
@@ -1129,6 +1133,7 @@ test('createFileClient.exportDxf：POST 选项原样发出，成功带回 base64
     status: 422,
     message: '没有可写出的几何',
     issues: [],
+    skipped: [{ code: 'surface-corners-unsupported', reason: '面 #3 的角点不是 3 或 4 个' }],
   })
 })
 
