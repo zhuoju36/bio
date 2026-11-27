@@ -48,7 +48,12 @@ function registries(): DocumentRegistries {
   return { specializations: new StructSpecializationRegistry() }
 }
 
-function steamMaterial(patch: Partial<MaterialDef> = {}): MaterialDef {
+function steamMaterial(
+  patch: Partial<Omit<MaterialDef, 'fy' | 'hardening'>> & {
+    readonly fy?: number | undefined
+    readonly hardening?: number | undefined
+  } = {},
+): MaterialDef {
   return {
     id: 1,
     name: 'Q355',

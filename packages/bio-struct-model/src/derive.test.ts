@@ -5187,6 +5187,7 @@ test('截面朝向 / 刚臂：非法 beta、offsets、板墙上的字段在派�
             material: ORIENT_MATERIAL,
             materials: new Map(),
             analysisType: 'linear',
+            nonlinearity: 'geometric',
           },
         ),
       /面没有/,

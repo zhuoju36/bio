@@ -155,17 +155,21 @@ test(
     for (let index = 0; index < CUBE.length; index += 1) {
       model.addNode(index + 1, ...CUBE[index]!)
     }
-    model.addHex8J2(1, [1, 2, 3, 4, 5, 6, 7, 8], E, NU, FY, 0, 0)
+    assert.ok(model.addHex8J2 !== undefined, '产物必须有 addHex8J2')
+    model.addHex8J2.call(model, 1, [1, 2, 3, 4, 5, 6, 7, 8], E, NU, FY, 0, 0)
     for (let node = 1; node <= 4; node += 1) model.fixNode(node, [2])
     model.fixNode(1, [0, 1])
     model.fixNode(2, [1])
     model.fixNode(5, [0, 1])
     const strain = 1e-2
-    for (let node = 5; node <= 8; node += 1) model.prescribeNode(node, 2, -strain)
+    assert.ok(model.prescribeNode !== undefined, '产物必须有 prescribeNode')
+    for (let node = 5; node <= 8; node += 1) model.prescribeNode.call(model, node, 2, -strain)
     const result = model.solveNonlinear(5, 30, 1e-8)
     assert.equal(result.converged, true)
 
-    const stresses = model.solidStresses(result.displacements)
+    const readStresses = model.solidStresses
+    assert.ok(readStresses !== undefined, '产物必须有 solidStresses')
+    const stresses = readStresses.call(model, result.displacements)
     assert.equal(stresses.length, 1)
     const stress = stresses[0]!
     assert.equal(stress.kind, 'hex8_j2')
@@ -212,6 +216,7 @@ test(
     assert.equal(nonlinear.converged, true)
     const linearResult = staticResultOf(linear.cases['拉伸'])
     assert.ok(linearResult !== undefined)
+    assert.ok(linearResult.displacements !== undefined)
 
     let maxDiff = 0
     for (let index = 0; index < nonlinear.displacements.length; index += 1) {
@@ -274,7 +279,9 @@ test(
 
     // 线性 hex8 的应力结果不带塑性字段（旧结果形状逐位不变）。
     const linear = await solver().solve(linearHex8Model(0.4 * FY))
-    const linearStress = staticResultOf(linear.cases['拉伸'])!.solidStresses![0]!
+    const linearOutcome = staticResultOf(linear.cases['拉伸'])
+    assert.ok(linearOutcome?.solidStresses !== undefined)
+    const linearStress = linearOutcome.solidStresses[0]!
     assert.equal('maxEquivalentPlasticStrain' in linearStress, false)
     assert.equal('plastic' in linearStress, false)
     assert.equal('equivalentPlasticStrain' in linearStress.points[0]!, false)

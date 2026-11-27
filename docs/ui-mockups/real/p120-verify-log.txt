@@ -77,11 +77,11 @@ PASS 所有检查项通过
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 30 ms（cpu 33 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 37 ms（cpu 39 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）
 [stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
 [stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 2 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 3 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p120-ai-runtime-workspace；配置 /tmp/p120-ai-runtime-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）

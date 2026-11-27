@@ -223,7 +223,7 @@ test('打开：清空 → 取完整文档 → editable 打开 → 重读快照�
 
   const status = log.statuses[log.statuses.length - 1]
   assert.ok(status !== undefined)
-  assert.match(status, /派生 default\/v29/)
+  assert.match(status, /派生 default\/v30/)
   assert.match(status, /求解 24 ms/)
   assert.match(status, /⚠ 0 个提示/)
   assert.doesNotMatch(status, /只能编辑/)

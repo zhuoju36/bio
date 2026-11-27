@@ -1206,6 +1206,13 @@ export interface FemrsModel {
    */
   setConstraint(node: number, comp: number, value: number): void
   /**
+   * 指定位移的**便捷别名**（内核同一入口）：`prescribeNode(node, comp, value)`。
+   *
+   * 用于位移控制的基准测试与后续的位移控制分析；与 {@link setConstraint} 等价。
+   * **可选**：以本适配层只依赖 `setConstraint`，旧产物缺该别名不影响生产路径。
+   */
+  prescribeNode?(node: number, comp: number, value: number): void
+  /**
    * 添加**弹簧支座**：把节点 `node` 的分量 `comp` 用刚度 `k` 连到地面。
    *
    *  - `comp = 0/1/2`（平动）：`k` 单位 **N/m**；`comp = 3/4/5`（转动）：**N·m/rad**；
