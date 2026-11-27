@@ -190,11 +190,16 @@ export interface LocalEndForcesOmission {
 }
 
 /**
- * 实体单元（hex8 / tet4）的一个**应力点**（ADR-0030 D7）。
+ * 实体单元（hex8 / tet4 / hex8_j2）的一个**应力点**（ADR-0030 D7；P5.2b）。
  *
  * 分量顺序与内核一致：`[σxx, σyy, σzz, τxy, τyz, τzx]`，Pa，**拉为正**。
- * `xi/eta/zeta` 是单元参数坐标（hex8 ∈ [-1,1]；tet4 取体积重心
+ * `xi/eta/zeta` 是单元参数坐标（hex8 / hex8_j2 ∈ [-1,1]；tet4 取体积重心
  * `(0.25, 0.25, 0.25)`）。
+ *
+ * `equivalentPlasticStrain` / `plastic` 只在**材料非线性**（`hex8_j2`）结果里出现：
+ *  - 弹性点：`0` / `false`（显式给出，便于表格显示"0 / 弹性"，而不是缺字段）；
+ *  - 已屈服点：`εp > 0` / `true`；
+ *  - 线性实体（hex8 / tet4）的结果**不带这两个键**——保持既有结果对象逐位不变。
  */
 export interface SolidStressPoint {
   readonly xi: number
@@ -203,6 +208,10 @@ export interface SolidStressPoint {
   readonly sigma: readonly [number, number, number, number, number, number]
   /** von Mises 等效应力（Pa）。 */
   readonly vonMises: number
+  /** 等效塑性应变 εp（无量纲）；只由 {@link ElementSolidStress} 的 `hex8_j2` 给出。 */
+  readonly equivalentPlasticStrain?: number
+  /** 该积分点是否已进入塑性（`εp > 0`）；只由 `hex8_j2` 给出。 */
+  readonly plastic?: boolean
 }
 
 /**
@@ -227,19 +236,27 @@ export interface ElementSolidStressSkip {
  *
  * - `hex8`：`points` = 8 个 2×2×2 Gauss 点（与刚度积分同一套点与顺序）；
  * - `tet4`：`points` = 1 个常应变点；
+ * - `hex8_j2`：`points` = 8 个 Gauss 点，来自**已提交塑性状态**的返回映射；
  * - `centroid`：参数原点处的代表值（hex8 是中心插值；tet4 与积分点相同）。
  *
  * `maxVonMises` 是**全部积分点与重心**里的最大值，供 UI 表格 / 云图摘要直接消费；
  * 分量明细在 `points` / `centroid` 里，不在适配层做结点平均或等值面（P5.2）。
+ *
+ * `maxEquivalentPlasticStrain` / `plastic` 只在 `hex8_j2` 结果里出现（P5.2b）：
+ * 前者是全部点与重心的最大值，后者是"任一塑性点"。线性实体结果不带这两个键。
  */
 export interface ElementSolidStress {
   /** 单元编号（与模型 `elements[].id` 一致）。 */
   readonly element: number
-  /** 单元类型（与模型 `elements[].type` 一致：`hex8` / `tet4`）。 */
-  readonly kind: 'hex8' | 'tet4'
+  /** 单元类型（与模型 `elements[].type` 一致：`hex8` / `tet4` / `hex8_j2`）。 */
+  readonly kind: 'hex8' | 'tet4' | 'hex8_j2'
   /** 全部积分点与重心中的最大 von Mises（Pa）。 */
   readonly maxVonMises: number
-  /** 积分点应力（hex8：8 个；tet4：1 个）。 */
+  /** 全部积分点与重心中的最大等效塑性应变（无量纲）；只由 `hex8_j2` 给出。 */
+  readonly maxEquivalentPlasticStrain?: number
+  /** 是否有任一积分点 / 重心进入塑性；只由 `hex8_j2` 给出。 */
+  readonly plastic?: boolean
+  /** 积分点应力（hex8 / hex8_j2：8 个；tet4：1 个）。 */
   readonly points: readonly SolidStressPoint[]
   /** 参数原点处的代表应力。 */
   readonly centroid: SolidStressPoint
