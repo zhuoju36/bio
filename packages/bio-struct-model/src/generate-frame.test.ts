@@ -262,8 +262,12 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
     ['C30'],
   )
   assert.deepEqual(
-    first.sections.map((section) => section.name),
-    ['竖向框架 400×400', '水平框架 300×600', '面 150'],
+    first.frameSections.map((section) => section.name),
+    ['竖向框架 400×400', '水平框架 300×600'],
+  )
+  assert.deepEqual(
+    first.surfaceSections.map((section) => section.name),
+    ['面 150'],
   )
   assert.equal(first.patterns.length, 1)
   const pattern = first.patterns[0]
@@ -289,7 +293,8 @@ test('缺省材料/截面只建一次，再生成时按名复用；楼面恒载�
   )
   const after = store.snapshot()
   assert.equal(after.materials.length, 1)
-  assert.equal(after.sections.length, 3)
+  assert.equal(after.frameSections.length, 2)
+  assert.equal(after.surfaceSections.length, 1)
   assert.equal(after.patterns.length, 1)
   assert.equal(after.patterns[0]?.loads.length, 36)
 })
@@ -482,13 +487,15 @@ test('已有同名组合但不含本次工况：复用组合、不修改它，�
 test('自定义定义名必须已存在：复用既有材料/截面，不从名字解析尺寸', () => {
   const store = emptyStore()
   const steel = store.addMaterial({ name: 'Q355', kind: 'steel', E: 2.06e11, density: 7850 })
-  const custom = store.addSection({ name: '柱 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } })
+  const custom = store.addFrameSection({ name: '柱 500×500', shape: 'rect', params: { b: 0.5, h: 0.5 } })
   const options = baseOptions()
   options.defaults = { materialName: 'Q355', columnSection: '柱 500×500' }
   generateFrame(store, options)
   const document = store.snapshot()
   assert.equal(document.materials.length, 1)
-  assert.equal(document.sections.length, 3) // 柱 500×500 + 缺省梁 + 缺省板
+  // 柱 500×500 + 缺省梁（面 150 在 surfaceSections 里，单独计）
+  assert.equal(document.frameSections.length, 2)
+  assert.equal(document.surfaceSections.length, 1)
   for (const column of columnsOf(document)) {
     assert.equal(column.materialId, steel)
     assert.equal(column.sectionId, custom)
@@ -538,7 +545,8 @@ test('undo 一次回到生成前，redo 一次完整重建（事务合成一条�
   const redone = store.snapshot()
   assert.equal(redone.members.length, 105)
   assert.equal(redone.supports.length, 12)
-  assert.equal(redone.sections.length, 3)
+  assert.equal(redone.frameSections.length, 2)
+  assert.equal(redone.surfaceSections.length, 1)
   assert.equal(redone.materials.length, 1)
   assert.equal(redone.patterns[0]?.loads.length, 18)
   assert.equal(redone.loadCases.length, 1)
@@ -795,32 +803,30 @@ test('规模冒烟：21×21 轴网 × 50 层（≈8.4 万构件）——单构�
   assert.ok(bigElapsed < 30_000, `总耗时 ${bigElapsed.toFixed(0)} ms 超过 30 s，疑似病态回归`)
 })
 
-/* ─────────────── 面截面：新建写 kind，旧文档可复用 ─────────────── */
+/* ─────────────── 面截面：独立集合，只有厚度 ─────────────── */
 
-test('生成楼板：新建的面截面显式写 kind:surface，参数只有 thickness（米）', () => {
+test('生成楼板：新建的面截面进 surfaceSections，参数只有 thickness（米）', () => {
   const store = emptyStore()
   generateFrame(store, baseOptions())
-  const slab = store.snapshot().sections.find((section) => section.name === '面 150')
+  const snapshot = store.snapshot()
+  const slab = snapshot.surfaceSections.find((section) => section.name === '面 150')
   assert.ok(slab, '应当建出 面 150')
-  assert.equal(slab.kind, 'surface')
-  assert.equal(slab.shape, 'rect')
+  // 面截面只有厚度口径（ADR-0045）：没有 shape、没有 kind、没有 properties。
   assert.deepEqual(slab.params, { thickness: 0.15 })
+  assert.equal(
+    snapshot.frameSections.some((section) => section.name === '面 150'),
+    false,
+    '面截面不能落在 frameSections 里',
+  )
 })
 
-test('生成楼板：旧文档的"面 150"（无 kind、只有 thickness）按名复用，不重复建截面', () => {
+test('生成楼板：已有同名面截面按名复用，不重复建截面', () => {
   const store = emptyStore()
-  // 旧生成器 / 手改文档留下的截面：没有 kind，只有厚度。
-  const oldId = store.addSection({
-    name: '面 150',
-    shape: 'rect',
-    params: { thickness: 0.15 },
-  })
+  const oldId = store.addSurfaceSection({ name: '面 150', params: { thickness: 0.15 } })
   const report = generateFrame(store, baseOptions())
-  const sections = store.snapshot().sections
-  const slabs = sections.filter((section) => section.name === '面 150')
-  assert.equal(slabs.length, 1, '同名旧面截面必须复用，而不是再建一条')
+  const slabs = store.snapshot().surfaceSections.filter((section) => section.name === '面 150')
+  assert.equal(slabs.length, 1, '同名面截面必须复用，而不是再建一条')
   assert.equal(slabs[0]?.id, oldId)
-  assert.equal(slabs[0]?.kind, undefined, '复用旧截面不应顺手补写 kind（旧文档保持原样）')
   assert.equal(
     report.created?.sections.includes('面 150') ?? false,
     false,
@@ -828,16 +834,21 @@ test('生成楼板：旧文档的"面 150"（无 kind、只有 thickness）按�
   )
 })
 
-test('生成楼板：同名截面是 kind:frame 时显式失败（不静默把梁截面当楼板）', () => {
+test('生成楼板：同名框架截面不会被当面截面复用（两类不能混用）', () => {
   const store = emptyStore()
-  store.addSection({
+  store.addFrameSection({
     name: '面 150',
-    kind: 'frame',
     shape: 'rect',
-    params: { b: 0.4, h: 0.8, thickness: 0.15 },
+    params: { b: 0.4, h: 0.8 },
   })
-  assert.throws(
-    () => generateFrame(store, baseOptions()),
-    /kind 是 frame（框架截面）/u,
-  )
+  generateFrame(store, baseOptions())
+  const snapshot = store.snapshot()
+  // 框架截面原样保留（生成器不去改别人的定义）。
+  const frame = snapshot.frameSections.find((section) => section.name === '面 150')
+  assert.ok(frame)
+  assert.deepEqual(frame.params, { b: 0.4, h: 0.8 })
+  // 面截面按自己的缺省名新建一条，与框架截面互不干扰。
+  const surface = snapshot.surfaceSections.find((section) => section.name === '面 150')
+  assert.ok(surface, '应当在 surfaceSections 里新建 面 150')
+  assert.deepEqual(surface.params, { thickness: 0.15 })
 })

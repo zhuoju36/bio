@@ -22,22 +22,22 @@ import type {
   DocumentMember,
   LoadPattern,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
-const FRAME_SECTION: SectionDef = {
+const FRAME_SECTION: FrameSectionDef = {
   id: 1,
   name: '梁 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
-const TIP_SECTION: SectionDef = {
+const TIP_SECTION: FrameSectionDef = {
   id: 3,
   name: '梁端 300×300',
   shape: 'rect',
   params: { b: 0.3, h: 0.3 },
 }
-const SHELL_SECTION: SectionDef = {
+const SHELL_SECTION: FrameSectionDef = {
   id: 4,
   name: '板 t=200',
   shape: 'rect',
@@ -47,7 +47,7 @@ const SHELL_SECTION: SectionDef = {
 function documentOf(
   members: readonly DocumentMember[],
   options: {
-    readonly sections?: readonly SectionDef[]
+    readonly sections?: readonly FrameSectionDef[]
     readonly patterns?: readonly LoadPattern[]
     readonly loadCases?: readonly DocumentLoadCase[]
   } = {},
@@ -62,7 +62,7 @@ function documentOf(
     codes: [],
     nextId: 100,
     members,
-    sections: options.sections ?? [FRAME_SECTION],
+    frameSections: options.frameSections ?? [FRAME_SECTION],
     materials: [{ id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }],
     groups: [],
     supports: [],
@@ -155,7 +155,7 @@ test('面 / 体块带 segments → member-segments-not-applicable（error）', (
     segments: 2,
   }
   const issue = segmentsIssues(
-    documentOf([surface], { sections: [SHELL_SECTION] }),
+    documentOf([surface], { frameSections: [SHELL_SECTION] }),
   ).find((candidate) => candidate.code === 'member-segments-not-applicable')
   assert.equal(issue?.severity, 'error')
   assert.match(issue?.message ?? '', /frame/)
@@ -175,7 +175,7 @@ test('taper + segments>1 → member-segments-taper-conflict（error，消息说�
     },
   })
   const issue = segmentsIssues(
-    documentOf([tapered], { sections: [FRAME_SECTION, TIP_SECTION] }),
+    documentOf([tapered], { frameSections: [FRAME_SECTION, TIP_SECTION] }),
   ).find((candidate) => candidate.code === 'member-segments-taper-conflict')
   assert.equal(issue?.severity, 'error')
   assert.match(issue?.message ?? '', /变截面/)
@@ -194,7 +194,7 @@ test('taper + segments=1：不触发冲突（1 与省略等价）', () => {
     },
   })
   assert.deepEqual(
-    segmentsIssues(documentOf([tapered], { sections: [FRAME_SECTION, TIP_SECTION] })),
+    segmentsIssues(documentOf([tapered], { frameSections: [FRAME_SECTION, TIP_SECTION] })),
     [],
   )
 })
@@ -266,7 +266,8 @@ function virtualFaceDocument(options: {
     },
   ]
   return documentOf([face, ...edges], {
-    sections: [FRAME_SECTION, SHELL_SECTION],
+    frameSections: [FRAME_SECTION, SHELL_SECTION],
+    surfaceSections: [],
     patterns,
     loadCases: withCase ? [caseOf('楼面恒载')] : [],
   })

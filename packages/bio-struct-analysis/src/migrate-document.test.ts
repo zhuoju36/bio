@@ -64,10 +64,11 @@ function baseV4(patch: Record<string, unknown> = {}): ProjectDocument {
       // 三维：foundation
       { id: 7, kind: 'foundation', sectionId: 1, materialId: 1, points: [[0, 0, -1], [2, 0, -1]] },
     ],
-    sections: [
+    frameSections: [
       { id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
       { id: 2, name: '面 t=200', shape: 'rect', params: { thickness: 0.2 } },
     ],
+    surfaceSections: [],
     materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     groups: [],
     supports: [],

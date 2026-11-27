@@ -45,7 +45,8 @@ function baseDocument(): ProjectDocument {
     codes: [],
     nextId: 6,
     members: [frame(1, 0), frame(2, 2), frame(3, 4)],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     // 旧文档：resolved 组没有 membership、成员没有 groupIds。
     groups: [{ id: 4, kind: 'zone', name: '特化分组', attributes: {} }],

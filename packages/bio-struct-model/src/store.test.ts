@@ -18,7 +18,7 @@ import type {
   Point3,
   ProjectDocument,
   Restraint,
-  SectionDef,
+  FrameSectionDef,
   SixDof,
   Support,
   SupportAxes,
@@ -38,14 +38,14 @@ import { NODES, StructModelStore } from './store.ts'
  * 而不是靠"派生失败就跳过"蒙混过去。
  */
 
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
@@ -99,7 +99,8 @@ function baseDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [
       { id: 7, kind: 'storey', name: '首层', order: 0, attributes: {} },
@@ -152,7 +153,7 @@ function newCase(
 }
 
 /** 一份与文档无关的新截面定义（id 由仓库分配）。 */
-function newSection(name = '新截面'): Omit<SectionDef, 'id'> {
+function newSection(name = '新截面'): Omit<FrameSectionDef, 'id'> {
   return { name, shape: 'rect', params: { b: 0.2, h: 0.4 } }
 }
 
@@ -231,6 +232,7 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
     'codes',
     'conventions',
     'formatVersion',
+    'frameSections',
     'groups',
     'guid',
     'loadCases',
@@ -240,9 +242,9 @@ test('往返：snapshot 只含文档字段，不含 IR / 结果 / 派生缓存',
     'name',
     'nextId',
     'patterns',
-    'sections',
     'specializations',
     'supports',
+    'surfaceSections',
     'units',
   ])
   // 结果与派生缓存不进文档（ADR-0017 §一）。
@@ -256,7 +258,7 @@ test('新建：StructModel 补齐文档默认值，nextId 顶到现有最大 id 
   const store = new StructModelStore({
     name: '新建工程',
     members: source.members,
-    sections: source.sections,
+    frameSections: source.frameSections,
     materials: source.materials,
   })
   const snapshot = store.snapshot()
@@ -280,7 +282,7 @@ test('新建：显式给出的 nextId / guid 不被补齐逻辑覆盖', () => {
   const store = new StructModelStore({
     name: '带身份的新建',
     members: source.members,
-    sections: source.sections,
+    frameSections: source.frameSections,
     materials: source.materials,
     // 故意高于 max+1：调用方可能保留了更大的高水位。
     nextId: 100,
@@ -306,28 +308,28 @@ test('往返：from 原样保留 guid / nextId / 约定 / 特化 / 规范 / 分�
 
 test('id：新建截面从 nextId 发号并推进计数器', () => {
   const store = createStore()
-  const id = store.addSection(newSection())
+  const id = store.addFrameSection(newSection())
 
   assert.equal(id, 9)
-  assert.equal(store.getSection(9)?.name, '新截面')
+  assert.equal(store.getFrameSection(9)?.name, '新截面')
   assert.equal(store.snapshot().nextId, 10)
 })
 
 test('id：删除实体不回退 nextId，已删除的编号不再复用', () => {
   const store = createStore()
-  const first = store.addSection(newSection())
-  store.removeSection(first)
+  const first = store.addFrameSection(newSection())
+  store.removeFrameSection(first)
 
   assert.equal(store.snapshot().nextId, 10, '删除不得回退高水位')
 
-  const second = store.addSection(newSection())
+  const second = store.addFrameSection(newSection())
   assert.equal(second, 10, '下一次分配必须越过已删除的编号')
-  assert.equal(store.getSection(9), undefined)
+  assert.equal(store.getFrameSection(9), undefined)
 })
 
 test('id：跨类实体共用同一条高水位，不会撞号', () => {
   const store = createStore()
-  const sectionId = store.addSection(newSection())
+  const sectionId = store.addFrameSection(newSection())
   const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
   const groupId = store.addGroup({ kind: 'storey', name: '三层', attributes: {} })
 
@@ -337,27 +339,27 @@ test('id：跨类实体共用同一条高水位，不会撞号', () => {
 
 test('id：撤销"新建"会把 nextId 一并退回，重做得到同一个 id', () => {
   const store = createStore()
-  const id = store.addSection(newSection())
+  const id = store.addFrameSection(newSection())
   assert.equal(store.snapshot().nextId, 10)
 
   assert.equal(store.undo(), true)
-  assert.equal(store.getSection(id), undefined)
+  assert.equal(store.getFrameSection(id), undefined)
   assert.equal(store.snapshot().nextId, 9, '撤销一次创建应恢复创建前的状态')
 
   assert.equal(store.redo(), true)
-  assert.ok(store.getSection(id), '重做必须恢复同一个 id，而不是重新发号')
+  assert.ok(store.getFrameSection(id), '重做必须恢复同一个 id，而不是重新发号')
   assert.equal(store.snapshot().nextId, 10)
 })
 
 test('编辑：改截面定义可撤销', () => {
   const store = createStore()
-  const before = store.getSection(5)!
+  const before = store.getFrameSection(5)!
 
-  store.updateSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
-  assert.deepEqual(store.getSection(5)?.params, { b: 0.3, h: 0.8 })
+  store.updateFrameSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
+  assert.deepEqual(store.getFrameSection(5)?.params, { b: 0.3, h: 0.8 })
 
   assert.equal(store.undo(), true)
-  assert.deepEqual(store.getSection(5), before)
+  assert.deepEqual(store.getFrameSection(5), before)
 })
 
 test('编辑：改分析设置可撤销（只换 analysisConfig，不动其它字段）', () => {
@@ -383,15 +385,15 @@ test('编辑：改分析设置可撤销（只换 analysisConfig，不动其它�
 
 test('编辑：删截面定义可撤销（未被引用时）', () => {
   const store = createStore()
-  const id = store.addSection(newSection())
-  const count = store.sections().length
+  const id = store.addFrameSection(newSection())
+  const count = store.frameSections().length
 
-  store.removeSection(id)
-  assert.equal(store.sections().length, count - 1)
+  store.removeFrameSection(id)
+  assert.equal(store.frameSections().length, count - 1)
 
   assert.equal(store.undo(), true)
-  assert.equal(store.sections().length, count)
-  assert.ok(store.getSection(id))
+  assert.equal(store.frameSections().length, count)
+  assert.ok(store.getFrameSection(id))
 })
 
 test('编辑：材料增删改都可撤销', () => {
@@ -432,7 +434,7 @@ test('编辑：分组增删改都可撤销', () => {
 
 test('编辑：改构件截面引用可撤销，且只失效该构件', () => {
   const store = createStore()
-  const sectionId = store.addSection(newSection())
+  const sectionId = store.addFrameSection(newSection())
   store.clearInvalidation()
 
   store.setSection(1, sectionId)
@@ -460,7 +462,7 @@ test('编辑：改构件材料引用可撤销', () => {
 
 test('编辑：引用不存在的截面/材料时显式失败，不写坏引用', () => {
   const store = createStore()
-  assert.throws(() => store.setSection(1, 999), /不存在的截面 999/)
+  assert.throws(() => store.setSection(1, 999), /不存在的框架截面 999/)
   assert.throws(() => store.setMaterial(1, 999), /不存在的材料 999/)
   assert.equal(store.get(1)?.sectionId, 4, '失败不得改动构件')
   assert.equal(store.get(1)?.materialId, 6)
@@ -468,13 +470,13 @@ test('编辑：引用不存在的截面/材料时显式失败，不写坏引用'
 
 test('删除：仍被构件引用的截面拒绝删除，错误可操作', () => {
   const store = createStore()
-  const count = store.sections().length
+  const count = store.frameSections().length
 
-  assert.throws(() => store.removeSection(5), /仍被 1 个构件引用：3（B1）/)
+  assert.throws(() => store.removeFrameSection(5), /仍被 1 个构件引用：3（B1）/)
   assert.match(
     (() => {
       try {
-        store.removeSection(5)
+        store.removeFrameSection(5)
         return ''
       } catch (error) {
         return (error as Error).message
@@ -482,8 +484,8 @@ test('删除：仍被构件引用的截面拒绝删除，错误可操作', () =>
     })(),
     /先把这些构件的 sectionId 改到别的截面或清除/,
   )
-  assert.equal(store.sections().length, count, '拒绝删除后定义必须原样保留')
-  assert.equal(store.getSection(5)?.id, 5)
+  assert.equal(store.frameSections().length, count, '拒绝删除后定义必须原样保留')
+  assert.equal(store.getFrameSection(5)?.id, 5)
 })
 
 test('删除：仍被构件引用的材料拒绝删除，错误可操作', () => {
@@ -532,7 +534,7 @@ test('依赖图：改截面使引用它的构件 → 单元 → 结果失效', (
   const store = createStore()
   store.clearInvalidation()
 
-  store.updateSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
+  store.updateFrameSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
 
   const affected = store.affected()
   assert.ok(affected.includes(NODES.member(3)))
@@ -565,15 +567,15 @@ test('依赖图：改材料后重新派生会用到新的 E', () => {
 
 test('往返：编辑之后 from(snapshot) 仍等价，nextId 继续生效', () => {
   const store = createStore()
-  const sectionId = store.addSection(newSection())
-  store.updateSection(sectionId, { name: '改名截面', shape: 'rect', params: { b: 0.25, h: 0.5 } })
+  const sectionId = store.addFrameSection(newSection())
+  store.updateFrameSection(sectionId, { name: '改名截面', shape: 'rect', params: { b: 0.25, h: 0.5 } })
   store.addGroup({ kind: 'span', name: '第一跨', attributes: {} })
 
   const snapshot = store.snapshot()
   const reopened = StructModelStore.from(snapshot)
 
   assert.deepEqual(reopened.snapshot(), snapshot)
-  const next = reopened.addSection(newSection('再新建'))
+  const next = reopened.addFrameSection(newSection('再新建'))
   assert.equal(next, snapshot.nextId, '重开后的分配应接着持久化的 nextId')
 })
 
@@ -618,8 +620,8 @@ test('打开：顶层集合不是数组时拒绝并指出字段名', () => {
     /document-malformed: 文档字段 members 必须是数组/,
   )
   assert.throws(
-    () => StructModelStore.from({ ...source, sections: {} }),
-    /document-malformed: 文档字段 sections 必须是数组/,
+    () => StructModelStore.from({ ...source, frameSections: {} }),
+    /document-malformed: 文档字段 frameSections 必须是数组/,
   )
   assert.throws(
     () =>
@@ -638,9 +640,10 @@ test('打开：重复 id 拒绝打开，消息列出 validateProjectDocument 的
       StructModelStore.from({
         ...source,
         // 同一个截面 id 5 出现两次：updateSection(5) 会同时改两条。
-        sections: [...source.sections, { ...BEAM_SECTION }],
+        frameSections: [...source.frameSections, { ...BEAM_SECTION }],
+        surfaceSections: [],
       }),
-    /section-duplicate: 截面 id 重复: 5/,
+    /section-duplicate: 框架截面 id 重复: 5/,
   )
 })
 
@@ -651,7 +654,8 @@ test('打开：多个 error 一次性列出，而不是只报第一个', () => {
       StructModelStore.from({
         ...source,
         nextId: 1,
-        sections: [...source.sections, { ...BEAM_SECTION }],
+        frameSections: [...source.frameSections, { ...BEAM_SECTION }],
+        surfaceSections: [],
       }),
     (error: unknown) => {
       const message = (error as Error).message
@@ -678,7 +682,7 @@ test('打开：悬空截面/材料引用拒绝打开', () => {
         ...source,
         members: [{ ...source.members[0]!, sectionId: 999 }],
       }),
-    /section-missing/,
+    /frame-section-missing/,
   )
   assert.throws(
     () =>
@@ -702,12 +706,12 @@ test('新建：显式传入过小的 nextId 时，add* 拒绝发号而不是撞�
   const store = new StructModelStore({
     name: '坏水位',
     members: source.members,
-    sections: source.sections,
+    frameSections: source.frameSections,
     materials: source.materials,
     nextId: 1,
   })
   const expected = /nextId=1 不大于现有最大实体 id 6.*nextId 提到 7 以上/
-  assert.throws(() => store.addSection(newSection()), expected)
+  assert.throws(() => store.addFrameSection(newSection()), expected)
   assert.throws(
     () => store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 }),
     expected,
@@ -732,13 +736,14 @@ test('新建：members 不是数组时抛可操作错误（maxEntityId 守卫）
 test('依赖图：构造时派生失败不留下永久零边，修好后重新派生会重建失效链', () => {
   const store = new StructModelStore({
     name: '带悬空引用',
-    sections: [BEAM_SECTION],
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     members: [
       { id: 1, kind: 'frame', sectionId: 999, materialId: 6, points: [[0, 0, 4], [6, 0, 4]] },
     ],
   })
-  assert.throws(() => store.derive(), /不存在的截面 999/)
+  assert.throws(() => store.derive(), /不存在的框架截面 999/)
   assert.equal(store.graph.size, 0, '派生失败时依赖图为空——但不应是永久状态')
 
   store.setSection(1, 5)
@@ -747,7 +752,7 @@ test('依赖图：构造时派生失败不留下永久零边，修好后重新�
   assert.ok(store.graph.size > 0, '成功派生必须重建 member → element → result 的边')
 
   store.clearInvalidation()
-  store.updateSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
+  store.updateFrameSection(5, { name: '梁 300×800', shape: 'rect', params: { b: 0.3, h: 0.8 } })
   assert.equal(store.affected().at(-1), NODES.result)
 })
 
@@ -755,7 +760,7 @@ test('仓库：未知构件与未知定义都显式失败', () => {
   const store = createStore()
   assert.throws(() => store.setSection(999, 4), /未知构件: 999/)
   assert.throws(() => store.setMaterial(999, 6), /未知构件: 999/)
-  assert.throws(() => store.updateSection(999, newSection('x')), /未知截面: 999/)
+  assert.throws(() => store.updateFrameSection(999, newSection('x')), /未知框架截面: 999/)
   assert.throws(() => store.updateMaterial(999, C30), /未知材料: 999/)
   assert.throws(() => store.removeGroup(999), /未知分组: 999/)
 })
@@ -1138,7 +1143,7 @@ test('构件：patch 模式合并后仍走入口守卫，非法引用拒绝且�
   const before = store.get(1)!
   assert.throws(
     () => store.updateMember(1, { sectionId: 999 }, 'patch'),
-    /不存在的截面 999/,
+    /不存在的框架截面 999/,
   )
   assert.deepEqual(store.get(1), before)
   // 补丁给出非法几何同样被合并后的守卫拦住。
@@ -1199,7 +1204,7 @@ test('批量更新构件：重复 id / 未知构件 / 非法定义一次列全�
     ]),
   )
   assert.match(message, /批量更新构件被拒绝（3 项问题，一条都没有写入）/)
-  assert.match(message, /updates\[0\]\.definition 非法：.*不存在的截面 999/)
+  assert.match(message, /updates\[0\]\.definition 非法：.*不存在的框架截面 999/)
   assert.match(message, /updates\[1\]\.id=1 与同一批的另一条重复/)
   assert.match(message, /updates\[2\]\.id=99 在文档里找不到对应构件/)
 
@@ -1231,11 +1236,11 @@ test('构件：引用的截面/材料不存在时拒绝写入，失败不改文�
   const store = createStore()
   const before = store.get(1)!
 
-  assert.throws(() => store.addMember(newMember({ sectionId: 999 })), /不存在的截面 999/)
+  assert.throws(() => store.addMember(newMember({ sectionId: 999 })), /不存在的框架截面 999/)
   assert.throws(() => store.addMember(newMember({ materialId: 999 })), /不存在的材料 999/)
   assert.throws(
     () => store.updateMember(1, { ...before, sectionId: 999 }),
-    /不存在的截面 999/,
+    /不存在的框架截面 999/,
   )
   assert.equal(store.members().length, 3, '拒绝的新建不得留下构件')
   assert.deepEqual(store.get(1), before, '拒绝的修改不得改动构件')
@@ -1486,7 +1491,7 @@ test('新建：构件与支座也走同一条 nextId 高水位守卫', () => {
   const store = new StructModelStore({
     name: '坏水位',
     members: source.members,
-    sections: source.sections,
+    frameSections: source.frameSections,
     materials: source.materials,
     nextId: 1,
   })
@@ -1958,7 +1963,7 @@ test('往返：带 axes 的支座经 JSON 往返后轴保留，派生结果与 i
 
 test('不变式：构件/支座混合编辑后 from(JSON 往返 snapshot) 仍等价且可派生', () => {
   const store = createStore()
-  const sectionId = store.addSection(newSection('新柱截面'))
+  const sectionId = store.addFrameSection(newSection('新柱截面'))
   const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
   const memberId = store.addMember(
     newMember({
@@ -2004,7 +2009,7 @@ test('不变式：undo 全链回到初始快照，redo 全链回到操作后快�
   const store = createStore()
   const initial = store.snapshot()
 
-  const sectionId = store.addSection(newSection('新柱截面'))
+  const sectionId = store.addFrameSection(newSection('新柱截面'))
   const materialId = store.addMaterial({ name: 'C35', kind: 'concrete', E: 3.15e10 })
   const memberId = store.addMember(
     newMember({ kind: 'frame', name: 'C3', sectionId, materialId, points: [[8, 0, 0], [8, 4, 0]] }),
@@ -2077,7 +2082,8 @@ test('open：严格模式（缺省 / 显式）与 from 的拒绝消息逐字一�
     ...source,
     // 两个 error 一起给，顺便钉住"一次列出全部"而不是只报第一个。
     nextId: 1,
-    sections: [...source.sections, { ...BEAM_SECTION }],
+    frameSections: [...source.frameSections, { ...BEAM_SECTION }],
+    surfaceSections: [],
   }
 
   const fromMessage = errorMessage(() => StructModelStore.from(broken))
@@ -2097,7 +2103,7 @@ test('open：editable 允许打开含 error 的文档，issues 与 analysisBlock
   const result = StructModelStore.open(source, { mode: 'editable' })
 
   assert.equal(result.analysisBlocked, true)
-  assert.deepEqual(errorCodes(result.issues), ['section-missing'], 'issues 必须带上打开时的 error')
+  assert.deepEqual(errorCodes(result.issues), ['frame-section-missing'], 'issues 必须带上打开时的 error')
   assert.deepEqual(result.store.snapshot(), source, '打开不得补齐或改写文档')
   assert.equal(result.store.members().length, 1, '仓库确实打开了，构件可读')
 })
@@ -2148,7 +2154,7 @@ test('open：editable 同时有文件层与内容层 error 时优先拒（文件
   )
   assert.match(message, /文件层 error/)
   assert.match(message, /document-malformed/)
-  assert.doesNotMatch(message, /section-missing/, '文件层拒绝时不必再列可编辑的内容层问题')
+  assert.doesNotMatch(message, /frame-section-missing/, '文件层拒绝时不必再列可编辑的内容层问题')
 })
 
 test('open：editable 且无 error 时与 strict 等价（analysisBlocked=false，可派生）', () => {
@@ -2186,7 +2192,7 @@ test('open：editable 下 derive 显式失败，消息含"只能编辑"与全部
 
   assert.equal(analysisBlocked, true)
   const errors = issues.filter((issue) => issue.severity === 'error')
-  assert.deepEqual(errors.map((issue) => issue.code).sort(), ['next-id-too-small', 'section-missing'])
+  assert.deepEqual(errors.map((issue) => issue.code).sort(), ['frame-section-missing', 'next-id-too-small'])
 
   const message = errorMessage(() => store.derive())
   assert.match(message, /^analysis-blocked:/)
@@ -2447,8 +2453,8 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
     /六个分量全为零/,
   )
   const surfaceDoc = baseDocument()
-  const mutableSections = surfaceDoc.sections as unknown as Array<
-    (typeof surfaceDoc.sections)[number]
+  const mutableSections = surfaceDoc.surfaceSections as unknown as Array<
+    (typeof surfaceDoc.surfaceSections)[number]
   >
   const mutableMembers = surfaceDoc.members as unknown as Array<
     (typeof surfaceDoc.members)[number]
@@ -2456,8 +2462,7 @@ test('荷载条目：样式不存在 / 构件不存在 / 数值非有限 / 下�
   mutableSections.push({
     id: 6,
     name: '板 150',
-    shape: 'rect',
-    params: { b: 1, h: 0.15, thickness: 0.15 },
+    params: { thickness: 0.15 },
   })
   mutableMembers.push({
     id: 4,

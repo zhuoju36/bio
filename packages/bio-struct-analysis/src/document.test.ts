@@ -24,7 +24,7 @@ import type {
   DerivedValue,
   DocumentLoadCase,
   DocumentLoadCombination,
-  SectionDef,
+  FrameSectionDef,
 } from './document.ts'
 
 test('格式版本与约定版本是固定常量', () => {
@@ -257,7 +257,7 @@ test('nodeKey 拒绝非正容差', () => {
 
 /* ─────────────── 温度梯度用的截面高度（sectionHeight） ─────────────── */
 
-function section(shape: SectionDef['shape'], params: Record<string, number> = {}): SectionDef {
+function section(shape: FrameSectionDef['shape'], params: Record<string, number> = {}): FrameSectionDef {
   return { id: 1, name: 'S', shape, params }
 }
 
@@ -276,7 +276,7 @@ test('sectionHeight：properties.h 优先于形状参数（显式特性是权威
 })
 
 test('sectionHeight：只给显式特性时从 properties.h 取；没给则为 undefined（不按矩形等效反算）', () => {
-  const base: SectionDef = { ...section('h'), params: {} }
+  const base: FrameSectionDef = { ...section('h'), params: {} }
   const properties = { A: 0.01, Iu: 1e-4, Iv: 2e-5, J: 1e-6 }
   assert.equal(sectionHeight({ ...base, properties }), undefined)
   // 矩形等效 sqrt(12·Iu/A) ≈ 0.346 与真实 H 型钢高度完全不同；函数不能返回它。
@@ -284,7 +284,7 @@ test('sectionHeight：只给显式特性时从 properties.h 取；没给则为 u
 })
 
 test('sectionHeight：polygon 用轮廓在 h 方向的包围盒高度', () => {
-  const polygon: SectionDef = {
+  const polygon: FrameSectionDef = {
     id: 1,
     name: 'P',
     shape: 'polygon',

@@ -16,12 +16,12 @@ import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { DocumentLink, DocumentRigidLink, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type { DocumentLink, DocumentRigidLink, ProjectDocument, FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
 import type { StructMember } from './model.ts'
 
 import { StructModelStore } from './store.ts'
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 4,
   name: '梁 300×600',
   shape: 'rect',
@@ -104,7 +104,8 @@ function baseDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -367,7 +368,8 @@ test('translateMembers：体块省略 points 时只平移 vertices，不写出 p
         ],
       } as unknown as StructMember,
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],

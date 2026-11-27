@@ -1,7 +1,7 @@
 /**
  * 截面形状族 —— 参数契约、注册表与内置形状的**几何公式**。
  *
- * 背景：`SectionDef` 曾经只能表达 `rect` 的 `b/h`，其余形状（`circle`/`H`/`box`/`T`）
+ * 背景：`FrameSectionDef` 曾经只能表达 `rect` 的 `b/h`，其余形状（`circle`/`H`/`box`/`T`）
  * 只是名字占位——派生层遇到它们只会报"无法按形状给出尺寸"，库里只好写死
  * `properties` 绕过。本文件把"形状 → 截面特性"变成**可算的、可注册的纯函数**：
  *  - 十个单材料形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）与
@@ -277,8 +277,8 @@ export interface CompositeSectionTrace {
 /**
  * `compute` 的附加输入：放不进 `Record<string, number>` 的几何与材料。
  *
- *  - `outline`：`polygon` 的轮廓点列（`SectionDef.outline`）。参数表刻意保持
- *    "名字 → 数值"，点列单独放在 `SectionDef.outline` 上——把点列塞进
+ *  - `outline`：`polygon` 的轮廓点列（`FrameSectionDef.outline`）。参数表刻意保持
+ *    "名字 → 数值"，点列单独放在 `FrameSectionDef.outline` 上——把点列塞进
  *    `params` 的若干 `p0x/p0y/...` 键既难校验、也无法表达点数的变化。
  *  - `parts` / `materials` / `referenceModulus`：`composite` 的分区、材料表与
  *    参考材料 E。单材料形状一律忽略这三项。
@@ -291,7 +291,7 @@ export interface SectionComputeContext {
    * 单材料形状忽略。
    */
   readonly materials?: ReadonlyMap<number, MaterialDef>
-  /** 组合截面的分区（`SectionDef.parts`）；单材料形状忽略。 */
+  /** 组合截面的分区（`FrameSectionDef.parts`）；单材料形状忽略。 */
   readonly parts?: readonly CompositePart[]
   /**
    * 参考材料弹性模量 `E_ref`（Pa），组合截面换算的基准。
@@ -316,7 +316,7 @@ export interface SectionShapeSpec {
   readonly kind: SectionShape
   /** 人读的显示名，如 `'H 型钢'`。 */
   readonly label: string
-  /** 参数表：键名即 `SectionDef.params` 的键。 */
+  /** 参数表：键名即 `FrameSectionDef.params` 的键。 */
   readonly params: Readonly<Record<string, SectionParamSpec>>
   /**
    * 由参数计算截面特性（纯函数，单位米 → 米、m²、m⁴）。
@@ -1631,7 +1631,7 @@ function polygonGeometry(
   const shape = 'polygon（多边形）'
   if (!Array.isArray(outline) || outline.length < 3) {
     throw new Error(
-      `截面形状 ${shape} 需要至少 3 个轮廓点（SectionDef.outline，单位米），` +
+      `截面形状 ${shape} 需要至少 3 个轮廓点（FrameSectionDef.outline，单位米），` +
         `实际 ${describeValue(outline)}；` +
         '多边形放不进 params（参数表是"名字 → 数值"），轮廓点请写在 outline 上。',
     )
@@ -1720,7 +1720,7 @@ function polygonGeometry(
 }
 
 /**
- * 任意多边形（轮廓点列在 `SectionDef.outline`）。
+ * 任意多边形（轮廓点列在 `FrameSectionDef.outline`）。
  *
  * - `A/Iu/Iv/Iuv` 用格林公式**精确积分**（见 {@link polygonGeometry}）；
  * - `WplU/WplV`：**4000 条切片**的扫描线数值积分（非凸轮廓按奇偶规则求每层总宽度），
@@ -1774,7 +1774,7 @@ const POLYGON_SHAPE: SectionShapeSpec = {
  *
  * 组合截面 `composite` 不在其中：库条目（`SectionLibraryEntry`）没有 `parts`
  * 字段，导入一条没有分区的组合截面等于一张空壳，只会让用户以为能算。
- * 复合截面走 `SectionDef`（构造在文档里，不从库导入），见 {@link COMPOSITE_SHAPE}。
+ * 复合截面走 `FrameSectionDef`（构造在文档里，不从库导入），见 {@link COMPOSITE_SHAPE}。
  */
 export const SINGLE_MATERIAL_SECTION_SHAPES: readonly SectionShapeSpec[] = [
   RECT_SHAPE,
@@ -1853,7 +1853,7 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
  * 这是 SAP2000 Section Designer / MIDAS 组合截面模板的同一套架构：
  * **几何构成（`parts`，每块带自己的材料）与力学折算（换算截面 → 单材料等效刚度）
  * 分开**。求解器内核每个单元只吃一个 `E`，所以这里把各分区折算成
- * **参考材料**（`SectionDef` 所在构件的 `member.materialId`）的等效截面：
+ * **参考材料**（`FrameSectionDef` 所在构件的 `member.materialId`）的等效截面：
  *
  * ```
  * E_ref = 参考材料 E（context.referenceModulus）
@@ -1892,7 +1892,7 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
  * 复合口径不额外降低精度要求；但它**不算**判定表里的"闭口/实心"锚点
  * （保守：宁可多拒绝，不给错数）。
  *
- * 纯开口组合被拒绝时，请在 `SectionDef.properties` 里直接给出 `A/Iu/Iv/J`
+ * 纯开口组合被拒绝时，请在 `FrameSectionDef.properties` 里直接给出 `A/Iu/Iv/J`
  * （权威值），派生会走显式特性路径、不做换算。
  *
  * ## 主轴转角：本期假定**双轴对称**
@@ -1922,7 +1922,7 @@ function singleMaterialShapeSpec(kind: string): SectionShapeSpec | undefined {
 const COMPOSITE_SHAPE: SectionShapeSpec = {
   kind: 'composite',
   label: '组合截面（多材料分区）',
-  // 组合截面的"尺寸"不在 params，而在 SectionDef.parts：每块有各自的形状与参数。
+  // 组合截面的"尺寸"不在 params，而在 FrameSectionDef.parts：每块有各自的形状与参数。
   params: {},
   compute(_params, context) {
     const shape = 'composite（组合截面）'
@@ -1931,7 +1931,7 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
     if (!Array.isArray(parts) || parts.length < 2) {
       const actual = Array.isArray(parts) ? `${parts.length} 个` : describeValue(parts)
       throw new Error(
-        `截面形状 ${shape} 至少需要 2 个分区（SectionDef.parts），实际 ${actual}；` +
+        `截面形状 ${shape} 至少需要 2 个分区（FrameSectionDef.parts），实际 ${actual}；` +
           '每个分区要给出 materialId / shape / params（米），几何与特性由分区自身的形状公式算。' +
           '组合截面的尺寸不放 params；单块截面请直接用对应形状（rect / ring / h …）。',
       )
@@ -1954,7 +1954,7 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
       if (typeof part !== 'object' || part === null || Array.isArray(part)) {
         throw new Error(
           `${partLabel} 必须是对象（含 materialId / shape / params），实际 ${describeValue(part)}；` +
-            '分区来自外部文档，不能假设它一定是 SectionDef.parts 的类型。',
+            '分区来自外部文档，不能假设它一定是 FrameSectionDef.parts 的类型。',
         )
       }
       if (part.shape === 'composite') {
@@ -2064,7 +2064,7 @@ const COMPOSITE_SHAPE: SectionShapeSpec = {
         `截面形状 ${shape} 是**整体开口截面**（开口分区：${names}），没有任何闭口/实心分区` +
           '承担扭转，无法给出可靠的复合扭转常数：' +
           '开口薄壁的 J 按 Σ(b·t³)/3 算、翘曲主导，量级可能差一个数量级——' +
-          '**宁可拒绝，不给错数**。请改用闭口/实心分区，或直接在 SectionDef.properties ' +
+          '**宁可拒绝，不给错数**。请改用闭口/实心分区，或直接在 FrameSectionDef.properties ' +
           '给出 A/Iu/Iv/J（权威值），派生会走显式特性路径、不做换算。',
       )
     }
@@ -2234,7 +2234,7 @@ function assertSectionShapeSpec(spec: unknown): asserts spec is SectionShapeSpec
   }
   const params = record['params']
   if (typeof params !== 'object' || params === null || Array.isArray(params)) {
-    problems.push('params 必须是参数表对象（键名即 SectionDef.params 的键）')
+    problems.push('params 必须是参数表对象（键名即 FrameSectionDef.params 的键）')
   } else {
     for (const [key, value] of Object.entries(params)) assertParamSpec(String(kind), key, value)
   }
