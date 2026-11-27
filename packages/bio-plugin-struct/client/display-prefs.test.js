@@ -1,8 +1,9 @@
 /**
- * 「按组着色」的**显示偏好**测试（P7.3）。
+ * 模型着色方式的**显示偏好**测试（P153，取代 P7.3 的布尔开关）。
  *
- * 颜色本身是文档内容（`Group.attributes.color`）；开关是本地显示偏好，与
- * 显示模式 / 图层开关同一层：默认关、localStorage 往返、坏值回落、同一值
+ * 颜色本身要么是文档内容（`Group.attributes.color`），要么由 `model-color.js`
+ * 确定性生成；「怎么着色」是本地显示偏好，与显示模式 / 图层开关同一层：
+ * 默认 default、localStorage 往返、旧 `colorByGroup` 迁移、坏值回落、同一值
  * 不重复 emit（视口重建 10 万构件不是免费的）。
  */
 import assert from 'node:assert/strict'
@@ -24,32 +25,74 @@ function memoryStorage(initial = {}) {
   }
 }
 
-test('显示偏好：colorByGroup 默认关，布尔值往返持久化', () => {
-  assert.equal(DEFAULT_DISPLAY_SETTINGS.colorByGroup, false)
-  assert.equal(normalizeDisplaySettings({ colorByGroup: true }).colorByGroup, true)
-  assert.equal(normalizeDisplaySettings({ colorByGroup: 'yes' }).colorByGroup, false)
-  assert.equal(normalizeDisplaySettings({ colorByGroup: 1 }).colorByGroup, false)
+test('显示偏好：colorMode 默认 default，五种方式往返', () => {
+  assert.equal(DEFAULT_DISPLAY_SETTINGS.colorMode, 'default')
+  for (const mode of ['default', 'material', 'section', 'type', 'group']) {
+    assert.equal(normalizeDisplaySettings({ colorMode: mode }).colorMode, mode)
+  }
+  for (const bad of ['rainbow', 'Group', '', null, 1, {}]) {
+    assert.equal(normalizeDisplaySettings({ colorMode: bad }).colorMode, 'default')
+  }
 
   const storage = memoryStorage()
   const persistence = createDisplayPersistence(storage)
-  persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, colorByGroup: true })
-  assert.equal(persistence.load().colorByGroup, true)
-  assert.ok(String(storage.raw.get('bio-plugin-struct.display.v1')).includes('"colorByGroup":true'))
+  persistence.save({ ...DEFAULT_DISPLAY_SETTINGS, colorMode: 'material' })
+  assert.equal(persistence.load().colorMode, 'material')
 })
 
-test('store.setColorByGroup：写偏好、emit 一次；同一值不 emit', () => {
-  const original = store.colorByGroup
+test('显示偏好：旧 colorByGroup:true 迁移到 colorMode:group；写回只写 colorMode', () => {
+  assert.equal(normalizeDisplaySettings({ colorByGroup: true }).colorMode, 'group')
+  assert.equal(normalizeDisplaySettings({ colorByGroup: false }).colorMode, 'default')
+  // 新字段优先：旧布尔与 colorMode 同时存在时以 colorMode 为准，不形成双来源。
+  assert.equal(
+    normalizeDisplaySettings({ colorMode: 'section', colorByGroup: true }).colorMode,
+    'section',
+  )
+
+  const storage = memoryStorage({
+    'bio-plugin-struct.display.v1': JSON.stringify({
+      displayMode: 'wire',
+      colorByGroup: true,
+    }),
+  })
+  const persistence = createDisplayPersistence(storage)
+  assert.equal(persistence.load().colorMode, 'group', '旧偏好读取时迁移')
+  persistence.save(persistence.load())
+  const written = String(storage.raw.get('bio-plugin-struct.display.v1'))
+  assert.ok(written.includes('"colorMode":"group"'), written)
+  assert.equal(written.includes('colorByGroup'), false, '写回不再保留旧布尔字段')
+})
+
+test('store.setColorMode：白名单、同值 / 非法值不 emit、旧开关等价委托', () => {
+  const original = store.colorMode
   let events = 0
   const unsubscribe = store.subscribe(() => {
     events += 1
   })
   try {
-    store.setColorByGroup(original !== true)
+    store.setColorMode('material')
+    assert.equal(store.colorMode, 'material')
     assert.equal(events, 1, '状态真变时才 emit')
-    store.setColorByGroup(original !== true)
+
+    store.setColorMode('material')
     assert.equal(events, 1, '同一值不重复 emit（不重建 10 万构件）')
+
+    store.setColorMode('rainbow')
+    assert.equal(store.colorMode, 'material', '非法值不写坏偏好')
+    assert.equal(events, 1, '非法值不 emit')
+
+    // 旧命令 / 旧测试仍走 setColorByGroup：开 = 按分组，关 = 默认。
+    store.setColorByGroup(true)
+    assert.equal(store.colorMode, 'group')
+    assert.equal(store.colorByGroup, true, 'getter 是 colorMode 的只读视图')
+    assert.equal(events, 2)
+
+    store.setColorByGroup(false)
+    assert.equal(store.colorMode, 'default')
+    assert.equal(store.colorByGroup, false)
+    assert.equal(events, 3)
   } finally {
     unsubscribe()
-    store.colorByGroup = original
+    store.setColorMode(original)
   }
 })
