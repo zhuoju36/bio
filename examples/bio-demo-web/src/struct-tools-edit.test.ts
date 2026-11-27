@@ -161,7 +161,7 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：14 个编辑工具，名字与顺序稳定；三个只读 + 九个可逆 + undo/redo', () => {
+test('工具表：16 个编辑工具，名字与顺序稳定；三个只读 + 十一个可逆 + undo/redo', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
@@ -172,6 +172,8 @@ test('工具表：14 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.move_joint:reversible',
       'struct.translate_members:reversible',
       'struct.rotate_members:reversible',
+      'struct.copy_members:reversible',
+      'struct.array_members:reversible',
       'struct.update_member:reversible',
       'struct.update_members:reversible',
       'struct.delete_members:reversible',
@@ -361,6 +363,204 @@ test('add_member：按端点/截面/材料新建 frame，1 步历史，undo 移�
     harness.workbench.document().members.some((member) => member.id === createdId),
     false,
   )
+})
+
+/* ────────────────────────────── 复制 / 阵列 ────────────────────────────── */
+
+test('copy_members：新 id、原件不动、荷载随副本复制，恰好记 1 步', async () => {
+  const harness = createHarness()
+  const before = harness.workbench.document()
+  const stepsBefore = undoSteps(harness)
+
+  const result = await call(harness, 'struct.copy_members', {
+    memberIds: [1],
+    dx: 0,
+    dy: 2,
+    dz: 0,
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (result.ok) {
+    const counts = result.value.counts as {
+      members: number
+      loads: number
+      supports: number
+      skipped: number
+    }
+    assert.equal(counts.members, 1)
+    assert.equal(counts.loads, 1, '引用构件 1 的线荷载复制到同一样式')
+    assert.equal(counts.supports, 0)
+    assert.equal(result.value.changed, 2, 'changed = 构件 + 荷载条目')
+  }
+  assert.equal(undoSteps(harness), stepsBefore + 1, '一次复制 = 一步历史')
+  const after = harness.workbench.document()
+  assert.equal(after.members.length, before.members.length + 1)
+  // 原件逐位不动。
+  assert.deepEqual(after.members[0], before.members[0])
+  const copy = after.members.find((member) => member.id === 11)
+  assert.ok(copy !== undefined, '副本拿文档 nextId（11）')
+  assert.deepEqual(copy.points, [
+    [0, 2, 0],
+    [6, 2, 0],
+  ])
+  assert.equal(copy.name, 'B1-副本')
+  assert.equal(after.patterns[0]?.loads.length, 2)
+  assert.equal(harness.documentChangedCount() > 0, true, '复制发 document-changed')
+
+  // 撤销一步整体回退（含荷载与 nextId）。
+  assert.equal(harness.session.historyState().undoLabel, '复制 1 个构件')
+  // 模拟 HTTP 层撤销（与 /api/struct/undo 同一个函数）。
+  const { undoRequest } = await import('./struct-undo.ts')
+  assert.equal(undoRequest(harness.workbench, harness.session).ok, true)
+  assert.equal(harness.workbench.document().members.length, before.members.length)
+  assert.equal(harness.workbench.document().patterns[0]?.loads.length, 1)
+})
+
+test('copy_members：options 控制支座 / 荷载 / 编组；偏移非法时不给确认也不记步', async () => {
+  const harness = createHarness()
+  const stepsBefore = undoSteps(harness)
+
+  const noLoads = await call(harness, 'struct.copy_members', {
+    memberIds: [2],
+    dx: 1,
+    dy: 0,
+    dz: 0,
+    copyLoads: false,
+  })
+  assert.equal(noLoads.ok, true, noLoads.ok ? '' : noLoads.error)
+  if (noLoads.ok) {
+    assert.equal((noLoads.value.counts as { loads: number }).loads, 0)
+  }
+  assert.equal(undoSteps(harness), stepsBefore + 1)
+
+  const emptyIds = await call(harness, 'struct.copy_members', {
+    memberIds: [],
+    dx: 1,
+    dy: 0,
+    dz: 0,
+  })
+  assert.equal(emptyIds.ok, false)
+  if (!emptyIds.ok) assert.match(emptyIds.error, /memberIds 不能为空/)
+
+  const nanOffset = await call(harness, 'struct.copy_members', {
+    memberIds: [1],
+    dx: Number.NaN,
+    dy: 0,
+    dz: 0,
+  })
+  assert.equal(nanOffset.ok, false)
+  assert.equal(undoSteps(harness), stepsBefore + 1, '失败不记步')
+})
+
+test('copy_members：预览与执行同源（偏移 / 计数 / 一条命令一步撤销）', () => {
+  const harness = createHarness()
+  const tool = toolNamed(harness, 'struct.copy_members')
+  const preview = tool.preview?.({ memberIds: [1], dx: 0, dy: 1, dz: 0 })
+  assert.ok(preview !== undefined)
+  assert.match(String(preview.changes?.map((change) => change.to).join(' ')), /新建 1 个构件/)
+  assert.match(String(preview.impact ?? ''), /新建 1 个构件/)
+  assert.match(String(preview.impact ?? ''), /一条命令 = 一步撤销/)
+})
+
+test('array_members：线性 3 份副本 = 一步历史，count 不含原件', async () => {
+  const harness = createHarness()
+  const before = harness.workbench.document()
+  const stepsBefore = undoSteps(harness)
+
+  const result = await call(harness, 'struct.array_members', {
+    memberIds: [1],
+    kind: 'linear',
+    direction: [1, 0, 0],
+    spacing: 2,
+    count: 3,
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (result.ok) {
+    const counts = result.value.counts as {
+      copies: number
+      members: number
+      loads: number
+    }
+    assert.equal(counts.copies, 3)
+    assert.equal(counts.members, 3)
+    assert.equal(counts.loads, 3, '每份副本各复制 1 条荷载')
+  }
+  assert.equal(undoSteps(harness), stepsBefore + 1, '整批一条命令')
+  assert.equal(harness.workbench.document().members.length, before.members.length + 3)
+  assert.equal(harness.session.historyState().undoLabel, '线性阵列 3 个副本')
+
+  const { undoRequest } = await import('./struct-undo.ts')
+  assert.equal(undoRequest(harness.workbench, harness.session).ok, true)
+  assert.equal(harness.workbench.document().members.length, before.members.length, '一次撤销回退整批')
+})
+
+test('array_members：圆形总角度 / 上限 200 / 空选择都给可操作错误，不记步', async () => {
+  const harness = createHarness()
+  const stepsBefore = undoSteps(harness)
+
+  const circular = await call(harness, 'struct.array_members', {
+    memberIds: [1],
+    kind: 'circular',
+    center: [0, 0, 0],
+    axis: [0, 0, 1],
+    totalAngle: 90,
+    count: 3,
+    copyLoads: false,
+  })
+  assert.equal(circular.ok, true, circular.ok ? '' : circular.error)
+  if (circular.ok) {
+    const counts = circular.value.counts as { copies: number; members: number }
+    assert.equal(counts.copies, 3)
+    assert.equal(counts.members, 3)
+  }
+  assert.equal(undoSteps(harness), stepsBefore + 1)
+  assert.equal(harness.session.historyState().undoLabel, '圆形阵列 3 个副本')
+
+  const tooMany = await call(harness, 'struct.array_members', {
+    memberIds: [1],
+    kind: 'linear',
+    direction: [1, 0, 0],
+    spacing: 1,
+    count: 201,
+  })
+  assert.equal(tooMany.ok, false)
+  if (!tooMany.ok) assert.match(tooMany.error, /上限 200/)
+
+  const zeroSpacing = await call(harness, 'struct.array_members', {
+    memberIds: [1],
+    kind: 'linear',
+    direction: [1, 0, 0],
+    spacing: 0,
+    count: 2,
+  })
+  assert.equal(zeroSpacing.ok, false)
+  if (!zeroSpacing.ok) assert.match(zeroSpacing.error, /spacing 不能是 0|不能是 0/)
+
+  const emptyIds = await call(harness, 'struct.array_members', {
+    memberIds: [],
+    kind: 'linear',
+    count: 2,
+  })
+  assert.equal(emptyIds.ok, false)
+  if (!emptyIds.ok) assert.match(emptyIds.error, /memberIds 不能为空/)
+  assert.equal(undoSteps(harness), stepsBefore + 1, '拒绝的阵列不记步')
+})
+
+test('array_members：预览写明"count 不含原件"与整批一步撤销', () => {
+  const harness = createHarness()
+  const tool = toolNamed(harness, 'struct.array_members')
+  const preview = tool.preview?.({
+    memberIds: [1],
+    kind: 'circular',
+    center: [0, 0, 0],
+    axis: [0, 0, 1],
+    totalAngle: 360,
+    count: 4,
+  })
+  assert.ok(preview !== undefined)
+  const changes = preview.changes?.map((change) => `${change.field}：${change.to}`).join(' ') ?? ''
+  assert.match(changes, /4 份（不含原件）/)
+  assert.match(String(preview.impact ?? ''), /将生成 4 份副本/)
+  assert.match(String(preview.impact ?? ''), /整批一条命令 = 一步撤销/)
 })
 
 /* ────────────────────────────── 荷载编辑 ────────────────────────────── */

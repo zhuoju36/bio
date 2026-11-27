@@ -47,4 +47,6 @@
 | [0045](0045-frame-surface-sections-split.md) | 框架截面与面截面拆成两个集合——用途由存放位置表达、共享 id、v5→v6 迁移 | 已接受（P7.8） | 2026-11-27 |
 | [0039](0039-ai-session-runtime-and-roles.md) | AI 会话运行时——turn/step、停止、steer/followup 队列、计划先审批后执行、planner/modeler/reviewer 三角色 | 已接受（P10） | 2026-11-27 |
 | [0046](0046-triangular-plate-membrane-integration.md) | 三角板 / 三角膜 P4.2b 接入——`plate3` / `membrane3` 与共旋三角版、按角点数选型、温度 / 路径门禁 | 已接受（P4.2b） | 2026-11-27 |
+| [0047](0047-geometry-transform-tools.md) | 结构对象三维变换（平移 / 旋转）、联动语义与 AI 工具 | 已接受（P7.9） | 2026-11-27 |
+| [0048](0048-copy-and-array.md) | 复制（clone 核心）与阵列——新 id / 原件不动、支座 / 荷载 / 编组策略、count 不含原件、整批一步撤销 | 已接受（P7.10） | 2026-11-27 |
 | [0049](0049-solid-material-nonlinear-integration.md) | 实体材料非线性（J2）——材料本构 fy/H、`hex8-j2`、工况 nonlinearity、三层门禁与塑性应力结果 | 已接受（P5.2b） | 2026-11-27 |

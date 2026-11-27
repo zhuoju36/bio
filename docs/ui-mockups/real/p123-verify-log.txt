@@ -1,4 +1,4 @@
-演示服务 PID=2892864（端口 5223，数据 /tmp/p123-data）
+演示服务 PID=2863216（端口 5223，数据 /tmp/p123-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5223
 演示服务已启动：http://127.0.0.1:5223/
 PASS 夹具：门式刚架 4 根构件：members=4
@@ -26,10 +26,10 @@ PASS 树行：成员总数 = 构件 + 连接 + 节点 = 5：验收组
 PASS 属性面板：显示成员数
 PASS 属性面板：分类计数 = 框架 2 / 连接 1 / 节点 2：属性 | ▾ | 属性 |  | 分组 验收组 |  | 实体 | 分组 #13 | 名称 | 验收组 | 类型 | 通用编组（显式成员）
 PASS 属性面板：节点行给出悬空数（当前 0）：属性 | ▾ | 属性 |  | 分组 验收组 |  | 实体 | 分组 #13 | 名称 | 验收组 | 类型 | 通用编组（显式成员）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p123-01-tree-counts.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p123-01-tree-counts.png
 PASS 视口：画布可见（组高亮与连接线在同一画布上）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p123-02-properties-counts.png
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p123-03-group-highlight.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p123-02-properties-counts.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p123-03-group-highlight.png
 PASS 持久化：刷新后组 / 2 构件 / 1 连接 / 2 节点引用都在
 PASS 持久化：刷新后树行计数仍为 5：验收组
 5 个成员（构件 2 · 连接 1 · 节点 2）
@@ -41,7 +41,7 @@ PASS 施工阶段：消息点名节点数：荷载工况 "施工验收" 的第 1
 PASS 施工阶段：给出可操作改法（拆组 / 改用构件 id）
 PASS 按组赋值：材料下拉可见
 PASS 按组赋值：回执如实报告跳过 3 个对象（1 连接 + 2 节点）：已更新 2 个构件，跳过 3 个不适用构件：连接不是构件：没有截面 / 材料 / 端部释放 / 面行为可赋值；连接只参与编组与显示（不参与施工阶段，也不进分析单元表）。；节点按坐标引用、不是构件：没有可批量赋值的属性（节点只参与编组与选择高亮）。
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p123-05-batch-assign.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p123-05-batch-assign.png
 PASS 按组赋值：批量端点成功：{"ok":true,"action":"batch-assign","groupId":13,"field":"releases","updated":2,"skipped":[{"id":12,"kind":"link","target":"link","reason":"连接不是构件：没有截面 / 材料 / 端部
 PASS 按组赋值：只改 2 根构件（连接 / 节点不是构件）：2
 PASS 按组赋值：连接逐条计入 skipped：1
@@ -61,9 +61,9 @@ PASS 悬空：级别是 warning（几何改动不该让文档打不开）：["wa
 PASS 悬空：文档仍可分析/编辑（analysisBlocked 未被 warning 触发）：false
 PASS 悬空：引用本身不被自动删除（等用户处理）
 PASS 属性面板：节点 2 个（其中 2 悬空）：属性 | ▾ | 属性 |  | 分组 验收组 |  | 实体 | 分组 #13 | 名称 | 验收组 | 类型 | 通用编组（显式成员）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p123-04-dangling-warning.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p123-04-dangling-warning.png
 PASS 控制台：0 非预期 error
 PASS 网络：除"施工阶段按组被拒"的 400 外没有失败请求
 
 结果：54/54 PASS
-日志：/home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p123-verify-log.txt
+日志：/home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p123-verify-log.txt
