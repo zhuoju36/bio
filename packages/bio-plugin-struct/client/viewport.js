@@ -2781,13 +2781,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 荷载图层关掉时 `loadEntries` 是空的，但内力图仍需知道"哪些构件有跨间
      * 荷载"，所以按需重新展开一次（纯引用展开，不重新求解）。
      */
-    const lineLoadEntriesByMember = () => {
+    const lineLoadData = () => {
       const map = new Map()
-      let entries = loadEntries
-      if (entries.length === 0 && store.document !== null) {
-        entries = L.expandCaseLoads(store.document, store.caseName).entries
-      }
-      for (const entry of entries) {
+      // 一定要走一次 `expandCaseLoads`：除了线荷载，还要拿 **selfWeightMultiplier**
+      // 判断"有没有未知均布自重"。只看 `loadEntries`（荷载图层的数据）会把
+      // 自重工况漏掉——自重不是文档 LineLoad 条目，端力里却有它。
+      const expansion =
+        store.document === null
+          ? { entries: [], selfWeightMultiplier: 0 }
+          : L.expandCaseLoads(store.document, store.caseName)
+      for (const entry of expansion.entries) {
         const load = entry?.load
         if (load === null || typeof load !== 'object' || load.kind !== 'line') continue
         if (!Number.isFinite(load.member)) continue
@@ -2795,7 +2798,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         if (list === undefined) map.set(load.member, [entry])
         else list.push(entry)
       }
-      return map
+      return { byMember: map, selfWeightMultiplier: expansion.selfWeightMultiplier }
     }
 
     /**
@@ -2956,7 +2959,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const endForceIndex = localEndForces === null ? null : L.buildEndForceIndex(localEndForces)
       // 线荷载按构件分组；解析分布按 `构件 id | 单元长度` 缓存（变截面构件一根
       // 会派生多个单元行，长度不同时不能复用同一份 q1/q2）。
-      const lineLoadsByMember = lineLoadEntriesByMember()
+      const lineLoadDataResult = lineLoadData()
+      const lineLoadsByMember = lineLoadDataResult.byMember
+      // 自重是内核按密度施加的均布荷载，不在文档 LineLoad 里；有自重系数时
+      // 即使没有显式线荷载也要走解析路径，让端力差反推的均布残余参与闭合。
+      const selfWeightActive = Math.abs(lineLoadDataResult.selfWeightMultiplier) > 0
       const distributedCache = new Map()
       const diagramWarnings = new Map()
       const noteDiagramWarning = (key, message) => {
@@ -3016,11 +3023,19 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           basis = G.memberBasis(member.from, member.to, member.bDir)
           let distributed = null
           const lineEntries = lineLoadsByMember.get(member.id)
-          if (lineEntries !== undefined) {
-            const cacheKey = `${member.id}|${basis.length}`
+          if (lineEntries !== undefined || selfWeightActive) {
+            const cacheKey = `${member.id}|${basis.length}|${lineEntries === undefined ? 'self' : 'line'}`
             distributed = distributedCache.get(cacheKey)
             if (distributed === undefined) {
-              distributed = L.memberLineLoads(lineEntries, member.id, basis, basis.length)
+              distributed =
+                lineEntries === undefined
+                  ? {
+                      x: { q1: 0, q2: 0 },
+                      y: { q1: 0, q2: 0 },
+                      z: { q1: 0, q2: 0 },
+                      warnings: [],
+                    }
+                  : L.memberLineLoads(lineEntries, member.id, basis, basis.length)
               distributedCache.set(cacheKey, distributed)
             }
             for (const warning of distributed.warnings) {
