@@ -156,6 +156,7 @@ import {
   membersRequest,
   nodesRequest,
   restraintsRequest,
+  rigidLinksRequest,
 } from './src/struct-edit.ts'
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
@@ -2818,6 +2819,7 @@ async function handleRequest(
     //   POST /api/struct/nodes       { action:'create'|'remove', point?, index? }
     //   POST /api/struct/restraints  { action:'create'|'update'|'remove', support?, id?, patch? }
     //   POST /api/struct/links       { action:'create'|'update'|'remove', link?, id?, patch? }
+    //   POST /api/struct/rigid-links { action:'create'|'update'|'remove', rigidLink?, id?, patch? }
     //
     // 全部走工作台 `edit()`（可撤销、发 `struct/document-changed`、与求解互斥）；
     // 校验与端点复用写在 `src/struct-edit.ts`（纯函数，可直接测）。HTTP 层只做
@@ -2834,7 +2836,8 @@ async function handleRequest(
       url.pathname === '/api/struct/members' ||
       url.pathname === '/api/struct/nodes' ||
       url.pathname === '/api/struct/restraints' ||
-      url.pathname === '/api/struct/links'
+      url.pathname === '/api/struct/links' ||
+      url.pathname === '/api/struct/rigid-links'
     ) {
       if (!capabilities.structAnalysis) {
         json(response, 503, {
@@ -2876,7 +2879,9 @@ async function handleRequest(
             ? nodesRequest(service, payload)
             : url.pathname === '/api/struct/restraints'
               ? restraintsRequest(service, payload)
-              : linksRequest(service, payload)
+              : url.pathname === '/api/struct/rigid-links'
+                ? rigidLinksRequest(service, payload)
+                : linksRequest(service, payload)
       // 只有真的写入成功才压撤销点：失败时文档没变，压了会让 Ctrl+Z "撤掉空气"。
       // 记账规则（标签、批量合并、上限）统一在 `src/struct-history.ts`。
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)

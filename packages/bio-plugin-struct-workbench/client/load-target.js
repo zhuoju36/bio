@@ -27,7 +27,7 @@ import { deriveNodes, findNode, memberAnchorPoints, nodeKey, readPoint } from '.
 
 /** 合法的荷载类型（与文档层 `Load['kind']` 一致）。 */
 export const LOAD_TYPE_VALUES = /** @type {const} */ (
-  ['nodal', 'line', 'temperature', 'strain', 'surface', 'displacement']
+  ['nodal', 'line', 'temperature', 'strain', 'surface', 'face-pressure', 'displacement']
 )
 
 const LOAD_TYPE_SET = new Set(LOAD_TYPE_VALUES)
@@ -50,6 +50,7 @@ export const LOAD_TYPE_LABELS = {
   temperature: 'workbench.load.type.temperature',
   strain: 'workbench.load.type.strain',
   surface: 'workbench.load.type.surface',
+  'face-pressure': 'workbench.load.type.face-pressure',
   displacement: 'workbench.load.type.displacement',
 }
 
@@ -66,6 +67,7 @@ export const LOAD_APPLY_TITLES = {
   temperature: 'workbench.load.apply.temperature',
   strain: 'workbench.load.apply.strain',
   surface: 'workbench.load.apply.surface',
+  'face-pressure': 'workbench.load.apply.face-pressure',
   displacement: 'workbench.load.apply.displacement',
 }
 
@@ -89,7 +91,13 @@ export function loadApplyTitle(type) {
  */
 export function memberAcceptsLoad(kind, type) {
   if (type === 'surface') return isSurfaceKind(kind)
-  if (type === 'line' || type === 'temperature' || type === 'strain' || type === 'displacement') {
+  // P5.2：实体面压力只作用于体块（solid）。它按**面编号**定方向，与壳的
+  // 方向投影是两套语义，所以不能落到框架 / 面上。
+  if (type === 'face-pressure') return kind === 'solid'
+  // P5.2：温度荷载也接受体块（**均匀升温**，`setSolidTemperature`）；梯度对
+  // 实体没有定义，对话框按目标类型隐藏梯度行。
+  if (type === 'temperature') return isFrameKind(kind) || kind === 'solid'
+  if (type === 'line' || type === 'strain' || type === 'displacement') {
     return isFrameKind(kind)
   }
   return isFrameKind(kind) || isSurfaceKind(kind)

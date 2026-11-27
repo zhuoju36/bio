@@ -59,6 +59,8 @@ export interface DerivedWarning {
   readonly linkId?: number
   /** 悬空的是哪一端；只有 `link-dangling-endpoint` 才有。 */
   readonly end?: 'i' | 'j'
+  /** 文档层刚性连接 id（P5.2；只有刚性连接相关的 warning 才有）。 */
+  readonly rigidLinkId?: number
   /** 相关构件 id（派生自某根构件的 warning，例如变截面插值）。 */
   readonly member?: number
 }
@@ -70,6 +72,14 @@ export interface DerivedWarning {
  * 改措辞不该让定位字段失效。解析失败时 warning 照常下发（见文件头）。
  */
 const LINK_DANGLING_PREFIX = /^连接单元 #\d+（Link (\d+)）的端点 ([ij]) /
+
+/**
+ * 刚性连接 warning 的 message 前缀（`derive.ts` 生成）。
+ *
+ * `deriveRigidLinks` 的文案以 `刚性连接 <id> 有一端落在体块…` 开头；这里只
+ * 锚定"刚性连接 + 数字 + 空格"，改措辞不会让定位字段失效。
+ */
+const RIGID_LINK_PREFIX = /^刚性连接 (\d+) /
 
 /** 一条 `DerivationWarning` → 传输形状（message 原样保留）。 */
 export function serializeDerivationWarning(warning: DerivationWarning): DerivedWarning {
@@ -89,6 +99,14 @@ export function serializeDerivationWarning(warning: DerivationWarning): DerivedW
         linkId,
         end,
       }
+    }
+    return { ...base, field: 'document' }
+  }
+  if (warning.code === 'rigid-link-solid-rotation-not-transferred') {
+    const match = RIGID_LINK_PREFIX.exec(warning.message)
+    const rigidLinkId = match === null ? undefined : Number(match[1])
+    if (rigidLinkId !== undefined && Number.isInteger(rigidLinkId) && rigidLinkId > 0) {
+      return { ...base, field: `rigidLinks[${rigidLinkId}]`, rigidLinkId }
     }
     return { ...base, field: 'document' }
   }

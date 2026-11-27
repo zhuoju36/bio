@@ -337,7 +337,10 @@ test('体块属性：单元类型 / 顶点数 / 截面不适用 / 铰接与 P5.2
   // 连接假定必须写清"铰接"，能力边界写清 P5.2 暂不支持项。
   assert.ok(properties.solidNotes.some((note) => note.includes('铰接')))
   assert.ok(properties.solidNotes.some((note) => note.includes('P5.2')))
-  assert.equal(properties.solidNotes.some((note) => /未实现|等 P5/.test(note)), false)
+  // P5.2 已接通的能力要写"已接通"；未做项点名（不再有"未实现（等 P5）"式占位）。
+  assert.ok(properties.solidNotes.some((note) => note.includes('已接通')))
+  assert.ok(properties.solidNotes.some((note) => note.includes('hex8-tl')))
+  assert.equal(properties.solidNotes.some((note) => /等 P5/.test(note)), false)
   // 不再有"实现状态 / 未实现（等 P5）"占位行。
   assert.equal(
     properties.rows.some((item) => /未实现|等 P5/.test(String(item.value))),

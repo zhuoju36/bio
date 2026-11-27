@@ -261,8 +261,29 @@ test('草稿：温度荷载 → 文档 TemperatureLoad（负值允许、梯度�
   )
 })
 
-test('草稿：温度荷载只接受 frame（面 / 体块显式拒绝）', () => {
+test('草稿：温度荷载接受 frame 与 solid（solid 只均匀升温）；面显式拒绝', () => {
   const document = sampleDocument()
+  const solidDocument = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 3
+        ? {
+            ...member,
+            kind: 'solid',
+            vertices: [
+              [0, 0, 0],
+              [1, 0, 0],
+              [1, 1, 0],
+              [0, 1, 0],
+              [0, 0, 1],
+              [1, 0, 1],
+              [1, 1, 1],
+              [0, 1, 1],
+            ],
+          }
+        : member,
+    ),
+  }
   const surfaceDocument = {
     ...document,
     members: document.members.map((member) =>
@@ -275,9 +296,16 @@ test('草稿：温度荷载只接受 frame（面 / 体块显式拒绝）', () =>
     memberId: 3,
     dtUniform: '20',
   })
+  // P5.2：体块支持均匀升温。
+  assert.deepEqual(loadDraftErrors(draft, solidDocument), [])
+  // 体块不允许温度梯度（派生 / 内核都会拒绝）。
+  assert.match(
+    loadDraftErrors({ ...draft, dtGradient: '5' }, solidDocument)[0]?.message ?? '',
+    /只支持均匀升温|温度梯度/,
+  )
   assert.match(
     loadDraftErrors(draft, surfaceDocument)[0]?.message ?? '',
-    /只能施加在框架构件（frame）上/,
+    /只能施加在框架构件（frame）或体块（solid）上/,
   )
 })
 
