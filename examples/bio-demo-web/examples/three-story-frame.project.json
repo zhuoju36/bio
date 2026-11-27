@@ -1,0 +1,3194 @@
+{
+  "formatVersion": 6,
+  "guid": "1ydcPvT2L0tfHBu7$1_Ghd",
+  "name": "三层框架示例",
+  "units": "SI",
+  "conventions": "bio/v1",
+  "specializations": [],
+  "codes": [],
+  "nextId": 98,
+  "members": [
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 5
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          0
+        ],
+        [
+          6,
+          0,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 6
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          0,
+          0
+        ],
+        [
+          12,
+          0,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 7
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          0
+        ],
+        [
+          0,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 8
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          0
+        ],
+        [
+          6,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 9
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          6,
+          0
+        ],
+        [
+          12,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 10
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          12,
+          0
+        ],
+        [
+          0,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 11
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          12,
+          0
+        ],
+        [
+          6,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 12
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          12,
+          0
+        ],
+        [
+          12,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 13
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          3.6
+        ],
+        [
+          0,
+          0,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 14
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          3.6
+        ],
+        [
+          6,
+          0,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 15
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          0,
+          3.6
+        ],
+        [
+          12,
+          0,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 16
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          3.6
+        ],
+        [
+          0,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 17
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          6,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 18
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          6,
+          3.6
+        ],
+        [
+          12,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 19
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          12,
+          3.6
+        ],
+        [
+          0,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 20
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          12,
+          3.6
+        ],
+        [
+          6,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 21
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          12,
+          3.6
+        ],
+        [
+          12,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 22
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          7.2
+        ],
+        [
+          0,
+          0,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 23
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          7.2
+        ],
+        [
+          6,
+          0,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 24
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          0,
+          7.2
+        ],
+        [
+          12,
+          0,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 25
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          7.2
+        ],
+        [
+          0,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 26
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          6,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 27
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          6,
+          7.2
+        ],
+        [
+          12,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 28
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          12,
+          7.2
+        ],
+        [
+          0,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 29
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          12,
+          7.2
+        ],
+        [
+          6,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 30
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          12,
+          7.2
+        ],
+        [
+          12,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 1,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 31
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          3.6
+        ],
+        [
+          6,
+          0,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 32
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          3.6
+        ],
+        [
+          12,
+          0,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 33
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          3.6
+        ],
+        [
+          6,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 34
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          12,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 35
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          12,
+          3.6
+        ],
+        [
+          6,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 36
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          12,
+          3.6
+        ],
+        [
+          12,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 37
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          7.2
+        ],
+        [
+          6,
+          0,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 38
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          7.2
+        ],
+        [
+          12,
+          0,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 39
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          7.2
+        ],
+        [
+          6,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 40
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          12,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 41
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          12,
+          7.2
+        ],
+        [
+          6,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 42
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          12,
+          7.2
+        ],
+        [
+          12,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 43
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          10.8
+        ],
+        [
+          6,
+          0,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 44
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          10.8
+        ],
+        [
+          12,
+          0,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 45
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          10.8
+        ],
+        [
+          6,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 46
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          10.8
+        ],
+        [
+          12,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 47
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          12,
+          10.8
+        ],
+        [
+          6,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 48
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          12,
+          10.8
+        ],
+        [
+          12,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 49
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          3.6
+        ],
+        [
+          0,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 50
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          3.6
+        ],
+        [
+          6,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 51
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          0,
+          3.6
+        ],
+        [
+          12,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 52
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          3.6
+        ],
+        [
+          0,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 53
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          6,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 54
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          6,
+          3.6
+        ],
+        [
+          12,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        90
+      ],
+      "id": 55
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          7.2
+        ],
+        [
+          0,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 56
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          7.2
+        ],
+        [
+          6,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 57
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          0,
+          7.2
+        ],
+        [
+          12,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 58
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          7.2
+        ],
+        [
+          0,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 59
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          6,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 60
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          6,
+          7.2
+        ],
+        [
+          12,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        91
+      ],
+      "id": 61
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          0,
+          10.8
+        ],
+        [
+          0,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 62
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          0,
+          10.8
+        ],
+        [
+          6,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 63
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          0,
+          10.8
+        ],
+        [
+          12,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 64
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          0,
+          6,
+          10.8
+        ],
+        [
+          0,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 65
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          6,
+          6,
+          10.8
+        ],
+        [
+          6,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 66
+    },
+    {
+      "kind": "frame",
+      "points": [
+        [
+          12,
+          6,
+          10.8
+        ],
+        [
+          12,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 2,
+      "materialId": 3,
+      "groupIds": [
+        92
+      ],
+      "id": 67
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          0,
+          0,
+          3.6
+        ],
+        [
+          6,
+          6,
+          3.6
+        ]
+      ],
+      "corners": [
+        [
+          0,
+          0,
+          3.6
+        ],
+        [
+          6,
+          0,
+          3.6
+        ],
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          0,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 68
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          6,
+          0,
+          3.6
+        ],
+        [
+          12,
+          6,
+          3.6
+        ]
+      ],
+      "corners": [
+        [
+          6,
+          0,
+          3.6
+        ],
+        [
+          12,
+          0,
+          3.6
+        ],
+        [
+          12,
+          6,
+          3.6
+        ],
+        [
+          6,
+          6,
+          3.6
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 69
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          0,
+          6,
+          3.6
+        ],
+        [
+          6,
+          12,
+          3.6
+        ]
+      ],
+      "corners": [
+        [
+          0,
+          6,
+          3.6
+        ],
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          6,
+          12,
+          3.6
+        ],
+        [
+          0,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 70
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          12,
+          12,
+          3.6
+        ]
+      ],
+      "corners": [
+        [
+          6,
+          6,
+          3.6
+        ],
+        [
+          12,
+          6,
+          3.6
+        ],
+        [
+          12,
+          12,
+          3.6
+        ],
+        [
+          6,
+          12,
+          3.6
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 71
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          0,
+          0,
+          7.2
+        ],
+        [
+          6,
+          6,
+          7.2
+        ]
+      ],
+      "corners": [
+        [
+          0,
+          0,
+          7.2
+        ],
+        [
+          6,
+          0,
+          7.2
+        ],
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          0,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 72
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          6,
+          0,
+          7.2
+        ],
+        [
+          12,
+          6,
+          7.2
+        ]
+      ],
+      "corners": [
+        [
+          6,
+          0,
+          7.2
+        ],
+        [
+          12,
+          0,
+          7.2
+        ],
+        [
+          12,
+          6,
+          7.2
+        ],
+        [
+          6,
+          6,
+          7.2
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 73
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          0,
+          6,
+          7.2
+        ],
+        [
+          6,
+          12,
+          7.2
+        ]
+      ],
+      "corners": [
+        [
+          0,
+          6,
+          7.2
+        ],
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          6,
+          12,
+          7.2
+        ],
+        [
+          0,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 74
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          12,
+          12,
+          7.2
+        ]
+      ],
+      "corners": [
+        [
+          6,
+          6,
+          7.2
+        ],
+        [
+          12,
+          6,
+          7.2
+        ],
+        [
+          12,
+          12,
+          7.2
+        ],
+        [
+          6,
+          12,
+          7.2
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 75
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          0,
+          0,
+          10.8
+        ],
+        [
+          6,
+          6,
+          10.8
+        ]
+      ],
+      "corners": [
+        [
+          0,
+          0,
+          10.8
+        ],
+        [
+          6,
+          0,
+          10.8
+        ],
+        [
+          6,
+          6,
+          10.8
+        ],
+        [
+          0,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 76
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          6,
+          0,
+          10.8
+        ],
+        [
+          12,
+          6,
+          10.8
+        ]
+      ],
+      "corners": [
+        [
+          6,
+          0,
+          10.8
+        ],
+        [
+          12,
+          0,
+          10.8
+        ],
+        [
+          12,
+          6,
+          10.8
+        ],
+        [
+          6,
+          6,
+          10.8
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 77
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          0,
+          6,
+          10.8
+        ],
+        [
+          6,
+          12,
+          10.8
+        ]
+      ],
+      "corners": [
+        [
+          0,
+          6,
+          10.8
+        ],
+        [
+          6,
+          6,
+          10.8
+        ],
+        [
+          6,
+          12,
+          10.8
+        ],
+        [
+          0,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 78
+    },
+    {
+      "kind": "surface",
+      "points": [
+        [
+          6,
+          6,
+          10.8
+        ],
+        [
+          12,
+          12,
+          10.8
+        ]
+      ],
+      "corners": [
+        [
+          6,
+          6,
+          10.8
+        ],
+        [
+          12,
+          6,
+          10.8
+        ],
+        [
+          12,
+          12,
+          10.8
+        ],
+        [
+          6,
+          12,
+          10.8
+        ]
+      ],
+      "sectionId": 4,
+      "materialId": 3,
+      "id": 79
+    }
+  ],
+  "frameSections": [
+    {
+      "name": "竖向框架 500×500",
+      "shape": "rect",
+      "params": {
+        "b": 0.5,
+        "h": 0.5
+      },
+      "id": 1
+    },
+    {
+      "name": "水平框架 300×600",
+      "shape": "rect",
+      "params": {
+        "b": 0.3,
+        "h": 0.6
+      },
+      "id": 2
+    }
+  ],
+  "surfaceSections": [
+    {
+      "name": "面 120",
+      "params": {
+        "thickness": 0.12
+      },
+      "id": 4
+    }
+  ],
+  "materials": [
+    {
+      "name": "C30",
+      "kind": "concrete",
+      "E": 30000000000,
+      "nu": 0.2,
+      "density": 2500,
+      "alphaT": 0.00001,
+      "id": 3
+    }
+  ],
+  "groups": [
+    {
+      "kind": "storey",
+      "name": "1F",
+      "membership": "explicit",
+      "attributes": {},
+      "id": 90
+    },
+    {
+      "kind": "storey",
+      "name": "2F",
+      "membership": "explicit",
+      "attributes": {},
+      "id": 91
+    },
+    {
+      "kind": "storey",
+      "name": "3F",
+      "membership": "explicit",
+      "attributes": {},
+      "id": 92
+    }
+  ],
+  "supports": [
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 5,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 80
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 8,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 81
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 11,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 82
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 6,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 83
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 9,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 84
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 12,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 85
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 7,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 86
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 10,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 87
+    },
+    {
+      "target": {
+        "kind": "member-end",
+        "member": 13,
+        "end": "i"
+      },
+      "preset": "fixed",
+      "id": 88
+    }
+  ],
+  "patterns": [
+    {
+      "name": "恒载",
+      "kind": "dead",
+      "selfWeightMultiplier": 1,
+      "loads": [
+        {
+          "kind": "surface",
+          "member": 68,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 69,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 70,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 71,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 72,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 73,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 74,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 75,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 76,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 77,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 78,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 79,
+          "direction": "global-Z",
+          "q": -5000
+        }
+      ],
+      "id": 89
+    },
+    {
+      "name": "活载",
+      "kind": "live",
+      "loads": [
+        {
+          "kind": "surface",
+          "member": 68,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 69,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 70,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 71,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 72,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 73,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 74,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 75,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 76,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 77,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 78,
+          "direction": "global-Z",
+          "q": -2000
+        },
+        {
+          "kind": "surface",
+          "member": 79,
+          "direction": "global-Z",
+          "q": -2000
+        }
+      ],
+      "id": 93
+    },
+    {
+      "name": "风X",
+      "kind": "wind",
+      "loads": [
+        {
+          "kind": "nodal",
+          "member": 5,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 8,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 11,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 6,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 9,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 12,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 7,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 10,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 13,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 14,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 17,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 20,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 15,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 18,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 21,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 16,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 19,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 22,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 23,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 26,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 29,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 24,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 27,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 30,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 25,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 28,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 31,
+          "end": "j",
+          "components": {
+            "fx": 4000
+          }
+        }
+      ],
+      "id": 94
+    },
+    {
+      "name": "风Y",
+      "kind": "wind",
+      "loads": [
+        {
+          "kind": "nodal",
+          "member": 5,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 8,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 11,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 6,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 9,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 12,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 7,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 10,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 13,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 14,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 17,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 20,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 15,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 18,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 21,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 16,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 19,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 22,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 23,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 26,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 29,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 24,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 27,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 30,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 25,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 28,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        },
+        {
+          "kind": "nodal",
+          "member": 31,
+          "end": "j",
+          "components": {
+            "fy": 4000
+          }
+        }
+      ],
+      "id": 95
+    },
+    {
+      "name": "温度",
+      "kind": "temperature",
+      "loads": [
+        {
+          "kind": "temperature",
+          "member": 5,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 6,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 7,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 8,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 9,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 10,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 11,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 12,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 13,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 14,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 15,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 16,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 17,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 18,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 19,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 20,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 21,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 22,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 23,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 24,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 25,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 26,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 27,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 28,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 29,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 30,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 31,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 32,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 33,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 34,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 35,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 36,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 37,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 38,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 39,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 40,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 41,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 42,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 43,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 44,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 45,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 46,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 47,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 48,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 49,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 50,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 51,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 52,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 53,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 54,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 55,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 56,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 57,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 58,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 59,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 60,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 61,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 62,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 63,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 64,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 65,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 66,
+          "dtUniform": 20
+        },
+        {
+          "kind": "temperature",
+          "member": 67,
+          "dtUniform": 20
+        }
+      ],
+      "id": 96
+    },
+    {
+      "name": "屈曲参考荷载",
+      "kind": "dead",
+      "selfWeightMultiplier": 0,
+      "loads": [
+        {
+          "kind": "surface",
+          "member": 68,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 69,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 70,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 71,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 72,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 73,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 74,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 75,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 76,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 77,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 78,
+          "direction": "global-Z",
+          "q": -5000
+        },
+        {
+          "kind": "surface",
+          "member": 79,
+          "direction": "global-Z",
+          "q": -5000
+        }
+      ],
+      "id": 97
+    }
+  ],
+  "loadCases": [
+    {
+      "name": "恒载",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "恒载",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "活载",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "活载",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "风X",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "风X",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "风Y",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "风Y",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "温度",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "温度",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "屈曲参考",
+      "type": "linear-static",
+      "loads": [
+        {
+          "pattern": "屈曲参考荷载",
+          "factor": 1
+        }
+      ],
+      "spec": {
+        "type": "linear-static"
+      }
+    },
+    {
+      "name": "模态",
+      "type": "modal",
+      "spec": {
+        "type": "modal",
+        "numModes": 6,
+        "method": "eigen"
+      }
+    },
+    {
+      "name": "反应谱",
+      "type": "response-spectrum",
+      "spec": {
+        "type": "response-spectrum",
+        "modalCase": "模态",
+        "spectrum": {
+          "kind": "inline",
+          "valueKind": "acceleration",
+          "interpolation": "linear",
+          "points": [
+            {
+              "period": 0,
+              "value": 1.5
+            },
+            {
+              "period": 0.1,
+              "value": 3
+            },
+            {
+              "period": 0.2,
+              "value": 3.2
+            },
+            {
+              "period": 0.3,
+              "value": 3
+            },
+            {
+              "period": 0.5,
+              "value": 2.2
+            },
+            {
+              "period": 0.75,
+              "value": 1.5
+            },
+            {
+              "period": 1,
+              "value": 1.1
+            },
+            {
+              "period": 1.5,
+              "value": 0.7
+            },
+            {
+              "period": 2,
+              "value": 0.5
+            },
+            {
+              "period": 3,
+              "value": 0.3
+            },
+            {
+              "period": 4,
+              "value": 0.2
+            }
+          ]
+        },
+        "combination": "cqc",
+        "damping": 0.05
+      }
+    },
+    {
+      "name": "屈曲",
+      "type": "buckling",
+      "spec": {
+        "type": "buckling",
+        "numModes": 1,
+        "referenceCase": "屈曲参考"
+      }
+    },
+    {
+      "name": "时程",
+      "type": "time-history",
+      "spec": {
+        "type": "time-history",
+        "linearity": "linear",
+        "method": "direct",
+        "dt": 0.01,
+        "steps": 500,
+        "groundMotion": {
+          "dof": "UX",
+          "kind": "trig",
+          "a": 1,
+          "b": 0.5,
+          "c": 0
+        }
+      }
+    }
+  ],
+  "loadCombinations": [
+    {
+      "name": "组合1：1.2恒+1.4活",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1.2,
+        "活载": 1.4
+      }
+    },
+    {
+      "name": "组合2：1.0恒+1.0风X",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1,
+        "风X": 1
+      }
+    },
+    {
+      "name": "组合3：1.0恒+1.0风Y",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1,
+        "风Y": 1
+      }
+    },
+    {
+      "name": "组合4：1.2恒+1.4活+0.84风X",
+      "kind": "linear-add",
+      "category": "fundamental",
+      "factors": {
+        "恒载": 1.2,
+        "活载": 1.4,
+        "风X": 0.84
+      }
+    }
+  ],
+  "analysisConfig": {
+    "discretization": {},
+    "assumptions": {
+      "rigidDiaphragm": false,
+      "planeSection": true,
+      "slabInplaneStiffness": false
+    }
+  }
+}
