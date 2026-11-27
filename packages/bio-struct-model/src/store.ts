@@ -3146,12 +3146,12 @@ export class StructModelStore {
     // 连接同构（P7.4）：删组后连接上的悬空 groupIds 会让校验报
     // `link-group-missing`，所以同一条命令里清掉。节点引用存在组自身上，
     // 组被删除即消失，不需要单独清理。
-    const nextLinks = explicit
-      ? withLinks(
-          this.#doc,
-          (this.#doc.links ?? []).map((link) => withGroupMembership(link, id, false)),
-        ).links
-      : beforeLinks
+    // 注意 `links` 是**可选**字段：没有连接时不能顺手写出 `links: []`，否则
+    // "删一个组"会让旧文档多一个空数组字段（逐位比较 / 快照往返都会变）。
+    const nextLinks =
+      explicit && beforeLinks !== undefined
+        ? beforeLinks.map((link) => withGroupMembership(link, id, false))
+        : beforeLinks
 
     this.#runCommand(
       defineCommand(`删分组 ${id}`, () => {
