@@ -16,8 +16,8 @@
  *  3. 再点切换 → 确认 → 整页重载为 cad-only：`/api/profile` 只剩 cad/ai
  *     客户端模块、旧 struct 端点 503 + 切换指引、CAD 界面 + 全部 CAD 工具 +
  *     AI 面板可见、没有 struct 面板/命令残留；截图 503 响应页；
- *  4. 再切回 struct：struct 端点 200、CAD 基线仍在（CAD 是每个 profile 都有的
- *     基线，没有 cad-only 专属端点）、磁盘项目文件仍在且重新出现在工作区列表；
+ *  4. 再切回 struct：struct 端点 200；CAD2D 端点按 P92 的装配**故意 503**
+ *     （struct 不装 CAD 插件），磁盘项目文件仍在且重新出现在工作区列表；
  *  5. 同一 DATA_DIR、无 BIO_PROFILE 重启：保持上次选择的 profile（持久化优先级）。
  *
  * 截图：p86-01-switch-menu.png、p86-02-cad-profile.png、
@@ -451,7 +451,9 @@ try {
     return state.status === 200 && state.body?.document != null ? state : null
   }, '切回后 struct 端点恢复且有文档')
   expect(true, '切回后 /api/struct/state = 200 且有文档', `${structStateAgain.body.document.members.length} 构件`)
-  expect((await api('api/draft')).status === 200, '切回后 CAD 基线端点仍可用（CAD 是两个 profile 的基线）')
+  // P92 起 struct 故意不装 CAD：切回 struct 后 CAD2D 端点必须是 503，
+  // 不能因为它在别的 profile 里可用就默认它也在 struct 里。
+  expect((await api('api/draft')).status === 503, '切回 struct 后 /api/draft = 503（struct 不装 CAD2D）')
 
   // 项目文件没丢，并重新出现在工作区列表、可被 /api/state 打开。
   expect(
