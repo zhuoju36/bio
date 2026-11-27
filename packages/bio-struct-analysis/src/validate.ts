@@ -2456,7 +2456,7 @@ function checkTemperatureLoads(
           '或从该工况删除温度荷载。',
         elementId,
       )
-    } else if (temperatureCapability === undefined && !isSolidElementType(element.type)) {
+    } else if (temperatureCapability === undefined && !isAnySolidElementType(element.type)) {
       // 实体单元的温度荷载由 `checkSolidCase` 单独报（文案要讲清 P5.2 与替代方案），
       // 这里跳过通用消息，避免同一件事报两条。
       add(
@@ -3739,12 +3739,15 @@ function checkSolidCase(
     if (!solidElementIds.has(temperature.element)) continue
     const element = elementById.get(temperature.element)
     const type = element?.type ?? 'solid'
-    if (element !== undefined && isHex8TlElementType(element.type)) {
+    if (
+      element !== undefined &&
+      (isHex8TlElementType(element.type) || isHex8J2ElementType(element.type))
+    ) {
       add(
         'solid-temperature-unsupported',
-        `${label} 给几何非线性实体 ${temperature.element}（${element.type}）加了温度荷载：` +
-          '内核 setSolidTemperature 只覆盖线性 hex8 / tet4，`hex8_tl` 没有温度自由应变；' +
-          '温度是约束应变，不能折算成等效外荷载。' +
+        `${label} 给非线性实体 ${temperature.element}（${element.type}）加了温度荷载：` +
+          '内核 setSolidTemperature 只覆盖线性 hex8 / tet4，hex8_tl / hex8_j2 都没有温度' +
+          '自由应变；温度是约束应变，不能折算成等效外荷载。' +
           '请改用线性静力（实体派生 hex8）施加温度，或删除该条温度荷载。',
         temperature.element,
       )

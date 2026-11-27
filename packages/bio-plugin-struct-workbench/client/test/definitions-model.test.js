@@ -527,3 +527,40 @@ test('库选择：按 kind 摊平条目、空库不出现；选择值可解析�
   assert.equal(parseLibraryChoice('\u0000C30'), undefined)
   assert.equal(parseLibraryChoice(42), undefined)
 })
+
+test('材料草稿：J2 的 fy / H 从 Pa 换成 MPa 显示（P5.2b）', () => {
+  const draft = materialDraftOf(
+    materialFixture({ kind: 'steel', E: 2.06e11, fy: 355e6, hardening: 2e9 }),
+  )
+  assert.equal(draft.fy, '355')
+  assert.equal(draft.hardening, '2000')
+  // 未给时是空串（不强制），不是 0 / NaN。
+  const sparse = materialDraftOf(materialFixture({ fy: undefined, hardening: undefined }))
+  assert.equal(sparse.fy, '')
+  assert.equal(sparse.hardening, '')
+})
+
+test('材料校验：fy / H 留空不强制；填了必须合法且换算成 Pa（P5.2b）', () => {
+  const base = { name: 'Q355', kind: 'steel', E: '206', nu: '0.3', density: '7850', alphaT: '' }
+
+  // 都留空：普通弹性材料合法，values 里没有这两个键。
+  const none = validateMaterialDraft({ ...base, fy: '', hardening: '' })
+  assert.deepEqual(none.errors, [])
+  assert.equal('fy' in none.values, false)
+  assert.equal('hardening' in none.values, false)
+
+  // 填了：MPa → Pa；H = 0 合法（理想塑性）。
+  const filled = validateMaterialDraft({ ...base, fy: '355', hardening: '0' })
+  assert.deepEqual(filled.errors, [])
+  assert.equal(filled.values.fy, 355e6)
+  assert.equal(filled.values.hardening, 0)
+
+  const badFy = validateMaterialDraft({ ...base, fy: '-1', hardening: '' })
+  assert.equal(badFy.values, undefined)
+  assert.match(badFy.errors.find((error) => error.field === 'fy').message, /屈服强度 fy/)
+  const badH = validateMaterialDraft({ ...base, fy: '355', hardening: '-1' })
+  assert.equal(badH.values, undefined)
+  assert.match(badH.errors.find((error) => error.field === 'hardening').message, /硬化模量 H/)
+  // H 允许 0，但负值 / 非数不行。
+  assert.equal(validateMaterialDraft({ ...base, fy: '355', hardening: 'abc' }).values, undefined)
+})
