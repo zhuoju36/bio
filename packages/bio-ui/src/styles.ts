@@ -698,11 +698,22 @@ export const SHELL_STYLES = `${tokensCss()}
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * 两个状态项容器同布局：leading 在状态文本之前（最左），items 在之后。
+ *
+ * leading 为空时整块不参与 flex，避免给状态文本多加一段 12px 的父级 gap；
+ * 其它 profile（没有模型锁）不该因为多了一个空容器而让状态文字右移。
+ */
+.bio-status-leading,
 .bio-status-items {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.bio-status-leading:empty {
+  display: none;
 }
 
 /*

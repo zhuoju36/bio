@@ -352,6 +352,16 @@ export interface StatusItem {
   readonly enabled?: () => boolean
   /** 排序键，小的在左；缺省 100。 */
   readonly order?: number
+  /**
+   * 是否放进状态栏**最左侧**的 leading 区（默认 false，进常驻项区）。
+   *
+   * 用途是「状态即动作」的入口（例如模型锁）：用户先看到、先点到它，而不是
+   * 先读一条说明再去找按钮。leading 区在状态文本之前，常驻项区在后；两个区
+   * 各自按 `order`/注册序排序，互不影响。
+   *
+   * 注册时决定分区：状态项是常驻控件，不预期在两种分区之间迁移。
+   */
+  readonly leading?: boolean
   /** 点击动作；没有时按钮仍显示，只是不做事。 */
   readonly onClick?: () => void
 }

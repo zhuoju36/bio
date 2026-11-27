@@ -523,19 +523,26 @@ export function createShell(options: ShellOptions): Shell {
    * "Ready"——那句话已经不代表当前状态了。
    */
   let statusIsPlaceholder = true
-  // 常驻状态项容器：在状态文本之后、槽位开关之前（顺序即契约）。
+  // 顺序即契约：leading（状态即动作的入口）→ 一次性回执 → 常驻项 → 槽位开关。
+  //
+  // 为什么 leading 在状态文本之前：模型锁这类"状态本身就是按钮"的入口要
+  // 先被看到、先被点到；把它放在一句可能很长的回执后面，用户会先读到
+  // 「模型已锁定…」的说明再去找按钮。启用 leading 的插件因此不再另写一条
+  // 锁状态文本——按钮就是状态。
+  const statusLeadingHost = h('div', 'bio-status-leading')
   const statusItemHost = h('div', 'bio-status-items')
   const statusToggles = h('div', 'bio-status-toggles')
-  statusBar.append(statusText, statusItemHost, statusToggles)
+  statusBar.append(statusLeadingHost, statusText, statusItemHost, statusToggles)
 
   // ── 状态栏常驻状态项（P7.14：求解状态 / 模型锁） ──────────────
   //
   // 与功能区命令的区别：状态项描述"当前一直成立的状态"，点击才执行动作；
   // 文案/颜色都是函数，状态变化时由插件调 `update()` 就地刷新。
   //
-  // 为什么顺序在 `statusText` 之后：状态文本是**一次性**动作回执（检查摘要、
-  // 平衡定位），状态项是**常驻**事实（还没求解 / 模型已锁定）。两者放同一行
-  // 时，常驻项靠右更稳定——回执变长变短不会让常驻项跳来跳去。
+  // 普通状态项为什么在 `statusText` 之后：状态文本是**一次性**动作回执
+  // （检查摘要、平衡定位），状态项是**常驻**事实（还没求解）。两者放同一行
+  // 时，常驻项靠右更稳定——回执变长变短不会让常驻项跳来跳去。`leading:true`
+  // 的项是例外（见上）：它本身就是最需要被先看到的入口。
   const STATUS_ITEM_DEFAULT_ORDER = 100
   const STATUS_TONES: readonly StatusTone[] = ['ok', 'warn', 'error', 'info', 'muted']
 
@@ -544,6 +551,8 @@ export function createShell(options: ShellOptions): Shell {
     readonly button: HTMLButtonElement
     /** 注册顺序：同 order 的稳定排序依据（与功能区 `seq` 同口径）。 */
     readonly seq: number
+    /** 注册时按 `leading` 选定的容器：分区是静态契约，不随 update 迁移。 */
+    readonly host: HTMLElement
   }
 
   const statusItemEntries = new Map<string, StatusItemEntry>()
@@ -644,11 +653,16 @@ export function createShell(options: ShellOptions): Shell {
     button.disabled = !resolveStatusEnabled(item)
   }
 
-  /** 按 order 升序、同 order 按注册顺序把按钮插到正确位置。 */
+  /**
+   * 按 order 升序、同 order 按注册顺序把按钮插到**本分区**的正确位置。
+   *
+   * 只在同一容器内比较：leading 项与普通项的 order 不互相影响（否则给锁项
+   * `order:10` 会把它挤到普通项左侧，而 DOM 上它本来就在另一个容器里）。
+   */
   const insertStatusButton = (entry: StatusItemEntry): void => {
     const ownOrder = statusOrderOf(entry)
     const siblings = [...statusItemEntries.values()]
-      .filter((other) => other !== entry)
+      .filter((other) => other !== entry && other.host === entry.host)
       .sort((left, right) => {
         const byOrder = statusOrderOf(left) - statusOrderOf(right)
         return byOrder !== 0 ? byOrder : left.seq - right.seq
@@ -657,7 +671,7 @@ export function createShell(options: ShellOptions): Shell {
       const order = statusOrderOf(other)
       return order > ownOrder || (order === ownOrder && other.seq > entry.seq)
     })
-    statusItemHost.insertBefore(entry.button, reference?.button ?? null)
+    entry.host.insertBefore(entry.button, reference?.button ?? null)
   }
 
   /** 切语言时统一刷新（文案/tooltip 都是函数，重新求值即可）。 */
@@ -682,7 +696,12 @@ export function createShell(options: ShellOptions): Shell {
     const button = h('button', 'bio-status-item')
     button.type = 'button'
     statusItemSeq += 1
-    const entry: StatusItemEntry = { item, button, seq: statusItemSeq }
+    const entry: StatusItemEntry = {
+      item,
+      button,
+      seq: statusItemSeq,
+      host: item.leading === true ? statusLeadingHost : statusItemHost,
+    }
     applyStatusItem(entry)
     button.addEventListener('click', () => {
       // 程序化点击/脚本绕过 `disabled` 时仍要尊重 enabled：与功能区 `run()`
