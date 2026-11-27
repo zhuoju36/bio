@@ -68,3 +68,30 @@
   内存上限变成机器 RAM（64 位），性能也更好。
 - **但不是免费的**：直接法分解填充、时程结果存储仍会吃内存；不配迭代/流式/裁剪，
   只是把墙从 4 GB 推到几十 GB 而已。桌面部署应同时做"求解器策略 + 结果治理"。
+
+## 7. 跨平台与构建矩阵（补充）
+
+| 形态 | 是否跨平台 | 内存上限 | 构建产物 |
+|---|---|---|---|
+| **wasm32**（现状） | ✅ 一份 `.wasm` + JS glue，浏览器/Node/桌面 WebView 通用 | **4 GiB**（wasm32 规范/工具链限制，各平台相同） | 1 份 |
+| **原生 sidecar** | ❌ 每个 OS/arch 一份 | 64 位地址空间，受机器 RAM/算法限制 | 5–6 份（见下） |
+| **N-API addon** | ❌ 每平台 + Node ABI | 机器 RAM | 每平台 + 每 Node 大版本 |
+| **wasm64** | 理论 ✅（工具链未成熟） | > 4 GiB | 1 份（未来） |
+| **远程求解服务** | ✅ 客户端跨平台 | 服务器 RAM | 服务端 1 份 |
+
+**要点**
+
+1. **"内存墙"是 target 的属性，不是 OS 的属性**：wasm32 在所有平台都是 4 GiB；
+   原生 sidecar 在所有 64 位桌面平台都用 OS 地址空间。所以"内存墙要不要按平台编译"——
+   留在 wasm 就不需要（但墙一直在）；换原生就必须按平台编译（墙才消失）。
+2. **sidecar 按平台编译**，CI 矩阵建议：
+   - `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`
+   - `x86_64-apple-darwin`、`aarch64-apple-darwin`
+   - `x86_64-pc-windows-msvc`（可选 `aarch64-pc-windows-msvc`）
+   - 每个目标做签名：Windows Authenticode / macOS notarization / Linux AppImage/deb
+3. **桌面打包**：Tauri 用 `bundle.externalBin` 按 target triple 自动带对应 sidecar；
+   Electron 用 `extraResources` 按平台放二进制。wasm 始终内置作为回退。
+4. **不想要构建矩阵的选择**：远程求解服务（客户端跨平台，服务端 64 位）；
+   或接受 wasm 4 GiB 上限。
+5. **混合策略（推荐）**：wasm 通用回退 + 主流桌面平台原生 sidecar；
+   缺失 sidecar 的平台自动降级 wasm，并在 UI 标注后端与内存上限。
