@@ -129,9 +129,11 @@ const api = {
   //
   //  - `registerRibbonTab`：专业插件增加自己的页签（CAD 的「开始」）；
   //  - `registerRibbonCommand`：往页签里加按钮；
+  //  - `registerStatusItem`：状态栏常驻状态项（P7.14：求解状态 / 模型锁）；
   //  - `refreshRibbon`：插件状态变化后让外壳重算按钮的 enabled/checked。
   registerRibbonTab: (tab) => shell.registerRibbonTab(tab),
   registerRibbonCommand: (command) => shell.registerRibbonCommand(command),
+  registerStatusItem: (item) => shell.registerStatusItem(item),
   refreshRibbon: () => shell.ribbon.refresh(),
 }
 

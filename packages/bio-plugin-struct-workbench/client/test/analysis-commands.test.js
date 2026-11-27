@@ -285,7 +285,7 @@ test('revealBalanceSection：打开结果面板、滚动分区并 flash；找不
 
 /* ────────────────────────────── 注册契约 ────────────────────────────── */
 
-test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占位一致', () => {
+test('命令注册：6 条分析命令的 id / tab / group / order 与骨架占位一致（状态已搬去状态栏）', () => {
   const { api } = createApi()
   const store = createStore()
   const { commands } = createAnalysisCommands({
@@ -294,9 +294,8 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     store,
   })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 7)
+  assert.equal(byId.size, 6)
   const expected = [
-    ['struct.analysis.status', 'solve', 'workbench.group.solve', 9],
     ['struct.analysis.solve', 'solve', 'workbench.group.solve', 10],
     ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
     ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 12],
@@ -314,7 +313,7 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     assert.equal(command.groupLabel(), translate('zh-CN', labelKey))
     assert.equal(command.order, order)
   }
-  // 6 条真命令 + 1 个显式占位。
+  // 5 条真命令 + 1 个显式占位；求解状态不再是功能区命令。
   assert.equal(byId.get('struct.analysis.settings').run, undefined)
   assert.equal(
     byId.get('struct.analysis.settings').planned,
@@ -322,17 +321,56 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
   )
   assert.equal(typeof byId.get('struct.analysis.solve').run, 'function')
   assert.equal(byId.get('struct.analysis.solve').shortcut, 'F5')
-  // 状态胶囊：求解中禁用，标题/颜色随状态函数求值。
-  const status = byId.get('struct.analysis.status')
-  assert.equal(typeof status.title, 'function')
-  assert.equal(typeof status.tone, 'function')
-  store.state.analysisStatus.phase = 'solving'
-  assert.equal(status.enabled(), false)
-  store.state.analysisStatus.phase = 'done'
-  assert.equal(status.enabled(), true)
-  assert.match(status.title(), /求解完成/)
+  assert.equal(byId.has('struct.analysis.status'), false, '状态项不能继续注册到功能区')
 })
 
+test('状态项：id/commandId 沿用旧命令 id，文案/颜色/点击落点与旧胶囊同源', () => {
+  const { api, notifications } = createApi()
+  const store = createStore()
+  const { statusItem } = createAnalysisCommands({ api, source: {}, store })
+
+  // p114 等验收脚本按这个 data-command 找状态项，id 不能改。
+  assert.equal(statusItem.id, 'struct.analysis.status')
+  assert.equal(statusItem.commandId, 'struct.analysis.status')
+  assert.equal(statusItem.order, 0, '求解状态排在模型锁之前')
+  assert.equal(statusItem.text(), '尚未求解')
+  assert.equal(statusItem.tone(), 'muted')
+
+  // 完成 + 耗时；warning 时用 warn 并且文案说明有几条。
+  store.state.analysisStatus.phase = 'done'
+  store.state.analysisStatus.elapsedMs = 66
+  store.state.analysisStatus.issuesKnown = true
+  store.state.analysisStatus.warnings = 0
+  assert.equal(statusItem.text(), '求解完成 · 66 ms')
+  assert.equal(statusItem.tone(), 'ok')
+
+  store.state.analysisStatus.warnings = 2
+  assert.match(statusItem.text(), /求解完成 · 2 条警告 · 66 ms/)
+  assert.equal(statusItem.tone(), 'warn')
+
+  // 失败：原文进 tooltip（不改写），状态行只说"求解失败"。
+  store.state.analysisStatus.phase = 'failed'
+  store.state.analysisStatus.message = '构件 #7 的截面不存在'
+  assert.equal(statusItem.text(), '求解失败')
+  assert.equal(statusItem.title(), '构件 #7 的截面不存在')
+  assert.equal(statusItem.tone(), 'error')
+
+  // 求解中禁用（旧胶囊同样禁用）；完成/失败可点。
+  store.state.analysisStatus.phase = 'solving'
+  assert.equal(statusItem.enabled(), false)
+  store.state.analysisStatus.phase = 'stale'
+  assert.equal(statusItem.enabled(), true)
+  assert.equal(statusItem.text(), '结果已过期 · 模型已修改')
+
+  // 点击复用同一个 activateStatus：未求解时给出可操作提示（不是什么都不发生）。
+  store.state.analysisStatus.phase = 'idle'
+  notifications.length = 0
+  statusItem.onClick()
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /还没有求解结果/)
+})
+
+/* ────────────────────────────── 求解 ────────────────────────────── */
 /* ────────────────────────────── 求解 ────────────────────────────── */
 
 test('求解：调 source.run，状态机写 done + 耗时，不重复写底栏小字', async () => {
