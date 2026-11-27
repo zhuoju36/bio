@@ -104,13 +104,17 @@ import type {
   SupportAxes,
   SupportPreset,
 } from '@zhuoju36/bio-struct-analysis'
-import { collectMemberReferences } from '@zhuoju36/bio-struct-model'
+import { collectMemberReferences, previewTransform } from '@zhuoju36/bio-struct-model'
 import type {
   GeometryMoveCounts,
   MemberCascadeRemoval,
   MemberDefinitionPatch,
   MemberReferenceReport,
   StructModelStore,
+  TransformCommand,
+  TransformCounts,
+  TransformPreview,
+  TransformResult,
 } from '@zhuoju36/bio-struct-model'
 
 import type { DerivedWarning } from './derived-warnings.ts'
@@ -1899,6 +1903,178 @@ export function nodesRequest(service: StructEditService, payload: unknown): Stru
     return { ok: true, action, index: createdIndex, issues: documentIssuesAfter(service) }
   } catch (error) {
     return fail([issue('node-create-failed', messageOf(error), 'point')])
+  }
+}
+
+/* ─────────────────────── 三维变换：请求（P7.9） ─────────────────────── */
+
+/** `kind` 的合法取值（与 store 的 `TransformKind` 同集合；镜像本轮不做）。 */
+const TRANSFORM_KINDS = ['translate', 'rotate'] as const
+
+/**
+ * 从 store 的可操作错误里猜一个**字段路径**（客户端据此把红框打在对应输入上）。
+ *
+ * 为什么不在这里重写一套字段校验：targets / pivot / axis / angle 的语义校验
+ * （轴非零、id 存在、节点存在、包围盒中心）与执行用的是**同一份** store 代码，
+ * 端点再抄一遍必然漂移。这里只按消息里出现的字段名归类，消息本身原样透传。
+ */
+function transformIssueField(message: string): string {
+  const target = /targets\.(memberIds|linkIds|points|jointKeys|all)/.exec(message)
+  if (target?.[1] !== undefined) return `targets.${target[1]}`
+  if (/\bdelta\b/.test(message)) return 'delta'
+  if (/\bangle\b/.test(message)) return 'angle'
+  if (/\baxis\b/.test(message)) return 'axis'
+  if (/\bpivot\b/.test(message)) return 'pivot'
+  if (/\bmode\b/.test(message)) return 'mode'
+  if (/\bkind\b/.test(message)) return 'kind'
+  return 'request'
+}
+
+/**
+ * `POST /api/struct/transform` 的结果（P7.9）。
+ *
+ * 与其它编辑端点同形（`ok + issues`）：成功带**分类计数**与 warning 清单，
+ * 失败带字段级 issues。`dryRun: true` 是**影响预览**——只算不写，不占撤销步。
+ */
+export type TransformEditResult =
+  | {
+      readonly ok: true
+      readonly action: 'transform'
+      readonly kind: (typeof TRANSFORM_KINDS)[number]
+      /** true = 只回影响预览（文档、撤销栈、`document-changed` 都没有变化）。 */
+      readonly dryRun?: boolean
+      /** 分类计数（口径见 store 的 `TransformCounts`）。 */
+      readonly counts: TransformCounts
+      /** 需要用户知道的 warning（拆开共享节点 / 与已有节点合并 / 没有对象移动）。 */
+      readonly warnings: readonly string[]
+      /** 文档校验结果（error + warning）；dry-run 时给"变换后**会**有的问题"。 */
+      readonly issues: readonly StructEditIssue[]
+      /**
+       * 只读预览：若真的应用**会被拒绝**的 error（空数组 = 可以应用）。
+       *
+       * `dryRun` 时与 `ok: true` 并存：预览本身算成功，只是这次变换不可应用；
+       * 界面据此禁用「应用」并显示原因，而不是把预览整个标成失败。
+       */
+      readonly blocked?: readonly StructEditIssue[]
+    }
+  | { readonly ok: false; readonly issues: readonly StructEditIssue[] }
+
+/** 把变换后文档的 error 转成字段级 issues（前缀 `transform-` 便于脚本区分）。 */
+function transformBlockedIssues(blocked: readonly DocumentIssue[]): readonly StructEditIssue[] {
+  return blocked.map((candidate) =>
+    issue(
+      `transform-blocked-${candidate.code}`,
+      candidate.message,
+      typeof candidate.subject === 'string' ? candidate.subject : 'request',
+    ),
+  )
+}
+
+/**
+ * 处理一次三维变换（平移 / 旋转）——`POST /api/struct/transform`。
+ *
+ * 请求体（与设计文档 §4.2 同形，去掉了本轮不做的 mirror / scale）：
+ *
+ * ```jsonc
+ * {
+ *   "kind": "translate" | "rotate",
+ *   "targets": { "memberIds": [..] } | { "linkIds": [..] } |
+ *              { "points": [[x,y,z], ..] } | { "all": true },
+ *   "mode": "auto" | "linked" | "detach",   // 缺省 auto
+ *   "delta": [dx,dy,dz],                     // translate
+ *   "pivot": [x,y,z], "axis": [ax,ay,az], "angle": 90,  // rotate（pivot 可省）
+ *   "dryRun": true                            // 可选：只算不写
+ * }
+ * ```
+ *
+ * 字段级语义校验全部交给 store（`transformSelection` / `previewTransform`）：
+ * 界面、AI 工具、HTTP 三处共用同一份判定与同一条可操作消息（设计文档 §3.2）。
+ */
+export function transformRequest(
+  service: StructEditService,
+  payload: unknown,
+): TransformEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const kind: unknown = payload['kind']
+  if (kind !== 'translate' && kind !== 'rotate') {
+    return fail([
+      issue(
+        'kind-invalid',
+        `kind=${describeValue(kind)} 不受支持；可用值：translate（平移）/ rotate（旋转）。` +
+          '原地镜像（mirror）本轮未实现：几何反射会改变截面手性与面角点绕向，' +
+          '镜像改由后续的"镜像复制"能力提供（ADR-0047）。',
+        'kind',
+      ),
+    ])
+  }
+  const rawDryRun: unknown = payload['dryRun']
+  if (rawDryRun !== undefined && typeof rawDryRun !== 'boolean') {
+    return fail([
+      issue('dry-run-invalid', `dryRun 必须是布尔值，实际 ${describeValue(rawDryRun)}。`, 'dryRun'),
+    ])
+  }
+  const dryRun = rawDryRun === true
+
+  // 命令的字段形状由 store 校验；这里只把已知字段透传过去（未知字段不参与，
+  // 拼错的键不会静默生效——store 不接受未声明的分支）。
+  const command = {
+    kind,
+    targets: payload['targets'],
+    ...(payload['mode'] === undefined ? {} : { mode: payload['mode'] }),
+    ...(payload['delta'] === undefined ? {} : { delta: payload['delta'] }),
+    ...(payload['pivot'] === undefined ? {} : { pivot: payload['pivot'] }),
+    ...(payload['axis'] === undefined ? {} : { axis: payload['axis'] }),
+    ...(payload['angle'] === undefined ? {} : { angle: payload['angle'] }),
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+
+  if (dryRun) {
+    let preview: TransformPreview
+    try {
+      // 断言说明：命令来自运行时 JSON，字段级校验在 `previewTransform` 内部
+      // 完成；这里断言成命令类型只为匹配签名，不因此跳过校验。
+      preview = previewTransform(current.document, command as unknown as TransformCommand)
+    } catch (error) {
+      const message = messageOf(error)
+      return fail([issue('transform-preview-failed', message, transformIssueField(message))])
+    }
+    return {
+      ok: true,
+      action: 'transform',
+      kind,
+      dryRun: true,
+      counts: preview.counts,
+      warnings: preview.warnings,
+      issues: documentIssuesAfter(service),
+      blocked: transformBlockedIssues(preview.blocked),
+    }
+  }
+
+  let result: TransformResult | undefined
+  try {
+    service.edit((store) => {
+      result = store.transformSelection(command as unknown as TransformCommand)
+    })
+  } catch (error) {
+    const message = messageOf(error)
+    return fail([issue('transform-rejected', message, transformIssueField(message))])
+  }
+  if (result === undefined) {
+    return fail([
+      issue('transform-failed', '变换没有返回结果：服务层拒绝执行且没有给出原因。', 'request'),
+    ])
+  }
+  return {
+    ok: true,
+    action: 'transform',
+    kind,
+    counts: result.counts,
+    warnings: result.warnings,
+    issues: documentIssuesAfter(service),
   }
 }
 

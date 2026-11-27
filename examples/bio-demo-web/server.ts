@@ -157,6 +157,7 @@ import {
   nodesRequest,
   restraintsRequest,
   rigidLinksRequest,
+  transformRequest,
 } from './src/struct-edit.ts'
 import { redoRequest, undoRequest } from './src/struct-undo.ts'
 import { recordEditRequest, stateWithHistory } from './src/struct-history.ts'
@@ -3007,6 +3008,62 @@ async function handleRequest(
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       const failureStatus = url.pathname === '/api/struct/restraints' ? 422 : 400
       json(response, result.ok ? 200 : failureStatus, result)
+      return
+    }
+
+    // ── 三维变换（P7.9，设计文档 §4.2）──────────────────────────────
+    //
+    //   POST /api/struct/transform
+    //   { kind:'translate'|'rotate', targets:{memberIds?|linkIds?|points?|all?},
+    //     mode?:'auto'|'linked'|'detach', delta?, pivot?, axis?, angle?, dryRun? }
+    //
+    // 与其他编辑端点走同一条路径：`edit()`（可撤销 / 发
+    // `struct/document-changed` / 与求解互斥）+ 成功后 `recordEditRequest` 压一步
+    // 撤销。`dryRun: true` 只算影响预览（不写文档、不占撤销步、不发事件），
+    // 供数值面板在用户改参数时刷新"移动 N 构件 / 拆开 M 节点 / 与 K 节点合并"。
+    //
+    // 锁定态 422（与 P7.5 几何移动、groups、dxf-apply 同约定）：请求语法与内容
+    // 都合理，只是当前会话不可写。内容级失败（参数 / 目标不存在 / 变换后新出现
+    // 文档 error）一律 400 + `{ ok:false, issues }`，消息原样来自 store。
+    if (url.pathname === '/api/struct/transform') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法变换模型。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: '/api/struct/transform 只接受 POST。', field: 'method' },
+        })
+        return
+      }
+      if (respondModelLocked(response, documentSession, '变换模型', 422)) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      if (respondSolveInProgress(response, '变换模型')) return
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = transformRequest(service, payload)
+      // 预览不是编辑：不压撤销点（压了 Ctrl+Z 会"撤掉空气"）。
+      if (!(isRecord(payload) && payload['dryRun'] === true)) {
+        recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      }
+      json(response, result.ok ? 200 : 400, result)
       return
     }
 

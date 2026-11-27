@@ -44,6 +44,7 @@
  */
 
 import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import { previewTransform, transformCommandLabel } from '@zhuoju36/bio-struct-model'
 
 import type { DocumentOrigin, DocumentSession } from './current-document.ts'
 
@@ -308,6 +309,29 @@ function groupBatchAssignLabel(
   return `按组赋值：${ref} → ${fieldLabel}`
 }
 
+/**
+ * 三维变换（P7.9）的一步标签：`移动 2 个构件（拆开 3 节点）` / `旋转 2 个构件`。
+ *
+ * 计数必须由 {@link previewTransform}（与执行**同一个**判定）在**操作前**文档上
+ * 算出：标签里的"拆开几个共享节点"是几何推导的结果，请求体本身不带这个信息。
+ * 算不出来（参数非法 / 文档读不到）时退回按 kind 的通用文案——标签只是展示，
+ * 不能因为它让一次已经成功的编辑丢了一步历史。
+ */
+function transformLabel(
+  record: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  const kind = textOf(record?.['kind'])
+  const action = kind === 'rotate' ? '旋转' : kind === 'translate' ? '移动' : '变换'
+  if (previous === undefined) return `${action}模型`
+  try {
+    const preview = previewTransform(previous, record)
+    return transformCommandLabel(kind === 'rotate' ? 'rotate' : 'translate', preview.counts)
+  } catch {
+    return `${action}模型`
+  }
+}
+
 /** 从**操作前**文档里找编组名。 */
 function groupNameIn(previous: ProjectDocument | undefined, id: number | undefined): string | undefined {
   if (previous === undefined || id === undefined) return undefined
@@ -412,6 +436,8 @@ export function describeOperation(
       return groupsLabel(action, record, previous)
     case '/api/struct/groups/batch-assign':
       return groupBatchAssignLabel(record, previous)
+    case '/api/struct/transform':
+      return transformLabel(record, previous)
     case '/api/struct/loads':
       return loadsLabel(action, record)
     case '/api/struct/patterns':
