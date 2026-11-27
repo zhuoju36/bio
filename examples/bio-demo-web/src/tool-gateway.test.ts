@@ -69,6 +69,7 @@ const CAPS_STRUCT: ProfileCapabilities = {
   // struct profile 不装 CAD（P92）：能力表要与真实装配一致，否则这里会掩盖
   // "struct 下 cad.* 仍然可见"的回归。
   cad: false,
+  cad3d: false,
   struct: true,
   structAnalysis: true,
   ai: true,
@@ -76,6 +77,7 @@ const CAPS_STRUCT: ProfileCapabilities = {
 
 const CAPS_CAD_ONLY: ProfileCapabilities = {
   cad: true,
+  cad3d: false,
   struct: false,
   structAnalysis: false,
   ai: true,

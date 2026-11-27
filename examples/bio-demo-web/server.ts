@@ -1041,7 +1041,10 @@ async function handleRequest(
           error: {
             code: 'profile-switch-invalid',
             message:
-              '缺少 profileId；需要 {"profileId":"struct|cad-only","confirm":true}。' +
+              `缺少 profileId；需要 {"profileId":"${switchController
+                .availableProfiles()
+                .map((profile) => profile.id)
+                .join('|')}","confirm":true}。` +
               'confirm 只在当前有打开文档时必需。',
             field: 'profileId',
           },
