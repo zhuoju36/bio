@@ -698,6 +698,83 @@ export const SHELL_STYLES = `${tokensCss()}
   font-variant-numeric: tabular-nums;
 }
 
+.bio-status-items {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/*
+ * 常驻状态项（P7.14：求解状态 / 模型锁）。
+ *
+ * 外观比槽位开关更"轻"：没有默认边框，只在 hover 时描边——它首先是**状态**，
+ * 其次才是按钮。颜色语义与功能区命令同一套 token（ok / warn / error /
+ * accent / muted），所以同一件事在功能区与状态栏不会显示成两种颜色。
+ */
+.bio-status-item {
+  display: inline-flex;
+  align-items: center;
+  max-width: 320px;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.bio-status-item:hover:not(:disabled) {
+  color: var(--bio-text);
+  border-color: var(--bio-line-hover);
+}
+
+.bio-status-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.bio-status-item.is-ok {
+  color: var(--bio-ok);
+}
+
+.bio-status-item.is-warn {
+  color: var(--bio-warn);
+}
+
+.bio-status-item.is-info {
+  color: var(--bio-accent);
+}
+
+.bio-status-item.is-muted {
+  color: var(--bio-muted);
+}
+
+/*
+ * error 态必须**显著**：模型锁定时用户要一眼看到"现在不能改模型"，只在
+ * 文字上换个颜色太容易被忽略（状态栏本来就只有 11px 灰字）。文字、边框、
+ * 浅红底三者同时上，并且 hover 不变回普通文字色。
+ */
+.bio-status-item.is-error {
+  color: var(--bio-error);
+  border-color: var(--bio-error);
+  background: color-mix(in srgb, var(--bio-error) 16%, transparent);
+  font-weight: 600;
+}
+
+.bio-status-item.is-error:hover:not(:disabled) {
+  color: var(--bio-error);
+  border-color: var(--bio-error);
+  background: color-mix(in srgb, var(--bio-error) 24%, transparent);
+}
+
 .bio-status-toggles {
   display: flex;
   align-items: center;

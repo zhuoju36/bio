@@ -315,6 +315,60 @@ export interface ShellOptions {
   readonly slotLayout?: Partial<Record<SlotId, SlotLayout>>
 }
 
+/**
+ * 状态栏常驻状态项的**状态色**。
+ *
+ * 与功能区命令的 `RibbonTone` 同一套语义与色板（ok / warn / error / info /
+ * muted）：同一个"求解状态"在功能区与状态栏里必须是同一种颜色，否则用户
+ * 会以为它们说的是两件事。色值由主题变量给，外壳只认这五个值。
+ */
+export type StatusTone = 'ok' | 'warn' | 'error' | 'info' | 'muted'
+
+/**
+ * 一条常驻在状态栏里的**状态控件**（P7.14：求解状态、模型锁）。
+ *
+ * 与功能区命令的区别：它没有图标/大小/分组，也不占一行高度；它描述的是
+ * "当前一直成立的状态"，点一下才执行动作。文案/颜色都是**函数**：状态或
+ * 语言变化后外壳重新求值，不需要插件注销重注册。
+ *
+ * 放在 `types.ts` 而不是 `shell.ts`：这是外壳契约（插件按它写），
+ * `Shell.registerStatusItem` 的签名与实现分处两个文件与仓库既有分层一致。
+ */
+export interface StatusItem {
+  /** 状态项唯一 id（重复注册抛错）。 */
+  readonly id: string
+  /**
+   * 渲染成按钮的 `data-command`，让既有验收脚本/选择器继续命中
+   * （`[data-command="struct.analysis.status"]`）。
+   */
+  readonly commandId?: string
+  /** 当前文案（切语言/状态变化后由 `update()` 重新求值）。 */
+  readonly text: () => string
+  /** tooltip；缺省用当前文案。 */
+  readonly title?: () => string
+  /** 状态色；返回未知值/抛错按无色（普通色）处理。 */
+  readonly tone?: () => StatusTone | undefined
+  /** 是否可点；缺省可点。抛错按**禁用**处理（与功能区 `enabled` 一致）。 */
+  readonly enabled?: () => boolean
+  /** 排序键，小的在左；缺省 100。 */
+  readonly order?: number
+  /** 点击动作；没有时按钮仍显示，只是不做事。 */
+  readonly onClick?: () => void
+}
+
+/** `registerStatusItem` 的返回值：就地刷新 / 注销。 */
+export interface StatusItemHandle {
+  /**
+   * 重新求值文案、tooltip、颜色、可用性。
+   *
+   * **只重建这一个按钮**（不重建整条状态栏），所以别的状态项、槽位开关与
+   * 状态文本都不受影响。
+   */
+  update(): void
+  /** 注销：移除按钮与注册表项。重复调用安全。 */
+  dispose(): void
+}
+
 /** 外壳。 */
 export interface Shell {
   /** 当前激活的工作区。 */
@@ -369,6 +423,17 @@ export interface Shell {
   registerRegionContribution(contribution: RegionContribution): () => void
   /** 注册一块设置分区，返回注销函数。 */
   registerSettingsSection(section: SettingsSection): () => void
+  /**
+   * 注册一条状态栏常驻状态项，返回 `{ update, dispose }`（重复 id 抛错）。
+   *
+   * 位置固定：`.bio-status` 内、状态文本之后、槽位开关之前；按 `order`
+   * 升序排列（同 order 按注册顺序）。`data-command` 让既有验收脚本的
+   * `[data-command=...]` 选择器继续命中。
+   *
+   * 文案/颜色是函数，**状态变化由插件调 `update()`**（外壳不轮询、不订阅
+   * 插件状态）；切语言时外壳会统一刷新一次。`update()` 只重建该按钮。
+   */
+  registerStatusItem(item: StatusItem): StatusItemHandle
 
   /** 打开某个槽位里的指定面板（会切换标签、展开被折叠/隐藏的槽位）。 */
   openPanel(panelId: string): void
