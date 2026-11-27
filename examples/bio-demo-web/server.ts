@@ -3937,6 +3937,21 @@ async function handleRequest(
     response.end(content)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      // API 路由未命中：返回可读 JSON，而不是纯文本 'not found'。
+      // 典型场景：服务端进程跑的是旧版本（新接口尚未加载），客户端只能显示
+      // “HTTP 404，没有可读原因”。这里给出 code/message/提示，客户端可直接展示。
+      if (url.pathname.startsWith('/api/')) {
+        json(response, 404, {
+          error: {
+            code: 'api-route-not-found',
+            message:
+              `接口不存在：${url.pathname}。` +
+              '如果这是新功能，服务端可能仍在运行旧版本，请重启/升级后重试。',
+            path: url.pathname,
+          },
+        })
+        return
+      }
       response.writeHead(404).end('not found')
       return
     }
