@@ -287,6 +287,11 @@ export function normalizeStatus(payload) {
     return { ...base, code: failure.code, message: failure.message }
   }
   const bodies = normalizeBodies(payload.bodies)
+  // P8.0 status 的 `bodies` 是**数量**，`bodyIds` 才是 id 列表（可选字段）。
+  // 只按 `bodies` 归一化时，清空/验收拿不到内核里实际存在的 id。
+  const explicitIds = Array.isArray(payload.bodyIds)
+    ? payload.bodyIds.filter((id) => typeof id === 'string' || typeof id === 'number').map(String)
+    : null
   const heapBytes =
     finiteNumber(isRecord(payload.memory) ? payload.memory.heapBytes : undefined) ??
     finiteNumber(payload.wasmBytes) ??
@@ -297,8 +302,8 @@ export function normalizeStatus(payload) {
     code: '',
     version: typeof payload.version === 'string' ? payload.version : null,
     heapBytes,
-    bodyCount: bodies.count,
-    bodyIds: bodies.ids,
+    bodyCount: explicitIds === null ? bodies.count : explicitIds.length,
+    bodyIds: explicitIds === null ? bodies.ids : explicitIds,
     bodies: bodies.items,
   }
 }
