@@ -349,6 +349,9 @@ const LOAD_PARAM = {
     '文档层 Load 对象（联合类型，按 kind 区分）：nodal / line / surface / temperature / ' +
     'strain / displacement。字段与 POST /api/struct/loads 的 load 完全一致；' +
     '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000}。' +
+    '线荷载的 q 是 **i 端**集度（N/m），可选的 q2 是 j 端集度：缺省 = 均布，' +
+    'q2=0 是三角形，q≠q2 是梯形（方向仍只支持 local-y / local-z）；' +
+    '例如 {"kind":"line","member":1,"direction":"local-z","q":-10000,"q2":-20000}。' +
     '校验失败会返回可操作的字段级原因。',
 }
 
@@ -2341,6 +2344,10 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
         (result) => (result.ok ? '' : `${result.error.field}：${result.error.message}（${result.error.code}）`),
       )
       if (!value.ok) throw new ToolDomainError('添加荷载被拒绝。')
+      // `loadsRequest` 也承载 apply / apply-span-point（P6.5 / P6.6）；本工具只发 add。
+      if (value.action === 'apply' || value.action === 'apply-span-point') {
+        throw new ToolDomainError('添加荷载被拒绝：服务端返回了非 add 动作。')
+      }
       const analysis = requireAnalysis(deps)
       const state = session.historyState()
       return {
@@ -2353,6 +2360,120 @@ function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
         resultStale: resultStaleOf(analysis),
         note: recorded
           ? `已添加一条 ${kind} 荷载（下标 ${value.loadIndex}）；已记 1 步历史（可撤销）`
+          : '文档没有变化，未记历史',
+      }
+    },
+  })
+}
+
+function addSpanPointLoadTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.add_span_point_load',
+    impact: 'reversible',
+    description:
+      '在框架构件**跨内**施加集中力：位置在构件上一按比例 a/L（0–1，i→j）给出。' +
+      '内核 frame3d 没有单元内点荷载，本工具按产品变通**自动在荷载位置打断构件**、' +
+      '再用既有节点荷载表达 —— 打断 + 荷载是**同一事务、一步撤销**。' +
+      '位置正好在端点（容差内）时不打断，直接按端部节点荷载处理；' +
+      '位置已有节点（相邻构件端点 / 之前打断过）时复用该节点、不再打断。' +
+      '只支持叠加：既有节点荷载没有 id，覆盖会删掉同一节点上手加的其它分量。' +
+      '变截面（taper）/ segments>1 / 非框架构件会被整批拒绝（不做部分写入）。' +
+      '`components` 是全局坐标下的 6 分量（N / N·m），至少一个非零。' +
+      '写之前先用 struct.list_loads 确认 patternId，用 struct.list_joints / struct.get_member 确认位置。',
+    parameters: {
+      patternId: { type: 'number', integer: true, required: true, description: '荷载样式 id' },
+      memberIds: {
+        type: 'array' as const,
+        required: true as const,
+        items: { type: 'number' as const, integer: true },
+        description: '正整数框架构件 id 数组（非空、不重复）；每个构件各打断一次（同一命令）',
+      },
+      at: {
+        type: 'number' as const,
+        required: true as const,
+        description: '位置 a/L（0–1，i→j 的比例）；0 / 1 = 端点（不打断），中间值 = 打断',
+      },
+      components: {
+        type: 'object' as const,
+        required: true as const,
+        properties: {
+          fx: { type: 'number' as const, description: 'X 向集中力（N）' },
+          fy: { type: 'number' as const, description: 'Y 向集中力（N）' },
+          fz: { type: 'number' as const, description: 'Z 向集中力（N）' },
+          mx: { type: 'number' as const, description: '绕 X 轴力矩（N·m）' },
+          my: { type: 'number' as const, description: '绕 Y 轴力矩（N·m）' },
+          mz: { type: 'number' as const, description: '绕 Z 轴力矩（N·m）' },
+        },
+        description: '全局坐标下的 6 个分量（N / N·m），至少一个非零',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          patternId: { type: 'number', required: true },
+          applied: { type: 'number', required: true },
+          split: { type: 'number', required: true },
+          created: { type: 'number', required: true },
+          reused: { type: 'number', required: true },
+          newMemberIds: { type: 'array', required: true, items: { type: 'number' } },
+          canUndo: { type: 'boolean', required: true },
+          recorded: { type: 'boolean', required: true },
+          members: { type: 'number', required: true },
+          resultStale: { type: 'boolean', required: true },
+          note: { type: 'string', required: true },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已在 ${String(value.applied)} 个位置施加跨内集中力` +
+            `（打断 ${String(value.split)} 根、新建 ${String(value.created)} 段、` +
+            `复用 ${String(value.reused)} 处既有节点）；${value.note}`,
+        },
+      ],
+    },
+    execute(args) {
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) =>
+          describeOperation(
+            '/api/struct/loads',
+            { action: 'apply-span-point', memberIds: args.memberIds },
+            previous,
+          ),
+        (analysis) =>
+          loadsRequest(analysis, {
+            action: 'apply-span-point',
+            patternId: args.patternId,
+            memberIds: args.memberIds,
+            at: args.at,
+            components: args.components,
+          }),
+        (result) =>
+          result.ok ? '' : `${result.error.field}：${result.error.message}（${result.error.code}）`,
+      )
+      if (!value.ok) throw new ToolDomainError('跨内集中力被拒绝。')
+      if (value.action !== 'apply-span-point') throw new ToolDomainError('跨内集中力被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const state = session.historyState()
+      const newMemberIds = value.splits.map((split) => split.newMemberId)
+      return {
+        patternId: value.patternId,
+        applied: value.applied,
+        split: value.counts.split,
+        created: value.counts.created,
+        reused: value.counts.reused,
+        newMemberIds,
+        canUndo: state.canUndo,
+        recorded,
+        members: memberCountOf(analysis),
+        resultStale: resultStaleOf(analysis),
+        note: recorded
+          ? `打断 ${String(value.counts.split)} 根构件、施加 ${String(value.applied)} 条节点荷载；` +
+            '已记 1 步历史（打断 + 荷载一次撤销）' +
+            (newMemberIds.length === 0 ? '' : `；新构件 ${newMemberIds.map((id) => `#${String(id)}`).join('、')}`)
           : '文档没有变化，未记历史',
       }
     },
@@ -2417,6 +2538,9 @@ function removeLoadTool(deps: StructEditToolDeps): ToolDescriptor {
           result.ok ? '' : `${result.error.field}：${result.error.message}（${result.error.code}）`,
       )
       if (!value.ok) throw new ToolDomainError('删除荷载被拒绝。')
+      if (value.action === 'apply' || value.action === 'apply-span-point') {
+        throw new ToolDomainError('删除荷载被拒绝：服务端返回了非 remove 动作。')
+      }
       const analysis = requireAnalysis(deps)
       const state = session.historyState()
       return {
@@ -2523,6 +2647,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     deleteMembersTool(deps),
     addMemberTool(deps),
     addLoadTool(deps),
+    addSpanPointLoadTool(deps),
     removeLoadTool(deps),
     undoRedoTool(deps, 'undo'),
     undoRedoTool(deps, 'redo'),
@@ -2545,6 +2670,7 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.delete_members',
   'struct.add_member',
   'struct.add_load',
+  'struct.add_span_point_load',
   'struct.remove_load',
   'struct.undo',
   'struct.redo',

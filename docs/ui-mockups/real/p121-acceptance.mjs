@@ -585,10 +585,17 @@ try {
     '对话框：新建面压力时集度为空（kN/m²）',
     await page.locator('.load-value').last().inputValue(),
   )
+  // P6.5 起不再有「目标构件」选择器：目标来自当前选择（快照），对话框顶部只读摘要。
   expect(
-    (await page.locator('.load-target').last().inputValue()) === '1',
-    '对话框：默认目标被选中构件（体块 #1）预填',
-    await page.locator('.load-target').last().inputValue(),
+    (await page.locator('.bio-dialog .load-target').count()) === 0,
+    '对话框：不再有「目标构件」选择器（目标来自当前选择）',
+  )
+  const selectionSummaryText =
+    (await page.locator('.load-selection-summary').last().textContent()) ?? ''
+  expect(
+    /体块 1/.test(selectionSummaryText) && /实体面压力/.test(selectionSummaryText),
+    '对话框：只读摘要显示"已选体块 1 → 施加实体面压力"',
+    selectionSummaryText.slice(0, 120),
   )
   const valueUnit = (await page.locator('.load-value-unit').last().textContent()) ?? ''
   expect(valueUnit.includes('kN/m²'), '对话框：数值单位 kN/m²', valueUnit)

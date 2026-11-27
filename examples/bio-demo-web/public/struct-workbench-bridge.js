@@ -1089,6 +1089,30 @@ export function attachLoadCommands(source, options = {}) {
   }
 
   /**
+   * 按当前选择施加 / 覆盖（P6.5）：`{ action:'apply', patternId, load, targets, mode }`。
+   *
+   * 与 {@link saveLoad} 分开放，是因为返回载荷不同：应用模式要显示
+   * `applied / replaced / skipped / notes`（覆盖了几条、跳过了哪些目标、锚点说明），
+   * `saveLoad` 的单条 add/update 只有 patternId + loadIndex。这里原样转出服务端载荷，
+   * 客户端不重算（服务端才是"最后一条规则"）。
+   */
+  async function applyLoad(payload) {
+    const result = await postJson('/api/struct/loads', { action: 'apply', ...payload })
+    return result
+  }
+
+  /**
+   * 跨内集中力（P6.6）：`{ action:'apply-span-point', patternId, memberIds, at, components }`。
+   *
+   * 一次调用 = 打断 + 节点荷载（服务端同一事务、一步撤销）。返回里带
+   * `splits`（原 id / 新 id / 打断点）与 `counts`，对话框据此显示"新 #17"。
+   */
+  async function applySpanPointLoad(payload) {
+    const result = await postJson('/api/struct/loads', { action: 'apply-span-point', ...payload })
+    return result
+  }
+
+  /**
    * 刚性连接（P5.2）：写入口与其它编辑端点同构（服务端 `service.edit()` 可撤销）。
    *
    * ```
@@ -1165,6 +1189,8 @@ export function attachLoadCommands(source, options = {}) {
   for (const [name, fn] of Object.entries({
     loads,
     saveLoad,
+    applyLoad,
+    applySpanPointLoad,
     savePattern,
     saveRigidLink,
     saveCase,

@@ -1267,6 +1267,138 @@ function removeById<T extends { readonly id: number }>(
 }
 
 /**
+ * 打断后第二段的名字：`原名#新id`，与既有名称撞车时再追加序号。
+ *
+ * 为什么不是 `-2`：名称是用户可见的自由文本，`梁-2` 可能是另一根真实的梁；
+ * 用 `#id` 把"这是打断出来的段"与"用户自己起的名字"区分开。原名没有名称时
+ * 第二段也不造名字（保持"未命名"的一致性，不凭空给一根构件起名）。
+ */
+function splitMemberName(
+  members: readonly StructMember[],
+  member: StructMember,
+  newMemberId: number,
+): string | undefined {
+  const base = typeof member.name === 'string' ? member.name.trim() : ''
+  if (base === '') return undefined
+  const used = new Set(
+    members
+      .map((candidate) => (typeof candidate.name === 'string' ? candidate.name : undefined))
+      .filter((name): name is string => name !== undefined),
+  )
+  const stem = `${base}#${String(newMemberId)}`
+  let candidate = stem
+  let index = 2
+  while (used.has(candidate)) {
+    candidate = `${stem}-${String(index)}`
+    index += 1
+  }
+  return candidate
+}
+
+/**
+ * 打断构件时把一个样式里的荷载按位置拆到两段上。
+ *
+ * - 线荷载：`q` 是 i 端、`q2` 是 j 端，按 `at` 线性插值出断点集度 `q(at)`；
+ *   均布（无 `q2`）保持均布，三角形 / 梯形保持线性；
+ * - 温度 / 应变：沿杆长的量不随位置变化，两段同值；
+ * - 结点荷载 / 强制位移：`i` 端留在原 id 段，`j` 端改锚第二段的 `j` 端；
+ * - 其它 kind（面荷载 / 面压力）不锚在框架上，原样保留。
+ */
+function splitLoadForMember(
+  load: Load,
+  memberId: number,
+  newMemberId: number,
+  at: number,
+): readonly Load[] {
+  if (load.kind === 'nodal' || load.kind === 'displacement') {
+    if (load.member !== memberId || load.end !== 'j') return [load]
+    return [{ ...load, member: newMemberId }]
+  }
+  if (load.kind === 'line') {
+    if (load.member !== memberId) return [load]
+    if (load.q2 === undefined) {
+      // 均布：两段都是同一个集度。第一段逐位保持原条目（含"没有 q2"这个形状）。
+      return [load, { ...load, member: newMemberId }]
+    }
+    const q1 = load.q
+    const q2 = load.q2
+    const qAt = q1 + (q2 - q1) * at
+    // 去掉原 `q2` 再按段重写：否则展开会把旧值带进第一段。
+    const { q2: _originalQ2, ...rest } = load
+    return [
+      { ...rest, q: q1, ...(qAt === q1 ? {} : { q2: qAt }) },
+      { ...rest, member: newMemberId, q: qAt, ...(q2 === qAt ? {} : { q2 }) },
+    ]
+  }
+  if (load.kind === 'temperature' || load.kind === 'strain') {
+    if (load.member !== memberId) return [load]
+    return [load, { ...load, member: newMemberId }]
+  }
+  return [load]
+}
+
+/** 把 id 列表里的原构件替换成 `[原 id, 新 id]`（不在列表里时原样返回）。 */
+function splitStageIdList(
+  ids: readonly number[],
+  memberId: number,
+  newMemberId: number,
+): readonly number[] {
+  if (!ids.includes(memberId)) return ids
+  const next: number[] = []
+  for (const id of ids) {
+    if (id === memberId) next.push(memberId, newMemberId)
+    else next.push(id)
+  }
+  return next
+}
+
+/**
+ * 打断构件时迁移**工况**里对它的引用。
+ *
+ * 施工阶段：`activates` / `deactivates` 里的原 id 换成两段（否则第二段永远
+ * 不进 / 不出阶段模型）；时程荷载（legacy `spec.loads`）的 `j` 端改锚第二段，
+ * 与结点荷载同一口径。其它工况类型没有构件引用。
+ */
+function splitCaseReferences(
+  loadCase: DocumentLoadCase,
+  memberId: number,
+  newMemberId: number,
+): DocumentLoadCase {
+  if (loadCase.type === 'staged-construction') {
+    let changed = false
+    const stages = loadCase.spec.stages.map((stage) => {
+      const activates =
+        stage.activates === undefined ? undefined : splitStageIdList(stage.activates, memberId, newMemberId)
+      const deactivates =
+        stage.deactivates === undefined
+          ? undefined
+          : splitStageIdList(stage.deactivates, memberId, newMemberId)
+      if (activates === stage.activates && deactivates === stage.deactivates) return stage
+      changed = true
+      return {
+        ...stage,
+        ...(activates === undefined ? {} : { activates }),
+        ...(deactivates === undefined ? {} : { deactivates }),
+      }
+    })
+    return changed ? { ...loadCase, spec: { ...loadCase.spec, stages } } : loadCase
+  }
+  if (loadCase.type === 'time-history') {
+    const loads = loadCase.spec.loads
+    if (loads === undefined) return loadCase
+    let changed = false
+    const nextLoads = loads.map((load) => {
+      const target = load.target
+      if (target === undefined || target.member !== memberId || target.end !== 'j') return load
+      changed = true
+      return { ...load, target: { ...target, member: newMemberId } }
+    })
+    return changed ? { ...loadCase, spec: { ...loadCase.spec, loads: nextLoads } } : loadCase
+  }
+  return loadCase
+}
+
+/**
  * 某个坐标是否落在给定的控制点集合上（`nodeKey` 容差，与派生合并结点同口径）。
  *
  * 只在"孤立结点是否已被构件端点取代"这一处使用；不要用它替代派生层的结点合并
@@ -2500,6 +2632,25 @@ export function emptyCloneCounts(): CloneCounts {
 }
 
 /** 一次成功的复制：分类计数 + 需要用户知道的 warning（不阻断写入）。 */
+/**
+ * {@link StructModelStore.splitMember} 的结果。
+ *
+ * `memberId` 仍是**原 id**（保留 i..split 段），`newMemberId` 是新发号的
+ * split..j 段；`point` 是打断点（米，全局坐标），`ratio` 是传入的比例 `at`。
+ * 调用方（跨内集中力）用 `point` 在该坐标施加结点荷载——点由 store 算出，
+ * 界面上显示的预览坐标与真实写入值因此不会差一个舍入。
+ */
+export interface SplitMemberResult {
+  /** 原构件 id（保留 i..split 段）。 */
+  readonly memberId: number
+  /** 新建构件 id（split..j 段）。 */
+  readonly newMemberId: number
+  /** 打断点坐标（米，全局坐标）。 */
+  readonly point: Point3
+  /** 打断比例 `at`（0–1，i→j）。 */
+  readonly ratio: number
+}
+
 export interface CloneResult {
   readonly counts: CloneCounts
   readonly warnings: readonly string[]
@@ -5756,6 +5907,191 @@ export class StructModelStore {
     )
   }
 
+  /* ─────────────────────────── 打断构件（P6.6） ─────────────────────────── */
+
+  /**
+   * 在构件的比例位置 `at`（0–1，i→j）**打断**一根框架构件——一条命令、一步撤销。
+   *
+   * 这是 P6.6「跨内集中力」的存储底座，也是未来通用「打断」命令的入口：
+   * 内核 `frame3d` 没有单元内点荷载，产品变通是在荷载位置把构件一分为二、
+   * 再用既有结点荷载表达集中力。因此打断必须**先把所有引用迁移到正确的段**，
+   * 否则荷载 / 支座会随几何变化静默跑到另一段上（结果看起来完全正常）。
+   *
+   * ## 分段口径
+   *
+   * | 项 | i..split（原 id） | split..j（新 id） |
+   * |---|---|---|
+   * | 几何 | `[i, split]` | `[split, j]` |
+   * | `beta` | 原值 | 原值（两段同向） |
+   * | 截面 / 材料 / 面行为 | 原值 | 原值 |
+   * | 端部释放 | 原 `releases.i` | 原 `releases.j`；**打断处刚接** |
+   * | 端部偏心 | 原 `offsets.i` | 原 `offsets.j`；打断处 0 |
+   * | 塑性铰 | 原 `plasticHinge.i` | 原 `plasticHinge.j`；打断处无铰 |
+   * | 名称 | 原名 | 原名 + `#新id`（重名时再追加序号） |
+   * | 编组 | 原 `groupIds` | 原 `groupIds`（两段同组） |
+   *
+   * ## 引用迁移
+   *
+   * - 原 **j 端**的支座 / 结点荷载 / 强制位移 / 时程荷载 → 改锚第二段 j 端；
+   *   i 端不动（原 id 的第一段仍以 i 为起点）。
+   * - **线荷载**按位置拆分：`q1=q`、`q2=q(at)` 给第一段；`q1=q(at)`、`q2=q2`
+   *   给第二段（均布保持均布，三角形 / 梯形保持线性）。温度 / 应变两段同值。
+   * - **施工阶段** `activates` / `deactivates` 里的原 id 替换成 `[原 id, 新 id]`：
+   *   两段同阶段激活 / 拆除，否则第二段永远不会出现在阶段模型里。
+   *
+   * ## 显式拒绝（不静默降级）
+   *
+   * - 变截面 `taper`（截面按桩号变化，打断点处的截面语义要重新定义）；
+   * - 构件级细分 `segments > 1`（已有中间结点，与"在比例位置打断"是两套分段机制）；
+   * - 非框架构件（面 / 体块没有"沿杆长"的语义）；
+   * - `at` 不在 0–1 开区间内，或与端点落在结点容差内（那样得到零长度构件）。
+   *
+   * @throws 上述任一情形，或构件不存在时抛出可操作错误；失败时文档不变。
+   */
+  splitMember(memberId: number, at: number): SplitMemberResult {
+    const member = this.get(memberId)
+    if (member === undefined) {
+      throw new Error(
+        `构件 #${String(memberId)} 不存在：打断必须作用在已有构件上。` +
+          '请先在模型树里选中一根框架构件。',
+      )
+    }
+    if (member.kind !== 'frame') {
+      throw new Error(
+        `构件 #${String(memberId)} 是${member.kind === 'surface' ? '面' : '体块'}构件，` +
+          '不能沿杆长打断：打断只对框架（frame）有"位置"语义。' +
+          '面请改角点、体块请改顶点来细分几何。',
+      )
+    }
+    if (member.taper !== undefined) {
+      throw new Error(
+        `构件 #${String(memberId)} 是变截面构件（taper），不能直接打断：` +
+          '截面按桩号变化，打断点处的截面要重新定义。请先删除变截面定义（改为常截面）再打断。',
+      )
+    }
+    if (member.segments !== undefined && member.segments > 1) {
+      throw new Error(
+        `构件 #${String(memberId)} 已按 segments=${String(member.segments)} 细分，不能直接打断：` +
+          '两套分段机制叠加会让"这根构件到底几段"无法解释。请先把 segments 改回 1，再打断。',
+      )
+    }
+    if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0 || at >= 1) {
+      throw new Error(
+        `打断位置 at=${describeValue(at)} 必须是 0–1 之间的有限数（i→j 的比例，不含端点）：` +
+          '端点位置请直接用端部结点荷载，不要打断。',
+      )
+    }
+    const anchors = memberAnchorPoints(member)
+    if (anchors === undefined || anchors.length !== 2) {
+      throw new Error(
+        `构件 #${String(memberId)} 的控制点不是恰好 2 个，不能按比例打断：` +
+          '框架构件的几何必须是 [i, j] 两个端点。请先修正几何。',
+      )
+    }
+    const [start, finish] = anchors
+    if (start === undefined || finish === undefined) {
+      throw new Error(`构件 #${String(memberId)} 的端点读不出来，无法打断。`)
+    }
+    const point: Point3 = [
+      start[0] + (finish[0] - start[0]) * at,
+      start[1] + (finish[1] - start[1]) * at,
+      start[2] + (finish[2] - start[2]) * at,
+    ]
+    if (nodeKey(point) === nodeKey(start) || nodeKey(point) === nodeKey(finish)) {
+      throw new Error(
+        `打断位置 at=${String(at)} 与构件 #${String(memberId)} 的端点落在结点容差` +
+          `（${String(NODE_SNAP_TOLERANCE)} m）内，会得到零长度构件：` +
+          '端点处请直接施加端部结点荷载，不要打断。',
+      )
+    }
+    this.#assertNextIdFresh()
+
+    let newMemberId = 0
+    this.#runCommand(
+      defineCommand(`打断构件 ${String(memberId)}`, () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        newMemberId = allocation.id
+        const {
+          name: originalName,
+          releases,
+          offsets,
+          plasticHinge,
+          ...rest
+        } = member
+        const secondName = splitMemberName(before.members, member, allocation.id)
+        const first: StructMember = {
+          ...rest,
+          points: [start, point],
+          ...(originalName === undefined ? {} : { name: originalName }),
+          ...(releases?.i === undefined ? {} : { releases: { i: releases.i } }),
+          ...(offsets?.i === undefined ? {} : { offsets: { i: offsets.i } }),
+          ...(plasticHinge?.i === undefined
+            ? {}
+            : {
+                plasticHinge: {
+                  i: plasticHinge.i,
+                  ...(plasticHinge.alpha === undefined ? {} : { alpha: plasticHinge.alpha }),
+                },
+              }),
+        }
+        const second: StructMember = {
+          ...rest,
+          id: allocation.id,
+          points: [point, finish],
+          ...(secondName === undefined ? {} : { name: secondName }),
+          ...(releases?.j === undefined ? {} : { releases: { j: releases.j } }),
+          ...(offsets?.j === undefined ? {} : { offsets: { j: offsets.j } }),
+          ...(plasticHinge?.j === undefined
+            ? {}
+            : {
+                plasticHinge: {
+                  j: plasticHinge.j,
+                  ...(plasticHinge.alpha === undefined ? {} : { alpha: plasticHinge.alpha }),
+                },
+              }),
+        }
+        /** 原构件位置替换成两段（顺序：i..split 在前，split..j 在后）。 */
+        const members: StructMember[] = []
+        for (const candidate of before.members) {
+          if (candidate.id === memberId) members.push(first, second)
+          else members.push(candidate)
+        }
+        const supports = before.supports.map((support) =>
+          support.target.kind === 'member-end' &&
+          support.target.member === memberId &&
+          support.target.end === 'j'
+            ? { ...support, target: { ...support.target, member: allocation.id } }
+            : support,
+        )
+        const patterns = before.patterns.map((pattern) => ({
+          ...pattern,
+          loads: pattern.loads.flatMap((load) =>
+            splitLoadForMember(load, memberId, allocation.id, at),
+          ),
+        }))
+        const loadCases = before.loadCases.map((loadCase) =>
+          splitCaseReferences(loadCase, memberId, allocation.id),
+        )
+        const next: ProjectDocument = {
+          ...before,
+          nextId: allocation.nextId,
+          members,
+          supports,
+          patterns,
+          loadCases,
+        }
+        this.#doc = next
+        this.#refreshAfterMemberEdit([memberId, allocation.id])
+        return () => {
+          this.#doc = before
+          this.#refreshAfterMemberEdit([memberId, allocation.id])
+        }
+      }),
+    )
+    return { memberId, newMemberId, point, ratio: at }
+  }
+
   /* ─────────────────────────── 孤立结点 CRUD ─────────────────────────── */
 
   /**
@@ -8726,6 +9062,23 @@ export class StructModelStore {
           `${label}的集度 q=${formatLoadValue(q)} 不是有限数值；` +
             'NaN / Infinity 会一路流进求解。请改成有限数值（N/m 或 N/m²，按方向正负号）。',
         )
+      }
+      // 线荷载的两端集度：q = i 端，q2 = j 端（缺省 = 均布）。面荷载没有 q2。
+      if (kind === 'line') {
+        const q2 = load['q2']
+        if (q2 !== undefined && (typeof q2 !== 'number' || !Number.isFinite(q2))) {
+          throw new Error(
+            `线荷载的 j 端集度 q2=${formatLoadValue(q2)} 不是有限数值；` +
+              'NaN / Infinity 会一路流进求解。均布请省略 q2（缺省 = 与 q 相同），' +
+              '三角形 / 梯形请给出有限的两端集度。',
+          )
+        }
+        if (q2 !== undefined && q === 0 && q2 === 0) {
+          throw new Error(
+            '线荷载两端集度 q 与 q2 都是 0：这条荷载不产生任何作用，' +
+              '却会以"已施加"的身份进入模型。请给出非零集度，或删除这条荷载。',
+          )
+        }
       }
       return
     }

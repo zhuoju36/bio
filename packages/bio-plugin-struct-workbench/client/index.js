@@ -50,6 +50,11 @@ import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
 import { createModelLockRegistrar, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
+import {
+  SPAN_POINT_TYPE,
+  noCompatibleSelectionText,
+  resolveSelectionTargets,
+} from './load-target.js'
 import { createGroupCommands } from './group-commands.js'
 import { createTransformCommands } from './transform-commands.js'
 import { modelTreePanel } from './model-tree.js'
@@ -566,6 +571,23 @@ export const APPLY_LOAD_ENTRIES = [
     ),
   },
   {
+    // P6.6：跨内集中力（产品变通：在荷载位置打断构件 + 结点荷载）。
+    // 与框架荷载同组，但类型锁定为 `span-point`——它不是文档 `Load` 的一种，
+    // 在对话框里换成线荷载会把"自动打断"这件事丢掉。
+    type: SPAN_POINT_TYPE,
+    group: 'frame',
+    groupLabelKey: 'workbench.group.frame',
+    id: 'struct.load.apply.span-point',
+    titleKey: 'workbench.load.apply.span-point',
+    order: 33,
+    size: 'small',
+    // 集中力：杆件 + 跨中向下箭头 + 打断小竖线（表示"在此处打断"）。
+    icon: loadApplyIcon(
+      '<path d="M3 5h18"/><path d="M4 21h18"/><path d="M12 8v9"/>' +
+        '<path d="M8 13l4 4 4-4"/><path d="M12 4v2" stroke-dasharray="1 2"/>',
+    ),
+  },
+  {
     type: 'surface',
     group: 'surface',
     groupLabelKey: 'workbench.group.surface',
@@ -621,10 +643,45 @@ export function createApplyLoadCommands({
     source !== null &&
     typeof source.document === 'function' &&
     typeof source.saveLoad === 'function' &&
-    typeof source.savePattern === 'function'
+    typeof source.savePattern === 'function' &&
+    typeof source.applyLoad === 'function'
   const missingReason =
     '当前宿主没有提供荷载编辑接口（缺 /api/struct/loads 或 /api/struct/patterns），' +
     '请在宿主桥接荷载命令。'
+  /**
+   * 当前选择对某类型荷载的兼容目标数（P6.5 §4：命令 enabled 由选择决定）。
+   *
+   * 每次调用现算：选择是界面状态、文档会被 AI / 其它面板改，把结果缓存在命令
+   * 对象上迟早过期。对畸形选择 / 无文档返回 0（按钮灰着比点开一个空窗口好）。
+   */
+  const compatibleCount = (type) => {
+    const state = stateStore?.state
+    let document_
+    try {
+      document_ = typeof source?.document === 'function' ? source.document() : state?.document
+    } catch {
+      document_ = state?.document
+    }
+    if (document_ === undefined || document_ === null) return 0
+    const selectionSet = state?.selectionSet ?? { members: [], nodes: [] }
+    return resolveSelectionTargets(document_, selectionSet, type).compatible
+  }
+  const selectionReason = (type) => {
+    const state = stateStore?.state
+    const selectionSet = state?.selectionSet ?? { members: [], nodes: [] }
+    const memberCount = Array.isArray(selectionSet.members) ? selectionSet.members.length : 0
+    const nodeCount = Array.isArray(selectionSet.nodes) ? selectionSet.nodes.length : 0
+    if (memberCount === 0 && nodeCount === 0) {
+      // 孤立节点是"选中了但明确不能施加"：说清原因，不退回笼统的"没有选中"。
+      if (state?.selection?.kind === 'isolated-node') {
+        return t('workbench.loads.target.isolated', {
+          index: String(Number(state.selection.id) + 1),
+        })
+      }
+      return t('workbench.loads.selection.empty')
+    }
+    return noCompatibleSelectionText(type)
+  }
   return APPLY_LOAD_ENTRIES.map((entry) => ({
     id: entry.id,
     title: () => t(entry.titleKey),
@@ -634,8 +691,9 @@ export function createApplyLoadCommands({
     order: entry.order,
     size: entry.size,
     icon: entry.icon,
-    enabled: () => canApply,
-    disabledReason: () => missingReason,
+    enabled: () => canApply && compatibleCount(entry.type) > 0,
+    disabledReason: () =>
+      canApply ? selectionReason(entry.type) : missingReason,
     run() {
       if (
         !guardModelEdit(
@@ -651,8 +709,12 @@ export function createApplyLoadCommands({
           source,
           initialType: entry.type,
           lockType: true,
-          // 完整选中对象：对话框按类型解析（选中框架→框架荷载；节点/支座端点→
-          // 节点荷载的 member+end；孤立节点/不兼容选中给可读提示）。
+          // 打开这一刻的**选择快照**：之后视口再点选不影响本次（P6.5 §1）。
+          selectionSet: {
+            members: [...(stateStore?.state?.selectionSet?.members ?? [])],
+            nodes: [...(stateStore?.state?.selectionSet?.nodes ?? [])],
+          },
+          // 旧字段保留给只认单对象的调用方（例如宿主降级版本）。
           target: stateStore?.state?.selection ?? undefined,
           onChanged: () => stateStore?.refresh?.(),
         })

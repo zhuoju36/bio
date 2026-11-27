@@ -273,8 +273,11 @@ try {
   expect(listed.some((tool) => tool.name === 'struct.rotate_members'), '工具表包含 struct.rotate_members')
   expect(listed.some((tool) => tool.name === 'struct.copy_members'), '工具表包含 struct.copy_members')
   expect(listed.some((tool) => tool.name === 'struct.array_members'), '工具表包含 struct.array_members')
+  // P6.6 起多 struct.add_span_point_load、P7.11 起多 struct.mirror_copy（26 → 27 → 28）。
+  // 这行钉的是"新增工具必须同步手册与验收"，改工具表时两处一起改。
   expect(listed.some((tool) => tool.name === 'struct.mirror_copy'), '工具表包含 struct.mirror_copy')
-  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 27, '工具表有 27 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
+  expect(listed.some((tool) => tool.name === 'struct.add_span_point_load'), '工具表包含 struct.add_span_point_load')
+  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 28, '工具表有 28 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
 
   const listCall = await api('api/tools/call', {
     method: 'POST',

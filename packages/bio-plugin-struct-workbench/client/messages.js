@@ -25,7 +25,7 @@ export const workbenchMessages = {
     'workbench.define.combination': '组合…',
     'workbench.define.with-count': '{label}（{count}）',
     'workbench.model.grid': '轴网生成',
-    // 荷载页的六条独立入口（同一对话框，类型锁定）。
+    // 荷载页的七条独立入口（同一对话框，类型锁定）。
     'workbench.load.apply': '施加荷载',
     'workbench.load.apply.nodal': '节点荷载',
     'workbench.load.apply.frame': '框架荷载',
@@ -34,6 +34,7 @@ export const workbenchMessages = {
     'workbench.load.apply.surface': '面荷载',
     'workbench.load.apply.face-pressure': '实体面压力',
     'workbench.load.apply.displacement': '强制节点位移',
+    'workbench.load.apply.span-point': '跨内集中力',
     // 荷载类型的显示名（对话框只读类型行 / 错误文案共用）。
     'workbench.load.type.nodal': '节点荷载',
     'workbench.load.type.frame': '框架荷载',
@@ -42,6 +43,7 @@ export const workbenchMessages = {
     'workbench.load.type.surface': '面荷载',
     'workbench.load.type.face-pressure': '实体面压力',
     'workbench.load.type.displacement': '强制节点位移',
+    'workbench.load.type.span-point': '跨内集中力',
 
     // 刚性连接（P5.2 / ADR-0040）——模型树 / 属性面板 / 对话框。
     'workbench.rigid-link.tree-group': '刚性连接',
@@ -1100,6 +1102,62 @@ export const workbenchMessages = {
       '初始应变 ε0 不能为 0：这条荷载不会产生任何约束应变，请给出非零值。',
     'workbench.loads.choose-target': '— 请选择目标构件 —',
     'workbench.loads.target-required': '未选择构件：请在下拉里选择目标。',
+    // ── P6.5：目标来自当前选择（只读摘要 / 施加模式） ──────────────
+    'workbench.loads.selection.title': '已选',
+    'workbench.loads.selection.empty': '没有选中任何对象：请先在视口 / 模型树里选中构件、面或节点。',
+    'workbench.loads.selection.counts': '框架 {frames}、面 {surfaces}、体块 {solids}、节点 {nodes}',
+    'workbench.loads.selection.applied': '→ 本次将施加 {count} 个{type}',
+    'workbench.loads.selection.skipped': '；不兼容跳过 {count} 个',
+    'workbench.loads.selection.targets': '{targets}',
+    'workbench.loads.selection.no-targets':
+      '没有兼容的选中对象：{reason}',
+    'workbench.loads.mode': '施加模式',
+    'workbench.loads.mode.append': '叠加（保留既有）',
+    'workbench.loads.mode.replace': '覆盖（删同一样式 / 同类型 / 同目标的既有）',
+    'workbench.loads.mode.replace-preview': '将覆盖 {count} 条既有荷载',
+    'workbench.loads.mode.replace-none': '没有可覆盖的既有荷载（本次只新增）',
+    'workbench.loads.mode.span-append-only': '跨内集中力只支持叠加（既有结点荷载没有 id，覆盖会删掉同结点上的其它分量）。',
+    'workbench.loads.line.q1': 'i 端集度 q1',
+    'workbench.loads.line.q2': 'j 端集度 q2',
+    'workbench.loads.line.q2-hint': '留空 = 均布（与 q1 相同）',
+    'workbench.loads.line.shape-uniform': '均布',
+    'workbench.loads.line.shape-triangle': '三角形（起点 0）',
+    'workbench.loads.line.shape-trapezoid': '梯形',
+    'workbench.loads.line.resultant': '合力 L(q1+q2)/2 = {value} kN（L = {length} m）',
+    'workbench.loads.line.resultant-unknown': '合力：先选中框架构件以确定杆长 L',
+    'workbench.loads.line.q2-invalid': 'j 端集度 q2 必须是有限数值（kN/m）；留空表示均布。',
+    'workbench.loads.line.q1-q2-zero': '两端集度都是 0：这条荷载不产生任何作用，请给出非零集度。',
+    // ── P6.6：跨内集中力 ──────────────────────────────────────────
+    'workbench.loads.span.position': '位置 a/L',
+    'workbench.loads.span.position-hint': '0–1；0 / 1 表示端点（不打断，按端部节点荷载处理）',
+    'workbench.loads.span.distance': '距 i 端',
+    'workbench.loads.span.components': '分量（N / N·m，全局坐标）',
+    'workbench.loads.span.preview': '将在 {point} 处打断构件 #{member}（新建一段），并在该节点施加 {components}',
+    'workbench.loads.span.preview-endpoint': '位置在构件 #{member} 的 {end} 端：不打断，直接施加端部节点荷载 {components}',
+    'workbench.loads.span.preview-reuse': '位置 {point} 已有节点：复用该节点（不打断），施加 {components}',
+    'workbench.loads.span.preview-blocked': '构件 #{member} 不能打断：{reason}',
+    'workbench.loads.span.applied': '已打断 {split} 根构件、新建 {created} 段、施加 {loads} 条节点荷载',
+    'workbench.loads.span.no-position': '请给出位置 a/L（0–1）或距 i 端距离。',
+    'workbench.loads.span.position-invalid': '位置 a/L 必须是 0–1 之间的有限数。',
+    'workbench.loads.span.components-empty': '六个分量全为空或全零：这条集中力不产生任何作用，请至少给一个非零分量。',
+    'workbench.loads.span.components-invalid': '分量 {key} 必须是有限数值（N / N·m）。',
+    'workbench.loads.span.distance-invalid': '距 i 端距离必须是有限数值（m）。',
+    'workbench.loads.span.split-note': '已打断构件 #{member}（新 #{newId}，打断点 {point}）',
+    'workbench.loads.apply.result': '已施加 {applied} 条荷载',
+    'workbench.loads.apply.result-replaced': '，覆盖 {replaced} 条',
+    'workbench.loads.apply.result-skipped': '，跳过 {skipped} 个不兼容目标',
+    'workbench.loads.apply.notes': '（{notes}）',
+    'workbench.loads.select.nodal-empty':
+      '没有可施加节点荷载的选中对象：请选中框架 / 面构件，或选中构件端点节点（体块与孤立节点不支持）。',
+    'workbench.loads.select.line-empty': '没有可施加框架荷载的选中对象：请选中框架构件。',
+    'workbench.loads.select.temperature-empty':
+      '没有可施加温度荷载的选中对象：请选中框架构件（或体块做均匀升温）。',
+    'workbench.loads.select.strain-empty': '没有可施加应变荷载的选中对象：请选中框架构件。',
+    'workbench.loads.select.surface-empty': '没有可施加面荷载的选中对象：请选中面构件。',
+    'workbench.loads.select.face-pressure-empty': '没有可施加面压力的选中对象：请选中体块构件。',
+    'workbench.loads.select.displacement-empty':
+      '没有可施加强制节点位移的选中对象：请选中框架构件或节点。',
+    'workbench.loads.select.span-point-empty': '没有可施加跨内集中力的选中对象：请选中框架构件。',
     'workbench.loads.no-compatible.nodal':
       '当前文档没有可施加节点荷载的构件：节点荷载只能锚在框架或面的端点（i/j），体块与孤立节点不支持。请先创建框架或面。',
     'workbench.loads.no-compatible.line':
@@ -2390,6 +2448,7 @@ export const workbenchMessages = {
     'workbench.load.apply.surface': 'Surface load', // needs-review
     'workbench.load.apply.face-pressure': 'Solid face pressure', // needs-review
     'workbench.load.apply.displacement': 'Prescribed nodal displacement', // needs-review
+    'workbench.load.apply.span-point': 'Span point load', // needs-review
     'workbench.load.type.nodal': 'Nodal load', // needs-review
     'workbench.load.type.frame': 'Frame load', // needs-review
     'workbench.load.type.temperature': 'Temperature load', // needs-review
@@ -2397,6 +2456,7 @@ export const workbenchMessages = {
     'workbench.load.type.surface': 'Surface load', // needs-review
     'workbench.load.type.face-pressure': 'Solid face pressure', // needs-review
     'workbench.load.type.displacement': 'Prescribed nodal displacement', // needs-review
+    'workbench.load.type.span-point': 'Span point load', // needs-review
 
     'workbench.rigid-link.tree-group': 'Rigid links', // needs-review
     'workbench.rigid-link.tree-empty': 'No rigid links (MPC equal-DOF constraints)', // needs-review
@@ -3296,6 +3356,68 @@ export const workbenchMessages = {
       'Initial strain ε0 must not be 0: it produces no constraint strain; enter a non-zero value.', // needs-review
     'workbench.loads.choose-target': '— Select a target member —', // needs-review
     'workbench.loads.target-required': 'No member selected: choose a target in the list.', // needs-review
+    'workbench.loads.selection.title': 'Selected', // needs-review
+    'workbench.loads.selection.empty':
+      'Nothing is selected: select members, surfaces or joints in the viewport / model tree first.', // needs-review
+    'workbench.loads.selection.counts':
+      'frames {frames}, surfaces {surfaces}, solids {solids}, joints {nodes}', // needs-review
+    'workbench.loads.selection.applied': '→ apply {count} × {type}', // needs-review
+    'workbench.loads.selection.skipped': '; skip {count} incompatible', // needs-review
+    'workbench.loads.selection.targets': '{targets}', // needs-review
+    'workbench.loads.selection.no-targets': 'No compatible selection: {reason}', // needs-review
+    'workbench.loads.mode': 'Apply mode', // needs-review
+    'workbench.loads.mode.append': 'Append (keep existing)', // needs-review
+    'workbench.loads.mode.replace': 'Replace (same pattern / kind / target)', // needs-review
+    'workbench.loads.mode.replace-preview': 'Will replace {count} existing load(s)', // needs-review
+    'workbench.loads.mode.replace-none': 'No existing load to replace (this run only appends)', // needs-review
+    'workbench.loads.mode.span-append-only':
+      'Span point loads only support append (existing nodal loads have no id; replace would delete other components on the same node).', // needs-review
+    'workbench.loads.line.q1': 'q1 at end i', // needs-review
+    'workbench.loads.line.q2': 'q2 at end j', // needs-review
+    'workbench.loads.line.q2-hint': 'Empty = uniform (same as q1)', // needs-review
+    'workbench.loads.line.shape-uniform': 'Uniform', // needs-review
+    'workbench.loads.line.shape-triangle': 'Triangular (zero at i)', // needs-review
+    'workbench.loads.line.shape-trapezoid': 'Trapezoidal', // needs-review
+    'workbench.loads.line.resultant': 'Resultant L(q1+q2)/2 = {value} kN (L = {length} m)', // needs-review
+    'workbench.loads.line.resultant-unknown': 'Resultant: select a frame member first to know L', // needs-review
+    'workbench.loads.line.q2-invalid': 'q2 at end j must be a finite number (kN/m); empty means uniform.', // needs-review
+    'workbench.loads.line.q1-q2-zero': 'Both end intensities are 0: the load does nothing; enter a non-zero intensity.', // needs-review
+    'workbench.loads.span.position': 'Position a/L', // needs-review
+    'workbench.loads.span.position-hint': '0–1; 0 / 1 means an endpoint (no split, end nodal load)', // needs-review
+    'workbench.loads.span.distance': 'Distance from i', // needs-review
+    'workbench.loads.span.components': 'Components (N / N·m, global)', // needs-review
+    'workbench.loads.span.preview':
+      'Will split member #{member} at {point} (new segment) and apply {components} at that node', // needs-review
+    'workbench.loads.span.preview-endpoint':
+      'Position is end {end} of member #{member}: no split, apply end nodal load {components}', // needs-review
+    'workbench.loads.span.preview-reuse':
+      'Position {point} already has a node: reuse it (no split), apply {components}', // needs-review
+    'workbench.loads.span.preview-blocked': 'Member #{member} cannot be split: {reason}', // needs-review
+    'workbench.loads.span.applied':
+      'Split {split} member(s), created {created} segment(s), applied {loads} nodal load(s)', // needs-review
+    'workbench.loads.span.no-position': 'Enter position a/L (0–1) or distance from end i.', // needs-review
+    'workbench.loads.span.position-invalid': 'Position a/L must be a finite number between 0 and 1.', // needs-review
+    'workbench.loads.span.components-empty':
+      'All six components are empty/zero: this point load does nothing; enter at least one non-zero component.', // needs-review
+    'workbench.loads.span.components-invalid': 'Component {key} must be a finite number (N / N·m).', // needs-review
+    'workbench.loads.span.distance-invalid': 'Distance from end i must be a finite number (m).', // needs-review
+    'workbench.loads.span.split-note': 'Split member #{member} (new #{newId}, at {point})', // needs-review
+    'workbench.loads.apply.result': 'Applied {applied} load(s)', // needs-review
+    'workbench.loads.apply.result-replaced': ', replaced {replaced}', // needs-review
+    'workbench.loads.apply.result-skipped': ', skipped {skipped} incompatible target(s)', // needs-review
+    'workbench.loads.apply.notes': ' ({notes})', // needs-review
+    'workbench.loads.select.nodal-empty':
+      'No selected object can take a nodal load: select frame / surface members, or a member end joint (solids and isolated nodes are not supported).', // needs-review
+    'workbench.loads.select.line-empty': 'No selected object can take a frame load: select frame members.', // needs-review
+    'workbench.loads.select.temperature-empty':
+      'No selected object can take a temperature load: select frame members (or a solid for uniform heating).', // needs-review
+    'workbench.loads.select.strain-empty': 'No selected object can take a strain load: select frame members.', // needs-review
+    'workbench.loads.select.surface-empty': 'No selected object can take a surface load: select surface members.', // needs-review
+    'workbench.loads.select.face-pressure-empty': 'No selected object can take a face pressure: select solid members.', // needs-review
+    'workbench.loads.select.displacement-empty':
+      'No selected object can take a prescribed displacement: select frame members or joints.', // needs-review
+    'workbench.loads.select.span-point-empty':
+      'No selected object can take a span point load: select frame members.', // needs-review
     'workbench.loads.no-compatible.nodal':
       'This document has no member that can take a nodal load: nodal loads can only anchor at frame or surface endpoints (i/j); solids and isolated nodes are not supported. Create a frame or surface first.', // needs-review
     'workbench.loads.no-compatible.line':

@@ -4287,10 +4287,36 @@ function appendLineLoad(
         `（${formatNumber(q)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
     )
   }
-  if (scaled === 0) {
+  /**
+   * j 端集度（`q2`）：缺省 = 均布，走**既有**路径（IR 形状 / 哈希 / 结果逐位不变）。
+   *
+   * 给出时按同一系数缩放。`q2 === q` 在语义上就是均布，按均布处理（不写 `ramp`）：
+   * 让"显式写了 q2=q"与"没写 q2"派生同一份 IR，避免两种等价输入得到两个哈希。
+   */
+  const rawQ2: unknown = line.q2
+  let scaled2 = scaled
+  let hasRamp = false
+  if (rawQ2 !== undefined) {
+    if (typeof rawQ2 !== 'number' || !Number.isFinite(rawQ2)) {
+      throw new Error(
+        `${label} 的 j 端集度 q2=${describeValue(rawQ2)} 不是有限数值；` +
+          '请给出 N/m 下的有限值，或省略 q2 表示均布。',
+      )
+    }
+    scaled2 = rawQ2 * factor
+    if (!Number.isFinite(scaled2)) {
+      throw new Error(
+        `load-factor-overflow: ${label} 的 j 端集度乘以样式系数后不是有限数值` +
+          `（${formatNumber(rawQ2)} × ${formatNumber(factor)}）；请缩小荷载或系数。`,
+      )
+    }
+    hasRamp = scaled2 !== scaled
+  }
+  if (scaled === 0 && (!hasRamp || scaled2 === 0)) {
     throw new Error(
-      `line-load-empty: ${label} 的集度 q×系数 = 0；` +
-        '它不会产生任何作用，却会以一条全零 ElementLoad 进入模型。' +
+      `line-load-empty: ${label} 的集度 q×系数 = 0` +
+        (hasRamp ? '且 q2×系数 = 0' : '') +
+        '；它不会产生任何作用，却会以一条全零 ElementLoad 进入模型。' +
         '请给出非零集度，或删除该条荷载（与 nodal-load-empty 同一规则）。',
     )
   }
@@ -4301,10 +4327,16 @@ function appendLineLoad(
    * 线荷载是沿杆长的分布荷载（N/m），不是"整根构件的总力"：变截面构件细分后
    * 各段长度之和等于杆长，逐段施加同一集度才能让总荷载 `q·ΣL = q·L` 守恒。
    * 若只加到第一段，总荷载会按段长比例静默缩水，而结果看起来完全正常。
+   *
+   * `ramp`（j 端集度）同样逐段施加：分段只改变离散，不改变沿杆长的分布规律。
    */
-  const pushToAllSegments = (components: readonly number[]): void => {
+  const pushToAllSegments = (components: readonly number[], ramp?: readonly number[]): void => {
     for (const element of elements) {
-      elementLoads.push({ element, components: [...components] })
+      elementLoads.push(
+        ramp === undefined
+          ? { element, components: [...components] }
+          : { element, components: [...components], ramp: [...ramp] },
+      )
     }
   }
 
@@ -4318,7 +4350,13 @@ function appendLineLoad(
     }
     const components = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
     components[index] = scaled
-    pushToAllSegments(components)
+    if (!hasRamp) {
+      pushToAllSegments(components)
+      return
+    }
+    const ramp = Array.from({ length: FRAME3D_LOAD_COMPONENTS.length }, () => 0)
+    ramp[index] = scaled2
+    pushToAllSegments(components, ramp)
     return
   }
 

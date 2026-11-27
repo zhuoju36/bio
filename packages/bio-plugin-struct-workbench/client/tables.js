@@ -1583,10 +1583,13 @@ function loadCells(load) {
     }
   }
   if (load.kind === 'line') {
+    // 梯形 / 三角形：i 端与 j 端集度都要能看见（只显示 q 会让用户以为整根是均布）。
+    const q2 = finiteNumber(load.q2)
+    const q1Text = toDisplayLineLoad(load.q)
     return {
       type: t('workbench.line-load'),
       component: labelFor(LOAD_DIRECTION_LABELS, load.direction),
-      value: toDisplayLineLoad(load.q),
+      value: q2 === undefined ? q1Text : `${q1Text} / ${toDisplayLineLoad(q2)}`,
     }
   }
   if (load.kind === 'surface') {
