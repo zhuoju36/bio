@@ -38,6 +38,9 @@ importers:
       '@zhuoju36/bio-plugin-cad':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-cad
+      '@zhuoju36/bio-plugin-cad3d':
+        specifier: workspace:*
+        version: link:../../packages/bio-plugin-cad3d
       '@zhuoju36/bio-plugin-files':
         specifier: workspace:*
         version: link:../../packages/bio-plugin-files
@@ -147,6 +150,12 @@ importers:
       '@zhuoju36/bio-sdk':
         specifier: workspace:*
         version: link:../bio-sdk
+      cordis:
+        specifier: ^4.0.0-rc.13
+        version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
+
+  packages/bio-plugin-cad3d:
+    dependencies:
       cordis:
         specifier: ^4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)

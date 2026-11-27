@@ -66,6 +66,9 @@
     },
     {
       "path": "packages/bio-plugin-files"
+    },
+    {
+      "path": "packages/bio-plugin-cad3d"
     }
   ]
 }
