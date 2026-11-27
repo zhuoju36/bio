@@ -278,9 +278,23 @@ try {
     await page.waitForTimeout(700)
   }
 
+  /** P7.7：模型树默认全部折叠；需要某组的行时先展开（按箭头判断，幂等）。 */
+  async function ensureGroupExpanded(key) {
+    const header = page.locator(`[data-group-header="${key}"]`).first()
+    if ((await header.count()) === 0) return false
+    const text = (await header.textContent()) ?? ''
+    if (text.startsWith('▸')) {
+      await header.click({ force: true })
+      await page.waitForTimeout(350)
+    }
+    return true
+  }
+
   async function openWorkspace() {
     await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240_000 })
     await waitForTree()
+    // 编组行在「编组」组里：本文件要按 id 点编组行（改名 / 加成员）。
+    await ensureGroupExpanded('groups')
   }
 
   async function activateTab(label) {
@@ -422,8 +436,8 @@ try {
   const secondRowText = ((await (await waitGroupRow(secondGroupId)).textContent()) ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-  expect(firstRowText.includes('首段组') && firstRowText.includes('3 根'), '模型树：首段组行 3 根', firstRowText)
-  expect(secondRowText.includes('次段组') && secondRowText.includes('1 根'), '模型树：次段组行 1 根', secondRowText)
+  expect(firstRowText.includes('首段组') && firstRowText.includes('3 个成员'), '模型树：首段组行 3 根', firstRowText)
+  expect(secondRowText.includes('次段组') && secondRowText.includes('1 个成员'), '模型树：次段组行 1 根', secondRowText)
   await screenshot('p116-01-groups.png')
 
   /* ─────────────── 3. 界面建 staged 工况（按组阶段） ─────────────── */
@@ -509,6 +523,8 @@ try {
 
   /* ─────────────── 4. 模型树阶段行计数（来自展开结果） ─────────────── */
   await scrollTreeToBottom()
+  // P7.7：施工阶段也默认折叠；滚到底后点组头展开（动态组同样走「全部展开」规则）。
+  await ensureGroupExpanded('stages')
   await page.waitForSelector('[data-item-kind="stage"]', { timeout: 30_000 })
   await page.waitForTimeout(600)
   const stageRows = page.locator('[data-item-kind="stage"]')

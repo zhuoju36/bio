@@ -1,4 +1,4 @@
-演示服务 PID=2582622（端口 5191，数据 /tmp/p121-data）
+演示服务 PID=2698623（端口 5191，数据 /tmp/p121-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5191
 演示服务已启动：http://127.0.0.1:5191/
 PASS 夹具：solid 文档是 v5 且含 ≥2 构件：formatVersion=5
@@ -8,7 +8,7 @@ PASS 夹具：rigid 文档带 2 条刚性连接：count=2
 PASS 夹具：solid 文档含实体面压力荷载
 PASS 夹具：solid 文档严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 页面加载：solid 工作区进入工作台
-PASS 真机：线性模型（面压 + 温度）求解成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"3_FJd$cl11lwIdSAXm5_qP","name":"P121 实体+框架混合（线性）"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords"
+PASS 真机：线性模型（面压 + 温度）求解成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"1BGjReFBfEcxehkWzf7EJw","name":"P121 实体+框架混合（线性）"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords"
 PASS 结果：存在「面压」工况
 PASS 结果：存在「升温」工况
 PASS 数值：面压力（面 6，q=100 kN/m²，A=1 m²）反力合力 = −q·A：Rx=-100000.00000000003
@@ -28,7 +28,7 @@ PASS 荷载表：分量显示面编号 6（外法向）：面 6（外法向）
 PASS 荷载表：面压力读数 100 kN/m²：100 kN/m²
 PASS 荷载表：温度荷载行：["P121 升温 #21 · 温度","构件 #1 体块","温度荷载","dtUniform","30 K","删除"]
 PASS 荷载表：均匀升温 30 K：30 K
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p121-01-loads-tree.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p121-01-loads-tree.png
 PASS 模型锁：锁定态点「实体面压力」不打开对话框、提示先解锁：模型已锁定：解锁后才能保存对话框中的修改（工具栏「模型」页 → 解锁）。
 PASS 模型锁：解锁前弹出「将删除求解结果」确认框
 PASS 对话框：解锁后实体面压力窗口打开
@@ -38,14 +38,14 @@ PASS 对话框：新建面压力时集度为空（kN/m²）
 PASS 对话框：默认目标被选中构件（体块 #1）预填：1
 PASS 对话框：数值单位 kN/m²：kN/m²
 PASS 对话框：说明正 q 沿外法向 / 面编号范围：正 q 沿该面**外法向**（拉为正）。面编号从 1 开始：hex8 1–6（ζ−/+、η−/+、ξ−/+）、tet4 1–4（对顶点 1–4）；顺序见 ADR
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p121-02-face-pressure-dialog.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p121-02-face-pressure-dialog.png
 选择构件 #1
 PASS 对话框：体块温度说明「均匀升温」：体块（solid）只支持**均匀升温** Δt：自由应变 ε0 = α·Δt·[1,1,1,0,0,0]，没有沿截面高度的温度梯度（内核明确拒绝）。α 缺省取材料 alphaT。
 PASS 对话框：体块目标隐藏温度梯度行
 PASS 对话框：体块目标显示均匀升温行
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p121-03-solid-temperature-dialog.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p121-03-solid-temperature-dialog.png
 PASS 夹具：nl 文档严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：几何非线性实体求解成功（hex8-tl）：{"workspaceId":"cantilever","origin":"workbench","document":{"formatVersion":5,"guid":"2r00p2D094GwJRtpWNpOjs","name":"P121 几何非线性实体"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0,
+PASS 真机：几何非线性实体求解成功（hex8-tl）：{"workspaceId":"cantilever","origin":"workbench","document":{"formatVersion":5,"guid":"0LmekN3un9vhxvmkIOgIfs","name":"P121 几何非线性实体"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0,
 PASS 结果：非线性模型 IR（6 自由度、9 结点 = 立方体 8 + 框架底 1）：dofs=6，nodes=9
 PASS 结果：非线性位移显著（> 0.1 mm）：max|u|=3.667e-1 m
 PASS 结果：hex8-tl 进入 solidStressesSkipped（1 个单元）：count=1
@@ -59,7 +59,7 @@ PASS 结果表：hex8-tl 行显示「未恢复」而不是 0
 PASS 结果表：跳过行类型 hex8-tl：["非线性","#1","hex8-tl","未恢复","—","—","—","—","—","—"]
 PASS 结果表：跳过行 6 个分量都是「—」（不是 0）：["—","—","—","—","—","—"]
 PASS 结果表：说明「没有应力结果，不是应力为零」：构件表结果表荷载表校验问题消息概览位移轴力 N剪力 V_y剪力 V_z扭矩 T弯矩 M_y弯矩 M_z实体应力hex8-tl 没有应力恢复（原因见 solidStressesSkipped），不是应力为零。工况单元类型max σ_vM / Paσxx / Paσyy / Paσzz / Paτxy / Paτyz / Paτzx / Pa非线性#1hex8-tl未恢复——————
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p121-04-nonlinear-skipped-stress.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p121-04-nonlinear-skipped-stress.png
 PASS 夹具：rigid 文档严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 模型树：刚性连接独立分组存在
 PASS 模型树：分组名为「刚性连接」
@@ -73,13 +73,13 @@ PASS 属性面板：掩码来源「自动」：自动（按端点类型）
 PASS 属性面板：分析范围仅静力线性：仅静力线性（MPC 只在单次静力线性装配里生效）
 PASS 属性面板：能力边界写明实体-框架不传弯矩：实体-框架只能约束平动：实体没有转动刚度，绑转动也不传递弯矩（仍等价铰接）。需要弯矩刚接请用多点运动学 MPC（θ=(u_a−u_b)/h）。
 PASS 属性面板：显示两端坐标（含 1 mm 错开）
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p121-05-rigid-link-property.png
-PASS 真机：含刚性连接的模型求解成功（MPC）：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"3x0wpnM_f5Yx_qAUo$yCRI","name":"P121 刚性连接"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0,0]},{"id
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p121-05-rigid-link-property.png
+PASS 真机：含刚性连接的模型求解成功（MPC）：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"0gVzrBOfH9I9ZGKXiu95XK","name":"P121 刚性连接"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,0,0]},{"id
 PASS 结果：存在「刚接梁」工况
 PASS 数值：两段框架 6 DOF 刚接 = 连续梁（端部挠度 vs PL³/3EI，容差 5%）：max|uz|=3.5620e-3 m，理论 3.5556e-3 m
 PASS 数值：竖向反力合力 = 端荷载 1000 N（刚接传力完整）：Rz=1000.0000000000018
 PASS 结果：刚接梁工况带端力 / 反力
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p121-06-rigid-solve-result.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p121-06-rigid-solve-result.png
 PASS 属性面板：刚性连接有「编辑」入口
 PASS 对话框：编辑刚性连接 #2 打开：编辑刚性连接 #2✕名称*主端（master）*体块 #1 顶点 1(0.000, 0.000, 0.000)体块 #1
 PASS 对话框：框架-框架连接回填 6 自由度掩码：mask:63
@@ -132,7 +132,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "真机：线性模型（面压 + 温度）求解成功",
     "pass": true,
-    "detail": "{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"3_FJd$cl11lwIdSAXm5_qP\",\"name\":\"P121 实体+框架混合（线性）\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\""
+    "detail": "{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"1BGjReFBfEcxehkWzf7EJw\",\"name\":\"P121 实体+框架混合（线性）\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\""
   },
   {
     "label": "结果：存在「面压」工况",
@@ -292,7 +292,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "真机：几何非线性实体求解成功（hex8-tl）",
     "pass": true,
-    "detail": "{\"workspaceId\":\"cantilever\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"2r00p2D094GwJRtpWNpOjs\",\"name\":\"P121 几何非线性实体\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0,"
+    "detail": "{\"workspaceId\":\"cantilever\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"0LmekN3un9vhxvmkIOgIfs\",\"name\":\"P121 几何非线性实体\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0,"
   },
   {
     "label": "结果：非线性模型 IR（6 自由度、9 结点 = 立方体 8 + 框架底 1）",
@@ -422,7 +422,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "真机：含刚性连接的模型求解成功（MPC）",
     "pass": true,
-    "detail": "{\"workspaceId\":\"plate\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"3x0wpnM_f5Yx_qAUo$yCRI\",\"name\":\"P121 刚性连接\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0,0]},{\"id"
+    "detail": "{\"workspaceId\":\"plate\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"0gVzrBOfH9I9ZGKXiu95XK\",\"name\":\"P121 刚性连接\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,0]},{\"id\":2,\"coords\":[1,0,0]},{\"id"
   },
   {
     "label": "结果：存在「刚接梁」工况",
