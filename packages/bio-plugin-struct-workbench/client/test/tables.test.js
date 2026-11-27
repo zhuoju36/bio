@@ -1272,10 +1272,28 @@ test('实体应力表：每单元 max von Mises + 6 个分量（Pa），组合�
   const table = buildTables(view, 'results', undefined, SOLID_STRESS_COMPONENT)
   assert.deepEqual(
     table.columns.map((column) => column.key),
-    ['case', 'element', 'kind', 'max', 'sigma-xx', 'sigma-yy', 'sigma-zz', 'tau-xy', 'tau-yz', 'tau-zx'],
+    [
+      'case',
+      'element',
+      'kind',
+      'max',
+      'eps-p',
+      'plastic',
+      'sigma-xx',
+      'sigma-yy',
+      'sigma-zz',
+      'tau-xy',
+      'tau-yz',
+      'tau-zx',
+    ],
   )
-  // 单位在表头写一次（Pa），单元格只放数。
-  assert.ok(table.columns.slice(3).every((column) => /\/ Pa$/.test(column.label)))
+  // 单位在表头写一次（Pa），单元格只放数；εp 无量纲、塑性是文字列。
+  assert.ok(
+    table.columns
+      .filter((column) => ['max', 'sigma-xx', 'sigma-yy', 'sigma-zz', 'tau-xy', 'tau-yz', 'tau-zx'].includes(column.key))
+      .every((column) => /\/ Pa$/.test(column.label)),
+  )
+  assert.doesNotMatch(table.columns.find((column) => column.key === 'eps-p').label, /\/ Pa$/)
   assert.equal(table.rowCount, 2)
   assert.equal(table.rows.length, 2)
   assert.deepEqual(rowOf(table, '恒载:101'), [
@@ -1283,6 +1301,8 @@ test('实体应力表：每单元 max von Mises + 6 个分量（Pa），组合�
     '#101',
     'hex8',
     '1.5e6',
+    '—',
+    '—',
     '1.2e6',
     '200000',
     '0',
@@ -1295,6 +1315,8 @@ test('实体应力表：每单元 max von Mises + 6 个分量（Pa），组合�
     '#102',
     'tet4',
     '3.1e6',
+    '—',
+    '—',
     '3e6',
     '0',
     '0',
@@ -1314,7 +1336,7 @@ test('实体应力表：没有 solidStresses 时给空态与原因，不显示�
   )
   assert.equal(table.rows.length, 0)
   assert.match(table.empty.title, /没有实体应力结果/)
-  assert.match(table.empty.hint, /单工况线性静力/)
+  assert.match(table.empty.hint, /线性静力/)
   // 过期 / 未求解：沿用结果表同一套空态，不给旧数字或 0。
   const stale = buildSolidStressTable({ run: solidStressRun(), stale: true }, undefined)
   assert.match(stale.empty.title, /结果已过期/)
@@ -1381,7 +1403,7 @@ test('底栏：有 solidStresses 时分量选择器多出「实体应力」，�
 
   stressButton.dispatch('click')
   const heads = collectElements(container, (element) => element.tagName === 'TH')
-  assert.equal(heads.length, 10, '工况/单元/类型 + max + 6 分量')
+  assert.equal(heads.length, 12, '工况/单元/类型 + max + εp + 塑性 + 6 分量')
   assert.match(container.textContent, /1\.5e6/, '应力表直接显示 Pa 数值')
   unmount()
 })

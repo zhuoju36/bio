@@ -446,6 +446,11 @@ export function openMaterialDialog(api, options = {}) {
   densityInput.native.step = '1'
   const alphaInput = kit.number({ className: 'defs-alphaT' })
   alphaInput.native.step = 'any'
+  // J2 本构参数（P5.2b）：文档层 Pa，界面按 MPa 输入 / 显示。
+  const fyInput = kit.number({ className: 'defs-fy' })
+  fyInput.native.step = '1'
+  const hardeningInput = kit.number({ className: 'defs-hardening' })
+  hardeningInput.native.step = '1'
 
   const fields = new Map([
     ['name', nameInput],
@@ -454,6 +459,8 @@ export function openMaterialDialog(api, options = {}) {
     ['nu', nuInput],
     ['density', densityInput],
     ['alphaT', alphaInput],
+    ['fy', fyInput],
+    ['hardening', hardeningInput],
   ])
 
   const fieldsError = kit.note('defs-fields-error', '', 'error')
@@ -492,6 +499,22 @@ export function openMaterialDialog(api, options = {}) {
     kit.field({ label: '密度 ρ', control: densityInput, unit: 'kg/m³', row: true }).element,
     kit.field({ label: '线膨胀系数 αT', control: alphaInput, unit: '1/K', row: true }).element,
   )
+  // 材料非线性（J2 实体，P5.2b）：可选参数。填了 fy 才能做材料非线性分析；
+  // 只做弹性分析可以不填，所以不放在"必填物理属性"卡片里。
+  const fyNote = kit.note(
+    'defs-fy-note',
+    '材料非线性（J2 实体）分析需要屈服强度 fy；只做弹性分析可不填。单位为 MPa（1 MPa = 1e6 Pa）。',
+    'muted',
+  )
+  const nonlinearCard = kit.card({
+    title: '材料非线性（可选，J2 实体）',
+    className: 'defs-group',
+  })
+  nonlinearCard.body.append(
+    kit.field({ label: '屈服强度 fy', control: fyInput, unit: 'MPa', row: true }).element,
+    kit.field({ label: '硬化模量 H', control: hardeningInput, unit: 'MPa（缺省 0 = 理想塑性）', row: true }).element,
+    fyNote,
+  )
   const normCard = kit.card({
     title: '规范身份（只做标注，不影响求解）',
     className: 'defs-group',
@@ -502,6 +525,7 @@ export function openMaterialDialog(api, options = {}) {
     kit.field({ label: '名称', control: nameInput, row: true }).element,
     kit.field({ label: '种类', control: kindSelect, row: true }).element,
     physicalCard.element,
+    nonlinearCard.element,
     fieldsError,
     normCard.element,
     importButton.element,
@@ -555,7 +579,31 @@ export function openMaterialDialog(api, options = {}) {
     frame.deleteButton.disabled = saving || currentId === null
     importButton.setDisabled(saving)
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
+    updateFyNote()
     updateUsage()
+  }
+
+  function updateFyNote() {
+    const fyText = typeof draft.fy === 'string' ? draft.fy.trim() : ''
+    if (fyText === '') {
+      fyNote.textContent =
+        '材料非线性（J2 实体）分析需要屈服强度 fy；只做弹性分析可不填。单位为 MPa（1 MPa = 1e6 Pa）。'
+      return
+    }
+    const fyMpa = Number(fyText)
+    if (!Number.isFinite(fyMpa) || fyMpa <= 0) {
+      fyNote.textContent = '屈服强度 fy 必须为正（MPa）。'
+      return
+    }
+    const hardeningText = typeof draft.hardening === 'string' ? draft.hardening.trim() : ''
+    const hardeningMpa = hardeningText === '' ? 0 : Number(hardeningText)
+    const hardeningPart =
+      Number.isFinite(hardeningMpa) && hardeningMpa >= 0
+        ? `H = ${hardeningText === '' ? '0（理想塑性）' : `${hardeningText} MPa`}`
+        : 'H 必须为非负数（MPa）'
+    fyNote.textContent =
+      `换算：fy = ${fyText} MPa = ${fyMpa * 1e6} Pa；${hardeningPart}。` +
+      '仅在材料非线性（J2 实体）分析中使用。'
   }
 
   function updateUsage() {
@@ -577,6 +625,8 @@ export function openMaterialDialog(api, options = {}) {
     nuInput.setValue(draft.nu)
     densityInput.setValue(draft.density)
     alphaInput.setValue(draft.alphaT)
+    fyInput.setValue(draft.fy)
+    hardeningInput.setValue(draft.hardening)
     refresh()
   }
 

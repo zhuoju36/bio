@@ -1909,6 +1909,36 @@ function analysisIsNonlinear(view) {
 }
 
 /**
+ * 当前文档是否声明了**材料非线性**（P5.2b）：任一 nonlinear-static 工况的
+ * `spec.nonlinearity === 'material'`。
+ *
+ * 它决定体块派生的是 `hex8-j2` 而不是 `hex8` / `hex8-tl`——属性面板必须如实显示
+ * "这会派生成什么"，用户改完工况后能当场看到，而不是等求解报错。
+ */
+function analysisUsesMaterialNonlinearity(view) {
+  const cases = Array.isArray(view?.document?.loadCases) ? view.document.loadCases : []
+  return cases.some(
+    (loadCase) =>
+      loadCase?.type === 'nonlinear-static' && loadCase?.spec?.nonlinearity === 'material',
+  )
+}
+
+/**
+ * 体块在当前文档下会派生的单元类型。
+ *
+ * 8 顶点：材料非线性 → `hex8_j2`；几何非线性 → `hex8-tl`；否则线性 `hex8`。
+ * 4 顶点只有 `tet4`（两种非线性都会在派生期显式拒绝，面板仍显示 `tet4`）。
+ * 与派生选型同一口径；浏览器面板不 import 服务端 TS 包，所以这里是镜像。
+ */
+function solidElementTypeForView(member, view) {
+  const base = solidElementTypeOf(member)
+  if (base !== 'hex8') return base
+  if (analysisUsesMaterialNonlinearity(view)) return 'hex8_j2'
+  if (analysisIsNonlinear(view)) return 'hex8-tl'
+  return base
+}
+
+/**
  * 面行为编辑块的数据（纯函数）：只有单选的**面**才有。
  *
  * 锁定态也返回（渲染层禁用并给可操作原因），与释放 / 细分段数同一语义：
@@ -2830,7 +2860,7 @@ export function buildProperties(view) {
     // 折叠区，8 个顶点不会把高频项挤出 240px 的分区体）。
     if (isSolid) {
       const vertexCount = solidVertexCount(member)
-      const elementType = solidElementTypeOf(member)
+      const elementType = solidElementTypeForView(member, view)
       rows.push(row(t('workbench.properties.solid.element'), elementType ?? '—'))
       rows.push(row(t('workbench.properties.solid.vertices'), String(vertexCount)))
       const vertices = asArray(member.vertices)
@@ -3024,6 +3054,9 @@ export function buildProperties(view) {
     const solidNotes = isSolid
       ? [
           t('workbench.properties.solid.hinged'),
+          ...(analysisUsesMaterialNonlinearity(view)
+            ? [t('workbench.properties.solid.material-nonlinear')]
+            : []),
           t('workbench.properties.solid.boundary'),
           t('workbench.properties.solid.vertices-hint'),
         ]

@@ -1200,6 +1200,20 @@ export function solidStressText(value) {
   return formatEngineeringNumber(value, 3)
 }
 
+/**
+ * 等效塑性应变读数（无量纲）→ 表格文本。
+ *
+ * 与应力不同，εp 很小（常见 1e-4～1e-2）且没有单位，3 位有效数字 +
+ * 工程计数法比固定小数位好读；`undefined`（线性实体）显示 `—`，`0` 显示 `0`。
+ */
+export function equivalentPlasticStrainText(value) {
+  if (typeof value !== 'number') return '—'
+  if (Number.isNaN(value)) return 'NaN'
+  if (!Number.isFinite(value)) return value > 0 ? 'Infinity' : '-Infinity'
+  if (Object.is(value, -0) || value === 0) return '0'
+  return formatEngineeringNumber(value, 3)
+}
+
 /** 一个工况结果里的实体应力条目（畸形条目跳过，不抛异常）。 */
 function solidStressEntriesOf(cases) {
   const entries = []
@@ -1251,15 +1265,18 @@ function solidStressEntriesOf(cases) {
  */
 export function buildSolidStressTable(view, range) {
   const columns = [
-    { key: 'case', label: t('workbench.case'), width: '10%' },
-    { key: 'element', label: t('workbench.tables.col.element-id'), width: '8%' },
-    { key: 'kind', label: t('workbench.tables.col.element-kind'), width: '7%' },
-    { key: 'max', label: t('workbench.tables.col.solid-max'), numeric: true, width: '12%' },
+    { key: 'case', label: t('workbench.case'), width: '9%' },
+    { key: 'element', label: t('workbench.tables.col.element-id'), width: '7%' },
+    { key: 'kind', label: t('workbench.tables.col.element-kind'), width: '8%' },
+    { key: 'max', label: t('workbench.tables.col.solid-max'), numeric: true, width: '10%' },
+    // P5.2b：材料非线性（hex8-j2）的等效塑性应变与塑性标记；线性实体这两列显示 —。
+    { key: 'eps-p', label: t('workbench.tables.col.solid-eps-p'), numeric: true, width: '9%' },
+    { key: 'plastic', label: t('workbench.tables.col.solid-plastic'), numeric: false, width: '7%' },
     ...SOLID_STRESS_COMPONENTS.map((component) => ({
       key: component.key,
       label: t(`workbench.tables.col.${component.key}`),
       numeric: true,
-      width: '10.5%',
+      width: '8.3%',
     })),
   ]
 
@@ -1300,6 +1317,8 @@ export function buildSolidStressTable(view, range) {
           { text: `#${String(skip.element)}` },
           { text: typeof skip.kind === 'string' ? skip.kind : '—' },
           { text: t('workbench.tables.solid-stress-skipped'), numeric: false },
+          { text: '—', numeric: true },
+          { text: '—', numeric: false },
           ...SOLID_STRESS_COMPONENTS.map(() => ({ text: '—', numeric: true })),
         ],
       }
@@ -1316,6 +1335,22 @@ export function buildSolidStressTable(view, range) {
         { text: `#${String(stress.element)}` },
         { text: typeof stress.kind === 'string' ? stress.kind : '—' },
         { text: solidStressText(stress.maxVonMises), numeric: true },
+        {
+          text: equivalentPlasticStrainText(stress.maxEquivalentPlasticStrain),
+          numeric: true,
+        },
+        {
+          // 线性实体没有塑性字段 → —（不适用）；hex8_j2 弹性点 0 / 弹性。
+          text:
+            typeof stress.plastic === 'boolean'
+              ? t(
+                  stress.plastic
+                    ? 'workbench.tables.solid-plastic-yes'
+                    : 'workbench.tables.solid-plastic-no',
+                )
+              : '—',
+          numeric: false,
+        },
         ...SOLID_STRESS_COMPONENTS.map((component) => ({
           text: solidStressText(sigma[component.index]),
           numeric: true,
