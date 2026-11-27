@@ -1068,6 +1068,7 @@ function opStatus(oc: OcctModule, payload: unknown): unknown {
     loadMs: loaded?.loadMs ?? 0,
     memory: { heapBytes: oc.HEAPU8.byteLength, rssBytes: rssBytes() },
     bodies: bodies.size,
+    bodyIds: [...bodies.keys()],
   }
 }
 

@@ -290,6 +290,8 @@ export interface SolidKernelStatus {
   readonly memory: { readonly heapBytes: number; readonly rssBytes: number }
   /** 当前存活的 body 数。 */
   readonly bodies: number
+  /** 当前存活 body 的 id（可选；UI/验收用它定位新体，旧实现可只报数量）。 */
+  readonly bodyIds?: readonly string[]
   /** 启动（含 wasm 编译）耗时，毫秒。 */
   readonly loadMs: number
 }

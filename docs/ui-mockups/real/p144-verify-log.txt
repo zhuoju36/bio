@@ -1,4 +1,4 @@
-演示服务 PID=3043564（端口 5204，数据 /tmp/p144-arch-data，工作区 /tmp/p144-arch-workspace）
+演示服务 PID=3045106（端口 5204，数据 /tmp/p144-arch-data，工作区 /tmp/p144-arch-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5204
 演示服务已启动：http://127.0.0.1:5204/
 PASS 初始 /api/profile 可读：200
@@ -26,16 +26,44 @@ PASS 功能区没有 struct.* 命令
 PASS 功能区没有 CAD2D 命令
 PASS 没有 2D 图纸面板
 截图 p144-02-arch-viewport.png
-内核状态：HTTP 200 {"ok":true,"version":"opencascade.js@1.1.1","wasmBytes":65864037,"loadMs":1881.037483,"memory":{"heapBytes":67108864,"rssBytes":639188992},"bodies":0}
+内核状态：HTTP 200 {"ok":true,"version":"opencascade.js@1.1.1","wasmBytes":65864037,"loadMs":1804.4022030000006,"memory":{"heapBytes":67108864,"rssBytes":641216512},"bodies":0}
 PASS 内核就绪时「立方体 1m」可用
-ERROR Error: 等待超时（30000 ms）：状态栏显示 1 体
-    at waitUntil (file:///home/zhuoju36/software-automation/bio-wt/p81/docs/ui-mockups/real/p144-acceptance.mjs:80:9)
-    at async file:///home/zhuoju36/software-automation/bio-wt/p81/docs/ui-mockups/real/p144-acceptance.mjs:430:5
+PASS 状态栏「三维内核 · 1 体 · X MB」：三维内核 · 1 体 · 64.0 MB
+PASS 创建立方体后画布像素发生变化
+截图 p144-03-arch-box.png
+SKIP ③ 体积≈1（status.bodies 未给出新 bodyId）：1
+PASS 状态栏显示 2 体：三维内核 · 2 体 · 64.0 MB
+SKIP ③ 圆柱体积≈π/4（status.bodies 未给出新 bodyId）：2
+SKIP ③ 布尔差体积减小（缺 bodyId）
+SKIP ③ 导出 STEP 可下载（端点未提供）：400 {"ok":false,"error":{"code":"solid-invalid-parameter","message":"缺少或非法的 bodyId","field":"bodyId"}}
+PASS 有模型时「清空三维模型」可用
+PASS 删除后状态栏 0 体：三维内核 · 0 体 · 64.0 MB
+PASS 删除全部后画布不再是立方体
+截图 p144-04-arch-cleared.png
+PASS 非法 STEP 的错误在界面可见：STEP 读取失败（状态 3）；文件可能损坏或不是该格式。
+PASS 界面错误文字包含服务端原文：原文=STEP 读取失败（状态 3）；文件可能损坏或不是该格式。
+截图 p144-error-step.png
+PASS 浏览器控制台 0 非预期 error
+FAIL 除预期的内核/旧端点外无 4xx/5xx：403 GET http://127.0.0.1:5204/plugins/bio-plugin-files/i18n.js | 403 GET http://127.0.0.1:5204/plugins/bio-plugin-files/logic.js
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p144-arch-workspace；配置 /tmp/p144-arch-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5204
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 125 ms（cpu 83 ms）
+[bio-demo] profile 切换：struct → arch-scheme（18 ms）
 
-合计：24/24 PASS；0 SKIP
+合计：33/34 PASS；4 SKIP
+- SKIP ③ 体积≈1（status.bodies 未给出新 bodyId）：1
+- SKIP ③ 圆柱体积≈π/4（status.bodies 未给出新 bodyId）：2
+- SKIP ③ 布尔差体积减小（缺 bodyId）
+- SKIP ③ 导出 STEP 可下载（端点未提供）：400 {"ok":false,"error":{"code":"solid-invalid-parameter","message":"缺少或非法的 bodyId","field":"bodyId"}}
 
 FAILED:
-（无）
+- 除预期的内核/旧端点外无 4xx/5xx：403 GET http://127.0.0.1:5204/plugins/bio-plugin-files/i18n.js | 403 GET http://127.0.0.1:5204/plugins/bio-plugin-files/logic.js
 
 SKIPPED:
-（无）
+- ③ 体积≈1（status.bodies 未给出新 bodyId）：1
+- ③ 圆柱体积≈π/4（status.bodies 未给出新 bodyId）：2
+- ③ 布尔差体积减小（缺 bodyId）
+- ③ 导出 STEP 可下载（端点未提供）：400 {"ok":false,"error":{"code":"solid-invalid-parameter","message":"缺少或非法的 bodyId","field":"bodyId"}}
