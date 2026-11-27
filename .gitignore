@@ -3,3 +3,8 @@ dist/
 *.tsbuildinfo
 .DS_Store
 *.log
+
+# 验收截图：由 acceptance 脚本本地/CI 生成，体积大（百余 MB），不入库。
+docs/ui-mockups/real/*.png
+docs/ui-mockups/real/*.jpg
+docs/acceptance/**/*.png
