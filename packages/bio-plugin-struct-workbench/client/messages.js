@@ -188,7 +188,44 @@ export const workbenchMessages = {
     'workbench.dxf.import-success': '已导入 DXF：{frames} 根框架 / {links} 条连接（Ctrl+Z 一步撤销）',
     'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接',
 
-    // ── 文件页（7 条命令） ────────────────────────────────────────────
+    // ── DXF 导出（P6.4，ADR-0037）─────────────────────────────────────
+    'workbench.file.exportDxf': '导出 DXF…',
+    'workbench.file.action.exportDxf': '导出 DXF',
+    'workbench.dxfExport.title': '导出 DXF（结构模型 → 二维图纸）',
+    'workbench.dxfExport.scope': '导出范围',
+    'workbench.dxfExport.scope.all': '全部模型',
+    'workbench.dxfExport.scope.selection': '当前选中构件（{count} 根）',
+    'workbench.dxfExport.scope-invalid': '导出范围 {scope} 不受支持；可用值：全部模型 / 当前选中。',
+    'workbench.dxfExport.selection-empty':
+      '当前没有选中构件：请先在模型树 / 视口里选中，再按"当前选中"导出。',
+    'workbench.dxfExport.selection-none':
+      '当前没有选中构件：范围保持"全部模型"；要按选择导出请先选中构件。',
+    'workbench.dxfExport.selected': '已选中 {count} 根构件；连接只在两端都属于所选构件时导出。',
+    'workbench.dxfExport.units': '坐标单位',
+    'workbench.dxfExport.units-invalid': '坐标单位 {units} 不受支持；可用值：m / mm。',
+    'workbench.dxfExport.layerMode': '图层划分',
+    'workbench.dxfExport.layerMode.kind': '按构件类型',
+    'workbench.dxfExport.layerMode.section': '按截面',
+    'workbench.dxfExport.layerMode.group': '按编组',
+    'workbench.dxfExport.layer-mode-invalid':
+      '图层划分 {mode} 不受支持；可用值：按构件类型 / 按截面 / 按编组。',
+    'workbench.dxfExport.include.links': '包含连接',
+    'workbench.dxfExport.include.supports': '包含支座（点）',
+    'workbench.dxfExport.include.nodes': '包含节点（点）',
+    'workbench.dxfExport.hint':
+      'DXF 为二维图纸：坐标为 x,y（{unit}），Z 只作为图层标高元数据。面按闭合多段线、' +
+      '体块按线框导出；3DFACE / 面网格 / DWG 不在本次范围。',
+    'workbench.dxfExport.export': '导出 DXF',
+    'workbench.dxfExport.working': '正在导出…',
+    'workbench.dxfExport.no-dialog': '当前宿主没有对话框能力，无法导出 DXF。',
+    'workbench.dxfExport.failed-unknown': '导出请求失败，但服务端没有给出原因。',
+    'workbench.dxfExport.bad-response': '导出响应缺少 bytesBase64 / filename，未下载任何文件。',
+    'workbench.dxfExport.no-download': '当前宿主没有提供下载能力，无法保存 DXF。',
+    'workbench.dxfExport.download-failed': 'DXF 已生成，但下载失败：{message}',
+    'workbench.dxfExport.success': '已导出 {name}：{entities} 个图元、{layers} 个图层{skipped}。',
+    'workbench.dxfExport.success-skipped': '，跳过 {count} 项',
+
+    // ── 文件页（9 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
     'workbench.file.save': '保存',
     'workbench.file.saveAs': '另存为…',
@@ -1825,6 +1862,44 @@ export const workbenchMessages = {
     'workbench.dxf.no-base64': 'No btoa in this environment; cannot encode the file as base64.', // needs-review
     'workbench.dxf.import-success': 'DXF imported: {frames} frames / {links} links (Ctrl+Z undoes it in one step)', // needs-review
     'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links', // needs-review
+
+    // ── DXF export (P6.4, ADR-0037) ───────────────────────────────────
+    'workbench.file.exportDxf': 'Export DXF…', // needs-review
+    'workbench.file.action.exportDxf': 'Export DXF', // needs-review
+    'workbench.dxfExport.title': 'Export DXF (structural model → 2D drawing)', // needs-review
+    'workbench.dxfExport.scope': 'Export scope', // needs-review
+    'workbench.dxfExport.scope.all': 'Whole model', // needs-review
+    'workbench.dxfExport.scope.selection': 'Selected members ({count})', // needs-review
+    'workbench.dxfExport.scope-invalid': 'Unsupported export scope {scope}; use whole model / selection.', // needs-review
+    'workbench.dxfExport.selection-empty':
+      'No member is selected: select members in the model tree or viewport first.', // needs-review
+    'workbench.dxfExport.selection-none':
+      'No member is selected: scope stays "whole model"; select members to export a selection.', // needs-review
+    'workbench.dxfExport.selected':
+      'Selected {count} members; links are exported only when both ends belong to the selection.', // needs-review
+    'workbench.dxfExport.units': 'Coordinate units', // needs-review
+    'workbench.dxfExport.units-invalid': 'Unsupported units {units}; use m / mm.', // needs-review
+    'workbench.dxfExport.layerMode': 'Layer split', // needs-review
+    'workbench.dxfExport.layerMode.kind': 'By member kind', // needs-review
+    'workbench.dxfExport.layerMode.section': 'By section', // needs-review
+    'workbench.dxfExport.layerMode.group': 'By group', // needs-review
+    'workbench.dxfExport.layer-mode-invalid':
+      'Unsupported layer split {mode}; use kind / section / group.', // needs-review
+    'workbench.dxfExport.include.links': 'Include links', // needs-review
+    'workbench.dxfExport.include.supports': 'Include supports (points)', // needs-review
+    'workbench.dxfExport.include.nodes': 'Include nodes (points)', // needs-review
+    'workbench.dxfExport.hint':
+      'DXF is 2D: coordinates are x,y ({unit}); Z is reported as layer elevation metadata only. ' +
+      'Surfaces become closed polylines and solids wireframes; 3DFACE / face meshes / DWG are out of scope.', // needs-review
+    'workbench.dxfExport.export': 'Export DXF', // needs-review
+    'workbench.dxfExport.working': 'Exporting…', // needs-review
+    'workbench.dxfExport.no-dialog': 'This host has no dialog support; DXF export is unavailable.', // needs-review
+    'workbench.dxfExport.failed-unknown': 'The export request failed without a server message.', // needs-review
+    'workbench.dxfExport.bad-response': 'Export response lacks bytesBase64 / filename; nothing was downloaded.', // needs-review
+    'workbench.dxfExport.no-download': 'This host provides no download capability; the DXF cannot be saved.', // needs-review
+    'workbench.dxfExport.download-failed': 'DXF generated, but the download failed: {message}', // needs-review
+    'workbench.dxfExport.success': 'Exported {name}: {entities} entities, {layers} layers{skipped}.', // needs-review
+    'workbench.dxfExport.success-skipped': ', {count} skipped', // needs-review
 
     'workbench.define.material': 'Materials…', // needs-review
     'workbench.define.section': 'Sections…', // needs-review
