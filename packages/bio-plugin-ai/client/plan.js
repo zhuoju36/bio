@@ -1,0 +1,443 @@
+/**
+ * 计划：结构化解析、客户端预校验、DAG 调度器。
+ *
+ * 服务端（`examples/bio-demo-web/src/ai-plan.ts`）才是审批的权威校验；这里的
+ * 预校验用于**编辑时即时反馈**（面板禁用"批准"并指出哪一条坏了），调度器则
+ * 负责执行期约束：
+ *
+ * - 依赖满足才跑（`dependsOn` 全部 done）；
+ * - **写任务串行 + 文档锁**：有写任务在跑时不再启动任何任务；写任务只在没有
+ *   其它任务运行时启动；
+ * - **只读任务最多 2 路并发**；
+ * - 失败重试由编排层做（1 次），本模块只记录状态并把下游标 `blocked`；
+ * - 停止 → 计划 `halted`，未启动任务保持 `pending`，运行中的任务回到 `pending`
+ *   以便显式恢复；绝不静默改计划。
+ */
+
+/** 三个角色（与服务端同一份裁决）。 */
+export const PLAN_ROLES = ['planner', 'modeler', 'reviewer']
+
+/** 任务状态机。 */
+export const TASK_STATUSES = ['pending', 'running', 'done', 'failed', 'blocked', 'cancelled']
+
+/** 默认预算（与服务端 `DEFAULT_PLAN_BUDGET` 同值）。 */
+export const DEFAULT_PLAN_BUDGET = { maxSteps: 40, maxMinutes: 15 }
+
+/** 是否是普通对象。 */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 非空字符串。 */
+function textOf(value) {
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
+}
+
+/** 字符串数组（丢弃空项）。 */
+function stringList(value) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const item of value) {
+    const text = textOf(item)
+    if (text !== undefined) out.push(text)
+  }
+  return out
+}
+
+/**
+ * 从模型回复里抠出一个 JSON 对象。
+ *
+ * 模型经常把 JSON 包在 ```json 围栏里，或前后带一句"这是我的计划："。
+ * 先试围栏，再在全文里找第一个**配平**的 `{}`（跳过字符串里的括号）。
+ *
+ * @returns 解析出的对象；找不到返回 `null`
+ */
+export function extractJsonObject(text) {
+  if (typeof text !== 'string' || text === '') return null
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)
+  const candidates = []
+  if (fenced !== null) candidates.push(fenced[1])
+  candidates.push(text)
+  for (const candidate of candidates) {
+    const start = candidate.indexOf('{')
+    if (start < 0) continue
+    let depth = 0
+    let inString = false
+    let escaped = false
+    for (let index = start; index < candidate.length; index += 1) {
+      const char = candidate[index]
+      if (inString) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === '"') inString = false
+        continue
+      }
+      if (char === '"') {
+        inString = true
+        continue
+      }
+      if (char === '{') depth += 1
+      else if (char === '}') {
+        depth -= 1
+        if (depth === 0) {
+          const slice = candidate.slice(start, index + 1)
+          try {
+            const parsed = JSON.parse(slice)
+            if (isRecord(parsed)) return parsed
+          } catch {
+            // 这个候选不合法，继续找下一个
+          }
+          break
+        }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * 规范化一份计划（缺字段补空，不校验）。
+ *
+ * 任务在缺 id 时补 `T{index+1}`，让面板还能编辑；真正提交时服务端仍会按
+ * 原始 id 校验（补出来的 id 提交后是确定的，不会漂移）。
+ */
+export function normalizePlan(input) {
+  const raw = isRecord(input) ? input : {}
+  const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : []
+  const tasks = []
+  for (const [index, item] of rawTasks.entries()) {
+    const task = isRecord(item) ? item : {}
+    const assignee = PLAN_ROLES.includes(task.assignee) ? task.assignee : 'modeler'
+    const writes = task.writes === true
+    tasks.push({
+      id: textOf(task.id) ?? `T${index + 1}`,
+      title: textOf(task.title) ?? `任务 ${index + 1}`,
+      objective: textOf(task.objective) ?? '',
+      dependsOn: stringList(task.dependsOn),
+      assignee,
+      tools: stringList(task.tools),
+      writes,
+      acceptance: stringList(task.acceptance),
+    })
+  }
+  const budget = isRecord(raw.budget) ? raw.budget : {}
+  const positive = (value, fallback) =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : fallback
+  return {
+    goal: textOf(raw.goal) ?? '',
+    assumptions: stringList(raw.assumptions),
+    risks: stringList(raw.risks),
+    tasks,
+    budget: {
+      maxSteps: positive(budget.maxSteps, DEFAULT_PLAN_BUDGET.maxSteps),
+      maxMinutes: positive(budget.maxMinutes, DEFAULT_PLAN_BUDGET.maxMinutes),
+    },
+  }
+}
+
+/** 找一条依赖环（返回 id 路径或 null）。与服务端同一算法，供面板即时提示。 */
+export function findDependencyCycle(tasks) {
+  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const indegree = new Map(tasks.map((task) => [task.id, 0]))
+  const dependents = new Map(tasks.map((task) => [task.id, []]))
+  for (const task of tasks) {
+    for (const dependency of task.dependsOn) {
+      if (!byId.has(dependency)) continue
+      indegree.set(task.id, (indegree.get(task.id) ?? 0) + 1)
+      dependents.get(dependency)?.push(task.id)
+    }
+  }
+  const ready = [...indegree.entries()].filter(([, value]) => value === 0).map(([id]) => id)
+  let visited = 0
+  while (ready.length > 0) {
+    const id = ready.shift()
+    visited += 1
+    for (const next of dependents.get(id) ?? []) {
+      const value = (indegree.get(next) ?? 0) - 1
+      indegree.set(next, value)
+      if (value === 0) ready.push(next)
+    }
+  }
+  if (visited === tasks.length) return null
+  const remaining = tasks.find((task) => (indegree.get(task.id) ?? 0) > 0)
+  if (remaining === undefined) return null
+  const path = []
+  const seen = new Set()
+  let current = remaining
+  while (current !== undefined && !seen.has(current.id)) {
+    seen.add(current.id)
+    path.push(current.id)
+    const nextId = current.dependsOn.find((id) => byId.has(id))
+    current = nextId === undefined ? undefined : byId.get(nextId)
+  }
+  if (current !== undefined) path.push(current.id)
+  return path.reverse()
+}
+
+/**
+ * 客户端预校验（服务端仍会再校验一遍）。
+ *
+ * @param plan `normalizePlan` 之后的计划
+ * @param catalog 可调用工具 `[{name, impact}]`；省略时跳过工具检查
+ * @returns `{ ok, issues: [{code, field, message}] }`
+ */
+export function validateClientPlan(plan, catalog = []) {
+  const issues = []
+  const push = (code, field, message) => issues.push({ code, field, message })
+  if (textOf(plan?.goal) === undefined) {
+    push('plan-goal-missing', 'goal', '计划缺少目标（goal）：用一句话说清这次要做什么。')
+  }
+  if (!Array.isArray(plan?.tasks) || plan.tasks.length === 0) {
+    push('plan-tasks-empty', 'tasks', '计划至少要有一条任务。')
+  }
+  const impacts = new Map()
+  for (const tool of Array.isArray(catalog) ? catalog : []) {
+    if (typeof tool?.name === 'string' && tool.name !== '') {
+      impacts.set(tool.name, typeof tool.impact === 'string' ? tool.impact : 'unknown')
+    }
+  }
+  const seen = new Set()
+  for (const [index, task] of (plan?.tasks ?? []).entries()) {
+    const field = `tasks[${index}]`
+    if (typeof task.id !== 'string' || task.id === '') push('task-id-missing', `${field}.id`, '任务缺少 id。')
+    else if (seen.has(task.id)) push('task-id-duplicate', `${field}.id`, `任务 id ${task.id} 重复。`)
+    else seen.add(task.id)
+    if (task.title === '') push('task-title-missing', `${field}.title`, '任务缺少标题。')
+    if (task.objective === '') push('task-objective-missing', `${field}.objective`, '任务缺少目标（objective）。')
+    if (!PLAN_ROLES.includes(task.assignee)) {
+      push('task-assignee-invalid', `${field}.assignee`, 'assignee 只能是 planner / modeler / reviewer。')
+    } else if (task.assignee !== 'modeler' && task.writes === true) {
+      push('task-readonly-role-writes', `${field}.writes`, `${task.assignee} 是只读角色，不能有写任务。`)
+    }
+    if (task.writes === true && (!Array.isArray(task.acceptance) || task.acceptance.length === 0)) {
+      push('task-write-needs-acceptance', `${field}.acceptance`, '写任务必须有验收标准（acceptance）。')
+    }
+    for (const tool of task.tools) {
+      const impact = impacts.get(tool)
+      if (catalog.length > 0 && impact === undefined) {
+        push('task-tool-unknown', `${field}.tools`, `计划引用了不存在的工具 ${tool}。`)
+      } else if ((task.assignee === 'planner' || task.assignee === 'reviewer') && impact !== undefined && impact !== 'read') {
+        push('task-role-tool-not-readonly', `${field}.tools`, `${task.assignee} 只能使用只读工具，${tool} 是 ${impact}。`)
+      }
+    }
+  }
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+  const known = new Set(tasks.map((task) => task.id))
+  for (const [index, task] of tasks.entries()) {
+    for (const dependency of task.dependsOn) {
+      if (dependency === task.id) push('task-dep-self', `tasks[${index}].dependsOn`, `任务 ${task.id} 依赖自己。`)
+      else if (!known.has(dependency)) {
+        push('task-dep-missing', `tasks[${index}].dependsOn`, `任务 ${task.id} 依赖的 ${dependency} 不存在。`)
+      }
+    }
+  }
+  const cycle = findDependencyCycle(tasks)
+  if (cycle !== null) {
+    push('task-dep-cycle', 'tasks', `任务依赖成环：${cycle.join(' → ')}。`)
+  }
+  return { ok: issues.length === 0, issues }
+}
+
+/**
+ * 从模型回复解析计划。
+ *
+ * @returns `{ ok:true, plan }` 或 `{ ok:false, error }`
+ */
+export function parsePlanFromText(text, catalog = []) {
+  const object = extractJsonObject(text)
+  if (object === null) {
+    return { ok: false, error: '模型回复里没有找到计划 JSON（需要 goal / tasks / budget 对象）。' }
+  }
+  const plan = normalizePlan(object)
+  const validation = validateClientPlan(plan, catalog)
+  return { ok: true, plan, validation }
+}
+
+/**
+ * DAG 调度器。
+ *
+ * 执行器是**顺序**驱动（一次只跑一个任务的模型 turn），但调度器仍按并发上限
+ * 判定"哪些任务现在可以开始"——单测因此能验证"写任务串行、只读最多 2 路"，
+ * 而不必真的开两个模型 turn。
+ *
+ * @param plan 规范化后的计划
+ * @param options.maxReads 只读任务并发上限，默认 2
+ */
+export function createPlanScheduler(plan, options = {}) {
+  const maxReads = Number.isInteger(options.maxReads) && options.maxReads > 0 ? options.maxReads : 2
+  const tasks = Array.isArray(plan?.tasks) ? plan.tasks : []
+  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const status = new Map(tasks.map((task) => [task.id, 'pending']))
+  const attempts = new Map(tasks.map((task) => [task.id, 0]))
+  let halted = false
+  let escalated = false
+
+  const statusOf = (id) => status.get(id) ?? 'pending'
+
+  const dependentsOf = (id) => tasks.filter((task) => task.dependsOn.includes(id))
+
+  const blockDependents = (id, seen = new Set()) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    for (const dependent of dependentsOf(id)) {
+      if (statusOf(dependent.id) === 'pending') status.set(dependent.id, 'blocked')
+      blockDependents(dependent.id, seen)
+    }
+  }
+
+  const running = () => tasks.filter((task) => statusOf(task.id) === 'running')
+
+  /** 依赖全部 done 的待跑任务（按计划顺序）。 */
+  const readyTasks = () =>
+    tasks.filter(
+      (task) =>
+        statusOf(task.id) === 'pending' &&
+        task.dependsOn.every((dependency) => statusOf(dependency) === 'done'),
+    )
+
+  /**
+   * 现在可以启动的任务（受写串行 / 只读并发上限约束）。
+   * 已停止或已升级为 escalated 时返回空表。
+   */
+  const claimableTasks = () => {
+    if (halted || escalated) return []
+    const active = running()
+    if (active.some((task) => task.writes)) return []
+    const reads = active.filter((task) => !task.writes).length
+    const out = []
+    for (const task of readyTasks()) {
+      if (task.writes) {
+        // 写任务独占：有任何一个在跑都不启动；只取第一条写任务
+        if (active.length === 0 && out.length === 0) out.push(task)
+      } else if (reads + out.length < maxReads) {
+        out.push(task)
+      }
+    }
+    return out
+  }
+
+  /** 计划级状态，供界面与事件使用。 */
+  const planState = () => {
+    if (escalated) return 'escalated'
+    if (halted) return 'halted'
+    if (tasks.every((task) => statusOf(task.id) === 'done')) return 'done'
+    const active = running()
+    if (active.length > 0) return 'running'
+    const pending = tasks.filter((task) => statusOf(task.id) === 'pending')
+    const failed = tasks.filter((task) => statusOf(task.id) === 'failed')
+    if (pending.length === 0) {
+      return failed.length > 0 ? 'paused' : 'done'
+    }
+    if (failed.length > 0 && claimableTasks().length === 0) return 'paused'
+    return claimableTasks().length > 0 ? 'ready' : 'blocked'
+  }
+
+  const canRetry = (id) => statusOf(id) === 'failed' && (attempts.get(id) ?? 0) < 2
+
+  return {
+    statusOf,
+    attemptsOf: (id) => attempts.get(id) ?? 0,
+
+    ready() {
+      return readyTasks()
+    },
+
+    claimable() {
+      return claimableTasks()
+    },
+
+    /** 取下一个要跑的任务（执行器顺序驱动时用）。 */
+    next() {
+      return claimableTasks()[0] ?? null
+    },
+
+    /**
+     * 从服务端快照恢复任务状态。
+     *
+     * 中断时留下的 `running` 回到 `pending`（没有在途 turn 了），其余原样；
+     * 这样刷新后点"继续"能从那一条重跑，而不是永远卡在 running。
+     */
+    adoptTaskStatus(byTask = {}) {
+      for (const [taskId, taskStatus] of Object.entries(byTask)) {
+        if (!status.has(taskId)) continue
+        status.set(taskId, taskStatus === 'running' ? 'pending' : taskStatus)
+      }
+    },
+
+    markRunning(id) {
+      if (!status.has(id)) return false
+      status.set(id, 'running')
+      attempts.set(id, (attempts.get(id) ?? 0) + 1)
+      return true
+    },
+
+    markDone(id) {
+      if (!status.has(id)) return false
+      status.set(id, 'done')
+      return true
+    },
+
+    markFailed(id) {
+      if (!status.has(id)) return false
+      status.set(id, 'failed')
+      blockDependents(id)
+      return true
+    },
+
+    markCancelled(id) {
+      if (!status.has(id)) return false
+      status.set(id, 'cancelled')
+      blockDependents(id)
+      return true
+    },
+
+    /** 失败后重试一次：只有第一次失败可重试（attempts < 2）。 */
+    canRetry,
+
+    retry(id) {
+      if (!canRetry(id)) return false
+      status.set(id, 'pending')
+      return true
+    },
+
+    /** 停止：运行中的任务回到 pending（显式恢复后可重跑），未启动保持 pending。 */
+    halt() {
+      halted = true
+      for (const task of tasks) {
+        if (statusOf(task.id) === 'running') status.set(task.id, 'pending')
+      }
+    },
+
+    resume() {
+      halted = false
+    },
+
+    escalate() {
+      escalated = true
+    },
+
+    isHalted: () => halted,
+    isEscalated: () => escalated,
+
+    /** 计划级状态，供界面与事件使用。 */
+    planState,
+
+    /** 快照（事件 / 调试）。 */
+    snapshot() {
+      return tasks.map((task) => ({
+        id: task.id,
+        assignee: task.assignee,
+        writes: task.writes,
+        status: statusOf(task.id),
+        attempts: attempts.get(task.id) ?? 0,
+      }))
+    },
+
+    /** 计划里所有 modeler 的实现任务（reviewer 只审这些，不审自己）。 */
+    implementationTasks() {
+      return tasks.filter((task) => task.assignee === 'modeler')
+    },
+
+    taskById: (id) => byId.get(id) ?? null,
+  }
+}

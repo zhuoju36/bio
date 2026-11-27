@@ -18,10 +18,14 @@
  * 不给假按钮、不假装能算。
  */
 
-import { NO_TOOLS_TEXT, createAgent } from './agent.js'
+import { NO_TOOLS_TEXT } from './agent.js'
 import { buildToolCatalog, readContext, readToolStatus, resolveContextSource } from './context.js'
 import { subscribeLocale, t } from './i18n.js'
 import { IMPACT_LABELS, summarizeProposal } from './proposal.js'
+import { ROLE_LABELS } from './roles.js'
+import { createSessionRuntime } from './runtime.js'
+import { createSessionClient } from './session-client.js'
+import { postChatStream } from './stream.js'
 import { ASSISTANT_STYLES } from './styles.js'
 
 /** 命令历史：只存用户发过的话，最多 50 条。 */
@@ -113,7 +117,10 @@ function defaultGetSelection() {
  * 无参调用就是生产面板；测试用参数注入假 `chat` / `getTools` / `storage` /
  * `readStatus`，因此 DOM 断言不需要网络、也不需要浏览器。
  *
- * @param options.chat `(request, signal) => Promise<reply>`，缺省 POST `/api/ai/chat`
+ * @param options.chat 旧的非流式注入 `(request, signal) => Promise<reply>`（测试 / 旧宿主）；
+ *   给了它时不走 `/api/ai/chat/stream`，流式特性（逐字、停止）退化为整段返回。
+ * @param options.streamChat 流式注入 `(request, {signal, onDelta}) => Promise<reply>`
+ * @param options.session 会话客户端注入（默认 `/api/ai/session` + localStorage）
  * @param options.getTools `() => tools | null`，缺省读 `window.__draftTools`
  * @param options.resolveSource `() => 结构数据源 | undefined`
  * @param options.getWorkspace `() => WorkspaceInfo | null`，放进工作区 chip
@@ -130,7 +137,9 @@ function defaultGetSelection() {
  *   写清路径——不给假按钮。
  */
 export function createAssistantPanel(options = {}) {
-  const chatImpl = typeof options.chat === 'function' ? options.chat : postChat
+  const chatImpl = typeof options.chat === 'function' ? options.chat : null
+  const streamChatOption = typeof options.streamChat === 'function' ? options.streamChat : null
+  const sessionOption = options.session ?? null
   const getTools = typeof options.getTools === 'function' ? options.getTools : defaultGetTools
   const resolveSource =
     typeof options.resolveSource === 'function'
@@ -182,12 +191,28 @@ export function createAssistantPanel(options = {}) {
       const storageImpl = storage ?? createMemoryStorage()
       const abort = new AbortController()
       let disposed = false
+      /** 有 turn 在跑（不是"输入框禁用"）：运行中输入走队列，按钮变"停止"。 */
       let busy = false
       let history = []
       let pendingProposal = null
       let catalog = []
       let fallbackSnapshot = null
       let commands = loadCommands()
+      /** 默认入队模式：followup（结束后发送）/ steer（下步注入）。 */
+      let composeMode = 'followup'
+      /** 发送序号：状态探测期间点「停止」会让这一次发送作废，不再起 turn。 */
+      let sendToken = 0
+      /** 正在流式输出的气泡；新 step 时清空，避免正文从一个工具断点继续拼。 */
+      let streamRow = null
+      let streamBubble = null
+      let streamText = ''
+      /** 计划面板的草稿（可编辑）与状态。 */
+      let planDraft = null
+      let planStatusValue = null
+      let planReviewValue = null
+      let planIssuesValue = []
+      /** 结果复核历史（每轮 verdict/findings），计划面板里留一份可审计的摘要。 */
+      let reviewLog = []
       let recallIndex = -1
       let recallDraft = ''
       /** 最近一次上下文快照：切语言时用它重画 chips（不重新读宿主状态）。 */
@@ -267,7 +292,26 @@ export function createAssistantPanel(options = {}) {
       const unreadDot = el('span', 'bio-ai-state-unread is-hidden')
       stateButton.append(stateSpinner, stateText, unreadDot)
 
-      form.append(input, chips, slashHint, stateButton)
+      /*
+       * 入队模式切换：running 时提交的指令默认 followup（结束后发送），
+       * 点一下变 steer（下步注入）。只影响**下一条**提交。
+       */
+      const planModeButton = el('button', 'bio-ai-planmode-btn', '计划模式')
+      planModeButton.type = 'button'
+      planModeButton.dataset['act'] = 'plan-mode'
+      planModeButton.title = '先产出计划并审批，批准前不执行任何写入'
+      const modeButton = el('button', 'bio-ai-mode-btn', '结束后发送')
+      modeButton.type = 'button'
+      modeButton.dataset['act'] = 'queue-mode-default'
+      modeButton.title = 'running 中提交的指令：结束后发送（默认）；点一下改为下一步注入'
+      const sendButton = el('button', 'bio-ai-send-btn', '发送')
+      // type=button：Enter 触发的**隐式表单提交**不应被当成"点了发送按钮"
+      // （running 时点击=停止；若用 submit，Enter 会误触停止）。
+      sendButton.type = 'button'
+      sendButton.dataset['act'] = 'send'
+      sendButton.setAttribute('aria-label', '发送（运行中为停止）')
+
+      form.append(input, chips, slashHint, planModeButton, modeButton, sendButton, stateButton)
 
       /* ────────────────────── 2. 提案卡 ────────────────────── */
 
@@ -311,19 +355,99 @@ export function createAssistantPanel(options = {}) {
       const closeButton = el('button', 'bio-ai-head-btn', '收起 ▾')
       closeButton.type = 'button'
       drawerHead.append(drawerTitle, legend, statusLabel, spacer, modelLabel, clearButton, closeButton)
+      // 队列条：running 中输入不阻塞，但用户必须能看到"排了几条、怎么发"。
+      const queueBar = el('div', 'bio-ai-queue is-hidden')
+      const queueSummary = el('div', 'bio-ai-queue-summary', '')
+      const queueList = el('div', 'bio-ai-queue-list')
+      queueBar.append(queueSummary, queueList)
+
       const drawerBody = el('div', 'bio-ai-drawer-body')
       const chatLog = el('div', 'bio-ai-chat')
       const contextPane = el('aside', 'bio-ai-ctx')
       drawerBody.append(chatLog, contextPane)
-      drawer.append(drawerHead, drawerBody)
+      drawer.append(drawerHead, queueBar, drawerBody)
 
-      root.append(form, proposalCard, drawer)
+      /* ────────────────────── 2.5 计划面板 ────────────────────── */
+      //
+      // 计划是"先审批后执行"的核心界面：任务/依赖/指派/工具白名单可编辑，
+      // 批准、退回、恢复、退出都从这里发起。它画在抽屉上方（同样 fixed），
+      // 不遮住输入条。
+      const planCard = el('div', 'bio-ai-plan is-hidden')
+      planCard.dataset['role'] = 'plan'
+      planCard.setAttribute('role', 'dialog')
+      planCard.setAttribute('aria-label', '计划待审批')
+      const planHead = el('div', 'bio-ai-plan-head')
+      const planTitle = el('span', 'bio-ai-plan-title', '计划')
+      const planStatusChip = el('span', 'bio-ai-plan-status', '待审批')
+      planHead.append(planTitle, planStatusChip)
+      const planGoal = el('input', 'bio-ai-plan-goal')
+      planGoal.type = 'text'
+      planGoal.placeholder = '计划目标'
+      planGoal.dataset['field'] = 'goal'
+      const planReview = el('div', 'bio-ai-plan-review is-hidden', '')
+      const planReviews = el('div', 'bio-ai-plan-reviews is-hidden', '')
+      const planTasks = el('div', 'bio-ai-plan-tasks', '')
+      const planIssues = el('div', 'bio-ai-plan-issues is-hidden', '')
+      const planActs = el('div', 'bio-ai-plan-acts')
+      const approvePlanButton = el('button', 'bio-ai-btn is-primary', '批准并执行')
+      approvePlanButton.type = 'button'
+      approvePlanButton.dataset['act'] = 'plan-approve'
+      const returnPlanButton = el('button', 'bio-ai-btn', '退回')
+      returnPlanButton.type = 'button'
+      returnPlanButton.dataset['act'] = 'plan-return'
+      const resumePlanButton = el('button', 'bio-ai-btn', '继续')
+      resumePlanButton.type = 'button'
+      resumePlanButton.dataset['act'] = 'plan-resume'
+      const exitPlanButton = el('button', 'bio-ai-btn is-ghost', '退出协作')
+      exitPlanButton.type = 'button'
+      exitPlanButton.dataset['act'] = 'plan-exit'
+      const returnReason = el('input', 'bio-ai-plan-reason')
+      returnReason.type = 'text'
+      returnReason.placeholder = '退回原因（必填：说明要改哪一条）'
+      returnReason.dataset['role'] = 'plan-return-reason'
+      planActs.append(approvePlanButton, returnPlanButton, resumePlanButton, exitPlanButton)
+      planCard.append(planHead, planGoal, planReview, planReviews, planTasks, planIssues, returnReason, planActs)
+
+      root.append(form, proposalCard, drawer, planCard)
       container.append(root)
 
-      const agent = createAgent({
-        chat: (request) => chatImpl(request, abort.signal),
+      const sessionClient =
+        sessionOption ??
+        createSessionClient({
+          fetch: fetchImpl ?? null,
+          storage: storageImpl,
+          onError: () => {
+            // 会话是可选的持久化能力：失败不打断本地工作（不弹错误）
+          },
+        })
+
+      /** 流式对话：默认走 `/api/ai/chat/stream`；旧注入的 chat 退化为整段返回。 */
+      const streamChatImpl = async (request, streamOptions = {}) => {
+        if (streamChatOption !== null) return streamChatOption(request, streamOptions)
+        if (chatImpl !== null) return chatImpl(request, abort.signal)
+        const body = {
+          messages: request.messages,
+          ...(request.tools === undefined ? {} : { tools: request.tools }),
+          ...(request.role === undefined ? {} : { role: request.role }),
+          ...(sessionClient.id === null ? {} : { sessionId: sessionClient.id }),
+        }
+        return postChatStream(body, {
+          ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
+          ...(streamOptions.signal === undefined ? {} : { signal: streamOptions.signal }),
+          onEvent: (event) => {
+            if (event.type === 'delta' && typeof event.text === 'string') {
+              streamOptions.onDelta?.(event.text)
+            }
+          },
+        })
+      }
+
+      const runtime = createSessionRuntime({
+        streamChat: streamChatImpl,
         getTools,
+        session: sessionClient,
         onConfirm: askConfirm,
+        onEvent: (event) => handleRuntimeEvent(event),
       })
 
       /* ────────────────────── 小工具 ────────────────────── */
@@ -474,11 +598,97 @@ export function createAssistantPanel(options = {}) {
         renderBarState()
       }
 
-      /** busy 时禁用输入框：既是视觉反馈，也堵住重复发送。 */
+      /**
+       * 运行态：**输入框保持可用**（运行中提交进队列是本次改造的核心）；
+       * 发送按钮变「停止」，点它才打断当前 turn。
+       */
       const setInputBusy = (value) => {
         busy = value
-        input.disabled = value
+        input.disabled = false
         input.setAttribute('aria-busy', value ? 'true' : 'false')
+        sendButton.textContent = value ? '停止' : '发送'
+        sendButton.dataset['act'] = value ? 'stop' : 'send'
+        sendButton.className = value ? 'bio-ai-send-btn is-stop' : 'bio-ai-send-btn'
+        sendButton.setAttribute('aria-label', value ? '停止当前 turn（已执行的写不会回滚）' : '发送')
+      }
+
+      /* ────────────────────── 排队 / 发送按钮 ────────────────────── */
+
+      /** 入队模式按钮的文案：显示"下一条会怎么发"。 */
+      const renderComposeMode = () => {
+        modeButton.textContent = composeMode === 'steer' ? '下一步注入' : '结束后发送'
+        modeButton.className =
+          composeMode === 'steer' ? 'bio-ai-mode-btn is-steer' : 'bio-ai-mode-btn'
+        modeButton.title =
+          composeMode === 'steer'
+            ? 'running 中提交的指令将在下一个 step 边界注入'
+            : 'running 中提交的指令将在当前 turn 结束后作为新 turn 发送'
+      }
+
+      /**
+       * 画队列条。每条可改内容、切模式、置顶、删除；摘要固定一句话说明
+       * "排了几条、几条下步注入、几条结束后发送"。
+       */
+      const renderQueue = (items, summary) => {
+        const list = Array.isArray(items) ? items : []
+        renderComposeMode()
+        if (list.length === 0) {
+          setHidden(queueBar, true)
+          queueList.replaceChildren()
+          return
+        }
+        setHidden(queueBar, false)
+        const steer = summary?.steer ?? list.filter((item) => item.mode === 'steer').length
+        const followup = summary?.followup ?? list.length - steer
+        queueSummary.textContent = `排队 ${list.length} 条（${steer} 条下步注入 / ${followup} 条结束后发送）`
+        queueList.replaceChildren()
+        for (const item of list) {
+          const row = el('div', 'bio-ai-queue-item')
+          row.dataset['queueId'] = item.id
+          const modeToggle = el(
+            'button',
+            item.mode === 'steer' ? 'bio-ai-queue-mode is-steer' : 'bio-ai-queue-mode',
+            item.mode === 'steer' ? '下步注入' : '结束后发送',
+          )
+          modeToggle.type = 'button'
+          modeToggle.dataset['act'] = 'queue-mode'
+          modeToggle.addEventListener('click', () => {
+            runtime.queue.setMode(item.id, item.mode === 'steer' ? 'followup' : 'steer')
+          })
+          const content = el('input', 'bio-ai-queue-text')
+          content.type = 'text'
+          content.value = item.content
+          content.dataset['role'] = 'queue-content'
+          content.addEventListener('change', () => {
+            runtime.queue.update(item.id, { content: content.value })
+          })
+          const up = el('button', 'bio-ai-queue-act', '置顶')
+          up.type = 'button'
+          up.dataset['act'] = 'queue-up'
+          up.addEventListener('click', () => runtime.queue.moveTop(item.id))
+          const remove = el('button', 'bio-ai-queue-act is-warn', '删除')
+          remove.type = 'button'
+          remove.dataset['act'] = 'queue-del'
+          remove.addEventListener('click', () => runtime.queue.remove(item.id))
+          row.append(modeToggle, content, up, remove)
+          queueList.append(row)
+        }
+      }
+
+      /** 运行中把输入送进队列；空闲时真正开一轮。 */
+      const enqueueOrSend = async (text) => {
+        const mode = composeMode
+        const result = await runtime.submit(text, mode)
+        if (result.status === 'queued') {
+          input.value = ''
+          resetRecall()
+          setStatus(
+            mode === 'steer'
+              ? '已排队：下一步注入（step 边界）'
+              : '已排队：当前 turn 结束后发送',
+          )
+          setBar('busy', t('ai.state.thinking'))
+        }
       }
 
       /* ────────────────────── 上下文 chip / 右栏 ────────────────────── */
@@ -770,33 +980,601 @@ export function createAssistantPanel(options = {}) {
         input.value = commands[recallIndex] ?? ''
       }
 
-      /* ────────────────────── 发送 / 应用 / 取消 ────────────────────── */
+      /* ────────────────────── 发送 / 停止 / 队列 / 计划 ────────────────────── */
 
-      const handleEvent = (progress) => {
+      const PLAN_STATUS_TEXT = {
+        proposed: '待审批',
+        returned: '已退回',
+        approved: '已批准',
+        running: '执行中',
+        paused: '已暂停',
+        halted: '已停止',
+        escalated: '需裁决',
+        done: '已完成',
+      }
+
+      /** 运行/协作中的提示行（不冒充模型原话）。 */
+      const appendNotice = (text, kind = '') => {
+        if (typeof text !== 'string' || text === '') return null
+        const row = el('div', `bio-ai-notice ${kind}`.trim(), text)
+        appendChat(row)
+        markUnread()
+        return row
+      }
+
+      const appendRoleLine = (role, taskId) => {
+        const label = ROLE_LABELS[role] ?? role
+        const text = taskId === undefined ? `${label}（${role}）开始` : `${label}（${role}）· ${taskId}`
+        const row = el('div', 'bio-ai-role-line', text)
+        row.dataset['role'] = 'role-line'
+        appendChat(row)
+        markUnread()
+      }
+
+      const appendSteer = (text) => {
+        const row = el('div', 'bio-ai-msg is-steer')
+        row.append(el('div', 'bio-ai-av is-me', '我'))
+        row.append(el('div', 'bio-ai-bubble', `（用户中途补充）${text}`))
+        appendChat(row)
+        markUnread()
+      }
+
+      const appendTaskLine = (progress) => {
+        const task = (runtime.plan?.tasks ?? []).find((candidate) => candidate.id === progress.taskId)
+        const label = task?.title ?? progress.taskId
+        const row = el(
+          'div',
+          `bio-ai-task-line${progress.status === 'failed' ? ' is-warn' : progress.status === 'done' ? ' is-ok' : ''}`,
+          `${progress.taskId} ${label}：${progress.status}${progress.note === undefined ? '' : `（${progress.note}）`}`,
+        )
+        appendChat(row)
+        markUnread()
+      }
+
+      const appendReview = (progress) => {
+        const verdict = progress.verdict ?? (progress.review?.verdict ?? '无法判定')
+        const round = progress.round === undefined ? '' : `第 ${progress.round} 轮`
+        const row = el(
+          'div',
+          `bio-ai-review${verdict === 'pass' ? ' is-ok' : verdict === 'reject' ? ' is-error' : ' is-warn'}`,
+        )
+        row.append(el('div', 'bio-ai-review-head', `复核 ${round}：${verdict}`))
+        const findings = progress.findings ?? progress.review?.findings ?? []
+        for (const finding of findings) {
+          row.append(
+            el('div', 'bio-ai-review-finding', `[${finding.severity}] ${finding.problem} → ${finding.requiredFix}`),
+          )
+        }
+        appendChat(row)
+        markUnread()
+      }
+
+      const appendMailbox = (progress) => {
+        const row = el(
+          'div',
+          'bio-ai-mail',
+          `邮箱 ${progress.from} → ${progress.to}（${progress.kind}）：${progress.summary ?? ''}`,
+        )
+        appendChat(row)
+      }
+
+      /* ── 流式正文 ── */
+
+      const resetStream = () => {
+        streamRow = null
+        streamBubble = null
+        streamText = ''
+      }
+
+      const ensureStreamBubble = (role) => {
+        if (streamBubble !== null) return streamBubble
+        const row = el('div', 'bio-ai-msg')
+        const avatarText = role === 'planner' ? '◇' : role === 'reviewer' ? '✓' : role === 'modeler' ? '◆' : '✦'
+        row.append(el('div', 'bio-ai-av is-ai', avatarText))
+        const bubble = el('div', 'bio-ai-bubble')
+        row.append(bubble)
+        appendChat(row)
+        streamRow = row
+        streamBubble = bubble
+        streamText = ''
+        return bubble
+      }
+
+      const appendDelta = (text, role) => {
+        if (typeof text !== 'string' || text === '') return
+        const bubble = ensureStreamBubble(role)
+        streamText += text
+        bubble.textContent = streamText
+        assistantTextSeen = true
+        markUnread()
+        scrollChat()
+      }
+
+      const finalizeAssistant = (text, role) => {
+        if (typeof text !== 'string' || text === '') {
+          resetStream()
+          return
+        }
+        if (streamBubble !== null) {
+          if (streamText !== text) streamBubble.textContent = text
+        } else {
+          const row = appendAssistant(text)
+          if (row !== null && role !== undefined) {
+            row.dataset['role'] = role
+          }
+        }
+        assistantTextSeen = true
+        resetStream()
+        markUnread()
+      }
+
+      /* ── 计划面板 ── */
+
+      const planEditable = () =>
+        planStatusValue === 'proposed' ||
+        planStatusValue === 'returned' ||
+        planStatusValue === 'halted' ||
+        planStatusValue === 'paused'
+
+      const setPlanDraft = (plan, status) => {
+        if (plan === null || plan === undefined) {
+          planDraft = null
+        } else {
+          planDraft = structuredClone(plan)
+        }
+        if (status !== undefined) planStatusValue = status
+        renderPlan()
+      }
+
+      const renderPlan = () => {
+        if (planDraft === null) {
+          setHidden(planCard, true)
+          return
+        }
+        setHidden(planCard, false)
+        planStatusChip.textContent = PLAN_STATUS_TEXT[planStatusValue] ?? String(planStatusValue ?? '')
+        planStatusChip.className = `bio-ai-plan-status is-${planStatusValue ?? 'unknown'}`
+        planGoal.value = planDraft.goal ?? ''
+        planGoal.disabled = !planEditable()
+
+        if (planReviewValue !== null) {
+          setHidden(planReview, false)
+          if (planReviewValue.ok === false) {
+            planReview.textContent = `reviewer 复核：无法判定（${planReviewValue.error ?? '输出不是 verdict JSON'}）`
+          } else {
+            const findings = Array.isArray(planReviewValue.findings) ? planReviewValue.findings : []
+            planReview.textContent =
+              `reviewer 复核：${planReviewValue.verdict}` +
+              (findings.length === 0 ? '' : `；${findings.map((item) => item.problem).join('；')}`)
+          }
+        } else {
+          setHidden(planReview, true)
+        }
+
+        if (reviewLog.length === 0) {
+          setHidden(planReviews, true)
+          planReviews.replaceChildren()
+        } else {
+          setHidden(planReviews, false)
+          planReviews.replaceChildren()
+          for (const entry of reviewLog) {
+            const line = el(
+              'div',
+              `bio-ai-plan-review-round is-${entry.verdict}`,
+              `结果复核 第 ${entry.round} 轮：${entry.verdict}` +
+                (entry.findings.length === 0
+                  ? ''
+                  : `；${entry.findings.map((finding) => finding.problem).join('；')}`),
+            )
+            planReviews.append(line)
+          }
+        }
+
+        planTasks.replaceChildren()
+        for (const [index, task] of (planDraft.tasks ?? []).entries()) {
+          const row = el('div', 'bio-ai-plan-task')
+          row.dataset['taskId'] = task.id
+          const title = el('input', 'bio-ai-plan-field is-title')
+          title.type = 'text'
+          title.value = task.title ?? ''
+          title.dataset['field'] = 'title'
+          title.disabled = !planEditable()
+          title.addEventListener('input', () => {
+            task.title = title.value
+          })
+          const assignee = el('select', 'bio-ai-plan-field is-role')
+          assignee.dataset['field'] = 'assignee'
+          for (const role of ['planner', 'modeler', 'reviewer']) {
+            const option = el('option', '', ROLE_LABELS[role] ?? role)
+            option.value = role
+            if (task.assignee === role) option.selected = true
+            assignee.append(option)
+          }
+          assignee.disabled = !planEditable()
+          assignee.addEventListener('change', () => {
+            task.assignee = assignee.value
+            renderPlan()
+          })
+          const deps = el('input', 'bio-ai-plan-field is-deps')
+          deps.type = 'text'
+          deps.value = (task.dependsOn ?? []).join(', ')
+          deps.placeholder = '依赖（逗号分隔）'
+          deps.dataset['field'] = 'dependsOn'
+          deps.disabled = !planEditable()
+          deps.addEventListener('input', () => {
+            task.dependsOn = deps.value
+              .split(/[,，;；]/)
+              .map((part) => part.trim())
+              .filter((part) => part !== '')
+          })
+          const writesLabel = el('label', 'bio-ai-plan-writes')
+          const writes = el('input', '')
+          writes.type = 'checkbox'
+          writes.checked = task.writes === true
+          writes.disabled = !planEditable()
+          writes.addEventListener('change', () => {
+            task.writes = writes.checked
+          })
+          writesLabel.append(writes, el('span', '', '写'))
+          const tools = el('input', 'bio-ai-plan-field is-tools')
+          tools.type = 'text'
+          tools.value = (task.tools ?? []).join(', ')
+          tools.placeholder = '工具（逗号分隔）'
+          tools.dataset['field'] = 'tools'
+          tools.disabled = !planEditable()
+          tools.addEventListener('input', () => {
+            task.tools = tools.value
+              .split(/[,，;；]/)
+              .map((part) => part.trim())
+              .filter((part) => part !== '')
+          })
+          const acceptance = el('input', 'bio-ai-plan-field is-acceptance')
+          acceptance.type = 'text'
+          acceptance.value = (task.acceptance ?? []).join('；')
+          acceptance.placeholder = '验收（分号分隔）'
+          acceptance.dataset['field'] = 'acceptance'
+          acceptance.disabled = !planEditable()
+          acceptance.addEventListener('input', () => {
+            task.acceptance = acceptance.value
+              .split(/[;；]/)
+              .map((part) => part.trim())
+              .filter((part) => part !== '')
+          })
+          const status = runtime.tasks[task.id] ?? 'pending'
+          row.append(
+            el('span', 'bio-ai-plan-index', `${index + 1}.`),
+            title,
+            assignee,
+            deps,
+            writesLabel,
+            tools,
+            acceptance,
+            el('span', `bio-ai-plan-taskstatus is-${status}`, status),
+          )
+          planTasks.append(row)
+        }
+
+        const issues = Array.isArray(planIssuesValue) ? planIssuesValue : []
+        if (issues.length === 0) {
+          setHidden(planIssues, true)
+          planIssues.replaceChildren()
+        } else {
+          setHidden(planIssues, false)
+          planIssues.replaceChildren()
+          for (const issue of issues) {
+            planIssues.append(
+              el('div', 'bio-ai-plan-issue', `${issue.field ?? ''}：${issue.message ?? issue.code ?? '问题'}`),
+            )
+          }
+        }
+
+        approvePlanButton.disabled = !planEditable()
+        returnPlanButton.disabled = !planEditable()
+        returnReason.disabled = !planEditable()
+        resumePlanButton.disabled = !(planStatusValue === 'halted' || planStatusValue === 'paused')
+        if (planStatusValue === 'done') {
+          approvePlanButton.disabled = true
+          returnPlanButton.disabled = true
+          returnReason.disabled = true
+        }
+      }
+
+      const approvePlanFromPanel = async () => {
+        if (planDraft === null) return
+        setStatus('执行计划…')
+        setBar('busy', t('ai.state.executing'))
+        try {
+          const result = await runtime.approvePlan(planDraft)
+          if (result !== null && result !== undefined && result.ok === false && result.error !== undefined) {
+            appendError(String(result.error))
+          }
+        } catch (error) {
+          appendError(messageOf(error))
+        } finally {
+          refreshContext()
+        }
+      }
+
+      const returnPlanFromPanel = async () => {
+        const reason = returnReason.value.trim()
+        if (reason === '') {
+          appendError('退回计划必须写原因：说明要改哪一条、改成什么。')
+          return
+        }
+        const result = await runtime.returnPlan(reason)
+        if (result.ok !== true) appendError(result.error ?? '退回失败')
+        returnReason.value = ''
+        refreshContext()
+      }
+
+      const resumePlanFromPanel = async () => {
+        setStatus('恢复计划…')
+        setBar('busy', t('ai.state.executing'))
+        const result = await runtime.resumePlan()
+        if (result.ok !== true) appendError(result.error ?? '恢复失败')
+        refreshContext()
+      }
+
+      const exitPlanFromPanel = () => {
+        runtime.dismissPlan()
+        planDraft = null
+        planStatusValue = null
+        planReviewValue = null
+        planIssuesValue = []
+        renderPlan()
+        setStatus('已退出协作')
+      }
+
+      /* ── 恢复会话 ── */
+
+      const renderRestored = (progress) => {
+        chatLog.replaceChildren()
+        resetStream()
+        const messages = Array.isArray(progress.messages) ? progress.messages : []
+        for (const message of messages) {
+          if (typeof message.content !== 'string' || message.content === '') continue
+          appendBubble(message.role === 'user' ? 'user' : 'assistant', message.content)
+        }
+        if (progress.plan !== undefined && progress.plan !== null) {
+          planDraft = structuredClone(progress.plan)
+          planStatusValue = progress.planStatus ?? null
+          planReviewValue = null
+          planIssuesValue = []
+          reviewLog = []
+          renderPlan()
+        }
+        setStatus('已恢复上次会话')
+      }
+
+      /* ── 运行时事件 → 界面 ── */
+
+      const handleRuntimeEvent = (progress) => {
         if (disposed || progress === null || typeof progress !== 'object') return
         switch (progress.type) {
+          case 'status':
+            setInputBusy(progress.status === 'running' || progress.status === 'stopped')
+            break
+          case 'turn_started':
+            if (progress.role === undefined || progress.role === 'planner') {
+              if (typeof progress.text === 'string' && progress.text !== '') appendUser(progress.text)
+            }
+            openDrawer()
+            setInputBusy(true)
+            resetStream()
+            toolCount = 0
+            assistantTextSeen = false
+            setStatus(progress.role === undefined ? '思考中…' : `${ROLE_LABELS[progress.role] ?? progress.role}…`)
+            setBar('busy', t('ai.state.thinking'))
+            break
+          case 'role_started':
+            appendRoleLine(progress.role, progress.taskId)
+            setStatus(`${ROLE_LABELS[progress.role] ?? progress.role}工作中…`)
+            break
+          case 'role_finished':
+            break
           case 'step':
             setStatus('思考中…')
             setBar('busy', t('ai.state.thinking'))
             break
+          case 'delta':
+            // planner / reviewer 的输出是结构化 JSON（计划 / verdict），
+            // 属于协议而非给用户读的话：计划与复核结论由面板呈现，
+            // 不把原始 JSON 倒进对话区。
+            if (progress.role === 'planner' || progress.role === 'reviewer') break
+            appendDelta(progress.text, progress.role)
+            break
+          case 'steer':
+            appendSteer(progress.text)
+            break
+          case 'tool_started':
+            break
           case 'tool':
+            resetStream()
             appendTool(progress)
             toolCount += 1
-            // 工具行本身就是反馈；折叠条同步成"执行工具…"，不展开也知道在干活
             setBar('busy', t('ai.state.tool'))
+            refreshContext()
             break
-          case 'assistant': {
-            const text = typeof progress.text === 'string' ? progress.text : ''
-            if (text !== '') assistantTextSeen = true
-            appendAssistant(text)
-            markUnread()
-            break
-          }
           case 'proposal':
-            showProposal(progress.proposal)
+            if (progress.autoApplied === true) {
+              appendNotice(
+                `计划已批准，自动应用：${progress.proposal?.name ?? '变更'}（仍可在应用内撤销）`,
+                'is-plan',
+              )
+            } else {
+              showProposal(progress.proposal)
+            }
+            break
+          case 'proposal_discarded':
+            clearProposalCard()
+            appendNotice('提案已丢弃：停止后没有执行这次变更。', 'is-stopped')
             break
           case 'confirm':
             openDrawer()
+            break
+          case 'assistant':
+            if (progress.role === 'planner' || progress.role === 'reviewer') {
+              resetStream()
+              break
+            }
+            finalizeAssistant(progress.text, progress.role)
+            break
+          case 'turn_waiting':
+            setStatus('等待确认：模型与结果都还没变')
+            setBar('waiting', t('ai.state.waiting'))
+            break
+          case 'turn_finished':
+            setInputBusy(false)
+            if (progress.status === 'done' || progress.status === 'limit') {
+              if (!assistantTextSeen) {
+                appendAssistant(
+                  toolCount > 0 ? t('ai.done.tools', { count: toolCount }) : t('ai.done.plain'),
+                  { marker: true },
+                )
+              }
+              setStatus(progress.status === 'limit' ? '已达到单轮工具调用上限' : '就绪')
+              setBar('done', t('ai.state.done'))
+            }
+            refreshContext()
+            break
+          case 'stopped':
+            clearProposalCard()
+            appendNotice(
+              typeof progress.text === 'string' ? progress.text : '已停止。',
+              'is-stopped',
+            )
+            setInputBusy(false)
+            setStatus('已停止')
+            setBar('done', '已停止')
+            if (progress.planStatus === 'halted') {
+              appendNotice('计划已停止（halted）。未启动任务保持 pending，可以「继续」或「退出协作」。', 'is-warn')
+            }
+            refreshContext()
+            break
+          case 'queue_changed':
+            renderQueue(progress.items, progress.summary)
+            break
+          case 'plan_proposed':
+            planDraft = structuredClone(progress.plan)
+            planStatusValue = 'proposed'
+            planReviewValue = null
+            planIssuesValue = []
+            reviewLog = []
+            renderPlan()
+            planModeButton.className = 'bio-ai-planmode-btn'
+            planModeButton.textContent = '计划模式'
+            planModeButton.title = '先产出计划并审批，批准前不执行任何写入'
+            setStatus('计划待审批：批准前不会执行任何写入')
+            setBar('waiting', '计划待审批')
+            break
+          case 'plan_review':
+            planReviewValue = progress.review
+            renderPlan()
+            break
+          case 'plan_invalid':
+            planIssuesValue = Array.isArray(progress.issues) ? progress.issues : []
+            renderPlan()
+            appendError(progress.error ?? '计划没有通过校验')
+            break
+          case 'plan_approved':
+            planDraft = runtime.planCopy()
+            planStatusValue = 'approved'
+            appendNotice('计划已批准，开始执行（写任务串行，不可逆操作仍逐条确认）。', 'is-plan')
+            renderPlan()
+            break
+          case 'plan_status':
+            if (progress.status !== undefined) planStatusValue = progress.status
+            if (planDraft === null && runtime.plan !== null) planDraft = runtime.planCopy()
+            renderPlan()
+            if (progress.status === 'halted' || progress.status === 'paused') {
+              appendNotice(
+                `计划${PLAN_STATUS_TEXT[progress.status] ?? progress.status}${progress.reason === undefined ? '' : `：${progress.reason}`}`,
+                'is-warn',
+              )
+              setInputBusy(false)
+              setBar('waiting', '计划已暂停')
+            }
+            break
+          case 'task_changed':
+            if (progress.plan !== undefined && planDraft === null) planDraft = runtime.planCopy()
+            renderPlan()
+            break
+          case 'review_verdict':
+            if (progress.stage === 'plan') break
+            reviewLog = [
+              ...reviewLog,
+              {
+                round: progress.round ?? reviewLog.length + 1,
+                verdict: progress.verdict ?? 'unknown',
+                findings: Array.isArray(progress.findings) ? progress.findings : [],
+              },
+            ]
+            appendReview(progress)
+            renderPlan()
+            break
+          case 'repair_started':
+            appendNotice(
+              `复核第 ${progress.round} 轮未通过，已生成修复任务 ${progress.taskId} 交 modeler。`,
+              'is-warn',
+            )
+            break
+          case 'plan_paused':
+            appendNotice(`计划已暂停：${progress.reason ?? '任务失败'}`, 'is-warn')
+            setStatus('计划已暂停')
+            setBar('failed', '计划已暂停')
+            break
+          case 'plan_escalated':
+            appendNotice(`计划升级，需要你裁决：${progress.reason ?? ''}`, 'is-error')
+            setStatus('计划需要裁决')
+            setBar('failed', '计划需裁决')
+            break
+          case 'plan_done':
+            appendNotice(progress.summary ?? '计划已完成。', 'is-done')
+            setStatus('计划已完成')
+            setBar('done', t('ai.state.done'))
+            break
+          case 'plan_returned':
+            planStatusValue = 'returned'
+            appendNotice(`计划已退回：${progress.reason ?? ''}`, 'is-warn')
+            renderPlan()
+            break
+          case 'plan_resumed':
+            planStatusValue = 'approved'
+            appendNotice('计划已恢复，从未完成的任务继续。', 'is-plan')
+            renderPlan()
+            break
+          case 'plan_dismissed':
+            planDraft = null
+            planStatusValue = null
+            planReviewValue = null
+            renderPlan()
+            break
+          case 'restored':
+            renderRestored(progress)
+            break
+          case 'interrupted':
+            appendNotice(
+              '上次 turn 被中断（刷新 / 关闭页面或进程重启）；消息与计划已从服务端恢复。',
+              'is-interrupted',
+            )
+            break
+          case 'mailbox':
+            appendMailbox(progress)
+            break
+          case 'session_error':
+            // 会话落盘失败不打断对话；只在控制台留痕，界面不冒充"已保存"。
+            if (typeof console !== 'undefined' && typeof console.debug === 'function') {
+              console.debug('[bio-ai] 会话事件写入失败', progress.message)
+            }
+            break
+          case 'control_noop':
+            appendNotice(progress.message ?? '当前没有运行中的任务。', 'is-warn')
+            break
+          case 'plan_error':
+            appendError(progress.error ?? '计划解析失败')
+            break
+          case 'error':
+            appendError(progress.message ?? 'AI 出错')
             break
           case 'no-tools':
             appendError(NO_TOOLS_TEXT)
@@ -806,39 +1584,7 @@ export function createAssistantPanel(options = {}) {
         }
       }
 
-      const handleResult = (result) => {
-        if (result === null || result === undefined) return
-        if (result.status === 'proposal') {
-          setStatus('等待确认：模型与结果都还没变')
-          setBar('waiting', t('ai.state.waiting'))
-          return
-        }
-        if (result.status === 'no-tools') {
-          setStatus('没有可调用的工具')
-          if (barKind !== 'failed') setBar('failed', t('ai.state.failed'))
-          return
-        }
-        if (Array.isArray(result.messages) && result.messages.length > 0) {
-          // 下一轮只带对话（去掉系统提示词与工具过程），避免上下文越滚越大
-          history = result.messages
-            .filter((message) => message.role === 'user' || message.role === 'assistant')
-            .map(({ role, content }) => ({ role, content: content ?? '' }))
-        }
-        /*
-         * 模型只调工具、正文为空时的兜底完成标记。
-         *
-         * 这就是"发送后没反应"最常见的形状：工具行有了，模型却没说话。
-         * 不伪造回复，只明确告诉用户"这轮结束了、调了几次工具"。
-         */
-        if (result.status === 'done' && !assistantTextSeen) {
-          appendAssistant(
-            toolCount > 0 ? t('ai.done.tools', { count: toolCount }) : t('ai.done.plain'),
-            { marker: true },
-          )
-        }
-        setStatus(result.status === 'limit' ? '已达到单轮工具调用上限' : '就绪')
-        setBar('done', t('ai.state.done'))
-      }
+      /* ── 发送 / 停止 ── */
 
       /**
        * 发送前探测 AI 状态。
@@ -880,55 +1626,64 @@ export function createAssistantPanel(options = {}) {
             ? {}
             : { action: { label: t('ai.send.open-settings'), run: () => openSettings('plugin.bio-plugin-ai') } }),
         })
-        // appendError 会把 status 设成原文；再补上"去哪里填"的完整提示（悬停可读）
         setStatus(reason)
         statusLabel.title = `${reason}\n${hint}`
-        // 输入框保留原文：用户去填好 Key 回来可以直接重发
         focusInput()
       }
 
       const send = async () => {
-        if (busy) return
         if (pendingProposal !== null) {
           await applyProposal()
           return
         }
         const text = input.value.trim()
         if (text === '') return
-
-        // 先展开抽屉：从底部输入条发送后，用户必须立刻看到"发生了什么"。
-        // busy 在探测状态之前就置位：探测期间连按 Enter 不能再起一条链路。
         openDrawer()
+
+        // running：不阻塞输入，提交进队列（或识别控制命令直接停止）
+        if (busy) {
+          await enqueueOrSend(text)
+          return
+        }
+
         setInputBusy(true)
         setBar('busy', t('ai.state.thinking'))
-
+        const token = ++sendToken
         try {
-          // 未配置时不发无效请求（服务端会 502，用户只看到一句网络错误）
           const status = await probeStatus()
+          // 探测期间用户点了「停止」：这次发送作废（不能再起 turn）
+          if (token !== sendToken || !busy) return
           if (status !== null && status.configured === false) {
             setInputBusy(false)
             showUnconfigured(status)
             return
           }
-
           pushCommand(text)
-          appendUser(text)
           input.value = ''
           resetRecall()
           toolCount = 0
           assistantTextSeen = false
+          resetStream()
           setStatus('思考中…')
           refreshContext()
-
-          try {
-            const result = await agent.run(text, { history, onEvent: handleEvent })
-            handleResult(result)
-          } catch (error) {
-            appendError(messageOf(error))
-          }
+          await runtime.submit(text)
+        } catch (error) {
+          appendError(messageOf(error))
         } finally {
           setInputBusy(false)
           refreshContext()
+        }
+      }
+
+      const stopRun = async () => {
+        sendToken += 1
+        if (!busy) return
+        try {
+          await runtime.stop('用户停止')
+        } catch (error) {
+          appendError(messageOf(error))
+        } finally {
+          setInputBusy(false)
         }
       }
 
@@ -939,8 +1694,7 @@ export function createAssistantPanel(options = {}) {
         setStatus('执行中…')
         setBar('busy', t('ai.state.executing'))
         try {
-          const result = await agent.apply()
-          handleResult(result)
+          await runtime.applyProposal()
         } catch (error) {
           appendError(messageOf(error))
         } finally {
@@ -956,8 +1710,7 @@ export function createAssistantPanel(options = {}) {
         setStatus('已取消')
         setBar('busy', t('ai.state.executing'))
         try {
-          const result = await agent.cancel()
-          handleResult(result)
+          await runtime.cancelProposal()
         } catch (error) {
           appendError(messageOf(error))
         } finally {
@@ -1049,6 +1802,36 @@ export function createAssistantPanel(options = {}) {
         }
         void send()
       })
+
+      // 发送按钮在 running 时是「停止」：打断当前 turn，已执行的写不回滚。
+      sendButton.addEventListener('click', (event) => {
+        event.preventDefault?.()
+        if (busy) void stopRun()
+        else void send()
+      })
+
+      modeButton.addEventListener('click', () => {
+        composeMode = composeMode === 'steer' ? 'followup' : 'steer'
+        renderComposeMode()
+      })
+
+      planModeButton.addEventListener('click', () => {
+        const next = !runtime.planMode
+        runtime.setPlanMode(next)
+        planModeButton.className = next ? 'bio-ai-planmode-btn is-on' : 'bio-ai-planmode-btn'
+        planModeButton.textContent = next ? '计划模式 ✓' : '计划模式'
+        planModeButton.title = next
+          ? '已开启：下一条指令先产出计划并审批，批准前不执行写入'
+          : '先产出计划并审批，批准前不执行任何写入'
+      })
+
+      planGoal.addEventListener('input', () => {
+        if (planDraft !== null) planDraft.goal = planGoal.value
+      })
+      approvePlanButton.addEventListener('click', () => void approvePlanFromPanel())
+      returnPlanButton.addEventListener('click', () => void returnPlanFromPanel())
+      resumePlanButton.addEventListener('click', () => void resumePlanFromPanel())
+      exitPlanButton.addEventListener('click', () => exitPlanFromPanel())
 
       applyButton.addEventListener('click', () => void applyProposal())
       cancelButton.addEventListener('click', () => void cancelProposal())
@@ -1207,6 +1990,23 @@ export function createAssistantPanel(options = {}) {
       void loadStatus()
 
       /**
+       * 会话恢复：有 localStorage id 就 GET 快照；404 自动新建。
+       *
+       * 新会话（没有消息/计划/中断标记）不重画对话区——首屏不需要一次
+       * "已恢复"提示。恢复失败（断网）时保持本地工作，不覆盖已有 id。
+       */
+      const initSession = async () => {
+        const snapshot = await sessionClient.ensure(abort.signal)
+        if (disposed || snapshot === null) return
+        const hasContent =
+          (Array.isArray(snapshot.messages) && snapshot.messages.length > 0) ||
+          snapshot.plan !== null ||
+          snapshot.interrupted === true
+        if (hasContent) runtime.restore(snapshot)
+      }
+      void initSession()
+
+      /**
        * 语言切换只重画**输入条**的文案：占位、`/ 指令`、chips。
        *
        * 不重新读宿主状态（`lastContext` 是最近一次快照）、不重挂面板——
@@ -1224,6 +2024,13 @@ export function createAssistantPanel(options = {}) {
       return () => {
         disposed = true
         unsubscribeLocale()
+        // 只中止本地的在途请求，**不调用服务端 stop**：刷新/关页面时服务端会因
+        // 连接关闭 abort，而 turn 保持"未结束"——刷新后才能正确标注"上次被中断"。
+        try {
+          runtime.dispose()
+        } catch {
+          // 运行时可能还没初始化完
+        }
         try {
           abort.abort()
         } catch {

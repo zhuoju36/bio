@@ -1,0 +1,88 @@
+P120 验收：56/56 PASS
+结论：PASS
+
+演示服务已启动：AI_PROVIDER=fake
+PASS 打开工作区 portal-frame 返回完整文档
+PASS POST /api/struct/open 打开可编辑文档
+PASS 会话已创建并持久化 sessionId
+PASS 状态栏显示 Fake（测试）provider：Fake（测试） · fake-scripted
+── ① 流式逐字 ──
+PASS 流式输出时会话抽屉展开（截图 p120-01 必需）
+截图 p120-01-streaming.png
+PASS 流式过程中出现了"部分正文"（不是一次性返回）：最大中间长度 4
+PASS 最终正文完整显示
+PASS 服务端会话记录 assistant_delta（按 step 合并）
+PASS step_started / step_finished 事件成对出现
+── ② 生成中停止 ──
+PASS 写操作先生成提案卡（不执行）
+PASS 停止前已经有增量正文：长度 14
+PASS 停止后 1.2 s 内没有新 token：14 → 14
+PASS 停止前已显示的增量保留：14 → 14
+PASS 界面标注"已停止；此前 1 项修改已生效"
+PASS 停止后发送按钮恢复「发送」
+PASS 停止后输入框立即可用
+PASS 已执行的写操作没有回滚（构件 2 名为 B1-P120-STOP）："B1-P120-STOP"
+PASS 会话事件记录了写工具成功
+PASS 被中止的 step 记录 aborted=true
+截图 p120-02-stopped.png
+── ③ 指令队列 ──
+PASS 队列摘要显示"排队 3 条（2 条下步注入 / 1 条结束后发送）"
+PASS 队列条列出 3 条：实际 3
+截图 p120-03-queue.png
+PASS steer 在下一个 step 边界注入（第二步回复基于补充）
+PASS followup 在当前 turn 结束后自动开新 turn
+PASS 两条 steer 按提交顺序出现
+PASS steer 出现在第二个 step 的回复之前
+PASS followup 在第一步完成之后才作为新 turn 出现
+PASS 队列已清空
+── ④ 计划模式与审批 ──
+PASS 计划面板出现，且 reviewer 完成了计划复核（pass）
+PASS 计划面板列出 2 条任务
+PASS 批准按钮可用
+截图 p120-04-plan.png
+PASS 退回不写原因会被拒绝（可操作提示）
+PASS 退回后计划状态变为"已退回"
+PASS 批准并执行后计划状态变为"已完成"
+PASS DAG 第一个任务（读）执行了
+PASS DAG 第二个任务（写）执行了
+PASS 结果复核第一轮 needs_revision
+PASS 修复后第二轮复核 pass
+PASS 修复任务交回 modeler 并完成
+PASS 写任务与修复任务都真实落到文档（构件 3 名为 B2-P120-REPAIRED）："B2-P120-REPAIRED"
+截图 p120-05-review.png
+── ⑤ 计划失败暂停 ──
+PASS 第二份计划也先经 reviewer 复核（pass）再批准
+PASS 任务连续失败 2 次后计划暂停（不是静默改计划）
+PASS 任务事件记录 T1 done / T2 failed
+PASS 失败任务重试了 1 次（2 次尝试）
+PASS 暂停的计划可以显式恢复（继续按钮可用）
+── ⑥ 刷新恢复 ──
+PASS 刷新后显示"上次 turn 被中断"
+PASS 刷新后恢复了被中断 turn 的用户消息
+PASS 刷新后计划与任务状态从服务端快照恢复
+PASS 刷新恢复后会话抽屉展开
+截图 p120-06-restored.png
+PASS 服务端快照标记 interrupted=true
+PASS 服务端快照保留计划 paused 状态
+── ⑦ 进程重启后会话仍可读 ──
+PASS 重启后 GET /api/ai/session/:id 返回 200
+PASS 重启后消息快照仍包含被中断的指令
+PASS 重启后计划状态仍为 paused
+PASS 浏览器没有未捕获的页面异常
+PASS 浏览器控制台 0 非预期 error
+PASS 所有检查项通过
+
+── 服务端日志（末尾 80 行）──
+[bio-demo] 工作区根 1 个；默认根 /tmp/p120-ai-runtime-workspace；配置 /tmp/p120-ai-runtime-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5180
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 34 ms（cpu 36 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）
+[stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
+[stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] 工作区根 1 个；默认根 /tmp/p120-ai-runtime-workspace；配置 /tmp/p120-ai-runtime-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5180
+profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
