@@ -1,6 +1,6 @@
 /**
- * 「文件」选项卡的 9 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF / 库导入 /
- * 导出结果 / 导出 DXF / 导出模型。
+ * 「文件」选项卡的 10 条真命令：打开 / 保存 / 另存为 / 导入 / 导入 DXF /
+ * 导入 SAP2000 / 库导入 / 导出结果 / 导出 DXF / 导出模型。
  *
  * | id | 分组 | 行为 |
  * |---|---|---|
@@ -9,6 +9,7 @@
  * | `struct.file.save-as` | 文件 | 先 `POST …/validate`；复制文档、换新 guid 后再写盘 |
  * | `struct.file.import` | 导入 | 同 open；文案明确"导入会替换当前文档（本轮无合并）" |
  * | `struct.file.import-dxf` | 导入 | DXF 线 → 框架 / 连接（P6.1，ADR-0031）：预览 → 确认导入，追加构件、一步撤销 |
+ * | `struct.file.import-s2k` | 导入 | SAP2000 .s2k → 整份替换当前模型（P7.17，ADR-0053）：预览 → 确认导入，不压撤销点 |
  * | `struct.file.import-library` | 导入 | 打开材料库/截面库导入（复用定义对话框的 openLibrary 入口） |
  * | `struct.file.export-results` | 导出 | 多工况先选工况 → 下载 `results.csv?case=` |
  * | `struct.file.export-dxf` | 导出 | 结构模型 → 二维 DXF（P6.4，ADR-0037）：范围 / 单位 / 图层 / 点，直接下载 |
@@ -60,8 +61,9 @@
 import { openMaterialDialog, openSectionDialog } from './definitions-dialog.js'
 import { openDxfExportDialog, exportSummaryOf } from './dxf-export-dialog.js'
 import { openDxfImportDialog } from './dxf-import-dialog.js'
+import { openS2kImportDialog } from './s2k-import-dialog.js'
 import { t } from './i18n.js'
-import { guardModelEdit } from './model-lock.js'
+import { DOCUMENT_REPLACED_EVENT, guardModelEdit } from './model-lock.js'
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
 
@@ -78,6 +80,11 @@ export const FILE_ENDPOINTS = {
    * 预览与应用走同一个端点、同一份规则；服务端在 apply 时重新计算。
    */
   importDxf: '/api/struct/import-dxf',
+  /**
+   * SAP2000 `.s2k` 导入（P7.17）：`{ action:'preview'|'apply', file:{name,dataBase64} }`。
+   * **apply 是整份替换**（不是 append）：成功后工作台文档换新 guid，不压撤销点。
+   */
+  importS2k: '/api/struct/import-s2k',
   /**
    * DXF 导出（P6.4）：`{ scope, memberIds?, units, layerMode, includeLinks?, ... }`。
    * 只读命令：锁定 / 求解中也能用；返回 base64 字节由客户端触发下载。
@@ -757,6 +764,52 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
   }
 
   /**
+   * `POST /api/struct/import-s2k`：SAP2000 导入的预览 / 应用。
+   *
+   * 与 DXF 导入同一条约定：apply 时服务端**重新解析并映射**（不信任客户端
+   * 预览的计数），返回的报告就是会被写入的那一份。差别只在写入语义：
+   * apply 整份替换文档，返回 `applied` 与 `session`（撤销语义说明）。
+   */
+  async function importS2k(payload) {
+    let response
+    try {
+      response = await requireFetch()(url.importS2k, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      })
+    } catch (error) {
+      return { ok: false, message: messageOf(error), issues: [] }
+    }
+    const body = await readJson(response)
+    const issues = Array.isArray(body?.issues) ? body.issues : []
+    if (response.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: serverMessageOf(body, response.status),
+        issues,
+      }
+    }
+    if (body === null || typeof body !== 'object' || body.ok !== true) {
+      return {
+        ok: false,
+        status: response.status,
+        message: t('workbench.file.open-missing-ok'),
+        issues,
+      }
+    }
+    return {
+      ok: true,
+      action: body.action,
+      report: body.report,
+      ...(body.applied === undefined ? {} : { applied: body.applied }),
+      ...(body.session === undefined ? {} : { session: body.session }),
+      issues,
+    }
+  }
+
+  /**
    * `POST /api/struct/export-dxf`：结构模型 → DXF 字节（base64）。
    *
    * 返回形状与导入同一条约定：失败永远是 `{ok:false,message,issues}`，调用层
@@ -808,6 +861,7 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
     exportDxf,
     saveWorkspaceProject,
     importDxf,
+    importS2k,
   }
 }
 
@@ -1387,6 +1441,7 @@ export function createFileCommands({
     导出模型: 'workbench.file.action.exportModel',
     '导出 DXF': 'workbench.file.action.exportDxf',
     '导入 DXF': 'workbench.file.action.importDxf',
+    '导入 SAP2000': 'workbench.file.action.importS2k',
   }
   function actionLabel(label) {
     const key = ACTION_KEYS[label]
@@ -1818,6 +1873,66 @@ export function createFileCommands({
   }
 
   /**
+   * 导入 SAP2000 `.s2k`（`struct.file.import-s2k`，P7.17，ADR-0053）。
+   *
+   * 与 DXF 导入的差别：
+   *  - **整份替换**：服务端 `service.open(candidate)` 换文档（新 guid），
+   *    不 append、不合并；成功后要广播 `bio:document-replaced` 让视口重开
+   *    工作区重拉几何（DXF 只发 `bio:struct-geometry-changed`）。
+   *  - **不压撤销点**：替换不是 edit 命令；服务端同时清空旧文档的撤销历史
+   *    （与「打开文件」一致）。成功文案里明确写"无撤销步"，不让用户以为能
+   *    Ctrl+Z 回去。
+   *  - 锁定态**允许打开对话框并预览**，只禁用「确认导入」（对话框里说明）；
+   *    求解中直接挡下（文档不能在整个求解期间被换掉）。
+   */
+  async function importS2k() {
+    const solving =
+      store?.state?.solving === true || store?.state?.analysisStatus?.phase === 'solving'
+    if (solving) {
+      notify(t('workbench.s2k.solving-disabled'), 'info')
+      return false
+    }
+    if (store?.state?.document === undefined) {
+      notify(t('workbench.s2k.no-document'), 'error')
+      return false
+    }
+    try {
+      const result = await openS2kImportDialog({
+        api,
+        client: fileClient,
+        store,
+        notify,
+        formatIssues,
+      })
+      if (result?.imported !== true) {
+        if (result?.available === false) {
+          notify(t('workbench.s2k.no-dialog'), 'error')
+          return false
+        }
+        notify(t('workbench.file.cancelled', { action: actionLabel('导入 SAP2000') }), 'info')
+        return false
+      }
+      const applied = result.applied ?? {}
+      const members = Number.isFinite(applied.members) ? applied.members : 0
+      await refreshAfterOpen()
+      // 整份替换：视口重开工作区重拉 /api/state（与「生成 / 撤销」同一事件）。
+      broadcast(DOCUMENT_REPLACED_EVENT, {})
+      // 随后按「打开」语义让宿主清掉「未保存」标记（导入的文件才是权威）。
+      broadcast(DOCUMENT_OPENED_EVENT, {
+        fileName: typeof applied.name === 'string' ? applied.name : '',
+        ...(typeof applied.guid === 'string' ? { guid: applied.guid } : {}),
+        analysisBlocked: false,
+      })
+      const message = t('workbench.s2k.import-success', { members })
+      notify(message, 'info')
+      setStatus(message)
+      return true
+    } catch (error) {
+      return fail('导入 SAP2000', messageOf(error))
+    }
+  }
+
+  /**
    * 导出 DXF（`struct.file.export-dxf`，P6.4）。
    *
    * 只读命令：**不**过 `guardModelEdit`，锁定 / 求解中照常导出（服务端也不拦）。
@@ -1931,6 +2046,29 @@ export function createFileCommands({
       run: run(importDxf),
     },
     {
+      id: 'struct.file.import-s2k',
+      title: () => t('workbench.file.importS2k'),
+      tab: FILE_TAB,
+      group: IMPORT_GROUP,
+      groupLabel: () => t('workbench.group.import'),
+      // 47：紧跟「导入 DXF」(45)，排在「库导入…」(50) 之前——三个都是"导进来"，
+      // 但 s2k 是整份模型、DXF 是几何、库是定义。
+      order: 47,
+      size: 'small',
+      icon: ICONS.import,
+      // 有工作台文档才能替换；求解中不可换文档。锁定**不**禁用（可预览，
+      // 确认在对话框里禁用并说明）。
+      enabled: () =>
+        store?.state?.document !== undefined &&
+        store.state.solving !== true &&
+        store.state.analysisStatus?.phase !== 'solving',
+      disabledReason: () =>
+        store?.state?.document === undefined
+          ? t('workbench.s2k.no-document')
+          : t('workbench.s2k.solving-disabled'),
+      run: run(importS2k),
+    },
+    {
       id: 'struct.file.import-library',
       title: () => t('workbench.file.importLibrary'),
       tab: FILE_TAB,
@@ -1985,6 +2123,7 @@ export function createFileCommands({
     saveAs,
     importDocument,
     importDxf,
+    importS2k,
     importLibrary,
     exportResults,
     exportDxf,
