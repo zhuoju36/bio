@@ -1,4 +1,4 @@
-演示服务 PID=3091767（端口 5208，数据 /tmp/p147-deform-data，工作区 /tmp/p147-deform-workspace）
+演示服务 PID=3103007（端口 5208，数据 /tmp/p147-deform-data，工作区 /tmp/p147-deform-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5208
 PASS 三层框架已加载（节点 36）：模型 全部展开 全部折叠 ▸ 材料 1 ▸ 框架截面 2 ▸ 面截面 1 ▸ 编
 PASS 「时程」选中后「求解选中工况」可用
@@ -33,10 +33,10 @@ PASS 页面无意外 4xx/5xx
 服务端日志末尾：
 profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 33 ms（cpu 34 ms）
-[bio-demo] /api/state 构建 #2 workspace=default:三层框架示例 23 ms（cpu 31 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 4 ms）
-[bio-demo] /api/state 构建 #4 workspace=default:三层框架示例 16 ms（cpu 22 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 39 ms（cpu 42 ms）
+[bio-demo] /api/state 构建 #2 workspace=default:三层框架示例 29 ms（cpu 39 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:三层框架示例 20 ms（cpu 26 ms）
 
 合计：30/30 PASS
 
