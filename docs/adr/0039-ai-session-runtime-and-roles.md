@@ -243,3 +243,73 @@ type Plan = {
 - **停止不保证零延迟**：网络分片可能已经到达浏览器，界面允许一小段缓冲
   delta 排空；断言口径是"稳定后 1.2 s 内不再增长"（见 p120 验收）。
 - 未做：工作流脚本、多端实时同步、角色自定义/插件化、工具级精确计费。
+
+## 附录 A：真实 provider 兼容性（2026-11-27 实测，DeepSeek `deepseek-flash`）
+
+真实模型验证（脚本 `docs/ui-mockups/real/p124-real-*.mjs`，报告
+[`docs/p10-real-provider-validation.md`](../p10-real-provider-validation.md)）确认
+D1–D7 的协议与状态机成立，同时暴露了四条只有真实模型才会出现的兼容性问题。
+本附录把它们钉成实现约束；与正文冲突时，以本附录为准。
+
+### A1 工具名的双轨制
+
+| 场景 | 用的名字 | 例子 |
+|---|---|---|
+| 工具表 / 界面 / 计划校验 / 审计 | **真实名** | `struct.get_document` |
+| 发给模型的 function schema / 模型返回的 `tool_calls` / 模型写计划时 | **模型侧名**（非法字符换 `_`） | `struct_get_document` |
+
+- 供应商对 function 名有硬约束 `^[a-zA-Z0-9_-]+$`；带点号会被**直接 400**
+  （实测：`Invalid 'tools[0].function.name' ...`）。所以 schema 侧必须规范化，
+  工具执行前再反解（`agent.js`）。
+- **计划 JSON 的 `tools` 必须按真实名存取**：真实 planner 会照抄它看到的
+  模型侧名。客户端 `plan.js` 与服务端 `ai-plan.ts` **都要**做反解——客户端负责
+  面板与预校验，服务端是审批权威，不能假设输入已经规范化过。
+- 未识别的名字保持原样并报 `task-tool-unknown`（不猜）。
+
+### A2 planner / reviewer 的 JSON 模式
+
+`AiService.chatStream` 对 **role ∈ {planner, reviewer}** 的请求加
+`response_format: { type: "json_object" }`（`jsonModeForRole`）。这两个角色的
+整段输出就是计划 / verdict 协议，结构正确性是硬要求；modeler 与队长要保持
+自然语言，不能开。
+
+- 实测 DeepSeek 可与 `tools` 同时使用（先 `tool_calls`、后 JSON）。
+- 这是对 D5「解析失败明确报错」的加固，不替代解析容错：围栏 / 前后散文 /
+  `PASS` / `needs-revision` 等写法仍要能解析。
+- **兼容性边界**：该字段要求供应商支持 OpenAI 的 JSON 模式；不支持时会 400，
+  本阶段不做静默降级（降级会让"到底用没用 JSON 模式"不可解释）。换供应商
+  必须显式验证。
+
+### A3 角色与计划任务边界
+
+- **planner 不能执行任务**：executor 给 planner 的系统提示是"产出计划 JSON"，
+  拿它跑普通任务只会得到另一份计划并被记为 `done`（静默假成功）。校验报
+  `task-planner-not-executable`，要求改派 modeler；提示词进一步要求
+  `tasks 只派给 modeler`（reviewer 的独立复核由执行器在计划完成后自动发起，
+  不需要单列）。
+- **`task.tools` 是提示，不是执行白名单**：modeler 拿全部工具，写任务漏列写工具
+  仍可能完成，反之亦然。服务端只校验"工具存在 / 只读角色不列写工具"，不强制
+  写任务必须列写工具（否则会挡下"列错但能跑"的计划）。
+- **结果复核必须拿到验收标准**：reviewer 只看任务标题无法判定"什么算做完"；
+  `buildResultReviewUserMessage` 现在逐条给 `目标 / 验收 / 执行说明`，并要求
+  证据来自它自己调用的只读工具。
+
+### A4 队列与停止的真实延迟
+
+- 真实模型的 step 只有 1–2 个，steer 常常等不到"下一个 step 边界"。**turn 结束时
+  剩余的 steer 升格为新 turn**（标记"中途补充，上一轮已结束"），不再留在队列里
+  静默丢弃；停止（stopped）时除外。
+- 停止语义不变：在途只读结果丢弃、已执行写不回滚、1.2 s 内不再增长（p120 口径）。
+- reviewer 的 verdict 做**整串归一化**（`PASS` / `passed` / `通过` / `needs-revision` /
+  `需修改` / `REJECT` 等）；散文仍然不可判定。pass / needs_revision / reject 三态
+  不变；`needs_revision` 无 findings 仍是错误。
+
+### A5 真实模型的随机性是边界，不是缺陷
+
+同一份计划，reviewer 一次 `pass`、一次 `needs_revision` 都是实测结果。因此：
+
+- p120（fake）与单测负责**确定性地**钉住回路（needs_revision → 修复 → 通过、
+  失败暂停、预算、停止）；
+- p124（真实）只证明"真实模型能走通"，并把每次的 verdict / findings 原样记录；
+- 计划复核结论仍只是参考，**不阻塞用户批准**（D5 不变）；`needs_revision` 也不
+  自动改计划，修复任务只由结果复核回路生成。
