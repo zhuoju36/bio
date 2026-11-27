@@ -552,6 +552,26 @@ export function loadDraftErrors(draft, document) {
           t('workbench.loads.temperature-alpha-rule'),
       })
     }
+    // α 缺省链：留空 = 取构件材料 alphaT。材料也没有 alphaT 时，保存会造出
+    // 一份**无法派生**的文档（temperature-alpha-missing 是 error）；而派生失败
+    // 会让画布/求解不可用。编辑期就要拦住，别让用户先保存再发现打不开。
+    if (alpha === undefined && member !== undefined && Number.isInteger(member.materialId)) {
+      const materials = Array.isArray(document?.materials) ? document.materials : []
+      const material = materials.find((candidate) => candidate?.id === member.materialId)
+      const alphaT = material?.alphaT
+      const usable =
+        typeof alphaT === 'number' && Number.isFinite(alphaT) && alphaT > 0
+      if (!usable) {
+        errors.push({
+          field: 'load.alpha',
+          message:
+            `构件 #${String(member.id)} 的材料` +
+            `${material === undefined ? `（id ${String(member.materialId)}，不在文档中）` : ` ${String(material.name ?? '')}（id ${String(material.id)}）`}` +
+            '没有可用的线膨胀系数 alphaT；温度荷载必须显式填写 alpha（1/K），' +
+            '否则保存后文档无法派生。请填写 alpha 或先在材料定义里补 alphaT。',
+        })
+      }
+    }
     if (uniform === 0 && (gradient === undefined || gradient === 0)) {
       errors.push({
         field: 'load.dtUniform',

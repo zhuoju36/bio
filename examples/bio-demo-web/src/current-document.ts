@@ -718,8 +718,17 @@ export interface ResolvedDocument {
   readonly document: ProjectDocument
   readonly origin: DocumentOrigin
   readonly info: WorkspaceInfo
-  /** 显示用 IR（从 `document` 派生；与 `buildWorkspace` 同一条路径）。 */
-  readonly derived: DerivationResult
+  /**
+   * 显示用 IR（从 `document` 派生；与 `buildWorkspace` 同一条路径）。
+   *
+   * `undefined` = 派生失败（文档有内容层 error，例如温度荷载缺 alpha 而材料
+   * 也没有 alphaT）。**读路径必须能降级**：`/api/state` 仍返回文档与错误原因，
+   * 让用户能打开工作台、修正文档；否则"文档坏了 → 打不开 → 永远改不了"。
+   * 求解路径（`solve.ts`）见到 `undefined` 必须显式失败，不能拿空 IR 去算。
+   */
+  readonly derived: DerivationResult | undefined
+  /** 派生失败的原始原因；`undefined` = 派生成功。 */
+  readonly derivationError?: string
   /**
    * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
    * 保留为响应形状的兼容位，P3 重做入口时删除。
@@ -740,6 +749,31 @@ export interface ResolvedDocument {
  * @throws {@link UnknownWorkspaceError} 工作区 id 不认识（调用方转 400）；
  *         工作台文档无法派生时抛带原因的错误（调用方转 500/422）。
  */
+/**
+ * 读路径的派生：失败**不抛**，把原因放进结果。
+ *
+ * 为什么读路径要降级：文档里的内容层 error（例如温度荷载缺 alpha 且材料没有
+ * alphaT）必须能在工作台里被修正，而修正的前提是界面能拿到文档。若 `/api/state`
+ * 直接 500，画布/树/表格全都没有，用户就被锁死在"文档坏了 → 打不开 → 改不了"。
+ * 降级后前端仍拿到 `projectDocument` 与 `derivationError`：几何为空、分析禁用，
+ * 但编辑入口（荷载/材料/属性面板）可用。
+ *
+ * **求解路径不得使用本函数**：`solve.ts` 必须见到 `derived === undefined` 时
+ * 显式失败，不能拿空 IR 去算。
+ */
+function deriveForRead(
+  document: ProjectDocument,
+): Pick<ResolvedDocument, 'derived' | 'derivationError'> {
+  try {
+    return { derived: StructModelStore.from(document).derive() }
+  } catch (error) {
+    return {
+      derived: undefined,
+      derivationError: `结构工作台当前文档无法派生，视口几何/求解不可用：${messageOf(error)}`,
+    }
+  }
+}
+
 export function resolveCurrentDocument(
   ctx: WorkbenchDocumentContext | undefined,
   workspace: string,
@@ -759,22 +793,14 @@ export function resolveCurrentDocument(
 
   const document = readWorkbenchDocument(ctx)
   if (document !== undefined && (session === undefined || session.originFor(workspace) !== undefined)) {
-    let derived: DerivationResult
-    try {
-      derived = StructModelStore.from(document).derive()
-    } catch (error) {
-      throw new Error(
-        `结构工作台当前文档无法派生，视口几何/求解不可用：${messageOf(error)}`,
-        { cause: error },
-      )
-    }
+    const outcome = deriveForRead(document)
     return {
       document,
       // 会话知道来源（夹具 / 生成）就照实说；没有会话（测试/单进程调用）时
       // 工作台文档就是"工作台里的那份"。
       origin: session?.originFor(workspace) ?? 'workbench',
       info,
-      derived,
+      ...outcome,
     }
   }
 
@@ -818,22 +844,14 @@ function resolveDiskProjectDocument(
 
   const document = readWorkbenchDocument(ctx)
   if (document !== undefined && (session === undefined || session.originFor(workspace) !== undefined)) {
-    let derived: DerivationResult
-    try {
-      derived = StructModelStore.from(document).derive()
-    } catch (error) {
-      throw new Error(
-        `结构工作台当前文档无法派生，视口几何/求解不可用：${messageOf(error)}`,
-        { cause: error },
-      )
-    }
+    const outcome = deriveForRead(document)
     return {
       document,
       // 磁盘项目恒报 'workspace'：哪怕正文取自工作台内存，它仍是这个磁盘项目的
       // 当前状态，不应该被界面当成"来路不明的工作台文档"。
       origin: 'workspace',
       info,
-      derived,
+      ...outcome,
     }
   }
 

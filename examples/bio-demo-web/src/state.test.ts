@@ -290,3 +290,34 @@ test('state：space-truss（9800 构件 / 2521 结点）每个单元映射到正
   assert.equal(elementIds.size, 9800, '每个单元只出现一次')
   assert.equal(memberIds.size, 9800, '9800 根构件各有且只有一个单元（反查是双射）')
 })
+
+test('派生失败不 500：/api/state 降级返回文档 + derivationError，几何为空但可编辑', () => {
+  const base = buildWorkspace('portal-frame').document
+  // 复现真实故障链：温度荷载没给 alpha，材料也没有 alphaT
+  // → 文档有内容层 error → 派生失败。读路径必须仍能返回文档。
+  const broken: ProjectDocument = {
+    ...base,
+    materials: base.materials.map((material) => ({ ...material, alphaT: undefined })),
+    patterns: base.patterns.map((pattern, index) =>
+      index === 0
+        ? {
+            ...pattern,
+            loads: [...pattern.loads, { kind: 'temperature', member: 2, dtUniform: 30 }],
+          }
+        : pattern,
+    ),
+  }
+  const response = buildStateResponse('portal-frame', {}, {
+    workbench: { structAnalysis: { document: () => broken } },
+  })
+  assert.equal(typeof response.derivationError, 'string')
+  assert.match(response.derivationError ?? '', /无法派生/)
+  assert.equal(response.projectDocument, broken, '文档必须原样返回，用户才能修正')
+  assert.deepEqual(response.members, [])
+  assert.deepEqual(response.nodes, [])
+  assert.deepEqual(response.restraints, [])
+  assert.equal(response.dofs, 0, '几何不可用时 dofs 不能假装是 6')
+  assert.ok(response.loadCases.includes('恒载'), '工况名从文档取，不依赖 IR')
+  // 正常文档不带该键（旧响应逐位不变）。
+  assert.equal('derivationError' in buildStateResponse('portal-frame'), false)
+})

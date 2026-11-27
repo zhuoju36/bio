@@ -113,6 +113,14 @@ export interface StateResponse {
   readonly restraints: AnalysisModel['restraints']
   readonly loadCases: readonly string[]
   readonly combinations: readonly string[]
+  /**
+   * 派生失败原因（内容层 error，例如温度荷载缺 alpha 且材料没有 alphaT）。
+   *
+   * 出现时：`nodes`/`members`/`restraints` 为空、`dofs = 0`、几何不可用，但
+   * `projectDocument` 仍是完整文档 —— 前端据此仍能打开树/表格/荷载编辑让用户
+   * 修正，而不是把整页打不开。没有错误时不出现该键（旧响应逐位不变）。
+   */
+  readonly derivationError?: string
 }
 
 /** 端点级的上下文：工作台出口 + 会话归属（测试可缺省）。 */
@@ -239,7 +247,36 @@ export function buildStateResponse(
     context.session,
     context.workspaceRoot,
   )
-  const { document, derived, info } = resolved
+  const { document, info } = resolved
+  const derived = resolved.derived
+  if (derived === undefined) {
+    // 读路径降级：文档 + 错误原因，几何为空。分析与求解在派生修好前不可用。
+    // 工况/组合从**文档**取名字（不依赖 IR），树/表格仍可编辑。
+    const loadCases = (Array.isArray(document.loadCases) ? document.loadCases : [])
+      .map((item) => (item !== null && typeof item === 'object' ? String(item.name ?? '') : ''))
+      .filter((name) => name !== '')
+    const combinations = (Array.isArray(document.loadCombinations) ? document.loadCombinations : [])
+      .map((item) => (item !== null && typeof item === 'object' ? String(item.name ?? '') : ''))
+      .filter((name) => name !== '')
+    return {
+      workspace: info,
+      origin: resolved.origin,
+      document: {
+        formatVersion: document.formatVersion,
+        name: document.name,
+        guid: document.guid,
+        ...(resolved.migratedFrom === undefined ? {} : { migratedFrom: resolved.migratedFrom }),
+      },
+      projectDocument: document,
+      dofs: 0,
+      nodes: [],
+      members: [],
+      restraints: [],
+      loadCases,
+      combinations,
+      derivationError: resolved.derivationError ?? '文档无法派生',
+    }
+  }
   const analysis = derived.model
 
   const members = buildStateMembers(analysis, derived.memberToElements)
