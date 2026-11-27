@@ -1,0 +1,64 @@
+演示服务已启动（BIO_PROFILE=struct）
+PASS 打开 P139 验收夹具（单梁 + 恒载）
+PASS 顶部 toast 容器 `.bio-vtoast` 存在
+PASS 初始顶部提示条是收起的（idle 不占版面）
+PASS 初始为未锁定（锁是会话级状态，不随页面自带）：false
+PASS 初始没有右下角通知
+── ① 手动锁定 → 顶部 toast ──
+PASS 锁定回执出现在画布顶部 `.bio-vtoast`：模型已锁定：编辑入口已停用，查看、选择、视图、结果与求解照常。
+PASS 回执说明锁影响什么（不只是"已锁定"）：模型已锁定：编辑入口已停用，查看、选择、视图、结果与求解照常。
+截图 p139-01-manual-lock.png
+PASS 锁定不再同时弹右下角 `.bio-toast`
+PASS 锁定回执不占用 32px 提示条（不带取消）
+PASS 服务端锁真的写上了（不是只改本地）
+PASS toast 自动消失，不阻断交互
+── ② 解锁 → 顶部 toast ──
+PASS 解锁回执出现在画布顶部 `.bio-vtoast`：已解锁模型：编辑入口恢复。
+PASS 解锁不再同时弹右下角 `.bio-toast`
+PASS 服务端解锁生效（无结果时不弹删结果确认框）
+── ④ 显示开关 → 顶部 toast ──
+PASS 显示开关「struct.view.supports」回执：已显示支座：已显示支座
+PASS 「struct.view.supports」不弹右下角通知
+PASS 「struct.view.supports」只有一条提示（不叠加/不重复）：已显示支座
+截图 p139-02-display-toggle.png
+PASS 显示开关「struct.view.supports」回执：已隐藏支座：已隐藏支座
+PASS 「struct.view.supports」不弹右下角通知
+PASS 「struct.view.supports」只有一条提示（不叠加/不重复）：已隐藏支座
+PASS 显示开关「struct.view.loads」回执：已显示荷载：已显示荷载
+PASS 「struct.view.loads」不弹右下角通知
+PASS 「struct.view.loads」只有一条提示（不叠加/不重复）：已显示荷载
+PASS 显示开关「struct.view.labels」回执：已显示标签：已显示标签
+PASS 「struct.view.labels」不弹右下角通知
+PASS 「struct.view.labels」只有一条提示（不叠加/不重复）：已显示标签
+PASS 显示开关「struct.view.grid」回执：已隐藏网格：已隐藏网格
+PASS 「struct.view.grid」不弹右下角通知
+PASS 「struct.view.grid」只有一条提示（不叠加/不重复）：已隐藏网格
+── ⑤ 视图页命令 → 顶部 toast ──
+PASS 显示模式回执走顶部 toast：已切换到实体显示
+PASS 显示模式回执不再用带取消的提示条
+PASS 显示模式回执不弹右下角通知
+PASS 缩放到全部回执走顶部 toast：已缩放到全部
+PASS 缩放回执不再用带取消的提示条
+PASS 工作平面回执走顶部 toast：工作平面：世界 XZ（立面）
+PASS 工作平面回执不再用带取消的提示条
+── ⑥ 点画命令（建构件）→ 提示条，不是 toast ──
+PASS 点画命令出现底部提示条 `.bio-vhint`：▸点取构件起点（Esc / 右键取消）吸附优先级：节点 > 构件端点 > 网格取消 Esc
+PASS 提示条给出下一步（需要操作）：▸点取构件起点（Esc / 右键取消）吸附优先级：节点 > 构件端点 > 网格取消 Esc
+PASS 提示条带「取消 Esc」出口
+PASS 点画命令不出现顶部 toast（边界正确）
+PASS 点画提示在底部，不占用顶部提示条
+截图 p139-04-draw-prompt.png
+PASS Esc 后点画提示条收起
+── ③ 求解 → 自动锁 → 顶部 toast ──
+PASS 单梁夹具求解成功（自动锁的前置）：200 {}
+PASS 求解后自动锁回执走画布顶部 `.bio-vtoast`：求解完成，模型已锁定（解锁将删除结果）。
+PASS 回执说明解锁会删除结果（不是只报"已锁定"）：求解完成，模型已锁定（解锁将删除结果）。
+截图 p139-03-auto-lock-solve.png
+PASS 自动锁不再弹右下角 `.bio-toast`
+PASS 自动锁真的写进服务端
+PASS 自动锁 toast 自动消失
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error
+PASS 服务端日志无未处理异常
+
+P139 验收：51/51 PASS
