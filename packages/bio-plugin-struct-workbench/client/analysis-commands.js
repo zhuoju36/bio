@@ -276,6 +276,101 @@ export function revealSolveError(api, ownerDocument, options = {}) {
 }
 
 /**
+ * 结果视图事件名（P7.15）。
+ *
+ * 与 `bio-plugin-struct/client/view-commands.js` 的 `RESULT_VIEW_EVENT` 逐字
+ * 一致：结构插件派发 `{ component }` 让底栏表格跟随；本插件反过来派发
+ * `{ view }` 让视口切结果视图。两边各听自己认识的字段，互不 import。
+ */
+export const RESULT_VIEW_EVENT = 'bio:struct-result-view'
+
+/**
+ * 这次常规求解是否"干净"到可以自动收尾（P7.15）。
+ *
+ * 四个条件必须**全部**满足：
+ *  - `phase === 'done'`：真的成功（失败/取消/过期都不算）；
+ *  - `issuesKnown === true`：数据源确实给了问题清单——不知道就不自动关，
+ *    宁可多留一个对话框，也不能把"可能有问题"当成"没问题"；
+ *  - `warnings === 0` 且 `errors === 0`。
+ *
+ * 逐阶段求解（`solveStaged`）不走这条路径：阶段结果的呈现与一次性求解不同，
+ * 自动切到变形图会误导。
+ *
+ * @param {object|undefined|null} status `store.state.analysisStatus`
+ * @returns {boolean}
+ */
+export function isCleanSolve(status) {
+  if (status === null || typeof status !== 'object') return false
+  return (
+    status.phase === 'done' &&
+    status.issuesKnown === true &&
+    status.warnings === 0 &&
+    status.errors === 0
+  )
+}
+
+/**
+ * 派发「请切换到某结果视图」事件。
+ *
+ * 没有窗口 / 没有 CustomEvent / 派发抛错一律返回 false，**不抛**：切结果视图
+ * 是收尾增强，失败了结果数据本身仍然在，不能让一次求解因为通知失败变成失败。
+ *
+ * @param {string} view 结果视图名
+ * @param {EventTarget|undefined|null} targetWindow
+ * @returns {boolean} 是否真的派发
+ */
+export function dispatchResultView(view, targetWindow) {
+  if (
+    targetWindow === null ||
+    targetWindow === undefined ||
+    typeof targetWindow.dispatchEvent !== 'function'
+  ) {
+    return false
+  }
+  if (typeof CustomEvent !== 'function') return false
+  try {
+    targetWindow.dispatchEvent(new CustomEvent(RESULT_VIEW_EVENT, { detail: { view } }))
+    return true
+  } catch (error) {
+    console.warn('[bio-workbench-client] 广播结果视图事件失败', error)
+    return false
+  }
+}
+
+/**
+ * 干净求解后的收尾（P7.15）：关模态 → 切「结果」页 → 请视口显示变形。
+ *
+ * 顺序是定的：先 `finish()`（调用方已做）再 `close()`，让日志缓存留在
+ * `lastRecord` 里——状态栏项/胶囊点开时仍能看到本次求解日志。
+ *
+ * 每一步都是可选能力：宿主没有 `setActiveTab`、视口没挂载、事件没人听，
+ * 都不影响"求解已经成功"这个事实，也**不弹额外提示**（避免"求解完成"出现
+ * 两次：状态栏已经显示了结果）。
+ *
+ * @param {{
+ *   api?: object,
+ *   session?: { close?: () => void },
+ *   targetWindow?: EventTarget|null,
+ *   view?: string,
+ * }} options
+ * @returns {boolean} 结果视图事件是否真的派发
+ */
+export function revealCleanSolve({ api, session, targetWindow, view = 'deformation' } = {}) {
+  try {
+    session?.close?.()
+  } catch (error) {
+    // 对话框关不掉不该影响结果：数据已经入库，用户可以手动关。
+    console.warn('[bio-workbench-client] 求解完成后关闭模态失败', error)
+  }
+  try {
+    api?.shell?.ribbon?.setActiveTab?.('result')
+  } catch (error) {
+    console.warn('[bio-workbench-client] 切换「结果」页失败', error)
+  }
+  return dispatchResultView(view, targetWindow)
+}
+
+/**
  * 造「分析」页命令。
  *
  * @param {{
@@ -283,9 +378,11 @@ export function revealSolveError(api, ownerDocument, options = {}) {
  *   source: object,
  *   store: object,
  *   schedule?: (fn: () => void, ms: number) => unknown,
+ *   targetWindow?: EventTarget,
  * }} options
  * @returns {{
  *   commands: object[],
+ *   statusItem: object,
  *   isRunning: () => boolean,
  *   solve: () => Promise<boolean>,
  *   solveStaged: () => Promise<boolean>,
@@ -293,13 +390,23 @@ export function revealSolveError(api, ownerDocument, options = {}) {
  *   balanceCheck: () => boolean,
  * }}
  */
-export function createAnalysisCommands({ api, source, store, schedule } = {}) {
+export function createAnalysisCommands({ api, source, store, schedule, targetWindow } = {}) {
   if (store === null || typeof store !== 'object') {
     throw new Error('createAnalysisCommands 需要结构工作台 store（读文档与结果状态）')
   }
 
   /** 求解/逐阶段共用的重入闸门：同一个时刻只允许一个分析请求。 */
   let running = false
+
+  /**
+   * 结果视图事件的派发目标（P7.15）。
+   *
+   * 缺省是当前 `window`；测试 / 嵌入式宿主可以注入替身。存成显式变量而不是
+   * 每次现读 `globalThis.window`，是为了让"自动切结果"在不依赖 DOM 的
+   * 单测里也能断言事件真的发出去了。
+   */
+  const resultEventTarget =
+    targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
 
   const notify = (message, kind = 'info') => {
     try {
@@ -565,6 +672,13 @@ export function createAnalysisCommands({ api, source, store, schedule } = {}) {
         ...(typeof returned?.solverId === 'string' ? { solverId: returned.solverId } : {}),
         issues: store?.state?.documentIssues,
       })
+      // P7.15：**只有干净求解**才自动关对话框、切「结果」页并显示变形图。
+      // 有 warning/error、`issuesKnown === false`（数据源没给清单）、失败与
+      // 取消都保持现状：对话框停在日志上，用户能看到问题入口。逐阶段求解
+      // 走 `solveStaged`，不经过这里。
+      if (isCleanSolve(store?.state?.analysisStatus)) {
+        revealCleanSolve({ api, session, targetWindow: resultEventTarget })
+      }
       // 状态栏/通知条不再重复呈现求解结果；结果面板与胶囊读同一份状态。
       return true
     } catch (error) {

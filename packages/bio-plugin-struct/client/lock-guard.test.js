@@ -75,14 +75,15 @@ test('blockedViewportNotice：中英文都给出动作与解锁路径', () => {
   assert.ok(draw.includes('模型已锁定'), draw)
   assert.ok(draw.includes('绘制构件/节点/支座'), draw)
   assert.ok(draw.includes('解锁'), draw)
-  assert.ok(draw.includes('「模型」'), draw)
+  // P7.14：锁入口在状态栏（不再要求切回「模型」页）。
+  assert.ok(draw.includes('状态栏'), draw)
 
   const en = translate('en-US', 'struct.lock.blocked', {
     action: translate('en-US', 'struct.lock.action.draw'),
   })
   assert.match(en, /locked/i)
   assert.match(en, /[Uu]nlock/)
-  assert.match(en, /Model tab/)
+  assert.match(en, /status bar/i)
 
   // 6 个动作各有独立文案，不是共用一个"编辑"。
   for (const action of VIEWPORT_EDIT_ACTIONS) {
