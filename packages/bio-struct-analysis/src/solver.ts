@@ -206,6 +206,23 @@ export interface SolidStressPoint {
 }
 
 /**
+ * 一个实体单元**没有**应力恢复结果的原因（P5.2，ADR-0040）。
+ *
+ * 与"该单元不存在" / "应力为零"不同：内核的 `solidStresses` 对 `hex8-tl`
+ * 没有实现（第二 PK / 柯西应力需要 push-forward，内核未接），所以它不会出现在
+ * `solidStresses` 里。**不允许**当成 0 或静默跳过——那会让"大变形算完了"与
+ * "应力没有恢复"在结果里不可区分。
+ */
+export interface ElementSolidStressSkip {
+  /** 单元编号（与模型 `elements[].id` 一致）。 */
+  readonly element: number
+  /** 单元类型（当前只有 `hex8-tl` 走这里）。 */
+  readonly kind: string
+  /** 可读原因：为什么没有应力、替代方案是什么。 */
+  readonly reason: string
+}
+
+/**
  * 一个实体单元的应力恢复结果。
  *
  * - `hex8`：`points` = 8 个 2×2×2 Gauss 点（与刚度积分同一套点与顺序）；
@@ -369,13 +386,28 @@ export interface CaseResult {
    * - 只在**线性静力**结果的工况里出现（内核 `solidStresses(disp)` 由位移恢复）；
    * - 模型里没有实体单元时**缺省**（不给既有模型平白增加一个空键、干扰逐位回归）；
    * - 模态 / 屈曲 / 时程 / 反应谱 / 非线性 / P-Δ / 弧长等路径**不输出**该字段：
-   *   模态振型不是位移状态，非线性路径的实体单元本来就会被拒绝（P5.1）。
+   *   模态振型不是位移状态；几何非线性（`hex8-tl`）的应力恢复内核未接，
+   *   由 {@link solidStressesSkipped} 显式说明。
    * - 组合结果**不叠加应力**（`CaseResult` 的组合只叠加位移 / 反力 / 端力）：
    *   缺省 = 没有该结果，不是"应力为零"。需要组合应力时请按来源工况分别取。
    *
    * **缺省 = 求解器没有导出该字段**（旧内核产物 / 替身模块），不是"应力为零"。
    */
   readonly solidStresses?: readonly ElementSolidStress[]
+  /**
+   * **没有应力恢复结果**的实体单元（P5.2；当前 = `hex8-tl`）。
+   *
+   * 与 {@link solidStresses} **同时出现**：`solidStresses` 覆盖全部**能**恢复
+   * 应力的实体单元（`hex8` / `tet4`），本字段列出不能恢复的那些并给出原因。
+   *
+   * - 模型里没有这类单元时**缺省**（不引入空键，逐位回归不变）；
+   * - 缺省**不是**"应力为零"：它表示"没有该结果"。
+   *
+   * 为什么不让 `ElementSolidStress` 变成判别联合：那是结果契约的破坏性变更，
+   * 所有既有消费方（表格 / 云图 / 计算书）都要处理第二支；独立字段让"要应力"的
+   * 消费方按需读，也让"有结果"与"被跳过"在类型上不可混淆。
+   */
+  readonly solidStressesSkipped?: readonly ElementSolidStressSkip[]
 }
 
 /* ─────────────────── 统一端力入口（局部元组解释） ─────────────────── */

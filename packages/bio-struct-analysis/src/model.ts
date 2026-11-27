@@ -426,11 +426,76 @@ export interface ElementLoad {
 }
 
 /**
+ * 实体单元的**面压力**（P5.2，ADR-0040）：作用在单元的某一个面上，正 `q` 沿外法向。
+ *
+ * ## 为什么是独立字段，而不是 {@link ElementLoad.components}
+ *
+ * `components` 的语义是"该单元局部坐标下的均布荷载分量"，个数与含义由
+ * `ElementTypeSpec.loadComponents` 定死；实体单元没有局部均布荷载入口，
+ * 它的面压力由**面编号**决定方向（`setHex8FacePressure(id, face, q)`），
+ * 既没有分量下标、也没有 j 端集度。把它塞进 `components` 会让校验器以为
+ * 它是一组 N/m 的分布力，还会让 `supportedLoadComponents` 的机械判断失效。
+ *
+ * ## 合并规则
+ *
+ * 同一单元同一面可以有多条（不同样式 / 工况系数），IR 里**按
+ * `(element, face)` 线性叠加**；派生层已按工况合并成一条。适配层遇到重复
+ * 时按 `q` 求和（不是"后一条覆盖前一条"）。
+ *
+ * ## 面编号
+ *
+ * 从 **1** 开始，合法范围由单元类型决定：`hex8` / `hex8-tl` 1–6，`tet4` 1–4
+ * （顺序见 femrs `docs/solid-elements.md` §2.3 与文档层 `FacePressureLoad`）。
+ */
+export interface ElementFacePressure {
+  readonly element: number
+  /** 面编号，从 1 开始（hex8 / hex8-tl：1–6；tet4：1–4）。 */
+  readonly face: number
+  /** 面压力集度（N/m²），正 `q` 沿该面**外法向**。 */
+  readonly q: number
+}
+
+/**
+ * 分析模型的**一条多点约束（MPC）**：`u_slave = Σ coef_i · u_master_i + rhs`。
+ *
+ * ## 为什么 IR 只做"刚性连接"这一种形式
+ *
+ * 内核 `addMPC` 是通用线性约束，但 bio 文档层只有"刚性连接"（自由度相等）
+ * 这一种用户可表达的连接语义（`DocumentRigidLink`）。把通用 `coefs` 暴露到 IR
+ * 会让"谁写了这条 MPC、它对应文档里的什么"无法追溯；等出现"多点耦合（如
+ * 刚性楼板 / 支座反力耦合）"需求时再扩字段。
+ *
+ * 语义：`u[slave][dof] = u[master][dof]`，`dof` 取 0–5（`uX,uY,uZ,θX,θY,θZ`）。
+ * 同一对结点有多个自由度时**拆成多条**（每个自由度一条），与内核
+ * `addRigidLink` 内部等价的 6 条 `addMPC` 一致；这样掩码（只绑 3 个平动）也能表达。
+ *
+ * ## 支持范围
+ *
+ * 只在**线性静力 / 模态 / 屈曲 / 时程**等"线性约束装配"路径生效（内核
+ * `addMPC` 的同一限制）；非线性静力 / 弧长 / P-Δ / 施工阶段显式拒绝
+ * （内核 MPC 与 Newton 路径互斥）。IR 校验按分析类型报 error。
+ */
+export interface AnalysisMpc {
+  /** master 结点（被依附端）；`u_slave = u_master`。 */
+  readonly master: number
+  /** slave 结点（被绑定端，其方程被替换成约束）。 */
+  readonly slave: number
+  /**
+   * 绑定的自由度下标（0–5，升序、不重复、非空）。
+   *
+   * 用**下标数组**而不是第二套位掩码：IR 的自由度已经用 0 基下标（`LoadEntry.dof`、
+   * `Restraint.fixed` 的位序），再引一种编码只会让适配层多一层翻译。
+   */
+  readonly dofs: readonly number[]
+}
+
+/**
  * 能承受温度荷载的单元类型（内核 `set_temperature` 有实现的类型）。
  *
  * 内核按单元类型分派：`frame2d` / `frame3d` / `shell4` / `plate4` /
- * `membrane4` 实现温度；其它类型走 trait 默认实现、显式报 `NOT_IMPLEMENTED`
- * （共旋 / 集中塑性铰 / Link / 桁架 / 实体都没有温度状态量）。
+ * `membrane4` / 线性实体 `hex8` / `tet4` 实现温度；其它类型走 trait 默认实现、
+ * 显式报 `NOT_IMPLEMENTED`（共旋 / 集中塑性铰 / Link / 桁架 / `hex8-tl` 都没有
+ * 温度状态量）。
  *
  * ⚠️ **这个清单只说"有没有温度状态量"，不区分均匀 / 梯度分量**：纯板只接受
  * 梯度、纯膜只接受均匀升温（见 `temperatureCapabilityOf`）。分量能力由
@@ -447,6 +512,11 @@ export const TEMPERATURE_ELEMENT_TYPES = [
   'shell4',
   'plate4',
   'membrane4',
+  // P5.2：线性实体只支持**均匀升温**（`setSolidTemperature`）；`hex8-tl` 没有
+  // 温度入口、不在清单里。分量能力（均匀 / 梯度）由 `temperatureCapabilityOf`
+  // 集中给出（实体只有 uniform）。
+  'hex8',
+  'tet4',
 ] as const
 
 /**
@@ -598,6 +668,16 @@ export interface LoadCase {
   readonly forces?: readonly LoadEntry[]
   /** 单元均布荷载。 */
   readonly elementLoads?: readonly ElementLoad[]
+  /**
+   * 实体单元的**面压力**（P5.2）。
+   *
+   * 与 {@link elementLoads} 并列：面压力由**面编号**定方向，没有局部三分量 /
+   * 分量个数语义，混进 `components` 会让 `supportedLoadComponents` 的机械判断
+   * 与"面压力是不是 N/m²"都失去可读性。语义见 {@link ElementFacePressure}。
+   *
+   * 空数组/缺省 = 本工况没有面压力（不是"施加了 0 压力"）。
+   */
+  readonly facePressures?: readonly ElementFacePressure[]
   /**
    * 单元**温度荷载**（均匀升温 / 梯度）。
    *
@@ -1171,6 +1251,17 @@ export interface AnalysisModel {
   readonly nodes: readonly AnalysisNode[]
   readonly elements: readonly AnalysisElement[]
   readonly restraints?: readonly Restraint[]
+  /**
+   * **多点约束（MPC）**：刚性连接的自由度相等约束（P5.2，ADR-0040）。
+   *
+   * 每条给出 `u_slave = u_master`（一个自由度），同一对结点 6 个自由度时是
+   * 6 条。内核入口是 `addMPC`（等价于逐条 `addRigidLink`），只在**线性约束
+   * 装配**路径生效；非线性 / 弧长 / P-Δ / 施工阶段在 IR 校验与适配层显式拒绝。
+   *
+   * 空数组/缺省 = 没有刚性连接（不是"连接刚度为零"——刚度为零是 Link 的语义）。
+   * 进 `inputHash`：改一个自由度掩码 = 换输入，旧结果必须失效。
+   */
+  readonly mpcs?: readonly AnalysisMpc[]
   /**
    * 分析模型的工况表：**每条工况自带类型、专属参数与初始条件**（ADR-0024 §1）。
    *

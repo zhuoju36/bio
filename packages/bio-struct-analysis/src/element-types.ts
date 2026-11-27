@@ -490,12 +490,105 @@ export const TET4_ELEMENT_TYPE: ElementTypeSpec = {
  * 是否是 P5.1 的**实体单元**（`hex8` / `tet4`）。
  *
  * 派生 / IR 校验 / 适配层 / 文档校验都读这一份判断：实体与面 / 框架的
- * 能力边界完全不同（无分布荷载、无温度、无转动自由度、只允许线性 / 模态），
+ * 能力边界完全不同（无转动自由度、只允许部分分析路径），
  * 各处各写一份 `type === 'hex8' || type === 'tet4'` 必然漂移，而漂移的后果是
  * "某条路径静默按面单元算"。
+ *
+ * ⚠️ **不含** `hex8-tl`：P5.1 的这组判断到处被用来做"拒绝非线性 / 拒绝应力恢复"
+ * 的门禁，把几何非线性单元混进来会让那些门禁**反向失效**（本该拒绝的路径被放行）。
+ * 需要"任何一种实体"时用 {@link isAnySolidElementType}。
  */
 export function isSolidElementType(type: string): boolean {
   return type === HEX8_ELEMENT_TYPE.id || type === TET4_ELEMENT_TYPE.id
+}
+
+/**
+ * femrs **P5.2 几何非线性六面体实体 `hex8-tl`**（总 Lagrangian）的能力声明。
+ *
+ * 内核入口 `addHex8TL(id, nodes[8], e, nu, density)`（`femrs/crates/fem-wasm/src/lib.rs`，
+ * 映射到 `Hex8TL::new(id, nodes, e, nu).with_density(density)`）：
+ *  - `nodeCount = 8` / 结点顺序：与线性 `hex8` **完全相同**（同一套参考构形、
+ *    同一套 `B_L`）；参数见 {@link HEX8_NODE_ORDER}；
+ *  - `requiredProps = ['E', 'nu']`：与 `hex8` 同形；`density` 只影响自重与集中质量；
+ *  - `loadComponents = 0` / `supportedLoadComponents = []`：内核没有"单元均布荷载
+ *    分量"入口；面压力走**独立的 IR 字段** `facePressures`（见 `model.ts` 的
+ *    `ElementFacePressure`），不占用 `components`。
+ *
+ * ## 能力边界（P5.2 / ADR-0040）
+ *
+ * | 能力 | hex8-tl | 说明 |
+ * |---|---|---|
+ * | 线性静力 `solveStatic` | ✅ | 零构形切线 = 线性 `hex8`（实测位移一致 < 1e-11） |
+ * | 非线性静力 / 弧长 | ✅ | **唯一**能进这两条路径的实体单元（总 Lagrangian，有限应变） |
+ * | 模态 | ❌ | 内核没有 TL 一致质量 / 预应力模态语义，派生/IR/适配三层显式拒绝 |
+ * | 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段 | ❌ | 入口显式 `NOT_IMPLEMENTED` |
+ * | 面压力 | ✅ | 6 个面，正 q 沿外法向；按**初始构形**面积（死荷载） |
+ * | 温度 | ❌ | `setSolidTemperature` 不含 `hex8_tl`（TL 温度自由应变未接） |
+ * | 应力恢复 `solidStresses` | ❌ | 第二 PK / 柯西应力 push-forward 未接；结果里给 `skipped` + 原因 |
+ * | 材料非线性（J2） | ❌ | `Hex8J2` 未接线（P5b） |
+ *
+ * ## 为什么单独一种单元类型，而不是给 `hex8` 加 `geometric: true`
+ *
+ * 单元类型是**求解路径的声明**：适配层按类型选内核入口（`addHex8` vs
+ * `addHex8TL`）、IR 校验按类型判"能不能进非线性"、派生按分析类型选型。
+ * 一个布尔属性会逼所有消费方在"类型 + 属性"两处判断，且属性缺失时的缺省
+ * （= 线性）会让"本该用 TL 的模型静默按线性算"。
+ */
+export const HEX8_TL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'hex8-tl',
+  nodeCount: 8,
+  // 面压力走 IR 独立字段 facePressures，不占 ElementLoad 分量。
+  loadComponents: 0,
+  supportedLoadComponents: [],
+  requiredProps: ['E', 'nu'],
+  description:
+    '8 结点六面体实体（总 Lagrangian 几何非线性：大位移 / 大转动 / 有限应变，' +
+    '每结点 3 平动自由度；非线性静力 / 弧长 + 线性静力；6 面面压力；' +
+    '无模态 / 屈曲 / P-Δ / 时程 / 施工阶段 / 温度 / 应力恢复）',
+}
+
+/** 是否是几何非线性实体 `hex8-tl`。 */
+export function isHex8TlElementType(type: string): boolean {
+  return type === HEX8_TL_ELEMENT_TYPE.id
+}
+
+/**
+ * 是否是**任何一种实体单元**（线性 `hex8` / `tet4` + 几何非线性 `hex8-tl`）。
+ *
+ * 用于"实体专属"的通用规则：结点只有平动（零刚度自动约束）、转动荷载无传力路径、
+ * 面压力面编号、实体结点局部轴互斥等。**不要**用它做"拒绝非线性路径"的门禁——
+ * 那要按 {@link isSolidElementType}（线性实体）与 {@link isHex8TlElementType} 分开判。
+ */
+export function isAnySolidElementType(type: string): boolean {
+  return isSolidElementType(type) || isHex8TlElementType(type)
+}
+
+/**
+ * 实体单元的**面压力面数**（从 1 开始的合法面编号是 `1..=count`）。
+ *
+ * 返回 `undefined` = 该类型没有面压力入口。文档校验按体块顶点数（4 → tet4、
+ * 8 → hex8）判范围，派生按**派生出的单元类型**判，IR 校验再判一次：三层共用
+ * 本函数，避免"文档按 6 面、派生按 4 面"这类分裂结论。
+ */
+export function solidFaceCountOf(type: string): number | undefined {
+  if (type === HEX8_ELEMENT_TYPE.id || type === HEX8_TL_ELEMENT_TYPE.id) return 6
+  if (type === TET4_ELEMENT_TYPE.id) return 4
+  return undefined
+}
+
+/**
+ * 实体单元的温度能力（均匀升温 / 梯度）。
+ *
+ * 内核只对**线性** `hex8` / `tet4` 实现 `setSolidTemperature(id, dtUniform, alpha)`
+ * （均匀升温，自由应变 `ε0 = α·Δt·[1,1,1,0,0,0]`）；温度梯度对实体没有唯一的
+ * "方向 / 截面高度"定义，`setElementTemperature` 给非零梯度显式报 `INVALID_MODEL`。
+ * `hex8-tl` 没有温度入口（TL 温度自由应变未接）。
+ */
+export function solidTemperatureCapabilityOf(
+  type: string,
+): TemperatureCapability | undefined {
+  if (isSolidElementType(type)) return { uniform: true, gradient: false }
+  return undefined
 }
 
 /**
@@ -551,6 +644,10 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
     case MEMBRANE4_ELEMENT_TYPE.id:
       // 纯膜无弯曲刚度：温度梯度不产生曲率，只接受均匀升温。
       return { uniform: true, gradient: false }
+    case HEX8_ELEMENT_TYPE.id:
+    case TET4_ELEMENT_TYPE.id:
+      // P5.2：线性实体只支持**均匀升温**；梯度对实体没有唯一的"方向 / 高度"定义。
+      return solidTemperatureCapabilityOf(type)
     default:
       return undefined
   }
