@@ -1100,6 +1100,15 @@ async function assemble() {
       // 快照已装好：先校准锁镜像（刷新页面 / 切工作区后服务端锁态由这里回到界面），
       // 再算未保存标记与状态栏。
       syncLockMirror()
+      // 文档已变 → 视口绘制数据（节点/构件/支座/荷载/连接）可能已变，通知它重拉
+      // `/api/state`。这一步不能只靠各编辑命令自己广播：移动/旋转/复制/阵列/
+      // 镜像/跨内集中力打断等新入口漏一条，画布就会停在旧几何上（用户已报告）。
+      // 统一放在文档事件入口，任何编辑都覆盖；`refreshGeometry` 只读几何、不求解。
+      try {
+        window.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
+      } catch {
+        // 自定义事件不可用（极旧宿主）时不影响文档事件本身的处理。
+      }
       const signature = documentSignature()
       if (signature !== undefined) {
         const invalidated = Array.isArray(payload?.invalidated) ? payload.invalidated : []

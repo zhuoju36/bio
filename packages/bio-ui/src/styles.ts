@@ -500,9 +500,17 @@ export const SHELL_STYLES = `${tokensCss()}
 
 /* ── 堆叠槽位（右栏默认：属性/分析/结果三段常驻） ─────────
  *
- * 对齐设计稿 01-main.html 的右栏：没有全局标签栏，每段一个 28px 标题行，
- * 段间 1px 分隔线。最后一段（结果）flex:1 吃掉剩余高度并自滚；其余段
- * 按内容高度、封顶 240px 后自滚——窗口矮时先保结果，属性/分析在段内滚。
+ * 对齐设计稿 01-main.html 的右栏：没有全局标签栏，每段一个 28px 标题行。
+ *
+ * **高度语义（P7.12）**：
+ *
+ *  - 非最后一段的高度由**显式状态**决定（--bio-stack-section-h，默认
+ *    260/220，用户可拖分隔条），不再由内容撑开/缩回。切构件、刷新数据、
+ *    内容变长变短时段高不变——这是"右栏不跳动"的根；
+ *  - 段 body 自己滚（overflow:auto），内容超出只在段内滚；
+ *  - 最后一段（结果）flex:1 吃掉剩余高度，并保底 120px；
+ *  - 固定段总和超过可用高度时，整个 stack body 纵向滚：固定段不被压扁、
+ *    最后一段也不被压成 0（两条 min-height 是这条策略的落点）。
  */
 .bio-slot.is-stack > .bio-slot-head {
   display: none;
@@ -511,24 +519,58 @@ export const SHELL_STYLES = `${tokensCss()}
 .bio-slot.is-stack > .bio-slot-body {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .bio-stack-section {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
+  box-sizing: border-box;
   min-height: 0;
   border-bottom: 1px solid var(--bio-line);
+}
+
+/* 显式高度段：高度只读 CSS 变量（外壳按布局状态写入），内容不参与计算。
+ * min-height 与布局层的夹取下限一致（80px）。 */
+.bio-stack-section.is-sized {
+  height: var(--bio-stack-section-h, 220px);
+  min-height: 80px;
+}
+
+/* 最后一段：吃掉剩余高度（设计稿里是"结果"段）。
+ * 保底 120px：窗口再矮也不把结果段压成 0；不够时由外层 body 滚动。 */
+.bio-stack-section.is-grow {
+  flex: 1 1 auto;
+  min-height: 120px;
+}
+
+/* 折叠：只剩 28px 标题行。放在 .is-sized / .is-grow 之后，
+ * 同优先级下后者生效；外壳只写变量、不写内联 height，所以这里压得住。 */
+.bio-stack-section.is-collapsed {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
 }
 
 .bio-stack-section:last-child {
   border-bottom: none;
 }
 
-/* 最后一段：吃掉剩余高度（设计稿里是"结果"段） */
-.bio-stack-section.is-grow {
-  flex: 1 1 auto;
+/* 相邻段之间的 5px 横向分隔条：拖动调整**上方**分段的高度。
+ * 命中区就是 5px 本身（不做 ::before 放大——那会盖住两侧的段边界）。 */
+.bio-stack-splitter {
+  flex: 0 0 5px;
+  height: 5px;
+  cursor: row-resize;
+  background: transparent;
+}
+
+.bio-stack-splitter:hover,
+.bio-stack-splitter:focus-visible {
+  background: var(--bio-accent-dim);
+  outline: none;
 }
 
 .bio-stack-section-head {
@@ -615,17 +657,13 @@ export const SHELL_STYLES = `${tokensCss()}
   outline: none;
 }
 
+/* 段 body 吃掉标题行剩下的高度并独立滚动：内容多少只影响这里的 scrollHeight，
+ * 不再反向撑高段本身（固定高度段的“不跳动”就靠这条）。 */
 .bio-stack-section-body {
-  flex: 0 1 auto;
-  min-height: 0;
-  max-height: 240px;
-  overflow: auto;
-}
-
-/* 结果段吃掉剩余高度，不再封顶 */
-.bio-stack-section.is-grow > .bio-stack-section-body {
   flex: 1 1 auto;
+  min-height: 0;
   max-height: none;
+  overflow: auto;
 }
 
 .bio-stack-section-body[hidden] {
