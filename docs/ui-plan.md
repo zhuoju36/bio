@@ -1,6 +1,6 @@
 # UI 路线与现状（单一事实来源）
 
-> 本文只记录**界面层**的现状与计划。分析能力见 [`sap2000-parity.md`](sap2000-parity.md)，
+> **视觉/组件/交互规范见 [ui-design-spec.md](ui-design-spec.md)（SSOT）**；本文只记录**界面层**的现状与计划。分析能力见 [`sap2000-parity.md`](sap2000-parity.md)，
 > 数据契约见 [`adr/`](adr/README.md)。
 >
 > 最后更新：2026-11-27
