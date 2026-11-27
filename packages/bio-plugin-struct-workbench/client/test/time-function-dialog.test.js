@@ -75,7 +75,7 @@ function flush() {
 function createFunctionStore(initial = []) {
   const state = {
     timeFunctions: initial.map((item) => ({ ...item })),
-    usage: { materials: {}, sections: {}, functions: {} },
+    usage: { materials: {}, frameSections: {}, functions: {} },
   }
   let nextId = 100
   const calls = []
@@ -83,11 +83,11 @@ function createFunctionStore(initial = []) {
   function snapshot() {
     return {
       materials: [],
-      sections: [],
+      frameSections: [],
       timeFunctions: state.timeFunctions.map((item) => ({ ...item })),
       usage: {
         materials: {},
-        sections: {},
+        frameSections: {},
         functions: { ...state.usage.functions },
       },
     }

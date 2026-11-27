@@ -99,7 +99,7 @@ test('属性：构件引用的截面/材料缺失时如实显示，不回退到�
         ],
       },
     ],
-    sections: [],
+    frameSections: [],
     materials: [],
   })
   const properties = buildProperties({ document, selection: { kind: 'member', id: 1 } })

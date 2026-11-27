@@ -549,17 +549,26 @@ export function reportLines(report) {
  * "未指定"），**不猜**也不编造定义。
  */
 export function definitionOptions(document) {
-  const sections = Array.isArray(document?.sections)
-    ? document.sections
-        .filter((section) => Number.isInteger(section?.id) && section.id > 0)
-        .map((section) => ({ id: section.id, label: `${String(section.name ?? '')}（#${section.id}）` }))
-    : []
+  const optionsOf = (list, category) =>
+    Array.isArray(list)
+      ? list
+          .filter((section) => Number.isInteger(section?.id) && section.id > 0)
+          .map((section) => ({
+            id: section.id,
+            category,
+            label: `${String(section.name ?? '')}（#${section.id}）`,
+          }))
+      : []
+  // 截面分两个集合（ADR-0045）：框架 / 面各自成表，图层目标决定下拉列哪一类。
+  const frameSections = optionsOf(document?.frameSections, 'frame')
+  const surfaceSections = optionsOf(document?.surfaceSections, 'surface')
+  const sections = [...frameSections, ...surfaceSections]
   const materials = Array.isArray(document?.materials)
     ? document.materials
         .filter((material) => Number.isInteger(material?.id) && material.id > 0)
         .map((material) => ({ id: material.id, label: `${String(material.name ?? '')}（#${material.id}）` }))
     : []
-  return { sections, materials }
+  return { sections, frameSections, surfaceSections, materials }
 }
 
 /* ───────────────────────────── 对话框 ───────────────────────────── */
@@ -883,7 +892,17 @@ export function openDxfImportDialog(options = {}) {
       tr.append(targetCell)
 
       tr.append(inputCell(doc, row, 'zOffset', 'dxf-z', String(row.zOffset)))
-      tr.append(selectCell(doc, row, 'sectionId', 'dxf-section', definitions.sections))
+      // 面目标列面截面、框架 / 连接目标列框架截面：两类不能互换，下拉就
+      // 不该给出另一类（给了也只能换来一条 422）。
+      tr.append(
+        selectCell(
+          doc,
+          row,
+          'sectionId',
+          'dxf-section',
+          row.target === 'surface' ? definitions.surfaceSections : definitions.frameSections,
+        ),
+      )
       tr.append(selectCell(doc, row, 'materialId', 'dxf-material', definitions.materials))
 
       const stiffnessCell = el(doc, 'td')

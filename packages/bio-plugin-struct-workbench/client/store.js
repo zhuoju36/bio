@@ -1507,8 +1507,12 @@ export function createWorkbenchStore(options = {}) {
   function reconcileDefinitionFilter() {
     const filter = state.definitionFilter
     if (filter === null) return
+    // 截面分两个集合（ADR-0045）：过滤态只按 id 记录，两类共享 id 空间，
+    // 所以在两个集合里任一命中都算"定义还在"。
     const definitions =
-      filter.kind === 'section' ? state.document?.sections : state.document?.materials
+      filter.kind === 'section'
+        ? [...(state.document?.frameSections ?? []), ...(state.document?.surfaceSections ?? [])]
+        : state.document?.materials
     const exists =
       Array.isArray(definitions) &&
       definitions.some((definition) => positiveId(definition?.id) === filter.id)
@@ -1534,7 +1538,8 @@ export function createWorkbenchStore(options = {}) {
     if (usage === null || typeof usage !== 'object') return false
     state.definitionsUsage = {
       materials: normalizeUsageTable(usage.materials),
-      sections: normalizeUsageTable(usage.sections),
+      frameSections: normalizeUsageTable(usage.frameSections),
+      surfaceSections: normalizeUsageTable(usage.surfaceSections),
     }
     return true
   }
@@ -1788,7 +1793,8 @@ export function createWorkbenchStore(options = {}) {
     } else if (typeof usage === 'object') {
       state.definitionsUsage = {
         materials: normalizeUsageTable(usage.materials),
-        sections: normalizeUsageTable(usage.sections),
+        frameSections: normalizeUsageTable(usage.frameSections),
+        surfaceSections: normalizeUsageTable(usage.surfaceSections),
       }
     }
     emit()

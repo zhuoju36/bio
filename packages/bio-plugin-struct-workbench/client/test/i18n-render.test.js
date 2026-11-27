@@ -71,7 +71,8 @@ test('英文渲染：模型树的分组名 / 空态', () => {
       tree.groups.map((group) => group.label),
       [
         en('workbench.tree.materials'),
-        en('workbench.tree.sections'),
+        en('workbench.tree.frame-sections'),
+        en('workbench.tree.surface-sections'),
         en('workbench.tree.groups'),
         en('workbench.tree.time-functions'),
         en('workbench.tree.mass-sources'),

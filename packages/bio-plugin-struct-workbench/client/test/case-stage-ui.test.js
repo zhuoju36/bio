@@ -48,7 +48,7 @@ function document() {
     groups: [{ id: 12, kind: 'group', name: '首段组', membership: 'explicit', attributes: {} }],
     patterns: [{ id: 1, name: '恒载样式', kind: 'dead', loads: [] }],
     loadCases: [],
-    sections: [],
+    frameSections: [],
     materials: [],
     supports: [],
     loadCombinations: [],

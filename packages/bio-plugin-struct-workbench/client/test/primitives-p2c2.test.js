@@ -122,8 +122,8 @@ function definitionsSource(overrides = {}) {
           ok: true,
           definitions: {
             materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }],
-            sections: [{ id: 7, name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
-            usage: { materials: { 5: 4 }, sections: { 7: 12 } },
+            frameSections: [{ id: 7, name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+            usage: { materials: { 5: 4 }, frameSections: { 7: 12 } },
           },
         }
       },
