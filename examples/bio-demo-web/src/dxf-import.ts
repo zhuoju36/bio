@@ -115,9 +115,15 @@ export interface DxfLayerSummary {
   readonly name: string
   readonly entities: number
   readonly kinds: Readonly<Record<string, number>>
-  readonly target: 'frame' | 'link' | 'ignore'
+  readonly target: 'frame' | 'link' | 'surface' | 'ignore'
   readonly frames: number
   readonly links: number
+  /** 该层产出的面数（三角面 + 四角面）。 */
+  readonly faces: number
+  readonly triangles: number
+  readonly quads: number
+  /** 该层由 n>4 轮廓三角化出来的面数。 */
+  readonly triangulated: number
   readonly skipped: number
   readonly duplicates: number
 }
@@ -127,11 +133,21 @@ export interface DxfImportReport {
   readonly entities: number
   readonly frames: number
   readonly links: number
+  /** 面总数（三角面 + 四角面）。 */
+  readonly faces: number
+  readonly triangles: number
+  readonly quads: number
+  /** 由 n>4 轮廓三角化出来的面数（"三角化数"）。 */
+  readonly triangulated: number
   readonly duplicates: number
   readonly snapPairs: number
   /** 圆弧 / 圆离散的最大弦高误差（米）。 */
   readonly maxChordHeight: number
   readonly skippedTotal: number
+  /** 本次实际使用的图纸单位（显式给出，或由图纸 `$INSUNITS` 预填）。 */
+  readonly units: string
+  /** 图纸的 `$INSUNITS`（缺失时不写）。 */
+  readonly insunits?: number
   readonly layers: readonly DxfLayerSummary[]
   readonly skipped: readonly DxfSkipGroup[]
   readonly notes: readonly string[]
@@ -141,6 +157,10 @@ export interface DxfImportReport {
 export interface DxfImportApplied {
   readonly frames: number
   readonly links: number
+  /** 本次写入的面数（三角面 + 四角面）。 */
+  readonly faces: number
+  readonly triangles: number
+  readonly quads: number
   readonly membersBefore: number
   readonly membersAfter: number
   readonly linksBefore: number
@@ -148,6 +168,8 @@ export interface DxfImportApplied {
   /** 各实体分配到的 id（与计划顺序一致；界面回填引用用）。 */
   readonly memberIds: readonly number[]
   readonly linkIds: readonly number[]
+  /** 面构件的 id（与 `plan.faces` 顺序一致）。 */
+  readonly faceIds: readonly number[]
 }
 
 export interface DxfImportSuccessBody {
@@ -435,10 +457,16 @@ export function reportOfPlan(plan: DxfImportPlan): DxfImportReport {
     entities: plan.stats.entities,
     frames: plan.stats.frames,
     links: plan.stats.links,
+    faces: plan.stats.faces,
+    triangles: plan.stats.triangles,
+    quads: plan.stats.quads,
+    triangulated: plan.stats.triangulated,
     duplicates: plan.stats.duplicates,
     snapPairs: plan.stats.snapPairs,
     maxChordHeight: plan.stats.maxChordHeight,
     skippedTotal: plan.stats.skipped,
+    units: plan.stats.units,
+    ...(plan.stats.insunits === undefined ? {} : { insunits: plan.stats.insunits }),
     layers: plan.stats.layers.map((layer) => ({
       name: layer.name,
       entities: layer.entities,
@@ -446,6 +474,10 @@ export function reportOfPlan(plan: DxfImportPlan): DxfImportReport {
       target: layer.target,
       frames: layer.frames,
       links: layer.links,
+      faces: layer.faces,
+      triangles: layer.triangles,
+      quads: layer.quads,
+      triangulated: layer.triangulated,
       skipped: layer.skipped,
       duplicates: layer.duplicates,
     })),
@@ -466,6 +498,38 @@ function memberDefinitionsOf(plan: DxfImportPlan): readonly Omit<DocumentMember,
     ...(frame.sectionId === undefined ? {} : { sectionId: frame.sectionId }),
     ...(frame.materialId === undefined ? {} : { materialId: frame.materialId }),
   }))
+}
+
+/**
+ * 面 → 文档构件定义（`kind: 'surface'`）。
+ *
+ * **锚点规则与文档契约同一条公式**：`points[0] = corners[0]`、
+ * `points[last] = corners[2]`（四角面是"对角角点"，三角面的 corners[2] 就是
+ * 最后一点）。锚点写错会让支座 / 结点荷载落在不存在的结点上——这正是
+ * `member-corners-inconsistent` 要拦的那类错误，导入没有理由制造它。
+ *
+ * `surface.behavior` **不写**：缺省就是 `shell`（3 角点 → shell3，4 角点 →
+ * shell4）。写下与缺省相同的值只会让同一块面有两种逐位不同的 JSON。
+ */
+function faceDefinitionsOf(plan: DxfImportPlan): readonly Omit<DocumentMember, 'id'>[] {
+  return plan.faces.map((face) => {
+    const asPoint = (corner: readonly [number, number, number]): Point3 => [
+      corner[0],
+      corner[1],
+      corner[2],
+    ]
+    const corners = face.corners.map(asPoint)
+    return {
+      kind: 'surface' as const,
+      name: face.name,
+      points: [corners[0]!, corners[2]!],
+      // 断言说明：`DxfPlannedFace.corners` 只能是 3 或 4 个点（导入层按
+      // `validatePlanarPolygon` 判过），与 `SurfaceCorners` 的联合类型一致。
+      corners: corners as unknown as NonNullable<DocumentMember['corners']>,
+      ...(face.sectionId === undefined ? {} : { sectionId: face.sectionId }),
+      ...(face.materialId === undefined ? {} : { materialId: face.materialId }),
+    }
+  })
 }
 
 function linkDefinitionsOf(plan: DxfImportPlan): readonly Omit<DocumentLink, 'id'>[] {
@@ -503,16 +567,26 @@ function candidateDocument(
       readonly document: ProjectDocument
       readonly memberIds: readonly number[]
       readonly linkIds: readonly number[]
+      readonly faceIds: readonly number[]
     }
   | { readonly ok: false; readonly message: string } {
   const memberIds: number[] = []
   const linkIds: number[] = []
+  const faceIds: number[] = []
   try {
     let cursor: Pick<ProjectDocument, 'nextId'> = { nextId: document.nextId }
     const members = [...document.members]
     for (const definition of memberDefinitionsOf(plan)) {
       const allocation = allocateEntityId(cursor)
       memberIds.push(allocation.id)
+      members.push({ ...definition, id: allocation.id })
+      cursor = { nextId: allocation.nextId }
+    }
+    // 面与框架一样是**构件**（`kind: 'surface'`），共用同一个 id 发号器；
+    // 顺序放在框架 / 连接之后，既有导入的 id 不受影响。
+    for (const definition of faceDefinitionsOf(plan)) {
+      const allocation = allocateEntityId(cursor)
+      faceIds.push(allocation.id)
       members.push({ ...definition, id: allocation.id })
       cursor = { nextId: allocation.nextId }
     }
@@ -533,6 +607,7 @@ function candidateDocument(
       },
       memberIds,
       linkIds,
+      faceIds,
     }
   } catch (error) {
     return {
@@ -664,11 +739,11 @@ export async function dxfImportRequest(
     return { status: 200, body: { ok: true, action, report } }
   }
 
-  if (plan.frames.length === 0 && plan.links.length === 0) {
+  if (plan.frames.length === 0 && plan.links.length === 0 && plan.faces.length === 0) {
     return failureResponse(
       422,
       'dxf-nothing-to-import',
-      '这次导入没有任何构件或连接可写：请检查「图层映射」（未列出的图层默认忽略）与跳过的原因。',
+      '这次导入没有任何构件 / 连接 / 面可写：请检查「图层映射」（未列出的图层默认忽略）与跳过的原因。',
       'rules',
       plan.skipped.length === 0
         ? undefined
@@ -733,7 +808,9 @@ export async function dxfImportRequest(
     )
   }
 
-  const memberDefinitions = memberDefinitionsOf(plan)
+  // 面也是构件（`kind: 'surface'`）：与框架共用同一条 `addMembers`，
+  // 因此"面 + 框架 + 连接"仍是一次事务、一步撤销。
+  const memberDefinitions = [...memberDefinitionsOf(plan), ...faceDefinitionsOf(plan)]
   const linkDefinitions = linkDefinitionsOf(plan)
   const membersBefore = fresh.members.length
   const linksBefore = fresh.links?.length ?? 0
@@ -742,10 +819,13 @@ export async function dxfImportRequest(
   try {
     service.edit((store) => {
       // 一步撤销：N 根构件 + M 条连接落在同一条命令里（transaction 的语义）。
-      store.transaction(`导入 DXF（${plan.frames.length} 构件 / ${plan.links.length} 连接）`, (tx) => {
-        tx.addMembers(memberDefinitions)
-        if (linkDefinitions.length > 0) tx.addLinks(linkDefinitions)
-      })
+      store.transaction(
+        `导入 DXF（${plan.frames.length} 构件 / ${plan.links.length} 连接 / ${plan.faces.length} 面）`,
+        (tx) => {
+          tx.addMembers(memberDefinitions)
+          if (linkDefinitions.length > 0) tx.addLinks(linkDefinitions)
+        },
+      )
     })
   } catch (error) {
     return failureResponse(
@@ -772,12 +852,16 @@ export async function dxfImportRequest(
   const applied: DxfImportApplied = {
     frames: plan.frames.length,
     links: plan.links.length,
+    faces: plan.faces.length,
+    triangles: plan.faces.filter((face) => face.corners.length === 3).length,
+    quads: plan.faces.filter((face) => face.corners.length === 4).length,
     membersBefore,
     membersAfter: after.members.length,
     linksBefore,
     linksAfter: after.links?.length ?? 0,
     memberIds: candidate.memberIds,
     linkIds: candidate.linkIds,
+    faceIds: candidate.faceIds,
   }
 
   return {

@@ -48,6 +48,8 @@ import {
   sectionLabel,
   solidElementTypeOf,
   solidVertexCount,
+  elementTypeLabel,
+  surfaceCornerCountOf,
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
 import {
@@ -581,6 +583,20 @@ export function buildModelTree(view) {
     // 只导荷的面（surface.behavior = 'none'）：不派生单元，标出来避免误以为它参与刚度。
     if (member?.kind === 'surface' && member?.surface?.behavior === 'none') {
       detailParts.push(t('workbench.tree.load-only-shell'))
+    }
+    // 面：单元类型由角点数 + 刚度行为决定（3 点 → shell3、4 点按行为 → shell4 /
+    // plate4 / membrane4）。三角面是 P6.2 的新形状，行上标出来用户才知道
+    // "这块面是三角壳、不是四角壳"；点数不合法时如实说出期望值。
+    if (member?.kind === 'surface') {
+      const count = surfaceCornerCountOf(member)
+      const elementType = elementTypeLabel(member)
+      if (elementType !== undefined) {
+        detailParts.push(
+          t('workbench.tree.surface-element', { type: elementType, count: String(count) }),
+        )
+      } else if (count !== 0 && count !== 3 && count !== 4 && member?.surface?.behavior !== 'none') {
+        detailParts.push(t('workbench.tree.surface-corners-invalid', { count: String(count) }))
+      }
     }
     // 体块：单元类型由顶点数决定（4 → tet4、8 → hex8）。把"这会派生成什么"
     // 写在行上，用户不必点开属性面板才知道；点数不合法时如实说出期望值。

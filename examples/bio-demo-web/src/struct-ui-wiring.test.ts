@@ -395,7 +395,7 @@ test('桥：reset() 先清空、reload() 再装新快照，面板不会停留在
   const dispose = store.connect(source)
   try {
     assert.equal(state.document?.name, '门式刚架')
-    assert.equal(source.derivationFingerprint, 'default/v28', '快照应带派生指纹（状态栏要它）')
+    assert.equal(source.derivationFingerprint, 'default/v29', '快照应带派生指纹（状态栏要它）')
 
     // 宿主切换工作区：先 reset()。面板应立即看不到旧文档，而不是继续画旧树。
     source.reset()
