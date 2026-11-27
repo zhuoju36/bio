@@ -96,18 +96,6 @@ importers:
 
   packages/bio-host:
     dependencies:
-      '@cordisjs/fs':
-        specifier: ^2.0.0-rc.0
-        version: 2.0.0-rc.0(cordis@4.0.0-rc.13)
-      '@cordisjs/fs-node':
-        specifier: ^0.1.0
-        version: 0.1.0(@cordisjs/fs@2.0.0-rc.0)(cordis@4.0.0-rc.13)
-      '@cordisjs/include':
-        specifier: ^2.0.0-rc.0
-        version: 2.0.0-rc.0(@cordisjs/loader@1.0.0-rc.10)(cordis@4.0.0-rc.13)
-      '@cordisjs/loader':
-        specifier: ^1.0.0-rc.10
-        version: 1.0.0-rc.10(cordis@4.0.0-rc.13)
       '@cordisjs/plugin-loader':
         specifier: 1.0.0-rc.9
         version: 1.0.0-rc.9(cordis@4.0.0-rc.13)
@@ -120,10 +108,6 @@ importers:
       cordis:
         specifier: 4.0.0-rc.13
         version: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
-    devDependencies:
-      '@cordisjs/plugin-hmr':
-        specifier: 1.1.2
-        version: 1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)
 
   packages/bio-i18n: {}
 
@@ -385,14 +369,6 @@ importers:
 
 packages:
 
-  '@babel/code-frame@7.29.7':
-    resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
-    engines: {node: '>=6.9.0'}
-
-  '@babel/helper-validator-identifier@7.29.7':
-    resolution: {integrity: sha512-qehxGkRj55h/ff8EMaJ+cYhyaKlHIxqYDn682wQD7RNp9UujOQsHog2uS0r2vzr4pW+sXf90NeeayjcNaX3fFg==}
-    engines: {node: '>=6.9.0'}
-
   '@cordisjs/fs-node@0.1.0':
     resolution: {integrity: sha512-+RjwvBl/qe2L+fnY7PlHbETuyxI663bzTINyQ9V6nj1aCuCiGjldwyDTmVd82m628EUT99PjHGCadLHZEVPMeQ==}
     peerDependencies:
@@ -419,12 +395,6 @@ packages:
       node-addon-require-builtin:
         optional: true
 
-  '@cordisjs/plugin-hmr@1.1.2':
-    resolution: {integrity: sha512-4A62W7ZRnh1knBJNfD/8TnQ1M781amxvPkvrh0njQ/IeR6RxHYezGKgpeubYPDXxkb0DgIJD1tuX90Gng3zHbg==}
-    peerDependencies:
-      '@cordisjs/plugin-timer': ^1.1.4
-      cordis: ^4.0.0-rc.12
-
   '@cordisjs/plugin-loader@1.0.0-rc.9':
     resolution: {integrity: sha512-KoeRa/o8HEJUy9rnstcS1s2QEdCiV0OEciJQaNr/77f49XB2sy5gq8ykQtCgVBj9WyDUuG9uJYuqb5h1ti0GNQ==}
     peerDependencies:
@@ -433,11 +403,6 @@ packages:
     peerDependenciesMeta:
       node-addon-require-builtin:
         optional: true
-
-  '@cordisjs/plugin-timer@1.1.4':
-    resolution: {integrity: sha512-hxm4MmT0hrNzue05EE30We2WYVTTR6g2Nj5kYDu4EWzM9B7JgrUQg8qfUvG03rzB+59uJJywm8u/9OeJXhYIcg==}
-    peerDependencies:
-      cordis: ^4.0.0-rc.11
 
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
@@ -470,14 +435,8 @@ packages:
   cosmokit@1.8.1:
     resolution: {integrity: sha512-PDBv4l90xZKrUsZ0vtoycgZpO/j4iFsqJXrAxsyBDsnQRI7ZMJXIjgDJsKNjd5L8jnVnnlrDCdhkFbTncgCVjQ==}
 
-  js-tokens@4.0.0:
-    resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
-
   opencascade.js@1.1.1:
     resolution: {integrity: sha512-lw6/vOl86+CkJ8d3V01mlbGAC0A49gc1HbwGcqGeKjk5SGRLiF15jyUuA8aYEvizcPNTu4Ta4A+Ut2DJgsa7AQ==}
-
-  picocolors@1.1.1:
-    resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
   picomatch@4.0.7:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
@@ -486,9 +445,6 @@ packages:
   readdirp@4.0.1:
     resolution: {integrity: sha512-GkMg9uOTpIWWKbSsgwb5fA4EavTR+SG/PMPoAY8hkhHfEEY0/vqljY+XHqtDf2cr2IJtoNRDbrrEpZUiZCkYRw==}
     engines: {node: '>= 14.16.0'}
-
-  schemastery@3.18.0:
-    resolution: {integrity: sha512-Jw2uxjoyyqc/yeurmChUEc/jbi8GsrdXV/KmqRUDZXJAXAmrJiPsz8vKa17l/VckyzljHZ9oGaul443CQiXxtA==}
 
   three@0.187.0:
     resolution: {integrity: sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA==}
@@ -508,14 +464,6 @@ packages:
 
 snapshots:
 
-  '@babel/code-frame@7.29.7':
-    dependencies:
-      '@babel/helper-validator-identifier': 7.29.7
-      js-tokens: 4.0.0
-      picocolors: 1.1.1
-
-  '@babel/helper-validator-identifier@7.29.7': {}
-
   '@cordisjs/fs-node@0.1.0(@cordisjs/fs@2.0.0-rc.0)(cordis@4.0.0-rc.13)':
     dependencies:
       '@cordisjs/fs': 2.0.0-rc.0(cordis@4.0.0-rc.13)
@@ -523,11 +471,13 @@ snapshots:
       cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
       cosmokit: 1.8.1
       picomatch: 4.0.7
+    optional: true
 
   '@cordisjs/fs@2.0.0-rc.0(cordis@4.0.0-rc.13)':
     dependencies:
       cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
       cosmokit: 1.8.1
+    optional: true
 
   '@cordisjs/include@2.0.0-rc.0(@cordisjs/loader@1.0.0-rc.10)(cordis@4.0.0-rc.13)':
     dependencies:
@@ -535,28 +485,15 @@ snapshots:
       cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
       cosmokit: 1.8.1
       yaml: 2.9.1
+    optional: true
 
   '@cordisjs/loader@1.0.0-rc.10(cordis@4.0.0-rc.13)':
     dependencies:
       cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
       cosmokit: 1.8.1
-
-  '@cordisjs/plugin-hmr@1.1.2(@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13))(cordis@4.0.0-rc.13)':
-    dependencies:
-      '@babel/code-frame': 7.29.7
-      '@cordisjs/plugin-timer': 1.1.4(cordis@4.0.0-rc.13)
-      chokidar: 4.0.3
-      cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
-      cosmokit: 1.8.1
-      picomatch: 4.0.7
-      schemastery: 3.18.0
+    optional: true
 
   '@cordisjs/plugin-loader@1.0.0-rc.9(cordis@4.0.0-rc.13)':
-    dependencies:
-      cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
-      cosmokit: 1.8.1
-
-  '@cordisjs/plugin-timer@1.1.4(cordis@4.0.0-rc.13)':
     dependencies:
       cordis: 4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10)
       cosmokit: 1.8.1
@@ -570,6 +507,7 @@ snapshots:
   chokidar@4.0.3:
     dependencies:
       readdirp: 4.0.1
+    optional: true
 
   cordis@4.0.0-rc.13(@cordisjs/fs-node@0.1.0)(@cordisjs/fs@2.0.0-rc.0)(@cordisjs/include@2.0.0-rc.0)(@cordisjs/loader@1.0.0-rc.10):
     dependencies:
@@ -583,20 +521,13 @@ snapshots:
 
   cosmokit@1.8.1: {}
 
-  js-tokens@4.0.0: {}
-
   opencascade.js@1.1.1: {}
 
-  picocolors@1.1.1: {}
+  picomatch@4.0.7:
+    optional: true
 
-  picomatch@4.0.7: {}
-
-  readdirp@4.0.1: {}
-
-  schemastery@3.18.0:
-    dependencies:
-      '@standard-schema/spec': 1.1.0
-      cosmokit: 1.8.1
+  readdirp@4.0.1:
+    optional: true
 
   three@0.187.0: {}
 
@@ -604,4 +535,5 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  yaml@2.9.1: {}
+  yaml@2.9.1:
+    optional: true

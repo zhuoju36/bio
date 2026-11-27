@@ -4,7 +4,6 @@ import { firstOutcomeOfKind, staticResultOf } from '@zhuoju36/bio-struct-analysi
 import type {
   AnalysisModel,
   CaseResult,
-  ElementLocalEndForces,
   ProjectDocument,
   Provenance,
   SolveResult,

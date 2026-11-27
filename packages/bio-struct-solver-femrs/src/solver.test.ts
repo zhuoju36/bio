@@ -4696,16 +4696,6 @@ async function combinationFailure(
   }
 }
 
-/** 跑一次并取回错误；没有错误时返回 `undefined`（断言里给出可读信息）。 */
-async function captureError(promise: Promise<unknown>): Promise<Error | undefined> {
-  try {
-    await promise
-    return undefined
-  } catch (error) {
-    return error instanceof Error ? error : new Error(String(error))
-  }
-}
-
 test('组合：mass 不按系数叠加，与单工况逐位相同（1.2+1.4 不再变成 2.6×）', async () => {
   const { module } = makeFakeModule({ mass: () => portalMassArray() })
   const solver = new FemrsSolver({ load: () => module as never })
@@ -7454,13 +7444,6 @@ const ARCH_AREA = 0.01
 
 function archL0(): number {
   return Math.hypot(ARCH_A, ARCH_H)
-}
-
-/** 闭合解荷载（向下为正，N）。 */
-function archLoad(w: number): number {
-  const l0 = archL0()
-  const l = Math.hypot(ARCH_A, ARCH_H - w)
-  return (2 * ARCH_E * ARCH_AREA * (l - l0) * (ARCH_H - w)) / (l0 * l)
 }
 
 /** 闭合解临界点 `(P_cr, w_cr)`。 */

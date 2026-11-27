@@ -336,7 +336,6 @@ const PLATE_MATERIAL_ID = 5
 const PLATE_SECTION_ID = 6
 const EDGE_BEAM_SECTION_ID = 7
 const PLATE_PATTERN_ID = 40
-const PLATE_CASE_ID = 41
 const PLATE_SUPPORT_ID = 60
 
 /** 4×4 网格：每向 4 个 1 m 单元，覆盖 4 m × 4 m；边梁按同样的 1 m 分段。 */

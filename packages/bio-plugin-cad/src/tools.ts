@@ -14,7 +14,7 @@
  */
 
 import { defineTool } from '@zhuoju36/bio-sdk'
-import type { ToolContent, ToolDescriptor, ValueSpec } from '@zhuoju36/bio-sdk'
+import type { ToolContent, ToolDescriptor } from '@zhuoju36/bio-sdk'
 import type {
   DraftBreakResult,
   DraftDocument,

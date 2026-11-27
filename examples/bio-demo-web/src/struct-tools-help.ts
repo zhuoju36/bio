@@ -31,7 +31,7 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { resolve, sep } from 'node:path'
 
 import { defineTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'

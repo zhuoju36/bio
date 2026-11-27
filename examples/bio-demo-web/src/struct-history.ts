@@ -49,7 +49,6 @@ import {
   cloneCommandLabel,
   emptyCloneCounts,
   mirrorCommandLabel,
-  previewArray,
   previewClone,
   previewMirrorCopy,
   previewTransform,

@@ -19,7 +19,7 @@ import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import { groupLockedError, groupsRequest } from './struct-edit.ts'
-import type { GroupEditResult, StructEditIssue, StructEditService } from './struct-edit.ts'
+import type { GroupEditResult, StructEditService } from './struct-edit.ts'
 
 const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
 const C30 = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10 }
@@ -76,12 +76,6 @@ function createHarness(): Harness {
       },
     },
   }
-}
-
-function codesOf(result: GroupEditResult): string[] {
-  return result.ok
-    ? result.issues.map((issue: StructEditIssue) => issue.code)
-    : result.issues.map((issue) => issue.code)
 }
 
 function expectFailure(result: GroupEditResult, code: string): void {

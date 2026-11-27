@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { localBasisEndForces } from './solver.ts'
-import type { CaseResult, ElementEndForceBasis, ElementLocalEndForces } from './solver.ts'
+import type { ElementEndForceBasis, ElementLocalEndForces } from './solver.ts'
 
 /**
  * 统一端力入口 `localBasisEndForces` 的测试。

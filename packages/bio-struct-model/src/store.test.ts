@@ -10,7 +10,6 @@ import {
 import type {
   DocumentIssue,
   DocumentLoadCase,
-  DocumentLoadCombination,
   DocumentMember,
   LoadPattern,
   MaterialDef,
@@ -932,7 +931,6 @@ test('工况：整体替换可撤销；改名与悬空样式引用都拒绝', ()
   const store = createStore()
   store.addPattern(newPattern())
   store.addCase(newCase('恒载', ['恒载样式']))
-  const before = store.getCase('恒载')!
 
   store.updateCase('恒载', newCase('恒载', ['恒载样式'], [2]))
   const afterUpdate = store.getCase('恒载')!

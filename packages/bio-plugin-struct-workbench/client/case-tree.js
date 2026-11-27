@@ -53,7 +53,7 @@ import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
 import { openCombinationDialog } from './combination-dialog.js'
 import { createPanel } from './panel.js'
 import { store as defaultStore } from './store.js'
-import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
+import { HEADING_STYLE, LIST_STYLE, NOTE_STYLE } from './styles.js'
 import { h } from './vdom.js'
 
 /** 面板 id / 槽位 / 分组。 */

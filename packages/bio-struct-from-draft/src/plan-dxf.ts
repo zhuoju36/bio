@@ -1003,8 +1003,6 @@ function clusterEndpoints(points: readonly PlanPoint[], tolerance: number): Clus
   }
 
   const cellSize = tolerance
-  const cellKey = (x: number, y: number, z: number): string =>
-    `${Math.floor(x / cellSize)}|${Math.floor(y / cellSize)}|${Math.floor(z / cellSize)}`
   /** 网格桶按排序后的处理顺序追加 → 桶内天然有序。 */
   const buckets = new Map<string, number[]>()
 

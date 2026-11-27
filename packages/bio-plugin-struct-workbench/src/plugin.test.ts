@@ -7,7 +7,6 @@ import { newGuid } from '@zhuoju36/bio-sdk'
 import {
   CONVENTIONS,
   FORMAT_VERSION,
-  StructSpecializationRegistry,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   AnalysisModel,

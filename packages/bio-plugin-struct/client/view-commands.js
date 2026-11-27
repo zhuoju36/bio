@@ -67,7 +67,6 @@
  */
 import { CONTOUR_MODES, isContourMode } from './deformation-contour.js'
 import { formatDeformationScale, openDeformationScaleDialog } from './deformation-scale.js'
-import { DISPLAY_MODE_LABELS } from './display.js'
 import { t } from './i18n.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import {

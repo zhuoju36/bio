@@ -3394,11 +3394,6 @@ function fakeStagedAnalysis(
   staged: StagedAnalysisRun,
   options: { readonly stale?: boolean; readonly withRunStaged?: boolean } = {},
 ): StructAnalysisService {
-  const notUsed =
-    (name: string) =>
-    (): never => {
-      throw new Error(`测试替身未实现 ${name}`)
-    }
   const base = fakeAnalysis(fakeRun(6, DEFAULT_CASES))
   return {
     ...base,

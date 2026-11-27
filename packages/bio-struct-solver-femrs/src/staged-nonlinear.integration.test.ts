@@ -5,7 +5,6 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import type {
-  AnalysisCase,
   AnalysisElement,
   AnalysisModel,
   ElementLocalEndForces,

@@ -14,7 +14,7 @@ import {
   TET4_ELEMENT_TYPE,
   ElementTypeRegistry,
 } from './element-types.ts'
-import type { AnalysisCase, AnalysisElement, AnalysisModel } from './model.ts'
+import type { AnalysisCase, AnalysisModel } from './model.ts'
 import { validateAnalysisModel } from './validate.ts'
 
 const CUBE: AnalysisModel['nodes'] = [
@@ -72,9 +72,6 @@ function codes(model: AnalysisModel): readonly string[] {
   return validateAnalysisModel(model, registry()).issues.map((issue) => issue.code)
 }
 
-function messageOf(model: AnalysisModel, code: string): string {
-  return validateAnalysisModel(model, registry()).issues.find((issue) => issue.code === code)?.message ?? ''
-}
 
 /* ─────────────── 面压力 ─────────────── */
 

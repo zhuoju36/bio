@@ -26,7 +26,6 @@
 
 import { DEFAULT_LOCALE, getLocale, isLocale, setLocale, t } from '@zhuoju36/bio-i18n'
 import type { Locale } from '@zhuoju36/bio-i18n'
-import { Field, Select } from './primitives.ts'
 import type { SettingsSection } from './types.ts'
 import './messages.ts'
 

@@ -159,13 +159,7 @@ export function normalizeTableKey(name: string): string {
   return name.trim().replace(/\s+/gu, ' ').toUpperCase()
 }
 
-/** 安全取字符串（`String` 对 `null` 会得到 "null"，这里不需要那种宽容）。 */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-/**
- * 去掉行尾续行标记。
+/** 去掉行尾续行标记。
  *
  * 只在 `_` 是**独立的尾 token**、且不在引号内时才算续行：值本身可能以 `_`
  * 结尾（名字、Notes），把那种当成续行会把两行拼成一条无法解释的记录。

@@ -20,10 +20,8 @@ import type {
   DocumentLoadCase,
   ElementLoad,
   Load,
-  LoadPattern,
   MaterialDef,
   Point3,
-  FrameSectionDef,
   SurfaceSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 

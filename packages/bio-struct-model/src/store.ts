@@ -13,7 +13,6 @@ import {
   NODE_SNAP_TOLERANCE,
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
-  SUPPORT_PRESET_FIXED,
   supportPresetFixed,
   StructSpecializationRegistry,
   allocateEntityId,
@@ -1396,21 +1395,6 @@ function splitCaseReferences(
     return changed ? { ...loadCase, spec: { ...loadCase.spec, loads: nextLoads } } : loadCase
   }
   return loadCase
-}
-
-/**
- * 某个坐标是否落在给定的控制点集合上（`nodeKey` 容差，与派生合并结点同口径）。
- *
- * 只在"孤立结点是否已被构件端点取代"这一处使用；不要用它替代派生层的结点合并
- * ——那边用的是 `nodeKey` 建索引，本函数只是单点比较，结果一致但不承担建索引职责。
- */
-function coincidesWithAny(
-  point: Point3,
-  controlPoints: readonly (readonly number[])[],
-  tolerance: number = NODE_SNAP_TOLERANCE,
-): boolean {
-  const key = nodeKey(point, tolerance)
-  return controlPoints.some((candidate) => nodeKey(candidate as Point3, tolerance) === key)
 }
 
 /**

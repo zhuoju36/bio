@@ -45,7 +45,6 @@ import {
   LOAD_CASE_KINDS,
   memberAnchorPoints,
   nodeKey,
-  NODE_SNAP_TOLERANCE,
   StructSpecializationRegistry,
   validateProjectDocument,
 } from '@zhuoju36/bio-struct-analysis'
@@ -54,7 +53,6 @@ import type {
   CombinationKind,
   DocumentIssue,
   DocumentLoadCase,
-  DocumentMember,
   Load,
   LoadCaseKind,
   LoadPattern,

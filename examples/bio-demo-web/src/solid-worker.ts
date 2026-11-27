@@ -52,7 +52,6 @@ import type {
   SolidBBox,
   SolidKernelError,
   TessellationOptions,
-  TransformSpec,
   Vec3,
 } from '@zhuoju36/bio-solid'
 
@@ -65,21 +64,12 @@ import type {
   OcctModule,
   OcctPoint,
   OcctShape,
-  OcctTrsf,
 } from './solid-loader.ts'
 import type {
-  BooleanPayload,
-  CreatePayload,
-  DisposePayload,
-  ExportPayload,
-  ImportPayload,
-  QueryPayload,
   SolidWorkerInitData,
   SolidWorkerMessage,
   SolidWorkerRequest,
   StatusPayload,
-  TessellatePayload,
-  TransformPayload,
 } from './solid-worker-protocol.ts'
 
 if (parentPort === null) {
@@ -173,12 +163,6 @@ function requireNumber(record: Record<string, unknown>, field: string): number {
   if (!isFiniteNumber(value)) {
     throw solidError('solid-invalid-parameter', `${field} 必须是有限数`, field)
   }
-  return value
-}
-
-function requirePositive(record: Record<string, unknown>, field: string): number {
-  const value = requireNumber(record, field)
-  if (value <= 0) throw solidError('solid-invalid-parameter', `${field} 必须大于 0`, field)
   return value
 }
 
