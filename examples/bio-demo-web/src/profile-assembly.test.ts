@@ -28,7 +28,7 @@ import { createHost, createProfileRuntime, installLoader } from '@zhuoju36/bio-h
 import type { StructService } from '@zhuoju36/bio-plugin-struct'
 import type {} from '@zhuoju36/bio-plugin-struct-workbench'
 
-import { CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+import { ARCH_SCHEME_PROFILE, CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
 import { capabilitiesOf } from './profile-switch.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -117,6 +117,7 @@ test('装配：struct profile 装出可用的 ctx.struct.extract 与 ctx.structA
     assert.deepEqual(report.degraded, [], '故意不装 CAD 不应被报成降级')
     assert.deepEqual(capabilitiesOf(report), {
       cad: false,
+      cad3d: false,
       struct: true,
       structAnalysis: true,
       ai: true,
@@ -162,6 +163,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
     assert.deepEqual(applied.toSorted(), ['bio-plugin-ai', 'bio-plugin-cad'])
     assert.deepEqual(capabilitiesOf(report), {
       cad: true,
+      cad3d: false,
       struct: false,
       structAnalysis: false,
       ai: true,
@@ -173,5 +175,38 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
     await runtime.dispose()
     await host.stop()
     draftStub.cleanup()
+  }
+})
+
+test('装配：arch-scheme 只装三维 CAD 一个插件（不需要 DRAFT 模块）', async () => {
+  const host = createHost()
+  await host.start()
+  installLoader(host, { root: APP_ROOT })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const runtime = createProfileRuntime(host, { root: APP_ROOT })
+
+  try {
+    // 故意**不**注入 DRAFT 替身：arch-scheme 的预检必须不要求 2D 内核。
+    const report = await runtime.apply(ARCH_SCHEME_PROFILE)
+    assert.deepEqual(report.failed, [], 'arch-scheme 的清单应全部装配成功')
+    assert.deepEqual(
+      report.applied.map((entry) => entry.pluginId),
+      ['bio-plugin-cad3d'],
+      '建筑方案只能装三维 CAD，不能混入 struct / CAD / AI',
+    )
+    assert.deepEqual(report.degraded, [])
+    assert.deepEqual(capabilitiesOf(report), {
+      cad: false,
+      cad3d: true,
+      struct: false,
+      structAnalysis: false,
+      ai: false,
+    })
+    // 服务端入口是最小插件：不注册 ctx.cad3d、也不要求内核已加载。
+    assert.equal(host.ctx.cad, undefined)
+    assert.equal(host.ctx.struct, undefined)
+  } finally {
+    await runtime.dispose()
+    await host.stop()
   }
 })

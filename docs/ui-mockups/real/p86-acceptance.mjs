@@ -16,8 +16,8 @@
  *  3. 再点切换 → 确认 → 整页重载为 cad-only：`/api/profile` 只剩 cad/ai
  *     客户端模块、旧 struct 端点 503 + 切换指引、CAD 界面 + 全部 CAD 工具 +
  *     AI 面板可见、没有 struct 面板/命令残留；截图 503 响应页；
- *  4. 再切回 struct：struct 端点 200、CAD 基线仍在（CAD 是每个 profile 都有的
- *     基线，没有 cad-only 专属端点）、磁盘项目文件仍在且重新出现在工作区列表；
+ *  4. 再切回 struct：struct 端点 200；CAD2D 端点按 P92 的装配**故意 503**
+ *     （struct 不装 CAD 插件），磁盘项目文件仍在且重新出现在工作区列表；
  *  5. 同一 DATA_DIR、无 BIO_PROFILE 重启：保持上次选择的 profile（持久化优先级）。
  *
  * 截图：p86-01-switch-menu.png、p86-02-cad-profile.png、
@@ -187,8 +187,8 @@ try {
   expect(initial.status === 200, '/api/profile 启动可读', `HTTP ${initial.status}`)
   expect(initial.body?.profile?.id === 'struct', '初始 profile = struct', initial.body?.profile?.id)
   expect(
-    Array.isArray(initial.body?.availableProfiles) && initial.body.availableProfiles.length === 2,
-    'availableProfiles 为 struct / cad-only 两项',
+    Array.isArray(initial.body?.availableProfiles) && initial.body.availableProfiles.length === 3,
+    'availableProfiles 为 struct / cad-only / arch-scheme 三项',
     JSON.stringify(initial.body?.availableProfiles),
   )
   expect(
@@ -271,10 +271,11 @@ try {
   await page.locator('[data-command="bio.profile.switch"]').click()
   await page.waitForSelector('.bio-profile-switch-list', { timeout: 15000 })
   const rowCount = await page.locator('.bio-profile-switch-row').count()
-  expect(rowCount === 2, '切换菜单列出 2 个 profile', String(rowCount))
+  expect(rowCount === 3, '切换菜单列出 3 个 profile', String(rowCount))
   const menuText = await page.locator('.bio-profile-switch-list').innerText()
   expect(menuText.includes('结构设计（当前）'), '当前 profile 有「（当前）」标记', menuText.replace(/\n/g, ' | '))
   expect(menuText.includes('仅 CAD'), '另一 profile 可选（仅 CAD）')
+  expect(menuText.includes('建筑方案'), '第三个 profile 可选（建筑方案）')
   await page.screenshot({ path: resolve(HERE, 'p86-01-switch-menu.png') })
   note('截图 p86-01-switch-menu.png')
 
@@ -450,7 +451,9 @@ try {
     return state.status === 200 && state.body?.document != null ? state : null
   }, '切回后 struct 端点恢复且有文档')
   expect(true, '切回后 /api/struct/state = 200 且有文档', `${structStateAgain.body.document.members.length} 构件`)
-  expect((await api('api/draft')).status === 200, '切回后 CAD 基线端点仍可用（CAD 是两个 profile 的基线）')
+  // P92 起 struct 故意不装 CAD：切回 struct 后 CAD2D 端点必须是 503，
+  // 不能因为它在别的 profile 里可用就默认它也在 struct 里。
+  expect((await api('api/draft')).status === 503, '切回 struct 后 /api/draft = 503（struct 不装 CAD2D）')
 
   // 项目文件没丢，并重新出现在工作区列表、可被 /api/state 打开。
   expect(

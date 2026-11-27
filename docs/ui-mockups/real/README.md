@@ -435,7 +435,7 @@ env。设置页新增「工作区根目录」：列出名称/路径/存在/可�
 `p86-*.png` + `p86-profile-switch.md` + `p86-acceptance.mjs` + `p86-verify-log.txt`
 —— 受控 profile 切换（方案 A：服务端 dispose/apply + 客户端整页重载）验收（分支
 `feat-profile-switch`，基线 `main@c9b6ab4`，端口 5157）：ribbon「文件 → 系统 →
-切换专业」列出 struct / cad-only（当前项带「（当前）」）；有未保存标记时先弹
+切换专业」列出 struct / cad-only / arch-scheme（当前项带「（当前）」）；有未保存标记时先弹
 「切换将关闭当前项目，未保存修改会丢失」，取消则零切换请求、仍 struct；确认后
 服务端 `runtime.dispose() → apply(target)`，客户端整页重载到 `/`（不带旧
 `?workspace=`）。cad-only 下 `/api/profile` 只剩 cad/ai 客户端模块、struct 端点

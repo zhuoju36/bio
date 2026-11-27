@@ -1,0 +1,70 @@
+演示服务 PID=3052328（端口 5204，数据 /tmp/p144-arch-data，工作区 /tmp/p144-arch-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5204
+演示服务已启动：http://127.0.0.1:5204/
+PASS 初始 /api/profile 可读：200
+PASS 默认 profile 仍是 struct：struct
+PASS /api/profile 的 availableProfiles 含 arch-scheme：struct / cad-only / arch-scheme
+PASS 切换专业对话框列出「建筑方案」：结构设计（当前） | 仅 CAD | 建筑方案
+截图 p144-01-profile-switch.png
+PASS 整页重载后三维 CAD 面板已挂载
+PASS 切换后 /api/profile 可读：200
+PASS 切换后 profile = arch-scheme：arch-scheme
+PASS profile 名称 = 建筑方案：建筑方案
+PASS 装配报告只有 bio-plugin-cad3d（无 struct / CAD / AI）：["bio-plugin-cad3d"]
+PASS 客户端模块只有三维 CAD：["bio-plugin-cad3d"]
+PASS 能力表只有 cad3d：{"cad":false,"cad3d":true,"struct":false,"structAnalysis":false,"ai":false}
+PASS arch-scheme 下 /api/struct/state = 503：503
+PASS arch-scheme 下 /api/draft = 503（无 CAD2D）：503
+PASS arch-scheme 下 /api/tools 不含 struct 工具：0
+PASS 页面标题含「建筑方案」：bio · 建筑方案
+PASS 三维 CAD 视口面板恰好一个
+PASS 主屏有三维 canvas
+PASS 没有结构工作台视口面板
+PASS 没有 AI 助手面板
+PASS 没有 AI 能力时 AI 常驻条隐藏
+PASS 功能区没有 struct.* 命令
+PASS 功能区没有 CAD2D 命令
+PASS 没有 2D 图纸面板
+截图 p144-02-arch-viewport.png
+内核状态：HTTP 200 {"ok":true,"version":"opencascade.js@1.1.1","wasmBytes":65864037,"loadMs":2392.0923780000003,"memory":{"heapBytes":67108864,"rssBytes":641146880},"bodies":0,"bodyIds":[]}
+PASS 内核就绪时「立方体 1m」可用
+PASS 状态栏「三维内核 · 1 体 · X MB」：三维内核 · 1 体 · 64.0 MB
+PASS 创建立方体后画布像素发生变化
+截图 p144-03-arch-box.png
+PASS box tessellate = 200：{"ok":true,"mesh":{"positions":[0,0,0,0,0,1,0,1,0,0,1,1,1,0,0,1,0,1,1,1,0,1,1,1,0,0,0,1,0,0,0,0,1,1,0,1,0,1,0,1,1,0,0,1,1,1,1,1,0,0,0,0,1,0,1,0,0,1,1,0,0,0,1,0,
+PASS 立方体体积≈1 m³：0.9999999999999999
+PASS 状态栏显示 2 体：三维内核 · 2 体 · 64.0 MB
+PASS cylinder tessellate = 200：{"ok":true,"mesh":{"positions":[2,-1.2246468525851679e-16,1,1.9903926849365234,0.09754516184329987,1,1.961939811706543,0.19134171307086945,1,1.9157347679138184,
+PASS 圆柱体积≈π/4 m³（⌀1m×1m）：0.7803612948865609
+PASS 布尔差 cut 返回 200
+PASS 布尔差结果体积 < 立方体 1 m³：0.8036504591506377
+PASS 布尔差结果可 tessellate：{"ok":true,"mesh":{"positions":[6.814419235934657e-16,0.5,1,0,1,1,6.814419235934657e-16,0.5,0,0,1,0,6.814419235934657e-16,0.5,1,0,1,1,0.5,-1.2246468525851679e-1
+PASS 有模型时「导出 STEP」可用
+PASS 导出文件名以 .step 结尾：model.step
+PASS 导出的 STEP 文件非空：15377 bytes
+PASS 有模型时「清空三维模型」可用
+PASS 删除后状态栏 0 体：三维内核 · 0 体 · 64.0 MB
+PASS 删除全部后画布不再是立方体
+截图 p144-04-arch-cleared.png
+PASS 非法 STEP 的错误在界面可见：STEP 读取失败（状态 3）；文件可能损坏或不是该格式。
+PASS 界面错误文字包含服务端原文：原文=STEP 读取失败（状态 3）；文件可能损坏或不是该格式。
+截图 p144-error-step.png
+PASS 浏览器控制台 0 非预期 error
+PASS 除预期的内核/旧端点外无 4xx/5xx
+服务端日志末尾：
+*******************************************************************
+******        Statistics on Transfer (Write)                 ******
+
+*******************************************************************
+******        Transfer Mode = 0  I.E.  As Is       ******
+******        Transferring Shape, ShapeType = 2                      ******
+** WorkSession : Sending all data
+ Step File Name : p0002.step(350 ents)  Write  Done
+
+合计：44/44 PASS；0 SKIP
+
+FAILED:
+（无）
+
+SKIPPED:
+（无）
