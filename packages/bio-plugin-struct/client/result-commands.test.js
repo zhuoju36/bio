@@ -15,6 +15,7 @@ import test from 'node:test'
 
 import { translate } from './i18n.js'
 import {
+  RESULT_GROUP_DEFORMATION,
   RESULT_GROUP_OUTPUT,
   RESULT_TABLE_TAB,
   RESULT_TAB,
@@ -32,10 +33,15 @@ function createStore(initial = 'deformation') {
   const calls = []
   return {
     resultView: initial,
+    showUndeformed: false,
     calls,
     setResultView(view) {
       calls.push(view)
       this.resultView = view
+    },
+    setShowUndeformed(value) {
+      calls.push(`undeformed:${String(value)}`)
+      this.showUndeformed = value === true
     },
   }
 }
@@ -100,9 +106,9 @@ test('requestTableTab：监听器把 handled 置 true 才算切换成功', () =>
 test('结果表 / 报告占位：id / tab / group / order 与结果页布局一致', () => {
   const commands = createResultCommands({ store: createStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  // 9 个视图 + 放大/着色 2 个下拉 + 结果表 + 报告占位。
-  // 视图命令本身在 view-commands.test.js；两个下拉在 deformation-commands.test.js。
-  assert.equal(byId.size, 13)
+  // 9 个视图 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位。
+  // 视图命令本身在 view-commands.test.js；下拉在 deformation-commands.test.js。
+  assert.equal(byId.size, 14)
 
   const table = byId.get('struct.result.table')
   assert.ok(table !== undefined)
@@ -120,6 +126,15 @@ test('结果表 / 报告占位：id / tab / group / order 与结果页布局一�
   assert.equal(report.order, 41)
   assert.equal(report.run, undefined, '报告是占位：不要给它 run')
   assert.equal(report.planned, '后续阶段')
+
+  // 原始构形开关：变形组的勾选命令（默认关，标题纯名称）。
+  const undeformed = byId.get('struct.result.undeformed')
+  assert.ok(undeformed !== undefined)
+  assert.equal(undeformed.tab, RESULT_TAB)
+  assert.equal(undeformed.group, RESULT_GROUP_DEFORMATION)
+  assert.equal(undeformed.order, 15)
+  assert.equal(typeof undeformed.checked, 'function')
+  assert.equal(typeof undeformed.run, 'function')
 })
 
 /* ────────────────────────────── 行为 ────────────────────────────── */
@@ -197,21 +212,21 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
     label: '「结果」',
   })
   registrar.sync()
-  assert.equal(commands.size, 13)
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 13)
+  assert.equal(commands.size, 14)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 14)
   assert.equal(titleOf(commands.get('struct.result.deformation')), '变形')
   assert.equal(checkedOf(commands.get('struct.result.deformation')), true)
 
   // 状态没变：重复 sync 不重建，也不刷新。
   registrar.sync()
-  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 13)
+  assert.equal(calls.filter((call) => call.startsWith('register:')).length, 14)
   assert.equal(refreshes.length, 0)
 
   // 切到弯矩 M_z：勾选态转移，但**标题全部不变** → 一条都不重注册；
   // 只调用一次 ribbon.refresh() 让功能区就地更新勾选槽（不重建按钮 = 不位移）。
   store.resultView = 'momentZ'
   registrar.sync()
-  assert.deepEqual(calls.slice(13), [], '切视图不应注销/重注册任何命令')
+  assert.deepEqual(calls.slice(14), [], '切视图不应注销/重注册任何命令')
   assert.equal(refreshes.length, 1)
   assert.equal(checkedOf(commands.get('struct.result.moment-mz')), true)
   assert.equal(checkedOf(commands.get('struct.result.deformation')), false)
@@ -221,7 +236,7 @@ test('注册器：切结果视图只 refresh（勾选态就地换槽），标题
   // 切到没有关联表格的视图（none）同样只 refresh。
   store.resultView = 'none'
   registrar.sync()
-  assert.deepEqual(calls.slice(13), [])
+  assert.deepEqual(calls.slice(14), [])
   assert.equal(refreshes.length, 2)
   assert.equal(checkedOf(commands.get('struct.result.none')), true)
 
@@ -258,4 +273,22 @@ test('注册器：装配错误（缺 registerRibbonCommand / commands）在装�
     () => createRibbonCommandRegistrar({ api: createApi().api }),
     /commands\(\)/,
   )
+})
+
+
+test('原始构形开关：勾选态读 store，点击切换并回执（默认关）', () => {
+  const store = createStore('deformation')
+  const reports = []
+  const undeformed = createResultCommands({
+    store,
+    report: (message) => reports.push(message),
+  }).find((command) => command.id === 'struct.result.undeformed')
+  assert.equal(undeformed.checked(), false, '默认不叠加原始构形')
+  assert.equal(undeformed.run(), '已显示原始构形')
+  assert.deepEqual(store.calls, ['undeformed:true'])
+  assert.equal(undeformed.checked(), true)
+  assert.equal(undeformed.run(), '已隐藏原始构形，只看变形图')
+  assert.deepEqual(store.calls, ['undeformed:true', 'undeformed:false'])
+  assert.equal(undeformed.checked(), false)
+  assert.deepEqual(reports, ['已显示原始构形', '已隐藏原始构形，只看变形图'])
 })

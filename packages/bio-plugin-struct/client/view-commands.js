@@ -936,6 +936,37 @@ export function createResultCommands({
     disabledReason: () => (isContourView() ? null : t('struct.result.contour.disabled')),
   }
 
+  /**
+   * 「原始构形」开关（order 15）：变形 / 振型视图里是否叠加未变形的构架。
+   *
+   * 默认**关**（用户 2026-11-27 裁决）：变形视图只显示变形后的形状；要看原
+   * 构架时点这一条。勾选态读 `store.showUndeformed`，切换由 store 统一落地
+   * （设置页的同一开关也走 `setShowUndeformed`，两处不会分叉）。
+   *
+   * 为什么是勾选命令而不是"新建一个视图"：它不改变结果数据，只改变是否画
+   * 原构形；做成视图会让"变形 + 原构形"与"只看变形"变成两份互斥状态，
+   * 切来切去时结果图层还要重建。勾选只触发视口的 `updateVisibility()`。
+   */
+  const undeformed = {
+    id: 'struct.result.undeformed',
+    title: () => t('struct.result.undeformed'),
+    checked: () => store.showUndeformed === true,
+    tab: RESULT_TAB,
+    group: RESULT_GROUP_DEFORMATION,
+    groupLabel: () => t('struct.group.deformation'),
+    order: 15,
+    size: 'small',
+    icon: ICONS.grid,
+    run() {
+      const next = store.showUndeformed !== true
+      store.setShowUndeformed?.(next)
+      refreshRibbon()
+      return say(
+        t(next ? 'struct.result.undeformed.shown' : 'struct.result.undeformed.hidden'),
+      )
+    },
+  }
+
   const table = {
     id: 'struct.result.table',
     title: () => t('struct.result.table'),
@@ -972,7 +1003,7 @@ export function createResultCommands({
     planned: '后续阶段',
   }
 
-  return [...viewCommands, scaleMode, contour, table, reportCommand]
+  return [...viewCommands, scaleMode, contour, undeformed, table, reportCommand]
 }
 
 /**

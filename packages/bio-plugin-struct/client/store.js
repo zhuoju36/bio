@@ -20,6 +20,12 @@ import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
 import { RESULT_VIEWS } from './loads.js'
 import { modeCount, normalizeBuckling, normalizeModal } from './mode.js'
+import {
+  normalizeTimeHistories,
+  stepAvailability as stepAvailabilityOf,
+  timeHistoryFramesOf,
+  timeHistoryOf,
+} from './result-step.js'
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isPointerProfile } from './pointer-profile.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
@@ -216,6 +222,8 @@ export const store = {
   workspace: null,
   geometry: null,
   solution: null,
+  /** `timeHistories`（键 = 工况名，含逐步位移；缺省 = 没求解 / 没这条工况）。 */
+  timeHistories: null,
   selection: null,
   /** 选中对象的多态引用：`{ kind: 'member', id }`。 */
   selectionRef: null,
@@ -272,7 +280,11 @@ export const store = {
    * 不参与视口绘制——真正生效的倍数由 `effectiveDeformationScale()` 统一给。
    */
   scale: storedDisplay.scale,
-  showUndeformed: true,
+  /**
+   * 「显示原始构形」开关。默认**关**（用户 2026-11-27 裁决）：变形视图只画
+   * 变形后的形状，要看原构架由「结果 · 原始构形」命令打开。振型视图同一开关。
+   */
+  showUndeformed: false,
   /**
    * 显示模式：`'wire'` 点线（默认）/ `'solid'` 实体。
    *
@@ -323,6 +335,11 @@ export const store = {
    * （见 `setModeOrder`），不夹到最后一阶——跳到一个用户没选过的阶次更难理解。
    */
   modeOrder: 1,
+  /**
+   * 当前**结果步**（1 起）：时程工况的帧号；静力 / 非线性只有 1（末态）。
+   * 与 `modeOrder`（模态阶次）分开存——两者共用同一个下拉，但语义不同。
+   */
+  resultStep: 1,
   /**
    * 变形着色模式：`'magnitude'`（合位移 |u|，默认）/ `'ux'` / `'uy'` / `'uz'`。
    *
@@ -479,9 +496,11 @@ export const store = {
     this.selectedNodes = []
     this.selectedLink = null
     this.solution = null
+    this.timeHistories = null
     this.modal = null
     this.buckling = null
     this.modeOrder = 1
+    this.resultStep = 1
     this.geometry = null
     this.inactiveMemberIds = []
     // 换工作区清空隐藏集合：构件 id 只在文档内唯一，沿用上一个模型的隐藏
@@ -572,6 +591,12 @@ export const store = {
         if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.buckling)) {
           this.setBuckling(snapshot.buckling)
         }
+        // 时程历史同理：只在快照**真的给了**对象的工况名表时采用。
+        // 快照没有 `timeHistories` 不代表「结果变成静力」，不能当清空信号。
+        if (snapshot !== null && typeof snapshot === 'object' && isRecord(snapshot.timeHistories)) {
+          this.timeHistories = normalizeTimeHistories(snapshot.timeHistories)
+          this.resultStep = 1
+        }
       }
     } catch (error) {
       if (token !== this.documentToken || workspaceId !== this.workspaceId) return
@@ -627,8 +652,10 @@ export const store = {
       // 就不该再喊"结果已失效"——那会让用户以为还有一份结果没删掉）。
       const hadResult = this.solution !== null
       this.solution = null
+      this.timeHistories = null
       this.modal = null
       this.buckling = null
+      this.resultStep = 1
       this.setStatus(
         hadResult
           ? '模型已修改：结果已失效，按 F5 重新求解'
@@ -804,6 +831,8 @@ export const store = {
 
   setCase(name) {
     this.caseName = name
+    // 换工况回到第 1 步：上一工况的帧号在时程历史里可能根本不存在。
+    this.resultStep = 1
     this.emit()
   },
 
@@ -972,6 +1001,12 @@ export const store = {
   hasAvailableResult(view = this.resultView) {
     if (view === 'none') return true
     if (view === 'mode') return modeCount(this.modal) > 0
+    if (view === 'deformation') {
+      // 时程工况没有 `cases` 条目（结果在 `timeHistories`），只看 activeCase
+      // 会把「有时程结果却提示去求解」写进提示条。
+      if (this.solution === null) return false
+      return this.activeCase() !== null || this.timeHistoryFrames() !== null
+    }
     return this.solution !== null && this.activeCase() !== null
   },
 
@@ -1098,20 +1133,100 @@ export const store = {
     return this.solution.cases.find((c) => c.name === this.caseName) ?? null
   },
 
+  /**
+   * 当前工况类型（`linear-static` / `time-history` / `modal` …）。
+   *
+   * 来源是**文档**（`document.loadCases`），不是求解响应：响应里没有工况声明，
+   * 只有结果。没有文档 / 找不到该工况时返回 `null`。
+   *
+   * @param {string} [name] 默认当前工况
+   * @returns {string | null}
+   */
+  caseTypeOf(name = this.caseName) {
+    const cases = this.document?.loadCases
+    if (!Array.isArray(cases) || typeof name !== 'string' || name === '') return null
+    for (const loadCase of cases) {
+      if (isRecord(loadCase) && loadCase.name === name) {
+        return typeof loadCase.type === 'string' ? loadCase.type : null
+      }
+    }
+    return null
+  },
+
+  /** 当前工况的时程历史（没有时 `null`）。 */
+  activeTimeHistory() {
+    return timeHistoryOf(this.timeHistories, this.caseName)
+  },
+
+  /** 当前时程历史里可画的位移帧（没有 / 被截断时 `null`）。 */
+  timeHistoryFrames() {
+    return timeHistoryFramesOf(this.activeTimeHistory())
+  },
+
+  /** 步 / 阶次下拉的可用性（选项数、禁用原因、单步限制说明）。 */
+  stepAvailability() {
+    return stepAvailabilityOf({
+      resultView: this.resultView,
+      caseType: this.caseTypeOf(),
+      timeHistory: this.activeTimeHistory(),
+      modal: this.modal,
+    })
+  },
+
+  /**
+   * 切结果步（时程帧号；静力/非线性只有 1）。
+   *
+   * 非法值、越界、没有可选项都直接忽略（与 `setModeOrder` 同一取舍：
+   * 下拉与脚本可能都调它，写一个不存在的帧只会画出空画布）。
+   *
+   * @param {number} value 1 起的整数
+   */
+  setResultStep(value) {
+    if (!Number.isInteger(value) || value < 1) return
+    const count = this.stepAvailability().count
+    if (count <= 0) return
+    const next = Math.min(value, count)
+    if (this.resultStep === next) return
+    this.resultStep = next
+    this.emit()
+  },
+
+  /**
+   * 当前要画的位移向量：
+   *  - 时程工况 → 第 `resultStep` 帧；
+   *  - 静力 / 非线性 → `cases[工况]` 的位移（非线性是末态）；
+   *  - 没有结果 → `null`。
+   *
+   * 视口只认这一个入口：变形图、自动放大倍数、着色范围都从这里取，
+   * 避免「下拉换了帧、放大倍数还按上一帧算」的两套口径。
+   *
+   * @returns {readonly number[] | null}
+   */
+  activeDisplacements() {
+    const availability = this.stepAvailability()
+    if (availability.kind === 'time') {
+      const frames = this.timeHistoryFrames()
+      if (frames === null) return null
+      const index = Math.min(Math.max(this.resultStep, 1), frames.length) - 1
+      return frames[index] ?? null
+    }
+    return this.activeCase()?.displacements ?? null
+  },
+
   /** 当前工况的最大结点位移（毫米）与其结点。 */
   maxDisplacement() {
-    const caseResult = this.activeCase()
+    const displacements = this.activeDisplacements()
     const geometry = this.geometry
-    if (!caseResult || !geometry) return null
+    if (!displacements || !geometry) return null
     const dofs = this.solution?.dofs ?? 6
     let max = 0
     let nodeId = null
     for (const node of geometry.nodes) {
       const offset = (node.id - 1) * dofs
       const magnitude = Math.hypot(
-        caseResult.displacements[offset] ?? 0,
-        caseResult.displacements[offset + 1] ?? 0,
-        caseResult.displacements[offset + 2] ?? 0,
+        displacements[offset] ?? 0,
+        displacements[offset + 1] ?? 0,
+        displacements[offset + 2] ?? 0,
       )
       if (magnitude > max) {
         max = magnitude
@@ -1311,11 +1426,18 @@ export function applySolutionPayload(payload) {
   // 与求解响应的落地口径一致：整份替换模态数据，新结果没有 modal 就清空。
   store.setModal(payload.modal)
   store.setBuckling(payload.buckling)
+  // 时程历史随同一份求解响应到达；缺键 = 这次没有时程结果（清空上一份）。
+  store.timeHistories = normalizeTimeHistories(payload.timeHistories)
+  store.resultStep = 1
   const names = payload.cases
     .map((item) => (isRecord(item) && typeof item.name === 'string' ? item.name : undefined))
     .filter((name) => name !== undefined)
-  if (store.caseName === null || !names.includes(store.caseName)) {
-    store.caseName = names[0] ?? null
+  // **只在结果里真的有静力工况时才回退**：时程 / 模态 / 屈曲的 `cases` 是空的
+  // （结果在 `timeHistories` / `modal` / `buckling` 里），把空数组当"当前工况
+  // 不存在"会把 caseName 清成 null，随后变形视图按静力单步处理——时程的 501
+  // 帧下拉直接消失。当前工况由工作台的工况选择事件维护，这里不越权清空。
+  if (names.length > 0 && (store.caseName === null || !names.includes(store.caseName))) {
+    store.caseName = names[0]
   }
   const elapsed = typeof payload.elapsedMs === 'number' && Number.isFinite(payload.elapsedMs)
     ? Math.round(payload.elapsedMs)
@@ -1360,11 +1482,13 @@ export const RESULTS_CLEARED_EVENT = 'bio:struct-results-cleared'
 export function applyResultsCleared(detail) {
   const cleared = isRecord(detail) && typeof detail.cleared === 'number' ? detail.cleared : 0
   store.solution = null
+  store.timeHistories = null
   store.modal = null
   store.buckling = null
   store.caseName = null
-  // 模态阶次回到第 1 阶：下一次模态结果到来时不该沿用上一份的阶次选择。
+  // 模态阶次 / 时程步回到第 1：下一份结果到来时不该沿用上一份的选择。
   store.modeOrder = 1
+  store.resultStep = 1
   store.resultView = 'none'
   store.setStatus(cleared > 0 ? `结果已清空（${cleared} 条工况）：尚未求解` : '结果已清空：尚未求解')
   store.emit()

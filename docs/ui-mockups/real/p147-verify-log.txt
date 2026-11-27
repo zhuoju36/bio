@@ -1,0 +1,44 @@
+演示服务 PID=3091767（端口 5208，数据 /tmp/p147-deform-data，工作区 /tmp/p147-deform-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5208
+PASS 三层框架已加载（节点 36）：模型 全部展开 全部折叠 ▸ 材料 1 ▸ 框架截面 2 ▸ 面截面 1 ▸ 编
+PASS 「时程」选中后「求解选中工况」可用
+PASS 时程工况求解完成
+PASS 求解选中工况后视口自动跟到「时程」：时程
+PASS 干净求解后自动切变形视图：deformation
+PASS 时程步数 = 501：time/501
+PASS 步下拉显示第 1 步与时刻：第 1 步 · t = 0 s ▾
+PASS 步下拉有 501 个选项：501
+PASS 第 1 步 t = 0 s：第 1 步 · t = 0 s
+PASS 第 501 步 t = 5 s：第 501 步 · t = 5 s
+PASS 选第 10 步有回执： | 第 10 步（t = 0.09 s）
+PASS store.resultStep = 10
+PASS 原始构形默认未勾选（变形视图不叠加原构架）
+PASS 点开后勾选
+PASS 原始构形开关有回执： | 已显示原始构形
+PASS store.showUndeformed = true
+PASS 再次点击关闭
+PASS 「恒载」选中后「求解选中工况」可用
+PASS 恒载工况求解完成
+PASS 视口跟到「恒载」：恒载
+PASS 静力步数 = 1：static/1
+PASS 静力只有「第 1 步（终态）」：第 1 步（终态）
+PASS 「模态」选中后「求解选中工况」可用
+PASS 模态工况求解完成
+PASS 切到振型视图：mode
+PASS 模态阶数 = 6：mode/6
+PASS 阶次下拉 6 项：6
+PASS 阶次选项带频率：第 1 阶 · 4.115 Hz
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx
+服务端日志末尾：
+profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 33 ms（cpu 34 ms）
+[bio-demo] /api/state 构建 #2 workspace=default:三层框架示例 23 ms（cpu 31 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 4 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #4 workspace=default:三层框架示例 16 ms（cpu 22 ms）
+
+合计：30/30 PASS
+
+FAILED:
+（无）

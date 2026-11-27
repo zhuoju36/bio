@@ -43,7 +43,16 @@ const MODAL = {
 }
 
 /** 结构数据层替身：字段可写、`set*` 记录调用并发通知（与真实 store 同构）。 */
-function createStore({ modal = null, buckling = null, modeOrder = 1, resultView = 'deformation' } = {}) {
+function createStore({
+  modal = null,
+  buckling = null,
+  modeOrder = 1,
+  resultView = 'mode',
+  resultStep = 1,
+  timeHistories = null,
+  stepAvailability = null,
+  caseName = null,
+} = {}) {
   const listeners = new Set()
   const calls = []
   const store = {
@@ -51,7 +60,11 @@ function createStore({ modal = null, buckling = null, modeOrder = 1, resultView 
     buckling,
     modeOrder,
     resultView,
+    resultStep,
+    timeHistories,
+    caseName,
     calls,
+    ...(stepAvailability === null ? {} : { stepAvailability: () => stepAvailability }),
     subscribe(fn) {
       listeners.add(fn)
       return () => listeners.delete(fn)
@@ -67,6 +80,11 @@ function createStore({ modal = null, buckling = null, modeOrder = 1, resultView 
     setModeOrder(order) {
       calls.push(`setModeOrder:${order}`)
       store.modeOrder = order
+      store.emit()
+    },
+    setResultStep(step) {
+      calls.push(`setResultStep:${step}`)
+      store.resultStep = step
       store.emit()
     },
   }
@@ -242,7 +260,7 @@ test('select：非法值忽略，不写坏阶次', () => {
 })
 
 test('视图按钮：标题是纯名称，勾选态由 checked() 现读当前视图（与其它结果视图同一套）', () => {
-  const { store, byId } = build({ modal: MODAL })
+  const { store, byId } = build({ modal: MODAL, resultView: 'deformation' })
   const view = byId.get(MODE_VIEW_COMMAND_ID)
   assert.equal(titleOf(view), '振型')
   assert.equal(view.checked(), false)
@@ -260,8 +278,8 @@ test('订阅：modal 引用或 modeOrder 变了才刷新功能区', () => {
   const { store, refresh } = build({ modal: MODAL })
   assert.equal(refresh.refreshes, 0)
 
-  // 无关字段变化（选中/状态栏）不刷新。
-  store.resultView = 'deformation'
+  // 无关字段变化（状态栏）不刷新。
+  store.status = '就绪'
   store.emit()
   assert.equal(refresh.refreshes, 0)
 
@@ -286,4 +304,96 @@ test('订阅：modal 引用或 modeOrder 变了才刷新功能区', () => {
   // dispose 后退订。
   const { commands } = build({ modal: MODAL })
   commands.dispose()
+})
+
+
+/* ─────────────────── 同一下拉：静力 / 时程 / 非线性 ─────────────────── */
+
+test('变形视图 + 线性静力：只有 1 步可选（终态），标题是「步」', () => {
+  const { byId, store } = build({
+    resultView: 'deformation',
+    stepAvailability: { kind: 'static', count: 1, reason: null },
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.equal(titleOf(order), '步')
+  assert.deepEqual(order.options(), [{ value: '1', label: '第 1 步（终态）' }])
+  assert.equal(order.enabled(), true, '单步不是禁用：下拉里确实有这一项')
+  assert.equal(order.disabledReason(), null)
+  assert.equal(order.selected(), '1')
+  order.select('1')
+  assert.deepEqual(store.calls, ['setResultStep:1'])
+})
+
+test('变形视图 + 时程：按帧数给选项（标签带 t），选中值写 resultStep', () => {
+  const timeHistories = {
+    时程: {
+      dt: 0.01,
+      steps: 2,
+      displacements: [
+        [0, 0, 0],
+        [0.001, 0, 0],
+        [0.002, 0, 0],
+      ],
+    },
+  }
+  const { byId, store, reports } = build({
+    resultView: 'deformation',
+    resultStep: 2,
+    timeHistories,
+    caseName: '时程',
+    stepAvailability: { kind: 'time', count: 3, reason: null },
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.equal(titleOf(order), '步')
+  assert.deepEqual(order.options(), [
+    { value: '1', label: '第 1 步 · t = 0 s' },
+    { value: '2', label: '第 2 步 · t = 0.01 s' },
+    { value: '3', label: '第 3 步 · t = 0.02 s' },
+  ])
+  assert.equal(order.selected(), '2')
+  order.select('3')
+  assert.deepEqual(store.calls, ['setResultStep:3'])
+  assert.equal(reports.at(-1), '第 3 步（t = 0.02 s）')
+})
+
+test('变形视图 + 非线性静力：只有末态，标题写明「仅末态」并解释限制', () => {
+  const { byId, store, reports } = build({
+    resultView: 'deformation',
+    stepAvailability: {
+      kind: 'static',
+      count: 1,
+      reason: '非线性静力只导出末态位移（内核限制），无法逐步查看',
+    },
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.equal(titleOf(order), '步（仅末态）')
+  assert.deepEqual(order.options(), [{ value: '1', label: '第 1 步（终态）' }])
+  order.select('1')
+  assert.deepEqual(store.calls, ['setResultStep:1'])
+  assert.equal(reports.at(-1), '非线性静力只导出末态位移（内核限制），无法逐步查看')
+})
+
+test('内力视图：下拉禁用并说明只用于变形与振型', () => {
+  const { byId } = build({
+    resultView: 'momentY',
+    stepAvailability: { kind: 'none', count: 0, reason: '步 / 阶次只用于变形与振型视图' },
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.deepEqual(order.options(), [])
+  assert.equal(order.enabled(), false)
+  assert.equal(order.disabledReason(), '步 / 阶次只用于变形与振型视图')
+})
+
+test('时程结果被截断：下拉禁用并显示服务端原因', () => {
+  const { byId } = build({
+    resultView: 'deformation',
+    stepAvailability: {
+      kind: 'none',
+      count: 0,
+      reason: '时程结果过大（> 2e6 个数），未下发逐步位移（只有峰值）',
+    },
+  })
+  const order = byId.get(MODE_ORDER_COMMAND_ID)
+  assert.equal(order.enabled(), false)
+  assert.equal(order.disabledReason(), '时程结果过大（> 2e6 个数），未下发逐步位移（只有峰值）')
 })
