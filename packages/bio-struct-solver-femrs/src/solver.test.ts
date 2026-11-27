@@ -186,6 +186,21 @@ interface RecordedModel {
   /** `addHex8` / `addTet4` 收到的实体单元（P5.1）。 */
   hex8s: RecordedSolid[]
   tet4s: RecordedSolid[]
+  /** `addHex8TL` 收到的几何非线性实体（P5.2）。 */
+  hex8tls: RecordedSolid[]
+  /** `setHex8FacePressure` / `setTet4FacePressure` 收到的面压力（P5.2，按调用顺序）。 */
+  facePressures: { id: number; face: number; q: number }[]
+  /** `setSolidTemperature` 收到的实体温度（P5.2）。 */
+  solidTemperatures: { id: number; dtUniform: number; alpha: number }[]
+  /** `addMPC` 收到的约束（P5.2）：逐自由度一次调用。 */
+  mpcs: {
+    slave: number
+    slaveComp: number
+    masters: number[]
+    masterComps: number[]
+    coefs: number[]
+    rhs: number
+  }[]
   /** `solidStresses` 收到的位移向量长度（按调用顺序）。 */
   solidStressCalls: number[]
   /** `addShell4Corotational` 收到的共旋壳（与线性壳分开记录，避免混淆两条入口）。 */
@@ -367,6 +382,17 @@ function makeFakeModule(
     membranes: RecordedShell[] = []
     hex8s: RecordedSolid[] = []
     tet4s: RecordedSolid[] = []
+    hex8tls: RecordedSolid[] = []
+    facePressures: { id: number; face: number; q: number }[] = []
+    solidTemperatures: { id: number; dtUniform: number; alpha: number }[] = []
+    mpcs: {
+      slave: number
+      slaveComp: number
+      masters: number[]
+      masterComps: number[]
+      coefs: number[]
+      rhs: number
+    }[] = []
     solidStressCalls: number[] = []
     corotationalShells: RecordedShell[] = []
     membraneLoads: RecordedMembraneLoad[] = []
@@ -633,6 +659,41 @@ function makeFakeModule(
       density: number,
     ): void {
       this.tet4s.push({ id, nodes: [...nodes], e, nu, density })
+    }
+    addHex8TL(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      density: number,
+    ): void {
+      this.hex8tls.push({ id, nodes: [...nodes], e, nu, density })
+    }
+    setHex8FacePressure(id: number, face: number, q: number): void {
+      this.facePressures.push({ id, face, q })
+    }
+    setTet4FacePressure(id: number, face: number, q: number): void {
+      this.facePressures.push({ id, face, q })
+    }
+    setSolidTemperature(id: number, dtUniform: number, alpha: number): void {
+      this.solidTemperatures.push({ id, dtUniform, alpha })
+    }
+    addMPC(
+      slave: number,
+      slaveComp: number,
+      masterNodes: readonly number[],
+      masterComps: readonly number[],
+      coefs: readonly number[],
+      rhs: number,
+    ): void {
+      this.mpcs.push({
+        slave,
+        slaveComp,
+        masters: [...masterNodes],
+        masterComps: [...masterComps],
+        coefs: [...coefs],
+        rhs,
+      })
     }
     solidStresses(disp: Float64Array | number[]): readonly unknown[] {
       this.solidStressCalls.push(disp.length)
@@ -9413,4 +9474,90 @@ test('求解：没有实体单元时不调用 solidStresses、结果不带该键
   const result = await solver.solve(beamAlongX()).then(toLegacyResult)
   assert.equal(models[0]!.solidStressCalls.length, 0)
   assert.equal('solidStresses' in (result.cases['恒载'] ?? {}), false)
+})
+
+/* ─────────────── P5.2 适配层参数映射 ─────────────── */
+
+test('求解 P5.2：hex8-tl 走 addHex8TL；面压力按面求和后逐面调用；MPC 逐自由度 addMPC', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  const model: AnalysisModel = {
+    dofs: 6,
+    nodes: HEX_CUBE_NODES,
+    elements: [
+      {
+        id: 1,
+        type: 'hex8-tl',
+        nodes: [1, 2, 3, 4, 5, 6, 7, 8],
+        props: { E: 200e9, nu: 0.3, density: 7850 },
+      },
+    ],
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 7, fixed: 0b000111 },
+    ],
+    // 只绑 3 平动；逐自由度展开成 3 条 addMPC。
+    mpcs: [{ master: 1, slave: 2, dofs: [0, 1, 2] }],
+    cases: [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        forces: [{ node: 7, dof: 2, value: -1000 }],
+        // 同一面两条 → 覆盖语义的内核入口只能调一次（q 相加）。
+        facePressures: [
+          { element: 1, face: 6, q: 1e6 },
+          { element: 1, face: 6, q: 0.5e6 },
+          { element: 1, face: 3, q: -2e5 },
+        ],
+      },
+    ],
+  }
+  await solver.solve(model)
+  const recorded = models[0]!
+  assert.equal(recorded.hex8tls.length, 1, 'hex8-tl 必须走 addHex8TL')
+  assert.equal(recorded.hex8tls[0]?.e, 200e9)
+  assert.equal(recorded.hex8tls[0]?.nu, 0.3)
+  assert.equal(recorded.hex8tls[0]?.density, 7850)
+  assert.equal(recorded.hex8s.length, 0, 'hex8-tl 不能误调 addHex8')
+  // 面压力：面 6 两条求和成 1.5e6，面 3 一条；顺序按 IR。
+  assert.deepEqual(
+    [...recorded.facePressures].sort((left, right) => left.face - right.face),
+    [
+      { id: 1, face: 3, q: -2e5 },
+      { id: 1, face: 6, q: 1.5e6 },
+    ],
+  )
+  // MPC：每个自由度一条 addMPC，u_slave = u_master。
+  assert.equal(recorded.mpcs.length, 3)
+  for (const [index, dof] of [0, 1, 2].entries()) {
+    const mpc = recorded.mpcs[index]!
+    assert.equal(mpc.slave, 2)
+    assert.equal(mpc.slaveComp, dof)
+    assert.deepEqual(mpc.masters, [1])
+    assert.deepEqual(mpc.masterComps, [dof])
+    assert.deepEqual(mpc.coefs, [1])
+    assert.equal(mpc.rhs, 0)
+  }
+})
+
+test('求解 P5.2：线性实体温度走 setSolidTemperature(dtUniform, alpha)', async () => {
+  const { module, models } = makeFakeModule({ solidStressResult: fakeHexStress() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const base = hex8Model()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        ...base.cases![0]!,
+        temperatureLoads: [{ element: 1, dtUniform: 20, alpha: 1.2e-5 }],
+      } as AnalysisCase,
+    ],
+  }
+  await solver.solve(model)
+  assert.deepEqual(models[0]!.solidTemperatures, [
+    { id: 1, dtUniform: 20, alpha: 1.2e-5 },
+  ])
+  // 不能误调通用的 setElementTemperature（实体只有 setSolidTemperature 入口）。
+  assert.equal(models[0]!.temperatures.length, 0)
 })
