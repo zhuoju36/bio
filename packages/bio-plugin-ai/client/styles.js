@@ -577,4 +577,384 @@ export const ASSISTANT_STYLES = `
     display: none;
   }
 }
+
+/* ────────────────── P120：发送/停止、队列、计划、角色、通知 ────────────────── */
+/*
+ * 新增块只使用外壳的 CSS 变量，不引入新的裸颜色（设计 token 门禁按指纹计数；
+ * 新颜色会被判为新增违规）。角色/状态靠背景与边框的变量组合区分。
+ */
+
+.bio-ai-send-btn,
+.bio-ai-mode-btn,
+.bio-ai-planmode-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1 inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.bio-ai-send-btn {
+  border-color: var(--bio-accent-border);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-send-btn.is-stop {
+  border-color: var(--bio-error);
+  background: var(--bio-row);
+  color: var(--bio-error-text);
+}
+
+.bio-ai-mode-btn.is-steer,
+.bio-ai-planmode-btn.is-on {
+  border-color: var(--bio-accent-border);
+  background: var(--bio-accent-dim);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-send-btn:disabled,
+.bio-ai-mode-btn:disabled,
+.bio-ai-planmode-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 队列条：抽屉标题与对话区之间 */
+.bio-ai-queue.is-hidden,
+.bio-ai-plan.is-hidden {
+  display: none;
+}
+
+.bio-ai-queue {
+  flex: none;
+  max-height: 96px;
+  overflow: auto;
+  padding: 6px 14px 8px;
+  border-bottom: 1px solid var(--bio-line);
+  background: var(--bio-row);
+}
+
+.bio-ai-queue-summary {
+  color: var(--bio-accent-text);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.bio-ai-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bio-ai-queue-mode {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-control-bg);
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.2 inherit;
+  cursor: pointer;
+}
+
+.bio-ai-queue-mode.is-steer {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-queue-text {
+  flex: 1 1 auto;
+  min-width: 40px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1 inherit;
+}
+
+.bio-ai-queue-act {
+  flex: none;
+  padding: 2px 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.2 inherit;
+  cursor: pointer;
+}
+
+.bio-ai-queue-act.is-warn {
+  color: var(--bio-error-text);
+}
+
+/* 计划面板：浮在抽屉上方 */
+.bio-ai-plan {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: 412px;
+  z-index: 21;
+  max-height: min(340px, 46vh);
+  overflow: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--bio-accent-border);
+  border-radius: var(--bio-radius-md);
+  background: var(--bio-panel);
+  box-shadow: var(--bio-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bio-ai-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bio-ai-plan-title {
+  font: var(--bio-font-md) / 1.3 inherit;
+  color: var(--bio-text);
+  font-weight: 600;
+}
+
+.bio-ai-plan-status {
+  padding: 2px 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.2 inherit;
+}
+
+.bio-ai-plan-status.is-running,
+.bio-ai-plan-status.is-approved {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-plan-status.is-paused,
+.bio-ai-plan-status.is-halted {
+  color: var(--bio-warn, var(--bio-text)); /* 外壳没有 --bio-warn 时回退文本色 */
+}
+
+.bio-ai-plan-status.is-escalated,
+.bio-ai-plan-status.is-returned {
+  color: var(--bio-error-text);
+}
+
+.bio-ai-plan-status.is-done {
+  color: var(--bio-ok);
+}
+
+.bio-ai-plan-goal {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-sm) / 1 inherit;
+}
+
+.bio-ai-plan-review {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-plan-reviews {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-plan-review-round.is-pass {
+  color: var(--bio-ok);
+}
+
+.bio-ai-plan-review-round.is-needs_revision,
+.bio-ai-plan-review-round.is-reject {
+  color: var(--bio-error-text);
+}
+
+.bio-ai-plan-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bio-ai-plan-task {
+  display: grid;
+  grid-template-columns: 18px minmax(80px, 1fr) 76px minmax(70px, 0.8fr) 36px minmax(80px, 1fr) minmax(90px, 1.1fr) 58px;
+  gap: 4px;
+  align-items: center;
+  padding-top: 4px;
+  border-top: 1px solid var(--bio-line);
+}
+
+.bio-ai-plan-index {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1 inherit;
+  text-align: right;
+}
+
+.bio-ai-plan-field {
+  min-width: 0;
+  height: 24px;
+  padding: 0 5px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1 inherit;
+}
+
+.bio-ai-plan-writes {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1 inherit;
+}
+
+.bio-ai-plan-taskstatus {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1 inherit;
+  white-space: nowrap;
+}
+
+.bio-ai-plan-taskstatus.is-done {
+  color: var(--bio-ok);
+}
+
+.bio-ai-plan-taskstatus.is-failed {
+  color: var(--bio-error-text);
+}
+
+.bio-ai-plan-taskstatus.is-running {
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-plan-issues {
+  color: var(--bio-error-text);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-plan-reason {
+  width: 100%;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-field);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1 inherit;
+}
+
+.bio-ai-plan-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 对话里的运行时提示 */
+.bio-ai-notice {
+  padding: 5px 9px;
+  border-left: 2px solid var(--bio-line);
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-notice.is-stopped {
+  border-left-color: var(--bio-error);
+  color: var(--bio-error-text);
+}
+
+.bio-ai-notice.is-warn,
+.bio-ai-notice.is-interrupted {
+  border-left-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-notice.is-error {
+  border-left-color: var(--bio-error);
+  color: var(--bio-error-text);
+}
+
+.bio-ai-notice.is-done {
+  border-left-color: var(--bio-ok);
+  color: var(--bio-ok);
+}
+
+.bio-ai-notice.is-plan {
+  border-left-color: var(--bio-accent);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-role-line,
+.bio-ai-mail,
+.bio-ai-task-line {
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-task-line.is-ok {
+  color: var(--bio-ok);
+}
+
+.bio-ai-task-line.is-warn {
+  color: var(--bio-error-text);
+}
+
+.bio-ai-review {
+  padding: 4px 8px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-row);
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.5 inherit;
+}
+
+.bio-ai-review.is-ok {
+  border-color: var(--bio-ok);
+  color: var(--bio-ok);
+}
+
+.bio-ai-review.is-warn {
+  border-color: var(--bio-accent-border);
+  color: var(--bio-accent-text);
+}
+
+.bio-ai-review.is-error {
+  border-color: var(--bio-error);
+  color: var(--bio-error-text);
+}
+
+.bio-ai-review-head {
+  font-weight: 600;
+}
+
+.bio-ai-review-finding {
+  margin-top: 2px;
+}
+
+.bio-ai-msg.is-steer .bio-ai-bubble {
+  border-style: dashed;
+}
 `

@@ -1,0 +1,245 @@
+# ADR-0039 AI 会话运行时：turn / step、停止、指令队列、计划审批与三角色协作
+
+- 状态：**accepted（P10 范围，2026-11-27）**
+- 关联：ADR-0016（LLM 是一等调用方）、ADR-0017（三层数据与编排）、
+  ADR-0024（工况依赖图执行——本 ADR 的 DAG 调度沿用它的"依赖满足才跑"）、
+  ADR-0034（求解进 worker——同一条"长任务可取消、状态可观测"原则）
+- 交付包：`packages/bio-plugin-ai`（服务端 provider 代理 + 客户端运行时/面板）、
+  `examples/bio-demo-web`（会话/事件/计划 HTTP 面）、
+  `docs/ui-mockups/real/p120-acceptance.mjs`（真机验收）
+- DSH 参考语义：turn / step、`followup`（结束后排队的新 turn）、
+  `steer`（**下一个 step 边界**注入）、计划先审批后执行
+
+## 背景
+
+P94 的 AI 面板只有一条无状态的完整回复：模型一次返回、工具循环在浏览器里
+跑完，服务端只做 `/api/ai/chat` 转发。它无法回答四个工程问题：
+
+1. **生成中能不能停？** 不能。用户只能等一次最长 120 s 的请求结束；
+   刷新页面则对话全丢。
+2. **运行中能不能补充？** 不能。输入框在 busy 时被禁用，用户要么等、
+   要么关掉页面。
+3. **复杂请求能不能先看方案？** 不能。模型直接开始调工具，用户看到的是
+   一串已经发生的提案，而不是"准备做什么"。
+4. **谁对结果负责？** 没有独立复核。做与审是同一次上下文，模型很容易
+   自己给自己判"通过"。
+
+本 ADR 把 AI 面板升级成**会话运行时**：有 turn/step、可停止、有队列、
+有计划审批、有三个角色（planner / modeler / reviewer），并把会话与事件
+落到服务端。用户裁决：角色只保留这三个；loads / solver / checker 不单独
+成角色——它们并入 modeler 的工具调用与 reviewer 的只读复核。
+
+## 决策
+
+### D1 turn / step 与流式协议
+
+- 一个 **turn** = 用户的一次指令（或队列里的一条 followup）；
+- 一个 turn 里可以有多个 **step**：每次"模型 → 工具 → 再模型"是一次 step；
+- 一次 step = 一次 `POST /api/ai/chat/stream`。服务端把 provider 请求改成
+  `stream: true`（OpenAI 兼容 SSE），解析 `delta` 与分片的 `tool_calls`，
+  以 **NDJSON** 逐行转发：
+
+  | 事件 | 载荷 | 含义 |
+  |---|---|---|
+  | `start` | `sessionId? role? model at` | 这一步开始（HTTP 头已发出） |
+  | `delta` | `text` | 正文增量 |
+  | `tool_call` | `index id name arguments` | 本步聚合完成的工具调用 |
+  | `step_end` | `finishReason usage?` | 本步聚合结束 |
+  | `done` | `message finishReason usage?` | 与非流式接口同形的完整回复 |
+  | `error` | `error aborted?` | 失败 / 被停止 |
+
+- `tool_calls` 的 `arguments` 会被供应商切成多片、`name` 可能只在第一片出现；
+  聚合规则钉在 `packages/bio-plugin-ai/src/stream.ts`（按 `index` 建槽、逐片拼接、
+  缺 id 补确定占位、缺参数补 `{}`），并有单元测试。
+- 服务端保留 `POST /api/ai/chat`（非流式兼容）：旧客户端、脚本与"只想拿一次
+  完整回复"的调用方不受影响。**新面板默认走流式**，停止/队列依赖它。
+
+**为什么服务端不执行工具循环。** 工具分处浏览器（选择集、画布）与 Node
+（文档、求解、导出），唯一同时看得见两边的是浏览器里的 AI 面板。服务端只
+负责"模型 ↔ 浏览器"的流式转发与密钥隔离；step 循环、停止、队列、计划都在
+客户端编排（D2–D6）。这也保持了 ADR-0016 的边界：模型是调用方，不是服务。
+
+### D2 停止语义
+
+`AbortController` 是唯一入口，三层同时收口：
+
+| 层 | 行为 |
+|---|---|
+| 浏览器 | abort 当前 fetch；`agent` 在每个 step 之前、模型返回之后、每个工具调用之后检查 signal，**不再发起新 step** |
+| 服务端 | `response` close / `POST /api/ai/session/:id/stop` → abort provider；把在途 step 记 `step_finished{aborted:true}`，会话不会永远 running |
+| 界面 | 发送按钮变「停止」；停止后立即恢复「发送」，输入框**全程可用** |
+
+刻意的取舍：
+
+- **在途只读工具的结果丢弃并标 `cancelled`**：它不是用户要的答案；继续显示
+  会让人误以为"停止前它算完了"。
+- **已执行的写操作不回滚**：它们已经进了文档历史（可撤销），回滚会违反
+  "写操作必须与用户确认一致"的契约。界面标注
+  **"已停止；此前 N 项修改已生效"**，N 来自本轮成功写工具事件数。
+- 状态探测（`/api/ai/status`）期间点停止会**作废本次发送**（`sendToken`），
+  不会在停止后又悄悄起一个 turn。
+
+**刷新 / 关闭页面 = 硬中断。** 面板把 `sessionId` 存 localStorage；刷新后
+`GET /api/ai/session/:id` 恢复消息与计划。服务端没有在途流、但上次 turn
+仍是 `running` → 快照标 `interrupted:true`，界面显示"上次 turn 被中断"。
+为了这条能成立：卸载时**只 abort 本地请求、不发服务端 stop**（stop 会把
+turn 标成 stopped，反而让"被中断"消失）。
+
+### D3 指令队列：steer / followup
+
+| 模式 | 行为 |
+|---|---|
+| `followup`（默认） | 当前 turn **结束后**作为新 turn 自动发送；可在队列里改成"结束丢弃"（删除） |
+| `steer` | 在**下一个 step 边界**注入一条 user 消息，带"（用户中途补充）"标记 |
+
+- 队列条目 `{ id, content, mode, createdAt }`；界面可编辑内容、切换模式、
+  置顶、删除；摘要固定一句话："排队 N 条（X 条下步注入 / Y 条结束后发送）"。
+- 队列是纯数据（`client/queue.js`）：`takeSteers()` 只在 step 边界取走全部
+  steer；`shiftFollowup()` 只在 turn 结束取一条。
+- **控制命令**（停止 / 取消 / 别做了 / stop…）整句匹配后**直接 interrupt，
+  不入队**：排队会让人以为"点了没反应"。
+- 所有入队、模式变化、注入事件都进 session 事件日志（`queue_changed` /
+  `steer_injected`）。
+
+### D4 会话与事件日志
+
+HTTP 面（demo 服务端）：
+
+| 端点 | 用途 |
+|---|---|
+| `POST /api/ai/session` | 创建 / 按 id 恢复会话 |
+| `GET /api/ai/session/:id` | 快照（消息、计划、任务状态、最近事件、游标、interrupted） |
+| `GET /api/ai/session/:id/events?after=` | 事件回放（`seq > after`） |
+| `POST /api/ai/session/:id/events` | 客户端追加事件（运行时同步工具/计划/邮箱） |
+| `POST /api/ai/session/:id/messages` | 同步消息快照（刷新恢复用） |
+| `POST /api/ai/session/:id/stop` | 停止（abort 在途 provider；计划 halted） |
+| `POST /api/ai/session/:id/plan` | `propose` / `approve` / `return` / `resume` |
+
+事件 append-only，`seq` 由服务端单调分配，类型：
+
+```
+turn_started  step_started  assistant_delta  tool_called  tool_result
+step_finished turn_finished turn_stopped     plan_proposed plan_approved
+plan_returned task_changed  subagent_message  queue_changed steer_injected
+review_verdict session_note
+```
+
+- **落盘**：`DATA_DIR/ai-sessions/<id>.json`，临时文件 + `rename()` 原子写；
+  内存先行、磁盘异步串行。重启后可读。
+- **上限**：每个会话事件序列化后 **2 MB**。超出从最旧裁剪并记录
+  `trimmedThrough`；回放请求早于边界时返回 `truncated:true`——缺失就明说，
+  不把"没记录"当成"没发生"。消息快照与当前计划不参与裁剪（恢复界面的
+  最小状态）。
+- `assistant_delta` **按 step 合并**（不是逐 token）：2 MB 上限下逐 token
+  会把一次长回答的日志吃满，而回放只需要知道"这一步说了什么"。
+- 责任划分：服务端写引擎事件（`turn_started / step_started / assistant_delta /
+  step_finished`）；客户端写工具、队列、计划、任务、邮箱与 turn 收尾事件。
+
+### D5 计划模式与审批
+
+**先审批、后执行**：计划在用户批准之前**不执行任何写入**（planner 只拿只读
+工具，物理上也没有写工具可调）。
+
+```ts
+type Plan = {
+  goal: string
+  assumptions: string[]
+  risks: string[]
+  tasks: {
+    id: string
+    title: string
+    objective: string
+    dependsOn: string[]
+    assignee: 'planner' | 'modeler' | 'reviewer'
+    tools: string[]
+    writes: boolean
+    acceptance: string[]
+  }[]
+  budget: { maxSteps: number; maxMinutes: number }
+}
+```
+
+- 计划由 planner 产出；**服务端校验是权威**（`examples/bio-demo-web/src/ai-plan.ts`），
+  客户端预校验只用于编辑时即时反馈。校验规则：
+  - 依赖必须存在、无环（Kahn）；
+  - 工具必须存在（客户端交出实际工具表 `[{name, impact}]`）；
+  - **写任务必须有非空 acceptance**（否则"做完了"不可判定）；
+  - planner / reviewer 不能有写任务，工具只能是 `read`；
+  - 预算必须是正整数。
+  所有校验函数对畸形输入**报问题并继续**，不抛 TypeError。
+- 面板可编辑任务/依赖/指派/工具白名单/验收；**批准 / 退回（必填原因）**；
+  退回后计划保持 `returned`，可编辑再提交。计划复核由 reviewer 独立完成，
+  结论显示在计划面板（`reviewer 复核：pass / needs_revision / reject`）。
+- **执行器**（`client/runtime.js`，DAG 调度器在 `client/plan.js`）：
+  - 依赖满足才跑；任务状态 `pending → running → done | failed | blocked | cancelled`；
+  - **写任务串行 + 文档锁语义**：任何任务在跑时都不启动写任务，写任务在跑时
+    不启动任何其它任务；
+  - **只读任务最多 2 路并发**（`MAX_CONCURRENT_READS = 2`；单测验证两个无依赖
+    只读任务会同时发起）；
+  - 失败自动重试 **1 次**；仍失败 → 计划 `paused` 并汇报（**不静默改计划**）；
+  - 预算超限 → 暂停（在跑任务先收尾，不拦腰砍断）；
+  - 停止 → 计划 `halted`；未启动任务保持 `pending`；运行中任务回到
+    `pending`，可显式 `resume` 继续；
+  - 完成 → reviewer 复核结果；`needs_revision` 生成 **修复任务交 modeler**，
+    最多 2 轮；超限 → 计划 `escalated` 并汇报用户。`reject` 立即升级。
+
+### D6 三角色协作
+
+| 角色 | 工具白名单 | 职责 | 不能做什么 |
+|---|---|---|---|
+| `planner` | 只读 | 查文档/规范/结果，产出或修订计划 | 写模型、执行任务 |
+| `modeler` | 全部（含写） | 按计划任务执行；写入前过锁与提案确认 | 改计划、替 reviewer 下结论 |
+| `reviewer` | 只读 | 独立复核计划与结果，输出 `verdict + findings` | 修改模型、修复、**审自己的实现** |
+
+- 每个角色 = **独立系统提示 + 工具白名单 + 独立 step 循环**；复用同一条
+  stream/session 通道，事件带 `role`。工具白名单是物理隔离（`createRoleTools`
+  对 planner/reviewer 只暴露 `impact === 'read'` 的函数，越权调用直接拒绝）。
+- reviewer 只审 **modeler 的任务**；修复任务也只派给 modeler，因此"审自己"
+  在调度上不会发生。
+- 角色之间通过 session 邮箱事件 `subagent_message` 通信；**队长（主会话）
+  唯一对用户回复**，并负责汇总计划、任务、复核结论。
+- 用户可随时打断：停止后计划面板提供「继续 / 修改计划 / 退出协作」。
+- reviewer 的原始 JSON **不倾倒进对话区**：计划面板显示计划、复核行显示
+  verdict/findings，避免用户读协议。
+
+### D7 与 DSH 语义的对应
+
+| DSH | 本实现 |
+|---|---|
+| turn | 一次用户指令 / 一条 followup |
+| step | 一次模型调用（含工具往返） |
+| `followup` | 队列默认模式；turn 结束自动发下一条 |
+| `steer` | 队列 `steer` 模式；step 边界注入 user 消息 |
+| 计划先审批 | `propose → approve/return`；批准前不写 |
+| 子代理 | 三个角色独立循环 + 邮箱事件；队长汇总 |
+
+### D8 假 provider 的边界
+
+`AI_PROVIDER=fake` + `AI_FAKE_SCRIPT=<json>` 提供**脚本化响应**：按 role /
+最后一条 user 消息匹配规则，步骤按请求顺序消费，支持延迟、逐字分片、
+`neverEnd`（取消测试）与 `error`（失败暂停测试）。
+
+- 只有环境变量能开启；配置 schema 的 provider 下拉框**没有 fake**，生产配置
+  无法选中；
+- 不接触密钥、不发网络请求；脚本路径只从 `AI_FAKE_SCRIPT` 读；
+- 这是**测试/演示夹具**，不是第二套 provider 实现；真实 provider 的流式解析
+  另有单测（`stream.test.ts`），不依赖 fake。
+
+## 后果与边界
+
+- **单进程内存 + 文件**：会话状态不跨进程共享（本阶段不做多端实时同步/数据库）。
+  两个浏览器窗口各自有运行时，服务端只共享 append-only 事件；同一会话的
+  并发写没有分布式锁。
+- **token 不精确计费**：`usage` 原样透传（供应商给才有），不做预算折算；
+  计划预算是 **step 数 / 分钟**，不是 token。
+- **事件不是完整审计**：正文按 step 合并、2 MB 裁剪；工具参数/结果在
+  `tool_called/tool_result` 里保留，但更长证据（预览、JSON 大字段）仍以会话
+  快照/文档历史为准。
+- **计划 JSON 依赖模型遵守契约**：解析失败会明确报错并留在计划模式，不会
+  用半个计划去执行；但"模型写出语义正确、结构合法的坏计划"仍需 reviewer
+  与用户裁决兜底。
+- **只读并发 2 路是上限，不是保证**：当前任务粒度是一个模型 turn；调度器
+  会同时启动最多 2 个无依赖只读任务，实际并发取决于 provider 与工具延迟。
+- **停止不保证零延迟**：网络分片可能已经到达浏览器，界面允许一小段缓冲
+  delta 排空；断言口径是"稳定后 1.2 s 内不再增长"（见 p120 验收）。
+- 未做：工作流脚本、多端实时同步、角色自定义/插件化、工具级精确计费。
