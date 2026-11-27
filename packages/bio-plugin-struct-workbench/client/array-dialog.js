@@ -393,8 +393,13 @@ export function openArrayDialog(api, options = {}) {
     checked: true,
     onChange: () => schedulePreview(),
   })
+  // 两个开关各占一行（理由同复制对话框：复选框说明文字不挤进 `field` 的标签列）。
   const optionsBlock = kit.element('div', 'array-options')
-  optionsBlock.append(copySupports.element, copyLoads.element)
+  for (const option of [copySupports, copyLoads]) {
+    const row = kit.element('div', 'array-option')
+    row.append(option.element)
+    optionsBlock.append(row)
+  }
   root.append(optionsBlock)
 
   /* ── 影响预览 / warning / 错误 ───────────────────────────────── */
