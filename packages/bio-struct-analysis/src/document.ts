@@ -135,21 +135,23 @@ export function surfaceCornerCount(corners: unknown): 3 | 4 | undefined {
 /**
  * 是否是**三角面**（3 个角点）。
  *
- * 三角面只派生 `shell3`、只允许 `surface.behavior = 'shell'`——把这条判断写成
- * 一处，校验器 / 派生 / 界面读同一份事实，避免"校验说 shell3、派生按 shell4"。
+ * 三角面派生 3 结点单元（`shell3` / `plate3` / `membrane3`，按面行为与分析类型）——
+ * 把这条判断写成一处，校验器 / 派生 / 界面读同一份事实，避免"校验说 shell3、
+ * 派生按 shell4"。
  */
 export function isTriangleSurface(corners: unknown): boolean {
   return surfaceCornerCount(corners) === 3
 }
 
 /**
- * 三角面**唯一**允许的面刚度行为。
+ * 三角面**允许**的面刚度行为。
  *
- * `plate` / `membrane` 是 P4.1 的四结点单元；`none`（只导荷）的 45° 屈服线
- * 规则按矩形四边推导。三者都没有三角面的实现，所以在文档 / 派生 / IR 三层
- * 显式拒绝，而不是把三角面"补成"四角面（那会改变面积与刚度）。
+ * P4.2b 起 `plate` / `membrane` 也有三角版本（`plate3` / `membrane3` 与共旋版），
+ * 因此三者都合法。**`none`（只导荷）仍然不支持三角面**：45° 屈服线分配是按
+ * 矩形四边推导的，三角面没有对应规则；这个限制与"是否派生单元"无关——`none`
+ * 本来就不派生单元，缺的是导荷规则。
  */
-export const TRIANGLE_SURFACE_BEHAVIOR = 'shell' as const
+export const TRIANGLE_SURFACE_BEHAVIORS = ['shell', 'plate', 'membrane'] as const
 
 /**
  * 结点吸附容差（米）。
@@ -862,13 +864,13 @@ export interface DocumentMember {
    *    文档校验对**四角面**的非共面给 `member-corners-non-planar` warning，
    *    派生不阻断。三角面三点自然共面，没有这条检查。
    *
-   * ## 三角面的行为限制
+   * ## 三角面的行为
    *
-   * 三角面只允许 `surface.behavior = 'shell'`（派生 `shell3`）：
-   * `plate` / `membrane` / `none` 在三角面上**显式 fail-closed**——P4.1 的纯板 /
-   * 纯膜只有四结点单元，导荷（`none`）的 45° 屈服线规则也是按矩形四边推导的。
-   * 把三角面静默当成四角面（或反过来）会得到一套看起来正常、实际不是用户
-   * 要求的刚度 / 荷载分配。要板 / 膜 / 只导荷请用四角面（或等 P4.2 三角板膜）。
+   * 三角面派生 3 结点单元：`shell` → `shell3`、`plate` → `plate3`、`membrane` →
+   * `membrane3`（分析类型是非线性静力 / 弧长时板 / 膜派共旋三角版）。三者都
+   * 合法（P4.2b，ADR-0046）；**只有 `none`（只导荷）仍然拒绝**——45° 屈服线
+   * 分配按矩形四边推导，三角面没有对应规则。把三角面静默当成四角面（或反过来）
+   * 会得到一套看起来正常、实际不是用户要求的刚度 / 荷载分配。只导荷请用四角面。
    *
    * 非面构件**忽略**本字段（校验器报 `member-corners-ignored` warning）：
    * 让一根框架带着无关的角点静默通过，等于给"它可能是面"留下歧义。
