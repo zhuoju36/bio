@@ -97,7 +97,7 @@ const SECTION_GENERAL = [
   // SD Section：没有几何，只有特性。
   'SectionName=SD1   Material=Q355   Shape="SD Section"   Area=3141.59265358979   TorsConst=1570796   I33=1570796   I22=1570796',
   // 不支持的形状。
-  'SectionName=R1   Material=Q355   Shape=Rectangular   t3=500   t2=300',
+  'SectionName=R1   Material=Q355   Shape=Zed   t3=500   t2=300',
 ]
 const SECTION_NONPRISMATIC = [
   'SectionName=NP1   Shape=Nonprismatic   Color=White',
@@ -399,6 +399,62 @@ test('截面：不支持的形状跳过并 warning；SD Section 用等效圆 + �
   approx(sd.params['d'], 0.06324555320336759, '等效圆直径（A=π×10⁻³ m² 时 d=2√(A/π)）')
   approx(sd.properties?.A, Math.PI * 1e-3, 'SD 面积')
   assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-sd-display-circle'))
+})
+
+test('截面：Rectangular / Circle / I-Wide Flange 读回 bio 形状与几何参数（特性取表值）', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=R1   Material=Q355   Shape=Rectangular   t3=500   t2=300   Area=150000   TorsConst=1.0E+09   I33=3.125E+09   I22=1.125E+09',
+        'SectionName=C1   Material=Q355   Shape=Circle   t3=200   Area=31415.93   TorsConst=1.57E+08   I33=7.854E+07   I22=7.854E+07',
+        'SectionName=I1   Material=Q355   Shape="I/Wide Flange"   t3=400   t2=200   tw=8   tf=12   Area=7168   TorsConst=4.0E+05   I33=1.9E+08   I22=3.2E+07',
+      ],
+    ],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+  ])
+  const { document } = plan(text)
+  const rect = document.frameSections.find((section) => section.name === 'R1')
+  assert.ok(rect !== undefined)
+  assert.equal(rect.shape, 'rect')
+  approx(rect.params['b'], 0.3, '矩形宽 b（t2）')
+  approx(rect.params['h'], 0.5, '矩形高 h（t3）')
+  approx(rect.properties?.Iu, 3.125e9 * 1e-12, '矩形 Iu 取表值')
+  const circle = document.frameSections.find((section) => section.name === 'C1')
+  assert.ok(circle !== undefined)
+  assert.equal(circle.shape, 'circle')
+  approx(circle.params['d'], 0.2, '圆直径 d（t3）')
+  const wide = document.frameSections.find((section) => section.name === 'I1')
+  assert.ok(wide !== undefined)
+  assert.equal(wide.shape, 'h')
+  approx(wide.params['h'], 0.4, '工字高 h')
+  approx(wide.params['b'], 0.2, '翼缘宽 b')
+  approx(wide.params['tw'], 0.008, '腹板厚')
+  approx(wide.params['tf'], 0.012, '翼缘厚')
+  assert.equal(wide.params['bb'], undefined, 'SAP 的 I 形行没有 bb（两翼缘等宽）')
+})
+
+test('截面：I/Wide Flange 腹板净高 ≤ 0 → warning 且跳过；缺尺寸同理', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        'SectionName=I-BAD   Material=Q355   Shape="I/Wide Flange"   t3=20   t2=200   tw=8   tf=12',
+        'SectionName=R-BAD   Material=Q355   Shape=Rectangular   t3=500',
+      ],
+    ],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+  ])
+  const result = plan(text)
+  assert.equal(result.document.frameSections.length, 0)
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-invalid-geometry'))
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-shape-not-imported'))
 })
 
 test('截面：Nonprismatic → taper 两条截面、stations 0/1、成员不写 sectionId', () => {
