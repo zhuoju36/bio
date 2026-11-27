@@ -3191,6 +3191,65 @@ export function groupMembershipOf(group: Group): GroupMembership {
 }
 
 /**
+ * 显式编组的**显示颜色**契约（`Group.attributes.color`）。
+ *
+ * ## 为什么颜色存在 `attributes` 而不是新增 `Group.color`
+ *
+ * ADR-0035 D3 已经固定：`explicit` 组的 `attributes` 是"存与显示"的自由键值袋，
+ * 通用层不解释其语义。颜色就是这样一个键——它不参与成员归属、不参与派生、
+ * 不参与求解，只是显示偏好。新增一个顶层 `color` 字段会让"通用分组是不透明
+ * 容器"的契约出现一个结构层特例，而它恰好只需要存与读。
+ *
+ * ## 只影响显示
+ *
+ * `groupColorOf` 只被客户端着色与图例读取；分析输入哈希走 `AnalysisModel`，
+ * 编组本身不进 IR（只有施工阶段按组展开时才按 `groupIds` 读成员），因此
+ * **改颜色不会让已算结果过期**——这正是"颜色只影响显示，不影响分析/结果"的
+ * 落地方式。文档级规范化序列化（键排序 + 数字 toPrecision）自动覆盖
+ * `attributes`，撤销记账 / 快照比较 / diff 都能看到颜色变化。
+ *
+ * ## 为什么 resolved 组不参与
+ *
+ * `resolved`（特化分组）的 `attributes` 字段语义由声明该 `kind` 的特化解释
+ * （校验走 `GroupKindSpec.attributes` schema）。通用层再从里面取 `color`
+ * 会让"通用编组颜色"与"特化属性"共用一个键名却语义不同；按组着色只属于
+ * 用户显式定义的构件集合（ADR-0035 D1）。
+ *
+ * 大小写敏感地**保留用户输入**（`#4CC2FF` 不改成小写）：颜色是用户看到的值，
+ * 静默改写在 diff 里会显示成一次无意义的编辑。
+ */
+export const GROUP_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * 运行时值是否是合法的编组显示颜色。
+ *
+ * 只接受 `#rrggbb`（6 位十六进制，大小写均可）：3 位缩写 / 8 位带 alpha /
+ * 颜色名都不接受——界面色板与自定义输入都写 `#rrggbb`，两种写法会让
+ * "同一份文档里的颜色"出现两种序列化。
+ */
+export function isGroupColor(value: unknown): value is string {
+  return typeof value === 'string' && GROUP_COLOR_PATTERN.test(value)
+}
+
+/**
+ * 读一个组的**显示颜色**；缺失 / 非法 / `resolved` 组一律返回 `undefined`。
+ *
+ * 非法值不抛、也不回退成默认色：调用方（树色块 / 视口着色 / 图例）据此
+ * 显示"这个组没有有效颜色"，而不是把一个坏字符串当成颜色画出来。非法值的
+ * **报错**责任在校验器（`group-color-invalid`），读函数只做宽容读取。
+ */
+export function groupColorOf(group: Group | null | undefined): string | undefined {
+  if (group === null || typeof group !== 'object') return undefined
+  if (groupMembershipOf(group) !== 'explicit') return undefined
+  const attributes: unknown = group.attributes
+  if (attributes === null || typeof attributes !== 'object' || Array.isArray(attributes)) {
+    return undefined
+  }
+  const raw: unknown = (attributes as Readonly<Record<string, unknown>>)['color']
+  return isGroupColor(raw) ? raw : undefined
+}
+
+/**
  * 通用分组：**不透明容器**。
  *
  * 核心不定义任何具体种类的语义：`kind` 与 `attributes` 的含义、成员如何归属，
