@@ -32,7 +32,7 @@ const BASE = `http://127.0.0.1:${PORT}/`
 const CHROME =
   process.env.CHROME_PATH ??
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p124-real-data'
 const WORKSPACE_DIR = '/tmp/p124-real-workspace'
 const LOG_PATH = resolve(HERE, 'p124-real-evidence.txt')

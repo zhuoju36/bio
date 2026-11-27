@@ -61,12 +61,20 @@ import {
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
   membersRequest,
+  mirrorRequest,
   nodesRequest,
   transformRequest,
   unknownMemberUpdateFields,
   MEMBER_UPDATE_FIELDS,
 } from './struct-edit.ts'
-import { previewArray, previewClone, previewTransform, transformCommandLabel } from '@zhuoju36/bio-struct-model'
+import {
+  mirrorCommandLabel,
+  previewArray,
+  previewClone,
+  previewMirrorCopy,
+  previewTransform,
+  transformCommandLabel,
+} from '@zhuoju36/bio-struct-model'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
 import {
@@ -1611,6 +1619,32 @@ const ARRAY_COUNT_FIELDS = {
   },
 } as const
 
+/** 镜像复制的输出字段（复制计数 + 非双对称截面的 warning 数）。 */
+const MIRROR_COUNT_FIELDS = {
+  counts: {
+    type: 'object' as const,
+    required: true as const,
+    properties: {
+      members: { type: 'number' as const, required: true as const, description: '新建的构件数（镜像副本）' },
+      links: { type: 'number' as const, required: true as const, description: '新建的连接数（两端都在副本几何内）' },
+      supports: { type: 'number' as const, required: true as const, description: '复制的支座数（端部跟着换端）' },
+      loads: { type: 'number' as const, required: true as const, description: '复制的荷载条目数（进入同一荷载样式）' },
+      groups: { type: 'number' as const, required: true as const, description: '新增的编组成员关系数' },
+      mergedNodes: {
+        type: 'number' as const,
+        required: true as const,
+        description: '副本节点与已有节点重合（1e-6 m 容差）的不同坐标数',
+      },
+      skipped: { type: 'number' as const, required: true as const, description: '因端点 / 锚点无法保留而跳过的条目总数' },
+      asymmetricMembers: {
+        type: 'number' as const,
+        required: true as const,
+        description: '非双对称截面的镜像副本构件数（warning：副本仍引用原截面）',
+      },
+    },
+  },
+} as const
+
 /** 复制 / 阵列共用的附属对象开关（缺省值由 store 决定，工具显式透传）。 */
 const COPY_OPTION_PARAMS = {
   copySupports: {
@@ -1644,6 +1678,25 @@ function copyCountsText(counts: {
   }
   if (number(counts.skipped) > 0) parts.push(`跳过 ${String(number(counts.skipped))} 个锚点不在副本内的条目`)
   return parts.join('、')
+}
+
+/** 镜像复制计数的可读文本（在复制计数后附加非对称截面 warning 数）。 */
+function mirrorCountsText(counts: {
+  readonly members?: number
+  readonly links?: number
+  readonly supports?: number
+  readonly loads?: number
+  readonly groups?: number
+  readonly mergedNodes?: number
+  readonly skipped?: number
+  readonly asymmetricMembers?: number
+}): string {
+  const parts = [copyCountsText(counts)]
+  const asymmetric = Number.isFinite(counts.asymmetricMembers) ? Number(counts.asymmetricMembers) : 0
+  if (asymmetric > 0) {
+    parts.push(`${String(asymmetric)} 个非对称截面 warning（副本仍引用原截面，形状未被镜像）`)
+  }
+  return parts.join('；')
 }
 
 /** 复制 / 阵列的一步历史标签（与 store 的 `cloneCommandLabel` 同口径）。 */
@@ -2007,6 +2060,212 @@ function arrayMembersTool(deps: StructEditToolDeps): ToolDescriptor {
           note:
             `已生成 ${String(value.counts.copies)} 份副本（${args.kind === 'linear' ? '线性' : '圆形'}）` +
             `，${copyCountsText(value.counts)}`,
+        }),
+        counts: value.counts,
+      }
+    },
+  })
+}
+
+/**
+ * 镜像复制工具（P7.11）：按平面反射生成**新 id** 副本，原件不动。
+ *
+ * 与 `struct.copy_members` 的分工：复制回答"再放一份相同的东西"，镜像复制回答
+ * "放一份**反射**的副本"。手性只在副本上处理（frame 交换 i/j、surface 反转
+ * 角点序、solid 拒绝），非双对称截面给 warning 而不是假装镜像正确。
+ */
+function mirrorMembersTool(deps: StructEditToolDeps): ToolDescriptor {
+  const buildPayload = (args: {
+    readonly memberIds: readonly number[]
+    readonly linkIds?: readonly number[]
+    readonly plane: { readonly point: readonly number[]; readonly normal: readonly number[] }
+    readonly copySupports?: boolean
+    readonly copyLoads?: boolean
+    readonly addToGroups?: boolean
+  }) => {
+    if (!Array.isArray(args.memberIds) || args.memberIds.length === 0) {
+      throw new ToolDomainError(
+        'memberIds 不能为空：镜像复制必须给出至少一个构件 id（用 struct.get_document 查真实 id）。',
+      )
+    }
+    const point = asPoint3(args.plane?.point, '镜像平面 plane.point')
+    const normal = asPoint3(args.plane?.normal, '镜像平面 plane.normal')
+    if (normal[0] === 0 && normal[1] === 0 && normal[2] === 0) {
+      throw new ToolDomainError(
+        '镜像平面的法向 plane.normal 不能是零向量：没有确定的镜像面。' +
+          'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+      )
+    }
+    return {
+      targets: {
+        memberIds: [...args.memberIds],
+        ...(Array.isArray(args.linkIds) && args.linkIds.length > 0
+          ? { linkIds: [...args.linkIds] }
+          : {}),
+      },
+      plane: { point, normal },
+      options: {
+        copySupports: args.copySupports !== false,
+        copyLoads: args.copyLoads !== false,
+        addToGroups: args.addToGroups === true,
+      },
+    }
+  }
+
+  return defineTool({
+    name: 'struct.mirror_copy',
+    impact: 'reversible',
+    description:
+      '**镜像复制**：按平面反射生成**新 id** 副本，**原件不动**（镜像只作为复制方式；' +
+      '不做原地镜像——要移动原件请用 struct.translate_members）。' +
+      'plane = { point:[x,y,z], normal:[nx,ny,nz] }：平面过 point、法向任意非零向量（内部归一化）；' +
+      'X=0 / Y=0 / Z=0 分别写 normal [1,0,0] / [0,1,0] / [0,0,1]、point [0,0,0]。' +
+      '**手性处理只作用于副本**：框架交换 i/j（points 反序，端部释放 / 刚臂偏移 / 塑性铰跟着换端，' +
+      '变截面桩号反序，beta 保持）；面反转角点顺序（保持右手系与法向）；' +
+      '**体块（solid）显式拒绝**（反射让 Jacobian 变负，v1 不支持实体镜像复制）。' +
+      '**非双对称截面**（槽钢 / 角钢 / T 形 / Z 形 / 多边形 / 组合截面 / 不等翼缘 H 型）' +
+      '给 warning：副本仍引用原截面、形状未被镜像，建议新建镜像截面定义——不要假装镜像正确。' +
+      'copySupports / copyLoads 缺省 **true**（锚在副本构件端的支座 / 引用副本构件的荷载条目复制到' +
+      '同一荷载样式；锚在构件端的条目跟着换端，三角面等无法换端的条目跳过并计数）；' +
+      'addToGroups 缺省 **false**。一条命令 = 一步撤销；失败整条回滚；旧求解结果会过期。',
+    parameters: {
+      memberIds: {
+        type: 'array',
+        required: true,
+        items: { type: 'number', integer: true },
+        description: '要镜像复制的构件 id 数组（正整数、非空、不重复；用 struct.get_document 查）',
+      },
+      linkIds: {
+        type: 'array',
+        items: { type: 'number', integer: true },
+        description: '可选：一起镜像复制的半刚性连接 id（只有两端都落在副本几何内才复制）',
+      },
+      plane: {
+        type: 'object',
+        required: true,
+        properties: {
+          point: {
+            type: 'array',
+            required: true,
+            items: { type: 'number' },
+            description: '平面上一点 [x,y,z]（米，全局坐标）；X=0 / Y=0 / Z=0 写 [0,0,0]',
+          },
+          normal: {
+            type: 'array',
+            required: true,
+            items: { type: 'number' },
+            description:
+              '平面法向 [nx,ny,nz]（任意非零向量，内部归一化）；X=0 / Y=0 / Z=0 写 [1,0,0] / [0,1,0] / [0,0,1]',
+          },
+        },
+        description: '镜像平面 { point, normal }',
+      },
+      copySupports: COPY_OPTION_PARAMS.copySupports,
+      copyLoads: COPY_OPTION_PARAMS.copyLoads,
+      addToGroups: {
+        type: 'boolean',
+        description: '副本加入原构件所在编组（缺省 false）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ...EDIT_SUMMARY_FIELDS, ...MIRROR_COUNT_FIELDS },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已镜像复制 ${String(args.memberIds.length)} 个构件` +
+            `（${mirrorCountsText(value.counts)}）；${value.note}`,
+        },
+      ],
+    },
+    preview(args) {
+      let payload
+      try {
+        payload = buildPayload(args)
+      } catch (error) {
+        return {
+          target: '镜像复制构件',
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数不完整：本工具不会凭空复制任何对象。请补齐 memberIds / plane。',
+        }
+      }
+      const document = documentOf(deps)
+      if (document === undefined) return undefined
+      try {
+        const preview = previewMirrorCopy(document, payload)
+        return {
+          target: transformTargetLabel(document, args.memberIds),
+          changes: [
+            {
+              field: '镜像平面',
+              to:
+                `过 [${payload.plane.point.map((value) => String(Number(value.toPrecision(6)))).join(', ')}] m，` +
+                `法向 [${payload.plane.normal.map((value) => String(Number(value.toPrecision(6)))).join(', ')}]`,
+            },
+            {
+              field: '附属对象',
+              to:
+                `支座：${payload.options.copySupports ? '复制' : '不复制'}；` +
+                `荷载：${payload.options.copyLoads ? '复制' : '不复制'}；` +
+                `编组：${payload.options.addToGroups ? '加入原编组' : '不加入'}`,
+            },
+            { field: '影响', to: mirrorCountsText(preview.counts) },
+          ],
+          impact:
+            `将${mirrorCountsText(preview.counts)}；新 id、原件不动；` +
+            '一条命令 = 一步撤销；现有求解结果将标记过期',
+          ...(preview.warnings.length === 0
+            ? {}
+            : { warning: preview.warnings.join(' · ') }),
+          ...(preview.blocked.length === 0
+            ? {}
+            : {
+                warning:
+                  `应用会被拒绝：${preview.blocked[0]?.message ?? '镜像复制后文档会新出现 error'}。` +
+                  '请改平面或目标集合。',
+              }),
+        }
+      } catch (error) {
+        return {
+          target: transformTargetLabel(document, args.memberIds),
+          changes: [{ field: '参数', to: messageOf(error) }],
+          warning: '参数或目标非法：修正后再调用，不要重试同一个调用。',
+        }
+      }
+    },
+    execute(args) {
+      const payload = buildPayload(args)
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) => {
+          try {
+            return mirrorCommandLabel(previewMirrorCopy(previous, payload).counts)
+          } catch {
+            return '镜像复制构件'
+          }
+        },
+        (analysis) => mirrorRequest(analysis, payload),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) {
+        throw new ToolDomainError(
+          '镜像复制被拒绝：看 issues 里的原因（未知 id / 平面非法 / 实体内镜像 / 新引入文档 error）。',
+        )
+      }
+      const analysis = requireAnalysis(deps)
+      return {
+        ...summarize(analysis, session, {
+          changed:
+            value.counts.members + value.counts.links + value.counts.supports + value.counts.loads,
+          ids: [...args.memberIds],
+          fields: ['members', 'links', 'supports', 'patterns', 'nextId'],
+          recorded,
+          note:
+            `已镜像复制 ${String(args.memberIds.length)} 个构件（${mirrorCountsText(value.counts)}）` +
+            `，平面法向 [${payload.plane.normal.map((value) => String(Number(value.toPrecision(6)))).join(', ')}]`,
         }),
         counts: value.counts,
       }
@@ -2382,6 +2641,7 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
     rotateMembersTool(deps),
     copyMembersTool(deps),
     arrayMembersTool(deps),
+    mirrorMembersTool(deps),
     updateMemberTool(deps),
     updateMembersTool(deps),
     deleteMembersTool(deps),
@@ -2404,6 +2664,7 @@ export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.rotate_members',
   'struct.copy_members',
   'struct.array_members',
+  'struct.mirror_copy',
   'struct.update_member',
   'struct.update_members',
   'struct.delete_members',

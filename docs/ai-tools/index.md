@@ -8,11 +8,11 @@
 
 | 主题 | 一句话 | 覆盖工具 |
 | --- | --- | --- |
-| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 27 |
-| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 12 |
-| [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`（新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 12 |
+| [AI 工具手册总览：对象模型、工具全景与读写语义](overview.md) | 先看这一篇：弄清文档对象之间怎么引用、哪些工具读、哪些工具写、写操作何时真正生效。 | 26 |
+| [建模工作流：从空文档到可求解](modeling-workflow.md) | 按“读摘要 → 截面/材料 → 几何 → 支座 → 荷载样式 → 工况/组合 → 求解 → 结果 → 验算”推进；每一步先确认证据，再决定能不能写。 | 11 |
+| [几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改](geometry-move.md) | 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。 | 13 |
 | [构件、截面与材料：新建、更新、删除与引用](members-sections-materials.md) | 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 只能新建 frame，面/体块需在工作台或导入。 | 9 |
-| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层、能增删样式里的荷载，不能建改工况/组合。 | 9 |
+| [荷载、工况与组合：方向、单位与温度 α 缺省链](loads-cases-combinations.md) | 先分清“样式（pattern）→ 工况（case）→ 组合（combination）”三层；AI 能读三层、能增删样式里的荷载，不能建改工况/组合。 | 8 |
 | [支座、连接与刚性连接：自由度掩码与实体边界](supports-links-rigidlinks.md) | 支座锚在构件端，Link 是两点弹簧，刚性连接是两点 MPC；当前 AI 工具面只读不写，编辑在工作台/HTTP。 | 6 |
 | [分析与结果：工况类型、能力边界、读取与过期](analysis-results.md) | 先 `struct.query_result` 判断有没有可用结果，再 `struct.run` 重算；结果按 inputHash 绑定，过期数值一律不得引用。 | 8 |
 | [编组与施工阶段：显式集合、按组赋值与只激活构件](groups-stages.md) | 编组是显式集合（构件 id、连接 id、节点坐标引用）；施工阶段按组展开时只激活构件，含连接/节点引用的组会被拒绝。 | 5 |
@@ -37,12 +37,12 @@
 | `struct.rotate_members` | reversible | 绕任意轴**旋转**构件（整根刚性旋转：长度不变、截面方位角 beta 不变） | [overview](overview.md)、[geometry-move](geometry-move.md) |
 | `struct.copy_members` | reversible | **复制**构件：生成新 id 的副本，**原件不动**（要移动原件请用 struct.translate_members） | [geometry-move](geometry-move.md) |
 | `struct.array_members` | reversible | **阵列**构件：按线性方向或圆形角度生成 count 份**新 id** 副本（原件不动） | [geometry-move](geometry-move.md) |
+| `struct.mirror_copy` | reversible | **镜像复制**：按平面反射生成**新 id** 副本，**原件不动**（镜像只作为复制方式；不做原地镜像——要移动原件请用 struct.translate_members） | [geometry-move](geometry-move.md) |
 | `struct.update_member` | reversible | 修改**单个构件**（补丁语义）：截面 / 材料 / 名称 / 方位角 / 端部释放 / 细分段数 / 端点 / 面行为 | [overview](overview.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.update_members` | reversible | 把**同一个补丁**批量应用到多个构件（ids + 同一 member 补丁） | [overview](overview.md)、[geometry-move](geometry-move.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.delete_members` | reversible | 按 id 批量删除构件 | [overview](overview.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_member` | reversible | 新建一根**框架构件**：两个端点 + 截面 id + 材料 id（可选名称 / beta / 释放 / 细分 / 面行为按 store 支持） | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[members-sections-materials](members-sections-materials.md) |
 | `struct.add_load` | reversible | 在指定荷载样式末尾**追加一条荷载**（nodal / line / surface / temperature / strain / displacement 六种 Loa… | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
-| `struct.add_span_point_load` | reversible | 在框架构件**跨内**施加集中力：位置在构件上一按比例 a/L（0–1，i→j）给出 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.remove_load` | reversible | 按「样式 id + 数组下标」删除一条荷载 | [overview](overview.md)、[modeling-workflow](modeling-workflow.md)、[loads-cases-combinations](loads-cases-combinations.md) |
 | `struct.undo` | reversible | 撤销**应用内历史**的最近一步（与 Ctrl+Z 是同一份服务端历史，不是另一套栈） | [overview](overview.md)、[geometry-move](geometry-move.md)、[supports-links-rigidlinks](supports-links-rigidlinks.md)、[errors-troubleshooting](errors-troubleshooting.md) |
 | `struct.redo` | reversible | 重做**应用内历史**的最近一步（与 Ctrl+Y / Ctrl+Shift+Z 是同一份服务端历史） | [overview](overview.md)、[geometry-move](geometry-move.md) |

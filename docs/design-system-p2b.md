@@ -163,4 +163,4 @@
   default init），导致真机 femrs 测试报"缺少 FemModel"；**CTO 已重建为 nodejs
   目标**（`require()` 直接拿到 `FemModel`、`default` 不再是 async init），
   本报告的全量 `pnpm test` 与 p106 真机均使用默认 `FEMRS_MODULE`
-  （`.../femrs/crates/fem-wasm/pkg/femrs.js`）跑通，无需垫片。
+  （`.../fem-rs/crates/fem-wasm/pkg/femrs.js`）跑通，无需垫片。

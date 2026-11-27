@@ -2327,10 +2327,10 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
  */
 const FEMRS_PATH = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
-  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ].find((candidate) => existsSync(candidate))
 
 /** 求解器适配层**构建产物**（`tsc -b` 的产物；用 dist 而不是源码，避免跨包加载 TS）。 */

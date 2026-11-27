@@ -36,7 +36,7 @@ const CHROME = '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64
 // 开发环境产物路径只出现在验收脚本/文档里，产品代码不硬编码。
 const DRAFT_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js'
 const DRAFT_GEOM_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg-geom/draft_geom.js'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const LOG_PATH = resolve(HERE, 'p103-verify-log.txt')
 
 const log = []

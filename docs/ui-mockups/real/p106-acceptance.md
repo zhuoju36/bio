@@ -17,7 +17,7 @@
 ## 环境
 
 - 端口 5149；`BIO_DATA_DIR=/tmp/p106-data`、`BIO_WORKSPACE_DIR=/tmp/p106-workspace`、
-  `FEMRS_MODULE=.../femrs/crates/fem-wasm/pkg/femrs.js`（默认 nodejs CJS 产物；
+  `FEMRS_MODULE=.../fem-rs/crates/fem-wasm/pkg/femrs.js`（默认 nodejs CJS 产物；
   脚本每次起服务前清空）。
 - 基线性能：detached worktree `/tmp/bio-before-p106` @ `c8c6cd0` + 端口 5148。
 - 复跑：`node docs/ui-mockups/real/p106-acceptance.mjs`（自起服务、自清理）。

@@ -55,7 +55,7 @@ const CHROME =
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
 const DRAFT_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js'
 const DRAFT_GEOM_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg-geom/draft_geom.js'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p102-data'
 const WORKSPACE_DIR = '/tmp/p102-workspace'
 const LOG_PATH = resolve(HERE, 'p102-verify-log.txt')

@@ -4,7 +4,7 @@
  * 用法（需要**两个**服务：本 worktree + 基线 38c2938，二者同视口对比）：
  *
  *   # 本分支（5171）
- *   FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+ *   FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
  *     PORT=5171 BIO_DATA_DIR=/tmp/p74-bio-data node examples/bio-demo-web/server.ts
  *   # 基线 38c2938（5170，独立 worktree）
  *   FEMRS_MODULE=... PORT=5170 BIO_DATA_DIR=/tmp/p74-bio-data-baseline \

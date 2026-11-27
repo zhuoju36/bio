@@ -45,6 +45,7 @@ import type {
   MassSourceDef,
   MaterialDef,
   MemberEnd,
+  MemberTaper,
   Point3,
   ProjectDocument,
   FrameSectionDef,
@@ -2026,6 +2027,51 @@ function rotationMapper(pivot: Point3, axis: Point3, angleDegrees: number): Tran
   }
 }
 
+/**
+ * 关于平面的**反射**映射（P7.11）：R(x) = x − 2·((x − p)·n)·n，n 为单位法向。
+ *
+ * 反射的行列式是 −1（会翻转手性），所以这个映射**只用于镜像复制**的副本几何；
+ * 手性后处理（frame 交换 i/j、surface 反转角点序）在 `copyMember` 里单独做，
+ * 不在这里偷偷改点序——映射函数只负责几何，端序 / 角点序属于构件语义。
+ *
+ * `vector` 给出同一线性部分的反射：端部刚臂偏移是**全局向量**，镜像后要跟着
+ * 反射（i 端偏移映到 j 端，见 `copyMember` 里的换端）。
+ *
+ * 轴对齐平面（X=0 / Y=0 / Z=0）的反射是精确的符号翻转；任意法向由上述公式
+ * 给出。`−0` 统一归成 `+0`：数值等价，但 JSON / 快照逐位比较会把它当成两个值。
+ */
+function reflectionMapper(plane: MirrorPlane, normal: Point3): TransformMapper {
+  const reflectVector = (vector: Point3): Point3 => {
+    const dot = vector[0] * normal[0] + vector[1] * normal[1] + vector[2] * normal[2]
+    const twice = 2 * dot
+    return [
+      canonicalZero(vector[0] - twice * normal[0]),
+      canonicalZero(vector[1] - twice * normal[1]),
+      canonicalZero(vector[2] - twice * normal[2]),
+    ]
+  }
+  return {
+    point: (point) => {
+      const distance =
+        (point[0] - plane.point[0]) * normal[0] +
+        (point[1] - plane.point[1]) * normal[1] +
+        (point[2] - plane.point[2]) * normal[2]
+      const twice = 2 * distance
+      return [
+        canonicalZero(point[0] - twice * normal[0]),
+        canonicalZero(point[1] - twice * normal[1]),
+        canonicalZero(point[2] - twice * normal[2]),
+      ]
+    },
+    vector: reflectVector,
+  }
+}
+
+/** 把 `-0` 归成 `+0`（数值等价；避免 JSON / 快照出现伪差异）。 */
+function canonicalZero(value: number): number {
+  return value === 0 ? 0 : value
+}
+
 /** 一组点的包围盒中心；没有点时返回 `undefined`（调用方给出可操作错误）。 */
 function boundingBoxCenter(points: readonly Point3[]): Point3 | undefined {
   if (points.length === 0) return undefined
@@ -2701,6 +2747,62 @@ export interface ArrayPreview {
   readonly blocked: readonly DocumentIssue[]
 }
 
+/* ─────────────────────── 镜像复制（P7.11） ─────────────────────── */
+
+/**
+ * 镜像平面（P7.11）：过 `point`、法向 `normal`。
+ *
+ * `normal` 是任意非零向量，内部归一化；平面是 `{ x | (x − point)·n = 0 }`。
+ * 快捷平面：X=0 → point [0,0,0] / normal [1,0,0]，Y=0 / Z=0 同理。
+ *
+ * **镜像只作为复制方式**：反射只作用在**副本**上，原件逐位不动（设计文档 §10）。
+ * 不做原地镜像——原地反射要同时改几何与手性，失败会破坏原模型。
+ */
+export interface MirrorPlane {
+  /** 平面上一点（米，全局坐标）。 */
+  readonly point: Point3
+  /** 平面法向（任意非零向量，内部归一化）。 */
+  readonly normal: Point3
+}
+
+/**
+ * 镜像复制的命令参数（P7.11）：`targets` / `options` 与
+ * {@link CloneCommand} **同一份语义**（目标集合 + 支座 / 荷载 / 编组开关），
+ * 只把"一次性刚体变换"换成"反射平面"。
+ */
+export interface MirrorCommand {
+  readonly targets: CloneTargets
+  readonly plane: MirrorPlane
+  readonly options?: CloneOptions
+}
+
+/**
+ * 镜像复制的计数：复制计数 + 手性 warning 数。
+ *
+ * `asymmetricMembers` = 镜像副本中截面**不是双对称**（槽钢 / 角钢 / T 形 / Z 形 /
+ * 多边形 / 组合截面 / 不等翼缘 H 型 / 无法判定的截面）的构件数。这些截面的
+ * 镜像形状无法用"引用原截面"表达——副本仍是原截面（未镜像），所以给 warning
+ * （不静默假装镜像正确），建议为副本新建镜像截面定义。
+ *
+ * 其余计数口径与 {@link CloneCounts} **完全一致**（新建条数 / skipped 等）。
+ */
+export interface MirrorCounts extends CloneCounts {
+  readonly asymmetricMembers: number
+}
+
+/** 一次成功的镜像复制。 */
+export interface MirrorResult {
+  readonly counts: MirrorCounts
+  readonly warnings: readonly string[]
+}
+
+/** 镜像复制的预览（不写文档、不占撤销步）。 */
+export interface MirrorPreview {
+  readonly counts: MirrorCounts
+  readonly warnings: readonly string[]
+  readonly blocked: readonly DocumentIssue[]
+}
+
 /** 复制 / 阵列里已经解析完成的选项（缺省值已展开）。 */
 interface ResolvedCopyOptions {
   readonly copySupports: boolean
@@ -2724,6 +2826,29 @@ interface CopyPlanInternal {
   readonly createdMemberIds: readonly number[]
   readonly changed: boolean
 }
+
+/** 一次镜像复制计划的内部结果（计数多一项手性 warning 数）。 */
+interface MirrorPlanInternal extends Omit<CopyPlanInternal, 'counts'> {
+  readonly counts: MirrorCounts
+}
+
+/**
+ * `planCopy` 的手性后处理（P7.11）。
+ *
+ * - `rigid`：复制 / 阵列——刚体变换（行列式 +1），几何与手性原样保留；
+ * - `mirror`：镜像复制——先按平面反射几何，再**只对副本**做手性后处理
+ *   （frame 交换 i/j、surface 反转角点序、solid 在计划前就拒绝）。
+ *
+ * 两个字段刻意分开：`plane` 保留用户输入（错误消息回显），`normal` 是
+ * 解析后的单位法向（反射矩阵 R = I − 2·n·nᵀ 直接用）。
+ */
+type CopyChirality =
+  | { readonly kind: 'rigid' }
+  | { readonly kind: 'mirror'; readonly plane: MirrorPlane; readonly normal: Point3 }
+
+/** 镜像后"原件端 → 副本端"的映射；缺项 = 该端在副本上找不到对应端点（跳过）。 */
+type MirrorEndMap = ReadonlyMap<MemberEnd, MemberEnd>
+
 
 /** id 列表的通用解析：非空、正整数、不重复（消息带字段名与用法）。 */
 function parseEntityIdList(
@@ -2816,10 +2941,11 @@ function resolveCopySources(
   document: ProjectDocument,
   rawTargets: unknown,
   rawOptions: unknown,
+  action = '复制',
 ): CopySources {
   if (!isRecord(rawTargets)) {
     throw new Error(
-      '复制需要 targets = { memberIds?, linkIds? }（至少给一个非空数组），' +
+      `${action}需要 targets = { memberIds?, linkIds? }（至少给一个非空数组），` +
         `实际 ${describeValue(rawTargets)}。`,
     )
   }
@@ -2837,7 +2963,7 @@ function resolveCopySources(
   )
   if (memberIds === undefined && linkIds === undefined) {
     throw new Error(
-      '复制需要至少一个目标：targets.memberIds 或 targets.linkIds 至少要给一个非空数组。' +
+      `${action}需要至少一个目标：targets.memberIds 或 targets.linkIds 至少要给一个非空数组。` +
         '空选择不产生副本，也不该占用一个撤销步。',
     )
   }
@@ -2849,7 +2975,7 @@ function resolveCopySources(
   )
   if (missingMembers.length > 0) {
     throw new Error(
-      `复制被拒绝：targets.memberIds 里有不存在的构件 ${missingMembers.join('、')}。` +
+      `${action}被拒绝：targets.memberIds 里有不存在的构件 ${missingMembers.join('、')}。` +
         '构件可能已被删除、或编号抄错；' +
         cloneMemberIdHint(document),
     )
@@ -2866,13 +2992,13 @@ function resolveCopySources(
     const rigid = (document.rigidLinks ?? []).find((candidate) => candidate.id === id)
     if (rigid !== undefined) {
       throw new Error(
-        `连接 #${String(id)} 是**刚性连接**（MPC），本轮的复制只支持半刚性 Link。` +
-          '刚性连接复制要同时决定主从结点集合，不在 P7.10 范围；' +
+        `连接 #${String(id)} 是**刚性连接**（MPC），本轮${action}只支持半刚性 Link。` +
+          '刚性连接复制要同时决定主从结点集合，不在 P7.10 / P7.11 范围；' +
           '请从 targets.linkIds 里去掉它（其余 Link 仍可复制），或先只复制构件。',
       )
     }
     throw new Error(
-      `复制被拒绝：targets.linkIds 里有不存在的连接 ${String(id)}。` +
+      `${action}被拒绝：targets.linkIds 里有不存在的连接 ${String(id)}。` +
       cloneLinkIdHint(document),
     )
   }
@@ -3003,6 +3129,23 @@ function collectDocumentPointKeys(document: ProjectDocument): Set<string> {
  *
  * 用 `...member` 而不是手抄字段清单：手抄清单每加一个构件字段就漏一次，
  * 而漏掉的字段会让副本"看起来对、算出来不同"。几何与名字是唯一需要重写的东西。
+ *
+ * ## 镜像复制的手性后处理（`mirror: true`，P7.11）
+ *
+ * 反射映射本身会翻转手性（行列式 −1）。只对**副本**做后处理：
+ *
+ *  - `frame`：交换 i/j（`points` 反序）——副本的 i 端是原件 j 端的镜像；
+ *    `releases` / `offsets` / `plasticHinge` 跟着换端，`taper` 的桩号反序
+ *    （`at' = 1 − at`，保持沿杆长的物理截面分布不变）；`beta` **保持不变**
+ *    （截面相对杆件的安装角不被镜像；非对称截面的镜像形状无法用引用表达，
+ *    由 warning 显式提示，不静默假装正确）；
+ *  - `surface`：反转角点顺序，并以**原 `points[0]` 的镜像**为起点，使
+ *    `points = [corners[0], corners[2]]` 的锚点口径继续成立（四角面的两个对角
+ *    锚点位置不变；三角面的 j 端锚点无法保持，由端映射跳过相关支座 / 荷载）；
+ *  - `solid`：**不进入这里**——镜像计划在分配 id 前就显式拒绝（Jacobian 变负）。
+ *
+ * 端部刚臂偏移是**全局向量**：镜像时先反射向量，再按换端规则把 i/j 对调
+ * （原件 j 端的端面在副本里落到 i 端）。
  */
 function copyMember(
   member: StructMember,
@@ -3010,6 +3153,7 @@ function copyMember(
   mapper: TransformMapper,
   addToGroups: boolean,
   name: string | undefined,
+  mirror = false,
 ): StructMember {
   const {
     groupIds,
@@ -3044,6 +3188,9 @@ function copyMember(
           ...(isPoint3(offsets.i) ? { i: mapVector(offsets.i) } : {}),
           ...(isPoint3(offsets.j) ? { j: mapVector(offsets.j) } : {}),
         }
+  if (mirror) {
+    return copyMirroredMember(member, id, nextPoints, nextCorners, nextVertices, nextOffsets, addToGroups, name)
+  }
   return {
     ...rest,
     id,
@@ -3057,6 +3204,140 @@ function copyMember(
       : {}),
   }
 }
+
+/**
+ * 镜像副本的手性后处理（`copyMember` 的 `mirror` 分支拆出来，避免把"几何映射"
+ * 与"端序 / 角点序语义"混在同一个函数里）。
+ *
+ * 前提：`planMirror` 已校验构件种类与几何（frame 恰好两个端点、surface 的
+ * corners 是 3 / 4 个有限坐标），所以这里不再重复容错。
+ */
+function copyMirroredMember(
+  member: StructMember,
+  id: number,
+  mappedPoints: readonly Point3[],
+  mappedCorners: SurfaceCorners | undefined,
+  mappedVertices: readonly Point3[] | undefined,
+  reflectedOffsets: DocumentMember['offsets'],
+  addToGroups: boolean,
+  name: string | undefined,
+): StructMember {
+  const { groupIds, ...rest } = member
+  const groups =
+    addToGroups && Array.isArray(groupIds) && groupIds.length > 0
+      ? { groupIds: [...groupIds] }
+      : {}
+  if (member.kind === 'frame') {
+    // 交换 i/j：副本的 i 端 = 原件 j 端的镜像。`points` 契约是恰好两个端点，
+    // 多/少都已经是文档 error（planMirror 直接拒绝，不会走到这里）。
+    const first = mappedPoints[0]
+    const second = mappedPoints[1]
+    if (first === undefined || second === undefined) {
+      throw new Error(
+        `镜像复制内部不一致：构件 #${String(member.id)} 的 points 不是两个端点；` +
+          '请报告这个缺陷（计划阶段本应已拒绝）。',
+      )
+    }
+    // 偏移：先反射向量，再把 i/j 换端（原件 j 端 → 副本 i 端）。
+    const swappedOffsets = swapEnds(reflectedOffsets)
+    const swappedReleases = swapEnds(member.releases)
+    const swappedHinge = swapEnds(member.plasticHinge)
+    const mirroredTaper = mirrorTaper(member.taper)
+    return {
+      ...rest,
+      id,
+      ...(name === undefined ? {} : { name }),
+      points: [second, first],
+      ...(mappedCorners === undefined ? {} : { corners: mappedCorners }),
+      ...(mappedVertices === undefined ? {} : { vertices: mappedVertices }),
+      ...(swappedOffsets === undefined ? {} : { offsets: swappedOffsets }),
+      ...(swappedReleases === undefined ? {} : { releases: swappedReleases }),
+      ...(swappedHinge === undefined ? {} : { plasticHinge: swappedHinge }),
+      ...(mirroredTaper === undefined ? {} : { taper: mirroredTaper }),
+      ...groups,
+    }
+  }
+  if (member.kind === 'surface') {
+    if (mappedCorners === undefined) {
+      throw new Error(
+        `镜像复制内部不一致：面构件 #${String(member.id)} 没有可反转的角点；` +
+          '请报告这个缺陷（计划阶段本应已拒绝）。',
+      )
+    }
+    // 反转角点序，并以原 points[0] 的镜像为起点：
+    //   [m0, m1, m2, m3] → [m0, m3, m2, m1]（三角面 [m0, m2, m1]）。
+    // 这样 corners[0] 仍是 points[0]、corners[2] 仍是 points[last]，四角面的
+    // 两个对角锚点位置不变（支座 / 节点荷载的 i/j 语义继续成立）。
+    const mapped: readonly Point3[] = mappedCorners
+    const reversedRing = [mapped[0], ...mapped.slice(1).reverse()]
+    const ringFirst = reversedRing[0]
+    const ringThird = reversedRing[2]
+    if (ringFirst === undefined || ringThird === undefined) {
+      throw new Error(
+        `镜像复制内部不一致：面构件 #${String(member.id)} 反转角点后不足 3 个点；` +
+          '请报告这个缺陷（计划阶段本应已拒绝）。',
+      )
+    }
+    // 断言安全：输入是 3 / 4 个角点，`[m0, ...rest.reverse()]` 不增删元素。
+    const nextCorners = reversedRing as unknown as SurfaceCorners
+    return {
+      ...rest,
+      id,
+      ...(name === undefined ? {} : { name }),
+      // 面的端点锚点口径：points[0] = corners[0]、points[last] = corners[2]。
+      points: [ringFirst, ringThird],
+      corners: nextCorners,
+      ...(mappedVertices === undefined ? {} : { vertices: mappedVertices }),
+      ...(reflectedOffsets === undefined ? {} : { offsets: reflectedOffsets }),
+      ...groups,
+    }
+  }
+  throw new Error(
+    `镜像复制不支持构件 #${String(member.id)} 的种类 ${JSON.stringify(member.kind)}：` +
+      '只支持框架（frame）与面（surface），体块（solid）会翻转 Jacobian，v1 显式拒绝。',
+  )
+}
+
+/** 面构件的角点（3 / 4 个有限坐标）；畸形时给出可操作错误。 */
+function surfaceCornersOf(member: StructMember): readonly Point3[] {
+  const raw: unknown = member.corners
+  if (!Array.isArray(raw) || (raw.length !== 3 && raw.length !== 4) || !raw.every(isPoint3)) {
+    throw new Error(
+      `镜像复制被拒绝：面构件 #${String(member.id)} 的 corners 必须是 3 或 4 个角点` +
+        '（每个 3 个有限数值，米），镜像需要知道角点顺序才能反转它；' +
+        `实际 ${describeValue(raw)}。请先修好该构件的角点，或把它从镜像目标里去掉。`,
+    )
+  }
+  return raw
+}
+
+/** 交换 `{ i, j }` 记录的两端（释放 / 偏移 / 塑性铰共用；两端都可省略）。 */
+function swapEnds<T>(
+  value: { readonly i?: T; readonly j?: T } | undefined,
+): { readonly i?: T; readonly j?: T } | undefined {
+  if (value === undefined) return undefined
+  const swapped: { i?: T; j?: T } = {}
+  if (value.j !== undefined) swapped.i = value.j
+  if (value.i !== undefined) swapped.j = value.i
+  return swapped
+}
+
+/**
+ * 镜像后变截面桩号反序：`at' = 1 − at`，截面列表同步反序。
+ *
+ * 交换 i/j 等于把参数轴反向；不反序的话"根部 600、端部 400"的梁镜像后会在
+ * **同一物理端**变成 400——副本看起来正常、实际截面分布整个反了。
+ */
+function mirrorTaper(taper: MemberTaper | undefined): MemberTaper | undefined {
+  if (taper === undefined) return undefined
+  if (!Array.isArray(taper.stations)) return taper
+  const stations = [...taper.stations].reverse().map((station) => ({
+    ...station,
+    at: canonicalZero(1 - station.at),
+  }))
+  return { ...taper, stations }
+}
+
 
 /** 复制一条连接：换 id，两端坐标换成副本几何里的对应点。 */
 function copyLink(
@@ -3078,12 +3359,62 @@ function copyLink(
   }
 }
 
-/** 复制一个支座：换 id、目标构件改成副本 id；端部（i/j）与其余字段不变。 */
-function copySupport(support: Support, id: number, memberId: number): Support {
+/** 复制一个支座：换 id、目标构件改成副本 id；`end` 缺省时原样保留（clone 路径）。 */
+function copySupport(
+  support: Support,
+  id: number,
+  memberId: number,
+  end?: MemberEnd,
+): Support {
   const { id: _originalId, target, ...rest } = support
   void _originalId
-  return { ...rest, id, target: { ...target, member: memberId } }
+  return {
+    ...rest,
+    id,
+    target: { ...target, member: memberId, ...(end === undefined ? {} : { end }) },
+  }
 }
+
+/**
+ * 镜像副本的"原件端 → 副本端"映射（P7.11）。
+ *
+ * 框架交换 i/j，所以原 i → 副本 j、原 j → 副本 i（用锚点坐标核对，不靠猜）；
+ * 四角面反转角点后两个对角锚点位置不变（原 i → i、原 j → j）；三角面反转后
+ * 原 j 端锚点不再是副本端点 → **不映射**（相关支座 / 端部荷载跳过并计数）。
+ *
+ * 用 `nodeKey`（1e-6 m）比较而不是 `===`：反射是同一份算式、结果逐位相同，
+ * 但容差比较让"几乎重合"的畸形输入也能落到同一个物理端点上，与派生合并结点
+ * 同一口径。
+ */
+function mirrorEndMapFor(
+  source: StructMember,
+  copy: StructMember,
+  mapper: TransformMapper,
+): MirrorEndMap {
+  const map = new Map<MemberEnd, MemberEnd>()
+  const copyAnchors = anchorEndsOf(copy)
+  if (copyAnchors === undefined) return map
+  for (const end of MEMBER_ENDS) {
+    const anchor = memberAnchorPoint(source, end)
+    if (anchor === undefined) continue
+    const mapped = mapper.point(anchor)
+    const mappedKey = nodeKey(mapped)
+    if (nodeKey(copyAnchors[0]) === mappedKey) map.set(end, 'i')
+    else if (nodeKey(copyAnchors[1]) === mappedKey) map.set(end, 'j')
+  }
+  return map
+}
+
+/** 构件首末锚点（3 个有限数）；解析不出来返回 `undefined`。 */
+function anchorEndsOf(member: StructMember): readonly [Point3, Point3] | undefined {
+  const anchors = memberAnchorPoints(member)
+  if (anchors === undefined || anchors.length < 2) return undefined
+  const first = anchors[0]
+  const last = anchors[anchors.length - 1]
+  if (!isPoint3(first) || !isPoint3(last)) return undefined
+  return [first, last]
+}
+
 
 /**
  * 构造一次复制计划（**纯函数**）：展开目标 → 逐份副本分配 id 与几何 →
@@ -3091,6 +3422,11 @@ function copySupport(support: Support, id: number, memberId: number): Support {
  *
  * `transforms` 是每份副本的刚体变换（clone 给 1 个；阵列按方向 / 角度生成 N 个）。
  * 一条计划 = 一条撤销命令；任何一份的变换非法或新引入文档 error 都让整条计划被拒。
+ *
+ * `chirality` 决定几何映射的性质：`rigid`（克隆 / 阵列，行列式 +1）或
+ * `mirror`（P7.11 镜像复制，反射行列式 −1，只对副本做手性后处理）。镜像只
+ * **替换映射函数 + 换端**，不复制一套 clone 逻辑——两条路径共用同一份 id 分配、
+ * 附属对象与预检。
  *
  * ## 为什么不逐份调用 clone
  *
@@ -3103,7 +3439,9 @@ function planCopy(
   sources: CopySources,
   transforms: readonly (CloneTransform | undefined)[],
   copies: number,
+  chirality: CopyChirality = { kind: 'rigid' },
 ): CopyPlanInternal {
+  const mirror = chirality.kind === 'mirror' ? chirality : undefined
   // 计数在计划过程中累加；对外返回的 `CloneCounts` 是只读视图。
   const counts: Mutable<CloneCounts> = { ...emptyCloneCounts() }
   const warnings: string[] = []
@@ -3122,12 +3460,18 @@ function planCopy(
     ...pattern,
     loads: [...pattern.loads] as Load[],
   }))
-  /** 每份副本：源构件 id → 副本构件 id；源坐标键 → 副本坐标。 */
+  /** 每份副本：源构件 id → 副本构件 id；源坐标键 → 副本坐标；镜像时的端映射。 */
   interface CopyInstance {
     readonly memberIdBySource: ReadonlyMap<number, number>
     readonly pointByKey: ReadonlyMap<string, Point3>
+    /** 镜像复制才有：源构件 id → 端映射（frame 交换 i/j；三角面 j 端可能缺失）。 */
+    readonly endMapBySource?: ReadonlyMap<number, MirrorEndMap>
   }
   const instances: CopyInstance[] = []
+  // 镜像换端造成的跳过单独计数：通用 skipped 文案说"锚点不在副本集合内"，
+  // 对"镜像后端点锚点不再存在"是错的，需要一句更准确的说明。
+  let mirrorSkippedSupports = 0
+  let mirrorSkippedLoads = 0
   let cursor = document.nextId
   const allocate = (): number => {
     if (!Number.isInteger(cursor) || cursor < 1) {
@@ -3145,24 +3489,38 @@ function planCopy(
     // clone 的副本序号从 1 起；阵列的副本序号按份数递增（1..count）。
     const copyNumber = copies === 1 ? undefined : instanceIndex + 1
     const mapper: TransformMapper =
-      transform === undefined
-        ? identityMapper
-        : transform.kind === 'translate'
-          ? translationMapper(transform.delta ?? [0, 0, 0])
-          : rotationMapper(
-              transform.pivot ?? boundingBoxCenter(copySourcePoints(sources)) ?? [0, 0, 0],
-              transform.axis ?? [0, 0, 1],
-              transform.angle ?? 0,
-            )
+      mirror !== undefined
+        ? reflectionMapper(mirror.plane, mirror.normal)
+        : transform === undefined
+          ? identityMapper
+          : transform.kind === 'translate'
+            ? translationMapper(transform.delta ?? [0, 0, 0])
+            : rotationMapper(
+                transform.pivot ?? boundingBoxCenter(copySourcePoints(sources)) ?? [0, 0, 0],
+                transform.axis ?? [0, 0, 1],
+                transform.angle ?? 0,
+              )
     const memberIdBySource = new Map<number, number>()
     const pointByKey = new Map<string, Point3>()
+    const endMapBySource = mirror === undefined ? undefined : new Map<number, MirrorEndMap>()
     for (const member of sources.members) {
       const id = allocate()
       memberIdBySource.set(member.id, id)
       const name = copyMemberName(member.name, takenNames, copyNumber)
-      nextMembers.push(copyMember(member, id, mapper, sources.options.addToGroups, name))
+      const copied = copyMember(
+        member,
+        id,
+        mapper,
+        sources.options.addToGroups,
+        name,
+        mirror !== undefined,
+      )
+      nextMembers.push(copied)
       createdMemberIds.push(id)
       counts.members += 1
+      if (endMapBySource !== undefined) {
+        endMapBySource.set(member.id, mirrorEndMapFor(member, copied, mapper))
+      }
       if (sources.options.addToGroups && Array.isArray(member.groupIds)) {
         counts.groups += member.groupIds.length
       }
@@ -3181,7 +3539,7 @@ function planCopy(
         }
       }
     }
-    instances.push({ memberIdBySource, pointByKey })
+    instances.push({ memberIdBySource, pointByKey, ...(endMapBySource === undefined ? {} : { endMapBySource }) })
   }
 
   // ── 连接：两端都落在该份副本的几何里才复制；单端 → 跳过并计数 ──
@@ -3234,6 +3592,24 @@ function planCopy(
           counts.skippedSupports += 1
           continue
         }
+        if (mirror !== undefined) {
+          // 镜像换端：原地 i 端在副本里可能变成 j 端；映射不出来（三角面 j 端）
+          // 就跳过并计数，不把支座钉到另一个物理端点上。
+          const rawEnd = rawTarget['end']
+          const endMap = instance.endMapBySource?.get(targetMember)
+          const mappedEnd =
+            endMap === undefined || (rawEnd !== 'i' && rawEnd !== 'j')
+              ? undefined
+              : endMap.get(rawEnd)
+          if (mappedEnd === undefined) {
+            counts.skippedSupports += 1
+            mirrorSkippedSupports += 1
+            continue
+          }
+          nextSupports.push(copySupport(support, allocate(), newMemberId, mappedEnd))
+          counts.supports += 1
+          continue
+        }
         nextSupports.push(copySupport(support, allocate(), newMemberId))
         counts.supports += 1
       }
@@ -3251,6 +3627,18 @@ function planCopy(
           if (newMemberId === undefined) continue
           // 节点 / 强制位移荷载锚在**构件端**：端部语义由 end 决定，member 换新 id
           // 就够；畸形 end 的条目仍原样复制（文档校验会报错），不在这里猜。
+          if (mirror !== undefined && (load.kind === 'nodal' || load.kind === 'displacement')) {
+            const endMap = instance.endMapBySource?.get(load.member)
+            const mappedEnd = endMap?.get(load.end)
+            if (mappedEnd === undefined) {
+              counts.skippedLoads += 1
+              mirrorSkippedLoads += 1
+              continue
+            }
+            target.loads.push({ ...load, member: newMemberId, end: mappedEnd })
+            counts.loads += 1
+            continue
+          }
           target.loads.push({ ...load, member: newMemberId })
           counts.loads += 1
         }
@@ -3280,15 +3668,29 @@ function planCopy(
   if (counts.mergedNodes > 0) {
     warnings.push(
       `复制后有 ${String(counts.mergedNodes)} 个副本节点与已有节点重合（1e-6 m 容差内会合并成同一结点）：` +
-        '若本意是挪开，请填写非零偏移 / 间距。',
+        (mirror === undefined
+          ? '若本意是挪开，请填写非零偏移 / 间距。'
+          : '镜像平面上的构件与原件重合——两份几何叠在一起。'),
     )
   }
   if (counts.skipped > 0) {
     const parts: string[] = []
     if (counts.skippedLinks > 0) parts.push(`${String(counts.skippedLinks)} 条连接（只有一端在副本几何内）`)
-    if (counts.skippedSupports > 0) parts.push(`${String(counts.skippedSupports)} 个支座（锚点无法解析）`)
-    if (counts.skippedLoads > 0) parts.push(`${String(counts.skippedLoads)} 条荷载（锚点无法解析）`)
-    warnings.push(`已跳过${parts.join('、')}：这些条目的锚点不在副本集合内，不会复制到副本上。`)
+    const unresolvedSupports = counts.skippedSupports - mirrorSkippedSupports
+    const unresolvedLoads = counts.skippedLoads - mirrorSkippedLoads
+    if (unresolvedSupports > 0) parts.push(`${String(unresolvedSupports)} 个支座（锚点无法解析）`)
+    if (unresolvedLoads > 0) parts.push(`${String(unresolvedLoads)} 条荷载（锚点无法解析）`)
+    if (parts.length > 0) {
+      warnings.push(`已跳过${parts.join('、')}：这些条目的锚点不在副本集合内，不会复制到副本上。`)
+    }
+  }
+  if (mirrorSkippedSupports + mirrorSkippedLoads > 0) {
+    warnings.push(
+      `镜像换端后有 ${String(mirrorSkippedSupports)} 个支座、` +
+        `${String(mirrorSkippedLoads)} 条锚在构件端的荷载被跳过：` +
+        '它们在副本构件上找不到对应端点（多见于三角面——反转角点序后原 j 端不再是端点）。' +
+        '请在副本上重新布置这些支座 / 荷载。',
+    )
   }
   if (transforms.length > 0 && transforms.every((transform) => transform !== undefined && isZeroCloneTransform(transform))) {
     warnings.push('副本与原件完全重合（变换量为 0）：两份几何叠在一起，求解会把同坐标合并成同一结点。')
@@ -3303,6 +3705,7 @@ function planCopy(
     changed,
   }
 }
+
 
 /** 复制变换是否为零增量（平移 delta 全 0，或旋转角 0）。 */
 function isZeroCloneTransform(transform: CloneTransform): boolean {
@@ -3540,6 +3943,226 @@ export function previewArray(document: ProjectDocument, command: unknown): Array
     warnings: plan.warnings,
     blocked: plan.blocked,
   }
+}
+
+/* ─────────────────── 镜像复制（P7.11）：反射 + 手性后处理 ─────────────────── */
+
+/**
+ * 镜像复制下"引用的原截面就是正确镜像"的内置形状（**双对称**）。
+ *
+ * 只列确定双对称的：矩形 / 圆 / 圆环 / 箱形。`h` 单独判定（不等翼缘 `bb`/`tb`
+ * 时它是单轴对称，不能算）。其余形状（tee / channel / angle / zed / polygon /
+ * composite）以及不认识的形状一律按"不是双对称"处理并给 warning。
+ */
+const MIRROR_DOUBLY_SYMMETRIC_SHAPES: ReadonlySet<string> = new Set([
+  'rect',
+  'circle',
+  'ring',
+  'box',
+])
+
+/** 读一个有限数参数；缺省 / 非有限返回 `undefined`（不拿 NaN 参与判断）。 */
+function finiteParam(params: Readonly<Record<string, unknown>>, key: string): number | undefined {
+  const value = params[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+/**
+ * 一个框架截面**能否直接用原截面表达镜像副本**；不能时返回一句可读原因。
+ *
+ * 判定标准是**双对称**（沿两条截面主轴都对称）：这样的截面在镜像后与原件
+ * 形状相同（只差截面内的 180° 旋转），引用原截面就是正确的。单轴对称
+ * （槽钢 / T 形 / 不等翼缘 H）与无对称轴（角钢 / Z 形 / 任意多边形 / 组合截面）
+ * 镜像后形状不同，不能假装正确。
+ */
+function frameSectionMirrorUnsafeReason(section: FrameSectionDef): string | undefined {
+  const shape = typeof section.shape === 'string' ? section.shape : ''
+  if (shape === '') return `截面「${section.name}」（形状缺失，无法判断对称性）`
+  if (MIRROR_DOUBLY_SYMMETRIC_SHAPES.has(shape)) return undefined
+  if (shape === 'h') {
+    const params: Readonly<Record<string, unknown>> = isRecord(section.params) ? section.params : {}
+    const b = finiteParam(params, 'b')
+    const tf = finiteParam(params, 'tf')
+    const bb = params['bb'] === undefined ? b : finiteParam(params, 'bb')
+    const tb = params['tb'] === undefined ? tf : finiteParam(params, 'tb')
+    const sameFlanges =
+      b !== undefined &&
+      tf !== undefined &&
+      bb !== undefined &&
+      tb !== undefined &&
+      Math.abs(bb - b) <= 1e-12 * Math.max(1, Math.abs(b)) &&
+      Math.abs(tb - tf) <= 1e-12 * Math.max(1, Math.abs(tf))
+    return sameFlanges ? undefined : `截面「${section.name}」（H 型不等翼缘，单轴对称）`
+  }
+  return `截面「${section.name}」（${shape}，非双对称）`
+}
+
+/**
+ * 收集镜像复制的手性 warning（非双对称截面）。
+ *
+ * `asymmetricMembers` 按**副本构件数**计（同一截面用在 3 根构件上就是 3）；
+ * warning 按**截面去重**列出名字——用户要修的是截面定义，不是逐根构件。
+ * 引用缺失截面定义的构件也计入（"无法判断对称性"同样是"不能假装镜像正确"）。
+ */
+function mirrorChiralityReport(
+  document: ProjectDocument,
+  members: readonly StructMember[],
+): { readonly asymmetricMembers: number; readonly warnings: readonly string[] } {
+  const labels = new Set<string>()
+  let asymmetricMembers = 0
+  for (const member of members) {
+    // 面截面对镜像没有"形状/对称性"概念（只有厚度），体块在计划前已拒绝。
+    if (member.kind !== 'frame') continue
+    const sectionId = member.sectionId
+    if (typeof sectionId !== 'number') continue
+    const section = document.frameSections.find((candidate) => candidate.id === sectionId)
+    const label =
+      section === undefined
+        ? `截面 #${String(sectionId)}（文档里找不到定义）`
+        : frameSectionMirrorUnsafeReason(section)
+    if (label === undefined) continue
+    asymmetricMembers += 1
+    labels.add(label)
+  }
+  if (asymmetricMembers === 0) return { asymmetricMembers, warnings: [] }
+  return {
+    asymmetricMembers,
+    warnings: [
+      `镜像复制：${String(asymmetricMembers)} 根副本构件的截面不是双对称（${[...labels].join('、')}）。` +
+        '副本仍引用**原截面定义**，截面形状未被镜像——手性并不真正成立。' +
+        '如需真正的镜像截面，请新建一个镜像截面定义，再把副本改引用它（不要默认当前结果就是镜像截面）。',
+    ],
+  }
+}
+
+/** 解析镜像平面：point 三个有限数 + normal 任意非零有限向量（内部归一化）。 */
+function parseMirrorPlane(raw: unknown): { readonly plane: MirrorPlane; readonly normal: Point3 } {
+  if (!isRecord(raw)) {
+    throw new Error(
+      '镜像复制需要 plane = { point: [x,y,z], normal: [nx,ny,nz] }（点米 / 方向向量），' +
+        `实际 ${describeValue(raw)}；X=0 平面写 { point:[0,0,0], normal:[1,0,0] }。`,
+    )
+  }
+  const rawPoint = raw['point']
+  if (!isPoint3(rawPoint)) {
+    throw new Error(
+      `镜像平面 plane.point 必须是 3 个有限数值（米，全局坐标），实际 ${describeValue(rawPoint)}；` +
+        'X=0 / Y=0 / Z=0 请写 [0,0,0]。',
+    )
+  }
+  const rawNormal = raw['normal']
+  if (!isPoint3(rawNormal)) {
+    throw new Error(
+      `镜像平面 plane.normal 必须是 3 个有限数值（方向向量），实际 ${describeValue(rawNormal)}；` +
+        'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+    )
+  }
+  const length = Math.hypot(rawNormal[0], rawNormal[1], rawNormal[2])
+  if (!Number.isFinite(length) || !(length > 0)) {
+    throw new Error(
+      '镜像平面 plane.normal 不能是零向量：没有确定的镜像面。' +
+        'X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。',
+    )
+  }
+  const point: Point3 = [rawPoint[0], rawPoint[1], rawPoint[2]]
+  return {
+    plane: { point, normal: [rawNormal[0], rawNormal[1], rawNormal[2]] },
+    normal: [rawNormal[0] / length, rawNormal[1] / length, rawNormal[2] / length],
+  }
+}
+
+/**
+ * 镜像目标的几何前提（在分配任何 id 之前检查，失败时文档与撤销栈都不动）。
+ *
+ * - `solid`：**显式拒绝**——反射行列式 −1，实体单元的 Jacobian 会变负；
+ *   求解器取绝对值、不报错，结果却不可解释，所以 v1 不支持实体镜像复制；
+ * - `frame`：必须恰好两个端点（交换 i/j 才有确定含义）；
+ * - `surface`：角点必须是 3 / 4 个有限坐标（要反转角点序）。
+ */
+function assertMirrorableMember(member: StructMember): void {
+  if (member.kind === 'solid') {
+    throw new Error(
+      `镜像复制被拒绝：构件 #${String(member.id)} 是**体块（solid）**，v1 不支持实体镜像复制。` +
+        '反射会让单元 Jacobian 变负（femrs 装配取绝对值、不报错，结果却不可解释）；' +
+        '请改用「复制」（平移 / 旋转副本），或把体块拆成框架 / 面后再镜像。',
+    )
+  }
+  if (member.kind === 'surface') {
+    surfaceCornersOf(member)
+    return
+  }
+  if (member.kind !== 'frame') {
+    throw new Error(
+      `镜像复制被拒绝：构件 #${String(member.id)} 的种类 ${JSON.stringify(member.kind)} 不被支持；` +
+        '只支持 frame / surface（solid 显式拒绝）。请升级程序或从目标里去掉它。',
+    )
+  }
+  const points = member.points
+  if (
+    !Array.isArray(points) ||
+    points.length !== 2 ||
+    !isPoint3(points[0]) ||
+    !isPoint3(points[1])
+  ) {
+    throw new Error(
+      `镜像复制被拒绝：框架构件 #${String(member.id)} 的 points 必须是**恰好两个端点**` +
+        `（每个 3 个有限数值），实际 ${describeValue(points)}；` +
+        '镜像要交换 i/j，端点数量不确定时无法定义换端规则。请先修好该构件几何。',
+    )
+  }
+}
+
+/**
+ * 解析并计划一次**镜像复制**（纯函数，预览与执行共用）。
+ *
+ * 反射只作用在副本上：`planCopy` 的映射函数换成 {@link reflectionMapper}，
+ * 手性后处理（frame 交换 i/j、surface 反转角点序、solid 拒绝）在
+ * {@link copyMember} / {@link assertMirrorableMember} 里完成。
+ *
+ * `beta` **保持不变**：截面相对杆件的安装角不被镜像；非双对称截面的"镜像形状"
+ * 本来就无法用引用原截面表达，由 {@link mirrorChiralityReport} 显式 warning，
+ * 不静默假装正确。
+ */
+function planMirror(document: ProjectDocument, command: unknown): MirrorPlanInternal {
+  if (!isRecord(command)) {
+    throw new Error(
+      '镜像复制需要 { targets: { memberIds?, linkIds? }, plane: { point, normal }, options? } 对象，' +
+        `实际 ${describeValue(command)}；镜像只是复制方式（原件不动），不做原地镜像。`,
+    )
+  }
+  const sources = resolveCopySources(document, command['targets'], command['options'], '镜像复制')
+  const { plane, normal } = parseMirrorPlane(command['plane'])
+  for (const member of sources.members) assertMirrorableMember(member)
+  const report = mirrorChiralityReport(document, sources.members)
+  const plan = planCopy(document, sources, [undefined], 1, { kind: 'mirror', plane, normal })
+  return {
+    counts: { ...plan.counts, asymmetricMembers: report.asymmetricMembers },
+    warnings: [...report.warnings, ...plan.warnings],
+    blocked: plan.blocked,
+    document: plan.document,
+    createdMemberIds: plan.createdMemberIds,
+    changed: plan.changed,
+  }
+}
+
+/**
+ * 预览一次镜像复制：**不写文档、不占撤销步、不发事件**。
+ *
+ * 与 `mirrorCopySelection` 共用 {@link planMirror}：对话框的"将新建 N 构件、
+ * M 个非对称截面 warning"必须与真正执行同源。
+ *
+ * @throws 参数非法 / 目标不存在 / 平面非法 / 实体内镜像时抛出（与执行同一条消息）。
+ */
+export function previewMirrorCopy(document: ProjectDocument, command: unknown): MirrorPreview {
+  const plan = planMirror(document, command)
+  return { counts: plan.counts, warnings: plan.warnings, blocked: plan.blocked }
+}
+
+/** 镜像复制命令的撤销标签（只数构件；没有构件时退成连接条数）。 */
+export function mirrorCommandLabel(counts: MirrorCounts): string {
+  if (counts.members > 0) return `镜像复制 ${String(counts.members)} 个构件`
+  if (counts.links > 0) return `镜像复制 ${String(counts.links)} 条连接`
+  return '镜像复制'
 }
 
 /* ─────────────────── 通用编组成员关系（ADR-0035） ─────────────────── */
@@ -4714,6 +5337,54 @@ export class StructModelStore {
   /** 预览一次阵列（不写文档、不占撤销步、不发事件）。 */
   previewArray(command: ArrayCommand): ArrayPreview {
     return previewArray(this.#doc, command)
+  }
+
+  /**
+   * **镜像复制（P7.11）**：把选中构件 / 连接按平面反射生成**新 id** 副本，
+   * 原件逐位不动。
+   *
+   * ## 与复制的唯一差别是手性
+   *
+   * 反射行列式 −1，所以只对副本做后处理：`frame` 交换 i/j（`releases` /
+   * `offsets` / `plasticHinge` 换端、`taper` 桩号反序、`beta` 保持）；
+   * `surface` 反转角点序（并保持四角面的两个对角锚点位置）；`solid` **拒绝**
+   * （Jacobian 变负，内核取绝对值不报错）。非双对称截面给 warning（副本仍引用
+   * 原截面，形状未被镜像），在 `counts.asymmetricMembers` 里计数。
+   *
+   * ## 一条命令 = 一步撤销
+   *
+   * 与复制共用 `planCopy`：一次扫描源集合、一次拼文档、一次预检；写入前只拦
+   * **本次新引入**的 error，失败整条回滚（文档与撤销栈都不变）。
+   *
+   * @throws 参数非法 / 目标不存在 / 平面非法 / 目标是体块 / 新引入文档 error 时抛出。
+   */
+  mirrorCopySelection(command: MirrorCommand): MirrorResult {
+    const before = this.#doc
+    const plan = planMirror(before, command)
+    if (plan.blocked.length > 0) {
+      throw copyRejected(mirrorCommandLabel(plan.counts), plan.blocked)
+    }
+    // 没有生成任何对象（例如只选了连接、两端都不在副本集合内）不占撤销步。
+    if (!plan.changed) return { counts: plan.counts, warnings: plan.warnings }
+    this.#assertNextIdFresh()
+    const label = mirrorCommandLabel(plan.counts)
+    const createdIds = [...plan.createdMemberIds]
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = plan.document
+        this.#afterMemberBatch(createdIds, true)
+        return () => {
+          this.#doc = before
+          this.#afterMemberBatch(createdIds, true)
+        }
+      }),
+    )
+    return { counts: plan.counts, warnings: plan.warnings }
+  }
+
+  /** 预览一次镜像复制（不写文档、不占撤销步、不发事件）。 */
+  previewMirrorCopy(command: MirrorCommand): MirrorPreview {
+    return previewMirrorCopy(this.#doc, command)
   }
 
   /**

@@ -2217,6 +2217,48 @@ export const workbenchMessages = {
     'workbench.clone.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
     'workbench.clone.dialog-failed': '复制窗口打不开：{message}',
     'workbench.clone.document-failed': '读不到当前文档：{message}',
+    'workbench.mirror.title-command': '镜像复制…',
+    'workbench.mirror.title': '镜像复制选中对象',
+    'workbench.mirror.selection': '选中：{members} 个构件、{links} 条连接（节点随构件一起复制）',
+    'workbench.mirror.plane': '镜像平面',
+    'workbench.mirror.plane.x': 'X = 0 平面（法向 +X）',
+    'workbench.mirror.plane.y': 'Y = 0 平面（法向 +Y）',
+    'workbench.mirror.plane.z': 'Z = 0 平面（法向 +Z）',
+    'workbench.mirror.plane.custom': '自定义（点 + 法向）',
+    'workbench.mirror.point.x': '平面上一点 X（m）',
+    'workbench.mirror.point.y': '平面上一点 Y（m）',
+    'workbench.mirror.point.z': '平面上一点 Z（m）',
+    'workbench.mirror.normal.x': '法向 NX',
+    'workbench.mirror.normal.y': '法向 NY',
+    'workbench.mirror.normal.z': '法向 NZ',
+    'workbench.mirror.plane-hint': '法向是方向向量，任意非零即可（内部归一化）；X = 0 / Y = 0 / Z = 0 直接选快捷平面。',
+    'workbench.mirror.copy-supports': '复制锚在副本构件端的支座',
+    'workbench.mirror.copy-loads': '复制引用副本构件的荷载条目',
+    'workbench.mirror.add-to-groups': '副本加入原编组（默认不加入）',
+    'workbench.mirror.apply': '镜像复制',
+    'workbench.mirror.dialog-hint':
+      '镜像只是复制方式：副本拿新 id、原件不动；框架交换 i/j（端部释放 / 偏心跟着换端）、面反转角点序；实体内镜像会被拒绝。一条命令 = 一步撤销。',
+    'workbench.mirror.preview.idle': '选择平面后显示影响预览',
+    'workbench.mirror.preview.pending': '正在计算影响预览…',
+    'workbench.mirror.preview.base': '将新建 {members} 构件、{supports} 支座、{loads} 荷载条目',
+    'workbench.mirror.preview.links': '{count} 条连接',
+    'workbench.mirror.preview.groups': '加入 {count} 处编组',
+    'workbench.mirror.preview.skipped': '跳过 {count} 个锚点不在副本内的条目',
+    'workbench.mirror.preview.asymmetric': '{count} 个非对称截面 warning（副本仍引用原截面）',
+    'workbench.mirror.preview.separator': '；',
+    'workbench.mirror.preview-unavailable': '当前宿主没有提供镜像复制预览（缺 previewMirror）。',
+    'workbench.mirror.preview-failed': '影响预览失败',
+    'workbench.mirror.blocked': '这次镜像复制会被拒绝：{message}',
+    'workbench.mirror.apply-failed': '镜像复制失败',
+    'workbench.mirror.applied': '已镜像复制 {members} 个构件、{supports} 个支座、{loads} 条荷载条目',
+    'workbench.mirror.invalid-number': '{field} 必须是有限数值。',
+    'workbench.mirror.normal-zero': '镜像平面的法向不能是零向量：没有确定的镜像面。',
+    'workbench.mirror.empty-selection': '当前没有选中可镜像复制的对象：请先选构件或连接。',
+    'workbench.mirror.blocked-empty': '先在视口或模型树选中构件 / 连接，再镜像复制。',
+    'workbench.mirror.unavailable': '当前宿主没有提供镜像复制接口（缺 /api/struct/mirror-copy）。',
+    'workbench.mirror.dialog-unavailable': '当前宿主没有提供对话框能力（缺 api.openDialog）。',
+    'workbench.mirror.dialog-failed': '镜像复制窗口打不开：{message}',
+    'workbench.mirror.document-failed': '读不到当前文档：{message}',
     'workbench.array.title-command': '阵列…',
     'workbench.array.title': '阵列选中构件',
     'workbench.array.selection': '选中：{members} 个构件、{links} 条连接（阵列以构件为单位）',
@@ -4423,6 +4465,47 @@ export const workbenchMessages = {
     'workbench.clone.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
     'workbench.clone.dialog-failed': 'Cannot open the copy dialog: {message}', // needs-review
     'workbench.clone.document-failed': 'Cannot read the current document: {message}', // needs-review
+    'workbench.mirror.title-command': 'Mirror copy…', // needs-review
+    'workbench.mirror.title': 'Mirror-copy selected objects', // needs-review
+    'workbench.mirror.selection': 'Selected: {members} members, {links} links (nodes are copied with their members)', // needs-review
+    'workbench.mirror.plane': 'Mirror plane', // needs-review
+    'workbench.mirror.plane.x': 'Plane X = 0 (normal +X)', // needs-review
+    'workbench.mirror.plane.y': 'Plane Y = 0 (normal +Y)', // needs-review
+    'workbench.mirror.plane.z': 'Plane Z = 0 (normal +Z)', // needs-review
+    'workbench.mirror.plane.custom': 'Custom (point + normal)', // needs-review
+    'workbench.mirror.point.x': 'Point on plane X (m)', // needs-review
+    'workbench.mirror.point.y': 'Point on plane Y (m)', // needs-review
+    'workbench.mirror.point.z': 'Point on plane Z (m)', // needs-review
+    'workbench.mirror.normal.x': 'Normal NX', // needs-review
+    'workbench.mirror.normal.y': 'Normal NY', // needs-review
+    'workbench.mirror.normal.z': 'Normal NZ', // needs-review
+    'workbench.mirror.plane-hint': 'The normal is a direction vector; any non-zero vector is normalised internally. Use the X = 0 / Y = 0 / Z = 0 presets when they fit.', // needs-review
+    'workbench.mirror.copy-supports': 'Copy supports anchored on the copied member ends', // needs-review
+    'workbench.mirror.copy-loads': 'Copy load entries that reference the copied members', // needs-review
+    'workbench.mirror.add-to-groups': 'Add copies to the original groups (off by default)', // needs-review
+    'workbench.mirror.apply': 'Mirror copy', // needs-review
+    'workbench.mirror.dialog-hint': 'A mirror copy is still a copy: copies get new ids and originals stay untouched. Frames swap i/j (end releases and offsets follow), surfaces reverse the corner order, and solid members are rejected. One command = one undo step.', // needs-review
+    'workbench.mirror.preview.idle': 'Choose a plane to see the impact preview', // needs-review
+    'workbench.mirror.preview.pending': 'Computing impact preview…', // needs-review
+    'workbench.mirror.preview.base': 'Will create {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.mirror.preview.links': '{count} links', // needs-review
+    'workbench.mirror.preview.groups': 'join {count} group memberships', // needs-review
+    'workbench.mirror.preview.skipped': 'skip {count} entries whose anchor lies outside the copy set', // needs-review
+    'workbench.mirror.preview.asymmetric': '{count} asymmetric-section warnings (copies keep the original section)', // needs-review
+    'workbench.mirror.preview.separator': '; ', // needs-review
+    'workbench.mirror.preview-unavailable': 'This host provides no mirror-copy preview (previewMirror missing).', // needs-review
+    'workbench.mirror.preview-failed': 'Impact preview failed', // needs-review
+    'workbench.mirror.blocked': 'This mirror copy would be rejected: {message}', // needs-review
+    'workbench.mirror.apply-failed': 'Mirror copy failed', // needs-review
+    'workbench.mirror.applied': 'Mirror-copied {members} members, {supports} supports, {loads} load entries', // needs-review
+    'workbench.mirror.invalid-number': '{field} must be a finite number.', // needs-review
+    'workbench.mirror.normal-zero': 'The mirror-plane normal must not be the zero vector: the plane would be undefined.', // needs-review
+    'workbench.mirror.empty-selection': 'Nothing selected to mirror-copy: select members or links first.', // needs-review
+    'workbench.mirror.blocked-empty': 'Select members / links in the viewport or model tree first.', // needs-review
+    'workbench.mirror.unavailable': 'This host provides no mirror-copy interface (/api/struct/mirror-copy missing).', // needs-review
+    'workbench.mirror.dialog-unavailable': 'This host provides no dialog capability (api.openDialog missing).', // needs-review
+    'workbench.mirror.dialog-failed': 'Cannot open the mirror-copy dialog: {message}', // needs-review
+    'workbench.mirror.document-failed': 'Cannot read the current document: {message}', // needs-review
     'workbench.array.title-command': 'Array…', // needs-review
     'workbench.array.title': 'Array selected members', // needs-review
     'workbench.array.selection': 'Selected: {members} members, {links} links (arrays operate on members)', // needs-review

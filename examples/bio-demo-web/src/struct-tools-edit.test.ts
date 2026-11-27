@@ -174,6 +174,7 @@ test('工具表：17 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.rotate_members:reversible',
       'struct.copy_members:reversible',
       'struct.array_members:reversible',
+      'struct.mirror_copy:reversible',
       'struct.update_member:reversible',
       'struct.update_members:reversible',
       'struct.delete_members:reversible',
@@ -458,6 +459,92 @@ test('copy_members：预览与执行同源（偏移 / 计数 / 一条命令一�
   const preview = tool.preview?.({ memberIds: [1], dx: 0, dy: 1, dz: 0 })
   assert.ok(preview !== undefined)
   assert.match(String(preview.changes?.map((change) => change.to).join(' ')), /新建 1 个构件/)
+  assert.match(String(preview.impact ?? ''), /新建 1 个构件/)
+  assert.match(String(preview.impact ?? ''), /一条命令 = 一步撤销/)
+})
+
+test('mirror_copy：新 id、原件不动、反射几何、荷载随副本复制，恰好记 1 步', async () => {
+  const harness = createHarness()
+  const before = harness.workbench.document()
+  const stepsBefore = undoSteps(harness)
+  const result = await call(harness, 'struct.mirror_copy', {
+    memberIds: [1],
+    plane: { point: [0, 0, 0], normal: [1, 0, 0] },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (result.ok) {
+    const counts = result.value.counts as {
+      members: number
+      loads: number
+      supports: number
+      asymmetricMembers: number
+    }
+    assert.equal(counts.members, 1)
+    assert.equal(counts.supports, 0)
+    assert.equal(counts.loads, 1, '引用构件 1 的线荷载复制到同一样式')
+    assert.equal(counts.asymmetricMembers, 0, '矩形截面是双对称，不报 warning')
+    assert.equal(result.value.changed, 2, 'changed = 构件 + 荷载条目')
+  }
+  assert.equal(undoSteps(harness), stepsBefore + 1, '一次镜像复制 = 一步历史')
+  const after = harness.workbench.document()
+  assert.equal(after.members.length, before.members.length + 1)
+  assert.deepEqual(after.members[0], before.members[0], '原件逐位不动')
+  const copy = after.members.find((member) => member.id === 11)
+  assert.ok(copy !== undefined, '副本拿文档 nextId（11）')
+  // 反射 + 交换 i/j：原件 (0,0,0)–(6,0,0) → 副本 i/j 交换 → (−6,0,0)–(0,0,0)。
+  assert.deepEqual(copy.points, [
+    [-6, 0, 0],
+    [0, 0, 0],
+  ])
+  assert.equal(copy.name, 'B1-副本')
+  assert.equal(harness.documentChangedCount() > 0, true, '镜像复制发 document-changed')
+  assert.equal(harness.session.historyState().undoLabel, '镜像复制 1 个构件')
+
+  const { undoRequest } = await import('./struct-undo.ts')
+  assert.equal(undoRequest(harness.workbench, harness.session).ok, true)
+  assert.equal(harness.workbench.document().members.length, before.members.length)
+  assert.equal(harness.workbench.document().patterns[0]?.loads.length, 1)
+})
+
+test('mirror_copy：空 memberIds / 零法向 / 实体拒绝都给可操作错误且不记步', async () => {
+  const harness = createHarness()
+  const stepsBefore = undoSteps(harness)
+
+  const emptyIds = await call(harness, 'struct.mirror_copy', {
+    memberIds: [],
+    plane: { point: [0, 0, 0], normal: [1, 0, 0] },
+  })
+  assert.equal(emptyIds.ok, false)
+  if (!emptyIds.ok) assert.match(emptyIds.error, /memberIds 不能为空/)
+
+  const zeroNormal = await call(harness, 'struct.mirror_copy', {
+    memberIds: [1],
+    plane: { point: [0, 0, 0], normal: [0, 0, 0] },
+  })
+  assert.equal(zeroNormal.ok, false)
+  if (!zeroNormal.ok) assert.match(zeroNormal.error, /零向量/)
+
+  const badPoint = await call(harness, 'struct.mirror_copy', {
+    memberIds: [1],
+    plane: { point: [0, 0], normal: [1, 0, 0] },
+  })
+  assert.equal(badPoint.ok, false)
+  if (!badPoint.ok) assert.match(badPoint.error, /plane\.point|3 个数/)
+
+  assert.equal(undoSteps(harness), stepsBefore, '失败不记步')
+})
+
+test('mirror_copy：预览写明镜像平面 / 计数 / 一条命令一步撤销', () => {
+  const harness = createHarness()
+  const tool = toolNamed(harness, 'struct.mirror_copy')
+  const preview = tool.preview?.({
+    memberIds: [1],
+    plane: { point: [0, 0, 0], normal: [0, 0, 1] },
+  })
+  assert.ok(preview !== undefined)
+  const text = preview.changes?.map((change) => `${change.field}：${String(change.to)}`).join(' ')
+  assert.match(String(text), /镜像平面/)
+  assert.match(String(text), /法向 \[0, 0, 1\]/)
   assert.match(String(preview.impact ?? ''), /新建 1 个构件/)
   assert.match(String(preview.impact ?? ''), /一条命令 = 一步撤销/)
 })

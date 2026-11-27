@@ -41,7 +41,7 @@ const CHROME =
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
 const FEMRS_MODULE =
   process.env.FEMRS_MODULE ??
-  '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+  '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p123-data'
 const WORKSPACE_DIR = '/tmp/p123-workspace'
 const LOG_PATH = resolve(HERE, 'p123-verify-log.txt')
