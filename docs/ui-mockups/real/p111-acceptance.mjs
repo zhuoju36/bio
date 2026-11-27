@@ -343,7 +343,7 @@ try {
   )
   expect(
     Array.isArray(previewReport.notes) && previewReport.notes.some((entry) => entry.includes('真实 Z')),
-    'notes 说明 P6.1 不含真实 Z',
+    'notes 说明标高来源（真实 Z / 图层 zOffset）',
   )
   const afterPreview = await api(`api/state?workspace=${WORKSPACE}`)
   expect(
@@ -528,7 +528,8 @@ try {
   expect(/重复 2/.test(reportText), '对话框预览：重复 2')
   expect(/layer-ignored/.test(reportText) && /kind-unsupported/.test(reportText), '对话框预览：skipped 分类可见')
   expect(/弦高误差/.test(reportText), '对话框预览：显示最大弦高误差')
-  expect(/P6.1 不含真实 Z/.test(reportText), '对话框预览：显示 P6.1 范围说明')
+  // P6.2 起标高说明换成"真实 Z + 图层 zOffset"的口径（P6.1 的"不含真实 Z"已不成立）。
+  expect(/真实 Z/.test(reportText), '对话框预览：显示标高来源（真实 Z / zOffset）说明')
   expect((await confirmButton.isDisabled()) === false, '预览后「确认导入」可用')
   await shot(page, 'p111-02-dxf-preview-report.png')
 

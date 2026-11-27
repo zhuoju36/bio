@@ -112,13 +112,16 @@ test('派生：四角面的 IR 与 P6.1 逐位一致（shell4 + 4 结点 + densi
 
 test('派生：三角面的两个锚点仍是 corners[0] / corners[2]（3 点时最后一点）', () => {
   // 锚点写错（例如用 corners[1]）必须被挡：支座 / 结点荷载会锚到不存在的结点。
-  const bad = triangleModel()
-  bad.members = [
-    {
-      ...bad.members[0]!,
-      points: [TRIANGLE[0], TRIANGLE[1]],
-    },
-  ]
+  const base = triangleModel()
+  const bad: StructModel = {
+    ...base,
+    members: [
+      {
+        ...base.members[0]!,
+        points: [TRIANGLE[0], TRIANGLE[1]],
+      },
+    ],
+  }
   assert.throws(() => deriveAnalysisModel(bad), /shell-corners-inconsistent[\s\S]*corners\[2\]/)
 })
 
@@ -126,8 +129,11 @@ test('派生：三角面的两个锚点仍是 corners[0] / corners[2]（3 点时
 
 test('派生：三角面 + plate / membrane / none 都显式拒绝（P4.2 / P6.3 边界）', () => {
   for (const behavior of ['plate', 'membrane', 'none'] as const) {
-    const model = triangleModel()
-    model.members = [{ ...model.members[0]!, surface: { behavior } }]
+    const base = triangleModel()
+    const model: StructModel = {
+      ...base,
+      members: [{ ...base.members[0]!, surface: { behavior } }],
+    }
     assert.throws(
       () => deriveAnalysisModel(model),
       (error: unknown) =>
@@ -208,7 +214,6 @@ test('派生：三角面上的面荷载显式拒绝，并给出两条替代路�
     ],
     loadCases: [
       {
-        id: 50,
         name: '恒载',
         type: 'linear-static',
         spec: { type: 'linear-static' },
@@ -231,7 +236,6 @@ test('派生：带 gravity 的工况 + 三角面显式拒绝（addShell3 没有 
     patterns: [{ id: 40, name: '自重样式', kind: 'dead', selfWeightMultiplier: 1, loads: [] }],
     loadCases: [
       {
-        id: 50,
         name: '自重',
         type: 'linear-static',
         spec: { type: 'linear-static' },
@@ -260,7 +264,6 @@ test('派生：三角面上的温度荷载显式拒绝（温度是约束应变�
     ],
     loadCases: [
       {
-        id: 50,
         name: '温度',
         type: 'linear-static',
         spec: { type: 'linear-static' },

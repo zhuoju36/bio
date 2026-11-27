@@ -164,9 +164,11 @@ test('真机 shell3：悬臂三角板受结点荷载可求解，反力之和 = �
   const result = await solver().solve(cantileverTriangleModel())
   const run = staticResultOf(result.cases['恒载'])
   assert.ok(run !== undefined, '必须有恒载工况的静力结果')
-  assert.equal(run.displacements.length, 18, '3 结点 × 6 自由度')
+  const displacements = run.displacements
+  assert.ok(displacements !== undefined, '静力结果必须带位移')
+  assert.equal(displacements.length, 18, '3 结点 × 6 自由度')
 
-  const w3 = run.displacements[2 * 6 + 2]!
+  const w3 = displacements[2 * 6 + 2]!
   assert.ok(Number.isFinite(w3) && w3 < 0, `结点 3 的挠度应为负（向下），实际 ${w3}`)
 
   // 反力：两个固定结点的 uz 之和 = +10000 N（平衡）。
@@ -187,7 +189,7 @@ test('真机 shell3：常应变 patch 对拍——2 个三角壳与 1 个四角�
   assert.ok(quadRun !== undefined && triangleRun !== undefined)
 
   // 4 个角点的 ux：两种离散都对常应变精确，差值应在舍入量级。
-  const ux = (run: typeof quadRun, index: number): number => run!.displacements[index * 6]!
+  const ux = (run: typeof quadRun, index: number): number => run?.displacements?.[index * 6] ?? Number.NaN
   const pairs = [
     ['左下', 0],
     ['右下', 1],
@@ -231,12 +233,15 @@ test('真机 shell3：端力是全局 18 分量（bases = global），可与应�
 /* ───────────────────────── 能力边界（IR 校验拦） ───────────────────────── */
 
 test('真机 shell3：面荷载被拒（内核没有压力入口，结果不会静默丢弃）', { skip: SKIP }, async () => {
-  const model = cantileverTriangleModel()
-  model.cases = [
-    linearCase({
-      elementLoads: [{ element: 1, components: [0, 0, -5000] }],
-    }),
-  ]
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      linearCase({
+        elementLoads: [{ element: 1, components: [0, 0, -5000] }],
+      }),
+    ],
+  }
   await assert.rejects(
     () => solver().solve(model),
     /shell3-element-load-unsupported|面荷载/,
@@ -244,19 +249,22 @@ test('真机 shell3：面荷载被拒（内核没有压力入口，结果不会�
 })
 
 test('真机 shell3：自重工况被拒（addShell3 没有 density）', { skip: SKIP }, async () => {
-  const model = cantileverTriangleModel()
-  model.cases = [linearCase({ gravity: 1 })]
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = { ...base, cases: [linearCase({ gravity: 1 })] }
   await assert.rejects(() => solver().solve(model), /shell3-gravity-unsupported/)
 })
 
 test('真机 shell3：模态被拒（质量恒为 0，频率会偏高）', { skip: SKIP }, async () => {
-  const model = cantileverTriangleModel()
-  model.cases = [
-    {
-      name: '模态',
-      type: 'modal',
-      spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
-    } as AnalysisCase,
-  ]
+  const base = cantileverTriangleModel()
+  const model: AnalysisModel = {
+    ...base,
+    cases: [
+      {
+        name: '模态',
+        type: 'modal',
+        spec: { type: 'modal', numModes: 3, massSource: 'dead', method: 'eigen' },
+      } as AnalysisCase,
+    ],
+  }
   await assert.rejects(() => solver().solve(model), /shell3-case-type-unsupported/)
 })

@@ -541,7 +541,7 @@ export const workbenchMessages = {
     // ── 面行为（surface.behavior）编辑：属性面板下拉 ─────────────────
     'workbench.properties.surfaceBehavior.triangle':
       '这是**三角面**（3 个角点）：只允许 shell（派生 shell3，CST 膜 + DKT 弯曲）。' +
-      '纯板 / 纯膜是四结点单元（P4.2 才做三角板膜），只导荷的 45° 屈服线按矩形四边推导；' +
+      '纯板 / 纯膜是四节点单元（P4.2 才做三角板膜），只导荷的 45° 屈服线按矩形四边推导；' +
       '需要板 / 膜 / 只导荷请把该面补成 4 个角点（或回 CAD 改轮廓后重导）。',
     'workbench.properties.surfaceGeometry.title': '几何（只读）',
     'workbench.properties.surfaceGeometry.shape': '三角面 · {count} 个角点',
