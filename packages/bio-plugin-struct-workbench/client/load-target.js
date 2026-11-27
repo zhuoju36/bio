@@ -32,6 +32,14 @@ export const LOAD_TYPE_VALUES = /** @type {const} */ (
 
 const LOAD_TYPE_SET = new Set(LOAD_TYPE_VALUES)
 
+/**
+ * 对话框层的「跨内集中力」（P6.6）：不是文档 `Load['kind']`，而是
+ * "打断构件 + 结点荷载"这一条组合命令的入口。刻意不放进
+ * {@link LOAD_TYPE_VALUES}：那个集合是"文档 Load kind 闭集"，派生层按它分派；
+ * 把界面施加方式混进去会让"保存一条 kind=span-point 的荷载"在类型上显得合法。
+ */
+export const SPAN_POINT_TYPE = 'span-point'
+
 /** 未知类型返回 `undefined`（调用方退化为默认线荷载，不静默接受拼错的值）。 */
 export function normalizeLoadType(value) {
   return LOAD_TYPE_SET.has(value) ? value : undefined
@@ -52,6 +60,7 @@ export const LOAD_TYPE_LABELS = {
   surface: 'workbench.load.type.surface',
   'face-pressure': 'workbench.load.type.face-pressure',
   displacement: 'workbench.load.type.displacement',
+  [SPAN_POINT_TYPE]: 'workbench.load.type.span-point',
 }
 
 /** 类型显示名；未知类型原样返回（不显示 `undefined`）。 */
@@ -69,6 +78,7 @@ export const LOAD_APPLY_TITLES = {
   surface: 'workbench.load.apply.surface',
   'face-pressure': 'workbench.load.apply.face-pressure',
   displacement: 'workbench.load.apply.displacement',
+  [SPAN_POINT_TYPE]: 'workbench.load.apply.span-point',
 }
 
 /** 命令标题；未知类型退回通用「施加荷载」。 */
@@ -407,4 +417,180 @@ function nodeProblemText(problem) {
 /** `i` / `j` 的 i18n key（`end` 非法时按 `i`，不显示 undefined）。 */
 export function endLabelKey(end) {
   return end === 'j' ? 'workbench.loads.end-j' : 'workbench.loads.end-i'
+}
+
+/* ─────────────── P6.5：目标来自"当前选择"（快照） ─────────────── */
+
+/** 选择快照里可成为荷载目标的构件种类 → 计数键。 */
+const SELECTION_KIND_KEYS = {
+  frame: 'frames',
+  surface: 'surfaces',
+  solid: 'solids',
+}
+
+/**
+ * 选中对象的只读计数（摘要用）：`{ frames, surfaces, solids, nodes, unknown }`。
+ *
+ * `unknown` 统计"选中了但文档里找不到"的构件 id——把它吞掉会让"已选 3"
+ * 与"本次施加 2"对不上，用户无法判断丢的是哪一个。
+ */
+export function countSelection(document, selectionSet) {
+  const counts = { frames: 0, surfaces: 0, solids: 0, nodes: 0, unknown: 0 }
+  const members = Array.isArray(document?.members) ? document.members : []
+  const memberIds = Array.isArray(selectionSet?.members) ? selectionSet.members : []
+  for (const id of memberIds) {
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    const member = members.find((candidate) => candidate?.id === id)
+    const key = SELECTION_KIND_KEYS[member?.kind]
+    if (key === undefined) {
+      counts.unknown += 1
+      continue
+    }
+    counts[key] += 1
+  }
+  const nodeIds = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
+  for (const id of nodeIds) {
+    if (typeof id === 'number' && Number.isInteger(id) && id >= 0) counts.nodes += 1
+  }
+  return counts
+}
+
+/**
+ * 选择快照 → `apply` 请求的 `targets`（P6.5 §1）。
+ *
+ * | 选择 | 解析 |
+ * |---|---|
+ * | 框架 | 线 / 温度 / 应变 / 强制位移 / 结点荷载（端部由对话框的「位置」决定） |
+ * | 面 | 面荷载 / 面温度 / 面压力（体块也接受均匀温度） |
+ * | 节点 joint | 结点荷载 / 强制位移：按坐标簇送坐标，服务端解析**规范锚点** |
+ * | 体块 | 均匀温度 / 面压力 |
+ *
+ * 不兼容的对象**跳过并计数**（`skipped`），孤立节点在选择阶段就识别出来
+ * （`isolated`），由对话框给一句可操作的拒绝理由，而不是假装"施加成功"。
+ *
+ * 返回值对畸形输入不抛异常：选择可能来自旧版视口广播，读不到就当没选。
+ *
+ * @param {object | null | undefined} document
+ * @param {{members?: readonly number[], nodes?: readonly number[]} | null | undefined} selectionSet
+ * @param {string} type 文档荷载类型（`nodal` / `line` / …）或 {@link SPAN_POINT_TYPE}
+ * @returns {{
+ *   targets: { memberIds: number[], surfaceIds: number[], joints: number[][] },
+ *   counts: { frames: number, surfaces: number, solids: number, nodes: number, unknown: number },
+ *   compatible: number,
+ *   skipped: number,
+ *   skippedReasons: string[],
+ *   notes: string[],
+ *   isolated: number,
+ *   reason: string,
+ * }}
+ */
+export function resolveSelectionTargets(document, selectionSet, type) {
+  const counts = countSelection(document, selectionSet)
+  const targets = { memberIds: [], surfaceIds: [], joints: [] }
+  const skippedReasons = []
+  const notes = []
+  let compatible = 0
+  let skipped = 0
+  let isolated = 0
+  const members = Array.isArray(document?.members) ? document.members : []
+  const memberIds = Array.isArray(selectionSet?.members) ? selectionSet.members : []
+  for (const id of memberIds) {
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    const member = members.find((candidate) => candidate?.id === id)
+    if (member === undefined) {
+      skipped += 1
+      skippedReasons.push(t('workbench.loads.target.member-missing', { id: String(id) }))
+      continue
+    }
+    // 跨内集中力只作用于框架（要沿杆长打断）；其它类型按种类兼容性判定。
+    const accepts =
+      type === SPAN_POINT_TYPE
+        ? member.kind === 'frame'
+        : memberAcceptsLoad(member.kind, type)
+    if (!accepts) {
+      skipped += 1
+      skippedReasons.push(
+        t('workbench.loads.target.incompatible', {
+          kind: memberKindLabel(member),
+          id: String(id),
+          type: loadTypeLabel(type),
+        }),
+      )
+      continue
+    }
+    if (member.kind === 'surface') targets.surfaceIds.push(id)
+    else targets.memberIds.push(id)
+    compatible += 1
+  }
+  // 节点只在"结点荷载 / 强制位移"下有意义：按坐标簇送坐标，服务端规范化。
+  const nodeIds = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
+  if (type === 'nodal' || type === 'displacement' || type === SPAN_POINT_TYPE) {
+    for (const nodeId of nodeIds) {
+      if (typeof nodeId !== 'number' || !Number.isInteger(nodeId) || nodeId < 0) continue
+      if (type === SPAN_POINT_TYPE) {
+        // 跨内集中力不接受"节点"目标：它描述的是构件跨内位置，不是既有节点。
+        skipped += 1
+        continue
+      }
+      const anchor = resolveNodeAnchor(document, nodeId, type)
+      if (!anchor.ok) {
+        skipped += 1
+        if (anchor.reason === 'link-only') isolated += 1
+        skippedReasons.push(nodeProblemText(anchor))
+        continue
+      }
+      targets.joints.push([...anchor.node.point])
+      compatible += 1
+      if (anchor.anchors.length > 1) {
+        notes.push(
+          t('workbench.loads.target.node-normalized', {
+            node: String(nodeId),
+            count: String(anchor.anchors.length),
+            member: String(anchor.memberId),
+            end: t(endLabelKey(anchor.end)),
+          }),
+        )
+      }
+    }
+  } else if (counts.nodes > 0) {
+    // 节点选择对线 / 面 / 温度没有可用锚点：如实计入跳过。
+    skipped += counts.nodes
+    skippedReasons.push(
+      t('workbench.loads.target.node-not-applicable', {
+        node: '选中节点',
+        members: '—',
+        type: loadTypeLabel(type),
+      }),
+    )
+  }
+
+  const reason =
+    compatible > 0
+      ? ''
+      : type === SPAN_POINT_TYPE
+        ? t('workbench.loads.select.span-point-empty')
+        : noCompatibleSelectionText(type)
+
+  return {
+    targets,
+    counts,
+    compatible,
+    skipped,
+    skippedReasons,
+    notes,
+    isolated,
+    reason,
+  }
+}
+
+/** "没有兼容对象"的可操作说明（按类型分支，和 old 单目标提示同一套文案）。 */
+export function noCompatibleSelectionText(type) {
+  if (type === SPAN_POINT_TYPE) return t('workbench.loads.select.span-point-empty')
+  if (type === 'surface') return t('workbench.loads.select.surface-empty')
+  if (type === 'line') return t('workbench.loads.select.line-empty')
+  if (type === 'temperature') return t('workbench.loads.select.temperature-empty')
+  if (type === 'strain') return t('workbench.loads.select.strain-empty')
+  if (type === 'displacement') return t('workbench.loads.select.displacement-empty')
+  if (type === 'face-pressure') return t('workbench.loads.select.face-pressure-empty')
+  return t('workbench.loads.select.nodal-empty')
 }

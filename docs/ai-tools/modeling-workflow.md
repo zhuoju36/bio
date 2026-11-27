@@ -36,7 +36,7 @@
 ## 5. 荷载样式（AI 可写）
 
 - `struct.list_loads` 先看样式 id 与每条荷载的 `loadIndex`；荷载没有全局 id，按“样式 id + 下标”寻址。
-- `struct.add_load` 追加一条；`struct.remove_load` 删除一条（后面的条目会前移，**不要缓存下标**）。
+- `struct.add_load` 追加一条（线荷载可用 `q` / `q2` 表达三角形 / 梯形）；`struct.add_span_point_load` 在构件跨内施加集中力（自动打断，一步撤销）；`struct.remove_load` 删除一条（后面的条目会前移，**不要缓存下标**）。
 - 温度荷载的 α 缺省链：荷载显式 α → 构件材料 `alphaT` → 显式失败（不猜 0）。见 `loads-cases-combinations`。
 
 ## 6. 工况与组合（AI 只读）

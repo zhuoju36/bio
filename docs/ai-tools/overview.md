@@ -23,7 +23,7 @@
 - 读文档/定位：`struct.get_document`、`struct.get_member`、`struct.list_joints`、`struct.list_loads`、`struct.query_result`。
 - 几何移动与旋转：`struct.translate_members`（整体或指定构件平移；可选 `mode` 联动/拆开）、`struct.move_joint`（移动一个坐标簇）、`struct.rotate_members`（绕任意轴旋转，角度用度）。
 - 构件：`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`。
-- 荷载：`struct.add_load`、`struct.remove_load`。
+- 荷载：`struct.add_load`、`struct.add_span_point_load`（跨内集中力，自动打断构件）、`struct.remove_load`。
 - 求解/验算/结果：`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`。
 - 历史：`struct.undo`、`struct.redo`。
 - 项目与导出：`struct.open`、`struct.save`、`struct.export_results`、`struct.export_model`。
