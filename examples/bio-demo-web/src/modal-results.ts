@@ -89,8 +89,21 @@ export interface SerializedModal {
   readonly participation?: SerializedModalParticipation
   /** 是否收敛；缺省 = 求解器没有返回标记。 */
   readonly converged?: boolean
+  /**
+   * 倾斜纯板 / 纯膜的自动结点局部基（P4.2；与静力结果同一口径）。
+   *
+   * 缺省 = 轴对齐模型 / 旧求解器没有导出该字段，**不是**"没有倾斜面"。
+   * 每个结点 `{ node, axes }`，`axes` 行主序 9 个数（`e1/e2/e3`）。
+   */
+  readonly autoLocalAxes?: readonly SerializedAutoLocalAxis[]
   /** 数据本身的问题（非有限值、阶数对不上、形状不认识）；没有问题时整个键不出现。 */
   readonly problems?: readonly string[]
+}
+
+/** 一个结点的自动局部基（P4.2）。 */
+export interface SerializedAutoLocalAxis {
+  readonly node: number
+  readonly axes: readonly number[]
 }
 
 /** 屈曲结果的可序列化形状。 */
@@ -325,6 +338,10 @@ export function modalResultOf(modal: ModalOutcome | undefined): SerializedModal 
     problems.push(`收敛标记（converged）不是布尔值（实际 ${String(converged)}），未随响应传输。`)
   }
 
+  // 倾斜面自动局部基（P4.2）：缺省 → 键不出现；形状坏 → 整组不传并记录原因。
+  const autoLocalAxes = readAutoLocalAxes(modal.autoLocalAxes)
+  if (autoLocalAxes.problem !== undefined) problems.push(autoLocalAxes.problem)
+
   return {
     ...(pairsAgree && frequencies !== undefined ? { frequencies } : {}),
     ...(pairsAgree && eigenvalues !== undefined ? { eigenvalues } : {}),
@@ -335,8 +352,43 @@ export function modalResultOf(modal: ModalOutcome | undefined): SerializedModal 
     ...(mass.value === undefined ? {} : { massParticipation: mass.value }),
     ...(participation.value === undefined ? {} : { participation: participation.value }),
     ...(typeof converged === 'boolean' ? { converged } : {}),
+    ...(autoLocalAxes.value === undefined ? {} : { autoLocalAxes: autoLocalAxes.value }),
     ...(problems.length === 0 ? {} : { problems }),
   }
+}
+
+/**
+ * 自动结点局部基 → 可序列化形状（P4.2）。
+ *
+ * 缺省 / 空 → 不传；形状坏（结点号非法、`axes` 不是 9 个有限数）→ 整组不传并
+ * 记录原因——把一组错位的基交给界面会标错结点与分量。
+ */
+function readAutoLocalAxes(raw: unknown): {
+  readonly value?: readonly SerializedAutoLocalAxis[]
+  readonly problem?: string
+} {
+  if (raw === undefined || raw === null) return {}
+  if (!Array.isArray(raw)) {
+    return { problem: '自动结点局部基（autoLocalAxes）不是数组，未随响应传输。' }
+  }
+  if (raw.length === 0) return {}
+  const value: SerializedAutoLocalAxis[] = []
+  for (const entry of raw) {
+    if (entry === null || typeof entry !== 'object') {
+      return { problem: '自动结点局部基的某一项不是对象，未随响应传输。' }
+    }
+    const record = entry as Record<string, unknown>
+    const node = record['node']
+    const axes = readNumbers(record['axes'])
+    if (typeof node !== 'number' || !Number.isInteger(node) || node <= 0) {
+      return { problem: '自动结点局部基的结点号不是正整数，未随响应传输。' }
+    }
+    if (axes === undefined || axes.length !== 9) {
+      return { problem: '自动结点局部基的 axes 不是 9 个有限数值，未随响应传输。' }
+    }
+    value.push({ node, axes })
+  }
+  return { value }
 }
 
 /**
