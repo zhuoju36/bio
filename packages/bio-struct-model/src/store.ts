@@ -1840,13 +1840,31 @@ function translationMapper(delta: Point3): TransformMapper {
   }
 }
 
+/**
+ * 把 `Math.cos/sin` 在 0 / ±1 附近的结果**吸附到精确值**。
+ *
+ * 结构里的旋转绝大多数是 90° / 180° 的倍数，而这些角的 cos/sin 数学上就是
+ * 0 / ±1；JS 的 `Math.cos(Math.PI / 2)` 是 6.1e-17，代进 Rodrigues 会让
+ * `(3,0,4)` 变成 `(1.8e-16,3,4)`——坐标在文档里显示成 `1.8e-16`，用户会以为
+ * 几何坏了，导出 / diff 也平白多出一处"改了 1e-16"。
+ *
+ * 阈值 1e-15 远大于双精度在 0 附近的舍入误差（~1e-17）、远小于任何工程角度
+ * 的正弦（0.001° 也有 1.7e-5），因此只吸收"本来应该是 0 / ±1"的数值噪声。
+ */
+function snapTrig(value: number): number {
+  if (Math.abs(value) < 1e-15) return 0
+  if (Math.abs(value - 1) < 1e-15) return 1
+  if (Math.abs(value + 1) < 1e-15) return -1
+  return value
+}
+
 /** 绕任意轴旋转（Rodrigues 公式）；`axis` 已经过非零校验，这里归一化。 */
 function rotationMapper(pivot: Point3, axis: Point3, angleDegrees: number): TransformMapper {
   const length = Math.hypot(axis[0], axis[1], axis[2])
   const k: Point3 = [axis[0] / length, axis[1] / length, axis[2] / length]
   const radians = (angleDegrees * Math.PI) / 180
-  const cos = Math.cos(radians)
-  const sin = Math.sin(radians)
+  const cos = snapTrig(Math.cos(radians))
+  const sin = snapTrig(Math.sin(radians))
   const rotate = (vector: Point3): Point3 => {
     const dot = k[0] * vector[0] + k[1] * vector[1] + k[2] * vector[2]
     const crossX = k[1] * vector[2] - k[2] * vector[1]

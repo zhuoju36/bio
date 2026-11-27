@@ -142,5 +142,33 @@ export function createTransformCommands({ api, source, store }) {
     },
   ]
 
-  return { commands, dispose() {} }
+  /**
+   * 选择变化 → 重算按钮 enabled。
+   *
+   * 宿主的 `ribbon.refresh()` 只在 `struct/document-changed` / `result-changed`
+   * 时被调用（见 demo `app.js`），**选择**只是工作台 store 的内部状态。不补这条
+   * 订阅，"先在画布选中构件、按钮还是灰的"——用户会以为功能没实现。这里只在
+   * 选择签名真的变化时 refresh，避免每次面板通知都重算整条功能区。
+   */
+  const selectionSignature = () => {
+    const selection = store.state.selection
+    const primary = selection === null || selection === undefined ? '' : `${selection.kind}:${selection.id}`
+    const members = (store.state.selectionSet?.members ?? []).join(',')
+    const nodes = (store.state.selectionSet?.nodes ?? []).join(',')
+    return `${primary}|${members}|${nodes}`
+  }
+  let lastSignature = selectionSignature()
+  const unsubscribe = store.subscribe?.(() => {
+    const next = selectionSignature()
+    if (next === lastSignature) return
+    lastSignature = next
+    api.refreshRibbon?.()
+  })
+
+  return {
+    commands,
+    dispose() {
+      if (typeof unsubscribe === 'function') unsubscribe()
+    },
+  }
 }

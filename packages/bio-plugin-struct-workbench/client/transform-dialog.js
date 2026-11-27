@@ -595,8 +595,13 @@ export function openTransformDialog(api, options = {}) {
   function readDraft() {
     return {
       ...draft,
+      // 下拉 / 复选框的**当前**值必须每次现读：`draft` 只保存"不属于输入框"的
+      // 状态（kind / targets / anchor），pivot 与轴的选择是控件状态。
       mode: modeSelect.value,
       unit: unitSelect.value,
+      moveTo: moveTo.checked,
+      pivotMode: pivotSelect.value,
+      axisMode: axisSelect.value,
       angle: angleInput.value,
       delta: deltaInputs.map((input) => input.value),
       to: toInputs.map((input) => input.value),
