@@ -80,7 +80,7 @@ async function waitUntil(run, label, timeoutMs = 60000, intervalMs = 150) {
 
 const C30 = { id: 1, name: 'C30', kind: 'concrete', E: 3e10, nu: 0.2, density: 2500 }
 const FRAME_SECTION = { id: 10, name: '400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }
-const SURFACE_SECTION = { id: 11, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } }
+const SURFACE_SECTION = { id: 11, name: '板 t=200', params: { thickness: 0.2 } }
 
 const SURFACE_CORNERS = [
   [0, 0, 4],
@@ -160,7 +160,9 @@ async function mixedDocument() {
       // tet4：6 条棱。
       { id: 5, kind: 'solid', name: 'V2', points: [TET4[0], TET4[3]], vertices: TET4, materialId: 1 },
     ],
-    sections: [FRAME_SECTION, SURFACE_SECTION],
+    // P7.8：两类截面是两个独立集合（ADR-0045）。
+    frameSections: [FRAME_SECTION],
+    surfaceSections: [SURFACE_SECTION],
     materials: [C30],
     groups: [
       { id: 1, kind: 'zone', name: 'A 区', membership: 'explicit', attributes: {} },

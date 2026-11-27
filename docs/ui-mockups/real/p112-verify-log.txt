@@ -1,35 +1,27 @@
-演示服务 PID=2581084（端口 5209，数据 /tmp/p112-data）
+演示服务 PID=2747085（端口 5209，数据 /tmp/p112-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5209
 演示服务已启动：http://127.0.0.1:5209/
-PASS 夹具：StructModelStore 造出 v5 板模型（4 个壳单元）：formatVersion=5
-PASS 夹具：面截面只有 thickness（kind:surface，无 b/h）：{"id":1,"name":"面 150","kind":"surface","shape":"rect","params":{"thickness":0.15}}
+PASS 夹具：StructModelStore 造出 v6 板模型（4 个壳单元）：formatVersion=6
+PASS 夹具：面截面只有 thickness（surfaceSections，无 b/h）：{"id":1,"name":"面 150","params":{"thickness":0.15}}
+PASS 夹具：板模型没有框架截面（两集合独立）：0
 PASS 夹具：板模型严格打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 夹具：t=150 真机求解成功且自由角点下挠：δ150=-0.011416177777781342，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"3Y4pJ56nD6Zf_gNdPPRQPj","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
+PASS 夹具：t=150 真机求解成功且自由角点下挠：δ150=-0.011416177777781342，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"3YPPUZgUfBbgANNVEjOGt5","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
 基线挠度 δ150 = -0.011416177777781342 m（t=150 mm）
 PASS 页面加载：板模型进入工作台（树 / 画布就绪）
-PASS 定义对话框：顶部有「截面类型」下拉
-PASS 定义对话框：类型选项为 框架截面 / 面截面
-PASS 定义对话框：旧「只带 thickness 的截面」自动进入面截面形态：surface
-PASS 定义对话框：旧截面厚度 150 mm 回填：150
-PASS 定义对话框：旧面截面不显示 b/h
-PASS 定义对话框：新建沿用当前形态（面截面）
+PASS 定义对话框：没有跨类「截面类型」下拉
+PASS 定义对话框：面截面厚度 150 mm 回填：150
+PASS 定义对话框：面截面不显示 b/h
 PASS 定义对话框：新建的面截面厚度为空
 PASS 定义对话框：新建时缺厚度不能保存
-PASS 定义对话框：框架截面显示 b/h 两行
-PASS 定义对话框：框架形态不显示厚度区块
-PASS 面截面形态：隐藏 b/h 形状参数行
-PASS 面截面形态：形状下拉隐藏（形状固定 rect）
 PASS 面截面形态：显示厚度区块
 PASS 面截面形态：厚度单位 mm：mm
-PASS 面截面形态：厚度初始为空（必填）
-PASS 面截面形态：缺厚度时确定禁用
 PASS 面截面形态：名称默认 面 200（可改）：面 200
 PASS 面截面形态：预览显示厚度 200 mm
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-01-dialog-surface.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p112-01-dialog-surface.png
 PASS 面截面：保存后出现在定义列表
 PASS 面截面：GET /definitions 返回新定义
-PASS 面截面：文档写入 kind:surface：{"name":"面 200","kind":"surface","shape":"rect","params":{"thickness":0.2},"id":5}
-PASS 面截面：文档写入 shape:rect / params.thickness = 0.2 m：{"thickness":0.2}
+PASS 面截面：定义只有厚度（没有 kind / shape）：{"name":"面 200","params":{"thickness":0.2},"id":5}
+PASS 面截面：文档写入 params.thickness = 0.2 m：{"thickness":0.2}
 PASS 面截面：文档里没有 b/h（面不看形状尺寸）：{"thickness":0.2}
 PASS 面截面：新定义拿到数字 id：5
 PASS 模型树：截面组出现新面截面行
@@ -40,17 +32,17 @@ PASS 夹具：把板 P00 改引用面 200：{"ok":true,"action":"update","id":1,
 PASS 模型树：点击面截面行触发构件表「按定义过滤」
 PASS 过滤条：显示面截面标签 t=200 mm：过滤中：截面 t=200 mm（1 根）清除
 PASS 过滤条：引用计数为 1：过滤中：截面 t=200 mm（1 根）清除
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-02-tree-filter.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p112-02-tree-filter.png
 PASS 夹具：板 P00 还原引用 面 150：{"ok":true,"action":"update","id":1,"issues":[]}
 PASS 生成：空文档打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 生成：四项生成内容复选框
 PASS 生成：文档里出现面 150 截面
-PASS 生成：面 150 显式写 kind:surface：{"name":"面 150","kind":"surface","shape":"rect","params":{"thickness":0.15},"id":4}
+PASS 生成：面 150 落在 surfaceSections：{"name":"面 150","params":{"thickness":0.15},"id":4}
 PASS 生成：面 150 只有 thickness = 0.15 m：{"thickness":0.15}
 PASS 生成：文档里有面构件（楼板）：count=18
 PASS 生成后模型树：截面组出现 面 150
 PASS 生成后模型树：面 150 显示 t=150 mm：t=150 mm被 18 根引用
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-03-generated-tree.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p112-03-generated-tree.png
 PASS 属性：板模型重新打开成功：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
 PASS 属性：改前构件表截面列 t=150 mm：["#1","面","shell4 · 4","t=150 mm","C30","0°","—","OK"]
 PASS 属性面板：选中面构件 P00（种类=面）：面
@@ -58,12 +50,12 @@ PASS 属性面板：厚度行显示 150 mm：150 mm
 PASS 属性面板：厚度区块有 mm 输入框
 PASS 属性面板：输入框显示 150（mm）
 PASS 属性面板：面截面的厚度可就地编辑
-PASS 属性面板：文档写入 params.thickness = 0.25 m（kind 仍 surface）：{"name":"面 150","kind":"surface","shape":"rect","params":{"thickness":0.25},"id":1}
+PASS 属性面板：文档写入 params.thickness = 0.25 m（面截面仍无 kind）：{"name":"面 150","params":{"thickness":0.25},"id":1}
 PASS 属性面板：厚度行同步为 250 mm：250 mm
 PASS 模型树：截面行同步为 t=250 mm：面 150 · t=250 mm被 4 根引用
 PASS 构件表：截面列同步为 面 150 · t=250 mm：["#1","面","shell4 · 4","面 150 · t=250 mm","C30","0°","—","OK"]
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-04-property-thickness.png
-PASS 求解：t=250 真机求解成功：δ250=-0.0024806399999997963，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"0H7CS8o1n2XPpSZWkng7BJ","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p112-04-property-thickness.png
+PASS 求解：t=250 真机求解成功：δ250=-0.0024806399999997963，{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"3Wyf0c56b1x9lnv6eBkzW4","name":"P112 面厚度板"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,4]},{"id":2,"coords":[2,0,4
 挠度比 δ150/δ250 = 4.602110，理论 (250/150)³ = 4.629630，偏差 0.594%（容差 2.0%）
 PASS 求解：同模型 t=150 / t=250 板挠度比 ≈ (250/150)³（容差 2%）：ratio=4.602110 expected=4.629630 deviation=0.594%
 PASS 求解：挠度比处于 t³ 量级（4.4–4.85，排除"厚度没进刚度"）：4.602110
@@ -77,24 +69,29 @@ PASS 锁定态：厚度输入禁用
 PASS 锁定态：厚度区块给出不可编辑原因
 PASS 锁定态：原因写明解锁路径：模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。
 PASS 锁定态截图前：没有解锁确认框
-SCREENSHOT /home/zhuoju36/software-automation/bio/docs/ui-mockups/real/p112-05-locked.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p78/docs/ui-mockups/real/p112-05-locked.png
 PASS 锁定态：点应用被拒并给出锁定原因：模型已锁定：解锁后才能应用属性修改（工具栏「模型」页 → 解锁）。
 PASS 锁定态：文档厚度未被改写：{"thickness":0.25}
 PASS 解锁后：厚度输入恢复可用
 PASS 控制台 0 非预期 error
 
-结果：74/74 通过（挠度比 4.602110 ≈ 4.629630）
+结果：66/66 通过（挠度比 4.602110 ≈ 4.629630）
 
 [
   {
-    "label": "夹具：StructModelStore 造出 v5 板模型（4 个壳单元）",
+    "label": "夹具：StructModelStore 造出 v6 板模型（4 个壳单元）",
     "pass": true,
-    "detail": "formatVersion=5"
+    "detail": "formatVersion=6"
   },
   {
-    "label": "夹具：面截面只有 thickness（kind:surface，无 b/h）",
+    "label": "夹具：面截面只有 thickness（surfaceSections，无 b/h）",
     "pass": true,
-    "detail": "{\"id\":1,\"name\":\"面 150\",\"kind\":\"surface\",\"shape\":\"rect\",\"params\":{\"thickness\":0.15}}"
+    "detail": "{\"id\":1,\"name\":\"面 150\",\"params\":{\"thickness\":0.15}}"
+  },
+  {
+    "label": "夹具：板模型没有框架截面（两集合独立）",
+    "pass": true,
+    "detail": "0"
   },
   {
     "label": "夹具：板模型严格打开成功",
@@ -104,7 +101,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "夹具：t=150 真机求解成功且自由角点下挠",
     "pass": true,
-    "detail": "δ150=-0.011416177777781342，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"3Y4pJ56nD6Zf_gNdPPRQPj\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
+    "detail": "δ150=-0.011416177777781342，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":6,\"guid\":\"3YPPUZgUfBbgANNVEjOGt5\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
   },
   {
     "label": "页面加载：板模型进入工作台（树 / 画布就绪）",
@@ -112,32 +109,17 @@ PASS 控制台 0 非预期 error
     "detail": ""
   },
   {
-    "label": "定义对话框：顶部有「截面类型」下拉",
+    "label": "定义对话框：没有跨类「截面类型」下拉",
     "pass": true,
     "detail": ""
   },
   {
-    "label": "定义对话框：类型选项为 框架截面 / 面截面",
-    "pass": true,
-    "detail": ""
-  },
-  {
-    "label": "定义对话框：旧「只带 thickness 的截面」自动进入面截面形态",
-    "pass": true,
-    "detail": "surface"
-  },
-  {
-    "label": "定义对话框：旧截面厚度 150 mm 回填",
+    "label": "定义对话框：面截面厚度 150 mm 回填",
     "pass": true,
     "detail": "150"
   },
   {
-    "label": "定义对话框：旧面截面不显示 b/h",
-    "pass": true,
-    "detail": ""
-  },
-  {
-    "label": "定义对话框：新建沿用当前形态（面截面）",
+    "label": "定义对话框：面截面不显示 b/h",
     "pass": true,
     "detail": ""
   },
@@ -152,26 +134,6 @@ PASS 控制台 0 非预期 error
     "detail": ""
   },
   {
-    "label": "定义对话框：框架截面显示 b/h 两行",
-    "pass": true,
-    "detail": ""
-  },
-  {
-    "label": "定义对话框：框架形态不显示厚度区块",
-    "pass": true,
-    "detail": ""
-  },
-  {
-    "label": "面截面形态：隐藏 b/h 形状参数行",
-    "pass": true,
-    "detail": ""
-  },
-  {
-    "label": "面截面形态：形状下拉隐藏（形状固定 rect）",
-    "pass": true,
-    "detail": ""
-  },
-  {
     "label": "面截面形态：显示厚度区块",
     "pass": true,
     "detail": ""
@@ -180,16 +142,6 @@ PASS 控制台 0 非预期 error
     "label": "面截面形态：厚度单位 mm",
     "pass": true,
     "detail": "mm"
-  },
-  {
-    "label": "面截面形态：厚度初始为空（必填）",
-    "pass": true,
-    "detail": ""
-  },
-  {
-    "label": "面截面形态：缺厚度时确定禁用",
-    "pass": true,
-    "detail": ""
   },
   {
     "label": "面截面形态：名称默认 面 200（可改）",
@@ -212,12 +164,12 @@ PASS 控制台 0 非预期 error
     "detail": ""
   },
   {
-    "label": "面截面：文档写入 kind:surface",
+    "label": "面截面：定义只有厚度（没有 kind / shape）",
     "pass": true,
-    "detail": "{\"name\":\"面 200\",\"kind\":\"surface\",\"shape\":\"rect\",\"params\":{\"thickness\":0.2},\"id\":5}"
+    "detail": "{\"name\":\"面 200\",\"params\":{\"thickness\":0.2},\"id\":5}"
   },
   {
-    "label": "面截面：文档写入 shape:rect / params.thickness = 0.2 m",
+    "label": "面截面：文档写入 params.thickness = 0.2 m",
     "pass": true,
     "detail": "{\"thickness\":0.2}"
   },
@@ -292,9 +244,9 @@ PASS 控制台 0 非预期 error
     "detail": ""
   },
   {
-    "label": "生成：面 150 显式写 kind:surface",
+    "label": "生成：面 150 落在 surfaceSections",
     "pass": true,
-    "detail": "{\"name\":\"面 150\",\"kind\":\"surface\",\"shape\":\"rect\",\"params\":{\"thickness\":0.15},\"id\":4}"
+    "detail": "{\"name\":\"面 150\",\"params\":{\"thickness\":0.15},\"id\":4}"
   },
   {
     "label": "生成：面 150 只有 thickness = 0.15 m",
@@ -352,9 +304,9 @@ PASS 控制台 0 非预期 error
     "detail": ""
   },
   {
-    "label": "属性面板：文档写入 params.thickness = 0.25 m（kind 仍 surface）",
+    "label": "属性面板：文档写入 params.thickness = 0.25 m（面截面仍无 kind）",
     "pass": true,
-    "detail": "{\"name\":\"面 150\",\"kind\":\"surface\",\"shape\":\"rect\",\"params\":{\"thickness\":0.25},\"id\":1}"
+    "detail": "{\"name\":\"面 150\",\"params\":{\"thickness\":0.25},\"id\":1}"
   },
   {
     "label": "属性面板：厚度行同步为 250 mm",
@@ -374,7 +326,7 @@ PASS 控制台 0 非预期 error
   {
     "label": "求解：t=250 真机求解成功",
     "pass": true,
-    "detail": "δ250=-0.0024806399999997963，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":5,\"guid\":\"0H7CS8o1n2XPpSZWkng7BJ\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
+    "detail": "δ250=-0.0024806399999997963，{\"workspaceId\":\"portal-frame\",\"origin\":\"workbench\",\"document\":{\"formatVersion\":6,\"guid\":\"3Wyf0c56b1x9lnv6eBkzW4\",\"name\":\"P112 面厚度板\"},\"dofs\":6,\"nodes\":[{\"id\":1,\"coords\":[0,0,4]},{\"id\":2,\"coords\":[2,0,4"
   },
   {
     "label": "求解：同模型 t=150 / t=250 板挠度比 ≈ (250/150)³（容差 2%）",

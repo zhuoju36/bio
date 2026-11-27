@@ -103,7 +103,8 @@ async function solidDocument() {
   return snapshotOf({
     name: 'P121 实体+框架混合（线性）',
     members: commonMembers(),
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     supports: commonSupports(),
     patterns: [
@@ -144,7 +145,8 @@ async function nonlinearDocument() {
   return snapshotOf({
     name: 'P121 几何非线性实体',
     members: commonMembers(),
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     supports: commonSupports(),
     patterns: [
@@ -186,7 +188,8 @@ async function rigidDocument() {
       { id: 4, kind: 'frame', name: 'B1', sectionId: 10, materialId: 1, points: [[0, 0, 5], [3, 0, 5]] },
       { id: 5, kind: 'frame', name: 'B2', sectionId: 10, materialId: 1, points: [[3.001, 0, 5], [6.001, 0, 5]] },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     supports: [
       ...commonSupports(),
@@ -322,8 +325,8 @@ try {
   }
   for (const [key, document] of Object.entries(documents)) {
     expect(
-      document.formatVersion === 5 && document.members.length >= 2,
-      `夹具：${key} 文档是 v5 且含 ≥2 构件`,
+      document.formatVersion === 6 && document.members.length >= 2,
+      `夹具：${key} 文档是 v6 且含 ≥2 构件`,
       `formatVersion=${String(document.formatVersion)}`,
     )
   }

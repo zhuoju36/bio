@@ -422,8 +422,16 @@ try {
   const secondRowText = ((await (await waitGroupRow(secondGroupId)).textContent()) ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-  expect(firstRowText.includes('首段组') && firstRowText.includes('3 根'), '模型树：首段组行 3 根', firstRowText)
-  expect(secondRowText.includes('次段组') && secondRowText.includes('1 根'), '模型树：次段组行 1 根', secondRowText)
+  expect(
+    firstRowText.includes('首段组') && firstRowText.includes('3 个成员'),
+    '模型树：首段组行 3 个成员',
+    firstRowText,
+  )
+  expect(
+    secondRowText.includes('次段组') && secondRowText.includes('1 个成员'),
+    '模型树：次段组行 1 个成员',
+    secondRowText,
+  )
   await screenshot('p116-01-groups.png')
 
   /* ─────────────── 3. 界面建 staged 工况（按组阶段） ─────────────── */
@@ -693,7 +701,8 @@ try {
   const shellGroupId = 9001
   const maxId = Math.max(
     ...(plate.members ?? []).map((member) => (typeof member.id === 'number' ? member.id : 0)),
-    ...(plate.sections ?? []).map((section) => (typeof section.id === 'number' ? section.id : 0)),
+    ...(plate.frameSections ?? []).map((section) => (typeof section.id === 'number' ? section.id : 0)),
+    ...(plate.surfaceSections ?? []).map((section) => (typeof section.id === 'number' ? section.id : 0)),
     ...(plate.materials ?? []).map((material) => (typeof material.id === 'number' ? material.id : 0)),
   )
   const shellDocument = {
