@@ -46,7 +46,7 @@
 
 import { defineTool } from '@zhuoju36/bio-sdk'
 import type { ToolDescriptor } from '@zhuoju36/bio-sdk'
-import type { Load, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+import type { Load, Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import {
   loadsRequest,
   loadsSnapshot,
@@ -59,11 +59,20 @@ import {
   membersBatchRemoveRequest,
   membersBatchUpdateRequest,
   membersRequest,
+  nodesRequest,
   unknownMemberUpdateFields,
   MEMBER_UPDATE_FIELDS,
 } from './struct-edit.ts'
 import type { StructEditIssue, StructEditResult } from './struct-edit.ts'
 import { describeOperation, recordHistoryEdit } from './struct-history.ts'
+import {
+  collectDocumentJoints,
+  findDocumentJoint,
+  formatJointPoint,
+  formatMoveCounts,
+  jointMoveCounts,
+  translateMoveCounts,
+} from './struct-joints.ts'
 import { redoRequest, undoRequest } from './struct-undo.ts'
 import type { HistoryAttempt } from './struct-undo.ts'
 
@@ -332,6 +341,173 @@ const LOAD_PARAM = {
 }
 
 /* ────────────────────────────── 只读补充 ────────────────────────────── */
+
+/** 坐标参数（3 个数的数组）；`from` / `delta` 共用同一份说明形状。 */
+const POINT_PARAM = (description: string) =>
+  ({
+    type: 'array' as const,
+    required: true as const,
+    items: { type: 'number' as const },
+    description,
+  }) as const
+
+/** 运行时把 3 数数组收窄成 `Point3`；长度/有限性不对时给出可操作错误。 */
+function asPoint3(value: readonly number[], label: string): Point3 {
+  const [x, y, z] = value
+  if (
+    value.length !== 3 ||
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof z !== 'number' ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z)
+  ) {
+    throw new ToolDomainError(
+      `${label} 必须是 3 个有限数（米，全局坐标，例如 [0,0,1]），实际 ${JSON.stringify(value)}。` +
+        'NaN / Infinity / 缺分量的坐标会污染整张刚度矩阵。',
+    )
+  }
+  return [x, y, z]
+}
+
+/** 读当前文档；读不到时返回 `undefined`（预览 / 错误消息用，不抛给渲染路径）。 */
+function documentOf(deps: StructEditToolDeps): ProjectDocument | undefined {
+  try {
+    return requireAnalysis(deps).document()
+  } catch {
+    return undefined
+  }
+}
+
+/** 分类计数的输出字段（与 store 的 GeometryMoveCounts 同一口径）。 */
+const MOVE_COUNT_FIELDS = {
+  counts: {
+    type: 'object' as const,
+    required: true as const,
+    properties: {
+      members: { type: 'number' as const, required: true as const, description: '几何变了的构件数' },
+      points: {
+        type: 'number' as const,
+        required: true as const,
+        description: '平移的构件控制点引用数（points / corners / vertices 每处计 1）',
+      },
+      links: { type: 'number' as const, required: true as const, description: '端点被平移的连接数' },
+      rigidLinks: { type: 'number' as const, required: true as const, description: '端点被平移的刚性连接数' },
+      isolatedNodes: { type: 'number' as const, required: true as const, description: '被平移的孤立节点数' },
+    },
+  },
+} as const
+
+function listJointsTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.list_joints',
+    impact: 'read',
+    description:
+      '列出文档级**节点（joint）**：每个坐标 + 引用它的对象（构件端点 / 角点 / 顶点、' +
+      '连接、刚性连接、孤立节点）+ 锚在该节点上的支座与节点荷载。' +
+      '节点是**坐标簇**、不是实体：移动一个节点会同时移动所有引用对象，' +
+      '所以移动前先用本工具查准确坐标，再用 struct.move_joint。' +
+      '分页：limit（1–200，缺省 50）+ offset。只读，可安全重试。',
+    parameters: {
+      limit: {
+        type: 'number',
+        integer: true,
+        minimum: 1,
+        maximum: 200,
+        description: '本页返回的节点数上限（缺省 50，最大 200）',
+      },
+      offset: {
+        type: 'number',
+        integer: true,
+        minimum: 0,
+        description: '跳过前多少个节点（缺省 0）',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          total: { type: 'number', required: true, description: '文档里的节点总数' },
+          offset: { type: 'number', required: true },
+          limit: { type: 'number', required: true },
+          returned: { type: 'number', required: true, description: '本页条数' },
+          joints: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              properties: {
+                point: {
+                  type: 'array',
+                  required: true,
+                  items: { type: 'number' },
+                  description: '节点坐标 [x,y,z]（米）',
+                },
+                members: { type: 'array', required: true, items: { type: 'object', properties: {} } },
+                links: { type: 'array', required: true, items: { type: 'object', properties: {} } },
+                rigidLinks: { type: 'array', required: true, items: { type: 'object', properties: {} } },
+                isolatedNodes: { type: 'array', required: true, items: { type: 'number' } },
+                supports: { type: 'array', required: true, items: { type: 'object', properties: {} } },
+                nodalLoads: { type: 'array', required: true, items: { type: 'object', properties: {} } },
+              },
+            },
+          },
+        },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            value.total === 0
+              ? '当前文档没有节点（joint）：请先画构件或点出节点。'
+              : `节点 ${value.offset + 1}–${value.offset + value.returned} / 共 ${value.total} 个：` +
+                value.joints
+                  .map((joint) => {
+                    const counts = {
+                      members: joint.members.length,
+                      points: 0,
+                      links: joint.links.length,
+                      rigidLinks: joint.rigidLinks.length,
+                      isolatedNodes: joint.isolatedNodes.length,
+                    }
+                    return `${formatJointPoint(joint.point as Point3)}（${formatMoveCounts(counts)}` +
+                      `${joint.supports.length === 0 ? '' : `、${joint.supports.length} 个支座`}` +
+                      `${joint.nodalLoads.length === 0 ? '' : `、${joint.nodalLoads.length} 条节点荷载`}）`
+                  })
+                  .join('；'),
+        },
+      ],
+    },
+    execute(args) {
+      const document = documentOf(deps)
+      if (document === undefined) {
+        throw new ToolDomainError(
+          '还没有打开项目文档：请先打开一个工作区，再查节点。',
+        )
+      }
+      const all = collectDocumentJoints(document)
+      const limit = args.limit ?? 50
+      const offset = args.offset ?? 0
+      const page = all.slice(offset, offset + limit)
+      return {
+        total: all.length,
+        offset,
+        limit,
+        returned: page.length,
+        joints: page.map((joint) => ({
+          point: [joint.point[0], joint.point[1], joint.point[2]],
+          members: joint.members.map((member) => ({ ...member })),
+          links: joint.links.map((link) => ({ ...link, ends: [...link.ends] })),
+          rigidLinks: joint.rigidLinks.map((link) => ({ ...link, ends: [...link.ends] })),
+          isolatedNodes: [...joint.isolatedNodes],
+          supports: joint.supports.map((support) => ({ ...support })),
+          nodalLoads: joint.nodalLoads.map((load) => ({ ...load })),
+        })),
+      }
+    },
+  })
+}
 
 function getMemberTool(deps: StructEditToolDeps): ToolDescriptor {
   return defineTool({
@@ -781,6 +957,257 @@ function addMemberTool(deps: StructEditToolDeps): ToolDescriptor {
   })
 }
 
+/* ────────────────────────────── 几何移动 ────────────────────────────── */
+
+/** 平移量的可读文本：`(0, 0, 1) m`（消掉浮点尾差）。 */
+function formatDelta(delta: Point3): string {
+  return `(${delta.map((value) => String(Number(value.toPrecision(6)))).join(', ')}) m`
+}
+
+/** 计数 → `changed`（真正改动的实体数：构件 + 连接 + 刚性连接 + 孤立节点）。 */
+function changedEntitiesOf(counts: {
+  readonly members: number
+  readonly links: number
+  readonly rigidLinks: number
+  readonly isolatedNodes: number
+}): number {
+  return counts.members + counts.links + counts.rigidLinks + counts.isolatedNodes
+}
+
+function moveJointTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.move_joint',
+    impact: 'reversible',
+    description:
+      '移动一个**节点（joint）**：节点是**坐标簇**，不是实体——该坐标上的所有引用对象' +
+      '（构件端点 / 面角点 / 体块顶点、连接 Link、刚性连接、孤立节点）会**一起**平移；' +
+      '支座与节点荷载锚在构件端点上，随构件一起移动。' +
+      '先用 struct.list_joints 查准确坐标，再调用本工具；**禁止**用逐根 struct.update_member ' +
+      '拼一个节点移动（会写出 N 步历史，且中途失败会留下半移动的模型）。' +
+      '一条命令 = 一步撤销；移动会让文档出现零长度构件时整条拒绝。旧结果会过期。',
+    parameters: {
+      from: POINT_PARAM('要移动的节点坐标 [x,y,z]（米，全局坐标）；按 1e-6 m 容差匹配'),
+      delta: POINT_PARAM('平移量 [dx,dy,dz]（米，全局坐标）；例如整体向上 1 m = [0,0,1]'),
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ...EDIT_SUMMARY_FIELDS, ...MOVE_COUNT_FIELDS },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已移动节点 ${formatJointPoint(asPoint3(args.from, 'from'))} ` +
+            `Δ=${formatDelta(asPoint3(args.delta, 'delta'))}（${formatMoveCounts(value.counts)}）；${value.note}`,
+        },
+      ],
+    },
+    preview(args) {
+      let from: Point3
+      let delta: Point3
+      try {
+        from = asPoint3(args.from, 'from')
+        delta = asPoint3(args.delta, 'delta')
+      } catch {
+        return {
+          target: '节点移动',
+          changes: [{ field: '参数', to: '缺少或非法的 from / delta（需要 3 个有限数）' }],
+          warning: '参数不完整：本工具不会凭空移动任何对象。请先查节点坐标再调用。',
+        }
+      }
+      const document = documentOf(deps)
+      if (document === undefined) return undefined
+      const joint = findDocumentJoint(document, from)
+      if (joint === undefined) {
+        return {
+          target: `节点 ${formatJointPoint(from)}`,
+          changes: [{ field: '状态', to: '节点不存在（按 1e-6 m 容差没有匹配）' }],
+          warning: '找不到该节点：先用 struct.list_joints 查坐标，不要猜。',
+        }
+      }
+      const counts = jointMoveCounts(joint)
+      return {
+        target: `节点 ${formatJointPoint(joint.point)}`,
+        changes: [
+          { field: '平移', to: formatDelta(delta) },
+          { field: '受影响', to: `${formatMoveCounts(counts)}（${counts.points} 个控制点引用）` },
+        ],
+        impact:
+          `将平移 ${formatMoveCounts(counts)}（Δt = ${formatDelta(delta)}）；` +
+          '一条命令 = 一步撤销；现有求解结果将标记过期',
+        ...(joint.supports.length === 0 && joint.nodalLoads.length === 0
+          ? {}
+          : {
+              warning:
+                `该节点上锚有 ${joint.supports.length} 个支座 / ${joint.nodalLoads.length} 条节点荷载，` +
+                '它们随构件端点一起移动。',
+            }),
+      }
+    },
+    execute(args) {
+      const from = asPoint3(args.from, 'from')
+      const delta = asPoint3(args.delta, 'delta')
+      const document = documentOf(deps)
+      const affectedIds = document === undefined
+        ? []
+        : (findDocumentJoint(document, from)?.members ?? []).map((member) => member.id)
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) =>
+          describeOperation('/api/struct/nodes', { action: 'move', from: [...from], delta: [...delta] }, previous),
+        (analysis) =>
+          nodesRequest(analysis, {
+            action: 'move',
+            from: [...from],
+            delta: [...delta],
+          }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('移动节点被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const counts = value.counts ?? {
+        members: 0,
+        points: 0,
+        links: 0,
+        rigidLinks: 0,
+        isolatedNodes: 0,
+      }
+      return {
+        ...summarize(analysis, session, {
+          changed: changedEntitiesOf(counts),
+          ids: affectedIds,
+          fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+          recorded,
+          note: `已移动节点 ${formatJointPoint(from)} Δ=${formatDelta(delta)}（${formatMoveCounts(counts)}）`,
+        }),
+        counts,
+      }
+    },
+  })
+}
+
+function translateMembersTool(deps: StructEditToolDeps): ToolDescriptor {
+  return defineTool({
+    name: 'struct.translate_members',
+    impact: 'reversible',
+    description:
+      '平移构件：**整体平移用这个**（例如"整个模型向上移动 1 m"）。' +
+      '省略 ids = 整个模型：所有构件几何 + 所有连接 Link 端点 + 所有刚性连接端点 + ' +
+      '所有孤立节点一起加增量；给定 ids = 只平移这些构件的几何，连接与孤立节点不动。' +
+      '一条命令 = 一步撤销；移动后文档新出现零长度构件 / 连接锚点悬空时整条拒绝。' +
+      '**禁止**用逐根 struct.update_member 拼整体平移（那会写出 N 步历史且无法表达逐根不同坐标）。' +
+      '旧求解结果会过期。',
+    parameters: {
+      ids: {
+        type: 'array',
+        items: { type: 'number', integer: true },
+        description:
+          '要平移的构件 id 数组（正整数、非空、不重复）；**省略 = 整个模型**（连接 / 孤立节点一起移动）',
+      },
+      dx: { type: 'number', required: true, description: 'X 向平移量（米）' },
+      dy: { type: 'number', required: true, description: 'Y 向平移量（米）' },
+      dz: { type: 'number', required: true, description: 'Z 向平移量（米；向上为正）' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: { ...EDIT_SUMMARY_FIELDS, ...MOVE_COUNT_FIELDS },
+      },
+      render: (args, value) => [
+        {
+          type: 'text',
+          text:
+            `已平移${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
+            `（${formatMoveCounts(value.counts)}）；${value.note}`,
+        },
+      ],
+    },
+    preview(args) {
+      const delta = [args.dx, args.dy, args.dz]
+      let parsed: Point3
+      try {
+        parsed = asPoint3(delta, 'delta')
+      } catch {
+        return {
+          target: '平移构件',
+          changes: [{ field: '参数', to: '缺少或非法的 dx / dy / dz（需要 3 个有限数）' }],
+          warning: '参数不完整：本工具不会凭空平移任何对象。',
+        }
+      }
+      const document = documentOf(deps)
+      if (document === undefined) return undefined
+      if (args.ids !== undefined && args.ids.length === 0) {
+        return {
+          target: '平移构件',
+          changes: [{ field: 'ids', to: '空数组（省略 ids 才是整个模型）' }],
+          warning: '空 ids 不会平移任何对象：要整体平移请省略 ids。',
+        }
+      }
+      const counts = translateMoveCounts(document, args.ids)
+      const target =
+        args.ids === undefined
+          ? '整个模型'
+          : `构件 ${args.ids.slice(0, 5).map((id) => `#${id}`).join('、')}${args.ids.length > 5 ? ` 等 ${args.ids.length} 个` : ''}`
+      return {
+        target,
+        changes: [
+          { field: '平移', to: formatDelta(parsed) },
+          { field: '受影响', to: `${formatMoveCounts(counts)}（${counts.points} 个控制点引用）` },
+        ],
+        impact:
+          `将平移 ${formatMoveCounts(counts)}（Δt = ${formatDelta(parsed)}）；` +
+          '一条命令 = 一步撤销；现有求解结果将标记过期',
+      }
+    },
+    execute(args) {
+      if (args.ids !== undefined && args.ids.length === 0) {
+        throw new ToolDomainError(
+          'ids 为空数组：它不会平移任何东西。要整体平移请**省略** ids；只平移部分构件请给出正整数 id。',
+        )
+      }
+      const delta = asPoint3([args.dx, args.dy, args.dz], '平移量 delta')
+      const { value, recorded, session } = runEdit(
+        deps,
+        (previous) =>
+          describeOperation(
+            '/api/struct/members',
+            { action: 'translate', ...(args.ids === undefined ? {} : { ids: [...args.ids] }), delta: [...delta] },
+            previous,
+          ),
+        (analysis) =>
+          membersRequest(analysis, {
+            action: 'translate',
+            ...(args.ids === undefined ? {} : { ids: [...args.ids] }),
+            delta: [...delta],
+          }),
+        (result) => issuesText(result.ok ? [] : result.issues),
+      )
+      if (!value.ok) throw new ToolDomainError('平移构件被拒绝。')
+      const analysis = requireAnalysis(deps)
+      const counts = value.counts ?? {
+        members: 0,
+        points: 0,
+        links: 0,
+        rigidLinks: 0,
+        isolatedNodes: 0,
+      }
+      return {
+        ...summarize(analysis, session, {
+          changed: changedEntitiesOf(counts),
+          ids: args.ids === undefined ? [] : [...args.ids],
+          fields: ['points', 'corners', 'vertices', 'positions', 'isolatedNodes'],
+          recorded,
+          note:
+            `已平移${args.ids === undefined ? '整个模型' : ` ${args.ids.length} 个构件`}` +
+            ` Δ=${formatDelta(delta)}（${formatMoveCounts(counts)}）`,
+        }),
+        counts,
+      }
+    },
+  })
+}
+
 /* ────────────────────────────── 荷载编辑 ────────────────────────────── */
 
 function addLoadTool(deps: StructEditToolDeps): ToolDescriptor {
@@ -1000,7 +1427,10 @@ function undoRedoTool(deps: StructEditToolDeps, direction: 'undo' | 'redo'): Too
 export function structEditTools(deps: StructEditToolDeps): readonly ToolDescriptor[] {
   return [
     getMemberTool(deps),
+    listJointsTool(deps),
     listLoadsTool(deps),
+    moveJointTool(deps),
+    translateMembersTool(deps),
     updateMemberTool(deps),
     updateMembersTool(deps),
     deleteMembersTool(deps),
@@ -1015,7 +1445,10 @@ export function structEditTools(deps: StructEditToolDeps): readonly ToolDescript
 /** 工具名清单（宿主登记与验收脚本对账用；顺序与 {@link structEditTools} 相同）。 */
 export const STRUCT_EDIT_TOOL_NAMES = [
   'struct.get_member',
+  'struct.list_joints',
   'struct.list_loads',
+  'struct.move_joint',
+  'struct.translate_members',
   'struct.update_member',
   'struct.update_members',
   'struct.delete_members',

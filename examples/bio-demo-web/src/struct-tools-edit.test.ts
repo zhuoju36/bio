@@ -160,13 +160,16 @@ function undoSteps(harness: Harness): number {
 
 /* ────────────────────────────── 参数 / 只读 ────────────────────────────── */
 
-test('工具表：10 个编辑工具，名字与顺序稳定；两个只读 + 六个可逆 + undo/redo', () => {
+test('工具表：13 个编辑工具，名字与顺序稳定；三个只读 + 八个可逆 + undo/redo', () => {
   const harness = createHarness()
   assert.deepEqual(
     harness.tools.map((tool) => `${tool.name}:${tool.impact}`),
     [
       'struct.get_member:read',
+      'struct.list_joints:read',
       'struct.list_loads:read',
+      'struct.move_joint:reversible',
+      'struct.translate_members:reversible',
       'struct.update_member:reversible',
       'struct.update_members:reversible',
       'struct.delete_members:reversible',
@@ -480,4 +483,234 @@ test('历史共享：工具编辑后 DocumentSession.undoLabel 与 HTTP 撤销�
   assert.equal(attempt.ok, true)
   if (attempt.ok) assert.equal(attempt.label, '修改构件 B1（#1）的名称')
   assert.equal(harness.workbench.document().members[0]?.name, 'B1')
+})
+
+/* ────────────────────── 几何移动工具（P7.5） ────────────────────── */
+
+test('工具 schema：move_joint / translate_members / list_joints 的必填参数与影响面正确', () => {
+  const harness = createHarness()
+  const move = toolNamed(harness, 'struct.move_joint')
+  const translate = toolNamed(harness, 'struct.translate_members')
+  const list = toolNamed(harness, 'struct.list_joints')
+
+  assert.equal(move.impact, 'reversible')
+  assert.equal(translate.impact, 'reversible')
+  assert.equal(list.impact, 'read')
+  // 项目 schema 用属性上的 `required: true`：客户端按它拦空参调用。
+  assert.equal(move.parameters['from']?.required, true)
+  assert.equal(move.parameters['delta']?.required, true)
+  assert.equal(translate.parameters['dx']?.required, true)
+  assert.equal(translate.parameters['dy']?.required, true)
+  assert.equal(translate.parameters['dz']?.required, true)
+  assert.notEqual(translate.parameters['ids']?.required, true, 'ids 省略 = 整个模型')
+  assert.match(move.description, /节点/)
+  assert.match(move.description, /坐标簇/)
+  assert.match(move.description, /struct\.list_joints/)
+  assert.doesNotMatch(move.description, /结点/)
+  assert.match(translate.description, /整体平移/)
+  assert.match(translate.description, /省略 ids/)
+})
+
+test('preview：translate_members 省略 ids 给出"将平移 N 个构件、…"的可读摘要', () => {
+  const harness = createHarness()
+  const preview = toolNamed(harness, 'struct.translate_members').preview?.({
+    dx: 0,
+    dy: 0,
+    dz: 1,
+  })
+  assert.ok(preview)
+  assert.equal(preview.target, '整个模型')
+  assert.match(preview.impact ?? '', /2 个构件/)
+  assert.match(preview.impact ?? '', /一步撤销/)
+  assert.match(preview.impact ?? '', /过期/)
+  assert.ok(preview.changes?.some((change) => change.field === '平移'))
+})
+
+test('preview：move_joint 给出节点坐标与受影响对象；不存在的节点明确警告', () => {
+  const harness = createHarness()
+  const tool = toolNamed(harness, 'struct.move_joint')
+  const preview = tool.preview?.({ from: [0, 0, 0], delta: [0, 0, 1] })
+  assert.ok(preview)
+  assert.match(preview.target ?? '', /节点 \(0, 0, 0\)/)
+  assert.match(preview.impact ?? '', /1 个构件/)
+  const missing = tool.preview?.({ from: [1, 2, 3], delta: [0, 0, 1] })
+  assert.ok(missing)
+  assert.match(missing.warning ?? '', /struct\.list_joints/)
+})
+
+test('list_joints：列出节点坐标 + 引用对象，分页与上限生效', async () => {
+  const harness = createHarness()
+  const all = await call(harness, 'struct.list_joints')
+  assert.equal(all.ok, true, all.ok ? '' : all.error)
+  if (!all.ok) return
+  assert.equal(all.value['total'], 4, '两根梁共 4 个端点')
+  assert.equal(all.value['returned'], 4)
+  const joints = all.value['joints'] as Array<Record<string, unknown>>
+  assert.deepEqual(joints[0]?.['point'], [0, 0, 0])
+  const members = joints[0]?.['members'] as Array<Record<string, unknown>>
+  assert.equal(members[0]?.['id'], 1)
+  assert.deepEqual(members[0]?.['ends'], ['i'])
+
+  const page = await call(harness, 'struct.list_joints', { limit: 2, offset: 2 })
+  assert.equal(page.ok, true, page.ok ? '' : page.error)
+  if (!page.ok) return
+  assert.equal(page.value['returned'], 2)
+  assert.equal(page.value['offset'], 2)
+  assert.equal((page.value['joints'] as unknown[]).length, 2)
+})
+
+test('list_joints：支座 / 结点荷载按构件端点归到节点（AI 移动前能看到锚了什么）', async () => {
+  const document = baseDocument()
+  const withAnchors: ProjectDocument = {
+    ...document,
+    supports: [
+      {
+        id: 3,
+        target: { kind: 'member-end', member: 1, end: 'i' },
+        preset: 'fixed' as const,
+      },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '恒载',
+        kind: 'dead',
+        loads: [{ kind: 'nodal', member: 1, end: 'j', components: { fz: -1000 } }],
+      },
+    ],
+  }
+  const harness = createHarness(withAnchors)
+  const result = await call(harness, 'struct.list_joints')
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (!result.ok) return
+  const joints = result.value['joints'] as Array<Record<string, unknown>>
+  const start = joints.find((joint) => JSON.stringify(joint['point']) === JSON.stringify([0, 0, 0]))
+  assert.ok(start)
+  assert.equal((start['supports'] as unknown[]).length, 1)
+  const end = joints.find((joint) => JSON.stringify(joint['point']) === JSON.stringify([6, 0, 0]))
+  assert.ok(end)
+  assert.equal((end['nodalLoads'] as unknown[]).length, 1)
+})
+
+test('execute：translate_members dz=1 整体平移、一步撤销、结果过期', async () => {
+  const harness = createHarness()
+  const result = await call(harness, 'struct.translate_members', { dx: 0, dy: 0, dz: 1 })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result))
+  if (!result.ok) return
+  assert.deepEqual(result.value['counts'], {
+    members: 2,
+    points: 4,
+    links: 0,
+    rigidLinks: 0,
+    isolatedNodes: 0,
+  })
+  assert.equal(result.value['recorded'], true)
+  assert.match(String(result.value['note']), /已记 1 步历史/)
+  assert.equal(undoSteps(harness), 1)
+  assert.equal(harness.session.historyState().undoLabel, '整体平移模型')
+  const document = harness.workbench.document()
+  assert.deepEqual(document.members[0]?.points, [
+    [0, 0, 1],
+    [6, 0, 1],
+  ])
+  assert.deepEqual(document.members[1]?.points, [
+    [0, 4, 1],
+    [6, 4, 1],
+  ])
+})
+
+test('execute：move_joint 移动共享节点时同时改多根构件，历史标签可读', async () => {
+  const document = baseDocument()
+  const shared: ProjectDocument = {
+    ...document,
+    members: [
+      document.members[0] as ProjectDocument['members'][number],
+      {
+        id: 2,
+        kind: 'frame',
+        name: 'B2',
+        sectionId: SECTION_1.id,
+        materialId: C30.id,
+        points: [
+          [6, 0, 0],
+          [6, 0, 4],
+        ],
+      },
+    ],
+    nextId: 11,
+  }
+  const harness = createHarness(shared)
+  const result = await call(harness, 'struct.move_joint', {
+    from: [6, 0, 0],
+    delta: [0, 0, 1],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  if (!result.ok) return
+  assert.deepEqual(result.value['counts'], {
+    members: 2,
+    points: 2,
+    links: 0,
+    rigidLinks: 0,
+    isolatedNodes: 0,
+  })
+  const moved = harness.workbench.document()
+  assert.deepEqual(moved.members[0]?.points[1], [6, 0, 1])
+  assert.deepEqual(moved.members[1]?.points[0], [6, 0, 1])
+  assert.match(harness.session.historyState().undoLabel ?? '', /移动节点 \(6, 0, 0\)/)
+})
+
+test('execute：ids 只平移指定构件；空 ids / 未知节点 / 未知构件都显式失败', async () => {
+  const harness = createHarness()
+  const subset = await call(harness, 'struct.translate_members', {
+    ids: [1],
+    dx: 0,
+    dy: 0,
+    dz: 2,
+  })
+  assert.equal(subset.ok, true, subset.ok ? '' : subset.error)
+  const document = harness.workbench.document()
+  assert.deepEqual(document.members[0]?.points, [
+    [0, 0, 2],
+    [6, 0, 2],
+  ])
+  assert.deepEqual(document.members[1]?.points, [
+    [0, 4, 0],
+    [6, 4, 0],
+  ])
+
+  const empty = await call(harness, 'struct.translate_members', {
+    ids: [],
+    dx: 0,
+    dy: 0,
+    dz: 1,
+  })
+  assert.equal(empty.ok, false)
+  if (!empty.ok) assert.match(empty.error, /省略/)
+
+  const missingJoint = await call(harness, 'struct.move_joint', {
+    from: [9, 9, 9],
+    delta: [0, 0, 1],
+  })
+  assert.equal(missingJoint.ok, false)
+  if (!missingJoint.ok) assert.match(missingJoint.error, /struct\.list_joints/)
+
+  const missingMember = await call(harness, 'struct.translate_members', {
+    ids: [99],
+    dx: 0,
+    dy: 0,
+    dz: 1,
+  })
+  assert.equal(missingMember.ok, false)
+  if (!missingMember.ok) assert.match(missingMember.error, /不存在的构件 99/)
+})
+
+test('锁定：几何移动工具被拒，list_joints 只读仍可用', async () => {
+  const harness = createHarness()
+  harness.session.setLocked(true)
+  const move = await call(harness, 'struct.move_joint', { from: [0, 0, 0], delta: [0, 0, 1] })
+  assert.equal(move.ok, false)
+  if (!move.ok) assert.match(move.error, /已锁定/)
+  const list = await call(harness, 'struct.list_joints', { limit: 1 })
+  assert.equal(list.ok, true)
+  harness.session.setLocked(false)
 })

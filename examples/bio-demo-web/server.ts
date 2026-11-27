@@ -1103,6 +1103,72 @@ async function handleRequest(
     }
 
     /**
+     * 提案预览（P7.5）：`POST /api/tools/preview { name, arguments }`。
+     *
+     * 只读：调用工具的 `preview(args)` 拿"会改什么"（目标 / 逐项变更 / 影响文案），
+     * **不执行工具、不写文档、不占撤销步**。确认闸门在这里不适用——预览本身没有
+     * 副作用；它只借用 `resolveToolCall` 的工具存在性 / 能力 / 参数形状校验。
+     * 没有声明 preview 的工具返回 `preview:null`，客户端退化为按参数罗列。
+     */
+    if (url.pathname === '/api/tools/preview') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/tools/preview 只接受 POST（请求体 {"name":"…","arguments":{}}）。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'invalid-json',
+            message: '请求体不是合法 JSON；需要 {"name":"struct.translate_members","arguments":{}}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const base = isRecord(payload) ? payload : {}
+      // 预览不是执行：`confirmed:true` 只用于绕过"变更类必须先确认"这道闸门，
+      // 让只读的 preview 能拿到参数；工具的执行体不会被调用。
+      const resolved = resolveToolCall({ ...base, confirmed: true }, host.bio.tools.list(), capabilities)
+      if (!resolved.ok) {
+        json(response, resolved.status, {
+          error: {
+            code: resolved.code,
+            message: resolved.message,
+            ...(resolved.field === undefined ? {} : { field: resolved.field }),
+          },
+        })
+        return
+      }
+      if (resolved.tool.preview === undefined) {
+        json(response, 200, { ok: true, name: resolved.name, preview: null })
+        return
+      }
+      let preview: unknown
+      try {
+        preview = resolved.tool.preview(resolved.args) ?? null
+      } catch (error) {
+        json(response, 200, {
+          ok: false,
+          name: resolved.name,
+          error: { code: 'preview-failed', message: error instanceof Error ? error.message : String(error) },
+        })
+        return
+      }
+      json(response, 200, { ok: true, name: resolved.name, preview })
+      return
+    }
+
+    /**
      * 工作区根目录注册表：`GET` 读快照，`POST` 做 add / update / remove。
      *
      * 根是**服务端权威**：设置页只表达"想做什么"，路径合法性、重复 canonical
