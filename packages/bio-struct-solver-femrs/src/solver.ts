@@ -14,7 +14,9 @@ import {
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
   MAX_TIME_SERIES_POINTS,
+  MEMBRANE4_COROTATIONAL_ELEMENT_TYPE,
   MEMBRANE4_ELEMENT_TYPE,
+  PLATE4_COROTATIONAL_ELEMENT_TYPE,
   PLATE4_ELEMENT_TYPE,
   PRINCIPAL_ANGLE_TOLERANCE,
   SHELL3_ELEMENT_TYPE,
@@ -33,6 +35,12 @@ import {
   projectPrincipalMoments,
   projectShearAreas,
   sectionAxesProblem,
+  isCorotationalPlateMembraneElementType,
+  isLinearPlateMembraneElementType,
+  isMembrane4CorotationalElementType,
+  isMembrane4ElementType,
+  isPlate4CorotationalElementType,
+  isPlate4ElementType,
   isPlateMembraneElementType,
   isQuadSurfaceElementType,
   isShell3ElementType,
@@ -59,6 +67,7 @@ import type {
   AnalysisOptions,
   AnalysisType,
   ArcLengthOutcome,
+  AutoLocalAxis,
   BucklingOutcome,
   CaseMassSource,
   CaseOutcome,
@@ -170,6 +179,8 @@ export const FEMRS_SUPPORTED_TYPES = [
   SHELL4_COROTATIONAL_ELEMENT_TYPE.id,
   PLATE4_ELEMENT_TYPE.id,
   MEMBRANE4_ELEMENT_TYPE.id,
+  PLATE4_COROTATIONAL_ELEMENT_TYPE.id,
+  MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id,
   HEX8_ELEMENT_TYPE.id,
   HEX8_TL_ELEMENT_TYPE.id,
   TET4_ELEMENT_TYPE.id,
@@ -585,6 +596,38 @@ function nodeAxesUnsupportedError(node: number, pathName: string): Error {
 }
 
 /**
+ * 纯板 / 纯膜 + 结点局部坐标轴（`Support.axes`）的**互斥门禁**（P4.2）。
+ *
+ * 倾斜纯板 / 纯膜的结点局部基由内核按面法向**自动生成**；用户 `setNodeAxes`
+ * 也在改变同一批结点的自由度基。内核遇到"自动基 + 用户基"同时存在会报
+ * `NOT_IMPLEMENTED`，绝不静默选择其中一套。
+ *
+ * 适配层在装配前给出点名消息（内核文案只说结点/单元号，用户不知道是哪条业务
+ * 规则），判据与内核一致：只要模型里有纯板 / 纯膜、且任一约束带 axes 就拒绝。
+ * 替代方案：去掉 axes（把斜向约束分解到全局分量），或把该面改成 shell。
+ */
+function assertNoPlateMembraneNodeAxes(
+  model: { readonly elements: readonly AnalysisElement[]; readonly restraints?: readonly Restraint[] },
+  pathLabel: string,
+): void {
+  if (!model.elements.some((element) => isPlateMembraneElementType(element.type))) return
+  const axesRestraints = (model.restraints ?? []).filter(
+    (restraint) => restraint.axes !== undefined,
+  )
+  if (axesRestraints.length === 0) return
+  const nodes = axesRestraints.map((restraint) => restraint.node)
+  throw new Error(
+    `plate-membrane-restraint-axes-unsupported: ${pathLabel} 的模型同时含纯板 / 纯膜与` +
+      `结点局部坐标轴（支座结点 ${nodes.join('、')} 的 axes）：` +
+      '内核自动局部基与用户结点局部轴互斥；请去掉 axes 或改用 shell。' +
+      '倾斜纯板 / 纯膜的结点局部基由内核按面法向自动生成（无需输入、结果里以 ' +
+      'autoLocalAxes 透出），用户 axes 会与它冲突（内核报 NOT_IMPLEMENTED，' +
+      '不会静默覆盖任意一套）。需要斜向支座时请把方向分解到全局分量，' +
+      '或把该面改成 shell（完整壳支持倾斜面、且不与自动基冲突）。适配层不会静默忽略 axes。',
+  )
+}
+
+/**
  * 老 WASM 产物缺少 `setNodeAxes` 导出时的统一错误。
  *
  * 这是"内核产物过旧"的唯一可操作提示：不重建产物就无法把轴交给内核，而按全局轴
@@ -667,37 +710,53 @@ function nodeAxesPathNameOfCase(loadCase: AnalysisCase): string | undefined {
 }
 
 /**
- * 纯板 / 纯膜的**分析路径门禁**（ADR-0029 §2.6）。
+ * 纯板 / 纯膜的**分析路径门禁**（ADR-0029 §2.6 / P4.2）。
  *
- * P4.1 只承诺线性静力 + 模态。下面的入口需要共旋板 / 膜（非线性 / 弧长）、
- * 几何刚度（P-Δ / 屈曲）或动力基准（时程 / 反应谱），内核的纯板 / 纯膜没有
- * 这些能力：`solveNonlinear` / `solveBuckling` / `solveTransient` 对它们报
- * `NOT_IMPLEMENTED`。适配层先拒绝，错误文案点名**单元、路径、替代方案**，
- * 而不是把一条内核通用错误抛给用户。
+ * 可用路径只有两条：`linear` / `modal`（线性 `plate4` / `membrane4`）与
+ * `nonlinear-static` / `arc-length`（共旋 `plate4-corotational` /
+ * `membrane4-corotational`）。这里按**本次工况的分析类型**分两段判：
+ *
+ *  - 非线性 / 弧长：**线性**纯板膜显式拒绝（内核 ensure_no_linear_plate_or_membrane）；
+ *  - 其余（P-Δ / 屈曲 / 时程 / 反应谱 / 施工阶段 / pushover）：所有纯板膜都拒绝
+ *    （没有几何刚度 / 动力基准 / 阶段安装构形）。
  *
  * 放在 `#solveOneCase` 的入口而不是各 `#solve*` 里：所有路径都经过这里，
  * 少一处漏加就会变成"某条路径静默按线性算"。
  */
 function assertNoPlateMembraneForPath(
   model: { readonly elements: readonly AnalysisElement[] },
+  analysisType: string,
   pathLabel: string,
 ): void {
   const surfaces = model.elements.filter((element) =>
     isPlateMembraneElementType(element.type),
   )
   if (surfaces.length === 0) return
-  const sample = surfaces
-    .slice(0, 5)
-    .map((element) => `${element.id}（${element.type}）`)
-    .join('、')
-  const more = surfaces.length > 5 ? ` 等 ${surfaces.length} 个` : ''
+  const sampleOf = (elements: readonly AnalysisElement[]): string =>
+    elements
+      .slice(0, 5)
+      .map((element) => `${element.id}（${element.type}）`)
+      .join('、') + (elements.length > 5 ? ` 等 ${elements.length} 个` : '')
+
+  const nonlinearPath = analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+  if (nonlinearPath) {
+    const linear = surfaces.filter((element) => isLinearPlateMembraneElementType(element.type))
+    if (linear.length === 0) return
+    throw new Error(
+      `[NOT_IMPLEMENTED] ${pathLabel} 对**线性**纯板 / 纯膜显式拒绝：模型里有 ` +
+        `${sampleOf(linear)}。线性 plate4 / membrane4 只有小位移刚度，` +
+        '内核在这两条路径上只接受共旋版（plate4-corotational / membrane4-corotational）。' +
+        '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
+        '请改用共旋版本（派生层会按分析类型自动选型），或把工况改成 linear-static / modal。',
+    )
+  }
   throw new Error(
-    `[NOT_IMPLEMENTED] ${pathLabel} 对纯板 / 纯膜显式拒绝：模型里有 ${sample}${more}。` +
-      'P4.1 的 plate4 / membrane4 只支持**线性静力与模态**——纯板没有膜刚度、' +
-      '纯膜没有弯曲刚度；非线性 / 弧长需要共旋板 / 膜，P-Δ / 屈曲需要几何刚度，' +
-      '时程 / 反应谱没有板 / 膜动力基准（均归 P4.2）。' +
-      '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-      '请改用 linear-static / modal 分析，或把这些面的行为改回 shell。',
+    `[NOT_IMPLEMENTED] ${pathLabel} 对纯板 / 纯膜显式拒绝：模型里有 ${sampleOf(surfaces)}。` +
+      '纯板 / 纯膜只支持 **线性静力 / 模态**（线性 plate4 / membrane4）与 ' +
+      '**非线性静力 / 弧长**（共旋 plate4-corotational / membrane4-corotational）。' +
+      'P-Δ / 屈曲没有纯板膜的几何刚度入口（需要面内预应力请用 shell4；共旋版的几何刚度' +
+      '已含在一致切线里，用增量加载代替线性屈曲）；时程 / 反应谱 / 施工阶段没有板膜装配路径。' +
+      '请改用上述路径，或把相关面的行为改回 shell。',
   )
 }
 
@@ -970,6 +1029,10 @@ export class FemrsSolver implements StructSolverService {
     // 校验 / 适配层都读它，不在各处另写清单。
     this.#types.register(PLATE4_ELEMENT_TYPE)
     this.#types.register(MEMBRANE4_ELEMENT_TYPE)
+    // P4.2 共旋纯板 / 纯膜：与线性版同一套 props / 分量语义，只在
+    // nonlinear-static / arc-length 下使用（路径门禁在 #solveOneCase / #buildGeometry）。
+    this.#types.register(PLATE4_COROTATIONAL_ELEMENT_TYPE)
+    this.#types.register(MEMBRANE4_COROTATIONAL_ELEMENT_TYPE)
     // P5.1 实体单元（hex8 / tet4）：能力声明只有一份（契约包）。没有分布荷载
     // 分量（loadComponents = 0），IR 校验据此拒绝任何 ElementLoad。
     this.#types.register(HEX8_ELEMENT_TYPE)
@@ -1130,6 +1193,9 @@ export class FemrsSolver implements StructSolverService {
     // 实体 + 结点局部轴互斥：必须在内核装配前拒绝，否则内核会把一条
     // "P4.1 纯板/纯膜"的文案抛给实体模型的用户。
     assertNoSolidNodeAxes(model, '分析')
+    // 纯板 / 纯膜 + 结点局部轴互斥（P4.2）：倾斜面的自动局部基与 setNodeAxes
+    // 会互相覆盖；在内核装配前给出可操作消息。
+    assertNoPlateMembraneNodeAxes(model, '分析')
     // 先算哈希：IR 里若混入 Map/Date/类实例，立刻失败，而不是算完才发现。
     const inputHash = hashAnalysisModel(model)
     const module = await this.#load()
@@ -1159,7 +1225,7 @@ export class FemrsSolver implements StructSolverService {
    */
   #solveOneCase(module: FemrsModule, view: CaseSolveView): CaseOutcome {
     if (view.analysisType !== 'linear' && view.analysisType !== 'modal') {
-      assertNoPlateMembraneForPath(view, `分析类型 ${view.analysisType}`)
+      assertNoPlateMembraneForPath(view, view.analysisType, `分析类型 ${view.analysisType}`)
     }
     // 实体门禁对**所有**分析类型都要跑：linear 全放行、nonlinear/arc-length 只放行
     // hex8-tl、modal 只放行线性实体、其余一律拒绝。
@@ -1299,7 +1365,7 @@ export class FemrsSolver implements StructSolverService {
     // 全局轴模型算）。在任何内核调用 / 阶段模型构造之前就拒绝，并点名结点。
     assertNoNodeAxes(fullModel, '施工阶段（staged-construction，solveStaged）')
     // P4.1：纯板 / 纯膜的阶段化没有内核入口，显式拒绝（不能按线性阶段凑合）。
-    assertNoPlateMembraneForPath(fullModel, '施工阶段（staged-construction）')
+    assertNoPlateMembraneForPath(fullModel, 'staged-construction', '施工阶段（staged-construction）')
     // 三角壳同理（阶段自重按密度装配，而 addShell3 没有 density 参数）。
     assertNoShell3ForPath(fullModel, '施工阶段（staged-construction）')
     // 刚性连接（MPC）在阶段建模器里没有入口：内核 StagedFemModel 只接受
@@ -3324,6 +3390,8 @@ export class FemrsSolver implements StructSolverService {
       model.elements.every((element) => gravityFilter.has(element.id))
     // 非空才写（见返回对象里的说明）。
     const autoConstrained = autoConstrainedOf(result)
+    // 倾斜面自动局部基（P4.2）：轴对齐模型为空 → 不写键，旧结果序列化逐位不变。
+    const autoLocalAxes = autoLocalAxesOf(result)
     // 实体应力恢复（P5.2）：模型没有实体时**不调用、不写键**，既有模型的结果
     // 对象逐位不变；有线性实体而 wasm 缺 `solidStresses` 时显式失败；
     // hex8-tl 没有应力恢复 → 写 `solidStressesSkipped`（不是应力零）。
@@ -3342,6 +3410,7 @@ export class FemrsSolver implements StructSolverService {
       // 避免给既有 shell/frame 结果平白增加一个空键、干扰逐位回归。
       // 非空时 UI 必须提示，不能静默。
       ...(autoConstrained === undefined ? {} : { autoConstrained }),
+      ...(autoLocalAxes === undefined ? {} : { autoLocalAxes }),
       ...(solidStressResult?.stresses === undefined
         ? {}
         : { solidStresses: solidStressResult.stresses }),
@@ -3981,17 +4050,25 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
       if (isPlateMembraneElementType(element.type)) {
-        // P4.1 纯板 / 纯膜：与壳共用同一套 props（E/ν/t）与几何（4 个角点），
-        // 但内核入口与荷载能力不同：
-        //  - plate4：只有法向压力（pressure），面内牵引无传力路径；
-        //  - membrane4：只有面内牵引（setShellMembraneLoad），没有压力参数。
-        // 这里先挡路径：非线性 / 弧长等入口会在 `#solveOneCase` 前置拒绝，
-        // 但 `#buildGeometry` 也被其它路径（如模态内部）复用，兜一层更安全。
-        if (mode !== 'linear') {
+        // P4.1 线性 / P4.2 共旋纯板 / 纯膜：与壳共用同一套 props（E/ν/t）与几何
+        // （4 个角点），但内核入口与荷载能力不同：
+        //  - plate：只有法向压力（pressure），面内牵引无传力路径；
+        //  - membrane：只有面内牵引（setShellMembraneLoad），没有压力参数；
+        //  - 线性版只能进 linear 装配，共旋版只能进 nonlinear 装配。
+        const corotational = isCorotationalPlateMembraneElementType(element.type)
+        if (corotational && mode !== 'nonlinear') {
           throw new Error(
-            `[NOT_IMPLEMENTED] 单元 ${element.id} 是纯板/纯膜（${element.type}），` +
-              '不能进入非线性装配：P4.1 的纯板/纯膜只有小位移线性刚度，' +
-              '非线性 / 弧长需要共旋板/膜（P4.2）。请改用线性静力 / 模态。',
+            `单元 ${element.id} 是共旋纯板 / 纯膜（${element.type}），但本次分析不是 ` +
+              'nonlinear-static / arc-length：共旋版只有几何非线性语义（共旋切线只对 ' +
+              'Newton 大位移路径有意义；模态没有共旋一致质量）。' +
+              '请把分析类型改为 nonlinear-static / arc-length，或把该单元派生回线性 plate4 / membrane4。',
+          )
+        }
+        if (!corotational && mode !== 'linear') {
+          throw new Error(
+            `[NOT_IMPLEMENTED] 单元 ${element.id} 是线性纯板/纯膜（${element.type}），` +
+              '不能进入非线性装配：线性版只有小位移刚度，非线性 / 弧长需要共旋板/膜。' +
+              '请改用共旋版本，或用线性静力 / 模态求解。',
           )
         }
         const [n1, n2, n3, n4] = element.nodes
@@ -4006,26 +4083,78 @@ export class FemrsSolver implements StructSolverService {
         const surfaceLoad = shellSurfaceLoads.get(element.id)
         const nodes: [number, number, number, number] = [n1, n2, n3, n4]
         const pressure = surfaceLoad?.q3
-        const isPlate = element.type === PLATE4_ELEMENT_TYPE.id
-        if (isPlate) {
+        if (isPlate4ElementType(element.type) || isPlate4CorotationalElementType(element.type)) {
           if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
             throw new Error(
-              `surface-load-plate-in-plane-unsupported: 单元 ${element.id} 是纯板（plate4），` +
+              `surface-load-plate-in-plane-unsupported: 单元 ${element.id} 是纯板（${element.type}），` +
                 `但本工况有非零面内牵引 q1=${surfaceLoad.q1}、q2=${surfaceLoad.q2} N/m²：` +
                 '纯板没有膜刚度，面内牵引没有传力路径。IR 校验本应拦下；' +
                 '请把该面的行为改成 shell / membrane，或删除面内分量。',
             )
           }
-          const addPlate4 = femrsModel.addPlate4
-          if (typeof addPlate4 !== 'function') {
-            throw new Error(
-              `单元 ${element.id} 是纯板（plate4），但当前 femrs WASM 产物没有 ` +
-                '`addPlate4` 入口。请升级并重建 femrs 的 WASM 产物（P4.1 需要 ' +
-                '`addPlate4(id, nodes, E, nu, t, density, pressure?)`）。' +
-                '不会静默改用 shell4——那会把"无膜刚度"算成"有膜刚度"。',
+          if (corotational) {
+            const addCorotational = femrsModel.addPlate4Corotational
+            if (typeof addCorotational !== 'function') {
+              throw new Error(
+                `单元 ${element.id} 是共旋纯板（${element.type}），但当前 femrs WASM 产物没有 ` +
+                  '`addPlate4Corotational` 入口。请升级并重建 femrs 的 WASM 产物（P4.2 需要 ' +
+                  '`addPlate4Corotational(id, nodes, E, nu, t, density, pressure?)`）。' +
+                  '不会静默改用线性 plate4——那会把大位移结果算成小位移解。',
+              )
+            }
+            addCorotational.call(
+              femrsModel,
+              element.id,
+              nodes,
+              props.E,
+              props.nu,
+              props.thickness,
+              density,
+              pressure === 0 ? undefined : pressure,
+            )
+          } else {
+            const addPlate4 = femrsModel.addPlate4
+            if (typeof addPlate4 !== 'function') {
+              throw new Error(
+                `单元 ${element.id} 是纯板（plate4），但当前 femrs WASM 产物没有 ` +
+                  '`addPlate4` 入口。请升级并重建 femrs 的 WASM 产物（P4.1 需要 ' +
+                  '`addPlate4(id, nodes, E, nu, t, density, pressure?)`）。' +
+                  '不会静默改用 shell4——那会把"无膜刚度"算成"有膜刚度"。',
+              )
+            }
+            addPlate4.call(
+              femrsModel,
+              element.id,
+              nodes,
+              props.E,
+              props.nu,
+              props.thickness,
+              density,
+              pressure === 0 ? undefined : pressure,
             )
           }
-          addPlate4.call(
+          continue
+        }
+        // 纯膜：没有 pressure 参数，法向压力必须显式拒绝。
+        if (pressure !== undefined && pressure !== 0) {
+          throw new Error(
+            `surface-load-membrane-normal-unsupported: 单元 ${element.id} 是纯膜（${element.type}），` +
+              `但本工况有非零法向压力 q3=${pressure} N/m²：纯膜没有弯曲刚度，` +
+              '法向压力没有传力路径。IR 校验本应拦下；请把该面的行为改成 shell / plate，' +
+              '或删除法向分量。',
+          )
+        }
+        if (corotational) {
+          const addCorotational = femrsModel.addMembrane4Corotational
+          if (typeof addCorotational !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 是共旋纯膜（${element.type}），但当前 femrs WASM 产物没有 ` +
+                '`addMembrane4Corotational` 入口。请升级并重建 femrs 的 WASM 产物（P4.2 需要 ' +
+                '`addMembrane4Corotational(id, nodes, E, nu, t, density)`）。' +
+                '不会静默改用线性 membrane4——那会把大位移结果算成小位移解。',
+            )
+          }
+          addCorotational.call(
             femrsModel,
             element.id,
             nodes,
@@ -4033,42 +4162,32 @@ export class FemrsSolver implements StructSolverService {
             props.nu,
             props.thickness,
             density,
-            pressure === 0 ? undefined : pressure,
           )
-          continue
-        }
-        // 纯膜：没有 pressure 参数，法向压力必须显式拒绝。
-        if (pressure !== undefined && pressure !== 0) {
-          throw new Error(
-            `surface-load-membrane-normal-unsupported: 单元 ${element.id} 是纯膜（membrane4），` +
-              `但本工况有非零法向压力 q3=${pressure} N/m²：纯膜没有弯曲刚度，` +
-              '法向压力没有传力路径。IR 校验本应拦下；请把该面的行为改成 shell / plate，' +
-              '或删除法向分量。',
+        } else {
+          const addMembrane4 = femrsModel.addMembrane4
+          if (typeof addMembrane4 !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 是纯膜（membrane4），但当前 femrs WASM 产物没有 ` +
+                '`addMembrane4` 入口。请升级并重建 femrs 的 WASM 产物（P4.1 需要 ' +
+                '`addMembrane4(id, nodes, E, nu, t, density)`）。' +
+                '不会静默改用 shell4——那会把"无弯曲刚度"算成"有弯曲刚度"。',
+            )
+          }
+          addMembrane4.call(
+            femrsModel,
+            element.id,
+            nodes,
+            props.E,
+            props.nu,
+            props.thickness,
+            density,
           )
         }
-        const addMembrane4 = femrsModel.addMembrane4
-        if (typeof addMembrane4 !== 'function') {
-          throw new Error(
-            `单元 ${element.id} 是纯膜（membrane4），但当前 femrs WASM 产物没有 ` +
-              '`addMembrane4` 入口。请升级并重建 femrs 的 WASM 产物（P4.1 需要 ' +
-              '`addMembrane4(id, nodes, E, nu, t, density)`）。' +
-              '不会静默改用 shell4——那会把"无弯曲刚度"算成"有弯曲刚度"。',
-          )
-        }
-        addMembrane4.call(
-          femrsModel,
-          element.id,
-          nodes,
-          props.E,
-          props.nu,
-          props.thickness,
-          density,
-        )
         if (surfaceLoad !== undefined && (surfaceLoad.q1 !== 0 || surfaceLoad.q2 !== 0)) {
           const setMembraneLoad = femrsModel.setShellMembraneLoad
           if (typeof setMembraneLoad !== 'function') {
             throw new Error(
-              `单元 ${element.id}（membrane4）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
+              `单元 ${element.id}（${element.type}）有面内牵引荷载（q1=${surfaceLoad.q1}、` +
                 `q2=${surfaceLoad.q2} N/m²），但当前 femrs 产物没有 ` +
                 '`setShellMembraneLoad` 入口。请升级并重建 femrs 的 WASM 产物。',
             )
@@ -4994,6 +5113,20 @@ export class FemrsSolver implements StructSolverService {
           `solid-temperature-unsupported: 单元 ${thermal.element} 是几何非线性实体` +
             `（${element.type}）：内核 setSolidTemperature 只覆盖线性 hex8 / tet4，` +
             'hex8-tl 没有温度自由应变。请改用 linear 分析施加温度，或从该工况删除温度荷载。',
+        )
+      }
+
+      if (isCorotationalPlateMembraneElementType(element.type)) {
+        // P4.2 共旋板 / 膜**没有**温度入口（内核 setElementTemperature 报
+        // NOT_IMPLEMENTED）。派生层与 IR 校验本应拦下；这里再兜一层，因为
+        // `solve` 不是唯一入口、IR 也可能来自外部拼装。
+        throw new Error(
+          `temperature-plate-membrane-corotational-unsupported: 单元 ${thermal.element} 是共旋` +
+            `纯板 / 纯膜（${element.type}），但**共旋版温度未实现**：` +
+            '内核 setElementTemperature 对共旋板 / 膜显式报 NOT_IMPLEMENTED' +
+            '（温度自由应变在当前构形下的客观性未实现）。' +
+            '请改用 linear 分析施加温度（该面会派生线性 plate4 / membrane4），' +
+            '或从该工况删除温度荷载。不会静默按"没有温度"求解。',
         )
       }
 
@@ -5928,9 +6061,73 @@ function autoConstrainedOf(result: {
   return list.length === 0 ? undefined : list
 }
 
+/**
+ * 内核结果的**自动结点局部基** → 契约的 `readonly AutoLocalAxis[]`（P4.2）。
+ *
+ * 内核把倾斜纯板 / 纯膜的结点基导出成两个平行数组：
+ * `autoLocalAxisNodes`（结点号）与 `autoLocalAxes`（每结点 9 个、行主序 e1/e2/e3）。
+ * 契约把两者合并成逐结点对象：分开传两个数组会让消费方有机会用错下标对齐。
+ *
+ * - **缺省 / 空** → `undefined`：轴对齐模型不生成基，既有 shell/frame 结果
+ *   序列化逐位不变（与 `autoConstrained` 同一省略规则）；
+ * - 形状不一致（长度不是 9×结点数 / 含非有限值 / 结点号非法或重复）→ **显式失败**：
+ *   把一组错位的基交给 UI 会标错结点与分量，比不显示更糟。
+ */
+function autoLocalAxesOf(result: {
+  readonly autoLocalAxes?: Float64Array
+  readonly autoLocalAxisNodes?: Uint32Array
+}): readonly AutoLocalAxis[] | undefined {
+  const rawAxes: unknown = result.autoLocalAxes
+  const rawNodes: unknown = result.autoLocalAxisNodes
+  if (rawAxes === undefined && rawNodes === undefined) return undefined
+  if (!Array.isArray(rawAxes) && !(rawAxes instanceof Float64Array)) {
+    throw new Error(
+      'femrs 结果的 autoLocalAxes 不是 Float64Array / 普通数组：无法把自动结点局部基交给诊断层。',
+    )
+  }
+  if (!Array.isArray(rawNodes) && !(rawNodes instanceof Uint32Array)) {
+    throw new Error(
+      'femrs 结果的 autoLocalAxisNodes 不是 Uint32Array / 普通数组：无法把自动局部基对应到结点。',
+    )
+  }
+  const axes = Array.from(rawAxes)
+  const nodes = Array.from(rawNodes)
+  if (nodes.length === 0 && axes.length === 0) return undefined
+  if (axes.length !== nodes.length * 9) {
+    throw new Error(
+      `femrs 结果的自动局部基长度不一致：autoLocalAxisNodes 有 ${nodes.length} 个结点，` +
+        `autoLocalAxes 应有 ${nodes.length * 9} 个数，实际 ${axes.length}。`,
+    )
+  }
+  const out: AutoLocalAxis[] = []
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index]!
+    if (!Number.isInteger(node) || node <= 0) {
+      throw new Error(
+        `femrs 结果的 autoLocalAxisNodes[${index}] = ${String(node)} 非法：结点号必须是正整数。`,
+      )
+    }
+    if (index > 0 && node <= nodes[index - 1]!) {
+      throw new Error(
+        'femrs 结果的 autoLocalAxisNodes 不是严格升序：无法按结点号解释自动局部基。',
+      )
+    }
+    const values = axes.slice(index * 9, index * 9 + 9)
+    if (values.some((value) => typeof value !== 'number' || !Number.isFinite(value))) {
+      throw new Error(
+        `femrs 结果的 autoLocalAxes 第 ${index + 1} 个结点（${node}）含非有限数值：` +
+          '无法解释该结点的局部基。',
+      )
+    }
+    out.push({ node, axes: values })
+  }
+  return out
+}
+
 function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
   const participation = modalParticipationOf(result)
   const autoConstrained = autoConstrainedOf(result)
+  const autoLocalAxes = autoLocalAxesOf(result)
   return {
     frequencies: Array.from(result.frequencies),
     eigenvalues: Array.from(result.eigenvalues),
@@ -5938,6 +6135,8 @@ function modalOutcomeOf(result: FemrsModalResult): ModalOutcome {
     converged: result.converged === true,
     ...(participation === undefined ? {} : { participation }),
     ...(autoConstrained === undefined ? {} : { autoConstrained }),
+    // 倾斜面自动局部基（P4.2）：与 autoConstrained 同一省略规则（空/缺省不写键）。
+    ...(autoLocalAxes === undefined ? {} : { autoLocalAxes }),
     // 人读口径的"逐阶参与比"由 **同一份** 原始数据归一化得到：
     // 在结果层再累加一遍前缀和必然与内核的 cumulativeRatios 漂移。
     ...(participation === undefined
