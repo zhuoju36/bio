@@ -279,6 +279,24 @@ export function autoConstrainedSummary(list, dofs) {
   }
 }
 
+/**
+ * 倾斜面自动局部基诊断（P4.2）：把逐结点局部基收成「N 个结点」摘要。
+ *
+ * 与 `autoConstrained` 同一省略规则：缺省 / 空数组 → `undefined`（不显示提示）。
+ * 只显示结点号，不列基向量：界面的职责是让用户知道"这些被隐式固定的分量按
+ * 局部基解释"，具体 9 个数属于结果文件 / 排障。
+ */
+export function autoLocalAxesSummary(list) {
+  if (!Array.isArray(list) || list.length === 0) return undefined
+  const nodes = []
+  for (const entry of list) {
+    const node = finiteNumber(entry?.node)
+    if (node === undefined) return { count: list.length, nodes: [] }
+    nodes.push(String(node))
+  }
+  return { count: list.length, nodes }
+}
+
 function buildCaseView(name, caseResult, dofs) {
   const displacement = splitMaxAbsComponent(caseResult?.displacements, dofs, t('workbench.displacement'))
   const reaction = splitMaxAbsComponent(caseResult?.reactions, dofs, t('workbench.reaction'))
@@ -312,6 +330,11 @@ function buildCaseView(name, caseResult, dofs) {
      * 有值时结果面板必须显式提示，不能静默（ADR-0029 §7）。
      */
     autoConstrained: autoConstrainedSummary(caseResult?.autoConstrained, dofs),
+    /**
+     * 倾斜纯板 / 纯膜的自动结点局部基（P4.2）：缺省 = 没有（轴对齐模型 /
+     * 旧求解器），有值时结果面板说明「N 个结点」。
+     */
+    autoLocalAxes: autoLocalAxesSummary(caseResult?.autoLocalAxes),
     /** 问题去重：位移与反力可能同时报同一类数组问题。 */
     problems: [...new Set([displacement.problem, reaction.problem].filter((item) => item !== undefined))],
   }
@@ -435,6 +458,17 @@ function buildModalView(modal) {
   }
   if (modal.converged === false) {
     notes.push(t('workbench.results.modal-unconverged'))
+  }
+  // 倾斜面自动局部基（P4.2）：模态也在局部基下求解、振型已旋回全局；
+  // 这里说明有多少个结点带自动基（缺省 = 没有倾斜纯板 / 纯膜）。
+  const autoLocalAxes = autoLocalAxesSummary(modal.autoLocalAxes)
+  if (autoLocalAxes !== undefined) {
+    notes.push(
+      t('workbench.results.auto-local-axes', {
+        count: String(autoLocalAxes.count),
+        nodes: autoLocalAxes.nodes.length === 0 ? '?' : autoLocalAxes.nodes.join('、'),
+      }),
+    )
   }
 
   return {
@@ -1007,6 +1041,7 @@ function renderCase(item, dofs) {
         )
       : null,
     renderAutoConstrained(item.autoConstrained),
+    renderAutoLocalAxes(item.autoLocalAxes),
     ...item.problems.map((problem) => h('p', { style: NOTE_STYLE }, problem)),
   )
 }
@@ -1031,6 +1066,27 @@ function renderAutoConstrained(summary) {
   return h(
     'p',
     { style: NOTE_STYLE, dataset: { role: 'auto-constrained' }, title: text },
+    text,
+  )
+}
+
+/**
+ * 倾斜面自动局部基诊断块（P4.2）。
+ *
+ * 必须出现、且要能直接回答"有多少个结点按自动局部基解释"：用户没有输入任何
+ * 局部轴，但倾斜纯板 / 纯膜结点的被抑制自由度是由内核按**面法向**自动固定的。
+ * 只显示结点号；基向量本身在结果文件里（`autoLocalAxes[].axes`）。
+ */
+function renderAutoLocalAxes(summary) {
+  if (summary === undefined) return null
+  const nodeList = summary.nodes.length === 0 ? '?' : summary.nodes.join('、')
+  const text = t('workbench.results.auto-local-axes', {
+    count: String(summary.count),
+    nodes: nodeList,
+  })
+  return h(
+    'p',
+    { style: NOTE_STYLE, dataset: { role: 'auto-local-axes' }, title: text },
     text,
   )
 }

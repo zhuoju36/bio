@@ -236,16 +236,16 @@ export function isShellElementType(type: string): boolean {
  * `Shell4::new(..).with_behavior(ShellBehavior::Plate)` 的同一套刚度积分）。
  * 纯板**只有弯曲 + 横向剪切**：局部 `u/v` 与 `θz` 刚度精确为 0。
  *
- * ## 能力边界（ADR-0029 / P4.1）
+ * ## 能力边界（ADR-0029 / P4.1 + P4.2 倾斜面）
  *
  * | 能力 | plate4 | 处理 |
  * |---|---|---|
- * | 面朝向 | **仅轴对齐**（法向 ±X/±Y/±Z） | 倾斜/翘曲面在派生/IR/内核三层显式拒绝（P4.2） |
+ * | 面朝向 | **任意平面**（P4.2 自动结点局部基；轴对齐面 P4.1 逐位不变） | 翘曲（非平面）四边形仍显式拒绝 |
  * | 法向压力 `q3` | ✅ | `addPlate4` 的 `pressure` 参数 |
  * | 面内牵引 `q1/q2` | ❌ | 纯板没有膜刚度，面内牵引无传力路径；IR 校验按 `supportedLoadComponents` 机械拒绝 |
  * | 温度均匀 `Δt` | ❌ | 无膜刚度，均匀升温不产生应力；显式拒绝 |
  * | 温度梯度 `ΔT` | ✅ | 自由曲率 → 弯曲 |
- * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 屈曲 / P-Δ / 弧长 / 时程 / 阶段显式拒绝 |
+ * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 弧长 → 共旋版 {@link PLATE4_COROTATIONAL_ELEMENT_TYPE}；屈曲 / P-Δ / 时程 / 阶段显式拒绝 |
  * | 质量 | 平动集中质量（同 shell4） | `density > 0` 时参与质量与自重 |
  *
  * `loadComponents` 仍声明 3：分量**语义**与 `shell4` 完全相同（局部
@@ -262,7 +262,46 @@ export const PLATE4_ELEMENT_TYPE: ElementTypeSpec = {
   requiredProps: ['E', 'nu', 'thickness'],
   description:
     '4 结点纯板（MITC4 弯曲 + 横向剪切，无膜刚度，每结点 6 自由度；' +
-    '仅轴对齐面；只接受局部法向压力 qz 与温度梯度；仅线性静力 / 模态）',
+    '任意平面（倾斜面由内核自动结点局部基约束，翘曲面拒绝）；' +
+    '只接受局部法向压力 qz 与温度梯度；仅线性静力 / 模态）',
+}
+
+/**
+ * femrs **P4.2 共旋纯板 `plate4-corotational`**（4 结点、每结点 6 自由度）。
+ *
+ * 内核入口 `addPlate4Corotational(id, nodes[4], e, nu, thickness, density, pressure?)`
+ * （`femrs/crates/fem-wasm/src/lib.rs`，映射到
+ * `Plate4Corotational::new(...)`：外层是 `Shell4Corotational` 的共旋框架，内层是
+ * `ShellBehavior::Plate` 的局部刚度）。参数与线性 `addPlate4` **逐位对齐**。
+ *
+ * ## 能力边界（P4.2 / ADR-0041）
+ *
+ * | 能力 | plate4-corotational | 说明 |
+ * |---|---|---|
+ * | 非线性静力 / 弧长 | ✅ | **唯一**能进这两条路径的纯板类型（几何非线性） |
+ * | 线性静力 `solveStatic` | ✅ | 零构形切线 = 线性 `plate4`（内核文档原话） |
+ * | 面朝向 | **任意平面** | 与线性纯板同一套自动结点局部基 |
+ * | 法向压力 `q3` | ✅ | **死荷载**（按参考构形、初始局部法向） |
+ * | 面内牵引 `q1/q2` | ❌ | 纯板没有膜刚度，无传力路径 |
+ * | 温度 | ❌ | 共旋下温度自由应变的客观性未实现（内核 `NOT_IMPLEMENTED`） |
+ * | 模态 / 屈曲 / P-Δ / 时程 / 施工阶段 | ❌ | 入口显式 `NOT_IMPLEMENTED` |
+ * | 质量 | 平动集中质量 | 同 `shell4`（参考投影面积） |
+ *
+ * 为什么是**独立类型**而不是给 `plate4` 加一个 `geometric: true`：单元类型是
+ * 求解路径的声明——适配层按类型选内核入口、IR 校验按类型判"能不能进非线性"、
+ * 派生按分析类型选型。布尔属性会让"属性缺失 = 线性"成为一条静默降级通道。
+ */
+export const PLATE4_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'plate4-corotational',
+  nodeCount: 4,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 与线性纯板同一套分量语义：只有法向压力（局部 q3）。
+  supportedLoadComponents: [SHELL4_PRESSURE_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '共旋 4 结点纯板（几何非线性：大位移 / 大转动、小应变；MITC4 弯曲 + 横向剪切，' +
+    '无膜刚度；任意平面；只接受局部法向压力 qz；不支持温度；' +
+    '必须用非线性静力 / 弧长入口求解）',
 }
 
 /**
@@ -273,16 +312,16 @@ export const PLATE4_ELEMENT_TYPE: ElementTypeSpec = {
  * `Shell4::new(..).with_behavior(ShellBehavior::Membrane)`）。
  * 纯膜**只有面内（膜）刚度**：局部 `w/θx/θy/θz` 刚度精确为 0。
  *
- * ## 能力边界（ADR-0029 / P4.1）
+ * ## 能力边界（ADR-0029 / P4.1 + P4.2 倾斜面）
  *
  * | 能力 | membrane4 | 处理 |
  * |---|---|---|
- * | 面朝向 | **仅轴对齐**（法向 ±X/±Y/±Z） | 倾斜/翘曲面显式拒绝（P4.2） |
+ * | 面朝向 | **任意平面**（P4.2 自动结点局部基） | 翘曲面显式拒绝（方向约束只对平面有定义） |
  * | 面内牵引 `q1/q2` | ✅ | `setShellMembraneLoad(id, q1, q2)` |
  * | 法向压力 `q3` | ❌ | 纯膜无横向刚度，压力无传力路径；IR 校验机械拒绝 |
  * | 温度均匀 `Δt` | ✅ | 自由膨胀 / 约束应力 |
  * | 温度梯度 `ΔT` | ❌ | 无弯曲刚度，梯度不产生曲率；显式拒绝 |
- * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 屈曲 / P-Δ / 弧长 / 时程 / 阶段显式拒绝 |
+ * | 分析路径 | 仅线性静力 / 模态 | 非线性 / 弧长 → 共旋版 {@link MEMBRANE4_COROTATIONAL_ELEMENT_TYPE}；屈曲 / P-Δ / 时程 / 阶段显式拒绝 |
  * | 质量 | 平动集中质量（同 shell4） | `density > 0` 时参与质量与自重 |
  */
 export const MEMBRANE4_ELEMENT_TYPE: ElementTypeSpec = {
@@ -294,28 +333,96 @@ export const MEMBRANE4_ELEMENT_TYPE: ElementTypeSpec = {
   requiredProps: ['E', 'nu', 'thickness'],
   description:
     '4 结点纯膜（Q4 面内平面应力，无弯曲刚度，每结点 6 自由度；' +
-    '仅轴对齐面；只接受面内牵引 qx/qy 与均匀升温；仅线性静力 / 模态）',
+    '任意平面（倾斜面由内核自动结点局部基约束，翘曲面拒绝）；' +
+    '只接受面内牵引 qx/qy 与均匀升温；仅线性静力 / 模态）',
 }
 
-/** 是否是 P4.1 的纯板类型（`plate4`）。 */
+/**
+ * femrs **P4.2 共旋纯膜 `membrane4-corotational`**（4 结点、每结点 6 自由度）。
+ *
+ * 内核入口 `addMembrane4Corotational(id, nodes[4], e, nu, thickness, density)`：
+ * 外层共旋框架 + `ShellBehavior::Membrane` 局部刚度。面内牵引走
+ * `setShellMembraneLoad(id, q1, q2)`（与线性纯膜同一入口，**死荷载**）。
+ *
+ * ## 能力边界（P4.2 / ADR-0041）
+ *
+ * | 能力 | membrane4-corotational | 说明 |
+ * |---|---|---|
+ * | 非线性静力 / 弧长 | ✅ | 面内大位移（小应变）；**大转动**请用 shell4-corotational（纯膜转动自由度无物理刚度、被自动约束） |
+ * | 线性静力 `solveStatic` | ✅ | 零构形切线 = 线性 `membrane4` |
+ * | 面朝向 | **任意平面** | 同线性纯膜 |
+ * | 面内牵引 `q1/q2` | ✅ | `setShellMembraneLoad`，死荷载 |
+ * | 法向压力 `q3` | ❌ | 纯膜无横向刚度 |
+ * | 温度 | ❌ | 共旋版温度未实现（内核 `NOT_IMPLEMENTED`） |
+ * | 模态 / 屈曲 / P-Δ / 时程 / 施工阶段 | ❌ | 入口显式 `NOT_IMPLEMENTED` |
+ */
+export const MEMBRANE4_COROTATIONAL_ELEMENT_TYPE: ElementTypeSpec = {
+  id: 'membrane4-corotational',
+  nodeCount: 4,
+  loadComponents: SHELL4_LOAD_COMPONENTS.length,
+  // 与线性纯膜同一套分量语义：只有面内牵引（局部 q1/q2）。
+  supportedLoadComponents: [SHELL4_MEMBRANE_Q1_COMPONENT, SHELL4_MEMBRANE_Q2_COMPONENT],
+  requiredProps: ['E', 'nu', 'thickness'],
+  description:
+    '共旋 4 结点纯膜（几何非线性：面内大位移、小应变；Q4 面内平面应力，' +
+    '无弯曲刚度；任意平面；只接受面内牵引 qx/qy；不支持温度；' +
+    '必须用非线性静力 / 弧长入口求解）',
+}
+
+/** 是否是 P4.1 的**线性**纯板类型（`plate4`）。 */
 export function isPlate4ElementType(type: string): boolean {
   return type === PLATE4_ELEMENT_TYPE.id
 }
 
-/** 是否是 P4.1 的纯膜类型（`membrane4`）。 */
+/** 是否是 P4.1 的**线性**纯膜类型（`membrane4`）。 */
 export function isMembrane4ElementType(type: string): boolean {
   return type === MEMBRANE4_ELEMENT_TYPE.id
 }
 
+/** 是否是 P4.2 的**共旋**纯板类型（`plate4-corotational`）。 */
+export function isPlate4CorotationalElementType(type: string): boolean {
+  return type === PLATE4_COROTATIONAL_ELEMENT_TYPE.id
+}
+
+/** 是否是 P4.2 的**共旋**纯膜类型（`membrane4-corotational`）。 */
+export function isMembrane4CorotationalElementType(type: string): boolean {
+  return type === MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id
+}
+
+/** 是否是任何一种纯板（线性 `plate4` + 共旋 `plate4-corotational`）。 */
+export function isPlateElementType(type: string): boolean {
+  return isPlate4ElementType(type) || isPlate4CorotationalElementType(type)
+}
+
+/** 是否是任何一种纯膜（线性 `membrane4` + 共旋 `membrane4-corotational`）。 */
+export function isMembraneElementType(type: string): boolean {
+  return isMembrane4ElementType(type) || isMembrane4CorotationalElementType(type)
+}
+
 /**
- * 是否是 P4.1 的纯板 / 纯膜类型。
+ * 是否是任何一种纯板 / 纯膜类型（线性 + 共旋）。
  *
- * 两者共享一整套约束：仅轴对齐面、只支持线性静力 / 模态、温度分量受限、
- * 由内核零刚度自动约束。把判断写成一处，派生 / 校验 / 适配层就不会各写一份
- * 而漂移（漂移的后果是某条路径静默按 shell4 算）。
+ * 它们共享一整套**几何 / 荷载 / 温度**约束：四角点、任意平面（翘曲拒绝）、
+ * 荷载分量受限、由内核零刚度自动约束、与用户结点局部轴互斥。把判断写成一处，
+ * 派生 / 校验 / 适配层就不会各写一份而漂移（漂移的后果是某条路径静默按 shell4 算）。
+ *
+ * ⚠️ **不要**用它做"只允许线性静力 / 模态"的门禁：那要按
+ * {@link isLinearPlateMembraneElementType} 与
+ * {@link isCorotationalPlateMembraneElementType} 分开判——共旋版本恰恰
+ * **不能**进线性静力路径以外的模态 / 屈曲，而线性版本不能进非线性。
  */
 export function isPlateMembraneElementType(type: string): boolean {
+  return isPlateElementType(type) || isMembraneElementType(type)
+}
+
+/** 是否是 P4.1 的线性纯板 / 纯膜（只允许线性静力 + 模态）。 */
+export function isLinearPlateMembraneElementType(type: string): boolean {
   return isPlate4ElementType(type) || isMembrane4ElementType(type)
+}
+
+/** 是否是 P4.2 的共旋纯板 / 纯膜（只允许非线性静力 + 弧长）。 */
+export function isCorotationalPlateMembraneElementType(type: string): boolean {
+  return isPlate4CorotationalElementType(type) || isMembrane4CorotationalElementType(type)
 }
 
 /**
@@ -644,6 +751,15 @@ export function temperatureCapabilityOf(type: string): TemperatureCapability | u
     case MEMBRANE4_ELEMENT_TYPE.id:
       // 纯膜无弯曲刚度：温度梯度不产生曲率，只接受均匀升温。
       return { uniform: true, gradient: false }
+    case PLATE4_COROTATIONAL_ELEMENT_TYPE.id:
+    case MEMBRANE4_COROTATIONAL_ELEMENT_TYPE.id:
+      // P4.2 共旋板 / 膜：**任何温度分量都不支持**。共旋框架要把自由曲率 /
+      // 自由应变旋转到当前构形才客观，内核文档明确"温度自由曲率的客观性未实现"
+      // （setElementTemperature 对共旋框架报 NOT_IMPLEMENTED）。
+      // 这里与"没有温度状态量"的单元（Link / 桁架 / shell3）走同一个 undefined，
+      // 但派生 / IR 校验会按 `isCorotationalPlateMembraneElementType` 给出
+      // 点名"共旋版温度未实现"的可操作消息（不能只说"该类型没有温度"）。
+      return undefined
     case HEX8_ELEMENT_TYPE.id:
     case TET4_ELEMENT_TYPE.id:
       // P5.2：线性实体只支持**均匀升温**；梯度对实体没有唯一的"方向 / 高度"定义。

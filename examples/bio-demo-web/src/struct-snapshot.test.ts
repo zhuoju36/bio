@@ -312,9 +312,10 @@ test('快照：memberToElements 派生失败时为 undefined（不把半截映�
   assert.equal(snapshot.memberToElements, undefined)
 })
 
-test('快照：派生失败原因原样下发（倾斜面 → inclined-surface-requires-p4-2）', () => {
+test('快照：派生失败原因原样下发（翘曲面 → surface-warped-unsupported）', () => {
   const plate = buildWorkspace('plate').document
-  // 把一块水平面抬成一个倾斜面：plate/membrane 只支持轴对齐面，派生必须原样报错。
+  // 把一块水平面拧成**翘曲**四边形：倾斜平面已支持（P4.2），翘曲面仍拒绝；
+  // 派生必须原样报错，属性面板才能引用原文。
   const document = {
     ...plate,
     members: plate.members.map((member) => {
@@ -348,7 +349,7 @@ test('快照：派生失败原因原样下发（倾斜面 → inclined-surface-r
   // 文档校验器不会报派生器的错误；属性面板要说明"为什么不能算"
   // 只能引用这里下发的原文，不能自己写一句硬编码的"未实现"。
   assert.equal(typeof snapshot.derivationError, 'string')
-  assert.match(snapshot.derivationError ?? '', /inclined-surface-requires-p4-2/)
+  assert.match(snapshot.derivationError ?? '', /surface-warped-unsupported/)
   assert.match(snapshot.derivationError ?? '', /构件 1 /)
   assert.equal(snapshot.memberToElements, undefined)
 })

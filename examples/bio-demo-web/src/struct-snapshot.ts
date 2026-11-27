@@ -93,6 +93,8 @@ export interface SerializedCaseResult {
    * `CaseResult.autoConstrained` 转成普通数组。
    */
   readonly autoConstrained?: readonly number[]
+  /** 倾斜纯板 / 纯膜的自动结点局部基（P4.2；与 `/api/solve` 同一口径）。 */
+  readonly autoLocalAxes?: readonly { readonly node: number; readonly axes: readonly number[] }[]
 }
 
 /** 可序列化的求解结果。结构与 `SolveResult` 同形，只换了数组表示。 */
@@ -327,6 +329,13 @@ export function serializeAnalysisRun(
       caseResult.autoConstrained === undefined || caseResult.autoConstrained.length === 0
         ? undefined
         : [...caseResult.autoConstrained]
+    const autoLocalAxes =
+      caseResult.autoLocalAxes === undefined || caseResult.autoLocalAxes.length === 0
+        ? undefined
+        : caseResult.autoLocalAxes.map((entry) => ({
+            node: entry.node,
+            axes: [...entry.axes],
+          }))
     // 缺省 → `undefined` → 条件展开省略整个键。端力尤其不能补空表：
     // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
     const localEndForces = endForcesOf(caseResult.localEndForces)
@@ -341,6 +350,7 @@ export function serializeAnalysisRun(
       ...(solidStresses === undefined ? {} : { solidStresses }),
       ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
       ...(autoConstrained === undefined ? {} : { autoConstrained }),
+      ...(autoLocalAxes === undefined ? {} : { autoLocalAxes }),
     }
   }
 

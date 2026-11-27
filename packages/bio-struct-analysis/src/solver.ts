@@ -245,6 +245,30 @@ export interface ElementSolidStress {
   readonly centroid: SolidStressPoint
 }
 
+/**
+ * **一个结点的自动局部基**（P4.2：倾斜纯板 / 纯膜）。
+ *
+ * 内核为倾斜纯板 / 纯膜的每个结点自动生成局部基（用户**无需输入**）：
+ * 该结点被抑制的自由度在**这个局部基**下解释（局部 `0/1/2` = 面内 `e1/e2` /
+ * 法向）。轴对齐模型不生成基（整个字段缺省/为空），因此旧结果的序列化逐位不变。
+ *
+ * `axes` 是**行主序**的 9 个数：
+ *
+ * ```text
+ * [e1x, e1y, e1z,  e2x, e2y, e2z,  e3x, e3y, e3z]
+ * ```
+ *
+ * 三行分别是局部 `e1 / e2 / e3` 在全局坐标系中的方向（单位、右手正交基）。
+ * 与 `CaseResult.autoConstrained` 配套：倾斜结点的约束分量号 `d % dofs`
+ * 要按这里的局部基解释，不能按全局分量读。
+ */
+export interface AutoLocalAxis {
+  /** 结点 id（与模型 `nodes[].id` 一致）。 */
+  readonly node: number
+  /** 行主序 9 个数：`e1` / `e2` / `e3` 在全局坐标系中的方向（单位向量）。 */
+  readonly axes: readonly number[]
+}
+
 /** 单个工况或组合的求解结果。 */
 export interface CaseResult {
   /** 全局位移。 */
@@ -375,6 +399,19 @@ export interface CaseResult {
    * 非空时写这个字段，避免给既有 shell/frame 结果平白增加一个键。
    */
   readonly autoConstrained?: readonly number[]
+  /**
+   * **倾斜纯板 / 纯膜的自动结点局部基**（P4.2；与 {@link autoConstrained} 同一位置/语义）。
+   *
+   * 只有**倾斜**纯板 / 纯膜的结点会出现在这里：内核按面几何自动生成局部基，
+   * 该结点被隐式固定的自由度（{@link autoConstrained}）按**这个局部基**的分量解释。
+   * 轴对齐模型不生成基，本字段**缺省**（不写空数组——旧结果的序列化逐位不变）。
+   *
+   * 缺省还有一层含义：**求解器没有导出该字段**（早于 P4.2 的产物 / 替身模块），
+   * 或该分析路径没有导出（内核只在 `solveStatic` / `solveModal` 结果里给自动局部基；
+   * 非线性 / 弧长的共旋板膜基在装配内部使用、结果里不暴露）。
+   * 缺省**不是**"没有倾斜面"——模型里有没有倾斜面请自行按几何判断。
+   */
+  readonly autoLocalAxes?: readonly AutoLocalAxis[]
   /**
    * **实体单元应力恢复**（hex8 / tet4；ADR-0030 D7）。
    *
@@ -787,6 +824,14 @@ export interface ModalOutcome {
    * 缺省 = 没有自动约束或求解器没有导出；适配层只在非空时写这个字段。
    */
   readonly autoConstrained?: readonly number[]
+  /**
+   * **倾斜纯板 / 纯膜的自动结点局部基**（P4.2；与 {@link CaseResult.autoLocalAxes}
+   * 同一口径）。
+   *
+   * 模态求解在局部基下进行、振型在返回前旋回全局；频率与水平参照一致（内核保证）。
+   * 缺省 = 没有倾斜纯板 / 纯膜，或求解器没有导出该字段（旧产物）。
+   */
+  readonly autoLocalAxes?: readonly AutoLocalAxis[]
   /** 是否收敛。 */
   readonly converged: boolean
 }
