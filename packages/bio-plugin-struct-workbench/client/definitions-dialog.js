@@ -1724,7 +1724,9 @@ export function openSectionDialog(api, options = {}) {
         `截面形状注册表不可用：${shapesError}` +
         '（请确认 pnpm run build 之后重启演示服务，或由宿主注入 shapes）'
     }
-    draft = blankSectionDraft(shapes)
+    // 类别由窗口决定：面截面窗口在形状注册表就绪后也必须保持面截面草稿，
+    // 否则"空清单新建"会退回框架口径（缺 b/h → 无法保存）。
+    draft = blankSectionDraft(shapes, category)
     renderForm()
     try {
       await reload()
