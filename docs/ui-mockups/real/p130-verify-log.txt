@@ -1,4 +1,4 @@
-演示服务 PID=2880744（端口 5189，数据 /tmp/p130-data）
+演示服务 PID=2894682（端口 5189，数据 /tmp/p130-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5189
 演示服务已启动：http://127.0.0.1:5189/
 PASS 夹具：StructModelStore 造出 v6 文档：formatVersion=6
@@ -24,7 +24,7 @@ PASS 工况：类型 nonlinear-static
 PASS 工况：spec.nonlinearity = material
 PASS 工况：求解策略 arc-length
 PASS 工况：引用 P130 压载样式
-PASS 求解：材料非线性（H=0）成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"14tnakD4HBEOB8eAQclEPp","name":"P130 材料非线性"},"dofs":6,"nodes":[{"id":1,
+PASS 求解：材料非线性（H=0）成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"3sjc6FoF9ClRn4ixTOsdI4","name":"P130 材料非线性"},"dofs":6,"nodes":[{"id":1,
 PASS 求解：返回材料非线性工况
 PASS 结果：两个实体单元都有 solidStresses：length=2
 PASS 结果：单元类型 hex8_j2：hex8_j2,hex8_j2
@@ -42,7 +42,7 @@ SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/re
 PASS 模型：求解后解锁成功（可改定义）
 PASS 材料：H 改为 2 GPa 保存成功：{"kind":"material","action":"update","id":1}
 PASS 材料：H = 2e9 Pa（2000 MPa）：2000000000
-PASS 求解：H=2 GPa 成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"14tnakD4HBEOB8eAQclEPp","name":"P130 材料非线性"},"dofs":6,"nodes":[{"id":1,
+PASS 求解：H=2 GPa 成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"3sjc6FoF9ClRn4ixTOsdI4","name":"P130 材料非线性"},"dofs":6,"nodes":[{"id":1,
 PASS 结果：改 H 后 max σ_vm 变化（同一参考荷载 / 路径步数）：2.350000e+8 → 8.367784e+9
 PASS 结果：H=2 GPa 仍为塑性
 PASS 应力表：H 改变后结果表随之更新：材料非线性#1hex8_j28.37e94.07塑性1.11e82.13e8-7.74e83.45e8-7.41e83.45e8材料非线性#2hex8_j22.11e90.935塑性-6.88-8.67e81.19e80.9818.63e7-0.553
@@ -50,8 +50,8 @@ PASS 应力表：H=2 GPa 的 max σ_vm 明显高于 fy：材料非线性#1hex8_j
 PASS 材料：清空 fy 保存成功（fy 不强制）：{"kind":"material","action":"update","id":1}
 PASS 材料：清空 fy 后文档不再有 fy
 PASS 缺 fy：UI 求解显示失败：求解失败
-PASS 缺 fy：错误信息点名 fy：17:22:14ERRORrun结构工作台当前文档无法派生，视口几何/求解不可用：solid-material-nonlinear-fy-missing: 构件 1（solid）引用的材料 Q355（id 1）没有有效的屈服强度 fy（Pa）：本模型声明了材料非线性（spec.nonlinearity = 'material'），J2 单元需要 fy 作为初始屈服面。请在材料定义里填 fy（界面按
-PASS 缺 fy：错误定位到材料非线性：17:22:14ERRORrun结构工作台当前文档无法派生，视口几何/求解不可用：solid-material-nonlinear-fy-missing: 构件 1（solid）引用的材料 Q355（id 1）没有有效的屈服强度 fy（Pa）：本模型声明了材料非线性（spec.nonlinearity = 'material'），J2 单元需要 fy 作为初始屈服面。请在材料定义里填 fy（界面按
+PASS 缺 fy：错误信息点名 fy：17:38:46ERRORrun结构工作台当前文档无法派生，视口几何/求解不可用：solid-material-nonlinear-fy-missing: 构件 1（solid）引用的材料 Q355（id 1）没有有效的屈服强度 fy（Pa）：本模型声明了材料非线性（spec.nonlinearity = 'material'），J2 单元需要 fy 作为初始屈服面。请在材料定义里填 fy（界面按
+PASS 缺 fy：错误定位到材料非线性：17:38:46ERRORrun结构工作台当前文档无法派生，视口几何/求解不可用：solid-material-nonlinear-fy-missing: 构件 1（solid）引用的材料 Q355（id 1）没有有效的屈服强度 fy（Pa）：本模型声明了材料非线性（spec.nonlinearity = 'material'），J2 单元需要 fy 作为初始屈服面。请在材料定义里填 fy（界面按
 SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p52b-bio/docs/ui-mockups/real/p130-04-missing-fy.png
 PASS 材料：恢复 fy 成功：{"kind":"material","action":"update","id":1}
 PASS 材料：fy 恢复为 235e6 Pa：235000000
@@ -63,7 +63,7 @@ PASS 夹具：新增模态工况成功：{"ok":true,"action":"create","caseName"
 PASS 模态混用：求解返回 4xx：422
 PASS 模态混用：错误点名 hex8-j2 / 材料非线性：{"error":"结构工作台当前文档无法派生，视口几何/求解不可用：solid-material-nonlinear-mixed-analysis: 模型里同时有材料非线性工况（\"材料非线性\"）与其它工况（\"模态\"（modal））：一份模型只有一张单元表，材料非线性会把 8 顶点体块全部派生为 hex8-j2，而它只有非线性静力 / 弧长入口。请把材料非线性工况单独建成一份模型，或把其它工况改成本模型内的材料非线性工况。"}
 PASS 几何非线性：文档打开成功
-PASS 几何非线性：求解成功（hex8-tl 回归）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"2RaQLQUZvE3Ovx79uePQ7q","name":"P130 材料非线性"},"dofs":6,"nodes":[{"id":1,
+PASS 几何非线性：求解成功（hex8-tl 回归）：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":6,"guid":"1Xc8cFmGv6G8J$EzREsSel","name":"P130 材料非线性"},"dofs":6,"nodes":[{"id":1,
 PASS 几何非线性：两个 hex8-tl 显式 skipped：length=2
 PASS 几何非线性：skipped 类型 hex8-tl：hex8-tl,hex8-tl
 PASS 几何非线性：skipped 带可读原因
