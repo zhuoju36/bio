@@ -31,7 +31,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { hashAnalysisModel } from '@zhuoju36/bio-struct-analysis'
-import type { CaseResult, Load, LoadPattern, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type { CaseResult, Load, LoadPattern, FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
 import { DEFAULT_RULES, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/bio-struct-model'
 
@@ -79,13 +79,13 @@ const DENSITY = 2500
 /** 重力加速度（m/s²）：与适配层缺省一致。 */
 const GRAVITY = 9.80665
 
-const SECTION_ROOT: SectionDef = {
+const SECTION_ROOT: FrameSectionDef = {
   id: 1,
   name: '变截面根部 300×600',
   shape: 'rect',
   params: { b: WIDTH, h: ROOT_HEIGHT },
 }
-const SECTION_TIP: SectionDef = {
+const SECTION_TIP: FrameSectionDef = {
   id: 2,
   name: '变截面端部 300×300',
   shape: 'rect',
@@ -180,7 +180,8 @@ function taperedCantilever(options: {
   }
   return {
     name: '变截面悬臂',
-    sections: [SECTION_ROOT, SECTION_TIP],
+    frameSections: [SECTION_ROOT, SECTION_TIP],
+    surfaceSections: [],
     materials: [MATERIAL],
     members: [
       {
@@ -216,7 +217,8 @@ function taperedCantilever(options: {
 function constantSectionCantilever(): StructModel {
   return {
     name: '常截面回归基准',
-    sections: [{ id: 31, name: '回归截面 300×450', shape: 'rect', params: { b: 0.3, h: 0.45 } }],
+    frameSections: [{ id: 31, name: '回归截面 300×450', shape: 'rect', params: { b: 0.3, h: 0.45 } }],
+    surfaceSections: [],
     materials: [MATERIAL],
     members: [
       {

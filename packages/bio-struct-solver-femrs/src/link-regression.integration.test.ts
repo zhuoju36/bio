@@ -120,7 +120,8 @@ function cantileverWithColumn(links?: readonly DocumentLink[]): ProjectDocument 
         ],
       },
     ],
-    sections: [{ id: 2, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     groups: [],
     supports: [

@@ -5,7 +5,7 @@ import { Context } from 'cordis'
 
 import { newGuid } from '@zhuoju36/bio-sdk'
 import { CheckRegistry, CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
-import type { MaterialDef, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type { MaterialDef, ProjectDocument, FrameSectionDef } from '@zhuoju36/bio-struct-analysis'
 import structWorkbenchPlugin from '@zhuoju36/bio-plugin-struct-workbench'
 import type {
   FillPlasticHingesOptions,
@@ -59,7 +59,7 @@ function capacityFill(
  * 这里不碰 femrs：只验证装配，不发求解。
  */
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
@@ -92,7 +92,8 @@ function document(): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [STEEL],
     groups: [],
     supports: [],

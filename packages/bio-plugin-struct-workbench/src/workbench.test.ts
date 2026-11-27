@@ -32,7 +32,7 @@ import type {
   PDeltaOutcome,
   MetricValue,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SolveOptions,
   SolveResult,
   SpectrumOutcome,
@@ -62,7 +62,7 @@ import { StructWorkbench } from './workbench.ts'
 
 /* ─────────────────────────── 夹具 ─────────────────────────── */
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 2,
   name: '梁 300×600',
   shape: 'rect',
@@ -128,7 +128,8 @@ function beamDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     groups: [],
     supports: [],
@@ -391,10 +392,10 @@ test('document() 返回深副本：改返回值不影响 stale / result / store'
   // 浅拷贝的话，这里改的就是仓库里的同一个实体——文档变了但失效标记没置，
   // stale 仍为 false、result() 继续返回基于旧输入的结果。
   const forged = workbench.document() as unknown as {
-    sections: { params: Record<string, number> }[]
+    frameSections: { params: Record<string, number> }[]
     members: unknown[]
   }
-  const section = forged.sections[0]
+  const section = forged.frameSections[0]
   assert.ok(section)
   section.params['b'] = 0.5
   forged.members.length = 0
@@ -404,7 +405,7 @@ test('document() 返回深副本：改返回值不影响 stale / result / store'
 
   // store 里的值必须原样（用新的副本核对，否则"没变"也可能是同一个共享对象）。
   const stored = workbench.document()
-  assert.equal(stored.sections[0]?.params['b'], 0.3)
+  assert.equal(stored.frameSections[0]?.params['b'], 0.3)
   assert.equal(stored.members.length, 1)
 })
 
@@ -551,7 +552,7 @@ test('run 在文档有 error 时拒绝，列出全部 error，且不调用求解
   // 命令栈不校验物理量，这正是 run 必须重新 check() 的原因。
   workbench.edit((store) => {
     store.updateMaterial(3, { name: 'C30', kind: 'concrete', E: -1 })
-    store.updateSection(2, {
+    store.updateFrameSection(2, {
       name: '梁 300×600',
       shape: 'rect',
       params: { b: 0.3, h: 0.6 },
@@ -579,7 +580,7 @@ test('run 在派生失败时拒绝（文档检查通过也要挡住）', async (
   // 校验器只查"参数在不在、是不是正数"；几何自相矛盾（翼缘厚 > 截面高）
   // 要到形状公式里才暴露——文档检查通过，派生仍然必须挡住。
   workbench.edit((store) =>
-    store.updateSection(2, {
+    store.updateFrameSection(2, {
       name: '梁',
       shape: 'tee',
       params: { bf: 0.2, tf: 0.35, h: 0.3, tw: 0.01 },
@@ -688,7 +689,7 @@ test('result 只在 inputHash 相同时返回；改文档即过期', async () =>
   assert.equal(workbench.stale, false)
 
   workbench.edit((store) =>
-    store.updateSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+    store.updateFrameSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
   )
   assert.equal(workbench.result(), undefined, '不得返回过期结果')
   assert.equal(workbench.stale, true)
@@ -701,13 +702,13 @@ test('改回原样后旧结果重新可用（按哈希绑定，不按版本号�
   const run = await workbench.run()
 
   workbench.edit((store) =>
-    store.updateSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+    store.updateFrameSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
   )
   assert.equal(workbench.stale, true)
 
   // 改回与结果绑定的那份输入完全一致：哈希一致，结果无需重算即可复用。
   workbench.edit((store) =>
-    store.updateSection(2, {
+    store.updateFrameSection(2, {
       name: '梁 300×600',
       shape: 'rect',
       params: { b: 0.3, h: 0.6 },
@@ -890,7 +891,7 @@ test('干净的编辑 → issues 为空数组', () => {
   workbench.open(beamDocument())
 
   workbench.edit((store) =>
-    store.updateSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+    store.updateFrameSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
   )
 
   assert.deepEqual(
@@ -1034,7 +1035,7 @@ test('校验器自身抛错时：编辑仍成功，事件如实报"无法判断"
   // 校验器坏了不能让"编辑成功"变成"编辑失败"：改动已经写进命令栈。
   assert.doesNotThrow(() => {
     workbench.edit((store) =>
-      store.updateSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+      store.updateFrameSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
     )
   })
   assert.deepEqual(
@@ -1103,7 +1104,7 @@ test('documentIssues() 与最近一次事件一致，并随每次编辑更新', 
   assert.equal(workbench.documentIssues()[0]?.code, 'specialization-missing')
 
   workbench.edit((store) =>
-    store.updateSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
+    store.updateFrameSection(2, { name: '梁 300×650', shape: 'rect', params: { b: 0.3, h: 0.65 } }),
   )
   assert.deepEqual(workbench.documentIssues(), documentChanged.at(-1)?.issues)
   assert.equal(
@@ -1197,7 +1198,7 @@ test('clearResults：过期结果也一并丢掉缓存槽（不再出现"结果�
 
   // 改文档 → inputHash 不再匹配；result() 当场变成 undefined，但缓存槽还在。
   workbench.edit((store) =>
-    store.updateSection(2, { name: SECTION.name, shape: SECTION.shape, params: { b: 0.4, h: 0.6 } }),
+    store.updateFrameSection(2, { name: SECTION.name, shape: SECTION.shape, params: { b: 0.4, h: 0.6 } }),
   )
   assert.equal(workbench.result(), undefined)
   assert.equal(workbench.stale, true)
@@ -1381,7 +1382,7 @@ test('runChecks 在结果过期后拒绝：不许用旧结果算新模型的判�
 
   // 改模型 → inputHash 不再匹配，result() 返回 undefined。
   workbench.edit((store) =>
-    store.updateSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
+    store.updateFrameSection(2, { name: '梁 300×700', shape: 'rect', params: { b: 0.3, h: 0.7 } }),
   )
 
   assert.throws(() => workbench.runChecks(), (error: unknown) => {

@@ -71,7 +71,8 @@ function columnDocument(options: {
   const segment = LENGTH / SEGMENTS
   return {
     name: '时程函数对拍',
-    sections: [{ id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    frameSections: [{ id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: '钢 Q355', kind: 'steel', E: 2.1e11, nu: 0.3, density: 7850 }],
     members: Array.from({ length: SEGMENTS }, (_, index) => ({
       id: index + 1,

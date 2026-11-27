@@ -64,11 +64,11 @@ function baseV4(patch: Record<string, unknown> = {}): ProjectDocument {
       // 三维：foundation
       { id: 7, kind: 'foundation', sectionId: 1, materialId: 1, points: [[0, 0, -1], [2, 0, -1]] },
     ],
-    frameSections: [
+    // v4/v5 是单一 sections 数组；迁移会拆成 frameSections / surfaceSections。
+    sections: [
       { id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
       { id: 2, name: '面 t=200', shape: 'rect', params: { thickness: 0.2 } },
     ],
-    surfaceSections: [],
     materials: [{ id: 1, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     groups: [],
     supports: [],
@@ -270,10 +270,10 @@ test('模型级 segmentsPerMember 丢弃 + warning；shellTargetSize 保留', ()
   )
 })
 
-test('版本门：v3 / v99 显式拒绝；v5 幂等且不重复加 issue', () => {
+test('版本门：v3 / v99 显式拒绝；v6 幂等且不重复加 issue', () => {
   assert.throws(
     () => migrateProjectDocument({ ...baseV4(), formatVersion: 3 }),
-    /format-version-unsupported[\s\S]*v4 \/ v5/,
+    /format-version-unsupported[\s\S]*v4 \/ v5 \/ v6/,
   )
   assert.throws(
     () => migrateProjectDocument({ ...baseV4(), formatVersion: 99 }),
@@ -283,8 +283,8 @@ test('版本门：v3 / v99 显式拒绝；v5 幂等且不重复加 issue', () =>
 
   const { document } = migrateProjectDocument(baseV4())
   const again = migrateProjectDocument(document)
-  assert.equal(again.from, 5)
-  assert.deepEqual(again.issues, [], 'v5 再迁移必须原样返回、不重复加 warning')
+  assert.equal(again.from, 6)
+  assert.deepEqual(again.issues, [], 'v6 再迁移必须原样返回、不重复加 warning')
   assert.deepEqual(again.document, document)
 })
 

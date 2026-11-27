@@ -23,6 +23,7 @@ import type {
   LoadPattern,
   ProjectDocument,
   FrameSectionDef,
+  SurfaceSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 const FRAME_SECTION: FrameSectionDef = {
@@ -37,17 +38,17 @@ const TIP_SECTION: FrameSectionDef = {
   shape: 'rect',
   params: { b: 0.3, h: 0.3 },
 }
-const SHELL_SECTION: FrameSectionDef = {
+const SHELL_SECTION: SurfaceSectionDef = {
   id: 4,
   name: '板 t=200',
-  shape: 'rect',
   params: { thickness: 0.2 },
 }
 
 function documentOf(
   members: readonly DocumentMember[],
   options: {
-    readonly sections?: readonly FrameSectionDef[]
+    readonly frameSections?: readonly FrameSectionDef[]
+    readonly surfaceSections?: readonly SurfaceSectionDef[]
     readonly patterns?: readonly LoadPattern[]
     readonly loadCases?: readonly DocumentLoadCase[]
   } = {},
@@ -63,6 +64,7 @@ function documentOf(
     nextId: 100,
     members,
     frameSections: options.frameSections ?? [FRAME_SECTION],
+    surfaceSections: options.surfaceSections ?? [],
     materials: [{ id: 2, name: 'S355', kind: 'steel', E: 2.1e11, density: 7850 }],
     groups: [],
     supports: [],
@@ -155,7 +157,7 @@ test('面 / 体块带 segments → member-segments-not-applicable（error）', (
     segments: 2,
   }
   const issue = segmentsIssues(
-    documentOf([surface], { frameSections: [SHELL_SECTION] }),
+    documentOf([surface], { surfaceSections: [SHELL_SECTION] }),
   ).find((candidate) => candidate.code === 'member-segments-not-applicable')
   assert.equal(issue?.severity, 'error')
   assert.match(issue?.message ?? '', /frame/)
@@ -266,8 +268,8 @@ function virtualFaceDocument(options: {
     },
   ]
   return documentOf([face, ...edges], {
-    frameSections: [FRAME_SECTION, SHELL_SECTION],
-    surfaceSections: [],
+    frameSections: [FRAME_SECTION],
+    surfaceSections: [SHELL_SECTION],
     patterns,
     loadCases: withCase ? [caseOf('楼面恒载')] : [],
   })

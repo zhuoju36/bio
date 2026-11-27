@@ -58,7 +58,7 @@ test('提取：未配置截面/材料时在 notes 里如实说明，不编尺寸
 
   assert.equal(notes.length, 1)
   assert.match(notes[0]!, /图纸不携带梁截面 \/ 梁材料 \/ 柱截面 \/ 柱材料定义/)
-  assert.match(notes[0]!, /SectionDef \/ MaterialDef/)
+  assert.match(notes[0]!, /FrameSectionDef \/ MaterialDef/)
 })
 
 test('提取：规则给出引用时构件带 sectionId/materialId，notes 不再报缺', async () => {

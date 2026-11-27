@@ -12,7 +12,7 @@ import type {
   ElementLocalEndForces,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SolveResult,
   StructSolverService,
 } from '@zhuoju36/bio-struct-analysis'
@@ -37,8 +37,8 @@ import { BENDING_STRENGTH_CHECK_ID, NormCnPlugin } from './index.ts'
  */
 
 const Q355: MaterialDef = { id: 2, name: 'Q355', kind: 'steel', E: 2.06e11, nu: 0.3 }
-const ROOT: SectionDef = { id: 21, name: '变截面根部', shape: 'rect', params: { b: 0.01, h: 0.6 } }
-const TIP: SectionDef = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
+const ROOT: FrameSectionDef = { id: 21, name: '变截面根部', shape: 'rect', params: { b: 0.01, h: 0.6 } }
+const TIP: FrameSectionDef = { id: 22, name: '变截面端部', shape: 'rect', params: { b: 0.01, h: 0.3 } }
 
 /** 4 m 变截面悬臂：根部 10×600 mm → 端部 10×300 mm，linear、每区间 2 段。 */
 function taperDocument(): ProjectDocument {
@@ -71,7 +71,8 @@ function taperDocument(): ProjectDocument {
         taperSegments: 2,
       },
     ],
-    sections: [ROOT, TIP],
+    frameSections: [ROOT, TIP],
+    surfaceSections: [],
     materials: [Q355],
     groups: [],
     supports: [{ id: 7, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' }],

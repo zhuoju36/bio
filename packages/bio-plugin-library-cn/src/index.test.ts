@@ -48,7 +48,8 @@ function blankDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocumen
     codes: [],
     nextId: 1,
     members: [],
-    sections: [],
+    frameSections: [],
+    surfaceSections: [],
     materials: [],
     groups: [],
     supports: [],
@@ -376,7 +377,7 @@ test('端到端：从内置库导入 C30 与 HW300×300，文档实体带 origin
 
   const document = ctx.structAnalysis.document()
   const material = document.materials.find((candidate) => candidate.id === materialId)
-  const section = document.sections.find((candidate) => candidate.id === sectionId)
+  const section = document.frameSections.find((candidate) => candidate.id === sectionId)
   assert.equal(material?.name, 'C30', '文档实体名取 entryId；库显示名只给选择列表')
   assert.equal(material?.E, 3.0e10)
   assert.deepEqual(material?.origin, {
@@ -398,7 +399,7 @@ test('端到端：从内置库导入 C30 与 HW300×300，文档实体带 origin
   assert.equal(ctx.structAnalysis.importMaterial('gb-cn', 'C30'), materialId)
   assert.equal(ctx.structAnalysis.importSection('gb-cn', 'HW300x300'), sectionId)
   assert.equal(ctx.structAnalysis.document().materials.length, 1)
-  assert.equal(ctx.structAnalysis.document().sections.length, 1)
+  assert.equal(ctx.structAnalysis.document().frameSections.length, 1)
 
   await workbench.dispose()
 })

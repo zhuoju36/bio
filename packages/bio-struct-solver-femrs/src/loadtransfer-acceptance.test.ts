@@ -39,7 +39,7 @@ import type {
   CaseResult,
   ElementLoad,
   MaterialDef,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 import { DEFAULT_RULES, deriveAnalysisModel } from '@zhuoju36/bio-struct-model'
 import type { DerivationResult, DerivationRules, StructModel } from '@zhuoju36/bio-struct-model'
@@ -89,13 +89,13 @@ const PEAK = (PRESSURE * SIDE) / 2
 /** 旧口径的等效均布集度（N/m）：q̄ = p·a/4。 */
 const EQUIVALENT = (PRESSURE * SIDE) / 4
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 400×400',
   shape: 'rect',
   params: { b: SECTION_SIZE, h: SECTION_SIZE },
 }
-const VIRTUAL_SECTION: SectionDef = { id: 8, name: '虚面（不参刚）', shape: 'rect', params: {} }
+const VIRTUAL_SECTION: FrameSectionDef = { id: 8, name: '虚面（不参刚）', shape: 'rect', params: {} }
 const MATERIAL: MaterialDef = { id: 6, name: 'C30', kind: 'concrete', E: MODULUS, nu: 0.2 }
 
 /**
@@ -130,7 +130,8 @@ function squareFloor(): StructModel {
   ]
   return {
     name: '正方形楼面',
-    sections: [SECTION, VIRTUAL_SECTION],
+    frameSections: [SECTION, VIRTUAL_SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     members: [
       {

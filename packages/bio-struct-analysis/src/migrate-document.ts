@@ -649,5 +649,23 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
   } as unknown as ProjectDocument
   issues.push(...split.issues)
 
-  return { document, from, issues }
+  // v4 链式迁移会产生**两条** `document-migrated`（v4→v5 的构件改名、v5→v6 的
+  // 截面拆分）。问题面板与调用方按 code 取值时只能看到最后一条，所以合并成
+  // 一条汇总：两段说明都保留，顺序是先构件、后截面。
+  const merged: DocumentIssue[] = []
+  for (const issue of issues) {
+    const existing = merged.find(
+      (candidate) => candidate.code === 'document-migrated' && issue.code === 'document-migrated',
+    )
+    if (existing === undefined) {
+      merged.push(issue)
+    } else {
+      merged[merged.indexOf(existing)] = {
+        ...existing,
+        message: `${existing.message}\n${issue.message}`,
+      }
+    }
+  }
+
+  return { document, from, issues: merged }
 }

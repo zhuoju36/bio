@@ -23,7 +23,7 @@ import type { FlatSegment } from './segments.ts'
  * 不再是 `'300x600'` / `'C30'` 字面量。
  * 但**图纸本身不携带截面定义**——一张平面图里能读到的只有几何。
  * 因此本包的规则只能给出"引用哪个 id"，由调用方（结构插件）负责把
- * `SectionDef` / `MaterialDef` 一起放进文档；规则没给 id 时，
+ * `FrameSectionDef` / `SurfaceSectionDef` / `MaterialDef` 一起放进文档；规则没给 id 时，
  * 提取结果如实留 `undefined` 并在 {@link ExtractionResult.notes} 里说明，
  * **不编一个尺寸**。
  */
@@ -278,7 +278,7 @@ export function extractMembers(
   if (missing.length > 0) {
     notes.push(
       `图纸不携带${missing.join(' / ')}定义：提取出的构件的对应引用为 undefined。` +
-        '请在工程模型里创建 SectionDef / MaterialDef 并指派引用（或由结构插件在提取规则里给出 id），' +
+        '请在工程模型里创建 FrameSectionDef / MaterialDef（框架截面与材料定义；面构件还要 SurfaceSectionDef / 面截面）并指派引用（或由结构插件在提取规则里给出 id），' +
         '否则派生会因缺少截面/材料而显式失败。',
     )
   }
