@@ -143,6 +143,14 @@ function memberColorContext(options) {
     inactive: toIdSet(source.inactiveIds),
     kindOf: typeof source.kindOf === 'function' ? source.kindOf : null,
     cloud,
+    // 按组着色（P7.3）：构件 id → 线性 RGB。只在**原始模型**视图由视口传入；
+    // 结果视图有自己的语义色阶，两者不叠加（见 group-color.js 文件头）。
+    groupColors:
+      source.groupColors !== null &&
+      source.groupColors !== undefined &&
+      typeof source.groupColors.get === 'function'
+        ? source.groupColors
+        : null,
   }
 }
 
@@ -174,6 +182,13 @@ function colorOfMember(member, context) {
     } else if (Number.isFinite(value)) {
       return colorScale(value, context.cloud.min, context.cloud.max)
     }
+  }
+
+  // 按组着色：优先级在云图之后、维度默认色之前——选中 / 未激活 / 云图仍然是
+  // 更强的视觉信号（"我选中的那根"不能被组色盖掉）。
+  if (context.groupColors !== null) {
+    const groupColor = context.groupColors.get(id)
+    if (Array.isArray(groupColor) && groupColor.length >= 3) return groupColor
   }
 
   const kind = context.kindOf === null ? member.kind : context.kindOf(member)
@@ -215,6 +230,7 @@ function writeMemberColor(target, vertexIndex, member, context) {
  *   inactiveIds?:Iterable<number>,
  *   kindOf?:(member:object) => string,
  *   cloud?:{map:Map<number, number|number[]>, min:number, max:number}|null,
+ *   groupColors?:Map<number, number[]>|null,
  * }} [options]
  * @returns {{
  *   positions:Float32Array, colors:Float32Array, ids:Float64Array,
@@ -334,6 +350,14 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
   const selectedSet = hasSet ? toIdSet(source.selectedIds) : null
   const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
   const inactive = toIdSet(source.inactiveIds)
+  // 按组着色（P7.3）：面构件的轮廓色同样按组取色；优先级与构件线段一致
+  // （未激活 > 选中 > 组色 > 维度默认色）。
+  const groupColors =
+    source.groupColors !== null &&
+    source.groupColors !== undefined &&
+    typeof source.groupColors.get === 'function'
+      ? source.groupColors
+      : null
 
   const positions = []
   const colors = []
@@ -356,11 +380,15 @@ export function wirePlateOutlineGeometry(plates, options = {}) {
     const id = idOf(plate.id)
     const dim = plate.inactive === true || inactive.has(id)
     const selected = selectedSet !== null ? selectedSet.has(id) : selectedId !== null && id === selectedId
+    const groupColor =
+      !dim && !selected && groupColors !== null ? groupColors.get(id) : undefined
     const color = dim
       ? WIRE_STYLE.inactive
       : selected
         ? WIRE_STYLE.plateSelected
-        : WIRE_STYLE.plate
+        : Array.isArray(groupColor) && groupColor.length >= 3
+          ? groupColor
+          : WIRE_STYLE.plate
     const base = plateCount * 4
     for (const point of points) {
       positions.push(point[0], point[1], point[2])

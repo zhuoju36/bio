@@ -54,6 +54,7 @@ function createStore(initial = {}) {
     showLabels: false,
     showSupports: false,
     showGrid: true,
+    colorByGroup: false,
     // 隐藏集合相关：选中集合 + 瞬态隐藏集合（命令的唯一写入口是 setHiddenMembers）
     selectedMembers: [],
     hiddenMemberIds: new Set(),
@@ -76,6 +77,9 @@ function createStore(initial = {}) {
     },
     get showGrid() {
       return values.showGrid
+    },
+    get colorByGroup() {
+      return values.colorByGroup
     },
     get selectedMembers() {
       return values.selectedMembers
@@ -112,6 +116,10 @@ function createStore(initial = {}) {
     setShowGrid(value) {
       calls.push(`setShowGrid:${String(value)}`)
       values.showGrid = Boolean(value)
+    },
+    setColorByGroup(value) {
+      calls.push(`setColorByGroup:${String(value)}`)
+      values.colorByGroup = Boolean(value)
     },
   }
 }
@@ -225,6 +233,8 @@ const EXPECTED = [
   ['struct.view.hide-selected', 'display', 15],
   ['struct.view.show-selected', 'display', 16],
   ['struct.view.show-all', 'display', 17],
+  // 按组着色（P7.3）：显示方案开关，勾选态读 store.colorByGroup。
+  ['struct.view.color-by-group', 'display', 18],
   ['struct.view.perspective', 'view', 20],
   ['struct.view.elevation', 'view', 21],
   ['struct.view.plan', 'view', 22],
@@ -239,9 +249,9 @@ const ACTION_COMMAND_IDS = new Set([
   'struct.view.show-all',
 ])
 
-test('13 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
+test('14 条视图命令：id / tab / group / order 与视图页布局一致，全部可执行（不是占位）', () => {
   const { commands } = build()
-  assert.equal(commands.length, 13)
+  assert.equal(commands.length, 14)
   assert.deepEqual(
     commands.map((command) => [command.id, command.group, command.order]),
     EXPECTED,
@@ -528,7 +538,7 @@ test('createViewCommands：缺 store / 视口直接给出可操作错误（装�
 
 /* ────────────────────────────── 注册器 ────────────────────────────── */
 
-test('注册器：首次 sync 注册 13 条；状态没变时重复 sync 不重建按钮', () => {
+test('注册器：首次 sync 注册 14 条；状态没变时重复 sync 不重建按钮', () => {
   const api = createApi()
   const store = createStore()
   const registrar = createViewCommandRegistrar({
@@ -538,11 +548,11 @@ test('注册器：首次 sync 注册 13 条；状态没变时重复 sync 不重�
     warn: () => assert.fail('正常注册不应告警'),
   })
   registrar.sync()
-  assert.equal(api.registered.size, 13)
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 13)
+  assert.equal(api.registered.size, 14)
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 14)
 
   registrar.sync()
-  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 13, '不该无谓重注册')
+  assert.equal(api.calls.filter((call) => call.startsWith('register:')).length, 14, '不该无谓重注册')
 
   registrar.dispose()
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
@@ -558,16 +568,16 @@ test('注册器：勾选态变化只 refresh（不重注册），标题真变了
   store.setShowLoads(true)
   registrar.sync()
 
-  assert.deepEqual(api.calls.slice(13), [], '勾选态变化不应注销/重注册任何命令')
+  assert.deepEqual(api.calls.slice(14), [], '勾选态变化不应注销/重注册任何命令')
   assert.equal(api.refreshes.length, 1, '勾选态变化应调用一次 ribbon.refresh()')
   assert.equal(api.registered.get('struct.view.loads').checked(), true)
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
-  assert.equal(api.registered.size, 13)
+  assert.equal(api.registered.size, 14)
 
   // 标题真的变了（显示模式）：仍然走"注销 + 重注册"，功能区文字才更新。
   store.toggleDisplayMode()
   registrar.sync()
-  assert.deepEqual(api.calls.slice(13), [
+  assert.deepEqual(api.calls.slice(14), [
     'unregister:struct.view.display-mode',
     'register:struct.view.display-mode',
   ])
@@ -590,7 +600,7 @@ test('注册器：可用性（enabled）变化只 refresh（不重注册），�
   // 选中构件：标题没变、也没有勾选态，只有 enabled 从 false → true。
   store.selectMembers([1])
   registrar.sync()
-  assert.deepEqual(api.calls.slice(13), [], '可用性变化不能重建按钮')
+  assert.deepEqual(api.calls.slice(14), [], '可用性变化不能重建按钮')
   assert.equal(api.refreshes.length, 1, '必须让功能区重算 aria-disabled / tooltip')
   assert.equal(hide.enabled(), true)
   assert.equal(titleOf(hide), zh('struct.view.hideSelected'))
@@ -620,7 +630,7 @@ test('注册器：工作平面变化只重注册 work-plane，新标题真的进
   // 模拟 index.js 收到 onWorkplaneChange 后重跑 sync（实例状态此时已变）。
   viewport.workplane = '世界 XZ（立面）'
   registrar.sync()
-  assert.deepEqual(api.calls.slice(13), [
+  assert.deepEqual(api.calls.slice(14), [
     'unregister:struct.view.work-plane',
     'register:struct.view.work-plane',
   ])
@@ -643,20 +653,20 @@ test('注册器：同 id 骨架占位仍在时只告警一次，并点名"合并
   })
 
   registrar.sync()
-  assert.equal(warnings.length, 1, '13 条冲突应合成一条告警，不要刷屏')
-  assert.match(warnings[0], /13 条/)
+  assert.equal(warnings.length, 1, '14 条冲突应合成一条告警，不要刷屏')
+  assert.match(warnings[0], /14 条/)
   assert.match(warnings[0], /ribbon-skeleton\.js/)
   assert.match(warnings[0], /合并/)
-  assert.equal(api.registered.size, 13, '占位按钮原样保留，不冒充已经接好')
+  assert.equal(api.registered.size, 14, '占位按钮原样保留，不冒充已经接好')
   assert.equal(api.registered.get('struct.view.loads').title, '规划中')
 
   registrar.sync()
   assert.equal(warnings.length, 1, '已知占位冲突不重复告警/重试')
   registrar.dispose()
-  assert.equal(api.registered.size, 13, 'dispose 不能误删骨架占位的命令')
+  assert.equal(api.registered.size, 14, 'dispose 不能误删骨架占位的命令')
 })
 
-test('注册器：只冲突一部分时，其余 12 条照常注册（失败不拖垮整体）', () => {
+test('注册器：只冲突一部分时，其余 13 条照常注册（失败不拖垮整体）', () => {
   const api = createApi([{ id: 'struct.view.display-mode', title: '规划中' }])
   const warnings = []
   const registrar = createViewCommandRegistrar({
@@ -668,7 +678,7 @@ test('注册器：只冲突一部分时，其余 12 条照常注册（失败不�
   registrar.sync()
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /1 条/)
-  assert.equal(api.registered.size, 13)
+  assert.equal(api.registered.size, 14)
   assert.equal(api.registered.get('struct.view.display-mode').title, '规划中')
   assert.equal(titleOf(api.registered.get('struct.view.loads')), zh('struct.view.showLoads'))
   registrar.dispose()
@@ -893,4 +903,16 @@ test('全局：所有注册命令的标题（字符串或函数求值）都不�
   assert.equal(checkedOf(loads), true)
   const momentZ = commands.find((command) => command.id === 'struct.result.moment-mz')
   assert.equal(checkedOf(momentZ), true)
+})
+
+test('color-by-group：勾选态读 store.colorByGroup，run 切换并回执当前状态', () => {
+  const { store, commands, reports } = build()
+  const command = byId(commands, 'struct.view.color-by-group')
+  assert.equal(checkedOf(command), false, '默认关闭')
+  assert.equal(command.run(), zh('struct.view.colorByGroup.on'))
+  assert.equal(store.colorByGroup, true)
+  assert.deepEqual(store.calls, ['setColorByGroup:true'])
+  assert.deepEqual(reports, [zh('struct.view.colorByGroup.on')])
+  assert.equal(command.run(), zh('struct.view.colorByGroup.off'))
+  assert.equal(store.colorByGroup, false)
 })

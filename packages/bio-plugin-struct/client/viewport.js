@@ -107,6 +107,7 @@ import {
   deletePlanTitle,
 } from './delete-flow.js'
 import { buildModelDisplay } from './display.js'
+import { groupColorMap } from './group-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
 import { formatDeformationScale } from './deformation-scale.js'
 import {
@@ -921,6 +922,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     let extent = 6
     let cloudValues = null // { map: Map<number, number>, min, max } 或 null
     /**
+     * 「按组着色」（P7.3）：`{ colors: Map<memberId, [r,g,b]>, legend: [...] }`。
+     *
+     * **只在原始模型视图**着色——结果视图的位移 / 内力 / 应力色阶有自己的语义，
+     * 叠一层组色会让"红 = 拉力还是组色"无法分辨（见 `group-color.js`）。
+     * 由 `rebuildModel` 从当前文档现算，图例只读它。
+     */
+    let groupColoring = null
+    /**
+     * 组色实体材质缓存：同一种颜色只建一份材质（1000 根同组构件不该有 1000 份
+     * `MeshStandardMaterial`）。每次重建模型时整批释放（材质不挂在 `groups`
+     * 上，`clearGroup` 不会碰它们）。
+     */
+    const groupMaterialCache = new Map()
+    const disposeGroupMaterials = () => {
+      for (const material of groupMaterialCache.values()) material.dispose()
+      groupMaterialCache.clear()
+    }
+    const groupMaterialFor = (rgb) => {
+      const key = rgb.map((value) => Number(value).toFixed(6)).join(',')
+      const cached = groupMaterialCache.get(key)
+      if (cached !== undefined) return cached
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color().setRGB(rgb[0], rgb[1], rgb[2]),
+        metalness: 0.16,
+        roughness: 0.58,
+      })
+      groupMaterialCache.set(key, material)
+      return material
+    }
+    /**
      * 变形云图的色标数据：`{ range, nodes, mode }` 或 `null`。
      *
      * 由 `rebuildDeformation` 在**当前工况**上算出，`renderLegend` 只读它；
@@ -1240,6 +1271,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     const baseMaterialFor = (mesh) => {
+      // 按组着色：未激活 / 选中仍走原来的材质（前者是幽灵、后者是选中色），
+      // 其余构件按组色；组色材质按颜色缓存（见 `groupMaterialFor`）。
+      const groupColor =
+        groupColoring === null ? undefined : groupColoring.colors.get(mesh.userData.memberId)
+      if (Array.isArray(groupColor) && groupColor.length >= 3) return groupMaterialFor(groupColor)
       if (mesh.userData.plate) return palette.plate
       return palette.beam
     }
@@ -1605,6 +1641,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       wireObjects = { members: null, nodes: null, plates: null }
       notes.model = []
       cloudValues = cloudWanted() ? readCloudValues() : null
+      // 「按组着色」只在原始模型视图生效；结果视图保留自己的色阶。
+      groupColoring =
+        store.colorByGroup === true && store.resultView === 'none'
+          ? groupColorMap(store.document)
+          : null
+      disposeGroupMaterials()
 
       const geometry = store.geometry
       if (geometry === null) {
@@ -1679,6 +1721,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           // 拾取、框选、包围盒因此都不会碰到它们。
           hiddenIds: hiddenMemberSet(),
           cloud: store.displayMode === 'wire' ? cloudValues : null,
+          groupColors: groupColoring === null ? null : groupColoring.colors,
         },
         {
           solidMember: (visual) => {
@@ -1686,7 +1729,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (built === null) return null
             const { mesh } = built
             mesh.userData.kind = visual.kindName
-            mesh.material = palette.beam
+            mesh.material = baseMaterialFor(mesh)
             paintCloud(mesh, visual.member.id)
             return mesh
           },
@@ -1700,6 +1743,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             if (mesh === null) return null
             mesh.userData.plate = true
             mesh.userData.kind = 'surface'
+            mesh.material = baseMaterialFor(mesh)
             paintCloud(mesh, visual.member.id)
             return mesh
           },
@@ -2997,6 +3041,35 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         hud.append(dot, document.createTextNode(label))
       }
       addDot('#8fb8d8', t('struct.viewport.legend.original'))
+      // 「按组着色」图例：编组 → 颜色（加上"未分组按默认色"），与画布同一份
+      // `groupColoring`；关闭开关时整块不出现。
+      if (store.colorByGroup === true && store.resultView === 'none') {
+        hud.append(document.createElement('br'))
+        const title = document.createElement('span')
+        applyStyle(title, 'color:var(--bio-muted);')
+        title.textContent = `${t('struct.viewport.legend.group-title')}：`
+        hud.append(title)
+        const legend = groupColoring === null ? [] : groupColoring.legend
+        if (legend.length === 0) {
+          hud.append(document.createTextNode(t('struct.viewport.legend.group-none')))
+        } else {
+          const shown = legend.slice(0, 8)
+          for (const entry of shown) {
+            addDot(entry.color, `${entry.name}（${entry.memberCount}）`)
+          }
+          if (legend.length > shown.length) {
+            hud.append(
+              document.createTextNode(
+                ` ${t('struct.viewport.legend.group-more', { count: legend.length - shown.length })}`,
+              ),
+            )
+          }
+          const note = document.createElement('span')
+          applyStyle(note, 'color:var(--bio-text-dim);margin-left:8px;')
+          note.textContent = t('struct.viewport.legend.group-ungrouped')
+          hud.append(note)
+        }
+      }
       // 支座图例：只在支座图层打开且模型里真有支座时出现，说明"直箭头=平动
       // 固定、环=转动固定、锯齿=弹簧"，颜色与三维符号同源（轴色）。
       // 放在 HUD 里而不是右下角色标：不遮挡模型，且与"当前显示什么"同一块。
@@ -6063,6 +6136,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       toastView.destroy()
       // 点画资源（共享材质/几何）与对话框 DOM 必须在 clearAll 之前释放：
       // clearGroup 会跳过 shared，不做这一步就漏一份材质 + 三个几何。
+      disposeGroupMaterials()
       disposeDraw()
       if (rafId !== 0) cancelAnimationFrame(rafId)
       observer.disconnect()

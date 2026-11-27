@@ -36,6 +36,8 @@ import {
   requestLinkEdit,
 } from './link-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
+import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
 import { deriveNodes, findNode } from './nodes.js'
 import {
   SUPPORT_DOF_NAMES,
@@ -2586,6 +2588,58 @@ export function renderSegmentsEditor(edit, view) {
  * @returns {{ empty: boolean, message: string, title: string, rows: readonly
  *   { label: string, value: string }[] }}
  */
+/**
+ * 属性面板「选择颜色…」：打开编组颜色对话框。
+ *
+ * 两条前置检查与编组命令同一口径：锁定时给出解锁路径（不打开一个存不进去的
+ * 窗口），宿主没桥接 `saveGroup` 时说明缺什么端点。
+ */
+function requestGroupColor(view, group) {
+  if (!canEditModel(view, 'dialog-save')) {
+    notifyBlocked(view, 'dialog-save')
+    return false
+  }
+  if (typeof view?.source?.saveGroup !== 'function') {
+    view?.api?.notify?.(t('workbench.group.save-unavailable'), 'error')
+    return false
+  }
+  openGroupColorDialog(view.api, {
+    source: view.source,
+    group,
+    color: group?.attributes?.color,
+    onSaved: () => view?.refresh?.(),
+  })
+  return true
+}
+
+/** 属性面板「按组赋值…」：锁 / 数据源检查后打开对话框（写文档走服务端事务）。 */
+function requestGroupBatchAssign(view, group) {
+  if (!canEditModel(view, 'dialog-save')) {
+    notifyBlocked(view, 'dialog-save')
+    return false
+  }
+  if (typeof view?.source?.batchAssignGroup !== 'function') {
+    view?.api?.notify?.(t('workbench.group.batch-unavailable'), 'error')
+    return false
+  }
+  void openGroupBatchAssignDialog(view.api, {
+    source: view.source,
+    document: view.document,
+    group,
+    onSaved: () => view?.refresh?.(),
+  })
+  return true
+}
+
+/** 锁定提示（属性面板不单独造文案，与命令/树共用 `blockedNotice`）。 */
+function notifyBlocked(view, action) {
+  try {
+    view?.api?.notify?.(blockedNotice(action), 'info')
+  } catch {
+    // 通知条不可用：返回值已经告诉调用方"没做"。
+  }
+}
+
 export function buildProperties(view) {
   const document = view?.document
   if (document === null || document === undefined) {
@@ -3079,6 +3133,9 @@ export function buildProperties(view) {
         }
       }
       const note = typeof attributes['note'] === 'string' ? attributes['note'] : ''
+      // 显示颜色（P7.3）：只影响显示；非法值读成"未设置"，报错责任在校验器 /
+      // 颜色对话框（属性面板是只读的，不在这里替用户猜一个颜色）。
+      const color = normalizeGroupColorInput(attributes['color'])
       return {
         empty: false,
         message: '',
@@ -3096,8 +3153,11 @@ export function buildProperties(view) {
               solid: counts.solid,
             }),
           ),
+          row(t('workbench.group.color'), color === '' ? t('workbench.group.color-none') : color),
           ...(note === '' ? [] : [row(t('workbench.group.note'), note)]),
         ],
+        // 面板里的两个入口：选颜色 / 按组赋值（写文档仍走服务端 edit()）。
+        groupActions: { group, memberCount: members.length },
       }
     }
     return {
@@ -4978,6 +5038,49 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
+  if (properties.groupActions !== undefined) {
+    const actions = properties.groupActions
+    children.push(
+      cachedSlot(
+        host,
+        `group-actions:${String(actions.group?.id ?? '')}`,
+        (doc) => {
+          const wrapper = doc.createElement('div')
+          wrapper.className = 'bio-properties-group-actions'
+          const colorButton = createActionButton(ui, doc, {
+            label: t('workbench.group.color-action'),
+            action: 'group-color',
+            className: 'bio-properties-group-color',
+            onClick: () => {},
+          })
+          const batchButton = createActionButton(ui, doc, {
+            label: t('workbench.group.batch-action'),
+            action: 'group-batch-assign',
+            className: 'bio-properties-group-batch',
+            onClick: () => {},
+          })
+          wrapper.append(colorButton.element, batchButton.element)
+          return {
+            element: wrapper,
+            update(onClick) {
+              colorButton.update({ onClick: onClick.color })
+              batchButton.update({ onClick: onClick.batch })
+            },
+            destroy() {
+              colorButton.destroy()
+              batchButton.destroy()
+            },
+          }
+        },
+        (entry) =>
+          entry.update({
+            color: () => requestGroupColor(view, actions.group),
+            batch: () => requestGroupBatchAssign(view, actions.group),
+          }),
+      ),
+    )
+  }
+
   if (expanded && moreRows.length > 0) {
     children.push(
       h('p', { class: 'bio-properties-more-title' }, t('workbench.properties.more')),
@@ -5142,6 +5245,32 @@ export function renderProperties(view) {
             onClick: () => requestLinkEdit(view, properties.editLink),
           },
           t('workbench.link.edit-stiffness'),
+        ),
+    properties.groupActions === undefined
+      ? null
+      : h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-properties-group-color',
+            dataset: { action: 'group-color' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestGroupColor(view, properties.groupActions.group),
+          },
+          t('workbench.group.color-action'),
+        ),
+    properties.groupActions === undefined
+      ? null
+      : h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-properties-group-batch',
+            dataset: { action: 'group-batch-assign' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestGroupBatchAssign(view, properties.groupActions.group),
+          },
+          t('workbench.group.batch-action'),
         ),
     expanded && moreRows.length > 0
       ? h(
