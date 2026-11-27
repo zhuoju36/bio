@@ -157,7 +157,7 @@ test('模型树：只列 explicit 组，按 order→name 排序，行显示成�
   )
   assert.deepEqual(
     groups.items.map((item) => item.detail),
-    ['1 根', '2 根'],
+    ['1 个成员（构件 1 · 连接 0 · 节点 0）', '2 个成员（构件 2 · 连接 0 · 节点 0）'],
     '成员数从 DocumentMember.groupIds 数出来',
   )
   assert.equal(groups.items[0].kind, 'group')
@@ -393,8 +393,8 @@ test('命令：重命名 / 删除需要先选中编组；加入 / 移出需要�
   }
   for (const id of ['struct.group.assign', 'struct.group.unassign']) {
     const command = harness.byId(id)
-    assert.equal(command.enabled(), false, `${id} 没选中构件时禁用`)
-    assert.match(command.disabledReason(), /选中至少一个构件/)
+    assert.equal(command.enabled(), false, `${id} 没选中对象时禁用`)
+    assert.match(command.disabledReason(), /没有可加入编组的选中对象/)
   }
 
   harness.store.selectGroup(50)
@@ -487,4 +487,123 @@ test('命令：锁定态 run 被拦住，零请求（source.saveGroup 一次都�
   assert.equal(harness.host.last(), undefined, '锁定态不应打开对话框')
   assert.equal(harness.calls.length, 0, '锁定态不应发出任何写请求')
   assert.ok(harness.notifications.some((item) => /解锁/.test(item.message)))
+})
+
+/* ───────────────── P7.4：编组含连接与节点引用 ───────────────── */
+
+/** 在 documentWithMembers 上给组 50 加一条连接（id 70）与两个节点引用。 */
+function documentWithLinksAndNodes() {
+  const document = documentWithMembers()
+  return {
+    ...document,
+    nextId: 80,
+    links: [
+      {
+        id: 70,
+        positions: [
+          [0, 0, 0],
+          [0, 0, 6],
+        ],
+        stiffness: [1e6, 1e6, 1e6, 0, 0, 0],
+        groupIds: [50],
+      },
+    ],
+    groups: document.groups.map((group) =>
+      group.id === 50
+        ? { ...group, nodeRefs: [[0, 0, 0], [0, 0, 6]] }
+        : group,
+    ),
+  }
+}
+
+test('store：groupLinks / groupNodeRefs / groupReferenceCounts 分别计数', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(documentWithLinksAndNodes())
+  assert.deepEqual(store.groupLinks(50), [70], '连接成员从连接侧 groupIds 读')
+  assert.deepEqual(store.groupLinks(51), [])
+  assert.deepEqual(store.groupNodeRefs(50), [
+    [0, 0, 0],
+    [0, 0, 6],
+  ])
+  assert.deepEqual(store.groupNodeRefs(51), [])
+  assert.deepEqual(store.groupReferenceCounts(50), { members: 2, links: 1, nodes: 2 })
+  // 畸形输入不抛：组不存在 / resolved 组都给空集合。
+  assert.deepEqual(store.groupLinks(30), [])
+  assert.deepEqual(store.groupNodeRefs(30), [])
+  assert.deepEqual(store.groupReferenceCounts(999), { members: 0, links: 0, nodes: 0 })
+})
+
+test('模型树：编组行显示成员总数 = 构件 + 连接 + 节点，并分类标注', () => {
+  const store = createWorkbenchStore()
+  store.setDocument(documentWithLinksAndNodes())
+  const tree = buildModelTree({ document: store.state.document, ...store.state })
+  const group = findGroup(tree, 'groups').items.find((item) => item.id === 50)
+  assert.ok(group)
+  assert.equal(
+    group.detail,
+    '5 个成员（构件 2 · 连接 1 · 节点 2）',
+    '只数构件会让用户以为加进去的连接 / 节点没生效',
+  )
+})
+
+test('属性面板：编组分类计数含连接与节点，节点行给悬空数', () => {
+  const document = documentWithLinksAndNodes()
+  // 把第二个节点引用改成一个几何里不存在的坐标：应计为 1 个悬空。
+  const withDangling = {
+    ...document,
+    groups: document.groups.map((group) =>
+      group.id === 50
+        ? { ...group, nodeRefs: [[0, 0, 0], [1, 2, 3]] }
+        : group,
+    ),
+  }
+  const properties = buildProperties({
+    document: withDangling,
+    selection: { kind: 'group', id: 50 },
+    selectionSet: { members: [], nodes: [] },
+  })
+  const text = properties.rows.map((entry) => `${entry.label}：${entry.value}`).join('\n')
+  assert.match(text, /成员数：5/)
+  assert.match(text, /框架 2 \/ 面 0 \/ 体块 0 \/ 连接 1 \/ 节点 2/)
+  assert.match(text, /节点成员：2 个（其中 1 悬空）/)
+  assert.equal(properties.groupActions?.memberCount, 5)
+})
+
+test('命令：只选中派生结点也能加入编组，载荷带 nodeRefs（按坐标）', async () => {
+  const harness = createCommandHarness({ document: documentWithLinksAndNodes() })
+  // 派生结点 id 1 = 文档里第一根构件的第一个控制点。
+  harness.store.select({ kind: 'node', id: 1 })
+  const assign = harness.byId('struct.group.assign')
+  assert.equal(assign.enabled(), true, '节点也是可加入的对象')
+  assign.run()
+  const dialog = harness.host.last()
+  assert.ok(dialog)
+  assert.match(dialog.body.textContent, /1 个节点/)
+  const confirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-confirm'),
+  )[0]
+  assert.ok(confirm)
+  confirm.dispatch('click')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.calls[0]?.nodeRefs, [[0, 0, 0]], '结点 id 当场换成坐标')
+  assert.deepEqual(harness.calls[0]?.memberIds, [])
+})
+
+test('命令：只选中连接也能加入编组，载荷带 linkIds', async () => {
+  const harness = createCommandHarness({ document: documentWithLinksAndNodes() })
+  harness.store.select({ kind: 'link', id: 70 })
+  const assign = harness.byId('struct.group.assign')
+  assert.equal(assign.enabled(), true)
+  assign.run()
+  const dialog = harness.host.last()
+  assert.ok(dialog)
+  assert.match(dialog.body.textContent, /1 条连接/)
+  const confirm = collectElements(dialog.root, (element) =>
+    String(element.className ?? '').split(' ').includes('group-dialog-confirm'),
+  )[0]
+  assert.ok(confirm)
+  confirm.dispatch('click')
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(harness.calls[0]?.linkIds, [70])
+  assert.deepEqual(harness.calls[0]?.memberIds, [])
 })
