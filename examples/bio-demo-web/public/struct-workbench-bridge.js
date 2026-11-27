@@ -1078,6 +1078,29 @@ export function attachLoadCommands(source, options = {}) {
     }
   }
 
+  /**
+   * 刚性连接（P5.2）：写入口与其它编辑端点同构（服务端 `service.edit()` 可撤销）。
+   *
+   * ```
+   * POST /api/struct/rigid-links { action:'create'|'update'|'remove', rigidLink?, id?, patch? }
+   * ```
+   *
+   * 返回 `{ ok, action, id, issues, warnings? }`——`issues` 里既有 error 也有
+   * 文档 warning，对话框原样展示服务端原因（不在客户端重算）。
+   */
+  async function saveRigidLink(payload) {
+    const result = await postJson('/api/struct/rigid-links', payload)
+    if (!result.ok) return result
+    return {
+      ok: true,
+      action: result.payload?.action,
+      id: result.payload?.id,
+      issues: result.payload?.issues,
+      warnings: result.payload?.warnings,
+      warningsError: result.payload?.warningsError,
+    }
+  }
+
   async function savePattern(payload) {
     const result = await postJson('/api/struct/patterns', payload)
     if (!result.ok) return result
@@ -1133,6 +1156,7 @@ export function attachLoadCommands(source, options = {}) {
     loads,
     saveLoad,
     savePattern,
+    saveRigidLink,
     saveCase,
     saveCombination,
     deleteCaseResult,

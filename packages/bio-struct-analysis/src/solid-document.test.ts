@@ -234,7 +234,7 @@ test('solid 文档：带 sectionId → member-section-ignored（warning，不参
   assert.match(issue?.message ?? '', /不会读取截面/)
 })
 
-test('分析级校验：solid + 非线性工况 → solid-analysis-unsupported（点名 P5.2）', () => {
+test('分析级校验：8 顶点 solid + 非线性静力 → 允许（派生 hex8-tl）', () => {
   const doc = {
     ...docWith([solidMember()]),
     loadCases: [
@@ -246,12 +246,70 @@ test('分析级校验：solid + 非线性工况 → solid-analysis-unsupported�
       },
     ],
   } as unknown as ProjectDocument
+  const codes = validateForAnalysis(doc, registries()).issues.map((issue) => issue.code)
+  assert.equal(codes.includes('solid-analysis-unsupported'), false)
+  assert.equal(codes.includes('solid-tet4-nonlinear-unsupported'), false)
+})
+
+test('分析级校验：4 顶点 solid + 非线性静力 → solid-tet4-nonlinear-unsupported（给替代）', () => {
+  const tet = {
+    ...solidMember(),
+    vertices: [
+      [0, 0, 0],
+      [1, 0, 0],
+      [1, 1, 0],
+      [0.5, 0.5, 1],
+    ],
+  }
+  const doc = {
+    ...docWith([tet]),
+    loadCases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        loads: [],
+        spec: { type: 'nonlinear-static' },
+      },
+    ],
+  } as unknown as ProjectDocument
   const issue = validateForAnalysis(doc, registries()).issues.find(
-    (candidate) => candidate.code === 'solid-analysis-unsupported',
+    (candidate) => candidate.code === 'solid-tet4-nonlinear-unsupported',
   )
   assert.equal(issue?.severity, 'error')
-  assert.match(issue?.message ?? '', /线性静力与模态/)
-  assert.match(issue?.message ?? '', /P5\.2/)
+  assert.match(issue?.message ?? '', /六面体/)
+  assert.match(issue?.message ?? '', /linear-static|线性静力/)
+})
+
+test('分析级校验：solid + P-Δ / 屈曲 / 时程 → solid-analysis-unsupported（点名 P5.2）', () => {
+  for (const type of ['buckling', 'time-history']) {
+    const doc = {
+      ...docWith([solidMember()]),
+      loadCases: [{ name: type, type, loads: [], spec: { type } }],
+    } as unknown as ProjectDocument
+    const issue = validateForAnalysis(doc, registries()).issues.find(
+      (candidate) => candidate.code === 'solid-analysis-unsupported',
+    )
+    assert.equal(issue?.severity, 'error', `${type} 必须拒绝实体`)
+    assert.match(issue?.message ?? '', /P5\.2/)
+  }
+  // p-delta 是 nonlinear-static 的一种 solution：文档层也要拒绝。
+  const pDelta = {
+    ...docWith([solidMember()]),
+    loadCases: [
+      {
+        name: 'p-delta',
+        type: 'nonlinear-static',
+        loads: [],
+        spec: { type: 'nonlinear-static', solution: 'p-delta' },
+      },
+    ],
+  } as unknown as ProjectDocument
+  assert.ok(
+    validateForAnalysis(pDelta, registries()).issues.some(
+      (candidate) => candidate.code === 'solid-analysis-unsupported',
+    ),
+    'p-delta 没有实体装配路径',
+  )
 })
 
 test('分析级校验：solid + 线性静力 / 模态不报路径问题', () => {

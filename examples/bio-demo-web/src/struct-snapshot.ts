@@ -50,7 +50,7 @@ import type { DerivedWarning, DerivationCache } from './derived-warnings.ts'
 import { defaultDerivationCache } from './derived-warnings.ts'
 import { endForcesOf } from './end-forces.ts'
 import type { SolvedLocalEndForces } from './end-forces.ts'
-import { solidStressesOf } from './solid-stress.ts'
+import { solidStressSkipsOf, solidStressesOf } from './solid-stress.ts'
 import type { SolvedSolidStress } from './solid-stress.ts'
 import { bucklingResultOf, modalResultOf } from './modal-results.ts'
 import type { SerializedBuckling, SerializedModal } from './modal-results.ts'
@@ -331,6 +331,7 @@ export function serializeAnalysisRun(
     // 空的 `{ values: [], offsets: [0], … }` 会被客户端当成"每个单元内力为零"。
     const localEndForces = endForcesOf(caseResult.localEndForces)
     const solidStresses = solidStressesOf(caseResult.solidStresses)
+    const solidStressesSkipped = solidStressSkipsOf(caseResult.solidStressesSkipped)
     cases[name] = {
       ...(displacements === undefined ? {} : { displacements }),
       ...(reactions === undefined ? {} : { reactions }),
@@ -338,6 +339,7 @@ export function serializeAnalysisRun(
       ...(mass === undefined ? {} : { mass }),
       ...(localEndForces === undefined ? {} : { localEndForces }),
       ...(solidStresses === undefined ? {} : { solidStresses }),
+      ...(solidStressesSkipped === undefined ? {} : { solidStressesSkipped }),
       ...(autoConstrained === undefined ? {} : { autoConstrained }),
     }
   }

@@ -35,6 +35,14 @@ import {
   linkWarnings,
   requestLinkEdit,
 } from './link-model.js'
+import {
+  effectiveRigidLinkMask,
+  formatRigidLinkPoint,
+  requestRigidLinkEdit,
+  rigidLinkDofSummary,
+  rigidLinkTreeLabel,
+  rigidLinkWarnings,
+} from './rigid-link-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
 import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
@@ -3105,6 +3113,46 @@ export function buildProperties(view) {
     }
   }
 
+  if (kind === 'rigid-link') {
+    const rigidLink = findDocumentById(document, 'rigidLinks', id)
+    if (rigidLink === undefined) {
+      return {
+        empty: false,
+        message: t('workbench.rigid-link.missing', { id: String(id ?? '?') }),
+        title: t('workbench.properties.title'),
+        rows: [],
+        warnings: [],
+      }
+    }
+    const positions = Array.isArray(rigidLink.positions) ? rigidLink.positions : []
+    const mask = effectiveRigidLinkMask(rigidLink, document)
+    const name =
+      typeof rigidLink.name === 'string' && rigidLink.name.length > 0 ? rigidLink.name : '—'
+    const explicit = typeof rigidLink.dofs === 'number' && Number.isInteger(rigidLink.dofs)
+    const rows = [
+      row(t('workbench.rigid-link.id'), `#${String(finiteNumber(rigidLink.id) ?? '?')}`),
+      row(t('workbench.rigid-link.name'), name),
+      row(t('workbench.rigid-link.endpoint1'), formatRigidLinkPoint(positions[0])),
+      row(t('workbench.rigid-link.endpoint2'), formatRigidLinkPoint(positions[1])),
+      row(t('workbench.rigid-link.dofs'), rigidLinkDofSummary(mask)),
+      row(
+        t('workbench.rigid-link.source-of-mask'),
+        explicit ? t('workbench.rigid-link.mask-explicit') : t('workbench.rigid-link.mask-auto'),
+      ),
+      row(t('workbench.rigid-link.analysis-scope'), t('workbench.rigid-link.analysis-scope-value')),
+      // 能力边界必须可见：实体端没有转动刚度 → 绑了转动也不传弯矩。
+      row(t('workbench.rigid-link.limitation'), t('workbench.rigid-link.scope-note')),
+    ]
+    return {
+      empty: false,
+      message: '',
+      title: `${rigidLinkTreeLabel(rigidLink)}${name === '—' ? '' : ` · ${name}`}`,
+      rows,
+      warnings: rigidLinkWarnings(view?.warnings, rigidLink.id),
+      editRigidLink: rigidLink,
+    }
+  }
+
   if (kind === 'group') {
     const group = findDocumentById(document, 'groups', id)
     if (group === undefined) {
@@ -5038,6 +5086,34 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
+  if (properties.editRigidLink !== undefined) {
+    const rigidLink = properties.editRigidLink
+    children.push(
+      cachedSlot(
+        host,
+        'edit-rigid-link',
+        (doc) => {
+          const button = createActionButton(ui, doc, {
+            label: t('workbench.rigid-link.edit'),
+            action: 'edit-rigid-link',
+            className: 'bio-properties-edit-rigid-link',
+            onClick: () => {},
+          })
+          return {
+            element: button.element,
+            update(onClick) {
+              button.update({ onClick })
+            },
+            destroy() {
+              button.destroy()
+            },
+          }
+        },
+        (entry) => entry.update(() => requestRigidLinkEdit(view, rigidLink)),
+      ),
+    )
+  }
+
   if (properties.groupActions !== undefined) {
     const actions = properties.groupActions
     children.push(
@@ -5245,6 +5321,19 @@ export function renderProperties(view) {
             onClick: () => requestLinkEdit(view, properties.editLink),
           },
           t('workbench.link.edit-stiffness'),
+        ),
+    properties.editRigidLink === undefined
+      ? null
+      : h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-rigid-link-edit',
+            dataset: { action: 'edit-rigid-link' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestRigidLinkEdit(view, properties.editRigidLink),
+          },
+          t('workbench.rigid-link.edit'),
         ),
     properties.groupActions === undefined
       ? null

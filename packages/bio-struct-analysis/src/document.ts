@@ -411,6 +411,73 @@ export function memberAnchorPoints(member: {
 }
 
 /**
+ * 一个坐标落在**哪类构件**的锚点上（刚性连接默认掩码 / 转动提示的判据）。
+ *
+ * - `solid`：体块的**任一顶点**（或 `points` 回退锚点）；
+ * - `frame`：框架的 `points` 首末点；
+ * - `surface`：面的角点 / 锚点；
+ * - `unknown`：不落在任何构件上（是否合法由调用方判：刚性连接端点必须在
+ *   已派生结点上；孤立结点 / Link 端点由调用方再补自己的判据）。
+ *
+ * 同一坐标可能属于多个构件（共结点）：`solid` 优先级最高——它决定刚性连接
+ * 默认只绑平动（实体没有转动刚度），宁可比实际更保守，不能反过来。
+ *
+ * 与派生层"坐标 → 派生结点"用同一套 {@link nodeKey} 容差：两层各写一个
+ * 几何相等判断，迟早会出现"文档说是实体、派生落到框架结点"的分裂。
+ */
+export type MemberAnchorKind = 'solid' | 'frame' | 'surface' | 'unknown'
+
+export function memberAnchorKindAt(
+  point: Point3,
+  members: readonly DocumentMember[],
+  tolerance: number = NODE_SNAP_TOLERANCE,
+): MemberAnchorKind {
+  const key = nodeKey(point, tolerance)
+  let result: MemberAnchorKind = 'unknown'
+  for (const member of members) {
+    const vertices: unknown = member.vertices
+    if (isSolidKind(member.kind) && Array.isArray(vertices)) {
+      for (const vertex of vertices) {
+        if (
+          Array.isArray(vertex) &&
+          vertex.length === 3 &&
+          vertex.every((component) => typeof component === 'number' && Number.isFinite(component))
+        ) {
+          // 断言安全：上面逐项确认了 3 个有限数，形状就是 Point3。
+          if (nodeKey(vertex as unknown as Point3, tolerance) === key) return 'solid'
+        }
+      }
+    }
+    const anchors = memberAnchorPoints(member)
+    if (anchors !== undefined) {
+      for (const anchor of anchors) {
+        if (nodeKey(anchor, tolerance) !== key) continue
+        const kind: MemberAnchorKind = isSolidKind(member.kind)
+          ? 'solid'
+          : isFrameKind(member.kind)
+            ? 'frame'
+            : 'surface'
+        if (kind === 'solid') return 'solid'
+        result = kind
+      }
+    }
+    const corners: unknown = member.corners
+    if (Array.isArray(corners)) {
+      for (const corner of corners) {
+        if (
+          Array.isArray(corner) &&
+          corner.length === 3 &&
+          corner.every((component) => typeof component === 'number' && Number.isFinite(component))
+        ) {
+          if (nodeKey(corner as unknown as Point3, tolerance) === key) result = 'surface'
+        }
+      }
+    }
+  }
+  return result
+}
+
+/**
  * 面构件的**刚度行为**；缺省 `shell`。
  *
  *  - `shell`：壳单元（Q4 膜 + MITC4 板弯曲），派生 `shell4`；
@@ -1823,6 +1890,136 @@ export interface DocumentLink {
 }
 
 /**
+ * 刚性连接的**自由度顺序**：与内核 `addRigidLink` / `addMPC` 的分量顺序一致
+ * （`uX,uY,uZ,θX,θY,θZ`），也是 6 位掩码的位序（bit0 = uX … bit5 = θZ）。
+ *
+ * 文档层只存**掩码**，不存自由度名数组：掩码与 IR / 内核逐位对应，少一层
+ * "名字 → 位序"的翻译就不可能漂移；UI 把掩码展开成 6 个勾选框显示。
+ */
+export const RIGID_LINK_DOF_KEYS = ['ux', 'uy', 'uz', 'rx', 'ry', 'rz'] as const
+
+export type RigidLinkDof = (typeof RIGID_LINK_DOF_KEYS)[number]
+
+/** 6 个自由度全绑定（`0b111111` = 63）：框架-框架刚接的默认值。 */
+export const RIGID_LINK_DOFS_ALL = 0b111111
+
+/** 只绑定 3 个平动（`0b111` = 7）：任一端是实体时的默认值（实体没有转动刚度）。 */
+export const RIGID_LINK_DOFS_TRANSLATION = 0b111
+
+/**
+ * 刚性连接的**默认**自由度掩码。
+ *
+ * - 两端都是框架 / 面：6 个自由度（`u_slave = u_master`，含转动）；
+ * - **任一端落在体块（实体）上**：3 个平动。实体结点没有转动自由度，把它的
+ *   转动与框架转动绑在一起既没有物理意义、也不会传递弯矩（ADR-0030 D4 /
+ *   ADR-0040 §4）；要"看起来有转动"必须显式给掩码，且仍不产生弯矩传递。
+ *
+ * 为什么允许"该默认值由几何决定"而不是让用户必须显式写：默认 6 用在
+ * 实体-框架连接上会让用户以为已经刚接（实际只是把无刚度的转动自由度绑到框架上），
+ * 这是**静默高估**连接刚度；默认 3 是保守且可解释的。
+ */
+export function defaultRigidLinkDofs(touchesSolid: boolean): number {
+  return touchesSolid ? RIGID_LINK_DOFS_TRANSLATION : RIGID_LINK_DOFS_ALL
+}
+
+/**
+ * 掩码 → 自由度下标数组（升序）。
+ *
+ * 只接受 1–63 的整数（位 0–5）：越界位、0、非整数都返回 `undefined`，
+ * 由调用方（文档校验 / IR 校验 / store 入口）报错，不静默截断。
+ */
+export function rigidLinkDofList(mask: unknown): readonly number[] | undefined {
+  if (typeof mask !== 'number' || !Number.isInteger(mask)) return undefined
+  if (mask <= 0 || mask > RIGID_LINK_DOFS_ALL) return undefined
+  const dofs: number[] = []
+  for (let bit = 0; bit < RIGID_LINK_DOF_KEYS.length; bit += 1) {
+    if ((mask & (1 << bit)) !== 0) dofs.push(bit)
+  }
+  return dofs
+}
+
+/**
+ * 自由度下标数组 → 掩码（{@link rigidLinkDofList} 的逆）；非法下标抛异常。
+ *
+ * 供 IR（`AnalysisMpc.dofs` 是下标数组，避免再给 IR 定义第二套位序）与
+ * 内核调用之间转换；派生层写 IR 用下标、文档层存掩码，两边靠这一对函数对齐。
+ */
+export function rigidLinkMaskOf(dofs: readonly number[]): number {
+  let mask = 0
+  for (const dof of dofs) {
+    if (!Number.isInteger(dof) || dof < 0 || dof >= RIGID_LINK_DOF_KEYS.length) {
+      throw new Error(
+        `刚性连接的自由度下标 ${String(dof)} 非法：只接受 0–5（${RIGID_LINK_DOF_KEYS.join('/')}）。`,
+      )
+    }
+    mask |= 1 << dof
+  }
+  return mask
+}
+
+/**
+ * **刚性连接**（P5.2，ADR-0040）：把两个已派生结点上的自由度绑成相等
+ * （`u_slave = u_master`），内部等价于每个自由度一条 MPC。
+ *
+ * ## 与 {@link DocumentLink} 的分工
+ *
+ * - Link 是**物理弹簧**（有刚度、参与刚度矩阵、可任意大小）；
+ * - 刚性连接是**约束**（刚度无穷大、由内核 `addMPC` 表达），用来表达
+ *   铰接 / 刚接 / 平动绑定这类运动学条件。
+ *
+ * 用大刚度 Link 冒充刚接会恶化整体条件数（见 {@link DocumentLink} 的说明），
+ * 所以刚接必须走刚性连接。
+ *
+ * ## 为什么两端给**坐标**而不是构件端点
+ *
+ * 文档层的结点是派生产物；一个刚性连接的两端可能落在构件端点、体块顶点、
+ * 或 Link 的某个端点上——用"构件 + 端"只能表达前一种。坐标是这些锚点的
+ * **共同表示**，派生时按 {@link nodeKey} 容差落到**已派生结点**上。
+ *
+ * ## 零长度刚接：两坐标必须错开
+ *
+ * 两个坐标落在**同一个结点**上时它就是自连接（`u = u`，无意义），文档校验
+ * 直接报 error。这与"两段框架共用结点"是同一件事——共结点即刚性连接，
+ * 不需要再写一条刚性连接。
+ *
+ * 反过来，**同坐标的两个独立结点在当前文档层表达不出来**（结点按坐标合并）。
+ * 要做"框架-实体平动刚接"，请让框架端点与实体顶点**错开一个大于结点容差**
+ * （默认 1e-6 m）的距离（例如 1 mm），再用刚性连接把两个结点绑起来：
+ * 内核的 `addMPC` 不使用坐标，误差只来自那 1 mm 的几何偏移（可以忽略，
+ * 也可以在验收里显式给出理论值）。
+ *
+ * ## 两端结构类型与默认掩码
+ *
+ * 派生层按坐标判定每一端落在哪类构件上（体块 / 框架 / 面 / 未知）。
+ * {@link DocumentRigidLink.dofs} 省略时：
+ *  - 任一端落在**体块**上 → 3 个平动（实体没有转动刚度）；
+ *  - 否则 → 6 个自由度。
+ */
+export interface DocumentRigidLink {
+  /** 编号，与其它实体共用 `nextId` 高水位线；删除不复用。 */
+  readonly id: number
+  /** 可选名称，只用于显示与溯源。 */
+  readonly name?: string
+  /**
+   * 两端坐标（米），顺序有意义：`positions[0]` = **master**（被依附端），
+   * `positions[1]` = **slave**（被绑定端，其自由度 = master 同名自由度）。
+   *
+   * 内核的 MPC 以 slave 行为准（slave 方程被替换成约束）。两端都产生相同效果时
+   * 顺序无关；但"从端已被支座固定"这类冲突只有 slave 端会报错（见校验文案），
+   * 所以顺序在诊断上有意义。
+   */
+  readonly positions: readonly [Point3, Point3]
+  /**
+   * 6 位自由度掩码（bit0 = uX … bit5 = θZ），必须是 1–63 的整数；省略 = 默认。
+   *
+   * 只给 3 个平动（`0b111`）表达"平动刚接、转动释放"；给 6 个（`0b111111`）
+   * 表达完整刚接。**实体端没有转动刚度**：给实体-框架连接包含转动位只会把
+   * 框架转动绑到一个无刚度的自由度上，不会传递弯矩（文档校验给 warning）。
+   */
+  readonly dofs?: number
+}
+
+/**
  * 荷载方向。
  *
  * 数据清单 §2④ 对线荷载只列了 `local-y` / `local-z` / `global-Z`
@@ -2115,6 +2312,57 @@ export interface DisplacementLoad {
 }
 
 /**
+ * **实体面压力荷载**（P5.2，ADR-0040）：作用在体块的一个**面**上，正 `q` 沿外法向。
+ *
+ * ## 为什么是独立 `kind`，而不是扩展 {@link SurfaceLoad}
+ *
+ * 面荷载（`kind: 'surface'`）的语义是"沿某个方向的面集度"（`direction: global-Z` 等），
+ * 由派生层投影成壳的局部三分量；而实体面压力是**沿该面外法向**的标量，面编号本身
+ * 就是方向（内核 `setHex8FacePressure(id, face, q)` / `setTet4FacePressure`），
+ * 没有第二个方向字段。把两者并进一个结构会出现"给实体填 `direction: 'local-x'`
+ * 是什么意思"这类无法回答的状态；而给 `SurfaceLoad` 加一个"面号"又会让壳的
+ * 消费方都要判断"这条面荷载是壳还是实体"。
+ *
+ * ## 面编号与结点顺序
+ *
+ * 面编号从 **1** 开始，顺序**即内核约定**（见 femrs `docs/solid-elements.md` §2.3）：
+ *
+ * ```text
+ * hex8 / hex8_tl（6 个面）
+ *   1: ζ=−1 [1,4,3,2]   2: ζ=+1 [5,6,7,8]   3: η=−1 [1,2,6,5]
+ *   4: η=+1 [4,8,7,3]   5: ξ=−1 [1,5,8,4]   6: ξ=+1 [2,3,7,6]
+ * tet4（4 个面；面 i 的对顶点是顶点 i）
+ *   1: 对顶点 1 [2,3,4]  2: 对顶点 2 [1,4,3]  3: 对顶点 3 [1,2,4]  4: 对顶点 4 [1,3,2]
+ * ```
+ *
+ * 结点顺序满足右手定则指向**外法向**，因此 `q > 0` 恒为把该面向外推（拉为正的口径）。
+ * 面编号的合法范围由**派生出的单元类型**决定（hex8 / hex8-tl：1–6；tet4：1–4），
+ * 文档校验按体块的顶点数（4 → tet4、8 → hex8）判定；派生与 IR 校验再各挡一次。
+ *
+ * ## 分析范围
+ *
+ * 面压力是**死荷载**（按初始构形面积，方向与大小不随变形改变）：
+ *  - 线性静力 / 非线性静力 / 弧长：✅（`hex8` / `hex8-tl` / `tet4`）；
+ *  - 模态：面压力的等效节点力是静力荷载，模态不消费它——文档校验显式拒绝
+ *    （不让"加了压力"与"没加"的频率结果相同却不报错）；
+ *  - 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段：实体本身就在这些路径被拒绝，
+ *    面压力随之一并拒绝。
+ *
+ * ## 单位
+ *
+ * `q` 是**面集度** N/m²（不是线荷载）；界面层显示 kN/m² 时自行换算。
+ */
+export interface FacePressureLoad {
+  readonly kind: 'face-pressure'
+  /** 作用体块构件 id（必须 `kind === 'solid'`）。 */
+  readonly member: number
+  /** 面编号，从 **1** 开始；范围由顶点数决定（8 → 1–6，4 → 1–4）。 */
+  readonly face: number
+  /** 面压力集度（N/m²），正 `q` 沿该面**外法向**（拉为正）。 */
+  readonly q: number
+}
+
+/**
  * 荷载条目的可辨识联合。
  *
  * 每种荷载只携带**施加结果**；取值依据（基本风压、场地类别……）不是荷载条目，
@@ -2123,11 +2371,15 @@ export interface DisplacementLoad {
  * 温度荷载、应变荷载与强制节点位移虽然也是"施加结果"，但它们不是外力，
  * 因此各自单独一支（见 {@link TemperatureLoad} / {@link StrainLoad} /
  * {@link DisplacementLoad}），不混进 `components` / `q`。
+ *
+ * 实体面压力同样单独一支（见 {@link FacePressureLoad}）：它的方向由**面编号**
+ * 决定，没有 `direction` 字段，塞进 `SurfaceLoad` 会造出无法解释的状态。
  */
 export type Load =
   | NodalLoad
   | LineLoad
   | SurfaceLoad
+  | FacePressureLoad
   | TemperatureLoad
   | StrainLoad
   | DisplacementLoad
@@ -3803,6 +4055,16 @@ export interface ProjectDocument {
    * 也不会出现在 `memberToElements` 里（见 `derive.ts`）。
    */
   readonly links?: readonly DocumentLink[]
+  /**
+   * **刚性连接**（P5.2，ADR-0040）：两个坐标之间的自由度相等约束（MPC）。
+   *
+   * 与 {@link links} 同为可选字段：本字段引入之前的文档缺省 = 没有刚性连接，
+   * 不改变已有模型的派生结果与输入哈希。
+   *
+   * 它不是构件、不派生单元；派生时两端坐标按容差落到**已派生结点**上，
+   * IR 用 `mpcs`（每个自由度一条 MPC）表达，适配层调内核 `addMPC`。
+   */
+  readonly rigidLinks?: readonly DocumentRigidLink[]
   /**
    * **孤立结点**（绘图锚点）：只有坐标、没有构件连接的点。
    *

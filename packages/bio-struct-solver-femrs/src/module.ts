@@ -765,6 +765,77 @@ export interface FemrsModel {
     density: number,
   ): void
   /**
+   * 添加**几何非线性六面体实体单元 `hex8_tl`**（总 Lagrangian；P5.2）。
+   *
+   * 参数：`id, nodes[8], e, nu, density`——与 {@link addHex8} 逐位一致；
+   * 结点顺序与参考构形也相同（`hex8` 的 8 点顺序）。
+   *
+   * 能力边界：
+   *  - 线性静力 `solveStatic`：零构形切线 = 线性 hex8（结果一致 < 1e-11）；
+   *  - **非线性静力 `solveNonlinear` / 弧长 `solveArcLength`**：唯一可用的实体；
+   *  - `solveModal` / `solveBuckling` / `solvePDelta` / `solveTransient` /
+   *    施工阶段 → `NOT_IMPLEMENTED`；
+   *  - 面压力走 {@link setHex8FacePressure}（按**初始构形**面积，死荷载）；
+   *  - 温度不支持（`setSolidTemperature` 只覆盖线性 hex8 / tet4）；
+   *  - 应力恢复**不包含** hex8_tl（{@link solidStresses} 只返回线性实体）。
+   *
+   * **可选**：早于 P5.2 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addHex8TL?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    density: number,
+  ): void
+
+  /**
+   * 设置 **hex8 / hex8_tl** 单元某个**面**的压力（P5.2）。
+   *
+   * 面编号从 **1** 开始（hex8 6 个面，结点顺序满足右手定则指向外法向；
+   * 见 `femrs/docs/solid-elements.md` §2.3）。正 `q` 沿外法向（拉为正，N/m²）；
+   * 重复调用**覆盖**该面。`q = 0` 等价于无压力（内核直接跳过）。
+   *
+   * **可选**：早于 P5.2 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  setHex8FacePressure?(id: number, face: number, q: number): void
+
+  /** 设置 **tet4** 单元某个**面**的压力（4 个面；其余语义同 {@link setHex8FacePressure}）。 */
+  setTet4FacePressure?(id: number, face: number, q: number): void
+
+  /**
+   * 给**线性**实体（`hex8` / `tet4`）设置**均匀升温**（P5.2）。
+   *
+   * 自由应变 `ε0 = α·Δt·[1,1,1,0,0,0]`；应力恢复扣掉 ε0（自由膨胀 ⇒ 零应力）。
+   * 只支持均匀升温——温度梯度对实体没有唯一的"方向 / 截面高度"定义；
+   * `hex8_tl` 没有温度入口。重复调用**覆盖**。
+   *
+   * **可选**：早于 P5.2 的产物没有该导出。
+   */
+  setSolidTemperature?(id: number, dtUniform: number, alpha: number): void
+
+  /**
+   * 添加一条**多点约束（MPC）**：
+   * `u[slave_node][slave_comp] = Σ coef_i · u[master_nodes[i]][master_comps[i]] + rhs`。
+   *
+   * 刚性连接（`u_slave = u_master`）用 `master_nodes=[master]`、
+   * `master_comps=[dof]`、`coefs=[1]`、`rhs=0` 逐个自由度调用。
+   *
+   * 只在**静力线性**路径生效（内核 addMPC 的同一限制）；模态 / 瞬态 / 屈曲 /
+   * P-Δ / 非线性 / 弧长 / 施工阶段一律 `NOT_IMPLEMENTED`。
+   *
+   * **可选**：只有 P5.2 起的产物声明该导出；适配层做能力检测。
+   */
+  addMPC?(
+    slave_node: number,
+    slave_comp: number,
+    master_nodes: readonly number[],
+    master_comps: readonly number[],
+    coefs: readonly number[],
+    rhs: number,
+  ): void
+
+  /**
    * 添加 **P4.1 纯板单元 `Plate4`**（4 节点，每节点 6 自由度）。
    *
    * 参数与 {@link addShell4} **逐位一致**（`id, nodes, e, nu, thickness,

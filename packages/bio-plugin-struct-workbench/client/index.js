@@ -542,6 +542,22 @@ export const APPLY_LOAD_ENTRIES = [
       '<path d="M3 4h18v16H3z"/><path d="M8 8v8M12 8v8M16 8v8"/>',
     ),
   },
+  {
+    // P5.2：实体面压力（按**面编号** + q，正 q 沿外法向）。与面荷载同组
+    // （都是"面上的压力"），但类型锁定为 face-pressure——它只作用于体块，
+    // 在对话框里换成 surface 会把面编号语义丢掉。
+    type: 'face-pressure',
+    group: 'surface',
+    groupLabelKey: 'workbench.group.surface',
+    id: 'struct.load.apply.face-pressure',
+    titleKey: 'workbench.load.apply.face-pressure',
+    order: 41,
+    size: 'small',
+    icon: loadApplyIcon(
+      '<path d="M4 4h16v16H4z"/><path d="M12 8v8M8 12l4 4 4-4"/>' +
+        '<path d="M2 12h2M20 12h2" stroke-dasharray="1 2"/>',
+    ),
+  },
 ]
 
 /**

@@ -227,6 +227,10 @@ export function hasSolidStressResults(view) {
   for (const caseResult of Object.values(cases)) {
     const stresses = caseResult?.solidStresses
     if (Array.isArray(stresses) && stresses.length > 0) return true
+    // P5.2：hex8-tl 没有应力恢复，但结果里有 explicit skipped（带原因）；
+    // 此时也显示「实体应力」入口，否则用户看不到"为什么没有应力"。
+    const skipped = caseResult?.solidStressesSkipped
+    if (Array.isArray(skipped) && skipped.length > 0) return true
   }
   return false
 }
@@ -1206,15 +1210,26 @@ function solidStressEntriesOf(cases) {
       if (typeof stress.element !== 'number' || !Number.isFinite(stress.element)) continue
       entries.push({ caseName, stress })
     }
+    // P5.2：hex8-tl 没有应力恢复 → 作为「跳过行」列出（kind + 原因），数值留空。
+    // **不**显示成 0：那会让用户以为大变形单元的应力真的为零。
+    const skipped = Array.isArray(caseResult?.solidStressesSkipped)
+      ? caseResult.solidStressesSkipped
+      : []
+    for (const skip of skipped) {
+      if (skip === null || typeof skip !== 'object') continue
+      if (typeof skip.element !== 'number' || !Number.isFinite(skip.element)) continue
+      entries.push({ caseName, skipped: skip })
+    }
   }
   // 工况顺序保持结果里的顺序（与状态表一致）；同一工况内按单元 id 升序，
   // 这样"第 1 个单元"永远是第 1 行，不随求解器导出顺序漂移。
   // 先给工况名建 rank 表：比较器里 `Object.keys().indexOf` 是 O(n²)。
   const caseRank = new Map(Object.keys(cases).map((name, index) => [name, index]))
+  const elementOf = (entry) => entry.stress?.element ?? entry.skipped?.element ?? 0
   entries.sort(
     (left, right) =>
       (caseRank.get(left.caseName) ?? 0) - (caseRank.get(right.caseName) ?? 0) ||
-      left.stress.element - right.stress.element,
+      elementOf(left) - elementOf(right),
   )
   return entries
 }
@@ -1274,6 +1289,21 @@ export function buildSolidStressTable(view, range) {
   const buildRow = (index) => {
     const entry = entries[index]
     if (entry === undefined) return undefined
+    if (entry.skipped !== undefined) {
+      const skip = entry.skipped
+      return {
+        id: `${entry.caseName}:${String(skip.element)}`,
+        kind: 'solid-stress',
+        selected: false,
+        cells: [
+          { text: entry.caseName },
+          { text: `#${String(skip.element)}` },
+          { text: typeof skip.kind === 'string' ? skip.kind : '—' },
+          { text: t('workbench.tables.solid-stress-skipped'), numeric: false },
+          ...SOLID_STRESS_COMPONENTS.map(() => ({ text: '—', numeric: true })),
+        ],
+      }
+    }
     const stress = entry.stress
     const centroid = stress.centroid
     const sigma = Array.isArray(centroid?.sigma) ? centroid.sigma : []
@@ -1298,8 +1328,13 @@ export function buildSolidStressTable(view, range) {
   // 组合与工况被合并成同一张 cases 表（没有 stress 的条目自然不进本表），所以
   // 这里不需要区分名称，直接把口径写清楚，避免用户找不到组合行以为结果丢了。
   const notes = []
-  if (entries.length > 0) notes.push(t('workbench.tables.solid-stress-note'))
-  if (entries.length > 0) notes.push(t('workbench.tables.solid-stress-combination-note'))
+  const hasStress = entries.some((entry) => entry.stress !== undefined)
+  const hasSkipped = entries.some((entry) => entry.skipped !== undefined)
+  // 只有 skipped 行（hex8-tl 的非线性结果）时，不再重复"组合不叠加应力"这类
+  // 只对真应力表有意义的说明——底栏高度有限，多一行说明就把行挤出可视区。
+  if (hasStress) notes.push(t('workbench.tables.solid-stress-note'))
+  if (hasStress) notes.push(t('workbench.tables.solid-stress-combination-note'))
+  if (hasSkipped) notes.push(t('workbench.tables.solid-stress-skipped-note'))
   if (typeof run.caseName === 'string') {
     notes.push(t('workbench.results.only-case', { case: run.caseName }))
   }
@@ -1523,6 +1558,13 @@ function loadCells(load) {
     return {
       type: t('workbench.area-load'),
       component: labelFor(LOAD_DIRECTION_LABELS, load.direction),
+      value: toDisplaySurfaceLoad(load.q),
+    }
+  }
+  if (load.kind === 'face-pressure') {
+    return {
+      type: t('workbench.face-pressure-load'),
+      component: `面 ${Number.isInteger(load.face) ? load.face : '?'}（外法向）`,
       value: toDisplaySurfaceLoad(load.q),
     }
   }

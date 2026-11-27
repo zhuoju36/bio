@@ -276,21 +276,79 @@ test('派生 solid：材料缺失 / 模态缺密度 → 显式失败；有密度
   assert.equal(withDensity.model.elements[0]?.props?.['density'], 2500)
 })
 
-test('派生 solid：非线性 / 施工阶段 / 时程等分析类型 → solid-analysis-unsupported', () => {
-  for (const type of ['nonlinear-static', 'staged-construction', 'time-history', 'buckling']) {
+test('派生 solid：8 顶点 + 非线性静力 → 派生 hex8-tl（P5.2）', () => {
+  const derived = deriveAnalysisModel(
+    model({
+      loadCases: [
+        {
+          name: 'x',
+          type: 'nonlinear-static',
+          loads: [{ pattern: '恒载样式', factor: 1 }],
+          spec: { type: 'nonlinear-static' },
+        },
+      ] as never,
+    }),
+  )
+  assert.equal(derived.model.elements[0]?.type, 'hex8-tl')
+})
+
+test('派生 solid：4 顶点 + 非线性静力 → solid-tet4-nonlinear-unsupported（没有 TL 四面体）', () => {
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        model({
+          members: [
+            {
+              id: 1,
+              kind: 'solid',
+              materialId: 1,
+              vertices: [
+                [0, 0, 0],
+                [1, 0, 0],
+                [1, 1, 0],
+                [0.5, 0.5, 1],
+              ],
+            },
+          ] as never,
+          loadCases: [
+            { name: 'x', type: 'nonlinear-static', loads: [], spec: { type: 'nonlinear-static' } },
+          ] as never,
+        }),
+      ),
+    /solid-tet4-nonlinear-unsupported[\s\S]*六面体/,
+  )
+})
+
+test('派生 solid：施工阶段 / 时程 / 屈曲 / P-Δ → solid-analysis-unsupported', () => {
+  for (const type of ['staged-construction', 'time-history', 'buckling']) {
     assert.throws(
       () =>
         deriveAnalysisModel(
           model({
-            loadCases: [
-              { name: 'x', type, loads: [], spec: { type } },
-            ] as never,
+            loadCases: [{ name: 'x', type, loads: [], spec: { type } }] as never,
           }),
         ),
-      /solid-analysis-unsupported[\s\S]*线性静力与模态/,
+      /solid-analysis-unsupported|solid-geometric-element-analysis-unsupported/,
       `${type} 必须被拒绝`,
     )
   }
+  // p-delta 是 nonlinear-static 的 solution：实体没有几何刚度 K_g 入口。
+  assert.throws(
+    () =>
+      deriveAnalysisModel(
+        model({
+          loadCases: [
+            {
+              name: 'x',
+              type: 'nonlinear-static',
+              loads: [],
+              spec: { type: 'nonlinear-static', solution: 'p-delta' },
+            },
+          ] as never,
+        }),
+      ),
+    /solid-analysis-unsupported/,
+  )
 })
 
 test('派生 solid：线荷载 / 面荷载 / 温度 / 应变指向体块 → 各自显式失败', () => {
@@ -323,17 +381,29 @@ test('派生 solid：线荷载 / 面荷载 / 温度 / 应变指向体块 → 各
     /surface-load-element-unsupported[\s\S]*实体/,
   )
 
+  // P5.2：线性实体的**均匀升温**是合法的，写进 IR 的 temperatureLoads。
+  const thermal = deriveAnalysisModel(
+    model({
+      patterns: [patternWith({ kind: 'temperature', member: 1, dtUniform: 10, alpha: 1.2e-5 })],
+      loadCases: caseWith('荷载'),
+    }),
+  )
+  const thermalLoads = thermal.model.cases?.[0]?.temperatureLoads ?? []
+  assert.equal(thermalLoads.length, 1)
+  assert.equal(thermalLoads[0]?.dtUniform, 10)
+  assert.equal(thermalLoads[0]?.alpha, 1.2e-5)
+  // 梯度对实体没有定义 → 显式拒绝。
   assert.throws(
     () =>
       deriveAnalysisModel(
         model({
           patterns: [
-            patternWith({ kind: 'temperature', member: 1, dtUniform: 10, alpha: 1.2e-5 }),
+            patternWith({ kind: 'temperature', member: 1, dtUniform: 10, dtGradient: 5, alpha: 1.2e-5 }),
           ],
           loadCases: caseWith('荷载'),
         }),
       ),
-    /solid-thermal-unsupported[\s\S]*P5\.2/,
+    /temperature-solid-gradient-unsupported/,
   )
 
   assert.throws(
