@@ -1,5 +1,11 @@
 # P7 面截面交付说明——手动定义 / 显示 / 就地改厚度
 
+> **已被 P7.8 取代**：面截面不再是 `SectionDef.kind` 的可选标记，而是独立集合
+> `surfaceSections`（[ADR-0045](adr/0045-frame-surface-sections-split.md)，
+> [P7.8 交付说明](p7.8-section-split-delivery.md)）。本文保留为历史交付记录；
+> 其中"厚度口径 / 材料在构件上 / 树表显示 t=… mm"仍然成立，"kind 可选 +
+> 按引用推断"的设计已删除。
+
 - 分支：`feat-surface-sections`（基于 `feat-p5.1-ui` 的 `e935e9a`；已合并 main `2cb0b0e`）
 - ADR：[ADR-0032](adr/0032-surface-sections.md)
 - 验收脚本：`docs/ui-mockups/real/p112-acceptance.mjs`（74 项检查，PASS）

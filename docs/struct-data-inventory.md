@@ -62,7 +62,8 @@
 | 强度 | `fck, fcd, ftk, ftd, fy, fyd` | 验算必需 | ❌ |
 | 弹性 | `E, ν` | `E` 现由构件 `props.E` 或材料表给 | 🔶 |
 | 物理 | `density, alphaT`（线膨胀系数） | 自重、温度作用 | ✅ `density` 由派生写进单元 props，适配层传给内核；`alphaT` 是温度荷载 `alpha` 的**缺省来源**（荷载显式值覆盖材料值，两者都没有时派生显式失败，不猜 α） |
-| 截面身份 | `id, name, shape, params` | `shape`：10 种单材料形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）+ `composite` | ✅ `params` 按形状注册表校验，另支持显式 `properties` / `outline` / `principalAngle` |
+| 截面身份（框架） | `frameSections[]`: `id, name, shape, params` | `shape`：10 种单材料形状（`rect/circle/ring/h/box/tee/channel/angle/zed/polygon`）+ `composite` | ✅ `params` 按形状注册表校验，另支持显式 `properties` / `outline` / `principalAngle`（ADR-0045：与面截面是两个独立集合，共享 id 空间） |
+| 截面身份（面） | `surfaceSections[]`: `id, name, params.thickness` | 只有厚度（米）；没有 shape / properties / 主轴 | ✅ 被参与刚度的面引用时必须为正；多余键报 warning 并指路框架截面（ADR-0045） |
 | 截面特性 | `A, Iu, Iv, J` | 刚度矩阵用 | ✅ `rectanglePrincipalMoments` |
 | 截面模量 | `Wu, Wv` | 抗弯验算用 | ✅ `SectionProperties.Wu/Wv`；按形状算时写进 `props.Wu/Wv`（显式 `properties` 路径不转写，见 `stress.ts`） |
 | 塑性截面模量 | `WplU, WplV` | `M_p = W_pl·f_y` 的几何因子（m³，几何量、与材料无关） | ✅ `SectionProperties.WplU/WplV`；形状公式算出、或按 `properties` 权威转写进 `props.WplU/WplV`；组合截面不给（塑性中性轴取决于材料强度比） |
