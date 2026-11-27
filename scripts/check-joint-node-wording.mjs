@@ -33,6 +33,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN = [
   { dir: 'packages/bio-plugin-struct/client', ext: '.js' },
   { dir: 'packages/bio-plugin-struct-workbench/client', ext: '.js' },
+  { dir: 'packages/bio-plugin-ai/client', ext: '.js' },
+  { dir: 'packages/bio-plugin-ai/client/prompts', ext: '.js' },
   { dir: 'examples/bio-demo-web/public', ext: '.js' },
   { dir: 'examples/bio-demo-web/src', ext: '.ts' },
 ]
@@ -169,6 +171,17 @@ const WHITELIST = [
     file: 'packages/bio-plugin-struct/client/messages.js',
     lines: [/派生结点号/],
     reason: '时程荷载旧文档里记录的是派生结点号（有限元侧编号），不指模型实体',
+  },
+  {
+    file: 'packages/bio-plugin-ai/client/prompts/struct-domain.js',
+    lines: [
+      /\*\*结点 node\*\*/,
+      /有限元结点/,
+      /各自的结点数与行为限制/,
+    ],
+    reason:
+      '专业提示词里对“结点 = 有限元 node”的**定义**与单元能力边界说明（三角面/板膜的结点数）' +
+      '属于有限元语义；模型实体（joint）一律写“节点”',
   },
 ]
 

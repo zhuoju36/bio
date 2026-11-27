@@ -55,6 +55,7 @@ import {
   toolCatalog,
 } from './roles.js'
 import { t } from './i18n.js'
+import { buildDynamicContext, buildStructSystemPrompt } from './prompts/struct-domain.js'
 
 /** 单轮默认 step 上限（与 agent 默认一致）。 */
 const DEFAULT_MAX_STEPS = 8
@@ -97,6 +98,13 @@ export function createSessionRuntime(options = {}) {
     throw new Error('createSessionRuntime 需要一个 streamChat 函数')
   }
   const getTools = typeof options.getTools === 'function' ? options.getTools : () => null
+  /**
+   * 动态上下文的读取函数（可选）：返回对象（见 `buildDynamicContext`）或已拼好的字符串。
+   *
+   * 只读快照，运行时在**每次模型调用前**现取；任何异常都退化为空上下文——
+   * 上下文坏了不该让整轮对话失败。
+   */
+  const getContext = typeof options.getContext === 'function' ? options.getContext : undefined
   const session = options.session ?? null
   const emitRaw = typeof options.onEvent === 'function' ? options.onEvent : () => {}
   const onConfirm = typeof options.onConfirm === 'function' ? options.onConfirm : undefined
@@ -203,6 +211,31 @@ export function createSessionRuntime(options = {}) {
 
   const toolNamesHint = () => t('ai.prompt.tool-names')
 
+  /**
+   * 拼动态上下文：调用方给的快照 + 当前**实际可调用**的工具目录。
+   *
+   * 工具目录必须按角色过滤后的视图取（planner / reviewer 只有只读工具）：
+   * 告诉 planner 它"可以调用写工具"会让它产出越权计划，接着被校验退回。
+   */
+  const dynamicContextFor = (tools) => {
+    let provided
+    try {
+      provided = getContext === undefined ? undefined : getContext()
+    } catch {
+      provided = undefined
+    }
+    if (typeof provided === 'string') return provided
+    const base =
+      provided !== null && typeof provided === 'object' && !Array.isArray(provided)
+        ? { ...provided }
+        : {}
+    try {
+      return buildDynamicContext({ ...base, tools: toolCatalog(tools) })
+    } catch {
+      return ''
+    }
+  }
+
   /** 取工具表；getter 抛错时按"没有工具"处理（与面板同口径）。 */
   const toolsNow = () => {
     try {
@@ -227,7 +260,10 @@ export function createSessionRuntime(options = {}) {
         }),
       getTools: () => roleTools,
       ...(onConfirm === undefined ? {} : { onConfirm }),
-      systemPrompt: roleSystemPrompt(role, toolNamesHint()),
+      systemPrompt: buildStructSystemPrompt({
+        rolePrompt: roleSystemPrompt(role, toolNamesHint()),
+        dynamicContext: dynamicContextFor(roleTools),
+      }),
       maxSteps: roleMaxSteps,
     })
     emit({ type: 'role_started', role, label: ROLE_LABELS[role], labelText: ROLE_LABELS[role], taskId })
@@ -262,7 +298,10 @@ export function createSessionRuntime(options = {}) {
         }),
       getTools: toolsNow,
       ...(onConfirm === undefined ? {} : { onConfirm }),
-      systemPrompt: DEFAULT_SYSTEM_PROMPT,
+      systemPrompt: buildStructSystemPrompt({
+        basePrompt: DEFAULT_SYSTEM_PROMPT,
+        dynamicContext: dynamicContextFor(toolsNow()),
+      }),
       maxSteps,
     })
     const turnId = `turn-${++state.turnSeq}`

@@ -451,6 +451,45 @@ export function createAssistantPanel(options = {}) {
         session: sessionClient,
         onConfirm: askConfirm,
         onEvent: (event) => handleRuntimeEvent(event),
+        // 动态上下文（提示词插槽）：只读快照 + 当前工具表；读不到就不编造。
+        // 每次模型调用前现取，所以用户切换工作区 / 求解 / 锁定后下一轮立刻生效。
+        getContext: () => {
+          let tools = null
+          try {
+            tools = typeof getTools === 'function' ? getTools() : null
+          } catch {
+            tools = null
+          }
+          const snapshot =
+            fallbackSnapshot !== null && typeof fallbackSnapshot === 'object' ? fallbackSnapshot : {}
+          const document = snapshot.document !== null && typeof snapshot.document === 'object'
+            ? snapshot.document
+            : null
+          const members = Array.isArray(document?.members) ? document.members.length : undefined
+          return {
+            ...(lastContext ?? {}),
+            ...(document === null
+              ? {}
+              : {
+                  documentSummary: {
+                    ...(typeof document.name === 'string' ? { name: document.name } : {}),
+                    ...(members === undefined ? {} : { members }),
+                  },
+                }),
+            ...(Array.isArray(snapshot.documentIssues) ? { issues: snapshot.documentIssues } : {}),
+            ...(Array.isArray(snapshot.warnings) ? { warnings: snapshot.warnings } : {}),
+            ...(typeof snapshot.stale === 'boolean' ? { resultStale: snapshot.stale } : {}),
+            ...(typeof snapshot.analysisBlocked === 'boolean'
+              ? { analysisBlocked: snapshot.analysisBlocked }
+              : {}),
+            ...(typeof snapshot.derivationFingerprint === 'string'
+              ? { derivation: snapshot.derivationFingerprint }
+              : {}),
+            ...(typeof snapshot.run?.inputHash === 'string' ? { resultHash: snapshot.run.inputHash } : {}),
+            tools: catalog.length > 0 ? catalog : buildToolCatalog(tools),
+            toolStatus: readToolStatus(tools),
+          }
+        },
       })
 
       /* ────────────────────── 小工具 ────────────────────── */
