@@ -494,6 +494,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     run() {
       const next = store.colorByGroup !== true
       store.setColorByGroup?.(next)
+      // 组颜色是文档内容，但视口的文档只在"文档被替换 / 几何变化"时重读；
+      // 打开着色前先重拉一次，避免"刚改的颜色要刷新页面才生效"。
+      if (next) void store.refreshDocument?.()
       return say(
         next
           ? t('struct.view.colorByGroup.on')

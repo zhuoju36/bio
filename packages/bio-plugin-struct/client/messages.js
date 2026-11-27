@@ -346,6 +346,10 @@ export const structMessages = {
 
     'struct.viewport.loading': "正在加载模型…",
     'struct.viewport.legend.original': "原始构架",
+    'struct.viewport.legend.group-title': "按组着色",
+    'struct.viewport.legend.group-ungrouped': "未分组按默认色",
+    'struct.viewport.legend.group-none': "没有编组设色：在编组的属性里选择颜色",
+    'struct.viewport.legend.group-more': "另有 {count} 个编组",
     'struct.viewport.legend.deformation': "变形 · {scaleText} · 按 {symbol} 着色",
     'struct.viewport.legend.scale.auto': "放大 ×{scale}（自适应）",
     'struct.viewport.legend.scale.real': "放大 ×1（真实比例）",
@@ -640,6 +644,10 @@ export const structMessages = {
 
     'struct.viewport.loading': "Loading model…", // needs-review
     'struct.viewport.legend.original': "Original frame", // needs-review
+    'struct.viewport.legend.group-title': "Color by group", // needs-review
+    'struct.viewport.legend.group-ungrouped': "Ungrouped members use the default color", // needs-review
+    'struct.viewport.legend.group-none': "No group has a color yet: choose one in the group properties", // needs-review
+    'struct.viewport.legend.group-more': "{count} more groups", // needs-review
     'struct.viewport.legend.deformation': 'Deformed · {scaleText} · coloured by {symbol}', // needs-review
     'struct.viewport.legend.scale.auto': 'scale ×{scale} (auto)', // needs-review
     'struct.viewport.legend.scale.real': 'scale ×1 (true scale)', // needs-review

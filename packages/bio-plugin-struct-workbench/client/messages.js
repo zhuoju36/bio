@@ -1578,8 +1578,11 @@ export const workbenchMessages = {
     'workbench.stage.mode-hint': "两种模式编辑的是同一份阶段序列：切到 JSON 看到的是当前结构的序列化；JSON 里有语法错误时切不回结构编辑（不覆盖已编辑的结构）。",
     'workbench.stage.add': "+ 添加阶段",
     'workbench.stage.delete': "删除阶段 {index}",
+    'workbench.stage.delete-short': "删除",
     'workbench.stage.move-up': "上移阶段 {index}",
+    'workbench.stage.move-up-short': "上移",
     'workbench.stage.move-down': "下移阶段 {index}",
+    'workbench.stage.move-down-short': "下移",
     'workbench.stage.title': "阶段 {index}",
     'workbench.stage.name': "阶段名",
     'workbench.stage.name-placeholder': "例如：第 1 段",
@@ -1623,6 +1626,7 @@ export const workbenchMessages = {
     'workbench.stage.load-pattern': "{label} 的第 {index} 条荷载没有选荷载样式：增量荷载必须引用一个已存在的样式。",
     'workbench.stage.load-factor': "{label} 的第 {index} 条荷载系数非法：必须是有限数字。",
     'workbench.stage.group-problem': "{label} 的 {field} 有编组问题（{code}）：请检查引用的显式编组是否存在、是否有成员。",
+    'workbench.stage.deactivate-unsupported': "注意：本阶段声明了拆除（deactivates / deactivateGroups）。文档层合法，但当前内核的分步施工入口只支持活动集单调增长（ADR-0036 D5 / P5.2 遗留）：求解会忽略拆除。需要「拆后」的结构，请单独建工况或模型。",
     'workbench.case.dialog.not-implemented': "该类型尚未实现，不能设置参数。",
     'workbench.case.dialog.inherit-note': "继承时本工况荷载是**增量**：位移 / 应力 / 内力 / 非线性历史从前置工况末态继续。",
     'workbench.case.dialog.save-failed': "保存失败，但服务端没有给出原因。",
@@ -3417,8 +3421,11 @@ export const workbenchMessages = {
     'workbench.stage.mode-hint': "Both modes edit the same stage sequence: switching to JSON shows the current sequence serialized; if the JSON has a syntax error you cannot switch back to the structured editor (your structured edits are not overwritten).", // needs-review
     'workbench.stage.add': "+ Add stage", // needs-review
     'workbench.stage.delete': "Delete stage {index}", // needs-review
+    'workbench.stage.delete-short': "Delete", // needs-review
     'workbench.stage.move-up': "Move stage {index} up", // needs-review
+    'workbench.stage.move-up-short': "Up", // needs-review
     'workbench.stage.move-down': "Move stage {index} down", // needs-review
+    'workbench.stage.move-down-short': "Down", // needs-review
     'workbench.stage.title': "Stage {index}", // needs-review
     'workbench.stage.name': "Stage name", // needs-review
     'workbench.stage.name-placeholder': "e.g. Segment 1", // needs-review
@@ -3462,6 +3469,7 @@ export const workbenchMessages = {
     'workbench.stage.load-pattern': "Load {index} of {label} has no load pattern: incremental loads must reference an existing pattern.", // needs-review
     'workbench.stage.load-factor': "Load {index} of {label} has an invalid factor: it must be a finite number.", // needs-review
     'workbench.stage.group-problem': "The {field} of {label} has a group problem ({code}): check that the referenced explicit group exists and has members.", // needs-review
+    'workbench.stage.deactivate-unsupported': "Note: this stage declares deactivation (deactivates / deactivateGroups). That is legal in the document, but the kernel staged entry currently supports only a monotonically growing active set (ADR-0036 D5 / P5.2 follow-up): solving ignores deactivation. Build the post-removal structure as a separate case or model.", // needs-review
     'workbench.case.dialog.not-implemented': "This type is not implemented; parameters cannot be set.", // needs-review
     'workbench.case.dialog.inherit-note': "When continuing, this case's loads are **incremental**: displacement / stress / internal forces / nonlinear history continue from the predecessor end state.", // needs-review
     'workbench.case.dialog.save-failed': "Save failed, but the server gave no reason.", // needs-review

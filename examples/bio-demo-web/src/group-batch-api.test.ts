@@ -187,6 +187,7 @@ test('按组赋值-材料：框架与面都改，一步撤销整批回退', () =
   if (!result.ok) return
   assert.equal(result.updated, 3, '材料对框架与面都适用')
   assert.equal(result.skipped.length, 0)
+  assert.ok(result.document !== undefined, '成功响应必须带最新文档')
   for (const id of [1, 2, 3]) assert.equal(memberOf(result.document, id)?.materialId, 2)
 
   // 一条事务 = 一步撤销：撤销一次全部回到 C30，再撤销没有第二步。
@@ -208,6 +209,7 @@ test('按组赋值-端部释放：只作用框架，面构件跳过且原因说�
   assert.equal(result.updated, 2)
   assert.equal(result.skipped.length, 1)
   assert.match(result.skipped[0]?.reason ?? '', /端部/)
+  assert.ok(result.document !== undefined, '成功响应必须带最新文档')
   assert.deepEqual(memberOf(result.document, 1)?.releases, { i: ['ry', 'rz'] })
   assert.equal(memberOf(result.document, 3)?.releases, undefined)
 })
@@ -225,6 +227,7 @@ test('按组赋值-面行为：只作用面，框架跳过且原因说明不是�
   assert.equal(result.skipped.length, 2)
   assert.ok(result.skipped.every((entry) => entry.kind === 'frame'))
   assert.match(result.skipped[0]?.reason ?? '', /不是面构件/)
+  assert.ok(result.document !== undefined, '成功响应必须带最新文档')
   assert.equal(memberOf(result.document, 3)?.surface?.behavior, 'membrane')
 })
 

@@ -2120,8 +2120,11 @@ export function openCaseDialog(api, options = {}) {
       editingName === undefined
         ? t('workbench.case.dialog.new-title')
         : t('workbench.case.dialog.edit-title', { name: editingName }),
-    width: 660,
-    height: 560,
+    width: 680,
+    // 阶段结构化编辑器一张卡片就有名称 / 两个 id 列表 / 两个编组多选 /
+    // 荷载行 / 预览；560 只够看一个阶段，用户会以为"只有一个阶段"。给足高度，
+    // 仍然可滚动（长阶段序列不受影响）。
+    height: 720,
     onClose: () => {},
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
@@ -3297,22 +3300,31 @@ export function openCaseDialog(api, options = {}) {
     nameInput.native.placeholder = t('workbench.stage.name-placeholder')
     register(`${prefix}.name`, nameInput.native)
     nameInput.native.addEventListener('input', () => updateStageRow(index, { name: nameInput.value }))
-    const opButton = (className, labelKey, disabled, onClick) => {
+    // 按钮显示短标签（上移 / 下移 / 删除），完整说明（含阶段号）进 tooltip：
+    // 卡片宽度有限，三个"上移阶段 N"会把名称输入框挤到看不见。
+    const opButton = (className, labelKey, titleKey, disabled, onClick) => {
       const button = kit.button({
-        label: t(labelKey, { index: index + 1 }),
+        label: t(labelKey),
         className: `case-stage-op ${className}`,
         variant: 'ghost',
-        title: t(labelKey, { index: index + 1 }),
+        title: t(titleKey, { index: index + 1 }),
         onClick,
       })
       if (disabled) button.setDisabled(true)
       return button.element
     }
-    const moveUp = opButton(`case-stage-up case-stage-up-${index}`, 'workbench.stage.move-up', index === 0, () => {
-      applyStageRows(moveStageRow(currentStageRows(), index, -1))
-    })
+    const moveUp = opButton(
+      `case-stage-up case-stage-up-${index}`,
+      'workbench.stage.move-up-short',
+      'workbench.stage.move-up',
+      index === 0,
+      () => {
+        applyStageRows(moveStageRow(currentStageRows(), index, -1))
+      },
+    )
     const moveDown = opButton(
       `case-stage-down case-stage-down-${index}`,
+      'workbench.stage.move-down-short',
       'workbench.stage.move-down',
       index === rows.length - 1,
       () => {
@@ -3321,6 +3333,7 @@ export function openCaseDialog(api, options = {}) {
     )
     const remove = opButton(
       `case-stage-delete case-stage-delete-${index}`,
+      'workbench.stage.delete-short',
       'workbench.stage.delete',
       rows.length <= 1,
       () => {
@@ -3445,7 +3458,11 @@ export function openCaseDialog(api, options = {}) {
         patternSelect.append(option)
       }
       patternSelect.addEventListener('change', () => {
-        const next = (Array.isArray(row.loads) ? row.loads : []).slice()
+        // 用**当前**草稿读荷载行：卡片是按上一次渲染的 `row` 建的，用户可能
+        // 刚改过另一条荷载 / 名称（只走 refresh，不重画），基于旧闭包会把那次
+        // 编辑覆盖回去。
+        const current = currentStageRows()[index]
+        const next = (Array.isArray(current?.loads) ? current.loads : []).slice()
         next[loadIndex] = { ...next[loadIndex], pattern: patternSelect.value }
         updateStageRow(index, { loads: next })
       })
@@ -3455,7 +3472,8 @@ export function openCaseDialog(api, options = {}) {
         value: load.factor,
       })
       factorInput.native.addEventListener('input', () => {
-        const next = (Array.isArray(row.loads) ? row.loads : []).slice()
+        const current = currentStageRows()[index]
+        const next = (Array.isArray(current?.loads) ? current.loads : []).slice()
         next[loadIndex] = { ...next[loadIndex], factor: factorInput.value }
         updateStageRow(index, { loads: next })
       })
@@ -3500,6 +3518,20 @@ export function openCaseDialog(api, options = {}) {
     const preview = kit.note(`case-stage-preview case-stage-preview-${index}`, '')
     card.append(preview)
     stagePreviewHosts.push({ index, host: preview })
+    // 拆除（deactivates / deactivateGroups）在文档层合法，但当前内核的 staged
+    // 入口只支持活动集单调增长（ADR-0036 D5）。界面必须**显式**说明，不能
+    // 让用户以为"写进阶段就会拆"。
+    const hasDeactivate =
+      (Array.isArray(row.deactivates) && row.deactivates.length > 0) ||
+      (Array.isArray(row.deactivateGroups) && row.deactivateGroups.length > 0)
+    if (hasDeactivate) {
+      card.append(
+        kit.note(
+          `case-stage-deactivate-warning case-stage-deactivate-warning-${index}`,
+          t('workbench.stage.deactivate-unsupported'),
+        ),
+      )
+    }
     const issues = kit.element('div', `case-stage-issues case-stage-issues-${index}`)
     issues.hidden = true
     card.append(issues)
@@ -3907,7 +3939,12 @@ const STAGE_EDITOR_STYLES = `
 }
 .bio-dialog .case-stage-chip-remove { height: 18px; padding: 0 4px; }
 .bio-dialog .case-stage-chip-empty { color: var(--bio-muted); }
-.bio-dialog .case-stage-groups { min-width: 220px; padding: 2px; }
+.bio-dialog .case-stage-groups {
+  min-width: 220px; padding: 2px;
+  /* 对话框的通用 select 样式把高度压成单行；多选必须给足高度，否则两个组
+     会挤成一行横向滚动（选项读不出来）。 */
+  height: 72px;
+}
 .bio-dialog .case-stage-loads { display: flex; flex-direction: column; gap: 4px; }
 .bio-dialog .case-stage-load { display: flex; align-items: center; gap: 6px; }
 .bio-dialog .case-stage-load-factor { width: 72px; }
@@ -3915,6 +3952,9 @@ const STAGE_EDITOR_STYLES = `
   display: flex; flex-direction: column; gap: 2px;
   padding: 4px 6px; border-left: 3px solid var(--bio-error); background: var(--bio-row);
 }
+/* display:flex 会盖掉 UA 的 [hidden] 规则：没有问题时必须显式隐藏，否则卡片
+   里会留一条 3px 的红条（看起来像"有错误但没说明"）。 */
+.bio-dialog .case-stage-issues[hidden] { display: none; }
 .bio-dialog .case-stage-issue { margin: 0; color: var(--bio-error-text); font-size: 11.5px; white-space: pre-wrap; }
 .bio-dialog .case-stage-preview { margin: 0; color: var(--bio-muted); }
 .bio-dialog .case-stage-group-hint { margin: 0; }
