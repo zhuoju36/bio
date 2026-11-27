@@ -2830,9 +2830,14 @@ test('板/墙：缺 corners 时报 member-corners-missing（error），不拿 po
   assert.match(issue?.message ?? '', /矩形/)
 })
 
-test('板/墙：corners 不是 4 个合法点时也报 member-corners-missing', () => {
+test('板/墙：3 个合法角点就是三角面（P6.2），不报 member-corners-*', () => {
   const issues = validateProjectIssues(
     docWithSlab({
+      // 三角面：锚点 = corners[0] / corners[2]（最后一点恰好也是 corners[2]）。
+      points: [
+        [0, 0, 0],
+        [6, 4, 0],
+      ],
       corners: [
         [0, 0, 0],
         [6, 0, 0],
@@ -2841,7 +2846,108 @@ test('板/墙：corners 不是 4 个合法点时也报 member-corners-missing', 
     }),
     baseRegistries(),
   )
+  const cornerIssues = codes(issues).filter((code) => code.startsWith('member-corners'))
+  assert.deepEqual(cornerIssues, [], '三角面是合法面，不应有 corners 问题')
+  assert.equal(issues.some((issue) => issue.code === 'member-points-invalid'), false)
+})
+
+test('板/墙：corners 是 5 个点（既非三角面也非四角面）时报 member-corners-missing', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      corners: [
+        [0, 0, 0],
+        [6, 0, 0],
+        [6, 4, 0],
+        [0, 4, 0],
+        [0, 2, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
   assert.ok(codes(issues).includes('member-corners-missing'))
+})
+
+test('板/墙：三角面 + plate / membrane / none 都在文档层 fail-closed（P4.2 / P6.3 边界）', () => {
+  for (const behavior of ['plate', 'membrane', 'none'] as const) {
+    const issues = validateProjectIssues(
+      docWithSlab({
+        points: [
+          [0, 0, 0],
+          [6, 4, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 4, 0],
+        ],
+        surface: { behavior },
+      }),
+      baseRegistries(),
+    )
+    const issue = issues.find(
+      (candidate) => candidate.code === 'member-corners-triangle-behavior-unsupported',
+    )
+    assert.ok(issue !== undefined, `${behavior} 在三角面上必须报错`)
+    assert.equal(issue?.severity, 'error')
+    assert.match(issue?.message ?? '', /三角面/)
+    assert.match(issue?.message ?? '', /shell/)
+  }
+})
+
+test('板/墙：三角面三点自然共面，不报 member-corners-non-planar', () => {
+  const issues = validateProjectIssues(
+    docWithSlab({
+      points: [
+        [0, 0, 0],
+        [6, 4, 0.8],
+      ],
+      corners: [
+        [0, 0, 0],
+        [6, 0, 0.4],
+        [6, 4, 0.8],
+      ],
+    }),
+    baseRegistries(),
+  )
+  assert.equal(
+    issues.some((issue) => issue.code === 'member-corners-non-planar'),
+    false,
+    '三个点总是共面，没有"翘曲"这回事',
+  )
+})
+
+test('板/墙：三角面退化（共线 / 相邻点重合）仍报 member-corners-degenerate', () => {
+  const collinear = validateProjectIssues(
+    docWithSlab({
+      points: [
+        [0, 0, 0],
+        [6, 0, 0],
+      ],
+      corners: [
+        [0, 0, 0],
+        [3, 0, 0],
+        [6, 0, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
+  assert.ok(codes(collinear).includes('member-corners-degenerate'), '三点共线面积为零')
+
+  const duplicate = validateProjectIssues(
+    docWithSlab({
+      points: [
+        [0, 0, 0],
+        [6, 4, 0],
+      ],
+      corners: [
+        [0, 0, 0],
+        [0, 0, 0],
+        [6, 4, 0],
+      ],
+    }),
+    baseRegistries(),
+  )
+  assert.ok(codes(duplicate).includes('member-corners-degenerate'), '相邻角点重合')
 })
 
 test('板/墙：corners 与 points 不一致时报 member-corners-inconsistent（error）', () => {
@@ -2913,7 +3019,7 @@ test('板/墙：points 不是两个对角角点时报 member-points-invalid', ()
     baseRegistries(),
   )
   const issue = issues.find((candidate) => candidate.code === 'member-points-invalid')
-  assert.match(issue?.message ?? '', /两个\*\*对角角点\*\*/)
+  assert.match(issue?.message ?? '', /两个\*\*锚点角点\*\*/)
 })
 
 test('板/墙：非板/墙构件带 corners 时给 warning（不静默接受歧义）', () => {

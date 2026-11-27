@@ -88,6 +88,8 @@ import {
   sectionLabel,
   solidElementTypeOf,
   solidVertexCount,
+  elementTypeLabel,
+  surfaceCornerCountOf,
 } from './labels.js'
 import { isSolidIssueCode, solidIssueCodeText } from './solid-diagnostics.js'
 import { store as defaultStore } from './store.js'
@@ -712,13 +714,22 @@ export function buildMemberTable(view, range) {
     }
 
     const length = memberLength(member)
-    const elementType = member?.kind === 'solid' ? solidElementTypeOf(member) : undefined
+    const elementType = elementTypeLabel(member)
+    // "会派生成什么"：体块按顶点数（hex8 / tet4），面按角点数 + 刚度行为
+    // （shell3 / shell4 / plate4 / membrane4）；框架与只导荷面没有单元可show，
+    // 显示 —（不是 0 个，也不是"未知"）。
+    const elementCount =
+      member?.kind === 'solid'
+        ? solidVertexCount(member)
+        : member?.kind === 'surface'
+          ? surfaceCornerCountOf(member)
+          : 0
     const elementCell =
-      member?.kind !== 'solid'
-        ? '—'
-        : elementType === undefined
+      elementType === undefined
+        ? member?.kind === 'solid'
           ? t('workbench.tables.element-invalid', { count: String(solidVertexCount(member)) })
-          : `${elementType} · ${String(solidVertexCount(member))}`
+          : '—'
+        : `${elementType} · ${String(elementCount)}`
     return {
       id: id ?? 0,
       kind: 'member',
