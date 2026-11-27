@@ -9,7 +9,7 @@ PASS 状态栏显示 Fake（测试）provider：Fake（测试） · fake-scripte
 ── ① 流式逐字 ──
 PASS 流式输出时会话抽屉展开（截图 p120-01 必需）
 截图 p120-01-streaming.png
-PASS 流式过程中出现了"部分正文"（不是一次性返回）：最大中间长度 4
+PASS 流式过程中出现了"部分正文"（不是一次性返回）：最大中间长度 32
 PASS 最终正文完整显示
 PASS 服务端会话记录 assistant_delta（按 step 合并）
 PASS step_started / step_finished 事件成对出现
@@ -77,11 +77,11 @@ PASS 所有检查项通过
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 29 ms（cpu 33 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 38 ms（cpu 41 ms）
 [bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）
 [stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
 [stderr] [bio-demo] AI 流失败：模拟上游失败：计划B任务失败
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 2 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p120-ai-runtime-workspace；配置 /tmp/p120-ai-runtime-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）

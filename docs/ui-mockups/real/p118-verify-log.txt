@@ -80,7 +80,7 @@ PASS 浏览器：预览后「确认导入」可用
 PASS 浏览器确认导入后：7 块面：7
 PASS 浏览器确认导入后：1 根框架
 PASS 模型树面组显示 7 块面
-PASS 模型树面行写出 shell3 · 3 点（三角面）：模型▸材料1▸截面3▾编组文档里没有通用编组 · 选中构件后点「新建编组」▸时程函数▸质量源▸节点14▸框架1▾面7面 #15 · FILL4-S1shell4 · 4 点板 t=200 · t=200 mm面 #16 · FILLN-S1shell3 · 3 点板 t=200 · t=200 mm面 #17 · FILLN-S2shell3 · 3 点板 t=200 · t=200 mm面 #1
+PASS 模型树面行写出 shell3 · 3 点（三角面）：模型全部展开全部折叠▸材料1▸截面3▸编组▸时程函数▸质量源▸节点14▸框架1▾面7面 #15 · FILL4-S1shell4 · 4 点板 t=200 · t=200 mm面 #16 · FILLN-S1shell3 · 3 点板 t=200 · t=200 mm面 #17 · FILLN-S2shell3 · 3 点板 t=200 · t=200 mm面 #18 · FILLN-S3shel
 PASS 模型树面行写出 shell4 · 4 点（四角面）
 截图 p118-03-tree-surfaces.png
 PASS 构件表「单元」列显示 shell3 · 3：构件表结果表荷载表校验问题消息编号类型单元 / 顶点截面材料βL / m状态#14框架—400×400C300°6 mOK#15面shell4 · 4板 t=200 · t=200 mmC300°—OK#16面shell3 · 3板 t=200 · t=200 mmC300°—OK#17面shell3 · 3板 t=200 · t=200 mmC300°—OK#18面shell3 · 3板 t=2
@@ -104,13 +104,13 @@ PASS 页面无意外 4xx/5xx
 bio 最小 UI 已启动: http://127.0.0.1:5195
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 32 ms（cpu 34 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 6 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 30 ms（cpu 32 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 1 ms（cpu 5 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 5 ms）
 [bio-demo] /api/state 构建 #4 workspace=portal-frame 1 ms（cpu 1 ms）
-[bio-demo] /api/state 构建 #5 workspace=portal-frame 3 ms（cpu 7 ms）
-[bio-demo] /api/state 构建 #6 workspace=portal-frame 2 ms（cpu 6 ms）
+[bio-demo] /api/state 构建 #5 workspace=portal-frame 4 ms（cpu 8 ms）
+[bio-demo] /api/state 构建 #6 workspace=portal-frame 3 ms（cpu 3 ms）
 [bio-demo] /api/state 构建 #7 workspace=portal-frame 1 ms（cpu 1 ms）
-[bio-demo] /api/state 构建 #8 workspace=portal-frame 2 ms（cpu 3 ms）
-[bio-demo] /api/state 构建 #9 workspace=portal-frame 3 ms（cpu 5 ms）
+[bio-demo] /api/state 构建 #8 workspace=portal-frame 2 ms（cpu 2 ms）
+[bio-demo] /api/state 构建 #9 workspace=portal-frame 2 ms（cpu 3 ms）
 [bio-demo] /api/state 构建 #10 workspace=portal-frame 2 ms（cpu 3 ms）

@@ -111,11 +111,67 @@ export const MODEL_TREE_STYLES = `
   flex: 1 1 auto;
 }
 
+/* 标题行：左侧标题、右侧「全部展开 / 全部折叠」两端布局。
+   h3 本身已经是块级元素，这里只把它改成 flex 容器，不额外包一层。 */
 .bio-model-tree-heading {
   margin: 0 0 var(--bio-space-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--bio-space-2);
   font-size: 10px;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+  color: var(--bio-muted);
+}
+
+.bio-model-tree-heading-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bio-model-tree-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+/* 紧凑的文本按钮：继承标题的字号档，但去掉大写/字距（中文无影响，英文
+   不能变成 "EXPAND ALL"）。颜色/边框全部走 token。 */
+.bio-model-tree-action {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  letter-spacing: normal;
+  text-transform: none;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.bio-model-tree-action:hover {
+  border-color: var(--bio-accent-dim);
+  color: var(--bio-text);
+}
+
+.bio-model-tree-action:focus-visible {
+  outline: 2px solid var(--bio-accent);
+  outline-offset: 1px;
+}
+
+.bio-model-tree-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.bio-model-tree-action:disabled:hover {
+  border-color: var(--bio-line);
   color: var(--bio-muted);
 }
 
@@ -305,35 +361,22 @@ function ensureModelTreeStyles(view, doc) {
 }
 
 /**
- * 默认折叠的分组：只有「构件」默认展开。
+ * 某一组在用户没手动开关过、也没有生效的「全部展开」时是否折叠。
  *
- * 节点（17 个）必须默认折叠：左栏高度有限，展开后会把构件/荷载/施工阶段
- * 全挤到看不见的底部。节点标题上的计数已经说明有多少个，需要时点开即可。
- * 施工阶段是**动态**的（见 {@link isCollapsedByDefault}）：有阶段时默认展开。
- */
-export const DEFAULT_COLLAPSED = [
-  'nodes',
-  'slabs',
-  'supports',
-  'constraints',
-  'prestress',
-  'loads',
-  'stages',
-]
-
-/**
- * 某一组在用户没手动开关过时是否折叠。
+ * P7.7 起**所有组默认折叠**：首次打开工作区 / 刷新后只显示组头行 + 计数，
+ * 左栏先给出"有哪些组、各有多少"的骨架，而不是先铺一屏条目。原先
+ * "施工阶段有内容就默认展开"的规则取消——展开哪个组由用户决定，或由
+ * 外部选择（视口 / 表格 / 属性面板）**临时**自动展开（见面板 ui）。
  *
- * 施工阶段是唯一按内容变化的组：文档定义了阶段就默认展开——分阶段工作区的
- * 第一件事就是切阶段，把它折起来等于把关键入口藏起来。没有阶段时仍折叠，
- * 因为展开只剩一条"一次成型"。
+ * 为什么不再逐组写死 key：施工阶段这样的**动态组**、以及将来新增的组，
+ * 都必须落在同一条默认规则里；维护一份 `DEFAULT_COLLAPSED` 清单只会在
+ * 新增组时忘记登记，造成"有的新组默认展开"的不一致。
  *
- * @param {{key?:string, count?:number}} group
+ * @param {{key?:string, count?:number}} [_group] 仅为调用方签名保留（不再按组判断）
  * @returns {boolean}
  */
-export function isCollapsedByDefault(group) {
-  if (group?.key === 'stages') return (group?.count ?? 0) === 0
-  return typeof group?.key === 'string' && DEFAULT_COLLAPSED.includes(group.key)
+export function isCollapsedByDefault(_group) {
+  return true
 }
 
 const SUPPORT_PRESET_LABELS = {
@@ -1778,6 +1821,57 @@ function createTreeRowFactory(ownerDocument, rows, view) {
   }
 }
 
+/**
+ * 标题行（标题 + 全部展开 / 全部折叠）。
+ *
+ * 两个按钮是**纯前端视图状态**的入口：只改面板 ui，不写文档、不进撤销、
+ * 不发 document-changed。没有分组（空树）时保留按钮但置灰，并把原因写进
+ * `title` / `aria-label`——直接隐藏会让用户不知道为什么这里少了两个入口。
+ *
+ * @param {object} view
+ * @param {{disabled: boolean, reason: string}} state
+ */
+function renderTreeHeading(view, state) {
+  const button = (action, label, title) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'bio-model-tree-action',
+        disabled: state.disabled === true,
+        title: state.disabled === true ? state.reason : title,
+        ariaLabel: state.disabled === true ? state.reason : title,
+        dataset: { action },
+        onClick: () => {
+          if (state.disabled === true) return
+          if (action === 'expand-all') view?.ui?.expandAll?.()
+          else view?.ui?.collapseAll?.()
+        },
+      },
+      label,
+    )
+
+  return h(
+    'h3',
+    { class: 'bio-model-tree-heading' },
+    h('span', { class: 'bio-model-tree-heading-text' }, t('workbench.tree.title')),
+    h(
+      'span',
+      { class: 'bio-model-tree-actions' },
+      button(
+        'expand-all',
+        t('workbench.tree.expand-all'),
+        t('workbench.tree.expand-all-title'),
+      ),
+      button(
+        'collapse-all',
+        t('workbench.tree.collapse-all'),
+        t('workbench.tree.collapse-all-title'),
+      ),
+    ),
+  )
+}
+
 /** 纯函数：视图状态 → 模型树 vnode。 */
 export function renderModelTree(view) {
   // 注入只做一次（WeakSet 按文档）；没有注入器的旧宿主只失去观感。
@@ -1791,12 +1885,18 @@ export function renderModelTree(view) {
     return h(
       'section',
       { class: 'bio-model-tree' },
-      h('h3', { class: 'bio-model-tree-heading' }, t('workbench.tree.title')),
+      renderTreeHeading(view, {
+        disabled: true,
+        reason: t('workbench.tree.actions-empty'),
+      }),
       h('p', { class: 'bio-model-tree-note' }, model.message),
     )
   }
 
-  // 传整组而不是 key：施工阶段是否默认展开取决于它有没有内容。
+  // 外部选择（视口 / 表格 / 属性面板）落在折叠组里时**先**自动展开该组，
+  // 再拍平行数组：拍平之后再改状态，目标行这一帧就已经被折掉了。
+  view?.ui?.autoExpandForSelection?.(view.selection)
+
   const collapsed = (group) => view?.ui?.isCollapsed?.(group) === true
   const rows = flattenModelTree(model, {
     isCollapsed: collapsed,
@@ -1808,7 +1908,10 @@ export function renderModelTree(view) {
     // 左栏高度由外壳的 .bio-slot-body 决定；.bio-model-tree 接一条确定高度的
     // flex 链，下面的滚动区才有上界（否则占位高度会把它撑到 count×rowHeight）。
     { class: 'bio-model-tree' },
-    h('h3', { class: 'bio-model-tree-heading' }, t('workbench.tree.title')),
+    renderTreeHeading(view, {
+      disabled: model.groups.length === 0,
+      reason: t('workbench.tree.actions-empty'),
+    }),
     model.message === '' ? null : h('p', { class: 'bio-model-tree-note' }, model.message),
     model.stageProblem === null
       ? null
@@ -1855,11 +1958,62 @@ export function renderModelTree(view) {
 }
 
 /**
+ * 选择对象所在的分组 key（外部选择自动展开用）。
+ *
+ * 只把**几何实体**映射到组：构件按 kind 落 members / slabs / solids（与树
+ * 分组同一条 `isSurfaceKind` 判定），节点/支座/连接/刚性连接各归其组。
+ * 未知 kind 返回 undefined（不展开任何组，也不抛异常——选择可能来自旧版
+ * 视口或别的插件）。
+ *
+ * @param {object | null | undefined} document
+ * @param {{kind?: string, id?: number} | null | undefined} selection
+ * @returns {string | undefined}
+ */
+function selectionGroupKey(document, selection) {
+  const kind = typeof selection?.kind === 'string' ? selection.kind : undefined
+  if (kind === undefined) return undefined
+  if (kind === 'node' || kind === 'isolated-node') return 'nodes'
+  if (kind === 'support') return 'supports'
+  if (kind === 'link') return 'constraints'
+  if (kind === 'rigid-link') return 'rigid-links'
+  if (kind === 'group') return 'groups'
+  if (kind === 'section') return 'sections'
+  if (kind === 'material') return 'materials'
+  if (kind !== 'member') return undefined
+  const id = finiteNumber(selection?.id)
+  if (id === undefined) return undefined
+  const member = asArray(document?.members).find((entry) => finiteNumber(entry?.id) === id)
+  if (member === undefined) return undefined
+  if (isSurfaceKind(member?.kind)) return 'slabs'
+  if (member?.kind === 'solid') return 'solids'
+  return 'members'
+}
+
+/** 一次选择的身份：同一个选择不重复触发自动展开（"一次性"）。 */
+function selectionIdentityOf(selection) {
+  const kind = typeof selection?.kind === 'string' ? selection.kind : ''
+  const id = finiteNumber(selection?.id)
+  return `${kind}:${id === undefined ? '' : String(id)}`
+}
+
+/**
  * 面板自己的折叠/懒加载/滚动状态：只重画这一个面板，不广播给别的面板。
  *
- * 只记**用户手动切换过**的组（key → 折叠?）与列表组的加载上限（key → limit），
- * 没动过的组每次按 {@link isCollapsedByDefault} 算——施工阶段是否展开要跟着
- * 文档内容走。
+ * ## 折叠状态的三层（P7.7）
+ *
+ * ```
+ * autoExpanded（选择自动展开，一次性）> 单组手动覆盖 > allMode > 默认折叠
+ * ```
+ *
+ * - `allMode`：'expanded' / 'collapsed' / `null`（缺省 = 全部折叠）；
+ *   「全部展开 / 全部折叠」把它设成前两者并**清空**单组覆盖，于是"全部"
+ *   对当前所有组、以及将来新增的组都立即生效，不需要逐组写 key。
+ * - `overrides`：用户点单个组头的手动开关；只写这一组，`allMode` 不动。
+ * - `autoExpanded`：外部选择（视口 / 表格 / 属性面板）落到折叠组时的一次性
+ *   展开。它不写进 `overrides`（不冒充用户手动展开），也不改 `allMode`；
+ *   用户手动开关该组或点「全部」时清掉。
+ *
+ * 状态**不持久化**：刷新后回到默认全部折叠。
  *
  * 重置时机：换工作区。文档 `guid` 是跨重画的稳定身份，编辑（guid 不变）
  * 不该丢掉用户已经打开的组或已加载的 500 条；切到另一份文档（guid 变了）
@@ -1871,8 +2025,13 @@ export function renderModelTree(view) {
  */
 function createModelTreeUi(repaint, store) {
   const overrides = new Map()
+  const autoExpanded = new Set()
   const limits = new Map()
   const scrollTops = new Map()
+  /** @type {'expanded' | 'collapsed' | null} 缺省 null = 全部折叠。 */
+  let allMode = null
+  /** 上一次选择身份：同一次选择重复重绘时不再自动展开。 */
+  let lastSelectionIdentity = null
   let currentList = null
   let identityInitialized = false
   let lastIdentity = null
@@ -1892,18 +2051,22 @@ function createModelTreeUi(repaint, store) {
       identityInitialized = true
       lastIdentity = identity
       overrides.clear()
+      autoExpanded.clear()
       limits.clear()
+      allMode = null
+      lastSelectionIdentity = null
       scrollTops.set('tree', 0)
     }
   }
 
   const collapsedNow = (group) => {
     const key = typeof group === 'string' ? group : group?.key
-    if (typeof key !== 'string') return false
-    if (overrides.has(key)) return overrides.get(key)
-    return typeof group === 'string'
-      ? DEFAULT_COLLAPSED.includes(group)
-      : isCollapsedByDefault(group)
+    if (typeof key !== 'string') return true
+    // 选择自动展开是一次性强制：它必须盖过手动覆盖/全局模式，否则"选了却在
+    // 折叠组里看不见"。用户下一次手动开关该组会把它清掉（见 toggleGroup）。
+    if (autoExpanded.has(key)) return false
+    if (overrides.has(key)) return overrides.get(key) === true
+    return allMode !== 'expanded'
   }
 
   const destroyCurrent = () => {
@@ -1925,7 +2088,41 @@ function createModelTreeUi(repaint, store) {
       const key = typeof group === 'string' ? group : group?.key
       if (typeof key !== 'string') return
       syncDocument()
-      overrides.set(key, !collapsedNow(group))
+      const next = !collapsedNow(group)
+      // 手动开关落到这一组：先清掉它的"选择自动展开"瞬态，否则用户点了却没反应。
+      autoExpanded.delete(key)
+      overrides.set(key, next)
+      repaint()
+    },
+    /**
+     * 外部选择落到折叠组时自动展开（一次性）。
+     *
+     * 只在**选择身份变化**时触发：同一个选择反复重绘不会反复展开，用户把它
+     * 折回去后不会被下一次无关重绘又弹开。不改 `overrides`/`allMode`。
+     */
+    autoExpandForSelection(selection) {
+      syncDocument()
+      const identity = selectionIdentityOf(selection)
+      if (identity === lastSelectionIdentity) return
+      lastSelectionIdentity = identity
+      const key = selectionGroupKey(store?.state?.document, selection)
+      if (key === undefined) return
+      if (collapsedNow(key)) autoExpanded.add(key)
+    },
+    /** 「全部展开」：清空单组覆盖/自动展开，所有组（含动态组）立即展开。 */
+    expandAll() {
+      syncDocument()
+      overrides.clear()
+      autoExpanded.clear()
+      allMode = 'expanded'
+      repaint()
+    },
+    /** 「全部折叠」：清空单组覆盖/自动展开，所有组回到组头。 */
+    collapseAll() {
+      syncDocument()
+      overrides.clear()
+      autoExpanded.clear()
+      allMode = 'collapsed'
       repaint()
     },
     /** 某个列表组当前显示多少条（默认 500）。 */

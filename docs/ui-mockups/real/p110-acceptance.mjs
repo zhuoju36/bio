@@ -417,6 +417,16 @@ try {
     await solidsHeader.first().textContent(),
   )
 
+  // P7.7：模型树默认全部折叠。体块行在「体块」组、框架 #4 在「框架」组，
+  // 先展开这两组（本文件验的是行的内容，不是折叠态）。
+  await solidsHeader.first().click()
+  await page.waitForTimeout(300)
+  const membersGroupHeader = page.locator('[data-group-header="members"]').first()
+  if ((await membersGroupHeader.count()) > 0) {
+    await membersGroupHeader.click()
+    await page.waitForTimeout(300)
+  }
+
   const solidRow = (id) => page.locator(`[data-item-kind="member"][data-item-id="${id}"]`).first()
   const solidDetail = async (id) => (await solidRow(id).locator('.bio-tree-row-detail').textContent()) ?? ''
 
