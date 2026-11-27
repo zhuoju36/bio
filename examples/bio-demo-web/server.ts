@@ -3397,7 +3397,7 @@ async function handleRequest(
       // 其余改荷载 / 样式 / 工况 / 组合的写操作一律被服务端锁拦住。
       if (
         url.pathname !== '/api/struct/case-results' &&
-        respondModelLocked(response, documentSession, '编辑荷载')
+        respondModelLocked(response, documentSession, '编辑荷载', 422)
       ) {
         return
       }

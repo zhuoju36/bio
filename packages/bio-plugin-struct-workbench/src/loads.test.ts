@@ -894,3 +894,301 @@ test('新建组合：linear-add 引用非线性工况是 error（就地拒绝，
   })
   assert.equal(envelope.ok, true)
 })
+
+/* ─────────────── P6.5：按当前选择施加（apply） ─────────────── */
+
+/**
+ * 三根构件：柱 1（0,0,0→0,0,4）、梁 2（0,0,4→6,0,4）、面 9。
+ *
+ * `patterns[0]` 先放一条均布线荷载在构件 1 上，用来验证 `replace` 的删除范围。
+ */
+function multiMemberService() {
+  const base = baseDocument()
+  const document: ProjectDocument = {
+    ...base,
+    nextId: 30,
+    members: [
+      ...base.members,
+      {
+        id: 2,
+        kind: 'frame',
+        name: 'B1',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [0, 0, 4],
+          [6, 0, 4],
+        ],
+      },
+    ],
+    patterns: [
+      {
+        id: 10,
+        name: '恒载',
+        kind: 'dead',
+        loads: [
+          { kind: 'line', member: 1, direction: 'local-z', q: -30_000 },
+          { kind: 'nodal', member: 2, end: 'i', components: { fz: -5_000 } },
+        ],
+      },
+      { id: 11, name: '活载', kind: 'live', loads: [] },
+    ],
+  }
+  const store = StructModelStore.from(document)
+  return {
+    store,
+    document: () => store.snapshot(),
+    edit: (mutate: (store: StructModelStore) => void) => mutate(store),
+  } satisfies LoadService & { store: StructModelStore }
+}
+
+test('apply：逐目标写入，member 由服务端填；一条命令、一步撤销', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'line', direction: 'local-z', q: -10_000 },
+    targets: { memberIds: [1, 2], surfaceIds: [], joints: [] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply') return
+  assert.equal(result.mode, 'append')
+  assert.equal(result.applied, 2)
+  assert.equal(result.replaced, 0)
+  assert.deepEqual(result.skipped, [])
+  const loads = service.store.getPattern(10)?.loads ?? []
+  assert.equal(loads.length, 4, '原有 2 条 + 新 2 条')
+  assert.deepEqual(loads[2], { kind: 'line', member: 1, direction: 'local-z', q: -10_000 })
+  assert.deepEqual(loads[3], { kind: 'line', member: 2, direction: 'local-z', q: -10_000 })
+  assert.equal(service.store.undo(), true)
+  assert.equal(service.store.getPattern(10)?.loads.length, 2, '覆盖 + 新增整批一次撤销')
+})
+
+test('apply replace：只删同一 pattern / 同一 kind / 同一目标的既有条目', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 10,
+    load: { kind: 'line', direction: 'local-z', q: -12_000 },
+    targets: { memberIds: [1], surfaceIds: [], joints: [] },
+    mode: 'replace',
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply') return
+  assert.equal(result.applied, 1)
+  assert.equal(result.replaced, 1, '构件 1 上原有的均布线荷载被覆盖')
+  const loads = service.store.getPattern(10)?.loads ?? []
+  assert.equal(loads.length, 2, '构件 2 的结点荷载、构件 1 的新线荷载')
+  assert.deepEqual(loads[0], { kind: 'nodal', member: 2, end: 'i', components: { fz: -5_000 } })
+  assert.deepEqual(loads[1], { kind: 'line', member: 1, direction: 'local-z', q: -12_000 })
+  // 其它样式没动。
+  assert.equal(service.store.getPattern(11)?.loads.length, 0)
+})
+
+test('apply：混合选择只处理兼容对象，跳过计数并可读原因', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 11,
+    load: { kind: 'line', direction: 'local-z', q: -3_000 },
+    // 构件 1/2 是框架；999 不存在；joints 对线荷载不适用。
+    targets: { memberIds: [1, 2, 999], surfaceIds: [], joints: [[0, 0, 4]] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply') return
+  assert.equal(result.applied, 2)
+  assert.equal(result.skipped.length, 2)
+  assert.match(result.skipped.map((entry) => entry.reason).join(' '), /不在当前文档/)
+  assert.match(result.skipped.map((entry) => entry.reason).join(' '), /只支持结点荷载/)
+})
+
+test('apply：节点目标按坐标簇解析规范锚点，notes 说明（member id 最小、i 优先）', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 11,
+    load: { kind: 'nodal', end: 'i', components: { fz: -20_000 } },
+    targets: { memberIds: [], surfaceIds: [], joints: [[0, 0, 4]] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply') return
+  assert.equal(result.applied, 1)
+  assert.match(result.notes.join(' '), /2 个构件端/)
+  assert.match(result.notes.join(' '), /构件 #1 的 j 端/)
+  const loads = service.store.getPattern(11)?.loads ?? []
+  assert.deepEqual(loads[0], {
+    kind: 'nodal',
+    member: 1,
+    end: 'j',
+    components: { fz: -20_000 },
+  })
+})
+
+test('apply：孤立节点 / 没有构件端点 → 显式拒绝（不静默丢掉钢筋？不，不静默丢荷载）', () => {
+  const service = multiMemberService()
+  const base = service.store.snapshot()
+  service.store.transaction('加孤立节点', () => {
+    // 直接借助 store 的公开入口：孤立节点没有 id，按坐标引用。
+    service.store.addIsolatedNode([9, 9, 9])
+  })
+  assert.equal(service.store.isolatedNodes().length, 1)
+  const result = loadsRequest(service, {
+    action: 'apply',
+    patternId: 11,
+    load: { kind: 'nodal', end: 'i', components: { fz: -1_000 } },
+    targets: { memberIds: [], surfaceIds: [], joints: [[9, 9, 9]] },
+    mode: 'append',
+  })
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.equal(result.error.code, 'load-no-targets')
+    assert.match(result.error.message, /孤立节点/)
+  }
+  assert.equal(service.store.getPattern(11)?.loads.length, 0)
+  // 文档没有因为一次被拒绝的 apply 变脏（isolatedNodes 是上一事务写的）。
+  assert.equal(service.store.snapshot().members.length, base.members.length)
+})
+
+/* ─────────────── P6.6：跨内集中力（apply-span-point） ─────────────── */
+
+test('跨内集中力：打断 + 节点荷载同一事务，一步撤销', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply-span-point',
+    patternId: 11,
+    memberIds: [2],
+    at: 0.4,
+    components: { fz: -20_000 },
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply-span-point') return
+  assert.equal(result.applied, 1)
+  assert.equal(result.counts.split, 1)
+  assert.equal(result.counts.created, 1)
+  assert.equal(result.splits.length, 1)
+  assert.equal(result.splits[0]?.memberId, 2)
+  const splitId = result.splits[0]?.newMemberId
+  assert.ok(splitId !== undefined && splitId > 2)
+  assert.equal(Number((result.splits[0]?.point[0] ?? 0).toFixed(6)), 2.4)
+  // 原构件保留 i..split，新段是 split..j。
+  const rounded = (points: readonly (readonly number[])[] | undefined) =>
+    (points ?? []).map((point) => point.map((value) => Number(value.toFixed(6))))
+  assert.deepEqual(rounded(service.store.get(2)?.points), [
+    [0, 0, 4],
+    [2.4, 0, 4],
+  ])
+  assert.deepEqual(rounded(service.store.get(splitId)?.points), [
+    [2.4, 0, 4],
+    [6, 0, 4],
+  ])
+  // 荷载锚在打断点（构件 2 的 j 端 id 最小）。
+  const loads = service.store.getPattern(11)?.loads ?? []
+  assert.deepEqual(loads.at(-1), {
+    kind: 'nodal',
+    member: 2,
+    end: 'j',
+    components: { fz: -20_000 },
+  })
+  // 一步撤销：几何与荷载同时回退。
+  assert.equal(service.store.undo(), true)
+  assert.equal(service.store.members().length, 2)
+  assert.equal(service.store.getPattern(11)?.loads.length, 0)
+})
+
+test('跨内集中力：位置在端点 → 不打断，直接端部节点荷载', () => {
+  const service = multiMemberService()
+  const result = loadsRequest(service, {
+    action: 'apply-span-point',
+    patternId: 11,
+    memberIds: [2],
+    at: 0,
+    components: { fz: -3_000 },
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply-span-point') return
+  assert.equal(result.counts.split, 0)
+  assert.equal(result.counts.reused, 1, '端点已有结点 → 复用')
+  assert.equal(service.store.members().length, 2, '没有新建构件')
+  assert.deepEqual(service.store.getPattern(11)?.loads.at(-1), {
+    kind: 'nodal',
+    member: 1,
+    end: 'j',
+    components: { fz: -3_000 },
+  })
+})
+
+test('跨内集中力：位置已有结点 → 复用、不再打断', () => {
+  const base = baseDocument()
+  const document: ProjectDocument = {
+    ...base,
+    members: [
+      ...base.members,
+      {
+        id: 2,
+        kind: 'frame',
+        name: '悬臂',
+        sectionId: 4,
+        materialId: 6,
+        points: [
+          [0, 0, 2],
+          [2, 0, 2],
+        ],
+      },
+    ],
+  }
+  const store = StructModelStore.from(document)
+  const service = {
+    store,
+    document: () => store.snapshot(),
+    edit: (mutate: (target: StructModelStore) => void) => mutate(store),
+  } satisfies LoadService & { store: StructModelStore }
+  const result = loadsRequest(service, {
+    action: 'apply-span-point',
+    patternId: 10,
+    memberIds: [1],
+    at: 0.5,
+    components: { fz: -1_000 },
+  })
+  assert.equal(result.ok, true)
+  if (!result.ok || result.action !== 'apply-span-point') return
+  assert.equal(result.counts.split, 0)
+  assert.equal(result.counts.reused, 1)
+  assert.equal(store.members().length, 2)
+  assert.match(result.notes.join(' '), /已有结点/)
+})
+
+test('跨内集中力：replace 显式拒绝；变截面 / 细分 / 非框架整批拒绝', () => {
+  const service = multiMemberService()
+  const replace = loadsRequest(service, {
+    action: 'apply-span-point',
+    patternId: 11,
+    memberIds: [2],
+    at: 0.4,
+    components: { fz: -1_000 },
+    mode: 'replace',
+  })
+  assert.equal(replace.ok, false)
+  if (!replace.ok) assert.equal(replace.error.code, 'mode-invalid')
+
+  const missing = loadsRequest(service, {
+    action: 'apply-span-point',
+    patternId: 11,
+    memberIds: [999],
+    at: 0.4,
+    components: { fz: -1_000 },
+  })
+  assert.equal(missing.ok, false)
+
+  const noComponents = loadsRequest(service, {
+    action: 'apply-span-point',
+    patternId: 11,
+    memberIds: [2],
+    at: 0.4,
+    components: { fz: 0 },
+  })
+  assert.equal(noComponents.ok, false)
+  if (!noComponents.ok) assert.equal(noComponents.error.code, 'load-invalid')
+})

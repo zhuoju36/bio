@@ -1,0 +1,52 @@
+演示服务已启动（BIO_PROFILE=struct）
+PASS 打开跨内集中力验收夹具
+── ① 跨内集中力：自动打断 + 节点荷载 ──
+PASS 选中框架后「跨内集中力」启用
+PASS 预览说明将打断构件 #1
+PASS 预览包含集中力分量：已选：框架 1、面 0、体块 0、节点 0 → 本次将打断 1 根框架并施加跨内集中力
+截图 p136-01-dialog-span.png
+PASS 新段用新发号的 id：500
+PASS 第一段 i..split：止于 2.4 m：[[0,0,0],[2.4000000000000004,0,0]]
+PASS 第二段 split..j：从 2.4 m 起：[[2.4000000000000004,0,0],[6,0,0]]
+PASS 第二段止于 6 m
+PASS 荷载锚在打断点（构件 #1 j 端）：{"kind":"nodal","member":1,"end":"j","components":{"fz":-20000}}
+截图 p136-02-split.png
+── ④⑤⑥ 引用迁移 ──
+PASS 原 j 端支座改锚第二段 j 端：{"kind":"member-end","member":500,"end":"j"}
+PASS i 端支座不动
+PASS j 端结点荷载改锚第二段、i 端留在第一段：[{"kind":"nodal","member":500,"end":"j","components":{"fz":-5000}},{"kind":"nodal","member":1,"end":"i","components":{"fx":1000}}]
+PASS 均布线荷载拆成两段、都保持均布：[{"kind":"line","member":1,"direction":"local-z","q":-10000},{"kind":"line","member":500,"direction":"local-z","q":-10000}]
+PASS 梯形线荷载按位置线性拆分（q(0.4L) = -3600）：[[-2000,-3600],[-3600,-6000]]
+PASS 两段都保留原编组 #30
+PASS 施工阶段 activates 同时包含两段：[1,500]
+── ⑧ 一步撤销（打断 + 荷载整批回退） ──
+PASS 一步撤销成功
+PASS 撤销后回到一根构件
+PASS 撤销后几何恢复 6 m
+PASS 撤销后线荷载恢复 1 条（打断新增的节点荷载一并回退）
+PASS 撤销后 j 端支座回到原构件
+截图 p136-03-undo.png
+── ② 端点：不打断 ──
+PASS 打开跨内集中力验收夹具
+PASS 端点位置施加成功：200
+PASS 端点不打断（split=0）：{"targets":1,"split":0,"created":0,"reused":1,"loads":1}
+PASS 端点施加后仍是 1 根构件
+── ③ 已有节点复用 ──
+PASS 打开"已有节点"夹具
+PASS 已有节点位置施加成功：200
+PASS 复用既有节点、不再打断：{"targets":1,"split":0,"created":0,"reused":1,"loads":1}
+PASS 构件数不变（没有新建段）
+截图 p136-04-reuse-node.png
+── ⑦ 变截面 / 细分拒绝 ──
+PASS 打开变截面夹具
+PASS 变截面构件可操作拒绝（400 + 原因）：400 构件 #1 是变截面构件（taper）：跨内集中力需要在荷载位置打断，变截面构件请先删除变截面定义（改为常截面）再施加。
+PASS segments>1 可操作拒绝：400
+── ⑧b 锁定 422 ──
+PASS 打开跨内集中力验收夹具
+PASS 锁定期间 apply-span-point 被 422 拒绝：422
+截图 p136-05-final.png
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error
+PASS 服务端日志无未处理异常
+
+P136 验收：37/37 PASS

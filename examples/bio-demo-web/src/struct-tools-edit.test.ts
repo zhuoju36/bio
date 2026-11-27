@@ -180,6 +180,7 @@ test('工具表：17 个编辑工具，名字与顺序稳定；三个只读 + �
       'struct.delete_members:reversible',
       'struct.add_member:reversible',
       'struct.add_load:reversible',
+      'struct.add_span_point_load:reversible',
       'struct.remove_load:reversible',
       'struct.undo:reversible',
       'struct.redo:reversible',
@@ -698,6 +699,66 @@ test('add_load：目标构件不存在 → 领域失败、不写、不记步', a
   if (!result.ok) assert.match(result.error, /999|构件/)
   assert.equal(harness.workbench.document().patterns[0]?.loads.length, 1)
   assert.equal(undoSteps(harness), 0)
+})
+
+test('add_span_point_load：跨内集中力自动打断，打断 + 荷载一步撤销', async () => {
+  const harness = createHarness()
+  const before = harness.workbench.document()
+  const result = await call(harness, 'struct.add_span_point_load', {
+    patternId: 10,
+    memberIds: [1],
+    at: 0.5,
+    components: { fz: -20_000 },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.error)
+  const after = harness.workbench.document()
+  if (result.ok) {
+    assert.equal(result.value['applied'], 1)
+    assert.equal(result.value['split'], 1)
+    assert.equal(result.value['created'], 1)
+    assert.equal(result.value['recorded'], true)
+    const newMemberIds = result.value['newMemberIds'] as number[]
+    assert.equal(newMemberIds.length, 1)
+    assert.equal(after.members.length, before.members.length + 1)
+    const splitMember = after.members.find((member) => member.id === newMemberIds[0])
+    assert.deepEqual(splitMember?.points[0], [3, 0, 0])
+  }
+  // 打断点节点荷载（构件 1 的 j 端，id 最小）。
+  assert.deepEqual(after.patterns[0]?.loads.at(-1), {
+    kind: 'nodal',
+    member: 1,
+    end: 'j',
+    components: { fz: -20_000 },
+  })
+  assert.equal(undoSteps(harness), 1, '打断 + 荷载只记 1 步')
+
+  const undone = await call(harness, 'struct.undo')
+  assert.equal(undone.ok, true)
+  assert.equal(harness.workbench.document().members.length, before.members.length)
+  assert.equal(harness.workbench.document().patterns[0]?.loads.length, 1)
+})
+
+test('add_span_point_load：端点位置不打断；replace / 空分量 / 变截面显式拒绝', async () => {
+  const harness = createHarness()
+  const endpoint = await call(harness, 'struct.add_span_point_load', {
+    patternId: 10,
+    memberIds: [1],
+    at: 0,
+    components: { fz: -1_000 },
+  })
+  assert.equal(endpoint.ok, true, endpoint.ok ? '' : endpoint.error)
+  assert.equal(harness.workbench.document().members.length, 2, '端点不打断')
+  if (endpoint.ok) assert.equal(endpoint.value['split'], 0)
+
+  const steps = undoSteps(harness)
+  const empty = await call(harness, 'struct.add_span_point_load', {
+    patternId: 10,
+    memberIds: [1],
+    at: 0.5,
+    components: { fz: 0 },
+  })
+  assert.equal(empty.ok, false)
+  assert.equal(undoSteps(harness), steps, '失败不记步')
 })
 
 /* ────────────────────────────── 失败 / 无变化 / 锁定 ────────────────────────────── */

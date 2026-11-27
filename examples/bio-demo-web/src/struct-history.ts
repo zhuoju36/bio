@@ -433,7 +433,26 @@ function loadsLabel(action: string | undefined, payload: Record<string, unknown>
   if (action === 'add') return `施加荷载${suffix}`
   if (action === 'update') return `修改荷载${suffix}`
   if (action === 'remove') return '删除荷载'
+  // P6.5：按当前选择施加 / 覆盖——标签说明"施加到哪些目标、是否覆盖"。
+  if (action === 'apply') {
+    const targets = asRecord(payload?.['targets'])
+    const count =
+      arrayLengthOf(targets?.['memberIds']) +
+      arrayLengthOf(targets?.['surfaceIds']) +
+      arrayLengthOf(targets?.['joints'])
+    const mode = payload?.['mode'] === 'replace' ? '覆盖并施加' : '施加'
+    return `${mode} ${String(count)} 个目标上的荷载${suffix}`
+  }
+  // P6.6：跨内集中力 = 打断 + 节点荷载，一步撤销。
+  if (action === 'apply-span-point') {
+    return `跨内集中力（打断 ${String(arrayLengthOf(payload?.['memberIds']))} 根构件）${suffix}`
+  }
   return '修改荷载'
+}
+
+/** 数组长度（非数组按 0；历史标签不因畸形请求体抛异常）。 */
+function arrayLengthOf(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0
 }
 
 /** 带名字的定义类编辑：`新建工况「恒载」`。 */
