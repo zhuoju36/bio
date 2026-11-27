@@ -1,9 +1,9 @@
 P4.2 UI 真机验收（p122）
-时间：2026-11-27T05:35:09.268Z
+时间：2026-11-27T05:51:45.141Z
 端口：5192
 数据：/tmp/p122-data / /tmp/p122-workspace
 
-演示服务 PID=2699176（端口 5192，数据 /tmp/p122-data）
+演示服务 PID=2716150（端口 5192，数据 /tmp/p122-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5192
 演示服务已启动：http://127.0.0.1:5192/
 PASS 夹具：tilted-linear 是 v5 且含 ≥2 构件：formatVersion=5，members=9
@@ -12,8 +12,8 @@ PASS 夹具：tilted-nonlinear 是 v5 且含 ≥2 构件：formatVersion=5，mem
 PASS 夹具：flat-linear 是 v5 且含 ≥2 构件：formatVersion=5，members=9
 PASS 夹具：membrane 是 v5 且含 ≥2 构件：formatVersion=5，members=3
 PASS 夹具：倾斜板条 = 8 块纯板面（+1 块根边锚点虚面）
-PASS 真机：倾斜板条线性静力求解成功：{"workspaceId":"verify-tilted-linear","origin":"workbench","document":{"formatVersion":5,"guid":"0c_IDOq9rCEvuzn7Ww1DhK","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0
-PASS 真机：水平参照线性静力求解成功：{"workspaceId":"verify-flat-linear","origin":"workbench","document":{"formatVersion":5,"guid":"24_MiAc3H5gvjRG8I85qSX","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0
+PASS 真机：倾斜板条线性静力求解成功：{"workspaceId":"verify-tilted-linear","origin":"workbench","document":{"formatVersion":5,"guid":"1chsi8Iwb5S9OGiNSF12YU","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0
+PASS 真机：水平参照线性静力求解成功：{"workspaceId":"verify-flat-linear","origin":"workbench","document":{"formatVersion":5,"guid":"11cNeAitfBoBf3fOK0m3sr","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0
 PASS 结果：倾斜 / 水平都含「恒载」工况
 PASS 数值：水平参照 tip 挠度为负（压力向下）：-0.009249005934994286
 PASS 数值：倾斜板 tip 法向挠度 = 水平参照（相对 <1e-6）：tilt=-0.009249005934766442，flat=-0.009249005934994286，rel=2.463e-11
@@ -22,21 +22,21 @@ PASS 结果：autoLocalAxes 每结点 9 个（行主序 e1/e2/e3）
 PASS 结果：autoLocalAxes 的 e3 行 = (1,1,1)/√3 面法向
 PASS 结果：轴对齐模型不带 autoLocalAxes 键（旧结果逐位不变）
 PASS 结果：倾斜纯板保留自动约束诊断（局部基下解释）：count=48
-PASS 真机：倾斜板条模态求解成功：{"workspaceId":"verify-tilted-modal","origin":"workbench","document":{"formatVersion":5,"guid":"2Jk7HGOBL5QBL6V1LVo$hX","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[
+PASS 真机：倾斜板条模态求解成功：{"workspaceId":"verify-tilted-modal","origin":"workbench","document":{"formatVersion":5,"guid":"00T2Skmhv2$B2uMdfn6Q7E","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[
 PASS 结果：倾斜 / 水平各给出 ≥3 阶频率
 PASS 数值：倾斜板条模态频率 = 水平参照（相对 <1e-6）：1.635124 / 10.242008 / 18.106217
 PASS 结果：模态结果同样透出 autoLocalAxes
 PASS 结果：轴对齐模态不带 autoLocalAxes 键
-PASS 真机：共旋板条非线性静力求解成功：{"workspaceId":"verify-nonlinear","origin":"workbench","document":{"formatVersion":5,"guid":"0RXLIKJFD2kfE5sxAaEW0t","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[0.8838834764831844,-0
+PASS 真机：共旋板条非线性静力求解成功：{"workspaceId":"verify-nonlinear","origin":"workbench","document":{"formatVersion":5,"guid":"0lgFxnPYv6Gxu6jSf0b3FJ","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[0.8838834764831844,-0
 PASS 数值：共旋悬臂板大挠度 = 内核基准 −1.965699 m（相对 <2e-3）：-1.9656991013890046
 PASS 适配：非线性板条派生 plate4-corotational（不是线性 plate4）：plate4-corotational
 PASS 结果：共旋板条 18 结点（9×2，与内核基准同网格）：18
-PASS 真机：纯膜均匀升温求解成功：{"workspaceId":"verify-membrane","origin":"workbench","document":{"formatVersion":5,"guid":"0ICmGvXpH38OWh9LEJh4gw","name":"P122 纯膜升温"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,
+PASS 真机：纯膜均匀升温求解成功：{"workspaceId":"verify-membrane","origin":"workbench","document":{"formatVersion":5,"guid":"0o4TA5etj2Nf9ad1Vo$l54","name":"P122 纯膜升温"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,
 PASS 数值：纯膜均匀升温全约束应力 = −EαΔt/(1−ν)（相对 <1e-9）：σ=-102857142.85714284 Pa，解析 -102857142.85714287 Pa
 PASS 适配：纯膜派生 membrane4（线性版）：membrane4
 PASS 结果：轴对齐纯膜不带 autoLocalAxes（旧结果逐位不变）
 PASS 夹具：plate 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"0c_IDOq9rCEvuzn7Ww1DhK","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"c
+PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"1chsi8Iwb5S9OGiNSF12YU","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"c
 UI 求解完成
 PASS UI：倾斜工作区结果含「恒载」
 选择构件 #1
@@ -52,20 +52,20 @@ PASS 结果视图：自动约束诊断仍在（倾斜结点按局部基解释）
 SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p122-01-tilted-property.png
 SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p122-02-tilted-result-autolocalaxes.png
 PASS 夹具：plate 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"2Jk7HGOBL5QBL6V1LVo$hX","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":
+PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"00T2Skmhv2$B2uMdfn6Q7E","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":
 UI 求解完成
 PASS UI：模态结果面板显示频率表：求解器 femrs · 48 ms · 每结点 6 自由度 · 输入哈希 55316757自振模态阶次频率 f (Hz)周期 T (s)参与质量比 X参与质量比
 PASS 结果视图：模态同样显示倾斜面自动局部基：求解器 femrs · 48 ms · 每结点 6 自由度 · 输入哈希 55316757自振模态阶次频率 f (Hz)周期 T (s)参与质量比 X参与质量比 Y参与质量比 Z11.640.6120.6470.6470.647210.20.09760.1980.1980.198318.10.05520.0000.0000.000倾斜面自动局部基（18 个结点）：1、2、3、4、5、6、7、8、9
 SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p122-03-tilted-modal.png
 PASS 夹具：cantilever 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：cantilever 工作区求解成功：{"workspaceId":"cantilever","origin":"workbench","document":{"formatVersion":5,"guid":"0RXLIKJFD2kfE5sxAaEW0t","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id"
+PASS 真机：cantilever 工作区求解成功：{"workspaceId":"cantilever","origin":"workbench","document":{"formatVersion":5,"guid":"0lgFxnPYv6Gxu6jSf0b3FJ","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id"
 UI 求解完成
 选择构件 #1
 PASS 属性面板：非线性板条单元类型 = plate4-corotational：plate4-corotational
 PASS 属性面板：面行为提示点名"非线性用共旋"：属性构件 #1 · 板条 1种类*面（板）单元类型*plate4-corotational截面*板 200 #10厚度*200 mm材料*钢 #1面行为决定这个面派生什么：壳派生 shell4（**三角面派生 shell3**）；板派生 plate4（纯弯曲，非线性时用共旋 plate4-corotational）；膜派生 membrane4（纯面内，非线性时用共旋 membrane4-corot
 SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p77/docs/ui-mockups/real/p122-04-nonlinear-corotational.png
 PASS 夹具：portal-frame 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：portal-frame 工作区求解成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"24_MiAc3H5gvjRG8I85qSX","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"i
+PASS 真机：portal-frame 工作区求解成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"11cNeAitfBoBf3fOK0m3sr","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"i
 UI 求解完成
 PASS UI/API：轴对齐旧模型结果不带 autoLocalAxes
 PASS 结果视图：轴对齐模型不显示倾斜面自动局部基提示
@@ -88,8 +88,8 @@ PASS 夹具：tilted-nonlinear 是 v5 且含 ≥2 构件：formatVersion=5，mem
 PASS 夹具：flat-linear 是 v5 且含 ≥2 构件：formatVersion=5，members=9
 PASS 夹具：membrane 是 v5 且含 ≥2 构件：formatVersion=5，members=3
 PASS 夹具：倾斜板条 = 8 块纯板面（+1 块根边锚点虚面）
-PASS 真机：倾斜板条线性静力求解成功：{"workspaceId":"verify-tilted-linear","origin":"workbench","document":{"formatVersion":5,"guid":"0c_IDOq9rCEvuzn7Ww1DhK","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0
-PASS 真机：水平参照线性静力求解成功：{"workspaceId":"verify-flat-linear","origin":"workbench","document":{"formatVersion":5,"guid":"24_MiAc3H5gvjRG8I85qSX","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0
+PASS 真机：倾斜板条线性静力求解成功：{"workspaceId":"verify-tilted-linear","origin":"workbench","document":{"formatVersion":5,"guid":"1chsi8Iwb5S9OGiNSF12YU","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0
+PASS 真机：水平参照线性静力求解成功：{"workspaceId":"verify-flat-linear","origin":"workbench","document":{"formatVersion":5,"guid":"11cNeAitfBoBf3fOK0m3sr","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0
 PASS 结果：倾斜 / 水平都含「恒载」工况
 PASS 数值：水平参照 tip 挠度为负（压力向下）：-0.009249005934994286
 PASS 数值：倾斜板 tip 法向挠度 = 水平参照（相对 <1e-6）：tilt=-0.009249005934766442，flat=-0.009249005934994286，rel=2.463e-11
@@ -98,21 +98,21 @@ PASS 结果：autoLocalAxes 每结点 9 个（行主序 e1/e2/e3）
 PASS 结果：autoLocalAxes 的 e3 行 = (1,1,1)/√3 面法向
 PASS 结果：轴对齐模型不带 autoLocalAxes 键（旧结果逐位不变）
 PASS 结果：倾斜纯板保留自动约束诊断（局部基下解释）：count=48
-PASS 真机：倾斜板条模态求解成功：{"workspaceId":"verify-tilted-modal","origin":"workbench","document":{"formatVersion":5,"guid":"2Jk7HGOBL5QBL6V1LVo$hX","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[
+PASS 真机：倾斜板条模态求解成功：{"workspaceId":"verify-tilted-modal","origin":"workbench","document":{"formatVersion":5,"guid":"00T2Skmhv2$B2uMdfn6Q7E","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[
 PASS 结果：倾斜 / 水平各给出 ≥3 阶频率
 PASS 数值：倾斜板条模态频率 = 水平参照（相对 <1e-6）：1.635124 / 10.242008 / 18.106217
 PASS 结果：模态结果同样透出 autoLocalAxes
 PASS 结果：轴对齐模态不带 autoLocalAxes 键
-PASS 真机：共旋板条非线性静力求解成功：{"workspaceId":"verify-nonlinear","origin":"workbench","document":{"formatVersion":5,"guid":"0RXLIKJFD2kfE5sxAaEW0t","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[0.8838834764831844,-0
+PASS 真机：共旋板条非线性静力求解成功：{"workspaceId":"verify-nonlinear","origin":"workbench","document":{"formatVersion":5,"guid":"0lgFxnPYv6Gxu6jSf0b3FJ","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[0.8838834764831844,-0
 PASS 数值：共旋悬臂板大挠度 = 内核基准 −1.965699 m（相对 <2e-3）：-1.9656991013890046
 PASS 适配：非线性板条派生 plate4-corotational（不是线性 plate4）：plate4-corotational
 PASS 结果：共旋板条 18 结点（9×2，与内核基准同网格）：18
-PASS 真机：纯膜均匀升温求解成功：{"workspaceId":"verify-membrane","origin":"workbench","document":{"formatVersion":5,"guid":"0ICmGvXpH38OWh9LEJh4gw","name":"P122 纯膜升温"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,
+PASS 真机：纯膜均匀升温求解成功：{"workspaceId":"verify-membrane","origin":"workbench","document":{"formatVersion":5,"guid":"0o4TA5etj2Nf9ad1Vo$l54","name":"P122 纯膜升温"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"coords":[1,
 PASS 数值：纯膜均匀升温全约束应力 = −EαΔt/(1−ν)（相对 <1e-9）：σ=-102857142.85714284 Pa，解析 -102857142.85714287 Pa
 PASS 适配：纯膜派生 membrane4（线性版）：membrane4
 PASS 结果：轴对齐纯膜不带 autoLocalAxes（旧结果逐位不变）
 PASS 夹具：plate 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"0c_IDOq9rCEvuzn7Ww1DhK","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"c
+PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"1chsi8Iwb5S9OGiNSF12YU","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":2,"c
 PASS UI：倾斜工作区结果含「恒载」
 PASS 属性面板：选中面构件 板条 1
 PASS 属性面板：线性分析下纯板单元类型 = plate4：plate4
@@ -124,15 +124,15 @@ PASS 结果视图：显示「倾斜面自动局部基（N 个结点）」
 PASS 结果视图：局部基诊断带结点数：倾斜面自动局部基（18 个结点）：1、2、3、4、5、6、7、8、9、10、11、12、13、14、15、16、17、18。这些结点的被抑制自由度由内核按**面法向**自动生成的局部基解释（用户无需输入），与显式支座一样计入反力。
 PASS 结果视图：自动约束诊断仍在（倾斜结点按局部基解释）
 PASS 夹具：plate 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"2Jk7HGOBL5QBL6V1LVo$hX","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":
+PASS 真机：plate 工作区求解成功：{"workspaceId":"plate","origin":"workbench","document":{"formatVersion":5,"guid":"00T2Skmhv2$B2uMdfn6Q7E","name":"P122 倾斜板条（模态）"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id":
 PASS UI：模态结果面板显示频率表：求解器 femrs · 48 ms · 每结点 6 自由度 · 输入哈希 55316757自振模态阶次频率 f (Hz)周期 T (s)参与质量比 X参与质量比
 PASS 结果视图：模态同样显示倾斜面自动局部基：求解器 femrs · 48 ms · 每结点 6 自由度 · 输入哈希 55316757自振模态阶次频率 f (Hz)周期 T (s)参与质量比 X参与质量比 Y参与质量比 Z11.640.6120.6470.6470.647210.20.09760.1980.1980.198318.10.05520.0000.0000.000倾斜面自动局部基（18 个结点）：1、2、3、4、5、6、7、8、9
 PASS 夹具：cantilever 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：cantilever 工作区求解成功：{"workspaceId":"cantilever","origin":"workbench","document":{"formatVersion":5,"guid":"0RXLIKJFD2kfE5sxAaEW0t","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id"
+PASS 真机：cantilever 工作区求解成功：{"workspaceId":"cantilever","origin":"workbench","document":{"formatVersion":5,"guid":"0lgFxnPYv6Gxu6jSf0b3FJ","name":"P122 共旋板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"id"
 PASS 属性面板：非线性板条单元类型 = plate4-corotational：plate4-corotational
 PASS 属性面板：面行为提示点名"非线性用共旋"：属性构件 #1 · 板条 1种类*面（板）单元类型*plate4-corotational截面*板 200 #10厚度*200 mm材料*钢 #1面行为决定这个面派生什么：壳派生 shell4（**三角面派生 shell3**）；板派生 plate4（纯弯曲，非线性时用共旋 plate4-corotational）；膜派生 membrane4（纯面内，非线性时用共旋 membrane4-corot
 PASS 夹具：portal-frame 严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
-PASS 真机：portal-frame 工作区求解成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"24_MiAc3H5gvjRG8I85qSX","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"i
+PASS 真机：portal-frame 工作区求解成功：{"workspaceId":"portal-frame","origin":"workbench","document":{"formatVersion":5,"guid":"11cNeAitfBoBf3fOK0m3sr","name":"P122 倾斜板条"},"dofs":6,"nodes":[{"id":1,"coords":[0,0,0]},{"i
 PASS UI/API：轴对齐旧模型结果不带 autoLocalAxes
 PASS 结果视图：轴对齐模型不显示倾斜面自动局部基提示
 PASS 结果视图：轴对齐纯板仍显示自动约束诊断（P4.1 行为不变）
