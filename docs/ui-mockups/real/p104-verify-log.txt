@@ -22,7 +22,7 @@ PASS 服务端推锁后 /api/struct/state.locked=true
 PASS 服务端推锁后状态栏仍没有锁状态文字：尚未求解
 SHOT p104-02-server-lock-pushed.png
 PASS 服务端直接解锁成功
-PASS 求解自动锁后状态栏不写锁状态文字：派生 default/v30 · 求解 45 ms · ⚠ 0 个提示
+PASS 求解自动锁后状态栏不写锁状态文字：派生 default/v30 · 求解 46 ms · ⚠ 0 个提示
 自动锁后服务端 locked=true（GET /api/struct/lock），最左按钮为「解锁」
 PASS 解锁顺序：先 POST /api/struct/results/clear，再 POST /api/struct/lock false：["clear","lock"]
 PASS 解锁只发一次锁请求：1
@@ -36,10 +36,10 @@ PASS 锁定态 HTTP 编辑路由 409 model-locked（P89 契约保留）：HTTP 4
 PASS 锁定态 HTTP 撤销 409 model-locked（P89 契约保留）：HTTP 409
 PASS 切工作区后状态栏仍没有锁状态文字：尚未求解
 切工作区 → 服务端 locked=false、最左按钮回到「锁定」：锁复位
-SERVER [bio-demo] profile 切换：struct → cad-only（43 ms）
+SERVER [bio-demo] profile 切换：struct → cad-only（37 ms）
 PASS 切到 cad-only 成功：HTTP 200
 PASS cad-only 下没有结构锁端点（503 能力缺失）：HTTP 503
-SERVER [bio-demo] profile 切换：cad-only → struct（17 ms）
+SERVER [bio-demo] profile 切换：cad-only → struct（18 ms）
 PASS 切回 struct 成功：HTTP 200
 PASS 切 profile 后新会话锁复位（locked=false）：{"ok":true,"locked":false,"history":{"canUndo":false,"canRedo":false,"undoSteps":0,"redoSteps":0,"bytes":0,"stepsLimit":30,"bytesLimit":209715200,"dropped":0}}
 PASS 控制台 0 error
@@ -49,12 +49,13 @@ PASS 控制台 0 error
 服务端日志（尾部 40 行）：
   [bio-demo] 工作区根 1 个；默认根 /tmp/p104-workspace；配置 /tmp/p104-data/workspace-roots.json
   bio 最小 UI 已启动: http://127.0.0.1:5148
+  求解结果目录: /tmp/p104-data/struct-results
   profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
   装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-  [bio-demo] /api/state 构建 #1 workspace=portal-frame 44 ms（cpu 46 ms）
-  [bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 3 ms）
-  [bio-demo] /api/state 构建 #3 workspace=cantilever 3 ms（cpu 4 ms）
-  [bio-demo] /api/state 构建 #4 workspace=portal-frame 5 ms（cpu 5 ms）
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 39 ms（cpu 42 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 2 ms（cpu 3 ms）
+  [bio-demo] /api/state 构建 #3 workspace=cantilever 2 ms（cpu 3 ms）
+  [bio-demo] /api/state 构建 #4 workspace=portal-frame 3 ms（cpu 4 ms）
   [bio-demo] /api/state 构建 #5 workspace=cantilever 2 ms（cpu 2 ms）
-  [bio-demo] profile 切换：struct → cad-only（43 ms）
-  [bio-demo] profile 切换：cad-only → struct（17 ms）
+  [bio-demo] profile 切换：struct → cad-only（37 ms）
+  [bio-demo] profile 切换：cad-only → struct（18 ms）
