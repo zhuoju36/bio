@@ -324,7 +324,7 @@ export function withModelLock(source, options = {}) {
   return wrapper
 }
 
-/* ─────────────── 功能区命令 ─────────────── */
+/* ─────────────── 锁动作（P7.14 起由状态栏项复用） ─────────────── */
 
 const LOCK_ICON =
   '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
@@ -375,11 +375,13 @@ export function dispatchResultsCleared(targetWindow, cleared) {
 }
 
 /**
- * 「模型 → 编辑 → 锁定模型 / 解锁模型」命令。
+ * 模型锁的**动作实现**（P7.14 起不再注册功能区按钮）。
  *
- * 标题与图标都**现读** store：锁定后标题变「解锁模型」、图标变开锁。图标是
- * 字符串（`bio-ui` 的 `RibbonCommand.icon` 不支持函数），所以由
- * {@link createModelLockRegistrar} 在锁状态变化时重注册。
+ * 状态栏项 {@link createModelLockStatusItem} 直接复用这里的 `run()`：切换锁、
+ * 解锁确认、删结果提示、失败原文、自动解锁广播都只有一份实现。保留
+ * `title`/`icon` 是为了让动作测试仍能读到"当前是锁定还是解锁"，状态栏的
+ * 文案由 {@link createModelLockStatusItem} 自己拼（未锁"锁定模型"、已锁
+ * "🔒 模型已锁定"）。
  *
  * ## 锁动作一律先走服务端（P104）
  *
@@ -594,101 +596,42 @@ function messageOf(error) {
 }
 
 /**
- * 注册（并在标题/图标变化时重注册）模型锁命令。
+ * 状态栏里的**模型锁项**（P7.14）。
  *
- * 与 `view-commands.js` 的注册器同一套理由：`bio-ui` 的图标是注册时快照的
- * 字符串，锁定状态换图标只能重注册；标题虽然是函数，重注册也能让按钮的
- * tooltip/无障碍名称一起更新。
+ * 为什么搬到状态栏：锁是"跨页常驻的事实"——用户在分析/结果页工作时也要能
+ * 看到当前不能改模型；放在「模型」页末尾意味着必须切回模型页才能看到/解锁。
+ * 状态栏项点一下仍是同一条 toggle 流程（有结果时先确认删除）。
  *
- * @param {{api: object, store: object, targetWindow?: object}} options
- * @returns {{sync: () => void, dispose: () => void}}
+ * 文案与颜色的语义：
+ *  - 未锁 → "锁定模型"，muted（中性，不抢眼）；
+ *  - 已锁 → "🔒 模型已锁定"，tone=error（红色文字 + 边框 + 浅红底）：锁定是
+ *    "现在不能改"的硬约束，必须一眼可见；
+ *  - 请求在途（lockPending）→ 禁用，防连点。
+ *
+ * 动作直接复用 {@link createModelLockCommand} 的 `run()`：解锁确认、删结果
+ * 提示、失败原文、自动解锁广播都只有一份实现，不在状态栏重写一遍。
+ *
+ * @param {{store: object, api?: object, targetWindow?: object}} options
+ * @returns {object} `bio-ui` 的 StatusItem
  */
-export function createModelLockRegistrar({ api, store, targetWindow } = {}) {
-  const noop = { sync() {}, dispose() {} }
-  if (typeof api?.registerRibbonCommand !== 'function') return noop
-
-  let disposeCommand = null
-  let registeredKey = null
-  const windowRef =
-    targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
-  /** 上一次已经同步进功能区的锁值（区分"静默快照校准"与"没有变化"）。 */
-  let lastLocked = store.state?.locked === true
-
-  const sync = () => {
-    const command = createModelLockCommand({ store, api, targetWindow: windowRef })
-    const key = `${command.title()}\u0000${command.icon}`
-    if (key === registeredKey) return
-    try {
-      disposeCommand?.()
-    } catch (error) {
-      console.warn('[bio-workbench-client] 注销旧模型锁命令失败', error)
-    }
-    try {
-      disposeCommand = api.registerRibbonCommand(command)
-      registeredKey = key
-    } catch (error) {
-      // 功能区可能因旧骨架占位/别的插件同 id 抛错。模型锁注册失败不该让
-      // 整个工作台装配中断——其余命令与面板照常（与其它注册器同一约定）。
-      disposeCommand = null
-      registeredKey = null
-      console.warn('[bio-workbench-client] 模型锁命令注册失败', error)
-    }
-  }
-
-  const onLockChanged = () => {
-    lastLocked = store.state?.locked === true
-    sync()
-    try {
-      api?.shell?.ribbon?.refresh?.()
-    } catch {
-      // 功能区不可用：标题/图标会在下一次刷新时自然更新。
-    }
-  }
-
-  /**
-   * 静默快照校准也要换图标/标题。
-   *
-   * P104：`store.refresh()` 从服务端快照同步锁时**不派发**
-   * `bio:struct-lock-changed`（避免"读快照 → 写服务端"的回环与动作回声），
-   * 但功能区图标是注册时快照的字符串，必须重注册。订阅 store 变更、只在
-   * 锁值确实变了时同步；窗口事件路径会先更新 `lastLocked`，所以不会重复。
-   */
-  let detachStore = () => {}
-  if (typeof store?.subscribe === 'function') {
-    detachStore = store.subscribe(() => {
-      const locked = store.state?.locked === true
-      if (locked === lastLocked) return
-      onLockChanged()
-    })
-  }
-
-  let detach = () => {}
-  if (
-    windowRef !== null &&
-    windowRef !== undefined &&
-    typeof windowRef.addEventListener === 'function'
-  ) {
-    windowRef.addEventListener(LOCK_CHANGED_EVENT, onLockChanged)
-    detach = () => windowRef.removeEventListener?.(LOCK_CHANGED_EVENT, onLockChanged)
-  }
-
-  sync()
+export function createModelLockStatusItem({ store, api, targetWindow } = {}) {
+  const command = createModelLockCommand({ store, api, targetWindow })
   return {
-    sync,
-    dispose() {
-      detach()
-      try {
-        detachStore()
-      } catch (error) {
-        console.warn('[bio-workbench-client] 解除模型锁 store 订阅失败', error)
-      }
-      try {
-        disposeCommand?.()
-      } catch (error) {
-        console.warn('[bio-workbench-client] 注销模型锁命令失败', error)
-      }
-      disposeCommand = null
-      registeredKey = null
+    id: 'struct.model.toggle-lock',
+    commandId: 'struct.model.toggle-lock',
+    text: () =>
+      store.state?.locked === true
+        ? t('workbench.lock.statusbar-locked')
+        : t('workbench.lock.statusbar-lock'),
+    title: () =>
+      store.state?.locked === true
+        ? t('workbench.lock.statusbar-locked-title')
+        : t('workbench.lock.statusbar-lock-title'),
+    tone: () => (store.state?.locked === true ? 'error' : 'muted'),
+    enabled: () => command.enabled(),
+    order: 10,
+    onClick() {
+      void command.run()
     },
   }
 }

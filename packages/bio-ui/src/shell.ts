@@ -11,6 +11,9 @@ import type {
   ShellOptions,
   SlotId,
   SlotLayout,
+  StatusItem,
+  StatusItemHandle,
+  StatusTone,
   WorkspaceInfo,
 } from './types.ts'
 import { LEGACY_PREFIX, normalizeNamespacedId } from './namespace.ts'
@@ -520,8 +523,196 @@ export function createShell(options: ShellOptions): Shell {
    * "Ready"——那句话已经不代表当前状态了。
    */
   let statusIsPlaceholder = true
+  // 常驻状态项容器：在状态文本之后、槽位开关之前（顺序即契约）。
+  const statusItemHost = h('div', 'bio-status-items')
   const statusToggles = h('div', 'bio-status-toggles')
-  statusBar.append(statusText, statusToggles)
+  statusBar.append(statusText, statusItemHost, statusToggles)
+
+  // ── 状态栏常驻状态项（P7.14：求解状态 / 模型锁） ──────────────
+  //
+  // 与功能区命令的区别：状态项描述"当前一直成立的状态"，点击才执行动作；
+  // 文案/颜色都是函数，状态变化时由插件调 `update()` 就地刷新。
+  //
+  // 为什么顺序在 `statusText` 之后：状态文本是**一次性**动作回执（检查摘要、
+  // 平衡定位），状态项是**常驻**事实（还没求解 / 模型已锁定）。两者放同一行
+  // 时，常驻项靠右更稳定——回执变长变短不会让常驻项跳来跳去。
+  const STATUS_ITEM_DEFAULT_ORDER = 100
+  const STATUS_TONES: readonly StatusTone[] = ['ok', 'warn', 'error', 'info', 'muted']
+
+  interface StatusItemEntry {
+    readonly item: StatusItem
+    readonly button: HTMLButtonElement
+    /** 注册顺序：同 order 的稳定排序依据（与功能区 `seq` 同口径）。 */
+    readonly seq: number
+  }
+
+  const statusItemEntries = new Map<string, StatusItemEntry>()
+  let statusItemSeq = 0
+
+  const statusErrorText = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error)
+
+  const statusOrderOf = (entry: StatusItemEntry): number => {
+    const value = entry.item.order
+    return typeof value === 'number' && Number.isFinite(value)
+      ? value
+      : STATUS_ITEM_DEFAULT_ORDER
+  }
+
+  /** 现读文案；函数坏了退回 id（按钮不能变成空块，否则用户不知道那是什么）。 */
+  const resolveStatusText = (item: StatusItem): string => {
+    try {
+      const text = item.text()
+      if (typeof text === 'string') return text
+      console.warn(t('bio-ui.shell.30', { p0: String(item.id) }))
+    } catch (error) {
+      console.warn(
+        t('bio-ui.shell.31', { p0: String(item.id), p1: statusErrorText(error) }),
+      )
+    }
+    return item.id
+  }
+
+  /** tooltip：没给/抛错/空串就退回文案本身（按钮始终有一个可读的悬停说明）。 */
+  const resolveStatusTitle = (item: StatusItem, fallback: string): string => {
+    const source = item.title
+    if (typeof source !== 'function') return fallback
+    try {
+      const title = source()
+      if (typeof title === 'string' && title !== '') return title
+    } catch (error) {
+      console.warn(
+        t('bio-ui.shell.31', { p0: String(item.id), p1: statusErrorText(error) }),
+      )
+    }
+    return fallback
+  }
+
+  /**
+   * 状态色：只认五个已知值；抛错/未知值按"无色"渲染。
+   *
+   * 与功能区 `resolveTone` 同一口径——tone 只影响配色，不能让一个装饰性
+   * 字段把点击路径变成异常。
+   */
+  const resolveStatusTone = (item: StatusItem): StatusTone | undefined => {
+    const source = item.tone
+    if (typeof source !== 'function') return undefined
+    try {
+      const value: unknown = source()
+      if (STATUS_TONES.includes(value as StatusTone)) return value as StatusTone
+    } catch {
+      // 静默：状态色是装饰，求值失败不该在每次 update 刷一条告警。
+    }
+    return undefined
+  }
+
+  /** 可用性：抛错按**禁用**处理（宁可点不了，也不要点击路径 TypeError）。 */
+  const resolveStatusEnabled = (item: StatusItem): boolean => {
+    if (typeof item.enabled !== 'function') return true
+    try {
+      return item.enabled() !== false
+    } catch (error) {
+      console.warn(
+        t('bio-ui.shell.31', { p0: String(item.id), p1: statusErrorText(error) }),
+      )
+      return false
+    }
+  }
+
+  /**
+   * 把一个状态项的当前值刷到按钮上。
+   *
+   * 只改这一个按钮的文本/属性/类名，**不动整条状态栏**：其它状态项、状态
+   * 文本与槽位开关的 DOM 都不重建（就地更新也保住了焦点与 hover）。
+   */
+  const applyStatusItem = (entry: StatusItemEntry): void => {
+    const { item, button } = entry
+    const text = resolveStatusText(item)
+    button.textContent = text
+    button.title = resolveStatusTitle(item, text)
+    const tone = resolveStatusTone(item)
+    for (const candidate of STATUS_TONES) {
+      button.classList.toggle(`is-${candidate}`, candidate === tone)
+    }
+    // `commandId` 是给既有验收/快捷键选择器用的稳定钩子；没有就删掉属性，
+    // 避免状态项从"带命令"退回普通项时留着旧值。
+    if (typeof item.commandId === 'string' && item.commandId !== '') {
+      button.dataset['command'] = item.commandId
+    } else {
+      delete button.dataset['command']
+    }
+    button.disabled = !resolveStatusEnabled(item)
+  }
+
+  /** 按 order 升序、同 order 按注册顺序把按钮插到正确位置。 */
+  const insertStatusButton = (entry: StatusItemEntry): void => {
+    const ownOrder = statusOrderOf(entry)
+    const siblings = [...statusItemEntries.values()]
+      .filter((other) => other !== entry)
+      .sort((left, right) => {
+        const byOrder = statusOrderOf(left) - statusOrderOf(right)
+        return byOrder !== 0 ? byOrder : left.seq - right.seq
+      })
+    const reference = siblings.find((other) => {
+      const order = statusOrderOf(other)
+      return order > ownOrder || (order === ownOrder && other.seq > entry.seq)
+    })
+    statusItemHost.insertBefore(entry.button, reference?.button ?? null)
+  }
+
+  /** 切语言时统一刷新（文案/tooltip 都是函数，重新求值即可）。 */
+  const refreshStatusItems = (): void => {
+    for (const entry of statusItemEntries.values()) applyStatusItem(entry)
+  }
+
+  const addStatusItem = (item: StatusItem): StatusItemHandle => {
+    if (item === null || typeof item !== 'object') {
+      throw new Error(t('bio-ui.shell.32'))
+    }
+    if (typeof item.id !== 'string' || item.id === '') {
+      throw new Error(t('bio-ui.shell.32'))
+    }
+    if (typeof item.text !== 'function') {
+      throw new Error(t('bio-ui.shell.33', { p0: item.id }))
+    }
+    if (statusItemEntries.has(item.id)) {
+      throw new Error(t('bio-ui.shell.34', { p0: item.id }))
+    }
+
+    const button = h('button', 'bio-status-item')
+    button.type = 'button'
+    statusItemSeq += 1
+    const entry: StatusItemEntry = { item, button, seq: statusItemSeq }
+    applyStatusItem(entry)
+    button.addEventListener('click', () => {
+      // 程序化点击/脚本绕过 `disabled` 时仍要尊重 enabled：与功能区 `run()`
+      // 前的兜底同口径。
+      if (!resolveStatusEnabled(item)) return
+      if (typeof item.onClick !== 'function') return
+      try {
+        item.onClick()
+      } catch (error) {
+        console.warn(
+          t('bio-ui.shell.35', { p0: String(item.id), p1: statusErrorText(error) }),
+        )
+      }
+    })
+    statusItemEntries.set(item.id, entry)
+    insertStatusButton(entry)
+
+    return {
+      update() {
+        // 已注销的句柄不能把已经移除的按钮"复活"成注册表外的幽灵。
+        if (statusItemEntries.get(item.id) !== entry) return
+        applyStatusItem(entry)
+      },
+      dispose() {
+        if (statusItemEntries.get(item.id) !== entry) return
+        statusItemEntries.delete(item.id)
+        button.remove()
+      },
+    }
+  }
 
   // ── 提示浮层（外壳与功能区命令共用） ──────────────────────────
   const toasts = h('div', 'bio-toasts')
@@ -679,6 +870,8 @@ export function createShell(options: ShellOptions): Shell {
     settingsNav.setAttribute('aria-label', t('settings.nav'))
     settingsDrawer.setAttribute('aria-label', t('settings.title'))
     if (statusIsPlaceholder) statusText.textContent = t('status.ready')
+    // 状态项的文案/颜色都是插件函数，切语言后统一重新求值。
+    refreshStatusItems()
   }
 
   // 语言变化：平台文案 + 功能区（函数标题在这里重新求值）；
@@ -1748,6 +1941,10 @@ export function createShell(options: ShellOptions): Shell {
       }
     },
 
+    registerStatusItem(item) {
+      return addStatusItem(item)
+    },
+
     openPanel(panelId) {
       const panel = findPanel(panelId)
       if (panel === undefined) throw new Error(t('bio-ui.shell.27', { p0: String(panelId) }))
@@ -1808,6 +2005,9 @@ export function createShell(options: ShellOptions): Shell {
         }
       }
       settingsUnmounts = []
+      // 状态项按钮挂在即将清空的根节点上：清掉注册表，注销句柄之后调用
+      // 不会把一个已不存在的按钮当成"还在"。
+      statusItemEntries.clear()
       root.textContent = ''
       disposeStyles?.()
     },

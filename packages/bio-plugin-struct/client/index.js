@@ -74,6 +74,7 @@ import { createModelCommandRegistrar } from './model-commands.js'
 import { createModeCommands } from './mode-commands.js'
 import { displaySettings } from './settings.js'
 import { installInfoNotice, listenStructInfo } from './info.js'
+import { listenResultView } from './result-view.js'
 import { installResultNotice, store } from './store.js'
 import { createResultToast } from './toast.js'
 import { VIEW_COMMAND_FEEDBACK_MS, createRibbonCommandRegistrar, createResultCommands, createViewCommandRegistrar } from './view-commands.js'
@@ -175,6 +176,13 @@ export default {
     // 监听必须随插件卸载摘掉，否则重挂后同一个回执会被两个监听各弹一次。
     disposers.push(() => installInfoNotice(null))
     if (typeof window !== 'undefined') disposers.push(listenStructInfo(window))
+
+    // P7.15：干净求解成功后工作台派发 `bio:struct-result-view { view }`，
+    // 这里接住并切结果视图（至少 deformation）。监听随插件卸载摘掉，
+    // 重挂不会同一事件被两个监听各处理一次。
+    if (typeof window !== 'undefined') {
+      disposers.push(listenResultView({ store, targetWindow: window }))
+    }
 
     // 工作平面标题跟着会话态走：键盘 W、相机预设 2/3、换工作区重置都会改它，
     // 而这些都是视口内部状态，不会触发 store 变化，必须单独订阅。

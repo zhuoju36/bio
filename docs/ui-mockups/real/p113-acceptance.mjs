@@ -491,15 +491,27 @@ try {
 
   await tab('分析')
   await clickCommand('struct.analysis.solve')
+  // P7.15：无 warning 的求解成功后求解对话框自动关闭、切「结果」页。所以
+  // 等到对话框关闭 + 状态栏求解状态项收口（完成/失败），不再读对话框 chip。
+  await page
+    .waitForSelector('.bio-solve-dialog', { state: 'detached', timeout: 180_000 })
+    .catch(() => {})
   await page.waitForFunction(
     () => {
-      const chip = document.querySelector('.bio-solve-status')
-      return chip !== null && /完成|失败/.test(chip.textContent ?? '')
+      const item = document.querySelector(
+        '.bio-status-item[data-command="struct.analysis.status"]',
+      )
+      return item !== null && /求解完成|求解失败/.test(item.textContent ?? '')
     },
     null,
     { timeout: 180_000, polling: 150 },
   )
-  const solveChip = (await page.locator('.bio-solve-status').first().innerText()).trim()
+  const solveChip = (
+    await page
+      .locator('.bio-status-item[data-command="struct.analysis.status"]')
+      .first()
+      .innerText()
+  ).trim()
   expect(/完成/.test(solveChip), '夹具：门式刚架求解完成（用于变形视图）', solveChip)
   await closeDialogs()
   await page.waitForTimeout(600)

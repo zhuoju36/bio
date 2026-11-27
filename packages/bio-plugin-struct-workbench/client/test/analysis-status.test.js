@@ -190,19 +190,20 @@ test('胶囊点击：完成→结果面板；失败→结果面板并定位原�
   assert.match(notifications[0].message, /结果已过期/)
 })
 
-test('胶囊点击：有警告打开底栏「校验问题」；求解中禁用', () => {
+test('状态栏状态项：有警告时写明条数；求解中禁用（与旧胶囊同一口径）', () => {
   const { api, opened } = createApi()
   const source = createFakeSource({ document: sampleDocument() })
   const store = connectedStore()
   const controller = createAnalysisCommands({ api, source, store })
-  const finding = controller.commands.find((item) => item.id === 'struct.analysis.status')
+  const finding = controller.statusItem
 
   store.beginSolve()
-  assert.equal(finding.enabled(), false, '求解中胶囊不可点')
+  assert.equal(finding.enabled(), false, '求解中状态项不可点')
 
   store.completeSolve({ elapsedMs: 10 })
   assert.equal(finding.enabled(), true)
-  assert.match(finding.title(), /⚠ 2 条警告/)
+  assert.match(finding.text(), /2 条警告/)
+  assert.match(finding.title(), /2 条警告/)
   assert.equal(finding.tone(), 'warn')
 
   // 挂载底栏表格面板，让 showTablesTab 真的切到 issues。

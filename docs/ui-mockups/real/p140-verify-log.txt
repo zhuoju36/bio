@@ -1,0 +1,73 @@
+正常服务：http://127.0.0.1:5193/（端口 5193）
+PASS 打开 P140 验收夹具（单梁 + 恒载）
+── ① 分析页分组顺序：检查 → 求解 ──
+PASS 分析页第一组是「检查」：["检查","求解"]
+PASS 检查组在求解组左侧：["检查","求解"]
+PASS 模型检查按钮在求解按钮之前（DOM 顺序）
+── ② 功能区不再注册状态/锁定按钮 ──
+PASS 功能区里没有 struct.analysis.status 按钮
+PASS 功能区里没有 struct.model.toggle-lock 按钮
+── ③ 状态栏承载两个状态项 ──
+PASS 状态栏里出现求解状态项
+PASS 状态栏里出现模型锁项
+PASS [data-command] 选择器仍各命中唯一一个状态项
+── ④ 锁定态：普通色 → 红色（文字/边框/浅红底）──
+PASS 未锁时文案「锁定模型」：锁定模型
+PASS 未锁时不是 error 态
+PASS 未锁时不是红字：rgb(125, 139, 154)
+PASS 锁定文案含「已锁定」：🔒 模型已锁定
+PASS 锁定后是 error 态
+PASS 锁定文字是红色：rgb(255, 107, 107)
+PASS 锁定边框是红色：rgb(255, 107, 107)
+PASS 锁定有浅红底（不是透明）：color(srgb 1 0.419608 0.419608 / 0.16)
+PASS 解锁后文案回到「锁定模型」
+PASS 解锁后不再是 error 态
+── ⑤ 求解状态：未求解 → 求解完成 ──
+PASS 求解前显示「未求解」：尚未求解
+PASS 求解后显示「求解完成」+ 耗时：求解完成 · 37 ms
+PASS 完成后状态项是 ok 色
+PASS 自动锁定后锁定项是 error 态
+── ⑦ 有结果时解锁先确认 ──
+PASS 确认框出现前仍锁定
+PASS 确认框出现时结果仍在
+PASS 取消解锁 → 保持锁定
+PASS 取消解锁 → 结果没有被删
+── ⑥ 点求解状态：重开本次日志 → 打开结果 ──
+PASS 点求解状态重开本次求解日志
+PASS 重开的日志摘要显示「求解完成」
+PASS 从日志点「查看结果」展开「结果」分区
+PASS 结果面板可见
+── ⑥b 有 warning：状态项显示警告，点击打开校验问题 ──
+PASS 有 warning：对话框保留（不自动关）
+PASS 有 warning：状态项写明警告条数：求解完成 · 1 条警告 · 34 ms
+PASS 有 warning：状态项是 warn 色
+PASS 有 warning：不自动切结果页
+PASS 有 warning：点求解状态（经日志「查看问题」）打开校验问题
+── ⑤b 求解失败：状态项显示「求解失败」──
+PASS 失败后状态项显示「求解失败」：求解失败
+PASS 失败后状态项是 error 色
+PASS 失败后对话框保留（显示错误原文）
+PASS 失败摘要说明缺内核（可操作）：求解失败找不到 femrs 的 WASM 内核：/nonexistent/femrs-p140.js。请先在 femrs 仓库构建 Node 目标产物：cargo build -p fem-wasm --target wasm32-unkn
+PASS 控制台 0 条 error
+PASS 页面 0 条未捕获异常
+
+── 服务端日志（尾部 20 行）──
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p140-workspace；配置 /tmp/p140-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5193
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 44 ms（cpu 47 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 4 ms（cpu 5 ms）
+  [bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 3 ms）
+  [bio-demo] /api/state 构建 #4 workspace=portal-frame 1 ms（cpu 1 ms）
+  [bio-demo] /api/state 构建 #5 workspace=portal-frame 1 ms（cpu 1 ms）
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p140-workspace-bad；配置 /tmp/p140-bad-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5194
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 35 ms（cpu 37 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 4 ms（cpu 4 ms）
+  [bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 3 ms）
+
+检查项 42：PASS 42，FAIL 0
+截图：p140-01-analysis-order.png / p140-02-locked.png / p140-03-solved.png / p140-04-solve-failed.png

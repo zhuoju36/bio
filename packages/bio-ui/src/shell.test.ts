@@ -2174,3 +2174,164 @@ test('语言：启动读持久化值（en-US）后首屏就是英文，且不覆
     shell.destroy()
   }
 })
+
+// ── 状态栏常驻状态项（P7.14） ─────────────────────────────────
+
+/** 状态栏里的按钮（按 DOM 顺序）。 */
+function statusItemButtons(root: StubElement): StubElement[] {
+  return byClass(root, 'bio-status-item')
+}
+
+test('状态项：位于状态文本之后、槽位开关之前；order 升序；data-command 命中', () => {
+  const { root, shell } = createHarness()
+  try {
+    const solving = shell.registerStatusItem({
+      id: 'test.analysis.status',
+      commandId: 'struct.analysis.status',
+      text: () => '尚未求解',
+      tone: () => 'muted',
+      order: 20,
+    })
+    const lock = shell.registerStatusItem({
+      id: 'test.model.toggle-lock',
+      commandId: 'struct.model.toggle-lock',
+      text: () => '锁定模型',
+      tone: () => 'info',
+      order: 10,
+    })
+
+    const bar = byClassOne(root, 'bio-status')
+    assert.ok(bar !== undefined)
+    const rows = bar.childNodes.filter((node): node is StubElement => node instanceof StubElement)
+    assert.deepEqual(
+      rows.map((element) => element.className),
+      ['bio-status-text', 'bio-status-items', 'bio-status-toggles'],
+      '状态项容器必须在状态文本之后、槽位开关之前',
+    )
+
+    const buttons = statusItemButtons(root)
+    assert.equal(buttons.length, 2)
+    // order 小的在左：锁定项（10）在求解状态（20）之前，与注册顺序无关。
+    assert.deepEqual(buttons.map((button) => button.textContent), ['锁定模型', '尚未求解'])
+    assert.equal(buttons[0]!.dataset['command'], 'struct.model.toggle-lock')
+    assert.equal(buttons[1]!.dataset['command'], 'struct.analysis.status')
+    assert.equal(buttons[0]!.classList.contains('is-info'), true)
+    assert.equal(buttons[1]!.classList.contains('is-muted'), true)
+    assert.equal(buttons[0]!.title, '锁定模型', '没给 title 时 tooltip 用文案')
+
+    // 注销：按钮移除，句柄重复点用安全；同 id 可再注册。
+    lock.dispose()
+    lock.dispose()
+    assert.equal(statusItemButtons(root).length, 1)
+    const again = shell.registerStatusItem({
+      id: 'test.model.toggle-lock',
+      text: () => '锁定模型',
+      order: 10,
+    })
+    assert.equal(statusItemButtons(root).length, 2)
+    again.dispose()
+    solving.dispose()
+    assert.equal(statusItemButtons(root).length, 0)
+
+    assert.throws(
+      () => {
+        const handle = shell.registerStatusItem({ id: 'test.dup', text: () => 'x' })
+        shell.registerStatusItem({ id: 'test.dup', text: () => 'y' })
+        handle.dispose()
+      },
+      /状态项 id 重复/,
+    )
+  } finally {
+    shell.destroy()
+  }
+})
+
+test('状态项：update() 只就地刷新本按钮（文案/颜色/可用性），不重建整条状态栏', () => {
+  const { root, shell } = createHarness()
+  try {
+    let text = '求解中…'
+    let tone: 'ok' | 'warn' | 'error' | 'info' | 'muted' | undefined = 'info'
+    let enabled = true
+    let clicks = 0
+    const handle = shell.registerStatusItem({
+      id: 'test.status',
+      commandId: 'test.status',
+      text: () => text,
+      tone: () => tone,
+      enabled: () => enabled,
+      onClick: () => {
+        clicks += 1
+      },
+    })
+    const other = shell.registerStatusItem({
+      id: 'test.other',
+      text: () => '别的项',
+      order: 5,
+    })
+    const otherButton = statusItemButtons(root)[0]!
+    const toggles = byClassOne(root, 'bio-status-toggles')
+    const statusText = byClassOne(root, 'bio-status-text')
+
+    text = '✓ 求解完成 · 66 ms'
+    tone = 'ok'
+    handle.update()
+
+    const buttons = statusItemButtons(root)
+    assert.equal(buttons.length, 2, 'update 不新增/不删除按钮')
+    assert.equal(buttons[0], otherButton, '别的状态项还是同一个按钮')
+    assert.equal(buttons[1]!.textContent, '✓ 求解完成 · 66 ms')
+    assert.equal(buttons[1]!.classList.contains('is-ok'), true)
+    assert.equal(buttons[1]!.classList.contains('is-info'), false, '旧 tone 类必须清掉')
+    assert.equal(byClassOne(root, 'bio-status-toggles'), toggles, '槽位开关不重建')
+    assert.equal(byClassOne(root, 'bio-status-text'), statusText, '状态文本不重建')
+
+    // tone 换成 error（锁定态）：文字/边框/浅红底由 CSS 认这个类。
+    tone = 'error'
+    handle.update()
+    assert.equal(statusItemButtons(root)[1]!.classList.contains('is-error'), true)
+
+    // enabled=false → 按钮禁用，程序化点击也不执行（脚本/快捷键绕不过去）。
+    enabled = false
+    handle.update()
+    assert.equal(statusItemButtons(root)[1]!.disabled, true)
+    statusItemButtons(root)[1]!.dispatch('click')
+    assert.equal(clicks, 0)
+
+    enabled = true
+    handle.update()
+    statusItemButtons(root)[1]!.dispatch('click')
+    assert.equal(clicks, 1)
+
+    // 已注销的句柄不能把按钮复活。
+    handle.dispose()
+    handle.update()
+    assert.equal(statusItemButtons(root).length, 1)
+    other.dispose()
+  } finally {
+    shell.destroy()
+  }
+})
+
+test('状态项：切语言时重新求值文案与 tooltip（函数式，不需要注销重注册）', () => {
+  const { root, shell } = createHarness()
+  try {
+    const handle = shell.registerStatusItem({
+      id: 'test.lang',
+      text: () => (getLocale() === 'en-US' ? 'Not solved' : '尚未求解'),
+      title: () => (getLocale() === 'en-US' ? 'Solve first (F5)' : '先求解（F5）'),
+      tone: () => 'muted',
+    })
+    assert.equal(statusItemButtons(root)[0]!.textContent, '尚未求解')
+
+    setLocale('en-US')
+    assert.equal(statusItemButtons(root)[0]!.textContent, 'Not solved')
+    assert.equal(statusItemButtons(root)[0]!.title, 'Solve first (F5)')
+
+    setLocale('zh-CN')
+    assert.equal(statusItemButtons(root)[0]!.textContent, '尚未求解')
+    handle.dispose()
+  } finally {
+    setLocale('zh-CN')
+    shell.destroy()
+  }
+})

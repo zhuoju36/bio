@@ -1,0 +1,47 @@
+正常服务：http://127.0.0.1:5195/（端口 5195）
+PASS 打开 P141 验收夹具（单梁 + 恒载）
+── ① 无 warning 求解：自动关闭 + 切「结果」+ 变形视图 ──
+PASS 画布 HUD 显示变形图例：原始构架变形 · 放大 ×1（自适应） · 按 |u| 着色
+PASS 服务端已登记本次结果
+PASS 不额外弹「求解完成」右下角 toast（P7.15：状态栏已显示结果）
+── ② 有文档 warning 求解：对话框保留、不切变形 ──
+PASS 有 warning：求解对话框保留
+PASS 有 warning：不自动切「结果」页
+PASS 有 warning：不自动切变形视图
+PASS 有 warning：画布不显示变形图例
+PASS 有 warning：对话框摘要写明警告
+── ③ 求解失败：对话框保留并显示错误原文 ──
+PASS 失败：求解对话框保留并显示错误
+PASS 失败：不自动切「结果」页
+PASS 失败：不自动切变形视图
+PASS 失败：摘要说明缺内核（可操作）
+── ④ 逐阶段求解：不自动关、不自动切变形 ──
+PASS 逐阶段：不弹出/不自动关闭求解对话框
+PASS 逐阶段：不自动切「结果」页
+PASS 逐阶段：不自动切变形视图
+PASS 逐阶段：明说宿主缺 runStaged 入口（不静默假装算了）：当前宿主没有提供逐阶段求解入口（数据源缺 source.runStaged / source.solveStaged）：请宿主桥接工作台编排服务的 runStaged()。
+PASS 控制台 0 条 error
+PASS 页面 0 条未捕获异常
+
+── 服务端日志（尾部 20 行）──
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p141-workspace；配置 /tmp/p141-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5195
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 31 ms（cpu 33 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 4 ms）
+  [bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 3 ms）
+  [bio-demo] /api/state 构建 #4 workspace=portal-frame 1 ms（cpu 1 ms）
+  [bio-demo] /api/state 构建 #5 workspace=portal-frame 2 ms（cpu 2 ms）
+  [bio-demo] 工作区根 1 个；默认根 /tmp/p141-workspace-bad；配置 /tmp/p141-bad-data/workspace-roots.json
+  bio 最小 UI 已启动: http://127.0.0.1:5196
+  profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+  装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+  [bio-demo] /api/state 构建 #1 workspace=portal-frame 32 ms（cpu 34 ms）
+  [bio-demo] /api/state 构建 #2 workspace=portal-frame 4 ms（cpu 4 ms）
+  [bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 2 ms）
+  [bio-demo] /api/state 构建 #6 workspace=two-story-staged 11 ms（cpu 13 ms）
+  [bio-demo] /api/state 构建 #7 workspace=two-story-staged 5 ms（cpu 9 ms）
+
+检查项 19：PASS 19，FAIL 0
+截图：p141-01-auto-result.png / p141-02-warning-keep.png / p141-03-solve-failed.png
