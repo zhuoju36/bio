@@ -22,6 +22,7 @@ import {
   massSourceDefinitionIssues,
   migrateProjectDocument,
   nodeKey,
+  rigidLinkDofList,
   supportAxesResiduals,
   timeFunctionWaveformIssues,
   validateProjectDocument,
@@ -31,6 +32,7 @@ import type {
   DocumentIssue,
   DocumentLink,
   DocumentLoadCase,
+  DocumentRigidLink,
   DocumentLoadCombination,
   DocumentMember,
   DocumentTimeSeriesLoad,
@@ -107,6 +109,20 @@ function withLinks(
 }
 
 /**
+ * 整体替换文档的刚性连接集合；`undefined` 表示**删除该可选字段**。
+ *
+ * 理由与 {@link withLinks} 完全相同：撤销"新建第一条刚性连接"必须回到
+ * "没有 `rigidLinks` 键"的状态，否则 `from(snapshot(store))` 往返会多出字段。
+ */
+function withRigidLinks(
+  document: ProjectDocument,
+  rigidLinks: readonly DocumentRigidLink[] | undefined,
+): ProjectDocument {
+  const { rigidLinks: _omitted, ...rest } = document
+  return rigidLinks === undefined ? rest : { ...rest, rigidLinks }
+}
+
+/**
  * 把 `updateLink` 的 patch 合并进已有 Link，返回**尚未校验**的完整定义。
  *
  * 返回 `unknown` 而不是 `Omit<DocumentLink, 'id'>`：patch 来自运行时（HTTP /
@@ -165,6 +181,76 @@ function mergeLinkDefinition(previous: DocumentLink, patch: unknown): unknown {
     ...(name === undefined ? {} : { name }),
     positions,
     stiffness,
+  }
+}
+
+/**
+ * `updateRigidLink` 的局部补丁。
+ *
+ * `null` 是**清除哨兵**：`dofs: null` 回到默认（按端点类型定 3 / 6）、
+ * `name: null` 清除名称。省略 = 不修改。用哨兵而不是 `undefined`：在
+ * `exactOptionalPropertyTypes` 下 `undefined` 无法区分"这次不改"与"改成没值"，
+ * 而"把显式掩码改回自动"是用户会做的操作。
+ */
+export interface RigidLinkPatch {
+  readonly name?: string | null
+  readonly positions?: readonly [Point3, Point3]
+  readonly dofs?: number | null
+}
+
+/**
+ * 把 `updateRigidLink` 的 patch 合并进已有刚性连接，返回**尚未校验**的完整定义。
+ *
+ * 与 {@link mergeLinkDefinition} 同一立场：先合并、再让入口守卫校验整条定义，
+ * 避免"只校验这次改的字段"漏掉旧字段。
+ */
+function mergeRigidLinkDefinition(previous: DocumentRigidLink, patch: unknown): unknown {
+  if (!isRecord(patch)) {
+    throw new Error(
+      `updateRigidLink 的 patch 必须是对象（实际 ${describeValue(patch)}）；` +
+        '请传入 { name?, positions?, dofs? }，例如 { dofs: 7 }。',
+    )
+  }
+  const allowed = new Set(['name', 'positions', 'dofs'])
+  const unknownKeys = Object.keys(patch).filter((key) => !allowed.has(key))
+  if (unknownKeys.length > 0) {
+    throw new Error(
+      `updateRigidLink 的 patch 含未知字段 ${unknownKeys.map((key) => JSON.stringify(key)).join('、')}；` +
+        '可改字段只有 name / positions / dofs。拼错的键不会被静默忽略。',
+    )
+  }
+
+  let name = previous.name
+  if (Object.hasOwn(patch, 'name')) {
+    const raw: unknown = patch['name']
+    if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) {
+      name = undefined
+    } else if (typeof raw === 'string') {
+      name = raw
+    } else {
+      throw new Error(
+        `updateRigidLink 的 name=${describeValue(raw)} 不是非空字符串；要清除请传 null / 空串。`,
+      )
+    }
+  }
+
+  const positions: unknown = Object.hasOwn(patch, 'positions')
+    ? patch['positions'] === undefined
+      ? previous.positions
+      : patch['positions']
+    : previous.positions
+
+  // dofs：省略 / undefined = 不修改；null = 清除（回到默认）。
+  let dofs = previous.dofs
+  if (Object.hasOwn(patch, 'dofs')) {
+    const raw: unknown = patch['dofs']
+    dofs = raw === null || raw === undefined ? undefined : (raw as number)
+  }
+
+  return {
+    ...(name === undefined ? {} : { name }),
+    positions,
+    ...(dofs === undefined ? {} : { dofs }),
   }
 }
 
@@ -441,6 +527,7 @@ const LOAD_KIND_LABELS = {
   nodal: '结点荷载',
   line: '线荷载',
   surface: '面荷载',
+  'face-pressure': '实体面压力',
   temperature: '温度荷载',
   strain: '应变荷载',
   displacement: '强制节点位移',
@@ -826,6 +913,10 @@ function maxEntityId(model: StructModel): number {
     // Link 与支座一样是独立实体，共用文档级 nextId 高水位：漏掉它会让
     // `#assertNextIdFresh` 与 `normalizeDocument` 发出已被 Link 占用的编号。
     model.links === undefined ? [] : requireCollection(model.links, 'links'),
+    // 刚性连接与 Link 一样是独立实体、共用文档级 nextId。
+    model.rigidLinks === undefined
+      ? []
+      : requireCollection(model.rigidLinks, 'rigidLinks'),
     model.patterns === undefined ? [] : requireCollection(model.patterns, 'patterns'),
     // 时程函数与样式共用文档级 nextId：漏掉它会让 `#assertNextIdFresh` 与
     // `normalizeDocument` 发出已被函数占用的编号。
@@ -878,6 +969,10 @@ function normalizeDocument(model: StructModel): ProjectDocument {
     // 与 `isolatedNodes` 同一取舍：缺省 = 没有 Link；写进来是为了新建最小模型
     // 也能带初始 Link 且 `snapshot()` 往返不丢字段。
     ...(model.links === undefined ? {} : { links: requireCollection(model.links, 'links') }),
+    // 可选字段：缺省 = 没有刚性连接；给了就原样保留（往返不丢）。
+    ...(model.rigidLinks === undefined
+      ? {}
+      : { rigidLinks: requireCollection(model.rigidLinks, 'rigidLinks') }),
     // 可选字段：缺省 = 没有孤立结点。写进来是为了"新建最小模型 → snapshot()"
     // 往返时字段不丢（打开已有文档的路径由 isProjectDocument 分支原样保留）。
     ...(model.isolatedNodes === undefined
@@ -1527,6 +1622,16 @@ export class StructModelStore {
   /** 按 id 取 Link。 */
   getLink(id: number): DocumentLink | undefined {
     return findBy(this.links(), id)
+  }
+
+  /** 全部刚性连接（P5.2；自由度相等约束，不是构件、不派生单元）。 */
+  rigidLinks(): readonly DocumentRigidLink[] {
+    return this.#doc.rigidLinks ?? []
+  }
+
+  /** 按 id 取刚性连接。 */
+  getRigidLink(id: number): DocumentRigidLink | undefined {
+    return findBy(this.rigidLinks(), id)
   }
 
   /**
@@ -2532,6 +2637,97 @@ export class StructModelStore {
         this.#invalidateResult()
         return () => {
           this.#doc = withLinks(this.#doc, before)
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /* ─────────────────────── 刚性连接 CRUD（P5.2）─────────────────────── */
+
+  /**
+   * 新建刚性连接（自由度相等约束），返回分配到的 id。
+   *
+   * 入口守卫（`#assertRigidLinkDefinition`）只查**形状**：
+   *  - `positions` 两个三维有限点；
+   *  - `dofs`（若给出）是 1–63 的整数（6 位掩码，位 0–5）；
+   *  - 两坐标不落在同一结点（自连接 `u = u` 无作用，文档校验也报 error）。
+   *
+   * 端点是否落在已有构件上**不在入口拦**：那是"这张图当前有没有那根梁"的
+   * 状态问题，用户常在"先建连接、再补构件"的顺序里编辑；文档校验的
+   * `rigid-link-anchor-missing` 会明确报出来，派生也不会为孤立端点新建结点。
+   */
+  addRigidLink(definition: Omit<DocumentRigidLink, 'id'>): number {
+    this.#assertRigidLinkDefinition(definition)
+    this.#assertNextIdFresh()
+    let createdId = 0
+    this.#runCommand(
+      defineCommand('新建刚性连接', () => {
+        const before = this.#doc
+        const allocation = allocateEntityId(before)
+        createdId = allocation.id
+        const rigidLink: DocumentRigidLink = { ...definition, id: allocation.id }
+        this.#doc = {
+          ...before,
+          nextId: allocation.nextId,
+          rigidLinks: [...(before.rigidLinks ?? []), rigidLink],
+        }
+        this.#invalidateResult()
+        return () => {
+          // 撤销"新建"要把计数器与可选字段一起退回（理由同 addLink）。
+          this.#doc = withRigidLinks(
+            { ...this.#doc, nextId: before.nextId },
+            before.rigidLinks,
+          )
+          this.#invalidateResult()
+        }
+      }),
+    )
+    return createdId
+  }
+
+  /**
+   * 修改一条刚性连接——可撤销。
+   *
+   * `patch` 语义与 `updateLink` 一致：省略 = 不修改；`name: null / 空串` = 清除；
+   * `dofs: null` = 回到默认（按端点类型定 3 / 6）。未知字段显式拒绝。
+   * 合并后的**整条定义**再校验一次（只改坐标也要重查 dofs 形状）。
+   */
+  updateRigidLink(id: number, patch: RigidLinkPatch): void {
+    const previous = this.getRigidLink(id)
+    if (previous === undefined) {
+      throw new Error(
+        `未知刚性连接: ${id}；当前文档里没有这个编号的刚性连接。请先刷新模型树，或改用 addRigidLink 新建。`,
+      )
+    }
+    let merged: unknown = mergeRigidLinkDefinition(previous, patch)
+    this.#assertRigidLinkDefinition(merged)
+    const next: DocumentRigidLink = { ...merged, id }
+    this.#runCommand(
+      defineCommand(`改刚性连接 ${id}`, () => {
+        this.#doc = { ...this.#doc, rigidLinks: replaceById(this.rigidLinks(), next) }
+        this.#invalidateResult()
+        return () => {
+          this.#doc = { ...this.#doc, rigidLinks: replaceById(this.rigidLinks(), previous) }
+          this.#invalidateResult()
+        }
+      }),
+    )
+  }
+
+  /** 删除一条刚性连接——可撤销；不被任何实体引用，无级联。 */
+  removeRigidLink(id: number): void {
+    const rigidLink = this.getRigidLink(id)
+    if (rigidLink === undefined) {
+      throw new Error(`未知刚性连接: ${id}；当前文档里没有这个编号的连接，可能已被删除。`)
+    }
+    const before = this.#doc.rigidLinks
+    this.#runCommand(
+      defineCommand(`删刚性连接 ${id}`, () => {
+        this.#doc = withRigidLinks(this.#doc, removeById(this.rigidLinks(), id))
+        this.#invalidateResult()
+        return () => {
+          this.#doc = withRigidLinks(this.#doc, before)
           this.#invalidateResult()
         }
       }),
@@ -4416,6 +4612,77 @@ export class StructModelStore {
    *
    * @throws 定义不是对象、坐标/刚度形状不对、刚度为负/非有限/全零、名称非法时。
    */
+  /**
+   * 刚性连接定义的入口守卫（形状层）。
+   *
+   * 与文档校验 `checkRigidLinks` 同一套判据（掩码范围、自连接），但**不查**端点
+   * 是否落在构件上——原因见 {@link addRigidLink} 的说明。
+   */
+  #assertRigidLinkDefinition(
+    definition: unknown,
+  ): asserts definition is Omit<DocumentRigidLink, 'id'> {
+    if (!isRecord(definition)) {
+      throw new Error(
+        `刚性连接定义必须是对象（实际 ${describeValue(definition)}）；` +
+          '请传入 { positions: [[x,y,z],[x,y,z]], dofs? } 形式的定义' +
+          '（dofs 是 1–63 的六位掩码：bit0 = uX … bit5 = θZ）。',
+      )
+    }
+    const problems: string[] = []
+
+    const name: unknown = definition['name']
+    if (name !== undefined && (typeof name !== 'string' || name.trim() === '')) {
+      problems.push(
+        `name=${describeValue(name)} 必须是非空字符串（或省略）：空名称会让模型树里出现一条无法指认的连接。`,
+      )
+    }
+
+    const positions: unknown = definition['positions']
+    let ends: readonly [Point3, Point3] | undefined
+    if (!Array.isArray(positions) || positions.length !== 2) {
+      problems.push(
+        `positions 必须是**两个**坐标 [p1, p2]（米），实际 ${describeValue(positions)}；` +
+          '刚性连接用坐标对表达两端（文档层结点是派生产物，没有可引用的结点 id）。',
+      )
+    } else {
+      for (const [index, point] of positions.entries()) {
+        if (isPoint3(point)) continue
+        problems.push(
+          `positions[${index}]=${describeValue(point)} 不是 3 个有限数（米）：` +
+            'NaN / Infinity 会让结点合并键失真。',
+        )
+      }
+      const first = positions[0]
+      const second = positions[1]
+      if (isPoint3(first) && isPoint3(second)) ends = [first, second]
+    }
+
+    if (Object.hasOwn(definition, 'dofs') && definition['dofs'] !== undefined) {
+      const rawDofs: unknown = definition['dofs']
+      if (rigidLinkDofList(rawDofs) === undefined) {
+        problems.push(
+          `dofs=${describeValue(rawDofs)} 非法：必须是 1–63 的整数（六位掩码，bit0 = uX … bit5 = θZ，至少一位、无越界位）。`,
+        )
+      }
+    }
+
+    if (ends !== undefined && nodeKey(ends[0], NODE_SNAP_TOLERANCE) === nodeKey(ends[1], NODE_SNAP_TOLERANCE)) {
+      problems.push(
+        '两个坐标落在同一个结点上（结点容差内）：自连接 u = u 恒成立，对结果没有任何作用。' +
+          '共用结点本来就是刚接，不需要再写一条刚性连接；要给"错开的两个结点"做刚接，' +
+          '请让间距大于结点容差（例如 1 mm）。',
+      )
+    }
+
+    if (problems.length > 0) {
+      throw new Error(
+        `刚性连接定义被拒绝（${problems.length} 项问题）：\n` +
+          problems.map((problem) => `- ${problem}`).join('\n') +
+          '\n请修正后重试；文档与撤销栈都没有变化。',
+      )
+    }
+  }
+
   #assertLinkDefinition(definition: unknown): asserts definition is Omit<DocumentLink, 'id'> {
     if (!isRecord(definition)) {
       throw new Error(
