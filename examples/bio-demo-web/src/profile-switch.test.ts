@@ -44,7 +44,13 @@ import type {
   ProfilePreflightFailure,
   ProfileSwitchRuntime,
 } from './profile-switch.ts'
-import { CAD_ONLY_PROFILE, STRUCT_PROFILE } from './profiles.ts'
+import {
+  ARCH_SCHEME_PROFILE,
+  CAD_ONLY_PROFILE,
+  PROFILES,
+  STRUCT_PROFILE,
+  findProfile,
+} from './profiles.ts'
 import { preflightDraftModule } from './draft-module.ts'
 
 /** 造一份装配报告：默认全部成功。 */
@@ -72,6 +78,9 @@ const STRUCT_REPORT = report([
 ])
 
 const CAD_REPORT = report(['bio-plugin-cad', 'bio-plugin-ai'])
+
+/** arch-scheme 的完整装配：**只有三维 CAD 插件**。 */
+const ARCH_REPORT = report(['bio-plugin-cad3d'])
 
 /** 内存 store：记录每次写，用来断言"失败切换不持久化"。 */
 interface MemoryStore extends ActiveProfileStore {
@@ -142,7 +151,13 @@ function harness(options: HarnessOptions = {}) {
   const preflightCalls: string[] = []
   const runtime =
     options.runtime ??
-    createRuntime(events, async (profile) => (profile.id === 'struct' ? STRUCT_REPORT : CAD_REPORT))
+    createRuntime(events, async (profile) =>
+      profile.id === 'struct'
+        ? STRUCT_REPORT
+        : profile.id === 'arch-scheme'
+          ? ARCH_REPORT
+          : CAD_REPORT,
+    )
   const controller = new ProfileSwitchController({
     runtime,
     store,
@@ -202,6 +217,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
   assert.equal(active.active.profile.id, 'cad-only')
   assert.deepEqual(active.active.capabilities, {
     cad: true,
+    cad3d: false,
     struct: false,
     structAnalysis: false,
     ai: true,
@@ -225,7 +241,7 @@ test('切换成功：dispose → resetSession → apply(target)，active/能力/
   assert.equal(result.body.persisted, true)
   assert.deepEqual(
     result.body.availableProfiles.map((item) => item.id),
-    ['struct', 'cad-only'],
+    ['struct', 'cad-only', 'arch-scheme'],
   )
 })
 
@@ -400,7 +416,8 @@ test('未知 profile：400 profile-unknown，不销毁', async () => {
   if (result.ok) return
   assert.equal(result.status, 400)
   assert.equal(result.body.error.code, 'profile-unknown')
-  assert.match(result.body.error.message, /struct \/ cad-only/)
+  // 错误文案必须列出**全部**可用 profile（新增 profile 不能被漏掉）。
+  assert.match(result.body.error.message, /struct \/ cad-only \/ arch-scheme/)
   assert.deepEqual(events, [])
 })
 
@@ -414,11 +431,82 @@ test('切到当前 profile：200 + unchanged，不 dispose/apply/持久化', asy
   assert.deepEqual(store.writes, [])
 })
 
+test('切到 arch-scheme：dispose 旧 struct → 只装配三维 CAD，能力表只有 cad3d', async () => {
+  const { controller, events, store, changes } = harness()
+  const result = await controller.switchTo('arch-scheme')
+
+  assert.equal(result.ok, true)
+  assert.equal(result.status, 200)
+  assert.deepEqual(events, ['dispose', 'reset-session', 'apply:arch-scheme'])
+  if (!result.ok) return
+  assert.equal(result.body.profile.id, 'arch-scheme')
+  assert.equal(result.body.profile.name, '建筑方案')
+  assert.deepEqual(
+    result.body.clientModules.map((item) => item.id),
+    ['bio-plugin-cad3d'],
+  )
+  assert.deepEqual(controller.active?.active.capabilities, {
+    cad: false,
+    cad3d: true,
+    struct: false,
+    structAnalysis: false,
+    ai: false,
+  })
+  assert.equal(store.read(), 'arch-scheme', '成功切换必须持久化选择')
+  assert.deepEqual(
+    changes.map((environment) => environment?.active.profile.id ?? null),
+    ['struct', null, 'arch-scheme'],
+    'onChange 必须看到 struct → null（切换中） → arch-scheme',
+  )
+  // 切过去后旧的 struct 能力不能再被读到。
+  const oldStructState = capabilitiesOf(ARCH_REPORT)
+  assert.equal(oldStructState.struct, false)
+  assert.equal(oldStructState.structAnalysis, false)
+})
+
+test('arch-scheme 可被启动选择读回（env 与持久化）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bio-profile-switch-arch-'))
+  try {
+    const store = createActiveProfileStore(dir)
+    store.write('arch-scheme')
+    const persisted = resolveStartupProfile({ store })
+    assert.equal(persisted.source, 'persisted')
+    assert.equal(persisted.profile.id, 'arch-scheme')
+    const fromEnv = resolveStartupProfile({ envProfile: 'arch-scheme', store })
+    assert.equal(fromEnv.source, 'env')
+    assert.equal(fromEnv.profile.id, 'arch-scheme')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('clientModules 只下发装配成功的插件；failed 的不下发', () => {
   const modules = clientModulesOf(CAD_ONLY_PROFILE, report(['bio-plugin-cad'], [
     { id: 'bio-plugin-ai', reason: '构造失败' },
   ]))
   assert.deepEqual(modules.map((item) => item.id), ['bio-plugin-cad'])
+})
+
+test('profile 清单：arch-scheme 只装一个三维 CAD 插件', () => {
+  const manifests = ARCH_SCHEME_PROFILE.layers.flatMap((layer) => layer.manifests)
+  assert.deepEqual(
+    manifests.map((manifest) => manifest.id),
+    ['bio-plugin-cad3d'],
+    '建筑方案只能装三维 CAD（不混结构/CAD2D/AI）',
+  )
+  const manifest = manifests[0]
+  assert.ok(manifest !== undefined)
+  assert.equal(manifest.entry, '@zhuoju36/bio-plugin-cad3d')
+  assert.equal(manifest.client, './client/index.js')
+  assert.deepEqual(manifest.provides, ['cad3d'])
+  assert.deepEqual(manifest.capabilities, ['cad3d'])
+  assert.equal(ARCH_SCHEME_PROFILE.id, 'arch-scheme')
+  assert.equal(ARCH_SCHEME_PROFILE.name, '建筑方案')
+  assert.equal(findProfile('arch-scheme'), ARCH_SCHEME_PROFILE)
+  assert.deepEqual(
+    PROFILES.map((profile) => profile.id),
+    ['struct', 'cad-only', 'arch-scheme'],
+  )
 })
 
 test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', () => {
@@ -450,6 +538,7 @@ test('profile 清单：struct 不装 CAD 插件，cad-only 保持 CAD 基线', (
 test('能力由装配报告推导，不访问运行时', () => {
   assert.deepEqual(capabilitiesOf(CAD_REPORT), {
     cad: true,
+    cad3d: false,
     struct: false,
     structAnalysis: false,
     ai: true,
@@ -458,7 +547,12 @@ test('能力由装配报告推导，不访问运行时', () => {
   assert.deepEqual(
     capabilitiesOf(STRUCT_REPORT),
     // struct 不装 CAD：cad 能力必须是 false，否则路由会把 /api/draft/* 当成可用。
-    { cad: false, struct: true, structAnalysis: true, ai: true },
+    { cad: false, cad3d: false, struct: true, structAnalysis: true, ai: true },
+  )
+  assert.deepEqual(
+    capabilitiesOf(ARCH_REPORT),
+    // arch-scheme 只有三维 CAD：其余能力一律 false（路由据此 503）。
+    { cad: false, cad3d: true, struct: false, structAnalysis: false, ai: false },
   )
 })
 
