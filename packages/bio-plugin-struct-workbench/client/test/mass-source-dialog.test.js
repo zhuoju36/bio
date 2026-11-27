@@ -246,7 +246,7 @@ test('模型树：质量源组出现并显示引用数；点击行带质量源�
     codes: [],
     nextId: 20,
     members: [],
-    sections: [],
+    frameSections: [],
     materials: [],
     groups: [],
     supports: [],
@@ -258,7 +258,7 @@ test('模型树：质量源组出现并显示引用数；点击行带质量源�
   }
   const model = buildModelTree({
     document,
-    definitionsUsage: { materials: {}, sections: {}, functions: {}, massSources: { 10: 2 } },
+    definitionsUsage: { materials: {}, frameSections: {}, functions: {}, massSources: { 10: 2 } },
   })
   const group = model.groups.find((candidate) => candidate.key === 'mass-sources')
   assert.ok(group, '模型树应有质量源分组')

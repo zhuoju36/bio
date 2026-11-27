@@ -44,7 +44,7 @@ PASS 第二条调用生成 translate_members 提案：待确认变更 / 2 项
 PASS 提案卡显示受影响构件数
 PASS 提案卡说明一步撤销
 PASS 提案卡说明旧结果过期
-PASS 浏览器会话 id 可读：s-06963930048e0dc9
+PASS 浏览器会话 id 可读：s-1fe42924b83b229b
 截图 p126-01-help-get.png
 PASS help.get 在 translate_members 之前（先查手册再写）
 PASS help.get 的执行记录来自手册正文

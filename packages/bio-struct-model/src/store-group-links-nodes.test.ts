@@ -56,7 +56,8 @@ function baseDocument(): ProjectDocument {
     codes: [],
     nextId: 10,
     members: [frame(1, 0), frame(2, 2)],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     groups: [],
     links: [

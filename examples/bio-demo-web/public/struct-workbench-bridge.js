@@ -941,10 +941,11 @@ function historyFieldsOf(payload) {
  * 互斥都在那一侧）。客户端不缓存定义，也不把列表拼成假数据：
  *
  * ```
- * GET  /api/struct/definitions          → { materials, sections, usage }
+ * GET  /api/struct/definitions          → { materials, frameSections, surfaceSections, usage }
  * GET  /api/struct/libraries            → { libraries }
  * POST /api/struct/definitions/material → { kind, action, id }
- * POST /api/struct/definitions/section  → { kind, action, id }
+ * POST /api/struct/definitions/:category-section  → { kind, action, id }
+ *        （category = frame / surface；两类截面是两个资源，ADR-0045）
  * POST /api/struct/definitions/import   → { kind, id }
  * ```
  *
@@ -1179,10 +1180,11 @@ export function attachLoadCommands(source, options = {}) {
  * 互斥都在那一侧）。客户端不缓存定义，也不把列表拼成假数据：
  *
  * ```
- * GET  /api/struct/definitions          → { materials, sections, usage }
+ * GET  /api/struct/definitions          → { materials, frameSections, surfaceSections, usage }
  * GET  /api/struct/libraries            → { libraries }
  * POST /api/struct/definitions/material → { kind, action, id }
- * POST /api/struct/definitions/section  → { kind, action, id }
+ * POST /api/struct/definitions/:category-section  → { kind, action, id }
+ *        （category = frame / surface；两类截面是两个资源，ADR-0045）
  * POST /api/struct/definitions/import   → { kind, id }
  * ```
  *
@@ -1230,8 +1232,19 @@ export function attachDefinitionCommands(source, options = {}) {
     }
   }
 
-  async function saveSection(payload) {
-    const result = await postJson('/api/struct/definitions/section', payload)
+  /**
+   * 保存一条截面定义。
+   *
+   * `category`（`frame` / `surface`）决定打到哪个资源：框架截面与面截面是
+   * **两个端点**（ADR-0045），请求体不再带 `kind` 表达用途，编辑时不可能
+   * 把一条定义从一类改成另一类。
+   */
+  async function saveSection(payload, category = 'frame') {
+    const path =
+      category === 'surface'
+        ? '/api/struct/definitions/surface-section'
+        : '/api/struct/definitions/frame-section'
+    const result = await postJson(path, payload)
     if (!result.ok) return result
     return {
       ok: true,

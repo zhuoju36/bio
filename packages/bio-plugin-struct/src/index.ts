@@ -2,7 +2,11 @@ import { Service } from '@zhuoju36/bio-sdk'
 import type { Context } from '@zhuoju36/bio-sdk'
 import { defineConfig } from '@zhuoju36/bio-core'
 import type { DraftDocument } from '@zhuoju36/bio-draft'
-import type { MaterialDef, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type {
+  FrameSectionDef,
+  MaterialDef,
+  SurfaceSectionDef,
+} from '@zhuoju36/bio-struct-analysis'
 import { extractMembers } from '@zhuoju36/bio-struct-from-draft'
 import type { ExtractionResult } from '@zhuoju36/bio-struct-from-draft'
 import { parseSection } from '@zhuoju36/bio-struct-model'
@@ -28,7 +32,7 @@ import { parseSection } from '@zhuoju36/bio-struct-model'
  *
  * 按 [ADR-0017](../../../docs/adr/0017-struct-core-and-specializations.md) §六，
  * 配置里的截面**不再以 `'300x600'` 字面量塞进构件**：插件在加载时把它解析成
- * `SectionDef`（`params` 存**米**），材料解析成 `MaterialDef`，
+ * `FrameSectionDef`（`params` 存**米**），材料解析成 `MaterialDef`，
  * 提取出的构件只带 `sectionId` / `materialId` 引用。配置仍然是"毫米记号"，
  * 但那是**输入格式**，换算一次发生在 {@link sectionDefinition} 里。
  *
@@ -45,7 +49,7 @@ export const STRUCT_CONFIG = defineConfig({
       default: '300x600',
       pattern: '^\\d+[x×]\\d+$',
       volatile: true,
-      description: '格式「宽x高」，单位毫米；加载时转成 SectionDef（米）',
+      description: '格式「宽x高」，单位毫米；加载时转成 FrameSectionDef（米）',
     },
     columnSection: {
       kind: 'string',
@@ -53,7 +57,7 @@ export const STRUCT_CONFIG = defineConfig({
       default: '400x400',
       pattern: '^\\d+[x×]\\d+$',
       volatile: true,
-      description: '格式「宽x高」，单位毫米；加载时转成 SectionDef（米）',
+      description: '格式「宽x高」，单位毫米；加载时转成 FrameSectionDef（米）',
     },
     beamZ: { kind: 'number', label: '梁标高（m）', default: 4, min: 0, max: 20, step: 0.5, volatile: true },
     columnBaseZ: { kind: 'number', label: '柱底标高（m）', default: 0, min: -10, max: 10, step: 0.5 },
@@ -81,9 +85,15 @@ const BEAM_SECTION_ID = 2
 const COLUMN_SECTION_ID = 3
 const FIRST_MEMBER_ID = 4
 
-/** 插件文档里的定义集合（与构件一起组成 `StructModel` / `ProjectDocument`）。 */
+/**
+ * 插件文档里的定义集合（与构件一起组成 `StructModel` / `ProjectDocument`）。
+ *
+ * 截面分**框架截面**与**面截面**两个独立集合（ADR-0045）：本插件只从图纸提取
+ * 梁 / 柱，因此生成的都是框架截面；面截面留空，由调用方按需补。
+ */
 export interface StructDefinitions {
-  readonly sections: readonly SectionDef[]
+  readonly frameSections: readonly FrameSectionDef[]
+  readonly surfaceSections: readonly SurfaceSectionDef[]
   readonly materials: readonly MaterialDef[]
 }
 
@@ -150,12 +160,12 @@ const ELASTIC_MODULUS: Readonly<Record<string, number>> = {
 }
 
 /**
- * 把配置里的"毫米记号"（如 `300x600`）转成 `SectionDef`。
+ * 把配置里的"毫米记号"（如 `300x600`）转成 `FrameSectionDef`。
  *
  * 文档层一律 SI（米）：换算只在这里发生一次。若把 mm 写进文档，
  * 一处定义会让二十根梁的刚度差 1000 倍，而且不会有任何报错。
  */
-function sectionDefinition(id: number, label: string, notation: string): SectionDef {
+function sectionDefinition(id: number, label: string, notation: string): FrameSectionDef {
   const { b, h } = parseSection(notation)
   return {
     id,
@@ -188,10 +198,11 @@ export default class StructPlugin extends Service implements StructService {
     }
 
     this.definitions = {
-      sections: [
+      frameSections: [
         sectionDefinition(BEAM_SECTION_ID, '梁', beamSection),
         sectionDefinition(COLUMN_SECTION_ID, '柱', columnSection),
       ],
+      surfaceSections: [],
       materials: [
         // 材料定义只存物理属性；强度归规范验算插件（ADR-0018）。
         { id: MATERIAL_ID, name: materialName, kind: 'concrete', E: modulus },

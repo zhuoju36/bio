@@ -47,7 +47,8 @@ function baseDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -216,7 +217,8 @@ test('isProjectDocument 之外的"最小模型"也能带 isolatedNodes（normali
   const store = new StructModelStore({
     name: '最小模型',
     members: baseDocument().members,
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     isolatedNodes: [[0, 3, 0]],
   })

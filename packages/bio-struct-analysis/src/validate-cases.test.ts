@@ -52,7 +52,8 @@ function baseDocument(
         ],
       },
     ],
-    sections: [{ id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    frameSections: [{ id: 2, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
     groups: [],
     supports: [

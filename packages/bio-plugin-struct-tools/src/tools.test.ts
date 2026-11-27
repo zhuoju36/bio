@@ -27,7 +27,7 @@ import type {
   Group,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SolveResult,
   SpectrumOutcome,
   StructSolverService,
@@ -61,7 +61,7 @@ import { structTools } from './tools.ts'
 
 /* ────────────────────────────── 夹具 ────────────────────────────── */
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 2,
   name: '梁 300×600',
   shape: 'rect',
@@ -110,7 +110,8 @@ function beamDocument(groups: readonly Group[] = []): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [MATERIAL],
     groups,
     supports: [],
@@ -3164,7 +3165,7 @@ test('struct.run：arc-length 结果缺 arcLength 字段时显式失败（不编
 
 /* ────────────────────────── struct.capacity ────────────────────────── */
 
-const CAPACITY_SECTION: SectionDef = {
+const CAPACITY_SECTION: FrameSectionDef = {
   id: 11,
   name: 'HW300×300',
   shape: 'h',
@@ -3188,7 +3189,8 @@ function steelDocument(): ProjectDocument {
       { id: 2, kind: 'frame', name: 'B2', sectionId: 11, materialId: 2, points: [[0, 3, 0], [6, 3, 0]] },
       { id: 1, kind: 'frame', name: 'B1', sectionId: 11, materialId: 2, points: [[0, 0, 0], [6, 0, 0]] },
     ],
-    sections: [CAPACITY_SECTION],
+    frameSections: [CAPACITY_SECTION],
+    surfaceSections: [],
     materials: [CAPACITY_STEEL],
     groups: [],
     supports: [],

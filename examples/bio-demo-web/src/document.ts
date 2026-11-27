@@ -23,7 +23,7 @@ export interface LoadedProjectDocument {
    *
    * HTTP 响应里的 `migratedFrom` 就是它：文件页据此提示"已升级"。
    */
-  readonly migratedFrom?: 4
+  readonly migratedFrom?: 4 | 5
   /**
    * 迁移期间的汇总问题（`document-migrated` / brace 补释放 / foundation 仍 fail-closed /
    * 模型级 segmentsPerMember 被删除）。当前版本直接打开时为空数组。
@@ -62,22 +62,22 @@ export function loadProjectDocument(raw: unknown): LoadedProjectDocument {
   }
 
   const version = raw['formatVersion']
-  if (version === FORMAT_VERSION || version === 4) {
-    // 迁移函数本身是纯函数：v5 原样返回（issues 为空），v4 机械迁移并给出汇总
-    // issue。断言说明：返回值的结构是否自洽由工作台 `open` 的校验器负责；
-    // 迁移函数只保证"版本号与 kind / surface / releases 已按映射表改写"。
+  if (version === FORMAT_VERSION || version === 4 || version === 5) {
+    // 迁移函数本身是纯函数：v6 原样返回（issues 为空），v4 / v5 链式迁移并给出
+    // 汇总 issue。断言说明：返回值的结构是否自洽由工作台 `open` 的校验器负责；
+    // 迁移函数只保证"版本号 + 构件 kind + 截面的两个集合"已按映射表改写。
     const migrated = migrateProjectDocument(raw)
     return {
       document: migrated.document,
-      ...(migrated.from === 4 ? { migratedFrom: 4 as const } : {}),
+      ...(migrated.from === FORMAT_VERSION ? {} : { migratedFrom: migrated.from }),
       issues: migrated.issues,
     }
   }
 
   throw new Error(
     `format-version-unsupported: 文档格式版本为 ${describeValue(version)}；` +
-      `本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5。` +
-      'v4 文档会在加载时自动迁移到 v5；v3 及更早版本是破坏性变更（ADR-0024 的' +
+      `本程序写入 v${FORMAT_VERSION}，迁移入口可读 v4 | v5 | v6。` +
+      'v4 / v5 文档会在加载时自动迁移到 v6；v3 及更早版本是破坏性变更（ADR-0024 的' +
       '"工况即分析"与更早的荷载模型），不提供迁移，需要在对应版本里重建。',
   )
 }

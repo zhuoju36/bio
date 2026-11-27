@@ -23,17 +23,17 @@ import type {
   LoadPattern,
   MaterialDef,
   Point3,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { deriveAnalysisModel } from './derive.ts'
 import type { DerivationResult } from './derive.ts'
 import type { StructModel } from './model.ts'
 
-const SLAB_SECTION: SectionDef = {
+const SLAB_SECTION: SurfaceSectionDef = {
   id: 7,
   name: '板 t=200',
-  shape: 'rect',
   params: { thickness: 0.2 },
 }
 
@@ -84,7 +84,8 @@ function surfaceModel(
 ): StructModel {
   return {
     name: '板',
-    sections: [SLAB_SECTION],
+    frameSections: [],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {
@@ -385,7 +386,8 @@ test('派生：支座 axes 与纯板 / 纯膜互斥（点名去掉 axes 或改�
 test('派生：板 + 框架混合模型不产生任何人工约束 / 不改结点集', () => {
   const mixed: StructModel = {
     name: '板 + 框架',
-    sections: [SLAB_SECTION, { id: 8, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 8, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [SLAB_SECTION],
     materials: [C30],
     members: [
       {

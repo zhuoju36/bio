@@ -23,7 +23,7 @@ import { collectElements, createStubDocument } from './dom-stub.js'
 import { createFakeSource, sampleDocument } from './fixtures.js'
 
 /** 与 `sampleDocument()` 一致：截面 10 被构件 1/2/3 引用，截面 11 被 4 引用，材料 20 被 4 根引用。 */
-const USAGE = { sections: { 10: 3, 11: 1 }, materials: { 20: 4 } }
+const USAGE = { frameSections: { 10: 3, 11: 1 }, surfaceSections: {}, materials: { 20: 4 } }
 
 function groupOf(model, key) {
   return model.groups.find((group) => group.key === key)
@@ -81,7 +81,8 @@ test('模型树：材料/截面组放最前（材料先于截面），计数徽�
     model.groups.map((group) => group.key),
     [
       'materials',
-      'sections',
+      'frame-sections',
+      'surface-sections',
       'groups',
       'time-functions',
       'mass-sources',
@@ -97,20 +98,21 @@ test('模型树：材料/截面组放最前（材料先于截面），计数徽�
       'stages',
     ],
   )
-  assert.equal(groupOf(model, 'sections').count, 2, '两个截面定义')
+  assert.equal(groupOf(model, 'frame-sections').count, 2, '两个框架截面定义')
+  assert.equal(groupOf(model, 'surface-sections').count, 0, '没有面截面定义')
   assert.equal(groupOf(model, 'materials').count, 1, '一个材料定义')
   // 计数徽标来自定义数量，不是被引用数（后者写在副标题）。
-  assert.equal(groupOf(model, 'sections').countLabel, undefined)
+  assert.equal(groupOf(model, 'frame-sections').countLabel, undefined)
   assert.equal(groupOf(model, 'materials').countLabel, undefined)
 })
 
 test('模型树：定义名复用 labels.js 的 sectionLabel / materialLabel', () => {
   const document = sampleDocument()
   const model = buildModelTree({ document, definitionsUsage: USAGE })
-  const sections = groupOf(model, 'sections').items
+  const sections = groupOf(model, 'frame-sections').items
   assert.deepEqual(
     sections.map((item) => item.label),
-    [sectionDefinitionLabel(document, 10), sectionDefinitionLabel(document, 11)],
+    [sectionDefinitionLabel(document, 10, 'frame'), sectionDefinitionLabel(document, 11, 'frame')],
   )
   // 矩形截面给尺寸、非矩形给名称（沿用构件行截面徽标的写法）。
   assert.equal(sections[0].label, '300×600')
@@ -121,14 +123,14 @@ test('模型树：定义名复用 labels.js 的 sectionLabel / materialLabel', (
 
 test('模型树：副标题写「被 N 根引用」，N=0 写「未被引用」', () => {
   const document = sampleDocument({
-    sections: [
-      ...sampleDocument().sections,
+    frameSections: [
+      ...sampleDocument().frameSections,
       { id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } },
     ],
   })
   const model = buildModelTree({ document, definitionsUsage: USAGE })
   assert.deepEqual(
-    groupOf(model, 'sections').items.map((item) => item.detail),
+    groupOf(model, 'frame-sections').items.map((item) => item.detail),
     ['被 3 根引用', '被 1 根引用', '未被引用'],
   )
   assert.deepEqual(
@@ -144,35 +146,49 @@ test('模型树：usage 尚未到达时先写「未被引用」，到达后重�
   try {
     // 首帧：异步请求还没回来。
     assert.equal(store.state.definitionsUsage, undefined)
-    const pending = groupOf(buildModelTree(store.state), 'sections').items
+    const pending = groupOf(buildModelTree(store.state), 'frame-sections').items
     assert.deepEqual(pending.map((item) => item.detail), ['未被引用', '未被引用'])
 
     await store.refreshDefinitionUsage()
     assert.deepEqual(
-      groupOf(buildModelTree(store.state), 'sections').items.map((item) => item.detail),
+      groupOf(buildModelTree(store.state), 'frame-sections').items.map((item) => item.detail),
       ['被 3 根引用', '被 1 根引用'],
     )
     // 组仍在，计数仍是定义数量。
-    assert.equal(groupOf(buildModelTree(store.state), 'sections').count, 2)
+    assert.equal(groupOf(buildModelTree(store.state), 'frame-sections').count, 2)
   } finally {
     store.disconnect()
   }
 })
 
+test('模型树：面截面组的空态指向「定义 → 面截面」入口（与框架组独立）', () => {
+  const document = sampleDocument({ surfaceSections: [] })
+  const model = buildModelTree({ document, api: { openDialog: () => undefined } })
+  const surface = groupOf(model, 'surface-sections')
+  assert.ok(surface, '面截面组必须始终存在（空组不是消失）')
+  assert.equal(surface.count, 0)
+  assert.match(surface.empty, /还没有面截面/)
+  assert.match(surface.empty, /定义 → 面截面/)
+  assert.equal(surface.emptyAction.definition, 'surface-section')
+  // 框架组仍按自己的空态文案，不被面组的文案串掉。
+  const frame = groupOf(model, 'frame-sections')
+  assert.match(frame.empty, /还没有框架截面/)
+})
+
 test('模型树：没有定义时给空态 + 去「定义」新建的提示', () => {
-  const document = sampleDocument({ sections: [], materials: [] })
+  const document = sampleDocument({ frameSections: [], materials: [] })
   const model = buildModelTree({ document })
-  assert.equal(groupOf(model, 'sections').count, 0)
-  assert.match(groupOf(model, 'sections').empty, /还没有定义截面/)
-  assert.match(groupOf(model, 'sections').empty, /定义 → 截面/)
+  assert.equal(groupOf(model, 'frame-sections').count, 0)
+  assert.match(groupOf(model, 'frame-sections').empty, /还没有框架截面/)
+  assert.match(groupOf(model, 'frame-sections').empty, /定义 → 框架截面/)
   assert.match(groupOf(model, 'materials').empty, /还没有定义材料/)
   assert.match(groupOf(model, 'materials').empty, /定义 → 材料/)
   // 空组也拍成一行说明（不是组消失）。
   const rows = flattenModelTree(model, {
-    isCollapsed: (group) => !['sections', 'materials'].includes(group.key),
+    isCollapsed: (group) => !['frame-sections', 'surface-sections', 'materials'].includes(group.key),
   })
   const notes = rows.filter((row) => row.kind === 'note')
-  assert.ok(notes.some((row) => /还没有定义截面/.test(row.text)))
+  assert.ok(notes.some((row) => /还没有框架截面/.test(row.text)))
   assert.ok(notes.some((row) => /还没有定义材料/.test(row.text)))
 })
 
@@ -206,8 +222,8 @@ test('模型树：点截面行 → selectionSet = 引用它的构件；画布请
 
 test('模型树：点 0 引用定义不清空选择、不改过滤，只提示', () => {
   const document = sampleDocument({
-    sections: [
-      ...sampleDocument().sections,
+    frameSections: [
+      ...sampleDocument().frameSections,
       { id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } },
     ],
   })
@@ -269,9 +285,9 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
   const document = sampleDocument({ members })
   const model = buildModelTree({
     document,
-    definitionsUsage: { sections: { 10: 6 }, materials: { 20: 6 } },
+    definitionsUsage: { frameSections: { 10: 6 }, materials: { 20: 6 } },
   })
-  const title = groupOf(model, 'sections').items[0].title
+  const title = groupOf(model, 'frame-sections').items[0].title
   assert.match(title, /被 6 根引用/)
   for (const member of members.slice(0, 5)) {
     assert.ok(title.includes(memberLabel(member)), `title 应列出 ${memberLabel(member)}：${title}`)
@@ -279,7 +295,7 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
   assert.ok(!title.includes(memberLabel(members[5])), '第 6 个构件不应出现在前 5 个里')
   assert.match(title, /等 6 根/)
   assert.deepEqual(
-    groupOf(model, 'sections').items[0].detail,
+    groupOf(model, 'frame-sections').items[0].detail,
     '被 6 根引用',
     '副标题仍是总数',
   )
@@ -287,10 +303,10 @@ test('模型树：title 列前 5 个引用构件，超出写「等 N 根」', ()
 
 test('模型树：零引用定义的 title 只写使用状态', () => {
   const document = sampleDocument({
-    sections: [{ id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
+    frameSections: [{ id: 12, name: 'KL-2 200×400', shape: 'rect', params: { b: 0.2, h: 0.4 } }],
   })
   const model = buildModelTree({ document })
-  const title = groupOf(model, 'sections').items[0].title
+  const title = groupOf(model, 'frame-sections').items[0].title
   assert.equal(title, '200×400 · 未被引用')
 })
 

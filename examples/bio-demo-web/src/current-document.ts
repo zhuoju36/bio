@@ -733,7 +733,7 @@ export interface ResolvedDocument {
    * 来源版本（**v4 起恒为 undefined**）：v3 → v4 不做迁移（ADR-0024）。
    * 保留为响应形状的兼容位，P3 重做入口时删除。
    */
-  readonly migratedFrom?: 4
+  readonly migratedFrom?: 4 | 5
 }
 
 /**

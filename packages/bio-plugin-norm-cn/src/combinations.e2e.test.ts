@@ -15,7 +15,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { FemrsSolverPlugin } from '@zhuoju36/bio-struct-solver-femrs'
@@ -57,14 +57,14 @@ const SKIP =
 
 /* ─────────────────────────── 门式刚架（恒 + 活 + 风） ─────────────────────────── */
 
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
@@ -158,7 +158,8 @@ function portalFrameDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [support(7, 1, 'i'), support(8, 2, 'i')],

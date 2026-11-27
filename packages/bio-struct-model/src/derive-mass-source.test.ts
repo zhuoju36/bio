@@ -12,7 +12,8 @@ import { StructModelStore } from './store.ts'
 function cantileverDocument(overrides: Partial<StructModel> = {}): StructModel {
   return {
     name: '质量源派生用例',
-    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     members: [
       {
@@ -44,10 +45,8 @@ function deriveOf(overrides: Partial<StructModel>) {
 function slabDocument(overrides: Partial<StructModel> = {}): StructModel {
   return {
     name: '面荷载质量源用例',
-    sections: [
-      { id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-      { id: 7, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } },
-    ],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [{ id: 7, name: '板 t=200', params: { thickness: 0.2 } }],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3e10, density: 2500 }],
     members: [
       {

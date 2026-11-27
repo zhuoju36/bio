@@ -24,13 +24,13 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SixDof,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { StructModelStore } from './store.ts'
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 4,
   name: '梁 300×600',
   shape: 'rect',
@@ -62,7 +62,8 @@ function baseDocument(links?: readonly DocumentLink[]): ProjectDocument {
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -377,7 +378,8 @@ test('Link：新建模型可带初始 links，nextId 缺省时把高水位顶到
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     links: [{ ...newLink(), id: 20 }],
   })

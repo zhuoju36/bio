@@ -22,7 +22,7 @@ import type {
   LoadPattern,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   SixDof,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
@@ -77,14 +77,14 @@ const SKIP =
 /* ─────────────────────────── 门式刚架文档 ─────────────────────────── */
 
 /** 与 `bio-plugin-struct-workbench/src/femrs.integration.test.ts` 同一份门式刚架。 */
-const COLUMN_SECTION: SectionDef = {
+const COLUMN_SECTION: FrameSectionDef = {
   id: 4,
   name: '柱 400×400',
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 5,
   name: '梁 300×600',
   shape: 'rect',
@@ -171,7 +171,8 @@ function portalFrameDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [COLUMN_SECTION, BEAM_SECTION],
+    frameSections: [COLUMN_SECTION, BEAM_SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [support(7, 1, 'i'), support(8, 2, 'i')],
@@ -663,9 +664,10 @@ function plasticHingeColumnDocument(): ProjectDocument {
         },
       },
     ],
-    sections: [
+    frameSections: [
       { id: 2, name: '柱 400×400', shape: 'rect', params: { b: PLASTIC_STORY_SIDE, h: PLASTIC_STORY_SIDE } },
     ],
+    surfaceSections: [],
     materials: [
       { id: 3, name: 'Q235', kind: 'steel', E: PLASTIC_STORY_E, nu: PLASTIC_STORY_NU },
     ],
@@ -867,7 +869,8 @@ function springCantileverDocument(springs: SixDof): ProjectDocument {
         ],
       },
     ],
-    sections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    frameSections: [{ id: 2, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'C30', kind: 'concrete', E: 3.0e10, density: 2500 }],
     groups: [],
     supports: [support(4, 1, 'i'), springSupport(5, 1, 'j', springs)],
@@ -1200,7 +1203,7 @@ function forceCantileverDocument(): ProjectDocument {
         ],
       },
     ],
-    sections: [
+    frameSections: [
       {
         id: 2,
         name: '梁 300×500',
@@ -1208,6 +1211,7 @@ function forceCantileverDocument(): ProjectDocument {
         params: { b: FORCE_CANTILEVER_B, h: FORCE_CANTILEVER_H },
       },
     ],
+    surfaceSections: [],
     materials: [
       { id: 3, name: 'Q345', kind: 'steel', E: 2.1e11, nu: 0.3, density: FORCE_CANTILEVER_DENSITY },
     ],

@@ -702,7 +702,7 @@ export function buildModelTree(view) {
 
   // ── 截面 / 材料（**只读**定义，回答"这个截面被哪些构件用"） ──────
   //
-  // 这两组列的是文档里的定义实体（`document.sections/materials`），不是派生
+  // 这些组列的是文档里的定义实体（`document.frameSections/surfaceSections/materials`），不是派生
   // 出来的东西；行不可编辑/删除——编辑入口仍在功能区「定义」对话框。
   // 引用计数以服务端 usage 为准（`GET /api/struct/definitions`）；还没读到时
   // 先显示"未被引用"，到达后 store 重画（组不会消失）。
@@ -715,34 +715,43 @@ export function buildModelTree(view) {
   const isFilteredDefinition = (kind, id) =>
     activeDefinitionFilter?.kind === kind &&
     finiteNumber(activeDefinitionFilter?.id) === id
-  const definitionItemsOf = (kind) => {
-    const definitions = kind === 'section' ? asArray(document.sections) : asArray(document.materials)
-    const references =
-      kind === 'section' ? definitionReferences.sections : definitionReferences.materials
+  /**
+   * 定义行。截面按类别分成两组（`frameSections` / `surfaceSections`），
+   * 各自的引用计数与引用列表独立；行的选择过滤仍统一用 `kind: 'section'`
+   * （选中一条截面不区分它是哪一类，编辑入口在对话框里）。
+   */
+  const definitionItemsOf = (category) => {
+    const section = category === 'frame' || category === 'surface'
+    const definitions = section
+      ? asArray(category === 'frame' ? document.frameSections : document.surfaceSections)
+      : asArray(document.materials)
+    const references = section ? definitionReferences.sections : definitionReferences.materials
+    const usageKind = category === 'frame' ? 'frame-section' : category === 'surface' ? 'surface-section' : category
     // 惰性数组：与构件/节点组同一条虚拟列表路径；定义通常只有几个，但形状
     // 统一后不会再有人为"这组是不是数组"写特判。
     return createLazyArray(definitions.length, (index) => {
       const definition = definitions[index]
       const id = finiteNumber(definition?.id) ?? 0
-      const label =
-        kind === 'section'
-          ? sectionDefinitionLabel(document, id)
-          : materialDefinitionLabel(document, id)
-      const count = usageCount(usage, kind, id)
+      const label = section
+        ? sectionDefinitionLabel(document, id, category)
+        : materialDefinitionLabel(document, id)
+      const count = usageCount(usage, usageKind, id)
       return {
-        kind,
+        kind: section ? 'section' : category,
         id,
+        category: section ? category : undefined,
         label,
         detail: definitionUsageText(count),
         // 悬停提示列前 5 个引用构件（构件标签复用 memberLabel）。
         title: definitionTitle(label, count, references.get(id) ?? []),
-        selected: isFilteredDefinition(kind, id),
+        selected: isFilteredDefinition('section', id),
         // 只读行：可点击选中，但没有编辑/删除动作（`action` span 保持隐藏）。
         selectable: true,
       }
     })
   }
-  const sectionItems = definitionItemsOf('section')
+  const frameSectionItems = definitionItemsOf('frame')
+  const surfaceSectionItems = definitionItemsOf('surface')
   const materialItems = definitionItemsOf('material')
 
   // ── 通用编组（用户显式定义的构件集合，ADR-0035）──────────────────
@@ -828,10 +837,16 @@ export function buildModelTree(view) {
     }
   })
   const canOpenDefinitions = typeof view?.api?.openDialog === 'function'
-  const sectionEmpty = emptyDefinitionGroup(
-    'workbench.tree.empty-sections',
-    'workbench.tree.empty-sections-hint',
-    'section',
+  const frameSectionEmpty = emptyDefinitionGroup(
+    'workbench.tree.empty-frame-sections',
+    'workbench.tree.empty-frame-sections-hint',
+    'frame-section',
+    canOpenDefinitions,
+  )
+  const surfaceSectionEmpty = emptyDefinitionGroup(
+    'workbench.tree.empty-surface-sections',
+    'workbench.tree.empty-surface-sections-hint',
+    'surface-section',
     canOpenDefinitions,
   )
   const materialEmpty = emptyDefinitionGroup(
@@ -1076,12 +1091,21 @@ export function buildModelTree(view) {
       selectable: true,
     },
     {
-      key: 'sections',
-      label: t('workbench.tree.sections'),
-      count: sectionItems.length,
-      items: sectionItems,
-      empty: sectionEmpty.text,
-      emptyAction: sectionEmpty.action,
+      key: 'frame-sections',
+      label: t('workbench.tree.frame-sections'),
+      count: frameSectionItems.length,
+      items: frameSectionItems,
+      empty: frameSectionEmpty.text,
+      emptyAction: frameSectionEmpty.action,
+      selectable: true,
+    },
+    {
+      key: 'surface-sections',
+      label: t('workbench.tree.surface-sections'),
+      count: surfaceSectionItems.length,
+      items: surfaceSectionItems,
+      empty: surfaceSectionEmpty.text,
+      emptyAction: surfaceSectionEmpty.action,
       selectable: true,
     },
     {
@@ -1468,8 +1492,16 @@ function openDefinitionDialog(kind, view) {
     return false
   }
   try {
-    if (kind === 'material') openMaterialDialog(api, { source: view?.source })
-    else openSectionDialog(api, { source: view?.source, shapes: loadSectionShapesFromVendor })
+    if (kind === 'material') {
+      openMaterialDialog(api, { source: view?.source })
+    } else {
+      const category = kind === 'surface-section' ? 'surface' : 'frame'
+      openSectionDialog(api, {
+        source: view?.source,
+        shapes: loadSectionShapesFromVendor,
+        category,
+      })
+    }
     return true
   } catch (error) {
     api.notify?.(

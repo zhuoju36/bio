@@ -112,7 +112,7 @@ import type {
   MaterialDef,
   MetricTarget,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { elasticMomentCapacityOutcome, plasticMomentCapacityOutcome } from './capacity.ts'
@@ -621,7 +621,7 @@ interface BendingSegment {
   readonly endAt: number
   /** 单元两结点间距（m）：跨内弯矩重建的跨度。 */
   readonly elementLength: number
-  readonly section: SectionDef
+  readonly section: FrameSectionDef
   readonly sectionSource: SegmentSectionSource
   readonly capacity: MomentCapacity
   readonly capacityInputs: Readonly<Record<string, unknown>>
@@ -870,13 +870,13 @@ function taperedSegments(
 
 interface TaperPlanStation {
   readonly at: number
-  readonly section: SectionDef
+  readonly section: FrameSectionDef
 }
 
 interface TaperPlanSegment {
   readonly startAt: number
   readonly endAt: number
-  readonly section: SectionDef
+  readonly section: FrameSectionDef
 }
 
 type TaperPlanResult =
@@ -1051,11 +1051,11 @@ function taperPlanOf(member: DocumentMember, document: ProjectDocument): TaperPl
  * 文档侧唯一重建，因此这里显式失败并给出改法——不猜一个等效截面。
  */
 function interpolateTaperSection(
-  a: SectionDef,
-  b: SectionDef,
+  a: FrameSectionDef,
+  b: FrameSectionDef,
   localT: number,
   label: string,
-): { readonly ok: true; readonly section: SectionDef } | { readonly ok: false; readonly reason: string } {
+): { readonly ok: true; readonly section: FrameSectionDef } | { readonly ok: false; readonly reason: string } {
   const aName = sectionNameOf(a)
   const bName = sectionNameOf(b)
   if (a.shape !== b.shape) {
@@ -2420,7 +2420,7 @@ function combinationFactors(combination: DocumentLoadCombination): FactorsResult
 }
 
 /** 斜主轴截面跳过的统一原因（单轴 |M|/(W·f) 会漏掉 Iyz 耦合）。 */
-function obliquePrincipalAngleReason(section: SectionDef, principalAngle: number): string {
+function obliquePrincipalAngleReason(section: FrameSectionDef, principalAngle: number): string {
   return (
     `截面 ${sectionNameOf(section)} 的主轴相对轮廓轴转 ${(principalAngle * 180 / Math.PI).toFixed(3)}°：` +
     '本判据是单轴 |M|/(W·f)，会漏掉 Iyz 耦合（斜交弯曲），不能当设计值。' +
@@ -2647,25 +2647,27 @@ function membersWithPlasticHinge(document: ProjectDocument): readonly DocumentMe
   return members.filter((member): member is DocumentMember => isRecord(member) && member['plasticHinge'] !== undefined)
 }
 
-function sectionOf(document: ProjectDocument, member: DocumentMember): SectionDef | undefined {
+function sectionOf(document: ProjectDocument, member: DocumentMember): FrameSectionDef | undefined {
   const id = member.sectionId
   if (typeof id !== 'number') return undefined
   return sectionById(document, id)
 }
 
-function sectionById(document: ProjectDocument, id: number): SectionDef | undefined {
-  if (!Array.isArray(document.sections)) return undefined
-  return document.sections.find((section) => isRecord(section) && section['id'] === id)
+function sectionById(document: ProjectDocument, id: number): FrameSectionDef | undefined {
+  // 强度验算只针对框架构件：截面只在 frameSections 里查（ADR-0045）。
+  // 面截面没有 A/Iu/Iv/J，即使有同号 id 也不该出现在这里。
+  if (!Array.isArray(document.frameSections)) return undefined
+  return document.frameSections.find((section) => isRecord(section) && section['id'] === id)
 }
 
 /** 截面显示名：畸形 name 也要能写出可读的追溯文本。 */
-function sectionNameOf(section: SectionDef): string {
+function sectionNameOf(section: FrameSectionDef): string {
   return typeof section.name === 'string' && section.name.trim() !== ''
     ? section.name
     : `截面 #${String(section.id)}`
 }
 
-function sectionParamsOf(section: SectionDef): Readonly<Record<string, unknown>> | undefined {
+function sectionParamsOf(section: FrameSectionDef): Readonly<Record<string, unknown>> | undefined {
   const params: unknown = section.params
   return isRecord(params) ? params : undefined
 }
@@ -2683,7 +2685,7 @@ function gradeOf(material: MaterialDef): string {
 function missingSectionReason(member: DocumentMember): string {
   return (
     `构件 ${member.id} 的 sectionId=${describeNumber(member.sectionId)} 在文档里找不到对应截面：` +
-    '没有截面就没有 Wpl/W，无法验算。请补上 SectionDef 或把构件改引用到已有截面。'
+    '没有截面就没有 Wpl/W，无法验算。请补上 FrameSectionDef 或把构件改引用到已有截面。'
   )
 }
 

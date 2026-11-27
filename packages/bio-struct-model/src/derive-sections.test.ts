@@ -4,7 +4,8 @@ import { test } from 'node:test'
 import { deriveAnalysisModel } from './derive.ts'
 import type { StructMember, StructModel } from './model.ts'
 
-import type { MaterialDef, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import { DEFAULT_RULES } from './derive.ts'
+import type { MaterialDef, FrameSectionDef, SurfaceSectionDef } from '@zhuoju36/bio-struct-analysis'
 
 /**
  * 派生层的截面路径：形状公式、主轴转角、形心偏移、properties 优先级。
@@ -15,7 +16,7 @@ import type { MaterialDef, SectionDef } from '@zhuoju36/bio-struct-analysis'
 
 const MATERIAL: MaterialDef = { id: 6, name: 'Q355', kind: 'steel', E: 2.06e11 }
 
-function modelWith(section: SectionDef): StructModel {
+function modelWith(section: FrameSectionDef): StructModel {
   const member: StructMember = {
     id: 1,
     kind: 'frame',
@@ -26,18 +27,19 @@ function modelWith(section: SectionDef): StructModel {
       [6, 0, 4],
     ],
   }
-  return { name: '截面测试', sections: [section], materials: [MATERIAL], members: [member] }
+  return { name: '截面测试', frameSections: [section],
+  surfaceSections: [], materials: [MATERIAL], members: [member] }
 }
 
 /** 派生一根梁并返回单元 props；失败时测试直接报错（不是静默返回空对象）。 */
-function propsOf(section: SectionDef): Readonly<Record<string, unknown>> {
+function propsOf(section: FrameSectionDef): Readonly<Record<string, unknown>> {
   const element = deriveAnalysisModel(modelWith(section)).model.elements[0]
   if (element === undefined) throw new Error('派生结果里没有单元')
   return element.props ?? {}
 }
 
 /** 每个内置形状的一组合法参数（与形状公式的参数表一致）。 */
-const SHAPE_FIXTURES: readonly (readonly [string, SectionDef])[] = [
+const SHAPE_FIXTURES: readonly (readonly [string, FrameSectionDef])[] = [
   ['rect', { id: 9, name: '矩形', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
   ['circle', { id: 9, name: '圆', shape: 'circle', params: { d: 0.5 } }],
   ['ring', { id: 9, name: '圆管', shape: 'ring', params: { d: 0.4, t: 0.012 } }],
@@ -107,8 +109,8 @@ test('派生：angle/zed 的几何主轴转角进入 props，bDir/hDir 仍是几
   assertDirection(angle['hDir'], [0, 0, 1], 'hDir')
 })
 
-test('派生：SectionDef.principalAngle 显式值覆盖形状公式的几何值', () => {
-  const angle: SectionDef = {
+test('派生：FrameSectionDef.principalAngle 显式值覆盖形状公式的几何值', () => {
+  const angle: FrameSectionDef = {
     id: 9,
     name: '角钢（手工校准主轴）',
     shape: 'angle',
@@ -135,7 +137,7 @@ test('派生：tee/channel 的形心偏移写进 props，但本期不传给求�
 })
 
 test('派生：properties 优先，不再输出 b/h，主轴转角仍写进 props', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '显式特性 + 斜主轴',
     shape: 'rect',
@@ -154,7 +156,7 @@ test('派生：properties 优先，不再输出 b/h，主轴转角仍写进 prop
 })
 
 test('派生：缺少 principalAngle 时显式特性路径也输出 0（适配层不必猜缺字段含义）', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '只有特性',
     shape: 'circle',
@@ -165,7 +167,7 @@ test('派生：缺少 principalAngle 时显式特性路径也输出 0（适配�
 })
 
 test('派生：principalAngle 越界或非有限数时显式失败（不让它静默传进刚度矩阵）', () => {
-  const base: SectionDef = {
+  const base: FrameSectionDef = {
     id: 9,
     name: '坏转角',
     shape: 'angle',
@@ -186,12 +188,12 @@ test('派生：params 里的非有限数在进入公式前被挡住', () => {
     name: 'NaN 尺寸',
     shape: 'rect',
     params: { b: 0.3, h: Number.NaN },
-  } as unknown as SectionDef
+  } as unknown as FrameSectionDef
   assert.throws(() => propsOf(section), /不是有限数值|缺失或不是正的有限数/u)
 })
 
 test('派生：polygon 用 outline 计算（参数表放不下点列）', () => {
-  const section: SectionDef = {
+  const section: FrameSectionDef = {
     id: 9,
     name: '多边形矩形',
     shape: 'polygon',
@@ -217,40 +219,89 @@ test('派生：properties 里的 A/Iu/Iv/J 仍是刚性要求（缺项显式失�
     shape: 'rect',
     params: { b: 0.3, h: 0.6 },
     properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135 },
-  } as unknown as SectionDef
+  } as unknown as FrameSectionDef
   assert.throws(() => propsOf(section), /J/u)
 })
 
-/* ─────────────── 截面用途（kind: surface）的派生兜底 ─────────────── */
+/* ─────────────── 截面类别（框架 / 面）的派生兜底 ─────────────── */
 
-test('派生：框架构件引用 kind:surface → fail-closed（即使该截面还带着 b/h）', () => {
-  // 面截面即使残留 b/h，也不能按框架截面偷算：用户显式标了 surface，静默按
-  // 形状算等于忽略这个标注。错误文案与文档校验同一根因。
-  const section: SectionDef = {
+test('派生：框架构件引用了面截面 → fail-closed（两个集合不能混用）', () => {
+  // 面截面只有厚度，派生不出框架需要的 A/Iu/Iv/J。拆成两个集合后，框架构件的
+  // 解析器只查 frameSections——面截面的 id 在那里不存在，必须显式失败并
+  // 指出"两类截面不能互换"，而不是按厚度猜一套刚度。
+  const surfaceSection: SurfaceSectionDef = {
     id: 9,
     name: '面 150',
-    kind: 'surface',
-    shape: 'rect',
-    params: { thickness: 0.15, b: 0.3, h: 0.6 },
+    params: { thickness: 0.15 },
+  }
+  const member: StructMember = {
+    id: 1,
+    kind: 'frame',
+    sectionId: surfaceSection.id,
+    materialId: MATERIAL.id,
+    points: [
+      [0, 0, 4],
+      [6, 0, 4],
+    ],
+  }
+  const model: StructModel = {
+    name: '混用夹具',
+    frameSections: [],
+    surfaceSections: [surfaceSection],
+    materials: [MATERIAL],
+    members: [member],
   }
   assert.throws(
-    () => propsOf(section),
+    () => deriveAnalysisModel(model),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
-      assert.match(message, /section-kind-surface-used-by-frame/u)
-      assert.match(message, /构件 1/u)
-      assert.match(message, /kind: 'surface'/u)
+      assert.match(message, /不存在的框架截面 9/u)
+      assert.match(message, /两类截面不能互换/u)
       return true
     },
   )
 })
 
-test('派生：面构件引用 kind:surface 的截面 → 壳 props 带 thickness（与旧文档同值）', () => {
-  const section: SectionDef = {
+test('派生：自定义规则把面截面交给框架构件 → frame-section-category-mismatch', () => {
+  // DerivationRules 是公开扩展点：自定义 propsFor 仍可能拿到联合类型的截面。
+  // 默认规则按"有没有 shape"判别，并显式拒绝按厚度猜刚度。
+  const surfaceSection: SurfaceSectionDef = {
     id: 9,
     name: '面 150',
-    kind: 'surface',
-    shape: 'rect',
+    params: { thickness: 0.15 },
+  }
+  const member: StructMember = {
+    id: 1,
+    kind: 'frame',
+    sectionId: surfaceSection.id,
+    materialId: MATERIAL.id,
+    points: [
+      [0, 0, 4],
+      [6, 0, 4],
+    ],
+  }
+  assert.throws(
+    () =>
+      DEFAULT_RULES.propsFor(member, {
+        section: surfaceSection,
+        material: MATERIAL,
+        materials: new Map([[MATERIAL.id, MATERIAL]]),
+        analysisType: 'linear',
+      }),
+    (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      assert.match(message, /frame-section-category-mismatch/u)
+      assert.match(message, /构件 1/u)
+      assert.match(message, /面截面/u)
+      return true
+    },
+  )
+})
+
+test('派生：面构件引用面截面 → 壳 props 带 thickness（不再看形状尺寸）', () => {
+  const section: SurfaceSectionDef = {
+    id: 9,
+    name: '面 150',
     params: { thickness: 0.15 },
   }
   const member: StructMember = {
@@ -272,7 +323,8 @@ test('派生：面构件引用 kind:surface 的截面 → 壳 props 带 thicknes
   }
   const model: StructModel = {
     name: '面截面',
-    sections: [section],
+    frameSections: [],
+    surfaceSections: [section],
     materials: [MATERIAL],
     members: [member],
   }

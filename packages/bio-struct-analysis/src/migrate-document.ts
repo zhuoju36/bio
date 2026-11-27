@@ -27,8 +27,9 @@
  * `surface` / `releases`，其余字段原样共享（文档层按不可变数据处理）。
  */
 
-import { FORMAT_VERSION, READABLE_FORMAT_VERSIONS } from './document.ts'
+import { FORMAT_VERSION, READABLE_FORMAT_VERSIONS, SHELL_THICKNESS_PARAM } from './document.ts'
 import type { ProjectDocument } from './document.ts'
+import { BUILTIN_SECTION_SHAPES } from './section-shapes.ts'
 import type { ReleaseDof } from './model.ts'
 import { RELEASE_DOFS } from './releases.ts'
 import type { DocumentIssue } from './validate-document.ts'
@@ -40,7 +41,7 @@ export type ReadableFormatVersion = (typeof READABLE_FORMAT_VERSIONS)[number]
 export interface MigratedDocument {
   /** 迁移后的文档；`formatVersion` 恒为 {@link FORMAT_VERSION}。 */
   readonly document: ProjectDocument
-  /** 来源版本：4（发生了迁移）或 5（幂等原样返回）。 */
+  /** 来源版本：4 / 5（发生了迁移）或 6（幂等原样返回）。 */
   readonly from: ReadableFormatVersion
   /**
    * 迁移期间发现的问题（**汇总型**，不逐构件刷屏）：
@@ -259,41 +260,204 @@ function migrateMember(raw: unknown): MemberMigration | undefined {
   }
 }
 
-/**
- * 把 v4 文档机械迁移到 v5。
- *
- * - 读 `4` 与 `5`；其它版本抛 `format-version-unsupported`（消息写清支持的区间）；
- * - 纯函数：不改调用方对象；`v5` 原样返回且不重复加 warning（幂等）；
- * - 不可迁移的输入（非对象、版本不支持）抛带稳定前缀的错误；畸形构件条目
- *   留给 `validateProjectDocument` 报 `document-malformed`，不在这里猜。
- *
- * @throws 文档不是对象、或 `formatVersion` 不在 {@link READABLE_FORMAT_VERSIONS} 时。
- */
-export function migrateProjectDocument(raw: unknown): MigratedDocument {
-  if (!isRecord(raw)) {
-    throw new Error(
-      `document-malformed: 文档必须是对象（实际 ${describeValue(raw)}）；无法迁移，请检查文件内容。`,
-    )
-  }
-  const version: unknown = raw['formatVersion']
-  if (!(READABLE_FORMAT_VERSIONS as readonly unknown[]).includes(version)) {
-    throw new Error(
-      `format-version-unsupported: 文档格式版本为 ${describeValue(version)}；` +
-        `迁移入口只接受 v${READABLE_FORMAT_VERSIONS.join(' / v')}（写入恒为 v${FORMAT_VERSION}）。` +
-        '更早的版本是破坏性变更（ADR-0024），需要重建；更新的版本请升级程序。',
-    )
-  }
+/* ─────────────────── v5 → v6：截面拆成两个集合 ─────────────────── */
 
-  if (version === FORMAT_VERSION) {
-    // 幂等：v5 原样返回。断言说明：版本号是 v5，形状由调用方的校验器负责；
-    // 迁移函数不假装已经校验过其它字段。
-    return {
-      document: raw as unknown as ProjectDocument,
-      from: FORMAT_VERSION,
-      issues: [],
+/**
+ * 一条 v5 截面定义在 v6 里应该落到哪个集合。
+ *
+ * 判定顺序（每一步都有明确理由，**不猜**）：
+ *  1. 显式 `kind` 最权威：`surface` / `frame`。
+ *  2. 被框架构件或 taper 桩号引用 → `frame`。框架需要 `A/Iu/Iv/J`，面口径算不出来；
+ *     同一条截面若同时被面引用，**框架优先**并报 `section-kind-mixed-use`——
+ *     拆成两类意味着同一 id 只能在一个集合里，面那一侧需要单建一条面截面。
+ *  3. 只被面构件引用 → `surface`。只导荷面（`behavior = 'none'`）通常没有厚度，
+ *     但它们同样不能留在框架集合里，否则构件引用会悬空。
+ *  4. 谁都没引用：有 `params.thickness` 且形状必需尺寸不全 → `surface`
+ *     （旧文档里"只带厚度的面截面"）；其余 → `frame`（保持旧口径：原因不明的
+ *     截面不能因为暂时没人用就被当成面截面）。
+ */
+interface SectionUse {
+  readonly frameIds: ReadonlySet<number>
+  readonly surfaceIds: ReadonlySet<number>
+}
+
+function sectionUseOf(members: unknown): SectionUse {
+  const frameIds = new Set<number>()
+  const surfaceIds = new Set<number>()
+  if (!Array.isArray(members)) return { frameIds, surfaceIds }
+  for (const entry of members) {
+    if (!isRecord(entry)) continue
+    const kind: unknown = entry['kind']
+    const sectionId: unknown = entry['sectionId']
+    if (typeof sectionId === 'number') {
+      if (kind === 'frame') frameIds.add(sectionId)
+      else if (kind === 'surface') surfaceIds.add(sectionId)
+    }
+    // taper 桩号只引用框架截面（变截面只对一维构件有意义）。
+    const taper: unknown = entry['taper']
+    if (isRecord(taper) && Array.isArray(taper['stations'])) {
+      for (const station of taper['stations']) {
+        if (!isRecord(station)) continue
+        const id: unknown = station['sectionId']
+        if (typeof id === 'number') frameIds.add(id)
+      }
     }
   }
+  return { frameIds, surfaceIds }
+}
 
+/** 形状的**必需参数**是否齐全（未知形状视为不全）。 */
+function shapeRequiredParamsComplete(section: Record<string, unknown>): boolean {
+  const shape: unknown = section['shape']
+  if (typeof shape !== 'string') return false
+  const spec = BUILTIN_SECTION_SHAPES.find((candidate) => candidate.kind === shape)
+  if (spec === undefined) return false
+  // 组合截面的构成在 `parts`，不是 `params`；它一定是框架截面。
+  if (spec.kind === 'composite') return true
+  const params: unknown = section['params']
+  if (!isRecord(params)) return false
+  return Object.entries(spec.params).every(([key, meta]) => {
+    if (!meta.required) return true
+    const value = params[key]
+    return typeof value === 'number' && Number.isFinite(value)
+  })
+}
+
+/** 截面是否带合法的正厚度。 */
+function sectionThickness(section: Record<string, unknown>): number | undefined {
+  const params: unknown = section['params']
+  if (!isRecord(params)) return undefined
+  const value = params[SHELL_THICKNESS_PARAM]
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 把 v5 的一条截面转成 v6 的形态（去掉旧 `kind`）。
+ *
+ * surface 的 `shape/properties/principalAngle/outline/parts` 全部丢弃：
+ * 面派生只读厚度，留着它们会让人以为"填了形状就能当框架截面用"。
+ * `origin` 保留（溯源/去重仍适用）。
+ */
+function splitSectionEntry(
+  section: Record<string, unknown>,
+  category: 'frame' | 'surface',
+): Record<string, unknown> {
+  const { kind: _kind, ...rest } = section
+  void _kind
+  if (category === 'frame') return rest
+  const thickness = sectionThickness(section)
+  const origin = rest['origin']
+  return {
+    id: rest['id'],
+    name: rest['name'],
+    params: thickness === undefined ? {} : { [SHELL_THICKNESS_PARAM]: thickness },
+    ...(origin === undefined ? {} : { origin }),
+  }
+}
+
+interface SectionSplitResult {
+  readonly frameSections: readonly unknown[]
+  readonly surfaceSections: readonly unknown[]
+  readonly issues: readonly DocumentIssue[]
+}
+
+/** 读旧 `sections`，拆成两数组；不改 id、不动 `nextId`。 */
+function splitSections(rawSections: unknown, members: unknown): SectionSplitResult {
+  const use = sectionUseOf(members)
+  const issues: DocumentIssue[] = []
+  const frameSections: Record<string, unknown>[] = []
+  const surfaceSections: Record<string, unknown>[] = []
+  const mixedUseIds: number[] = []
+
+  const entries: readonly unknown[] = Array.isArray(rawSections) ? rawSections : []
+  if (!Array.isArray(rawSections)) {
+    // 缺字段 / 非数组：交给校验器报 `document-malformed` 更准确，但 v6 已经
+    // 没有 `sections` 了，所以这里显式报一条错误并给出空集合。
+    issues.push({
+      code: 'document-malformed',
+      severity: 'error',
+      message:
+        'v5 文档的 sections 字段不是数组，无法拆成 frameSections / surfaceSections；' +
+        '已按空集合写出，构件上的截面引用会以 *-section-missing 报出来。',
+      subject: 'sections',
+    })
+  }
+
+  for (const entry of entries) {
+    if (!isRecord(entry)) {
+      // 畸形条目：原样放进框架集合，让 v6 校验器按"截面"报错（它会跳过 null，
+      // 但至少不会把畸形数据伪装成合法面截面）。
+      frameSections.push(entry as unknown as Record<string, unknown>)
+      continue
+    }
+    const id: unknown = entry['id']
+    const numericId = typeof id === 'number' ? id : undefined
+    const explicitKind: unknown = entry['kind']
+    const usedByFrame = numericId !== undefined && use.frameIds.has(numericId)
+    const usedBySurface = numericId !== undefined && use.surfaceIds.has(numericId)
+
+    let category: 'frame' | 'surface'
+    if (explicitKind === 'surface') {
+      category = 'surface'
+    } else if (explicitKind === 'frame') {
+      category = 'frame'
+    } else if (usedByFrame) {
+      category = 'frame'
+    } else if (usedBySurface) {
+      category = 'surface'
+    } else if (sectionThickness(entry) !== undefined && !shapeRequiredParamsComplete(entry)) {
+      category = 'surface'
+    } else {
+      category = 'frame'
+    }
+
+    if (usedByFrame && usedBySurface && numericId !== undefined) mixedUseIds.push(numericId)
+    const migrated = splitSectionEntry(entry, category)
+    if (category === 'frame') frameSections.push(migrated)
+    else surfaceSections.push(migrated)
+  }
+
+  const summary =
+    `已把 sections 拆成 frameSections（${frameSections.length} 条）与 ` +
+    `surfaceSections（${surfaceSections.length} 条），id 与 nextId 均未改动。`
+  issues.push({
+    code: 'document-migrated',
+    severity: 'warning',
+    message:
+      `文档已从 v5 迁移到 v6（框架截面与面截面拆成两个集合，ADR-0045）：${summary}` +
+      '构件与 taper 的 sectionId 未重写；框架构件只能引用 frameSections，' +
+      '面构件只能引用 surfaceSections。',
+    subject: 'formatVersion',
+  })
+
+  if (mixedUseIds.length > 0) {
+    issues.push({
+      code: 'section-kind-mixed-use',
+      severity: 'error',
+      message:
+        `${mixedUseIds.length} 条截面同时被框架构件与面构件引用（id ${formatMemberIds(mixedUseIds)}）；` +
+        'v6 里同一 id 只能属于一个集合，迁移把它们留在 frameSections，' +
+        '面构件的那侧引用因此悬空（会报 surface-section-missing）。' +
+        '请为这些面构件新建面截面并改引用，或删除它们对截面的引用。',
+    })
+  }
+
+  return { frameSections, surfaceSections, issues }
+}
+
+/**
+ * v4 → v5 的纯迁移（构件按维度命名）。
+ *
+ * 单独成函数的原因：v4 文档要**链式**过两道迁移（v4→v5→v6，ADR-0028 + ADR-0045），
+ * 把两步写在一个大函数里容易出现"先拆截面、后改写构件 kind"这类顺序错误——
+ * 截面拆分必须看到 v5 的 `kind`，所以先完成本步。
+ *
+ * 不改调用方对象；畸形构件条目原样保留，留给校验器报 `document-malformed`。
+ */
+function migrateV4ToV5(raw: Record<string, unknown>): {
+  readonly document: Record<string, unknown>
+  readonly issues: readonly DocumentIssue[]
+} {
   // ── v4 → v5：逐构件机械迁移 ────────────────────────────────────
   const issues: DocumentIssue[] = []
   const counts = new Map<string, number>()
@@ -429,5 +593,79 @@ export function migrateProjectDocument(raw: unknown): MigratedDocument {
     })
   }
 
-  return { document, from: 4, issues }
+  return { document: document as unknown as Record<string, unknown>, issues }
+}
+
+/**
+ * 把 v4 / v5 文档迁移到 v6（链式：v4→v5→v6）。
+ *
+ * - 读 `4 | 5 | 6`；其它版本抛 `format-version-unsupported`；
+ * - 纯函数：不改调用方对象；`v6` 原样返回且不重复加 warning（幂等）；
+ * - 不可迁移的输入（非对象、版本不支持）抛带稳定前缀的错误；畸形构件条目
+ *   留给 `validateProjectDocument` 报 `document-malformed`，不在这里猜。
+ *
+ * @throws 文档不是对象、或 `formatVersion` 不在 {@link READABLE_FORMAT_VERSIONS} 时。
+ */
+export function migrateProjectDocument(raw: unknown): MigratedDocument {
+  if (!isRecord(raw)) {
+    throw new Error(
+      `document-malformed: 文档必须是对象（实际 ${describeValue(raw)}）；无法迁移，请检查文件内容。`,
+    )
+  }
+  const version: unknown = raw['formatVersion']
+  if (!(READABLE_FORMAT_VERSIONS as readonly unknown[]).includes(version)) {
+    throw new Error(
+      `format-version-unsupported: 文档格式版本为 ${describeValue(version)}；` +
+        `迁移入口只接受 v${READABLE_FORMAT_VERSIONS.join(' / v')}（写入恒为 v${FORMAT_VERSION}）。` +
+        '更早的版本是破坏性变更（ADR-0024），需要重建；更新的版本请升级程序。',
+    )
+  }
+
+  if (version === FORMAT_VERSION) {
+    // 幂等：v6 原样返回。断言说明：版本号已是当前版本，形状由调用方的校验器负责；
+    // 迁移函数不假装已经校验过其它字段。
+    return {
+      document: raw as unknown as ProjectDocument,
+      from: FORMAT_VERSION,
+      issues: [],
+    }
+  }
+
+  const issues: DocumentIssue[] = []
+  const from: ReadableFormatVersion = version === 4 ? 4 : 5
+  const v4 = version === 4 ? migrateV4ToV5(raw) : undefined
+  const v5Document: Record<string, unknown> = v4 === undefined ? raw : v4.document
+  if (v4 !== undefined) issues.push(...v4.issues)
+
+  // ── v5 → v6：截面拆成 frameSections / surfaceSections ────────────
+  const split = splitSections(v5Document['sections'], v5Document['members'])
+  const { sections: _removedSections, ...rest } = v5Document
+  void _removedSections
+  const document = {
+    ...rest,
+    formatVersion: FORMAT_VERSION,
+    frameSections: split.frameSections,
+    surfaceSections: split.surfaceSections,
+  } as unknown as ProjectDocument
+  issues.push(...split.issues)
+
+  // v4 链式迁移会产生**两条** `document-migrated`（v4→v5 的构件改名、v5→v6 的
+  // 截面拆分）。问题面板与调用方按 code 取值时只能看到最后一条，所以合并成
+  // 一条汇总：两段说明都保留，顺序是先构件、后截面。
+  const merged: DocumentIssue[] = []
+  for (const issue of issues) {
+    const existing = merged.find(
+      (candidate) => candidate.code === 'document-migrated' && issue.code === 'document-migrated',
+    )
+    if (existing === undefined) {
+      merged.push(issue)
+    } else {
+      merged[merged.indexOf(existing)] = {
+        ...existing,
+        message: `${existing.message}\n${issue.message}`,
+      }
+    }
+  }
+
+  return { document, from, issues: merged }
 }

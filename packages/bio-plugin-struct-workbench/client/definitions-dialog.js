@@ -36,13 +36,11 @@ import { t } from './i18n.js'
 
 import {
   MATERIAL_KIND_OPTIONS,
-  SECTION_KIND_OPTIONS,
   blankMaterialDraft,
   blankSectionDraft,
   copyMaterialDraft,
   copySectionDraft,
   definitionRowLabel,
-  draftSectionKind,
   editableShapes,
   findShapeSpec,
   formatSectionValue,
@@ -52,7 +50,6 @@ import {
   parseLibraryChoice,
   parseNumberText,
   reshapeDraftParams,
-  reshapeSurfaceDraftParams,
   sectionDraftOf,
   shapeChoices,
   surfaceSectionAutoName,
@@ -68,7 +65,10 @@ import { formatNumber } from './units.js'
 /** 两个窗口的稳定 id（平台按 id 保证单实例 + 记忆位置）。 */
 export const DEFINITIONS_DIALOG_IDS = {
   material: 'struct-workbench.definitions.material',
-  section: 'struct-workbench.definitions.section',
+  /** 框架截面（形状口径）。与面截面是**两个入口**，编辑时不能跨类。 */
+  frameSection: 'struct-workbench.definitions.frame-section',
+  /** 面截面（只有厚度）。 */
+  surfaceSection: 'struct-workbench.definitions.surface-section',
 }
 
 /** 对话框尺寸（CSS px）：左列表 200 + 右表单，材料比截面窄一档。 */
@@ -840,7 +840,9 @@ async function resolveShapes(input) {
  *   shapes?: object[] | { list(): object[] } | (() => object[] | Promise<object[]>),
  *   confirm?: (message: string) => boolean,
  *   openLibrary?: boolean,
- * }} [options] `openLibrary: true` 时打开后直接展开「从库导入」
+ *   category?: 'frame' | 'surface',
+ * }} [options] `category` 决定这是框架截面窗口还是面截面窗口（缺省框架）；
+ *   `openLibrary: true` 时打开后直接展开「从库导入」
  * @returns {object | undefined} 平台对话框句柄；宿主不支持编辑时返回 undefined
  */
 export function openSectionDialog(api, options = {}) {
@@ -857,20 +859,26 @@ export function openSectionDialog(api, options = {}) {
     return undefined
   }
 
+  // 类别由入口决定，窗口内不再切换：框架截面只有形状尺寸、面截面只有厚度，
+  // 两种口径混在同一张表单里正是"改错类别要到求解才失败"的根源（ADR-0045）。
+  const category = options.category === 'surface' ? 'surface' : 'frame'
+  const surfaceMode = category === 'surface'
+  const collectionKey = surfaceMode ? 'surfaceSections' : 'frameSections'
+  const usageKind = surfaceMode ? 'surface-section' : 'frame-section'
   let snapshot = null
   let shapes = null
   let shapesError = null
   let currentId = null
-  let draft = blankSectionDraft([])
+  let draft = blankSectionDraft([], category)
   let dirty = false
   let saving = false
   let closed = false
 
   const frame = createDialogFrame(api, {
-    id: DEFINITIONS_DIALOG_IDS.section,
-    title: '定义截面',
+    id: surfaceMode ? DEFINITIONS_DIALOG_IDS.surfaceSection : DEFINITIONS_DIALOG_IDS.frameSection,
+    title: t(surfaceMode ? 'workbench.definitions.surface-section-title' : 'workbench.definitions.frame-section-title'),
     ...SECTION_DIALOG_SIZE,
-    listTitle: '截面',
+    listTitle: t(surfaceMode ? 'workbench.definitions.surface-section' : 'workbench.definitions.frame-section'),
     newLabel: '+ 新建',
     confirm: options.confirm,
     isDirty: () => dirty && !closed,
@@ -880,8 +888,7 @@ export function openSectionDialog(api, options = {}) {
     onNew: () => {
       if (!confirmDiscard()) return
       currentId = null
-      // 保持当前形态：正在连建几块不同厚度的板时，"新建"不该跳回框架截面。
-      draft = blankSectionDraft(shapes, draftSectionKind(draft))
+      draft = blankSectionDraft(shapes, category)
       dirty = false
       renderForm()
       renderList()
@@ -904,11 +911,6 @@ export function openSectionDialog(api, options = {}) {
   /* ── 字段 ─────────────────────────────────────────────── */
 
   const nameInput = kit.text({ className: 'defs-name', placeholder: '如 400×400 / HW300×300 / 面 200' })
-  const kindControl = kit.select({
-    className: 'defs-kind',
-    options: SECTION_KIND_OPTIONS,
-    value: 'frame',
-  })
   const shapeControl = kit.select({ className: 'defs-shape' })
   const shapeSelect = shapeControl.element
   const materialNote = kit.note(
@@ -968,7 +970,6 @@ export function openSectionDialog(api, options = {}) {
   const usageText = kit.note('defs-usage', '')
 
   const nameField = kit.field({ label: '名称', control: nameInput, row: true })
-  const kindField = kit.field({ label: '截面类型', control: kindControl, row: true })
   const shapeField = kit.field({ label: '形状', control: shapeControl, row: true })
   const paramsCard = kit.card({
     title: '参数（由 SectionShapeSpec.params 自动生成）',
@@ -980,7 +981,6 @@ export function openSectionDialog(api, options = {}) {
 
   frame.formPane.append(
     nameField.element,
-    kindField.element,
     shapeField.element,
     materialNote,
     paramsCard.element,
@@ -1004,9 +1004,9 @@ export function openSectionDialog(api, options = {}) {
     return frame.confirm('修改尚未应用，确定丢弃？') === true
   }
 
-  /** 当前草稿是不是面截面形态（类型下拉决定）。 */
+  /** 当前窗口是不是面截面（由入口决定，窗口内不可切换）。 */
   function isSurfaceMode() {
-    return draftSectionKind(draft) === 'surface'
+    return surfaceMode
   }
 
   /** 名称是不是"自动名" `面 200`（生成器 / 对话框自动生成的那种）。 */
@@ -1029,27 +1029,6 @@ export function openSectionDialog(api, options = {}) {
     draft.name = nameInput.value
     dirty = true
     refresh()
-  })
-  kindControl.element.addEventListener('change', () => {
-    const nextKind = kindControl.value === 'surface' ? 'surface' : 'frame'
-    if (nextKind === draftSectionKind(draft)) return
-    draft.kind = nextKind
-    if (nextKind === 'surface') {
-      // 面截面：形状固定 rect（契约要求 shape 必填），参数只留厚度。
-      draft.shape = 'rect'
-      draft.params = reshapeSurfaceDraftParams(draft)
-      paramSpec = null
-    } else {
-      // 切回框架：按当前形状重建参数行（保留同名参数值），让校验能报出
-      // "还差哪些尺寸"——而不是把面截面的厚度当成唯一参数。
-      if (findShapeSpec(shapes, draft.shape) === undefined) {
-        draft.shape = editableShapes(shapes)[0]?.kind ?? ''
-      }
-      paramSpec = findShapeSpec(shapes, draft.shape)
-      draft.params = reshapeDraftParams(draft, paramSpec)
-    }
-    dirty = true
-    renderForm()
   })
   surfaceThicknessInput.native.addEventListener('input', () => {
     // 界面输入 mm，草稿存米（文档层一律 SI）。0 / 负数也照原样存下来，让校验
@@ -1090,7 +1069,9 @@ export function openSectionDialog(api, options = {}) {
   function currentValidation() {
     return validateSectionDraft(draft, {
       shapes: shapes ?? [],
-      ...(snapshot === null ? {} : { sections: snapshot.sections }),
+      ...(snapshot === null
+        ? {}
+        : { sections: Array.isArray(snapshot[collectionKey]) ? snapshot[collectionKey] : [] }),
       ...(currentId === null ? {} : { selfId: currentId }),
     })
   }
@@ -1099,7 +1080,6 @@ export function openSectionDialog(api, options = {}) {
     const validation = currentValidation()
     const elements = new Map([
       ['name', nameInput],
-      ['kind', kindControl],
       ['shape', shapeControl],
       // 面截面厚度的错误字段是 `params.thickness`：映射到它自己的输入框。
       ['params.thickness', surfaceThicknessInput],
@@ -1115,7 +1095,6 @@ export function openSectionDialog(api, options = {}) {
     frame.deleteButton.disabled = saving || currentId === null
     importButton.setDisabled(saving || unsupported !== null)
     shapeSelect.disabled = saving || unsupported !== null
-    kindControl.setDisabled(saving)
     surfaceThicknessInput.setDisabled(saving)
     frame.handle.setTitleSuffix(dirty ? frame.dirtyMark : null)
     renderPreview(validation.preview)
@@ -1419,7 +1398,7 @@ export function openSectionDialog(api, options = {}) {
       usageText.textContent = draft.name.trim() === '' ? '' : '新定义：保存后才会被构件引用。'
       return
     }
-    usageText.textContent = `被 ${usageCount(snapshot.usage, 'section', currentId)} 根构件引用。`
+    usageText.textContent = `被 ${usageCount(snapshot.usage, usageKind, currentId)} 根构件引用。`
   }
 
   /** 材料由构件引用决定；这里只**读**当前文档来展示，不改任何东西。 */
@@ -1508,7 +1487,6 @@ export function openSectionDialog(api, options = {}) {
     setFormSectionVisible(paramsCard.element, !surface)
     setFormSectionVisible(surfaceThicknessCard.element, surface)
     if (surface) syncSurfaceThicknessInput()
-    kindControl.setValue(draftSectionKind(draft))
   }
 
   function renderForm() {
@@ -1522,8 +1500,13 @@ export function openSectionDialog(api, options = {}) {
   }
 
   function renderList() {
-    const sections = snapshot === null ? [] : snapshot.sections
-    renderDefinitionList(frame, sections, snapshot?.usage, 'section', currentId, (id) => {
+    const sections =
+      snapshot === null
+        ? []
+        : Array.isArray(snapshot[collectionKey])
+          ? snapshot[collectionKey]
+          : []
+    renderDefinitionList(frame, sections, snapshot?.usage, usageKind, currentId, (id) => {
       if (id === currentId) return
       if (!confirmDiscard()) return
       selectSection(id)
@@ -1531,11 +1514,16 @@ export function openSectionDialog(api, options = {}) {
   }
 
   function selectSection(id) {
-    const sections = snapshot === null ? [] : snapshot.sections
+    const sections =
+      snapshot === null
+        ? []
+        : Array.isArray(snapshot[collectionKey])
+          ? snapshot[collectionKey]
+          : []
     const section = sections.find((item) => item?.id === id)
     if (section === undefined) return
     currentId = section.id
-    draft = sectionDraftOf(section)
+    draft = sectionDraftOf(section, category)
     dirty = false
     renderForm()
     renderList()
@@ -1556,36 +1544,27 @@ export function openSectionDialog(api, options = {}) {
       selectSection(selectId)
       return
     }
-    const sections = snapshot.sections ?? []
+    const sections = Array.isArray(snapshot?.[collectionKey]) ? snapshot[collectionKey] : []
     if (currentId !== null && sections.some((item) => item?.id === currentId)) {
       selectSection(currentId)
     } else if (sections.length > 0) {
       selectSection(sections[0].id)
     } else {
       currentId = null
-      draft = blankSectionDraft(shapes)
+      draft = blankSectionDraft(shapes, category)
       dirty = false
       renderForm()
     }
   }
 
   /**
-   * 保存请求体里的 `section`：在 `validateSectionDraft` 的 values 上补 `kind`。
+   * 保存请求体里的 `section`。
    *
-   * - 面截面：values 已带 `kind: 'surface'`（显式标注进文档）；
-   * - 框架截面：**不写** `kind`——旧文档因此保持逐位不变（没有 kind = 按引用
-   *   推断，正是框架截面的既有语义）；
-   * - 例外：把一个原先 `kind: 'surface'` 的定义改成框架截面时，必须显式写
-   *   `kind: 'frame'`。服务端对"未提交的 kind"是**保留**语义（与 thickness 保留
-   *   同一套），不写就会把它留在 surface。
+   * 用途由**端点的类别**表达（`saveSection(payload, category)` 路由到
+   * frame-section / surface-section 两个资源），请求体本身不再写 `kind`——
+   * 编辑期间也不可能把一条定义从一类改成另一类（那要删一条、新建另一条）。
    */
   function sectionPayloadValues(values) {
-    if (draftSectionKind(draft) === 'surface') return values
-    const existing =
-      currentId === null
-        ? undefined
-        : (snapshot?.sections ?? []).find((item) => item?.id === currentId)
-    if (existing?.kind === 'surface') return { ...values, kind: 'frame' }
     return values
   }
 
@@ -1606,7 +1585,7 @@ export function openSectionDialog(api, options = {}) {
     }
     let result
     try {
-      result = await source.saveSection(payload)
+      result = await source.saveSection(payload, category)
     } catch (error) {
       result = { ok: false, error: { code: 'save-failed', message: messageOf(error), field: 'section' } }
     }
@@ -1634,7 +1613,7 @@ export function openSectionDialog(api, options = {}) {
     frame.footerError.textContent = ''
     let result
     try {
-      result = await source.saveSection({ action: 'delete', id: currentId })
+      result = await source.saveSection({ action: 'delete', id: currentId }, category)
     } catch (error) {
       result = { ok: false, error: { code: 'delete-failed', message: messageOf(error), field: 'id' } }
     }
@@ -1745,7 +1724,9 @@ export function openSectionDialog(api, options = {}) {
         `截面形状注册表不可用：${shapesError}` +
         '（请确认 pnpm run build 之后重启演示服务，或由宿主注入 shapes）'
     }
-    draft = blankSectionDraft(shapes)
+    // 类别由窗口决定：面截面窗口在形状注册表就绪后也必须保持面截面草稿，
+    // 否则"空清单新建"会退回框架口径（缺 b/h → 无法保存）。
+    draft = blankSectionDraft(shapes, category)
     renderForm()
     try {
       await reload()

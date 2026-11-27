@@ -246,8 +246,10 @@ function registerDefinitionCommands(api, source, disposers) {
       },
     },
     {
-      id: 'struct.define.section',
-      title: definitionTitle('workbench.define.section', 'sections'),
+      // 框架截面与面截面是**两个入口**（ADR-0045）：窗口按类别固定口径，
+      // 编辑时不可能把面截面改成框架截面。
+      id: 'struct.define.frame-section',
+      title: definitionTitle('workbench.define.frame-section', 'frameSections'),
       tab: 'define',
       group: 'section',
       groupLabel: () => t('workbench.group.section'),
@@ -262,10 +264,42 @@ function registerDefinitionCommands(api, source, disposers) {
         try {
           // 形状注册表按需动态加载（服务端下发的 bio-struct-analysis 构建产物）；
           // 失败时对话框显式报"注册表不可用"，不是弹一个空表单。
-          openSectionDialog(api, { source, shapes: loadSectionShapesFromVendor })
+          openSectionDialog(api, {
+            source,
+            shapes: loadSectionShapesFromVendor,
+            category: 'frame',
+          })
         } catch (error) {
           api.notify?.(
-            `截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            `框架截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
+            'error',
+          )
+        }
+      },
+    },
+    {
+      id: 'struct.define.surface-section',
+      title: definitionTitle('workbench.define.surface-section', 'surfaceSections'),
+      tab: 'define',
+      group: 'section',
+      groupLabel: () => t('workbench.group.section'),
+      order: 21,
+      icon: SECTION_ICON,
+      enabled: canEditSection,
+      disabledReason: () => missingReason,
+      run() {
+        if (!guardModelEdit(store.state, 'dialog-save', (message, kind) => api.notify?.(message, kind))) {
+          return
+        }
+        try {
+          openSectionDialog(api, {
+            source,
+            shapes: loadSectionShapesFromVendor,
+            category: 'surface',
+          })
+        } catch (error) {
+          api.notify?.(
+            `面截面定义窗口打不开：${error instanceof Error ? error.message : String(error)}`,
             'error',
           )
         }

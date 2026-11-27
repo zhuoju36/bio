@@ -35,8 +35,9 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
+  SurfaceSectionDef,
   TimeFunction,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -62,8 +63,15 @@ export type StructMember = DocumentMember
 export interface StructModel {
   readonly name: string
   readonly members: readonly StructMember[]
-  /** 截面定义；构件通过 `sectionId` 引用。 */
-  readonly sections?: readonly SectionDef[]
+  /**
+   * 框架截面定义；框架构件通过 `sectionId` 引用。
+   *
+   * 与 {@link surfaceSections} 是**两个独立集合**（ADR-0045）：框架截面只有
+   * 形状 + 参数（或 `properties`），面截面只有厚度。构件按 `kind` 解析到对应集合。
+   */
+  readonly frameSections?: readonly FrameSectionDef[]
+  /** 面截面定义；面构件通过 `sectionId` 引用（口径只有 `params.thickness`）。 */
+  readonly surfaceSections?: readonly SurfaceSectionDef[]
   /** 材料定义；构件通过 `materialId` 引用。 */
   readonly materials?: readonly MaterialDef[]
   /** 通用分组（ADR-0017 §三）；核心不解释具体种类，语义归声明它的特化。 */

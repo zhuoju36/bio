@@ -70,7 +70,8 @@ export interface DocumentSummary {
     readonly patterns: number
     readonly cases: number
     readonly combinations: number
-    readonly sections: number
+    readonly frameSections: number
+    readonly surfaceSections: number
     readonly materials: number
     readonly groups: number
   }
@@ -205,7 +206,8 @@ export function summarizeDocument(
       patterns: document.patterns.length,
       cases: document.loadCases.length,
       combinations: document.loadCombinations.length,
-      sections: document.sections.length,
+      frameSections: document.frameSections.length,
+      surfaceSections: document.surfaceSections.length,
       materials: document.materials.length,
       groups: document.groups.length,
     },

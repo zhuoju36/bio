@@ -57,7 +57,8 @@ function document(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
         ],
       },
     ],
-    sections: [{ id: 2, name: 'H400×200', shape: 'h', params: { h: 0.4, b: 0.2 } }],
+    frameSections: [{ id: 2, name: 'H400×200', shape: 'h', params: { h: 0.4, b: 0.2 } }],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11 }],
     groups: [],
     supports: [

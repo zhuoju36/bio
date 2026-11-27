@@ -51,11 +51,12 @@ const H_PARAMS = { h: 0.4, b: 0.2, tw: 0.008, tf: 0.013 }
 function portalFrame(): StructModel {
   return {
     name: '门式刚架（T 形柱）',
-    sections: [
+    frameSections: [
       // 只给 params：截面特性由 section-shapes.ts 的 tee 公式算。
       { id: 1, name: '柱 T250×400', shape: 'tee', params: TEE_PARAMS },
       { id: 2, name: '梁 H400×200', shape: 'h', params: H_PARAMS },
     ],
+    surfaceSections: [],
     materials: [{ id: 3, name: 'Q355', kind: 'steel', E: 2.06e11, density: 7850 }],
     members: [
       {

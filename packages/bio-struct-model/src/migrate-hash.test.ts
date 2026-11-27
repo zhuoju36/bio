@@ -25,25 +25,27 @@ import { hashAnalysisModel, migrateProjectDocument } from '@zhuoju36/bio-struct-
 import type {
   DocumentMember,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 
 import { DEFAULT_RULES, deriveAnalysisModel } from './derive.ts'
 import { StructModelStore } from './store.ts'
 
-const BEAM_SECTION: SectionDef = {
+const BEAM_SECTION: FrameSectionDef = {
   id: 1,
   name: '梁 300×600',
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
 }
 
-const SHELL_SECTION: SectionDef = {
+/** v5 里的面截面：显式 `kind: 'surface'`，只有厚度（迁移会把它拆到 surfaceSections）。 */
+const SHELL_SECTION = {
   id: 2,
   name: '面 t=200',
+  kind: 'surface',
   shape: 'rect',
   params: { thickness: 0.2 },
-}
+} as const
 
 const MATERIAL = { id: 1, name: 'C30', kind: 'concrete' as const, E: 3e10, density: 2500 }
 
@@ -70,6 +72,7 @@ function v4Document(): ProjectDocument {
         corners: [[0, 0, 0], [6, 0, 0], [6, 4, 0], [0, 4, 0]],
       },
     ],
+    // v4/v5 是**单一** sections 数组（含两种用途）；v6 才拆成两个集合。
     sections: [BEAM_SECTION, SHELL_SECTION],
     materials: [MATERIAL],
     groups: [],
@@ -84,8 +87,12 @@ function v4Document(): ProjectDocument {
   } as unknown as ProjectDocument
 }
 
-/** 按 v5 契约手写的等价文档（不经过迁移函数）。 */
-function referenceV5(): ProjectDocument {
+/**
+ * 按 v6 契约手写的等价文档（不经过迁移函数）。
+ *
+ * 与迁移结果的差别只是"谁写的"：迁移必须得到同一个 IR / inputHash。
+ */
+function referenceV6(): ProjectDocument {
   const base = v4Document()
   const members: DocumentMember[] = [
     { id: 1, kind: 'frame', sectionId: 1, materialId: 1, points: [[0, 0, 4], [6, 0, 4]] },
@@ -99,12 +106,20 @@ function referenceV5(): ProjectDocument {
       corners: [[0, 0, 0], [6, 0, 0], [6, 4, 0], [0, 4, 0]],
     },
   ]
-  return { ...base, formatVersion: 5, members }
+  const { sections: _oldSections, ...rest } = base as unknown as Record<string, unknown>
+  void _oldSections
+  return {
+    ...rest,
+    formatVersion: 6,
+    members,
+    frameSections: [BEAM_SECTION],
+    surfaceSections: [{ id: 2, name: '面 t=200', params: { thickness: 0.2 } }],
+  } as unknown as ProjectDocument
 }
 
-test('纯改名：迁移后的 IR 与手写 v5 文档逐位相同（同一 inputHash）', () => {
+test('纯改名 + 截面拆分：迁移后的 IR 与手写 v6 文档逐位相同（同一 inputHash）', () => {
   const migrated = migrateProjectDocument(v4Document()).document
-  const reference = referenceV5()
+  const reference = referenceV6()
 
   const fromMigration = deriveAnalysisModel(migrated)
   const fromReference = deriveAnalysisModel(reference)
@@ -175,7 +190,7 @@ test('StructModelStore.open(v4) 自动迁移并暴露迁移 issue；derive() 可
   const result = StructModelStore.open(v4Document())
   const issues = result.issues.map((issue) => issue.code)
   assert.ok(issues.includes('document-migrated'), '打开路径必须暴露迁移汇总')
-  assert.equal(result.store.snapshot().formatVersion, 5)
+  assert.equal(result.store.snapshot().formatVersion, 6)
   assert.equal(result.store.snapshot().members[0]?.kind, 'frame')
   assert.doesNotThrow(() => result.store.derive())
 })

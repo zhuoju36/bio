@@ -45,7 +45,8 @@ function baseDocument(memberOverrides: Partial<DocumentMember> = {}): ProjectDoc
         ...memberOverrides,
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -133,7 +134,8 @@ test('非 frame 带 segments → member-segments-not-applicable（写入前拒�
   const base = baseDocument()
   const document: ProjectDocument = {
     ...base,
-    sections: [...base.sections, { id: 2, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+    frameSections: [...base.frameSections],
+    surfaceSections: [{ id: 2, name: '板 t=200', params: { thickness: 0.2 } }],
     members: [
       ...base.members,
       {

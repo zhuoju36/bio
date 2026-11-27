@@ -3,7 +3,7 @@
  *
  * 这一层只做三件被规范条文与塑性铰单元共用的事：
  *
- *  - 从 `SectionDef` 解析**几何量**（`WplU/WplV`、`Wu/Wv`、`Asu/Asv`）；
+ *  - 从 `FrameSectionDef` 解析**几何量**（`WplU/WplV`、`Wu/Wv`、`Asu/Asv`）；
  *  - 从 `strengths.ts` 取**规范强度设计值**（按截面可推出的板厚分组）；
  *  - 相乘，返回 SI 单位（N·m / N）的承载力，或**说明为什么给不出**。
  *
@@ -34,7 +34,7 @@ import { createBuiltinSectionShapeRegistry } from '@zhuoju36/bio-struct-analysis
 import type {
   ComputedSection,
   MaterialDef,
-  SectionDef,
+  FrameSectionDef,
   SectionProperties,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -94,7 +94,7 @@ export type CapacityOutcome<T> = CapacitySuccess<T> | CapacityFailure
 const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
 
 /**
- * 从 `SectionDef` 解析出的几何量。
+ * 从 `FrameSectionDef` 解析出的几何量。
  *
  * 字段全部可选：`shape: 'composite'` 不给 `Wpl`，显式 `properties` 可能只给
  * `A/Iu/Iv/J`。具体某个承载力需要哪几个字段，由对应函数自己检查并解释。
@@ -128,12 +128,13 @@ type SectionResolution =
  * 不回退到形状公式（properties 是权威值，混用两套几何会静默改变承载力来源）。
  * 形状路径：走与派生层同一个注册表；`compute()` 的参数错误消息原样带出。
  */
-function resolveSectionGeometry(section: SectionDef, material: MaterialDef): SectionResolution {
+function resolveSectionGeometry(section: FrameSectionDef, material: MaterialDef): SectionResolution {
   const shape = typeof section.shape === 'string' ? section.shape : '<非字符串>'
   const explicitAngle = explicitPrincipalAngle(section)
 
   if (section.properties !== undefined) {
-    const properties = section.properties
+    // 类型上是 SectionProperties，但外部文档运行时不可信：先按对象校验再读键。
+    const properties = section.properties as unknown
     if (!isRecord(properties)) {
       return {
         ok: false,
@@ -160,8 +161,8 @@ function resolveSectionGeometry(section: SectionDef, material: MaterialDef): Sec
     // ⚠️ `SectionProperties` 目前没有声明 WplU/WplV；但文档契约允许
     // properties 带额外键（JSON 普通对象），且塑性模量是几何量，显式给出
     // 是合理覆盖。这里按"未知键 + typeof 校验"读取，不把类型放宽到 any。
-    const WplU = extraPositiveNumber(properties, 'WplU')
-    const WplV = extraPositiveNumber(properties, 'WplV')
+    const WplU = extraPositiveNumber(properties as unknown as SectionProperties, 'WplU')
+    const WplV = extraPositiveNumber(properties as unknown as SectionProperties, 'WplV')
     const Asu = positiveNumber(properties['Asu'])
     const Asv = positiveNumber(properties['Asv'])
     return {
@@ -243,7 +244,7 @@ function resolveSectionGeometry(section: SectionDef, material: MaterialDef): Sec
 }
 
 /** 文档显式给出的截面主轴转角；缺省或非有限数返回 undefined（由形状公式补）。 */
-function explicitPrincipalAngle(section: SectionDef): number | undefined {
+function explicitPrincipalAngle(section: FrameSectionDef): number | undefined {
   const value = section.principalAngle
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
@@ -264,7 +265,7 @@ function explicitPrincipalAngle(section: SectionDef): number | undefined {
  *
  * 推不出 → undefined（调用方走保守档），**不猜**。
  */
-export function sectionThicknessMm(section: SectionDef): { readonly mm: number; readonly basis: string } | undefined {
+export function sectionThicknessMm(section: FrameSectionDef): { readonly mm: number; readonly basis: string } | undefined {
   const params = isRecord(section.params) ? section.params : undefined
   if (params === undefined) return undefined
   const param = (key: string): number | undefined => positiveNumber(params[key])
@@ -360,7 +361,7 @@ type StrengthResult =
  * 复合材料更不是单一强度。这两种情况在这里显式拒绝，而不是拿 `fc` 凑一个数。
  */
 function resolveSteelStrength(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options: CapacityOptions | undefined,
@@ -445,7 +446,7 @@ function unknownSteelGradeReason(grade: string): string {
 }
 
 function strengthInputs(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   resolved: StrengthResolution,
   extra: Readonly<Record<string, unknown>>,
@@ -476,7 +477,7 @@ function strengthInputs(
 
 /** 塑性弯矩容量（N·m），缺失时 `undefined`（不猜）。 */
 export function plasticMomentCapacity(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options?: CapacityOptions,
@@ -493,7 +494,7 @@ export function plasticMomentCapacity(
  * 约定的容量口径（见 `document.ts` 的 `DocumentPlasticHinge`）。
  */
 export function plasticMomentCapacityOutcome(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options?: CapacityOptions,
@@ -538,7 +539,7 @@ export function plasticMomentCapacityOutcome(
 
 /** 弹性抗弯承载力（N·m），缺失时 `undefined`（不猜）。 */
 export function elasticMomentCapacity(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options?: CapacityOptions,
@@ -555,7 +556,7 @@ export function elasticMomentCapacity(
  * （后者有塑性发展系数 γx、净截面、稳定等；判据在 `checks.ts` 里显式取 γx = 1.0）。
  */
 export function elasticMomentCapacityOutcome(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options?: CapacityOptions,
@@ -609,7 +610,7 @@ export function elasticMomentCapacityOutcome(
  * 需要某个方向的容量时用 {@link shearCapacityOutcome} 取 `{ vu, vv }`。
  */
 export function shearCapacity(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options?: CapacityOptions,
@@ -627,7 +628,7 @@ export function shearCapacity(
  * 截面悄悄换成另一套假设（与派生层的显式特性语义一致）。
  */
 export function shearCapacityOutcome(
-  section: SectionDef,
+  section: FrameSectionDef,
   material: MaterialDef,
   grade: string,
   options?: CapacityOptions,
@@ -675,7 +676,7 @@ export function shearCapacityOutcome(
   }
 }
 
-function missingPlasticModulusReason(section: SectionDef, geometry: SectionGeometry): string {
+function missingPlasticModulusReason(section: FrameSectionDef, geometry: SectionGeometry): string {
   const missing = geometry.WplU === undefined && geometry.WplV === undefined
     ? 'WplU/WplV'
     : geometry.WplU === undefined
@@ -720,7 +721,7 @@ function extraPositiveNumber(source: SectionProperties, key: string): number | u
   return undefined
 }
 
-function finiteParams(section: SectionDef): { readonly ok: true; readonly params: Record<string, number> } | { readonly ok: false; readonly reason: string } {
+function finiteParams(section: FrameSectionDef): { readonly ok: true; readonly params: Record<string, number> } | { readonly ok: false; readonly reason: string } {
   const raw: unknown = section.params
   if (!isRecord(raw)) {
     return {
@@ -743,7 +744,7 @@ function finiteParams(section: SectionDef): { readonly ok: true; readonly params
   return { ok: true, params }
 }
 
-function describeSection(section: SectionDef): string {
+function describeSection(section: FrameSectionDef): string {
   const name = typeof section.name === 'string' ? section.name : '<无名>'
   const id = typeof section.id === 'number' ? String(section.id) : '<无 id>'
   return `${name}（id ${id}）`

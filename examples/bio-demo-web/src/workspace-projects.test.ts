@@ -88,7 +88,7 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v5 文档（默认材
 
     const raw = await readFile(join(root, '测试项目', 'project.json'), 'utf8')
     const loaded = loadProjectDocument(JSON.parse(raw))
-    assert.equal(loaded.document.formatVersion, 5)
+    assert.equal(loaded.document.formatVersion, 6)
     assert.equal(loaded.document.name, '测试项目')
     assert.equal(loaded.document.units, 'SI')
     assert.match(loaded.document.guid, /^[0-9A-Za-z_$]{22}$/u)
@@ -99,7 +99,7 @@ test('创建：返回 fs: id，磁盘上有目录与合法 v5 文档（默认材
       [['C30', 'concrete', 3.0e10, 2500]],
     )
     assert.deepEqual(
-      loaded.document.sections.map((section) => [section.name, section.shape, section.params]),
+      loaded.document.frameSections.map((section) => [section.name, section.shape, section.params]),
       [['400×400', 'rect', { b: 0.4, h: 0.4 }]],
     )
   } finally {
@@ -390,7 +390,8 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
     // 文档层唯一的真相是 StructModelStore.snapshot()（保存路径写的就是它）。
     const document = new StructModelStore({
       name: '释放往返',
-      sections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+      frameSections: [{ id: 1, name: '梁 300×600', shape: 'rect', params: { b: 0.3, h: 0.6 } }],
+      surfaceSections: [],
       materials: [{ id: 2, name: 'C30', kind: 'concrete', E: 3.0e10 }],
       members: [
         {
@@ -414,7 +415,7 @@ test('保存：带端部释放的文档写回 project.json → 读回 → 派生
       readonly formatVersion: number
       readonly members: readonly { readonly releases?: unknown }[]
     }
-    assert.equal(raw.formatVersion, 5, 'releases 形状不变，v5 沿用')
+    assert.equal(raw.formatVersion, 6, 'releases 形状不变，v6 沿用')
     assert.deepEqual(raw.members[0]?.releases, { i: ['ry', 'rz'] }, '写出必须保留 releases')
 
     // 读回同一通道（loadProjectDocument）→ 严格打开 → 派生：释放不能在中途丢掉。

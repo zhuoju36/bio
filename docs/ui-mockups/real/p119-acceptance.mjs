@@ -211,7 +211,7 @@ try {
   )
   expect((fixture.groups ?? []).length === 0, '夹具：文档初始没有编组（干净起点）')
   expect(
-    Array.isArray(fixture.sections) && fixture.sections.length === 2,
+    Array.isArray(fixture.frameSections) && fixture.frameSections.length === 2,
     '夹具：两个截面（用于按组赋值后能看出变化）',
   )
   const openResult = await postJson('/api/struct/open', {
@@ -851,7 +851,7 @@ try {
   const beforeSections = new Map(
     membersOfGroup(before, firstGroupId).map((member) => [member.id, member.sectionId]),
   )
-  const targetSection = (before.document.sections ?? []).find(
+  const targetSection = ([...(before.document.frameSections ?? []), ...(before.document.surfaceSections ?? [])]).find(
     (section) => section.id !== beforeSections.get(1),
   )
   await clickCommand('struct.group.batch-assign')

@@ -264,7 +264,7 @@ try {
     '投影夹具是 4 构件的门式刚架',
     String(fixtureDocument?.members?.length),
   )
-  const sectionId = fixtureDocument.sections[0].id
+  const sectionId = fixtureDocument.frameSections[0].id
   const materialId = fixtureDocument.materials[0].id
   const patternId = fixtureDocument.patterns[0].id
   note(`文档定义：截面 #${sectionId}、材料 #${materialId}、荷载样式 #${patternId}`)
@@ -402,8 +402,8 @@ try {
     String(badSection.status),
   )
   expect(
-    (badSection.body?.issues ?? []).some((issue) => issue.code === 'section-missing'),
-    '候选失败列出 section-missing（可操作）',
+    (badSection.body?.issues ?? []).some((issue) => issue.code === 'frame-section-missing'),
+    '候选失败列出 frame-section-missing（可操作）',
   )
   const nothing = await api('api/struct/import-dxf', {
     method: 'POST',
@@ -599,7 +599,7 @@ try {
   const treeText = await page.locator('.bio-model-tree').first().textContent()
   expect(/框架30/.test(treeText), '模型树构件组显示 30 根框架')
   // 树是虚拟列表（DOM 只渲染可见行）：折叠上方各组，让构件行进入可视区。
-  for (const key of ['materials', 'sections', 'time-functions', 'mass-sources', 'nodes', 'slabs', 'solids']) {
+  for (const key of ['materials', 'frame-sections', 'surface-sections', 'time-functions', 'mass-sources', 'nodes', 'slabs', 'solids']) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) continue
     const text = (await header.textContent()) ?? ''

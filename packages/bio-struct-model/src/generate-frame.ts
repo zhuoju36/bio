@@ -92,7 +92,6 @@ import {
   NODE_SNAP_TOLERANCE,
   SHELL_THICKNESS_PARAM,
   nodeKey,
-  sectionKindOf,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
   DocumentLoadCase,
@@ -102,7 +101,8 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
   Support,
   SurfaceLoad,
 } from '@zhuoju36/bio-struct-analysis'
@@ -687,9 +687,17 @@ function findMaterial(document: ProjectDocument, name: string): MaterialDef | un
   return document.materials.find((material) => material.name === name)
 }
 
-/** 按名字找截面；同名多条时取第一条（文档校验会报重名）。 */
-function findSection(document: ProjectDocument, name: string): SectionDef | undefined {
-  return document.sections.find((section) => section.name === name)
+/** 按名字找框架截面；同名多条时取第一条（文档校验会报重名）。 */
+function findFrameSection(document: ProjectDocument, name: string): FrameSectionDef | undefined {
+  return document.frameSections.find((section) => section.name === name)
+}
+
+/** 按名字找面截面；同名多条时取第一条（文档校验会报重名）。 */
+function findSurfaceSection(
+  document: ProjectDocument,
+  name: string,
+): SurfaceSectionDef | undefined {
+  return document.surfaceSections.find((section) => section.name === name)
 }
 
 /** 按名字找荷载样式；同名多条时取第一条。 */
@@ -719,14 +727,14 @@ const DEFAULT_MATERIAL_PHYSICS: Omit<MaterialDef, 'id' | 'name'> = {
 }
 
 /** 缺省柱截面：400×400 矩形（米）。 */
-const DEFAULT_COLUMN_SECTION_DEFINITION: Omit<SectionDef, 'id'> = {
+const DEFAULT_COLUMN_SECTION_DEFINITION: Omit<FrameSectionDef, 'id'> = {
   name: DEFAULT_COLUMN_SECTION,
   shape: 'rect',
   params: { b: 0.4, h: 0.4 },
 }
 
 /** 缺省梁截面：300×600 矩形（米）。 */
-const DEFAULT_BEAM_SECTION_DEFINITION: Omit<SectionDef, 'id'> = {
+const DEFAULT_BEAM_SECTION_DEFINITION: Omit<FrameSectionDef, 'id'> = {
   name: DEFAULT_BEAM_SECTION,
   shape: 'rect',
   params: { b: 0.3, h: 0.6 },
@@ -797,10 +805,10 @@ function planFrameSection(
   document: ProjectDocument,
   name: string,
   role: 'column' | 'beam',
-): DefinitionPlan<SectionDef> {
+): DefinitionPlan<FrameSectionDef> {
   const fallback =
     role === 'column' ? DEFAULT_COLUMN_SECTION_DEFINITION : DEFAULT_BEAM_SECTION_DEFINITION
-  const existing = findSection(document, name)
+  const existing = findFrameSection(document, name)
   if (existing !== undefined) {
     let note: string | undefined
     if (name === fallback.name) {
@@ -834,46 +842,27 @@ function slabSectionName(thickness: number): string {
 /**
  * 解析面截面：名字由厚度决定（`面 150`），同厚度复用，不同厚度显式失败。
  *
- * 面截面只需要 `params.thickness`（壳只用厚度，不按形状算 A/Iu/Iv/J）；
- * 这里仍给 `shape: 'rect'`，因为契约要求形状必填，而面截面（`kind: 'surface'`）
- * 的校验不会要求 rect 的 b/h。新建时**显式写 `kind: 'surface'`**：名字生成的
- * 截面就是面截面，不该再靠"被谁引用"推断。
- *
- * ## 复用条件
- *
- * 同名截面可复用当且仅当它是面截面：`kind === 'surface'`，**或**旧文档里没有
- * `kind` 但带了合法的 `params.thickness`（旧生成器 / 手改文档）。只按名字复用
- * 一个 `kind: 'frame'` 的截面是错误的——用户可能特意把 `面 150` 改成了框架截面，
- * 再贴着复用它会把楼板厚度悄悄算成一个 300×600 的梁截面特性（面本身只用厚度，
- * 但这个截面若同时被框架引用就会出两份语义）。
+ * 面截面只需要 `params.thickness`（壳只用厚度，不按形状算 A/Iu/Iv/J）。
+ * 生成器只查 `surfaceSections`：同名但落在 `frameSections` 的定义**不是**
+ * "面截面"，不会被复用——那正是 ADR-0045 要消灭的混用。
  */
 function planSlabSection(
   document: ProjectDocument,
   thickness: number,
-): DefinitionPlan<SectionDef> {
+): DefinitionPlan<SurfaceSectionDef> {
   const name = slabSectionName(thickness)
-  const existing = findSection(document, name)
+  const existing = findSurfaceSection(document, name)
   if (existing !== undefined) {
     const stored = existing.params[SHELL_THICKNESS_PARAM]
-    // `kind: 'frame'` 的截面即使碰巧带 thickness 也不能当楼板截面复用：
-    // 它的 A/Iu/Iv/J 是框架语义，复用它会让同一个定义既当梁又当板。
-    if (sectionKindOf(existing) === 'frame') {
-      throw new Error(
-        `截面 ${JSON.stringify(name)} 已存在，但它的 kind 是 frame（框架截面）：` +
-          '本生成器要复用的是面截面。请改用另一个 defaults.slabThickness，' +
-          '或把这个截面改名 / 改成面截面（kind: surface）后再生成。',
-      )
-    }
     if (typeof stored !== 'number' || !Number.isFinite(stored) || stored <= 0) {
       throw new Error(
-        `截面 ${JSON.stringify(name)} 已存在，但缺少合法的 params.${SHELL_THICKNESS_PARAM}，` +
-          `当前 ${show(stored)}：它可能不是面截面。请改用另一个 defaults.slabThickness，` +
-          '或先修正这个截面。',
+        `面截面 ${JSON.stringify(name)} 已存在，但缺少合法的 params.${SHELL_THICKNESS_PARAM}，` +
+          `当前 ${show(stored)}。请改用另一个 defaults.slabThickness，或先修正这个面截面。`,
       )
     }
     if (Math.abs(stored - thickness) > NODE_INDEX_TOLERANCE) {
       throw new Error(
-        `截面 ${JSON.stringify(name)} 的 params.${SHELL_THICKNESS_PARAM} = ${stored} m，` +
+        `面截面 ${JSON.stringify(name)} 的 params.${SHELL_THICKNESS_PARAM} = ${stored} m，` +
           `与当前面厚度 ${thickness} m 不符：名字按毫米生成，同名不同厚会让` +
           '"面 150" 实际不是 150。请改 defaults.slabThickness，或先改掉这个截面的名字。',
       )
@@ -882,8 +871,6 @@ function planSlabSection(
   }
   return createPlan({
     name,
-    kind: 'surface',
-    shape: 'rect',
     params: { [SHELL_THICKNESS_PARAM]: thickness },
   })
 }
@@ -1058,16 +1045,16 @@ export function generateFrame(
       columnPlan === undefined
         ? undefined
         : (columnPlan.id ??
-          editable.addSection(requirePlanValue(columnPlan.create, '竖向框架截面')))
+          editable.addFrameSection(requirePlanValue(columnPlan.create, '竖向框架截面')))
     const beamSectionId =
       beamPlan === undefined
         ? undefined
-        : (beamPlan.id ?? editable.addSection(requirePlanValue(beamPlan.create, '水平框架截面')))
+        : (beamPlan.id ?? editable.addFrameSection(requirePlanValue(beamPlan.create, '水平框架截面')))
     const slabSectionId =
       slabSectionPlan === undefined
         ? undefined
         : (slabSectionPlan.id ??
-          editable.addSection(requirePlanValue(slabSectionPlan.create, '面截面')))
+          editable.addSurfaceSection(requirePlanValue(slabSectionPlan.create, '面截面')))
 
     // 结点坐标表：按 grid（i, j, k）唯一，坐标相同则复用同一个 Point3 实例。
     const nodeIndex = new NodeIndex()

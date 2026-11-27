@@ -3597,7 +3597,8 @@ function surfacePlateDocument(options: PlateOptions): StructModel {
   }
   return {
     name: '方板（文档层）',
-    sections: [{ id: 1, name: `板 t=${thickness}`, shape: 'rect', params: { thickness } }],
+    frameSections: [],
+    surfaceSections: [{ id: 1, name: `板 t=${thickness}`, params: { thickness } }],
     materials: [{ id: 2, name: '钢', kind: 'steel', E, nu }],
     members,
     patterns: [{ id: 10, name: '均布压力', kind: 'live', loads }],
@@ -3977,7 +3978,8 @@ function plateDocumentWithSurfaceLoad(direction: 'global-X' | 'local-x', q: numb
   ]
   return {
     name: '方板',
-    sections: [{ id: 1, name: '板 t=100', shape: 'rect', params: { thickness: 0.1 } }],
+    frameSections: [],
+    surfaceSections: [{ id: 1, name: '板 t=100', params: { thickness: 0.1 } }],
     materials: [{ id: 2, name: '钢', kind: 'steel', E: 2.0e11, nu: 0.3 }],
     members: [
       {
@@ -4138,7 +4140,8 @@ function wallDocumentWithSurfaceLoad(
   ]
   return {
     name: '竖墙',
-    sections: [{ id: 1, name: '墙 t=200', shape: 'rect', params: { thickness: 0.2 } }],
+    frameSections: [],
+    surfaceSections: [{ id: 1, name: '墙 t=200', params: { thickness: 0.2 } }],
     materials: [{ id: 2, name: '混凝土', kind: 'concrete', E: 3.0e10, nu: 0.2 }],
     members: [
       {

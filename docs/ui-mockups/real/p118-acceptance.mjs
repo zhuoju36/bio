@@ -309,11 +309,11 @@ try {
   expect(stateProbe.status === 200, 'GET /api/state 200', String(stateProbe.status))
   const baseDocument = stateProbe.body?.projectDocument
   expect(
-    Array.isArray(baseDocument?.sections) && Array.isArray(baseDocument?.materials),
+    Array.isArray(baseDocument?.frameSections) && Array.isArray(baseDocument?.materials),
     '基准文档带截面 / 材料定义（导入只给引用 id，不编尺寸）',
   )
   const materialId = baseDocument.materials[0].id
-  const frameSectionId = baseDocument.sections[0].id
+  const frameSectionId = baseDocument.frameSections[0].id
   /**
    * 文档里当前最大的实体 id。
    *
@@ -325,7 +325,8 @@ try {
     const collections = [
       'members',
       'links',
-      'sections',
+      'frameSections',
+      'surfaceSections',
       'materials',
       'groups',
       'supports',
@@ -354,11 +355,9 @@ try {
     supports: [],
     groups: [],
     nextId: PATTERN_ID + 1,
-    sections: [
-      ...baseDocument.sections,
-      // 面截面：显式 kind='surface' 只用 thickness；shape 只是标识（不按形状算特性）。
-      { id: SLAB_SECTION_ID, name: '板 t=200', kind: 'surface', shape: 'rect', params: { thickness: 0.2 } },
-    ],
+    frameSections: [...baseDocument.frameSections],
+    // 面截面是独立集合（ADR-0045）：只有厚度，没有 kind / shape。
+    surfaceSections: [{ id: SLAB_SECTION_ID, name: '板 t=200', params: { thickness: 0.2 } }],
     patterns: [{ id: PATTERN_ID, name: '恒载', kind: 'dead', loads: [] }],
     loadCases: [
       {
@@ -873,7 +872,7 @@ try {
   const treeText = await page.locator('.bio-model-tree').first().textContent()
   expect(/面7/.test(treeText), '模型树面组显示 7 块面')
   // 树是虚拟列表：先折叠上方各组（让"面"组上移），再**展开面组**，面行才进可视区。
-  for (const key of ['materials', 'sections', 'time-functions', 'mass-sources', 'nodes', 'members', 'solids']) {
+  for (const key of ['materials', 'frame-sections', 'surface-sections', 'time-functions', 'mass-sources', 'nodes', 'members', 'solids']) {
     const header = page.locator(`[data-group-header="${key}"]`).first()
     if ((await header.count()) === 0) continue
     const text = (await header.textContent()) ?? ''

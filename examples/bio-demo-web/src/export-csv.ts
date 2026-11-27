@@ -32,7 +32,8 @@ import type {
   MaterialDef,
   Point3,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SurfaceSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 import { nodeKey } from '@zhuoju36/bio-struct-analysis'
 import type { DerivationResult } from '@zhuoju36/bio-struct-model'
@@ -613,11 +614,21 @@ function fallbackNodes(
  */
 export function modelCsv(document: ProjectDocument): string {
   const members = asRecords<DocumentMember>(document.members)
-  const sections = asRecords<SectionDef>(document.sections)
+  // 两类截面共享 id 空间（ADR-0045）：一张表里合并查找，同时记下类别。
+  const sections: { readonly section: FrameSectionDef | SurfaceSectionDef; readonly category: string }[] = [
+    ...asRecords<FrameSectionDef>(document.frameSections).map((section) => ({
+      section,
+      category: '框架',
+    })),
+    ...asRecords<SurfaceSectionDef>(document.surfaceSections).map((section) => ({
+      section,
+      category: '面',
+    })),
+  ]
   const materials = asRecords<MaterialDef>(document.materials)
   const patterns = asRecords<LoadPattern>(document.patterns)
 
-  const sectionById = new Map(sections.map((section) => [section.id, section]))
+  const sectionById = new Map(sections.map((entry) => [entry.section.id, entry]))
   const materialById = new Map(materials.map((material) => [material.id, material]))
 
   let nodeRows: (readonly unknown[])[]
@@ -641,10 +652,15 @@ export function modelCsv(document: ProjectDocument): string {
     const points = Array.isArray(member.points) ? member.points : []
     const start = points[0]
     const end = points[points.length - 1]
+    const sectionEntry =
+      member.sectionId === undefined ? undefined : sectionById.get(member.sectionId)
     memberRows.push([
       member.id,
       member.kind,
-      member.sectionId === undefined ? '' : (sectionById.get(member.sectionId)?.name ?? ''),
+      // 类别单独一列：框架构件只可能对应框架截面、面构件只可能对应面截面，
+      // 但导出表要能被 Excel 直接筛选，所以不在"截面"列里拼字符串。
+      sectionEntry?.category ?? '',
+      sectionEntry?.section.name ?? '',
       member.materialId === undefined ? '' : (materialById.get(member.materialId)?.name ?? ''),
       member.beta ?? 0,
       polylineLength(points),
@@ -674,7 +690,7 @@ export function modelCsv(document: ProjectDocument): string {
     csvSection('结点', ['编号', 'X(m)', 'Y(m)', 'Z(m)', '名称'], nodeRows),
     csvSection(
       '构件',
-      ['编号', '类型', '截面', '材料', 'β', 'L(m)', '起点', '终点'],
+      ['编号', '类型', '截面类别', '截面', '材料', 'β', 'L(m)', '起点', '终点'],
       memberRows,
     ),
     csvSection('荷载', ['样式', '构件', '类型', '分量', '数值', '单位'], loadRows),

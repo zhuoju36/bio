@@ -42,7 +42,7 @@ import type {
   Load,
   MaterialDef,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
   Support,
 } from '@zhuoju36/bio-struct-analysis'
 import { newGuid } from '@zhuoju36/bio-sdk'
@@ -72,7 +72,7 @@ const W = 10_000
 const CANTILEVER = 3
 const P = 10_000
 
-const SECTION: SectionDef = {
+const SECTION: FrameSectionDef = {
   id: 10,
   name: '300×600',
   shape: 'rect',
@@ -130,7 +130,8 @@ function baseDocument(
     codes: [],
     nextId,
     members,
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports,
