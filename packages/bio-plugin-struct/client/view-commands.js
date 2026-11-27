@@ -96,6 +96,8 @@ const ICONS = {
   labels: svg('<path d="M4 6h10l6 6-6 6H4z"/><circle cx="8" cy="12" r="1"/>'),
   supports: svg('<path d="M12 4v8M5 20l7-8 7 8M4 20h16"/>'),
   grid: svg('<path d="M4 4h16v16H4zM4 9h16M4 14h16M9 4v16M14 4v16"/>'),
+  // 「按组着色」：三个色块（颜色含义）。纯描边，与其它按钮同形。
+  colorByGroup: svg('<path d="M4 5h6v6H4zM14 5h6v6h-6zM9 13h6v6H9z"/>'),
   // 「显示/隐藏构件」：眼睛 = 显示，划线眼睛 = 隐藏，眼睛 + 四角 = 显示全部。
   // 三个图标只用 `currentColor` 描边，按钮态（禁用/勾选）由 bio-ui 管。
   hide: svg(
@@ -472,6 +474,34 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     },
   }
 
+  /**
+   * 按组着色（P7.3）：显式编组的 `attributes.color` 决定构件颜色。
+   *
+   * 与图层开关同一形态（勾选态 = 当前状态），但语义是**显示方案**而不是
+   * 图层：关闭即恢复维度默认色。只在原始模型视图生效——结果视图的色阶不该
+   * 与组色叠加（`group-color.js` 文件头）。
+   */
+  const colorByGroup = {
+    id: 'struct.view.color-by-group',
+    title: () => t('struct.view.colorByGroup'),
+    checked: () => store.colorByGroup === true,
+    tab: VIEW_TAB,
+    group: 'display',
+    groupLabel: () => t('struct.group.display'),
+    order: 18,
+    size: 'small',
+    icon: ICONS.colorByGroup,
+    run() {
+      const next = store.colorByGroup !== true
+      store.setColorByGroup?.(next)
+      return say(
+        next
+          ? t('struct.view.colorByGroup.on')
+          : t('struct.view.colorByGroup.off'),
+      )
+    },
+  }
+
   return [
     displayMode,
     loads,
@@ -482,6 +512,8 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     hideSelected,
     showSelected,
     showAll,
+    // 按组着色（order 18）：数组顺序与 order 一致，注册器按数组顺序注册。
+    colorByGroup,
     perspective,
     elevation,
     plan,

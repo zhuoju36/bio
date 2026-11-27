@@ -59,6 +59,10 @@ export const structMessages = {
     'struct.view.showLabels': '显示标签',
     'struct.view.showSupports': '显示支座',
     'struct.view.grid': '网格',
+    // 按组着色（P7.3）：标题是开关名，on/off 是提示条回执。
+    'struct.view.colorByGroup': '按组着色',
+    'struct.view.colorByGroup.on': '已按编组颜色着色（未分组构件用默认色）',
+    'struct.view.colorByGroup.off': '已恢复默认着色',
     'struct.view.perspective': '透视',
     'struct.view.elevation': '立面',
     'struct.view.plan': '平面',
@@ -156,6 +160,8 @@ export const structMessages = {
     'struct.settings.labelsHelp': '在箭头旁显示集中力数值等信息。',
     'struct.settings.supportsHelp': '在支座节点显示约束符号。',
     'struct.settings.gravityHelp': '按相对重量显示自重箭头（体积力）。',
+    'struct.settings.colorByGroupHelp':
+      '用显式编组的显示颜色给构件着色（未分组用默认色）。只在原始模型视图生效；结果视图保留自己的色阶。',
     'struct.settings.resultViewHelp': '只切换显示，不重新求解。',
 
     // ── 3D 点画：提示条 / 拒绝原因 ────────────────────────────────────
@@ -368,6 +374,9 @@ export const structMessages = {
     'struct.view.showLabels': 'Show labels', // needs-review
     'struct.view.showSupports': 'Show supports', // needs-review
     'struct.view.grid': 'Grid', // needs-review
+    'struct.view.colorByGroup': 'Color by group', // needs-review
+    'struct.view.colorByGroup.on': 'Coloring by group colors (members without a group keep the default color)', // needs-review
+    'struct.view.colorByGroup.off': 'Restored the default coloring', // needs-review
     'struct.view.perspective': 'Perspective', // needs-review
     'struct.view.elevation': 'Elevation', // needs-review
     'struct.view.plan': 'Plan', // needs-review
@@ -457,6 +466,7 @@ export const structMessages = {
     'struct.settings.labelsHelp': 'Show load magnitudes beside the arrows.', // needs-review
     'struct.settings.supportsHelp': 'Show restraint symbols at supported nodes.', // needs-review
     'struct.settings.gravityHelp': 'Show self-weight arrows (body force) by relative weight.', // needs-review
+    'struct.settings.colorByGroupHelp': 'Color members by the display color of their explicit group (ungrouped members keep the default color). Only applies to the original-model view; result views keep their own color scales.', // needs-review
     'struct.settings.resultViewHelp': 'Changes the view only; it does not re-solve.', // needs-review
 
     'struct.draw.no-snap': "No point on the work plane was snapped: move the cursor onto the grid or a member, or rotate the view", // needs-review
