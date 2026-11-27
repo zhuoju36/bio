@@ -240,6 +240,54 @@ export const workbenchMessages = {
       '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面（Ctrl+Z 一步撤销）',
     'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面',
 
+    // ── SAP2000 .s2k 导入（P7.17，ADR-0053）───────────────────────────
+    'workbench.file.importS2k': '导入 SAP2000 (.s2k)…',
+    'workbench.file.action.importS2k': '导入 SAP2000',
+    'workbench.s2k.title': '导入 SAP2000 (.s2k)',
+    'workbench.s2k.choose': '选择 .s2k 文件…',
+    'workbench.s2k.no-file': '尚未选择文件',
+    'workbench.s2k.replace-warning':
+      '注意：导入会整份替换当前模型（不合并、不追加）；该动作不是编辑命令，不产生撤销步。',
+    'workbench.s2k.hint':
+      '只接受 SAP2000 导出的文本 .s2k（单位由 CurrUnits 决定，文档一律换算为 SI 米 / N）。' +
+      '工况 / 组合 / 隔板 / 连接单元 / 索 / 腱 / 设计属性本期不导入，导入前会在预览里逐类列出。',
+    'workbench.s2k.idle': '选择 .s2k 文件后会先做一次预览。',
+    'workbench.s2k.reading': '正在读取 {name}…',
+    'workbench.s2k.uploading': '正在上传并解析（35 MB 的模型可能需要数秒）…',
+    'workbench.s2k.previewing': '正在解析并生成导入计划…',
+    'workbench.s2k.applying': '正在导入并替换模型（可能需要数秒）…',
+    'workbench.s2k.preview': '预览',
+    'workbench.s2k.confirm': '确认导入（替换当前模型）',
+    'workbench.s2k.previewed': '预览完成：确认后会整份替换当前模型（不产生撤销步）。',
+    'workbench.s2k.preview-first': '请先「预览」确认计数与警告，再确认导入。',
+    'workbench.s2k.need-file': '请先选择 .s2k 文件。',
+    'workbench.s2k.failed-unknown': '导入请求失败，但服务端没有给出原因。',
+    'workbench.s2k.locked':
+      '模型已锁定：可以预览，但「确认导入」不可用（导入会整份替换文档）。请先解锁：模型 → 编辑 → 解锁模型。',
+    'workbench.s2k.unreadable': '无法读取所选文件（浏览器没有提供 arrayBuffer）。',
+    'workbench.s2k.not-s2k': '「{name}」不是 .s2k 文件；请选择 SAP2000 导出的文本 .s2k。',
+    'workbench.s2k.empty-file': '「{name}」是空文件。',
+    'workbench.s2k.too-large': 'S2K 文件过大：{size}，上限 {max}。',
+    'workbench.s2k.file-size': '{name}（{size}）',
+    'workbench.s2k.no-dialog': '当前宿主没有对话框能力，无法导入 SAP2000。',
+    'workbench.s2k.no-document':
+      '还没有打开工作台文档：SAP2000 导入是整份替换当前模型，请先打开一个工作区。',
+    'workbench.s2k.solving-disabled': '正在计算：求解期间不能替换模型，请等它结束后再导入。',
+    'workbench.s2k.import-success':
+      '已导入 SAP2000 模型：{members} 个构件（整份替换，无撤销步）',
+    'workbench.s2k.report.counts':
+      '节点 {joints} · 框架 {frames} · 面 {areas} · 材料 {materials} · 框架截面 {frameSections} · ' +
+      '面截面 {surfaceSections} · 支座 {supports} · 荷载样式 {patterns} · 荷载 {loads} · 编组 {groups}',
+    'workbench.s2k.report.units': '单位：{units} → 文档 SI（米 / N / Pa）',
+    'workbench.s2k.report.bbox': '模型范围：{size} m',
+    'workbench.s2k.report.source': '来源：{source}',
+    'workbench.s2k.report.tables': '表：共 {total} 张，读取 {used} 张；缺少：{missing}',
+    'workbench.s2k.report.none': '无',
+    'workbench.s2k.report.warnings': '警告（{count}）',
+    'workbench.s2k.report.skipped': '未导入的数据（{count} 类）',
+    'workbench.s2k.report.examples': '；示例：{examples}',
+    'workbench.s2k.report.notes': '说明',
+
     // ── DXF 导出（P6.4，ADR-0037）─────────────────────────────────────
     'workbench.file.exportDxf': '导出 DXF…',
     'workbench.file.action.exportDxf': '导出 DXF',
@@ -2398,6 +2446,54 @@ export const workbenchMessages = {
     'workbench.dxf.import-success':
       'DXF imported: {frames} frames / {links} links / {faces} surfaces (Ctrl+Z undoes it in one step)', // needs-review
     'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links / {faces} surfaces', // needs-review
+
+    // ── SAP2000 .s2k import (P7.17, ADR-0053) ─────────────────────────
+    'workbench.file.importS2k': 'Import SAP2000 (.s2k)…', // needs-review
+    'workbench.file.action.importS2k': 'Import SAP2000', // needs-review
+    'workbench.s2k.title': 'Import SAP2000 (.s2k)', // needs-review
+    'workbench.s2k.choose': 'Choose a .s2k file…', // needs-review
+    'workbench.s2k.no-file': 'No file selected', // needs-review
+    'workbench.s2k.replace-warning':
+      'Note: importing replaces the whole current model (no merge, no append); it is not an edit command and creates no undo step.', // needs-review
+    'workbench.s2k.hint':
+      'Accepts SAP2000 text .s2k files only (units come from CurrUnits; the document is converted to SI metres / newtons). ' +
+      'Load cases, combinations, diaphragms, link elements, cables, tendons and design data are not imported; the preview lists them by category.', // needs-review
+    'workbench.s2k.idle': 'Choosing a .s2k file runs a preview first.', // needs-review
+    'workbench.s2k.reading': 'Reading {name}…', // needs-review
+    'workbench.s2k.uploading': 'Uploading and parsing (a 35 MB model may take several seconds)…', // needs-review
+    'workbench.s2k.previewing': 'Parsing and building the import plan…', // needs-review
+    'workbench.s2k.applying': 'Importing and replacing the model (may take several seconds)…', // needs-review
+    'workbench.s2k.preview': 'Preview', // needs-review
+    'workbench.s2k.confirm': 'Import (replace current model)', // needs-review
+    'workbench.s2k.previewed': 'Preview ready: confirming replaces the whole current model (no undo step).', // needs-review
+    'workbench.s2k.preview-first': 'Preview the counts and warnings before importing.', // needs-review
+    'workbench.s2k.need-file': 'Choose a .s2k file first.', // needs-review
+    'workbench.s2k.failed-unknown': 'The import request failed without a server message.', // needs-review
+    'workbench.s2k.locked':
+      'Model is locked: preview works, but "Import" is unavailable because it replaces the document. Unlock first: Model → Edit → Unlock model.', // needs-review
+    'workbench.s2k.unreadable': 'Cannot read the selected file (no arrayBuffer available).', // needs-review
+    'workbench.s2k.not-s2k': '"{name}" is not a .s2k file; choose the text .s2k exported by SAP2000.', // needs-review
+    'workbench.s2k.empty-file': '"{name}" is empty.', // needs-review
+    'workbench.s2k.too-large': 'S2K file too large: {size}, limit {max}.', // needs-review
+    'workbench.s2k.file-size': '{name} ({size})', // needs-review
+    'workbench.s2k.no-dialog': 'This host has no dialog support; SAP2000 import is unavailable.', // needs-review
+    'workbench.s2k.no-document':
+      'No workbench document is open: SAP2000 import replaces the current model, so open a workspace first.', // needs-review
+    'workbench.s2k.solving-disabled': 'A solve is running; the model cannot be replaced until it finishes.', // needs-review
+    'workbench.s2k.import-success':
+      'SAP2000 model imported: {members} members (whole-document replacement, no undo step)', // needs-review
+    'workbench.s2k.report.counts':
+      'Joints {joints} · Frames {frames} · Surfaces {areas} · Materials {materials} · Frame sections {frameSections} · ' +
+      'Surface sections {surfaceSections} · Supports {supports} · Load patterns {patterns} · Loads {loads} · Groups {groups}', // needs-review
+    'workbench.s2k.report.units': 'Units: {units} → document SI (m / N / Pa)', // needs-review
+    'workbench.s2k.report.bbox': 'Model extents: {size} m', // needs-review
+    'workbench.s2k.report.source': 'Source: {source}', // needs-review
+    'workbench.s2k.report.tables': 'Tables: {total} total, {used} read; missing: {missing}', // needs-review
+    'workbench.s2k.report.none': 'none', // needs-review
+    'workbench.s2k.report.warnings': 'Warnings ({count})', // needs-review
+    'workbench.s2k.report.skipped': 'Not imported ({count} categories)', // needs-review
+    'workbench.s2k.report.examples': '; examples: {examples}', // needs-review
+    'workbench.s2k.report.notes': 'Notes', // needs-review
 
     // ── DXF export (P6.4, ADR-0037) ───────────────────────────────────
     'workbench.file.exportDxf': 'Export DXF…', // needs-review

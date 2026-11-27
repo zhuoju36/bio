@@ -52,3 +52,4 @@
 | [0049](0049-solid-material-nonlinear-integration.md) | 实体材料非线性（J2）——材料本构 fy/H、`hex8-j2`、工况 nonlinearity、三层门禁与塑性应力结果 | 已接受（P5.2b） | 2026-11-27 |
 | [0050](0050-mirror-copy.md) | 镜像复制——反射只作用于副本、frame 交换 i/j / surface 反转角点序 / solid 拒绝、非对称截面 warning、复用 clone 核心 | 已接受（P7.11） | 2026-11-27 |
 | [0051](0051-load-on-selection-and-span-point-loads.md) | 荷载按当前选择施加、线荷载两端集度 q1/q2、跨内集中力（自动打断构件 + 节点荷载） | 已接受（P6.5/P6.6） | 2026-11-27 |
+| [0053](0053-s2k-import.md) | SAP2000 `.s2k` 导入——TABLE 文本映射、单位白名单、局部轴换算、整份替换（不压撤销点）、p142 真机验收 | 已接受（P7.17） | 2026-11-27 |

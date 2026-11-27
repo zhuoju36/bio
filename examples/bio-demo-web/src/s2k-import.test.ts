@@ -1,0 +1,1040 @@
+/**
+ * SAP2000 `.s2k` 导入（P7.17，ADR-0053）的**单元测试**。
+ *
+ * 钉住的决策点（对应设计文档 §4 的映射细则）：
+ *
+ *  1. 解析：TABLE 分段、续行 `_`、引号值、重复键保留首个、表名后缀 / 大小写
+ *     容错、非 s2k 显式失败；
+ *  2. 单位：N/mm、N/m、kN/m、kN/mm 的长度 / 力 / 面积 / 惯性矩 / 线荷载 /
+ *     面荷载 / 密度换算；不支持单位 → 422 并点名；
+ *  3. 材料 / 截面：kind 映射、密度来源（UnitMass 优先、UnitWeight 兜底）、
+ *     Pipe→ring、Box→box、SD→等效圆 + 显式特性、Nonprismatic→taper(0/1)；
+ *  4. 几何：mm→m、三角 / 四角面锚点、>4 角与退化面跳过、缺节点降级；
+ *  5. 支座：最低 member id、i 优先、同坐标合并掩码、无端点跳过；
+ *  6. 释放 / beta：12 个分量映射、机构释放跳过、PartialFix 跳过、Angle 度→弧度；
+ *  7. 荷载：结点力分量 + 合并、面荷载方向与符号、线荷载按 SAP 局部轴 ↔ 本仓库
+ *     局部轴映射（含 beta）、斜杆 / 竖杆的轴向分量整条跳过、部分长度跳过；
+ *  8. 编组：Frame/Area 建 explicit 组、Joint 不导入、GROUPS 3 不导入；
+ *  9. 缺表 / 未知表 warning、空模型 422；
+ * 10. 请求两阶段：preview 不写、apply 整份替换（新 guid / 不压撤销点）、
+ *     锁定与求解中 422、非 s2k 400。
+ *
+ * 样例 `samples/shantou.s2k` 的规模与耗时由 p142 真机验收覆盖（文件 35 MB、
+ * 不入库），这里只用内联小文件，保证 CI 不需要样例。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { newGuid } from '@zhuoju36/bio-core'
+import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
+import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
+
+import {
+  MAX_S2K_BYTES,
+  S2kParseError,
+  S2kPlanError,
+  parseS2k,
+  parseS2kRowText,
+  planS2kImport,
+  s2kImportRequest,
+  s2kTableOf,
+  unitScaleOf,
+} from './s2k-import.ts'
+import type { S2kImportResponse, S2kImportService, S2kParsed } from './s2k-import.ts'
+
+/* ───────────────────────────── 夹具 ───────────────────────────── */
+
+/** 一张表 → 文本（`rows` 为空时只写表头，用于"表存在但没行"的场景）。 */
+function table(name: string, rows: readonly string[]): string {
+  return [`TABLE:  "${name}"`, ...rows.map((row) => `   ${row}`), ''].join('\n')
+}
+
+/**
+ * 组装一份 `.s2k` 文本。
+ *
+ * `PROGRAM CONTROL` 默认 `N, mm, C`；`extra` 里的同名表会覆盖默认值（用于测试
+ * 单位缺失 / 换单位）。
+ */
+function s2kOf(
+  extra: readonly (readonly [string, readonly string[]])[],
+  options: { readonly units?: string; readonly omitProgram?: boolean } = {},
+): string {
+  const tables: (readonly [string, readonly string[]])[] = []
+  if (options.omitProgram !== true) {
+    const units = options.units ?? 'N, mm, C'
+    tables.push(['PROGRAM CONTROL', [`ProgramName=SAP2000   Version=23.0.0   CurrUnits="${units}"`]])
+  }
+  tables.push(...extra)
+  return [
+    'File C:\\models\\demo.s2k was saved on 1/1/24 at 0:00:00',
+    '',
+    ...tables.map(([name, rows]) => table(name, rows)),
+  ].join('\n')
+}
+
+function parseOrThrow(text: string): S2kParsed {
+  return parseS2k(text)
+}
+
+const MATERIAL_GENERAL = [
+  'Material=C30   Type=Concrete   Grade="GB50010 C30"',
+  'Material=Q355   Type=Steel   Grade=Q355',
+  'Material=HRB400   Type=Rebar',
+  'Material=TENDON   Type=Tendon',
+]
+const MATERIAL_BASIC = [
+  'Material=C30   UnitWeight=2.5E-05   UnitMass=2.55E-09   E1=30000   G12=12500   U12=0.2   A1=1E-05',
+  'Material=Q355   UnitWeight=7.7E-05   UnitMass=7.85E-09   E1=206000   G12=79230   U12=0.3   A1=1.2E-05',
+  'Material=HRB400   UnitWeight=7.7E-05   UnitMass=7.85E-09   E1=200000   U12=0.3   A1=1.2E-05',
+  'Material=TENDON   UnitWeight=7.7E-05   UnitMass=7.85E-09   E1=195000',
+]
+
+const SECTION_GENERAL = [
+  // Pipe：t3 = 外径、tw = 壁厚；特性用表值（权威）。
+  'SectionName=P1   Material=Q355   Shape=Pipe   t3=300   tw=10   Area=1000   TorsConst=2000000   I33=3000000   I22=4000000   AS2=400   AS3=500   S33=600000   S22=700000   Z33=800000   Z22=900000',
+  // Box/Tube：t3 = 高、t2 = 宽、tw / tf 厚度。
+  'SectionName=B1   Material=Q355   Shape=Box/Tube   t3=400   t2=200   tw=8   tf=8   Area=2000   TorsConst=4000000   I33=6000000   I22=7000000',
+  // SD Section：没有几何，只有特性。
+  'SectionName=SD1   Material=Q355   Shape="SD Section"   Area=3141.59265358979   TorsConst=1570796   I33=1570796   I22=1570796',
+  // 不支持的形状。
+  'SectionName=R1   Material=Q355   Shape=Rectangular   t3=500   t2=300',
+]
+const SECTION_NONPRISMATIC = [
+  'SectionName=NP1   Shape=Nonprismatic   Color=White',
+]
+const SECTION_NONPRISMATIC_05 = [
+  'SectionName=NP1   NumSegments=1   SegmentNum=1   StartSect=P1   EndSect=B1   LengthType=Variable   VarLength=1   EI33Var=Linear   EI22Var=Linear',
+]
+
+const JOINT_12 = [
+  'Joint=1   CoordSys=GLOBAL   CoordType=Cartesian   XorR=0   Y=0   Z=0   GlobalX=0   GlobalY=0   GlobalZ=0',
+  'Joint=2   CoordSys=GLOBAL   CoordType=Cartesian   XorR=6000   Y=0   Z=0   GlobalX=6000   GlobalY=0   GlobalZ=0',
+]
+const FRAME_1 = ['Frame=1   JointI=1   JointJ=2   IsCurved=No   Length=6000']
+const FRAME_ASSIGN = ['Frame=1   SectionType=Pipe   AutoSelect=N.A.   AnalSect=P1   DesignSect=P1   MatProp=Default']
+
+/** 最小可导入模型（材料 + 截面 + 2 节点 + 1 根梁）。 */
+function minimal(
+  extra: readonly (readonly [string, readonly string[]])[] = [],
+  options: { readonly units?: string } = {},
+): string {
+  return s2kOf(
+    [
+      ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+      ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+      ['FRAME SECTION PROPERTIES 01 - GENERAL', SECTION_GENERAL],
+      ['JOINT COORDINATES', JOINT_12],
+      ['CONNECTIVITY - FRAME', FRAME_1],
+      ['FRAME SECTION ASSIGNMENTS', FRAME_ASSIGN],
+      ...extra,
+    ],
+    options,
+  )
+}
+
+function plan(text: string) {
+  return planS2kImport(parseOrThrow(text))
+}
+
+function approx(actual: number | undefined, expected: number, label: string): void {
+  assert.ok(typeof actual === 'number' && Number.isFinite(actual), `${label} 应为有限数，实际 ${String(actual)}`)
+  const scale = Math.max(1, Math.abs(expected))
+  assert.ok(
+    Math.abs(actual - expected) <= 1e-9 * scale,
+    `${label}: 期望 ${expected}，实际 ${actual}`,
+  )
+}
+
+function failureOf(response: S2kImportResponse): {
+  readonly code: string
+  readonly message: string
+  readonly field: string
+  readonly issues: readonly { code: string; message: string }[]
+} {
+  assert.equal(response.body.ok, false, '应当是失败响应')
+  if (response.body.ok) throw new Error('unreachable')
+  return {
+    code: response.body.error.code,
+    message: response.body.error.message,
+    field: response.body.error.field,
+    issues: response.body.issues ?? [],
+  }
+}
+
+function encodeBase64(text: string): string {
+  return Buffer.from(text, 'utf8').toString('base64')
+}
+
+/* ───────────────────────────── 解析 ───────────────────────────── */
+
+test('parseS2k：TABLE 分段 + 续行 + 引号值 + 重复键保留首个 + 键名大小写容错', () => {
+  const text = s2kOf([
+    [
+      'JOINT COORDINATES',
+      [
+        'Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0 _',
+        '        GlobalX=0   GlobalY=0   GlobalZ=0',
+        'Joint="J 2"   Notes="a b   c"   Notes=ignored',
+      ],
+    ],
+  ])
+  const parsed = parseS2k(text)
+  const lower = parseS2k(text.replace('Joint=', 'joint='))
+  const tableOfJoints = parsed.tables.get('JOINT COORDINATES')
+  assert.ok(tableOfJoints !== undefined)
+  assert.equal(tableOfJoints.rows.length, 2)
+  const first = tableOfJoints.rows[0]
+  assert.ok(first !== undefined)
+  // 续行把下一行的 GlobalX 拼进同一条记录。
+  assert.equal(first.values['GlobalX'], '0')
+  assert.equal(first.values['Joint'], '1')
+  const second = tableOfJoints.rows[1]
+  assert.ok(second !== undefined)
+  // 引号值保留内部空格；重复键保留首个（Notes 不会被后一个覆盖）。
+  assert.equal(second.values['Joint'], 'J 2')
+  assert.equal(second.values['Notes'], 'a b   c')
+  // 键名大小写容错：`joint=` 也能读到同一个值。
+  const lowerTable = lower.tables.get('JOINT COORDINATES')
+  assert.ok(lowerTable !== undefined)
+  assert.equal(lowerTable.rows[0]?.values['joint'], '1')
+  assert.equal(first.line > 0, true)
+})
+
+test('parseS2k：表名归一化 + 后缀表匹配（`AREA LOADS - UNIFORM` 不会误匹配 TO FRAME）', () => {
+  const text = s2kOf([
+    ['AREA LOADS - UNIFORM TO FRAME', ['Area=1   Frame=2']],
+    ['MATERIAL PROPERTIES 01 - GENERAL', ['Material=C30   Type=Concrete']],
+  ])
+  const parsed = parseS2k(text)
+  assert.equal(parsed.tables.size, 3)
+  // 没有 `AREA LOADS - UNIFORM` 本体时，不能把 `... TO FRAME` 当成它。
+  assert.equal(s2kTableOf(parsed, 'AREA LOADS - UNIFORM'), undefined)
+  assert.ok(s2kTableOf(parsed, 'MATERIAL PROPERTIES 01') !== undefined)
+})
+
+test('parseS2kRowText：畸形 token 跳过，值可为空', () => {
+  const values = parseS2kRowText('A=1  broken  B="x y"  C=')
+  assert.deepEqual(values, { A: '1', B: 'x y', C: '' })
+})
+
+test('parseS2k：空文件 / 没有 TABLE 段 → S2kParseError（HTTP 400 的来源）', () => {
+  assert.throws(() => parseS2k('   \n\n'), (error: unknown) => error instanceof S2kParseError)
+  assert.throws(
+    () => parseS2k('hello world\nnot a table'),
+    (error: unknown) => error instanceof S2kParseError && error.code === 's2k-not-s2k',
+  )
+})
+
+/* ───────────────────────────── 单位 ───────────────────────────── */
+
+test('unitScaleOf：四种支持的单位制与温度单位不参与换算', () => {
+  const mm = unitScaleOf({ raw: 'N, mm, C', force: 'N', length: 'mm', temperature: 'C' })
+  assert.equal(mm.lengthToM, 1e-3)
+  assert.equal(mm.forceToN, 1)
+  assert.equal(mm.modulusToPa, 1e6)
+  assert.equal(mm.lineLoadToNm, 1e3)
+  assert.equal(mm.surfaceLoadToNm2, 1e6)
+  approx(mm.unitMassToKgM3, 1e12, 'UnitMass 因子')
+  approx(mm.unitWeightToNm3, 1e9, 'UnitWeight 因子')
+
+  const nPerM = unitScaleOf({ raw: 'N, m, C', force: 'N', length: 'm', temperature: 'C' })
+  assert.equal(nPerM.lengthToM, 1)
+  assert.equal(nPerM.unitMassToKgM3, 1)
+  assert.equal(nPerM.lineLoadToNm, 1)
+
+  const kNPerM = unitScaleOf({ raw: 'KN, m, C', force: 'kN', length: 'm', temperature: 'C' })
+  assert.equal(kNPerM.forceToN, 1000)
+  assert.equal(kNPerM.unitMassToKgM3, 1000)
+
+  const kNPerMm = unitScaleOf({ raw: 'kN, mm, C', force: 'kN', length: 'mm', temperature: 'C' })
+  approx(kNPerMm.unitMassToKgM3, 1e15, 'kN/mm UnitMass 因子')
+})
+
+test('unitScaleOf：单位缺失 / 不支持 → S2kPlanError 点名实际值', () => {
+  assert.throws(
+    () => unitScaleOf(undefined),
+    (error: unknown) => error instanceof S2kPlanError && error.code === 's2k-units-missing',
+  )
+  assert.throws(
+    () => unitScaleOf({ raw: 'lbf, ft, F', force: 'lbf', length: 'ft', temperature: 'F' }),
+    (error: unknown) =>
+      error instanceof S2kPlanError &&
+      error.code === 's2k-units-unsupported' &&
+      error.message.includes('lbf, ft, F'),
+  )
+})
+
+test('单位换算：N/mm 下坐标 mm→m、E N/mm²→Pa、A mm²→m²、I mm⁴→m⁴', () => {
+  const { document } = plan(minimal())
+  const material = document.materials.find((item) => item.name === 'C30')
+  assert.ok(material !== undefined)
+  approx(material.E, 30000 * 1e6, 'E')
+  approx(material.alphaT, 1e-5, 'alphaT')
+  approx(material.nu, 0.2, 'nu')
+  // UnitMass=2.55E-09（N·s²/mm / mm³）→ 2550 kg/m³。
+  approx(material.density, 2550, 'density')
+  const section = document.frameSections.find((item) => item.name === 'P1')
+  assert.ok(section !== undefined)
+  assert.equal(section.shape, 'ring')
+  approx(section.params['d'], 0.3, 'ring d')
+  approx(section.params['t'], 0.01, 'ring t')
+  approx(section.properties?.A, 1000 * 1e-6, 'A')
+  approx(section.properties?.J, 2000000 * 1e-12, 'J')
+  approx(section.properties?.Iu, 3000000 * 1e-12, 'Iu')
+  approx(section.properties?.Iv, 4000000 * 1e-12, 'Iv')
+  // SAP 3 轴 ↔ 本仓库 u 轴：AS3→Asu、AS2→Asv；S33→Wu、Z33→WplU。
+  approx(section.properties?.Asu, 500 * 1e-6, 'Asu')
+  approx(section.properties?.Asv, 400 * 1e-6, 'Asv')
+  approx(section.properties?.Wu, 600000 * 1e-9, 'Wu')
+  approx(section.properties?.WplU, 800000 * 1e-9, 'WplU')
+  const frame = document.members[0]
+  assert.ok(frame !== undefined)
+  approx(frame.points[1]?.[0], 6, '梁端 x')
+})
+
+test('单位换算：N/m 下坐标 m、E N/m²→Pa、力 N、线荷载 N/m', () => {
+  const text = s2kOf(
+    [
+      ['MATERIAL PROPERTIES 01 - GENERAL', ['Material=C30   Type=Concrete']],
+      ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', ['Material=C30   UnitMass=2550   E1=3E10   U12=0.2']],
+      ['FRAME SECTION PROPERTIES 01 - GENERAL', ['SectionName=P1   Material=C30   Shape=Pipe   t3=0.3   tw=0.01   Area=0.001   TorsConst=2E-6   I33=3E-6   I22=4E-6']],
+      ['JOINT COORDINATES', ['Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0', 'Joint=2   CoordSys=GLOBAL   XorR=6   Y=0   Z=0']],
+      ['CONNECTIVITY - FRAME', FRAME_1],
+      ['FRAME SECTION ASSIGNMENTS', FRAME_ASSIGN],
+      ['LOAD PATTERN DEFINITIONS', ['LoadPat=D   DesignType=Dead   SelfWtMult=0']],
+      ['FRAME LOADS - DISTRIBUTED', ['Frame=1   LoadPat=D   CoordSys=GLOBAL   Type=Force   Dir=Gravity   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=1000   FOverLB=1000']],
+    ],
+    { units: 'N, m, C' },
+  )
+  const { document } = plan(text)
+  const material = document.materials[0]
+  assert.ok(material !== undefined)
+  approx(material.E, 3e10, 'E')
+  approx(material.density, 2550, 'density')
+  const section = document.frameSections[0]
+  assert.ok(section !== undefined)
+  approx(section.properties?.A, 0.001, 'A')
+  const frame = document.members[0]
+  assert.ok(frame !== undefined)
+  approx(frame.points[1]?.[0], 6, '梁端 x')
+  const load = document.patterns[0]?.loads[0]
+  assert.ok(load !== undefined && load.kind === 'line')
+  // Gravity 向下：沿局部 z 为负（水平梁 local z = 全局 +Z）。
+  approx(load.q, -1000, 'line q')
+})
+
+/* ───────────────────────── 材料 / 截面 ───────────────────────── */
+
+test('材料：Steel/Concrete/Rebar/Tendon → steel/concrete/steel/steel，不猜 fy', () => {
+  const { document } = plan(minimal())
+  const byName = new Map(document.materials.map((material) => [material.name, material]))
+  assert.equal(byName.get('C30')?.kind, 'concrete')
+  assert.equal(byName.get('Q355')?.kind, 'steel')
+  assert.equal(byName.get('HRB400')?.kind, 'steel')
+  assert.equal(byName.get('TENDON')?.kind, 'steel')
+  for (const material of document.materials) {
+    assert.equal(material.fy, undefined, 'fy 不从 Grade 猜')
+    assert.equal(material.hardening, undefined)
+  }
+})
+
+test('材料：UnitMass 缺失时用 UnitWeight / g；两者都没有则不写 density', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', ['Material=M1   Type=Steel', 'Material=M2   Type=Steel']],
+    [
+      'MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES',
+      [
+        'Material=M1   UnitWeight=7.7E-05   E1=206000   U12=0.3',
+        'Material=M2   E1=206000   U12=0.3',
+      ],
+    ],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+  ])
+  const { document } = plan(text)
+  const m1 = document.materials.find((material) => material.name === 'M1')
+  const m2 = document.materials.find((material) => material.name === 'M2')
+  assert.ok(m1 !== undefined && m2 !== undefined)
+  approx(m1.density, (7.7e-5 * 1e9) / 9.80665, 'UnitWeight 折算密度')
+  assert.equal(m2.density, undefined)
+})
+
+test('材料：缺 E1 的材料跳过并给 warning，构件仍导入但没有 materialId', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', ['Material=C30   Type=Concrete']],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', ['Material=C30   U12=0.2']],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+  ])
+  const result = plan(text)
+  assert.equal(result.document.materials.length, 0)
+  assert.equal(result.document.members[0]?.materialId, undefined)
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'material-modulus-missing'))
+})
+
+test('截面：Box 的 tw≠tf → warning 且厚度按 tw（特性以表值为准）', () => {
+  const text = minimal([
+    [
+      'FRAME SECTION PROPERTIES 01 - GENERAL',
+      [
+        ...SECTION_GENERAL,
+        'SectionName=B2   Material=Q355   Shape=Box/Tube   t3=400   t2=200   tw=8   tf=14   Area=2000   TorsConst=4000000   I33=6000000   I22=7000000',
+      ],
+    ],
+  ])
+  const result = plan(text)
+  const box = result.document.frameSections.find((section) => section.name === 'B2')
+  assert.ok(box !== undefined)
+  approx(box.params['t'], 0.008, 'box t 用 tw')
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-box-thickness-mismatch'))
+})
+
+test('截面：不支持的形状跳过并 warning；SD Section 用等效圆 + 显式特性', () => {
+  const result = plan(minimal())
+  assert.equal(result.document.frameSections.some((section) => section.name === 'R1'), false)
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-shape-not-imported'))
+  const sd = result.document.frameSections.find((section) => section.name === 'SD1')
+  assert.ok(sd !== undefined)
+  assert.equal(sd.shape, 'circle')
+  approx(sd.params['d'], 0.06324555320336759, '等效圆直径（A=π×10⁻³ m² 时 d=2√(A/π)）')
+  approx(sd.properties?.A, Math.PI * 1e-3, 'SD 面积')
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-sd-display-circle'))
+})
+
+test('截面：Nonprismatic → taper 两条截面、stations 0/1、成员不写 sectionId', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['FRAME SECTION PROPERTIES 01 - GENERAL', [...SECTION_GENERAL, ...SECTION_NONPRISMATIC]],
+    ['FRAME SECTION PROPERTIES 05 - NONPRISMATIC', SECTION_NONPRISMATIC_05],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    ['FRAME SECTION ASSIGNMENTS', ['Frame=1   SectionType=Nonprismatic   AutoSelect=N.A.   AnalSect=NP1   DesignSect=NP1   MatProp=Default']],
+  ])
+  const { document } = plan(text)
+  const member = document.members[0]
+  assert.ok(member !== undefined)
+  assert.equal(member.sectionId, undefined, '有 taper 时不再写 sectionId')
+  const taper = member.taper
+  assert.ok(taper !== undefined)
+  assert.equal(taper.kind, 'linear')
+  assert.equal(taper.stations.length, 2)
+  assert.equal(taper.stations[0]?.at, 0)
+  assert.equal(taper.stations[1]?.at, 1)
+  const start = document.frameSections.find((section) => section.id === taper.stations[0]?.sectionId)
+  const end = document.frameSections.find((section) => section.id === taper.stations[1]?.sectionId)
+  assert.equal(start?.name, 'P1')
+  assert.equal(end?.name, 'B1')
+})
+
+test('截面：面截面 Thickness mm→m；异常小厚度 warning', () => {
+  const text = minimal([
+    [
+      'AREA SECTION PROPERTIES',
+      [
+        'Section=A1   Material=Q355   AreaType=Shell   Type=Shell-Thin   Thickness=120   BendThick=120',
+        'Section=A2   Material=Q355   AreaType=Shell   Type=Shell-Thin   Thickness=0.0001   BendThick=0.0001',
+      ],
+    ],
+  ])
+  const result = plan(text)
+  const a1 = result.document.surfaceSections.find((section) => section.name === 'A1')
+  const a2 = result.document.surfaceSections.find((section) => section.name === 'A2')
+  assert.ok(a1 !== undefined && a2 !== undefined)
+  approx(a1.params['thickness'], 0.12, 'A1 厚度')
+  approx(a2.params['thickness'], 1e-7, 'A2 厚度')
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'surface-thickness-tiny'))
+})
+
+test('截面：圆管壁厚 ≥ 半径 → 跳过截面（不写出能打开但算不了的文档）', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['FRAME SECTION PROPERTIES 01 - GENERAL', ['SectionName=BAD   Material=Q355   Shape=Pipe   t3=100   tw=60   Area=100   TorsConst=1   I33=1   I22=1']],
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    ['FRAME SECTION ASSIGNMENTS', ['Frame=1   SectionType=Pipe   AnalSect=BAD   MatProp=Default']],
+  ])
+  const result = plan(text)
+  assert.equal(result.document.frameSections.length, 0)
+  assert.equal(result.document.members[0]?.sectionId, undefined)
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'frame-section-invalid-geometry'))
+})
+
+/* ───────────────────────── 几何 / 支座 ───────────────────────── */
+
+test('几何：三角面与四角面按 corners 建，points 锚在 corners[0]/corners[2]', () => {
+  const text = minimal([
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=Q355   Thickness=100']],
+    [
+      'CONNECTIVITY - AREA',
+      [
+        'Area=1   NumJoints=3   Joint1=1   Joint2=2   Joint3=3',
+        'Area=2   NumJoints=4   Joint1=1   Joint2=2   Joint3=3   Joint4=4',
+      ],
+    ],
+    ['JOINT COORDINATES', [...JOINT_12, 'Joint=3   CoordSys=GLOBAL   XorR=6000   Y=4000   Z=0', 'Joint=4   CoordSys=GLOBAL   XorR=0   Y=4000   Z=0']],
+    ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A1   MatProp=Default', 'Area=2   Section=A1   MatProp=Default']],
+  ])
+  const { document } = plan(text)
+  const surfaces = document.members.filter((member) => member.kind === 'surface')
+  assert.equal(surfaces.length, 2)
+  const triangle = surfaces[0]
+  const quad = surfaces[1]
+  assert.ok(triangle !== undefined && quad !== undefined)
+  assert.equal(triangle.corners?.length, 3)
+  assert.equal(quad.corners?.length, 4)
+  assert.deepEqual(triangle.points, [triangle.corners?.[0], triangle.corners?.[2]])
+  assert.deepEqual(quad.points, [quad.corners?.[0], quad.corners?.[2]])
+  approx(quad.points[1]?.[1], 4, '四角面的对角角点 y')
+})
+
+test('几何：>4 角面、未知节点、退化面都跳过并计数', () => {
+  const text = minimal([
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=Q355   Thickness=100']],
+    [
+      'CONNECTIVITY - AREA',
+      [
+        'Area=1   NumJoints=5   Joint1=1   Joint2=2   Joint3=3   Joint4=4   Joint5=5',
+        'Area=2   NumJoints=3   Joint1=1   Joint2=999   Joint3=3',
+        'Area=3   NumJoints=3   Joint1=1   Joint2=1   Joint3=3',
+      ],
+    ],
+    ['JOINT COORDINATES', [...JOINT_12, 'Joint=3   CoordSys=GLOBAL   XorR=6000   Y=4000   Z=0', 'Joint=4   CoordSys=GLOBAL   XorR=0   Y=4000   Z=0', 'Joint=5   CoordSys=GLOBAL   XorR=-1000   Y=4000   Z=0']],
+    ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A1', 'Area=2   Section=A1', 'Area=3   Section=A1']],
+  ])
+  const result = plan(text)
+  assert.equal(result.document.members.filter((member) => member.kind === 'surface').length, 0)
+  const codes = new Set(result.report.skipped.map((group) => group.code))
+  assert.ok(codes.has('area-corner-count'))
+  assert.ok(codes.has('area-unknown-joint'))
+  assert.ok(codes.has('area-degenerate'))
+})
+
+test('支座：同坐标多节点取最低 member id（i 优先），掩码合并；无端点节点跳过', () => {
+  const text = minimal([
+    [
+      'JOINT RESTRAINT ASSIGNMENTS',
+      [
+        'Joint=1   U1=Yes   U2=Yes   U3=Yes   R1=Yes   R2=Yes   R3=Yes',
+        'Joint=J-dup   U3=Yes',
+        'Joint=J-free   U1=Yes',
+      ],
+    ],
+    // 与 joint 1 同坐标的重复节点（SAP 里很常见），以及一个没有构件连接的节点。
+    ['JOINT COORDINATES', [...JOINT_12, 'Joint=J-dup   CoordSys=GLOBAL   XorR=0   Y=0   Z=0', 'Joint=J-free   CoordSys=GLOBAL   XorR=9999   Y=0   Z=0']],
+  ])
+  const result = plan(text)
+  assert.equal(result.document.supports.length, 1, '同坐标的支座合并成一个')
+  const support = result.document.supports[0]
+  assert.ok(support !== undefined)
+  assert.deepEqual(support.target, { kind: 'member-end', member: 1, end: 'i' })
+  assert.equal(support.preset, 'custom')
+  assert.equal(support.fixed, 0b111111, '掩码按并集合并')
+  const codes = new Set(result.report.skipped.map((group) => group.code))
+  assert.ok(codes.has('support-no-member'))
+  assert.ok(result.report.warnings.some((warning) => warning.code === 'support-mask-merged'))
+})
+
+test('支座：多个构件共用节点时锚到最小 member id，且 i 端优先于 j 端', () => {
+  const text = minimal([
+    ['CONNECTIVITY - FRAME', ['Frame=2   JointI=2   JointJ=1', 'Frame=1   JointI=1   JointJ=2']],
+    ['FRAME SECTION ASSIGNMENTS', ['Frame=1   AnalSect=P1', 'Frame=2   AnalSect=P1']],
+    ['JOINT RESTRAINT ASSIGNMENTS', ['Joint=1   U1=Yes   U2=Yes   U3=Yes']],
+  ])
+  const result = plan(text)
+  const support = result.document.supports[0]
+  assert.ok(support !== undefined)
+  // Frame=2 的 j 端也在 joint 1；按"最低 member id、i 优先"应选 frame 1 的 i 端。
+  assert.deepEqual(support.target, { kind: 'member-end', member: 1, end: 'i' })
+})
+
+/* ───────────────────────── 释放 / beta ───────────────────────── */
+
+test('释放 / beta：12 个分量映射、Angle 度→弧度、AdvanceAxes 与 PartialFix warning', () => {
+  const text = minimal([
+    [
+      'FRAME RELEASE ASSIGNMENTS 1 - GENERAL',
+      [
+        'Frame=1   PI=Yes   V2I=No   V3I=No   TI=No   M2I=Yes   M3I=Yes   PJ=No   V2J=No   V3J=No   TJ=No   M2J=Yes   M3J=Yes   PartialFix=No',
+        'Frame=99   PI=Yes   PartialFix=Yes',
+      ],
+    ],
+    ['FRAME LOCAL AXES ASSIGNMENTS 1 - TYPICAL', ['Frame=1   Angle=90   AdvanceAxes=No', 'Frame=98   Angle=45   AdvanceAxes=Yes']],
+  ])
+  const result = plan(text)
+  const member = result.document.members[0]
+  assert.ok(member !== undefined)
+  approx(member.beta, Math.PI / 2, 'beta')
+  assert.deepEqual(member.releases, {
+    i: ['ux', 'ry', 'rz'],
+    j: ['ry', 'rz'],
+  })
+  const codes = new Set(result.report.warnings.map((warning) => warning.code))
+  assert.ok(codes.has('beta-advance-axes'))
+  assert.ok(codes.has('release-partial-fix'))
+})
+
+test('释放：两端同时释放同一平动 / 扭转（机构）→ 跳过释放、保留几何', () => {
+  const text = minimal([
+    [
+      'FRAME RELEASE ASSIGNMENTS 1 - GENERAL',
+      ['Frame=1   PI=Yes   PJ=Yes   M2I=Yes   M2J=Yes'],
+    ],
+  ])
+  const result = plan(text)
+  const member = result.document.members[0]
+  assert.ok(member !== undefined)
+  assert.equal(member.releases, undefined)
+  assert.ok(result.report.skipped.some((group) => group.code === 'release-mechanism'))
+})
+
+/* ───────────────────────────── 荷载 ───────────────────────────── */
+
+/** 带 6 个节点、可构造水平 / 斜 / 竖杆的骨架。 */
+const GEOMETRY_JOINTS = [
+  'Joint=1   CoordSys=GLOBAL   XorR=0   Y=0   Z=0',
+  'Joint=2   CoordSys=GLOBAL   XorR=6000   Y=0   Z=0',
+  'Joint=3   CoordSys=GLOBAL   XorR=0   Y=0   Z=3000',
+  'Joint=4   CoordSys=GLOBAL   XorR=3000   Y=0   Z=6000',
+]
+
+/** 水平（1→2）、斜（1→3）、竖（3→4）三根杆。 */
+const GEOMETRY_FRAMES = [
+  'Frame=1   JointI=1   JointJ=2   IsCurved=No',
+  'Frame=2   JointI=1   JointJ=3   IsCurved=No',
+  'Frame=3   JointI=3   JointJ=4   IsCurved=No',
+]
+const GEOMETRY_ASSIGN = [
+  'Frame=1   AnalSect=P1',
+  'Frame=2   AnalSect=P1',
+  'Frame=3   AnalSect=P1',
+]
+
+function loadModel(
+  extra: readonly (readonly [string, readonly string[]])[],
+): string {
+  return s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['FRAME SECTION PROPERTIES 01 - GENERAL', SECTION_GENERAL],
+    ['JOINT COORDINATES', GEOMETRY_JOINTS],
+    ['CONNECTIVITY - FRAME', GEOMETRY_FRAMES],
+    ['FRAME SECTION ASSIGNMENTS', GEOMETRY_ASSIGN],
+    ['LOAD PATTERN DEFINITIONS', ['LoadPat=D   DesignType=Dead   SelfWtMult=1', 'LoadPat=W   DesignType=Wind   SelfWtMult=0']],
+    ...extra,
+  ])
+}
+
+test('荷载：结点力分量换算、同节点同样式合并、无端点 / 非全局跳过', () => {
+  const text = loadModel([
+    [
+      'JOINT LOADS - FORCE',
+      [
+        'Joint=1   LoadPat=D   CoordSys=GLOBAL   F1=1000   F2=0   F3=-2000   M1=0   M2=0   M3=500',
+        'Joint=1   LoadPat=D   CoordSys=GLOBAL   F1=500   F2=0   F3=0   M1=0   M2=0   M3=0',
+        'Joint=2   LoadPat=D   CoordSys=Local   F1=1000',
+      ],
+    ],
+    ['JOINT COORDINATES', [...GEOMETRY_JOINTS, 'Joint=99   CoordSys=GLOBAL   XorR=9999   Y=0   Z=0']],
+  ])
+  const result = plan(text)
+  const loads = result.document.patterns[0]?.loads ?? []
+  assert.equal(loads.length, 1, '同节点同样式的两条结点力合并为一条')
+  const nodal = loads[0]
+  assert.ok(nodal !== undefined && nodal.kind === 'nodal')
+  assert.deepEqual(nodal.components, { fx: 1500, fz: -2000, mz: 0.5 })
+  assert.deepEqual(nodal, { kind: 'nodal', member: 1, end: 'i', components: { fx: 1500, fz: -2000, mz: 0.5 } })
+  const codes = new Set(result.report.skipped.map((group) => group.code))
+  assert.ok(codes.has('joint-load-coordsys'))
+})
+
+test('荷载：Gravity 线荷载投影到局部 z（向下为负）；斜杆 / 竖杆的轴向分量整条跳过', () => {
+  const text = loadModel([
+    [
+      'FRAME LOADS - DISTRIBUTED',
+      [
+        'Frame=1   LoadPat=D   CoordSys=GLOBAL   Type=Force   Dir=Gravity   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=10   FOverLB=20',
+        'Frame=2   LoadPat=D   CoordSys=GLOBAL   Type=Force   Dir=Gravity   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=10   FOverLB=10',
+        'Frame=3   LoadPat=D   CoordSys=GLOBAL   Type=Force   Dir=Gravity   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=10   FOverLB=10',
+      ],
+    ],
+  ])
+  const result = plan(text)
+  const loads = result.document.patterns[0]?.loads ?? []
+  assert.equal(loads.length, 1, '只有水平杆（Frame 1）能表达；竖杆 / 斜杆整条跳过')
+  const line = loads[0]
+  assert.ok(line !== undefined && line.kind === 'line')
+  assert.equal(line.member, 1)
+  assert.equal(line.direction, 'local-z')
+  approx(line.q, -10000, 'i 端集度')
+  approx(line.q2, -20000, 'j 端集度（梯形）')
+  const codes = new Set(result.report.skipped.map((group) => group.code))
+  assert.ok(codes.has('frame-load-axial'))
+})
+
+test('荷载：Local 3 / Local 2 按 SAP 局部轴映射到本仓库 local-y / local-z，并叠加 beta', () => {
+  const text = loadModel([
+    [
+      'FRAME LOADS - DISTRIBUTED',
+      [
+        // 水平杆（e1=+X）：SAP 局部 3 = −e2，beta=180 后变为 +e2（local-y 正）。
+        'Frame=1   LoadPat=W   CoordSys=Local   Type=Force   Dir=3   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=30   FOverLB=30',
+        // 斜杆（非竖直）、无 beta：SAP 局部 2 = +v → local-z 正。
+        'Frame=3   LoadPat=W   CoordSys=Local   Type=Force   Dir=2   DistType=RelDist   RelDistA=0   RelDistB=1   FOverLA=40   FOverLB=40',
+      ],
+    ],
+    ['FRAME LOCAL AXES ASSIGNMENTS 1 - TYPICAL', ['Frame=1   Angle=180   AdvanceAxes=No']],
+  ])
+  const result = plan(text)
+  const loads = result.document.patterns[1]?.loads ?? []
+  const onFrame1 = loads.find((load) => load.kind === 'line' && load.member === 1)
+  const onFrame3 = loads.find((load) => load.kind === 'line' && load.member === 3)
+  assert.ok(onFrame1 !== undefined && onFrame1.kind === 'line')
+  assert.equal(onFrame1.direction, 'local-y')
+  approx(onFrame1.q, 30000, 'beta=180 的 Local 3')
+  assert.ok(onFrame3 !== undefined && onFrame3.kind === 'line')
+  assert.equal(onFrame3.direction, 'local-z')
+  approx(onFrame3.q, 40000, 'Local 2 → local-z')
+})
+
+test('荷载：部分长度（RelDistA/B 不是 0/1）整条跳过，不静默截断', () => {
+  const text = loadModel([
+    [
+      'FRAME LOADS - DISTRIBUTED',
+      [
+        'Frame=1   LoadPat=D   CoordSys=GLOBAL   Type=Force   Dir=Gravity   DistType=RelDist   RelDistA=0.5   RelDistB=1   FOverLA=10   FOverLB=10',
+      ],
+    ],
+  ])
+  const result = plan(text)
+  assert.equal(result.document.patterns[0]?.loads.length, 0)
+  assert.ok(result.report.skipped.some((group) => group.code === 'frame-load-partial'))
+})
+
+test('荷载：面均布 Gravity → global-Z 负值；Local 3 → local-z 正值；其它方向 warning', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=C30   Thickness=100']],
+    ['JOINT COORDINATES', GEOMETRY_JOINTS],
+    ['CONNECTIVITY - AREA', ['Area=1   NumJoints=3   Joint1=1   Joint2=2   Joint3=3']],
+    ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A1   MatProp=Default']],
+    ['LOAD PATTERN DEFINITIONS', ['LoadPat=D   DesignType=Dead   SelfWtMult=0', 'LoadPat=W   DesignType=Wind   SelfWtMult=0']],
+    [
+      'AREA LOADS - UNIFORM',
+      [
+        'Area=1   LoadPat=D   CoordSys=GLOBAL   Dir=Gravity   UnifLoad=0.002',
+        'Area=1   LoadPat=W   CoordSys=Local   Dir=3   UnifLoad=0.003',
+        'Area=1   LoadPat=W   CoordSys=Global   Dir=1   UnifLoad=0.004',
+      ],
+    ],
+  ])
+  const result = plan(text)
+  const d = result.document.patterns[0]?.loads ?? []
+  const w = result.document.patterns[1]?.loads ?? []
+  assert.equal(d.length, 1)
+  const gravity = d[0]
+  assert.ok(gravity !== undefined && gravity.kind === 'surface')
+  assert.equal(gravity.direction, 'global-Z')
+  approx(gravity.q, -2000, 'Gravity 面荷载')
+  assert.equal(w.length, 1, 'Local 1（全局 1）方向不支持，跳过')
+  const local = w[0]
+  assert.ok(local !== undefined && local.kind === 'surface')
+  assert.equal(local.direction, 'local-z')
+  approx(local.q, 3000, 'Local 3 面荷载')
+  assert.ok(result.report.skipped.some((group) => group.code === 'area-load-unsupported'))
+})
+
+/* ───────────────────────── 编组 / 缺表 ───────────────────────── */
+
+test('编组：GROUPS 2 的 Frame / Area 建 explicit 组；Joint 与 GROUPS 3 不导入', () => {
+  const text = s2kOf([
+    ['MATERIAL PROPERTIES 01 - GENERAL', MATERIAL_GENERAL],
+    ['MATERIAL PROPERTIES 02 - BASIC MECHANICAL PROPERTIES', MATERIAL_BASIC],
+    ['FRAME SECTION PROPERTIES 01 - GENERAL', SECTION_GENERAL],
+    ['AREA SECTION PROPERTIES', ['Section=A1   Material=C30   Thickness=100']],
+    ['JOINT COORDINATES', GEOMETRY_JOINTS],
+    ['CONNECTIVITY - FRAME', GEOMETRY_FRAMES],
+    ['CONNECTIVITY - AREA', ['Area=1   NumJoints=3   Joint1=1   Joint2=2   Joint3=3']],
+    ['FRAME SECTION ASSIGNMENTS', GEOMETRY_ASSIGN],
+    ['AREA SECTION ASSIGNMENTS', ['Area=1   Section=A1']],
+    ['GROUPS 1 - DEFINITIONS', ['GroupName=G1   Selection=Yes', 'GroupName=G2   Selection=Yes', 'GroupName=EMPTY   Selection=Yes']],
+    [
+      'GROUPS 2 - ASSIGNMENTS',
+      [
+        'GroupName=G1   ObjectType=Frame   ObjectLabel=1',
+        'GroupName=G1   ObjectType=Area   ObjectLabel=1',
+        'GroupName=G2   ObjectType=Joint   ObjectLabel=1',
+        'GroupName=G2   ObjectType=Frame   ObjectLabel=2',
+      ],
+    ],
+    ['GROUPS 3 - MASSES AND WEIGHTS', ['GroupName=G1   Mass=1   Weight=2']],
+  ])
+  const result = plan(text)
+  const groups = result.document.groups
+  assert.equal(groups.length, 2, 'G1 / G2 有成员；EMPTY 不建空组')
+  const g1 = groups.find((group) => group.name === 'G1')
+  const g2 = groups.find((group) => group.name === 'G2')
+  assert.ok(g1 !== undefined && g2 !== undefined)
+  assert.equal(g1.membership, 'explicit')
+  assert.equal(g1.kind, 's2k')
+  const frame1 = result.document.members.find((member) => member.name === 'Frame 1')
+  const area1 = result.document.members.find((member) => member.name === 'Area 1')
+  const frame2 = result.document.members.find((member) => member.name === 'Frame 2')
+  assert.ok(frame1 !== undefined && area1 !== undefined && frame2 !== undefined)
+  assert.deepEqual(frame1.groupIds, [g1.id])
+  assert.deepEqual(area1.groupIds, [g1.id])
+  assert.deepEqual(frame2.groupIds, [g2.id])
+  const codes = new Set(result.report.skipped.map((group) => group.code))
+  assert.ok(codes.has('group-joint-not-imported'))
+  assert.ok(codes.has('group-mass-not-imported'))
+})
+
+test('缺表 / 未知表：warning 点名，不静默', () => {
+  const text = s2kOf([
+    ['JOINT COORDINATES', JOINT_12],
+    ['CONNECTIVITY - FRAME', FRAME_1],
+    ['SOME FUTURE TABLE', ['X=1']],
+  ])
+  const result = plan(text)
+  const codes = new Set(result.report.warnings.map((warning) => warning.code))
+  assert.ok(codes.has('s2k-table-missing'))
+  assert.ok(codes.has('s2k-table-unknown'))
+  assert.ok(codes.has('frame-section-assignment-missing'))
+})
+
+test('空模型（没有连通表）→ S2kPlanError s2k-nothing-to-import', () => {
+  const text = s2kOf([['JOINT COORDINATES', JOINT_12]])
+  assert.throws(
+    () => plan(text),
+    (error: unknown) => error instanceof S2kPlanError && error.code === 's2k-nothing-to-import',
+  )
+})
+
+/* ───────────────────────── 请求两阶段 ───────────────────────── */
+
+const SECTION = { id: 1, name: '300×600', shape: 'rect' as const, params: { b: 0.3, h: 0.6 } }
+const C30 = { id: 2, name: 'C30', kind: 'concrete' as const, E: 3e10 }
+
+function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  return {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '导入前的模型',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 3,
+    members: [
+      {
+        id: 1,
+        kind: 'frame',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [6, 0, 0],
+        ],
+      },
+    ],
+    frameSections: [SECTION],
+    surfaceSections: [],
+    materials: [C30],
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+    ...overrides,
+  }
+}
+
+interface Harness {
+  readonly service: S2kImportService
+  readonly current: () => ProjectDocument
+  readonly opened: () => readonly ProjectDocument[]
+}
+
+function createHarness(document: ProjectDocument = baseDocument()): Harness {
+  let current = document
+  const opened: ProjectDocument[] = []
+  return {
+    service: {
+      document: () => current,
+      open: (next) => {
+        current = next
+        opened.push(next)
+      },
+    },
+    current: () => current,
+    opened: () => opened,
+  }
+}
+
+function request(
+  payload: unknown,
+  options: {
+    readonly service?: S2kImportService
+    readonly locked?: boolean
+    readonly solving?: boolean
+  } = {},
+): Promise<S2kImportResponse> {
+  return s2kImportRequest({
+    payload,
+    ...(options.service === undefined ? {} : { service: options.service }),
+    ...(options.locked === true ? { locked: true } : {}),
+    ...(options.solving === true ? { solving: true } : {}),
+  })
+}
+
+test('请求：preview 只算不写（文档与 open 都不动），并给出 counts / units / bbox', async () => {
+  const harness = createHarness()
+  const before = harness.current()
+  const response = await request(
+    { action: 'preview', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } },
+    { service: harness.service },
+  )
+  assert.equal(response.status, 200)
+  assert.equal(response.body.ok, true)
+  if (!response.body.ok) return
+  assert.equal(response.body.action, 'preview')
+  assert.equal(response.body.applied, undefined)
+  assert.equal(response.body.report.counts.frames, 1)
+  assert.equal(response.body.report.counts.members, 1)
+  assert.equal(response.body.report.counts.materials, 4)
+  assert.equal(response.body.report.units, 'N, mm, C')
+  assert.ok(response.body.report.bbox !== undefined)
+  assert.equal(harness.opened().length, 0, 'preview 不得 open')
+  assert.equal(harness.current(), before, 'preview 不得改文档')
+})
+
+test('请求：apply 整份替换（新 guid、旧构件消失、不压撤销点、返回 session 说明）', async () => {
+  const harness = createHarness()
+  const previous = harness.current()
+  const response = await request(
+    { action: 'apply', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } },
+    { service: harness.service },
+  )
+  assert.equal(response.status, 200)
+  assert.equal(response.body.ok, true)
+  if (!response.body.ok) return
+  assert.equal(response.body.action, 'apply')
+  assert.ok(response.body.applied !== undefined)
+  assert.equal(response.body.applied.membersBefore, 1)
+  assert.equal(response.body.applied.members, 1)
+  assert.equal(harness.opened().length, 1)
+  const after = harness.current()
+  assert.notEqual(after.guid, previous.guid, '替换后必须是新文档')
+  assert.equal(after.name, 'demo')
+  assert.equal(response.body.session?.undo, 'none')
+  assert.ok(response.body.applied.guid === after.guid)
+  // 旧文档的 300×600 截面不在新文档里（证明是替换，不是合并）。
+  assert.equal(after.frameSections.some((section) => section.name === '300×600'), false)
+})
+
+test('请求：锁定 / 求解中只拦 apply（422），preview 照常', async () => {
+  const harness = createHarness()
+  const payload = { action: 'apply', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } }
+  const preview = await request(
+    { ...payload, action: 'preview' },
+    { service: harness.service, locked: true, solving: true },
+  )
+  assert.equal(preview.status, 200)
+
+  const locked = await request(payload, { service: harness.service, locked: true })
+  assert.equal(locked.status, 422)
+  assert.equal(failureOf(locked).code, 'model-locked')
+  assert.equal(harness.opened().length, 0)
+
+  const solving = await request(payload, { service: harness.service, solving: true })
+  assert.equal(solving.status, 422)
+  assert.equal(failureOf(solving).code, 'solve-in-progress')
+  assert.equal(harness.opened().length, 0)
+})
+
+test('请求：非 s2k 400、坏 base64 400、单位不支持 422、空模型 422，且都不动文档', async () => {
+  const harness = createHarness()
+  const before = harness.current()
+  const notS2k = await request(
+    { action: 'preview', file: { name: 'x.s2k', dataBase64: encodeBase64('hello world') } },
+    { service: harness.service },
+  )
+  assert.equal(notS2k.status, 400)
+  assert.equal(failureOf(notS2k).code, 's2k-not-s2k')
+
+  const badBase64 = await request(
+    { action: 'preview', file: { name: 'x.s2k', dataBase64: 'not base64!' } },
+    { service: harness.service },
+  )
+  assert.equal(badBase64.status, 400)
+
+  const units = await request(
+    {
+      action: 'preview',
+      file: { name: 'x.s2k', dataBase64: encodeBase64(minimal([], { units: 'lbf, ft, F' })) },
+    },
+    { service: harness.service },
+  )
+  assert.equal(units.status, 422)
+  assert.equal(failureOf(units).code, 's2k-units-unsupported')
+
+  const empty = await request(
+    {
+      action: 'preview',
+      file: { name: 'x.s2k', dataBase64: encodeBase64(s2kOf([['JOINT COORDINATES', JOINT_12]])) },
+    },
+    { service: harness.service },
+  )
+  assert.equal(empty.status, 422)
+  assert.equal(failureOf(empty).code, 's2k-nothing-to-import')
+
+  assert.equal(harness.current(), before)
+  assert.equal(harness.opened().length, 0)
+})
+
+test('请求：缺少工作台 / 请求体畸形 / action 未知都给可操作失败', async () => {
+  const noService = await request(
+    { action: 'preview', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } },
+  )
+  assert.equal(noService.status, 503)
+  assert.equal(failureOf(noService).code, 'capability-missing')
+
+  const badBody = await request(null)
+  assert.equal(badBody.status, 400)
+
+  const harness = createHarness()
+  const badAction = await request(
+    { action: 'merge', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } },
+    { service: harness.service },
+  )
+  assert.equal(badAction.status, 400)
+  assert.equal(failureOf(badAction).code, 's2k-action-invalid')
+})
+
+test('请求：apply 时没有打开文档 → 400 document-missing（不静默建一份）', async () => {
+  const service: S2kImportService = {
+    document: () => {
+      throw new Error('还没有打开项目文档')
+    },
+    open: () => {
+      throw new Error('不应调用 open')
+    },
+  }
+  const response = await request(
+    { action: 'apply', file: { name: 'demo.s2k', dataBase64: encodeBase64(minimal()) } },
+    { service },
+  )
+  assert.equal(response.status, 400)
+  assert.equal(failureOf(response).code, 'document-missing')
+})
+
+test('常量：64 MB 上限（样例 35 MB 必须能进）', () => {
+  assert.equal(MAX_S2K_BYTES, 64 * 1024 * 1024)
+  assert.ok(MAX_S2K_BYTES > 35 * 1024 * 1024)
+})
