@@ -1664,7 +1664,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 这里**不**把连接放进拾取批次：连接没有截面/端点手柄，拾取语义与构件
      * 不同，选择入口仍走模型树（与 P5 一致），P7.4 只补绘制与高亮。
      */
-    const rebuildLinks = () => {
+    const rebuildLinks = (highlightIds = null) => {
       clearGroup(groups.links)
       linkSegments = []
       const links = Array.isArray(store.document?.links) ? store.document.links : []
@@ -1690,7 +1690,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const colors = new Float32Array(segments.length * 6)
       const linkColors =
         groupColoring === null ? null : groupColoring.linkColors
-      const defaultColor = palette.linkSelected.color.toArray()
+      // 选中 / 编组高亮的连接直接写进**同一个顶点色批次**：1px 的叠加线在
+      // 同色深度的基础线上会被遮蔽（实测高亮层不可见），而基础批次一定渲染。
+      // 连接数量级很小（几十条），每次选择变化重建一批是廉价的。
+      const accent = new THREE.Color(0x4cc2ff).toArray()
       for (const [index, segment] of segments.entries()) {
         const offset = index * 6
         positions[offset + 0] = segment.from[0]
@@ -1699,8 +1702,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         positions[offset + 3] = segment.to[0]
         positions[offset + 4] = segment.to[1]
         positions[offset + 5] = segment.to[2]
-        const rgb =
-          linkColors !== null && linkColors.has(segment.id)
+        const highlighted = highlightIds !== null && highlightIds.has(segment.id)
+        const rgb = highlighted
+          ? accent
+          : linkColors !== null && linkColors.has(segment.id)
             ? linkColors.get(segment.id)
             : defaultLinkRgb
         for (let end = 0; end < 2; end += 1) {
@@ -1709,7 +1714,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           colors[offset + end * 3 + 2] = rgb[2]
         }
       }
-      void defaultColor
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
       geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
@@ -1722,30 +1726,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const defaultLinkRgb = new THREE.Color(0x6f8ca3).toArray()
 
     /** 选中 / 编组高亮的连接线（共享材质，逐次重建几何）。 */
-    const rebuildLinkHighlight = () => {
-      const ids = new Set()
-      for (const id of groupHighlight.links) ids.add(id)
-      if (typeof store.selectedLink === 'number' && store.selectedLink > 0) {
-        ids.add(store.selectedLink)
-      }
-      if (ids.size === 0) return
-      const positions = []
-      for (const segment of linkSegments) {
-        if (!ids.has(segment.id)) continue
-        positions.push(
-          segment.from[0], segment.from[1], segment.from[2],
-          segment.to[0], segment.to[1], segment.to[2],
-        )
-      }
-      if (positions.length === 0) return
-      const geometry = new THREE.BufferGeometry()
-      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(positions), 3))
-      const object = new THREE.LineSegments(geometry, palette.linkSelected)
-      object.renderOrder = 998
-      object.userData.linkHighlight = true
-      groups.selection.add(object)
-    }
-
     /** 编组节点成员（按坐标）→ 画点标记；与连接高亮一起进 `groups.selection`。 */
     const rebuildGroupNodeMarkers = () => {
       if (groupHighlight.nodeRefs.length === 0) return
@@ -1755,6 +1735,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }))
       const batch = buildWireSelectionNodes(nodes, palette.wireNodeSelected)
       if (batch !== null) groups.selection.add(batch)
+    }
+
+    /** 当前应高亮的连接 id：编组高亮 ∪ 视口/树里选中的那条连接。 */
+    const highlightedLinkIds = () => {
+      const ids = new Set()
+      for (const id of groupHighlight.links) ids.add(id)
+      if (typeof store.selectedLink === 'number' && store.selectedLink > 0) {
+        ids.add(store.selectedLink)
+      }
+      return ids
     }
 
     const rebuildModel = ({ fit = false } = {}) => {
@@ -3021,9 +3011,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       clearGroup(groups.selection)
       if (store.displayMode === 'wire') {
         updateWireSelection()
-        // 编组高亮（连接 / 节点）与选中连接叠在选择层；wire 路径先建成员高亮，
-        // 这里再追加，两组对象都挂在 `groups.selection` 上，一起被下一次清掉。
-        rebuildLinkHighlight()
+        // 连接高亮写回连接批次（顶点色）；节点成员另画点标记（选择层）。
+        rebuildLinks(highlightedLinkIds())
         rebuildGroupNodeMarkers()
         requestRender()
         return
@@ -3038,7 +3027,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const nodeIds = selectedNodeIdList()
       if (selectedIds.size === 0 && nodeIds.length === 0) {
         // 只选了连接 / 编组高亮时实体模式也要有可见反馈（连接线 / 节点标记）。
-        rebuildLinkHighlight()
+        rebuildLinks(highlightedLinkIds())
         rebuildGroupNodeMarkers()
         requestRender()
         return
@@ -3085,7 +3074,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 只选结点（例如框选没框到构件但框住了结点）：也给出可见的抓手。
       for (const nodeId of nodeIds) addHandle(coordsByNodeId.get(nodeId))
       selectionGlowLayer.update(mergeFatLineSegments(glowChunks))
-      rebuildLinkHighlight()
+      rebuildLinks(highlightedLinkIds())
       rebuildGroupNodeMarkers()
       requestRender()
     }
