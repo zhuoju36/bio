@@ -161,6 +161,8 @@ export function createSolidSession(options = {}) {
       response = await fetchImpl(SOLID_ENDPOINTS.status, {
         method: 'GET',
         headers: { accept: 'application/json' },
+        // 状态是"此刻"的事实：浏览器缓存住第一次的 0 体会让状态栏永远慢一拍。
+        cache: 'no-store',
       })
     } catch (error) {
       setKernel({
@@ -303,9 +305,29 @@ export function createSolidSession(options = {}) {
     state.busy = true
     emit()
     try {
+      // 清空前先问一次内核：本地 status 可能是上一次操作后的快照，期间别的入口
+      // （脚本/导入/布尔结果）可能又建了体。不刷新就只能清掉"视口知道的"几个，
+      // 状态栏会一直剩 N 体，看起来像清空失败。
+      await refreshStatus()
       const problems = []
+      // 以"本地网格 ∪ 内核 status 的体"为准：页面刷新后本地可能还没同步，
+      // 或内核里还有别的入口建出来的体——「清空三维模型」应当把它们都清掉。
+      const ids = []
+      const seen = new Set()
       for (const body of state.bodies) {
-        const disposed = await requestJson(SOLID_ENDPOINTS.dispose, { bodyId: body.bodyId })
+        const key = bodyKey(body.bodyId)
+        if (seen.has(key)) continue
+        seen.add(key)
+        ids.push(body.bodyId)
+      }
+      for (const id of state.kernel.bodyIds ?? []) {
+        const key = bodyKey(id)
+        if (seen.has(key)) continue
+        seen.add(key)
+        ids.push(id)
+      }
+      for (const id of ids) {
+        const disposed = await requestJson(SOLID_ENDPOINTS.dispose, { bodyId: id })
         if (!disposed.ok) problems.push(disposed.message)
       }
       const cleared = state.bodies.length

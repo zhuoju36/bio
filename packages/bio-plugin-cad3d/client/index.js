@@ -71,36 +71,47 @@ const STYLES = `
 }
 `
 
-/** 文件选择框：放进 DOM 才能被真机验收定位/填文件，选完立即移除。 */
-function pickStepFile(doc) {
-  return new Promise((resolve) => {
-    const input = doc.createElement('input')
-    input.type = 'file'
-    input.accept = '.step,.stp,.STEP,.STP'
-    input.className = 'bio-cad3d-file'
-    input.setAttribute('data-role', 'cad3d-step-file')
+/** 读当前已选中的文件；没有文件时返回 null（不弹选择框）。 */
+async function readSelectedFile(input) {
+  if (input === null || input === undefined || !input.files) return null
+  const file = input.files[0] ? input.files[0] : null
+  if (file === null) return null
+  try {
+    const dataBase64 = await readFileAsBase64(file)
+    return { name: file.name, dataBase64 }
+  } catch (error) {
+    return { name: file.name, error }
+  } finally {
+    // 清空 value：否则下一次选同一个文件不会触发 change。
+    input.value = ''
+  }
+}
 
-    const finish = (value) => {
-      input.remove()
-      resolve(value)
+/**
+ * 选一个 STEP 文件。
+ *
+ * `<input type=file>` 是**常驻**的隐藏元素（不是每次命令临时创建）：
+ *  - 真机上命令触发系统文件选择框；
+ *  - 真机验收可以先 `setInputFiles` 再点命令：已有文件时**直接导入**，
+ *    不依赖 headless 下 file chooser 的 cancel 行为。若没有预先选文件，
+ *    才 `click()` 打开选择框并等 change/cancel。
+ */
+function pickStepFile(doc, input) {
+  if (doc === null || input === null) {
+    return Promise.resolve({ error: new Error('当前环境没有文件选择能力') })
+  }
+  return new Promise((resolve) => {
+    const finish = (value) => resolve(value)
+    const onChange = () => {
+      input.removeEventListener('cancel', onCancel)
+      void readSelectedFile(input).then(finish)
     }
-    input.addEventListener(
-      'change',
-      () => {
-        const file = input.files && input.files[0] ? input.files[0] : null
-        if (file === null) {
-          finish(null)
-          return
-        }
-        readFileAsBase64(file).then(
-          (dataBase64) => finish({ name: file.name, dataBase64 }),
-          (error) => finish({ name: file.name, error }),
-        )
-      },
-      { once: true },
-    )
-    input.addEventListener('cancel', () => finish(null), { once: true })
-    doc.body.append(input)
+    const onCancel = () => {
+      input.removeEventListener('change', onChange)
+      finish(null)
+    }
+    input.addEventListener('change', onChange, { once: true })
+    input.addEventListener('cancel', onCancel, { once: true })
     input.click()
   })
 }
@@ -152,6 +163,17 @@ export default {
 
     const session = createSolidSession({ notify })
 
+    /** 常驻隐藏文件框；面板/插件卸载时移除。见 pickStepFile 注释。 */
+    let stepFileInput = null
+    if (doc !== null && typeof doc.createElement === 'function') {
+      stepFileInput = doc.createElement('input')
+      stepFileInput.type = 'file'
+      stepFileInput.accept = '.step,.stp,.STEP,.STP'
+      stepFileInput.className = 'bio-cad3d-file'
+      stepFileInput.setAttribute('data-role', 'cad3d-step-file')
+      doc.body.append(stepFileInput)
+    }
+
     /** 当前主屏视口（面板重挂时替换）；命令只拿这个惰性取值器。 */
     let view = null
     const panel = createSolidViewportPanel(session, {
@@ -180,7 +202,21 @@ export default {
           return { ok: true }
         },
         importStep: async () => {
-          const file = await pickStepFile(doc)
+          // 验收/脚本预先 setInputFiles 的路径：直接读，不再打开系统选择框。
+          const preselected = await readSelectedFile(stepFileInput ?? undefined)
+          if (preselected !== null) {
+            if (preselected.error !== undefined) {
+              return {
+                ok: false,
+                message:
+                  preselected.error instanceof Error
+                    ? preselected.error.message
+                    : String(preselected.error),
+              }
+            }
+            return session.importStep(preselected)
+          }
+          const file = await pickStepFile(doc, stepFileInput)
           if (file === null) return { ok: true, cancelled: true }
           if (file.error !== undefined) {
             return { ok: false, message: file.error instanceof Error ? file.error.message : String(file.error) }
@@ -246,6 +282,7 @@ export default {
       unsubscribe()
       statusHandle?.dispose?.()
       session.release()
+      stepFileInput?.remove()
       for (const dispose of disposers) dispose()
     }
   },
