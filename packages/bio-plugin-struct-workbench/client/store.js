@@ -58,6 +58,7 @@
  * 继续展示过期结论。因此 `stale` 一为真，`checks` 就清空。
  */
 
+import { announceInfo } from './announce.js'
 import { t } from './i18n.js'
 
 import {
@@ -1239,7 +1240,8 @@ export function createWorkbenchStore(options = {}) {
     // 服务端回执不是"已锁"时以服务端为准（例如另一客户端同时解锁），不假提示。
     if (result.locked !== true) return false
     try {
-      api?.notify?.(t('workbench.lock.auto-locked-notice'), 'info')
+      // 自动锁是"求解完成"的信息回执：顶部 toast（见 announce.js），不占右下角。
+      announceInfo(api, t('workbench.lock.auto-locked-notice'), targetWindow)
       api?.setStatus?.(t('workbench.lock.status-locked'))
       api?.shell?.ribbon?.refresh?.()
     } catch (error) {
@@ -2031,7 +2033,8 @@ export function createWorkbenchStore(options = {}) {
       setLocked(false)
     }
     try {
-      api?.notify?.(t('workbench.lock.auto-unlocked'), 'info')
+      // 换文档后的自动解锁同样是信息回执：顶部 toast（没有下一步）。
+      announceInfo(api, t('workbench.lock.auto-unlocked'), targetWindow)
     } catch {
       // 提示通道不可用：解锁本身已经生效。
     }

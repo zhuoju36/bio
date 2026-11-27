@@ -31,6 +31,13 @@
  * `bio:struct-lock-changed` 维护自己的 `locked` 镜像——视口**不 import 工作台**，
  * 与既有 `bio:struct-selection-changed` / `bio:document-replaced` 同一种跨包约定。
  *
+ * ## 回执走顶部 toast，失败才走右下角
+ *
+ * 手动锁定/解锁、求解后自动锁、换文档自动解锁都是"刚才那一下生效了"的回执：
+ * 没有下一步、不需要撤销。它们经 `announceInfo` 派发 `bio:struct-info`，由结构
+ * 插件用画布顶部居中的 `.bio-vtoast` 显示（见 `announce.js`）；只有服务端拒绝 /
+ * 清结果失败这类**需要用户处理**的消息仍走 `api.notify(..., 'error')`。
+ *
  * ## 一个判定函数，不散落 if
  *
  * 工作台侧所有写入口统一走 {@link canEditModel}；服务面写方法（`source.save*` /
@@ -38,6 +45,7 @@
  * 对话框也发不出写请求。视口侧对应 {@link ../bio-plugin-struct/client/lock-guard.js}。
  */
 
+import { announceInfo } from './announce.js'
 import { t } from './i18n.js'
 import { viewHasResults } from './result-presence.js'
 import { openUnlockDialog } from './unlock-dialog.js'
@@ -414,12 +422,18 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
   const windowRef =
     targetWindow ?? (typeof globalThis === 'object' ? globalThis.window : undefined)
 
-  /** 切换成功后的提示/状态栏/功能区刷新（三条都是可选宿主能力）。 */
+  /**
+   * 切换成功后的回执/状态栏/功能区刷新（三条都是可选宿主能力）。
+   *
+   * 回执走 `announceInfo`：结构插件在时是画布顶部的短 toast；它不在 / 视口
+   * 没挂载时由 `announceInfo` 退回平台通知，命令不会"静默成功"。
+   */
   const refreshAfterSwitch = (locked) => {
     try {
-      api?.notify?.(
+      announceInfo(
+        api,
         t(locked ? 'workbench.lock.locked-notice' : 'workbench.lock.unlocked-notice'),
-        'info',
+        windowRef,
       )
       api?.setStatus?.(
         t(locked ? 'workbench.lock.status-locked' : 'workbench.lock.status-unlocked'),
@@ -563,7 +577,8 @@ export function createModelLockCommand({ store, api, targetWindow } = {}) {
         return
       }
       try {
-        api?.notify?.(t('workbench.lock.results-cleared'), 'info')
+        // "结果已清空、模型已解锁"同样是信息回执：顶部 toast，不再落到右下角。
+        announceInfo(api, t('workbench.lock.results-cleared'), windowRef)
         api?.setStatus?.(t('workbench.lock.status-unlocked'))
         api?.shell?.ribbon?.refresh?.()
       } catch {
