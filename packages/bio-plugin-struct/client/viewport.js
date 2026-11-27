@@ -80,6 +80,13 @@ import {
   vertexColorsForValues,
 } from './deformation-contour.js'
 import {
+  FRAME_STRESS_COMPONENT_KEYS,
+  frameStressEndpointColors,
+  frameStressLegendTicks,
+  frameStressRange,
+  isFrameStressComponent,
+} from './frame-stress.js'
+import {
   DRAW_MODE_LIST,
   DRAW_MODES,
   DRAW_NODE_TOLERANCE,
@@ -970,6 +977,21 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * "负 / 0 / 正"三档，不写 mm（见下方 `renderLegend` 的注释）。
      */
     let modeLegend = null
+    /**
+     * 框架应力色标数据：`{ range, component, drawn, skipped }` 或 `null`。
+     *
+     * 由 `rebuildFrameStress` 从 `store.frameStress`（服务端 payload，Pa）算出；
+     * `renderLegend` 只读它——不在图例里重算范围，否则切工况/切分量时会出现
+     * "颜色已更新、刻度还是上一份"。
+     */
+    let frameStressLegend = null
+    /**
+     * 框架应力的空态 / 错误提示（一行，写进左下角 notes）。
+     *
+     * `null` = 有图可画。无数据/加载中/请求失败时**不画假云图**，只显示这一行，
+     * 与"应力为零"明确区分。
+     */
+    let frameStressMessage = null
     let pickables = []
     /**
      * 线框模式的三个批次（构件 / 节点 / 板轮廓）。
@@ -2765,6 +2787,114 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
+     * 框架应力云图：每个框架构件按**两端**分量值画一条渐变线。
+     *
+     * 数据来自 `store.frameStress`（`GET /api/struct/frame-stress` 的 payload，
+     * 单位 Pa）。颜色用与变形云图**同一套** `contourColor`：轴向走发散色阶
+     * （负蓝 / 0 中性 / 正红），剪/vm 走顺序色阶（蓝→绿→黄→红）。
+     *
+     * 只画 frame 构件（构件表里板/墙没有 i-j 端力）；隐藏构件同样不画。
+     * 缺 i/j 端值时用该构件 `peak` 兜底（变截面/部分单元被跳过），仍缺则该
+     * 构件跳过——不取范围中值伪造一条"看起来有应力"的线。
+     *
+     * 无数据 / 加载中 / 请求失败 / 没有可画构件时只写 {@link frameStressMessage}，
+     * 返回 `undefined`（画布保持干净，不画假云图）。
+     */
+    const rebuildFrameStress = () => {
+      const payload = store.frameStress
+      if (store.frameStressError !== null) {
+        frameStressMessage = t('struct.viewport.frameStress.error', {
+          message: store.frameStressError,
+        })
+        return undefined
+      }
+      if (payload === null || payload === undefined) {
+        frameStressMessage = store.frameStressLoading
+          ? t('struct.viewport.frameStress.loading')
+          : t('struct.viewport.frameStress.empty')
+        return undefined
+      }
+      const component = isFrameStressComponent(store.frameStressComponent)
+        ? store.frameStressComponent
+        : 'axial'
+      const range = frameStressRange(payload.members, component)
+      if (range === null) {
+        const skipped = Array.isArray(payload.skipped) ? payload.skipped.length : 0
+        frameStressMessage = t('struct.viewport.frameStress.no-members', { skipped })
+        return undefined
+      }
+      const byMember = new Map()
+      for (const item of Array.isArray(payload.members) ? payload.members : []) {
+        if (item !== null && typeof item === 'object' && Number.isFinite(item.member)) {
+          byMember.set(item.member, item)
+        }
+      }
+      const wire = store.displayMode === 'wire'
+      const positions = []
+      const colors = []
+      let drawn = 0
+      const hidden = hiddenMemberSet()
+      for (const member of store.geometry?.members ?? []) {
+        if (hidden.has(member.id)) continue
+        if (isPlateMember(member)) continue
+        const payloadMember = byMember.get(member.id)
+        if (payloadMember === undefined) continue
+        const endpointColors = frameStressEndpointColors(
+          payloadMember,
+          component,
+          range,
+          (value, valueRange) => contourColor(value, valueRange),
+        )
+        if (endpointColors === null) continue
+        const from = member.from
+        const to = member.to
+        if (!Array.isArray(from) || !Array.isArray(to)) continue
+        if (wire) {
+          positions.push(from[0], from[1], from[2], to[0], to[1], to[2])
+          colors.push(
+            endpointColors.start[0],
+            endpointColors.start[1],
+            endpointColors.start[2],
+            endpointColors.end[0],
+            endpointColors.end[1],
+            endpointColors.end[2],
+          )
+        } else {
+          const line = buildDeformedLine(
+            [from, to],
+            Float32Array.from([...endpointColors.start, ...endpointColors.end]),
+            palette.deformedContour,
+          )
+          if (line !== null) groups.deformed.add(line)
+        }
+        drawn += 1
+      }
+      if (drawn === 0) {
+        const skipped = Array.isArray(payload.skipped) ? payload.skipped.length : 0
+        frameStressMessage = t('struct.viewport.frameStress.no-members', { skipped })
+        return undefined
+      }
+      frameStressMessage = null
+      frameStressLegend = {
+        range,
+        component,
+        drawn,
+        skipped: Array.isArray(payload.skipped) ? payload.skipped.length : 0,
+      }
+      if (!wire) return undefined
+      return {
+        wire: {
+          positions: Float32Array.from(positions),
+          colors: Float32Array.from(colors),
+          fillPositions: new Float32Array(0),
+          fillColors: new Float32Array(0),
+          nodePositions: new Float32Array(0),
+          nodeColors: new Float32Array(0),
+        },
+      }
+    }
+
+    /**
      * 内力图（弯矩 / 剪力 / 轴力 / 扭矩）。
      *
      * 视图 → 分量 / 平面 / 符号只有一份口径（`loads.js` 的
@@ -2898,6 +3028,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 色标数据每次结果重建都先清空：当前视图不是变形/振型时不能留下上一份范围。
       deformationLegend = null
       modeLegend = null
+      frameStressLegend = null
+      frameStressMessage = null
       const caseResult = store.activeCase()
       // 时程工况没有 `cases` 条目：它的位移在 `timeHistories[工况]` 的第
       // `resultStep` 帧。合成一个只带 displacements 的临时对象给变形图用，
@@ -2932,6 +3064,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         // 无结果也允许切视图（Ribbon 不禁用）：不画空场景，也不再显示
         // 「暂无结果」提示（用户要求结果视图的黄色说明全部移出界面）。
         cloudValues = null
+        if (store.resultView === 'frameStress') {
+          // 框架应力是唯一需要**显式说明为什么没有图**的视图：它按工况现取
+          // payload，用户可能刚点开就看到空白。错误优先于空态。
+          frameStressMessage =
+            store.frameStressError !== null
+              ? t('struct.viewport.frameStress.error', { message: store.frameStressError })
+              : t('struct.viewport.frameStress.empty')
+        }
       } else if (store.resultView === 'deformation') {
         // 放在 `caseResult === null` 之前：时程工况本来就没有 `cases` 条目，
         // 但它有逐帧位移，必须照样画变形图。
@@ -2942,11 +3082,20 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       } else if (caseResult === null) {
         // 有结果、但当前工况不在结果里：不画上一工况的图，也不显示提示。
         cloudValues = null
+        if (store.resultView === 'frameStress') {
+          frameStressMessage =
+            store.frameStressError !== null
+              ? t('struct.viewport.frameStress.error', { message: store.frameStressError })
+              : t('struct.viewport.frameStress.empty')
+        }
       } else if (L.isForceView(store.resultView)) {
         const built = rebuildInternalForces(caseResult, store.resultView)
         wireFrame = built?.wire ?? null
       } else if (store.resultView === 'stress') {
         cloudValues = readCloudValues()
+      } else if (store.resultView === 'frameStress') {
+        const built = rebuildFrameStress()
+        wireFrame = built?.wire ?? null
       }
 
       // 线框模式：所有结果图元写进同一对可复用对象；实体模式仍逐构件建。
@@ -3408,6 +3557,18 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ],
           gradient: legendGradientCss({ min: cloudValues.min, max: cloudValues.max }),
         })
+      } else if (store.resultView === 'frameStress' && frameStressLegend !== null) {
+        // 色标标题写明**当前分量**与单位（MPa；payload 是 Pa）。刻度 3 位有效数字，
+        // 与 `frame-stress.js` 的纯函数同源（验收脚本可独立复算）。
+        const { range, component } = frameStressLegend
+        paintColorbar({
+          title: t('struct.viewport.frameStress.title', {
+            component: t(FRAME_STRESS_COMPONENT_KEYS[component]),
+          }),
+          ticks: frameStressLegendTicks(range, component),
+          gradient: legendGradientCss(range),
+          note: range.degenerate ? t('struct.viewport.frameStress.degenerate') : '',
+        })
       } else {
         colorbar.style.display = 'none'
       }
@@ -3417,6 +3578,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       notices.textContent = ''
       const lines = []
       if (store.documentError !== null && store.showLoads) lines.push(`荷载/截面数据：${store.documentError}`)
+      if (frameStressMessage !== null) lines.push(frameStressMessage)
       for (const line of notes.model) lines.push(String(line))
       for (const line of notes.loads) lines.push(String(line))
       // 最多显示 4 条：多了会盖住模型，完整信息在控制台/报告里。
@@ -6110,6 +6272,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       showGravity: undefined,
       resultView: undefined,
       deformationContour: undefined,
+      frameStress: undefined,
+      frameStressComponent: undefined,
+      frameStressError: undefined,
+      frameStressLoading: undefined,
       modal: undefined,
       buckling: undefined,
       modeOrder: undefined,
@@ -6160,6 +6326,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       // 变形着色模式只影响变形视图，但切换后必须重算顶点色与色标；
       // 不重建模型（10 万构件的线框与模式无关）。
       const contourChanged = store.deformationContour !== last.deformationContour
+      // 框架应力 payload / 分量：到达、换分量、清空都要重画结果层与色标。
+      const frameStressChanged =
+        store.frameStress !== last.frameStress ||
+        store.frameStressComponent !== last.frameStressComponent ||
+        store.frameStressError !== last.frameStressError ||
+        store.frameStressLoading !== last.frameStressLoading
       // 模态数据可能晚于求解结果到达（`/api/struct/state` 快照），也可能在
       // 新求解里被清空；阶次只影响振型视图。三者都要触发结果重建。
       const modalChanged = store.modal !== last.modal
@@ -6199,6 +6371,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         showGrid: store.showGrid,
         resultView: store.resultView,
         deformationContour: store.deformationContour,
+        frameStress: store.frameStress,
+        frameStressComponent: store.frameStressComponent,
+        frameStressError: store.frameStressError,
+        frameStressLoading: store.frameStressLoading,
         modal: store.modal,
         buckling: store.buckling,
         modeOrder: store.modeOrder,
@@ -6255,6 +6431,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             scaleChanged ||
             viewChanged ||
             contourChanged ||
+            frameStressChanged ||
             modalChanged ||
             bucklingChanged ||
             modeOrderChanged ||

@@ -15,6 +15,10 @@
  * 不显示支座，保留网格与坐标轴。
  */
 import { isContourMode } from './deformation-contour.js'
+import {
+  DEFAULT_FRAME_STRESS_COMPONENT,
+  isFrameStressComponent,
+} from './frame-stress.js'
 import { isDeformationScaleMode } from './deformation-scale.js'
 import { installDerivedWarnings } from './link.js'
 import { installLockMirror } from './lock-guard.js'
@@ -183,6 +187,30 @@ function sameIdList(left, right) {
 const openInFlight = new Map()
 
 /**
+ * 框架应力请求的**在飞去重**表：`workspaceId|caseName → 那次请求的 promise`。
+ *
+ * 切换视图、切换分量、切换工况都会调 `ensureFrameStress()`；同一份
+ * (工作区, 工况) 同时只允许一条请求。完成后立即删除——它不是在缓存结果，
+ * 结果落在 `store.frameStress`。
+ *
+ * @type {Map<string, Promise<boolean>>}
+ */
+const frameStressInFlight = new Map()
+
+/**
+ * 框架应力请求的**代号**：每次清空（换工况 / 换结果 / 换工作区）自增。
+ *
+ * 只靠 `workspaceId|caseName` 去重会漏掉"同一工况换了一份新结果"：旧请求还在
+ * 飞、新结果已经落地，新调用会拿到旧 promise，旧响应又因引用不一致被丢弃，
+ * 于是永远没有数据。把代号编进 key，旧请求就与新上下文彻底分开。
+ */
+let frameStressGeneration = 0
+
+function frameStressKey(workspaceId, caseName) {
+  return `${String(workspaceId)}|${String(caseName)}|${frameStressGeneration}`
+}
+
+/**
  * 「切到需要结果的视图但没有可用结果」的提示出口。
  *
  * 默认空实现：Node 测试 / 没有视口的宿主里，切视图本身仍然生效，只是没有
@@ -319,6 +347,20 @@ export const store = {
    * 却被勾选的变形视图），与「尚未求解」的事实矛盾。
    */
   resultView: 'none',
+  /**
+   * 框架应力云图的服务端 payload（`GET /api/struct/frame-stress` 的 200 响应）。
+   *
+   * `null` = 尚未读取 / 当前工况没有可用的框架应力数据；**不是**"应力为零"。
+   * 切换工况、换求解结果、换工作区都会清空——旧工况的分量贴到新工况上比
+   * 不画更危险（ADR-0017 §一 的过期结果口径）。
+   */
+  frameStress: null,
+  /** 框架应力当前分量（白名单见 `frame-stress.js`；默认轴向）。 */
+  frameStressComponent: DEFAULT_FRAME_STRESS_COMPONENT,
+  /** 框架应力读取失败的可读原因；`null` = 没有错误。 */
+  frameStressError: null,
+  /** 框架应力请求是否在飞（视口显示"正在读取"，而不是空白画布）。 */
+  frameStressLoading: false,
   /**
    * 模态分析结果（`/api/solve` 或 `/api/struct/state` 的 `modal`，已由
    * `normalizeModal` 收敛）。`null` = 当前结果没有模态数据。
@@ -501,6 +543,7 @@ export const store = {
     this.buckling = null
     this.modeOrder = 1
     this.resultStep = 1
+    this.clearFrameStress()
     this.geometry = null
     this.inactiveMemberIds = []
     // 换工作区清空隐藏集合：构件 id 只在文档内唯一，沿用上一个模型的隐藏
@@ -656,6 +699,7 @@ export const store = {
       this.modal = null
       this.buckling = null
       this.resultStep = 1
+      this.clearFrameStress()
       this.setStatus(
         hadResult
           ? '模型已修改：结果已失效，按 F5 重新求解'
@@ -833,6 +877,122 @@ export const store = {
     this.caseName = name
     // 换工况回到第 1 步：上一工况的帧号在时程历史里可能根本不存在。
     this.resultStep = 1
+    // 框架应力按工况取数：旧工况的分量贴到新工况上比不画更危险。
+    this.clearFrameStress()
+    if (this.resultView === 'frameStress') void this.ensureFrameStress()
+    this.emit()
+  },
+
+  /**
+   * 清空框架应力数据 / 错误 / 在飞标记（**不 emit**；调用方随后自己 emit）。
+   *
+   * 不取消底层 fetch：响应回来时 `ensureFrameStress` 会按
+   * workspace/case/solution 三个引用核对，对不上就丢弃。
+   */
+  clearFrameStress() {
+    this.frameStress = null
+    this.frameStressError = null
+    this.frameStressLoading = false
+    frameStressGeneration += 1
+  },
+
+  /**
+   * 确保当前工况的框架应力已落地。
+   *
+   * 触发条件：视图是 `frameStress` 且 `frameStress.caseName !== caseName`。
+   * 同一 (工作区, 工况) 的并发调用共享一条请求（`frameStressInFlight`）；
+   * **失败不抛**——写 `frameStressError` 并 emit，由视口显示一行可读提示。
+   *
+   * @returns {Promise<boolean>} 是否拿到了有效 payload（视图/工况不满足时 false）
+   */
+  async ensureFrameStress() {
+    if (this.resultView !== 'frameStress') return false
+    const caseName = this.caseName
+    if (typeof caseName !== 'string' || caseName === '') return false
+    if (this.frameStress !== null && this.frameStress.caseName === caseName) return false
+    const key = frameStressKey(this.workspaceId, caseName)
+    const existing = frameStressInFlight.get(key)
+    if (existing !== undefined) return existing
+    const workspaceId = this.workspaceId
+    const solution = this.solution
+    const generation = frameStressGeneration
+    /** 响应是否仍对应发起请求时的上下文（工作区/工况/结果/代号四者都不能变）。 */
+    const current = () =>
+      frameStressGeneration === generation &&
+      this.workspaceId === workspaceId &&
+      this.caseName === caseName &&
+      this.solution === solution
+    const request = (async () => {
+      this.frameStressLoading = true
+      this.frameStressError = null
+      this.emit()
+      try {
+        let response
+        try {
+          response = await fetch(
+            `/api/struct/frame-stress?case=${encodeURIComponent(caseName)}`,
+            { headers: { accept: 'application/json' } },
+          )
+        } catch (error) {
+          throw new Error(
+            `网络请求失败：${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+        let payload = null
+        try {
+          payload = await response.json()
+        } catch {
+          payload = null
+        }
+        if (!current()) return false
+        if (!response.ok || payload === null || typeof payload !== 'object' || payload.ok !== true) {
+          const message =
+            payload !== null && typeof payload === 'object' && payload.error !== null &&
+            typeof payload.error === 'object' && typeof payload.error.message === 'string'
+              ? payload.error.message
+              : `HTTP ${response.status}`
+          throw new Error(message)
+        }
+        if (!Array.isArray(payload.members)) {
+          throw new Error('框架应力响应缺少 members 数组（服务端契约不完整）')
+        }
+        this.frameStress = {
+          caseName: typeof payload.caseName === 'string' ? payload.caseName : caseName,
+          units: 'Pa',
+          members: payload.members,
+          skipped: Array.isArray(payload.skipped) ? payload.skipped : [],
+          notes: Array.isArray(payload.notes) ? payload.notes : [],
+        }
+        this.frameStressError = null
+        return true
+      } catch (error) {
+        if (!current()) return false
+        this.frameStress = null
+        this.frameStressError = error instanceof Error ? error.message : String(error)
+        return false
+      } finally {
+        frameStressInFlight.delete(key)
+        if (current()) {
+          this.frameStressLoading = false
+          this.emit()
+        }
+      }
+    })()
+    frameStressInFlight.set(key, request)
+    return request
+  },
+
+  /**
+   * 切换框架应力的分量。非法值直接忽略，同一值不 emit——下拉与脚本可能都调它。
+   *
+   * 只改显示分量，不重新请求：四个分量来自**同一份** payload。
+   *
+   * @param {string} value `axial` / `shearY` / `shearZ` / `vonMises`
+   */
+  setFrameStressComponent(value) {
+    if (!isFrameStressComponent(value)) return
+    if (this.frameStressComponent === value) return
+    this.frameStressComponent = value
     this.emit()
   },
 
@@ -973,6 +1133,9 @@ export const store = {
   setResultView(view) {
     if (!VIEWS.has(view)) return
     this.resultView = view
+    // 框架应力按工况现取（读 `/api/struct/frame-stress`）。请求在后台跑，
+    // 失败写 `frameStressError`；视图切换本身仍然同步生效（与其它视图一致）。
+    if (view === 'frameStress') void this.ensureFrameStress()
     if (resultViewNeedsSolution(view) && !this.hasAvailableResult(view)) {
       try {
         resultNotice(t('struct.result.need-solve'))
@@ -1001,6 +1164,11 @@ export const store = {
   hasAvailableResult(view = this.resultView) {
     if (view === 'none') return true
     if (view === 'mode') return modeCount(this.modal) > 0
+    if (view === 'frameStress') {
+      // 与 deformation 同判据的**静力部分**：框架应力只来自 `cases` 里的
+      // 静力结果/组合；时程（`timeHistories`）与模态没有端力，不能算"可用"。
+      return this.solution !== null && this.activeCase() !== null
+    }
     if (view === 'deformation') {
       // 时程工况没有 `cases` 条目（结果在 `timeHistories`），只看 activeCase
       // 会把「有时程结果却提示去求解」写进提示条。
@@ -1424,6 +1592,8 @@ export function applySolutionPayload(payload) {
   if (!isRecord(payload) || !Array.isArray(payload.cases)) return false
   const previousCase = store.caseName
   store.solution = payload
+  // 新结果 = 旧工况的框架应力不再有效（端点力、构件映射都可能变了）。
+  store.clearFrameStress()
   // 与求解响应的落地口径一致：整份替换模态数据，新结果没有 modal 就清空。
   store.setModal(payload.modal)
   store.setBuckling(payload.buckling)
@@ -1506,6 +1676,7 @@ export function applyResultsCleared(detail) {
   // 模态阶次 / 时程步回到第 1：下一份结果到来时不该沿用上一份的选择。
   store.modeOrder = 1
   store.resultStep = 1
+  store.clearFrameStress()
   store.resultView = 'none'
   store.setStatus(cleared > 0 ? `结果已清空（${cleared} 条工况）：尚未求解` : '结果已清空：尚未求解')
   store.emit()
