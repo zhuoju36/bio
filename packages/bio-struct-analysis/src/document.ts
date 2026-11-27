@@ -176,6 +176,88 @@ export function nodeKey(point: Point3, tolerance: number = NODE_SNAP_TOLERANCE):
 }
 
 /**
+ * 把一个坐标按 {@link nodeKey} 的同一套容差**量化到网格**（P7.4，`Group.nodeRefs`）。
+ *
+ * ## 为什么必须量化
+ *
+ * 编组的节点引用按**坐标**保存（文档层没有结点实体，见 `ProjectDocument.isolatedNodes`
+ * 的技术债说明）。坐标是浮点数，同一物理结点经不同路径算出来可能是
+ * `0.30000000000000004` 与 `0.3` 这种差一位尾数的值。若原样写进文档：
+ *
+ *  - 同一输入两次写入会得到逐位不同的 JSON，撤销记账 / 快照比较 / diff 把
+ *    "等价的引用"看成改动过；
+ *  - 派生结点合并用 {@link nodeKey} 的容差，而引用比较若用严格相等，就会出现
+ *    "派生认为同一结点、引用却认为不是"的分裂结论（这正是 `nodeKey` 注释里
+ *    说过的坑）。
+ *
+ * 所以写入路径先量化再比较。量化后的坐标**本身**就是文档里的规范值——读回时
+ * 不需要再变换一次（幂等：对已量化的点再量化得到同一个点，因为
+ * `round(round(x/δ)·δ / δ) = round(x/δ)` 在 δ 为正数且 `round(x/δ)` 为整数时成立；
+ * 浮点乘法/除法的尾差由同一容差吸收）。
+ *
+ * -0 会被归一成 +0：JSON 把 `-0` 写成 `0`，但 JS 的 `Object.is(-0, 0)` 是假，
+ * 不归一会让"读回来再写回去"看似变了。
+ */
+export function quantizeNodePoint(
+  point: Point3,
+  tolerance: number = NODE_SNAP_TOLERANCE,
+): Point3 {
+  if (!Number.isFinite(tolerance) || tolerance <= 0) {
+    throw new Error(`结点合并容差必须是正数，实际 ${String(tolerance)}`)
+  }
+  const quantize = (value: number): number => {
+    const stepped = Math.round(value / tolerance) * tolerance
+    // `stepped === 0` 同时覆盖 +0 与 -0；`Object.is` 只在需要区分时才有意义，
+    // 这里明确把 -0 归一成 0（见函数注释）。
+    return stepped === 0 ? 0 : stepped
+  }
+  return [quantize(point[0]), quantize(point[1]), quantize(point[2])]
+}
+
+/**
+ * 规范化一组节点引用（`Group.nodeRefs` 的写入路径）：量化 → 去重 → 按 (x,y,z)
+ * 字典序排序。
+ *
+ * 排序是**坐标字典序**而不是 `nodeKey` 字符串序：字符串序按量化后的整数排序，
+ * 负数与小数的字典序与几何顺序无关（`-1` 会排在 `0` 后面），界面与 diff 里
+ * 看不出"从小到大"。坐标字典序让同一组引用在任何环境下只有一种数组顺序。
+ *
+ * 每一项都必须是 3 个有限数——把畸形项原样写进文档会让校验器只能报
+ * `group-node-refs-invalid`，而写入方本可以立刻给出可操作错误。
+ *
+ * @throws 某一项不是 3 个有限数时抛出（消息含下标与值）。
+ */
+export function normalizeNodeRefs(
+  points: readonly Point3[],
+  tolerance: number = NODE_SNAP_TOLERANCE,
+): readonly Point3[] {
+  if (!Array.isArray(points)) {
+    throw new Error(`节点引用必须是坐标数组（group.nodeRefs），实际 ${typeof points}。`)
+  }
+  const byKey = new Map<string, Point3>()
+  for (const [index, point] of points.entries()) {
+    if (
+      !Array.isArray(point) ||
+      point.length !== 3 ||
+      point.some((value) => typeof value !== 'number' || !Number.isFinite(value))
+    ) {
+      throw new Error(
+        `节点引用 nodeRefs[${index}] 不是 3 个有限数（米）；` +
+          '结点按坐标引用，坐标必须能落到一个真实位置。',
+      )
+    }
+    // 上面的形状检查已经确认是 3 个有限数；收窄成元组只为让类型层也是
+    // `Point3`（`Array.isArray` 会把元组收窄成 `any[]`）。
+    const tuple: Point3 = [point[0], point[1], point[2]]
+    const quantized = quantizeNodePoint(tuple, tolerance)
+    byKey.set(nodeKey(quantized, tolerance), quantized)
+  }
+  return [...byKey.values()].sort(
+    (left, right) => left[0] - right[0] || left[1] - right[1] || left[2] - right[2],
+  )
+}
+
+/**
  * 构件种类：**按几何维度**，不是行业角色（ADR-0028）。
  *
  *  | 值 | 中文 | 默认派生 |
@@ -1887,6 +1969,31 @@ export interface DocumentLink {
    * （内核报 `MATRIX_SINGULAR`）——这正是"`k = 0` = 不连接"的直接后果。
    */
   readonly stiffness: SixDof
+  /**
+   * 该连接所属的**通用编组**（`Group.membership === 'explicit'`）id 列表（P7.4）。
+   *
+   * ## 与构件同构，挂在**对象侧**
+   *
+   * 成员关系的单一真相源仍然是对象自身（ADR-0035 D2）：连接被删除时这一份
+   * 引用随之消失，不需要任何"从组里清 id"的级联；删组时由 store 在同一条命令
+   * 里把所有连接的该组去掉（校验再兜底报 `link-group-missing`）。若改成
+   * `Group.linkIds`，删连接 / 删组两条路径就都要维护镜像，任何一处漏改都会让
+   * "组里有几条连接"与"连接属于哪个组"永久分叉。
+   *
+   * ## 规范化与约束
+   *
+   * 写入时去重、升序、空数组合并成省略字段（与 `DocumentMember.groupIds` 同
+   * 一口径，否则同一模型有两种逐位不同的 JSON）。引用的组必须存在且
+   * `membership: 'explicit'`——把连接挂到 `resolved` 组上会让"成员到底存在
+   * 哪里"出现两种解释。省略 = 不属于任何通用编组（旧文档逐位不变）。
+   *
+   * ## 边界：不参与施工阶段
+   *
+   * 连接不是可激活的单元：施工阶段按组展开只可能激活构件（ADR-0036）。
+   * 含连接的组被 `activateGroups` / `deactivateGroups` 引用时，校验与派生都
+   * **显式拒绝**并点名组与成员类型计数，而不是静默忽略这些连接。
+   */
+  readonly groupIds?: readonly number[]
 }
 
 /**
@@ -3596,6 +3703,44 @@ export interface Group {
    * 标签（不要求注册特化种类），不能被 `resolve()` 派生。
    */
   readonly membership?: GroupMembership
+  /**
+   * 编组的**节点成员**：按坐标引用的结点列表（P7.4）。
+   *
+   * ## 为什么成员单一真相源在这里要开一个例外
+   *
+   * ADR-0035 D2 规定成员关系只存在对象侧（`DocumentMember.groupIds` /
+   * `DocumentLink.groupIds`）。但**文档层没有结点实体**：结点是构件控制点 /
+   * 板墙角点 / 体块顶点 / Link 端点按 {@link nodeKey} 合并出来的**派生产物**
+   * （`ProjectDocument.isolatedNodes` 只是绘图锚点，也没有持久 id）。派生结点
+   * 的 id 只是"本次视图里的顺序号"，写进文档会在增删构件后指向另一个结点。
+   *
+   * 因此节点成员只能**按坐标引用**，而坐标只能存在组这一侧——这是对"成员单一
+   * 真相源在对象侧"的**显式例外**，不是遗忘：它的代价是几何改动后引用可能悬空，
+   * 所以悬空只报 warning（`group-node-ref-dangling`），不挡文档打开。架构级正解
+   * 是结点实体化（`nodes` + 构件 `nodeIds` 引用），另立 ADR，本轮不做。
+   *
+   * ## 规范化
+   *
+   * 写入路径（store / 服务端）必须先经 {@link normalizeNodeRefs}：按
+   * {@link nodeKey} 容差量化到网格、按 `nodeKey` 去重、按 (x,y,z) 字典序排序。
+   * 这样同一组坐标只有一种逐位表示（撤销记账 / 快照比较 / diff 不会把等价值
+   * 看成改动）。空数组合并成省略字段；省略 = 没有节点成员（旧文档逐位不变）。
+   *
+   * ## 约束
+   *
+   * - 只允许出现在 `membership: 'explicit'` 的组上（resolved 组的成员由特化
+   *   规则派生，不允许再有第二套显式成员来源）；
+   * - 每项必须是 3 个有限数（坐标可以为 0，负坐标也合法）；
+   * - 派生结点集合与 `isolatedNodes` 里都找不到该坐标时是 **warning**
+   *   （`group-node-ref-dangling`），不是 error：几何改了不该让文档打不开；
+   *   组面板显示"节点 N（其中 M 悬空）"。
+   *
+   * ## 边界：不参与施工阶段 / 按组赋值
+   *
+   * 结点不是可激活的单元，也没有可批量赋值的属性。含 `nodeRefs` 的组被施工
+   * 阶段引用时显式拒绝；按组批量赋值把节点计入 `skipped` 并说明原因。
+   */
+  readonly nodeRefs?: readonly Point3[]
   /** 特化自己的属性；核心只负责存与显示。 */
   readonly attributes: Readonly<Record<string, JsonValue>>
 }

@@ -2053,6 +2053,117 @@ function checkRigidLinks(
 }
 
 /**
+ * 校验编组的**节点成员**（`Group.nodeRefs`，P7.4）。
+ *
+ * 结点在文档层没有实体，节点成员按坐标引用（见 `Group.nodeRefs` 与 ADR-0042）。
+ * 口径：
+ *
+ * | 问题 | 级别 | 理由 |
+ * |---|---|---|
+ * | 不是坐标数组 / 某项不是 3 个有限数 | error | 无法定位到任何结点 |
+ * | 两项按 `nodeKey` 落在同一结点（重复引用） | error | 集合语义，重复会让"节点数"数两次 |
+ * | 未按 (x,y,z) 字典序排列 | error | 写入路径会归一，非规范顺序让等价组出现两种 JSON |
+ * | 挂在 `resolved` 组上 | error | resolved 组的成员由特化规则派生，不能有第二套显式来源 |
+ * | 派生结点 / 孤立结点里找不到 | **warning** | 几何改了不该让文档打不开；面板显示"其中 M 悬空" |
+ *
+ * 全部"报问题并继续"：条目来自手改 JSON 时可能是 `null` / 字符串，
+ * 校验器不能抛 TypeError（AGENTS §3）。
+ *
+ * @param group 分组（只读；用于取 id / name 与 nodeRefs）
+ * @param membership 已读出的 membership 原值（缺省 / 非法都要能判）
+ * @param derivedNodeKeys 文档几何锚点 + 孤立结点的 `nodeKey` 集合
+ */
+function checkGroupNodeRefs(
+  group: Group,
+  membership: unknown,
+  derivedNodeKeys: ReadonlySet<string>,
+  add: AddIssue,
+): void {
+  const label = `编组 ${formatScalar(group.id)}（${formatScalar(group.name)}）`
+  if (membership !== 'explicit') {
+    add(
+      'group-node-refs-not-explicit',
+      `${label} 带有 nodeRefs（节点成员），但它的 membership=${describeValue(membership)}` +
+        '（缺省 = resolved，成员由特化规则派生）。节点成员只允许出现在 membership: explicit 的' +
+        '通用编组上：resolved 组的成员归属是派生规则，再叠一套按坐标的显式成员会让"这个组里有谁"' +
+        '出现两种答案。请改用显式编组，或删除 nodeRefs。',
+      'error',
+      group.id,
+    )
+  }
+  const raw: unknown = group.nodeRefs
+  if (!Array.isArray(raw)) {
+    add(
+      'group-node-refs-invalid',
+      `${label} 的 nodeRefs=${describeValue(raw)} 非法：必须是坐标数组（每个 [x, y, z]，米）。`,
+      'error',
+      group.id,
+    )
+    return
+  }
+  if (raw.length === 0) return
+  const keys: string[] = []
+  const points: { readonly point: Point3; readonly key: string }[] = []
+  let broken = false
+  for (const [index, entry] of raw.entries()) {
+    if (!isPoint3(entry)) {
+      add(
+        'group-node-refs-invalid',
+        `${label} 的 nodeRefs[${formatScalar(index)}]=${describeValue(entry)} 不是 3 个有限数（米）；` +
+          '结点按坐标引用，坐标必须能落到一个真实位置（坐标可以为 0，负坐标也合法）。',
+        'error',
+        group.id,
+      )
+      broken = true
+      continue
+    }
+    const key = nodeKey(entry)
+    if (keys.includes(key)) {
+      add(
+        'group-node-refs-duplicate',
+        `${label} 的 nodeRefs 里 ${formatPoint(entry)} 与前面的条目落在同一位置` +
+          `（结点容差 ${NODE_SNAP_TOLERANCE} m）：成员关系是集合，重复项会让"节点数"被数两次。`,
+        'error',
+        group.id,
+      )
+      broken = true
+      continue
+    }
+    keys.push(key)
+    points.push({ point: entry, key })
+  }
+  if (broken) return
+  const sorted = [...points].sort(
+    (left, right) =>
+      left.point[0] - right.point[0] ||
+      left.point[1] - right.point[1] ||
+      left.point[2] - right.point[2],
+  )
+  if (sorted.some((entry, index) => entry.key !== points[index]?.key)) {
+    add(
+      'group-node-refs-unsorted',
+      `${label} 的 nodeRefs 未按 (x, y, z) 字典序排列：写入路径会量化后排序，` +
+        '非规范顺序会让等价的组出现两种 JSON（撤销 / diff 误报改动）。' +
+        `请写成 ${sorted.map((entry) => formatPoint(entry.point)).join('、')}。`,
+      'error',
+      group.id,
+    )
+  }
+  for (const entry of points) {
+    if (derivedNodeKeys.has(entry.key)) continue
+    add(
+      'group-node-ref-dangling',
+      `${label} 引用的节点 ${formatPoint(entry.point)} 在当前几何里找不到` +
+        '（构件端点 / 板墙角点 / 体块顶点 / 连接端点 / 孤立结点都没有这个坐标）。' +
+        '这不会阻止打开或编辑文档；几何改动后请删除或重新加入该节点引用。' +
+        '施工阶段不能使用含节点成员的组（会显式拒绝）。',
+      'warning',
+      group.id,
+    )
+  }
+}
+
+/**
  * 校验**孤立结点**（`ProjectDocument.isolatedNodes`）。
  *
  * 这个字段是 3D 点画的锚点，不是分析实体，所以检查口径与构件/支座不同：
@@ -2889,6 +3000,56 @@ export function validateProjectDocument(
       else list.push(memberId)
     }
   }
+  // 连接一侧同构（P7.4）：成员关系同样只存对象侧，这里算一份反向索引供
+  // 阶段校验点名"这个组还含几条连接"。只用于校验报告，不写回文档。
+  const linkIdsByGroup = new Map<number, number[]>()
+  for (const link of links) {
+    if (!isRecord(link)) continue
+    const rawGroupIds: unknown = link.groupIds
+    if (!Array.isArray(rawGroupIds)) continue
+    const linkId: unknown = link.id
+    if (typeof linkId !== 'number' || !Number.isInteger(linkId)) continue
+    for (const groupId of rawGroupIds) {
+      if (typeof groupId !== 'number' || !Number.isInteger(groupId)) continue
+      const list = linkIdsByGroup.get(groupId)
+      if (list === undefined) linkIdsByGroup.set(groupId, [linkId])
+      else list.push(linkId)
+    }
+  }
+  // 派生结点锚点集合（nodeRefs 的悬空判据）：文档几何里所有可能形成结点
+  // 的坐标，加上孤立结点锚点。
+  //
+  // 刻意**不**包含变截面 / 构件细分 / 双向板导荷切分等在派生期插值出来的
+  // 中间结点：那些结点在文档里没有坐标可引用，属于"派生内部构造"。这也是
+  // 误报**过宽**而不是过窄的方向吗？——不，它会让"引用一个中间结点"报
+  // 悬空。但界面能选中的结点行也只来自同一份文档几何（P7.4 的口径），
+  // 用户没有入口写出这种引用；写出来只可能是手改文档，报悬空并给出改法
+  // 比静默接受更安全。
+  const derivedNodeKeys = new Set<string>()
+  const collectDerivedKeys = (point: unknown): void => {
+    if (isPoint3(point)) derivedNodeKeys.add(nodeKey(point))
+  }
+  for (const member of members) {
+    if (!isRecord(member)) continue
+    for (const point of Array.isArray(member.points) ? member.points : []) collectDerivedKeys(point)
+    for (const point of Array.isArray(member.corners) ? member.corners : []) collectDerivedKeys(point)
+    if (member.kind === 'solid') {
+      for (const point of Array.isArray(member.vertices) ? member.vertices : []) {
+        collectDerivedKeys(point)
+      }
+    }
+  }
+  for (const link of links) {
+    if (!isRecord(link)) continue
+    for (const point of Array.isArray(link.positions) ? link.positions : []) collectDerivedKeys(point)
+  }
+  for (const rigidLink of rigidLinks) {
+    if (!isRecord(rigidLink)) continue
+    for (const point of Array.isArray(rigidLink.positions) ? rigidLink.positions : []) {
+      collectDerivedKeys(point)
+    }
+  }
+  for (const point of rawIsolatedNodes) collectDerivedKeys(point)
 
   // ── 被工况 / 施工阶段引用的样式（自重判定口径） ───────────────────
   // v4 的引用是**样式名**（`case.loads[].pattern` / `spec.stages[].loads[].pattern`）。
@@ -5161,6 +5322,7 @@ export function validateProjectDocument(
         memberById,
         groupByIdForStages,
         memberIdsByGroup,
+        linkIdsByGroup,
         add,
       )
     }
@@ -5365,6 +5527,10 @@ export function validateProjectDocument(
         group.id,
       )
     }
+    // 节点成员（P7.4）：按坐标引用，只允许 explicit 组；悬空只报 warning。
+    if (group.nodeRefs !== undefined) {
+      checkGroupNodeRefs(group, membership, derivedNodeKeys, add)
+    }
     if (membership === 'explicit') {
       // 显式编组是**用户定义的构件集合**：`kind` 只是自由标签，不要求任何特化
       // 注册，也没有 attributes 的字段语义可校验（ADR-0035 D1/D3）。若在这里
@@ -5556,6 +5722,91 @@ export function validateProjectDocument(
             '或删除这个引用。',
           'error',
           member.id,
+        )
+      }
+    }
+  }
+
+  // ── 连接的通用编组成员引用（P7.4）──────────────────────────────
+  //
+  // 与构件完全同构（挂对象侧、去重升序、指向 explicit 组）。独立一节而不是把
+  // 构件的循环泛化：两边的标签、空数组口径与错误码不同，合在一起会让"报的是
+  // 构件还是连接"只能靠字符串判断。
+  for (const link of links) {
+    const raw: unknown = link.groupIds
+    if (raw === undefined) continue
+    const label = `连接 ${formatScalar(link.id)}`
+    if (!Array.isArray(raw)) {
+      add(
+        'link-group-ids-invalid',
+        `${label} 的 groupIds=${describeValue(raw)} 非法：必须是通用编组 id 的正整数数组；` +
+          '省略 = 不属于任何通用编组。',
+        'error',
+        link.id,
+      )
+      continue
+    }
+    const ids: number[] = []
+    let broken = false
+    for (const [index, candidate] of raw.entries()) {
+      if (typeof candidate !== 'number' || !Number.isInteger(candidate) || candidate <= 0) {
+        add(
+          'link-group-ids-invalid',
+          `${label} 的 groupIds[${index}]=${describeValue(candidate)} 不是正整数：` +
+            '编组 id 是文档内唯一的正整数，0 / 负数 / 小数 / 字符串都无法定位到组。',
+          'error',
+          link.id,
+        )
+        broken = true
+        continue
+      }
+      if (ids.includes(candidate)) {
+        add(
+          'link-group-ids-duplicate',
+          `${label} 的 groupIds 里编组 ${candidate} 出现了不止一次：` +
+            '成员关系是集合，重复项会让"组里有几条连接"被数两次。',
+          'error',
+          link.id,
+        )
+        broken = true
+        continue
+      }
+      ids.push(candidate)
+    }
+    if (broken) continue
+    const sorted = [...ids].sort((a, b) => a - b)
+    if (sorted.some((id, index) => id !== ids[index])) {
+      add(
+        'link-group-ids-unsorted',
+        `${label} 的 groupIds 未按升序排列（${ids.join(', ')}）：` +
+          '写入路径会归一成升序，手改 / 外部工具写出的非规范顺序会让等价模型出现两种 JSON。' +
+          `请写成 ${sorted.join(', ')}。`,
+        'error',
+        link.id,
+      )
+    }
+    for (const groupId of ids) {
+      const group = groupById.get(groupId)
+      if (group === undefined) {
+        add(
+          'link-group-missing',
+          `${label} 引用了不存在的通用编组 ${groupId}：` +
+            '可能在删组时没有清掉连接的 groupIds（store.removeGroup 会自动清理），' +
+            '或文档被手工改过。请把该 id 从 groupIds 移除，或重建这个组。',
+          'error',
+          link.id,
+        )
+        continue
+      }
+      if (group.membership !== 'explicit') {
+        add(
+          'link-group-not-explicit',
+          `${label} 引用了分组 ${groupId}（${formatScalar(group.name)}），但该组的 ` +
+            `membership=${describeValue(group.membership)}（缺省 = resolved，成员由特化规则派生）；` +
+            '显式成员只能挂到 membership: explicit 的通用编组。请改用通用编组，' +
+            '或删除这个引用。',
+          'error',
+          link.id,
         )
       }
     }
@@ -6621,6 +6872,7 @@ function checkStagedConstructionCase(
   memberById: ReadonlyMap<number, DocumentMember>,
   groupById: ReadonlyMap<number, Group>,
   memberIdsByGroup: ReadonlyMap<number, readonly number[]>,
+  linkIdsByGroup: ReadonlyMap<number, readonly number[]>,
   add: AddIssue,
 ): void {
   if (loadCase.type !== 'staged-construction') return
@@ -6796,6 +7048,23 @@ function checkStagedConstructionCase(
           continue
         }
         const rawMemberIds = memberIdsByGroup.get(value) ?? []
+        // 施工阶段只能激活**构件**：连接与节点引用不是可激活的单元（P7.4）。
+        // 静默忽略它们会让"这一阶段装了这个组"与用户看到的成员数脱节——
+        // 所以显式拒绝，并点名组与成员类型计数（用户据此拆组）。
+        const linkCount = linkIdsByGroup.get(value)?.length ?? 0
+        const nodeCount = Array.isArray(group.nodeRefs) ? group.nodeRefs.length : 0
+        if (linkCount > 0 || nodeCount > 0) {
+          const action = field === 'activateGroups' ? '激活' : '拆除'
+          add(
+            'stage-group-non-member-references',
+            `${label} 通过 ${groupLabel} ${action}，但该组含 构件 ${rawMemberIds.length} 个 / ` +
+              `连接 ${linkCount} 条 / 节点引用 ${nodeCount} 个；施工阶段按组只展开**构件**` +
+              '（连接与节点不是可激活的单元，也不参与分阶段装配）。' +
+              '请把该组拆成只含构件的组，或改用构件 id（activates / deactivates）直接写。',
+            'error',
+            subject,
+          )
+        }
         // 悬空 groupIds 由 `member-group-missing` 单独报；这里只展开真实存在的构件。
         const groupMemberIds = rawMemberIds.filter((memberId) => memberById.has(memberId))
         if (groupMemberIds.length === 0) {
