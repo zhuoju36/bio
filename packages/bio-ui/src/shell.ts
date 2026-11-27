@@ -14,7 +14,14 @@ import type {
   WorkspaceInfo,
 } from './types.ts'
 import { LEGACY_PREFIX, normalizeNamespacedId } from './namespace.ts'
-import { createLocalStorageLayoutStore, createShellLayout } from './layout.ts'
+import {
+  STACK_GROW_MIN_HEIGHT,
+  STACK_SECTION_SIZE_LIMITS,
+  clampStackSectionHeight,
+  createLocalStorageLayoutStore,
+  createShellLayout,
+  defaultStackSectionHeight,
+} from './layout.ts'
 import type { ResizableSlotId, ShellLayout } from './layout.ts'
 import { closeAllDialogs, configureDialogs } from './dialog.ts'
 import { RegionRegistry } from './regions.ts'
@@ -185,6 +192,13 @@ interface StackSection {
   readonly key: string
   readonly group: string | null
   readonly root: HTMLElement
+  /**
+   * 段下方的横向分隔条（拖动调整**本段**高度）。
+   *
+   * 最后一段（`is-grow`）不挂分隔条：它吃剩余高度，没有可拖的上方段。
+   * 元素随段一起创建、随段一起移除，渲染时只决定是否 append 到槽位 body。
+   */
+  readonly splitter: HTMLElement
   readonly head: HTMLElement
   readonly title: HTMLElement
   /** 标题右侧的状态位：外壳只留位置，内容由面板自己渲染。 */
@@ -801,6 +815,9 @@ export function createShell(options: ShellOptions): Shell {
     shellEl.style.setProperty('--bio-left-width', `${layout.state.left}px`)
     shellEl.style.setProperty('--bio-right-width', `${layout.state.right}px`)
     shellEl.style.setProperty('--bio-bottom-height', `${layout.state.bottom}px`)
+    // 分区高度也是布局状态：外部改 `stackHeights`（另一个外壳实例/测试）时，
+    // 这里负责把状态重新映射到 CSS 变量，与栏宽同一个订阅口径。
+    syncStackSectionHeights()
     applyVisibility()
   }
 
@@ -969,6 +986,94 @@ export function createShell(options: ShellOptions): Shell {
     if (isSectionCollapsed(section.key)) setSectionCollapsedState(section, false)
   }
 
+  /** 分隔条尺寸（px）：与 styles.ts 的 `.bio-stack-splitter` 保持一致。 */
+  const STACK_SPLITTER_SIZE = 5
+
+  /** 键盘方向键每次调整的步长（px）。 */
+  const STACK_SPLITTER_STEP = 8
+
+  /** 分区的显式高度（px）：用户拖过的值优先，否则用默认值。 */
+  const sectionHeightOf = (section: StackSection): number =>
+    layout.state.stackHeights[section.key] ?? defaultStackSectionHeight(section.key)
+
+  /**
+   * 把高度写到段根节点的 CSS 变量上，并同步分隔条的 ARIA 值。
+   *
+   * 用 `style.setProperty('--bio-stack-section-h', …)` 而不是 `.style.height = …`：
+   *
+   *  1. 变量只表达“这一段多高”，折叠（`.is-collapsed { height:auto }`）与
+   *     最后一段的 grow 规则仍能由类覆盖——内联 `height` 会压过它们；
+   *  2. 设计 token 检查把 `.style.xxx =` 记为内联样式违规，变量写法不新增。
+   */
+  const paintSectionHeight = (section: StackSection, height: number): void => {
+    section.root.classList.add('is-sized')
+    section.root.style.setProperty('--bio-stack-section-h', `${height}px`)
+    section.splitter.setAttribute('aria-valuenow', String(height))
+    section.splitter.setAttribute('aria-valuetext', `${height}px`)
+  }
+
+  /**
+   * 按布局状态刷新一段：非最后一段写显式高度，最后一段交回 flex 剩余空间。
+   *
+   * 折叠/展开、拖拽提交、外部布局变更都走这里——段高永远从**状态**推导，
+   * 不从当前 DOM 高度回读。否则“内容多 → 量到更高 → 写回状态”就会跳。
+   */
+  const applySectionHeight = (section: StackSection, grow: boolean): void => {
+    if (grow) {
+      section.root.classList.remove('is-sized')
+      section.root.style.removeProperty('--bio-stack-section-h')
+      return
+    }
+    paintSectionHeight(section, sectionHeightOf(section))
+  }
+
+  /** 读 stack body 的可用高度；拿不到（尚未布局 / 测试替身）时返回 null。 */
+  const stackAvailableHeight = (slot: SlotState): number | null => {
+    const height = slot.body.clientHeight
+    return typeof height === 'number' && Number.isFinite(height) && height > 0 ? height : null
+  }
+
+  /**
+   * 拖动/键盘调整时的夹取：绝对区间 + “给下方 grow 段留 120px”。
+   *
+   * 上限算法：可用高度 − 其它固定段 − 分隔条 × N − grow 保底。窗口矮到连
+   * 这个上限都低于绝对下限时仍返回下限 80：固定段先保住，整体溢出交给
+   * stack body 纵向滚动——不能因为窗口矮就把某段压成 0。
+   */
+  const clampSectionHeightForSlot = (
+    slot: SlotState,
+    section: StackSection,
+    desired: number,
+    available: number | null,
+  ): number => {
+    const absolute = clampStackSectionHeight(desired)
+    if (available === null) return absolute
+    let otherFixed = 0
+    let splitterCount = 0
+    slot.sections.forEach((candidate, index) => {
+      if (index === slot.sections.length - 1) return
+      splitterCount += 1
+      if (candidate !== section) otherFixed += sectionHeightOf(candidate)
+    })
+    const rawMax =
+      available - otherFixed - splitterCount * STACK_SPLITTER_SIZE - STACK_GROW_MIN_HEIGHT
+    const max = Math.max(
+      STACK_SECTION_SIZE_LIMITS.min,
+      Math.min(STACK_SECTION_SIZE_LIMITS.max, Math.round(rawMax)),
+    )
+    return Math.min(absolute, max)
+  }
+
+  /** 按布局状态刷新所有堆叠槽位的段高（订阅布局变更后调用）。 */
+  const syncStackSectionHeights = (): void => {
+    for (const slot of Object.values(slots)) {
+      if (slot.layout !== 'stack') continue
+      slot.sections.forEach((section, index) => {
+        applySectionHeight(section, index === slot.sections.length - 1)
+      })
+    }
+  }
+
   /** 组内多个面板时给一个下拉：显示第一个，其余从这里切。 */
   const syncSelector = (slot: SlotState, section: StackSection): void => {
     if (section.panels.length <= 1) {
@@ -1072,10 +1177,23 @@ export function createShell(options: ShellOptions): Shell {
     const body = h('div', 'bio-stack-section-body')
     root.append(head, body)
 
+    // 分隔条是段的**兄弟节点**（不是段的子节点）：段有固定高度，分隔条若在
+    // 段内会被算进高度、吃掉 body 的滚动区。渲染时只有非最后一段才挂它。
+    const splitter = h('div', 'bio-stack-splitter')
+    splitter.dataset['section'] = spec.key
+    splitter.title = t('panel.resizeSection')
+    splitter.setAttribute('role', 'separator')
+    splitter.setAttribute('aria-orientation', 'horizontal')
+    splitter.setAttribute('tabindex', '0')
+    splitter.setAttribute('aria-valuemin', String(STACK_SECTION_SIZE_LIMITS.min))
+    splitter.setAttribute('aria-valuemax', String(STACK_SECTION_SIZE_LIMITS.max))
+    splitter.setAttribute('aria-valuenow', String(defaultStackSectionHeight(spec.key)))
+
     const section: StackSection = {
       key: spec.key,
       group: spec.group,
       root,
+      splitter,
       head,
       title,
       meta,
@@ -1103,6 +1221,79 @@ export function createShell(options: ShellOptions): Shell {
       if (keyboard.key !== 'Enter' && keyboard.key !== ' ') return
       if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
       toggle()
+    })
+
+    // ── 分隔条：拖动 / 键盘 / 双击恢复默认 ────────────────────
+    //
+    // 拖动过程中**只写 CSS 变量**，不碰 layout（不持久化、不通知订阅），
+    // 避免每个 pointermove 都写一次 localStorage 并触发整屏布局订阅；
+    // pointerup 才提交一次——这是“实时反馈”与“不重排风暴”的折中。
+    let dragHeight: number | null = null
+    splitter.addEventListener('pointerdown', (event) => {
+      const pointer = event as PointerEvent
+      if (typeof pointer.clientY !== 'number') return
+      if (typeof pointer.preventDefault === 'function') pointer.preventDefault()
+      const startY = pointer.clientY
+      const startHeight = sectionHeightOf(section)
+      // 可用高度只在按下时量一次：拖拽期间窗口不会变；每帧读 clientHeight
+      // 会强制同步布局，正是需求里要避免的“重排风暴”。
+      const available = stackAvailableHeight(slot)
+
+      const onMove = (moveEvent: Event): void => {
+        const move = moveEvent as PointerEvent
+        if (typeof move.clientY !== 'number') return
+        const next = clampSectionHeightForSlot(
+          slot,
+          section,
+          startHeight + (move.clientY - startY),
+          available,
+        )
+        dragHeight = next
+        paintSectionHeight(section, next)
+      }
+      const onUp = (): void => {
+        doc.removeEventListener('pointermove', onMove)
+        doc.removeEventListener('pointerup', onUp)
+        doc.removeEventListener('pointercancel', onUp)
+        if (dragHeight !== null) {
+          layout.setSectionHeight(section.key, dragHeight)
+          dragHeight = null
+        }
+      }
+      doc.addEventListener('pointermove', onMove)
+      doc.addEventListener('pointerup', onUp)
+      doc.addEventListener('pointercancel', onUp)
+    })
+
+    splitter.addEventListener('keydown', (event) => {
+      const keyboard = event as KeyboardEvent
+      if (
+        keyboard.key !== 'ArrowUp' &&
+        keyboard.key !== 'ArrowDown' &&
+        keyboard.key !== 'Home'
+      ) {
+        return
+      }
+      if (typeof keyboard.preventDefault === 'function') keyboard.preventDefault()
+      const current = sectionHeightOf(section)
+      const desired =
+        keyboard.key === 'Home'
+          ? defaultStackSectionHeight(section.key)
+          : current + (keyboard.key === 'ArrowUp' ? -STACK_SPLITTER_STEP : STACK_SPLITTER_STEP)
+      const next = clampSectionHeightForSlot(slot, section, desired, stackAvailableHeight(slot))
+      paintSectionHeight(section, next)
+      layout.setSectionHeight(section.key, next)
+    })
+
+    splitter.addEventListener('dblclick', () => {
+      const next = clampSectionHeightForSlot(
+        slot,
+        section,
+        defaultStackSectionHeight(section.key),
+        stackAvailableHeight(slot),
+      )
+      paintSectionHeight(section, next)
+      layout.setSectionHeight(section.key, next)
     })
 
     syncSelector(slot, section)
@@ -1150,6 +1341,7 @@ export function createShell(options: ShellOptions): Shell {
     }
     for (const stale of existing.values()) {
       releaseSection(stale)
+      stale.splitter.remove()
       stale.root.remove()
     }
     slot.sections = next
@@ -1157,10 +1349,14 @@ export function createShell(options: ShellOptions): Shell {
     // 清空再按顺序 append：分区根节点（连同里面已挂载的面板 DOM）都是复用对象
     slot.body.textContent = ''
     next.forEach((section, index) => {
+      const grow = index === next.length - 1
       slot.body.append(section.root)
-      // 最后一段吃掉剩余高度（右栏设计稿里是"结果"段）：属性/分析按内容高度，
-      // 结果段 flex:1 并自滚，窗口再矮也不会把结果挤没。
-      section.root.classList.toggle('is-grow', index === next.length - 1)
+      // 最后一段吃掉剩余高度（右栏设计稿里是“结果”段），不挂分隔条；
+      // 其余段高度由显式状态决定（默认 260/220，用户可拖）。
+      section.root.classList.toggle('is-grow', grow)
+      applySectionHeight(section, grow)
+      if (grow) section.splitter.remove()
+      else slot.body.append(section.splitter)
     })
 
     // 闪高亮复用 tabButtons：stack 模式下闪的是分区标题，不是标签

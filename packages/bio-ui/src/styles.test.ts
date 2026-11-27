@@ -115,3 +115,44 @@ test('设置表单：两列栅格 + 原语 label 置顶、32px 输入与 2px 焦
     '输入焦点环 2px',
   )
 })
+
+// ── 右侧栏固定高度（P7.12） ────────────────────────────────────
+
+const stackSection = SHELL_STYLES.slice(
+  SHELL_STYLES.indexOf('── 堆叠槽位'),
+  SHELL_STYLES.indexOf('── 区域（组合点）'),
+)
+
+test('右栏分段：非最后一段高度来自显式变量（默认 220）、下限 80px', () => {
+  assert.notEqual(stackSection, '')
+  assert.match(
+    stackSection,
+    /\.bio-stack-section\.is-sized\s*\{[^}]*height:\s*var\(--bio-stack-section-h,\s*220px\)/,
+  )
+  assert.match(stackSection, /\.bio-stack-section\.is-sized\s*\{[^}]*min-height:\s*80px/)
+})
+
+test('右栏分段：最后一段 flex 吃剩余高度、保底 120px；折叠退回 28px 标题行', () => {
+  assert.match(stackSection, /\.bio-stack-section\.is-grow\s*\{[^}]*flex:\s*1 1 auto/)
+  assert.match(stackSection, /\.bio-stack-section\.is-grow\s*\{[^}]*min-height:\s*120px/)
+  assert.match(stackSection, /\.bio-stack-section\.is-collapsed\s*\{[^}]*height:\s*auto/)
+  // 折叠规则必须在 fixed/grow 之后：否则固定高度压过“只剩标题行”
+  assert.ok(
+    stackSection.indexOf('.bio-stack-section.is-collapsed') >
+      stackSection.indexOf('.bio-stack-section.is-sized'),
+    '折叠规则要写在固定高度之后',
+  )
+})
+
+test('右栏分段：body 独立滚动、不再用 240px 内容封顶；stack body 整体可滚动兜底', () => {
+  assert.match(stackSection, /\.bio-slot\.is-stack > \.bio-slot-body\s*\{[^}]*overflow-y:\s*auto/)
+  assert.match(stackSection, /\.bio-stack-section-body\s*\{[^}]*overflow:\s*auto/)
+  assert.match(stackSection, /\.bio-stack-section-body\s*\{[^}]*max-height:\s*none/)
+  assert.doesNotMatch(stackSection, /max-height:\s*240px/, '内容封顶 240px 是跳动来源，必须去掉')
+})
+
+test('右栏分段：5px 横向分隔条，row-resize 光标', () => {
+  assert.match(stackSection, /\.bio-stack-splitter\s*\{[^}]*flex:\s*0 0 5px/)
+  assert.match(stackSection, /\.bio-stack-splitter\s*\{[^}]*height:\s*5px/)
+  assert.match(stackSection, /\.bio-stack-splitter\s*\{[^}]*cursor:\s*row-resize/)
+})

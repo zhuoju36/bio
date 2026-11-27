@@ -55,6 +55,64 @@ export const DEFAULT_SLOT_SIZES = {
 } as const satisfies Record<ResizableSlotId, number>
 
 /**
+ * 堆叠槽位里**非最后一段**的高度范围（px）。
+ *
+ * 与栏宽一样，尺寸来自鼠标坐标与持久化值，必须夹取：
+ *
+ *  - 下限 80：再矮就只剩标题行，拖拽手感像“拖没了”；
+ *  - 上限 800：单段再高也没有意义，且把一次误拖（例如从 4K 屏切回笔记本）
+ *    记成 3000px，会让整条右栏永远只在滚动。真正的上限由拖拽时的可用高度
+ *    决定（{@link STACK_GROW_MIN_HEIGHT}），这里只是持久化的绝对护栏。
+ */
+export const STACK_SECTION_SIZE_LIMITS = { min: 80, max: 800 } as const
+
+/**
+ * 分段默认高度（px），按**分区 key** 查：属性表单行多，给得比分析高。
+ *
+ * key 的口径与 `collapsedSections` 完全一致：分组名（`properties` /
+ * `analysis`），或未分组面板的面板 id。没有列出的 key 用
+ * {@link DEFAULT_STACK_SECTION_HEIGHT}——外壳不该硬编码插件清单。
+ */
+export const DEFAULT_STACK_SECTION_HEIGHTS: Readonly<Record<string, number>> = {
+  properties: 260,
+  analysis: 220,
+}
+
+/** 未登记分区的默认高度（px）。与“分析”一致：普通面板按一屏 6–8 行估。 */
+export const DEFAULT_STACK_SECTION_HEIGHT = 220
+
+/**
+ * 最后一段（`is-grow`）的**最小**高度（px）。
+ *
+ * 拖动相邻分隔条时，外壳给下方 grow 段保留这个高度：窗口再矮也不会把最后
+ * 一段压成 0（那等于内容消失且没有任何滚动补偿）。固定段总高超过可用高度时，
+ * 由 stack body 整体滚动兜底（见 `styles.ts` 的 `.bio-slot.is-stack`）。
+ */
+export const STACK_GROW_MIN_HEIGHT = 120
+
+/** 一个分区 key 的默认高度（px）；未知 key 用通用默认值。 */
+export function defaultStackSectionHeight(key: string): number {
+  return DEFAULT_STACK_SECTION_HEIGHTS[key] ?? DEFAULT_STACK_SECTION_HEIGHT
+}
+
+/**
+ * 夹到分区高度的合法区间。
+ *
+ * 非有限值退回通用默认值（与 {@link clampSlotSize} 同口径）：尺寸来自鼠标
+ * 坐标与用户配置，畸形输入不该让界面炸掉。调用方（`setSectionHeight` /
+ * 解析持久化值）会先拒绝非数字，这里只是兜底。
+ */
+export function clampStackSectionHeight(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_STACK_SECTION_HEIGHT
+  }
+  return Math.min(
+    STACK_SECTION_SIZE_LIMITS.max,
+    Math.max(STACK_SECTION_SIZE_LIMITS.min, Math.round(value)),
+  )
+}
+
+/**
  * 功能区（Ribbon）的持久化状态。
  *
  * `tab` 是**选项卡 id**（`model` / `define` / …，见 `ribbon.ts` 的
@@ -76,6 +134,11 @@ export interface RibbonLayoutState {
  * `collapsedSections` 是**堆叠槽位里的分区**（右栏默认：属性/分析/结果）的折叠状态。
  * 只记录折叠为 `true` 的键——键是分区 key（分组名，或未分组面板的面板 id），
  * 展开时直接删掉，持久化值因此只有用户真正折起来的几项。
+ *
+ * `stackHeights` 是同一批分区的**显式高度**（px）。语义与折叠相反：只记录
+ * 用户拖拽过的值；没记录的 key 由外壳按 `DEFAULT_STACK_SECTION_HEIGHTS` 取值。
+ * 高度不随内容变化——这是“右栏不跳动”的根：段高度由状态决定，内容多了只在
+ * 段 body 里滚动。最后一段（`is-grow`）不吃显式高度，它拿剩余空间。
  */
 export interface SlotLayoutState {
   readonly left: number
@@ -83,6 +146,8 @@ export interface SlotLayoutState {
   readonly bottom: number
   readonly collapsed: Readonly<Record<ResizableSlotId, boolean>>
   readonly collapsedSections: Readonly<Record<string, boolean>>
+  /** 堆叠分区显式高度：分区 key → px。默认 `{}`（未拖过）。 */
+  readonly stackHeights: Readonly<Record<string, number>>
   /**
    * 对话框位置/尺寸记忆：`id → 几何`。
    *
@@ -142,6 +207,14 @@ export interface ShellLayout {
   /** 翻转分区折叠状态，返回新状态。 */
   toggleSection(section: string): boolean
   /**
+   * 设置堆叠分区的高度（px）。
+   *
+   * 只允许非最后一段调用：最后一段是 `is-grow`，高度由剩余空间决定。
+   * 与其它写入一样**畸形输入不抛错**：空 key、非有限值告警并忽略；合法值
+   * 夹到 {@link STACK_SECTION_SIZE_LIMITS} 并取整。相同值不重复通知。
+   */
+  setSectionHeight(section: string, height: number): void
+  /**
    * 记住某个对话框的位置/尺寸。
    *
    * 与 `setSize` 一样**畸形输入不抛错**：`id` 为空、几何含非有限值、
@@ -169,6 +242,7 @@ export function defaultLayoutState(): SlotLayoutState {
     bottom: DEFAULT_SLOT_SIZES.bottom,
     collapsed: { left: false, right: false, bottom: false },
     collapsedSections: {},
+    stackHeights: {},
     dialogs: {},
     ribbon: { tab: '', collapsed: false },
   }
@@ -296,6 +370,35 @@ export function parseLayoutState(
   }
 
   /**
+   * 分区高度：与折叠状态同一个 storage 对象、同一套 key 口径。
+   *
+   * 只保留用户真正拖过的 key。坏项逐条告警跳过（“坏值告警忽略”）：单个
+   * 分区的坏高度不该连累其它分区，更不该让整个布局退回默认——用户会以为
+   * “清了缓存才能用”。合法值照样夹到合法区间并取整。
+   */
+  const readStackHeights = (): Record<string, number> => {
+    const value = record['stackHeights']
+    if (value === undefined) return {}
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      warn(t('bio-ui.layout.24'))
+      return {}
+    }
+    const result: Record<string, number> = {}
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (key.trim() === '') {
+        warn(t('bio-ui.layout.25'))
+        continue
+      }
+      if (!isFiniteNumber(entry)) {
+        warn(t('bio-ui.layout.26', { p0: String(key) }))
+        continue
+      }
+      result[key] = clampStackSectionHeight(entry)
+    }
+    return result
+  }
+
+  /**
    * 对话框位置/尺寸：与槽位尺寸同一次提交、同一个持久化对象。
    *
    * 只记录"用户摆过"的窗口；解析时坏项逐条告警跳过，不影响其它窗口。
@@ -365,6 +468,7 @@ export function parseLayoutState(
       bottom: readCollapsed('bottom'),
     },
     collapsedSections: readCollapsedSections(),
+    stackHeights: readStackHeights(),
     dialogs: readDialogs(),
     ribbon: readRibbon(),
   }
@@ -493,6 +597,20 @@ export function createShellLayout(options: ShellLayoutOptions = {}): ShellLayout
       const next = current.collapsedSections[section] !== true
       this.setSectionCollapsed(section, next)
       return next
+    },
+
+    setSectionHeight(section, height) {
+      if (typeof section !== 'string' || section.trim() === '') {
+        warn(t('bio-ui.layout.27'))
+        return
+      }
+      if (typeof height !== 'number' || !Number.isFinite(height)) {
+        warn(t('bio-ui.layout.28', { p0: String(section), p1: String(String(height)) }))
+        return
+      }
+      const nextHeight = clampStackSectionHeight(height)
+      if (current.stackHeights[section] === nextHeight) return
+      commit({ ...current, stackHeights: { ...current.stackHeights, [section]: nextHeight } })
     },
 
     setDialogGeometry(id, geometry) {

@@ -49,6 +49,7 @@ const EXPECTED_KEYS = ([
   'panel.collapse',
   'panel.resizeBottom',
   'panel.resizeWidth',
+  'panel.resizeSection',
   'panel.toggleTitle',
   'ribbon.collapse',
   'ribbon.expand',
