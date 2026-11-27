@@ -1185,6 +1185,16 @@ export function createShell(options: ShellOptions): Shell {
   /** 键盘方向键每次调整的步长（px）。 */
   const STACK_SPLITTER_STEP = 8
 
+  /**
+   * 折叠段只剩标题行时的兜底高度（px）：与 styles.ts 的
+   * `.bio-stack-section-head { height: 28px }` 一致。
+   *
+   * 正常路径回读段根节点的实际渲染高度（折叠后即标题行 + 1px 边框，见
+   * {@link collapsedSectionHeight}）；只有测试替身 / 尚未布局、量不到真实
+   * 高度时才用这个常量。
+   */
+  const STACK_COLLAPSED_HEAD_HEIGHT = 28
+
   /** 分区的显式高度（px）：用户拖过的值优先，否则用默认值。 */
   const sectionHeightOf = (section: StackSection): number =>
     layout.state.stackHeights[section.key] ?? defaultStackSectionHeight(section.key)
@@ -1226,11 +1236,49 @@ export function createShell(options: ShellOptions): Shell {
     return typeof height === 'number' && Number.isFinite(height) && height > 0 ? height : null
   }
 
+  /** 量一个元素的实际渲染高度；替身 / 尚未布局时返回 null。 */
+  const measuredHeight = (element: HTMLElement): number | null => {
+    if (typeof element.getBoundingClientRect !== 'function') return null
+    const height = element.getBoundingClientRect().height
+    return typeof height === 'number' && Number.isFinite(height) && height > 0
+      ? Math.round(height)
+      : null
+  }
+
   /**
-   * 拖动/键盘调整时的夹取：绝对区间 + “给下方 grow 段留 120px”。
+   * 折叠段当前实际占用的高度：折叠后段根节点是 `height:auto`，只剩标题行
+   * （CSS 28px）与段自身的 1px 下边框。
    *
-   * 上限算法：可用高度 − 其它固定段 − 分隔条 × N − grow 保底。窗口矮到连
-   * 这个上限都低于绝对下限时仍返回下限 80：固定段先保住，整体溢出交给
+   * 量**段根节点**而不是标题行：段根节点的 rect 才是它在 stack body 里真正
+   * 占掉的高度（含边框）。只量标题行会漏掉那 1px，几段折叠后目标段就会
+   * 超出可用高度几像素、右栏平白多出一条滚动条。
+   *
+   * 量不到（测试替身 / 尚未布局）才退回标题行常量——折叠状态由布局状态给出，
+   * 标题行高度由 CSS 给出，两者都不该拿显式段高（260/220）顶替。
+   */
+  const collapsedSectionHeight = (section: StackSection): number =>
+    measuredHeight(section.root) ?? STACK_COLLAPSED_HEAD_HEIGHT
+
+  /** 一段当前实际占用的高度：展开段按显式高度（与 DOM 一致），折叠段按标题行（含边框）。 */
+  const sectionActualHeight = (section: StackSection): number =>
+    isSectionCollapsed(section.key) ? collapsedSectionHeight(section) : sectionHeightOf(section)
+
+  /**
+   * 拖动/键盘调整时的夹取：**上限只由其它段的当前实际高度 + 分隔条决定**。
+   *
+   *  - 其它非最后段：展开按显式高度（与 DOM 一致），折叠按实际标题行高度
+   *    （约 28px）——折叠的面板不该再按 260/220 占位，否则“折叠了却仍算它
+   *    占着高度”，目标段永远拉不高；
+   *  - 最后一段（grow）：它靠 flex 吃剩余空间，没有“当前高度”可读。折叠时
+   *    只给它留标题行，展开时留 {@link STACK_GROW_MIN_HEIGHT} 保底，避免
+   *    结果段被压没；
+   *  - 分隔条：只有非最后段挂分隔条，按实际数量 × 5。
+   *
+   * 不再用固定绝对上限提前夹住：其它段都折叠时，目标段应能拉到整条右栏的
+   * 可用高度。绝对区间只在量不到 `available`（测试替身 / 首帧尚未布局）时
+   * 兜底，且不会凭空扣 grow 保底。
+   *
+   * 窗口矮到上限低于绝对下限 80 时仍返回 80：固定段先保住，整体溢出交给
    * stack body 纵向滚动——不能因为窗口矮就把某段压成 0。
    */
   const clampSectionHeightForSlot = (
@@ -1241,19 +1289,23 @@ export function createShell(options: ShellOptions): Shell {
   ): number => {
     const absolute = clampStackSectionHeight(desired)
     if (available === null) return absolute
-    let otherFixed = 0
+    const lastIndex = slot.sections.length - 1
+    let otherHeight = 0
     let splitterCount = 0
     slot.sections.forEach((candidate, index) => {
-      if (index === slot.sections.length - 1) return
+      if (index === lastIndex) return
       splitterCount += 1
-      if (candidate !== section) otherFixed += sectionHeightOf(candidate)
+      if (candidate !== section) otherHeight += sectionActualHeight(candidate)
     })
-    const rawMax =
-      available - otherFixed - splitterCount * STACK_SPLITTER_SIZE - STACK_GROW_MIN_HEIGHT
-    const max = Math.max(
-      STACK_SECTION_SIZE_LIMITS.min,
-      Math.min(STACK_SECTION_SIZE_LIMITS.max, Math.round(rawMax)),
-    )
+    const grow = slot.sections[lastIndex]
+    const growReserve =
+      grow === undefined || grow === section
+        ? 0
+        : isSectionCollapsed(grow.key)
+          ? collapsedSectionHeight(grow)
+          : STACK_GROW_MIN_HEIGHT
+    const rawMax = available - otherHeight - splitterCount * STACK_SPLITTER_SIZE - growReserve
+    const max = Math.max(STACK_SECTION_SIZE_LIMITS.min, Math.round(rawMax))
     return Math.min(absolute, max)
   }
 

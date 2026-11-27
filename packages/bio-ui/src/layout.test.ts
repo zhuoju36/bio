@@ -368,7 +368,8 @@ test('布局：分区高度默认值与设计一致（属性 260 / 分析 220）
   assert.deepEqual(createShellLayout().state.stackHeights, {})
 })
 
-test('布局：分区高度夹到 80–800 并取整', () => {
+test('布局：分区高度夹到 80–4000 并取整（4000 只是持久化护栏）', () => {
+  assert.deepEqual(STACK_SECTION_SIZE_LIMITS, { min: 80, max: 4000 })
   assert.equal(clampStackSectionHeight(10), STACK_SECTION_SIZE_LIMITS.min)
   assert.equal(clampStackSectionHeight(9999), STACK_SECTION_SIZE_LIMITS.max)
   assert.equal(clampStackSectionHeight(260.4), 260)
