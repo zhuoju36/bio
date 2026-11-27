@@ -446,6 +446,18 @@ try {
     ).first()
   }
 
+  /** P7.7：模型树默认全部折叠；需要某组的行时先展开（按箭头判断，幂等）。 */
+  async function ensureGroupExpanded(key) {
+    const header = page.locator(`[data-group-header="${key}"]`).first()
+    if ((await header.count()) === 0) return false
+    const text = (await header.textContent()) ?? ''
+    if (text.startsWith('▸')) {
+      await header.click({ force: true })
+      await page.waitForTimeout(300)
+    }
+    return true
+  }
+
   /**
    * 选中一根构件并让属性面板显示它。
    *
@@ -538,6 +550,8 @@ try {
   expect(typeof createdId === 'number', '面截面：新定义拿到数字 id', String(createdId))
 
   // 树上的截面组：新定义显示 `t=200 mm`（不是名字、不是「矩形」）。
+  // P7.7：默认全部折叠，先展开截面组。
+  await ensureGroupExpanded('sections')
   const createdRow = await sectionRow(createdId ?? -1)
   expect((await createdRow.count()) === 1, '模型树：截面组出现新面截面行')
   const createdRowText = ((await createdRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
@@ -631,6 +645,7 @@ try {
   expect(surfaceMembers.length > 0, '生成：文档里有面构件（楼板）', `count=${surfaceMembers.length}`)
 
   await page.waitForTimeout(1200)
+  await ensureGroupExpanded('sections')
   const slabRow = await sectionRow(slabSection?.id)
   expect((await slabRow.count()) === 1, '生成后模型树：截面组出现 面 150')
   const slabRowText = ((await slabRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
@@ -694,6 +709,7 @@ try {
     '属性面板：厚度行同步为 250 mm',
     await propertyValue('厚度'),
   )
+  await ensureGroupExpanded('sections')
   const treeSectionRow = await sectionRow(1)
   const treeText = ((await treeSectionRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
   expect(treeText.includes('t=250 mm'), '模型树：截面行同步为 t=250 mm', treeText)

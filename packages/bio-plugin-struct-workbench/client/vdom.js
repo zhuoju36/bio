@@ -70,6 +70,11 @@ export function renderDom(node, document) {
   if (typeof props.class === 'string') element.className = props.class
   if (typeof props.style === 'string') element.style.cssText = props.style
   if (typeof props.title === 'string') element.title = props.title
+  // 无障碍名：图标/文字按钮的可见文本可能被截断或将来换成图标，读屏需要
+  // 一份独立的、完整的名字。
+  if (typeof props.ariaLabel === 'string') {
+    element.setAttribute('aria-label', props.ariaLabel)
+  }
   // 原生表单态：复选框的"已选/半选/禁用"直接来自文档，重绘即同步。
   if (typeof props.type === 'string') element.type = props.type
   // 原生表单值：`<option value>` 与 `<select value>` 都需要它。写入的是**值**

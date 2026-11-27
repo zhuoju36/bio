@@ -274,9 +274,23 @@ try {
     await page.waitForTimeout(700)
   }
 
+  /** P7.7：模型树默认全部折叠；需要某组的行时先展开（按箭头判断，幂等）。 */
+  async function ensureGroupExpanded(key) {
+    const header = page.locator(`[data-group-header="${key}"]`).first()
+    if ((await header.count()) === 0) return false
+    const text = (await header.textContent()) ?? ''
+    if (text.startsWith('▸')) {
+      await header.click({ force: true })
+      await page.waitForTimeout(350)
+    }
+    return true
+  }
+
   async function openWorkspace() {
     await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240_000 })
     await waitForTree()
+    // 编组行在「编组」组里：本文件要按 id 点编组行（改名 / 加成员）。
+    await ensureGroupExpanded('groups')
   }
 
   async function activateTab(label) {
@@ -609,6 +623,8 @@ try {
 
   /* ─────────────── 5. 模型树阶段计数（展开结果） + 真机求解 ─────────────── */
   await scrollTreeToBottom()
+  // P7.7：施工阶段也默认折叠；滚到底后点组头展开（动态组同样走「全部展开」规则）。
+  await ensureGroupExpanded('stages')
   await page.waitForSelector('[data-item-kind="stage"]', { timeout: 30_000 })
   await page.waitForTimeout(600)
   const stageRows = page.locator('[data-item-kind="stage"]')

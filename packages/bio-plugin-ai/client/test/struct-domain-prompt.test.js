@@ -41,6 +41,11 @@ test('静态提示词：包含术语、对象关系、单位/符号、能力边�
   assert.match(STRUCT_DOMAIN_PROMPT, /先结论后证据/)
   // 静态段不应该把完整工具清单写死：可用工具只出现在动态上下文里。
   assert.doesNotMatch(STRUCT_DOMAIN_PROMPT, /可用工具（真实名/)
+  // P7.6：手册按需查阅，静态段只放“什么时候去查”的纪律，不塞手册正文。
+  assert.match(STRUCT_DOMAIN_PROMPT, /help\.list/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /help\.get/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /不要凭记忆拼流程/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /参数与必填项仍以工具 schema 为准/)
   assert.ok(STRUCT_DOMAIN_PROMPT.length < 6000, `静态段长度 ${STRUCT_DOMAIN_PROMPT.length} 应保持 2k tokens 量级`)
 })
 
@@ -87,6 +92,18 @@ test('动态上下文：工具目录来自参数，换工具表就换内容（�
   const second = buildDynamicContext({ tools: [{ name: 'b.two', impact: 'reversible' }] })
   assert.match(second, /b\.two（reversible）/)
   assert.doesNotMatch(second, /a\.one/)
+})
+
+test('动态上下文：手册主题计数来自运行时（N 个，help.list 可查；未知/0 不显示）', () => {
+  const withManual = buildDynamicContext({ manualTopics: 10 })
+  assert.match(withManual, /手册主题：10 个（help\.list 可查；help\.get 读具体主题）/)
+  // 手册内容是**按需查**的：动态上下文不塞标题清单或正文。
+  assert.doesNotMatch(withManual, /geometry-move/)
+
+  assert.doesNotMatch(buildDynamicContext({ manualTopics: 0 }), /手册主题/)
+  assert.doesNotMatch(buildDynamicContext({ manualTopics: 1.5 }), /手册主题/)
+  assert.doesNotMatch(buildDynamicContext({ manualTopics: '10' }), /手册主题/)
+  assert.doesNotMatch(buildDynamicContext(), /手册主题/)
 })
 
 test('组装：通用规则 → 领域段 → 角色段 → 动态上下文，顺序固定', () => {

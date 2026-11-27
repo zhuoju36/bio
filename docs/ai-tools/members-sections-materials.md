@@ -1,0 +1,58 @@
+# 构件、截面与材料：新建、更新、删除与引用
+
+> 构件是几何与截面/材料的引用；改引用前先读旧值，删除前先看引用。AI 只能新建 frame，面/体块需在工作台或导入。
+
+## 1. 构件长什么样
+
+- `kind` 分三类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）。梁/柱/墙/板是特化角色，不是 kind。
+- frame 几何在 `points`（两个端点）；面/体块的角点/顶点在其它字段，AI 工具面暂不新建。
+- 截面与材料用 `sectionId` / `materialId` 正整数引用；引用必须指向当前文档里存在的定义。
+- 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为。变截面（taper）不通过构件端点字段修改，走定义导入。
+
+## 2. 新建（`struct.add_member`）
+
+1. 先 `struct.get_document` 找到可复用的 `sectionId` / `materialId`（摘要只给数量与既有构件引用的 id，不列定义清单）。
+2. 给完整构件定义，例如
+   `{ "kind": "frame", "points": [[0,0,0],[6,0,0]], "sectionId": 1, "materialId": 1, "name": "梁1" }`。
+3. 端点按 1e-6 m 容差对齐到已有节点；落点上的孤立节点在同一步被取代。
+4. 只支持 `kind: frame`；需要面/体块时请用户在工作台建或走 DXF 导入。
+5. 成功恰好记 1 步历史（可撤销）；不要为了“多建几根”循环调用到一半停下。
+
+## 3. 更新（`struct.update_member` / `struct.update_members`）
+
+- 补丁语义：**只给要改的字段**，缺键保持原值；可选字段传 `null` 清空。
+- 改前先 `struct.get_member` 看旧值与引用（支座/样式荷载/时程荷载），避免改出悬空引用。
+- 单根用 `struct.update_member`；多根应用**同一补丁**用 `struct.update_members`（一次一步历史）。
+- 每根坐标不同时不能用 `struct.update_members`；整体/节点移动用 `translate_members` / `move_joint`。
+- 不支持的字段会显式拒绝并列出可用字段（`member-field-unsupported`），不要换字段名硬试。
+- 把字段改成原值通常不记历史；不要据此判断“调用没生效”。
+
+## 4. 删除（`struct.delete_members`）
+
+- 默认**不级联**：构件仍被支座/样式荷载/时程荷载引用时整批拒绝，并列出引用。
+- 用户确认要一起删时用 `cascade:true`；这会连带删除引用，属于一次撤销范围。
+- 删前用 `struct.get_member` 看会连带影响什么；删除后旧结果过期。
+
+## 5. 常见错误码与修法
+
+| 错误码 | 含义 | 下一步 |
+|---|---|---|
+| `member-section-missing` | 截面 id 不在当前文档 | 用现有构件引用的 sectionId，或请用户建截面 |
+| `member-material-missing` | 材料 id 不存在 | 同上，换有效 materialId |
+| `member-section-invalid` / `member-material-invalid` | 不是正整数 | 用正整数 id，不要传 0/字符串 |
+| `section-kind-surface-used-by-frame` | 面截面给了框架构件 | 换框架截面；面构件用面截面 |
+| `member-degenerate` | 零长度构件（两端重合） | 给不同坐标；检查平移/节点移动是否造成端点重合 |
+| `member-field-unsupported` | 补丁里有不支持的字段 | 按报错列出的可用字段改 |
+| `member-release-invalid` | 端部释放自由度非法 | 只用 ux/uy/uz/rx/ry/rz |
+| `id-invalid` / `ids-invalid` | 构件 id 非法/空数组/重复 | 用正整数、非空、去重 |
+| `model-locked` | 锁定态写 | 先解锁再写，不要重试 |
+
+## 6. 与求解/验算的关系
+
+- 任何影响求解的字段变化都会让旧结果过期；改完要重新 `struct.run` 再读结果。
+- 截面/材料的物理参数变化同样进 `inputHash`；不要拿旧结果配新截面汇报。
+- 改完跑 `struct.check` 时若结果过期会失败，先重算。
+
+## 相关工具（真实名）
+
+`struct.get_document`、`struct.get_member`、`struct.add_member`、`struct.update_member`、`struct.update_members`、`struct.delete_members`、`struct.run`、`struct.check`、`struct.query_result`

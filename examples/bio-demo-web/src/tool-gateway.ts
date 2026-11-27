@@ -49,9 +49,14 @@ import type { ProfileCapabilities } from './profile-switch.ts'
  * 又有一组无头图纸服务端工具（`cad.create_drawing` 等）。AI 侧只合并前者；
  * 后者属于"编辑/无头图纸"下一步，本阶段不列进 `/api/tools`，也不允许经网关调用。
  * 将来接 CAD 无头工具时在这里登记能力，而不是放开"未知命名空间一律可用"。
+ *
+ * `help.*`（P7.6 使用手册）挂到 `structAnalysis`：手册写的是结构工具的工作流与
+ * 陷阱，只有结构分析能力在时才与真实工具表对得上。cad-only 下展示结构手册会
+ * 指向不存在的工具，比"看不到"更误导。
  */
 const NAMESPACE_CAPABILITY: Readonly<Record<string, keyof ProfileCapabilities>> = {
   struct: 'structAnalysis',
+  help: 'structAnalysis',
 }
 
 /** `/api/tools` 返回的一条服务端工具。 */

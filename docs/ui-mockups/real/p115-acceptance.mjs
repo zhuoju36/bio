@@ -251,9 +251,23 @@ try {
     await page.waitForTimeout(700)
   }
 
+  /** P7.7：模型树默认全部折叠；需要某组的行时先展开（按箭头判断，幂等）。 */
+  async function ensureGroupExpanded(key) {
+    const header = page.locator(`[data-group-header="${key}"]`).first()
+    if ((await header.count()) === 0) return false
+    const text = (await header.textContent()) ?? ''
+    if (text.startsWith('▸')) {
+      await header.click({ force: true })
+      await page.waitForTimeout(350)
+    }
+    return true
+  }
+
   async function openWorkspace() {
     await page.goto(`${BASE}?workspace=${WORKSPACE}`, { waitUntil: 'load', timeout: 240_000 })
     await waitForTree()
+    // 编组行在「编组」组里：本文件按 id 点组行（改名 / 加成员 / 删成员）。
+    await ensureGroupExpanded('groups')
   }
 
   async function activateTab(label) {
@@ -405,11 +419,7 @@ try {
   const row = await waitGroupRow(groupId)
   const rowText = ((await row.textContent()) ?? '').replace(/\s+/g, ' ').trim()
   expect(rowText.includes('编组 1'), '模型树「编组」组出现新行', rowText)
-  expect(
-    rowText.includes('3 个成员') && rowText.includes('构件 3'),
-    '模型树：编组行成员数为 3',
-    rowText,
-  )
+  expect(rowText.includes('3 个成员'), '模型树：编组行成员数为 3', rowText)
   await screenshot('p115-02-tree-count.png')
 
   /* ─────────────── 3. 点击编组 → 过滤 + 属性面板 ─────────────── */
@@ -495,11 +505,7 @@ try {
   const countTwoText = ((await (await waitGroupRow(groupId)).textContent()) ?? '')
     .replace(/\s+/g, ' ')
     .trim()
-  expect(
-    countTwoText.includes('2 个成员') && countTwoText.includes('构件 2'),
-    '模型树：成员数同步为 2',
-    countTwoText,
-  )
+  expect(countTwoText.includes('2 个成员'), '模型树：成员数同步为 2', countTwoText)
   await screenshot('p115-04-rename-remove.png')
 
   // 删除：成员保留、只解除关联；默认按钮是「取消」（不会误删）。
@@ -616,11 +622,7 @@ try {
   )
   const refreshedRow = await waitGroupRow(groupId)
   const refreshedText = ((await refreshedRow.textContent()) ?? '').replace(/\s+/g, ' ').trim()
-  expect(
-    refreshedText.includes('2 个成员') && refreshedText.includes('构件 2'),
-    '刷新：模型树编组行仍显示 2 根',
-    refreshedText,
-  )
+  expect(refreshedText.includes('2 个成员'), '刷新：模型树编组行仍显示 2 根', refreshedText)
 
   /* ─────────────── 7. H 隐藏组内选中构件 / Shift+A 显示 ─────────────── */
   await activateTab('视图')

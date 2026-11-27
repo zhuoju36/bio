@@ -33,6 +33,14 @@ function mountTree(store) {
   const stub = createStubDocument()
   const container = stub.createElement('div')
   const unmount = createModelTreePanel(store).mount(container, { workspaceId: null, flash() {} })
+  // P7.7：默认全部折叠。本文件验的是定义行内容/点击语义，不是折叠态，
+  // 统一先「全部展开」再找行。
+  const expandAll = collectElements(
+    container,
+    (element) => element.dataset.action === 'expand-all',
+  )[0]
+  assert.ok(expandAll, '标题行应有「全部展开」按钮')
+  expandAll.dispatch('click')
   return { container, unmount }
 }
 

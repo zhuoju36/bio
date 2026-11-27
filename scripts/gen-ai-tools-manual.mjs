@@ -1,0 +1,382 @@
+#!/usr/bin/env node
+/**
+ * 生成 / 校验 **AI 工具使用手册索引**（P7.6，ADR-0044）。
+ *
+ * ## 它做什么
+ *
+ * - 默认：读工具注册表 + `docs/ai-tools/*.md`，生成 `docs/ai-tools/index.md`
+ *   （主题清单 + 工具 → 主题映射 + 未覆盖工具标 `internal` / `待补`）。
+ * - `--check`：CI 用。不写文件，只校验并 exit 1：
+ *   ① 每个已注册工具必须在手册里有归属（主题或显式 `internal`）；
+ *   ② 手册里引用的工具真实名必须存在于注册表；
+ *   ③ 必需主题文件存在且非空，标题 / 一句话 / “相关工具” 段落齐全；
+ *   ④ `index.md` 与生成结果逐字一致（漂移就失败）。
+ *
+ * ## 工具表来源：import 纯函数注册表，不读 `/api/tools`
+ *
+ * 起服务读 `/api/tools` 需要端口、profile 与装配环境，CI 里又慢又不稳；工具工厂
+ * 是**纯函数**（`execute` 不被调用），直接 import 就能拿到同一份 name/impact/
+ * description。为此注册表模块经 `@zhuoju36/bio-sdk` 的 dist 解析，所以本脚本
+ * **要求先 `pnpm run build`**（`pnpm test` 本来就先 build）。缺构建时给出明确提示，
+ * 不让错误看起来像“手册漂移”。
+ *
+ * ## 单一真相源边界
+ *
+ * 工具名 / 影响面来自**工具注册表**；主题正文来自**手写 markdown**；本脚本只生成
+ * index，不改手写内容。手册不复制参数表（参数以 schema 为准），因此这里也不生成
+ * 参数——两份参数表必然漂移。
+ *
+ * 用法：
+ *   pnpm docs:ai-tools              # 生成 index.md
+ *   pnpm check:ai-tools             # CI 校验（不写文件）
+ *   node scripts/gen-ai-tools-manual.mjs --check --docs-dir /tmp/xxx   # 测试用
+ */
+
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+export const DEFAULT_DOCS_DIR = join(ROOT, 'docs', 'ai-tools')
+
+/**
+ * 必需主题（任务书口径）。缺一篇就是手册覆盖不全，检查失败。
+ *
+ * 顺序 = index 的展示顺序，也是“读手册”的推荐顺序（先总览，再工作流）。
+ */
+export const REQUIRED_TOPICS = [
+  'overview',
+  'modeling-workflow',
+  'geometry-move',
+  'members-sections-materials',
+  'loads-cases-combinations',
+  'supports-links-rigidlinks',
+  'analysis-results',
+  'groups-stages',
+  'import-export',
+  'errors-troubleshooting',
+]
+
+/**
+ * 明确“不面向模型、不需要手册”的工具。
+ *
+ * 当前为空：已注册的结构工具都允许模型调用，因此都应能在手册里找到归属。
+ * 将来若加诊断/内部工具，在这里登记并写理由；index 会显示 `internal（理由）`。
+ */
+export const INTERNAL_TOOLS = new Map()
+
+/** 工具名引用（文档里出现的真实名形态；`struct.*` / `help.*` / `cad.*`）。 */
+const TOOL_REFERENCE = /\b(?:struct|help|cad)\.[a-z][a-z0-9_]*\b/g
+
+/* ────────────────────────────── 工具注册表 ────────────────────────────── */
+
+/**
+ * 读全部已注册工具（只取生成需要的字段）。
+ *
+ * 顺序 = 装配顺序（结构工具插件 → 编辑 → 项目 → 手册），保持稳定以便 index diff
+ * 只反映真实变更。重复名直接报错：注册表本身也不允许重名。
+ */
+export async function loadToolRegistry(docsDir = DEFAULT_DOCS_DIR) {
+  let modules
+  try {
+    modules = await Promise.all([
+      import('../packages/bio-plugin-struct-tools/src/tools.ts'),
+      import('../examples/bio-demo-web/src/struct-tools-edit.ts'),
+      import('../examples/bio-demo-web/src/struct-tools-project.ts'),
+      import('../examples/bio-demo-web/src/struct-tools-help.ts'),
+    ])
+  } catch (error) {
+    throw new Error(
+      `加载工具注册表失败（${error instanceof Error ? error.message : String(error)}）。` +
+        '本脚本通过 workspace dist 解析 @zhuoju36/*，请先运行 pnpm run build 再试；' +
+        '构建缺失不是手册漂移。',
+    )
+  }
+  const [structToolsModule, editModule, projectModule, helpModule] = modules
+  const noAnalysis = () => undefined
+  const noSession = () => ({})
+  const tools = [
+    ...structToolsModule.structTools({ analysis: noAnalysis }),
+    ...editModule.structEditTools({ analysis: noAnalysis, session: noSession }),
+    ...projectModule.structProjectTools({
+      analysis: noAnalysis,
+      session: noSession,
+      projects: () => ({}),
+    }),
+    ...helpModule.helpTools({ docsDir }),
+  ].map((tool) => ({
+    name: tool.name,
+    impact: tool.impact,
+    description: tool.description,
+  }))
+  const seen = new Set()
+  for (const tool of tools) {
+    if (seen.has(tool.name)) throw new Error(`工具注册表出现重复工具名：${tool.name}`)
+    seen.add(tool.name)
+  }
+  return tools
+}
+
+/* ────────────────────────────── 主题文件 ────────────────────────────── */
+
+/**
+ * 读主题文件（不含生成的 `index.md`）。
+ *
+ * 目录不可读直接抛错（缺目录不是“没有主题”）；非法文件名忽略（与 help 工具同口径）。
+ */
+export function readTopics(docsDir = DEFAULT_DOCS_DIR) {
+  if (!existsSync(docsDir)) {
+    throw new Error(`手册目录不存在：${docsDir}。请确认仓库里有 docs/ai-tools/*.md。`)
+  }
+  const topics = []
+  for (const entry of readdirSync(docsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+    const id = entry.name.slice(0, -'.md'.length)
+    if (id === 'index' || !/^[a-z][a-z0-9-]*$/.test(id)) continue
+    const raw = readFileSync(join(docsDir, entry.name), 'utf8')
+    topics.push({ id, raw, ...parseTopic(id, raw) })
+  }
+  return topics.sort((left, right) => left.id.localeCompare(right.id))
+}
+
+/**
+ * 解析标题 / 一句话 / 行数：与 `src/struct-tools-help.ts` 的 `parseManualTopic`
+ * 同一约定（`# 标题` + 下一行 `> 一句话`）。这里重写一份而不是 import，是为了
+ * 让**检查脚本**不依赖工具实现；两处规则都很短，且都有测试钉住。
+ */
+export function parseTopic(id, raw) {
+  const lines = raw.split('\n')
+  let title = ''
+  let summary = ''
+  let seenTitle = false
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    if (!seenTitle && line.startsWith('# ')) {
+      title = line.slice(2).trim()
+      seenTitle = true
+      continue
+    }
+    if (!seenTitle) continue
+    if (line.startsWith('> ')) {
+      summary = line.slice(2).trim()
+      break
+    }
+    if (summary === '' && !line.startsWith('#') && !line.startsWith('>')) {
+      summary = line
+      break
+    }
+  }
+  return { title, summary, lines: lines.length }
+}
+
+/** 一篇主题里出现的真实工具名（去重、按注册表顺序稍后排序）。 */
+export function toolReferences(raw) {
+  return new Set(raw.match(TOOL_REFERENCE) ?? [])
+}
+
+/* ────────────────────────────── 校验 ────────────────────────────── */
+
+/**
+ * 校验手册与工具表是否一致（不读写 index）。
+ *
+ * @returns {{ issues: string[] }}
+ */
+export function checkManual({ topics, tools }) {
+  const issues = []
+  const topicIds = new Set(topics.map((topic) => topic.id))
+  const toolNames = new Set(tools.map((tool) => tool.name))
+
+  // ③ 必需主题存在且非空；标题 / 一句话 / 相关工具段落齐全。
+  for (const id of REQUIRED_TOPICS) {
+    if (!topicIds.has(id)) issues.push(`缺少必需主题文件：docs/ai-tools/${id}.md`)
+  }
+  for (const topic of topics) {
+    const where = `docs/ai-tools/${topic.id}.md`
+    if (topic.raw.trim() === '') {
+      issues.push(`${where}：主题文件为空`)
+      continue
+    }
+    if (topic.title === '') issues.push(`${where}：缺一级标题（# …）`)
+    if (topic.summary === '') issues.push(`${where}：缺一句话摘要（标题下一行 > …）`)
+    const related = topic.raw.split(/^## 相关工具/m)[1]
+    if (related === undefined) {
+      issues.push(`${where}：缺“## 相关工具（真实名）”段落`)
+    } else if (toolReferences(related).size === 0) {
+      issues.push(`${where}： “相关工具”段落里没有真实工具名`)
+    }
+  }
+
+  // ② 手册引用的工具名必须存在。
+  const referencedByTopic = new Map()
+  for (const topic of topics) {
+    const refs = toolReferences(topic.raw)
+    referencedByTopic.set(topic.id, refs)
+    for (const name of [...refs].sort()) {
+      if (!toolNames.has(name)) {
+        issues.push(`docs/ai-tools/${topic.id}.md：引用了未注册工具 ${name}`)
+      }
+    }
+  }
+
+  // ① 每个已注册工具必须有归属（至少一篇主题提到，或显式 internal）。
+  for (const tool of tools) {
+    const mentioned = topics.some((topic) => referencedByTopic.get(topic.id)?.has(tool.name) === true)
+    if (mentioned) continue
+    if (INTERNAL_TOOLS.has(tool.name)) continue
+    issues.push(
+      `工具 ${tool.name} 没有手册归属：在某个主题里说明它，或在 gen-ai-tools-manual.mjs 的 INTERNAL_TOOLS 里登记 internal 理由`,
+    )
+  }
+
+  return { issues }
+}
+
+/* ────────────────────────────── index 生成 ────────────────────────────── */
+
+/** description → 一句话（取第一个句号；过长截断，避免 index 变成参数表）。 */
+export function summarizeDescription(description, max = 88) {
+  const clean = typeof description === 'string' ? description.replace(/\s+/g, ' ').trim() : ''
+  const first = clean.split('。')[0] || clean
+  if (first.length <= max) return first
+  return `${first.slice(0, max - 1)}…`
+}
+
+/** 生成 index.md 的完整文本（确定性：只依赖 tools + topics 的内容）。 */
+export function renderIndex({ topics, tools }) {
+  const topicById = new Map(topics.map((topic) => [topic.id, topic]))
+  const toolNames = new Set(tools.map((tool) => tool.name))
+  const orderedTopics = [
+    ...REQUIRED_TOPICS.filter((id) => topicById.has(id)),
+    ...topics.map((topic) => topic.id).filter((id) => !REQUIRED_TOPICS.includes(id)),
+  ]
+  const mentionedBy = new Map(orderedTopics.map((id) => [id, toolReferences(topicById.get(id)?.raw ?? '')]))
+  const topicsOfTool = new Map()
+  for (const id of orderedTopics) {
+    for (const name of mentionedBy.get(id) ?? []) {
+      if (!toolNames.has(name)) continue
+      const list = topicsOfTool.get(name) ?? []
+      list.push(id)
+      topicsOfTool.set(name, list)
+    }
+  }
+
+  const lines = []
+  lines.push('# AI 工具手册索引（自动生成，请勿手改）')
+  lines.push('')
+  lines.push(
+    '> 由 `scripts/gen-ai-tools-manual.mjs` 生成；正文在 `docs/ai-tools/*.md`。',
+    '> 手册只回答“何时用哪个工具、怎么组合、坑在哪、失败怎么修”；**参数与必填项以工具 schema 为准**，这里不复制参数表。',
+    '> 工具变更必须同步手册并跑 `pnpm check:ai-tools`（`--check` 会校验工具名、主题覆盖与 index 漂移）。',
+  )
+  lines.push('')
+  lines.push(`## 主题（${orderedTopics.length} 篇）`)
+  lines.push('')
+  lines.push('| 主题 | 一句话 | 覆盖工具 |')
+  lines.push('| --- | --- | --- |')
+  for (const id of orderedTopics) {
+    const topic = topicById.get(id)
+    const covered = [...(mentionedBy.get(id) ?? [])].filter((name) => toolNames.has(name))
+    const title = topic?.title === undefined || topic.title === '' ? id : topic.title
+    const summary = topic?.summary === undefined || topic.summary === '' ? '（缺摘要）' : topic.summary
+    lines.push(`| [${title}](${id}.md) | ${cell(summary)} | ${covered.length} |`)
+  }
+  lines.push('')
+  lines.push(`## 工具 → 主题（${tools.length} 个）`)
+  lines.push('')
+  lines.push('| 工具 | 影响面 | 说明摘要（摘自工具 description） | 手册主题 |')
+  lines.push('| --- | --- | --- | --- |')
+  for (const tool of tools) {
+    const mapped = topicsOfTool.get(tool.name) ?? []
+    const target =
+      mapped.length > 0
+        ? mapped.map((id) => `[${id}](${id}.md)`).join('、')
+        : INTERNAL_TOOLS.has(tool.name)
+          ? `internal（${cell(INTERNAL_TOOLS.get(tool.name))}）`
+          : '**待补**'
+    lines.push(`| \`${tool.name}\` | ${tool.impact} | ${cell(summarizeDescription(tool.description))} | ${target} |`)
+  }
+  lines.push('')
+  lines.push(
+    '> `待补` = 已注册但手册没写到；`--check` 会把它当失败。`internal` = 明确不面向模型（理由见生成脚本）。',
+  )
+  lines.push('')
+  return lines.join('\n')
+}
+
+/** 表格单元格：竖线会破坏 Markdown 表格，换行由调用方压平。 */
+function cell(text) {
+  return String(text).replace(/\|/g, '\\|').replace(/\n/g, ' ')
+}
+
+/* ────────────────────────────── CLI ────────────────────────────── */
+
+function parseArgs(argv) {
+  let check = false
+  let docsDir = DEFAULT_DOCS_DIR
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]
+    if (arg === '--check') {
+      check = true
+      continue
+    }
+    if (arg === '--docs-dir') {
+      const value = argv[index + 1]
+      if (value === undefined || value === '' || value.startsWith('--')) {
+        throw new Error('--docs-dir 需要一个目录路径')
+      }
+      docsDir = resolve(value)
+      index += 1
+      continue
+    }
+    throw new Error(`未知参数：${arg}。用法：node scripts/gen-ai-tools-manual.mjs [--check] [--docs-dir <dir>]`)
+  }
+  return { check, docsDir }
+}
+
+async function main() {
+  const { check, docsDir } = parseArgs(process.argv.slice(2))
+  let tools
+  let topics
+  try {
+    tools = await loadToolRegistry(docsDir)
+    topics = readTopics(docsDir)
+  } catch (error) {
+    console.error(`[ai-tools-manual] ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
+    return
+  }
+
+  const { issues } = checkManual({ topics, tools })
+  const expected = renderIndex({ topics, tools })
+  const indexPath = join(docsDir, 'index.md')
+  if (!check) {
+    writeFileSync(indexPath, expected, 'utf8')
+  } else {
+    let actual = ''
+    try {
+      actual = readFileSync(indexPath, 'utf8')
+    } catch {
+      issues.push(`缺少生成物 docs/ai-tools/index.md；请运行 pnpm docs:ai-tools`)
+    }
+    if (actual !== '' && actual !== expected) {
+      issues.push('docs/ai-tools/index.md 与生成结果不一致（漂移）；请运行 pnpm docs:ai-tools 后提交')
+    }
+  }
+
+  if (issues.length > 0) {
+    console.error(`[ai-tools-manual] 发现 ${issues.length} 个问题：`)
+    for (const issue of issues) console.error(`  - ${issue}`)
+    process.exitCode = 1
+    return
+  }
+  const mode = check ? '校验通过' : `已生成 ${indexPath}`
+  console.log(`[ai-tools-manual] ${mode}：${tools.length} 个工具 / ${topics.length} 个主题`)
+}
+
+// 作为脚本直接运行时才执行；被测试 import 时只暴露函数。
+const invokedDirectly =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (invokedDirectly) {
+  await main()
+}

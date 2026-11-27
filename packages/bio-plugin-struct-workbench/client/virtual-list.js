@@ -116,7 +116,6 @@ export function createVirtualList(options) {
 
   let count = 0
   let destroyed = false
-  let renderStart = 0
   /** @type {{ start: number, end: number }} */
   let visibleRange = { start: 0, end: 0 }
   /** @type {Array<{ element: HTMLElement | null, index: number }>} */
@@ -212,7 +211,11 @@ export function createVirtualList(options) {
       element.style.position = 'absolute'
       element.style.left = '0'
       element.style.right = '0'
-      element.style.top = `${(index - renderStart) * rowHeight}px`
+      // 绝对坐标（不是相对本次渲染窗口）：content 的高度是 count × 行高，
+      // 行必须落在内容坐标系里，才能跟着 scrollTop 一起滚。早期写成
+      // `(index - renderStart)` 时，窗口起点一到 overscan 之外，所有行就
+      // 被画到内容顶部（滚一下树就空白）。
+      element.style.top = `${index * rowHeight}px`
     }
   }
 
@@ -334,7 +337,6 @@ export function createVirtualList(options) {
   const render = () => {
     if (destroyed) return
     const window = computeWindow()
-    renderStart = window.start
     visibleRange = { start: window.visibleStart, end: window.visibleEnd }
 
     if (layout === 'overlay') {
