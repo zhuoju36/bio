@@ -10,6 +10,7 @@ import {
   FRAME3D_LOAD_COMPONENTS,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   HEX8_ELEMENT_TYPE,
+  HEX8_J2_ELEMENT_TYPE,
   HEX8_TL_ELEMENT_TYPE,
   LINK_ELEMENT_TYPE,
   LOAD_DIRECTIONS,
@@ -66,6 +67,7 @@ import {
   isSolidElementType,
   isAnySolidElementType,
   isHex8TlElementType,
+  isHex8J2ElementType,
   isSolidKind,
   isFrameSectionDefinition,
   isSurfaceBehavior,
@@ -125,6 +127,7 @@ import type {
   MaterialDef,
   MemberEnd,
   NodalLoad,
+  NonlinearityMode,
   NotImplementedPatternKind,
   FacePressureLoad,
   StrainLoad,
@@ -201,8 +204,17 @@ export interface DerivationRules {
    *
    * 自定义规则可以忽略该参数（只按构件种类选型），但那样就等于声明
    * "我的规则不支持按分析类型切换单元"，非线性文档需要换用支持它的规则。
+   *
+   * `nonlinearity`（P5.2b）是本次派生的**非线性类型**：缺省 `'geometric'`。
+   * 它只在 `analysisType` 是 `nonlinear-static` / `arc-length` 时有意义——
+   * 体块据此在 `hex8-tl`（几何）与 `hex8-j2`（材料）之间选型。忽略它会让
+   * 材料非线性文档派生出几何非线性单元，结果看起来正常却算了另一种物理。
    */
-  readonly elementTypeFor: (member: StructMember, analysisType: AnalysisType) => string
+  readonly elementTypeFor: (
+    member: StructMember,
+    analysisType: AnalysisType,
+    nonlinearity?: NonlinearityMode,
+  ) => string
   /**
    * 单元属性构造（截面尺寸、方向等）。
    *
@@ -257,6 +269,14 @@ export interface ResolvedDefinitions {
    * 既不改变结果，又白白改变 `inputHash`（旧结果被无谓地判成过期）。
    */
   readonly analysisType: AnalysisType
+  /**
+   * 本次派生的**非线性类型**（P5.2b）：缺省 `'geometric'`。
+   *
+   * 与 {@link analysisType} 一样，`propsFor` 需要它与 `elementTypeFor` **成对**：
+   * 材料非线性时体块派生 `hex8-j2`，props 必须带 `fy` / `hardening`；几何非线性
+   * 时体块是 `hex8-tl`，多写这两个键会白白改变 `inputHash` 并把旧结果判成过期。
+   */
+  readonly nonlinearity: NonlinearityMode
 }
 
 /** 分析模型结点自由度：frame3d 为 3 平动 + 3 转动。 */
@@ -892,6 +912,45 @@ function solidTet4NonlinearUnsupported(member: StructMember, analysisType: Analy
   )
 }
 
+/**
+ * `tet4` 没有材料非线性版本（P5.2b）：8 顶点六面体才能派生 `hex8-j2`。
+ *
+ * 与 {@link solidTet4NonlinearUnsupported} 同一个立场：这是能力边界而不是数据
+ * 错误，报错给出可执行替代（补成六面体 / 改几何非线性 / 改线性静力），
+ * 而不是让用户去"改派 hex8-j2"（那需要 8 个顶点，改不出来）。
+ */
+function solidTet4MaterialUnsupported(member: StructMember): Error {
+  return new Error(
+    `solid-tet4-material-nonlinear-unsupported: 构件 ${member.id} 是 4 顶点体块（派生 tet4），` +
+      `但本次派生声明了材料非线性（spec.nonlinearity = 'material'）：材料非线性实体只有` +
+      `**六面体**版本（${HEX8_J2_ELEMENT_TYPE.id}），四面体没有 J2 单元。` +
+      '请把该体块改成 8 顶点六面体，或把该工况改成几何非线性 / 线性静力。',
+  )
+}
+
+/**
+ * 材料非线性**只支持实体**（P5.2b / ADR-0049）。
+ *
+ * 框架的分布塑性 / 纤维截面与面的材料非线性都没有交付；静默按弹性（或悄悄改回
+ * 几何非线性）会让"选了材料非线性"与"实际算了弹性"无法区分。错误给替代方案：
+ * 几何非线性（共旋单元）或线性静力。
+ */
+function materialNonlinearityMemberKindUnsupported(
+  member: StructMember,
+  kinds: ReadonlySet<string>,
+): Error {
+  return new Error(
+    `solid-material-nonlinear-member-kind-unsupported: 模型里有${
+      kinds.has('frame') ? '框架' : ''
+    }${kinds.has('frame') && kinds.has('surface') ? '与' : ''}${
+      kinds.has('surface') ? '面' : ''
+    }构件（如构件 ${member.id}，kind=${member.kind}），同时工况声明了材料非线性` +
+      "（spec.nonlinearity = 'material'）：本期材料非线性**只有实体 J2**（" +
+      `${HEX8_J2_ELEMENT_TYPE.id}），框架 / 面没有分布塑性 / 纤维截面。` +
+      "请把这些构件移出模型，或把非线性类型改回 'geometric'（共旋梁柱 / 壳），或改用线性静力。",
+  )
+}
+
 /** 体块在错误字段 / 错误几何下的可操作错误（顶点相关）。 */
 function solidVerticesRequired(member: StructMember): Error {
   return new Error(
@@ -910,13 +969,32 @@ function solidVerticesRequired(member: StructMember): Error {
  * 与 `solidVertices` 分成两步：`elementTypeFor` 只需要点数（选型），几何 / 体积 /
  * 锚点由派生主循环再校验。但两者都必须在**派生入口**失败——`elementTypeFor`
  * 是公开规则的一部分，调用方可以只调它。
+ *
+ * 非线性路径（P5.2b / ADR-0049）：
+ *  - `nonlinearity = 'geometric'`（缺省）：8 顶点 → `hex8-tl`（既有行为）；
+ *  - `nonlinearity = 'material'`：8 顶点 → `hex8-j2`（J2 材料非线性）；
+ *  - 4 顶点（tet4）两种非线性都没有版本 → 显式失败并给替代。
  */
-function solidTypeFor(member: StructMember, analysisType: AnalysisType): string {
-  // 几何非线性 / 弧长：8 顶点 → hex8-tl；4 顶点没有 TL 版本 → 显式失败。
+function solidTypeFor(
+  member: StructMember,
+  analysisType: AnalysisType,
+  nonlinearity: NonlinearityMode,
+): string {
+  // 几何非线性 / 弧长：8 顶点 → hex8-tl；材料非线性 → hex8-j2。
+  // 4 顶点两种都没有非线性版本 → 显式失败。
   // P-Δ / pushover 没有任何实体路径（模态在 declaredAnalysisType 里是 linear）。
-  const geometricPath = analysisType === 'nonlinear-static' || analysisType === 'arc-length'
-  if (!geometricPath && analysisType !== 'linear') {
+  const nonlinearPath = analysisType === 'nonlinear-static' || analysisType === 'arc-length'
+  if (!nonlinearPath && analysisType !== 'linear') {
     throw solidAnalysisUnsupported(member, analysisType)
+  }
+  // 材料非线性没有线性入口：只有 nonlinear-static / arc-length 能选它。
+  if (!nonlinearPath && nonlinearity === 'material') {
+    throw new Error(
+      `solid-material-nonlinear-path-unsupported: 构件 ${member.id}（solid）在 ` +
+        `${analysisType} 分析下被要求派生材料非线性实体（${HEX8_J2_ELEMENT_TYPE.id}）：` +
+        'J2 单元只有非线性静力 / 弧长入口（内核 solveStatic 对 hex8_j2 报 NOT_IMPLEMENTED）。' +
+        "请把该工况改成 nonlinear-static / arc-length，或把 nonlinearity 改回 'geometric'。",
+    )
   }
   const raw: unknown = member.vertices
   if (raw === undefined) throw solidVerticesRequired(member)
@@ -932,14 +1010,21 @@ function solidTypeFor(member: StructMember, analysisType: AnalysisType): string 
     throw new Error(
       `member-vertices-count-invalid: 构件 ${member.id}（solid）的顶点个数是 ${raw.length}，` +
         `但实体单元只接受 ${SOLID_VERTEX_COUNTS.join(' 或 ')} 个：4 个 → ${TET4_ELEMENT_TYPE.id}，` +
-        `8 个 → ${HEX8_ELEMENT_TYPE.id} / ${HEX8_TL_ELEMENT_TYPE.id}（几何非线性）。` +
+        `8 个 → ${HEX8_ELEMENT_TYPE.id} / ${HEX8_TL_ELEMENT_TYPE.id}（几何非线性）/ ` +
+        `${HEX8_J2_ELEMENT_TYPE.id}（材料非线性）。` +
         '楔形（6 结点）与二次单元（hex20 / tet10）不在 P5.2，' +
         '不要按最近的点数硬塞；请补齐 / 删减顶点。',
     )
   }
-  if (geometricPath) {
-    if (typeId !== HEX8_ELEMENT_TYPE.id) throw solidTet4NonlinearUnsupported(member, analysisType)
-    return HEX8_TL_ELEMENT_TYPE.id
+  if (nonlinearPath) {
+    if (typeId !== HEX8_ELEMENT_TYPE.id) {
+      throw nonlinearity === 'material'
+        ? solidTet4MaterialUnsupported(member)
+        : solidTet4NonlinearUnsupported(member, analysisType)
+    }
+    return nonlinearity === 'material'
+      ? HEX8_J2_ELEMENT_TYPE.id
+      : HEX8_TL_ELEMENT_TYPE.id
   }
   return typeId
 }
@@ -1066,9 +1151,30 @@ function solidVertices(
  */
 const SOLID_DEFAULT_POISSON = 0.2
 
-/** 体块 → `hex8` / `tet4` 的单元属性：只有 ν（E / density 由 `elementPropsFor` 统一补）。 */
-function solidProps(material: MaterialDef): Readonly<Record<string, unknown>> {
-  return { nu: material.nu ?? SOLID_DEFAULT_POISSON }
+/**
+ * 体块 → `hex8` / `tet4` / `hex8-tl` / `hex8-j2` 的单元属性。
+ *
+ * `E` / `density` 由 `elementPropsFor` 统一补；这里给 ν 与（材料非线性时）
+ * J2 的 `fy` / `hardening`。
+ *
+ * `hardening` **总是写成数值**（缺省 0 = 理想塑性）：不写与写 0 在物理上等价，
+ * 若一个省略、一个显式 0 会得到两个 `inputHash`，无谓地让旧结果过期。
+ * `fy` 只有材料非线性才写——几何非线性文档多一个键会改变 `inputHash`，
+ * 所以旧文档（无 nonlinearity）的 IR 必须逐位不变。
+ */
+function solidProps(
+  material: MaterialDef,
+  nonlinearity: NonlinearityMode,
+): Readonly<Record<string, unknown>> {
+  return {
+    nu: material.nu ?? SOLID_DEFAULT_POISSON,
+    ...(nonlinearity === 'material'
+      ? {
+          fy: material.fy,
+          hardening: material.hardening ?? 0,
+        }
+      : {}),
+  }
 }
 
 /**
@@ -2015,7 +2121,7 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  * | 梁 / 柱（`plasticHinge`） | `frame3d` | `frame3d-plastic`（仅 `nonlinear-static`；`arc-length` 仍是共旋 + warning） |
  * | 板 / 墙 | `shell4` | **`shell4-corotational`** |
  * | Link / 支座 | `link` / — | 不变 |
- * | 体块（solid） | `hex8`（8 点）/ `tet4`（4 点） | 显式失败（P5.1 无实体非线性） |
+ * | 体块（solid） | `hex8`（8 点）/ `tet4`（4 点） | 几何：`hex8-tl`；材料：`hex8-j2`（8 点，tet4 拒绝） |
  * | load-only 虚面 | 不派生单元 | 不派生单元 |
  *
  * 不在这张表里的种类（支撑 / 桁架杆 / 基础）默认规则一律显式失败：它们需要只受轴力
@@ -2030,7 +2136,7 @@ function pointAtRatio(member: StructMember, at: number): Point3 {
  * （`E/nu/thickness/density`），因此"换分析类型只换类型"不会改变 props 形状。
  */
 export const DEFAULT_RULES: DerivationRules = {
-  elementTypeFor: (member, analysisType) => {
+  elementTypeFor: (member, analysisType, nonlinearity = 'geometric') => {
     if (isFrameKind(member.kind)) {
       // 大位移必须用共旋单元：线性 frame3d 的切线在零构形上取一次就固定，
       // 用它跑非线性求解等价于一根线性 Euler–Bernoulli 梁，大位移下结果无意义。
@@ -2092,8 +2198,9 @@ export const DEFAULT_RULES: DerivationRules = {
       }
     }
     if (isSolidKind(member.kind)) {
-      // 4 点 → tet4、8 点 → hex8；分析类型只允许线性静力 / 模态（modal 映射为 linear）。
-      return solidTypeFor(member, analysisType)
+      // 4 点 → tet4、8 点 → hex8；非线性路径按 nonlinearity 选 hex8-tl / hex8-j2
+      // （modal 映射为 linear，走线性实体）。
+      return solidTypeFor(member, analysisType, nonlinearity)
     }
     throw new Error(
       `默认派生规则不支持构件种类 ${String(member.kind)}（构件 ${member.id}）：` +
@@ -2101,13 +2208,13 @@ export const DEFAULT_RULES: DerivationRules = {
         '请升级程序，或自定义 DerivationRules。',
     )
   },
-  propsFor: (member, { section, material, materials, analysisType }) => {
+  propsFor: (member, { section, material, materials, analysisType, nonlinearity }) => {
     // 体块：刚度只由 E / ν 与 vertices 决定，没有截面、没有 bDir/hDir/厚度。
     // 先走体块分支再检查 section，避免把"体块没有截面"误报成缺少截面。
     if (isSolidKind(member.kind)) {
       assertNoSolidOrientation(member)
       assertNoPlasticHinge(member)
-      return solidProps(material)
+      return solidProps(material, nonlinearity)
     }
     if (section === undefined) {
       throw new Error(
@@ -2296,7 +2403,14 @@ export const DEFAULT_RULES: DerivationRules = {
   //             `isolatedNodes` 只服务画布/吸附，**不进 IR**。
   //             这些都是"同一份文档派生出不同 IR"的变化——旧结果不能复用，
   //             否则会拿 v3 形状的结果去配 v4 的模型。
-  fingerprint: 'default/v29',
+  //  v29 → v30：**实体材料非线性（P5.2b，ADR-0049）**。`nonlinear-static` 的
+  //             spec 新增可选 `nonlinearity: 'geometric' | 'material'`（缺省
+  //             geometric = 旧行为）。`'material'` 时 8 顶点体块派生 **`hex8-j2`**
+  //             （J2 等向硬化弹塑性，props 带 `fy` / `hardening`），材料 `fy` 缺失
+  //             在派生期显式失败；框架 / 面、tet4、与几何非线性 / 线性工况混用
+  //             一律拒绝。**省略 nonlinearity 的旧文档 IR 逐位不变**（不写
+  //             fy/hardening），所以只有材料非线性文档需要让旧结果过期。
+  fingerprint: 'default/v30',
 }
 
 /** 派生结果。 */
@@ -2958,6 +3072,7 @@ function elementPropsFor(
   density: number | undefined,
   rules: DerivationRules,
   analysisType: AnalysisType,
+  nonlinearity: NonlinearityMode,
 ): Record<string, unknown> {
   return {
     ...rules.propsFor(member, {
@@ -2967,6 +3082,7 @@ function elementPropsFor(
       material,
       materials,
       analysisType,
+      nonlinearity,
     }),
     E: material.E,
     // 质量密度进 props：自重由求解器按 density × A × L × g 施加，
@@ -9436,6 +9552,91 @@ export function deriveAnalysisModel(
           ? 'pushover'
           : 'linear'
 
+  const solidMembers = members.filter((member) => isSolidKind(member.kind))
+
+  // ── 非线性类型（P5.2b / ADR-0049）──────────────────────────────
+  // `spec.nonlinearity` 缺省 `'geometric'`（旧文档逐位不变）。材料非线性本期
+  // **只有实体 J2**；它把 8 顶点体块派生为 hex8-j2，而 hex8-j2 只有非线性静力 /
+  // 弧长入口，所以：
+  //  - 不能与几何非线性工况混用（hex8_tl + hex8_j2 耦合未做）；
+  //  - 不能与线性 / 模态 / 时程等共用一份单元表（hex8-j2 没有那些入口）；
+  //  - 框架 / 面构件一律拒绝（没有分布塑性 / 纤维截面）。
+  const materialNonlinearCases: unknown[] = []
+  const geometricNonlinearCases: unknown[] = []
+  for (const entry of declaredCaseEntries) {
+    if (entry.type !== 'nonlinear-static') continue
+    const loadCase = loadCasesInput.find((candidate) => candidate.name === entry.name)
+    const spec: unknown = isRecord(loadCase) ? loadCase['spec'] : undefined
+    const solution: unknown = isRecord(spec) ? spec['solution'] : undefined
+    const path = solution === undefined ? 'standard' : solution
+    if (path !== 'standard' && path !== 'arc-length') continue
+    const nonlinearity: unknown = isRecord(spec) ? spec['nonlinearity'] : undefined
+    if (nonlinearity === undefined || nonlinearity === 'geometric') {
+      geometricNonlinearCases.push(entry.name)
+    } else if (nonlinearity === 'material') {
+      materialNonlinearCases.push(entry.name)
+    } else {
+      throw new Error(
+        `case-nonlinearity-invalid: 工况 ${describeValue(entry.name)} 的 spec.nonlinearity=` +
+          `${describeValue(nonlinearity)} 非法；只接受 'geometric'（缺省）或 'material'。`,
+      )
+    }
+  }
+  const nonlinearity: NonlinearityMode = materialNonlinearCases.length > 0 ? 'material' : 'geometric'
+  if (materialNonlinearCases.length > 0) {
+    if (geometricNonlinearCases.length > 0) {
+      throw new Error(
+        'solid-material-geometric-mixed: 模型里同时有几何非线性（缺省）与材料非线性' +
+          `（工况 ${materialNonlinearCases
+            .slice(0, 3)
+            .map((name) => describeValue(name))
+            .join('、')}）工况：几何非线性派生 hex8-tl、材料非线性派生 ` +
+          `${HEX8_J2_ELEMENT_TYPE.id}，而几何 + 材料耦合本期未实现（内核拒绝混用）。` +
+          '一份模型只有一张单元表，请拆成两份模型，或把所有非线化工况统一成同一种非线性类型。',
+      )
+    }
+    const nonSolidStructural = members.filter(
+      (member) => isFrameKind(member.kind) || isSurfaceKind(member.kind),
+    )
+    if (nonSolidStructural.length > 0) {
+      const first = nonSolidStructural[0]!
+      throw materialNonlinearityMemberKindUnsupported(
+        first,
+        new Set(nonSolidStructural.map((member) => member.kind)),
+      )
+    }
+    if (solidMembers.length === 0) {
+      throw new Error(
+        'solid-material-nonlinear-requires-solid: 工况 ' +
+          `${materialNonlinearCases
+            .slice(0, 3)
+            .map((name) => describeValue(name))
+            .join('、')} 声明了材料非线性（spec.nonlinearity = 'material'），` +
+          '但模型里没有体块（solid）构件：本期材料非线性**只有实体 J2**' +
+          `（${HEX8_J2_ELEMENT_TYPE.id}），框架 / 面没有分布塑性 / 纤维截面。` +
+          "请添加体块，或把非线性类型改回 'geometric' / 改用线性静力。",
+      )
+    }
+    // 材料非线性与其它工况共用单元表：hex8-j2 没有线性 / 模态 / 时程等入口。
+    const materialNames = new Set(materialNonlinearCases)
+    const otherCases = declaredCaseEntries.filter((entry) => !materialNames.has(entry.name))
+    if (otherCases.length > 0) {
+      throw new Error(
+        'solid-material-nonlinear-mixed-analysis: 模型里同时有材料非线性工况（' +
+          `${materialNonlinearCases
+            .slice(0, 3)
+            .map((name) => describeValue(name))
+            .join('、')}）与其它工况（` +
+          `${otherCases
+            .slice(0, 3)
+            .map((entry) => `${describeValue(entry.name)}（${entry.type}）`)
+            .join('、')}）：一份模型只有一张单元表，材料非线性会把 8 顶点体块全部派生为 ` +
+          `${HEX8_J2_ELEMENT_TYPE.id}，而它只有非线性静力 / 弧长入口。` +
+          '请把材料非线性工况单独建成一份模型，或把其它工况改成本模型内的材料非线性工况。',
+      )
+    }
+  }
+
   // ── 体块的分析路径门禁（P5.2 / ADR-0040 §2）───────────────────────
   // 用**原始工况类型**而不是 `declaredAnalysisType`：后者把 modal / 时程 / 反应谱 /
   // 施工阶段一律收敛成 `linear`，元素选型那一层根本看不到它们——而"模态里
@@ -9445,7 +9646,6 @@ export function deriveAnalysisModel(
   //   linear-static / modal：线性实体（hex8 / tet4）；
   //   nonlinear-static（standard / arc-length）：只有 8 顶点六面体 → hex8-tl；
   //   nonlinear-static（p-delta / displacement-control）与其它类型：无实体装配路径。
-  const solidMembers = members.filter((member) => isSolidKind(member.kind))
   if (solidMembers.length > 0) {
     /** 4 顶点体块（派生 tet4，没有 TL 版本）。 */
     const tet4Members = solidMembers.filter((member) => {
@@ -9467,7 +9667,17 @@ export function deriveAnalysisModel(
       const solution: unknown = isRecord(spec) ? spec['solution'] : undefined
       const normalizedSolution = solution === undefined ? 'standard' : solution
       if (normalizedSolution === 'standard' || normalizedSolution === 'arc-length') continue
-      // p-delta / displacement-control / 未知 solution：实体没有对应入口
+      // p-delta / displacement-control / 未知 solution：实体没有对应入口。
+      // 材料非线性与它们组合是"选了材料非线性却走不到 J2"——单独说清楚。
+      if (isRecord(spec) && spec['nonlinearity'] === 'material') {
+        throw new Error(
+          `solid-material-nonlinear-path-unsupported: 工况 ${describeValue(entry.name)} 声明了` +
+            `材料非线性（spec.nonlinearity = 'material'），但 solution=${describeValue(solution)}：` +
+            '材料非线性只在力控制 Newton（standard）与弧长法（arc-length）上接通；' +
+            "P-Δ / 位移控制没有 J2 实体入口。请把 solution 改成 'standard' / 'arc-length'，" +
+            "或把 nonlinearity 改回 'geometric'。",
+        )
+      }
       const already = unsupportedCases.some((candidate) => candidate.name === entry.name)
       if (!already) unsupportedCases.push(entry)
     }
@@ -9491,15 +9701,31 @@ export function deriveAnalysisModel(
       )
     }
 
-    // 几何非线性路径要求 8 顶点六面体：tet4 没有 TL 版本，派生再挡一次并给替代。
+    // 几何非线性路径要求 8 顶点六面体：tet4 没有 TL / J2 版本，
+    // 派生再挡一次并给替代（材料模式的消息单独给，避免说成"TL 四面体"）。
     const geometricCases = declaredCaseEntries.filter((entry) => {
       if (entry.type !== 'nonlinear-static') return false
       const loadCase = loadCasesInput.find((candidate) => candidate.name === entry.name)
       const spec: unknown = isRecord(loadCase) ? loadCase['spec'] : undefined
       const solution: unknown = isRecord(spec) ? spec['solution'] : undefined
-      // 畸形 spec（非对象 / 未知 solution）不在这里猜，交给 deriveLoadCases 报。
-      return solution === undefined || solution === 'standard' || solution === 'arc-length'
+      const caseNonlinearity: unknown = isRecord(spec) ? spec['nonlinearity'] : undefined
+      // 材料非线性走自己的分支；畸形 spec（非对象 / 未知 solution）不在这里猜，
+      // 交给 deriveLoadCases 报。
+      return (
+        caseNonlinearity !== 'material' &&
+        (solution === undefined || solution === 'standard' || solution === 'arc-length')
+      )
     })
+    if (materialNonlinearCases.length > 0 && tet4Members.length > 0) {
+      throw new Error(
+        `solid-tet4-material-nonlinear-unsupported: 模型里有 4 顶点体块（构件 ` +
+          `${tet4Members.slice(0, 5).map((member) => member.id).join('、')}` +
+          `${tet4Members.length > 5 ? ' 等' : ''}），但工况 ` +
+          `${materialNonlinearCases.slice(0, 3).map((name) => describeValue(name)).join('、')} ` +
+          '声明了材料非线性：材料非线性实体只有**六面体**版本（hex8-j2），四面体没有 J2 单元。' +
+          '请把这些体块改成 8 顶点六面体，或把分析类型改成 linear-static / 几何非线性。',
+      )
+    }
     if (geometricCases.length > 0 && tet4Members.length > 0) {
       throw new Error(
         `solid-tet4-nonlinear-unsupported: 模型里有 4 顶点体块（构件 ` +
@@ -9718,7 +9944,7 @@ export function deriveAnalysisModel(
     // 不能等求解器才失败——那会把"字段写错"报成"单元类型不支持"。
     assertNoPlasticHinge(member)
 
-    const type = rules.elementTypeFor(member, declaredAnalysisType)
+    const type = rules.elementTypeFor(member, declaredAnalysisType, nonlinearity)
     assertPoints(member, type)
     // 端部释放：写法 / 机构 / 类型支持在这里一次判完（与 IR 校验同一份规则），
     // 后面各派生分支只负责把 i/j 端落到"第一段 / 最后一段"。
@@ -9790,6 +10016,20 @@ export function deriveAnalysisModel(
         )
       }
       registerMaterialUse(materialUse, material, member.id)
+      // 材料非线性：J2 单元必须有初始屈服应力。**不猜**——缺 fy 时既不退回
+      // 理想弹塑性（那需要编一个 fy），也不悄无声息地改回几何非线性。
+      if (nonlinearity === 'material') {
+        const fy = material.fy
+        if (typeof fy !== 'number' || !Number.isFinite(fy) || fy <= 0) {
+          throw new Error(
+            `solid-material-nonlinear-fy-missing: 构件 ${member.id}（solid）引用的材料 ` +
+              `${material.name}（id ${material.id}）没有有效的屈服强度 fy（Pa）：` +
+              '本模型声明了材料非线性（spec.nonlinearity = \'material\'），J2 单元需要 fy ' +
+              '作为初始屈服面。请在材料定义里填 fy（界面按 MPa 输入，文档层存 Pa）；' +
+              '派生不做猜测——缺失时不会退回理想弹塑性 / 几何非线性。',
+          )
+        }
+      }
       // 顶点按 nodeKey 合并成结点：与梁端 / 柱端 / 相邻构件重合时复用同一结点，
       // 这正是"实体-框架共结点 = 铰接"的建模入口（框架提供转动刚度）。
       const nodeIds = vertices.map(nodeOf)
@@ -9802,6 +10042,7 @@ export function deriveAnalysisModel(
         density,
         rules,
         declaredAnalysisType,
+        nonlinearity,
       )
       elements.push({
         id: elementId,
@@ -9928,6 +10169,7 @@ export function deriveAnalysisModel(
           density,
           rules,
           declaredAnalysisType,
+          nonlinearity,
         )
         // 变截面每段各有自己的截面高度：温度梯度按**该段**的高度落，不拿整根构件的。
         const segmentHeight = sectionHeight(taperSegment.section)
@@ -10024,6 +10266,7 @@ export function deriveAnalysisModel(
           density,
           rules,
           declaredAnalysisType,
+          nonlinearity,
         )
         // 虚面导荷切出来的仍是同一截面，但仍按单元记录（温度梯度按单元落）。
         const splitHeight = sectionHeight(section)
@@ -10124,6 +10367,7 @@ export function deriveAnalysisModel(
           density,
           rules,
           declaredAnalysisType,
+          nonlinearity,
         )
         // 刚臂 / 偏心是**构件端**语义：只落首段 i、末段 j，中间段两端都剥掉。
         // 若每段各保留一份，一根梁会被加上 2N 个刚臂，刚度与端力全错。
@@ -10200,6 +10444,7 @@ export function deriveAnalysisModel(
       propDensity,
       rules,
       declaredAnalysisType,
+      nonlinearity,
     )
     // 共旋 / 塑性单元的能力边界在派生前就拦（含形状公式给出的斜主轴，校验器看不到）。
     assertCorotationalCompatible(member, type, elementProps)
