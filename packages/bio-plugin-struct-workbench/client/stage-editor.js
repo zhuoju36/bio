@@ -349,7 +349,7 @@ export function validateStageRows(document, rows) {
       let broken = false
       for (const problem of expanded.problems) {
         broken = true
-        add(index, field, problem.code, stageGroupProblemMessage(problem, label, field))
+        add(index, field, problem.code, stageGroupProblemMessage(problem, index + 1, field))
       }
       return { ...expanded, broken }
     }
@@ -488,7 +488,10 @@ function groupMemberCount(document, groupId) {
  * JSON 模式的 `stageGroupIssueMessage` 是同一批词条，避免同一个错误在两种
  * 编辑模式里说法不同）。
  */
-function stageGroupProblemMessage(problem, label, field) {
+function stageGroupProblemMessage(problem, stageNumber, field) {
+  // 词条模板自带「第 {index} 个阶段」，这里传**数字**；传 label（"第 1 个阶段"）
+  // 会渲染成"第 第 1 个阶段 个阶段"。
+  const label = stageNumber
   const group = problem.groupId
   switch (problem?.code) {
     case 'stage-groups-malformed':

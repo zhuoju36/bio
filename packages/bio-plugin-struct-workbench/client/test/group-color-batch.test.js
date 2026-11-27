@@ -355,3 +355,38 @@ test('batchAssignValue / batchAssignSummary：空释放 = 清除；回执列原�
   })
   assert.ok(skipped.includes('2') && skipped.includes('1') && skipped.includes('面构件没有端部'), skipped)
 })
+
+/* ───────────────── 4. 点编组行后视口回播不抢走编组选中 ───────────────── */
+
+test('选中编组：视口回播成员集合时属性面板仍显示编组（回播成员 = 组内成员）', async () => {
+  const { createWorkbenchStore: createStore } = await import('../store.js')
+  const { sampleDocument } = await import('./fixtures.js')
+  const document = sampleDocument()
+  const withGroup = {
+    ...document,
+    members: document.members.map((member) =>
+      member.id === 1 || member.id === 2 ? { ...member, groupIds: [50] } : member,
+    ),
+    groups: [
+      {
+        id: 50,
+        kind: '用户编组',
+        name: '南组',
+        membership: 'explicit',
+        attributes: { color: '#4cc2ff' },
+      },
+    ],
+  }
+  const store = createStore()
+  store.setDocument(withGroup)
+  store.selectGroup(50)
+  assert.equal(store.state.selection?.kind, 'group')
+  // 视口回播"恰好是组内成员"的集合：编组选中保留（否则属性面板跳成构件）。
+  store.setViewportSelection({ members: [1, 2] })
+  assert.equal(store.state.selection?.kind, 'group')
+  assert.equal(store.state.selection?.id, 50)
+  // 回播别的集合（用户框选）：主选中按最后加入的构件。
+  store.setViewportSelection({ members: [1] })
+  assert.equal(store.state.selection?.kind, 'member')
+  assert.equal(store.state.selection?.id, 1)
+})

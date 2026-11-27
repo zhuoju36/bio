@@ -103,7 +103,26 @@ export function createGroupCommands({ api, source, store }) {
     }
     return t('workbench.group.default-name', { index: used.size + 1 })
   }
-  const refreshAfterSave = () => store.refresh()
+  /**
+   * 组编辑成功后：刷新工作台快照，并通知视口重拉文档 / 几何。
+   *
+   * 为什么需要后者：视口的文档来自 `/api/state.projectDocument`，它只在
+   * "文档被替换 / 几何变化"时重读；编组颜色与成员关系在**视口**里影响
+   * 按组着色与阶段幽灵，不通知的话用户会看到"颜色改了、画布没变"。
+   * 事件名与 `properties.js` 的 `GEOMETRY_CHANGED_EVENT` 同一个（视口插件
+   * 已经在监听），这里不新造通道。
+   */
+  const refreshAfterSave = () => {
+    store.refresh()
+    try {
+      const target = typeof globalThis === 'object' ? globalThis.window : undefined
+      if (target !== null && target !== undefined && typeof CustomEvent === 'function') {
+        target.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
+      }
+    } catch {
+      // 没有窗口（Node 测试）/ 无 CustomEvent：只刷新工作台快照。
+    }
+  }
 
   const commands = [
     {
