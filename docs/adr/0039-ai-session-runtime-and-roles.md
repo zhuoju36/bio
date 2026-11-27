@@ -313,3 +313,20 @@ D1–D7 的协议与状态机成立，同时暴露了四条只有真实模型才
 - p124（真实）只证明"真实模型能走通"，并把每次的 verdict / findings 原样记录；
 - 计划复核结论仍只是参考，**不阻塞用户批准**（D5 不变）；`needs_revision` 也不
   自动改计划，修复任务只由结果复核回路生成。
+
+### A6 提示词分层（P7.5 补记）
+
+P10 的通用系统提示只回答“怎么调用工具、怎么提案”，没有结构文档对象模型。
+P7.5 起系统提示按 ADR-0043 D7 分层组装：
+
+```
+DEFAULT_SYSTEM_PROMPT（通用规则）
+  + STRUCT_DOMAIN_PROMPT（client/prompts/struct-domain.js）
+  + 角色提示（planner / modeler / reviewer，仍在 roles.js）
+  + 【动态上下文】（buildDynamicContext）
+```
+
+- 三个角色的 turn 都经过 `buildStructSystemPrompt`，领域段不会某个角色漏掉；
+- 动态上下文由运行时 `getContext` 在每次模型调用前现取，工具目录按**角色过滤后的
+  工具表**渲染（planner / reviewer 只看到只读工具），不把工具清单写死进静态文本；
+- 写工具在客户端参数校验之后才进入提案（ADR-0043 D5）；空参调用不会生成确认卡。

@@ -1,0 +1,78 @@
+演示服务已启动：AI_PROVIDER=fake
+PASS 打开 portal-frame 返回完整文档
+PASS POST /api/struct/open 打开可编辑文档
+PASS portal-frame 有 4 根构件：4
+PASS 求解前 stale=false 且没有结果：{"stale":false,"run":false}
+PASS POST /api/solve 求解成功：HTTP 200
+PASS 求解后 /api/struct/state 带结果
+PASS 刚求解完的结果不过期
+PASS struct.list_joints 只读调用成功
+PASS portal-frame 有 5 个节点（joint）：5
+PASS 节点列表含 (0, 0, 4)
+PASS 节点 (0,0,4) 被 2 根构件引用（C1 j / B1 i）：2
+PASS 节点 (0,0,4) 锚有 1 条结点荷载（风载）：1
+PASS POST /api/tools/preview 返回预览
+PASS 平移预览 target = 整个模型：整个模型
+PASS 平移预览影响文案含“4 个构件”：将平移 4 个构件（Δt = (0, 0, 1) m）；一条命令 = 一步撤销；现有求解结果将标记过期
+PASS 平移预览说明一条命令 = 一步撤销
+PASS 节点移动预览 target 含节点坐标：节点 (0, 0, 4)
+PASS 节点移动预览影响文案含“2 个构件”：将平移 2 个构件（Δt = (0, 0, 1) m）；一条命令 = 一步撤销；现有求解结果将标记过期
+PASS preview 不改变文档 / 结果（inputHash 不变）
+PASS 状态栏显示 Fake（测试）provider
+PASS 页面加载后重新求解成功（结果过期基线）：HTTP 200
+PASS 浏览器会话里有有效结果作为基线
+PASS 解锁模型以进行 AI 写入
+PASS AI 写入前模型未锁定
+PASS 解锁后结果仍在（端点解锁不删结果）
+── ① 整个模型向上移动 1m ──
+PASS 提案卡 target = 整个模型：待确认变更 / 2 项
+PASS 提案卡显示“平移”参数行
+PASS 提案卡显示受影响构件数
+PASS 提案卡不再出现“（这次调用没有参数）”
+PASS 提案卡影响文案说明一步撤销
+PASS 提案卡影响文案说明旧结果过期
+截图 p125-01-translate-proposal.png
+PASS 应用后 4 根构件全部整体 +1 m：[[0,0,1],[0,0,5]]
+PASS 整体平移后结果标记过期
+PASS 整体平移后旧结果不再随快照下发
+PASS 历史栈顶标签 = 整体平移模型：整体平移模型
+PASS 界面显示结果过期提示
+截图 p125-02-applied-stale.png
+PASS 一步撤销整体平移成功
+PASS 撤销的是“整体平移模型”这一步：整体平移模型
+PASS 撤销后构件几何逐字段回到平移前
+── ② 把节点 (0,0,4) 向上移 1m ──
+PASS 节点移动提案卡显示节点坐标：待确认变更 / 2 项
+PASS 节点移动提案卡显示受影响构件数
+PASS 节点移动提案卡提示锚在该节点上的结点荷载
+PASS 节点移动提案卡说明一步撤销
+截图 p125-03-node-proposal.png
+PASS C1 的 j 端随节点上移到 (0,0,5)：[[0,0,0],[0,0,5]]
+PASS B1 的 i 端随节点上移到 (0,0,5)：[[0,0,5],[3,0,4]]
+PASS 不共享该节点的 B2 不动：[[3,0,4],[6,0,4]]
+PASS 节点移动后结果标记过期
+PASS 历史栈顶标签 = 移动节点 (0, 0, 4)：移动节点 (0, 0, 4)
+PASS 结点荷载条目仍在（锚在构件端，不悬空）
+截图 p125-04-node-applied.png
+PASS 一步撤销节点移动成功
+PASS 撤销的是“移动节点 (0, 0, 4)”这一步：移动节点 (0, 0, 4)
+PASS 撤销后节点移动完全回退
+── ③ 空参写调用拦截 ──
+PASS 界面显示可操作错误“缺少参数：dx”
+PASS 错误说明本工具不会凭空成功
+PASS 空参调用不生成确认卡
+PASS 空参调用不改文档
+PASS 空参调用不占撤销步
+截图 p125-05-empty-args-blocked.png
+── ④ 锁定态状态码 ──
+PASS 锁定模型成功
+PASS 锁定态 translate → 422 model-locked：HTTP 422
+PASS 锁定态 move → 422 model-locked：HTTP 422
+PASS 锁定态 create 仍保持 409（P89 契约）：HTTP 409
+PASS 解锁模型成功
+PASS 锁定期间的拒绝没有改文档
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error
+PASS 服务端日志无未处理异常
+
+P125 验收：66/66 PASS

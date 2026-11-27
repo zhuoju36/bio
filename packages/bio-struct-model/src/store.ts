@@ -49,6 +49,7 @@ import type {
   SixDof,
   Support,
   SupportPreset,
+  SurfaceCorners,
   TimeFunction,
 } from '@zhuoju36/bio-struct-analysis'
 
@@ -94,6 +95,61 @@ export interface GroupReferenceSelection {
   readonly linkIds?: readonly number[]
   /** 节点引用坐标（米；写入时按 `nodeKey` 容差量化去重）。 */
   readonly nodeRefs?: readonly Point3[]
+}
+
+/**
+ * 一次几何移动命令的**受影响对象分类计数**（P7.5）。
+ *
+ * 计数口径必须写死在类型旁边，否则"移动了 4 个构件"到底数的是构件数还是
+ * 端点引用数，会在工具、服务端与界面之间各说各话：
+ *
+ *  - `members`：几何真的变了的**构件**数（同一根构件多个端点命中只计 1）；
+ *  - `points`：被平移的**构件控制点引用**数（`points` / `corners` / `vertices`
+ *    各出现一次算一次；面的 `points[0]` 与 `corners[0]` 是同一个物理节点但分属
+ *    两个字段，两处都要写，因此计 2）；
+ *  - `links` / `rigidLinks`：有端点坐标被平移的连接 / 刚性连接**条数**；
+ *  - `isolatedNodes`：被平移的孤立节点条目数（一条 = 一个坐标）。
+ *
+ * 与"结点数"不是一回事：结点是派生结果，这里数的是文档层对象。
+ */
+export interface GeometryMoveCounts {
+  readonly members: number
+  readonly points: number
+  readonly links: number
+  readonly rigidLinks: number
+  readonly isolatedNodes: number
+}
+
+/** {@link GeometryMoveCounts} 的全零值（`delta` 为零 / 无对象命中时返回它）。 */
+export function emptyMoveCounts(): GeometryMoveCounts {
+  return { members: 0, points: 0, links: 0, rigidLinks: 0, isolatedNodes: 0 }
+}
+
+/**
+ * `moveJoint` 的命令参数（P7.5）。
+ *
+ * 只接受 `from + delta`（不接受 `to`）：同一件事只有一种写法，工具/服务端
+ * 不必在两条语义等价的输入之间做归一，也不会出现"两个都给时以谁为准"。
+ */
+export interface MoveJointCommand {
+  /** 目标节点（joint）的坐标（米）；按 `nodeKey` 容差与文档里的控制点匹配。 */
+  readonly from: Point3
+  /** 平移量（米，全局坐标）；所有引用该坐标的对象一起平移。 */
+  readonly delta: Point3
+}
+
+/**
+ * `translateMembers` 的命令参数（P7.5）。
+ *
+ * `ids` **省略 = 整体平移**（全部构件几何 + 全部 link / rigidLink 端点 +
+ * 全部孤立节点）；给了 `ids` 就只平移这些构件的几何，连接与孤立节点不动。
+ * 空数组不是"什么都不动"而是输入错误：那种调用不该占用一个撤销步。
+ */
+export interface TranslateMembersCommand {
+  /** 要平移的构件 id；省略 = 整个模型。 */
+  readonly ids?: readonly number[]
+  /** 平移量（米，全局坐标）。 */
+  readonly delta: Point3
 }
 
 /** 替换构件截面引用；`undefined` 表示清除该属性（而不是把键设为 undefined）。 */
@@ -1064,6 +1120,185 @@ function removeIsolatedAtIndex(nodes: readonly Point3[], index: number): readonl
   return nodes.filter((_, candidate) => candidate !== index)
 }
 
+/* ─────────────────────── 几何移动（P7.5） ─────────────────────── */
+
+/** 平移量守卫：必须是 3 个有限数。`NaN` / 缺分量会把整张刚度矩阵污染成 NaN。 */
+function assertMoveDelta(delta: unknown, action: string): asserts delta is Point3 {
+  if (!isPoint3(delta)) {
+    throw new Error(
+      `${action}的平移量 delta 必须是 3 个有限数（米，全局坐标；例如 [0, 0, 1]），` +
+        `实际 ${describeValue(delta)}。NaN / Infinity / 缺分量的增量会让所有坐标一起变成不可用值。`,
+    );
+  }
+}
+
+function isZeroDelta(delta: Point3): boolean {
+  return delta[0] === 0 && delta[1] === 0 && delta[2] === 0
+}
+
+function translatePoint(point: Point3, delta: Point3): Point3 {
+  return [point[0] + delta[0], point[1] + delta[1], point[2] + delta[2]]
+}
+
+/** 一个控制点是否落在目标节点的 `nodeKey` 上（与派生合并结点同一容差）。 */
+function isAtNodeKey(point: Point3, key: string): boolean {
+  return nodeKey(point) === key
+}
+
+/**
+ * 平移一根构件的几何（`points` / `corners` / `vertices`）。
+ *
+ * @param matchKey 给定时只平移落在该节点上的控制点（`moveJoint`）；省略 = 全平移
+ *   （`translateMembers`）。
+ * @returns 新构件、命中个数与是否真的变了。没有命中时返回**原对象**，让上层
+ *   能按引用相等判断"这一根没动"，避免给快照造无意义的新数组。
+ */
+function translateMemberGeometry(
+  member: StructMember,
+  delta: Point3,
+  matchKey?: string,
+): { readonly member: StructMember; readonly points: number; readonly changed: boolean } {
+  let moved = 0
+  const mapList = (list: readonly Point3[]): readonly Point3[] =>
+    list.map((point) => {
+      if (!isPoint3(point)) return point
+      if (matchKey !== undefined && !isAtNodeKey(point, matchKey)) return point
+      moved += 1
+      return translatePoint(point, delta)
+    })
+
+  const nextPoints = Array.isArray(member.points) ? mapList(member.points) : member.points
+  const nextCorners = Array.isArray(member.corners) ? mapList(member.corners) : member.corners
+  const nextVertices = Array.isArray(member.vertices) ? mapList(member.vertices) : member.vertices
+  if (moved === 0) return { member, points: 0, changed: false }
+
+  // `corners` 在契约里是 3 / 4 元组；这里只逐项平移**原有数组**、不增删元素，
+  // 因此形状与原来一致，`SurfaceCorners` 的收窄是安全的。
+  const corners = nextCorners === member.corners ? {} : { corners: nextCorners as SurfaceCorners }
+  return {
+    member: {
+      ...member,
+      // 体块的 `points` 可省略（几何来源是 vertices）：不能把省略写成
+      // `points: undefined`，否则快照 / 存盘会多出一个键（与 from(snapshot) 往返不一致）。
+      ...(Array.isArray(member.points) ? { points: nextPoints as readonly Point3[] } : {}),
+      ...(Array.isArray(member.corners) ? corners : {}),
+      ...(Array.isArray(member.vertices) ? { vertices: nextVertices } : {}),
+    },
+    points: moved,
+    changed: true,
+  }
+}
+
+/**
+ * 平移一条 Link / 刚性连接的两端坐标。
+ *
+ * `matchKey` 给定时只平移命中的那一端；两端都不命中返回 `undefined`
+ * （调用方据此保留原对象）。整体平移时省略 `matchKey`，两端都加增量。
+ */
+function translatePositionPair(
+  positions: readonly [Point3, Point3],
+  delta: Point3,
+  matchKey?: string,
+): readonly [Point3, Point3] | undefined {
+  if (!Array.isArray(positions) || positions.length !== 2) return undefined
+  const first = positions[0]
+  const second = positions[1]
+  if (!isPoint3(first) || !isPoint3(second)) return undefined
+  const firstMoved = matchKey === undefined || isAtNodeKey(first, matchKey)
+  const secondMoved = matchKey === undefined || isAtNodeKey(second, matchKey)
+  if (!firstMoved && !secondMoved) return undefined
+  return [
+    firstMoved ? translatePoint(first, delta) : first,
+    secondMoved ? translatePoint(second, delta) : second,
+  ]
+}
+
+/**
+ * 文档里**全部节点坐标**（joint = 坐标簇）的去重列表，按首次出现顺序。
+ *
+ * 顺序刻意按对象类型分组（构件 → Link → 刚性连接 → 孤立节点）：错误消息里
+ * 列前几个坐标时，用户先看到的是他刚画过的构件端点，而不是某条连接。
+ */
+function collectJointCoordinates(document: ProjectDocument): readonly Point3[] {
+  const seen = new Set<string>()
+  const joints: Point3[] = []
+  const add = (point: unknown): void => {
+    if (!isPoint3(point)) return
+    const key = nodeKey(point)
+    if (seen.has(key)) return
+    seen.add(key)
+    joints.push([point[0], point[1], point[2]])
+  }
+  for (const member of document.members) {
+    if (Array.isArray(member.points)) for (const point of member.points) add(point)
+    if (Array.isArray(member.corners)) for (const point of member.corners) add(point)
+    if (Array.isArray(member.vertices)) for (const point of member.vertices) add(point)
+  }
+  for (const link of document.links ?? []) {
+    if (Array.isArray(link.positions)) for (const point of link.positions) add(point)
+  }
+  for (const rigidLink of document.rigidLinks ?? []) {
+    if (Array.isArray(rigidLink.positions)) for (const point of rigidLink.positions) add(point)
+  }
+  for (const point of document.isolatedNodes ?? []) add(point)
+  return joints
+}
+
+/** 节点不存在时的可操作提示：列出前若干个坐标（不是"出错了"）。 */
+function jointHint(document: ProjectDocument, limit = 12): string {
+  const joints = collectJointCoordinates(document)
+  if (joints.length === 0) {
+    return '当前文档里还没有任何节点（joint）：请先画构件或点出节点，再移动它。'
+  }
+  const shown = joints.slice(0, limit).map((point) => formatPoint(point))
+  const rest = joints.length > shown.length ? `…（共 ${joints.length} 个节点）` : ''
+  return (
+    `可用节点坐标（按 nodeKey 容差匹配，前 ${shown.length} 个）：${shown.join('、')}${rest}。` +
+    '请先用 struct.list_joints 查准确坐标，不要猜。'
+  )
+}
+
+/** 校验问题的稳定签名：用于比较"移动前 / 移动后"是不是**新引入**了问题。 */
+function issueSignature(candidate: DocumentIssue): string {
+  return `${candidate.code}\u0000${String(candidate.subject ?? '')}\u0000${candidate.message}`
+}
+
+/**
+ * 移动后的文档是否**新引入**了 error。
+ *
+ * 只比"新增"而不是"全部 error"：editable 打开的文档本来就可能带着内容层
+ * error（缺材料、悬空引用），移动几何不该因为**既有**问题被拒绝——那是修不
+ * 动模型的死锁。但移动让某根构件退化成零长度、让面共线这类**本次造成**的
+ * error 必须拦下，否则文档会从"能修"变成"更坏"。
+ */
+function introducedErrors(
+  before: ProjectDocument,
+  after: ProjectDocument,
+): readonly DocumentIssue[] {
+  const existing = new Set(
+    validateForOpen(before)
+      .filter((issue) => issue.severity === 'error')
+      .map(issueSignature),
+  )
+  return validateForOpen(after).filter(
+    (issue) => issue.severity === 'error' && !existing.has(issueSignature(issue)),
+  )
+}
+
+/** 新引入 error → 可操作拒绝消息（说明移动被拒、文档与撤销栈没变）。 */
+function geometryMoveRejected(action: string, errors: readonly DocumentIssue[]): Error {
+  return new Error(
+    `${action}被拒绝：移动后文档会新出现 ${errors.length} 个 error（零长度构件 / 几何退化等），` +
+      '已整条回滚，文档与撤销栈都没有变化：\n' +
+      errors
+        .slice(0, 6)
+        .map((issue) => `- ${issue.code}: ${issue.message}`)
+        .join('\n') +
+      (errors.length > 6 ? `\n…另有 ${errors.length - 6} 项。` : '') +
+      '\n请换一个平移量 / 移动其它节点，或先修好相关几何再试。',
+  )
+}
+
 /** 按 id 查找实体。 */
 function findBy<T extends { readonly id: number }>(
   entities: readonly T[],
@@ -1736,6 +1971,295 @@ export class StructModelStore {
    */
   isolatedNodes(): readonly Point3[] {
     return this.#doc.isolatedNodes ?? []
+  }
+
+  /* ─────────────────────── 几何移动（P7.5） ─────────────────────── */
+
+  /**
+   * 移动一个**节点（joint）**——按坐标定位，把所有引用该坐标的对象一起平移。
+   *
+   * ## 为什么按坐标而不是 id
+   *
+   * 文档层没有结点实体：节点是构件 `points` / 面 `corners` / 体块 `vertices`、
+   * Link 与刚性连接的 `positions`、孤立节点这些**坐标簇**（见
+   * `ProjectDocument.isolatedNodes` 的技术债说明）。因此"移动节点"必然是一次
+   * **批量平移所有引用**：只改一根构件的端点会让原本共享的节点裂成两个，
+   * 用户看到的是"移动了，但梁和柱脱开了"。
+   *
+   * ## 语义
+   *
+   *  - 按 `nodeKey`（1e-6 m 容差，与派生合并结点同一口径）找 `from` 对应的节点；
+   *  - 平移该坐标上的**全部**引用：构件 `points` 端点、面 `corners` 角点、
+   *    体块 `vertices` 顶点、`DocumentLink.positions`、`DocumentRigidLink.positions`、
+   *    `isolatedNodes`；支座 / 结点荷载锚在构件端点上，随构件一起移动；
+   *  - **一条命令 = 一步撤销**；
+   *  - 移动前对候选文档做 `validateProjectDocument` 预检：移动会**新引入**
+   *    error（零长度构件 / 面退化等）时整条拒绝，不写坏文档。
+   *
+   * ## 错误
+   *
+   *  - `from` / `delta` 不是 3 个有限数：显式错误；
+   *  - 节点不存在：显式错误并列出可用节点坐标，提示用 `struct.list_joints`；
+   *  - 增量全 0：无变化，返回全零计数、不占撤销步。
+   *
+   * @returns 受影响对象分类计数（口径见 {@link GeometryMoveCounts}）。
+   * @throws 参数非法 / 节点不存在 / 移动后文档新出现 error / 预检读不到文档时抛出。
+   */
+  moveJoint(command: MoveJointCommand): GeometryMoveCounts {
+    if (!isRecord(command)) {
+      throw new Error(
+        '移动节点需要 { from, delta } 对象：from = 节点坐标（米），delta = 平移量（米）。',
+      )
+    }
+    const from: unknown = command.from
+    if (!isPoint3(from)) {
+      throw new Error(
+        `移动节点的 from 必须是节点坐标 [x, y, z]（米），实际 ${describeValue(from)}；` +
+          '请先用 struct.list_joints 查当前文档的节点坐标，不要猜。',
+      )
+    }
+    assertMoveDelta(command.delta, '移动节点')
+    const delta = command.delta
+
+    const before = this.#doc
+    const key = nodeKey(from)
+
+    const nextMembers: StructMember[] = []
+    const affectedIds: number[] = []
+    let points = 0
+    for (const member of before.members) {
+      const translated = translateMemberGeometry(member, delta, key)
+      if (!translated.changed) {
+        nextMembers.push(member)
+        continue
+      }
+      nextMembers.push(translated.member)
+      affectedIds.push(member.id)
+      points += translated.points
+    }
+
+    let links = 0
+    const nextLinks = (before.links ?? []).map((link) => {
+      const positions = translatePositionPair(link.positions, delta, key)
+      if (positions === undefined) return link
+      links += 1
+      return { ...link, positions }
+    })
+
+    let rigidLinks = 0
+    const nextRigidLinks = (before.rigidLinks ?? []).map((rigidLink) => {
+      const positions = translatePositionPair(rigidLink.positions, delta, key)
+      if (positions === undefined) return rigidLink
+      rigidLinks += 1
+      return { ...rigidLink, positions }
+    })
+
+    let isolatedNodes = 0
+    const nextIsolated = (before.isolatedNodes ?? []).map((point) => {
+      if (!isPoint3(point) || !isAtNodeKey(point, key)) return point
+      isolatedNodes += 1
+      return translatePoint(point, delta)
+    })
+
+    const total =
+      affectedIds.length + points + links + rigidLinks + isolatedNodes
+    if (total === 0) {
+      throw new Error(
+        `节点 ${formatPoint(from)} 不存在（按结点容差 ${NODE_SNAP_TOLERANCE} m 没有匹配到任何控制点）。` +
+          jointHint(before),
+      )
+    }
+
+    // 零增量是合法调用（"移动 0 m"），但**不占撤销步**、也没有对象真的移动；
+    // 节点是否存在仍要判，否则"移动一个不存在的节点"会因为增量为 0 而静默成功。
+    if (isZeroDelta(delta)) return emptyMoveCounts()
+    const counts: GeometryMoveCounts = {
+      members: affectedIds.length,
+      points,
+      links,
+      rigidLinks,
+      isolatedNodes,
+    }
+
+    const nextDocument: ProjectDocument = {
+      ...before,
+      ...(affectedIds.length === 0 ? {} : { members: nextMembers }),
+      ...(links === 0 ? {} : { links: nextLinks }),
+      ...(rigidLinks === 0 ? {} : { rigidLinks: nextRigidLinks }),
+      ...(isolatedNodes === 0 ? {} : { isolatedNodes: nextIsolated }),
+    }
+    const errors = introducedErrors(before, nextDocument)
+    if (errors.length > 0) {
+      throw geometryMoveRejected(`移动节点 ${formatPoint(from)}`, errors)
+    }
+
+    this.#runCommand(
+      defineCommand(`移动节点 ${formatPoint(from)}`, () => {
+        this.#doc = nextDocument
+        this.#refreshAfterMemberEdit(affectedIds)
+        return () => {
+          this.#doc = before
+          this.#refreshAfterMemberEdit(affectedIds)
+        }
+      }),
+    )
+    return counts
+  }
+
+  /**
+   * 平移构件——**可撤销**，给"整个模型向上移动 1 m"这种请求一个原子命令。
+   *
+   * ## 两种范围（由 `ids` 区分）
+   *
+   *  - **省略 `ids` = 整体平移**：所有构件几何（`points` / `corners` / `vertices`）
+   *    + 所有 `links` / `rigidLinks` 端点 + 所有 `isolatedNodes` 一起加增量。
+   *    这是"整个模型移动"的**唯一**正确做法；
+   *  - **给定 `ids` = 只平移这些构件**：Link / 刚性连接 / 孤立节点**不动**
+   *    （它们没有构件身份，移动它们等于替用户改连接）。
+   *
+   * ## 为什么需要它
+   *
+   * `update_members` 是"同一补丁批量"，表达不了"每根构件各自的新坐标"；
+   * 逐根 `update_member` 拼整体平移会写出 N 步历史、且中途失败留下半移动的
+   * 模型。本命令在一次写入里改完全部几何，一步撤销。
+   *
+   * ## 校验与回滚
+   *
+   * 与 {@link moveJoint} 同一套预检：移动后**新引入** error（零长度构件 /
+   * 面退化）时整条拒绝，文档与撤销栈都不变。`delta` 全 0 返回全零计数。
+   *
+   * @throws 参数非法 / ids 为空或含未知构件 / 移动后文档新出现 error 时抛出。
+   */
+  translateMembers(command: TranslateMembersCommand): GeometryMoveCounts {
+    if (!isRecord(command)) {
+      throw new Error(
+        '平移构件需要 { ids?, delta } 对象：delta = 平移量（米）；省略 ids = 整个模型。',
+      )
+    }
+    assertMoveDelta(command.delta, '平移构件')
+    const delta = command.delta
+
+    let selected: ReadonlySet<number> | undefined
+    const rawIds: unknown = command.ids
+    if (rawIds !== undefined) {
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        throw new Error(
+          `平移构件的 ids 必须是非空正整数数组，实际 ${describeValue(rawIds)}；` +
+            '要平移整个模型请**省略** ids（空数组不是"什么都不动"）。',
+        )
+      }
+      const ids: number[] = []
+      for (const [index, id] of rawIds.entries()) {
+        if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) {
+          throw new Error(
+            `ids[${index}]=${describeValue(id)} 不是正整数构件 id；请用 struct.get_document 查真实 id。`,
+          )
+        }
+        if (ids.includes(id)) {
+          throw new Error(
+            `ids[${index}]=${id} 与同一批的另一条重复：一次平移里同一根构件只能出现一次。`,
+          )
+        }
+        ids.push(id)
+      }
+      const missing = ids.filter((id) => this.get(id) === undefined)
+      if (missing.length > 0) {
+        throw new Error(
+          `平移被拒绝：ids 里有不存在的构件 ${missing.join('、')}（可能已被删除或编号抄错）；` +
+            '请先用 struct.get_document 重新定位构件 id。',
+        )
+      }
+      selected = new Set(ids)
+    }
+
+    const before = this.#doc
+    const nextMembers: StructMember[] = []
+    const affectedIds: number[] = []
+    let points = 0
+    for (const member of before.members) {
+      if (selected !== undefined && !selected.has(member.id)) {
+        nextMembers.push(member)
+        continue
+      }
+      const translated = translateMemberGeometry(member, delta)
+      if (!translated.changed) {
+        nextMembers.push(member)
+        continue
+      }
+      nextMembers.push(translated.member)
+      affectedIds.push(member.id)
+      points += translated.points
+    }
+
+    // 子集平移只改构件几何：连接与孤立节点没有构件身份，不能替用户一起挪。
+    let links = 0
+    let rigidLinks = 0
+    let isolatedNodes = 0
+    let nextLinks: readonly DocumentLink[] = before.links ?? []
+    let nextRigidLinks: readonly DocumentRigidLink[] = before.rigidLinks ?? []
+    let nextIsolated: readonly Point3[] = before.isolatedNodes ?? []
+    if (selected === undefined) {
+      nextLinks = (before.links ?? []).map((link) => {
+        const positions = translatePositionPair(link.positions, delta)
+        if (positions === undefined) return link
+        links += 1
+        return { ...link, positions }
+      })
+      nextRigidLinks = (before.rigidLinks ?? []).map((rigidLink) => {
+        const positions = translatePositionPair(rigidLink.positions, delta)
+        if (positions === undefined) return rigidLink
+        rigidLinks += 1
+        return { ...rigidLink, positions }
+      })
+      nextIsolated = (before.isolatedNodes ?? []).map((point) => {
+        if (!isPoint3(point)) return point
+        isolatedNodes += 1
+        return translatePoint(point, delta)
+      })
+    }
+
+    const total = affectedIds.length + points + links + rigidLinks + isolatedNodes
+    if (total === 0) return emptyMoveCounts()
+
+    // 零增量不占撤销步、没有对象真的移动（与 moveJoint 同口径）。
+    if (isZeroDelta(delta)) return emptyMoveCounts()
+    const counts: GeometryMoveCounts = {
+      members: affectedIds.length,
+      points,
+      links,
+      rigidLinks,
+      isolatedNodes,
+    }
+
+    const nextDocument: ProjectDocument = {
+      ...before,
+      ...(affectedIds.length === 0 ? {} : { members: nextMembers }),
+      ...(links === 0 ? {} : { links: nextLinks }),
+      ...(rigidLinks === 0 ? {} : { rigidLinks: nextRigidLinks }),
+      ...(isolatedNodes === 0 ? {} : { isolatedNodes: nextIsolated }),
+    }
+    const errors = introducedErrors(before, nextDocument)
+    if (errors.length > 0) {
+      throw geometryMoveRejected(
+        selected === undefined ? '整体平移模型' : `平移 ${affectedIds.length} 个构件`,
+        errors,
+      )
+    }
+
+    const label =
+      selected === undefined ? '整体平移模型' : `平移 ${affectedIds.length} 个构件`
+    const refreshIds = selected === undefined ? affectedIds : [...(selected ?? [])]
+    this.#runCommand(
+      defineCommand(label, () => {
+        this.#doc = nextDocument
+        this.#refreshAfterMemberEdit(refreshIds)
+        return () => {
+          this.#doc = before
+          this.#refreshAfterMemberEdit(refreshIds)
+        }
+      }),
+    )
+    return counts
   }
 
   /**

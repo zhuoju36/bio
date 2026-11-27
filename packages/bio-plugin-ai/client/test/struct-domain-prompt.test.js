@@ -1,0 +1,109 @@
+/**
+ * 结构专业系统提示词（P7.5）：分层、术语与动态上下文插槽。
+ *
+ * 钉住的决策点：
+ *
+ *  - 静态段只写领域规则，**不写死工具清单**（工具随 profile 变）；
+ *  - 节点 joint / 结点 node 的区分在提示词里明确；
+ *  - 组装顺序固定：通用规则 → 领域段 → 角色段 → 动态上下文；
+ *  - planner / modeler / reviewer 都拿到领域段（不在某个角色漏掉）；
+ *  - 动态上下文只渲染运行时给的字段，缺省不编造。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { ROLE_PROMPTS, roleSystemPrompt } from '../roles.js'
+import {
+  STRUCT_DOMAIN_PROMPT,
+  buildDynamicContext,
+  buildStructSystemPrompt,
+} from '../prompts/struct-domain.js'
+
+test('静态提示词：包含术语、对象关系、单位/符号、能力边界与工具纪律', () => {
+  assert.match(STRUCT_DOMAIN_PROMPT, /节点 joint/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /结点 node/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /coordinate|坐标簇|坐标/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /frame/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /surface/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /solid/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /hex8-tl/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /Z 向上/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /整体平移/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /inputHash/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /计算 ≠ 验算/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /动态上下文/)
+  // 静态段不应该把完整工具清单写死：可用工具只出现在动态上下文里。
+  assert.doesNotMatch(STRUCT_DOMAIN_PROMPT, /可用工具（真实名/)
+  assert.ok(STRUCT_DOMAIN_PROMPT.length < 6000, `静态段长度 ${STRUCT_DOMAIN_PROMPT.length} 应保持 2k tokens 量级`)
+})
+
+test('动态上下文：按运行时字段渲染文档/选择/校验/结果/工具/锁，不编造缺省值', () => {
+  const text = buildDynamicContext({
+    workspaceName: 'portal-frame',
+    documentSummary: { name: '门式刚架', members: 42 },
+    selectedCount: 3,
+    derivation: 'abc123',
+    resultHash: 'deadbeefcafe',
+    resultStale: true,
+    analysisBlocked: false,
+    locked: true,
+    profile: 'struct',
+    profileCapabilities: ['structAnalysis', 'solver'],
+    tools: [
+      { name: 'struct.get_document', impact: 'read' },
+      { name: 'struct.translate_members', impact: 'reversible' },
+    ],
+    toolStatus: { client: 0, server: 2, total: 2, issues: [] },
+    issues: [{ severity: 'error', code: 'member-degenerate', message: '构件 2 端点重合' }],
+    warnings: [{ severity: 'warning', code: 'link-dangling-endpoint', message: 'Link 端点悬空' }],
+  })
+  assert.match(text, /工作区：portal-frame/)
+  assert.match(text, /当前文档：门式刚架，42 个构件/)
+  assert.match(text, /当前选择：3 个构件/)
+  assert.match(text, /已过期/)
+  assert.match(text, /模型锁：\*\*已锁定\*\*/)
+  assert.match(text, /当前 profile：struct（能力：structAnalysis、solver）/)
+  assert.match(text, /struct\.translate_members（reversible）/)
+  assert.match(text, /文档校验 error/)
+  assert.match(text, /member-degenerate/)
+  assert.match(text, /文档校验 warning/)
+  assert.match(text, /link-dangling-endpoint/)
+
+  const empty = buildDynamicContext()
+  assert.match(empty, /尚未读取到/)
+  assert.doesNotMatch(empty, /portal-frame/)
+})
+
+test('动态上下文：工具目录来自参数，换工具表就换内容（不是写死清单）', () => {
+  const first = buildDynamicContext({ tools: [{ name: 'a.one', impact: 'read' }] })
+  assert.match(first, /a\.one（read）/)
+  const second = buildDynamicContext({ tools: [{ name: 'b.two', impact: 'reversible' }] })
+  assert.match(second, /b\.two（reversible）/)
+  assert.doesNotMatch(second, /a\.one/)
+})
+
+test('组装：通用规则 → 领域段 → 角色段 → 动态上下文，顺序固定', () => {
+  const prompt = buildStructSystemPrompt({
+    basePrompt: '通用规则-AAA',
+    rolePrompt: ROLE_PROMPTS.modeler,
+    dynamicContext: '动态-CCC',
+  })
+  const baseIndex = prompt.indexOf('通用规则-AAA')
+  const domainIndex = prompt.indexOf(STRUCT_DOMAIN_PROMPT)
+  const roleIndex = prompt.indexOf(ROLE_PROMPTS.modeler)
+  const dynamicIndex = prompt.indexOf('【动态上下文】\n动态-CCC')
+  assert.ok(baseIndex >= 0 && domainIndex > baseIndex, '领域段在通用规则之后')
+  assert.ok(roleIndex > domainIndex, '角色段在领域段之后')
+  assert.ok(dynamicIndex > roleIndex, '动态上下文在最后')
+})
+
+test('planner / modeler / reviewer 三个角色的系统提示都含领域段（不遗漏）', () => {
+  for (const role of ['planner', 'modeler', 'reviewer']) {
+    const assembled = buildStructSystemPrompt({
+      rolePrompt: roleSystemPrompt(role, '工具名说明'),
+      dynamicContext: buildDynamicContext({ locked: false }),
+    })
+    assert.match(assembled, /节点 joint/, `${role} 缺领域段`)
+    assert.ok(assembled.includes(ROLE_PROMPTS[role]), `${role} 角色段保留`)
+  }
+})

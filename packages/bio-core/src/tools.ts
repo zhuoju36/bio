@@ -184,6 +184,43 @@ export type InferArgs<P extends ParamShape> = {
 /** 呈现给模型/界面的一段内容。目前只有文本，保留联合形式以便后续加结构化块。 */
 export type ToolContent = { readonly type: 'text'; readonly text: string }
 
+/**
+ * 提案卡上的一行「字段：旧值 → 新值」。
+ *
+ * 由工具自己给出（而不是客户端从 arguments 猜）：工具最清楚哪个参数是"目标"、
+ * 哪个是"要改的值"，以及当前状态下的旧值是什么。`from` / `to` 是任意可显示值，
+ * 客户端只做格式化，不解释语义。
+ */
+export interface ToolPreviewChange {
+  /** 这一行属于哪个目标（多构件时用，例如 `构件 #2`）；缺省沿用提案的 target。 */
+  readonly target?: string
+  /** 字段名（给人看的中文或参数名）。 */
+  readonly field: string
+  /** 旧值；不可得时省略——**不猜**。 */
+  readonly from?: unknown
+  /** 新值。 */
+  readonly to?: unknown
+}
+
+/**
+ * 变更工具给**提案卡**的预览（P7.5）。
+ *
+ * 与 `render` 不同：`render` 在**执行之后**投影结果，preview 在**执行之前**回答
+ * "这个调用会改什么"。它必须是纯只读的：不得写文档、不得占撤销步。
+ *
+ * 没有 preview 的工具仍可提案，客户端会退化为"从 arguments 推字段、旧值未知"。
+ */
+export interface ToolPreview {
+  /** 目标（如 `整个模型` / `节点 (0, 0, 4)`）；认不出时省略。 */
+  readonly target?: string
+  /** 逐项变更；卡片按行显示。 */
+  readonly changes?: readonly ToolPreviewChange[]
+  /** 影响文案（覆盖按 impact 生成的固定文案，例如"将平移 4 个构件…"）。 */
+  readonly impact?: string
+  /** 需要用户特别注意的警告（仍可应用）。 */
+  readonly warning?: string
+}
+
 /** 工具的实现位置。 */
 export type ToolExecutionSite =
   /** 服务端：几何内核、文件读写、纯计算。 */
@@ -227,6 +264,13 @@ export interface ToolDefinition<P extends ParamShape, S extends ValueSpec | unde
   }
   /** 执行体。只返回规范值，不返回内容、不拼散文。 */
   readonly execute: (args: InferArgs<P>, execution: ToolExecution) => InferOutput<S> | Promise<InferOutput<S>>
+  /**
+   * 执行**之前**的只读预览（可选）：提案卡用它说清"会改什么"。
+   *
+   * 必须是纯读：不写文档、不占历史。实现通常读当前文档，算出目标 / 受影响
+   * 对象计数；读不到状态时返回 `undefined`（卡片退化为参数罗列，不挡住提案）。
+   */
+  readonly preview?: (args: InferArgs<P>) => ToolPreview | undefined
 }
 
 /** 已登记的工具：类型参数已擦除，因此异构工具可以共处一张表。 */
@@ -241,6 +285,8 @@ export interface ToolDescriptor {
     readonly render: (args: unknown, value: unknown) => readonly ToolContent[]
   }
   readonly execute: (args: unknown, execution: ToolExecution) => unknown
+  /** 只读预览（类型已擦除）；工具没声明时缺省。 */
+  readonly preview?: (args: unknown) => ToolPreview | undefined
 }
 
 /** 工具名形态：点分层，如 `cad.trim`。 */
@@ -282,6 +328,11 @@ export function defineTool<const P extends ParamShape, S extends ValueSpec | und
         }),
     execute: (args: unknown, execution: ToolExecution) =>
       definition.execute(args as InferArgs<P>, execution),
+    ...(definition.preview === undefined
+      ? {}
+      : {
+          preview: (args: unknown) => definition.preview?.(args as InferArgs<P>),
+        }),
   }
 }
 

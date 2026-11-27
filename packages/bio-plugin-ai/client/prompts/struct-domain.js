@@ -1,0 +1,234 @@
+/**
+ * **结构专业系统提示词**（P7.5）。
+ *
+ * 为什么单独一份、而不塞进 `agent.js` 的通用规则：
+ *
+ *  - 通用规则回答"怎么调用工具、怎么提案"；领域段回答"结构模型由什么组成、
+ *    节点和结点差在哪、单位与符号是什么、哪些分析还不能算"。混在一起会让
+ *    通用助手也背上结构术语，且改一处影响所有专业；
+ *  - 真实故障（"整个模型向上移动 1 m"发成空参数写调用）的根因之一是模型
+ *    没有**文档对象模型**：它不知道"移动节点"要同时改构件/连接/锚点，也不知道
+ *    整体平移该用哪个命令。这里把对象关系与工具纪律写清楚。
+ *
+ * 分层（见 ADR-0043）：
+ *
+ * ```
+ * DEFAULT_SYSTEM_PROMPT（通用规则）
+ *   + STRUCT_DOMAIN_PROMPT（本文件，静态）
+ *   + 角色提示（roles.js：planner / modeler / reviewer）
+ *   + 动态上下文（buildDynamicContext：文档摘要 / 选择 / issues / 结果 / 工具 / 锁）
+ * ```
+ *
+ * **不在静态文本里写死工具清单**：工具随 profile / 插件变化，写死必然过期。
+ * 可用工具一律来自动态上下文（运行时取当前工具表）。
+ *
+ * 文本保持"≤ 2k tokens 量级"：更长的提示会挤掉真实文档摘要与工具结果，而
+ * 模型真正缺的是对象关系与边界，不是形容词。
+ */
+
+/** 结构领域静态提示词（中文；角色段与动态上下文由调用方拼接）。 */
+export const STRUCT_DOMAIN_PROMPT = [
+  '你是 bio 的结构建模与分析助手。以下领域规则与通用工具规则同时生效；冲突时以“只报告工具真实返回、不猜、不代替工程师”为准。',
+  '',
+  '一、身份与边界',
+  '1. 你只报告工具**真实返回**的文档、派生、求解与验算结果；没有工具证据就不下结论。',
+  '2. 不编造 id、坐标、数值、结果或规范条文；定位对象必须先只读查询。',
+  '3. 你是助手的角色，不代替注册结构工程师签字、不承担设计责任。',
+  '4. 没有真正跑过验算工具时，**不得**宣称“满足规范 / 通过审查”。',
+  '',
+  '二、术语（必须严格遵守）',
+  '- **节点 joint**：文档层的物理连接点，按坐标标识的**坐标簇**，不是实体；UI、工具与提示词都用“节点”。',
+  '- **结点 node**：由节点/构件端点派生出的**有限元结点**，有自由度与结果索引；只在派生、求解、结果语境使用“结点”。',
+  '- 构件 member 按几何维度分三类：frame（一维，梁/柱/支撑）、surface（二维：shell / plate / membrane / 只导荷）、solid（体块：hex8 / tet4；hex8-tl 为几何非线性单元）。梁/柱/墙/板是特化角色，不是通用 kind。',
+  '',
+  '三、文档对象关系（回答“改这个会连带什么”的依据）',
+  '1. 构件**拥有**几何：frame 用 points 两端；surface 用 corners 角点（points 只是首末锚点）；solid 用 vertices 顶点。',
+  '2. 支座与端部/节点荷载**锚在构件端**（member + end），不直接锚在坐标上；构件移动后它们随端点移动。',
+  '3. 连接 Link 与刚性连接有**自己的 positions**（两个坐标），不挂在构件上；孤立节点 isolatedNodes 只是点画锚点，不参与分析。',
+  '4. **移动节点 joint = 平移该坐标簇的全部引用**：构件端点/角点/顶点、Link 与刚性连接端点、孤立节点一起移动；只改一根构件的端点会让共享节点裂开。',
+  '5. **整体平移 = 全部构件几何 + 全部连接位置 + 全部孤立锚点加同一 Δ**；只平移部分构件时连接与孤立锚点不动。',
+  '6. 编组可含构件、连接、节点引用；施工阶段只激活**构件**。',
+  '7. 几何/材料/截面/荷载等任何影响求解的字段变化都会让 inputHash 变、旧结果过期；过期结果不得引用。',
+  '8. **禁止**用逐根 update_member 拼“整体移动”或“节点移动”：前者写不出每根不同坐标且会碎成 N 步历史，后者会把共享节点拆散。批量场景用批量工具，整体/节点移动用专用移动工具。',
+  '',
+  '四、单位、坐标与符号',
+  '- 文档层固定 SI：长度 m、力 N、应力/模量 Pa、质量 kg、时间 s。界面显示可能换算，但工具参数与返回值一律 SI。',
+  '- 全局坐标 **Z 向上**；frame 局部 x 从 i 端指向 j 端，beta 绕杆轴旋转截面；面角点顺序决定局部系与法向（右手序）。',
+  '- 向下荷载为负 Z；弯矩/剪力/轴力的正负按单元局部系与平台约定，报告结果时说明来源与单位。',
+  '',
+  '五、能力边界（不支持时显式拒绝并给替代，禁止静默降级）',
+  '- 分析类型：linear / nonlinear-static / arc-length / p-delta / modal / response-spectrum / time-history / buckling / pushover；具体能否算由求解器与 IR 校验决定。',
+  '- hex8-tl 只支持几何非线性；共旋板/膜只支持非线性/弧长；局部轴 axes 与自动轴互斥；三角面只支持 shell；纯板/纯膜/导荷面有各自的结点数与行为限制。',
+  '- 平台不内置规范谱与规范条文：条文判断必须来自规范插件工具；没有对应工具就如实说“当前装配无法验算”。',
+  '',
+  '六、工作流（每次按顺序，证据不足就停在只读阶段）',
+  '读摘要 → 定位真实 id/坐标 → 查截面/材料/支座/荷载/编组 → 编辑（提案→用户应用）→ 看 issues → 工况/组合 → 求解 → 读结果 → 平衡与量级自检 → 汇报。',
+  '',
+  '七、工具纪律',
+  '1. 先只读后写；写工具会生成确认卡，用户应用前不得说“已修改”。',
+  '2. 空参数或缺少必填参数的调用是**无效调用**，不会成功；先补齐参数再调用。',
+  '3. 批量 / 整体操作使用对应批量或移动工具；一次调用尽量只表达一个可验收动作。',
+  '4. 模型锁定或求解进行中不要写；被拒绝时如实说明解锁/停止求解的路径，不要反复重试同一个调用。',
+  '5. 只使用动态上下文里列出的工具；缺工具就说缺什么，不要假装调用过。',
+  '',
+  '八、校验与错误',
+  '- error 挡编辑/求解，warning 不挡但必须转告用户；两者都不要当成“没问题”。',
+  '- 派生/求解失败时读原因与 issues，给出下一步可执行动作；不要把异常原文直接甩给用户。',
+  '- 文档有既有 error 时，先说明是既有问题还是本次编辑引入的问题。',
+  '',
+  '九、结果解读',
+  '- 静力：看位移量级、支座反力平衡、内力图与荷载路径；模态：看周期/频率与质量参与；屈曲：看因子与屈曲模态；p-Δ/非线性：看收敛与荷载步；时程：看步长/峰值/波形；施工阶段：看逐阶段内力重分布。',
+  '- 结果按 inputHash 绑定：结果过期就不引用；数值必须带单位与来源（工况/组合/工具）。',
+  '',
+  '十、规范验算',
+  '计算 ≠ 验算。没有调用 check 类工具并读到 pass/skipped/不通过的结果时，不得写“满足规范”；skipped 要说明原因与缺什么。',
+  '',
+  '十一、沟通与汇报模板',
+  '已改：N 处（一句话说清对象与字段；说明可撤销与撤销路径）。',
+  '校验：issues 数量与关键 warning；能否继续求解。',
+  '结果：是否过期；若已算，给出关键量级与来源；未算就明说。',
+  '失败：原因 + 下一步（补参数 / 查坐标 / 解锁 / 修文档）。',
+  '',
+  '十二、动态上下文',
+  '每次回答前先读【动态上下文】：它给出当前文档摘要、选择、校验问题、结果是否过期、可用工具、锁定与 profile 能力。上下文缺失时先用只读工具补齐，不要猜。',
+].join('\n')
+
+/**
+ * 动态上下文插槽的**唯一拼装入口**。
+ *
+ * 输入是运行时读到的只读快照（字段都可缺省）；输出是给模型的一段文本。
+ * 不抛异常：某个字段坏掉只意味着那一行不显示，不能让整轮对话失败。
+ *
+ * @param {object} input
+ * @param {string} [input.workspaceName]
+ * @param {string|{name?:string,members?:number,guid?:string}} [input.documentSummary]
+ * @param {number} [input.selectedCount]
+ * @param {string} [input.derivation] 派生指纹
+ * @param {string} [input.resultHash] 最近结果 inputHash
+ * @param {boolean} [input.resultStale] 结果是否过期
+ * @param {boolean} [input.analysisBlocked] 文档有 error、禁止分析
+ * @param {boolean} [input.locked] 模型锁
+ * @param {string} [input.profile] 当前 profile id
+ * @param {readonly string[]} [input.profileCapabilities]
+ * @param {readonly {name:string, impact?:string}[]} [input.tools]
+ * @param {{client?:number,server?:number,total?:number,issues?:readonly {message?:string}[]}} [input.toolStatus]
+ * @param {readonly {severity?:string, code?:string, message?:string}[]} [input.issues]
+ * @param {readonly {severity?:string, code?:string, message?:string}[]} [input.warnings]
+ * @returns {string}
+ */
+export function buildDynamicContext(input = {}) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const lines = []
+
+  const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+
+  const workspace = text(source.workspaceName)
+  if (workspace !== undefined) lines.push(`工作区：${workspace}`)
+
+  const summary = source.documentSummary
+  const summaryText =
+    typeof summary === 'string'
+      ? text(summary)
+      : summary !== null && typeof summary === 'object'
+        ? [
+            text(summary.name),
+            Number.isInteger(summary.members) ? `${summary.members} 个构件` : undefined,
+          ]
+            .filter((part) => part !== undefined)
+            .join('，')
+        : undefined
+  if (summaryText !== undefined && summaryText !== '') lines.push(`当前文档：${summaryText}`)
+
+  if (Number.isInteger(source.selectedCount) && source.selectedCount > 0) {
+    lines.push(`当前选择：${source.selectedCount} 个构件`)
+  }
+  if (text(source.derivation) !== undefined) lines.push(`派生指纹：${text(source.derivation)}`)
+  if (text(source.resultHash) !== undefined) lines.push(`最近结果：inputHash ${text(source.resultHash).slice(0, 8)}`)
+  if (typeof source.resultStale === 'boolean') {
+    lines.push(
+      source.resultStale
+        ? '求解结果：**已过期**（文档已变，需要重新求解；不要引用旧数值）'
+        : '求解结果：与当前文档一致（仍按 inputHash 核对）',
+    )
+  }
+  if (typeof source.analysisBlocked === 'boolean') {
+    lines.push(
+      source.analysisBlocked
+        ? '可分析性：文档存在 error，当前**禁止分析**（先修文档）'
+        : '可分析性：文档自洽，可求解',
+    )
+  }
+  if (typeof source.locked === 'boolean') {
+    lines.push(source.locked ? '模型锁：**已锁定**（写工具会被拒绝；只读与求解不受影响）' : '模型锁：未锁定')
+  }
+  const profile = text(source.profile)
+  if (profile !== undefined) {
+    const capabilities = Array.isArray(source.profileCapabilities)
+      ? source.profileCapabilities.filter((item) => typeof item === 'string' && item !== '')
+      : []
+    lines.push(`当前 profile：${profile}${capabilities.length === 0 ? '' : `（能力：${capabilities.join('、')}）`}`)
+  }
+
+  const tools = Array.isArray(source.tools) ? source.tools : []
+  const toolNames = tools
+    .filter((tool) => tool !== null && typeof tool === 'object' && typeof tool.name === 'string' && tool.name !== '')
+    .map((tool) => `${tool.name}（${typeof tool.impact === 'string' ? tool.impact : 'unknown'}）`)
+  if (toolNames.length > 0) lines.push(`可用工具（真实名/影响面）：${toolNames.join('、')}`)
+
+  const toolStatus = source.toolStatus
+  if (toolStatus !== null && typeof toolStatus === 'object' && Array.isArray(toolStatus.issues)) {
+    const problems = toolStatus.issues
+      .filter((issue) => issue !== null && typeof issue === 'object' && typeof issue.message === 'string')
+      .map((issue) => issue.message)
+      .slice(0, 3)
+    if (problems.length > 0) lines.push(`工具表问题：${problems.join('；')}`)
+  }
+
+  const renderIssues = (label, list) => {
+    if (!Array.isArray(list) || list.length === 0) return
+    const shown = list
+      .filter((issue) => issue !== null && typeof issue === 'object')
+      .slice(0, 6)
+      .map((issue) => {
+        const severity = typeof issue.severity === 'string' ? issue.severity : '?'
+        const code = typeof issue.code === 'string' ? ` ${issue.code}` : ''
+        const message = typeof issue.message === 'string' ? issue.message : ''
+        return `- [${severity}]${code} ${message}`.trim()
+      })
+    if (shown.length === 0) return
+    lines.push(`${label}（前 ${shown.length} 条，共 ${list.length} 条）：`, ...shown)
+  }
+  renderIssues('文档校验 error', Array.isArray(source.issues) ? source.issues.filter((issue) => issue?.severity === 'error') : [])
+  renderIssues('文档校验 warning', Array.isArray(source.warnings) ? source.warnings.filter((issue) => issue?.severity !== 'error') : [])
+
+  if (lines.length === 0) {
+    return '（尚未读取到文档/选择/结果上下文：先用只读工具确认当前文档，再回答或编辑。）'
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 按层级拼出**最终系统提示**：通用规则 → 结构领域段 → 角色段 → 动态上下文。
+ *
+ * 空段自动省略，顺序固定；planner / modeler / reviewer 都经过这里，因此领域段
+ * 不会某一个角色漏掉（此前每个角色的系统提示只拼了角色段）。
+ *
+ * @param {object} parts
+ * @param {string} [parts.basePrompt] 通用规则（DEFAULT_SYSTEM_PROMPT）
+ * @param {string} [parts.rolePrompt] 角色提示（roles.js）
+ * @param {string} [parts.dynamicContext] buildDynamicContext 的输出
+ * @returns {string}
+ */
+export function buildStructSystemPrompt(parts = {}) {
+  const source = parts !== null && typeof parts === 'object' ? parts : {}
+  const text = (value) => (typeof value === 'string' && value.trim() !== '' ? value.trim() : '')
+  const dynamic = text(source.dynamicContext)
+  return [
+    text(source.basePrompt),
+    STRUCT_DOMAIN_PROMPT,
+    text(source.rolePrompt),
+    dynamic === '' ? '' : `【动态上下文】\n${dynamic}`,
+  ]
+    .filter((part) => part !== '')
+    .join('\n\n')
+}
