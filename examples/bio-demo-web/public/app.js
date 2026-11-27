@@ -1100,21 +1100,24 @@ async function assemble() {
       // 快照已装好：先校准锁镜像（刷新页面 / 切工作区后服务端锁态由这里回到界面），
       // 再算未保存标记与状态栏。
       syncLockMirror()
-      // 文档已变 → 视口绘制数据（节点/构件/支座/荷载/连接）可能已变，通知它重拉
-      // `/api/state`。这一步不能只靠各编辑命令自己广播：移动/旋转/复制/阵列/
-      // 镜像/跨内集中力打断等新入口漏一条，画布就会停在旧几何上（用户已报告）。
-      // 统一放在文档事件入口，任何编辑都覆盖；`refreshGeometry` 只读几何、不求解。
-      try {
-        window.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
-      } catch {
-        // 自定义事件不可用（极旧宿主）时不影响文档事件本身的处理。
-      }
       const signature = documentSignature()
       if (signature !== undefined) {
         const invalidated = Array.isArray(payload?.invalidated) ? payload.invalidated : []
         // 第一次拿到文档时只建基线：载入不是修改。
         const changed = cleanSignature !== undefined && signature !== cleanSignature
-        if (invalidated.length > 0 || changed) setUnsaved(true)
+        if (invalidated.length > 0 || changed) {
+          setUnsaved(true)
+          // 文档真的变了 → 视口绘制数据（节点/构件/支座/荷载/连接）可能已变，通知
+          // 它重拉 `/api/state`。不能只靠各编辑命令自己广播：移动/旋转/复制/阵列/
+          // 镜像/跨内集中力打断等入口漏一条，画布就停在旧几何上（用户已报告）。
+          // 只在 invalidated 非空或签名变化时发：求解后的**上锁**也会发 document-changed
+          // （锁是会话状态、几何没变），无条件刷新会清掉刚算出的解、把结果视图打回原始构架。
+          try {
+            window.dispatchEvent(new CustomEvent('bio:struct-geometry-changed'))
+          } catch {
+            // 自定义事件不可用（极旧宿主）时不影响文档事件本身的处理。
+          }
+        }
         // 事件之后基线跟着走：同一份文档的后续事件靠它判断"这次到底变没变"。
         // 注意不能顺手把标记清掉——编辑后签名会变，但下一次 reload 不该清除。
         cleanSignature = signature
