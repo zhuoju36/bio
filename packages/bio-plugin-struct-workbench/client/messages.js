@@ -134,19 +134,21 @@ export const workbenchMessages = {
     'workbench.dxf.arc-segments': '整圆分段数',
     'workbench.dxf.hint':
       '坐标按图纸单位缩放到米；端点按吸附容差合并（默认 {snap}，SAP2000 的 Auto Merge Tolerance），0 = 不吸附。' +
-      'P6.1 只做线 → 框架 / 连接；面、真实 Z、块归 P6.2 / P6.3。',
+      '目标类型支持框架 / 连接 / **面**：闭合多段线、3DFACE 与单环 HATCH 会变成三角面或四角面（n>4 三角化）；' +
+      '真实 Z 取图元的 z，叠加上「标高偏移」；图纸没写单位时必须选。',
     'workbench.dxf.layers-hint':
       '图层映射：未列出的图层默认忽略；DXF 图层名不区分大小写。先选文件，再点「预览」读取图纸图层。',
     'workbench.dxf.col.layer': '图层',
     'workbench.dxf.col.entities': '图元',
     'workbench.dxf.col.target': '目标类型',
-    'workbench.dxf.col.z': '标高 m',
+    'workbench.dxf.col.zOffset': '标高偏移 m',
     'workbench.dxf.col.section': '截面',
     'workbench.dxf.col.material': '材料',
     'workbench.dxf.col.stiffness': '连接刚度 (N/m, N·m/rad)',
     'workbench.dxf.target.ignore': '忽略',
     'workbench.dxf.target.frame': '框架',
     'workbench.dxf.target.link': '连接',
+    'workbench.dxf.target.surface': '面',
     'workbench.dxf.none': '（未指定）',
     'workbench.dxf.preview': '预览',
     'workbench.dxf.confirm': '确认导入',
@@ -163,8 +165,10 @@ export const workbenchMessages = {
     'workbench.dxf.units-invalid': '图纸单位 {units} 不受支持；可用值：mm / cm / m / in / ft。',
     'workbench.dxf.snap-invalid': '吸附容差必须是 ≥ 0 的有限数（毫米）；0 = 不吸附。',
     'workbench.dxf.arc-invalid': '整圆分段数必须是 1…{max} 的整数。',
-    'workbench.dxf.target-invalid': '图层「{layer}」的目标类型不受支持（只能是忽略 / 框架 / 连接）。',
-    'workbench.dxf.z-invalid': '图层「{layer}」的标高必须是有限数（米）。',
+    'workbench.dxf.target-invalid': '图层「{layer}」的目标类型不受支持（只能是忽略 / 框架 / 连接 / 面）。',
+    'workbench.dxf.z-invalid': '图层「{layer}」的标高偏移必须是有限数（米）。',
+    'workbench.dxf.units-prefilled':
+      '单位已按图纸 $INSUNITS 预填为 {unit}（图纸变量；可手动改）。',
     'workbench.dxf.stiffness-missing': '连接层必须给 6 个刚度分量（N/m / N·m/rad），0 = 该分量不连接。',
     'workbench.dxf.stiffness-count': '刚度必须恰好 6 个数（逗号分隔）。',
     'workbench.dxf.stiffness-invalid': '刚度的每个分量都必须是有限非负数。',
@@ -173,20 +177,23 @@ export const workbenchMessages = {
     'workbench.dxf.stiffness-title':
       'k1..k3 平动 N/m、k4..k6 转动 N·m/rad，逗号分隔（例如 0,0,1e6,0,0,0）',
     'workbench.dxf.report.summary':
-      '框架 {frames} · 连接 {links} · 图元 {entities} · 跳过 {skipped} · 吸附 {snap} 对 · 重复 {duplicates}',
+      '框架 {frames} · 连接 {links} · 面 {faces}（三角 {triangles} / 四角 {quads} / 三角化 {triangulated}） · ' +
+      '图元 {entities} · 跳过 {skipped} · 吸附 {snap} 对 · 重复 {duplicates}',
     'workbench.dxf.report.chord': '圆弧离散最大弦高误差：{value}',
     'workbench.dxf.report.layers-header': '按层统计',
     'workbench.dxf.report.skipped-header': '跳过明细',
     'workbench.dxf.report.notes-header': '说明',
     'workbench.dxf.report.layer-row':
-      '{name}：框架 {frames} / 连接 {links} / 跳过 {skipped} / 重复 {duplicates}',
+      '{name}：框架 {frames} / 连接 {links} / 面 {faces}（三角 {triangles} / 四角 {quads} / 三角化 {triangulated}） / ' +
+      '跳过 {skipped} / 重复 {duplicates}',
     'workbench.dxf.report.skip-row': '{code}（{count}）：{layers} — {reason}',
     'workbench.dxf.unreadable': '无法读取所选文件（浏览器没有提供 arrayBuffer）。',
     'workbench.dxf.not-dxf': '「{name}」不是 .dxf 文件：P6.1 只导入 DXF；DWG 请先在 CAD 里另存为 DXF。',
     'workbench.dxf.empty-file': '「{name}」是空文件。',
     'workbench.dxf.no-base64': '当前环境没有 btoa，无法把文件编码成 base64。',
-    'workbench.dxf.import-success': '已导入 DXF：{frames} 根框架 / {links} 条连接（Ctrl+Z 一步撤销）',
-    'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接',
+    'workbench.dxf.import-success':
+      '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面（Ctrl+Z 一步撤销）',
+    'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面',
 
     // ── 文件页（7 条命令） ────────────────────────────────────────────
     'workbench.file.open': '打开…',
@@ -357,6 +364,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': '当前阶段没有活动的框架构件。',
     'workbench.tree.empty-slabs': '文档里没有面构件。',
     'workbench.tree.empty-solids': '文档里没有体块。',
+    'workbench.tree.surface-element': '{type} · {count} 点',
+    'workbench.tree.surface-corners-invalid': '{count} 个角点（面只接受 3 或 4 个）',
     'workbench.tree.solid-element': '{type} · {count} 顶点',
     'workbench.tree.solid-vertices-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
@@ -530,6 +539,15 @@ export const workbenchMessages = {
     'workbench.properties.releases.http-error': '保存端部释放被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     'workbench.tree.released': '铰',
     // ── 面行为（surface.behavior）编辑：属性面板下拉 ─────────────────
+    'workbench.properties.surfaceBehavior.triangle':
+      '这是**三角面**（3 个角点）：只允许 shell（派生 shell3，CST 膜 + DKT 弯曲）。' +
+      '纯板 / 纯膜是四结点单元（P4.2 才做三角板膜），只导荷的 45° 屈服线按矩形四边推导；' +
+      '需要板 / 膜 / 只导荷请把该面补成 4 个角点（或回 CAD 改轮廓后重导）。',
+    'workbench.properties.surfaceGeometry.title': '几何（只读）',
+    'workbench.properties.surfaceGeometry.shape': '三角面 · {count} 个角点',
+    'workbench.properties.surfaceGeometry.readonly':
+      '三角面的几何来自图纸三角化（3DFACE / HATCH 单环 / 闭合多段线的耳切）：' +
+      '要改轮廓请回 CAD 改后重导；面网格编辑器（拖点 / 细分）归 P6.3。',
     'workbench.properties.surfaceBehavior.title': '面行为',
     'workbench.properties.surfaceBehavior.hint':
       '决定这个面派生什么：壳派生 shell4；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态。',
@@ -1772,19 +1790,21 @@ export const workbenchMessages = {
     'workbench.dxf.arc-segments': 'Circle segments', // needs-review
     'workbench.dxf.hint':
       'Coordinates are scaled to metres; endpoints merge within the snap tolerance (default {snap}, SAP2000 Auto Merge Tolerance), 0 = off. ' +
-      'P6.1 imports lines → frames / links only; surfaces, true Z and blocks are P6.2 / P6.3.', // needs-review
+      'Targets are Frame / Link / Surface: closed polylines, 3DFACE and single-loop HATCH become triangles or quads (n>4 is triangulated); ' +
+      'true Z comes from the entity and is offset by the elevation offset; a drawing without units must be given one.', // needs-review
     'workbench.dxf.layers-hint':
       'Layer mapping: unlisted layers are ignored; DXF layer names are case-insensitive. Pick a file, then click Preview to read the drawing layers.', // needs-review
     'workbench.dxf.col.layer': 'Layer', // needs-review
     'workbench.dxf.col.entities': 'Entities', // needs-review
     'workbench.dxf.col.target': 'Target', // needs-review
-    'workbench.dxf.col.z': 'Elevation m', // needs-review
+    'workbench.dxf.col.zOffset': 'Elevation offset m', // needs-review
     'workbench.dxf.col.section': 'Section', // needs-review
     'workbench.dxf.col.material': 'Material', // needs-review
     'workbench.dxf.col.stiffness': 'Link stiffness (N/m, N·m/rad)', // needs-review
     'workbench.dxf.target.ignore': 'Ignore', // needs-review
     'workbench.dxf.target.frame': 'Frame', // needs-review
     'workbench.dxf.target.link': 'Link', // needs-review
+    'workbench.dxf.target.surface': 'Surface', // needs-review
     'workbench.dxf.none': '(unspecified)', // needs-review
     'workbench.dxf.preview': 'Preview', // needs-review
     'workbench.dxf.confirm': 'Import', // needs-review
@@ -1801,8 +1821,10 @@ export const workbenchMessages = {
     'workbench.dxf.units-invalid': 'Unsupported drawing unit {units}; use mm / cm / m / in / ft.', // needs-review
     'workbench.dxf.snap-invalid': 'Snap tolerance must be a finite number ≥ 0 (millimetres); 0 = off.', // needs-review
     'workbench.dxf.arc-invalid': 'Circle segments must be an integer from 1 to {max}.', // needs-review
-    'workbench.dxf.target-invalid': 'Unsupported target for layer "{layer}" (ignore / frame / link).', // needs-review
-    'workbench.dxf.z-invalid': 'Elevation for layer "{layer}" must be a finite number (metres).', // needs-review
+    'workbench.dxf.target-invalid': 'Unsupported target for layer "{layer}" (ignore / frame / link / surface).', // needs-review
+    'workbench.dxf.z-invalid': 'Elevation offset for layer "{layer}" must be a finite number (metres).', // needs-review
+    'workbench.dxf.units-prefilled':
+      'Units prefilled from $INSUNITS as {unit} (drawing variable; change it if needed).', // needs-review
     'workbench.dxf.stiffness-missing': 'A link layer needs 6 stiffness components (N/m / N·m/rad); 0 = that component is unconnected.', // needs-review
     'workbench.dxf.stiffness-count': 'Stiffness must be exactly 6 numbers (comma separated).', // needs-review
     'workbench.dxf.stiffness-invalid': 'Every stiffness component must be a finite non-negative number.', // needs-review
@@ -1811,20 +1833,23 @@ export const workbenchMessages = {
     'workbench.dxf.stiffness-title':
       'k1..k3 translation N/m, k4..k6 rotation N·m/rad, comma separated (e.g. 0,0,1e6,0,0,0)', // needs-review
     'workbench.dxf.report.summary':
-      'Frames {frames} · Links {links} · Entities {entities} · Skipped {skipped} · Snapped {snap} · Duplicates {duplicates}', // needs-review
+      'Frames {frames} · Links {links} · Surfaces {faces} (triangles {triangles} / quads {quads} / triangulated {triangulated}) · ' +
+      'Entities {entities} · Skipped {skipped} · Snapped {snap} · Duplicates {duplicates}', // needs-review
     'workbench.dxf.report.chord': 'Max chord error of arc discretisation: {value}', // needs-review
     'workbench.dxf.report.layers-header': 'Per layer', // needs-review
     'workbench.dxf.report.skipped-header': 'Skipped', // needs-review
     'workbench.dxf.report.notes-header': 'Notes', // needs-review
     'workbench.dxf.report.layer-row':
-      '{name}: frames {frames} / links {links} / skipped {skipped} / duplicates {duplicates}', // needs-review
+      '{name}: frames {frames} / links {links} / surfaces {faces} (triangles {triangles} / quads {quads} / triangulated {triangulated}) / ' +
+      'skipped {skipped} / duplicates {duplicates}', // needs-review
     'workbench.dxf.report.skip-row': '{code} ({count}): {layers} — {reason}', // needs-review
     'workbench.dxf.unreadable': 'Cannot read the selected file (no arrayBuffer available).', // needs-review
     'workbench.dxf.not-dxf': '"{name}" is not a .dxf file: P6.1 imports DXF only; save DWG as DXF first.', // needs-review
     'workbench.dxf.empty-file': '"{name}" is empty.', // needs-review
     'workbench.dxf.no-base64': 'No btoa in this environment; cannot encode the file as base64.', // needs-review
-    'workbench.dxf.import-success': 'DXF imported: {frames} frames / {links} links (Ctrl+Z undoes it in one step)', // needs-review
-    'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links', // needs-review
+    'workbench.dxf.import-success':
+      'DXF imported: {frames} frames / {links} links / {faces} surfaces (Ctrl+Z undoes it in one step)', // needs-review
+    'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links / {faces} surfaces', // needs-review
 
     'workbench.define.material': 'Materials…', // needs-review
     'workbench.define.section': 'Sections…', // needs-review
@@ -2081,6 +2106,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': 'No active frame members in the current stage.', // needs-review
     'workbench.tree.empty-slabs': 'No surface members in the document.', // needs-review
     'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
+    'workbench.tree.surface-element': '{type} · {count} corners', // needs-review
+    'workbench.tree.surface-corners-invalid': '{count} corners (a surface accepts 3 or 4)', // needs-review
     'workbench.tree.solid-element': '{type} · {count} vertices', // needs-review
     'workbench.tree.solid-vertices-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
@@ -2247,6 +2274,15 @@ export const workbenchMessages = {
     'workbench.properties.releases.http-error': 'Saving end releases was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.tree.released': 'hinge', // needs-review
     // ── Surface behaviour editor (surface.behavior) ──────────────────
+    'workbench.properties.surfaceBehavior.triangle':
+      'This is a **triangle surface** (3 corners): only shell is allowed (derived as shell3, CST membrane + DKT bending). ' +
+      'Plate / membrane are four-node elements (triangular plate/membrane is P4.2) and the load-only 45° yield-line rule assumes four rectangle edges; ' +
+      'add a fourth corner (or re-import a changed outline from CAD) for plate / membrane / load-only.', // needs-review
+    'workbench.properties.surfaceGeometry.title': 'Geometry (read-only)', // needs-review
+    'workbench.properties.surfaceGeometry.shape': 'Triangle surface · {count} corners', // needs-review
+    'workbench.properties.surfaceGeometry.readonly':
+      'The triangle geometry comes from drawing triangulation (3DFACE / single-loop HATCH / ear-clipped closed polyline): ' +
+      'change the outline in CAD and re-import; the surface mesh editor belongs to P6.3.', // needs-review
     'workbench.properties.surfaceBehavior.title': 'Surface behaviour', // needs-review
     'workbench.properties.surfaceBehavior.hint':
       'Decides what this surface derives: shell derives shell4; plate derives plate4 (pure bending); membrane derives membrane4 (pure in-plane); loads-only derives no element and only transfers surface loads to the surrounding frames. P4.1 supports axis-aligned surfaces with linear static / modal only.', // needs-review

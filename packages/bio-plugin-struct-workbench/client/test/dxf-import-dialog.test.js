@@ -56,7 +56,7 @@ test('刚度输入：缺项 / 多一项 / 负数 / 非法数 / 全 0 都是可�
 
 test('buildDxfRules：默认 mm / 1 mm 吸附 / 16 段，容差换算成米', () => {
   const result = buildDxfRules({
-    layers: [{ name: '梁', target: 'frame', z: '4', sectionId: '3', materialId: '2' }],
+    layers: [{ name: '梁', target: 'frame', zOffset: '4', sectionId: '3', materialId: '2' }],
   })
   assert.equal(result.ok, true, result.ok ? '' : result.message)
   if (!result.ok) return
@@ -65,7 +65,7 @@ test('buildDxfRules：默认 mm / 1 mm 吸附 / 16 段，容差换算成米', ()
   assert.equal(result.rules.arcSegments, 16)
   assert.deepEqual(result.rules.layers['梁'], {
     target: 'frame',
-    z: 4,
+    zOffset: 4,
     sectionId: 3,
     materialId: 2,
   })
@@ -75,7 +75,7 @@ test('buildDxfRules：忽略的图层也显式发出（区分"用户忽略"与"�
   const result = buildDxfRules({ layers: [{ name: '轴网', target: 'ignore' }] })
   assert.equal(result.ok, true)
   if (!result.ok) return
-  assert.deepEqual(result.rules.layers['轴网'], { target: 'ignore', z: 0 })
+  assert.deepEqual(result.rules.layers['轴网'], { target: 'ignore', zOffset: 0 })
 })
 
 test('buildDxfRules：单位 / 容差 / 段数 / 目标 / 标高 / 连接刚度逐项校验', () => {
@@ -94,17 +94,17 @@ test('buildDxfRules：单位 / 容差 / 段数 / 目标 / 标高 / 连接刚度�
     /目标类型/,
   )
   assert.match(
-    bad({ layers: [{ name: '梁', target: 'frame', z: 'abc' }] }).message,
+    bad({ layers: [{ name: '梁', target: 'frame', zOffset: 'abc' }] }).message,
     /标高/,
   )
-  const noStiffness = bad({ layers: [{ name: '弹簧', target: 'link', z: '0' }] })
+  const noStiffness = bad({ layers: [{ name: '弹簧', target: 'link', zOffset: '0' }] })
   assert.equal(noStiffness.field, 'layers.弹簧.stiffness')
   assert.match(noStiffness.message, /6 个刚度分量/)
 })
 
 test('buildDxfRules：连接层带上刚度（SI，不平移）', () => {
   const result = buildDxfRules({
-    layers: [{ name: '弹簧', target: 'link', z: '3', stiffness: '0,0,1e6,0,0,0' }],
+    layers: [{ name: '弹簧', target: 'link', zOffset: '3', stiffness: '0,0,1e6,0,0,0' }],
   })
   assert.equal(result.ok, true)
   if (!result.ok) return
@@ -142,6 +142,46 @@ test('reportLines：摘要 / 弦高 / 按层 / 跳过 / 说明都成为可读行
   assert.ok(lines.layers.some((line) => line.includes('BEAM') && line.includes('框架 4')))
   assert.ok(lines.skipped[0].includes('layer-not-mapped'))
   assert.deepEqual(lines.notes, ['P6.1 不含真实 Z'])
+})
+
+test('reportLines：面计数（三角 / 四角 / 三角化）进摘要与按层行', () => {
+  const lines = reportLines({
+    frames: 0,
+    links: 0,
+    faces: 5,
+    triangles: 4,
+    quads: 1,
+    triangulated: 4,
+    entities: 2,
+    skippedTotal: 1,
+    snapPairs: 0,
+    duplicates: 0,
+    units: 'm',
+    insunits: 6,
+    layers: [{ name: 'FILL', frames: 0, links: 0, faces: 5, triangles: 4, quads: 1, triangulated: 4, skipped: 1, duplicates: 0 }],
+  })
+  assert.match(lines.summary, /面 5/)
+  assert.match(lines.summary, /三角 4/)
+  assert.match(lines.summary, /四角 1/)
+  assert.match(lines.summary, /三角化 4/)
+  assert.ok(
+    lines.layers.some((line) => line.includes('FILL') && line.includes('面 5') && line.includes('三角化 4')),
+    lines.layers.join(' | '),
+  )
+})
+
+test('buildDxfRules：目标类型可以是面（P6.2），面层同样带截面 / 材料 / 标高偏移', () => {
+  const result = buildDxfRules({
+    layers: [{ name: '填充', target: 'surface', zOffset: '3.5', sectionId: '7', materialId: '2' }],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : result.message)
+  if (!result.ok) return
+  assert.deepEqual(result.rules.layers['填充'], {
+    target: 'surface',
+    zOffset: 3.5,
+    sectionId: 7,
+    materialId: 2,
+  })
 })
 
 test('definitionOptions：只从文档已有定义生成候选，不猜', () => {
@@ -209,7 +249,7 @@ function reportOf(overrides = {}) {
   }
 }
 
-function createHarness({ locked = false } = {}) {
+function createHarness({ locked = false, reportOf: inventoryReport = undefined } = {}) {
   const doc = createStubDocument()
   const openOptions = []
   let onClose = null
@@ -233,8 +273,14 @@ function createHarness({ locked = false } = {}) {
     async importDxf(payload) {
       calls.push(payload)
       if (payload.action === 'preview' && Object.keys(payload.rules.layers).length === 0) {
-        // 第一次：只读图层表（全部未映射）。
-        return { ok: true, action: 'preview', report: reportOf(), issues: [] }
+        // 第一次：只读图层表（全部未映射）。`inventoryReport` 让个别用例改报告
+        // （例如带 $INSUNITS 预填单位的场景）。
+        return {
+          ok: true,
+          action: 'preview',
+          report: typeof inventoryReport === 'function' ? inventoryReport() : reportOf(),
+          issues: [],
+        }
       }
       if (payload.action === 'preview') {
         return { ok: true, action: 'preview', report: reportOf({ frames: 2 }), issues: [] }
@@ -321,7 +367,7 @@ test('对话框：选文件 → 读出图层表 → 设置目标 → 预览 → 
   await waitFor(() => byDxfAction(handle.body, 'dxf-confirm')[0].disabled === false, '预览后可确认')
   const previewCall = calls[calls.length - 1]
   assert.equal(previewCall.action, 'preview')
-  assert.deepEqual(previewCall.rules.layers['BEAM'], { target: 'frame', z: 4, sectionId: 4 })
+  assert.deepEqual(previewCall.rules.layers['BEAM'], { target: 'frame', zOffset: 4, sectionId: 4 })
   assert.match(byRole(handle.body, 'dxf-report')[0].textContent, /框架 2/)
   assert.match(byRole(handle.body, 'dxf-report')[0].textContent, /layer-not-mapped/)
 
@@ -333,7 +379,41 @@ test('对话框：选文件 → 读出图层表 → 设置目标 → 预览 → 
   assert.equal(result.applied.frames, 2)
   const applyCall = calls[calls.length - 1]
   assert.equal(applyCall.action, 'apply')
-  assert.deepEqual(applyCall.rules.layers['BEAM'], { target: 'frame', z: 4, sectionId: 4 })
+  assert.deepEqual(applyCall.rules.layers['BEAM'], { target: 'frame', zOffset: 4, sectionId: 4 })
+})
+
+test('对话框：目标下拉包含「面」，且单位按 $INSUNITS 预填（用户改过就不再覆盖）', async () => {
+  const { api, client, store, handle, calls } = createHarness({
+    // 服务端报告：图纸 $INSUNITS=6 → 单位 m。
+    reportOf: () => reportOf({ units: 'm', insunits: 6 }),
+  })
+  const done = openDxfImportDialog({ api, client, store, formatIssues: () => '' })
+  const fileInput = byRole(handle.body, 'dxf-file')[0]
+  fileInput.files = [FILE]
+  fileInput.dispatch('change')
+  await waitFor(() => byRole(handle.body, 'dxf-target').length === 2, '图层表出现')
+
+  // 目标下拉有四项：忽略 / 框架 / 连接 / 面。
+  const options = collectElements(byRole(handle.body, 'dxf-target')[0], (element) => element.tagName === 'OPTION')
+  assert.deepEqual(
+    options.map((option) => option.value),
+    ['ignore', 'frame', 'link', 'surface'],
+  )
+  // 单位被图纸变量预填成 m（第一次请求带的是默认 mm，但只用于读图层表）。
+  const units = byRole(handle.body, 'dxf-units')[0]
+  assert.equal(units.value, 'm')
+  assert.match(byRole(handle.body, 'dxf-status')[0].textContent, /预填为 m/)
+  assert.equal(calls[0].rules.units, 'mm', '读图层表那一次用的是表单默认值')
+
+  // 用户手动改单位后，再预览不会被图纸变量覆盖回去。
+  units.value = 'cm'
+  units.dispatch('change')
+  const preview = byDxfAction(handle.body, 'dxf-preview')[0]
+  preview.dispatch('click')
+  await waitFor(() => byDxfAction(handle.body, 'dxf-confirm')[0].disabled === false, '预览后可确认')
+  assert.equal(units.value, 'cm', '用户改过的单位不被覆盖')
+  byDxfAction(handle.body, 'dxf-cancel')[0].dispatch('click')
+  await done
 })
 
 test('对话框：改参数后必须重新预览（防"看到的数字不是要写入的那份"）', async () => {
