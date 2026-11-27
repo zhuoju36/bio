@@ -967,7 +967,9 @@ function historyFieldsOf(payload) {
  * 定义端点与荷载端点共用同一份：两边如果各写一套错误折算，迟早出现
  * "定义窗口能显示服务端中文原因、荷载窗口只显示 HTTP 500"的差异。
  */
-function createJsonRequester(baseUrl, fetchImpl) {
+function createJsonRequester(baseUrl, fetchImpl, options = {}) {
+  /** 错误响应是否连同原始 payload 一起返回（复制 / 阵列 / 镜像对话框读 issues 用）。 */
+  const includeErrorPayload = options.includeErrorPayload === true
   /** 统一请求：网络错误与 HTTP 错误都折成 `{ ok:false, error }`。 */
   async function requestJson(path, init = {}) {
     if (typeof fetchImpl !== 'function') {
@@ -1001,6 +1003,11 @@ function createJsonRequester(baseUrl, fetchImpl) {
     }
     if (!response.ok) {
       const error = payload?.error
+      // 内容级拒绝（400）通常是 `{ ok:false, issues }` 而没有 `error`：把原始
+      // payload 一并带回，调用方（复制 / 阵列 / 镜像对话框）才能显示 store 的
+      // 逐字段原因，而不是退化成"HTTP 400，没有可读原因"。
+      const carried =
+        includeErrorPayload && payload !== null && payload !== undefined ? { payload } : {}
       if (error !== null && typeof error === 'object' && typeof error.message === 'string') {
         return {
           ok: false,
@@ -1009,6 +1016,7 @@ function createJsonRequester(baseUrl, fetchImpl) {
             message: error.message,
             field: typeof error.field === 'string' ? error.field : 'body',
           },
+          ...carried,
         }
       }
       return {
@@ -1018,6 +1026,7 @@ function createJsonRequester(baseUrl, fetchImpl) {
           message: `${path} 返回 HTTP ${response.status}，但没有可读的错误原因。`,
           field: 'body',
         },
+        ...carried,
       }
     }
     return { ok: true, payload }
@@ -1464,10 +1473,15 @@ export function attachTransformCommands(source, options = {}) {
  *
  * 每个端点两个方法，语义与变换相同：
  *
- *  - `clone` / `array`：**写**文档（服务端 `service.edit()`：撤销栈、
+ *  - `clone` / `array` / `mirror`：**写**文档（服务端 `service.edit()`：撤销栈、
  *    `document-changed`、与求解互斥），锁定 / 求解期间被客户端兜底闸门拦住；
- *  - `previewClone` / `previewArray`：只算影响预览（内部强制 `dryRun: true`），
- *    不写文档、不占撤销步、不发事件——锁定期间也照常可用（预览不是编辑）。
+ *  - `previewClone` / `previewArray` / `previewMirror`：只算影响预览（内部强制
+ *    `dryRun: true`），不写文档、不占撤销步、不发事件——锁定期间也照常可用
+ *    （预览不是编辑）。
+ *
+ * 镜像复制（`/api/struct/mirror-copy`，P7.11）复用同一套 send：请求体是
+ * `{ targets, plane:{point,normal}, options?, dryRun? }`，响应多一个
+ * `counts.asymmetricMembers`（非双对称截面的 warning 数）。
  *
  * 为什么预览也走 HTTP："将新建 N 构件、M 支座、K 荷载条目"取决于副本几何与
  * 既有对象的引用关系，只有服务端知道；失败**不抛**，对话框要原地显示原因。
@@ -1475,11 +1489,22 @@ export function attachTransformCommands(source, options = {}) {
 export function attachCopyCommands(source, options = {}) {
   const baseUrl = typeof options.baseUrl === 'string' ? options.baseUrl.replace(/\/$/, '') : ''
   const fetchImpl = options.fetch ?? globalThis.fetch
-  const { postJson } = createJsonRequester(baseUrl, fetchImpl)
+  // 复制 / 阵列 / 镜像的 400 响应是 `{ ok:false, issues }`（没有 `error`）：
+  // 需要原始 payload 才能把逐字段原因显示到对话框。其余命令的返回形状保持不变。
+  const { postJson } = createJsonRequester(baseUrl, fetchImpl, { includeErrorPayload: true })
 
   async function send(endpoint, payload) {
     const result = await postJson(endpoint, payload)
-    if (!result.ok) return result
+    if (!result.ok) {
+      // 400 的 `{ ok:false, issues }` 没有 `error`：把 issues 抬到返回值上，
+      // 复制 / 阵列 / 镜像对话框才能原地显示真实原因（例如"实体内镜像"）。
+      const failedBody = result.payload ?? {}
+      return {
+        ok: false,
+        error: result.error,
+        ...(Array.isArray(failedBody.issues) ? { issues: failedBody.issues } : {}),
+      }
+    }
     const body = result.payload ?? {}
     return {
       ok: true,
@@ -1511,7 +1536,23 @@ export function attachCopyCommands(source, options = {}) {
     return send('/api/struct/array', { ...body, dryRun: true })
   }
 
-  for (const [name, fn] of Object.entries({ clone, previewClone, array, previewArray })) {
+  async function mirror(payload) {
+    return send('/api/struct/mirror-copy', payload)
+  }
+
+  async function previewMirror(payload) {
+    const body = payload !== null && typeof payload === 'object' ? payload : {}
+    return send('/api/struct/mirror-copy', { ...body, dryRun: true })
+  }
+
+  for (const [name, fn] of Object.entries({
+    clone,
+    previewClone,
+    array,
+    previewArray,
+    mirror,
+    previewMirror,
+  })) {
     Object.defineProperty(source, name, {
       value: fn,
       enumerable: true,

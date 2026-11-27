@@ -156,6 +156,7 @@ import {
   linksRequest,
   memberReferencesRequest,
   membersRequest,
+  mirrorRequest,
   nodesRequest,
   restraintsRequest,
   rigidLinksRequest,
@@ -3027,19 +3028,30 @@ async function handleRequest(
     // 锁定态 422（与 P7.5 几何移动、groups、dxf-apply 同约定）：请求语法与内容
     // 都合理，只是当前会话不可写。内容级失败（参数 / 目标不存在 / 变换后新出现
     // 文档 error）一律 400 + `{ ok:false, issues }`，消息原样来自 store。
-    // ── 复制 / 阵列（P7.10，设计文档 §12、ADR-0048）──────────────────
+    // ── 复制 / 阵列 / 镜像复制（P7.10 / P7.11，设计文档 §10/§12、ADR-0048/0050）──
     //
-    //   POST /api/struct/clone  { targets:{memberIds?|linkIds?}, transform?, options?, dryRun? }
-    //   POST /api/struct/array  { memberIds, kind:'linear'|'circular', …, options?, dryRun? }
+    //   POST /api/struct/clone        { targets:{memberIds?|linkIds?}, transform?, options?, dryRun? }
+    //   POST /api/struct/array        { memberIds, kind:'linear'|'circular', …, options?, dryRun? }
+    //   POST /api/struct/mirror-copy  { targets, plane:{point,normal}, options?, dryRun? }
     //
     // 与 transform 同一套约定：`edit()` 写入（可撤销 / 发 document-changed /
     // 与求解互斥），成功后 `recordEditRequest` 压一步撤销；`dryRun: true` 只算
     // 影响预览（不写文档、不占撤销步、不发事件），锁定 / 求解期间也允许。
     // 真正写入的锁定态返回 **422**（请求本身合理，只是会话不可写）；内容级失败
-    // （未知 id / 数量超限 / 参数非法 / 新引入文档 error）返回 400 + issues。
-    if (url.pathname === '/api/struct/clone' || url.pathname === '/api/struct/array') {
+    // （未知 id / 数量超限 / 参数非法 / 新引入文档 error / 实体内镜像）返回 400 + issues。
+    // 镜像**只是复制方式**：原件不动，手性处理只作用于副本。
+    if (
+      url.pathname === '/api/struct/clone' ||
+      url.pathname === '/api/struct/array' ||
+      url.pathname === '/api/struct/mirror-copy'
+    ) {
       const endpoint = url.pathname
-      const actionName = endpoint === '/api/struct/clone' ? '复制' : '阵列'
+      const actionName =
+        endpoint === '/api/struct/clone'
+          ? '复制'
+          : endpoint === '/api/struct/array'
+            ? '阵列'
+            : '镜像复制'
       if (!capabilities.structAnalysis) {
         json(response, 503, {
           error: {
@@ -3078,7 +3090,9 @@ async function handleRequest(
       const result =
         endpoint === '/api/struct/clone'
           ? cloneRequest(service, payload)
-          : arrayRequest(service, payload)
+          : endpoint === '/api/struct/array'
+            ? arrayRequest(service, payload)
+            : mirrorRequest(service, payload)
       // 预览不是编辑：不压撤销点（压了 Ctrl+Z 会"撤掉空气"）。
       if (!dryRun) {
         recordEditRequest(documentSession, endpoint, payload, previous, result.ok)
