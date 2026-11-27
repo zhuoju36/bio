@@ -264,7 +264,7 @@ function buildHarness({
 
 /* ────────────────────────────── 注册 ────────────────────────────── */
 
-test('文件命令：10 条的 id / tab / 分组 / order 与任务表一致', () => {
+test('文件命令：11 条的 id / tab / 分组 / order 与任务表一致', () => {
   const { controller } = buildHarness()
   const expected = [
     ['struct.file.open', 'file', 10, 'workbench.file.open', 'large', 'workbench.group.file'],
@@ -276,6 +276,7 @@ test('文件命令：10 条的 id / tab / 分组 / order 与任务表一致', ()
     ['struct.file.import-library', 'import', 50, 'workbench.file.importLibrary', 'small', 'workbench.group.import'],
     ['struct.file.export-results', 'export', 60, 'workbench.file.exportResults', 'small', 'workbench.group.export'],
     ['struct.file.export-dxf', 'export', 65, 'workbench.file.exportDxf', 'small', 'workbench.group.export'],
+    ['struct.file.export-s2k', 'export', 67, 'workbench.file.exportS2k', 'small', 'workbench.group.export'],
     ['struct.file.export-model', 'export', 70, 'workbench.file.exportModel', 'small', 'workbench.group.export'],
   ]
   assert.equal(controller.commands.length, expected.length)
@@ -297,7 +298,7 @@ test('文件命令：10 条的 id / tab / 分组 / order 与任务表一致', ()
   }
 })
 
-test('插件装配：apply 把文件页 10 条命令注册进功能区（tab=file）', () => {
+test('插件装配：apply 把文件页 11 条命令注册进功能区（tab=file）', () => {
   const commands = new Map()
   const notifications = []
   const api = {
@@ -333,6 +334,7 @@ test('插件装配：apply 把文件页 10 条命令注册进功能区（tab=fil
     'struct.file.import-library',
     'struct.file.export-results',
     'struct.file.export-dxf',
+    'struct.file.export-s2k',
     'struct.file.export-model',
   ]) {
     assert.ok(commands.has(id), `插件装配后缺少 ${id}`)
