@@ -95,6 +95,8 @@ class StubElement {
   disabled = false
   hidden = false
   id = ''
+  /** 真实 DOM 的度量；替身缺省 0，测拖拽夹取时按需赋值。 */
+  clientHeight = 0
   readonly style = new StubStyle()
   readonly dataset: Record<string, string> = {}
   readonly classList: StubClassList
@@ -1014,6 +1016,10 @@ function sectionBodyOf(section: StubElement): StubElement {
   return body
 }
 
+function stackSplitters(root: StubElement, slotId: SlotId = 'right'): StubElement[] {
+  return byClass(slotRoot(root, slotId), 'bio-stack-splitter')
+}
+
 test('堆叠：右栏默认 stack，属性/分析/结果三段同时挂载（不是标签切换）', () => {
   const { root, shell } = createHarness()
   shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
@@ -1201,7 +1207,7 @@ test('堆叠：组内多个面板只挂第一个，段标题旁的下拉可切�
   assert.doesNotMatch(sectionBodyOf(section).textContent, /第一份结果/)
 })
 
-test('堆叠：最后一段（结果）flex:1 吃剩余高度，其余段按内容高度', () => {
+test('堆叠：最后一段（结果）flex:1 吃剩余高度，其余段高度固定（260/220）', () => {
   const { root, shell } = createHarness()
   shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
   shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
@@ -1211,11 +1217,17 @@ test('堆叠：最后一段（结果）flex:1 吃剩余高度，其余段按内�
   assert.equal(sections[0]!.classList.contains('is-grow'), false)
   assert.equal(sections[1]!.classList.contains('is-grow'), false)
   assert.equal(sections[2]!.classList.contains('is-grow'), true, '最后一段是结果段，吃掉剩余空间')
+  // 非最后一段的高度由显式状态写在 CSS 变量上（不是内容撑出来的）
+  assert.equal(sections[0]!.classList.contains('is-sized'), true)
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '260px')
+  assert.equal(sections[1]!.style.getPropertyValue('--bio-stack-section-h'), '220px')
+  assert.equal(sections[2]!.classList.contains('is-sized'), false, 'grow 段不吃显式高度')
+  assert.equal(sections[2]!.style.getPropertyValue('--bio-stack-section-h'), '')
   for (const section of sections) {
     assert.equal(
       sectionBodyOf(section).classList.contains('bio-stack-section-body'),
       true,
-      '自滚与 max-height 由这个类承载',
+      '自滚由这个类承载',
     )
   }
 })
@@ -1360,6 +1372,217 @@ test('堆叠：注册/注销别的段不会重挂已有段的面板（输入焦�
   offAnalysis()
   assert.equal(propsMounts, 1, '新增/删除别的段不能重挂属性面板')
   assert.equal(propsUnmounts, 1)
+})
+
+test('堆叠：分区高度来自布局状态（持久化值优先），不读内容高度', () => {
+  const store = createMemoryLayoutStore()
+  store.set(
+    LAYOUT_STORAGE_KEY,
+    JSON.stringify({ stackHeights: { properties: 300, analysis: 180 } }),
+  )
+  const { root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const sections = stackSections(root)
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '300px')
+  assert.equal(sections[1]!.style.getPropertyValue('--bio-stack-section-h'), '180px')
+
+  // 内容变长（面板在 section body 里重绘）不改变段高：高度只由状态推导
+  const propertiesBody = sectionBodyOf(sections[0]!)
+  propertiesBody.textContent = '很多很多行'.repeat(200)
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '300px')
+
+  // 同组新增面板只做增量 reconcile，同样不能把段高重置回默认
+  shell.registerPanel(stackPanel({ id: 'plug.props2', title: '属性 2', group: 'properties', order: 15 }))
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '300px')
+  assert.equal(sections[0]!.classList.contains('is-sized'), true)
+})
+
+test('堆叠：相邻段之间有 5px 分隔条，最后一段（grow）不挂分隔条', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const splitters = stackSplitters(root)
+  assert.equal(splitters.length, 2, '三段之间有两条分隔条')
+  assert.deepEqual(splitters.map((splitter) => splitter.dataset['section']), ['properties', 'analysis'])
+  for (const splitter of splitters) {
+    assert.equal(splitter.getAttribute('role'), 'separator')
+    assert.equal(splitter.getAttribute('aria-orientation'), 'horizontal')
+    assert.equal(splitter.getAttribute('tabindex'), '0')
+    assert.equal(splitter.getAttribute('aria-valuemin'), '80')
+    assert.equal(splitter.getAttribute('aria-valuemax'), '800')
+  }
+  assert.equal(splitters[0]!.getAttribute('aria-valuenow'), '260')
+  assert.equal(splitters[1]!.getAttribute('aria-valuenow'), '220')
+})
+
+test('堆叠：拖动分隔条实时改高度，pointerup 才写布局持久化', () => {
+  const store = createMemoryLayoutStore()
+  const { doc, root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  const [properties] = stackSections(root)
+  const splitter = stackSplitters(root)[0]!
+  assert.ok(properties !== undefined)
+
+  splitter.dispatch('pointerdown', { clientY: 100 })
+  doc.dispatch('pointermove', { clientY: 140 })
+  // 拖动过程只改 CSS 变量：持久化值还没变（避免每个 move 都写存储）
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '300px')
+  const midRaw = store.get(LAYOUT_STORAGE_KEY)
+  const mid = JSON.parse(midRaw ?? '{}') as { stackHeights?: Record<string, number> }
+  assert.equal(mid.stackHeights?.['properties'], undefined)
+
+  doc.dispatch('pointerup', { clientY: 140 })
+  const persisted = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as {
+    stackHeights: Record<string, number>
+  }
+  assert.equal(persisted.stackHeights['properties'], 300)
+
+  // 下方 grow 段不写显式高度：它继续吃剩余空间（拖动上段只改上段）
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '300px')
+  const results = stackSections(root)[2]!
+  assert.equal(results.classList.contains('is-grow'), true)
+  assert.equal(results.style.getPropertyValue('--bio-stack-section-h'), '')
+})
+
+test('堆叠：拖拽下限 80px、上限给 grow 段留 120px（按可用高度夹取）', () => {
+  const store = createMemoryLayoutStore()
+  const { doc, root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+  const [properties] = stackSections(root)
+  assert.ok(properties !== undefined)
+  const splitter = stackSplitters(root)[0]!
+
+  // 可用 600：其它固定段 220 + 两条分隔条 10 + grow 保底 120 → 上限 250
+  slotBody(root, 'right').clientHeight = 600
+  splitter.dispatch('pointerdown', { clientY: 100 })
+  doc.dispatch('pointermove', { clientY: 1200 })
+  doc.dispatch('pointerup', { clientY: 1200 })
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '250px')
+  const persisted = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as {
+    stackHeights: Record<string, number>
+  }
+  assert.equal(persisted.stackHeights['properties'], 250)
+
+  // 往反方向拖穿下限：夹到 80，而不是 0/负值
+  splitter.dispatch('pointerdown', { clientY: 200 })
+  doc.dispatch('pointermove', { clientY: -2000 })
+  doc.dispatch('pointerup', { clientY: -2000 })
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '80px')
+})
+
+test('堆叠：窗口高度不足时固定段保底 80、不出现 0 高度段（整体溢出交给 body 滚动）', () => {
+  const { doc, root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+
+  // 可用高度比三段保底还小：夹取仍返回绝对下限 80，不会算出负数/0
+  slotBody(root, 'right').clientHeight = 120
+  const splitter = stackSplitters(root)[1]!
+  splitter.dispatch('pointerdown', { clientY: 100 })
+  doc.dispatch('pointermove', { clientY: 2000 })
+  doc.dispatch('pointerup', { clientY: 2000 })
+  const sections = stackSections(root)
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '260px', '未被拖的段保持原高')
+  assert.equal(sections[1]!.style.getPropertyValue('--bio-stack-section-h'), '80px')
+  assert.equal(sections[2]!.classList.contains('is-grow'), true)
+  for (const section of sections) {
+    assert.equal(
+      section.classList.contains('is-collapsed'),
+      false,
+      '高度不足不能把段折叠/压成 0（溢出由 stack body 滚动）',
+    )
+  }
+})
+
+test('堆叠：键盘方向键调整高度，Home 恢复默认；双击分隔条恢复默认', () => {
+  const store = createMemoryLayoutStore()
+  const { root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+  const [properties] = stackSections(root)
+  assert.ok(properties !== undefined)
+  const splitter = stackSplitters(root)[0]!
+
+  splitter.dispatch('keydown', { key: 'ArrowDown' })
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '268px')
+  let persisted = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as {
+    stackHeights: Record<string, number>
+  }
+  assert.equal(persisted.stackHeights['properties'], 268)
+
+  splitter.dispatch('keydown', { key: 'ArrowUp' })
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '260px')
+
+  splitter.dispatch('keydown', { key: 'ArrowDown' })
+  splitter.dispatch('keydown', { key: 'Home' })
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '260px')
+  assert.equal(splitter.getAttribute('aria-valuenow'), '260')
+
+  // 双击恢复默认（拖动过之后也一样）
+  splitter.dispatch('keydown', { key: 'ArrowDown' })
+  splitter.dispatch('dblclick', {})
+  assert.equal(properties.style.getPropertyValue('--bio-stack-section-h'), '260px')
+  persisted = JSON.parse(store.get(LAYOUT_STORAGE_KEY) ?? '{}') as {
+    stackHeights: Record<string, number>
+  }
+  assert.equal(persisted.stackHeights['properties'], 260)
+})
+
+test('堆叠：折叠一段只收起它自己的 body，其余段高度不变', () => {
+  const { root, shell } = createHarness()
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  shell.registerPanel(stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }))
+  const sections = stackSections(root)
+
+  const head = byClassOne(sections[0]!, 'bio-stack-section-head')
+  assert.ok(head !== undefined)
+  head.dispatch('click')
+
+  assert.equal(sectionBodyOf(sections[0]!).hidden, true)
+  assert.equal(sections[0]!.classList.contains('is-collapsed'), true)
+  // 另外两段高度（CSS 变量 / grow 类）不受折叠影响
+  assert.equal(sections[1]!.style.getPropertyValue('--bio-stack-section-h'), '220px')
+  assert.equal(sections[2]!.classList.contains('is-grow'), true)
+
+  head.dispatch('click')
+  assert.equal(sectionBodyOf(sections[0]!).hidden, false)
+  assert.equal(sections[0]!.classList.contains('is-collapsed'), false)
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '260px')
+})
+
+test('堆叠：注销最后一段后，新的最后一段接替 grow，高度状态不被丢掉', () => {
+  const store = createMemoryLayoutStore()
+  const { root, shell } = createHarness({ store })
+  shell.registerPanel(stackPanel({ id: 'plug.props', title: '属性', group: 'properties', order: 10 }))
+  shell.registerPanel(stackPanel({ id: 'plug.analysis', title: '分析', group: 'analysis', order: 20 }))
+  const offResults = shell.registerPanel(
+    stackPanel({ id: 'plug.results', title: '结果', group: 'results', order: 30 }),
+  )
+
+  assert.equal(stackSections(root).length, 3)
+  assert.equal(stackSplitters(root).length, 2)
+  offResults()
+
+  const sections = stackSections(root)
+  assert.equal(sections.length, 2)
+  assert.equal(stackSplitters(root).length, 1)
+  assert.equal(sections[0]!.classList.contains('is-sized'), true)
+  assert.equal(sections[0]!.style.getPropertyValue('--bio-stack-section-h'), '260px')
+  assert.equal(sections[1]!.classList.contains('is-grow'), true, '新的最后一段接替 grow')
+  assert.equal(sections[1]!.style.getPropertyValue('--bio-stack-section-h'), '')
 })
 
 test('堆叠：destroy 卸载所有段的面板', () => {
