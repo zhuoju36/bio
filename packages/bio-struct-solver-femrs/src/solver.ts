@@ -9,6 +9,7 @@ import {
   FRAME3D_ELEMENT_TYPE,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   HEX8_ELEMENT_TYPE,
+  HEX8_TL_ELEMENT_TYPE,
   IYZ_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
   LINK_STIFFNESS_KEYS,
@@ -37,6 +38,9 @@ import {
   isShell3ElementType,
   isShellElementType,
   isSolidElementType,
+  isAnySolidElementType,
+  isHex8TlElementType,
+  solidFaceCountOf,
   supportAxesResiduals,
   validateAnalysisModel,
   hashStagedAnalysis,
@@ -63,8 +67,10 @@ import type {
   ChainSolveResult,
   ElementEndDisplacements,
   ElementEndForceBasis,
+  ElementFacePressure,
   ElementInitialStrain,
   ElementSolidStress,
+  ElementSolidStressSkip,
   ElementLoad,
   ElementLocalEndForces,
   ElementTemperature,
@@ -165,6 +171,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   PLATE4_ELEMENT_TYPE.id,
   MEMBRANE4_ELEMENT_TYPE.id,
   HEX8_ELEMENT_TYPE.id,
+  HEX8_TL_ELEMENT_TYPE.id,
   TET4_ELEMENT_TYPE.id,
   LINK_ELEMENT_TYPE.id,
 ] as const
@@ -240,12 +247,12 @@ const STAGED_TYPE_SET: ReadonlySet<string> = new Set(FEMRS_STAGED_TYPES)
 function assertStagedElementTypes(model: AnalysisModel): void {
   for (const element of model.elements) {
     if (STAGED_TYPE_SET.has(element.type)) continue
-    if (isSolidElementType(element.type)) {
+    if (isAnySolidElementType(element.type)) {
       throw new Error(
         `单元 ${element.id}（${element.type}）是实体单元，但本次是「施工阶段 + nonlinear-static」：` +
-          'P5.1 的 hex8 / tet4 只支持线性静力与模态，内核的阶段建模器没有实体单元' +
-          '（新体块的无应力安装构形也没有定义）。' +
-          '改法：把分析类型改回 linear（体块必须一次激活），或删除施工阶段做一次性线性分析。',
+          'P5.2 的实体只有一次性静力（线性 / 几何非线性 / 弧长）与线性实体的模态入口，' +
+          '内核的阶段建模器没有实体单元（新体块的无应力安装构形也没有定义）。' +
+          '改法：把分析类型改回 linear（体块必须一次激活），或删除施工阶段做一次性非线性分析。',
       )
     }
     if (isShellElementType(element.type)) {
@@ -734,8 +741,9 @@ function assertNoShell3ForPath(
  * "自动约束 + 局部轴"组合显式拒绝。内核文案是 P4.1 时期的
  * "纯板/纯膜不支持结点局部轴"，对实体模型会误导用户，所以适配层先给出实体专属消息。
  *
- * 判据与内核一致：只要模型里**有实体单元**且**任一**支座带 `axes`，就拒绝
- * （内核只在 `suppressed` 非空时检查，而 6 自由度实体一定让 `suppressed` 非空）。
+ * 判据与内核一致：只要模型里**有实体单元**（hex8 / tet4 / hex8-tl）且**任一**支座带
+ * `axes`，就拒绝（内核只在 `suppressed` 非空时检查，而 6 自由度实体一定让
+ * `suppressed` 非空）。
  * 替代方案：
  *  - 删除该支座的 `axes`，把斜向约束分解到全局分量；
  *  - 或把该结点改用框架 / 壳承接（框架提供转动刚度，转动分量不再被自动约束）；
@@ -745,14 +753,14 @@ function assertNoSolidNodeAxes(
   model: { readonly elements: readonly AnalysisElement[]; readonly restraints?: readonly Restraint[] },
   pathLabel: string,
 ): void {
-  if (!model.elements.some((element) => isSolidElementType(element.type))) return
+  if (!model.elements.some((element) => isAnySolidElementType(element.type))) return
   const axesRestraints = (model.restraints ?? []).filter(
     (restraint) => restraint.axes !== undefined,
   )
   if (axesRestraints.length === 0) return
   const nodes = axesRestraints.map((restraint) => restraint.node)
   throw new Error(
-    `solid-node-axes-unsupported: ${pathLabel} 的模型同时含实体单元（hex8 / tet4）与` +
+    `solid-node-axes-unsupported: ${pathLabel} 的模型同时含实体单元（hex8 / tet4 / hex8-tl）与` +
       `结点局部坐标轴（支座结点 ${nodes.join('、')} 的 axes）：` +
       '实体结点的转动分量靠内核"零刚度自动约束"隐式固定，而自动约束按**全局分量**判定；' +
       '结点局部轴会改变自由度基，两者互斥（内核会直接拒绝，且文案是 P4.1 纯板 / 纯膜的，' +
@@ -764,34 +772,73 @@ function assertNoSolidNodeAxes(
 }
 
 /**
- * 实体单元（hex8 / tet4）的**分析路径门禁**（ADR-0030 D5）。
+ * 实体单元的**分析路径门禁**（P5.2 / ADR-0040 §2）。
  *
- * P5.1 只交付线性静力 + 模态：内核的非线性 / 弧长 / 屈曲 / P-Δ / 时程 / 施工阶段
- * 装配对实体一律 `NOT_IMPLEMENTED`（几何非线性 `hex8_tl`、材料非线性 `Hex8J2`
- * 都没有接线）。适配层先拒绝并点名**单元、路径、替代方案**，而不是把一条内核
- * 通用错误抛给用户；同时保证"某条路径静默按线性算"不可能发生。
+ * | 分析类型 | 线性 `hex8` / `tet4` | `hex8-tl` |
+ * |---|---|---|
+ * | linear | ✅ | ✅（零构形切线 = 线性实体） |
+ * | nonlinear-static / arc-length | ❌ → 点名改派 hex8-tl | ✅ |
+ * | modal | ✅ | ❌（无 TL 一致质量） |
+ * | buckling / p-delta / time-history / response-spectrum | ❌ | ❌ |
+ *
+ * 派生层已经按分析类型选型，正常文档不会走到被拒的组合；但 `AnalysisModel` 是
+ * 求解器的权威输入、可以由调用方手写（或换一套派生规则），所以适配层必须再判
+ * 一次，且点名**单元、路径、改法**，而不是把内核的通用错误抛给用户。
  *
  * 放在 `#solveOneCase` 入口（所有单工况路径都经过它）；`solveStaged` /
- * `solveChain` 是另外的入口，各自也有一道。
+ * `solveChain` 是另外的入口，各自也有门禁。
  */
 function assertNoSolidForPath(
   model: { readonly elements: readonly AnalysisElement[] },
   pathLabel: string,
+  analysisType: string,
 ): void {
-  const solids = model.elements.filter((element) => isSolidElementType(element.type))
+  const solids = model.elements.filter((element) => isAnySolidElementType(element.type))
   if (solids.length === 0) return
-  const sample = solids
-    .slice(0, 5)
-    .map((element) => `${element.id}（${element.type}）`)
-    .join('、')
+  const describe = (element: AnalysisElement): string => `${element.id}（${element.type}）`
+  const sample = solids.slice(0, 5).map(describe).join('、')
   const more = solids.length > 5 ? ` 等 ${solids.length} 个` : ''
+
+  if (analysisType === 'linear') {
+    // 线性静力：任何实体都可以（hex8_tl 在零构形取切线，与 hex8 一致 < 1e-11）。
+    return
+  }
+
+  if (analysisType === 'nonlinear-static' || analysisType === 'arc-length') {
+    const linear = solids.filter((element) => isSolidElementType(element.type))
+    if (linear.length === 0) return
+    const linearSample = linear.slice(0, 5).map(describe).join('、')
+    const linearMore = linear.length > 5 ? ` 等 ${linear.length} 个` : ''
+    const hasTet4 = linear.some((element) => element.type === TET4_ELEMENT_TYPE.id)
+    throw new Error(
+      `[NOT_IMPLEMENTED] ${pathLabel} 对**线性**实体单元显式拒绝：模型里有 ` +
+        `${linearSample}${linearMore}。非线性 / 弧长只接受几何非线性实体 ` +
+        `${HEX8_TL_ELEMENT_TYPE.id}（线性实体的切线在零构形取一次就固定，跑非线性等价于小位移解）。` +
+        (hasTet4
+          ? '⚠️ tet4 没有几何非线性版本（hex8_tl 只覆盖六面体）：请把四面体改成 8 顶点六面体，或改用线性静力。'
+          : '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会自动派生 hex8-tl），或改用线性静力。') +
+        `其余 ${sample} 中的 hex8-tl 可以继续。`,
+    )
+  }
+
+  if (analysisType === 'modal') {
+    const tl = solids.filter((element) => isHex8TlElementType(element.type))
+    if (tl.length === 0) return
+    throw new Error(
+      `[NOT_IMPLEMENTED] ${pathLabel} 对几何非线性实体显式拒绝：模型里有 ` +
+        `${tl.slice(0, 5).map(describe).join('、')}${tl.length > 5 ? ` 等 ${tl.length} 个` : ''}。` +
+        `内核没有 ${HEX8_TL_ELEMENT_TYPE.id} 的一致质量 / 预应力模态语义，` +
+        '频率会缺一块质量（偏高）且结果看起来正常。' +
+        '请把模态与几何非线性拆成两份模型（模态用线性实体 hex8 / tet4），或把模态工况改成线性静力。',
+    )
+  }
+
   throw new Error(
     `[NOT_IMPLEMENTED] ${pathLabel} 对实体单元显式拒绝：模型里有 ${sample}${more}。` +
-      'P5.1 的 hex8 / tet4 只支持**线性静力与模态**：实体单元没有几何非线性' +
-      '（hex8_tl 归 P5.2）、没有材料非线性（Hex8J2 归 P5b），' +
-      '非线性 / 弧长 / 屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
+      'P5.2 的实体只有线性静力 / 几何非线性静力（standard）/ 弧长，以及线性实体的模态；' +
+      '屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
       '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-      '请改用 linear-static / modal 分析，或把实体单元从该路径中移除。',
+      '请改用 linear-static / nonlinear-static / arc-length / modal，或把实体单元移出该路径。',
   )
 }
 
@@ -926,6 +973,9 @@ export class FemrsSolver implements StructSolverService {
     // P5.1 实体单元（hex8 / tet4）：能力声明只有一份（契约包）。没有分布荷载
     // 分量（loadComponents = 0），IR 校验据此拒绝任何 ElementLoad。
     this.#types.register(HEX8_ELEMENT_TYPE)
+    // 几何非线性实体 hex8_tl（P5.2）：与 hex8 同结点数 / 同 props；只在
+    // 非线性 / 弧长（以及线性静力）里使用，路径门禁在 `#solveOneCase` / `#buildGeometry`。
+    this.#types.register(HEX8_TL_ELEMENT_TYPE)
     this.#types.register(TET4_ELEMENT_TYPE)
     // 共旋单元的能力声明同样只有一份（契约包）。它们只在 nonlinear-static 下可用：
     // 用在哪条分析路径由本适配层的 `#buildGeometry` 把关，类型声明只表达
@@ -1110,7 +1160,22 @@ export class FemrsSolver implements StructSolverService {
   #solveOneCase(module: FemrsModule, view: CaseSolveView): CaseOutcome {
     if (view.analysisType !== 'linear' && view.analysisType !== 'modal') {
       assertNoPlateMembraneForPath(view, `分析类型 ${view.analysisType}`)
-      assertNoSolidForPath(view, `分析类型 ${view.analysisType}`)
+    }
+    // 实体门禁对**所有**分析类型都要跑：linear 全放行、nonlinear/arc-length 只放行
+    // hex8-tl、modal 只放行线性实体、其余一律拒绝。
+    assertNoSolidForPath(view, `分析类型 ${view.analysisType}`, view.analysisType)
+    // 刚性连接（MPC）只在内核的**静力线性**装配里生效：模态 / 屈曲 / 时程 /
+    // 反应谱 / P-Δ / 非线性 / 弧长 / 施工阶段都没有 MPC 入口。模型级 `mpcs`
+    // 可能来自一份同时含线性与非线性工况的 IR——按**当前工况**判，而不是
+    // 让一条非线化工况把整份模型的所有工况都判死（用户仍能先算线性工况）。
+    if ((view.mpcs ?? []).length > 0 && view.analysisType !== 'linear') {
+      throw new Error(
+        `[NOT_IMPLEMENTED] 分析类型 ${view.analysisType} 不支持刚性连接（MPC）：` +
+          '内核 addMPC 只在**静力线性**装配里生效；模态 / 屈曲 / 时程 / 反应谱 / ' +
+          'P-Δ / 非线性 / 弧长 / 施工阶段都没有对应的约束一致化。' +
+          '请把该工况改成 linear-static，或删掉刚性连接（注意：删掉后两端按**铰接**传力，' +
+          '不是刚接；实体-框架的弯矩刚接还需要多点运动学 MPC）。',
+      )
     }
     // 三角壳（shell3）比纯板 / 纯膜更窄：模态也不行（内核不收密度 ⇒ 质量恒为 0）。
     // 因此这条门禁对**所有非线性**路径生效，包括 modal。
@@ -1237,6 +1302,15 @@ export class FemrsSolver implements StructSolverService {
     assertNoPlateMembraneForPath(fullModel, '施工阶段（staged-construction）')
     // 三角壳同理（阶段自重按密度装配，而 addShell3 没有 density 参数）。
     assertNoShell3ForPath(fullModel, '施工阶段（staged-construction）')
+    // 刚性连接（MPC）在阶段建模器里没有入口：内核 StagedFemModel 只接受
+    // fixNode / 单元级约束，MPC 需要每次装配后重建（阶段拆除 / 新增都会改变约束集）。
+    if ((fullModel.mpcs ?? []).length > 0) {
+      throw new Error(
+        '[NOT_IMPLEMENTED] 施工阶段（staged-construction）不支持刚性连接（MPC）：' +
+          '阶段建模器没有 addMPC 入口，且阶段间的约束集变化没有定义。' +
+          '请改用一次性的 linear-static / nonlinear-static，或把刚性连接改成共用结点（= 铰接）。',
+      )
+    }
     // ── 0. 分析类型：阶段化只有非线性静力走这条入口 ──────────────
     // v4 没有模型级分析类型（ADR-0024 §1）：阶段序列走内核入口的判据是
     // "模型里有一条 nonlinear-static 工况"。线性阶段化是编排层逐阶段 `solve`
@@ -1564,6 +1638,16 @@ export class FemrsSolver implements StructSolverService {
     _options: SolveOptions = {},
   ): Promise<ChainSolveResult> {
     const model = input.model
+    // 续算链按增量求解：MPC 是"整个模型一次装配"的约束，链上每一步的约束集
+    // 相同、但增量语义下没有定义（且非线性链的 Newton 装配没有 MPC 入口）。
+    // 显式拒绝，不让用户以为"续算还能带刚接"。
+    if ((model.mpcs ?? []).length > 0) {
+      throw new Error(
+        '[NOT_IMPLEMENTED] 续算链（solveChain）不支持刚性连接（MPC）：' +
+          'MPC 只在内核的一次性静力线性装配里生效，增量链没有对应的约束一致化。' +
+          '请把刚性连接建模为共用结点（= 铰接），或改用单工况 linear-static。',
+      )
+    }
     const chain = this.#chainCasesOf(model, input.caseNames)
     const { module, inputHash } = await this.#preflight(model)
     const provenance = this.#provenance(
@@ -2488,6 +2572,8 @@ export class FemrsSolver implements StructSolverService {
     )
 
     const cases = emptyCases()
+    // hex8-tl 没有应力恢复：结果里显式给 skipped（不是应力零，也不静默省略）。
+    const solidStressSkips = solidStressSkipsOf(model)
     cases[loadCase.name] = {
       displacements: nonlinear.displacements,
       reactions: result.reactions,
@@ -2495,6 +2581,7 @@ export class FemrsSolver implements StructSolverService {
       // 弹簧反力：内核 Newton 装配包含节点弹簧（`ffa6890`），与线性同口径。
       // 旧产物没导出该字段时缺省，而不是补 0。
       ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
+      ...(solidStressSkips.length === 0 ? {} : { solidStressesSkipped: solidStressSkips }),
     }
     return { cases, nonlinear }
   }
@@ -2578,6 +2665,7 @@ export class FemrsSolver implements StructSolverService {
     )
 
     const cases = emptyCases()
+    const solidStressSkips = solidStressSkipsOf(model)
     cases[loadCase.name] = {
       displacements: arcLength.finalDisplacements,
       ...(arcLength.finalReactions === undefined ? {} : { reactions: arcLength.finalReactions }),
@@ -2587,6 +2675,7 @@ export class FemrsSolver implements StructSolverService {
       ...(result.finalSpringForces === undefined
         ? {}
         : { springForces: result.finalSpringForces }),
+      ...(solidStressSkips.length === 0 ? {} : { solidStressesSkipped: solidStressSkips }),
     }
     return { cases, arcLength }
   }
@@ -3235,9 +3324,10 @@ export class FemrsSolver implements StructSolverService {
       model.elements.every((element) => gravityFilter.has(element.id))
     // 非空才写（见返回对象里的说明）。
     const autoConstrained = autoConstrainedOf(result)
-    // 实体应力恢复（P5.1）：模型没有实体单元时**不调用、不写键**，既有模型的
-    // 结果对象逐位不变；有实体单元而 wasm 缺 `solidStresses` 时显式失败。
-    const solidStresses = solidStressesOf(femrsModel, model, result.displacements)
+    // 实体应力恢复（P5.2）：模型没有实体时**不调用、不写键**，既有模型的结果
+    // 对象逐位不变；有线性实体而 wasm 缺 `solidStresses` 时显式失败；
+    // hex8-tl 没有应力恢复 → 写 `solidStressesSkipped`（不是应力零）。
+    const solidStressResult = solidStressesOf(femrsModel, model, result.displacements)
 
     return {
       displacements: result.displacements,
@@ -3252,7 +3342,12 @@ export class FemrsSolver implements StructSolverService {
       // 避免给既有 shell/frame 结果平白增加一个空键、干扰逐位回归。
       // 非空时 UI 必须提示，不能静默。
       ...(autoConstrained === undefined ? {} : { autoConstrained }),
-      ...(solidStresses === undefined ? {} : { solidStresses }),
+      ...(solidStressResult?.stresses === undefined
+        ? {}
+        : { solidStresses: solidStressResult.stresses }),
+      ...(solidStressResult?.skipped === undefined
+        ? {}
+        : { solidStressesSkipped: solidStressResult.skipped }),
     }
   }
 
@@ -3323,6 +3418,53 @@ export class FemrsSolver implements StructSolverService {
    * @returns 本工况按参考构形折算成节点力的杆件固端力（按单元 id）；线性路径 /
    *          没有杆件单元荷载时为空 Map。供 {@link elementEndForcesOf} 做端力修正。
    */
+  /**
+   * **刚性连接（MPC）** → 内核 `addMPC`（P5.2 / ADR-0040）。
+   *
+   * 每条 IR `AnalysisMpc` 展开成 `dofs.length` 条一自由度约束：
+   * `u[slave][dof] = u[master][dof]`（`coefs=[1]`、`rhs=0`）。内核
+   * `addRigidLink` 内部就是 6 条这样的 MPC，本适配层**不用**它——它不能只绑
+   * 3 个平动，而"实体-框架默认平动刚接"正需要掩码。
+   *
+   * ## 能力检测
+   *
+   * 旧 WASM 产物没有 `addMPC` 时**显式失败**（提示升级），不会静默跳过——
+   * 跳过会让"刚接"变成"两端互不相连"，结果可能奇异或严重偏小。
+   */
+  #applyMpcs(femrsModel: Pick<FemrsModel, 'addMPC'>, model: AnalysisModel): void {
+    const addMPC = femrsModel.addMPC
+    if (typeof addMPC !== 'function') {
+      throw new Error(
+        'rigid-link-kernel-missing: 当前 femrs WASM 产物没有 `addMPC` 入口，' +
+          '无法施加刚性连接。请升级并重建 femrs 产物（P5.2 需要 ' +
+          '`addMPC(slave, slaveComp, masterNodes, masterComps, coefs, rhs)`）。' +
+          '不会静默跳过——那会把"刚接"变成"两端互不相连"。',
+      )
+    }
+    for (const mpc of model.mpcs ?? []) {
+      for (const dof of mpc.dofs) {
+        try {
+          addMPC.call(
+            femrsModel,
+            mpc.slave,
+            dof,
+            [mpc.master],
+            [dof],
+            [1],
+            0,
+          )
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          throw new Error(
+            `刚性连接（结点 ${mpc.master} → ${mpc.slave}，自由度 ${dof}）施加失败：${reason}。` +
+              '常见原因：从自由度已被支座固定 / 已被另一条 MPC 约束，或结点号不存在。' +
+              '请检查支座与刚性连接是否作用在同一自由度上。',
+          )
+        }
+      }
+    }
+  }
+
   #buildGeometry(
     femrsModel: FemrsModel,
     model: AnalysisModel,
@@ -3351,6 +3493,10 @@ export class FemrsSolver implements StructSolverService {
       coords.set(node.id, c)
       femrsModel.addNode(node.id, c[0], c[1], c[2])
     }
+    // 刚性连接（P5.2）：结点全部加入之后逐自由度调用 `addMPC`（u_slave = u_master）。
+    // 放在单元构造之前：MPC 只引用结点，与单元顺序无关；越早施加，一旦入口缺失
+    // 或结点号非法就在装配开头失败，而不是先算完一堆单元再报。
+    if ((model.mpcs ?? []).length > 0) this.#applyMpcs(femrsModel, model)
 
     // 单元密度：`gravityElements` 缺省时不动；给了范围时，未列出的单元传 0
     // （内核语义 `density > 0` 才产生自重与质量，所以 0 = 不施加）。
@@ -3368,6 +3514,9 @@ export class FemrsSolver implements StructSolverService {
 
     const distributedLoads = elementDistributedLoadByElement(loadCase)
     const shellSurfaceLoads = elementShellSurfaceLoadByElement(loadCase)
+    // 实体面压力（P5.2）：按 (单元, 面) 求和后逐个面调用内核入口；线性与非线性
+    // 路径都走同一份数据（hex8_tl 的面压力是初始构形上的死荷载）。
+    const solidFacePressures = elementFacePressureByElement(loadCase)
     // 只有非线性路径会把杆件 udl 折算成节点力（线性 frame3d 有原生 udl 入口）。
     const deadLoads = new Map<number, FrameDeadLoad>()
 
@@ -3623,18 +3772,23 @@ export class FemrsSolver implements StructSolverService {
         applyRampLoads(femrsModel, element.id, distributed)
         continue
       }
-      if (isSolidElementType(element.type)) {
-        // P5.1 实体单元：只有线性静力 / 模态（`#solveOneCase` 已在其它路径前置拒绝，
-        // 这里再挡一次——`#buildGeometry` 被多条入口复用，漏一处就会变成
-        // "非线性里静默按线性实体装配"）。
-        if (mode !== 'linear') {
+      if (isAnySolidElementType(element.type)) {
+        // P5.2 实体单元：
+        //  - 线性 `hex8` / `tet4`：只有线性静力 / 模态（`#solveOneCase` 已按分析
+        //    类型前置拒绝；这里再挡一次——`#buildGeometry` 被多条入口复用，
+        //    漏一处就会变成"非线性里静默按线性实体装配"）；
+        //  - 几何非线性 `hex8-tl`：线性静力（零构形切线）与非线性 / 弧长都允许。
+        const geometricSolid = isHex8TlElementType(element.type)
+        if (!geometricSolid && mode !== 'linear') {
           throw new Error(
-            `[NOT_IMPLEMENTED] 单元 ${element.id} 是实体单元（${element.type}），不能进入非线性装配：` +
-              'P5.1 的 hex8 / tet4 只有线弹性刚度，几何非线性 hex8_tl / 材料非线性 Hex8J2' +
-              '都没有接线（P5.2 / P5b）。请改用线性静力 / 模态。',
+            `[NOT_IMPLEMENTED] 单元 ${element.id} 是**线性**实体单元（${element.type}），` +
+              '不能进入非线性装配：非线性 / 弧长只接受几何非线性实体 ' +
+              `${HEX8_TL_ELEMENT_TYPE.id}（线性实体的切线在零构形取一次就固定）。` +
+              '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会派生 hex8-tl），' +
+              '或改用线性静力。',
           )
         }
-        const expectedCount = element.type === HEX8_ELEMENT_TYPE.id ? 8 : 4
+        const expectedCount = geometricSolid || element.type === HEX8_ELEMENT_TYPE.id ? 8 : 4
         if (element.nodes.length !== expectedCount) {
           throw new Error(
             `单元 ${element.id}（${element.type}）的结点数为 ${element.nodes.length}，` +
@@ -3645,7 +3799,18 @@ export class FemrsSolver implements StructSolverService {
         const solid = this.#solidProperties(element)
         const density = effectiveDensity(element) ?? 0
         const nodes = [...element.nodes]
-        if (element.type === HEX8_ELEMENT_TYPE.id) {
+        if (geometricSolid) {
+          const addHex8TL = femrsModel.addHex8TL
+          if (typeof addHex8TL !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 是几何非线性实体（hex8-tl），但当前 femrs WASM 产物没有 ` +
+                '`addHex8TL` 入口。请升级并重建 femrs 的 WASM 产物（P5.2 需要 ' +
+                '`addHex8TL(id, nodes[8], E, nu, density)`）。' +
+                '不会静默退回线性 hex8——那会把几何非线性算成小位移解且看起来正常。',
+            )
+          }
+          addHex8TL.call(femrsModel, element.id, nodes, solid.E, solid.nu, density)
+        } else if (element.type === HEX8_ELEMENT_TYPE.id) {
           const addHex8 = femrsModel.addHex8
           if (typeof addHex8 !== 'function') {
             throw new Error(
@@ -3668,6 +3833,8 @@ export class FemrsSolver implements StructSolverService {
           }
           addTet4.call(femrsModel, element.id, nodes, solid.E, solid.nu, density)
         }
+        // 面压力必须在单元加入模型之后施加（内核按单元查面）。
+        applySolidFacePressures(femrsModel, element, solidFacePressures.get(element.id))
         continue
       }
       if (isShell3ElementType(element.type)) {
@@ -4790,6 +4957,46 @@ export class FemrsSolver implements StructSolverService {
         continue
       }
 
+      if (isSolidElementType(element.type)) {
+        // P5.2：线性实体只有 `setSolidTemperature(id, dtUniform, alpha)`——均匀升温，
+        // 没有梯度。IR 校验已按同一口径拦过；这里再挡一次（`solve` 不是唯一入口）。
+        const dtGradient = thermal.dtGradient ?? 0
+        if (dtGradient !== 0) {
+          throw new Error(
+            `temperature-solid-gradient-unsupported: 单元 ${thermal.element}（${element.type}）` +
+              `给了温度梯度 dtGradient=${String(dtGradient)} K：实体只支持**均匀升温**` +
+              '（ε0 = α·Δt·[1,1,1,0,0,0]），没有沿截面高度的梯度定义。' +
+              '请把梯度改成 0、只给 dtUniform；沿厚度的温度梯度请用壳 / 板单元。',
+          )
+        }
+        if (thermal.sectionDepth !== undefined) {
+          throw new Error(
+            `temperature-section-depth-not-applicable: 单元 ${thermal.element}（${element.type}）` +
+              `给了 sectionDepth=${String(thermal.sectionDepth)}：实体温度只支持均匀升温，` +
+              '不需要截面高度。请删除该键。',
+          )
+        }
+        const setSolidTemperature = femrsModel.setSolidTemperature
+        if (typeof setSolidTemperature !== 'function') {
+          throw new Error(
+            'temperature-kernel-missing: 当前 femrs WASM 产物没有 `setSolidTemperature` 入口，' +
+              '无法施加实体温度荷载。请升级并重建 femrs 产物' +
+              '（需要 `setSolidTemperature(id, dtUniform, alpha)`）。' +
+              '不会静默按"没有温度"求解——那会把零温度结果当成温度结果。',
+          )
+        }
+        setSolidTemperature.call(femrsModel, thermal.element, thermal.dtUniform, thermal.alpha)
+        continue
+      }
+
+      if (isHex8TlElementType(element.type)) {
+        throw new Error(
+          `solid-temperature-unsupported: 单元 ${thermal.element} 是几何非线性实体` +
+            `（${element.type}）：内核 setSolidTemperature 只覆盖线性 hex8 / tet4，` +
+            'hex8-tl 没有温度自由应变。请改用 linear 分析施加温度，或从该工况删除温度荷载。',
+        )
+      }
+
       if (isPlateMembraneElementType(element.type)) {
         // P4.1 纯板 / 纯膜：内核有温度状态量，但分量能力受限——
         //  - plate4：只接受梯度（均匀升温无膜刚度 → 不产生应力）；
@@ -5539,14 +5746,28 @@ function solidStressesOf(
   femrsModel: Pick<FemrsModel, 'solidStresses'>,
   model: AnalysisModel,
   displacements: Float64Array,
-): readonly ElementSolidStress[] | undefined {
-  const solidElements = model.elements.filter((element) => isSolidElementType(element.type))
+): {
+  readonly stresses?: readonly ElementSolidStress[]
+  readonly skipped?: readonly ElementSolidStressSkip[]
+} | undefined {
+  const solidElements = model.elements.filter((element) => isAnySolidElementType(element.type))
   if (solidElements.length === 0) return undefined
+  // 应力恢复只覆盖线性实体（hex8 / tet4）；hex8-tl 的第二 PK / 柯西应力
+  // push-forward 内核未接。**必须显式列为 skipped**：静默省略会让下游把
+  // "没有应力"当成"应力为零"。
+  const linearSolids = model.elements.filter((element) => isSolidElementType(element.type))
+  const skipped = solidStressSkipsOf(model)
+  const withSkips = skipped.length === 0 ? {} : { skipped }
+
+  if (linearSolids.length === 0) {
+    // 只有 hex8-tl：不调用内核（内核里没有可恢复的实体），但仍给 skipped。
+    return withSkips
+  }
 
   const read = femrsModel.solidStresses
   if (typeof read !== 'function') {
     throw new Error(
-      `模型里含 ${solidElements.length} 个实体单元（hex8 / tet4），但当前 femrs WASM 产物没有 ` +
+      `模型里含 ${linearSolids.length} 个线性实体单元（hex8 / tet4），但当前 femrs WASM 产物没有 ` +
         '`solidStresses` 入口。P5.1 的实体结果必须给出应力（只有位移 / 反力没有验算价值）。' +
         '请升级并重建 femrs 的 WASM 产物——本适配层需要 `solidStresses(disp)`。' +
         '不会静默不返回应力：那会让"实体已算完"与"没有应力结果"分不开。',
@@ -5587,7 +5808,7 @@ function solidStressesOf(
     }
   }
 
-  const expected = new Map(solidElements.map((element) => [element.id, element.type]))
+  const expected = new Map(linearSolids.map((element) => [element.id, element.type]))
   const seen = new Set<number>()
   const results: ElementSolidStress[] = []
   for (const [index, entry] of raw.entries()) {
@@ -5603,8 +5824,8 @@ function solidStressesOf(
     const modelType = expected.get(elementId)
     if (modelType === undefined) {
       throw new Error(
-        `femrs 的 solidStresses 返回了模型里不存在（或不是实体）的单元 ${elementId}；` +
-          '无法把该条应力对应到模型单元。',
+        `femrs 的 solidStresses 返回了模型里不存在（或不是线性实体）的单元 ${elementId}；` +
+          '无法把该条应力对应到模型单元（hex8-tl 的应力恢复内核未接，不应出现在这里）。',
       )
     }
     if (seen.has(elementId)) {
@@ -5636,14 +5857,36 @@ function solidStressesOf(
     results.push({ element: elementId, kind, maxVonMises, points, centroid })
   }
 
-  for (const element of solidElements) {
+  for (const element of linearSolids) {
     if (seen.has(element.id)) continue
     throw new Error(
       `femrs 的 solidStresses 没有返回实体单元 ${element.id}（${element.type}）的应力：` +
-        '结果必须覆盖模型的全部实体单元，缺一个就等于让下游把"没算"当成"该单元不存在"。',
+        '结果必须覆盖模型的全部线性实体单元，缺一个就等于让下游把"没算"当成"该单元不存在"。',
     )
   }
-  return results
+  return { stresses: results, ...withSkips }
+}
+
+/**
+ * `hex8-tl` 等**不能**恢复应力的实体单元清单（P5.2）。
+ *
+ * 目前只有几何非线性实体（内核 `recover_solid_stress` 对它返回 `None`）。
+ * 原因写进结果（`solidStressesSkipped[].reason`），**不**当作应力 0。
+ */
+function solidStressSkipsOf(model: AnalysisModel): readonly ElementSolidStressSkip[] {
+  const skipped: ElementSolidStressSkip[] = []
+  for (const element of model.elements) {
+    if (!isHex8TlElementType(element.type)) continue
+    skipped.push({
+      element: element.id,
+      kind: element.type,
+      reason:
+        'hex8-tl 的应力恢复内核未接：总 Lagrangian 单元需要把第二 PK 应力 push-forward ' +
+        '到当前构形（σ = F·S·Fᵀ/J）并按单元输出，内核 solidStresses 暂只覆盖线性 hex8 / tet4。' +
+        '本单元**没有**应力结果，不是应力为零；需要大变形应力时请细化网格后用外部后处理。',
+    })
+  }
+  return skipped
 }
 
 /**
@@ -6441,7 +6684,7 @@ function endForceBasisOf(
   // "每结点 comps 个全局节点分量"（hex8 24 元组、tet4 12 元组），没有局部转角
   // 坐标。标 `'global'` 让 `localBasisEndForces` 把它们归入 skipped，
   // 而不是按 12 元组 frame 口径误读。
-  if (isSolidElementType(elementType)) return 'global'
+  if (isAnySolidElementType(elementType)) return 'global'
   throw new Error(
     `无法判断单元 ${elementId}（类型「${elementType}」）的端力口径：` +
       'femrs 适配层只为 frame3d（局部）、shell3 / shell4 / shell4-corotational / ' +
@@ -6699,6 +6942,67 @@ function elementShellSurfaceLoadByElement(
     })
   }
   return byElement
+}
+
+/**
+ * IR 的实体面压力 → `单元 id → (面号 → q)` 的求和视图（P5.2）。
+ *
+ * `LoadCase.facePressures` 允许多条（不同样式 / 工况系数）；内核
+ * `setHex8FacePressure` / `setTet4FacePressure` 是**覆盖**语义，所以适配层必须
+ * 先按 `(element, face)` 求和，再每个面只调用一次——否则后一条会静默覆盖前一条，
+ * 面压力偏小且不报错。
+ *
+ * `loadCase === undefined`（模态等不施加静力荷载的入口）返回空表。
+ * `q === 0` 跳过：调用内核零压力没有意义，也会让"净压力为零"看起来像施压。
+ */
+function elementFacePressureByElement(
+  loadCase: AnalysisCase | undefined,
+): ReadonlyMap<number, ReadonlyMap<number, number>> {
+  const byElement = new Map<number, Map<number, number>>()
+  if (loadCase === undefined) return byElement
+  for (const pressure of loadCase.facePressures ?? []) {
+    if (pressure.q === 0) continue
+    let faces = byElement.get(pressure.element)
+    if (faces === undefined) {
+      faces = new Map<number, number>()
+      byElement.set(pressure.element, faces)
+    }
+    faces.set(pressure.face, (faces.get(pressure.face) ?? 0) + pressure.q)
+  }
+  return byElement
+}
+
+/**
+ * 给一个已构造好的实体单元施加面压力（按面逐个调用，求和已在上游完成）。
+ *
+ * 入口按单元类型分派：`hex8` / `hex8-tl` → `setHex8FacePressure`，
+ * `tet4` → `setTet4FacePressure`。旧 WASM 产物缺入口时**显式失败**（提示升级），
+ * 不会静默跳过——跳过会让"加了面压力"与"没加"结果完全一样。
+ */
+function applySolidFacePressures(
+  femrsModel: Pick<FemrsModel, 'setHex8FacePressure' | 'setTet4FacePressure'>,
+  element: AnalysisElement,
+  faces: ReadonlyMap<number, number> | undefined,
+): void {
+  if (faces === undefined || faces.size === 0) return
+  const hex8Like = element.type === HEX8_ELEMENT_TYPE.id || isHex8TlElementType(element.type)
+  const setter = hex8Like
+    ? femrsModel.setHex8FacePressure
+    : element.type === TET4_ELEMENT_TYPE.id
+      ? femrsModel.setTet4FacePressure
+      : undefined
+  if (typeof setter !== 'function') {
+    throw new Error(
+      `单元 ${element.id}（${element.type}）有面压力，但当前 femrs WASM 产物没有 ` +
+        `${hex8Like ? 'setHex8FacePressure' : 'setTet4FacePressure'} 入口。` +
+        '请升级并重建 femrs 产物（P5.2 需要按面施加 q 的入口）。' +
+        '不会静默跳过——那会让"加了面压力"与"没加"结果完全一样。',
+    )
+  }
+  for (const [face, q] of faces) {
+    if (q === 0) continue
+    setter.call(femrsModel, element.id, face, q)
+  }
 }
 
 /**
