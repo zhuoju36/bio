@@ -219,8 +219,11 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
    自动 SKIP 且 exit 0**，不能把"没跑"伪装成"通过"；
 5. 术语必须遵守 `scripts/check-joint-node-wording.mjs`：**节点 = joint**（文档坐标簇，
    不是实体）、**结点 = node**（派生有限元结点）；
-6. 改动理由记入 `docs/adr/0039`（运行时/角色）或 `docs/adr/0043`（几何移动/提示词分层）
-   附录，不在 AGENTS.md 里复述设计。
+6. 改动理由记入 `docs/adr/0039`（运行时/角色）、`docs/adr/0043`（几何移动/提示词分层）
+   或 `docs/adr/0044`（工具手册/按需查阅）附录，不在 AGENTS.md 里复述设计；
+7. **工具变更必须同步 `docs/ai-tools/*.md` 并跑 `pnpm check:ai-tools`**：新工具没有
+   手册归属、手册引用不存在的工具名、index 与生成结果不一致都会 exit 1；索引用
+   `pnpm docs:ai-tools` 生成（不手改）。
 
 **密钥纪律**：API Key 绝不写入仓库、commit、日志、脚本、夹具或文档；只能在启动隔离
 测试服务时通过环境变量或 `/tmp/ai-key.env`（`chmod 600`）注入，用完立即删除，并确认
