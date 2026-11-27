@@ -272,6 +272,39 @@ test('队列：running 中 2 条 steer 在下一个 step 注入，1 条 followup
   assert.ok(events.some((event) => event.type === 'queue_changed'))
 })
 
+test('队列：turn 结束时还没注入的 steer 升格为新 turn，不静默丢', async () => {
+  const requests = []
+  const events = []
+  let release
+  let step = 0
+  const runtime = createSessionRuntime({
+    streamChat: async (request) => {
+      requests.push(request)
+      step += 1
+      if (step === 1) {
+        // 第一轮不调工具：模型直接给结论，steer 没有"下一个 step 边界"可注入
+        return new Promise((resolve) => {
+          release = () => resolve(textReply('直接回答，没有工具调用。'))
+        })
+      }
+      return textReply('补充 turn 完成。')
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    onEvent: (event) => events.push(event),
+  })
+  const first = runtime.submit('开始')
+  await waitFor(() => step === 1, '第一轮模型调用开始')
+  runtime.submit('补充晚了', 'steer')
+  release()
+  await first
+  await waitFor(() => requests.length >= 2, 'steer 升格为新 turn')
+  await runtime.whenSettled()
+
+  assert.match(lastUser(requests[1]), /中途补充，上一轮已结束.*补充晚了/)
+  assert.equal(runtime.queue.summary().total, 0, '升格后队列必须清空，不能既发送又留队')
+  assert.ok(events.some((event) => event.type === 'steer_promoted' && event.count === 1))
+})
+
 test('控制命令：running 中输入"停止"直接 interrupt，不入队', async () => {
   let release
   let step = 0
@@ -350,6 +383,47 @@ test('计划：planner 产出 → reviewer 复核 → 退回/编辑 → 批准 �
     .map((event) => `${event.taskId}:${event.status}`)
   assert.ok(taskEvents.indexOf('T1:done') < taskEvents.indexOf('T2:running'))
   assert.ok(events.some((event) => event.type === 'plan_done'))
+})
+
+test('计划退回后按原因重生成：planner 收到上一版计划与原因，重新 propose', async () => {
+  const events = []
+  const requests = []
+  const { handler } = planHandler()
+  const tools = fakeTools([
+    { name: 'struct.get_document', impact: 'read' },
+    { name: 'struct.update_member', impact: 'reversible' },
+  ])
+  const runtime = createSessionRuntime({
+    streamChat: async (request, options) => {
+      requests.push(request)
+      return handler(request, options, requests.length)
+    },
+    getTools: () => tools,
+    onEvent: (event) => events.push(event),
+  })
+  runtime.setPlanMode(true)
+  await runtime.submit('计划模式：给门式刚架加一根梁')
+  assert.equal(runtime.planStatus, 'proposed')
+
+  // 没退回时不能重生成：没有原因就没有可执行的修订指令
+  const early = await runtime.revisePlan()
+  assert.equal(early.ok, false)
+
+  const returned = await runtime.returnPlan('补一条"旧结果过期"的验收')
+  assert.equal(returned.ok, true)
+  const revised = await runtime.revisePlan()
+  assert.equal(revised.status, 'done')
+  assert.equal(runtime.planStatus, 'proposed')
+  assert.equal(runtime.planReason, undefined, '重生成后原因不再挂在计划上')
+
+  const plannerRequests = requests.filter((request) => request.role === 'planner')
+  assert.equal(plannerRequests.length, 2)
+  assert.match(lastUser(plannerRequests[0]), /可用工具（真实名，影响面）：struct\.get_document/)
+  const revisionMessage = lastUser(plannerRequests[1])
+  assert.match(revisionMessage, /【计划修订】/)
+  assert.match(revisionMessage, /补一条"旧结果过期"的验收/)
+  assert.match(revisionMessage, /上一版计划：/)
+  assert.ok(events.filter((event) => event.type === 'plan_proposed').length === 2)
 })
 
 test('计划失败：任务连续失败 2 次 → paused 并汇报（不静默改计划）', async () => {

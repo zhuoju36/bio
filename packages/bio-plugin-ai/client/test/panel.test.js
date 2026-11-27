@@ -840,6 +840,7 @@ test('计划面板：计划模式产出 → reviewer 复核 → 退回（必须�
     budget: { maxSteps: 10, maxMinutes: 5 },
   }
   let reviewRound = 0
+  let plannerCalls = 0
   const session = {
     id: 's-plan1234567',
     ensure: async () => null,
@@ -855,6 +856,7 @@ test('计划面板：计划模式产出 → reviewer 复核 → 退回（必须�
       const key =
         [...messages].reverse().find((message) => message.role === 'user')?.content ?? ''
       if (request.role === 'planner') {
+        plannerCalls += 1
         return textReply('```json\n' + JSON.stringify(plan) + '\n```')
       }
       if (request.role === 'reviewer' && key.includes('【计划复核】')) {
@@ -908,6 +910,17 @@ test('计划面板：计划模式产出 → reviewer 复核 → 退回（必须�
   click(returnButton)
   await flushUntil(() => container.textContent.includes('计划已退回'), '退回标注')
   assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /已退回/)
+
+  // 按退回原因重生成：不是让用户自己重打一遍，planner 必须收到退回原因
+  const revise = findByTag(container, 'button').find((node) => node.textContent === '按退回原因重生成')
+  click(revise)
+  await flushUntil(
+    () => findByClass(container, 'bio-ai-plan-status')[0]?.textContent === '待审批',
+    '重生成后计划回到待审批',
+  )
+  assert.equal(plannerCalls, 2)
+  assert.match(container.textContent, /按退回原因重生成计划：补一条验收/)
+  assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /待审批/)
 
   const approve = findByTag(container, 'button').find((node) => node.textContent === '批准并执行')
   click(approve)
