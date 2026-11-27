@@ -147,6 +147,8 @@ import { openRequest } from './src/struct-open.ts'
 import type { OpenRequestBody } from './src/struct-open.ts'
 import { buildStructSnapshot } from './src/struct-snapshot.ts'
 import {
+  groupBatchAssignLockedError,
+  groupBatchAssignRequest,
   groupLockedError,
   groupsRequest,
   linksRequest,
@@ -2935,6 +2937,59 @@ async function handleRequest(
       if (respondSolveInProgress(response, '编辑编组')) return
       const previous = readWorkbenchDocument(host.ctx)
       const result = groupsRequest(service, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
+      return
+    }
+
+    // ── 按组批量赋值（P7.3）────────────────────────────────────────
+    //
+    //   POST /api/struct/groups/batch-assign
+    //   { groupId, field:'sectionId'|'materialId'|'releases'|'surface', value }
+    //
+    // 把同一个属性值一次性应用到显式编组的全部**适用**成员（面行为只作用面、
+    // 端部释放只作用框架、截面按构件种类与截面用途匹配；材料对三者都适用）。
+    // 一条 `store.transaction` = 一步撤销；不适用的构件逐根写进 `skipped`。
+    //
+    // 锁定态 422（与 groups 端点同一约定）：请求本身合法，只是会话不可写。
+    // 与其它编辑端点一样只在成功时压撤销点。
+    if (url.pathname === '/api/struct/groups/batch-assign') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法按组批量赋值。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (documentSession.locked) {
+        json(response, 422, { error: groupBatchAssignLockedError() })
+        return
+      }
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const service = host.ctx.structAnalysis
+      if (respondSolveInProgress(response, '按组赋值')) return
+      const previous = readWorkbenchDocument(host.ctx)
+      const result = groupBatchAssignRequest(service, payload)
       recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       json(response, result.ok ? 200 : 400, result)
       return

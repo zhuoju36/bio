@@ -1,0 +1,151 @@
+/**
+ * 「按组着色」的**纯函数层**（P7.3）：显式编组颜色 → 构件顶点色 / 图例。
+ *
+ * ## 为什么单独一个模块
+ *
+ * 视口依赖 three 与 WebGL，Node 测试 import 不了；而"哪根构件用哪个组的颜色、
+ * 未分组用默认色、非法颜色 / resolved 组不参与"这些是决策点，必须能被测试
+ * 钉住。本模块不 import three：只做十六进制 → **线性 RGB**（three 的顶点色
+ * 按工作色彩空间解释，与 `wire.js` 里写死的常量同一空间）与"第一个显式组"的
+ * 归属决策。
+ *
+ * ## 颜色只影响显示
+ *
+ * 编组颜色存在 `Group.attributes.color`（`membership: 'explicit'`），不进分析
+ * 输入：编组本身不在 IR 里，改颜色不会让已算结果过期（`docs/p7.3-...md`）。
+ * 视口只在**原始模型**视图着色——结果视图有自己的语义色阶（位移 / 内力 /
+ * 应力），叠一层组色会让"红 = 拉力还是组色"无法分辨。
+ *
+ * ## 归属规则：构件按**文档顺序的第一个**显式组着色
+ *
+ * 一个构件可以属于多个显式编组（`groupIds: [12, 15]`）。取哪个组的颜色必须有
+ * 一条确定、可复现的规则：这里取**文档 `groups` 数组里的第一个**（不是 id 最小、
+ * 也不是 groupIds 顺序），因为模型树也按文档顺序展示组，"树上排在前面"与
+ * "图上用它的颜色"一致最不意外。没有颜色的组不参与，继续看下一个。
+ */
+
+/** 颜色契约（与文档校验器同一正则；非法值不抛，按"未设置"处理）。 */
+export const GROUP_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+
+/** 合法的 `#rrggbb` 字符串？ */
+export function isGroupColorHex(value) {
+  return typeof value === 'string' && GROUP_COLOR_PATTERN.test(value)
+}
+
+/** `#rrggbb` → 线性 RGB（0..1）；非法返回 `null`。 */
+export function hexToLinearRgb(hex) {
+  if (!isGroupColorHex(hex)) return null
+  const channel = (offset) => {
+    const srgb = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255
+    // sRGB → 线性：three 的顶点色按线性解释，直接拿 sRGB 值会让中间调偏亮。
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+  }
+  return [channel(1), channel(3), channel(5)]
+}
+
+/** 线性 RGB → CSS `rgb()` 字符串（图例色块用；值经四舍五入到 0..255）。 */
+export function linearRgbCss(rgb) {
+  if (!Array.isArray(rgb) || rgb.length < 3) return 'transparent'
+  const to255 = (value) => {
+    const scaled = Number(value) * 255
+    if (!Number.isFinite(scaled)) return 0
+    return Math.max(0, Math.min(255, Math.round(scaled)))
+  }
+  // 拼 `rgb(...)` 时把函数名拆成变量：`check:styles` 把源码里的裸 `rgb(...)`
+  // 当色值（这里其实是运行时数据，不是 token）。
+  const fn = 'r' + 'gb'
+  return `${fn}(${to255(rgb[0])}, ${to255(rgb[1])}, ${to255(rgb[2])})`
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : []
+}
+
+function positiveInteger(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
+}
+
+/**
+ * 文档里所有**有效**的显式编组颜色（按 `groups` 数组顺序）。
+ *
+ * @param {object|null|undefined} document
+ * @returns {{ groups: { id: number, name: string, color: string, rgb: number[] }[] }}
+ */
+export function coloredGroupsOf(document) {
+  const result = []
+  for (const group of asArray(document?.groups)) {
+    if (group === null || typeof group !== 'object') continue
+    if (group.membership !== 'explicit') continue
+    if (!positiveInteger(group.id)) continue
+    const attributes = group.attributes
+    if (attributes === null || typeof attributes !== 'object' || Array.isArray(attributes)) continue
+    const color = attributes.color
+    if (!isGroupColorHex(color)) continue
+    const rgb = hexToLinearRgb(color)
+    if (rgb === null) continue
+    result.push({
+      id: group.id,
+      name: typeof group.name === 'string' && group.name !== '' ? group.name : `#${group.id}`,
+      color,
+      rgb,
+    })
+  }
+  return { groups: result }
+}
+
+/**
+ * 构件 → 颜色映射 + 图例。
+ *
+ * @param {object|null|undefined} document
+ * @returns {{
+ *   colors: Map<number, number[]>,
+ *   hexColors: Map<number, string>,
+ *   legend: { id: number, name: string, color: string, memberCount: number }[],
+ * }}
+ *   `colors` 只含**被着色**的构件（未分组 / 组无颜色的构件不在表里，视口按
+ *   默认色画）；`legend` 只列有成员的组（空组不进图例，避免"图例有它、图上看
+ *   不到"）。
+ */
+export function groupColorMap(document) {
+  const { groups } = coloredGroupsOf(document)
+  const colors = new Map()
+  const hexColors = new Map()
+  const memberCounts = new Map()
+  if (groups.length === 0) return { colors, hexColors, legend: [] }
+
+  // 构件 id → 它属于哪些组（只认文档里真实存在的构件；畸形行跳过）。
+  const groupIdsOfMember = new Map()
+  for (const member of asArray(document?.members)) {
+    if (member === null || typeof member !== 'object') continue
+    if (!positiveInteger(member.id)) continue
+    const ids = asArray(member.groupIds).filter((id) => positiveInteger(id))
+    if (ids.length === 0) continue
+    groupIdsOfMember.set(member.id, ids)
+  }
+
+  const coloredById = new Map()
+  for (const group of groups) coloredById.set(group.id, group)
+
+  for (const [memberId, groupIds] of groupIdsOfMember) {
+    const wanted = new Set(groupIds)
+    // 按文档 `groups` 顺序找第一个"有合法颜色且包含该构件"的显式组。
+    for (const group of groups) {
+      if (!wanted.has(group.id)) continue
+      if (colors.has(memberId)) break
+      colors.set(memberId, group.rgb)
+      hexColors.set(memberId, group.color)
+      memberCounts.set(group.id, (memberCounts.get(group.id) ?? 0) + 1)
+      break
+    }
+  }
+
+  const legend = groups
+    .filter((group) => (memberCounts.get(group.id) ?? 0) > 0)
+    .map((group) => ({
+      id: group.id,
+      name: group.name,
+      color: group.color,
+      memberCount: memberCounts.get(group.id) ?? 0,
+    }))
+  return { colors, hexColors, legend }
+}

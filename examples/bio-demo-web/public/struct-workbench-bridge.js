@@ -1306,6 +1306,42 @@ export function attachGroupCommands(source, options = {}) {
     configurable: true,
     writable: false,
   })
+
+  /**
+   * 按组批量赋值（P7.3）：
+   *
+   * ```
+   * POST /api/struct/groups/batch-assign
+   *   → { ok, action:'batch-assign', groupId, field, updated, skipped, issues, document }
+   * ```
+   *
+   * 返回 `updated` / `skipped` 两条真实清单：批量赋值只对适用构件种类生效，
+   * 对话框必须把"改了几根、跳了几根、为什么"如实显示——静默忽略会让用户
+   * 以为整组都改了。一次请求 = 服务端一条事务 = 一步撤销。
+   */
+  async function batchAssignGroup(payload) {
+    const result = await postJson('/api/struct/groups/batch-assign', payload)
+    if (!result.ok) return result
+    const body = result.payload ?? {}
+    return {
+      ok: true,
+      action: body.action,
+      groupId: body.groupId,
+      field: body.field,
+      updated: Number.isFinite(body.updated) ? body.updated : 0,
+      skipped: Array.isArray(body.skipped) ? body.skipped : [],
+      document: body.document,
+      issues: Array.isArray(body.issues) ? body.issues : [],
+      ...(Array.isArray(body.notes) ? { notes: body.notes } : {}),
+    }
+  }
+
+  Object.defineProperty(source, 'batchAssignGroup', {
+    value: batchAssignGroup,
+    enumerable: true,
+    configurable: true,
+    writable: false,
+  })
   return source
 }
 

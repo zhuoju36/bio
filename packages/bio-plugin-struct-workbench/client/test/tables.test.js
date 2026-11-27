@@ -1415,3 +1415,69 @@ test('荷载表：构件反查用一次性 Map（重复 id 取第一条、缺构
   assert.equal(table.rowAt(1).cells[1].text, '构件 #99（不在文档中）')
   assert.equal(table.rowAt(2).cells[1].text, t('workbench.tables.member-missing', { id: '?' }))
 })
+
+/* ───────────────── P6.2：面的单元类型列（shell3 / shell4）───────────────── */
+
+test('构件表：面的单元类型按角点数 + 行为显示（三角面 shell3、四角面 shell4 / plate4 / membrane4）', () => {
+  const base = sampleDocument()
+  const corners4 = [
+    [0, 0, 4],
+    [6, 0, 4],
+    [6, 6, 4],
+    [0, 6, 4],
+  ]
+  const corners3 = [
+    [0, 0, 4],
+    [6, 0, 4],
+    [0, 6, 4],
+  ]
+  const document = {
+    ...base,
+    members: [
+      {
+        id: 1,
+        kind: 'surface',
+        materialId: 20,
+        corners: corners3,
+        points: [corners3[0], corners3[2]],
+      },
+      {
+        id: 2,
+        kind: 'surface',
+        materialId: 20,
+        corners: corners4,
+        points: [corners4[0], corners4[2]],
+      },
+      {
+        id: 3,
+        kind: 'surface',
+        materialId: 20,
+        surface: { behavior: 'plate' },
+        corners: corners4,
+        points: [corners4[0], corners4[2]],
+      },
+      {
+        id: 4,
+        kind: 'surface',
+        materialId: 20,
+        surface: { behavior: 'membrane' },
+        corners: corners4,
+        points: [corners4[0], corners4[2]],
+      },
+      {
+        id: 5,
+        kind: 'surface',
+        materialId: 20,
+        surface: { behavior: 'none' },
+        corners: corners4,
+        points: [corners4[0], corners4[2]],
+      },
+    ],
+  }
+  const table = buildMemberTable({ document })
+  assert.equal(rowOf(table, 1)[2], 'shell3 · 3', '三角面 → shell3（CST + DKT）')
+  assert.equal(rowOf(table, 2)[2], 'shell4 · 4')
+  assert.equal(rowOf(table, 3)[2], 'plate4 · 4')
+  assert.equal(rowOf(table, 4)[2], 'membrane4 · 4')
+  assert.equal(rowOf(table, 5)[2], '—', '只导荷的面不派生单元')
+})

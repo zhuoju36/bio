@@ -437,6 +437,9 @@ try {
   await waitDialog('.case-dialog-root')
   await page.locator('.case-name').fill('按组施工')
   await page.locator('.case-type').selectOption('staged-construction')
+  // P7.3 起阶段默认是**结构化编辑器**；本脚本验证的是 JSON 高级模式（按组写
+  // activateGroups 的文本入口），先切到 JSON 模式再填。
+  await page.locator('.case-stage-mode-json').click()
   await page.waitForSelector('.case-param-spec-stagesText', { timeout: 15_000 })
   await page.waitForTimeout(300)
 
@@ -649,6 +652,8 @@ try {
   await waitDialog('.case-dialog-root')
   await page.locator('.case-list-item[data-case-name="按组施工"]').first().click()
   await page.waitForTimeout(600)
+  await page.locator('.case-stage-mode-json').click()
+  await page.waitForSelector('.case-param-spec-stagesText', { timeout: 15_000 })
   const invalidJson = JSON.stringify(
     [
       {

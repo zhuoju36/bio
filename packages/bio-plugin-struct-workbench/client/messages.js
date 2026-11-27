@@ -125,7 +125,7 @@ export const workbenchMessages = {
     // ── DXF 导入（P6.1，ADR-0031）─────────────────────────────────────
     'workbench.file.importDxf': '导入 DXF…',
     'workbench.file.action.importDxf': '导入 DXF',
-    'workbench.dxf.title': '导入 DXF（线 → 框架 / 连接）',
+    'workbench.dxf.title': '导入 DXF（线 → 框架 / 连接；区域 → 面）',
     'workbench.dxf.choose': '选择 .dxf 文件…',
     'workbench.dxf.no-file': '尚未选择文件',
     'workbench.dxf.file-size': '{name}（{size}）',
@@ -134,19 +134,21 @@ export const workbenchMessages = {
     'workbench.dxf.arc-segments': '整圆分段数',
     'workbench.dxf.hint':
       '坐标按图纸单位缩放到米；端点按吸附容差合并（默认 {snap}，SAP2000 的 Auto Merge Tolerance），0 = 不吸附。' +
-      'P6.1 只做线 → 框架 / 连接；面、真实 Z、块归 P6.2 / P6.3。',
+      '目标类型支持框架 / 连接 / 面：闭合多段线、3DFACE 与单环 HATCH 会变成三角面或四角面（n>4 三角化）；' +
+      '真实 Z 取图元的 z，叠加上「标高偏移」；图纸没写单位时必须选。',
     'workbench.dxf.layers-hint':
       '图层映射：未列出的图层默认忽略；DXF 图层名不区分大小写。先选文件，再点「预览」读取图纸图层。',
     'workbench.dxf.col.layer': '图层',
     'workbench.dxf.col.entities': '图元',
     'workbench.dxf.col.target': '目标类型',
-    'workbench.dxf.col.z': '标高 m',
+    'workbench.dxf.col.zOffset': '标高偏移 m',
     'workbench.dxf.col.section': '截面',
     'workbench.dxf.col.material': '材料',
     'workbench.dxf.col.stiffness': '连接刚度 (N/m, N·m/rad)',
     'workbench.dxf.target.ignore': '忽略',
     'workbench.dxf.target.frame': '框架',
     'workbench.dxf.target.link': '连接',
+    'workbench.dxf.target.surface': '面',
     'workbench.dxf.none': '（未指定）',
     'workbench.dxf.preview': '预览',
     'workbench.dxf.confirm': '确认导入',
@@ -163,8 +165,10 @@ export const workbenchMessages = {
     'workbench.dxf.units-invalid': '图纸单位 {units} 不受支持；可用值：mm / cm / m / in / ft。',
     'workbench.dxf.snap-invalid': '吸附容差必须是 ≥ 0 的有限数（毫米）；0 = 不吸附。',
     'workbench.dxf.arc-invalid': '整圆分段数必须是 1…{max} 的整数。',
-    'workbench.dxf.target-invalid': '图层「{layer}」的目标类型不受支持（只能是忽略 / 框架 / 连接）。',
-    'workbench.dxf.z-invalid': '图层「{layer}」的标高必须是有限数（米）。',
+    'workbench.dxf.target-invalid': '图层「{layer}」的目标类型不受支持（只能是忽略 / 框架 / 连接 / 面）。',
+    'workbench.dxf.z-invalid': '图层「{layer}」的标高偏移必须是有限数（米）。',
+    'workbench.dxf.units-prefilled':
+      '单位已按图纸 $INSUNITS 预填为 {unit}（图纸变量；可手动改）。',
     'workbench.dxf.stiffness-missing': '连接层必须给 6 个刚度分量（N/m / N·m/rad），0 = 该分量不连接。',
     'workbench.dxf.stiffness-count': '刚度必须恰好 6 个数（逗号分隔）。',
     'workbench.dxf.stiffness-invalid': '刚度的每个分量都必须是有限非负数。',
@@ -173,20 +177,23 @@ export const workbenchMessages = {
     'workbench.dxf.stiffness-title':
       'k1..k3 平动 N/m、k4..k6 转动 N·m/rad，逗号分隔（例如 0,0,1e6,0,0,0）',
     'workbench.dxf.report.summary':
-      '框架 {frames} · 连接 {links} · 图元 {entities} · 跳过 {skipped} · 吸附 {snap} 对 · 重复 {duplicates}',
+      '框架 {frames} · 连接 {links} · 面 {faces}（三角 {triangles} / 四角 {quads} / 三角化 {triangulated}） · ' +
+      '图元 {entities} · 跳过 {skipped} · 吸附 {snap} 对 · 重复 {duplicates}',
     'workbench.dxf.report.chord': '圆弧离散最大弦高误差：{value}',
     'workbench.dxf.report.layers-header': '按层统计',
     'workbench.dxf.report.skipped-header': '跳过明细',
     'workbench.dxf.report.notes-header': '说明',
     'workbench.dxf.report.layer-row':
-      '{name}：框架 {frames} / 连接 {links} / 跳过 {skipped} / 重复 {duplicates}',
+      '{name}：框架 {frames} / 连接 {links} / 面 {faces}（三角 {triangles} / 四角 {quads} / 三角化 {triangulated}） / ' +
+      '跳过 {skipped} / 重复 {duplicates}',
     'workbench.dxf.report.skip-row': '{code}（{count}）：{layers} — {reason}',
     'workbench.dxf.unreadable': '无法读取所选文件（浏览器没有提供 arrayBuffer）。',
     'workbench.dxf.not-dxf': '「{name}」不是 .dxf 文件：P6.1 只导入 DXF；DWG 请先在 CAD 里另存为 DXF。',
     'workbench.dxf.empty-file': '「{name}」是空文件。',
     'workbench.dxf.no-base64': '当前环境没有 btoa，无法把文件编码成 base64。',
-    'workbench.dxf.import-success': '已导入 DXF：{frames} 根框架 / {links} 条连接（Ctrl+Z 一步撤销）',
-    'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接',
+    'workbench.dxf.import-success':
+      '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面（Ctrl+Z 一步撤销）',
+    'workbench.dxf.import-success-status': '已导入 DXF：{frames} 根框架 / {links} 条连接 / {faces} 块面',
 
     // ── DXF 导出（P6.4，ADR-0037）─────────────────────────────────────
     'workbench.file.exportDxf': '导出 DXF…',
@@ -394,6 +401,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': '当前阶段没有活动的框架构件。',
     'workbench.tree.empty-slabs': '文档里没有面构件。',
     'workbench.tree.empty-solids': '文档里没有体块。',
+    'workbench.tree.surface-element': '{type} · {count} 点',
+    'workbench.tree.surface-corners-invalid': '{count} 个角点（面只接受 3 或 4 个）',
     'workbench.tree.solid-element': '{type} · {count} 顶点',
     'workbench.tree.solid-vertices-invalid': '顶点数 {count}（应为 4 或 8）',
     'workbench.tree.empty-slabs-stage': '当前阶段没有活动的面构件。',
@@ -567,9 +576,18 @@ export const workbenchMessages = {
     'workbench.properties.releases.http-error': '保存端部释放被拒绝（HTTP {status}），但服务端没有给出可读原因。',
     'workbench.tree.released': '铰',
     // ── 面行为（surface.behavior）编辑：属性面板下拉 ─────────────────
+    'workbench.properties.surfaceBehavior.triangle':
+      '这是**三角面**（3 个角点）：只允许 shell（派生 shell3，CST 膜 + DKT 弯曲）。' +
+      '纯板 / 纯膜是四节点单元（P4.2 才做三角板膜），只导荷的 45° 屈服线按矩形四边推导；' +
+      '需要板 / 膜 / 只导荷请把该面补成 4 个角点（或回 CAD 改轮廓后重导）。',
+    'workbench.properties.surfaceGeometry.title': '几何（只读）',
+    'workbench.properties.surfaceGeometry.shape': '三角面 · {count} 个角点',
+    'workbench.properties.surfaceGeometry.readonly':
+      '三角面的几何来自图纸三角化（3DFACE / HATCH 单环 / 闭合多段线的耳切）：' +
+      '要改轮廓请回 CAD 改后重导；面网格编辑器（拖点 / 细分）归 P6.3。',
     'workbench.properties.surfaceBehavior.title': '面行为',
     'workbench.properties.surfaceBehavior.hint':
-      '决定这个面派生什么：壳派生 shell4；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态。',
+      '决定这个面派生什么：壳派生 shell4（**三角面派生 shell3**）；板派生 plate4（纯弯曲）；膜派生 membrane4（纯面内）；只导荷不派生单元、只把面荷载传给周边框架。板 / 膜 P4.1 仅支持轴对齐面与线性静力 / 模态，三角面只允许壳。',
     'workbench.properties.surfaceBehavior.save': '应用',
     'workbench.properties.surfaceBehavior.saved': '已保存面行为：{behavior}。',
     'workbench.properties.surfaceBehavior.unchanged': '与当前文档一致，没有改动。',
@@ -743,6 +761,59 @@ export const workbenchMessages = {
     'workbench.group.assign-lead': '把当前选中的 {count} 个构件加入所选编组。',
     'workbench.group.unassign-lead': '把当前选中的 {count} 个构件从所选编组移出；构件本身保留。',
     'workbench.group.name-required': '编组名不能为空。',
+    // ── 编组显示颜色 / 按组赋值（P7.3）──────────────────────────────
+    'workbench.group.color': '显示颜色',
+    'workbench.group.color-none': '未设置（不参与按组着色）',
+    'workbench.group.color-title': '编组颜色：{name}',
+    'workbench.group.color-lead': '颜色只影响显示（模型树色块 / 视口按组着色），不影响分析与结果。',
+    'workbench.group.color-hex-placeholder': '自定义 #rrggbb',
+    'workbench.group.color-invalid': '颜色必须写成 6 位十六进制的 #rrggbb 形式（任意颜色）。',
+    'workbench.group.color-clear': '不设颜色',
+    'workbench.group.color-confirm': '保存颜色',
+    'workbench.group.color-action': '选择颜色…',
+    'workbench.group.color.preset.blue': '蓝',
+    'workbench.group.color.preset.cyan': '青',
+    'workbench.group.color.preset.green': '绿',
+    'workbench.group.color.preset.amber': '琥珀',
+    'workbench.group.color.preset.yellow': '黄',
+    'workbench.group.color.preset.red': '红',
+    'workbench.group.color.preset.purple': '紫',
+    'workbench.group.color.preset.gray': '灰',
+    'workbench.group.command-color': '编组颜色',
+    'workbench.group.command-batch-assign': '按组赋值…',
+    'workbench.group.batch-action': '按组赋值…',
+    'workbench.group.batch-unavailable':
+      '当前宿主没有提供按组赋值接口（缺 /api/struct/groups/batch-assign），无法批量赋值。',
+    'workbench.group.batch-no-groups': '文档里还没有显式编组；先新建一个编组并加入构件。',
+    'workbench.group.batch-title': '按组赋值',
+    'workbench.group.batch-lead':
+      '选一个显式编组与一个属性，把同一个值应用到该组全部适用构件（一条撤销可整批回退）。',
+    'workbench.group.batch.group': '编组',
+    'workbench.group.batch.group-option': '{name}（{count} 根）',
+    'workbench.group.batch.group-hint': '「{name}」当前有 {count} 个成员；不适用该属性的构件会如实跳过。',
+    'workbench.group.batch.field': '属性',
+    'workbench.group.batch.field.section': '截面',
+    'workbench.group.batch.field.material': '材料',
+    'workbench.group.batch.field.releases': '端部释放',
+    'workbench.group.batch.field.surface': '面行为',
+    'workbench.group.batch.value': '目标值',
+    'workbench.group.batch.confirm': '应用（一步撤销）',
+    'workbench.group.batch.no-sections': '当前文档没有截面定义，无法赋值截面。',
+    'workbench.group.batch.no-materials': '当前文档没有材料定义，无法赋值材料。',
+    'workbench.group.batch.section-option': '#{id} {name}（{kind}）',
+    'workbench.group.batch.section-frame': '框架截面',
+    'workbench.group.batch.section-surface': '面截面',
+    'workbench.group.batch.end.i': 'i 端',
+    'workbench.group.batch.end.j': 'j 端',
+    'workbench.group.batch.releases-hint':
+      '勾选要释放的自由度（ux/uy/uz 平动、rx 扭转、ry/rz 弯曲）；两端都不勾 = 清除端部释放。',
+    'workbench.group.batch.behavior.shell': '壳（shell）',
+    'workbench.group.batch.behavior.plate': '板（plate）',
+    'workbench.group.batch.behavior.membrane': '膜（membrane）',
+    'workbench.group.batch.behavior.none': '只导荷（none）',
+    'workbench.group.batch.summary': '已对编组批量赋值 {updated} 个构件（一步撤销可整批回退）。',
+    'workbench.group.batch.summary-skipped': '已更新 {updated} 个构件，跳过 {skipped} 个不适用构件：{reasons}',
+    'workbench.group.color-saved': '编组颜色已保存。',
     'workbench.group.saved': '编组已保存',
     'workbench.group.save-rejected': '编组保存被拒绝（没有给出原因）。',
     'workbench.group.save-failed': '编组保存失败：{message}',
@@ -1519,6 +1590,61 @@ export const workbenchMessages = {
     'workbench.case.dialog.stages-groups': "可用显式编组（id · 名称 · 成员数）：{list}",
     'workbench.case.dialog.stages-groups-empty': "当前文档没有显式编组；要按组激活，请先在「编组」里建一个成员非空的显式编组（activateGroups / deactivateGroups 只接受 membership: explicit 的组）。",
     'workbench.case.dialog.stages-group-item': "{id} · {name} · {count} 根",
+    // ── 施工阶段结构化编辑器（P7.3）─────────────────────────────────
+    'workbench.stage.mode-structured': "结构编辑",
+    'workbench.stage.mode-json': "JSON",
+    'workbench.stage.mode-hint': "两种模式编辑的是同一份阶段序列：切到 JSON 看到的是当前结构的序列化；JSON 里有语法错误时切不回结构编辑（不覆盖已编辑的结构）。",
+    'workbench.stage.add': "+ 添加阶段",
+    'workbench.stage.delete': "删除阶段 {index}",
+    'workbench.stage.delete-short': "删除",
+    'workbench.stage.move-up': "上移阶段 {index}",
+    'workbench.stage.move-up-short': "上移",
+    'workbench.stage.move-down': "下移阶段 {index}",
+    'workbench.stage.move-down-short': "下移",
+    'workbench.stage.title': "阶段 {index}",
+    'workbench.stage.name': "阶段名",
+    'workbench.stage.name-placeholder': "例如：第 1 段",
+    'workbench.stage.activates': "新增激活构件（手写 id）",
+    'workbench.stage.deactivates': "拆除构件（手写 id）",
+    'workbench.stage.activate-groups': "新增激活编组",
+    'workbench.stage.deactivate-groups': "拆除编组",
+    'workbench.stage.add-current': "从当前选择加入激活",
+    'workbench.stage.add-current-deactivate': "从当前选择加入拆除",
+    'workbench.stage.switch-back-failed': "JSON 有错误，不能切回结构编辑（结构编辑的内容未被覆盖）：{message}",
+    'workbench.stage.add-current-none': "没有选中构件：先在模型树或画布选择构件，再加入本阶段。",
+    'workbench.stage.add-current-done': "已把 {count} 个构件加入阶段 {index} 的激活列表。",
+    'workbench.stage.group-hint': "只列显式编组（membership: explicit）：resolved（特化分组）的成员由派生规则算，不能当施工计划里的显式集合。",
+    'workbench.stage.group-empty': "当前文档没有显式编组；可先手工写构件 id，或到「编组」里建一个显式编组。",
+    'workbench.stage.group-option': "{id} · {name} · {count} 根",
+    'workbench.stage.group-option-empty': "{id} · {name} · 空组",
+    'workbench.stage.loads': "本阶段新增荷载",
+    'workbench.stage.add-load': "+ 添加荷载",
+    'workbench.stage.load-pattern': "荷载样式",
+    'workbench.stage.load-factor': "系数",
+    'workbench.stage.load-remove': "删除阶段 {index} 的第 {row} 条荷载",
+    'workbench.stage.preview': "阶段活动集预览（前 {index} 阶段并集 − 已拆除）：{active} 个构件",
+    'workbench.stage.preview-groups': "编组展开：{list}",
+    'workbench.stage.preview-no-groups': "本阶段没有编组引用",
+    'workbench.stage.default-name': "阶段 {index}",
+    'workbench.stage.label': "第 {index} 个阶段",
+    'workbench.stage.json-empty': "阶段 JSON 为空：施工阶段至少要有一个阶段。",
+    'workbench.stage.json-invalid': "阶段 JSON 解析失败：{message}",
+    'workbench.stage.json-array': "阶段 JSON 必须是数组（数组顺序 = 施工顺序），例如 [{ \"name\": \"第 1 段\" }]。",
+    'workbench.stage.json-empty-array': "阶段 JSON 是空数组：施工阶段至少要有一个阶段。",
+    'workbench.stage.json-object': "阶段 JSON 的第 {index} 项不是对象：每个阶段必须是 { name, activates?, … } 这样的对象。",
+    'workbench.stage.name-required': "{label} 缺少阶段名：阶段名是阶段结果的键，必须非空。",
+    'workbench.stage.name-duplicate': "{label} 的阶段名「{name}」与第 {first} 个阶段重复：阶段名是阶段结果的键，重名会互相覆盖。",
+    'workbench.stage.member-id-invalid': "{label} 的 {field} 含非法构件 id {value}：必须是正整数（文档层构件 id）。",
+    'workbench.stage.member-missing': "{label} 的 {field} 引用了不存在的构件 {member}：阶段只能按文档里真实存在的构件 id 激活 / 拆除。",
+    'workbench.stage.member-both': "{label} 同时激活与拆除了构件 {members}：同一阶段内的激活 / 拆除没有先后顺序（阶段只写增量集合），同一构件不能既装又拆，请拆成两个阶段。",
+    'workbench.stage.activate-deactivated': "{label} 重新激活了构件 {member}，但它在更早的阶段已被拆除：v4 的工况步不支持「拆了再装」。",
+    'workbench.stage.member-duplicate': "{label} 重复激活构件 {member}（已在第 {previous} 个阶段激活）：同一构件只能激活一次。",
+    'workbench.stage.deactivate-inactive': "{label} 拆除了构件 {member}，但它还没有被任何阶段激活：拆除一个不存在的刚度没有语义。",
+    'workbench.stage.first-empty': "{label} 没有激活任何构件：第 1 个阶段必须有初始结构（第 2 阶段起可以是纯加载阶段）。",
+    'workbench.stage.load-pattern': "{label} 的第 {index} 条荷载没有选荷载样式：增量荷载必须引用一个已存在的样式。",
+    'workbench.stage.load-factor': "{label} 的第 {index} 条荷载系数非法：必须是有限数字。",
+    'workbench.stage.group-problem': "{label} 的 {field} 有编组问题（{code}）：请检查引用的显式编组是否存在、是否有成员。",
+    'workbench.stage.deactivate-unsupported': "注意：本阶段声明了拆除（deactivates / deactivateGroups）。文档层合法，但当前内核的分步施工入口只支持活动集单调增长（ADR-0036 D5 / P5.2 遗留）：求解会忽略拆除。需要「拆后」的结构，请单独建工况或模型。",
     'workbench.case.dialog.not-implemented': "该类型尚未实现，不能设置参数。",
     'workbench.case.dialog.inherit-note': "继承时本工况荷载是**增量**：位移 / 应力 / 内力 / 非线性历史从前置工况末态继续。",
     'workbench.case.dialog.save-failed': "保存失败，但服务端没有给出原因。",
@@ -1800,7 +1926,7 @@ export const workbenchMessages = {
     // ── DXF import (P6.1, ADR-0031) ───────────────────────────────────
     'workbench.file.importDxf': 'Import DXF…', // needs-review
     'workbench.file.action.importDxf': 'Import DXF', // needs-review
-    'workbench.dxf.title': 'Import DXF (lines → frames / links)', // needs-review
+    'workbench.dxf.title': 'Import DXF (lines → frames / links; regions → surfaces)', // needs-review
     'workbench.dxf.choose': 'Choose a .dxf file…', // needs-review
     'workbench.dxf.no-file': 'No file selected', // needs-review
     'workbench.dxf.file-size': '{name} ({size})', // needs-review
@@ -1809,19 +1935,21 @@ export const workbenchMessages = {
     'workbench.dxf.arc-segments': 'Circle segments', // needs-review
     'workbench.dxf.hint':
       'Coordinates are scaled to metres; endpoints merge within the snap tolerance (default {snap}, SAP2000 Auto Merge Tolerance), 0 = off. ' +
-      'P6.1 imports lines → frames / links only; surfaces, true Z and blocks are P6.2 / P6.3.', // needs-review
+      'Targets are Frame / Link / Surface: closed polylines, 3DFACE and single-loop HATCH become triangles or quads (n>4 is triangulated); ' +
+      'true Z comes from the entity and is offset by the elevation offset; a drawing without units must be given one.', // needs-review
     'workbench.dxf.layers-hint':
       'Layer mapping: unlisted layers are ignored; DXF layer names are case-insensitive. Pick a file, then click Preview to read the drawing layers.', // needs-review
     'workbench.dxf.col.layer': 'Layer', // needs-review
     'workbench.dxf.col.entities': 'Entities', // needs-review
     'workbench.dxf.col.target': 'Target', // needs-review
-    'workbench.dxf.col.z': 'Elevation m', // needs-review
+    'workbench.dxf.col.zOffset': 'Elevation offset m', // needs-review
     'workbench.dxf.col.section': 'Section', // needs-review
     'workbench.dxf.col.material': 'Material', // needs-review
     'workbench.dxf.col.stiffness': 'Link stiffness (N/m, N·m/rad)', // needs-review
     'workbench.dxf.target.ignore': 'Ignore', // needs-review
     'workbench.dxf.target.frame': 'Frame', // needs-review
     'workbench.dxf.target.link': 'Link', // needs-review
+    'workbench.dxf.target.surface': 'Surface', // needs-review
     'workbench.dxf.none': '(unspecified)', // needs-review
     'workbench.dxf.preview': 'Preview', // needs-review
     'workbench.dxf.confirm': 'Import', // needs-review
@@ -1838,8 +1966,10 @@ export const workbenchMessages = {
     'workbench.dxf.units-invalid': 'Unsupported drawing unit {units}; use mm / cm / m / in / ft.', // needs-review
     'workbench.dxf.snap-invalid': 'Snap tolerance must be a finite number ≥ 0 (millimetres); 0 = off.', // needs-review
     'workbench.dxf.arc-invalid': 'Circle segments must be an integer from 1 to {max}.', // needs-review
-    'workbench.dxf.target-invalid': 'Unsupported target for layer "{layer}" (ignore / frame / link).', // needs-review
-    'workbench.dxf.z-invalid': 'Elevation for layer "{layer}" must be a finite number (metres).', // needs-review
+    'workbench.dxf.target-invalid': 'Unsupported target for layer "{layer}" (ignore / frame / link / surface).', // needs-review
+    'workbench.dxf.z-invalid': 'Elevation offset for layer "{layer}" must be a finite number (metres).', // needs-review
+    'workbench.dxf.units-prefilled':
+      'Units prefilled from $INSUNITS as {unit} (drawing variable; change it if needed).', // needs-review
     'workbench.dxf.stiffness-missing': 'A link layer needs 6 stiffness components (N/m / N·m/rad); 0 = that component is unconnected.', // needs-review
     'workbench.dxf.stiffness-count': 'Stiffness must be exactly 6 numbers (comma separated).', // needs-review
     'workbench.dxf.stiffness-invalid': 'Every stiffness component must be a finite non-negative number.', // needs-review
@@ -1848,20 +1978,23 @@ export const workbenchMessages = {
     'workbench.dxf.stiffness-title':
       'k1..k3 translation N/m, k4..k6 rotation N·m/rad, comma separated (e.g. 0,0,1e6,0,0,0)', // needs-review
     'workbench.dxf.report.summary':
-      'Frames {frames} · Links {links} · Entities {entities} · Skipped {skipped} · Snapped {snap} · Duplicates {duplicates}', // needs-review
+      'Frames {frames} · Links {links} · Surfaces {faces} (triangles {triangles} / quads {quads} / triangulated {triangulated}) · ' +
+      'Entities {entities} · Skipped {skipped} · Snapped {snap} · Duplicates {duplicates}', // needs-review
     'workbench.dxf.report.chord': 'Max chord error of arc discretisation: {value}', // needs-review
     'workbench.dxf.report.layers-header': 'Per layer', // needs-review
     'workbench.dxf.report.skipped-header': 'Skipped', // needs-review
     'workbench.dxf.report.notes-header': 'Notes', // needs-review
     'workbench.dxf.report.layer-row':
-      '{name}: frames {frames} / links {links} / skipped {skipped} / duplicates {duplicates}', // needs-review
+      '{name}: frames {frames} / links {links} / surfaces {faces} (triangles {triangles} / quads {quads} / triangulated {triangulated}) / ' +
+      'skipped {skipped} / duplicates {duplicates}', // needs-review
     'workbench.dxf.report.skip-row': '{code} ({count}): {layers} — {reason}', // needs-review
     'workbench.dxf.unreadable': 'Cannot read the selected file (no arrayBuffer available).', // needs-review
     'workbench.dxf.not-dxf': '"{name}" is not a .dxf file: P6.1 imports DXF only; save DWG as DXF first.', // needs-review
     'workbench.dxf.empty-file': '"{name}" is empty.', // needs-review
     'workbench.dxf.no-base64': 'No btoa in this environment; cannot encode the file as base64.', // needs-review
-    'workbench.dxf.import-success': 'DXF imported: {frames} frames / {links} links (Ctrl+Z undoes it in one step)', // needs-review
-    'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links', // needs-review
+    'workbench.dxf.import-success':
+      'DXF imported: {frames} frames / {links} links / {faces} surfaces (Ctrl+Z undoes it in one step)', // needs-review
+    'workbench.dxf.import-success-status': 'DXF imported: {frames} frames / {links} links / {faces} surfaces', // needs-review
 
     // ── DXF export (P6.4, ADR-0037) ───────────────────────────────────
     'workbench.file.exportDxf': 'Export DXF…', // needs-review
@@ -2156,6 +2289,8 @@ export const workbenchMessages = {
     'workbench.tree.empty-members-stage': 'No active frame members in the current stage.', // needs-review
     'workbench.tree.empty-slabs': 'No surface members in the document.', // needs-review
     'workbench.tree.empty-solids': 'No solids in the document.', // needs-review
+    'workbench.tree.surface-element': '{type} · {count} corners', // needs-review
+    'workbench.tree.surface-corners-invalid': '{count} corners (a surface accepts 3 or 4)', // needs-review
     'workbench.tree.solid-element': '{type} · {count} vertices', // needs-review
     'workbench.tree.solid-vertices-invalid': 'vertex count {count} (expected 4 or 8)', // needs-review
     'workbench.tree.empty-slabs-stage': 'No active surface members in the current stage.', // needs-review
@@ -2322,6 +2457,15 @@ export const workbenchMessages = {
     'workbench.properties.releases.http-error': 'Saving end releases was rejected (HTTP {status}), but the server gave no readable reason.', // needs-review
     'workbench.tree.released': 'hinge', // needs-review
     // ── Surface behaviour editor (surface.behavior) ──────────────────
+    'workbench.properties.surfaceBehavior.triangle':
+      'This is a **triangle surface** (3 corners): only shell is allowed (derived as shell3, CST membrane + DKT bending). ' +
+      'Plate / membrane are four-node elements (triangular plate/membrane is P4.2) and the load-only 45° yield-line rule assumes four rectangle edges; ' +
+      'add a fourth corner (or re-import a changed outline from CAD) for plate / membrane / load-only.', // needs-review
+    'workbench.properties.surfaceGeometry.title': 'Geometry (read-only)', // needs-review
+    'workbench.properties.surfaceGeometry.shape': 'Triangle surface · {count} corners', // needs-review
+    'workbench.properties.surfaceGeometry.readonly':
+      'The triangle geometry comes from drawing triangulation (3DFACE / single-loop HATCH / ear-clipped closed polyline): ' +
+      'change the outline in CAD and re-import; the surface mesh editor belongs to P6.3.', // needs-review
     'workbench.properties.surfaceBehavior.title': 'Surface behaviour', // needs-review
     'workbench.properties.surfaceBehavior.hint':
       'Decides what this surface derives: shell derives shell4; plate derives plate4 (pure bending); membrane derives membrane4 (pure in-plane); loads-only derives no element and only transfers surface loads to the surrounding frames. P4.1 supports axis-aligned surfaces with linear static / modal only.', // needs-review
@@ -2493,6 +2637,56 @@ export const workbenchMessages = {
     'workbench.group.assign-lead': 'Add the {count} selected members to the chosen group.', // needs-review
     'workbench.group.unassign-lead': 'Remove the {count} selected members from the chosen group; the members themselves are kept.', // needs-review
     'workbench.group.name-required': 'The group name cannot be empty.', // needs-review
+    // ── Group display color / batch assignment (P7.3) ───────────────
+    'workbench.group.color': 'Display color', // needs-review
+    'workbench.group.color-none': 'Not set (not used for coloring)', // needs-review
+    'workbench.group.color-title': 'Group color: {name}', // needs-review
+    'workbench.group.color-lead': 'Color only affects display (tree swatch / color by group in the viewport), not analysis or results.', // needs-review
+    'workbench.group.color-hex-placeholder': 'custom #rrggbb', // needs-review
+    'workbench.group.color-invalid': 'Color must be 6 hex digits as #rrggbb.', // needs-review
+    'workbench.group.color-clear': 'No color', // needs-review
+    'workbench.group.color-confirm': 'Save color', // needs-review
+    'workbench.group.color-action': 'Choose color…', // needs-review
+    'workbench.group.color.preset.blue': 'Blue', // needs-review
+    'workbench.group.color.preset.cyan': 'Cyan', // needs-review
+    'workbench.group.color.preset.green': 'Green', // needs-review
+    'workbench.group.color.preset.amber': 'Amber', // needs-review
+    'workbench.group.color.preset.yellow': 'Yellow', // needs-review
+    'workbench.group.color.preset.red': 'Red', // needs-review
+    'workbench.group.color.preset.purple': 'Purple', // needs-review
+    'workbench.group.color.preset.gray': 'Gray', // needs-review
+    'workbench.group.command-color': 'Group color', // needs-review
+    'workbench.group.command-batch-assign': 'Assign by group…', // needs-review
+    'workbench.group.batch-action': 'Assign by group…', // needs-review
+    'workbench.group.batch-unavailable': 'This host does not provide the batch-assignment API (/api/struct/groups/batch-assign).', // needs-review
+    'workbench.group.batch-no-groups': 'There are no explicit groups yet; create a group and add members first.', // needs-review
+    'workbench.group.batch-title': 'Assign by group', // needs-review
+    'workbench.group.batch-lead': 'Pick an explicit group and a property, then apply one value to every applicable member of the group (a single undo reverts the whole batch).', // needs-review
+    'workbench.group.batch.group': 'Group', // needs-review
+    'workbench.group.batch.group-option': '{name} ({count} members)', // needs-review
+    'workbench.group.batch.group-hint': '"{name}" currently has {count} members; members the property does not apply to are reported as skipped.', // needs-review
+    'workbench.group.batch.field': 'Property', // needs-review
+    'workbench.group.batch.field.section': 'Section', // needs-review
+    'workbench.group.batch.field.material': 'Material', // needs-review
+    'workbench.group.batch.field.releases': 'End releases', // needs-review
+    'workbench.group.batch.field.surface': 'Surface behavior', // needs-review
+    'workbench.group.batch.value': 'Target value', // needs-review
+    'workbench.group.batch.confirm': 'Apply (one undo)', // needs-review
+    'workbench.group.batch.no-sections': 'This document has no section definitions, so no section can be assigned.', // needs-review
+    'workbench.group.batch.no-materials': 'This document has no material definitions, so no material can be assigned.', // needs-review
+    'workbench.group.batch.section-option': '#{id} {name} ({kind})', // needs-review
+    'workbench.group.batch.section-frame': 'frame section', // needs-review
+    'workbench.group.batch.section-surface': 'surface section', // needs-review
+    'workbench.group.batch.end.i': 'End i', // needs-review
+    'workbench.group.batch.end.j': 'End j', // needs-review
+    'workbench.group.batch.releases-hint': 'Check the degrees of freedom to release (ux/uy/uz translation, rx torsion, ry/rz bending); none checked on both ends clears the releases.', // needs-review
+    'workbench.group.batch.behavior.shell': 'Shell', // needs-review
+    'workbench.group.batch.behavior.plate': 'Plate', // needs-review
+    'workbench.group.batch.behavior.membrane': 'Membrane', // needs-review
+    'workbench.group.batch.behavior.none': 'Load-only (none)', // needs-review
+    'workbench.group.batch.summary': 'Assigned the property to {updated} members of the group (one undo reverts the batch).', // needs-review
+    'workbench.group.batch.summary-skipped': 'Updated {updated} members, skipped {skipped} non-applicable members: {reasons}', // needs-review
+    'workbench.group.color-saved': 'Group color saved.', // needs-review
     'workbench.group.saved': 'Group saved', // needs-review
     'workbench.group.save-rejected': 'The group save was rejected without a reason.', // needs-review
     'workbench.group.save-failed': 'Saving the group failed: {message}', // needs-review
@@ -3257,6 +3451,61 @@ export const workbenchMessages = {
     'workbench.case.dialog.stages-groups': "Available explicit groups (id · name · member count): {list}", // needs-review
     'workbench.case.dialog.stages-groups-empty': "The current document has no explicit groups. To activate by group, create a non-empty explicit group under Groups first (activateGroups / deactivateGroups accept only membership: explicit groups).", // needs-review
     'workbench.case.dialog.stages-group-item': "{id} · {name} · {count} members", // needs-review
+    // ── Structured stage editor (P7.3) ───────────────────────────────
+    'workbench.stage.mode-structured': "Structured", // needs-review
+    'workbench.stage.mode-json': "JSON", // needs-review
+    'workbench.stage.mode-hint': "Both modes edit the same stage sequence: switching to JSON shows the current sequence serialized; if the JSON has a syntax error you cannot switch back to the structured editor (your structured edits are not overwritten).", // needs-review
+    'workbench.stage.add': "+ Add stage", // needs-review
+    'workbench.stage.delete': "Delete stage {index}", // needs-review
+    'workbench.stage.delete-short': "Delete", // needs-review
+    'workbench.stage.move-up': "Move stage {index} up", // needs-review
+    'workbench.stage.move-up-short': "Up", // needs-review
+    'workbench.stage.move-down': "Move stage {index} down", // needs-review
+    'workbench.stage.move-down-short': "Down", // needs-review
+    'workbench.stage.title': "Stage {index}", // needs-review
+    'workbench.stage.name': "Stage name", // needs-review
+    'workbench.stage.name-placeholder': "e.g. Segment 1", // needs-review
+    'workbench.stage.activates': "Activate members (explicit ids)", // needs-review
+    'workbench.stage.deactivates': "Deactivate members (explicit ids)", // needs-review
+    'workbench.stage.activate-groups': "Activate groups", // needs-review
+    'workbench.stage.deactivate-groups': "Deactivate groups", // needs-review
+    'workbench.stage.add-current': "Add current selection to activation", // needs-review
+    'workbench.stage.add-current-deactivate': "Add current selection to deactivation", // needs-review
+    'workbench.stage.switch-back-failed': "The JSON has errors, so it cannot switch back to the structured editor (your structured edits were not overwritten): {message}", // needs-review
+    'workbench.stage.add-current-none': "No members selected: select members in the model tree or viewport first, then add them to this stage.", // needs-review
+    'workbench.stage.add-current-done': "Added {count} members to stage {index} activation.", // needs-review
+    'workbench.stage.group-hint': "Only explicit groups are listed (membership: explicit): resolved (specialization) groups derive their members from rules and cannot be an explicit staged set.", // needs-review
+    'workbench.stage.group-empty': "This document has no explicit groups; type member ids manually, or create an explicit group under Groups.", // needs-review
+    'workbench.stage.group-option': "{id} · {name} · {count} members", // needs-review
+    'workbench.stage.group-option-empty': "{id} · {name} · empty", // needs-review
+    'workbench.stage.loads': "Loads added in this stage", // needs-review
+    'workbench.stage.add-load': "+ Add load", // needs-review
+    'workbench.stage.load-pattern': "Load pattern", // needs-review
+    'workbench.stage.load-factor': "Factor", // needs-review
+    'workbench.stage.load-remove': "Delete load {row} of stage {index}", // needs-review
+    'workbench.stage.preview': "Stage active set preview (union of the first {index} stages minus deactivated): {active} members", // needs-review
+    'workbench.stage.preview-groups': "Group expansion: {list}", // needs-review
+    'workbench.stage.preview-no-groups': "No group references in this stage", // needs-review
+    'workbench.stage.default-name': "Stage {index}", // needs-review
+    'workbench.stage.label': "Stage {index}", // needs-review
+    'workbench.stage.json-empty': "Stage JSON is empty: staged construction needs at least one stage.", // needs-review
+    'workbench.stage.json-invalid': "Stage JSON failed to parse: {message}", // needs-review
+    'workbench.stage.json-array': "Stage JSON must be an array (array order = construction order), e.g. [{ \"name\": \"Segment 1\" }].", // needs-review
+    'workbench.stage.json-empty-array': "Stage JSON is an empty array: staged construction needs at least one stage.", // needs-review
+    'workbench.stage.json-object': "Item {index} of the stage JSON is not an object: each stage must be an object such as { name, activates?, … }.", // needs-review
+    'workbench.stage.name-required': "{label} has no stage name: the stage name is the result key and must be non-empty.", // needs-review
+    'workbench.stage.name-duplicate': "{label} uses stage name \"{name}\", which duplicates stage {first}: the stage name is the result key and duplicates overwrite each other.", // needs-review
+    'workbench.stage.member-id-invalid': "The {field} of {label} contains an invalid member id {value}: it must be a positive integer (document member id).", // needs-review
+    'workbench.stage.member-missing': "The {field} of {label} references member {member}, which does not exist: stages can only activate / deactivate member ids that exist in the document.", // needs-review
+    'workbench.stage.member-both': "{label} both activates and deactivates members {members}: activation and deactivation in one stage have no ordering (a stage is an incremental set), so the same member cannot be added and removed at once. Split them into two stages.", // needs-review
+    'workbench.stage.activate-deactivated': "{label} reactivates member {member}, which was deactivated in an earlier stage: v4 case steps do not support remove-then-reinstall.", // needs-review
+    'workbench.stage.member-duplicate': "{label} activates member {member} again (already activated in stage {previous}): each member can be activated only once.", // needs-review
+    'workbench.stage.deactivate-inactive': "{label} deactivates member {member}, which no stage has activated yet: removing stiffness that does not exist has no meaning.", // needs-review
+    'workbench.stage.first-empty': "{label} activates no members: the first stage needs the initial structure (stages after that may be load-only).", // needs-review
+    'workbench.stage.load-pattern': "Load {index} of {label} has no load pattern: incremental loads must reference an existing pattern.", // needs-review
+    'workbench.stage.load-factor': "Load {index} of {label} has an invalid factor: it must be a finite number.", // needs-review
+    'workbench.stage.group-problem': "The {field} of {label} has a group problem ({code}): check that the referenced explicit group exists and has members.", // needs-review
+    'workbench.stage.deactivate-unsupported': "Note: this stage declares deactivation (deactivates / deactivateGroups). That is legal in the document, but the kernel staged entry currently supports only a monotonically growing active set (ADR-0036 D5 / P5.2 follow-up): solving ignores deactivation. Build the post-removal structure as a separate case or model.", // needs-review
     'workbench.case.dialog.not-implemented': "This type is not implemented; parameters cannot be set.", // needs-review
     'workbench.case.dialog.inherit-note': "When continuing, this case's loads are **incremental**: displacement / stress / internal forces / nonlinear history continue from the predecessor end state.", // needs-review
     'workbench.case.dialog.save-failed': "Save failed, but the server gave no reason.", // needs-review

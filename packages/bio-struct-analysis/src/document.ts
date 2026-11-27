@@ -102,6 +102,48 @@ export type JsonValue =
 export type Point3 = readonly [number, number, number]
 
 /**
+ * 面构件的角点序列：**3（三角面）或 4（四角面）**个三维点，沿周边顺序。
+ *
+ * 用联合类型而不是 `readonly Point3[]`：`shell3` 只要 3 个、`shell4` 只要 4 个，
+ * 长度是**契约**而不是运行时检查——类型上写不清，校验器 / 派生 / 界面就得各自
+ * 记得"也可能是 5 个"，那种记忆迟早漏掉一处。
+ *
+ * 三角面与四角面的锚点口径是同一条公式（`points[0]=corners[0]`、
+ * `points[last]=corners[2]`）：四角面的"对角角点"就是 `corners[2]`，
+ * 三角面的 `corners[2]` 恰好是最后一个角点——旧四角面文档因此逐位不变。
+ */
+export type SurfaceCorners =
+  | readonly [Point3, Point3, Point3]
+  | readonly [Point3, Point3, Point3, Point3]
+
+/** 角点个数；畸形输入返回 `undefined`（校验器据此报 `member-corners-missing`）。 */
+export function surfaceCornerCount(corners: unknown): 3 | 4 | undefined {
+  if (!Array.isArray(corners)) return undefined
+  if (corners.length === 3) return 3
+  if (corners.length === 4) return 4
+  return undefined
+}
+
+/**
+ * 是否是**三角面**（3 个角点）。
+ *
+ * 三角面只派生 `shell3`、只允许 `surface.behavior = 'shell'`——把这条判断写成
+ * 一处，校验器 / 派生 / 界面读同一份事实，避免"校验说 shell3、派生按 shell4"。
+ */
+export function isTriangleSurface(corners: unknown): boolean {
+  return surfaceCornerCount(corners) === 3
+}
+
+/**
+ * 三角面**唯一**允许的面刚度行为。
+ *
+ * `plate` / `membrane` 是 P4.1 的四结点单元；`none`（只导荷）的 45° 屈服线
+ * 规则按矩形四边推导。三者都没有三角面的实现，所以在文档 / 派生 / IR 三层
+ * 显式拒绝，而不是把三角面"补成"四角面（那会改变面积与刚度）。
+ */
+export const TRIANGLE_SURFACE_BEHAVIOR = 'shell' as const
+
+/**
  * 结点吸附容差（米）。
  *
  * 派生把坐标落在同一容差内的构件端点合并成同一个结点；
@@ -630,30 +672,51 @@ export interface DocumentMember {
    */
   readonly points: readonly Point3[]
   /**
-   * 面构件的**四角点**（米，沿周边顺序 1→2→3→4，不重复首点）。
+   * 面构件的**角点**（米，沿周边顺序，不重复首点）：**3 个或 4 个**。
    *
-   * ## 为什么是显式四角点（而不是两个角点 + 宽度方向）
+   *  - 4 个 → 四角面，派生 `shell4` / `plate4` / `membrane4`（P4.1 起）；
+   *  - 3 个 → **三角面**，派生 `shell3`（ADR-0038）。
    *
-   * 面单元需要 4 个结点，而构件的 `points` 契约只有两个角点。备选方案是用
-   * "两个角点 + 一个宽度方向 / 宽度值"推出另外两点——那会**隐含矩形假设**，
+   * ## 为什么是显式角点（而不是两个角点 + 宽度方向）
+   *
+   * 面单元需要 3 / 4 个结点，而构件的 `points` 契约只有两个角点。备选方案是用
+   * "两个角点 + 一个宽度方向 / 宽度值"推出其余点——那会**隐含矩形假设**，
    * 并且把"宽度方向"变成一个新的文档字段；一旦面不是矩形（梯形面、
-   * 缺口处的小面），推出来的角点是错的，而且没有任何地方会报错。
-   * 所以这里选**显式四角点**：几何由用户（或图纸提取）给出，派生不做猜测。
+   * 缺口处的小面、图纸三角化出来的三角面），推出来的角点是错的，而且没有
+   * 任何地方会报错。所以这里选**显式角点**：几何由用户（或图纸提取）给出，
+   * 派生不做猜测。
+   *
+   * ## 锚点口径（`points`）
+   *
+   * `points[0] = corners[0]`、`points[last] = corners[2]`（结点容差内）。
+   * 对四角面 `corners[2]` 就是**对角角点**（P1 起的既有口径，旧文档逐位不变）；
+   * 对三角面 `corners[2]` 恰好是最后一个角点。两者是同一条公式——不新增"三角面
+   * 锚点规则"，否则同一种几何在界面锚定与单元结点上会出现两套身份。
    *
    * ## 顺序与几何要求
    *
-   *  - 顺序沿四边形周边（`1→2→3→4`）。正反（逆时针/顺时针）都接受：
-   *    内核按"对角线叉积"定法向，方向只影响局部 z 的正负，不影响刚度；
-   *  - 四个点必须两两不同、相邻边非零、面积非零（共线会被内核当退化单元拒绝，
+   *  - 顺序沿多边形周边。正反（逆时针/顺时针）都接受：
+   *    内核按对角线叉积 / Newell 法向定局部系，方向只影响局部 z 的正负，
+   *    不影响刚度；
+   *  - 角点必须两两不同、相邻边非零、面积非零（共线会被内核当退化单元拒绝，
    *    文档校验提前报 `member-corners-degenerate`）；
    *  - **共面**是要求而非承诺：内核把翘曲四边形投影到它自己的局部平面上
    *    （取对角线叉积为法向），翘曲被抹平——这是近似，不是曲面壳。
-   *    文档校验对非共面给 `member-corners-non-planar` warning，派生不阻断。
+   *    文档校验对**四角面**的非共面给 `member-corners-non-planar` warning，
+   *    派生不阻断。三角面三点自然共面，没有这条检查。
+   *
+   * ## 三角面的行为限制
+   *
+   * 三角面只允许 `surface.behavior = 'shell'`（派生 `shell3`）：
+   * `plate` / `membrane` / `none` 在三角面上**显式 fail-closed**——P4.1 的纯板 /
+   * 纯膜只有四结点单元，导荷（`none`）的 45° 屈服线规则也是按矩形四边推导的。
+   * 把三角面静默当成四角面（或反过来）会得到一套看起来正常、实际不是用户
+   * 要求的刚度 / 荷载分配。要板 / 膜 / 只导荷请用四角面（或等 P4.2 三角板膜）。
    *
    * 非面构件**忽略**本字段（校验器报 `member-corners-ignored` warning）：
    * 让一根框架带着无关的角点静默通过，等于给"它可能是面"留下歧义。
    */
-  readonly corners?: readonly [Point3, Point3, Point3, Point3]
+  readonly corners?: SurfaceCorners
   /**
    * 体块（`solid`）的**顶点**（米）：4 个 → `tet4`，8 个 → `hex8`（ADR-0030 D2）。
    *
@@ -3188,6 +3251,65 @@ export function isGroupMembership(value: unknown): value is GroupMembership {
  */
 export function groupMembershipOf(group: Group): GroupMembership {
   return group.membership ?? 'resolved'
+}
+
+/**
+ * 显式编组的**显示颜色**契约（`Group.attributes.color`）。
+ *
+ * ## 为什么颜色存在 `attributes` 而不是新增 `Group.color`
+ *
+ * ADR-0035 D3 已经固定：`explicit` 组的 `attributes` 是"存与显示"的自由键值袋，
+ * 通用层不解释其语义。颜色就是这样一个键——它不参与成员归属、不参与派生、
+ * 不参与求解，只是显示偏好。新增一个顶层 `color` 字段会让"通用分组是不透明
+ * 容器"的契约出现一个结构层特例，而它恰好只需要存与读。
+ *
+ * ## 只影响显示
+ *
+ * `groupColorOf` 只被客户端着色与图例读取；分析输入哈希走 `AnalysisModel`，
+ * 编组本身不进 IR（只有施工阶段按组展开时才按 `groupIds` 读成员），因此
+ * **改颜色不会让已算结果过期**——这正是"颜色只影响显示，不影响分析/结果"的
+ * 落地方式。文档级规范化序列化（键排序 + 数字 toPrecision）自动覆盖
+ * `attributes`，撤销记账 / 快照比较 / diff 都能看到颜色变化。
+ *
+ * ## 为什么 resolved 组不参与
+ *
+ * `resolved`（特化分组）的 `attributes` 字段语义由声明该 `kind` 的特化解释
+ * （校验走 `GroupKindSpec.attributes` schema）。通用层再从里面取 `color`
+ * 会让"通用编组颜色"与"特化属性"共用一个键名却语义不同；按组着色只属于
+ * 用户显式定义的构件集合（ADR-0035 D1）。
+ *
+ * 大小写敏感地**保留用户输入**（`#4CC2FF` 不改成小写）：颜色是用户看到的值，
+ * 静默改写在 diff 里会显示成一次无意义的编辑。
+ */
+export const GROUP_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+
+/**
+ * 运行时值是否是合法的编组显示颜色。
+ *
+ * 只接受 `#rrggbb`（6 位十六进制，大小写均可）：3 位缩写 / 8 位带 alpha /
+ * 颜色名都不接受——界面色板与自定义输入都写 `#rrggbb`，两种写法会让
+ * "同一份文档里的颜色"出现两种序列化。
+ */
+export function isGroupColor(value: unknown): value is string {
+  return typeof value === 'string' && GROUP_COLOR_PATTERN.test(value)
+}
+
+/**
+ * 读一个组的**显示颜色**；缺失 / 非法 / `resolved` 组一律返回 `undefined`。
+ *
+ * 非法值不抛、也不回退成默认色：调用方（树色块 / 视口着色 / 图例）据此
+ * 显示"这个组没有有效颜色"，而不是把一个坏字符串当成颜色画出来。非法值的
+ * **报错**责任在校验器（`group-color-invalid`），读函数只做宽容读取。
+ */
+export function groupColorOf(group: Group | null | undefined): string | undefined {
+  if (group === null || typeof group !== 'object') return undefined
+  if (groupMembershipOf(group) !== 'explicit') return undefined
+  const attributes: unknown = group.attributes
+  if (attributes === null || typeof attributes !== 'object' || Array.isArray(attributes)) {
+    return undefined
+  }
+  const raw: unknown = (attributes as Readonly<Record<string, unknown>>)['color']
+  return isGroupColor(raw) ? raw : undefined
 }
 
 /**

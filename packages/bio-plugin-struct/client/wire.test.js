@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { colorScale } from './geometry.js'
 import {
   WIRE_LINE_PICK_PIXELS,
   WIRE_NODE_PICK_PIXELS,
@@ -357,4 +358,34 @@ test('wirePickThresholds：节点阈值大于线段阈值（节点优先），�
   const broken = wirePickThresholds(null)
   assert.equal(broken.line, 0)
   assert.equal(broken.node, 0)
+})
+
+test('按组着色：组色覆盖维度默认色，但不覆盖选中 / 未激活 / 云图', () => {
+  const members = [
+    { id: 1, from: [0, 0, 0], to: [1, 0, 0], kind: 'frame' },
+    { id: 2, from: [0, 1, 0], to: [1, 1, 0], kind: 'frame' },
+    { id: 3, from: [0, 2, 0], to: [1, 2, 0], kind: 'frame' },
+  ]
+  const groupColors = new Map([[1, [1, 0, 0]], [2, [0, 1, 0]]])
+  const built = wireMemberGeometry(members, {
+    groupColors,
+    selectedId: 2,
+    inactiveIds: [3],
+  })
+  // 第 1 根用组色；第 2 根被选中 → 选中色（组色不盖选中）；第 3 根未激活。
+  assertColor(built.colors.slice(0, 3), [1, 0, 0], '组色')
+  assertColor(built.colors.slice(6, 9), WIRE_STYLE.selected, '选中优先于组色')
+  assertColor(built.colors.slice(12, 15), WIRE_STYLE.inactive, '未激活优先于组色')
+
+  // 云图优先于组色：结果视图里组色不参与（视口也不传 groupColors），
+  // 但即便传了，也应以云图为准 —— "红 = 应力"不能被组色改写。
+  const cloudy = wireMemberGeometry(members.slice(0, 1), {
+    groupColors,
+    cloud: { map: new Map([[1, 0.5]]), min: 0, max: 1 },
+  })
+  assertColor(cloudy.colors.slice(0, 3), colorScale(0.5, 0, 1), '云图优先于组色')
+
+  // 没有映射的构件仍是维度默认色。
+  const plain = wireMemberGeometry([members[0]], {})
+  assertColor(plain.colors.slice(0, 3), WIRE_STYLE.frame, '无组色用维度默认色')
 })

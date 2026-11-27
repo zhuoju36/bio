@@ -11,7 +11,7 @@
  *  2. 迁移不会丢几何（`corners` / `points` / 引用）——丢一个角点哈希就会变；
  *  3. **语义补充**（brace/truss 补 ry+rz）*会*改变 IR 与 `inputHash`：同一根构件
  *     带释放与不带释放的哈希不同，且迁移 issue 已点名；
- *  4. `DEFAULT_RULES.fingerprint` 保持 `default/v28`（IR 没变，旧结果继续有效）。
+ *  4. `DEFAULT_RULES.fingerprint` 当前是 `default/v29`（迁移不改变 IR；版本号随 P6.2 的三角面升到这里）。
  *
  * 仓库里另有**钉住哈希字面量**的测试（`derive.test.ts` 的 `2eb7d811` /
  * `497674b6` / `faa7f9ac`）——它们在本次改名后仍通过，是对"纯改名 IR 不变"
@@ -167,8 +167,8 @@ test('语义补充：brace/truss → frame + ry/rz 释放会改变 IR 与 inputH
   )
 })
 
-test('DEFAULT_RULES.fingerprint 保持 default/v28（IR 未变，旧结果继续有效）', () => {
-  assert.equal(DEFAULT_RULES.fingerprint, 'default/v28')
+test('DEFAULT_RULES.fingerprint 当前是 default/v29（迁移规则本身不改变它）', () => {
+  assert.equal(DEFAULT_RULES.fingerprint, 'default/v29')
 })
 
 test('StructModelStore.open(v4) 自动迁移并暴露迁移 issue；derive() 可用', () => {

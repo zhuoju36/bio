@@ -107,8 +107,8 @@ const RULES = {
   snapTolerance: 0.001,
   arcSegments: 16,
   layers: {
-    BEAM: { target: 'frame', z: 4, sectionId: SECTION.id, materialId: C30.id },
-    AXIS: { target: 'ignore', z: 0 },
+    BEAM: { target: 'frame', zOffset: 4, sectionId: SECTION.id, materialId: C30.id },
+    AXIS: { target: 'ignore', zOffset: 0 },
   },
 }
 
@@ -265,8 +265,8 @@ test('apply：N 根构件 + M 条连接是**一步撤销**', async () => {
   const rules = {
     ...RULES,
     layers: {
-      BEAM: { target: 'frame', z: 0, sectionId: SECTION.id, materialId: C30.id },
-      SPRING: { target: 'link', z: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: SECTION.id, materialId: C30.id },
+      SPRING: { target: 'link', zOffset: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
     },
   }
   const response = await request(
@@ -304,7 +304,7 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   const before = store.snapshot()
   const rules = {
     ...RULES,
-    layers: { BEAM: { target: 'frame', z: 0, sectionId: 999, materialId: C30.id } },
+    layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 999, materialId: C30.id } },
   }
   const response = await request(
     { action: 'apply', file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') }, rules },
@@ -355,7 +355,7 @@ test('apply：写入前回调拿到"即将被改的"文档（撤销点不记错�
     payload: {
       action: 'apply',
       file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
-      rules: { ...RULES, layers: { BEAM: { target: 'frame', z: 0, sectionId: 999 } } },
+      rules: { ...RULES, layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 999 } } },
     },
     service,
     opener: await openerOf([BEAM_LINE]),
@@ -464,7 +464,7 @@ test('坏规则：连接缺刚度 → 422 dxf-stiffness-missing，不改文档',
     {
       action: 'apply',
       file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
-      rules: { units: 'mm', layers: { BEAM: { target: 'link', z: 0 } } },
+      rules: { units: 'mm', layers: { BEAM: { target: 'link', zOffset: 0 } } },
     },
     { service, opener: await openerOf([BEAM_LINE]) },
   )
@@ -533,4 +533,225 @@ test('请求体畸形：非对象 / 未知 action / 缺 rules / 缺 file 都是�
   const missingFile = await request({ action: 'preview', rules: RULES }, { service, opener })
   assert.equal(missingFile.status, 400)
   assert.equal(failureOf(missingFile).code, 'dxf-file-missing')
+})
+
+/* ───────────────────── P6.2：面导入（三角面 / 四角面）───────────────────── */
+
+/** 带一块面截面的文档：面构件要 `params.thickness`，且需要材料 E。 */
+function documentWithSlabSection(): ProjectDocument {
+  return baseDocument({
+    nextId: 4,
+    sections: [
+      SECTION,
+      // 显式 `kind: 'surface'`：面截面只用 params.thickness，不按形状算 A/Iu/Iv/J。
+      { id: 3, name: '板 t=200', kind: 'surface' as const, shape: 'rect' as const, params: { thickness: 0.2 } },
+    ],
+  })
+}
+
+const FILL_RULES = {
+  units: 'mm',
+  snapTolerance: 0.001,
+  layers: {
+    FILL: { target: 'surface', zOffset: 0, sectionId: 3, materialId: C30.id },
+  },
+}
+
+const FILL_HATCH: DraftEntity = {
+  kind: 'hatch',
+  rawType: 'HATCH',
+  layer: 'FILL',
+  points: [],
+  loops: [
+    [
+      [0, 0, 0],
+      [4000, 0, 0],
+      [4000, 3000, 0],
+      [0, 3000, 0],
+    ],
+  ],
+}
+
+const FILL_FACE3D: DraftEntity = {
+  kind: 'face3d',
+  rawType: '3DFACE',
+  layer: 'FILL',
+  points: [],
+  points3d: [0, 0, 1000, 4000, 0, 1000, 0, 3000, 1000],
+}
+
+test('preview：HATCH 单环 → 四角面，报告给出面 / 三角面 / 四角面计数与单位', async () => {
+  const { service, store } = createHarness(documentWithSlabSection())
+  const before = store.snapshot()
+  const response = await request(
+    {
+      action: 'preview',
+      file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
+      rules: FILL_RULES,
+    },
+    { service, opener: await openerOf([FILL_HATCH, FILL_FACE3D]) },
+  )
+
+  assert.equal(response.status, 200)
+  if (!response.body.ok) return assert.fail(response.body.error.message)
+  const report = response.body.report
+  assert.equal(report.faces, 2, '一个四角面 + 一个三角面')
+  assert.equal(report.quads, 1)
+  assert.equal(report.triangles, 1)
+  assert.equal(report.triangulated, 0)
+  assert.equal(report.units, 'mm')
+  assert.equal(report.skippedTotal, 0)
+  assert.deepEqual(
+    report.layers.map((layer) => [layer.name, layer.target, layer.faces, layer.triangles, layer.quads]),
+    [['FILL', 'surface', 2, 1, 1]],
+  )
+  assert.deepEqual(store.snapshot(), before, 'preview 不得改文档')
+})
+
+test('apply：面写成 surface 构件（corners + 锚点 points），一步撤销', async () => {
+  const { service, store } = createHarness(documentWithSlabSection())
+  const response = await request(
+    {
+      action: 'apply',
+      file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
+      rules: FILL_RULES,
+    },
+    { service, opener: await openerOf([FILL_HATCH, FILL_FACE3D]) },
+  )
+
+  assert.equal(response.status, 200)
+  if (!response.body.ok) return assert.fail(response.body.error.message)
+  const applied = response.body.applied
+  assert.equal(applied?.faces, 2)
+  assert.equal(applied?.quads, 1)
+  assert.equal(applied?.triangles, 1)
+  assert.equal(applied?.faceIds.length, 2)
+  const after = store.snapshot()
+  assert.equal(after.members.length, 3, '原 1 根梁 + 2 块面')
+  const faces = after.members.filter((member) => member.kind === 'surface')
+  assert.equal(faces.length, 2)
+  const quad = faces.find((face) => face.corners?.length === 4)
+  assert.ok(quad !== undefined)
+  assert.deepEqual(quad.corners, [
+    [0, 0, 0],
+    [4, 0, 0],
+    [4, 3, 0],
+    [0, 3, 0],
+  ])
+  // 锚点口径：points = [corners[0], corners[2]]（与文档契约同一条公式）。
+  assert.deepEqual(quad.points, [
+    [0, 0, 0],
+    [4, 3, 0],
+  ])
+  assert.equal(quad.sectionId, 3)
+  assert.equal(quad.materialId, C30.id)
+  assert.equal('surface' in quad, false, '缺省 shell 不写进文档（避免两份逐位不同的 JSON）')
+  const triangle = faces.find((face) => face.corners?.length === 3)
+  assert.ok(triangle !== undefined)
+  assert.deepEqual(triangle.points, [
+    [0, 0, 1],
+    [0, 3, 1],
+  ])
+
+  // 一步撤销：两块面 + 无连接共用一个撤销步。
+  assert.equal(store.undo(), true)
+  assert.equal(store.snapshot().members.length, 1)
+})
+
+test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的面', async () => {
+  const { service, store } = createHarness(documentWithSlabSection())
+  const response = await request(
+    {
+      action: 'apply',
+      file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
+      rules: FILL_RULES,
+    },
+    {
+      service,
+      opener: await openerOf([
+        FILL_HATCH,
+        {
+          kind: 'hatch',
+          rawType: 'HATCH',
+          layer: 'FILL',
+          points: [],
+          loops: [
+            [
+              [0, 0, 0],
+              [9000, 0, 0],
+              [9000, 9000, 0],
+              [0, 9000, 0],
+            ],
+            [
+              [1000, 1000, 0],
+              [2000, 1000, 0],
+              [2000, 2000, 0],
+            ],
+          ],
+        },
+      ]),
+    },
+  )
+
+  assert.equal(response.status, 200)
+  if (!response.body.ok) return assert.fail(response.body.error.message)
+  assert.equal(response.body.report.faces, 1, '只有单环那块面能建')
+  const skip = response.body.report.skipped.find((group) => group.code === 'hatch-holes-unsupported')
+  assert.ok(skip !== undefined, '带洞图元必须出现在 skipped 分类里')
+  assert.equal(skip.count, 1)
+  assert.match(skip.reason, /P6\.3/)
+  assert.equal(store.snapshot().members.filter((member) => member.kind === 'surface').length, 1)
+})
+
+test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', async () => {
+  const { service, store } = createHarness()
+  const before = store.snapshot()
+  const response = await request(
+    {
+      action: 'apply',
+      file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
+      rules: {
+        ...FILL_RULES,
+        // 引用的梁截面没有 params.thickness：面派生不出壳厚。
+        layers: { FILL: { target: 'surface', zOffset: 0, sectionId: SECTION.id, materialId: C30.id } },
+      },
+    },
+    { service, opener: await openerOf([FILL_HATCH]) },
+  )
+
+  assert.equal(response.status, 422)
+  const failure = failureOf(response)
+  assert.equal(failure.code, 'dxf-candidate-invalid')
+  assert.ok(
+    failure.issues.some((issue) => issue.code === 'section-thickness-missing'),
+    JSON.stringify(failure.issues),
+  )
+  assert.deepEqual(store.snapshot(), before)
+})
+
+test('import：图层面 → 三角化 n>4 轮廓，报告 triangulated 数', async () => {
+  const { service } = createHarness(documentWithSlabSection())
+  const polygon: DraftEntity = {
+    kind: 'polyline',
+    rawType: 'LWPOLYLINE',
+    layer: 'FILL',
+    points: [],
+    points3d: [0, 0, 0, 6000, 0, 0, 6000, 2000, 0, 3000, 2000, 0, 3000, 6000, 0, 0, 6000, 0],
+    closed: true,
+  }
+  const response = await request(
+    {
+      action: 'preview',
+      file: { name: 'plan.dxf', dataBase64: encodeBase64('stub') },
+      rules: FILL_RULES,
+    },
+    { service, opener: await openerOf([polygon]) },
+  )
+
+  assert.equal(response.status, 200)
+  if (!response.body.ok) return assert.fail(response.body.error.message)
+  // 6 个顶点 → 4 个三角形，全部标记为 triangulated。
+  assert.equal(response.body.report.faces, 4)
+  assert.equal(response.body.report.triangles, 4)
+  assert.equal(response.body.report.triangulated, 4)
 })

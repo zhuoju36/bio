@@ -405,3 +405,90 @@ test('体块属性：solid-* / member-vertices-* 诊断码显示人话名与服�
   assert.match(density, /构件 3（solid）引用的材料缺少密度。/, '服务端原文逐字显示')
   assert.equal(codes.some((text) => text.includes('别的构件')), false, '别的构件的问题不混进来')
 })
+
+/* ───────────────── P6.2：三角面（3 角点 → shell3）───────────────── */
+
+/** 把 B1 改成**三角面**（3 个角点，锚点 corners[0] / corners[2]）。 */
+function triangleDocument(behavior) {
+  const document = sampleDocument()
+  const corners = [
+    [0, 0, 4],
+    [6, 0, 4],
+    [0, 6, 4],
+  ]
+  document.members = document.members.map((member) =>
+    member.id === 3
+      ? {
+          ...member,
+          kind: 'surface',
+          corners,
+          points: [corners[0], corners[2]],
+          ...(behavior === undefined ? {} : { surface: { behavior } }),
+        }
+      : member,
+  )
+  return document
+}
+
+test('面行为：三角面只给 shell 一个选项（Plate / membrane / none 会 fail-closed）', () => {
+  const edit = buildSurfaceBehaviorEdit({}, triangleDocument().members.find((m) => m.id === 3))
+  assert.equal(edit.triangle, true)
+  assert.deepEqual(edit.options, ['shell'])
+  assert.equal(edit.value, 'shell')
+  // 四角面仍是四个选项：三角面的限制不能扩散到四角面。
+  const quad = buildSurfaceBehaviorEdit({}, surfaceDocument().members.find((m) => m.id === 3))
+  assert.equal(quad.triangle, false)
+  assert.deepEqual(quad.options, SURFACE_BEHAVIOR_OPTIONS)
+})
+
+test('面行为：三角面渲染出"为什么只能 shell"的说明（不是静默少两个选项）', () => {
+  const document = triangleDocument()
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  const notices = collectElements(
+    root,
+    (element) => element.dataset?.role === 'surface-behavior-triangle',
+  )
+  assert.equal(notices.length, 1)
+  assert.match(notices[0].textContent, /三角面/)
+  assert.match(notices[0].textContent, /shell3/)
+  assert.match(notices[0].textContent, /P4\.2|4 个角点/)
+})
+
+test('面几何：三角面显示只读角点坐标 + "网格编辑器归 P6.3"', () => {
+  const document = triangleDocument()
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  const block = collectElements(
+    root,
+    (element) => element.dataset?.role === 'surface-geometry',
+  )
+  assert.equal(block.length, 1, '三角面要显示几何只读块')
+  const points = collectElements(
+    root,
+    (element) => element.dataset?.role === 'surface-geometry-point',
+  )
+  assert.equal(points.length, 3)
+  assert.match(points[0].textContent, /0, 0, 4/)
+  assert.match(
+    collectElements(root, (element) => element.dataset?.role === 'surface-geometry-readonly')[0]
+      .textContent,
+    /P6\.3/,
+  )
+})
+
+test('面几何：四角面**不**冒追加的只读几何块（原有编辑行为保留）', () => {
+  const document = surfaceDocument()
+  const root = renderDom(
+    renderProperties({ document, selection: { kind: 'member', id: 3 } }),
+    createStubDocument(),
+  )
+  assert.deepEqual(
+    collectElements(root, (element) => element.dataset?.role === 'surface-geometry'),
+    [],
+  )
+})

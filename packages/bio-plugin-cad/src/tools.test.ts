@@ -342,7 +342,9 @@ test('query 拒绝未知种类，问题清单可读', async () => {
   const { registry } = makeRegistry()
   const drawingId = await sampleDrawing(registry)
   const failure = await callFail(registry, 'cad.query', { drawingId, kinds: ['spline'] })
-  assert.deepEqual(failure.issues, ['kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "other"，实际是 "spline"'])
+  assert.deepEqual(failure.issues, [
+    'kinds[0]: 只接受 "line" | "circle" | "arc" | "polyline" | "point" | "text" | "polyline3d" | "face3d" | "hatch" | "other"，实际是 "spline"',
+  ])
 })
 
 /* ────────────────────────────── 求交与改动 ────────────────────────────── */

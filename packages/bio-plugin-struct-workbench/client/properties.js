@@ -36,6 +36,8 @@ import {
   requestLinkEdit,
 } from './link-model.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { openGroupColorDialog, normalizeGroupColorInput } from './group-dialog.js'
+import { openGroupBatchAssignDialog } from './group-batch-dialog.js'
 import { deriveNodes, findNode } from './nodes.js'
 import {
   SUPPORT_DOF_NAMES,
@@ -1866,12 +1868,44 @@ export function buildSurfaceBehaviorEdit(view, member) {
     derivationError.includes(`构件 ${String(memberId)} `)
       ? derivationError
       : undefined
+  const corners = Array.isArray(member?.corners) ? member.corners.length : 0
+  const triangle = corners === 3
   return {
     memberId,
     value: normalizeSurfaceBehavior(member?.surface?.behavior),
     locked: !canEditModel(view, 'property-apply'),
+    // 三角面只允许 `shell`（派生 shell3）：纯板 / 纯膜是四结点单元、只导荷的
+    // 45° 屈服线按矩形四边推导。下拉里给一个"选了就报错"的选项不是"可编辑"，
+    // 是把文档校验的错误提前变成一个更远的错误。服务端仍会兜底（ADR-0038）。
+    options: triangle ? ['shell'] : SURFACE_BEHAVIOR_OPTIONS,
+    triangle,
     ...(serverError === undefined ? {} : { serverError }),
     ...(derivationError === undefined ? {} : { derivationError }),
+  }
+}
+
+/**
+ * 三角面的**只读几何**信息（P6.2）。
+ *
+ * 为什么只读：三角面的几何来自图纸（HATCH / 3DFACE / 闭合多段线的三角化），
+ * 改它等于换一条轮廓——用户应回 CAD 改轮廓后重导，或等 P6.3 的面网格编辑器。
+ * 这里显示角点坐标，是为了让"这块面到底建在哪"可核对（导入后的第一件事），
+ * 而不是让用户在这里拖点。
+ */
+export function buildSurfaceGeometryInfo(member) {
+  if (!isSurfaceKind(member?.kind)) return undefined
+  const corners = Array.isArray(member?.corners) ? member.corners : []
+  const points = corners.map((corner) =>
+    Array.isArray(corner)
+      ? corner.map((value) => (Number.isFinite(value) ? String(value) : '?')).join(', ')
+      : '?',
+  )
+  return {
+    cornerCount: corners.length,
+    triangle: corners.length === 3,
+    points,
+    locked: true,
+    lockedReason: t('workbench.properties.surfaceGeometry.readonly'),
   }
 }
 
@@ -2332,12 +2366,8 @@ const SURFACE_BEHAVIOR_NOTICE_STYLE =
 export function renderSurfaceBehaviorEditor(edit, view) {
   if (edit === undefined || edit === null) return null
   const controller = createSurfaceBehaviorController(edit, view)
-  const options = SURFACE_BEHAVIOR_OPTIONS.map((behavior) =>
-    h(
-      'option',
-      { value: behavior },
-      labelFor(SURFACE_BEHAVIOR_LABELS, behavior),
-    ),
+  const options = (Array.isArray(edit.options) ? edit.options : SURFACE_BEHAVIOR_OPTIONS).map(
+    (behavior) => h('option', { value: behavior }, labelFor(SURFACE_BEHAVIOR_LABELS, behavior)),
   )
   // 下拉的当前值在 `ref` 里写：vdom 没有通用 value 属性（见 vdom.js 注释）。
   const select = h(
@@ -2558,6 +2588,58 @@ export function renderSegmentsEditor(edit, view) {
  * @returns {{ empty: boolean, message: string, title: string, rows: readonly
  *   { label: string, value: string }[] }}
  */
+/**
+ * 属性面板「选择颜色…」：打开编组颜色对话框。
+ *
+ * 两条前置检查与编组命令同一口径：锁定时给出解锁路径（不打开一个存不进去的
+ * 窗口），宿主没桥接 `saveGroup` 时说明缺什么端点。
+ */
+function requestGroupColor(view, group) {
+  if (!canEditModel(view, 'dialog-save')) {
+    notifyBlocked(view, 'dialog-save')
+    return false
+  }
+  if (typeof view?.source?.saveGroup !== 'function') {
+    view?.api?.notify?.(t('workbench.group.save-unavailable'), 'error')
+    return false
+  }
+  openGroupColorDialog(view.api, {
+    source: view.source,
+    group,
+    color: group?.attributes?.color,
+    onSaved: () => view?.refresh?.(),
+  })
+  return true
+}
+
+/** 属性面板「按组赋值…」：锁 / 数据源检查后打开对话框（写文档走服务端事务）。 */
+function requestGroupBatchAssign(view, group) {
+  if (!canEditModel(view, 'dialog-save')) {
+    notifyBlocked(view, 'dialog-save')
+    return false
+  }
+  if (typeof view?.source?.batchAssignGroup !== 'function') {
+    view?.api?.notify?.(t('workbench.group.batch-unavailable'), 'error')
+    return false
+  }
+  void openGroupBatchAssignDialog(view.api, {
+    source: view.source,
+    document: view.document,
+    group,
+    onSaved: () => view?.refresh?.(),
+  })
+  return true
+}
+
+/** 锁定提示（属性面板不单独造文案，与命令/树共用 `blockedNotice`）。 */
+function notifyBlocked(view, action) {
+  try {
+    view?.api?.notify?.(blockedNotice(action), 'info')
+  } catch {
+    // 通知条不可用：返回值已经告诉调用方"没做"。
+  }
+}
+
 export function buildProperties(view) {
   const document = view?.document
   if (document === null || document === undefined) {
@@ -2775,6 +2857,9 @@ export function buildProperties(view) {
       : undefined
 
     const surfaceBehaviorEdit = buildSurfaceBehaviorEdit(view, member)
+    // 三角面的几何只读块（P6.2）：显示角点坐标 + 说明"几何编辑归 P6.3"。
+    // 四角面保持原有行为（没有额外的只读块）。
+    const surfaceGeometry = buildSurfaceGeometryInfo(member)
     // 体块的能力边界与连接假定：UI 必须写清"实体无转动自由度、共结点是铰接"，
     // 不能让用户按刚接假定读结果。诊断来自同一份 documentIssues（服务端原文
     // 逐字显示，code 经 solid-diagnostics 映射成人话）——不再从派生错误字符串
@@ -2812,6 +2897,9 @@ export function buildProperties(view) {
       ...(releasesEdit === undefined ? {} : { releasesEdit }),
       ...(surfaceBehaviorEdit === undefined ? {} : { surfaceBehaviorEdit }),
       ...(surfaceThicknessEdit === undefined ? {} : { surfaceThicknessEdit }),
+      ...(surfaceGeometry === undefined || surfaceGeometry.triangle !== true
+        ? {}
+        : { surfaceGeometry }),
       ...(solidNotes === undefined ? {} : { solidNotes }),
       ...(solidIssues === undefined ? {} : { solidIssues }),
     }
@@ -3045,6 +3133,9 @@ export function buildProperties(view) {
         }
       }
       const note = typeof attributes['note'] === 'string' ? attributes['note'] : ''
+      // 显示颜色（P7.3）：只影响显示；非法值读成"未设置"，报错责任在校验器 /
+      // 颜色对话框（属性面板是只读的，不在这里替用户猜一个颜色）。
+      const color = normalizeGroupColorInput(attributes['color'])
       return {
         empty: false,
         message: '',
@@ -3062,8 +3153,11 @@ export function buildProperties(view) {
               solid: counts.solid,
             }),
           ),
+          row(t('workbench.group.color'), color === '' ? t('workbench.group.color-none') : color),
           ...(note === '' ? [] : [row(t('workbench.group.note'), note)]),
         ],
+        // 面板里的两个入口：选颜色 / 按组赋值（写文档仍走服务端 edit()）。
+        groupActions: { group, memberCount: members.length },
       }
     }
     return {
@@ -4354,6 +4448,17 @@ function surfaceBehaviorNotices(edit) {
       },
     ]
   }
+  // 三角面（P6.2）：只允许 shell。下拉里已经只有 shell，这里再说明**为什么**
+  // ——用户会问"为什么板 / 膜 / 只导荷不能选"，答案要能当场读到。
+  if (edit.triangle === true) {
+    return [
+      {
+        role: 'surface-behavior-triangle',
+        text: t('workbench.properties.surfaceBehavior.triangle'),
+        error: false,
+      },
+    ]
+  }
   // plate / membrane 已接通：不再显示"未实现"提示。派生契约写在区块 description
   // （hint）里，用户选中后下一轮求解会按该行为派生；失败时上面的 serverError
   // 分支显示派生 / 校验原文（倾斜面、非法荷载 / 温度）。
@@ -4376,6 +4481,45 @@ function surfaceBehaviorNotices(edit) {
   ]
 }
 
+/**
+ * 三角面的只读几何块（P6.2）。
+ *
+ * 只显示、不可编辑：三角面来自图纸三角化，改它是"换一条轮廓"（回 CAD 改后
+ * 重导），不是属性面板该做的事；面网格编辑器归 P6.3。**不隐藏**这块，
+ * 是因为导入后用户第一件要核对的事就是"这块面建在哪三个点上"。
+ */
+function renderSurfaceGeometryBlock(geometry) {
+  const items = asArray(geometry?.points).map((point, index) =>
+    h(
+      'p',
+      {
+        class: 'bio-properties-geometry-point',
+        style: NOTE_STYLE,
+        dataset: { role: 'surface-geometry-point', index: String(index + 1) },
+      },
+      `${index + 1}: (${String(point)})`,
+    ),
+  )
+  return h(
+    'section',
+    { class: 'bio-properties-surface-geometry', dataset: { role: 'surface-geometry' } },
+    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.surfaceGeometry.title')),
+    h(
+      'p',
+      { style: NOTE_STYLE },
+      t('workbench.properties.surfaceGeometry.shape', {
+        count: String(geometry?.cornerCount ?? 0),
+      }),
+    ),
+    ...items,
+    h(
+      'p',
+      { style: NOTE_STYLE, dataset: { role: 'surface-geometry-readonly' } },
+      String(geometry?.lockedReason ?? ''),
+    ),
+  )
+}
+
 function buildSurfaceBehaviorBlock(ui, doc, edit, view) {
   const controller = createSurfaceBehaviorController(edit, view)
   const section = ui.Section(
@@ -4388,10 +4532,12 @@ function buildSurfaceBehaviorBlock(ui, doc, edit, view) {
   const row = spanLike(doc, 'div', 'bio-properties-row')
   const select = ui.Select(
     {
-      options: SURFACE_BEHAVIOR_OPTIONS.map((behavior) => ({
-        value: behavior,
-        label: labelFor(SURFACE_BEHAVIOR_LABELS, behavior),
-      })),
+      options: (Array.isArray(edit.options) ? edit.options : SURFACE_BEHAVIOR_OPTIONS).map(
+        (behavior) => ({
+          value: behavior,
+          label: labelFor(SURFACE_BEHAVIOR_LABELS, behavior),
+        }),
+      ),
       value: edit.value,
       disabled: edit.locked === true,
       className: 'bio-properties-select',
@@ -4830,6 +4976,10 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
+  if (properties.surfaceGeometry !== undefined) {
+    children.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
+  }
+
   if (properties.surfaceThicknessEdit !== undefined) {
     const edit = properties.surfaceThicknessEdit
     children.push(
@@ -4884,6 +5034,49 @@ function renderPropertiesWithPrimitives(view, ui, host) {
           }
         },
         (entry) => entry.update(() => requestLinkEdit(view, link)),
+      ),
+    )
+  }
+
+  if (properties.groupActions !== undefined) {
+    const actions = properties.groupActions
+    children.push(
+      cachedSlot(
+        host,
+        `group-actions:${String(actions.group?.id ?? '')}`,
+        (doc) => {
+          const wrapper = doc.createElement('div')
+          wrapper.className = 'bio-properties-group-actions'
+          const colorButton = createActionButton(ui, doc, {
+            label: t('workbench.group.color-action'),
+            action: 'group-color',
+            className: 'bio-properties-group-color',
+            onClick: () => {},
+          })
+          const batchButton = createActionButton(ui, doc, {
+            label: t('workbench.group.batch-action'),
+            action: 'group-batch-assign',
+            className: 'bio-properties-group-batch',
+            onClick: () => {},
+          })
+          wrapper.append(colorButton.element, batchButton.element)
+          return {
+            element: wrapper,
+            update(onClick) {
+              colorButton.update({ onClick: onClick.color })
+              batchButton.update({ onClick: onClick.batch })
+            },
+            destroy() {
+              colorButton.destroy()
+              batchButton.destroy()
+            },
+          }
+        },
+        (entry) =>
+          entry.update({
+            color: () => requestGroupColor(view, actions.group),
+            batch: () => requestGroupBatchAssign(view, actions.group),
+          }),
       ),
     )
   }
@@ -5031,6 +5224,9 @@ export function renderProperties(view) {
       ),
     ),
     renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
+    properties.surfaceGeometry === undefined
+      ? null
+      : renderSurfaceGeometryBlock(properties.surfaceGeometry),
     renderSurfaceThicknessEditor(properties.surfaceThicknessEdit, view),
     renderSegmentsEditor(properties.segmentsEdit, view),
     renderReleasesEditor(properties.releasesEdit, view),
@@ -5049,6 +5245,32 @@ export function renderProperties(view) {
             onClick: () => requestLinkEdit(view, properties.editLink),
           },
           t('workbench.link.edit-stiffness'),
+        ),
+    properties.groupActions === undefined
+      ? null
+      : h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-properties-group-color',
+            dataset: { action: 'group-color' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestGroupColor(view, properties.groupActions.group),
+          },
+          t('workbench.group.color-action'),
+        ),
+    properties.groupActions === undefined
+      ? null
+      : h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-properties-group-batch',
+            dataset: { action: 'group-batch-assign' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestGroupBatchAssign(view, properties.groupActions.group),
+          },
+          t('workbench.group.batch-action'),
         ),
     expanded && moreRows.length > 0
       ? h(

@@ -65,6 +65,7 @@ function isWireSegment(member) {
  *   inactiveIds?: Iterable<number>,
  *   hiddenIds?: Iterable<number>,
  *   cloud?: {map:Map<number, number|number[]>, min:number, max:number}|null,
+ *   groupColors?: Map<number, number[]>,  // 按组着色（只影响显示）
  * }} input
  *
  * `hiddenIds`（「显示/隐藏选中构件」的瞬态隐藏集合）在这里统一过滤：
@@ -125,6 +126,14 @@ export function buildModelDisplay(input, builders) {
     source.cloud !== null && typeof source.cloud === 'object' && source.cloud.map instanceof Map
       ? source.cloud
       : null
+  // 按组着色（P7.3）：构件 id → 线性 RGB。只透传给 wire 批次；实体模式的
+  // 材质由视口按同一份映射换（`buildModelDisplay` 不碰材质）。
+  const groupColors =
+    source.groupColors !== null &&
+    source.groupColors !== undefined &&
+    typeof source.groupColors.get === 'function'
+      ? source.groupColors
+      : null
 
   const result = {
     path,
@@ -180,6 +189,7 @@ export function buildModelDisplay(input, builders) {
         selectedIds,
         inactiveIds: inactive,
         cloud,
+        groupColors,
       })
       result.wire.members = built ?? null
     }
@@ -192,6 +202,7 @@ export function buildModelDisplay(input, builders) {
         selectedId: selectedIds === null ? selectedId : null,
         selectedIds,
         inactiveIds: inactive,
+        groupColors,
       })
       result.wire.plates = built ?? null
     }

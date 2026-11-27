@@ -644,3 +644,34 @@ test('阶段结果：runChecks 全部 skipped + 原因（施工阶段结果不�
   assert.match(result.skipReason ?? '', /run\(\)/)
   assert.equal(result.inputs['inputHash'], workbench.stagedResult()?.inputHash)
 })
+
+test('阶段求解：deactivateGroups 在分析入口被显式拒绝（拆除不得静默忽略）', async () => {
+  // 回归：`case-stage-deactivation-not-implemented` 曾只写在 `validateForAnalysis`
+  // 里且没有生产调用方，`runStaged` 只跑文档级 `check()`——含拆除的阶段会"求解成功"
+  // 而拆除被忽略（inputHash 与无拆除相同）。这里钉住"求解入口真的拒绝"。
+  const base = twoStageDocument()
+  const grouped: ProjectDocument = {
+    ...base,
+    groups: [
+      { id: 40, kind: 'user', name: '已建部分', membership: 'explicit', attributes: {} },
+    ],
+    members: base.members.map((member) =>
+      member.id === 1 ? { ...member, groupIds: [40] } : member,
+    ),
+  }
+  const document = withStages(grouped, [
+    { name: '阶段 1', activates: [1], loads: [{ pattern: 'w1', factor: 1 }] },
+    { name: '阶段 2', activates: [2], deactivateGroups: [40] },
+  ])
+  const dofs = deriveAnalysisModel(document).model.dofs
+  const solver = stagedFakeSolver({
+    dofs,
+    script: () => {
+      throw new Error('拆除门禁应在调用求解器之前失败')
+    },
+  })
+  const workbench = createWorkbench(solver)
+  workbench.open(document)
+  await assert.rejects(workbench.runStaged(), /拆除|deactivation/i)
+  assert.equal(solver.calls.length, 0, '门禁失败时不应调用求解器')
+})

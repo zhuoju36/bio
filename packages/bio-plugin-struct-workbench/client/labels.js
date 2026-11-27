@@ -147,10 +147,40 @@ export function solidElementTypeOf(member) {
   return undefined
 }
 
-/** 构件的单元类型短文本：体块给 `hex8` / `tet4`，其余不给（调用方显示 —）。 */
+/** 面构件的角点个数（`corners` 缺省 / 畸形时 0）。 */
+export function surfaceCornerCountOf(member) {
+  return Array.isArray(member?.corners) ? member.corners.length : 0
+}
+
+/**
+ * 是否是**三角面**（3 个角点，P6.2）——派生 `shell3`。
+ *
+ * 与契约包 `isTriangleSurface` 同一判据；浏览器面板不 import 服务端 TS 包，
+ * 所以这里是镜像，由标签 / 表格 / 树三处的断言共同钉住。
+ */
+export function isTriangleSurfaceMember(member) {
+  return member?.kind === 'surface' && surfaceCornerCountOf(member) === 3
+}
+
+/**
+ * 构件的单元类型短文本：体块给 `hex8` / `tet4`，面给 `shell3` / `shell4` /
+ * `plate4` / `membrane4`；其余（框架、只导荷面）不给（调用方显示 —）。
+ *
+ * 面的单元类型由**角点数 + 刚度行为**共同决定（3 个角点只能是 shell3；
+ * 4 个角点按 behavior 分 shell4 / plate4 / membrane4）——这是"这块面会派生成
+ * 什么"的第一手信息，放在类型列旁边比让人点开属性面板猜要好。
+ */
 export function elementTypeLabel(member) {
-  if (member?.kind !== 'solid') return undefined
-  return solidElementTypeOf(member)
+  if (member?.kind === 'solid') return solidElementTypeOf(member)
+  if (member?.kind !== 'surface') return undefined
+  const corners = surfaceCornerCountOf(member)
+  const behavior = typeof member?.surface?.behavior === 'string' ? member.surface.behavior : 'shell'
+  if (corners === 3) return behavior === 'shell' ? 'shell3' : undefined
+  if (corners !== 4) return undefined
+  if (behavior === 'none') return undefined
+  if (behavior === 'plate') return 'plate4'
+  if (behavior === 'membrane') return 'membrane4'
+  return 'shell4'
 }
 
 /**

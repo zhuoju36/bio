@@ -37,6 +37,7 @@
  * 结点 id 只是本次视图的顺序号，不是持久身份。
  */
 
+import { groupColorOf } from './group-color.js'
 import { t } from './i18n.js'
 import {
   materialDefinitionLabel,
@@ -48,6 +49,8 @@ import {
   sectionLabel,
   solidElementTypeOf,
   solidVertexCount,
+  elementTypeLabel,
+  surfaceCornerCountOf,
 } from './labels.js'
 import { createLazyArray } from './lazy-array.js'
 import {
@@ -213,6 +216,23 @@ export const MODEL_TREE_STYLES = `
 .bio-tree-row-label.has-tone {
   border-left: 2px solid var(--bio-tree-tone, transparent);
   padding-left: var(--bio-space-1);
+}
+
+/* 编组色块（P7.3）：颜色经 CSS 变量传入（用户数据，不是设计 token），
+   行高与文字不变；色块只是 label 前的一个小方块。 */
+.bio-tree-row-label.has-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.bio-tree-row-label.has-swatch::before {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  border: 1px solid var(--bio-line);
+  background: var(--bio-tree-swatch, transparent);
 }
 
 .bio-tree-row-detail {
@@ -582,6 +602,20 @@ export function buildModelTree(view) {
     if (member?.kind === 'surface' && member?.surface?.behavior === 'none') {
       detailParts.push(t('workbench.tree.load-only-shell'))
     }
+    // 面：单元类型由角点数 + 刚度行为决定（3 点 → shell3、4 点按行为 → shell4 /
+    // plate4 / membrane4）。三角面是 P6.2 的新形状，行上标出来用户才知道
+    // "这块面是三角壳、不是四角壳"；点数不合法时如实说出期望值。
+    if (member?.kind === 'surface') {
+      const count = surfaceCornerCountOf(member)
+      const elementType = elementTypeLabel(member)
+      if (elementType !== undefined) {
+        detailParts.push(
+          t('workbench.tree.surface-element', { type: elementType, count: String(count) }),
+        )
+      } else if (count !== 0 && count !== 3 && count !== 4 && member?.surface?.behavior !== 'none') {
+        detailParts.push(t('workbench.tree.surface-corners-invalid', { count: String(count) }))
+      }
+    }
     // 体块：单元类型由顶点数决定（4 → tet4、8 → hex8）。把"这会派生成什么"
     // 写在行上，用户不必点开属性面板才知道；点数不合法时如实说出期望值。
     if (member?.kind === 'solid') {
@@ -713,6 +747,8 @@ export function buildModelTree(view) {
       kind: 'group',
       id,
       label: name,
+      // 显示颜色（P7.3）：只影响显示；`''` = 未设置（行内不画色块）。
+      swatch: groupColorOf(group),
       detail: t('workbench.tree.group-members', { count }),
       // 点击编组 = 选中该组 + 构件表过滤到成员；选中态与过滤态一致，
       // 这样按 id 重画（文档变更后）不会丢掉高亮。
@@ -1290,10 +1326,26 @@ function formatCount(value) {
   return String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
 }
 
+/** 加一个 class token（不改其它 class；行可能复用，绝不能整体覆盖）。 */
+function addClassToken(element, token) {
+  const current = new Set(String(element.className ?? '').split(/\s+/).filter(Boolean))
+  current.add(token)
+  element.className = [...current].join(' ')
+}
+
+/** 移除一个 class token（不存在时无操作）。 */
+function removeClassToken(element, token) {
+  element.className = String(element.className ?? '')
+    .split(/\s+/)
+    .filter((entry) => entry !== '' && entry !== token)
+    .join(' ')
+}
+
 const TREE_DATASET_KEYS = [
   'groupHeader',
   'groupChild',
   'itemKind',
+  'swatch',
   'itemId',
   'memberKind',
   'surfaceBehavior',
@@ -1595,6 +1647,16 @@ function createTreeRowFactory(ownerDocument, rows, view) {
     if (typeof item.tone === 'string' && item.tone !== '') {
       label.className = 'bio-tree-row-label has-tone'
       label.style.setProperty('--bio-tree-tone', item.tone)
+    }
+    // 编组色块（P7.3）：颜色经 CSS 变量传入，行本身不写内联色值；没有颜色时
+    // 去掉 class 与 dataset，避免复用的行残留上一组的颜色。
+    if (typeof item.swatch === 'string' && item.swatch !== '') {
+      addClassToken(label, 'has-swatch')
+      label.style.setProperty('--bio-tree-swatch', item.swatch)
+      element.dataset.swatch = item.swatch
+    } else {
+      removeClassToken(label, 'has-swatch')
+      element.removeAttribute('data-swatch')
     }
     if (item.detail !== undefined) detail.textContent = item.detail
     if (item.badge !== undefined) badge.textContent = item.badge

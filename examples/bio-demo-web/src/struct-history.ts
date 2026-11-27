@@ -265,6 +265,35 @@ function groupsLabel(
   return `修改${entityRef('编组', id, name)}`
 }
 
+/**
+ * 「按组赋值」的一步标签：`按组赋值：编组「首段组」→ 截面`。
+ *
+ * 为什么把**字段名**也写进标签：撤销栈里连着几次按组赋值，如果都叫
+ * "按组赋值：编组「首段组」"，用户无法判断该退哪一步。组名按操作前文档读
+ * （组没有被删，名字来自当前文档）。
+ */
+function groupBatchAssignLabel(
+  payload: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  const id = idOf(payload?.['groupId'])
+  const name = groupNameIn(previous, id)
+  const field = textOf(payload?.['field'])
+  const fieldLabel =
+    field === 'sectionId'
+      ? '截面'
+      : field === 'materialId'
+        ? '材料'
+        : field === 'releases'
+          ? '端部释放'
+          : field === 'surface'
+            ? '面行为'
+            : '属性'
+  const ref =
+    name === undefined ? (id === undefined ? '编组' : `编组 #${id}`) : `编组「${name}」`
+  return `按组赋值：${ref} → ${fieldLabel}`
+}
+
 /** 从**操作前**文档里找编组名。 */
 function groupNameIn(previous: ProjectDocument | undefined, id: number | undefined): string | undefined {
   if (previous === undefined || id === undefined) return undefined
@@ -365,6 +394,8 @@ export function describeOperation(
       return linksLabel(action, record)
     case '/api/struct/groups':
       return groupsLabel(action, record, previous)
+    case '/api/struct/groups/batch-assign':
+      return groupBatchAssignLabel(record, previous)
     case '/api/struct/loads':
       return loadsLabel(action, record)
     case '/api/struct/patterns':
