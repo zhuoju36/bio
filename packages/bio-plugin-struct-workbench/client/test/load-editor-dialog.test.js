@@ -1077,3 +1077,25 @@ test('强制节点位移：编辑既有荷载时回填六个分量，不丢 rx/r
     components: { ux: 0.01, rz: -0.002 },
   })
 })
+
+test('草稿：alpha 留空且材料无 alphaT → 编辑期拦截（避免保存后文档无法派生）', () => {
+  const document = sampleDocument()
+  const withoutAlpha = {
+    ...document,
+    materials: document.materials.map((material) => ({ ...material, alphaT: undefined })),
+  }
+  const draft = blankLoadDraft({
+    type: 'temperature',
+    patternId: 40,
+    memberId: 3,
+    dtUniform: '-20',
+    dtGradient: '',
+    alpha: '',
+  })
+  const errors = loadDraftErrors(draft, withoutAlpha)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0]?.field, 'load.alpha')
+  assert.match(errors[0]?.message ?? '', /没有可用的线膨胀系数/)
+  // 显式给出 alpha 时不需要材料 alphaT：缺省链有第二条腿。
+  assert.deepEqual(loadDraftErrors({ ...draft, alpha: '1.0e-5' }, withoutAlpha), [])
+})

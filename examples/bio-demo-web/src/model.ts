@@ -110,6 +110,9 @@ const CONCRETE_C30: MaterialDef = {
   // 之前夹具没有它，界面上"新建模态工况 → 求解"会以"材料缺 density"失败——
   // 那条错误本身是对的，但演示模型应当能真的跑一次模态。
   density: 2500,
+  // 混凝土线膨胀系数（1/K）。没有它时，温度荷载对话框的"alpha 留空 = 取材料
+  // alphaT"会造出一份无法派生的文档。演示材料应当支持温度荷载。
+  alphaT: 1.0e-5,
 }
 
 /** 构件模板：截面用**毫米记号**（界面习惯），装配时换算成米的 SectionDef。 */
@@ -348,6 +351,7 @@ const CONCRETE_C30_SHELL: MaterialDef = {
   kind: 'concrete',
   E: 3.0e10,
   nu: 0.2,
+  alphaT: 1.0e-5,
 }
 
 const PLATE_SECTION: SectionDef = {
