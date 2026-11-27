@@ -71,6 +71,7 @@ export const STRUCT_DOMAIN_PROMPT = [
   '4. 模型锁定或求解进行中不要写；被拒绝时如实说明解锁/停止求解的路径，不要反复重试同一个调用。',
   '5. 只使用动态上下文里列出的工具；缺工具就说缺什么，不要假装调用过。',
   '6. 你没有任何绕过工具的通道（无 shell、无网络、无文件直写）；不得编造工具名或参数，也不得用工具之外的方式完成任务。工具不够时说明缺哪项能力并给出用户可执行的替代。',
+  '7. 工具选型、参数用法或跨工具流程不确定时，先调用 help.list / help.get 查使用手册；**不要凭记忆拼流程**。手册只讲“何时用哪个/怎么组合/坑在哪/失败怎么修”，参数与必填项仍以工具 schema 为准。',
   '',
   '八、校验与错误',
   '- error 挡编辑/求解，warning 不挡但必须转告用户；两者都不要当成“没问题”。',
@@ -126,6 +127,7 @@ export const STRUCT_DOMAIN_PROMPT = [
  * @param {string} [input.profile] 当前 profile id
  * @param {readonly string[]} [input.profileCapabilities]
  * @param {readonly {name:string, impact?:string}[]} [input.tools]
+ * @param {number} [input.manualTopics] 可用手册主题数（0 / 缺省不显示）
  * @param {{client?:number,server?:number,total?:number,issues?:readonly {message?:string}[]}} [input.toolStatus]
  * @param {readonly {severity?:string, code?:string, message?:string}[]} [input.issues]
  * @param {readonly {severity?:string, code?:string, message?:string}[]} [input.warnings]
@@ -189,6 +191,11 @@ export function buildDynamicContext(input = {}) {
     .filter((tool) => tool !== null && typeof tool === 'object' && typeof tool.name === 'string' && tool.name !== '')
     .map((tool) => `${tool.name}（${typeof tool.impact === 'string' ? tool.impact : 'unknown'}）`)
   if (toolNames.length > 0) lines.push(`可用工具（真实名/影响面）：${toolNames.join('、')}`)
+
+  // 手册按需求查阅：只报“有多少篇、怎么查”，不把内容塞进提示词（ADR-0044）。
+  if (Number.isInteger(source.manualTopics) && source.manualTopics > 0) {
+    lines.push(`手册主题：${source.manualTopics} 个（help.list 可查；help.get 读具体主题）`)
+  }
 
   const toolStatus = source.toolStatus
   if (toolStatus !== null && typeof toolStatus === 'object' && Array.isArray(toolStatus.issues)) {
