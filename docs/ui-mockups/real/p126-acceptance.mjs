@@ -273,7 +273,9 @@ try {
   expect(listed.some((tool) => tool.name === 'struct.rotate_members'), '工具表包含 struct.rotate_members')
   expect(listed.some((tool) => tool.name === 'struct.copy_members'), '工具表包含 struct.copy_members')
   expect(listed.some((tool) => tool.name === 'struct.array_members'), '工具表包含 struct.array_members')
-  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 26, '工具表有 26 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
+  // P6.6 起多 struct.add_span_point_load（26 → 27）。这行钉的是"新增工具必须
+  // 同步手册与验收"，改工具表时两处一起改。
+  expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 27, '工具表有 27 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
 
   const listCall = await api('api/tools/call', {
     method: 'POST',
