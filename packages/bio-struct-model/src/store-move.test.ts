@@ -17,6 +17,7 @@ import { test } from 'node:test'
 import { newGuid } from '@zhuoju36/bio-core'
 import { CONVENTIONS, FORMAT_VERSION } from '@zhuoju36/bio-struct-analysis'
 import type { DocumentLink, DocumentRigidLink, ProjectDocument, SectionDef } from '@zhuoju36/bio-struct-analysis'
+import type { StructMember } from './model.ts'
 
 import { StructModelStore } from './store.ts'
 
@@ -333,4 +334,57 @@ test('translateMembers：子集平移让刚性连接锚点悬空 → 整条拒�
   assert.match(rejected, /rigid-link-anchor-missing|刚性连接/)
   assert.equal(store.commands.size, stepsBefore, '拒绝的平移不占撤销步')
   assert.deepEqual(store.snapshot(), before)
+})
+
+test('translateMembers：体块省略 points 时只平移 vertices，不写出 points:undefined', () => {
+  const solidDocument: ProjectDocument = {
+    formatVersion: FORMAT_VERSION,
+    guid: newGuid(),
+    name: '体块平移',
+    units: 'SI',
+    conventions: CONVENTIONS,
+    specializations: [],
+    codes: [],
+    nextId: 6,
+    members: [
+      // 文档契约允许体块省略 points（几何来源是 vertices），但 `DocumentMember`
+      // 的类型历史上把 points 标成必填；这里构造的是**运行时合法**的省略形状，
+      // 断言只为让测试能表达"省略 points 的体块"。
+      {
+        id: 1,
+        kind: 'solid',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        vertices: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [1, 1, 0],
+          [0, 1, 0],
+          [0, 0, 1],
+          [1, 0, 1],
+          [1, 1, 1],
+          [0, 1, 1],
+        ],
+      } as unknown as StructMember,
+    ],
+    sections: [SECTION],
+    materials: [C30],
+    groups: [],
+    supports: [],
+    patterns: [],
+    loadCases: [],
+    loadCombinations: [],
+    analysisConfig: {
+      discretization: {},
+      assumptions: { rigidDiaphragm: false, planeSection: true, slabInplaneStiffness: false },
+    },
+  }
+  const store = StructModelStore.from(solidDocument)
+  const counts = store.translateMembers({ delta: [0, 0, 1] })
+  assert.deepEqual(counts, { members: 1, points: 8, links: 0, rigidLinks: 0, isolatedNodes: 0 })
+  const member = store.get(1)
+  assert.ok(member)
+  assert.equal(Object.hasOwn(member, 'points'), false, '省略的 points 不能被写成 undefined')
+  assert.deepEqual(member.vertices?.[0], [0, 0, 1])
+  assert.deepEqual(member.vertices?.[7], [0, 1, 2])
 })

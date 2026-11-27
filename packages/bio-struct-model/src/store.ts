@@ -1178,7 +1178,9 @@ function translateMemberGeometry(
   return {
     member: {
       ...member,
-      points: nextPoints as readonly Point3[],
+      // 体块的 `points` 可省略（几何来源是 vertices）：不能把省略写成
+      // `points: undefined`，否则快照 / 存盘会多出一个键（与 from(snapshot) 往返不一致）。
+      ...(Array.isArray(member.points) ? { points: nextPoints as readonly Point3[] } : {}),
       ...(Array.isArray(member.corners) ? corners : {}),
       ...(Array.isArray(member.vertices) ? { vertices: nextVertices } : {}),
     },
