@@ -27,6 +27,11 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   showLabels: false,
   showSupports: false,
   showGrid: true,
+  /**
+   * 「按组着色」开关（P7.3）：默认关。颜色是**显示偏好**，与显示模式同一层，
+   * 因此随其它显示开关一起进本地偏好；文档里的组颜色才进文档。
+   */
+  colorByGroup: false,
   /** 鼠标交互习惯：Rhino（左键框选、右键拖旋转）为默认。 */
   pointerProfile: DEFAULT_POINTER_PROFILE,
   /**
@@ -38,7 +43,14 @@ export const DEFAULT_DISPLAY_SETTINGS = Object.freeze({
   scale: 1,
 })
 
-const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 'showGrid']
+const BOOLEAN_KEYS = [
+  'showLoads',
+  'showGravity',
+  'showLabels',
+  'showSupports',
+  'showGrid',
+  'colorByGroup',
+]
 
 /**
  * 任意输入 → 合法的显示偏好（不抛异常）。
@@ -48,8 +60,8 @@ const BOOLEAN_KEYS = ['showLoads', 'showGravity', 'showLabels', 'showSupports', 
  * @param {unknown} raw `JSON.parse` 的结果或任意对象
  * @returns {{displayMode:'wire'|'solid', showLoads:boolean, showGravity:boolean,
  *            showLabels:boolean, showSupports:boolean, showGrid:boolean,
- *            pointerProfile:'rhino'|'sap', deformationScaleMode:'auto'|'custom',
- *            scale:number}}
+ *            colorByGroup:boolean, pointerProfile:'rhino'|'sap',
+ *            deformationScaleMode:'auto'|'custom', scale:number}}
  */
 export function normalizeDisplaySettings(raw) {
   const source = raw !== null && typeof raw === 'object' ? raw : {}

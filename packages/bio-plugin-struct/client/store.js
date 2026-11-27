@@ -288,6 +288,13 @@ export const store = {
   showSupports: storedDisplay.showSupports,
   /** 工作平面网格开关；默认开（属于交互反馈，不是模型信息）。 */
   showGrid: storedDisplay.showGrid,
+  /**
+   * 「按组着色」：显式编组颜色（`Group.attributes.color`）决定构件颜色。
+   *
+   * 默认关（用户裁决：默认点线 + 维度色）；只在**原始模型**视图生效——结果
+   * 视图的位移 / 内力 / 应力色阶有自己的语义，叠组色会让颜色含义不可分辨。
+   */
+  colorByGroup: storedDisplay.colorByGroup,
   /** 自重箭头（体积力）开关；默认关，避免画面一上来全是箭头。 */
   showGravity: storedDisplay.showGravity,
   /**
@@ -881,6 +888,15 @@ export const store = {
     this.emit()
   },
 
+  /** 「按组着色」开关（纯视图状态；同一值不 emit，避免重复重建 10 万构件）。 */
+  setColorByGroup(value) {
+    const next = Boolean(value)
+    if (this.colorByGroup === next) return
+    this.colorByGroup = next
+    this.persistDisplay()
+    this.emit()
+  },
+
   /**
    * 切换鼠标交互 profile（Rhino / SAP 习惯）。
    *
@@ -904,6 +920,7 @@ export const store = {
       showLabels: this.showLabels,
       showSupports: this.showSupports,
       showGrid: this.showGrid,
+      colorByGroup: this.colorByGroup,
       pointerProfile: this.pointerProfile,
       deformationScaleMode: this.deformationScaleMode,
       scale: this.scale,
