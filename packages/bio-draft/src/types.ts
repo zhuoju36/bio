@@ -13,22 +13,64 @@
  *     "这些线怎么变成梁柱"是**专业插件**的规则，不是本契约的事。
  */
 
-/** 图元种类。最小实现只覆盖这几种。 */
-export type EntityKind = 'line' | 'circle' | 'arc' | 'polyline' | 'point' | 'text' | 'other'
+/**
+ * 图元种类的**运行时清单**（与 {@link EntityKind} 同一份事实）。
+ *
+ * 存在的理由：后端返回的 `kind` 是文件里的字符串，契约侧需要一个"认识哪些值"的
+ * 判断（不认识 → `other`）。类型与清单分开写必然漂移，所以类型由清单推导。
+ */
+export const DRAFT_ENTITY_KINDS = [
+  'line',
+  'circle',
+  'arc',
+  'polyline',
+  'point',
+  'text',
+  'polyline3d',
+  'face3d',
+  'hatch',
+  'other',
+] as const
+
+/**
+ * 图元种类。
+ *
+ * P6.2 新增三种**面来源**（`polyline3d` / `face3d` / `hatch`，见
+ * `docs/adr/0038-surface-triangulation.md`）：它们没有二维 `points`，
+ * 几何在 {@link DraftEntity.points3d} / {@link DraftEntity.loops} 上。
+ *
+ * > 新值是**新增枚举**，不是"改旧值的含义"：按 `kind` 分支的旧代码必须给
+ * > 未知（或本次不处理的）kind 一个兜底分支，旧六种 kind 的 `points` 布局不变。
+ */
+export type EntityKind = (typeof DRAFT_ENTITY_KINDS)[number]
+
+/**
+ * HATCH 的一条边界环（图纸单位）：每个点是 `[x, y, z]`，**首尾不重复**。
+ *
+ * 环就是文件里的顺序，契约**不区分外环 / 岛**：需要内外判断时由调用方按
+ * 面积或"点在多边形内"自行判定（ADR-0038：P6.2 只取第一环）。
+ */
+export type DraftLoop = readonly (readonly [number, number, number])[]
 
 /**
  * 一个图元的扁平表示。
  *
- * `points` 的语义随 `kind` 变化：
+ * `points` 的语义随 `kind` 变化（**旧六种 kind 的布局与语义完全不变**）：
  *
- * | kind | points |
- * |---|---|
- * | `line` | `[x0, y0, x1, y1]` |
- * | `circle` | `[cx, cy, r]` |
- * | `arc` | `[cx, cy, r, startAngle, endAngle]`（弧度） |
- * | `polyline` | `[x0, y0, x1, y1, …]`（顶点；弧段信息见下） |
- * | `point` / `text` | `[x, y]` |
- * | `other` | 空 |
+ * | kind | points | 新增可选字段 |
+ * |---|---|---|
+ * | `line` | `[x0, y0, x1, y1]` | `points3d`（真实 Z） |
+ * | `circle` | `[cx, cy, r]` | `elevation`、`normal` |
+ * | `arc` | `[cx, cy, r, startAngle, endAngle]`（弧度） | `elevation`、`normal` |
+ * | `polyline` | `[x0, y0, x1, y1, …]`（顶点） | `points3d`、`elevation`、`closed`、`bulges` |
+ * | `point` / `text` | `[x, y]` | `points3d`（仅 `point`） |
+ * | `polyline3d` | **空** | `points3d`、`closed` |
+ * | `face3d` | **空** | `points3d`（3 或 4 个顶点） |
+ * | `hatch` | **空** | `loops`、`arcApprox` |
+ * | `other` | 空 | — |
+ *
+ * 所有新增字段都是**可选**的：不认识它们的旧调用方直接忽略即可，行为与升级前
+ * 一致（draft-rs 的兼容性原则）。
  */
 export interface DraftEntity {
   readonly kind: EntityKind
@@ -40,6 +82,34 @@ export interface DraftEntity {
   readonly points: readonly number[]
   /** 文字内容（仅 `text`）。 */
   readonly text?: string
+  /**
+   * 扁平三维坐标 `[x0, y0, z0, …]`（图纸单位）。
+   *
+   * 有真实 Z 的图元（三维图）用它；二维图纸里全 0，此时数值与 `points` 一致。
+   * `line` / `point` / `polyline` / `polyline3d` / `face3d` 可能出现。
+   */
+  readonly points3d?: readonly number[]
+  /**
+   * HATCH 的边界环（仅 `hatch`），按**文件顺序**排列，含 islands。
+   *
+   * 每个环是 `[x, y, z]` 的序列，**首尾不重复**（闭合性由首尾隐含）。
+   * 契约不判定外环 / 岛——P6.2 只取第一环，多环整图元跳过（带洞区域归 P6.3）。
+   */
+  readonly loops?: readonly DraftLoop[]
+  /** 多段线是否闭合（`polyline` / `polyline3d`；恒写，不靠调用方推断）。 */
+  readonly closed?: boolean
+  /** OCS 平面的 Z（`circle` / `arc` 的圆心 z、`polyline` 的标高）。 */
+  readonly elevation?: number
+  /** 每个顶点的 bulge（仅 `polyline`）；全 0 时省略。 */
+  readonly bulges?: readonly number[]
+  /** 挤出方向（`circle` / `arc`）；缺省 `(0,0,1)` 时省略。 */
+  readonly normal?: readonly [number, number, number]
+  /**
+   * HATCH 边界里含有非直线段（弧 / 椭圆 / bulge / 样条），已按弦或拟合点离散。
+   *
+   * 它只表示"这里的坐标是近似"，**不**表示离散精度可调：弦步长固定 10°。
+   */
+  readonly arcApprox?: true
 }
 
 /** 二维包围盒。 */
@@ -80,6 +150,15 @@ export interface DraftDocument {
    * 而实际上少了东西。这与导入 IFC 时报告 `dropped` 是同一条原则。
    */
   readonly skipped: number
+  /**
+   * 图纸的**长度单位**（DXF `$INSUNITS`，原始枚举值）。
+   *
+   * 只在文件真的写了该变量且不为 0（"无单位"）时出现——0 与缺失同义，
+   * 因为"无单位"必须由用户显式选，不能猜（ADR-0038）。
+   * 6 = m、4 = mm、5 = cm、1 = in、2 = ft……完整映射由导入规则负责，
+   * **契约不做映射**：它只如实转达文件里的数。
+   */
+  readonly insunits?: number
   /** 按条件取图元。 */
   entities(query?: DraftQuery): readonly DraftEntity[]
 }

@@ -13,7 +13,7 @@ PASS 预览：吸附 2 对（0.5 mm / 0.2 mm 的端点）：2
 PASS 预览：去重 2 段（完全重复线 + 吸附后重复线）：2
 PASS 预览：跳过 2 个图元（点 + 文字）：2
 PASS 预览：最大弦高误差 = r(1−cos(π/16)) ≈ 0.009607 m：0.009607359798384785
-PASS 按层：BEAM 7 图元 → 4 框架：{"name":"BEAM","entities":7,"kinds":{"line":6,"point":1},"target":"frame","frames":4,"links":0,"skipped":1,"duplicates":2}
+PASS 按层：BEAM 7 图元 → 4 框架：{"name":"BEAM","entities":7,"kinds":{"line":6,"point":1},"target":"frame","frames":4,"links":0,"faces":0,"triangles":0,"quads":0,"triangulated":0,"skipped":1,"duplicates":2}
 PASS 按层：BEAM 去重 2 段
 PASS 按层：COLUMN 2 框架
 PASS 按层：CIRCLE 1 圆 → 16 框架
@@ -21,8 +21,8 @@ PASS 按层：POLY 闭合多段线 → 4 框架（含闭合段）
 PASS 按层：LINK 1 连接
 PASS 按层：TEXT 显式忽略并计跳过
 PASS skipped 分类含 kind-unsupported / layer-ignored：kind-unsupported,layer-ignored
-PASS skipped 明细带图层、原始类型与可操作原因：{"code":"kind-unsupported","count":1,"layers":["BEAM"],"rawTypes":["POINT"],"reason":"图层「BEAM」的目标是框架，但 POINT 图元不产生构件：P6.1 只把 LINE / LWPOLYLINE / ARC / CIRCLE 转成框架（或连接），POINT / TEXT 及其它图元不参与。"}
-PASS notes 说明 P6.1 不含真实 Z
+PASS skipped 明细带图层、原始类型与可操作原因：{"code":"kind-unsupported","count":1,"layers":["BEAM"],"rawTypes":["POINT"],"reason":"图层「BEAM」的目标是框架，但 POINT 图元不产生构件：只有 LINE / LWPOLYLINE / POLYLINE3D / ARC / CIRCLE 能转成框架（或连接），POINT / TEXT / 3DFACE / HATCH 及其它图元不参与。要把 3DFACE / HATCH / 闭合多段线导成面，请把图层目标改成「面」。"}
+PASS notes 说明标高来源（真实 Z / 图层 zOffset）
 PASS preview 只算不写（文档仍 4 构件、0 连接）：4/0
 PASS 坏 base64 → 400 dxf-file-base64-invalid：400
 PASS 超过 20 MB → 413：413
@@ -51,7 +51,7 @@ PASS 对话框预览：吸附 2 对
 PASS 对话框预览：重复 2
 PASS 对话框预览：skipped 分类可见
 PASS 对话框预览：显示最大弦高误差
-PASS 对话框预览：显示 P6.1 范围说明
+PASS 对话框预览：显示标高来源（真实 Z / zOffset）说明
 PASS 预览后「确认导入」可用
 截图 p111-02-dxf-preview-report.png
 PASS 浏览器确认导入后：4 + 26 = 30 构件：30
@@ -78,7 +78,7 @@ PASS 撤销后模型树没有连接（约束组为空）
 PASS 撤销后模型树不再有导入构件
 截图 p111-04-after-undo.png
 PASS 第二次 apply 200：200
-PASS 第二次导入：6 框架 + 1 连接（圆/多段线/文字按忽略跳过）：{"frames":6,"links":1,"membersBefore":4,"membersAfter":10,"linksBefore":0,"linksAfter":1,"memberIds":[12,13,14,15,16,17],"linkIds":[18]}
+PASS 第二次导入：6 框架 + 1 连接（圆/多段线/文字按忽略跳过）：{"frames":6,"links":1,"faces":0,"triangles":0,"quads":0,"membersBefore":4,"membersAfter":10,"linksBefore":0,"linksAfter":1,"memberIds":[12,13,14,15,16,17],"linkIds":[18],"faceIds":[]}
 PASS 第二次导入：跳过 4 个图元（1 圆 + 1 多段线 + 1 文字 + 1 点）：4
 PASS 第二次导入后 10 构件 + 1 连接
 PASS 第二次导入的构件按名字可定位
@@ -107,17 +107,17 @@ PASS 页面无意外 4xx/5xx
 bio 最小 UI 已启动: http://127.0.0.1:5189
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 42 ms（cpu 45 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 9 ms）
-[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 2 ms）
-[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 3 ms）
-[bio-demo] /api/state 构建 #5 workspace=portal-frame 5 ms（cpu 6 ms）
-[bio-demo] /api/state 构建 #6 workspace=portal-frame 9 ms（cpu 12 ms）
-[bio-demo] /api/state 构建 #7 workspace=portal-frame 2 ms（cpu 2 ms）
-[bio-demo] /api/state 构建 #8 workspace=portal-frame 2 ms（cpu 4 ms）
-[bio-demo] /api/state 构建 #9 workspace=portal-frame 4 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 28 ms（cpu 31 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 8 ms）
+[bio-demo] /api/state 构建 #3 workspace=portal-frame 2 ms（cpu 7 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #5 workspace=portal-frame 7 ms（cpu 7 ms）
+[bio-demo] /api/state 构建 #6 workspace=portal-frame 6 ms（cpu 8 ms）
+[bio-demo] /api/state 构建 #7 workspace=portal-frame 3 ms（cpu 3 ms）
+[bio-demo] /api/state 构建 #8 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #9 workspace=portal-frame 8 ms（cpu 5 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p111-dxf-nomodule-workspace；配置 /tmp/p111-dxf-nomodule-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5190
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 51 ms（cpu 55 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 27 ms（cpu 31 ms）

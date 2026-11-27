@@ -679,6 +679,31 @@ export interface FemrsModel {
     density?: number,
   ): void
   /**
+   * 添加**三角壳单元 `shell3`**（CST 膜 + DKT 弯曲 + 钻孔，3 结点 × 6 自由度；P6.2）。
+   *
+   * 内核入口 `addShell3(id, nodes[3], e, nu, thickness)`
+   * （femrs `crates/fem-wasm/src/lib.rs` → `Shell3::new`）。
+   *
+   * ## 与 {@link addShell4} 的签名差异就是能力差异
+   *
+   * | 参数 | `addShell4` | `addShell3` |
+   * |---|---|---|
+   * | `density` | ✅（自重 / 质量） | ❌ 没有该参数 ⇒ **自重与质量恒为 0** |
+   * | `pressure` | ✅（法向压力） | ❌ 没有该参数 ⇒ **面荷载无入口** |
+   * | `setShellMembraneLoad` | ✅ | ❌ trait 默认实现报 `NOT_IMPLEMENTED` |
+   * | 共旋 / 几何刚度 / 温度 | ✅ / ✅ / ✅ | ❌ 都没有实现 |
+   *
+   * 结点按 1→2→3 顺序（与文档 `corners` 一致）；局部系由内核 `Shell3::local_frame`
+   * 定，端力是**全局 18 分量**（3 结点 × 6，`local_end_forces` 默认实现）。
+   */
+  addShell3(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+  ): void
+  /**
    * 加一个 4 节点壳单元（节点按 1→2→3→4 周边顺序）。
    *
    * - `thickness`：壳厚（米）；

@@ -32,7 +32,7 @@ function line(layer: string, points: readonly number[], rawType = 'LINE'): Draft
   return { kind: 'line', rawType, layer, points }
 }
 
-const BEAM: DxfImportRules = { units: 'mm', layers: { BEAM: { target: 'frame', z: 0 } } }
+const BEAM: DxfImportRules = { units: 'mm', layers: { BEAM: { target: 'frame', zOffset: 0 } } }
 
 function assertClose(actual: number, expected: number, tolerance = 1e-12, label = ''): void {
   assert.ok(
@@ -64,7 +64,7 @@ test('单位换算：五种图纸单位都按各自比例缩放到米', async ()
   for (const [units, metres] of Object.entries(expected) as [keyof typeof expected, number][]) {
     const plan = planDxfImport(document, {
       units,
-      layers: { BEAM: { target: 'frame', z: 4 } },
+      layers: { BEAM: { target: 'frame', zOffset: 4 } },
     })
     assert.equal(plan.frames.length, 1, `${units}：应有 1 根框架`)
     const [from, to] = plan.frames[0]!.points
@@ -97,7 +97,22 @@ test('单位：未知单位 / 负容差 / 段数越界都是可读错误', async
     () => bad({ units: 'mm', arcSegments: 2.5, layers: {} }),
     /整圆离散段数/,
   )
-  assert.throws(() => bad({}), /图层映射表/)
+  // P6.2：没有 units 时按图纸 `$INSUNITS` 预填；内存图纸没有该变量 → 不猜，
+  // 要求显式给单位（猜错会让整张图差 1000 倍且不报错）。
+  assert.throws(
+    () => bad({ layers: {} }),
+    (error: unknown) =>
+      error instanceof DxfRulesError && error.code === 'dxf-units-required',
+    '缺单位且图纸无 $INSUNITS 应报 dxf-units-required',
+  )
+  assert.throws(() => bad({ units: 'mm' }), /图层映射表/)
+  // P6.1 的 `z` 已改名 `zOffset`：不静默当成偏移（`z: 4` 的语义说不清）。
+  assert.throws(
+    () => bad({ units: 'mm', layers: { BEAM: { target: 'frame', z: 4 } } }),
+    (error: unknown) =>
+      error instanceof DxfRulesError && error.code === 'dxf-layer-z-renamed',
+    '旧字段 z 应报 dxf-layer-z-renamed',
+  )
 })
 
 /* ───────────────────────────── 多段线 ───────────────────────────── */
@@ -290,9 +305,9 @@ test('吸附：跨图层同标高合并、不同标高不合并', async () => {
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      A: { target: 'frame', z: 0 },
-      B: { target: 'frame', z: 0 },
-      C: { target: 'frame', z: 4 },
+      A: { target: 'frame', zOffset: 0 },
+      B: { target: 'frame', zOffset: 0 },
+      C: { target: 'frame', zOffset: 4 },
     },
   }
   const document = await drawingOf([
@@ -328,8 +343,8 @@ test('去重：不同图层 / 不同目标不算重复', async () => {
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', z: 0 },
-      COLUMN: { target: 'frame', z: 0 },
+      BEAM: { target: 'frame', zOffset: 0 },
+      COLUMN: { target: 'frame', zOffset: 0 },
     },
   }
   const document = await drawingOf([
@@ -357,8 +372,8 @@ test('同层冲突：大小写不同的同名图层同时声明 frame 与 link �
   const rules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', z: 0, sectionId: 7, materialId: 8 },
-      beam: { target: 'link', z: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: 7, materialId: 8 },
+      beam: { target: 'link', zOffset: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
     },
   } as unknown as DxfImportRules
   const document = await drawingOf([line('Beam', [0, 0, 1000, 0])])
@@ -377,8 +392,8 @@ test('图层：未列出的层忽略（layer-not-mapped），显式 ignore 用 l
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', z: 0 },
-      TEXT: { target: 'ignore', z: 0 },
+      BEAM: { target: 'frame', zOffset: 0 },
+      TEXT: { target: 'ignore', zOffset: 0 },
     },
   }
   const document = await drawingOf([
@@ -424,8 +439,8 @@ test('图元种类：POINT / TEXT / other 在映射图层上跳过并分类', as
       ['HATCH', 'kind-unsupported'],
     ],
   )
-  // 面 / 样条 / 块不在 P6.1：note 要点明。
-  assert.ok(plan.notes.some((note) => note.includes('HATCH') && note.includes('P6.2')))
+  // 样条 / 块 / REGION 不在 P6.2：note 要点明归 P6.3。
+  assert.ok(plan.notes.some((note) => note.includes('HATCH') && note.includes('P6.3')))
 })
 
 test('属性：不给截面 / 材料就留空并记 note（不编属性）', async () => {
@@ -444,8 +459,8 @@ test('属性：给了引用就原样带出（框架与连接）', async () => {
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', z: 4, sectionId: 11, materialId: 12 },
-      SPRING: { target: 'link', z: 4, stiffness: [0, 0, 1e6, 0, 0, 0], sectionId: 13, materialId: 12 },
+      BEAM: { target: 'frame', zOffset: 4, sectionId: 11, materialId: 12 },
+      SPRING: { target: 'link', zOffset: 4, stiffness: [0, 0, 1e6, 0, 0, 0], sectionId: 13, materialId: 12 },
     },
   }
   const document = await drawingOf([
@@ -465,7 +480,7 @@ test('属性：给了引用就原样带出（框架与连接）', async () => {
 test('连接：缺刚度是**明确错误**（不静默 0）', async () => {
   const document = await drawingOf([line('SPRING', [0, 0, 1000, 0])])
   assert.throws(
-    () => planDxfImport(document, { units: 'mm', layers: { SPRING: { target: 'link', z: 0 } } }),
+    () => planDxfImport(document, { units: 'mm', layers: { SPRING: { target: 'link', zOffset: 0 } } }),
     (error: unknown) =>
       error instanceof DxfRulesError &&
       error.code === 'dxf-stiffness-missing' &&
@@ -476,28 +491,29 @@ test('连接：缺刚度是**明确错误**（不静默 0）', async () => {
     () =>
       planDxfImport(document, {
         units: 'mm',
-        layers: { SPRING: { target: 'link', z: 0, stiffness: [0, 0, 0, 0, 0, 0] } },
+        layers: { SPRING: { target: 'link', zOffset: 0, stiffness: [0, 0, 0, 0, 0, 0] } },
       }),
     (error: unknown) => error instanceof DxfRulesError && error.code === 'dxf-stiffness-all-zero',
   )
 })
 
-test('规则校验：缺标高 / 非正截面 id / 框架带刚度都可读报错', async () => {
+test('规则校验：非有限 zOffset / 非正截面 id / 框架带刚度都可读报错', async () => {
   const document = await drawingOf([line('BEAM', [0, 0, 1000, 0])])
+  // zOffset 可省略（缺省 0）——P6.2 起它不是必填；但给了就必须是有限数。
+  assert.equal(planDxfImport(document, { units: 'mm', layers: { BEAM: { target: 'frame' } } }).frames.length, 1)
   assert.throws(
-    // 故意缺 z：运行时不可信的规则才可能长这样，用 unknown 绕过类型检查。
     () =>
       planDxfImport(document, {
         units: 'mm',
-        layers: { BEAM: { target: 'frame' } },
-      } as unknown as DxfImportRules),
+        layers: { BEAM: { target: 'frame', zOffset: Number.NaN } },
+      }),
     (error: unknown) => error instanceof DxfRulesError && error.code === 'dxf-layer-z-invalid',
   )
   assert.throws(
     () =>
       planDxfImport(document, {
         units: 'mm',
-        layers: { BEAM: { target: 'frame', z: 0, sectionId: 0 } },
+        layers: { BEAM: { target: 'frame', zOffset: 0, sectionId: 0 } },
       }),
     /正整数/,
   )
@@ -505,7 +521,7 @@ test('规则校验：缺标高 / 非正截面 id / 框架带刚度都可读报�
     () =>
       planDxfImport(document, {
         units: 'mm',
-        layers: { BEAM: { target: 'frame', z: 0, stiffness: [1, 0, 0, 0, 0, 0] } },
+        layers: { BEAM: { target: 'frame', zOffset: 0, stiffness: [1, 0, 0, 0, 0, 0] } },
       }),
     /刚度只对 target="link" 有效/,
   )
@@ -519,9 +535,9 @@ test('报告计数：图元 / 构件 / 连接 / 跳过 / 吸附 / 去重 / 弦�
     snapTolerance: 0.001,
     arcSegments: 8,
     layers: {
-      BEAM: { target: 'frame', z: 0, sectionId: 1, materialId: 2 },
-      SPRING: { target: 'link', z: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
-      TEXT: { target: 'ignore', z: 0 },
+      BEAM: { target: 'frame', zOffset: 0, sectionId: 1, materialId: 2 },
+      SPRING: { target: 'link', zOffset: 0, stiffness: [0, 0, 1e6, 0, 0, 0] },
+      TEXT: { target: 'ignore', zOffset: 0 },
     },
   }
   const document = await drawingOf([
@@ -562,8 +578,8 @@ test('确定性：同一份图纸两次计划逐位相同（含 JSON 序列化�
   const rules: DxfImportRules = {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', z: 3.5, sectionId: 1 },
-      SPRING: { target: 'link', z: 3.5, stiffness: [1e6, 0, 0, 0, 0, 0] },
+      BEAM: { target: 'frame', zOffset: 3.5, sectionId: 1 },
+      SPRING: { target: 'link', zOffset: 3.5, stiffness: [1e6, 0, 0, 0, 0, 0] },
     },
   }
   const entities: DraftEntity[] = [
@@ -589,15 +605,15 @@ test('确定性：图层规则键的书写顺序不影响结果', async () => {
   const left = planDxfImport(await drawingOf(entities), {
     units: 'mm',
     layers: {
-      BEAM: { target: 'frame', z: 0 },
-      COLUMN: { target: 'frame', z: 0 },
+      BEAM: { target: 'frame', zOffset: 0 },
+      COLUMN: { target: 'frame', zOffset: 0 },
     },
   })
   const right = planDxfImport(await drawingOf(entities), {
     units: 'mm',
     layers: {
-      COLUMN: { target: 'frame', z: 0 },
-      BEAM: { target: 'frame', z: 0 },
+      COLUMN: { target: 'frame', zOffset: 0 },
+      BEAM: { target: 'frame', zOffset: 0 },
     },
   })
   assert.equal(JSON.stringify(left), JSON.stringify(right))

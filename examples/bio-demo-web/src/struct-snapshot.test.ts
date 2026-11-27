@@ -321,11 +321,19 @@ test('快照：派生失败原因原样下发（倾斜面 → inclined-surface-r
       if (member.id !== 1) return member
       const corners = member.corners
       assert.ok(corners, 'plate 工作区的面必须有 corners')
+      assert.equal(corners.length, 4, 'plate 工作区的面是四角面')
+      // 断言说明：上面已确认是 4 个角点（`SurfaceCorners` 的 3|4 联合收窄到四角面）。
+      const four = corners as readonly [
+        readonly [number, number, number],
+        readonly [number, number, number],
+        readonly [number, number, number],
+        readonly [number, number, number],
+      ]
       const tilted = [
-        corners[0],
-        corners[1],
-        [corners[2][0], corners[2][1], corners[2][2] + 0.5] as const,
-        corners[3],
+        four[0],
+        four[1],
+        [four[2][0], four[2][1], four[2][2] + 0.5] as const,
+        four[3],
       ] as const
       return {
         ...member,
