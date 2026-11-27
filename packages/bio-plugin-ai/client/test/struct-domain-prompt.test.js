@@ -32,6 +32,13 @@ test('静态提示词：包含术语、对象关系、单位/符号、能力边�
   assert.match(STRUCT_DOMAIN_PROMPT, /inputHash/)
   assert.match(STRUCT_DOMAIN_PROMPT, /计算 ≠ 验算/)
   assert.match(STRUCT_DOMAIN_PROMPT, /动态上下文/)
+  // P7.5+：计划/编组/阶段/自检/汇报边界也要写在领域段里
+  assert.match(STRUCT_DOMAIN_PROMPT, /协作与计划/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /批准前不得执行任何写入/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /编组是\*\*显式集合\*\*/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /施工阶段按组展开时只激活/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /ΣR ≈ ΣF/)
+  assert.match(STRUCT_DOMAIN_PROMPT, /先结论后证据/)
   // 静态段不应该把完整工具清单写死：可用工具只出现在动态上下文里。
   assert.doesNotMatch(STRUCT_DOMAIN_PROMPT, /可用工具（真实名/)
   assert.ok(STRUCT_DOMAIN_PROMPT.length < 6000, `静态段长度 ${STRUCT_DOMAIN_PROMPT.length} 应保持 2k tokens 量级`)
