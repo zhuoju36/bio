@@ -3,7 +3,7 @@
  *
  * 用法（先在本 worktree 起演示服务，端口 5173）：
  *
- *   FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+ *   FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
  *     PORT=5173 BIO_DATA_DIR=/tmp/p73-bio-data node examples/bio-demo-web/server.ts
  *   BIO_DEMO_URL=http://127.0.0.1:5173/ node docs/ui-mockups/real/p73-acceptance.mjs
  *

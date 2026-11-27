@@ -49,9 +49,9 @@ if (ENV_MODULE_PATH !== undefined && !existsSync(ENV_MODULE_PATH)) {
 
 const CANDIDATES = [
   ...(ENV_MODULE_PATH === undefined ? [] : [ENV_MODULE_PATH]),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), 'femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), 'fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ]
 
 /** 真机求解可用的 femrs 模块路径；`undefined` = 未找到（用例跳过）。 */

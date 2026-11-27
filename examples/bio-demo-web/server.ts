@@ -265,9 +265,9 @@ const BIO_STRUCT_ANALYSIS_DIST = join(HERE, '../../packages/bio-struct-analysis/
 
 /** femrs WASM 产物：构建物，不入库，按多个候选路径探测。 */
 const FEMRS_CANDIDATES = [
-  resolve(HERE, '../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ]
 
 for (const [label, path] of [

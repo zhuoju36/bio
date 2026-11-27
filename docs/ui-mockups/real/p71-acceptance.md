@@ -109,7 +109,7 @@ catalog（中英成对，沿用 `workbench.loads.*`），并删除因面板移�
 - 脚本：`docs/ui-mockups/real/p71-acceptance.mjs`
 
 ```
-PORT=5176 FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+PORT=5176 FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts
 node docs/ui-mockups/real/p71-acceptance.mjs
 ```

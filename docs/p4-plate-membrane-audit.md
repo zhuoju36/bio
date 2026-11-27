@@ -21,7 +21,7 @@
 | femrs `feat-p4-plate-membrane` | `66d6db0` | `ShellBehavior` 原型 + 10 条测试（独立 worktree，不合并） |
 
 bio 的 `packages/**` 与 `examples/**` **没有任何改动**；`main` 的 P4
-fail-closed 行为保持不变。femrs 主工作副本（`/home/zhuoju36/software-automation/femrs`）
+fail-closed 行为保持不变。femrs 主工作副本（`/home/zhuoju36/software-automation/fem-rs`）
 未改。
 
 ---

@@ -126,7 +126,7 @@ cd /home/zhuoju36/software-automation/bio-wt/grid
 
 # 2) 起演示服务（端口与脚本一致）
 PORT=5299 \
-FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
 node examples/bio-demo-web/server.ts
 
 # 3) 另一个终端：改前 / 改后分别跑（脚本只切选项卡，不改文档）
