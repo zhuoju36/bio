@@ -44,8 +44,9 @@ import {
   toGatewayResponse,
 } from './src/tool-gateway.ts'
 
-import { caseResultsRequest } from './src/case-results.ts'
-import { clearResultsRequest } from './src/clear-results.ts'
+import { caseResultsSuccess, parseCaseResultsRequest } from './src/case-results.ts'
+import { createResultPersistence } from './src/result-persistence.ts'
+import { resolveResultQuota, resolveResultsRoot } from './src/result-store.ts'
 import { listWorkspaces } from './src/model.ts'
 import {
   BENCH_PRESET_IDS,
@@ -240,6 +241,20 @@ function manualTopicCount(): number {
 const PORT = Number(process.env['PORT'] ?? 5199)
 /** 实例数据目录（ADR-0012 §七：设置是实例数据，不在仓库里）。 */
 const DATA_DIR = process.env['BIO_DATA_DIR'] ?? join(homedir(), '.bio')
+
+/**
+ * 求解结果的**服务端权威**存储（P150）。
+ *
+ * 目录：`BIO_RESULTS_DIR` 优先，否则 `<DATA_DIR>/struct-results`；一个
+ * `<guid>/<inputHash>.bin.gz` 存一份合并后的结果（见 `src/result-store.ts`）。
+ * 这里只创建门面：写/读/GC 的顺序与失败回滚都在 `src/result-persistence.ts`，
+ * 路由只负责"什么时候调用"。
+ */
+const resultPersistence = createResultPersistence({
+  resultsRoot: resolveResultsRoot(DATA_DIR),
+  quota: resolveResultQuota(),
+  warn: (message) => console.warn(`[bio-demo] ${message}`),
+})
 /**
  * 工作区根注册表（服务端权威，持久化在 `DATA_DIR/workspace-roots.json`）。
  *
@@ -2848,6 +2863,12 @@ async function handleRequest(
           documentSession.recordOpen(previous, document, requestedWorkspace)
         },
       })
+      // 打开成功后按**当前派生 hash** 恢复持久化结果（P150）：重启 / 重新打开
+      // 项目后不点求解也能看到上次结果。恢复必须发生在响应之前——客户端随后
+      // 拉 `/api/struct/state` 时工作台里已经有 run。失败只 warning，不破坏打开。
+      if (attempt.ok) {
+        await resultPersistence.restoreForOpen(host.ctx.structAnalysis)
+      }
       // 失败响应已经带 `{ ok: false, error, issues }`，与 solve 的错误风格一致：
       // 错误消息原样透出，不在这里改写成笼统的 500。
       json(response, attempt.ok ? 200 : 400, attempt)
@@ -2898,18 +2919,21 @@ async function handleRequest(
       // 打开会换掉工作台里的文档：与 `/api/struct/open` 一样先留旧文档，
       // 供"替换模型后 Ctrl+Z"恢复（见 `DocumentSession.recordOpen`）。
       const previous = readWorkbenchDocument(host.ctx)
-      respond(
-        response,
-        documentOpenResponse(host.ctx.structAnalysis, body, {
-          // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
-          // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
-          opened: (document) => {
-            documentSession.recordOpen(previous, document, undefined, { clear: true })
-            // 文件页「打开」同样是换模型：释放服务端锁并推送。
-            releaseLockAfterDocumentReplaced()
-          },
-        }),
-      )
+      const opened = documentOpenResponse(host.ctx.structAnalysis, body, {
+        // 文件页"打开"是**换工程**：按任务默认值清空历史，不产生撤销步
+        // （生成替换走 `/api/struct/open`，那条会记一步，见 recordOpen）。
+        opened: (document) => {
+          documentSession.recordOpen(previous, document, undefined, { clear: true })
+          // 文件页「打开」同样是换模型：释放服务端锁并推送。
+          releaseLockAfterDocumentReplaced()
+        },
+      })
+      // 文件页打开与 `/api/struct/open` 同一条恢复契约（P150）：响应前恢复，
+      // 保证随后拉状态的面板能看到结果。
+      if (opened.status === 200) {
+        await resultPersistence.restoreForOpen(host.ctx.structAnalysis)
+      }
+      respond(response, opened)
       return
     }
 
@@ -3937,6 +3961,26 @@ async function handleRequest(
       ) {
         return
       }
+      // 删除工况结果不是文档编辑（ADR-0024 §2 规则 4）：不进历史、不受锁限制；
+      // P150 起它还要与磁盘结果文件保持事务顺序（先删/重写文件，成功后再删
+      // 内存；失败回滚），所以交给结果持久化门面，而不是直接调服务。
+      if (url.pathname === '/api/struct/case-results') {
+        const parsed = parseCaseResultsRequest(payload)
+        if (!parsed.ok) {
+          json(response, 400, { error: parsed.error })
+          return
+        }
+        const attempt = await resultPersistence.deleteCaseResults(
+          host.ctx.structAnalysis,
+          parsed.caseNames,
+        )
+        if (attempt.ok) {
+          json(response, 200, caseResultsSuccess(parsed.caseNames, attempt.run))
+        } else {
+          json(response, attempt.status, { error: attempt.error })
+        }
+        return
+      }
       // 编辑前快照：历史步记的是"操作前的文档"。读失败（未打开文档）时
       // `previous` 为 undefined，编辑函数随后会给出可操作错误，不压撤销点。
       const previous = readWorkbenchDocument(host.ctx)
@@ -3947,13 +3991,8 @@ async function handleRequest(
             ? patternRequest(host.ctx.structAnalysis, payload)
             : url.pathname === '/api/struct/load-cases'
               ? caseRequest(host.ctx.structAnalysis, payload)
-              : url.pathname === '/api/struct/case-results'
-                ? caseResultsRequest(host.ctx.structAnalysis, payload)
-                : combinationRequest(host.ctx.structAnalysis, payload)
-      // 删单条工况结果**不是**文档编辑（ADR-0024 §2 规则 4）：不进历史。
-      if (url.pathname !== '/api/struct/case-results') {
-        recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
-      }
+              : combinationRequest(host.ctx.structAnalysis, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
       if (result.ok) json(response, 200, result)
       else json(response, 400, { error: result.error })
       return
@@ -3988,9 +4027,12 @@ async function handleRequest(
         return
       }
       if (respondSolveInProgress(response, '清空求解结果')) return
-      const attempt = clearResultsRequest(host.ctx.structAnalysis)
+      // P150：清空结果 = 内存 + 磁盘一起删。门面先删当前 inputHash 的持久文件，
+      // 成功后才清内存；删文件失败返回 500 且内存/锁定状态不动（客户端随后
+      // 保持锁定，见 `model-lock.js` 的解锁流程）。
+      const attempt = await resultPersistence.clearResults(host.ctx.structAnalysis)
       if (attempt.ok) json(response, 200, attempt)
-      else json(response, 400, { error: attempt.error })
+      else json(response, attempt.status, { error: attempt.error })
       return
     }
 
@@ -4085,6 +4127,9 @@ async function handleRequest(
         const run = await job.promise
         // 把 worker 的结果登记进主线程的工作台（按 inputHash 校验归属）。
         host.ctx.structAnalysis.adoptRun(run)
+        // P150：求解成功即落盘（服务端权威）。保存失败只 warning，不改变本次
+        // 求解响应——结果仍在内存与响应里，只是重启后不能恢复。
+        await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run)
         const solved = solveResponseOf(prepared, run)
         // 求解响应可能很大（网架 8.8 MB）；只在这里做传输压缩，其它端点
         // 仍走 `json()`——压缩只影响字节，解压后就是同一个 JSON。
@@ -4517,6 +4562,17 @@ const server = createServer(async (request, response) => {
 
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`bio 最小 UI 已启动: http://127.0.0.1:${PORT}`)
+  console.log(`求解结果目录: ${resolveResultsRoot(DATA_DIR)}`)
+  // 启动时按配额清一次旧结果（每 guid 保留 N 个 inputHash、全局字节上限）。
+  // 异步执行：GC 失败不该阻塞监听，也不该让服务起不来（失败在门面里 warning）。
+  void resultPersistence.prune().then((report) => {
+    if (report.deleted.length > 0) {
+      console.log(
+        `结果缓存 GC：删除 ${report.deleted.length} 个旧文件，` +
+          `释放 ${report.freedBytes} 字节，保留 ${report.keptHashes} 个。`,
+      )
+    }
+  })
   console.log(
     `profile: ${profile.id}（${profile.name}）；来源 ${startup.source}` +
       '（BIO_PROFILE > DATA_DIR/active-profile.json > struct）',
