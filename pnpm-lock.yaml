@@ -59,6 +59,9 @@ importers:
       '@zhuoju36/bio-settings':
         specifier: workspace:*
         version: link:../../packages/bio-settings
+      '@zhuoju36/bio-solid':
+        specifier: workspace:*
+        version: link:../../packages/bio-solid
       '@zhuoju36/bio-struct-analysis':
         specifier: workspace:*
         version: link:../../packages/bio-struct-analysis
@@ -71,6 +74,9 @@ importers:
       '@zhuoju36/bio-struct-solver-femrs':
         specifier: workspace:*
         version: link:../../packages/bio-struct-solver-femrs
+      opencascade.js:
+        specifier: 1.1.1
+        version: 1.1.1
       three:
         specifier: ^0.187.0
         version: 0.187.0
@@ -309,6 +315,8 @@ importers:
         specifier: workspace:*
         version: link:../bio-core
 
+  packages/bio-solid: {}
+
   packages/bio-struct-analysis:
     dependencies:
       '@zhuoju36/bio-core':
@@ -456,6 +464,9 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
+  opencascade.js@1.1.1:
+    resolution: {integrity: sha512-lw6/vOl86+CkJ8d3V01mlbGAC0A49gc1HbwGcqGeKjk5SGRLiF15jyUuA8aYEvizcPNTu4Ta4A+Ut2DJgsa7AQ==}
+
   picocolors@1.1.1:
     resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
 
@@ -564,6 +575,8 @@ snapshots:
   cosmokit@1.8.1: {}
 
   js-tokens@4.0.0: {}
+
+  opencascade.js@1.1.1: {}
 
   picocolors@1.1.1: {}
 
