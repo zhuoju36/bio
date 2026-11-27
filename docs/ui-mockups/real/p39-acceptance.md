@@ -67,7 +67,7 @@ cd /home/zhuoju36/software-automation/bio-wt/linkui
 
 # 2) 起演示服务（全新进程；端口与脚本一致）
 PORT=5299 \
-FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
 node examples/bio-demo-web/server.ts
 
 # 3) 另一个终端：跑验收（截图 + 日志写在 docs/ui-mockups/real/）

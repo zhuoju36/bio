@@ -102,7 +102,7 @@
 ```bash
 # 1) 本分支代码起演示（5499；5199/5299 上可能有别的 worktree 的服务）
 cd /home/zhuoju36/software-automation/bio-wt/b2
-FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   PORT=5499 node examples/bio-demo-web/server.ts
 
 # 2) 另一个终端

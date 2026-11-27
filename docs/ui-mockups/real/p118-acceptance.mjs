@@ -52,7 +52,7 @@ const CHROME =
   process.env.CHROME_PATH ??
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
 const DRAFT_MODULE = '/home/zhuoju36/software-automation/draft-rs/pkg/draft_io.js'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p118-surface-data'
 const WORKSPACE_DIR = '/tmp/p118-surface-workspace'
 const LOG_PATH = resolve(HERE, 'p118-verify-log.txt')
