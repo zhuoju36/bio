@@ -288,6 +288,81 @@ test('版本门：v3 / v99 显式拒绝；v6 幂等且不重复加 issue', () =>
   assert.deepEqual(again.document, document)
 })
 
+test('v5 → v6：混合 sections 按用途拆两数组，id / nextId / sectionId 都不改', () => {
+  const v5 = {
+    ...baseV4(),
+    formatVersion: 5,
+    // v5 里构件已是 frame/surface；sections 是单一数组，含显式 surface 与纯框架。
+    members: [
+      { id: 1, kind: 'frame', sectionId: 1, materialId: 1, points: [[0, 0, 0], [0, 0, 3]] },
+      {
+        id: 2,
+        kind: 'surface',
+        sectionId: 2,
+        materialId: 1,
+        points: [[3, 0, 0], [4, 1, 0]],
+        corners: [[3, 0, 0], [4, 0, 0], [4, 1, 0], [3, 1, 0]],
+      },
+    ],
+    sections: [
+      { id: 1, name: '柱 400×400', shape: 'rect', params: { b: 0.4, h: 0.4 } },
+      { id: 2, name: '板 t=200', shape: 'rect', params: { thickness: 0.2 } },
+    ],
+  }
+  const migrated = migrateProjectDocument(v5)
+  assert.equal(migrated.from, 5)
+  const document = migrated.document
+  assert.equal('sections' in document, false, '写出时删除旧 sections')
+  assert.deepEqual(
+    document.frameSections.map((section) => section.id),
+    [1],
+    '框架截面进 frameSections、id 原样保留',
+  )
+  assert.deepEqual(
+    document.surfaceSections.map((section) => section.id),
+    [2],
+    '面截面进 surfaceSections、id 原样保留',
+  )
+  assert.deepEqual(document.surfaceSections[0]?.params, { thickness: 0.2 })
+  assert.equal('shape' in (document.surfaceSections[0] ?? {}), false, '面截面丢弃形状')
+  assert.equal(document.nextId, v5.nextId, 'nextId 不变')
+  assert.deepEqual(
+    document.members.map((member) => member.sectionId),
+    [1, 2],
+    '构件 sectionId 不重写',
+  )
+  assert.ok(
+    migrated.issues.some((issue) => issue.code === 'document-migrated'),
+    '迁移汇总可见',
+  )
+})
+
+test('v5 → v6：同一条截面两用 → section-kind-mixed-use（error，留在框架集合）', () => {
+  const v5 = {
+    ...baseV4(),
+    formatVersion: 5,
+    members: [
+      { id: 1, kind: 'frame', sectionId: 1, materialId: 1, points: [[0, 0, 0], [0, 0, 3]] },
+      {
+        id: 2,
+        kind: 'surface',
+        sectionId: 1,
+        materialId: 1,
+        points: [[3, 0, 0], [4, 1, 0]],
+        corners: [[3, 0, 0], [4, 0, 0], [4, 1, 0], [3, 1, 0]],
+      },
+    ],
+    sections: [{ id: 1, name: '两用截面', shape: 'rect', params: { b: 0.4, h: 0.4 } }],
+  }
+  const migrated = migrateProjectDocument(v5)
+  assert.deepEqual(migrated.document.frameSections.map((section) => section.id), [1])
+  assert.deepEqual(migrated.document.surfaceSections, [])
+  const mixed = migrated.issues.find((issue) => issue.code === 'section-kind-mixed-use')
+  assert.ok(mixed, '必须报 section-kind-mixed-use')
+  assert.equal(mixed.severity, 'error')
+  assert.match(mixed.message, /surface-section-missing/)
+})
+
 test('写出即新 kind：迁移后 JSON 不出现任何旧 kind', () => {
   const { document } = migrateProjectDocument(baseV4())
   const json = JSON.stringify(document)
