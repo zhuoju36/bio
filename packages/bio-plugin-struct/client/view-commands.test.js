@@ -722,6 +722,7 @@ const RESULT_VIEW_COMMANDS = [
   ['struct.result.axial', 'axial', '轴力 N'],
   ['struct.result.torsion', 'torsion', '扭矩 T'],
   ['struct.result.stress', 'stress', '应力'],
+  ['struct.result.frame-stress', 'frameStress', '框架应力'],
 ]
 
 /** 结果命令的 store 替身：记录 `setResultView` 的枚举。 */
@@ -742,7 +743,7 @@ const resultTitleOf = titleOf
 test('结果视图：9 条命令注册，id / tab / group / order 与用户裁决一致', () => {
   const commands = createResultCommands({ store: createResultStore() })
   const byId = new Map(commands.map((command) => [command.id, command]))
-  assert.equal(byId.size, 14, '9 个视图 + 放大/着色/原始构形 3 个命令 + 结果表 + 报告占位')
+  assert.equal(byId.size, 16, '10 个视图 + 放大/着色/原始构形 3 个命令 + 分量下拉 + 结果表 + 报告占位')
   const expected = [
     ['struct.result.none', RESULT_GROUP_DEFORMATION, 9],
     ['struct.result.deformation', RESULT_GROUP_DEFORMATION, 10],
@@ -753,6 +754,7 @@ test('结果视图：9 条命令注册，id / tab / group / order 与用户裁�
     ['struct.result.axial', RESULT_GROUP_FORCE, 24],
     ['struct.result.torsion', RESULT_GROUP_FORCE, 25],
     ['struct.result.stress', RESULT_GROUP_STRESS, 30],
+    ['struct.result.frame-stress', RESULT_GROUP_STRESS, 31],
   ]
   for (const [id, group, order] of expected) {
     const command = byId.get(id)
@@ -805,8 +807,8 @@ test('结果视图：勾选态随当前视图变化（checked()），点击调 s
     reports.length = 0
   }
 
-  // 全部点完后当前视图是最后一个（应力）。
-  assert.equal(store.resultView, 'stress')
+  // 全部点完后当前视图是最后一个（框架应力）。
+  assert.equal(store.resultView, 'frameStress')
 })
 
 test('原始模型：切到 none 后 store.resultView 为 none、勾选态转移；切回变形恢复', () => {

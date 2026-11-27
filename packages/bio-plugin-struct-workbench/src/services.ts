@@ -864,7 +864,20 @@ export interface StructAnalysisService {
    *          同口径），**不抛异常**。宽松打开后没有可分析的模型时，这里只表现为
    *          "没有派生结果"，不是异常控制流。
    */
-  derivedModel(): { readonly model: AnalysisModel; readonly fingerprint: string } | undefined
+  derivedModel():
+    | {
+        readonly model: AnalysisModel
+        readonly fingerprint: string
+        /**
+         * 构件 id → 它派生出的单元 id 列表（**按沿杆长顺序**）。
+         *
+         * 与 `DerivationResult.memberToElements` 是同一份映射：结果层要把逐单元
+         * 应力**聚合回构件**（i 端取第一个单元、j 端取最后一个单元），没有它
+         * 只能按结点/几何猜，变截面构件一猜就错。
+         */
+        readonly memberToElements: ReadonlyMap<number, readonly number[]>
+      }
+    | undefined
 
   /**
    * 模型检查：返回问题清单，**不抛异常**。

@@ -166,8 +166,13 @@ test('映射与结构插件的 RESULT_VIEW_COMMANDS 对照：命令 id / 视图�
   // 另一个议程（bio-plugin-struct）新增/改名结果视图命令时，这里会红——
   // 联动映射是"按命令 id"接的，id 变了必须同步，否则点了没反应且没有报错。
   const { RESULT_VIEW_COMMANDS } = structViewCommands
+  // `stress` / `frameStress` 都不是单分量内力图（一个是利用率、一个是截面应力
+  // 云图），不能把结果表切到一个与画布无关的分量；`none` 是原始模型。
   const mapped = RESULT_VIEW_COMMANDS.filter(
-    (command) => command.view !== 'stress' && command.view !== 'none',
+    (command) =>
+      command.view !== 'stress' &&
+      command.view !== 'frameStress' &&
+      command.view !== 'none',
   )
   for (const command of mapped) {
     assert.equal(
@@ -181,7 +186,7 @@ test('映射与结构插件的 RESULT_VIEW_COMMANDS 对照：命令 id / 视图�
       `命令 ${command.id} 的结果视图应在结果表有对应分量`,
     )
   }
-  // 七个结果视图（变形 + 六个内力）全部覆盖，none / stress 不覆盖。
+  // 七个结果视图（变形 + 六个内力）全部覆盖，none / stress / frameStress 不覆盖。
   assert.equal(mapped.length, 7)
   assert.equal(componentForResultViewCommand('struct.result.stress'), undefined)
   // 「原始模型」不是某个结果分量的图：两套映射都必须没有它，否则点一下就会

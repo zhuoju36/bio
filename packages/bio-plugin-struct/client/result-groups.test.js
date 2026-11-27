@@ -98,7 +98,14 @@ test('结果页分组：三个物理量组 id 与成员集合', () => {
     'struct.result.axial',
     'struct.result.torsion',
   ]))
-  assert.deepEqual(new Set(grouped.ids('stress')), new Set(['struct.result.stress']))
+  assert.deepEqual(
+    new Set(grouped.ids('stress')),
+    new Set([
+      'struct.result.stress',
+      'struct.result.frame-stress',
+      'struct.result.frame-stress-component',
+    ]),
+  )
   assert.deepEqual(new Set(grouped.ids('output')), new Set([
     'struct.result.table',
     'struct.result.report',
