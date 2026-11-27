@@ -16,10 +16,8 @@ import {
   SHELL4_ELEMENT_TYPE,
   isCorotationalPlateMembraneElementType,
   isLinearPlateMembraneElementType,
-  isMembrane4CorotationalElementType,
-  isMembrane4ElementType,
-  isPlate4CorotationalElementType,
-  isPlate4ElementType,
+  isPlateElementType,
+  isMembraneElementType,
   isPlateMembraneElementType,
   isShell3ElementType,
   isShellElementType,
@@ -2513,7 +2511,7 @@ function checkTemperatureLoads(
       if (!temperatureCapability.uniform && dtUniformUsable && dtUniform !== 0) {
         add(
           'temperature-plate-uniform-unsupported',
-          `${label} 的单元 ${elementId} 是纯板（plate4），但 dtUniform=${describeValue(dtUniform)} 非零：` +
+          `${label} 的单元 ${elementId} 是纯板（${element.type}），但 dtUniform=${describeValue(dtUniform)} 非零：` +
             '纯板没有膜刚度，均匀升温不产生任何应力（自由膨胀）或约束应力。' +
             '静默接受会让"加了温度"与"没加"结果一样。纯板只接受**温度梯度** dtGradient；' +
             '需要均匀温度效应请把该面的行为改为 shell / membrane。',
@@ -2534,7 +2532,7 @@ function checkTemperatureLoads(
         } else {
           add(
             'temperature-membrane-gradient-unsupported',
-            `${label} 的单元 ${elementId} 是纯膜（membrane4），但 dtGradient=${describeValue(dtGradient)} 非零：` +
+            `${label} 的单元 ${elementId} 是纯膜（${element.type}），但 dtGradient=${describeValue(dtGradient)} 非零：` +
               '纯膜没有弯曲刚度，沿板厚的温度梯度不产生曲率 / 弯矩。' +
               '静默接受会让"加了梯度"与"没加"结果一样。纯膜只接受**均匀升温** dtUniform；' +
               '需要温度梯度效应请把该面的行为改为 shell / plate。',
@@ -3323,14 +3321,14 @@ function unsupportedComponentMessage(
   const supported = spec.supportedLoadComponents
   const declared =
     supported.length === 0 ? '未声明支持任何分量' : `只声明支持下标 ${supported.join('、')}`
-  if (isPlate4ElementType(spec.id) || isPlate4CorotationalElementType(spec.id)) {
+  if (isPlateElementType(spec.id)) {
     return (
       `工况 ${caseName} 的单元 ${load.element} 是纯板（${spec.id}），但荷载分量下标 ${index} 非零。` +
       '纯板只有弯曲刚度、没有膜刚度：只接受**局部法向压力** q3（下标 2），' +
       '面内牵引 q1/q2 没有传力路径。请把面内分量置 0，或把该面的行为改成 shell / membrane。'
     )
   }
-  if (isMembrane4ElementType(spec.id) || isMembrane4CorotationalElementType(spec.id)) {
+  if (isMembraneElementType(spec.id)) {
     return (
       `工况 ${caseName} 的单元 ${load.element} 是纯膜（${spec.id}），但荷载分量下标 ${index} 非零。` +
       '纯膜只有面内刚度、没有弯曲刚度：只接受**面内牵引** q1/q2（下标 0、1），' +
@@ -3358,7 +3356,7 @@ function unsupportedComponentMessage(
 const SURFACE_PLANARITY_TOL = 1e-9
 
 /**
- * 检查纯板 / 纯膜单元是**平面四边形**（P4.2 只保留这一条几何门禁）。
+ * 检查纯板 / 纯膜单元的**面法向**（四边形：平面性；三角形：零面积）。
  *
  * ## P4.2 起倾斜面是合法的
  *
@@ -3375,8 +3373,10 @@ const SURFACE_PLANARITY_TOL = 1e-9
  *
  * ## 判据（与内核逐条对齐）
  *
- *  - 法向 `e3 = normalize((p3−p1)×(p4−p2))` 非退化；
- *  - 平面性：`|e1·e3| ≤ 1e-9`（`e1 = normalize(p2−p1)`）。
+ *  - 三角形（P4.2b）：三点必共面，只查零面积 / 共线
+ *    （`|(p2−p1)×(p3−p1)|` 相对最长边可忽略）；
+ *  - 四边形：法向 `e3 = normalize((p3−p1)×(p4−p2))` 非退化，且平面性
+ *    `|e1·e3| ≤ 1e-9`（`e1 = normalize(p2−p1)`）。
  *
  * 不抛异常：坐标缺失 / 退化 / 非有限都变成问题条目继续。
  */
@@ -3385,8 +3385,8 @@ function checkPlateMembraneSurface(
   nodeCoords: ReadonlyMap<number, readonly [number, number, number]>,
   add: AddIssue,
 ): void {
-  if (element.nodes.length !== 4) {
-    // 结点数已由 `element-node-count` 报过；没有 4 个点就算不出法向。
+  if (element.nodes.length !== 3 && element.nodes.length !== 4) {
+    // 结点数已由 `element-node-count` 报过；不是 3 / 4 个点就算不出法向。
     return
   }
   const points: [number, number, number][] = []
@@ -3396,13 +3396,38 @@ function checkPlateMembraneSurface(
       add(
         'surface-orientation-unverifiable',
         `单元 ${element.id}（${element.type}）的结点 ${node} 坐标缺失或非有限，` +
-          '无法校验它是否为平面：纯板 / 纯膜的方向约束只对平面有定义（倾斜面由内核' +
-          '自动生成结点局部基，翘曲面仍拒绝）。请补齐结点坐标；缺坐标时不能默认"通过"。',
+          '无法校验它的面法向：纯板 / 纯膜的方向约束只对平面有定义（倾斜面由内核' +
+          '自动生成结点局部基，零面积 / 翘曲仍拒绝）。请补齐结点坐标；缺坐标时不能默认"通过"。',
         element.id,
       )
       return
     }
     points.push([coords[0], coords[1], coords[2]])
+  }
+  if (points.length === 3) {
+    // 三角形：三点必共面，**没有翘曲判定**；只查零面积 / 共线（内核 DEGENERATE_ELEMENT）。
+    const [t1, t2, t3] = points as [
+      [number, number, number],
+      [number, number, number],
+      [number, number, number],
+    ]
+    const d1: [number, number, number] = [t2[0] - t1[0], t2[1] - t1[1], t2[2] - t1[2]]
+    const d2: [number, number, number] = [t3[0] - t1[0], t3[1] - t1[1], t3[2] - t1[2]]
+    const nx = d1[1] * d2[2] - d1[2] * d2[1]
+    const ny = d1[2] * d2[0] - d1[0] * d2[2]
+    const nz = d1[0] * d2[1] - d1[1] * d2[0]
+    const doubleArea = Math.hypot(nx, ny, nz)
+    const scale = Math.max(Math.hypot(d1[0], d1[1], d1[2]), Math.hypot(d2[0], d2[1], d2[2]))
+    if (!Number.isFinite(doubleArea) || scale <= 0 || doubleArea <= 1e-12 * scale * scale) {
+      add(
+        'surface-orientation-degenerate',
+        `单元 ${element.id}（${element.type}）的三个角点共线或面积为零` +
+          `（2×面积 = ${formatFinite(doubleArea)}，最长边 = ${formatFinite(scale)}）：` +
+          '三角纯板 / 纯膜的法向无法确定（内核报 DEGENERATE_ELEMENT）。请修正角点坐标。',
+        element.id,
+      )
+    }
+    return
   }
   const [p1, p2, p3, p4] = points as [
     [number, number, number],
@@ -3513,10 +3538,11 @@ function checkPlateMembranePath(
     add(
       'surface-element-analysis-unsupported',
       `工况「${loadCase.name}」是${declaredType === 'arc-length' ? '弧长法' : '几何非线性静力'}，` +
-        `但模型里有**线性**纯板 / 纯膜单元：${sampleOf(linear)}。线性 plate4 / membrane4 ` +
-        '只有小位移刚度，内核在非线性 / 弧长装配上显式 NOT_IMPLEMENTED；' +
+        `但模型里有**线性**纯板 / 纯膜单元：${sampleOf(linear)}。线性 plate3 / plate4 / ` +
+        'membrane3 / membrane4 只有小位移刚度，内核在非线性 / 弧长装配上显式 NOT_IMPLEMENTED；' +
         '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-        '请改用共旋版本（plate4-corotational / membrane4-corotational，由派生层按分析类型自动选型），' +
+        '请改用共旋版本（plate3-corotational / plate4-corotational / membrane3-corotational / ' +
+        'membrane4-corotational，由派生层按分析类型自动选型），' +
         '或把分析类型改为 linear-static / modal。',
       loadCase.name,
     )
@@ -3532,8 +3558,8 @@ function checkPlateMembranePath(
     'surface-element-analysis-unsupported',
     `工况「${loadCase.name}」的分析类型是 ${loadCase.type}（求解能力 ${String(declaredType)}），` +
       '但模型里有纯板 / 纯膜单元：' +
-      `${sampleOf(all)}。纯板 / 纯膜只支持：**线性静力 / 模态**（线性 plate4 / membrane4）` +
-      '或**非线性静力 / 弧长**（共旋 plate4-corotational / membrane4-corotational）。' +
+      `${sampleOf(all)}。纯板 / 纯膜只支持：**线性静力 / 模态**（线性 plate3 / plate4 / ` +
+      'membrane3 / membrane4）或**非线性静力 / 弧长**（共旋三角 / 四角版）。' +
       '屈曲 / P-Δ 没有纯板膜的几何刚度入口（需要面内预应力请用 shell4；共旋版的几何刚度' +
       '已含在一致切线里，用增量加载代替线性屈曲）；时程 / 反应谱 / 施工阶段也没有板膜装配路径。' +
       '请改用上述路径，或把这些面的行为改回 shell / 改用 shell 单元。',

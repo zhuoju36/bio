@@ -13,13 +13,21 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  MEMBRANE3_COROTATIONAL_ELEMENT_TYPE,
+  MEMBRANE3_ELEMENT_TYPE,
   MEMBRANE4_COROTATIONAL_ELEMENT_TYPE,
   MEMBRANE4_ELEMENT_TYPE,
+  PLATE3_COROTATIONAL_ELEMENT_TYPE,
+  PLATE3_ELEMENT_TYPE,
   PLATE4_COROTATIONAL_ELEMENT_TYPE,
   PLATE4_ELEMENT_TYPE,
   ElementTypeRegistry,
   isCorotationalPlateMembraneElementType,
+  isLinearPlateMembraneElementType,
   isPlateMembraneElementType,
+  isQuadSurfaceElementType,
+  isTrianglePlateMembraneElementType,
+  isSurfaceElementType,
   temperatureCapabilityOf,
 } from './element-types.ts'
 import type { AnalysisCase, AnalysisModel, AnalysisNode } from './model.ts'
@@ -551,4 +559,233 @@ test('P4.2 共旋单元荷载分量：与线性版同一套拒绝规则', () => 
     membraneCodes.includes('element-load-component-unsupported'),
     membraneCodes.join(', '),
   )
+})
+
+/* ──────────────── P4.2b 三角纯板 / 三角膜（plate3 / membrane3） ──────────────── */
+
+/** 三角面结点（XY 平面，1→2→3 逆时针）。 */
+const TRIANGLE_NODES: readonly AnalysisNode[] = [
+  { id: 1, coords: [0, 0, 0] },
+  { id: 2, coords: [2, 0, 0] },
+  { id: 3, coords: [0, 1, 0] },
+]
+
+/** 倾斜三角面（绕 X 抬起 45°）：法向不沿任何全局轴。 */
+const TRIANGLE_INCLINED: readonly AnalysisNode[] = [
+  { id: 1, coords: [0, 0, 0] },
+  { id: 2, coords: [2, 0, 0] },
+  { id: 3, coords: [0, Math.SQRT1_2, Math.SQRT1_2] },
+]
+
+function triangleRegistry(): ElementTypeRegistry {
+  const types = new ElementTypeRegistry()
+  types.register(PLATE3_ELEMENT_TYPE)
+  types.register(MEMBRANE3_ELEMENT_TYPE)
+  types.register(PLATE3_COROTATIONAL_ELEMENT_TYPE)
+  types.register(MEMBRANE3_COROTATIONAL_ELEMENT_TYPE)
+  return types
+}
+
+function triangleModel(
+  type: 'plate3' | 'membrane3' | 'plate3-corotational' | 'membrane3-corotational',
+  options: {
+    readonly nodes?: readonly AnalysisNode[]
+    readonly cases?: AnalysisModel['cases']
+  } = {},
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: options.nodes ?? TRIANGLE_NODES,
+    elements: [
+      {
+        id: 1,
+        type,
+        nodes: [1, 2, 3],
+        props: { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    cases: options.cases ?? [
+      { name: '恒载', type: 'linear-static', spec: { type: 'linear-static' } },
+    ],
+  }
+}
+
+function triangleCodes(model: AnalysisModel): readonly string[] {
+  return validateAnalysisModel(model, triangleRegistry()).issues.map((issue) => issue.code)
+}
+
+test('P4.2b 单元声明：plate3 / membrane3 是 3 结点、与四边形版同一套分量 / 温度规则', () => {
+  for (const spec of [
+    PLATE3_ELEMENT_TYPE,
+    MEMBRANE3_ELEMENT_TYPE,
+    PLATE3_COROTATIONAL_ELEMENT_TYPE,
+    MEMBRANE3_COROTATIONAL_ELEMENT_TYPE,
+  ]) {
+    assert.equal(spec.nodeCount, 3, `${spec.id} 必须是三角形（3 结点）`)
+    assert.equal(spec.loadComponents, 3)
+    assert.deepEqual([...(spec.requiredProps ?? [])].sort(), ['E', 'nu', 'thickness'])
+  }
+  assert.deepEqual([...PLATE3_ELEMENT_TYPE.supportedLoadComponents], [2], '纯三角板只收法向压力 q3')
+  assert.deepEqual(
+    [...MEMBRANE3_ELEMENT_TYPE.supportedLoadComponents],
+    [0, 1],
+    '纯三角膜只收面内牵引 q1/q2',
+  )
+  for (const type of [
+    PLATE3_ELEMENT_TYPE.id,
+    MEMBRANE3_ELEMENT_TYPE.id,
+    PLATE3_COROTATIONAL_ELEMENT_TYPE.id,
+    MEMBRANE3_COROTATIONAL_ELEMENT_TYPE.id,
+  ]) {
+    assert.equal(isPlateMembraneElementType(type), true, `${type} 属于纯板 / 纯膜`)
+    assert.equal(isTrianglePlateMembraneElementType(type), true, `${type} 是三角纯板 / 膜`)
+    assert.equal(isSurfaceElementType(type), true, `${type} 是面单元`)
+    assert.equal(isQuadSurfaceElementType(type), false, `${type} 不是四边形面单元`)
+  }
+  assert.equal(isLinearPlateMembraneElementType('plate3'), true)
+  assert.equal(isCorotationalPlateMembraneElementType('plate3-corotational'), true)
+  assert.equal(isQuadSurfaceElementType('shell3'), false, 'shell3 仍是三角壳，不属于四边形')
+  assert.equal(isSurfaceElementType('shell3'), true)
+})
+
+test('P4.2b 温度能力：三角板只收梯度、三角膜只收均匀升温；共旋三角版无温度', () => {
+  assert.deepEqual(temperatureCapabilityOf('plate3'), { uniform: false, gradient: true })
+  assert.deepEqual(temperatureCapabilityOf('membrane3'), { uniform: true, gradient: false })
+  assert.equal(temperatureCapabilityOf('plate3-corotational'), undefined)
+  assert.equal(temperatureCapabilityOf('membrane3-corotational'), undefined)
+})
+
+test('P4.2b 轴对齐 / 倾斜三角板 / 膜：IR 校验通过', () => {
+  for (const type of ['plate3', 'membrane3'] as const) {
+    const report = validateAnalysisModel(triangleModel(type), triangleRegistry())
+    assert.equal(
+      report.ok,
+      true,
+      report.issues.map((issue) => `${issue.code}: ${issue.message}`).join('; '),
+    )
+    const inclined = validateAnalysisModel(
+      triangleModel(type, { nodes: TRIANGLE_INCLINED }),
+      triangleRegistry(),
+    )
+    assert.equal(
+      inclined.ok,
+      true,
+      `倾斜三角${type === 'plate3' ? '板' : '膜'}的 IR 校验必须通过（自动局部基）：` +
+        inclined.issues.map((issue) => `${issue.code}: ${issue.message}`).join('; '),
+    )
+  }
+})
+
+test('P4.2b 三角面退化：三点共线 / 零面积在 IR 层报问题并继续（不抛异常）', () => {
+  const degenerate = triangleModel('plate3', {
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [1, 0, 0] },
+      { id: 3, coords: [2, 0, 0] },
+    ],
+  })
+  const codes = triangleCodes(degenerate)
+  assert.ok(codes.includes('surface-orientation-degenerate'), codes.join(', '))
+})
+
+test('P4.2b 分量能力：三角板给面内牵引 / 三角膜给法向压力显式拒绝', () => {
+  const plate = triangleModel('plate3', {
+    cases: [
+      {
+        name: '面内',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [{ element: 1, components: [800, 0, 0] }],
+      },
+    ],
+  })
+  assert.ok(triangleCodes(plate).includes('element-load-component-unsupported'))
+
+  const membrane = triangleModel('membrane3', {
+    cases: [
+      {
+        name: '法向',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        elementLoads: [{ element: 1, components: [0, 0, -5000] }],
+      },
+    ],
+  })
+  assert.ok(triangleCodes(membrane).includes('element-load-component-unsupported'))
+})
+
+test('P4.2b 温度分量：三角板均匀升温 / 三角膜梯度显式拒绝', () => {
+  const plate = triangleModel('plate3', {
+    cases: [
+      {
+        name: '均匀',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        temperatureLoads: [{ element: 1, dtUniform: 10, alpha: 1.2e-5 }],
+      },
+    ],
+  })
+  assert.ok(triangleCodes(plate).includes('temperature-plate-uniform-unsupported'))
+
+  const membrane = triangleModel('membrane3', {
+    cases: [
+      {
+        name: '梯度',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        temperatureLoads: [{ element: 1, dtUniform: 0, dtGradient: 20, alpha: 1.2e-5 }],
+      },
+    ],
+  })
+  assert.ok(triangleCodes(membrane).includes('temperature-membrane-gradient-unsupported'))
+})
+
+test('P4.2b 分析路径：线性 / 模态只允许线性三角版、非线性 / 弧长只允许共旋三角版', () => {
+  const linearInNonlinear = triangleModel('plate3', {
+    cases: [
+      {
+        name: '非线性',
+        type: 'nonlinear-static',
+        spec: {
+          type: 'nonlinear-static',
+          numSteps: 10,
+          maxIterations: 10,
+          tolerance: 1e-6,
+          loadApplication: 'full',
+        },
+      },
+    ],
+  })
+  assert.ok(triangleCodes(linearInNonlinear).includes('surface-element-analysis-unsupported'))
+
+  const corotInModal = triangleModel('membrane3-corotational', {
+    cases: [{ name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3, method: 'eigen' } }],
+  })
+  assert.ok(triangleCodes(corotInModal).includes('surface-element-analysis-unsupported'))
+
+  const corotInBuckling = triangleModel('plate3-corotational', {
+    cases: [
+      {
+        name: '屈曲',
+        type: 'buckling',
+        spec: { type: 'buckling', numModes: 1, referenceCase: '恒载' },
+      },
+    ],
+  })
+  assert.ok(triangleCodes(corotInBuckling).includes('surface-element-analysis-unsupported'))
+})
+
+test('P4.2b 三角纯板 / 膜 + 支座局部轴互斥（自动局部基）', () => {
+  const model = triangleModel('plate3')
+  const withAxes: AnalysisModel = {
+    ...model,
+    restraints: [
+      {
+        node: 1,
+        fixed: 0b111111,
+        axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
+      },
+    ],
+  }
+  assert.ok(triangleCodes(withAxes).includes('plate-membrane-restraint-axes-unsupported'))
 })

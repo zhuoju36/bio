@@ -1235,6 +1235,33 @@ test('模型树：三角面行写出 shell3 · 3 点（不是笼统的"面"）',
   assert.equal(item.detail, 'shell3 · 3 点', '三角面必须在树上标出派生成 shell3')
 })
 
+test('模型树：三角面 + plate / membrane 行写出 plate3 · 3 点 / membrane3 · 3 点', () => {
+  const triangle = [
+    [0, 0, 4],
+    [6, 0, 4],
+    [0, 6, 4],
+  ]
+  for (const [behavior, expected] of [
+    ['plate', 'plate3 · 3 点'],
+    ['membrane', 'membrane3 · 3 点'],
+  ]) {
+    const document = sampleDocument({
+      members: [
+        {
+          id: 9,
+          kind: 'surface',
+          name: '填充区',
+          surface: { behavior },
+          corners: triangle,
+          points: [triangle[0], triangle[2]],
+        },
+      ],
+    })
+    const item = groupOf(buildModelTree({ document }), 'slabs').items[0]
+    assert.equal(item.detail, expected, `${behavior} 三角面必须在树上标出 3 结点单元`)
+  }
+})
+
 test('模型树：角点数不合法（5 个）如实写出期望值，不硬塞成四角面', () => {
   const five = [
     [0, 0, 4],

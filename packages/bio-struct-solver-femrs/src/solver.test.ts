@@ -187,6 +187,14 @@ interface RecordedModel {
   corotationalPlates: RecordedShell[]
   /** `addMembrane4Corotational` 收到的共旋纯膜（P4.2）；没有 pressure 参数。 */
   corotationalMembranes: RecordedShell[]
+  /** `addPlate3` 收到的三角纯板（P4.2b）。 */
+  plates3: RecordedShell[]
+  /** `addMembrane3` 收到的三角纯膜（P4.2b）；没有 pressure 参数。 */
+  membranes3: RecordedShell[]
+  /** `addPlate3Corotational` 收到的共旋三角纯板（P4.2b）。 */
+  corotationalPlates3: RecordedShell[]
+  /** `addMembrane3Corotational` 收到的共旋三角纯膜（P4.2b）；没有 pressure 参数。 */
+  corotationalMembranes3: RecordedShell[]
   /** `addHex8` / `addTet4` 收到的实体单元（P5.1）。 */
   hex8s: RecordedSolid[]
   tet4s: RecordedSolid[]
@@ -301,6 +309,11 @@ function makeFakeModule(
      */
     readonly withSolidElements?: boolean
     /**
+     * 是否提供三角板 / 三角膜的四个构造入口；缺省 `true`。
+     * `false` 模拟早于 P4.2b 的 femrs 产物（适配层必须显式提示升级）。
+     */
+    readonly withTrianglePlateMembrane?: boolean
+    /**
      * 静力 / 模态结果的**零刚度自动约束**（P4.1）；缺省 = 旧产物没有该字段。
      *
      * 同一个值同时给 `solveStatic` 与 `solveModal`：两条路径的诊断口径必须一致。
@@ -395,6 +408,10 @@ function makeFakeModule(
     membranes: RecordedShell[] = []
     corotationalPlates: RecordedShell[] = []
     corotationalMembranes: RecordedShell[] = []
+    plates3: RecordedShell[] = []
+    membranes3: RecordedShell[] = []
+    corotationalPlates3: RecordedShell[] = []
+    corotationalMembranes3: RecordedShell[] = []
     hex8s: RecordedSolid[] = []
     tet4s: RecordedSolid[] = []
     hex8tls: RecordedSolid[] = []
@@ -477,6 +494,14 @@ function makeFakeModule(
         // 模拟早于 P5.1、没有实体单元构造入口的产物。
         ;(this as unknown as { addHex8?: unknown }).addHex8 = undefined
         ;(this as unknown as { addTet4?: unknown }).addTet4 = undefined
+      }
+      if (options.withTrianglePlateMembrane === false) {
+        // 模拟早于 P4.2b、没有三角板 / 膜构造入口的产物。
+        const triangle = this as unknown as Record<string, unknown>
+        triangle['addPlate3'] = undefined
+        triangle['addMembrane3'] = undefined
+        triangle['addPlate3Corotational'] = undefined
+        triangle['addMembrane3Corotational'] = undefined
       }
     }
     addNode(id: number): void {
@@ -679,6 +704,60 @@ function makeFakeModule(
     ): void {
       this.shellCallOrder.push('addMembrane4Corotational')
       this.corotationalMembranes.push({
+        id,
+        nodes: [...nodes],
+        e,
+        nu,
+        thickness,
+        density,
+        pressure: undefined,
+      })
+    }
+    addPlate3(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+      pressure?: number | null,
+    ): void {
+      this.shellCallOrder.push('addPlate3')
+      this.plates3.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addMembrane3(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+    ): void {
+      this.shellCallOrder.push('addMembrane3')
+      this.membranes3.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure: undefined })
+    }
+    addPlate3Corotational(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+      pressure?: number | null,
+    ): void {
+      this.shellCallOrder.push('addPlate3Corotational')
+      this.corotationalPlates3.push({ id, nodes: [...nodes], e, nu, thickness, density, pressure })
+    }
+    addMembrane3Corotational(
+      id: number,
+      nodes: readonly number[],
+      e: number,
+      nu: number,
+      thickness: number,
+      density: number,
+    ): void {
+      this.shellCallOrder.push('addMembrane3Corotational')
+      this.corotationalMembranes3.push({
         id,
         nodes: [...nodes],
         e,
@@ -2909,7 +2988,7 @@ function shellModel(
   }
 }
 
-test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、三角壳/线性/共旋壳、纯板/纯膜（含共旋版）、实体与 Link', () => {
+test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、三角壳/线性/共旋壳、三角与四边形纯板/纯膜（含共旋版）、实体与 Link', () => {
   const { module } = makeFakeModule()
   const solver = new FemrsSolver({ load: () => module as never })
   assert.deepEqual(
@@ -2924,8 +3003,12 @@ test('求解：supportedTypes 声明线性/共旋/塑性梁柱、共旋桁架、
       'shell4-corotational',
       'plate4',
       'membrane4',
+      'plate3',
+      'membrane3',
       'plate4-corotational',
       'membrane4-corotational',
+      'plate3-corotational',
+      'membrane3-corotational',
       'hex8',
       'hex8-tl',
       'tet4',
@@ -9211,6 +9294,215 @@ test('求解：纯膜的法向压力在适配层显式失败（不静默丢掉�
         .then(toLegacyResult),
     /纯膜|membrane4|element-load-component-unsupported|法向压力/,
   )
+})
+
+/* ───────────────── 三角板 / 三角膜（plate3 / membrane3）：P4.2b 接线 ───────────────── */
+
+/** 一块水平三角纯板 / 纯膜（3 结点，XY 平面，轴对齐）。 */
+function trianglePlateMembraneModel(
+  type: 'plate3' | 'membrane3' | 'plate3-corotational' | 'membrane3-corotational',
+  options: {
+    readonly loads?: AnalysisCase['elementLoads']
+    readonly cases?: AnalysisCase[]
+    readonly props?: Readonly<Record<string, unknown>>
+  } = {},
+): AnalysisModel {
+  return {
+    dofs: 6,
+    nodes: [
+      { id: 1, coords: [0, 0, 0] },
+      { id: 2, coords: [4, 0, 0] },
+      { id: 3, coords: [0, 3, 0] },
+    ],
+    elements: [
+      {
+        id: 1,
+        type,
+        nodes: [1, 2, 3],
+        props: options.props ?? { E: 3.0e10, nu: 0.2, thickness: 0.2 },
+      },
+    ],
+    // 两个角点固接：接线测试不关心位移，只要模型不是奇异的即可。
+    restraints: [
+      { node: 1, fixed: 0b111111 },
+      { node: 2, fixed: 0b111111 },
+    ],
+    cases: options.cases ?? [
+      {
+        name: '恒载',
+        type: 'linear-static',
+        spec: { type: 'linear-static' },
+        ...(options.loads === undefined ? {} : { elementLoads: options.loads }),
+      },
+    ],
+  }
+}
+
+test('求解：plate3 调用 addPlate3（3 结点 / 参数逐位正确），不调 addPlate4 / addShell3', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver.solve(trianglePlateMembraneModel('plate3')).then(toLegacyResult)
+
+  const model = models[0]!
+  assert.equal(model.plates3.length, 1)
+  assert.equal(model.plates.length, 0, '三角板不能静默走四边形 plate4 入口')
+  assert.equal(model.shells.length, 0)
+  assert.equal(model.plates3[0]!.nodes.length, 3)
+  assert.deepEqual(model.plates3[0]!.nodes, [1, 2, 3])
+  assert.equal(model.plates3[0]!.e, 3.0e10)
+  assert.equal(model.plates3[0]!.nu, 0.2)
+  assert.equal(model.plates3[0]!.thickness, 0.2)
+  assert.equal(model.plates3[0]!.density, 0, 'IR 没给 density 时传 0')
+  assert.equal(model.plates3[0]!.pressure, undefined)
+})
+
+test('求解：plate3 法向压力走 pressure；面内牵引在适配层显式失败', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      trianglePlateMembraneModel('plate3', {
+        loads: [{ element: 1, components: [0, 0, -5000] }],
+      }),
+    )
+    .then(toLegacyResult)
+  assert.equal(models[0]!.plates3[0]!.pressure, -5000)
+
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          trianglePlateMembraneModel('plate3', {
+            loads: [{ element: 1, components: [800, 0, 0] }],
+          }),
+        )
+        .then(toLegacyResult),
+    /纯板|plate3|element-load-component-unsupported|面内牵引/,
+  )
+})
+
+test('求解：membrane3 调用 addMembrane3，面内牵引在单元加入之后走 setShellMembraneLoad', async () => {
+  const { module, models } = makeFakeModule()
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      trianglePlateMembraneModel('membrane3', {
+        loads: [{ element: 1, components: [800, 600, 0] }],
+      }),
+    )
+    .then(toLegacyResult)
+
+  const model = models[0]!
+  assert.equal(model.membranes3.length, 1)
+  assert.equal(model.membranes.length, 0, '三角膜不能静默走四边形 membrane4 入口')
+  assert.deepEqual(model.membranes3[0]!.nodes, [1, 2, 3])
+  assert.deepEqual(model.membraneLoads, [{ id: 1, q1: 800, q2: 600 }])
+  assert.deepEqual(model.shellCallOrder, ['addMembrane3', 'setShellMembraneLoad'], '内核要求单元先存在')
+
+  // 法向压力：纯三角膜无横向刚度，适配层显式失败。
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          trianglePlateMembraneModel('membrane3', {
+            loads: [{ element: 1, components: [0, 0, -5000] }],
+          }),
+        )
+        .then(toLegacyResult),
+    /纯膜|membrane3|element-load-component-unsupported|法向压力/,
+  )
+})
+
+test('求解：plate3-corotational 走 addPlate3Corotational（参数逐位正确，含 pressure）', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      trianglePlateMembraneModel('plate3-corotational', {
+        cases: corotationalPlateCase([{ element: 1, components: [0, 0, -5000] }]),
+        props: { E: 200e9, nu: 0.3, thickness: 0.2, density: 7850 },
+      }),
+    )
+    .then(toLegacyResult)
+  const model = models[0]!
+  assert.equal(model.corotationalPlates3.length, 1)
+  assert.equal(model.corotationalPlates.length, 0, '三角共旋板不能静默走四边形共旋入口')
+  const plate = model.corotationalPlates3[0]!
+  assert.deepEqual(plate.nodes, [1, 2, 3])
+  assert.equal(plate.e, 200e9)
+  assert.equal(plate.nu, 0.3)
+  assert.equal(plate.thickness, 0.2)
+  assert.equal(plate.density, 7850)
+  assert.equal(plate.pressure, -5000)
+})
+
+test('求解：membrane3-corotational 走 addMembrane3Corotational + setShellMembraneLoad', async () => {
+  const { module, models } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await solver
+    .solve(
+      trianglePlateMembraneModel('membrane3-corotational', {
+        cases: corotationalPlateCase([{ element: 1, components: [800, 600, 0] }]),
+      }),
+    )
+    .then(toLegacyResult)
+  const model = models[0]!
+  assert.equal(model.corotationalMembranes3.length, 1)
+  assert.equal(model.corotationalMembranes.length, 0)
+  assert.deepEqual(model.corotationalMembranes3[0]!.nodes, [1, 2, 3])
+  assert.deepEqual(model.membraneLoads, [{ id: 1, q1: 800, q2: 600 }])
+})
+
+test('求解：三角板 / 膜的路径门禁——线性版不进非线性、共旋版不进线性', async () => {
+  const { module } = makeFakeModule({ nonlinear: fakeNonlinearResult() })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          trianglePlateMembraneModel('plate3', {
+            cases: corotationalPlateCase(),
+          }),
+        )
+        .then(toLegacyResult),
+    /线性三角纯板|非线性装配|NOT_IMPLEMENTED/,
+  )
+  await assert.rejects(
+    () =>
+      solver
+        .solve(trianglePlateMembraneModel('plate3-corotational'))
+        .then(toLegacyResult),
+    /共旋三角纯板|本次分析不是|nonlinear-static/,
+  )
+})
+
+test('求解：旧产物没有 addPlate3 / addMembrane3 时显式提示升级（不静默换入口）', async () => {
+  const { module } = makeFakeModule({ withTrianglePlateMembrane: false })
+  const solver = new FemrsSolver({ load: () => module as never })
+  await assert.rejects(
+    () => solver.solve(trianglePlateMembraneModel('plate3')).then(toLegacyResult),
+    /addPlate3|升级并重建/,
+  )
+  await assert.rejects(
+    () =>
+      solver
+        .solve(
+          trianglePlateMembraneModel('membrane3', {
+            loads: [{ element: 1, components: [800, 0, 0] }],
+          }),
+        )
+        .then(toLegacyResult),
+    /addMembrane3|升级并重建/,
+  )
+})
+
+test('求解：三角面结果的 autoLocalAxes 同样映射到 CaseResult（倾斜面 + 3 结点单元）', async () => {
+  const axes = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1])
+  const autoLocalAxes = { nodes: Uint32Array.from([2]), axes }
+  const { module } = makeFakeModule({ autoLocalAxes })
+  const solver = new FemrsSolver({ load: () => module as never })
+  const result = await solver.solve(trianglePlateMembraneModel('plate3')).then(toLegacyResult)
+  assert.deepEqual(result.cases['恒载']?.autoLocalAxes, [{ node: 2, axes: Array.from(axes) }])
 })
 
 /** P4.2 非线性静力工况（共旋板 / 膜的合法路径）。 */

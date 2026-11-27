@@ -908,6 +908,95 @@ export interface FemrsModel {
     density: number,
   ): void
   /**
+   * 添加 **P4.2b 纯三角板单元 `Plate3`**（3 节点，每节点 6 自由度）。
+   *
+   * 参数与 {@link addPlate4} 同口径但**结点数为 3**：`id, nodes[3], e, nu,
+   * thickness, density, pressure?`。内核复用 `Shell3` 的局部刚度积木，只做
+   * **DKT 弯曲**（CST 膜与钻孔项完全不参与积分、被抑制分量为精确 0）。
+   *
+   * 能力边界（P4.2b，与 `Plate4` 同一套规则）：
+   *  - 面朝向：**任意平面**（三角形三点必共面，没有四边形"翘曲面"情形）；
+   *    倾斜面由内核自动结点局部基处理（`autoLocalAxes` 透出），零面积显式拒绝；
+   *  - 荷载：只接受 `pressure`（局部法向 `q3`）；`setShellMembraneLoad` 报
+   *    `INVALID_MODEL`；
+   *  - 温度：只接受梯度；非零均匀升温 → `INVALID_MODEL`；
+   *  - 分析：`solveStatic` / `solveModal`；非线性 / 屈曲 / P-Δ / 时程 / 施工阶段 → `NOT_IMPLEMENTED`；
+   *  - 质量：平动集中质量 `ρtA/3`。
+   *
+   * **可选**：早于 P4.2b 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addPlate3(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 添加 **P4.2b 纯三角膜单元 `Membrane3`**（3 节点，每节点 6 自由度）。
+   *
+   * 参数：`id, nodes[3], e, nu, thickness, density`——与 {@link addMembrane4}
+   * 同口径但结点数为 3。内核只做 **CST 面内刚度**（DKT 弯曲与钻孔项不参与积分）。
+   * 面内牵引走 {@link setShellMembraneLoad}（必须在单元加入模型之后调用）。
+   *
+   * 能力边界：任意平面（自动结点局部基）；只接受面内牵引；温度只接受均匀升温；
+   * 分析为 `solveStatic` / `solveModal`，其余路径 `NOT_IMPLEMENTED`；质量 `ρtA/3`。
+   *
+   * **可选**：早于 P4.2b 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addMembrane3(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+  ): void
+  /**
+   * 添加 **P4.2b 共旋纯三角板 `Plate3Corotational`**（3 节点，DKT 弯曲，几何非线性）。
+   *
+   * 参数与 {@link addPlate3} **逐位一致**（`id, nodes[3], e, nu, thickness,
+   * density, pressure?`）；外层是与 P4.2 共旋四边形版同一套的共旋框架。
+   * **必须**用 {@link FemrsModel.solveNonlinear} / `solveArcLength` 求解
+   * （`solveStatic` 在零构形取一次切线，等价于线性三角板）。
+   *
+   * 能力边界：模态 / 屈曲 / P-Δ / 时程 / 施工阶段 → `NOT_IMPLEMENTED`；
+   * 温度 → `NOT_IMPLEMENTED`（共旋下客观热应变未实现）；压力是**死荷载**
+   * （沿初始局部法向）。
+   *
+   * **可选**：早于 P4.2b 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addPlate3Corotational?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+    pressure?: number | null,
+  ): void
+  /**
+   * 添加 **P4.2b 共旋纯三角膜 `Membrane3Corotational`**（3 节点，CST 面内，几何非线性）。
+   *
+   * 参数与 {@link addMembrane3} 相同（`id, nodes[3], e, nu, thickness, density`，
+   * **没有 pressure**）；面内牵引仍走 {@link setShellMembraneLoad}。**必须**用
+   * `solveNonlinear` / `solveArcLength` 求解。
+   *
+   * 能力边界同共旋三角纯板，差别是只有面内刚度。
+   *
+   * **可选**：早于 P4.2b 的产物没有该导出；适配层做能力检测并显式提示升级。
+   */
+  addMembrane3Corotational?(
+    id: number,
+    nodes: readonly number[],
+    e: number,
+    nu: number,
+    thickness: number,
+    density: number,
+  ): void
+  /**
    * 添加 **P4.2 共旋纯板单元 `Plate4Corotational`**（4 节点，只弯曲 + 横向剪切）。
    *
    * 参数与 {@link addPlate4} **逐位一致**（`id, nodes, e, nu, thickness, density,
