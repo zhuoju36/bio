@@ -107,6 +107,7 @@ export const PLATFORM_MESSAGES = {
     'panel.toggleTitle': '{label}（{shortcut}）',
     'panel.resizeBottom': '拖动调整底栏高度',
     'panel.resizeWidth': '拖动调整栏宽',
+    'panel.resizeSection': '拖动调整分区高度（双击恢复默认）',
     'ribbon.expand': '展开功能区（Ctrl+F1）',
     'ribbon.collapse': '折叠功能区（Ctrl+F1）',
     'ai.placeholder': '用自然语言操作…',
@@ -178,6 +179,7 @@ export const PLATFORM_MESSAGES = {
     'panel.toggleTitle': '{label} ({shortcut})', // needs-review
     'panel.resizeBottom': 'Drag to resize the bottom panel', // needs-review
     'panel.resizeWidth': 'Drag to resize the panel', // needs-review
+    'panel.resizeSection': 'Drag to resize the section (double-click to reset)', // needs-review
     'ribbon.expand': 'Expand ribbon (Ctrl+F1)', // needs-review
     'ribbon.collapse': 'Collapse ribbon (Ctrl+F1)', // needs-review
     'ai.placeholder': 'Describe it in natural language…', // needs-review
