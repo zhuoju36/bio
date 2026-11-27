@@ -3538,10 +3538,11 @@ function checkPlateMembranePath(
     add(
       'surface-element-analysis-unsupported',
       `工况「${loadCase.name}」是${declaredType === 'arc-length' ? '弧长法' : '几何非线性静力'}，` +
-        `但模型里有**线性**纯板 / 纯膜单元：${sampleOf(linear)}。线性 plate4 / membrane4 ` +
-        '只有小位移刚度，内核在非线性 / 弧长装配上显式 NOT_IMPLEMENTED；' +
+        `但模型里有**线性**纯板 / 纯膜单元：${sampleOf(linear)}。线性 plate3 / plate4 / ` +
+        'membrane3 / membrane4 只有小位移刚度，内核在非线性 / 弧长装配上显式 NOT_IMPLEMENTED；' +
         '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
-        '请改用共旋版本（plate4-corotational / membrane4-corotational，由派生层按分析类型自动选型），' +
+        '请改用共旋版本（plate3-corotational / plate4-corotational / membrane3-corotational / ' +
+        'membrane4-corotational，由派生层按分析类型自动选型），' +
         '或把分析类型改为 linear-static / modal。',
       loadCase.name,
     )
@@ -3557,8 +3558,8 @@ function checkPlateMembranePath(
     'surface-element-analysis-unsupported',
     `工况「${loadCase.name}」的分析类型是 ${loadCase.type}（求解能力 ${String(declaredType)}），` +
       '但模型里有纯板 / 纯膜单元：' +
-      `${sampleOf(all)}。纯板 / 纯膜只支持：**线性静力 / 模态**（线性 plate4 / membrane4）` +
-      '或**非线性静力 / 弧长**（共旋 plate4-corotational / membrane4-corotational）。' +
+      `${sampleOf(all)}。纯板 / 纯膜只支持：**线性静力 / 模态**（线性 plate3 / plate4 / ` +
+      'membrane3 / membrane4）或**非线性静力 / 弧长**（共旋三角 / 四角版）。' +
       '屈曲 / P-Δ 没有纯板膜的几何刚度入口（需要面内预应力请用 shell4；共旋版的几何刚度' +
       '已含在一致切线里，用增量加载代替线性屈曲）；时程 / 反应谱 / 施工阶段也没有板膜装配路径。' +
       '请改用上述路径，或把这些面的行为改回 shell / 改用 shell 单元。',

@@ -197,12 +197,14 @@ test('真机：倾斜 (1,1,1)/√3 三角板线性挠度 = 水平参照（相对
 
   const flatResult = staticResultOf((await solver().solve(flat.model)).cases['恒载'])
   const tiltedResult = staticResultOf((await solver().solve(tilted.model)).cases['恒载'])
-  assert.ok(flatResult?.displacements && tiltedResult?.displacements)
+  const flatDisplacements = flatResult?.displacements
+  const tiltedDisplacements = tiltedResult?.displacements
+  assert.ok(flatDisplacements !== undefined && tiltedDisplacements !== undefined)
   const center = flat.id(n / 2, n / 2) - 1
-  const wFlat = flatResult.displacements[center * 6 + 2]!
+  const wFlat = flatDisplacements[center * 6 + 2]!
   let wTilted = 0
   for (let k = 0; k < 3; k += 1) {
-    wTilted += tiltedResult.displacements[center * 6 + k]! * TILTED_FRAME.e3[k]!
+    wTilted += tiltedDisplacements[center * 6 + k]! * TILTED_FRAME.e3[k]!
   }
   assert.ok(wFlat < 0, '压力向下时中心挠度应为负')
   const relative = Math.abs((wTilted - wFlat) / wFlat)
@@ -214,7 +216,7 @@ test('真机：倾斜 (1,1,1)/√3 三角板线性挠度 = 水平参照（相对
 
   // 面内位移应约为 0（自动局部基把被抑制方向固定住）。
   const centerDisplacement = [0, 1, 2].map(
-    (k) => tiltedResult.displacements[center * 6 + k]!,
+    (k) => tiltedDisplacements[center * 6 + k]!,
   )
   const dot = (a: readonly number[], b: readonly number[]): number =>
     a[0]! * b[0]! + a[1]! * b[1]! + a[2]! * b[2]!
@@ -228,9 +230,9 @@ test('真机：倾斜 (1,1,1)/√3 三角板线性挠度 = 水平参照（相对
   )
 
   // 自动局部基：倾斜 5×5 = 25 个结点；轴对齐模型不得出现该键。
-  assert.equal(tiltedResult.autoLocalAxes?.length, (n + 1) ** 2, '每个结点一条自动局部基')
-  assert.equal(flatResult.autoLocalAxes, undefined, '轴对齐三角板不得出现 autoLocalAxes')
-  for (const entry of tiltedResult.autoLocalAxes ?? []) {
+  assert.equal(tiltedResult?.autoLocalAxes?.length, (n + 1) ** 2, '每个结点一条自动局部基')
+  assert.equal(flatResult?.autoLocalAxes, undefined, '轴对齐三角板不得出现 autoLocalAxes')
+  for (const entry of tiltedResult?.autoLocalAxes ?? []) {
     assert.equal(entry.axes.length, 9)
     for (let k = 0; k < 3; k += 1) {
       assert.ok(
@@ -490,7 +492,7 @@ test('真机：共旋三角板悬臂大挠度 = 内核基准（8 段 −1.942997
 /** 同几何的**线性**三角板（用于确认大挠度解不是把线性解照抄一遍）。 */
 function triangleCantileverLinearModel(nx: number): AnalysisModel {
   const model = triangleCantileverModel(nx)
-  const nonlinearCase = model.cases[0]!
+  const nonlinearCase = model.cases?.[0]
   return {
     ...model,
     elements: model.elements.map((element) => ({ ...element, type: 'plate3' })),
@@ -499,7 +501,7 @@ function triangleCantileverLinearModel(nx: number): AnalysisModel {
         name: '线性',
         type: 'linear-static',
         spec: { type: 'linear-static' },
-        elementLoads: nonlinearCase.elementLoads ?? [],
+        elementLoads: nonlinearCase?.elementLoads ?? [],
       },
     ],
   }

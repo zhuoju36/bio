@@ -768,7 +768,7 @@ test('P4.2b 分析路径：线性 / 模态只允许线性三角版、非线性 /
       {
         name: '屈曲',
         type: 'buckling',
-        spec: { type: 'buckling', numModes: 1, method: 'eigen', referenceCase: '恒载' },
+        spec: { type: 'buckling', numModes: 1, referenceCase: '恒载' },
       },
     ],
   })
@@ -779,7 +779,13 @@ test('P4.2b 三角纯板 / 膜 + 支座局部轴互斥（自动局部基）', ()
   const model = triangleModel('plate3')
   const withAxes: AnalysisModel = {
     ...model,
-    restraints: [{ node: 1, fixed: 0b111111, axes: [1, 0, 0, 0, 1, 0, 0, 0, 1] }],
+    restraints: [
+      {
+        node: 1,
+        fixed: 0b111111,
+        axes: { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] },
+      },
+    ],
   }
   assert.ok(triangleCodes(withAxes).includes('plate-membrane-restraint-axes-unsupported'))
 })
