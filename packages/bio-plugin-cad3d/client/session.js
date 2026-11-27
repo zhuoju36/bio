@@ -374,7 +374,7 @@ export function createSolidSession(options = {}) {
     emit()
     try {
       const imported = await requestJson(SOLID_ENDPOINTS.importStep, {
-        name: file.name,
+        format: 'step',
         dataBase64: file.dataBase64,
       })
       if (!imported.ok) return failFrom(imported)
@@ -410,10 +410,14 @@ export function createSolidSession(options = {}) {
     if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
     let response
     try {
+      const bodyId = state.bodies.length > 0 ? state.bodies[0].bodyId : undefined
+      if (bodyId === undefined) {
+        return fail('没有可导出的三维体：先创建或导入一个体。', 'solid-nothing-to-export')
+      }
       response = await fetchImpl(SOLID_ENDPOINTS.exportStep, {
         method: 'POST',
         headers: { accept: 'application/json, text/plain', 'content-type': 'application/json' },
-        body: JSON.stringify({ format: 'step' }),
+        body: JSON.stringify({ bodyId, format: 'step' }),
       })
     } catch (error) {
       return fail(`导出 STEP 请求失败：${messageOf(error)}`, 'solid-network-error')

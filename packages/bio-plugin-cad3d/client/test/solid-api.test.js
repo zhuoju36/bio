@@ -59,13 +59,13 @@ test('端点常量：五个内核端点 + 两个交换端点', () => {
 test('创建请求体：立方体 1m / 圆柱 ⌀1m×1m，按已有体数排开', () => {
   assert.deepEqual(createBodyPayload('box'), {
     kind: 'box',
-    size: { ...BOX_SIZE },
-    position: { x: 0, y: 0, z: 0 },
+    size: [...BOX_SIZE],
+    position: [0, 0, 0],
   })
   assert.deepEqual(createBodyPayload('cylinder', 2), {
     kind: 'cylinder',
-    size: { ...CYLINDER_SIZE },
-    position: { x: 3, y: 0, z: 0 },
+    size: [...CYLINDER_SIZE],
+    position: [3, 0, 0],
   })
   assert.deepEqual(positionForIndex(-3), { x: 0, y: 0, z: 0 })
   assert.deepEqual(positionForIndex(NaN), { x: 0, y: 0, z: 0 })
