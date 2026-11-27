@@ -16,6 +16,7 @@ import { test } from 'node:test'
 import { setLocale, translate } from '../i18n.js'
 import { createAssistantPanel } from '../panel.js'
 import {
+  click,
   collectElements,
   createStubDocument,
   findByClass,
@@ -408,7 +409,7 @@ test('无工具：不调用模型，也不假装能算（no-tools 走同一条�
 
 /* ────────────────────────────── 发送反馈（P94） ────────────────────────────── */
 
-test('发送：抽屉自动展开、用户气泡立即出现；busy 时输入框禁用且折叠条显示思考中', async () => {
+test('发送：抽屉展开、用户气泡立即出现；运行中输入不阻塞（按钮变停止、提交进队列）', async () => {
   const pending = deferredReply()
   const tools = fakeTools([{ name: 'struct.get_document', impact: 'read' }])
   const { container } = mountPanel({
@@ -428,7 +429,11 @@ test('发送：抽屉自动展开、用户气泡立即出现；busy 时输入框
 
   assert.doesNotMatch(drawer.className, /is-hidden/, '发送后抽屉必须自动展开')
   assert.ok(container.textContent.includes('读取当前结构文档'), '用户气泡必须先于回复出现')
-  assert.equal(input.disabled, true, 'busy 时输入框禁用，避免重复发送')
+  // 新语义：运行中输入框**保持可用**（不阻塞输入），发送按钮变「停止」。
+  assert.equal(input.disabled, false, '运行中不能禁用输入框（提交走队列）')
+  const send = findByTag(container, 'button').find((node) => (node.textContent ?? '').trim() === '停止')
+  assert.ok(send, '运行中发送按钮必须变成「停止」')
+  assert.equal(send.dataset['act'], 'stop')
   const busyState = visibleState(container)
   assert.ok(busyState, '折叠条必须显示进行中状态')
   assert.match(busyState.className, /is-busy/)
@@ -436,13 +441,23 @@ test('发送：抽屉自动展开、用户气泡立即出现；busy 时输入框
   const spinner = findByClass(container, 'bio-ai-state-spinner')[0]
   assert.doesNotMatch(spinner.className, /is-hidden/, '刷新中的 spinner 必须可见')
 
+  // 运行中再提交：进入队列（默认 followup），而不是被丢弃或并发发送。
+  input.value = '顺便读一下结果'
+  form.dispatch('submit')
+  await flush()
+  const queued = findByClass(container, 'bio-ai-queue-item')
+  assert.equal(queued.length, 1, '运行中提交必须出现在队列里')
+  assert.match(findByClass(container, 'bio-ai-queue-summary')[0].textContent, /排队 1 条/)
+
   pending.resolve(textReply('已读取：4 个构件。'))
+  await flush()
   await flush()
   assert.equal(input.disabled, false, '这一轮结束后输入框恢复可用')
   assert.ok(container.textContent.includes('已读取：4 个构件。'), '助手最终回复必须显示')
   const doneState = visibleState(container)
   assert.match(doneState.className, /is-done/)
   assert.match(doneState.textContent, /已完成/)
+  assert.equal(findByClass(container, 'bio-ai-queue-item').length, 0, 'followup 必须被取走并自动发送')
 })
 
 test('工具成功：工具行带 ok/只读标签；助手回复同屏可见', async () => {
@@ -705,4 +720,257 @@ test('上下文：模型锁行显示当前锁态，并随 struct/lock-changed �
     .join('\n')
   assert.match(updated, /未锁定/)
   unmount()
+})
+
+/* ────────────────────── P120：停止 / 队列 / 计划 / 恢复 ────────────────────── */
+
+/** 反复 flush 直到条件成立（运行时链路比一次 setImmediate 长）。 */
+async function flushUntil(run, label, rounds = 300) {
+  for (let index = 0; index < rounds; index += 1) {
+    if (run()) return
+    await flush()
+  }
+  throw new Error(`等待超时：${label}`)
+}
+
+test('停止：运行中按钮变「停止」，点击后标注已停止、不再有新输出、按钮恢复发送', async () => {
+  let aborted = false
+  let started = false
+  const { container } = mountPanel({
+    streamChat: async (_request, { signal, onDelta }) => {
+      started = true
+      onDelta?.('生成了一半')
+      await new Promise((resolve) => {
+        if (signal?.aborted === true) resolve()
+        else signal?.addEventListener('abort', resolve, { once: true })
+      })
+      aborted = true
+      const error = new Error('已停止')
+      error.name = 'AbortError'
+      throw error
+    },
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  input.value = '慢慢生成'
+  form.dispatch('submit')
+  await flushUntil(() => findByTag(container, 'button').some((node) => node.textContent === '停止'), '停止按钮')
+
+  await flushUntil(() => started, '模型调用开始')
+  const stopButton = findByTag(container, 'button').find((node) => node.textContent === '停止')
+  click(stopButton)
+  await flushUntil(() => container.textContent.includes('已停止'), '停止标注')
+  await flushUntil(() => aborted, 'abort 生效')
+  assert.equal(aborted, true, '在途请求必须被 abort')
+  assert.match(container.textContent, /已停止/)
+  assert.ok(findByTag(container, 'button').some((node) => node.textContent === '发送'), '按钮恢复「发送」')
+  assert.equal(input.disabled, false, '停止后输入框立即可用')
+  assert.match(container.textContent, /生成了一半/, '已经显示的增量保留，不被清空')
+})
+
+test('队列 UI：模式切换 / 编辑 / 删除 / 置顶都作用在运行时队列上', async () => {
+  const pending = deferredReply()
+  const { container } = mountPanel({
+    chat: () => pending.promise,
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+  input.value = '第一轮'
+  form.dispatch('submit')
+  await flush()
+
+  for (const text of ['补充一', '补充二', '后续']) {
+    input.value = text
+    form.dispatch('submit')
+    await flush()
+  }
+  assert.equal(findByClass(container, 'bio-ai-queue-item').length, 3)
+  assert.match(findByClass(container, 'bio-ai-queue-summary')[0].textContent, /排队 3 条（0 条下步注入 \/ 3 条结束后发送）/)
+
+  // 把第一条切成 steer：摘要要立刻变成 1 条下步注入
+  const firstMode = findByClass(container, 'bio-ai-queue-item')[0].childNodes.find(
+    (node) => node.dataset?.['act'] === 'queue-mode',
+  )
+  click(firstMode)
+  await flush()
+  assert.match(findByClass(container, 'bio-ai-queue-summary')[0].textContent, /排队 3 条（1 条下步注入 \/ 2 条结束后发送）/)
+
+  // 置顶第二条
+  const up = findByClass(container, 'bio-ai-queue-item')[1].childNodes.find(
+    (node) => node.dataset?.['act'] === 'queue-up',
+  )
+  click(up)
+  await flush()
+  assert.equal(findByClass(container, 'bio-ai-queue-text')[0].value, '补充二')
+
+  // 删除最后一条
+  const remove = findByClass(container, 'bio-ai-queue-item')[2].childNodes.find(
+    (node) => node.dataset?.['act'] === 'queue-del',
+  )
+  click(remove)
+  await flush()
+  assert.equal(findByClass(container, 'bio-ai-queue-item').length, 2)
+
+  pending.resolve(textReply('完成'))
+  await flush()
+  await flush()
+})
+
+test('计划面板：计划模式产出 → reviewer 复核 → 退回（必须写原因）→ 批准执行 → 完成', async () => {
+  const plan = {
+    goal: '给门式刚架改名',
+    assumptions: [],
+    risks: [],
+    tasks: [
+      {
+        id: 'T1',
+        title: '读取并改名',
+        objective: '把 B1 改名',
+        dependsOn: [],
+        assignee: 'modeler',
+        tools: ['struct.update_member'],
+        writes: true,
+        acceptance: ['B1 名称变为 B1-AI'],
+      },
+    ],
+    budget: { maxSteps: 10, maxMinutes: 5 },
+  }
+  let reviewRound = 0
+  const session = {
+    id: 's-plan1234567',
+    ensure: async () => null,
+    append: async () => null,
+    syncMessages: async () => null,
+    stop: async () => null,
+    plan: async () => ({ ok: true, session: null }),
+  }
+  const { container } = mountPanel({
+    session,
+    streamChat: async (request) => {
+      const messages = request.messages ?? []
+      const key =
+        [...messages].reverse().find((message) => message.role === 'user')?.content ?? ''
+      if (request.role === 'planner') {
+        return textReply('```json\n' + JSON.stringify(plan) + '\n```')
+      }
+      if (request.role === 'reviewer' && key.includes('【计划复核】')) {
+        return textReply(JSON.stringify({ verdict: 'pass', findings: [] }))
+      }
+      if (request.role === 'reviewer' && key.includes('【结果复核】')) {
+        reviewRound += 1
+        return textReply(JSON.stringify({ verdict: 'pass', findings: [] }))
+      }
+      if (request.role === 'modeler') {
+        return textReply('已改名：B1 → B1-AI。')
+      }
+      return textReply('未匹配')
+    },
+    getTools: () =>
+      fakeTools(
+        [
+          { name: 'struct.get_document', impact: 'read' },
+          { name: 'struct.update_member', impact: 'reversible' },
+        ],
+        () => ({ ok: true, value: { changed: 1 }, content: [{ type: 'text', text: '已改名' }] }),
+      ),
+    readStatus: async () => ({ configured: true }),
+  })
+  const form = findByTag(container, 'form')[0]
+  const input = findByClass(container, 'bio-ai-input')[0]
+
+  const planModeButton = findByTag(container, 'button').find((node) => node.textContent === '计划模式')
+  click(planModeButton)
+  input.value = '给门式刚架改名'
+  form.dispatch('submit')
+
+  await flushUntil(
+    () =>
+      findByClass(container, 'bio-ai-plan-task').length === 1 &&
+      findByClass(container, 'bio-ai-plan-review')[0]?.textContent.includes('pass') === true,
+    '计划面板与复核结论',
+  )
+  assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /待审批/)
+  assert.match(findByClass(container, 'bio-ai-plan-review')[0].textContent, /reviewer 复核：pass/)
+  assert.match(findByClass(container, 'bio-ai-plan-goal')[0].value, /改名/)
+
+  // 退回：空原因被拒绝
+  const returnButton = findByTag(container, 'button').find((node) => node.textContent === '退回')
+  click(returnButton)
+  await flush()
+  assert.match(container.textContent, /退回计划必须写原因/)
+
+  const reason = findByClass(container, 'bio-ai-plan-reason')[0]
+  reason.value = '补一条验收'
+  click(returnButton)
+  await flushUntil(() => container.textContent.includes('计划已退回'), '退回标注')
+  assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /已退回/)
+
+  const approve = findByTag(container, 'button').find((node) => node.textContent === '批准并执行')
+  click(approve)
+  await flushUntil(() => container.textContent.includes('计划已完成'), '计划完成')
+  assert.equal(reviewRound, 1, '结果复核恰好一轮')
+  assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /已完成/)
+})
+
+test('刷新恢复：会话快照回放消息 + 计划，并标注上次 turn 被中断', async () => {
+  const plan = {
+    goal: '被中断的计划',
+    assumptions: [],
+    risks: [],
+    tasks: [
+      {
+        id: 'T1',
+        title: '读取',
+        objective: '读取',
+        dependsOn: [],
+        assignee: 'modeler',
+        tools: ['struct.get_document'],
+        writes: false,
+        acceptance: [],
+      },
+    ],
+    budget: { maxSteps: 10, maxMinutes: 5 },
+  }
+  const snapshot = {
+    id: 's-restore123456',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    status: 'idle',
+    interrupted: true,
+    messages: [
+      { role: 'user', content: '上一轮的指令' },
+      { role: 'assistant', content: '上一轮的回复' },
+    ],
+    plan,
+    planStatus: 'halted',
+    taskStatus: { T1: 'pending' },
+    lastTurn: { id: 'turn-1', status: 'running', startedAt: '2026-01-01T00:00:00.000Z' },
+    events: { cursor: 3, trimmedThrough: 0, recent: [] },
+  }
+  const session = {
+    id: snapshot.id,
+    ensure: async () => snapshot,
+    restore: async () => snapshot,
+    append: async () => null,
+    syncMessages: async () => null,
+    stop: async () => null,
+    plan: async () => ({ ok: true, session: snapshot }),
+  }
+  const { container } = mountPanel({
+    session,
+    streamChat: async () => textReply('不应调用'),
+    getTools: () => fakeTools([{ name: 'struct.get_document', impact: 'read' }]),
+    readStatus: async () => ({ configured: true }),
+  })
+  await flushUntil(() => container.textContent.includes('上次 turn 被中断'), '中断标注')
+  assert.match(container.textContent, /上一轮的指令/)
+  assert.match(container.textContent, /上一轮的回复/)
+  assert.equal(findByClass(container, 'bio-ai-plan-task').length, 1, '计划从快照恢复')
+  assert.match(findByClass(container, 'bio-ai-plan-status')[0].textContent, /已停止/)
+  const resume = findByTag(container, 'button').find((node) => node.textContent === '继续')
+  assert.equal(resume.disabled, false, 'halted 计划可以显式继续')
 })

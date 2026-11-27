@@ -1061,6 +1061,33 @@ export function createSessionRuntime(options = {}) {
     }
   }
 
+  /** 卸载：只中止本地在途请求，不发服务端 stop（刷新要能标"被中断"）。 */
+  const dispose = () => {
+    stopRequested = true
+    try {
+      abort?.abort()
+    } catch {
+      // 已 abort
+    }
+    abort = null
+    state.pendingAgent = null
+    state.pendingTurnId = null
+    state.status = 'idle'
+  }
+
+  /** 退出协作：清空计划（服务端任务状态由会话事件保留，不再继续调度）。 */
+  const dismissPlan = () => {
+    state.plan = null
+    state.planStatus = null
+    state.planReason = undefined
+    state.planReview = null
+    state.scheduler = null
+    state.taskStatus = {}
+    state.planMode = false
+    emit({ type: 'plan_dismissed' })
+    append([{ type: 'session_note', data: { text: '用户退出协作（计划不再调度）' } }])
+  }
+
   /** 计划模式开关（下一次空闲提交走 planner）。 */
   const setPlanMode = (value) => {
     state.planMode = value === true
@@ -1084,6 +1111,8 @@ export function createSessionRuntime(options = {}) {
     applyProposal,
     cancelProposal,
     restore,
+    dispose,
+    dismissPlan,
     setPlanMode,
     requestPlan,
     approvePlan,
