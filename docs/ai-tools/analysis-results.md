@@ -1,0 +1,60 @@
+# 分析与结果：工况类型、能力边界、读取与过期
+
+> 先 `struct.query_result` 判断有没有可用结果，再 `struct.run` 重算；结果按 inputHash 绑定，过期数值一律不得引用。
+
+## 1. 工况类型（文档层 CaseType）
+
+- 已实现：`linear-static`、`nonlinear-static`、`staged-construction`、`modal`、`response-spectrum`、`buckling`、`time-history`。
+- 已声明但未实现：`moving-load`、`steady-state`、`psd`、`hyperstatic`——文档可保存，**分析时显式拒绝**，不要当成能算。
+- P-Δ 与弧长法不是独立工况类型，是 `nonlinear-static` 的数值手段；pushover 本期不做。
+- 当前 AI 工具面没有建改工况的工具；用工作台或 HTTP。AI 读取 `struct.get_document` 的 `cases` 清单。
+
+## 2. 单元与分析路径边界（会被显式拒绝，别凭记忆断言）
+
+- **板/膜（P4.2）**：线性版只能走线性静力/模态；共旋版只能走非线性静力/弧长；屈曲/P-Δ/时程/反应谱/施工阶段**两种都拒绝**。倾斜面允许，翘曲四边形拒绝（`surface-warped-unsupported`）；纯板/纯膜与用户支座局部轴互斥。
+- **实体（P5.2）**：线性 `hex8`/`tet4` 只走线性类；几何非线性/弧长用 8 点 `hex8-tl`；`tet4` 非线性拒绝并提示改六面体；`hex8-tl` 不支持模态/屈曲/P-Δ/时程/阶段；线性实体不支持非线性。
+- **实体温度**：线性实体只均匀升温；梯度拒绝；`hex8-tl` 无温度入口。实体面压力只作用于 solid，且不支持模态。
+- **塑性铰**：只在 `nonlinear-static` 下派生；其它类型忽略，release 与非线性不兼容会拒绝。
+- **框架几何非线性**：`beta ≠ 0` 与构件偏移在 `nonlinear-static` 下不兼容（共旋单元没有这些入口）。
+- **刚性连接 MPC**：只支持线性静力类路径；非线性/模态/屈曲/时程/阶段拒绝。
+- 具体能不能算以**当前求解器与 IR 校验的显式拒绝**为准；失败信息会点名单元/工况与替代路径。
+
+## 3. 求解（`struct.run`）
+
+- 默认解全部工况与组合；`caseName` 只调试单个工况（拼错会列出可用名称）；`solverId` 用于对拍。
+- 返回 `inputHash`、派生指纹、分析类型，以及各工况摘要：静力给最大位移/反力/内力极值；模态给频率；屈曲给因子；时程给 dt/steps/峰值；非线性给载荷因子/收敛/迭代；反应谱给质量参与与合成最大位移；施工阶段用 `struct.run_staged`。
+- 不返回整条位移/端力数组；逐结点/逐单元明细去结果视图或导出 CSV。
+- `struct.run` 不改文档，可安全重试；求解失败先修模型，不要重复同一个坏输入。
+- 引用了未解工况的组合会被跳过并记录，不要当成已算。
+
+## 4. 读取结果（`struct.query_result`）
+
+- 先看：有没有结果、`stale` 是否过期、`analysisBlocked`（文档有 error 时禁止分析）、`inputHash`、耗时、求解器。
+- **过期只报 `stale=true`，不返回旧数值**；要数值就重新 `struct.run`。
+- `analysisBlocked=true` 时修文档后需要重新打开文档才恢复（不是改完立刻可算）。
+- 逐项明细：结果视图或 `struct.export_results`（位移/端力/反力/平衡四张表）。
+
+## 5. 结果过期与 inputHash
+
+- 结果不入文档，按 `inputHash` 绑定；几何/截面/材料/荷载/工况/组合/阶段/约束等任何影响求解的字段变化都会让 hash 变、旧结果过期。
+- 撤销/重做也可能让结果过期（文档变了）；不要拿撤销前的结果配撤销后的模型。
+- 关闭项目/打开新项目会清空当前结果；换项目后必须重新求解。
+- 汇报时写清结果来源（工况/组合/工具）与是否过期；过期就说“需要重新求解”。
+
+## 6. 验算与容量（`struct.check` / `struct.capacity`）
+
+- `struct.check` 基于**最近一次成功求解**结果跑规范验算；结果过期会显式失败（先 `struct.run`）。三态：通过/不通过/跳过；全部跳过 verdict 为 `none`，**不得说成通过**。
+- `struct.run_staged` 的阶段结果**不喂使用阶段验算**：`struct.check` 对它一律 skipped + 原因；要验算先 `struct.run`。
+- `struct.capacity` 只读返回规范插件的塑性铰容量提案与一致性（unset/differs/consistent）；回填请走工作台命令，不在 AI 工具面。
+- 计算 ≠ 验算；没有真实验算结果，不得写“满足规范”。
+
+## 7. 施工阶段求解（`struct.run_staged`）
+
+- 逐阶段解增量问题并累加阶段末总量；与 `struct.run` 分槽缓存、互不顶替。
+- 只支持 `linear` 路径；没有施工阶段或类型不对会显式失败（非线性阶段化未实现）。
+- 只支持 2 结点杆系单元（框架/桁架/索）；壳/实体阶段化未实现，会在派生入口点名拒绝。
+- 阶段只能“激活”，拆除（deactivateGroups）当前内核不支持；不要用“近似不激活”替代。
+
+## 相关工具（真实名）
+
+`struct.query_result`、`struct.run`、`struct.run_staged`、`struct.check`、`struct.capacity`、`struct.get_document`、`struct.export_results`、`struct.export_model`
