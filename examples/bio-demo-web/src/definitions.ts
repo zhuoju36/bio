@@ -43,6 +43,7 @@ import {
   SECTION_SHAPE_KINDS,
   createBuiltinSectionShapeRegistry,
   inspectTimeFunctionWaveform,
+  isFrameSectionDefinition,
   massSourceDefinitionIssues,
 } from '@zhuoju36/bio-struct-analysis'
 import type {
@@ -52,8 +53,10 @@ import type {
   MaterialDef,
   MaterialKind,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
+  SectionCategory,
   SectionParamSpec,
+  SurfaceSectionDef,
   SectionShape,
   TimeFunction,
   TimeFunctionWaveform,
@@ -109,7 +112,10 @@ export type DefinitionMutation =
 /** 定义的使用计数（键是定义 id 的字符串形式：JSON 对象的键只能是字符串）。 */
 export interface DefinitionUsage {
   readonly materials: Readonly<Record<string, number>>
-  readonly sections: Readonly<Record<string, number>>
+  /** 框架截面被框架构件引用的次数（键是 id 的字符串形式）。 */
+  readonly frameSections: Readonly<Record<string, number>>
+  /** 面截面被面构件引用的次数（键是 id 的字符串形式）。 */
+  readonly surfaceSections: Readonly<Record<string, number>>
   /**
    * 时程函数被时程工况引用的次数（键是函数 id 的字符串形式）。
    *
@@ -128,7 +134,12 @@ export interface DefinitionUsage {
 /** `GET /api/struct/definitions` 的载荷。 */
 export interface DefinitionsSnapshot {
   readonly materials: readonly MaterialDef[]
-  readonly sections: readonly SectionDef[]
+  /**
+   * 框架截面（梁柱用）与面截面（壳/板/膜/只导荷用）是**两个独立集合**
+   * （ADR-0045）：对话框与模型树按两个入口展示，编辑时不能跨类。
+   */
+  readonly frameSections: readonly FrameSectionDef[]
+  readonly surfaceSections: readonly SurfaceSectionDef[]
   /** 时程函数（SAP2000 风格的波形定义）；旧文档没有它 → 空数组。 */
   readonly timeFunctions: readonly TimeFunction[]
   /** 命名质量源（模态 / 时程 / 反应谱）；旧文档没有它 → 空数组。 */
@@ -233,7 +244,8 @@ function currentDocument(
  */
 export function definitionUsage(document: ProjectDocument): DefinitionUsage {
   const materials: Record<string, number> = {}
-  const sections: Record<string, number> = {}
+  const frameSections: Record<string, number> = {}
+  const surfaceSections: Record<string, number> = {}
   for (const member of document.members) {
     const materialId = member.materialId
     if (isEntityId(materialId)) {
@@ -241,10 +253,12 @@ export function definitionUsage(document: ProjectDocument): DefinitionUsage {
       materials[key] = (materials[key] ?? 0) + 1
     }
     const sectionId = member.sectionId
-    if (isEntityId(sectionId)) {
-      const key = String(sectionId)
-      sections[key] = (sections[key] ?? 0) + 1
-    }
+    if (!isEntityId(sectionId)) continue
+    // 按构件类别归到对应集合：框架构件只可能引用框架截面，面构件只可能引用
+    // 面截面（ADR-0045）。solid 没有截面，不计入任何一侧。
+    const key = String(sectionId)
+    if (member.kind === 'frame') frameSections[key] = (frameSections[key] ?? 0) + 1
+    else if (member.kind === 'surface') surfaceSections[key] = (surfaceSections[key] ?? 0) + 1
   }
   // 时程函数按**工况引用**计数：新式输入只有两个引用点（时程荷载行 / 地面加速度）。
   // 函数名 → id 由文档当前快照决定；悬空名字没有对应 id，自然不计入。
@@ -297,7 +311,7 @@ export function definitionUsage(document: ProjectDocument): DefinitionUsage {
     const key = String(id)
     massSources[key] = (massSources[key] ?? 0) + 1
   }
-  return { materials, sections, functions, massSources }
+  return { materials, frameSections, surfaceSections, functions, massSources }
 }
 
 /** 读一次定义快照（材料 / 截面 / 使用计数）。 */
@@ -305,7 +319,8 @@ export function definitionsSnapshot(service: DefinitionService): DefinitionsSnap
   const document = service.document()
   return {
     materials: document.materials,
-    sections: document.sections,
+    frameSections: document.frameSections,
+    surfaceSections: document.surfaceSections,
     timeFunctions: Array.isArray(document.timeFunctions) ? document.timeFunctions : [],
     massSources: Array.isArray(document.massSources) ? document.massSources : [],
     usage: definitionUsage(document),
@@ -536,50 +551,25 @@ const SECTION_SHAPES = createBuiltinSectionShapeRegistry()
 const SHELL_THICKNESS_PARAM = 'thickness'
 
 /**
- * 截面用途（与契约包 `SECTION_KINDS` 同义）。
- *
- * 端点自己列一份而不是 import 常量：`SECTION_KINDS` 来自服务端 TS 包，而本文件
- * 的职责只是"把请求体收窄到契约允许的值"。两边漂移由测试
- * `definitions.test.ts` 的 `kind` 用例钉住（契约新增值而这里没跟上会先红）。
- */
-const SECTION_KIND_VALUES = ['frame', 'surface'] as const
-
-type SectionKindValue = (typeof SECTION_KIND_VALUES)[number]
-
-/** 运行时值是否是已登记的截面用途（`undefined` 表示"未提交"）。 */
-function isSectionKindValue(value: unknown): value is SectionKindValue {
-  return typeof value === 'string' && (SECTION_KIND_VALUES as readonly string[]).includes(value)
-}
-
-/**
- * 校验形状参数（键集、必填、正值），再用形状公式算一次。
+ * 校验**框架截面**的形状参数（键集、必填、正值），再用形状公式算一次。
  *
  * `compute()` 抛错是**几何不成立**（腹板净高 ≤ 0、圆管内径 < 0……），
  * 与"参数漏填"一样都是 400：不拦会把一个算不出来的截面写进文档，
  * 直到下一次派生才炸，而那时用户已经找不到是哪次编辑造成的。
  *
- * ## `kind: 'surface'` 走另一套口径
- *
- * 面截面只用 `params.thickness`：不要求形状尺寸（b/h…），也不调 `compute()`
- * ——按形状算 A/Iu/Iv/J 对面截面没有意义，缺 b/h 时还会直接抛错。给了的形状
- * 参数仍逐个校验（正值），但**不参与计算**。这与 `validate-document.ts` 的
- * 口径一致：显式面截面只需要厚度。
+ * 面截面不经过本函数：它只有 `params.thickness`，由
+ * {@link surfaceSectionParams} 单独校验（ADR-0045 把两类截面拆成独立资源）。
  */
 function validateSectionParams(
   shape: SectionShape,
   raw: unknown,
-  preservedThickness: number | undefined,
-  kind: SectionKindValue | undefined,
 ): { readonly ok: true; readonly params: Readonly<Record<string, number>> } | { readonly ok: false; readonly error: DefinitionError } {
   if (!isRecord(raw)) {
     return {
       ok: false,
       error: {
         code: 'section-params-invalid',
-        message:
-          kind === 'surface'
-            ? '缺少 section.params 对象：面截面的厚度必须以 { "thickness": 0.15 } 的形式给出（单位米）。'
-            : '缺少 section.params 对象：形状参数必须以 { "b": 0.3, "h": 0.6 } 的形式给出（单位米）。',
+        message: '缺少 section.params 对象：形状参数必须以 { "b": 0.3, "h": 0.6 } 的形式给出（单位米）。',
         field: 'section.params',
       },
     }
@@ -598,7 +588,6 @@ function validateSectionParams(
     }
   }
 
-  const surface = kind === 'surface'
   const params: Record<string, number> = {}
   // 断言只为拿到 `[键, 参数元数据]` 的元组类型：`Object.entries` 在
   // `noUncheckedIndexedAccess` 下会退化成 `[string, unknown][]`，而
@@ -606,8 +595,7 @@ function validateSectionParams(
   for (const [key, meta] of Object.entries(spec.params) as [string, SectionParamSpec][]) {
     const value = raw[key]
     if (value === undefined || value === null) {
-      // 面截面不要求形状尺寸：厚度才是它唯一的必需参数。
-      if (meta.required && !surface) {
+      if (meta.required) {
         return {
           ok: false,
           error: {
@@ -633,8 +621,9 @@ function validateSectionParams(
   }
 
   // 未知键很可能是拼写错误（`t_w` 不会被公式读到，截面会按缺省值算）。
-  // 显式拒绝，别让用户以为它生效了。`thickness` 是形状参数表之外的契约键。
-  const known = new Set([...Object.keys(spec.params), SHELL_THICKNESS_PARAM])
+  // 显式拒绝，别让用户以为它生效了。`thickness` 属于**面截面**：出现在框架
+  // 截面里说明用错了入口，点名改法而不是静默忽略。
+  const known = new Set(Object.keys(spec.params))
   for (const key of Object.keys(raw)) {
     if (known.has(key)) continue
     return {
@@ -642,47 +631,13 @@ function validateSectionParams(
       error: {
         code: 'section-param-unknown',
         message:
-          `截面形状 ${spec.label} 没有参数「${key}」。可用参数：` +
-          `${Object.keys(spec.params).join(' / ')}（另可带 ${SHELL_THICKNESS_PARAM} 供面使用）。`,
+          key === SHELL_THICKNESS_PARAM
+            ? `框架截面不接受 ${SHELL_THICKNESS_PARAM}：面厚度请用「面截面」入口新建 / 编辑（两类截面不能混用）。`
+            : `截面形状 ${spec.label} 没有参数「${key}」。可用参数：${Object.keys(spec.params).join(' / ')}。`,
         field: `section.params.${key}`,
       },
     }
   }
-
-  // 壳厚不是形状参数，但面截面必须有；框架截面引用它时也必须保留。
-  const thickness = raw[SHELL_THICKNESS_PARAM]
-  if (thickness !== undefined && thickness !== null) {
-    if (!isPositiveFinite(thickness)) {
-      return {
-        ok: false,
-        error: {
-          code: 'section-thickness-invalid',
-          message: `面截面厚度 ${SHELL_THICKNESS_PARAM} 必须为正（m），实际 ${describeValue(thickness)}。`,
-          field: `section.params.${SHELL_THICKNESS_PARAM}`,
-        },
-      }
-    }
-    params[SHELL_THICKNESS_PARAM] = thickness
-  } else if (surface) {
-    // 面截面的厚度必填：缺失/非法都返回同一条可操作错误（指向输入框）。
-    return {
-      ok: false,
-      error: {
-        code: 'section-param-missing',
-        message:
-          '面截面必须有厚度（params.thickness，单位米，必须为正）；' +
-          '壳只用厚度算膜刚度 E·t 与弯曲刚度 E·t³/(12(1−ν²))。',
-        field: `section.params.${SHELL_THICKNESS_PARAM}`,
-      },
-    }
-  } else if (preservedThickness !== undefined) {
-    // 对话框只编辑形状尺寸；把已有的壳厚带上，否则改一次 `b` 就把板/墙截面
-    // 的厚度弄丢了，派生立刻报缺少 thickness。
-    params[SHELL_THICKNESS_PARAM] = preservedThickness
-  }
-
-  // 面截面不按形状算特性：缺 b/h 是正常的，交给形状公式只会抛错。
-  if (surface) return { ok: true, params }
 
   try {
     const computed = spec.compute(params)
@@ -718,7 +673,73 @@ function validateSectionParams(
 }
 
 /**
- * 处理一次截面定义编辑（create / update / delete）。
+ * 校验**面截面**的参数：只有 `params.thickness`（米，正的有限数）。
+ *
+ * 面截面没有形状、没有特性（ADR-0045）：膜刚度 E·t、弯曲刚度
+ * E·t³/(12(1−ν²)) 只需要厚度。任何额外的键一律拒绝——静默接受会让用户以为
+ * 自己填的 b/h 参与了计算。
+ */
+function surfaceSectionParams(
+  raw: unknown,
+): { readonly ok: true; readonly params: Readonly<Record<string, number>> } | { readonly ok: false; readonly error: DefinitionError } {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-params-invalid',
+        message: '缺少 section.params 对象：面厚度必须以 { "thickness": 0.15 } 的形式给出（单位米）。',
+        field: 'section.params',
+      },
+    }
+  }
+  const thickness = raw[SHELL_THICKNESS_PARAM]
+  if (thickness === undefined || thickness === null) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-thickness-missing',
+        message:
+          '面截面必须有厚度（params.thickness，单位米，必须为正）；' +
+          '壳只用厚度算膜刚度 E·t 与弯曲刚度 E·t³/(12(1−ν²))。',
+        field: `section.params.${SHELL_THICKNESS_PARAM}`,
+      },
+    }
+  }
+  if (!isPositiveFinite(thickness)) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-thickness-invalid',
+        message: `面截面厚度 ${SHELL_THICKNESS_PARAM} 必须为正（m），实际 ${describeValue(thickness)}。`,
+        field: `section.params.${SHELL_THICKNESS_PARAM}`,
+      },
+    }
+  }
+  const extra = Object.keys(raw).filter((key) => key !== SHELL_THICKNESS_PARAM)
+  if (extra.length > 0) {
+    return {
+      ok: false,
+      error: {
+        code: 'section-param-unknown',
+        message:
+          `面截面只接受 ${SHELL_THICKNESS_PARAM}，收到 ${extra.join(' / ')}；` +
+          '需要按形状尺寸计算刚度请用「框架截面」入口。',
+        field: `section.params.${extra[0] ?? ''}`,
+      },
+    }
+  }
+  return { ok: true, params: { [SHELL_THICKNESS_PARAM]: thickness } }
+}
+
+/**
+ * 处理一次**截面定义**编辑（create / update / delete）。
+ *
+ * `category` 由调用方（端点的两个资源）决定，而不是从请求体里猜：
+ *  - `frame`：形状 + 参数（或保留显式 features）→ 写 `frameSections`；
+ *  - `surface`：只有 `params.thickness` → 写 `surfaceSections`。
+ *
+ * 编辑**不能跨类**：更新时 id 只在对应集合里找，找不到就是 `section-not-found`；
+ * 所以"把面截面改成框架截面"不是一个编辑动作，而是删掉一条、新建另一条。
  *
  * 参数表与公式来自 `section-shapes.ts`（不在这里复制形状清单）；显式给定的
  * `properties` / `outline` / `parts` 属于本端点之外的编辑形态：
@@ -732,6 +753,7 @@ function validateSectionParams(
  */
 export function sectionDefinitionRequest(
   service: DefinitionService,
+  category: SectionCategory,
   payload: unknown,
 ): DefinitionMutation {
   if (!isRecord(payload)) {
@@ -748,7 +770,10 @@ export function sectionDefinitionRequest(
 
   const document = currentDocument(service)
   if (!document.ok) return { ok: false, error: document.error }
-  const sections = document.document.sections
+  const frameSections = document.document.frameSections
+  const surfaceSections = document.document.surfaceSections
+  const sections = category === 'frame' ? frameSections : surfaceSections
+  const categoryLabel = category === 'frame' ? '框架截面' : '面截面'
 
   if (action === 'delete') {
     const id = payload['id']
@@ -757,20 +782,31 @@ export function sectionDefinitionRequest(
     }
     const section = sections.find((item) => item.id === id)
     if (section === undefined) {
-      return fail('section-not-found', `截面 id ${id} 不在当前文档中，可能已被删除。`, 'id')
+      return fail(
+        'section-not-found',
+        `${categoryLabel} id ${id} 不在当前文档中（可能已删除，或它是另一类截面）。`,
+        'id',
+      )
     }
-    const references = document.document.members.filter((member) => member.sectionId === id)
+    // 只查**同类**构件的引用：框架截面只看框架构件，面截面只看面构件。
+    const references = document.document.members.filter(
+      (member) =>
+        member.sectionId === id &&
+        ((category === 'frame' && member.kind === 'frame') ||
+          (category === 'surface' && member.kind === 'surface')),
+    )
     if (references.length > 0) {
       return fail(
         'definition-in-use',
-        `截面 ${section.name} 被 ${references.length} 根构件引用，不能删除。` +
+        `${categoryLabel} ${section.name} 被 ${references.length} 根构件引用，不能删除。` +
           '请先把这些构件的截面改到别的定义，再删除。',
         'id',
       )
     }
     try {
       service.edit((store) => {
-        store.removeSection(id)
+        if (category === 'frame') store.removeFrameSection(id)
+        else store.removeSurfaceSection(id)
       })
     } catch (error) {
       return fail('section-delete-failed', messageOf(error), 'id')
@@ -785,7 +821,11 @@ export function sectionDefinitionRequest(
   }
   const existing = targetId === undefined ? undefined : sections.find((item) => item.id === targetId)
   if (action === 'update' && existing === undefined) {
-    return fail('section-not-found', `截面 id ${describeValue(targetId)} 不在当前文档中，可能已被删除。`, 'id')
+    return fail(
+      'section-not-found',
+      `${categoryLabel} id ${describeValue(targetId)} 不在当前文档中（可能已删除，或它是另一类截面）。`,
+      'id',
+    )
   }
 
   const raw = payload['section']
@@ -807,11 +847,41 @@ export function sectionDefinitionRequest(
   if (sections.some((item) => item.id !== existing?.id && item.name.trim() === name)) {
     return fail(
       'section-name-duplicate',
-      `截面名称「${name}」已存在，请换一个名字（重名会让构件引用无法区分）。`,
+      `${categoryLabel}名称「${name}」已存在，请换一个名字（同类重名会让构件引用无法区分）。`,
       'section.name',
     )
   }
 
+  // ── 面截面：只有厚度 ────────────────────────────────────────────
+  if (category === 'surface') {
+    const checkedSurface = surfaceSectionParams(raw['params'])
+    if (!checkedSurface.ok) return { ok: false, error: checkedSurface.error }
+    const definition: Omit<SurfaceSectionDef, 'id'> = {
+      name,
+      params: checkedSurface.params,
+      ...(existing?.origin === undefined ? {} : { origin: existing.origin }),
+    }
+    try {
+      if (action === 'create') {
+        let createdId = 0
+        service.edit((store) => {
+          createdId = store.addSurfaceSection(definition)
+        })
+        return { ok: true, kind: 'section', action, id: createdId }
+      }
+      if (targetId === undefined) {
+        return fail('id-invalid', '更新面截面需要正整数 id。', 'id')
+      }
+      service.edit((store) => {
+        store.updateSurfaceSection(targetId, definition)
+      })
+      return { ok: true, kind: 'section', action, id: targetId }
+    } catch (error) {
+      return fail(`${action}-section-failed`, messageOf(error), 'section')
+    }
+  }
+
+  // ── 框架截面：形状 + 参数 ──────────────────────────────────────
   const shape = raw['shape']
   if (typeof shape !== 'string' || !(SECTION_SHAPE_KINDS as readonly string[]).includes(shape)) {
     return fail(
@@ -825,56 +895,29 @@ export function sectionDefinitionRequest(
   // `section-shapes.ts` 的说明），上面的 includes 已经把拼错的形状挡掉了。
   const shapeKind = shape as SectionShape
 
-  // ── 截面用途（kind）────────────────────────────────────────────
-  // 省略 = **保留**原值（与 thickness 的保留同一语义）：一次只改名字 / 尺寸的
-  // update 不该把"这是面截面"的标注悄悄抹掉，那会让校验口径从 surface 退回
-  // "按引用推断"。显式给出时必须合法。
-  const submittedKind = raw['kind']
-  if (
-    submittedKind !== undefined &&
-    submittedKind !== null &&
-    !isSectionKindValue(submittedKind)
-  ) {
-    return fail(
-      'section-kind-invalid',
-      `截面类型必须是 ${SECTION_KIND_VALUES.join(' / ')} 之一（或省略），实际 ${describeValue(submittedKind)}。`,
-      'section.kind',
-    )
-  }
-  const preservedKind = isSectionKindValue(existing?.kind) ? existing.kind : undefined
-  const kind = isSectionKindValue(submittedKind) ? submittedKind : preservedKind
-
-  const preservedThickness = existing?.params[SHELL_THICKNESS_PARAM]
-  const checked = validateSectionParams(
-    shapeKind,
-    raw['params'],
-    typeof preservedThickness === 'number' ? preservedThickness : undefined,
-    kind,
-  )
+  const checked = validateSectionParams(shapeKind, raw['params'])
   if (!checked.ok) return { ok: false, error: checked.error }
 
-  // 用途变化也算"几何语义变了"：框架 → 面之后旧截面的 properties 不再代表
-  // 这个截面（面只用厚度），保留它会让同一条定义同时挂着两套语义。
+  // 更新时的既有定义一定是框架截面（`sections` 就是 frameSections 这一侧）；
+  // 但数组元素的静态类型是联合，显式取 `shape` 收窄，避免把面截面当成框架截面。
+  const existingFrame: FrameSectionDef | undefined =
+    existing !== undefined && isFrameSectionDefinition(existing) ? existing : undefined
   const geometryUnchanged =
-    existing !== undefined &&
-    existing.shape === shapeKind &&
-    preservedKind === kind &&
-    sameParams(existing.params, checked.params)
+    existingFrame !== undefined &&
+    existingFrame.shape === shapeKind &&
+    sameParams(existingFrame.params, checked.params)
 
-  const definition: Omit<SectionDef, 'id'> = {
+  const definition: Omit<FrameSectionDef, 'id'> = {
     name,
-    // 只在显式给出（含保留原值）时写 kind：旧文档逐位不变，旧结果不会因为
-    // 一次无关编辑而改变序列化形状。
-    ...(kind === undefined ? {} : { kind }),
     shape: shapeKind,
     params: checked.params,
     // 几何没变（例如只改名字）时保留显式特性：库导入的型钢表值可能比名义尺寸
     // 公式更精确，不该因为一次改名悄悄退回近似值。
-    ...(geometryUnchanged && existing?.properties !== undefined
-      ? { properties: existing.properties }
+    ...(geometryUnchanged && existingFrame.properties !== undefined
+      ? { properties: existingFrame.properties }
       : {}),
-    ...(geometryUnchanged && existing?.principalAngle !== undefined
-      ? { principalAngle: existing.principalAngle }
+    ...(geometryUnchanged && existingFrame.principalAngle !== undefined
+      ? { principalAngle: existingFrame.principalAngle }
       : {}),
     ...(existing?.origin === undefined ? {} : { origin: existing.origin }),
   }
@@ -883,7 +926,7 @@ export function sectionDefinitionRequest(
     if (action === 'create') {
       let createdId = 0
       service.edit((store) => {
-        createdId = store.addSection(definition)
+        createdId = store.addFrameSection(definition)
       })
       return { ok: true, kind: 'section', action, id: createdId }
     }
@@ -892,7 +935,7 @@ export function sectionDefinitionRequest(
       return fail('id-invalid', '更新截面需要正整数 id。', 'id')
     }
     service.edit((store) => {
-      store.updateSection(targetId, definition)
+      store.updateFrameSection(targetId, definition)
     })
     return { ok: true, kind: 'section', action, id: targetId }
   } catch (error) {

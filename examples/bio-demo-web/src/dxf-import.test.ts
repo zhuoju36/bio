@@ -57,7 +57,8 @@ function baseDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument
         ],
       },
     ],
-    sections: [SECTION],
+    frameSections: [SECTION],
+    surfaceSections: [],
     materials: [C30],
     groups: [],
     supports: [],
@@ -316,8 +317,8 @@ test('apply：候选文档校验失败 → 422 列 issues，不写、不压撤�
   assert.equal(failure.code, 'dxf-candidate-invalid')
   assert.ok(failure.issues.length > 0, '必须列出具体问题')
   assert.ok(
-    failure.issues.some((issue) => issue.code === 'section-missing'),
-    `应报 section-missing：${failure.issues.map((issue) => issue.code).join(', ')}`,
+    failure.issues.some((issue) => issue.code === 'frame-section-missing'),
+    `应报 frame-section-missing：${failure.issues.map((issue) => issue.code).join(', ')}`,
   )
   assert.deepEqual(store.snapshot(), before, '失败不得改文档')
   assert.equal(store.undo(), false, '失败不得压撤销步')
@@ -540,11 +541,13 @@ test('请求体畸形：非对象 / 未知 action / 缺 rules / 缺 file 都是�
 /** 带一块面截面的文档：面构件要 `params.thickness`，且需要材料 E。 */
 function documentWithSlabSection(): ProjectDocument {
   return baseDocument({
-    nextId: 4,
-    sections: [
-      SECTION,
-      // 显式 `kind: 'surface'`：面截面只用 params.thickness，不按形状算 A/Iu/Iv/J。
-      { id: 3, name: '板 t=200', kind: 'surface' as const, shape: 'rect' as const, params: { thickness: 0.2 } },
+    nextId: 5,
+    frameSections: [SECTION],
+    // 面截面只有厚度（ADR-0045）：不再带 shape / kind。
+    surfaceSections: [
+      { id: 3, name: '板 t=200', params: { thickness: 0.2 } },
+      // 故意缺厚度的面截面：用来验证候选文档校验会在写盘前拦下它。
+      { id: 4, name: '无厚度面', params: {} },
     ],
   })
 }
@@ -704,7 +707,7 @@ test('apply：HATCH 带洞 → 整图元 skipped（归 P6.3），只写得出的
 })
 
 test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', async () => {
-  const { service, store } = createHarness()
+  const { service, store } = createHarness(documentWithSlabSection())
   const before = store.snapshot()
   const response = await request(
     {
@@ -713,7 +716,7 @@ test('apply：面缺截面厚度 → 候选文档校验 422，不写文档', asy
       rules: {
         ...FILL_RULES,
         // 引用的梁截面没有 params.thickness：面派生不出壳厚。
-        layers: { FILL: { target: 'surface', zOffset: 0, sectionId: SECTION.id, materialId: C30.id } },
+        layers: { FILL: { target: 'surface', zOffset: 0, sectionId: 4, materialId: C30.id } },
       },
     },
     { service, opener: await openerOf([FILL_HATCH]) },

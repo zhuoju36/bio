@@ -128,11 +128,14 @@ test('版本门：v5 文档直接打开（migratedFrom 恒为 undefined）', () 
   assert.equal(loaded.migratedFrom, undefined, '当前版本直接打开，没有"已升级"这回事')
 })
 
-test('版本门：v4 文档自动迁移到 v5，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
+test('版本门：v4 文档自动迁移到 v6，migratedFrom=4、迁移 issue 可见、纯改名哈希不变', () => {
   const current = buildWorkspace('portal-frame')
+  const { frameSections, surfaceSections, ...rest } = current.document
   const v4 = {
-    ...current.document,
+    ...rest,
     formatVersion: 4,
+    // v4/v5 是单一 sections 数组；v6 才拆成两个集合。
+    sections: [...frameSections, ...surfaceSections],
     // 真实 v4 文档是旧 kind；这里把一根一维构件改回 beam，验证演示路径真的迁移。
     members: current.document.members.map((member, index) =>
       index === 0 ? { ...member, kind: 'beam' as const } : member,

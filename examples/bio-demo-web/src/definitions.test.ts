@@ -30,7 +30,7 @@ import type {
   LibrarySpec,
   MaterialLibraryEntry,
   ProjectDocument,
-  SectionDef,
+  FrameSectionDef,
 } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
@@ -89,8 +89,8 @@ function requireMaterial(service: DefinitionService, name: string) {
 }
 
 /** 取一个截面。 */
-function requireSection(service: DefinitionService, id: number): SectionDef {
-  const section = service.document().sections.find((item) => item.id === id)
+function requireSection(service: DefinitionService, id: number): FrameSectionDef {
+  const section = service.document().frameSections.find((item) => item.id === id)
   assert.ok(section, `文档里应当有截面 #${id}`)
   return section
 }
@@ -127,10 +127,11 @@ test('使用计数：按 members[].materialId / .sectionId 实时统计', () => 
 
   // portal-frame：4 根构件，材料 5（C30）全部引用；截面 6/7 各 2 根。
   assert.equal(snapshot.usage.materials['5'], 4)
-  assert.equal(snapshot.usage.sections['6'], 2)
-  assert.equal(snapshot.usage.sections['7'], 2)
+  assert.equal(snapshot.usage.frameSections['6'], 2)
+  assert.equal(snapshot.usage.frameSections['7'], 2)
   assert.equal(snapshot.materials.length, 1)
-  assert.equal(snapshot.sections.length, 2)
+  assert.equal(snapshot.frameSections.length, 2)
+  assert.equal(snapshot.surfaceSections.length, 0)
 
   // 没有构件的定义计数为 0 而不是缺键（界面用 `?? 0` 也算得出来，
   // 但端点直接给全量更不容易在两侧出现两种口径）。
@@ -274,7 +275,7 @@ test('材料：畸形请求报可操作错误，不抛异常', () => {
 
 test('截面：create 矩形 400×400，参数与公式对拍（A=0.16 m²、Iu=Iv=2.1333e-3 m⁴）', () => {
   const { service, store } = createHarness()
-  const result = sectionDefinitionRequest(service, createSectionBody({ name: '400×400', params: { b: 0.4, h: 0.4 } }))
+  const result = sectionDefinitionRequest(service, 'frame', createSectionBody({ name: '400×400', params: { b: 0.4, h: 0.4 } }))
   assert.equal(result.ok, true)
   if (!result.ok) return
   const section = requireSection(service, result.id)
@@ -283,13 +284,13 @@ test('截面：create 矩形 400×400，参数与公式对拍（A=0.16 m²、Iu=
   assert.equal(section.properties, undefined, '本端点不写显式 properties，由形状公式驱动')
 
   store.undo()
-  assert.equal(service.document().sections.some((item) => item.id === result.id), false)
+  assert.equal(service.document().frameSections.some((item) => item.id === result.id), false)
 })
 
 test('截面：update 改 b×h，undo 恢复原尺寸', () => {
   const { service, store } = createHarness()
   const section = requireSection(service, 7)
-  const result = sectionDefinitionRequest(service, {
+  const result = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
     id: section.id,
     section: { name: section.name, shape: 'rect', params: { b: 0.35, h: 0.7 } },
@@ -302,16 +303,17 @@ test('截面：update 改 b×h，undo 恢复原尺寸', () => {
 
 test('截面：b ≤ 0 被拒绝，字段是 section.params.b，文档不变', () => {
   const { service } = createHarness()
-  const before = JSON.stringify(service.document().sections)
+  const before = JSON.stringify(service.document().frameSections)
   const result = sectionDefinitionRequest(
     service,
+    'frame',
     createSectionBody({ params: { b: -0.1, h: 0.6 } }),
   )
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.error.field, 'section.params.b')
   assert.match(result.error.message, /参数「宽」必须为正（m）/)
-  assert.equal(JSON.stringify(service.document().sections), before)
+  assert.equal(JSON.stringify(service.document().frameSections), before)
 })
 
 test('截面：缺必填参数 / 未知参数 / 形状未注册都被拒绝并指出字段', () => {
@@ -322,7 +324,7 @@ test('截面：缺必填参数 / 未知参数 / 形状未注册都被拒绝并�
     [{ name: '坏截面', shape: 'star', params: { b: 0.3 } }, 'section.shape', /截面形状必须是/],
     [{ name: '坏截面', shape: 'rect', params: { b: 0.1, h: 'x' } }, 'section.params.h', /参数「高」必须为正/],
   ] as const) {
-    const result = sectionDefinitionRequest(service, { action: 'create', section })
+    const result = sectionDefinitionRequest(service, 'frame', { action: 'create', section })
     assert.equal(result.ok, false, `section ${JSON.stringify(section)} 应当被拒绝`)
     if (result.ok) continue
     assert.equal(result.error.field, field)
@@ -332,7 +334,7 @@ test('截面：缺必填参数 / 未知参数 / 形状未注册都被拒绝并�
 
 test('截面：几何不成立（腹板净高 ≤ 0）由 compute() 拦下，消息可操作', () => {
   const { service } = createHarness()
-  const result = sectionDefinitionRequest(service, {
+  const result = sectionDefinitionRequest(service, 'frame', {
     action: 'create',
     section: {
       name: '坏 H',
@@ -350,48 +352,43 @@ test('截面：几何不成立（腹板净高 ≤ 0）由 compute() 拦下，消
 
 test('截面：删除被引用的截面 → 拒绝且带引用数', () => {
   const { service } = createHarness()
-  const result = sectionDefinitionRequest(service, { action: 'delete', id: 6 })
+  const result = sectionDefinitionRequest(service, 'frame', { action: 'delete', id: 6 })
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.error.code, 'definition-in-use')
-  assert.match(result.error.message, /截面 截面 400×400 被 2 根构件引用，不能删除/)
+  assert.match(result.error.message, /框架截面 截面 400×400 被 2 根构件引用，不能删除/)
 })
 
-test('截面：更新保留板墙 thickness（对话框不编辑它，丢了派生会报错）', () => {
-  const document = buildWorkspace('portal-frame').document
-  const withShell: ProjectDocument = {
-    ...document,
-    sections: document.sections.map((section) =>
-      section.id === 7
-        ? ({ ...section, params: { ...section.params, thickness: 0.2 } } as SectionDef)
-        : section,
-    ),
-  }
-  const { service } = createHarness(withShell)
-  const result = sectionDefinitionRequest(service, {
-    action: 'update',
-    id: 7,
-    section: { name: '截面 300×600', shape: 'rect', params: { b: 0.32, h: 0.62 } },
-  })
-  assert.equal(result.ok, true)
-  const updated = requireSection(service, 7)
-  assert.deepEqual(updated.params, { b: 0.32, h: 0.62, thickness: 0.2 })
+test('截面：框架截面不接受 thickness（提示改用面截面入口）', () => {
+  const { service } = createHarness()
+  const before = JSON.stringify(service.document().frameSections)
+  const result = sectionDefinitionRequest(
+    service,
+    'frame',
+    createSectionBody({ params: { b: 0.3, h: 0.6, thickness: 0.2 } }),
+  )
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.error.code, 'section-param-unknown')
+  assert.equal(result.error.field, 'section.params.thickness')
+  assert.match(result.error.message, /面截面/)
+  assert.equal(JSON.stringify(service.document().frameSections), before)
 })
 
 test('截面：几何未变时保留显式 properties；几何改变时丢弃旧特性', () => {
   const document = buildWorkspace('portal-frame').document
   const withProperties: ProjectDocument = {
     ...document,
-    sections: document.sections.map((section) =>
+    frameSections: document.frameSections.map((section) =>
       section.id === 7
-        ? ({ ...section, properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.00012 } } as SectionDef)
+        ? ({ ...section, properties: { A: 0.18, Iu: 0.0054, Iv: 0.00135, J: 0.00012 } } as FrameSectionDef)
         : section,
     ),
   }
   const { service } = createHarness(withProperties)
 
   // 只改名字：几何没变 → 显式特性保留（型钢表的精确值不该被一次改名冲掉）。
-  const renamed = sectionDefinitionRequest(service, {
+  const renamed = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
     id: 7,
     section: { name: '梁截面改名', shape: 'rect', params: { b: 0.3, h: 0.6 } },
@@ -400,7 +397,7 @@ test('截面：几何未变时保留显式 properties；几何改变时丢弃旧
   assert.equal(requireSection(service, 7).properties?.Iu, 0.0054)
 
   // 改尺寸：旧特性与 params 矛盾 → 丢弃，由公式驱动（与对话框预览一致）。
-  const resized = sectionDefinitionRequest(service, {
+  const resized = sectionDefinitionRequest(service, 'frame', {
     action: 'update',
     id: 7,
     section: { name: '梁截面改名', shape: 'rect', params: { b: 0.3, h: 0.7 } },
@@ -744,26 +741,29 @@ test('质量源端点：更新走 edit()，一次撤销回到旧定义', () => {
   assert.equal(definitionsSnapshot(harness.service).massSources[0]?.name, '设备')
 })
 
-/* ─────────────── 截面用途（kind: frame / surface） ─────────────── */
+/* ─────────────── 面截面资源（与框架截面分开） ─────────────── */
 
-test('截面：create 面截面只给 thickness（不要求 b/h），显式写 kind', () => {
+test('面截面：create 只给 thickness，进 surfaceSections（无 shape / kind）', () => {
   const harness = createHarness()
-  const result = sectionDefinitionRequest(harness.service, {
+  const result = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: {
-      name: '面 200',
-      kind: 'surface',
-      shape: 'rect',
-      params: { thickness: 0.2 },
-    },
+    section: { name: '面 200', params: { thickness: 0.2 } },
   })
   assert.equal(result.ok, true, result.ok ? '' : result.error.message)
   if (!result.ok) return
-  const section = requireSection(harness.service, result.id)
-  assert.equal(section.kind, 'surface')
-  assert.equal(section.shape, 'rect')
+  const section = harness.service
+    .document()
+    .surfaceSections.find((item) => item.id === result.id)
+  assert.ok(section, '必须写进 surfaceSections')
   assert.deepEqual(section.params, { thickness: 0.2 })
-  // 只带厚度是合法文档：校验器不再要求 rect 的 b/h（因为 kind 显式是面截面）。
+  assert.equal('shape' in section, false, '面截面没有 shape 字段')
+  assert.equal('kind' in section, false, '用途由集合表达，不再写 kind')
+  // 框架集合不受影响。
+  assert.equal(
+    harness.service.document().frameSections.some((item) => item.id === result.id),
+    false,
+  )
+  // 只带厚度是合法文档：面截面不要求任何形状尺寸。
   const issues = validateProjectDocument(harness.service.document(), {
     specializations: new StructSpecializationRegistry(),
   }).issues
@@ -773,25 +773,30 @@ test('截面：create 面截面只给 thickness（不要求 b/h），显式写 k
   )
 })
 
-test('截面：create 不写 kind 时文档里没有这个键（旧文档逐位不变）', () => {
+test('面截面：create 不写 kind（用途由集合表达）', () => {
   const harness = createHarness()
-  const result = sectionDefinitionRequest(harness.service, createSectionBody())
+  const result = sectionDefinitionRequest(harness.service, 'surface', {
+    action: 'create',
+    section: { name: '面 120', params: { thickness: 0.12 } },
+  })
   assert.equal(result.ok, true)
   if (!result.ok) return
-  const section = requireSection(harness.service, result.id)
-  assert.equal('kind' in section, false, '框架截面不应凭空多出 kind 字段')
+  const frame = sectionDefinitionRequest(harness.service, 'frame', createSectionBody())
+  assert.equal(frame.ok, true)
+  if (!frame.ok) return
+  assert.equal('kind' in requireSection(harness.service, frame.id), false)
 })
 
-test('截面：面截面缺厚度 / 厚度非正 → 指出 section.params.thickness', () => {
+test('面截面：缺厚度 / 厚度非正 → 指出 section.params.thickness', () => {
   const harness = createHarness()
   for (const [params, code, text] of [
-    [{}, 'section-param-missing', /厚度/],
+    [{}, 'section-thickness-missing', /厚度/],
     [{ thickness: 0 }, 'section-thickness-invalid', /必须为正/],
     [{ thickness: Number.NaN }, 'section-thickness-invalid', /必须为正/],
   ] as const) {
-    const result = sectionDefinitionRequest(harness.service, {
+    const result = sectionDefinitionRequest(harness.service, 'surface', {
       action: 'create',
-      section: { name: '面 200', kind: 'surface', shape: 'rect', params },
+      section: { name: '面 200', params },
     })
     assert.equal(result.ok, false, `params ${JSON.stringify(params)} 应当被拒绝`)
     if (result.ok) continue
@@ -801,105 +806,144 @@ test('截面：面截面缺厚度 / 厚度非正 → 指出 section.params.thick
   }
 })
 
-test('截面：kind 非法 → section.kind，文档不变', () => {
+test('面截面：多余形状参数被拒绝，提示改用框架截面入口', () => {
   const harness = createHarness()
-  const before = JSON.stringify(harness.service.document().sections)
-  const result = sectionDefinitionRequest(harness.service, {
+  const result = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '面 200', kind: 'Surface', shape: 'rect', params: { thickness: 0.2 } },
+    section: { name: '面 200', params: { thickness: 0.2, b: 0.3 } },
   })
   assert.equal(result.ok, false)
   if (result.ok) return
-  assert.equal(result.error.code, 'section-kind-invalid')
-  assert.equal(result.error.field, 'section.kind')
-  assert.equal(JSON.stringify(harness.service.document().sections), before)
+  assert.equal(result.error.code, 'section-param-unknown')
+  assert.equal(result.error.field, 'section.params.b')
+  assert.match(result.error.message, /框架截面/)
 })
 
-test('截面：update 未提交 kind 时保留原值（与 thickness 保留同一语义）', () => {
+test('面截面：update 改厚度生效，undo 恢复', () => {
   const harness = createHarness()
-  const created = sectionDefinitionRequest(harness.service, {
+  const created = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '屋面', kind: 'surface', shape: 'rect', params: { thickness: 0.2 } },
+    section: { name: '屋面', params: { thickness: 0.2 } },
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
-  const updated = sectionDefinitionRequest(harness.service, {
+  const updated = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'update',
     id: created.id,
-    // 只改厚度：不提交 kind。
-    section: { name: '屋面', shape: 'rect', params: { thickness: 0.25 } },
+    section: { name: '屋面', params: { thickness: 0.25 } },
   })
   assert.equal(updated.ok, true, updated.ok ? '' : updated.error.message)
-  const section = requireSection(harness.service, created.id)
-  assert.equal(section.kind, 'surface', '未提交的 kind 必须被保留')
-  assert.deepEqual(section.params, { thickness: 0.25 })
+  const section = harness.service
+    .document()
+    .surfaceSections.find((item) => item.id === created.id)
+  assert.deepEqual(section?.params, { thickness: 0.25 })
+  harness.store.undo()
+  const restored = harness.service
+    .document()
+    .surfaceSections.find((item) => item.id === created.id)
+  assert.deepEqual(restored?.params, { thickness: 0.2 })
 })
 
-test('截面：面 → 框架需要形状尺寸，框架 → 面需要厚度', () => {
+test('两个资源不能跨类编辑：用面截面 id 调框架端点 → section-not-found', () => {
   const harness = createHarness()
-  const surface = sectionDefinitionRequest(harness.service, {
+  const created = sectionDefinitionRequest(harness.service, 'surface', {
     action: 'create',
-    section: { name: '楼板', kind: 'surface', shape: 'rect', params: { thickness: 0.15 } },
-  })
-  assert.equal(surface.ok, true)
-  if (!surface.ok) return
-
-  // 面 → 框架：只给厚度，缺 b/h → 拒绝，指出第一个缺的必填参数。
-  const withoutShape = sectionDefinitionRequest(harness.service, {
-    action: 'update',
-    id: surface.id,
-    section: { name: '楼板', kind: 'frame', shape: 'rect', params: { thickness: 0.15 } },
-  })
-  assert.equal(withoutShape.ok, false)
-  if (!withoutShape.ok) {
-    assert.equal(withoutShape.error.code, 'section-param-missing')
-    assert.match(withoutShape.error.field, /^section\.params\.(b|h)$/)
-  }
-  // 补齐形状尺寸后才允许改成框架截面。
-  const asFrame = sectionDefinitionRequest(harness.service, {
-    action: 'update',
-    id: surface.id,
-    section: { name: '楼板', kind: 'frame', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-  })
-  assert.equal(asFrame.ok, true, asFrame.ok ? '' : asFrame.error.message)
-  assert.equal(requireSection(harness.service, surface.id).kind, 'frame')
-
-  // 框架 → 面：不给厚度 → 拒绝；给厚度 → 通过。
-  const frame = sectionDefinitionRequest(harness.service, createSectionBody())
-  assert.equal(frame.ok, true)
-  if (!frame.ok) return
-  const noThickness = sectionDefinitionRequest(harness.service, {
-    action: 'update',
-    id: frame.id,
-    section: { name: '300×700', kind: 'surface', shape: 'rect', params: { b: 0.3, h: 0.7 } },
-  })
-  assert.equal(noThickness.ok, false)
-  if (!noThickness.ok) {
-    assert.equal(noThickness.error.code, 'section-param-missing')
-    assert.equal(noThickness.error.field, 'section.params.thickness')
-  }
-  const withThickness = sectionDefinitionRequest(harness.service, {
-    action: 'update',
-    id: frame.id,
-    section: { name: '300×700', kind: 'surface', shape: 'rect', params: { thickness: 0.12 } },
-  })
-  assert.equal(withThickness.ok, true, withThickness.ok ? '' : withThickness.error.message)
-  assert.equal(requireSection(harness.service, frame.id).kind, 'surface')
-})
-
-test('截面：面截面保存时保留未提交的其它参数（改厚度不丢 b/h）', () => {
-  const harness = createHarness()
-  const created = sectionDefinitionRequest(harness.service, {
-    action: 'create',
-    section: { name: '异形面', kind: 'surface', shape: 'rect', params: { thickness: 0.2, b: 0.4 } },
+    section: { name: '楼板', params: { thickness: 0.15 } },
   })
   assert.equal(created.ok, true)
   if (!created.ok) return
-  const updated = sectionDefinitionRequest(harness.service, {
+
+  const viaFrame = sectionDefinitionRequest(harness.service, 'frame', {
     action: 'update',
     id: created.id,
-    section: { name: '异形面', kind: 'surface', shape: 'rect', params: { thickness: 0.3, b: 0.4 } },
+    section: { name: '楼板', shape: 'rect', params: { b: 0.3, h: 0.6 } },
   })
-  assert.equal(updated.ok, true)
-  assert.deepEqual(requireSection(harness.service, created.id).params, { b: 0.4, thickness: 0.3 })
+  assert.equal(viaFrame.ok, false)
+  if (!viaFrame.ok) {
+    assert.equal(viaFrame.error.code, 'section-not-found')
+    assert.match(viaFrame.error.message, /框架截面/)
+  }
+
+  // 框架截面 id 用面端点删除也不行。
+  const frameId = harness.service.document().frameSections[0]?.id
+  assert.ok(frameId !== undefined)
+  const deleteViaSurface = sectionDefinitionRequest(harness.service, 'surface', {
+    action: 'delete',
+    id: frameId,
+  })
+  assert.equal(deleteViaSurface.ok, false)
+  if (!deleteViaSurface.ok) assert.equal(deleteViaSurface.error.code, 'section-not-found')
+})
+
+test('面截面：被面构件引用时拒绝删除；被框架截面 id 混淆时不影响引用检查', () => {
+  const harness = createHarness()
+  // portal-frame 没有面构件，先加一块面并引用新建的面截面。
+  const created = sectionDefinitionRequest(harness.service, 'surface', {
+    action: 'create',
+    section: { name: '楼板 150', params: { thickness: 0.15 } },
+  })
+  assert.equal(created.ok, true)
+  if (!created.ok) return
+  harness.store.addMember({
+    kind: 'surface',
+    sectionId: created.id,
+    materialId: 5,
+    points: [
+      [0, 0, 0],
+      [4, 4, 0],
+    ],
+    corners: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 4, 0],
+      [0, 4, 0],
+    ],
+  })
+
+  const result = sectionDefinitionRequest(harness.service, 'surface', {
+    action: 'delete',
+    id: created.id,
+  })
+  assert.equal(result.ok, false)
+  if (result.ok) return
+  assert.equal(result.error.code, 'definition-in-use')
+  assert.match(result.error.message, /面截面 楼板 150 被 1 根构件引用/)
+})
+
+test('同名截面在两类之间互不冲突（各自集合内唯一）', () => {
+  const harness = createHarness()
+  const frame = sectionDefinitionRequest(harness.service, 'frame', {
+    action: 'create',
+    section: { name: '同名', shape: 'rect', params: { b: 0.3, h: 0.6 } },
+  })
+  assert.equal(frame.ok, true)
+  const surface = sectionDefinitionRequest(harness.service, 'surface', {
+    action: 'create',
+    section: { name: '同名', params: { thickness: 0.2 } },
+  })
+  assert.equal(surface.ok, true, surface.ok ? '' : surface.error.message)
+
+  // 同类重名仍然拒绝。
+  const duplicate = sectionDefinitionRequest(harness.service, 'surface', {
+    action: 'create',
+    section: { name: '同名', params: { thickness: 0.3 } },
+  })
+  assert.equal(duplicate.ok, false)
+  if (!duplicate.ok) assert.equal(duplicate.error.code, 'section-name-duplicate')
+})
+
+test('面截面：畸形请求报可操作错误，不抛异常', () => {
+  const harness = createHarness()
+  for (const [payload, code, field] of [
+    [null, 'invalid-request', 'body'],
+    [{ action: 'delete' }, 'id-invalid', 'id'],
+    [{ action: 'create', section: null }, 'section-invalid', 'section'],
+    [{ action: 'create', section: { name: '', params: { thickness: 0.2 } } }, 'section-name-invalid', 'section.name'],
+  ] as const) {
+    const result = sectionDefinitionRequest(harness.service, 'surface', payload)
+    assert.equal(result.ok, false, `payload ${JSON.stringify(payload)} 应当被拒绝`)
+    if (result.ok) continue
+    assert.equal(result.error.code, code)
+    assert.equal(result.error.field, field)
+  }
 })

@@ -73,8 +73,9 @@ function createBaseSource() {
 test('定义命令：GET definitions / libraries 打到正确端点，返回载荷', async () => {
   const definitionsPayload = {
     materials: [{ id: 5, name: 'C30', kind: 'concrete', E: 3e10 }],
-    sections: [],
-    usage: { materials: { 5: 4 }, sections: {} },
+    frameSections: [],
+    surfaceSections: [],
+    usage: { materials: { 5: 4 }, frameSections: {} },
   }
   const { fetchImpl, requests } = createFetch((url) => {
     if (url.endsWith('/api/struct/definitions')) return jsonResponse(200, definitionsPayload)
@@ -224,7 +225,8 @@ test('HTTP 数据源：同时提供只读快照与定义写命令（同一个 ap
     if (url.endsWith('/api/struct/state')) {
       return jsonResponse(200, { document: { name: 'demo' }, analysisBlocked: false, stale: false })
     }
-    return jsonResponse(200, { materials: [], sections: [], usage: { materials: {}, sections: {} } })
+    return jsonResponse(200, { materials: [], frameSections: [],
+    surfaceSections: [], usage: { materials: {}, frameSections: {} } })
   })
   const source = createHttpStructWorkbenchSource({ fetch: fetchImpl })
 
@@ -238,7 +240,8 @@ test('HTTP 数据源：同时提供只读快照与定义写命令（同一个 ap
 
   const result = await source.definitions()
   assert.equal(result.ok, true)
-  assert.deepEqual(result.definitions, { materials: [], sections: [], usage: { materials: {}, sections: {} } })
+  assert.deepEqual(result.definitions, { materials: [], frameSections: [],
+  surfaceSections: [], usage: { materials: {}, frameSections: {} } })
 })
 
 test('定义命令：saveMassSource 打到 /api/struct/definitions/mass-source 并保留服务端中文原因', async () => {
