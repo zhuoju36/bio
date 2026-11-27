@@ -209,6 +209,8 @@ test('setFrameStressComponent：白名单 + 同值不 emit；非法值忽略', (
 
 test('换结果 / 清结果会清空 frameStress（旧工况分量不贴到新结果上）', () => {
   resetStore()
+  // 这条只验证"清空"：放到非框架应力视图，避免新结果触发的自动重取干扰。
+  store.resultView = 'none'
   store.frameStress = { caseName: '恒载', members: [], skipped: [], notes: [] }
   store.frameStressError = '旧错误'
   store.frameStressLoading = true
@@ -222,6 +224,19 @@ test('换结果 / 清结果会清空 frameStress（旧工况分量不贴到新�
   applyResultsCleared()
   assert.equal(store.frameStress, null)
   assert.equal(store.resultView, 'none')
+})
+
+test('重新求解时停在框架应力视图：清空旧 payload 后立刻按当前工况重取', async () => {
+  resetStore()
+  const requests = installFetch()
+  applySolutionPayload({ dofs: 6, cases: [{ name: '恒载' }] })
+  // 清空与重取都是同步发起的；请求完成后 payload 应换成新结果。
+  for (let index = 0; index < 20 && store.frameStress === null; index += 1) {
+    await new Promise((done) => setTimeout(done, 0))
+  }
+  assert.equal(frameStressRequests(requests).length, 1, '只发一条请求')
+  assert.equal(store.frameStress?.caseName, '恒载')
+  assert.equal(store.frameStressError, null)
 })
 
 test('setCase 换工况会清空旧 payload，并（在框架应力视图下）重新取数', async () => {

@@ -1634,6 +1634,13 @@ export function applySolutionPayload(payload) {
   // 两处若各写一套，同一份信息会在状态栏与右栏之间重复。
   store.setStatus(`求解 ${elapsed === undefined ? '—' : String(elapsed)} ms`)
   store.emit()
+  // 重新求解时用户可能就停在「框架应力」视图：新结果已清掉旧 payload，
+  // 这里立刻按（回退后的）当前工况重新取一次，否则画布会一直显示空态，
+  // 直到用户手动作废/切换视图。没有对应静力结果（模态/时程）时
+  // `activeCase()` 为 null，不发起注定 422 的请求。
+  if (store.resultView === 'frameStress' && store.activeCase() !== null) {
+    void store.ensureFrameStress()
+  }
   return true
 }
 
