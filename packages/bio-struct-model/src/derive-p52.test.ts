@@ -285,7 +285,7 @@ test('P5.2 派生：实体温度只均匀升温；hex8-tl 显式拒绝', () => {
           numSteps: 5,
           tolerance: 1e-8,
           maxIterations: 20,
-          loadApplication: 'uniform',
+          loadApplication: 'full',
         },
       },
     ] as never,

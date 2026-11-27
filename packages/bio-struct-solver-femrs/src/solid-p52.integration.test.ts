@@ -85,7 +85,7 @@ function nonlinearCase(name = '非线性', patch: Partial<AnalysisCase> = {}): A
       numSteps: 5,
       tolerance: 1e-8,
       maxIterations: 20,
-      loadApplication: 'uniform',
+      loadApplication: 'full',
     },
     ...patch,
   } as AnalysisCase
@@ -504,7 +504,7 @@ test('真机 P5.2：刚性连接进非线性 / 模态 → 显式拒绝（MPC 只
   await assert.rejects(() => solver().solve(model), /MPC|刚性连接/)
   const modal: AnalysisModel = {
     ...model,
-    cases: [{ name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3 } } as AnalysisCase],
+    cases: [{ name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3 } } as unknown as AnalysisCase],
   }
   await assert.rejects(() => solver().solve(modal), /MPC|刚性连接/)
 })

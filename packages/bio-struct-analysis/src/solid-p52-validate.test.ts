@@ -126,7 +126,7 @@ test('P5.2 IR：面压力目标不是实体 / q 非有限 / q=0 都显式报错'
 test('P5.2 IR：面压力只允许 linear / nonlinear-static / arc-length；模态显式拒绝', () => {
   const modal: AnalysisModel = hexModel({
     cases: [
-      { name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3 } } as AnalysisCase,
+      { name: '模态', type: 'modal', spec: { type: 'modal', numModes: 3 } } as unknown as AnalysisCase,
     ],
   })
   // 模态工况本身没有面压力 → 不报；给模态带上 facePressures 才报。
@@ -139,7 +139,7 @@ test('P5.2 IR：面压力只允许 linear / nonlinear-static / arc-length；模�
         type: 'modal',
         spec: { type: 'modal', numModes: 3 },
         facePressures: [{ element: 1, face: 1, q: 1e5 }],
-      } as AnalysisCase,
+      } as unknown as AnalysisCase,
     ],
   }
   assert.ok(codes(modalWithPressure).includes('face-pressure-analysis-unsupported'))
@@ -154,7 +154,7 @@ test('P5.2 IR：面压力只允许 linear / nonlinear-static / arc-length；模�
           numSteps: 5,
           tolerance: 1e-8,
           maxIterations: 20,
-          loadApplication: 'uniform',
+          loadApplication: 'full',
         },
         facePressures: [{ element: 1, face: 2, q: 1e6 }],
       } as AnalysisCase,
@@ -200,10 +200,10 @@ test('P5.2 IR：MPC 只在静力线性路径（非线性 / 弧长 / P-Δ / 施�
             numSteps: 5,
             tolerance: 1e-8,
             maxIterations: 20,
-            loadApplication: 'uniform',
+            loadApplication: 'full',
             solution: 'standard',
           }
-        : { type: 'nonlinear-static', numSteps: 5, tolerance: 1e-8, maxIterations: 20, loadApplication: 'uniform', solution: 'p-delta' }
+        : { type: 'nonlinear-static', numSteps: 5, tolerance: 1e-8, maxIterations: 20, loadApplication: 'full', solution: 'p-delta' }
     const model = hexModel({
       elementType: HEX8_TL_ELEMENT_TYPE.id,
       cases: [{ name: type, type: 'nonlinear-static', spec } as AnalysisCase],
