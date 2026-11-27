@@ -25,6 +25,7 @@ import type { Guid } from '@zhuoju36/bio-core'
 import type {
   AnalysisConfig,
   DocumentLink,
+  DocumentRigidLink,
   DocumentLoadCase,
   DocumentLoadCombination,
   DocumentMember,
@@ -76,6 +77,13 @@ export interface StructModel {
    * 里的初始 Link，`normalizeDocument` 也要原样保留。
    */
   readonly links?: readonly DocumentLink[]
+  /**
+   * 刚性连接（`ProjectDocument.rigidLinks` 的透传；P5.2 / ADR-0040）。
+   *
+   * 与 `links` 同一取舍：独立实体、占文档级 `nextId` 高水位、可撤销；
+   * 新建最小模型时可以带初始刚性连接，打开已有文档时原样保留。
+   */
+  readonly rigidLinks?: readonly DocumentRigidLink[]
   /**
    * 孤立结点（点画锚点；不参与分析、不能直接加支座/荷载）。
    *
