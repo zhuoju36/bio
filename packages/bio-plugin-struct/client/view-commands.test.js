@@ -558,6 +558,24 @@ test('注册器：首次 sync 注册 14 条；状态没变时重复 sync 不重�
   assert.equal(api.registered.size, 0, 'dispose 必须注销所有命令')
 })
 
+test('注册器：report 注入后回执只走该通道（index.js 把它接到顶部 toast）', () => {
+  const api = createApi()
+  const store = createStore()
+  const reports = []
+  const registrar = createViewCommandRegistrar({
+    api,
+    store,
+    viewport: createViewport(),
+    report: (message) => reports.push(message),
+  })
+  registrar.sync()
+  api.registered.get('struct.view.zoom-fit').run()
+  api.registered.get('struct.view.loads').run()
+  api.registered.get('struct.view.display-mode').run()
+  assert.deepEqual(reports, ['已缩放到全部', '已显示荷载', '已切换到实体显示'])
+  registrar.dispose()
+})
+
 test('注册器：勾选态变化只 refresh（不重注册），标题真变了才重注册', () => {
   const api = createApi()
   const store = createStore()
