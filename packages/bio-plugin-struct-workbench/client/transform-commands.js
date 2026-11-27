@@ -1,5 +1,6 @@
 /**
- * 三维变换（P7.9）的功能区命令：**移动…** / **旋转…**。
+ * 三维变换（P7.9）与复制类命令的功能区入口：**移动…** / **旋转…** /
+ * **复制…** / **阵列…** / **镜像复制…**（P7.11）。
  *
  * 从 `index.js` 拆出来是为可测：命令契约（id / tab / enabled / disabledReason /
  * run 实际打开的对话框）要能在不起完整客户端插件的情况下断言——"空选禁用"
@@ -23,6 +24,7 @@ import { blockedNotice, canEditModel, guardModelEdit } from './model-lock.js'
 import { deriveNodes } from './nodes.js'
 import { openArrayDialog } from './array-dialog.js'
 import { openCloneDialog } from './clone-dialog.js'
+import { openMirrorDialog } from './mirror-dialog.js'
 import { openTransformDialog } from './transform-dialog.js'
 
 /** 「移动…」图标：十字箭头。 */
@@ -47,6 +49,12 @@ const ARRAY_ICON =
   '<rect x="10" y="10" width="4" height="4"/><rect x="16" y="10" width="4" height="4"/>' +
   '<rect x="4" y="16" width="4" height="4"/><rect x="10" y="16" width="4" height="4"/>' +
   '<rect x="16" y="16" width="4" height="4"/></svg>'
+
+/** 「镜像复制…」图标：一条轴线 + 两侧对称的三角（镜像 = 反射副本）。 */
+const MIRROR_ICON =
+  '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M9 6L3 12l6 6V6z"/><path d="M15 6l6 6-6 6V6z"/></svg>'
 
 /** 「旋转…」图标：带箭头的圆弧（与移动图标形状不同，不只靠文字区分）。 */
 const ROTATE_ICON =
@@ -109,6 +117,8 @@ export function createTransformCommands({ api, source, store }) {
   const canCopy = () => typeof source?.clone === 'function' && hasCopySelection()
   /** 阵列：只阵列构件（连接没有长度 / 方向的工程含义）。 */
   const canArray = () => typeof source?.array === 'function' && selectedMemberIds().length > 0
+  /** 镜像复制：与复制同一粒度（构件 / 连接；节点不是文档实体）。 */
+  const canMirror = () => typeof source?.mirror === 'function' && hasCopySelection()
 
   const disabledReason = () => {
     if (typeof source?.transform !== 'function') return t('workbench.transform.unavailable')
@@ -121,6 +131,7 @@ export function createTransformCommands({ api, source, store }) {
   const allowed = () => canTransform() && canEditModel(store.state, EDIT_ACTION)
   const copyAllowed = () => canCopy() && canEditModel(store.state, EDIT_ACTION)
   const arrayAllowed = () => canArray() && canEditModel(store.state, EDIT_ACTION)
+  const mirrorAllowed = () => canMirror() && canEditModel(store.state, EDIT_ACTION)
 
   const copyDisabledReason = () => {
     if (typeof source?.clone !== 'function') return t('workbench.clone.unavailable')
@@ -137,6 +148,14 @@ export function createTransformCommands({ api, source, store }) {
       return t('workbench.transform.solving-disabled')
     }
     return t('workbench.array.blocked-empty')
+  }
+  const mirrorDisabledReason = () => {
+    if (typeof source?.mirror !== 'function') return t('workbench.mirror.unavailable')
+    if (hasCopySelection()) {
+      if (store.state.locked === true) return blockedNotice(EDIT_ACTION)
+      return t('workbench.transform.solving-disabled')
+    }
+    return t('workbench.mirror.blocked-empty')
   }
 
   const open = (initial) => {
@@ -174,6 +193,20 @@ export function createTransformCommands({ api, source, store }) {
     } catch (error) {
       notify(
         t('workbench.array.dialog-failed', {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+        'error',
+      )
+    }
+  }
+
+  const openMirror = () => {
+    if (!guardModelEdit(store.state, EDIT_ACTION, notify)) return
+    try {
+      openMirrorDialog(api, { source, store })
+    } catch (error) {
+      notify(
+        t('workbench.mirror.dialog-failed', {
           message: error instanceof Error ? error.message : String(error),
         }),
         'error',
@@ -236,6 +269,20 @@ export function createTransformCommands({ api, source, store }) {
       disabledReason: arrayDisabledReason,
       run() {
         openArray()
+      },
+    },
+    {
+      id: 'struct.model.transform.mirror',
+      title: () => t('workbench.mirror.title-command'),
+      tab: 'model',
+      group: 'transform',
+      groupLabel: () => t('workbench.transform.group'),
+      order: 24,
+      icon: MIRROR_ICON,
+      enabled: mirrorAllowed,
+      disabledReason: mirrorDisabledReason,
+      run() {
+        openMirror()
       },
     },
   ]
