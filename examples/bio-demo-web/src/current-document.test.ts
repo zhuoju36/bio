@@ -141,6 +141,7 @@ test('resolveCurrentDocument：没有会话时按"工作台有文档就用它"�
   const resolved = resolveCurrentDocument(workbenchWith(() => document), 'portal-frame')
   assert.equal(resolved.origin, 'workbench')
   assert.equal(resolved.document.guid, document.guid)
+  assert.ok(resolved.derived !== undefined, 'Workbench 路径也必须有派生结果')
   assert.ok(resolved.derived.model.nodes.length > 0, 'Workbench 路径也必须派生一次')
 })
 
