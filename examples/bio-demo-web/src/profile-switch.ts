@@ -55,6 +55,7 @@ export const ACTIVE_PROFILE_FILE = 'active-profile.json'
 /** 装配能力：由**装配报告**（而不是访问 `host.ctx`）推导，避免读已销毁的服务。 */
 export interface ProfileCapabilities {
   readonly cad: boolean
+  readonly cad3d: boolean
   readonly struct: boolean
   readonly structAnalysis: boolean
   readonly ai: boolean
@@ -63,6 +64,7 @@ export interface ProfileCapabilities {
 /** 全部能力为 false：`active = null` 期间 HTTP 层的兜底值。 */
 export const NO_CAPABILITIES: ProfileCapabilities = {
   cad: false,
+  cad3d: false,
   struct: false,
   structAnalysis: false,
   ai: false,
@@ -77,6 +79,7 @@ export const NO_CAPABILITIES: ProfileCapabilities = {
  */
 const CAPABILITY_PLUGIN: Readonly<Record<keyof ProfileCapabilities, string>> = {
   cad: 'bio-plugin-cad',
+  cad3d: 'bio-plugin-cad3d',
   struct: 'bio-plugin-struct',
   structAnalysis: 'bio-plugin-struct-workbench',
   ai: 'bio-plugin-ai',
@@ -109,6 +112,7 @@ export function capabilitiesOf(report: ApplyReport): ProfileCapabilities {
   const has = (key: keyof ProfileCapabilities): boolean => applied.has(CAPABILITY_PLUGIN[key])
   return {
     cad: has('cad'),
+    cad3d: has('cad3d'),
     struct: has('struct'),
     structAnalysis: has('structAnalysis'),
     ai: has('ai'),

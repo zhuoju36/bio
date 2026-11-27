@@ -141,6 +141,33 @@ import {
   s2kImportRequest,
 } from './src/s2k-import.ts'
 import {
+  SOLID_MAX_IMPORT_BYTES,
+  base64LengthWithin,
+  decodeBase64,
+  encodeBase64,
+  httpStatusOf,
+  solidError,
+} from '@zhuoju36/bio-solid'
+import type {
+  BodyId,
+  BooleanOp,
+  CreateBodySpec,
+  ImportFormat,
+  IoFormat,
+  MassProperties,
+  MeshData,
+  SolidKernelError,
+  SolidQuery,
+  SolidRay,
+  TessellationOptions,
+  TransformSpec,
+} from '@zhuoju36/bio-solid'
+import {
+  asSolidError,
+  createSolidKernelClientFromEnv,
+} from './src/solid-kernel.ts'
+import type { SolidKernelClient } from './src/solid-kernel.ts'
+import {
   documentJsonResponse,
   documentOpenResponse,
   documentValidateResponse,
@@ -330,6 +357,22 @@ const DRAFT_FIXTURES = {
   plan: { file: 'plan.dxf', title: '结构平面图' },
   minimal: { file: 'minimal.dxf', title: '最小夹具' },
 } as const
+
+/**
+ * 三维实体内核（ADR-0054，P8.0）。
+ *
+ * 懒启动：构造时不 spawn worker，第一次 `/api/solid/*` 请求才加载 66 MB wasm。
+ * 能力缺失（缺包 / wasm 加载失败 / `BIO_SOLID_DISABLE=1`）→ 503，
+ * 不拖垮 profile 与其余 demo 功能。
+ */
+const solidKernel: SolidKernelClient = createSolidKernelClientFromEnv()
+/** 验收/运维用重启端点，只在显式打开时存在（生产不暴露）。 */
+const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
+/**
+ * 请求体上限：base64 膨胀 4/3，外加 JSON 字段与 padding 余量。
+ * 真正的原始字节上限在解码前按 `SOLID_MAX_IMPORT_BYTES` 再判一次。
+ */
+const SOLID_MAX_BODY_BYTES = Math.ceil(SOLID_MAX_IMPORT_BYTES / 3) * 4 + 1024 * 1024
 
 
 // ── 从 profile 装配 ───────────────────────────────────────────
@@ -642,6 +685,223 @@ function json(response: import('node:http').ServerResponse, status: number, payl
     'cache-control': 'no-store',
   })
   response.end(JSON.stringify(body))
+}
+
+/* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
+
+/**
+ * 质量属性的 HTTP 形态。
+ *
+ * 契约里叫 `bounds`（与 `bio-solid` 的 `MassProperties` 一致）；并行开发的
+ * `bio-plugin-cad3d` 最初按 `bbox` 命名，这里两者都给，避免客户端字段假设
+ * 不同而拿不到包围盒。两键同值，后续可只保留一个。
+ */
+function massToJson(mass: MassProperties): MassProperties & { bbox: MassProperties['bounds'] } {
+  return { ...mass, bbox: mass.bounds }
+}
+
+/** 网格的 TypedArray → JSON 数组（HTTP 边界；worker 内部保持 TypedArray）。 */
+function meshToJson(mesh: MeshData): {
+  positions: number[]
+  normals: number[]
+  indices: number[]
+  faceOfTriangle: number[]
+  edges: { points: number[]; faceIds?: number[] }[]
+} {
+  return {
+    positions: Array.from(mesh.positions),
+    normals: Array.from(mesh.normals),
+    indices: Array.from(mesh.indices),
+    faceOfTriangle: Array.from(mesh.faceOfTriangle),
+    edges: mesh.edges.map((edge) => ({
+      points: Array.from(edge.points),
+      ...(edge.faceIds === undefined ? {} : { faceIds: Array.from(edge.faceIds) }),
+    })),
+  }
+}
+
+/**
+ * 读 `/api/solid/*` 的 JSON 请求体，在**解码 base64 之前**按声明/累计长度回 413。
+ *
+ * 64 MB 的 STEP base64 后约 85 MB；先把超大请求拦在门外，避免演示进程
+ * 先分配 85 MB 字符串再报错。
+ */
+async function readSolidJsonBody(
+  request: import('node:http').IncomingMessage,
+): Promise<Record<string, unknown>> {
+  const declared = Number(request.headers['content-length'] ?? Number.NaN)
+  if (Number.isFinite(declared) && declared > SOLID_MAX_BODY_BYTES) {
+    throw solidError(
+      'solid-too-large',
+      `请求体 ${(declared / 1024 / 1024).toFixed(1)} MB 超过上限 ` +
+        `${(SOLID_MAX_BODY_BYTES / 1024 / 1024).toFixed(1)} MB（导入原始文件 ≤ 64 MB，base64 约 85 MB）。`,
+      'dataBase64',
+    )
+  }
+  const chunks: Buffer[] = []
+  let total = 0
+  for await (const chunk of request) {
+    const buffer = chunk as Buffer
+    total += buffer.length
+    if (total > SOLID_MAX_BODY_BYTES) {
+      throw solidError(
+        'solid-too-large',
+        `请求体超过上限 ${(SOLID_MAX_BODY_BYTES / 1024 / 1024).toFixed(1)} MB。`,
+        'dataBase64',
+      )
+    }
+    chunks.push(buffer)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (text.length === 0) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw solidError('solid-invalid-parameter', '请求体不是合法 JSON', 'body')
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw solidError('solid-invalid-parameter', '请求体必须是 JSON 对象', 'body')
+  }
+  return parsed as Record<string, unknown>
+}
+
+/** 统一错误响应：`{ok:false,error:{code,message,field?}}`，状态码按错误码映射。 */
+function writeSolidError(
+  response: import('node:http').ServerResponse,
+  error: SolidKernelError,
+): void {
+  json(response, httpStatusOf(error.code), { ok: false, error })
+}
+
+/**
+ * `/api/solid/*` 的 operation 分发。
+ *
+ * 这里**不做字段级校验**：worker 是唯一的校验点（它才知道 box 要 3 个正尺寸、
+ * cone 的第二半径可以为 0 等）。HTTP 层只做两件它必须做的事：
+ * base64 解码与请求体上限；否则会把 64 MB 的坏数据送进 wasm 再报错。
+ */
+async function handleSolidOperation(
+  operation: string,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  switch (operation) {
+    case 'create': {
+      // payload 原样交给 worker 校验；这里的断言只用于穿过 TypeScript 的静态类型。
+      const spec = {
+        kind: body.kind,
+        size: body.size,
+        ...(body.position === undefined ? {} : { position: body.position }),
+      } as unknown as CreateBodySpec
+      const result = await solidKernel.create(spec)
+      return { ok: true, ...result, mass: massToJson(result.mass) }
+    }
+    case 'boolean': {
+      const result = await solidKernel.boolean(
+        body.op as BooleanOp,
+        body.a as BodyId,
+        body.b as BodyId,
+      )
+      return { ok: true, ...result, mass: massToJson(result.mass) }
+    }
+    case 'transform': {
+      const result = await solidKernel.transform(body as unknown as TransformSpec)
+      return { ok: true, ...result, mass: massToJson(result.mass) }
+    }
+    case 'tessellate': {
+      const options: TessellationOptions = {
+        ...(body.chord === undefined ? {} : { chord: body.chord as number }),
+        ...(body.angle === undefined ? {} : { angle: body.angle as number }),
+        ...(body.lod === undefined ? {} : { lod: body.lod as NonNullable<TessellationOptions['lod']> }),
+      }
+      const result = await solidKernel.tessellate(
+        body.bodyId as BodyId,
+        Object.keys(options).length === 0 ? undefined : options,
+      )
+      return { ok: true, ...result, mesh: meshToJson(result.mesh) }
+    }
+    case 'query': {
+      const kind = body.kind
+      if (kind !== 'mass' && kind !== 'bbox' && kind !== 'valid' && kind !== 'ray') {
+        throw solidError(
+          'solid-invalid-parameter',
+          `未知查询 kind：${String(kind)}（可选 mass / bbox / valid / ray）`,
+          'kind',
+        )
+      }
+      const query: SolidQuery =
+        kind === 'mass'
+          ? { kind: 'mass', ...(body.withInertia === true ? { withInertia: true } : {}) }
+          : kind === 'bbox'
+            ? { kind: 'bbox' }
+            : kind === 'valid'
+              ? { kind: 'valid' }
+              : { kind: 'ray', ray: body.ray as SolidRay }
+      const result = await solidKernel.query(body.bodyId as BodyId, query)
+      return result.kind === 'mass'
+        ? { ok: true, ...result, mass: massToJson(result.mass) }
+        : { ok: true, ...result }
+    }
+    case 'import': {
+      const format = body.format
+      if (format !== 'step' && format !== 'iges' && format !== 'brep') {
+        throw solidError(
+          'solid-unsupported-format',
+          `不支持的导入格式：${String(format)}（本期 STEP / IGES / BREP；STL 只导出）`,
+          'format',
+        )
+      }
+      const dataBase64 = body.dataBase64
+      if (typeof dataBase64 !== 'string') {
+        throw solidError('solid-invalid-parameter', '缺少 dataBase64', 'dataBase64')
+      }
+      if (!base64LengthWithin(dataBase64.length, SOLID_MAX_IMPORT_BYTES)) {
+        throw solidError(
+          'solid-too-large',
+          `导入数据超过 ${(SOLID_MAX_IMPORT_BYTES / 1024 / 1024).toFixed(0)} MB 原始字节上限。`,
+          'dataBase64',
+        )
+      }
+      const bytes = decodeBase64(dataBase64)
+      const result = await solidKernel.import(format as ImportFormat, bytes)
+      return { ok: true, ...result, mass: massToJson(result.mass) }
+    }
+    case 'export': {
+      const format = body.format
+      if (format !== 'step' && format !== 'iges' && format !== 'stl' && format !== 'brep') {
+        throw solidError(
+          'solid-invalid-parameter',
+          `未知导出格式：${String(format)}（可选 step / iges / stl / brep）`,
+          'format',
+        )
+      }
+      const result = await solidKernel.export(body.bodyId as BodyId, format as IoFormat)
+      return {
+        ok: true,
+        dataBase64: encodeBase64(result.bytes),
+        filename: result.filename,
+        format,
+        bytes: result.bytes.length,
+      }
+    }
+    case 'dispose': {
+      const bodyId = body.bodyId
+      if (typeof bodyId !== 'string' || bodyId.length === 0) {
+        throw solidError('solid-invalid-parameter', '缺少 bodyId', 'bodyId')
+      }
+      const disposed = await solidKernel.dispose(bodyId)
+      if (!disposed) {
+        throw solidError('solid-body-not-found', `body 不存在或已 dispose：${bodyId}`, 'bodyId')
+      }
+      return { ok: true }
+    }
+    default:
+      throw solidError(
+        'solid-invalid-parameter',
+        `未知的 solid 操作：${operation}（可选 create / boolean / transform / tessellate / query / import / export / dispose）`,
+        'operation',
+      )
+  }
 }
 
 /**
@@ -1041,7 +1301,10 @@ async function handleRequest(
           error: {
             code: 'profile-switch-invalid',
             message:
-              '缺少 profileId；需要 {"profileId":"struct|cad-only","confirm":true}。' +
+              `缺少 profileId；需要 {"profileId":"${switchController
+                .availableProfiles()
+                .map((profile) => profile.id)
+                .join('|')}","confirm":true}。` +
               'confirm 只在当前有打开文档时必需。',
             field: 'profileId',
           },
@@ -1700,6 +1963,43 @@ async function handleRequest(
         failed: active.bootReport.failed,
         capabilities: active.capabilities,
       })
+      return
+    }
+
+    /* ── 三维实体内核（ADR-0054；本期只暴露 HTTP 能力，不做视口/功能区） ── */
+    if (url.pathname === '/api/solid/status' && request.method === 'GET') {
+      try {
+        const status = await solidKernel.status()
+        json(response, 200, { ok: true, ...status })
+      } catch (error) {
+        writeSolidError(response, asSolidError(error))
+      }
+      return
+    }
+
+    if (url.pathname === '/api/solid/_restart' && request.method === 'POST') {
+      if (!SOLID_DEV_ENDPOINTS) {
+        json(response, 404, {
+          error: {
+            code: 'api-route-not-found',
+            message: '接口不存在：/api/solid/_restart（需要 BIO_SOLID_DEV_ENDPOINTS=1）。',
+          },
+        })
+        return
+      }
+      await solidKernel.restart()
+      json(response, 200, { ok: true, restarted: true })
+      return
+    }
+
+    if (url.pathname.startsWith('/api/solid/') && request.method === 'POST') {
+      const operation = url.pathname.slice('/api/solid/'.length)
+      try {
+        const body = await readSolidJsonBody(request)
+        json(response, 200, await handleSolidOperation(operation, body))
+      } catch (error) {
+        writeSolidError(response, asSolidError(error))
+      }
       return
     }
 

@@ -6,10 +6,10 @@ import type { BioProfile } from '@zhuoju36/bio-core'
  * 按 [ADR-0012](../../../docs/adr/0012-discipline-profiles.md)：
  * **同一二进制，不同 profile 得到不同工作环境。**
  *
- * CAD 基线 bundle **不再是每个 profile 的公共底座**：struct 现在只装结构
- * 工作台与 AI 助手（没有图纸视口、`cad.*` 工具、`/api/draft/*`），
- * 需要图纸编辑时切到 `cad-only`。两个 profile 是**并列的**两套工作环境，
- * 不是"基线 + 专业"再分层。
+ * CAD 基线 bundle **不再是每个 profile 的公共底座**：struct 只装结构工作台
+ * 与 AI 助手（没有图纸视口、`cad.*` 工具、`/api/draft/*`），需要图纸编辑时
+ * 切到 `cad-only`；`arch-scheme` 只装三维 CAD，连 2D 图纸与 AI 都没有。
+ * 三个 profile 是**并列的**工作环境，不是"基线 + 专业"再分层。
  */
 
 /** CAD 基线：只被 `cad-only` 装配（ADR-0011 的"零号专业"）。 */
@@ -23,6 +23,31 @@ const CAD_BASELINE = {
       trustLevel: 'official' as const,
       provides: ['cad'],
       capabilities: ['cad.read', 'cad.write'],
+      client: './client/index.js',
+    },
+  ],
+}
+
+/**
+ * 三维 CAD（ADR-0054）：建筑方案 profile 的**唯一专业插件**。
+ *
+ * 三维内核（OCCT wasm）与 `/api/solid/*` 由宿主/P8.0 提供；插件本身只负责
+ * 主屏 three.js 视口与命令。这一层**故意只含一个 manifest**：建筑方案不做
+ * 结构求解、不读 2D 图纸、不装 AI，装配报告里只有它。
+ *
+ * 能力标签 `cad3d` 是应用层能力（profile-switch 的 CAPABILITY_PLUGIN 按它
+ * 推导 `ProfileCapabilities.cad3d`），不是 `provides` 里的服务名。
+ */
+const CAD3D_LAYER = {
+  bundle: '@zhuoju36/bio-bundle-arch',
+  manifests: [
+    {
+      id: 'bio-plugin-cad3d',
+      entry: '@zhuoju36/bio-plugin-cad3d',
+      name: '三维 CAD',
+      trustLevel: 'official' as const,
+      provides: ['cad3d'],
+      capabilities: ['cad3d'],
       client: './client/index.js',
     },
   ],
@@ -171,8 +196,26 @@ export const CAD_ONLY_PROFILE: BioProfile = {
   layers: [CAD_BASELINE, AI_LAYER],
 }
 
+/**
+ * 建筑方案：**只装三维 CAD**。
+ *
+ * 不含结构/CAD2D/AI：方案阶段要的是三维视口与实体交换，不是求解与图纸。
+ * 将来若需要「结构反算/从实体提取轴网」，会作为**新的层**叠上来，而不是把
+ * 结构插件塞进这个 profile（混合多插件不在 P8.1 范围内）。
+ */
+export const ARCH_SCHEME_PROFILE: BioProfile = {
+  id: 'arch-scheme',
+  name: '建筑方案',
+  description: '建筑方案三维设计，只装三维 CAD 插件（不含结构 / CAD2D / AI）',
+  layers: [CAD3D_LAYER],
+}
+
 /** 全部内置 profile。 */
-export const PROFILES: readonly BioProfile[] = [STRUCT_PROFILE, CAD_ONLY_PROFILE]
+export const PROFILES: readonly BioProfile[] = [
+  STRUCT_PROFILE,
+  CAD_ONLY_PROFILE,
+  ARCH_SCHEME_PROFILE,
+]
 
 /** 按 id 找 profile。 */
 export function findProfile(id: string): BioProfile {

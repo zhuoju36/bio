@@ -1,0 +1,480 @@
+/**
+ * 三维会话：**数据在服务端，界面状态在这里**。
+ *
+ * 视口与功能区都只和这个会话交互：
+ *
+ * ```
+ * 命令（Ribbon） ─┐
+ *                 ├─ session ── /api/solid/* ── P8.0 内核
+ * 视口（three）  ─┘   ├─ kernel 状态（ready / 体数 / 内存 / 原文错误）
+ *                     └─ bodies（bodyId + 归一化网格，供视口画）
+ * ```
+ *
+ * 本文件不 import three、不碰 DOM，因此能直接在 Node 里用 mock fetch 测。
+ * 所有动作返回 `{ok:false,message}` 而不是抛异常：命令把 **message 原文**
+ * 交给 `api.notify`，验收要能读到内核说的那句话。
+ *
+ * 关键约束（P8.1）：**内核未就绪时不伪造几何**。创建/清空/导入在
+ * `kernel.ready !== true` 时直接拒绝并返回状态里的原文原因；视口仍然显示空
+ * 网格背景。会话不会把"请求失败"写成"已创建 1 个体"。
+ */
+
+import {
+  SOLID_ENDPOINTS,
+  buildTessellatePayload,
+  createBodyPayload,
+  describeHttpFailure,
+  normalizeStatus,
+  normalizeTessellation,
+} from './solid-api.js'
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function bodyKey(bodyId) {
+  return String(bodyId)
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** 初始内核状态：**未读取**与"读取后未就绪"分开，前者文案不给假体数。 */
+function initialKernel() {
+  return {
+    ready: false,
+    message: '尚未读取三维内核状态。',
+    code: 'solid-status-not-read',
+    version: null,
+    heapBytes: null,
+    bodyCount: 0,
+    bodyIds: [],
+    bodies: [],
+  }
+}
+
+/**
+ * 创建会话。
+ *
+ * @param {object} [options]
+ * @param {(path:string, init?:object)=>Promise<Response>} [options.fetchImpl]
+ * @param {(message:string, kind?:string)=>void} [options.notify]
+ * @param {(snapshot:object)=>void} [options.onChange] 每次状态变化的回调（测试/宿主扩展）
+ */
+export function createSolidSession(options = {}) {
+  const fetchImpl =
+    typeof options.fetchImpl === 'function'
+      ? options.fetchImpl
+      : (path, init) => globalThis.fetch(path, init)
+  const notify = typeof options.notify === 'function' ? options.notify : () => {}
+  const listeners = new Set()
+
+  const state = {
+    kernel: initialKernel(),
+    bodies: [],
+    busy: false,
+    lastError: null,
+  }
+
+  function snapshot() {
+    return {
+      kernel: state.kernel,
+      bodies: state.bodies.map((body) => ({ ...body })),
+      busy: state.busy,
+      lastError: state.lastError,
+    }
+  }
+
+  function emit() {
+    const value = snapshot()
+    for (const listener of listeners) {
+      try {
+        listener(value)
+      } catch (error) {
+        // 一个订阅者（通常是视口）出错不能拖垮其它订阅者与命令。
+        console.warn('[bio-plugin-cad3d] 会话订阅者失败', error)
+      }
+    }
+    options.onChange?.(value)
+  }
+
+  function subscribe(listener) {
+    if (typeof listener !== 'function') return () => {}
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+
+  function getState() {
+    return snapshot()
+  }
+
+  function fail(message, code = 'solid-request-failed') {
+    const text = typeof message === 'string' && message.trim() !== '' ? message : '三维操作失败。'
+    state.lastError = text
+    return { ok: false, code, message: text }
+  }
+
+  function failFrom(result) {
+    return fail(result.message, result.code)
+  }
+
+  function setKernel(next) {
+    state.kernel = next
+    emit()
+  }
+
+  /** 统一的请求入口：非 2xx 与 `{ok:false}` 都折成带原文的失败。 */
+  async function requestJson(path, payload, method = 'POST') {
+    let response
+    try {
+      response = await fetchImpl(path, {
+        method,
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+      })
+    } catch (error) {
+      return fail(`三维内核请求失败：${messageOf(error)}`, 'solid-network-error')
+    }
+    let body = null
+    try {
+      body = await response.json()
+    } catch {
+      body = null
+    }
+    if (!response.ok) return describeHttpFailure(response.status, body)
+    if (!isRecord(body) || body.ok !== true) return describeHttpFailure(response.status, body)
+    return { ok: true, payload: body }
+  }
+
+  /**
+   * 读取内核状态（`GET /api/solid/status`）。
+   *
+   * 任何失败都只是"未就绪"：不抛、不清空已有 body（内核可能只是暂时忙），
+   * 也不把 503 当成功。
+   */
+  async function refreshStatus() {
+    let response
+    try {
+      response = await fetchImpl(SOLID_ENDPOINTS.status, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        // 状态是"此刻"的事实：浏览器缓存住第一次的 0 体会让状态栏永远慢一拍。
+        cache: 'no-store',
+      })
+    } catch (error) {
+      setKernel({
+        ...initialKernel(),
+        code: 'solid-network-error',
+        message: `读取三维内核状态失败：${messageOf(error)}`,
+      })
+      return fail(state.kernel.message, 'solid-network-error')
+    }
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+      payload = null
+    }
+    if (!response.ok) {
+      const failure = describeHttpFailure(response.status, payload)
+      setKernel({
+        ...initialKernel(),
+        code: failure.code,
+        message: failure.message,
+      })
+      return failure
+    }
+    const normalized = normalizeStatus(payload)
+    setKernel({
+      ...initialKernel(),
+      ...normalized,
+      ready: normalized.ready,
+    })
+    if (!normalized.ready) return { ok: false, code: normalized.code, message: normalized.message }
+    return { ok: true, status: normalized }
+  }
+
+  /** 合并/替换一个 body 的网格（保留顺序：先创建的在前）。 */
+  function putBody(bodyId, mesh, extra = {}) {
+    const entry = {
+      bodyId,
+      mesh,
+      mass: Number.isFinite(extra.mass) ? extra.mass : null,
+      faceCount: Number.isInteger(extra.faceCount) ? extra.faceCount : null,
+      triangleCount: Number.isInteger(extra.triangleCount) ? extra.triangleCount : null,
+    }
+    const key = bodyKey(bodyId)
+    const next = state.bodies.filter((item) => bodyKey(item.bodyId) !== key)
+    next.push(entry)
+    state.bodies = next
+    emit()
+  }
+
+  function removeBody(bodyId) {
+    const key = bodyKey(bodyId)
+    state.bodies = state.bodies.filter((item) => bodyKey(item.bodyId) !== key)
+    emit()
+  }
+
+  /** 网格化一个已存在的 body 并放进会话；失败保留原文，不补假几何。 */
+  async function tessellateInto(bodyId, extra = {}) {
+    const tessellated = await requestJson(
+      SOLID_ENDPOINTS.tessellate,
+      buildTessellatePayload(bodyId),
+    )
+    if (!tessellated.ok) return failFrom(tessellated)
+    const normalized = normalizeTessellation(tessellated.payload)
+    if (!normalized.ok) return fail(normalized.message, normalized.code)
+    putBody(bodyId, normalized.mesh, {
+      ...extra,
+      faceCount: normalized.faceCount,
+      triangleCount: normalized.triangleCount,
+    })
+    return { ok: true, mesh: normalized.mesh }
+  }
+
+  /**
+   * 把内核里已有、但本地还没有网格的 body 拉回来（刷新页面后恢复画面）。
+   *
+   * 单个体失败只记一笔，不影响其它体；**不**向用户弹 N 条错误。
+   */
+  async function syncExistingBodies() {
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    const known = new Set(state.bodies.map((item) => bodyKey(item.bodyId)))
+    const pending = state.kernel.bodyIds.filter((id) => !known.has(bodyKey(id)))
+    if (pending.length === 0) return { ok: true, added: 0 }
+    let added = 0
+    const problems = []
+    for (const id of pending) {
+      const result = await tessellateInto(id)
+      if (result.ok) added += 1
+      else problems.push(result.message)
+    }
+    if (problems.length > 0) return fail(problems[0], 'solid-sync-failed')
+    return { ok: true, added }
+  }
+
+  /**
+   * 创建实体：create → tessellate → 放进视口。
+   *
+   * 两步之间失败时**不**把半成品塞进视口；服务端可能已经有这个体，
+   * 下一次 status 的体数会如实显示它（不掩饰）。
+   */
+  async function create(kind) {
+    if (state.busy) return fail('正在执行其它三维操作。', 'solid-busy')
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    state.busy = true
+    emit()
+    try {
+      const request = createBodyPayload(kind, state.bodies.length)
+      const created = await requestJson(SOLID_ENDPOINTS.create, request)
+      if (!created.ok) return failFrom(created)
+      const bodyId = created.payload.bodyId
+      if (
+        bodyId === undefined ||
+        bodyId === null ||
+        (typeof bodyId !== 'string' && typeof bodyId !== 'number') ||
+        bodyId === ''
+      ) {
+        return fail('创建响应缺少可用的 bodyId。', 'solid-invalid-response')
+      }
+      state.lastError = null
+      const tessellated = await tessellateInto(bodyId, { mass: created.payload.mass })
+      if (!tessellated.ok) return tessellated
+      // 体数以服务端为准：本地的乐观计数不能代替 status。
+      void refreshStatus()
+      return { ok: true, bodyId }
+    } finally {
+      state.busy = false
+      emit()
+    }
+  }
+
+  /**
+   * 清空三维模型：逐个 dispose 后清本地网格。
+   *
+   * 有失败时仍清空本地画布（否则用户无法继续），但返回**第一条服务端原文**；
+   * 内核里残留的体会出现在下一次 status 的体数里，不会被藏起来。
+   */
+  async function deleteAll() {
+    if (state.busy) return fail('正在执行其它三维操作。', 'solid-busy')
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    state.busy = true
+    emit()
+    try {
+      // 清空前先问一次内核：本地 status 可能是上一次操作后的快照，期间别的入口
+      // （脚本/导入/布尔结果）可能又建了体。不刷新就只能清掉"视口知道的"几个，
+      // 状态栏会一直剩 N 体，看起来像清空失败。
+      await refreshStatus()
+      const problems = []
+      // 以"本地网格 ∪ 内核 status 的体"为准：页面刷新后本地可能还没同步，
+      // 或内核里还有别的入口建出来的体——「清空三维模型」应当把它们都清掉。
+      const ids = []
+      const seen = new Set()
+      for (const body of state.bodies) {
+        const key = bodyKey(body.bodyId)
+        if (seen.has(key)) continue
+        seen.add(key)
+        ids.push(body.bodyId)
+      }
+      for (const id of state.kernel.bodyIds ?? []) {
+        const key = bodyKey(id)
+        if (seen.has(key)) continue
+        seen.add(key)
+        ids.push(id)
+      }
+      for (const id of ids) {
+        const disposed = await requestJson(SOLID_ENDPOINTS.dispose, { bodyId: id })
+        if (!disposed.ok) problems.push(disposed.message)
+      }
+      const cleared = state.bodies.length
+      state.bodies = []
+      emit()
+      void refreshStatus()
+      if (problems.length > 0) return fail(problems[0], 'solid-dispose-failed')
+      state.lastError = null
+      return { ok: true, cleared }
+    } finally {
+      state.busy = false
+      emit()
+    }
+  }
+
+  /** 从响应里收集 bodyId：兼容 `bodyId` / `bodyIds` / `bodies[]` 三种口径。 */
+  function collectBodyIds(payload) {
+    const ids = []
+    const push = (value) => {
+      if (typeof value === 'string' || typeof value === 'number') ids.push(value)
+    }
+    push(payload.bodyId)
+    if (Array.isArray(payload.bodyIds)) payload.bodyIds.forEach(push)
+    if (Array.isArray(payload.bodies)) {
+      for (const item of payload.bodies) {
+        if (typeof item === 'string' || typeof item === 'number') push(item)
+        else if (isRecord(item)) push(item.bodyId ?? item.id)
+      }
+    }
+    return [...new Set(ids.map(String))].map((id) => {
+      const numeric = Number(id)
+      return Number.isFinite(numeric) && String(numeric) === id ? numeric : id
+    })
+  }
+
+  /** 导入 STEP（`{ name, dataBase64 }`）；成功后就地网格化新体。 */
+  async function importStep(file) {
+    if (state.busy) return fail('正在执行其它三维操作。', 'solid-busy')
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    if (!isRecord(file) || typeof file.name !== 'string' || typeof file.dataBase64 !== 'string') {
+      return fail('导入需要文件名与 base64 内容。', 'solid-invalid-import')
+    }
+    state.busy = true
+    emit()
+    try {
+      const imported = await requestJson(SOLID_ENDPOINTS.importStep, {
+        format: 'step',
+        dataBase64: file.dataBase64,
+      })
+      if (!imported.ok) return failFrom(imported)
+      const ids = collectBodyIds(imported.payload)
+      let added = 0
+      for (const id of ids) {
+        const result = await tessellateInto(id)
+        if (result.ok) added += 1
+      }
+      if (ids.length === 0) {
+        await refreshStatus()
+        const synced = await syncExistingBodies()
+        if (!synced.ok) return synced
+        added = synced.added
+      } else {
+        void refreshStatus()
+      }
+      state.lastError = null
+      return { ok: true, added, bodyIds: ids }
+    } finally {
+      state.busy = false
+      emit()
+    }
+  }
+
+  /**
+   * 导出 STEP。
+   *
+   * 响应允许两种形态：JSON `{ok,fileName,dataBase64|text}`（便于错误也走 JSON）
+   * 或直接是 STEP 文本。两者都返回 `{ok,fileName,dataBase64?,text?}` 给宿主下载。
+   */
+  async function exportStep() {
+    if (state.kernel.ready !== true) return fail(state.kernel.message, 'solid-kernel-not-ready')
+    let response
+    try {
+      const bodyId = state.bodies.length > 0
+        ? state.bodies[0].bodyId
+        : (state.kernel.bodyIds?.[0] ?? undefined)
+      if (bodyId === undefined) {
+        return fail('没有可导出的三维体：先创建或导入一个体。', 'solid-nothing-to-export')
+      }
+      response = await fetchImpl(SOLID_ENDPOINTS.exportStep, {
+        method: 'POST',
+        headers: { accept: 'application/json, text/plain', 'content-type': 'application/json' },
+        body: JSON.stringify({ bodyId, format: 'step' }),
+      })
+    } catch (error) {
+      return fail(`导出 STEP 请求失败：${messageOf(error)}`, 'solid-network-error')
+    }
+    let text = ''
+    try {
+      text = await response.text()
+    } catch (error) {
+      return fail(`读取导出响应失败：${messageOf(error)}`, 'solid-network-error')
+    }
+    let payload = null
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = null
+    }
+    if (!response.ok) return describeHttpFailure(response.status, payload)
+    if (payload === null) {
+      if (text.trim() === '') return fail('导出响应为空。', 'solid-invalid-response')
+      return { ok: true, fileName: 'model.step', text }
+    }
+    if (!isRecord(payload) || payload.ok !== true) {
+      return describeHttpFailure(response.status, payload)
+    }
+    const fileName =
+      typeof payload.fileName === 'string' && payload.fileName.trim() !== ''
+        ? payload.fileName
+        : 'model.step'
+    if (typeof payload.dataBase64 === 'string' && payload.dataBase64 !== '') {
+      return { ok: true, fileName, dataBase64: payload.dataBase64 }
+    }
+    if (typeof payload.text === 'string' && payload.text !== '') {
+      return { ok: true, fileName, text: payload.text }
+    }
+    if (typeof payload.step === 'string' && payload.step !== '') {
+      return { ok: true, fileName, text: payload.step }
+    }
+    return fail('导出响应缺少 dataBase64 或 text。', 'solid-invalid-response')
+  }
+
+  function release() {
+    listeners.clear()
+  }
+
+  return {
+    subscribe,
+    getState,
+    refreshStatus,
+    syncExistingBodies,
+    create,
+    deleteAll,
+    importStep,
+    exportStep,
+    release,
+    // 供命令外的宿主/验收读原文；不参与 UI 文案。
+    notify,
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "name": "@zhuoju36/bio-plugin-cad3d",
+  "version": "0.1.0",
+  "private": true,
+  "description": "三维 CAD 插件：主屏 three.js 视口 + 三维建模命令；内核 HTTP 由宿主/P8.0 提供",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./client": "./client/index.js",
+    "./client/*": "./client/*"
+  },
+  "files": [
+    "dist",
+    "client"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts client/test/*.test.js",
+    "test:client": "node --test client/test/*.test.js",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "peerDependencies": {
+    "cordis": "^4.0.0-rc.13"
+  }
+}
