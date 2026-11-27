@@ -219,9 +219,6 @@ test('moveJoint：移动后产生零长度构件 → 整条拒绝并回滚（文
         ],
       },
     ],
-    links: undefined,
-    rigidLinks: undefined,
-    isolatedNodes: undefined,
   }
   // 去掉可选字段而不是留 `undefined`：快照比较不把"键存在且 undefined"当成没有。
   delete (light as { links?: unknown }).links
