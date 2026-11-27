@@ -20,7 +20,10 @@
  *    但序列化不裁剪——诊断与将来的 P5.2 云图需要完整点位。
  */
 
-import type { ElementSolidStress } from '@zhuoju36/bio-struct-analysis'
+import type {
+  ElementSolidStress,
+  ElementSolidStressSkip,
+} from '@zhuoju36/bio-struct-analysis'
 
 /** 单点应力：`sigma` 顺序 `[σxx, σyy, σzz, τxy, τyz, τzx]`（Pa，拉为正）。 */
 export interface SolvedSolidStressPoint {
@@ -67,5 +70,29 @@ export function solidStressesOf(
     maxVonMises: element.maxVonMises,
     points: element.points.map(pointOf),
     centroid: pointOf(element.centroid),
+  }))
+}
+
+/** 没有应力恢复结果的实体单元（P5.2：当前只有 `hex8-tl`）。 */
+export interface SolvedSolidStressSkip {
+  readonly element: number
+  readonly kind: string
+  readonly reason: string
+}
+
+/**
+ * 应力恢复跳过清单 → 普通对象数组；缺省时返回 `undefined`（字段整个消失）。
+ *
+ * 与 {@link solidStressesOf} 同时出现：`solidStresses` 覆盖能恢复的线性实体，
+ * 本清单列出不能恢复的单元与原因。**不要把 skipped 当成应力 0**。
+ */
+export function solidStressSkipsOf(
+  table: readonly ElementSolidStressSkip[] | undefined,
+): readonly SolvedSolidStressSkip[] | undefined {
+  if (!Array.isArray(table)) return undefined
+  return table.map((entry) => ({
+    element: entry.element,
+    kind: entry.kind,
+    reason: entry.reason,
   }))
 }
