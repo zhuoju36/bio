@@ -102,6 +102,7 @@ export const LOAD_DIALOG_IDS = {
   applyTemperature: 'struct-workbench.loads.apply.temperature',
   applyStrain: 'struct-workbench.loads.apply.strain',
   applySurface: 'struct-workbench.loads.apply.surface',
+  applyFacePressure: 'struct-workbench.loads.apply.face-pressure',
   applyDisplacement: 'struct-workbench.loads.apply.displacement',
   pattern: 'struct-workbench.loads.pattern',
   case: 'struct-workbench.loads.case',
@@ -115,6 +116,7 @@ export function applyDialogIdFor(type) {
   if (type === 'temperature') return LOAD_DIALOG_IDS.applyTemperature
   if (type === 'strain') return LOAD_DIALOG_IDS.applyStrain
   if (type === 'surface') return LOAD_DIALOG_IDS.applySurface
+  if (type === 'face-pressure') return LOAD_DIALOG_IDS.applyFacePressure
   if (type === 'displacement') return LOAD_DIALOG_IDS.applyDisplacement
   return LOAD_DIALOG_IDS.apply
 }
@@ -205,6 +207,8 @@ export function blankLoadDraft(overrides = {}) {
     component: 'fz',
     end: 'i',
     value: '',
+    /** 实体面压力：面编号（1–6 / 1–4），保留用户键入原文；从 1 开始。 */
+    face: '',
     /** 温度荷载：均匀升温（K）与梯度（K），保留用户键入原文。 */
     dtUniform: '',
     dtGradient: '',
@@ -277,6 +281,7 @@ export function directionOf(coordinate, axis) {
 export function unitOf(type) {
   if (type === 'line') return 'kN/m'
   if (type === 'surface') return 'kN/m²'
+  if (type === 'face-pressure') return 'kN/m²'
   if (type === 'temperature') return 'K'
   if (type === 'strain') return '—'
   if (type === 'displacement') return 'm'
@@ -299,7 +304,7 @@ export function parseOptionalNumber(text) {
 /** 界面数值 → SI；非法输入返回 undefined（由调用方标红，不折成 0）。 */
 export function toSIValue(type, text) {
   if (type === 'line') return toSILineLoad(text)
-  if (type === 'surface') return toSISurfaceLoad(text)
+  if (type === 'surface' || type === 'face-pressure') return toSISurfaceLoad(text)
   // 温度 / 应变 / 强制位移没有工程单位换算（K / 无量纲 / m）；调用方对它们
   // 单独校验，这里仍给一个可用的纯数值解析，避免其它模块误用时静默折成 0。
   if (type === 'temperature' || type === 'strain' || type === 'displacement') {
@@ -311,6 +316,7 @@ export function toSIValue(type, text) {
 /** SI → 界面数值文本（编辑既有荷载时回填）。 */
 export function fromSIValue(type, value) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return ''
+  // 面压力与面荷载同一工程单位（kN/m² → N/m² 差 1000）。
   const display = value / 1000
   return String(Number(display.toPrecision(10)))
 }
@@ -336,6 +342,17 @@ export function draftFromLoad(patternId, loadIndex, load) {
       end: load.end === 'j' ? 'j' : 'i',
       component: key ?? 'fz',
       value: key === undefined ? '' : fromSIValue('nodal', components[key]),
+    })
+  }
+  if (load.kind === 'face-pressure') {
+    return blankLoadDraft({
+      patternId,
+      loadIndex,
+      type: 'face-pressure',
+      memberId: load.member ?? '',
+      face:
+        typeof load.face === 'number' && Number.isInteger(load.face) ? String(load.face) : '',
+      value: fromSIValue('face-pressure', load.q),
     })
   }
   if (load.kind === 'temperature') {
@@ -437,8 +454,8 @@ export function loadDraftErrors(draft, document) {
           : draft.type === 'line'
             ? `框架荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。`
             : draft.type === 'temperature'
-              ? `温度荷载目前只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
-                '壳的温度入口尚未接通（派生层的壳分支只允许线性 shell4，本表单暂不提供）。'
+              ? `温度荷载只能施加在框架构件（frame）或体块（solid）上，构件 #${id} 是${kind}。` +
+                '体块只支持均匀升温（没有沿截面高度的梯度）；壳 / 板的温度入口归下一轮。'
               : draft.type === 'strain'
                 ? `应变荷载只能施加在框架构件（frame）上，构件 #${id} 是${kind}。` +
                   '内核 setElementInitialStrain 只对杆系（frame3d）实现。'
@@ -456,6 +473,47 @@ export function loadDraftErrors(draft, document) {
       field: 'patternId',
       message: `荷载样式 #${String(draft.patternId)} 不在当前文档中，请重新选择。`,
     })
+  }
+
+  if (draft.type === 'face-pressure') {
+    // 面编号范围由**体块顶点数**决定（8 → hex8 6 面、4 → tet4 4 面）；与
+    // 服务端 `checkFacePressureLoad` 同一套判据，但这里是即时反馈。
+    if (member !== undefined && member.kind === 'solid') {
+      const vertices = Array.isArray(member.vertices) ? member.vertices : []
+      const faceCount = vertices.length === 8 ? 6 : vertices.length === 4 ? 4 : undefined
+      const face = parseOptionalNumber(String(draft.face ?? ''))
+      if (faceCount === undefined) {
+        errors.push({
+          field: 'load.face',
+          message:
+            `体块 #${String(member.id)} 的顶点数不是 4 / 8，无法确定面编号范围；` +
+            '请先在属性面板补齐顶点（4 → tet4 4 面，8 → hex8 6 面）。',
+        })
+      } else if (face === undefined || !Number.isInteger(face) || face < 1 || face > faceCount) {
+        errors.push({
+          field: 'load.face',
+          message:
+            `面编号必须是 1–${String(faceCount)} 的整数（该体块派生 ` +
+            `${vertices.length === 8 ? 'hex8' : 'tet4'}，从 1 开始）；` +
+            `当前输入 ${JSON.stringify(draft.face)} 无效。`,
+        })
+      }
+    }
+    const q = toSIValue('face-pressure', draft.value)
+    if (q === undefined) {
+      errors.push({
+        field: 'load.q',
+        message:
+          `面压力集度必须是有限数（单位 kN/m²，可带负号表示沿内法向）：` +
+          `当前输入 ${JSON.stringify(draft.value)} 无法解析。`,
+      })
+    } else if (q === 0) {
+      errors.push({
+        field: 'load.q',
+        message: '面压力集度不能为 0：这条荷载不会产生任何作用，请给出非零数值。',
+      })
+    }
+    return errors
   }
 
   if (draft.type === 'temperature') {
@@ -496,6 +554,15 @@ export function loadDraftErrors(draft, document) {
         message:
           'dtUniform 与 dtGradient 都是 0：这条温度荷载不会产生任何约束应变，' +
           '请给出非零升温或梯度，或不要保存。',
+      })
+    }
+    // 体块只支持均匀升温：非零梯度在派生 / 内核都会失败，这里即时拦住。
+    if (member !== undefined && member.kind === 'solid' && gradient !== undefined && gradient !== 0) {
+      errors.push({
+        field: 'load.dtGradient',
+        message:
+          `体块只支持均匀升温，温度梯度 dtGradient=${JSON.stringify(draft.dtGradient)} K 会被拒绝：` +
+          '三维体没有唯一的"方向 / 截面高度"来定义梯度。请把梯度改成 0（或缺省），只保留 dtUniform。',
       })
     }
     return errors
@@ -599,6 +666,14 @@ export function loadDraftErrors(draft, document) {
 /** 草稿 → 提交给 `POST /api/struct/loads` 的 `load`（假定已通过校验）。 */
 export function buildLoadPayload(draft) {
   const member = draft.memberId
+  if (draft.type === 'face-pressure') {
+    const face = Number(String(draft.face ?? '').trim())
+    const q = toSIValue('face-pressure', draft.value)
+    if (!Number.isInteger(face) || q === undefined) {
+      throw new Error('buildLoadPayload：面压力面编号 / 集度非法，调用方必须先跑 loadDraftErrors。')
+    }
+    return { kind: 'face-pressure', member, face, q }
+  }
   if (draft.type === 'temperature') {
     const dtUniform = parseOptionalNumber(draft.dtUniform)
     if (dtUniform === undefined) {
@@ -2409,6 +2484,20 @@ export function openLoadEditorDialog(api, options = {}) {
       '孤立节点不进分析 IR，不能施加节点荷载。',
   )
 
+  /* ── 实体面压力：面编号 ───────────────────────────────────── */
+  const faceInput = kit.number({ className: 'load-face', value: draft.face })
+  const faceRow = kit.field({
+    label: '面编号',
+    control: faceInput,
+    unit: '1–6 / 1–4',
+    className: 'load-face-row',
+  })
+  const faceNote = kit.note(
+    'load-face-note',
+    '正 q 沿该面**外法向**（拉为正）。面编号从 1 开始：hex8 1–6（ζ−/+、η−/+、ξ−/+）、' +
+      'tet4 1–4（对顶点 1–4）；顺序见 ADR-0040。',
+  )
+
   /* ── 数值 / 温度 / 应变 / 强制位移 ────────────────────────── */
   const valueInput = kit.number({ className: 'load-value', value: draft.value })
   const valueUnit = el(doc, 'span', 'bio-form-unit load-value-unit', unitOf(draft.type))
@@ -2508,6 +2597,8 @@ export function openLoadEditorDialog(api, options = {}) {
     directionRow.element,
     nodalRow.element,
     nodalNote,
+    faceRow.element,
+    faceNote,
     valueRow.element,
     dtUniformRow.element,
     dtGradientRow.element,
@@ -2593,6 +2684,11 @@ export function openLoadEditorDialog(api, options = {}) {
     dirty = true
     refresh()
   })
+  faceInput.native.addEventListener('input', () => {
+    draft.face = faceInput.value
+    dirty = true
+    refresh()
+  })
   valueInput.native.addEventListener('input', () => {
     draft.value = valueInput.value
     dirty = true
@@ -2664,7 +2760,9 @@ export function openLoadEditorDialog(api, options = {}) {
     signHint.textContent =
       draft.type === 'nodal'
         ? t('workbench.loads.sign-hint-nodal')
-        : t('workbench.loads.sign-hint-axis')
+        : draft.type === 'face-pressure'
+          ? '正 q 沿该面外法向（拉为正）'
+          : t('workbench.loads.sign-hint-axis')
     for (const [value, input] of typeInputs) input.checked = value === draft.type
     dirty = true
     renderDirectionControls()
@@ -2769,6 +2867,7 @@ export function openLoadEditorDialog(api, options = {}) {
       ['load.dtGradient', dtGradientInput],
       ['load.alpha', alphaInput],
       ['load.eps0', eps0Input],
+      ['load.face', faceInput],
     ])
     for (const [key, input] of displacementInputs) {
       fields.set(`load.${key}`, input)
@@ -2794,6 +2893,7 @@ export function openLoadEditorDialog(api, options = {}) {
     dtGradientRow.setError(firstByField.get('load.dtGradient') ?? '')
     alphaRow.setError(firstByField.get('load.alpha') ?? '')
     eps0Row.setError(firstByField.get('load.eps0') ?? '')
+    faceRow.setError(firstByField.get('load.face') ?? '')
     for (const [key] of displacementInputs) {
       const row = documentRows.get(key)
       if (row !== undefined) row.setError(firstByField.get(`load.${key}`) ?? '')
@@ -2802,7 +2902,7 @@ export function openLoadEditorDialog(api, options = {}) {
     const mappedFields = new Set([
       'load.member', 'patternId', 'load.direction', 'load.end',
       'load.dtUniform', 'load.dtGradient', 'load.alpha', 'load.eps0',
-      'load.q', 'load.components',
+      'load.face', 'load.q', 'load.components',
       ...DISPLACEMENT_DRAFT_KEYS.map((key) => `load.${key}`),
     ])
     errorLine.element.hidden =
@@ -2819,14 +2919,36 @@ export function openLoadEditorDialog(api, options = {}) {
     const anchorsAtEndpoint = draft.type === 'nodal' || draft.type === 'displacement'
     nodalRow.setVisible(anchorsAtEndpoint)
     nodalNote.hidden = draft.type !== 'nodal'
+    const facePressure = draft.type === 'face-pressure'
+    faceRow.setVisible(facePressure)
+    faceNote.hidden = !facePressure
     valueRow.setVisible(
-      draft.type === 'nodal' || draft.type === 'line' || draft.type === 'surface',
+      draft.type === 'nodal' ||
+        draft.type === 'line' ||
+        draft.type === 'surface' ||
+        facePressure,
     )
     const temperature = draft.type === 'temperature'
+    // P5.2：体块只支持**均匀升温**（梯度对三维体没有定义）。目标改成体块时
+    // 立刻把梯度归零并禁用该行——留着上一任目标的梯度会让用户以为它会生效，
+    // 而派生 / 内核会直接拒绝。
+    const temperatureMember = (Array.isArray(document_?.members) ? document_.members : []).find(
+      (candidate) => candidate?.id === draft.memberId,
+    )
+    const solidTemperature = temperature && temperatureMember?.kind === 'solid'
+    if (solidTemperature && String(draft.dtGradient ?? '').trim() !== '0') {
+      draft.dtGradient = '0'
+      dtGradientInput.setValue('0')
+    }
     dtUniformRow.setVisible(temperature)
-    dtGradientRow.setVisible(temperature)
+    dtGradientRow.setVisible(temperature && !solidTemperature)
     alphaRow.setVisible(temperature)
+    dtGradientInput.setDisabled(solidTemperature)
     temperatureNote.hidden = !temperature
+    temperatureNote.textContent = solidTemperature
+      ? '体块（solid）只支持**均匀升温** Δt：自由应变 ε0 = α·Δt·[1,1,1,0,0,0]，' +
+        '没有沿截面高度的温度梯度（内核明确拒绝）。α 缺省取材料 alphaT。'
+      : t('workbench.loads.temperature-note')
     eps0Row.setVisible(draft.type === 'strain')
     strainNote.hidden = draft.type !== 'strain'
     const displacement = draft.type === 'displacement'
