@@ -1730,17 +1730,30 @@ export type MaterialKind = (typeof MATERIAL_KINDS)[number]
 /**
  * 材料定义。
  *
- * 这里只存**材料自身的物理属性**：弹性模量、泊松比、密度、线膨胀系数。
- * 单位一律 SI：`E` Pa、`density` kg/m³、`alphaT` 1/K。
+ * 这里只存**材料自身的物理属性**：弹性模量、泊松比、密度、线膨胀系数，以及
+ * 本构塑性参数 `fy` / `hardening`（见下）。
+ * 单位一律 SI：`E` Pa、`density` kg/m³、`alphaT` 1/K、`fy` / `hardening` Pa。
  *
- * **强度不在材料里**（`fck/fcd/ftk/ftd/fy/fyd` 已移除）：
- * 强度是**规范对材料的解读**，不是材料的属性——同一个 `C30` 在 GB 与 EN 下
- * `fck`/`fcd` 不同，钢材 `fy` 还随板厚分组变。把强度存进材料定义，
- * 等于把规范钉进数据，换规范就要改材料表。
+ * **《规范》强度不在材料里**（`fck/fcd/ftk/ftd/fyd` 仍不存）：
+ * 规范强度是**规范对材料的解读**，不是材料的属性——同一个 `C30` 在 GB 与 EN 下
+ * `fck`/`fcd` 不同，钢材 `fy` 还随板厚分组变。把规范强度存进材料定义，
+ * 等于把规范钉进数据，换规范就要改材料表。规范强度由规范验算插件在验算时按
+ * `codeId` 提供（`CheckResult.inputs` 记录实际数值）。
  *
- * 强度由规范验算插件在验算时按 `codeId` 提供，并连同 `codeVersion` 与
- * **实际用到的数值**写进验算结果（`CheckResult.inputs`）——计算书照样可复现，
- * 而材料定义保持与规范无关。
+ * ## `fy` / `hardening` 为什么可以进材料（P5.2b，ADR-0049）
+ *
+ * 这两个字段是**本构模型参数**，不是规范强度：
+ *  - `fy` 是 J2 等向硬化模型的**初始屈服应力**（Pa），只被 `hex8-j2` 单元读取；
+ *  - `hardening` 是等向硬化模量 `H`（Pa，缺省 0 = 理想塑性），屈服面
+ *    `q ≤ fy + H·εp`。
+ *
+ * 规范强度是"验算时按规范条文选哪个数"；本构 `fy` 是"材料在增量塑性里何时
+ * 开始屈服"。两者可以数值相同，但语义与所有权不同——本构参数是求解输入，
+ * 必须随文档保存并进 `inputHash`，否则改屈服强度不会让旧结果过期。
+ *
+ * **只在材料被 J2 实体引用时才要求 `fy`**：普通弹性材料（框架 / 面 / 线性实体）
+ * 不需要填，否则所有材料都被迫提供与自身分析无关的参数。`hardening` 更宽松，
+ * 缺省按 0 解释（理想塑性），但显式给出时必须是有限非负数。
  */
 export interface MaterialDef {
   /** 材料编号，同一类实体中唯一，删除不复用。 */
@@ -1756,6 +1769,20 @@ export interface MaterialDef {
   readonly density?: number
   /** 线膨胀系数（1/K）；给出时应 > 0。 */
   readonly alphaT?: number
+  /**
+   * J2 初始屈服应力 `fy`（Pa）；被实体材料非线性引用时必填，且必须是有限正数。
+   *
+   * 这是**本构参数**，不是规范强度（见上方说明）。只有 `hex8-j2` 读取它；
+   * 未参与材料非线性分析的材料可以不填。
+   */
+  readonly fy?: number
+  /**
+   * J2 等向硬化模量 `H`（Pa）；缺省 0（理想塑性），给出时必须有限且 ≥ 0。
+   *
+   * 屈服面 `q ≤ fy + H·εp`（`εp` 为等效塑性应变）。只支持各向同性线性硬化；
+   * 随动硬化 / 混合硬化不在本期（ADR-0049）。
+   */
+  readonly hardening?: number
   /** 材料来源；省略视为手工填写。只用于溯源/去重，不驱动计算（ADR-0019 §二）。 */
   readonly origin?: DefinitionOrigin
 }
@@ -3221,6 +3248,32 @@ export const NONLINEAR_SOLUTIONS = [
 
 export type NonlinearSolution = (typeof NONLINEAR_SOLUTIONS)[number]
 
+/**
+ * 非线性静力的**非线性类型**（P5.2b，ADR-0049）。
+ *
+ * `'geometric'`（缺省）= 几何非线性：体块派生 `hex8-tl`（总 Lagrangian），
+ * 框架 / 面派生共旋单元。这是 P5.2 已交付的路径，也是**旧文档的语义**——
+ * 省略该字段时行为逐位不变。
+ *
+ * `'material'` = 材料非线性：实体按 J2 等向硬化弹塑性派生 `hex8-j2`，
+ * 要求材料给出 `fy > 0`。本期只支持**实体**（hex8）；框架 / 面的材料非线性
+ * （分布塑性 / 纤维截面）没有交付，显式拒绝而不会退回几何非线性。
+ *
+ * 为什么写在 `nonlinear-static` 的 spec 里而不是给 `AnalysisType` 加一种：
+ * 两条路径共用 `solveNonlinear` / `solveArcLength` 内核入口（单元切线不同），
+ * IR 的 `analysisType` 仍然是 `nonlinear-static` / `arc-length`；区别在
+ * **派生出的单元类型**与材料参数。若新增 AnalysisType，求解器分派、IR 校验、
+ * 结果语义全都要多一档，而它们其实完全一样。
+ */
+export const NONLINEARITY_MODES = ['geometric', 'material'] as const
+
+export type NonlinearityMode = (typeof NONLINEARITY_MODES)[number]
+
+/** 运行时值是否是非线性类型（外部文档的字段不受类型约束）。 */
+export function isNonlinearityMode(value: unknown): value is NonlinearityMode {
+  return typeof value === 'string' && (NONLINEARITY_MODES as readonly string[]).includes(value)
+}
+
 /** P-Δ 迭代参数（`solution: 'p-delta'`）。缺省由 IR 契约给（20 / 1e-6）。 */
 export interface PDeltaCaseOptions {
   /** 几何刚度回代的最大迭代轮数，≥1 的整数。 */
@@ -3284,6 +3337,15 @@ export interface NonlinearStaticCaseSpec {
   readonly arcLength?: ArcLengthCaseOptions
   /** 位移控制参数；只在 `solution: 'displacement-control'` 时生效。 */
   readonly displacementControl?: DisplacementControlCaseOptions
+  /**
+   * 非线性类型；缺省 `'geometric'`（旧文档逐位不变）。
+   *
+   * 只在 `solution` 缺省 / `'standard'` / `'arc-length'` 时有效：
+   * `'material'` 派生 `hex8-j2`（要求实体 8 顶点与材料 `fy > 0`），
+   * `'geometric'` 派生 `hex8-tl`（既有行为）。P-Δ / 位移控制没有实体入口，
+   * 材料非线性与它们组合是文档错误（校验器与派生都显式拒绝）。
+   */
+  readonly nonlinearity?: NonlinearityMode
 }
 
 /**

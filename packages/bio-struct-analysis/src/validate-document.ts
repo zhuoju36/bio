@@ -34,6 +34,8 @@ import {
   FORMAT_VERSION,
   GROUND_MOTION_DOFS,
   NONLINEAR_SOLUTIONS,
+  NONLINEARITY_MODES,
+  isNonlinearityMode,
   LOAD_CASE_KINDS,
   LOAD_DIRECTIONS,
   MATERIAL_KINDS,
@@ -63,6 +65,7 @@ import {
   SOLID_VERTEX_COUNTS,
   defaultRigidLinkDofs,
   isGroundMotionDof,
+  isCaseType,
   isFrameKind,
   groupMembershipOf,
   isGroupColor,
@@ -3345,6 +3348,45 @@ export function validateProjectDocument(
         material.id,
       )
     }
+    // P5.2b：J2 本构参数。**给出时才校验**——普通弹性材料不需要 fy，
+    // 否则所有材料都被迫提供与自身分析无关的参数。
+    if (material.fy !== undefined && (!isFiniteNumber(material.fy) || material.fy <= 0)) {
+      add(
+        'material-fy-invalid',
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的屈服强度 ` +
+          `fy=${formatScalar(material.fy)} 必须是正的有限数（Pa）；J2 材料非线性用它作为` +
+          '初始屈服面。不想做材料非线性分析时请删除该字段（不填不会强制）。',
+        'error',
+        material.id,
+      )
+    }
+    if (
+      material.hardening !== undefined &&
+      (!isFiniteNumber(material.hardening) || material.hardening < 0)
+    ) {
+      add(
+        'material-hardening-invalid',
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）的等向硬化模量 ` +
+          `hardening=${formatScalar(material.hardening)} 必须是有限的非负数（Pa）；` +
+          '缺省 0 = 理想塑性。负硬化会让屈服面随塑性应变收缩（软化），本期未定义。',
+        'error',
+        material.id,
+      )
+    }
+    if (
+      material.fy === undefined &&
+      material.hardening !== undefined &&
+      material.hardening > 0
+    ) {
+      add(
+        'material-hardening-without-fy',
+        `材料 ${formatScalar(material.name)}（id ${formatScalar(material.id)}）给了硬化模量 ` +
+          `hardening=${formatScalar(material.hardening)} 却没有屈服强度 fy：` +
+          '屈服面 q ≤ fy + H·εp 没有起点，J2 单元无法构造。请补 fy，或删除 hardening。',
+        'warning',
+        material.id,
+      )
+    }
   }
 
   // ── 材料库来源去重 / 冲突（ADR-0019 §三） ────────────────────────
@@ -6149,6 +6191,33 @@ function checkCaseSpec(
         )
       }
       checkNonlinearSolution(spec, caseLabel, subject, add)
+      // P5.2b：非线性类型。缺省 geometric（旧文档不变）；material 只与
+      // standard / arc-length 组合——P-Δ / 位移控制没有实体 J2 入口。
+      const nonlinearity: unknown = spec['nonlinearity']
+      if (nonlinearity !== undefined && !isNonlinearityMode(nonlinearity)) {
+        add(
+          'case-field-invalid',
+          `${caseLabel} 的 spec.nonlinearity=${describeValue(nonlinearity)} 非法；` +
+            `只接受 ${NONLINEARITY_MODES.join(' / ')}（缺省 geometric = 几何非线性）。` +
+            "material = 实体 J2 材料非线性（派生 hex8-j2，要求材料 fy）。",
+          'error',
+          subject,
+        )
+      } else if (nonlinearity === 'material') {
+        const solution: unknown = spec['solution']
+        const path = solution === undefined ? 'standard' : solution
+        if (path !== 'standard' && path !== 'arc-length') {
+          add(
+            'case-material-nonlinearity-unsupported-path',
+            `${caseLabel} 声明了 nonlinearity='material'（材料非线性），但求解策略是 ` +
+              `${describeValue(path)}：材料非线性只在**力控制 Newton（standard）**与` +
+              '**弧长法（arc-length）**内核入口上接通；P-Δ / 位移控制没有 J2 实体入口。' +
+              "请把 solution 改成 'standard' 或 'arc-length'，或把 nonlinearity 改回 geometric。",
+            'error',
+            subject,
+          )
+        }
+      }
       return
     }
 
@@ -7307,6 +7376,14 @@ export function validateForAnalysis(
   /** 本模型里出现过的实体分析路径（modal 与几何非线性共用同一份单元表）。 */
   let solidHasModalCase = false
   let solidHasGeometricCase = false
+  /** 本模型里声明了材料非线性（`spec.nonlinearity === 'material'`）的工况。 */
+  const materialNonlinearCases: { readonly name: string; readonly type: unknown }[] = []
+  /** 非实体结构构件（框架 / 面）：材料非线性本期只支持实体，出现即拒绝。 */
+  const nonSolidStructuralMembers: unknown[] = Array.isArray(doc.members)
+    ? doc.members.filter(
+        (member) => isRecord(member) && (isFrameKind(member['kind']) || isSurfaceKind(member['kind'])),
+      )
+    : []
 
   for (const loadCase of loadCases) {
     if (!isRecord(loadCase)) continue
@@ -7326,23 +7403,51 @@ export function validateForAnalysis(
     }
 
     if (hasSolid) {
-      // P5.2 的实体路径（ADR-0040 §2）：
+      // P5.2 的实体路径（ADR-0040 §2），P5.2b 增加材料非线性（ADR-0049）：
       //   线性静力 / 模态：线性实体（hex8 / tet4）；
-      //   非线性静力 / 弧长：**只有** hex8-tl（8 点六面体），tet4 没有 TL 版本；
+      //   几何非线性静力 / 弧长：8 点六面体 → hex8-tl；
+      //   材料非线性静力 / 弧长：8 点六面体 → hex8-j2（要求材料 fy > 0）；
       //   屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段：任何实体都没有装配路径。
-      const solution =
-        type === 'nonlinear-static' && isRecord(loadCase['spec'])
-          ? ((loadCase['spec']['solution'] ?? 'standard') as unknown)
-          : undefined
+      const spec = type === 'nonlinear-static' && isRecord(loadCase['spec']) ? loadCase['spec'] : undefined
+      const solution = spec === undefined ? undefined : (spec['solution'] ?? 'standard')
+      const nonlinearity = spec === undefined ? undefined : spec['nonlinearity']
+      const materialPath = type === 'nonlinear-static' && nonlinearity === 'material'
       if (type === 'modal') solidHasModalCase = true
       const geometricPath =
-        type === 'nonlinear-static' && (solution === 'standard' || solution === 'arc-length')
+        type === 'nonlinear-static' &&
+        !materialPath &&
+        (solution === 'standard' || solution === 'arc-length')
       if (geometricPath) solidHasGeometricCase = true
+      if (materialPath) {
+        materialNonlinearCases.push({ name, type })
+      }
 
       if (type === 'linear-static') {
-        // 线性实体与 hex8-tl 都能解；无需额外放行检查。
+        // 线性实体与 hex8-tl 都能解；材料非线性与线性工况混用时由下面的
+        // "同一份单元表"检查拒绝（hex8-j2 没有线性静力入口）。
       } else if (type === 'modal') {
-        // 模态只接受线性实体；hex8-tl 出现在模态的拒绝由"混用"检查兜底。
+        // 模态只接受线性实体；hex8-tl / hex8-j2 出现在模态的拒绝由"混用"检查兜底。
+      } else if (materialPath) {
+        if (solution !== 'standard' && solution !== 'arc-length') {
+          add(
+            'case-material-nonlinearity-unsupported-path',
+            `${caseLabel} 声明了材料非线性（nonlinearity='material'），但求解策略是 ` +
+              `${String(solution)}：材料非线性只在力控制 Newton（standard）与弧长法` +
+              '（arc-length）上接通，P-Δ / 位移控制没有 J2 实体入口。' +
+              "请把 solution 改成 'standard' / 'arc-length'，或把 nonlinearity 改回 geometric。",
+            'error',
+            name,
+          )
+        } else if (hasTet4Solid) {
+          add(
+            'solid-tet4-material-nonlinear-unsupported',
+            `${caseLabel} 是材料非线性，但模型里有 4 顶点体块（派生 tet4）：` +
+              '材料非线性实体只有**六面体**版本（hex8-j2），四面体没有 J2 单元。' +
+              '请把该体块改成 8 顶点六面体，或把该工况改成 linear-static / 几何非线性。',
+            'error',
+            name,
+          )
+        }
       } else if (geometricPath) {
         if (hasTet4Solid) {
           add(
@@ -7358,8 +7463,8 @@ export function validateForAnalysis(
         add(
           'solid-analysis-unsupported',
           `${caseLabel} 的分析类型是 ${String(type)}${solution === undefined ? '' : `（solution=${String(solution)}）`}，` +
-            '但模型里有体块（solid）构件：P5.2 的实体只支持**线性静力 / 模态**与' +
-            '**几何非线性静力 / 弧长**（后者要求 8 顶点 hex8 → hex8-tl）。' +
+            '但模型里有体块（solid）构件：实体（P5.2 / P5.2b）只支持**线性静力 / 模态**与' +
+            '**非线性静力 / 弧长**（几何非线性 → hex8-tl；材料非线性 → hex8-j2）。' +
             '屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
             '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
             '请把该工况改成 linear-static / nonlinear-static（standard 或 arc-length）/ modal，' +
@@ -7368,6 +7473,20 @@ export function validateForAnalysis(
           name,
         )
       }
+    } else if (
+      type === 'nonlinear-static' &&
+      isRecord(loadCase['spec']) &&
+      loadCase['spec']['nonlinearity'] === 'material'
+    ) {
+      // 材料非线性必须有实体：框架 / 面 / 空模型一律显式拒绝，不猜。
+      add(
+        'solid-material-nonlinear-requires-solid',
+        `${caseLabel} 声明了材料非线性（nonlinearity='material'），但模型里没有体块（solid）构件：` +
+          '本期只交付实体 J2（hex8-j2）。框架 / 面的材料非线性（分布塑性 / 纤维截面）未实现；' +
+          '请添加体块，或把非线性类型改回「几何」，或改用线性静力。',
+        'error',
+        name,
+      )
     }
 
     if (hasPlateMembrane) {
@@ -7473,6 +7592,96 @@ export function validateForAnalysis(
           '注意：同一份文档里可以同时有线性与其它工况，但**只有线性工况**能用刚性连接。',
         'error',
         name,
+      )
+    }
+  }
+
+  // 材料非线性（P5.2b / ADR-0049）的模型级约束：一份模型只有**一张单元表**，
+  // 材料非线性会把 8 顶点体块全部派生为 hex8-j2；hex8-j2 只有非线性静力 /
+  // 弧长入口，也不能与 hex8-tl（几何+材料耦合未做）共用。
+  if (materialNonlinearCases.length > 0) {
+    if (nonSolidStructuralMembers.length > 0) {
+      add(
+        'solid-material-nonlinear-member-kind-unsupported',
+        `模型里有 ${nonSolidStructuralMembers.length} 个框架 / 面构件，同时工况 ` +
+          `${materialNonlinearCases
+            .slice(0, 3)
+            .map((entry) => JSON.stringify(entry.name))
+            .join('、')} 声明了材料非线性（nonlinearity='material'）：` +
+          '本期材料非线性**只有实体 J2（hex8-j2）**，框架 / 面没有分布塑性 / 纤维截面。' +
+          '请把这些构件移出模型，或把非线性类型改回「几何」（共旋梁柱 / 壳），或改用线性静力。',
+        'error',
+        'members',
+      )
+    }
+    if (hasSolid && solidHasGeometricCase) {
+      add(
+        'solid-material-geometric-mixed',
+        '模型里同时有**几何非线性**（缺省 nonlinearity=' +
+          "'geometric'）与**材料非线性**（nonlinearity='material'）工况：几何非线性把 8 顶点" +
+          '体块派生为 hex8-tl，材料非线性派生为 hex8-j2，而几何 + 材料耦合（hex8_tl + ' +
+          'hex8_j2 混用）本期未实现，内核也会显式拒绝。一份模型只有一张单元表，' +
+          '请把这些工况拆成两份模型（一份几何非线性、一份材料非线性），或统一改成同一种。',
+        'error',
+        'loadCases',
+      )
+    }
+    // 其它工况（线性静力 / 模态 / 时程 / 反应谱 / 屈曲 / 阶段 / 几何非线性…）
+    // 与材料非线性共用单元表时，hex8-j2 没有对应入口——必须在运行前拒绝，
+    // 而不是等求解器报"单元类型不支持"（用户看不出是工况混用造成的）。
+    const materialCaseNames = new Set(materialNonlinearCases.map((entry) => entry.name))
+    const otherCases = loadCases.filter(
+      (entry) =>
+        isRecord(entry) &&
+        typeof entry['name'] === 'string' &&
+        !materialCaseNames.has(entry['name']) &&
+        isCaseType(entry['type']),
+    )
+    if (otherCases.length > 0) {
+      add(
+        'solid-material-nonlinear-mixed-analysis',
+        `模型里同时有材料非线性工况（${materialNonlinearCases
+          .slice(0, 3)
+          .map((entry) => JSON.stringify(entry.name))
+          .join('、')}）与其它工况（${otherCases
+          .slice(0, 3)
+          .map((entry) => `${JSON.stringify(entry['name'])}（${String(entry['type'])}）`)
+          .join('、')}）：一份模型只有一张单元表，材料非线性会把 8 顶点体块全部派生为 ` +
+          'hex8-j2，而 hex8-j2 只有非线性静力 / 弧长入口（线性静力 / 模态 / 时程 / 反应谱 / ' +
+          '屈曲 / 施工阶段 / 几何非线性都没有）。请把材料非线性工况单独建成一份模型，' +
+          '或把其它工况改成本模型内的材料非线性工况。',
+        'error',
+        'loadCases',
+      )
+    }
+    // 材料 fy：只在被 J2 实体引用时要求（未引用不强制，避免所有材料被迫填）。
+    const materialsRaw: unknown = doc.materials
+    const materialById = new Map<number, Record<string, unknown>>()
+    if (Array.isArray(materialsRaw)) {
+      for (const material of materialsRaw) {
+        if (isRecord(material) && typeof material['id'] === 'number') {
+          materialById.set(material['id'], material)
+        }
+      }
+    }
+    const reportedMissing = new Set<number>()
+    for (const member of solidMembers) {
+      const materialId = (member as { readonly materialId?: unknown }).materialId
+      if (typeof materialId !== 'number' || !Number.isInteger(materialId)) continue
+      if (reportedMissing.has(materialId)) continue
+      const material = materialById.get(materialId)
+      if (material === undefined) continue // 悬空材料引用由通用校验报
+      const fy = material['fy']
+      if (typeof fy === 'number' && Number.isFinite(fy) && fy > 0) continue
+      reportedMissing.add(materialId)
+      add(
+        'solid-material-nonlinear-fy-missing',
+        `材料 ${formatScalar(material['name'])}（id ${materialId}）没有有效的屈服强度 fy：` +
+          '本模型的工况声明了材料非线性（nonlinearity=\'material\'），该材料被实体引用，' +
+          'J2 单元需要 fy 作为初始屈服面。请在材料定义里填 fy（MPa，文档层存 Pa）；' +
+          '派生不做猜测——缺失时不会退回理想弹塑性或几何非线性。',
+        'error',
+        materialId,
       )
     }
   }

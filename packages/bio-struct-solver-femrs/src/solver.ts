@@ -9,6 +9,7 @@ import {
   FRAME3D_ELEMENT_TYPE,
   FRAME3D_PLASTIC_ELEMENT_TYPE,
   HEX8_ELEMENT_TYPE,
+  HEX8_J2_ELEMENT_TYPE,
   HEX8_TL_ELEMENT_TYPE,
   IYZ_ZERO_TOLERANCE,
   LINK_ELEMENT_TYPE,
@@ -51,6 +52,7 @@ import {
   isSolidElementType,
   isAnySolidElementType,
   isHex8TlElementType,
+  isHex8J2ElementType,
   solidFaceCountOf,
   supportAxesResiduals,
   validateAnalysisModel,
@@ -195,6 +197,7 @@ export const FEMRS_SUPPORTED_TYPES = [
   PLATE3_COROTATIONAL_ELEMENT_TYPE.id,
   MEMBRANE3_COROTATIONAL_ELEMENT_TYPE.id,
   HEX8_ELEMENT_TYPE.id,
+  HEX8_J2_ELEMENT_TYPE.id,
   HEX8_TL_ELEMENT_TYPE.id,
   TET4_ELEMENT_TYPE.id,
   LINK_ELEMENT_TYPE.id,
@@ -844,14 +847,14 @@ function assertNoSolidNodeAxes(
 }
 
 /**
- * 实体单元的**分析路径门禁**（P5.2 / ADR-0040 §2）。
+ * 实体单元的**分析路径门禁**（P5.2 / ADR-0040 §2；P5.2b / ADR-0049）。
  *
- * | 分析类型 | 线性 `hex8` / `tet4` | `hex8-tl` |
- * |---|---|---|
- * | linear | ✅ | ✅（零构形切线 = 线性实体） |
- * | nonlinear-static / arc-length | ❌ → 点名改派 hex8-tl | ✅ |
- * | modal | ✅ | ❌（无 TL 一致质量） |
- * | buckling / p-delta / time-history / response-spectrum | ❌ | ❌ |
+ * | 分析类型 | 线性 `hex8` / `tet4` | `hex8-tl` | `hex8-j2` |
+ * |---|---|---|---|
+ * | linear | ✅ | ✅（零构形切线 = 线性实体） | ❌（内核无 solveStatic 入口） |
+ * | nonlinear-static / arc-length | ❌ → 点名改派 | ✅ | ✅ |
+ * | modal | ✅ | ❌（无 TL 一致质量） | ❌（无模态状态量） |
+ * | buckling / p-delta / time-history / response-spectrum | ❌ | ❌ | ❌ |
  *
  * 派生层已经按分析类型选型，正常文档不会走到被拒的组合；但 `AnalysisModel` 是
  * 求解器的权威输入、可以由调用方手写（或换一套派生规则），所以适配层必须再判
@@ -870,10 +873,27 @@ function assertNoSolidForPath(
   const describe = (element: AnalysisElement): string => `${element.id}（${element.type}）`
   const sample = solids.slice(0, 5).map(describe).join('、')
   const more = solids.length > 5 ? ` 等 ${solids.length} 个` : ''
+  const j2 = solids.filter((element) => isHex8J2ElementType(element.type))
+  const tl = solids.filter((element) => isHex8TlElementType(element.type))
+
+  // 几何 + 材料耦合未实现：两种非线性实体不能共用一张单元表。
+  if (tl.length > 0 && j2.length > 0) {
+    throw new Error(
+      `[NOT_IMPLEMENTED] ${pathLabel} 的模型同时含几何非线性实体（hex8-tl）与材料非线性实体` +
+        `（hex8-j2）：几何 + 材料耦合（有限应变 J2）本期未实现，内核显式拒绝混用。` +
+        '一份模型只能选一种非线性；请把它们拆成两份模型。',
+    )
+  }
 
   if (analysisType === 'linear') {
-    // 线性静力：任何实体都可以（hex8_tl 在零构形取切线，与 hex8 一致 < 1e-11）。
-    return
+    // 线性静力：线性实体与 hex8_tl 都可以（零构形切线一致）；hex8_j2 没有线性入口。
+    if (j2.length === 0) return
+    throw new Error(
+      `[NOT_IMPLEMENTED] ${pathLabel} 对材料非线性实体显式拒绝：模型里有 ` +
+        `${j2.slice(0, 5).map(describe).join('、')}${j2.length > 5 ? ` 等 ${j2.length} 个` : ''}。` +
+        '内核 solveStatic 对 hex8_j2 报 NOT_IMPLEMENTED——J2 单元只有非线性静力 / 弧长入口。' +
+        '请把该工况改成 nonlinear-static / arc-length，或把实体改回线性 hex8 / tet4 做线性分析。',
+    )
   }
 
   if (analysisType === 'nonlinear-static' || analysisType === 'arc-length') {
@@ -885,30 +905,31 @@ function assertNoSolidForPath(
     throw new Error(
       `[NOT_IMPLEMENTED] ${pathLabel} 对**线性**实体单元显式拒绝：模型里有 ` +
         `${linearSample}${linearMore}。非线性 / 弧长只接受几何非线性实体 ` +
-        `${HEX8_TL_ELEMENT_TYPE.id}（线性实体的切线在零构形取一次就固定，跑非线性等价于小位移解）。` +
+        `${HEX8_TL_ELEMENT_TYPE.id} 或材料非线性实体 ${HEX8_J2_ELEMENT_TYPE.id}` +
+        '（线性实体的切线在零构形取一次就固定，跑非线性等价于小位移解）。' +
         (hasTet4
-          ? '⚠️ tet4 没有几何非线性版本（hex8_tl 只覆盖六面体）：请把四面体改成 8 顶点六面体，或改用线性静力。'
-          : '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会自动派生 hex8-tl），或改用线性静力。') +
-        `其余 ${sample} 中的 hex8-tl 可以继续。`,
+          ? '⚠️ tet4 没有非线性版本（hex8_tl / hex8_j2 只覆盖六面体）：请把四面体改成 8 顶点六面体，或改用线性静力。'
+          : '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会派生 hex8-tl / hex8-j2），或改用线性静力。') +
+        `其余 ${sample} 中的非线性实体可以继续。`,
     )
   }
 
   if (analysisType === 'modal') {
-    const tl = solids.filter((element) => isHex8TlElementType(element.type))
-    if (tl.length === 0) return
+    if (tl.length === 0 && j2.length === 0) return
     throw new Error(
-      `[NOT_IMPLEMENTED] ${pathLabel} 对几何非线性实体显式拒绝：模型里有 ` +
-        `${tl.slice(0, 5).map(describe).join('、')}${tl.length > 5 ? ` 等 ${tl.length} 个` : ''}。` +
-        `内核没有 ${HEX8_TL_ELEMENT_TYPE.id} 的一致质量 / 预应力模态语义，` +
-        '频率会缺一块质量（偏高）且结果看起来正常。' +
-        '请把模态与几何非线性拆成两份模型（模态用线性实体 hex8 / tet4），或把模态工况改成线性静力。',
+      `[NOT_IMPLEMENTED] ${pathLabel} 对非线性实体显式拒绝：模型里有 ` +
+        `${[...tl, ...j2].slice(0, 5).map(describe).join('、')}` +
+        `${tl.length + j2.length > 5 ? ` 等 ${tl.length + j2.length} 个` : ''}。` +
+        `内核没有 ${HEX8_TL_ELEMENT_TYPE.id} 的一致质量 / 预应力模态语义，也没有 J2 单元的` +
+        '模态状态量，频率会缺一块质量（偏高）且结果看起来正常。' +
+        '请把模态与非线性拆成两份模型（模态用线性实体 hex8 / tet4），或把模态工况改成线性静力。',
     )
   }
 
   throw new Error(
     `[NOT_IMPLEMENTED] ${pathLabel} 对实体单元显式拒绝：模型里有 ${sample}${more}。` +
-      'P5.2 的实体只有线性静力 / 几何非线性静力（standard）/ 弧长，以及线性实体的模态；' +
-      '屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
+      '实体的可用路径只有线性静力 / 几何非线性静力（standard）/ 材料非线性静力 / 弧长，' +
+      '以及线性实体的模态；屈曲 / P-Δ / 时程 / 反应谱 / 施工阶段都没有实体装配路径。' +
       '按线性单元凑合求解会得到看起来正常、物理错误的结果。' +
       '请改用 linear-static / nonlinear-static / arc-length / modal，或把实体单元移出该路径。',
   )
@@ -1059,6 +1080,7 @@ export class FemrsSolver implements StructSolverService {
     this.#types.register(HEX8_ELEMENT_TYPE)
     // 几何非线性实体 hex8_tl（P5.2）：与 hex8 同结点数 / 同 props；只在
     // 非线性 / 弧长（以及线性静力）里使用，路径门禁在 `#solveOneCase` / `#buildGeometry`。
+    this.#types.register(HEX8_J2_ELEMENT_TYPE)
     this.#types.register(HEX8_TL_ELEMENT_TYPE)
     this.#types.register(TET4_ELEMENT_TYPE)
     // 共旋单元的能力声明同样只有一份（契约包）。它们只在 nonlinear-static 下可用：
@@ -2659,8 +2681,11 @@ export class FemrsSolver implements StructSolverService {
     )
 
     const cases = emptyCases()
-    // hex8-tl 没有应力恢复：结果里显式给 skipped（不是应力零，也不静默省略）。
-    const solidStressSkips = solidStressSkipsOf(model)
+    // 应力恢复（P5.2b）：hex8-j2 用**收敛位移**调 `solidStresses` 取已提交塑性状态的
+    // 应力；hex8-tl 内核未接，结果里显式给 skipped（不是应力零，也不静默省略）。
+    // 模型没有可恢复实体时 `solidStressesOf` 返回 undefined / 只有 skipped，
+    // 既有几何非线性结果对象逐位不变。
+    const solidStressResult = solidStressesOf(femrsModel, model, nonlinear.displacements)
     cases[loadCase.name] = {
       displacements: nonlinear.displacements,
       reactions: result.reactions,
@@ -2668,7 +2693,12 @@ export class FemrsSolver implements StructSolverService {
       // 弹簧反力：内核 Newton 装配包含节点弹簧（`ffa6890`），与线性同口径。
       // 旧产物没导出该字段时缺省，而不是补 0。
       ...(result.springForces === undefined ? {} : { springForces: result.springForces }),
-      ...(solidStressSkips.length === 0 ? {} : { solidStressesSkipped: solidStressSkips }),
+      ...(solidStressResult?.stresses === undefined
+        ? {}
+        : { solidStresses: solidStressResult.stresses }),
+      ...(solidStressResult?.skipped === undefined
+        ? {}
+        : { solidStressesSkipped: solidStressResult.skipped }),
     }
     return { cases, nonlinear }
   }
@@ -2752,7 +2782,8 @@ export class FemrsSolver implements StructSolverService {
     )
 
     const cases = emptyCases()
-    const solidStressSkips = solidStressSkipsOf(model)
+    // 末态应力恢复（P5.2b）：hex8-j2 用弧长末态位移取已提交塑性状态；hex8-tl 仍 skipped。
+    const solidStressResult = solidStressesOf(femrsModel, model, arcLength.finalDisplacements)
     cases[loadCase.name] = {
       displacements: arcLength.finalDisplacements,
       ...(arcLength.finalReactions === undefined ? {} : { reactions: arcLength.finalReactions }),
@@ -2762,7 +2793,12 @@ export class FemrsSolver implements StructSolverService {
       ...(result.finalSpringForces === undefined
         ? {}
         : { springForces: result.finalSpringForces }),
-      ...(solidStressSkips.length === 0 ? {} : { solidStressesSkipped: solidStressSkips }),
+      ...(solidStressResult?.stresses === undefined
+        ? {}
+        : { solidStresses: solidStressResult.stresses }),
+      ...(solidStressResult?.skipped === undefined
+        ? {}
+        : { solidStressesSkipped: solidStressResult.skipped }),
     }
     return { cases, arcLength }
   }
@@ -3867,18 +3903,29 @@ export class FemrsSolver implements StructSolverService {
         //  - 线性 `hex8` / `tet4`：只有线性静力 / 模态（`#solveOneCase` 已按分析
         //    类型前置拒绝；这里再挡一次——`#buildGeometry` 被多条入口复用，
         //    漏一处就会变成"非线性里静默按线性实体装配"）；
-        //  - 几何非线性 `hex8-tl`：线性静力（零构形切线）与非线性 / 弧长都允许。
+        //  - 几何非线性 `hex8-tl`：线性静力（零构形切线）与非线性 / 弧长都允许；
+        //  - 材料非线性 `hex8-j2`：只有非线性 / 弧长（内核无 solveStatic 入口）。
         const geometricSolid = isHex8TlElementType(element.type)
-        if (!geometricSolid && mode !== 'linear') {
+        const materialSolid = isHex8J2ElementType(element.type)
+        if (materialSolid && mode === 'linear') {
+          throw new Error(
+            `[NOT_IMPLEMENTED] 单元 ${element.id} 是材料非线性实体（${element.type}），` +
+              '不能进入线性装配：内核 solveStatic 对 hex8_j2 报 NOT_IMPLEMENTED。' +
+              '请把该工况改成 nonlinear-static / arc-length，或改用线性实体（hex8 / tet4）。',
+          )
+        }
+        if (!geometricSolid && !materialSolid && mode !== 'linear') {
           throw new Error(
             `[NOT_IMPLEMENTED] 单元 ${element.id} 是**线性**实体单元（${element.type}），` +
               '不能进入非线性装配：非线性 / 弧长只接受几何非线性实体 ' +
-              `${HEX8_TL_ELEMENT_TYPE.id}（线性实体的切线在零构形取一次就固定）。` +
-              '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会派生 hex8-tl），' +
+              `${HEX8_TL_ELEMENT_TYPE.id} 或材料非线性实体 ${HEX8_J2_ELEMENT_TYPE.id}` +
+              '（线性实体的切线在零构形取一次就固定）。' +
+              '请重新派生（nonlinear-static / arc-length 下 8 顶点体块会派生 hex8-tl / hex8-j2），' +
               '或改用线性静力。',
           )
         }
-        const expectedCount = geometricSolid || element.type === HEX8_ELEMENT_TYPE.id ? 8 : 4
+        const expectedCount =
+          geometricSolid || materialSolid || element.type === HEX8_ELEMENT_TYPE.id ? 8 : 4
         if (element.nodes.length !== expectedCount) {
           throw new Error(
             `单元 ${element.id}（${element.type}）的结点数为 ${element.nodes.length}，` +
@@ -3900,6 +3947,27 @@ export class FemrsSolver implements StructSolverService {
             )
           }
           addHex8TL.call(femrsModel, element.id, nodes, solid.E, solid.nu, density)
+        } else if (materialSolid) {
+          const j2 = this.#solidJ2Properties(element)
+          const addHex8J2 = femrsModel.addHex8J2
+          if (typeof addHex8J2 !== 'function') {
+            throw new Error(
+              `单元 ${element.id} 是材料非线性实体（hex8-j2），但当前 femrs WASM 产物没有 ` +
+                '`addHex8J2` 入口。请升级并重建 femrs 的 WASM 产物（P5.2b 需要 ' +
+                '`addHex8J2(id, nodes[8], E, nu, fy, H, density)`）。' +
+                '不会静默退回线性 hex8 / hex8-tl——那会把材料非线性算成弹性 / 几何非线性。',
+            )
+          }
+          addHex8J2.call(
+            femrsModel,
+            element.id,
+            nodes,
+            solid.E,
+            solid.nu,
+            j2.fy,
+            j2.hardening,
+            density,
+          )
         } else if (element.type === HEX8_ELEMENT_TYPE.id) {
           const addHex8 = femrsModel.addHex8
           if (typeof addHex8 !== 'function') {
@@ -4464,6 +4532,36 @@ export class FemrsSolver implements StructSolverService {
       )
     }
     return { E, nu }
+  }
+
+  /**
+   * `hex8-j2` 的塑性参数（`fy` / `hardening`；P5.2b）。
+   *
+   * `fy` 的**存在性**由 IR 校验的 `requiredProps` 保证（`E`/`nu`/`fy`），这里校验
+   * **值**：内核 `addHex8J2` 的 `fy` 必须是正的有限数，`H` 必须是有限非负数
+   * （缺省 0 = 理想塑性）。给 NaN 会让屈服判定恒真/恒假，结果看起来正常却完全
+   * 不是 J2——所以必须在装配前显式失败。
+   */
+  #solidJ2Properties(element: AnalysisElement): { readonly fy: number; readonly hardening: number } {
+    const props = element.props ?? {}
+    const fy = props['fy']
+    if (typeof fy !== 'number' || !Number.isFinite(fy) || fy <= 0) {
+      throw new Error(
+        `单元 ${element.id}（${element.type}）的屈服强度 fy=${describeValue(fy)} 非法：` +
+          'J2 单元要求 fy 为正的有限数（Pa）。' +
+          `实际 props 键：[${Object.keys(props).sort().join(', ')}]；` +
+          '派生层在材料缺少 fy 时已拒绝，这里挡绕过派生的手写 IR。',
+      )
+    }
+    const rawHardening = props['hardening']
+    const hardening = rawHardening === undefined ? 0 : rawHardening
+    if (typeof hardening !== 'number' || !Number.isFinite(hardening) || hardening < 0) {
+      throw new Error(
+        `单元 ${element.id}（${element.type}）的等向硬化模量 hardening=${describeValue(rawHardening)} 非法：` +
+          'J2 单元要求 H 为有限的非负数（Pa），缺省 0 = 理想塑性；负硬化（软化）本期未定义。',
+      )
+    }
+    return { fy, hardening }
   }
 
   /**
@@ -6034,13 +6132,16 @@ function stagedStageEndForces(
  * 不能把 undefined 说成"收敛"。
  */
 /**
- * 内核 `solidStresses(disp)` → 契约的逐单元应力（P5.1；ADR-0030 D7）。
+ * 内核 `solidStresses(disp)` → 契约的逐单元应力（P5.1；ADR-0030 D7；P5.2b）。
  *
  * - 模型里没有实体单元 → `undefined`（**不调用内核**，既有模型结果逐位不变）；
- * - 有实体单元但 wasm 产物没有 `solidStresses` → **显式失败**（提示升级）；
- * - 返回顺序 / 覆盖必须与模型的实体单元一一对应；缺一个或重复都是结果契约缺陷，
- *   显式失败而不是跳过（跳过会让下游把"没算"当成"该单元不存在"）。
- * - 数值只做形状与有限性校验：分量顺序 / 符号由内核定义，适配层不改写。
+ * - 有可恢复应力的实体（线性 hex8 / tet4、材料非线性 hex8_j2）但 wasm 产物没有
+ *   `solidStresses` → **显式失败**（提示升级）；
+ * - 返回顺序 / 覆盖必须与这些单元一一对应；缺一个或重复都是结果契约缺陷，
+ *   显式失败而不是跳过（跳过会让下游把"没算"当成"该单元不存在"）；
+ * - 数值只做形状与有限性校验：分量顺序 / 符号由内核定义，适配层不改写；
+ * - `hex8_j2` 的 `equivalentPlasticStrain` / `plastic` 按内核值透出；线性实体的
+ *   结果**不带**这两个键（内核返回 null / false），保证旧结果对象逐位不变。
  */
 function solidStressesOf(
   femrsModel: Pick<FemrsModel, 'solidStresses'>,
@@ -6052,14 +6153,16 @@ function solidStressesOf(
 } | undefined {
   const solidElements = model.elements.filter((element) => isAnySolidElementType(element.type))
   if (solidElements.length === 0) return undefined
-  // 应力恢复只覆盖线性实体（hex8 / tet4）；hex8-tl 的第二 PK / 柯西应力
-  // push-forward 内核未接。**必须显式列为 skipped**：静默省略会让下游把
-  // "没有应力"当成"应力为零"。
-  const linearSolids = model.elements.filter((element) => isSolidElementType(element.type))
+  // 应力恢复覆盖线性实体（hex8 / tet4）与材料非线性实体（hex8_j2）；
+  // hex8-tl 的第二 PK / 柯西应力 push-forward 内核未接。**必须显式列为 skipped**：
+  // 静默省略会让下游把"没有应力"当成"应力为零"。
+  const stressSolids = model.elements.filter(
+    (element) => isSolidElementType(element.type) || isHex8J2ElementType(element.type),
+  )
   const skipped = solidStressSkipsOf(model)
   const withSkips = skipped.length === 0 ? {} : { skipped }
 
-  if (linearSolids.length === 0) {
+  if (stressSolids.length === 0) {
     // 只有 hex8-tl：不调用内核（内核里没有可恢复的实体），但仍给 skipped。
     return withSkips
   }
@@ -6067,9 +6170,10 @@ function solidStressesOf(
   const read = femrsModel.solidStresses
   if (typeof read !== 'function') {
     throw new Error(
-      `模型里含 ${linearSolids.length} 个线性实体单元（hex8 / tet4），但当前 femrs WASM 产物没有 ` +
-        '`solidStresses` 入口。P5.1 的实体结果必须给出应力（只有位移 / 反力没有验算价值）。' +
-        '请升级并重建 femrs 的 WASM 产物——本适配层需要 `solidStresses(disp)`。' +
+      `模型里含 ${stressSolids.length} 个可恢复应力的实体单元（hex8 / tet4 / hex8_j2），` +
+        '但当前 femrs WASM 产物没有 `solidStresses` 入口。实体的结果必须给出应力' +
+        '（只有位移 / 反力没有验算价值）。请升级并重建 femrs 的 WASM 产物——' +
+        '本适配层需要 `solidStresses(disp)`。' +
         '不会静默不返回应力：那会让"实体已算完"与"没有应力结果"分不开。',
     )
   }
@@ -6098,6 +6202,16 @@ function solidStressesOf(
     const components = sigma.map((component, index) =>
       finiteNumber(component, `${where}.sigma[${index}]`),
     )
+    // 塑性字段（P5.2b）：内核只对 hex8_j2 给数值 / 布尔；线性实体给 null / false。
+    // 只有**存在且类型正确**时才写进结果——线性实体的结果对象因此与 P5.1 逐位一致。
+    const rawEps = value['equivalentPlasticStrain']
+    const rawPlastic = value['plastic']
+    const plasticFields = {
+      ...(typeof rawEps === 'number' && Number.isFinite(rawEps)
+        ? { equivalentPlasticStrain: rawEps }
+        : {}),
+      ...(typeof rawPlastic === 'boolean' ? { plastic: rawPlastic } : {}),
+    }
     return {
       xi: finiteNumber(value['xi'], `${where}.xi`),
       eta: finiteNumber(value['eta'], `${where}.eta`),
@@ -6105,10 +6219,18 @@ function solidStressesOf(
       // 上面已确认长度 6；这个断言只为把 number[] 收窄成 6 元组。
       sigma: components as unknown as [number, number, number, number, number, number],
       vonMises: finiteNumber(value['vonMises'], `${where}.vonMises`),
+      ...plasticFields,
     }
   }
 
-  const expected = new Map(linearSolids.map((element) => [element.id, element.type]))
+  // 模型单元类型 → 内核 `solidStresses` 的 kind 口径（hex8-j2 ↔ hex8_j2）。
+  const kernelKindOf = (type: string): 'hex8' | 'tet4' | 'hex8_j2' =>
+    type === HEX8_ELEMENT_TYPE.id
+      ? 'hex8'
+      : type === TET4_ELEMENT_TYPE.id
+        ? 'tet4'
+        : 'hex8_j2'
+  const expected = new Map(stressSolids.map((element) => [element.id, kernelKindOf(element.type)]))
   const seen = new Set<number>()
   const results: ElementSolidStress[] = []
   for (const [index, entry] of raw.entries()) {
@@ -6121,10 +6243,10 @@ function solidStressesOf(
         `femrs 的 solidStresses[${index}].element=${String(entry['element'])} 不是正整数单元号。`,
       )
     }
-    const modelType = expected.get(elementId)
-    if (modelType === undefined) {
+    const modelKind = expected.get(elementId)
+    if (modelKind === undefined) {
       throw new Error(
-        `femrs 的 solidStresses 返回了模型里不存在（或不是线性实体）的单元 ${elementId}；` +
+        `femrs 的 solidStresses 返回了模型里不存在（或没有应力恢复）的单元 ${elementId}；` +
           '无法把该条应力对应到模型单元（hex8-tl 的应力恢复内核未接，不应出现在这里）。',
       )
     }
@@ -6133,12 +6255,12 @@ function solidStressesOf(
     }
     seen.add(elementId)
     const kind = entry['kind']
-    if (kind !== 'hex8' && kind !== 'tet4') {
+    if (kind !== 'hex8' && kind !== 'tet4' && kind !== 'hex8_j2') {
       throw new Error(`femrs 的 solidStresses 单元 ${elementId} 的 kind=${String(kind)} 非法。`)
     }
-    if (kind !== modelType) {
+    if (kind !== modelKind) {
       throw new Error(
-        `femrs 的 solidStresses 把单元 ${elementId} 标成 ${kind}，但模型里它是 ${modelType}；` +
+        `femrs 的 solidStresses 把单元 ${elementId} 标成 ${kind}，但模型里它是 ${modelKind}；` +
           '类型不一致说明结果与模型不是同一次求解。',
       )
     }
@@ -6154,14 +6276,33 @@ function solidStressesOf(
     for (const point of points) {
       if (point.vonMises > maxVonMises) maxVonMises = point.vonMises
     }
-    results.push({ element: elementId, kind, maxVonMises, points, centroid })
+    // 塑性汇总只在 hex8_j2 上出现：线性实体的点没有这两个字段。
+    let maxEquivalentPlasticStrain: number | undefined
+    let plastic = false
+    for (const point of [...points, centroid]) {
+      const eps = point.equivalentPlasticStrain
+      if (eps !== undefined) {
+        maxEquivalentPlasticStrain =
+          maxEquivalentPlasticStrain === undefined ? eps : Math.max(maxEquivalentPlasticStrain, eps)
+      }
+      if (point.plastic === true) plastic = true
+    }
+    results.push({
+      element: elementId,
+      kind,
+      maxVonMises,
+      ...(maxEquivalentPlasticStrain === undefined ? {} : { maxEquivalentPlasticStrain }),
+      ...(maxEquivalentPlasticStrain === undefined ? {} : { plastic }),
+      points,
+      centroid,
+    })
   }
 
-  for (const element of linearSolids) {
+  for (const element of stressSolids) {
     if (seen.has(element.id)) continue
     throw new Error(
       `femrs 的 solidStresses 没有返回实体单元 ${element.id}（${element.type}）的应力：` +
-        '结果必须覆盖模型的全部线性实体单元，缺一个就等于让下游把"没算"当成"该单元不存在"。',
+        '结果必须覆盖模型的全部可恢复应力实体单元，缺一个就等于让下游把"没算"当成"该单元不存在"。',
     )
   }
   return { stresses: results, ...withSkips }
