@@ -43,6 +43,7 @@ import {
 import {
   ROLE_LABELS,
   buildPlanReviewUserMessage,
+  buildPlanRevisionUserMessage,
   buildPlanUserMessage,
   buildRepairUserMessage,
   buildResultReviewUserMessage,
@@ -439,8 +440,34 @@ export function createSessionRuntime(options = {}) {
         append([{ type: 'queue_changed', data: { action: 'followup_started', id: next.id, content: next.content } }])
         // 新 turn：不阻塞当前调用栈的收尾
         void startTurn(next.content, { fromQueue: true })
+      } else {
+        promoteLeftoverSteers()
       }
     }
+  }
+
+  /**
+   * turn 结束时还有没被注入的 steer：**升格成新 turn**，不静默丢。
+   *
+   * steer 的正常归宿是"下一个 step 边界"；真实 provider 的 step 只有 1–2 个，
+   * 用户如果补得稍晚，那条补充就永远等不到边界。留在队列里既不会发送、
+   * 也不会提醒，是最糟的失败模式——用户以为说了，实际没说。
+   *
+   * 停止（stopped）时不升格：用户已经明确叫停，队列保持原样由用户处置。
+   */
+  const promoteLeftoverSteers = () => {
+    const steers = queue.takeSteers()
+    if (steers.length === 0) return
+    emit({ type: 'queue_changed', items: queue.list(), summary: queue.summary() })
+    append([
+      {
+        type: 'queue_changed',
+        data: { action: 'steer_promoted', ids: steers.map((item) => item.id), contents: steers.map((item) => item.content) },
+      },
+    ])
+    emit({ type: 'steer_promoted', count: steers.length })
+    const content = steers.map((item) => `（中途补充，上一轮已结束）${item.content}`).join('\n')
+    void startTurn(content, { fromQueue: true })
   }
 
   /** 开一轮普通对话。 */
@@ -521,9 +548,13 @@ export function createSessionRuntime(options = {}) {
 
   /* ───────────────────────── 计划流程 ───────────────────────── */
 
-  /** 计划模式：planner 只读产出计划 → 服务端 propose → reviewer 复核。 */
-  const requestPlan = async (text) => {
-    if (state.status === 'running') return { status: 'busy' }
+  /**
+   * planner turn 的公共骨架：产出 → 解析 → 服务端校验落计划 → reviewer 复核。
+   *
+   * `requestPlan`（首次生成）与 `revisePlan`（按退回原因重生成）共用这里：
+   * 两者只差交给 planner 的用户消息，其余状态机完全一样，分成两份实现迟早漂移。
+   */
+  const runPlannerTurn = async ({ userMessage, text }) => {
     stopRequested = false
     state.turnWrites = 0
     state.planSteps = 0
@@ -538,7 +569,7 @@ export function createSessionRuntime(options = {}) {
         syncMessages([...state.history, { role: 'user', content: text }])
         const result = await runRoleTurn({
           role: 'planner',
-          userMessage: buildPlanUserMessage(text),
+          userMessage,
           history: [],
         })
         if (result.status === 'stopped') {
@@ -556,6 +587,7 @@ export function createSessionRuntime(options = {}) {
         }
         state.plan = parsed.plan
         state.planStatus = 'proposed'
+        state.planReason = undefined
         state.planReview = null
         state.taskStatus = {}
         emit({ type: 'plan_proposed', plan: parsed.plan, validation: parsed.validation })
@@ -603,11 +635,41 @@ export function createSessionRuntime(options = {}) {
     return promise
   }
 
+  /** 计划模式：planner 只读产出计划 → 服务端 propose → reviewer 复核。 */
+  const requestPlan = async (text) => {
+    if (state.status === 'running') return { status: 'busy' }
+    return runPlannerTurn({
+      userMessage: buildPlanUserMessage(text, toolCatalog(toolsNow())),
+      text,
+    })
+  }
+
+  /**
+   * 计划被退回后，按退回原因让 planner **重生成**（而不是让用户重打字）。
+   *
+   * 只在 `returned` 状态可用：没有退回原因就没有可执行的修订指令，
+   * 直接拒绝，避免"点了一下什么都没发生"。
+   */
+  const revisePlan = async () => {
+    if (state.status === 'running') return { status: 'busy', ok: false, error: '当前仍在运行，先停止再重生成计划。' }
+    if (state.plan === null || state.planStatus !== 'returned') {
+      return { status: 'idle', ok: false, error: '只有已退回的计划才能按原因重生成。' }
+    }
+    const reason = typeof state.planReason === 'string' ? state.planReason.trim() : ''
+    if (reason === '') {
+      return { status: 'idle', ok: false, error: '计划没有退回原因：先退回并写明要改什么。' }
+    }
+    return runPlannerTurn({
+      userMessage: buildPlanRevisionUserMessage(state.plan, reason, toolCatalog(toolsNow())),
+      text: `按退回原因重生成计划：${reason}`,
+    })
+  }
+
   /** reviewer 复核计划（结果只作参考，用户有最终决定权）。 */
   const reviewPlanTurn = async (plan) => {
     const result = await runRoleTurn({
       role: 'reviewer',
-      userMessage: buildPlanReviewUserMessage(plan),
+      userMessage: buildPlanReviewUserMessage(plan, toolCatalog(toolsNow())),
       history: [],
     })
     if (result.status === 'stopped') return { ok: false, aborted: true, error: '已停止' }
@@ -634,8 +696,11 @@ export function createSessionRuntime(options = {}) {
   /** 批准计划并开始执行（面板传入编辑后的计划）。 */
   const approvePlan = async (editedPlan) => {
     if (state.status === 'running') return { ok: false, error: '当前仍在运行，先停止再批准计划。' }
-    const plan = normalizePlan(editedPlan ?? state.plan)
-    const validation = validateClientPlan(plan, toolCatalog(toolsNow()))
+    // 面板编辑也可能写成模型侧下划线工具名（用户是从模型回复里抄的）：
+    // 批准前按工具表反解成真实名，再交给权威校验。
+    const catalog = toolCatalog(toolsNow())
+    const plan = normalizePlan(editedPlan ?? state.plan, catalog)
+    const validation = validateClientPlan(plan, catalog)
     if (!validation.ok) {
       emit({ type: 'plan_invalid', issues: validation.issues, error: '计划没有通过校验' })
       return { ok: false, issues: validation.issues }
@@ -1172,6 +1237,7 @@ export function createSessionRuntime(options = {}) {
     dismissPlan,
     setPlanMode,
     requestPlan,
+    revisePlan,
     approvePlan,
     returnPlan,
     resumePlan,

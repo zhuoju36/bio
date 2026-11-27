@@ -9,6 +9,7 @@ import { test } from 'node:test'
 
 import {
   DEFAULT_PLAN_BUDGET,
+  canonicalToolName,
   createPlanScheduler,
   extractJsonObject,
   normalizePlan,
@@ -32,6 +33,7 @@ const planOf = (...tasks) => normalizePlan({ goal: '目标', tasks, budget: { ma
 
 const CATALOG = [
   { name: 'struct.get_document', impact: 'read' },
+  { name: 'struct.get_member', impact: 'read' },
   { name: 'struct.update_member', impact: 'reversible' },
 ]
 
@@ -74,6 +76,67 @@ test('计划解析：没有 JSON / 写任务缺验收 → 可读错误或 issues
   assert.equal(parsed.ok, true)
   assert.equal(parsed.validation.ok, false)
   assert.ok(parsed.validation.issues.some((issue) => issue.code === 'task-write-needs-acceptance'))
+})
+
+test('计划解析：JSON 不是计划（例如复核 verdict）→ 明确报错，不静默通过', () => {
+  const verdictJson = '```json\n' + JSON.stringify({ verdict: 'pass', findings: [] }) + '\n```'
+  const parsed = parsePlanFromText(verdictJson, CATALOG)
+  assert.equal(parsed.ok, false)
+  assert.match(parsed.error, /不是计划对象/)
+  assert.match(parsed.error, /verdict/)
+})
+
+test('工具名反解：真实 provider 的 struct_get_document → struct.get_document；不认识的原样保留', () => {
+  assert.equal(canonicalToolName('struct_get_document', CATALOG), 'struct.get_document')
+  assert.equal(canonicalToolName('struct.get_document', CATALOG), 'struct.get_document')
+  assert.equal(canonicalToolName('struct.update_member', CATALOG), 'struct.update_member')
+  assert.equal(canonicalToolName('struct.nope', CATALOG), 'struct.nope')
+  assert.equal(canonicalToolName('', CATALOG), '')
+  assert.equal(canonicalToolName(undefined, CATALOG), undefined)
+  assert.equal(canonicalToolName('struct_get_document', []), 'struct_get_document')
+})
+
+test('计划解析：模型照抄模型侧下划线工具名 → 反解成真实名，校验通过（真实 DeepSeek 的常见输出）', () => {
+  const parsed = parsePlanFromText(
+    '```json\n' +
+      JSON.stringify({
+        goal: '改名',
+        tasks: [
+          {
+            id: 'T1',
+            title: '改名',
+            objective: '把构件 3 改名为 B2-REAL',
+            dependsOn: [],
+            assignee: 'modeler',
+            tools: ['struct_get_member', 'struct_update_member'],
+            writes: true,
+            acceptance: ['struct_get_member(3).name === "B2-REAL"'],
+          },
+        ],
+      }) +
+      '\n```',
+    CATALOG,
+  )
+  assert.equal(parsed.ok, true)
+  assert.deepEqual(parsed.plan.tasks[0].tools, ['struct.get_member', 'struct.update_member'])
+  assert.equal(parsed.validation.ok, true, JSON.stringify(parsed.validation.issues))
+})
+
+test('客户端预校验：未 normalize 的下划线工具名也不报"不存在"（防御老客户端 / 手改计划）', () => {
+  const raw = planOf(task({ tools: ['struct_get_document'] }))
+  const validation = validateClientPlan(raw, CATALOG)
+  assert.equal(validation.ok, true, JSON.stringify(validation.issues))
+})
+
+test('客户端预校验：planner 任务无法执行（会得到另一份计划）→ 要求改派 modeler', () => {
+  const validation = validateClientPlan(
+    planOf(task({ id: 'T1', assignee: 'planner', tools: ['struct.get_document'] })),
+    CATALOG,
+  )
+  assert.ok(
+    validation.issues.some((issue) => issue.code === 'task-planner-not-executable'),
+    JSON.stringify(validation.issues),
+  )
 })
 
 test('客户端预校验：依赖不存在 / 成环 / 只读角色用写工具 / 未知工具', () => {

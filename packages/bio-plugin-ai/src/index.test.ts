@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { requestChatCompletion, verifyAiConnection } from './index.ts'
+import { jsonModeForRole, requestChatCompletion, verifyAiConnection } from './index.ts'
 import type { FetchLike } from './index.ts'
 
 /**
@@ -44,6 +44,13 @@ function fakeFetch(response: {
 }
 
 const messages = [{ role: 'user' as const, content: '把柱往右移 3000' }]
+
+test('JSON 模式只给结构化输出的角色：planner / reviewer 开，modeler 与队长不开', () => {
+  assert.equal(jsonModeForRole('planner'), true)
+  assert.equal(jsonModeForRole('reviewer'), true)
+  assert.equal(jsonModeForRole('modeler'), false)
+  assert.equal(jsonModeForRole(undefined), false)
+})
 
 test('纯文本回复：归一化成 assistant 消息', async () => {
   const { fetchImpl } = fakeFetch({

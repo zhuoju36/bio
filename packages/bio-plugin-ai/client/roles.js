@@ -41,6 +41,10 @@ export function isReadOnlyRole(role) {
  *
  * 用代码块写死形状，是为了让模型不需要猜字段名：执行器与面板都按这个
  * 形状读，猜错一个字段就是一条"模型看着像在干活、其实什么也没发生"。
+ *
+ * `tools` 的说明必须点明**真实名带点号**：真实 provider 看到的是
+ * `struct_get_document` 这种规范化函数名（点号换下划线），照抄进计划会被
+ * 校验当成不存在的工具。这是真实模型兼容性上最常踩的一条。
  */
 export const PLAN_JSON_CONTRACT = `{
   "goal": "一句话目标",
@@ -52,8 +56,8 @@ export const PLAN_JSON_CONTRACT = `{
       "title": "短标题",
       "objective": "这一条要产出的具体结果",
       "dependsOn": ["依赖的任务 id"],
-      "assignee": "planner | modeler | reviewer",
-      "tools": ["允许调用的工具真实名"],
+      "assignee": "modeler",
+      "tools": ["真实工具名，带点号，例如 struct.get_document"],
       "writes": false,
       "acceptance": ["可判定的验收标准"]
     }
@@ -69,10 +73,21 @@ export const REVIEW_JSON_CONTRACT = `{
       "id": "R1",
       "severity": "low | medium | high | blocker",
       "problem": "具体问题（说清哪里不对）",
-      "requiredFix": "改法（可执行）"
+      "requiredFix": "改法（可执行：改哪个字段、改成什么、怎么验证）"
     }
   ]
 }`
+
+/** 可用工具清单（真实名 + 影响面）→ 一行给模型看的提示。 */
+function catalogHint(catalog) {
+  const tools = (Array.isArray(catalog) ? catalog : []).filter(
+    (tool) => tool !== null && typeof tool === 'object' && typeof tool.name === 'string' && tool.name !== '',
+  )
+  if (tools.length === 0) return ''
+  return tools
+    .map((tool) => `${tool.name}（${typeof tool.impact === 'string' ? tool.impact : 'unknown'}）`)
+    .join('、')
+}
 
 /** 三个角色的系统提示。 */
 export const ROLE_PROMPTS = {
@@ -81,16 +96,18 @@ export const ROLE_PROMPTS = {
     '',
     '边界：',
     '1. 你只有只读工具（查文档 / 规范 / 结果）。没有写工具是刻意的：计划在用户批准之前，任何写入都不允许发生。',
-    '2. 把用户的复杂请求拆成可执行、可验收的任务；写任务只能派给 modeler。',
-    '3. 需要独立复核时，把复核派给 reviewer（它只读，不审自己的实现）。',
-    '4. 任务之间的依赖用 id 表达；不要制造环。',
+    '2. 把用户的复杂请求拆成 **2–5 条**可执行、可验收的任务；**tasks 只派给 modeler**。planner 自己不执行任务；reviewer 的独立复核由执行器在计划完成后自动发起，**不要**单列 planner / reviewer 任务。',
+    '3. 任务之间的依赖用 id 表达；不要制造环，不要依赖自己。',
+    '4. 写任务（writes:true）的 tools 必须包含**实际要用的写工具真实名**（例如 struct.update_member），并给出至少一条可判定的 acceptance（改后用什么只读工具、读到什么值算通过）。',
+    '5. 最多用 3 个 step 查证据；够用就输出计划，不要反复读同一份文档。',
     '',
-    '输出：**只输出一个 JSON 对象**（必要的话放在 ```json 围栏里），不要写解释性长文。形状：',
+    '输出：**只输出一个 JSON 对象**（可以放在 ```json 围栏里），不要写解释性长文。形状：',
     PLAN_JSON_CONTRACT,
     '',
     '约束：',
-    '- 写任务（writes:true）必须有非空 acceptance；',
-    '- tools 只能引用当前会话实际可用的工具真实名；',
+    '- `tools` 字段一律写**真实工具名（带点号）**，例如 struct.get_document；**不要**写 struct_get_document（点号换下划线只是发送给模型时的函数名转换，不是真实名）。',
+    '- 不要编造工具名；只能从「可用工具」里选。',
+    '- 写任务（writes:true）必须有非空 acceptance；每个任务 1–3 条验收，每条一句话。',
     '- 预算给正整数；没有把握时用默认 40 步 / 15 分钟。',
   ].join('\n'),
 
@@ -102,6 +119,7 @@ export const ROLE_PROMPTS = {
     '2. 只做当前任务目标范围内的事；不要顺便改计划、不要替 reviewer 下结论。',
     '3. 改模型前先查状态 / 定位真实 id，不要编造构件 id 或数值。',
     '4. 做完了用一两句中文说明改了什么、涉及几个构件；不要复述坐标或贴工具原始 JSON。',
+    '5. 任务里列的「允许工具」只是提示；如果缺少完成目标所需的工具，如实说明缺什么，不要假装完成。',
     '',
     '失败时如实说明失败原因与下一步能改什么；不要假装成功。',
   ].join('\n'),
@@ -112,15 +130,18 @@ export const ROLE_PROMPTS = {
     '边界：',
     '1. 你只有只读工具，不能修改模型，也不能修复——修复任务由 modeler 做。',
     '2. 你**不得审自己的实现**：你审的是 modeler 的任务与结果。',
-    '3. 用验收标准逐条核对；不要用"看起来没问题"代替证据。',
+    '3. 用验收标准逐条核对；不要用"看起来没问题"代替证据。结论必须来自你自己调用工具读到的值。',
+    '4. 最多用 3 个 step 查证据；不要重复读同一份文档。',
     '',
-    '输出：**只输出一个 JSON 对象**（必要的话放在 ```json 围栏里），不要写解释性长文。形状：',
+    '输出：**只输出一个 JSON 对象**（可以放在 ```json 围栏里），不要写解释性长文，也不要在 JSON 前后加结论段。形状：',
     REVIEW_JSON_CONTRACT,
     '',
     '判定：',
-    '- pass：全部验收标准满足；findings 可以为空；',
-    '- needs_revision：可修复的问题，逐条给 requiredFix；',
+    '- pass：全部验收标准满足；findings 必须是空数组。',
+    '- needs_revision：可修复的问题。**findings 不得为空**；每条都要有 severity / problem / requiredFix，requiredFix 要具体到"改哪个字段 / 改成什么 / 用哪个只读工具验证"。',
     '- reject：方向性错误 / 不可修复，说明原因。',
+    '',
+    '工具名：引用工具时写真实名（带点号，例如 struct.get_document），不要写 struct_get_document。',
   ].join('\n'),
 }
 
@@ -206,22 +227,39 @@ export function roleSystemPrompt(role, extra = '') {
 }
 
 /** 计划模式的用户消息（交给 planner）。 */
-export function buildPlanUserMessage(requestText) {
+export function buildPlanUserMessage(requestText, catalog = []) {
+  const hint = catalogHint(catalog)
   return [
     '【计划模式】请先产出结构化计划，**不要执行任何写入**。',
     `用户请求：${requestText}`,
+    ...(hint === '' ? [] : ['', `可用工具（真实名，影响面）：${hint}`]),
     '',
-    '只输出一个 JSON 对象（形状见系统提示）。任务里写清楚：谁做、依赖谁、用哪些工具、是否写入、怎么验收。',
+    '只输出一个 JSON 对象（形状见系统提示）。tasks 只派给 modeler；写任务必须写清真实写工具名与可判定的验收标准。',
+  ].join('\n')
+}
+
+/** 计划修订的用户消息（退回原因 → planner 重新生成）。 */
+export function buildPlanRevisionUserMessage(plan, reason, catalog = []) {
+  const hint = catalogHint(catalog)
+  return [
+    '【计划修订】用户退回了上一版计划。请**按退回原因修订**，不要从头再猜一遍。',
+    `退回原因：${reason}`,
+    `上一版计划：${JSON.stringify(plan)}`,
+    ...(hint === '' ? [] : ['', `可用工具（真实名，影响面）：${hint}`]),
+    '',
+    '只输出一个 JSON 对象（形状见系统提示）。保留上一版里没被指出问题的任务与依赖，改掉被指出的部分。',
   ].join('\n')
 }
 
 /** 计划复核的用户消息（交给 reviewer）。 */
-export function buildPlanReviewUserMessage(plan) {
+export function buildPlanReviewUserMessage(plan, catalog = []) {
+  const hint = catalogHint(catalog)
   return [
     '【计划复核】请独立复核下面这份计划，只输出 JSON（verdict + findings）。',
     `计划：${JSON.stringify(plan)}`,
+    ...(hint === '' ? [] : ['', `可用工具（真实名，影响面）：${hint}`]),
     '',
-    '重点：依赖是否成立、写任务是否有验收标准、角色边界是否越权、有没有缺的复核。',
+    '重点：依赖是否成立、写任务是否有验收标准、角色边界是否越权、tool 名是否真实存在（带点号的是真实名）、有没有缺的复核。',
   ].join('\n')
 }
 
@@ -231,7 +269,7 @@ export function buildTaskUserMessage(task, finishedDeps = []) {
     `【任务 ${task.id}】${task.title}`,
     `目标：${task.objective}`,
     ...(task.acceptance.length === 0 ? [] : [`验收：${task.acceptance.join('；')}`]),
-    ...(task.tools.length === 0 ? [] : [`允许工具：${task.tools.join('、')}`]),
+    ...(task.tools.length === 0 ? [] : [`计划列出的工具提示：${task.tools.join('、')}`]),
     ...(finishedDeps.length === 0
       ? []
       : [`已完成的前置任务：${finishedDeps.map((id) => `${id}`).join('、')}`]),
@@ -249,7 +287,7 @@ export function buildRepairUserMessage(findings, round) {
         `${index + 1}. [${finding.severity}] ${finding.problem}\n   修法：${finding.requiredFix}`,
     ),
     '',
-    '不要改计划；修完说明改了哪些构件 / 字段。',
+    '不要改计划；修完说明改了哪些构件 / 字段，以及每条 finding 对应的证据。',
   ].join('\n')
 }
 
@@ -258,12 +296,20 @@ export function buildResultReviewUserMessage({ plan, tasks, round }) {
   return [
     `【结果复核】第 ${round} 轮。请独立复核 modeler 的任务结果，只输出 JSON（verdict + findings）。`,
     `计划目标：${plan.goal}`,
-    ...tasks.map(
-      (task) =>
-        `- ${task.id} ${task.title}（${task.status}${task.lastMessage === undefined ? '' : `）：${task.lastMessage}`}`,
+    ...tasks.map((task) =>
+      [
+        `- ${task.id} ${task.title}（${task.status}）`,
+        `  目标：${task.objective}`,
+        // 验收标准是 reviewer 判定的**唯一依据**：不列出来，它只能靠任务标题
+        // 猜"什么算做完"，pass/needs_revision 就变成主观判断。
+        ...(Array.isArray(task.acceptance) && task.acceptance.length > 0
+          ? [`  验收：${task.acceptance.join('；')}`]
+          : ['  验收：（计划没有给验收标准；把这一点写进 findings）']),
+        ...(task.lastMessage === undefined ? [] : [`  执行说明：${task.lastMessage}`]),
+      ].join('\n'),
     ),
     '',
-    '按每条任务的验收标准核对。你没有写工具；发现问题只给 findings，修复交给 modeler。',
+    '按每条任务的验收标准核对；用只读工具亲自读到的值为证据，不要只信执行说明。你没有写工具；发现问题只给 findings，修复交给 modeler。',
   ].join('\n')
 }
 
@@ -286,6 +332,30 @@ export function toolCatalog(tools) {
 }
 
 /**
+ * verdict 归一化（真实模型的常见写法都认，其余一律拒绝）。
+ *
+ * 只接受"整串就是三态之一"：`PASS`、`needs-revision`、`通过` 这类大小写 /
+ * 连字符 / 中文等价写法可以归一；散文里的"我觉得可以通过"不归一——那不可判定。
+ */
+function normalizeVerdict(value) {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim().toLowerCase().replace(/[\s-]+/g, '_')
+  if (text === 'pass' || text === 'passed' || text === '通过' || text === '合格') return 'pass'
+  if (
+    text === 'needs_revision' ||
+    text === 'needs_review' ||
+    text === 'revision' ||
+    text === '需修改' ||
+    text === '需要修改' ||
+    text === '不通过'
+  ) {
+    return 'needs_revision'
+  }
+  if (text === 'reject' || text === 'rejected' || text === '拒绝' || text === '驳回') return 'reject'
+  return undefined
+}
+
+/**
  * 从 reviewer 的回复里解析 verdict。
  *
  * 必须是 JSON：散文里的"我觉得可以通过"不可判定，也不该被当成 pass。
@@ -297,9 +367,9 @@ export function parseReviewVerdict(text) {
   if (object === null) {
     return { ok: false, error: '复核回复里没有 verdict JSON；无法判断通过与否。' }
   }
-  const verdict = object.verdict
-  if (verdict !== 'pass' && verdict !== 'needs_revision' && verdict !== 'reject') {
-    return { ok: false, error: `复核 verdict 不合法：${String(verdict)}（只能是 pass / needs_revision / reject）。` }
+  const verdict = normalizeVerdict(object.verdict)
+  if (verdict === undefined) {
+    return { ok: false, error: `复核 verdict 不合法：${String(object.verdict)}（只能是 pass / needs_revision / reject）。` }
   }
   const rawFindings = Array.isArray(object.findings) ? object.findings : []
   const findings = []
