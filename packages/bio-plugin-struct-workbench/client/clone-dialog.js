@@ -311,8 +311,14 @@ export function openCloneDialog(api, options = {}) {
     checked: false,
     onChange: () => schedulePreview(),
   })
+  // 三个开关各占一行（每行一个块级容器）：复选框自带说明文字，放进 `field`
+  // 的窄标签列会把说明挤成两行；单独成行只依赖块级布局，不新增 CSS。
   const optionsBlock = kit.element('div', 'clone-options')
-  optionsBlock.append(copySupports.element, copyLoads.element, addToGroups.element)
+  for (const option of [copySupports, copyLoads, addToGroups]) {
+    const row = kit.element('div', 'clone-option')
+    row.append(option.element)
+    optionsBlock.append(row)
+  }
   root.append(optionsBlock)
 
   /* ── 影响预览 / warning / 错误 ───────────────────────────────── */
