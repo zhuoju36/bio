@@ -2,7 +2,7 @@
 
 - **状态**：已接受
 - **日期**：2026-11-20
-- **影响**：材料/截面的**来源**；`MaterialDef.origin` 与 `SectionDef.origin`；
+- **影响**：材料/截面的**来源**；`MaterialDef.origin` 与 `FrameSectionDef.origin`（P7.8 后截面库只产出框架截面，见 ADR-0045）；
   新增 `ctx.structMaterialLibs` / `ctx.structSectionLibs` 注册表；演进 ADR-0017 §六
 - **说明**：设计决策，尚无实现。库插件本身是后续工作
 
@@ -63,11 +63,12 @@ interface MaterialLibraryEntry {
 ```
 
 截面库同构：`SectionLibraryEntry { entryId, name, shape, params, tags? }`，
-`params` 与 `SectionDef` 同形（单位米，UI 显示 mm）。
+`params` 与 `FrameSectionDef` 同形（单位米，UI 显示 mm）。
+（P7.8 起截面库只产出**框架截面** `frameSections`，面截面没有形状/特性、不参与库导入——见 ADR-0045。）
 
 ### 二、导入即快照，不是引用
 
-从库选一条 → **物理量完整写入文档**的 `MaterialDef` / `SectionDef`，并记下来源：
+从库选一条 → **物理量完整写入文档**的 `MaterialDef` / `FrameSectionDef`，并记下来源：
 
 ```ts
 type MaterialOrigin =
@@ -172,5 +173,5 @@ type MaterialOrigin =
 - [ADR-0018](0018-norm-checks-as-plugins.md)（强度归规范插件；材料名不认识时 `skipped`）
 - [ADR-0011](0011-cad-editing-as-base-profession.md)（"内容归插件、核心给机制"的同一思路）
 - [struct-data-inventory.md](../struct-data-inventory.md) §2②（材料与截面的字段清单）
-- 待落地：`MaterialDef.origin` / `SectionDef.origin`、`ctx.structMaterialLibs` /
+- 待落地：`MaterialDef.origin` / `FrameSectionDef.origin`、`ctx.structMaterialLibs` /
   `ctx.structSectionLibs` 注册表、workbench 的"从库导入"命令、至少一个内置库插件
