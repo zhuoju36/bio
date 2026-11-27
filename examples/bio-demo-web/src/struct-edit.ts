@@ -3881,9 +3881,9 @@ function parseRigidLinkDefinition(
         issues.push(
           issue(
             'rigid-link-self-connection',
-            `两个坐标 ${formatRigidLinkPoint(first)} / ${formatRigidLinkPoint(second)} 落在同一个结点` +
+            `两个坐标 ${formatRigidLinkPoint(first)} / ${formatRigidLinkPoint(second)} 落在同一个节点` +
               `（容差 ${NODE_SNAP_TOLERANCE} m）：自连接 u = u 恒成立，对结果没有作用。` +
-              '共用结点本来就是刚接；要做错开两结点的刚接，请让间距大于容差（例如 1 mm）。',
+              '共用节点本来就是刚接；要做错开两节点的刚接，请让间距大于容差（例如 1 mm）。',
             'rigidLink.positions',
           ),
         )
@@ -3962,7 +3962,7 @@ function parseRigidLinkPatch(
       issues.push(issue('rigid-link-positions-invalid', `positions 必须是两个三维有限点，实际 ${describeValue(value)}。`, 'patch.positions'))
     } else {
       if (nodeKey(value[0], NODE_SNAP_TOLERANCE) === nodeKey(value[1], NODE_SNAP_TOLERANCE)) {
-        issues.push(issue('rigid-link-self-connection', '两个坐标落在同一结点上：自连接 u = u 无作用。', 'patch.positions'))
+        issues.push(issue('rigid-link-self-connection', '两个坐标落在同一节点上：自连接 u = u 无作用。', 'patch.positions'))
       }
       positions = [value[0], value[1]]
     }

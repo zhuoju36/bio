@@ -358,6 +358,8 @@ export const workbenchMessages = {
     'workbench.line-load': "框架荷载",
     'workbench.area-load': "面荷载",
     'workbench.temperature-load': "温度荷载",
+    'workbench.tables.solid-stress-skipped': '未恢复',
+    'workbench.tables.solid-stress-skipped-note': 'hex8-tl 没有应力恢复（原因见 solidStressesSkipped），不是应力为零。',
     'workbench.face-pressure-load': "实体面压力",
     'workbench.strain-load': "应变荷载",
     'workbench.displacement-load': "强制节点位移",
@@ -662,13 +664,36 @@ export const workbenchMessages = {
     'workbench.properties.solid.hinged':
       '与框架共结点按**铰接**连接：实体单元没有转动自由度，框架的转角不会传给体块，不能按刚接假定。',
     'workbench.properties.solid.boundary':
-      'P5.2 能力边界：面压力 / 温度 / 几何非线性暂不支持；应力云图、等值面与结点平均也尚未提供。体块创建 / 顶点编辑归 P5.1b / P6。',
+      'P5.2 已接通：面压力（按面编号 + q）、实体均匀温度、几何非线性（hex8-tl，非线性 / 弧长）、' +
+      '刚性连接（MPC，仅静力线性）。尚未实现：hex8-tl 应力恢复（结果里显式 skipped）、' +
+      'tet4 几何非线性、材料非线性（hex8_j2）、应力云图 / 等值面 / 结点平均；' +
+      '体块创建 / 顶点编辑归 P5.1b / P6。',
     'workbench.properties.solid.vertices-hint': '顶点坐标为只读值（米），按文档顺序显示；顶点编辑需要扩展更新接口，归 P5.1b。',
 
     // ── 体块诊断码（P5.1）：code 在属性/校验表里也要能读 ─────────────
     'workbench.issue.code.solid-analysis-unsupported': '当前分析类型不支持体块（P5.1 只支持线性静力 / 模态）',
     'workbench.issue.code.solid-element-analysis-unsupported': '实体单元不参与该分析类型',
-    'workbench.issue.code.solid-element-load-unsupported': '实体单元不支持该荷载类型',
+    'workbench.issue.code.solid-element-load-unsupported': '实体单元不支持该荷载类型（面压力用 facePressures）',
+    'workbench.issue.code.solid-linear-element-in-nonlinear': '线性实体不能进非线性（改派 hex8-tl）',
+    'workbench.issue.code.solid-tet4-nonlinear-unsupported': 'tet4 没有几何非线性版本（改六面体）',
+    'workbench.issue.code.solid-geometric-element-analysis-unsupported': '几何非线性实体不能进该分析路径',
+    'workbench.issue.code.solid-temperature-unsupported': '该实体单元没有温度入口',
+    'workbench.issue.code.temperature-solid-gradient-unsupported': '实体只支持均匀升温（无梯度）',
+    'workbench.issue.code.solid-modal-nonlinear-model-mixed': '模态与几何非线性不能共用一份体块模型',
+    'workbench.issue.code.face-pressure-face-invalid': '实体面压力：面编号必须 1–6 / 1–4',
+    'workbench.issue.code.face-pressure-member-not-solid': '实体面压力只能作用于体块',
+    'workbench.issue.code.face-pressure-q-invalid': '实体面压力：q 必须是有限数值（N/m²）',
+    'workbench.issue.code.face-pressure-element-unsupported': '该单元没有面压力入口',
+    'workbench.issue.code.face-pressure-analysis-unsupported': '该分析类型不施加面压力',
+    'workbench.issue.code.face-pressure-empty': '实体面压力 q=0 无作用',
+    'workbench.issue.code.rigid-link-dofs-invalid': '刚性连接自由度掩码非法',
+    'workbench.issue.code.rigid-link-self-connection': '刚性连接两端落在同一节点',
+    'workbench.issue.code.rigid-link-anchor-missing': '刚性连接端点不在构件 / 体块 / Link 上',
+    'workbench.issue.code.rigid-link-solid-rotation-not-transferred': '实体端绑转动也不传弯矩',
+    'workbench.issue.code.rigid-link-analysis-unsupported': '刚性连接只用于静力线性',
+    'workbench.issue.code.mpc-analysis-unsupported': 'MPC 只用于静力线性',
+    'workbench.issue.code.mpc-dofs-invalid': 'MPC 自由度非法',
+    'workbench.issue.code.mpc-slave-dof-duplicate': '同一从自由度被两条 MPC 约束',
     'workbench.issue.code.solid-initial-strain-unsupported': '实体单元不支持初应变荷载',
     'workbench.issue.code.solid-prescribed-displacement-unsupported': '实体单元不支持强制位移',
     'workbench.issue.code.solid-restraint-axes-unsupported': '实体单元不支持带局部坐标轴的支座',
@@ -2284,6 +2309,8 @@ export const workbenchMessages = {
     'workbench.line-load': "Frame load", // needs-review
     'workbench.area-load': "Surface load", // needs-review
     'workbench.temperature-load': "Temperature load", // needs-review
+    'workbench.tables.solid-stress-skipped': 'Not recovered', // needs-review
+    'workbench.tables.solid-stress-skipped-note': 'Stress recovery for hex8-tl (geometrically nonlinear solids) is not implemented in the kernel: these rows have **no** stress result, not zero stress (see solidStressesSkipped in the result API).', // needs-review
     'workbench.face-pressure-load': "Solid face pressure", // needs-review
     'workbench.strain-load': "Strain load", // needs-review
     'workbench.displacement-load': "Prescribed displacement", // needs-review
@@ -2577,13 +2604,33 @@ export const workbenchMessages = {
     'workbench.properties.solid.hinged':
       'Shared nodes with frames are **hinged**: solid elements have no rotational DOFs, so a frame rotation is not transferred to the solid. Do not assume a rigid connection.', // needs-review
     'workbench.properties.solid.boundary':
-      'P5.2 limits: surface pressure / temperature / geometric nonlinearity are not supported yet; stress contours, isosurfaces and nodal averaging are also not provided. Solid creation / vertex editing belongs to P5.1b / P6.', // needs-review
+      'P5.2 shipped: face pressure (face id + q), uniform solid temperature, geometrically nonlinear hex8-tl (nonlinear / arc-length), rigid links (MPC, linear static only). Not yet: hex8-tl stress recovery (explicit skipped), tet4 geometric nonlinearity, material nonlinearity (hex8_j2), stress contours / node averaging; solid creation / vertex editing is P5.1b / P6.', // needs-review
     'workbench.properties.solid.vertices-hint': 'Vertex coordinates are read-only (metres), in document order; vertex editing needs an update-API extension and belongs to P5.1b.', // needs-review
 
     // ── Solid diagnostic codes (P5.1) ───────────────────────────────
     'workbench.issue.code.solid-analysis-unsupported': 'This analysis type does not support solids (P5.1: linear static / modal only)', // needs-review
     'workbench.issue.code.solid-element-analysis-unsupported': 'Solid elements do not take part in this analysis type', // needs-review
-    'workbench.issue.code.solid-element-load-unsupported': 'Solid elements do not support this load type', // needs-review
+    'workbench.issue.code.solid-element-load-unsupported': 'Solid elements do not support this load type (use facePressures for face pressure)', // needs-review
+    'workbench.issue.code.solid-linear-element-in-nonlinear': 'Linear solids cannot enter nonlinear analysis (use hex8-tl)', // needs-review
+    'workbench.issue.code.solid-tet4-nonlinear-unsupported': 'tet4 has no geometrically nonlinear version (use hex8)', // needs-review
+    'workbench.issue.code.solid-geometric-element-analysis-unsupported': 'Geometrically nonlinear solids cannot enter this analysis path', // needs-review
+    'workbench.issue.code.solid-temperature-unsupported': 'This solid element has no temperature entry', // needs-review
+    'workbench.issue.code.temperature-solid-gradient-unsupported': 'Solids only support uniform temperature (no gradient)', // needs-review
+    'workbench.issue.code.solid-modal-nonlinear-model-mixed': 'Modal and geometrically nonlinear cases cannot share one solid model', // needs-review
+    'workbench.issue.code.face-pressure-face-invalid': 'Face pressure: face id must be 1-6 / 1-4', // needs-review
+    'workbench.issue.code.face-pressure-member-not-solid': 'Face pressure only applies to solid members', // needs-review
+    'workbench.issue.code.face-pressure-q-invalid': 'Face pressure: q must be a finite number (N/m2)', // needs-review
+    'workbench.issue.code.face-pressure-element-unsupported': 'This element has no face-pressure entry', // needs-review
+    'workbench.issue.code.face-pressure-analysis-unsupported': 'This analysis type does not apply face pressure', // needs-review
+    'workbench.issue.code.face-pressure-empty': 'Face pressure q=0 has no effect', // needs-review
+    'workbench.issue.code.rigid-link-dofs-invalid': 'Rigid link DOF mask is invalid', // needs-review
+    'workbench.issue.code.rigid-link-self-connection': 'Rigid link endpoints fall on the same node', // needs-review
+    'workbench.issue.code.rigid-link-anchor-missing': 'Rigid link endpoint is not on a member / solid / link', // needs-review
+    'workbench.issue.code.rigid-link-solid-rotation-not-transferred': 'Binding rotations at a solid end does not transfer moment', // needs-review
+    'workbench.issue.code.rigid-link-analysis-unsupported': 'Rigid links are only for linear static', // needs-review
+    'workbench.issue.code.mpc-analysis-unsupported': 'MPC is only for linear static', // needs-review
+    'workbench.issue.code.mpc-dofs-invalid': 'MPC DOFs are invalid', // needs-review
+    'workbench.issue.code.mpc-slave-dof-duplicate': 'One slave DOF is constrained by two MPCs', // needs-review
     'workbench.issue.code.solid-initial-strain-unsupported': 'Solid elements do not support initial strain loads', // needs-review
     'workbench.issue.code.solid-prescribed-displacement-unsupported': 'Solid elements do not support prescribed displacements', // needs-review
     'workbench.issue.code.solid-restraint-axes-unsupported': 'Solid elements do not support supports with local axes', // needs-review
