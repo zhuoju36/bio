@@ -349,13 +349,35 @@ export function mergeRuns(previous: AnalysisRun, next: AnalysisRun): AnalysisRun
   if (!isRunLike(previous) || !isRunLike(next)) return next
   if (previous.inputHash !== next.inputHash) return next
   const previousResult: Record<string, unknown> = isRecord(previous.result) ? previous.result : {}
+  const nextCases = next.result.cases ?? {}
+  const nextCombinations = next.result.combinations ?? {}
+  const statuses = unionByName(previousResult['statuses'], next.result.statuses ?? {})
+
+  // 部分工况求解的 statuses 里，**没跑**的工况会被求解器标成 `not-run`；
+  // 直接按"新覆盖旧"会让保留下来的旧结果在界面上变成"未运行"。
+  // 判据不是"状态名相同"，而是"这次 run 到底有没有产出它的结果"：
+  // 新 run 的 cases/combinations 里没有该名字、且新状态只是 `not-run`，
+  // 就保留旧的 `finished`。真正失败（could-not-start / not-finished）不保留，
+  // 因为那表达的是"算过但没成"，必须让用户看到。
+  const previousStatuses = isRecord(previousResult['statuses'])
+    ? previousResult['statuses']
+    : {}
+  for (const [name, previousStatus] of Object.entries(previousStatuses)) {
+    if (previousStatus !== 'finished') continue
+    if (statuses[name] !== 'not-run') continue
+    if (Object.hasOwn(nextCases, name) || Object.hasOwn(nextCombinations, name)) continue
+    // 断言说明：previousStatus 来自我们自己写出的 v8 结果（状态表值），
+    // 已判等 'finished'；与 next.result.statuses 的 CaseStatus 同域。
+    statuses[name] = previousStatus as (typeof statuses)[string]
+  }
+
   return {
     ...next,
     result: {
       ...next.result,
-      cases: unionByName(previousResult['cases'], next.result.cases ?? {}),
-      combinations: unionByName(previousResult['combinations'], next.result.combinations ?? {}),
-      statuses: unionByName(previousResult['statuses'], next.result.statuses ?? {}),
+      cases: unionByName(previousResult['cases'], nextCases),
+      combinations: unionByName(previousResult['combinations'], nextCombinations),
+      statuses,
       problems: unionByName(previousResult['problems'], next.result.problems ?? {}),
     },
   }
@@ -679,12 +701,14 @@ export async function pruneResults(
   }
 
   const deleted: string[] = []
+  const deletedPaths = new Set<string>()
   let freedBytes = 0
   for (const entry of entries) {
     if (!scheduled.has(entry.path)) continue
     try {
       await unlink(entry.path)
       deleted.push(entry.path)
+      deletedPaths.add(entry.path)
       freedBytes += entry.size
     } catch (error) {
       if (isNotFound(error)) continue
@@ -695,7 +719,7 @@ export async function pruneResults(
   let keptBytes = 0
   let keptHashes = 0
   for (const entry of entries) {
-    if (deleted.includes(entry.path)) continue
+    if (deletedPaths.has(entry.path)) continue
     keptBytes += entry.size
     keptHashes += 1
   }
