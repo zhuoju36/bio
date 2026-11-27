@@ -155,6 +155,14 @@ export CARGO_TARGET_DIR=/home/zhuoju36/software-automation/fem-wt/<task>/target
 
 合并后：清理 worktree，更新受影响的文档（ADR 状态、数据清单的"现状"列）。
 
+### 5.1 远程推送（硬规则）
+
+- **除非用户当次明确要求推送**，CTO 最多只做本地 `git commit`；**不得** `git push`，
+  不得推送 tags / 其他分支。
+- 之前的推送授权**不延续**到后续任务：每次推送都需要新的明确指令。
+- 子代理只在自己的 worktree 分支上提交，同样**不得推送远程**。
+- 用户明确要求推送时，默认只推 `main`；推送前确认本地工作区干净、测试已通过。
+
 **若被合并的分支新增了 workspace 依赖**，合并后必须先在集成分支跑一次
 `pnpm install --offline`（约 10 秒）——否则 `node_modules` 里没有那个包，
 `tsc -b` 会以 `TS2307` 失败。本次 `bio-struct-solver-femrs` 新增
