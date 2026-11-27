@@ -320,6 +320,9 @@ importers:
       '@zhuoju36/bio-draft':
         specifier: workspace:*
         version: link:../bio-draft
+      '@zhuoju36/bio-struct-analysis':
+        specifier: workspace:*
+        version: link:../bio-struct-analysis
       '@zhuoju36/bio-struct-model':
         specifier: workspace:*
         version: link:../bio-struct-model
