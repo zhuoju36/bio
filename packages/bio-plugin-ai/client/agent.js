@@ -79,6 +79,143 @@ export const NO_TOOLS_TEXT =
 /** 工具影响面的取值，与 `bio-core` 的 `ToolImpact` 一致。 */
 export const IMPACTS = ['read', 'reversible', 'irreversible']
 
+/* ────────────────── 写工具参数校验（P7.5） ────────────────── */
+
+/** 是否是普通对象。 */
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 值 → 消息里的短文本（不抛错）。 */
+function describeArg(value) {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : String(value)
+  try {
+    const json = JSON.stringify(value)
+    return json === undefined ? String(value) : json
+  } catch {
+    return `<${typeof value}>`
+  }
+}
+
+/**
+ * 按参数声明做**最小类型检查**（只检查"会不会把空调用/坏值当成成功"）。
+ *
+ * @param field 参数路径（用于错误消息）
+ * @param value 实参
+ * @param spec 参数声明（项目 schema 的形状：`{ type, required, items, properties }`）
+ * @param issues 收集问题
+ */
+function checkArgumentValue(field, value, spec, issues) {
+  if (!isRecord(spec)) return
+  const type = spec.type
+  if (type === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      issues.push(
+        `${field}=${describeArg(value)} 不是有限数值（NaN / Infinity / 字符串都不接受；不会被静默转成 0）`,
+      )
+      return
+    }
+    if (spec.integer === true && !Number.isInteger(value)) {
+      issues.push(`${field}=${describeArg(value)} 必须是整数`)
+    }
+    return
+  }
+  if (type === 'string') {
+    if (typeof value !== 'string') {
+      issues.push(`${field}=${describeArg(value)} 不是字符串`)
+      return
+    }
+    if (value.trim() === '') issues.push(`${field} 不能是空字符串`)
+    return
+  }
+  if (type === 'boolean') {
+    if (typeof value !== 'boolean') issues.push(`${field}=${describeArg(value)} 不是布尔值`)
+    return
+  }
+  if (type === 'array') {
+    if (!Array.isArray(value)) {
+      issues.push(`${field}=${describeArg(value)} 不是数组`)
+      return
+    }
+    if (value.length === 0) {
+      issues.push(`${field} 是空数组（空数组不会让本工具凭空成功；请给出至少一项）`)
+      return
+    }
+    for (let index = 0; index < value.length; index += 1) {
+      checkArgumentValue(`${field}[${index}]`, value[index], spec.items, issues)
+    }
+    return
+  }
+  if (type === 'object') {
+    if (!isRecord(value)) {
+      issues.push(`${field}=${describeArg(value)} 不是对象`)
+      return
+    }
+    const properties = isRecord(spec.properties) ? spec.properties : {}
+    for (const [key, childSpec] of Object.entries(properties)) {
+      const present = Object.prototype.hasOwnProperty.call(value, key) && value[key] !== undefined
+      if (isRecord(childSpec) && childSpec.required === true && (!present || value[key] === null)) {
+        issues.push(`缺少参数：${field}.${key}`)
+        continue
+      }
+      if (present) checkArgumentValue(`${field}.${key}`, value[key], childSpec, issues)
+    }
+  }
+}
+
+/**
+ * 写工具调用前的**必填参数校验**（P7.5）。
+ *
+ * 根因：模型曾对着"移动整个模型"发出 `{}` 的空参数写调用，客户端仍然生成了
+ * 确认卡——卡上"没有参数、影响却写 inputHash 变化"，用户根本看不出它什么都没做。
+ * 所以写工具在**生成提案之前**按工具声明的 `parameters`（属性上的
+ * `required: true`）校验：缺参数 / 空对象 / 坏类型 → 不生成提案卡，把可操作
+ * 错误回给模型，让它在下一步自己补参数。
+ *
+ * 只做"最小"检查：类型、有限数、非空数组、对象里的必填子字段。**不**替模型
+ * 补值、不把 `undefined` / `NaN` / `""` 静默转成 0——那正是"看起来成功"的来源。
+ *
+ * @param name 工具真实名
+ * @param args 已解析的参数对象
+ * @param declarations 工具声明清单（`tools.list()` 或其他入口；没有 `parameters` 时跳过校验）
+ * @returns `{ ok:true }` 或 `{ ok:false, error, issues }`
+ */
+export function validateToolArguments(name, args, declarations) {
+  const declaration = (Array.isArray(declarations) ? declarations : []).find(
+    (candidate) => candidate !== null && typeof candidate === 'object' && candidate.name === name,
+  )
+  // 声明里没有 parameters（旧工具桥 / 测试替身）时无法判断必填——不挡调用，
+  // 由服务端工具自己给出领域错误；这里只拦"声明了却明显不满足"的调用。
+  if (declaration === undefined || !isRecord(declaration.parameters)) return { ok: true }
+  const parameters = declaration.parameters
+  const issues = []
+  if (!isRecord(args)) {
+    return {
+      ok: false,
+      issues: ['参数必须是 JSON 对象'],
+      error: '参数必须是 JSON 对象。本工具不会凭空成功；请补全参数后重试。',
+    }
+  }
+  for (const [key, spec] of Object.entries(parameters)) {
+    if (!isRecord(spec)) continue
+    const present = Object.prototype.hasOwnProperty.call(args, key) && args[key] !== undefined
+    if (spec.required === true && (!present || args[key] === null)) {
+      issues.push(`缺少参数：${key}`)
+      continue
+    }
+    if (present) checkArgumentValue(key, args[key], spec, issues)
+  }
+  if (issues.length === 0) return { ok: true }
+  return {
+    ok: false,
+    issues,
+    error:
+      `${issues.join('；')}。本工具不会凭空成功；` +
+      '请补齐/修正参数后重试；如果是"整个模型移动"这类请求，先调用对应工具并给出完整参数。',
+  }
+}
+
 /* ────────────────────── 模型侧工具名：规范化与反解 ────────────────────── */
 
 /** FNV-1a 32 位 → 8 位十六进制。只用于截断 / 撞名后缀，不承担安全职责。 */
@@ -585,6 +722,28 @@ export function createAgent(options) {
 
       const declarations = readDeclarations(state.tools)
       const { impact } = classifyImpact(name, declarations)
+
+      // 写工具先校验必填参数：空参 / 缺参 / 坏类型**不生成提案卡**（P7.5）。
+      // 直接把可操作错误回给模型（tool 消息）与用户（tool 事件），让它下一步
+      // 补参数；绝不把一次什么都没做的调用包装成"待确认变更"。
+      if (impact !== 'read') {
+        const validation = validateToolArguments(name, parsed.args, declarations)
+        if (!validation.ok) {
+          const outcome = { ok: false, error: validation.error, issues: validation.issues }
+          state.onEvent({
+            type: 'tool',
+            name,
+            ok: false,
+            message: validation.error,
+            arguments: parsed.args,
+            impact,
+            readOnly: false,
+            invalidArguments: true,
+          })
+          state.messages.push(toolMessage(call, outcome))
+          continue
+        }
+      }
 
       if (impact === 'read') {
         const outcome = await invokeRead(state, name, parsed.args, impact, state.signal)
