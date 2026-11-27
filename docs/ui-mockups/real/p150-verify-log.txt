@@ -1,0 +1,61 @@
+项目：三层框架示例（guid 1ydcPvT2L0tfHBu7$1_Ghd，10 个工况）
+演示服务 PID=3160653（端口 5212，数据 /tmp/p150-data，工作区 /tmp/p150-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5212
+SERVER 求解结果目录: /tmp/p150-data/struct-results
+PASS 打开三层框架示例成功：200
+PASS 求解「恒载」200：200
+PASS 求解恒载后结果目录有 1 个 .bin.gz：files=1
+PASS 求解「活载」200：200
+PASS 两个工况合并在同一个 .bin.gz：["bd153d6a.bin.gz"]
+PASS 结果路径 = <resultsRoot>/<guidSafe>/<inputHash>.bin.gz：/tmp/p150-data/struct-results/1ydcPvT2L0tfHBu7_1_Ghd/bd153d6a.bin.gz
+保存：恒载 506 ms、活载 480 ms；文件 /tmp/p150-data/struct-results/1ydcPvT2L0tfHBu7_1_Ghd/bd153d6a.bin.gz（12605 字节，inputHash bd153d6a）
+演示服务已停止（准备同目录重启）
+演示服务 PID=3160667（端口 5212，数据 /tmp/p150-data，工作区 /tmp/p150-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5212
+SERVER 求解结果目录: /tmp/p150-data/struct-results
+PASS 重启后打开项目成功：200
+PASS 重启后 /api/struct/state 200：200
+PASS 重启后不求解也有 run：""
+PASS 恢复后两条工况都在：cases=恒载,活载
+PASS 恢复的 run.inputHash 与磁盘文件名一致：bd153d6a
+PASS 恢复后两条工况状态都是 finished：恒载=finished、活载=finished
+恢复：open 119 ms（含 load + adoptRun）、state 65 ms；cases=恒载,活载、文件 12605 字节
+PASS 恢复后 frame-stress?case=恒载 200：200
+PASS UI 工况树里能看到恒载与活载：bio 文件 建模 定义 荷载 分析 结果 视图 工具 ⌃ 新建 打开… 保存 另存为… 文件 导入… 导入 DXF… 导入 SAP2000 (.s2k)… 库
+截图：/home/zhuoju36/software-automation/bio-wt/p723/docs/ui-mockups/real/p150-01-restored-after-restart.png
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx
+PASS 删除工况「恒载」200：200
+PASS 删除恒载后结果文件仍在（活载）：files=1
+PASS 重写后的文件非空：7119 字节
+演示服务已停止（准备同目录重启）
+演示服务 PID=3160819（端口 5212，数据 /tmp/p150-data，工作区 /tmp/p150-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5212
+SERVER 求解结果目录: /tmp/p150-data/struct-results
+PASS 删除后重启并打开项目成功：200
+PASS 重启后只剩活载（已删工况不复活）：cases=活载
+PASS 恒载状态为 not-run（删除被持久化）：not-run
+PASS 锁定模型成功：200
+PASS 清空结果 200：200
+PASS 清空成功后模型锁仍在（随后才由客户端解锁）
+PASS 清空结果后磁盘 .bin.gz 已删除：files=0
+PASS 解锁成功：200
+演示服务已停止（准备同目录重启）
+演示服务 PID=3160831（端口 5212，数据 /tmp/p150-data，工作区 /tmp/p150-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5212
+SERVER 求解结果目录: /tmp/p150-data/struct-results
+PASS 清空后重启并打开项目成功：200
+PASS 清空后重启无结果（不复活）：null
+清空：33 ms；最终结果目录 0 个文件；保存耗时（求解响应内）恒载 506 ms / 活载 480 ms
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p150-workspace；配置 /tmp/p150-data/workspace-roots.json
+bio 最小 UI 已启动: http://127.0.0.1:5212
+求解结果目录: /tmp/p150-data/struct-results
+profile: struct（结构设计）；来源 default（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
+演示服务已停止（准备同目录重启）
+
+合计：29/29 PASS
+
+FAILED:
+（无）

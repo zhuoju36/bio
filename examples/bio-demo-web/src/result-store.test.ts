@@ -235,7 +235,8 @@ test('merge：单工况求解保留其它工况，同名覆盖，顶层取新 ru
             恒载: { kind: 'static', result: { displacements: new Float64Array([9, 9]) } },
           },
           combinations: {},
-          statuses: { 恒载: 'finished' },
+          // 真实部分工况求解：求解器把没跑的「活载」标成 not-run。
+          statuses: { 恒载: 'finished', 活载: 'not-run' },
           problems: {},
           provenance: {
             solverId: 'test-solver',
@@ -269,6 +270,9 @@ test('merge：单工况求解保留其它工况，同名覆盖，顶层取新 ru
     assert.equal(loaded.ranAt, second.ranAt)
     assert.equal(loaded.elapsedMs, 7)
     assert.equal(loaded.result.provenance.solverVersion, '9.9.9')
+    // 没跑的工况只是 not-run，不能把保留下来的旧结果在界面上变成“未运行”。
+    assert.equal(loaded.result.statuses['恒载'], 'finished')
+    assert.equal(loaded.result.statuses['活载'], 'finished')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
