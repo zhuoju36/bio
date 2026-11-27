@@ -6521,6 +6521,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const viewChanged = store.resultView !== last.resultView
       // 着色方式是**显示层**状态：变了只重建模型/图例，不重算结果、不求解。
       const colorModeChanged = store.colorMode !== last.colorMode
+      // 只有"进入/离开原始模型视图且当前不是默认色"才需要重建模型换色；
+      // 结果视图之间互切（变形→内力→应力）与模型色无关，不能因此重建整个
+      // 模型（10 万构件的重建成本是秒级）。
+      const colorViewChanged =
+        viewChanged &&
+        (store.colorMode ?? 'default') !== 'default' &&
+        (last.resultView === 'none' || store.resultView === 'none')
       // 变形着色模式只影响变形视图，但切换后必须重算顶点色与色标；
       // 不重建模型（10 万构件的线框与模式无关）。
       const contourChanged = store.deformationContour !== last.deformationContour
@@ -6614,7 +6621,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           cloudNeedsModelRebuild ||
           modeChanged ||
           colorModeChanged ||
-          viewChanged
+          colorViewChanged
         ) {
           // 文档与几何是**两条异步到达的数据**（`/api/state` 先到、求解后的
           // `/api/struct/state` 后到）。文档晚到时必须重建 docMembers，否则

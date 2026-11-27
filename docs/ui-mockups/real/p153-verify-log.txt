@@ -1,4 +1,4 @@
-演示服务 PID=3218268（端口 5214，数据 /tmp/p153-color-data，工作区 /tmp/p153-color-workspace）
+演示服务 PID=3218494（端口 5214，数据 /tmp/p153-color-data，工作区 /tmp/p153-color-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5214
 工作区 id=default:颜色模式演示
 PASS 文档：1 个材料
