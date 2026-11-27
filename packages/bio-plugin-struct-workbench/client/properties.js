@@ -1942,10 +1942,13 @@ export function buildSurfaceBehaviorEdit(view, member) {
     // 三角形 / 坐标不合法时为 false（不编造朝向）。
     inclined: orientation?.inclined === true,
     locked: !canEditModel(view, 'property-apply'),
-    // 三角面只允许 `shell`（派生 shell3）：纯板 / 纯膜是四结点单元、只导荷的
-    // 45° 屈服线按矩形四边推导。下拉里给一个"选了就报错"的选项不是"可编辑"，
-    // 是把文档校验的错误提前变成一个更远的错误。服务端仍会兜底（ADR-0038）。
-    options: triangle ? ['shell'] : SURFACE_BEHAVIOR_OPTIONS,
+    // 三角面（P4.2b）：shell / plate / membrane 都合法（分别派生 shell3 /
+    // plate3 / membrane3）；只有 `none`（只导荷）仍然拒绝——45° 屈服线按矩形
+    // 四边推导，三角面没有对应规则。下拉里给一个"选了就报错"的选项不是"可编辑"，
+    // 是把文档校验的错误提前变成一个更远的错误。服务端仍会兜底（ADR-0046）。
+    options: triangle
+      ? SURFACE_BEHAVIOR_OPTIONS.filter((behavior) => behavior !== 'none')
+      : SURFACE_BEHAVIOR_OPTIONS,
     triangle,
     ...(serverError === undefined ? {} : { serverError }),
     ...(derivationError === undefined ? {} : { derivationError }),
@@ -1964,14 +1967,15 @@ export function buildSurfaceBehaviorEdit(view, member) {
  * 面的**朝向**信息（P4.2）：法向是否沿全局轴（轴对齐），供界面提示
  * 「倾斜面由内核自动生成结点局部基」。
  *
- * 与内核 / 派生层同一判据：`e3 = normalize((p3−p1)×(p4−p2))`，非主分量 ≤ 1e-9
- * 即轴对齐。只在 4 角点且坐标合法时给出；三角形（3 角点）不算——三角面只允许
- * shell，不参与纯板 / 纯膜。
+ * 与内核 / 派生层同一判据：四边形 `e3 = normalize((p3−p1)×(p4−p2))`、
+ * 三角形 `e3 = normalize((p2−p1)×(p3−p1))`，非主分量 ≤ 1e-9 即轴对齐。
+ * 3 / 4 角点且坐标合法时给出；三角面的板 / 膜同样由内核自动生成结点局部基
+ * （P4.2b），所以倾斜提示必须覆盖三角形。
  */
 export function surfaceOrientationInfo(member) {
   if (!isSurfaceKind(member?.kind)) return undefined
   const corners = Array.isArray(member?.corners) ? member.corners : []
-  if (corners.length !== 4) return undefined
+  if (corners.length !== 3 && corners.length !== 4) return undefined
   const points = []
   for (const corner of corners) {
     if (!Array.isArray(corner) || corner.length !== 3) return undefined
@@ -1981,8 +1985,14 @@ export function surfaceOrientationInfo(member) {
     points.push(corner)
   }
   const [p1, p2, p3, p4] = points
-  const d1 = [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
-  const d2 = [p4[0] - p2[0], p4[1] - p2[1], p4[2] - p2[2]]
+  const d1 =
+    corners.length === 3
+      ? [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]]
+      : [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
+  const d2 =
+    corners.length === 3
+      ? [p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]]
+      : [p4[0] - p2[0], p4[1] - p2[1], p4[2] - p2[2]]
   const normal = [
     d1[1] * d2[2] - d1[2] * d2[1],
     d1[2] * d2[0] - d1[0] * d2[2],
@@ -2839,24 +2849,33 @@ export function buildProperties(view) {
     // 求解报错。倾斜面不改变类型（线性版 / 共旋版都支持任意平面）。
     if (member?.kind === 'surface') {
       const nonlinear = analysisIsNonlinear(view)
+      // 三角面（P4.2b）：板 / 膜也有 3 结点版本（plate3 / membrane3 与共旋版）。
+      const triangle = surfaceCornerCountOf(member) === 3
       let elementType
       switch (memberSurfaceBehaviorOf(member)) {
         case 'none':
           elementType = t('workbench.properties.member.element-load-only')
           break
         case 'plate':
-          elementType = nonlinear ? 'plate4-corotational' : 'plate4'
+          elementType = triangle
+            ? nonlinear
+              ? 'plate3-corotational'
+              : 'plate3'
+            : nonlinear
+              ? 'plate4-corotational'
+              : 'plate4'
           break
         case 'membrane':
-          elementType = nonlinear ? 'membrane4-corotational' : 'membrane4'
+          elementType = triangle
+            ? nonlinear
+              ? 'membrane3-corotational'
+              : 'membrane3'
+            : nonlinear
+              ? 'membrane4-corotational'
+              : 'membrane4'
           break
         default:
-          elementType =
-            surfaceCornerCountOf(member) === 3
-              ? 'shell3'
-              : nonlinear
-                ? 'shell4-corotational'
-                : 'shell4'
+          elementType = triangle ? 'shell3' : nonlinear ? 'shell4-corotational' : 'shell4'
       }
       rows.push(row(t('workbench.properties.solid.element'), elementType))
     }
@@ -4665,16 +4684,24 @@ function surfaceBehaviorNotices(edit) {
       },
     ]
   }
-  // 三角面（P6.2）：只允许 shell。下拉里已经只有 shell，这里再说明**为什么**
-  // ——用户会问"为什么板 / 膜 / 只导荷不能选"，答案要能当场读到。
+  // 三角面（P4.2b）：shell / plate / membrane 各有 3 结点单元；只导荷仍拒绝。
+  // 提示要写清"派生什么、倾斜是否允许、非线性用共旋、温度限制"，用户不必翻文档。
   if (edit.triangle === true) {
-    return [
+    const notices = [
       {
         role: 'surface-behavior-triangle',
         text: t('workbench.properties.surfaceBehavior.triangle'),
         error: false,
       },
     ]
+    if ((edit.value === 'plate' || edit.value === 'membrane') && edit.inclined === true) {
+      notices.push({
+        role: 'surface-behavior-inclined',
+        text: t('workbench.properties.surfaceBehavior.inclined'),
+        error: false,
+      })
+    }
+    return notices
   }
   // plate / membrane（P4.1 / P4.2）：能力提示 + 倾斜面自动局部基提示。
   // 派生契约也写在区块 description（hint）里；失败时上面的 serverError 分支

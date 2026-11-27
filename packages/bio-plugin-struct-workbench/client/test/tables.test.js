@@ -1418,7 +1418,7 @@ test('荷载表：构件反查用一次性 Map（重复 id 取第一条、缺构
 
 /* ───────────────── P6.2：面的单元类型列（shell3 / shell4）───────────────── */
 
-test('构件表：面的单元类型按角点数 + 行为显示（三角面 shell3、四角面 shell4 / plate4 / membrane4）', () => {
+test('构件表：面的单元类型按角点数 + 行为显示（三角面 shell3 / plate3 / membrane3、四角面 shell4 / plate4 / membrane4）', () => {
   const base = sampleDocument()
   const corners4 = [
     [0, 0, 4],
@@ -1472,6 +1472,23 @@ test('构件表：面的单元类型按角点数 + 行为显示（三角面 shel
         corners: corners4,
         points: [corners4[0], corners4[2]],
       },
+      // P4.2b：三角面的板 / 膜也有 3 结点单元（线性口径）。
+      {
+        id: 6,
+        kind: 'surface',
+        materialId: 20,
+        surface: { behavior: 'plate' },
+        corners: corners3,
+        points: [corners3[0], corners3[2]],
+      },
+      {
+        id: 7,
+        kind: 'surface',
+        materialId: 20,
+        surface: { behavior: 'membrane' },
+        corners: corners3,
+        points: [corners3[0], corners3[2]],
+      },
     ],
   }
   const table = buildMemberTable({ document })
@@ -1480,4 +1497,6 @@ test('构件表：面的单元类型按角点数 + 行为显示（三角面 shel
   assert.equal(rowOf(table, 3)[2], 'plate4 · 4')
   assert.equal(rowOf(table, 4)[2], 'membrane4 · 4')
   assert.equal(rowOf(table, 5)[2], '—', '只导荷的面不派生单元')
+  assert.equal(rowOf(table, 6)[2], 'plate3 · 3', '三角板 → plate3（DKT）')
+  assert.equal(rowOf(table, 7)[2], 'membrane3 · 3', '三角膜 → membrane3（CST）')
 })
