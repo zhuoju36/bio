@@ -1,8 +1,8 @@
-# 几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 vs 逐根修改
+# 几何移动与旋转：整体平移 vs 节点移动 vs 旋转 vs 复制 / 阵列 / 镜像复制 vs 逐根修改
 
-> 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`（新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。
+> 整体移动用 `struct.translate_members`，移动共享节点用 `struct.move_joint`，旋转用 `struct.rotate_members`，复制 / 阵列用 `struct.copy_members` / `struct.array_members`，按平面反射副本用 `struct.mirror_copy`（都是新 id、原件不动）；逐根 `struct.update_member` 只在“确实只改一根、且不共享节点”时使用。
 
-## 1. 四个工具的区别（先选对工具）
+## 1. 几个工具的区别（先选对工具）
 
 | 场景 | 用哪个 | 范围 |
 |---|---|---|
@@ -12,6 +12,7 @@
 | 绕任意轴旋转（角度用度） | `struct.rotate_members` | 指定构件（或整个模型）；共享节点按 `mode` 联动或拆开 |
 | 复制一份并偏移（原件不动） | `struct.copy_members` | 指定构件；新 id 副本，可选复制支座 / 荷载 / 编组 |
 | 线性 / 圆形排列多份 | `struct.array_members` | 指定构件；`count` 份副本**不含原件**，上限 200 |
+| 按平面镜像生成副本（原件不动） | `struct.mirror_copy` | 指定构件 / 连接；反射副本（手性只在副本上处理） |
 | 改一根构件的端点/单个字段 | `struct.update_member` | 只改这一根；共享节点可能被拆开 |
 
 **不要**用逐根 `struct.update_member` 拼整体平移、节点移动或旋转：会写出 N 步历史，中途失败会留下半移动模型，且共享节点会裂开。
@@ -41,7 +42,7 @@
   绕自身包围盒中心转 30° → `{ "ids": [3], "axis": [0,0,1], "angle": 30 }`（省略 pivot）。
 - **荷载方向不变**：旋转模型不等于旋转荷载方向；锚在构件端的节点荷载随构件位置走，但全局方向的分量保持原值。
 - 旋转后与其他节点重合（1e-6 m 内）会**自动合并**，返回 `mergedNodes`；让别的构件退化成零长度时整条拒绝。
-- **不做镜像**：原地反射会改变截面手性与面角点绕向，产品里的镜像改由后续的“镜像复制”提供（ADR-0047）；工具层面没有 mirror 参数。
+- **不做原地镜像**：原地反射会改变截面手性与面角点绕向；镜像只作为**复制方式**，用 `struct.mirror_copy`（见 §8），`struct.rotate_members` 没有 mirror 参数。
 
 ## 5. 共享节点：联动还是拆开（`mode`）
 
@@ -73,7 +74,7 @@
   只把 `member` 换成副本 id。`addToGroups` 缺省 **false**（编组是显式集合，复制几何不等于加入原编组）。
 - 连接（Link）只有**两端都在副本几何内**才复制；单端会跳过并在 `counts.skipped` 里报数。
 - 一条命令 = 一步撤销；失败（未知 id / 新引入零长度 / 引用悬空）整条回滚。
-- **不做镜像**（镜像复制是 P7.11）；不复制刚性连接。
+- 镜像复制用 `struct.mirror_copy`（见 §8）：反射只作用于副本，原件不动；不复制刚性连接。
 
 ## 7. 阵列（`struct.array_members`）
 
@@ -86,14 +87,37 @@
 - **整批一条命令 = 一步撤销**：不存在“撤销一次只退一份”。失败整批回滚。
 - “沿路径 / 曲线”的阵列不做。
 
-## 8. 逐根修改（什么时候才可以）
+## 8. 镜像复制（`struct.mirror_copy`）
+
+- **镜像只是复制方式**：原件逐位不动，副本拿新 id（文档 `nextId` 分配）；不做原地镜像。
+- 平面：`plane: { point: [x,y,z], normal: [nx,ny,nz] }`（过 point、法向任意非零向量，
+  内部归一化）。X=0 / Y=0 / Z=0 分别写 point `[0,0,0]`、normal `[1,0,0]` / `[0,1,0]` / `[0,0,1]`。
+- **手性只在副本上处理**：
+  - 框架交换 i/j（`points` 反序）：端部释放、刚臂偏移、塑性铰跟着换端；变截面桩号反序；
+    `beta`（截面相对杆件的安装角）保持不变；
+  - 面反转角点顺序（保持右手系与法向，面压方向不会反）；
+  - **体块（solid）显式拒绝**：反射会让单元 Jacobian 变负（内核取绝对值、不报错，
+    结果却不可解释），v1 不支持实体镜像复制。要"镜像"体块请先拆成框架 / 面。
+- **非双对称截面给 warning**：槽钢 / 角钢 / T 形 / Z 形 / 多边形 / 组合截面 / 不等翼缘 H 型
+  （以及找不到截面定义的构件）的镜像形状**无法用引用原截面表达**——副本仍是原截面、
+  形状未被镜像。`counts.asymmetricMembers` 给出条数，`warnings` 点名截面；
+  确需真正的镜像截面时**新建一个镜像截面定义**再改副本引用，不要默认当前结果就是镜像截面。
+- `copySupports` / `copyLoads` 缺省 **true**：锚在副本构件端的支座与引用副本构件的荷载条目
+  复制到**同一荷载样式**；锚在构件端的条目会跟着换端（i↔j），三角面等换不出来的条目
+  跳过并计入 `counts.skipped`（warning 说明原因）。`addToGroups` 缺省 **false**。
+- 连接只有**两端都落在副本几何内**才复制；单端跳过并计数。
+- 一条命令 = 一步撤销；失败（未知 id / 平面非法 / 实体内镜像 / 新引入零长度或引用悬空）整条回滚。
+- 与 `struct.copy_members` 的关系：复制回答"再放一份相同的东西"，镜像复制回答
+  "放一份**反射**的副本"；要移动原件请用 `struct.translate_members`。
+
+## 9. 逐根修改（什么时候才可以）
 
 - 只改一根构件的截面/材料/名称/beta/释放/细分等字段：`struct.update_member`。
 - 确实只改一根构件的几何、且其端点是**独享**的（没有其它构件/连接共享）：可以改 `points`。
 - 如果端点与其它对象共享，应改用 `struct.move_joint`（移动共享节点）或 `struct.translate_members`（移动整根）。
 - 多根构件应用同一补丁用 `struct.update_members`（一次一步历史）；每根坐标不同则不能用它。
 
-## 9. 陷阱清单
+## 10. 陷阱清单
 
 - **共享节点**：同一坐标被两根构件引用时，只改一根会拆开节点，求解结果异常或派生 warning。用 `mode: linked` 让柱顶跟随，或先确认 `splitNodes` 是不是你要的。
 - **连接与孤立锚点**：`struct.translate_members` 指定 `ids` 且不给 `mode` 时不会移动它们；整体平移或 `mode: linked` 才一起走。
@@ -104,17 +128,17 @@
 - **坐标容差**：节点按 1e-6 m 匹配；写坐标前先 `struct.list_joints` 拿逐位一致的值。
 - **浮点残差**：右角（90° / 180°）的三角函数已吸附到精确值，旋转后坐标不会出现 `1.8e-16` 这类噪声；其他角度仍可能有尾差，属正常。
 
-## 10. 撤销与确认
+## 11. 撤销与确认
 
-- 移动 / 旋转工具都是 `reversible`：先提案，用户应用后才执行；一条命令只占一步历史。
+- 移动 / 旋转 / 复制 / 阵列 / 镜像复制都是 `reversible`：先提案，用户应用后才执行；一条命令只占一步历史。
 - 历史标签带计数：`移动 2 个构件（拆开 3 节点）` / `旋转 1 个构件` / `整体平移模型`。
 - 撤销用 `struct.undo`，重做用 `struct.redo`；它们与应用内 Ctrl+Z/Ctrl+Y 共用历史。
-- 锁定或求解进行中，移动 / 旋转 / 复制 / 阵列都会被拒绝；先解锁或等求解结束。
+- 锁定或求解进行中，移动 / 旋转 / 复制 / 阵列 / 镜像复制都会被拒绝；先解锁或等求解结束。
 - 历史标签：`移动 2 个构件（拆开 3 节点）` / `旋转 1 个构件` / `复制 2 个构件` /
-  `线性阵列 3 个副本` / `圆形阵列 4 个副本`。
+  `线性阵列 3 个副本` / `圆形阵列 4 个副本` / `镜像复制 2 个构件`。
 
 ## 相关工具（真实名）
 
 `struct.translate_members`、`struct.rotate_members`、`struct.copy_members`、`struct.array_members`、
-`struct.move_joint`、`struct.list_joints`、`struct.update_member`、`struct.update_members`、
-`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`
+`struct.mirror_copy`、`struct.move_joint`、`struct.list_joints`、`struct.update_member`、
+`struct.update_members`、`struct.undo`、`struct.redo`、`struct.query_result`、`struct.run`

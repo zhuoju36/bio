@@ -50,3 +50,4 @@
 | [0047](0047-geometry-transform-tools.md) | 结构对象三维变换（平移 / 旋转）、联动语义与 AI 工具 | 已接受（P7.9） | 2026-11-27 |
 | [0048](0048-copy-and-array.md) | 复制（clone 核心）与阵列——新 id / 原件不动、支座 / 荷载 / 编组策略、count 不含原件、整批一步撤销 | 已接受（P7.10） | 2026-11-27 |
 | [0049](0049-solid-material-nonlinear-integration.md) | 实体材料非线性（J2）——材料本构 fy/H、`hex8-j2`、工况 nonlinearity、三层门禁与塑性应力结果 | 已接受（P5.2b） | 2026-11-27 |
+| [0050](0050-mirror-copy.md) | 镜像复制——反射只作用于副本、frame 交换 i/j / surface 反转角点序 / solid 拒绝、非对称截面 warning、复用 clone 核心 | 已接受（P7.11） | 2026-11-27 |
