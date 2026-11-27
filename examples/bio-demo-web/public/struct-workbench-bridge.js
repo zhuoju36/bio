@@ -1464,10 +1464,15 @@ export function attachTransformCommands(source, options = {}) {
  *
  * 每个端点两个方法，语义与变换相同：
  *
- *  - `clone` / `array`：**写**文档（服务端 `service.edit()`：撤销栈、
+ *  - `clone` / `array` / `mirror`：**写**文档（服务端 `service.edit()`：撤销栈、
  *    `document-changed`、与求解互斥），锁定 / 求解期间被客户端兜底闸门拦住；
- *  - `previewClone` / `previewArray`：只算影响预览（内部强制 `dryRun: true`），
- *    不写文档、不占撤销步、不发事件——锁定期间也照常可用（预览不是编辑）。
+ *  - `previewClone` / `previewArray` / `previewMirror`：只算影响预览（内部强制
+ *    `dryRun: true`），不写文档、不占撤销步、不发事件——锁定期间也照常可用
+ *    （预览不是编辑）。
+ *
+ * 镜像复制（`/api/struct/mirror-copy`，P7.11）复用同一套 send：请求体是
+ * `{ targets, plane:{point,normal}, options?, dryRun? }`，响应多一个
+ * `counts.asymmetricMembers`（非双对称截面的 warning 数）。
  *
  * 为什么预览也走 HTTP："将新建 N 构件、M 支座、K 荷载条目"取决于副本几何与
  * 既有对象的引用关系，只有服务端知道；失败**不抛**，对话框要原地显示原因。
@@ -1511,7 +1516,23 @@ export function attachCopyCommands(source, options = {}) {
     return send('/api/struct/array', { ...body, dryRun: true })
   }
 
-  for (const [name, fn] of Object.entries({ clone, previewClone, array, previewArray })) {
+  async function mirror(payload) {
+    return send('/api/struct/mirror-copy', payload)
+  }
+
+  async function previewMirror(payload) {
+    const body = payload !== null && typeof payload === 'object' ? payload : {}
+    return send('/api/struct/mirror-copy', { ...body, dryRun: true })
+  }
+
+  for (const [name, fn] of Object.entries({
+    clone,
+    previewClone,
+    array,
+    previewArray,
+    mirror,
+    previewMirror,
+  })) {
     Object.defineProperty(source, name, {
       value: fn,
       enumerable: true,
