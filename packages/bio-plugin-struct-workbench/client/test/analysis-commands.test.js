@@ -301,8 +301,9 @@ test('命令注册：7 条分析命令的 id / tab / group / order 与骨架占�
     ['struct.analysis.solve-case', 'solve', 'workbench.group.solve', 11],
     ['struct.analysis.solve-staged', 'solve', 'workbench.group.solve', 12],
     ['struct.analysis.settings', 'solve', 'workbench.group.solve', 13],
-    ['struct.analysis.model-check', 'check', 'workbench.group.check', 20],
-    ['struct.analysis.balance-check', 'check', 'workbench.group.check', 21],
+    // 检查组 order 1/2 < 求解组 9–13：分析页必须是「检查 → 求解」。
+    ['struct.analysis.model-check', 'check', 'workbench.group.check', 1],
+    ['struct.analysis.balance-check', 'check', 'workbench.group.check', 2],
   ]
   for (const [id, group, labelKey, order] of expected) {
     const command = byId.get(id)
