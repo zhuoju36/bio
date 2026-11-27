@@ -13,11 +13,17 @@
  * P1b：不再自己拼 `.bio-settings-row-*` 的标签/控件/说明 DOM，也不写复选框
  * 样式；每行是一个 `FormRow`，控件是 `Select` / `Checkbox`，整块是一张
  * `Card`。原语由设置分区上下文注入（客户端插件不 import bio-ui）。
+ *
+ * P7.13：显示开关的**信息回执**统一走画布顶部居中短回声（`info.js` →
+ * `toast.js`），与视图页命令、模型锁同一条通道。这里不写死文案：名词取
+ * `struct.view.noun.*`，中英各自组句；动作完成后立刻提示，不需要用户再点。
  */
 import { t } from './i18n.js'
+import { notifyInfo } from './info.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { POINTER_PROFILES } from './pointer-profile.js'
 import { store } from './store.js'
+import { displayModeLabel } from './view-commands.js'
 
 /**
  * 可切换的结果视图；顺序与 Ribbon / 视口一致。
@@ -75,7 +81,11 @@ export const displaySettings = {
     const modeSelect = Select({
       options: DISPLAY_MODE_OPTIONS.map(([value, label]) => ({ value, label })),
       value: store.displayMode,
-      onChange: (value) => store.setDisplayMode(value),
+      onChange: (value) => {
+        store.setDisplayMode(value)
+        // 显示模式切换是信息回执：顶部 toast（与视图页命令同一句词条）。
+        notifyInfo(t('struct.view.displayMode.toast', { mode: displayModeLabel(value) }))
+      },
     })
     modeSelect.element.title = 'M 切换显示模式。切到实体不改变荷载/标签/支座开关。'
     handles.push(modeSelect)
@@ -111,47 +121,65 @@ export const displaySettings = {
         set: (checked) => store.setShowGrid(checked),
         label: '显示工作平面网格',
         hint: t('struct.settings.gridHelp'),
+        nounKey: 'struct.view.noun.grid',
       },
       {
         get: () => store.showUndeformed,
         set: (checked) => store.setShowUndeformed(checked),
         label: '显示原始构形（与变形图叠加）',
         hint: t('struct.settings.undeformedHelp'),
+        nounKey: 'struct.view.noun.undeformed',
       },
       {
         get: () => store.showLoads,
         set: (checked) => store.setShowLoads(checked),
         label: '显示荷载箭头（集中力 / 均布 / 面荷载）',
         hint: t('struct.settings.loadsHelp'),
+        nounKey: 'struct.view.noun.loads',
       },
       {
         get: () => store.showLabels,
         set: (checked) => store.setShowLabels(checked),
         label: '显示信息标签（集中力数值等）',
         hint: t('struct.settings.labelsHelp'),
+        nounKey: 'struct.view.noun.labels',
       },
       {
         get: () => store.showSupports,
         set: (checked) => store.setShowSupports(checked),
         label: '显示支座符号',
         hint: t('struct.settings.supportsHelp'),
+        nounKey: 'struct.view.noun.supports',
       },
       {
         get: () => store.showGravity,
         set: (checked) => store.setShowGravity(checked),
         label: '显示自重箭头（体积力，按相对重量）',
         hint: t('struct.settings.gravityHelp'),
+        nounKey: 'struct.view.noun.gravity',
       },
       {
         get: () => store.colorByGroup === true,
         set: (checked) => store.setColorByGroup(checked),
         label: t('struct.view.colorByGroup'),
         hint: t('struct.settings.colorByGroupHelp'),
+        // 着色开关有自己的成句词条（不是"显示/隐藏 按组着色"）。
+        notice: (checked) =>
+          t(checked ? 'struct.view.colorByGroup.on' : 'struct.view.colorByGroup.off'),
       },
     ].map((entry) => {
       const checkbox = Checkbox({
         checked: entry.get(),
-        onChange: (checked) => entry.set(checked),
+        onChange: (checked) => {
+          entry.set(checked)
+          notifyInfo(
+            entry.notice === undefined
+              ? t(checked ? 'struct.view.toggle.shown' : 'struct.view.toggle.hidden', {
+                  label: t(entry.nounKey),
+                })
+              : entry.notice(checked),
+          )
+        },
       })
       handles.push(checkbox)
       return {
