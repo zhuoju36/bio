@@ -261,6 +261,7 @@ test('对话框：服务端拒绝 → 显示原文 + issues，不下载、不关
       status: 422,
       message: '当前模型没有可写出的几何',
       issues: [{ code: 'dxf-nothing-to-export', message: '请先建构件' }],
+      skipped: [{ code: 'surface-corners-unsupported', reason: '面 #3 的角点不是 3 或 4 个' }],
     },
   })
   await flush(1)
@@ -272,6 +273,7 @@ test('对话框：服务端拒绝 → 显示原文 + issues，不下载、不关
   assert.equal(error.hidden, false)
   assert.match(error.textContent, /没有可写出的几何/)
   assert.match(error.textContent, /请先建构件/)
+  assert.match(error.textContent, /面 #3 的角点不是 3 或 4 个/)
   assert.equal(harness.downloads.length, 0)
   // 对话框仍在：再次点击导出应重新发请求（不是已经关闭的空壳）。
   byAction(body, 'dxf-export-confirm')[0].dispatch('click')

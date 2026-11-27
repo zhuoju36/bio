@@ -733,6 +733,9 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
         status: response.status,
         message: serverMessageOf(body, response.status),
         issues,
+        // 空模型 / 无几何可导出时服务端把 skipped 原因一并带回；原样交给对话框，
+        // 用户才能看到"到底哪些几何写不了"，而不是只有一句"导出失败"。
+        skipped: Array.isArray(body?.skipped) ? body.skipped : [],
       }
     }
     if (body === null || typeof body !== 'object' || body.ok !== true) {
@@ -778,6 +781,9 @@ export function createFileClient({ fetch: fetchImpl, endpoints = FILE_ENDPOINTS 
         status: response.status,
         message: serverMessageOf(body, response.status),
         issues,
+        // 空模型 / 无几何可导出时服务端把 skipped 原因一并带回；原样交给对话框，
+        // 用户才能看到"到底哪些几何写不了"，而不是只有一句"导出失败"。
+        skipped: Array.isArray(body?.skipped) ? body.skipped : [],
       }
     }
     if (body === null || typeof body !== 'object' || body.ok !== true) {
