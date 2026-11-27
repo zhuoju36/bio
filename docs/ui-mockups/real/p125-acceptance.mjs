@@ -34,7 +34,7 @@ const BASE = `http://127.0.0.1:${PORT}/`
 const CHROME =
   process.env.CHROME_PATH ??
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p125-move-data'
 const WORKSPACE_DIR = '/tmp/p125-move-workspace'
 const SCRIPT_PATH = '/tmp/p125-move-fake.json'

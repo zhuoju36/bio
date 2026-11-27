@@ -1319,10 +1319,10 @@ if (ENV_FEMRS_PATH !== undefined && !existsSync(ENV_FEMRS_PATH)) {
 }
 const FEMRS_CANDIDATES = [
   ...(ENV_FEMRS_PATH === undefined ? [] : [ENV_FEMRS_PATH]),
-  resolve(HERE, '../../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(HERE, '../../../../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../femrs/crates/fem-wasm/pkg/femrs.js'),
-  resolve(process.cwd(), '../../femrs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(HERE, '../../../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../fem-rs/crates/fem-wasm/pkg/femrs.js'),
+  resolve(process.cwd(), '../../fem-rs/crates/fem-wasm/pkg/femrs.js'),
 ]
 const FEMRS_PATH = FEMRS_CANDIDATES.find((candidate) => existsSync(candidate))
 

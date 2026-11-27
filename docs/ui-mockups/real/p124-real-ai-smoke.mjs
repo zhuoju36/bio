@@ -30,7 +30,7 @@ const REPO = resolve(HERE, '../../..')
 const DEMO_DIR = resolve(REPO, 'examples/bio-demo-web')
 const PORT = Number(process.env.BIO_P124_SMOKE_PORT ?? 5498)
 const BASE = `http://127.0.0.1:${PORT}/`
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p124-smoke-data'
 const WORKSPACE_DIR = '/tmp/p124-smoke-workspace'
 

@@ -45,7 +45,7 @@ const DATA_DIR = '/tmp/p110-data'
 const WORKSPACE_DIR = '/tmp/p110-workspace'
 const FEMRS_MODULE =
   process.env.FEMRS_MODULE ??
-  '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+  '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const LOG_PATH = resolve(HERE, 'p110-verify-log.txt')
 
 const log = []

@@ -48,8 +48,10 @@ import {
   arrayCommandLabel,
   cloneCommandLabel,
   emptyCloneCounts,
+  mirrorCommandLabel,
   previewArray,
   previewClone,
+  previewMirrorCopy,
   previewTransform,
   transformCommandLabel,
 } from '@zhuoju36/bio-struct-model'
@@ -367,6 +369,37 @@ function cloneLabel(
 }
 
 /**
+ * 镜像复制的一步标签（`镜像复制 2 个构件`）。
+ *
+ * 计数从**操作前**文档用与执行同源的 `previewMirrorCopy` 算；平面里的非对称
+ * 截面 warning 不计入标签（标签只回答"撤掉什么"，warning 在结果里）。
+ * 算不出来时退成按目标 id 数构件——标签只是展示，不能因为它让一次成功的
+ * 编辑丢历史。镜像只作为复制方式：标签明确写"镜像复制"，不与"复制"混用。
+ */
+function mirrorLabel(
+  record: Record<string, unknown> | undefined,
+  previous: ProjectDocument | undefined,
+): string {
+  if (previous !== undefined) {
+    try {
+      return mirrorCommandLabel(previewMirrorCopy(previous, record).counts)
+    } catch {
+      // 落到下面的兜底：仍尽量给出构件条数。
+    }
+  }
+  const targets = asRecord(record?.['targets'])
+  const memberIds = targets?.['memberIds']
+  const links = targets?.['linkIds']
+  if (Array.isArray(memberIds) && memberIds.length > 0) {
+    return `镜像复制 ${String(memberIds.length)} 个构件`
+  }
+  if (Array.isArray(links) && links.length > 0) {
+    return `镜像复制 ${String(links.length)} 条连接`
+  }
+  return '镜像复制'
+}
+
+/**
  * 阵列的一步标签（`线性阵列 3 个副本` / `圆形阵列 4 个副本`）。
  *
  * 副本份数就是请求体的 `count`（**不含原件**），不需要读操作前文档；非法 count
@@ -509,6 +542,8 @@ export function describeOperation(
       return cloneLabel(record, previous)
     case '/api/struct/array':
       return arrayLabel(record)
+    case '/api/struct/mirror-copy':
+      return mirrorLabel(record, previous)
     case '/api/struct/loads':
       return loadsLabel(action, record)
     case '/api/struct/patterns':

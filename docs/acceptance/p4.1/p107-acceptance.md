@@ -3,7 +3,7 @@
 - **日期**：2026-11-26
 - **环境**：演示宿主 `examples/bio-demo-web`，端口 **5147**（5149 被占用；未使用
   5150–5186）。`BIO_DATA_DIR=/tmp/p107-data`、`BIO_WORKSPACE_DIR=/tmp/p107-ws`、
-  `FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js`
+  `FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js`
   （**nodejs 目标**，含 `addPlate4` / `addMembrane4` / `autoConstrained`）。
 - **文档**：从内置「四边简支方板」工作区（4×4 网格 = 16 块面 + 边梁）出发，
   通过 `/api/struct/members` 逐块把 `surface.behavior` 改成 `plate` / `membrane`；
@@ -25,7 +25,7 @@
 # 启动（nodejs 目标产物；不要用 web 产物）
 cd /home/zhuoju36/software-automation/bio-wt/p4-bio
 PORT=5147 BIO_DATA_DIR=/tmp/p107-data BIO_WORKSPACE_DIR=/tmp/p107-ws \
-  FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+  FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts
 ```
 

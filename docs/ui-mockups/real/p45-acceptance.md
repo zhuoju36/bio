@@ -105,7 +105,7 @@ Displacement |u| (mm)   // 色标标题
 ## 复现
 
 ```bash
-PORT=5305 FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+PORT=5305 FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts
 BIO_DEMO_URL=http://127.0.0.1:5305/ node docs/ui-mockups/real/p45-acceptance.mjs
 ```

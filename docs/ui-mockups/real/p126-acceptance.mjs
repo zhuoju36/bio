@@ -36,7 +36,7 @@ const BASE = `http://127.0.0.1:${PORT}/`
 const CHROME =
   process.env.CHROME_PATH ??
   '/home/zhuoju36/.cache/ms-playwright/chromium-1234/chrome-linux64/chrome'
-const FEMRS_MODULE = '/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js'
+const FEMRS_MODULE = '/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js'
 const DATA_DIR = '/tmp/p126-ai-manual-data'
 const WORKSPACE_DIR = '/tmp/p126-ai-manual-workspace'
 const SCRIPT_PATH = '/tmp/p126-ai-manual-fake.json'
@@ -268,13 +268,15 @@ try {
   expect(helpList?.owner === 'help' && helpGet?.owner === 'help', 'help.* 的 owner=help')
   expect(listed.some((tool) => tool.name === 'struct.translate_members'), '工具表包含 struct.translate_members')
   // P7.9 起多 struct.rotate_members（23 → 24）、P7.10 起多 struct.copy_members /
-  // struct.array_members（24 → 26）：这行的意义是"新增工具必须
-  // 同步手册与验收"，不是钉死数字；改工具表时两处一起改。
+  // struct.array_members（24 → 26）、P7.11 起多 struct.mirror_copy（26 → 27）：
+  // 这行的意义是"新增工具必须同步手册与验收"，不是钉死数字；改工具表时两处一起改。
   expect(listed.some((tool) => tool.name === 'struct.rotate_members'), '工具表包含 struct.rotate_members')
   expect(listed.some((tool) => tool.name === 'struct.copy_members'), '工具表包含 struct.copy_members')
   expect(listed.some((tool) => tool.name === 'struct.array_members'), '工具表包含 struct.array_members')
-  // P6.6 起多 struct.add_span_point_load（26 → 27）。这行钉的是"新增工具必须
-  // 同步手册与验收"，改工具表时两处一起改。
+  // P6.6 起多 struct.add_span_point_load、P7.11 起多 struct.mirror_copy（26 → 27 → 28）。
+  // 这行钉的是"新增工具必须同步手册与验收"，改工具表时两处一起改。
+  expect(listed.some((tool) => tool.name === 'struct.mirror_copy'), '工具表包含 struct.mirror_copy')
+  expect(listed.some((tool) => tool.name === 'struct.add_span_point_load'), '工具表包含 struct.add_span_point_load')
   expect(listed.filter((tool) => tool.name.startsWith('struct.')).length === 27, '工具表有 27 个 struct 工具', String(listed.filter((tool) => tool.name.startsWith('struct.')).length))
 
   const listCall = await api('api/tools/call', {

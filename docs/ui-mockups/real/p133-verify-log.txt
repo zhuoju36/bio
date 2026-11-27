@@ -1,0 +1,134 @@
+演示服务已启动（BIO_PROFILE=struct，端口 5188）
+PASS POST /api/struct/open 打开 portal-frame
+PASS portal-frame 有 4 根构件：4
+PASS portal-frame 有 2 个支座：2
+PASS portal-frame 的两个荷载样式各 1 条荷载
+PASS 文档带 nextId 高水位：12
+PASS B1（#2）几何 = (0,0,4)–(3,0,4)
+PASS 功能区有「镜像复制…」命令
+PASS 命令标题是「镜像复制…」：先在视口或模型树选中构件 / 连接，再镜像复制。
+PASS 空选时「镜像复制…」禁用
+PASS 禁用原因说明"先选中构件 / 连接"：先在视口或模型树选中构件 / 连接，再镜像复制。
+PASS 选中 B1 后「镜像复制…」启用
+PASS 工具表包含 struct.mirror_copy
+PASS 工具表有 27 个 struct 工具：27
+── ① 镜像复制 B1（#2）关于 X=0 平面：dryRun 预览 ──
+PASS mirror dryRun 返回 200 / ok：HTTP 200
+PASS mirror dryRun 返回 dryRun: true
+PASS mirror 响应 action = mirror-copy
+PASS dryRun 预览 members = 1：{"members":1,"links":0,"supports":0,"loads":1,"groups":0,"mergedNodes":1,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"asymmetricMembers":0}
+PASS dryRun 预览 supports = 0（B1 上没有支座）
+PASS dryRun 预览 loads = 1（B1 j 端的节点荷载）
+PASS 矩形截面不是非对称 → 0 warning
+PASS dryRun 预览没有被拒绝项
+PASS dryRun 不写文档
+── ① UI：对话框预览并应用镜像复制 ──
+PASS 对话框标题 = 镜像复制选中对象
+PASS 对话框显示选择摘要
+PASS 默认平面是 X = 0
+PASS 「复制支座」缺省勾选
+PASS 「复制荷载」缺省勾选
+PASS 「加入原编组」缺省不勾选
+PASS 快捷平面时自定义 point/normal 输入隐藏
+PASS 对话框预览：1 构件 / 0 支座 / 1 荷载条目
+PASS 对话框说明"镜像只是复制方式 / 原件不动"
+截图 p133-01-mirror-dialog.png
+PASS 副本用文档 nextId 作为新 id：12
+PASS 副本几何 = 反射 + i/j 交换（(−3,0,4)–(0,0,4)）：[[-3,0,4],[0,0,4]]
+PASS 原件 B1（#2）几何逐位不变
+PASS 副本名称自动加「-副本」：B1-副本
+PASS nextId 前移 1：13
+PASS 节点荷载被复制到副本：[{"kind":"nodal","member":12,"end":"i","components":{"fz":-60000}}]
+PASS 节点荷载端部跟着换端（原 j → 副本 i）：{"kind":"nodal","member":12,"end":"i","components":{"fz":-60000}}
+截图 p133-02-mirrored-beam.png
+── ⑦ 一步撤销 ──
+PASS POST /api/struct/undo 成功
+PASS ⑦ 撤销标签 = 镜像复制 1 个构件：镜像复制 1 个构件
+PASS ⑦ 一次撤销回退镜像副本：4
+PASS 撤销恢复 nextId（不留下编号空洞）：12
+PASS 撤销恢复支座 / 荷载
+── ② frame i/j 交换：端部释放 / 偏心 / beta ──
+PASS ② 给 B1 设置 beta / 端部释放 / 刚臂偏移
+PASS ② 源构件已带 beta=0.2 与释放 / 偏移
+PASS ② 手性 dryRun 成功
+PASS ② 手性镜像写入成功
+PASS ② 副本 points 反序（i/j 交换）：[[-3,0,4],[0,0,4]]
+PASS ② beta 保持不变（截面相对杆件的安装角）：0.2
+PASS ② 端部释放换端（原 i=[ux] → 副本 j；原 j=[ry,rz] → 副本 i）：{"i":["ry","rz"],"j":["ux"]}
+PASS ② 刚臂偏移 i 端 = 原 j 端反射：{"i":[0,0.2,0],"j":[-0.1,0,0]}
+PASS ② 刚臂偏移 j 端 = 原 i 端反射（x 变号）：{"i":[0,0.2,0],"j":[-0.1,0,0]}
+截图 p133-03-frame-chirality.png
+PASS ② 撤销镜像（标签正确）：镜像复制 1 个构件
+PASS ② 恢复 B1 原始字段
+── ⑥ 支座 / 荷载复制与切换关闭 ──
+PASS ⑥ 给 B1 的 j 端加铰支座
+PASS ⑥ 新支座拿到 id：12
+PASS ⑥ 现在有 3 个支座：3
+PASS ⑥ dryRun 预览 supports = 1（锚在 B1 j 端）：{"members":1,"links":0,"supports":1,"loads":1,"groups":0,"mergedNodes":1,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"asymmetricMembers":0}
+PASS ⑥ dryRun 预览 loads = 1：{"members":1,"links":0,"supports":1,"loads":1,"groups":0,"mergedNodes":1,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"asymmetricMembers":0}
+PASS ⑥ 支座 / 荷载镜像写入成功
+PASS ⑥ 支座条目被复制（3 → 4）：4
+PASS ⑥ 新支座锚在副本构件上：[{"id":8,"target":{"kind":"member-end","member":1,"end":"i"},"preset":"fixed"},{"id":9,"target":{"kind":"member-end","member":4,"end":"i"},"preset":"fixed"},{"target":{"kind":"member-end","member":2,"end":"j"},"preset":"pinned","id":12},{"preset":"pinned","id":14,"target":{"kind":"member-end","member":13,"end":"i"}}]
+PASS ⑥ 支座端部换端（原 j → 副本 i）：{"preset":"pinned","id":14,"target":{"kind":"member-end","member":13,"end":"i"}}
+PASS ⑥ 荷载条目被复制（进入同一荷载样式）
+PASS ⑥ 节点荷载端部换端（原 j → 副本 i）：{"kind":"nodal","member":13,"end":"i","components":{"fz":-60000}}
+PASS ⑥ 不新建荷载样式
+PASS ⑥ 关闭复制支座 / 荷载后 dryRun 计数为 0：{"members":1,"links":0,"supports":0,"loads":0,"groups":0,"mergedNodes":1,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"asymmetricMembers":0}
+PASS ⑥ 关闭附属对象后写入成功
+PASS ⑥ 关闭后不新增支座 / 荷载（只复制几何）
+── ⑤ 非对称截面 warning（槽钢） ──
+PASS ⑤ 新建槽钢截面
+PASS ⑤ B1 改用槽钢截面
+PASS ⑤ dryRun counts.asymmetricMembers = 1：{"members":1,"links":0,"supports":1,"loads":1,"groups":0,"mergedNodes":1,"skipped":0,"skippedLinks":0,"skippedSupports":0,"skippedLoads":0,"asymmetricMembers":1}
+PASS ⑤ warnings 说明"不是双对称"
+PASS ⑤ warnings 建议新建镜像截面
+PASS ⑤ 打开镜像复制对话框（B1 已选中）
+PASS ⑤ 对话框显示"1 个非对称截面 warning"
+PASS ⑤ 对话框点名槽钢截面
+截图 p133-04-asymmetric-warning.png
+PASS ⑤ 撤销"改 B1 截面"一步
+── ③ 面镜像（plate 工作区） ──
+PASS ③ 打开 plate 工作区（editable）
+PASS ③ plate 工作区里有面构件
+PASS ③ 面 #1 角点 = 1 m × 1 m 逆时针：[[0,0,0],[1,0,0],[1,1,0],[0,1,0]]
+PASS ③ 面镜像 dryRun 成功：[]
+PASS ③ 预览 members = 1
+PASS ③ 面构件不参与"非对称截面"warning
+PASS ③ 面镜像写入成功：[]
+PASS ③ 面副本拿新 id：76
+PASS ③ 角点顺序反转（以原 points[0] 的镜像为起点）：[[0,0,0],[0,1,0],[-1,1,0],[-1,0,0]]
+PASS ③ 锚点口径 points[0]=corners[0] / points[last]=corners[2]：[[0,0,0],[-1,1,0]]
+PASS ③ 副本法向仍是 +Z（X 镜像不翻 Z 法向；角点序已反转保持右手系）：1
+PASS ③ 原件角点序未被改写
+── ④ 实体（solid）镜像被拒绝 ──
+PASS ④ 打开带实体构件的文档（editable）：HTTP 200
+PASS ④ 文档里有一个体块构件：solid
+PASS ④ 实体内镜像 → 400：HTTP 400
+PASS ④ 错误说明"体块不支持实体镜像复制"：镜像复制被拒绝：构件 #12 是**体块（solid）**，v1 不支持实体镜像复制。反射会让单元 Jacobian 变负（femrs 装配取绝对值、不报错，结果却不可解释）；请改用「复制」（平移 / 旋转副本），或把体块拆成框架 / 面后再镜像。
+PASS ④ 错误说明 Jacobian 变负的原因
+PASS ④ 错误定位到 targets.memberIds：targets.memberIds
+PASS ④ 拒绝后文档与撤销栈都不变
+PASS ④ 打开镜像复制对话框（实体已选中）
+PASS ④ 对话框提示预览失败并给出"体块"原因
+PASS ④ 对话框显示 Jacobian 原文
+PASS ④ 预览被拒绝时「应用」禁用
+截图 p133-05-solid-blocked.png
+PASS 收尾重新打开 portal-frame
+PASS 平面零法向 → 400：HTTP 400
+PASS 平面零法向错误定位到 plane.normal 且说明零向量：镜像平面 plane.normal 不能是零向量：没有确定的镜像面。X=0 / Y=0 / Z=0 请分别写 [1,0,0] / [0,1,0] / [0,0,1]。
+PASS 未知构件 id → 400：HTTP 400
+PASS 未知 id 错误可操作
+PASS 缺 plane → 400：HTTP 400
+PASS 缺 plane 错误定位到 plane：plane
+PASS 全部无效请求后文档不变
+── ⑧ 锁定契约 ──
+PASS ⑧ 锁定模型
+PASS ⑧ 锁定期间镜像复制 → 422 model-locked：HTTP 422
+PASS ⑧ 锁定期间 dryRun 预览仍可用（预览不是编辑）：HTTP 200
+PASS ⑧ 锁定期间文档没有被写（仍是 4 根构件）：4
+PASS 解锁模型（收尾）
+PASS 页面无未捕获异常
+PASS 控制台 0 条非预期 error（仅允许对话框预览的预期 400）
+PASS 服务端日志无未处理异常
+
+P133 验收：117/117 PASS

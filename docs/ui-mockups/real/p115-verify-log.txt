@@ -1,4 +1,4 @@
-演示服务 PID=2859912（端口 5198，数据 /tmp/p115-data）
+演示服务 PID=2910464（端口 5198，数据 /tmp/p115-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5198
 演示服务已启动：http://127.0.0.1:5198/
 PASS 夹具：门式刚架 4 根构件：members=4
@@ -14,7 +14,7 @@ PASS 命令状态：选中 3 根构件后「新建编组」可用
 PASS 新建编组对话框：有名称输入框
 PASS 新建编组对话框：默认名「编组 1」：编组 1
 PASS 新建编组对话框：说明将从当前选中的 3 个构件建组：新建编组✕将从当前选择创建编组：3 个构件。名称*⚠显示颜色蓝青绿琥珀黄红紫灰不设颜色取消创建
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p115-01-create-dialog.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p711/docs/ui-mockups/real/p115-01-create-dialog.png
 PASS 服务端：文档里出现 1 个显式编组：[{"kind":"group","name":"编组 1","membership":"explicit","attributes":{},"id":12}]
 PASS 服务端：新编组拿到数字 id：12
 PASS 契约：新编组写入 membership=explicit：{"kind":"group","name":"编组 1","membership":"explicit","attributes":{},"id":12}
@@ -23,7 +23,7 @@ PASS 成员关系：3 根构件的 groupIds 都写了这个组（单一真相源
 PASS 成员关系：文档仍是 4 根构件（建组不增删构件）
 PASS 模型树「编组」组出现新行：编组 13 个成员（构件 3 · 连接 0 · 节点 0）
 PASS 模型树：编组行成员数为 3：编组 13 个成员（构件 3 · 连接 0 · 节点 0）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p115-02-tree-count.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p711/docs/ui-mockups/real/p115-02-tree-count.png
 PASS 构件表：点击编组行触发按编组过滤
 PASS 过滤条：显示编组名：编组「编组 1」（3 根）清除
 PASS 过滤条：显示过滤后 3 根：编组「编组 1」（3 根）清除
@@ -34,7 +34,7 @@ PASS 属性面板：成员类型分布 = 框架 3 / 面 0 / 体块 0：框架 3 
 PASS 属性面板：类型说明这是通用编组（显式成员）：通用编组（显式成员）
 PASS 属性面板：不出现楼层字段（通用层零语义）
 PASS 命令状态：选中编组后「重命名编组」可用
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p115-03-filter-properties.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p711/docs/ui-mockups/real/p115-03-filter-properties.png
 PASS 重命名对话框：回填当前名称
 PASS 重命名：文档写入新名称：屋面管理组
 PASS 重命名：模型树行同步：屋面管理组3 个成员（构件 3 · 连接 0 · 节点 0）
@@ -45,7 +45,7 @@ PASS 移除对话框：只列包含选中构件的编组
 PASS 移除成员：组内剩 2 根：2
 PASS 移除成员：构件本身保留（仍 4 根）
 PASS 模型树：成员数同步为 2：屋面管理组2 个成员（构件 2 · 连接 0 · 节点 0）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p115-04-rename-remove.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p711/docs/ui-mockups/real/p115-04-rename-remove.png
 PASS 删除对话框：说明成员保留、仅解除关联：删除编组✕删除编组「屋面管理组」？组内 2 个构件会保留，只解除与该组的关联；这一步可以撤销。取消删除
 PASS 删除对话框：写明将解除 2 个成员：删除编组✕删除编组「屋面管理组」？组内 2 个构件会保留，只解除与该组的关联；这一步可以撤销。取消删除
 PASS 删除组：文档里没有显式编组
@@ -71,7 +71,7 @@ PASS 视图：未选中时「隐藏选中」禁用
 PASS 编组选中：视口 HUD 显示已选 2 个构件：原始构架 · 已选 2 个构件
 PASS 编组选中：组内 2 根构件全部进入选择集（「隐藏选中」可用）
 PASS H 隐藏：HUD 显示已隐藏 2 个构件：原始构架 · 已选 2 个构件 · 已隐藏 2 个构件（其中 2 个不可见但仍可编辑）
-SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p710/docs/ui-mockups/real/p115-05-hidden-locked.png
+SCREENSHOT /home/zhuoju36/software-automation/bio-wt/p711/docs/ui-mockups/real/p115-05-hidden-locked.png
 PASS Shift+A：组内构件恢复显示（隐藏计数消失）：原始构架 · 已选 2 个构件
 PASS 控制台 0 非预期 error
 

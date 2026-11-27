@@ -126,7 +126,7 @@ v  = rotate(e3, e1, β)                          // 截面竖向（水平梁 = +
 ```bash
 cd /home/zhuoju36/software-automation/bio-wt/beta
 BIO_DATA_DIR=/tmp/bio-p49 PORT=5510 \
-  FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+  FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts
 
 # 另一个终端

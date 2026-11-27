@@ -10,7 +10,7 @@
 
 ```bash
 cd /home/zhuoju36/software-automation/bio-wt/comp
-PORT=5307 FEMRS_MODULE=/home/zhuoju36/software-automation/femrs/crates/fem-wasm/pkg/femrs.js \
+PORT=5307 FEMRS_MODULE=/home/zhuoju36/software-automation/fem-rs/crates/fem-wasm/pkg/femrs.js \
   node examples/bio-demo-web/server.ts            # 终端 A
 BIO_DEMO_URL=http://127.0.0.1:5307/ \
   node docs/ui-mockups/real/p46-acceptance.mjs     # 终端 B（逐条断言 + 截图）

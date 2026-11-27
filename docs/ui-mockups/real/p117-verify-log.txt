@@ -130,12 +130,12 @@ PASS 页面无意外 4xx/5xx（空模型导出的 422 已预期）
 bio 最小 UI 已启动: http://127.0.0.1:5179
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 8 ms（cpu 26 ms）
-[bio-demo] /api/state 构建 #2 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 5 ms（cpu 15 ms）
+[bio-demo] /api/state 构建 #2 workspace=portal-frame 4 ms（cpu 5 ms）
 [bio-demo] /api/state 构建 #3 workspace=portal-frame 3 ms（cpu 11 ms）
-[bio-demo] /api/state 构建 #4 workspace=portal-frame 3 ms（cpu 4 ms）
+[bio-demo] /api/state 构建 #4 workspace=portal-frame 2 ms（cpu 2 ms）
 [bio-demo] 工作区根 1 个；默认根 /tmp/p117-dxf-nomodule-workspace；配置 /tmp/p117-dxf-nomodule-data/workspace-roots.json
 bio 最小 UI 已启动: http://127.0.0.1:5180
 profile: struct（结构设计）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
 装配: bio-plugin-ai, bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct, bio-plugin-struct-tools, bio-plugin-files
-[bio-demo] /api/state 构建 #1 workspace=portal-frame 36 ms（cpu 39 ms）
+[bio-demo] /api/state 构建 #1 workspace=portal-frame 43 ms（cpu 45 ms）
