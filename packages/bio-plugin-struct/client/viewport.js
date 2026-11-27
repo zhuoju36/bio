@@ -3102,6 +3102,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (store.displayMode === 'wire') reusableResult.apply(wireFrame ?? {})
       else reusableResult.hide()
 
+      // 结果层画完后才知道框架应力是否有图（`frameStressLegend`），这里再应用
+      // 一次可见性：第一帧就能藏掉原构形，避免彩色线与中性线重叠闪烁。
+      updateVisibility()
       renderLegend()
     }
 
@@ -3113,9 +3116,16 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           ? store.hasAvailableResult('deformation')
           : store.solution !== null && store.activeCase() !== null)
       const modeHidden = store.resultView === 'mode' && store.modal !== null
-      const hideOriginal = (deformationHidden || modeHidden) && !store.showUndeformed
+      // 框架应力：有可画云图时彩色线就是构件本身，原构形要隐藏（否则两套线
+      // 重叠会 z-fighting，颜色被中性线盖住）。只藏框架，板/壳没有框架应力，
+      // 留着原样显示；与变形图"两者都藏"不同。
+      const frameStressHidden =
+        store.resultView === 'frameStress' && frameStressLegend !== null
+      const hideOriginal =
+        (deformationHidden || modeHidden || frameStressHidden) && !store.showUndeformed
+      const hidePlates = (deformationHidden || modeHidden) && !store.showUndeformed
       groups.members.visible = !hideOriginal
-      groups.plates.visible = !hideOriginal
+      groups.plates.visible = !hidePlates
     }
 
     // ── 选中 ───────────────────────────────────────────────
