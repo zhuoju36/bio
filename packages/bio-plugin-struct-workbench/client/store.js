@@ -1241,8 +1241,8 @@ export function createWorkbenchStore(options = {}) {
     if (result.locked !== true) return false
     try {
       // 自动锁是"求解完成"的信息回执：顶部 toast（见 announce.js），不占右下角。
+      // 不写状态栏文字：锁状态由状态栏最左侧的按钮（变红为「解锁」）表达。
       announceInfo(api, t('workbench.lock.auto-locked-notice'), targetWindow)
-      api?.setStatus?.(t('workbench.lock.status-locked'))
       api?.shell?.ribbon?.refresh?.()
     } catch (error) {
       // 提示/刷新是可选宿主能力：锁本身已经生效。

@@ -505,12 +505,13 @@ test('createModelLockCommand.run：先 POST 再改状态，提示、刷新功能
   const source = createResultSource()
   store.connect(source)
   const notified = []
+  const statuses = []
   let refreshes = 0
   const command = createModelLockCommand({
     store,
     api: {
       notify: (message, kind) => notified.push({ message, kind }),
-      setStatus: () => {},
+      setStatus: (text) => statuses.push(text),
       shell: { ribbon: { refresh: () => (refreshes += 1) } },
     },
   })
@@ -521,11 +522,13 @@ test('createModelLockCommand.run：先 POST 再改状态，提示、刷新功能
   assert.equal(notified.at(-1).kind, 'info')
   assert.ok(notified.at(-1).message.includes('模型已锁定'))
   assert.ok(refreshes >= 1)
+  assert.deepEqual(statuses, [], '锁状态只由状态栏按钮表达，不写状态栏文字')
 
   await command.run()
   assert.deepEqual(source.lockCalls, [true, false], '解锁同样写服务端')
   assert.equal(store.state.locked, false)
   assert.ok(notified.at(-1).message.includes('已解锁'))
+  assert.deepEqual(statuses, [], '解锁也不写状态栏文字')
 })
 
 test('createModelLockCommand：服务端拒绝时保持旧状态并显示服务端原文', async () => {
@@ -587,7 +590,7 @@ test('createModelLockCommand：请求在途时禁用并可读拒绝第二次点�
   assert.equal(command.enabled(), true)
 })
 
-test('createModelLockStatusItem：未锁 muted「锁定模型」，已锁 error「🔒 模型已锁定」', () => {
+test('createModelLockStatusItem：未锁 muted「锁定」，已锁 error「解锁」', () => {
   const win = createWindow()
   const store = createWorkbenchStore({ targetWindow: win })
   const item = createModelLockStatusItem({ store, targetWindow: win })
@@ -595,17 +598,18 @@ test('createModelLockStatusItem：未锁 muted「锁定模型」，已锁 error�
   // id / data-command 沿用旧命令 id：p121 / p139 等验收脚本按它找按钮。
   assert.equal(item.id, 'struct.model.toggle-lock')
   assert.equal(item.commandId, 'struct.model.toggle-lock')
+  assert.equal(item.leading, true, '锁是最左的「状态即动作」入口')
   assert.equal(item.order, 10)
-  assert.equal(item.text(), '锁定模型')
+  assert.equal(item.text(), '锁定')
   assert.equal(item.tone(), 'muted')
   assert.equal(item.enabled(), true, '空闲时可点：它是唯一的解锁入口')
   assert.match(item.title(), /锁定后停用/)
 
   store.setLocked(true)
-  assert.equal(item.text(), '🔒 模型已锁定')
+  assert.equal(item.text(), '解锁')
   assert.equal(item.tone(), 'error', '锁定态必须用红色 error tone')
-  assert.match(item.title(), /点这里解锁/)
-  assert.match(item.text(), /已锁定/)
+  assert.match(item.title(), /模型已锁定/)
+  assert.match(item.title(), /点击解锁/)
 
 })
 
@@ -629,7 +633,7 @@ test('createModelLockStatusItem：请求在途时禁用（防连点），完成�
   release()
   await first
   assert.equal(item.enabled(), true, '完成后恢复可点')
-  assert.equal(item.text(), '🔒 模型已锁定')
+  assert.equal(item.text(), '解锁')
 })
 
 test('createModelLockStatusItem：点击复用 createModelLockCommand.run（先 POST 再改状态）', async () => {
@@ -638,12 +642,13 @@ test('createModelLockStatusItem：点击复用 createModelLockCommand.run（先 
   const source = createResultSource()
   store.connect(source)
   const notified = []
+  const statuses = []
   const item = createModelLockStatusItem({
     store,
     targetWindow: win,
     api: {
       notify: (message, kind) => notified.push({ message, kind }),
-      setStatus: () => {},
+      setStatus: (text) => statuses.push(text),
       shell: { ribbon: { refresh: () => {} } },
     },
   })
@@ -652,8 +657,9 @@ test('createModelLockStatusItem：点击复用 createModelLockCommand.run（先 
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.deepEqual(source.lockCalls, [true], '锁定必须真的写服务端')
   assert.equal(store.state.locked, true)
-  assert.equal(item.text(), '🔒 模型已锁定')
+  assert.equal(item.text(), '解锁')
   assert.ok(notified.at(-1).message.includes('模型已锁定'))
+  assert.deepEqual(statuses, [], '状态栏文字不重复播报锁状态')
 })
 
 test('withModelLock：求解期间写方法零调用，错误码 solve-in-progress（P93）', async () => {
@@ -881,7 +887,7 @@ test('自动锁：result-changed 带来新结果 → 写服务端锁定一次，
   assert.equal(store.state.locked, true)
   assert.ok(api.notifications.at(-1).message.includes('求解完成'), api.notifications.at(-1).message)
   assert.ok(api.notifications.at(-1).message.includes('解锁'), '提示必须说明解锁的后果')
-  assert.ok(api.statuses.at(-1).includes('模型已锁定'))
+  assert.deepEqual(api.statuses, [], '锁状态只由状态栏按钮表达，自动锁不写状态栏文字')
   const lockChanged = win.dispatched.find((event) => event.type === LOCK_CHANGED_EVENT)
   assert.ok(lockChanged, '锁状态变化必须广播给视口')
   assert.equal(lockChanged.detail.locked, true)
