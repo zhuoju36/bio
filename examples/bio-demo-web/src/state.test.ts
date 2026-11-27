@@ -297,7 +297,11 @@ test('派生失败不 500：/api/state 降级返回文档 + derivationError，�
   // → 文档有内容层 error → 派生失败。读路径必须仍能返回文档。
   const broken: ProjectDocument = {
     ...base,
-    materials: base.materials.map((material) => ({ ...material, alphaT: undefined })),
+    // exactOptionalPropertyTypes：不能写 `alphaT: undefined`，真的删掉这个键。
+    materials: base.materials.map((material) => {
+      const { alphaT: _removed, ...rest } = material
+      return rest
+    }),
     patterns: base.patterns.map((pattern, index) =>
       index === 0
         ? {
