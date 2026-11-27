@@ -6313,10 +6313,23 @@ function withCaseIdentity(
   source: AnalysisCase,
   massSource: CaseMassSource | undefined,
 ): AnalysisCase {
+  // `nonlinearity` 的缺省是 `'geometric'`：显式写 geometric 与省略必须产出**同一份
+  // IR / inputHash**（"没特别要求"与"显式抄一遍缺省值"不应产生两个哈希）。
+  // 材料非线性保留（它是真实选择，决定单元类型）。
+  const spec: unknown = source.spec
+  const normalizedSpec =
+    source.type === 'nonlinear-static' &&
+    isRecord(spec) &&
+    spec['nonlinearity'] === 'geometric'
+      ? (() => {
+          const { nonlinearity: _omitted, ...rest } = spec
+          return rest
+        })()
+      : source.spec
   return {
     ...payload,
     type: source.type,
-    spec: source.spec,
+    spec: normalizedSpec,
     ...(source.continuesFrom === undefined ? {} : { continuesFrom: source.continuesFrom }),
     ...(massSource === undefined ? {} : { massSource }),
   } as AnalysisCase

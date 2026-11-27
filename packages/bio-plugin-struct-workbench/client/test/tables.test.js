@@ -1522,3 +1522,57 @@ test('构件表：面的单元类型按角点数 + 行为显示（三角面 shel
   assert.equal(rowOf(table, 6)[2], 'plate3 · 3', '三角板 → plate3（DKT）')
   assert.equal(rowOf(table, 7)[2], 'membrane3 · 3', '三角膜 → membrane3（CST）')
 })
+
+test('实体应力表：材料非线性 hex8_j2 显示 max εp 与塑性/弹性（线性实体仍是 —）', () => {
+  const run = solidStressRun()
+  run.result.cases['恒载'].solidStresses = [
+    {
+      element: 201,
+      kind: 'hex8_j2',
+      maxVonMises: 2.35e8,
+      maxEquivalentPlasticStrain: 0.002,
+      plastic: true,
+      points: [],
+      centroid: {
+        xi: 0,
+        eta: 0,
+        zeta: 0,
+        sigma: [-2.35e8, 0, 0, 0, 0, 0],
+        vonMises: 2.35e8,
+        equivalentPlasticStrain: 0.001,
+        plastic: true,
+      },
+    },
+    {
+      element: 202,
+      kind: 'hex8_j2',
+      maxVonMises: 1e8,
+      maxEquivalentPlasticStrain: 0,
+      plastic: false,
+      points: [],
+      centroid: {
+        xi: 0,
+        eta: 0,
+        zeta: 0,
+        sigma: [-1e8, 0, 0, 0, 0, 0],
+        vonMises: 1e8,
+        equivalentPlasticStrain: 0,
+        plastic: false,
+      },
+    },
+  ]
+  const table = buildSolidStressTable(
+    { document: sampleDocument(), run, stale: false },
+    undefined,
+  )
+  const cellsOf = (id) => table.rows.find((row) => row.id === id).cells.map((cell) => cell.text)
+  assert.deepEqual(cellsOf('恒载:201').slice(0, 6), [
+    '恒载',
+    '#201',
+    'hex8_j2',
+    '2.35e8',
+    '0.002',
+    '塑性',
+  ])
+  assert.deepEqual(cellsOf('恒载:202').slice(3, 6), ['1e8', '0', '弹性'])
+})
