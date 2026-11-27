@@ -1867,6 +1867,22 @@ function surfaceCornerCountOf(member) {
 }
 
 /**
+ * 本次分析是否走几何非线性（纯板 / 纯膜据此显示共旋单元类型）。
+ *
+ * **以工况类型为准**：派生按 `loadCases[].type` 选单元（nonlinear-static /
+ * arc-length → 共旋版）。`analysisConfig.type` 是旧字段，可能缺省 / 与工况
+ * 不一致；只作兜底，不能反过来盖过工况。
+ */
+function analysisIsNonlinear(view) {
+  const cases = Array.isArray(view?.document?.loadCases) ? view.document.loadCases : []
+  if (cases.some((loadCase) => loadCase?.type === 'nonlinear-static' || loadCase?.type === 'arc-length')) {
+    return true
+  }
+  const type = view?.document?.analysisConfig?.type
+  return type === 'nonlinear-static' || type === 'arc-length'
+}
+
+/**
  * 面行为编辑块的数据（纯函数）：只有单选的**面**才有。
  *
  * 锁定态也返回（渲染层禁用并给可操作原因），与释放 / 细分段数同一语义：
@@ -2797,8 +2813,7 @@ export function buildProperties(view) {
     // 什么"直接写在属性里：用户改行为 / 改分析类型后能当场看到结果，而不是等
     // 求解报错。倾斜面不改变类型（线性版 / 共旋版都支持任意平面）。
     if (member?.kind === 'surface') {
-      const type = view?.document?.analysisConfig?.type
-      const nonlinear = type === 'nonlinear-static' || type === 'arc-length'
+      const nonlinear = analysisIsNonlinear(view)
       let elementType
       switch (memberSurfaceBehaviorOf(member)) {
         case 'none':
