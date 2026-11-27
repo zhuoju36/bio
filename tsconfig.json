@@ -35,6 +35,9 @@
       "path": "packages/bio-draft"
     },
     {
+      "path": "packages/bio-solid"
+    },
+    {
       "path": "packages/bio-struct-from-draft"
     },
     {

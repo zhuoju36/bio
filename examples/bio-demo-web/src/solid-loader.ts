@@ -1,0 +1,430 @@
+/**
+ * `opencascade.js@1.1.1` 的 Node 装载器。
+ *
+ * ## 为什么需要这一层
+ *
+ * 包里的 `dist/opencascade.wasm.js` 同时有：
+ * - `export default opencascade;`（ESM 语法）
+ * - `__dirname` 分支与顶层 `run()`（CJS/浏览器脚本形态）
+ *
+ * Node 24 对这种"像 ESM 又像 CJS"的 `.js` 会报
+ * `ERR_AMBIGUOUS_MODULE_SYNTAX`。**不能改包源码**（node_modules 会被重装），
+ * 所以这里把 dist JS 复制成一个临时 `.cjs`，把唯一一行默认导出换成
+ * `module.exports = opencascade;`，再用 `createRequire` 加载。
+ *
+ * ## 为什么传 wasmBinary
+ *
+ * Node 下 `locateFile` 会走 `fetch`/`import.meta.url` 路径，容易在 worker 里
+ * 找不到文件。直接把 48–66 MB 的 wasm 读成 Buffer 传给 Emscripten 最稳；
+ * 代价是启动时多一次 66 MB 读盘（实测 ~50 ms，远小于 wasm 编译）。
+ *
+ * ## 文件系统
+ *
+ * 该构建的 Emscripten FS 是 MEMFS（**不是**宿主 FS）。OCCT 的 STEP/IGES/BREP
+ * 读写只认**相对路径**（带前导 `/` 的绝对路径在这个绑定里会写到奇怪的名字，
+ * 实测过），所以 `IO` 一律用唯一的相对文件名，并在 `finally` 里 unlink。
+ */
+
+import { createRequire } from 'node:module'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+import { solidError } from '@zhuoju36/bio-solid'
+
+/** embind 对象的最小公共面：所有句柄都能 delete。 */
+export interface OcctDeletable {
+  delete(): void
+}
+
+/** embind 枚举值（`TopAbs_ShapeEnum.TopAbs_FACE` → `{ value: 4 }`）。 */
+export interface OcctEnumValue {
+  readonly value: number
+}
+
+/** `TopoDS_Shape`。 */
+export interface OcctShape extends OcctDeletable {
+  IsNull(): boolean
+  ShapeType(): OcctEnumValue
+  Orientation_1(): OcctEnumValue
+  IsSame(other: OcctShape): boolean
+}
+
+/** `gp_Pnt`。 */
+export interface OcctPoint extends OcctDeletable {
+  X(): number
+  Y(): number
+  Z(): number
+  Transformed(trsf: OcctTrsf): OcctPoint
+}
+
+/** `gp_Vec`。 */
+export interface OcctVector extends OcctDeletable {
+  X(): number
+  Y(): number
+  Z(): number
+}
+
+/** `gp_Dir`。 */
+export interface OcctDirection extends OcctDeletable {
+  X(): number
+  Y(): number
+  Z(): number
+}
+
+/** `gp_Ax1`。 */
+export interface OcctAxis extends OcctDeletable {}
+
+/** `gp_Trsf`。 */
+export interface OcctTrsf extends OcctDeletable {
+  SetScaleFactor(factor: number): void
+  SetRotation_1(axis: OcctAxis, angle: number): void
+  SetTranslation_1(vector: OcctVector): void
+  SetTranslationPart(vector: OcctVector): void
+  Multiply(other: OcctTrsf): void
+  Form(): OcctEnumValue
+  Transforms_1(point: OcctPoint): OcctPoint
+}
+
+/** `GProp_GProps`。 */
+export interface OcctMassProps extends OcctDeletable {
+  Mass(): number
+  CentreOfMass(): OcctPoint
+  MatrixOfInertia(): { Value(row: number, column: number): number; delete(): void }
+}
+
+/** `Bnd_Box`。 */
+export interface OcctBounds extends OcctDeletable {
+  GetXmin(): number
+  GetXmax(): number
+  GetYmin(): number
+  GetYmax(): number
+  GetZmin(): number
+  GetZmax(): number
+}
+
+/** `Poly_Triangulation`。 */
+export interface OcctTriangulation extends OcctDeletable {
+  NbNodes(): number
+  NbTriangles(): number
+  Node(index: number): OcctPoint
+  Triangle(index: number): { Value(index: number): number; delete(): void }
+}
+
+/** `Handle_Poly_Triangulation`（`BRep_Tool.Triangulation` 的返回值）。 */
+export interface OcctTriangulationHandle extends OcctDeletable {
+  operator_bool(): boolean
+  IsNull(): boolean
+  get(): OcctTriangulation
+}
+
+/** `TopLoc_Location`。 */
+export interface OcctLocation extends OcctDeletable {
+  Transformation(): OcctTrsf
+}
+
+/** `TopExp_Explorer`。 */
+export interface OcctExplorer extends OcctDeletable {
+  More(): boolean
+  Current(): OcctShape
+  Next(): void
+}
+
+/** `BRepAdaptor_Curve`。 */
+export interface OcctCurve extends OcctDeletable {}
+
+/** `GCPnts_QuasiUniformDeflection`。 */
+export interface OcctDeflection extends OcctDeletable {
+  IsDone(): boolean
+  NbPoints(): number
+  Value(index: number): OcctPoint
+}
+
+/** `IntCurvesFace_ShapeIntersector`。 */
+export interface OcctIntersector extends OcctDeletable {
+  Load(shape: OcctShape, tolerance: number): void
+  Perform_1(line: OcctLine, first: number, last: number): void
+  PerformNearest(line: OcctLine, first: number, last: number): void
+  IsDone(): boolean
+  NbPnt(): number
+  SortResult(): void
+  Face(index: number): OcctShape
+  Pnt(index: number): OcctPoint
+  WParameter(index: number): number
+}
+
+/** `gp_Lin`。 */
+export interface OcctLine extends OcctDeletable {}
+
+/** `STEPControl_Writer` / `IGESControl_Writer` 的公共面。 */
+export interface OcctWriter extends OcctDeletable {
+  Transfer(shape: OcctShape, mode: OcctEnumValue, asIs: boolean): OcctEnumValue
+  Write(name: string): OcctEnumValue
+}
+
+/** `STEPControl_Reader` / `IGESControl_Reader` 的公共面。 */
+export interface OcctReader extends OcctDeletable {
+  ReadFile(name: string): OcctEnumValue
+  TransferRoots(): number
+  OneShape(): OcctShape
+}
+
+/** `IGESControl_Writer`（文件名写出是 `Write_2`，`Write_1` 是未绑定的 ostream）。 */
+export interface OcctIgesWriter extends OcctDeletable {
+  AddShape(shape: OcctShape): boolean
+  Write_2(name: string, ascii: boolean): boolean
+}
+
+/** `BRepCheck_Analyzer`。 */
+export interface OcctAnalyzer extends OcctDeletable {
+  IsValid_2(): boolean
+}
+
+/** `BRepMesh_IncrementalMesh`。 */
+export interface OcctMesher extends OcctDeletable {}
+
+/** `BRep_Builder`。 */
+export interface OcctBuilder extends OcctDeletable {}
+
+/** `Handle_Message_ProgressIndicator`（空句柄即可，OCCT 允许）。 */
+export interface OcctProgressHandle extends OcctDeletable {}
+
+/** Emscripten FS 的 MEMFS 子集。 */
+export interface OcctFs {
+  writeFile(name: string, data: Uint8Array): void
+  readFile(name: string): Uint8Array
+  unlink(name: string): void
+}
+
+/** 构造器（embind 重载已由后缀区分；参数类型在各调用点断言）。 */
+export type OcctConstructor<T> = new (...args: unknown[]) => T
+
+/** 实际用到的 OCCT API。只声明用到的那部分，避免把整个 embind 面搬进来。 */
+export interface OcctModule {
+  readonly HEAPU8: Uint8Array
+  readonly FS: OcctFs
+
+  readonly BRepPrimAPI_MakeBox_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+  readonly BRepPrimAPI_MakeCylinder_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+  readonly BRepPrimAPI_MakeCone_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+  readonly BRepPrimAPI_MakeSphere_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+
+  readonly BRepAlgoAPI_Fuse_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
+  readonly BRepAlgoAPI_Cut_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
+  readonly BRepAlgoAPI_Common_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
+
+  readonly BRepBuilderAPI_Transform_2: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+  readonly BRepMesh_IncrementalMesh_2: OcctConstructor<OcctMesher>
+  readonly TopExp_Explorer_2: OcctConstructor<OcctExplorer>
+  readonly TopLoc_Location_1: OcctConstructor<OcctLocation>
+  readonly GProp_GProps_1: OcctConstructor<OcctMassProps>
+  readonly Bnd_Box_1: OcctConstructor<OcctBounds>
+
+  readonly gp_Trsf_1: OcctConstructor<OcctTrsf>
+  readonly gp_Vec_4: OcctConstructor<OcctVector>
+  readonly gp_Pnt_3: OcctConstructor<OcctPoint>
+  readonly gp_Dir_4: OcctConstructor<OcctDirection>
+  readonly gp_Ax1_2: OcctConstructor<OcctAxis>
+  readonly gp_Lin_3: OcctConstructor<OcctLine>
+
+  readonly IntCurvesFace_ShapeIntersector: OcctConstructor<OcctIntersector>
+  readonly STEPControl_Writer_1: OcctConstructor<OcctWriter>
+  readonly STEPControl_Reader_1: OcctConstructor<OcctReader>
+  readonly IGESControl_Writer_1: OcctConstructor<OcctIgesWriter>
+  readonly IGESControl_Reader_1: OcctConstructor<OcctReader>
+  readonly BRep_Builder: OcctConstructor<OcctBuilder>
+  readonly Handle_Message_ProgressIndicator_1: OcctConstructor<OcctProgressHandle>
+  readonly BRepCheck_Analyzer: OcctConstructor<OcctAnalyzer>
+  readonly BRepAdaptor_Curve_2: OcctConstructor<OcctCurve>
+  readonly GCPnts_QuasiUniformDeflection_2: OcctConstructor<OcctDeflection>
+  readonly TopoDS_Shape: OcctConstructor<OcctShape>
+
+  readonly BRepGProp: {
+    VolumeProperties_1(
+      shape: OcctShape,
+      props: OcctMassProps,
+      onlyClosed: boolean,
+      skipShared: boolean,
+      useTriangulation: boolean,
+    ): void
+    SurfaceProperties_1(
+      shape: OcctShape,
+      props: OcctMassProps,
+      skipShared: boolean,
+      useTriangulation: boolean,
+    ): void
+  }
+  readonly BRepBndLib: {
+    Add(shape: OcctShape, bounds: OcctBounds, useTriangulation: boolean): void
+  }
+  readonly BRep_Tool: {
+    Triangulation(face: OcctShape, location: OcctLocation): OcctTriangulationHandle
+  }
+  readonly BRepTools: {
+    Write_2(shape: OcctShape, name: string, progress: OcctProgressHandle): boolean
+    Read_2(
+      shape: OcctShape,
+      name: string,
+      builder: OcctBuilder,
+      progress: OcctProgressHandle,
+    ): boolean
+  }
+  readonly TopoDS: {
+    Face_1(shape: OcctShape): OcctShape
+    Edge_1(shape: OcctShape): OcctShape
+  }
+  readonly TopAbs_ShapeEnum: {
+    TopAbs_FACE: OcctEnumValue
+    TopAbs_EDGE: OcctEnumValue
+    TopAbs_SHAPE: OcctEnumValue
+  }
+  readonly STEPControl_StepModelType: {
+    STEPControl_AsIs: OcctEnumValue
+  }
+}
+
+/** 加载结果：模块 + 溯源数字。 */
+export interface OcctLoadResult {
+  readonly oc: OcctModule
+  /** 例如 `opencascade.js@1.1.1`。 */
+  readonly version: string
+  /** wasm 文件字节数。 */
+  readonly wasmBytes: number
+  /** 从读文件到模块 ready 的墙钟毫秒。 */
+  readonly loadMs: number
+  readonly wasmPath: string
+  readonly wrapperPath: string
+}
+
+/** 安装/构建指引：能力缺失时原样给用户看，不要只说"内核不可用"。 */
+export const OCCT_INSTALL_HINT =
+  '需要 examples/bio-demo-web 安装 opencascade.js@1.1.1（pnpm install），' +
+  '并保证 dist/opencascade.wasm.wasm 存在；或用 BIO_SOLID_OCCT_DIR 指向自定义构建的 dist 目录。'
+
+/** 把 dist 的 ESM 尾巴换成 CJS 导出；失败时明确报"不是预期的 1.1.1 构建"。 */
+function toCommonJs(source: string, wasmJsPath: string): string {
+  const marker = /export\s+default\s+opencascade\s*;?\s*$/
+  if (!marker.test(source)) {
+    throw solidError(
+      'solid-kernel-unavailable',
+      `opencascade.wasm.js 不是预期形态（末尾缺少 export default）：${wasmJsPath}。${OCCT_INSTALL_HINT}`,
+    )
+  }
+  return source.replace(marker, 'module.exports = opencascade;\n')
+}
+
+/** 解析 opencascade.js 的 dist 目录：环境变量优先，其次从包解析。 */
+function resolveDistDir(): { distDir: string; packageJsonPath: string } {
+  const override = process.env.BIO_SOLID_OCCT_DIR
+  if (override !== undefined && override.length > 0) {
+    return { distDir: override, packageJsonPath: join(dirname(override), 'package.json') }
+  }
+  const require = createRequire(import.meta.url)
+  let packageJsonPath: string
+  try {
+    packageJsonPath = require.resolve('opencascade.js/package.json')
+  } catch {
+    throw solidError('solid-kernel-unavailable', `找不到 opencascade.js。${OCCT_INSTALL_HINT}`)
+  }
+  return { distDir: join(dirname(packageJsonPath), 'dist'), packageJsonPath }
+}
+
+function readPackageVersion(packageJsonPath: string): string {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
+    if (parsed !== null && typeof parsed === 'object') {
+      const version = (parsed as { version?: unknown }).version
+      if (typeof version === 'string' && version.length > 0) return version
+    }
+  } catch {
+    // 版本读不到不是致命错误；仍可加载，只是溯源写 unknown。
+  }
+  return 'unknown'
+}
+
+/**
+ * 加载 OCCT wasm 模块。
+ *
+ * 同步读 66 MB 文件会阻塞 worker 事件循环约 50 ms，但 worker 只服务内核请求，
+ * 可接受；放到异步反而会让"启动超时"的因果链更难读。
+ */
+export async function loadOcct(): Promise<OcctLoadResult> {
+  const started = performance.now()
+  const { distDir, packageJsonPath } = resolveDistDir()
+  const wasmJsPath = join(distDir, 'opencascade.wasm.js')
+  const wasmPath = join(distDir, 'opencascade.wasm.wasm')
+  if (!existsSync(wasmJsPath) || !existsSync(wasmPath)) {
+    throw solidError(
+      'solid-kernel-unavailable',
+      `opencascade.js dist 不完整（缺 ${!existsSync(wasmJsPath) ? 'opencascade.wasm.js' : 'opencascade.wasm.wasm'}）：${distDir}。${OCCT_INSTALL_HINT}`,
+    )
+  }
+
+  const version = `opencascade.js@${readPackageVersion(packageJsonPath)}`
+  const wasmBytes = statSync(wasmPath).size
+  const source = readFileSync(wasmJsPath, 'utf8')
+  const commonJs = toCommonJs(source, wasmJsPath)
+
+  // 临时 CJS 包装：放在系统临时目录，不写仓库；多 worker 共用同一份时
+  // 用 pid 后缀写再 rename，避免读到写了一半的文件。
+  const wrapperDir = join(tmpdir(), 'bio-solid-occt')
+  mkdirSync(wrapperDir, { recursive: true })
+  const wrapperPath = join(wrapperDir, `${version.replace(/[^a-zA-Z0-9._-]/g, '-')}.cjs`)
+  const needsWrite =
+    !existsSync(wrapperPath) || statSync(wrapperPath).size !== Buffer.byteLength(commonJs, 'utf8')
+  if (needsWrite) {
+    const temporary = `${wrapperPath}.${process.pid}.tmp`
+    writeFileSync(temporary, commonJs, 'utf8')
+    // rename 在同一文件系统内是原子的；两个 worker 同时写同一个目标也安全。
+    const { renameSync } = createRequire(import.meta.url)('node:fs') as {
+      renameSync(from: string, to: string): void
+    }
+    renameSync(temporary, wrapperPath)
+  }
+
+  const require = createRequire(import.meta.url)
+  let factory: unknown
+  try {
+    factory = require(wrapperPath)
+  } catch (error) {
+    throw solidError(
+      'solid-kernel-unavailable',
+      `opencascade.js CJS 包装加载失败：${error instanceof Error ? error.message : String(error)}。${OCCT_INSTALL_HINT}`,
+    )
+  }
+  if (typeof factory !== 'function') {
+    throw solidError(
+      'solid-kernel-unavailable',
+      `opencascade.js 包装没有导出构造函数（${typeof factory}）：${wrapperPath}`,
+    )
+  }
+
+  const wasmBinary = readFileSync(wasmPath)
+  let oc: OcctModule
+  try {
+    const created: unknown = await new (factory as OcctConstructor<Promise<OcctModule>>)({
+      wasmBinary,
+    })
+    oc = created as OcctModule
+  } catch (error) {
+    throw solidError(
+      'solid-kernel-unavailable',
+      `opencascade.js 初始化失败：${error instanceof Error ? error.message : String(error)}。${OCCT_INSTALL_HINT}`,
+    )
+  }
+  if (oc.HEAPU8 === undefined || typeof oc.FS?.writeFile !== 'function') {
+    throw solidError(
+      'solid-kernel-unavailable',
+      'opencascade.js 初始化结果缺少 HEAPU8/FS，加载方式可能已变化。',
+    )
+  }
+
+  return {
+    oc,
+    version,
+    wasmBytes,
+    loadMs: performance.now() - started,
+    wasmPath,
+    wrapperPath,
+  }
+}
