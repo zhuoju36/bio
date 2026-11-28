@@ -116,6 +116,8 @@ function makeActions(calls, overrides = {}) {
     newDocument: action('newDocument'),
     import3dm: action('import3dm'),
     export3dm: action('export3dm'),
+    scriptDialog: action('scriptDialog'),
+    aiToolsDialog: action('aiToolsDialog'),
     ...overrides,
   }
 }
@@ -144,7 +146,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，二十六个命令的 id/标题/顺序固定（P183 加 3dm 交换）', () => {
+test('命令表：建模页「几何」组，二十八个命令的 id/标题/顺序固定（P185 加脚本/AI）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -181,13 +183,15 @@ test('命令表：建模页「几何」组，二十六个命令的 id/标题/顺
       ['cad3d.geo.new', '新建', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.import-3dm', '导入 3dm…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.export-3dm', '导出 3dm…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.script', '运行脚本…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.ai-tools', 'AI 工具…', 'model', 'cad3d-geo', '几何'],
     ],
   )
   assert.deepEqual(
     commands.map((command) => command.order),
     [
       10, 20, 30, 40, 50, 60, 70, 71, 72, 73, 74, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120,
-      130, 140, 150, 160, 170,
+      130, 140, 150, 160, 170, 175, 180,
     ],
   )
   assert.ok(
