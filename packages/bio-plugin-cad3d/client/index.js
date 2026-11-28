@@ -75,10 +75,12 @@ import {
   openMovePointDialog,
   openPointDialog,
   openRevolveSurfaceDialog,
+  openSectionDialog,
   openTransformDialog,
   parseCoordinate,
 } from './geo-dialogs.js'
 import {
+  collectBounds,
   currentLayer,
   formatArea,
   formatVolume,
@@ -89,11 +91,25 @@ import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
+import {
+  displayModeLabel,
+  formatDisplayState,
+  nextDisplayMode,
+  normalizeDisplayMode,
+} from './geo-display.js'
+import {
+  createSectionState,
+  formatSectionState,
+  sectionOffsetLimits,
+  sectionPlaneFromCPlane,
+} from './geo-section.js'
 import { invertSelection, selectableObjectIds } from './geo-select.js'
 import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
+import { createGeoViewCommands } from './geo-view-commands.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
+import { formatZebraState } from './geo-zebra.js'
 import { createSolidSession } from './session.js'
 import {
   buildCopyPayload,
@@ -524,6 +540,21 @@ export default {
     /** 「工作平面：…」状态项句柄（只读展示）。 */
     let cplaneStatusHandle = null
 
+    /**
+     * 显示分析（M7）：剖切 / 斑马线 / 显示模式。
+     *
+     * 三者都是**纯客户端显示状态**，不进 `/api/geo`，也不因文档/内核变化重置；
+     * 视口重挂时由 `onViewChange` 重新灌进新覆盖层，因此状态保存在这里而不是
+     * overlay 内部。新对象继承当前状态靠覆盖层在创建材质时读取这三份值。
+     */
+    let sectionState = createSectionState()
+    let zebraEnabled = false
+    let displayMode = 'shaded'
+    /** 三个状态栏句柄：命令/对话框改状态后主动 update。 */
+    let sectionStatusHandle = null
+    let zebraStatusHandle = null
+    let displayStatusHandle = null
+
     const pickController = createGeoPickController({
       session: geoSession,
       notify,
@@ -558,12 +589,96 @@ export default {
       const normalized = normalizeCPlane(plane)
       activeCPlane = normalized
       geoOverlay?.setCPlane?.(normalized)
+      // 剖切面来自工作平面：切平面时同一次动作里把切口也移到新平面上，
+      // 否则状态栏说 Front、裁切却还停在旧朝向（两处口径漂移）。
+      if (sectionState.enabled) {
+        applySectionState({
+          ...sectionPlaneFromCPlane(normalized, sectionState.offset, sectionState.flipped),
+          enabled: true,
+        })
+      }
       cplaneStatusHandle?.update?.()
       api.refreshRibbon?.()
       return {
         ok: true,
         cplane: { ...normalized, label: cplaneLabel(normalized) },
       }
+    }
+
+    /* ── 显示分析（M7）：剖切 / 斑马线 / 显示模式 ─────────────── */
+
+    /**
+     * 应用剖切状态：一份状态同时落三处——几何覆盖层材质、视口 B-rep 材质、
+     * 状态栏。关闭时传 `enabled:false`，两边都会清掉 clippingPlanes。
+     */
+    function applySectionState(next) {
+      sectionState = next
+      geoOverlay?.setSection?.(next)
+      view?.setClippingPlanes?.(
+        next.enabled === true
+          ? [{ normal: [...next.normal], constant: next.constant }]
+          : [],
+      )
+      sectionStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return sectionState
+    }
+
+    /**
+     * 对话框值 → 剖切状态。剖切面始终由**当前工作平面**推导；关闭时保留
+     * offset/flip，用户再次打开能接着上次参数改。
+     */
+    function applySectionValues(values) {
+      const offset = Number.isFinite(values?.offset) ? values.offset : 0
+      const next = {
+        ...sectionPlaneFromCPlane(activeCPlane, offset, values?.flip === true),
+        enabled: values?.enabled === true,
+      }
+      applySectionState(next)
+      return { ok: true, section: next, enabled: next.enabled, offset: next.offset }
+    }
+
+    /** 切换显示模式（未知值按着色）；落到几何覆盖层与视口 B-rep 材质。 */
+    function setDisplayMode(mode) {
+      displayMode = normalizeDisplayMode(mode)
+      geoOverlay?.setDisplayMode?.(displayMode)
+      view?.setDisplayMode?.(displayMode)
+      displayStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return displayMode
+    }
+
+    /** 显示模式命令：着色 → 线框 → 半透明 → 着色。 */
+    function cycleDisplayMode() {
+      const next = setDisplayMode(nextDisplayMode(displayMode))
+      notify(`显示模式：${displayModeLabel(next)}。`, 'info')
+      return { ok: true, mode: next }
+    }
+
+    /** 开关斑马线分析；只影响面/曲面/网格材质。 */
+    function setZebraEnabled(enabled) {
+      zebraEnabled = enabled === true
+      geoOverlay?.setZebra?.(zebraEnabled)
+      zebraStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return zebraEnabled
+    }
+
+    function toggleZebra() {
+      const next = setZebraEnabled(!zebraEnabled)
+      notify(`斑马线分析已${next ? '开启' : '关闭'}。`, 'info')
+      return { ok: true, enabled: next }
+    }
+
+    /** 剖切对话框的入口动作：带上当前状态与“切得到模型”的 offset 参考范围。 */
+    function openSectionDialogAction() {
+      const limits = sectionOffsetLimits(collectBounds(geoSession.getState().document))
+      return openSectionDialog(api, {
+        section: sectionState,
+        cplaneLabel: cplaneLabel(activeCPlane),
+        limits,
+        apply: applySectionValues,
+      })
     }
 
     /** 切到预设平面（命令入口）；成功提示与状态项更新都在这里统一做。 */
@@ -585,6 +700,20 @@ export default {
       // 重置 = 回到默认 World XY（与 Rhino 的「重设工作平面」同一语义）。
       reset: () => setCPlanePreset('world'),
     }
+
+    /** 显示分析命令的动作（M7）：对话框/开关/循环，全部落到上面的状态函数。 */
+    const viewActions = {
+      sectionDialog: () => openSectionDialogAction(),
+      toggleZebra: () => toggleZebra(),
+      cycleDisplay: () => cycleDisplayMode(),
+    }
+    const viewCommands = createGeoViewCommands({
+      getDisplayMode: () => displayMode,
+      isZebraEnabled: () => zebraEnabled,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: viewActions,
+    })
 
     /**
      * 图层命令/面板共用的动作。目标层 = 面板选中的层，其次当前层：
@@ -808,6 +937,16 @@ export default {
             }
           },
         })
+        // M7 显示分析：视口重挂时把三份显示状态灌进新覆盖层/视口，重建不丢。
+        geoOverlay.setSection?.(sectionState)
+        geoOverlay.setDisplayMode?.(displayMode)
+        geoOverlay.setZebra?.(zebraEnabled)
+        next.setClippingPlanes?.(
+          sectionState.enabled === true
+            ? [{ normal: [...sectionState.normal], constant: sectionState.constant }]
+            : [],
+        )
+        next.setDisplayMode?.(displayMode)
         // 命令行浮层挂在视口 root 上（视口重挂时重新接上，不重建 DOM）。
         commandLine?.attach?.(next.domElement?.parentElement ?? null)
       },
@@ -1685,6 +1824,7 @@ export default {
       ...solidCommands,
       ...geoCommands,
       ...cplaneCommands,
+      ...viewCommands,
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
@@ -1944,6 +2084,46 @@ export default {
       })
     }
 
+    /**
+     * 剖切 / 斑马线 / 显示模式状态项（M7 显示分析）。
+     *
+     * 三块都只读展示：切换入口是「显示分析」命令组（剖切走对话框）。状态变化
+     * 由 `applySectionState` / `setZebraEnabled` / `setDisplayMode` 主动 update，
+     * 不在状态栏里再复制一套交互。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      sectionStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.view-section',
+        commandId: 'cad3d.view.section',
+        text: () => formatSectionState(sectionState),
+        title: () =>
+          sectionState.enabled
+            ? `剖切开：工作平面 ${cplaneLabel(activeCPlane)}，offset ${sectionState.offset.toFixed(2)} m${sectionState.flipped ? '，已翻转' : ''}（点击「剖切…」修改）`
+            : '剖切关（点击「剖切…」启用）',
+        tone: () => (sectionState.enabled ? 'ok' : 'muted'),
+        order: 66,
+        enabled: () => true,
+      })
+      zebraStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.view-zebra',
+        commandId: 'cad3d.view.zebra',
+        text: () => formatZebraState(zebraEnabled),
+        title: () => '斑马线分析：在面/曲面/网格上按世界法向显示黑白条纹（点击命令切换）',
+        tone: () => (zebraEnabled ? 'ok' : 'muted'),
+        order: 67,
+        enabled: () => true,
+      })
+      displayStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.view-display',
+        commandId: 'cad3d.view.display',
+        text: () => formatDisplayState(displayMode),
+        title: () => '显示模式：点击循环 着色 → 线框 → 半透明 → 着色',
+        tone: () => 'muted',
+        order: 68,
+        enabled: () => true,
+      })
+    }
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -1991,6 +2171,8 @@ export default {
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
      *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
      *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
+     *  - `viewState()` / `setSection(values)` / `setDisplayMode(mode)` / `toggleZebra()`
+     *    剖切、斑马线、显示模式状态与切换（M7 显示分析）；
      *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7）；
      *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图。
      */
@@ -2057,6 +2239,24 @@ export default {
       }),
       setCPlane: (plane) => applyCPlane(plane),
       cplanePreset: (name) => setCPlanePreset(name),
+      // M7 显示分析：验收脚本读三份状态（含覆盖层/视口材质计数），也可直接驱动。
+      viewState: () => ({
+        cplane: cplaneLabel(activeCPlane),
+        section: { ...sectionState, text: formatSectionState(sectionState) },
+        zebra: { enabled: zebraEnabled, text: formatZebraState(zebraEnabled) },
+        display: { mode: displayMode, text: formatDisplayState(displayMode) },
+        overlay: {
+          section: geoOverlay?.sectionInfo?.() ?? null,
+          zebra: geoOverlay?.zebraInfo?.() ?? null,
+          display: geoOverlay?.displayInfo?.() ?? null,
+        },
+        clipping: view?.clippingInfo?.() ?? null,
+      }),
+      setSection: (values) => applySectionValues(values ?? {}),
+      setDisplayMode: (mode) => setDisplayMode(mode),
+      cycleDisplay: () => cycleDisplayMode(),
+      setZebra: (enabled) => setZebraEnabled(enabled === true),
+      toggleZebra: () => toggleZebra(),
       commandLine: {
         open: () => commandLine?.open?.() ?? false,
         close: () => commandLine?.close?.() ?? false,
@@ -2110,6 +2310,9 @@ export default {
       selectionStatusHandle?.dispose?.()
       snapStatusHandle?.dispose?.()
       cplaneStatusHandle?.dispose?.()
+      sectionStatusHandle?.dispose?.()
+      zebraStatusHandle?.dispose?.()
+      displayStatusHandle?.dispose?.()
       geoSession.release()
       snapSettings.release()
       session.release()
