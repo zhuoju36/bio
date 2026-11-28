@@ -1,0 +1,648 @@
+/**
+ * `/api/mesh/*` 的请求处理层：**纯函数 + `MeshKernel`**，不碰 request / response。
+ *
+ * 与 `src/geo-brep-api.ts` / `src/geo-surface-api.ts` 同一定位：HTTP 帧只是传输细节，
+ * 真正会出错的决策是"这份网格能不能进内核"、"内核错误该映射成几"。放在可单测的
+ * 函数里，`server.ts` 只做 cad3d 门禁、懒加载单例与读 body / 写帧。
+ *
+ * 路由（M5a；所有产网格的操作都返回**新** `meshId`，源网格保留）：
+ *
+ * | 方法 + 路径 | 内核调用 |
+ * |---|---|
+ * | `POST /api/mesh` | `createMesh`（base64 或 positions/indices 数组） |
+ * | `POST /api/mesh/boolean` | `boolean(op, a, b)`（`a`/`b` 是 meshId） |
+ * | `POST /api/mesh/simplify` | `simplify(meshId, options)` |
+ * | `POST /api/mesh/repair` | `repair(meshId)` |
+ * | `POST /api/mesh/measure` | `measure(meshId)` |
+ * | `POST /api/mesh/export` | `exportMesh(meshId, format)` → base64 |
+ * | `POST /api/mesh/import` | `importMesh(format, bytes)` |
+ * | `POST /api/mesh/read` | `readMesh(meshId)`（M5b UI 渲染用） |
+ * | `POST /api/mesh/dispose` | `disposeMesh(meshId)` |
+ *
+ * 校验分工：
+ *
+ *  1. **请求形状**（body 不是对象、缺 `meshId`、网格三件套缺一、未知 `op`/`format`）
+ *     由本模块判，错误族统一是 `mesh-*`；内核不存在 mesh 报 `mesh-not-found`（404）；
+ *  2. **结构合法性**只用 `bio-mesh` 的纯函数与内核的同一套校验器：
+ *     `buildMeshData` 判长度/索引/有限数，`kernel.createMesh` 再过一遍
+ *     `validateMeshData`——不存在"HTTP 一套、内核一套"的口径漂移；
+ *  3. **内核错误**原样保留 `mesh-*` code，状态码只由 `bio-mesh` 的 `httpStatusOf`
+ *     决定。`mesh-unavailable`（wasm 装载失败，503）与 `mesh-too-large`（413）是
+ *     **HTTP 边界**才有的两个码，不在内核契约里：前者是部署/装载问题，后者是传输
+ *     上限（与 P176 的 `GEO_MESH_MAX_BYTES` 同一个 16 MB）。
+ *
+ * 单网格上限：positions + indices + normals 解码后合计 ≤ 16 MB（与 P176 文档层一致）。
+ * base64 先按字符数估解码后字节，超限不再解码；数组输入按 `length × 4` 计。
+ *
+ * wasm 装载：内核由调用方注入（`server.ts` 传 `createManifoldMeshKernel` 的懒加载
+ * 单例，测试传假内核 / 已装载的真内核）。装载失败不缓存，修好部署后下一次请求可重试。
+ */
+
+import { decodeBase64, encodeBase64 } from '@zhuoju36/bio-solid'
+import {
+  MESH_BOOLEAN_OPS,
+  MESH_FORMATS,
+  buildMeshData,
+  errorFromUnknown,
+  httpStatusOf,
+  messageOf,
+} from '@zhuoju36/bio-mesh'
+import type {
+  MeshBooleanOp,
+  MeshData,
+  MeshFormat,
+  MeshKernel,
+  MeshKernelError,
+  SimplifyOptions,
+} from '@zhuoju36/bio-mesh'
+import { GEO_MESH_MAX_BYTES, decodeMeshBase64 } from '@zhuoju36/bio-geo'
+
+import { meshToJson } from './geo-shape-api.ts'
+import type { GeoShapeApiResponse } from './geo-shape-api.ts'
+
+/**
+ * 一次路由判定的结果：`server.ts` 只把它写进 `json(response, status, body)`。
+ *
+ * 直接复用 shape 路由的响应类型：所有内核路由的信封相同
+ * （`{status, body}` 里放 `{ok:true,...}` / `{ok:false,error}`）。
+ */
+export type MeshApiResponse = GeoShapeApiResponse
+
+/** 本路由的路径前缀（`server.ts` 与路由判定共用，避免两处字符串漂移）。 */
+export const MESH_PATH = '/api/mesh'
+
+/** 网格路由的动作（与内核方法一一对应；`export` / `import` 是 URL 段，不是标识符）。 */
+export type MeshAction =
+  | 'create'
+  | 'boolean'
+  | 'simplify'
+  | 'repair'
+  | 'measure'
+  | 'export'
+  | 'import'
+  | 'read'
+  | 'dispose'
+
+/**
+ * 懒加载单例：第一次网格请求才装载 wasm。
+ *
+ * 装载失败**不缓存**：缺包/缺 wasm 是部署问题，修好后重新请求即可；缓存失败会让
+ * 运维必须重启进程。成功后所有请求共享同一个内核（网格 id 才有意义）。
+ */
+export interface MeshKernelProvider {
+  get(): Promise<MeshKernel>
+}
+
+/** 把"创建内核"的函数包成懒加载单例（`server.ts` 传真实工厂；测试可传假内核）。 */
+export function createLazyMeshKernel(load: () => Promise<MeshKernel>): MeshKernelProvider {
+  let pending: Promise<MeshKernel> | undefined
+  return {
+    get(): Promise<MeshKernel> {
+      if (pending === undefined) {
+        const attempt = load().catch((error: unknown) => {
+          // 只清掉自己这一次的失败，避免把随后一次成功装载的 promise 覆盖掉。
+          if (pending === attempt) pending = undefined
+          throw error
+        })
+        pending = attempt
+      }
+      return pending
+    },
+  }
+}
+
+/**
+ * 网格服务：一个实例 = 一个内核会话。
+ *
+ * 内核由 {@link MeshKernelProvider} 提供，服务本身不缓存 mesh id：网格生命周期归
+ * 内核（`disposeMesh`），HTTP 层再存一份会在内核重建后失配。
+ */
+export interface MeshService {
+  create(body: unknown): Promise<MeshApiResponse>
+  boolean(body: unknown): Promise<MeshApiResponse>
+  simplify(body: unknown): Promise<MeshApiResponse>
+  repair(body: unknown): Promise<MeshApiResponse>
+  measure(body: unknown): Promise<MeshApiResponse>
+  exportMesh(body: unknown): Promise<MeshApiResponse>
+  importMesh(body: unknown): Promise<MeshApiResponse>
+  read(body: unknown): Promise<MeshApiResponse>
+  dispose(body: unknown): Promise<MeshApiResponse>
+}
+
+type Parsed<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly response: MeshApiResponse }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function badRequest(message: string, field?: string): MeshApiResponse {
+  const error: MeshKernelError = {
+    code: 'mesh-invalid-parameter',
+    message,
+    ...(field === undefined ? {} : { field }),
+  }
+  return { status: 400, body: { ok: false, error } }
+}
+
+function success(extra: Record<string, unknown>): MeshApiResponse {
+  return { status: 200, body: { ok: true, ...extra } }
+}
+
+/**
+ * 内核错误 → HTTP 帧。
+ *
+ * 非契约异常（wasm 之外的裸 `Error`、字符串）统一收敛成 `mesh-operation-failed`
+ * （422）：请求本身合法，失败在服务端。
+ */
+function kernelFailure(error: unknown): MeshApiResponse {
+  const failure = errorFromUnknown(error, 'mesh-operation-failed', '网格操作失败')
+  return { status: httpStatusOf(failure.code), body: { ok: false, error: failure } }
+}
+
+/** 16 MB 上限（解码后字节）→ 413。HTTP 边界码，不在 `MESH_ERROR_CODES` 里。 */
+function tooLarge(bytes: number): MeshApiResponse {
+  return {
+    status: 413,
+    body: {
+      ok: false,
+      error: {
+        code: 'mesh-too-large',
+        message:
+          `网格解码后 ${bytes} 字节超过单网格上限 ${GEO_MESH_MAX_BYTES} 字节` +
+          '（positions + indices + normals；请减面或拆成多个网格）。',
+      },
+    },
+  }
+}
+
+/**
+ * 内核不可用 → 503。
+ *
+ * 只用于 {@link MeshKernelProvider.get} 失败（wasm 装载失败/缺包）；内核方法自己抛的
+ * 错误仍走 {@link kernelFailure}——不能把"请求坏了"伪装成"部署坏了"。
+ */
+function unavailable(error: unknown): MeshApiResponse {
+  const detail = errorFromUnknown(error, 'mesh-operation-failed', '网格内核不可用').message
+  return {
+    status: 503,
+    body: {
+      ok: false,
+      error: { code: 'mesh-unavailable', message: `网格内核不可用：${detail}` },
+    },
+  }
+}
+
+/**
+ * 网格三件套 → `MeshData`。
+ *
+ * 两种输入形态二选一：base64（浏览器/文档）或普通数字数组（脚本/测试）。
+ * 同时给两种会报 400 而不是静默取一种——否则调用方无法知道哪份数据被忽略了。
+ */
+function parseMeshInput(body: Record<string, unknown>): Parsed<MeshData> {
+  const hasBase64 =
+    body['positionsBase64'] !== undefined ||
+    body['indicesBase64'] !== undefined ||
+    body['normalsBase64'] !== undefined
+  const hasArrays =
+    body['positions'] !== undefined ||
+    body['indices'] !== undefined ||
+    body['normals'] !== undefined
+  if (hasBase64 && hasArrays) {
+    return {
+      ok: false,
+      response: badRequest(
+        '网格只接受一种形态：positionsBase64 / indicesBase64（可带 normalsBase64），' +
+          '或 positions / indices / normals 数字数组',
+        'positionsBase64',
+      ),
+    }
+  }
+  if (hasBase64) return parseBase64Mesh(body)
+  if (hasArrays) return parseArrayMesh(body)
+  return {
+    ok: false,
+    response: badRequest(
+      '缺少网格数据：positionsBase64 + indicesBase64，或 positions + indices 数字数组',
+      'positionsBase64',
+    ),
+  }
+}
+
+/**
+ * base64 字符数 → 解码后字节的上界（`n × 3 / 4`）。
+ *
+ * 只用于**解码前**的 413 判断：非法 padding 等细节由 `decodeMeshBase64` 判。上取整
+ * 多算 3 字节无所谓——真正的上限在解码后再按 `byteLength` 精确判一次。
+ */
+function approximateDecodedBytes(parts: readonly (string | undefined)[]): number {
+  let total = 0
+  for (const part of parts) {
+    if (part === undefined) continue
+    total += Math.ceil((part.length * 3) / 4)
+  }
+  return total
+}
+
+function parseBase64Mesh(body: Record<string, unknown>): Parsed<MeshData> {
+  const positionsBase64 = body['positionsBase64']
+  if (typeof positionsBase64 !== 'string') {
+    return {
+      ok: false,
+      response: badRequest('缺少 positionsBase64（Float32Array 小端字节的 base64）', 'positionsBase64'),
+    }
+  }
+  const indicesBase64 = body['indicesBase64']
+  if (typeof indicesBase64 !== 'string') {
+    return {
+      ok: false,
+      response: badRequest('缺少 indicesBase64（Uint32Array 小端字节的 base64）', 'indicesBase64'),
+    }
+  }
+  const normalsBase64 = body['normalsBase64']
+  if (normalsBase64 !== undefined && typeof normalsBase64 !== 'string') {
+    return {
+      ok: false,
+      response: badRequest('normalsBase64 必须是 base64 字符串', 'normalsBase64'),
+    }
+  }
+  const approximate = approximateDecodedBytes([positionsBase64, indicesBase64, normalsBase64])
+  if (approximate > GEO_MESH_MAX_BYTES) return { ok: false, response: tooLarge(approximate) }
+
+  const decoded =
+    normalsBase64 === undefined
+      ? decodeMeshBase64(positionsBase64, indicesBase64)
+      : decodeMeshBase64(positionsBase64, indicesBase64, normalsBase64)
+  if (decoded === undefined) {
+    return {
+      ok: false,
+      response: badRequest(
+        'positionsBase64 / indicesBase64 / normalsBase64 不是合法 base64，' +
+          '或解码后字节长度不是 4 的倍数',
+        'positionsBase64',
+      ),
+    }
+  }
+  const totalBytes =
+    decoded.positions.byteLength +
+    decoded.indices.byteLength +
+    (decoded.normals?.byteLength ?? 0)
+  if (totalBytes > GEO_MESH_MAX_BYTES) return { ok: false, response: tooLarge(totalBytes) }
+
+  try {
+    const base = buildMeshData(decoded.positions, decoded.indices)
+    if (decoded.normals === undefined) return { ok: true, value: base }
+    if (decoded.normals.length !== decoded.positions.length) {
+      return {
+        ok: false,
+        response: badRequest(
+          `normals 长度 ${decoded.normals.length} ≠ positions 长度 ${decoded.positions.length}`,
+          'normalsBase64',
+        ),
+      }
+    }
+    return { ok: true, value: { ...base, normals: decoded.normals } }
+  } catch (error) {
+    // buildMeshData 以 `mesh-invalid-parameter` 拒绝（长度/越界/非有限数），映射 400。
+    return { ok: false, response: kernelFailure(error) }
+  }
+}
+
+function isNumberArray(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'number')
+}
+
+function parseArrayMesh(body: Record<string, unknown>): Parsed<MeshData> {
+  const positions = body['positions']
+  if (!isNumberArray(positions)) {
+    return {
+      ok: false,
+      response: badRequest('positions 必须是数字数组（每 3 个数一个顶点，单位米）', 'positions'),
+    }
+  }
+  const indices = body['indices']
+  if (!isNumberArray(indices)) {
+    return {
+      ok: false,
+      response: badRequest('indices 必须是数字数组（每 3 个数一个三角形）', 'indices'),
+    }
+  }
+  const normals = body['normals']
+  if (normals !== undefined && !isNumberArray(normals)) {
+    return {
+      ok: false,
+      response: badRequest('normals 必须是数字数组', 'normals'),
+    }
+  }
+  const bytes =
+    positions.length * 4 + indices.length * 4 + (normals === undefined ? 0 : normals.length * 4)
+  if (bytes > GEO_MESH_MAX_BYTES) return { ok: false, response: tooLarge(bytes) }
+  if (normals !== undefined && normals.length !== positions.length) {
+    return {
+      ok: false,
+      response: badRequest(
+        `normals 长度 ${normals.length} ≠ positions 长度 ${positions.length}`,
+        'normals',
+      ),
+    }
+  }
+  try {
+    const base = buildMeshData(positions, indices)
+    return {
+      ok: true,
+      value: normals === undefined ? base : { ...base, normals: Float32Array.from(normals) },
+    }
+  } catch (error) {
+    return { ok: false, response: kernelFailure(error) }
+  }
+}
+
+/** `meshId`：非空字符串。存在性由内核查（不存在报 `mesh-not-found` → 404）。 */
+function parseMeshId(body: Record<string, unknown>, field = 'meshId'): Parsed<string> {
+  const value = body[field]
+  if (typeof value !== 'string' || value.length === 0) {
+    return {
+      ok: false,
+      response: badRequest(`缺少 ${field}（网格是非空字符串 id，例如 mesh-0）`, field),
+    }
+  }
+  return { ok: true, value }
+}
+
+/** 布尔运算：先按白名单收窄，未知 op 回 400（而不是让内核做一次无意义调用）。 */
+function parseBooleanOp(body: Record<string, unknown>): Parsed<MeshBooleanOp> {
+  const value = body['op']
+  if (typeof value !== 'string' || !(MESH_BOOLEAN_OPS as readonly string[]).includes(value)) {
+    return {
+      ok: false,
+      response: badRequest(
+        `op 必须是 ${MESH_BOOLEAN_OPS.join(' / ')} 之一（实际是 ${String(value)}）`,
+        'op',
+      ),
+    }
+  }
+  // 断言安全的理由：上面已按 MESH_BOOLEAN_OPS 白名单收窄。
+  return { ok: true, value: value as MeshBooleanOp }
+}
+
+/** 交换格式：先按白名单收窄，未知格式回 400 `mesh-unsupported-format`。 */
+function parseFormat(body: Record<string, unknown>): Parsed<MeshFormat> {
+  const value = body['format']
+  if (typeof value !== 'string' || !(MESH_FORMATS as readonly string[]).includes(value)) {
+    return {
+      ok: false,
+      response: {
+        status: 400,
+        body: {
+          ok: false,
+          error: {
+            code: 'mesh-unsupported-format',
+            message: `不支持的网格格式：${String(value)}；可选 ${MESH_FORMATS.join(' / ')}`,
+            field: 'format',
+          },
+        },
+      },
+    }
+  }
+  // 断言安全的理由：上面已按 MESH_FORMATS 白名单收窄。
+  return { ok: true, value: value as MeshFormat }
+}
+
+/**
+ * 减面参数：`targetRatio` / `targetError` 只做**类型**检查，范围交给内核
+ * （`(0,1]` / 非负有限数由 `ManifoldMeshKernel.simplify` 判，HTTP 层不抄）。
+ *
+ * 两个都不给时补 `targetRatio=0.5`：HTTP 契约把两个参数都标成可选，最常见的用法
+ * 就是"减半"；内核要求至少一个，缺省值放在边界层比让调用方背下来更友好。
+ */
+function parseSimplifyOptions(body: Record<string, unknown>): Parsed<SimplifyOptions> {
+  const options: { targetRatio?: number; targetError?: number } = {}
+  const ratio = body['targetRatio']
+  if (ratio !== undefined) {
+    if (typeof ratio !== 'number' || !Number.isFinite(ratio)) {
+      return { ok: false, response: badRequest('targetRatio 必须是有限数', 'targetRatio') }
+    }
+    options.targetRatio = ratio
+  }
+  const error = body['targetError']
+  if (error !== undefined) {
+    if (typeof error !== 'number' || !Number.isFinite(error)) {
+      return { ok: false, response: badRequest('targetError 必须是有限数', 'targetError') }
+    }
+    options.targetError = error
+  }
+  if (options.targetRatio === undefined && options.targetError === undefined) {
+    options.targetRatio = 0.5
+  }
+  return { ok: true, value: options }
+}
+
+/** base64 → 字节；坏 base64 在网格族里回 400 `mesh-invalid-parameter`。 */
+function decodeBytes(value: unknown, field: string): Parsed<Uint8Array> {
+  if (typeof value !== 'string' || value.length === 0) {
+    return { ok: false, response: badRequest(`缺少 ${field}（原始文件字节的 base64）`, field) }
+  }
+  // 先按字符数估解码后大小，避免为超大请求先分配字节。
+  if (Math.ceil((value.length * 3) / 4) > GEO_MESH_MAX_BYTES) {
+    return { ok: false, response: tooLarge(Math.ceil((value.length * 3) / 4)) }
+  }
+  try {
+    // `bio-solid` 的严格解码会以 `solid-*` 抛错；网格路由对外必须统一成 `mesh-*`
+    // 族（否则客户端按 code 分流会把"网格字节坏了"当成实体内核错误），所以在
+    // 这里转成 400 `mesh-invalid-parameter`，message 保留解码器原文。
+    return { ok: true, value: decodeBase64(value, field) }
+  } catch (error) {
+    return { ok: false, response: badRequest(`${field} 不是合法 base64：${messageOf(error)}`, field) }
+  }
+}
+
+/**
+ * 构造网格服务。
+ *
+ * `provider` 决定 wasm 何时装载：HTTP 层只在**校验通过之后**才 `get()`，所以坏请求
+ * 永远不会触发 66 MB / wasm 的启动。
+ */
+export function createMeshService(provider: MeshKernelProvider): MeshService {
+  async function withKernel(
+    run: (kernel: MeshKernel) => Promise<MeshApiResponse>,
+  ): Promise<MeshApiResponse> {
+    let kernel: MeshKernel
+    try {
+      kernel = await provider.get()
+    } catch (error) {
+      return unavailable(error)
+    }
+    try {
+      return await run(kernel)
+    } catch (error) {
+      return kernelFailure(error)
+    }
+  }
+
+  async function create(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const parsed = parseMeshInput(body)
+    if (!parsed.ok) return parsed.response
+    const mesh = parsed.value
+    return withKernel(async (kernel) => success({ info: await kernel.createMesh(mesh) }))
+  }
+
+  async function boolean(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const op = parseBooleanOp(body)
+    if (!op.ok) return op.response
+    const a = parseMeshId(body, 'a')
+    if (!a.ok) return a.response
+    const b = parseMeshId(body, 'b')
+    if (!b.ok) return b.response
+    const meshOp = op.value
+    return withKernel(async (kernel) =>
+      success({ info: await kernel.boolean(meshOp, a.value, b.value) }),
+    )
+  }
+
+  async function simplify(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const options = parseSimplifyOptions(body)
+    if (!options.ok) return options.response
+    const target = options.value
+    return withKernel(async (kernel) => success({ info: await kernel.simplify(meshId.value, target) }))
+  }
+
+  async function repair(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    return withKernel(async (kernel) => success({ result: await kernel.repair(meshId.value) }))
+  }
+
+  async function measure(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    return withKernel(async (kernel) => success({ measure: await kernel.measure(meshId.value) }))
+  }
+
+  async function exportMesh(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    const format = parseFormat(body)
+    if (!format.ok) return format.response
+    return withKernel(async (kernel) => {
+      const result = await kernel.exportMesh(meshId.value, format.value)
+      return success({ filename: result.filename, bytesBase64: encodeBase64(result.bytes) })
+    })
+  }
+
+  async function importMesh(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const format = parseFormat(body)
+    if (!format.ok) return format.response
+    const bytes = decodeBytes(body['bytesBase64'], 'bytesBase64')
+    if (!bytes.ok) return bytes.response
+    return withKernel(async (kernel) => success({ info: await kernel.importMesh(format.value, bytes.value) }))
+  }
+
+  async function read(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    return withKernel(async (kernel) => success({ mesh: meshToJson(await kernel.readMesh(meshId.value)) }))
+  }
+
+  async function dispose(body: unknown): Promise<MeshApiResponse> {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const meshId = parseMeshId(body)
+    if (!meshId.ok) return meshId.response
+    return withKernel(async (kernel) => success({ disposed: await kernel.disposeMesh(meshId.value) }))
+  }
+
+  return { create, boolean, simplify, repair, measure, exportMesh, importMesh, read, dispose }
+}
+
+/** 未知路径/操作/方法：统一 404 `mesh-unknown-route`。 */
+function unknownRoute(message: string): MeshApiResponse {
+  return {
+    status: 404,
+    body: { ok: false, error: { code: 'mesh-unknown-route', message } },
+  }
+}
+
+/** 路由判定结果：动作交给 `dispatchMeshAction`，响应直接写帧。 */
+export type MeshRoute =
+  | { readonly kind: 'action'; readonly action: MeshAction }
+  | { readonly kind: 'response'; readonly response: MeshApiResponse }
+
+const ROUTES: readonly MeshAction[] = [
+  'boolean',
+  'simplify',
+  'repair',
+  'measure',
+  'export',
+  'import',
+  'read',
+  'dispose',
+]
+
+const ROUTES_HINT =
+  '只提供 POST /api/mesh、/boolean、/simplify、/repair、/measure、/export、/import、/read、/dispose'
+
+/** 判定 `POST /api/mesh[...]`；非 POST 与未知子路径都回 404。 */
+export function resolveMeshRoute(method: string, pathname: string): MeshRoute {
+  if (method !== 'POST') {
+    return {
+      kind: 'response',
+      response: unknownRoute(`接口不存在：${method} ${pathname}。网格路由${ROUTES_HINT}。`),
+    }
+  }
+  if (pathname === MESH_PATH) return { kind: 'action', action: 'create' }
+  if (pathname.startsWith(`${MESH_PATH}/`)) {
+    const action = pathname.slice(`${MESH_PATH}/`.length)
+    // `ROUTES` 是动作白名单；includes 对 unknown 的收窄靠 as（下方注释）。
+    if ((ROUTES as readonly string[]).includes(action)) {
+      return { kind: 'action', action: action as MeshAction }
+    }
+    return {
+      kind: 'response',
+      response: unknownRoute(`未知的网格操作：${action}。${ROUTES_HINT}。`),
+    }
+  }
+  return {
+    kind: 'response',
+    response: unknownRoute(`接口不存在：${method} ${pathname}。网格路由${ROUTES_HINT}。`),
+  }
+}
+
+/** action 名 → service 方法（与 `resolveMeshRoute` 双保险，直接调用 dispatch 也回 404）。 */
+export async function dispatchMeshAction(
+  service: MeshService,
+  action: string,
+  body: unknown,
+): Promise<MeshApiResponse> {
+  switch (action) {
+    case 'create':
+      return service.create(body)
+    case 'boolean':
+      return service.boolean(body)
+    case 'simplify':
+      return service.simplify(body)
+    case 'repair':
+      return service.repair(body)
+    case 'measure':
+      return service.measure(body)
+    case 'export':
+      return service.exportMesh(body)
+    case 'import':
+      return service.importMesh(body)
+    case 'read':
+      return service.read(body)
+    case 'dispose':
+      return service.dispose(body)
+    default:
+      return unknownRoute(`未知的网格操作：${action}。${ROUTES_HINT}。`)
+  }
+}

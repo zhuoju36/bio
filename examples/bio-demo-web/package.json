@@ -12,6 +12,8 @@
     "@zhuoju36/bio-geo-model": "workspace:*",
     "@zhuoju36/bio-host": "workspace:*",
     "@zhuoju36/bio-i18n": "workspace:*",
+    "@zhuoju36/bio-mesh": "workspace:*",
+    "@zhuoju36/bio-mesh-manifold": "workspace:*",
     "@zhuoju36/bio-plugin-ai": "workspace:*",
     "@zhuoju36/bio-plugin-cad": "workspace:*",
     "@zhuoju36/bio-plugin-cad3d": "workspace:*",
