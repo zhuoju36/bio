@@ -9,6 +9,8 @@ export type {
   GeoLayerId,
   GeoLineDef,
   GeoLoftSurfaceDef,
+  GeoMeshDef,
+  GeoMeshInput,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -28,7 +30,7 @@ export type {
   Vec3,
 } from './types.ts'
 
-export { isSurfaceKind } from './types.ts'
+export { GEO_MESH_MAX_BYTES, isSurfaceKind } from './types.ts'
 
 export { GEO_ISSUE_CODES, hasGeoErrors, validateArchDocument } from './validation.ts'
 export type { GeoIssue, GeoIssueCode } from './validation.ts'
@@ -48,15 +50,21 @@ export {
   circleCenter,
   curveBounds,
   curveLength,
+  decodeMeshBase64,
+  decodeMeshDef,
   documentBounds,
   effectiveGeoStyle,
   ellipseParams,
+  encodeMesh,
   findGeoObject,
   findLayer,
   isObjectLocked,
   isObjectVisible,
   layerObjectCount,
   lineEndpoints,
+  meshBounds,
+  meshStats,
+  meshVolume,
   nextGeoObjectId,
   nextLayerId,
   objectLayer,
@@ -79,10 +87,12 @@ export {
 } from './query.ts'
 export type {
   EffectiveGeoStyle,
+  EncodedMesh,
   GeoArcGeometry,
   GeoCurveBaseSpec,
   GeoCurveChainResolution,
   GeoCurveChainStep,
   GeoEllipseParams,
+  GeoMeshStats,
   ResolvedGeoSurfaceSpec,
 } from './query.ts'
