@@ -51,8 +51,19 @@ export { GEO_SHAPE_KINDS, parseGeoShapeSpec } from './geo-shape.ts'
 export type { GeoShapeSpecParseResult } from './geo-shape.ts'
 export { GEO_SURFACE_KINDS, parseGeoSurfaceSpec } from './geo-surface.ts'
 export type { GeoSurfaceSpecParseResult } from './geo-surface.ts'
-export { GEO_BREP_KINDS, parseGeoBrepOp } from './geo-brep.ts'
-export type { GeoBrepOpParseResult } from './geo-brep.ts'
+export {
+  GEO_BREP_KINDS,
+  parseGeoBrepOp,
+  parseGeoBrepSew,
+  parseGeoBrepTrim,
+} from './geo-brep.ts'
+export type {
+  GeoBrepOpParseResult,
+  GeoBrepSewParseResult,
+  GeoBrepSewSpec,
+  GeoBrepTrimParseResult,
+  GeoBrepTrimSpec,
+} from './geo-brep.ts'
 export {
   GEO_CURVE_KINDS,
   SPLINE_MAX_FIT_POINTS,
