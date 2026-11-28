@@ -15,9 +15,12 @@ import { test } from 'node:test'
 
 import {
   createGeoCommands,
+  createGeoLayerCommands,
   createGeoPickController,
   geoPointCount,
   selectedObject,
+  selectedObjectIds,
+  targetLayer,
 } from '../geo-commands.js'
 
 function makeDocument(pointCount) {
@@ -540,4 +543,226 @@ test('拾取控制器：只接受点对象，Esc 取消不提交', () => {
   assert.equal(controller.isActive(), false)
   assert.ok(messages.some((message) => message.includes('已取消')))
   controller.dispose()
+})
+
+
+/* ─────────────────────── P171 图层命令 ─────────────────────── */
+
+/** v2 文档：ly-1 当前层（pt-1 可见点）、ly-2 墙体（pt-2 锁定层上的点）。 */
+function layerDocument(overrides = {}) {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '墙体', color: '#FF8800', visible: true, locked: false, order: 1 },
+      { id: 'ly-3', name: '锁定层', visible: true, locked: true, order: 2 },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 2, curve: 0, surface: 0, layer: 3 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-3', point: [2, 0, 0] },
+    ],
+    ...overrides,
+  }
+}
+
+function makeLayerActions(calls, overrides = {}) {
+  const action = (name, result = { ok: true }) => async () => {
+    calls.push(name)
+    return result
+  }
+  return {
+    newLayer: action('newLayer'),
+    renameLayer: action('renameLayer'),
+    colorLayer: action('colorLayer'),
+    deleteLayer: action('deleteLayer'),
+    setCurrentLayer: action('setCurrentLayer'),
+    assignLayer: action('assignLayer'),
+    ...overrides,
+  }
+}
+
+function layerHarness(overrides = {}) {
+  const notified = []
+  const refreshed = []
+  const calls = []
+  const document = overrides.document ?? layerDocument()
+  let state = {
+    document,
+    history: { canUndo: false, canRedo: false, depth: 0 },
+    selectedId: null,
+    selectedIds: [],
+    selectedLayerId: null,
+    loaded: true,
+    busy: false,
+    status: 'ready',
+    lastError: null,
+    objectCount: document.objects.length,
+    ...overrides,
+  }
+  const commands = createGeoLayerCommands({
+    getState: () => state,
+    notify: (message, kind) => notified.push({ message, kind }),
+    refreshRibbon: () => refreshed.push(1),
+    actions: makeLayerActions(calls, overrides.actions),
+  })
+  return {
+    commands,
+    calls,
+    notified,
+    refreshed,
+    setState: (next) => {
+      state = { ...state, ...next }
+    },
+    byId: (id) => commands.find((command) => command.id === id),
+  }
+}
+
+test('图层命令表：建模页「图层」组，六个命令的 id/标题/顺序固定', () => {
+  const { commands } = layerHarness()
+  assert.deepEqual(
+    commands.map((command) => [
+      command.id,
+      command.title,
+      command.tab,
+      command.group,
+      command.groupLabel,
+    ]),
+    [
+      ['cad3d.geo.layer-new', '新建图层…', 'model', 'cad3d-geo-layer', '图层'],
+      ['cad3d.geo.layer-rename', '重命名图层…', 'model', 'cad3d-geo-layer', '图层'],
+      ['cad3d.geo.layer-color', '图层颜色…', 'model', 'cad3d-geo-layer', '图层'],
+      ['cad3d.geo.layer-delete', '删除图层…', 'model', 'cad3d-geo-layer', '图层'],
+      ['cad3d.geo.layer-current', '设为当前图层', 'model', 'cad3d-geo-layer', '图层'],
+      ['cad3d.geo.assign-layer', '移到图层…', 'model', 'cad3d-geo-layer', '图层'],
+    ],
+  )
+  assert.deepEqual(
+    commands.map((command) => command.order),
+    [200, 210, 220, 230, 240, 250],
+  )
+  assert.ok(
+    commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
+  )
+})
+
+test('图层命令：未加载 / 忙时全部禁用，原因可读', () => {
+  const notLoaded = layerHarness({ loaded: false, document: null })
+  for (const command of notLoaded.commands) {
+    assert.equal(command.enabled(), false, command.id)
+    assert.match(command.disabledReason(), /尚未加载/, command.id)
+  }
+  const busy = layerHarness({ busy: true })
+  for (const command of busy.commands) {
+    assert.equal(command.enabled(), false, command.id)
+    assert.match(command.disabledReason(), /正在执行几何操作/, command.id)
+  }
+})
+
+test('目标层：选中层优先，其次当前层；删除/切换命令按文档状态禁用', () => {
+  const { byId, setState } = layerHarness()
+  assert.equal(
+    targetLayer({ document: layerDocument(), selectedLayerId: null, loaded: true }).id,
+    'ly-1',
+  )
+  setState({ selectedLayerId: 'ly-2' })
+  assert.equal(
+    targetLayer({ document: layerDocument(), selectedLayerId: 'ly-2', loaded: true }).id,
+    'ly-2',
+  )
+
+  // 两层且目标层是当前层：不能删；切层命令也禁用（已经是当前层）。
+  assert.equal(byId('cad3d.geo.layer-delete').enabled(), true)
+  assert.equal(byId('cad3d.geo.layer-delete').disabledReason(), '')
+  assert.equal(byId('cad3d.geo.layer-current').enabled(), true)
+
+  setState({ selectedLayerId: null })
+  assert.equal(byId('cad3d.geo.layer-delete').enabled(), false)
+  assert.match(byId('cad3d.geo.layer-delete').disabledReason(), /不能删除当前图层/)
+  assert.equal(byId('cad3d.geo.layer-current').enabled(), false)
+  assert.match(byId('cad3d.geo.layer-current').disabledReason(), /已经是当前图层/)
+})
+
+test('最后一层：删除命令禁用并说明原因', () => {
+  const single = layerDocument({
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    objects: [],
+  })
+  const { byId } = layerHarness({ document: single, objectCount: 0 })
+  assert.equal(byId('cad3d.geo.layer-delete').enabled(), false)
+  assert.match(byId('cad3d.geo.layer-delete').disabledReason(), /只有一个图层/)
+  assert.equal(byId('cad3d.geo.layer-rename').enabled(), true, '仍可重命名最后一层')
+})
+
+test('重命名/改色：没有图层信息时禁用并提示先选层', () => {
+  const legacy = { document: makeDocument(1), objectCount: 1 }
+  const { byId } = layerHarness(legacy)
+  for (const id of ['cad3d.geo.layer-rename', 'cad3d.geo.layer-color']) {
+    assert.equal(byId(id).enabled(), false, id)
+    assert.match(byId(id).disabledReason(), /先在图层面板选择一个图层/, id)
+  }
+  assert.equal(byId('cad3d.geo.layer-new').enabled(), true, '新建层不依赖已有图层')
+})
+
+test('移到图层：只要有选中对象就可用，支持多选', () => {
+  const { byId, setState } = layerHarness()
+  assert.equal(byId('cad3d.geo.assign-layer').enabled(), false)
+  assert.match(byId('cad3d.geo.assign-layer').disabledReason(), /先选择要移层的几何对象/)
+
+  setState({ selectedId: 'pt-1', selectedIds: ['pt-1'] })
+  assert.equal(byId('cad3d.geo.assign-layer').enabled(), true)
+
+  setState({ selectedId: 'pt-1', selectedIds: ['pt-1', 'pt-2'] })
+  assert.equal(byId('cad3d.geo.assign-layer').enabled(), true)
+  assert.deepEqual(selectedObjectIds({ selectedId: 'pt-1', selectedIds: ['pt-1', 'pt-2'] }), [
+    'pt-1',
+    'pt-2',
+  ])
+  assert.deepEqual(selectedObjectIds({ selectedId: 'pt-1' }), ['pt-1'])
+  assert.deepEqual(selectedObjectIds({ selectedId: null }), [])
+})
+
+test('执行与失败：调用对应动作、失败原文 notify、总是刷新功能区', async () => {
+  const { byId, calls, notified, refreshed } = layerHarness({
+    actions: {
+      deleteLayer: async () => {
+        calls.push('deleteLayer')
+        return { ok: false, message: '图层 ly-1 是当前图层，不能删除；请先切换到其它图层' }
+      },
+    },
+  })
+  await byId('cad3d.geo.layer-new').run()
+  await byId('cad3d.geo.layer-delete').run()
+  assert.deepEqual(calls, ['newLayer', 'deleteLayer'])
+  assert.equal(notified.length, 1)
+  assert.match(notified[0].message, /当前图层，不能删除/)
+  assert.equal(notified[0].kind, 'error')
+  assert.ok(refreshed.length >= 2, '无论成败都刷新功能区')
+})
+
+test('锁定层：点数量不计入、移动/删除命令禁用并给出锁定原因', () => {
+  const state = {
+    document: layerDocument(),
+    selectedId: 'pt-2',
+    selectedIds: ['pt-2'],
+    loaded: true,
+    busy: false,
+    history: { canUndo: false, canRedo: false, depth: 0 },
+  }
+  assert.equal(geoPointCount(state), 1, '锁定层的 pt-2 不可点选')
+  const commands = createGeoCommands({
+    getState: () => state,
+    notify: () => {},
+    actions: makeActions([]),
+  })
+  const byId = (id) => commands.find((command) => command.id === id)
+  assert.equal(byId('cad3d.geo.move').enabled(), false)
+  assert.match(byId('cad3d.geo.move').disabledReason(), /锁定图层/)
+  assert.equal(byId('cad3d.geo.delete').enabled(), false)
+  assert.match(byId('cad3d.geo.delete').disabledReason(), /锁定图层/)
 })

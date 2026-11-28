@@ -19,7 +19,7 @@
  *    静默忽略，避免"双击结束"先弹一条重复点错误。
  */
 
-import { GEO_KIND_LABELS } from './geo-model.js'
+import { GEO_KIND_LABELS, currentLayer, effectiveGeoStyle, findLayer, layersOf } from './geo-model.js'
 
 /** 拾取模式 → 中文名（点数不足时拼进同一句话）。 */
 const MODE_LABELS = Object.freeze({
@@ -56,6 +56,16 @@ const ICONS = {
   save: svg('<path d="M5 3h11l3 3v15H5V3z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/>'),
   open: svg('<path d="M3 7h7l2 2h9v11H3V7z"/><path d="M3 12h18"/>'),
   new: svg('<path d="M6 3h8l4 4v14H6V3z"/><path d="M14 3v4h4M12 11v6M9 14h6"/>'),
+  layer:
+    svg('<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>'),
+  rename:
+    svg('<path d="M4 20h4l10-10-4-4L4 16v4z"/><path d="M13 6l4 4"/>'),
+  palette:
+    svg('<path d="M12 3a9 9 0 1 0 0 18c1.4 0 2-1 2-2 0-1.3-1-1.6-1-2.6 0-.8.7-1.4 1.6-1.4H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="15" cy="7.5" r="1"/>'),
+  current:
+    svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>'),
+  assign:
+    svg('<path d="M3 7h7l2 2h9v10H3V7z"/><path d="M3 12h18"/><path d="M12 4v8M9 9l3 3 3-3"/>'),
 }
 
 const POINT_COUNT_NEEDED = Object.freeze({
@@ -74,9 +84,12 @@ function pointObjects(state) {
   return objects.filter((object) => object?.kind === 'point')
 }
 
-/** 当前文档里的点数量（命令可用性与拾取提示共用）。 */
+/** 当前文档里**可点选**的点数量（隐藏/锁定层的点不参与，命令可用性与拾取提示共用）。 */
 export function geoPointCount(state) {
-  return pointObjects(state).length
+  return pointObjects(state).filter((object) => {
+    const style = effectiveGeoStyle(state?.document, object)
+    return style.visible && !style.locked
+  }).length
 }
 
 /** 当前选中的对象定义；没有选择/对象不存在时 undefined。 */
@@ -88,9 +101,49 @@ export function selectedObject(state) {
   return objects.find((object) => object?.id === id)
 }
 
-/** 当前选中的是否是一个点对象（「移动点」命令的启用条件）。 */
+/** 当前全部选中的对象 id（多选；旧快照没有 selectedIds 时退回单选的 selectedId）。 */
+export function selectedObjectIds(state) {
+  if (Array.isArray(state?.selectedIds) && state.selectedIds.length > 0) {
+    return state.selectedIds.filter((id) => typeof id === 'string' && id !== '')
+  }
+  const id = state?.selectedId
+  return typeof id === 'string' && id !== '' ? [id] : []
+}
+
+/** 对象是否可编辑：ByLayer 可见且未锁定（锁定层/对象不允许移动/删除）。 */
+export function isEditableObject(state, object) {
+  if (object === undefined || object === null) return false
+  const style = effectiveGeoStyle(state?.document, object)
+  return style.visible && !style.locked
+}
+
+/** 当前选中的是否是一个可编辑点对象（「移动点」命令的启用条件）。 */
 function hasSelectedPoint(state) {
-  return selectedObject(state)?.kind === 'point'
+  const object = selectedObject(state)
+  return object?.kind === 'point' && isEditableObject(state, object)
+}
+
+/** 当前选中的对象是否可编辑（「删除」命令的启用条件）。 */
+function hasEditableSelection(state) {
+  const id = state?.selectedId
+  if (typeof id !== 'string' || id === '') return false
+  const object = selectedObject(state)
+  // 快照里有 id 但对象数组缺失（旧测试桩/半加载态）时按“有选择”处理：
+  // 真正的合法性由服务端写闸门兜底，命令层不在这里制造第二种判定。
+  if (object === undefined) return true
+  return isEditableObject(state, object)
+}
+
+/**
+ * 图层命令的目标层：优先图层面板里选中的层，其次文档当前层。
+ * P171 的两条入口共用这一条规则，命令的 disabledReason 也据此解释“为什么点不了”。
+ */
+export function targetLayer(state) {
+  if (state?.loaded !== true) return undefined
+  const document = state?.document
+  const selected = findLayer(document, state?.selectedLayerId)
+  if (selected !== undefined) return selected
+  return currentLayer(document)
 }
 
 function baseStateReason(state) {
@@ -218,12 +271,18 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     }),
     command('cad3d.geo.move', '移动点…', 90, 'move', () => actions.movePoint(), {
       extraEnabled: (state) => hasSelectedPoint(state),
-      extraReason: () => '先选中一个点对象。',
+      extraReason: (state) =>
+        selectedObject(state) !== undefined && !isEditableObject(state, selectedObject(state))
+          ? '选中的对象在锁定图层上，不能编辑。'
+          : '先选中一个点对象。',
       hint: '输入移动后的绝对坐标（m）；引用它的对象自动跟随',
     }),
     command('cad3d.geo.delete', '删除', 100, 'delete', () => actions.deleteSelected(), {
-      extraEnabled: (state) => typeof state?.selectedId === 'string' && state.selectedId !== '',
-      extraReason: () => '先选择一个几何对象。',
+      extraEnabled: (state) => hasEditableSelection(state),
+      extraReason: (state) =>
+        selectedObject(state) !== undefined && !isEditableObject(state, selectedObject(state))
+          ? '选中的对象在锁定图层上，不能编辑。'
+          : '先选择一个几何对象。',
       hint: '删除当前选择；被引用时先删引用者',
     }),
     command('cad3d.geo.undo', '撤销', 110, 'undo', () => actions.undo(), {
@@ -243,6 +302,139 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     command('cad3d.geo.new', '新建', 150, 'new', () => actions.newDocument(), {
       hint: '新建空几何文档（清空撤销历史）',
     }),
+  ]
+}
+
+/**
+ * 构造**图层命令表**（建模页「图层」组，P171）。
+ *
+ * 与几何命令分开是因为两者关注点不同：几何命令看“点够不够/选中谁”，
+ * 图层命令看“目标层是谁、这一层能不能删/切”。分开后既有的 15 条几何命令
+ * 契约（id/顺序/组）保持不变，验收脚本和旧测试都不用改。
+ *
+ * 目标层 = 图层面板里选中的层，缺省用文档当前层。
+ *
+ * @param {object} options
+ * @param {() => object} options.getState 几何会话快照
+ * @param {(message:string, kind?:string)=>void} options.notify
+ * @param {() => void} [options.refreshRibbon]
+ * @param {{
+ *   newLayer: () => Promise<object>|object,
+ *   renameLayer: () => Promise<object>|object,
+ *   colorLayer: () => Promise<object>|object,
+ *   deleteLayer: () => Promise<object>|object,
+ *   setCurrentLayer: () => Promise<object>|object,
+ *   assignLayer: () => Promise<object>|object,
+ * }} options.actions
+ */
+export function createGeoLayerCommands({ getState, notify, refreshRibbon, actions }) {
+  const report = typeof notify === 'function' ? notify : () => {}
+  const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
+
+  async function run(action) {
+    try {
+      const result = await action()
+      if (result !== null && typeof result === 'object' && result.ok === false) {
+        report(
+          typeof result.message === 'string' && result.message !== ''
+            ? result.message
+            : '图层操作失败。',
+          'error',
+        )
+      }
+    } catch (error) {
+      report(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      refresh()
+    }
+  }
+
+  function command(id, title, order, icon, action, options = {}) {
+    return {
+      id,
+      title,
+      tab: 'model',
+      group: 'cad3d-geo-layer',
+      groupLabel: '图层',
+      order,
+      size: options.size ?? 'small',
+      icon: ICONS[icon],
+      enabled: () => {
+        const state = getState()
+        if (state?.busy === true || state?.loaded !== true) return false
+        return options.extraEnabled === undefined ? true : options.extraEnabled(state)
+      },
+      disabledReason: () => {
+        const state = getState()
+        const reason = baseStateReason(state)
+        if (reason !== '') return reason
+        if (options.extraEnabled !== undefined && options.extraEnabled(state) === false) {
+          return options.extraReason === undefined ? '' : options.extraReason(state)
+        }
+        return ''
+      },
+      run: () => run(action),
+    }
+  }
+
+  const needsTarget = (state) => targetLayer(state) !== undefined
+  const targetReason = () => '先在图层面板选择一个图层。'
+
+  return [
+    command('cad3d.geo.layer-new', '新建图层…', 200, 'layer', () => actions.newLayer(), {
+      hint: '输入名称与颜色（#RRGGBB，留空继承主题）新建图层',
+    }),
+    command('cad3d.geo.layer-rename', '重命名图层…', 210, 'rename', () => actions.renameLayer(), {
+      extraEnabled: needsTarget,
+      extraReason: targetReason,
+      hint: '重命名选中图层或当前图层',
+    }),
+    command('cad3d.geo.layer-color', '图层颜色…', 220, 'palette', () => actions.colorLayer(), {
+      extraEnabled: needsTarget,
+      extraReason: targetReason,
+      hint: '修改选中图层或当前图层的颜色（#RRGGBB）',
+    }),
+    command('cad3d.geo.layer-delete', '删除图层…', 230, 'delete', () => actions.deleteLayer(), {
+      extraEnabled: (state) => {
+        const target = targetLayer(state)
+        if (target === undefined) return false
+        if (layersOf(state?.document).length <= 1) return false
+        return target.id !== state?.document?.currentLayerId
+      },
+      extraReason: (state) => {
+        if (!needsTarget(state)) return targetReason()
+        if (layersOf(state?.document).length <= 1) return '文档只有一个图层，不能删除。'
+        return '不能删除当前图层；请先切换到其它图层。'
+      },
+      hint: '删除图层；层上有对象时服务端会列出 objectIds 并提示先用 moveTo 迁移',
+    }),
+    command(
+      'cad3d.geo.layer-current',
+      '设为当前图层',
+      240,
+      'current',
+      () => actions.setCurrentLayer(),
+      {
+        extraEnabled: (state) => {
+          const target = targetLayer(state)
+          return target !== undefined && target.id !== state?.document?.currentLayerId
+        },
+        extraReason: () => '已经是当前图层。',
+        hint: '新建对象一律进入当前图层',
+      },
+    ),
+    command(
+      'cad3d.geo.assign-layer',
+      '移到图层…',
+      250,
+      'assign',
+      () => actions.assignLayer(),
+      {
+        extraEnabled: (state) => selectedObjectIds(state).length > 0,
+        extraReason: () => '先选择要移层的几何对象。',
+        hint: '把选中对象（支持多选）移到目标图层',
+      },
+    ),
   ]
 }
 
@@ -472,6 +664,13 @@ export function createGeoPickController({
    * @param {{id:string, kind:string}|null} hit
    */
   function handlePick(hit) {
+    // 锁定层对象画得出来但点不中：视口把它作为 locked 命中交上来，这里只给提示，
+    // 不改选择，也不进入拾取流程。
+    if (hit !== null && hit !== undefined && hit.locked === true) {
+      const message = `对象 ${hit.id} 所在图层已锁定，无法选择。`
+      say(message, 'warn')
+      return { ok: false, locked: true, message }
+    }
     if (mode === null) {
       session.select(hit !== null && typeof hit?.id === 'string' ? hit.id : null)
       return { ok: true, selected: session.getSelectedId() }
