@@ -1,0 +1,62 @@
+# P183 真机冒烟（3dm 导入/导出 UI + HTTP / M6）
+
+- 端口 5250；数据 /tmp/p183-arch-data；工作区 /tmp/p183-arch-workspace
+- 3dm 源：bio-3dm wasm 生成（2 层 / 2 点 / 圆 / 椭圆）
+- 检查项：38/38 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3590408（端口 5250，数据 /tmp/p183-arch-data）
+SERVER(5250) bio 最小 UI 已启动: http://127.0.0.1:5250
+PASS 演示服务已启动且 /api/geo/state 可读：200
+夹具 /tmp/p183-fixture.3dm（8900 B），导出 warnings：无
+PASS bio-3dm 生成夹具 3dm 文件非空：8900 B
+PASS API 预置一个点，历史深度 1：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,"locked":false,"orde
+PASS 命令存在：cad3d.geo.import-3dm
+PASS 命令存在：cad3d.geo.export-3dm
+PASS 隐藏 3dm 文件框存在（data-role=cad3d-3dm-file）
+PASS 文件框 accept 含 .3dm
+PASS 导入后文档 4 个对象（2 点 + 圆 + 椭圆）：4
+PASS 导入后文档 2 个图层：2
+PASS 图层父子关系保留（ly-2 → ly-1）：[["ly-1",null],["ly-2","ly-1"]]
+PASS 导入替换后撤销历史清空（depth 0）：0
+PASS 导入后不能撤销回导入前文档
+PASS 导入前 API 预置的点未混入新文档（整体替换）
+PASS 导入 toast 报告对象/图层/单位：已导入 4 个对象 / 图层 2 / 单位 m。
+PASS 图层面板显示 2 行：["ly-1","ly-2"]
+PASS 图层名称为 结构/梁：结构,梁
+PASS 对象列表出现 pt-1
+PASS 对象列表出现 pt-2
+PASS 对象列表出现 cv-1
+PASS 对象列表出现 cv-2
+PASS 圆在视口里可见（可取到投影坐标）
+PASS 属性面板显示类型「圆」：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 图层 | 结构 | 可见 | 是 | 锁定 | 否 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 1.000 m | 长度 | 6.283 m
+PASS 属性面板显示图层「结构」：选中对象 |  | ID | cv-1 | 类型 | 圆 | 名称 | — | 图层 | 结构 | 可见 | 是 | 锁定 | 否 | 中心 | (0.000, 0.000, 0.000) m | 半径 | 1.000 m | 长度 | 6.283 m
+截图 /tmp/p183-01-import.png
+PASS 下载文件名为 model.3dm：model.3dm
+PASS 导出的 3dm 文件非空：8900 B
+PASS 导出 toast 报告文件名：已导入 4 个对象 / 图层 2 / 单位 m。 | 已导出 3dm：model.3dm。
+截图 /tmp/p183-02-export.png
+PASS 导出→再导入后对象数不变（4）：4
+PASS 导出→再导入后图层数不变（2）：2
+PASS 往返后对象 id 稳定（cv-1,cv-2,pt-1,pt-2）：pt-1,pt-2,cv-1,cv-2
+PASS 往返后图层面板仍为 2 行
+截图 /tmp/p183-03-roundtrip.png
+PASS 坏文件导入回 400：400
+PASS 坏文件错误码 geo-3dm-invalid：geo-3dm-invalid
+PASS 导入失败零写入（文档不变）
+SERVER(5251) bio 最小 UI 已启动: http://127.0.0.1:5251
+PASS struct profile 的 /api/geo/state 回 503：503
+PASS 非 cad3d profile 的 import-3dm 回 503 geo-disabled：{"ok":false,"error":{"code":"geo-disabled","message":"当前 profile 没有装配三维 CAD 插件。"}}
+PASS 非 cad3d profile 的 export-3dm 回 503 geo-disabled：{"ok":false,"error":{"code":"geo-disabled","message":"当前 profile 没有装配三维 CAD 插件。"}}
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p183-arch-workspace；配置 /tmp/p183-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5250
+求解结果目录: /tmp/p183-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d

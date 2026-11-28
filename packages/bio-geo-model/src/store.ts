@@ -1642,19 +1642,37 @@ export class GeoStore {
   }
 
   /**
-   * 载入文档：校验通过后替换并清空历史；load 本身不进入撤销栈。
-   * v1 文档经 `parseArchDocument` 迁移为 v2 后载入（打开旧文件的兼容入口）。
+   * 用一份外部文档整体替换当前文档（3dm 导入等“换文档”入口）。
+   *
+   * 语义：校验通过才写入、一次替换、清空两个历史栈。导入不是一次可撤销的
+   * 编辑——旧文档已经不存在，把它压进撤销栈只会让“撤销”跳回另一份文档。
+   *
+   * 为什么不让调用方自己 `new GeoStore(...)`：撤销历史属于会话，替换必须
+   * 发生在同一个 store 上，HTTP 的 `/api/geo/state` 才能继续读到新文档。
+   *
+   * 失败时抛 `geo-invalid-document`，当前文档与历史都不动（零写入）。
    */
-  load(document: ArchDocument): void {
+  replaceDocument(document: ArchDocument): void {
     const parsed = parseArchDocument(document)
     if (!parsed.ok) {
-      throw new GeoStoreError('geo-invalid-document', validationMessage('载入文档', parsed.issues), {
+      throw new GeoStoreError('geo-invalid-document', validationMessage('替换文档', parsed.issues), {
         issues: parsed.issues,
       })
     }
     this.#document = parsed.document
     this.#undoStack = []
     this.#redoStack = []
+  }
+
+  /**
+   * 载入文档：校验通过后替换并清空历史；load 本身不进入撤销栈。
+   * v1 文档经 `parseArchDocument` 迁移为 v2 后载入（打开旧文件的兼容入口）。
+   *
+   * 实现委托 `replaceDocument`：两者行为必须完全一致，复制一份“校验 → 替换
+   * → 清历史”只会让日后的修改漂移。
+   */
+  load(document: ArchDocument): void {
+    this.replaceDocument(document)
   }
 
   toJSON(): ArchDocument {

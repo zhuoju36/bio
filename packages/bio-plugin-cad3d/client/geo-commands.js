@@ -78,6 +78,11 @@ const ICONS = {
   save: svg('<path d="M5 3h11l3 3v15H5V3z"/><path d="M8 3v6h8V3M8 21v-7h8v7"/>'),
   open: svg('<path d="M3 7h7l2 2h9v11H3V7z"/><path d="M3 12h18"/>'),
   new: svg('<path d="M6 3h8l4 4v14H6V3z"/><path d="M14 3v4h4M12 11v6M9 14h6"/>'),
+  // 3dm 交换：文件箭头向下=导入、向上=导出（与网格/STEP 的语义一致）。
+  'import-3dm':
+    svg('<path d="M6 3h8l4 4v7H6V3z"/><path d="M14 3v4h4"/><path d="M12 11v7M9 15l3 3 3-3"/><path d="M4 21h16"/>'),
+  'export-3dm':
+    svg('<path d="M6 3h8l4 4v7H6V3z"/><path d="M14 3v4h4"/><path d="M12 18v-7M9 14l3-3 3 3"/><path d="M4 21h16"/>'),
   layer:
     svg('<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>'),
   rename:
@@ -824,6 +829,8 @@ export function buildIntersectionPointPayloads(intersections) {
  *   save: () => Promise<object>,
  *   open: () => Promise<object>,
  *   newDocument: () => Promise<object>,
+ *   import3dm: () => Promise<object>,
+ *   export3dm: () => Promise<object>,
  * }} options.actions
  */
 export function createGeoCommands({ getState, notify, refreshRibbon, actions }) {
@@ -1061,6 +1068,17 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     }),
     command('cad3d.geo.new', '新建', 150, 'new', () => actions.newDocument(), {
       hint: '新建空几何文档（清空撤销历史）',
+    }),
+    // 3dm 交换（M6/P183）：与保存/打开/新建同一组（cad3d-geo）。
+    // 导入会**整体替换**当前文档并清空历史（整份文档交换的语义，不是一次
+    // 可撤销编辑）；导出只读当前文档，文件名固定 model.3dm。
+    command('cad3d.geo.import-3dm', '导入 3dm…', 160, 'import-3dm', () =>
+      actions.import3dm(), {
+      hint: '选择 .3dm 文件（Rhino/OpenNURBS），替换当前几何文档并清空撤销历史',
+    }),
+    command('cad3d.geo.export-3dm', '导出 3dm…', 170, 'export-3dm', () =>
+      actions.export3dm(), {
+      hint: '把当前几何文档导出为 3dm 文件（model.3dm）',
     }),
   ]
 }

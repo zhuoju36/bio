@@ -114,6 +114,8 @@ function makeActions(calls, overrides = {}) {
     save: action('save'),
     open: action('open'),
     newDocument: action('newDocument'),
+    import3dm: action('import3dm'),
+    export3dm: action('export3dm'),
     ...overrides,
   }
 }
@@ -142,7 +144,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，二十四个命令的 id/标题/顺序固定（P174 加曲线编辑）', () => {
+test('命令表：建模页「几何」组，二十六个命令的 id/标题/顺序固定（P183 加 3dm 交换）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -177,13 +179,15 @@ test('命令表：建模页「几何」组，二十四个命令的 id/标题/顺
       ['cad3d.geo.save', '保存', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.open', '打开', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.new', '新建', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.import-3dm', '导入 3dm…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.export-3dm', '导出 3dm…', 'model', 'cad3d-geo', '几何'],
     ],
   )
   assert.deepEqual(
     commands.map((command) => command.order),
     [
       10, 20, 30, 40, 50, 60, 70, 71, 72, 73, 74, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120,
-      130, 140, 150,
+      130, 140, 150, 160, 170,
     ],
   )
   assert.ok(
@@ -217,12 +221,15 @@ test('忙时禁用所有几何命令，原因「正在执行几何操作」', ()
   }
 })
 
-test('点数为 0：只能建点/保存/打开/新建；曲线/面/移动/删除/撤销/重做禁用', () => {
+test('点数为 0：只能建点/保存/打开/新建/3dm 交换；曲线/面/移动/删除/撤销/重做禁用', () => {
   const { byId } = harness()
   assert.equal(byId('cad3d.geo.point').enabled(), true)
   assert.equal(byId('cad3d.geo.save').enabled(), true)
   assert.equal(byId('cad3d.geo.open').enabled(), true)
   assert.equal(byId('cad3d.geo.new').enabled(), true)
+  // 导入替换文档、导出空文档（1 层 0 对象）都是合法操作：只受“未加载/忙”约束。
+  assert.equal(byId('cad3d.geo.import-3dm').enabled(), true)
+  assert.equal(byId('cad3d.geo.export-3dm').enabled(), true)
 
   for (const [id, reason] of [
     ['cad3d.geo.line', /2 个点/],
@@ -1760,4 +1767,31 @@ test('网格 payload/参数：布尔 op 白名单、减面 0.05–0.95、导出�
   assert.match(parseMeshSimplifyRatio('0.96').message, /0\.05–0\.95/)
   assert.match(parseMeshSimplifyRatio('').message, /不能为空/)
   assert.match(parseMeshSimplifyRatio('abc').message, /不是有效数字/)
+})
+
+test('3dm 交换命令：导入/导出调用 action；失败原文由命令包装器弹出', async () => {
+  const calls = []
+  const notified = []
+  const commands = createGeoCommands({
+    getState: () => makeState(),
+    notify: (message, kind) => notified.push({ message, kind }),
+    refreshRibbon: () => {},
+    actions: makeActions(calls, {
+      import3dm: async () => {
+        calls.push('import3dm')
+        return { ok: false, message: '不是有效的 3dm 文件', code: 'geo-3dm-invalid' }
+      },
+      export3dm: async () => {
+        calls.push('export3dm')
+        return { ok: false, message: '导出 3dm 失败：编码器未就绪', code: 'geo-3dm-export-failed' }
+      },
+    }),
+  })
+  await commands.find((command) => command.id === 'cad3d.geo.import-3dm').run()
+  await commands.find((command) => command.id === 'cad3d.geo.export-3dm').run()
+  assert.deepEqual(calls, ['import3dm', 'export3dm'])
+  assert.deepEqual(notified, [
+    { message: '不是有效的 3dm 文件', kind: 'error' },
+    { message: '导出 3dm 失败：编码器未就绪', kind: 'error' },
+  ])
 })
