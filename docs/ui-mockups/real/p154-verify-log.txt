@@ -1,6 +1,6 @@
-演示服务 A PID=3234556（端口 5215，数据 /tmp/p154-plugin-data）
+演示服务 A PID=3248868（端口 5215，数据 /tmp/p154-plugin-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5215
-  服务启动耗时 769 ms
+  服务启动耗时 751 ms
 PASS GET /api/plugins 返回 200/ok
 PASS 插件清单属于当前 profile（struct）
 PASS 列出 struct 的 7 个插件（按清单顺序）：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct","bio-plugin-struct-tools","bio-plugin-files"]
@@ -29,7 +29,7 @@ PASS 页面无意外 4xx/5xx（允许重建期 503）
 PASS 禁用 AI 返回 200 + reload
 PASS 禁用 AI 后 disabled 只含它：["bio-plugin-ai"]
 PASS 禁用集合写入 DATA_DIR/plugin-overrides.json（按 profile id）：/tmp/p154-plugin-data/plugin-overrides.json
-演示服务 B（重启） PID=3234737（端口 5215，数据 /tmp/p154-plugin-data）
+演示服务 B（重启） PID=3249014（端口 5215，数据 /tmp/p154-plugin-data）
 SERVER [bio-demo] 插件开关：profile struct 禁用 1 个（bio-plugin-ai）；文件 /tmp/p154-plugin-data/plugin-overrides.json
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5215
   服务启动耗时 751 ms
@@ -49,7 +49,7 @@ PASS 级联后 clientModules 只剩 AI/结构/文件：["bio-plugin-ai","bio-plu
 PASS 级联后 structAnalysis 能力关闭
 PASS 先启用依赖被禁用的 solver → 409 plugin-toggle-needs-dependency：{"error":{"code":"plugin-toggle-needs-dependency","message":"启用「femrs 求解器」（bio-plugin-struct-solver-femrs）前必须先启用它依赖的插件：结构工作台（bio-plugin-struct-workbench）。按依赖顺序逐个启用后重试。","field":"id"}}
 PASS 409 文案列出先启用工作台：启用「femrs 求解器」（bio-plugin-struct-solver-femrs）前必须先启用它依赖的插件：结构工作台（bio-plugin-struct-workbench）。按依赖顺序逐个启用后重试。
-演示服务 C（级联后重启） PID=3234749（端口 5215，数据 /tmp/p154-plugin-data）
+演示服务 C（级联后重启） PID=3249036（端口 5215，数据 /tmp/p154-plugin-data）
 SERVER [bio-demo] 插件开关：profile struct 禁用 4 个（bio-plugin-struct-workbench, bio-plugin-struct-solver-femrs, bio-plugin-struct-multistory, bio-plugin-struct-tools）；文件 /tmp/p154-plugin-data/plugin-overrides.json
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5215
   服务启动耗时 752 ms
@@ -74,11 +74,11 @@ PASS 恢复启用 bio-plugin-struct-multistory：HTTP 200
 PASS 恢复启用 bio-plugin-struct-tools：HTTP 200
 PASS 最终全部 7 个插件启用：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct","bio-plugin-struct-tools","bio-plugin-files"]
 PASS 最终 clientModules 恢复 4 个
-PASS 数据目录不可写 → 500 plugin-toggle-persist-failed：{"error":{"code":"plugin-toggle-persist-failed","message":"写入 /tmp/p154-plugin-data/plugin-overrides.json 失败（EACCES: permission denied, open '/tmp/p154-plugin-data/plugin-overrides.json.3234749.tmp'）；插件开关没有保存。请检查数据目录是否可写。 已恢复变更前的插件组合；请修复数据目录写入后重试（否则这次开关在重启后会丢失）。"}}
-PASS 500 文案说明已恢复变更前组合：写入 /tmp/p154-plugin-data/plugin-overrides.json 失败（EACCES: permission denied, open '/tmp/p154-plugin-data/plugin-overrides.json.3234749.tmp'）；插件开关没有保存。请检查数据目录是否可写。 已恢复变更前的插件组合；请修复数据目录写入后重试（否则这次开关在重启后会丢失）。
+PASS 数据目录不可写 → 500 plugin-toggle-persist-failed：{"error":{"code":"plugin-toggle-persist-failed","message":"写入 /tmp/p154-plugin-data/plugin-overrides.json 失败（EACCES: permission denied, open '/tmp/p154-plugin-data/plugin-overrides.json.3249036.tmp'）；插件开关没有保存。请检查数据目录是否可写。 已恢复变更前的插件组合；请修复数据目录写入后重试（否则这次开关在重启后会丢失）。"}}
+PASS 500 文案说明已恢复变更前组合：写入 /tmp/p154-plugin-data/plugin-overrides.json 失败（EACCES: permission denied, open '/tmp/p154-plugin-data/plugin-overrides.json.3249036.tmp'）；插件开关没有保存。请检查数据目录是否可写。 已恢复变更前的插件组合；请修复数据目录写入后重试（否则这次开关在重启后会丢失）。
 PASS 持久化失败后运行时回滚到变更前（AI 仍启用）：["bio-plugin-ai","bio-plugin-struct-workbench","bio-plugin-struct-solver-femrs","bio-plugin-struct-multistory","bio-plugin-struct","bio-plugin-struct-tools","bio-plugin-files"]
 PASS 持久化失败没有把半状态写进 overrides 文件
-插件数=7；clientModules=4；toggle 调用=23 次；总耗时=424 ms；单次最长=39 ms（bio-plugin-ai）
+插件数=7；clientModules=4；toggle 调用=23 次；总耗时=421 ms；单次最长=42 ms（bio-plugin-struct-solver-femrs）
 overrides 文件：/tmp/p154-plugin-data/plugin-overrides.json
 
 合计：67/67 PASS
