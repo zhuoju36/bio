@@ -1,6 +1,10 @@
 export type {
   ArchDocument,
+  GeoArcDef,
+  GeoCircleDef,
   GeoCounters,
+  GeoCurveDef,
+  GeoEllipseDef,
   GeoLineDef,
   GeoObjectDef,
   GeoObjectId,
@@ -8,6 +12,7 @@ export type {
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
+  GeoSplineDef,
   GeoStyle,
   Vec3,
 } from './types.ts'
@@ -25,7 +30,13 @@ export {
 } from './document.ts'
 
 export {
+  arcGeometry,
+  arcPoints,
+  circleCenter,
+  curveBounds,
+  curveLength,
   documentBounds,
+  ellipseParams,
   findGeoObject,
   lineEndpoints,
   nextGeoObjectId,
@@ -34,8 +45,11 @@ export {
   referrersOf,
   refsOf,
   resolvePoint,
+  sampleCurve,
+  splineFitPoints,
   surfaceArea,
   surfaceCorners,
   surfaceNormal,
   withCounterBumped,
 } from './query.ts'
+export type { GeoArcGeometry, GeoEllipseParams } from './query.ts'

@@ -25,6 +25,10 @@ export const GEO_ISSUE_CODES = [
   'geo-polyline-too-short',
   'geo-polyline-duplicate-point',
   'geo-surface-degenerate',
+  'geo-circle-invalid',
+  'geo-arc-invalid',
+  'geo-ellipse-invalid',
+  'geo-spline-invalid',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -39,14 +43,28 @@ export interface GeoIssue {
 
 const ID_PATTERN = /^(pt|cv|sf)-[1-9]\d*$/
 
+/** 所有曲线（含圆/弧/椭圆/样条）共用 `cv-` 前缀；面是 `sf-`，点是 `pt-`。 */
 const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
+  circle: 'cv',
+  arc: 'cv',
+  ellipse: 'cv',
+  spline: 'cv',
   'planar-surface': 'sf',
 }
 
-const GEO_OBJECT_KINDS = ['point', 'line', 'polyline', 'planar-surface'] as const
+const GEO_OBJECT_KINDS = [
+  'point',
+  'line',
+  'polyline',
+  'planar-surface',
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+] as const
 
 const COUNTER_KEYS = ['point', 'curve', 'surface'] as const
 
@@ -129,6 +147,14 @@ interface LineCheck {
   objectId: GeoObjectId | undefined
 }
 
+interface ArcCheck {
+  start: GeoObjectId
+  through: GeoObjectId
+  end: GeoObjectId
+  path: string
+  objectId: GeoObjectId | undefined
+}
+
 interface SurfaceCheck {
   origin: GeoObjectId
   u: GeoObjectId
@@ -143,6 +169,7 @@ interface ObjectCollection {
   points: Map<GeoObjectId, Vec3>
   refChecks: RefCheck[]
   lineChecks: LineCheck[]
+  arcChecks: ArcCheck[]
   surfaceChecks: SurfaceCheck[]
 }
 
@@ -152,6 +179,7 @@ function emptyCollection(): ObjectCollection {
     points: new Map(),
     refChecks: [],
     lineChecks: [],
+    arcChecks: [],
     surfaceChecks: [],
   }
 }
@@ -170,7 +198,69 @@ function readRef(
   return value
 }
 
-function collectObjects(value: readonly unknown[], issues: GeoIssue[]): ObjectCollection {
+/**
+ * 法向是“方向”而不是“长度”：文档允许非单位向量，但零向量/近零向量
+ * 定不出平面，必须在写闸门拒掉。`tolerance` 用文档容差，查询时再归一化。
+ */
+function readNormal(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  tolerance: number,
+  label: string,
+): Vec3 | undefined {
+  if (!isVec3(value)) {
+    pushIssue(issues, code, `${path} 必须是三个有限数字组成的向量`, path, objectId)
+    return undefined
+  }
+  const normalLength = Math.hypot(value[0], value[1], value[2])
+  if (!(normalLength > tolerance)) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 的法向长度 ${normalLength} 不大于容差 ${tolerance}，定不出平面`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 半径/半轴：必须有限且严格大于容差；`NaN`、`Infinity` 与 0 一样不可用。 */
+function readPositiveLength(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  tolerance: number,
+  label: string,
+): number | undefined {
+  if (!isFiniteNumber(value)) {
+    pushIssue(issues, code, `${path} 必须是有限数字`, path, objectId)
+    return undefined
+  }
+  if (!(value > tolerance)) {
+    pushIssue(
+      issues,
+      code,
+      `${label} ${value} 必须大于容差 ${tolerance}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+function collectObjects(
+  value: readonly unknown[],
+  tolerance: number,
+  issues: GeoIssue[],
+): ObjectCollection {
   const collection = emptyCollection()
   const seenIds = new Set<GeoObjectId>()
 
@@ -188,7 +278,7 @@ function collectObjects(value: readonly unknown[], issues: GeoIssue[]): ObjectCo
       pushIssue(
         issues,
         'geo-object-kind-unknown',
-        `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface）`,
+        `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / circle / arc / ellipse / spline）`,
         `${path}.kind`,
       )
     }
@@ -251,11 +341,31 @@ function collectObjects(value: readonly unknown[], issues: GeoIssue[]): ObjectCo
       }
       case 'polyline': {
         const pointsValue = raw['points']
+        const closedValue = raw['closed']
+        if (typeof closedValue !== 'boolean') {
+          pushIssue(issues, 'geo-objects-invalid', 'polyline.closed 必须是布尔值', `${path}.closed`, id)
+        }
         if (!Array.isArray(pointsValue)) {
           pushIssue(issues, 'geo-objects-invalid', 'polyline.points 必须是点引用数组', `${path}.points`, id)
         } else {
           if (pointsValue.length < 2) {
-            pushIssue(issues, 'geo-polyline-too-short', '折线至少需要 2 个点', `${path}.points`, id)
+            pushIssue(
+              issues,
+              'geo-polyline-too-short',
+              '折线至少需要 2 个点（开放折线）',
+              `${path}.points`,
+              id,
+            )
+          } else if (closedValue === true && pointsValue.length < 3) {
+            // M1a 允许 2 点闭合折线，但“闭合”意味着首尾相接，2 点只会原路折返，
+            // 没有周长之外的面/边界语义，M2 起收紧为至少 3 点。
+            pushIssue(
+              issues,
+              'geo-polyline-too-short',
+              '闭合折线至少需要 3 个点（首尾自动闭合，不要在 points 里重复第一个点）',
+              `${path}.points`,
+              id,
+            )
           }
           const seenRefs = new Set<GeoObjectId>()
           for (let pointIndex = 0; pointIndex < pointsValue.length; pointIndex += 1) {
@@ -284,8 +394,146 @@ function collectObjects(value: readonly unknown[], issues: GeoIssue[]): ObjectCo
             }
           }
         }
-        if (typeof raw['closed'] !== 'boolean') {
-          pushIssue(issues, 'geo-objects-invalid', 'polyline.closed 必须是布尔值', `${path}.closed`, id)
+        break
+      }
+      case 'circle': {
+        const center = readRef(raw['center'], `${path}.center`, issues, id)
+        if (center !== undefined) {
+          collection.refChecks.push({ ref: center, path: `${path}.center`, objectId: id })
+        }
+        readNormal(raw['normal'], `${path}.normal`, 'geo-circle-invalid', issues, id, tolerance, 'circle')
+        readPositiveLength(
+          raw['radius'],
+          `${path}.radius`,
+          'geo-circle-invalid',
+          issues,
+          id,
+          tolerance,
+          'circle.radius',
+        )
+        break
+      }
+      case 'arc': {
+        const start = readRef(raw['start'], `${path}.start`, issues, id)
+        const through = readRef(raw['through'], `${path}.through`, issues, id)
+        const end = readRef(raw['end'], `${path}.end`, issues, id)
+        if (start !== undefined) collection.refChecks.push({ ref: start, path: `${path}.start`, objectId: id })
+        if (through !== undefined) {
+          collection.refChecks.push({ ref: through, path: `${path}.through`, objectId: id })
+        }
+        if (end !== undefined) collection.refChecks.push({ ref: end, path: `${path}.end`, objectId: id })
+        if (start !== undefined && through !== undefined && end !== undefined) {
+          if (start === through || start === end || through === end) {
+            pushIssue(
+              issues,
+              'geo-arc-invalid',
+              '三点弧的 start / through / end 不能引用同一个点',
+              `${path}`,
+              id,
+            )
+          } else {
+            // 共线判定需要坐标，留到第二轮；这里只收齐引用。
+            collection.arcChecks.push({ start, through, end, path, objectId: id })
+          }
+        }
+        break
+      }
+      case 'ellipse': {
+        const center = readRef(raw['center'], `${path}.center`, issues, id)
+        if (center !== undefined) {
+          collection.refChecks.push({ ref: center, path: `${path}.center`, objectId: id })
+        }
+        readNormal(raw['normal'], `${path}.normal`, 'geo-ellipse-invalid', issues, id, tolerance, 'ellipse')
+        const major = readPositiveLength(
+          raw['majorRadius'],
+          `${path}.majorRadius`,
+          'geo-ellipse-invalid',
+          issues,
+          id,
+          tolerance,
+          'ellipse.majorRadius',
+        )
+        const minor = readPositiveLength(
+          raw['minorRadius'],
+          `${path}.minorRadius`,
+          'geo-ellipse-invalid',
+          issues,
+          id,
+          tolerance,
+          'ellipse.minorRadius',
+        )
+        if (major !== undefined && minor !== undefined && major < minor) {
+          pushIssue(
+            issues,
+            'geo-ellipse-invalid',
+            `ellipse.majorRadius (${major}) 必须大于等于 minorRadius (${minor})；长短轴写反了`,
+            `${path}.majorRadius`,
+            id,
+          )
+        }
+        if (!isFiniteNumber(raw['rotation'])) {
+          pushIssue(
+            issues,
+            'geo-ellipse-invalid',
+            'ellipse.rotation 必须是有限数字（绕法向的弧度）',
+            `${path}.rotation`,
+            id,
+          )
+        }
+        break
+      }
+      case 'spline': {
+        const fitValue = raw['fitPoints']
+        const closedValue = raw['closed']
+        if (typeof closedValue !== 'boolean') {
+          pushIssue(issues, 'geo-spline-invalid', 'spline.closed 必须是布尔值', `${path}.closed`, id)
+        }
+        if (!Array.isArray(fitValue)) {
+          pushIssue(issues, 'geo-spline-invalid', 'spline.fitPoints 必须是点引用数组', `${path}.fitPoints`, id)
+        } else {
+          if (fitValue.length < 2) {
+            pushIssue(
+              issues,
+              'geo-spline-invalid',
+              '样条至少需要 2 个拟合点（闭合样条至少 3 个）',
+              `${path}.fitPoints`,
+              id,
+            )
+          } else if (closedValue === true && fitValue.length < 3) {
+            pushIssue(
+              issues,
+              'geo-spline-invalid',
+              '闭合样条至少需要 3 个拟合点（首尾自动相接，不要在 fitPoints 里重复第一个点）',
+              `${path}.fitPoints`,
+              id,
+            )
+          }
+          const seenRefs = new Set<GeoObjectId>()
+          for (let pointIndex = 0; pointIndex < fitValue.length; pointIndex += 1) {
+            const ref = readRef(
+              fitValue[pointIndex],
+              `${path}.fitPoints[${pointIndex}]`,
+              issues,
+              id,
+            )
+            if (ref === undefined) continue
+            collection.refChecks.push({
+              ref,
+              path: `${path}.fitPoints[${pointIndex}]`,
+              objectId: id,
+            })
+            if (seenRefs.has(ref)) {
+              pushIssue(
+                issues,
+                'geo-spline-invalid',
+                `样条拟合点 ${ref} 重复（closed 时首尾自动相接，不要在 fitPoints 里重复第一个点）`,
+                `${path}.fitPoints[${pointIndex}]`,
+                id,
+              )
+            } else {
+              seenRefs.add(ref)
+            }
+          }
         }
         break
       }
@@ -355,6 +603,26 @@ function validateGeometry(collection: ObjectCollection, tolerance: number, issue
         issues,
         'geo-line-degenerate',
         `线的两个端点距离 ${length} 不大于容差 ${tolerance}，会退化为一个点`,
+        check.path,
+        check.objectId,
+      )
+    }
+  }
+
+  for (const check of collection.arcChecks) {
+    const start = collection.points.get(check.start)
+    const through = collection.points.get(check.through)
+    const end = collection.points.get(check.end)
+    if (start === undefined || through === undefined || end === undefined) continue
+    const cross = crossLength(vectorBetween(start, through), vectorBetween(start, end))
+    // 边长做尺度化：1 μm 的弧与 100 m 的弧不能用同一个绝对面积阈值判退化。
+    const scale = Math.max(distance(start, through), distance(through, end), distance(start, end), 1)
+    const threshold = tolerance * scale
+    if (!(cross > threshold)) {
+      pushIssue(
+        issues,
+        'geo-arc-invalid',
+        `三点弧的三点共线或距离不足（|(through−start)×(end−start)| = ${cross} ≤ ${threshold}）`,
         check.path,
         check.objectId,
       )
@@ -447,7 +715,7 @@ function validateDocument(value: unknown): GeoIssue[] {
   } else if (!Array.isArray(objectsValue)) {
     pushIssue(issues, 'geo-objects-invalid', 'objects 必须是数组', 'objects')
   } else {
-    collection = collectObjects(objectsValue, issues)
+    collection = collectObjects(objectsValue, tolerance, issues)
   }
 
   validateRefs(collection, issues)
