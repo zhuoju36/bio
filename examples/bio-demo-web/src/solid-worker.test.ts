@@ -24,7 +24,7 @@ import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
 describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 4 个 curve 操作，且无重复', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 8 个 curve 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -59,6 +59,10 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线', ()
       'geo-curve-tessellate',
       'geo-curve-project',
       'geo-curve-dispose',
+      'geo-curve-intersect',
+      'geo-curve-split',
+      'geo-curve-trim',
+      'geo-curve-offset',
     ]) {
       assert.equal(
         (SOLID_WORKER_OPS as readonly string[]).includes(op),
@@ -67,7 +71,7 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线', ()
       )
     }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 21)
+    assert.equal(SOLID_WORKER_OPS.length, 25)
   })
 
   test('畸形 shape spec 在 worker 前被拒，HTTP 映射 400', () => {

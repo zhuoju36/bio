@@ -54,6 +54,11 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-tessellate',
   'geo-curve-project',
   'geo-curve-dispose',
+  // 曲线编辑（M2b）：求交 / 分割 / 修剪 / 偏移，都只产生新 id、不动源曲线。
+  'geo-curve-intersect',
+  'geo-curve-split',
+  'geo-curve-trim',
+  'geo-curve-offset',
 ] as const
 
 /** 操作名。 */
@@ -217,6 +222,29 @@ export interface ProjectGeoCurvePayload {
 
 export interface DisposeGeoCurvePayload {
   readonly curveId: string
+}
+
+export interface IntersectGeoCurvesPayload {
+  readonly a: string
+  readonly b: string
+}
+
+export interface SplitGeoCurvePayload {
+  readonly curveId: string
+  /** 归一化内部分割点（严格升序，落在 (0,1)）。 */
+  readonly parameters: readonly number[]
+}
+
+export interface TrimGeoCurvePayload {
+  readonly curveId: string
+  readonly start: number
+  readonly end: number
+}
+
+export interface OffsetGeoCurvePayload {
+  readonly curveId: string
+  /** 带符号偏移距离（米，正 = 离心方向；不能为 0）。 */
+  readonly distance: number
 }
 
 /** worker 内部失败时携带的稳定错误码（测试断言用）。 */
