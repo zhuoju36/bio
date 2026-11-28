@@ -781,7 +781,7 @@ test('注册器：宿主没有 registerRibbonCommand 时在装配期就报错，
  * （顺序即 order 9–34）。框架应力按分量拆成 4 个按钮，共用 frameStress 视图。
  */
 const RESULT_VIEW_COMMANDS = [
-  ['struct.result.none', 'none', '原始模型'],
+  ['struct.result.none', 'none', '原始'],
   ['struct.result.deformation', 'deformation', '变形'],
   ['struct.result.moment-my', 'momentY', '弯矩 M_y'],
   ['struct.result.moment-mz', 'momentZ', '弯矩 M_z'],
@@ -909,12 +909,12 @@ test('原始模型：切到 none 后 store.resultView 为 none、勾选态转移
   const none = byId.get('struct.result.none')
   const deformation = byId.get('struct.result.deformation')
 
-  assert.equal(resultTitleOf(none), '原始模型')
+  assert.equal(resultTitleOf(none), '原始')
   assert.equal(checkedOf(none), false)
-  assert.equal(none.run(), '结果视图：原始模型')
+  assert.equal(none.run(), '结果视图：原始')
   assert.equal(store.resultView, 'none', '点「原始模型」必须落到 store 的 none 枚举')
   assert.equal(checkedOf(none), true)
-  assert.equal(resultTitleOf(none), '原始模型', '勾选态不写进标题')
+  assert.equal(resultTitleOf(none), '原始', '勾选态不写进标题')
   assert.equal(checkedOf(deformation), false)
   assert.equal(resultTitleOf(deformation), '变形')
 
@@ -975,7 +975,7 @@ test('i18n：英文下结果视图标题是纯名称（无 ✓），勾选态仍
     assert.equal(titleOf(moment), 'Bending M_y', '标题不带勾选前缀；M_y 是符号不翻译')
     assert.equal(checkedOf(moment), true, '勾选态与语言无关，仍由当前视图决定')
     assert.equal(titleOf(deformation), 'Deformed')
-    assert.equal(titleOf(none), 'Undeformed model')
+    assert.equal(titleOf(none), 'Original')
   } finally {
     setLocale('zh-CN')
   }

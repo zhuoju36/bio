@@ -12,21 +12,21 @@
  *  - 工作平面：世界 XY（可锁到任意楼层标高）/ XZ 立面 / YZ 侧立面。它决定
  *    "视线落在哪个平面上"，也是点画点击与吸附的基准面。网格与平面
  *    由 `workplane.js` 的纯函数算出、这里只做 three 侧包装。
- *  - 第二个小场景：右下角三维坐标轴 gizmo。它是**真三维**（独立的 scene +
- *    正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
+ *  - 第二个小场景：**左上角**三维坐标轴 gizmo。它是**真三维**（独立的
+ *    scene + 正交相机，每帧复制主相机朝向），不是一张固定方向的小图。
+ *    P160 用户要求：去掉左上角 HUD 图例、把坐标轴移到左上角。
  *  - 组：构件 / 板墙 / 未激活幽灵 / 支座 / 荷载 / 标签 / 变形 / 内力旗 / 选中。
  *    选中构件的发光胖线（fat line）直接挂场景根，由 `fat-line.js` 的层自己
  *    管理几何生命周期（选择变化即重建/释放，不随每帧增长）。
- *  - 画布顶部 32px 状态提示条（`prompt.js`）：视图页命令回声、删除/连接反馈
- *    这类"一次性回执"在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
- *    **idle 态整条隐藏**（用户裁决：画布上方只留 HUD），所以 HUD 从 10px 起、
- *    提示条在它下方 48px 起；没有 46px 工具条了——视图/工作平面都在 Ribbon。
+ *  - 画布顶部 32px 状态提示条（`prompt.js`）：需要下一步/取消的绘制命令、
+ *    求解进度和错误在这里，和底部 `✦` AI 条分工（结构化命令 vs 自然语言）。
+ *    **idle 态整条隐藏**，提示条从 48px 起；左上角 P160 起只放坐标轴。
  *  - 画布底部一行（`.bio-vbottom`）：左侧定宽坐标读数 + 右侧建模提示条
  *    （`.bio-vhint`，另一个 `prompt.js` 实例）。**点画**的下一步/长度/取消
- *    只写这里（离鼠标近、不挡 HUD）；顶部那条不被点画覆盖。
- *  - 与 HUD 同一行、水平居中的短回声 toast（`.bio-vtoast`，`toast.js`）：
- *    结果视图 / 振型切换成功这类**不需要取消**的回声，1200ms 保持 + 200ms
- *    淡出，不再借道满宽提示条。
+ *    只写这里（离鼠标近、不挡左上角坐标轴）；顶部那条不被点画覆盖。
+ *  - 与顶部提示条错开、水平居中的短回声 toast（`.bio-vtoast`，`toast.js`）：
+ *    结果视图 / 振型切换 / 删除 / 锁回执这类**不需要取消**的回声，3600ms
+ *    保持 + 250ms 淡出；`info/warn/error` 对应绿/黄/红 token。
  *  - 对外命令入口：`viewportCommands`（模块级注册表）。功能区「视图」命令在
  *    `index.js` 里注册，通过它调用当前视口实例，不需要跨包、也不会循环 import。
  *
@@ -114,10 +114,8 @@ import {
   deletePlanTitle,
 } from './delete-flow.js'
 import { buildModelDisplay, buildSurfaceDisplay } from './display.js'
-import { linearRgbCss } from './group-color.js'
 import { modelColorMap } from './model-color.js'
 import { formatCoordinate, formatReadout, isNegligible, zeroText } from './display-number.js'
-import { formatDeformationScale } from './deformation-scale.js'
 import {
   createFatLineLayer,
   mergeFatLineSegments,
@@ -134,6 +132,7 @@ import {
   formatSupportDofSummary,
   supportPresetMask,
 } from './support-dofs.js'
+import { GIZMO_MARGIN, GIZMO_SIZE, gizmoLayout } from './gizmo-layout.js'
 import { legendGradientCss, legendLayout } from './legend-layout.js'
 import { blockedViewportNotice, canEditViewport } from './lock-guard.js'
 import {
@@ -360,16 +359,17 @@ export const viewportCommands = {
     return activeViewportCommands?.prompt ?? null
   },
   /**
-   * 画布顶部居中的短回声 toast（结果视图 / 振型 / 阶次）。
+   * 画布顶部居中的短回声 toast（结果视图 / 振型 / 阶次 / 删除/锁）。
    *
-   * 与提示条分工：本方法只接"切换成功"这类无需取消的回声；命令下一步、
-   * 求解进度、错误仍走 {@link viewportCommands.prompt}。
+   * 与提示条分工：本方法只接"不需要下一步"的回声；命令下一步、求解进度、
+   * 错误仍走 {@link viewportCommands.prompt}。
    *
    * @param {string} message
+   * @param {'info'|'warn'|'error'} [tone] 绿/黄/红语义；缺省 info
    * @returns {boolean} 视口未挂载或消息被忽略时为 false（调用方退回平台通知）
    */
-  toast(message) {
-    return activeViewportCommands?.toast(message) ?? false
+  toast(message, tone = 'info') {
+    return activeViewportCommands?.toast(message, tone) ?? false
   },
   /**
    * 进入 / 退出点画模式（功能区「建模」三条件命令）。
@@ -406,6 +406,17 @@ export const viewportCommands = {
     return activeViewportCommands?.surfaceDiagnostics?.() ?? null
   },
   /**
+   * 视口布局只读快照（P160 真机验收用）。
+   *
+   * 用 `gizmoLayout` 的纯函数结果而不是让验收脚本猜 WebGL 视口：CSS 左上角
+   * 矩形、画布尺寸、当前 toast 的 tone 都在这里。未挂载视口时返回 `null`。
+   *
+   * @returns {{width:number,height:number,gizmo:object,toast:object}|null}
+   */
+  viewportDiagnostics() {
+    return activeViewportCommands?.viewportDiagnostics?.() ?? null
+  },
+  /**
    * 订阅绘制模式变化。
    *
    * @param {() => void} listener
@@ -424,7 +435,7 @@ export const viewportCommands = {
  * 填充注册表；返回的函数只清**自己填的**那一份（面板重挂时新旧实例交替，
  * 旧实例的卸载不能把新实例的命令抹掉）。
  *
- * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string) => boolean, surfaceDiagnostics?: () => object|null}} commands
+ * @param {{preset: Function, fit: Function, cycleWorkplane: Function, workplaneLabel: Function, prompt: object, toast: (message: string, tone?: 'info'|'warn'|'error') => boolean, surfaceDiagnostics?: () => object|null, viewportDiagnostics?: () => object|null}} commands
  * @returns {() => void}
  */
 function setViewportCommands(commands) {
@@ -433,10 +444,6 @@ function setViewportCommands(commands) {
     if (activeViewportCommands === commands) activeViewportCommands = null
   }
 }
-
-/** 右下角 gizmo 的像素尺寸与边距（与 CSS 图例错开）。 */
-const GIZMO_SIZE = 92
-const GIZMO_MARGIN = 14
 
 const DASH = '—'
 
@@ -457,27 +464,6 @@ function contourModeInfo(mode) {
   return CONTOUR_MODES.find((item) => item.id === mode) ?? CONTOUR_MODES[0]
 }
 
-/**
- * 色标渐变条的 CSS 停靠点（HTML 图例用）。
- *
- * 与三维顶点色**同一个** `contourColor`：色标与模型如果各算一套，切模式时
- * 就会出现"图例是发散色阶、模型还是顺序色阶"的错位。
- *
- * @param {{min?:number, max?:number, degenerate?:boolean, mode?:string}} range
- * @returns {string} 逗号分隔的 `rgb(...)`（供 `linear-gradient`）
- */
-function contourGradientCss(range) {
-  const low = Number.isFinite(range?.min) ? range.min : 0
-  const high = Number.isFinite(range?.max) ? range.max : 1
-  const mode = range?.mode
-  return [0, 0.25, 0.5, 0.75, 1]
-    .map((t) => {
-      const [r, g, b] = contourColor(low + t * (high - low), range, { mode })
-      return `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`
-    })
-    .join(',')
-}
-
 export const viewportPanel = createViewportPanel(function mount(container) {
     // ── DOM 骨架 ─────────────────────────────────────────────
     const wrapper = document.createElement('div')
@@ -492,13 +478,14 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.append(renderer.domElement)
 
     /**
-     * 画布顶部的 **32px 状态提示条**（HUD 下方）。
+     * 画布顶部的 **32px 状态提示条**。
      *
      * 用户裁决（2026-11-23）：画布上方不再有工具条——视图与工作平面都在
      * Ribbon 设置，画布不重复；提示条 idle 态也整条隐藏（见 `prompt.js`）。
-     * 因此 HUD 从 10px 起，提示条位在它下方的 48px，只在 command / busy /
-     * error 时出现。内容由 `createPromptBar` 填：命令下一步、已完成步骤、
-     * 可选项、取消/重试。
+     * P160 删掉左上角 HUD 后，提示条仍在 48px，避开顶部 toast（10px）；左缘
+     * 从 10px 退到 116px，让出左上角坐标轴（14–106px）——否则绘制时的不透明
+     * 提示条会把坐标轴下半截盖住。只在 command / busy / error 时出现。内容由
+     * `createPromptBar` 填：命令下一步、已完成步骤、可选项、取消/重试。
      *
      * 点画的"下一步/长度"不写这里（2026-11-25 起）：它走底部一行的
      * `.bio-vhint`，见 `bottomRow`。顶部这条只留**非点画**回执。
@@ -506,23 +493,13 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const promptBar = document.createElement('div')
     promptBar.className = 'bio-vprompt'
     promptBar.style.cssText =
-      'position:absolute;left:10px;right:10px;top:48px;height:32px;display:none;' +
+      'position:absolute;left:116px;right:10px;top:48px;height:32px;display:none;' +
       'pointer-events:none;z-index:14;'
     wrapper.append(promptBar)
 
     /** 状态提示条实例：其余模块通过 `viewportCommands.prompt` 拿到它。 */
     const prompt = createPromptBar(promptBar)
     prompt.idle()
-
-    /** 左上角图例/结果状态（HTML 允许：它是图例，不是模型图元）。 */
-    const hud = document.createElement('div')
-    hud.className = 'bio-viewport-hud'
-    hud.style.cssText =
-      'position:absolute;left:12px;top:10px;max-width:calc(100% - 32px);' +
-      'padding:6px 9px;border-radius:4px;background:rgba(13,18,24,.82);' +
-      'border:1px solid #26313d;color:#7d8b9a;font:11px/1.6 ui-sans-serif,system-ui,sans-serif;' +
-      'pointer-events:none;white-space:nowrap;'
-    wrapper.append(hud)
 
     /** 左下角问题清单：数据缺失/不支持的显式提示。 */
     const notices = document.createElement('div')
@@ -537,7 +514,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      * 画布底部一行：坐标读数（左，定宽）+ 建模提示条（右，占满剩余空白）。
      *
      * 点画时"下一步/长度/取消"离鼠标更近：鼠标落点通常在画布中下部，底部一行
-     * 比画布顶部 32px 提示条更贴近视线，也不挡图例/HUD。点画之外的提示
+     * 比画布顶部 32px 提示条更贴近视线，也不挡左上角坐标轴。点画之外的提示
      * （视图页命令回声、删除/连接反馈）仍走顶部提示条，两条通道互不覆盖。
      *
      * `pointer-events:none` 让这一行下方的画布仍能拾取鼠标：坐标读数本来就不
@@ -626,8 +603,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 右边缘**竖直**色标（HTML 图例；模型本身仍是三维）。
      *
-     * 位置/尺寸不写死：`legendLayout` 按画布尺寸、窗口宽度与右下角 gizmo 的
-     * 占位算出 `{left, top, barWidth, barHeight}`（含窄窗口缩短、极小画布降级），
+     * 位置/尺寸不写死：`legendLayout` 按画布尺寸与窗口宽度算出
+     * `{left, top, barWidth, barHeight}`（含窄窗口缩短、极小画布降级），
      * `renderLegend` 每次写进 inline style。这里只保留不随尺寸变化的基础排版。
      * `pointer-events:none`：色标是读数，不能挡住画布拾取/轨道操作。
      */
@@ -640,13 +617,17 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     wrapper.append(colorbar)
 
     /**
-     * 顶部居中**短回声 toast**（与 HUD 同一行）。
+     * 顶部居中**短回声 toast**（画布上唯一的浮动文字，左上角不再有 HUD）。
      *
      * 结果视图 / 振型 / 切换成功这类回声不需要取消或撤销，不该占用
      * `prompt.js` 的 32px 满宽提示条（提示条留给绘制命令、求解进度和错误）。
-     * 位置：`top:10px`（HUD 从 10px 起）、水平居中、`max-width` 同时封顶
-     * 360px 与画布宽度的 40%，长文本单行省略。时序由 `toast.js` 管：
-     * 1200ms 保持 + 200ms 淡出；这里只给外观。
+     * 位置：`top:10px`、水平居中、`max-width` 同时封顶 360px 与画布宽度的
+     * 40%，长文本单行省略。时序由 `toast.js` 管：3600ms 保持 + 250ms 淡出；
+     * 这里只给外观（定位/尺寸/字体）。
+     *
+     * **颜色不在内联样式里**：`toast.js` 只写 `dataset.tone`，绿/黄/红由
+     * `bio-ui/src/styles.ts` 的 `.bio-vtoast[data-tone=…]` 用 `--bio-ok` /
+     * `--bio-warn` / `--bio-error-text` 三个 token 给出（UI 规范禁止硬编码色值）。
      *
      * 稳定类名：验收脚本要读它，按内联样式猜 DOM 太脆。
      * `box-sizing:border-box` 让 `max-width` 含 padding/border（实测宽 ≤ 360）。
@@ -657,10 +638,9 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     toastHost.style.cssText =
       'position:absolute;top:10px;left:50%;transform:translateX(-50%);' +
       'max-width:min(360px,40%);padding:4px 12px;border-radius:999px;' +
-      'background:rgba(13,18,24,.92);border:1px solid #26313d;color:#d8e2ec;' +
       'font:11px/1.5 ui-sans-serif,system-ui,sans-serif;white-space:nowrap;' +
       'overflow:hidden;text-overflow:ellipsis;pointer-events:none;opacity:0;' +
-      'display:none;transition:opacity 180ms ease;box-sizing:border-box;z-index:16;'
+      'display:none;transition:opacity 250ms ease;box-sizing:border-box;z-index:16;'
     wrapper.append(toastHost)
     /** toast 实例：时序在纯模块里，视口只把 `.bio-vtoast` 交给它。 */
     const toastView = createToast(toastHost)
@@ -706,9 +686,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
      *
      * 走同一个 `.bio-vtoast`：视口里不再有第二种"浮动提示"，位置与时序只有
      * 一份实现。连续调用由 `toast.js` 重置计时并替换文本。
+     *
+     * @param {string} text
+     * @param {'info'|'warn'|'error'} [tone] 绿/黄/红语义；缺省 info
      */
-    const showToast = (text) => {
-      toastView.show(text)
+    const showToast = (text, tone = 'info') => {
+      toastView.show(text, tone)
     }
 
     /**
@@ -720,7 +703,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const reportLocked = (action) => {
       if (canEditViewport(store, action)) return false
       const message = blockedViewportNotice(action)
-      showToast(message)
+      // 锁定 = 动作被明确拒绝，用红色错误，不是普通绿色回声。
+      showToast(message, 'error')
       prompt.error(message)
       return true
     }
@@ -730,31 +714,24 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     /**
      * 最近一次框选结果的一行说明（"窗口选择 · 选中 3 个构件"）。
      *
-     * 单独存一份而不是写进 `store.status`：状态栏属于文档/求解状态，框选是
-     * 一次性的交互回执；写进 store 会触发整轮重建，也没必要。HUD 在
-     * `renderLegend` 中读它，4 秒后自动消失。
+     * P160 删除左上角 HUD 后，这类一次性交互回执改走顶部 toast（与删除/
+     * 释放回执同一条通道），不再需要一块常驻图例。字段仍保留是为了让
+     * `clearSelectionFlash` 能判断"有没有待清的旧回执"。
      */
     let selectionFlash = null
     let selectionFlashTimer = 0
 
-    /** 显示一次框选回执（清掉旧的定时器，避免两次框选抢同一条 HUD）。 */
+    /** 显示一次框选回执（4 秒后清字段；toast 自己的时长由 `toast.js` 管）。 */
     const flashSelection = (text) => {
       selectionFlash = text
       window.clearTimeout(selectionFlashTimer)
       selectionFlashTimer = window.setTimeout(() => {
         selectionFlash = null
-        renderLegend()
       }, 4000)
-      renderLegend()
+      showToast(text)
     }
 
-    /**
-     * 清掉框选回执（点击/Ctrl 切换不是框选动作）。
-     *
-     * 否则 HUD 里还挂着上一次"窗口选择 · 选中 0 个构件"，而选择已经变成
-     * 点击后的集合，用户会以为框选结果才是当前状态。这里只清字段，不刷新
-     * HUD：调用方紧随其后会 `store.select*` → sync → renderLegend。
-     */
+    /** 清掉框选回执（点击/Ctrl 切换不是框选动作）。 */
     const clearSelectionFlash = () => {
       if (selectionFlash === null) return
       selectionFlash = null
@@ -1203,10 +1180,28 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const height = renderer.domElement.clientHeight
       if (width <= 0 || height <= 0) return
       gizmo.follow(camera, controls.target)
+      // 落点由纯函数算（`gizmo-layout.js`）：P160 起在**左上角**。WebGL 视口
+      // 原点在左下角，纯函数同时给 CSS 矩形（验收用）与 WebGL 参数。
+      const layout = gizmoLayout({
+        width,
+        height,
+        size: GIZMO_SIZE,
+        margin: GIZMO_MARGIN,
+      })
       renderer.autoClear = false
       renderer.setScissorTest(true)
-      renderer.setViewport(width - GIZMO_SIZE - GIZMO_MARGIN, GIZMO_MARGIN, GIZMO_SIZE, GIZMO_SIZE)
-      renderer.setScissor(width - GIZMO_SIZE - GIZMO_MARGIN, GIZMO_MARGIN, GIZMO_SIZE, GIZMO_SIZE)
+      renderer.setViewport(
+        layout.webgl.x,
+        layout.webgl.y,
+        layout.webgl.width,
+        layout.webgl.height,
+      )
+      renderer.setScissor(
+        layout.webgl.x,
+        layout.webgl.y,
+        layout.webgl.width,
+        layout.webgl.height,
+      )
       renderer.clearDepth()
       renderer.render(gizmo.scene, gizmo.camera)
       renderer.setScissorTest(false)
@@ -3655,8 +3650,6 @@ export const viewportPanel = createViewportPanel(function mount(container) {
         width: wrapper.clientWidth || 0,
         height: wrapper.clientHeight || 0,
         windowWidth: window.innerWidth || 0,
-        gizmoSize: GIZMO_SIZE,
-        gizmoMargin: GIZMO_MARGIN,
       })
       const extend = layout.labelWidth - layout.titleWidth
       // 标题/脚注：宽度可向左伸展，右缘对齐色标块；`box-sizing` 不影响绝对定位。
@@ -3691,227 +3684,36 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     }
 
     /**
-     * 图例里的放大说明：`放大 ×37.23（自适应）` / `放大 ×1（真实比例）` /
-     * `放大 ×50（用户指定）`。
-     *
-     * 倍数与视口画图同源（`store.effectiveDeformationScale`）；用户指定 1 时
-     * 特意写「真实比例」——1 不是第三种模式，而是"用户指定"的一个取值。
+     * 加载/状态回执的 last 值：只在文案变化时弹一次 toast，避免每次 sync
+     * 都把用户正在看的其它 toast 顶掉。
      */
-    const deformationScaleText = () => {
-      const effective =
-        typeof store.effectiveDeformationScale === 'function'
-          ? store.effectiveDeformationScale()
-          : store.scale
-      if (store.deformationScaleMode === 'custom') {
-        return effective === 1
-          ? t('struct.viewport.legend.scale.real')
-          : t('struct.viewport.legend.scale.custom', {
-              scale: formatDeformationScale(effective),
-            })
-      }
-      return t('struct.viewport.legend.scale.auto', { scale: formatDeformationScale(effective) })
-    }
+    let lastLoadingStatus = null
 
+    /**
+     * 画布上的**色标**与加载回执（P160 后不再有左上角 HUD 图例）。
+     *
+     * 用户裁决（P160）：删除 `.bio-viewport-hud`——模型色图例、支座图例、
+     * 原始圆点、选中/隐藏计数都不再占左上角；模型本身与色标已经表达"现在
+     * 看的是什么"。加载/状态文字改走顶部居中 toast（非图例位置），不重建
+     * 一张左上角卡片。
+     *
+     * 这里只负责：
+     *  - 色标（右缘竖直条，`legendLayout` 算尺寸/落点）；
+     *  - 加载中把 `store.status` 写进 toast。
+     * 多选/隐藏/框选回执由 toast 通道直接播报（`flashSelection`）。
+     */
     const renderLegend = () => {
-      hud.textContent = ''
       if (store.geometry === null) {
-        hud.textContent = store.status || t('struct.viewport.loading')
-        notices.textContent = ''
         colorbar.style.display = 'none'
+        notices.textContent = ''
+        const status = store.status || t('struct.viewport.loading')
+        if (status !== lastLoadingStatus) {
+          lastLoadingStatus = status
+          showToast(status)
+        }
         return
       }
-      const addDot = (color, label, role = '') => {
-        const dot = document.createElement('span')
-        dot.style.cssText =
-          `display:inline-block;width:9px;height:9px;border-radius:2px;background:${color};` +
-          'margin:0 4px 0 8px;vertical-align:middle;'
-        // 自动化验收要数「当前着色方式有几个色块」；给模型色图例的圆点一个
-        // 稳定的数据标记，不靠 style 嗅探。
-        if (role !== '') dot.dataset.legendRole = role
-        hud.append(dot, document.createTextNode(label))
-      }
-      const colorMode = store.colorMode ?? 'default'
-      hud.dataset.colorMode = colorMode
-      hud.dataset.colorLegendCount = '0'
-      addDot('#8fb8d8', t('struct.viewport.legend.original'))
-      // 模型着色图例：当前方式 → 颜色（含未匹配说明），与画布同一份
-      // `modelColoring`；默认方式 / 结果视图下整块不出现。
-      if (colorMode !== 'default' && store.resultView === 'none') {
-        hud.dataset.colorLegendCount = String(modelColoring === null ? 0 : modelColoring.legend.length)
-        hud.append(document.createElement('br'))
-        const title = document.createElement('span')
-        applyStyle(title, 'color:var(--bio-muted);')
-        title.textContent = `${
-          colorMode === 'group'
-            ? t('struct.viewport.legend.group-title')
-            : t(`struct.viewport.legend.color-title.${colorMode}`)
-        }：`
-        hud.append(title)
-        const legend = modelColoring === null ? [] : modelColoring.legend
-        if (legend.length === 0) {
-          hud.append(document.createTextNode(t('struct.viewport.legend.color-none')))
-        } else {
-          const shown = legend.slice(0, 8)
-          for (const entry of shown) {
-            // 图例数 = 构件 + 连接（模型色只作用于这两类可绘制成员；节点没有颜色语义）。
-            addDot(
-              linearRgbCss(entry.rgb ?? []),
-              `${entry.name}（${entry.memberCount + (entry.linkCount ?? 0)}）`,
-              'model-color',
-            )
-          }
-          if (legend.length > shown.length) {
-            hud.append(
-              document.createTextNode(
-                ` ${t('struct.viewport.legend.color-more', { count: legend.length - shown.length })}`,
-              ),
-            )
-          }
-          const unmatched = modelColoring === null ? 0 : modelColoring.unmatchedMemberCount
-          // 分组模式即使 0 根未分组也保留这句说明（旧 P7.3 图例一直有它，
-          // 用户已经把它当作"还有默认色对象"的固定提示）。
-          if (unmatched > 0 || colorMode === 'group') {
-            const note = document.createElement('span')
-            applyStyle(note, 'color:var(--bio-text-dim);margin-left:8px;')
-            note.textContent = t(`struct.viewport.legend.color-unmatched.${colorMode}`, {
-              count: unmatched,
-            })
-            hud.append(note)
-          }
-        }
-      }
-      // 支座图例：只在支座图层打开且模型里真有支座时出现，说明"直箭头=平动
-      // 固定、环=转动固定、锯齿=弹簧"，颜色与三维符号同源（轴色）。
-      // 放在 HUD 里而不是右下角色标：不遮挡模型，且与"当前显示什么"同一块。
-      if (
-        store.showSupports &&
-        Array.isArray(store.geometry.restraints) &&
-        store.geometry.restraints.length > 0
-      ) {
-        hud.append(document.createElement('br'))
-        const title = document.createElement('span')
-        applyStyle(title, 'color:var(--bio-muted);')
-        title.textContent = `${t('struct.viewport.support.legend-title')}：`
-        hud.append(title)
-        const axisColors = {
-          X: `#${palette.axisX.color.getHexString()}`,
-          Y: `#${palette.axisY.color.getHexString()}`,
-          Z: `#${palette.axisZ.color.getHexString()}`,
-        }
-        const tokens = [
-          ['→X', axisColors.X],
-          ['→Y', axisColors.Y],
-          ['↓Z', axisColors.Z],
-          ['⟳X', axisColors.X],
-          ['⟳Y', axisColors.Y],
-          ['⟳Z', axisColors.Z],
-          ['∿', `#${palette.spring.color.getHexString()}`],
-        ]
-        for (const [text, color] of tokens) {
-          const token = document.createElement('span')
-          applyStyle(token, `color:${color};margin:0 2px 0 6px;`)
-          token.textContent = text
-          hud.append(token)
-        }
-        const legendSuffix = document.createElement('span')
-        applyStyle(legendSuffix, 'color:var(--bio-text-dim);margin-left:8px;')
-        legendSuffix.textContent =
-          `${t('struct.viewport.support.legend-translation')} · ` +
-          `${t('struct.viewport.support.legend-rotation')} · ` +
-          `${t('struct.viewport.support.legend-spring')}`
-        hud.append(legendSuffix)
-      }
-      if (store.solution !== null && store.resultView === 'deformation') {
-        // 色阶与色标同源（contourColor），dot 用渐变表示当前着色模式：
-        // 幅值蓝→绿→黄→红，分量负蓝→中性→正红。不再是一块橙色。
-        const mode = isContourMode(store.deformationContour)
-          ? store.deformationContour
-          : 'magnitude'
-        const modeInfo = contourModeInfo(mode)
-        const dotRange = deformationLegend?.range ?? { min: 0, max: 1, degenerate: false, mode }
-        addDot(
-          `linear-gradient(90deg,${contourGradientCss(dotRange)})`,
-          t('struct.viewport.legend.deformation', {
-            scaleText: deformationScaleText(),
-            symbol: modeInfo.symbol,
-          }),
-        )
-      }
-      if (store.resultView === 'mode' && modeLegend !== null) {
-        // 振型的色阶是发散色阶（负蓝 / 0 中性 / 正红）；标出阶次与频率，
-        // 用户切阶次后一眼能确认画的是哪一阶。
-        const frequency = modeLegend.frequency
-        const hz =
-          frequency === undefined
-            ? ''
-            : t('struct.viewport.legend.frequency', {
-                hz: formatReadout(frequency, { digits: 3 }),
-              })
-        // 着色模式与变形图同源：图例明说"按哪个符号着色"，切到振型后
-        // 用户能确认颜色含义没有换一套。
-        const modeInfo = contourModeInfo(
-          isContourMode(modeLegend.mode) ? modeLegend.mode : 'magnitude',
-        )
-        addDot(
-          `linear-gradient(90deg,${contourGradientCss(modeLegend.range)})`,
-          t('struct.viewport.legend.mode', {
-            order: modeLegend.order,
-            extra: hz,
-            symbol: modeInfo.symbol,
-          }),
-        )
-      }
-      // HUD 只留「模型名 + 结果描述（含缩放/着色说明）」：显示模式、结果视图、
-      // 当前工况在功能区与右栏都已有出口，重复一行只会挤占画布且容易与
-      // 功能区状态不同步。结果描述由上面的 addDot 写入（变形/振型带色阶）。
-
-      // 多选规模：树/表只高亮主选中，这里必须把"到底选了多少"说清楚，
-      // 否则框选 12 根、属性面板只显示 1 根会像丢了选择。
-      const counts = store.selectionCount()
-      if (counts.members > 0 || counts.nodes > 0) {
-        const parts = []
-        if (counts.members > 0) {
-          parts.push(t('struct.viewport.selection.members', { count: counts.members }))
-        }
-        if (counts.nodes > 0) {
-          parts.push(t('struct.viewport.selection.nodes', { count: counts.nodes }))
-        }
-        hud.append(
-          document.createTextNode(
-            `  ·  ${t('struct.viewport.selection.summary', { parts: parts.join(' / ') })}`,
-          ),
-        )
-      }
-      // 隐藏构件计数：`show-all` 后（集合清空）自动消失。选中里含隐藏构件时
-      // 补一句"不可见但仍可编辑"——隐藏只在视口，不影响选择/文档/验算，
-      // 用户从模型树选中一根"看不见的构件"时不能以为它被删了。
-      const hidden = hiddenMemberSet()
-      if (hidden.size > 0) {
-        hud.append(
-          document.createTextNode(
-            `  ·  ${t('struct.viewport.hidden.summary', { count: hidden.size })}`,
-          ),
-        )
-        let hiddenSelected = 0
-        for (const id of selectedMemberIds()) {
-          if (hidden.has(id)) hiddenSelected += 1
-        }
-        if (hiddenSelected > 0) {
-          hud.append(
-            document.createTextNode(
-              `（${t('struct.viewport.hidden.selected', { count: hiddenSelected })}）`,
-            ),
-          )
-        }
-      }
-      // 框选回执（"窗口选择 · 选中 3 个构件"）：4 秒后自动消失。
-      if (selectionFlash !== null) {
-        const flash = document.createElement('span')
-        flash.style.cssText =
-          'margin-left:10px;padding:1px 7px;border-radius:3px;background:#17384a;color:#bfe6ff;'
-        flash.textContent = selectionFlash
-        hud.append(flash)
-      }
+      lastLoadingStatus = null
 
       // 色标：云图有数据时才显示（HTML 图例允许，模型本身仍是三维）。
       //
@@ -5639,7 +5441,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (deletingObjects) return false
       const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
       if (wanted.length === 0) {
-        showToast(t(shell ? 'struct.viewport.delete-surface-none' : 'struct.viewport.delete-none'))
+        showToast(
+          t(shell ? 'struct.viewport.delete-surface-none' : 'struct.viewport.delete-none'),
+          'warn',
+        )
         return false
       }
       if (reportLocked('delete')) return false
@@ -5756,6 +5561,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               failed: outcome.failed.length,
               list,
             }),
+            'warn',
           )
           return true
         }
@@ -5767,6 +5573,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
             list,
             suffix,
           }),
+          'warn',
         )
         return true
       } finally {
@@ -5784,7 +5591,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (deletingObjects) return
       const wanted = Array.isArray(ids) ? [...new Set(ids)].filter((id) => Number.isInteger(id) && id > 0) : []
       if (wanted.length === 0) {
-        showToast(t('struct.viewport.release-none'))
+        showToast(t('struct.viewport.release-none'), 'warn')
         return
       }
       if (reportLocked('delete')) return
@@ -5824,6 +5631,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               failed: failed.length,
               list: failed.join('; '),
             }),
+            'warn',
           )
         }
       } finally {
@@ -5836,7 +5644,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (deletingObjects) return
       const wanted = Number(id)
       if (!Number.isInteger(wanted) || wanted <= 0) {
-        showToast(t('struct.viewport.delete-nothing'))
+        showToast(t('struct.viewport.delete-nothing'), 'warn')
         return
       }
       if (reportLocked('delete')) return
@@ -5860,7 +5668,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       if (deletingObjects) return
       const wanted = Number(index)
       if (!Number.isInteger(wanted) || wanted < 0) {
-        showToast(t('struct.viewport.delete-nothing'))
+        showToast(t('struct.viewport.delete-nothing'), 'warn')
         return
       }
       if (reportLocked('delete')) return
@@ -5896,6 +5704,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
               ? 'struct.viewport.menu.derived-node'
               : 'struct.viewport.delete-nothing',
           ),
+          'warn',
         )
         return
       }
@@ -6041,7 +5850,8 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const drawAction = mode === DRAW_MODES.link ? 'link' : 'draw'
       if (!canEditViewport(store, drawAction)) {
         const message = blockedViewportNotice(drawAction)
-        showToast(message)
+        // 锁定期间进入绘制态 = 动作被拒绝，用红色错误。
+        showToast(message, 'error')
         prompt.error(message)
         return { changed: false, active: false, message }
       }
@@ -6274,7 +6084,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       boxOverlay.style.top = `${box.top}px`
       boxOverlay.style.width = `${box.right - box.left}px`
       boxOverlay.style.height = `${box.bottom - box.top}px`
-      // 窗口 = 蓝实线；交叉 = 绿虚线。颜色/线型只在这里定一次，HUD 文案同源。
+      // 窗口 = 蓝实线；交叉 = 绿虚线。颜色/线型只在这里定一次，提示文案同源。
       const crossing = mode === 'crossing'
       boxOverlay.style.border = crossing ? '1px dashed #42d392' : '1px solid #4cc2ff'
       boxOverlay.style.background = crossing ? 'rgba(66,211,146,.12)' : 'rgba(76,194,255,.10)'
@@ -6505,7 +6315,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     //
     // 显示/隐藏选中构件（`H` / `Shift+H` / `Shift+A`）与功能区三条命令共用
     // `visibility.js` 的纯函数判据，只是输出通道不同：命令走画布顶部 32px
-    // 提示条，快捷键走顶部短 toast（常驻状态在 HUD 的"已隐藏 N 个构件"）。
+    // 提示条，快捷键走顶部短 toast（P160 起不再有 HUD 常驻计数）。
     // 隐藏是纯视图状态，锁定态不禁止（与显示模式 M 同一口径）。
 
     /**
@@ -6530,6 +6340,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           selected.length === 0
             ? t('struct.view.hideShow.no-selection')
             : t('struct.view.hideSelected.why'),
+          'warn',
         )
         return false
       }
@@ -6548,6 +6359,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           selected.length === 0
             ? t('struct.view.hideShow.no-selection')
             : t('struct.view.showSelected.why'),
+          'warn',
         )
         return false
       }
@@ -6561,7 +6373,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
     const showAllMembers = () => {
       const count = hiddenMemberSet().size
       if (count === 0) {
-        toastView.show(t('struct.view.showAll.why'))
+        toastView.show(t('struct.view.showAll.why'), 'warn')
         return false
       }
       return applyHiddenSelection(new Set(), t('struct.view.showAll.done', { count }))
@@ -6644,7 +6456,7 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       snapScreenIndex = null
       snapScreenIndexCameraKey = null
       // 色标是绝对定位的 HTML：画布/窗口尺寸变了必须按新尺寸重排，
-      // 否则变窄时它还停在旧位置（压住 gizmo 或越出画布右缘）。
+      // 否则变窄时它还停在旧位置（越出画布右缘）。
       if (store.geometry !== null) renderLegend()
       requestRender()
     }
@@ -7024,6 +6836,27 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       }
     }
 
+    /**
+     * 视口布局只读快照（P160 真机验收用）。
+     *
+     * 坐标轴 gizmo 是 WebGL 的小视口，DOM 里没有对应元素；验收要断言它在
+     * 左上角，只能由视口自己给出落点。这里复用渲染同一份 `gizmoLayout`，
+     * 不另写一套换算（否则"验收通过、画面在别处"）。
+     */
+    const viewportDiagnosticsSnapshot = () => {
+      const width = wrapper.clientWidth || 0
+      const height = wrapper.clientHeight || 0
+      return {
+        width,
+        height,
+        gizmo: gizmoLayout({ width, height, size: GIZMO_SIZE, margin: GIZMO_MARGIN }),
+        toast: {
+          tone: toastHost.dataset?.tone ?? null,
+          visible: toastView.visible,
+        },
+      }
+    }
+
     // 把当前实例的命令入口交给功能区（见文件顶部的 `viewportCommands`）。
     // 必须在 `sync()` 之前填好：首帧之后就可能有人点功能区命令。
     const detachViewportCommands = setViewportCommands({
@@ -7032,10 +6865,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       cycleWorkplane: () => cycleWorkplane(),
       workplaneLabel: () => workplaneLabel(),
       prompt,
-      toast: (message) => toastView.show(message),
+      toast: (message, tone) => toastView.show(message, tone),
       toggleDraw: (mode) => toggleDraw(mode),
       drawState: () => drawState,
       surfaceDiagnostics: surfaceDiagnosticsSnapshot,
+      viewportDiagnostics: viewportDiagnosticsSnapshot,
     })
 
     const unsubscribe = store.subscribe(sync)

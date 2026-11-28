@@ -37,9 +37,10 @@ export const STRUCT_INFO_EVENT = 'bio:struct-info'
  * @param {unknown} message 回执文案；空串 / 非字符串直接忽略（不弹空提示）
  * @param {{dispatchEvent?: Function}|null|undefined} [targetWindow]
  *   显式窗口（浏览器 / 单测替身）；省略时仅在存在 `document` 的环境里用全局 window
+ * @param {'info'|'warn'|'error'} [tone] 严重程度（P160）；缺省 info，非法值同样按 info
  * @returns {boolean} true = 结构插件已承接（顶部 toast 或它自己的通知兜底）
  */
-export function announceInfo(api, message, targetWindow) {
+export function announceInfo(api, message, targetWindow, tone = 'info') {
   if (typeof message !== 'string' || message.trim() === '') return false
 
   const target =
@@ -50,7 +51,8 @@ export function announceInfo(api, message, targetWindow) {
     target !== undefined &&
     typeof target.dispatchEvent === 'function'
   ) {
-    const detail = { message, handled: false }
+    const resolvedTone = tone === 'warn' || tone === 'error' ? tone : 'info'
+    const detail = { message, tone: resolvedTone, handled: false }
     try {
       const event =
         typeof CustomEvent === 'function'
@@ -66,8 +68,9 @@ export function announceInfo(api, message, targetWindow) {
     }
   }
 
+  const resolvedTone = tone === 'warn' || tone === 'error' ? tone : 'info'
   try {
-    api?.notify?.(message, 'info')
+    api?.notify?.(message, resolvedTone)
   } catch {
     // 提示通道本身不可用（嵌入式宿主 / 单测替身）：回执丢失不算命令失败。
   }

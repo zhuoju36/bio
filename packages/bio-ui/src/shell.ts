@@ -255,6 +255,13 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
  * 布局与持久化的契约见 `types.ts`（`SlotId` / `PanelDescriptor` /
  * `RegionContribution`）——并行开发的其他插件按那份契约写即可。
  */
+/** 平台提示停留时长（ms）。契约下限 3800；用户要求再长一些，取 4200。 */
+export const PLATFORM_TOAST_HOLD_MS = 4200
+/** 平台提示淡出/移除等待（ms）：与 `.bio-toast` 的 0.24s 过渡一致。 */
+export const PLATFORM_TOAST_FADE_MS = 240
+/** 平台提示的严重程度（info 绿 / warn 黄 / error 红）。 */
+export type ToastKind = 'info' | 'warn' | 'error'
+
 export function createShell(options: ShellOptions): Shell {
   const root = options.root
   // 测试里 root 来自 DOM 替身；用 ownerDocument 而不是全局 document，
@@ -747,14 +754,21 @@ export function createShell(options: ShellOptions): Shell {
    *
    * 定义在功能区之前：`createRibbon` 的 `context.notify` 要指到这里，
    * 让"命令执行了"和状态栏/toast 是同一套反馈，而不是功能区自己写 console。
+   *
+   * `kind` 决定语义色（`bio-toast-info/warn/error`，CSS 用 `--bio-ok` /
+   * `--bio-warn` / `--bio-error-text` token）：普通成功/信息绿、降级警告黄、
+   * 失败红。P160 用户反馈停留太短看不清，hold 从 2600ms 提到 4200ms。
    */
-  const notify = (message: string, kind: 'info' | 'error' = 'info'): void => {
-    const toast = h('div', `bio-toast bio-toast-${kind}`, message)
+  const notify = (message: string, kind: ToastKind = 'info'): void => {
+    // 插件是 JS，可能传旧值 / 拼错的值；未知 kind 一律按 info，不能落出一个
+    // 没有 CSS 规则的 `.bio-toast-fatal`（看起来像没上色）。
+    const resolvedKind = kind === 'warn' || kind === 'error' ? kind : 'info'
+    const toast = h('div', `bio-toast bio-toast-${resolvedKind}`, message)
     toasts.append(toast)
     setTimeout(() => {
       toast.classList.add('is-leaving')
-      setTimeout(() => toast.remove(), 240)
-    }, 2600)
+      setTimeout(() => toast.remove(), PLATFORM_TOAST_FADE_MS)
+    }, PLATFORM_TOAST_HOLD_MS)
   }
 
   // ── 功能区（通宽，三栏之上） ──────────────────────────────────
@@ -779,7 +793,7 @@ export function createShell(options: ShellOptions): Shell {
     ...(brandLabel !== ''
       ? { brand: { label: brandLabel, ...(brandSubtitle !== '' ? { title: brandSubtitle } : {}) } }
       : {}),
-    notify: (message) => notify(message),
+    notify: (message, kind) => notify(message, kind),
     onStateChange: (state) => layout.setRibbonState(state),
   })
 

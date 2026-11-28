@@ -845,6 +845,16 @@ export const SHELL_STYLES = `${tokensCss()}
   transition: opacity 0.24s ease, transform 0.24s ease;
 }
 
+.bio-toast-info {
+  border-color: var(--bio-ok);
+  color: var(--bio-ok);
+}
+
+.bio-toast-warn {
+  border-color: var(--bio-warn);
+  color: var(--bio-warn);
+}
+
 .bio-toast-error {
   border-color: var(--bio-error);
   color: var(--bio-error-text);
@@ -853,6 +863,33 @@ export const SHELL_STYLES = `${tokensCss()}
 .bio-toast.is-leaving {
   opacity: 0;
   transform: translateY(4px);
+}
+
+/* ── 画布顶部居中短回声（结构视口 .bio-vtoast） ─────────── */
+/*
+ * 定位/尺寸/字体由视口按画布尺寸内联给（见 viewport.js）；这里只给
+ * 语义色。P160 用户要求：普通消息绿、警告黄、错误红，暗色画布上要醒目。
+ * 颜色只取 token，不在插件里硬编码。
+ */
+.bio-vtoast {
+  background: var(--bio-toast-bg);
+  border: 1px solid var(--bio-line);
+  color: var(--bio-text);
+}
+
+.bio-vtoast[data-tone='info'] {
+  border-color: var(--bio-ok);
+  color: var(--bio-ok);
+}
+
+.bio-vtoast[data-tone='warn'] {
+  border-color: var(--bio-warn);
+  color: var(--bio-warn);
+}
+
+.bio-vtoast[data-tone='error'] {
+  border-color: var(--bio-error);
+  color: var(--bio-error-text);
 }
 
 /* ── 表格（底栏面板复用；行高 26px、数字等宽） ───────────── */

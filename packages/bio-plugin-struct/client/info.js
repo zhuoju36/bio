@@ -9,8 +9,14 @@
  *    `showLabels` / `showGrid` / 显示模式等只是视图偏好，改完不需要下一步；
  *  - **其它客户端插件**（工作台的手动锁/解锁、求解后自动锁）：它们没有视口
  *    引用，也不想 import 依赖 three 的视口模块，于是派发窗口事件
- *    `bio:struct-info`（`detail = { message, handled }`，见
+ *    `bio:struct-info`（`detail = { message, tone?, handled }`，见
  *    `bio-plugin-struct-workbench/client/announce.js`）。
+ *
+ * ## 严重程度（P160）
+ *
+ * `tone` 只接受 `info | warn | error`，缺省 / 非法值按 info；它沿同一条出口
+ * 交给画布 toast，由 `dataset.tone` + CSS token 决定绿/黄/红。事件 detail
+ * 是跨包边界，所以这里和消息一样要容忍畸形值，不能因为 `tone: 42` 抛错。
  *
  * 出口只有一个：`index.js` 在装配时注入 `toastResult`——有视口走顶部
  * `.bio-vtoast`，视口没挂载就退回 `api.notify`。本模块只做路由，不 import
@@ -54,13 +60,15 @@ export function installInfoNotice(fn) {
  * 显示一条信息回执。
  *
  * @param {unknown} message 空串 / 非字符串忽略（与 `toast.js` 同一口径）
+ * @param {unknown} [tone] 严重程度（info / warn / error；缺省或非法值按 info）
  * @returns {boolean} 出口是否接受了这条消息
  */
-export function notifyInfo(message) {
+export function notifyInfo(message, tone = 'info') {
   if (typeof message !== 'string' || message.trim() === '') return false
   if (infoNotice === null) return false
+  const resolved = tone === 'warn' || tone === 'error' ? tone : 'info'
   try {
-    infoNotice(message)
+    infoNotice(message, resolved)
     return true
   } catch (error) {
     // 通道坏了不能影响动作本身（显示开关/锁已经生效），但要留下可排查的痕迹。
@@ -83,7 +91,8 @@ export function handleStructInfo(event) {
   if (detail === null || typeof detail !== 'object') return false
   const message = typeof detail.message === 'string' ? detail.message : ''
   if (message.trim() === '') return false
-  if (notifyInfo(message) !== true) return false
+  const tone = detail.tone === 'warn' || detail.tone === 'error' ? detail.tone : 'info'
+  if (notifyInfo(message, tone) !== true) return false
   detail.handled = true
   return true
 }

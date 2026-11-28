@@ -467,7 +467,7 @@ export interface Shell {
   /** 设置状态栏文本（平台所有）。 */
   setStatus(text: string): void
   /** 弹一条提示。 */
-  notify(message: string, kind?: 'info' | 'error'): void
+  notify(message: string, kind?: 'info' | 'warn' | 'error'): void
 
   /** 销毁外壳：卸载所有面板、区域贡献与设置分区，移除 DOM 与键盘监听。 */
   destroy(): void
