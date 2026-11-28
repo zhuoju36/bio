@@ -44,9 +44,15 @@ import {
   normalizeCPlane,
   pickRayToCPlane,
 } from './geo-cplane.js'
+import { DISPLAY_GHOST_OPACITY, normalizeDisplayMode } from './geo-display.js'
 import { selectInRect } from './geo-select.js'
 import { pickSnapCandidate, snapCandidates, snapLabel } from './geo-snap.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
+import {
+  ZEBRA_STRIPE_FREQUENCY,
+  attachZebraShader,
+  detachZebraShader,
+} from './geo-zebra.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
@@ -352,6 +358,27 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   /** 最近一次捕捉命中（指针位置变化时更新；拾取时优先于射线命中）。 */
   let lastSnap = null
 
+  /* ── 显示分析（M7）：剖切 / 斑马线 / 显示模式 ───────────────── */
+
+  /**
+   * 当前剖切面（`null` = 关闭）。只保存一份 `{normal, constant}` 口径的三维
+   * 平面；`clippingPlanes` 是给材质用的 THREE.Plane 数组，与它同步。
+   */
+  let sectionState = null
+  /** 给覆盖层材质用的裁剪平面；关闭时为空数组（材质上写 null）。 */
+  let clippingPlanes = []
+  /** 覆盖层的半透明矩形 + 边框（剖切面可视化）；关闭时移除。 */
+  let sectionHelper = null
+  /** 当前显示模式（着色/线框/半透明）；新面材质创建时立即继承。 */
+  let displayMode = 'shaded'
+  /** 斑马线开关；只影响面材质。 */
+  let zebraEnabled = false
+  /** 本层创建的面材质（曲面/网格）：显示模式与斑马线只作用于它们。 */
+  let faceMaterials = []
+  /** 点/线材质计数：验收断言“斑马线不作用于点线”用。 */
+  let pointMaterialCount = 0
+  let lineMaterialCount = 0
+
   /** 把 three 对象登记到 id 上（预览平移用）。 */
   function registerObject(id, object) {
     if (typeof id !== 'string') return
@@ -370,6 +397,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables = []
     lockedIds = new Set()
     objectsById = new Map()
+    faceMaterials = []
+    pointMaterialCount = 0
+    lineMaterialCount = 0
     disposeGumball()
   }
 
@@ -377,6 +407,248 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     owned.push(geometry)
     if (Array.isArray(material)) owned.push(...material.filter(Boolean))
     else if (material) owned.push(material)
+  }
+
+  /* ── 材质状态：剖切 / 显示模式 / 斑马线（M7） ───────────────── */
+
+  /**
+   * 给材质挂当前剖切面。
+   *
+   * 用**逐材质** `clippingPlanes` 而不是 `renderer.clippingPlanes`：视口里还有
+   * 工作平面网格、Gumball、剖切面示意等辅助物，它们不该被剖切（否则用户连
+   * “切到哪了”都看不见）。新建材质在创建时调用一次，因此新对象自动继承。
+   */
+  function attachClipping(material) {
+    if (material === null || material === undefined) return
+    material.clippingPlanes = clippingPlanes.length > 0 ? clippingPlanes : null
+    material.needsUpdate = true
+  }
+
+  function registerPointMaterial(material) {
+    pointMaterialCount += 1
+    attachClipping(material)
+  }
+
+  function registerLineMaterial(material) {
+    lineMaterialCount += 1
+    attachClipping(material)
+  }
+
+  /**
+   * 把当前显示模式施加到某个面材质。
+   *
+   * 基准值在材质创建时记进 `userData.bioBase`（选中/锁定会改透明度），
+   * 回到「着色」时必须还原**创建时**的透明度，而不是一律 1。
+   */
+  function applyDisplayModeToMaterial(material) {
+    const base = material?.userData?.bioBase
+    if (base === undefined) return
+    if (displayMode === 'wireframe') {
+      material.wireframe = true
+      material.transparent = base.transparent
+      material.opacity = base.opacity
+      material.depthWrite = base.depthWrite
+    } else if (displayMode === 'ghost') {
+      material.wireframe = false
+      material.transparent = true
+      material.opacity = Math.min(base.opacity, DISPLAY_GHOST_OPACITY)
+      material.depthWrite = false
+    } else {
+      material.wireframe = false
+      material.transparent = base.transparent
+      material.opacity = base.opacity
+      material.depthWrite = base.depthWrite
+    }
+    material.needsUpdate = true
+  }
+
+  /** 登记一个面材质：记基准值、继承显示模式/斑马线/剖切。 */
+  function registerFaceMaterial(material) {
+    faceMaterials.push(material)
+    material.userData.bioBase = {
+      opacity: material.opacity,
+      transparent: material.transparent === true,
+      depthWrite: material.depthWrite !== false,
+    }
+    applyDisplayModeToMaterial(material)
+    if (zebraEnabled) attachZebraShader(material, ZEBRA_STRIPE_FREQUENCY)
+    material.userData.bioZebra = zebraEnabled
+    attachClipping(material)
+  }
+
+  /** 把材质上的斑马线注入按当前开关同步（点/线材质不进入 faceMaterials）。 */
+  function applyZebraToFaceMaterials() {
+    for (const material of faceMaterials) {
+      if (zebraEnabled) attachZebraShader(material, ZEBRA_STRIPE_FREQUENCY)
+      else detachZebraShader(material)
+      material.userData.bioZebra = zebraEnabled
+    }
+  }
+
+  /** 剖切面示意：半透明矩形 + 边框，放在场景里但不参与拾取、不被剖切。 */
+  function disposeSectionHelper() {
+    if (sectionHelper === null) return
+    scene.remove(sectionHelper)
+    sectionHelper.traverse((object) => {
+      object.geometry?.dispose?.()
+      object.material?.dispose?.()
+    })
+    sectionHelper = null
+  }
+
+  /**
+   * 重建剖切面示意。
+   *
+   * 尺寸沿用工作平面网格的 20 m 见方，视觉上“这一刀就切在网格附近”；矩形与
+   * 边框用 token 色 + 低透明度，不遮住被剖对象。辅助物不挂 clippingPlanes，
+   * 否则它会被自己裁掉。
+   */
+  function rebuildSectionHelper() {
+    disposeSectionHelper()
+    if (sectionState === null) return
+    const size = 20
+    const geometry = new THREE.PlaneGeometry(size, size)
+    const material = new THREE.MeshBasicMaterial({
+      color: colors.surface,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.07,
+      depthWrite: false,
+    })
+    const mesh = new THREE.Mesh(geometry, material)
+    const borderGeometry = new THREE.EdgesGeometry(geometry)
+    const borderMaterial = new THREE.LineBasicMaterial({
+      color: colors.selected,
+      transparent: true,
+      opacity: 0.55,
+    })
+    const border = new THREE.LineSegments(borderGeometry, borderMaterial)
+    const group = new THREE.Group()
+    group.name = 'bio-section-plane'
+    group.renderOrder = 10
+    group.add(mesh, border)
+    group.position.set(
+      sectionState.origin[0],
+      sectionState.origin[1],
+      sectionState.origin[2],
+    )
+    group.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 0, 1),
+      new THREE.Vector3(...sectionState.normal).normalize(),
+    )
+    scene.add(group)
+    sectionHelper = group
+  }
+
+  /** 当前剖切面 → 材质裁剪平面数组；畸形状态按关闭处理。 */
+  function makeSectionPlanes(state) {
+    if (state === null || typeof state !== 'object' || state.enabled !== true) return []
+    const normal = state.normal
+    const constant = state.constant
+    if (!Array.isArray(normal) || normal.length < 3) return []
+    if (!normal.every((component) => Number.isFinite(component))) return []
+    if (!Number.isFinite(constant)) return []
+    return [new THREE.Plane(new THREE.Vector3(normal[0], normal[1], normal[2]), constant)]
+  }
+
+  /**
+   * 应用剖切状态：给已有材质换 clippingPlanes、重建示意、请求重绘。
+   *
+   * @param {unknown} state `geo-section.js` 的 SectionState；关闭时 `enabled:false`
+   */
+  function setSection(state) {
+    const enabled = state !== null && typeof state === 'object' && state.enabled === true
+    const planes = makeSectionPlanes(state)
+    sectionState =
+      enabled && planes.length > 0
+        ? {
+            enabled: true,
+            origin: Array.isArray(state.origin) ? [...state.origin] : [0, 0, 0],
+            normal: [...state.normal],
+            constant: state.constant,
+            offset: Number.isFinite(state.offset) ? state.offset : 0,
+            flipped: state.flipped === true,
+          }
+        : null
+    clippingPlanes = planes
+    // 材质数量固定、对象数量小：直接全层刷一遍最稳（新建对象在创建时已挂）。
+    root.traverse((object) => {
+      if (object.userData?.gumballAxis !== undefined) return
+      const material = object.material
+      if (Array.isArray(material)) for (const item of material) attachClipping(item)
+      else if (material !== undefined) attachClipping(material)
+    })
+    rebuildSectionHelper()
+    view.requestRender?.()
+    return sectionInfo()
+  }
+
+  /** 剖切状态（验收脚本断言“材质真的挂了裁剪平面”）。 */
+  function sectionInfo() {
+    let clippedMaterialCount = 0
+    root.traverse((object) => {
+      if (object.userData?.gumballAxis !== undefined) return
+      const material = object.material
+      const list = Array.isArray(material) ? material : material === undefined ? [] : [material]
+      for (const item of list) {
+        if (Array.isArray(item?.clippingPlanes) && item.clippingPlanes.length > 0) {
+          clippedMaterialCount += 1
+        }
+      }
+    })
+    return {
+      enabled: sectionState !== null,
+      origin: sectionState === null ? [0, 0, 0] : [...sectionState.origin],
+      normal: sectionState === null ? [0, 0, 1] : [...sectionState.normal],
+      constant: sectionState === null ? 0 : sectionState.constant,
+      offset: sectionState === null ? 0 : sectionState.offset,
+      flipped: sectionState === null ? false : sectionState.flipped,
+      planeCount: clippingPlanes.length,
+      clippedMaterialCount,
+      helperVisible: sectionHelper !== null,
+    }
+  }
+
+  /** 切换显示模式；返回生效的模式。 */
+  function setDisplayMode(mode) {
+    displayMode = normalizeDisplayMode(mode)
+    for (const material of faceMaterials) applyDisplayModeToMaterial(material)
+    view.requestRender?.()
+    return displayMode
+  }
+
+  /** 显示模式状态（验收脚本用；面材质数含锁定/选中变体）。 */
+  function displayInfo() {
+    return {
+      mode: displayMode,
+      faceMaterialCount: faceMaterials.length,
+      wireframeCount: faceMaterials.filter((material) => material.wireframe === true).length,
+      ghostedCount: faceMaterials.filter(
+        (material) => material.transparent === true && material.opacity <= DISPLAY_GHOST_OPACITY,
+      ).length,
+    }
+  }
+
+  /** 开关斑马线：只改面材质的 shader 注入，点/线不计入。 */
+  function setZebra(enabled) {
+    zebraEnabled = enabled === true
+    applyZebraToFaceMaterials()
+    view.requestRender?.()
+    return zebraEnabled
+  }
+
+  /** 斑马线状态（验收脚本断言“只作用于面/曲面/网格”）。 */
+  function zebraInfo() {
+    return {
+      enabled: zebraEnabled,
+      frequency: ZEBRA_STRIPE_FREQUENCY,
+      faceMaterialCount: faceMaterials.length,
+      zebraMaterialCount: faceMaterials.filter(
+        (material) => material.userData?.bioZebra === true,
+      ).length,
+      pointMaterialCount,
+      lineMaterialCount,
+    }
   }
 
   function addPoint(definition, selected) {
@@ -390,6 +662,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       locked ? 5 : selected ? 11 : 7,
       locked ? 0.5 : 0.95,
     )
+    registerPointMaterial(material)
     const object = new THREE.Points(geometry, material)
     object.renderOrder = 2
     object.userData.geoId = definition.id
@@ -418,6 +691,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       transparent: true,
       opacity: locked ? 0.45 : selected ? 1 : 0.9,
     })
+    registerLineMaterial(material)
     const object = new THREE.LineSegments(geometry, material)
     object.renderOrder = 1
     object.userData.geoId = definition.id
@@ -449,6 +723,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       transparent: true,
       opacity: locked ? 0.45 : selected ? 1 : 0.9,
     })
+    registerLineMaterial(material)
     const object = new THREE.Line(geometry, material)
     object.renderOrder = 1
     object.userData.geoId = definition.id
@@ -477,6 +752,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       opacity: locked ? 0.22 : selected ? 0.55 : 0.26,
       depthWrite: false,
     })
+    registerFaceMaterial(material)
     const mesh = new THREE.Mesh(geometry, material)
     mesh.renderOrder = 0
     mesh.userData.geoId = definition.id
@@ -502,6 +778,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       transparent: true,
       opacity: locked ? 0.4 : selected ? 0.95 : 0.55,
     })
+    registerLineMaterial(edgeMaterial)
     const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
     outline.renderOrder = 1
     track(edgeGeometry, edgeMaterial)
@@ -543,6 +820,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       opacity: locked ? 0.4 : 1,
       depthWrite: locked !== true,
     })
+    registerFaceMaterial(material)
     const object = new THREE.Mesh(geometry, material)
     object.renderOrder = 0
     object.userData.geoId = definition.id
@@ -582,6 +860,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       opacity: locked ? 0.22 : selected ? 0.55 : 0.3,
       depthWrite: false,
     })
+    registerFaceMaterial(material)
     const object = new THREE.Mesh(geometry, material)
     object.renderOrder = 0
     object.userData.geoId = definition.id
@@ -611,6 +890,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       transparent: true,
       opacity: locked ? 0.4 : selected ? 0.95 : 0.55,
     })
+    registerLineMaterial(edgeMaterial)
     const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
     outline.renderOrder = 1
     track(edgeGeometry, edgeMaterial)
@@ -1492,6 +1772,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
       clearOverlay()
       disposeCPlaneGrid()
+      disposeSectionHelper()
       scene.remove(root)
       try {
         hint.remove()
@@ -1515,6 +1796,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     // M7 工作平面：命令层切换后重建网格，拾取/捕捉都按新平面计算。
     setCPlane,
     getCPlane,
+    // M7 显示分析：剖切裁剪 / 斑马线 / 显示模式（状态命令层持有，视口只应用）。
+    setSection,
+    sectionInfo,
+    setDisplayMode,
+    displayInfo,
+    setZebra,
+    zebraInfo,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }
