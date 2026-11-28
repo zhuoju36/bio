@@ -10,6 +10,11 @@
  * 点坐标是米制右手系（Z 向上）；直线/多段线/矩形面都**按 id 引用点**，
  * 因此点的位置变化会自动反映到引用它的对象上——这里每次调用都重新解析，
  * 不做任何缓存。
+ *
+ * P170/M2a 起曲线族扩展到圆/三点弧/椭圆/样条：采样与长度必须和
+ * `bio-geo` 的 `sampleCurve`/`curveLength` **数值一致**（客户端显示与验收数字
+ * 都以服务端契约为准），因此这里的段数、正交基、Catmull-Rom 参数化与
+ * `packages/bio-geo/src/query.ts` 逐行对齐；M2b 内核接入后这里仍是快速路径。
  */
 
 /** 对象类型 → 中文名（面板、错误信息、拾取提示共用）。 */
@@ -17,23 +22,58 @@ export const GEO_KIND_LABELS = Object.freeze({
   point: '点',
   line: '直线',
   polyline: '多段线',
+  circle: '圆',
+  arc: '弧',
+  ellipse: '椭圆',
+  spline: '样条',
   'planar-surface': '矩形面',
 })
 
-/** 拾取优先级：点 > 线 > 面（数字小的先赢）。 */
+/**
+ * 曲线族：共用 `cv-` 前缀、同一拾取优先级与"折线绘制"路径。
+ * 点仍最高、面仍最低；六种曲线之间按屏幕距离近者赢。
+ */
+export const GEO_CURVE_KINDS = Object.freeze([
+  'line',
+  'polyline',
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+])
+
+/** 拾取优先级：点 > 线/曲线 > 面（数字小的先赢）。 */
 export const GEO_PICK_PRIORITY = Object.freeze({
   point: 0,
   line: 1,
   polyline: 1,
+  circle: 1,
+  arc: 1,
+  ellipse: 1,
+  spline: 1,
   'planar-surface': 2,
 })
 
-/** 面板分组：点 / 曲线（直线 + 多段线）/ 面。 */
+/** 面板分组：点 / 曲线（直线 + 多段线 + 圆/弧/椭圆/样条）/ 面。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
-  { key: 'curves', title: '曲线', kinds: ['line', 'polyline'] },
+  { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
   { key: 'surfaces', title: '面', kinds: ['planar-surface'] },
 ])
+
+/** 圆/椭圆的缺省采样段数：与 bio-geo `DEFAULT_CURVE_SEGMENTS` 一致。 */
+const DEFAULT_CURVE_SEGMENTS = 64
+
+/** 三点弧至少 8 段：再少会在 UI 上看出尖角，也影响长度近似的可信度。 */
+const MIN_ARC_SEGMENTS = 8
+
+/** 样条每两个拟合点之间至少 8 段细分（9 个采样点，含两端）。 */
+const SPLINE_SUBDIVISIONS = 8
+
+const TWO_PI = Math.PI * 2
+
+/** 文档容差缺失/非法时的退化判定兜底，与 bio-geo 的 `FALLBACK_TOLERANCE` 同值。 */
+const FALLBACK_TOLERANCE = 1e-6
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -68,6 +108,14 @@ function subtract(a, b) {
 
 function add(a, b) {
   return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+function scale(a, factor) {
+  return [a[0] * factor, a[1] * factor, a[2] * factor]
+}
+
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 function cross(a, b) {
@@ -120,6 +168,394 @@ export function findObject(document, id) {
   return document.objects.find((object) => object?.id === id)
 }
 
+/* ── 曲线采样（与 bio-geo query.ts 数值对齐） ─────────────────── */
+
+function normalizeVector(vector) {
+  const vectorLength = lengthOf(vector)
+  if (!(vectorLength > 0)) return undefined
+  return [vector[0] / vectorLength, vector[1] / vectorLength, vector[2] / vectorLength]
+}
+
+/**
+ * 由法向构造右手正交基 (u, v, n)：
+ * 优先拿 +Y 当参考轴，法向接近 ±Y 时改用 +X。规则与 bio-geo `planeBasis`
+ * 完全一致——同一文档反复读取必须得到同一组采样点，否则客户端会闪。
+ */
+function planeBasis(normal) {
+  const n = normalizeVector(normal)
+  if (n === undefined) return { u: [1, 0, 0], v: [0, 1, 0] }
+  const reference = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+  const u = normalizeVector(cross(reference, n)) ?? [1, 0, 0]
+  const v = cross(n, u)
+  return { u, v }
+}
+
+function normalizeAngle(angle) {
+  const wrapped = angle % TWO_PI
+  return wrapped < 0 ? wrapped + TWO_PI : wrapped
+}
+
+function segmentCountValue(maxSegments, fallback) {
+  if (maxSegments === undefined || !Number.isFinite(maxSegments)) return fallback
+  return Math.max(3, Math.floor(maxSegments))
+}
+
+function pointOnEllipse(center, basis, majorRadius, minorRadius, rotation, angle) {
+  const cosRotation = Math.cos(rotation)
+  const sinRotation = Math.sin(rotation)
+  // 绕法向旋转后长轴方向 u' = cosθ·u + sinθ·v；短轴 v' = n × u'。
+  const majorAxis = add(scale(basis.u, cosRotation), scale(basis.v, sinRotation))
+  const minorAxis = cross(cross(basis.u, basis.v), majorAxis)
+  return add(
+    center,
+    add(
+      scale(majorAxis, majorRadius * Math.cos(angle)),
+      scale(minorAxis, minorRadius * Math.sin(angle)),
+    ),
+  )
+}
+
+function sampleEllipsePoints(center, normal, majorRadius, minorRadius, rotation, segments) {
+  const basis = planeBasis(normal)
+  const points = []
+  // 闭合曲线：0..segments 含首尾，共 segments 段、segments+1 个点。
+  for (let index = 0; index <= segments; index += 1) {
+    const angle = (TWO_PI * index) / segments
+    points.push(pointOnEllipse(center, basis, majorRadius, minorRadius, rotation, angle))
+  }
+  return points
+}
+
+/**
+ * 三点定圆 + 三点定弧。算法与 bio-geo `arcGeometry` 逐行一致：
+ * 1. 圆心 = 三角形外心（用叉积求，避免 2D 投影带来的平面假设）；
+ * 2. 法向取 `(through−start)×(end−start)`，这个方向天然让
+ *    start→through→end 成为绕法向的逆时针顺序，`sweep = normalize(endAngle − startAngle)`；
+ * 3. 浮点噪声下若 through 不落在 (0, sweep)，翻转法向重算。
+ * 退化输入（三点共线/重合）返回 undefined，由服务端校验负责报错。
+ */
+function arcGeometry(document, def) {
+  if (def.kind !== 'arc') return undefined
+  const start = resolvePoint(document, def.start)
+  const through = resolvePoint(document, def.through)
+  const end = resolvePoint(document, def.end)
+  if (start === undefined || through === undefined || end === undefined) return undefined
+  const tolerance = Number.isFinite(document.tolerance) ? document.tolerance : FALLBACK_TOLERANCE
+
+  const ab = subtract(through, start)
+  const ac = subtract(end, start)
+  const rawNormal = cross(ab, ac)
+  const rawNormalLength = lengthOf(rawNormal)
+  // 与校验器的退化阈值同源：叉积长度不超过容差时，圆心在数值上不可信。
+  if (!(rawNormalLength > tolerance)) return undefined
+
+  // 外心：解 d·ab = |ab|²/2、d·ac = |ac|²/2（d = center − start）。
+  const abLengthSq = dot(ab, ab)
+  const acLengthSq = dot(ac, ac)
+  const denominator = 2 * rawNormalLength * rawNormalLength
+  const offset = scale(
+    add(scale(cross(rawNormal, ab), acLengthSq), scale(cross(ac, rawNormal), abLengthSq)),
+    1 / denominator,
+  )
+  const center = add(start, offset)
+  const radius = lengthOf(offset)
+  if (!(radius > tolerance)) return undefined
+
+  const unitNormal = scale(rawNormal, 1 / rawNormalLength)
+  const startVector = subtract(start, center)
+  const throughVector = subtract(through, center)
+  const endVector = subtract(end, center)
+
+  for (const candidate of [unitNormal, scale(unitNormal, -1)]) {
+    const basis = planeBasis(candidate)
+    const startAngle = Math.atan2(dot(startVector, basis.v), dot(startVector, basis.u))
+    const throughAngle = Math.atan2(dot(throughVector, basis.v), dot(throughVector, basis.u))
+    const endAngle = Math.atan2(dot(endVector, basis.v), dot(endVector, basis.u))
+    const sweep = normalizeAngle(endAngle - startAngle)
+    const throughOffset = normalizeAngle(throughAngle - startAngle)
+    if (sweep > 0 && throughOffset > 0 && throughOffset < sweep) {
+      return { center, radius, normal: candidate, startAngle, sweep }
+    }
+  }
+  return undefined
+}
+
+function polylineVerticesOf(document, def) {
+  if (!Array.isArray(def.points)) return undefined
+  const vertices = []
+  for (const ref of def.points) {
+    const point = resolvePoint(document, ref)
+    if (point === undefined) return undefined
+    vertices.push(point)
+  }
+  return vertices
+}
+
+function splineFitPointsOf(document, def) {
+  if (!Array.isArray(def.fitPoints)) return undefined
+  const points = []
+  for (const ref of def.fitPoints) {
+    const point = resolvePoint(document, ref)
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
+}
+
+function sampleSplinePoints(document, def) {
+  const fits = splineFitPointsOf(document, def)
+  if (fits === undefined || fits.length < 2) return []
+  const count = fits.length
+  const closed = def.closed === true
+  if (closed && count < 3) return []
+
+  const points = [fits[0]]
+  const reflect = (pivot, other) => [
+    2 * pivot[0] - other[0],
+    2 * pivot[1] - other[1],
+    2 * pivot[2] - other[2],
+  ]
+
+  const spans = closed ? count : count - 1
+  for (let index = 0; index < spans; index += 1) {
+    const p1 = fits[index]
+    const p2 = fits[(index + 1) % count]
+    if (p1 === undefined || p2 === undefined) return []
+    let p0
+    let p3
+    if (closed) {
+      p0 = fits[(index - 1 + count) % count] ?? p1
+      p3 = fits[(index + 2) % count] ?? p2
+    } else {
+      p0 = index === 0 ? reflect(p1, p2) : (fits[index - 1] ?? p1)
+      p3 = index + 2 < count ? (fits[index + 2] ?? p2) : reflect(p2, p1)
+    }
+    for (let step = 1; step <= SPLINE_SUBDIVISIONS; step += 1) {
+      points.push(catmullRomPoint(p0, p1, p2, p3, step / SPLINE_SUBDIVISIONS))
+    }
+  }
+  return points
+}
+
+/**
+ * Centripetal Catmull-Rom：参数间隔取距离的平方根，避免弦长差异大时过冲/打结。
+ * 端点用镜像虚拟点，首末段不退化；重合点（距离 0）会得到 0/0，此时退回
+ * 均匀 Catmull-Rom——校验器不禁止坐标重合的拟合点，这里不能抛错。
+ */
+function catmullRomPoint(p0, p1, p2, p3, t) {
+  const d01 = Math.sqrt(distance(p0, p1))
+  const d12 = Math.sqrt(distance(p1, p2))
+  const d23 = Math.sqrt(distance(p2, p3))
+  if (!(d12 > 0)) return [p1[0], p1[1], p1[2]]
+  if (!(d01 > 0) || !(d23 > 0)) return uniformCatmullRom(p0, p1, p2, p3, t)
+
+  const t0 = 0
+  const t1 = d01
+  const t2 = t1 + d12
+  const t3 = t2 + d23
+  const time = t1 + (t2 - t1) * t
+
+  const a1 = add(scale(p0, (t1 - time) / (t1 - t0)), scale(p1, (time - t0) / (t1 - t0)))
+  const a2 = add(scale(p1, (t2 - time) / (t2 - t1)), scale(p2, (time - t1) / (t2 - t1)))
+  const a3 = add(scale(p2, (t3 - time) / (t3 - t2)), scale(p3, (time - t2) / (t3 - t2)))
+  const b1 = add(scale(a1, (t2 - time) / (t2 - t0)), scale(a2, (time - t0) / (t2 - t0)))
+  const b2 = add(scale(a2, (t3 - time) / (t3 - t1)), scale(a3, (time - t1) / (t3 - t1)))
+  return add(scale(b1, (t2 - time) / (t2 - t1)), scale(b2, (time - t1) / (t2 - t1)))
+}
+
+function uniformCatmullRom(p0, p1, p2, p3, t) {
+  const t2 = t * t
+  const t3 = t2 * t
+  const axis = (index) => {
+    const a = p0[index]
+    const b = p1[index]
+    const c = p2[index]
+    const d = p3[index]
+    return (
+      0.5 * (-a + 3 * b - 3 * c + d) * t3 +
+      0.5 * (2 * a - 5 * b + 4 * c - d) * t2 +
+      0.5 * (-a + c) * t +
+      b
+    )
+  }
+  return [axis(0), axis(1), axis(2)]
+}
+
+/** Ramanujan 第二近似：与 bio-geo `ellipseLength` 完全一致（相对误差 ~1e-10）。 */
+function ellipseLength(majorRadius, minorRadius) {
+  const h =
+    ((majorRadius - minorRadius) * (majorRadius - minorRadius)) /
+    ((majorRadius + minorRadius) * (majorRadius + minorRadius))
+  return Math.PI * (majorRadius + minorRadius) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)))
+}
+
+/**
+ * 曲线采样：返回折线与闭合标记，供包围盒、长度近似与（M2b 之前的）显示使用。
+ *
+ * - line/polyline：直接返回端点/顶点（闭合语义由 `closed` 字段单独表达）；
+ * - circle/ellipse：缺省 64 段，points 长度 65（含重复的首点，便于直接画闭合环）；
+ * - arc：按 sweep 分配段数，至少 8 段；
+ * - spline：centripetal Catmull-Rom 过拟合点，每段 8 细分；closed 时首尾相接。
+ *
+ * `maxSegments` 只影响圆/弧/椭圆的段数（样条固定细分，避免长样条采样爆炸）。
+ * 非曲线对象或引用缺失/数值非法时返回 `{points: [], closed: false}`，
+ * 调用方用 `points.length === 0` 判断不可用——UI 不能因为一份坏文档整片空白。
+ *
+ * @param {object} document
+ * @param {object} def
+ * @param {number} [maxSegments]
+ * @returns {{points: number[][], closed: boolean}}
+ */
+export function sampleCurveObject(document, def, maxSegments) {
+  const empty = { points: [], closed: false }
+  if (!isRecord(def)) return empty
+  switch (def.kind) {
+    case 'line': {
+      const start = resolvePoint(document, def.start)
+      const end = resolvePoint(document, def.end)
+      if (start === undefined || end === undefined) return empty
+      return { points: [start, end], closed: false }
+    }
+    case 'polyline': {
+      const vertices = polylineVerticesOf(document, def)
+      if (vertices === undefined || vertices.length === 0) return empty
+      return { points: vertices, closed: def.closed === true }
+    }
+    case 'circle': {
+      const center = resolvePoint(document, def.center)
+      const normal = vec(def.normal)
+      if (center === undefined || normal === undefined || !(def.radius > 0)) return empty
+      // 零向量定不出平面：与 bio-geo 的 normalizeVec 口径一致，返回空而不是用兜底基硬画。
+      if (normalizeVector(normal) === undefined) return empty
+      return {
+        points: sampleEllipsePoints(
+          center,
+          normal,
+          def.radius,
+          def.radius,
+          0,
+          segmentCountValue(maxSegments, DEFAULT_CURVE_SEGMENTS),
+        ),
+        closed: true,
+      }
+    }
+    case 'arc': {
+      const geometry = arcGeometry(document, def)
+      if (geometry === undefined) return empty
+      const defaultSegments = Math.max(
+        MIN_ARC_SEGMENTS,
+        Math.ceil((geometry.sweep / TWO_PI) * DEFAULT_CURVE_SEGMENTS),
+      )
+      const segments =
+        maxSegments === undefined
+          ? defaultSegments
+          : Math.max(MIN_ARC_SEGMENTS, segmentCountValue(maxSegments, defaultSegments))
+      const basis = planeBasis(geometry.normal)
+      const points = []
+      for (let index = 0; index <= segments; index += 1) {
+        const angle = geometry.startAngle + (geometry.sweep * index) / segments
+        points.push(
+          pointOnEllipse(geometry.center, basis, geometry.radius, geometry.radius, 0, angle),
+        )
+      }
+      return { points, closed: false }
+    }
+    case 'ellipse': {
+      const center = resolvePoint(document, def.center)
+      const normal = vec(def.normal)
+      if (center === undefined || normal === undefined) return empty
+      if (normalizeVector(normal) === undefined) return empty
+      if (!(def.majorRadius > 0) || !(def.minorRadius > 0)) return empty
+      if (!Number.isFinite(def.rotation)) return empty
+      return {
+        points: sampleEllipsePoints(
+          center,
+          normal,
+          def.majorRadius,
+          def.minorRadius,
+          def.rotation,
+          segmentCountValue(maxSegments, DEFAULT_CURVE_SEGMENTS),
+        ),
+        closed: true,
+      }
+    }
+    case 'spline': {
+      const points = sampleSplinePoints(document, def)
+      if (points.length === 0) return empty
+      return { points, closed: def.closed === true }
+    }
+    default:
+      return empty
+  }
+}
+
+/**
+ * 曲线长度（m）。line/polyline 是精确折线长度；circle/arc 有解析式；
+ * ellipse 用 Ramanujan 近似；spline 按 `sampleCurveObject` 的折线长度。
+ * 引用缺失/数值非法时返回 undefined（面板显示「—」，不显示假数字）。
+ *
+ * @param {object} document
+ * @param {object} def
+ * @returns {number|undefined}
+ */
+export function curveLengthObject(document, def) {
+  if (!isRecord(def)) return undefined
+  switch (def.kind) {
+    case 'line': {
+      const start = resolvePoint(document, def.start)
+      const end = resolvePoint(document, def.end)
+      if (start === undefined || end === undefined) return undefined
+      return distance(start, end)
+    }
+    case 'polyline': {
+      const vertices = polylineVerticesOf(document, def)
+      if (vertices === undefined) return undefined
+      return polylineLength(vertices, def.closed === true)
+    }
+    case 'circle': {
+      const center = resolvePoint(document, def.center)
+      if (center === undefined || !(def.radius > 0)) return undefined
+      return TWO_PI * def.radius
+    }
+    case 'arc': {
+      const geometry = arcGeometry(document, def)
+      if (geometry === undefined) return undefined
+      return geometry.radius * geometry.sweep
+    }
+    case 'ellipse': {
+      const center = resolvePoint(document, def.center)
+      const normal = vec(def.normal)
+      if (center === undefined || normal === undefined) return undefined
+      if (normalizeVector(normal) === undefined) return undefined
+      if (!(def.majorRadius > 0) || !(def.minorRadius > 0)) return undefined
+      return ellipseLength(def.majorRadius, def.minorRadius)
+    }
+    case 'spline': {
+      const sampled = sampleCurveObject(document, def)
+      if (sampled.points.length < 2) return undefined
+      return polylineLength(sampled.points, false)
+    }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * 闭合曲线的绘制顶点：`points` 已含重复首点（圆/椭圆/闭合样条）时不重复追加，
+ * 否则补一条回边。视图层与屏幕拾取共用同一份，避免两处口径漂移。
+ */
+export function closedCurveVertices(points, closed) {
+  if (!Array.isArray(points) || points.length === 0) return []
+  if (closed !== true) return points
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (first === undefined || last === undefined) return points
+  // 采样首尾是同一角度（0 与 2π），浮点 sin/cos 会差 ~1e-16；用远小于文档
+  // 容差（1e-6）的阈值判重，避免画出一条零长回边。
+  if (distance(first, last) <= 1e-9) return points
+  return [...points, first]
+}
+
 /**
  * 文档 → 绘制数据。
  *
@@ -127,16 +563,21 @@ export function findObject(document, id) {
  * （可见性是样式，不是删除）。引用缺失的对象直接跳过——服务端校验保证合法，
  * 但 UI 不应因为一份坏文档整片空白。
  *
+ * `curves` 覆盖全部六种曲线（line/polyline/circle/arc/ellipse/spline），每条输出
+ * `segments`（采样折线顶点）与 `closed`；`lines`/`polylines` 保留原字段，
+ * 供 P169 的既有消费者与测试继续使用（同一对象在两个数组里引用同一份数据）。
+ *
  * @param {object} document
  * @returns {{
  *   points: Array<object>,
  *   lines: Array<object>,
  *   polylines: Array<object>,
+ *   curves: Array<object>,
  *   surfaces: Array<object>,
  * }}
  */
 export function buildDrawData(document) {
-  const data = { points: [], lines: [], polylines: [], surfaces: [] }
+  const data = { points: [], lines: [], polylines: [], curves: [], surfaces: [] }
   if (!isArchDocument(document)) return data
 
   for (const object of document.objects) {
@@ -152,46 +593,43 @@ export function buildDrawData(document) {
       continue
     }
 
-    if (object.kind === 'line') {
-      const start = resolvePoint(document, object.start)
-      const end = resolvePoint(document, object.end)
-      if (start === undefined || end === undefined) continue
-      data.lines.push({
+    if (GEO_CURVE_KINDS.includes(object.kind)) {
+      const sampled = sampleCurveObject(document, object)
+      if (sampled.points.length === 0) continue
+      const length = curveLengthObject(document, object)
+      data.curves.push({
         id: object.id,
-        kind: 'line',
-        start,
-        end,
-        vertices: [start, end],
-        length: distance(start, end),
+        kind: object.kind,
+        segments: sampled.points,
+        closed: sampled.closed,
+        length,
         visible,
         name,
       })
-      continue
-    }
 
-    if (object.kind === 'polyline') {
-      if (!Array.isArray(object.points)) continue
-      const vertices = []
-      let broken = false
-      for (const ref of object.points) {
-        const point = resolvePoint(document, ref)
-        if (point === undefined) {
-          broken = true
-          break
-        }
-        vertices.push(point)
+      // P169 的既有消费者按 kind 分开读；同一份顶点不复制，避免两处采样。
+      if (object.kind === 'line') {
+        data.lines.push({
+          id: object.id,
+          kind: 'line',
+          start: sampled.points[0],
+          end: sampled.points[1],
+          vertices: sampled.points,
+          length,
+          visible,
+          name,
+        })
+      } else if (object.kind === 'polyline') {
+        data.polylines.push({
+          id: object.id,
+          kind: 'polyline',
+          vertices: sampled.points,
+          closed: sampled.closed,
+          length,
+          visible,
+          name,
+        })
       }
-      if (broken || vertices.length === 0) continue
-      const closed = object.closed === true
-      data.polylines.push({
-        id: object.id,
-        kind: 'polyline',
-        vertices,
-        closed,
-        length: polylineLength(vertices, closed),
-        visible,
-        name,
-      })
       continue
     }
 
@@ -222,7 +660,12 @@ export function buildDrawData(document) {
   return data
 }
 
-/** 文档包围盒（只由点对象决定：其它对象都是点的派生）。 */
+/**
+ * 文档包围盒：点 + 全部曲线。
+ *
+ * 曲线用采样顶点（圆/弧/椭圆/样条的极值不在引用点上，只看点会漏）。
+ * 面暂不纳入——与 bio-geo `documentBounds` 口径一致，面的四角由点引用决定。
+ */
 export function collectBounds(document) {
   if (!isArchDocument(document)) return null
   let minX = Infinity
@@ -232,10 +675,7 @@ export function collectBounds(document) {
   let maxY = -Infinity
   let maxZ = -Infinity
   let found = false
-  for (const object of document.objects) {
-    if (object?.kind !== 'point') continue
-    const point = vec(object.point)
-    if (point === undefined) continue
+  const include = (point) => {
     found = true
     if (point[0] < minX) minX = point[0]
     if (point[1] < minY) minY = point[1]
@@ -244,11 +684,41 @@ export function collectBounds(document) {
     if (point[1] > maxY) maxY = point[1]
     if (point[2] > maxZ) maxZ = point[2]
   }
+  for (const object of document.objects) {
+    if (object?.kind === 'point') {
+      const point = vec(object.point)
+      if (point !== undefined) include(point)
+      continue
+    }
+    if (isRecord(object) && GEO_CURVE_KINDS.includes(object.kind)) {
+      for (const point of sampleCurveObject(document, object).points) include(point)
+    }
+  }
   if (!found) return null
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
 }
 
-/** 对象中心（点：自身；直线：中点；折线/面：顶点平均），用于投影与 fit 提示。 */
+/** 采样点的包围盒中心（曲线没有单一"自身坐标"，用极值中心最稳定）。 */
+function sampledCenter(points) {
+  if (!Array.isArray(points) || points.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (const point of points) {
+    if (point[0] < minX) minX = point[0]
+    if (point[1] < minY) minY = point[1]
+    if (point[2] < minZ) minZ = point[2]
+    if (point[0] > maxX) maxX = point[0]
+    if (point[1] > maxY) maxY = point[1]
+    if (point[2] > maxZ) maxZ = point[2]
+  }
+  return [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2]
+}
+
+/** 对象中心（点：自身；直线：中点；折线/面：顶点平均；新曲线：采样包围盒中心）。 */
 export function objectCenter(document, id) {
   const object = findObject(document, id)
   if (object === undefined) return null
@@ -264,6 +734,14 @@ export function objectCenter(document, id) {
     const vertices = object.points.map((ref) => resolvePoint(document, ref))
     if (vertices.length === 0 || vertices.some((point) => point === undefined)) return null
     return averageOf(vertices)
+  }
+  if (
+    object.kind === 'circle' ||
+    object.kind === 'arc' ||
+    object.kind === 'ellipse' ||
+    object.kind === 'spline'
+  ) {
+    return sampledCenter(sampleCurveObject(document, object).points)
   }
   if (object.kind === 'planar-surface') {
     const origin = resolvePoint(document, object.origin)
@@ -292,11 +770,20 @@ function averageOf(points) {
 /**
  * 单个对象的属性摘要（面板右半区）。
  *
+ * 曲线族字段约定：
+ *  - circle：`center` / `radius` / `normal` / `length`；
+ *  - arc：`start` / `through` / `end` / `radius` / `sweep`（弧度）/ `length`；
+ *  - ellipse：`center` / `majorRadius` / `minorRadius` / `rotation`（弧度）/ `length`；
+ *  - spline：`fitPoints` / `fitPointCount` / `closed` / `length`。
+ *
  * @returns {null | {
  *   id: string, kind: string, kindLabel: string, name: string, visible: boolean,
- *   position?: number[], start?: number[], end?: number[], vertices?: number[],
- *   corners?: number[], normal?: number[]|null, length?: number, area?: number,
- *   closed?: boolean, vertexCount?: number,
+ *   position?: number[], start?: number[], through?: number[], end?: number[],
+ *   center?: number[], normal?: number[]|null, radius?: number, sweep?: number,
+ *   majorRadius?: number, minorRadius?: number, rotation?: number,
+ *   fitPoints?: number[][], fitPointCount?: number, vertices?: number[][],
+ *   corners?: number[][], length?: number, area?: number, closed?: boolean,
+ *   vertexCount?: number,
  * }}
  */
 export function describeObject(document, id) {
@@ -337,6 +824,49 @@ export function describeObject(document, id) {
     }
     return summary
   }
+  if (object.kind === 'circle') {
+    const center = resolvePoint(document, object.center)
+    if (center !== undefined) summary.center = center
+    summary.normal = normalizeVector(vec(object.normal) ?? [0, 0, 0]) ?? null
+    if (Number.isFinite(object.radius)) summary.radius = object.radius
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
+  if (object.kind === 'arc') {
+    const start = resolvePoint(document, object.start)
+    const through = resolvePoint(document, object.through)
+    const end = resolvePoint(document, object.end)
+    if (start !== undefined) summary.start = start
+    if (through !== undefined) summary.through = through
+    if (end !== undefined) summary.end = end
+    const geometry = arcGeometry(document, object)
+    if (geometry !== undefined) {
+      summary.center = geometry.center
+      summary.radius = geometry.radius
+      summary.sweep = geometry.sweep
+      summary.normal = geometry.normal
+    }
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
+  if (object.kind === 'ellipse') {
+    const center = resolvePoint(document, object.center)
+    if (center !== undefined) summary.center = center
+    summary.normal = normalizeVector(vec(object.normal) ?? [0, 0, 0]) ?? null
+    if (Number.isFinite(object.majorRadius)) summary.majorRadius = object.majorRadius
+    if (Number.isFinite(object.minorRadius)) summary.minorRadius = object.minorRadius
+    if (Number.isFinite(object.rotation)) summary.rotation = object.rotation
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
+  if (object.kind === 'spline') {
+    const fitPoints = splineFitPointsOf(document, object) ?? []
+    summary.fitPoints = fitPoints
+    summary.fitPointCount = Array.isArray(object.fitPoints) ? object.fitPoints.length : 0
+    summary.closed = object.closed === true
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
   if (object.kind === 'planar-surface') {
     const origin = resolvePoint(document, object.origin)
     const uPoint = resolvePoint(document, object.u)
@@ -365,7 +895,7 @@ export function groupObjects(document) {
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
     if (object.kind === 'point') groups.points.push(object)
-    else if (object.kind === 'line' || object.kind === 'polyline') groups.curves.push(object)
+    else if (GEO_CURVE_KINDS.includes(object.kind)) groups.curves.push(object)
     else if (object.kind === 'planar-surface') groups.surfaces.push(object)
   }
   return groups
@@ -431,8 +961,9 @@ function pointInTriangle2D(px, py, a, b, c) {
  * 屏幕空间拾取（单测与无 three 环境用；真机视口用 Raycaster 后转成同样的
  * `{id, kind, distance}` 再交给 {@link pickByPriority}）。
  *
- * 面的命中用投影后的两个三角形判断，点/线按像素阈值。优先级固定为
- * 点 > 线 > 面：一个点叠在面上时永远选点。
+ * 面的命中用投影后的两个三角形判断；曲线（含圆/弧/椭圆/样条）按采样折线
+ * 参与线拾取，与直线/多段线同优先级。优先级固定为点 > 曲线 > 面：
+ * 一个点叠在面上时永远选点。
  *
  * @param {object} document
  * @param {readonly number[]|{elements:number[]}} viewProjection
@@ -469,16 +1000,9 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
     if (best <= lineTolerance) hits.push({ id, kind, distance: best })
   }
 
-  for (const line of data.lines) {
-    if (!line.visible) continue
-    considerSegments(line.id, 'line', line.vertices)
-  }
-  for (const polyline of data.polylines) {
-    if (!polyline.visible) continue
-    const vertices = polyline.closed
-      ? [...polyline.vertices, polyline.vertices[0]]
-      : polyline.vertices
-    considerSegments(polyline.id, 'polyline', vertices)
+  for (const curve of data.curves) {
+    if (!curve.visible) continue
+    considerSegments(curve.id, curve.kind, closedCurveVertices(curve.segments, curve.closed))
   }
   for (const surface of data.surfaces) {
     if (!surface.visible) continue
@@ -498,7 +1022,7 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
 }
 
 /**
- * 从候选命中里按优先级选一个：点(0) > 线/多段线(1) > 面(2)；
+ * 从候选命中里按优先级选一个：点(0) > 线/曲线(1) > 面(2)；
  * 同优先级按距离近的赢。视口把 Raycaster 结果整理成同样结构后调用它，
  * 这样"点压线、线压面"的规则只有一份。
  */
@@ -540,4 +1064,10 @@ export function formatLength(value, digits = 3) {
 /** `8.000 m²`。 */
 export function formatArea(value, digits = 3) {
   return `${formatNumber(value, digits)} m²`
+}
+
+/** 弧度 → 度（面板与对话框都以度显示，文档里存弧度）。 */
+export function formatAngleDegrees(radians, digits = 3) {
+  if (!Number.isFinite(radians)) return '—'
+  return `${formatNumber((radians * 180) / Math.PI, digits)}°`
 }

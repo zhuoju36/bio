@@ -5,6 +5,8 @@
  * `THREE.Group`：
  *  - 点：每个点一个 `THREE.Points`（圆点，选中放大并变色）；
  *  - 直线/多段线：`THREE.LineSegments`（选中变色；闭合折线补回边）；
+ *  - 圆/弧/椭圆/样条：`THREE.Line` 绘制采样折线，闭合曲线首尾相连，
+ *    选中高亮与直线同一套材质逻辑（P170/M2a）；
  *  - 矩形面：两个三角形的 `THREE.Mesh`（DoubleSide、半透明）+ 边界线；
  *  - 拾取：Raycaster 命中后整理成 `{id, kind, distance}`，交给 `pickByPriority`
  *    统一执行「点 > 线 > 面」；阈值按相机距离换算成屏幕像素；
@@ -19,11 +21,15 @@ import * as THREE from 'three'
 import {
   GEO_PICK_PRIORITY,
   buildDrawData,
+  closedCurveVertices,
   collectBounds,
   objectCenter,
   pickByPriority,
   projectPointToScreen,
 } from './geo-model.js'
+
+/** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
+const SAMPLED_CURVE_KINDS = Object.freeze(['circle', 'arc', 'ellipse', 'spline'])
 
 /** 覆盖层样式；只在拾取模式切换画布光标。 */
 export const GEO_VIEWPORT_STYLES = `
@@ -198,6 +204,33 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     pickables.push(object)
   }
 
+  /**
+   * 新曲线（圆/弧/椭圆/样条）用 `THREE.Line` 画采样折线。
+   *
+   * 用连续折线而不是 LineSegments：采样点本身就是顺序的，闭合曲线补一条
+   * 回边（`closedCurveVertices` 避免圆/椭圆因采样已含重复首点而画出零长段）。
+   */
+  function addCurve(definition, selected) {
+    const vertices = closedCurveVertices(definition.segments, definition.closed)
+    if (vertices.length < 2) return
+    const positions = []
+    for (const vertex of vertices) positions.push(vertex[0], vertex[1], vertex[2])
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    const material = new THREE.LineBasicMaterial({
+      color: selected ? colors.selected : colors.line,
+      transparent: true,
+      opacity: selected ? 1 : 0.9,
+    })
+    const object = new THREE.Line(geometry, material)
+    object.renderOrder = 1
+    object.userData.geoId = definition.id
+    object.userData.geoKind = definition.kind
+    track(geometry, material)
+    root.add(object)
+    pickables.push(object)
+  }
+
   function addSurface(definition, selected) {
     const positions = []
     for (const triangle of definition.triangles) {
@@ -268,6 +301,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         ? [...polyline.vertices, polyline.vertices[0]]
         : polyline.vertices
       addSegments(polyline, vertices, polyline.id === selectedId)
+    }
+    for (const curve of data.curves) {
+      if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
+      if (!curve.visible) continue
+      addCurve(curve, curve.id === selectedId)
     }
     for (const point of data.points) {
       if (!point.visible) continue
