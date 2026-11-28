@@ -1,6 +1,6 @@
 # P169 三维几何对象层：基础底座（M1）
 
-> 状态：**进行中（2026-11-28）**
+> 状态：**M1a 已完成（2026-11-28，p169 61/61）；M1b 待开工**
 > 依据：[roadmap-rhino-parity.md](roadmap-rhino-parity.md) 的 M1 / P169。
 > 本文件是 M1 的**实现契约**：包边界、文档模型、HTTP、UI、验收数字。
 > 实现细节在代码与验收脚本里，这里不重复。
@@ -11,8 +11,8 @@ M1 拆成两批，**M1b 不阻塞 M1a 的可用性**：
 
 | 批次 | 内容 | 状态 |
 |---|---|---|
-| **M1a** | 文档/对象模型、事务撤销、HTTP `/api/geo/*`、点/直线/多段线/矩形面、客户端显示与拾取、保存/打开 | 本轮 |
-| **M1b** | OCCT 内核接线：vertex/edge/polygon/wire/face、面网格化、射线拾取、稳定边/面 id；曲面显示切到内核 | 下一轮 |
+| **M1a** | 文档/对象模型、事务撤销、HTTP `/api/geo/*`、点/直线/多段线/矩形面、客户端显示与拾取、保存/打开 | ✅ 完成（p169 61/61） |
+| **M1b** | OCCT 内核接线：vertex/edge/polygon/wire/face、面网格化、射线拾取、稳定边/面 id；曲面显示切到内核 | ⏳ 待开工 |
 
 M1a 的矩形面是**平面平行四边形**（origin + u + v），客户端精确三角化（2 个三角形），
 拾取用 three.js Raycaster；M1b 再接 OCCT 的 `MakeFace`/`BRepMesh`/`BRep_Tool`，
@@ -24,8 +24,7 @@ M1a 的矩形面是**平面平行四边形**（origin + u + v），客户端精�
 packages/bio-geo/           契约 + 纯函数（零依赖）
 packages/bio-geo-model/     文档/store/事务/撤销（只依赖 bio-geo）
 examples/bio-demo-web/
-  src/geo-api.ts            /api/geo/* 的请求处理（纯函数 + store）
-  src/geo-persistence.ts    保存/打开（原子写、错误映射）
+  src/geo-api.ts            /api/geo/* 的请求处理（纯函数 + store + 保存/打开原子写）
   server.ts                 路由接线（只在 capabilities.cad3d 时可用）
 packages/bio-plugin-cad3d/client/
   geo-model.js              文档 → 绘制数据（纯函数，可测）
@@ -38,6 +37,33 @@ docs/ui-mockups/real/p169-acceptance.mjs
 ```
 
 **不放进插件**：文档/校验/撤销/HTTP/持久化。插件只做 UI 与交互。
+
+### 1.1 M1a 交付与验证（2026-11-28）
+
+- `bio-geo` + `bio-geo-model`：24 tests / 163 断言；`bio-geo` 零依赖，`bio-geo-model` 只依赖 `bio-geo`。
+- `/api/geo/*`：13 tests / 178 断言；curl 冒烟覆盖创建/删除 409/undo/save/new/open/门禁。
+- cad3d 客户端：60 tests（新增 36）；几何命令 10 条 + 面板 + 覆盖层 + 拾取；`window.__cad3dGeo` 调试钩子。
+- 真机 `p169-acceptance.mjs`：**61/61 PASS**；点/线/多段线/面数字、拾取、撤销/重做、删除保护、保存/新建/打开、控制台 0 非预期 error。
+- 几何命令提示走**视口底部窄条**（`.bio-cad3d-geo-hint`），不再每次拾取弹 toast（真人视觉复核发现会遮挡右栏）。
+- M1a 明确未做：UI 上的“移动/旋转/缩放”命令（更新走 `POST /api/geo/update`，M1b 补拖拽/移动命令）；
+  闭合多段线至少 3 点的校验（当前允许 2 点闭合，M1b 收紧）；未接 OCCT 面/边内核。
+
+### 1.2 M1b 前置：OCCT 接线已实测（2026-11-28 spike）
+
+本机 `opencascade.js@1.1.1`（wasm 65.9 MB，加载 ~1.8 s）实测可用：
+
+| 能力 | 正确写法 / 数字 |
+|---|---|
+| 顶点 | `new BRepBuilderAPI_MakeVertex(gp_Pnt)`；`Vertex()`；bbox 精确 |
+| 边 | `BRepBuilderAPI_MakeEdge_3(p1,p2)`；长度 5.0；`BRepGProp.LinearProperties(shape,props,false,false)` |
+| 线框 | `BRepBuilderAPI_MakePolygon_1()` + `Add_1` + `Close()` + `Wire()`；开放 3 点=2 边、闭合 4 点=4 边 |
+| 平面面 | `BRepBuilderAPI_MakeFace_15(wire,false)`；`SurfaceProperties_1(face,props,false,false)` 面积 8.0 |
+| 网格化 | `BRepMesh_IncrementalMesh_2(shape, deflection, false, angle, false)`（必须 5 参）；4×2 面→4 节点/2 三角形 |
+| 三角剖分 | `BRep_Tool.Triangulation(face, TopLoc_Location_1())`（只认 TopoDS_Face）；索引 1-based |
+| 射线 | `gp_Lin_3(pnt, gp_Dir_4)` + `IntCurvesFace_ShapeIntersector`；命中 (2,1,0)，W=5 |
+
+接线前要修：`solid-loader.ts` 把 `TopExp_Explorer_2` 当 2 参用，实际是 3 参 `(shape, toFind, toAvoid)`。
+M1b 的范围与顺序见 roadmap M1 与本节；不改文档格式。
 
 ## 2. 文档模型（`bio-geo`）
 
@@ -114,6 +140,8 @@ docs/ui-mockups/real/p169-acceptance.mjs
   - 面：双三角形 BufferGeometry（DoubleSide，半透明；选中高亮）；
   - 拾取优先级：点 > 线 > 面；阈值按屏幕像素换算；点击空白清空选择。
 - 选择状态与右侧列表双向同步。
+- 命令提示（拾取起点/进度/取消）显示在视口底部窄条 `.bio-cad3d-geo-hint`，
+  不再走 toast；成功/错误仍走 `api.notify`，避免提示堆叠遮挡右栏。
 
 ### 对话框
 用 `api.openDialog`（宿主 facade）+ DOM；不新增原生 alert/confirm/prompt。
