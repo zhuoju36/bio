@@ -15,7 +15,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  GEO_CURVE_KINDS,
+  GEO_KERNEL_CURVE_KINDS,
   GEO_KIND_LABELS,
+  GEO_PICK_PRIORITY,
+  baseCurveKind,
   buildDeleteLayerPayload,
   buildDrawData,
   closedCurveVertices,
@@ -1184,4 +1188,128 @@ test('隐藏/锁定图层：曲面可见性与锁定状态进入绘制数据与�
   assert.equal(locked.visible, true)
   assert.equal(locked.locked, true)
   assert.equal(describeObject(document, 'sf-1').locked, true)
+})
+
+/** 坐标近似断言：采样插值会产生 1e-7 量级的浮点偏差，不能按 exact deepEqual 比较。 */
+function assertPointClose(actual, expected, epsilon = 1e-3) {
+  assert.ok(Array.isArray(actual), `期望坐标数组，实际 ${JSON.stringify(actual)}`)
+  for (let index = 0; index < 3; index += 1) {
+    assert.ok(
+      Math.abs(actual[index] - expected[index]) <= epsilon,
+      `${JSON.stringify(actual)} ≈ ${JSON.stringify(expected)}（分量 ${index}）`,
+    )
+  }
+}
+
+/**
+ * trimmed / offset 曲线（P174）的文档文档：
+ *  - cv-1 圆 r=2（圆心 pt-1）；
+ *  - cv-2 = trim(cv-1, 0, 0.5)（上半圆，开放）；
+ *  - cv-3 = offset(cv-1, 0.5)（r=2.5，闭合）；
+ *  - cv-4 = offset(cv-2, 0.25)（trim 链上的偏移，开放）。
+ */
+function makeCurveEditDocument() {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 1, curve: 4, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+      { kind: 'trimmed-curve', id: 'cv-2', source: 'cv-1', start: 0, end: 0.5 },
+      { kind: 'offset-curve', id: 'cv-3', source: 'cv-1', distance: 0.5 },
+      { kind: 'offset-curve', id: 'cv-4', source: 'cv-2', distance: 0.25 },
+    ],
+  }
+}
+
+test('trimmed-curve 采样：按归一化参数切源折线，开放、长度与半圆一致', () => {
+  const document = makeCurveEditDocument()
+  const trimmed = document.objects.find((object) => object.id === 'cv-2')
+  const sampled = sampleCurveObject(document, trimmed)
+  assert.equal(sampled.closed, false, 'trim 段一律是开放曲线')
+  assert.ok(sampled.points.length >= 30, `半圆采样点数量 ${sampled.points.length}`)
+  assertPointClose(sampled.points[0], [2, 0, 0], 1e-9)
+  assertPointClose(sampled.points[sampled.points.length - 1], [-2, 0, 0], 1e-9, '终点是圆的 0.5 参数点')
+  // 采样折线长度略小于解析弧长 2π（弦高误差），显示近似以内核为准。
+  assert.ok(Math.abs(curveLengthObject(document, trimmed) - 2 * Math.PI) < 0.01)
+  // 半圆的 y 极值是半径 2（经过 (0,2)），不是端点。
+  const maxY = Math.max(...sampled.points.map((point) => point[1]))
+  assert.ok(Math.abs(maxY - 2) < 1e-9, String(maxY))
+})
+
+test('offset-curve 采样：正距离外扩（半径 2 → 2.5），闭合性继承源曲线', () => {
+  const document = makeCurveEditDocument()
+  const offset = document.objects.find((object) => object.id === 'cv-3')
+  const sampled = sampleCurveObject(document, offset)
+  assert.equal(sampled.closed, true, '圆偏移仍是闭合曲线')
+  assertPointClose(sampled.points[0], [2.5, 0, 0], 1e-3)
+  assert.ok(Math.abs(curveLengthObject(document, offset) - 2 * Math.PI * 2.5) < 0.02)
+  // 每个采样点到圆心的距离都是 2.5（是真正的平移，不是缩放包围盒）。
+  for (const point of sampled.points) {
+    assert.ok(Math.abs(Math.hypot(point[0], point[1]) - 2.5) < 1e-6)
+  }
+})
+
+test('链式 offset(trim(circle))：先切段再沿同一平面法向平移，保持开放', () => {
+  const document = makeCurveEditDocument()
+  const chained = document.objects.find((object) => object.id === 'cv-4')
+  const sampled = sampleCurveObject(document, chained)
+  assert.equal(sampled.closed, false, 'trim 的偏移仍是开放段')
+  assertPointClose(sampled.points[0], [2.25, 0, 0], 1e-3)
+  assertPointClose(sampled.points[sampled.points.length - 1], [-2.25, 0, 0], 1e-3)
+  assert.ok(Math.abs(curveLengthObject(document, chained) - Math.PI * 2.25) < 0.03)
+})
+
+test('trimmed/offset 进入绘制数据、包围盒、对象中心与分组', () => {
+  const document = makeCurveEditDocument()
+  const data = buildDrawData(document)
+  const kinds = data.curves.map((curve) => curve.kind)
+  assert.ok(kinds.includes('trimmed-curve') && kinds.includes('offset-curve'), JSON.stringify(kinds))
+  const offsetCurve = data.curves.find((curve) => curve.id === 'cv-3')
+  assert.equal(offsetCurve.closed, true)
+  assert.ok(Number.isFinite(offsetCurve.length))
+  // 包围盒纳入偏移后的极值 2.5（不是源圆的 2）。
+  const bounds = collectBounds(document)
+  assert.ok(Math.abs(bounds.max[0] - 2.5) < 1e-6 && Math.abs(bounds.min[0] + 2.5) < 1e-9)
+  // 半圆包围盒中心 (0,1,0)：x 极点 ±2、y 从 0 到 2。
+  assert.deepEqual(objectCenter(document, 'cv-2'), [0, 1, 0])
+  assert.equal(groupObjects(document).curves.length, 4)
+})
+
+test('trimmed/offset 属性摘要：中文类型、源 id、参数/距离与近似长度', () => {
+  const document = makeCurveEditDocument()
+  const trimmed = describeObject(document, 'cv-2')
+  assert.equal(trimmed.kindLabel, '修剪曲线')
+  assert.equal(GEO_KIND_LABELS['trimmed-curve'], '修剪曲线')
+  assert.equal(trimmed.source, 'cv-1')
+  assert.equal(trimmed.start, 0)
+  assert.equal(trimmed.end, 0.5)
+  assert.ok(Math.abs(trimmed.length - 2 * Math.PI) < 0.01)
+  const offset = describeObject(document, 'cv-3')
+  assert.equal(offset.kindLabel, '偏移曲线')
+  assert.equal(GEO_KIND_LABELS['offset-curve'], '偏移曲线')
+  assert.equal(offset.source, 'cv-1')
+  assert.equal(offset.distance, 0.5)
+  assert.ok(Math.abs(offset.length - 2 * Math.PI * 2.5) < 0.02)
+})
+
+test('曲线编辑 kind：折线拾取优先级、内核白名单与 base 回溯', () => {
+  const document = makeCurveEditDocument()
+  assert.equal(GEO_PICK_PRIORITY['trimmed-curve'], 1)
+  assert.equal(GEO_PICK_PRIORITY['offset-curve'], 1)
+  assert.ok(GEO_CURVE_KINDS.includes('trimmed-curve') && GEO_CURVE_KINDS.includes('offset-curve'))
+  // line/polyline 不能进内核链；圆/弧/椭圆/样条与链式曲线可以。
+  assert.ok(!GEO_KERNEL_CURVE_KINDS.includes('line'))
+  assert.ok(!GEO_KERNEL_CURVE_KINDS.includes('polyline'))
+  assert.deepEqual(
+    [...GEO_KERNEL_CURVE_KINDS],
+    ['circle', 'arc', 'ellipse', 'spline', 'trimmed-curve', 'offset-curve'],
+  )
+  const trimmed = document.objects.find((object) => object.id === 'cv-2')
+  const chained = document.objects.find((object) => object.id === 'cv-4')
+  assert.equal(baseCurveKind(document, trimmed), 'circle')
+  assert.equal(baseCurveKind(document, chained), 'circle', '链式偏移回溯到最内层 base')
 })
