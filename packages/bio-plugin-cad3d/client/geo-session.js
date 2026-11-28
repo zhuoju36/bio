@@ -46,6 +46,9 @@ export const GEO_ENDPOINTS = Object.freeze({
   save: '/api/geo/save',
   open: '/api/geo/open',
   new: '/api/geo/new',
+  /** 3dm 交换（M6/P183）：导入替换当前文档，导出当前文档。 */
+  import3dm: '/api/geo/import-3dm',
+  export3dm: '/api/geo/export-3dm',
 })
 
 const EMPTY_HISTORY = Object.freeze({ canUndo: false, canRedo: false, depth: 0 })
@@ -82,6 +85,17 @@ function normalizeHistory(value) {
   if (typeof value.undoLabel === 'string' && value.undoLabel !== '') history.undoLabel = value.undoLabel
   if (typeof value.redoLabel === 'string' && value.redoLabel !== '') history.redoLabel = value.redoLabel
   return history
+}
+
+/**
+ * 3dm 响应里的 warnings → 非空字符串数组。
+ *
+ * 服务端保证是字符串数组，但客户端不把“形状可信”当成前提：界面只显示
+ * 真正可读的条目，`null`/空串进了 toast 只会变成一句没头没尾的“告警：”。
+ */
+function normalizeWarnings(value) {
+  if (!Array.isArray(value)) return []
+  return value.filter((item) => typeof item === 'string' && item.trim() !== '')
 }
 
 /** 引用者列表 → `cv-1 直线、sf-3 面`（没有名称时用类型名）。 */
@@ -671,6 +685,69 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * `POST /api/geo/import-3dm`：3dm 字节（base64）→ 服务端解析并**替换**当前文档。
+   *
+   * 与 `open` 同一类动作：不需要先有文档（未加载时也能导入），成功时用响应里的
+   * document/history 整体替换，并清空选择——旧 id 在新文档里没有意义。
+   * `warnings` 原样带回（部分对象不支持导入时仍算成功），由命令层决定提示哪条。
+   *
+   * @param {string} bytesBase64 3dm 文件字节的 base64
+   */
+  async function import3dm(bytesBase64) {
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    if (typeof bytesBase64 !== 'string' || bytesBase64 === '') {
+      return fail('导入 3dm 需要文件字节（base64）。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.import3dm, {
+        payload: { bytesBase64 },
+      })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: false })
+      if (!applied.ok) return applied
+      return {
+        ok: true,
+        warnings: normalizeWarnings(result.payload.warnings),
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
+   * `POST /api/geo/export-3dm`：当前文档 → 3dm 字节。
+   *
+   * 只读文档、不动历史；`filename` 缺省时回退 `model.3dm`（与服务端契约一致），
+   * 但空字节按非法响应处理——下载一个 0 字节文件比报错更难排查。
+   */
+  async function export3dm() {
+    const missing = requireDocument()
+    if (missing !== null) return missing
+    if (state.busy) return fail('正在执行其它几何操作，请稍候。', 'geo-busy')
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.export3dm)
+      if (!result.ok) return result
+      const bytesBase64 =
+        typeof result.payload.bytesBase64 === 'string' ? result.payload.bytesBase64 : ''
+      if (bytesBase64 === '') {
+        return fail('3dm 导出响应缺少文件字节。', 'geo-invalid-response')
+      }
+      const filename =
+        typeof result.payload.filename === 'string' && result.payload.filename !== ''
+          ? result.payload.filename
+          : 'model.3dm'
+      return {
+        ok: true,
+        filename,
+        bytesBase64,
+        warnings: normalizeWarnings(result.payload.warnings),
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
    * 设置当前选择（视口点选 / 列表点击共用）。无效/隐藏/锁定 id 按清空处理，
    * 避免属性面板展示一个用户点不中也编辑不了的幽灵对象。
    */
@@ -747,6 +824,9 @@ export function createGeoSession(options = {}) {
     open,
     new: newDocument,
     newDocument,
+    // 3dm 交换（M6/P183）：导入替换文档、导出字节（下载由命令层做）。
+    import3dm,
+    export3dm,
     select,
     selectMany,
     toggleSelect,
