@@ -50,6 +50,10 @@ export const structMessages = {
     'struct.group.display': '显示',
     'struct.group.surface': '面显示',
     'struct.group.view': '视图',
+    'struct.group.workplane': '工作平面',
+    'struct.workplane.hint.xy': '世界 XY（俯视，Z 标高不变）',
+    'struct.workplane.hint.yz': '世界 YZ（侧立面）',
+    'struct.workplane.hint.zx': '世界 XZ（立面，即 ZX 平面）',
 
     // ── 显示模式 ──────────────────────────────────────────────────────
     'struct.display.wire': '点线',
@@ -459,6 +463,10 @@ export const structMessages = {
     'struct.group.display': 'Display', // needs-review
     'struct.group.surface': 'Surface display', // needs-review
     'struct.group.view': 'View', // needs-review
+    'struct.group.workplane': 'Work plane', // needs-review
+    'struct.workplane.hint.xy': 'World XY (plan)', // needs-review
+    'struct.workplane.hint.yz': 'World YZ (side elevation)', // needs-review
+    'struct.workplane.hint.zx': 'World XZ (elevation; ZX plane)', // needs-review
 
     'struct.display.wire': 'Wireframe', // needs-review
     'struct.display.solid': 'Solid', // needs-review
