@@ -95,7 +95,7 @@ SubD/QuadRemesh、渲染/出图、插件脚本生态、IFC 交换（P3 另立）
 > P171 图层（41/41）、M2b 曲线编辑内核（样条/求交/分割/修剪/偏移）、
 > M3 曲面第一批（[p172-surfaces.md](p172-surfaces.md)，42/42）已落地。
 > M2b UI（偏移/修剪/分割/求交）已完成（p174 54/54）；M5a 网格基础已完成（[p175-mesh-foundation.md](p175-mesh-foundation.md)，46 tests）；
-> M4 B-rep 内核（[p178-brep.md](p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](p179-mesh-document.md)）已完成内核/文档层；M4 HTTP/UI、M5b UI、M6–M8 未开工。
+> M4 B-rep 内核（[p178-brep.md](p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](p179-mesh-document.md)）已完成内核/文档层；M4/M5 的 HTTP 路由已完成（[p180-solid-mesh-api.md](p180-solid-mesh-api.md)）；M4 UI、M5b UI、M6–M8 未开工。
 
 ```
 M1 底座 ──┬─ M2 曲线 ── M3 曲面 ── M4 B-rep
