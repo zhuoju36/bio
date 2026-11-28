@@ -6,8 +6,12 @@ import {
   circleCenter,
   curveLength,
   ellipseParams,
+  effectiveGeoStyle,
   emptyArchDocument,
   findGeoObject,
+  findLayer,
+  isObjectLocked,
+  isObjectVisible,
   lineEndpoints,
   parseArchDocument,
   sampleCurve,
@@ -54,7 +58,7 @@ test('创建点/线/折线/面：id 前缀与递增', () => {
   assert.equal(document.format, 'bio-arch')
   assert.equal(document.units, 'm')
   assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1 })
+  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, layer: 1 })
 })
 
 test('更新点后引用它的线端点跟着变', () => {
@@ -89,7 +93,7 @@ test('一次写操作一条 undo，undo/redo 全量恢复', () => {
   assert.equal(store.history.canRedo, true)
   assert.equal(store.history.redoLabel, '创建线')
   assert.equal(findGeoObject(store.document, line), undefined)
-  assert.deepEqual(store.document.counters, { point: 2, curve: 0, surface: 0 })
+  assert.deepEqual(store.document.counters, { point: 2, curve: 0, surface: 0, layer: 1 })
 
   store.redo()
   assert.equal(store.history.depth, 3)
@@ -162,12 +166,14 @@ test('非法写入抛错且文档/历史不变', () => {
 test('重复 id 的写入被拒绝且零写入', () => {
   const document: ArchDocument = {
     format: 'bio-arch',
-    version: 1,
+    version: 2,
     units: 'm',
     tolerance: 1e-6,
-    objects: [{ kind: 'point', id: 'pt-1', point: [0, 0, 0] }],
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    objects: [{ kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] }],
     // 计数器落后于实际对象：下一次生成的 id 会与已有 pt-1 重复。
-    counters: { point: 0, curve: 0, surface: 0 },
+    counters: { point: 0, curve: 0, surface: 0, layer: 1 },
   }
   assert.deepEqual(validateArchDocument(document), [])
   const store = new GeoStore(document)
@@ -335,7 +341,7 @@ test('创建曲线族：共用 curve 计数器，法向按原值保存', () => {
   const ellipse = store.createEllipse(center, [0, 0, 1], 4, 2, 0)
   const spline = store.createSpline([fit1, fit2, fit3], false)
   assert.deepEqual([circle, arc, ellipse, spline], ['cv-1', 'cv-2', 'cv-3', 'cv-4'])
-  assert.deepEqual(store.document.counters, { point: 7, curve: 4, surface: 0 })
+  assert.deepEqual(store.document.counters, { point: 7, curve: 4, surface: 0, layer: 1 })
 
   const circleDef = findGeoObject(store.document, circle)
   assert.ok(circleDef && circleDef.kind === 'circle')
@@ -553,4 +559,277 @@ test('曲线保存/重开：id 稳定、计数器继续、引用不丢', () => {
   const circleDef = findGeoObject(reopenedAgain.document, circle)
   assert.ok(circleDef && circleDef.kind === 'circle')
   assert.equal(circleDef.radius, 3)
+})
+
+test('图层 CRUD：默认字段、id/计数器、更新与当前层，一次写一条 undo', () => {
+  const store = new GeoStore()
+  const initial = store.document
+  assert.equal(initial.version, 2)
+  assert.equal(initial.layers.length, 1)
+  assert.deepEqual(initial.layers[0], {
+    id: 'ly-1',
+    name: '默认图层',
+    visible: true,
+    locked: false,
+    order: 0,
+  })
+  assert.equal(initial.currentLayerId, 'ly-1')
+
+  const wall = store.createLayer({ name: '墙体', color: '#112233' })
+  assert.equal(wall, 'ly-2')
+  assert.equal(store.document.counters.layer, 2)
+  assert.deepEqual(findLayer(store.document, wall), {
+    id: 'ly-2',
+    name: '墙体',
+    color: '#112233',
+    visible: true,
+    locked: false,
+    order: 1,
+  })
+
+  store.updateLayer(wall, { name: '承重墙', color: '#AABBCC', visible: false, locked: true, order: 5 })
+  assert.deepEqual(findLayer(store.document, wall), {
+    id: 'ly-2',
+    name: '承重墙',
+    color: '#AABBCC',
+    visible: false,
+    locked: true,
+    order: 5,
+  })
+  assert.equal(store.history.undoLabel, '更新图层')
+
+  store.setCurrentLayer(wall)
+  assert.equal(store.document.currentLayerId, wall)
+  assert.equal(store.history.depth, 3)
+
+  // 每次公开写 = 一条 undo；撤销后图层与当前层逐一还原。
+  store.undo()
+  assert.equal(store.document.currentLayerId, 'ly-1')
+  store.undo()
+  assert.deepEqual(findLayer(store.document, wall), {
+    id: 'ly-2',
+    name: '墙体',
+    color: '#112233',
+    visible: true,
+    locked: false,
+    order: 1,
+  })
+  store.undo()
+  assert.equal(findLayer(store.document, wall), undefined)
+  assert.equal(store.document.counters.layer, 1)
+
+  store.redo()
+  assert.equal(findLayer(store.document, 'ly-2')?.name, '墙体')
+  assert.equal(store.document.counters.layer, 2)
+})
+
+test('图层非法写：重名（不区分大小写）/颜色/父环/未知层，零写入', () => {
+  const store = new GeoStore()
+  store.createLayer({ name: '墙体' })
+  store.updateLayer('ly-2', { parentId: 'ly-1' })
+  const before = serializeArchDocument(store.document)
+  const historyBefore = store.history
+
+  const duplicate = expectStoreError(
+    () => store.createLayer({ name: '墙体' }),
+    'geo-layer-name-duplicate',
+  )
+  assert.match(duplicate.message, /重复/)
+  // 重名判定不区分大小写（默认层是中文名，另建英文层来锁大小写语义）。
+  store.createLayer({ name: 'Wall' })
+  expectStoreError(() => store.createLayer({ name: 'WALL' }), 'geo-layer-name-duplicate')
+
+  const badName = expectStoreError(() => store.createLayer({ name: '' }), 'geo-layer-invalid')
+  assert.match(badName.message, /name/)
+  expectStoreError(() => store.createLayer({ name: 'x'.repeat(65) }), 'geo-layer-invalid')
+  expectStoreError(
+    () => store.createLayer({ name: 'DEFAULT', color: '#fff' }),
+    'geo-layer-invalid',
+  )
+  expectStoreError(
+    () => store.createLayer({ name: '墙体', color: '#112233' }),
+    'geo-layer-name-duplicate',
+  )
+  // 父层不存在：直接 404 语义，而不是“文档坏了”。
+  expectStoreError(
+    () => store.createLayer({ name: '楼板', parentId: 'ly-9' }),
+    'geo-layer-not-found',
+  )
+  // 自指 / 成环。
+  expectStoreError(() => store.updateLayer('ly-2', { parentId: 'ly-2' }), 'geo-layer-cycle')
+  expectStoreError(() => store.updateLayer('ly-1', { parentId: 'ly-2' }), 'geo-layer-cycle')
+  expectStoreError(() => store.updateLayer('ly-9', { name: 'x' }), 'geo-layer-not-found')
+  expectStoreError(() => store.setCurrentLayer('ly-9'), 'geo-layer-not-found')
+
+  // 失败的写不落文档、不占历史；上面只成功了一条 createLayer('Wall')。
+  assert.equal(findLayer(store.document, 'ly-2')?.parentId, 'ly-1')
+  assert.equal(findLayer(store.document, 'ly-3')?.name, 'Wall')
+  assert.equal(store.history.depth, historyBefore.depth + 1)
+  // 失败的 createLayer 不会把 ly-3 写进去（编号也不回退，下次仍是 ly-4）。
+  assert.equal(serializeArchDocument(store.document).includes('"ly-4"'), false)
+  assert.ok(before.includes('"ly-2"'))
+})
+
+test('当前层新建对象归属；assignLayer 批量改层且一条 undo', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 0, 0])
+  const line = store.createLine(p1, p2)
+  // 默认层：全部新对象进 ly-1。
+  assert.ok(store.document.objects.every((object) => object.layerId === 'ly-1'))
+
+  const wall = store.createLayer({ name: '墙体' })
+  store.setCurrentLayer(wall)
+  const p3 = store.createPoint([2, 0, 0])
+  const circle = store.createCircle(p1, [0, 0, 1], 1)
+  assert.equal(findGeoObject(store.document, p3)?.layerId, wall)
+  assert.equal(findGeoObject(store.document, circle)?.layerId, wall)
+
+  const depthBefore = store.history.depth
+  // 重复 id 去重；返回按入参顺序。
+  const assigned = store.assignLayer([p1, p2, p1, circle], wall)
+  assert.deepEqual(assigned, [p1, p2, circle])
+  assert.equal(findGeoObject(store.document, p1)?.layerId, wall)
+  assert.equal(findGeoObject(store.document, p2)?.layerId, wall)
+  assert.equal(findGeoObject(store.document, line)?.layerId, 'ly-1')
+  assert.equal(store.history.depth, depthBefore + 1, '一次 assign 只占一条 undo')
+
+  store.undo()
+  assert.equal(findGeoObject(store.document, p1)?.layerId, 'ly-1')
+  assert.equal(findGeoObject(store.document, circle)?.layerId, wall)
+
+  // 空列表是幂等空操作：不写文档、不占历史。
+  const depthNow = store.history.depth
+  assert.deepEqual(store.assignLayer([], wall), [])
+  assert.equal(store.history.depth, depthNow)
+
+  expectStoreError(() => store.assignLayer([p1], 'ly-9'), 'geo-layer-not-found')
+  expectStoreError(() => store.assignLayer(['pt-99'], wall), 'geo-not-found')
+})
+
+test('删除图层：last / current / in-use / moveTo；子层提升父级；一条 undo', () => {
+  const store = new GeoStore()
+  // 只有默认层时：last 优先于 current。
+  expectStoreError(() => store.deleteLayer('ly-1'), 'geo-layer-last')
+  expectStoreError(() => store.deleteLayer('ly-9'), 'geo-layer-not-found')
+
+  const wall = store.createLayer({ name: '墙体' })
+  // 墙体本身挂在默认层下：删墙体时，子层楼板应提升到默认层。
+  store.updateLayer(wall, { parentId: 'ly-1' })
+  const slab = store.createLayer({ name: '楼板', parentId: wall })
+  // 当前仍是默认层；删默认层会同时满足 last? 不，有三层。
+  expectStoreError(() => store.deleteLayer('ly-1'), 'geo-layer-current')
+
+  // 在墙体上放对象；删层前把当前层切走，才会命中“层上还有对象”。
+  store.setCurrentLayer(wall)
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 0, 0])
+  store.setCurrentLayer('ly-1')
+  const inUse = expectStoreError(() => store.deleteLayer(wall), 'geo-layer-in-use')
+  assert.equal(inUse.layerId, wall)
+  assert.deepEqual(inUse.objectIds, [p1, p2])
+
+  // moveTo 不能是被删层、不能不存在。
+  expectStoreError(() => store.deleteLayer(wall, { moveTo: wall }), 'geo-layer-invalid')
+  expectStoreError(() => store.deleteLayer(wall, { moveTo: 'ly-9' }), 'geo-layer-not-found')
+
+  // 删墙体：对象迁到楼板，楼板（原 parentId=墙体）提升到墙体的父级（默认层）。
+  const depthBefore = store.history.depth
+  const result = store.deleteLayer(wall, { moveTo: slab })
+  assert.equal(result.deleted, wall)
+  assert.deepEqual(result.moved, [p1, p2])
+  assert.equal(findLayer(store.document, wall), undefined)
+  assert.equal(findGeoObject(store.document, p1)?.layerId, slab)
+  assert.equal(findLayer(store.document, slab)?.parentId, 'ly-1')
+  assert.equal(store.history.depth, depthBefore + 1)
+
+  store.undo()
+  assert.ok(findLayer(store.document, wall))
+  assert.equal(findGeoObject(store.document, p1)?.layerId, wall)
+  assert.equal(findLayer(store.document, slab)?.parentId, wall)
+
+  // 删除没有对象的层：不需要 moveTo。
+  store.setCurrentLayer('ly-1')
+  const emptyDelete = store.deleteLayer(slab)
+  assert.deepEqual(emptyDelete.moved, [])
+  assert.equal(findLayer(store.document, slab), undefined)
+  // 图层编号不回收：下一次仍从 ly-4 开始（已有 ly-1/ly-2/ly-3 用过）。
+  assert.equal(store.createLayer({ name: '新层' }), 'ly-4')
+})
+
+test('ByLayer：图层隐藏/锁定/颜色经 store 生效，对象级覆盖不能“打开”隐藏层', () => {
+  const store = new GeoStore()
+  const wall = store.createLayer({ name: '墙体', color: '#112233' })
+  store.setCurrentLayer(wall)
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 0, 0], { color: '#ff8800', locked: true })
+  let def1 = findGeoObject(store.document, p1)
+  let def2 = findGeoObject(store.document, p2)
+  assert.ok(def1 && def2)
+  assert.deepEqual(effectiveGeoStyle(store.document, def1), { visible: true, locked: false, color: '#112233' })
+  assert.deepEqual(effectiveGeoStyle(store.document, def2), {
+    visible: true,
+    locked: true,
+    color: '#ff8800',
+  })
+
+  store.updateLayer(wall, { visible: false })
+  def1 = findGeoObject(store.document, p1)
+  def2 = findGeoObject(store.document, p2)
+  assert.ok(def1 && def2)
+  assert.equal(isObjectVisible(store.document, def1), false)
+  assert.equal(isObjectVisible(store.document, def2), false)
+  store.updatePoint(p1, { style: { visible: true } })
+  def1 = findGeoObject(store.document, p1)
+  assert.ok(def1)
+  assert.equal(isObjectVisible(store.document, def1), false, '对象不能把隐藏图层“打开”')
+
+  store.updateLayer(wall, { visible: true, locked: true, color: '#445566' })
+  def1 = findGeoObject(store.document, p1)
+  def2 = findGeoObject(store.document, p2)
+  assert.ok(def1 && def2)
+  assert.equal(isObjectLocked(store.document, def1), true)
+  assert.deepEqual(effectiveGeoStyle(store.document, def1), {
+    visible: true,
+    locked: true,
+    color: '#445566',
+  })
+  assert.equal(effectiveGeoStyle(store.document, def2).color, '#ff8800')
+})
+
+test('图层保存/重开：v2 原样往返、计数器继续、v1 载入迁移', () => {
+  const store = new GeoStore()
+  store.createLayer({ name: '墙体', color: '#112233' })
+  store.setCurrentLayer('ly-2')
+  const p1 = store.createPoint([0, 0, 0])
+  store.createLayer({ name: '楼板', parentId: 'ly-1' })
+
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document, store.document)
+  assert.equal(parsed.document.version, 2)
+  assert.equal(parsed.document.layers.length, 3)
+  assert.equal(findGeoObject(parsed.document, p1)?.layerId, 'ly-2')
+
+  const reopened = new GeoStore(parsed.document)
+  assert.equal(reopened.createLayer({ name: '门窗' }), 'ly-4')
+
+  // v1 文档载入：store 内部走 parseArchDocument 迁移为 v2。
+  const v1 = {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    objects: [{ kind: 'point', id: 'pt-1', point: [0, 0, 0] }],
+    counters: { point: 1, curve: 0, surface: 0 },
+  }
+  // v1 已不是 ArchDocument 类型；测试故意从旧文件形状载入，断言迁移结果。
+  store.load(v1 as unknown as ArchDocument)
+  assert.equal(store.document.version, 2)
+  assert.equal(store.document.layers.length, 1)
+  assert.equal(store.document.currentLayerId, 'ly-1')
+  assert.deepEqual(store.document.counters, { point: 1, curve: 0, surface: 0, layer: 1 })
+  assert.equal(findGeoObject(store.document, 'pt-1')?.layerId, 'ly-1')
+  assert.equal(store.history.depth, 0)
 })
