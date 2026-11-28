@@ -14,6 +14,8 @@
 
 import type {
   BooleanOp,
+  GeoCurveSpec,
+  GeoCurveTessellationOptions,
   GeoShapeSpec,
   ImportFormat,
   IoFormat,
@@ -22,6 +24,7 @@ import type {
   SolidKernelError,
   SolidRay,
   TessellationOptions,
+  Vec3,
 } from '@zhuoju36/bio-solid'
 
 /** worker 支持的操作名（与 `solid-kernel.ts` 一一对应）。 */
@@ -41,6 +44,11 @@ export const SOLID_WORKER_OPS = [
   'geo-tessellate',
   'geo-raycast',
   'geo-dispose',
+  // 精确曲线（P170/M2b）：`curve-N` 命名空间，同样共用一个 worker。
+  'geo-curve-create',
+  'geo-curve-tessellate',
+  'geo-curve-project',
+  'geo-curve-dispose',
 ] as const
 
 /** 操作名。 */
@@ -169,6 +177,26 @@ export interface RaycastGeoShapePayload {
 
 export interface DisposeGeoShapePayload {
   readonly shapeId: string
+}
+
+/* ───────────── 精确曲线（P170/M2b）───────────── */
+
+export interface CreateGeoCurvePayload {
+  readonly spec: GeoCurveSpec
+}
+
+export interface TessellateGeoCurvePayload {
+  readonly curveId: string
+  readonly options?: GeoCurveTessellationOptions
+}
+
+export interface ProjectGeoCurvePayload {
+  readonly curveId: string
+  readonly point: Vec3
+}
+
+export interface DisposeGeoCurvePayload {
+  readonly curveId: string
 }
 
 /** worker 内部失败时携带的稳定错误码（测试断言用）。 */

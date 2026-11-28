@@ -41,6 +41,13 @@ import type {
   CreateBodyResult,
   CreateBodySpec,
   ExportResult,
+  GeoCurveId,
+  GeoCurveInfo,
+  GeoCurveKernel,
+  GeoCurveProjection,
+  GeoCurveSpec,
+  GeoCurveTessellation,
+  GeoCurveTessellationOptions,
   GeoShapeId,
   GeoShapeInfo,
   GeoShapeKernel,
@@ -61,6 +68,7 @@ import type {
   TessellationResult,
   TransformResult,
   TransformSpec,
+  Vec3,
 } from '@zhuoju36/bio-solid'
 
 import { OCCT_INSTALL_HINT } from './solid-loader.ts'
@@ -115,10 +123,11 @@ type Startup = {
 /**
  * wasm 内核客户端。
  *
- * 实现 `SolidKernel` 与 `GeoShapeKernel`：body 与 shape 共用同一个 worker 的
- * 串行通道。`SolidKernelClientFactory` 才实现 `SolidKernelFactory`。
+ * 实现 `SolidKernel`、`GeoShapeKernel` 与 `GeoCurveKernel`：body、shape、
+ * 曲线共用同一个 worker 的串行通道。`SolidKernelClientFactory` 才实现
+ * `SolidKernelFactory`。
  */
-export class SolidKernelClient implements SolidKernel, GeoShapeKernel {
+export class SolidKernelClient implements SolidKernel, GeoShapeKernel, GeoCurveKernel {
   readonly #options: ResolvedSolidKernelClientOptions
   readonly #pending = new Map<number, Pending>()
   #worker: Worker | null = null
@@ -497,6 +506,39 @@ export class SolidKernelClient implements SolidKernel, GeoShapeKernel {
 
   async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
     const result = await this.#enqueue<{ disposed: boolean }>('geo-dispose', { shapeId })
+    return result.disposed
+  }
+
+  /* ─────────────────── GeoCurveKernel（P170/M2b） ─────────────────── */
+
+  async createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo> {
+    return this.#enqueue<GeoCurveInfo>('geo-curve-create', { spec })
+  }
+
+  async tessellateGeoCurve(
+    curveId: GeoCurveId,
+    options?: GeoCurveTessellationOptions,
+  ): Promise<GeoCurveTessellation> {
+    return this.#enqueue<GeoCurveTessellation>(
+      'geo-curve-tessellate',
+      options === undefined ? { curveId } : { curveId, options },
+    )
+  }
+
+  async projectPointToGeoCurve(
+    curveId: GeoCurveId,
+    point: Vec3,
+  ): Promise<GeoCurveProjection | null> {
+    return this.#enqueue<GeoCurveProjection | null>('geo-curve-project', {
+      curveId,
+      point,
+    })
+  }
+
+  async disposeGeoCurve(curveId: GeoCurveId): Promise<boolean> {
+    const result = await this.#enqueue<{ disposed: boolean }>('geo-curve-dispose', {
+      curveId,
+    })
     return result.disposed
   }
 }
