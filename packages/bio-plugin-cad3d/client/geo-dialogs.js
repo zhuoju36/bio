@@ -18,6 +18,8 @@
  * `geo-commands.js` 的拾取控制器），本文件不提供假成功入口。
  */
 
+import { findLayer, layerRows, layersOf } from './geo-model.js'
+
 /** 点对话框稳定 id（平台按 id 保证单实例）。 */
 export const GEO_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.point'
 
@@ -29,6 +31,15 @@ export const GEO_ELLIPSE_DIALOG_ID = 'bio-plugin-cad3d.geo.ellipse'
 
 /** 移动点对话框稳定 id。 */
 export const GEO_MOVE_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.move-point'
+
+/** 新建图层对话框稳定 id。 */
+export const GEO_LAYER_NEW_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-new'
+
+/** 重命名/改色图层对话框稳定 id（两种模式共用一个窗口）。 */
+export const GEO_LAYER_EDIT_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-edit'
+
+/** 移到图层对话框稳定 id。 */
+export const GEO_ASSIGN_LAYER_DIALOG_ID = 'bio-plugin-cad3d.geo.assign-layer'
 
 /** M2a 的圆/椭圆平面固定为 XY（法向 +Z）。 */
 const FIXED_NORMAL = Object.freeze([0, 0, 1])
@@ -57,7 +68,8 @@ export const GEO_DIALOG_STYLES = `
   font-size: var(--bio-font-xs);
   white-space: nowrap;
 }
-.bio-geo-input {
+.bio-geo-input,
+.bio-geo-select {
   width: 100%;
   min-width: 0;
   height: var(--bio-control-lg);
@@ -69,7 +81,8 @@ export const GEO_DIALOG_STYLES = `
   font: inherit;
   font-variant-numeric: tabular-nums;
 }
-.bio-geo-input:focus {
+.bio-geo-input:focus,
+.bio-geo-select:focus {
   outline: none;
   border-color: var(--bio-accent-border);
   box-shadow: 0 0 0 1px var(--bio-focus-ring-soft);
@@ -226,13 +239,38 @@ function openDialogShell(api, config) {
     const label = doc.createElement('span')
     label.className = 'bio-geo-field-label'
     label.textContent = field.label
+
+    if (field.control === 'select') {
+      // 图层选择：值是图层 id，不需要数字键盘/数字解析；统一交给 wireForm 的
+      // parse 逐字段处理，shell 只负责把 DOM 与 data-geo-param 建好。
+      const select = doc.createElement('select')
+      select.className = 'bio-geo-select'
+      if (field.param !== undefined) select.setAttribute('data-geo-param', field.param)
+      select.setAttribute('aria-label', field.label)
+      for (const option of field.options ?? []) {
+        const optionEl = doc.createElement('option')
+        optionEl.value = option.value
+        optionEl.textContent = option.label
+        if (field.value === option.value) optionEl.selected = true
+        select.append(optionEl)
+      }
+      select.addEventListener('change', () => {
+        error.hidden = true
+      })
+      inputs.push(select)
+      wrapper.append(label, select)
+      form.append(wrapper)
+      continue
+    }
+
     const input = doc.createElement('input')
     input.className = 'bio-geo-input'
     input.type = 'text'
-    input.inputMode = 'decimal'
+    input.inputMode = field.inputMode ?? 'decimal'
     input.autocomplete = 'off'
     input.spellcheck = false
     input.value = field.value
+    if (field.placeholder !== undefined) input.placeholder = field.placeholder
     if (field.param !== undefined) input.setAttribute('data-geo-param', field.param)
     if (field.axis !== undefined) input.setAttribute('data-geo-axis', field.axis)
     input.setAttribute('aria-label', field.label)
@@ -593,6 +631,290 @@ export function openMovePointDialog(api, options = {}) {
       api.notify?.(`已移动点 ${moved}。`, 'info')
     },
     actionText: '移动点',
+    submitText: '移动',
+    busyText: '移动中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────────── 图层对话框（P171） ─────────────────────────── */
+
+const LAYER_NAME_MAX_LENGTH = 64
+/** 与 bio-geo 校验器同一格式；只用于客户端内联报错，服务端仍是权威。 */
+const LAYER_COLOR_PATTERN = /^#[0-9a-f]{6}$/i
+const LAYER_CONTROL_PATTERN = /[\u0000-\u001f\u007f]/
+
+/** 文本输入解析：去掉首尾空白；非字符串才算非法（空串交给 validate 报错）。 */
+export function parseLayerText(text) {
+  return typeof text === 'string' ? text.trim() : undefined
+}
+
+/** 图层名称是否合法（1–64 字符、非空、无控制字符）；与服务端规则一致。 */
+export function isValidLayerName(name) {
+  if (typeof name !== 'string') return false
+  const trimmed = name.trim()
+  if (trimmed === '' || trimmed.length > LAYER_NAME_MAX_LENGTH) return false
+  return !LAYER_CONTROL_PATTERN.test(trimmed)
+}
+
+/** 图层颜色 `#RRGGBB`；空串表示“不指定”（新建=继承主题，编辑=保持不变）。 */
+export function isValidLayerColor(color) {
+  return typeof color === 'string' && LAYER_COLOR_PATTERN.test(color)
+}
+
+/** `#RRGGBB` 统一大写，服务端两种都接受，这里只为面板显示稳定。 */
+function normalizeLayerColor(color) {
+  return color.toUpperCase()
+}
+
+/**
+ * 打开「新建图层」对话框。
+ *
+ * 字段：名称（必填、1–64 字符）+ 颜色（可选 `#RRGGBB`，留空继承主题）。
+ * 非法输入只做内联报错、**零请求**；服务端 400（重名等）原文留在窗口错误条。
+ *
+ * @param {object} api
+ * @param {{ session: object }} options
+ */
+export function openLayerNewDialog(api, options = {}) {
+  const shell = openDialogShell(api, {
+    id: GEO_LAYER_NEW_DIALOG_ID,
+    title: '新建图层',
+    description: '输入图层名称与颜色（可选），新建对象会进入当前图层。',
+    dialogKind: 'layer-new',
+    actionText: '新建图层',
+    hintText: '名称 1–64 字符、不区分大小写唯一；颜色留空表示继承主题色。',
+    fields: [
+      { key: 'name', label: '名称', param: 'name', value: '', inputMode: 'text' },
+      {
+        key: 'color',
+        label: '颜色（#RRGGBB）',
+        param: 'color',
+        value: '',
+        inputMode: 'text',
+        placeholder: '留空 = 继承主题',
+      },
+    ],
+    submitText: '新建',
+    busyText: '新建中…',
+    session: options.session,
+    requireMethod: 'createLayer',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'name', label: '名称', parse: parseLayerText, hint: '1–64 字符' },
+      { key: 'color', label: '颜色', parse: parseLayerText, hint: '#RRGGBB 或留空' },
+    ],
+    validate: (values) => {
+      if (!isValidLayerName(values.name)) {
+        return { message: '图层名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      if (values.color !== '' && !isValidLayerColor(values.color)) {
+        return { message: '颜色必须是 #RRGGBB（6 位十六进制），或留空继承主题。', index: 1 }
+      }
+      return null
+    },
+    perform: (values) => {
+      const payload = { name: values.name }
+      if (values.color !== '') payload.color = normalizeLayerColor(values.color)
+      return options.session.createLayer(payload)
+    },
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建图层${created}。`, 'info')
+    },
+    actionText: '新建图层',
+    submitText: '新建',
+    busyText: '新建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「重命名 / 图层颜色」对话框（同一个 `layer-edit` 窗口）。
+ *
+ * 名称与颜色都预填当前值；没有改动的字段不进 patch。输入没变时零请求。
+ *
+ * @param {object} api
+ * @param {{ session: object, layerId: string, mode?: 'rename'|'color' }} options
+ */
+export function openLayerEditDialog(api, options = {}) {
+  const session = options.session
+  const layerId = typeof options.layerId === 'string' ? options.layerId : ''
+  const document = session?.getState?.()?.document
+  const layer = findLayer(document, layerId)
+  if (layer === undefined) {
+    const message = `图层 ${layerId === '' ? '（未指定）' : layerId} 不存在，无法编辑。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const mode = options.mode === 'color' ? 'color' : 'rename'
+
+  const shell = openDialogShell(api, {
+    id: GEO_LAYER_EDIT_DIALOG_ID,
+    title: mode === 'color' ? '图层颜色' : '重命名图层',
+    description: `图层 ${layer.id}：修改名称与颜色（颜色 #RRGGBB，留空表示保持不变）。`,
+    dialogKind: 'layer-edit',
+    actionText: mode === 'color' ? '修改图层颜色' : '重命名图层',
+    hintText: `当前名称：${layer.name}；颜色：${layer.color ?? '继承主题'}。名称 1–64 字符。`,
+    fields: [
+      { key: 'name', label: '名称', param: 'name', value: layer.name, inputMode: 'text' },
+      {
+        key: 'color',
+        label: '颜色（#RRGGBB）',
+        param: 'color',
+        value: layer.color ?? '',
+        inputMode: 'text',
+        placeholder: '留空 = 保持不变',
+      },
+    ],
+    submitText: '保存',
+    busyText: '保存中…',
+    session,
+    requireMethod: 'updateLayer',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'name', label: '名称', parse: parseLayerText, hint: '1–64 字符' },
+      { key: 'color', label: '颜色', parse: parseLayerText, hint: '#RRGGBB 或留空' },
+    ],
+    validate: (values) => {
+      if (!isValidLayerName(values.name)) {
+        return { message: '图层名称必须是 1–64 字符、非空且不含控制字符。', index: 0 }
+      }
+      if (values.color !== '' && !isValidLayerColor(values.color)) {
+        return { message: '颜色必须是 #RRGGBB（6 位十六进制），或留空保持不变。', index: 1 }
+      }
+      return null
+    },
+    perform: (values) => {
+      const patch = {}
+      if (values.name !== layer.name) patch.name = values.name
+      const nextColor = values.color === '' ? undefined : normalizeLayerColor(values.color)
+      if (nextColor !== undefined && nextColor !== (layer.color ?? '').toUpperCase()) {
+        patch.color = nextColor
+      }
+      if (Object.keys(patch).length === 0) return { ok: true, unchanged: true }
+      return session.updateLayer(layer.id, patch)
+    },
+    onSuccess: (result) => {
+      if (result.unchanged === true) {
+        api.notify?.('图层没有改动，未发送请求。', 'info')
+        return
+      }
+      api.notify?.(`已更新图层 ${layer.id}。`, 'info')
+    },
+    actionText: mode === 'color' ? '修改图层颜色' : '重命名图层',
+    submitText: '保存',
+    busyText: '保存中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「移到图层」对话框：选中对象 → 目标层 → `POST /api/geo/layers/assign`。
+ *
+ * 支持多选；选中对象如果已经全部在目标层上，直接零请求关闭并提示。
+ *
+ * @param {object} api
+ * @param {{ session: object, ids?: string[] }} options
+ */
+export function openAssignLayerDialog(api, options = {}) {
+  const session = options.session
+  const state = session?.getState?.() ?? {}
+  const document = state.document
+  const ids = (Array.isArray(options.ids) ? options.ids : session?.getSelectedIds?.() ?? []).filter(
+    (id) => typeof id === 'string' && id !== '',
+  )
+  if (ids.length === 0) {
+    const message = '先选择要移到图层的几何对象。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  if (layersOf(document).length === 0) {
+    const message = '当前文档没有图层信息，无法移动对象。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const rows = layerRows(document)
+  if (rows.length === 0) {
+    const message = '当前文档没有可用的目标图层。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const firstObject = Array.isArray(document?.objects)
+    ? document.objects.find((object) => object?.id === ids[0])
+    : undefined
+  const preferred =
+    typeof firstObject?.layerId === 'string' ? firstObject.layerId : rows[0].id
+
+  const shell = openDialogShell(api, {
+    id: GEO_ASSIGN_LAYER_DIALOG_ID,
+    title: '移到图层',
+    description: `把选中的 ${ids.length} 个对象移到一个目标图层。`,
+    dialogKind: 'assign-layer',
+    actionText: '移到图层',
+    hintText: `已选 ${ids.length} 个对象（${ids.join('、')}）。`,
+    fields: [
+      {
+        key: 'layer',
+        label: '目标图层',
+        param: 'layer',
+        control: 'select',
+        value: preferred,
+        options: rows.map((row) => ({
+          value: row.id,
+          label: `${row.name}（${row.count} 个对象）`,
+        })),
+      },
+    ],
+    submitText: '移动',
+    busyText: '移动中…',
+    session,
+    requireMethod: 'assignLayer',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  const layerNameOfId = (id) => rows.find((row) => row.id === id)?.name ?? id
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'layer',
+        label: '目标图层',
+        parse: (text) => (typeof text === 'string' && text !== '' ? text : undefined),
+      },
+    ],
+    validate: (values) =>
+      rows.some((row) => row.id === values.layer)
+        ? null
+        : { message: '请选择目标图层。', index: 0 },
+    perform: async (values) => {
+      const objects = Array.isArray(document?.objects) ? document.objects : []
+      const already = ids.every(
+        (id) => objects.find((object) => object?.id === id)?.layerId === values.layer,
+      )
+      if (already) return { ok: true, unchanged: true, ids }
+      const result = await session.assignLayer(ids, values.layer)
+      return result.ok ? { ...result, layerId: values.layer } : result
+    },
+    onSuccess: (result) => {
+      if (result.unchanged === true) {
+        api.notify?.('选中对象已经在目标图层上，未发送请求。', 'info')
+        return
+      }
+      const movedCount = Array.isArray(result.ids) ? result.ids.length : ids.length
+      const targetName = layerNameOfId(result.layerId ?? preferred)
+      api.notify?.(`已把 ${movedCount} 个对象移到图层 ${targetName}。`, 'info')
+    },
+    actionText: '移到图层',
     submitText: '移动',
     busyText: '移动中…',
   })
