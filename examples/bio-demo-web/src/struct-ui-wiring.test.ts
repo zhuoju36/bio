@@ -18,7 +18,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { buildResults, renderResults } from '@zhuoju36/bio-plugin-struct-workbench/client/results.js'
+import { renderResults } from '@zhuoju36/bio-plugin-struct-workbench/client/results.js'
+import { buildSelectedResult } from '@zhuoju36/bio-plugin-struct-workbench/client/selected-result.js'
 import { createWorkbenchStore, STRUCT_EVENTS } from '@zhuoju36/bio-plugin-struct-workbench/client/store.js'
 
 import { STRUCT_EVENT_NAMES, createStructWorkbenchSource } from '../public/struct-workbench-bridge.js'
@@ -122,7 +123,7 @@ function snapshotWith(overrides: Partial<StructSnapshot>): StructSnapshot {
 
 /* ─────────────────────── 真机快照 → store → 结果面板 ─────────────────────── */
 
-test('客户端接线：真机门式刚架快照经 store 渲染出平动位移与三个工况', { skip: FEMRS_SKIP }, async (t) => {
+test('客户端接线：真机门式刚架快照经 store 渲染出选中结点位移与选中构件端力', { skip: FEMRS_SKIP }, async (t) => {
   const modulePath = FEMRS_PATH
   if (modulePath === undefined) {
     t.skip('未找到 femrs 产物')
@@ -144,32 +145,33 @@ test('客户端接线：真机门式刚架快照经 store 渲染出平动位移�
     assert.equal(state.stale, false)
     assert.equal(state.document?.name, '门式刚架')
 
-    const view = buildResults(state)
+    // P158：结果面板只跟唯一选中的构件 / 结点走。先选结点 3。
+    store.select({ kind: 'node', id: 3 })
+    store.setResultCase('恒载')
+    const view = buildSelectedResult(state)
     assert.equal(view.state, 'ready')
-    assert.equal(view.run?.dofs, 6)
-    assert.deepEqual(
-      view.cases.map((item) => item.name),
-      ['恒载', '风载', '基本组合'],
-    )
-
-    const dead = view.cases.find((item) => item.name === '恒载')
-    assert.ok(dead !== undefined)
-    // 恒载平动极值 = 1.0743182448e-3 m → 1.07432 mm；分量下标 14、dofs=6
-    // → 结点 3 · uZ（14 % 6 = 2 → uZ；floor(14 / 6) + 1 = 3）。界面按
-    // 「结点 · 分量」显示（审计条目 ⑦），不再暴露扁平数组下标。
-    // Timoshenko 时代值（Euler–Bernoulli 时代是 1.0152457325e-3 m → 1.01525 mm）：
-    // 内核默认含剪切变形，位移大 5.82%；反力不变（见 assembly.test.ts 基准注释）。
-    assert.equal(dead.displacement.translation, '1.07432 mm（结点 3 · uZ）')
-    assert.notEqual(dead.displacement.rotation, undefined, 'dofs=6 时应同时给出转动极值')
+    assert.equal(view.target?.kind, 'node')
+    assert.equal(view.target?.id, 3)
+    assert.equal(view.caseName, '恒载')
+    assert.equal(view.displacements?.rows[2]?.label, 'uZ')
+    // 恒载 uZ = -1.0743182448e-3 m → -1.07432 mm（Timoshenko 含剪切变形；
+    // Euler–Bernoulli 时代是 1.0152457325e-3 m）。与旧的"绝对值最大值"不同，
+    // 单结点结果保留符号——用户要看的是这个结点实际往哪边动。
+    assert.equal(view.displacements?.rows[2]?.value, '-1.07432 mm')
 
     const text = vnodeText(renderResults(state))
-    assert.match(text, /平动最大值/)
+    assert.match(text, /结点 #3/)
     assert.match(text, /1\.07432 mm/)
     assert.match(text, /工况「恒载」/)
-    assert.match(text, /规范验算/)
-    // 演示 profile 没装规范插件：如实说"未配置"，绝不说"通过"。
-    assert.match(text, /未配置规范验算/)
-    assert.doesNotMatch(text, /结果已过期/)
+    assert.doesNotMatch(text, /平动最大值|规范验算|自振模态/)
+
+    // 再选构件 1：端力表按 memberToElements 找到它的派生单元。
+    store.select({ kind: 'member', id: 1 })
+    const memberView = buildSelectedResult(state)
+    assert.equal(memberView.state, 'ready')
+    assert.equal(memberView.target?.kind, 'member')
+    assert.ok((memberView.rows ?? []).length > 0, '构件应能读到派生单元的端力')
+    assert.equal(memberView.rows?.[0]?.components.length, 6)
   } finally {
     dispose()
   }
@@ -185,6 +187,9 @@ test('客户端接线：document-changed 后数据源过期 → 结果面板不�
   const state = store.state as WorkbenchView
   const dispose = store.connect(snapshotSource(() => current))
   try {
+    // P158：没有唯一选中目标时面板只提示选择，不会显示结果。
+    store.select({ kind: 'node', id: 1 })
+    store.setResultCase('恒载')
     assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
 
     current = {
@@ -242,6 +247,9 @@ test('桥：事件到达时先重读快照再通知，面板拿到的是新结�
   const state = store.state as WorkbenchView
   const dispose = store.connect(source)
   try {
+    // P158：结果面板只显示唯一选中目标；选结点 1（uZ = -0.075 mm）。
+    store.select({ kind: 'node', id: 1 })
+    store.setResultCase('恒载')
     assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
 
     // 文档改了：适配器收到事件后应**先**读新快照，再通知 store。
@@ -300,7 +308,7 @@ test('桥：首屏快照读取失败时给出可操作原因，store 显示错�
 
 /* ─────────────────── 桥：三态判据文案 ─────────────────── */
 
-test('桥：快照里的 checks/checkSpecs 接到 store，三种 verdict 文案正确', async () => {
+test('桥：快照里的 checks/checkSpecs 仍接到 store，但 P158 结果面板不再渲染判据', async () => {
   const passing = snapshotWith({
     checkSpecs: [
       {
@@ -336,49 +344,16 @@ test('桥：快照里的 checks/checkSpecs 接到 store，三种 verdict 文案�
   const passingStore = createWorkbenchStore()
   const disposePassing = passingStore.connect(passingSource)
   try {
+    // 接线仍然存在：store 能读到判据（其它消费者 / 状态栏还要用）。
+    assert.equal((passingStore.state as WorkbenchView).checks?.length, 2)
+    assert.equal((passingStore.state as WorkbenchView).checkSpecs?.length, 2)
+    // P158：右栏结果面板只显示选中构件 / 结点，不再把判据画在这里。
     const text = vnodeText(renderResults(passingStore.state))
-    assert.match(text, /通过：2 项判据中 1 项通过、1 项跳过（跳过不等于通过）。/)
-    assert.match(text, /结论：通过/)
-    assert.match(text, /结论：跳过/)
-    assert.match(text, /跳过原因：缺少指标 story-drift/)
+    assert.match(text, /选中一个构件或节点/)
+    assert.doesNotMatch(text, /通过：|结论：|规范验算|跳过原因/)
   } finally {
     disposePassing()
     passingSource.dispose()
-  }
-
-  // 全部跳过：`none` 绝不能渲染成"通过"。
-  const skippedOnly = snapshotWith({
-    checkSpecs: [
-      {
-        id: 'gb50011-2010.6.1.1',
-        label: '构造要求',
-        code: 'GB 50011-2010',
-        codeVersion: '2016 修订版',
-        requiresMetrics: [],
-      },
-    ],
-    checks: [
-      {
-        checkId: 'gb50011-2010.6.1.1',
-        verdict: 'skipped',
-        criterion: '构造要求（示例）',
-        skipReason: '缺少楼层分组数据。',
-        inputs: {},
-        codeVersion: '2016 修订版',
-      },
-    ],
-  })
-  const skippedSource = createStructWorkbenchSource({ load: async () => skippedOnly })
-  await skippedSource.ready()
-  const skippedStore = createWorkbenchStore()
-  const disposeSkipped = skippedStore.connect(skippedSource)
-  try {
-    const text = vnodeText(renderResults(skippedStore.state))
-    assert.match(text, /全部跳过——无法判断，不等于通过/)
-    assert.doesNotMatch(text, /通过：/)
-  } finally {
-    disposeSkipped()
-    skippedSource.dispose()
   }
 })
 
@@ -396,6 +371,8 @@ test('桥：reset() 先清空、reload() 再装新快照，面板不会停留在
   try {
     assert.equal(state.document?.name, '门式刚架')
     assert.equal(source.derivationFingerprint, 'default/v30', '快照应带派生指纹（状态栏要它）')
+    // P158：未求解提示要在"有唯一选中目标"时显示；先选结点 1。
+    store.select({ kind: 'node', id: 1 })
 
     // 宿主切换工作区：先 reset()。面板应立即看不到旧文档，而不是继续画旧树。
     source.reset()
@@ -441,6 +418,8 @@ test('桥：reload() 读取失败时通知面板"读不到"，不保留旧数字
   const state = store.state as WorkbenchView
   const dispose = store.connect(source)
   try {
+    store.select({ kind: 'node', id: 1 })
+    store.setResultCase('恒载')
     assert.match(vnodeText(renderResults(state)), /0\.075 mm/)
 
     fail = true
