@@ -1,0 +1,26 @@
+{
+  "name": "@zhuoju36/bio-3dm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "3dm（Rhino/OpenNURBS）交换格式：导入为 ArchDocument v2、导出为 3dm 字节（rhino3dm wasm）",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-geo": "workspace:*",
+    "rhino3dm": "8.35.0"
+  }
+}
