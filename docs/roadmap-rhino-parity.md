@@ -96,8 +96,8 @@ SubD/QuadRemesh、渲染/出图、插件脚本生态、IFC 交换（P3 另立）
 > P171 图层（41/41）、M2b 曲线编辑内核（样条/求交/分割/修剪/偏移）、
 > M3 曲面第一批（[p172-surfaces.md](p172-surfaces.md)，42/42）已落地。
 > M2b UI（偏移/修剪/分割/求交）已完成（p174 54/54）；M5a 网格基础已完成（[p175-mesh-foundation.md](p175-mesh-foundation.md)，46 tests）；
-> M4 B-rep 内核（[p178-brep.md](p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](p179-mesh-document.md)）已完成内核/文档层；M4/M5 的 HTTP 路由已完成（[p180-solid-mesh-api.md](p180-solid-mesh-api.md)）；M4 内核+UI（[p181-brep-ui.md](p181-brep-ui.md)）、M5b 网格 UI、M6 3dm 库（[p182-3dm.md](p182-3dm.md)）已完成；M6 3dm（[p182-3dm.md](p182-3dm.md)）、M7 交互（[p184-interaction.md](p184-interaction.md)，79/79）、M8 AI 工具/脚本（[p185-ai-script.md](p185-ai-script.md)，63/63）已完成。
-> **剩余明确缺口**：M6 的 DWG 3D（无许可库）/glTF、M7 的 CPlane/命令行别名/斑马·剖切分析、M8 的 LLM 接线。
+> M4 B-rep 内核（[p178-brep.md](p178-brep.md)）与 M5b 网格文档层（[p179-mesh-document.md](p179-mesh-document.md)）已完成内核/文档层；M4/M5 的 HTTP 路由已完成（[p180-solid-mesh-api.md](p180-solid-mesh-api.md)）；M4 内核+UI（[p181-brep-ui.md](p181-brep-ui.md)）、M5b 网格 UI、M6 3dm 库（[p182-3dm.md](p182-3dm.md)）已完成；M6 3dm（[p182-3dm.md](p182-3dm.md)）、M7 交互（[p184-interaction.md](p184-interaction.md)，79/79）、M8 AI 工具/脚本（[p185-ai-script.md](p185-ai-script.md)，63/63）、M7 CPlane/命令行（[p186-cplane.md](p186-cplane.md)，85/85）已完成。
+> **剩余明确缺口**：M6 的 DWG 3D（无许可库）/glTF、M7 的斑马/剖切/显示模式、M8 的 LLM 接线。
 
 ```
 M1 底座 ──┬─ M2 曲线 ── M3 曲面 ── M4 B-rep
