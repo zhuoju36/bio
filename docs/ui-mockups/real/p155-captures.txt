@@ -43,7 +43,7 @@
 截图 p155-07-group-batch.png
   对话框 struct.group.batch-assign｜522×482（bio-dialog--standard）｜标题「按组赋值」
   说明：（无）
-  页脚按钮（左→右）：取消 | workbench.group.batch-confirm(primary)
+  页脚按钮（左→右）：取消 | 应用(primary)
   页脚可见=true｜header=41px｜正文 scrollH=394/clientH=394 scrollW=520/clientW=520
   横向页面滚动=false｜错误条=无｜状态条=无
 
@@ -138,7 +138,7 @@
   横向页面滚动=false｜错误条=无｜状态条=无
 
 截图 p155-20-solve-running.png
-  求解日志（求解中）｜modal=true｜档位=bio-dialog--wide｜求解器 待定 · 2 个工况 · 开始 11:25:06求解中…求解进行中，完成后自动解锁；要中途停止请点「取消求解」。
+  求解日志（求解中）｜modal=true｜档位=bio-dialog--wide｜求解器 待定 · 2 个工况 · 开始 11:44:24求解中…求解进行中，完成后自动解锁；要中途停止请点「取消求解」。
 
 截图 p155-20-solve-done.png
   对话框 struct.solve.log｜722×562（bio-dialog--wide）｜标题「分析运行 — 对话框审查」

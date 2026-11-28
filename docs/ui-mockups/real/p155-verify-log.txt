@@ -1,4 +1,4 @@
-演示服务 PID=3289911（端口 5216，数据 /tmp/p155-dialog-data，工作区 /tmp/p155-dialog-workspace）
+演示服务 PID=3298253（端口 5216，数据 /tmp/p155-dialog-data，工作区 /tmp/p155-dialog-workspace）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5216
 工作区 id=default:对话框审查；HUD：原始构架
 PASS 夹具已打开：工况 ≥ 2：2
@@ -73,13 +73,13 @@ PASS p155-06-group：页面没有横向滚动
 PASS p155-06-group：正文没有横向滚动：400/400
 PASS p155-06 group：Esc 关闭最上层对话框：1→0
 PASS p155-07-group-batch：读到对话框
-截图 p155-07-group-batch.png｜struct.group.batch-assign 522×482 bio-dialog--standard｜页脚：取消 | workbench.group.batch-confirm(primary)
+截图 p155-07-group-batch.png｜struct.group.batch-assign 522×482 bio-dialog--standard｜页脚：取消 | 应用(primary)
 PASS p155-07-group-batch：有统一 size 类：bio-dialog--standard
 PASS p155-07-group-batch：标题栏有 ✕ 关闭按钮
 PASS p155-07-group-batch：页脚在窗口内可见
-PASS p155-07-group-batch：页脚有动作按钮：取消 | workbench.group.batch-confirm(primary)
+PASS p155-07-group-batch：页脚有动作按钮：取消 | 应用(primary)
 PASS p155-07-group-batch：取消类动作在最左：取消
-PASS p155-07-group-batch：主操作在取消右侧：workbench.group.batch-confirm
+PASS p155-07-group-batch：主操作在取消右侧：应用
 PASS p155-07-group-batch：页面没有横向滚动
 PASS p155-07-group-batch：正文没有横向滚动：520/520
 PASS p155-07 group-batch：Esc 关闭最上层对话框：1→0
@@ -227,7 +227,7 @@ PASS p155-19-s2k-import：正文没有横向滚动：900/900
 PASS p155-19 s2k-import：Esc 关闭最上层对话框：1→0
 PASS solve：模态（aria-modal=true）：true
 PASS solve：wide 档：bio-dialog--wide
-截图 p155-20-solve-running.png｜modal=true｜求解器 待定 · 2 个工况 · 开始 11:25:06求解中…求解进行中，完成后自动解锁；要中途停止请点「取消求解」。
+截图 p155-20-solve-running.png｜modal=true｜求解器 待定 · 2 个工况 · 开始 11:44:24求解中…求解进行中，完成后自动解锁；要中途停止请点「取消求解」。
 PASS solve：求解中提供取消入口
 [diag] p155-20-solve-done：evaluate 时窗口已不在 {"dialogs":[],"layer":false,"toasts":[]}
 PASS p155-20 solve-done：Esc 关闭最上层对话框：0→0
