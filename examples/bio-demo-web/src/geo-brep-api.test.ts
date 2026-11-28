@@ -14,9 +14,13 @@
  *  - 内核错误保留 `solid-*` code，状态码由 `httpStatusOf` 映射（404 / 422 / 503）；
  *  - 路由判定：非 POST、未知子路径、未知 action 都回 404 `geo-brep-unknown-route`
  *    （`server.ts` 只负责写帧）。
+ *  - M3 收尾的曲面缝合/修剪：`/sew`、`/trim` 走 `parseGeoBrepSew` / `parseGeoBrepTrim`
+ *    （worker 的同一套解析器），坏参数 400 且不进内核；内核错误仍由 `httpStatusOf`
+ *    映射成 404 / 422 / 503；`tolerance` 缺省时不传第二个实参。
  *
  * 这里用实现 `GeoBrepKernel` 的假内核，**不加载 wasm**；真机数字在
- * `solid-brep-kernel.integration.test.ts` 与 P177 冒烟里。
+ * `solid-brep-kernel.integration.test.ts`、`solid-surface-edit-kernel.integration.test.ts`
+ * 与 P177 / P192 冒烟里。
  */
 
 import assert from 'node:assert/strict'
@@ -95,6 +99,9 @@ const OPS: readonly GeoBrepOp[] = [
  */
 class FakeGeoBrepKernel implements GeoBrepKernel {
   readonly applied: GeoBrepOp[] = []
+  /** 缝合调用：`tolerance` 缺失时记 undefined，用来锁"缺省不传第二个实参"。 */
+  readonly sewn: { surfaceIds: readonly string[]; tolerance: number | undefined }[] = []
+  readonly trimmed: { surfaceId: string; plane: GeoTrimPlane }[] = []
   readonly tessellations: { brepId: string; options: TessellationOptions | undefined }[] = []
   readonly disposed: string[] = []
   /** true = 模拟"已经 dispose 过"（内核回 false）。 */
@@ -112,19 +119,14 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
     return resultFor(op, this.applied.length)
   }
 
-  /**
-   * 曲面级 B-rep 操作（M3 收尾）不在本文件的 HTTP 路由范围
-   * （`/api/solid/brep/*` 只接 apply/tessellate/dispose），但
-   * `GeoBrepKernel` 契约要求它们存在；给出确定性假结果即可，
-   * 不为它们新增 HTTP 断言。
-   */
   async sewGeoSurfaces(
-    _surfaceIds: readonly string[],
-    _tolerance?: number,
+    surfaceIds: readonly string[],
+    tolerance?: number,
   ): Promise<GeoBrepResult> {
     this.#guard()
+    this.sewn.push({ surfaceIds, tolerance })
     return {
-      brepId: `brep-sew-${this.applied.length}`,
+      brepId: `brep-sew-${this.sewn.length}`,
       kind: 'sew',
       area: 16,
       bounds: FAKE_BOUNDS,
@@ -133,13 +135,11 @@ class FakeGeoBrepKernel implements GeoBrepKernel {
     }
   }
 
-  async trimGeoSurface(
-    _surfaceId: string,
-    _plane: GeoTrimPlane,
-  ): Promise<GeoBrepResult> {
+  async trimGeoSurface(surfaceId: string, plane: GeoTrimPlane): Promise<GeoBrepResult> {
     this.#guard()
+    this.trimmed.push({ surfaceId, plane })
     return {
-      brepId: `brep-trim-${this.applied.length}`,
+      brepId: `brep-trim-${this.trimmed.length}`,
       kind: 'trim',
       area: 8,
       bounds: FAKE_BOUNDS,
@@ -378,8 +378,175 @@ describe('B-rep 编辑：tessellate / dispose', () => {
   })
 })
 
+describe('曲面缝合 / 修剪（M3 收尾）', () => {
+  const PLANE: GeoTrimPlane = {
+    origin: [2, 0, 0],
+    normal: [1, 0, 0],
+    keepSide: 'positive',
+  }
+
+  test('sew：surfaceIds 原样进内核，tolerance 缺省时不传第二个实参', async () => {
+    const { kernel, service } = makeService()
+    const response = await service.sew({ surfaceIds: ['surface-1', 'surface-2'] })
+    assert.equal(response.status, 200)
+    const result = resultOf(response)
+    assert.equal(result.brepId, 'brep-sew-1')
+    assert.equal(result.kind, 'sew')
+    assert.equal(result.area, 16)
+    assert.equal(result.faceCount, 2)
+    assert.equal(result.valid, true)
+    assert.deepEqual(kernel.sewn, [
+      { surfaceIds: ['surface-1', 'surface-2'], tolerance: undefined },
+    ])
+    assert.doesNotThrow(() => JSON.stringify(response.body))
+  })
+
+  test('sew：显式 tolerance 原样透传', async () => {
+    const { kernel, service } = makeService()
+    const response = await service.sew({
+      surfaceIds: ['surface-1', 'surface-2', 'surface-3'],
+      tolerance: 0.0001,
+    })
+    assert.equal(response.status, 200)
+    assert.deepEqual(kernel.sewn, [
+      {
+        surfaceIds: ['surface-1', 'surface-2', 'surface-3'],
+        tolerance: 0.0001,
+      },
+    ])
+  })
+
+  test('sew 参数错误 → 400 solid-invalid-parameter，且不进内核', async () => {
+    const { kernel, service } = makeService()
+    const cases: { body: unknown; field: string }[] = [
+      // body 不是对象：解析器的 spec 路径重定基成 body。
+      { body: null, field: 'body' },
+      { body: { surfaceIds: 'surface-1' }, field: 'surfaceIds' },
+      // 少于 2 个：缝合语义不成立，直接 400。
+      { body: { surfaceIds: ['surface-1'] }, field: 'surfaceIds' },
+      // 重复 id：同一张面缝两次结果不确定。
+      { body: { surfaceIds: ['surface-1', 'surface-1'] }, field: 'surfaceIds[1]' },
+      { body: { surfaceIds: ['surface-1', 'surface-2'], tolerance: 0 }, field: 'tolerance' },
+      {
+        body: { surfaceIds: ['surface-1', 'surface-2'], tolerance: Number.NaN },
+        field: 'tolerance',
+      },
+    ]
+    for (const entry of cases) {
+      const response = await service.sew(entry.body)
+      assert.equal(response.status, 400)
+      const error = errorOf(response)
+      assert.equal(error.code, 'solid-invalid-parameter')
+      assert.equal(error.field, entry.field)
+    }
+    assert.equal(kernel.sewn.length, 0, '坏请求必须在进入内核之前停住')
+  })
+
+  test('trim：请求体 {surfaceId, plane} 原样进内核并回 200', async () => {
+    const { kernel, service } = makeService()
+    const response = await service.trim({ surfaceId: 'surface-7', plane: PLANE })
+    assert.equal(response.status, 200)
+    const result = resultOf(response)
+    assert.equal(result.brepId, 'brep-trim-1')
+    assert.equal(result.kind, 'trim')
+    assert.equal(result.area, 8)
+    assert.equal(result.faceCount, 1)
+    assert.equal(result.valid, true)
+    // 非归一法向也原样交给内核（归一由内核做，HTTP 层不改写几何输入）。
+    assert.deepEqual(kernel.trimmed, [{ surfaceId: 'surface-7', plane: PLANE }])
+    assert.doesNotThrow(() => JSON.stringify(response.body))
+  })
+
+  test('trim 参数错误 → 400，且不进内核', async () => {
+    const { kernel, service } = makeService()
+    const cases: { body: unknown; field: string }[] = [
+      { body: {}, field: 'surfaceId' },
+      { body: { surfaceId: 'surface-1' }, field: 'plane' },
+      {
+        body: { surfaceId: 'surface-1', plane: { normal: [1, 0, 0], keepSide: 'positive' } },
+        field: 'plane.origin',
+      },
+      {
+        body: {
+          surfaceId: 'surface-1',
+          plane: { origin: [0, 0, 0], normal: [0, 0, 0], keepSide: 'positive' },
+        },
+        field: 'plane.normal',
+      },
+      {
+        body: {
+          surfaceId: 'surface-1',
+          plane: { origin: [0, 0, 0], normal: [0, 0, 1], keepSide: 'both' },
+        },
+        field: 'plane.keepSide',
+      },
+    ]
+    for (const entry of cases) {
+      const response = await service.trim(entry.body)
+      assert.equal(response.status, 400)
+      const error = errorOf(response)
+      assert.equal(error.code, 'solid-invalid-parameter')
+      assert.equal(error.field, entry.field)
+    }
+    assert.equal(kernel.trimmed.length, 0)
+  })
+
+  test('曲面操作的内核错误按 httpStatusOf 映射 400 / 404 / 422 / 503', async () => {
+    const { kernel, service } = makeService()
+    const cases: { failure: SolidKernelError; status: number }[] = [
+      {
+        failure: {
+          code: 'solid-invalid-parameter',
+          message: 'surfaceIds 不能重复（surfaceIds[1] = surface-1）',
+          field: 'surfaceIds[1]',
+        },
+        status: 400,
+      },
+      {
+        failure: {
+          code: 'solid-body-not-found',
+          message: 'surface 不存在或已 dispose：surface-9',
+          field: 'surfaceId',
+        },
+        status: 404,
+      },
+      {
+        failure: {
+          code: 'solid-operation-failed',
+          message: '缝合失败：面之间没有可缝合的边',
+        },
+        status: 422,
+      },
+      {
+        failure: {
+          code: 'solid-kernel-unavailable',
+          message: 'OCCT wasm 未安装',
+        },
+        status: 503,
+      },
+    ]
+    for (const entry of cases) {
+      kernel.failure = entry.failure
+      const sewn = await service.sew({ surfaceIds: ['surface-1', 'surface-2'] })
+      assert.equal(sewn.status, entry.status)
+      assert.equal(errorOf(sewn).code, entry.failure.code)
+      assert.equal(errorOf(sewn).message, entry.failure.message)
+      const trimmed = await service.trim({ surfaceId: 'surface-1', plane: PLANE })
+      assert.equal(trimmed.status, entry.status)
+      assert.equal(errorOf(trimmed).code, entry.failure.code)
+      assert.equal(errorOf(trimmed).message, entry.failure.message)
+    }
+    // 裸 Error（非契约异常）收敛成 422：请求合法，失败在服务端。
+    kernel.failure = new Error('缝合时 worker 之外冒出来的错误')
+    const crash = await service.sew({ surfaceIds: ['surface-1', 'surface-2'] })
+    assert.equal(crash.status, 422)
+    assert.equal(errorOf(crash).code, 'solid-operation-failed')
+    assert.equal(errorOf(crash).message, '缝合时 worker 之外冒出来的错误')
+  })
+})
+
 describe('B-rep 路由判定', () => {
-  test('POST /api/solid/brep 是 apply；/tessellate、/dispose 是各自动作', () => {
+  test('POST /api/solid/brep 是 apply；/tessellate、/dispose、/sew、/trim 是各自动作', () => {
     assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep'), {
       kind: 'action',
       action: 'apply',
@@ -392,6 +559,31 @@ describe('B-rep 路由判定', () => {
       kind: 'action',
       action: 'dispose',
     })
+    assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep/sew'), {
+      kind: 'action',
+      action: 'sew',
+    })
+    assert.deepEqual(resolveGeoBrepRoute('POST', '/api/solid/brep/trim'), {
+      kind: 'action',
+      action: 'trim',
+    })
+  })
+
+  test('dispatch 按 action 分发 sew / trim；未知 action 仍 404', async () => {
+    const { kernel, service } = makeService()
+    const sewn = await dispatchGeoBrepAction(service, 'sew', {
+      surfaceIds: ['surface-1', 'surface-2'],
+    })
+    assert.equal(sewn.status, 200)
+    assert.equal(resultOf(sewn).kind, 'sew')
+    const trimmed = await dispatchGeoBrepAction(service, 'trim', {
+      surfaceId: 'surface-1',
+      plane: { origin: [2, 0, 0], normal: [1, 0, 0], keepSide: 'positive' },
+    })
+    assert.equal(trimmed.status, 200)
+    assert.equal(resultOf(trimmed).kind, 'trim')
+    assert.equal(kernel.sewn.length, 1)
+    assert.equal(kernel.trimmed.length, 1)
   })
 
   test('非 POST / 未知子路径 / 未知 action → 404 geo-brep-unknown-route', async () => {
@@ -399,6 +591,8 @@ describe('B-rep 路由判定', () => {
       resolveGeoBrepRoute('GET', '/api/solid/brep'),
       resolveGeoBrepRoute('DELETE', '/api/solid/brep/dispose'),
       resolveGeoBrepRoute('POST', '/api/solid/brep/fillet'),
+      resolveGeoBrepRoute('POST', '/api/solid/brep/sew/extra'),
+      resolveGeoBrepRoute('POST', '/api/solid/brep/trim/extra'),
       resolveGeoBrepRoute('POST', '/api/solid/brep/tessellate/extra'),
       resolveGeoBrepRoute('POST', '/api/solid/brepx'),
     ]

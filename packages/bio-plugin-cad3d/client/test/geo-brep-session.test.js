@@ -14,6 +14,9 @@ import { test } from 'node:test'
 
 import {
   BREP_DISPLAY_MODES,
+  BREP_KIND_LABELS,
+  BREP_RESULT_KINDS,
+  BREP_SURFACE_KINDS,
   GEO_BREP_ENDPOINTS,
   faceIdOfTriangle,
   flattenBrepEdges,
@@ -21,6 +24,8 @@ import {
   normalizeFaceIds,
   trianglesOfFaces,
   validateBrepOp,
+  validateSewSurfaceIds,
+  validateTrimPlane,
   createGeoBrepSession,
 } from '../geo-brep-session.js'
 
@@ -368,4 +373,270 @@ test('显示模式：setDisplayMode 校验枚举，cycle 按固定顺序循环',
   assert.equal(session.cycleDisplayMode(), 'both')
   assert.equal(session.setDisplayMode('source').ok, true)
   assert.equal(session.state().displayMode, 'source')
+})
+
+/* ───────── 曲面级 B-rep 结果：缝合成 / 修剪（P192/M3 收尾） ───────── */
+
+/** 与真实内核同形状的曲面级结果（sew 面积 16、trim 面积 8）。 */
+function surfaceResult(kind, extra = {}) {
+  return {
+    brepId: kind === 'sew' ? 'brep-sew-1' : 'brep-trim-1',
+    kind,
+    area: kind === 'sew' ? 16 : 8,
+    bounds: { min: [0, 0, 0], max: kind === 'sew' ? [8, 2, 0] : [4, 4, 0] },
+    faceCount: kind === 'sew' ? 2 : 1,
+    valid: true,
+    ...extra,
+  }
+}
+
+test('结果种类：sew/trim 属于结果 kind 且有中文标签，但不进 apply 的 op 白名单', () => {
+  assert.deepEqual(BREP_SURFACE_KINDS, ['sew', 'trim'])
+  assert.deepEqual(BREP_RESULT_KINDS, [
+    'fillet',
+    'chamfer',
+    'shell',
+    'offset',
+    'thicken',
+    'section',
+    'sew',
+    'trim',
+  ])
+  assert.equal(BREP_KIND_LABELS.sew, '缝合曲面')
+  assert.equal(BREP_KIND_LABELS.trim, '修剪曲面')
+  assert.equal(validateBrepOp({ kind: 'sew', bodyId: 'body-1' }).ok, false)
+  assert.equal(validateBrepOp({ kind: 'trim' }).ok, false)
+})
+
+test('adopt：登记裸 GeoBrepResult，不发请求、选中结果、能网格化', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.tessellate]: () => response(200, tessellation()),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const adopted = await session.adopt(surfaceResult('sew'), {
+    sourceSurfaceIds: ['surface-1', 'surface-2'],
+  })
+  assert.equal(adopted.ok, true)
+  assert.equal(adopted.brepId, 'brep-sew-1')
+  assert.equal(adopted.result.kind, 'sew')
+  assert.deepEqual(calls, [], 'adopt 是纯登记，不发 HTTP')
+  const state = session.state()
+  assert.equal(state.results.length, 1)
+  assert.equal(state.results[0].kind, 'sew')
+  assert.equal(state.results[0].area, 16)
+  assert.equal(state.results[0].faceCount, 2)
+  assert.equal(state.results[0].valid, true)
+  assert.equal(state.results[0].volume, null, '曲面结果没有体积，不补 0')
+  assert.deepEqual(state.results[0].sourceSurfaceIds, ['surface-1', 'surface-2'])
+  assert.equal(state.selectedBrepId, 'brep-sew-1')
+  assert.equal(state.displayMode, 'result')
+  const tessellated = await session.tessellate('brep-sew-1')
+  assert.equal(tessellated.ok, true)
+  assert.deepEqual(calls.map((call) => call.path), [GEO_BREP_ENDPOINTS.tessellate])
+})
+
+test('adopt：坏结果报 brep-invalid-response；同一 brepId 重复采纳不重复入列表', async () => {
+  const session = createGeoBrepSession({ fetchImpl: async () => response(200, { ok: true }) })
+  const bad = await session.adopt({ brepId: 'brep-1', kind: 'sew' })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.code, 'brep-invalid-response')
+  assert.equal(session.state().results.length, 0)
+
+  const unknownKind = await session.adopt({ ...surfaceResult('sew'), kind: 'blob' })
+  assert.equal(unknownKind.ok, false)
+  assert.equal(session.state().results.length, 0)
+
+  await session.adopt(surfaceResult('sew'))
+  await session.adopt(surfaceResult('sew', { area: 15 }))
+  const state = session.state()
+  assert.equal(state.results.length, 1, '同一 brepId 只出现一次')
+  assert.equal(state.results[0].area, 15, '后一次登记覆盖前一次')
+})
+
+test('sew：POST /sew 的 body 是 {surfaceIds}，缺省 tolerance 不写字段', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.sew]: () =>
+      response(200, { ok: true, result: surfaceResult('sew') }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const sewn = await session.sew(['surface-1', 'surface-2'])
+  assert.equal(sewn.ok, true)
+  assert.equal(sewn.result.kind, 'sew')
+  assert.equal(sewn.result.area, 16)
+  assert.deepEqual(calls, [
+    {
+      path: GEO_BREP_ENDPOINTS.sew,
+      method: 'POST',
+      body: { surfaceIds: ['surface-1', 'surface-2'] },
+    },
+  ])
+  assert.deepEqual(session.state().results[0].sourceSurfaceIds, ['surface-1', 'surface-2'])
+  assert.equal(session.state().displayMode, 'result')
+})
+
+test('sew：显式 tolerance 透传；本地参数错误零请求', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.sew]: () =>
+      response(200, { ok: true, result: surfaceResult('sew') }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  await session.sew(['surface-1', 'surface-2'], 0.0001)
+  assert.deepEqual(calls[0].body, {
+    surfaceIds: ['surface-1', 'surface-2'],
+    tolerance: 0.0001,
+  })
+
+  for (const ids of [[], ['surface-1'], ['surface-1', 'surface-1'], ['surface-1', '']]) {
+    const rejected = await session.sew(ids)
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.code, 'brep-invalid-parameter')
+  }
+  const badTolerance = await session.sew(['surface-1', 'surface-2'], 0)
+  assert.equal(badTolerance.ok, false)
+  assert.equal(calls.length, 1, '本地拒绝必须零请求')
+  assert.equal(session.state().results.length, 1, '失败不产生假结果')
+})
+
+test('sew：内核失败/响应 kind 不符都不登记结果', async () => {
+  let failure = null
+  const { fetchImpl } = mockFetch({
+    [GEO_BREP_ENDPOINTS.sew]: () =>
+      failure ?? response(200, { ok: true, result: surfaceResult('sew') }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  failure = response(404, {
+    ok: false,
+    error: { code: 'solid-body-not-found', message: 'surface 不存在或已 dispose：surface-9' },
+  })
+  const missing = await session.sew(['surface-1', 'surface-9'])
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'solid-body-not-found')
+  assert.equal(missing.message, 'surface 不存在或已 dispose：surface-9')
+  assert.equal(missing.status, 404)
+  assert.equal(session.state().results.length, 0)
+
+  // 路由/内核错位：/sew 返回 trim 结果时不能当成功登记。
+  failure = response(200, { ok: true, result: surfaceResult('trim') })
+  const mismatched = await session.sew(['surface-1', 'surface-2'])
+  assert.equal(mismatched.ok, false)
+  assert.equal(mismatched.code, 'brep-invalid-response')
+  assert.match(mismatched.message, /返回了 trim 结果/)
+  assert.equal(session.state().results.length, 0)
+})
+
+test('trim：POST /trim 的 body 是 {surfaceId, plane}，结果记 surface 来源', async () => {
+  const plane = {
+    origin: [2, 0, 0],
+    normal: [1, 0, 0],
+    keepSide: 'positive',
+  }
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.trim]: () =>
+      response(200, { ok: true, result: surfaceResult('trim') }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const trimmed = await session.trim('surface-1', plane)
+  assert.equal(trimmed.ok, true)
+  assert.equal(trimmed.result.kind, 'trim')
+  assert.equal(trimmed.result.area, 8)
+  assert.equal(trimmed.result.faceCount, 1)
+  assert.deepEqual(calls, [
+    {
+      path: GEO_BREP_ENDPOINTS.trim,
+      method: 'POST',
+      body: { surfaceId: 'surface-1', plane },
+    },
+  ])
+  assert.deepEqual(session.state().results[0].sourceSurfaceIds, ['surface-1'])
+  assert.equal(session.state().results[0].volume, null)
+})
+
+test('trim：坏平面/坏 surfaceId 本地拒绝；内核错误原文进 lastError', async () => {
+  let failure = null
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.trim]: () =>
+      failure ?? response(200, { ok: true, result: surfaceResult('trim') }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  const goodPlane = { origin: [0, 0, 0], normal: [0, 0, 1], keepSide: 'positive' }
+  for (const plane of [
+    null,
+    { origin: [0, 0], normal: [0, 0, 1], keepSide: 'positive' },
+    { origin: [0, 0, 0], normal: [0, 0, 1], keepSide: 'both' },
+    { origin: [0, 0, 0], normal: [0, Number.NaN, 1], keepSide: 'positive' },
+  ]) {
+    const rejected = await session.trim('surface-1', plane)
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.code, 'brep-invalid-parameter')
+  }
+  const noId = await session.trim('', goodPlane)
+  assert.equal(noId.ok, false)
+  assert.equal(calls.length, 0)
+
+  failure = response(422, {
+    ok: false,
+    error: {
+      code: 'solid-operation-failed',
+      message: '修剪平面把对象整块裁掉，结果为空',
+      field: 'plane.origin',
+    },
+  })
+  const clipped = await session.trim('surface-1', goodPlane)
+  assert.equal(clipped.ok, false)
+  assert.equal(clipped.status, 422)
+  assert.equal(clipped.message, '修剪平面把对象整块裁掉，结果为空')
+  assert.equal(session.state().lastError, '修剪平面把对象整块裁掉，结果为空')
+})
+
+test('清空命令释放缝合/修剪结果（与 M4 结果共用 clearAll）', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_BREP_ENDPOINTS.sew]: () =>
+      response(200, { ok: true, result: surfaceResult('sew') }),
+    [GEO_BREP_ENDPOINTS.trim]: () =>
+      response(200, { ok: true, result: surfaceResult('trim') }),
+    [GEO_BREP_ENDPOINTS.dispose]: ({ body }) =>
+      response(200, { ok: true, disposed: body.brepId !== 'brep-trim-1' }),
+  })
+  const session = createGeoBrepSession({ fetchImpl })
+  await session.sew(['surface-1', 'surface-2'])
+  await session.trim('surface-3', { origin: [2, 0, 0], normal: [1, 0, 0], keepSide: 'negative' })
+  assert.equal(session.state().results.length, 2)
+  const cleared = await session.clearAll()
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.cleared, 2)
+  assert.equal(session.state().results.length, 0)
+  assert.deepEqual(
+    calls
+      .filter((call) => call.path === GEO_BREP_ENDPOINTS.dispose)
+      .map((call) => call.body.brepId),
+    ['brep-sew-1', 'brep-trim-1'],
+  )
+})
+
+test('validateSewSurfaceIds / validateTrimPlane：与内核同一口径的本地校验', () => {
+  assert.deepEqual(validateSewSurfaceIds(['surface-1', 'surface-2']), {
+    ok: true,
+    surfaceIds: ['surface-1', 'surface-2'],
+  })
+  assert.equal(validateSewSurfaceIds([]).ok, false)
+  assert.equal(validateSewSurfaceIds(['surface-1']).ok, false)
+  assert.equal(validateSewSurfaceIds(['surface-1', 'surface-1']).ok, false)
+  assert.equal(validateSewSurfaceIds('surface-1').ok, false)
+
+  const plane = validateTrimPlane({
+    origin: [2, 0, 0],
+    normal: [1, 0, 0],
+    keepSide: 'negative',
+  })
+  assert.equal(plane.ok, true)
+  assert.deepEqual(plane.plane, {
+    origin: [2, 0, 0],
+    normal: [1, 0, 0],
+    keepSide: 'negative',
+  })
+  assert.equal(validateTrimPlane({ origin: [0, 0, 0], normal: [0, 0, 1] }).ok, false)
+  assert.equal(
+    validateTrimPlane({ origin: [0, 0, 0], normal: [0, 0, 1], keepSide: 'both' }).ok,
+    false,
+  )
 })

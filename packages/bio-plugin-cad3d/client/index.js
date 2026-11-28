@@ -83,6 +83,7 @@ import {
   openPointDialog,
   openRevolveSurfaceDialog,
   openSectionDialog,
+  openSurfaceTrimDialog,
   openTransformDialog,
   parseCoordinate,
 } from './geo-dialogs.js'
@@ -115,6 +116,14 @@ import {
 import { invertSelection, selectableObjectIds } from './geo-select.js'
 import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
+import {
+  SURFACE_EDIT_LABELS,
+  buildSewPayload,
+  createGeoSurfaceCommands,
+  selectedSurfaceObjects,
+  surfaceEditReason,
+  trimPlaneOf,
+} from './geo-surface-commands.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { createGeoViewCommands } from './geo-view-commands.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
@@ -1666,6 +1675,132 @@ export default {
       actions: brepActions,
     })
 
+    /* ──────────────── 曲面编辑：缝合 / 按平面修剪（P192/M3 收尾） ──────────────── */
+
+    /**
+     * 动作前重查选择：对话框打开期间用户可能改选/删除对象。
+     *
+     * 返回 `{error}` 或 `{objects}`；数量/类型/内核状态统一由
+     * `surfaceEditReason` 判，命令层不另写一套规则。
+     */
+    function requiredSurfaceObjects(mode) {
+      const geoState = geoSession.getState()
+      const reason = surfaceEditReason(geoState, session.getState(), mode)
+      if (reason !== null) return { error: reason }
+      return { objects: selectedSurfaceObjects(geoState).objects }
+    }
+
+    /**
+     * 确保每个选中曲面都有内核 `surface-N`（文档定义变化时 surfaceSession
+     * 会重建，所以提交前必须再 ensure 一次，不能沿用点击时的 id）。
+     */
+    async function ensureSurfaceIds(objects) {
+      const document = geoSession.getState().document
+      const surfaceIds = []
+      for (const object of objects) {
+        const ensured = await surfaceSession.ensure(object.id, document)
+        if (ensured.ok !== true) {
+          return { ok: false, message: ensured.message }
+        }
+        surfaceIds.push(ensured.surfaceId)
+      }
+      return { ok: true, surfaceIds }
+    }
+
+    /**
+     * 曲面级 B-rep 操作的结果汇报：采纳在 session 内完成，这里补网格化与通知。
+     *
+     * 结果已生成但网格化失败时**两者都报告**（结果在面板可见，但画面画不出来），
+     * 与 M4 的 `runBrepOperation` 同一口径。
+     */
+    async function runSurfaceOperation(label, operation) {
+      let adopted
+      try {
+        adopted = await operation()
+      } catch (error) {
+        return {
+          ok: false,
+          message: `${label}失败：${error instanceof Error ? error.message : String(error)}`,
+        }
+      }
+      if (adopted === undefined || adopted === null) {
+        return { ok: false, message: `${label}失败：内核没有返回结果。` }
+      }
+      if (adopted.ok !== true) return adopted
+      const tessellated = await brepSession.tessellate(adopted.brepId)
+      const result = adopted.result
+      notify(
+        `${label} ${adopted.brepId}：面积 ${formatArea(result.area)}、` +
+          `${result.faceCount} 面、${result.valid ? '有效' : '无效'}。`,
+        'info',
+      )
+      if (tessellated.ok !== true) {
+        return {
+          ok: false,
+          message: `B-rep 结果 ${adopted.brepId} 已生成，但网格化失败：${tessellated.message}`,
+        }
+      }
+      return { ok: true, brepId: adopted.brepId, result, mesh: tessellated.mesh }
+    }
+
+    const surfaceActions = {
+      sew: async () => {
+        const target = requiredSurfaceObjects('sew')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const ensured = await ensureSurfaceIds(target.objects)
+        if (ensured.ok !== true) return ensured
+        const payload = buildSewPayload(ensured.surfaceIds)
+        if (payload.ok !== true) return payload
+        return runSurfaceOperation(SURFACE_EDIT_LABELS.sew, () =>
+          brepSession.sew(payload.payload.surfaceIds, payload.payload.tolerance),
+        )
+      },
+      trim: async () => {
+        const target = requiredSurfaceObjects('trim')
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        if (object === undefined) {
+          return { ok: false, message: '修剪目标已失效，请重新选择曲面。' }
+        }
+        // 先确保一次：surfaceId 是对话框「取消不了的内核前置条件」，缺了就不开窗。
+        const ensured = await ensureSurfaceIds([object])
+        if (ensured.ok !== true) return ensured
+        const open = openSurfaceTrimDialog(api, {
+          surfaceLabel: `${object.id}（${String(object.kind)}）`,
+          cplaneLabel: cplaneLabel(activeCPlane),
+          perform: async ({ offset, keepSide }) => {
+            // 提交时重读选择与工作平面：对话框是非模态的，用户可能刚改选/切平面。
+            const current = requiredSurfaceObjects('trim')
+            if (current.error !== undefined) return { ok: false, message: current.error }
+            const currentObject = current.objects[0]
+            if (currentObject === undefined || currentObject.id !== object.id) {
+              return { ok: false, message: '修剪目标已变化；请关闭对话框后重新选择曲面。' }
+            }
+            const plane = trimPlaneOf(activeCPlane, offset, keepSide)
+            if (plane.ok !== true) return plane
+            const refreshed = await ensureSurfaceIds([currentObject])
+            if (refreshed.ok !== true) return refreshed
+            const surfaceId = refreshed.surfaceIds[0]
+            if (surfaceId === undefined) {
+              return { ok: false, message: '曲面尚未在内核就绪，请稍后重试。' }
+            }
+            return runSurfaceOperation(SURFACE_EDIT_LABELS.trim, () =>
+              brepSession.trim(surfaceId, plane.plane),
+            )
+          },
+        })
+        return open
+      },
+    }
+
+    const surfaceCommands = createGeoSurfaceCommands({
+      getGeoState: () => geoSession.getState(),
+      getKernelState: () => session.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: surfaceActions,
+    })
+
     /* ──────────────── 选择 / 批量变换 / 复制（M7） ──────────────── */
 
     /**
@@ -1940,6 +2075,7 @@ export default {
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
+      ...surfaceCommands,
       ...editCommands,
     ]
 
