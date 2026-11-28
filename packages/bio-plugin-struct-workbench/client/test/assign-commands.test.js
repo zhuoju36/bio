@@ -15,6 +15,21 @@ import {
 import { createStubDocument } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
+
+test('指定页每条命令都有 SVG 图标，且不是"标题首字"占位', () => {
+  const { commands } = createAssignCommands({
+    api: createApi().api,
+    source: { document: () => commandDocument(), saveLoad() {}, savePattern() {}, applyLoad() {} },
+    store: createStore({ selectionSet: { members: [1, 5, 6], nodes: [8] } }),
+  })
+  const icons = commands.map((command) => command.icon)
+  for (const [index, icon] of icons.entries()) {
+    assert.match(icon, /^<svg /, `${EXPECTED_COMMANDS[index]} 缺图标`)
+    assert.match(icon, /stroke="currentColor"/)
+  }
+  assert.ok(new Set(icons).size >= 10, '至少 10 种不同图形，不能全是同一个图标')
+})
+
 const EXPECTED_COMMANDS = [
   'struct.assign.node-axes',
   'struct.assign.node-constraints',
