@@ -1,0 +1,64 @@
+# P172 真机冒烟（曲面 UI / M3 内核网格）
+
+- 端口 5241；数据 /tmp/p172-arch-data；工作区 /tmp/p172-arch-workspace
+- 检查项：42/42 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3510627（端口 5241，数据 /tmp/p172-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5241
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS API 创建点 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (4,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (0,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS 点 id pt-1…pt-4
+PASS 命令存在：cad3d.geo.surface
+PASS 命令存在：cad3d.geo.extrude-surface
+PASS 命令存在：cad3d.geo.revolve-surface
+PASS 4 个点已足够启用「拉伸面…」
+PASS 拉伸面进入轮廓拾取模式（视口窄条提示）：拉伸面：连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入向量（Esc 取消）
+PASS 窄条显示已选 4 个轮廓点：已选 4 个轮廓点；≥3 点后 Enter 或双击结束，Esc 取消。
+PASS Enter 结束轮廓拾取并打开拉伸面对话框
+PASS 拉伸面 id = sf-1：sf-1
+PASS 拉伸面 profile/vector 与对话框一致：{"kind":"extrude-surface","id":"sf-1","layerId":"ly-1","profile":["pt-1","pt-2","pt-3","pt-4"],"vector":[0,0,2]}
+PASS 创建成功后自动选中新曲面：sf-1
+PASS surfaceState 有 surfaceId：{"objectId":"sf-1","kind":"extrude-surface","definitionHash":"{\"kind\":\"extrude-surface\",\"profile\":[[0,0,0],[4,0,0],[4,2,0],[0,2,0]],\"vector\":[0,0,2]}","surfaceId":"surface-1","area":40,"info":{"surfaceId":"surface-1","kind":"extrude","area":40,"bounds":{"min":[0,0,0],"max":[4,2,2]},"faceCount":6},"faceCount":6,"loading":false,"error":null,"hasMesh":true}
+PASS 内核面积 = 40：40
+PASS tessellate 网格就绪：{"objectId":"sf-1","kind":"extrude-surface","definitionHash":"{\"kind\":\"extrude-surface\",\"profile\":[[0,0,0],[4,0,0],[4,2,0],[0,2,0]],\"vector\":[0,0,2]}","surfaceId":"surface-1","area":40,"info":{"surfaceId":"surface-1","kind":"extrude","area":40,"bounds":{"min":[0,0,0],"max":[4,2,2]},"faceCount":6},"faceCount":6,"loading":false,"error":null,"hasMesh":true}
+PASS 内核状态 loading=false/error=null：{"objectId":"sf-1","kind":"extrude-surface","definitionHash":"{\"kind\":\"extrude-surface\",\"profile\":[[0,0,0],[4,0,0],[4,2,0],[0,2,0]],\"vector\":[0,0,2]}","surfaceId":"surface-1","area":40,"info":{"surfaceId":"surface-1","kind":"extrude","area":40,"bounds":{"min":[0,0,0],"max":[4,2,2]},"faceCount":6},"faceCount":6,"loading":false,"error":null,"hasMesh":true}
+PASS 属性面板显示类型「拉伸面」：选中对象 |  | ID | sf-1 | 类型 | 拉伸面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 4 个 | 面积 | 40.000 m² | 内核面数 | 6 | 内核曲面 | surface-1 | 包围盒 | (0.000, 0.000, 0.000) ~ (4.000, 2.000, 2.000) m
+PASS 属性面板轮廓点数 4 个：选中对象 |  | ID | sf-1 | 类型 | 拉伸面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 4 个 | 面积 | 40.000 m² | 内核面数 | 6 | 内核曲面 | surface-1 | 包围盒 | (0.000, 0.000, 0.000) ~ (4.000, 2.000, 2.000) m
+PASS 面板面积 40.000 m²：选中对象 |  | ID | sf-1 | 类型 | 拉伸面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 4 个 | 面积 | 40.000 m² | 内核面数 | 6 | 内核曲面 | surface-1 | 包围盒 | (0.000, 0.000, 0.000) ~ (4.000, 2.000, 2.000) m
+PASS 面板显示包围盒：选中对象 |  | ID | sf-1 | 类型 | 拉伸面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 4 个 | 面积 | 40.000 m² | 内核面数 | 6 | 内核曲面 | surface-1 | 包围盒 | (0.000, 0.000, 0.000) ~ (4.000, 2.000, 2.000) m
+PASS 面板显示图层：选中对象 |  | ID | sf-1 | 类型 | 拉伸面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 4 个 | 面积 | 40.000 m² | 内核面数 | 6 | 内核曲面 | surface-1 | 包围盒 | (0.000, 0.000, 0.000) ~ (4.000, 2.000, 2.000) m
+PASS 面板行不伪造层名
+截图 p172-01-extrude-surface.png
+PASS 视口 Raycaster 命中拉伸面网格
+PASS 旋转面进入轮廓拾取模式：旋转面：连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入轴与角度（Esc 取消）
+PASS 旋转面 id = sf-2：sf-2
+PASS 角度按度输入、文档存 π 弧度：3.141592653589793
+PASS 旋转面 surfaceId 就绪：{"objectId":"sf-2","kind":"revolve-surface","definitionHash":"{\"kind\":\"revolve-surface\",\"profile\":[[0,0,0],[4,0,0],[4,2,0]],\"axisOrigin\":[0,0,0],\"axisDirection\":[0,0,1],\"angle\":3.141592653589793}","surfaceId":"surface-2","area":125.66370614359178,"info":{"surfaceId":"surface-2","kind":"revolve","area":125.66370614359178,"bounds":{"min":[-4.4721359549995805,-4.47213595499958,0],"max":[4.47213595499958,4.47213595499958,0]},"faceCount":3},"faceCount":3,"loading":false,"error":null,"hasMesh":true}
+PASS 旋转面无内核错误：{"objectId":"sf-2","kind":"revolve-surface","definitionHash":"{\"kind\":\"revolve-surface\",\"profile\":[[0,0,0],[4,0,0],[4,2,0]],\"axisOrigin\":[0,0,0],\"axisDirection\":[0,0,1],\"angle\":3.141592653589793}","surfaceId":"surface-2","area":125.66370614359178,"info":{"surfaceId":"surface-2","kind":"revolve","area":125.66370614359178,"bounds":{"min":[-4.4721359549995805,-4.47213595499958,0],"max":[4.47213595499958,4.47213595499958,0]},"faceCount":3},"faceCount":3,"loading":false,"error":null,"hasMesh":true}
+PASS 面板显示类型「旋转面」：选中对象 |  | ID | sf-2 | 类型 | 旋转面 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 轮廓点数 | 3 个 | 面积 | 125.664 m² | 内核面数 | 3 | 内核曲面 | surface-2 | 包围盒 | (-4.472, -4.472, 0.000) ~ (4.472, 4.472, 0.000) m
+截图 p172-02-revolve-surface.png
+PASS API 新建图层「曲面层」：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 把 sf-1/sf-2 移到 ly-2：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS 隐藏层曲面不画/不拾取：null
+PASS 隐藏层曲面不能被程序选中
+PASS 隐藏层只影响显示，不清内核缓存
+截图 p172-03-hidden-layer.png
+PASS 锁定层曲面可画不可选：null
+PASS 锁定层拾取给出「图层已锁定」提示：已创建旋转面 sf-2。 | 对象 sf-1 所在图层已锁定，无法选择。
+截图 p172-04-locked-layer.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p172-arch-workspace；配置 /tmp/p172-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5241
+求解结果目录: /tmp/p172-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
