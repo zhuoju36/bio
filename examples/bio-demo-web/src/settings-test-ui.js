@@ -307,6 +307,38 @@ export function createSettingsTestUi() {
     }
   }
 
+  /**
+   * 开关替身：与真实 `Switch` 同契约——**自己翻转** `aria-checked` 再回调
+   * `onChange`，`update({checked})` 用于失败回写。
+   */
+  const Switch = (props) => {
+    const element = el('button', 'bio-ui-switch')
+    element.type = 'button'
+    element.setAttribute('role', 'switch')
+    element.setAttribute('aria-checked', props.checked === true ? 'true' : 'false')
+    element.disabled = props.disabled === true
+    let state = { ...props }
+    const sync = () => element.setAttribute('aria-checked', state.checked === true ? 'true' : 'false')
+    element.addEventListener('click', () => {
+      if (element.disabled) return
+      state.checked = state.checked !== true
+      sync()
+      state.onChange?.(state.checked)
+    })
+    return {
+      element,
+      update(patch) {
+        state = { ...state, ...patch }
+        if (patch.checked !== undefined) {
+          state.checked = patch.checked
+          sync()
+        }
+        if (patch.disabled !== undefined) element.disabled = patch.disabled
+      },
+      destroy: () => element.remove(),
+    }
+  }
+
   const FormRow = (props) => {
     const element = el('div', 'bio-ui-form-row')
     const textBlock = el('div', 'bio-ui-form-row-text')
@@ -403,6 +435,7 @@ export function createSettingsTestUi() {
       Select,
       Spacer,
       StatusChip,
+      Switch,
       TextInput,
       Toolbar,
       renderConfigForm,

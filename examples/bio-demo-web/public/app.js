@@ -36,7 +36,11 @@ import {
 
 import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
-import { modelSettings, createPluginSettingsSections } from './settings-sections.js'
+import {
+  modelSettings,
+  createPluginManagerSection,
+  createPluginSettingsSections,
+} from './settings-sections.js'
 import { createWorkspaceRootsSection } from './workspace-roots.js'
 import {
   STRUCT_EVENT_NAMES,
@@ -207,6 +211,9 @@ shell.registerSettingsSection(modelSettings)
 shell.registerSettingsSection(
   createWorkspaceRootsSection({ injectStylesOnce: api.injectStylesOnce }),
 )
+// 插件管理：宿主级能力（看清单 + 启用/禁用），与下面按插件 schema 派生的
+// 「插件配置」分区是两件事——配置改参数，管理改**装不装**。
+shell.registerSettingsSection(createPluginManagerSection())
 createPluginSettingsSections()
   .load()
   .then((sections) => {
