@@ -260,7 +260,7 @@ test('属性面板：面构件有厚度行（米 → mm 显示），数据层仍
   const thicknessRow = properties.rows.find((item) => item.label === t('workbench.properties.thickness'))
   assert.ok(thicknessRow, '面构件必须有厚度行')
   assert.equal(thicknessRow.value, '150 mm')
-  assert.ok(properties.highRows.includes(thicknessRow), '厚度必须是首屏高频项')
+  assert.ok(properties.tabs.physical.includes(thicknessRow), '厚度属于「物理」标签')
   const edit = properties.surfaceThicknessEdit
   assert.ok(edit)
   assert.equal(edit.sectionId, 60)

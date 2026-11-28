@@ -165,19 +165,22 @@ test('面板：点击模型树构件 → 属性面板显示该构件的紧凑字
   assert.match(text, /C1/)
   assert.match(text, /KL-1 300×600 #10/)
   assert.match(text, /β0°/)
-  assert.match(text, /更多属性…/)
-  assert.doesNotMatch(text, /3e7 kN\/m²/, '紧凑形态默认不展开 E/密度')
-
-  const more = collectElements(
-    properties.container,
-    (element) => element.dataset.action === 'toggle-more',
-  )[0]
-  assert.ok(more, '"更多属性…"必须是可点的，而不是一句死文案')
-  more.dispatch('click')
-  text = properties.container.textContent
-  assert.match(text, /更多属性/)
-  assert.match(text, /3e7 kN\/m²/)
+  // P165：三标签取代“更多属性…”折叠；默认「几何」只显示几何行。
+  assert.match(text, /几何/)
+  assert.match(text, /物理/)
+  assert.match(text, /荷载/)
   assert.match(text, /宽 300 mm × 高 600 mm/)
+  assert.doesNotMatch(text, /3e7 kN\/m²/, '几何标签不混入材料 E')
+
+  const physical = collectElements(
+    properties.container,
+    (element) => element.dataset.tab === 'physical' && element.tagName === 'BUTTON',
+  )[0]
+  assert.ok(physical, '「物理」必须是可点的标签')
+  physical.dispatch('click')
+  text = properties.container.textContent
+  assert.match(text, /3e7 kN\/m²/)
+  assert.match(text, /端部释放/)
 })
 
 test('面板：切换选中构件后属性面板重画（不是只在首次渲染时算一次）', () => {
