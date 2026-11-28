@@ -116,92 +116,48 @@ test('摘要：固定 / 弹簧自由度可读，且不含预设名之外的分�
   )
 })
 
-test('属性：custom 支座显示预设「自定义」、逐自由度清单与弹簧自由度', () => {
+test('属性：custom 支座只读显示预设「自定义」、逐自由度清单与弹簧自由度', () => {
   const properties = buildProperties({
     document: supportDocument(CUSTOM_SUPPORT),
     selection: { kind: 'support', id: 8 },
   })
   const valueOf = (label) => properties.rows.find((row) => row.label === label)?.value
   assert.equal(valueOf(t('workbench.properties.support.preset')), t('workbench.support.custom'))
-  assert.equal(
-    valueOf(t('workbench.properties.support.dofs')),
-    formatSupportDofs(0b100001),
-  )
+  assert.equal(valueOf(t('workbench.properties.support.dofs')), formatSupportDofs(0b100001))
   assert.equal(valueOf(t('workbench.properties.support.spring-dofs')), 'UZ')
-  assert.equal(properties.dofsEdit.mask, 0b100001)
-  assert.equal(properties.dofsEdit.presetDefault, undefined)
-  assert.deepEqual(properties.dofsEdit.springDofs, ['UZ'])
+  assert.equal(properties.dofsEdit, undefined, '不再返回可编辑区块')
+
+  const root = renderDom(
+    renderProperties({ document: supportDocument(CUSTOM_SUPPORT), selection: { kind: 'support', id: 8 } }),
+    createStubDocument(),
+  )
+  assert.equal(
+    collectElements(root, (element) => element.dataset?.role === 'support-dof').length,
+    0,
+    '属性面板不得再有六自由度复选框',
+  )
+  assert.equal(
+    collectElements(root, (element) => element.tagName === 'INPUT').length,
+    0,
+  )
 })
 
-test('编辑器：取消一个自由度 -> 应用发 patch {preset:custom, fixed}', async () => {
-  const { fetch, requests } = createFetchStub()
-  const view = editableView(supportDocument(CUSTOM_SUPPORT), { api: { fetch } })
-  const { byRole, byAction } = mountProperties(view)
-  const checkboxes = byRole('support-dof')
-  assert.equal(checkboxes.length, 6, '六个自由度复选框')
-  // 取消 RZ（位 5），保留 UX（位 0）。
-  const rz = checkboxes.find((element) => element.dataset.dof === 'RZ')
-  rz.checked = false
-  byAction('apply-support-dofs').dispatch('click')
-  await tick()
-
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].url, SUPPORT_EDIT_ENDPOINT)
-  assert.deepEqual(requests[0].body, {
-    action: 'update',
-    id: 8,
-    patch: { preset: 'custom', fixed: 0b000001 },
-  })
-  assert.match(byRole('support-dofs-status')[0].textContent, /已更新自由度/)
-  assert.deepEqual(view.refreshes, ['refresh'])
-})
-
-test('编辑器：没有改动 / 空组合 / 锁定态都零请求', async () => {
-  // 1) 没有改动。
-  {
-    const { fetch, requests } = createFetchStub()
-    const view = editableView(supportDocument(CUSTOM_SUPPORT), { api: { fetch } })
-    const { byAction, byRole } = mountProperties(view)
-    byAction('apply-support-dofs').dispatch('click')
-    await tick()
-    assert.equal(requests.length, 0)
-    assert.match(byRole('support-dofs-status')[0].textContent, /没有改动/)
-  }
-  // 2) 空组合（没有弹簧可依赖）：固定支座取消全部 6 个。
-  {
-    const { fetch, requests } = createFetchStub()
-    const view = editableView(supportDocument(FIXED_SUPPORT), { api: { fetch } })
-    const { byRole, byAction } = mountProperties(view)
-    for (const element of byRole('support-dof')) element.checked = false
-    byAction('apply-support-dofs').dispatch('click')
-    await tick()
-    assert.equal(requests.length, 0, '空组合不得发写请求')
-    assert.match(byRole('support-dofs-status')[0].textContent, /至少勾选一个自由度/)
-  }
-  // 3) 锁定：连 fetch 都不发，给出可读原因。
-  {
-    const { fetch, requests } = createFetchStub()
-    const view = editableView(supportDocument(CUSTOM_SUPPORT), { api: { fetch }, locked: true })
-    const { byRole, byAction } = mountProperties(view)
-    const checkboxes = byRole('support-dof')
-    checkboxes.find((element) => element.dataset.dof === 'UX').checked = false
-    byAction('apply-support-dofs').dispatch('click')
-    await tick()
-    assert.equal(requests.length, 0, '锁定期间零写请求')
-    assert.match(byRole('support-dofs-status')[0].textContent, /锁定/)
-  }
-})
-
-test('编辑器：勾回预设默认组合时保留预设，不发无意义的 custom 切换', async () => {
-  const { fetch, requests } = createFetchStub()
-  // pinned = 0b111；取消 UZ 后变 custom 0b011。
-  const view = editableView(supportDocument({ ...FIXED_SUPPORT, preset: 'pinned' }), {
-    api: { fetch },
-  })
-  const { byRole, byAction } = mountProperties(view)
-  byRole('support-dof').find((element) => element.dataset.dof === 'UZ').checked = false
-  byAction('apply-support-dofs').dispatch('click')
-  await tick()
-  assert.deepEqual(requests[0].body.patch, { preset: 'custom', fixed: 0b011 })
+test('数据层：buildSupportDofsEdit 仍给对话框当前掩码 / 预设 / 弹簧自由度', () => {
+  const edit = buildSupportDofsEdit(CUSTOM_SUPPORT)
+  assert.equal(edit.mask, 0b100001)
+  assert.equal(edit.presetDefault, undefined)
+  assert.deepEqual(edit.springDofs, ['UZ'])
   assert.equal(buildSupportDofsEdit({ ...FIXED_SUPPORT, preset: 'pinned' }).presetDefault, 0b111)
+})
+
+test('指定对话框的约束 patch：预设回显与 custom 切换同一口径', async () => {
+  const { supportConstraintPatch } = await import('../assign-dialogs.js')
+  assert.deepEqual(
+    supportConstraintPatch({ mask: 0b111111, presetDefault: 0b111111 }).patch,
+    { fixed: 0b111111 },
+  )
+  assert.deepEqual(supportConstraintPatch({ mask: 0b111 }).patch, { preset: 'pinned' })
+  assert.deepEqual(supportConstraintPatch({ mask: 0b100 }).patch, { preset: 'roller' })
+  assert.deepEqual(supportConstraintPatch({ mask: 0b011 }).patch, { preset: 'custom', fixed: 0b011 })
+  assert.equal(supportConstraintPatch({ mask: 0 }).ok, false, '空组合必须拒绝')
 })
