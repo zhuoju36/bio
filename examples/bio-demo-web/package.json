@@ -6,6 +6,7 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
+    "@zhuoju36/bio-3dm": "workspace:*",
     "@zhuoju36/bio-core": "workspace:*",
     "@zhuoju36/bio-draft": "workspace:*",
     "@zhuoju36/bio-geo": "workspace:*",

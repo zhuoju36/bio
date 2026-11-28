@@ -38,6 +38,12 @@ import type {
 import { GeoStore, GeoStoreError } from '@zhuoju36/bio-geo-model'
 import type { CreateLayerInput, UpdateLayerPatch, UpdateMeshPatch } from '@zhuoju36/bio-geo-model'
 import {
+  Bio3dmError,
+  export3dm as export3dmFile,
+  import3dm as import3dmFile,
+} from '@zhuoju36/bio-3dm'
+import type { Export3dmResult, Import3dmResult } from '@zhuoju36/bio-3dm'
+import {
   errorFromUnknown,
   httpStatusOf,
   parseGeoCurveOffsetDistance,
@@ -99,6 +105,18 @@ export interface GeoService {
   save(): GeoApiResponse
   /** 读文件、校验、`load`（清历史）。 */
   open(): GeoApiResponse
+  /**
+   * `POST /api/geo/import-3dm`：请求体 `{bytesBase64}`，3dm 字节 → ArchDocument，
+   * **整体替换**当前文档（一条历史都不留：导入不是可撤销的编辑）。
+   * 成功体 `{ok, document, history, warnings}`；坏文件 400 `geo-3dm-invalid`。
+   */
+  import3dm(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/export-3dm`：当前文档 → 3dm 字节。
+   * 成功体 `{ok, filename, bytesBase64, warnings}`；生成失败 422
+   * `geo-3dm-export-failed`（文档本身由 store 保证合法，失败只可能是编码层）。
+   */
+  export3dm(): GeoApiResponse
 }
 
 /** 创建请求只接受这些顶层字段；多余字段报 400，不静默忽略。 */
@@ -1093,6 +1111,18 @@ function badRequest(message: string, field?: string): GeoApiResponse {
 }
 
 /**
+ * 3dm 交换的硬失败：`geo-3dm-invalid`（400）。
+ *
+ * 与 `geo-invalid-parameter` 区分开：客户端按 code 分流，"这个文件不是 3dm/
+ * 已损坏"要给用户换文件的操作入口（重新选文件），而不是让他去改请求字段。
+ */
+function threeDmInvalid(message: string, field?: string): GeoApiResponse {
+  const error: Record<string, unknown> = { code: 'geo-3dm-invalid', message }
+  if (field !== undefined) error['field'] = field
+  return { status: 400, body: { ok: false, error } }
+}
+
+/**
  * 存储层错误 → HTTP 状态。图层码按“客户端能不能自己修”分档：
  * 404 引用不存在（含 layer-not-found）；400 字段/命名/父环错误（改参数可修）；
  * 409 与文档状态冲突（最后一层、当前层、层上还有对象）；422 其余文档问题。
@@ -1849,6 +1879,86 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     return { status: 200, body: { ok: true, ...snapshot() } }
   }
 
+  /* ───────────────────── 3dm 交换（M6/P183） ───────────────────── */
+
+  /**
+   * `POST /api/geo/import-3dm`：请求体 `{bytesBase64}`。
+   *
+   * 顺序是“先完整解析 → 再整体替换”：`import3dm` 自己会校验生成的文档，
+   * `store.replaceDocument` 再校验一次并把历史重置为空。任一步失败都不碰
+   * 当前文档与历史——用户不会遇到“导入失败但文档已经被清了一半”。
+   *
+   * 非 cad3d profile 的 503 在 `server.ts` 的能力门禁里先于本函数返回，
+   * 这里不考虑插件装配。
+   */
+  function import3dm(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['bytesBase64'])
+    if (unknownKey !== undefined) {
+      return badRequest(`导入 3dm 不接受字段 ${unknownKey}；只接受 bytesBase64`, unknownKey)
+    }
+    const bytesBase64 = body['bytesBase64']
+    if (typeof bytesBase64 !== 'string' || bytesBase64.trim() === '') {
+      return badRequest('缺少 bytesBase64（3dm 文件字节的 base64）', 'bytesBase64')
+    }
+    // base64 形状不在这儿判：解出来的字节最终要过 rhino3dm，非法/截断的
+    // base64 得到的字节会让 import3dm 抛 bio-3dm-invalid，与“坏文件”同一出口。
+    const bytes = new Uint8Array(Buffer.from(bytesBase64, 'base64'))
+    let imported: Import3dmResult
+    try {
+      imported = import3dmFile(bytes)
+    } catch (error) {
+      return threeDmInvalid(
+        error instanceof Bio3dmError ? error.message : `导入 3dm 失败：${errorMessageOf(error)}`,
+        'bytesBase64',
+      )
+    }
+    try {
+      store.replaceDocument(imported.document)
+    } catch (error) {
+      // import3dm 已校验过一次，走到这里说明替换阶段仍拒绝：对用户而言仍是
+      // “这个文件不能用”，归入同一错误码，客户端只需换一个文件。
+      return threeDmInvalid(`3dm 导入结果无法写入当前文档：${errorMessageOf(error)}`)
+    }
+    return { status: 200, body: { ok: true, ...snapshot(), warnings: imported.warnings } }
+  }
+
+  /**
+   * `POST /api/geo/export-3dm`：当前文档 → 3dm 字节（base64）。
+   *
+   * 文档合法性由 store 的写闸门保证，理论上导出失败只可能是编码层；这类
+   * 失败不是客户端的参数问题，用 422 `geo-3dm-export-failed` 而不是 400。
+   */
+  function export3dm(): GeoApiResponse {
+    let exported: Export3dmResult
+    try {
+      exported = export3dmFile(store.document)
+    } catch (error) {
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-3dm-export-failed',
+            message:
+              error instanceof Bio3dmError
+                ? error.message
+                : `导出 3dm 失败：${errorMessageOf(error)}`,
+          },
+        },
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        filename: 'model.3dm',
+        bytesBase64: Buffer.from(exported.bytes).toString('base64'),
+        warnings: exported.warnings,
+      },
+    }
+  }
+
   return {
     store,
     state,
@@ -1868,6 +1978,8 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     reset,
     save,
     open,
+    import3dm,
+    export3dm,
   }
 }
 
