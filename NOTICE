@@ -16,6 +16,9 @@ Copyright (c) 2026 bio contributors
   @thatopen/components     MIT            https://github.com/ThatOpen/engine_components
   @thatopen/fragments      MIT            https://github.com/ThatOpen/engine_fragment
   @babylonjs/core          Apache-2.0     https://github.com/BabylonJS/Babylon.js
+  manifold-3d              Apache-2.0     https://github.com/elalish/manifold
+  meshoptimizer            MIT            https://github.com/zeux/meshoptimizer
+  earcut                   ISC            https://github.com/mapbox/earcut
 
 插件运行时：
 
