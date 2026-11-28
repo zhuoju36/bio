@@ -65,6 +65,12 @@ import { generateRequest, previewGenerationRequest } from './src/generate-endpoi
 import type { GenerateRequestBody } from './src/generate-endpoint.ts'
 import { createGeoService } from './src/geo-api.ts'
 import type { GeoApiResponse } from './src/geo-api.ts'
+import {
+  createGeoShapeService,
+  dispatchGeoShapeAction,
+  meshToJson,
+} from './src/geo-shape-api.ts'
+import type { GeoShapeApiResponse } from './src/geo-shape-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
@@ -185,7 +191,6 @@ import type {
   ImportFormat,
   IoFormat,
   MassProperties,
-  MeshData,
   SolidKernelError,
   SolidQuery,
   SolidRay,
@@ -422,6 +427,12 @@ const DRAFT_FIXTURES = {
  * 不拖垮 profile 与其余 demo 功能。
  */
 const solidKernel: SolidKernelClient = createSolidKernelClientFromEnv()
+/**
+ * 几何 shape 服务（P170/M1b）：shape 与实体 body 共用同一个 worker / 串行队列，
+ * 所以这里把同一个 `solidKernel` 实例交给它。请求校验与错误映射在
+ * `src/geo-shape-api.ts`（纯函数，可单测），本文件只做 HTTP 适配。
+ */
+const geoShapeService = createGeoShapeService(solidKernel)
 /** 验收/运维用重启端点，只在显式打开时存在（生产不暴露）。 */
 const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 /**
@@ -859,6 +870,37 @@ function writeGeoApiResponse(
   json(response, result.status, result.body)
 }
 
+/**
+ * `/api/geo/shape/*` 的 HTTP 适配：读 body → 交给 `src/geo-shape-api.ts` 的 action 分发。
+ *
+ * 路径/方法判定留在路由里（这里不碰 URL）；body 的 JSON 解析是传输层的事，失败回
+ * 400 `geo-invalid-parameter`（与 `/api/geo` 的 objects/update/delete 同一口径）。
+ * 形状判定与内核错误映射都在纯函数模块，单测无需启动 HTTP 服务。
+ */
+async function geoShapeResponse(
+  request: import('node:http').IncomingMessage,
+  action: string,
+): Promise<GeoShapeApiResponse> {
+  const text = await readBody(request)
+  let body: unknown
+  try {
+    body = text.trim() === '' ? {} : JSON.parse(text)
+  } catch {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          code: 'geo-invalid-parameter',
+          message: '请求体不是合法 JSON',
+          field: 'body',
+        },
+      },
+    }
+  }
+  return dispatchGeoShapeAction(geoShapeService, action, body)
+}
+
 /* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
 
 /**
@@ -872,25 +914,10 @@ function massToJson(mass: MassProperties): MassProperties & { bbox: MassProperti
   return { ...mass, bbox: mass.bounds }
 }
 
-/** 网格的 TypedArray → JSON 数组（HTTP 边界；worker 内部保持 TypedArray）。 */
-function meshToJson(mesh: MeshData): {
-  positions: number[]
-  normals: number[]
-  indices: number[]
-  faceOfTriangle: number[]
-  edges: { points: number[]; faceIds?: number[] }[]
-} {
-  return {
-    positions: Array.from(mesh.positions),
-    normals: Array.from(mesh.normals),
-    indices: Array.from(mesh.indices),
-    faceOfTriangle: Array.from(mesh.faceOfTriangle),
-    edges: mesh.edges.map((edge) => ({
-      points: Array.from(edge.points),
-      ...(edge.faceIds === undefined ? {} : { faceIds: Array.from(edge.faceIds) }),
-    })),
-  }
-}
+/*
+ * 网格的 TypedArray → JSON 数组在 `src/geo-shape-api.ts` 的 `meshToJson`
+ * （实体与 shape 两条 tessellate 路由共用一份，避免两份转换漂移）。
+ */
 
 /**
  * 读 `/api/solid/*` 的 JSON 请求体，在**解码 base64 之前**按声明/累计长度回 413。
@@ -3169,6 +3196,30 @@ async function handleRequest(
       }
       if (url.pathname === '/api/geo/state' && request.method === 'GET') {
         writeGeoApiResponse(response, geoService.state())
+        return
+      }
+      // 三维几何 shape（P170/M1b）：与 body 路由并列，但请求判定全在
+      // `src/geo-shape-api.ts`（纯函数 + GeoShapeKernel），这里只切 action 并写帧。
+      // 必须排在下面的 `/api/geo/*` POST 分发之前：否则 `shape` 会被当成未知 action。
+      if (url.pathname === '/api/geo/shape' || url.pathname.startsWith('/api/geo/shape/')) {
+        const action =
+          url.pathname === '/api/geo/shape'
+            ? 'create'
+            : url.pathname.slice('/api/geo/shape/'.length)
+        if (request.method !== 'POST') {
+          json(response, 404, {
+            ok: false,
+            error: {
+              code: 'geo-shape-unknown-route',
+              message:
+                `接口不存在：${request.method} ${url.pathname}。` +
+                '/api/geo/shape/* 只提供 POST /api/geo/shape、/update、/tessellate、/ray、/dispose。',
+            },
+          })
+          return
+        }
+        const result = await geoShapeResponse(request, action)
+        json(response, result.status, result.body)
         return
       }
       if (url.pathname.startsWith('/api/geo/') && request.method === 'POST') {
