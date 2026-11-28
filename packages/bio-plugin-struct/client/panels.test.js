@@ -10,7 +10,7 @@
  * 本插件现在**只注册 3D 视口**（`main` 槽位）。旧「构件与截面」面板
  * （`bio-plugin-struct.members`，`properties` 组）与更早的「平衡与溯源」
  * 都按用户裁决移除：右栏「属性」段只留工作台属性面板，组内一个面板就不会
- * 出现段标题下拉。平衡校核没有丢——以区域贡献挂进工作台「结果」面板
+ * 出现段标题下拉。平衡校核没有丢——以区域贡献挂进工作台「分析」面板
  * （见 `balance-section.js`），本文件同时钉住那个落点。
  *
  * "替身外壳"只做一件事：按真实的 `registerPanel` 契约收集面板并对重复 id
@@ -22,7 +22,7 @@ import test from 'node:test'
 
 import { isNamespacedId } from '../../bio-ui/src/namespace.ts'
 import { propertiesPanel as workbenchProperties } from '../../bio-plugin-struct-workbench/client/properties.js'
-import { resultsPanel as workbenchResults } from '../../bio-plugin-struct-workbench/client/results.js'
+import { caseTreePanel as workbenchCaseTree } from '../../bio-plugin-struct-workbench/client/case-tree.js'
 import { balanceContribution } from './balance-section.js'
 import { setLocale, translate } from './i18n.js'
 import * as panelMeta from './panel-meta.js'
@@ -94,13 +94,13 @@ test('panel-meta 不再导出 resultsPanelMeta（不是隐藏，是移除）', (
   assert.equal('resultsPanelMeta' in panelMeta, false)
 })
 
-test('平衡校核挂在工作台「结果」面板声明的 results.sections 区域，而不是新面板', () => {
-  assert.equal(balanceContribution.to, 'results.sections')
+test('平衡校核挂在工作台「分析」面板声明的 analysis.sections 区域，而不是结果面板', () => {
+  assert.equal(balanceContribution.to, 'analysis.sections')
   assert.equal(balanceContribution.id, 'bio-plugin-struct.balance')
   assert.equal(isNamespacedId(balanceContribution.id), true)
   assert.equal(typeof balanceContribution.render, 'function')
   // 区域必须确实被宿主声明；否则贡献会一直排队，界面上看不到。
-  assert.equal(workbenchResults.regions.includes(balanceContribution.to), true)
+  assert.equal(workbenchCaseTree.regions.includes(balanceContribution.to), true)
 })
 
 test('视口标题随语言变化：段标题/下拉选项在渲染时取词条，不在模块加载时冻结', () => {

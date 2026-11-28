@@ -14,7 +14,8 @@ import { buildCaseTree, caseTreePanel, statusBadge } from '../case-tree.js'
 import { setLocale, t, translate } from '../i18n.js'
 import { buildModelTree, modelTreePanel } from '../model-tree.js'
 import { buildProperties, propertiesPanel } from '../properties.js'
-import { buildResults, resultsPanel } from '../results.js'
+import { resultsPanel } from '../results.js'
+import { buildSelectedResult } from '../selected-result.js'
 import {
   RESULT_COMPONENT_OPTIONS,
   buildComponentResultTable,
@@ -25,7 +26,6 @@ import { axisTitleOf, buildTimeHistoryView, locateDof } from '../time-history-vi
 import {
   sampleDocument,
   sampleMemberToElements,
-  sampleRun,
   sampleRunWithEndForces,
 } from './fixtures.js'
 
@@ -156,19 +156,43 @@ test('英文渲染：工况树状态徽标与摘要', () => {
   })
 })
 
-test('英文渲染：结果面板的未求解 / 过期空态', () => {
+test('英文渲染：结果面板的选择提示 / 未求解 / 过期 / 构件端力', () => {
   inEnglish(() => {
-    const unsolved = buildResults({})
+    const none = buildSelectedResult({ selectionSet: { members: [], nodes: [] } })
+    assert.equal(none.state, 'no-selection')
+    assert.equal(none.message, en('workbench.selected-results.no-selection'))
+    const multiple = buildSelectedResult({ selectionSet: { members: [1, 2], nodes: [] } })
+    assert.equal(
+      multiple.message,
+      en('workbench.selected-results.multi-selection', { count: '2' }),
+    )
+
+    const selected = { selectionSet: { members: [1], nodes: [] } }
+    const unsolved = buildSelectedResult(selected)
     assert.equal(unsolved.state, 'unsolved')
     assert.equal(unsolved.message, en('workbench.not-solved'))
     assert.equal(unsolved.detail, en('workbench.results.unsolved-detail'))
-    const expired = buildResults({ stale: true })
+    const expired = buildSelectedResult({ ...selected, stale: true })
     assert.equal(expired.state, 'expired')
     assert.equal(expired.message, en('workbench.results-expired'))
-    // 有结果时元信息是英文，求解器 id / 哈希原样保留。
-    const ready = buildResults({ run: sampleRun() })
+
+    const ready = buildSelectedResult({
+      ...selected,
+      document: sampleDocument(),
+      run: sampleRunWithEndForces(),
+      memberToElements: sampleMemberToElements(),
+      resultCase: '恒载',
+    })
     assert.equal(ready.state, 'ready')
-    assert.ok(en('workbench.results.dofs-meta', { dofs: 6 }).includes('6'))
+    assert.equal(
+      ready.target.label,
+      en('workbench.selected-results.member.title-named', { id: 1, name: 'C1' }),
+    )
+    assert.equal(ready.rows[0].components[0].label, en('workbench.component.axial'))
+    assert.equal(
+      ready.notes[0],
+      en('workbench.selected-results.axial-sign'),
+    )
   })
 })
 

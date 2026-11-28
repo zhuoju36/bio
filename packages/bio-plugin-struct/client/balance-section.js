@@ -116,13 +116,13 @@ export function renderBalance(container) {
 }
 
 /**
- * 注册到 `results.sections` 的区域贡献。
+ * 注册到「分析」面板 `analysis.sections` 的区域贡献。
  *
  * `order: 20`：排在工作台自己的内容之后；同一区域目前没有其它贡献者，
  * 这个值只是给未来“验算/配筋”分区留出稳定顺序。
  */
 export const balanceContribution = {
-  to: 'results.sections',
+  to: 'analysis.sections',
   id: 'bio-plugin-struct.balance',
   order: 20,
   render(container, context) {
