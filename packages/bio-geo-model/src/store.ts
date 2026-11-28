@@ -27,17 +27,22 @@ import type {
   GeoArcDef,
   GeoCircleDef,
   GeoEllipseDef,
+  GeoExtrudeSurfaceDef,
   GeoIssue,
   GeoIssueCode,
   GeoLayerId,
   GeoLineDef,
+  GeoLoftSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
+  GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
+  GeoRevolveSurfaceDef,
   GeoSplineDef,
   GeoStyle,
+  GeoSweepSurfaceDef,
   LayerDef,
   Vec3,
 } from '@zhuoju36/bio-geo'
@@ -155,6 +160,23 @@ function cloneVec(point: Vec3): Vec3 {
   return [point[0], point[1], point[2]]
 }
 
+function cloneRefs(refs: readonly GeoObjectId[]): GeoObjectId[] {
+  return [...refs]
+}
+
+/** 截面/边界是二维引用表：外层与每个内层都要新数组，避免与调用方共享可变结构。 */
+function cloneRefLists(lists: readonly (readonly GeoObjectId[])[]): GeoObjectId[][] {
+  return lists.map((list) => [...list])
+}
+
+/**
+ * 可选样式只在有值时落键：`exactOptionalPropertyTypes` 下 `style: undefined`
+ * 不是一个合法的“无样式”，会污染序列化与 `deepEqual` 的字段有无语义。
+ */
+function withStyle<T extends { style?: GeoStyle }>(def: T, style: GeoStyle | undefined): T {
+  return style === undefined ? def : { ...def, style }
+}
+
 /**
  * 合并样式补丁：只在补丁里出现过的字段才覆盖，未出现的保留。
  * 逐字段复制而不是对象展开，是为了让 `undefined` 不落键（exactOptionalPropertyTypes
@@ -213,6 +235,16 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
     case 'spline':
       return { ...object, layerId }
     case 'planar-surface':
+      return { ...object, layerId }
+    case 'extrude-surface':
+      return { ...object, layerId }
+    case 'revolve-surface':
+      return { ...object, layerId }
+    case 'loft-surface':
+      return { ...object, layerId }
+    case 'sweep-surface':
+      return { ...object, layerId }
+    case 'patch-surface':
       return { ...object, layerId }
   }
 }
@@ -618,6 +650,252 @@ export class GeoStore {
         ? { kind: 'planar-surface', id, layerId: target.layerId, origin, u, v }
         : { kind: 'planar-surface', id, layerId: target.layerId, origin, u, v, style }
     this.#commit('更新面', (document) => replaceObject(document, id, def))
+  }
+
+  // ─────────────────────── 生成曲面（P172） ───────────────────────
+  //
+  // 五种生成曲面共用 `counters.surface` 与 `sf-` 前缀；写路径与其他对象一样，
+  // 一次公开写 = 构造完整定义 → 全量校验 → 一条 undo，失败零写入。
+  // 曲面之间不互相引用（M3 不做修剪/布尔），引用只到 point。
+
+  createExtrudeSurface(
+    profile: readonly GeoObjectId[],
+    vector: Vec3,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('extrude-surface', this.#document.counters)
+    const def = withStyle<GeoExtrudeSurfaceDef>(
+      {
+        kind: 'extrude-surface',
+        id,
+        layerId: this.#document.currentLayerId,
+        profile: cloneRefs(profile),
+        vector: cloneVec(vector),
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建拉伸曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'extrude-surface'),
+    }))
+    return id
+  }
+
+  updateExtrudeSurface(
+    id: GeoObjectId,
+    patch: {
+      profile?: readonly GeoObjectId[]
+      vector?: Vec3
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'extrude-surface') throw kindMismatch(id, '拉伸曲面')
+    const def = withStyle<GeoExtrudeSurfaceDef>(
+      {
+        kind: 'extrude-surface',
+        id,
+        layerId: target.layerId,
+        profile: patch.profile === undefined ? cloneRefs(target.profile) : cloneRefs(patch.profile),
+        vector: patch.vector === undefined ? target.vector : cloneVec(patch.vector),
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新拉伸曲面', (document) => replaceObject(document, id, def))
+  }
+
+  createRevolveSurface(
+    profile: readonly GeoObjectId[],
+    axisOrigin: Vec3,
+    axisDirection: Vec3,
+    angle: number,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('revolve-surface', this.#document.counters)
+    const def = withStyle<GeoRevolveSurfaceDef>(
+      {
+        kind: 'revolve-surface',
+        id,
+        layerId: this.#document.currentLayerId,
+        profile: cloneRefs(profile),
+        axisOrigin: cloneVec(axisOrigin),
+        axisDirection: cloneVec(axisDirection),
+        angle,
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建旋转曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'revolve-surface'),
+    }))
+    return id
+  }
+
+  updateRevolveSurface(
+    id: GeoObjectId,
+    patch: {
+      profile?: readonly GeoObjectId[]
+      axisOrigin?: Vec3
+      axisDirection?: Vec3
+      angle?: number
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'revolve-surface') throw kindMismatch(id, '旋转曲面')
+    const def = withStyle<GeoRevolveSurfaceDef>(
+      {
+        kind: 'revolve-surface',
+        id,
+        layerId: target.layerId,
+        profile: patch.profile === undefined ? cloneRefs(target.profile) : cloneRefs(patch.profile),
+        axisOrigin: patch.axisOrigin === undefined ? target.axisOrigin : cloneVec(patch.axisOrigin),
+        axisDirection:
+          patch.axisDirection === undefined ? target.axisDirection : cloneVec(patch.axisDirection),
+        angle: patch.angle ?? target.angle,
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新旋转曲面', (document) => replaceObject(document, id, def))
+  }
+
+  createLoftSurface(
+    sections: readonly (readonly GeoObjectId[])[],
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('loft-surface', this.#document.counters)
+    const def = withStyle<GeoLoftSurfaceDef>(
+      {
+        kind: 'loft-surface',
+        id,
+        layerId: this.#document.currentLayerId,
+        sections: cloneRefLists(sections),
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建放样曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'loft-surface'),
+    }))
+    return id
+  }
+
+  updateLoftSurface(
+    id: GeoObjectId,
+    patch: {
+      sections?: readonly (readonly GeoObjectId[])[]
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'loft-surface') throw kindMismatch(id, '放样曲面')
+    const def = withStyle<GeoLoftSurfaceDef>(
+      {
+        kind: 'loft-surface',
+        id,
+        layerId: target.layerId,
+        sections:
+          patch.sections === undefined ? cloneRefLists(target.sections) : cloneRefLists(patch.sections),
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新放样曲面', (document) => replaceObject(document, id, def))
+  }
+
+  createSweepSurface(
+    profile: readonly GeoObjectId[],
+    path: readonly GeoObjectId[],
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('sweep-surface', this.#document.counters)
+    const def = withStyle<GeoSweepSurfaceDef>(
+      {
+        kind: 'sweep-surface',
+        id,
+        layerId: this.#document.currentLayerId,
+        profile: cloneRefs(profile),
+        path: cloneRefs(path),
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建扫掠曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'sweep-surface'),
+    }))
+    return id
+  }
+
+  updateSweepSurface(
+    id: GeoObjectId,
+    patch: {
+      profile?: readonly GeoObjectId[]
+      path?: readonly GeoObjectId[]
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'sweep-surface') throw kindMismatch(id, '扫掠曲面')
+    const def = withStyle<GeoSweepSurfaceDef>(
+      {
+        kind: 'sweep-surface',
+        id,
+        layerId: target.layerId,
+        profile: patch.profile === undefined ? cloneRefs(target.profile) : cloneRefs(patch.profile),
+        path: patch.path === undefined ? cloneRefs(target.path) : cloneRefs(patch.path),
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新扫掠曲面', (document) => replaceObject(document, id, def))
+  }
+
+  createPatchSurface(
+    boundaries: readonly (readonly GeoObjectId[])[],
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('patch-surface', this.#document.counters)
+    const def = withStyle<GeoPatchSurfaceDef>(
+      {
+        kind: 'patch-surface',
+        id,
+        layerId: this.#document.currentLayerId,
+        boundaries: cloneRefLists(boundaries),
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建 patch 曲面', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'patch-surface'),
+    }))
+    return id
+  }
+
+  updatePatchSurface(
+    id: GeoObjectId,
+    patch: {
+      boundaries?: readonly (readonly GeoObjectId[])[]
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'patch-surface') throw kindMismatch(id, 'patch 曲面')
+    const def = withStyle<GeoPatchSurfaceDef>(
+      {
+        kind: 'patch-surface',
+        id,
+        layerId: target.layerId,
+        boundaries:
+          patch.boundaries === undefined
+            ? cloneRefLists(target.boundaries)
+            : cloneRefLists(patch.boundaries),
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新 patch 曲面', (document) => replaceObject(document, id, def))
   }
 
   createCircle(
