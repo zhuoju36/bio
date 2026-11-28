@@ -56,11 +56,13 @@ import {
   meshVolumeOf,
   objectCenter,
   objectCount,
+  objectOutline,
   pickByPriority,
   pickInScreenSpace,
   polylineLength,
   projectPointToScreen,
   sampleCurveObject,
+  selectionSummary,
   surfaceArea,
   surfaceDefinitionSignature,
   surfaceGeometryOf,
@@ -1532,4 +1534,47 @@ test('网格属性摘要：顶点/三角/体积/包围盒 + 内核 measure 覆�
   })
   assert.equal(errorSummary.meshStatus, 'error')
   assert.equal(errorSummary.meshError, '内核炸了')
+})
+
+test('objectOutline：点/曲线/面/网格的折线轮廓（框选与捕捉共用）', () => {
+  const document = makeDocument()
+  const pointOutline = objectOutline(document, document.objects[0])
+  assert.deepEqual(pointOutline, { points: [[0, 0, 0]], closed: false })
+  const lineOutline = objectOutline(document, document.objects[5])
+  assert.deepEqual(lineOutline.points, [
+    [0, 0, 0],
+    [3, 4, 0],
+  ])
+  assert.equal(lineOutline.closed, false)
+  const surfaceOutline = objectOutline(document, document.objects[7])
+  assert.equal(surfaceOutline.closed, true)
+  assert.equal(surfaceOutline.points.length, 4)
+  assert.deepEqual(surfaceOutline.points[2], [4, 4, 0])
+  // 坏引用返回 null（框选/捕捉跳过这个对象，不抛异常）。
+  const broken = {
+    ...document,
+    objects: [{ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-404' }],
+  }
+  assert.equal(objectOutline(broken, broken.objects[0]), null)
+  assert.equal(objectOutline(document, null), null)
+})
+
+test('selectionSummary：按分组顺序统计类型，缺失 id 跳过', () => {
+  const document = makeDocument()
+  assert.deepEqual(selectionSummary(document, []), { count: 0, parts: [], text: '' })
+  const summary = selectionSummary(document, ['pt-1', 'cv-1', 'cv-2', 'pt-2', 'pt-1', 'pt-99'])
+  assert.equal(summary.count, 4, '重复与缺失 id 不计入数量')
+  assert.deepEqual(
+    summary.parts.map((part) => [part.kind, part.count]),
+    [
+      ['point', 2],
+      ['line', 1],
+      ['polyline', 1],
+    ],
+  )
+  // 同一批选择总是“点在前、曲线在后”，不随点选顺序变化。
+  assert.equal(summary.text, '2 点 · 1 直线 · 1 多段线')
+  // 坏输入不抛异常。
+  assert.equal(selectionSummary(null, ['pt-1']).count, 0)
+  assert.equal(selectionSummary(document, null).count, 0)
 })

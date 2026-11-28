@@ -63,8 +63,9 @@ export function createSolidViewportPanel(session, options = {}) {
 
       const hud = doc.createElement('div')
       hud.className = 'bio-cad3d-hud'
+      // M7：左键让给选择/框选（Rhino 式），旋转改到右键、平移改到中键。
       hud.textContent =
-        'Z 向上 · 左键旋转 / 右键平移 / 滚轮缩放 · 单击选实体 / Ctrl 多选 / Alt 拾面'
+        'Z 向上 · 左键选择/框选 · 右键旋转 · 中键平移 · 滚轮缩放 · Ctrl 多选 / Shift 追加 / Alt 拾面'
       root.append(hud)
 
       let renderer
@@ -105,6 +106,13 @@ export function createSolidViewportPanel(session, options = {}) {
       controls.screenSpacePanning = true
       controls.zoomSpeed = 0.9
       controls.target.set(...DEFAULT_CAMERA.target)
+      // M7 框选要求“空白处左键拖拽 = 选择矩形”，因此把旋转挪到右键、平移挪到
+      // 中键（Rhino 同款分工）；左键不绑定相机动作后，拖拽才能被几何覆盖层接管。
+      controls.mouseButtons = {
+        LEFT: null,
+        MIDDLE: THREE.MOUSE.PAN,
+        RIGHT: THREE.MOUSE.ROTATE,
+      }
 
       scene.add(new THREE.AmbientLight(0xbfd8ff, 0.95))
       const keyLight = new THREE.DirectionalLight(0xffffff, 2)

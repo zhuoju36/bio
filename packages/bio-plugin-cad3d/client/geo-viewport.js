@@ -35,6 +35,8 @@ import {
   pickByPriority,
   projectPointToScreen,
 } from './geo-model.js'
+import { selectInRect } from './geo-select.js'
+import { collectAffectedIds, selectionCenter } from './geo-transform.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
 const SAMPLED_CURVE_KINDS = Object.freeze([
@@ -67,6 +69,25 @@ export const GEO_VIEWPORT_STYLES = `
   z-index: 3;
 }
 .bio-cad3d-geo-hint[hidden] {
+  display: none;
+}
+/* 框选橡皮筋：半透明矩形；右→左（交叉选择）用实线边框区分方向。 */
+.bio-cad3d-box {
+  position: absolute;
+  left: var(--bio-box-left, 0px);
+  top: var(--bio-box-top, 0px);
+  width: var(--bio-box-width, 0px);
+  height: var(--bio-box-height, 0px);
+  border: 1px dashed var(--bio-accent);
+  background: var(--bio-sel);
+  opacity: 0.45;
+  pointer-events: none;
+  z-index: 3;
+}
+.bio-cad3d-box.is-crossing {
+  border-style: solid;
+}
+.bio-cad3d-box[hidden] {
   display: none;
 }
 `
@@ -179,12 +200,34 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     hint.hidden = value === ''
   }
 
+  // 框选橡皮筋：DOM 覆盖层而不是 three 物体——2D 矩形不需要参与深度/拾取，
+  // 用 DOM 可以拿到清晰的 1px 边框与半透明填充，且不加重建几何的负担。
+  const box = doc.createElement('div')
+  box.className = 'bio-cad3d-box'
+  box.hidden = true
+  element.parentElement?.append(box)
+
   /** 当前覆盖层自己创建、需要在重建/卸载时释放的几何与材质。 */
   let owned = []
   let pickables = []
   /** 锁定层的对象仍参与射线检测，只用来回答“为什么点不中”，绝不进入选择。 */
   let lockedIds = new Set()
+  /**
+   * 绘制对象 id → 对应的 three 对象（一个几何对象可能有主体 + 边线两个）。
+   * Gumball 拖拽时直接平移这些对象做实时预览，避免每帧重采样整份文档。
+   */
+  let objectsById = new Map()
   let disposed = false
+  /** 当前选择（来自会话快照）；Gumball、框选与预览共用。 */
+  let selectedIdList = []
+
+  /** 把 three 对象登记到 id 上（预览平移用）。 */
+  function registerObject(id, object) {
+    if (typeof id !== 'string') return
+    const list = objectsById.get(id)
+    if (list === undefined) objectsById.set(id, [object])
+    else list.push(object)
+  }
 
   const raycaster = new THREE.Raycaster()
   const pointerNdc = new THREE.Vector2()
@@ -195,6 +238,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     owned = []
     pickables = []
     lockedIds = new Set()
+    objectsById = new Map()
+    disposeGumball()
   }
 
   function track(geometry, material) {
@@ -221,6 +266,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    registerObject(definition.id, object)
     if (definition.locked === true) lockedIds.add(definition.id)
   }
 
@@ -248,6 +294,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    registerObject(definition.id, object)
     if (definition.locked === true) lockedIds.add(definition.id)
   }
 
@@ -278,6 +325,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    registerObject(definition.id, object)
     if (definition.locked === true) lockedIds.add(definition.id)
   }
 
@@ -305,6 +353,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(mesh)
     pickables.push(mesh)
+    registerObject(definition.id, mesh)
     if (definition.locked === true) lockedIds.add(definition.id)
 
     // 边界线帮助用户在深色背景上看出面的范围；不参与拾取。
@@ -326,6 +375,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     outline.renderOrder = 1
     track(edgeGeometry, edgeMaterial)
     root.add(outline)
+    registerObject(definition.id, outline)
   }
 
   /**
@@ -369,6 +419,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    registerObject(definition.id, object)
     if (locked) lockedIds.add(definition.id)
   }
 
@@ -407,6 +458,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     track(geometry, material)
     root.add(object)
     pickables.push(object)
+    registerObject(definition.id, object)
     if (definition.locked === true) lockedIds.add(definition.id)
 
     // 边界线：内核 tessellate 给的 B-Rep 边（扁平坐标），帮助在半透明面上
@@ -432,6 +484,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     outline.renderOrder = 1
     track(edgeGeometry, edgeMaterial)
     root.add(outline)
+    registerObject(definition.id, outline)
   }
 
   /** 把会话快照同步成覆盖层对象；M1a 对象数量小，整层重建最简单也最稳。 */
@@ -444,11 +497,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       return
     }
     const data = buildDrawData(document)
-    const selectedId = snapshot?.selectedId ?? null
+    // 多选（M7）：selectedIds 是唯一事实来源，旧快照只有 selectedId 时退化成单选。
+    selectedIdList = Array.isArray(snapshot?.selectedIds)
+      ? snapshot.selectedIds.filter((id) => typeof id === 'string')
+      : typeof snapshot?.selectedId === 'string'
+        ? [snapshot.selectedId]
+        : []
+    const selectedSet = new Set(selectedIdList)
     // 锁定对象的置灰样式优先于选中高亮：先选中再锁定（或直接锁定）时，
     // 不能让高亮色把"不可操作"的信号盖掉。
     const isSelected = (definition) =>
-      definition.id === selectedId && definition.locked !== true
+      selectedSet.has(definition.id) && definition.locked !== true
 
     // 网格先画：它是"实体表面"，后画的半透明曲面/线/点仍能叠在上面。
     for (const mesh of data.meshes) {
@@ -486,6 +545,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (!point.visible) continue
       addPoint(point, isSelected(point))
     }
+    rebuildGumball(snapshot)
     view.requestRender?.()
   }
 
@@ -497,6 +557,275 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     let distance = target ? camera.position.distanceTo(target) : camera.position.length()
     if (!Number.isFinite(distance) || distance <= 0) distance = 1
     return (2 * Math.tan(fov / 2) * distance) / height
+  }
+
+  /* ── Gumball（M7）：选中包围盒中心的三轴平移手柄 ──────────── */
+
+  /** Gumball 的世界中心（选中包围盒中心）；无选择时 null。 */
+  let gumballCenter = null
+  /** 拖拽预览的偏移（世界米），松手提交后清零。 */
+  const gumballPreview = new THREE.Vector3()
+  /** Gumball 组 + 可拾取手柄（轴/中心方块）。 */
+  let gumballGroup = null
+  let gumballHandles = []
+  /** 常量屏幕尺寸：80 px 的箭头长度，随相机距离换算成世界单位。 */
+  const GUMBALL_SIZE_PX = 80
+  /** 三轴单位方向（Gumball 几何与拖拽共用）。 */
+  const AXIS_VECTORS = Object.freeze({
+    x: new THREE.Vector3(1, 0, 0),
+    y: new THREE.Vector3(0, 1, 0),
+    z: new THREE.Vector3(0, 0, 1),
+  })
+
+  /** 释放 Gumball 的几何/材质（整层重建时调用）。 */
+  function disposeGumball() {
+    if (gumballGroup === null) {
+      gumballHandles = []
+      return
+    }
+    for (const handle of gumballHandles) {
+      handle.object.geometry?.dispose?.()
+      if (Array.isArray(handle.object.material)) {
+        for (const material of handle.object.material) material?.dispose?.()
+      } else {
+        handle.object.material?.dispose?.()
+      }
+    }
+    root.remove(gumballGroup)
+    gumballGroup = null
+    gumballHandles = []
+  }
+
+  /**
+   * 造 Gumball：三根轴箭头 + 中心方块。
+   *
+   * 轴色用行业惯例的红/绿/蓝（X/Y/Z）而不是主题色：变换手柄的颜色本身是
+   * 语义（哪根轴），配色不能随主题漂移。材质关闭深度测试，保证手柄永远在
+   * 几何表面之前可点（Rhino 的 Gumball 也总是可见）。
+   */
+  function buildGumballGeometry() {
+    const colors = { x: 0xff6b6b, y: 0x7ee787, z: 0x6fb8ff }
+    const group = new THREE.Group()
+    group.name = 'bio-geo-gumball'
+    const handles = []
+    const material = (color) =>
+      new THREE.MeshBasicMaterial({
+        color,
+        depthTest: false,
+        depthWrite: false,
+        transparent: true,
+        opacity: 0.95,
+      })
+    for (const [axis, direction] of Object.entries(AXIS_VECTORS)) {
+      // 轴尖正好落在局部 y=1：gumballInfo 的 axes 端点取 center+size，验收脚本
+      // 按它按下指针必须真的命中箭头（差 6% 就会点空）。
+      const shaftGeometry = new THREE.CylinderGeometry(0.035, 0.035, 0.74, 8)
+      shaftGeometry.translate(0, 0.37, 0)
+      const shaft = new THREE.Mesh(shaftGeometry, material(colors[axis]))
+      const headGeometry = new THREE.ConeGeometry(0.085, 0.26, 12)
+      headGeometry.translate(0, 0.87, 0)
+      const head = new THREE.Mesh(headGeometry, material(colors[axis]))
+      // 命中球：圆锥顶点是一个奇点，射线打在“尖上那一像素”会擦面漏掉；给轴尖
+      // 补一个不可见球体做拾取目标（three 的 Raycaster 不跳过不可见对象），
+      // 用户按箭头尖端拖拽才能稳定命中。
+      const tipGeometry = new THREE.SphereGeometry(0.13, 10, 8)
+      tipGeometry.translate(0, 1, 0)
+      const tipHit = new THREE.Mesh(tipGeometry, material(colors[axis]))
+      tipHit.visible = false
+      // 圆柱/圆锥默认沿 +Y；四元数把 +Y 转到目标轴。
+      const quaternion = new THREE.Quaternion().setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        direction,
+      )
+      for (const object of [shaft, head, tipHit]) {
+        object.quaternion.copy(quaternion)
+        object.renderOrder = 20
+        object.userData.gumballAxis = axis
+        group.add(object)
+        handles.push({ axis, object })
+      }
+    }
+    const centerGeometry = new THREE.BoxGeometry(0.18, 0.18, 0.18)
+    const centerCube = new THREE.Mesh(centerGeometry, material(0xffb454))
+    centerCube.renderOrder = 20
+    centerCube.userData.gumballAxis = 'screen'
+    group.add(centerCube)
+    handles.push({ axis: 'screen', object: centerCube })
+    return { group, handles }
+  }
+
+  /** 按当前相机距离重设 Gumball 世界尺寸，保持约 80 px 的屏幕大小。 */
+  function sizeGumball() {
+    if (gumballGroup === null) return
+    const size = Math.max(worldPerPixel() * GUMBALL_SIZE_PX, 1e-9)
+    gumballGroup.scale.setScalar(size)
+    if (gumballCenter !== null) {
+      gumballGroup.position.set(
+        gumballCenter.x + gumballPreview.x,
+        gumballCenter.y + gumballPreview.y,
+        gumballCenter.z + gumballPreview.z,
+      )
+    }
+  }
+
+  /** 每次会话快照重建覆盖层时同步 Gumball（选择/文档变化都会走这里）。 */
+  function rebuildGumball(snapshot) {
+    disposeGumball()
+    gumballCenter = null
+    gumballPreview.set(0, 0, 0)
+    if (disposed || selectedIdList.length === 0) return
+    const center = selectionCenter(snapshot?.document, selectedIdList)
+    if (center === null) return
+    gumballCenter = new THREE.Vector3(center[0], center[1], center[2])
+    const built = buildGumballGeometry()
+    gumballGroup = built.group
+    gumballHandles = built.handles
+    root.add(gumballGroup)
+    sizeGumball()
+  }
+
+  /** 屏幕射线（Gumball 拖拽用；与拾取的 Raycaster 分开，避免阈值互相污染）。 */
+  const gumballRaycaster = new THREE.Raycaster()
+  const gumballPointer = new THREE.Vector2()
+
+  function pointerRay(clientX, clientY) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return null
+    gumballPointer.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -(((clientY - rect.top) / rect.height) * 2 - 1),
+    )
+    camera.updateMatrixWorld()
+    gumballRaycaster.setFromCamera(gumballPointer, camera)
+    return gumballRaycaster.ray
+  }
+
+  /** 射线与过 `point`、法向 `normal` 的平面的交点；平行时 null。 */
+  function rayPlanePoint(ray, point, normal) {
+    const denominator = ray.direction.dot(normal)
+    if (Math.abs(denominator) < 1e-6) return null
+    const distance = point.clone().sub(ray.origin).dot(normal) / denominator
+    if (!Number.isFinite(distance)) return null
+    return ray.origin.clone().addScaledVector(ray.direction, distance)
+  }
+
+  /**
+   * 射线与“过 center、方向 axis”的直线的最近点参数 t（axis 为单位向量）。
+   *
+   * 解 min |center + t·axis − (origin + s·dir)|² 的二元二次方程；轴与视线平行
+   * （B²≈1）时无唯一解，返回 null（拖拽停住而不是乱飞）。
+   */
+  function axisParameterAtRay(ray, center, axis) {
+    const w0 = center.clone().sub(ray.origin)
+    const b = axis.dot(ray.direction)
+    const d = axis.dot(w0)
+    const e = ray.direction.dot(w0)
+    const denominator = 1 - b * b
+    if (Math.abs(denominator) < 1e-6) return null
+    return (b * e - d) / denominator
+  }
+
+  /** Gumball 命中：返回 'x'|'y'|'z'|'screen'；没点中 null。 */
+  function pickGumballAt(clientX, clientY) {
+    if (gumballGroup === null || gumballGroup.visible !== true) return null
+    const ray = pointerRay(clientX, clientY)
+    if (ray === null) return null
+    const intersections = gumballRaycaster.intersectObjects(
+      gumballHandles.map((handle) => handle.object),
+      false,
+    )
+    for (const intersection of intersections) {
+      const axis = intersection.object?.userData?.gumballAxis
+      if (typeof axis === 'string') return axis
+    }
+    return null
+  }
+
+  /** 拖拽预览：按受影响的绘制对象平移（不改文档、不发请求）。 */
+  function applyPreview(delta, affectedIds) {
+    gumballPreview.set(delta.x, delta.y, delta.z)
+    for (const id of affectedIds) {
+      const objects = objectsById.get(id)
+      if (objects === undefined) continue
+      for (const object of objects) object.position.set(delta.x, delta.y, delta.z)
+    }
+    sizeGumball()
+    view.requestRender?.()
+  }
+
+  function clearPreview(affectedIds) {
+    gumballPreview.set(0, 0, 0)
+    for (const id of affectedIds) {
+      const objects = objectsById.get(id)
+      if (objects === undefined) continue
+      for (const object of objects) object.position.set(0, 0, 0)
+    }
+    sizeGumball()
+    view.requestRender?.()
+  }
+
+  /** Gumball 当前状态投影到页面 CSS 坐标（验收脚本用来定位三轴端点）。 */
+  function gumballInfo() {
+    if (gumballGroup === null || gumballCenter === null) return null
+    const rect = element.getBoundingClientRect()
+    const width = rect.width > 0 ? rect.width : element.clientWidth
+    const height = rect.height > 0 ? rect.height : element.clientHeight
+    if (!(width > 0) || !(height > 0)) return null
+    camera.updateMatrixWorld()
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+    const matrix = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    const toPage = (world) => {
+      const projected = projectPointToScreen(world, matrix.elements, width, height)
+      if (projected === null) return null
+      return { x: rect.left + projected.x, y: rect.top + projected.y }
+    }
+    const center = gumballGroup.position.clone()
+    const size = gumballGroup.scale.x
+    // 轴端点取实际局部坐标 (0,1,0) 的世界位置（scale/rotation 都算进去），而不是
+    // 手算 center+size：Gumball 的箭头几何改了长度时这里能自动跟上。
+    const axisTip = (axis) =>
+      toPage(gumballGroup.localToWorld(AXIS_VECTORS[axis].clone()))
+    return {
+      visible: gumballGroup.visible,
+      center: toPage(center.toArray()),
+      axes: {
+        x: axisTip('x'),
+        y: axisTip('y'),
+        z: axisTip('z'),
+      },
+      sizePx: GUMBALL_SIZE_PX,
+      sizeWorld: size,
+      selectedIds: [...selectedIdList],
+    }
+  }
+
+  /** 用当前相机跑一次框选（调试钩子/验收可直接调用，不依赖真实鼠标）。 */
+  function selectByRect(drag, modifiers = {}) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return { ok: false, ids: [], mode: 'window' }
+    if (drag === null || typeof drag !== 'object') return { ok: false, ids: [], mode: 'window' }
+    camera.updateMatrixWorld()
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+    const matrix = new THREE.Matrix4().multiplyMatrices(
+      camera.projectionMatrix,
+      camera.matrixWorldInverse,
+    )
+    const local = (point) => ({
+      x: (point?.x ?? 0) - rect.left,
+      y: (point?.y ?? 0) - rect.top,
+    })
+    const result = selectInRect(
+      session.getState().document,
+      matrix.elements,
+      rect.width,
+      rect.height,
+      { start: local(drag.start), end: local(drag.end) },
+    )
+    options.onBoxSelect?.(result.ids, modifiers, result.mode)
+    return { ok: true, ...result }
   }
 
   /** 屏幕坐标拾取；返回 `{id, kind, distance}` 或 null。 */
@@ -558,24 +887,219 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
   /* ── 指针 / 键盘 ─────────────────────────────────────────── */
 
+  /** 左键按下但还没变成拖拽：用来区分“点击选择”和“框选”。 */
   let down = null
+  /** 框选拖拽状态（client 坐标；松开时按窗口/交叉模式计算命中的 id）。 */
+  let boxDrag = null
+  /** Gumball 拖拽状态（轴/中心方块、起算参数、受影响对象）。 */
+  let gumballDrag = null
+
+  function isPicking() {
+    return element.classList.contains('bio-cad3d-picking')
+  }
+
+  function updateBox(clientX, clientY) {
+    if (boxDrag === null) return
+    const parent = element.parentElement
+    if (parent === null) return
+    const parentRect = parent.getBoundingClientRect()
+    const left = Math.min(boxDrag.startClientX, clientX) - parentRect.left
+    const top = Math.min(boxDrag.startClientY, clientY) - parentRect.top
+    const width = Math.abs(clientX - boxDrag.startClientX)
+    const height = Math.abs(clientY - boxDrag.startClientY)
+    // 右 → 左 = 交叉选择：实线边框区分方向（与 Rhino 的视觉提示一致）。
+    box.classList.toggle('is-crossing', clientX < boxDrag.startClientX)
+    box.style.setProperty('--bio-box-left', `${left}px`)
+    box.style.setProperty('--bio-box-top', `${top}px`)
+    box.style.setProperty('--bio-box-width', `${width}px`)
+    box.style.setProperty('--bio-box-height', `${height}px`)
+    box.hidden = false
+  }
+
+  function hideBox() {
+    box.hidden = true
+    box.classList.remove('is-crossing')
+  }
+
+  /** 拖拽预览提示：`X 1.234 m` / `(1.000, 0.000, 0.500) m`。 */
+  function formatDeltaText(delta) {
+    const text = [delta.x, delta.y, delta.z]
+      .map((value) => (Math.abs(value) < 5e-4 ? 0 : value).toFixed(3))
+      .join(', ')
+    return `(${text}) m`
+  }
+
+  function restoreControls(enabled) {
+    if (view.controls !== undefined && view.controls !== null && enabled === true) {
+      view.controls.enabled = true
+    }
+  }
 
   const onPointerDown = (event) => {
     if (event.button !== 0) {
       down = null
       return
     }
-    down = { x: event.clientX, y: event.clientY, pointerId: event.pointerId }
+    // 拾取命令进行中：点选的是“构造点”，Gumball/框选都不抢指针。
+    if (!isPicking()) {
+      const axis = pickGumballAt(event.clientX, event.clientY)
+      if (axis !== null) {
+        const ray = pointerRay(event.clientX, event.clientY)
+        const center = gumballGroup === null ? null : gumballGroup.position.clone()
+        if (ray !== null && center !== null) {
+          const cameraDirection = new THREE.Vector3()
+          camera.getWorldDirection(cameraDirection)
+          const affected = collectAffectedIds(session.getState().document, selectedIdList)
+          gumballDrag = {
+            axis,
+            pointerId: event.pointerId,
+            startAxisT:
+              axis === 'screen' ? null : axisParameterAtRay(ray, center, AXIS_VECTORS[axis]),
+            startPlanePoint:
+              axis === 'screen' ? rayPlanePoint(ray, center, cameraDirection) : null,
+            startCenter: center,
+            startClientX: event.clientX,
+            startClientY: event.clientY,
+            cameraDirection,
+            affectedIds: affected.ok ? affected.ids : [...selectedIdList],
+            delta: new THREE.Vector3(),
+            controlsEnabled: view.controls?.enabled !== false,
+          }
+          if (view.controls !== undefined && view.controls !== null) view.controls.enabled = false
+          element.setPointerCapture?.(event.pointerId)
+          down = null
+          event.preventDefault?.()
+          return
+        }
+      }
+    }
+    down = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerId: event.pointerId,
+      modifiers: {
+        additive: event.ctrlKey === true || event.metaKey === true,
+        append: event.shiftKey === true,
+      },
+    }
+  }
+
+  const onPointerMove = (event) => {
+    if (gumballDrag !== null) {
+      if (event.pointerId !== gumballDrag.pointerId) return
+      const drag = gumballDrag
+      let delta = null
+      if (drag.axis === 'screen') {
+        // 中心方块：在“垂直于相机的平面”上自由平移；Shift 约束水平/垂直。
+        let clientX = event.clientX
+        let clientY = event.clientY
+        if (event.shiftKey === true) {
+          const dx = clientX - drag.startClientX
+          const dy = clientY - drag.startClientY
+          if (Math.abs(dx) >= Math.abs(dy)) clientY = drag.startClientY
+          else clientX = drag.startClientX
+        }
+        const ray = pointerRay(clientX, clientY)
+        const current = ray === null ? null : rayPlanePoint(ray, drag.startCenter, drag.cameraDirection)
+        if (current !== null && drag.startPlanePoint !== null) {
+          delta = current.clone().sub(drag.startPlanePoint)
+        }
+      } else {
+        const axis = AXIS_VECTORS[drag.axis]
+        const ray = pointerRay(event.clientX, event.clientY)
+        const t = ray === null ? null : axisParameterAtRay(ray, drag.startCenter, axis)
+        if (t !== null && drag.startAxisT !== null) {
+          delta = axis.clone().multiplyScalar(t - drag.startAxisT)
+        }
+      }
+      if (delta === null) return
+      drag.delta.copy(delta)
+      applyPreview(delta, drag.affectedIds)
+      setHint(`移动 ${formatDeltaText(delta)}（松开提交，一条撤销）`)
+      event.preventDefault?.()
+      return
+    }
+    if (boxDrag !== null) {
+      if (event.pointerId !== boxDrag.pointerId) return
+      updateBox(event.clientX, event.clientY)
+      return
+    }
+    if (down === null || event.pointerId !== down.pointerId) return
+    // 拾取命令中不框选（拖动留给命令自己处理；左键已不是旋转）。
+    if (isPicking()) return
+    if (Math.hypot(event.clientX - down.x, event.clientY - down.y) <= 4) return
+    boxDrag = {
+      startClientX: down.x,
+      startClientY: down.y,
+      pointerId: down.pointerId,
+    }
+    element.setPointerCapture?.(event.pointerId)
+    updateBox(event.clientX, event.clientY)
   }
 
   const onPointerUp = (event) => {
     if (event.button !== 0) return
+    if (gumballDrag !== null) {
+      if (event.pointerId !== gumballDrag.pointerId) return
+      const drag = gumballDrag
+      gumballDrag = null
+      clearPreview(drag.affectedIds)
+      restoreControls(drag.controlsEnabled)
+      setHint('')
+      const moved = drag.delta.length() > 1e-9
+      if (moved) {
+        // 实时预览结束，提交一次批量 update（服务端保证一条 undo）。
+        options.onTransformCommit?.({
+          op: { kind: 'move', delta: [drag.delta.x, drag.delta.y, drag.delta.z] },
+          ids: [...selectedIdList],
+        })
+      }
+      event.preventDefault?.()
+      return
+    }
+    if (boxDrag !== null) {
+      const drag = boxDrag
+      boxDrag = null
+      hideBox()
+      down = null
+      const modifiers = {
+        additive: event.ctrlKey === true || event.metaKey === true,
+        append: event.shiftKey === true,
+      }
+      selectByRect(
+        {
+          start: { x: drag.startClientX, y: drag.startClientY },
+          end: { x: event.clientX, y: event.clientY },
+        },
+        modifiers,
+      )
+      event.preventDefault?.()
+      return
+    }
     const start = down
     down = null
     if (start === null || event.pointerId !== start.pointerId) return
     if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
     const hit = pickAt(event.clientX, event.clientY)
-    options.onPick?.(hit)
+    options.onPick?.(hit, {
+      additive: event.ctrlKey === true || event.metaKey === true,
+      append: event.shiftKey === true,
+    })
+  }
+
+  /** 指针被系统取消（切窗口/触控中断）：放弃预览与框选，不留半拖拽状态。 */
+  const onPointerCancel = () => {
+    if (gumballDrag !== null) {
+      clearPreview(gumballDrag.affectedIds)
+      restoreControls(gumballDrag.controlsEnabled)
+      gumballDrag = null
+      setHint('')
+    }
+    if (boxDrag !== null) {
+      boxDrag = null
+      hideBox()
+    }
+    down = null
   }
 
   const onDoubleClick = (event) => {
@@ -588,9 +1112,18 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   }
 
   element.addEventListener('pointerdown', onPointerDown)
+  element.addEventListener('pointermove', onPointerMove)
   element.addEventListener('pointerup', onPointerUp)
+  element.addEventListener('pointercancel', onPointerCancel)
   element.addEventListener('dblclick', onDoubleClick)
   element.addEventListener('keydown', onKeyDown)
+
+  // 相机拉近/拉远时手柄保持 ~80 px 屏幕尺寸。
+  const onControlsChange = () => {
+    sizeGumball()
+    view.requestRender?.()
+  }
+  view.controls?.addEventListener?.('change', onControlsChange)
 
   const unsubscribe = session.subscribe(rebuild)
   // 内核网格异步就绪/更新时单独重绘：几何会话不会因为 mesh 变化而 emit。
@@ -612,15 +1145,19 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       unsubscribe()
       unsubscribeSurface()
       element.removeEventListener('pointerdown', onPointerDown)
+      element.removeEventListener('pointermove', onPointerMove)
       element.removeEventListener('pointerup', onPointerUp)
+      element.removeEventListener('pointercancel', onPointerCancel)
       element.removeEventListener('dblclick', onDoubleClick)
       element.removeEventListener('keydown', onKeyDown)
+      view.controls?.removeEventListener?.('change', onControlsChange)
       setPicking(false)
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
       clearOverlay()
       scene.remove(root)
       try {
         hint.remove()
+        box.remove()
       } catch {
         // 宿主已移除画布父节点。
       }
@@ -630,6 +1167,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     setPicking,
     pickAt,
     setHint,
+    // M7：框选（调试验收可绕过真实鼠标）与 Gumball 状态（页面 CSS 坐标）。
+    selectByRect,
+    gumballInfo,
+    gumballHitAt: (clientX, clientY) => pickGumballAt(clientX, clientY),
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }
