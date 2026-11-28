@@ -1142,6 +1142,82 @@ export const workbenchMessages = {
     'workbench.results.dofs-meta': '每结点 {dofs} 自由度',
     'workbench.results.hash-meta': '输入哈希 {hash}',
 
+    // ── 选中构件 / 结点的结果面板（P158）────────────────────────────
+    // 面板只显示唯一选中目标的结果；没有唯一目标时连旧汇总数字都不显示。
+    'workbench.selected-results.no-selection': '在模型树或视口中选中一个构件或节点查看结果',
+    'workbench.selected-results.multi-selection': '当前选中 {count} 个对象；请只选中一个构件或节点',
+    'workbench.selected-results.ambiguous-selection': '请只保留一个构件或节点',
+    'workbench.selected-results.select-case': '请先在结果页工况下拉里选择一个工况',
+    'workbench.selected-results.unsupported':
+      '当前是模态/屈曲/时程/施工阶段结果，单构件/节点结果面板暂只支持静力工况；' +
+      '请切到静力工况或结果表',
+    'workbench.selected-results.member.title': '构件 #{id}',
+    'workbench.selected-results.member.title-named': '构件 #{id} · {name}',
+    'workbench.selected-results.node.title': '结点 #{id}',
+    'workbench.selected-results.type': '类型',
+    'workbench.selected-results.case': '工况',
+    'workbench.selected-results.element': '单元',
+    'workbench.selected-results.element-title': '单元 #{id}',
+    'workbench.selected-results.component': '分量',
+    'workbench.selected-results.value': '数值',
+    'workbench.selected-results.i-end': 'i 端',
+    'workbench.selected-results.j-end': 'j 端',
+    'workbench.selected-results.displacements': '位移',
+    'workbench.selected-results.reactions': '反力',
+    'workbench.selected-results.no-end-forces':
+      '该工况没有局部端力（localEndForces 缺失或形状无法识别），不按构件端力解释。',
+    'workbench.selected-results.no-derived-element':
+      '构件 #{id} 没有派生单元（或构件→单元映射里没有它），无法读取端力。',
+    'workbench.selected-results.no-map':
+      '数据源没有提供构件→单元映射（memberToElements），也没有可唯一匹配的单元，' +
+      '无法定位构件 #{id} 的端力。',
+    'workbench.selected-results.bad-map':
+      '构件→单元映射（memberToElements）形状无法识别（需要 Map），无法定位构件 #{id} 的端力。',
+    'workbench.selected-results.fallback-map':
+      '该结果没有构件→单元映射，按端力表里唯一同 id 的单元 #{id} 读取（回退口径）。',
+    'workbench.selected-results.element-missing':
+      '端力表里没有单元 #{id}（构件→单元映射与结果不一致），不显示该单元端力。',
+    'workbench.selected-results.bad-length':
+      '单元 #{id} 的端力长度 {length} 不是 12，不按局部 12 元组解释。',
+    'workbench.selected-results.element-not-local':
+      '单元 #{id} 的端力不是局部 12 元组（type/basis），不按构件端力解释。',
+    'workbench.selected-results.axial-sign':
+      '轴力以受拉为正：N = −local[0] = +local[6]（i 端取反、j 端保持）。',
+    'workbench.selected-results.surface-note': '面构件没有局部 12 元组端力，请用结果表查看。',
+    'workbench.selected-results.surface-summary': '面构件端力摘要（混合分量，仅作量级参考）',
+    'workbench.selected-results.component-count': '分量数',
+    'workbench.selected-results.max-abs': '最大绝对值',
+    'workbench.selected-results.no-displacements':
+      '该工况没有位移结果（求解器未返回数组）。',
+    'workbench.selected-results.displacement-bad-shape':
+      '位移数组形状无法识别，无法读取该结点结果。',
+    'workbench.selected-results.displacement-length':
+      '位移数组长度 {length} 不是每结点自由度 dofs={dofs} 的整数倍，无法读取该结点结果。',
+    'workbench.selected-results.displacement-non-finite':
+      '该结点位移含非有限值（NaN/Infinity），不给数值。',
+    'workbench.selected-results.reaction-bad-shape':
+      '反力数组形状无法识别，无法读取该结点反力。',
+    'workbench.selected-results.reaction-length':
+      '反力数组长度 {length} 不是每结点自由度 dofs={dofs} 的整数倍，无法读取该结点反力。',
+    'workbench.selected-results.reaction-non-finite':
+      '该结点反力含非有限值（NaN/Infinity），不给数值。',
+    'workbench.selected-results.no-reaction': '该结点没有反力（非支座/被约束）。',
+    'workbench.selected-results.no-reaction-result': '该结果未提供反力。',
+    'workbench.selected-results.node-out-of-range':
+      '结点 #{node} 超出结果范围（共 {count} 个结点），无法读取该结点结果。',
+    'workbench.selected-results.bad-dofs':
+      '结果的每结点自由度 dofs={dofs} 非法，无法定位结点结果。',
+    'workbench.selected-results.invalid-result':
+      '结果数据不完整：求解器没有返回 result。',
+    'workbench.selected-results.invalid-cases':
+      '结果数据不完整：求解器没有返回 cases。',
+    'workbench.selected-results.case-missing':
+      '结果里没有工况「{case}」；请重新选择工况或重新求解。',
+    'workbench.selected-results.no-cases':
+      '这次结果没有任何可显示的静力工况结果；请选择静力工况或重新求解。',
+    'workbench.selected-results.case-result-bad':
+      '工况「{case}」的结果不是对象，无法读取端力 / 位移。',
+
     // ── 荷载对话框 / 荷载表（旧右栏「荷载」面板已移除，入口在功能区与底栏） ──
     'workbench.loads.load-deleted': '荷载已删除（Ctrl+Z 撤销）',
     'workbench.loads.unnamed-pattern': '未命名样式',
@@ -3479,6 +3555,83 @@ export const workbenchMessages = {
     'workbench.results.solver-meta': 'Solver {solver}', // needs-review
     'workbench.results.dofs-meta': '{dofs} DOFs per node', // needs-review
     'workbench.results.hash-meta': 'Input hash {hash}', // needs-review
+
+    'workbench.selected-results.no-selection':
+      'Select one member or node in the model tree or viewport to see its results',
+    'workbench.selected-results.multi-selection':
+      '{count} objects selected; select exactly one member or node',
+    'workbench.selected-results.ambiguous-selection': 'Keep only one member or node selected',
+    'workbench.selected-results.select-case': 'Choose a case in the results case dropdown first',
+    'workbench.selected-results.unsupported':
+      'The current result is modal/buckling/time-history/staged analysis; the single-member/node panel supports static cases only. Switch to a static case or use the result table.',
+    'workbench.selected-results.member.title': 'Member #{id}',
+    'workbench.selected-results.member.title-named': 'Member #{id} · {name}',
+    'workbench.selected-results.node.title': 'Node #{id}',
+    'workbench.selected-results.type': 'Type',
+    'workbench.selected-results.case': 'Case',
+    'workbench.selected-results.element': 'Element',
+    'workbench.selected-results.element-title': 'Element #{id}',
+    'workbench.selected-results.component': 'Component',
+    'workbench.selected-results.value': 'Value',
+    'workbench.selected-results.i-end': 'i-end',
+    'workbench.selected-results.j-end': 'j-end',
+    'workbench.selected-results.displacements': 'Displacements',
+    'workbench.selected-results.reactions': 'Reactions',
+    'workbench.selected-results.no-end-forces':
+      'This case has no local end forces (localEndForces missing or unrecognisable); member end forces are not interpreted.',
+    'workbench.selected-results.no-derived-element':
+      'Member #{id} has no derived element (or is absent from the member→element map); end forces are unavailable.',
+    'workbench.selected-results.no-map':
+      'The data source provides no member→element map (memberToElements) and no unique element match; the end forces of member #{id} cannot be located.',
+    'workbench.selected-results.bad-map':
+      'The member→element map (memberToElements) shape is unrecognised (a Map is required); the end forces of member #{id} cannot be located.',
+    'workbench.selected-results.fallback-map':
+      'This result has no member→element map; the single element with the same id (#{id}) is used as a fallback, which is a legacy convention.',
+    'workbench.selected-results.element-missing':
+      'Element #{id} is absent from the end-force table (the member→element map and the result disagree); its end forces are hidden.',
+    'workbench.selected-results.bad-length':
+      'Element #{id} has {length} end-force values instead of 12; it is not interpreted as a local 12-tuple.',
+    'workbench.selected-results.element-not-local':
+      'Element #{id} end forces are not a local 12-tuple (type/basis); they are not interpreted as member end forces.',
+    'workbench.selected-results.axial-sign':
+      'Axial force is positive in tension: N = −local[0] = +local[6] (sign flipped at the i-end, kept at the j-end).',
+    'workbench.selected-results.surface-note':
+      'Surface members have no local 12-tuple end forces; use the result table.',
+    'workbench.selected-results.surface-summary':
+      'Surface end-force summary (mixed components, magnitude only)',
+    'workbench.selected-results.component-count': 'Components',
+    'workbench.selected-results.max-abs': 'Max abs',
+    'workbench.selected-results.no-displacements':
+      'This case has no displacements (the solver returned no array).',
+    'workbench.selected-results.displacement-bad-shape':
+      'The displacement array shape is unrecognisable; this node result cannot be read.',
+    'workbench.selected-results.displacement-length':
+      'Displacement array length {length} is not a multiple of dofs={dofs} per node; this node result cannot be read.',
+    'workbench.selected-results.displacement-non-finite':
+      'This node displacement contains non-finite values (NaN/Infinity); no numbers are shown.',
+    'workbench.selected-results.reaction-bad-shape':
+      'The reaction array shape is unrecognisable; this node reaction cannot be read.',
+    'workbench.selected-results.reaction-length':
+      'Reaction array length {length} is not a multiple of dofs={dofs} per node; this node reaction cannot be read.',
+    'workbench.selected-results.reaction-non-finite':
+      'This node reaction contains non-finite values (NaN/Infinity); no numbers are shown.',
+    'workbench.selected-results.no-reaction':
+      'This node has no reaction (not a support / not restrained).',
+    'workbench.selected-results.no-reaction-result': 'This result provides no reactions.',
+    'workbench.selected-results.node-out-of-range':
+      'Node #{node} is outside the result range ({count} nodes); this node result cannot be read.',
+    'workbench.selected-results.bad-dofs':
+      'The result has an invalid dofs={dofs} per node; node results cannot be located.',
+    'workbench.selected-results.invalid-result':
+      'Incomplete result data: the solver returned no result object.',
+    'workbench.selected-results.invalid-cases':
+      'Incomplete result data: the solver returned no cases.',
+    'workbench.selected-results.case-missing':
+      'Case "{case}" is not in the result; choose another case or solve again.',
+    'workbench.selected-results.no-cases':
+      'This result has no displayable static case results; choose a static case or solve again.',
+    'workbench.selected-results.case-result-bad':
+      'The result of case "{case}" is not an object; end forces / displacements cannot be read.',
 
     'workbench.loads.load-deleted': 'Load deleted (Ctrl+Z to undo)', // needs-review
     'workbench.loads.unnamed-pattern': 'Unnamed pattern', // needs-review
