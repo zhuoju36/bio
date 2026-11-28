@@ -84,6 +84,9 @@
     },
     {
       "path": "packages/bio-mesh-manifold"
+    },
+    {
+      "path": "packages/bio-3dm"
     }
   ]
 }
