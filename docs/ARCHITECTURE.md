@@ -469,6 +469,10 @@ MyProject.dsp/                    ← zip 容器
 > 求解 Worker、AI 运行时。逐项内容与验收数字见 `docs/p6*`–`docs/p10*` 交付说明与
 > `docs/ui-mockups/real/` 的验收记录；本表不再逐行回填，避免与那些一手记录出现两份口径。
 
+> **三维几何对象层（Rhino 对齐，规划中）**：点/曲线/曲面/B-rep/网格的对象层，
+> 以及文档、撤销、拾取、网格与 3dm 交换。里程碑 M1–M8（P169–P176）与验收数字见
+> [`roadmap-rhino-parity.md`](roadmap-rhino-parity.md)；P168（现有实体的 AI 工具面）可先行。
+
 ### 8.1 P1 交付说明
 
 | 交付物 | 位置 |
