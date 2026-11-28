@@ -96,6 +96,18 @@ const ICONS = {
     svg('<path d="M4 18c4-1 6-6 8-6s4 5 8 6"/><path d="M12 4v6M9 8l3 3 3-3"/>'),
   'curve-intersect':
     svg('<circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/><path d="M12 8.2v7.6"/>'),
+  'mesh-import':
+    svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><path d="M12 3v4"/>'),
+  'mesh-boolean':
+    svg('<circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/><path d="M12 8.2v7.6"/><path d="M3 20h18"/>'),
+  'mesh-simplify':
+    svg('<path d="M4 18L20 6M4 6l16 12"/><circle cx="4" cy="6" r="1.6"/><circle cx="20" cy="6" r="1.6"/><circle cx="4" cy="18" r="1.6"/><circle cx="20" cy="18" r="1.6"/><path d="M10 12h4"/>'),
+  'mesh-repair':
+    svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M8 13l3 3 5-6"/>'),
+  'mesh-measure':
+    svg('<path d="M3 14l11-11 4 4-11 11H3v-4z"/><path d="M7 10l2 2M10 7l2 2M13 4l2 2"/>'),
+  'mesh-export':
+    svg('<path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M4 17v3h16v-3"/>'),
 }
 
 const POINT_COUNT_NEEDED = Object.freeze({
@@ -307,6 +319,244 @@ export function buildPatchPayload(boundaries) {
     result.push(segment.ids)
   }
   return { ok: true, payload: { kind: 'patch-surface', boundaries: result } }
+}
+
+/* ─────────────────────────── 网格命令（P176/M5b） ─────────────────────────── */
+
+/** 网格布尔运算的展示名（对话框与提示共用一份，避免中英文两套口径）。 */
+export const MESH_BOOLEAN_OP_OPTIONS = Object.freeze([
+  { value: 'union', label: '并集 union' },
+  { value: 'difference', label: '差集 difference（a − b）' },
+  { value: 'intersection', label: '交集 intersection' },
+])
+
+/** 网格交换格式（与 `/api/mesh/export` 白名单一致）。 */
+export const MESH_EXPORT_FORMATS = Object.freeze(['obj', 'stl', 'ply'])
+
+/** 从 `select[data-geo-param="op"]` 的文本收窄成内核 op；非法值返回 undefined。 */
+export function parseMeshBooleanOp(text) {
+  if (typeof text !== 'string') return undefined
+  return MESH_BOOLEAN_OP_OPTIONS.some((option) => option.value === text) ? text : undefined
+}
+
+/** 从导出格式选择框收窄；非法值返回 undefined。 */
+export function parseMeshExportFormat(text) {
+  if (typeof text !== 'string') return undefined
+  return MESH_EXPORT_FORMATS.includes(text) ? text : undefined
+}
+
+/**
+ * 减面比例文本 → 数字（0.05–0.95）。
+ *
+ * 对话框先用这一条拦下越界值（零请求）；内核 `simplify` 自己的范围是 (0,1]，
+ * UI 收窄到 5%–95% 是因为低于 5% 的网格在建筑场景里没有可用性，高于 95% 又
+ * 几乎没减。越界时返回 `{ok:false,message}` 让表单内联报错。
+ */
+export function parseMeshSimplifyRatio(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, message: '减面比例不能为空；请输入 0.05–0.95 之间的小数。' }
+  }
+  const value = Number(text.trim())
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `减面比例「${text.trim()}」不是有效数字。` }
+  }
+  if (value < 0.05 || value > 0.95) {
+    return {
+      ok: false,
+      message: `减面比例必须在 0.05–0.95 之间（当前 ${value}）；0.5 表示三角数减半。`,
+    }
+  }
+  return { ok: true, value }
+}
+
+/**
+ * 网格布尔请求的文档对象校验：恰两个不同的网格对象。
+ *
+ * 内核布尔用的是 kernel meshId，不是文档 id；这里只校验**文档侧**的前置条件，
+ * 真正的 meshId 由 `geo-mesh-session` 建/取。顺序由调用方按对象列表排好
+ * （a = 列表里第一个），不在这一层重排，避免两处口径不同。
+ */
+export function buildMeshBooleanPayload(a, b, op) {
+  if (typeof a !== 'string' || a === '') {
+    return { ok: false, message: '网格布尔需要对象 a。' }
+  }
+  if (typeof b !== 'string' || b === '') {
+    return { ok: false, message: '网格布尔需要对象 b。' }
+  }
+  if (a === b) return { ok: false, message: '网格布尔的 a 与 b 不能是同一个对象。' }
+  const normalized = typeof op === 'string' ? op : 'union'
+  if (!MESH_BOOLEAN_OP_OPTIONS.some((option) => option.value === normalized)) {
+    return {
+      ok: false,
+      message: `未知的布尔运算「${String(op)}」；只支持 union / difference / intersection。`,
+    }
+  }
+  return { ok: true, payload: { a, b, op: normalized } }
+}
+
+/** 选中对象里的网格（按选择顺序）。 */
+export function selectedMeshObjects(state) {
+  return selectedObjects(state).filter((object) => object?.kind === 'mesh')
+}
+
+/**
+ * 选中网格按**文档对象列表顺序**返回（布尔的 a/b 语义："第一个/第二个"指列表顺序，
+ * 不是用户 Ctrl 点选的先后）。只返回确实在文档里的网格；其它 id 忽略。
+ */
+export function selectedMeshesInDocumentOrder(state) {
+  const ids = new Set(selectedObjectIds(state))
+  const objects = state?.document?.objects
+  if (!Array.isArray(objects)) return []
+  return objects.filter((object) => object?.kind === 'mesh' && ids.has(object.id))
+}
+
+function meshStateReason(state) {
+  if (state?.busy === true) return '正在执行几何操作，请稍候。'
+  if (state?.loaded !== true) {
+    if (typeof state?.lastError === 'string' && state.lastError !== '') return state.lastError
+    return '几何文档尚未加载。'
+  }
+  return ''
+}
+
+/**
+ * 网格命令为什么不可用；可用时返回 null。
+ *
+ * 「恰选 N 个网格」是布尔(2) / 减面、修复、测量、导出(1) 的共同门槛；返回的文案
+ * 直接进 `disabledReason`，说明差在哪、怎么改，而不是泛泛的“不可用”。
+ */
+export function meshSelectionReason(state, required) {
+  const base = meshStateReason(state)
+  if (base !== '') return base
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (ids.length !== required) {
+    return ids.length === 0
+      ? `先选中 ${required} 个网格。`
+      : `需要恰好 ${required} 个网格（当前选中 ${ids.length} 个对象）。`
+  }
+  if (objects.length !== required) return '选中的对象已不存在，请重新选择。'
+  for (const object of objects) {
+    if (object.kind !== 'mesh') {
+      return (
+        `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}，不是网格；` +
+        '请只选网格。'
+      )
+    }
+    if (!isEditableObject(state, object)) {
+      return `选中的 ${object.id} 在锁定图层上，不能编辑。`
+    }
+  }
+  return null
+}
+
+/**
+ * 构造**网格命令表**（建模页「网格」组，P176/M5b）。
+ *
+ * 与几何/图层命令分开：网格命令只认 `kind:'mesh'` 的对象，数量门槛固定（布尔 2 个、
+ * 其余 1 个），对话框与内核流程由 `index.js` 注入。既有 15 条几何命令与 6 条图层
+ * 命令的 id/顺序都不动，验收脚本不受影响。
+ *
+ * @param {object} options
+ * @param {() => object} options.getState 几何会话快照
+ * @param {(message:string, kind?:string)=>void} options.notify
+ * @param {() => void} [options.refreshRibbon]
+ * @param {{
+ *   importMesh: () => Promise<object>,
+ *   booleanMeshes: () => Promise<object>,
+ *   simplifyMesh: () => Promise<object>,
+ *   repairMesh: () => Promise<object>,
+ *   measureMesh: () => Promise<object>,
+ *   exportMesh: () => Promise<object>,
+ * }} options.actions
+ */
+export function createGeoMeshCommands({ getState, notify, refreshRibbon, actions }) {
+  const report = typeof notify === 'function' ? notify : () => {}
+  const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
+
+  async function run(action) {
+    try {
+      const result = await action()
+      if (result !== null && typeof result === 'object' && result.ok === false) {
+        report(
+          typeof result.message === 'string' && result.message !== ''
+            ? result.message
+            : '网格操作失败。',
+          'error',
+        )
+      }
+    } catch (error) {
+      report(error instanceof Error ? error.message : String(error), 'error')
+    } finally {
+      refresh()
+    }
+  }
+
+  function command(id, title, order, icon, action, options = {}) {
+    return {
+      id,
+      title,
+      tab: 'model',
+      group: 'cad3d-geo-mesh',
+      groupLabel: '网格',
+      order,
+      size: options.size ?? 'small',
+      icon: ICONS[icon],
+      enabled: () => {
+        const state = getState()
+        if (state?.busy === true || state?.loaded !== true) return false
+        return options.required === undefined
+          ? true
+          : meshSelectionReason(state, options.required) === null
+      },
+      disabledReason: () => {
+        const state = getState()
+        const base = meshStateReason(state)
+        if (base !== '') return base
+        if (options.required === undefined) return ''
+        return meshSelectionReason(state, options.required) ?? ''
+      },
+      run: () => run(action),
+    }
+  }
+
+  return [
+    command('cad3d.geo.mesh-import', '导入网格…', 300, 'mesh-import', () =>
+      actions.importMesh(),
+    {
+      hint: '选择 .obj / .stl / .ply 文件，导入为网格文档对象并自动选中',
+    }),
+    command('cad3d.geo.mesh-boolean', '网格布尔…', 310, 'mesh-boolean', () =>
+      actions.booleanMeshes(),
+    {
+      required: 2,
+      hint: '恰选 2 个网格，选并集/差集/交集；a=对象列表第一个、b=第二个，输入对象保留',
+    }),
+    command('cad3d.geo.mesh-simplify', '减面…', 320, 'mesh-simplify', () =>
+      actions.simplifyMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，把三角数减到 5%–95%（一条撤销，替换原对象）',
+    }),
+    command('cad3d.geo.mesh-repair', '修复网格', 330, 'mesh-repair', () =>
+      actions.repairMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，内核焊接重复顶点/删退化三角/统一朝向；有变化才更新文档',
+    }),
+    command('cad3d.geo.mesh-measure', '测量网格', 340, 'mesh-measure', () =>
+      actions.measureMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，内核报告体积/面积/三角数/是否流形',
+    }),
+    command('cad3d.geo.mesh-export', '导出网格…', 350, 'mesh-export', () =>
+      actions.exportMesh(),
+    {
+      required: 1,
+      hint: '恰选 1 个网格，导出 OBJ / STL / PLY（文件名用内核返回名）',
+    }),
+  ]
 }
 
 /** 当前选中的对象定义；没有选择/对象不存在时 undefined。 */
