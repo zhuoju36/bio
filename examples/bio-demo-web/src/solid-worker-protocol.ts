@@ -15,6 +15,7 @@
 import type {
   BooleanOp,
   GeoShapeSpec,
+  GeoSurfaceSpec,
   ImportFormat,
   IoFormat,
   PrimitiveKind,
@@ -41,6 +42,10 @@ export const SOLID_WORKER_OPS = [
   'geo-tessellate',
   'geo-raycast',
   'geo-dispose',
+  // 几何曲面（M3）：拉伸/旋转/放样/扫掠/patch，独立 id 命名空间。
+  'surface-create',
+  'surface-tessellate',
+  'surface-dispose',
 ] as const
 
 /** 操作名。 */
@@ -169,6 +174,21 @@ export interface RaycastGeoShapePayload {
 
 export interface DisposeGeoShapePayload {
   readonly shapeId: string
+}
+
+/* ───────────── 几何曲面（M3）───────────── */
+
+export interface CreateGeoSurfacePayload {
+  readonly spec: GeoSurfaceSpec
+}
+
+export interface TessellateGeoSurfacePayload {
+  readonly surfaceId: string
+  readonly options?: TessellationOptions
+}
+
+export interface DisposeGeoSurfacePayload {
+  readonly surfaceId: string
 }
 
 /** worker 内部失败时携带的稳定错误码（测试断言用）。 */

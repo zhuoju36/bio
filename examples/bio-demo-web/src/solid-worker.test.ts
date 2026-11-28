@@ -4,25 +4,27 @@
  * 真机数字在 `solid-geo-kernel.integration.test.ts`；这里只锁两件容易漂移的
  * 契约：
  *
- *  1. worker 操作表必须同时包含 body 与 shape 的操作（协议与 dispatch 一一对应）；
+ *  1. worker 操作表必须同时包含 body / shape / surface 的操作（协议与 dispatch
+ *     一一对应）；
  *  2. shape spec 的畸形输入在进 OCCT 前就被拒成 `solid-invalid-parameter`，
  *     且 HTTP 映射是 400（服务端后续接线直接用 `httpStatusOf`）。
  *
- * 另外用 `BIO_SOLID_DISABLE=1` 的客户端验证 `GeoShapeKernel` 五个方法确实接在
- * 同一个懒启动/错误通道上（不 spawn worker，跑得很快）。
+ * 另外用 `BIO_SOLID_DISABLE=1` 的客户端验证 `GeoShapeKernel` 五个方法与
+ * `GeoSurfaceKernel` 三个方法确实接在同一个懒启动/错误通道上
+ * （不 spawn worker，跑得很快）。
  */
 
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { httpStatusOf, isSolidKernelError, parseGeoShapeSpec } from '@zhuoju36/bio-solid'
-import type { GeoShapeSpec } from '@zhuoju36/bio-solid'
+import type { GeoShapeSpec, GeoSurfaceSpec } from '@zhuoju36/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
-describe('worker 协议：body + 几何 shape', () => {
-  test('操作表包含 body 操作与 5 个 shape 操作，且无重复', () => {
+describe('worker 协议：body + 几何 shape + 几何曲面', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -45,8 +47,15 @@ describe('worker 协议：body + 几何 shape', () => {
     ]) {
       assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 shape op ${op}`)
     }
+    for (const op of ['surface-create', 'surface-tessellate', 'surface-dispose']) {
+      assert.equal(
+        (SOLID_WORKER_OPS as readonly string[]).includes(op),
+        true,
+        `缺 surface op ${op}`,
+      )
+    }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 14)
+    assert.equal(SOLID_WORKER_OPS.length, 17)
   })
 
   test('畸形 shape spec 在 worker 前被拒，HTTP 映射 400', () => {
@@ -90,6 +99,33 @@ describe('GeoShapeKernel 客户端通道（禁用 wasm，不 spawn worker）', (
       () => client.tessellateGeoShape('shape-1'),
       () => client.raycastGeoShape('shape-1', { origin: [0, 0, 0], direction: [0, 0, 1] }),
       () => client.disposeGeoShape('shape-1'),
+    ]
+    for (const call of calls) {
+      await assert.rejects(
+        call,
+        (error: unknown) =>
+          isSolidKernelError(error) && error.code === 'solid-kernel-unavailable',
+      )
+    }
+    await client.close()
+  })
+})
+
+describe('GeoSurfaceKernel 客户端通道（禁用 wasm，不 spawn worker）', () => {
+  test('三个方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
+    const client = new SolidKernelClient({ disabled: true })
+    const spec: GeoSurfaceSpec = {
+      kind: 'planar',
+      points: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+      ],
+    }
+    const calls = [
+      () => client.createGeoSurface(spec),
+      () => client.tessellateGeoSurface('surface-1'),
+      () => client.disposeGeoSurface('surface-1'),
     ]
     for (const call of calls) {
       await assert.rejects(
