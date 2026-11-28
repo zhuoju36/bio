@@ -12,6 +12,8 @@ import type {
   ArchDocument,
   GeoCounters,
   GeoLayerId,
+  GeoMeshDef,
+  GeoMeshInput,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
@@ -19,6 +21,7 @@ import type {
   Vec3,
 } from './types.ts'
 import { isSurfaceKind } from './types.ts'
+import { decodeBase64, encodeBase64 } from './base64.ts'
 
 const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   point: 'point',
@@ -36,9 +39,10 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   'loft-surface': 'surface',
   'sweep-surface': 'surface',
   'patch-surface': 'surface',
+  mesh: 'mesh',
 }
 
-const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
+const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
@@ -54,6 +58,7 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
   'loft-surface': 'sf',
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
+  mesh: 'ms',
 }
 
 const TWO_PI = Math.PI * 2
@@ -167,6 +172,9 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       return [...object.profile, ...object.path]
     case 'patch-surface':
       return object.boundaries.flatMap((boundary) => [...boundary])
+    case 'mesh':
+      // 网格是自包含的几何：顶点/索引都在对象内部，不引用其它文档对象。
+      return []
   }
 }
 
@@ -434,7 +442,8 @@ function sampleCurveAt(
     case 'loft-surface':
     case 'sweep-surface':
     case 'patch-surface':
-      // 曲面不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
+    case 'mesh':
+      // 曲面/网格不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
       return []
   }
 }
@@ -497,6 +506,7 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     case 'loft-surface':
     case 'sweep-surface':
     case 'patch-surface':
+    case 'mesh':
       return undefined
   }
 }
@@ -604,6 +614,7 @@ export function surfaceProfilePoints(
     case 'spline':
     case 'trimmed-curve':
     case 'offset-curve':
+    case 'mesh':
       return undefined
   }
 }
@@ -679,6 +690,7 @@ export function resolveSurfaceGeometry(
     case 'spline':
     case 'trimmed-curve':
     case 'offset-curve':
+    case 'mesh':
       return undefined
   }
 }
@@ -889,6 +901,23 @@ function boundsOfObjects(
       include(object.point)
       continue
     }
+    if (object.kind === 'mesh') {
+      /*
+       * 网格纳入**全部顶点**（不抽样）：16 MB 上限下最多约 133 万顶点，一次线性
+       * 扫描即可；抽样会让“缩放到全部内容”漏掉极值顶点，而网格顶点本来就是
+       * 离散几何的唯一真值。精确网格包围盒以内核返回的 `bounds` 为准，这里只
+       * 是文档层的取景范围。
+       */
+      const { positions } = decodeMeshDef(object)
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        const x = positions[index]
+        const y = positions[index + 1]
+        const z = positions[index + 2]
+        if (x === undefined || y === undefined || z === undefined) continue
+        include([x, y, z])
+      }
+      continue
+    }
     if (isSurfaceKind(object.kind)) {
       // 曲面只纳入引用点（控制点网）：拉伸终点、旋转/扫掠/放样生成的中间段都是
       // 内核几何，文档层不采样。这里是“取景范围”，不是精确 B-rep 包围盒——
@@ -940,6 +969,7 @@ export function withCounterBumped(counters: GeoCounters, kind: GeoObjectKind): G
     point: counters.point,
     curve: counters.curve,
     surface: counters.surface,
+    mesh: counters.mesh,
     layer: counters.layer,
   }
   next[field] += 1
@@ -956,13 +986,236 @@ export function withLayerCounterBumped(counters: GeoCounters): GeoCounters {
     point: counters.point,
     curve: counters.curve,
     surface: counters.surface,
+    mesh: counters.mesh,
     layer: counters.layer + 1,
   }
 }
 
 // ---------------------------------------------------------------------------
+// 三角网格（P176/M5b）：小端 TypedArray ↔ base64、包围盒与体积
+// ---------------------------------------------------------------------------
+
+/** `encodeMesh` 的编码结果：文档字段 + 由长度推出的计数。 */
+export interface EncodedMesh {
+  positionsBase64: string
+  indicesBase64: string
+  normalsBase64?: string
+  triangleCount: number
+  vertexCount: number
+}
+
+/** `meshStats` 的只读概要；`bounds` 缺失表示空的 positions。 */
+export interface GeoMeshStats {
+  vertexCount: number
+  triangleCount: number
+  bounds?: { min: Vec3; max: Vec3 }
+  /** 有向四面体体积的绝对值（m³）；非闭合/朝向不一致的网格只是近似。 */
+  volume: number
+}
+
+/**
+ * 网格 → 文档字段（小端字节的 base64）。
+ *
+ * 计数按**实际数组长度**向下取整；长度不是 3 的倍数时编码结果会在校验阶段被
+ * `geo-mesh-invalid` 拒绝——这里不静默截断，否则坏输入会被“修好”。
+ */
+export function encodeMesh(
+  positions: Float32Array,
+  indices: Uint32Array,
+  normals?: Float32Array,
+): EncodedMesh {
+  const encoded: EncodedMesh = {
+    positionsBase64: encodeBase64(encodeFloat32LE(positions)),
+    indicesBase64: encodeBase64(encodeUint32LE(indices)),
+    triangleCount: Math.floor(indices.length / 3),
+    vertexCount: Math.floor(positions.length / 3),
+  }
+  if (normals !== undefined) encoded.normalsBase64 = encodeBase64(encodeFloat32LE(normals))
+  return encoded
+}
+
+/**
+ * 三份 base64 → 解码后的 TypedArray。
+ *
+ * 返回 `undefined` 表示 base64 非法或字节长度不是 4 的倍数；HTTP 层据此回 400，
+ * 而不是把“解不开”伪装成几何错误。语义校验（长度/索引/上限）仍由写闸门做。
+ */
+export function decodeMeshBase64(
+  positionsBase64: string,
+  indicesBase64: string,
+  normalsBase64?: string,
+): GeoMeshInput | undefined {
+  const positionBytes = decodeBase64(positionsBase64)
+  if (positionBytes === undefined || positionBytes.byteLength % 4 !== 0) return undefined
+  const indexBytes = decodeBase64(indicesBase64)
+  if (indexBytes === undefined || indexBytes.byteLength % 4 !== 0) return undefined
+
+  const decoded: { positions: Float32Array; indices: Uint32Array; normals?: Float32Array } = {
+    positions: decodeFloat32LE(positionBytes),
+    indices: decodeUint32LE(indexBytes),
+  }
+  if (normalsBase64 !== undefined) {
+    const normalBytes = decodeBase64(normalsBase64)
+    if (normalBytes === undefined || normalBytes.byteLength % 4 !== 0) return undefined
+    decoded.normals = decodeFloat32LE(normalBytes)
+  }
+  return decoded
+}
+
+/**
+ * 文档网格 → TypedArray。
+ *
+ * 合法文档由校验器保证 base64 可解；这里对“手改坏文档”的只读路径退化返回空
+ * 数组而不是抛错（与其它查询函数容忍坏引用的口径一致）。
+ */
+export function decodeMeshDef(def: GeoMeshDef): GeoMeshInput {
+  return (
+    decodeMeshBase64(def.positionsBase64, def.indicesBase64, def.normalsBase64) ?? {
+      positions: new Float32Array(0),
+      indices: new Uint32Array(0),
+    }
+  )
+}
+
+/** 网格包围盒；没有顶点时返回 `undefined`。 */
+export function meshBounds(def: GeoMeshDef): { min: Vec3; max: Vec3 } | undefined {
+  return boundsOfFloat32(decodeMeshDef(def).positions)
+}
+
+/**
+ * 网格体积（m³）：对每个三角形求 `dot(a, cross(b, c)) / 6` 后取**总和的绝对值**。
+ *
+ * 这是闭合、朝向一致网格的精确离散体积（单位立方体 12 三角 → 1）。朝向不一致
+ * 或开放网格会得到偏小/无意义的值：文档层不做拓扑修复，流形判断以 M5a 内核为准。
+ */
+export function meshVolume(def: GeoMeshDef): number {
+  const { positions, indices } = decodeMeshDef(def)
+  return volumeOfMesh(positions, indices)
+}
+
+/**
+ * 网格概要：计数取自文档字段，bounds/volume 由解码后的几何重算。
+ *
+ * 计数用文档字段而不是解码长度，是为了让“文档声明”与“实际字节”的偏差在
+ * 校验阶段暴露；合法文档两者一致。
+ */
+export function meshStats(def: GeoMeshDef): GeoMeshStats {
+  const { positions, indices } = decodeMeshDef(def)
+  const stats: GeoMeshStats = {
+    vertexCount: def.vertexCount,
+    triangleCount: def.triangleCount,
+    volume: volumeOfMesh(positions, indices),
+  }
+  const bounds = boundsOfFloat32(positions)
+  if (bounds !== undefined) stats.bounds = bounds
+  return stats
+}
+
+function encodeFloat32LE(values: Float32Array): Uint8Array {
+  const bytes = new Uint8Array(values.length * 4)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < values.length; index += 1) {
+    view.setFloat32(index * 4, values[index] ?? 0, true)
+  }
+  return bytes
+}
+
+function encodeUint32LE(values: Uint32Array): Uint8Array {
+  const bytes = new Uint8Array(values.length * 4)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < values.length; index += 1) {
+    view.setUint32(index * 4, values[index] ?? 0, true)
+  }
+  return bytes
+}
+
+function decodeFloat32LE(bytes: Uint8Array): Float32Array {
+  const count = Math.floor(bytes.byteLength / 4)
+  const values = new Float32Array(count)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let index = 0; index < count; index += 1) {
+    values[index] = view.getFloat32(index * 4, true)
+  }
+  return values
+}
+
+function decodeUint32LE(bytes: Uint8Array): Uint32Array {
+  const count = Math.floor(bytes.byteLength / 4)
+  const values = new Uint32Array(count)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let index = 0; index < count; index += 1) {
+    values[index] = view.getUint32(index * 4, true)
+  }
+  return values
+}
+
+function boundsOfFloat32(positions: Float32Array): { min: Vec3; max: Vec3 } | undefined {
+  if (positions.length < 3) return undefined
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (let index = 0; index + 2 < positions.length; index += 3) {
+    const x = positions[index]
+    const y = positions[index + 1]
+    const z = positions[index + 2]
+    if (x === undefined || y === undefined || z === undefined) continue
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (z < minZ) minZ = z
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+    if (z > maxZ) maxZ = z
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return undefined
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+}
+
+function volumeOfMesh(positions: Float32Array, indices: Uint32Array): number {
+  const vertexCount = Math.floor(positions.length / 3)
+  let total = 0
+  for (let corner = 0; corner + 2 < indices.length; corner += 3) {
+    const a = indices[corner]
+    const b = indices[corner + 1]
+    const c = indices[corner + 2]
+    if (a === undefined || b === undefined || c === undefined) continue
+    if (a >= vertexCount || b >= vertexCount || c >= vertexCount) continue
+    const ax = positions[a * 3]
+    const ay = positions[a * 3 + 1]
+    const az = positions[a * 3 + 2]
+    const bx = positions[b * 3]
+    const by = positions[b * 3 + 1]
+    const bz = positions[b * 3 + 2]
+    const cx = positions[c * 3]
+    const cy = positions[c * 3 + 1]
+    const cz = positions[c * 3 + 2]
+    if (
+      ax === undefined ||
+      ay === undefined ||
+      az === undefined ||
+      bx === undefined ||
+      by === undefined ||
+      bz === undefined ||
+      cx === undefined ||
+      cy === undefined ||
+      cz === undefined
+    ) {
+      continue
+    }
+    total +=
+      ax * (by * cz - bz * cy) +
+      ay * (bz * cx - bx * cz) +
+      az * (bx * cy - by * cx)
+  }
+  return Math.abs(total / 6)
+}
+
+// ---------------------------------------------------------------------------
 // 向量与采样辅助（不导出：契约只暴露几何结果，不暴露中间算法）
 // ---------------------------------------------------------------------------
+
 
 function subtract(a: Vec3, b: Vec3): Vec3 {
   return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
