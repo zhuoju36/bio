@@ -1,0 +1,25 @@
+{
+  "name": "@zhuoju36/bio-gltf",
+  "version": "0.1.0",
+  "private": true,
+  "description": "glTF 2.0 / GLB 交换格式：导入为 ArchDocument v2、导出为 GLB 字节（纯手写 JSON + 二进制）",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  },
+  "dependencies": {
+    "@zhuoju36/bio-geo": "workspace:*"
+  }
+}
