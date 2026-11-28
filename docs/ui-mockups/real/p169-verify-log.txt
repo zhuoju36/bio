@@ -1,0 +1,84 @@
+# P169 验收日志（三维几何对象层 M1a）
+
+- 端口 5229；数据 /tmp/p169-arch-data；工作区 /tmp/p169-arch-workspace
+- 检查项：61/61 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3467531（端口 5229，数据 /tmp/p169-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5229
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS GET /api/profile = 200：200
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true：true
+PASS 能力 ai = true：true
+PASS 装配含 bio-plugin-cad3d：["bio-plugin-ai","bio-plugin-cad3d"]
+PASS 几何文档 format/version 正确：{"format":"bio-arch","version":1}
+PASS 初始文档为空
+PASS 计数器初始为 0：{"point":0,"curve":0,"surface":0}
+PASS 初始不可撤销
+PASS arch-scheme 下 /api/draft = 503：503
+PASS arch-scheme 下 /api/struct/state = 503：503
+PASS 三维视口 + 几何面板 + 调试钩子已挂载
+PASS 建模页有 10+ 条几何命令：11
+PASS 命令存在：cad3d.geo.point：1
+PASS 命令存在：cad3d.geo.line：1
+PASS 命令存在：cad3d.geo.polyline：1
+PASS 命令存在：cad3d.geo.surface：1
+PASS 命令存在：cad3d.geo.delete：1
+PASS 命令存在：cad3d.geo.undo：1
+PASS 命令存在：cad3d.geo.redo：1
+PASS 命令存在：cad3d.geo.save：1
+PASS 命令存在：cad3d.geo.open：1
+PASS 命令存在：cad3d.geo.new：1
+PASS 无选择时「删除」禁用：true
+PASS 空文档时对象列表为空
+截图 p169-01-empty.png
+PASS 第一个点 id = pt-1：pt-1
+PASS pt-1 坐标 (0,0,0)：{"kind":"point","id":"pt-1","point":[0,0,0]}
+PASS 非法输入不创建对象
+PASS 四个点 id 连续：pt-1,pt-2,pt-3,pt-4
+PASS 4 个点写入文档：4
+PASS 直线 id = cv-1：cv-1
+PASS 直线引用 pt-1→pt-2：{"kind":"line","id":"cv-1","start":"pt-1","end":"pt-2"}
+PASS 属性面板直线长度 5.000 m：选中对象 |  | ID | cv-1 | 类型 | 直线 | 名称 | — | 可见 | 是 | 起点 | (0.000, 0.000, 0.000) m | 终点 | (3.000, 4.000, 0.000) m | 长度 | 5.000 m
+PASS 多段线 3 个顶点：["pt-1","pt-2","pt-3"]
+PASS 属性面板多段线长度 8.606 m：选中对象 |  | ID | cv-2 | 类型 | 多段线 | 名称 | — | 可见 | 是 | 顶点 | 3 个 | 闭合 | 否 | 长度 | 8.606 m
+PASS 面 id = sf-1：sf-1
+PASS 面引用 origin/u/v：{"kind":"planar-surface","id":"sf-1","origin":"pt-1","u":"pt-2","v":"pt-3"}
+PASS 属性面板面积 6.000 m²：选中对象 |  | ID | sf-1 | 类型 | 矩形面 | 名称 | — | 可见 | 是 | 角点 | 4 个 | origin | (0.000, 0.000, 0.000) m | 面积 | 6.000 m² | 法向 | (0.000, 0.000, 1.000)
+截图 p169-02-points-lines-surface.png
+PASS 视口点拾取选中 pt-1：pt-1
+PASS 点属性显示坐标：选中对象 |  | ID | pt-1 | 类型 | 点 | 名称 | — | 可见 | 是 | 坐标 | (0.000, 0.000, 0.000) m
+PASS 视口线拾取选中 cv-1：cv-1
+PASS 视口面拾取选中 sf-1：sf-1
+PASS 点击空白清空选择：null
+截图 p169-03-pick-surface.png
+PASS 移动 pt-2 的 API = 200：200
+PASS 移动后直线长度 3.000 m：选中对象 |  | ID | cv-1 | 类型 | 直线 | 名称 | — | 可见 | 是 | 起点 | (0.000, 0.000, 0.000) m | 终点 | (3.000, 0.000, 0.000) m | 长度 | 3.000 m
+PASS 移动后多段线长度 6.606 m：选中对象 |  | ID | cv-2 | 类型 | 多段线 | 名称 | — | 可见 | 是 | 顶点 | 3 个 | 闭合 | 否 | 长度 | 6.606 m
+PASS 移动后面积仍为 6.000 m²：选中对象 |  | ID | sf-1 | 类型 | 矩形面 | 名称 | — | 可见 | 是 | 角点 | 4 个 | origin | (0.000, 0.000, 0.000) m | 面积 | 6.000 m² | 法向 | (0.000, 0.000, 1.000)
+PASS 撤销后直线恢复 5.000 m：选中对象 |  | ID | cv-1 | 类型 | 直线 | 名称 | — | 可见 | 是 | 起点 | (0.000, 0.000, 0.000) m | 终点 | (3.000, 4.000, 0.000) m | 长度 | 5.000 m
+PASS 删除保护前选中 pt-1：pt-1
+PASS 删除被引用点零写入：7
+PASS 删除被引用点提示引用者：几何对象 pt-1 仍被 3 个对象引用，不能删除；请先删除引用它的对象，或使用级联删除（引用者：cv-1 直线、cv-2 多段线、sf-1 矩形面）
+截图 p169-04-delete-guard.png
+PASS 独立点删除成功：pt-5
+PASS 保存文件为 bio-arch JSON："bio-arch"
+PASS 保存对象数正确：7
+PASS 新建后计数器归零
+PASS 打开后 id 稳定：["pt-1","pt-2","pt-3","pt-4","cv-1","cv-2","sf-1"]
+PASS 打开后计数器恢复：{"point":5,"curve":2,"surface":1}
+PASS 打开后历史清空
+截图 p169-05-reopened.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error（允许启动时 struct 端点的预期 503）：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p169-arch-workspace；配置 /tmp/p169-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5229
+求解结果目录: /tmp/p169-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
