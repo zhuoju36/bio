@@ -77,6 +77,7 @@ function mount() {
 function prepare() {
   installInfoNotice(null)
   store.setDisplayMode('wire')
+  store.setSurfaceDisplayMode('wire')
   store.setShowGrid(true)
   store.setShowUndeformed(false)
   store.setShowLoads(false)
@@ -103,12 +104,16 @@ const TOGGLE_INDEX = Object.freeze({
   gravity: 5,
 })
 
-/** 下拉顺序与 settings.js 的 render 顺序一致：显示模式 / 鼠标 / 着色方式 / 结果视图。 */
+/**
+ * 下拉顺序与 settings.js 的 render 顺序一致：
+ * 显示模式 / 面显示 / 鼠标 / 着色方式 / 结果视图。
+ */
 const SELECT_INDEX = Object.freeze({
   displayMode: 0,
-  pointerProfile: 1,
-  colorMode: 2,
-  resultView: 3,
+  surfaceMode: 1,
+  pointerProfile: 2,
+  colorMode: 3,
+  resultView: 4,
 })
 
 test('显示开关：勾选/取消都回执一句（名词取词条，不是硬编码英文）', () => {
@@ -195,6 +200,46 @@ test('显示模式：设置下拉切换后回执"已切换到实体显示"并写
     mode.choose('wire')
     assert.equal(store.displayMode, 'wire')
     assert.equal(shown[1], '已切换到点线显示')
+  } finally {
+    view.dispose()
+    installInfoNotice(null)
+  }
+})
+
+test('面显示：设置下拉三态切换回执、写回 store；非法值不播报、外部变更同步 select', () => {
+  prepare()
+  const shown = capture()
+  const view = mount()
+  try {
+    const surface = view.selects[SELECT_INDEX.surfaceMode]
+    assert.equal(surface.element.value, 'wire', '默认线框（与 Ribbon 一致）')
+    assert.deepEqual(
+      surface.element.options.map((option) => option.value),
+      ['wire', 'filled', 'hidden'],
+      '三态顺序：线框 / 填充 / 隐藏',
+    )
+
+    surface.choose('filled')
+    assert.equal(store.surfaceDisplayMode, 'filled')
+    assert.equal(store.displayMode, 'wire', '面模式不碰框架模式')
+    assert.deepEqual(shown, [
+      t('struct.view.surfaceMode.toast', { mode: t('struct.surface.filled') }),
+    ])
+
+    surface.choose('solid') // 不是面模式：必须被 store 白名单挡住
+    assert.equal(store.surfaceDisplayMode, 'filled')
+    assert.equal(shown.length, 1, '没有真的切换就不回执')
+
+    surface.choose('hidden')
+    assert.equal(store.surfaceDisplayMode, 'hidden')
+    assert.equal(
+      shown[1],
+      t('struct.view.surfaceMode.toast', { mode: t('struct.surface.hidden') }),
+    )
+
+    // 视图页命令 / 旧偏好加载等外部入口改状态后，设置下拉跟着同步。
+    store.setSurfaceDisplayMode('wire')
+    assert.equal(surface.element.value, 'wire')
   } finally {
     view.dispose()
     installInfoNotice(null)

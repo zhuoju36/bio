@@ -33,6 +33,7 @@ import {
 import { createDefaultDisplayPersistence } from './persist.js'
 import { isColorMode } from './model-color.js'
 import { isPointerProfile } from './pointer-profile.js'
+import { isSurfaceDisplayMode } from './surface-display.js'
 import { normalizeMemberIds, pruneHiddenMembers, sameMemberIds } from './visibility.js'
 import { t } from './i18n.js'
 
@@ -321,6 +322,15 @@ export const store = {
    * `solid` 保留原来的实体盒 + 板棱柱画法，属于可选项。
    */
   displayMode: storedDisplay.displayMode,
+  /**
+   * 面的独立显示模式（P157）：`'wire'` 线框（默认）/ `'filled'` 填充 /
+   * `'hidden'` 隐藏。
+   *
+   * 与上面的 `displayMode`（框架/节点的点线⇄实体）**互不影响**：用户要
+   * "实体框架 + 面只画轮廓"或"点线框架 + 面填充"都是合法组合。默认 `wire`
+   * 与 P157 之前的面外观一致。
+   */
+  surfaceDisplayMode: storedDisplay.surfaceDisplayMode,
   /** 荷载箭头（集中力/线荷载/面荷载）总开关；默认关（用户裁决）。 */
   showLoads: storedDisplay.showLoads,
   /** 信息标签（集中力数值等 Sprite）开关；默认关（用户裁决）。 */
@@ -1064,6 +1074,20 @@ export const store = {
     this.setDisplayMode(this.displayMode === 'wire' ? 'solid' : 'wire')
   },
 
+  /**
+   * 切面的显示模式（线框 / 填充 / 隐藏）。非法值直接忽略，同一值不 emit。
+   *
+   * 与 `setDisplayMode` 同一条纪律：切换面模式**不重建框架、不求解**，
+   * 只重画面层（视口按 `surfaceModeChanged` 走仅面的重建路径）。
+   */
+  setSurfaceDisplayMode(mode) {
+    if (!isSurfaceDisplayMode(mode)) return
+    if (this.surfaceDisplayMode === mode) return
+    this.surfaceDisplayMode = mode
+    this.persistDisplay()
+    this.emit()
+  },
+
   setShowLoads(value) {
     this.showLoads = Boolean(value)
     this.persistDisplay()
@@ -1136,6 +1160,7 @@ export const store = {
   persistDisplay() {
     displayPersistence.save({
       displayMode: this.displayMode,
+      surfaceDisplayMode: this.surfaceDisplayMode,
       showLoads: this.showLoads,
       showGravity: this.showGravity,
       showLabels: this.showLabels,
