@@ -1,0 +1,530 @@
+/**
+ * `bio-3dm` 的集成测试：全部跑**真实 rhino3dm wasm**（没有内存替身）。
+ *
+ * 覆盖决策点而不是行数：
+ *  - 图层树（父/子、颜色、可见、锁定）与单位换算；
+ *  - 点/线/圆/椭圆/弧/折线/样条/网格的导入导出；
+ *  - 往返后对象数/关键坐标/层数稳定（点引用复用）；
+ *  - 无图层、空文档、坏字节、不支持类型（必须告警，不能静默）。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  decodeMeshDef,
+  emptyArchDocument,
+  encodeMesh,
+  findGeoObject,
+  hasGeoErrors,
+  meshVolume,
+  resolvePoint,
+  validateArchDocument,
+} from '@zhuoju36/bio-geo'
+import type { ArchDocument, GeoCounters, GeoObjectDef } from '@zhuoju36/bio-geo'
+import type { File3dm, Layer, NurbsCurve, ObjectAttributes } from 'rhino3dm'
+
+import { Bio3dmError, export3dm, import3dm } from './index.ts'
+import { rhino } from './rhino.ts'
+
+/** 有理二次圆/椭圆的中间权重。 */
+const CONIC_WEIGHT = Math.SQRT1_2
+const HALF_PI = Math.PI / 2
+
+type GeoObjectOfKind<K extends GeoObjectDef['kind']> = Extract<GeoObjectDef, { kind: K }>
+
+function requireDefined<T>(value: T | undefined, label: string): T {
+  assert.ok(value !== undefined, `${label} 应该存在`)
+  return value
+}
+
+/** 取指定 kind 的对象；不存在时让测试失败并给出类型名。 */
+function requireKind<K extends GeoObjectDef['kind']>(
+  document: ArchDocument,
+  kind: K,
+): GeoObjectOfKind<K> {
+  const found = document.objects.find(
+    (object): object is GeoObjectOfKind<K> => object.kind === kind,
+  )
+  assert.ok(found !== undefined, `文档里应存在 ${kind} 对象`)
+  return found
+}
+
+function assertValidDocument(document: ArchDocument): void {
+  const issues = validateArchDocument(document)
+  assert.equal(hasGeoErrors(issues), false, `导入/导出的文档必须合法：${JSON.stringify(issues)}`)
+}
+
+function makeFile(unit: 'Meters' | 'Millimeters' = 'Meters'): File3dm {
+  const file = new rhino.File3dm()
+  file.settings().modelUnitSystem =
+    unit === 'Meters' ? rhino.UnitSystem.Meters : rhino.UnitSystem.Millimeters
+  return file
+}
+
+/** 加一层，返回它在 layer table 里的索引。 */
+function addLayer(
+  file: File3dm,
+  name: string,
+  options: {
+    color?: { r: number; g: number; b: number }
+    parentIndex?: number
+    visible?: boolean
+    locked?: boolean
+  } = {},
+): number {
+  const layer: Layer = new rhino.Layer()
+  layer.name = name
+  if (options.color !== undefined) layer.color = { ...options.color, a: 255 }
+  if (options.parentIndex !== undefined) {
+    layer.parentLayerId = file.layers().get(options.parentIndex).id
+  }
+  if (options.visible !== undefined) layer.visible = options.visible
+  if (options.locked !== undefined) layer.locked = options.locked
+  return file.layers().add(layer)
+}
+
+function attributes(layerIndex: number): ObjectAttributes {
+  const objectAttributes = new rhino.ObjectAttributes()
+  objectAttributes.layerIndex = layerIndex
+  return objectAttributes
+}
+
+/**
+ * 用标准 OpenNURBS 形式（9 个有理二次控制点、权重 1/√2、节点 0..2π）构造
+ * 整圆/整椭圆。测试里**独立写一遍**而不是复用 `buildConicNurbs`，这样导入
+ * 解析器验的是“能否读懂标准 3dm 曲线”，不是“能否读懂自己写出的对象”。
+ */
+function conicCurve(
+  center: readonly [number, number, number],
+  majorAxis: readonly [number, number, number],
+  minorAxis: readonly [number, number, number],
+  majorRadius: number,
+  minorRadius: number,
+): NurbsCurve {
+  const [cx, cy, cz] = center
+  const point = (
+    majorSign: number,
+    minorSign: number,
+    weight: number,
+  ): [number, number, number, number] => [
+    cx + majorAxis[0] * majorRadius * majorSign + minorAxis[0] * minorRadius * minorSign,
+    cy + majorAxis[1] * majorRadius * majorSign + minorAxis[1] * minorRadius * minorSign,
+    cz + majorAxis[2] * majorRadius * majorSign + minorAxis[2] * minorRadius * minorSign,
+    weight,
+  ]
+  const controlPoints: [number, number, number, number][] = [
+    point(1, 0, 1),
+    point(1, 1, CONIC_WEIGHT),
+    point(0, 1, 1),
+    point(-1, 1, CONIC_WEIGHT),
+    point(-1, 0, 1),
+    point(-1, -1, CONIC_WEIGHT),
+    point(0, -1, 1),
+    point(1, -1, CONIC_WEIGHT),
+    point(1, 0, 1),
+  ]
+  const curve = new rhino.NurbsCurve(3, true, 3, 9)
+  const points = curve.points()
+  controlPoints.forEach((controlPoint, index) => {
+    points.set(index, controlPoint)
+  })
+  const knots = curve.knots()
+  const knotValues = [
+    0,
+    0,
+    HALF_PI,
+    HALF_PI,
+    Math.PI,
+    Math.PI,
+    3 * HALF_PI,
+    3 * HALF_PI,
+    2 * Math.PI,
+    2 * Math.PI,
+  ]
+  knotValues.forEach((knot, index) => {
+    knots.set(index, knot)
+  })
+  return curve
+}
+
+/** 世界 XY 平面的整圆/整椭圆（测试里不需要重复算一般平面的正交基）。 */
+function xyConic(
+  center: readonly [number, number, number],
+  majorRadius: number,
+  minorRadius: number,
+  rotation = 0,
+): NurbsCurve {
+  const cos = Math.cos(rotation)
+  const sin = Math.sin(rotation)
+  return conicCurve(center, [cos, sin, 0], [-sin, cos, 0], majorRadius, minorRadius)
+}
+
+function documentWith(
+  objects: readonly GeoObjectDef[],
+  counters: Partial<GeoCounters> = {},
+): ArchDocument {
+  const base = emptyArchDocument()
+  return { ...base, objects, counters: { ...base.counters, ...counters } }
+}
+
+/**
+ * 主夹具：2 层（父子）+ 点 + 线 + 圆 + 椭圆。
+ *
+ * 线挂子层，点/圆/椭圆挂父层；线带对象颜色与锁定，用来验证 style 的导入。
+ */
+function buildMainFixture(): File3dm {
+  const file = makeFile('Meters')
+  addLayer(file, '结构', { color: { r: 255, g: 128, b: 0 } })
+  addLayer(file, '梁', { parentIndex: 0, visible: false, locked: true })
+
+  file.objects().addPoint([1, 2, 3], attributes(0))
+
+  const lineAttributes = attributes(1)
+  lineAttributes.colorSource = rhino.ObjectColorSource.ColorFromObject
+  lineAttributes.objectColor = { r: 10, g: 20, b: 30, a: 255 }
+  lineAttributes.mode = rhino.ObjectMode.Locked
+  file.objects().addCurve(new rhino.LineCurve([0, 0, 0], [1, 0, 0]), lineAttributes)
+
+  file.objects().addCurve(xyConic([0, 0, 0], 5, 5), attributes(0))
+  file.objects().addCurve(xyConic([1, 2, 0], 3, 2), attributes(0))
+  return file
+}
+
+test('import3dm：图层树/颜色/可见/锁定、单位与对象类型', () => {
+  const result = import3dm(buildMainFixture().toByteArray())
+  const document = result.document
+  assertValidDocument(document)
+
+  // 文档版本/单位
+  assert.equal(document.version, 2)
+  assert.equal(document.units, 'm')
+  assert.equal(document.currentLayerId, 'ly-1')
+
+  // 图层：父子关系 + 属性
+  assert.equal(document.layers.length, 2)
+  const parent = requireDefined(document.layers[0], '父图层')
+  const child = requireDefined(document.layers[1], '子图层')
+  assert.equal(parent.id, 'ly-1')
+  assert.equal(parent.name, '结构')
+  assert.equal(parent.color, '#FF8000')
+  assert.equal(parent.visible, true)
+  assert.equal(parent.locked, false)
+  assert.equal(parent.order, 0)
+  assert.equal(parent.parentId, undefined)
+  assert.equal(child.id, 'ly-2')
+  assert.equal(child.name, '梁')
+  assert.equal(child.parentId, 'ly-1')
+  assert.equal(child.visible, false)
+  assert.equal(child.locked, true)
+
+  // 对象计数：5 点（1 独立 + 线 2 + 圆 1 + 椭圆 1）、3 条曲线
+  assert.equal(document.counters.point, 5)
+  assert.equal(document.counters.curve, 3)
+  assert.equal(document.counters.layer, 2)
+  assert.equal(document.objects.filter((object) => object.kind === 'point').length, 5)
+  assert.equal(document.objects.filter((object) => object.kind !== 'point').length, 3)
+
+  // 点坐标
+  const standalonePoint = requireDefined(
+    document.objects.find((object) => object.kind === 'point' && object.point[0] === 1),
+    '独立点',
+  )
+  assert.deepEqual(standalonePoint.kind === 'point' ? standalonePoint.point : undefined, [1, 2, 3])
+
+  // 圆：半径/圆心/法向
+  const circle = requireKind(document, 'circle')
+  assert.equal(circle.radius, 5)
+  assert.deepEqual(resolvePoint(document, circle.center), [0, 0, 0])
+  assert.deepEqual(circle.normal, [0, 0, 1])
+  assert.equal(circle.layerId, 'ly-1')
+
+  // 椭圆：长/短半轴、法向、rotation
+  const ellipse = requireKind(document, 'ellipse')
+  assert.equal(ellipse.majorRadius, 3)
+  assert.equal(ellipse.minorRadius, 2)
+  assert.deepEqual(resolvePoint(document, ellipse.center), [1, 2, 0])
+  assert.deepEqual(ellipse.normal, [0, 0, 1])
+  assert.ok(Math.abs(ellipse.rotation) < 1e-9, '椭圆的 rotation 应为 0')
+
+  // 线：端点坐标 + style（颜色/锁定）
+  const line = requireKind(document, 'line')
+  assert.equal(line.layerId, 'ly-2')
+  assert.deepEqual(resolvePoint(document, line.start), [0, 0, 0])
+  assert.deepEqual(resolvePoint(document, line.end), [1, 0, 0])
+  assert.equal(line.style?.color, '#0A141E')
+  assert.equal(line.style?.locked, true)
+
+  // 没有可预料的告警（几何都能识别）
+  assert.deepEqual(result.warnings, [])
+  assert.equal(document.objects.length, 8)
+})
+
+test('export3dm(import3dm(x)) 再导入：层数/对象数/关键坐标/单位一致', () => {
+  const first = import3dm(buildMainFixture().toByteArray())
+  const exported = export3dm(first.document)
+  assert.ok(exported.bytes instanceof Uint8Array)
+  assert.ok(exported.bytes.byteLength > 0)
+  assert.deepEqual(exported.warnings, [])
+
+  const second = import3dm(exported.bytes)
+  assertValidDocument(second.document)
+
+  // 图层完全一致（id/名称/颜色/可见/锁定/父引用/顺序）
+  assert.deepEqual(second.document.layers, first.document.layers)
+  assert.equal(second.document.layers.length, 2)
+  assert.equal(second.document.units, 'm')
+
+  // 对象数稳定（点引用复用，不因每条曲线重新造点而膨胀）
+  assert.equal(second.document.objects.length, first.document.objects.length)
+  assert.deepEqual(
+    second.document.objects.map((object) => object.kind).sort(),
+    first.document.objects.map((object) => object.kind).sort(),
+  )
+
+  // 关键坐标：独立点仍在
+  const point = second.document.objects.find(
+    (object) => object.kind === 'point' && object.point[0] === 1 && object.point[1] === 2,
+  )
+  assert.deepEqual(point?.kind === 'point' ? point.point : undefined, [1, 2, 3])
+
+  // 圆/椭圆参数不丢
+  const circle = requireKind(second.document, 'circle')
+  assert.equal(circle.radius, 5)
+  assert.deepEqual(resolvePoint(second.document, circle.center), [0, 0, 0])
+  const ellipse = requireKind(second.document, 'ellipse')
+  assert.equal(ellipse.majorRadius, 3)
+  assert.equal(ellipse.minorRadius, 2)
+  assert.deepEqual(ellipse.normal, [0, 0, 1])
+
+  // 第三次导入也稳定（防止“只往返一次才对”）
+  const third = import3dm(export3dm(second.document).bytes)
+  assert.equal(third.document.objects.length, first.document.objects.length)
+})
+
+test('无图层/空文档：补默认图层；导出的空文档可再导入', () => {
+  const emptyFile = makeFile('Meters')
+  const importedEmpty = import3dm(emptyFile.toByteArray())
+  assertValidDocument(importedEmpty.document)
+  assert.equal(importedEmpty.document.layers.length, 1)
+  // Rhino 保存“没有图层”的文件时会落一个名为 Default 的图层；导入如实保留它。
+  // “图层表为 0 行时补默认图层”只有第三方写出空表才会触发，是防御分支。
+  const defaultLayer = requireDefined(importedEmpty.document.layers[0], '默认图层')
+  assert.equal(defaultLayer.name, 'Default')
+  assert.equal(defaultLayer.visible, true)
+  assert.equal(defaultLayer.locked, false)
+  assert.equal(importedEmpty.document.objects.length, 0)
+  assert.equal(importedEmpty.document.units, 'm')
+
+  const exportedEmpty = export3dm(emptyArchDocument())
+  assert.deepEqual(exportedEmpty.warnings, [])
+  const reimported = import3dm(exportedEmpty.bytes)
+  assert.equal(reimported.document.layers.length, 1)
+  assert.equal(reimported.document.layers[0]?.name, '默认图层')
+  assert.equal(reimported.document.objects.length, 0)
+  assert.deepEqual(reimported.warnings, [])
+})
+
+test('坏字节抛 bio-3dm-invalid，不静默返回空文档', () => {
+  assert.throws(
+    () => import3dm(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])),
+    (error: unknown) =>
+      error instanceof Bio3dmError &&
+      error.code === 'bio-3dm-invalid' &&
+      error.message.includes('3dm'),
+  )
+  assert.throws(
+    () => import3dm(new Uint8Array(0)),
+    (error: unknown) => error instanceof Bio3dmError && error.code === 'bio-3dm-invalid',
+  )
+  assert.throws(
+    () => import3dm(new TextEncoder().encode('this is not a 3dm file')),
+    (error: unknown) => error instanceof Bio3dmError && error.code === 'bio-3dm-invalid',
+  )
+})
+
+test('mesh：单位立方体（12 三角）往返后仍是 8 顶点/12 面、体积 1', () => {
+  const positions = new Float32Array([
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+    0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+  ])
+  const indices = new Uint32Array([
+    0, 2, 1, 0, 3, 2,
+    4, 5, 6, 4, 6, 7,
+    0, 1, 5, 0, 5, 4,
+    1, 2, 6, 1, 6, 5,
+    2, 3, 7, 2, 7, 6,
+    3, 0, 4, 3, 4, 7,
+  ])
+  const encoded = encodeMesh(positions, indices)
+  const document = documentWith(
+    [{ kind: 'mesh', id: 'ms-1', layerId: 'ly-1', ...encoded }],
+    { mesh: 1 },
+  )
+
+  const exported = export3dm(document)
+  assert.deepEqual(exported.warnings, [])
+  const imported = import3dm(exported.bytes)
+  assertValidDocument(imported.document)
+  const mesh = requireKind(imported.document, 'mesh')
+  assert.equal(mesh.kind, 'mesh')
+  assert.equal(mesh.vertexCount, 8)
+  assert.equal(mesh.triangleCount, 12)
+  assert.ok(Math.abs(meshVolume(mesh) - 1) < 1e-6, '单位立方体体积应为 1')
+  const decoded = decodeMeshDef(mesh)
+  assert.equal(decoded.positions.length, 24)
+  assert.equal(decoded.indices.length, 36)
+  const corners = new Set<string>()
+  for (let index = 0; index < decoded.positions.length; index += 3) {
+    corners.add(
+      `${decoded.positions[index]},${decoded.positions[index + 1]},${decoded.positions[index + 2]}`,
+    )
+  }
+  assert.equal(corners.size, 8)
+  assert.ok(corners.has('0,0,0'))
+  assert.ok(corners.has('1,1,1'))
+})
+
+test('单位换算：mm 的 3dm 导入为米并告警；导出再导入不重复换算', () => {
+  const file = makeFile('Millimeters')
+  file.objects().addPoint([1000, 0, 0], attributes(0))
+  file.objects().addCurve(new rhino.LineCurve([0, 0, 0], [0, 2000, 0]), attributes(0))
+
+  const imported = import3dm(file.toByteArray())
+  assertValidDocument(imported.document)
+  assert.equal(imported.document.units, 'm')
+  assert.ok(
+    imported.warnings.some((warning) => warning.includes('mm') && warning.includes('换算')),
+    `应告警 mm → m 换算，实际：${imported.warnings.join(' / ')}`,
+  )
+  const point = requireKind(imported.document, 'point')
+  assert.deepEqual(point.point, [1, 0, 0])
+  const line = requireKind(imported.document, 'line')
+  assert.deepEqual(resolvePoint(imported.document, line.end), [0, 2, 0])
+
+  // 文档已是米；再导出/导入不应再出现单位换算告警
+  const roundTripped = import3dm(export3dm(imported.document).bytes)
+  assert.equal(roundTripped.document.units, 'm')
+  assert.equal(
+    roundTripped.warnings.some((warning) => warning.includes('换算')),
+    false,
+  )
+})
+
+test('闭合折线/弧/样条/倾斜平面的圆与旋转椭圆都能往返', () => {
+  const document = documentWith(
+    [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [2, 0, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 2, 0] },
+      { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 2, 0] },
+      {
+        kind: 'polyline',
+        id: 'cv-1',
+        layerId: 'ly-1',
+        points: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        closed: true,
+      },
+      { kind: 'circle', id: 'cv-2', layerId: 'ly-1', center: 'pt-1', normal: [0, 1, 0], radius: 2 },
+      {
+        kind: 'ellipse',
+        id: 'cv-3',
+        layerId: 'ly-1',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 3,
+        minorRadius: 1,
+        rotation: Math.PI / 4,
+      },
+      { kind: 'arc', id: 'cv-4', layerId: 'ly-1', start: 'pt-1', through: 'pt-3', end: 'pt-2' },
+      {
+        kind: 'spline',
+        id: 'cv-5',
+        layerId: 'ly-1',
+        fitPoints: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        closed: true,
+      },
+    ],
+    { point: 4, curve: 5 },
+  )
+
+  const exported = export3dm(document)
+  assert.ok(
+    exported.warnings.some((warning) => warning.includes('样条') && warning.includes('控制点')),
+    '样条以控制点写入必须告警',
+  )
+  const imported = import3dm(exported.bytes)
+  assertValidDocument(imported.document)
+
+  const polyline = requireKind(imported.document, 'polyline')
+  assert.equal(polyline.closed, true)
+  assert.equal(polyline.points.length, 4)
+
+  const arc = requireKind(imported.document, 'arc')
+  assert.deepEqual(resolvePoint(imported.document, arc.start), [0, 0, 0])
+  assert.deepEqual(resolvePoint(imported.document, arc.end), [2, 0, 0])
+
+  const circle = requireKind(imported.document, 'circle')
+  assert.equal(circle.radius, 2)
+  assert.ok(Math.abs(circle.normal[0]) < 1e-9, '倾斜圆的法向 x 分量应为 0')
+  assert.ok(
+    Math.abs(Math.abs(circle.normal[1]) - 1) < 1e-9,
+    '倾斜圆的法向应指向 ±Y',
+  )
+
+  const ellipse = requireKind(imported.document, 'ellipse')
+  assert.equal(ellipse.majorRadius, 3)
+  assert.equal(ellipse.minorRadius, 1)
+  assert.ok(
+    Math.abs(ellipse.rotation - Math.PI / 4) < 1e-9,
+    `旋转角应保持 π/4，实际 ${ellipse.rotation}`,
+  )
+
+  const spline = requireKind(imported.document, 'spline')
+  assert.equal(spline.closed, true)
+  assert.equal(spline.fitPoints.length, 4)
+
+  assert.equal(imported.document.objects.length, document.objects.length)
+})
+
+test('不支持的类型：导入/导出都告警且不伪造对象', () => {
+  // 导出：trimmed-curve 不在 M6 覆盖范围内
+  const document = documentWith(
+    [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
+      { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
+    ],
+    { point: 1, curve: 2 },
+  )
+  const exported = export3dm(document)
+  assert.ok(
+    exported.warnings.some(
+      (warning) => warning.includes('trimmed-curve') && warning.includes('不支持'),
+    ),
+    `导出应告警 trimmed-curve，实际：${exported.warnings.join(' / ')}`,
+  )
+  const imported = import3dm(exported.bytes)
+  assert.equal(imported.document.objects.length, 2)
+  assert.equal(
+    imported.document.objects.some((object) => object.kind === 'trimmed-curve'),
+    false,
+  )
+
+  // 导入：PointCloud 不是 ArchDocument 的几何类型
+  const file = makeFile('Meters')
+  file.objects().addPointCloud(new rhino.PointCloud(), attributes(0))
+  const importedPointCloud = import3dm(file.toByteArray())
+  assert.equal(importedPointCloud.document.objects.length, 0)
+  assert.ok(
+    importedPointCloud.warnings.some((warning) => warning.includes('PointCloud')),
+    `导入应告警 PointCloud，实际：${importedPointCloud.warnings.join(' / ')}`,
+  )
+})
+
+test('findGeoObject 能按 id 取回导入对象（公开查询面可用）', () => {
+  const imported = import3dm(buildMainFixture().toByteArray())
+  const line = requireKind(imported.document, 'line')
+  const found = findGeoObject(imported.document, line.id)
+  assert.equal(found?.kind, 'line')
+})
