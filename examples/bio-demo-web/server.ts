@@ -33,6 +33,7 @@ import {
   patternRequest,
 } from '@zhuoju36/bio-plugin-struct-workbench'
 import { runTool } from '@zhuoju36/bio-core'
+import type { BioProfile } from '@zhuoju36/bio-core'
 import { createFileStore } from '@zhuoju36/bio-settings'
 import { createHost } from '@zhuoju36/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
@@ -84,6 +85,22 @@ import {
   resolveStartupProfile,
 } from './src/profile-switch.ts'
 import type { ProfileCapabilities, ProfileEnvironment } from './src/profile-switch.ts'
+import { PROFILES } from './src/profiles.ts'
+import {
+  EMPTY_PLUGIN_OVERRIDES,
+  PLUGIN_OVERRIDES_FILE,
+  applyOverrides,
+  cascadeDisable,
+  disabledIdsForProfile,
+  enableConflicts,
+  normalizeOverrides,
+  pluginList,
+  profilePluginIds,
+  readPluginOverrides,
+  setDisabled,
+  writePluginOverrides,
+} from './src/plugin-overrides.ts'
+import type { PluginOverrides } from './src/plugin-overrides.ts'
 import {
   DRAFT_MODULE_ENV,
   adoptDraftModulePath,
@@ -426,12 +443,52 @@ try {
 }
 const profile = startup.profile
 
+// ── 插件开关（设置页「插件管理」）─────────────────────────────
+//
+// 开关是**实例数据**：`DATA_DIR/plugin-overrides.json` 按 profile id 记禁用
+// 集合。启动时读一次、规范化一次；之后每次成功切换/重建后写回。
+//
+// 为什么启动就要过滤：`preflightDraftModule` 按"实际要装的插件"判断是否需要
+// CAD。用户可以在 cad-only 里关掉 CAD——此时再拿基础 profile 做预检会要求
+// 一个根本不会被装配的内核，服务就白起不来。
+const pluginOverrideWarnings: string[] = []
+/** 当前生效的插件开关（内存镜像；成功写入磁盘后才替换）。 */
+let pluginOverrides: PluginOverrides = EMPTY_PLUGIN_OVERRIDES
+{
+  const warnPluginOverride = (message: string): void => {
+    pluginOverrideWarnings.push(message)
+    console.warn(`[bio-demo] ${message}`)
+  }
+  const loaded = readPluginOverrides(DATA_DIR, { warn: warnPluginOverride })
+  const normalized = normalizeOverrides(loaded, PROFILES)
+  for (const message of normalized.warnings) warnPluginOverride(message)
+  pluginOverrides = normalized.overrides
+  const disabled = disabledIdsForProfile(pluginOverrides, profile.id)
+  if (disabled.length > 0 || pluginOverrideWarnings.length > 0) {
+    console.log(
+      `[bio-demo] 插件开关：profile ${profile.id} 禁用 ${disabled.length} 个` +
+        `（${disabled.join(', ') || '无'}）；文件 ${join(DATA_DIR, PLUGIN_OVERRIDES_FILE)}`,
+    )
+  }
+}
+/**
+ * 启动实际装配的 profile：基础 profile 过滤掉用户关掉的插件。
+ *
+ * 后续所有"从命名组合取 profile"的地方（切专业 / 开关）都必须从 `PROFILES`
+ * 里的**基础**对象重新过滤，不能在已过滤的 profile 上再删/加——被删掉的
+ * manifest 拿不回来。
+ */
+const startupProfile = applyOverrides(
+  profile,
+  disabledIdsForProfile(pluginOverrides, profile.id),
+).profile
+
 // ── 启动预检：当前 profile 需要 CAD 吗？ ─────────────────────
 //
 // 必须在 createHost/apply 之前：否则 struct 启动看似正常，切 cad-only 才在
 // dispose 之后暴露「插件构造失败（fiber 未进入 ACTIVE）」。失败只打印**一次**
 // 完整诊断（缺什么、为什么这个 profile 需要、怎么补）并以非 0 退出。
-const startupDraft = preflightDraftModule({ profile, phase: 'startup' })
+const startupDraft = preflightDraftModule({ profile: startupProfile, phase: 'startup' })
 if (!startupDraft.ok) {
   console.error(`[bio-demo] 启动预检失败：${startupDraft.message}`)
   process.exit(1)
@@ -441,7 +498,7 @@ if (!startupDraft.ok) {
 adoptDraftModulePath(startupDraft)
 if (startupDraft.required) {
   console.log(
-    `[bio-demo] DRAFT 预检通过：profile ${profile.id} 需要 CAD，` +
+    `[bio-demo] DRAFT 预检通过：profile ${startupProfile.id} 需要 CAD，` +
       `内核 ${startupDraft.path}（来源 ${startupDraft.source}）`,
   )
 }
@@ -453,7 +510,7 @@ await host.start()
 installLoader(host, { root: HERE })
 await new Promise((resolve) => setTimeout(resolve, 50))
 const runtime = createProfileRuntime(host, { root: HERE })
-const bootReport = await runtime.apply(profile)
+const bootReport = await runtime.apply(startupProfile)
 
 const settings = createSettingsFromRuntime(runtime, createFileStore(DATA_DIR))
 
@@ -638,6 +695,11 @@ const switchController = new ProfileSwitchController({
     benchGeometryCache.clear()
   },
   onChange: (environment) => applyEnvironment(environment),
+  // 目标 profile 也要套用**它自己的**插件开关：从 cad-only 切回 struct 时，
+  // struct 上次关掉的插件不能因为换了一次专业就复活。永远从 `PROFILES` 里的
+  // 基础对象过滤，不能在已经过滤过的 active.profile 上再删/加。
+  resolveProfile: (base) =>
+    applyOverrides(base, disabledIdsForProfile(pluginOverrides, base.id)).profile,
   // 切换前预检：目标 profile 需要 CAD 时先校验 DRAFT_MODULE，失败直接 4xx。
   // 这里**在 dispose 之前**返回，控制器的状态机不会 publish null；成功时把
   // 解析到的路径写回 DRAFT_MODULE（别名场景），再交给 apply。
@@ -654,7 +716,53 @@ const switchController = new ProfileSwitchController({
 
 // 首次装配：把启动 profile 的完整环境发布给路由（与切换成功走同一条路径，
 // 避免"启动时一套变量、切换后另一套"的双轨状态）。
-switchController.initialize(profile, bootReport)
+switchController.initialize(startupProfile, bootReport)
+
+/* ────────────────── 插件管理（P154）辅助函数 ────────────────── */
+
+/**
+ * 当前激活环境对应的**基础 profile**（`PROFILES` 里的原始命名组合）。
+ *
+ * 不能从 `switchController.active.active.profile` 取：那已经是过滤后的版本，
+ * 被禁用的 manifest 不在里面——启用时拿不到它，只能从基础清单里改禁用集合。
+ */
+function activeBaseProfile(): BioProfile | undefined {
+  const id = switchController.active?.active.profile.id
+  if (id === undefined) return undefined
+  return PROFILES.find((candidate) => candidate.id === id)
+}
+
+/** 清单里的显示名（未知 id 原样返回；只用于错误/确认文案）。 */
+function pluginName(base: BioProfile, id: string): string {
+  for (const layer of base.layers) {
+    for (const manifest of layer.manifests) {
+      if (manifest.id === id) return manifest.name ?? id
+    }
+  }
+  return id
+}
+
+/**
+ * `GET /api/plugins` 与 toggle 成功响应共用的快照。
+ *
+ * `plugins` 是**基础 profile 的完整清单**（含禁用项），`disabled` 是当前
+ * 实际生效的禁用集合，`warnings` 是读文件/规范化阶段的告警（例如旧文件里
+ * 有未知 id）。三者都来自服务端，客户端不自行推导开关状态。
+ */
+function pluginManagerPayload(base: BioProfile, environment: ProfileEnvironment) {
+  const disabled = disabledIdsForProfile(pluginOverrides, base.id)
+  return {
+    ok: true as const,
+    profile: {
+      id: base.id,
+      name: base.name,
+      ...(base.description === undefined ? {} : { description: base.description }),
+    },
+    plugins: pluginList(base, disabled, environment.active.bootReport),
+    disabled,
+    warnings: [...pluginOverrideWarnings],
+  }
+}
 
 /** 进程退出时解除事件订阅（对长时间运行的演示进程是整洁，对测试是防泄漏）。 */
 function shutdown(): void {
@@ -1347,6 +1455,271 @@ async function handleRequest(
     }
 
     // ── API ──────────────────────────────────────────────────
+
+    /* ────────────────── 插件管理（P154） ────────────────── */
+
+    /*
+     * 插件开关 = **当前 profile 的实例数据**，不是"安装/卸载插件"：
+     *  - 只能启用/禁用 `profiles.ts` 里已有的条目；
+     *  - 变更立即 dispose/apply 当前 profile 的过滤版本，成功响应 `reload:true`，
+     *    由客户端整页重载（与切换专业同一条"整页重载丢弃旧界面"的保证）；
+     *  - 禁用集合按 profile id 持久化到 `DATA_DIR/plugin-overrides.json`。
+     *
+     * 两个端点都在通用 503 兜底**之后**：切换/重建期间 active=null，连
+     * 插件表都不该被读到（旧能力可能正在销毁）。
+     */
+
+    if (url.pathname === '/api/plugins') {
+      if (request.method !== 'GET') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message: '/api/plugins 只接受 GET；启用/禁用用 POST /api/plugins/toggle。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const environment = switchController.active
+      if (environment === null) {
+        json(response, 503, {
+          error: {
+            code: 'profile-unavailable',
+            message: '当前没有可用的 profile；插件清单不可用，请重启演示服务。',
+          },
+        })
+        return
+      }
+      const base = activeBaseProfile()
+      if (base === undefined) {
+        json(response, 500, {
+          error: {
+            code: 'plugin-profile-unknown',
+            message: `当前激活 profile（${environment.active.profile.id}）不在内置清单里，无法列出插件。`,
+          },
+        })
+        return
+      }
+      json(response, 200, pluginManagerPayload(base, environment))
+      return
+    }
+
+    if (url.pathname === '/api/plugins/toggle') {
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: {
+            code: 'method-not-allowed',
+            message:
+              '/api/plugins/toggle 只接受 POST（请求体 {"id":"…","enabled":true,"confirm":true}）。',
+            field: 'method',
+          },
+        })
+        return
+      }
+      const environment = switchController.active
+      if (environment === null) {
+        json(response, 503, {
+          error: {
+            code: 'profile-unavailable',
+            message: '当前没有可用的 profile；插件开关不可用，请重启演示服务。',
+          },
+        })
+        return
+      }
+      const base = activeBaseProfile()
+      if (base === undefined) {
+        json(response, 500, {
+          error: {
+            code: 'plugin-profile-unknown',
+            message: `当前激活 profile（${environment.active.profile.id}）不在内置清单里，无法管理插件。`,
+          },
+        })
+        return
+      }
+
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: {
+            code: 'invalid-json',
+            message:
+              '请求体不是合法 JSON；需要 {"id":"bio-plugin-ai","enabled":false,"confirm":true}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      if (!isRecord(payload)) {
+        json(response, 400, {
+          error: {
+            code: 'plugin-toggle-invalid',
+            message: '请求体必须是 JSON 对象：{"id":"…","enabled":true,"confirm":true}。',
+            field: 'body',
+          },
+        })
+        return
+      }
+      const fields = payload as {
+        readonly id?: unknown
+        readonly enabled?: unknown
+        readonly confirm?: unknown
+      }
+      if (typeof fields.id !== 'string' || fields.id === '') {
+        json(response, 400, {
+          error: {
+            code: 'plugin-toggle-invalid',
+            message: '缺少 id；需要 {"id":"…","enabled":true,"confirm":true}。',
+            field: 'id',
+          },
+        })
+        return
+      }
+      if (typeof fields.enabled !== 'boolean') {
+        json(response, 400, {
+          error: {
+            code: 'plugin-toggle-invalid',
+            message: '缺少 enabled（布尔）；true=启用，false=禁用。',
+            field: 'enabled',
+          },
+        })
+        return
+      }
+      const id = fields.id
+      const wantsEnabled = fields.enabled
+      if (!profilePluginIds(base).includes(id)) {
+        json(response, 400, {
+          error: {
+            code: 'plugin-unknown',
+            message:
+              `当前 profile「${base.name}」没有插件「${id}」；` +
+              `可用：${profilePluginIds(base).join(' / ')}。`,
+            field: 'id',
+          },
+        })
+        return
+      }
+
+      const currentDisabled = disabledIdsForProfile(pluginOverrides, base.id)
+      const noChange = () => ({
+        ...pluginManagerPayload(base, environment),
+        reload: false,
+        unchanged: true,
+        dependents: [] as const,
+      })
+      // 幂等：状态已经是目标值就不重建运行时（避免重复点/重放请求导致无意义整页重载）。
+      if (wantsEnabled === !currentDisabled.includes(id)) {
+        json(response, 200, noChange())
+        return
+      }
+
+      let newDisabled: readonly string[]
+      let dependents: { readonly id: string; readonly name: string }[] = []
+      if (wantsEnabled) {
+        const conflicts = enableConflicts(base, currentDisabled, id)
+        if (conflicts.length > 0) {
+          json(response, 409, {
+            error: {
+              code: 'plugin-toggle-needs-dependency',
+              message:
+                `启用「${pluginName(base, id)}」（${id}）前必须先启用它依赖的插件：` +
+                `${conflicts.map((item) => `${item.name}（${item.id}）`).join('、')}。` +
+                '按依赖顺序逐个启用后重试。',
+              field: 'id',
+            },
+          })
+          return
+        }
+        newDisabled = currentDisabled.filter((candidate) => candidate !== id)
+      } else {
+        const cascade = cascadeDisable(base, currentDisabled, id)
+        if (!cascade.ok) {
+          json(response, cascade.code === 'plugin-unknown' ? 400 : 409, {
+            error: {
+              code: cascade.code === 'last-plugin' ? 'plugin-last-enabled' : 'plugin-unknown',
+              message: cascade.message,
+              ...(cascade.code === 'plugin-unknown' ? { field: 'id' } : {}),
+            },
+          })
+          return
+        }
+        newDisabled = cascade.disabled
+        dependents = [...cascade.dependents]
+        if (documentSession.active !== undefined && fields.confirm !== true) {
+          const dependentText =
+            dependents.length === 0
+              ? ''
+              : `会同时禁用依赖它的插件：${dependents
+                  .map((item) => `${item.name}（${item.id}）`)
+                  .join('、')}。`
+          json(response, 409, {
+            error: {
+              code: 'plugin-toggle-needs-confirm',
+              message:
+                `禁用「${pluginName(base, id)}」（${id}）会重建运行时并重载页面；${dependentText}` +
+                '当前打开的项目会关闭，未保存的修改会丢失。' +
+                '确认请带 confirm: true 重试。',
+            },
+          })
+          return
+        }
+      }
+
+      // 先算目标环境、再动运行时；失败时 overrides 不落盘，旧环境由控制器回滚。
+      const filtered = applyOverrides(base, newDisabled)
+      const previousProfile = environment.active.profile
+      const result = await switchController.reconfigure(filtered.profile, { confirm: true })
+      if (!result.ok) {
+        json(response, result.status, result.body)
+        return
+      }
+
+      // 运行时已经切到新组合；持久化失败必须把运行时**再切回去**，否则会出现
+      // "界面显示已禁用、重启后插件又回来"的假成功。
+      const next = setDisabled(pluginOverrides, base, newDisabled)
+      try {
+        writePluginOverrides(DATA_DIR, next.overrides)
+      } catch (error) {
+        const rollback = await switchController.reconfigure(previousProfile, { confirm: true })
+        if (!rollback.ok) {
+          // 回滚也失败：控制器已经发布 unavailable / 最坏状态，按它的语义回答。
+          json(response, rollback.status, rollback.body)
+          return
+        }
+        json(response, 500, {
+          error: {
+            code: 'plugin-toggle-persist-failed',
+            message:
+              `${error instanceof Error ? error.message : String(error)} ` +
+              '已恢复变更前的插件组合；请修复数据目录写入后重试' +
+              '（否则这次开关在重启后会丢失）。',
+          },
+        })
+        return
+      }
+      pluginOverrides = next.overrides
+
+      const updated = switchController.active
+      if (updated === null) {
+        json(response, 500, {
+          error: {
+            code: 'profile-unavailable',
+            message: '插件组合已保存，但服务端没有可用环境；请重启演示服务。',
+          },
+        })
+        return
+      }
+      json(response, 200, {
+        ...pluginManagerPayload(base, updated),
+        warnings: [...next.warnings, ...pluginOverrideWarnings],
+        reload: true,
+        unchanged: false,
+        dependents,
+      })
+      return
+    }
 
     /* ────────────────── 工具网关（P2） ────────────────── */
 
@@ -4555,6 +4928,9 @@ const server = createServer(async (request, response) => {
   const tracked =
     pathname.startsWith('/api/') &&
     pathname !== '/api/profile/switch' &&
+    // 插件开关端点本身会调用 `reconfigure`；若把它也算进进行中请求，
+    // `isBusy()` 会一直看到"自己"，开关永远 409。与切换端点同一口径。
+    pathname !== '/api/plugins/toggle' &&
     pathname !== '/api/struct/events'
   if (tracked) inFlightRequests += 1
   try {
