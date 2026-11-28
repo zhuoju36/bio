@@ -47,6 +47,11 @@ import type {
   GeoShapeRayHit,
   GeoShapeSpec,
   GeoShapeTessellation,
+  GeoSurfaceId,
+  GeoSurfaceInfo,
+  GeoSurfaceKernel,
+  GeoSurfaceSpec,
+  GeoSurfaceTessellation,
   ImportFormat,
   ImportResult,
   IoFormat,
@@ -115,10 +120,11 @@ type Startup = {
 /**
  * wasm 内核客户端。
  *
- * 实现 `SolidKernel` 与 `GeoShapeKernel`：body 与 shape 共用同一个 worker 的
- * 串行通道。`SolidKernelClientFactory` 才实现 `SolidKernelFactory`。
+ * 实现 `SolidKernel`、`GeoShapeKernel` 与 `GeoSurfaceKernel`：body / shape /
+ * surface 共用同一个 worker 的串行通道（三者 id 命名空间独立）。
+ * `SolidKernelClientFactory` 才实现 `SolidKernelFactory`。
  */
-export class SolidKernelClient implements SolidKernel, GeoShapeKernel {
+export class SolidKernelClient implements SolidKernel, GeoShapeKernel, GeoSurfaceKernel {
   readonly #options: ResolvedSolidKernelClientOptions
   readonly #pending = new Map<number, Pending>()
   #worker: Worker | null = null
@@ -497,6 +503,27 @@ export class SolidKernelClient implements SolidKernel, GeoShapeKernel {
 
   async disposeGeoShape(shapeId: GeoShapeId): Promise<boolean> {
     const result = await this.#enqueue<{ disposed: boolean }>('geo-dispose', { shapeId })
+    return result.disposed
+  }
+
+  /* ─────────────────── GeoSurfaceKernel（M3） ─────────────────── */
+
+  async createGeoSurface(spec: GeoSurfaceSpec): Promise<GeoSurfaceInfo> {
+    return this.#enqueue<GeoSurfaceInfo>('surface-create', { spec })
+  }
+
+  async tessellateGeoSurface(
+    surfaceId: GeoSurfaceId,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation> {
+    return this.#enqueue<GeoSurfaceTessellation>(
+      'surface-tessellate',
+      options === undefined ? { surfaceId } : { surfaceId, options },
+    )
+  }
+
+  async disposeGeoSurface(surfaceId: GeoSurfaceId): Promise<boolean> {
+    const result = await this.#enqueue<{ disposed: boolean }>('surface-dispose', { surfaceId })
     return result.disposed
   }
 }

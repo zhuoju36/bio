@@ -210,6 +210,25 @@ export interface OcctAnalyzer extends OcctDeletable {
   IsValid_2(): boolean
 }
 
+/** 扫掠/拉伸/旋转/填充构造器的公共结果面（`BRepBuilderAPI_MakeShape`）。 */
+export interface OcctShapeMaker extends OcctDeletable {
+  Shape(): OcctShape
+  IsDone(): boolean
+}
+
+/** `BRepOffsetAPI_ThruSections`（放样）。`AddWire` 的第二参可选。 */
+export interface OcctThruSectionsMaker extends OcctShapeMaker {
+  AddWire(wire: OcctWire, withCheck?: boolean): void
+  CheckCompatibility(check: boolean): void
+  Build(): void
+}
+
+/** `BRepOffsetAPI_MakeFilling`（四边 patch）。`Add_1` 需要显式 `isBound`。 */
+export interface OcctFillingMaker extends OcctShapeMaker {
+  Add_1(edge: OcctEdge, order: OcctEnumValue, isBound: boolean): void
+  Build(): void
+}
+
 /** `BRepMesh_IncrementalMesh`。 */
 export interface OcctMesher extends OcctDeletable {
   IsDone(): boolean
@@ -281,6 +300,48 @@ export interface OcctModule {
     onlyPlane: boolean,
   ) => OcctFaceMaker
   readonly BRepMesh_IncrementalMesh_2: OcctConstructor<OcctMesher>
+  /**
+   * 曲面构造（M3）。embind 的重载后缀与 OCCT 头文件顺序**不一致**，
+   * 这里记录 spike 实测结果（传错参数量会抛 BindingError）：
+   * - `MakePrism_1(shape, vec, copy, canonize)`：4 参；
+   * - `MakeRevol_2(shape, axis, angle)`：3 参；
+   * - `ThruSections(isSolid, ruled, pres3d)`：3 参（没有默认值可用）；
+   * - `MakePipe_1(spine, profile)`：2 参；
+   * - `MakeFilling(degree, nbPtsOnCur, nbIter, anisotropie, tol2d, tol3d,
+   *   tolAng, tolCurv, maxDeg, maxSegments)`：10 参。
+   */
+  readonly BRepPrimAPI_MakePrism_1: new (
+    shape: OcctShape,
+    vector: OcctVector,
+    copy: boolean,
+    canonize: boolean,
+  ) => OcctShapeMaker
+  readonly BRepPrimAPI_MakeRevol_2: new (
+    shape: OcctShape,
+    axis: OcctAxis,
+    angle: number,
+  ) => OcctShapeMaker
+  readonly BRepOffsetAPI_ThruSections: new (
+    isSolid: boolean,
+    ruled: boolean,
+    pres3d: number,
+  ) => OcctThruSectionsMaker
+  readonly BRepOffsetAPI_MakePipe_1: new (
+    spine: OcctWire,
+    profile: OcctShape,
+  ) => OcctShapeMaker
+  readonly BRepOffsetAPI_MakeFilling: new (
+    degree: number,
+    nbPtsOnCur: number,
+    nbIter: number,
+    anisotropie: boolean,
+    tol2d: number,
+    tol3d: number,
+    tolAng: number,
+    tolCurv: number,
+    maxDeg: number,
+    maxSegments: number,
+  ) => OcctFillingMaker
   /** `_2` 是三参重载 `(shape, toFind, toAvoid)`；见 {@link OcctExplorerConstructor}。 */
   readonly TopExp_Explorer_2: OcctExplorerConstructor
   readonly TopLoc_Location_1: OcctConstructor<OcctLocation>
@@ -355,6 +416,10 @@ export interface OcctModule {
     TopAbs_FACE: OcctEnumValue
     TopAbs_EDGE: OcctEnumValue
     TopAbs_SHAPE: OcctEnumValue
+  }
+  /** 填充约束的连续性阶数；patch 只需 `GeomAbs_C0`。 */
+  readonly GeomAbs_Shape: {
+    GeomAbs_C0: OcctEnumValue
   }
   readonly STEPControl_StepModelType: {
     STEPControl_AsIs: OcctEnumValue
