@@ -48,12 +48,19 @@ export const structMessages = {
     'struct.group.frameStress': '框架应力',
     'struct.group.output': '输出',
     'struct.group.display': '显示',
+    'struct.group.surface': '面显示',
     'struct.group.view': '视图',
 
     // ── 显示模式 ──────────────────────────────────────────────────────
     'struct.display.wire': '点线',
     'struct.display.solid': '实体',
     'struct.display.title': '显示模式：{mode}',
+
+    // ── 面显示模式（P157；与框架的显示模式互不影响）──────────────
+    'struct.surface.wire': '线框',
+    'struct.surface.filled': '填充',
+    'struct.surface.hidden': '隐藏',
+    'struct.surface.title': '面显示：{mode}',
 
     // ── 视图页 ────────────────────────────────────────────────────────
     'struct.view.showLoads': '显示荷载',
@@ -79,6 +86,7 @@ export const structMessages = {
     'struct.view.workplane.not-mounted': '工作平面未切换（视口尚未挂载）',
     // 视图页命令的完成回执（顶部 toast；都不需要下一步操作）。
     'struct.view.displayMode.toast': '已切换到{mode}显示',
+    'struct.view.surfaceMode.toast': '面显示：{mode}',
     'struct.view.perspective.done': '已切换到透视视图',
     'struct.view.elevation.done': '已切换到立面视图',
     'struct.view.plan.done': '已切换到平面视图',
@@ -197,6 +205,8 @@ export const structMessages = {
     'struct.settings.resultView.frameStress': '框架应力（按截面应力分量着色）',
     // 设置行说明：只解释这一项影响什么，不重复标题
     'struct.settings.modeHelp': '点线更轻；实体按真实截面尺寸绘制。',
+    'struct.settings.surfaceMode': '面显示',
+    'struct.settings.surfaceModeHelp': '线框只画轮廓；填充画面（变形图按位移着色）；隐藏不画面，数据与模型树保留。',
     'struct.settings.pointerHelp': '左键拖拽与右键菜单的手感，切换立即生效。',
     'struct.settings.gridHelp': '在工作平面上显示网格，便于点画时捕捉。',
     'struct.settings.undeformedHelp': '把原始构形叠在变形图上，便于比较。',
@@ -447,11 +457,17 @@ export const structMessages = {
     'struct.group.frameStress': 'Frame stress', // needs-review
     'struct.group.output': 'Output', // needs-review
     'struct.group.display': 'Display', // needs-review
+    'struct.group.surface': 'Surface display', // needs-review
     'struct.group.view': 'View', // needs-review
 
     'struct.display.wire': 'Wireframe', // needs-review
     'struct.display.solid': 'Solid', // needs-review
     'struct.display.title': 'Display: {mode}', // needs-review
+
+    'struct.surface.wire': 'Wireframe', // needs-review
+    'struct.surface.filled': 'Filled', // needs-review
+    'struct.surface.hidden': 'Hidden', // needs-review
+    'struct.surface.title': 'Surface display: {mode}', // needs-review
 
     'struct.view.showLoads': 'Show loads', // needs-review
     'struct.view.showLabels': 'Show labels', // needs-review
@@ -473,6 +489,7 @@ export const structMessages = {
     'struct.view.workplane': 'Work plane: {label}', // needs-review
     'struct.view.workplane.not-mounted': 'Work plane unchanged (viewport is not mounted)', // needs-review
     'struct.view.displayMode.toast': 'Switched to {mode} display', // needs-review
+    'struct.view.surfaceMode.toast': 'Surface display: {mode}', // needs-review
     'struct.view.perspective.done': 'Switched to perspective view', // needs-review
     'struct.view.elevation.done': 'Switched to elevation view', // needs-review
     'struct.view.plan.done': 'Switched to plan view', // needs-review
@@ -580,6 +597,8 @@ export const structMessages = {
     'struct.settings.resultView.none': 'Undeformed model (no results)', // needs-review
     'struct.settings.resultView.frameStress': 'Frame stress (coloured by section stress component)', // needs-review
     'struct.settings.modeHelp': 'Wireframe is lighter; solid draws real section sizes.', // needs-review
+    'struct.settings.surfaceMode': 'Surface display', // needs-review
+    'struct.settings.surfaceModeHelp': 'Wireframe draws outlines only; filled draws faces (displacement-coloured in deformation views); hidden draws nothing while keeping the data and model tree.', // needs-review
     'struct.settings.pointerHelp': 'Left-drag and right-menu feel; applies immediately.', // needs-review
     'struct.settings.gridHelp': 'Show the work-plane grid for picking and snapping.', // needs-review
     'struct.settings.undeformedHelp': 'Overlay the undeformed shape on the deformation plot.', // needs-review

@@ -1,6 +1,10 @@
 /**
  * 显示模式（`wire` 点线 / `solid` 实体）与"按模式建图元"的**单一决策点**。
  *
+ * P157 起，**面**的显示与框架解耦：`surfaceDisplayMode`（线框 / 填充 / 隐藏）
+ * 决定板 / 墙画轮廓、画填充面还是干脆不画（见 `surface-display.js`）。
+ * `displayMode` 仍然只决定框架与节点的画法；两者互不影响。
+ *
  * 为什么抽成独立模块：`viewport.js` 依赖 three 与 `/vendor/jsm/**`，Node 测试
  * import 不了它；而"`wire` 模式**绝不能**去建 `BoxGeometry`"是性能契约的
  * 关键决策，必须能被测试用替身函数钉住（计数断言 `buildMemberMesh` 为 0 次）。
@@ -13,6 +17,7 @@
  * 或者"结果图上还挂着一条线"。
  */
 import { distance, isVec3 } from './geometry.js'
+import { surfaceDisplayPath } from './surface-display.js'
 
 /** 允许的显示模式；顺序即视图菜单里的顺序（点线在前 = 默认）。 */
 export const DISPLAY_MODES = Object.freeze(['wire', 'solid'])
@@ -47,13 +52,169 @@ function isWireSegment(member) {
 }
 
 /**
+ * 按显示模式构建**面**的图元（板 / 墙 / 壳）。
+ *
+ * 与框架解耦后，面有三种路径：
+ *  - `wire`：只建轮廓批次（一个带索引 `LineSegments`，与 P156 之前一致）；
+ *  - `filled`：逐块建填充面（视口提供 `solidPlate`，线框/实体框架都能用）；
+ *  - `hidden`：面不建任何图元，也不进拾取/包围盒（数据与模型树不动）。
+ *
+ * 为什么单独导出：视口在"只切面显示模式"时只重建这一层，不重建框架
+ * （10 万构件的线框重建是秒级成本）。整模型重建路径也复用它，保证两条
+ * 路径对"面画什么"只有一份判断。
+ *
+ * 隐藏构件（`hiddenIds`）在这里过滤，`surfaceHidden` 单独计数——它表示
+ * "被面显示模式藏掉的面"，与用户显式隐藏的构件不是同一件事。
+ *
+ * @param {{
+ *   surfaceMode?: unknown,
+ *   visuals?: readonly {member: object, corners?: number[][]|null, thickness?: number}[],
+ *   selectedId?: number|null,
+ *   selectedIds?: Iterable<number>,
+ *   inactiveIds?: Iterable<number>,
+ *   hiddenIds?: Iterable<number>,
+ *   groupColors?: Map<number, number[]>,
+ * }} input `visuals` 只应包含面；框架图元由调用方自己建
+ * @param {{
+ *   solidPlate?: (visual: object) => object|null,
+ *   markInactive?: (object: object) => void,
+ *   wirePlates?: (plates: readonly object[], options: object) => object|null,
+ * }} builders 真实实现由视口注入；测试用计数替身
+ * @returns {{
+ *   surfacePath: 'wire'|'filled'|'hidden',
+ *   plateObjects: object[], inactiveObjects: object[],
+ *   wirePlates: object|null,
+ *   skipped: number, hidden: number, surfaceHidden: number,
+ * }}
+ */
+export function buildSurfaceDisplay(input, builders) {
+  const source = input !== null && typeof input === 'object' ? input : {}
+  const deps = builders !== null && typeof builders === 'object' ? builders : {}
+  const path = surfaceDisplayPath(source.surfaceMode)
+  const visuals = Array.isArray(source.visuals) ? source.visuals : []
+  const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
+  const selectedIds =
+    source.selectedIds !== null &&
+    source.selectedIds !== undefined &&
+    typeof source.selectedIds === 'object' &&
+    Symbol.iterator in source.selectedIds
+      ? source.selectedIds
+      : null
+  const inactive = source.inactiveIds instanceof Set
+    ? source.inactiveIds
+    : new Set(source.inactiveIds ?? [])
+  const hidden = source.hiddenIds instanceof Set
+    ? source.hiddenIds
+    : new Set(
+        source.hiddenIds !== null &&
+          source.hiddenIds !== undefined &&
+          typeof source.hiddenIds === 'object' &&
+          Symbol.iterator in source.hiddenIds
+          ? [...source.hiddenIds].filter(
+              (id) => typeof id === 'number' && Number.isInteger(id) && id > 0,
+            )
+          : [],
+      )
+  const groupColors =
+    source.groupColors !== null &&
+    source.groupColors !== undefined &&
+    typeof source.groupColors.get === 'function'
+      ? source.groupColors
+      : null
+
+  const result = {
+    surfacePath: path,
+    plateObjects: [],
+    inactiveObjects: [],
+    wirePlates: null,
+    skipped: 0,
+    hidden: 0,
+    surfaceHidden: 0,
+  }
+  if (path === 'hidden') {
+    // 隐藏模式：合法面一律不建；坏视觉行仍按"几何无效"报，不混进 surfaceHidden。
+    // 角点校验与 wire/filled 两条路径同一口径——切到隐藏不能让"几何无效"的
+    // 诊断数量悄悄变化（用户看到的模型是同一份）。
+    for (const visual of visuals) {
+      const member = visual !== null && typeof visual === 'object' ? visual.member : null
+      if (member === null || typeof member !== 'object') {
+        result.skipped += 1
+        continue
+      }
+      if (hidden.has(member.id)) {
+        result.hidden += 1
+        continue
+      }
+      const corners = Array.isArray(visual.corners) ? visual.corners : null
+      if (corners === null || corners.length < 4) {
+        result.skipped += 1
+        continue
+      }
+      result.surfaceHidden += 1
+    }
+    return result
+  }
+
+  const plateDescriptors = []
+  for (const visual of visuals) {
+    const member = visual !== null && typeof visual === 'object' ? visual.member : null
+    if (member === null || typeof member !== 'object') {
+      result.skipped += 1
+      continue
+    }
+    // 隐藏构件整根不建：一根面/体块可能有多个视口对象（多个 shell/unit
+    // 行共用同一个 member id），按 id 过滤一次就把它们全部挡掉。
+    if (hidden.has(member.id)) {
+      result.hidden += 1
+      continue
+    }
+    const inactiveHere = inactive.has(member.id) || visual.inactive === true
+    if (path === 'filled') {
+      const object = deps.solidPlate?.(visual)
+      if (object === null || object === undefined) {
+        result.skipped += 1
+        continue
+      }
+      if (inactiveHere) {
+        // 未激活：幽灵材质 + 虚线边由 builder 的外部钩子处理（视口提供）。
+        deps.markInactive?.(object)
+        result.inactiveObjects.push(object)
+      } else {
+        result.plateObjects.push(object)
+      }
+      continue
+    }
+    const corners = Array.isArray(visual.corners) ? visual.corners : null
+    if (corners === null || corners.length < 4) {
+      result.skipped += 1
+      continue
+    }
+    plateDescriptors.push({ id: member.id, corners, inactive: inactiveHere })
+  }
+
+  if (plateDescriptors.length > 0) {
+    const built = deps.wirePlates?.(plateDescriptors, {
+      selectedId: selectedIds === null ? selectedId : null,
+      selectedIds,
+      inactiveIds: inactive,
+      groupColors,
+    })
+    result.wirePlates = built ?? null
+  }
+  return result
+}
+
+/**
  * 按显示模式构建模型图元。
  *
- * `wire` 路径只调 `builders.wire*`，**一次也不调** `builders.solidMember/
- * solidPlate`——10 万构件时的 draw call 与几何数量由这一点保证。
+ * `wire` 路径的**框架/节点**只调 `builders.wire*`，一次也不调
+ * `builders.solidMember`——10 万构件时的 draw call 与几何数量由这一点保证。
+ * **面**则按独立的 `surfaceMode` 走 `buildSurfaceDisplay`：`filled` 时会调
+ * `solidPlate`（这是 P157 有意为之：框架仍然轻量，面单独填充）。
  *
  * @param {{
  *   mode?: unknown,
+ *   surfaceMode?: unknown,
  *   visuals?: readonly {
  *     kind?: 'member'|'plate', member: object, size?: {b:number,h:number},
  *     corners?: number[][]|null, thickness?: number, kindName?: string
@@ -73,6 +234,7 @@ function isWireSegment(member) {
  * 框选、包围盒与选中高亮自然都碰不到它们。隐藏构件单独计数（`hidden`），
  * **不**并进 `skipped`——`skipped` 是"几何无效"，混进去会让画布报
  * "N 个构件几何无效"这种假诊断。
+ *
  * @param {{
  *   solidMember?: (visual: object) => object|null,
  *   solidPlate?: (visual: object) => object|null,
@@ -83,16 +245,19 @@ function isWireSegment(member) {
  * }} builders 真实实现由视口注入；测试用计数替身
  * @returns {{
  *   path: 'wire'|'solid',
+ *   surfacePath: 'wire'|'filled'|'hidden',
  *   memberObjects: object[], plateObjects: object[], inactiveObjects: object[],
  *   wire: {members:object|null, nodes:object|null, plates:object|null},
  *   skipped: number,
  *   hidden: number,
+ *   surfaceHidden: number,
  * }} `wire.members/nodes/plates` 是 builder 返回的**批次记录**（含 object）。
  */
 export function buildModelDisplay(input, builders) {
   const source = input !== null && typeof input === 'object' ? input : {}
   const deps = builders !== null && typeof builders === 'object' ? builders : {}
   const path = displayPath(source.mode)
+  const surfacePath = surfaceDisplayPath(source.surfaceMode)
   const visuals = Array.isArray(source.visuals) ? source.visuals : []
   const nodes = Array.isArray(source.nodes) ? source.nodes : []
   const selectedId = Number.isFinite(source.selectedId) ? source.selectedId : null
@@ -137,19 +302,37 @@ export function buildModelDisplay(input, builders) {
 
   const result = {
     path,
+    surfacePath,
     memberObjects: [],
     plateObjects: [],
     inactiveObjects: [],
     wire: { members: null, nodes: null, plates: null },
     skipped: 0,
     hidden: 0,
+    surfaceHidden: 0,
+  }
+
+  // 面视觉行单独收集：框架与面各走各的构建路径（P157 的核心解耦）。
+  const plateVisuals = []
+  /** 面的公共入参：三条路径（整模型/仅面）用同一份口径。 */
+  const surfaceInput = {
+    surfaceMode: source.surfaceMode,
+    visuals: plateVisuals,
+    selectedId,
+    selectedIds,
+    inactiveIds: inactive,
+    hiddenIds: hidden,
+    groupColors,
   }
 
   if (path === 'wire') {
     const memberDescriptors = []
-    const plateDescriptors = []
     for (const visual of visuals) {
       const member = visual !== null && typeof visual === 'object' ? visual.member : null
+      if (visual !== null && typeof visual === 'object' && visual.kind === 'plate') {
+        plateVisuals.push(visual)
+        continue
+      }
       if (member === null || typeof member !== 'object') {
         result.skipped += 1
         continue
@@ -161,15 +344,6 @@ export function buildModelDisplay(input, builders) {
         continue
       }
       const inactiveHere = inactive.has(member.id) || visual.inactive === true
-      if (visual.kind === 'plate') {
-        const corners = Array.isArray(visual.corners) ? visual.corners : null
-        if (corners === null || corners.length < 4) {
-          result.skipped += 1
-          continue
-        }
-        plateDescriptors.push({ id: member.id, corners, inactive: inactiveHere })
-        continue
-      }
       if (!isWireSegment(member)) {
         result.skipped += 1
         continue
@@ -197,20 +371,16 @@ export function buildModelDisplay(input, builders) {
       const built = deps.wireNodes?.(nodes, { selectedNodeIds: source.selectedNodeIds })
       result.wire.nodes = built ?? null
     }
-    if (plateDescriptors.length > 0) {
-      const built = deps.wirePlates?.(plateDescriptors, {
-        selectedId: selectedIds === null ? selectedId : null,
-        selectedIds,
-        inactiveIds: inactive,
-        groupColors,
-      })
-      result.wire.plates = built ?? null
-    }
+    mergeSurfaceResult(result, buildSurfaceDisplay(surfaceInput, deps))
     return result
   }
 
   for (const visual of visuals) {
     const member = visual !== null && typeof visual === 'object' ? visual.member : null
+    if (visual !== null && typeof visual === 'object' && visual.kind === 'plate') {
+      plateVisuals.push(visual)
+      continue
+    }
     if (member === null || typeof member !== 'object') {
       result.skipped += 1
       continue
@@ -220,7 +390,7 @@ export function buildModelDisplay(input, builders) {
       continue
     }
     const inactiveHere = inactive.has(member.id) || visual.inactive === true
-    const object = visual.kind === 'plate' ? deps.solidPlate?.(visual) : deps.solidMember?.(visual)
+    const object = deps.solidMember?.(visual)
     if (object === null || object === undefined) {
       result.skipped += 1
       continue
@@ -229,11 +399,29 @@ export function buildModelDisplay(input, builders) {
       // 未激活：幽灵材质 + 虚线边由 builder 的外部钩子处理（视口提供）。
       deps.markInactive?.(object)
       result.inactiveObjects.push(object)
-    } else if (visual.kind === 'plate') {
-      result.plateObjects.push(object)
     } else {
       result.memberObjects.push(object)
     }
   }
+  mergeSurfaceResult(result, buildSurfaceDisplay(surfaceInput, deps))
   return result
+}
+
+/**
+ * 把面构建结果并入整模型结果。
+ *
+ * 只做字段搬运，不重新判断路径——不能让"整模型重建"和"仅重建面"两条
+ * 路径出现第二套面语义。
+ *
+ * @param {object} result {@link buildModelDisplay} 的返回值
+ * @param {ReturnType<typeof buildSurfaceDisplay>} surface
+ */
+function mergeSurfaceResult(result, surface) {
+  result.surfacePath = surface.surfacePath
+  result.plateObjects.push(...surface.plateObjects)
+  result.inactiveObjects.push(...surface.inactiveObjects)
+  result.wire.plates = surface.wirePlates
+  result.skipped += surface.skipped
+  result.hidden += surface.hidden
+  result.surfaceHidden = surface.surfaceHidden
 }

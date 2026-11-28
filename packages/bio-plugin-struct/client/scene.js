@@ -155,6 +155,29 @@ export function createPalette() {
         forceSinglePass: true,
       }),
     ),
+    /**
+     * 变形图里的**填充面**材质（P157）。
+     *
+     * 无光照（MeshBasicMaterial）：顶点色直接就是云图色，不受灯光改变色相——
+     * 否则同一份 |u| 在亮/暗面上会读成两个值，与框架的线色对不上。
+     * 半透明 + `depthWrite:false` + 双面：面后面的框架盒/线仍然可见，
+     * 变形图是"叠加在构架上的云图"，不是把构架盖掉。
+     * `forceSinglePass` 的理由同 `wireFlag`：透明 + DoubleSide 默认拆两次
+     * draw call，这里只要一层。
+     */
+    deformedSurface: make(
+      new THREE.MeshBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+        forceSinglePass: true,
+      }),
+    ),
     cloud: make(new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.7 })),
     // ── 点线（wire）模式 ──────────────────────────────────
     // 顶点色写在线框几何里，材质只要一份；整批构件 / 板 / 支座各一次 draw call。
