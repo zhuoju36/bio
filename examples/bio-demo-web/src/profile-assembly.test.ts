@@ -178,7 +178,7 @@ test('装配：cad-only 仍然装出 CAD（不因 struct 去 CAD 而回退）', 
   }
 })
 
-test('装配：arch-scheme 只装三维 CAD 一个插件（不需要 DRAFT 模块）', async () => {
+test('装配：arch-scheme 装 AI + 三维 CAD（不需要 DRAFT 模块）', async () => {
   const host = createHost()
   await host.start()
   installLoader(host, { root: APP_ROOT })
@@ -191,8 +191,8 @@ test('装配：arch-scheme 只装三维 CAD 一个插件（不需要 DRAFT 模�
     assert.deepEqual(report.failed, [], 'arch-scheme 的清单应全部装配成功')
     assert.deepEqual(
       report.applied.map((entry) => entry.pluginId),
-      ['bio-plugin-cad3d'],
-      '建筑方案只能装三维 CAD，不能混入 struct / CAD / AI',
+      ['bio-plugin-ai', 'bio-plugin-cad3d'],
+      '建筑方案 = AI + 三维 CAD，按 layers 顺序装配；不能混入 struct / CAD',
     )
     assert.deepEqual(report.degraded, [])
     assert.deepEqual(capabilitiesOf(report), {
@@ -200,7 +200,7 @@ test('装配：arch-scheme 只装三维 CAD 一个插件（不需要 DRAFT 模�
       cad3d: true,
       struct: false,
       structAnalysis: false,
-      ai: false,
+      ai: true,
     })
     // 服务端入口是最小插件：不注册 ctx.cad3d、也不要求内核已加载。
     assert.equal(host.ctx.cad, undefined)
