@@ -29,10 +29,91 @@ registerCatalog('demo-settings-sections', {
   'zh-CN': {
     'demo.settings.connection': '连接',
     'demo.settings.actions': '操作',
+    // ── 插件管理（宿主级分区，不是某个插件的配置） ──
+    'demo.settings.plugins.title': '插件管理',
+    'demo.settings.plugins.description':
+      '列出当前 profile 的插件并启用/禁用；变更会重建运行时并整页刷新。',
+    'demo.settings.plugins.intro':
+      '禁用会重建运行时并刷新页面；当前打开的项目会关闭（未保存修改会丢失，操作前会确认）；' +
+      '依赖它的插件会按 requires 级联禁用。至少保留一个启用插件。',
+    'demo.settings.plugins.loading': '读取插件清单…',
+    'demo.settings.plugins.ready': '共 {count} 个插件；开关即时生效，页面会刷新。',
+    'demo.settings.plugins.unavailable': '当前没有可用环境（可能正在切换专业），请稍后重试。',
+    'demo.settings.plugins.empty': '当前 profile 没有插件。',
+    'demo.settings.plugins.retry': '重新读取',
+    'demo.settings.plugins.none': '—',
+    'demo.settings.plugins.column.name': '插件',
+    'demo.settings.plugins.column.id': 'id',
+    'demo.settings.plugins.column.type': '类型',
+    'demo.settings.plugins.column.requires': '依赖（requires）',
+    'demo.settings.plugins.column.enabled': '启用',
+    'demo.settings.plugins.type.server': '服务端',
+    'demo.settings.plugins.type.client': '客户端',
+    'demo.settings.plugins.type.both': '服务端 + 客户端',
+    'demo.settings.plugins.type.none': '—',
+    'demo.settings.plugins.toggle-aria': '{action}「{name}」',
+    'demo.settings.plugins.enable': '启用',
+    'demo.settings.plugins.disable': '禁用',
+    'demo.settings.plugins.applying': '正在重建运行时…',
+    'demo.settings.plugins.reloading': '已更新，正在重新加载页面…',
+    'demo.settings.plugins.unchanged': '状态未变化（可能是其它窗口已修改）。',
+    'demo.settings.plugins.cancelled': '已取消：插件保持不变。',
+    'demo.settings.plugins.no-confirm':
+      '浏览器不支持确认对话框；为避免误操作，本次没有变更。',
+    'demo.settings.plugins.failed': '操作失败：{message}',
+    'demo.settings.plugins.network': '请求失败：{message}',
+    'demo.settings.plugins.confirm-enable':
+      '启用「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，' +
+      '未保存的修改会丢失。\n\n确定继续吗？',
+    'demo.settings.plugins.confirm-disable':
+      '禁用「{name}」（{id}）会重建运行时并整页刷新；当前打开的项目会关闭，' +
+      '未保存的修改会丢失。{cascade}\n\n确定继续吗？',
+    'demo.settings.plugins.cascade': '\n\n会按 requires 级联禁用：{list}。',
   },
   'en-US': {
     'demo.settings.connection': 'Connection',
     'demo.settings.actions': 'Actions',
+    'demo.settings.plugins.title': 'Plugin manager',
+    'demo.settings.plugins.description':
+      'List the plugins of the current profile and enable/disable them; changes rebuild the runtime and reload the page.',
+    'demo.settings.plugins.intro':
+      'Disabling rebuilds the runtime and reloads the page; the open project is closed ' +
+      '(unsaved changes are lost, you will be asked first); plugins that require it are ' +
+      'disabled recursively. At least one plugin must stay enabled.',
+    'demo.settings.plugins.loading': 'Loading plugin list…',
+    'demo.settings.plugins.ready': '{count} plugins; toggles apply immediately and reload the page.',
+    'demo.settings.plugins.unavailable':
+      'No environment is available right now (a profile switch may be in progress). Try again later.',
+    'demo.settings.plugins.empty': 'The current profile has no plugins.',
+    'demo.settings.plugins.retry': 'Reload',
+    'demo.settings.plugins.none': '—',
+    'demo.settings.plugins.column.name': 'Plugin',
+    'demo.settings.plugins.column.id': 'id',
+    'demo.settings.plugins.column.type': 'Type',
+    'demo.settings.plugins.column.requires': 'Requires',
+    'demo.settings.plugins.column.enabled': 'Enabled',
+    'demo.settings.plugins.type.server': 'Server',
+    'demo.settings.plugins.type.client': 'Client',
+    'demo.settings.plugins.type.both': 'Server + client',
+    'demo.settings.plugins.type.none': '—',
+    'demo.settings.plugins.toggle-aria': '{action} {name}',
+    'demo.settings.plugins.enable': 'Enable',
+    'demo.settings.plugins.disable': 'Disable',
+    'demo.settings.plugins.applying': 'Rebuilding the runtime…',
+    'demo.settings.plugins.reloading': 'Updated; reloading the page…',
+    'demo.settings.plugins.unchanged': 'State unchanged (another window may have changed it).',
+    'demo.settings.plugins.cancelled': 'Cancelled: plugins left unchanged.',
+    'demo.settings.plugins.no-confirm':
+      'This browser has no confirmation dialog; nothing was changed to avoid accidents.',
+    'demo.settings.plugins.failed': 'Failed: {message}',
+    'demo.settings.plugins.network': 'Request failed: {message}',
+    'demo.settings.plugins.confirm-enable':
+      'Enabling {name} ({id}) rebuilds the runtime and reloads the page; the open project ' +
+      'is closed and unsaved changes are lost.\n\nContinue?',
+    'demo.settings.plugins.confirm-disable':
+      'Disabling {name} ({id}) rebuilds the runtime and reloads the page; the open project ' +
+      'is closed and unsaved changes are lost.{cascade}\n\nContinue?',
+    'demo.settings.plugins.cascade': '\n\nThese plugins will be disabled recursively: {list}.',
   },
 })
 
@@ -398,5 +479,369 @@ export function createPluginSettingsSections() {
       return sections
     },
     sections,
+  }
+}
+
+/**
+ * 插件类型标签。
+ *
+ * 清单没有显式的 server/client 类型（`entry` 是每个插件都有的 loader 入口），
+ * 这里按服务端/客户端的**贡献面**显示：`server = 声明了 provides/capabilities/
+ * requires/recommends`，`client = 有 client 模块`。与 `src/plugin-overrides.ts`
+ * 的 `pluginList` 同口径，前端不单独推导。
+ */
+function pluginTypeLabel(entry) {
+  if (entry.server === true && entry.client === true) {
+    return t('demo.settings.plugins.type.both')
+  }
+  if (entry.server === true) return t('demo.settings.plugins.type.server')
+  if (entry.client === true) return t('demo.settings.plugins.type.client')
+  return t('demo.settings.plugins.type.none')
+}
+
+/**
+ * 从 `/api/plugins` 的列表推导"禁用 id 时会级联禁用谁"。
+ *
+ * 与服务端 `closeDisabled` 同一条规则（只沿 `requires` 传递）：确认对话框
+ * 必须先把级联项说清楚，不能等服务端返回 409 才发现"还关了一个"。
+ * 服务端仍是权威——它计算的是基础清单，这里的列表来自同一份清单。
+ */
+function pluginCascadeFromList(entries, id) {
+  const disabled = new Set([id])
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const entry of entries) {
+      if (disabled.has(entry.id)) continue
+      if ((entry.requires ?? []).some((required) => disabled.has(required))) {
+        disabled.add(entry.id)
+        changed = true
+      }
+    }
+  }
+  return entries.filter((entry) => entry.id !== id && disabled.has(entry.id))
+}
+
+/**
+ * 插件管理分区（**宿主级**，不是某个插件自己的配置）。
+ *
+ * 为什么放在设置页而不是插件里：它管理的是"当前 profile 装了什么"，
+ * 属于应用装配，不属于任何一个插件；任何插件都不该能关掉别的插件。
+ *
+ * ## 交互契约
+ *
+ *  - 打开分区时 GET `/api/plugins`（服务端权威：清单 + 禁用集合 + 类型）；
+ *  - 每次切换先弹确认（说明重建运行时会关闭项目、禁用会级联谁）——
+ *    **不静默级联**；
+ *  - POST `/api/plugins/toggle` 带 `confirm:true`；成功响应 `reload:true`
+ *    后 `location.replace('/')`（与切换专业同一条"整页重载丢弃旧界面"的
+ *    保证），失败只更新状态行、不回滚页面；
+ *  - 开关是"重建运行时"而不是热卸载：旧界面/旧插件实例由整页重载丢弃。
+ */
+export function createPluginManagerSection() {
+  return {
+    id: 'bio.plugins.manage',
+    title: t('demo.settings.plugins.title'),
+    description: t('demo.settings.plugins.description'),
+    // 插件配置分区是 order 20；管理排在其后。
+    order: 90,
+    group: 'plugins',
+    icon: '⬡',
+    render(container, context) {
+      const { Button, Card, StatusChip, Switch } = context.ui
+      const doc = container.ownerDocument ?? globalThis.document
+      const card = Card({ title: t('demo.settings.plugins.title') })
+      container.append(card.element)
+
+      const intro = doc.createElement('p')
+      intro.className = 'bio-muted'
+      intro.textContent = t('demo.settings.plugins.intro')
+      card.body.append(intro)
+
+      const tableHost = doc.createElement('div')
+      tableHost.className = 'bio-scroll-x'
+      const table = doc.createElement('table')
+      table.className = 'bio-table'
+      // 设置页底下可能还有工作台自己的 .bio-table；给验收/测试一个稳定选择器。
+      table.dataset.role = 'plugin-manager-table'
+      const thead = doc.createElement('thead')
+      const headRow = doc.createElement('tr')
+      for (const key of ['name', 'id', 'type', 'requires', 'enabled']) {
+        const th = doc.createElement('th')
+        th.textContent = t(`demo.settings.plugins.column.${key}`)
+        headRow.append(th)
+      }
+      thead.append(headRow)
+      const tbody = doc.createElement('tbody')
+      table.append(thead, tbody)
+      tableHost.append(table)
+
+      const status = StatusChip({ text: t('demo.settings.plugins.loading'), tone: 'muted' })
+      status.element.dataset.role = 'plugin-manager-status'
+      const retry = Button({
+        label: t('demo.settings.plugins.retry'),
+        variant: 'secondary',
+        onClick: () => {
+          void refresh()
+        },
+      })
+      retry.element.dataset.role = 'plugin-manager-retry'
+      retry.element.hidden = true
+
+      const statusLine = doc.createElement('div')
+      statusLine.className = 'bio-settings-statusline'
+      statusLine.append(status.element, retry.element)
+      card.body.append(tableHost, statusLine)
+
+      /** 服务端返回的插件清单（含禁用项）；只在这里改，不自行推导 enabled。 */
+      let entries = []
+      /** 当前表格里的 Switch 句柄（卸载/重绘时销毁，失败时回写 checked）。 */
+      let switches = []
+      let busy = false
+      let disposed = false
+
+      const setStatus = (text, tone = 'muted') => status.update({ text, tone })
+
+      const setBusy = (next) => {
+        busy = next
+        for (const handle of switches) handle.update({ disabled: next })
+        retry.update({ disabled: next })
+      }
+
+      const clearRows = () => {
+        for (const handle of switches) handle.destroy()
+        switches = []
+        tbody.textContent = ''
+      }
+
+      const findSwitch = (id) =>
+        switches.find((handle) => handle.element.dataset.pluginId === id)
+
+      /** 按当前 `entries` 重画表格（每次都是服务端最新状态）。 */
+      const renderRows = () => {
+        clearRows()
+        if (entries.length === 0) {
+          const row = doc.createElement('tr')
+          const cell = doc.createElement('td')
+          cell.colSpan = 5
+          cell.textContent = t('demo.settings.plugins.empty')
+          row.append(cell)
+          tbody.append(row)
+          return
+        }
+        for (const entry of entries) {
+          const row = doc.createElement('tr')
+          row.dataset.pluginId = entry.id
+          row.dataset.enabled = entry.enabled === true ? 'true' : 'false'
+
+          const nameCell = doc.createElement('td')
+          nameCell.textContent = entry.name
+          if (entry.note) {
+            const note = doc.createElement('div')
+            note.className = 'bio-muted'
+            note.textContent = entry.note
+            nameCell.append(note)
+          }
+
+          const idCell = doc.createElement('td')
+          const code = doc.createElement('code')
+          code.className = 'bio-code'
+          code.textContent = entry.id
+          idCell.append(code)
+
+          const typeCell = doc.createElement('td')
+          typeCell.textContent = pluginTypeLabel(entry)
+
+          const requiresCell = doc.createElement('td')
+          const requires = Array.isArray(entry.requires) ? entry.requires : []
+          requiresCell.textContent =
+            requires.length === 0 ? t('demo.settings.plugins.none') : requires.join(', ')
+
+          const switchCell = doc.createElement('td')
+          const handle = Switch({
+            checked: entry.enabled === true,
+            label: '',
+            ariaLabel: t('demo.settings.plugins.toggle-aria', {
+              action: entry.enabled
+                ? t('demo.settings.plugins.disable')
+                : t('demo.settings.plugins.enable'),
+              name: entry.name,
+            }),
+            onChange: (checked) => {
+              void toggle(entry, checked)
+            },
+          })
+          handle.element.dataset.role = 'plugin-toggle'
+          handle.element.dataset.pluginId = entry.id
+          handle.element.disabled = busy
+          switches.push(handle)
+          switchCell.append(handle.element)
+
+          row.append(nameCell, idCell, typeCell, requiresCell, switchCell)
+          tbody.append(row)
+        }
+      }
+
+      /** 读一次服务端清单（切分区/重试都走这里）。 */
+      const refresh = async () => {
+        if (disposed || busy) return
+        setBusy(true)
+        setStatus(t('demo.settings.plugins.loading'))
+        clearRows()
+        try {
+          const response = await fetch('/api/plugins')
+          let payload = null
+          try {
+            payload = await response.json()
+          } catch {
+            payload = null
+          }
+          if (disposed) return
+          if (!response.ok || payload?.ok !== true) {
+            const message =
+              typeof payload?.error?.message === 'string' && payload.error.message !== ''
+                ? payload.error.message
+                : `HTTP ${response.status}`
+            setStatus(
+              response.status === 503
+                ? t('demo.settings.plugins.unavailable')
+                : t('demo.settings.plugins.failed', { message }),
+              'error',
+            )
+            retry.element.hidden = false
+            return
+          }
+          entries = Array.isArray(payload.plugins) ? payload.plugins : []
+          renderRows()
+          retry.element.hidden = true
+          const warnings = Array.isArray(payload.warnings)
+            ? payload.warnings.filter((item) => typeof item === 'string' && item !== '')
+            : []
+          if (warnings.length > 0) {
+            // 读文件/规范化阶段的告警：原样显示，不在这里改写。
+            setStatus(warnings.join('；'), 'warn')
+          } else {
+            setStatus(t('demo.settings.plugins.ready', { count: entries.length }), 'muted')
+          }
+        } catch (error) {
+          if (disposed) return
+          setStatus(
+            t('demo.settings.plugins.network', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
+            'error',
+          )
+          retry.element.hidden = false
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      /**
+       * 提交一次开关。
+       *
+       * Switch 自己已经翻转了视觉状态；确认取消 / 任何失败都要回写原值，
+       * 否则界面会显示"已禁用"而服务端其实没变。
+       */
+      const toggle = async (entry, nextEnabled) => {
+        if (disposed || busy) return
+        const revert = () => {
+          findSwitch(entry.id)?.update({ checked: entry.enabled === true })
+        }
+        const cascade = nextEnabled ? [] : pluginCascadeFromList(entries, entry.id)
+        const cascadeText =
+          cascade.length === 0
+            ? ''
+            : t('demo.settings.plugins.cascade', {
+                list: cascade.map((item) => `${item.name}（${item.id}）`).join('、'),
+              })
+        const message = nextEnabled
+          ? t('demo.settings.plugins.confirm-enable', {
+              name: entry.name,
+              id: entry.id,
+            })
+          : t('demo.settings.plugins.confirm-disable', {
+              name: entry.name,
+              id: entry.id,
+              cascade: cascadeText,
+            })
+
+        // 浏览器一定有 confirm；没有时**不做变更**（宁可不动，也不静默级联/刷新）。
+        const confirmFn = typeof globalThis.confirm === 'function' ? globalThis.confirm : null
+        if (confirmFn === null) {
+          setStatus(t('demo.settings.plugins.no-confirm'), 'error')
+          revert()
+          return
+        }
+        if (confirmFn(message) !== true) {
+          setStatus(t('demo.settings.plugins.cancelled'), 'muted')
+          revert()
+          return
+        }
+
+        setBusy(true)
+        setStatus(t('demo.settings.plugins.applying'))
+        try {
+          const response = await fetch('/api/plugins/toggle', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            // confirm:true 表示"客户端已经问过用户"；服务端不再二次确认。
+            body: JSON.stringify({ id: entry.id, enabled: nextEnabled, confirm: true }),
+          })
+          let payload = null
+          try {
+            payload = await response.json()
+          } catch {
+            payload = null
+          }
+          if (disposed) return
+          if (!response.ok) {
+            const message =
+              typeof payload?.error?.message === 'string' && payload.error.message !== ''
+                ? payload.error.message
+                : `HTTP ${response.status}`
+            // 409（依赖/最后一个/需要确认）与 500（回滚/持久化）都原样透出。
+            setStatus(t('demo.settings.plugins.failed', { message }), 'error')
+            revert()
+            return
+          }
+          if (payload?.reload === true) {
+            setStatus(t('demo.settings.plugins.reloading'), 'ok')
+            // 整页重载：新页面只按新的 clientModules 装配。旧插件实例/旧界面
+            // 由浏览器整页卸载丢弃——这就是不做"原地热插拔"的产品保证。
+            globalThis.location?.replace?.('/')
+            return
+          }
+          // 幂等：服务端说状态本来就是这样，不重载，重新拉一次以对齐表格。
+          setStatus(t('demo.settings.plugins.unchanged'), 'muted')
+          // 必须先解除 busy：refresh 自己会拒绝在 busy 时重入（防止并发请求）。
+          setBusy(false)
+          void refresh()
+        } catch (error) {
+          if (disposed) return
+          setStatus(
+            t('demo.settings.plugins.network', {
+              message: error instanceof Error ? error.message : String(error),
+            }),
+            'error',
+          )
+          revert()
+        } finally {
+          if (!disposed) setBusy(false)
+        }
+      }
+
+      void refresh()
+
+      return () => {
+        disposed = true
+        clearRows()
+        retry.destroy()
+        status.destroy()
+        statusLine.remove()
+        tableHost.remove()
+        card.destroy()
+      }
+    },
   }
 }
