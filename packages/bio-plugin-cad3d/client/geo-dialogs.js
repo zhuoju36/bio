@@ -70,6 +70,16 @@ export const GEO_MESH_SIMPLIFY_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-simplify'
 /** 网格导出对话框稳定 id。 */
 export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
 
+/** B-rep 六种编辑的参数对话框稳定 id（P181/M4）。 */
+export const GEO_BREP_DIALOG_IDS = Object.freeze({
+  fillet: 'bio-plugin-cad3d.geo.brep-fillet',
+  chamfer: 'bio-plugin-cad3d.geo.brep-chamfer',
+  shell: 'bio-plugin-cad3d.geo.brep-shell',
+  offset: 'bio-plugin-cad3d.geo.brep-offset',
+  thicken: 'bio-plugin-cad3d.geo.brep-thicken',
+  section: 'bio-plugin-cad3d.geo.brep-section',
+})
+
 /** 新建图层对话框稳定 id。 */
 export const GEO_LAYER_NEW_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-new'
 
@@ -228,7 +238,12 @@ function openDialogShell(api, config) {
     api?.notify?.(message, 'error')
     return { failure: { ok: false, message } }
   }
-  if (!isSessionReady(config.session, config.requireMethod)) {
+  // B-rep 参数对话框不直接持有会话（提交动作由 `index.js` 注入），只做
+  // 参数收集；没有 requireMethod 时跳过会话检查，不伪造一个假会话。
+  if (
+    config.requireMethod !== undefined &&
+    !isSessionReady(config.session, config.requireMethod)
+  ) {
     const message = `几何会话尚未就绪，无法${config.actionText}。`
     api.notify?.(message, 'error')
     return { failure: { ok: false, message } }
@@ -1074,6 +1089,147 @@ export function openMeshExportDialog(api, options = {}) {
     actionText: '导出网格',
     submitText: '导出',
     busyText: '导出中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── B-rep 编辑对话框（P181/M4） ─────────────────────── */
+
+/**
+ * 打开 B-rep 参数对话框（圆角/倒角/抽壳/偏移/加厚共用外壳）。
+ *
+ * 参数只有一项（radius / distance / thickness）；内核流程由 `index.js` 注入
+ * 的 `perform` 执行——本函数只负责"参数解析 + 校验 + 失败原文留窗"。
+ * `<form data-geo-dialog="brep-<kind>">` 与 `<input data-geo-param="...">`
+ * 是验收脚本的稳定定位点。
+ *
+ * @param {object} api
+ * @param {{
+ *   kind: 'fillet'|'chamfer'|'shell'|'offset'|'thicken',
+ *   title: string,
+ *   description: string,
+ *   hintText: string,
+ *   param: string,
+ *   paramLabel: string,
+ *   defaultValue?: string,
+ *   allowNegative?: boolean,
+ *   submitText?: string,
+ *   busyText?: string,
+ *   perform: (value:number)=>Promise<object>,
+ * }} options
+ */
+export function openBrepParamDialog(api, options = {}) {
+  const kind = options.kind
+  const dialogId = GEO_BREP_DIALOG_IDS[kind]
+  if (dialogId === undefined) {
+    const message = `未知的 B-rep 对话框类型「${String(kind)}」。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const paramLabel = options.paramLabel
+  const field = {
+    key: 'value',
+    label: paramLabel,
+    param: options.param,
+    value: options.defaultValue ?? '0.1',
+  }
+  const actionText = options.title ?? 'B-rep 编辑'
+  const submitText = options.submitText ?? '执行'
+
+  const shell = openDialogShell(api, {
+    id: dialogId,
+    title: actionText,
+    description: options.description,
+    dialogKind: `brep-${kind}`,
+    actionText,
+    hintText: options.hintText,
+    fields: [field],
+    submitText,
+    busyText: options.busyText ?? '计算中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'value',
+        label: paramLabel,
+        // 空值/非数字统一在 validate 里报"必须大于 0"或"不能为 0"，避免
+        // 通用解析器先给一句"不是有效数字"把真正的范围原因盖掉。
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '米制小数',
+      },
+    ],
+    validate: (values) => {
+      const value = values.value
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return { message: `${paramLabel}必须是有效数字（米）。`, index: 0 }
+      }
+      if (options.allowNegative === true) {
+        return value === 0
+          ? { message: `${paramLabel}不能为 0。`, index: 0 }
+          : null
+      }
+      return value > 0 ? null : { message: `${paramLabel}必须大于 0。`, index: 0 }
+    },
+    perform: (values) => options.perform(values.value),
+    actionText,
+    submitText,
+    busyText: options.busyText ?? '计算中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「截面」对话框：两个实体已由命令层确定，窗口只确认 a/b 顺序。
+ *
+ * 结果可能是纯边（无面/无体积），成功提示由 `index.js` 的 `perform` 给。
+ *
+ * @param {object} api
+ * @param {{
+ *   bodies: Array<{id:string, label?:string}>,
+ *   perform: (targets: {bodyId:string, otherBodyId:string})=>Promise<object>,
+ * }} options
+ */
+export function openBrepSectionDialog(api, options = {}) {
+  const bodies = Array.isArray(options.bodies) ? options.bodies : []
+  if (bodies.length !== 2) {
+    const message = `截面需要恰好 2 个实体（当前 ${bodies.length} 个）。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const [first, second] = bodies
+  const labelOf = (body) =>
+    typeof body?.label === 'string' && body.label !== '' ? `${body.id}（${body.label}）` : body.id
+
+  const shell = openDialogShell(api, {
+    id: GEO_BREP_DIALOG_IDS.section,
+    title: '截面',
+    description: `a = ${labelOf(first)}，b = ${labelOf(second)}。`,
+    dialogKind: 'brep-section',
+    actionText: '截面',
+    hintText:
+      `a：${labelOf(first)}；b：${labelOf(second)}。` +
+      '求两个实体的交线/网格；结果是纯边时不产生新实体，源实体保留。',
+    fields: [],
+    submitText: '求截面',
+    busyText: '计算中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [],
+    perform: () =>
+      options.perform({ bodyId: first.id, otherBodyId: second.id }),
+    actionText: '截面',
+    submitText: '求截面',
+    busyText: '计算中…',
   })
   return { ok: true, opened: true }
 }

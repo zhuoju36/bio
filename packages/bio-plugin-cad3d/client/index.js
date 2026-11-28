@@ -18,6 +18,12 @@
 
 import { createCad3dCommands } from './commands.js'
 import {
+  brepSelectionReason,
+  createGeoBrepCommands,
+  thickenSelectionReason,
+} from './geo-brep-commands.js'
+import { BREP_DISPLAY_LABELS, createGeoBrepSession } from './geo-brep-session.js'
+import {
   buildIntersectionPointPayloads,
   createGeoCommands,
   createGeoLayerCommands,
@@ -33,6 +39,8 @@ import {
 import {
   GEO_DIALOG_STYLES,
   openAssignLayerDialog,
+  openBrepParamDialog,
+  openBrepSectionDialog,
   openCircleDialog,
   openCurveOffsetDialog,
   openCurveSplitDialog,
@@ -224,6 +232,11 @@ export default {
      * 布尔/减面/修复/测量/导出都经它串行执行，换文档/删除对象时 dispose。
      */
     const meshSession = createGeoMeshSession({ geoSession })
+    /**
+     * B-rep 编辑会话（P181/M4）：实体 → /api/solid/brep 的圆角/倒角/抽壳/偏移/
+     * 加厚/截面结果。结果独立于源 body（不替换），视口按显示模式叠加。
+     */
+    const brepSession = createGeoBrepSession()
 
     /** 常驻隐藏文件框（STEP）；面板/插件卸载时移除。见 pickFile 注释。 */
     let stepFileInput = null
@@ -325,7 +338,48 @@ export default {
       assignLayer: () => openAssignLayerDialog(api, { session: geoSession }),
     }
 
+    /**
+     * 视口实体拾取的语义（视口只报"命中什么"，命令层决定怎么选）：
+     *  - 单击：替换选中体，并清空面选择（整个体＝抽壳的封闭空腔口径）；
+     *  - Ctrl/⌘+单击：加选/取消（截面要两个体）；
+     *  - Alt+单击：在主选中体上拾取一个 B-Rep 面（再点同一个面取消）。
+     */
+    function handleBodyPick(hit, modifiers = {}) {
+      if (hit === null) {
+        session.selectBody(null)
+        return
+      }
+      if (modifiers.facePick === true) {
+        const state = session.getState()
+        if (String(state.selectedBodyId) !== String(hit.bodyId)) {
+          const selected = session.selectBody(hit.bodyId)
+          if (!selected.ok) {
+            notify(selected.message, 'error')
+            return
+          }
+        }
+        if (hit.faceId === null) {
+          notify(
+            `实体 ${hit.bodyId} 的面号无法确定（内核未返回 faceOfTriangle），` +
+              '这次点击只选中了实体。',
+            'error',
+          )
+          return
+        }
+        const result = session.selectFace(hit.faceId)
+        if (!result.ok) notify(result.message, 'error')
+        return
+      }
+      const result =
+        modifiers.additive === true
+          ? session.toggleBodySelection(hit.bodyId)
+          : session.selectBody(hit.bodyId)
+      if (!result.ok) notify(result.message, 'error')
+    }
+
     const panel = createSolidViewportPanel(session, {
+      brepSession,
+      onBodyPick: handleBodyPick,
       onViewChange: (next) => {
         view = next
         detachGeoOverlay()
@@ -353,6 +407,8 @@ export default {
       surfaceSession,
       // 网格属性区的内核测量/流形状态（P176/M5b）。
       meshSession,
+      // B-rep 结果区（kind/volume/area/faceCount/valid，P181/M4）。
+      brepSession,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
@@ -660,7 +716,236 @@ export default {
       actions: meshActions,
     })
 
-    const commands = [...solidCommands, ...geoCommands, ...layerCommands, ...meshCommands]
+    /**
+     * B-rep 命令（建模页「B-rep 编辑」组，P181/M4）。
+     *
+     * 选择来自两处：实体视口的选中体（`session`）与几何面板选中的曲面
+     * （`geoSession` + `surfaceSession` 的 surfaceId，仅加厚可用）。命令层
+     * 判断"选够没有"；参数对话框收完参数后由 `runBrepOperation` 串行跑内核。
+     */
+    function brepSelection() {
+      const state = session.getState()
+      const bodyIds = Array.isArray(state.selectedBodyIds) ? state.selectedBodyIds : []
+      let thickenTarget = null
+      let thickenUnavailableReason = null
+      if (bodyIds.length > 0) {
+        const primary = bodyIds.at(-1)
+        thickenTarget = { id: primary, label: `实体 ${primary}` }
+      } else {
+        const selectedGeoId = geoSession.getState().selectedId
+        if (selectedGeoId !== null) {
+          const info = surfaceSession.getInfo?.(selectedGeoId)
+          if (typeof info?.surfaceId === 'string' && info.surfaceId !== '') {
+            thickenTarget = { id: info.surfaceId, label: `${selectedGeoId}（曲面）` }
+          } else {
+            thickenUnavailableReason = '选中的曲面尚未在内核中就绪（等曲面网格加载后再试）。'
+          }
+        }
+      }
+      return {
+        bodyIds,
+        faceIds: Array.isArray(state.selectedFaceIds) ? state.selectedFaceIds : [],
+        thickenTarget,
+        thickenUnavailableReason,
+      }
+    }
+
+    const BREP_LABELS = Object.freeze({
+      fillet: '圆角',
+      chamfer: '倒角',
+      shell: '抽壳',
+      offset: '偏移体',
+      thicken: '加厚',
+      section: '截面',
+    })
+
+    /**
+     * 跑一次 B-rep 编辑并网格化结果；成功按 kind/volume/area/faceCount/valid
+     * 通知，失败原文交给命令包装器。结果已生成但网格化失败时**两者都报告**：
+     * 结果确实存在（面板可见），但画面画不出来。
+     */
+    async function runBrepOperation(op) {
+      const label = BREP_LABELS[op.kind] ?? 'B-rep 操作'
+      const applied = await brepSession.apply(op)
+      if (!applied.ok) return applied
+      const tessellated = await brepSession.tessellate(applied.brepId)
+      const result = applied.result
+      const volumeText = Number.isFinite(result.volume)
+        ? `体积 ${formatVolume(result.volume)}、`
+        : ''
+      const edges =
+        tessellated.ok && Number.isFinite(tessellated.edgeCount) && tessellated.edgeCount > 0
+          ? `；交线 ${tessellated.edgeCount} 条`
+          : ''
+      notify(
+        `${label} ${applied.brepId}：${volumeText}面积 ${formatArea(result.area)}、` +
+          `${result.faceCount} 面、${result.valid ? '有效' : '无效'}${edges}。`,
+        'info',
+      )
+      if (!tessellated.ok) {
+        return {
+          ok: false,
+          message: `B-rep 结果 ${applied.brepId} 已生成，但网格化失败：${tessellated.message}`,
+        }
+      }
+      return { ok: true, brepId: applied.brepId, result, mesh: tessellated.mesh }
+    }
+
+    /** 动作前再查一次选择：对话框打开期间用户可能已改选/清空。 */
+    function requireBrepBodies(required) {
+      const selection = brepSelection()
+      const reason = brepSelectionReason(session.getState(), selection, required)
+      if (reason !== null) return { error: reason }
+      return { bodyIds: selection.bodyIds.map(String) }
+    }
+
+    const brepActions = {
+      fillet: async () => {
+        const target = requireBrepBodies(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const bodyId = target.bodyIds[0]
+        return openBrepParamDialog(api, {
+          kind: 'fillet',
+          title: '圆角',
+          description: `实体 ${bodyId}：对全部边倒圆角。`,
+          hintText:
+            `实体：${bodyId}。内核 v1 对全部边倒圆角（不支持单边选择）；` +
+            '半径必须大于 0；源实体保留，结果作为新的 B-rep 结果。',
+          param: 'radius',
+          paramLabel: '圆角半径（m）',
+          defaultValue: '0.1',
+          perform: (radius) => runBrepOperation({ kind: 'fillet', bodyId, radius }),
+        })
+      },
+      chamfer: async () => {
+        const target = requireBrepBodies(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const bodyId = target.bodyIds[0]
+        return openBrepParamDialog(api, {
+          kind: 'chamfer',
+          title: '倒角',
+          description: `实体 ${bodyId}：对全部边倒角。`,
+          hintText:
+            `实体：${bodyId}。内核 v1 对全部边倒角（不支持单边选择）；` +
+            '距离必须大于 0；源实体保留。',
+          param: 'distance',
+          paramLabel: '倒角距离（m）',
+          defaultValue: '0.1',
+          perform: (distance) => runBrepOperation({ kind: 'chamfer', bodyId, distance }),
+        })
+      },
+      shell: async () => {
+        const target = requireBrepBodies(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const bodyId = target.bodyIds[0]
+        const faceIds = brepSelection().faceIds
+        const faceText =
+          faceIds.length > 0
+            ? `已拾取 ${faceIds.length} 个开口面：${faceIds.join(', ')}。`
+            : '尚未拾取面：执行封闭空腔抽壳；Alt+点击实体可拾取开口面。'
+        return openBrepParamDialog(api, {
+          kind: 'shell',
+          title: '抽壳',
+          description: `实体 ${bodyId}：按壁厚抽壳。`,
+          hintText: `实体：${bodyId}。${faceText}壁厚必须大于 0；源实体保留。`,
+          param: 'thickness',
+          paramLabel: '壁厚（m）',
+          defaultValue: '0.05',
+          perform: (thickness) => {
+            // 提交时重新读面选择：对话框是非模态的，用户可能刚在视口里拾了面。
+            const currentFaces = brepSelection().faceIds
+            return runBrepOperation({
+              kind: 'shell',
+              bodyId,
+              thickness,
+              ...(currentFaces.length > 0 ? { faceIds: currentFaces } : {}),
+            })
+          },
+        })
+      },
+      offset: async () => {
+        const target = requireBrepBodies(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const bodyId = target.bodyIds[0]
+        return openBrepParamDialog(api, {
+          kind: 'offset',
+          title: '偏移体',
+          description: `实体 ${bodyId}：按距离偏移表面。`,
+          hintText:
+            `实体：${bodyId}。正距离向外、负距离向内；距离不能为 0；源实体保留。`,
+          param: 'distance',
+          paramLabel: '偏移距离（m）',
+          defaultValue: '0.1',
+          allowNegative: true,
+          perform: (distance) => runBrepOperation({ kind: 'offset', bodyId, distance }),
+        })
+      },
+      thicken: async () => {
+        const selection = brepSelection()
+        const reason = thickenSelectionReason(session.getState(), selection)
+        if (reason !== null) return { ok: false, message: reason }
+        const target = selection.thickenTarget
+        if (target === null || target === undefined) {
+          return { ok: false, message: '加厚目标已失效，请重新选择实体或曲面。' }
+        }
+        return openBrepParamDialog(api, {
+          kind: 'thicken',
+          title: '加厚',
+          description: `目标 ${target.label}：按厚度加厚为实体。`,
+          hintText:
+            `目标：${target.label}。内核 v1 的加厚面向面/壳；对实体可能返回明确的` +
+            ' 422 错误（不伪造结果）；厚度必须大于 0。',
+          param: 'thickness',
+          paramLabel: '加厚厚度（m）',
+          defaultValue: '0.1',
+          perform: (thickness) =>
+            runBrepOperation({ kind: 'thicken', bodyId: target.id, thickness }),
+        })
+      },
+      section: async () => {
+        const target = requireBrepBodies(2)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const [first, second] = target.bodyIds
+        return openBrepSectionDialog(api, {
+          bodies: [
+            { id: first, label: '实体 a' },
+            { id: second, label: '实体 b' },
+          ],
+          perform: ({ bodyId, otherBodyId }) =>
+            runBrepOperation({ kind: 'section', bodyId, otherBodyId }),
+        })
+      },
+      toggleDisplay: () => {
+        const mode = brepSession.cycleDisplayMode()
+        notify(`B-rep 显示模式：${BREP_DISPLAY_LABELS[mode]}。`, 'info')
+        return { ok: true, displayMode: mode }
+      },
+      clearResults: async () => {
+        const state = brepSession.state()
+        const count = Array.isArray(state.results) ? state.results.length : 0
+        const cleared = await brepSession.clearAll()
+        if (!cleared.ok) return cleared
+        notify(`已清空 ${cleared.cleared ?? count} 个 B-rep 结果。`, 'info')
+        return cleared
+      },
+    }
+
+    const brepCommands = createGeoBrepCommands({
+      getState: () => session.getState(),
+      getSelection: brepSelection,
+      getBrepState: () => brepSession.state(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: brepActions,
+    })
+
+    const commands = [
+      ...solidCommands,
+      ...geoCommands,
+      ...layerCommands,
+      ...meshCommands,
+      ...brepCommands,
+    ]
 
     if (typeof api.registerRibbonCommand === 'function') {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
@@ -760,6 +1045,11 @@ export default {
       })
     }
 
+    /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
+    const unsubscribeBrep = brepSession.subscribe(() => {
+      api.refreshRibbon?.()
+    })
+
     const unsubscribeGeo = geoSession.subscribe(() => {
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
@@ -783,9 +1073,16 @@ export default {
      *  - `selectLayer(id)` 在图层面板里选中某层（rename/color/delete 的目标）；
      *  - `surfaceState()` 每个曲面对象的内核会话状态（surfaceId/area/loading/error，P172）；
      *  - `meshState()` 每个已建内核网格对象的状态（meshId/loading/error/measure，P176/M5b）；
-     *  - `session`   会话本体，供验收直接调 load/create/undo/layer-*；
+     *  - `brepState()` B-rep 结果列表 + 显示模式 + 选中体/选中面（P181/M4）；
+     *  - `selectBody(id)` / `selectBodies(ids)` 选中实体（截面要两个）；
+     *  - `selectFace(faceId)` / `clearFaces()` 在主选中体上拾取/清空面；
+     *  - `pickBodyAt(x, y)` 按页面坐标射线拾取实体（返回 bodyId/faceId/triangleIndex）；
+     *  - `projectBody(id)` 实体包围盒中心 → 页面 CSS 坐标（点击定位用）；
+     *  - `session`   几何文档会话本体，供验收直接调 load/create/undo/layer-*；
+     *  - `solidSession` 实体会话（body/选择/内核状态）；
      *  - `surfaceSession` 曲面内核对账会话（验收可 `await sync(doc)` / `retry()`）；
-     *  - `meshSession` 网格内核会话（布尔/减面/修复/测量/导出，验收可直接 await）。
+     *  - `meshSession` 网格内核会话（布尔/减面/修复/测量/导出，验收可直接 await）；
+     *  - `brepSession` B-rep 编辑会话（apply/tessellate/dispose/clearAll）。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -800,10 +1097,29 @@ export default {
       surfaceState: () => surfaceSession.state(),
       curveState: () => curveSession.state(),
       meshState: () => meshSession.state(),
+      brepState: () => {
+        const solid = session.getState()
+        return {
+          ...brepSession.state(),
+          selectedBodyId: solid.selectedBodyId,
+          selectedBodyIds: [...solid.selectedBodyIds],
+          selectedFaceIds: [...solid.selectedFaceIds],
+        }
+      },
+      selectBody: (id) => session.selectBody(id ?? null),
+      selectBodies: (ids) => session.selectBodies(ids ?? null),
+      selectFace: (faceId) => session.selectFace(faceId),
+      clearFaces: () => session.clearFaces(),
+      pickBodyAt: (x, y) => (view === null ? null : view.pickBody?.(x, y) ?? null),
+      projectBody: (id) => (view === null ? null : view.projectBody?.(id) ?? null),
+      brepObjectCount: () => (view === null ? 0 : view.brepObjectCount?.() ?? 0),
+      solidState: () => session.getState(),
       session: geoSession,
+      solidSession: session,
       surfaceSession,
       curveSession,
       meshSession,
+      brepSession,
     }
     globalThis.__cad3dGeo = debugHook
 
@@ -817,15 +1133,18 @@ export default {
     return () => {
       unsubscribe()
       unsubscribeGeo()
+      unsubscribeBrep()
       pickController.dispose()
       detachGeoOverlay()
-      // 退出/切换 profile：把内核里本会话创建的曲面/曲线还回去，再结束会话。
+      // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
       void surfaceSession.disposeAll()
       surfaceSession.release()
       void curveSession.disposeAll()
       curveSession.release()
       void meshSession.disposeAll()
       meshSession.release()
+      void brepSession.disposeAll()
+      brepSession.release()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()

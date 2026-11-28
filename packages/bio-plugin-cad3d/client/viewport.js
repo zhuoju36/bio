@@ -13,8 +13,18 @@
 import * as THREE from 'three'
 import { OrbitControls } from '/vendor/jsm/controls/OrbitControls.js'
 
-/** 多个实体的区分色（线性 RGB；与深色背景对比足够，不依赖设计 token）。 */
-const BODY_COLORS = [0x4cc2ff, 0xffb454, 0x7ee787, 0xff7b72, 0xb392f0, 0x58d6c3]
+import { faceIdOfTriangle, trianglesOfFaces } from './geo-brep-session.js'
+
+/**
+ * 多个实体的区分色（线性 RGB；与深色背景对比足够，不依赖设计 token）。
+ *
+ * B-rep 结果复用同一套色系（按源实体取色），让"结果是哪个体的编辑"一眼可读；
+ * 这里导出是为了不让结果层再抄一份配色。
+ */
+export const BODY_COLORS = [0x4cc2ff, 0xffb454, 0x7ee787, 0xff7b72, 0xb392f0, 0x58d6c3]
+
+/** 选中高亮色（与 `--bio-warn` 同值；three 材质只吃数字）。 */
+const SELECTED_COLOR = 0xffb454
 
 /** 空场景的默认相机（与 fit 的复位口径一致）。 */
 const DEFAULT_CAMERA = Object.freeze({ position: [5.5, -5.5, 4.5], target: [0, 0, 0.5] })
@@ -23,7 +33,11 @@ const DEFAULT_CAMERA = Object.freeze({ position: [5.5, -5.5, 4.5], target: [0, 0
  * 造主屏面板。
  *
  * @param {object} session `createSolidSession` 的返回值（subscribe/getState）
- * @param {{ onViewChange?: (view: object|null) => void }} [options]
+ * @param {{
+ *   onViewChange?: (view: object|null) => void,
+ *   onBodyPick?: (hit: {bodyId:any,faceId:number|null,triangleIndex:number|null,distance:number}|null, modifiers:{additive:boolean,facePick:boolean})=>void,
+ *   brepSession?: {subscribe?:Function,state?:Function,get?:Function},
+ * }} [options]
  * @returns {{id:string,title:string,slot:string,order:number,icon:string,mount:(container:HTMLElement)=>()=>void}}
  */
 export function createSolidViewportPanel(session, options = {}) {
@@ -49,7 +63,8 @@ export function createSolidViewportPanel(session, options = {}) {
 
       const hud = doc.createElement('div')
       hud.className = 'bio-cad3d-hud'
-      hud.textContent = 'Z 向上 · 左键旋转 / 右键平移 / 滚轮缩放'
+      hud.textContent =
+        'Z 向上 · 左键旋转 / 右键平移 / 滚轮缩放 · 单击选实体 / Ctrl 多选 / Alt 拾面'
       root.append(hud)
 
       let renderer
@@ -73,6 +88,8 @@ export function createSolidViewportPanel(session, options = {}) {
       renderer.domElement.className = 'bio-cad3d-canvas'
       renderer.domElement.tabIndex = 0
       root.append(renderer.domElement)
+      /** 画布元素：拾取/坐标换算都用它（与 geo 覆盖层的 `element` 同名同义）。 */
+      const element = renderer.domElement
 
       const scene = new THREE.Scene()
       scene.background = new THREE.Color(0x0b1015)
@@ -101,10 +118,20 @@ export function createSolidViewportPanel(session, options = {}) {
       grid.rotation.x = Math.PI / 2
       scene.add(grid)
 
-      /** bodyKey → { object, geometry, material, edgeGeometry, edgeMaterial }。 */
+      /** bodyKey → { object, meshObject, body, geometry, material, edgeGeometry, edgeMaterial }。 */
       const entries = new Map()
       const bodiesGroup = new THREE.Group()
       scene.add(bodiesGroup)
+
+      /** brepId → 结果 overlay 对象；结果**不替换**源 body，只是叠一层。 */
+      const resultEntries = new Map()
+      const resultsGroup = new THREE.Group()
+      resultsGroup.name = 'bio-brep-results'
+      scene.add(resultsGroup)
+
+      /** 最近一次实体会话/ B-rep 会话快照（选中高亮与显示模式要用两者）。 */
+      let lastSolid = null
+      let lastBrep = null
 
       /**
        * 额外包围盒来源（几何对象覆盖层）。
@@ -147,8 +174,9 @@ export function createSolidViewportPanel(session, options = {}) {
           geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1))
         }
         geometry.computeBoundingBox()
+        const baseColor = BODY_COLORS[index % BODY_COLORS.length]
         const material = new THREE.MeshStandardMaterial({
-          color: BODY_COLORS[index % BODY_COLORS.length],
+          color: baseColor,
           metalness: 0.08,
           roughness: 0.55,
           side: THREE.DoubleSide,
@@ -156,6 +184,7 @@ export function createSolidViewportPanel(session, options = {}) {
         const object = new THREE.Group()
         object.userData.bodyId = body.bodyId
         const meshObject = new THREE.Mesh(geometry, material)
+        meshObject.userData.bodyId = body.bodyId
         object.add(meshObject)
 
         let edgeGeometry = null
@@ -170,11 +199,225 @@ export function createSolidViewportPanel(session, options = {}) {
           })
           object.add(new THREE.LineSegments(edgeGeometry, edgeMaterial))
         }
-        return { object, geometry, material, edgeGeometry, edgeMaterial }
+        return {
+          object,
+          meshObject,
+          body,
+          baseColor,
+          geometry,
+          material,
+          edgeGeometry,
+          edgeMaterial,
+        }
+      }
+
+      function disposeResultEntry(entry) {
+        resultsGroup.remove(entry.object)
+        entry.geometry?.dispose()
+        entry.material?.dispose()
+        entry.edgeGeometry?.dispose()
+        entry.edgeMaterial?.dispose()
+      }
+
+      function hasBrepResults() {
+        return Array.isArray(lastBrep?.results) && lastBrep.results.length > 0
+      }
+
+      /** 显示模式为「结果」时源实体画成半透明参考，既能看见结果又能点选源。 */
+      function bodiesGhosted() {
+        return lastBrep?.displayMode === 'result' && hasBrepResults()
+      }
+
+      /** 选中面高亮：按 faceOfTriangle 把主选中体的面三角形单独画一层。 */
+      let faceHighlight = null
+      function clearFaceHighlight() {
+        if (faceHighlight === null) return
+        bodiesGroup.remove(faceHighlight.object)
+        faceHighlight.geometry.dispose()
+        faceHighlight.material.dispose()
+        faceHighlight = null
+      }
+
+      function updateFaceHighlight() {
+        clearFaceHighlight()
+        const primaryId = lastSolid?.selectedBodyId
+        const faceIds = Array.isArray(lastSolid?.selectedFaceIds) ? lastSolid.selectedFaceIds : []
+        if (primaryId === null || primaryId === undefined || faceIds.length === 0) return
+        const entry = entries.get(String(primaryId))
+        const mesh = entry?.body?.mesh
+        if (mesh === undefined || mesh === null) return
+        const faceOfTriangle = mesh.faceOfTriangle
+        if (faceOfTriangle === null || faceOfTriangle === undefined) return
+        const triangles = trianglesOfFaces(faceOfTriangle, faceIds)
+        if (triangles.length === 0) return
+        const positions = []
+        const source = mesh.positions
+        const indices = mesh.indices
+        const pushVertex = (vertexIndex) => {
+          positions.push(source[vertexIndex * 3], source[vertexIndex * 3 + 1], source[vertexIndex * 3 + 2])
+        }
+        for (const triangle of triangles) {
+          if (indices !== null && indices !== undefined) {
+            pushVertex(indices[triangle * 3])
+            pushVertex(indices[triangle * 3 + 1])
+            pushVertex(indices[triangle * 3 + 2])
+          } else {
+            pushVertex(triangle * 3)
+            pushVertex(triangle * 3 + 1)
+            pushVertex(triangle * 3 + 2)
+          }
+        }
+        if (positions.length < 9) return
+        const geometry = new THREE.BufferGeometry()
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+        const material = new THREE.MeshBasicMaterial({
+          color: SELECTED_COLOR,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.72,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -4,
+          polygonOffsetUnits: -4,
+        })
+        const object = new THREE.Mesh(geometry, material)
+        object.renderOrder = 3
+        bodiesGroup.add(object)
+        faceHighlight = { object, geometry, material }
+      }
+
+      /** 选中体换色 + 源/结果显示模式；每次快照变化都重算（体/结果数量小）。 */
+      function applySelectionAppearance() {
+        const selected = new Set(
+          (Array.isArray(lastSolid?.selectedBodyIds) ? lastSolid.selectedBodyIds : []).map(String),
+        )
+        const ghost = bodiesGhosted()
+        for (const [key, entry] of entries) {
+          const isSelected = selected.has(key)
+          // 结果模式下源体退成中性参考色：选中色（橙）若铺满半透明体，
+          // 会把截面交线/结果轮廓盖住，只剩一团色块。
+          entry.material.color.setHex(ghost ? entry.baseColor : isSelected ? SELECTED_COLOR : entry.baseColor)
+          entry.material.emissive.setHex(!ghost && isSelected ? 0x3a2400 : 0x000000)
+          entry.material.transparent = ghost
+          entry.material.opacity = ghost ? (isSelected ? 0.2 : 0.1) : 1
+          entry.material.depthWrite = !ghost
+          entry.material.needsUpdate = true
+          if (entry.edgeMaterial !== null && entry.edgeMaterial !== undefined) {
+            entry.edgeMaterial.color.setHex(isSelected ? SELECTED_COLOR : 0xcfe9ff)
+            entry.edgeMaterial.opacity = ghost ? (isSelected ? 0.35 : 0.2) : 0.45
+          }
+        }
+        resultsGroup.visible = lastBrep?.displayMode !== 'source'
+        updateFaceHighlight()
+      }
+
+      /**
+       * B-rep 结果 overlay：面用 `MeshStandardMaterial`（与 body 同色系），
+       * 边线单独画一条 `LineSegments`。截面结果是**纯边**（没有三角形），
+       * 这时只画边线——不能因为 positions 为空就整块跳过。
+       */
+      function createResultEntry(record, result, bodyIndex) {
+        const mesh = record.mesh
+        const group = new THREE.Group()
+        group.userData.brepId = result.brepId
+        let geometry = null
+        let material = null
+        let edgeGeometry = null
+        let edgeMaterial = null
+
+        const hasSurface =
+          mesh.positions.length >= 9 &&
+          mesh.indices !== null &&
+          mesh.indices !== undefined &&
+          mesh.indices.length >= 3
+        if (hasSurface) {
+          geometry = new THREE.BufferGeometry()
+          geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3))
+          if (mesh.normals !== null && mesh.normals !== undefined) {
+            geometry.setAttribute('normal', new THREE.BufferAttribute(mesh.normals, 3))
+          } else {
+            geometry.computeVertexNormals()
+          }
+          geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1))
+          geometry.computeBoundingBox()
+          const sourceSelected = (
+            Array.isArray(lastSolid?.selectedBodyIds) ? lastSolid.selectedBodyIds : []
+          ).some((id) => String(id) === String(result.sourceBodyId))
+          const color = sourceSelected
+            ? SELECTED_COLOR
+            : BODY_COLORS[(bodyIndex ?? 0) % BODY_COLORS.length]
+          material = new THREE.MeshStandardMaterial({
+            color,
+            metalness: 0.1,
+            roughness: 0.5,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.94,
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          })
+          const object = new THREE.Mesh(geometry, material)
+          object.userData.brepId = result.brepId
+          group.add(object)
+        }
+
+        if (mesh.edges.length >= 6) {
+          edgeGeometry = new THREE.BufferGeometry()
+          edgeGeometry.setAttribute('position', new THREE.BufferAttribute(mesh.edges, 3))
+          edgeGeometry.computeBoundingBox()
+          edgeMaterial = new THREE.LineBasicMaterial({
+            color: 0xcfe9ff,
+            transparent: true,
+            opacity: 0.55,
+          })
+          group.add(new THREE.LineSegments(edgeGeometry, edgeMaterial))
+        }
+        if (geometry === null && edgeGeometry === null) return null
+        resultsGroup.add(group)
+        return {
+          object: group,
+          geometry,
+          material,
+          edgeGeometry,
+          edgeMaterial,
+          brepId: result.brepId,
+          sourceBodyId: result.sourceBodyId,
+        }
+      }
+
+      function rebuildBrepResults() {
+        for (const entry of resultEntries.values()) disposeResultEntry(entry)
+        resultEntries.clear()
+        const results = Array.isArray(lastBrep?.results) ? lastBrep.results : []
+        // 只画"当前选中"的结果（apply 后自动选中最新）：结果与源在同一位置，
+        // 同时画多次编辑的结果会互相遮挡，反而看不出截面/圆角的实际形状。
+        const selectedId = lastBrep?.selectedBrepId
+        const current =
+          results.find((result) => result.brepId === selectedId) ?? results.at(-1) ?? null
+        const bodyIndex = new Map(
+          (Array.isArray(lastSolid?.bodies) ? lastSolid.bodies : []).map((body, index) => [
+            String(body.bodyId),
+            index,
+          ]),
+        )
+        if (current !== undefined && current !== null) {
+          const record = brepSession?.get?.(current.brepId)
+          if (record !== undefined && record.mesh !== null && record.mesh !== undefined) {
+            const entry = createResultEntry(
+              record,
+              current,
+              bodyIndex.get(String(current.sourceBodyId)),
+            )
+            if (entry !== null) resultEntries.set(current.brepId, entry)
+          }
+        }
+        resultsGroup.visible = lastBrep?.displayMode !== 'source'
       }
 
       /** 把会话快照同步成场景对象；只增删差异，不整场重建。 */
       function applySnapshot(snapshot) {
+        lastSolid = snapshot
         const ready = snapshot?.kernel?.ready === true
         if (ready) {
           notice.hidden = true
@@ -203,6 +446,9 @@ export function createSolidViewportPanel(session, options = {}) {
           disposeEntry(entry)
           entries.delete(key)
         }
+        // 结果颜色取决于"源实体是否选中"，体选择变化时同步重算结果 overlay。
+        if (resultEntries.size > 0) rebuildBrepResults()
+        applySelectionAppearance()
         scheduleRender()
       }
 
@@ -214,6 +460,15 @@ export function createSolidViewportPanel(session, options = {}) {
           if (bounds === null) continue
           box.union(bounds)
           hasBounds = true
+        }
+        // B-rep 结果（含纯边截面）也要进「适应窗口」；源模式时不参与。
+        if (resultsGroup.visible) {
+          for (const entry of resultEntries.values()) {
+            const bounds = entry.geometry?.boundingBox ?? entry.edgeGeometry?.boundingBox
+            if (bounds === null || bounds === undefined) continue
+            box.union(bounds)
+            hasBounds = true
+          }
         }
         // 几何对象（点/线/面）的包围盒也参与 fit；覆盖层卸载后 provider 被移除。
         for (const provider of boundsProviders) {
@@ -274,8 +529,121 @@ export function createSolidViewportPanel(session, options = {}) {
         globalThis.addEventListener?.('resize', resize)
       }
 
+      /* ── 实体拾取（选中体 / Alt 拾面） ─────────────────────── */
+
+      const raycaster = new THREE.Raycaster()
+      const pointerNdc = new THREE.Vector2()
+
+      /**
+       * 屏幕坐标 → 命中的实体与面号。
+       *
+       * 面号来自该体 tessellate 的 `faceOfTriangle`（与 brep shell 的 faceIds
+       * 同口径）；没有面号时返回 null，调用方按"点中体但没点中面"处理。
+       * 只对**可见**的体做射线：结果模式下源体是半透明参考，仍然可选中。
+       */
+      function pickBodyAt(clientX, clientY) {
+        const rect = element.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) return null
+        pointerNdc.set(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -(((clientY - rect.top) / rect.height) * 2 - 1),
+        )
+        camera.updateMatrixWorld()
+        raycaster.setFromCamera(pointerNdc, camera)
+        const objects = []
+        for (const entry of entries.values()) {
+          if (entry.object.visible !== true) continue
+          objects.push(entry.meshObject)
+        }
+        const intersections = raycaster.intersectObjects(objects, false)
+        for (const intersection of intersections) {
+          const entry = [...entries.values()].find(
+            (candidate) => candidate.meshObject === intersection.object,
+          )
+          if (entry === undefined) continue
+          const triangleIndex = Number.isInteger(intersection.faceIndex)
+            ? intersection.faceIndex
+            : null
+          return {
+            bodyId: entry.body.bodyId,
+            faceId: faceIdOfTriangle(entry.body.mesh?.faceOfTriangle, triangleIndex),
+            triangleIndex,
+            distance: intersection.distance,
+          }
+        }
+        return null
+      }
+
+      /** 实体包围盒中心投到页面 CSS 坐标（验收脚本点击定位用）。 */
+      function projectBody(bodyId) {
+        const entry = entries.get(String(bodyId))
+        if (entry === undefined) return null
+        const bounds = entry.geometry.boundingBox
+        if (bounds === null) return null
+        const center = bounds.getCenter(new THREE.Vector3())
+        const rect = element.getBoundingClientRect()
+        const width = rect.width > 0 ? rect.width : element.clientWidth
+        const height = rect.height > 0 ? rect.height : element.clientHeight
+        if (!(width > 0) || !(height > 0)) return null
+        camera.updateMatrixWorld()
+        camera.matrixWorldInverse.copy(camera.matrixWorld).invert()
+        const projected = center.project(camera)
+        if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) return null
+        return {
+          x: rect.left + (projected.x * 0.5 + 0.5) * width,
+          y: rect.top + (-projected.y * 0.5 + 0.5) * height,
+        }
+      }
+
+      let pointerDown = null
+      const onPointerDown = (event) => {
+        if (event.button !== 0) {
+          pointerDown = null
+          return
+        }
+        pointerDown = { x: event.clientX, y: event.clientY, pointerId: event.pointerId }
+      }
+      const onPointerUp = (event) => {
+        if (event.button !== 0) return
+        const start = pointerDown
+        pointerDown = null
+        if (start === null || event.pointerId !== start.pointerId) return
+        // 拖动旋转后不触发选择：超过 4 px 视为旋转/平移手势。
+        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return
+        const hit = pickBodyAt(event.clientX, event.clientY)
+        options.onBodyPick?.(hit, {
+          additive: event.ctrlKey === true || event.metaKey === true,
+          facePick: event.altKey === true,
+        })
+      }
+      const onKeyDown = (event) => {
+        if (event.key !== 'Escape') return
+        const state = lastSolid
+        if (!Array.isArray(state?.selectedBodyIds) || state.selectedBodyIds.length === 0) return
+        event.preventDefault?.()
+        options.onBodyPick?.(null, { additive: false, facePick: false })
+      }
+      element.addEventListener('pointerdown', onPointerDown)
+      element.addEventListener('pointerup', onPointerUp)
+      element.addEventListener('keydown', onKeyDown)
+
       const unsubscribe = session.subscribe(applySnapshot)
       applySnapshot(session.getState())
+
+      /** B-rep 会话订阅：结果网格/显示模式变化时重建结果 overlay。 */
+      const brepSession = options.brepSession ?? null
+      function applyBrepState(brep) {
+        lastBrep = brep
+        rebuildBrepResults()
+        applySelectionAppearance()
+        scheduleRender()
+      }
+      const unsubscribeBrep =
+        typeof brepSession?.subscribe === 'function'
+          ? brepSession.subscribe(applyBrepState)
+          : () => {}
+      if (typeof brepSession?.state === 'function') applyBrepState(brepSession.state())
+
       resize()
       // 首帧之后再量一次：面板刚挂载时容器可能还在做布局。
       requestAnimationFrame(resize)
@@ -283,6 +651,12 @@ export function createSolidViewportPanel(session, options = {}) {
       const view = {
         fit,
         isMounted: () => true,
+        /** 屏幕坐标拾取实体；返回 `{bodyId, faceId, triangleIndex, distance}` 或 null。 */
+        pickBody: pickBodyAt,
+        /** 实体包围盒中心 → 页面 CSS 坐标（验收脚本用）。 */
+        projectBody,
+        /** 当前画出来的 B-rep 结果 overlay 数量（验收断言"结果真画了"）。 */
+        brepObjectCount: () => resultEntries.size,
         // 几何覆盖层需要的句柄（scene/camera/renderer/DOM/按需渲染）。
         // 只暴露已有对象，不改变视口的渲染/控制逻辑。
         scene,
@@ -312,10 +686,18 @@ export function createSolidViewportPanel(session, options = {}) {
         controls.removeEventListener('change', scheduleRender)
         controls.dispose()
         unsubscribe()
+        unsubscribeBrep()
         observer?.disconnect()
         if (observer === null) globalThis.removeEventListener?.('resize', resize)
+        element.removeEventListener('pointerdown', onPointerDown)
+        element.removeEventListener('pointerup', onPointerUp)
+        element.removeEventListener('keydown', onKeyDown)
         for (const entry of entries.values()) disposeEntry(entry)
         entries.clear()
+        for (const entry of resultEntries.values()) disposeResultEntry(entry)
+        resultEntries.clear()
+        clearFaceHighlight()
+        scene.remove(resultsGroup)
         boundsProviders.clear()
         grid.geometry.dispose()
         grid.material.dispose()
