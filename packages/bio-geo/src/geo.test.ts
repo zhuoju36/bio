@@ -2,9 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  arcGeometry,
+  arcPoints,
+  circleCenter,
   cloneArchDocument,
+  curveBounds,
+  curveLength,
   documentBounds,
   documentStats,
+  ellipseParams,
   emptyArchDocument,
   findGeoObject,
   hasGeoErrors,
@@ -17,7 +23,9 @@ import {
   referrersOf,
   refsOf,
   resolvePoint,
+  sampleCurve,
   serializeArchDocument,
+  splineFitPoints,
   surfaceArea,
   surfaceCorners,
   surfaceNormal,
@@ -49,6 +57,45 @@ function validDocument(): ArchDocument {
 
 function withObjects(objects: readonly unknown[]): unknown {
   return { ...validDocument(), objects }
+}
+
+/**
+ * 曲线族的独立夹具：圆/三点弧/椭圆/样条各一个，点坐标是精心选的整数，
+ * 期望值（周长、弧长、包围盒）都能心算或解析式验证，不靠“跑出来是什么就断言什么”。
+ * - 圆：圆心 (0,0,0)、半径 2 → 周长 4π；
+ * - 弧：(-1,0,0)…(0,1,0)…(1,0,0) 的单位半圆 → 弧长 π；
+ * - 椭圆：a=4、b=2 → Ramanujan 近似 19.37689643226017；
+ * - 样条：三个拟合点，采样必须过点。
+ */
+function curveDocument(): ArchDocument {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [0, 1, 0] },
+      { kind: 'point', id: 'pt-4', point: [-1, 0, 0] },
+      { kind: 'point', id: 'pt-5', point: [2, 1, 0] },
+      { kind: 'point', id: 'pt-6', point: [3, 1, 0] },
+      { kind: 'point', id: 'pt-7', point: [4, 1, 0] },
+      { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 2], radius: 2 },
+      { kind: 'arc', id: 'cv-2', start: 'pt-2', through: 'pt-3', end: 'pt-4' },
+      {
+        kind: 'ellipse',
+        id: 'cv-3',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 4,
+        minorRadius: 2,
+        rotation: 0,
+      },
+      { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
+    ],
+    counters: { point: 7, curve: 4, surface: 0 },
+  }
 }
 
 function expectCode(value: unknown, code: GeoIssueCode): void {
@@ -102,7 +149,8 @@ test('文档级字段校验', () => {
 })
 
 test('对象类型、id、点与样式校验', () => {
-  expectCode(withObjects([{ kind: 'circle', id: 'pt-1', point: [0, 0, 0] }]), 'geo-object-kind-unknown')
+  expectCode(withObjects([{ kind: 'torus', id: 'pt-1', point: [0, 0, 0] }]), 'geo-object-kind-unknown')
+  expectCode(withObjects([{ kind: 'circle', id: 'pt-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 }]), 'geo-id-invalid')
   expectCode(withObjects([{ kind: 'point', id: 'pt-0', point: [0, 0, 0] }]), 'geo-id-invalid')
   expectCode(withObjects([{ kind: 'point', id: 'foo-1', point: [0, 0, 0] }]), 'geo-id-invalid')
   expectCode(
@@ -377,4 +425,419 @@ test('文档统计与空文档', () => {
   assert.equal(emptyArchDocument().tolerance, 1e-6)
   assert.deepEqual(emptyArchDocument().counters, { point: 0, curve: 0, surface: 0 })
   assert.deepEqual(emptyArchDocument().objects, [])
+})
+
+test('曲线族：合法文档零错误、引用与统计', () => {
+  const document = curveDocument()
+  assert.deepEqual(validateArchDocument(document), [])
+  assert.deepEqual(documentStats(document), { points: 7, curves: 4, surfaces: 0, objects: 11 })
+
+  const circle = findGeoObject(document, 'cv-1')
+  const arc = findGeoObject(document, 'cv-2')
+  const ellipse = findGeoObject(document, 'cv-3')
+  const spline = findGeoObject(document, 'cv-4')
+  assert.ok(circle && arc && ellipse && spline)
+  assert.deepEqual(refsOf(circle), ['pt-1'])
+  assert.deepEqual(refsOf(arc), ['pt-2', 'pt-3', 'pt-4'])
+  assert.deepEqual(refsOf(ellipse), ['pt-1'])
+  assert.deepEqual(refsOf(spline), ['pt-5', 'pt-6', 'pt-7'])
+  assert.deepEqual(
+    referrersOf(document, 'pt-1').map((object) => object.id),
+    ['cv-1', 'cv-3'],
+  )
+  assert.deepEqual(referrersOf(document, 'pt-6').map((object) => object.id), ['cv-4'])
+})
+
+/** 极简文档：计数器故意与对象数不一致也没关系，校验只看对象自身。 */
+function docOf(objects: readonly unknown[]): unknown {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    objects,
+    counters: { point: 99, curve: 99, surface: 0 },
+  }
+}
+
+test('圆/弧/椭圆/样条的字段与引用校验', () => {
+  const center = { kind: 'point', id: 'pt-1', point: [0, 0, 0] }
+  const other = { kind: 'point', id: 'pt-2', point: [1, 0, 0] }
+
+  // 引用：缺失 / 非 point。
+  expectCode(
+    docOf([{ kind: 'circle', id: 'cv-1', center: 'pt-9', normal: [0, 0, 1], radius: 1 }]),
+    'geo-ref-missing',
+  )
+  expectCode(
+    docOf([
+      center,
+      other,
+      { kind: 'line', id: 'cv-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'circle', id: 'cv-2', center: 'cv-1', normal: [0, 0, 1], radius: 1 },
+    ]),
+    'geo-ref-kind-invalid',
+  )
+
+  // 圆：零法向、非有限半径、半径不大于容差。
+  expectCode(
+    docOf([center, { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 0], radius: 1 }]),
+    'geo-circle-invalid',
+  )
+  expectCode(
+    docOf([
+      center,
+      { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: Number.NaN },
+    ]),
+    'geo-circle-invalid',
+  )
+  expectCode(
+    docOf([center, { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 0 }]),
+    'geo-circle-invalid',
+  )
+
+  // 弧：三点重复 / 三点共线。
+  expectCode(
+    docOf([
+      center,
+      { kind: 'arc', id: 'cv-1', start: 'pt-1', through: 'pt-1', end: 'pt-1' },
+    ]),
+    'geo-arc-invalid',
+  )
+  expectCode(
+    docOf([
+      center,
+      other,
+      { kind: 'point', id: 'pt-3', point: [2, 0, 0] },
+      { kind: 'arc', id: 'cv-1', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+    ]),
+    'geo-arc-invalid',
+  )
+
+  // 椭圆：零法向 / 长短轴写反 / rotation 非有限。
+  expectCode(
+    docOf([
+      center,
+      {
+        kind: 'ellipse',
+        id: 'cv-1',
+        center: 'pt-1',
+        normal: [0, 0, 0],
+        majorRadius: 2,
+        minorRadius: 1,
+        rotation: 0,
+      },
+    ]),
+    'geo-ellipse-invalid',
+  )
+  expectCode(
+    docOf([
+      center,
+      {
+        kind: 'ellipse',
+        id: 'cv-1',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 1,
+        minorRadius: 2,
+        rotation: 0,
+      },
+    ]),
+    'geo-ellipse-invalid',
+  )
+  expectCode(
+    docOf([
+      center,
+      {
+        kind: 'ellipse',
+        id: 'cv-1',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 2,
+        minorRadius: 1,
+        rotation: Number.NaN,
+      },
+    ]),
+    'geo-ellipse-invalid',
+  )
+
+  // 样条：非数组 / 点数不足 / 闭合 2 点 / 拟合点重复。
+  expectCode(
+    docOf([center, { kind: 'spline', id: 'cv-1', fitPoints: 'pt-1', closed: false }]),
+    'geo-spline-invalid',
+  )
+  expectCode(
+    docOf([center, { kind: 'spline', id: 'cv-1', fitPoints: ['pt-1'], closed: false }]),
+    'geo-spline-invalid',
+  )
+  expectCode(
+    docOf([
+      center,
+      other,
+      { kind: 'spline', id: 'cv-1', fitPoints: ['pt-1', 'pt-2'], closed: true },
+    ]),
+    'geo-spline-invalid',
+  )
+  expectCode(
+    docOf([
+      center,
+      other,
+      { kind: 'spline', id: 'cv-1', fitPoints: ['pt-1', 'pt-2', 'pt-1'], closed: true },
+    ]),
+    'geo-spline-invalid',
+  )
+})
+
+test('闭合折线收紧为至少 3 点', () => {
+  const points = [
+    { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+  ]
+  const closedTwo = docOf([
+    ...points,
+    { kind: 'polyline', id: 'cv-1', points: ['pt-1', 'pt-2'], closed: true },
+  ])
+  const issues = validateArchDocument(closedTwo)
+  assert.ok(issues.some((issue) => issue.code === 'geo-polyline-too-short'))
+  assert.ok(
+    issues.some((issue) => issue.code === 'geo-polyline-too-short' && issue.message.includes('闭合')),
+    '闭合折线过短的文案必须说明是闭合规则',
+  )
+
+  // 开放 2 点仍合法；闭合 3 点合法。
+  assert.deepEqual(
+    validateArchDocument(
+      docOf([
+        ...points,
+        { kind: 'polyline', id: 'cv-1', points: ['pt-1', 'pt-2'], closed: false },
+      ]),
+    ),
+    [],
+  )
+  assert.deepEqual(
+    validateArchDocument(
+      docOf([
+        ...points,
+        { kind: 'point', id: 'pt-3', point: [1, 1, 0] },
+        { kind: 'polyline', id: 'cv-1', points: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+      ]),
+    ),
+    [],
+  )
+})
+
+function closeTo(actual: number, expected: number, tolerance = 1e-6): void {
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `期望 ${expected} ± ${tolerance}，实际 ${actual}`,
+  )
+}
+
+test('曲线查询：圆心/三点弧/外接圆/椭圆参数/拟合点', () => {
+  const document = curveDocument()
+  const circle = findGeoObject(document, 'cv-1')
+  const arc = findGeoObject(document, 'cv-2')
+  const ellipse = findGeoObject(document, 'cv-3')
+  const spline = findGeoObject(document, 'cv-4')
+  assert.ok(circle && arc && ellipse && spline)
+
+  assert.deepEqual(circleCenter(document, circle), [0, 0, 0])
+  assert.deepEqual(arcPoints(document, arc), [
+    [1, 0, 0],
+    [0, 1, 0],
+    [-1, 0, 0],
+  ])
+  const geometry = arcGeometry(document, arc)
+  assert.ok(geometry)
+  assert.deepEqual(geometry.center, [0, 0, 0])
+  closeTo(geometry.radius, 1)
+  assert.deepEqual(geometry.normal, [0, 0, 1])
+  closeTo(geometry.startAngle, 0)
+  closeTo(geometry.sweep, Math.PI)
+
+  const params = ellipseParams(document, ellipse)
+  assert.ok(params)
+  assert.deepEqual(params.center, [0, 0, 0])
+  assert.deepEqual(params.normal, [0, 0, 1])
+  assert.equal(params.majorRadius, 4)
+  assert.equal(params.minorRadius, 2)
+  assert.equal(params.rotation, 0)
+
+  assert.deepEqual(splineFitPoints(document, spline), [
+    [2, 1, 0],
+    [3, 1, 0],
+    [4, 1, 0],
+  ])
+
+  // 非对应 kind 一律 undefined，而不是抛错。
+  assert.equal(circleCenter(document, arc), undefined)
+  assert.equal(arcGeometry(document, circle), undefined)
+  assert.equal(ellipseParams(document, circle), undefined)
+  assert.equal(splineFitPoints(document, circle), undefined)
+})
+
+test('曲线长度：解析式与近似', () => {
+  const document = curveDocument()
+  const circle = findGeoObject(document, 'cv-1')
+  const arc = findGeoObject(document, 'cv-2')
+  const ellipse = findGeoObject(document, 'cv-3')
+  const spline = findGeoObject(document, 'cv-4')
+  assert.ok(circle && arc && ellipse && spline)
+
+  closeTo(curveLength(document, circle) ?? Number.NaN, 4 * Math.PI)
+  closeTo(curveLength(document, arc) ?? Number.NaN, Math.PI)
+  closeTo(curveLength(document, ellipse) ?? Number.NaN, 19.37689643226017, 1e-9)
+  const splineLength = curveLength(document, spline)
+  // 三个拟合点共线：样条也应是一条直线，长度 = 2（同时证明它过点、不过冲）。
+  closeTo(splineLength ?? Number.NaN, 2)
+})
+
+test('曲线采样：段数、过点、闭合与包围盒', () => {
+  const document = curveDocument()
+  const circle = findGeoObject(document, 'cv-1')
+  const arc = findGeoObject(document, 'cv-2')
+  const ellipse = findGeoObject(document, 'cv-3')
+  const spline = findGeoObject(document, 'cv-4')
+  assert.ok(circle && arc && ellipse && spline)
+
+  const circleSamples = sampleCurve(document, circle)
+  assert.equal(circleSamples.length, 65)
+  for (const point of circleSamples) closeTo(Math.hypot(point[0], point[1]), 2)
+
+  const arcSamples = sampleCurve(document, arc)
+  assert.ok(arcSamples.length >= 9)
+  assert.deepEqual(arcSamples[0], [1, 0, 0])
+  const arcEnd = arcSamples[arcSamples.length - 1]
+  assert.ok(arcEnd)
+  closeTo(arcEnd[0], -1)
+  closeTo(arcEnd[1], 0)
+
+  const ellipseSamples = sampleCurve(document, ellipse)
+  assert.equal(ellipseSamples.length, 65)
+  const ellipseBound = curveBounds(document, ellipse)
+  assert.ok(ellipseBound)
+  closeTo(ellipseBound.min[0], -4)
+  closeTo(ellipseBound.max[0], 4)
+  closeTo(ellipseBound.min[1], -2)
+  closeTo(ellipseBound.max[1], 2)
+
+  const splineSamples = sampleCurve(document, spline)
+  assert.deepEqual(splineSamples[0], [2, 1, 0])
+  assert.deepEqual(splineSamples[splineSamples.length - 1], [4, 1, 0])
+  // Catmull-Rom 过拟合点：中间拟合点必须出现在采样序列里。
+  assert.ok(splineSamples.some((point) => point[0] === 3 && point[1] === 1))
+
+  // documentBounds 纳入曲线的极值（椭圆 y=±2、x=±4）。
+  const bounds = documentBounds(document)
+  assert.ok(bounds)
+  closeTo(bounds.min[0], -4)
+  closeTo(bounds.max[0], 4)
+  closeTo(bounds.min[1], -2)
+  closeTo(bounds.max[1], 2)
+})
+
+test('曲线的 id 生成共享 curve 计数器', () => {
+  const counters = { point: 3, curve: 4, surface: 1 }
+  assert.equal(nextGeoObjectId('circle', counters), 'cv-5')
+  assert.equal(nextGeoObjectId('arc', counters), 'cv-5')
+  assert.equal(nextGeoObjectId('ellipse', counters), 'cv-5')
+  assert.equal(nextGeoObjectId('spline', counters), 'cv-5')
+  assert.deepEqual(withCounterBumped(counters, 'circle'), { point: 3, curve: 5, surface: 1 })
+  assert.deepEqual(withCounterBumped(counters, 'spline'), { point: 3, curve: 5, surface: 1 })
+})
+
+test('曲线序列化/克隆往返：法向与拟合点数组深拷贝', () => {
+  const document = curveDocument()
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document, document)
+
+  const cloned = cloneArchDocument(document)
+  assert.deepEqual(cloned, document)
+  const clonedSpline = cloned.objects.find((object) => object.id === 'cv-4')
+  const originalSpline = document.objects.find((object) => object.id === 'cv-4')
+  assert.ok(clonedSpline && clonedSpline.kind === 'spline')
+  assert.ok(originalSpline && originalSpline.kind === 'spline')
+  assert.notEqual(clonedSpline.fitPoints, originalSpline.fitPoints)
+})
+
+test('三点弧方向：无论 through 在下半圆还是大弧，采样都经过 through', () => {
+  function arcDocument(through: Vec3, end: Vec3): ArchDocument {
+    return {
+      format: 'bio-arch',
+      version: 1,
+      units: 'm',
+      tolerance: 1e-6,
+      objects: [
+        { kind: 'point', id: 'pt-1', point: [1, 0, 0] },
+        { kind: 'point', id: 'pt-2', point: through },
+        { kind: 'point', id: 'pt-3', point: end },
+        { kind: 'arc', id: 'cv-1', start: 'pt-1', through: 'pt-2', end: 'pt-3' },
+      ],
+      counters: { point: 3, curve: 1, surface: 0 },
+    }
+  }
+
+  // 下半圆：法向应翻到 −Z，sweep = π，中点经过 (0,−1,0)。
+  const lower = arcDocument([0, -1, 0], [-1, 0, 0])
+  assert.deepEqual(validateArchDocument(lower), [])
+  const lowerArc = findGeoObject(lower, 'cv-1')
+  assert.ok(lowerArc)
+  const lowerGeometry = arcGeometry(lower, lowerArc)
+  assert.ok(lowerGeometry)
+  assert.deepEqual(lowerGeometry.normal, [-0, 0, -1])
+  closeTo(lowerGeometry.sweep, Math.PI)
+  const lowerSamples = sampleCurve(lower, lowerArc)
+  const lowerMiddle = lowerSamples[Math.floor(lowerSamples.length / 2)]
+  assert.ok(lowerMiddle)
+  closeTo(lowerMiddle[0], 0)
+  closeTo(lowerMiddle[1], -1)
+
+  // 大弧（3/4 圆）：sweep = 3π/2，1/3 处的采样经过 (0,−1,0)。
+  const major = arcDocument([0, -1, 0], [0, 1, 0])
+  const majorArc = findGeoObject(major, 'cv-1')
+  assert.ok(majorArc)
+  const majorGeometry = arcGeometry(major, majorArc)
+  assert.ok(majorGeometry)
+  closeTo(majorGeometry.sweep, (3 * Math.PI) / 2)
+  const majorSamples = sampleCurve(major, majorArc)
+  const majorThrough = majorSamples[Math.round(majorSamples.length / 3)]
+  assert.ok(majorThrough)
+  closeTo(majorThrough[0], 0)
+  closeTo(majorThrough[1], -1)
+})
+
+test('闭合样条：首尾相接且经过全部拟合点', () => {
+  const document: ArchDocument = {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [1, 1, 0] },
+      { kind: 'spline', id: 'cv-1', fitPoints: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+    ],
+    counters: { point: 3, curve: 1, surface: 0 },
+  }
+  assert.deepEqual(validateArchDocument(document), [])
+  const spline = findGeoObject(document, 'cv-1')
+  assert.ok(spline)
+  const samples = sampleCurve(document, spline)
+  assert.deepEqual(samples[0], samples[samples.length - 1])
+  for (const fit of splineFitPoints(document, spline) ?? []) {
+    assert.ok(
+      samples.some(
+        (point) =>
+          Math.abs(point[0] - fit[0]) < 1e-9 &&
+          Math.abs(point[1] - fit[1]) < 1e-9 &&
+          Math.abs(point[2] - fit[2]) < 1e-9,
+      ),
+      `闭合样条采样必须经过拟合点 ${JSON.stringify(fit)}`,
+    )
+  }
+  const length = curveLength(document, spline)
+  assert.ok(length !== undefined && length > 2.5 && length < 4.5)
 })

@@ -17,6 +17,9 @@ import {
 } from '@zhuoju36/bio-geo'
 import type {
   ArchDocument,
+  GeoArcDef,
+  GeoCircleDef,
+  GeoEllipseDef,
   GeoIssue,
   GeoLineDef,
   GeoObjectDef,
@@ -24,6 +27,7 @@ import type {
   GeoPlanarSurfaceDef,
   GeoPointDef,
   GeoPolylineDef,
+  GeoSplineDef,
   GeoStyle,
   Vec3,
 } from '@zhuoju36/bio-geo'
@@ -304,8 +308,183 @@ export class GeoStore {
     this.#commit('更新面', (document) => replaceObject(document, id, def))
   }
 
-  deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {
-    this.#require(id)
+  createCircle(
+    center: GeoObjectId,
+    normal: Vec3,
+    radius: number,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('circle', this.#document.counters)
+    const normalized = mergeStyle(undefined, style)
+    const def: GeoCircleDef =
+      normalized === undefined
+        ? { kind: 'circle', id, center, normal: cloneVec(normal), radius }
+        : { kind: 'circle', id, center, normal: cloneVec(normal), radius, style: normalized }
+    this.#commit('创建圆', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'circle'),
+    }))
+    return id
+  }
+
+  updateCircle(
+    id: GeoObjectId,
+    patch: { center?: GeoObjectId; normal?: Vec3; radius?: number; style?: Partial<GeoStyle> },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'circle') throw kindMismatch(id, '圆')
+    const style = mergeStyle(target.style, patch.style)
+    const center = patch.center ?? target.center
+    const normal = patch.normal === undefined ? target.normal : cloneVec(patch.normal)
+    const radius = patch.radius ?? target.radius
+    const def: GeoCircleDef =
+      style === undefined
+        ? { kind: 'circle', id, center, normal, radius }
+        : { kind: 'circle', id, center, normal, radius, style }
+    this.#commit('更新圆', (document) => replaceObject(document, id, def))
+  }
+
+  createArc(
+    start: GeoObjectId,
+    through: GeoObjectId,
+    end: GeoObjectId,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('arc', this.#document.counters)
+    const normalized = mergeStyle(undefined, style)
+    const def: GeoArcDef =
+      normalized === undefined
+        ? { kind: 'arc', id, start, through, end }
+        : { kind: 'arc', id, start, through, end, style: normalized }
+    this.#commit('创建弧', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'arc'),
+    }))
+    return id
+  }
+
+  updateArc(
+    id: GeoObjectId,
+    patch: {
+      start?: GeoObjectId
+      through?: GeoObjectId
+      end?: GeoObjectId
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'arc') throw kindMismatch(id, '弧')
+    const style = mergeStyle(target.style, patch.style)
+    const start = patch.start ?? target.start
+    const through = patch.through ?? target.through
+    const end = patch.end ?? target.end
+    const def: GeoArcDef =
+      style === undefined
+        ? { kind: 'arc', id, start, through, end }
+        : { kind: 'arc', id, start, through, end, style }
+    this.#commit('更新弧', (document) => replaceObject(document, id, def))
+  }
+
+  createEllipse(
+    center: GeoObjectId,
+    normal: Vec3,
+    majorRadius: number,
+    minorRadius: number,
+    rotation = 0,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('ellipse', this.#document.counters)
+    const normalized = mergeStyle(undefined, style)
+    const def: GeoEllipseDef =
+      normalized === undefined
+        ? { kind: 'ellipse', id, center, normal: cloneVec(normal), majorRadius, minorRadius, rotation }
+        : {
+            kind: 'ellipse',
+            id,
+            center,
+            normal: cloneVec(normal),
+            majorRadius,
+            minorRadius,
+            rotation,
+            style: normalized,
+          }
+    this.#commit('创建椭圆', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'ellipse'),
+    }))
+    return id
+  }
+
+  updateEllipse(
+    id: GeoObjectId,
+    patch: {
+      center?: GeoObjectId
+      normal?: Vec3
+      majorRadius?: number
+      minorRadius?: number
+      rotation?: number
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'ellipse') throw kindMismatch(id, '椭圆')
+    const style = mergeStyle(target.style, patch.style)
+    const center = patch.center ?? target.center
+    const normal = patch.normal === undefined ? target.normal : cloneVec(patch.normal)
+    const majorRadius = patch.majorRadius ?? target.majorRadius
+    const minorRadius = patch.minorRadius ?? target.minorRadius
+    const rotation = patch.rotation ?? target.rotation
+    const def: GeoEllipseDef =
+      style === undefined
+        ? { kind: 'ellipse', id, center, normal, majorRadius, minorRadius, rotation }
+        : { kind: 'ellipse', id, center, normal, majorRadius, minorRadius, rotation, style }
+    this.#commit('更新椭圆', (document) => replaceObject(document, id, def))
+  }
+
+  createSpline(
+    fitPoints: readonly GeoObjectId[],
+    closed = false,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('spline', this.#document.counters)
+    const normalized = mergeStyle(undefined, style)
+    const def: GeoSplineDef =
+      normalized === undefined
+        ? { kind: 'spline', id, fitPoints: [...fitPoints], closed }
+        : { kind: 'spline', id, fitPoints: [...fitPoints], closed, style: normalized }
+    this.#commit('创建样条', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'spline'),
+    }))
+    return id
+  }
+
+  updateSpline(
+    id: GeoObjectId,
+    patch: {
+      fitPoints?: readonly GeoObjectId[]
+      closed?: boolean
+      style?: Partial<GeoStyle>
+    },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'spline') throw kindMismatch(id, '样条')
+    const style = mergeStyle(target.style, patch.style)
+    const fitPoints =
+      patch.fitPoints === undefined ? target.fitPoints : [...patch.fitPoints]
+    const closed = patch.closed ?? target.closed
+    const def: GeoSplineDef =
+      style === undefined
+        ? { kind: 'spline', id, fitPoints, closed }
+        : { kind: 'spline', id, fitPoints, closed, style }
+    this.#commit('更新样条', (document) => replaceObject(document, id, def))
+  }
+
+  deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {    this.#require(id)
     const referrers = referrersOf(this.#document, id)
     const force = options?.force === true
     if (referrers.length > 0 && !force) {

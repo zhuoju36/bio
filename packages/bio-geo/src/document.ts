@@ -80,6 +80,80 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
             closed: object.closed,
             style,
           }
+    case 'circle': {
+      const normal: Vec3 = [object.normal[0], object.normal[1], object.normal[2]]
+      return style === undefined
+        ? {
+            kind: 'circle',
+            id: object.id,
+            center: object.center,
+            normal,
+            radius: object.radius,
+          }
+        : {
+            kind: 'circle',
+            id: object.id,
+            center: object.center,
+            normal,
+            radius: object.radius,
+            style,
+          }
+    }
+    case 'arc':
+      return style === undefined
+        ? {
+            kind: 'arc',
+            id: object.id,
+            start: object.start,
+            through: object.through,
+            end: object.end,
+          }
+        : {
+            kind: 'arc',
+            id: object.id,
+            start: object.start,
+            through: object.through,
+            end: object.end,
+            style,
+          }
+    case 'ellipse': {
+      const normal: Vec3 = [object.normal[0], object.normal[1], object.normal[2]]
+      return style === undefined
+        ? {
+            kind: 'ellipse',
+            id: object.id,
+            center: object.center,
+            normal,
+            majorRadius: object.majorRadius,
+            minorRadius: object.minorRadius,
+            rotation: object.rotation,
+          }
+        : {
+            kind: 'ellipse',
+            id: object.id,
+            center: object.center,
+            normal,
+            majorRadius: object.majorRadius,
+            minorRadius: object.minorRadius,
+            rotation: object.rotation,
+            style,
+          }
+    }
+    case 'spline':
+      return style === undefined
+        ? {
+            kind: 'spline',
+            id: object.id,
+            fitPoints: [...object.fitPoints],
+            closed: object.closed,
+          }
+        : {
+            kind: 'spline',
+            id: object.id,
+            fitPoints: [...object.fitPoints],
+            closed: object.closed,
+            style,
+          }
     case 'planar-surface':
       return style === undefined
         ? { kind: 'planar-surface', id: object.id, origin: object.origin, u: object.u, v: object.v }
@@ -128,8 +202,8 @@ export function documentStats(document: ArchDocument): {
   let surfaces = 0
   for (const object of document.objects) {
     if (object.kind === 'point') points += 1
-    else if (object.kind === 'line' || object.kind === 'polyline') curves += 1
-    else surfaces += 1
+    else if (object.kind === 'planar-surface') surfaces += 1
+    else curves += 1
   }
   return { points, curves, surfaces, objects: document.objects.length }
 }
