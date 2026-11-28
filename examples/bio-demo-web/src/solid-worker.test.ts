@@ -23,8 +23,8 @@ import type { GeoShapeSpec, GeoSurfaceSpec } from '@zhuoju36/bio-solid'
 import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
-describe('worker 协议：body + 几何 shape + 几何曲面', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface 操作，且无重复', () => {
+describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 4 个 curve 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -54,8 +54,20 @@ describe('worker 协议：body + 几何 shape + 几何曲面', () => {
         `缺 surface op ${op}`,
       )
     }
+    for (const op of [
+      'geo-curve-create',
+      'geo-curve-tessellate',
+      'geo-curve-project',
+      'geo-curve-dispose',
+    ]) {
+      assert.equal(
+        (SOLID_WORKER_OPS as readonly string[]).includes(op),
+        true,
+        `缺 curve op ${op}`,
+      )
+    }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 17)
+    assert.equal(SOLID_WORKER_OPS.length, 21)
   })
 
   test('畸形 shape spec 在 worker 前被拒，HTTP 映射 400', () => {
