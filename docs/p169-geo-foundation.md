@@ -1,6 +1,6 @@
 # P169 三维几何对象层：基础底座（M1）
 
-> 状态：**M1a 已完成（2026-11-28，p169 61/61）；M1b 待开工**
+> 状态：**M1a 已完成（p169 61/61）；M1b 内核已完成（p170 58/58，见 p170-curves.md），曲线族 UI 已落地**
 > 依据：[roadmap-rhino-parity.md](roadmap-rhino-parity.md) 的 M1 / P169。
 > 本文件是 M1 的**实现契约**：包边界、文档模型、HTTP、UI、验收数字。
 > 实现细节在代码与验收脚本里，这里不重复。
@@ -12,7 +12,7 @@ M1 拆成两批，**M1b 不阻塞 M1a 的可用性**：
 | 批次 | 内容 | 状态 |
 |---|---|---|
 | **M1a** | 文档/对象模型、事务撤销、HTTP `/api/geo/*`、点/直线/多段线/矩形面、客户端显示与拾取、保存/打开 | ✅ 完成（p169 61/61） |
-| **M1b** | OCCT 内核接线：vertex/edge/polygon/wire/face、面网格化、射线拾取、稳定边/面 id；曲面显示切到内核 | ⏳ 待开工 |
+| **M1b** | OCCT 内核接线：vertex/edge/polygon/wire/face、面网格化、射线拾取、稳定边/面 id；曲面显示切到内核 | ✅ 内核已完成（p170）；显示切内核留 M3 |
 
 M1a 的矩形面是**平面平行四边形**（origin + u + v），客户端精确三角化（2 个三角形），
 拾取用 three.js Raycaster；M1b 再接 OCCT 的 `MakeFace`/`BRepMesh`/`BRep_Tool`，
