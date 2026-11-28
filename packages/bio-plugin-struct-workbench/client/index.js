@@ -51,6 +51,7 @@ import { createLibraryCommands } from './library-commands.js'
 import { createLoadCommands } from './load-commands.js'
 import { createModelLockStatusItem, guardModelEdit, withModelLock } from './model-lock.js'
 import { openLoadEditorDialog } from './load-editor-dialog.js'
+import { createUnitsStatusItem } from './units-status.js'
 import {
   SPAN_POINT_TYPE,
   noCompatibleSelectionText,
@@ -919,17 +920,20 @@ export const workbenchClient = {
     const analysis = createAnalysisCommands({ api, source, store })
     registerRibbonCommands(api, analysis.commands, { label: '分析', disposers })
 
-    // ── 状态栏常驻状态项（P7.14）：求解状态 + 模型锁 ──────────────
+    // ── 状态栏常驻状态项（P7.14）：求解状态 + 模型锁 + 单位（P161） ──
     //
-    // 两条都是"跨页常驻的事实"：在任意页签都能看到算没算过、能不能改模型。
-    // 它们不再占功能区按钮（求解组省出一条命令位，锁定按钮也不必切回模型页）；
-    // 文案/颜色是函数，store 一变化就 `update()`——外壳只重建各自那个按钮。
+    // 三条都是"跨页常驻的事实"：在任意页签都能看到算没算过、能不能改模型、
+    // 当前显示单位。它们不再占功能区按钮（求解组省出一条命令位，锁定按钮也
+    // 不必切回模型页）；文案/颜色是函数，store 一变化就 `update()`——外壳只
+    // 重建各自那个按钮。单位项与 store 无关，但同样挂在这个刷新循环里，
+    // 切语言时外壳自己也刷一次，两处都幂等。
     const statusHandles = [
       registerStatusItem(api, analysis.statusItem, { label: '求解状态', disposers }),
       registerStatusItem(api, createModelLockStatusItem({ api, store }), {
         label: '模型锁',
         disposers,
       }),
+      registerStatusItem(api, createUnitsStatusItem(), { label: '单位', disposers }),
     ].filter((handle) => handle !== null)
     if (statusHandles.length > 0 && typeof store?.subscribe === 'function') {
       disposers.push(
