@@ -39,7 +39,7 @@ import type { ArchDocument, GeoObjectDef } from '@zhuoju36/bio-geo'
 import { export3dm, import3dm } from '@zhuoju36/bio-3dm'
 
 import { solidError } from '@zhuoju36/bio-solid'
-import type { GeoCurveKernel, GeoCurveSpec } from '@zhuoju36/bio-solid'
+import type { GeoCurveKernel, GeoCurveProjection, GeoCurveSpec } from '@zhuoju36/bio-solid'
 
 import {
   GEO_DOCUMENT_FILENAME,
@@ -2047,6 +2047,9 @@ function makeCurveKernel(
     createError?: unknown
     intersectError?: unknown
     intersections?: readonly object[]
+    /** 投影返回值；`null` 表示内核找不到最近点。缺省给一个固定投影。 */
+    projection?: GeoCurveProjection | null
+    projectError?: unknown
   } = {},
 ): GeoCurveKernel {
   return {
@@ -2063,8 +2066,11 @@ function makeCurveKernel(
       calls.push(['tessellate'])
       return { points: [], closed: false, length: 0 }
     },
-    async projectPointToGeoCurve() {
-      return null
+    async projectPointToGeoCurve(curveId: string, point: readonly [number, number, number]) {
+      calls.push(['project', curveId, [...point]])
+      if (overrides.projectError !== undefined) throw overrides.projectError
+      if (overrides.projection === null) return null
+      return overrides.projection ?? { point: [2, 0, 0], distance: 1, parameter: 0.25 }
     },
     async intersectGeoCurves(a: string, b: string) {
       calls.push(['intersect', a, b])
@@ -2175,12 +2181,12 @@ test('曲线内核 HTTP：形状/参数错误 400，内核错误原文与状态�
   assert.match(errorOf(intersectFailure).message, /BRepAlgoAPI_Section/)
 })
 
-test('曲线内核路由：POST 五个动作；非 POST / 未知动作 / 未知路径 404', () => {
+test('曲线内核路由：POST 六个动作；非 POST / 未知动作 / 未知路径 404', () => {
   assert.deepEqual(resolveGeoCurveRoute('POST', '/api/geo/curve'), {
     kind: 'action',
     action: 'create',
   })
-  for (const action of ['trim', 'offset', 'intersect', 'dispose'] as const) {
+  for (const action of ['trim', 'offset', 'intersect', 'project', 'dispose'] as const) {
     assert.deepEqual(resolveGeoCurveRoute('POST', `/api/geo/curve/${action}`), {
       kind: 'action',
       action,
@@ -2201,6 +2207,74 @@ test('曲线内核路由：POST 五个动作；非 POST / 未知动作 / 未知�
   // curve-spec 不是内核路由（文档层只读查询），不会误进这里。
   const specRoute = resolveGeoCurveRoute('POST', '/api/geo/curve-spec')
   assert.equal(specRoute.kind, 'response')
+})
+
+test('曲线内核 HTTP：project 投影参数、404/422 与 400 形状错误', async () => {
+  const calls: unknown[][] = []
+  const service = createGeoCurveService(
+    makeCurveKernel(calls, {
+      projection: { point: [2, 0, 0], distance: 1, parameter: 0.25 },
+    }),
+  )
+  const projected = await service.project({ curveId: 'curve-1', point: [3, 0, 0] })
+  assert.equal(projected.status, 200)
+  assert.equal(projected.body['ok'], true)
+  // 摊平响应：point/distance/parameter 直接在 body 上。
+  assert.deepEqual(projected.body['point'], [2, 0, 0])
+  assert.equal(projected.body['distance'], 1)
+  assert.equal(projected.body['parameter'], 0.25)
+  assert.deepEqual(calls[0], ['project', 'curve-1', [3, 0, 0]])
+
+  // 形状错误 400，且不调内核：未知字段 / 缺 curveId / 坐标不是三个有限数。
+  const unknownField = await service.project({ curveId: 'curve-1', point: [0, 0, 0], extra: 1 })
+  assert.equal(unknownField.status, 400)
+  assert.equal(errorOf(unknownField).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(unknownField).field, 'extra')
+  const missingId = await service.project({ point: [0, 0, 0] })
+  assert.equal(missingId.status, 400)
+  assert.equal(errorOf(missingId).field, 'curveId')
+  const badPoint = await service.project({ curveId: 'curve-1', point: [0, Number.NaN, 0] })
+  assert.equal(badPoint.status, 400)
+  assert.equal(errorOf(badPoint).field, 'point')
+  assert.equal(calls.length, 1)
+
+  // 曲线不存在：内核 solid-body-not-found → 404，code/message 原样。
+  const notFound = createGeoCurveService(
+    makeCurveKernel([], {
+      projectError: solidError('solid-body-not-found', '曲线 curve-9 不存在', 'curveId'),
+    }),
+  )
+  const missing = await notFound.project({ curveId: 'curve-9', point: [0, 0, 0] })
+  assert.equal(missing.status, 404)
+  assert.equal(errorOf(missing).code, 'solid-body-not-found')
+  assert.match(errorOf(missing).message, /curve-9/)
+
+  // 内核返回 null / 坏形状 → 422，不把 undefined 当坐标透出。
+  const nullProjection = createGeoCurveService(
+    makeCurveKernel([], { projection: null }),
+  )
+  const nullResult = await nullProjection.project({ curveId: 'curve-1', point: [0, 0, 0] })
+  assert.equal(nullResult.status, 422)
+  assert.equal(errorOf(nullResult).code, 'solid-operation-failed')
+  const badProjection = createGeoCurveService(
+    makeCurveKernel([], {
+      // 内核/worker 版本不匹配时可能给出缺参数的坏结果。
+      projection: { point: [1, 2, 3], distance: Number.NaN, parameter: 0.5 },
+    }),
+  )
+  const badResult = await badProjection.project({ curveId: 'curve-1', point: [0, 0, 0] })
+  assert.equal(badResult.status, 422)
+  assert.match(errorOf(badResult).message, /投影结果不完整/)
+
+  // 内核越界的归一化参数（-1e-16 / 1+ε）夹紧到 [0,1]。
+  const clamped = createGeoCurveService(
+    makeCurveKernel([], {
+      projection: { point: [0, 0, 0], distance: 0, parameter: 1.0000000000000002 },
+    }),
+  )
+  const clampedResult = await clamped.project({ curveId: 'curve-1', point: [0, 0, 0] })
+  assert.equal(clampedResult.status, 200)
+  assert.equal(clampedResult.body['parameter'], 1)
 })
 
 // ─────────────────────── 网格文档对象（P176/M5b） ───────────────────────
