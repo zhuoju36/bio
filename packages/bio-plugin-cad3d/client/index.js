@@ -37,6 +37,14 @@ import {
   selectedObject,
   selectedObjectIds,
 } from './geo-commands.js'
+import {
+  CPLANE_PRESETS,
+  WORLD_CPLANE,
+  cplaneLabel,
+  cplaneStatusText,
+  normalizeCPlane,
+} from './geo-cplane.js'
+import { createGeoCPlaneCommands } from './geo-cplane-commands.js'
 import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
 import {
   GEO_DIALOG_STYLES,
@@ -303,6 +311,15 @@ export default {
     let view = null
     /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
     let geoOverlay = null
+    /**
+     * 工作平面（M7）：命令/状态栏/视口共用一份状态。
+     *
+     * 视口重挂（面板换位置/DOM 重建）时 overlay 会重新创建，所以平面不能只存在
+     * overlay 里——先用 `activeCPlane` 记住，创建时再传进去。
+     */
+    let activeCPlane = normalizeCPlane(WORLD_CPLANE)
+    /** 「工作平面：…」状态项句柄（只读展示）。 */
+    let cplaneStatusHandle = null
 
     const pickController = createGeoPickController({
       session: geoSession,
@@ -324,6 +341,46 @@ export default {
     function detachGeoOverlay() {
       geoOverlay?.dispose()
       geoOverlay = null
+    }
+
+    /* ── 工作平面（M7） ─────────────────────────────────────── */
+
+    /**
+     * 应用工作平面：状态先落 `activeCPlane`，再交给已挂载的视口重建网格。
+     *
+     * 视口未就绪时仍返回 ok——平面是客户端状态，面板重挂后创建 overlay 会带着
+     * `activeCPlane` 一起生效；这里不把“暂时没有视口”说成失败。
+     */
+    function applyCPlane(plane) {
+      const normalized = normalizeCPlane(plane)
+      activeCPlane = normalized
+      geoOverlay?.setCPlane?.(normalized)
+      cplaneStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return {
+        ok: true,
+        cplane: { ...normalized, label: cplaneLabel(normalized) },
+      }
+    }
+
+    /** 切到预设平面（命令入口）；成功提示与状态项更新都在这里统一做。 */
+    function setCPlanePreset(key) {
+      const preset = CPLANE_PRESETS[key]
+      if (preset === undefined) {
+        return { ok: false, message: `未知的工作平面：${key}。` }
+      }
+      const applied = applyCPlane(preset)
+      notify(`工作平面已切换：${cplaneLabel(activeCPlane)}。`, 'info')
+      return applied
+    }
+
+    const cplaneActions = {
+      world: () => setCPlanePreset('world'),
+      top: () => setCPlanePreset('top'),
+      front: () => setCPlanePreset('front'),
+      right: () => setCPlanePreset('right'),
+      // 重置 = 回到默认 World XY（与 Rhino 的「重设工作平面」同一语义）。
+      reset: () => setCPlanePreset('world'),
     }
 
     /**
@@ -527,6 +584,8 @@ export default {
           onTransformCommit: (request) => handleGumballCommit(request),
           // 捕捉状态：视口只读（开关/网格间距由命令切换）。
           snap: snapSettings,
+          // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
+          cplane: activeCPlane,
           onKeyDown: (event) => {
             // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令。
             if (event.key === 'Escape' && !pickController.isActive()) {
@@ -1401,9 +1460,15 @@ export default {
       actions: editActions,
     })
 
+    const cplaneCommands = createGeoCPlaneCommands({
+      notify,
+      actions: cplaneActions,
+    })
+
     const commands = [
       ...solidCommands,
       ...geoCommands,
+      ...cplaneCommands,
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
@@ -1567,6 +1632,25 @@ export default {
       api.refreshRibbon?.()
     })
 
+    /**
+     * 工作平面状态项：「工作平面：World XY / Top / Front / Right / 自定义」。
+     *
+     * 只读展示（不挂 onClick）：切换入口是「工作平面」命令组与命令行 `cp`，
+     * 状态栏不复制第二套交互。切换时 `applyCPlane` 主动 update 一次。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      cplaneStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-cplane',
+        commandId: 'cad3d.cplane.status',
+        text: () => cplaneStatusText(activeCPlane),
+        title: () =>
+          `${cplaneStatusText(activeCPlane)}；命令「World XY / Top / Front / Right / 重置平面」切换`,
+        tone: () => 'muted',
+        order: 65,
+        enabled: () => true,
+      })
+    }
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -1613,6 +1697,7 @@ export default {
      *  - `gumballHitAt(x,y)` 用页面坐标探测 Gumball 手柄命中（'x'/'y'/'z'/'screen'）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
      *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
+     *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
      *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图。
      */
     const debugHook = {
@@ -1669,6 +1754,15 @@ export default {
       snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
       snapProbe: (x, y) => (geoOverlay === null ? null : geoOverlay.snapProbe?.(x, y) ?? null),
       toggleSnap: () => editActions.toggleSnap(),
+      // M7 工作平面：验收脚本可读当前平面，或直接切预设/自定义平面。
+      cplane: () => ({
+        ...activeCPlane,
+        label: cplaneLabel(activeCPlane),
+        text: cplaneStatusText(activeCPlane),
+        viewport: geoOverlay?.getCPlane?.() ?? null,
+      }),
+      setCPlane: (plane) => applyCPlane(plane),
+      cplanePreset: (name) => setCPlanePreset(name),
       zoomExtents: () => editActions.zoomExtents(),
       cameraState: () => (view === null ? null : view.cameraState?.() ?? null),
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
@@ -1713,6 +1807,7 @@ export default {
       layerStatusHandle?.dispose?.()
       selectionStatusHandle?.dispose?.()
       snapStatusHandle?.dispose?.()
+      cplaneStatusHandle?.dispose?.()
       geoSession.release()
       snapSettings.release()
       session.release()

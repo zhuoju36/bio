@@ -1,0 +1,108 @@
+/**
+ * 工作平面命令表测试（M7）。
+ *
+ * 只钉命令描述符契约：id/标题/组/顺序、调用动作、失败原文 notify、返回值透传。
+ * 视口如何应用平面在 geo-viewport.js；预设几何在 geo-cplane.test.js。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createGeoCPlaneCommands } from '../geo-cplane-commands.js'
+
+function setup(overrides = {}) {
+  const calls = []
+  const notices = []
+  const actions = {
+    world: () => {
+      calls.push('world')
+      return { ok: true }
+    },
+    top: () => {
+      calls.push('top')
+      return { ok: true }
+    },
+    front: () => {
+      calls.push('front')
+      return { ok: true }
+    },
+    right: () => {
+      calls.push('right')
+      return { ok: true }
+    },
+    reset: () => {
+      calls.push('reset')
+      return { ok: true }
+    },
+    ...overrides.actions,
+  }
+  const commands = createGeoCPlaneCommands({
+    notify: (message, kind) => notices.push({ message, kind }),
+    actions,
+  })
+  return { commands, calls, notices }
+}
+
+function commandOf(commands, id) {
+  const command = commands.find((item) => item.id === id)
+  assert.ok(command, `缺少命令 ${id}`)
+  return command
+}
+
+test('命令表：五个命令的 id/组/顺序与提示', () => {
+  const { commands } = setup()
+  assert.deepEqual(
+    commands.map((command) => command.id),
+    [
+      'cad3d.cplane.world',
+      'cad3d.cplane.top',
+      'cad3d.cplane.front',
+      'cad3d.cplane.right',
+      'cad3d.cplane.reset',
+    ],
+  )
+  for (const command of commands) {
+    assert.equal(command.tab, 'model')
+    assert.equal(command.group, 'cad3d-cplane')
+    assert.equal(command.groupLabel, '工作平面')
+    assert.equal(typeof command.icon, 'string')
+    assert.ok(command.icon.includes('<svg'))
+    assert.equal(command.enabled(), true)
+    assert.equal(command.disabledReason(), '')
+  }
+  assert.equal(commandOf(commands, 'cad3d.cplane.world').title, 'World XY')
+  assert.equal(commandOf(commands, 'cad3d.cplane.top').title, 'Top')
+  assert.equal(commandOf(commands, 'cad3d.cplane.front').title, 'Front')
+  assert.equal(commandOf(commands, 'cad3d.cplane.right').title, 'Right')
+  assert.equal(commandOf(commands, 'cad3d.cplane.reset').title, '重置平面')
+  for (const command of commands) {
+    assert.equal(typeof command.run, 'function')
+    assert.equal(typeof command.hint, 'string')
+    assert.ok(command.hint !== '')
+  }
+})
+
+test('命令表：run 调对应动作并透传返回值', async () => {
+  const { commands, calls } = setup()
+  const world = await commandOf(commands, 'cad3d.cplane.world').run()
+  assert.deepEqual(world, { ok: true })
+  const front = await commandOf(commands, 'cad3d.cplane.front').run()
+  assert.deepEqual(front, { ok: true })
+  await commandOf(commands, 'cad3d.cplane.reset').run()
+  assert.deepEqual(calls, ['world', 'front', 'reset'])
+})
+
+test('命令表：失败原文 notify（error），异常也被兜住', async () => {
+  const { commands, notices } = setup({
+    actions: {
+      top: () => ({ ok: false, message: '工作平面不可用。' }),
+      right: () => {
+        throw new Error('视口未就绪')
+      },
+    },
+  })
+  await commandOf(commands, 'cad3d.cplane.top').run()
+  assert.deepEqual(notices[0], { message: '工作平面不可用。', kind: 'error' })
+  await commandOf(commands, 'cad3d.cplane.right').run()
+  assert.deepEqual(notices[1], { message: '视口未就绪', kind: 'error' })
+})
