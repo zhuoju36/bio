@@ -21,14 +21,25 @@
  *  - undo/redo 后如果选中的对象已不存在，选择自动清空。
  */
 
-import { GEO_KIND_LABELS, isArchDocument, objectCount } from './geo-model.js'
+import {
+  GEO_KIND_LABELS,
+  effectiveGeoStyle,
+  findLayer,
+  isArchDocument,
+  objectCount,
+} from './geo-model.js'
 
-/** `/api/geo/*` 端点（与 docs/p169-geo-foundation.md §4 一致）。 */
+/** `/api/geo/*` 端点（与 docs/p169-geo-foundation.md §4、P171 图层路由一致）。 */
 export const GEO_ENDPOINTS = Object.freeze({
   state: '/api/geo/state',
   objects: '/api/geo/objects',
   update: '/api/geo/update',
   delete: '/api/geo/delete',
+  layers: '/api/geo/layers',
+  layerUpdate: '/api/geo/layers/update',
+  layerDelete: '/api/geo/layers/delete',
+  layerCurrent: '/api/geo/layers/current',
+  layerAssign: '/api/geo/layers/assign',
   undo: '/api/geo/undo',
   redo: '/api/geo/redo',
   save: '/api/geo/save',
@@ -51,6 +62,8 @@ function emptyState() {
     document: null,
     history: { ...EMPTY_HISTORY },
     selectedId: null,
+    selectedIds: [],
+    selectedLayerId: null,
     loaded: false,
     busy: false,
     status: 'idle',
@@ -109,6 +122,8 @@ export function createGeoSession(options = {}) {
       document: state.document,
       history: { ...state.history },
       selectedId: state.selectedId,
+      selectedIds: [...state.selectedIds],
+      selectedLayerId: state.selectedLayerId,
       loaded: state.loaded,
       busy: state.busy,
       status: state.status,
@@ -178,12 +193,27 @@ export function createGeoSession(options = {}) {
               ...(typeof item.name === 'string' && item.name !== '' ? { name: item.name } : {}),
             }))
         : []
+    // 图层 409 带 layerId / objectIds：面板要能直接列出“哪一层、哪些对象”。
+    const objectIds =
+      isRecord(error) && Array.isArray(error.objectIds)
+        ? error.objectIds.filter((item) => typeof item === 'string' && item !== '')
+        : []
+    const layerId =
+      isRecord(error) && typeof error.layerId === 'string' && error.layerId !== ''
+        ? error.layerId
+        : undefined
     // 服务端可能只给码不给引用者文案；客户端统一补一句，验收能直接读到 id。
     if (code === 'geo-in-use') {
       const list = formatReferrers(referrers)
       if (list !== '' && !message.includes(list)) message = `${message}（引用者：${list}）`
     }
+    // geo-layer-in-use 的 message 正常已含 objectIds；缺了才补，避免重复一大串 id。
+    if (code === 'geo-layer-in-use' && objectIds.length > 0 && !message.includes(objectIds[0])) {
+      message = `${message}（对象：${objectIds.join(', ')}）`
+    }
     const result = { ok: false, code, message, status, referrers }
+    if (objectIds.length > 0) result.objectIds = objectIds
+    if (layerId !== undefined) result.layerId = layerId
     if (typeof error.field === 'string' && error.field !== '') result.field = error.field
     return result
   }
@@ -225,9 +255,41 @@ export function createGeoSession(options = {}) {
     return { ok: true, payload: body }
   }
 
-  function selectedStillExists(document, id) {
-    if (id === null || !isArchDocument(document)) return null
-    return document.objects.some((object) => object?.id === id) ? id : null
+  /**
+   * 可选中对象：存在、ByLayer 可见、未锁定。隐藏/锁定后选择要被清掉——
+   * 否则属性面板会显示一个用户其实点不中、也编辑不了的对象。
+   */
+  function isSelectable(document, id) {
+    if (id === null || !isArchDocument(document)) return false
+    const object = document.objects.find((candidate) => candidate?.id === id)
+    if (object === undefined) return false
+    const style = effectiveGeoStyle(document, object)
+    return style.visible && !style.locked
+  }
+
+  /** 过滤/去重选中 id；顺序保留（第一个成为主选择 selectedId）。 */
+  function normalizeSelection(document, ids) {
+    const result = []
+    const seen = new Set()
+    for (const id of ids) {
+      if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+      if (!isSelectable(document, id)) continue
+      seen.add(id)
+      result.push(id)
+    }
+    return result
+  }
+
+  /** 把选择写进状态；只有真的变化才 emit（避免面板无意义重绘）。 */
+  function commitSelection(next) {
+    const previous = state.selectedIds
+    const changed =
+      previous.length !== next.length || previous.some((id, index) => id !== next[index])
+    if (!changed) return state.selectedId
+    state.selectedIds = next
+    state.selectedId = next[0] ?? null
+    emit()
+    return state.selectedId
   }
 
   /**
@@ -240,20 +302,27 @@ export function createGeoSession(options = {}) {
     if (!isArchDocument(payload?.document)) {
       return fail('几何服务返回的文档无法识别。', 'geo-invalid-response')
     }
-    const previousSelection = state.selectedId
+    const previousSelection = [...state.selectedIds]
     state.document = payload.document
     state.history = normalizeHistory(payload.history)
     state.loaded = true
     state.status = 'ready'
     state.lastError = null
+    let nextSelection
     if (selection.select !== undefined) {
-      state.selectedId = selection.select
+      nextSelection = selection.select === null ? [] : [selection.select]
     } else if (selection.keepSelection !== true) {
-      state.selectedId = null
+      nextSelection = []
     } else {
-      state.selectedId = selectedStillExists(payload.document, previousSelection)
+      nextSelection = previousSelection
     }
-    state.selectedId = selectedStillExists(payload.document, state.selectedId)
+    state.selectedIds = normalizeSelection(payload.document, nextSelection)
+    state.selectedId = state.selectedIds[0] ?? null
+    // 选中的图层被删/被换文档时也要清掉，避免“选中层”指向一个不存在的 id。
+    state.selectedLayerId =
+      state.selectedLayerId !== null && findLayer(payload.document, state.selectedLayerId)
+        ? state.selectedLayerId
+        : null
     emit()
     return { ok: true, document: state.document, history: state.history }
   }
@@ -348,6 +417,119 @@ export function createGeoSession(options = {}) {
       found = object.id
     }
     return found
+  }
+
+  /* ─────────────────────────── 图层写操作 ─────────────────────────── */
+
+  /**
+   * `POST /api/geo/layers`：请求体只带 name/color/visible/locked/parentId，
+   * 与 geo-api 的白名单一致（未知字段服务端 400，客户端不维护第二份白名单）。
+   *
+   * @param {{name:string, color?:string}} input
+   */
+  async function createLayer(input) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!isRecord(input) || typeof input.name !== 'string' || input.name.trim() === '') {
+      return fail('新建图层需要 name 参数。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.layers, { payload: input })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      const id = typeof result.payload.id === 'string' ? result.payload.id : null
+      if (id !== null) {
+        state.selectedLayerId = id
+        // applyDocument 已 emit 过一次；选中新层是第二次状态变化，需要再通知面板。
+        emit()
+      }
+      return { ok: true, id, document: state.document, history: state.history }
+    })
+  }
+
+  /** `POST /api/geo/layers/update`：patch 只带要改的字段。 */
+  async function updateLayer(id, patch) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof id !== 'string' || id === '') {
+      return fail('更新图层需要 id。', 'geo-invalid-parameter')
+    }
+    if (!isRecord(patch)) return fail('更新图层需要 patch 对象。', 'geo-invalid-parameter')
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.layerUpdate, { payload: { id, patch } })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      return { ok: true, document: state.document, history: state.history }
+    })
+  }
+
+  /**
+   * `POST /api/geo/layers/delete`：有对象时必须显式 `moveTo`，否则服务端 409
+   * `geo-layer-in-use`（带 objectIds）；当前层/最后一层同样 409。
+   * 这里**不自动 moveTo**：迁移到哪一层是用户的决定。
+   */
+  async function deleteLayer(id, options = {}) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof id !== 'string' || id === '') {
+      return fail('删除图层需要 id。', 'geo-invalid-parameter')
+    }
+    const payload = { id }
+    if (typeof options.moveTo === 'string' && options.moveTo !== '') payload.moveTo = options.moveTo
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.layerDelete, { payload })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      return {
+        ok: true,
+        deleted: result.payload.deleted ?? id,
+        moved: Array.isArray(result.payload.moved) ? result.payload.moved : [],
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /** `POST /api/geo/layers/current`：新对象一律进入该层（服务端语义）。 */
+  async function setCurrentLayer(id) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof id !== 'string' || id === '') {
+      return fail('切换当前图层需要 id。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.layerCurrent, { payload: { id } })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      return { ok: true, document: state.document, history: state.history }
+    })
+  }
+
+  /**
+   * `POST /api/geo/layers/assign`：批量改归属，一次 undo。
+   * 空列表直接拒绝（零请求），避免发一条必然 400 的 ids:[]。
+   */
+  async function assignLayer(ids, layerId) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!Array.isArray(ids) || ids.filter((id) => typeof id === 'string' && id !== '').length === 0) {
+      return fail('移到图层需要至少一个对象 id。', 'geo-invalid-parameter')
+    }
+    if (typeof layerId !== 'string' || layerId === '') {
+      return fail('移到图层需要目标图层 id。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.layerAssign, { payload: { ids, layerId } })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      const assigned = Array.isArray(result.payload.ids) ? result.payload.ids : ids
+      return { ok: true, ids: assigned, document: state.document, history: state.history }
+    })
   }
 
   /**
@@ -456,20 +638,56 @@ export function createGeoSession(options = {}) {
   }
 
   /**
-   * 设置当前选择（视口点选 / 列表点击共用）。
-   * 无效 id（对象已不存在）按清空处理，避免属性面板展示一个幽灵对象。
+   * 设置当前选择（视口点选 / 列表点击共用）。无效/隐藏/锁定 id 按清空处理，
+   * 避免属性面板展示一个用户点不中也编辑不了的幽灵对象。
    */
   function select(id) {
-    const next = selectedStillExists(state.document, typeof id === 'string' ? id : null)
-    if (next === state.selectedId) return next
-    state.selectedId = next
+    return commitSelection(
+      normalizeSelection(state.document, [typeof id === 'string' ? id : null]),
+    )
+  }
+
+  /** 覆盖式多选（按入参顺序，第一个是主选择）。 */
+  function selectMany(ids) {
+    return commitSelection(
+      normalizeSelection(state.document, Array.isArray(ids) ? ids : []),
+    )
+  }
+
+  /** Ctrl/⌘ 点击：已选则去掉，否则追加到选择末尾。 */
+  function toggleSelect(id) {
+    if (typeof id !== 'string' || id === '') return state.selectedId
+    const current = [...state.selectedIds]
+    const at = current.indexOf(id)
+    if (at >= 0) {
+      current.splice(at, 1)
+      return commitSelection(normalizeSelection(state.document, current))
+    }
+    return commitSelection(normalizeSelection(state.document, [...current, id]))
+  }
+
+  /** 当前选中的对象 id；没有选中时 null。 */
+  function getSelectedId() {
+    return state.selectedId
+  }
+
+  /** 当前全部选中的对象 id（多选；第一项与 `selectedId` 相同）。 */
+  function getSelectedIds() {
+    return [...state.selectedIds]
+  }
+
+  /** 面板“选中层”（重命名/改色/删除命令的默认目标）；不存在时清空。 */
+  function selectLayer(id) {
+    const next =
+      typeof id === 'string' && findLayer(state.document, id) !== undefined ? id : null
+    if (next === state.selectedLayerId) return next
+    state.selectedLayerId = next
     emit()
     return next
   }
 
-  /** 当前选中对象的 id；没有选中时 null。 */
-  function getSelectedId() {
-    return state.selectedId
+  function getSelectedLayerId() {
+    return state.selectedLayerId
   }
 
   function release() {
@@ -483,6 +701,12 @@ export function createGeoSession(options = {}) {
     create,
     update,
     remove,
+    // 图层：新建/改名改色/删除/当前层/改归属（P171）。
+    createLayer,
+    updateLayer,
+    deleteLayer,
+    setCurrentLayer,
+    assignLayer,
     undo,
     redo,
     save,
@@ -490,7 +714,12 @@ export function createGeoSession(options = {}) {
     new: newDocument,
     newDocument,
     select,
+    selectMany,
+    toggleSelect,
+    selectLayer,
     getSelectedId,
+    getSelectedIds,
+    getSelectedLayerId,
     release,
     // 供命令外的宿主/验收读原文；不参与 UI 文案。
     endpoints: GEO_ENDPOINTS,
