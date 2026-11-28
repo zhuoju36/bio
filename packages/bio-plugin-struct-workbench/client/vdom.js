@@ -70,10 +70,30 @@ export function renderDom(node, document) {
   if (typeof props.class === 'string') element.className = props.class
   if (typeof props.style === 'string') element.style.cssText = props.style
   if (typeof props.title === 'string') element.title = props.title
+  if (typeof props.id === 'string') {
+    element.id = props.id
+    element.setAttribute('id', props.id)
+  }
+  // 无障碍：属性面板的分类标签用 tablist/tab/tabpanel 语义，读屏与键盘
+  // 行为都依赖这些属性。它们不是视觉样式，所以按原生属性写而不是塞 dataset。
+  if (typeof props.role === 'string') element.setAttribute('role', props.role)
   // 无障碍名：图标/文字按钮的可见文本可能被截断或将来换成图标，读屏需要
   // 一份独立的、完整的名字。
   if (typeof props.ariaLabel === 'string') {
     element.setAttribute('aria-label', props.ariaLabel)
+  }
+  if (typeof props.ariaSelected === 'string') {
+    element.setAttribute('aria-selected', props.ariaSelected)
+  }
+  if (typeof props.ariaControls === 'string') {
+    element.setAttribute('aria-controls', props.ariaControls)
+  }
+  if (typeof props.ariaLabelledby === 'string') {
+    element.setAttribute('aria-labelledby', props.ariaLabelledby)
+  }
+  if (typeof props.tabIndex === 'number') {
+    element.tabIndex = props.tabIndex
+    element.setAttribute('tabindex', String(props.tabIndex))
   }
   // 原生表单态：复选框的"已选/半选/禁用"直接来自文档，重绘即同步。
   if (typeof props.type === 'string') element.type = props.type
@@ -93,6 +113,9 @@ export function renderDom(node, document) {
   }
   if (typeof props.onClick === 'function') {
     element.addEventListener('click', props.onClick)
+  }
+  if (typeof props.onKeyDown === 'function') {
+    element.addEventListener('keydown', props.onKeyDown)
   }
   // 右键菜单：工况树用它展开"运行 / 删结果 / 删工况"。不提供 `onContextMenu`
   // 时按钮就只剩左键入口，而有些动作（删除）不该放在左键单击上。

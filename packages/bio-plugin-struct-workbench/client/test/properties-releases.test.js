@@ -63,7 +63,7 @@ test('端部释放：属性面板只读回显单根释放（i: ry,rz · j: —�
   assert.doesNotMatch(vnodeText(renderProperties(view)), /release-checkbox/)
 })
 
-test('端部释放：多选只读显示共同状态，不同写「多个值」', () => {
+test('端部释放：多选只读按交集显示，不同写「多种」', () => {
   const document = sampleDocument()
   document.members = document.members.map((member) => {
     if (member.id === 3) return { ...member, releases: { i: ['ry'] } }
@@ -76,8 +76,7 @@ test('端部释放：多选只读显示共同状态，不同写「多个值」',
     selectionSet: { members: [3, 4], nodes: [] },
   }
   const properties = buildProperties(view)
-  assert.match(releaseRow(properties)?.value ?? '', /i[：:]\s*多个值/)
-  assert.match(releaseRow(properties)?.value ?? '', /j[：:]\s*—/)
+  assert.equal(releaseRow(properties)?.value, t('workbench.properties.multi-value'))
   const root = renderDom(renderProperties(view), createStubDocument())
   assert.equal(editControls(root).length, 0)
 })

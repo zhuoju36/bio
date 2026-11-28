@@ -80,7 +80,7 @@ test('细分段数：非 frame（面 / 体块）不出现段数行', () => {
   }
 })
 
-test('细分段数：多选显示公共值 / 多个值，且不出现编辑控件', () => {
+test('细分段数：多选显示公共值 / 多种，且不出现编辑控件', () => {
   const view = {
     document: sampleDocument(),
     selection: { kind: 'member', id: 1 },
@@ -98,7 +98,7 @@ test('细分段数：多选显示公共值 / 多个值，且不出现编辑控�
     member.id === 1 ? { ...member, segments: 3 } : member,
   )
   const different = buildProperties({ ...view, document: mixedDocument })
-  assert.equal(segmentsRow(different)?.value, t('workbench.properties.segments.multi-different'))
+  assert.equal(segmentsRow(different)?.value, t('workbench.properties.multi-value'))
 })
 
 test('细分段数：纯函数 getter / 解析器边界', () => {

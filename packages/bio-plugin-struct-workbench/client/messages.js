@@ -628,6 +628,27 @@ export const workbenchMessages = {
     'workbench.properties.title': '属性',
     'workbench.properties.panel': '属性',
     'workbench.properties.readonly-hint': '当前选中实体的只读字段',
+    // ── 顶部三分类标签（P165）──────────────────────────────────────
+    'workbench.properties.tabs-label': '属性分类',
+    'workbench.properties.tab.geometry': '几何',
+    'workbench.properties.tab.physical': '物理',
+    'workbench.properties.tab.loads': '荷载',
+    'workbench.properties.loads.empty': '当前选择没有可显示的荷载',
+    'workbench.properties.loads.hint': '荷载在「荷载」页编辑；这里只读显示作用于当前选择的荷载。',
+    'workbench.properties.loads.cases': '工况：{cases}',
+    'workbench.properties.loads.more': '还有 {count} 条未显示',
+    'workbench.properties.loads.member': '构件 #{id}',
+    'workbench.properties.loads.face-pressure': '面 {face} · q {q}',
+    'workbench.properties.loads.temperature': '均匀 ΔT {value}',
+    'workbench.properties.loads.temperature-gradient': '梯度 {value}',
+    'workbench.properties.loads.temperature-alpha': 'α {value} 1/K',
+    'workbench.properties.loads.strain': 'ε0 {value}',
+    'workbench.properties.loads.pattern-label': '样式 #{id}',
+    'workbench.properties.loads.default-pattern': '未指定样式',
+    'workbench.properties.table.field': '属性',
+    'workbench.properties.table.value': '值',
+    'workbench.properties.multi-value': '多种',
+    'workbench.properties.multi-empty': '所选实体没有共同的属性项',
     'workbench.properties.no-document': '尚未打开项目文档，无法显示属性。',
     'workbench.properties.no-selection': '未选中实体：在模型树中点击构件，或选择截面/材料。',
     'workbench.properties.member-missing': '选中的构件 #{id} 不在当前文档中（可能已被删除），请重新选择。',
@@ -642,9 +663,6 @@ export const workbenchMessages = {
     'workbench.properties.selection-title': '已选 {count} 个（{members} 构件 / {nodes} 节点）',
     'workbench.properties.connected-members': '构件列表',
     'workbench.properties.member-item': '#{id} {kind}',
-    'workbench.properties.more': '更多属性',
-    'workbench.properties.collapse-more': '收起更多属性',
-    'workbench.properties.more-count': '更多属性…（{count} 项）',
     'workbench.name': '名称',
     'workbench.kind': '种类',
     'workbench.not-given': '未给出',
@@ -3240,6 +3258,26 @@ export const workbenchMessages = {
     'workbench.properties.title': 'Properties', // needs-review
     'workbench.properties.panel': 'Properties', // needs-review
     'workbench.properties.readonly-hint': 'Read-only fields of the selected entity', // needs-review
+    'workbench.properties.tabs-label': 'Property categories', // needs-review
+    'workbench.properties.tab.geometry': 'Geometry', // needs-review
+    'workbench.properties.tab.physical': 'Physical', // needs-review
+    'workbench.properties.tab.loads': 'Loads', // needs-review
+    'workbench.properties.loads.empty': 'No loads to show for the current selection', // needs-review
+    'workbench.properties.loads.hint': 'Edit loads on the Loads tab; this panel only shows the loads acting on the current selection.', // needs-review
+    'workbench.properties.loads.cases': 'Load cases: {cases}', // needs-review
+    'workbench.properties.loads.more': '{count} more not shown', // needs-review
+    'workbench.properties.loads.member': 'Member #{id}', // needs-review
+    'workbench.properties.loads.face-pressure': 'Face {face} · q {q}', // needs-review
+    'workbench.properties.loads.temperature': 'Uniform ΔT {value}', // needs-review
+    'workbench.properties.loads.temperature-gradient': 'Gradient {value}', // needs-review
+    'workbench.properties.loads.temperature-alpha': 'α {value} 1/K', // needs-review
+    'workbench.properties.loads.strain': 'ε0 {value}', // needs-review
+    'workbench.properties.loads.pattern-label': 'Pattern #{id}', // needs-review
+    'workbench.properties.loads.default-pattern': 'Unspecified pattern', // needs-review
+    'workbench.properties.table.field': 'Property', // needs-review
+    'workbench.properties.table.value': 'Value', // needs-review
+    'workbench.properties.multi-value': 'Multiple', // needs-review
+    'workbench.properties.multi-empty': 'The selected entities have no common properties', // needs-review
     'workbench.properties.no-document': 'No project document is open; cannot show properties.', // needs-review
     'workbench.properties.no-selection': 'Nothing selected: click a member in the model tree, or select a section/material.', // needs-review
     'workbench.properties.member-missing': 'Selected member #{id} is not in the current document (it may have been deleted); select it again.', // needs-review
@@ -3254,9 +3292,6 @@ export const workbenchMessages = {
     'workbench.properties.selection-title': '{count} selected ({members} members / {nodes} nodes)', // needs-review
     'workbench.properties.connected-members': 'Connected members', // needs-review
     'workbench.properties.member-item': '#{id} {kind}', // needs-review
-    'workbench.properties.more': 'More properties', // needs-review
-    'workbench.properties.collapse-more': 'Collapse more properties', // needs-review
-    'workbench.properties.more-count': 'More properties… ({count})', // needs-review
     'workbench.name': 'Name', // needs-review
     'workbench.kind': 'Kind', // needs-review
     'workbench.not-given': 'Not given', // needs-review
