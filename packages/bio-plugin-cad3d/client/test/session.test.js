@@ -191,6 +191,60 @@ test('导出 STEP：JSON base64 / 纯文本都接受，错误透出原文', asyn
   assert.equal(failed.message, '内核导出 STEP 失败：形状无效')
 })
 
+test('选中体/面：单选清面、Ctrl 加选、面 toggle、越界面号拒绝', async () => {
+  let created = 0
+  const tessellation = {
+    ok: true,
+    mesh: { ...MESH, faceOfTriangle: [0] },
+    faceCount: 6,
+    triangleCount: 1,
+  }
+  const { fetchImpl } = mockFetch({
+    [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [] }),
+    [SOLID_ENDPOINTS.create]: () => {
+      created += 1
+      return response(200, { ok: true, bodyId: `body-${created}` })
+    },
+    [SOLID_ENDPOINTS.tessellate]: () => response(200, tessellation),
+  })
+  const session = createSolidSession({ fetchImpl })
+  await session.refreshStatus()
+  await session.create('box')
+  await session.create('box')
+  assert.equal(session.getState().bodies.length, 2)
+
+  assert.equal(session.selectBody('body-1').ok, true)
+  assert.equal(session.getState().selectedBodyId, 'body-1')
+  assert.deepEqual(session.getState().selectedFaceIds, [])
+
+  assert.equal(session.selectFace(0).ok, true)
+  assert.deepEqual(session.getState().selectedFaceIds, [0])
+  session.selectFace(0)
+  assert.deepEqual(session.getState().selectedFaceIds, [], '再点同一个面取消')
+  session.selectFace(2)
+  session.selectFace(0)
+  assert.deepEqual(session.getState().selectedFaceIds, [0, 2], '面号升序')
+  const tooLarge = session.selectFace(6)
+  assert.equal(tooLarge.ok, false)
+  assert.match(tooLarge.message, /超出实体/)
+
+  // 重新选中同一个体也清面：面选择不跨"选择动作"残留。
+  session.selectBody('body-1')
+  assert.deepEqual(session.getState().selectedFaceIds, [])
+
+  assert.deepEqual(session.toggleBodySelection('body-1').selectedBodyIds, [])
+  assert.deepEqual(session.toggleBodySelection('body-1').selectedBodyIds, ['body-1'])
+  assert.deepEqual(session.toggleBodySelection('body-2').selectedBodyIds, ['body-1', 'body-2'])
+  assert.equal(session.getState().selectedBodyId, 'body-2')
+
+  const missing = session.selectBodies(['body-1', 'body-404'])
+  assert.equal(missing.ok, false)
+  assert.deepEqual(session.getState().selectedBodyIds, ['body-1', 'body-2'], '整批失败不改选择')
+  session.selectBodies(null)
+  assert.deepEqual(session.getState().selectedBodyIds, [])
+  assert.equal(session.getState().selectedBodyId, null)
+})
+
 test('导入 STEP：把响应里的 bodyId/bodyIds/bodies 收集并网格化', async () => {
   const { fetchImpl, calls } = mockFetch({
     [SOLID_ENDPOINTS.status]: () => response(200, { ok: true, bodies: [] }),

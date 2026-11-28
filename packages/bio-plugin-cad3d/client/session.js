@@ -75,14 +75,25 @@ export function createSolidSession(options = {}) {
     bodies: [],
     busy: false,
     lastError: null,
+    /**
+     * 选中体的顺序即选择顺序：最后一项是"主选中体"（面板/命令的默认目标，
+     * 面选择也挂在它上面）。brep 截面需要两个体，所以这里是数组而不是单值。
+     */
+    selectedBodyIds: [],
+    /** 主选中体上被拾取的 B-Rep 面号（tessellate 的 faceId 同口径）。 */
+    selectedFaceIds: [],
   }
 
   function snapshot() {
+    const selectedBodyIds = [...state.selectedBodyIds]
     return {
       kernel: state.kernel,
       bodies: state.bodies.map((body) => ({ ...body })),
       busy: state.busy,
       lastError: state.lastError,
+      selectedBodyIds,
+      selectedBodyId: selectedBodyIds.at(-1) ?? null,
+      selectedFaceIds: [...state.selectedFaceIds],
     }
   }
 
@@ -210,13 +221,131 @@ export function createSolidSession(options = {}) {
     const next = state.bodies.filter((item) => bodyKey(item.bodyId) !== key)
     next.push(entry)
     state.bodies = next
+    pruneSelection()
     emit()
+  }
+
+  function findBody(bodyId) {
+    const key = bodyKey(bodyId)
+    return state.bodies.find((item) => bodyKey(item.bodyId) === key)
+  }
+
+  function primaryBodyId() {
+    return state.selectedBodyIds.at(-1) ?? null
+  }
+
+  /** 丢掉已不存在的体/面选择，避免命令拿到悬空 id 去发请求。 */
+  function pruneSelection() {
+    const known = new Set(state.bodies.map((item) => bodyKey(item.bodyId)))
+    state.selectedBodyIds = state.selectedBodyIds.filter((id) => known.has(bodyKey(id)))
+    const primary = findBody(primaryBodyId())
+    const faceCount = Number.isInteger(primary?.faceCount) ? primary.faceCount : null
+    state.selectedFaceIds = state.selectedFaceIds.filter(
+      (faceId) => Number.isInteger(faceId) && faceId >= 0 && (faceCount === null || faceId < faceCount),
+    )
   }
 
   function removeBody(bodyId) {
     const key = bodyKey(bodyId)
     state.bodies = state.bodies.filter((item) => bodyKey(item.bodyId) !== key)
+    pruneSelection()
     emit()
+  }
+
+  /**
+   * 选中体：传 `null` 清空；传 id 时替换整个选择并清空面选择。
+   *
+   * 点击空白/切换目标体时清面是刻意的：面选择只在"当前这个体"上有意义，
+   * 留着上一个体的面号会被抽壳命令当成另一个体的开口。
+   */
+  function selectBody(bodyId) {
+    if (bodyId === null || bodyId === undefined) {
+      state.selectedBodyIds = []
+      state.selectedFaceIds = []
+      emit()
+      return { ok: true, selectedBodyId: null }
+    }
+    const body = findBody(bodyId)
+    if (body === undefined) {
+      return fail(`未找到三维体 ${String(bodyId)}。`, 'solid-body-not-found')
+    }
+    state.selectedBodyIds = [body.bodyId]
+    state.selectedFaceIds = []
+    emit()
+    return { ok: true, selectedBodyId: body.bodyId }
+  }
+
+  /**
+   * 直接设置选中的体列表（验收/脚本用；界面走 selectBody/toggleBodySelection）。
+   *
+   * 顺序即选择顺序；重复 id 只保留第一次出现的位置。任一 id 不存在则整批
+   * 失败且**不改**当前选择——半批选中会让截面的 a/b 语义变得不可预期。
+   */
+  function selectBodies(bodyIds) {
+    if (bodyIds === null || bodyIds === undefined) return selectBody(null)
+    if (!Array.isArray(bodyIds)) {
+      return fail('选中体列表必须是数组。', 'solid-invalid-selection')
+    }
+    const next = []
+    for (const id of bodyIds) {
+      if (findBody(id) === undefined) {
+        return fail(`未找到三维体 ${String(id)}。`, 'solid-body-not-found')
+      }
+      if (!next.some((item) => bodyKey(item) === bodyKey(id))) next.push(findBody(id).bodyId)
+    }
+    state.selectedBodyIds = next
+    state.selectedFaceIds = []
+    emit()
+    return { ok: true, selectedBodyIds: [...next] }
+  }
+
+  /** Ctrl/⌘ 点击的加选/取消：移除以主选中体时同时清空面选择。 */
+  function toggleBodySelection(bodyId) {
+    const body = findBody(bodyId)
+    if (body === undefined) {
+      return fail(`未找到三维体 ${String(bodyId)}。`, 'solid-body-not-found')
+    }
+    const key = bodyKey(body.bodyId)
+    const existed = state.selectedBodyIds.some((id) => bodyKey(id) === key)
+    if (existed) {
+      const wasPrimary = bodyKey(primaryBodyId()) === key
+      state.selectedBodyIds = state.selectedBodyIds.filter((id) => bodyKey(id) !== key)
+      if (wasPrimary) state.selectedFaceIds = []
+    } else {
+      state.selectedBodyIds = [...state.selectedBodyIds, body.bodyId]
+      state.selectedFaceIds = []
+    }
+    emit()
+    return { ok: true, selectedBodyIds: [...state.selectedBodyIds] }
+  }
+
+  /** 拾取一个面：再点同一个面取消（toggle）；没有主选中体时拒绝。 */
+  function selectFace(faceId) {
+    const primary = findBody(primaryBodyId())
+    if (primary === undefined) {
+      return fail('先选中一个三维实体，再拾取面。', 'solid-no-body-selected')
+    }
+    if (!Number.isInteger(faceId) || faceId < 0) {
+      return fail(`面号必须是非负整数（收到 ${String(faceId)}）。`, 'solid-invalid-face')
+    }
+    if (Number.isInteger(primary.faceCount) && faceId >= primary.faceCount) {
+      return fail(
+        `面号 ${faceId} 超出实体 ${String(primary.bodyId)} 的面数 ${primary.faceCount}。`,
+        'solid-invalid-face',
+      )
+    }
+    const existing = state.selectedFaceIds.indexOf(faceId)
+    if (existing >= 0) state.selectedFaceIds = state.selectedFaceIds.filter((id) => id !== faceId)
+    else state.selectedFaceIds = [...state.selectedFaceIds, faceId].sort((a, b) => a - b)
+    emit()
+    return { ok: true, selectedFaceIds: [...state.selectedFaceIds] }
+  }
+
+  function clearFaces() {
+    if (state.selectedFaceIds.length === 0) return { ok: true, selectedFaceIds: [] }
+    state.selectedFaceIds = []
+    emit()
+    return { ok: true, selectedFaceIds: [] }
   }
 
   /** 网格化一个已存在的 body 并放进会话；失败保留原文，不补假几何。 */
@@ -332,6 +461,8 @@ export function createSolidSession(options = {}) {
       }
       const cleared = state.bodies.length
       state.bodies = []
+      state.selectedBodyIds = []
+      state.selectedFaceIds = []
       emit()
       void refreshStatus()
       if (problems.length > 0) return fail(problems[0], 'solid-dispose-failed')
@@ -473,6 +604,11 @@ export function createSolidSession(options = {}) {
     deleteAll,
     importStep,
     exportStep,
+    selectBody,
+    selectBodies,
+    toggleBodySelection,
+    selectFace,
+    clearFaces,
     release,
     // 供命令外的宿主/验收读原文；不参与 UI 文案。
     notify,
