@@ -15,7 +15,9 @@
  *    与平面面共用拾取优先级；内核还没就绪时**不画**，状态由面板显示；
  *  - 拾取：Raycaster 命中后整理成 `{id, kind, distance}`，交给 `pickByPriority`
  *    统一执行「点 > 线 > 面 > 网格」；阈值按相机距离换算成屏幕像素；
- *  - 空白点击：`onPick(null)`，由命令层决定清空选择。
+ *  - 空白点击：`onPick(null)`，由命令层决定清空选择；
+ *  - 工作平面（M7）：独立于文档层的 CPlane 网格 + 拾取/网格吸附口径；切换由
+ *    命令层调 `setCPlane`，网格随平面立起来（Front/Right），不重建场景。
  *
  * 颜色从 `--bio-*` token 读（three 的材质只吃数字，读不到时用同一套缺省色），
  * 不留裸色值到 CSS 之外。
@@ -35,8 +37,15 @@ import {
   pickByPriority,
   projectPointToScreen,
 } from './geo-model.js'
+import {
+  WORLD_CPLANE,
+  cplaneGridSegments,
+  cplaneToWorld,
+  normalizeCPlane,
+  pickRayToCPlane,
+} from './geo-cplane.js'
 import { selectInRect } from './geo-select.js'
-import { pickSnapCandidate, snapCandidates, snapLabel, snapPointToGrid } from './geo-snap.js'
+import { pickSnapCandidate, snapCandidates, snapLabel } from './geo-snap.js'
 import { collectAffectedIds, selectionCenter } from './geo-transform.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
@@ -175,6 +184,7 @@ function pointMaterial(color, size, opacity = 0.95) {
  *   onDoubleClick?: () => void,
  *   onKeyDown?: (event: KeyboardEvent) => void,
  *   surfaceSession?: {subscribe: Function, get: Function},
+ *   cplane?: object,
  * }} [options]
  * @returns {{
  *   dispose: () => void,
@@ -182,6 +192,8 @@ function pointMaterial(color, size, opacity = 0.95) {
  *   setPicking: (on:boolean) => void,
  *   pickAt: (clientX:number, clientY:number) => object|null,
  *   setHint: (text:string) => void,
+ *   setCPlane: (plane:object) => object,
+ *   getCPlane: () => object,
  * }}
  */
 export function createGeoViewportOverlay(session, view, options = {}) {
@@ -198,6 +210,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       setPicking() {},
       pickAt: () => null,
       setHint() {},
+      setCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
+      getCPlane: () => normalizeCPlane(options.cplane ?? WORLD_CPLANE),
     }
   }
 
@@ -213,6 +227,81 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const root = new THREE.Group()
   root.name = 'bio-geo-overlay'
   scene.add(root)
+
+  /* ── 工作平面（M7）：CPlane 网格 ─────────────────────────── */
+
+  /**
+   * 网格尺寸/颜色沿用原世界网格（20 m 见方、1 m 格距、两级颜色），只是改为
+   * 按 CPlane 的 u/v 映射——切到 Front/Right 时网格跟着竖起来，用户看到的是
+   * 当前工作平面，而不是永远躺着的世界 XY。
+   */
+  const GRID_SPACING = 1
+  const GRID_COUNT = 20
+  const GRID_COLORS = Object.freeze({ line: 0x22303c, center: 0x35506a })
+
+  /** 当前工作平面：默认 World XY，命令层通过 `setCPlane` 切换。 */
+  let cplane = normalizeCPlane(options.cplane ?? WORLD_CPLANE)
+  /** CPlane 网格不进 `root`：`clearOverlay` 会清空 root，而网格只随平面切换重建。 */
+  let cplaneGrid = null
+
+  function disposeCPlaneGrid() {
+    if (cplaneGrid === null) return
+    scene.remove(cplaneGrid)
+    cplaneGrid.traverse((object) => {
+      object.geometry?.dispose?.()
+      object.material?.dispose?.()
+    })
+    cplaneGrid = null
+  }
+
+  /** 按当前 CPlane 重建网格线：普通线与两条中线分成两个 LineSegments。 */
+  function rebuildCPlaneGrid() {
+    disposeCPlaneGrid()
+    const segments = cplaneGridSegments(GRID_SPACING, GRID_COUNT)
+    const regular = []
+    const center = []
+    for (const segment of segments) {
+      const a = cplaneToWorld(cplane, segment.a[0], segment.a[1])
+      const b = cplaneToWorld(cplane, segment.b[0], segment.b[1])
+      if (a === null || b === null) continue
+      const target = segment.center ? center : regular
+      target.push(...a, ...b)
+    }
+    const group = new THREE.Group()
+    group.name = 'bio-cplane-grid'
+    const addLines = (positions, color) => {
+      if (positions.length === 0) return
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+      const material = new THREE.LineBasicMaterial({ color })
+      group.add(new THREE.LineSegments(geometry, material))
+    }
+    addLines(regular, GRID_COLORS.line)
+    addLines(center, GRID_COLORS.center)
+    cplaneGrid = group
+    scene.add(group)
+  }
+
+  /** 切换工作平面：规范化后重建网格并请求一帧；返回生效的平面副本。 */
+  function setCPlane(next) {
+    cplane = normalizeCPlane(next)
+    rebuildCPlaneGrid()
+    view.requestRender?.()
+    return getCPlane()
+  }
+
+  /** 当前工作平面副本（避免外部直接改内部状态）。 */
+  function getCPlane() {
+    return {
+      name: cplane.name,
+      origin: [...cplane.origin],
+      xAxis: [...cplane.xAxis],
+      yAxis: [...cplane.yAxis],
+      normal: [...cplane.normal],
+    }
+  }
+
+  rebuildCPlaneGrid()
 
   // 命令提示走视口内的一条窄条，而不是 toast：拾取过程中每点一次都弹 toast
   // 会在右下角堆一列，挡住对象面板（P169 真人视觉复核发现）。
@@ -966,7 +1055,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
    * 更新捕捉标记并返回命中（`{type, point, objectId?, screen, distance}`）。
    *
    * 顺序：几何候选（端点/中点/中心，屏幕 10 px 内最近的）→ 网格吸附（屏幕射线
-   * 与 z=0 构造平面求交后按 1 m / 0.1 m 取整）→ 无。捕捉关闭时直接隐藏。
+   * 与**当前工作平面**求交后按 1 m / 0.1 m 在平面内取整）→ 无。捕捉关闭时直接隐藏。
    */
   function updateSnapIndicator(clientX, clientY) {
     const settings = options.snap?.get?.() ?? null
@@ -995,17 +1084,22 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       )
       return lastSnap
     }
-    // 网格吸附：只在“可见的构造平面”（z=0）上生效，和 Rhino 的 CPlane 网格
-    // 同一思路；相机平行于地面时没有交点，就只显示几何捕捉。
+    // 网格吸附：光标射线落到**当前工作平面**，按 1 m / 0.1 m 在 (u,v) 上取整
+    // 再映射回世界——切到 Front/Right 时吸附点也落在竖起来的平面上，而不是
+    // 永远吸世界 Z=0。
     const ray = pointerRay(clientX, clientY)
-    const planePoint =
-      ray === null
-        ? null
-        : rayPlanePoint(ray, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1))
-    if (planePoint !== null) {
-      const snapped = snapPointToGrid(
-        [planePoint.x, planePoint.y, planePoint.z],
-        settings.gridSize,
+    const planeHit = ray === null ? null : pickRayToCPlane(cplane, ray)
+    if (planeHit !== null) {
+      const snapCoordinate = (value) => {
+        const stepped = Math.round(value / settings.gridSize) * settings.gridSize
+        return Object.is(stepped, -0) || Math.abs(stepped) < 1e-12
+          ? 0
+          : Number(stepped.toFixed(9))
+      }
+      const snapped = cplaneToWorld(
+        cplane,
+        snapCoordinate(planeHit.u),
+        snapCoordinate(planeHit.v),
       )
       const screen =
         snapped === null
@@ -1397,6 +1491,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       setPicking(false)
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
       clearOverlay()
+      disposeCPlaneGrid()
       scene.remove(root)
       try {
         hint.remove()
@@ -1417,6 +1512,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     gumballHitAt: (clientX, clientY) => pickGumballAt(clientX, clientY),
     snapInfo,
     snapProbe,
+    // M7 工作平面：命令层切换后重建网格，拾取/捕捉都按新平面计算。
+    setCPlane,
+    getCPlane,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }
