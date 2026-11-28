@@ -89,6 +89,7 @@ import {
 } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
+import { createCadClientTools } from './geo-ai-client-tools.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
 import {
@@ -461,6 +462,30 @@ export default {
     const session = createSolidSession({ notify })
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
+    /**
+     * 客户端 AI 工具注册（M8/P189）。
+     *
+     * 几何文档的读写入口登记进应用级注册表 `api.tools`，AI 助手
+     * （`bio-plugin-ai`）会把这张表与服务端 `/api/tools` 合成一张表。工具定义在
+     * `geo-ai-client-tools.js`（纯逻辑），这里只负责注册与释放：
+     *  - 旧宿主没有 `api.tools` 时**不静默失败**：跳过注册并 warn，
+     *    几何面板与命令照常工作；
+     *  - 顺序稳定（模块按固定数组返回），AI 侧 KV 缓存不会每轮失效；
+     *  - 卸载时逐个注销——换 profile / 热重载后不会留下悬空的工具实现。
+     */
+    const aiToolDisposers = []
+    if (api.tools !== undefined && api.tools !== null && typeof api.tools.register === 'function') {
+      const tools = createCadClientTools({
+        session: geoSession,
+        getSelection: () => geoSession.getSelectedIds(),
+        notify,
+      })
+      for (const tool of tools) aiToolDisposers.push(api.tools.register(tool))
+    } else {
+      console.warn(
+        '[bio-plugin-cad3d] 宿主没有 api.tools（旧宿主），几何 AI 工具未注册；三维视口、几何面板与命令不受影响。',
+      )
+    }
     /**
      * 捕捉开关（M7）：端点/中点/中心 + 网格吸附。纯客户端偏好，不进 /api/geo；
      * 状态栏、命令与视口共用这一个实例（`geo-snap.js` 的 createSnapSettings）。
@@ -2174,7 +2199,10 @@ export default {
      *  - `viewState()` / `setSection(values)` / `setDisplayMode(mode)` / `toggleZebra()`
      *    剖切、斑马线、显示模式状态与切换（M7 显示分析）；
      *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7）；
-     *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图。
+     *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图；
+     *  - `aiTools()` 客户端注册表里 `cad.*` 的摘要（M8/P189，验收与调试用）；
+     *  - `callAiTool(name, args, options)` 经注册表调用一条工具——确认闸门、
+     *    错误折返与 AI 助手走的是同一条路径。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -2269,6 +2297,47 @@ export default {
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
       transform: (op) => applyTransformOp(geoSession.getSelectedIds(), op),
       copySelection: (delta) => applyCopy(geoSession.getSelectedIds(), delta ?? [1, 0, 0]),
+      // M8/P189 AI 工具注册：注册表是唯一事实来源，这里只读不另存一份工具表。
+      aiTools: () => {
+        if (
+          api.tools === undefined ||
+          api.tools === null ||
+          typeof api.tools.list !== 'function'
+        ) {
+          return []
+        }
+        try {
+          return api.tools
+            .list()
+            .filter((tool) => tool?.namespace === 'cad')
+            .map((tool) => ({
+              name: tool.name,
+              title: tool.title,
+              description: tool.description,
+              impact: tool.impact,
+              parameters: tool.parameters,
+              required: Object.entries(tool.parameters ?? {})
+                .filter(([, spec]) => spec?.required === true)
+                .map(([key]) => key),
+            }))
+        } catch {
+          // 注册表坏了时验收/脚本读到的就是空表，而不是整块 debugHook 崩掉。
+          return []
+        }
+      },
+      callAiTool: (name, args, options) => {
+        if (
+          api.tools === undefined ||
+          api.tools === null ||
+          typeof api.tools.call !== 'function'
+        ) {
+          return Promise.resolve({
+            ok: false,
+            error: '宿主没有客户端工具注册表（旧宿主），几何 AI 工具不可调用。',
+          })
+        }
+        return api.tools.call(name, args, options)
+      },
       solidState: () => session.getState(),
       session: geoSession,
       solidSession: session,
@@ -2295,6 +2364,8 @@ export default {
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       detachGeoOverlay()
       commandLine?.dispose?.()
+      // 卸载/热重载：先摘工具，避免注册表里留着指向已释放会话的 handler。
+      for (const dispose of aiToolDisposers) dispose()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
       void surfaceSession.disposeAll()
       surfaceSession.release()
