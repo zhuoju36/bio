@@ -70,6 +70,10 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['kind', 'point', 'style'],
   line: ['kind', 'start', 'end', 'style'],
   polyline: ['kind', 'points', 'closed', 'style'],
+  circle: ['kind', 'center', 'normal', 'radius', 'style'],
+  arc: ['kind', 'start', 'through', 'end', 'style'],
+  ellipse: ['kind', 'center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
+  spline: ['kind', 'fitPoints', 'closed', 'style'],
   'planar-surface': ['kind', 'origin', 'u', 'v', 'style'],
 }
 
@@ -78,6 +82,10 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   point: ['point', 'style'],
   line: ['start', 'end', 'style'],
   polyline: ['points', 'closed', 'style'],
+  circle: ['center', 'normal', 'radius', 'style'],
+  arc: ['start', 'through', 'end', 'style'],
+  ellipse: ['center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
+  spline: ['fitPoints', 'closed', 'style'],
   'planar-surface': ['origin', 'u', 'v', 'style'],
 }
 
@@ -85,7 +93,16 @@ const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
 const STYLE_STRING_FIELDS = ['name', 'color', 'group'] as const
 const STYLE_BOOLEAN_FIELDS = ['visible', 'locked'] as const
 
-const GEO_OBJECT_KINDS = ['point', 'line', 'polyline', 'planar-surface'] as const
+const GEO_OBJECT_KINDS = [
+  'point',
+  'line',
+  'polyline',
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'planar-surface',
+] as const
 
 type ParseFailure = { readonly ok: false; readonly message: string; readonly field?: string }
 type ParseResult<T> = { readonly ok: true; readonly value: T } | ParseFailure
@@ -106,6 +123,35 @@ type CreateSpec =
       readonly style?: GeoStyle
     }
   | {
+      readonly kind: 'circle'
+      readonly center: GeoObjectId
+      readonly normal: Vec3
+      readonly radius: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'arc'
+      readonly start: GeoObjectId
+      readonly through: GeoObjectId
+      readonly end: GeoObjectId
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'ellipse'
+      readonly center: GeoObjectId
+      readonly normal: Vec3
+      readonly majorRadius: number
+      readonly minorRadius: number
+      readonly rotation: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'spline'
+      readonly fitPoints: readonly GeoObjectId[]
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
+  | {
       readonly kind: 'planar-surface'
       readonly origin: GeoObjectId
       readonly u: GeoObjectId
@@ -117,9 +163,17 @@ type CreateSpec =
 interface UpdatePatch {
   point?: Vec3
   start?: GeoObjectId
+  through?: GeoObjectId
   end?: GeoObjectId
   points?: readonly GeoObjectId[]
   closed?: boolean
+  center?: GeoObjectId
+  normal?: Vec3
+  radius?: number
+  majorRadius?: number
+  minorRadius?: number
+  rotation?: number
+  fitPoints?: readonly GeoObjectId[]
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
@@ -179,6 +233,19 @@ function parseVec3(value: unknown, field: string): ParseResult<Vec3> {
   return okay(value)
 }
 
+/**
+ * 数字字段：这里只判“是不是有限数字”，**不判几何有效性**。
+ * 半径 ≤ 容差、长短轴写反、法向为零都交给 `bio-geo` 校验器 → 422 带 issues，
+ * HTTP 层若先入为主地报 400，错误码就会和 store 的写闸门分叉。
+ */
+function parseNumber(value: unknown, field: string): ParseResult<number> {
+  if (value === undefined) return fail(`缺少 ${field}（有限数字）`, field)
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fail(`${field} 必须是有限数字`, field)
+  }
+  return okay(value)
+}
+
 function parseIdArray(value: unknown, field: string): ParseResult<readonly GeoObjectId[]> {
   if (value === undefined) return fail(`缺少 ${field}（点引用数组）`, field)
   if (!Array.isArray(value)) return fail(`${field} 必须是点引用数组`, field)
@@ -228,7 +295,7 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   const kindValue = body['kind']
   if (!isGeoObjectKind(kindValue)) {
     return fail(
-      `kind 必须是 point / line / polyline / planar-surface，实际是 ${String(kindValue)}`,
+      `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / planar-surface，实际是 ${String(kindValue)}`,
       'kind',
     )
   }
@@ -279,6 +346,84 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
           : { kind, points: points.value, closed, style },
       )
     }
+    case 'circle': {
+      const center = parseId(body['center'], 'center')
+      if (!center.ok) return center
+      const normal = parseVec3(body['normal'], 'normal')
+      if (!normal.ok) return normal
+      const radius = parseNumber(body['radius'], 'radius')
+      if (!radius.ok) return radius
+      return okay(
+        style === undefined
+          ? { kind, center: center.value, normal: normal.value, radius: radius.value }
+          : { kind, center: center.value, normal: normal.value, radius: radius.value, style },
+      )
+    }
+    case 'arc': {
+      const start = parseId(body['start'], 'start')
+      if (!start.ok) return start
+      const through = parseId(body['through'], 'through')
+      if (!through.ok) return through
+      const end = parseId(body['end'], 'end')
+      if (!end.ok) return end
+      return okay(
+        style === undefined
+          ? { kind, start: start.value, through: through.value, end: end.value }
+          : { kind, start: start.value, through: through.value, end: end.value, style },
+      )
+    }
+    case 'ellipse': {
+      const center = parseId(body['center'], 'center')
+      if (!center.ok) return center
+      const normal = parseVec3(body['normal'], 'normal')
+      if (!normal.ok) return normal
+      const majorRadius = parseNumber(body['majorRadius'], 'majorRadius')
+      if (!majorRadius.ok) return majorRadius
+      const minorRadius = parseNumber(body['minorRadius'], 'minorRadius')
+      if (!minorRadius.ok) return minorRadius
+      const rotationValue = body['rotation']
+      if (
+        rotationValue !== undefined &&
+        (typeof rotationValue !== 'number' || !Number.isFinite(rotationValue))
+      ) {
+        return fail('rotation 必须是有限数字（绕法向的弧度）', 'rotation')
+      }
+      const rotation = rotationValue === undefined ? 0 : rotationValue
+      return okay(
+        style === undefined
+          ? {
+              kind,
+              center: center.value,
+              normal: normal.value,
+              majorRadius: majorRadius.value,
+              minorRadius: minorRadius.value,
+              rotation,
+            }
+          : {
+              kind,
+              center: center.value,
+              normal: normal.value,
+              majorRadius: majorRadius.value,
+              minorRadius: minorRadius.value,
+              rotation,
+              style,
+            },
+      )
+    }
+    case 'spline': {
+      const fitPoints = parseIdArray(body['fitPoints'], 'fitPoints')
+      if (!fitPoints.ok) return fitPoints
+      const closedValue = body['closed']
+      if (closedValue !== undefined && typeof closedValue !== 'boolean') {
+        return fail('closed 必须是布尔值', 'closed')
+      }
+      const closed = closedValue === true
+      return okay(
+        style === undefined
+          ? { kind, fitPoints: fitPoints.value, closed }
+          : { kind, fitPoints: fitPoints.value, closed, style },
+      )
+    }
     case 'planar-surface': {
       const origin = parseId(body['origin'], 'origin')
       if (!origin.ok) return origin
@@ -327,6 +472,66 @@ function parseUpdatePatchFields(
         const points = parseIdArray(value['points'], 'patch.points')
         if (!points.ok) return points
         patch.points = points.value
+      }
+      if (value['closed'] !== undefined) {
+        if (typeof value['closed'] !== 'boolean') {
+          return fail('patch.closed 必须是布尔值', 'patch.closed')
+        }
+        patch.closed = value['closed']
+      }
+      break
+    }
+    case 'circle': {
+      if (value['center'] !== undefined) {
+        const center = parseId(value['center'], 'patch.center')
+        if (!center.ok) return center
+        patch.center = center.value
+      }
+      if (value['normal'] !== undefined) {
+        const normal = parseVec3(value['normal'], 'patch.normal')
+        if (!normal.ok) return normal
+        patch.normal = normal.value
+      }
+      if (value['radius'] !== undefined) {
+        const radius = parseNumber(value['radius'], 'patch.radius')
+        if (!radius.ok) return radius
+        patch.radius = radius.value
+      }
+      break
+    }
+    case 'arc': {
+      for (const field of ['start', 'through', 'end'] as const) {
+        if (value[field] === undefined) continue
+        const ref = parseId(value[field], `patch.${field}`)
+        if (!ref.ok) return ref
+        patch[field] = ref.value
+      }
+      break
+    }
+    case 'ellipse': {
+      if (value['center'] !== undefined) {
+        const center = parseId(value['center'], 'patch.center')
+        if (!center.ok) return center
+        patch.center = center.value
+      }
+      if (value['normal'] !== undefined) {
+        const normal = parseVec3(value['normal'], 'patch.normal')
+        if (!normal.ok) return normal
+        patch.normal = normal.value
+      }
+      for (const field of ['majorRadius', 'minorRadius', 'rotation'] as const) {
+        if (value[field] === undefined) continue
+        const number = parseNumber(value[field], `patch.${field}`)
+        if (!number.ok) return number
+        patch[field] = number.value
+      }
+      break
+    }
+    case 'spline': {
+      if (value['fitPoints'] !== undefined) {
+        const fitPoints = parseIdArray(value['fitPoints'], 'patch.fitPoints')
+        if (!fitPoints.ok) return fitPoints
+        patch.fitPoints = fitPoints.value
       }
       if (value['closed'] !== undefined) {
         if (typeof value['closed'] !== 'boolean') {
@@ -418,6 +623,21 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         return store.createLine(spec.start, spec.end, spec.style)
       case 'polyline':
         return store.createPolyline(spec.points, spec.closed, spec.style)
+      case 'circle':
+        return store.createCircle(spec.center, spec.normal, spec.radius, spec.style)
+      case 'arc':
+        return store.createArc(spec.start, spec.through, spec.end, spec.style)
+      case 'ellipse':
+        return store.createEllipse(
+          spec.center,
+          spec.normal,
+          spec.majorRadius,
+          spec.minorRadius,
+          spec.rotation,
+          spec.style,
+        )
+      case 'spline':
+        return store.createSpline(spec.fitPoints, spec.closed, spec.style)
       case 'planar-surface':
         return store.createPlanarSurface(spec.origin, spec.u, spec.v, spec.style)
     }
@@ -498,6 +718,64 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           if (patch.closed !== undefined) target.closed = patch.closed
           if (patch.style !== undefined) target.style = patch.style
           store.updatePolyline(object.id, target)
+          break
+        }
+        case 'circle': {
+          const target: {
+            center?: GeoObjectId
+            normal?: Vec3
+            radius?: number
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.center !== undefined) target.center = patch.center
+          if (patch.normal !== undefined) target.normal = patch.normal
+          if (patch.radius !== undefined) target.radius = patch.radius
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateCircle(object.id, target)
+          break
+        }
+        case 'arc': {
+          const target: {
+            start?: GeoObjectId
+            through?: GeoObjectId
+            end?: GeoObjectId
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.start !== undefined) target.start = patch.start
+          if (patch.through !== undefined) target.through = patch.through
+          if (patch.end !== undefined) target.end = patch.end
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateArc(object.id, target)
+          break
+        }
+        case 'ellipse': {
+          const target: {
+            center?: GeoObjectId
+            normal?: Vec3
+            majorRadius?: number
+            minorRadius?: number
+            rotation?: number
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.center !== undefined) target.center = patch.center
+          if (patch.normal !== undefined) target.normal = patch.normal
+          if (patch.majorRadius !== undefined) target.majorRadius = patch.majorRadius
+          if (patch.minorRadius !== undefined) target.minorRadius = patch.minorRadius
+          if (patch.rotation !== undefined) target.rotation = patch.rotation
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateEllipse(object.id, target)
+          break
+        }
+        case 'spline': {
+          const target: {
+            fitPoints?: readonly GeoObjectId[]
+            closed?: boolean
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.fitPoints !== undefined) target.fitPoints = patch.fitPoints
+          if (patch.closed !== undefined) target.closed = patch.closed
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateSpline(object.id, target)
           break
         }
         case 'planar-surface': {
