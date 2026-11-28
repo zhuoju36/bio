@@ -94,8 +94,10 @@ switch (${JSON.stringify(mode)}) {
     setInterval(() => {}, 1000)
     break
   case 'ignore-term':
-    ready()
+    // 先挂 SIGTERM 处理器再发 ready：测试会在收到 ready 后立即取消，
+    // 若处理器还没注册，子进程会按默认动作退出，宽限期断言就会偶发失败。
     process.on('SIGTERM', () => {})
+    ready()
     setInterval(() => {}, 1000)
     break
   case 'result-then-linger':
