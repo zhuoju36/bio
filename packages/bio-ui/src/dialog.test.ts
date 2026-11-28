@@ -6,6 +6,7 @@ import {
   DIALOG_DEFAULT_HEIGHT,
   DIALOG_DEFAULT_WIDTH,
   DIALOG_MIN_VISIBLE,
+  DIALOG_SIZES,
   DIALOG_STYLES,
   closeAllDialogs,
   closeDialog,
@@ -14,6 +15,7 @@ import {
   listDialogs,
   openDialog,
 } from './dialog.ts'
+import { alertDialog, confirmDialog, promptDialog } from './message-dialogs.ts'
 import { createMemoryLayoutStore, createShellLayout } from './layout.ts'
 import type { ShellLayout, ShellLayoutStore } from './layout.ts'
 import { createShell } from './shell.ts'
@@ -409,7 +411,9 @@ test('对话框：默认 760×520、非模态无遮罩，带 role/aria 并聚焦
   assert.equal(stub(handle.root).style.getPropertyValue('width'), `${DIALOG_DEFAULT_WIDTH}px`)
   assert.equal(stub(handle.root).style.getPropertyValue('height'), `${DIALOG_DEFAULT_HEIGHT}px`)
   assert.equal(byClass(harness.container, 'bio-dialog-backdrop').length, 0, '非模态不该有遮罩')
-  assert.equal(harness.doc.activeElement, byClassOne(handle.root, 'bio-dialog-close'))
+  // P155：正文为空时焦点落在**窗口本身**，不再落到标题栏的 ✕——
+  // 用户按 Enter（以为在提交）会把窗口关掉。填完正文后使用方调 focusInitial()。
+  assert.equal(harness.doc.activeElement, stub(handle.root), '空正文时焦点给窗口本身')
   assert.deepEqual([...listDialogs()], ['struct.section-define'])
 })
 
@@ -683,7 +687,9 @@ test('对话框：模态窗口焦点陷阱——Tab 在窗口内循环，Shift+T
 
   const closeButton = byClassOne(handle.root, 'bio-dialog-close')
   assert.ok(closeButton !== undefined)
-  assert.equal(harness.doc.activeElement, closeButton)
+  // P155：打开时焦点不落 ✕（空正文 → 窗口本身）；Tab 循环仍以 ✕ 为首个可聚焦项。
+  assert.equal(harness.doc.activeElement, stub(handle.root))
+  closeButton?.focus()
 
   // 从 ✕ 往后 Tab → 第一个 footer 按钮
   const forward = stub(handle.root).dispatch('keydown', { key: 'Tab', shiftKey: false })
@@ -817,4 +823,443 @@ test('对话框 P2b：样式只引用 token，footer 原生按钮与 Button 同�
   assert.match(DIALOG_STYLES, /height: var\(--bio-control-sm\)/)
   assert.match(DIALOG_STYLES, /var\(--bio-radius-md\)/)
   assert.match(DIALOG_STYLES, /box-shadow: 0 0 0 2px var\(--bio-focus-ring\)/)
+})
+
+// ── P155：统一对话框壳（尺寸档位 / 说明 / 错误条 / 处理中 / 焦点 / Enter） ──
+
+test('对话框 P155：size 档位给定宽高与类名，显式 width/height 优先', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const compact = openDialog({ id: 'p155-compact', title: '确认', size: 'compact' })
+  assert.equal(stub(compact.root).classList.contains('bio-dialog--compact'), true)
+  assert.equal(stub(compact.root).style.getPropertyValue('width'), `${DIALOG_SIZES.compact.width}px`)
+  assert.equal(
+    stub(compact.root).style.getPropertyValue('height'),
+    `${DIALOG_SIZES.compact.height}px`,
+  )
+  compact.close()
+
+  const xwide = openDialog({ id: 'p155-xwide', title: '导入', size: 'xwide' })
+  assert.equal(stub(xwide.root).classList.contains('bio-dialog--xwide'), true)
+  assert.equal(stub(xwide.root).style.getPropertyValue('width'), `${DIALOG_SIZES.xwide.width}px`)
+  xwide.close()
+
+  const explicit = openDialog({
+    id: 'p155-explicit',
+    title: '显式',
+    size: 'compact',
+    width: 640,
+    height: 500,
+  })
+  assert.equal(stub(explicit.root).style.getPropertyValue('width'), '640px', '显式宽度优先于档位')
+  assert.equal(stub(explicit.root).style.getPropertyValue('height'), '500px')
+})
+
+test('对话框 P155：尺寸档位按 compact < standard < wide < xwide 递增，且在规范区间内', () => {
+  const bands = [
+    ['compact', 360, 420],
+    ['standard', 480, 540],
+    ['wide', 680, 760],
+    ['xwide', 860, 960],
+  ] as const
+  for (const [size, min, max] of bands) {
+    const width = DIALOG_SIZES[size].width
+    assert.ok(width >= min && width <= max, `${size} 宽 ${width} 应落在 ${min}–${max}`)
+  }
+  assert.ok(DIALOG_SIZES.compact.height < DIALOG_SIZES.standard.height)
+  assert.ok(DIALOG_SIZES.standard.height < DIALOG_SIZES.wide.height)
+  assert.ok(DIALOG_SIZES.wide.height < DIALOG_SIZES.xwide.height)
+})
+
+test('对话框 P155：结构顺序是 header → 错误条 → 状态条 → body → footer（footer 永远在最下）', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-structure', title: '结构', size: 'standard' })
+  const classes = stub(handle.root).childNodes.map((child) => (child as StubElement).className)
+  assert.deepEqual(classes, [
+    'bio-dialog-header',
+    'bio-dialog-error',
+    'bio-dialog-status',
+    'bio-dialog-body',
+    'bio-dialog-footer',
+  ])
+  // 正文自己滚、页脚不动：靠 flex, 不是靠正文外层的滚动条。
+  assert.match(DIALOG_STYLES, /\.bio-dialog-body \{[^}]*overflow: auto/)
+  assert.match(DIALOG_STYLES, /\.bio-dialog-footer \{[^}]*flex: 0 0 44px/)
+  // 窄屏兜底。
+  assert.match(DIALOG_STYLES, /max-width: 92vw/)
+  assert.match(DIALOG_STYLES, /max-height: 88vh/)
+})
+
+test('对话框 P155：description 渲染在标题下；setDescription(null) 收起', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({
+    id: 'p155-desc',
+    title: '质量源',
+    description: '定义自重与附加质量的计算方式',
+  })
+  const description = byClassOne(handle.root, 'bio-dialog-description')
+  assert.ok(description !== undefined)
+  assert.equal(description.hidden, false)
+  assert.match(description.textContent, /自重与附加质量/)
+
+  handle.setDescription(null)
+  assert.equal(description.hidden, true, '传 null 收起整行')
+  assert.equal(description.textContent, '')
+
+  handle.setDescription('第二行说明')
+  assert.equal(description.hidden, false)
+  assert.equal(description.textContent, '第二行说明')
+})
+
+test('对话框 P155：setError 写 role=alert 的错误条，传 null 收起', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-error', title: '组合' })
+  const strip = byClassOne(handle.root, 'bio-dialog-error')
+  assert.ok(strip !== undefined)
+  assert.equal(strip.getAttribute('role'), 'alert')
+  assert.equal(strip.hidden, true, '默认不占位')
+
+  handle.setError('活载系数必须在 0–4 之间')
+  assert.equal(strip.hidden, false)
+  assert.match(strip.textContent, /0–4/)
+
+  handle.setError(null)
+  assert.equal(strip.hidden, true)
+  assert.equal(strip.textContent, '')
+})
+
+test('对话框 P155：处理中拒绝用户关闭（✕/Esc）并说明原因，解除后可关', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-busy', title: '求解', modal: true })
+  const status = byClassOne(handle.root, 'bio-dialog-status')
+  assert.ok(status !== undefined)
+  assert.equal(status.getAttribute('role'), 'status')
+
+  handle.setBusy(true, '正在求解 3 个工况')
+  assert.equal(stub(handle.root).classList.contains('is-busy'), true)
+  assert.equal(handle.root.getAttribute('aria-busy'), 'true')
+  assert.equal(status.hidden, false)
+  assert.match(status.textContent, /正在求解 3 个工况/)
+
+  // ✕ 点击被拒绝，并换成"完成前不能关闭"的说明
+  byClassOne(handle.root, 'bio-dialog-close')?.dispatch('click')
+  assert.deepEqual([...listDialogs()], ['p155-busy'], '处理中 ✕ 不关窗')
+  assert.match(status.textContent, /完成前不能关闭/)
+
+  // Esc 同样被拒绝，且这次 Esc 不落到下层（防止顺手关掉设置抽屉）
+  const esc = harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.deepEqual([...listDialogs()], ['p155-busy'], '处理中 Esc 不关窗')
+  assert.equal(esc.defaultPrevented, true, 'Esc 被吞掉')
+
+  handle.setBusy(false)
+  assert.equal(stub(handle.root).classList.contains('is-busy'), false)
+  assert.equal(status.hidden, true, '解除处理中，状态条收起')
+  handle.close()
+  assert.deepEqual([...listDialogs()], [])
+})
+
+test('对话框 P155：closeOnEscape:false 时 Esc 不关窗（也不往下层传）', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  openDialog({ id: 'p155-no-esc', title: '求解日志', closeOnEscape: false })
+  const event = harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.deepEqual([...listDialogs()], ['p155-no-esc'])
+  assert.equal(event.defaultPrevented, true)
+})
+
+test('对话框 P155：遮罩点击默认不关窗，closeOnBackdrop:true 才关', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  openDialog({ id: 'p155-backdrop-off', title: '导入', modal: true })
+  byClassOne(harness.container, 'bio-dialog-backdrop')?.dispatch('click')
+  assert.deepEqual([...listDialogs()], ['p155-backdrop-off'], '默认不关（表单填一半不丢）')
+  closeDialog('p155-backdrop-off')
+
+  openDialog({ id: 'p155-backdrop-on', title: '确认删除', modal: true, closeOnBackdrop: true })
+  byClassOne(harness.container, 'bio-dialog-backdrop')?.dispatch('click')
+  assert.deepEqual([...listDialogs()], [], '显式允许时点遮罩关窗')
+})
+
+test('对话框 P155：focusInitial 把焦点给正文第一个字段，而不是 ✕', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-focus', title: '新建组' })
+  const name = harness.doc.createElement('input')
+  const other = harness.doc.createElement('input')
+  stub(handle.body).append(name, other)
+  handle.focusInitial()
+  assert.equal(harness.doc.activeElement, name)
+
+  // 关闭按钮永远不是初始焦点目标
+  assert.notEqual(harness.doc.activeElement, byClassOne(handle.root, 'bio-dialog-close'))
+})
+
+test('对话框 P155：initialFocus:primary 聚焦页脚主按钮（确认框没有输入）', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-focus-primary', title: '解锁', initialFocus: 'primary' })
+  const cancel = harness.doc.createElement('button')
+  const primary = harness.doc.createElement('button')
+  primary.className = 'bio-ui-btn bio-ui-btn--primary'
+  stub(handle.footer).append(cancel, primary)
+  handle.focusInitial()
+  assert.equal(harness.doc.activeElement, primary)
+})
+
+test('对话框 P155：initialFocus:none 不动焦点', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-focus-none', title: '日志', initialFocus: 'none' })
+  const input = harness.doc.createElement('input')
+  stub(handle.body).append(input)
+  harness.doc.activeElement = null
+  handle.focusInitial()
+  assert.equal(harness.doc.activeElement, null)
+})
+
+test('对话框 P155：setOnSubmit 让 Enter 提交；多行文本/按钮里的 Enter 不拦', (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({ id: 'p155-enter', title: '新建', size: 'compact' })
+  const input = harness.doc.createElement('input')
+  const textarea = harness.doc.createElement('textarea')
+  const button = harness.doc.createElement('button')
+  stub(handle.body).append(input, textarea, button)
+
+  let submits = 0
+  handle.setOnSubmit(() => {
+    submits += 1
+  })
+
+  const inInput = stub(handle.root).dispatch('keydown', { key: 'Enter', target: input })
+  assert.equal(submits, 1)
+  assert.equal(inInput.defaultPrevented, true)
+
+  stub(handle.root).dispatch('keydown', { key: 'Enter', target: textarea })
+  assert.equal(submits, 1, '多行文本的 Enter 是换行')
+  stub(handle.root).dispatch('keydown', { key: 'Enter', target: button })
+  assert.equal(submits, 1, '按钮的 Enter 是它自己的动作，不重复提交')
+
+  handle.setOnSubmit(null)
+  stub(handle.root).dispatch('keydown', { key: 'Enter', target: input })
+  assert.equal(submits, 1, '注销后不再提交')
+})
+
+// ── P155：统一消息对话框（confirm / prompt / alert 替代浏览器原生弹窗） ──
+
+/** 从窗口里找带指定类名的第一个按钮（消息框页脚两个按钮的定位）。 */
+function buttonsOf(node: unknown): StubElement[] {
+  return allElements(node).filter((element) => element.tagName === 'BUTTON')
+}
+
+test('confirmDialog：确认 → true；页脚是「取消」在左、「确定」在右', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const promise = confirmDialog({
+    title: '删除荷载样式',
+    message: '删除「恒载」后，引用它的 3 个工况会变成空引用。',
+    detail: '可以用撤销恢复。',
+    confirmLabel: '删除',
+  })
+  const dialog = byClass(harness.container, 'bio-dialog')[0]
+  assert.ok(dialog !== undefined)
+  assert.equal(dialog.getAttribute('role'), 'dialog')
+  assert.equal(dialog.getAttribute('aria-modal'), 'true', '消息框必须是模态')
+  assert.equal(dialog.classList.contains('bio-dialog--compact'), true, '确认框用 compact 档')
+
+  // 正文：问题 + 后果说明，标题不重复正文
+  const text = byClassOne(dialog, 'bio-message-text')
+  assert.match(text?.textContent ?? '', /3 个工况会变成空引用/)
+  const detail = byClassOne(dialog, 'bio-message-detail')
+  assert.match(detail?.textContent ?? '', /可以用撤销恢复/)
+
+  // 页脚顺序：取消在左、主操作在右
+  const footerButtons = buttonsOf(byClassOne(dialog, 'bio-message-actions'))
+  assert.equal(footerButtons.length, 2)
+  assert.match(footerButtons[0]?.textContent ?? '', /取消/)
+  assert.match(footerButtons[1]?.textContent ?? '', /删除/)
+  assert.equal(harness.doc.activeElement, footerButtons[1], '初始焦点在主操作，不是 ✕')
+
+  footerButtons[1]?.dispatch('click')
+  assert.equal(await promise, true)
+  assert.deepEqual([...listDialogs()], [], '结算后窗口关闭')
+})
+
+test('confirmDialog：tone=danger 用 danger 主按钮；取消/Esc 都结算 false', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const danger = confirmDialog({
+    title: '删除组',
+    message: '删除 2 个组',
+    tone: 'danger',
+    confirmLabel: '删除',
+  })
+  const dialog = byClass(harness.container, 'bio-dialog')[0]
+  const footerButtons = buttonsOf(byClassOne(dialog, 'bio-message-actions'))
+  assert.equal(
+    footerButtons[1]?.classList.contains('bio-ui-btn--danger'),
+    true,
+    '不可逆操作用 danger 变体（红描边）',
+  )
+  footerButtons[0]?.dispatch('click')
+  assert.equal(await danger, false)
+
+  // Esc = 取消
+  const escaped = confirmDialog({ title: '放弃更改', message: '确定放弃？' })
+  harness.doc.dispatch('keydown', { key: 'Escape' })
+  assert.equal(await escaped, false)
+  assert.deepEqual([...listDialogs()], [])
+})
+
+test('confirmDialog：打开者记录焦点，关闭后焦点回到它', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const opener = harness.doc.createElement('button')
+  stub(harness.container).append(opener)
+  opener.focus()
+  assert.equal(harness.doc.activeElement, opener)
+
+  const promise = confirmDialog({ title: '确认', message: '继续？' })
+  assert.notEqual(harness.doc.activeElement, opener, '打开时焦点进对话框')
+  byClass(harness.container, 'bio-dialog')[0]
+  const footerButtons = buttonsOf(byClassOne(byClass(harness.container, 'bio-dialog')[0], 'bio-message-actions'))
+  footerButtons[1]?.dispatch('click')
+  await promise
+  assert.equal(harness.doc.activeElement, opener, '关闭后焦点回到打开它的控件')
+})
+
+test('promptDialog：Enter 提交返回值；校验失败就地报错、不关窗', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const promise = promptDialog({
+    title: '重命名工况',
+    label: '名称',
+    value: '恒载',
+    validate: (value) => (value.trim() === '' ? '名称不能为空' : null),
+  })
+  const dialog = byClass(harness.container, 'bio-dialog')[0]
+  const input = allElements(dialog).find((element) => element.tagName === 'INPUT')
+  assert.ok(input !== undefined)
+  assert.equal(harness.doc.activeElement, input, '输入框拿初始焦点')
+
+  if (input === undefined) throw new Error('prompt 应该有输入框')
+  input.value = '  '
+  const enter = stub(dialog).dispatch('keydown', { key: 'Enter', target: input })
+  assert.equal(enter.defaultPrevented, true, 'Enter 被当成提交')
+  await Promise.resolve()
+  const error = byClassOne(dialog, 'bio-dialog-error')
+  assert.equal(error?.hidden, false, '校验失败就地显示错误')
+  assert.match(error?.textContent ?? '', /名称不能为空/)
+  assert.deepEqual([...listDialogs()], ['bio-ui.message.prompt'], '校验失败不关窗')
+
+  input.value = '恒载 2'
+  stub(dialog).dispatch('keydown', { key: 'Enter', target: input })
+  assert.equal(await promise, '恒载 2')
+  assert.equal(byClassOne(harness.container, 'bio-dialog'), undefined)
+})
+
+test('promptDialog：取消结算 null（与空字符串区分）', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const promise = promptDialog({ title: '新建组', label: '组名' })
+  const dialog = byClass(harness.container, 'bio-dialog')[0]
+  const footerButtons = buttonsOf(byClassOne(dialog, 'bio-message-actions'))
+  footerButtons[0]?.dispatch('click')
+  assert.equal(await promise, null)
+
+  const empty = promptDialog({ title: '新建组', label: '组名' })
+  const dialog2 = byClass(harness.container, 'bio-dialog')[0]
+  const input = allElements(dialog2).find((element) => element.tagName === 'INPUT')
+  if (input === undefined) throw new Error('prompt 应该有输入框')
+  input.value = ''
+  buttonsOf(byClassOne(dialog2, 'bio-message-actions'))[1]?.dispatch('click')
+  assert.equal(await empty, '', '空串是用户真的填了空')
+})
+
+test('alertDialog：只有一个「确定」，Esc 也结算', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  let done = false
+  const promise = alertDialog({ title: '求解失败', message: '模型有 3 个错误，先修正再求解。' }).then(
+    () => {
+      done = true
+    },
+  )
+  const dialog = byClass(harness.container, 'bio-dialog')[0]
+  const footerButtons = buttonsOf(byClassOne(dialog, 'bio-message-actions'))
+  assert.equal(footerButtons.length, 1, '告知框只有一个按钮')
+  assert.match(footerButtons[0]?.textContent ?? '', /确定/)
+
+  harness.doc.dispatch('keydown', { key: 'Escape' })
+  await promise
+  assert.equal(done, true)
+  assert.deepEqual([...listDialogs()], [])
+})
+
+test('对话框 P155：onBeforeClose 返回 Promise —— 等待期间保持打开，true 才关', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  let answer: ((value: boolean) => void) | null = null
+
+  const handle = openDialog({
+    id: 'async-guard',
+    title: '未保存',
+    onBeforeClose: () =>
+      new Promise<boolean>((resolve) => {
+        answer = resolve
+      }),
+  })
+
+  handle.close()
+  assert.deepEqual([...listDialogs()], ['async-guard'], '等待答复期间不关窗')
+  assert.equal(stub(handle.root).classList.contains('is-busy'), true, '等待期间标为处理中')
+
+  // 等待期间重复关闭：不会再排一个确认，也不关窗
+  handle.close()
+  assert.deepEqual([...listDialogs()], ['async-guard'])
+
+  // 断言安全：守卫执行时一定把 resolve 写进了 answer；TS 看不到闭包里的赋值。
+  const reply = answer as ((value: boolean) => void) | null
+  reply?.(true)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual([...listDialogs()], [], 'resolve true 之后关闭')
+})
+
+test('对话框 P155：onBeforeClose Promise resolve false 时保持打开', async (t) => {
+  const harness = createHarness()
+  cleanup(t, harness)
+
+  const handle = openDialog({
+    id: 'async-guard-no',
+    title: '未保存',
+    onBeforeClose: async () => false,
+  })
+  handle.close()
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.deepEqual([...listDialogs()], ['async-guard-no'])
+  assert.equal(stub(handle.root).classList.contains('is-busy'), false, '答复后解除处理中')
 })
