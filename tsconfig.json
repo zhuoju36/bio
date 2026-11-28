@@ -72,6 +72,12 @@
     },
     {
       "path": "packages/bio-plugin-cad3d"
+    },
+    {
+      "path": "packages/bio-geo"
+    },
+    {
+      "path": "packages/bio-geo-model"
     }
   ]
 }
