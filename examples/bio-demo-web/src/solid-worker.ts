@@ -38,7 +38,10 @@ import {
   isFiniteNumber,
   lengthVec3,
   normalizeVec3,
+  parseGeoCurveOffsetDistance,
   parseGeoCurveSpec,
+  parseGeoCurveSplitParameters,
+  parseGeoCurveTrimRange,
   parseGeoShapeSpec,
   parseGeoSurfaceSpec,
   resolveTessellationOptions,
@@ -50,8 +53,10 @@ import {
 import type {
   BooleanOp,
   GeoCurveInfo,
+  GeoCurveIntersection,
   GeoCurveKind,
   GeoCurveProjection,
+  GeoCurveSegment,
   GeoCurveSpec,
   GeoCurveTessellation,
   GeoCurveTessellationOptions,
@@ -82,6 +87,8 @@ import {
   loadOcct,
 } from './solid-loader.ts'
 import type {
+  OcctBSplineCurve,
+  OcctBounds,
   OcctCurveHandle,
   OcctLoadResult,
   OcctModule,
@@ -136,6 +143,15 @@ interface StoredGeoCurve {
   /** 特征半径：圆/弧为半径，椭圆为长半轴（chord → 分段数换算用）。 */
   readonly radius: number
   readonly length: number
+  /**
+   * 曲线所在平面的法向，**朝向"绕它逆时针走"的方向**（`offsetGeoCurve` 的
+   * 正距离沿它向离心方向外扩）。圆/椭圆取创建时给的法向；三点弧按
+   * `cross(through-start, end-through)` 定出走向；样条没有平面法向，为 `null`
+   * （所以样条不支持偏移）。
+   */
+  readonly normal: Vec3 | null
+  /** 椭圆的半轴；非椭圆为 `null`（段长度要用参数积分而不是 GProp）。 */
+  readonly ellipse: { readonly majorRadius: number; readonly minorRadius: number } | null
 }
 
 const bodies = new Map<string, OcctShape>()
@@ -313,18 +329,44 @@ function faceCountOf(oc: OcctModule, shape: OcctShape): number {
   return count
 }
 
+/** 读 `Bnd_Box` 并校验有限性（`boundsOf` 与 `curveBoundsOf` 共用）。 */
+function readBounds(bounds: OcctBounds): SolidBBox {
+  const min: Vec3 = [bounds.GetXmin(), bounds.GetYmin(), bounds.GetZmin()]
+  const max: Vec3 = [bounds.GetXmax(), bounds.GetYmax(), bounds.GetZmax()]
+  if (min.some((value) => !Number.isFinite(value)) || max.some((value) => !Number.isFinite(value))) {
+    throw solidError('solid-operation-failed', '形状没有有限包围盒（可能是空壳）')
+  }
+  return { min, max }
+}
+
 function boundsOf(oc: OcctModule, shape: OcctShape, useTriangulation = true): SolidBBox {
   const bounds = new oc.Bnd_Box_1()
   try {
     // body 用已有三角化加速；几何 shape 建完还没有网格（或网格是 wire），
     // 必须让 OCCT 直接按几何算，否则会拿到空盒（spike 结论）。
     oc.BRepBndLib.Add(shape, bounds, useTriangulation)
-    const min: Vec3 = [bounds.GetXmin(), bounds.GetYmin(), bounds.GetZmin()]
-    const max: Vec3 = [bounds.GetXmax(), bounds.GetYmax(), bounds.GetZmax()]
-    if (min.some((value) => !Number.isFinite(value)) || max.some((value) => !Number.isFinite(value))) {
-      throw solidError('solid-operation-failed', '形状没有有限包围盒（可能是空壳）')
-    }
-    return { min, max }
+    return readBounds(bounds)
+  } finally {
+    safeDelete(bounds)
+  }
+}
+
+/**
+ * 曲线的**紧**包围盒（`BRepBndLib.AddOptimal`）。
+ *
+ * 为什么曲线不用 `boundsOf`：`BRepBndLib.Add` 对 BSpline 取**控制点盒**、
+ * 对 `Geom_OffsetCurve` 取保守盒，实测都明显偏大——
+ * 3 点样条的 `y∈[0,1.375]`（真实峰值 1）、圆 r=2 外偏 0.5 后盒到 ±2.517
+ * （真实 ±2.5）、椭圆偏移盒到 ±3.534/±2.032（真实 ±3.5/±2）。这些都是
+ * "上界"，不是错误，但 UI 取景/对齐会被撑大；AddOptimal 对曲线做数值寻优，
+ * 实测与解析值相差 <= 2e-5 m（闭合样条的控制点盒到 ±2.0265，AddOptimal
+ * 给 ±2.0000），代价是每条曲线多一次寻优——曲线只有一条边，代价可接受。
+ */
+function curveBoundsOf(oc: OcctModule, shape: OcctShape): SolidBBox {
+  const bounds = new oc.Bnd_Box_1()
+  try {
+    oc.BRepBndLib.AddOptimal(shape, bounds, false, false)
+    return readBounds(bounds)
   } finally {
     safeDelete(bounds)
   }
@@ -1818,15 +1860,36 @@ function opSurfaceDispose(payload: unknown): unknown {
 
 /* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */
 
-/** 曲线默认分段数：圆/椭圆 64，弧 32（半圆至少 8 段的要求在此之上）。 */
+/** 曲线默认分段数：圆/椭圆/样条 64，弧 32（半圆至少 8 段的要求在此之上）。 */
 const DEFAULT_CURVE_SEGMENTS: Record<GeoCurveKind, number> = {
   circle: 64,
   ellipse: 64,
   arc: 32,
+  spline: 64,
 }
-/** 最少分段：闭合曲线至少 3 段，弧至少 8 段（契约要求）。 */
-const MIN_CURVE_SEGMENTS: Record<GeoCurveKind, number> = { circle: 3, ellipse: 3, arc: 8 }
+/** 最少分段：闭合曲线至少 3 段，弧至少 8 段，样条至少 4 段（契约要求）。 */
+const MIN_CURVE_SEGMENTS: Record<GeoCurveKind, number> = {
+  circle: 3,
+  ellipse: 3,
+  arc: 8,
+  spline: 4,
+}
 const MAX_CURVE_SEGMENTS = 4096
+/**
+ * 样条拟合容差（米）。
+ *
+ * `GeomAPI_PointsToBSpline` 是**逼近**不是插值：容差是"曲线到拟合点的最大
+ * 偏差"，不是"点必须过曲线"。1 mm 对建筑构件足够（整条曲线是显示/长度用），
+ * 且能让 2 点退化成正直线、闭合样条也能收敛；要求更贴点时由调用方加密拟合点。
+ */
+const SPLINE_FIT_TOLERANCE = 1e-3
+/**
+ * 求交的"重合段"判据（米）：section 结果里出现长度大于它的边，说明两曲线
+ * 在某段区间上重合，交集不是有限点集，不能当交点返回。
+ */
+const SECTION_OVERLAP_TOLERANCE = 1e-7
+/** 交点去重距离（米）：OCCT 对同一点可能给出两枚重合顶点（圆-圆相切实测）。 */
+const INTERSECTION_DEDUPE_TOLERANCE = 1e-9
 
 /**
  * 曲线平面的 X 方向（`gp_Ax2` 的第三参）。
@@ -1871,26 +1934,71 @@ function circumradius(start: Vec3, through: Vec3, end: Vec3): number {
 }
 
 /**
- * 椭圆周长（参数积分）。
+ * 椭圆弧长（参数积分，`u` 是椭圆的偏近点角）。
  *
- * `x = a·cos t, y = b·sin t` 时周长 = `∫₀^{2π} sqrt(a²sin²t + b²cos²t) dt`。
- * 被积函数是光滑周期函数，复合梯形（Euler–Maclaurin）收敛极快，4096 段已到
- * 双精度。
+ * `x = a·cos u, y = b·sin u` 时弧长 = `∫ sqrt(a²sin²u + b²cos²u) du`。被积函数
+ * 是光滑周期函数，复合梯形（Euler–Maclaurin）收敛极快：整圈 4096 段已到双精度，
+ * 这里按区间跨度等比缩放段数。
  *
  * 为什么不直接用 `BRepGProp.LinearProperties`：实测 OCCT 对闭合椭圆边的线性
  * 积分偏高 **0.13%**（a=3,b=1.5 时 14.551759 vs 真值 14.532672），达不到
  * 契约「椭圆长度与 Ramanujan 误差 < 0.1%」的要求；圆/弧的 GProp 结果则是
  * 精确的（4π / 2π 到双精度），所以只有椭圆走解析积分。
+ * 椭圆段（split/trim/offset 的源）也用同一积分，避免同一族曲线两种口径。
  */
-function ellipsePerimeter(majorRadius: number, minorRadius: number): number {
-  const segments = 4096
-  const step = (2 * Math.PI) / segments
-  let sum = 0.5 * (minorRadius + minorRadius) // t=0 与 t=2π 的被积函数都是 b
+function ellipseArcLength(
+  majorRadius: number,
+  minorRadius: number,
+  firstParameter: number,
+  lastParameter: number,
+): number {
+  const span = Math.abs(lastParameter - firstParameter)
+  if (!(span > 0)) return 0
+  const integrand = (parameter: number): number =>
+    Math.hypot(majorRadius * Math.sin(parameter), minorRadius * Math.cos(parameter))
+  const segments = Math.max(64, Math.ceil((span / (2 * Math.PI)) * 4096))
+  const step = span / segments
+  const start = Math.min(firstParameter, lastParameter)
+  let sum = 0.5 * (integrand(start) + integrand(start + span))
   for (let index = 1; index < segments; index += 1) {
-    const angle = step * index
-    sum += Math.hypot(majorRadius * Math.sin(angle), minorRadius * Math.cos(angle))
+    sum += integrand(start + step * index)
   }
   return sum * step
+}
+
+/**
+ * 三点弧的走向法向：`cross(through-start, end-through)` 归一化。
+ *
+ * "绕它逆时针走"的方向——`Geom_OffsetCurve` 沿这个法向给正距离就是离心
+ * 方向（半径变大）。校验已经保证三点不共线，`cross` 不会是零向量；极端
+ * 病态输入（叉积下溢）退回 +Z，让偏移至少不会崩。
+ */
+function arcPlaneNormal(start: Vec3, through: Vec3, end: Vec3): Vec3 {
+  const first = subtractVec3(through, start)
+  const second = subtractVec3(end, through)
+  return normalizeVec3(crossVec3(first, second)) ?? [0, 0, 1]
+}
+
+/**
+ * 样条的特征半径（只给 chord → 分段数换算用）。
+ *
+ * 用拟合点折线周长 / 2π 当量级：曲线长度总是 >= 折线弦长，圆的弦长又总小于
+ * 周长，所以这个值偏小——偏小会让分段数偏多（更细），符合"偏差不超过 chord"
+ * 的保守方向。
+ */
+function splineFeatureRadius(fitPoints: readonly Vec3[], closed: boolean): number {
+  let total = 0
+  for (let index = 1; index < fitPoints.length; index += 1) {
+    const previous = fitPoints[index - 1]
+    const current = fitPoints[index]
+    if (previous !== undefined && current !== undefined) total += pointDistance(previous, current)
+  }
+  if (closed) {
+    const first = fitPoints[0]
+    const last = fitPoints[fitPoints.length - 1]
+    if (first !== undefined && last !== undefined) total += pointDistance(last, first)
+  }
+  return Math.max(total / (2 * Math.PI), 1e-9)
 }
 
 /** 边的 B-Rep 精确长度（GProp 线性积分，米）。 */
@@ -1911,12 +2019,26 @@ function linearLengthOf(oc: OcctModule, edge: OcctShape): number {
   }
 }
 
+/** `finishGeoCurve` 的附加信息（法向必填，长度/椭圆参数按需覆盖）。 */
+interface FinishGeoCurveOptions {
+  /** 平面法向（偏移用）；样条为 null。 */
+  readonly normal: Vec3 | null
+  /** 椭圆半轴；非椭圆为 null（段长度改用参数积分）。 */
+  readonly ellipse?: { readonly majorRadius: number; readonly minorRadius: number }
+  /** 覆盖 GProp 积分长度（椭圆整圈/段用参数积分）。 */
+  readonly lengthOverride?: number
+}
+
 /**
  * 把 OCCT 取回的曲线句柄落成可存活的 `StoredGeoCurve`。
  *
- * `valueHandle` 在 finally 里释放；`raw` 由它借出（不删除），
+ * `valueHandle` 在 finally 里释放；`raw` 由它借出（**不删除**），
  * `Handle_Geom_Curve_2(raw)` 会加一次引用，随后 B-Rep 边再持一份，
  * 所以句柄与边都活着时裸对象不会悬空。
+ *
+ * 对 `new Geom_TrimmedCurve/Geom_OffsetCurve` 出来的裸对象同样成立：一旦上转成
+ * 句柄，生命周期就归 OCCT 引用计数管，**不能**再 `delete()` 裸对象（实测悬空
+ * 崩溃）；所以这里只删句柄。
  */
 function finishGeoCurve(
   oc: OcctModule,
@@ -1924,7 +2046,7 @@ function finishGeoCurve(
   kind: GeoCurveKind,
   closed: boolean,
   radius: number,
-  lengthOverride?: number,
+  options: FinishGeoCurveOptions,
 ): StoredGeoCurve {
   try {
     if (valueHandle.IsNull()) {
@@ -1953,7 +2075,7 @@ function finishGeoCurve(
           throw solidError('solid-operation-failed', 'BRepBuilderAPI_MakeEdge 返回了空边')
         }
         try {
-          const length = lengthOverride ?? linearLengthOf(oc, edge)
+          const length = options.lengthOverride ?? linearLengthOf(oc, edge)
           return {
             curve,
             edge,
@@ -1963,6 +2085,8 @@ function finishGeoCurve(
             closed,
             radius,
             length,
+            normal: options.normal,
+            ellipse: options.ellipse ?? null,
           }
         } catch (error) {
           safeDelete(edge)
@@ -1996,7 +2120,9 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
                 `GC_MakeCircle 失败（r=${spec.radius}，法向可能共线退化）`,
               )
             }
-            return finishGeoCurve(oc, maker.Value(), 'circle', true, spec.radius)
+            return finishGeoCurve(oc, maker.Value(), 'circle', true, spec.radius, {
+              normal: spec.normal,
+            })
           } finally {
             safeDelete(maker)
           }
@@ -2028,14 +2154,16 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
                 `GC_MakeEllipse 失败（major=${spec.majorRadius}, minor=${spec.minorRadius}）`,
               )
             }
-            return finishGeoCurve(
-              oc,
-              maker.Value(),
-              'ellipse',
-              true,
-              spec.majorRadius,
-              ellipsePerimeter(spec.majorRadius, spec.minorRadius),
-            )
+            return finishGeoCurve(oc, maker.Value(), 'ellipse', true, spec.majorRadius, {
+              normal: spec.normal,
+              ellipse: { majorRadius: spec.majorRadius, minorRadius: spec.minorRadius },
+              lengthOverride: ellipseArcLength(
+                spec.majorRadius,
+                spec.minorRadius,
+                0,
+                2 * Math.PI,
+              ),
+            })
           } finally {
             safeDelete(maker)
           }
@@ -2068,6 +2196,7 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
             'arc',
             false,
             circumradius(spec.start, spec.through, spec.end),
+            { normal: arcPlaneNormal(spec.start, spec.through, spec.end) },
           )
         } finally {
           safeDelete(maker)
@@ -2078,16 +2207,90 @@ function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
         safeDelete(start)
       }
     }
+    case 'spline': {
+      // 闭合样条：末尾补一次首点，再 `SetPeriodic()` 转成周期 B 样条。
+      // 闭合处的连续性受"首尾重合"约束，是 C0 接缝（不做切向匹配）；
+      // `GeomAPI_PointsToBSpline` 本身就是逼近，所以不许诺 C1 闭合。
+      const fitCount = spec.fitPoints.length + (spec.closed ? 1 : 0)
+      const array = new oc.TColgp_Array1OfPnt_2(1, fitCount)
+      try {
+        const setPoint = (index: number, point: Vec3): void => {
+          const raw = new oc.gp_Pnt_3(point[0], point[1], point[2])
+          try {
+            array.SetValue(index, raw)
+          } finally {
+            safeDelete(raw)
+          }
+        }
+        spec.fitPoints.forEach((point, index) => {
+          setPoint(index + 1, point)
+        })
+        if (spec.closed) {
+          const first = spec.fitPoints[0]
+          if (first === undefined) {
+            throw solidError(
+              'solid-invalid-parameter',
+              '闭合样条至少要有 1 个拟合点',
+              'spec.fitPoints',
+            )
+          }
+          setPoint(fitCount, first)
+        }
+        const maker = new oc.GeomAPI_PointsToBSpline_2(
+          array,
+          1,
+          3,
+          oc.GeomAbs_Shape.GeomAbs_C1,
+          SPLINE_FIT_TOLERANCE,
+        )
+        try {
+          if (!maker.IsDone()) {
+            throw solidError(
+              'solid-operation-failed',
+              'GeomAPI_PointsToBSpline 失败（拟合点可能重合或共线退化）',
+            )
+          }
+          const handle = maker.Curve()
+          try {
+            if (handle.IsNull()) {
+              throw solidError('solid-operation-failed', '拟合返回了空样条句柄')
+            }
+            if (spec.closed) {
+              // 拟合结果的真实类型是 Geom_BSplineCurve（`Curve()` 的绑定类型就是这么
+              // 声明的），所以下转安全；圆/椭圆的裸对象上没有 SetPeriodic。
+              const bspline = handle.get() as OcctBSplineCurve
+              bspline.SetPeriodic()
+            }
+          } catch (error) {
+            safeDelete(handle)
+            throw error
+          }
+          return finishGeoCurve(
+            oc,
+            handle,
+            'spline',
+            spec.closed,
+            splineFeatureRadius(spec.fitPoints, spec.closed),
+            { normal: null },
+          )
+        } finally {
+          safeDelete(maker)
+        }
+      } finally {
+        safeDelete(array)
+      }
+    }
   }
 }
 
 /**
  * 解析采样参数并换算分段数。
  *
- * - 缺省：圆/椭圆 64、弧 32；
+ * - 缺省：圆/椭圆/样条 64、弧 32；
  * - `segments` 显式给定且优先；
  * - 只给 `chord` 时按矢高换算：圆 `r(1-cos(π/n))`、弧 `r(1-cos(sweep/2n))`。
- *   这是**保守近似**（椭圆用长半轴当特征半径），保证折线偏差不超过 chord。
+ *   这是**保守近似**（椭圆用长半轴、样条用拟合点折线周长/2π 当特征半径），
+ *   保证折线偏差不超过 chord。
  */
 function resolveCurveTessellation(
   options: GeoCurveTessellationOptions | undefined,
@@ -2315,7 +2518,7 @@ function opGeoCurveCreate(oc: OcctModule, payload: unknown): unknown {
       curveId,
       kind: entry.kind,
       length: entry.length,
-      bounds: boundsOf(oc, entry.edge, false),
+      bounds: curveBoundsOf(oc, entry.edge),
     }
     return info
   } catch (error) {
@@ -2352,6 +2555,301 @@ function opGeoCurveDispose(payload: unknown): unknown {
   geoCurves.delete(curveId)
   disposeStoredCurve(entry)
   return { disposed: true }
+}
+
+/* ─────────────── 曲线编辑（M2b）：求交 / 分割 / 修剪 / 偏移 ─────────────── */
+
+/** 段在源曲线上的归一化参数区间。 */
+interface CurveSlice {
+  readonly start: number
+  readonly end: number
+}
+
+/**
+ * 在源曲线上按归一化参数取一段，返回**尚未注册**的曲线。
+ *
+ * `Geom_TrimmedCurve` 的 `U1/U2` 是源曲线参数空间里的值（对"修剪一条已修剪
+ * 的曲线"也是同一口径），`Sense=true` 保持与源曲线同向。裸对象不 delete
+ * （见 loader 的绑定注释），只交句柄；段长度椭圆走参数积分、其余用 GProp。
+ */
+function makeCurveSlice(oc: OcctModule, entry: StoredGeoCurve, slice: CurveSlice): StoredGeoCurve {
+  const span = entry.lastParameter - entry.firstParameter
+  const u1 = entry.firstParameter + span * slice.start
+  const u2 = entry.firstParameter + span * slice.end
+  const trimmed = new oc.Geom_TrimmedCurve(entry.curve, u1, u2, true, true)
+  const handle = new oc.Handle_Geom_Curve_2(trimmed)
+  const ellipse = entry.ellipse
+  if (ellipse === null) {
+    return finishGeoCurve(oc, handle, entry.kind, false, entry.radius, { normal: entry.normal })
+  }
+  return finishGeoCurve(oc, handle, entry.kind, false, entry.radius, {
+    normal: entry.normal,
+    ellipse,
+    lengthOverride: ellipseArcLength(ellipse.majorRadius, ellipse.minorRadius, u1, u2),
+  })
+}
+
+/** 取一段并注册成新 curveId（源曲线不动）。 */
+function registerCurveSlice(
+  oc: OcctModule,
+  entry: StoredGeoCurve,
+  slice: CurveSlice,
+): GeoCurveSegment {
+  const piece = makeCurveSlice(oc, entry, slice)
+  // 包围盒在建边之后、注册之前算：算失败时 piece 还没进表，直接释放即可，
+  // 不会留下"注册了但没结果"的半成品 id。
+  let bounds: SolidBBox
+  try {
+    bounds = curveBoundsOf(oc, piece.edge)
+  } catch (error) {
+    disposeStoredCurve(piece)
+    throw error
+  }
+  const curveId = registerGeoCurve(piece)
+  return {
+    curveId,
+    kind: piece.kind,
+    length: piece.length,
+    bounds,
+    parameterRange: [slice.start, slice.end],
+  }
+}
+
+/**
+ * 按内部分割点切段。
+ *
+ * 任何一段失败（OCCT 异常 / 曲线数上限 / 堆超限）都要把已经注册的段撤掉：
+ * 只切出一半的曲线集合比整体失败更难排查，调用方也没法用。
+ */
+function splitGeoCurve(
+  oc: OcctModule,
+  entry: StoredGeoCurve,
+  parameters: readonly number[],
+): GeoCurveSegment[] {
+  const boundaries: readonly number[] = [0, ...parameters, 1]
+  const segments: GeoCurveSegment[] = []
+  try {
+    for (let index = 1; index < boundaries.length; index += 1) {
+      const start = boundaries[index - 1]
+      const end = boundaries[index]
+      if (start === undefined || end === undefined) continue
+      segments.push(registerCurveSlice(oc, entry, { start, end }))
+    }
+    return segments
+  } catch (error) {
+    for (const segment of segments) {
+      const registered = geoCurves.get(segment.curveId)
+      if (registered === undefined) continue
+      geoCurves.delete(segment.curveId)
+      disposeStoredCurve(registered)
+    }
+    throw error
+  }
+}
+
+/**
+ * Section 结果里最长的边（米）。
+ *
+ * 两曲线重合时 `BRepAlgoAPI_Section` 用**边**表示重合区间：实测两个完全
+ * 重合的圆得到 2 枚重合顶点 + 1 条 4π 的边。这些点不能当交点返回。
+ */
+function sectionLongestEdgeLength(oc: OcctModule, shape: OcctShape): number {
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_EDGE,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  let longest = 0
+  try {
+    while (explorer.More()) {
+      const raw = explorer.Current()
+      const edge = oc.TopoDS.Edge_1(raw)
+      safeDelete(raw)
+      try {
+        longest = Math.max(longest, linearLengthOf(oc, edge))
+      } finally {
+        safeDelete(edge)
+      }
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  return longest
+}
+
+/** Section 结果的顶点坐标（重复顶点由调用方按距离去重）。 */
+function sectionVertices(oc: OcctModule, shape: OcctShape): Vec3[] {
+  const points: Vec3[] = []
+  const explorer = new oc.TopExp_Explorer_2(
+    shape,
+    oc.TopAbs_ShapeEnum.TopAbs_VERTEX,
+    oc.TopAbs_ShapeEnum.TopAbs_SHAPE,
+  )
+  try {
+    while (explorer.More()) {
+      const raw = explorer.Current()
+      const vertex = oc.TopoDS.Vertex_1(raw)
+      safeDelete(raw)
+      try {
+        const point = oc.BRep_Tool.Pnt(vertex)
+        try {
+          points.push([point.X(), point.Y(), point.Z()])
+        } finally {
+          safeDelete(point)
+        }
+      } finally {
+        safeDelete(vertex)
+      }
+      explorer.Next()
+    }
+  } finally {
+    safeDelete(explorer)
+  }
+  return points
+}
+
+/**
+ * 精确求交：两条曲线的 B-Rep 边做 `BRepAlgoAPI_Section`，交点取结果顶点。
+ *
+ * 顶点坐标来自 OCCT 求交（不是最近点近似），`parameterA/B` 与 `separation`
+ * 通过把顶点投影回两条曲线得到。重叠段报 `solid-operation-failed`：交集不是
+ * 有限点集时返回几个点会让调用方误判。
+ */
+function intersectGeoCurves(
+  oc: OcctModule,
+  a: StoredGeoCurve,
+  b: StoredGeoCurve,
+): GeoCurveIntersection[] {
+  const section = new oc.BRepAlgoAPI_Section_3(a.edge, b.edge, true)
+  try {
+    if (!section.IsDone()) {
+      throw solidError(
+        'solid-operation-failed',
+        '两曲线求交失败（BRepAlgoAPI_Section 未完成；曲线可能不在同一空间或已退化）',
+      )
+    }
+    const shape = section.Shape()
+    try {
+      if (shape.IsNull()) {
+        throw solidError('solid-operation-failed', '求交返回了空形状')
+      }
+      const overlapLength = sectionLongestEdgeLength(oc, shape)
+      if (overlapLength > SECTION_OVERLAP_TOLERANCE) {
+        throw solidError(
+          'solid-operation-failed',
+          `两曲线在一段 ${overlapLength.toFixed(6)} m 的区间上重合，交集不是有限点集；` +
+            '请先 split/trim 成互不重叠的段再求交。',
+          'curveId',
+        )
+      }
+      const intersections: GeoCurveIntersection[] = []
+      for (const point of sectionVertices(oc, shape)) {
+        // 同一切点 OCCT 可能给出两枚重合顶点（圆-圆相切实测），先按距离去重。
+        const duplicate = intersections.some(
+          (existing) =>
+            pointDistance(existing.point, point) <= INTERSECTION_DEDUPE_TOLERANCE,
+        )
+        if (duplicate) continue
+        const onA = projectPointToGeoCurve(oc, a, point)
+        const onB = projectPointToGeoCurve(oc, b, point)
+        if (onA === null || onB === null) continue
+        intersections.push({
+          point,
+          parameterA: onA.parameter,
+          parameterB: onB.parameter,
+          separation: Math.max(onA.distance, onB.distance),
+        })
+      }
+      intersections.sort((left, right) => left.parameterA - right.parameterA)
+      return intersections
+    } finally {
+      safeDelete(shape)
+    }
+  } finally {
+    safeDelete(section)
+  }
+}
+
+/**
+ * 平面偏移（`Geom_OffsetCurve`）。
+ *
+ * 正距离 = 沿法向的离心方向（圆/弧/椭圆半径增大）。样条没有平面法向，且实测
+ * `Geom_OffsetCurve` 在 BSpline 基曲线上的采样与解析偏移不符——不实现，明确报错。
+ *
+ * 椭圆偏移的长度来自 B-Rep 离散边的 GProp 积分：实测 3/1.5 椭圆外偏 0.5 m
+ * 得到 17.6137 m，解析值 17.6743 m（**偏低 0.34%**），这是 OCCT 把
+ * `Geom_OffsetCurve` 离散成 B 样条的误差，不是本实现的近似。包围盒是精确的。
+ */
+function offsetGeoCurve(oc: OcctModule, entry: StoredGeoCurve, distance: number): GeoCurveInfo {
+  const normal = entry.normal
+  if (normal === null) {
+    throw solidError(
+      'solid-operation-failed',
+      '样条偏移未实现：Geom_OffsetCurve 在 BSpline 基曲线上的采样与解析偏移不符' +
+        '（实测 2.96 m 的样条偏移 0.5 m 只得到 1.85 m 的边），不能返回不正确的结果。' +
+        '请改用圆/三点弧/椭圆的偏移，或在客户端采样后重建样条。',
+      'curveId',
+    )
+  }
+  const direction = new oc.gp_Dir_4(normal[0], normal[1], normal[2])
+  let handle: OcctCurveHandle
+  try {
+    // 4 参重载；isNotCheckC0=false（C0 曲线也允许偏移）。
+    handle = new oc.Handle_Geom_Curve_2(
+      new oc.Geom_OffsetCurve(entry.curve, distance, direction, false),
+    )
+  } finally {
+    safeDelete(direction)
+  }
+  // 特征半径只给 chord→分段数换算用：偏出去以后半径是 |r + d|（d 可负）。
+  const characteristicRadius =
+    entry.ellipse === null
+      ? Math.max(1e-9, entry.radius + Math.abs(distance))
+      : Math.max(1e-9, entry.ellipse.majorRadius + Math.abs(distance))
+  const offset = finishGeoCurve(oc, handle, entry.kind, entry.closed, characteristicRadius, {
+    normal,
+  })
+  let bounds: SolidBBox
+  try {
+    bounds = curveBoundsOf(oc, offset.edge)
+  } catch (error) {
+    disposeStoredCurve(offset)
+    throw error
+  }
+  const curveId = registerGeoCurve(offset)
+  return { curveId, kind: offset.kind, length: offset.length, bounds }
+}
+
+function opGeoCurveIntersect(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const a = geoCurveEntry(requireString(record, 'a'))
+  const b = geoCurveEntry(requireString(record, 'b'))
+  return intersectGeoCurves(oc, a, b)
+}
+
+function opGeoCurveSplit(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const entry = geoCurveEntry(requireString(record, 'curveId'))
+  const parsed = parseGeoCurveSplitParameters(record.parameters)
+  if (!parsed.ok) throw parsed.error
+  return splitGeoCurve(oc, entry, parsed.value)
+}
+
+function opGeoCurveTrim(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const entry = geoCurveEntry(requireString(record, 'curveId'))
+  const parsed = parseGeoCurveTrimRange(record.start, record.end)
+  if (!parsed.ok) throw parsed.error
+  return registerCurveSlice(oc, entry, parsed.value)
+}
+
+function opGeoCurveOffset(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const entry = geoCurveEntry(requireString(record, 'curveId'))
+  const parsed = parseGeoCurveOffsetDistance(record.distance)
+  if (!parsed.ok) throw parsed.error
+  return offsetGeoCurve(oc, entry, parsed.value)
 }
 
 /* ─────────────────────────── 分发 ─────────────────────────── */
@@ -2402,6 +2900,14 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoCurveProject(oc, request.payload)
     case 'geo-curve-dispose':
       return opGeoCurveDispose(request.payload)
+    case 'geo-curve-intersect':
+      return opGeoCurveIntersect(oc, request.payload)
+    case 'geo-curve-split':
+      return opGeoCurveSplit(oc, request.payload)
+    case 'geo-curve-trim':
+      return opGeoCurveTrim(oc, request.payload)
+    case 'geo-curve-offset':
+      return opGeoCurveOffset(oc, request.payload)
   }
 }
 

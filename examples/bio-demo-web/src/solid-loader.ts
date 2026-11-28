@@ -123,6 +123,33 @@ export interface OcctCurveMaker extends OcctDeletable {
   Value(): OcctCurveHandle
 }
 
+/** `TColgp_Array1OfPnt`（拟合点数组；`_2` = `(Lower, Upper)`）。 */
+export interface OcctPntArray extends OcctDeletable {
+  SetValue(index: number, point: OcctPoint): void
+}
+
+/**
+ * `GeomAPI_PointsToBSpline`（拟合点 → B 样条）。
+ *
+ * 结果方法是 `Curve()`（不是 `Value()`）；返回 `Handle_Geom_BSplineCurve`，
+ * 必须再经 `Handle_Geom_Curve_2(raw)` 上转成 `Handle_Geom_Curve` 才能建边
+ * （直接把手柄传给 `MakeEdge_24` 会报 BindingError）。
+ */
+export interface OcctSplineMaker extends OcctDeletable {
+  IsDone(): boolean
+  Curve(): OcctCurveHandle
+}
+
+/**
+ * `Geom_BSplineCurve` 独有的周期化方法。
+ *
+ * 只有 B 样条有 `SetPeriodic()`；在圆/椭圆裸对象上调会抛 BindingError，
+ * 所以单独用这个子类型而不是塞进 {@link OcctGeometryCurve}。
+ */
+export interface OcctBSplineCurve extends OcctGeometryCurve {
+  SetPeriodic(): void
+}
+
 /** `GeomAPI_ProjectPointOnCurve`。 */
 export interface OcctProjector extends OcctDeletable {
   NbPoints(): number
@@ -372,6 +399,46 @@ export interface OcctModule {
     first: number,
     last: number,
   ) => OcctProjector
+  /**
+   * 曲线编辑（P170/M2b）的绑定。embind 的重载后缀与 OCCT 头文件顺序不一致，
+   * 下面记录的是本构建（opencascade.js@1.1.1）的**实测**签名：
+   * - `TColgp_Array1OfPnt_2(Lower, Upper)`；
+   * - `GeomAPI_PointsToBSpline_2(Points, DegMin, DegMax, Continuity, Tol3D)`：5 参；
+   * - `Geom_TrimmedCurve(Basis, U1, U2, Sense, AdjustPeriodic)`：5 参（默认值没绑上）；
+   * - `Geom_OffsetCurve(Basis, Offset, V, isNotCheckC0)`：4 参；
+   * - `BRepAlgoAPI_Section_3(S1, S2, PerformNow)`：3 参，`_1` 是 0 参默认构造、
+   *   `_2` 是 1 参曲面重载；第三参必须是 `true`，传 `false` 会跳过计算。
+   *
+   * 两个裸对象（TrimmedCurve / OffsetCurve）的**生命周期**：`new` 出来后立刻
+   * `Handle_Geom_Curve_2(raw)` 上转，此后由 OCCT 引用计数管；**不能**再对裸
+   * 对象 `delete()`，否则句柄悬空、wasm 崩（实测 `table index out of bounds`）。
+   */
+  readonly TColgp_Array1OfPnt_2: new (lower: number, upper: number) => OcctPntArray
+  readonly GeomAPI_PointsToBSpline_2: new (
+    points: OcctPntArray,
+    degreeMin: number,
+    degreeMax: number,
+    continuity: OcctEnumValue,
+    tolerance: number,
+  ) => OcctSplineMaker
+  readonly Geom_TrimmedCurve: new (
+    curve: OcctCurveHandle,
+    u1: number,
+    u2: number,
+    sense: boolean,
+    adjustPeriodic: boolean,
+  ) => OcctGeometryCurve
+  readonly Geom_OffsetCurve: new (
+    curve: OcctCurveHandle,
+    offset: number,
+    direction: OcctDirection,
+    isNotCheckC0: boolean,
+  ) => OcctGeometryCurve
+  readonly BRepAlgoAPI_Section_3: new (
+    shape1: OcctShape,
+    shape2: OcctShape,
+    performNow: boolean,
+  ) => OcctShapeMaker
   readonly BRepMesh_IncrementalMesh_2: OcctConstructor<OcctMesher>
   /**
    * 曲面构造（M3）。embind 的重载后缀与 OCCT 头文件顺序**不一致**，
@@ -471,6 +538,17 @@ export interface OcctModule {
   }
   readonly BRepBndLib: {
     Add(shape: OcctShape, bounds: OcctBounds, useTriangulation: boolean): void
+    /**
+     * `AddOptimal(S, B, useTriangulation, useShapeTolerance)`：数值寻优的**紧**
+     * 包围盒。`Add` 对 BSpline 用控制点盒、对 `Geom_OffsetCurve` 用保守盒
+     * （实测 3 点样条 y 上界 1.375 而真实峰值 1；圆外偏后盒到 ±2.517）。
+     */
+    AddOptimal(
+      shape: OcctShape,
+      bounds: OcctBounds,
+      useTriangulation: boolean,
+      useShapeTolerance: boolean,
+    ): void
   }
   readonly BRep_Tool: {
     /** 只认 `TopoDS_Face` 实例，传基类 shape 会 BindingError。 */
@@ -495,11 +573,15 @@ export interface OcctModule {
   readonly TopAbs_ShapeEnum: {
     TopAbs_FACE: OcctEnumValue
     TopAbs_EDGE: OcctEnumValue
+    /** 求交结果的顶点（`BRepAlgoAPI_Section` 的交点）。 */
+    TopAbs_VERTEX: OcctEnumValue
     TopAbs_SHAPE: OcctEnumValue
   }
-  /** 填充约束的连续性阶数；patch 只需 `GeomAbs_C0`。 */
+  /** 填充/patch 约束的连续性阶数；曲线拟合用 C1（2 点直线也能降到 1 次）。 */
   readonly GeomAbs_Shape: {
     GeomAbs_C0: OcctEnumValue
+    GeomAbs_C1: OcctEnumValue
+    GeomAbs_C2: OcctEnumValue
   }
   readonly STEPControl_StepModelType: {
     STEPControl_AsIs: OcctEnumValue
