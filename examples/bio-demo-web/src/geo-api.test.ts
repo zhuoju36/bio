@@ -1892,3 +1892,116 @@ test('曲线链删除 409/force 级联与保存/打开恢复', () => {
   const next = reopened.create({ kind: 'offset-curve', source: offset, distance: -0.5 })
   assert.equal(createdId(next), 'cv-4')
 })
+
+test('批量创建 HTTP：objects/batch 顺序分配 id、一条 undo、undo 一次全撤', () => {
+  const { service } = makeService()
+  const batch = service.createBatch({
+    objects: [
+      { kind: 'point', point: [0, 0, 0] },
+      { kind: 'point', point: [4, 0, 0] },
+      { kind: 'circle', center: 'pt-1', normal: [0, 0, 1], radius: 1.5 },
+      { kind: 'line', start: 'pt-1', end: 'pt-2' },
+    ],
+  })
+  assert.equal(batch.status, 200)
+  assert.equal(batch.body['ok'], true)
+  // id 与请求顺序一一对应；同批里的前向引用（圆引用同批 pt-1）合法。
+  assert.deepEqual(batch.body['ids'], ['pt-1', 'pt-2', 'cv-1', 'cv-2'])
+  assert.deepEqual(documentOf(batch).counters, {
+    point: 2,
+    curve: 2,
+    surface: 0,
+    layer: 1,
+  })
+  assert.equal(documentOf(batch).objects.length, 4)
+  assert.equal(historyOf(batch).depth, 1)
+  assert.equal(historyOf(batch).undoLabel, '批量创建几何对象')
+
+  // 一次 undo 把整批撤回，悬空引用不会留在文档里。
+  const undone = service.undo()
+  assert.equal(documentOf(undone).objects.length, 0)
+  assert.equal(historyOf(undone).depth, 0)
+  assert.equal(historyOf(undone).canRedo, true)
+  // redo 恢复整批（一条历史对应整批）。
+  const redone = service.redo()
+  assert.equal(documentOf(redone).objects.length, 4)
+  assert.deepEqual(documentOf(redone).counters, {
+    point: 2,
+    curve: 2,
+    surface: 0,
+    layer: 1,
+  })
+})
+
+test('批量创建 HTTP：任一 spec 非法 → 400/422 且零写入（含空批与多余字段）', () => {
+  const { service } = makeService()
+  // 形状非法：第 2 条 line 缺 end → 400，字段定位到 objects[1].end。
+  const malformed = service.createBatch({
+    objects: [{ kind: 'point', point: [0, 0, 0] }, { kind: 'line', start: 'pt-1' }],
+  })
+  assert.equal(malformed.status, 400)
+  assert.equal(errorOf(malformed).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(malformed).field, 'objects[1].end')
+  assert.equal(documentOf(service.state()).objects.length, 0)
+  assert.equal(historyOf(service.state()).depth, 0)
+
+  // 语义非法（引用缺失）→ 422，整批零写入；同批合法对象也不会半途落盘。
+  const missingRef = service.createBatch({
+    objects: [
+      { kind: 'point', point: [0, 0, 0] },
+      { kind: 'line', start: 'pt-1', end: 'pt-9' },
+    ],
+  })
+  assert.equal(missingRef.status, 422)
+  assert.ok(
+    (errorOf(missingRef).issues ?? []).some((issue) => issue.code === 'geo-ref-missing'),
+  )
+  assert.equal(documentOf(service.state()).objects.length, 0)
+  assert.equal(historyOf(service.state()).depth, 0)
+
+  // 几何非法（半径 0）同样整批回滚。
+  const badGeometry = service.createBatch({
+    objects: [
+      { kind: 'point', point: [1, 2, 3] },
+      { kind: 'circle', center: 'pt-1', normal: [0, 0, 1], radius: 0 },
+    ],
+  })
+  assert.equal(badGeometry.status, 422)
+  assert.equal(documentOf(service.state()).objects.length, 0)
+  assert.equal(historyOf(service.state()).depth, 0)
+
+  // 空批与多余顶层字段都是 400（空批不产生“什么都没改”的 undo）。
+  assert.equal(service.createBatch({ objects: [] }).status, 400)
+  const extraField = service.createBatch({ objects: [], extra: true })
+  assert.equal(extraField.status, 400)
+  assert.equal(errorOf(extraField).field, 'extra')
+  assert.equal(service.createBatch({ objects: 'nope' }).status, 400)
+  assert.equal(service.createBatch(null).status, 400)
+  assert.equal(historyOf(service.state()).depth, 0)
+})
+
+test('批量创建 HTTP：分割曲线场景一次建 N+1 段，共享同一条 undo', () => {
+  const { service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const circle = createdId(
+    service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 2 }),
+  )
+  const depthBefore = historyOf(service.state()).depth
+  const segments = service.createBatch({
+    objects: [
+      { kind: 'trimmed-curve', source: circle, start: 0, end: 0.25 },
+      { kind: 'trimmed-curve', source: circle, start: 0.25, end: 0.5 },
+      { kind: 'trimmed-curve', source: circle, start: 0.5, end: 1 },
+    ],
+  })
+  assert.equal(segments.status, 200)
+  assert.deepEqual(segments.body['ids'], ['cv-2', 'cv-3', 'cv-4'])
+  assert.equal(historyOf(segments).depth, depthBefore + 1)
+  assert.equal(documentOf(segments).objects.length, 5)
+  // 三段都引用同一条源曲线；删源曲线仍被 409 拦住。
+  assert.equal(service.remove({ id: circle }).status, 409)
+  // 一次 undo 撤掉三段，源曲线与圆心点保留。
+  const undone = service.undo()
+  assert.equal(documentOf(undone).objects.length, 2)
+  assert.equal(historyOf(undone).depth, depthBefore)
+})

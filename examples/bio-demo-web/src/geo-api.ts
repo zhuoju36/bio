@@ -58,6 +58,11 @@ export interface GeoService {
   readonly store: GeoStore
   state(): GeoApiResponse
   create(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/objects/batch`：一次提交多个创建 spec，**只产生一条 undo**；
+   * 任一 spec 非法/引用的对象不存在时整批回滚（零写入）。
+   */
+  createBatch(body: unknown): GeoApiResponse
   update(body: unknown): GeoApiResponse
   /**
    * `GET /api/geo/surface-spec?objectId=sf-1`：把文档曲面的点引用解析成与内核
@@ -742,6 +747,44 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   }
 }
 
+/**
+ * 批量创建请求体：`{objects:[spec...]}`，每个 spec 与 `POST /api/geo/objects`
+ * 完全同形（含 style；`layerId` 仍按“新对象进当前层”拒绝）。
+ *
+ * 先整批解析、再一次性写入：任何一条形状非法都在这里回 400，`GeoStore` 连
+ * 不可变副本都不会构造；形状合法但几何/引用不合法时由写闸门的全量校验回 422。
+ * 两条路径都保证**零写入**，不会出现“前几条成功、后几条失败”的半批。
+ */
+function parseBatchBody(body: unknown): ParseResult<readonly CreateSpec[]> {
+  if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
+  const unknownKey = firstUnknownKey(body, ['objects'])
+  if (unknownKey !== undefined) {
+    return fail(`批量创建不接受字段 ${unknownKey}；只接受 objects`, unknownKey)
+  }
+  const objects = body['objects']
+  if (!Array.isArray(objects)) {
+    return fail('objects 必须是创建规格数组', 'objects')
+  }
+  if (objects.length === 0) {
+    return fail('objects 不能是空数组（没有对象可创建）', 'objects')
+  }
+  const specs: CreateSpec[] = []
+  for (let index = 0; index < objects.length; index += 1) {
+    const parsed = parseCreateBody(objects[index])
+    if (!parsed.ok) {
+      // 字段路径重定基到数组位置：客户端能直接定位到 objects[2].radius，
+      // 而不是拿到一个看起来像单条创建的错误。
+      const prefix = `objects[${index}]`
+      return fail(
+        `${prefix}：${parsed.message}`,
+        parsed.field === undefined ? prefix : `${prefix}.${parsed.field}`,
+      )
+    }
+    specs.push(parsed.value)
+  }
+  return okay(specs)
+}
+
 function parseUpdatePatchFields(
   kind: GeoObjectKind,
   value: Record<string, unknown>,
@@ -1073,6 +1116,24 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     try {
       const id = createFromSpec(parsed.value)
       return { status: 200, body: { ok: true, ...snapshot(), id } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /**
+   * 批量创建（P174）：响应体是 `{ok, ids, document, history}`——`ids` 与请求
+   * `objects` 顺序一一对应，客户端据此选中第一段/全部交点。
+   *
+   * 与单条创建共用 `parseCreateBody`，不维护第二套字段白名单；写入走
+   * `GeoStore.createObjects`，它内部只 push 一条历史。
+   */
+  function createBatch(body: unknown): GeoApiResponse {
+    const parsed = parseBatchBody(body)
+    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    try {
+      const ids = store.createObjects(parsed.value)
+      return { status: 200, body: { ok: true, ...snapshot(), ids } }
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -1649,6 +1710,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     store,
     state,
     create,
+    createBatch,
     update,
     surfaceSpec,
     curveSpec,
