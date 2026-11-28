@@ -106,6 +106,14 @@ export function createSolidViewportPanel(session, options = {}) {
       const bodiesGroup = new THREE.Group()
       scene.add(bodiesGroup)
 
+      /**
+       * 额外包围盒来源（几何对象覆盖层）。
+       *
+       * 覆盖层自己知道文档在哪、是否为空；视口只把它们返回的 `{min,max}`
+       * 并进「适应窗口」，不让 viewport.js 反向依赖 geo 模块。
+       */
+      const boundsProviders = new Set()
+
       let disposed = false
       let frame = 0
       const scheduleRender = () => {
@@ -207,6 +215,23 @@ export function createSolidViewportPanel(session, options = {}) {
           box.union(bounds)
           hasBounds = true
         }
+        // 几何对象（点/线/面）的包围盒也参与 fit；覆盖层卸载后 provider 被移除。
+        for (const provider of boundsProviders) {
+          let bounds = null
+          try {
+            bounds = provider()
+          } catch (error) {
+            console.warn('[bio-plugin-cad3d] 包围盒来源失败', error)
+          }
+          if (bounds === null || bounds === undefined) continue
+          if (!Array.isArray(bounds.min) || !Array.isArray(bounds.max)) continue
+          const providerBox = new THREE.Box3(
+            new THREE.Vector3(...bounds.min),
+            new THREE.Vector3(...bounds.max),
+          )
+          box.union(providerBox)
+          hasBounds = true
+        }
         if (!hasBounds) {
           camera.position.set(...DEFAULT_CAMERA.position)
           controls.target.set(...DEFAULT_CAMERA.target)
@@ -255,7 +280,29 @@ export function createSolidViewportPanel(session, options = {}) {
       // 首帧之后再量一次：面板刚挂载时容器可能还在做布局。
       requestAnimationFrame(resize)
 
-      const view = { fit, isMounted: () => true }
+      const view = {
+        fit,
+        isMounted: () => true,
+        // 几何覆盖层需要的句柄（scene/camera/renderer/DOM/按需渲染）。
+        // 只暴露已有对象，不改变视口的渲染/控制逻辑。
+        scene,
+        camera,
+        renderer,
+        domElement: renderer.domElement,
+        controls,
+        requestRender: scheduleRender,
+        /**
+         * 注册一个额外包围盒来源：`() => ({min:[x,y,z], max:[x,y,z]}) | null`。
+         * 返回注销函数。`fit()` 会把所有来源与 body 包围盒合并。
+         */
+        addBoundsProvider(provider) {
+          if (typeof provider !== 'function') return () => {}
+          boundsProviders.add(provider)
+          return () => {
+            boundsProviders.delete(provider)
+          }
+        },
+      }
       options.onViewChange?.(view)
 
       return () => {
@@ -269,6 +316,7 @@ export function createSolidViewportPanel(session, options = {}) {
         if (observer === null) globalThis.removeEventListener?.('resize', resize)
         for (const entry of entries.values()) disposeEntry(entry)
         entries.clear()
+        boundsProviders.clear()
         grid.geometry.dispose()
         grid.material.dispose()
         renderer.dispose()
