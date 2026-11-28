@@ -8,12 +8,18 @@
 
 import type {
   ArchDocument,
+  GeoExtrudeSurfaceDef,
   GeoLayerId,
+  GeoLoftSurfaceDef,
   GeoObjectDef,
+  GeoPatchSurfaceDef,
+  GeoRevolveSurfaceDef,
   GeoStyle,
+  GeoSweepSurfaceDef,
   LayerDef,
   Vec3,
 } from './types.ts'
+import { isSurfaceKind } from './types.ts'
 import { hasGeoErrors, validateArchDocument } from './validation.ts'
 import type { GeoIssue } from './validation.ts'
 
@@ -126,6 +132,25 @@ function cloneStyle(style: GeoStyle): GeoStyle {
   if (style.locked !== undefined) cloned.locked = style.locked
   if (style.group !== undefined) cloned.group = style.group
   return cloned
+}
+
+function cloneVec(point: Vec3): Vec3 {
+  return [point[0], point[1], point[2]]
+}
+
+/** 点引用数组（一层）深拷贝：不能与文档共享同一个可变数组。 */
+function cloneRefs(refs: readonly string[]): string[] {
+  return [...refs]
+}
+
+/**
+ * 点引用数组的数组（放样截面 / patch 边界）深拷贝。
+ *
+ * 外层与每个内层都要新建：只 spread 外层会让内外数组共享引用，撤销快照与
+ * 当前文档互相污染，undo 后改一个截面会连历史一起改。
+ */
+function cloneRefLists(lists: readonly (readonly string[])[]): string[][] {
+  return lists.map((list) => [...list])
 }
 
 function cloneLayer(layer: LayerDef): LayerDef {
@@ -273,6 +298,56 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
             v: object.v,
             style,
           }
+    case 'extrude-surface': {
+      const base: GeoExtrudeSurfaceDef = {
+        kind: 'extrude-surface',
+        id: object.id,
+        layerId,
+        profile: cloneRefs(object.profile),
+        vector: cloneVec(object.vector),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'revolve-surface': {
+      const base: GeoRevolveSurfaceDef = {
+        kind: 'revolve-surface',
+        id: object.id,
+        layerId,
+        profile: cloneRefs(object.profile),
+        axisOrigin: cloneVec(object.axisOrigin),
+        axisDirection: cloneVec(object.axisDirection),
+        angle: object.angle,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'loft-surface': {
+      const base: GeoLoftSurfaceDef = {
+        kind: 'loft-surface',
+        id: object.id,
+        layerId,
+        sections: cloneRefLists(object.sections),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'sweep-surface': {
+      const base: GeoSweepSurfaceDef = {
+        kind: 'sweep-surface',
+        id: object.id,
+        layerId,
+        profile: cloneRefs(object.profile),
+        path: cloneRefs(object.path),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'patch-surface': {
+      const base: GeoPatchSurfaceDef = {
+        kind: 'patch-surface',
+        id: object.id,
+        layerId,
+        boundaries: cloneRefLists(object.boundaries),
+      }
+      return style === undefined ? base : { ...base, style }
+    }
   }
 }
 
@@ -314,7 +389,7 @@ export function documentStats(document: ArchDocument): {
   let surfaces = 0
   for (const object of document.objects) {
     if (object.kind === 'point') points += 1
-    else if (object.kind === 'planar-surface') surfaces += 1
+    else if (isSurfaceKind(object.kind)) surfaces += 1
     else curves += 1
   }
   return {

@@ -17,7 +17,8 @@ export type GeoLayerId = string
 
 /**
  * 对象类型。线/折线/圆/弧/椭圆/样条都属于“曲线”，共用 `cv-` 前缀与
- * `counters.curve` 计数器；面是 `sf-`，点是 `pt-`。
+ * `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是 `sf-`，
+ * 共用 `counters.surface` 计数器；点是 `pt-`。
  */
 export type GeoObjectKind =
   | 'point'
@@ -28,6 +29,11 @@ export type GeoObjectKind =
   | 'ellipse'
   | 'spline'
   | 'planar-surface'
+  | 'extrude-surface'
+  | 'revolve-surface'
+  | 'loft-surface'
+  | 'sweep-surface'
+  | 'patch-surface'
 
 /**
  * 对象级样式：**覆盖**图层（ByLayer）而不是替代它。
@@ -172,6 +178,82 @@ export interface GeoPlanarSurfaceDef {
   style?: GeoStyle
 }
 
+/**
+ * 拉伸曲面：闭合轮廓沿 `vector` 平移扫出的曲面。
+ *
+ * `profile` 是**闭合轮廓的点引用**（≥3、互不重复，首点不要重复——闭合由曲面语义
+ * 自动完成）；`vector` 同时表达方向与长度，长度必须大于文档容差。
+ */
+export interface GeoExtrudeSurfaceDef {
+  kind: 'extrude-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  profile: readonly GeoObjectId[]
+  vector: Vec3
+  style?: GeoStyle
+}
+
+/**
+ * 旋转曲面：闭合轮廓绕 `(axisOrigin, axisDirection)` 旋转 `angle` 弧度。
+ *
+ * `axisDirection` 与拉伸向量一样只要求非零（读取几何时归一化）；`angle` 落在
+ * (0, 2π]，恰好 2π 表示整圈旋转。
+ */
+export interface GeoRevolveSurfaceDef {
+  kind: 'revolve-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  profile: readonly GeoObjectId[]
+  axisOrigin: Vec3
+  axisDirection: Vec3
+  angle: number
+  style?: GeoStyle
+}
+
+/**
+ * 放样曲面：至少 2 个闭合截面，每个 ≥3 点且**点数一致**（截面按顺序一一对应）。
+ *
+ * 同一放样内所有截面的点 id 互不重复：M3 不做跨截面拓扑合并，一个点同时出现在
+ * 两个截面只会得到零厚度过渡；等内核支持共享截面边时再放宽。
+ */
+export interface GeoLoftSurfaceDef {
+  kind: 'loft-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  sections: readonly (readonly GeoObjectId[])[]
+  style?: GeoStyle
+}
+
+/**
+ * 扫掠曲面：闭合轮廓沿路径点序列平移/旋转扫出。
+ *
+ * `path` 是路径**控制点**（≥2），相邻点可以重合：文档层只保存引用，不在这里
+ * 判“零长段”——那是内核建的 wire，能否使用由内核决定（与 `GeoSurfaceSpec` 的
+ * 分工一致）。`profile` 与 `path` 各自不得重复引用同一个点。
+ */
+export interface GeoSweepSurfaceDef {
+  kind: 'sweep-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  profile: readonly GeoObjectId[]
+  path: readonly GeoObjectId[]
+  style?: GeoStyle
+}
+
+/**
+ * 四边 patch 曲面：恰好 4 条边界折线，每条 ≥2 点。
+ *
+ * 四条边界的点 id 在对象内互不重复（相邻边界的共享角点需要另建 point），
+ * 因为 M3 的 patch 不做修剪/共享边；由内核判断四条边能否围出可建的 patch。
+ */
+export interface GeoPatchSurfaceDef {
+  kind: 'patch-surface'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  boundaries: readonly (readonly GeoObjectId[])[]
+  style?: GeoStyle
+}
+
 /** 曲线族：所有 `cv-` 对象。查询函数按 kind 分派，不要在这里做联合假设。 */
 export type GeoCurveDef =
   | GeoLineDef
@@ -181,7 +263,43 @@ export type GeoCurveDef =
   | GeoEllipseDef
   | GeoSplineDef
 
-export type GeoObjectDef = GeoPointDef | GeoCurveDef | GeoPlanarSurfaceDef
+/**
+ * 曲面族：所有 `sf-` 对象。平面面与五种生成曲面共用 `counters.surface`。
+ *
+ * 曲面之间**不互相引用**（M3 不做修剪/布尔），引用只到 point；查询与存储可以
+ * 把这一族当成“带一组/多组点引用的对象”统一处理。
+ */
+export type GeoSurfaceObjectDef =
+  | GeoPlanarSurfaceDef
+  | GeoExtrudeSurfaceDef
+  | GeoRevolveSurfaceDef
+  | GeoLoftSurfaceDef
+  | GeoSweepSurfaceDef
+  | GeoPatchSurfaceDef
+
+export type GeoSurfaceKind = GeoSurfaceObjectDef['kind']
+
+/** 全部曲面 kind；`isSurfaceKind` 与统计/查询共用，避免三处清单漂移。 */
+const GEO_SURFACE_KINDS: readonly GeoSurfaceKind[] = [
+  'planar-surface',
+  'extrude-surface',
+  'revolve-surface',
+  'loft-surface',
+  'sweep-surface',
+  'patch-surface',
+]
+
+/**
+ * kind 是否属于曲面族。
+ *
+ * 接受 `GeoObjectKind` 而不是字符串：调用方（校验器、存储、HTTP）都已经把
+ * kind 收窄过一次，这里再接受任意字符串只会让“未知 kind”被误判为曲面。
+ */
+export function isSurfaceKind(kind: GeoObjectKind): kind is GeoSurfaceKind {
+  return GEO_SURFACE_KINDS.some((candidate) => candidate === kind)
+}
+
+export type GeoObjectDef = GeoPointDef | GeoCurveDef | GeoSurfaceObjectDef
 
 /**
  * 已用编号（每个类型独立）。删除对象/图层**不回收**编号，保存/重开后 id 必须稳定，
