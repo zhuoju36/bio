@@ -479,12 +479,15 @@ export interface GeoSurfaceKernel {
 /**
  * 曲线种类。
  *
- * 与草图层 `GeoShapeSpec` 的折线不同：这里的曲线是**精确解析曲线**
- * （圆 / 三点弧 / 椭圆），由 OCCT 的 `Geom_Circle`、`Geom_TrimmedCurve`、
- * `Geom_Ellipse` 承载，长度来自精确积分而不是折线近似。
- * 样条（NURBS）不在本期契约内。
+ * 与草图层 `GeoShapeSpec` 的折线不同：这里的曲线是**精确曲线**
+ * （圆 / 三点弧 / 椭圆 / 拟合点样条），由 OCCT 的 `Geom_Circle`、
+ * `Geom_TrimmedCurve`、`Geom_Ellipse`、`Geom_BSplineCurve` 承载，
+ * 长度来自精确积分而不是折线近似。
+ *
+ * 样条是**拟合点**（fit points）而不是 NURBS 控制点：契约只承诺曲线经过
+ * 这些点（逼近容差内），不暴露极点/权值/节点向量。
  */
-export type GeoCurveKind = 'circle' | 'arc' | 'ellipse'
+export type GeoCurveKind = 'circle' | 'arc' | 'ellipse' | 'spline'
 
 /**
  * 建曲线参数（判别联合）。
@@ -494,7 +497,10 @@ export type GeoCurveKind = 'circle' | 'arc' | 'ellipse'
  * - `circle.radius` 必须 > 0；
  * - `arc` 的三点按顺序给出（起点 / 经过点 / 终点），必须互不重合且不共线；
  * - `ellipse.rotation` 是绕 `normal` 的弧度，0 表示长轴沿全局 X 在法平面上的投影；
- *   OCCT 要求 `majorRadius >= minorRadius`（长轴不得短于短轴）。
+ *   OCCT 要求 `majorRadius >= minorRadius`（长轴不得短于短轴）；
+ * - `spline.fitPoints` 是**拟合点**（按顺序、不含重复首点）：open ≥ 2、
+ *   closed ≥ 3；闭合样条由内核在末尾补一次首点再转成周期 B 样条。
+ *   相邻点不得重合（会让逼近矩阵退化）。
  */
 export type GeoCurveSpec =
   | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
@@ -507,6 +513,7 @@ export type GeoCurveSpec =
       minorRadius: number
       rotation: number
     }
+  | { kind: 'spline'; fitPoints: readonly Vec3[]; closed: boolean }
 
 /**
  * 内核会话里的曲线 id（实现用 `curve-N`）。
@@ -516,21 +523,65 @@ export type GeoCurveSpec =
  */
 export type GeoCurveId = string
 
-/** 曲线基本信息（建曲线时返回）。 */
+/** 曲线基本信息（建曲线、偏移曲线时返回）。 */
 export interface GeoCurveInfo {
   curveId: GeoCurveId
   kind: GeoCurveKind
   /**
-   * 精确长度（米）：圆/弧来自 B-Rep 线性积分（GProp），椭圆来自参数积分
+   * 精确长度（米）：圆/弧/样条来自 B-Rep 线性积分（GProp），椭圆来自参数积分
    * （OCCT 的 GProp 对椭圆边实测偏高 0.13%，达不到 0.1% 的校验口径）。
+   * 偏移曲线是 OCCT 对 `Geom_OffsetCurve` 的 B-Rep 离散，长度是**该离散边**
+   * 的积分（见 `offsetGeoCurve` 的注释）。
    */
   length: number
+  /**
+   * 包围盒（米）。来自 `BRepBndLib.AddOptimal`（曲线的紧盒）：不用
+   * `BRepBndLib.Add` 是因为它对 BSpline 取控制点盒、对 `Geom_OffsetCurve`
+   * 取保守盒——实测 3 点样条会报到 `y∈[0,1.375]`（真实峰值 1）。紧盒按
+   * OCCT 容差放大 `1e-7` m，仍是上界。
+   */
   bounds: SolidBBox
+}
+
+/**
+ * 曲线段：把一条已有曲线按归一化参数切出来的一段（`split` / `trim` 的结果）。
+ *
+ * 段有**新的 curveId**，源曲线保留。几何上它是"源曲线的子区间"，不是新的
+ * 解析曲线族，所以 `kind` 报的是**源曲线族**，`parameterRange` 说清是哪一段；
+ * 需要判断"这是不是整条曲线"时看 `parameterRange`，不要按 `kind` 反推。
+ *
+ * 段一律按开放曲线处理（采样 `closed=false`、包含两个端点）。
+ */
+export interface GeoCurveSegment extends GeoCurveInfo {
+  /** 段在**源曲线**归一化参数上的区间（`[0,1]`，按源曲线参数区间线性归一）。 */
+  readonly parameterRange: readonly [number, number]
+}
+
+/**
+ * 两条曲线的交点。
+ *
+ * **口径 = 精确求交**：两条曲线各自建 B-Rep 边后交给
+ * `BRepAlgoAPI_Section`，交点取自结果里的顶点（OCCT 求交容差 ~1e-7，
+ * 实测与解析值相差 1e-14 量级）。不是最近点近似。
+ *
+ * `parameterA` / `parameterB` 是把交点分别**投影**回两条曲线得到的归一化
+ * 参数（与 {@link GeoCurveProjection.parameter} 同口径）：点来自求交，参数
+ * 来自投影，参数精度受投影容差限制（对定位/分割够用，不要用参数反算交点）。
+ *
+ * 两条曲线在一段区间上重合（交集不是有限点集）时**不返回交点**，而是报
+ * `solid-operation-failed`——返回无穷多个点里的几个会让调用方误以为求交成功。
+ */
+export interface GeoCurveIntersection {
+  readonly point: Vec3
+  readonly parameterA: number
+  readonly parameterB: number
+  /** 交点到两条曲线的最大距离（米）；精确求交下是 OCCT 容差量级。 */
+  readonly separation: number
 }
 
 /** 曲线采样参数。 */
 export interface GeoCurveTessellationOptions {
-  /** 分段数；圆/椭圆缺省 64，弧缺省 32。给定时优先于 `chord`。 */
+  /** 分段数；圆/椭圆/样条缺省 64，弧缺省 32。给定时优先于 `chord`。 */
   segments?: number
   /** 弦高（米）。只给 `chord` 时由内核换算成足够的分段数。 */
   chord?: number
@@ -540,8 +591,8 @@ export interface GeoCurveTessellationOptions {
  * 曲线采样结果。
  *
  * `points` 是**有序**采样点（世界坐标，米），首尾**不重复**：
- * - 闭合曲线（圆/椭圆）`closed=true`，`points` 不重复首点；
- * - 开放曲线（弧）`closed=false`，包含两个端点。
+ * - 闭合曲线（圆/椭圆/闭合样条）`closed=true`，`points` 不重复首点；
+ * - 开放曲线（弧/开放样条/`split`/`trim` 的段）`closed=false`，包含两个端点。
  */
 export interface GeoCurveTessellation {
   points: Vec3[]
@@ -570,7 +621,8 @@ export interface GeoCurveProjection {
  * 后续原生 sidecar 可以只实现本接口。实现必须保证：
  * - `dispose` 幂等，不存在时返回 `false`；
  * - 不存在（或已释放）的曲线一律 `solid-body-not-found`，message 带 curveId；
- * - 非法 spec 一律 `solid-invalid-parameter` 且不破坏 worker。
+ * - 非法 spec / 非法参数一律 `solid-invalid-parameter` 且不破坏 worker；
+ * - 编辑类方法（求交/分割/修剪/偏移）**不改变源曲线**，只产生新 id。
  */
 export interface GeoCurveKernel {
   createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo>
@@ -583,6 +635,42 @@ export interface GeoCurveKernel {
     curveId: GeoCurveId,
     point: Vec3,
   ): Promise<GeoCurveProjection | null>
+  /**
+   * 精确求交（B-Rep section，见 {@link GeoCurveIntersection}）。
+   *
+   * 交点按曲线 A 的参数升序返回；两条曲线在一段区间上重合时报
+   * `solid-operation-failed`（交集不是有限点集）。
+   */
+  intersectGeoCurves(a: GeoCurveId, b: GeoCurveId): Promise<GeoCurveIntersection[]>
+  /**
+   * 按归一化参数把曲线切成 `parameters.length + 1` 段。
+   *
+   * `parameters` 是**内部分割点**，必须严格升序且落在 `(0,1)`；源曲线保留。
+   * 返回的段按参数升序排列。
+   */
+  splitGeoCurve(
+    curveId: GeoCurveId,
+    parameters: readonly number[],
+  ): Promise<GeoCurveSegment[]>
+  /**
+   * 取 `[start, end]`（归一化参数，`0 <= start < end <= 1`）这一段。
+   *
+   * 与 `split` 共用同一条切段路径，只是只返回一段；源曲线保留。
+   */
+  trimGeoCurve(curveId: GeoCurveId, start: number, end: number): Promise<GeoCurveSegment>
+  /**
+   * 平面偏移曲线（`Geom_OffsetCurve`）。
+   *
+   * 口径：
+   * - `distance` 带符号，**正 = 向曲线外侧**（圆/弧/椭圆是离心方向，半径增大）；
+   *   负 = 向内侧；
+   * - 只支持圆 / 三点弧 / 椭圆（解析二次曲线）。样条不支持——实测
+   *   `Geom_OffsetCurve` 在 BSpline 基曲线上的采样与解析偏移不符（2.96 m 的
+   *   样条偏移 0.5 m 后得到 1.85 m 的边），不能当正确结果返回；
+   * - 源曲线保留，结果按源曲线族报 `kind`（偏移后的圆仍是圆）；长度是
+   *   B-Rep 离散边的积分，椭圆偏移的离散误差见实现注释。
+   */
+  offsetGeoCurve(curveId: GeoCurveId, distance: number): Promise<GeoCurveInfo>
 }
 
 /**

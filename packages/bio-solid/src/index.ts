@@ -51,8 +51,15 @@ export { GEO_SHAPE_KINDS, parseGeoShapeSpec } from './geo-shape.ts'
 export type { GeoShapeSpecParseResult } from './geo-shape.ts'
 export { GEO_SURFACE_KINDS, parseGeoSurfaceSpec } from './geo-surface.ts'
 export type { GeoSurfaceSpecParseResult } from './geo-surface.ts'
-export { GEO_CURVE_KINDS, parseGeoCurveSpec } from './geo-curve.ts'
-export type { GeoCurveSpecParseResult } from './geo-curve.ts'
+export {
+  GEO_CURVE_KINDS,
+  SPLINE_MAX_FIT_POINTS,
+  parseGeoCurveOffsetDistance,
+  parseGeoCurveSpec,
+  parseGeoCurveSplitParameters,
+  parseGeoCurveTrimRange,
+} from './geo-curve.ts'
+export type { GeoCurveParametersParseResult, GeoCurveSpecParseResult } from './geo-curve.ts'
 export { base64LengthWithin, decodeBase64, encodeBase64 } from './base64.ts'
 export {
   SOLID_DEFAULT_TIMEOUT_MS,
