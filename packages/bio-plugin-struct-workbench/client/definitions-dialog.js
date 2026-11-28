@@ -59,6 +59,7 @@ import {
   validateSectionDraft,
 } from './definitions-model.js'
 import { createDialogKit } from './load-editor-dialog.js'
+import { resolveConfirm } from './dialog-confirm.js'
 import { sectionOutline } from './section-outline.js'
 import { formatNumber } from './units.js'
 
@@ -72,9 +73,12 @@ export const DEFINITIONS_DIALOG_IDS = {
 }
 
 /** 对话框尺寸（CSS px）：左列表 200 + 右表单，材料比截面窄一档。 */
-const MATERIAL_DIALOG_SIZE = { width: 720, height: 520 }
+// 材料表单有 6 个字段 + 两张卡；wide 档默认 600 高会在首屏把「硬化模量 H」
+// 压到 sticky footer 下方。这里用同一档宽度、加高到 720，保证 1000px 视口下
+// 整张表单可见；矮视口仍由对话框 shell 的 max-height/滚动兜底。
+const MATERIAL_DIALOG_SIZE = { size: 'wide', height: 800 }
 // 截面窗口比材料高：参数行 + 形状预览 + 特性预览要同屏，预览区不遮参数行。
-const SECTION_DIALOG_SIZE = { width: 820, height: 640 }
+const SECTION_DIALOG_SIZE = { size: 'xwide', height: 820 }
 
 /* ─────────────────────── 截面形状预览（SVG） ─────────────────────── */
 
@@ -176,13 +180,6 @@ function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 宿主没注入 confirm 时的缺省行为：问不了就当"允许"（与轴网对话框一致）。 */
-function resolveConfirm(fn) {
-  if (typeof fn === 'function') return fn
-  if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
-  return undefined
-}
-
 /**
  * 打开窗口骨架：标题栏 / 左列表 / 右表单 / footer 三按钮。
  *
@@ -191,17 +188,26 @@ function resolveConfirm(fn) {
  * 既有调用方（时程函数 / 质量源）直接 `addEventListener` / 改 `disabled` 仍有效。
  */
 export function createDialogFrame(api, options) {
-  const confirmFn = resolveConfirm(options.confirm)
+  // P155：确认统一走平台消息对话框（api.ui.confirm），不再退回原生 confirm。
+  const confirmFn = resolveConfirm(api, options.confirm)
   const handle = api.openDialog({
     id: options.id,
     title: options.title,
+    // P155：尺寸统一走档位（compact/standard/wide/xwide），不再让每个调用方
+    // 各写一个 px 宽度；显式 width/height 仍可覆盖（旧宿主/测试兼容）。
+    size: options.size,
     width: options.width,
     height: options.height,
     // 有未应用修改时问一句；保存成功后调用方把 dirty 置 false，自然不再问。
     onBeforeClose: () => {
       if (!options.isDirty()) return true
       if (confirmFn === undefined) return true
-      return confirmFn('修改尚未应用，确定关闭？') === true
+      // 异步确认：onBeforeClose 支持 Promise，等待期间窗口保持打开。
+      return confirmFn('修改尚未应用，确定关闭？', {
+        title: '未应用的修改',
+        detail: '关闭会丢弃本次编辑；已经保存的内容不受影响。',
+        confirmLabel: '放弃修改',
+      })
     },
     onClose: options.onClose,
   })
@@ -408,16 +414,16 @@ export function openMaterialDialog(api, options = {}) {
     onClose: () => {
       closed = true
     },
-    onNew: () => {
-      if (!confirmDiscard()) return
+    onNew: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = blankMaterialDraft()
       dirty = false
       renderForm()
       renderList()
     },
-    onCopy: () => {
-      if (!confirmDiscard()) return
+    onCopy: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = copyMaterialDraft(draft)
       dirty = true
@@ -535,10 +541,17 @@ export function openMaterialDialog(api, options = {}) {
 
   /* ── 交互 ─────────────────────────────────────────────── */
 
-  function confirmDiscard() {
+  async function confirmDiscard() {
     if (!dirty) return true
     if (frame.confirm === undefined) return true
-    return frame.confirm('修改尚未应用，确定丢弃？') === true
+    return (
+      (await frame.confirm('修改尚未应用，确定丢弃？', {
+        title: '未应用的修改',
+        detail: '继续会丢弃当前表单里的改动。',
+        confirmLabel: '丢弃修改',
+        tone: 'danger',
+      })) === true
+    )
   }
 
   for (const [field, input] of fields) {
@@ -632,9 +645,9 @@ export function openMaterialDialog(api, options = {}) {
 
   function renderList() {
     const materials = snapshot === null ? [] : snapshot.materials
-    renderDefinitionList(frame, materials, snapshot?.usage, 'material', currentId, (id) => {
+    renderDefinitionList(frame, materials, snapshot?.usage, 'material', currentId, async (id) => {
       if (id === currentId) return
-      if (!confirmDiscard()) return
+      if (!(await confirmDiscard())) return
       selectMaterial(id)
     })
   }
@@ -720,7 +733,17 @@ export function openMaterialDialog(api, options = {}) {
   async function removeCurrent() {
     if (currentId === null || saving) return
     const name = draft.name || `#${currentId}`
-    if (frame.confirm !== undefined && frame.confirm(`确定删除材料「${name}」？`) !== true) return
+    if (
+      frame.confirm !== undefined &&
+      (await frame.confirm(`确定删除材料「${name}」？`, {
+        title: '删除材料',
+        detail: '被截面引用时服务端会拒绝并说明引用位置；可以用撤销恢复。',
+        confirmLabel: '删除',
+        tone: 'danger',
+      })) !== true
+    ) {
+      return
+    }
     saving = true
     refresh()
     frame.footerError.textContent = ''
@@ -935,16 +958,16 @@ export function openSectionDialog(api, options = {}) {
     onClose: () => {
       closed = true
     },
-    onNew: () => {
-      if (!confirmDiscard()) return
+    onNew: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = blankSectionDraft(shapes, category)
       dirty = false
       renderForm()
       renderList()
     },
-    onCopy: () => {
-      if (!confirmDiscard()) return
+    onCopy: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = copySectionDraft(draft)
       dirty = true
@@ -1048,10 +1071,17 @@ export function openSectionDialog(api, options = {}) {
 
   /* ── 交互 ─────────────────────────────────────────────── */
 
-  function confirmDiscard() {
+  async function confirmDiscard() {
     if (!dirty) return true
     if (frame.confirm === undefined) return true
-    return frame.confirm('修改尚未应用，确定丢弃？') === true
+    return (
+      (await frame.confirm('修改尚未应用，确定丢弃？', {
+        title: '未应用的修改',
+        detail: '继续会丢弃当前表单里的改动。',
+        confirmLabel: '丢弃修改',
+        tone: 'danger',
+      })) === true
+    )
   }
 
   /** 当前窗口是不是面截面（由入口决定，窗口内不可切换）。 */
@@ -1556,9 +1586,9 @@ export function openSectionDialog(api, options = {}) {
         : Array.isArray(snapshot[collectionKey])
           ? snapshot[collectionKey]
           : []
-    renderDefinitionList(frame, sections, snapshot?.usage, usageKind, currentId, (id) => {
+    renderDefinitionList(frame, sections, snapshot?.usage, usageKind, currentId, async (id) => {
       if (id === currentId) return
-      if (!confirmDiscard()) return
+      if (!(await confirmDiscard())) return
       selectSection(id)
     })
   }
@@ -1657,7 +1687,17 @@ export function openSectionDialog(api, options = {}) {
   async function removeCurrent() {
     if (currentId === null || saving) return
     const name = draft.name || `#${currentId}`
-    if (frame.confirm !== undefined && frame.confirm(`确定删除截面「${name}」？`) !== true) return
+    if (
+      frame.confirm !== undefined &&
+      (await frame.confirm(`确定删除截面「${name}」？`, {
+        title: '删除截面',
+        detail: '被构件引用时服务端会拒绝并说明引用位置；可以用撤销恢复。',
+        confirmLabel: '删除',
+        tone: 'danger',
+      })) !== true
+    ) {
+      return
+    }
     saving = true
     refresh()
     frame.footerError.textContent = ''

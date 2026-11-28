@@ -1,0 +1,315 @@
+演示服务 PID=3289911（端口 5216，数据 /tmp/p155-dialog-data，工作区 /tmp/p155-dialog-workspace）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5216
+工作区 id=default:对话框审查；HUD：原始构架
+PASS 夹具已打开：工况 ≥ 2：2
+PASS 夹具文档自洽（/api/state?workspace= 可打开）
+选择：1、2 号构件
+PASS p155-01-transform：读到对话框
+截图 p155-01-transform.png｜struct-workbench.model.transform 522×462 bio-dialog--standard｜页脚：取消 | 应用(primary)
+PASS p155-01-transform：有统一 size 类：bio-dialog--standard
+PASS p155-01-transform：标题栏有 ✕ 关闭按钮
+PASS p155-01-transform：页脚在窗口内可见
+PASS p155-01-transform：页脚有动作按钮：取消 | 应用(primary)
+PASS p155-01-transform：取消类动作在最左：取消
+PASS p155-01-transform：主操作在取消右侧：应用
+PASS p155-01-transform：页面没有横向滚动
+PASS p155-01-transform：正文没有横向滚动：520/520
+PASS p155-01 transform：Esc 关闭最上层对话框：1→0
+PASS 变换：标题下有说明行
+PASS p155-02-array：读到对话框
+截图 p155-02-array.png｜struct-workbench.model.array 722×522 bio-dialog--wide｜页脚：取消 | 阵列(primary)[禁用]
+PASS p155-02-array：有统一 size 类：bio-dialog--wide
+PASS p155-02-array：标题栏有 ✕ 关闭按钮
+PASS p155-02-array：页脚在窗口内可见
+PASS p155-02-array：页脚有动作按钮：取消 | 阵列(primary)[禁用]
+PASS p155-02-array：取消类动作在最左：取消
+PASS p155-02-array：主操作在取消右侧：阵列
+PASS p155-02-array：页面没有横向滚动
+PASS p155-02-array：正文没有横向滚动：720/720
+PASS p155-02 array：Esc 关闭最上层对话框：1→0
+PASS p155-03-mirror：读到对话框
+截图 p155-03-mirror.png｜struct-workbench.model.mirror 522×522 bio-dialog--standard｜页脚：取消 | 镜像复制(primary)[禁用]
+PASS p155-03-mirror：有统一 size 类：bio-dialog--standard
+PASS p155-03-mirror：标题栏有 ✕ 关闭按钮
+PASS p155-03-mirror：页脚在窗口内可见
+PASS p155-03-mirror：页脚有动作按钮：取消 | 镜像复制(primary)[禁用]
+PASS p155-03-mirror：取消类动作在最左：取消
+PASS p155-03-mirror：主操作在取消右侧：镜像复制
+PASS p155-03-mirror：页面没有横向滚动
+PASS p155-03-mirror：正文没有横向滚动：520/520
+PASS p155-03 mirror：Esc 关闭最上层对话框：1→0
+PASS p155-04-clone：读到对话框
+截图 p155-04-clone.png｜struct-workbench.model.clone 522×462 bio-dialog--standard｜页脚：取消 | 复制(primary)[禁用]
+PASS p155-04-clone：有统一 size 类：bio-dialog--standard
+PASS p155-04-clone：标题栏有 ✕ 关闭按钮
+PASS p155-04-clone：页脚在窗口内可见
+PASS p155-04-clone：页脚有动作按钮：取消 | 复制(primary)[禁用]
+PASS p155-04-clone：取消类动作在最左：取消
+PASS p155-04-clone：主操作在取消右侧：复制
+PASS p155-04-clone：页面没有横向滚动
+PASS p155-04-clone：正文没有横向滚动：520/520
+PASS p155-04 clone：Esc 关闭最上层对话框：1→0
+PASS p155-05-generate：读到对话框
+截图 p155-05-generate.png｜struct-workbench.generate-frame 722×602 bio-dialog--wide｜页脚：取消 | 生成(primary)
+PASS p155-05-generate：有统一 size 类：bio-dialog--wide
+PASS p155-05-generate：标题栏有 ✕ 关闭按钮
+PASS p155-05-generate：页脚在窗口内可见
+PASS p155-05-generate：页脚有动作按钮：取消 | 生成(primary)
+PASS p155-05-generate：取消类动作在最左：取消
+PASS p155-05-generate：主操作在取消右侧：生成
+PASS p155-05-generate：页面没有横向滚动
+PASS p155-05-generate：正文没有横向滚动：720/720
+PASS generate：正文有内容（默认跨数/层高）
+PASS p155-05 generate：Esc 关闭最上层对话框：1→0
+PASS p155-06-group：读到对话框
+截图 p155-06-group.png｜struct.group.create 402×342 bio-dialog--compact｜页脚：取消 | 创建(primary)
+PASS p155-06-group：有统一 size 类：bio-dialog--compact
+PASS p155-06-group：标题栏有 ✕ 关闭按钮
+PASS p155-06-group：页脚在窗口内可见
+PASS p155-06-group：页脚有动作按钮：取消 | 创建(primary)
+PASS p155-06-group：取消类动作在最左：取消
+PASS p155-06-group：主操作在取消右侧：创建
+PASS p155-06-group：页面没有横向滚动
+PASS p155-06-group：正文没有横向滚动：400/400
+PASS p155-06 group：Esc 关闭最上层对话框：1→0
+PASS p155-07-group-batch：读到对话框
+截图 p155-07-group-batch.png｜struct.group.batch-assign 522×482 bio-dialog--standard｜页脚：取消 | workbench.group.batch-confirm(primary)
+PASS p155-07-group-batch：有统一 size 类：bio-dialog--standard
+PASS p155-07-group-batch：标题栏有 ✕ 关闭按钮
+PASS p155-07-group-batch：页脚在窗口内可见
+PASS p155-07-group-batch：页脚有动作按钮：取消 | workbench.group.batch-confirm(primary)
+PASS p155-07-group-batch：取消类动作在最左：取消
+PASS p155-07-group-batch：主操作在取消右侧：workbench.group.batch-confirm
+PASS p155-07-group-batch：页面没有横向滚动
+PASS p155-07-group-batch：正文没有横向滚动：520/520
+PASS p155-07 group-batch：Esc 关闭最上层对话框：1→0
+PASS p155-08-case：读到对话框
+截图 p155-08-case.png｜struct-workbench.case 722×722 bio-dialog--wide｜页脚：取消 | 应用[禁用] | 确定(primary)[禁用]
+PASS p155-08-case：有统一 size 类：bio-dialog--wide
+PASS p155-08-case：标题栏有 ✕ 关闭按钮
+PASS p155-08-case：页脚在窗口内可见
+PASS p155-08-case：页脚有动作按钮：取消 | 应用[禁用] | 确定(primary)[禁用]
+PASS p155-08-case：取消类动作在最左：取消
+PASS p155-08-case：主操作在取消右侧：应用|确定
+PASS p155-08-case：页面没有横向滚动
+PASS p155-08-case：正文没有横向滚动：720/720
+PASS p155-08 case：Esc 关闭最上层对话框：1→0
+PASS p155-09-combination：读到对话框
+截图 p155-09-combination.png｜struct-workbench.combination 722×522 bio-dialog--wide｜页脚：取消 | 应用[禁用] | 确定(primary)[禁用]
+PASS p155-09-combination：有统一 size 类：bio-dialog--wide
+PASS p155-09-combination：标题栏有 ✕ 关闭按钮
+PASS p155-09-combination：页脚在窗口内可见
+PASS p155-09-combination：页脚有动作按钮：取消 | 应用[禁用] | 确定(primary)[禁用]
+PASS p155-09-combination：取消类动作在最左：取消
+PASS p155-09-combination：主操作在取消右侧：应用|确定
+PASS p155-09-combination：页面没有横向滚动
+PASS p155-09-combination：正文没有横向滚动：720/720
+PASS p155-09 combination：Esc 关闭最上层对话框：1→0
+PASS p155-10-definitions-material：读到对话框
+截图 p155-10-definitions-material.png｜struct-workbench.definitions.material 722×802 bio-dialog--wide｜页脚：取消 | 应用 | 确定(primary)
+PASS p155-10-definitions-material：有统一 size 类：bio-dialog--wide
+PASS p155-10-definitions-material：标题栏有 ✕ 关闭按钮
+PASS p155-10-definitions-material：页脚在窗口内可见
+PASS p155-10-definitions-material：页脚有动作按钮：取消 | 应用 | 确定(primary)
+PASS p155-10-definitions-material：取消类动作在最左：取消
+PASS p155-10-definitions-material：主操作在取消右侧：应用|确定
+PASS p155-10-definitions-material：页面没有横向滚动
+PASS p155-10-definitions-material：正文没有横向滚动：720/720
+截图 p155-10b-definitions-material-narrow.png（窄屏 722×678）
+PASS p155-10b-definitions-material-narrow：窄屏宽度不超过 92vw：722
+PASS p155-10b-definitions-material-narrow：窄屏高度不超过 88vh：677.828125
+PASS p155-10 definitions-material：Esc 关闭最上层对话框：1→0
+PASS definitions：页脚有取消 / 应用 / 确定：取消|应用|确定
+PASS p155-11-definitions-section：读到对话框
+截图 p155-11-definitions-section.png｜struct-workbench.definitions.frame-section 902×822 bio-dialog--xwide｜页脚：取消 | 应用 | 确定(primary)
+PASS p155-11-definitions-section：有统一 size 类：bio-dialog--xwide
+PASS p155-11-definitions-section：标题栏有 ✕ 关闭按钮
+PASS p155-11-definitions-section：页脚在窗口内可见
+PASS p155-11-definitions-section：页脚有动作按钮：取消 | 应用 | 确定(primary)
+PASS p155-11-definitions-section：取消类动作在最左：取消
+PASS p155-11-definitions-section：主操作在取消右侧：应用|确定
+PASS p155-11-definitions-section：页面没有横向滚动
+PASS p155-11-definitions-section：正文没有横向滚动：900/900
+PASS p155-11 definitions-section：Esc 关闭最上层对话框：1→0
+PASS p155-12-mass-source：读到对话框
+截图 p155-12-mass-source.png｜struct-workbench.definitions.mass-source 902×662 bio-dialog--xwide｜页脚：取消 | 应用 | 确定(primary)
+PASS p155-12-mass-source：有统一 size 类：bio-dialog--xwide
+PASS p155-12-mass-source：标题栏有 ✕ 关闭按钮
+PASS p155-12-mass-source：页脚在窗口内可见
+PASS p155-12-mass-source：页脚有动作按钮：取消 | 应用 | 确定(primary)
+PASS p155-12-mass-source：取消类动作在最左：取消
+PASS p155-12-mass-source：主操作在取消右侧：应用|确定
+PASS p155-12-mass-source：页面没有横向滚动
+PASS p155-12-mass-source：正文没有横向滚动：900/900
+PASS p155-12 mass-source：Esc 关闭最上层对话框：1→0
+PASS p155-13-time-function：读到对话框
+截图 p155-13-time-function.png｜struct-workbench.definitions.time-function 902×662 bio-dialog--xwide｜页脚：取消 | 应用 | 确定(primary)
+PASS p155-13-time-function：有统一 size 类：bio-dialog--xwide
+PASS p155-13-time-function：标题栏有 ✕ 关闭按钮
+PASS p155-13-time-function：页脚在窗口内可见
+PASS p155-13-time-function：页脚有动作按钮：取消 | 应用 | 确定(primary)
+PASS p155-13-time-function：取消类动作在最左：取消
+PASS p155-13-time-function：主操作在取消右侧：应用|确定
+PASS p155-13-time-function：页面没有横向滚动
+PASS p155-13-time-function：正文没有横向滚动：900/900
+PASS p155-13 time-function：Esc 关闭最上层对话框：1→0
+PASS p155-14-load-editor：读到对话框
+截图 p155-14-load-editor.png｜struct-workbench.loads.apply.frame 722×562 bio-dialog--wide｜页脚：取消 | 应用[禁用] | 确定(primary)[禁用]
+PASS p155-14-load-editor：有统一 size 类：bio-dialog--wide
+PASS p155-14-load-editor：标题栏有 ✕ 关闭按钮
+PASS p155-14-load-editor：页脚在窗口内可见
+PASS p155-14-load-editor：页脚有动作按钮：取消 | 应用[禁用] | 确定(primary)[禁用]
+PASS p155-14-load-editor：取消类动作在最左：取消
+PASS p155-14-load-editor：主操作在取消右侧：应用|确定
+PASS p155-14-load-editor：页面没有横向滚动
+PASS p155-14-load-editor：正文没有横向滚动：720/720
+截图 p155-14b-load-editor-narrow.png（窄屏 722×562）
+PASS p155-14b-load-editor-narrow：窄屏宽度不超过 92vw：722
+PASS p155-14b-load-editor-narrow：窄屏高度不超过 88vh：562
+PASS p155-14 load-editor：Esc 关闭最上层对话框：1→0
+PASS load-editor：正文不被页脚盖住
+PASS load-editor：页脚完整可见
+load-editor 布局：正文可滚=false，页脚可见=true，与正文重叠=false
+PASS p155-15-rigid-link：读到对话框
+截图 p155-15-rigid-link.png｜struct-workbench.model.rigid-link 722×522 bio-dialog--wide｜页脚：取消 | 确定(primary)
+PASS p155-15-rigid-link：有统一 size 类：bio-dialog--wide
+PASS p155-15-rigid-link：标题栏有 ✕ 关闭按钮
+PASS p155-15-rigid-link：页脚在窗口内可见
+PASS p155-15-rigid-link：页脚有动作按钮：取消 | 确定(primary)
+PASS p155-15-rigid-link：取消类动作在最左：取消
+PASS p155-15-rigid-link：主操作在取消右侧：确定
+PASS p155-15-rigid-link：页面没有横向滚动
+PASS p155-15-rigid-link：正文没有横向滚动：720/720
+PASS p155-15 rigid-link：Esc 关闭最上层对话框：1→0
+PASS p155-16-dxf-export：读到对话框
+截图 p155-16-dxf-export.png｜struct-workbench.dxf-export 522×442 bio-dialog--standard｜页脚：取消 | 导出 DXF(primary)
+PASS p155-16-dxf-export：有统一 size 类：bio-dialog--standard
+PASS p155-16-dxf-export：标题栏有 ✕ 关闭按钮
+PASS p155-16-dxf-export：页脚在窗口内可见
+PASS p155-16-dxf-export：页脚有动作按钮：取消 | 导出 DXF(primary)
+PASS p155-16-dxf-export：取消类动作在最左：取消
+PASS p155-16-dxf-export：主操作在取消右侧：导出 DXF
+PASS p155-16-dxf-export：页面没有横向滚动
+PASS p155-16-dxf-export：正文没有横向滚动：520/520
+PASS p155-16 dxf-export：Esc 关闭最上层对话框：1→0
+PASS p155-17-dxf-import：读到对话框
+截图 p155-17-dxf-import.png｜struct-workbench.dxf-import 902×662 bio-dialog--xwide｜页脚：取消 | 预览 | 确认导入(primary)[禁用]
+PASS p155-17-dxf-import：有统一 size 类：bio-dialog--xwide
+PASS p155-17-dxf-import：标题栏有 ✕ 关闭按钮
+PASS p155-17-dxf-import：页脚在窗口内可见
+PASS p155-17-dxf-import：页脚有动作按钮：取消 | 预览 | 确认导入(primary)[禁用]
+PASS p155-17-dxf-import：取消类动作在最左：取消
+PASS p155-17-dxf-import：主操作在取消右侧：预览|确认导入
+PASS p155-17-dxf-import：页面没有横向滚动
+PASS p155-17-dxf-import：正文没有横向滚动：900/900
+PASS p155-17 dxf-import：Esc 关闭最上层对话框：1→0
+PASS p155-18-s2k-export：读到对话框
+截图 p155-18-s2k-export.png｜struct-workbench.s2k-export 522×442 bio-dialog--standard｜页脚：取消 | 导出 .s2k(primary)
+PASS p155-18-s2k-export：有统一 size 类：bio-dialog--standard
+PASS p155-18-s2k-export：标题栏有 ✕ 关闭按钮
+PASS p155-18-s2k-export：页脚在窗口内可见
+PASS p155-18-s2k-export：页脚有动作按钮：取消 | 导出 .s2k(primary)
+PASS p155-18-s2k-export：取消类动作在最左：取消
+PASS p155-18-s2k-export：主操作在取消右侧：导出 .s2k
+PASS p155-18-s2k-export：页面没有横向滚动
+PASS p155-18-s2k-export：正文没有横向滚动：520/520
+PASS p155-18 s2k-export：Esc 关闭最上层对话框：1→0
+PASS p155-19-s2k-import：读到对话框
+截图 p155-19-s2k-import.png｜struct-workbench.s2k-import 902×662 bio-dialog--xwide｜页脚：取消 | 预览 | 确认导入（替换当前模型）(primary)
+PASS p155-19-s2k-import：有统一 size 类：bio-dialog--xwide
+PASS p155-19-s2k-import：标题栏有 ✕ 关闭按钮
+PASS p155-19-s2k-import：页脚在窗口内可见
+PASS p155-19-s2k-import：页脚有动作按钮：取消 | 预览 | 确认导入（替换当前模型）(primary)
+PASS p155-19-s2k-import：取消类动作在最左：取消
+PASS p155-19-s2k-import：主操作在取消右侧：预览|确认导入（替换当前模型）
+PASS p155-19-s2k-import：页面没有横向滚动
+PASS p155-19-s2k-import：正文没有横向滚动：900/900
+PASS p155-19 s2k-import：Esc 关闭最上层对话框：1→0
+PASS solve：模态（aria-modal=true）：true
+PASS solve：wide 档：bio-dialog--wide
+截图 p155-20-solve-running.png｜modal=true｜求解器 待定 · 2 个工况 · 开始 11:25:06求解中…求解进行中，完成后自动解锁；要中途停止请点「取消求解」。
+PASS solve：求解中提供取消入口
+[diag] p155-20-solve-done：evaluate 时窗口已不在 {"dialogs":[],"layer":false,"toasts":[]}
+PASS p155-20 solve-done：Esc 关闭最上层对话框：0→0
+  状态胶囊第 1 次点击后窗口数：1
+PASS p155-20-solve-done：读到对话框
+截图 p155-20-solve-done.png｜struct.solve.log 722×562 bio-dialog--wide｜页脚：取消求解 | 复制日志 | 查看问题 | 查看结果(primary) | 关闭
+PASS p155-20 solve-done：Esc 关闭最上层对话框：1→0
+PASS solve：完成后可关闭
+PASS p155-21-unlock：读到对话框
+截图 p155-21-unlock.png｜struct.model.unlock-confirm 522×402 bio-dialog--standard｜页脚：取消 | 解锁并删除结果(danger)
+PASS p155-21-unlock：有统一 size 类：bio-dialog--standard
+PASS p155-21-unlock：标题栏有 ✕ 关闭按钮
+PASS p155-21-unlock：页脚在窗口内可见
+PASS p155-21-unlock：页脚有动作按钮：取消 | 解锁并删除结果(danger)
+PASS p155-21-unlock：取消类动作在最左：取消
+PASS p155-21-unlock：主操作在取消右侧：解锁并删除结果
+PASS p155-21-unlock：页面没有横向滚动
+PASS p155-21-unlock：正文没有横向滚动：520/520
+PASS unlock：主操作是 danger（不可逆删结果）：取消:false|解锁并删除结果:true
+PASS unlock：确认后关闭
+PASS unlock：解锁成功（状态栏不再显示已锁定）：锁定
+截图 p155-22-settings.png（设置抽屉）
+PASS 设置页：role=dialog / aria-modal
+PASS 设置页：右上关闭按钮
+PASS 设置页：≤ 92vw：1080
+设置页实测 1080×760；标题：设置 / 改动即时生效，无需保存
+插件管理：section「插件管理」，卡片标题 []
+PASS 插件管理：卡片不再重复 section 标题
+PASS p155-24-confirm-plugin-toggle：读到对话框
+截图 p155-24-confirm-plugin-toggle.png｜bio-ui.message.confirm 402×342 bio-dialog--compact｜页脚：保持不变 | 禁用并刷新(danger)
+PASS confirm：两个按钮（取消 / 确认）
+PASS confirm：主操作有语气（danger 或 primary）：[{"text":"保持不变","disabled":false,"primary":false,"danger":false},{"text":"禁用并刷新","disabled":false,"primary":false,"danger":true}]
+PASS confirm：Esc 视为取消并关闭
+「生成组合」走不到输入框（演示源缺 generateCombinations）：toast=["当前宿主没有提供组合生成入口（数据源缺 source.generateCombinations）：请宿主桥接工作台编排服务的 generateCombinations()。"]；改用 __bioMessages.prompt 打开真实对话框
+PASS prompt：应用暴露了统一消息对话框钩子
+PASS p155-25-prompt-combination-generator：读到对话框
+截图 p155-25-prompt-combination-generator.png｜bio-ui.message.prompt 402×342 bio-dialog--compact｜页脚：取消 | 确定(primary)
+PASS prompt：取消 / 确定
+PASS prompt：Esc 视为取消
+专业切换弹层没有可选行（当前只有一个专业）：改用 __bioMessages.alert 打开真实对话框
+PASS p155-26-alert-profile-switch：读到对话框
+截图 p155-26-alert-profile-switch.png｜bio-ui.message.alert 402×342 bio-dialog--compact｜页脚：确定(primary)
+PASS alert：只有一个「确定」
+PASS alert：Esc 关闭（等同确定）
+PASS 浏览器控制台 0 非预期 error
+PASS 页面无意外 4xx/5xx
+PASS DXF 内核缺失只产生 1 次已知 503（响应 + 控制台各 1，对话框已给出配置说明）：responses=1 console=1
+PASS 截图数量 ≥ 26（每个对话框 + 设置 + 三种消息框 + 窄屏）：29
+PASS 夹具：工况 ≥ 2（对话框不是空态）：2
+
+截图清单：
+  p155-01-transform.png
+  p155-02-array.png
+  p155-03-mirror.png
+  p155-04-clone.png
+  p155-05-generate.png
+  p155-06-group.png
+  p155-07-group-batch.png
+  p155-08-case.png
+  p155-09-combination.png
+  p155-10-definitions-material.png
+  p155-10b-definitions-material-narrow.png
+  p155-11-definitions-section.png
+  p155-12-mass-source.png
+  p155-13-time-function.png
+  p155-14-load-editor.png
+  p155-14b-load-editor-narrow.png
+  p155-15-rigid-link.png
+  p155-16-dxf-export.png
+  p155-17-dxf-import.png
+  p155-18-s2k-export.png
+  p155-19-s2k-import.png
+  p155-20-solve-running.png
+  p155-20-solve-done.png
+  p155-21-unlock.png
+  p155-22-settings.png
+  p155-23-plugin-manager.png
+  p155-24-confirm-plugin-toggle.png
+  p155-25-prompt-combination-generator.png
+  p155-26-alert-profile-switch.png
+
+合计：240/240 PASS
+
+FAILED:
+（无）

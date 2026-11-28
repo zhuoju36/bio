@@ -606,6 +606,13 @@ export const PRIMITIVES_STYLES = `
 
 /* ── StatusChip ─────────────────────────────────────────── */
 
+/* hidden 必须真的隐藏：下面的 display:inline-flex 会覆盖 UA 的
+   [hidden]{display:none}，导致空错误 chip 在对话框里留下一个红色空胶囊
+   （P155 实测 rigid-link / load-editor / case 三处）。 */
+.bio-ui-chip[hidden] {
+  display: none;
+}
+
 .bio-ui-chip {
   display: inline-flex;
   align-items: center;

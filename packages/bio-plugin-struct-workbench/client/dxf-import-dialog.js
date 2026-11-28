@@ -688,8 +688,7 @@ export function openDxfImportDialog(options = {}) {
     handle = api.openDialog({
       id: DXF_IMPORT_DIALOG_ID,
       title: t('workbench.dxf.title'),
-      width: 1080,
-      height: 640,
+      size: 'xwide',
       modal: false,
       onBeforeClose: () => !busy,
       onClose: () => finish({ imported: false, available: true }),
@@ -825,7 +824,11 @@ export function openDxfImportDialog(options = {}) {
   })
   actions.append(cancelButton, previewButton, confirmButton)
 
+  // P155：动作进平台页脚（sticky）；错误条从正文末尾提到**顶部**，
+  // 这样长表格滚到中间时"为什么不能导入"仍然看得见。
+  handle.footer.append(actions)
   content.append(
+    errorBox,
     fileRow,
     parameters,
     hint,
@@ -833,8 +836,6 @@ export function openDxfImportDialog(options = {}) {
     layersWrap,
     reportBox,
     status,
-    errorBox,
-    actions,
   )
 
   /* ── 状态读写 ───────────────────────────────────────────── */

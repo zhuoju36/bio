@@ -205,8 +205,9 @@ export function openCloneDialog(api, options = {}) {
     handle = api.openDialog({
       id: CLONE_DIALOG_ID,
       title: t('workbench.clone.title'),
-      width: 680,
-      height: 620,
+      description: t('workbench.clone.dialog-hint'),
+      size: 'standard',
+      height: 460,
       onClose: () => {
         settled = true
         if (previewTimer !== null) {
@@ -327,9 +328,12 @@ export function openCloneDialog(api, options = {}) {
   warningsLine.hidden = true
   const errorLine = kit.note('clone-error', '', 'error')
   errorLine.hidden = true
-  root.append(kit.note('clone-hint', t('workbench.clone.dialog-hint')))
   root.append(impact, warningsLine, errorLine)
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
+  // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
+  handle.focusInitial?.()
 
   /* ── footer ─────────────────────────────────────────────────── */
   const footer = doc.createElement('div')

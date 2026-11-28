@@ -1,4 +1,6 @@
 import type { ClientToolRegistry } from './client-tools.ts'
+import type { MessageDialogApi } from './message-dialogs.ts'
+import type { UiPrimitives } from './primitives.ts'
 import type {
   PanelDescriptor,
   RegionContribution,
@@ -30,6 +32,15 @@ import { t } from './i18n.ts'
 export interface ClientPluginApi {
   /** 外壳：注册面板、开关槽位、提示。 */
   readonly shell: Shell
+  /**
+   * 平台原语 + 统一消息对话框（P155）。
+   *
+   * 插件**不 import `bio-ui`**：宿主把原语（Button/Field/…）和
+   * `confirm/prompt/alert` 一起放在 facade 上（见 `examples/bio-demo-web/public/app.js`）。
+   * 消息对话框替代浏览器原生 `confirm/prompt/alert`：原生弹窗是浏览器 chrome，
+   * 跟随不了主题、按钮顺序随系统变、还会阻塞渲染线程。
+   */
+  readonly ui: UiPrimitives & MessageDialogApi
   /**
    * 注册一个面板，返回注销函数。
    *

@@ -297,8 +297,8 @@ export function openCombinationDialog(api, options = {}) {
       editingName === undefined
         ? t('workbench.combination.dialog.new-title')
         : t('workbench.combination.dialog.edit-title', { name: editingName }),
-    width: 620,
-    height: 420,
+    size: 'wide',
+    height: 520,
     onClose: () => {},
   })
   const doc = handle.body.ownerDocument ?? handle.root.ownerDocument
@@ -363,6 +363,10 @@ export function openCombinationDialog(api, options = {}) {
   const errorLine = kit.note('combination-error', '')
   root.append(errorLine)
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
+  // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
+  handle.focusInitial?.()
 
   const footerError = kit.element('span', 'combination-footer-error')
   const cancelButton = kit.button({

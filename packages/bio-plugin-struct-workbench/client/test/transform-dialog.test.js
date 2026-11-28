@@ -339,7 +339,9 @@ test('对话框：打开即预演（previewTransform 带 targets），并显示�
 
   const handle = openTransformDialog(api, { source, store })
   assert.equal(host.opened.length, 1)
-  assert.equal(host.opened[0].options.width, 720)
+  // P155：短表单改用 standard 档（520 宽）+ 460 高，避免大窗口小内容。
+  assert.equal(host.opened[0].options.size, 'standard')
+  assert.equal(host.opened[0].options.height, 460)
   await flush(0)
   assert.equal(calls.preview.length, 1)
   assert.deepEqual(calls.preview[0].targets, { memberIds: [3] })

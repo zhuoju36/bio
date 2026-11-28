@@ -57,7 +57,7 @@ function fixtures() {
 interface Harness {
   readonly container: TestElement
   readonly unmount: () => void
-  readonly dialogs: string[]
+  readonly dialogs: { message?: string }[]
   readonly toggles: { id: unknown; enabled: unknown; confirm: unknown }[]
   readonly findSwitch: (id: string) => TestElement | undefined
   readonly statusText: () => string
@@ -72,23 +72,17 @@ function render(
       | undefined
   } = {},
 ): Harness {
-  const { doc, ui } = createSettingsTestUi()
+  // P155：确认走分区上下文的统一消息对话框（ui.confirm），替身记录请求对象。
+  const { doc, ui, dialogs } = createSettingsTestUi()
   const globals = globalThis as unknown as {
     document: unknown
-    confirm: unknown
     location?: unknown
   }
   const originalDocument = globals.document
-  const originalConfirm = globals.confirm
   globals.document = doc
 
   let plugins = options.plugins ?? fixtures()
-  const dialogs: string[] = []
   const toggles: { id: unknown; enabled: unknown; confirm: unknown }[] = []
-  globals.confirm = (message: string): boolean => {
-    dialogs.push(message)
-    return true
-  }
   const originalFetch = globalThis.fetch
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
@@ -138,7 +132,6 @@ function render(
     unmount: () => {
       unmount()
       globals.document = originalDocument
-      globals.confirm = originalConfirm
       globalThis.fetch = originalFetch
     },
     dialogs,
@@ -192,7 +185,7 @@ test('禁用前确认框列出级联项；成功（reload:false）后重新拉�
     await waitFor(() => harness.toggles.length === 1, '发出 toggle')
     await waitFor(() => harness.dialogs.length === 1, '弹确认框')
 
-    const dialog = harness.dialogs[0] ?? ''
+    const dialog = harness.dialogs[0]?.message ?? ''
     assert.ok(dialog.includes('B 插件'), '确认框点名目标插件')
     assert.ok(dialog.includes('C 插件'), '确认框列出级联禁用的 C（从 requires 推导）')
     assert.ok(dialog.includes('级联'), '确认框说明"级联"而不是静默')
@@ -241,12 +234,11 @@ test('服务端 409：状态行原样显示 message，开关回写为原值（�
 })
 
 test('取消确认：不发 toggle 请求，开关回写', async () => {
-  const { doc, ui } = createSettingsTestUi()
-  const globals = globalThis as unknown as { document: unknown; confirm: unknown }
+  // P155：取消由 `ui.confirm` 回答 false 模拟；不再改 globalThis.confirm。
+  const { doc, ui } = createSettingsTestUi({ answer: false })
+  const globals = globalThis as unknown as { document: unknown }
   const originalDocument = globals.document
-  const originalConfirm = globals.confirm
   globals.document = doc
-  globals.confirm = () => false
   const originalFetch = globalThis.fetch
   let posts = 0
   globalThis.fetch = (async (input: string | URL | Request) => {
@@ -282,7 +274,6 @@ test('取消确认：不发 toggle 请求，开关回写', async () => {
   } finally {
     unmount()
     globals.document = originalDocument
-    globals.confirm = originalConfirm
     globalThis.fetch = originalFetch
   }
 })

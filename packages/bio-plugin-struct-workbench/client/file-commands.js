@@ -65,6 +65,7 @@ import { openS2kExportDialog, s2kExportSummaryOf } from './s2k-export-dialog.js'
 import { openDxfImportDialog } from './dxf-import-dialog.js'
 import { openS2kImportDialog } from './s2k-import-dialog.js'
 import { t } from './i18n.js'
+import { resolveConfirm } from './dialog-confirm.js'
 import { DOCUMENT_REPLACED_EVENT, guardModelEdit } from './model-lock.js'
 
 /* ─────────────────────────── 常量 ─────────────────────────── */
@@ -1237,14 +1238,10 @@ async function confirmSaveAsInDialog(api, { issues, note, confirmLabel }) {
     modal: false,
   })
   if (handle === undefined) {
-    const confirmFn = globalThis.confirm
-    if (typeof confirmFn === 'function') {
-      return confirmFn(`${note}\n\n${lines.join('\n')}`) === true
-    }
-    api?.notify?.(
-      t('workbench.file.no-facade'),
-      'error',
-    )
+    // P155：不再退回浏览器原生 confirm（浏览器 chrome、跟随不了主题、
+    // 还会阻塞渲染线程）。没有对话框能力就**不保存**并说明原因：
+    // 一个会把坏文档静默落盘的"保存"比拒绝更糟。
+    api?.notify?.(t('workbench.file.no-facade'), 'error')
     return false
   }
   if (handle.error !== undefined) {

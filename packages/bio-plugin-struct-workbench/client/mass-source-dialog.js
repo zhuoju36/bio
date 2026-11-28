@@ -38,7 +38,7 @@ import {
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const MASS_SOURCE_DIALOG_ID = 'struct-workbench.definitions.mass-source'
 
-const DIALOG_SIZE = { width: 960, height: 680 }
+const DIALOG_SIZE = { size: 'xwide' }
 
 /** 6 个分量的单位 / 键（顺序与 `NodalMassValues` 一致）。 */
 export const MASS_COMPONENT_KEYS = ['mX', 'mY', 'mZ', 'rX', 'rY', 'rZ']
@@ -364,16 +364,16 @@ export function openMassSourceDialog(api, options = {}) {
     onClose: () => {
       closed = true
     },
-    onNew: () => {
-      if (!confirmDiscard()) return
+    onNew: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = blankMassSourceDraft()
       dirty = false
       renderForm()
       renderList()
     },
-    onCopy: () => {
-      if (!confirmDiscard()) return
+    onCopy: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       const copy = massSourceDraftOf(draft)
       draft = { ...copy, name: copy.name === '' ? '' : `${copy.name} 副本` }
@@ -455,10 +455,17 @@ export function openMassSourceDialog(api, options = {}) {
     usageText,
   )
 
-  function confirmDiscard() {
+  async function confirmDiscard() {
     if (!dirty) return true
     if (frame.confirm === undefined) return true
-    return frame.confirm(t('workbench.mass-source.discard')) === true
+    return (
+      (await frame.confirm(t('workbench.mass-source.discard'), {
+        title: '未应用的修改',
+        detail: '继续会丢弃当前表单里的改动。',
+        confirmLabel: '丢弃修改',
+        tone: 'danger',
+      })) === true
+    )
   }
 
   function optionsOf() {
@@ -670,8 +677,11 @@ export function openMassSourceDialog(api, options = {}) {
         variant: 'ghost',
         onClick: () => {
           if (massSource?.id === currentId) return
-          if (!confirmDiscard()) return
-          selectMassSource(massSource?.id)
+          // P155：确认是异步消息对话框，回调改成 async。
+          void (async () => {
+            if (!(await confirmDiscard())) return
+            selectMassSource(massSource?.id)
+          })()
         },
       })
       row.element.value = String(massSource?.id ?? '')

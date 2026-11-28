@@ -27,6 +27,7 @@ import {
 } from './layout.ts'
 import type { ResizableSlotId, ShellLayout } from './layout.ts'
 import { closeAllDialogs, configureDialogs } from './dialog.ts'
+import { messageDialogApi } from './message-dialogs.ts'
 import { RegionRegistry } from './regions.ts'
 import { PLATFORM_RIBBON_TABS, createRibbon } from './ribbon.ts'
 import type { RibbonCommand, RibbonTabSpec } from './ribbon.ts'
@@ -240,6 +241,10 @@ const SETTINGS_CONTEXT: SettingsSectionContext = {
     FormRow,
     Toolbar,
     Spacer,
+    // P155：设置分区也用统一消息对话框（替代 settings-sections.js 里的原生 confirm）。
+    confirm: messageDialogApi.confirm,
+    prompt: messageDialogApi.prompt,
+    alert: messageDialogApi.alert,
     renderConfigForm,
   },
 }

@@ -243,8 +243,9 @@ export function openArrayDialog(api, options = {}) {
     handle = api.openDialog({
       id: ARRAY_DIALOG_ID,
       title: t('workbench.array.title'),
-      width: 680,
-      height: 640,
+      description: t('workbench.array.dialog-hint'),
+      size: 'wide',
+      height: 520,
       onClose: () => {
         settled = true
         if (previewTimer !== null) {
@@ -408,9 +409,13 @@ export function openArrayDialog(api, options = {}) {
   warningsLine.hidden = true
   const errorLine = kit.note('array-error', '', 'error')
   errorLine.hidden = true
-  root.append(kit.note('array-hint', t('workbench.array.dialog-hint')))
+  // P155：说明放窗口标题下（description），正文不再重复一遍；错误/影响预览留在正文。
   root.append(impact, warningsLine, errorLine)
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
+  // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
+  handle.focusInitial?.()
 
   /* ── footer ─────────────────────────────────────────────────── */
   const footer = doc.createElement('div')

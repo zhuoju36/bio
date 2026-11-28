@@ -423,8 +423,9 @@ test('施加荷载：线荷载默认字段就是线荷载那套（分量 / 坐�
 
   const record = host.last()
   assert.equal(record.options.title, '施加荷载')
-  assert.equal(record.options.width, 560)
-  assert.equal(record.options.height, 420)
+  // P155：施加荷载对话框改用 wide 档（720×600）；复杂表单要宽度放两列。
+  assert.equal(record.options.size, 'wide')
+  assert.equal(record.options.width, undefined)
   assert.equal(byClass(record.root, 'load-direction-row').hidden, false, '线荷载显示分量/坐标系')
   assert.equal(byClass(record.root, 'load-nodal-row').hidden, true, '线荷载不显示集中力的位置')
   assert.equal(byClass(record.root, 'load-value-unit').textContent, 'kN/m')
@@ -458,7 +459,9 @@ test('施加荷载：数值非法 → 红框 + 中文错误 + 提交禁用；改
   const apply = byClass(record.footer, 'load-apply')
   value.value = ''
   value.dispatch('input')
-  assert.match(byClass(record.root, 'load-error').textContent, /数值必须是有限数/)
+  // P155：字段错误只就地显示一次；汇总条不再重复同一条字段错误。
+  assert.match(record.root.textContent, /数值必须是有限数/)
+  assert.equal(byClass(record.root, 'load-error').textContent, '')
   assert.equal(apply.disabled, true)
   assert.match(value.className, /is-invalid/)
 

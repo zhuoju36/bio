@@ -24,6 +24,7 @@
  */
 import { registerCatalog, subscribeLocale, t } from '@zhuoju36/bio-i18n'
 
+
 // 应用级设置页自己的卡片标题（插件配置卡片用）。
 registerCatalog('demo-settings-sections', {
   'zh-CN': {
@@ -60,6 +61,13 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.plugins.cancelled': '已取消：插件保持不变。',
     'demo.settings.plugins.no-confirm':
       '浏览器不支持确认对话框；为避免误操作，本次没有变更。',
+    'demo.settings.plugins.confirm-enable-title': '启用插件',
+    'demo.settings.plugins.confirm-disable-title': '禁用插件',
+    'demo.settings.plugins.confirm-enable-label': '启用并刷新',
+    'demo.settings.plugins.confirm-disable-label': '禁用并刷新',
+    'demo.settings.plugins.confirm-cancel': '保持不变',
+    'demo.settings.plugins.confirm-cascade-detail':
+      '会按 requires 级联禁用依赖它的插件；整页刷新后当前项目会关闭，未保存的修改会丢失。',
     'demo.settings.plugins.failed': '操作失败：{message}',
     'demo.settings.plugins.network': '请求失败：{message}',
     'demo.settings.plugins.confirm-enable':
@@ -105,6 +113,13 @@ registerCatalog('demo-settings-sections', {
     'demo.settings.plugins.cancelled': 'Cancelled: plugins left unchanged.',
     'demo.settings.plugins.no-confirm':
       'This browser has no confirmation dialog; nothing was changed to avoid accidents.',
+    'demo.settings.plugins.confirm-enable-title': 'Enable plugin', // needs-review
+    'demo.settings.plugins.confirm-disable-title': 'Disable plugin', // needs-review
+    'demo.settings.plugins.confirm-enable-label': 'Enable and reload', // needs-review
+    'demo.settings.plugins.confirm-disable-label': 'Disable and reload', // needs-review
+    'demo.settings.plugins.confirm-cancel': 'Keep unchanged', // needs-review
+    'demo.settings.plugins.confirm-cascade-detail':
+      'Plugins that require it are disabled recursively; the reload closes the open project and unsaved changes are lost.', // needs-review
     'demo.settings.plugins.failed': 'Failed: {message}',
     'demo.settings.plugins.network': 'Request failed: {message}',
     'demo.settings.plugins.confirm-enable':
@@ -550,7 +565,9 @@ export function createPluginManagerSection() {
     render(container, context) {
       const { Button, Card, StatusChip, Switch } = context.ui
       const doc = container.ownerDocument ?? globalThis.document
-      const card = Card({ title: t('demo.settings.plugins.title') })
+      // 不再给 Card 加第二个「插件管理」标题：section 已经画了标题 + 说明，
+      // 卡片再写一遍就是同一层级重复两遍（P155 视觉复核）。
+      const card = Card({})
       container.append(card.element)
 
       const intro = doc.createElement('p')
@@ -766,14 +783,24 @@ export function createPluginManagerSection() {
               cascade: cascadeText,
             })
 
-        // 浏览器一定有 confirm；没有时**不做变更**（宁可不动，也不静默级联/刷新）。
-        const confirmFn = typeof globalThis.confirm === 'function' ? globalThis.confirm : null
-        if (confirmFn === null) {
-          setStatus(t('demo.settings.plugins.no-confirm'), 'error')
-          revert()
-          return
-        }
-        if (confirmFn(message) !== true) {
+        // P155：确认走统一消息对话框（深色主题、致命操作红色主操作），
+        // 不再用浏览器原生 confirm。
+        // 确认能力由设置分区上下文注入（bio-ui 统一消息对话框，P155）。
+        const confirmed = await context.ui.confirm({
+          title: nextEnabled
+            ? t('demo.settings.plugins.confirm-enable-title')
+            : t('demo.settings.plugins.confirm-disable-title'),
+          message,
+          ...(cascade.length === 0
+            ? {}
+            : { detail: t('demo.settings.plugins.confirm-cascade-detail') }),
+          confirmLabel: nextEnabled
+            ? t('demo.settings.plugins.confirm-enable-label')
+            : t('demo.settings.plugins.confirm-disable-label'),
+          cancelLabel: t('demo.settings.plugins.confirm-cancel'),
+          tone: nextEnabled ? 'default' : 'danger',
+        })
+        if (!confirmed) {
           setStatus(t('demo.settings.plugins.cancelled'), 'muted')
           revert()
           return

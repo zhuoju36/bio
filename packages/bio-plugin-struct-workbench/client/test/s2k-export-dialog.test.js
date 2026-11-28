@@ -84,9 +84,14 @@ function createHarness({ exportResult, locked = false } = {}) {
   const api = {
     openDialog(options) {
       openOptions.push(options)
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      root.append(body, footer)
       handle = {
-        body: doc.createElement('div'),
-        root: doc.createElement('div'),
+        body,
+        footer,
+        root,
         close() {
           options.onClose?.()
         },
@@ -143,7 +148,7 @@ test('对话框：默认单位 m、只读说明常驻、锁定提示默认隐藏
   const harness = createHarness()
   await flush(1)
   assert.equal(harness.openOptions[0].id, S2K_EXPORT_DIALOG_ID)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   assert.equal(byRole(body, 's2k-export-units')[0].value, 'm')
   assert.match(byRole(body, 's2k-export-excluded')[0].textContent, /只导荷面/)
   assert.match(byRole(body, 's2k-export-excluded')[0].textContent, /变截面/)
@@ -159,7 +164,7 @@ test('对话框：默认单位 m、只读说明常驻、锁定提示默认隐藏
 test('对话框：导出 m → 客户端收到 {units:m}，下载拿到 UTF-8 文本字节并播报成功', async () => {
   const harness = createHarness()
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byAction(body, 's2k-export-confirm')[0].dispatch('click')
   await flush()
 
@@ -185,7 +190,7 @@ test('对话框：导出 m → 客户端收到 {units:m}，下载拿到 UTF-8 �
 test('对话框：单位切到 mm 后按 mm 发请求（payload 原样）', async () => {
   const harness = createHarness()
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byRole(body, 's2k-export-units')[0].value = 'mm'
   byAction(body, 's2k-export-confirm')[0].dispatch('click')
   await flush()
@@ -205,7 +210,7 @@ test('对话框：服务端拒绝 → 显示原文 / issues / skipped 原因，�
     },
   })
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byAction(body, 's2k-export-confirm')[0].dispatch('click')
   await flush()
 
@@ -229,7 +234,7 @@ test('对话框：服务端拒绝 → 显示原文 / issues / skipped 原因，�
 test('对话框：锁定态不禁用导出（只读命令），并显示锁定说明', async () => {
   const harness = createHarness({ locked: true })
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   const confirm = byAction(body, 's2k-export-confirm')[0]
   // 原生 button 的 disabled 缺省是 false；替身不初始化这个属性，只断言"没被禁用"。
   assert.notEqual(confirm.disabled, true)
@@ -260,9 +265,14 @@ test('对话框：下载函数抛错时不把导出说成成功（不关窗、�
   let handle = null
   const api = {
     openDialog(options) {
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      root.append(body, footer)
       handle = {
-        body: doc.createElement('div'),
-        root: doc.createElement('div'),
+        body,
+        footer,
+        root,
         close() {
           options.onClose?.()
         },
@@ -285,10 +295,10 @@ test('对话框：下载函数抛错时不把导出说成成功（不关窗、�
     },
   })
   await flush(1)
-  byAction(handle.body, 's2k-export-confirm')[0].dispatch('click')
+  byAction(handle.root, 's2k-export-confirm')[0].dispatch('click')
   await flush()
   assert.match(byRole(handle.body, 's2k-export-error')[0].textContent, /下载失败/)
-  byAction(handle.body, 's2k-export-cancel')[0].dispatch('click')
+  byAction(handle.root, 's2k-export-cancel')[0].dispatch('click')
   const result = await done
   assert.equal(result.exported, false)
 })
@@ -298,7 +308,7 @@ test('对话框：成功响应缺少 text 时报可读错误，不下载', async
     exportResult: { ok: true, filename: 'x.s2k', text: '', bytes: 0, stats: {} },
   })
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byAction(body, 's2k-export-confirm')[0].dispatch('click')
   await flush()
   assert.match(byRole(body, 's2k-export-error')[0].textContent, /缺少 text/)
