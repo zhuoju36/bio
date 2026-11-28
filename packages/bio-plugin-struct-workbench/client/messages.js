@@ -128,6 +128,12 @@ export const workbenchMessages = {
     'workbench.lock.auto-unlocked': '文档已替换，模型锁已自动解除（锁只属于旧模型）。',
     'workbench.lock.blocked': '模型已锁定：解锁后才能{action}（点状态栏最左侧的「解锁」按钮）。',
     'workbench.lock.blocked-solving': '求解进行中，暂时不能{action}：等本次请求结束后再试。服务端无法中途取消。',
+    // P161：状态栏常驻「模型单位」项。它是**显示口径的说明**，不是可切换的设置；
+    // 单位符号（m / kN / kN·m）不翻译，中英只改前缀与说明。
+    'workbench.units.status': '单位：m · kN',
+    'workbench.units.status-title':
+      '模型内部按 SI 存储（长度 m、力 N、力矩 N·m）；界面按工程习惯显示长度 m、力 kN、力矩 kN·m。' +
+      '这是显示口径，不是可切换的设置。',
     'workbench.lock.action.edit': '修改模型',
     'workbench.lock.action.property-apply': '应用属性修改',
     'workbench.lock.action.table-edit': '编辑表格数据',
@@ -2937,6 +2943,10 @@ export const workbenchMessages = {
     'workbench.lock.auto-unlocked': 'The document was replaced, so the model lock was released automatically (a lock belongs to one model).', // needs-review
     'workbench.lock.blocked': 'Model is locked: unlock to {action} (click “Unlock” at the far left of the status bar).', // needs-review
     'workbench.lock.blocked-solving': 'Solving is in progress; cannot {action} until this request finishes. The server cannot cancel mid-run.', // needs-review
+    'workbench.units.status': 'Units: m · kN', // needs-review
+    'workbench.units.status-title':
+      'The model is stored in SI (length m, force N, moment N·m); the UI displays length in m, force in kN and moment in kN·m. ' +
+      'This is a display convention, not a switchable setting.', // needs-review
     'workbench.lock.action.edit': 'modify the model', // needs-review
     'workbench.lock.action.property-apply': 'apply property changes', // needs-review
     'workbench.lock.action.table-edit': 'edit table data', // needs-review

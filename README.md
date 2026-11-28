@@ -72,6 +72,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P161](docs/ui-mockups/real/p161-acceptance.mjs) | AI 助手入口 chip 去掉项目/工作区名（名字仍在上下文抽屉「工作区」行），选中数 / 单位 / 能力提示照旧；状态栏新增常驻「单位：m · kN」（稳定 id `struct-workbench.units`，tooltip 说明文档 SI + 界面工程单位口径，`text`/`title` 是函数随语言切换，求解 / 切工况 / 锁定解锁后仍恰好一条） | 16/16（`p161-acceptance.mjs`，端口 5223；AI chip 只余 `["m·kN"]`，中英切换、两张截图） |
 | [P160](docs/ui-mockups/real/p160-acceptance.mjs) | UI 文案统一：结果视图 `none` / 设置下拉一律「原始」，变形开关「显示原始」；删除三维视图左上角 `.bio-viewport-hud` 图例（模型色/支座/原始圆点/计数全部移除），三维坐标轴 gizmo 从右下移到左上（CSS 14/14，WebGL y=height−14−92）；两条 toast 通道延长并分级：画布 `.bio-vtoast` 3600+250ms、平台 `.bio-toast` 4200+240ms，info 绿 `--bio-ok` / warn 黄 `--bio-warn` / error 红 `--bio-error-text` | 56/56（`p160-acceptance.mjs`，端口 5222；gizmo top=14/left=14 @1034×659，视口/平台各三色在 2.5s 可见、4.5s 消失，3 张截图） |
 | [P159](docs/ui-mockups/real/p159-acceptance.mjs) | 底栏只保留**结果表 / 校验问题 / 消息**三个标签（默认结果表）；结果表只留每工况极值概览，移除构件表 / 荷载表、分量选择器与实体应力视图、结果视图→表格分量联动；历史/未知标签 id 回退结果表 | 34/34（`p159-acceptance.mjs`，端口 5221；恒载 0.933618 mm / 26.7496 kN·m / 990.488 kN，3 张截图） |
 | [P158](docs/ui-mockups/real/p158-acceptance.mjs) | 右栏结果面板只显示**唯一选中的单个构件 / 结点**：框架构件按局部 12 元组给 i/j 六分量（轴力受拉为正），面构件只给类型/分量数/最大绝对值摘要，结点按 `(id−1)*dofs` 给位移/反力；0/多选/混选只提示；模态/屈曲/时程/施工阶段明确不支持静力面板；旧极值/频率表/时程曲线/验算判据全部移除 | 38/38（`p158-acceptance.mjs`，端口 5219；构件 #5 N i=−379.016 kN / N j=−356.951 kN / Mz j=6.39761 kN·m，结点 #1 FZ 恒载 379.016 kN / 活载 62.1485 kN；四张面板截图） |
