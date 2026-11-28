@@ -59,16 +59,24 @@ import {
   memberLocalOffsets,
 } from './offsets-local.js'
 import { createPanel } from './panel.js'
+import { endpointAnchorsAt, loadTypeLabel } from './load-target.js'
 import { store as defaultStore } from './store.js'
 import { HEADING_STYLE, NOTE_STYLE, SUBHEADING_STYLE } from './styles.js'
 import {
+  formatNumber,
   millimetreText,
   parseDisplayNumber,
   toDisplayAngle,
   toDisplayDensity,
+  toDisplayForce,
   toDisplayLength,
+  toDisplayLineLoad,
   toDisplayModulus,
+  toDisplayMoment,
   toDisplayPoint,
+  toDisplayRotation,
+  toDisplaySurfaceLoad,
+  toDisplayTemperatureDelta,
 } from './units.js'
 import { h } from './vdom.js'
 // 端部释放的界面规则与模型树共用一份（见 releases.js）。属性面板的测试/调用方
@@ -248,30 +256,28 @@ function formatMemberReleases(member) {
   })
 }
 
-/**
- * 多选框架的**共同**释放：两端各自比较全部构件；不一致写"多个值"。
- *
- * 不把"多数构件"当成共同值：一次批量指定前，用户需要知道这 N 根现在
- * 到底是不是同一个状态。
- */
-function formatCommonReleases(members) {
-  const list = Array.isArray(members) ? members : []
-  const parts = []
-  for (const end of ['i', 'j']) {
-    const keys = new Set(
-      list.map((member) => formatReleaseEnd(memberReleaseDofs(member)[end])),
-    )
-    parts.push(`${end}: ${keys.size === 1 ? [...keys][0] : t('workbench.properties.segments.multi-different')}`)
+function intersectEntityRows(entities, multiValue) {
+  // 只有一个实体（其余已删除）时没有“交集”可言：不把单根的全部字段
+  // 冒充成多选结果，交回空表 + 上面的计数摘要。
+  if (entities.length < 2) return []
+  const maps = entities.map((entity) => new Map(entity.rows.map((item) => [item.label, item])))
+  const rows = []
+  for (const candidate of entities[0].rows) {
+    // 严格按字段名取交集：某个实体没有的属性直接不显示，不为它造值。
+    if (!maps.every((map) => map.has(candidate.label))) continue
+    const values = maps.map((map) => map.get(candidate.label).value)
+    const same = values.every((value) => value === values[0])
+    rows.push({ label: candidate.label, value: same ? values[0] : multiValue })
   }
-  return parts.join(' · ')
+  return rows
 }
 
 /**
- * 多选摘要：视口框选/Shift 追加后，属性面板不再假装只有一根。
+ * 多选摘要：表格上方只保留“选了多少”，属性表严格取交集。
  *
- * 显示"已选 N 个构件（M 个结点）" + **共同**的截面/材料（全部一致时才写，
- * 否则写"多个截面/材料"）。单根详情仍由点树/表得到——多根时把 N 根的全部
- * 字段摊平反而看不出重点。
+ * 为什么取交集而不是并集：多选时用户要回答的是“这些对象**共同**是什么”，
+ * 而不是把 N 根的全部字段摊平（那会让每根独有的行看起来像共同的）。
+ * 值相同给具体值，不同统一写「多种」；缺失的字段整行隐藏。
  *
  * @param {object} document
  * @param {{members: readonly number[], nodes: readonly number[]}} selectionSet
@@ -280,83 +286,31 @@ function formatCommonReleases(members) {
 function buildMultiSelectionProperties(document, selectionSet, view) {
   const memberIds = selectionSet.members
   const nodeIds = selectionSet.nodes
-  const members = memberIds.map((id) => findDocumentById(document, 'members', id)).filter(Boolean)
-
-  const rows = [
-    row(t('workbench.selected-members'), t('workbench.count-items', { count: memberIds.length })),
-    row(t('workbench.tree.nodes'), t('workbench.count-items', { count: nodeIds.length })),
-  ]
-
-  // 共同截面/材料：只在**全部构件都存在且引用一致**时给出具体名字。
-  const commonRef = (field) => {
-    // 有构件已不在文档里：谈不上"共同值"，也不该说"不一致"。
-    if (members.length !== memberIds.length || members.length === 0) return { state: 'unknown' }
-    const ids = new Set(members.map((member) => finiteNumber(member[field])))
-    if (ids.size !== 1) return { state: 'different' }
-    const value = [...ids][0]
-    return value === undefined ? { state: 'missing' } : { state: 'same', id: value }
-  }
-  const sectionRef = commonRef('sectionId')
-  if (sectionRef.state === 'missing') {
-    rows.push(row(t('workbench.common-section'), t('workbench.unspecified')))
-  } else if (sectionRef.state === 'same') {
-    const section = findMemberSectionDefinition(document, { kind: members[0]?.kind, sectionId: sectionRef.id })
-    rows.push(
-      row(
-        t('workbench.common-section'),
-        section === undefined
-          ? `#${String(sectionRef.id)}${t('workbench.not-in-document')}`
-          : `${String(section.name ?? t('workbench.unnamed-section'))} #${String(section.id)}`,
-      ),
-    )
-  } else if (sectionRef.state === 'different') {
-    rows.push(row(t('workbench.common-section'), t('workbench.inconsistent-sections')))
-  }
-  const materialRef = commonRef('materialId')
-  if (materialRef.state === 'missing') {
-    rows.push(row(t('workbench.common-material'), t('workbench.unspecified')))
-  } else if (materialRef.state === 'same') {
-    const material = findDocumentById(document, 'materials', materialRef.id)
-    rows.push(
-      row(
-        t('workbench.common-material'),
-        material === undefined
-          ? `#${String(materialRef.id)}${t('workbench.not-in-document')}`
-          : `${String(material.name ?? t('workbench.unnamed-material'))} #${String(material.id)}`,
-      ),
-    )
-  } else if (materialRef.state === 'different') {
-    rows.push(row(t('workbench.common-material'), t('workbench.inconsistent-materials')))
-  }
-
-  // 多选时的共同状态：全部选中构件都是 frame、且都仍在文档里，才谈得上
-  // "释放 / 细分段数"的公共值；混入板 / 墙 / 已删除构件时整块隐藏。
-  const allFrameMembers =
-    members.length === memberIds.length &&
-    members.length > 0 &&
-    members.every((member) => isFrameMemberKind(member.kind))
-
-  // 构件级细分段数：多选只显示公共值（不同 → "多个值"），不在多选状态下编辑。
-  // 这是本期的简化（报告里写明）：批量改段数要走脚本 / 后续的批量编辑入口。
-  if (allFrameMembers) {
-    const values = new Set(members.map((member) => effectiveSegments(member)))
-    rows.push(
-      row(
-        t('workbench.properties.segments'),
-        values.size === 1
-          ? t('workbench.properties.segments.unit', {
-              count: String([...values][0]),
-            })
-          : t('workbench.properties.segments.multi-different'),
-      ),
+  const entities = []
+  for (const memberId of memberIds) {
+    const id = finiteNumber(memberId)
+    if (id === undefined || findDocumentById(document, 'members', id) === undefined) continue
+    entities.push(
+      buildPropertiesCore({
+        ...view,
+        selection: { kind: 'member', id },
+        selectionSet: undefined,
+      }),
     )
   }
-
-  // 端部释放：只显示**全部选中构件共同**的状态（不同写"多个值"）。
-  if (allFrameMembers) {
-    rows.push(row(t('workbench.properties.releases'), formatCommonReleases(members)))
+  const { nodes } = derivedNodesOf(document)
+  for (const nodeId of nodeIds) {
+    const id = finiteNumber(nodeId)
+    if (id === undefined || findNode(nodes, id) === undefined) continue
+    entities.push(
+      buildPropertiesCore({
+        ...view,
+        selection: { kind: 'node', id },
+        selectionSet: undefined,
+      }),
+    )
   }
-
+  const rows = intersectEntityRows(entities, t('workbench.properties.multi-value'))
   const count = memberIds.length + nodeIds.length
   return {
     empty: false,
@@ -372,7 +326,14 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
       nodes: nodeIds.length,
     }),
     rows,
-    guidance: memberIds.length + nodeIds.length > 0,
+    guidance: count > 0,
+    multiSelection: true,
+    multiCounts: {
+      members: memberIds.length,
+      nodes: nodeIds.length,
+      found: entities.length,
+    },
+    ...(rows.length === 0 ? { multiEmpty: true } : {}),
   }
 }
 
@@ -1340,15 +1301,116 @@ export function buildMemberOrientation(view, member) {
   }
 }
 
-/** `dl` 行：值可能是很长的字符串，右对齐交给宿主样式。 */
-function renderRows(rows) {
+/**
+ * 属性表格：语义 `<table>`，表头「属性 / 值」。
+ *
+ * 为什么不用 `dl` / 一行一个 FormRow：属性面板现在按标签分页，用户读的是
+ * “这一页有哪些字段、每项值是多少”，表格的表头与列对齐正好表达这个语义；
+ * 读屏也能按行列读出“属性 = 值”。第二列用固定布局 + anywhere 换行，
+ * 长来源串不会把右栏撑出宽度。
+ */
+function renderPropertiesTable(rows, className) {
   return h(
-    'dl',
-    // 第二列用 minmax(0,1fr)：默认的 `1fr` 其 min-width 是 auto（min-content），
-    // 长串（来源串、局部轴三行）会把整张表撑出面板宽度，右边缘被裁掉。
-    { class: 'bio-kv', style: 'grid-template-columns:auto minmax(0,1fr)' },
-    ...rows.flatMap((item) => [h('dt', null, item.label), h('dd', null, item.value)]),
+    'table',
+    { class: className === undefined ? 'bio-properties-table' : `bio-properties-table ${className}` },
+    h(
+      'thead',
+      null,
+      h(
+        'tr',
+        null,
+        h('th', { scope: 'col' }, t('workbench.properties.table.field')),
+        h('th', { scope: 'col' }, t('workbench.properties.table.value')),
+      ),
+    ),
+    h(
+      'tbody',
+      null,
+      ...rows.map((item) =>
+        h(
+          'tr',
+          null,
+          h('th', { scope: 'row', class: 'bio-properties-table-key' }, item.label),
+          h('td', { class: 'bio-properties-table-value' }, String(item.value)),
+        ),
+      ),
+    ),
   )
+}
+
+/**
+ * 荷载标签的表格：一个样式一组（组标题跨两列），组内每条荷载一行。
+ *
+ * 荷载不是普通属性：多选时它按**并集**列出（每行带构件号），不能套用
+ * 几何 / 物理标签的交集规则。空态由调用方显示明确文案，不渲染空表。
+ */
+function renderLoadTable(loadTab) {
+  if (loadTab?.empty === true) {
+    return [
+      h('p', { class: 'bio-properties-message bio-properties-loads-empty' }, loadTab.message),
+      h('p', { class: 'bio-properties-hint' }, loadTab.hint),
+    ]
+  }
+  const bodyRows = []
+  for (const group of asArray(loadTab?.groups)) {
+    bodyRows.push(
+      h(
+        'tr',
+        { class: 'bio-properties-load-group-row', dataset: { role: 'load-group' } },
+        h('th', { scope: 'colgroup', colspan: '2' }, group.title),
+      ),
+    )
+    if (Array.isArray(group.cases) && group.cases.length > 0) {
+      bodyRows.push(
+        h(
+          'tr',
+          { class: 'bio-properties-load-cases-row' },
+          h(
+            'td',
+            { colspan: '2', class: 'bio-properties-hint' },
+            t('workbench.properties.loads.cases', { cases: group.cases.join('、') }),
+          ),
+        ),
+      )
+    }
+    for (const item of group.items) {
+      bodyRows.push(
+        h(
+          'tr',
+          null,
+          h('th', { scope: 'row', class: 'bio-properties-table-key' }, item.label),
+          h('td', { class: 'bio-properties-table-value' }, String(item.value)),
+        ),
+      )
+    }
+  }
+  const children = [
+    h(
+      'table',
+      { class: 'bio-properties-table bio-properties-loads-table' },
+      h(
+        'thead',
+        null,
+        h(
+          'tr',
+          null,
+          h('th', { scope: 'col' }, t('workbench.properties.table.field')),
+          h('th', { scope: 'col' }, t('workbench.properties.table.value')),
+        ),
+      ),
+      h('tbody', null, ...bodyRows),
+    ),
+  ]
+  if ((loadTab?.remaining ?? 0) > 0) {
+    children.push(
+      h(
+        'p',
+        { class: 'bio-properties-hint bio-properties-loads-more' },
+        t('workbench.properties.loads.more', { count: loadTab.remaining }),
+      ),
+    )
+  }
+  return children
 }
 
 export const SURFACE_BEHAVIOR_OPTIONS = ['shell', 'plate', 'membrane', 'none']
@@ -1877,7 +1939,468 @@ function notifyBlocked(view, action) {
   }
 }
 
-export function buildProperties(view) {
+/* ───────────────── 属性分类标签（几何 / 物理 / 荷载） ─────────────────
+ *
+ * 分类在**数据层**完成，渲染层只负责把当前标签的行画出来。理由：
+ *  - 同一份 `buildProperties` 结果同时供原语路径与旧 DOM 路径使用，分类只能
+ *    有一处，否则两个宿主的“化学属性在哪一页”会漂移；
+ *  - 测试可以直接断言“每一行恰好属于一个标签”，不需要把面板挂起来读样式。
+ *
+ * 行的分类按**字段语义**而不是选中类型：材料 E 在构件 / 材料 / 多选里都属物理。
+ * 唯一按选中类型区分的是“来源”这类行——截面的来源是物理性能的可追溯性，
+ * 分组属性只是分组身份，两者都叫“属性”但不能混为一谈。
+ */
+
+export const PROPERTY_TABS = Object.freeze(['geometry', 'physical', 'loads'])
+
+export const PROPERTY_TAB_LABEL_KEYS = Object.freeze({
+  geometry: 'workbench.properties.tab.geometry',
+  physical: 'workbench.properties.tab.physical',
+  loads: 'workbench.properties.tab.loads',
+})
+
+/** 荷载列表上限：右栏只有约 240px 高，超过一屏的明细没人会逐条读。 */
+export const PROPERTY_LOAD_LIMIT = 20
+
+/** 未知 / 缺省一律回几何：标签页永远有一个合法选中项。 */
+export function normalizePropertyTab(value) {
+  return PROPERTY_TABS.includes(value) ? value : 'geometry'
+}
+
+/** 标签显示名（调用时才翻译：切语言只重画，不重新 import）。 */
+export function propertyTabLabel(tab) {
+  const key = PROPERTY_TAB_LABEL_KEYS[normalizePropertyTab(tab)]
+  return t(key)
+}
+
+/**
+ * 物理标签的字段标签。
+ *
+ * 为什么按 label 分类而不是在 `row()` 上加参数：行的 label 已经是**用户看到的
+ * 同一份文案**，按它分类不会出现“数据层标了 tab、渲染层又按 label 过滤”
+ * 的两套真相。新增物理行时把 label 的 i18n key 加进这里即可；漏加会落到几何，
+ * 由分类测试兜底（每行必须恰好在一个标签里，且物理集合按预期）。
+ */
+const PHYSICAL_ROW_LABEL_KEYS = Object.freeze([
+  'workbench.material',
+  'workbench.elastic-modulus',
+  'workbench.density',
+  'workbench.poisson-ratio',
+  'workbench.thermal-expansion',
+  'workbench.section-source',
+  'workbench.material-source',
+  'workbench.source',
+  'workbench.properties.thickness',
+  'workbench.surfaceBehavior',
+  'workbench.properties.releases',
+  'workbench.properties.support.preset',
+  'workbench.properties.support.dofs',
+  'workbench.properties.support.spring-dofs',
+  'workbench.properties.support.springs',
+  'workbench.properties.support.settlement',
+  'workbench.properties.axes',
+  'workbench.rigid-link.dofs',
+  'workbench.rigid-link.source-of-mask',
+  'workbench.rigid-link.analysis-scope',
+  'workbench.rigid-link.limitation',
+  'workbench.common-material',
+])
+
+function physicalRowLabels() {
+  return new Set(PHYSICAL_ROW_LABEL_KEYS.map((key) => t(key)))
+}
+
+function isPhysicalRow(row) {
+  const label = String(row?.label ?? '')
+  if (physicalRowLabels().has(label)) return true
+  // 连接刚度的 6 行是动态标签（`平动 UX` / `转动 RX`），按前缀归类，
+  // 不去枚举 12 个中英文组合。
+  return (
+    label.startsWith(`${t('workbench.link.translation')} `) ||
+    label.startsWith(`${t('workbench.link.rotation')} `)
+  )
+}
+
+/* ─────────────────────────── 荷载标签的数据层 ─────────────────────────── */
+
+const NODAL_COMPONENT_SPECS = Object.freeze([
+  { key: 'fx', label: 'FX', format: toDisplayForce },
+  { key: 'fy', label: 'FY', format: toDisplayForce },
+  { key: 'fz', label: 'FZ', format: toDisplayForce },
+  { key: 'mx', label: 'MX', format: toDisplayMoment },
+  { key: 'my', label: 'MY', format: toDisplayMoment },
+  { key: 'mz', label: 'MZ', format: toDisplayMoment },
+])
+
+const DISPLACEMENT_COMPONENT_SPECS = Object.freeze([
+  { key: 'ux', label: 'UX', format: toDisplayLength },
+  { key: 'uy', label: 'UY', format: toDisplayLength },
+  { key: 'uz', label: 'UZ', format: toDisplayLength },
+  { key: 'rx', label: 'RX', format: toDisplayRotation },
+  { key: 'ry', label: 'RY', format: toDisplayRotation },
+  { key: 'rz', label: 'RZ', format: toDisplayRotation },
+])
+
+const LOAD_DIRECTION_LABEL_KEYS = Object.freeze({
+  'global-X': 'workbench.global-x',
+  'global-Y': 'workbench.global-y',
+  'global-Z': 'workbench.global-z',
+  'local-x': 'workbench.local-x',
+  'local-y': 'workbench.local-y',
+  'local-z': 'workbench.local-z',
+})
+
+function directionText(direction) {
+  const key = LOAD_DIRECTION_LABEL_KEYS[direction]
+  return key === undefined ? String(direction ?? '—') : t(key)
+}
+
+function formatComponents(components, specs) {
+  const parts = []
+  for (const spec of specs) {
+    const value = finiteNumber(components?.[spec.key])
+    // 0 分量不占行：文档要求“至少一个非零”，把所有 0 也列出来只会淹没真正的值。
+    if (value === undefined || value === 0) continue
+    parts.push(`${spec.label} ${spec.format(value)}`)
+  }
+  return parts.length === 0 ? '—' : parts.join(' · ')
+}
+
+/** 加载条目 → 一行可读数字；未知 kind 只报类型，不猜字段。 */
+function loadValueText(load) {
+  if (load === null || typeof load !== 'object') return t('workbench.unknown')
+  switch (load.kind) {
+    case 'nodal': {
+      return formatComponents(load.components, NODAL_COMPONENT_SPECS)
+    }
+    case 'line': {
+      const q2 = finiteNumber(load.q2)
+      const q = toDisplayLineLoad(load.q)
+      const magnitude =
+        q2 === undefined || q2 === finiteNumber(load.q) ? `q ${q}` : `q_i ${q} · q_j ${toDisplayLineLoad(q2)}`
+      return `${directionText(load.direction)} · ${magnitude}`
+    }
+    case 'surface':
+      return `${directionText(load.direction)} · q ${toDisplaySurfaceLoad(load.q)}`
+    case 'face-pressure':
+      return t('workbench.properties.loads.face-pressure', {
+        face: String(finiteNumber(load.face) ?? '—'),
+        q: toDisplaySurfaceLoad(load.q),
+      })
+    case 'temperature': {
+      const parts = [t('workbench.properties.loads.temperature', { value: toDisplayTemperatureDelta(load.dtUniform) })]
+      const gradient = finiteNumber(load.dtGradient)
+      if (gradient !== undefined && gradient !== 0) {
+        parts.push(t('workbench.properties.loads.temperature-gradient', {
+          value: toDisplayTemperatureDelta(gradient),
+        }))
+      }
+      const alpha = finiteNumber(load.alpha)
+      if (alpha !== undefined) {
+        parts.push(t('workbench.properties.loads.temperature-alpha', { value: formatNumber(alpha) }))
+      }
+      return parts.join(' · ')
+    }
+    case 'strain':
+      return t('workbench.properties.loads.strain', {
+        value: formatNumber(load.eps0),
+      })
+    case 'displacement':
+      return formatComponents(load.components, DISPLACEMENT_COMPONENT_SPECS)
+    default:
+      return t('workbench.tables.unknown-load-type', { kind: String(load.kind ?? '?') })
+  }
+}
+
+function endText(end) {
+  return end === 'j' ? t('workbench.loads.end-j') : t('workbench.loads.end-i')
+}
+
+function memberText(memberId) {
+  return t('workbench.properties.loads.member', { id: String(memberId) })
+}
+
+/** 荷载是否作用在这个目标上；返回 `{ memberId, end }` 作为行内的目标说明。 */
+function matchLoadTarget(load, target) {
+  if (load === null || typeof load !== 'object') return undefined
+  const memberId = finiteNumber(load.member)
+  if (memberId === undefined) return undefined
+  if (target.kind === 'member') {
+    return target.memberId === memberId ? { memberId, end: load.end } : undefined
+  }
+  if (target.kind === 'support') {
+    if (target.memberId !== memberId) return undefined
+    // 端部荷载只命中同一端的支座；沿杆长的分布荷载作用在整个构件上。
+    if (load.kind === 'nodal' || load.kind === 'displacement') {
+      return load.end === target.end ? { memberId, end: target.end } : undefined
+    }
+    return { memberId, end: undefined }
+  }
+  if (target.kind === 'node') {
+    // 结点目标只收锚在端点上的荷载；分布荷载没有“只作用于某结点”的文档表达。
+    if (load.kind !== 'nodal' && load.kind !== 'displacement') return undefined
+    const end = load.end === 'j' ? 'j' : load.end === 'i' ? 'i' : undefined
+    if (end === undefined) return undefined
+    const anchor = target.anchors.find(
+      (item) => item.memberId === memberId && item.end === end,
+    )
+    return anchor === undefined ? undefined : { memberId, end }
+  }
+  return undefined
+}
+
+function loadTargetsOf(view) {
+  const document = view?.document
+  if (document === null || document === undefined) return []
+  const selection = view?.selection
+  const selectionSet = view?.selectionSet
+  const multiMembers = Array.isArray(selectionSet?.members) ? selectionSet.members : []
+  const multiNodes = Array.isArray(selectionSet?.nodes) ? selectionSet.nodes : []
+  if (selection?.kind !== 'group' && multiMembers.length + multiNodes.length > 1) {
+    const targets = []
+    for (const memberId of multiMembers) {
+      const id = finiteNumber(memberId)
+      if (id !== undefined && findDocumentById(document, 'members', id) !== undefined) {
+        targets.push({ kind: 'member', memberId: id })
+      }
+    }
+    for (const nodeId of multiNodes) {
+      const target = nodeLoadTarget(document, finiteNumber(nodeId))
+      if (target !== undefined) targets.push(target)
+    }
+    return targets
+  }
+  if (selection === null || selection === undefined) return []
+  const id = finiteNumber(selection.id)
+  if (selection.kind === 'member') {
+    return id !== undefined && findDocumentById(document, 'members', id) !== undefined
+      ? [{ kind: 'member', memberId: id }]
+      : []
+  }
+  if (selection.kind === 'node') {
+    const target = nodeLoadTarget(document, id)
+    return target === undefined ? [] : [target]
+  }
+  if (selection.kind === 'support') {
+    const support = findDocumentById(document, 'supports', id)
+    const target = support?.target
+    const memberId = finiteNumber(target?.member)
+    if (memberId === undefined) return []
+    return [
+      {
+        kind: 'support',
+        supportId: id,
+        memberId,
+        end: target?.end === 'j' ? 'j' : 'i',
+      },
+    ]
+  }
+  // 截面 / 材料 / 分组 / 连接 / 刚性连接 / 其它：文档里没有“作用在它们身上”的荷载，
+  // 明确返回空，让渲染层显示空态而不是捏造几行。
+  return []
+}
+
+function nodeLoadTarget(document, nodeId) {
+  if (nodeId === undefined) return undefined
+  const node = findNode(derivedNodesOf(document).nodes, nodeId)
+  if (node === undefined) return undefined
+  const anchors = endpointAnchorsAt(document, node.point).map((anchor) => ({
+    memberId: anchor.member.id,
+    end: anchor.end,
+  }))
+  if (anchors.length === 0) return undefined
+  return { kind: 'node', nodeId: node.id, point: node.point, anchors }
+}
+
+/** 工况引用样式的两种历史形状：`loads[].pattern`（名字）与 `patterns[].patternId`。 */
+function caseRefMatchesPattern(ref, pattern) {
+  if (ref === null || typeof ref !== 'object') return false
+  const id = finiteNumber(ref.patternId)
+  if (id !== undefined) return id === finiteNumber(pattern?.id)
+  if (typeof ref.pattern === 'string') return ref.pattern === pattern?.name
+  const patternId = finiteNumber(ref.pattern)
+  return patternId !== undefined && patternId === finiteNumber(pattern?.id)
+}
+
+function caseNamesForPattern(document, pattern) {
+  const names = []
+  for (const loadCase of asArray(document?.loadCases)) {
+    const refs = [...asArray(loadCase?.loads), ...asArray(loadCase?.patterns)]
+    if (refs.some((ref) => caseRefMatchesPattern(ref, pattern))) {
+      if (typeof loadCase?.name === 'string' && loadCase.name.length > 0) names.push(loadCase.name)
+    }
+  }
+  return [...new Set(names)]
+}
+
+/** 顶层 `document.loads`（若宿主提供）按 pattern 名字/编号归组；当前文档模型用 patterns。 */
+function topLevelLoadGroups(document) {
+  const loads = Array.isArray(document?.loads) ? document.loads : []
+  if (loads.length === 0) return []
+  const byName = new Map()
+  for (const load of loads) {
+    const refs = []
+    for (const key of ['pattern', 'patternId', 'loadPattern']) {
+      if (load?.[key] !== undefined) refs.push(load[key])
+    }
+    if (Array.isArray(load?.loadPatterns)) refs.push(...load.loadPatterns)
+    let pattern
+    let name
+    for (const ref of refs) {
+      if (typeof ref === 'string') {
+        pattern = asArray(document.patterns).find((item) => item?.name === ref)
+        if (pattern !== undefined) {
+          name = pattern.name
+          break
+        }
+        if (name === undefined) name = ref
+      } else {
+        const refId = finiteNumber(ref)
+        if (refId === undefined) continue
+        pattern = asArray(document.patterns).find((item) => finiteNumber(item?.id) === refId)
+        if (pattern !== undefined) {
+          name = pattern.name
+          break
+        }
+      }
+    }
+    const key = name ?? t('workbench.properties.loads.default-pattern')
+    let group = byName.get(key)
+    if (group === undefined) {
+      group = { key: `document:${key}`, name: key, cases: [], loads: [] }
+      byName.set(key, group)
+    }
+    group.loads.push(load)
+    if (pattern !== undefined) group.cases = caseNamesForPattern(document, pattern)
+  }
+  return [...byName.values()]
+}
+
+function loadGroupsOf(document) {
+  const groups = []
+  for (const pattern of asArray(document?.patterns)) {
+    if (pattern === null || typeof pattern !== 'object') continue
+    const patternId = finiteNumber(pattern.id)
+    const name =
+      typeof pattern.name === 'string' && pattern.name.length > 0
+        ? pattern.name
+        : t('workbench.properties.loads.pattern-label', { id: String(patternId ?? '?') })
+    groups.push({
+      key: `pattern:${String(patternId ?? groups.length)}`,
+      patternId,
+      name,
+      cases: caseNamesForPattern(document, pattern),
+      loads: asArray(pattern.loads),
+    })
+  }
+  groups.push(...topLevelLoadGroups(document))
+  return groups
+}
+
+function emptyLoadTab() {
+  return {
+    empty: true,
+    message: t('workbench.properties.loads.empty'),
+    hint: t('workbench.properties.loads.hint'),
+    total: 0,
+    shown: 0,
+    remaining: 0,
+    groups: [],
+  }
+}
+
+/**
+ * 构造荷载标签。
+ *
+ * 目标规则（与「荷载」页的施加目标同一套文档锚定，见 ADR-0017 §七）：
+ *  - 构件：`load.member === 构件 id`，全部 7 种 kind；
+ *  - 结点：只收锚在该结点坐标的 **节点荷载 / 强制节点位移**（`member + end`），
+ *    分布荷载没有“只作用于结点”的文档表达；
+ *  - 支座：按 `support.target` 的构件 + 端部收端部荷载，沿杆长的分布荷载也计入
+ *    该构件（它确实作用在支座上）；
+ *  - 截面 / 材料 / 分组 / 连接：没有荷载目标，返回空态。
+ *
+ * 多选取并集；同一 `pattern + 下标` 的荷载只出现一次。上限 20 条，剩下只报数量。
+ */
+export function buildLoadTab(view) {
+  const document = view?.document
+  const targets = loadTargetsOf(view)
+  if (document === null || document === undefined || targets.length === 0) {
+    return emptyLoadTab()
+  }
+  const entries = []
+  const seen = new Set()
+  for (const group of loadGroupsOf(document)) {
+    for (let index = 0; index < group.loads.length; index += 1) {
+      const load = group.loads[index]
+      let matched
+      for (const target of targets) {
+        matched = matchLoadTarget(load, target)
+        if (matched !== undefined) break
+      }
+      if (matched === undefined) continue
+      const key = `${group.key}:${index}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      entries.push({ group, load, index, matched })
+    }
+  }
+  if (entries.length === 0) return emptyLoadTab()
+
+  const selection = view?.selection
+  // 多选、结点、支座必须写清荷载作用在哪一根构件上；单根构件不重复写自己。
+  const includeMember =
+    targets.length > 1 || selection?.kind === 'node' || selection?.kind === 'support'
+  const shownEntries = entries.slice(0, PROPERTY_LOAD_LIMIT)
+  const groups = []
+  for (const entry of shownEntries) {
+    let group = groups.find((item) => item.key === entry.group.key)
+    if (group === undefined) {
+      group = {
+        key: entry.group.key,
+        title: entry.group.name,
+        cases: entry.group.cases,
+        items: [],
+      }
+      groups.push(group)
+    }
+    const parts = [loadValueText(entry.load)]
+    if (includeMember) parts.push(memberText(entry.matched.memberId))
+    if (entry.matched.end === 'i' || entry.matched.end === 'j') {
+      parts.push(endText(entry.matched.end))
+    }
+    group.items.push({
+      key: `${entry.group.key}:${entry.index}`,
+      label: loadTypeLabel(entry.load.kind),
+      value: parts.join(' · '),
+    })
+  }
+  return {
+    empty: false,
+    message: '',
+    hint: '',
+    total: entries.length,
+    shown: shownEntries.length,
+    remaining: entries.length - shownEntries.length,
+    groups,
+  }
+}
+
+function attachPropertyTabs(properties, view) {
+  const rows = Array.isArray(properties?.rows) ? properties.rows : []
+  for (const item of rows) item.tab = isPhysicalRow(item) ? 'physical' : 'geometry'
+  return {
+    ...properties,
+    rows,
+    tabs: {
+      geometry: rows.filter((item) => item.tab === 'geometry'),
+      physical: rows.filter((item) => item.tab === 'physical'),
+      loads: buildLoadTab(view),
+    },
+  }
+}
+
+function buildPropertiesCore(view) {
   const document = view?.document
   if (document === null || document === undefined) {
     return {
@@ -2106,25 +2629,6 @@ export function buildProperties(view) {
       rows.push(row(t('workbench.properties.releases'), formatMemberReleases(member)))
     }
 
-    // 紧凑形态的高频项：类型必须第一眼可见（术语 P2 的验收点）；细分段数 /
-    // 面行为各有独立编辑区块，不再重复占一行。
-    const highLabels = [
-      t('workbench.kind'),
-      t('workbench.properties.solid.element'),
-      t('workbench.properties.solid.vertices'),
-      t('workbench.section'),
-      // 面构件的厚度是参与刚度的量，必须首屏可见（与截面 / 材料同级），
-      // 不能收进"更多属性"——那等于把面最常改的参数藏起来。
-      t('workbench.properties.thickness'),
-      t('workbench.material'),
-      'β',
-      t('workbench.offset'),
-    ]
-    const highRows = highLabels
-      .map((label) => rows.find((item) => item.label === label))
-      .filter((item) => item !== undefined)
-    const moreRows = rows.filter((item) => !highLabels.includes(item.label))
-
     // 三角面的几何只读块（P6.2）：显示角点坐标 + 说明"几何编辑归 P6.3"。
     // 四角面保持原有行为（没有额外的只读块）。
     const surfaceBehaviorEdit = buildSurfaceBehaviorEdit(view, member)
@@ -2166,8 +2670,6 @@ export function buildProperties(view) {
           ? t('workbench.solid-title', { id: String(member.id) })
           : t('workbench.member-title', { id: String(member.id) })) + memberName,
       rows,
-      highRows,
-      moreRows,
       guidance: true,
       // 只读数据也带上：对话框 / 测试要按同一口径读"当前值 / 选项 / 服务端原文"，
       // 但它们不参与渲染、也没有任何提交路径。
@@ -2225,17 +2727,6 @@ export function buildProperties(view) {
       message: '',
       title: t('workbench.node-title', { id: String(node.id) }),
       rows,
-      highRows: rows.filter((item) =>
-        [t('workbench.coordinates'), t('workbench.node-members'), t('workbench.node-supports')].includes(
-          item.label,
-        ),
-      ),
-      moreRows: rows.filter(
-        (item) =>
-          ![t('workbench.coordinates'), t('workbench.node-members'), t('workbench.node-supports')].includes(
-            item.label,
-          ),
-      ),
     }
   }
 
@@ -2547,6 +3038,17 @@ export function buildProperties(view) {
   }
 }
 
+/**
+ * 对外入口：在原始字段清单上补分类与荷载标签。
+ *
+ * 包一层而不是在每个 return 里手工拼 `tabs`：原字段清单的 20 多个返回分支
+ * 只要漏一处，某个选中类型就会缺标签；分类是**对整份 rows 的后处理**，
+ * 只写一次即可保证“每行恰好一个标签”。
+ */
+export function buildProperties(view) {
+  return attachPropertyTabs(buildPropertiesCore(view), view)
+}
+
 /** 派生警告行：红框正文原样显示（例如 `link-dangling-endpoint`）。 */
 const WARNING_STYLE =
   'margin:8px 0 0;padding:6px 8px;border:1px solid var(--bio-error);border-radius:4px;' +
@@ -2556,11 +3058,6 @@ const WARNING_STYLE =
 const EDIT_LINK_STYLE =
   'margin:10px 0 0;height:26px;padding:0 12px;border:1px solid var(--bio-accent-border);border-radius:3px;' +
   'background:var(--bio-sel);color:var(--bio-accent-text);font:12px ui-sans-serif,system-ui,sans-serif;cursor:pointer'
-
-/** "更多属性…" 展开后的提示：值可能来自很长的来源串，展开是用户明确动作。 */
-const MORE_STYLE =
-  'margin:8px 0 0;padding:4px 8px;border:1px dashed var(--bio-line);border-radius:5px;' +
-  'color:var(--bio-muted);font-size:12px;text-align:center;cursor:pointer'
 
 /** β / 偏心行内输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
 const ORIENTATION_INPUT_STYLE =
@@ -2720,6 +3217,109 @@ function ephemeralSlot(host, build, apply) {
 const PROPERTIES_STYLES_ID = 'bio-workbench.properties'
 const PROPERTIES_STYLES = `
 .bio-properties .bio-ui-slot { min-width: 0; }
+/* 顶部三分类标签：等宽三段，激活项用强调色底 + 下边框，未激活项保持可点。 */
+.bio-properties-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: var(--bio-space-1);
+  margin: var(--bio-space-1) 0 var(--bio-space-2);
+  border-bottom: 1px solid var(--bio-line);
+}
+.bio-properties-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-1);
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--bio-radius-sm) var(--bio-radius-sm) 0 0;
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+.bio-properties-tab:hover { color: var(--bio-text); background: var(--bio-hover); }
+.bio-properties-tab.is-active {
+  color: var(--bio-accent-text);
+  background: var(--bio-sel);
+  border-color: var(--bio-line);
+}
+.bio-properties-tab:focus-visible {
+  outline: 2px solid var(--bio-focus-ring);
+  outline-offset: -2px;
+}
+.bio-properties-tabpanel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-properties-tabpanel:focus-visible { outline: 2px solid var(--bio-focus-ring); outline-offset: 2px; }
+/* 属性表：语义表格，表头「属性 / 值」；固定布局让长来源串在右栏内换行。 */
+.bio-properties-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.bio-properties-table th,
+.bio-properties-table td {
+  padding: var(--bio-space-1) 0;
+  border-bottom: 1px solid var(--bio-line);
+  vertical-align: top;
+}
+.bio-properties-table thead th {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 400;
+  text-align: left;
+}
+.bio-properties-table thead th:last-child { padding-right: var(--bio-space-1); text-align: right; }
+.bio-properties-table-key {
+  width: 38%;
+  padding-right: var(--bio-space-2);
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 400;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.bio-properties-table-value {
+  padding-right: var(--bio-space-1);
+  color: var(--bio-text);
+  font-size: var(--bio-font-xs);
+  text-align: right;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+.bio-properties-load-group-row th {
+  padding-top: var(--bio-space-2);
+  color: var(--bio-text);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+  text-align: left;
+}
+.bio-properties-load-cases-row td {
+  padding-top: 0;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-align: left;
+}
+.bio-properties-load-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  min-width: 0;
+}
+.bio-properties-load-group-title {
+  margin: var(--bio-space-2) 0 0;
+  color: var(--bio-text);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+}
+.bio-properties-load-cases { margin-top: 0; }
 .bio-properties .bio-ui-section { gap: var(--bio-space-2); }
 .bio-properties .bio-ui-section-head { gap: 2px; }
 .bio-properties .bio-ui-section-title { font-size: var(--bio-font-md); }
@@ -2754,14 +3354,12 @@ const PROPERTIES_STYLES = `
   overflow-wrap: anywhere;
 }
 .bio-properties-message,
-.bio-properties-hint,
-.bio-properties-more-title {
+.bio-properties-hint {
   margin: 2px 0 0;
   color: var(--bio-text-dim);
   font-size: var(--bio-font-xs);
   line-height: 1.5;
 }
-.bio-properties-more-title { color: var(--bio-muted); margin-top: var(--bio-space-2); }
 .bio-properties-status {
   margin: 2px 0 0;
   color: var(--bio-text-dim);
@@ -2852,7 +3450,6 @@ const PROPERTIES_STYLES = `
   white-space: nowrap;
 }
 .bio-properties-axes-current { color: var(--bio-text-dim); font-size: var(--bio-font-xs); line-height: 1.4; }
-.bio-properties-more { width: 100%; }
 .bio-properties-edit-link { margin-top: var(--bio-space-1); }
 `
 
@@ -2873,14 +3470,6 @@ function ensurePropertiesStyles(view, doc) {
   }
 }
 
-/** 建一个带类名/可选 dataset 的元素。 */
-function spanLike(doc, tag, className, text) {
-  const element = doc.createElement(tag)
-  if (className !== '') element.className = className
-  if (text !== undefined) element.textContent = text
-  return element
-}
-
 /** 原语按钮 + 保留旧测试/自动化依赖的 `data-action`。 */
 function createActionButton(ui, doc, options) {
   const button = ui.Button(
@@ -2896,22 +3485,6 @@ function createActionButton(ui, doc, options) {
   )
   if (options.action !== undefined) button.element.dataset.action = options.action
   return button
-}
-
-/** 普通只读行：FormRow(label 左、值右)，缓存后只 update 文本。 */
-function buildValueRow(ui, doc) {
-  const value = spanLike(doc, 'span', 'bio-properties-value')
-  const formRow = ui.FormRow({ label: '', control: value }, { doc })
-  return {
-    element: formRow.element,
-    update(label, text) {
-      formRow.update({ label })
-      if (value.textContent !== text) value.textContent = text
-    },
-    destroy() {
-      formRow.destroy()
-    },
-  }
 }
 
 /** 面板头：Section（标题 + 选中实体标题/只读提示）。 */
@@ -3002,13 +3575,124 @@ export function gotoAssignTab(view) {
 
 /* ── 组合：原语版属性面板 ─────────────────────────────────── */
 
+function activePropertyTab(view) {
+  return normalizePropertyTab(view?.ui?.activeTab)
+}
+
+/**
+ * 键盘 / 点击切标签后，把焦点交给新的激活标签。
+ *
+ * 面板每次重绘都 `replaceChildren`，旧按钮节点被替换；不转移焦点的话，
+ * 第二次按方向键会落到 `<body>` 上，左右键就“只灵一次”。标志只在本次
+ * `setActiveTab` 的同步重绘期间为 true，选择变化触发的重绘不会抢焦点。
+ */
+let pendingPropertyTabFocus = false
+
+function setPropertyTab(view, tab) {
+  const next = normalizePropertyTab(tab)
+  if (next === activePropertyTab(view)) return
+  if (typeof view?.ui?.setActiveTab !== 'function') return
+  pendingPropertyTabFocus = true
+  try {
+    view.ui.setActiveTab(next)
+  } finally {
+    pendingPropertyTabFocus = false
+  }
+}
+
+/**
+ * 左右方向键在三个标签之间循环；Home / End 跳到首尾。
+ *
+ * 使用 roving tabindex（只有当前标签 tabindex=0），所以按 Tab 会离开标签条、
+ * 进入 tabpanel（面板内容 tabindex=0）。这与 ARIA Authoring Practices 的
+ * Tabs 模式一致，也避免三个按钮都占 Tab 键序列。
+ */
+function handlePropertyTabKey(view, event) {
+  const key = event?.key
+  if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return
+  event?.preventDefault?.()
+  const current = activePropertyTab(view)
+  const index = PROPERTY_TABS.indexOf(current)
+  const nextIndex =
+    key === 'Home'
+      ? 0
+      : key === 'End'
+        ? PROPERTY_TABS.length - 1
+        : (index + (key === 'ArrowRight' ? 1 : -1) + PROPERTY_TABS.length) % PROPERTY_TABS.length
+  setPropertyTab(view, PROPERTY_TABS[nextIndex])
+}
+
+function propertyTabId(tab) {
+  return `bio-properties-tab-${normalizePropertyTab(tab)}`
+}
+
+function propertyPanelId(tab) {
+  return `bio-properties-panel-${normalizePropertyTab(tab)}`
+}
+
+/** 顶部三标签条：两个渲染路径共用同一份语义与状态。 */
+function renderTabStrip(view) {
+  const active = activePropertyTab(view)
+  return h(
+    'div',
+    {
+      class: 'bio-properties-tabs',
+      role: 'tablist',
+      ariaLabel: t('workbench.properties.tabs-label'),
+    },
+    ...PROPERTY_TABS.map((tab) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: `bio-properties-tab${tab === active ? ' is-active' : ''}`,
+          id: propertyTabId(tab),
+          role: 'tab',
+          ariaSelected: tab === active ? 'true' : 'false',
+          ariaControls: propertyPanelId(tab),
+          tabIndex: tab === active ? 0 : -1,
+          dataset: { tab, action: 'properties-tab' },
+          onClick: () => setPropertyTab(view, tab),
+          onKeyDown: (event) => handlePropertyTabKey(view, event),
+          ref:
+            pendingPropertyTabFocus && tab === active
+              ? (element) => {
+                  // ref 触发时按钮还挂在临时树上、尚未 append 到面板 body；
+                  // 此刻 focus() 不生效。排到微任务，等 paint 的 replaceChildren
+                  // 完成后再把焦点交给新标签。
+                  if (typeof element.focus !== 'function') return
+                  const focus = () => element.focus()
+                  if (typeof queueMicrotask === 'function') queueMicrotask(focus)
+                  else focus()
+                }
+              : undefined,
+        },
+        propertyTabLabel(tab),
+      ),
+    ),
+  )
+}
+
+function renderTabPanel(active, children) {
+  return h(
+    'div',
+    {
+      class: 'bio-properties-tabpanel',
+      role: 'tabpanel',
+      id: propertyPanelId(active),
+      ariaLabelledby: propertyTabId(active),
+      tabIndex: 0,
+      dataset: { tab: active },
+    },
+    ...children,
+  )
+}
+
 function renderPropertiesWithPrimitives(view, ui, host) {
   host.beginPaint()
   const properties = buildProperties(view)
-  const highRows = properties.highRows
-  const expanded = view?.ui?.moreExpanded === true
-  const moreRows = properties.moreRows ?? []
-  const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
+  const active = activePropertyTab(view)
+  const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
   const headerDescription =
     properties.title === t('workbench.properties.title')
       ? t('workbench.properties.readonly-hint')
@@ -3020,6 +3704,7 @@ function renderPropertiesWithPrimitives(view, ui, host) {
       (doc) => buildHeaderSection(ui, doc),
       (entry) => entry.update(t('workbench.properties.title'), headerDescription),
     ),
+    renderTabStrip(view),
   ]
 
   // 只读引导：有可指定的对象时给出唯一的编辑入口（切到「指定」页）。
@@ -3057,6 +3742,8 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   }
 
   // 告警：Card + 错误状态（code 作为标题，原文逐字在描述里）。
+  // 告警不归属任何一个分类标签：它描述的是当前选中能不能算，藏进「物理」
+  // 会让默认的「几何」页看起来一切正常。
   for (const warning of Array.isArray(properties.warnings) ? properties.warnings : []) {
     const code = String(warning?.code ?? '')
     const message = String(warning?.message ?? '')
@@ -3070,165 +3757,124 @@ function renderPropertiesWithPrimitives(view, ui, host) {
     )
   }
 
-
-  for (const item of visibleRows) {
-    children.push(
-      cachedSlot(
-        host,
-        `row:${item.label}`,
-        (doc) => buildValueRow(ui, doc),
-        (entry) => entry.update(item.label, item.value),
-      ),
-    )
-  }
-
-  // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
-  for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
-    children.push(h('p', { class: 'bio-properties-hint' }, note))
-  }
-  // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
-  for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
-    const error = issue?.severity === 'error'
-    children.push(
-      h(
-        'p',
-        {
-          class: error
-            ? 'bio-properties-warning-text is-error'
-            : 'bio-properties-warning-text',
-          dataset: { code: String(issue?.code ?? '') },
-        },
-        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
-      ),
-    )
-  }
-  for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
-    children.push(h('p', { class: 'bio-properties-hint' }, note))
-  }
-  if (properties.surfaceGeometry !== undefined) {
-    children.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
-  }
-
-  if (properties.editRigidLink !== undefined) {
-    const rigidLink = properties.editRigidLink
-    children.push(
-      cachedSlot(
-        host,
-        'edit-rigid-link',
-        (doc) => {
-          const button = createActionButton(ui, doc, {
-            label: t('workbench.rigid-link.edit'),
-            action: 'edit-rigid-link',
-            className: 'bio-properties-edit-rigid-link',
-            onClick: () => {},
-          })
-          return {
-            element: button.element,
-            update(onClick) {
-              button.update({ onClick })
-            },
-            destroy() {
-              button.destroy()
-            },
-          }
-        },
-        (entry) => entry.update(() => requestRigidLinkEdit(view, rigidLink)),
-      ),
-    )
-  }
-
-  if (properties.groupActions !== undefined) {
-    const actions = properties.groupActions
-    children.push(
-      cachedSlot(
-        host,
-        `group-actions:${String(actions.group?.id ?? '')}`,
-        (doc) => {
-          const wrapper = doc.createElement('div')
-          wrapper.className = 'bio-properties-group-actions'
-          const colorButton = createActionButton(ui, doc, {
-            label: t('workbench.group.color-action'),
-            action: 'group-color',
-            className: 'bio-properties-group-color',
-            onClick: () => {},
-          })
-          const batchButton = createActionButton(ui, doc, {
-            label: t('workbench.group.batch-action'),
-            action: 'group-batch-assign',
-            className: 'bio-properties-group-batch',
-            onClick: () => {},
-          })
-          wrapper.append(colorButton.element, batchButton.element)
-          return {
-            element: wrapper,
-            update(onClick) {
-              colorButton.update({ onClick: onClick.color })
-              batchButton.update({ onClick: onClick.batch })
-            },
-            destroy() {
-              colorButton.destroy()
-              batchButton.destroy()
-            },
-          }
-        },
-        (entry) =>
-          entry.update({
-            color: () => requestGroupColor(view, actions.group),
-            batch: () => requestGroupBatchAssign(view, actions.group),
-          }),
-      ),
-    )
-  }
-
-  if (expanded && moreRows.length > 0) {
-    children.push(
-      h('p', { class: 'bio-properties-more-title' }, t('workbench.properties.more')),
-    )
-    for (const item of moreRows) {
-      children.push(
+  const panelChildren = []
+  if (active === 'geometry') {
+    if ((tabs.geometry ?? []).length > 0) {
+      panelChildren.push(renderPropertiesTable(tabs.geometry ?? []))
+    } else if (properties.multiEmpty === true) {
+      panelChildren.push(
+        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
+      )
+    }
+    // 三角面的角点坐标只读块：几何页。
+    if (properties.surfaceGeometry !== undefined) {
+      panelChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
+    }
+    // 分组动作（颜色 / 按组赋值）：属于“这个组是什么”的几何身份页。
+    if (properties.groupActions !== undefined) {
+      const actions = properties.groupActions
+      panelChildren.push(
         cachedSlot(
           host,
-          `row:${item.label}`,
-          (doc) => buildValueRow(ui, doc),
-          (entry) => entry.update(item.label, item.value),
+          `group-actions:${String(actions.group?.id ?? '')}`,
+          (doc) => {
+            const wrapper = doc.createElement('div')
+            wrapper.className = 'bio-properties-group-actions'
+            const colorButton = createActionButton(ui, doc, {
+              label: t('workbench.group.color-action'),
+              action: 'group-color',
+              className: 'bio-properties-group-color',
+              onClick: () => {},
+            })
+            const batchButton = createActionButton(ui, doc, {
+              label: t('workbench.group.batch-action'),
+              action: 'group-batch-assign',
+              className: 'bio-properties-group-batch',
+              onClick: () => {},
+            })
+            wrapper.append(colorButton.element, batchButton.element)
+            return {
+              element: wrapper,
+              update(onClick) {
+                colorButton.update({ onClick: onClick.color })
+                batchButton.update({ onClick: onClick.batch })
+              },
+              destroy() {
+                colorButton.destroy()
+                batchButton.destroy()
+              },
+            }
+          },
+          (entry) =>
+            entry.update({
+              color: () => requestGroupColor(view, actions.group),
+              batch: () => requestGroupBatchAssign(view, actions.group),
+            }),
         ),
       )
     }
+  } else if (active === 'physical') {
+    if ((tabs.physical ?? []).length > 0) {
+      panelChildren.push(renderPropertiesTable(tabs.physical ?? []))
+    } else if (properties.multiEmpty === true) {
+      panelChildren.push(
+        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
+      )
+    }
+    // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
+    for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
+      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+    }
+    // 体块诊断：`code · 人话名` + 服务端原文逐字；code 也可点击跳转到构件。
+    for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
+      const error = issue?.severity === 'error'
+      panelChildren.push(
+        h(
+          'p',
+          {
+            class: error
+              ? 'bio-properties-warning-text is-error'
+              : 'bio-properties-warning-text',
+            dataset: { code: String(issue?.code ?? '') },
+          },
+          `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+        ),
+      )
+    }
+    for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
+      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+    }
+    if (properties.editRigidLink !== undefined) {
+      const rigidLink = properties.editRigidLink
+      panelChildren.push(
+        cachedSlot(
+          host,
+          'edit-rigid-link',
+          (doc) => {
+            const button = createActionButton(ui, doc, {
+              label: t('workbench.rigid-link.edit'),
+              action: 'edit-rigid-link',
+              className: 'bio-properties-edit-rigid-link',
+              onClick: () => {},
+            })
+            return {
+              element: button.element,
+              update(onClick) {
+                button.update({ onClick })
+              },
+              destroy() {
+                button.destroy()
+              },
+            }
+          },
+          (entry) => entry.update(() => requestRigidLinkEdit(view, rigidLink)),
+        ),
+      )
+    }
+  } else {
+    panelChildren.push(...renderLoadTable(tabs.loads))
   }
-
-  if (highRows !== undefined && moreRows.length > 0) {
-    children.push(
-      cachedSlot(
-        host,
-        'more-toggle',
-        (doc) => {
-          const button = createActionButton(ui, doc, {
-            label: '',
-            action: 'toggle-more',
-            variant: 'ghost',
-            className: 'bio-properties-more',
-            onClick: () => {},
-          })
-          return {
-            element: button.element,
-            update(label, onClick) {
-              button.update({ label, onClick })
-            },
-            destroy() {
-              button.destroy()
-            },
-          }
-        },
-        (entry) =>
-          entry.update(
-            expanded
-              ? t('workbench.properties.collapse-more')
-              : t('workbench.properties.more-count', { count: moreRows.length }),
-            () => view?.ui?.toggleMore?.(),
-          ),
-      ),
-    )
-  }
+  children.push(renderTabPanel(active, panelChildren))
 
   return h(
     'section',
@@ -3243,9 +3889,9 @@ function renderPropertiesWithPrimitives(view, ui, host) {
 /**
  * 纯函数：视图状态 → 属性面板 vnode。
  *
- * 构件/节点默认只显示 **5 个高频项**，其余收进"更多属性…"（设计稿 01 的紧凑形态）；
- * 其它实体没有那么多字段，保持完整列表。展开与否是面板自己的界面状态（`view.ui`），
- * 不进 store、不触发别的面板重画。
+ * 顶部三个分类标签（几何 / 物理 / 荷载）取代了旧的“更多属性…”全局折叠：
+ * 每个标签展示自己那一类的**全部**行，不再有“默认 5 项 + 展开其余”的二段式。
+ * 当前标签是面板自己的界面状态（`view.ui.activeTab`），不进文档、不触发别的面板。
  */
 export function renderProperties(view) {
   // 宿主提供 `api.ui`（P1a 原语）时走原语渲染；旧宿主保持在下面的 vnode 分支。
@@ -3257,21 +3903,9 @@ export function renderProperties(view) {
   }
 
   const properties = buildProperties(view)
-  const highRows = properties.highRows
-  const expanded = view?.ui?.moreExpanded === true
-  const moreRows = properties.moreRows ?? []
-
-  // 紧凑形态只收"前 5 项"；展开把其余行插在下面，高频项始终在最上面。
-  const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
-
-  return h(
-    'section',
-    {
-      class: 'bio-properties',
-      // 旧宿主路径也注入 token 样式：状态色/无效边框改由 CSS 表达，
-      // 不再写内联样式。没有注入器的宿主降级为"无声色但有文案"。
-      ref: (slot) => ensurePropertiesStyles(view, slot.ownerDocument),
-    },
+  const active = activePropertyTab(view)
+  const tabs = properties.tabs ?? { geometry: properties.rows ?? [], physical: [], loads: buildLoadTab(view) }
+  const children = [
     h('h3', { style: HEADING_STYLE }, t('workbench.properties.title')),
     h(
       'p',
@@ -3280,21 +3914,7 @@ export function renderProperties(view) {
         ? t('workbench.properties.readonly-hint')
         : properties.title,
     ),
-    properties.message === ''
-      ? null
-      : h(
-          'p',
-          { style: properties.rows.length === 0 ? NOTE_STYLE : SUBHEADING_STYLE },
-          properties.message,
-        ),
-    ...(Array.isArray(properties.warnings) ? properties.warnings : []).map((warning) =>
-      h(
-        'p',
-        { class: 'bio-properties-warning', dataset: { code: warning.code }, style: WARNING_STYLE },
-        // 先写诊断码再写原文：用户能把界面上的警示与派生/内核的同一码对上。
-        `${warning.code}\n${warning.message}`,
-      ),
-    ),
+    renderTabStrip(view),
     // 只读引导：属性面板不再有输入框，唯一的编辑入口是「指定」页。
     properties.guidance === true
       ? h(
@@ -3310,45 +3930,44 @@ export function renderProperties(view) {
           t('workbench.properties.goto-assign'),
         )
       : null,
-    visibleRows.length === 0 ? null : renderRows(visibleRows),
-    ...(Array.isArray(properties.solidNotes) ? properties.solidNotes : []).map((note) =>
-      h('p', { class: 'bio-properties-hint' }, note),
-    ),
-    ...(Array.isArray(properties.solidIssues) ? properties.solidIssues : []).map((issue) =>
+    properties.message === ''
+      ? null
+      : h(
+          'p',
+          { style: properties.rows.length === 0 ? NOTE_STYLE : SUBHEADING_STYLE },
+          properties.message,
+        ),
+  ]
+
+  // 告警不归属分类标签：见原语路径同一段注释。
+  for (const warning of Array.isArray(properties.warnings) ? properties.warnings : []) {
+    children.push(
       h(
         'p',
-        {
-          class:
-            issue?.severity === 'error'
-              ? 'bio-properties-warning-text is-error'
-              : 'bio-properties-warning-text',
-          dataset: { code: String(issue?.code ?? '') },
-        },
-        `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
+        { class: 'bio-properties-warning', dataset: { code: warning.code }, style: WARNING_STYLE },
+        // 先写诊断码再写原文：用户能把界面上的警示与派生/内核的同一码对上。
+        `${warning.code}\n${warning.message}`,
       ),
-    ),
-    ...(Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []).map((note) =>
-      h('p', { class: 'bio-properties-hint' }, note),
-    ),
-    properties.surfaceGeometry === undefined
-      ? null
-      : renderSurfaceGeometryBlock(properties.surfaceGeometry),
-    properties.editRigidLink === undefined
-      ? null
-      : h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-rigid-link-edit',
-            dataset: { action: 'edit-rigid-link' },
-            style: EDIT_LINK_STYLE,
-            onClick: () => requestRigidLinkEdit(view, properties.editRigidLink),
-          },
-          t('workbench.rigid-link.edit'),
-        ),
-    properties.groupActions === undefined
-      ? null
-      : h(
+    )
+  }
+
+  const panelChildren = []
+  if (active === 'geometry') {
+    if ((tabs.geometry ?? []).length > 0) {
+      panelChildren.push(renderPropertiesTable(tabs.geometry ?? []))
+    } else if (properties.multiEmpty === true) {
+      panelChildren.push(
+        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
+      )
+    }
+    if (properties.surfaceGeometry !== undefined) {
+      panelChildren.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
+    }
+    if (properties.groupActions === undefined) {
+      // 分组没有动作时什么都不加。
+    } else {
+      panelChildren.push(
+        h(
           'button',
           {
             type: 'button',
@@ -3359,9 +3978,7 @@ export function renderProperties(view) {
           },
           t('workbench.group.color-action'),
         ),
-    properties.groupActions === undefined
-      ? null
-      : h(
+        h(
           'button',
           {
             type: 'button',
@@ -3372,37 +3989,80 @@ export function renderProperties(view) {
           },
           t('workbench.group.batch-action'),
         ),
-    expanded && moreRows.length > 0
-      ? h(
-          'div',
-          null,
-          h('p', { style: SUBHEADING_STYLE }, t('workbench.properties.more')),
-          renderRows(moreRows),
-        )
-      : null,
-    highRows === undefined || moreRows.length === 0
-      ? null
-      : h(
-          'div',
+      )
+    }
+  } else if (active === 'physical') {
+    if ((tabs.physical ?? []).length > 0) {
+      panelChildren.push(renderPropertiesTable(tabs.physical ?? []))
+    } else if (properties.multiEmpty === true) {
+      panelChildren.push(
+        h('p', { class: 'bio-properties-message bio-properties-multi-empty' }, t('workbench.properties.multi-empty')),
+      )
+    }
+    for (const note of Array.isArray(properties.solidNotes) ? properties.solidNotes : []) {
+      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+    }
+    for (const issue of Array.isArray(properties.solidIssues) ? properties.solidIssues : []) {
+      panelChildren.push(
+        h(
+          'p',
           {
-            class: 'bio-properties-more',
-            style: MORE_STYLE,
-            dataset: { action: 'toggle-more' },
-            onClick: () => view?.ui?.toggleMore?.(),
+            class:
+              issue?.severity === 'error'
+                ? 'bio-properties-warning-text is-error'
+                : 'bio-properties-warning-text',
+            dataset: { code: String(issue?.code ?? '') },
           },
-          expanded
-            ? t('workbench.properties.collapse-more')
-            : t('workbench.properties.more-count', { count: moreRows.length }),
+          `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
         ),
+      )
+    }
+    for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
+      panelChildren.push(h('p', { class: 'bio-properties-hint' }, note))
+    }
+    if (properties.editRigidLink !== undefined) {
+      panelChildren.push(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-rigid-link-edit',
+            dataset: { action: 'edit-rigid-link' },
+            style: EDIT_LINK_STYLE,
+            onClick: () => requestRigidLinkEdit(view, properties.editRigidLink),
+          },
+          t('workbench.rigid-link.edit'),
+        ),
+      )
+    }
+  } else {
+    panelChildren.push(...renderLoadTable(tabs.loads))
+  }
+  children.push(renderTabPanel(active, panelChildren))
+
+  return h(
+    'section',
+    {
+      class: 'bio-properties',
+      // 旧宿主路径也注入 token 样式：状态色/无效边框改由 CSS 表达，
+      // 不再写内联样式。没有注入器的宿主降级为"无声色但有文案"。
+      ref: (slot) => ensurePropertiesStyles(view, slot.ownerDocument),
+    },
+    ...children,
   )
 }
 
 /** 偏心局部值变化超过这个量（米）就算"按新的局部轴重新解释"（1 nm）。 */
 const ORIENTATION_RECORD_TOLERANCE = 1e-9
 
-/** 属性面板的界面状态："更多属性"是否展开 + 上次提交的局部偏心（会话内）。 */
+/** 属性面板的界面状态：当前分类标签 + 上次提交的局部偏心（会话内）。 */
 export function createPropertiesUi(repaint) {
-  let moreExpanded = false
+  /**
+   * 当前标签。刻意放在 `view.ui` 而不是 store：
+   *  - 切标签只重画属性面板，不该让模型树 / 视口跟着刷新；
+   *  - 它不是项目数据，不进文档、不持久化；只在面板生命周期内记住。
+   */
+  let activeTab = 'geometry'
   /**
    * memberId → 上次**成功提交**的局部偏心（米）。
    *
@@ -3418,13 +4078,16 @@ export function createPropertiesUi(repaint) {
   const primitives = createPrimitiveHost()
 
   return {
-    /** 面板自己的界面状态（展开）与 P2 原语句柄宿主。 */
+    /** 面板自己的界面状态（当前标签）与 P2 原语句柄宿主。 */
     primitives,
-    get moreExpanded() {
-      return moreExpanded
+    get activeTab() {
+      return activeTab
     },
-    toggleMore() {
-      moreExpanded = !moreExpanded
+    /** 切标签；非法值回几何。同一个标签不触发重画（避免无谓刷新）。 */
+    setActiveTab(tab) {
+      const next = normalizePropertyTab(tab)
+      if (next === activeTab) return
+      activeTab = next
       repaint()
     },
     rememberOrientation(memberId, local, documentGuid) {

@@ -194,6 +194,18 @@ export function toDisplaySurfaceLoad(newtonsPerSquareMetre) {
   return `${formatNumber(newtonsPerSquareMetre / 1000)} kN/m²`
 }
 
+/**
+ * 温差：K → °C（数值相同，只换符号）。
+ *
+ * 文档层存热力学温度差（K），界面按工程习惯写 °C。温差 1 K = 1 °C，
+ * 这里**没有** 273.15 偏移——把绝对温度换算公式套到温差上是常见错误。
+ * 单独一个函数，是为了让属性面板与计算书都从这里取，而不是各自拼 `°C`。
+ */
+export function toDisplayTemperatureDelta(kelvin) {
+  if (!isFiniteNumber(kelvin)) return '—'
+  return `${formatNumber(kelvin)} °C`
+}
+
 /* ─────────────────────── 反向：界面输入 → 文档 SI ─────────────────────── */
 
 /**
