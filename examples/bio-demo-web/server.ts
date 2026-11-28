@@ -121,8 +121,16 @@ import {
   SOLVE_WORKER_SOLVE_FAILED,
   SOLVE_WORKER_WASM_MISSING,
 } from './src/solve-worker-protocol.ts'
-import { SolveWorkerError, SolveWorkerRegistry } from './src/solve-worker-runner.ts'
-import type { SolveWorkerJob } from './src/solve-worker-runner.ts'
+import { SOLVE_SIDECAR_MISSING, SOLVE_SIDECAR_START_FAILED } from './src/solve-sidecar-protocol.ts'
+import {
+  SolveBackendError,
+  resolveSolveRuntime,
+  solveRuntimeLabel,
+  solveRuntimeProcessLabel,
+} from './src/solve-backend.ts'
+import type { SolveBackend, SolveBackendJob, SolveRuntime } from './src/solve-backend.ts'
+import { SolveWorkerRegistry } from './src/solve-worker-runner.ts'
+import { SolveSidecarBackend } from './src/solve-sidecar-runner.ts'
 import {
   isSolveInProgressError,
   solveInProgressBody,
@@ -559,22 +567,41 @@ let detachStructEvents: (() => void) | undefined
  */
 let documentSession = new DocumentSession()
 
+// ── 求解后端选择（P164 阶段 A）────────────────────────────────
+//
+// 环境变量显式选择：`SOLVE_RUNTIME=worker`（默认）或 `sidecar`（本地 Node 子进程）。
+// 非法值在启动时直接失败，而不是悄悄退回 worker。
+//
+// `server.ts` 只依赖 `SolveBackend` 接口：`/api/solve*`、取消端点、并发 409 与
+// 无泄漏断言都不知道底下是线程还是子进程。如果 sidecar 启动失败，请求返回
+// 可操作的 503，**不会**自动改跑 worker——部署方显式选了 sidecar，就应当看到
+// 真实的失败原因。
+let solveRuntime: SolveRuntime
+try {
+  solveRuntime = resolveSolveRuntime()
+} catch (error) {
+  console.error(`[bio-demo] ${error instanceof Error ? error.message : String(error)}`)
+  process.exit(1)
+}
+
 /**
- * 求解 worker 登记表（P9）：每请求一个线程，主线程只转发。
+ * 求解后端（每请求一个 worker 线程 / sidecar 子进程，主线程只转发）。
  *
- * - **并发判据**：`isRunning()` 即"有在途求解"——求解搬进 worker 后主线程的
+ * - **并发判据**：`isRunning()` 即"有在途求解"——求解搬出主线程后
  *   `structAnalysis.solving` 恒为 false，旧判据会让 409 永远触发不了；
- * - **取消**：`POST /api/solve/cancel { solveId }` 按 id 找到 worker 并 terminate；
+ * - **取消**：`POST /api/solve/cancel { solveId }` 按 id 找到后端并终止；
  * - **无泄漏**：请求结束（结果 / 错误 / 取消 / 超时 / 断开）都会从表里删掉，
  *   `activeCount` 归零是可断言的证据（测试直接读它）。
  */
-const solveWorkers = new SolveWorkerRegistry()
+const solveBackend: SolveBackend =
+  solveRuntime === 'sidecar' ? new SolveSidecarBackend() : new SolveWorkerRegistry()
+console.log(`[bio-demo] 求解运行时：${solveRuntimeLabel(solveRuntime)}`)
 
 /**
- * 当前 profile 装配的特化 id（worker 启动时逐项核对）。
+ * 当前 profile 装配的特化 id（求解后端启动时逐项核对）。
  *
- * 求解在 worker 里也走 `check()`，而特化注册表决定分组种类与"项目声明的特化
- * 是否已装配"。主线程装了、worker 没装 → 诊断不同、日志不同，就不是等价。
+ * 求解在后端里也走 `check()`，而特化注册表决定分组种类与"项目声明的特化
+ * 是否已装配"。主线程装了、后端没装 → 诊断不同、日志不同，就不是等价。
  * 拿不到注册表（没有工作台）时给空数组：求解路由在此之前已经 503 了。
  */
 function activeSpecializationIds(): readonly string[] {
@@ -1128,31 +1155,35 @@ function respondSolveInProgress(
 ): boolean {
   // 两个判据取"或"：
   //  - `structAnalysis.solving`：主线程路径（基准端点 / 工具）真的在跑；
-  //  - `solveWorkers.isRunning()`：P9 的 worker 求解在途（主线程本身空闲）。
+  //  - `solveBackend.isRunning()`：worker / sidecar 求解在途（主线程本身空闲）。
   // 状态码 / 错误体只在 `src/solve-in-progress.ts` 里写一份（单测与真机 harness 共用）。
-  const running = solveWorkers.isRunning() || host.ctx.structAnalysis.solving === true
+  const running = solveBackend.isRunning() || host.ctx.structAnalysis.solving === true
   return writeSolveInProgress(response, running, action)
 }
 
 /**
- * worker 求解失败的状态码映射。
+ * 求解后端失败的状态码映射。
  *
  * 与旧路径的区别只有"错误带稳定 code"：脚本据此区分
  * "这份文档算不了"（422）与"环境没装好"（503）/ "超时"（504）。
+ * sidecar 的 `sidecar-missing` / `sidecar-start-failed` 与缺 wasm 同属
+ * **环境没装好**（503），不会自动改跑 worker；崩溃 / 协议错误是 500。
  */
-function respondWorkerSolveError(
+function respondBackendSolveError(
   response: import('node:http').ServerResponse,
   error: unknown,
 ): void {
-  // 客户端已断开 / 响应已结束：写不出去，也没人接收；清理已经在 worker 登记表里做完了。
+  // 客户端已断开 / 响应已结束：写不出去，也没人接收；清理已经在后端登记表里做完了。
   if (response.writableEnded || response.destroyed) return
   if (isSolveInProgressError(error)) {
     json(response, 409, solveInProgressBody('求解'))
     return
   }
-  if (error instanceof SolveWorkerError) {
+  if (error instanceof SolveBackendError) {
     const status =
-      error.code === SOLVE_WORKER_WASM_MISSING
+      error.code === SOLVE_WORKER_WASM_MISSING ||
+      error.code === SOLVE_SIDECAR_MISSING ||
+      error.code === SOLVE_SIDECAR_START_FAILED
         ? 503
         : error.code === SOLVE_TIMEOUT
           ? 504
@@ -1165,7 +1196,7 @@ function respondWorkerSolveError(
     json(response, status, { error: { code: error.code, message: error.message } })
     return
   }
-  // 非 worker 错误（打开文档失败 / 会话归属 / 序列化…）：沿用 422 口径。
+  // 非后端错误（打开文档失败 / 会话归属 / 序列化…）：沿用 422 口径。
   respondSolveError(response, error, 422, '求解')
 }
 
@@ -1202,27 +1233,44 @@ function solveRequestOfPayload(payload: {
 }
 
 /**
- * 启动一个求解 worker。
+ * 启动一次后端求解。
  *
- * 输入是"主线程已解析好的文档"：worker 不再解析工作区 / 会话归属（那些只有
+ * 输入是"主线程已解析好的文档"：后端不再解析工作区 / 会话归属（那些只有
  * 主线程知道），只做 `open()` + `run()`。`specializationIds` 用于核对等价性。
+ *
+ * 就绪回调统一写一条服务端日志：运维与验收可以据此确认实际跑的是 worker 还是
+ * sidecar，并读到启动耗时（sidecar 的启动含 Node 进程创建，天然比线程慢）。
  */
-function startWorkerSolve(
+function startBackendSolve(
   prepared: PreparedSolveRequest,
   hooks: {
     readonly onLog?: (entry: SolveLogEntry) => void
+    readonly onReady?: (info: { readonly loadMs: number }) => void
   } = {},
-): SolveWorkerJob {
-  return solveWorkers.start(
+): SolveBackendJob {
+  return solveBackend.start(
     {
       document: prepared.document,
       workspaceId: prepared.workspaceId,
       ...(prepared.caseName === undefined ? {} : { caseName: prepared.caseName }),
-      // `femrsPath` 在启动时已确定；为空时 worker 会给出可操作消息（不静默）。
+      // `femrsPath` 在启动时已确定；为空时后端会给出可操作消息（不静默）。
       femrsModule: femrsPath ?? '',
       specializationIds: activeSpecializationIds(),
     },
-    hooks,
+    {
+      ...(hooks.onLog === undefined ? {} : { onLog: hooks.onLog }),
+      onReady: (info) => {
+        console.log(
+          `[bio-demo] 求解后端就绪：${solveRuntimeProcessLabel(solveRuntime)}，` +
+            `启动 ${Math.round(info.loadMs)} ms`,
+        )
+        try {
+          hooks.onReady?.(info)
+        } catch (error) {
+          console.warn('[bio-demo] 求解就绪回调失败（不影响求解）', error)
+        }
+      },
+    },
   )
 }
 
@@ -3676,7 +3724,7 @@ async function handleRequest(
         payload,
         ...(service === undefined ? {} : { service }),
         locked: documentSession.locked,
-        solving: solveWorkers.isRunning() || host.ctx.structAnalysis?.solving === true,
+        solving: solveBackend.isRunning() || host.ctx.structAnalysis?.solving === true,
         ...(wantsWrite
           ? {
               onWillReplace: (candidate: ProjectDocument, previous: ProjectDocument) => {
@@ -4507,7 +4555,7 @@ async function handleRequest(
         })
         return
       }
-      // 并发求解：先 409。判据是 worker 登记表（主线程求解已不再占用 pending）。
+      // 并发求解：先 409。判据是后端登记表（主线程求解已不再占用 pending）。
       if (respondSolveInProgress(response, '求解')) return
       const body = await readBody(request)
       let payload: {
@@ -4526,7 +4574,7 @@ async function handleRequest(
 
       let prepared: PreparedSolveRequest
       try {
-        // 求解链路的唯一入口：**文档**（P9 起文档在主线程解析，求解在 worker）。
+        // 求解链路的唯一入口：**文档**（P9 起文档在主线程解析，求解在后端）。
         // 请求体里的 `document` 走同一道版本门（v1 自动升级，响应带 migratedFrom）；
         // `mode` 不改变求解路径（永远严格打开），由 prepare 忽略并在 notes 里说明。
         prepared = prepareSolveRequest(
@@ -4540,20 +4588,22 @@ async function handleRequest(
         // 文档与结果缓存。这一步只做严格打开/检查，不求解。
         openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
       } catch (error) {
-        respondWorkerSolveError(response, error)
+        respondBackendSolveError(response, error)
         return
       }
 
-      const job = startWorkerSolve(prepared)
-      // 客户端断开（关闭页面 / 取消 fetch）→ 终止 worker：否则后台会继续为一份
+      const job = startBackendSolve(prepared)
+      // 客户端断开（关闭页面 / 取消 fetch）→ 终止后端：否则后台会继续为一份
       // 没人接收的结果占满 CPU，且在途登记会让后续请求一直 409。
       response.on('close', () => {
         if (response.writableEnded) return
-        void job.cancel('客户端在求解结束前断开了连接：已终止后台求解（worker）。')
+        void job.cancel(
+          `客户端在求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
+        )
       })
       try {
         const run = await job.promise
-        // 把 worker 的结果登记进主线程的工作台（按 inputHash 校验归属）。
+        // 把后端的结果登记进主线程的工作台（按 inputHash 校验归属）。
         host.ctx.structAnalysis.adoptRun(run)
         // P150：求解成功即落盘（服务端权威）。保存失败只 warning，不改变本次
         // 求解响应——结果仍在内存与响应里，只是重启后不能恢复。
@@ -4567,14 +4617,15 @@ async function handleRequest(
       } catch (error) {
         // 文档不自洽 / 求解器报错 → 422；缺内核 → 503；超时 → 504；取消 → 409。
         // 消息原样透给界面（可操作），脚本按 `error.code` 区分。
-        respondWorkerSolveError(response, error)
+        respondBackendSolveError(response, error)
       }
       return
     }
 
-    // ── 求解**取消**端点（P9）：按 solveId 终止在途 worker ────────────
+    // ── 求解**取消**端点（P9）：按 solveId 终止在途求解 ────────────
     //
-    // 取消 = 杀死线程（WASM 求解是同步的，没有协作式中断点，见 ADR-0034）。
+    // 取消 = 终止 worker 线程 / sidecar 子进程（WASM 求解是同步的，没有协作式
+    // 中断点，见 ADR-0034）。
     // 在途请求因此**没有部分结果**：流式端点写一行 `{type:'cancelled'}` 后结束，
     // 非流式请求以 409 + `solve-cancelled` 失败。
     //
@@ -4609,15 +4660,15 @@ async function handleRequest(
             code: 'invalid-request',
             message:
               '取消求解需要 {solveId}：它是流式响应首行 {type:"start", solveId} 给出的 id。' +
-              '没有 id 就无法确定要终止哪一个 worker。',
+              '没有 id 就无法确定要终止哪一个求解。',
             field: 'solveId',
           },
         })
         return
       }
-      const cancelled = await solveWorkers.cancel(
+      const cancelled = await solveBackend.cancel(
         payload.solveId,
-        '用户取消了本次求解：后台 worker 已终止。',
+        `用户取消了本次求解：后台${solveRuntimeProcessLabel(solveRuntime)}已终止。`,
       )
       if (!cancelled) {
         json(response, 404, {
@@ -4638,7 +4689,7 @@ async function handleRequest(
 
     // ── 求解**流式**端点（P93/P9）：NDJSON，首行 start，然后日志，最后结果 ──
     //
-    // 与 `/api/solve` 共用 `prepareSolveRequest` / 会话归属 / 能力守卫 / worker
+    // 与 `/api/solve` 共用 `prepareSolveRequest` / 会话归属 / 能力守卫 / 后端
     // 启动，只是把每条日志逐行写出去，并在首行给出 `solveId`（取消用）。
     //
     // 为什么是 NDJSON 而不是 SSE：SSE 是**平台事件**通道（`struct/events`），
@@ -4691,7 +4742,7 @@ async function handleRequest(
         'x-accel-buffering': 'no',
       })
       let connected = true
-      let job: SolveWorkerJob | undefined
+      let job: SolveBackendJob | undefined
       const writeLine = (line: unknown): void => {
         if (!connected || response.writableEnded) return
         response.write(`${JSON.stringify(line)}\n`)
@@ -4712,20 +4763,20 @@ async function handleRequest(
           },
         )
         openSolveDocument(host.ctx.structAnalysis, prepared, documentSession)
-        job = startWorkerSolve(prepared, {
+        job = startBackendSolve(prepared, {
           onLog: (entry) => {
             writeLine({ type: 'log', ...entry })
           },
         })
         // 首行 start → 冲掉缓冲的请求级日志 → 之后的日志按到达顺序写。
-        // 这三步在同一段同步代码里，worker 的日志事件不可能插进来。
+        // 这三步在同一段同步代码里，后端的日志事件不可能插进来。
         writeLine({ type: 'start', solveId: job.solveId })
         for (const entry of buffered) writeLine({ type: 'log', ...entry })
       } catch (error) {
         writeLine({
           type: 'error',
           error: {
-            ...(error instanceof SolveWorkerError ? { code: error.code } : {}),
+            ...(error instanceof SolveBackendError ? { code: error.code } : {}),
             message: error instanceof Error ? error.message : String(error),
           },
         })
@@ -4737,8 +4788,10 @@ async function handleRequest(
       const activeJob = job
       response.on('close', () => {
         connected = false
-        // 客户端断开 → 终止 worker（与取消同一条路径，只是没人接收那行 cancelled）。
-        void activeJob.cancel('客户端在求解结束前断开了连接：已终止后台求解（worker）。')
+        // 客户端断开 → 终止后端（与取消同一条路径，只是没人接收那行 cancelled）。
+        void activeJob.cancel(
+          `客户端在求解结束前断开了连接：已终止后台求解（${solveRuntimeProcessLabel(solveRuntime)}）。`,
+        )
       })
 
       try {
@@ -4752,14 +4805,14 @@ async function handleRequest(
         await resultPersistence.persistSolvedRun(host.ctx.structAnalysis, run)
         writeLine({ type: 'result', result: solveResponseOf(prepared, run) })
       } catch (error) {
-        if (error instanceof SolveWorkerError && error.code === SOLVE_CANCELLED) {
+        if (error instanceof SolveBackendError && error.code === SOLVE_CANCELLED) {
           // 取消是**用户意图**，不是失败：单独一行，客户端据此解除阻塞并显示"已取消"。
           writeLine({ type: 'cancelled' })
         } else {
           writeLine({
             type: 'error',
             error: {
-              ...(error instanceof SolveWorkerError
+              ...(error instanceof SolveBackendError
                 ? { code: error.code }
                 : isSolveInProgressError(error)
                   ? { code: 'solve-in-progress' }
