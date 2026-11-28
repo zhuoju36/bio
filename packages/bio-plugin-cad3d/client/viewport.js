@@ -87,6 +87,10 @@ export function createSolidViewportPanel(session, options = {}) {
       }
 
       renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 2))
+      // M7 剖切：逐材质 `clippingPlanes` 只有在这个开关打开时才生效。
+      // 用逐材质而不是 renderer.clippingPlanes：工作平面网格/剖切面示意等
+      // 辅助物不该被一起裁掉。
+      renderer.localClippingEnabled = true
       renderer.domElement.className = 'bio-cad3d-canvas'
       renderer.domElement.tabIndex = 0
       root.append(renderer.domElement)
@@ -136,6 +140,140 @@ export function createSolidViewportPanel(session, options = {}) {
       /** 最近一次实体会话/ B-rep 会话快照（选中高亮与显示模式要用两者）。 */
       let lastSolid = null
       let lastBrep = null
+
+      /* ── 显示分析（M7）：剖切裁剪 / 显示模式 ─────────────────── */
+
+      /** 当前剖切面（THREE.Plane）；为空 = 不裁切。 */
+      let clippingPlanes = []
+      /** 着色 / 线框 / 半透明；只作用于面材质（body、结果、面高亮）。 */
+      let displayMode = 'shaded'
+
+      /**
+       * 给一个材质挂当前剖切面。
+       *
+       * 体网格与 B-rep 结果都走这里；`needsUpdate` 只在平面**数量**变化时置位
+       * （0→1/1→0 会改变着色器里的 NUM_CLIPPING_PLANES，必须重编译）。
+       */
+      function attachClipping(material, force) {
+        if (material === null || material === undefined) return
+        material.clippingPlanes = clippingPlanes.length > 0 ? clippingPlanes : null
+        if (force === true) material.needsUpdate = true
+      }
+
+      /** 把剖切面重挂到所有已创建材质（body / 结果 / 面高亮）。 */
+      function applyClippingToMaterials(force) {
+        for (const entry of entries.values()) {
+          attachClipping(entry.material, force)
+          attachClipping(entry.edgeMaterial, force)
+        }
+        for (const entry of resultEntries.values()) {
+          attachClipping(entry.material, force)
+          attachClipping(entry.edgeMaterial, force)
+        }
+        if (faceHighlight !== null) attachClipping(faceHighlight.material, force)
+      }
+
+      /**
+       * 设置剖切面（纯描述 `{normal:[x,y,z], constant}`；空数组 = 关闭）。
+       *
+       * 返回当前状态供命令层/验收脚本读取；畸形平面直接忽略，不把渲染弄崩。
+       */
+      function setClippingPlanes(descriptors) {
+        const next = []
+        if (Array.isArray(descriptors)) {
+          for (const descriptor of descriptors) {
+            const normal = descriptor?.normal
+            const constant = descriptor?.constant
+            if (!Array.isArray(normal) || normal.length < 3) continue
+            if (!normal.every((component) => Number.isFinite(component))) continue
+            if (!Number.isFinite(constant)) continue
+            next.push(new THREE.Plane(new THREE.Vector3(normal[0], normal[1], normal[2]), constant))
+          }
+        }
+        const countChanged = next.length !== clippingPlanes.length
+        clippingPlanes = next
+        applyClippingToMaterials(countChanged)
+        scheduleRender()
+        return clippingInfo()
+      }
+
+      /** 剖切状态（验收脚本断言“体/结果材质真的挂了裁剪平面”）。 */
+      function clippingInfo() {
+        let materialCount = 0
+        const countMaterial = (material) => {
+          if (Array.isArray(material?.clippingPlanes) && material.clippingPlanes.length > 0) {
+            materialCount += 1
+          }
+        }
+        for (const entry of entries.values()) {
+          countMaterial(entry.material)
+          countMaterial(entry.edgeMaterial)
+        }
+        for (const entry of resultEntries.values()) {
+          countMaterial(entry.material)
+          countMaterial(entry.edgeMaterial)
+        }
+        if (faceHighlight !== null) countMaterial(faceHighlight.material)
+        return {
+          localClippingEnabled: renderer.localClippingEnabled === true,
+          planeCount: clippingPlanes.length,
+          materialCount,
+          planes: clippingPlanes.map((plane) => ({
+            normal: plane.normal.toArray(),
+            constant: plane.constant,
+          })),
+        }
+      }
+
+      /** B-rep 结果材质的显示模式（结果面可以在着色/线框/半透明间切）。 */
+      function applyResultAppearance() {
+        for (const entry of resultEntries.values()) {
+          const material = entry.material
+          if (material === null || material === undefined) continue
+          material.wireframe = displayMode === 'wireframe'
+          if (displayMode === 'ghost') {
+            material.transparent = true
+            material.opacity = Math.min(material.opacity ?? 0.94, 0.25)
+            material.depthWrite = false
+          } else {
+            material.transparent = true
+            material.opacity = 0.94
+            material.depthWrite = true
+          }
+          material.needsUpdate = true
+        }
+      }
+
+      /**
+       * 切换显示模式；未知值按着色。返回生效的模式。
+       *
+       * body 的透明度还要叠加“结果模式把源体退成参考”的逻辑，所以体材质由
+       * `applySelectionAppearance()` 统一算，结果材质由 `applyResultAppearance()`。
+       */
+      function setDisplayMode(mode) {
+        displayMode =
+          mode === 'wireframe' || mode === 'ghost' || mode === 'shaded' ? mode : 'shaded'
+        applySelectionAppearance()
+        applyResultAppearance()
+        scheduleRender()
+        return displayMode
+      }
+
+      /** 显示模式状态（验收脚本用）。 */
+      function displayInfo() {
+        let faceMaterialCount = 0
+        let wireframeCount = 0
+        let ghostedCount = 0
+        const collect = (material) => {
+          if (material === null || material === undefined) return
+          faceMaterialCount += 1
+          if (material.wireframe === true) wireframeCount += 1
+          if (material.transparent === true && (material.opacity ?? 1) <= 0.25) ghostedCount += 1
+        }
+        for (const entry of entries.values()) collect(entry.material)
+        for (const entry of resultEntries.values()) collect(entry.material)
+        return { mode: displayMode, faceMaterialCount, wireframeCount, ghostedCount }
+      }
 
       /**
        * 额外包围盒来源（几何对象覆盖层）。
@@ -203,6 +341,8 @@ export function createSolidViewportPanel(session, options = {}) {
           })
           object.add(new THREE.LineSegments(edgeGeometry, edgeMaterial))
         }
+        attachClipping(material, true)
+        attachClipping(edgeMaterial, true)
         return {
           object,
           meshObject,
@@ -286,6 +426,7 @@ export function createSolidViewportPanel(session, options = {}) {
         })
         const object = new THREE.Mesh(geometry, material)
         object.renderOrder = 3
+        attachClipping(material, true)
         bodiesGroup.add(object)
         faceHighlight = { object, geometry, material }
       }
@@ -302,9 +443,11 @@ export function createSolidViewportPanel(session, options = {}) {
           // 会把截面交线/结果轮廓盖住，只剩一团色块。
           entry.material.color.setHex(ghost ? entry.baseColor : isSelected ? SELECTED_COLOR : entry.baseColor)
           entry.material.emissive.setHex(!ghost && isSelected ? 0x3a2400 : 0x000000)
-          entry.material.transparent = ghost
-          entry.material.opacity = ghost ? (isSelected ? 0.2 : 0.1) : 1
-          entry.material.depthWrite = !ghost
+          const ghostDisplay = displayMode === 'ghost'
+          entry.material.transparent = ghost || ghostDisplay
+          entry.material.opacity = ghost ? (isSelected ? 0.2 : 0.1) : ghostDisplay ? 0.25 : 1
+          entry.material.depthWrite = !(ghost || ghostDisplay)
+          entry.material.wireframe = displayMode === 'wireframe'
           entry.material.needsUpdate = true
           if (entry.edgeMaterial !== null && entry.edgeMaterial !== undefined) {
             entry.edgeMaterial.color.setHex(isSelected ? SELECTED_COLOR : 0xcfe9ff)
@@ -378,6 +521,8 @@ export function createSolidViewportPanel(session, options = {}) {
           group.add(new THREE.LineSegments(edgeGeometry, edgeMaterial))
         }
         if (geometry === null && edgeGeometry === null) return null
+        attachClipping(material, true)
+        attachClipping(edgeMaterial, true)
         resultsGroup.add(group)
         return {
           object: group,
@@ -417,6 +562,7 @@ export function createSolidViewportPanel(session, options = {}) {
           }
         }
         resultsGroup.visible = lastBrep?.displayMode !== 'source'
+        applyResultAppearance()
       }
 
       /** 把会话快照同步成场景对象；只增删差异，不整场重建。 */
@@ -698,6 +844,11 @@ export function createSolidViewportPanel(session, options = {}) {
         projectBody,
         /** 当前画出来的 B-rep 结果 overlay 数量（验收断言"结果真画了"）。 */
         brepObjectCount: () => resultEntries.size,
+        // M7 显示分析：剖切裁剪与显示模式（状态在 index.js，视口只应用）。
+        setClippingPlanes,
+        clippingInfo,
+        setDisplayMode,
+        displayInfo,
         // 几何覆盖层需要的句柄（scene/camera/renderer/DOM/按需渲染）。
         // 只暴露已有对象，不改变视口的渲染/控制逻辑。
         scene,
