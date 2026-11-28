@@ -18,6 +18,8 @@ import {
   formatLength,
   formatVec3,
   groupObjects,
+  layerNameOf,
+  layerRows,
 } from './geo-model.js'
 
 /** 列表中每种对象的行图标（纯文本，不引图标库；颜色仍来自 token）。 */
@@ -179,13 +181,171 @@ export const GEO_PANEL_STYLES = `
   color: var(--bio-muted);
   font-size: var(--bio-font-xs);
 }
+/* ── 图层区（P171）：位于对象列表之前 ───────────────────────── */
+.bio-geo-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--bio-space-1) var(--bio-space-1) var(--bio-space-2);
+  border-bottom: 1px solid var(--bio-line);
+}
+.bio-geo-layers-head {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  padding: 0 var(--bio-space-1) var(--bio-space-1);
+}
+.bio-geo-layers-title {
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.bio-geo-layers-actions {
+  display: flex;
+  gap: var(--bio-space-1);
+  margin-left: auto;
+}
+.bio-geo-layer-row {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-1);
+  min-height: var(--bio-control-sm);
+  padding: 0 var(--bio-space-1);
+  border-radius: var(--bio-radius-sm);
+  color: var(--bio-text);
+  cursor: pointer;
+}
+.bio-geo-layer-row:hover {
+  background: var(--bio-hover);
+}
+.bio-geo-layer-row.is-selected {
+  background: var(--bio-hover);
+  box-shadow: inset 0 0 0 1px var(--bio-line);
+}
+.bio-geo-layer-row.is-current {
+  background: var(--bio-sel);
+  color: var(--bio-accent-text-strong);
+}
+.bio-geo-layer-row.is-current .bio-geo-layer-name {
+  font-weight: 600;
+}
+.bio-geo-layer-select {
+  display: flex;
+  align-items: center;
+  gap: var(--bio-space-2);
+  min-width: 0;
+  flex: 1 1 auto;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+.bio-geo-layer-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--bio-line);
+  border-radius: 2px;
+  background: var(--bio-layer-color, transparent);
+}
+.bio-geo-layer-swatch.is-theme {
+  background: var(--bio-panel);
+}
+.bio-geo-layer-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bio-geo-layer-count {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  font-variant-numeric: tabular-nums;
+}
+.bio-geo-layer-badge {
+  flex: none;
+  padding: 0 var(--bio-space-1);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-accent);
+  color: var(--bio-on-accent);
+  font-size: var(--bio-font-xs);
+}
+.bio-geo-layer-controls {
+  display: flex;
+  flex: none;
+  gap: 1px;
+}
+.bio-geo-icon-btn {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--bio-radius-sm);
+  background: transparent;
+  color: var(--bio-muted);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  line-height: 1;
+  cursor: pointer;
+}
+.bio-geo-icon-btn:hover {
+  background: var(--bio-hover);
+  color: var(--bio-text);
+}
+.bio-geo-icon-btn[aria-pressed="true"] {
+  color: var(--bio-accent);
+}
+.bio-geo-icon-btn[disabled] {
+  opacity: 0.45;
+  cursor: default;
+}
+.bio-geo-icon-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--bio-focus-ring);
+}
+.bio-geo-layer-add,
+.bio-geo-layer-assign {
+  height: 22px;
+  padding: 0 var(--bio-space-2);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  font: inherit;
+  font-size: var(--bio-font-xs);
+  cursor: pointer;
+}
+.bio-geo-layer-add:hover,
+.bio-geo-layer-assign:hover {
+  background: var(--bio-hover);
+}
+.bio-geo-layer-add[disabled],
+.bio-geo-layer-assign[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+.bio-geo-row-layer {
+  flex: none;
+  max-width: 34%;
+  overflow: hidden;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 `
 
 function setText(element, text) {
   element.textContent = text
 }
 
-function makeRow(doc, definition) {
+function makeRow(doc, document, definition) {
   const row = doc.createElement('button')
   row.type = 'button'
   row.className = 'bio-geo-row'
@@ -212,6 +372,16 @@ function makeRow(doc, definition) {
   setText(kind, kindLabel)
 
   row.append(icon, label, kind)
+
+  // 图层归属：列表行直接显示层名，用户不用点进属性才知道对象在哪一层。
+  const layerName = layerNameOf(document, definition)
+  if (layerName !== '') {
+    row.setAttribute('data-geo-layer-name', layerName)
+    const layer = doc.createElement('span')
+    layer.className = 'bio-geo-row-layer'
+    setText(layer, layerName)
+    row.append(layer)
+  }
 
   const style = definition.style !== null && typeof definition.style === 'object' ? definition.style : {}
   if (typeof style.name === 'string' && style.name.trim() !== '') {
@@ -242,7 +412,9 @@ function appendProps(doc, root, summary) {
   add('ID', summary.id)
   add('类型', summary.kindLabel)
   add('名称', summary.name === '' ? '—' : summary.name)
+  add('图层', summary.layerName === '' ? '—' : summary.layerName)
   add('可见', summary.visible ? '是' : '否')
+  add('锁定', summary.locked ? '是' : '否')
 
   if (summary.kind === 'point') {
     add('坐标', summary.position === undefined ? '—' : `(${formatVec3(summary.position)}) m`)
@@ -305,9 +477,50 @@ function appendPropsHint(doc, root) {
 /**
  * 造右栏几何对象面板。
  *
+ * P171 起面板顶部是**图层区**（行是 `[data-geo-layer][data-geo-layer-id]`，
+ * 眼睛/锁/当前/改名/改色/删除都是带 `data-layer-*` 的按钮），下方仍是按
+ * 点/曲线/面分组的对象列表。验收脚本按这些稳定属性定位，不依赖文案。
+ *
+ * 面板不自己 fetch：图层写操作走同一个 `session`，失败原文交给 `notify`；
+ * 对话框型动作（新建/重命名/改色/移到图层）由 `index.js` 注入，测试可以不挂 DOM。
+ *
  * @param {object} session `createGeoSession` 返回值
+ * @param {{
+ *   notify?: (message:string, kind?:string)=>void,
+ *   actions?: {
+ *     newLayer?: () => object,
+ *     renameLayer?: (layerId:string) => object,
+ *     colorLayer?: (layerId:string) => object,
+ *     assignSelected?: () => object,
+ *   },
+ * }} [options]
  */
-export function createGeoObjectsPanel(session) {
+export function createGeoObjectsPanel(session, options = {}) {
+  const actions = options.actions !== null && typeof options.actions === 'object' ? options.actions : {}
+  const notify = typeof options.notify === 'function' ? options.notify : () => {}
+
+  /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
+  function runAction(name, ...args) {
+    const action = actions[name]
+    if (typeof action !== 'function') {
+      notify('当前宿主没有图层对话框能力。', 'error')
+      return
+    }
+    try {
+      const result = action(...args)
+      if (result !== null && typeof result === 'object' && result.ok === false) {
+        notify(
+          typeof result.message === 'string' && result.message !== ''
+            ? result.message
+            : '图层操作失败。',
+          'error',
+        )
+      }
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error), 'error')
+    }
+  }
+
   return {
     id: GEO_OBJECTS_PANEL_ID,
     title: '几何对象',
@@ -339,6 +552,195 @@ export function createGeoObjectsPanel(session) {
       props.className = 'bio-geo-props'
       root.append(props)
 
+      /** 行内小按钮：文本图标 + data-* 属性，样式全部来自 token。 */
+      function iconButton(text, titleText, attributes, onClick) {
+        const button = doc.createElement('button')
+        button.type = 'button'
+        button.className = 'bio-geo-icon-btn'
+        button.textContent = text
+        button.title = titleText
+        button.setAttribute('aria-label', titleText)
+        for (const [name, value] of Object.entries(attributes)) button.setAttribute(name, value)
+        button.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (button.disabled === true) return
+          onClick()
+        })
+        return button
+      }
+
+      async function applyLayerPatch(layer, patch) {
+        if (typeof session.updateLayer !== 'function') {
+          notify('几何会话尚未就绪，无法修改图层。', 'error')
+          return
+        }
+        const result = await session.updateLayer(layer.id, patch)
+        if (!result.ok) notify(result.message, 'error')
+      }
+
+      async function removeLayer(layer) {
+        if (typeof session.deleteLayer !== 'function') {
+          notify('几何会话尚未就绪，无法删除图层。', 'error')
+          return
+        }
+        // 不自动 moveTo、也不关按钮：当前层/最后一层/在用层的 409 原文要直接
+        // 给用户看（含 objectIds），“为什么删不掉”比一个灰按钮更有用。
+        const result = await session.deleteLayer(layer.id)
+        if (!result.ok) {
+          notify(result.message, 'error')
+          return
+        }
+        const moved =
+          Array.isArray(result.moved) && result.moved.length > 0
+            ? `，已迁移 ${result.moved.length} 个对象`
+            : ''
+        notify(`已删除图层 ${result.deleted ?? layer.id}${moved}。`, 'info')
+      }
+
+      async function makeCurrent(layer) {
+        if (typeof session.setCurrentLayer !== 'function') {
+          notify('几何会话尚未就绪，无法切换图层。', 'error')
+          return
+        }
+        const result = await session.setCurrentLayer(layer.id)
+        if (!result.ok) notify(result.message, 'error')
+      }
+
+      function makeLayerRow(state, layer) {
+        const rowEl = doc.createElement('div')
+        rowEl.className = 'bio-geo-layer-row'
+        rowEl.setAttribute('data-geo-layer', '')
+        rowEl.setAttribute('data-geo-layer-id', layer.id)
+        rowEl.setAttribute('data-geo-layer-name', layer.name)
+        rowEl.title = `${layer.id} · ${layer.name}（${layer.count} 个对象）`
+        if (layer.current) {
+          rowEl.classList.add('is-current')
+          rowEl.setAttribute('aria-current', 'true')
+        }
+        if (state.selectedLayerId === layer.id) rowEl.classList.add('is-selected')
+        rowEl.addEventListener('click', (event) => {
+          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
+          if (control !== null && control !== undefined) return
+          if (typeof session.selectLayer === 'function') session.selectLayer(layer.id)
+        })
+        rowEl.addEventListener('dblclick', (event) => {
+          const control = event.target?.closest?.('[data-layer-toggle],[data-layer-action]')
+          if (control !== null && control !== undefined) return
+          runAction('renameLayer', layer.id)
+        })
+
+        const selectButton = doc.createElement('button')
+        selectButton.type = 'button'
+        selectButton.className = 'bio-geo-layer-select'
+        selectButton.title = '选中图层'
+        const swatch = doc.createElement('span')
+        swatch.className = 'bio-geo-layer-swatch'
+        // 层色是用户数据（#RRGGBB），只能经自定义属性交给 CSS；缺省用主题色。
+        if (typeof layer.color === 'string' && layer.color !== '') {
+          swatch.style.setProperty('--bio-layer-color', layer.color)
+        } else {
+          swatch.classList.add('is-theme')
+        }
+        const name = doc.createElement('span')
+        name.className = 'bio-geo-layer-name'
+        setText(name, layer.name)
+        const layerCount = doc.createElement('span')
+        layerCount.className = 'bio-geo-layer-count'
+        layerCount.setAttribute('data-geo-layer-count', '')
+        setText(layerCount, String(layer.count))
+        selectButton.append(swatch, name, layerCount)
+        if (layer.current) {
+          const badge = doc.createElement('span')
+          badge.className = 'bio-geo-layer-badge'
+          badge.setAttribute('data-geo-layer-current', '')
+          setText(badge, '当前')
+          selectButton.append(badge)
+        }
+        rowEl.append(selectButton)
+
+        const controls = doc.createElement('div')
+        controls.className = 'bio-geo-layer-controls'
+
+        const eye = iconButton(
+          layer.visible ? '◉' : '○',
+          layer.visible ? '隐藏图层' : '显示图层',
+          { 'data-layer-toggle': 'visible', 'aria-pressed': layer.visible ? 'true' : 'false' },
+          () => void applyLayerPatch(layer, { visible: !layer.visible }),
+        )
+        const lock = iconButton(
+          layer.locked ? '🔒' : '🔓',
+          layer.locked ? '解锁图层' : '锁定图层',
+          { 'data-layer-toggle': 'lock', 'aria-pressed': layer.locked ? 'true' : 'false' },
+          () => void applyLayerPatch(layer, { locked: !layer.locked }),
+        )
+        const current = iconButton('◎', '设为当前图层', { 'data-layer-action': 'current' }, () =>
+          void makeCurrent(layer),
+        )
+        current.disabled = layer.current
+        const rename = iconButton('✎', '重命名图层', { 'data-layer-action': 'rename' }, () =>
+          runAction('renameLayer', layer.id),
+        )
+        const color = iconButton('◐', '图层颜色', { 'data-layer-action': 'color' }, () =>
+          runAction('colorLayer', layer.id),
+        )
+        const remove = iconButton('✕', '删除图层', { 'data-layer-action': 'delete' }, () =>
+          void removeLayer(layer),
+        )
+        controls.append(eye, lock, current, rename, color, remove)
+        rowEl.append(controls)
+        return rowEl
+      }
+
+      function renderLayers(state) {
+        const section = doc.createElement('section')
+        section.className = 'bio-geo-layers'
+        section.setAttribute('data-role', 'geo-layers')
+        const sectionHead = doc.createElement('div')
+        sectionHead.className = 'bio-geo-layers-head'
+        const sectionTitle = doc.createElement('span')
+        sectionTitle.className = 'bio-geo-layers-title'
+        setText(sectionTitle, '图层')
+        const sectionActions = doc.createElement('div')
+        sectionActions.className = 'bio-geo-layers-actions'
+
+        const selectedCount = Array.isArray(state.selectedIds)
+          ? state.selectedIds.length
+          : state.selectedId === null
+            ? 0
+            : 1
+        const assign = doc.createElement('button')
+        assign.type = 'button'
+        assign.className = 'bio-geo-layer-assign'
+        assign.setAttribute('data-layer-action', 'assign')
+        assign.textContent = '移到图层…'
+        assign.title = selectedCount === 0 ? '先选择要移层的几何对象' : `把 ${selectedCount} 个对象移到其它图层`
+        assign.disabled = selectedCount === 0
+        assign.addEventListener('click', () => runAction('assignSelected'))
+
+        const add = doc.createElement('button')
+        add.type = 'button'
+        add.className = 'bio-geo-layer-add'
+        add.setAttribute('data-layer-action', 'new')
+        add.textContent = '新建'
+        add.title = '新建图层'
+        add.addEventListener('click', () => runAction('newLayer'))
+
+        sectionActions.append(assign, add)
+        sectionHead.append(sectionTitle, sectionActions)
+        section.append(sectionHead)
+
+        const rows = layerRows(state.document)
+        if (rows.length === 0) {
+          const empty = doc.createElement('p')
+          empty.className = 'bio-geo-panel-empty'
+          setText(empty, '当前文档没有图层信息。')
+          section.append(empty)
+          return section
+        }
+        for (const layer of rows) section.append(makeLayerRow(state, layer))
+        return section
+      }
+
       function render() {
         const state = session.getState()
         count.textContent = state.loaded ? `${state.objectCount} 个对象` : '未加载'
@@ -362,12 +764,21 @@ export function createGeoObjectsPanel(session) {
           return
         }
 
+        // 图层区在对象列表之前：先看/先切层，再看对象归属。
+        scroll.append(renderLayers(state))
+
         const groups = groupObjects(state.document)
         const sections = [
           ['点', groups.points],
           ['曲线', groups.curves],
           ['面', groups.surfaces],
         ]
+        const selectedIds =
+          Array.isArray(state.selectedIds) && state.selectedIds.length > 0
+            ? state.selectedIds
+            : state.selectedId === null
+              ? []
+              : [state.selectedId]
         let rendered = 0
         for (const [groupTitle, definitions] of sections) {
           if (definitions.length === 0) continue
@@ -385,12 +796,20 @@ export function createGeoObjectsPanel(session) {
           group.append(heading)
 
           for (const definition of definitions) {
-            const row = makeRow(doc, definition)
-            if (definition.id === state.selectedId) {
+            const row = makeRow(doc, state.document, definition)
+            if (selectedIds.includes(definition.id)) {
               row.classList.add('is-selected')
-              row.setAttribute('aria-current', 'true')
+              if (definition.id === state.selectedId) row.setAttribute('aria-current', 'true')
             }
-            row.addEventListener('click', () => {
+            row.addEventListener('click', (event) => {
+              // Ctrl/⌘ 点击多选：批量“移到图层…”用同一份选择。
+              if (
+                (event.ctrlKey === true || event.metaKey === true) &&
+                typeof session.toggleSelect === 'function'
+              ) {
+                session.toggleSelect(definition.id)
+                return
+              }
               session.select(definition.id)
             })
             group.append(row)
