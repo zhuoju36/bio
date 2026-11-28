@@ -17,6 +17,9 @@
  *
  * 颜色从 `--bio-*` token 读（three 的材质只吃数字，读不到时用同一套缺省色），
  * 不留裸色值到 CSS 之外。
+ *
+ * 锁定（P171）：锁定层/对象仍**绘制**但置灰、降透明，且不参与选择——
+ * 这是"看得见但不能操作"的视觉反馈，不能靠隐藏来回避（用户需要知道层上有东西）。
  */
 
 import * as THREE from 'three'
@@ -65,6 +68,8 @@ const FALLBACK_COLORS = Object.freeze({
   line: 0xa9b8c6,
   surface: 0x4cc2ff,
   selected: 0xffb454,
+  /** 锁定对象的灰：`--bio-text-dim` 读不到时用它，灰度足够低但不至于看不见。 */
+  locked: 0x8b929c,
 })
 
 function readTokenColor(doc, token, fallback) {
@@ -91,13 +96,13 @@ function colorFromDefinition(definition, fallback) {
   return fallback
 }
 
-function pointMaterial(color, size) {
+function pointMaterial(color, size, opacity = 0.95) {
   return new THREE.PointsMaterial({
     color,
     size,
     sizeAttenuation: false,
     transparent: true,
-    opacity: 0.95,
+    opacity,
     depthWrite: false,
   })
 }
@@ -144,6 +149,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     line: readTokenColor(doc, '--bio-text-dim', FALLBACK_COLORS.line),
     surface: readTokenColor(doc, '--bio-accent', FALLBACK_COLORS.surface),
     selected: readTokenColor(doc, '--bio-warn', FALLBACK_COLORS.selected),
+    locked: readTokenColor(doc, '--bio-text-dim', FALLBACK_COLORS.locked),
   }
 
   const root = new THREE.Group()
@@ -191,8 +197,14 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   function addPoint(definition, selected) {
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(definition.position, 3))
+    const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.point)
-    const material = pointMaterial(selected ? colors.selected : base, selected ? 11 : 7)
+    // 锁定点：灰色 + 半透明 + 更小，仍能看出位置，但一眼就知道不可操作。
+    const material = pointMaterial(
+      locked ? colors.locked : selected ? colors.selected : base,
+      locked ? 5 : selected ? 11 : 7,
+      locked ? 0.5 : 0.95,
+    )
     const object = new THREE.Points(geometry, material)
     object.renderOrder = 2
     object.userData.geoId = definition.id
@@ -213,11 +225,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.line)
     const material = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : base,
+      color: locked ? colors.locked : selected ? colors.selected : base,
       transparent: true,
-      opacity: selected ? 1 : 0.9,
+      opacity: locked ? 0.45 : selected ? 1 : 0.9,
     })
     const object = new THREE.LineSegments(geometry, material)
     object.renderOrder = 1
@@ -242,11 +255,12 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     for (const vertex of vertices) positions.push(vertex[0], vertex[1], vertex[2])
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.line)
     const material = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : base,
+      color: locked ? colors.locked : selected ? colors.selected : base,
       transparent: true,
-      opacity: selected ? 1 : 0.9,
+      opacity: locked ? 0.45 : selected ? 1 : 0.9,
     })
     const object = new THREE.Line(geometry, material)
     object.renderOrder = 1
@@ -266,12 +280,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const geometry = new THREE.BufferGeometry()
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
     geometry.computeVertexNormals()
+    const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
     const material = new THREE.MeshBasicMaterial({
-      color: selected ? colors.selected : base,
+      color: locked ? colors.locked : selected ? colors.selected : base,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: selected ? 0.55 : 0.26,
+      opacity: locked ? 0.22 : selected ? 0.55 : 0.26,
       depthWrite: false,
     })
     const mesh = new THREE.Mesh(geometry, material)
@@ -294,9 +309,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const edgeGeometry = new THREE.BufferGeometry()
     edgeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(edgePositions, 3))
     const edgeMaterial = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : base,
+      color: locked ? colors.locked : selected ? colors.selected : base,
       transparent: true,
-      opacity: selected ? 0.95 : 0.55,
+      opacity: locked ? 0.4 : selected ? 0.95 : 0.55,
     })
     const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
     outline.renderOrder = 1
@@ -323,12 +338,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       geometry.computeVertexNormals()
     }
     geometry.setIndex(mesh.indices)
+    const locked = definition.locked === true
     const base = colorFromDefinition(definition, colors.surface)
     const material = new THREE.MeshBasicMaterial({
-      color: selected ? colors.selected : base,
+      color: locked ? colors.locked : selected ? colors.selected : base,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: selected ? 0.55 : 0.3,
+      opacity: locked ? 0.22 : selected ? 0.55 : 0.3,
       depthWrite: false,
     })
     const object = new THREE.Mesh(geometry, material)
@@ -355,9 +371,9 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     const edgeGeometry = new THREE.BufferGeometry()
     edgeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(edgePositions, 3))
     const edgeMaterial = new THREE.LineBasicMaterial({
-      color: selected ? colors.selected : base,
+      color: locked ? colors.locked : selected ? colors.selected : base,
       transparent: true,
-      opacity: selected ? 0.95 : 0.55,
+      opacity: locked ? 0.4 : selected ? 0.95 : 0.55,
     })
     const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
     outline.renderOrder = 1
@@ -376,6 +392,10 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     }
     const data = buildDrawData(document)
     const selectedId = snapshot?.selectedId ?? null
+    // 锁定对象的置灰样式优先于选中高亮：先选中再锁定（或直接锁定）时，
+    // 不能让高亮色把"不可操作"的信号盖掉。
+    const isSelected = (definition) =>
+      definition.id === selectedId && definition.locked !== true
 
     for (const surface of data.surfaces) {
       if (!surface.visible) continue
@@ -383,30 +403,30 @@ export function createGeoViewportOverlay(session, view, options = {}) {
         // 生成曲面：文档层只给元数据，网格在内核会话里；未就绪时不画（不伪造）。
         const record = surfaceSession?.get?.(surface.id)
         if (record === undefined || record.mesh === null) continue
-        addSurfaceMesh(surface, record.mesh, surface.id === selectedId)
+        addSurfaceMesh(surface, record.mesh, isSelected(surface))
         continue
       }
-      addSurface(surface, surface.id === selectedId)
+      addSurface(surface, isSelected(surface))
     }
     for (const line of data.lines) {
       if (!line.visible) continue
-      addSegments(line, line.vertices, line.id === selectedId)
+      addSegments(line, line.vertices, isSelected(line))
     }
     for (const polyline of data.polylines) {
       if (!polyline.visible) continue
       const vertices = polyline.closed
         ? [...polyline.vertices, polyline.vertices[0]]
         : polyline.vertices
-      addSegments(polyline, vertices, polyline.id === selectedId)
+      addSegments(polyline, vertices, isSelected(polyline))
     }
     for (const curve of data.curves) {
       if (!SAMPLED_CURVE_KINDS.includes(curve.kind)) continue
       if (!curve.visible) continue
-      addCurve(curve, curve.id === selectedId)
+      addCurve(curve, isSelected(curve))
     }
     for (const point of data.points) {
       if (!point.visible) continue
-      addPoint(point, point.id === selectedId)
+      addPoint(point, isSelected(point))
     }
     view.requestRender?.()
   }
