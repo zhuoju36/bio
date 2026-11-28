@@ -35,6 +35,7 @@ import {
 import { runTool } from '@zhuoju36/bio-core'
 import type { BioProfile } from '@zhuoju36/bio-core'
 import { createFileStore } from '@zhuoju36/bio-settings'
+import { createManifoldMeshKernel } from '@zhuoju36/bio-mesh-manifold'
 import { createHost } from '@zhuoju36/bio-host'
 import { createProfileRuntime, installLoader, resolvePluginClient } from '@zhuoju36/bio-host'
 import { createSettingsFromRuntime } from '@zhuoju36/bio-host'
@@ -81,6 +82,21 @@ import {
   dispatchGeoSurfaceAction,
   resolveGeoSurfaceRoute,
 } from './src/geo-surface-api.ts'
+import {
+  GEO_BREP_PATH,
+  createGeoBrepService,
+  dispatchGeoBrepAction,
+  resolveGeoBrepRoute,
+} from './src/geo-brep-api.ts'
+import type { GeoBrepApiResponse } from './src/geo-brep-api.ts'
+import {
+  MESH_PATH,
+  createLazyMeshKernel,
+  createMeshService,
+  dispatchMeshAction,
+  resolveMeshRoute,
+} from './src/mesh-api.ts'
+import type { MeshApiResponse } from './src/mesh-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
@@ -456,6 +472,20 @@ const geoSurfaceService = createGeoSurfaceService(solidKernel)
  * 路由判定在 `src/geo-api.ts`（纯函数，可单测），本文件只做读 body / 写帧。
  */
 const geoCurveService = createGeoCurveService(solidKernel)
+/**
+ * B-rep 编辑服务（M4）：圆角/倒角/抽壳/偏移/加厚/截面与 body/shape/surface/curve
+ * 共用同一个 worker 的串行通道（`brep-N` 是独立命名空间）。请求校验（复用
+ * `parseGeoBrepOp`）、错误映射与路由判定在 `src/geo-brep-api.ts`（纯函数，可单测）。
+ */
+const geoBrepService = createGeoBrepService(solidKernel)
+/**
+ * 网格内核单例（M5a）：**第一次 `/api/mesh/*` 请求**才装载 manifold-3d wasm。
+ *
+ * 与实体内核分开：网格布尔/减面用 manifold-3d + meshoptimizer，不碰 OCCT；
+ * 两者各自 lazy，缺一个不影响另一个。装载失败回 503 `mesh-unavailable`，
+ * 不缓存失败（修好部署后下一次请求可重试）。
+ */
+const meshService = createMeshService(createLazyMeshKernel(createManifoldMeshKernel))
 /** 验收/运维用重启端点，只在显式打开时存在（生产不暴露）。 */
 const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 /**
@@ -1058,6 +1088,59 @@ function writeSolidError(
   error: SolidKernelError,
 ): void {
   json(response, httpStatusOf(error.code), { ok: false, error })
+}
+
+/**
+ * `/api/solid/brep/*` 的 HTTP 适配：路由判定（含非 POST / 未知子路径的 404）在
+ * `resolveGeoBrepRoute`，body 读取复用 `/api/solid/*` 的 413/400 口径，字段判定与
+ * 内核错误映射在 `src/geo-brep-api.ts` 的 service 里。
+ */
+async function geoBrepResponse(
+  request: import('node:http').IncomingMessage,
+  pathname: string,
+): Promise<GeoBrepApiResponse> {
+  const route = resolveGeoBrepRoute(request.method ?? 'GET', pathname)
+  if (route.kind === 'response') return route.response
+  try {
+    const body = await readSolidJsonBody(request)
+    return await dispatchGeoBrepAction(geoBrepService, route.action, body)
+  } catch (error) {
+    const failure = asSolidError(error)
+    return { status: httpStatusOf(failure.code), body: { ok: false, error: failure } }
+  }
+}
+
+/**
+ * `/api/mesh/*` 的 HTTP 适配：路由判定在 `resolveMeshRoute`，读 body 的错误族是
+ * `mesh-invalid-parameter`（与 service 内一致），字段/内核错误映射在 `src/mesh-api.ts`。
+ *
+ * 空 body 视为 `{}`（随后由字段校验回 400 并指明缺哪个字段），坏 JSON 直接 400：
+ * 不把"JSON 语法错误"混成"网格结构错误"。
+ */
+async function meshResponse(
+  request: import('node:http').IncomingMessage,
+  pathname: string,
+): Promise<MeshApiResponse> {
+  const route = resolveMeshRoute(request.method ?? 'GET', pathname)
+  if (route.kind === 'response') return route.response
+  const text = await readBody(request)
+  let body: unknown
+  try {
+    body = text.trim() === '' ? {} : JSON.parse(text)
+  } catch {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          code: 'mesh-invalid-parameter',
+          message: '请求体不是合法 JSON',
+          field: 'body',
+        },
+      },
+    }
+  }
+  return dispatchMeshAction(meshService, route.action, body)
 }
 
 /**
@@ -2561,6 +2644,51 @@ async function handleRequest(
       }
       await solidKernel.restart()
       json(response, 200, { ok: true, restarted: true })
+      return
+    }
+
+    /*
+     * B-rep 编辑（M4）：/api/solid/brep、/brep/tessellate、/brep/dispose。
+     *
+     * 必须排在下面 `/api/solid/*` 的通用 POST 分发**之前**：否则 `brep` 会被当成
+     * 未知的 solid operation（400 solid-invalid-parameter），路由不存在的语义就丢了。
+     * 能力门禁与 `/api/geo/*` 一致：没装 cad3d 的 profile 回 503 `geo-disabled`。
+     */
+    if (url.pathname === GEO_BREP_PATH || url.pathname.startsWith(`${GEO_BREP_PATH}/`)) {
+      if (capabilities.cad3d !== true) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'geo-disabled',
+            message: '当前 profile 没有装配三维 CAD 插件。',
+          },
+        })
+        return
+      }
+      const result = await geoBrepResponse(request, url.pathname)
+      json(response, result.status, result.body)
+      return
+    }
+
+    /*
+     * 网格内核（M5a）：/api/mesh 与其子路径。
+     *
+     * 与 `/api/solid/*` 并列而不是嵌在它下面：网格用 manifold-3d + meshoptimizer，
+     * 是独立的能力（同一套 cad3d 门禁）。wasm 懒加载，第一个请求才装载。
+     */
+    if (url.pathname === MESH_PATH || url.pathname.startsWith(`${MESH_PATH}/`)) {
+      if (capabilities.cad3d !== true) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'geo-disabled',
+            message: '当前 profile 没有装配三维 CAD 插件。',
+          },
+        })
+        return
+      }
+      const result = await meshResponse(request, url.pathname)
+      json(response, result.status, result.body)
       return
     }
 
