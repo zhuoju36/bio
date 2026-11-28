@@ -1,0 +1,357 @@
+/**
+ * 几何会话测试（Node + mock fetch，不加载 three / DOM）。
+ *
+ * 重点钉住：
+ *  - URL/method/body 与 docs/p169-geo-foundation.md §4 完全一致；
+ *  - 成功后用响应里的 document/history 整体替换；
+ *  - 409 `geo-in-use` 带 referrers，消息里能读到引用者 id；
+ *  - 网络错误 / 非法响应都给可读原文，不抛异常；
+ *  - 未加载时不发写请求。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { createGeoSession, formatReferrers, GEO_ENDPOINTS } from '../geo-session.js'
+
+const EMPTY_DOCUMENT = {
+  format: 'bio-arch',
+  version: 1,
+  units: 'm',
+  tolerance: 1e-6,
+  counters: { point: 0, curve: 0, surface: 0 },
+  objects: [],
+}
+
+function pointDocument() {
+  return {
+    ...EMPTY_DOCUMENT,
+    counters: { point: 1, curve: 0, surface: 0 },
+    objects: [{ kind: 'point', id: 'pt-1', point: [3, 4, 0] }],
+  }
+}
+
+function response(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      if (body === undefined) throw new Error('no json')
+      return body
+    },
+  }
+}
+
+function mockFetch(routes) {
+  const calls = []
+  const fetchImpl = async (path, init = {}) => {
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    calls.push({ path, method: init.method ?? 'GET', body, headers: init.headers })
+    const handler = routes[path]
+    if (handler === undefined) {
+      return response(404, { ok: false, error: { code: 'geo-not-found', message: `没有 ${path}` } })
+    }
+    return handler({ path, method: init.method ?? 'GET', body, calls })
+  }
+  return { fetchImpl, calls }
+}
+
+const HISTORY = { canUndo: true, canRedo: false, depth: 1, undoLabel: '创建点' }
+
+test('load：GET /api/geo/state，文档/历史/对象数进入快照', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: HISTORY }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  let emissions = 0
+  const unsubscribe = session.subscribe(() => {
+    emissions += 1
+  })
+
+  assert.equal(session.getState().loaded, false)
+  const result = await session.load()
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].path, '/api/geo/state')
+  assert.equal(calls[0].method, 'GET')
+  assert.ok(emissions >= 2, '加载开始/完成/忙闲切换都会通知订阅者')
+
+  const state = session.getState()
+  assert.equal(state.loaded, true)
+  assert.equal(state.objectCount, 1)
+  assert.equal(state.document.objects[0].id, 'pt-1')
+  assert.deepEqual(state.history, HISTORY)
+  assert.equal(state.selectedId, null)
+  unsubscribe()
+})
+
+test('create：POST /objects 的 body 原样，成功后选中新 id', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: EMPTY_DOCUMENT, history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.objects]: () =>
+      response(200, {
+        ok: true,
+        id: 'pt-1',
+        document: pointDocument(),
+        history: { canUndo: true, canRedo: false, depth: 1, undoLabel: '创建点' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+
+  const result = await session.create({ kind: 'point', point: [3, 4, 0] })
+  assert.equal(result.ok, true)
+  assert.equal(result.id, 'pt-1')
+  assert.deepEqual(calls[1].body, { kind: 'point', point: [3, 4, 0] })
+  assert.equal(session.getState().selectedId, 'pt-1')
+  assert.equal(session.getState().history.canUndo, true)
+  assert.equal(session.getState().objectCount, 1)
+})
+
+test('update：POST /update 带 {id, patch}，选择保持', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.update]: () =>
+      response(200, {
+        ok: true,
+        document: {
+          ...pointDocument(),
+          objects: [{ kind: 'point', id: 'pt-1', point: [0, 0, 0] }],
+        },
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const result = await session.update('pt-1', { point: [0, 0, 0] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls[1].body, { id: 'pt-1', patch: { point: [0, 0, 0] } })
+  assert.deepEqual(session.getState().document.objects[0].point, [0, 0, 0])
+  assert.equal(session.getState().selectedId, 'pt-1')
+})
+
+test('delete 409：保留 referrers，消息里能读到引用者 id 与类型', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.delete]: () =>
+      response(409, {
+        ok: false,
+        error: {
+          code: 'geo-in-use',
+          message: '对象被引用，不能删除',
+          referrers: [{ id: 'cv-1', kind: 'line' }, { id: 'sf-1', kind: 'planar-surface', name: '楼板' }],
+        },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+
+  const result = await session.remove('pt-1')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-in-use')
+  assert.equal(result.referrers.length, 2)
+  assert.match(result.message, /对象被引用/)
+  assert.match(result.message, /cv-1 直线/)
+  assert.match(result.message, /sf-1（楼板）/)
+  assert.equal(session.getState().document.objects.length, 1, '失败不改变文档')
+})
+
+test('delete 成功：deleted 返回，选中对象消失后选择清空', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.delete]: () =>
+      response(200, {
+        ok: true,
+        deleted: 'pt-1',
+        document: EMPTY_DOCUMENT,
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const result = await session.remove('pt-1')
+  assert.equal(result.ok, true)
+  assert.equal(result.deleted, 'pt-1')
+  assert.deepEqual(calls[1].body, { id: 'pt-1' })
+  assert.equal(session.getState().selectedId, null)
+  assert.equal(session.getState().objectCount, 0)
+})
+
+test('undo / redo：各自端点，撤销后不存在的选择被清空', async () => {
+  const undoneDocument = EMPTY_DOCUMENT
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.undo]: () =>
+      response(200, {
+        ok: true,
+        document: undoneDocument,
+        history: { canUndo: false, canRedo: true, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.redo]: () =>
+      response(200, {
+        ok: true,
+        document: pointDocument(),
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const undone = await session.undo()
+  assert.equal(undone.ok, true)
+  assert.equal(calls[1].path, '/api/geo/undo')
+  assert.equal(calls[1].method, 'POST')
+  assert.equal(calls[1].body, undefined)
+  assert.equal(session.getState().selectedId, null)
+  assert.equal(session.getState().history.canRedo, true)
+
+  const redone = await session.redo()
+  assert.equal(redone.ok, true)
+  assert.equal(calls[2].path, '/api/geo/redo')
+  assert.equal(session.getState().objectCount, 1)
+  assert.equal(session.getState().history.canUndo, true)
+})
+
+test('save：POST /save 返回 path/savedAt，不改文档与选择', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.save]: () =>
+      response(200, { ok: true, path: '/tmp/p169/arch-geo.json', savedAt: '2026-11-28T12:00:00.000Z' }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const result = await session.save()
+  assert.equal(result.ok, true)
+  assert.equal(result.path, '/tmp/p169/arch-geo.json')
+  assert.equal(result.savedAt, '2026-11-28T12:00:00.000Z')
+  assert.equal(calls[1].path, '/api/geo/save')
+  assert.equal(session.getState().objectCount, 1)
+  assert.equal(session.getState().selectedId, 'pt-1')
+})
+
+test('open / new：清空历史与选择，端点方法一致', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: HISTORY }),
+    [GEO_ENDPOINTS.open]: () =>
+      response(200, {
+        ok: true,
+        document: pointDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.new]: () =>
+      response(200, {
+        ok: true,
+        document: EMPTY_DOCUMENT,
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const opened = await session.open()
+  assert.equal(opened.ok, true)
+  assert.equal(calls[1].path, '/api/geo/open')
+  assert.equal(session.getState().selectedId, null)
+  assert.equal(session.getState().history.canUndo, false)
+
+  session.select('pt-1')
+  const created = await session.newDocument()
+  assert.equal(created.ok, true)
+  assert.equal(calls[2].path, '/api/geo/new')
+  assert.equal(session.getState().objectCount, 0)
+  assert.equal(session.getState().selectedId, null)
+  // `new` 也暴露，便于命令/脚本按契约名调用。
+  assert.equal(typeof session.new, 'function')
+})
+
+test('网络错误：不抛异常，消息可读', async () => {
+  const session = createGeoSession({
+    fetchImpl: async () => {
+      throw new Error('ECONNREFUSED')
+    },
+  })
+  const result = await session.load()
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-network-error')
+  assert.match(result.message, /几何服务请求失败/)
+  assert.match(result.message, /ECONNREFUSED/)
+  assert.equal(session.getState().loaded, false)
+})
+
+test('服务端错误：原文透出（非法参数 / 503），不是泛化文案', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: EMPTY_DOCUMENT, history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.objects]: () =>
+      response(400, {
+        ok: false,
+        error: { code: 'geo-invalid-parameter', message: '点坐标必须是有限数' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const created = await session.create({ kind: 'point', point: [1, 2, 3] })
+  assert.equal(created.ok, false)
+  assert.equal(created.code, 'geo-invalid-parameter')
+  assert.equal(created.message, '点坐标必须是有限数')
+
+  const disabled = createGeoSession({
+    fetchImpl: async () =>
+      response(503, { ok: false, error: { code: 'geo-disabled', message: '几何能力未启用' } }),
+  })
+  const state = await disabled.load()
+  assert.equal(state.code, 'geo-disabled')
+  assert.equal(state.message, '几何能力未启用')
+})
+
+test('未加载：写操作直接拒绝且不发请求', async () => {
+  const { fetchImpl, calls } = mockFetch({})
+  const session = createGeoSession({ fetchImpl })
+  const result = await session.create({ kind: 'point', point: [0, 0, 0] })
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-not-loaded')
+  assert.match(result.message, /尚未加载/)
+  assert.equal(calls.length, 0)
+  const removed = await session.remove('pt-1')
+  assert.equal(removed.code, 'geo-not-loaded')
+})
+
+test('非法响应：没有 document 时拒绝并给可读原因', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, { ok: true, history: {} }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  const result = await session.load()
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-invalid-response')
+  assert.match(result.message, /无法识别/)
+  assert.equal(session.getState().loaded, false)
+})
+
+test('formatReferrers：名称优先，否则 id + 中文类型', () => {
+  assert.equal(
+    formatReferrers([
+      { id: 'cv-1', kind: 'line' },
+      { id: 'sf-2', kind: 'planar-surface', name: '屋面' },
+      { id: '', kind: 'point' },
+    ]),
+    'cv-1 直线、sf-2（屋面）',
+  )
+  assert.equal(formatReferrers(null), '')
+})
