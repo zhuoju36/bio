@@ -63,6 +63,8 @@ import {
 import type { BenchPresetId } from './src/bench.ts'
 import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
 import type { GenerateRequestBody } from './src/generate-endpoint.ts'
+import { createGeoService } from './src/geo-api.ts'
+import type { GeoApiResponse } from './src/geo-api.ts'
 import { aiVerifyResponse } from './src/ai-verify.ts'
 import { createNdjsonWriter, parseChatStreamBody, runChatStream } from './src/ai-chat-stream.ts'
 import { AiSessionError, AiSessionStore, isValidSessionId } from './src/ai-sessions.ts'
@@ -282,6 +284,16 @@ const resultPersistence = createResultPersistence({
   quota: resolveResultQuota(),
   warn: (message) => console.warn(`[bio-demo] ${message}`),
 })
+
+/**
+ * 三维几何对象服务（P169 M1a）：内存单例 + `DATA_DIR/arch-geo.json` 持久化。
+ *
+ * **不随 profile 切换重建**：M1 的几何文档是进程级会话状态，切换专业只改变
+ * 能力门禁（`capabilities.cad3d`），不清空用户正在编辑的几何。要做到"每个
+ * profile 一份几何文档"，得先有文档归属模型（M2 的图层/项目），现在提前清空
+ * 只会让一次误切专业丢掉未保存的几何。
+ */
+const geoService = createGeoService({ dataDir: DATA_DIR })
 /**
  * 工作区根注册表（服务端权威，持久化在 `DATA_DIR/workspace-roots.json`）。
  *
@@ -837,6 +849,14 @@ function json(response: import('node:http').ServerResponse, status: number, payl
     'cache-control': 'no-store',
   })
   response.end(JSON.stringify(body))
+}
+
+/** `/api/geo/*` 的响应帧：判定与响应体在 `src/geo-api.ts`（可单测），这里只写 HTTP。 */
+function writeGeoApiResponse(
+  response: import('node:http').ServerResponse,
+  result: GeoApiResponse,
+): void {
+  json(response, result.status, result.body)
 }
 
 /* ─────────────────────────── 三维实体（/api/solid/*） ─────────────────────────── */
@@ -3124,6 +3144,93 @@ async function handleRequest(
         elements: derived.model.elements.length,
         levels: [...new Set(derived.model.nodes.map((n) => n.coords[2]))].sort((a, b) => a - b),
         elapsedMs: Date.now() - started,
+      })
+      return
+    }
+
+    // ── 三维几何对象（P169 M1a）────────────────────────────────
+    //
+    // 与 `/api/struct/*` 并列：路由只做 HTTP 适配（读 body、调用纯函数、写
+    // JSON），对象/撤销/保存的契约与错误码全在 `src/geo-api.ts`。
+    //
+    // 能力门禁**先于路由**：没有 cad3d 的 profile 上，连未知的 `/api/geo/*`
+    // 也应回 `geo-disabled`，而不是让客户端把"路由不存在"误读成"服务端是旧
+    // 版本"（`/api/geo` 是 P169 才出现的接口）。
+    if (url.pathname === '/api/geo' || url.pathname.startsWith('/api/geo/')) {
+      if (capabilities.cad3d !== true) {
+        json(response, 503, {
+          ok: false,
+          error: {
+            code: 'geo-disabled',
+            message: '当前 profile 没有装配三维 CAD 插件。',
+          },
+        })
+        return
+      }
+      if (url.pathname === '/api/geo/state' && request.method === 'GET') {
+        writeGeoApiResponse(response, geoService.state())
+        return
+      }
+      if (url.pathname.startsWith('/api/geo/') && request.method === 'POST') {
+        const action = url.pathname.slice('/api/geo/'.length)
+        // 一律先读完 body：undo/redo/save/open/new 没有载荷，但排空请求流才能让
+        // keep-alive 连接干净复用（与 `/api/struct/undo` 的处理同口径）。
+        const text = await readBody(request)
+        switch (action) {
+          case 'objects':
+          case 'update':
+          case 'delete': {
+            let body: unknown
+            try {
+              body = text.trim() === '' ? {} : JSON.parse(text)
+            } catch {
+              json(response, 400, {
+                ok: false,
+                error: {
+                  code: 'geo-invalid-parameter',
+                  message: '请求体不是合法 JSON',
+                  field: 'body',
+                },
+              })
+              return
+            }
+            writeGeoApiResponse(
+              response,
+              action === 'objects'
+                ? geoService.create(body)
+                : action === 'update'
+                  ? geoService.update(body)
+                  : geoService.remove(body),
+            )
+            return
+          }
+          case 'undo':
+            writeGeoApiResponse(response, geoService.undo())
+            return
+          case 'redo':
+            writeGeoApiResponse(response, geoService.redo())
+            return
+          case 'new':
+            writeGeoApiResponse(response, geoService.reset())
+            return
+          case 'save':
+            writeGeoApiResponse(response, geoService.save())
+            return
+          case 'open':
+            writeGeoApiResponse(response, geoService.open())
+            return
+        }
+      }
+      // 未命中的路径/方法名统一按"没有这个接口"处理：`/api/geo/*` 只登记了
+      // 上面这些组合，方法写错也拿不到 200 的空壳响应。
+      json(response, 404, {
+        ok: false,
+        error: {
+          code: 'geo-unknown-route',
+          message:
+            `接口不存在：${url.pathname}。` +
+            '/api/geo/* 只提供 state、objects、update、delete、undo、redo、save、open、new。',
+        },
       })
       return
     }

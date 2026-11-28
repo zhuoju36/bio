@@ -8,6 +8,8 @@
   "dependencies": {
     "@zhuoju36/bio-core": "workspace:*",
     "@zhuoju36/bio-draft": "workspace:*",
+    "@zhuoju36/bio-geo": "workspace:*",
+    "@zhuoju36/bio-geo-model": "workspace:*",
     "@zhuoju36/bio-host": "workspace:*",
     "@zhuoju36/bio-i18n": "workspace:*",
     "@zhuoju36/bio-plugin-ai": "workspace:*",

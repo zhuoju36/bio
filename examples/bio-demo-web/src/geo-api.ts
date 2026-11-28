@@ -1,0 +1,655 @@
+/**
+ * `/api/geo/*` 的请求处理层：**纯函数 + `GeoStore`**，不碰 `request` / `response`。
+ *
+ * 这样拆开的原因是：HTTP 帧（读 body、状态码）只是传输细节，真正会出错的决策
+ * 是"这个 body 能不能变成一个几何对象"、"删除被引用对象该回什么"。把这些放在
+ * 可单测的同步函数里，`server.ts` 就只剩能力门禁与三行适配，验收脚本与单测看到
+ * 的是同一套错误码与响应体。
+ *
+ * 本模块只做**字段形状**校验；几何有效性（端点重合、面退化、引用缺失、id 前缀）
+ * 交给 `bio-geo` 的校验器与 `GeoStore` 的写闸门——那里已经有一份逐条 issue 的
+ * 实现，这里再抄一遍必然漂移。
+ */
+
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  emptyArchDocument,
+  findGeoObject,
+  parseArchDocument,
+  serializeArchDocument,
+} from '@zhuoju36/bio-geo'
+import type {
+  ArchDocument,
+  GeoIssue,
+  GeoObjectDef,
+  GeoObjectId,
+  GeoObjectKind,
+  GeoStyle,
+  Vec3,
+} from '@zhuoju36/bio-geo'
+import { GeoStore, GeoStoreError } from '@zhuoju36/bio-geo-model'
+
+/** 几何文档在 `DATA_DIR` 下的文件名（保存/打开共用，测试也按它定位）。 */
+export const GEO_DOCUMENT_FILENAME = 'arch-geo.json'
+
+export interface GeoApiResponse {
+  status: number
+  body: Record<string, unknown>
+}
+
+export interface GeoApiOptions {
+  readonly dataDir: string
+}
+
+/**
+ * `createGeoService` 的返回类型。
+ *
+ * `store` 暴露出来是为了让 cad3d 的后续接线（M1b 内核）能复用同一份内存文档，
+ * 而不是每个请求各自 new 一个 store——撤销历史属于会话，必须跨请求累积。
+ */
+export interface GeoService {
+  readonly store: GeoStore
+  state(): GeoApiResponse
+  create(body: unknown): GeoApiResponse
+  update(body: unknown): GeoApiResponse
+  remove(body: unknown): GeoApiResponse
+  undo(): GeoApiResponse
+  redo(): GeoApiResponse
+  /** 空文档 + 清历史（`/api/geo/new`）。 */
+  reset(): GeoApiResponse
+  /** 原子写 `dataDir/arch-geo.json`；不改文档、不改历史。 */
+  save(): GeoApiResponse
+  /** 读文件、校验、`load`（清历史）。 */
+  open(): GeoApiResponse
+}
+
+/** 创建请求只接受这些顶层字段；多余字段报 400，不静默忽略。 */
+const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
+  point: ['kind', 'point', 'style'],
+  line: ['kind', 'start', 'end', 'style'],
+  polyline: ['kind', 'points', 'closed', 'style'],
+  'planar-surface': ['kind', 'origin', 'u', 'v', 'style'],
+}
+
+/** 更新 patch 的字段白名单：按 kind 区分，跨类型字段一律报 400。 */
+const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
+  point: ['point', 'style'],
+  line: ['start', 'end', 'style'],
+  polyline: ['points', 'closed', 'style'],
+  'planar-surface': ['origin', 'u', 'v', 'style'],
+}
+
+const STYLE_FIELDS = ['name', 'color', 'group', 'visible', 'locked'] as const
+const STYLE_STRING_FIELDS = ['name', 'color', 'group'] as const
+const STYLE_BOOLEAN_FIELDS = ['visible', 'locked'] as const
+
+const GEO_OBJECT_KINDS = ['point', 'line', 'polyline', 'planar-surface'] as const
+
+type ParseFailure = { readonly ok: false; readonly message: string; readonly field?: string }
+type ParseResult<T> = { readonly ok: true; readonly value: T } | ParseFailure
+
+/** 创建规格：字段与 `GeoStore` 的 create* 参数一一对应。 */
+type CreateSpec =
+  | { readonly kind: 'point'; readonly point: Vec3; readonly style?: GeoStyle }
+  | {
+      readonly kind: 'line'
+      readonly start: GeoObjectId
+      readonly end: GeoObjectId
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polyline'
+      readonly points: readonly GeoObjectId[]
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'planar-surface'
+      readonly origin: GeoObjectId
+      readonly u: GeoObjectId
+      readonly v: GeoObjectId
+      readonly style?: GeoStyle
+    }
+
+/** 更新补丁的中间形态：先按字段类型收齐，再按对象 kind 分派给 store。 */
+interface UpdatePatch {
+  point?: Vec3
+  start?: GeoObjectId
+  end?: GeoObjectId
+  points?: readonly GeoObjectId[]
+  closed?: boolean
+  origin?: GeoObjectId
+  u?: GeoObjectId
+  v?: GeoObjectId
+  style?: GeoStyle
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isVec3(value: unknown): value is Vec3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  )
+}
+
+function isGeoObjectKind(value: unknown): value is GeoObjectKind {
+  return typeof value === 'string' && GEO_OBJECT_KINDS.some((kind) => kind === value)
+}
+
+function fail(message: string, field?: string): ParseFailure {
+  const failure: { ok: false; message: string; field?: string } = { ok: false, message }
+  if (field !== undefined) failure.field = field
+  return failure
+}
+
+function okay<T>(value: T): ParseResult<T> {
+  return { ok: true, value }
+}
+
+/** 字段白名单：返回第一个多余字段名（`exactOptionalPropertyTypes` 下不能靠展开吞掉）。 */
+function firstUnknownKey(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+): string | undefined {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) return key
+  }
+  return undefined
+}
+
+function parseId(value: unknown, field: string): ParseResult<GeoObjectId> {
+  if (value === undefined) return fail(`缺少 ${field}（几何对象 id）`, field)
+  if (typeof value !== 'string' || value === '') {
+    return fail(`${field} 必须是非空字符串 id`, field)
+  }
+  return okay(value)
+}
+
+function parseVec3(value: unknown, field: string): ParseResult<Vec3> {
+  if (value === undefined) return fail(`缺少 ${field}（三个有限数字组成的坐标）`, field)
+  if (!isVec3(value)) {
+    return fail(`${field} 必须是三个有限数字组成的数组 [x, y, z]`, field)
+  }
+  return okay(value)
+}
+
+function parseIdArray(value: unknown, field: string): ParseResult<readonly GeoObjectId[]> {
+  if (value === undefined) return fail(`缺少 ${field}（点引用数组）`, field)
+  if (!Array.isArray(value)) return fail(`${field} 必须是点引用数组`, field)
+  const items: readonly unknown[] = value
+  const ids: GeoObjectId[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (typeof item !== 'string' || item === '') {
+      return fail(`${field}[${index}] 必须是非空字符串 id`, `${field}[${index}]`)
+    }
+    ids.push(item)
+  }
+  return okay(ids)
+}
+
+/**
+ * 样式：允许整体缺省；给了就逐字段校验。
+ *
+ * 未知样式字段报 400 而不是丢弃：静默丢弃会让客户端以为"改名成功了"，
+ * 而服务端根本没存。
+ */
+function parseStyle(value: unknown, field: string): ParseResult<GeoStyle | undefined> {
+  if (value === undefined) return okay(undefined)
+  if (!isRecord(value)) return fail(`${field} 必须是对象`, field)
+  const unknownKey = firstUnknownKey(value, STYLE_FIELDS)
+  if (unknownKey !== undefined) {
+    return fail(`${field} 含未知字段 ${unknownKey}；只接受 ${STYLE_FIELDS.join(', ')}`, `${field}.${unknownKey}`)
+  }
+  const style: GeoStyle = {}
+  for (const key of STYLE_STRING_FIELDS) {
+    const entry = value[key]
+    if (entry === undefined) continue
+    if (typeof entry !== 'string') return fail(`${field}.${key} 必须是字符串`, `${field}.${key}`)
+    style[key] = entry
+  }
+  for (const key of STYLE_BOOLEAN_FIELDS) {
+    const entry = value[key]
+    if (entry === undefined) continue
+    if (typeof entry !== 'boolean') return fail(`${field}.${key} 必须是布尔值`, `${field}.${key}`)
+    style[key] = entry
+  }
+  return okay(Object.keys(style).length === 0 ? undefined : style)
+}
+
+function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
+  if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
+  const kindValue = body['kind']
+  if (!isGeoObjectKind(kindValue)) {
+    return fail(
+      `kind 必须是 point / line / polyline / planar-surface，实际是 ${String(kindValue)}`,
+      'kind',
+    )
+  }
+  const kind = kindValue
+  const unknownKey = firstUnknownKey(body, CREATE_FIELDS[kind])
+  if (unknownKey !== undefined) {
+    return fail(
+      `创建 ${kind} 不接受字段 ${unknownKey}；只接受 ${CREATE_FIELDS[kind].join(', ')}`,
+      unknownKey,
+    )
+  }
+  const styleResult = parseStyle(body['style'], 'style')
+  if (!styleResult.ok) return styleResult
+  const style = styleResult.value
+
+  switch (kind) {
+    case 'point': {
+      const point = parseVec3(body['point'], 'point')
+      if (!point.ok) return point
+      return okay(
+        style === undefined
+          ? { kind, point: point.value }
+          : { kind, point: point.value, style },
+      )
+    }
+    case 'line': {
+      const start = parseId(body['start'], 'start')
+      if (!start.ok) return start
+      const end = parseId(body['end'], 'end')
+      if (!end.ok) return end
+      return okay(
+        style === undefined
+          ? { kind, start: start.value, end: end.value }
+          : { kind, start: start.value, end: end.value, style },
+      )
+    }
+    case 'polyline': {
+      const points = parseIdArray(body['points'], 'points')
+      if (!points.ok) return points
+      const closedValue = body['closed']
+      if (closedValue !== undefined && typeof closedValue !== 'boolean') {
+        return fail('closed 必须是布尔值', 'closed')
+      }
+      const closed = closedValue === true
+      return okay(
+        style === undefined
+          ? { kind, points: points.value, closed }
+          : { kind, points: points.value, closed, style },
+      )
+    }
+    case 'planar-surface': {
+      const origin = parseId(body['origin'], 'origin')
+      if (!origin.ok) return origin
+      const u = parseId(body['u'], 'u')
+      if (!u.ok) return u
+      const v = parseId(body['v'], 'v')
+      if (!v.ok) return v
+      return okay(
+        style === undefined
+          ? { kind, origin: origin.value, u: u.value, v: v.value }
+          : { kind, origin: origin.value, u: u.value, v: v.value, style },
+      )
+    }
+  }
+}
+
+function parseUpdatePatchFields(
+  kind: GeoObjectKind,
+  value: Record<string, unknown>,
+): ParseResult<UpdatePatch> {
+  const patch: UpdatePatch = {}
+  switch (kind) {
+    case 'point': {
+      if (value['point'] !== undefined) {
+        const point = parseVec3(value['point'], 'patch.point')
+        if (!point.ok) return point
+        patch.point = point.value
+      }
+      break
+    }
+    case 'line': {
+      if (value['start'] !== undefined) {
+        const start = parseId(value['start'], 'patch.start')
+        if (!start.ok) return start
+        patch.start = start.value
+      }
+      if (value['end'] !== undefined) {
+        const end = parseId(value['end'], 'patch.end')
+        if (!end.ok) return end
+        patch.end = end.value
+      }
+      break
+    }
+    case 'polyline': {
+      if (value['points'] !== undefined) {
+        const points = parseIdArray(value['points'], 'patch.points')
+        if (!points.ok) return points
+        patch.points = points.value
+      }
+      if (value['closed'] !== undefined) {
+        if (typeof value['closed'] !== 'boolean') {
+          return fail('patch.closed 必须是布尔值', 'patch.closed')
+        }
+        patch.closed = value['closed']
+      }
+      break
+    }
+    case 'planar-surface': {
+      for (const field of ['origin', 'u', 'v'] as const) {
+        if (value[field] === undefined) continue
+        const ref = parseId(value[field], `patch.${field}`)
+        if (!ref.ok) return ref
+        patch[field] = ref.value
+      }
+      break
+    }
+  }
+  const style = parseStyle(value['style'], 'patch.style')
+  if (!style.ok) return style
+  if (style.value !== undefined) patch.style = style.value
+  return okay(patch)
+}
+
+/** 409 的引用者摘要：客户端列表只用到 id/kind/name，不必回传整个对象定义。 */
+function referrerSummary(object: GeoObjectDef): Record<string, unknown> {
+  const summary: Record<string, unknown> = { id: object.id, kind: object.kind }
+  if (object.style?.name !== undefined) summary['name'] = object.style.name
+  return summary
+}
+
+function errorMessageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function badRequest(message: string, field?: string): GeoApiResponse {
+  const error: Record<string, unknown> = { code: 'geo-invalid-parameter', message }
+  if (field !== undefined) error['field'] = field
+  return { status: 400, body: { ok: false, error } }
+}
+
+function storeErrorResponse(error: unknown): GeoApiResponse {
+  if (!(error instanceof GeoStoreError)) throw error
+  const detail: Record<string, unknown> = { code: error.code, message: error.message }
+  if (error.issues !== undefined) detail['issues'] = error.issues
+  if (error.referrers !== undefined) {
+    detail['referrers'] = error.referrers.map(referrerSummary)
+  }
+  const status =
+    error.code === 'geo-in-use' ? 409 : error.code === 'geo-not-found' ? 404 : 422
+  return { status, body: { ok: false, error: detail } }
+}
+
+function openFailed(path: string, message: string, issues?: readonly GeoIssue[]): GeoApiResponse {
+  const error: Record<string, unknown> = {
+    code: 'geo-open-failed',
+    message: `打开几何文档失败：${path}；${message}`,
+  }
+  if (issues !== undefined) error['issues'] = issues
+  return { status: 422, body: { ok: false, error } }
+}
+
+/**
+ * 构造几何服务：一个实例 = 一份内存文档 + 一条撤销历史 + `dataDir`。
+ *
+ * 保存/打开用**同步** fs：文档很小（对象层，不含网格），同步写让"写临时文件 →
+ * rename"在同一轮事件循环里完成，不会与并发的另一个保存交错；同时让单测不必
+ * 引入轮询等待。
+ */
+export function createGeoService(options: GeoApiOptions): GeoService {
+  const store = new GeoStore()
+  const documentPath = join(options.dataDir, GEO_DOCUMENT_FILENAME)
+
+  /** 成功响应统一携带文档与历史：客户端据一份响应就能重画，不需要二次 GET。 */
+  function snapshot(): Record<string, unknown> {
+    return { document: store.document, history: store.history }
+  }
+
+  function state(): GeoApiResponse {
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  function createFromSpec(spec: CreateSpec): GeoObjectId {
+    switch (spec.kind) {
+      case 'point':
+        return store.createPoint(spec.point, spec.style)
+      case 'line':
+        return store.createLine(spec.start, spec.end, spec.style)
+      case 'polyline':
+        return store.createPolyline(spec.points, spec.closed, spec.style)
+      case 'planar-surface':
+        return store.createPlanarSurface(spec.origin, spec.u, spec.v, spec.style)
+    }
+  }
+
+  function create(body: unknown): GeoApiResponse {
+    const parsed = parseCreateBody(body)
+    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    try {
+      const id = createFromSpec(parsed.value)
+      return { status: 200, body: { ok: true, ...snapshot(), id } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function update(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id', 'patch'])
+    if (unknownKey !== undefined) {
+      return badRequest(`更新请求不接受字段 ${unknownKey}；只接受 id, patch`, unknownKey)
+    }
+    const id = parseId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    const patchValue = body['patch']
+    if (!isRecord(patchValue)) return badRequest('patch 必须是对象', 'patch')
+    // 明确拒绝而不是忽略：客户端若试图改 id/kind，说明它按错误的契约在写入。
+    if (patchValue['id'] !== undefined || patchValue['kind'] !== undefined) {
+      return badRequest('patch 不允许修改 id 或 kind', 'patch')
+    }
+
+    const document: ArchDocument = store.document
+    const object = findGeoObject(document, id.value)
+    if (object === undefined) {
+      return storeErrorResponse(
+        new GeoStoreError('geo-not-found', `未找到几何对象 ${id.value}`),
+      )
+    }
+    const unknownPatchKey = firstUnknownKey(patchValue, PATCH_FIELDS[object.kind])
+    if (unknownPatchKey !== undefined) {
+      return badRequest(
+        `${object.kind} 的 patch 不接受字段 ${unknownPatchKey}；只接受 ${PATCH_FIELDS[object.kind].join(', ')}`,
+        `patch.${unknownPatchKey}`,
+      )
+    }
+    const parsed = parseUpdatePatchFields(object.kind, patchValue)
+    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    const patch = parsed.value
+
+    try {
+      switch (object.kind) {
+        case 'point': {
+          const target: { point?: Vec3; style?: Partial<GeoStyle> } = {}
+          if (patch.point !== undefined) target.point = patch.point
+          if (patch.style !== undefined) target.style = patch.style
+          store.updatePoint(object.id, target)
+          break
+        }
+        case 'line': {
+          const target: {
+            start?: GeoObjectId
+            end?: GeoObjectId
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.start !== undefined) target.start = patch.start
+          if (patch.end !== undefined) target.end = patch.end
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateLine(object.id, target)
+          break
+        }
+        case 'polyline': {
+          const target: {
+            points?: readonly GeoObjectId[]
+            closed?: boolean
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.points !== undefined) target.points = patch.points
+          if (patch.closed !== undefined) target.closed = patch.closed
+          if (patch.style !== undefined) target.style = patch.style
+          store.updatePolyline(object.id, target)
+          break
+        }
+        case 'planar-surface': {
+          const target: {
+            origin?: GeoObjectId
+            u?: GeoObjectId
+            v?: GeoObjectId
+            style?: Partial<GeoStyle>
+          } = {}
+          if (patch.origin !== undefined) target.origin = patch.origin
+          if (patch.u !== undefined) target.u = patch.u
+          if (patch.v !== undefined) target.v = patch.v
+          if (patch.style !== undefined) target.style = patch.style
+          store.updatePlanarSurface(object.id, target)
+          break
+        }
+      }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  function remove(body: unknown): GeoApiResponse {
+    if (!isRecord(body)) return badRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['id', 'force'])
+    if (unknownKey !== undefined) {
+      return badRequest(`删除请求不接受字段 ${unknownKey}；只接受 id, force`, unknownKey)
+    }
+    const id = parseId(body['id'], 'id')
+    if (!id.ok) return badRequest(id.message, id.field)
+    const forceValue = body['force']
+    if (forceValue !== undefined && typeof forceValue !== 'boolean') {
+      return badRequest('force 必须是布尔值', 'force')
+    }
+    try {
+      const result = store.deleteObject(id.value, forceValue === true ? { force: true } : {})
+      return {
+        status: 200,
+        body: { ok: true, ...snapshot(), deleted: result.deleted },
+      }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  function undo(): GeoApiResponse {
+    store.undo()
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  function redo(): GeoApiResponse {
+    store.redo()
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  function reset(): GeoApiResponse {
+    try {
+      // `load` 校验后替换并清空两个历史栈；空文档必然合法，因此这里不会失败。
+      store.load(emptyArchDocument())
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  function save(): GeoApiResponse {
+    const tempPath =
+      `${documentPath}.${process.pid}-${Date.now()}-` +
+      `${Math.floor(Math.random() * 1_000_000)}.tmp`
+    try {
+      mkdirSync(options.dataDir, { recursive: true })
+      // 先写同目录临时文件再 rename：同分区 rename 是原子的，进程被杀也不会
+      // 留下"写了一半"的 arch-geo.json（残留的只会是 .tmp）。
+      writeFileSync(tempPath, serializeArchDocument(store.document), 'utf8')
+      renameSync(tempPath, documentPath)
+    } catch (error) {
+      try {
+        unlinkSync(tempPath)
+      } catch {
+        // 临时文件可能根本没创建；清理失败不改变主错误。
+      }
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: {
+            code: 'geo-save-failed',
+            message: `保存几何文档失败：${documentPath}；原始错误：${errorMessageOf(error)}`,
+          },
+        },
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        ...snapshot(),
+        path: documentPath,
+        savedAt: new Date().toISOString(),
+      },
+    }
+  }
+
+  function open(): GeoApiResponse {
+    let text: string
+    try {
+      text = readFileSync(documentPath, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return {
+          status: 404,
+          body: {
+            ok: false,
+            error: {
+              code: 'geo-not-found',
+              message: `几何文档不存在：${documentPath}（请先保存）`,
+            },
+          },
+        }
+      }
+      return openFailed(documentPath, `读取失败：${errorMessageOf(error)}`)
+    }
+
+    let value: unknown
+    try {
+      value = JSON.parse(text)
+    } catch (error) {
+      return openFailed(documentPath, `文件不是合法 JSON：${errorMessageOf(error)}`, [
+        {
+          code: 'geo-document-invalid',
+          message: `arch-geo.json 不是合法 JSON：${errorMessageOf(error)}`,
+          severity: 'error',
+        },
+      ])
+    }
+
+    const parsed = parseArchDocument(value)
+    if (!parsed.ok) {
+      const errors = parsed.issues.filter((issue) => issue.severity === 'error').length
+      return openFailed(documentPath, `文档校验未通过（${errors} 项错误）`, parsed.issues)
+    }
+    try {
+      store.load(parsed.document)
+    } catch (error) {
+      if (error instanceof GeoStoreError) {
+        return openFailed(documentPath, `载入失败：${error.message}`, error.issues)
+      }
+      return openFailed(documentPath, `载入失败：${errorMessageOf(error)}`)
+    }
+    return { status: 200, body: { ok: true, ...snapshot() } }
+  }
+
+  return { store, state, create, update, remove, undo, redo, reset, save, open }
+}
