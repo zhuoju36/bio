@@ -354,4 +354,267 @@ test('formatReferrers：名称优先，否则 id + 中文类型', () => {
     'cv-1 直线、sf-2（屋面）',
   )
   assert.equal(formatReferrers(null), '')
+  // P170/M2a 的曲线引用者也要有中文类型，而不是裸英文 kind。
+  assert.equal(
+    formatReferrers([
+      { id: 'cv-3', kind: 'circle' },
+      { id: 'cv-4', kind: 'arc' },
+      { id: 'cv-5', kind: 'ellipse' },
+      { id: 'cv-6', kind: 'spline' },
+    ]),
+    'cv-3 圆、cv-4 弧、cv-5 椭圆、cv-6 样条',
+  )
+})
+
+/**
+ * 曲线族文档：7 个点 + 圆/弧/椭圆/样条各一条。
+ * 坐标与 `bio-geo` 的 curveDocument 一致，便于和查询层数字对齐。
+ */
+function curveDocument() {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 7, curve: 4, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [0, 1, 0] },
+      { kind: 'point', id: 'pt-4', point: [-1, 0, 0] },
+      { kind: 'point', id: 'pt-5', point: [2, 1, 0] },
+      { kind: 'point', id: 'pt-6', point: [3, 1, 0] },
+      { kind: 'point', id: 'pt-7', point: [4, 1, 0] },
+      { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 2], radius: 2 },
+      { kind: 'arc', id: 'cv-2', start: 'pt-2', through: 'pt-3', end: 'pt-4' },
+      {
+        kind: 'ellipse',
+        id: 'cv-3',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 4,
+        minorRadius: 2,
+        rotation: 0,
+      },
+      { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
+    ],
+  }
+}
+
+test('create：圆/弧/椭圆的请求体与契约字段一致，成功后选中新 id', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: { ...EMPTY_DOCUMENT, counters: { point: 7, curve: 0, surface: 0 } },
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.objects]: () =>
+      response(200, {
+        ok: true,
+        id: 'cv-1',
+        document: curveDocument(),
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+
+  const circle = await session.create({
+    kind: 'circle',
+    center: 'pt-1',
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+  assert.equal(circle.ok, true)
+  assert.equal(circle.id, 'cv-1')
+  assert.deepEqual(calls[1].body, {
+    kind: 'circle',
+    center: 'pt-1',
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+  assert.equal(session.getState().selectedId, 'cv-1')
+  assert.equal(session.getState().document.objects.length, 11)
+
+  const arc = await session.create({ kind: 'arc', start: 'pt-2', through: 'pt-3', end: 'pt-4' })
+  assert.equal(arc.ok, true)
+  assert.deepEqual(calls[2].body, {
+    kind: 'arc',
+    start: 'pt-2',
+    through: 'pt-3',
+    end: 'pt-4',
+  })
+
+  const ellipse = await session.create({
+    kind: 'ellipse',
+    center: 'pt-1',
+    normal: [0, 0, 1],
+    majorRadius: 4,
+    minorRadius: 2,
+    rotation: Math.PI / 6,
+  })
+  assert.equal(ellipse.ok, true)
+  assert.deepEqual(calls[3].body, {
+    kind: 'ellipse',
+    center: 'pt-1',
+    normal: [0, 0, 1],
+    majorRadius: 4,
+    minorRadius: 2,
+    rotation: Math.PI / 6,
+  })
+})
+
+test('create：样条 fitPoints + closed 原样提交，closed 样条不被客户端改写', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: curveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.objects]: () =>
+      response(200, {
+        ok: true,
+        id: 'cv-5',
+        document: {
+          ...curveDocument(),
+          counters: { point: 7, curve: 5, surface: 0 },
+          objects: [
+            ...curveDocument().objects,
+            { kind: 'spline', id: 'cv-5', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
+          ],
+        },
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+
+  const open = await session.create({
+    kind: 'spline',
+    fitPoints: ['pt-5', 'pt-6', 'pt-7'],
+    closed: false,
+  })
+  assert.equal(open.ok, true)
+  assert.deepEqual(calls[1].body, {
+    kind: 'spline',
+    fitPoints: ['pt-5', 'pt-6', 'pt-7'],
+    closed: false,
+  })
+  assert.equal(session.getState().selectedId, 'cv-5')
+  assert.equal(session.getState().objectCount, 12)
+})
+
+test('update：曲线 patch 只送改动字段（圆半径 / 弧经过点 / 椭圆半轴 / 样条拟合点）', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: curveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.update]: () =>
+      response(200, {
+        ok: true,
+        document: curveDocument(),
+        history: { canUndo: true, canRedo: false, depth: 1 },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('cv-1')
+
+  const radius = await session.update('cv-1', { radius: 3 })
+  assert.equal(radius.ok, true)
+  assert.deepEqual(calls[1].body, { id: 'cv-1', patch: { radius: 3 } })
+
+  const through = await session.update('cv-2', { through: 'pt-3' })
+  assert.equal(through.ok, true)
+  assert.deepEqual(calls[2].body, { id: 'cv-2', patch: { through: 'pt-3' } })
+
+  const ellipse = await session.update('cv-3', {
+    majorRadius: 5,
+    minorRadius: 2.5,
+    rotation: Math.PI / 4,
+  })
+  assert.equal(ellipse.ok, true)
+  assert.deepEqual(calls[3].body, {
+    id: 'cv-3',
+    patch: { majorRadius: 5, minorRadius: 2.5, rotation: Math.PI / 4 },
+  })
+
+  const spline = await session.update('cv-4', { fitPoints: ['pt-5', 'pt-7'], closed: false })
+  assert.equal(spline.ok, true)
+  assert.deepEqual(calls[4].body, {
+    id: 'cv-4',
+    patch: { fitPoints: ['pt-5', 'pt-7'], closed: false },
+  })
+  assert.equal(session.getState().selectedId, 'cv-1', 'update 后选择保持')
+})
+
+test('move point：POST /update 的 patch.point 是三元素坐标，引用对象随文档整体替换', async () => {
+  const moved = curveDocument()
+  moved.objects[0] = { kind: 'point', id: 'pt-1', point: [2, 2, 0] }
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: curveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.update]: () =>
+      response(200, {
+        ok: true,
+        document: moved,
+        history: { canUndo: true, canRedo: false, depth: 1, undoLabel: '移动点' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+
+  const result = await session.update('pt-1', { point: [2, 2, 0] })
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls[1].body, { id: 'pt-1', patch: { point: [2, 2, 0] } })
+  assert.deepEqual(session.getState().document.objects[0].point, [2, 2, 0])
+  assert.equal(session.getState().selectedId, 'pt-1')
+  assert.equal(session.getState().history.canUndo, true)
+})
+
+test('delete 409：曲线引用者（圆/弧/椭圆/样条）都显示中文类型', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, {
+        ok: true,
+        document: curveDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+      }),
+    [GEO_ENDPOINTS.delete]: () =>
+      response(409, {
+        ok: false,
+        error: {
+          code: 'geo-in-use',
+          message: '对象被引用，不能删除',
+          referrers: [
+            { id: 'cv-1', kind: 'circle' },
+            { id: 'cv-2', kind: 'arc' },
+            { id: 'cv-3', kind: 'ellipse' },
+            { id: 'cv-4', kind: 'spline', name: '道路中心线' },
+          ],
+        },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+
+  const result = await session.remove('pt-1')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-in-use')
+  assert.equal(result.referrers.length, 4)
+  assert.match(result.message, /cv-1 圆/)
+  assert.match(result.message, /cv-2 弧/)
+  assert.match(result.message, /cv-3 椭圆/)
+  assert.match(result.message, /cv-4（道路中心线）/)
+  assert.equal(session.getState().document.objects.length, 11, '失败不改变文档')
 })
