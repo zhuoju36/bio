@@ -3272,6 +3272,16 @@ async function handleRequest(
         writeGeoApiResponse(response, geoService.state())
         return
       }
+      // 曲面文档对象 → 内核 spec（P172）：只读查询，判定与响应体在 `src/geo-api.ts`。
+      // `surface-spec` 与 `/api/geo/surface/*` 是两条路由（前者是文档层，后者是内核），
+      // 必须在下面的 `shape` / `surface` 前缀分发之前消费掉。
+      if (url.pathname === '/api/geo/surface-spec' && request.method === 'GET') {
+        writeGeoApiResponse(
+          response,
+          geoService.surfaceSpec(url.searchParams.get('objectId')),
+        )
+        return
+      }
       // 三维几何 shape（P170/M1b）：与 body 路由并列，但请求判定全在
       // `src/geo-shape-api.ts`（纯函数 + GeoShapeKernel），这里只切 action 并写帧。
       // 必须排在下面的 `/api/geo/*` POST 分发之前：否则 `shape` 会被当成未知 action。
@@ -3363,7 +3373,7 @@ async function handleRequest(
           code: 'geo-unknown-route',
           message:
             `接口不存在：${url.pathname}。` +
-            '/api/geo/* 只提供 state、objects、update、delete、' +
+            '/api/geo/* 只提供 state、surface-spec、objects、update、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、' +
             'undo、redo、save、open、new。',
         },
