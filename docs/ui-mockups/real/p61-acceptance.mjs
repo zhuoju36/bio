@@ -247,7 +247,8 @@ const lifecycle = await page.evaluate(async () => {
         state: toast.dataset.state ?? '',
         text: toast.textContent,
       })
-      if (performance.now() - start > 2000) done()
+      // P160：画布 toast hold 3600 + fade 250，采样窗口要覆盖完整生命周期。
+      if (performance.now() - start > 6000) done()
       else requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
@@ -275,15 +276,15 @@ if (lifecycle === null) {
   expect(fadeStart !== undefined, '保持后开始淡出（data-state=fading）', `${fadeStart?.at ?? '—'}ms`)
   expect(hidden !== undefined, '淡出后隐藏（display:none）', `${hidden?.at ?? '—'}ms`)
   if (hidden !== undefined) {
-    // 软 GL 无头环境下计时器可能被渲染帧推迟，给到 2.6s 的上限；正常机器约 1.4s。
-    expect(hidden.at >= 1300 && hidden.at <= 2600, '约 1.6s 后 opacity=0 且 display:none', `${hidden.at}ms`)
+    // 软 GL 无头环境下计时器可能被渲染帧推迟；正常机器约 3.85s（3600 + 250）。
+    expect(hidden.at >= 3500 && hidden.at <= 5000, '约 3.9s 后 opacity=0 且 display:none', `${hidden.at}ms`)
     const hadZeroOpacity = lifecycle.some(
-      (sample) => sample.at >= 1200 && sample.at <= hidden.at && sample.opacity <= 0.01,
+      (sample) => sample.at >= 3500 && sample.at <= hidden.at && sample.opacity <= 0.01,
     )
     expect(hadZeroOpacity, '隐藏前 opacity 已变为 0', String(hadZeroOpacity))
     if (fadeStart !== undefined) {
       const fadeGap = hidden.at - fadeStart.at
-      expect(fadeGap >= 160 && fadeGap <= 700, 'fade 200ms（计时器间隔）', `${fadeGap}ms`)
+      expect(fadeGap >= 200 && fadeGap <= 900, 'fade 250ms（计时器间隔）', `${fadeGap}ms`)
     }
   }
 }

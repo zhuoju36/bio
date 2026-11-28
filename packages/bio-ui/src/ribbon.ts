@@ -277,12 +277,15 @@ export interface RibbonDropdownCommand extends RibbonCommand {
  */
 const DROPDOWN_Z_INDEX = 30
 
+/** 提示严重程度：info 绿 / warn 黄 / error 红（与外壳 `.bio-toast` 同一套）。 */
+export type RibbonNotifyKind = 'info' | 'warn' | 'error'
+
 /** 命令执行时拿到的上下文。 */
 export interface RibbonContext {
   /** 当前选项卡 id。 */
   readonly activeTab: string
   /** 通知：命令已执行（用于状态栏/toast，可由宿主注入）。 */
-  readonly notify: (message: string) => void
+  readonly notify: (message: string, kind?: RibbonNotifyKind) => void
 }
 
 /**
@@ -327,7 +330,7 @@ export interface RibbonOptions {
    * 外壳会注入自己的 `notify`（toast），这样"命令执行了"的提示和状态栏/toast
    * 是同一套反馈，而不是各写各的 console。
    */
-  readonly notify?: (message: string) => void
+  readonly notify?: (message: string, kind?: RibbonNotifyKind) => void
   /** 告警回调（默认 `console.warn`），用于未知选项卡、畸形 order/size 等。 */
   readonly warn?: (message: string) => void
   /**
@@ -1167,7 +1170,8 @@ export function createRibbon(options: RibbonOptions): Ribbon {
     } catch (error) {
       // 命令失败要如实报告；不能因为一个命令炸掉整个功能区
       const message = t('bio-ui.ribbon.34', { p0: String(entry.command.title), p1: String(describeError(error)) })
-      notify(message)
+      // 命令抛错是明确失败：红色，不要和普通"已执行"混成绿色。
+      notify(message, 'error')
       console.error(`[bio-ui] ${message}`)
     }
     // onCommand 是"点击出口"：执行失败也算点击过（埋点/测试需要看到这一次）
@@ -1429,7 +1433,7 @@ export function createRibbon(options: RibbonOptions): Ribbon {
       spec.select(option.value)
     } catch (error) {
       const message = t('bio-ui.ribbon.40', { p0: String(resolveTitle(entry.command, entry.id, warn)), p1: String(describeError(error)) })
-      notify(message)
+      notify(message, 'error')
       console.error(`[bio-ui] ${message}`)
     }
     // 与按钮命令同一个"执行出口"：埋点/测试能看到这一次选择

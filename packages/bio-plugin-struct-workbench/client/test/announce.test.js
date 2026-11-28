@@ -54,6 +54,31 @@ test('有接收方：派发 bio:struct-info，handled=true 时不再调平台通
   assert.deepEqual(notified, [], '顶部 toast 接住就不该再弹右下角')
 })
 
+test('tone：detail.tone 透传给结构插件；缺省/非法值按 info，兜底通知同 tone', () => {
+  const win = createWindow()
+  const details = []
+  win.addEventListener(STRUCT_INFO_EVENT, (event) => {
+    details.push(event.detail.tone)
+    event.detail.handled = true
+  })
+  assert.equal(announceInfo({ notify: () => {} }, '降级提示', win, 'warn'), true)
+  assert.equal(announceInfo({ notify: () => {} }, '失败', win, 'error'), true)
+  assert.equal(announceInfo({ notify: () => {} }, '普通', win), true)
+  assert.equal(announceInfo({ notify: () => {} }, '怪 tone', win, 'fatal'), true)
+  assert.deepEqual(details, ['warn', 'error', 'info', 'info'])
+
+  // 没有接收方：兜底 api.notify 也必须带同一个 tone（不能降级成 info）。
+  const notified = []
+  const handled = announceInfo(
+    { notify: (message, kind) => notified.push({ message, kind }) },
+    '降级提示',
+    createWindow(),
+    'warn',
+  )
+  assert.equal(handled, false)
+  assert.deepEqual(notified, [{ message: '降级提示', kind: 'warn' }])
+})
+
 test('没有接收方收下（handled 未置 true）：退回平台通知，且只报一次', () => {
   const win = createWindow()
   const notified = []

@@ -887,7 +887,10 @@ export function createAnalysisCommands({ api, source, store, schedule, targetWin
     }
 
     const counts = countIssueSeverities(issues)
-    notify(formatModelCheckMessage(issues), counts.error > 0 ? 'error' : 'info')
+    // 有 error = 红色失败；只有 warning = 黄色降级（检查完成、但需要看一眼）；
+    // 无问题才是绿色成功。不能把"有 warning"也刷成红色。
+    const kind = counts.error > 0 ? 'error' : counts.warning > 0 ? 'warn' : 'info'
+    notify(formatModelCheckMessage(issues), kind)
     // 问题清单已在底栏「校验问题」里长期可见；状态栏只报一次汇总。
     setStatus(formatModelCheckMessage(issues))
     return counts

@@ -120,12 +120,12 @@ export default {
      * 的点画命令留给 `flash` 的提示条（`prompt.js`）。
      */
     const toastResult = createResultToast({
-      toast: (message) => viewportCommands.toast(message),
-      notify: (message) => api.notify(message),
+      toast: (message, tone) => viewportCommands.toast(message, tone),
+      notify: (message, tone) => api.notify(message, tone),
     })
-    // 「切到结果视图但没有结果」的提示走同一条画布 toast 通道：store 不依赖
-    // DOM/视口，提示出口由装配层注入（切视图本身永远不触发求解）。
-    installResultNotice(toastResult)
+    // 「切到结果视图但没有结果」是**降级**而非失败：视图已经切过去，只是没图
+    // 可画，所以用黄色警告（P160），与普通"已切换"的绿色回声区分开。
+    installResultNotice((message) => toastResult(message, 'warn'))
     // 本插件自己的显示开关（settings.js）与工作台的锁回执共用这个出口。
     installInfoNotice(toastResult)
 
