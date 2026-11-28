@@ -19,6 +19,7 @@ import {
   isArchDocument,
   isObjectLocked,
   isObjectVisible,
+  isSurfaceKind,
   layerObjectCount,
   lineEndpoints,
   nextGeoObjectId,
@@ -30,12 +31,14 @@ import {
   referrersOf,
   refsOf,
   resolvePoint,
+  resolveSurfaceGeometry,
   sampleCurve,
   serializeArchDocument,
   splineFitPoints,
   surfaceArea,
   surfaceCorners,
   surfaceNormal,
+  surfaceProfilePoints,
   validateArchDocument,
   visibleDocumentBounds,
   withCounterBumped,
@@ -1101,3 +1104,583 @@ test('v1 → v2 迁移：默认图层、对象归属、计数器保留；写出�
     assert.ok(broken.issues.some((issue) => issue.code === 'geo-line-degenerate'))
   }
 })
+
+/**
+ * 曲面族夹具：11 个点 + 5 种生成曲面 + 1 个平面面。
+ *
+ * 坐标都是整数：包围盒 [0,0,0]–[3,2,3]、四角与截面坐标都能心算，不靠“跑出来
+ * 是什么就断言什么”。五种曲面的引用点刻意重叠（都引用 pt-1…pt-3），用来验证
+ * “跨对象共享点合法、同一对象内重复才报错”。
+ */
+function surfaceDocument(): ArchDocument {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ ...DEFAULT_LAYER }],
+    currentLayerId: 'ly-1',
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [2, 0, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 2, 0] },
+      { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 2, 0] },
+      { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [0, 0, 3] },
+      { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [2, 0, 3] },
+      { kind: 'point', id: 'pt-7', layerId: 'ly-1', point: [2, 2, 3] },
+      { kind: 'point', id: 'pt-8', layerId: 'ly-1', point: [0, 2, 3] },
+      { kind: 'point', id: 'pt-9', layerId: 'ly-1', point: [3, 0, 0] },
+      { kind: 'point', id: 'pt-10', layerId: 'ly-1', point: [3, 0, 1] },
+      { kind: 'point', id: 'pt-11', layerId: 'ly-1', point: [3, 0, 2] },
+      {
+        kind: 'extrude-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        vector: [0, 0, 3],
+      },
+      {
+        kind: 'revolve-surface',
+        id: 'sf-2',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        axisOrigin: [0, 0, 0],
+        axisDirection: [0, 0, 2],
+        angle: Math.PI,
+      },
+      {
+        kind: 'loft-surface',
+        id: 'sf-3',
+        layerId: 'ly-1',
+        sections: [
+          ['pt-1', 'pt-2', 'pt-3'],
+          ['pt-5', 'pt-6', 'pt-7'],
+        ],
+      },
+      {
+        kind: 'sweep-surface',
+        id: 'sf-4',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        path: ['pt-9', 'pt-10', 'pt-11'],
+      },
+      {
+        kind: 'patch-surface',
+        id: 'sf-5',
+        layerId: 'ly-1',
+        boundaries: [
+          ['pt-1', 'pt-2'],
+          ['pt-3', 'pt-4'],
+          ['pt-5', 'pt-6'],
+          ['pt-7', 'pt-8'],
+        ],
+      },
+      {
+        kind: 'planar-surface',
+        id: 'sf-6',
+        layerId: 'ly-1',
+        origin: 'pt-1',
+        u: 'pt-2',
+        v: 'pt-4',
+      },
+    ],
+    counters: { point: 11, curve: 0, surface: 6, layer: 1 },
+  }
+}
+
+test('曲面族：合法文档零错误、统计、引用、控制点与内核 spec 映射', () => {
+  const document = surfaceDocument()
+  assert.deepEqual(validateArchDocument(document), [])
+  assert.deepEqual(documentStats(document), {
+    points: 11,
+    curves: 0,
+    surfaces: 6,
+    objects: 17,
+    layers: 1,
+  })
+
+  // isSurfaceKind 覆盖全部曲面 kind，且不把点/曲线误判成曲面。
+  for (const kind of [
+    'planar-surface',
+    'extrude-surface',
+    'revolve-surface',
+    'loft-surface',
+    'sweep-surface',
+    'patch-surface',
+  ] as const) {
+    assert.equal(isSurfaceKind(kind), true)
+  }
+  assert.equal(isSurfaceKind('point'), false)
+  assert.equal(isSurfaceKind('spline'), false)
+
+  const extrude = findGeoObject(document, 'sf-1')
+  const revolve = findGeoObject(document, 'sf-2')
+  const loft = findGeoObject(document, 'sf-3')
+  const sweep = findGeoObject(document, 'sf-4')
+  const patch = findGeoObject(document, 'sf-5')
+  const planar = findGeoObject(document, 'sf-6')
+  assert.ok(extrude && revolve && loft && sweep && patch && planar)
+
+  // 引用顺序必须与定义一致：扫掠同时包含轮廓与路径，放样/patch 按占平后的顺序。
+  assert.deepEqual(refsOf(extrude), ['pt-1', 'pt-2', 'pt-3', 'pt-4'])
+  assert.deepEqual(refsOf(revolve), ['pt-1', 'pt-2', 'pt-3'])
+  assert.deepEqual(refsOf(loft), ['pt-1', 'pt-2', 'pt-3', 'pt-5', 'pt-6', 'pt-7'])
+  assert.deepEqual(refsOf(sweep), ['pt-1', 'pt-2', 'pt-3', 'pt-9', 'pt-10', 'pt-11'])
+  assert.deepEqual(refsOf(patch), [
+    'pt-1',
+    'pt-2',
+    'pt-3',
+    'pt-4',
+    'pt-5',
+    'pt-6',
+    'pt-7',
+    'pt-8',
+  ])
+  assert.deepEqual(refsOf(planar), ['pt-1', 'pt-2', 'pt-4'])
+  // 同一个点可以被多个曲面引用（跨对象共享合法）。
+  assert.deepEqual(
+    referrersOf(document, 'pt-1').map((object) => object.id),
+    ['sf-1', 'sf-2', 'sf-3', 'sf-4', 'sf-5', 'sf-6'],
+  )
+
+  // 曲面的控制点：平面面给四角，单轮廓给 profile，多段给二维数组。
+  assert.deepEqual(surfaceProfilePoints(document, extrude), [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 2, 0],
+    [0, 2, 0],
+  ])
+  assert.deepEqual(surfaceProfilePoints(document, loft), [
+    [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+    ],
+    [
+      [0, 0, 3],
+      [2, 0, 3],
+      [2, 2, 3],
+    ],
+  ])
+  assert.deepEqual(surfaceProfilePoints(document, patch), [
+    [
+      [0, 0, 0],
+      [2, 0, 0],
+    ],
+    [
+      [2, 2, 0],
+      [0, 2, 0],
+    ],
+    [
+      [0, 0, 3],
+      [2, 0, 3],
+    ],
+    [
+      [2, 2, 3],
+      [0, 2, 3],
+    ],
+  ])
+  // 扫掠只回轮廓，路径点是生成参数、不是轮廓。
+  assert.deepEqual(surfaceProfilePoints(document, sweep), [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 2, 0],
+  ])
+  assert.deepEqual(surfaceProfilePoints(document, planar), [
+    [0, 0, 0],
+    [2, 0, 0],
+    [2, 2, 0],
+    [0, 2, 0],
+  ])
+  // 非曲面对象没有“曲面控制点”。
+  const point = findGeoObject(document, 'pt-1')
+  assert.ok(point)
+  assert.equal(surfaceProfilePoints(document, point), undefined)
+  assert.equal(resolveSurfaceGeometry(document, point), undefined)
+
+  // 与内核 GeoSurfaceSpec 结构相同的纯对象（kind 用内核口径 planar/extrude/…）。
+  assert.deepEqual(resolveSurfaceGeometry(document, extrude), {
+    kind: 'extrude',
+    profile: [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+      [0, 2, 0],
+    ],
+    vector: [0, 0, 3],
+  })
+  assert.deepEqual(resolveSurfaceGeometry(document, revolve), {
+    kind: 'revolve',
+    profile: [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+    ],
+    axisOrigin: [0, 0, 0],
+    axisDirection: [0, 0, 2],
+    angle: Math.PI,
+  })
+  assert.deepEqual(resolveSurfaceGeometry(document, loft), {
+    kind: 'loft',
+    sections: [
+      [
+        [0, 0, 0],
+        [2, 0, 0],
+        [2, 2, 0],
+      ],
+      [
+        [0, 0, 3],
+        [2, 0, 3],
+        [2, 2, 3],
+      ],
+    ],
+  })
+  assert.deepEqual(resolveSurfaceGeometry(document, sweep), {
+    kind: 'sweep',
+    profile: [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+    ],
+    path: [
+      [3, 0, 0],
+      [3, 0, 1],
+      [3, 0, 2],
+    ],
+  })
+  assert.deepEqual(resolveSurfaceGeometry(document, planar), {
+    kind: 'planar',
+    points: [
+      [0, 0, 0],
+      [2, 0, 0],
+      [2, 2, 0],
+      [0, 2, 0],
+    ],
+  })
+
+  // 曲面纳入包围盒的是引用点（不含拉伸终点等生成几何）：夹具所有点都在 [3,2,3] 内。
+  assert.deepEqual(documentBounds(document), { min: [0, 0, 0], max: [3, 2, 3] })
+  assert.deepEqual(visibleDocumentBounds(document), { min: [0, 0, 0], max: [3, 2, 3] })
+})
+
+test('曲面克隆/序列化：嵌套引用表与向量都深拷贝', () => {
+  const document = surfaceDocument()
+  const cloned = cloneArchDocument(document)
+  assert.deepEqual(cloned, document)
+
+  const clonedLoft = cloned.objects.find((object) => object.id === 'sf-3')
+  const originalLoft = document.objects.find((object) => object.id === 'sf-3')
+  assert.ok(clonedLoft?.kind === 'loft-surface' && originalLoft?.kind === 'loft-surface')
+  // 外层与每个截面都必须新建：只 spread 外层会让撤销快照与当前文档共享内层数组。
+  assert.notEqual(clonedLoft.sections, originalLoft.sections)
+  assert.notEqual(clonedLoft.sections[0], originalLoft.sections[0])
+
+  const clonedPatch = cloned.objects.find((object) => object.id === 'sf-5')
+  const originalPatch = document.objects.find((object) => object.id === 'sf-5')
+  assert.ok(clonedPatch?.kind === 'patch-surface' && originalPatch?.kind === 'patch-surface')
+  assert.notEqual(clonedPatch.boundaries, originalPatch.boundaries)
+  assert.notEqual(clonedPatch.boundaries[1], originalPatch.boundaries[1])
+
+  const clonedExtrude = cloned.objects.find((object) => object.id === 'sf-1')
+  const originalExtrude = document.objects.find((object) => object.id === 'sf-1')
+  assert.ok(
+    clonedExtrude?.kind === 'extrude-surface' && originalExtrude?.kind === 'extrude-surface',
+  )
+  assert.notEqual(clonedExtrude.vector, originalExtrude.vector)
+  assert.notEqual(clonedExtrude.profile, originalExtrude.profile)
+
+  // JSON 往返（保存/打开的路径）字段不丢、嵌套数组保持数组。
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document, document)
+  const parsedLoft = parsed.document.objects.find((object) => object.id === 'sf-3')
+  assert.ok(parsedLoft?.kind === 'loft-surface')
+  assert.deepEqual(parsedLoft.sections[1], ['pt-5', 'pt-6', 'pt-7'])
+})
+
+test('曲面校验：引用缺失/非 point、点数不足、对象内点重复', () => {
+  const points = [
+    { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
+    { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
+    { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 1, 0] },
+    { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [0, 0, 1] },
+    { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [1, 0, 1] },
+    { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+  ]
+
+  // 引用缺失与非 point 复用 geo-ref-*，错误码不新增一套“曲面专用引用码”。
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'extrude-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-9'],
+        vector: [0, 0, 1],
+      },
+    ]),
+    'geo-ref-missing',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'extrude-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'cv-1'],
+        vector: [0, 0, 1],
+      },
+    ]),
+    'geo-ref-kind-invalid',
+  )
+
+  // 轮廓不足/重复（含扫掠路径、放样截面、patch 边界）。
+  expectCode(
+    docOf([
+      ...points,
+      { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile: ['pt-1', 'pt-2'], vector: [0, 0, 1] },
+    ]),
+    'geo-extrude-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'extrude-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-1'],
+        vector: [0, 0, 1],
+      },
+    ]),
+    'geo-extrude-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'loft-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        sections: [['pt-1', 'pt-2', 'pt-3']],
+      },
+    ]),
+    'geo-loft-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'loft-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        sections: [
+          ['pt-1', 'pt-2', 'pt-3'],
+          ['pt-4', 'pt-5'],
+        ],
+      },
+    ]),
+    'geo-loft-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'loft-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        sections: [
+          ['pt-1', 'pt-2', 'pt-3'],
+          ['pt-1', 'pt-5', 'pt-6'],
+        ],
+      },
+    ]),
+    'geo-loft-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'sweep-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        path: ['pt-4'],
+      },
+    ]),
+    'geo-sweep-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'sweep-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        path: ['pt-4', 'pt-4'],
+      },
+    ]),
+    'geo-sweep-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'patch-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        boundaries: [
+          ['pt-1', 'pt-2'],
+          ['pt-3', 'pt-4'],
+          ['pt-5', 'pt-6'],
+        ],
+      },
+    ]),
+    'geo-patch-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'patch-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        boundaries: [
+          ['pt-1'],
+          ['pt-2', 'pt-3'],
+          ['pt-4', 'pt-5'],
+          ['pt-5', 'pt-6'],
+        ],
+      },
+    ]),
+    'geo-patch-surface-invalid',
+  )
+  expectCode(
+    docOf([
+      ...points,
+      {
+        kind: 'patch-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        boundaries: [
+          ['pt-1', 'pt-2'],
+          ['pt-2', 'pt-3'],
+          ['pt-4', 'pt-5'],
+          ['pt-5', 'pt-6'],
+        ],
+      },
+    ]),
+    'geo-patch-surface-invalid',
+  )
+
+  // 扫掠的轮廓与路径用两套去重集合：同一个点既在轮廓又在路径是允许的（各有语义）。
+  assert.deepEqual(
+    validateArchDocument(
+      docOf([
+        ...points,
+        {
+          kind: 'sweep-surface',
+          id: 'sf-1',
+          layerId: 'ly-1',
+          profile: ['pt-1', 'pt-2', 'pt-3'],
+          path: ['pt-1', 'pt-4'],
+        },
+      ]),
+    ),
+    [],
+  )
+})
+
+test('曲面校验：向量/轴/角度/结构约束；畸形输入不抛异常', () => {
+  const points = [
+    { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
+    { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [1, 1, 0] },
+    { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 0, 1] },
+    { kind: 'point', id: 'pt-5', layerId: 'ly-1', point: [1, 0, 1] },
+    { kind: 'point', id: 'pt-6', layerId: 'ly-1', point: [1, 1, 1] },
+  ]
+  const profile = ['pt-1', 'pt-2', 'pt-3']
+
+  function extrude(body: Record<string, unknown>): unknown {
+    return docOf([
+      ...points,
+      { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile, ...body },
+    ])
+  }
+  function revolve(body: Record<string, unknown>): unknown {
+    return docOf([
+      ...points,
+      {
+        kind: 'revolve-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile,
+        axisOrigin: [0, 0, 0],
+        axisDirection: [0, 0, 1],
+        angle: Math.PI,
+        ...body,
+      },
+    ])
+  }
+
+  // 拉伸向量：零向量、NaN、长度不大于容差都拒。
+  for (const vector of [[0, 0, 0], [0, 0, Number.NaN], [1e-7, 0, 0], [1e-6, 0, 0]]) {
+    expectCode(extrude({ vector }), 'geo-extrude-surface-invalid')
+  }
+  expectCode(extrude({ vector: 'up' }), 'geo-extrude-surface-invalid')
+  // 恰好大于容差可以（1e-6 容差 → 2e-6 有效）。
+  assert.deepEqual(validateArchDocument(extrude({ vector: [2e-6, 0, 0] })), [])
+  assert.deepEqual(validateArchDocument(extrude({ vector: [0, 3, 0] })), [])
+
+  // 旋转轴方向/原点与角度。
+  expectCode(revolve({ axisDirection: [0, 0, 0] }), 'geo-revolve-surface-invalid')
+  expectCode(revolve({ axisDirection: [Number.POSITIVE_INFINITY, 0, 0] }), 'geo-revolve-surface-invalid')
+  expectCode(revolve({ axisOrigin: [0, 0] }), 'geo-revolve-surface-invalid')
+  for (const angle of [0, -1, Math.PI * 2 + 1e-9, Number.NaN, Number.POSITIVE_INFINITY]) {
+    expectCode(revolve({ angle }), 'geo-revolve-surface-invalid')
+  }
+  expectCode(revolve({ angle: '1' }), 'geo-revolve-surface-invalid')
+  // 整圈 2π 合法；极小但大于 0 的角度也合法（是否可建模交给内核）。
+  assert.deepEqual(validateArchDocument(revolve({ angle: Math.PI * 2 })), [])
+  assert.deepEqual(validateArchDocument(revolve({ angle: 1e-9 })), [])
+
+  // 结构字段不是数组时只报问题、不抛 TypeError。
+  const malformed: unknown[] = [
+    docOf([
+      ...points,
+      { kind: 'loft-surface', id: 'sf-1', layerId: 'ly-1', sections: null },
+    ]),
+    docOf([
+      ...points,
+      { kind: 'patch-surface', id: 'sf-1', layerId: 'ly-1', boundaries: [null, 1, [], {}] },
+    ]),
+    docOf([
+      ...points,
+      { kind: 'sweep-surface', id: 'sf-1', layerId: 'ly-1', profile: {}, path: null },
+    ]),
+    docOf([
+      ...points,
+      { kind: 'extrude-surface', id: 'sf-1', layerId: 'ly-1', profile: null, vector: null },
+    ]),
+    docOf([
+      ...points,
+      {
+        kind: 'loft-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        sections: [['pt-1', 'pt-2', 'pt-3'], 'pt-4'],
+      },
+    ]),
+  ]
+  for (const value of malformed) {
+    assert.doesNotThrow(() => validateArchDocument(value))
+    assert.ok(validateArchDocument(value).length > 0)
+  }
+})
+
