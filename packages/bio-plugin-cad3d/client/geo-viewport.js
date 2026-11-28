@@ -30,6 +30,24 @@ export const GEO_VIEWPORT_STYLES = `
 .bio-cad3d-canvas.bio-cad3d-picking {
   cursor: crosshair;
 }
+.bio-cad3d-geo-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  max-width: calc(100% - var(--bio-space-8));
+  padding: var(--bio-space-1) var(--bio-space-3);
+  border: 1px solid var(--bio-line);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.5 ui-sans-serif, system-ui, sans-serif;
+  pointer-events: none;
+  z-index: 3;
+}
+.bio-cad3d-geo-hint[hidden] {
+  display: none;
+}
 `
 
 /** token 读不到时的缺省色（与 `--bio-accent` / `--bio-text-dim` / `--bio-warn` 同值）。 */
@@ -78,6 +96,7 @@ function pointMaterial(color, size) {
  *   project: (id:string) => {x:number, y:number}|null,
  *   setPicking: (on:boolean) => void,
  *   pickAt: (clientX:number, clientY:number) => object|null,
+ *   setHint: (text:string) => void,
  * }}
  */
 export function createGeoViewportOverlay(session, view, options = {}) {
@@ -91,6 +110,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       project: () => null,
       setPicking() {},
       pickAt: () => null,
+      setHint() {},
     }
   }
 
@@ -105,6 +125,20 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const root = new THREE.Group()
   root.name = 'bio-geo-overlay'
   scene.add(root)
+
+  // 命令提示走视口内的一条窄条，而不是 toast：拾取过程中每点一次都弹 toast
+  // 会在右下角堆一列，挡住对象面板（P169 真人视觉复核发现）。
+  const hint = doc.createElement('div')
+  hint.className = 'bio-cad3d-geo-hint'
+  hint.setAttribute('role', 'status')
+  hint.hidden = true
+  element.parentElement?.append(hint)
+
+  function setHint(text) {
+    const value = typeof text === 'string' ? text.trim() : ''
+    hint.textContent = value
+    hint.hidden = value === ''
+  }
 
   /** 当前覆盖层自己创建、需要在重建/卸载时释放的几何与材质。 */
   let owned = []
@@ -358,11 +392,17 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (typeof removeBoundsProvider === 'function') removeBoundsProvider()
       clearOverlay()
       scene.remove(root)
+      try {
+        hint.remove()
+      } catch {
+        // 宿主已移除画布父节点。
+      }
       view.requestRender?.()
     },
     project,
     setPicking,
     pickAt,
+    setHint,
     // 供测试/调试读当前优先级表，不参与绘制。
     priority: GEO_PICK_PRIORITY,
   }

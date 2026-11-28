@@ -198,6 +198,14 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
   const say = typeof notify === 'function' ? notify : () => {}
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const viewport = typeof getViewport === 'function' ? getViewport : () => null
+  // 命令提示写视口窄条（不堆 toast）；错误与结果仍走 notify。
+  const hint = (text) => {
+    try {
+      viewport()?.setHint?.(text)
+    } catch {
+      // 视口未挂载时静默；拾取逻辑本身不依赖提示。
+    }
+  }
 
   let mode = null
   let picked = []
@@ -226,6 +234,7 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
     committing = false
     stopListening()
     setPicking(false)
+    hint('')
     return wasActive
   }
 
@@ -260,11 +269,11 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
       globalThis.addEventListener?.('keydown', onKeyDown)
     }
     if (nextMode === 'line') {
-      say('请点选直线的两个端点：先选起点，再选终点（Esc 取消）。', 'info')
+      hint('直线：点选起点，再点终点（Esc 取消）')
     } else if (nextMode === 'polyline') {
-      say('请连续点选已有点，按 Enter 或双击结束（至少 2 点，Esc 取消）。', 'info')
+      hint('多段线：连续点选已有点，Enter / 双击结束（Esc 取消）')
     } else {
-      say('请依次点选矩形面的 origin、u 方向点、v 方向点（Esc 取消）。', 'info')
+      hint('矩形面：依次点选 origin、u 方向点、v 方向点（Esc 取消）')
     }
     refresh()
     return { ok: true, mode }
@@ -298,6 +307,7 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
       refresh()
       return result
     }
+    hint('')
     const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
     say(`已创建${label}${created}。`, 'info')
     finish()
@@ -356,7 +366,7 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
         '矩形面',
       )
     }
-    say(progressText(), 'info')
+    hint(progressText())
     return { ok: true, picked: [...picked] }
   }
 
@@ -398,6 +408,7 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
 
   function dispose() {
     disposed = true
+    hint('')
     finish()
   }
 
