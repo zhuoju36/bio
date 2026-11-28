@@ -207,6 +207,8 @@ import {
   groupsRequest,
   linksRequest,
   memberReferencesRequest,
+  membersBatchPatchRequest,
+  membersBatchUpdateRequest,
   membersRequest,
   mirrorRequest,
   nodesRequest,
@@ -3841,6 +3843,59 @@ async function handleRequest(
         locked: documentSession.locked,
       })
       json(response, result.status, result.body)
+      return
+    }
+
+    // ── 批量指定（「指定」页，P7.3.2）──────────────────────────────
+    //
+    //   POST /api/struct/members/batch-update
+    //   { ids:[1,2], member:{sectionId:3} } | { updates:[{id, member}, …] }
+    //
+    // 一次确认 = **一条命令 = 一步撤销**：N 条 updateMember 包在
+    // `store.transaction` 里；字段校验与单条 update 同一套（parseMemberUpdate），
+    // 任一构件失败整批拒绝、零写入。`updates` 形态用于"每根构件的补丁不同"
+    // （局部轴 β + 局部偏心要按各自局部系换算成全局偏移）。
+    //
+    // 与其它编辑端点同一约定：锁定 409、求解中拒绝、成功后压一步撤销。
+    if (url.pathname === '/api/struct/members/batch-update') {
+      if (!capabilities.structAnalysis) {
+        json(response, 503, {
+          error: {
+            code: 'capability-missing',
+            message:
+              `当前 profile（${profileId}）没有装配结构工作台` +
+              '（bio-plugin-struct-workbench），无法批量指定属性。',
+            field: 'document',
+          },
+        })
+        return
+      }
+      if (request.method !== 'POST') {
+        json(response, 405, {
+          error: { code: 'method-not-allowed', message: `${url.pathname} 只接受 POST。`, field: 'method' },
+        })
+        return
+      }
+      if (respondModelLocked(response, documentSession, '批量指定', 409)) return
+      const service = host.ctx.structAnalysis
+      if (respondSolveInProgress(response, '批量指定')) return
+      const body = await readBody(request)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body) : {}
+      } catch {
+        json(response, 400, {
+          error: { code: 'invalid-json', message: '请求体不是合法 JSON', field: 'body' },
+        })
+        return
+      }
+      const previous = readWorkbenchDocument(host.ctx)
+      const result =
+        isRecord(payload) && Array.isArray(payload['updates'])
+          ? membersBatchPatchRequest(service, payload)
+          : membersBatchUpdateRequest(service, payload)
+      recordEditRequest(documentSession, url.pathname, payload, previous, result.ok)
+      json(response, result.ok ? 200 : 400, result)
       return
     }
 

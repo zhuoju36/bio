@@ -22,6 +22,7 @@ import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import {
   memberReferencesRequest,
+  membersBatchPatchRequest,
   membersRequest,
   nodesRequest,
   restraintsRequest,
@@ -1284,4 +1285,81 @@ test('members remove：已删除 / 未知 id 明确报错，cascade 也不写入
   const never = membersRequest(service, { action: 'remove', id: 99, cascade: true })
   expectFailure(never, 'member-not-found')
   assert.equal(store.get(2), undefined, '第一次删除仍然生效，第二次失败不复活它')
+})
+
+/* ─────────────────────── 批量指定（P7.3.2「指定」页）─────────────────────── */
+
+/** 两根梁：用于"每根补丁不同"的批量事务测试。 */
+function twoMemberDocument(): ProjectDocument {
+  const document = baseDocument()
+  return {
+    ...document,
+    members: [
+      ...document.members,
+      {
+        id: 2,
+        kind: 'frame',
+        sectionId: SECTION.id,
+        materialId: C30.id,
+        points: [
+          [0, 3, 0],
+          [6, 3, 0],
+        ],
+      },
+    ],
+    nextId: 3,
+  }
+}
+
+test('批量指定：每根不同补丁在**一条事务**里写入，一次 undo 全部回退', () => {
+  const { service, store } = createHarness(twoMemberDocument())
+  const sizeBefore = store.commands.size
+  const result = membersBatchPatchRequest(service, {
+    updates: [
+      { id: 1, member: { segments: 2 } },
+      { id: 2, member: { segments: 4, beta: 0.1 } },
+    ],
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  if (!result.ok) return
+  assert.deepEqual(result.ids, [1, 2])
+  assert.equal(store.get(1)?.segments, 2)
+  assert.equal(store.get(2)?.segments, 4)
+  assert.ok(Math.abs((store.get(2)?.beta ?? 0) - 0.1) < 1e-12)
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(1)?.segments, undefined)
+  assert.equal(store.get(2)?.segments, undefined)
+})
+
+test('批量指定：任一根校验失败 → 整批拒绝、零写入', () => {
+  const { service, store } = createHarness(twoMemberDocument())
+  const snapshotBefore = store.snapshot()
+  const result = membersBatchPatchRequest(service, {
+    updates: [
+      { id: 1, member: { segments: 2 } },
+      { id: 2, member: { segments: 0 } },
+    ],
+  })
+  expectFailure(result, 'member-segments-invalid')
+  assert.deepEqual(store.snapshot(), snapshotBefore, '失败不得写一半')
+})
+
+test('批量指定：重复 id / 未知字段 / 空 updates 都明确报错', () => {
+  const { service } = createHarness(twoMemberDocument())
+  expectFailure(
+    membersBatchPatchRequest(service, {
+      updates: [
+        { id: 1, member: { segments: 2 } },
+        { id: 1, member: { segments: 3 } },
+      ],
+    }),
+    'ids-duplicate',
+  )
+  expectFailure(
+    membersBatchPatchRequest(service, { updates: [{ id: 1, member: { taper: {} } }] }),
+    'member-field-unsupported',
+  )
+  expectFailure(membersBatchPatchRequest(service, { updates: [] }), 'updates-invalid')
 })
