@@ -33,6 +33,7 @@ import {
   layerRows,
   layersOf,
 } from './geo-model.js'
+import { SECTION_OFFSET_LIMIT } from './geo-section.js'
 
 /** 点对话框稳定 id（平台按 id 保证单实例）。 */
 export const GEO_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.point'
@@ -105,6 +106,9 @@ export const GEO_SCRIPT_DIALOG_ID = 'bio-plugin-cad3d.geo.script'
 
 /** AI 工具调用对话框稳定 id（M8/P185）。 */
 export const GEO_AI_TOOLS_DIALOG_ID = 'bio-plugin-cad3d.geo.ai-tools'
+
+/** 剖切平面对话框稳定 id（M7 显示分析）。 */
+export const GEO_VIEW_SECTION_DIALOG_ID = 'bio-plugin-cad3d.view.section'
 
 /** 脚本对话框的“填入示例”：只建 3 个点，不引用任何既有 id，任何文档都能跑通。 */
 export const GEO_SCRIPT_SAMPLE = JSON.stringify(
@@ -2468,6 +2472,107 @@ export async function openGeoAiToolsDialog(api, options = {}) {
     submitText: '调用',
     busyText: '调用中…',
     inlineFailure: true,
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「剖切平面」对话框（M7 显示分析）。
+ *
+ * 一个窗口同时承担“开/关”：checkbox 勾上即启用，取消勾选提交后清除 clipping。
+ * offset 沿当前工作平面法向平移；flip 只反转保留侧，不移动切口。
+ * 本文件不 import three：真正的材质/渲染由 `index.js` 注入的 `apply` 落下去。
+ *
+ * @param {object} api 客户端插件 facade（需要 `openDialog`）
+ * @param {{
+ *   section?: {enabled?:boolean, offset?:number, flipped?:boolean},
+ *   cplaneLabel?: string,
+ *   limits?: {min:number, max:number},
+ *   apply: (values:{enabled:boolean, offset:number, flip:boolean}) => {ok:boolean, message?:string},
+ * }} options
+ * @returns {{ok:boolean, opened?:boolean, focused?:boolean, message?:string}}
+ */
+export function openSectionDialog(api, options = {}) {
+  const current = options.section ?? {}
+  const cplaneLabel =
+    typeof options.cplaneLabel === 'string' && options.cplaneLabel !== ''
+      ? options.cplaneLabel
+      : 'World XY'
+  const limit =
+    options.limits !== undefined && Number.isFinite(options.limits.max)
+      ? Math.abs(options.limits.max)
+      : SECTION_OFFSET_LIMIT
+  const offset = Number.isFinite(current.offset) ? current.offset : 0
+
+  const fields = [
+    {
+      key: 'enabled',
+      label: '启用剖切',
+      param: 'enabled',
+      control: 'checkbox',
+      value: current.enabled === true,
+    },
+    {
+      key: 'offset',
+      label: '偏移（m）',
+      param: 'offset',
+      value: String(offset),
+    },
+    {
+      key: 'flip',
+      label: '翻转保留侧',
+      param: 'flip',
+      control: 'checkbox',
+      value: current.flipped === true,
+    },
+  ]
+
+  const shell = openDialogShell(api, {
+    id: GEO_VIEW_SECTION_DIALOG_ID,
+    title: '剖切平面',
+    description: `以当前工作平面（${cplaneLabel}）为剖切面，隐藏剖切面负侧的部分。`,
+    dialogKind: 'view-section',
+    actionText: '应用剖切',
+    hintText:
+      `offset 沿工作平面法向平移（−${SECTION_OFFSET_LIMIT}..${SECTION_OFFSET_LIMIT} m）；` +
+      `flip 反转保留侧。当前模型有效范围参考 ±${limit.toFixed(2)} m。`,
+    fields,
+    submitText: '应用',
+    busyText: '应用中…',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'enabled', label: '启用剖切' },
+      { key: 'offset', label: '偏移（m）' },
+      { key: 'flip', label: '翻转保留侧' },
+    ],
+    validate: (values) => {
+      if (!Number.isFinite(values.offset)) {
+        return { message: '偏移必须是有限数字（米）。', index: 1 }
+      }
+      if (values.offset < -SECTION_OFFSET_LIMIT || values.offset > SECTION_OFFSET_LIMIT) {
+        return {
+          message: `偏移必须在 −${SECTION_OFFSET_LIMIT}..${SECTION_OFFSET_LIMIT} m 之间。`,
+          index: 1,
+        }
+      }
+      return null
+    },
+    perform: async (values) => options.apply(values),
+    onSuccess: (result) => {
+      if (result?.enabled === true) {
+        const text = Number.isFinite(result.offset) ? result.offset.toFixed(2) : '0.00'
+        api.notify?.(`剖切已开启（offset ${text} m）。`, 'info')
+      } else {
+        api.notify?.('剖切已关闭。', 'info')
+      }
+    },
+    actionText: '应用剖切',
+    submitText: '应用',
+    busyText: '应用中…',
   })
   return { ok: true, opened: true }
 }

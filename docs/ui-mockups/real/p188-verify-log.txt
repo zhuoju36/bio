@@ -1,0 +1,110 @@
+# P188 真机验收（M7 剖切平面 / 斑马线 / 显示模式）
+
+- 端口 5256；数据 /tmp/p188-acc-data；工作区 /tmp/p188-acc-workspace；BIO_PROFILE=arch-scheme
+- 检查项：77/77 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3638396（端口 5256，数据 /tmp/p188-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5256
+PASS 演示服务已启动且 /api/geo/state 可读：200
+PASS GET /api/profile = 200：200
+PASS profile = arch-scheme：arch-scheme
+PASS 能力 cad3d = true：true
+PASS 三维视口 + 几何面板 + 调试钩子已挂载
+PASS 显示分析命令存在：cad3d.view.section
+PASS 显示分析命令存在：cad3d.view.zebra
+PASS 显示分析命令存在：cad3d.view.display
+PASS 初始剖切关闭：{"enabled":false,"origin":[0,0,0],"normal":[0,0,1],"constant":0,"offset":0,"flipped":false,"text":"剖切：关"}
+PASS 初始斑马线关闭：{"enabled":false,"text":"斑马线：关"}
+PASS 初始显示模式 = 着色：shaded
+PASS 状态栏显示「剖切：关」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核未就绪 | 几何 · 0 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 状态栏显示「斑马线：关」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核未就绪 | 几何 · 0 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 状态栏显示「显示：着色」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核未就绪 | 几何 · 0 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS renderer.localClippingEnabled = true：{"localClippingEnabled":true,"planeCount":0,"materialCount":0,"planes":[]}
+PASS 初始无裁剪平面：{"localClippingEnabled":true,"planeCount":0,"materialCount":0,"planes":[]}
+PASS 显示模式按钮文字 = 当前模式（着色）：显示：着色
+PASS API 创建立方体三角网格：200 {"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+基准立方体像素：178475，bbox=(396,181)-(888,690)，质心=(642.0, 409.5)
+PASS 立方体在画布上占有足够像素（基准）：178475
+截图 /tmp/p188-01-cube.png
+PASS 截图 /tmp/p188-01-cube.png 已生成
+PASS 剖切命令打开 data-geo-dialog="view-section"
+PASS 对话框有启用 checkbox
+PASS 对话框有 offset 输入
+PASS 对话框有 flip checkbox
+PASS 剖切 offset = 0.5 m：0.5
+PASS 剖切法向 = World XY +Z：[0,0,1]
+PASS 剖切状态文案：剖切：开（0.50 m）
+PASS 状态栏「剖切：开（0.50 m）」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 1 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：开（0.50 m） | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 覆盖层 sectionInfo.enabled = true：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,1],"constant":-0.5,"offset":0.5,"flipped":false,"planeCount":1,"clippedMaterialCount":1,"helperVisible":true}
+PASS 覆盖层材质已挂 clippingPlanes：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,1],"constant":-0.5,"offset":0.5,"flipped":false,"planeCount":1,"clippedMaterialCount":1,"helperVisible":true}
+PASS 剖切面半透明示意已绘制：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,1],"constant":-0.5,"offset":0.5,"flipped":false,"planeCount":1,"clippedMaterialCount":1,"helperVisible":true}
+offset 0.5 后像素：121669，minY=181（基准 181）
+PASS 剖切一半后立方体像素显著减少：121669 vs 178475
+PASS 剖切后亮像素质心上移（下半被裁掉）：cy 346.1 vs 409.5
+PASS 剖切后亮像素包围盒下沿上移（下半被裁掉）：maxY 546 vs 690
+截图 /tmp/p188-02-section.png
+offset 1.2 后像素：71392（0.5 时 121669）
+PASS offset 改变裁切位置（1.2 比 0.5 裁得更多）：71392 vs 121669
+截图 /tmp/p188-03-section-offset.png
+flip 后像素：109731，质心 y=485.4（不翻转 346.1）
+PASS flip 后画面与不翻转不同（保留侧反转）：painted 109731
+PASS flip 后亮像素质心下移（改为保留下半）：cy 485.4 vs 346.1
+截图 /tmp/p188-04-section-flip.png
+PASS API 锁定网格所在图层：200
+PASS 锁定对象仍挂裁切平面（锁定不豁免剖切）：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,-1],"constant":0.5,"offset":0.5,"flipped":true,"planeCount":1,"clippedMaterialCount":1,"helperVisible":true}
+PASS 剖切开启时再建一个网格：200
+PASS 新对象自动继承 clipping（裁剪材质 1 → 2）：{"enabled":true,"origin":[0,0,0.5],"normal":[0,0,-1],"constant":0.5,"offset":0.5,"flipped":true,"planeCount":1,"clippedMaterialCount":2,"helperVisible":true}
+PASS 关闭后裁剪平面清空：{"enabled":false,"origin":[0,0,0],"normal":[0,0,1],"constant":0,"offset":0,"flipped":false,"planeCount":0,"clippedMaterialCount":0,"helperVisible":false}
+PASS 关闭后视口材质无 clipping：{"localClippingEnabled":true,"planeCount":0,"materialCount":0,"planes":[]}
+PASS 状态栏回到「剖切：关」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 1 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 关闭剖切后画面像素级还原基准：painted 178475 vs 178475
+截图 /tmp/p188-05-section-off.png
+PASS API 造 5 个点：["pt-1","pt-2","pt-3","pt-4","pt-5"]
+PASS API 造 1 条直线：200
+PASS API 造 1 个平面曲面：200
+斑马线前像素：62762
+PASS 追加对象后画面仍有实体像素：62762
+PASS 状态栏「斑马线：开」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 8 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：开 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 斑马线命令按钮勾选态 = true：true
+PASS zebraInfo.enabled = true：{"enabled":true,"frequency":8,"faceMaterialCount":2,"zebraMaterialCount":2,"pointMaterialCount":5,"lineMaterialCount":2}
+PASS 面材质数量 ≥ 2（网格 + 曲面）：{"enabled":true,"frequency":8,"faceMaterialCount":2,"zebraMaterialCount":2,"pointMaterialCount":5,"lineMaterialCount":2}
+PASS 所有面材质都挂上斑马线条纹：{"enabled":true,"frequency":8,"faceMaterialCount":2,"zebraMaterialCount":2,"pointMaterialCount":5,"lineMaterialCount":2}
+PASS 点/线材质存在但不计为面：{"enabled":true,"frequency":8,"faceMaterialCount":2,"zebraMaterialCount":2,"pointMaterialCount":5,"lineMaterialCount":2}
+PASS 斑马线开启后画面变化：painted 95
+截图 /tmp/p188-06-zebra.png
+PASS 状态栏回到「斑马线：关」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 8 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 斑马线命令按钮勾选态 = false：false
+PASS 关闭斑马线后像素级还原：painted 62762
+PASS 状态栏「显示：线框」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 8 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：线框 | 左栏 | 右栏 | 底栏
+PASS 线框模式下所有面材质 wireframe=true：{"mode":"wireframe","faceMaterialCount":2,"wireframeCount":2,"ghostedCount":0}
+PASS 线框模式画面变化：painted 3343
+PASS 线框模式实体像素明显减少（只画边）：3343 vs 62762
+截图 /tmp/p188-07-wireframe.png
+PASS 状态栏「显示：半透明」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 8 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：半透明 | 左栏 | 右栏 | 底栏
+PASS 半透明模式下所有面材质 opacity=0.25：{"mode":"ghost","faceMaterialCount":2,"wireframeCount":0,"ghostedCount":2}
+PASS 半透明模式画面变化：painted 615
+PASS 半透明模式实体像素明显变暗：615 vs 62762
+截图 /tmp/p188-08-ghost.png
+PASS 半透明模式下再建一个网格：200
+PASS 新网格新增 1 个面材质：3 vs 2
+PASS 新对象继承当前半透明模式（ghostedCount = faceMaterialCount）：{"mode":"ghost","faceMaterialCount":3,"wireframeCount":0,"ghostedCount":3}
+截图 /tmp/p188-09-ghost-inherit.png
+PASS 状态栏回到「显示：着色」：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 9 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 着色模式还原 wireframe/透明度：{"mode":"shaded","faceMaterialCount":3,"wireframeCount":0,"ghostedCount":0}
+PASS 显示模式按钮文字回到「显示：着色」：显示：着色
+截图 /tmp/p188-10-shaded.png
+PASS 收尾文档 9 个对象（2 网格 + 1 曲面 + 5 点 + 1 线）：9
+PASS 收尾状态栏三项均为默认态：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核 · 0 体 · 64.0 MB | 几何 · 9 对象 | 图层：默认图层 | 选择：无 | 捕捉：开 | 工作平面：World XY | 剖切：关 | 斑马线：关 | 显示：着色 | 左栏 | 右栏 | 底栏
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error（允许启动时内核端点的预期 503）：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p188-acc-workspace；配置 /tmp/p188-acc-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5256
+求解结果目录: /tmp/p188-acc-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
