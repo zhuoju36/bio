@@ -34,6 +34,7 @@ export const GEO_KIND_LABELS = Object.freeze({
   'loft-surface': '放样面',
   'sweep-surface': '扫掠面',
   'patch-surface': '补面',
+  mesh: '网格',
 })
 
 /**
@@ -81,7 +82,7 @@ export const GEO_SURFACE_KINDS = Object.freeze([
   'patch-surface',
 ])
 
-/** 拾取优先级：点 > 线/曲线 > 面（数字小的先赢）。 */
+/** 拾取优先级：点 > 线/曲线 > 面 > 网格（数字小的先赢）。 */
 export const GEO_PICK_PRIORITY = Object.freeze({
   point: 0,
   line: 1,
@@ -98,18 +99,27 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'loft-surface': 2,
   'sweep-surface': 2,
   'patch-surface': 2,
+  // 三角网格是实体表面（比曲面更“厚”）：点 > 线 > 面 > 网格。
+  // 一个网格通常包住其它对象，若与面同级会让点中面的用户意外选到外壳。
+  mesh: 3,
 })
 
-/** 面板分组：点 / 曲线（八种）/ 面（六种曲面）。 */
+/** 面板分组：点 / 曲线（八种）/ 面（六种曲面）/ 网格（三角网格）。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
   { key: 'surfaces', title: '面', kinds: [...GEO_SURFACE_KINDS] },
+  { key: 'meshes', title: '网格', kinds: ['mesh'] },
 ])
 
 /** 对象是否属于曲面族（与服务端 `isSurfaceKind` 同一份清单）。 */
 export function isSurfaceObject(object) {
   return isRecord(object) && GEO_SURFACE_KINDS.includes(object.kind)
+}
+
+/** 对象是否是三角网格（`GeoMeshDef`，P176/M5b）。 */
+export function isMeshObject(object) {
+  return isRecord(object) && object.kind === 'mesh'
 }
 
 /** 圆/椭圆的缺省采样段数：与 bio-geo `DEFAULT_CURVE_SEGMENTS` 一致。 */
@@ -1190,6 +1200,282 @@ export function closedCurveVertices(points, closed) {
   return [...points, first]
 }
 
+/* ── 三角网格（P176/M5b）：小端 base64 ↔ TypedArray、包围盒与体积 ── */
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+const BASE64_LOOKUP = new Uint8Array(128).fill(255)
+for (let index = 0; index < BASE64_ALPHABET.length; index += 1) {
+  BASE64_LOOKUP[BASE64_ALPHABET.charCodeAt(index)] = index
+}
+
+/**
+ * base64 → 字节。非法字符/长度返回 `undefined`，与 `bio-geo` 的解码器同口径。
+ *
+ * 客户端不 import `bio-geo`（它是 TS 包，和浏览器插件的加载方式不同），但格式
+ * 必须与服务端一致：标准字母表、可选 padding、允许缺 padding 的短写。这里返回
+ * `undefined` 而不是抛异常，坏文档只会让这一个对象不画，不会让整片视口空白。
+ */
+export function decodeBase64Bytes(text) {
+  if (typeof text !== 'string') return undefined
+  if (text.length === 0) return new Uint8Array(0)
+
+  let padding = 0
+  if (text.endsWith('==')) padding = 2
+  else if (text.endsWith('=')) padding = 1
+  if (padding > 0 && text.length % 4 !== 0) return undefined
+  const cleanLength = text.length - padding
+  if (cleanLength % 4 === 1) return undefined
+
+  const remainder = cleanLength % 4
+  const bytes = new Uint8Array(
+    Math.floor(cleanLength / 4) * 3 + (remainder === 2 ? 1 : remainder === 3 ? 2 : 0),
+  )
+  let buffer = 0
+  let bits = 0
+  let output = 0
+  for (let index = 0; index < cleanLength; index += 1) {
+    const code = text.charCodeAt(index)
+    const value = code < 128 ? BASE64_LOOKUP[code] : 255
+    if (value === 255) return undefined
+    buffer = (buffer << 6) | value
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      bytes[output] = (buffer >> bits) & 0xff
+      output += 1
+    }
+  }
+  return bytes
+}
+
+/** 字节 → base64（标准字母表，带 `=` padding）。 */
+export function encodeBase64Bytes(bytes) {
+  if (!(bytes instanceof Uint8Array)) return ''
+  const chunks = []
+  let chunk = []
+  const flush = () => {
+    if (chunk.length === 0) return
+    chunks.push(String.fromCharCode(...chunk))
+    chunk = []
+  }
+  for (let index = 0; index < bytes.length; index += 3) {
+    const b0 = bytes[index]
+    const b1 = bytes[index + 1]
+    const b2 = bytes[index + 2]
+    chunk.push(BASE64_ALPHABET.charCodeAt(b0 >> 2))
+    if (b1 === undefined) {
+      chunk.push(BASE64_ALPHABET.charCodeAt((b0 & 0x03) << 4), 61, 61)
+    } else {
+      chunk.push(BASE64_ALPHABET.charCodeAt(((b0 & 0x03) << 4) | (b1 >> 4)))
+      if (b2 === undefined) {
+        chunk.push(BASE64_ALPHABET.charCodeAt((b1 & 0x0f) << 2), 61)
+      } else {
+        chunk.push(BASE64_ALPHABET.charCodeAt(((b1 & 0x0f) << 2) | (b2 >> 6)))
+        chunk.push(BASE64_ALPHABET.charCodeAt(b2 & 0x3f))
+      }
+    }
+    if (chunk.length >= 8192) flush()
+  }
+  flush()
+  return chunks.join('')
+}
+
+function decodeFloat32LE(bytes) {
+  const count = Math.floor(bytes.byteLength / 4)
+  const values = new Float32Array(count)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let index = 0; index < count; index += 1) {
+    values[index] = view.getFloat32(index * 4, true)
+  }
+  return values
+}
+
+function decodeUint32LE(bytes) {
+  const count = Math.floor(bytes.byteLength / 4)
+  const values = new Uint32Array(count)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  for (let index = 0; index < count; index += 1) {
+    values[index] = view.getUint32(index * 4, true)
+  }
+  return values
+}
+
+function encodeFloat32LE(values) {
+  const bytes = new Uint8Array(values.length * 4)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < values.length; index += 1) {
+    view.setFloat32(index * 4, values[index] ?? 0, true)
+  }
+  return bytes
+}
+
+function encodeUint32LE(values) {
+  const bytes = new Uint8Array(values.length * 4)
+  const view = new DataView(bytes.buffer)
+  for (let index = 0; index < values.length; index += 1) {
+    view.setUint32(index * 4, values[index] ?? 0, true)
+  }
+  return bytes
+}
+
+/**
+ * 文档网格 → TypedArray。base64 非法/缺字段时返回 `null`（画不了就跳过）。
+ *
+ * 注意端序：文档固定小端；浏览器 TypedArray 的端序是实现相关的，所以这里
+ * 一律经 `DataView` 逐元素读写，不直接把字节 buffer 当 Float32Array 用。
+ */
+export function decodeMeshGeometry(def) {
+  if (!isRecord(def)) return null
+  if (typeof def.positionsBase64 !== 'string' || typeof def.indicesBase64 !== 'string') return null
+  const positionBytes = decodeBase64Bytes(def.positionsBase64)
+  if (positionBytes === undefined || positionBytes.byteLength % 4 !== 0) return null
+  const indexBytes = decodeBase64Bytes(def.indicesBase64)
+  if (indexBytes === undefined || indexBytes.byteLength % 4 !== 0) return null
+  const geometry = {
+    positions: decodeFloat32LE(positionBytes),
+    indices: decodeUint32LE(indexBytes),
+  }
+  if (def.normalsBase64 !== undefined) {
+    if (typeof def.normalsBase64 !== 'string') return null
+    const normalBytes = decodeBase64Bytes(def.normalsBase64)
+    if (normalBytes === undefined || normalBytes.byteLength % 4 !== 0) return null
+    geometry.normals = decodeFloat32LE(normalBytes)
+  }
+  return geometry
+}
+
+/**
+ * TypedArray → 文档字段（小端 base64）+ 计数。
+ *
+ * 长度不是 3 的倍数时不截断也不修：写闸门（服务端）会拒绝，客户端不能把坏数据
+ * “顺手修好”。返回 `null` 表示不是可编码的数组（对话框/导入路径据此给原文）。
+ */
+export function encodeMeshGeometry(positions, indices, normals) {
+  if (!(positions instanceof Float32Array) || !(indices instanceof Uint32Array)) return null
+  if (positions.length % 3 !== 0 || indices.length % 3 !== 0) return null
+  const encoded = {
+    positionsBase64: encodeBase64Bytes(encodeFloat32LE(positions)),
+    indicesBase64: encodeBase64Bytes(encodeUint32LE(indices)),
+    vertexCount: positions.length / 3,
+    triangleCount: indices.length / 3,
+  }
+  if (normals !== undefined) {
+    if (!(normals instanceof Float32Array) || normals.length !== positions.length) return null
+    encoded.normalsBase64 = encodeBase64Bytes(encodeFloat32LE(normals))
+  }
+  return encoded
+}
+
+/** FNV-1a 32 位：只用于缓存键，不用于数据完整性判断（键里同时带长度）。 */
+function hashText(text) {
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+/**
+ * 网格定义签名：几何（base64）变则签名变，改颜色/改名/换图层不变。
+ *
+ * `geo-mesh-session` 用它判断内核缓存是否仍代表当前文档。带长度与两份 base64
+ * 的哈希，避免把“同长不同内容”的网格误判为缓存命中。
+ */
+export function meshDefinitionSignature(def) {
+  if (!isRecord(def)) return null
+  if (typeof def.positionsBase64 !== 'string' || typeof def.indicesBase64 !== 'string') return null
+  const normals = typeof def.normalsBase64 === 'string' ? def.normalsBase64 : ''
+  return [
+    'mesh',
+    def.positionsBase64.length,
+    hashText(def.positionsBase64),
+    def.indicesBase64.length,
+    hashText(def.indicesBase64),
+    normals.length,
+    hashText(normals),
+  ].join('|')
+}
+
+/** 网格包围盒；空/坏网格返回 `undefined`。 */
+export function meshBoundsOf(def) {
+  const geometry = decodeMeshGeometry(def)
+  if (geometry === null || geometry.positions.length < 3) return undefined
+  const positions = geometry.positions
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (let index = 0; index + 2 < positions.length; index += 3) {
+    const x = positions[index]
+    const y = positions[index + 1]
+    const z = positions[index + 2]
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (z < minZ) minZ = z
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
+    if (z > maxZ) maxZ = z
+  }
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+}
+
+/**
+ * 网格体积（m³）：每个三角形 `dot(a, cross(b, c)) / 6` 求和的绝对值。
+ *
+ * 与 `bio-geo` 的 `meshVolume` 同口径：闭合、朝向一致的网格是精确离散体积
+ * （单位立方体 12 三角 → 1）；开放/朝向不一致的网格只是近似。坏索引跳过，
+ * 不让一个手改文档把面板变崩。
+ */
+export function meshVolumeOf(def) {
+  const geometry = decodeMeshGeometry(def)
+  if (geometry === null) return undefined
+  const { positions, indices } = geometry
+  if (positions.length % 3 !== 0 || indices.length % 3 !== 0) return undefined
+  const vertexCount = positions.length / 3
+  let total = 0
+  for (let index = 0; index + 2 < indices.length; index += 3) {
+    const ia = indices[index]
+    const ib = indices[index + 1]
+    const ic = indices[index + 2]
+    if (ia >= vertexCount || ib >= vertexCount || ic >= vertexCount) continue
+    const ax = positions[ia * 3]
+    const ay = positions[ia * 3 + 1]
+    const az = positions[ia * 3 + 2]
+    const bx = positions[ib * 3]
+    const by = positions[ib * 3 + 1]
+    const bz = positions[ib * 3 + 2]
+    const cx = positions[ic * 3]
+    const cy = positions[ic * 3 + 1]
+    const cz = positions[ic * 3 + 2]
+    total +=
+      ax * (by * cz - bz * cy) +
+      ay * (bz * cx - bx * cz) +
+      az * (bx * cy - by * cx)
+  }
+  return Math.abs(total) / 6
+}
+
+/** 网格统计（面板属性）：计数优先用文档字段（合法文档与解码一致）。 */
+export function meshStatsOf(def) {
+  const geometry = decodeMeshGeometry(def)
+  if (geometry === null) return undefined
+  const vertexCount = Number.isFinite(def.vertexCount)
+    ? def.vertexCount
+    : Math.floor(geometry.positions.length / 3)
+  const triangleCount = Number.isFinite(def.triangleCount)
+    ? def.triangleCount
+    : Math.floor(geometry.indices.length / 3)
+  return {
+    vertexCount,
+    triangleCount,
+    bounds: meshBoundsOf(def),
+    volume: meshVolumeOf(def),
+  }
+}
+
 /**
  * 文档 → 绘制数据。
  *
@@ -1212,7 +1498,7 @@ export function closedCurveVertices(points, closed) {
  * }}
  */
 export function buildDrawData(document) {
-  const data = { points: [], lines: [], polylines: [], curves: [], surfaces: [] }
+  const data = { points: [], lines: [], polylines: [], curves: [], surfaces: [], meshes: [] }
   if (!isArchDocument(document)) return data
 
   for (const object of document.objects) {
@@ -1304,6 +1590,26 @@ export function buildDrawData(document) {
         profileCount: surfaceProfileCount(object),
         ...common,
       })
+      continue
+    }
+
+    // 三角网格：几何就在文档里（base64），视口直接画，不等内核。
+    // base64 解不开时跳过这一个对象，不抛异常、不整片空白。
+    if (object.kind === 'mesh') {
+      const geometry = decodeMeshGeometry(object)
+      if (geometry === null) continue
+      const stats = meshStatsOf(object)
+      data.meshes.push({
+        id: object.id,
+        kind: 'mesh',
+        positions: geometry.positions,
+        indices: geometry.indices,
+        ...(geometry.normals === undefined ? {} : { normals: geometry.normals }),
+        vertexCount: stats?.vertexCount ?? 0,
+        triangleCount: stats?.triangleCount ?? 0,
+        ...(stats?.bounds === undefined ? {} : { bounds: stats.bounds }),
+        ...common,
+      })
     }
   }
 
@@ -1344,6 +1650,13 @@ export function collectBounds(document) {
     }
     if (isRecord(object) && GEO_CURVE_KINDS.includes(object.kind)) {
       for (const point of sampleCurveObject(document, object).points) include(point)
+      continue
+    }
+    if (object?.kind === 'mesh') {
+      const bounds = meshBoundsOf(object)
+      if (bounds === undefined) continue
+      include(bounds.min)
+      include(bounds.max)
     }
   }
   if (!found) return null
@@ -1412,6 +1725,15 @@ export function objectCenter(document, id) {
     if (geometry === null) return null
     const points = surfaceGeometryPoints(geometry)
     return points.length === 0 ? null : averageOf(points)
+  }
+  if (object.kind === 'mesh') {
+    const bounds = meshBoundsOf(object)
+    if (bounds === undefined) return null
+    return [
+      (bounds.min[0] + bounds.max[0]) / 2,
+      (bounds.min[1] + bounds.max[1]) / 2,
+      (bounds.min[2] + bounds.max[2]) / 2,
+    ]
   }
   return null
 }
@@ -1551,6 +1873,55 @@ export function describeObject(document, id, extras = {}) {
     summary.length = curveLengthObject(document, object)
     return summary
   }
+  if (object.kind === 'mesh') {
+    const stats = meshStatsOf(object)
+    if (stats !== undefined) {
+      summary.vertexCount = stats.vertexCount
+      summary.triangleCount = stats.triangleCount
+      if (stats.bounds !== undefined) summary.meshBounds = stats.bounds
+      // 客户端离散体积：闭合网格上与内核 measure 同值，且不依赖内核是否就绪。
+      if (stats.volume !== undefined) summary.volume = stats.volume
+    }
+    // 内核测量（第二参数 `extras.mesh`，来自 geo-mesh-session）：有就覆盖体积/
+    // 面积/包围盒/流形；没有时内核专属字段保持缺省，面板显示「—」。
+    const meshInfo = isRecord(extras) && isRecord(extras.mesh) ? extras.mesh : undefined
+    if (meshInfo !== undefined) {
+      const meshId =
+        typeof meshInfo.meshId === 'string' && meshInfo.meshId !== '' ? meshInfo.meshId : null
+      const error =
+        typeof meshInfo.error === 'string' && meshInfo.error.trim() !== ''
+          ? meshInfo.error
+          : null
+      summary.meshStatus =
+        error !== null
+          ? 'error'
+          : meshInfo.loading === true
+            ? 'loading'
+            : meshId !== null
+              ? 'ready'
+              : 'idle'
+      if (meshId !== null) summary.meshId = meshId
+      if (error !== null) summary.meshError = error
+      const measure = isRecord(meshInfo.measure) ? meshInfo.measure : undefined
+      if (measure !== undefined) {
+        if (Number.isFinite(measure.volume)) {
+          summary.volume = measure.volume
+          summary.volumeSource = 'kernel'
+        }
+        if (Number.isFinite(measure.area)) summary.kernelArea = measure.area
+        if (typeof measure.manifold === 'boolean') summary.manifold = measure.manifold
+        const bounds = isRecord(measure.bounds) ? measure.bounds : undefined
+        if (
+          bounds !== undefined &&
+          Array.isArray(bounds.min) &&
+          Array.isArray(bounds.max)
+        ) {
+          summary.kernelBounds = { min: [...bounds.min], max: [...bounds.max] }
+        }
+      }
+    }
+    return summary
+  }
   if (object.kind === 'planar-surface') {
     const origin = resolvePoint(document, object.origin)
     const uPoint = resolvePoint(document, object.u)
@@ -1613,13 +1984,14 @@ function surfaceNormalFrom(origin, uPoint, vPoint) {
 
 /** 按点 / 曲线 / 面分组（对象列表用），保持文档内顺序。 */
 export function groupObjects(document) {
-  const groups = { points: [], curves: [], surfaces: [] }
+  const groups = { points: [], curves: [], surfaces: [], meshes: [] }
   if (!isArchDocument(document)) return groups
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
     if (object.kind === 'point') groups.points.push(object)
     else if (GEO_CURVE_KINDS.includes(object.kind)) groups.curves.push(object)
     else if (isSurfaceObject(object)) groups.surfaces.push(object)
+    else if (object.kind === 'mesh') groups.meshes.push(object)
   }
   return groups
 }
@@ -1685,8 +2057,8 @@ function pointInTriangle2D(px, py, a, b, c) {
  * `{id, kind, distance}` 再交给 {@link pickByPriority}）。
  *
  * 面的命中用投影后的两个三角形判断；曲线（含圆/弧/椭圆/样条）按采样折线
- * 参与线拾取，与直线/多段线同优先级。优先级固定为点 > 曲线 > 面：
- * 一个点叠在面上时永远选点。
+ * 参与线拾取，与直线/多段线同优先级；三角网格（P176）按投影三角形命中，
+ * 排在面之后。优先级固定为点 > 曲线 > 面 > 网格：一个点叠在面上时永远选点。
  *
  * @param {object} document
  * @param {readonly number[]|{elements:number[]}} viewProjection
@@ -1743,12 +2115,43 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
     })
     if (inside) hits.push({ id: surface.id, kind: 'planar-surface', distance: 0 })
   }
+  // 三角网格（P176/M5b）：真机视口用 Raycaster；无 three 的屏幕拾取按投影三角形
+  // 判断，保持与面同一套“点在三角形内”的规则，优先级更低（见 GEO_PICK_PRIORITY）。
+  for (const mesh of data.meshes) {
+    if (!mesh.visible || mesh.locked) continue
+    const positions = mesh.positions
+    const indices = mesh.indices
+    if (!positions || positions.length < 9 || !indices || indices.length < 3) continue
+    const projected = []
+    let visible = true
+    for (let index = 0; index + 2 < positions.length; index += 3) {
+      const screen = project([positions[index], positions[index + 1], positions[index + 2]])
+      if (screen === null) {
+        visible = false
+        break
+      }
+      projected.push(screen)
+    }
+    if (!visible) continue
+    let inside = false
+    for (let index = 0; index + 2 < indices.length; index += 3) {
+      const a = projected[indices[index]]
+      const b = projected[indices[index + 1]]
+      const c = projected[indices[index + 2]]
+      if (a === undefined || b === undefined || c === undefined) continue
+      if (pointInTriangle2D(pointer.x, pointer.y, a, b, c)) {
+        inside = true
+        break
+      }
+    }
+    if (inside) hits.push({ id: mesh.id, kind: 'mesh', distance: 0 })
+  }
 
   return pickByPriority(hits)
 }
 
 /**
- * 从候选命中里按优先级选一个：点(0) > 线/曲线(1) > 面(2)；
+ * 从候选命中里按优先级选一个：点(0) > 线/曲线(1) > 面(2) > 网格(3)；
  * 同优先级按距离近的赢。视口把 Raycaster 结果整理成同样结构后调用它，
  * 这样"点压线、线压面"的规则只有一份。
  */
@@ -1790,6 +2193,11 @@ export function formatLength(value, digits = 3) {
 /** `8.000 m²`。 */
 export function formatArea(value, digits = 3) {
   return `${formatNumber(value, digits)} m²`
+}
+
+/** `1.000 m³`。 */
+export function formatVolume(value, digits = 3) {
+  return `${formatNumber(value, digits)} m³`
 }
 
 /** 弧度 → 度（面板与对话框都以度显示，文档里存弧度）。 */
