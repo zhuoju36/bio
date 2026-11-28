@@ -164,7 +164,7 @@ try {
   const initial = await getJson('/api/geo/state')
   const initialDoc = initial.json?.document
   expect(
-    initialDoc?.format === 'bio-arch' && initialDoc?.version === 1,
+    initialDoc?.format === 'bio-arch' && initialDoc?.version === 2,
     '几何文档 format/version 正确',
     JSON.stringify({ format: initialDoc?.format, version: initialDoc?.version }),
   )
