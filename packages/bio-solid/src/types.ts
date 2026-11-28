@@ -673,6 +673,74 @@ export interface GeoCurveKernel {
   offsetGeoCurve(curveId: GeoCurveId, distance: number): Promise<GeoCurveInfo>
 }
 
+/* ─────────────────────── B-rep 编辑（M4） ─────────────────────── */
+
+/**
+ * B-rep 编辑操作（判别联合）。
+ *
+ * 全部输入是**会话对象 id**，不修改源对象，只产生新的 {@link GeoBrepResult.brepId}
+ * （实现用 `brep-N` 命名空间）。源可以是 body（实体）或面 shape/曲面：
+ * 加厚（thicken）与偏移（offset）天然作用于面，其余操作按各自几何要求校验。
+ *
+ * v1 的圆角/倒角是**全部边**：`BRepFilletAPI_MakeFillet/MakeChamfer` 逐边 Add。
+ * 选择单条边需要稳定的 edge id，本期没有，所以契约不暴露 `edgeIds`——等
+ * 拾取/选择层能给出稳定 id 再加，避免调用方按顺序传边而误操作。
+ *
+ * `shell.faceIds` 的编号与 `tessellate` 的 `faceId` **同口径**：按 OCCT
+ * `TopExp_Explorer` 的面遍历顺序（0 基）。这些面是**开口**（要被移除的面）；
+ * 不给 `faceIds` 时做成无开口的封闭空腔（见实现说明），做不出来时报 422，
+ * 不拿近似结果冒充成功。
+ */
+export type GeoBrepOp =
+  | { kind: 'fillet'; bodyId: string; radius: number }
+  | { kind: 'chamfer'; bodyId: string; distance: number }
+  | { kind: 'shell'; bodyId: string; thickness: number; faceIds?: number[] }
+  | { kind: 'offset'; bodyId: string; distance: number }
+  | { kind: 'thicken'; bodyId: string; thickness: number }
+  | { kind: 'section'; bodyId: string; otherBodyId: string }
+
+/**
+ * B-rep 编辑结果。
+ *
+ * `volume` 只在结果有实体体积时给出（截面通常只有边，没有体积）；
+ * `area` 是结果所有面的精确积分（纯边截面的 area 为 0，用 tessellate 的
+ * `mesh.edges` 判断"非空"）。`bounds` / `faceCount` / `valid` 的口径与
+ * {@link MassProperties} / `query.valid` 一致：`valid` 来自
+ * `BRepCheck_Analyzer`，不是"没抛异常"。
+ */
+export interface GeoBrepResult {
+  /** 新会话对象（`brep-N`）；源对象不受影响，需单独 dispose。 */
+  brepId: string
+  kind: GeoBrepOp['kind']
+  /** 实体体积（立方米）；面/边结果没有体积，省略。 */
+  volume?: number
+  /** 结果表面面积（平方米；纯边截面为 0）。 */
+  area: number
+  bounds: SolidBBox
+  faceCount: number
+  valid: boolean
+}
+
+/**
+ * B-rep 编辑内核（SPI）。
+ *
+ * 与 body / shape / surface / curve 共用同一个 worker 的串行通道，但结果有
+ * **独立命名空间**：`brep-N`。实现必须保证：
+ * - `applyGeoBrep` 失败时不留下半成品，也不修改源对象；
+ * - `disposeGeoBrep` 幂等，不存在时返回 `false`；
+ * - 不存在（或已释放）的 brep 一律 `solid-body-not-found`，message 带 brepId；
+ * - 非法操作参数一律 `solid-invalid-parameter`（HTTP 400），几何做不出来时
+ *   才是 `solid-operation-failed`（HTTP 422）。
+ */
+export interface GeoBrepKernel {
+  applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult>
+  tessellateGeoBrep(
+    brepId: string,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation>
+  disposeGeoBrep(brepId: string): Promise<boolean>
+}
+
 /**
  * 内核工厂（SPI）。
  *
