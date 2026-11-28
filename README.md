@@ -72,6 +72,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 
 | 任务 | 内容 | 结果 |
 |---|---|---|
+| [P160](docs/ui-mockups/real/p160-acceptance.mjs) | UI 文案统一：结果视图 `none` / 设置下拉一律「原始」，变形开关「显示原始」；删除三维视图左上角 `.bio-viewport-hud` 图例（模型色/支座/原始圆点/计数全部移除），三维坐标轴 gizmo 从右下移到左上（CSS 14/14，WebGL y=height−14−92）；两条 toast 通道延长并分级：画布 `.bio-vtoast` 3600+250ms、平台 `.bio-toast` 4200+240ms，info 绿 `--bio-ok` / warn 黄 `--bio-warn` / error 红 `--bio-error-text` | 56/56（`p160-acceptance.mjs`，端口 5222；gizmo top=14/left=14 @1034×659，视口/平台各三色在 2.5s 可见、4.5s 消失，3 张截图） |
 | [P158](docs/ui-mockups/real/p158-acceptance.mjs) | 右栏结果面板只显示**唯一选中的单个构件 / 结点**：框架构件按局部 12 元组给 i/j 六分量（轴力受拉为正），面构件只给类型/分量数/最大绝对值摘要，结点按 `(id−1)*dofs` 给位移/反力；0/多选/混选只提示；模态/屈曲/时程/施工阶段明确不支持静力面板；旧极值/频率表/时程曲线/验算判据全部移除 | 38/38（`p158-acceptance.mjs`，端口 5219；构件 #5 N i=−379.016 kN / N j=−356.951 kN / Mz j=6.39761 kN·m，结点 #1 FZ 恒载 379.016 kN / 活载 62.1485 kN；四张面板截图） |
 | [P137](docs/ui-mockups/real/p137-acceptance.mjs) | 「指定」页 + 属性面板只读化：定义/荷载之间新增 5 组（节点/框架/连接/面/体块）属性指定命令；端部释放、局部轴（β+偏心）、细分、截面/材料、面行为/厚度、支座轴/约束、连接刚度全部走真实命令；一次确认=一条命令=一步撤销；属性面板无输入框、只保留值与「去指定修改」 | 32/32（`p137-acceptance.mjs`，端口 5220；批量释放一次撤销、6 张截图） |
 | [P157](docs/ui-mockups/real/p157-acceptance.mjs) | Ribbon「视图」页新增独立「面显示」三模式（线框 / 填充 / 隐藏，默认线框）：与框架显示模式互不影响，切换只重建面层、不重建框架、不求解；变形视图的填充面按位移后角点绘制，顶点色与框架共用同一 `range` / `contourMode` / `vertexColorsForValues`；`showUndeformed` 下变形面不重复、原构形保持中性色；隐藏面不可拾取；偏好持久化 | 63/63（`p157-acceptance.mjs`，端口 5218；12 块面，恒载/活载色标 0.934/0.178 mm，切模式时框架批次 uuid 不变、solve 请求 1→1，10 张截图） |
@@ -131,6 +132,7 @@ bio/
 │   ├── result-persistence.md  ← 求解结果的服务端持久化（P150）
 │   ├── result-view-switching.md ← 结果视图/工况切换的增量重建与回归（P156）
 │   ├── selected-results-panel.md ← 结果面板只显示唯一选中构件/结点的口径（P158）
+│   ├── ui-toast-axes.md       ← 原始文案/坐标轴位置/toast 时长与分级（P160）
 │   ├── assign-tab.md          ← 「指定」页与属性面板只读化的实施记录（P7.3.2）
 │   ├── surface-display.md     ← 面显示三模式与变形填充面按位移着色（P157）
 │   ├── dialog-ux.md           ← 对话框尺寸/页脚/键盘/消息框规范（P155）
