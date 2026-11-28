@@ -156,3 +156,36 @@ test('右栏分段：5px 横向分隔条，row-resize 光标', () => {
   assert.match(stackSection, /\.bio-stack-splitter\s*\{[^}]*height:\s*5px/)
   assert.match(stackSection, /\.bio-stack-splitter\s*\{[^}]*cursor:\s*row-resize/)
 })
+
+// ── 提示语义色（P160） ─────────────────────────────────────────
+
+const toastSection = SHELL_STYLES.slice(
+  SHELL_STYLES.indexOf('── 提示'),
+  SHELL_STYLES.indexOf('── 表格'),
+)
+
+test('平台提示：info 绿 / warn 黄 / error 红，颜色只取 token', () => {
+  assert.match(toastSection, /\.bio-toast-info\s*\{[^}]*border-color:\s*var\(--bio-ok\)/)
+  assert.match(toastSection, /\.bio-toast-info\s*\{[^}]*color:\s*var\(--bio-ok\)/)
+  assert.match(toastSection, /\.bio-toast-warn\s*\{[^}]*border-color:\s*var\(--bio-warn\)/)
+  assert.match(toastSection, /\.bio-toast-warn\s*\{[^}]*color:\s*var\(--bio-warn\)/)
+  assert.match(toastSection, /\.bio-toast-error\s*\{[^}]*border-color:\s*var\(--bio-error\)/)
+  assert.match(toastSection, /\.bio-toast-error\s*\{[^}]*color:\s*var\(--bio-error-text\)/)
+  const withoutComments = toastSection.replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.doesNotMatch(withoutComments, /#[0-9a-fA-F]{3,8}/, '提示样式不允许写死颜色')
+})
+
+test('画布短回声：tone 用 data-tone 选择器，同样只取 token', () => {
+  for (const [tone, color] of [
+    ['info', '--bio-ok'],
+    ['warn', '--bio-warn'],
+    ['error', '--bio-error-text'],
+  ]) {
+    assert.match(
+      toastSection,
+      new RegExp(`\\.bio-vtoast\\[data-tone='${tone}'\\]\\s*\\{[^}]*color:\\s*var\\(${color}\\)`),
+      `${tone} 的颜色必须来自 ${color}`,
+    )
+  }
+  assert.match(toastSection, /\.bio-vtoast\s*\{[^}]*background:\s*var\(--bio-toast-bg\)/)
+})

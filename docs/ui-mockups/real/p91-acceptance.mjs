@@ -12,7 +12,7 @@
  *  1. 求解中：胶囊 = info/蓝，标题「求解中…」，带不确定进度（不伪造百分比）；
  *  2. 完成：胶囊 = ok/绿，标题「✓ 求解完成 · 用时」；点击打开结果面板；
  *  3. 失败：拦截 `/api/solve` 返回服务端 422 原文（不动后端），胶囊 = error/红，
- *     标题「✕ 求解失败」；点击打开结果面板并定位错误原文；3s 后 toast 已消失但
+ *     标题「✕ 求解失败」；点击打开结果面板并定位错误原文；约 4.5s 后 toast 已消失但
  *     胶囊仍在（无重复 banner / 底栏状态条）；
  *  4. 警告：拦截 `/api/struct/state` 注入一条 warning（不动后端），胶囊 = warn/琥珀，
  *     标题「⚠ N 条警告」；点击打开底栏「校验问题」；
@@ -257,8 +257,9 @@ try {
     expect(failed.tone === 'error', '失败胶囊 = error（红）', String(failed.tone))
     expect(/✕ 求解失败/.test(failed.title), '失败标题写「✕ 求解失败」', failed.title)
 
-    await wait(3_200)
-    expect((await page.locator('.bio-toast').count()) === 0, '3.2s 后 toast 已消失')
+    // P160：平台 toast hold 4200 + fade 240；等待要覆盖完整生命周期。
+    await wait(4_600)
+    expect((await page.locator('.bio-toast').count()) === 0, '4.6s 后 toast 已消失')
     const still = await capsule(page)
     expect(still.tone === 'error', 'toast 消失后失败胶囊仍在', String(still.tone))
 

@@ -67,7 +67,7 @@ export interface ClientPluginApi {
   /** 订阅工作区切换，返回注销函数。 */
   onWorkspaceChange(handler: (workspace: WorkspaceInfo) => void): () => void
   /** 弹一条提示。 */
-  notify(message: string, kind?: 'info' | 'error'): void
+  notify(message: string, kind?: 'info' | 'warn' | 'error'): void
   /** 设置状态栏文本。 */
   setStatus(text: string): void
   /** URL 查询参数（演示与分享用）。 */

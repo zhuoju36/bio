@@ -3,7 +3,8 @@
  *
  * 这里钉住的是**用户能看到的行为与契约**：
  *
- *  - show → 保持 holdMs → 淡出（opacity 0）→ 再过 fadeMs → 隐藏；
+ *  - show → 保持 3600ms → 淡出（opacity 0）→ 再过 250ms → 隐藏；
+ *  - tone 写到 dataset：info / warn / error，未知值回落 info；
  *  - 连续 show 重置计时并替换文本（不排队、不叠加）；
  *  - 空串 / 非字符串忽略，且不打断正在显示的旧消息；
  *  - destroy 清计时、清 DOM，之后所有方法都是安全空操作；
@@ -16,7 +17,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createResultToast, createToast } from './toast.js'
+import {
+  TOAST_FADE_MS,
+  TOAST_HOLD_MS,
+  createResultToast,
+  createToast,
+  normalizeTone,
+} from './toast.js'
 
 /* ────────────────────────────── 替身 ────────────────────────────── */
 
@@ -105,7 +112,7 @@ test('createToast：创建即隐藏（display:none / opacity 0 / data-state=idle
 
 /* ────────────────────────────── 时序 ────────────────────────────── */
 
-test('show→hold→fade→hide：1200ms 后淡出，再 200ms 后隐藏（顺序与次数固定）', () => {
+test('show→hold→fade→hide：3600ms 后淡出，再 250ms 后隐藏（顺序与次数固定）', () => {
   const { host, timers, toast } = mountToast()
   const shown = toast.show('结果视图：弯矩 M_z')
 
@@ -115,10 +122,12 @@ test('show→hold→fade→hide：1200ms 后淡出，再 200ms 后隐藏（顺�
   assert.equal(host.style.opacity, '1')
   assert.equal(host.dataset.state, 'shown')
   assert.equal(toast.visible, true)
-  assert.deepEqual(setCalls(timers), ['set:1200'], 'show 只应排一个 hold 计时器')
+  assert.equal(TOAST_HOLD_MS, 3600)
+  assert.equal(TOAST_FADE_MS, 250)
+  assert.deepEqual(setCalls(timers), ['set:3600'], 'show 只应排一个 hold 计时器')
 
   // 还差 1ms：仍在保持阶段。
-  timers.advance(1199)
+  timers.advance(3599)
   assert.equal(host.style.opacity, '1')
   assert.equal(host.style.display, 'block')
   assert.equal(toast.visible, true)
@@ -130,11 +139,11 @@ test('show→hold→fade→hide：1200ms 后淡出，再 200ms 后隐藏（顺�
   assert.equal(host.dataset.state, 'fading')
   assert.equal(host.style.display, 'block', '淡出过程中 DOM 不能先收起，否则看不到过渡')
   assert.equal(toast.visible, true, '淡出过程中仍算可见')
-  assert.deepEqual(setCalls(timers), ['set:1200', 'set:200'], 'hold 之后再排 fade')
+  assert.deepEqual(setCalls(timers), ['set:3600', 'set:250'], 'hold 之后再排 fade')
   assert.equal(timers.pending(), 1)
 
   // 还差 1ms：仍在淡出。
-  timers.advance(199)
+  timers.advance(249)
   assert.equal(host.style.display, 'block')
 
   // 到 fade：最终隐藏。
@@ -160,16 +169,16 @@ test('连续 show：撤掉上一轮计时、替换文本、从新消息重新计
   assert.equal(clearCalls(timers).length, 1, '上一轮 hold 必须被清掉')
   assert.equal(timers.pending(), 1, '同一时刻只能有一个计时器')
 
-  // 第一条本应在 t=1200 淡出；现在从第二条起算，t=1200 时仍可见。
+  // 第一条本应在 t=3600 淡出；现在从第二条起算，t=3600 时仍可见。
   timers.advance(600)
   assert.equal(host.style.opacity, '1')
   assert.equal(toast.visible, true)
 
-  // t=1800（第二条的 1200ms）才开始淡出；t=2000 隐藏。
-  timers.advance(600)
+  // t=4200（第二条的 3600ms）才开始淡出；t=4450 隐藏。
+  timers.advance(3000)
   assert.equal(host.style.opacity, '0')
   assert.equal(host.dataset.state, 'fading')
-  timers.advance(200)
+  timers.advance(250)
   assert.equal(host.style.display, 'none')
   assert.equal(toast.visible, false)
   assert.equal(clearCalls(timers).length, 1, '正常走完 hold 后再 show 不需要清已经触发的计时器')
@@ -210,8 +219,8 @@ test('空串 / 非字符串消息忽略，且不打断正在显示的旧消息',
   assert.equal(timers.pending(), 1, '坏消息不能重置计时器')
 
   // 旧消息仍按原 hold 正常结束。
-  timers.advance(1200)
-  timers.advance(200)
+  timers.advance(3600)
+  timers.advance(250)
   assert.equal(host.style.display, 'none')
 })
 
@@ -248,7 +257,7 @@ test('destroy：清计时、清 DOM；销毁后所有方法都是安全空操作
   toast.destroy()
   assert.equal(host.textContent, '')
   assert.equal(host.style.display, 'none')
-  assert.deepEqual(setCalls(timers), ['set:1200'], '销毁后不能再排计时器')
+  assert.deepEqual(setCalls(timers), ['set:3600'], '销毁后不能再排计时器')
 })
 
 test('visible：show 后 true，淡出中仍 true，隐藏后 false；hide 立刻 false', () => {
@@ -256,9 +265,9 @@ test('visible：show 后 true，淡出中仍 true，隐藏后 false；hide 立�
   assert.equal(toast.visible, false)
   toast.show('状态')
   assert.equal(toast.visible, true)
-  timers.advance(1200)
+  timers.advance(3600)
   assert.equal(toast.visible, true, '淡出过程中用户仍看得到')
-  timers.advance(200)
+  timers.advance(250)
   assert.equal(toast.visible, false)
   toast.show('再来')
   timers.advance(100)
@@ -276,19 +285,60 @@ test('timers 可省略（默认走全局 setTimeout/clearTimeout）', () => {
   assert.equal(host.style.display, 'none')
 })
 
+/* ────────────────────────────── 严重程度（tone） ────────────────────────────── */
+
+test('tone：show 默认 info，warn / error 原样写进 dataset；未知值回落 info', () => {
+  const { host, toast } = mountToast()
+  toast.show('普通回执')
+  assert.equal(host.dataset.tone, 'info')
+  toast.show('降级提示', 'warn')
+  assert.equal(host.dataset.tone, 'warn')
+  toast.show('失败', 'error')
+  assert.equal(host.dataset.tone, 'error')
+  for (const bad of ['fatal', '', null, undefined, 42, {}]) {
+    toast.show('坏 tone', bad)
+    assert.equal(host.dataset.tone, 'info', `未知 tone ${JSON.stringify(bad)} 必须回落 info`)
+  }
+  assert.equal(normalizeTone('warn'), 'warn')
+  assert.equal(normalizeTone('error'), 'error')
+  assert.equal(normalizeTone('info'), 'info')
+  assert.equal(normalizeTone('nope'), 'info')
+})
+
+test('tone：换消息同时换 tone，颜色不残留在上一条', () => {
+  const { host, toast } = mountToast()
+  toast.show('成功', 'info')
+  toast.show('失败', 'error')
+  assert.equal(host.dataset.tone, 'error')
+  toast.show('又成功')
+  assert.equal(host.dataset.tone, 'info')
+})
+
 /* ────────────────────────────── 结果命令路由 ────────────────────────────── */
 
 test('createResultToast：toast 接住时只走 toast，不再调平台通知', () => {
   const calls = []
   const report = createResultToast({
-    toast: (message) => {
-      calls.push(`toast:${message}`)
-      return true
+    toast: (message, tone) => {
+      calls.push(`toast:${tone}:${message}`)
+      // 模拟"视口没挂载"：只有这一条返回 false，触发 notify 兜底。
+      return message !== '没有视口'
     },
-    notify: (message) => calls.push(`notify:${message}`),
+    notify: (message, tone) => calls.push(`notify:${tone}:${message}`),
   })
   assert.equal(report('结果视图：弯矩 M_z'), true)
-  assert.deepEqual(calls, ['toast:结果视图：弯矩 M_z'])
+  assert.deepEqual(calls, ['toast:info:结果视图：弯矩 M_z'])
+  // 显式 tone 原样传到两条通道；非法 tone 归一成 info。
+  assert.equal(report('暂无结果', 'warn'), true)
+  assert.equal(report('没有视口', 'error'), false)
+  assert.equal(report('坏 tone', 'fatal'), true)
+  assert.deepEqual(calls, [
+    'toast:info:结果视图：弯矩 M_z',
+    'toast:warn:暂无结果',
+    'toast:error:没有视口',
+    'notify:error:没有视口',
+    'toast:info:坏 tone',
+  ])
 })
 
 test('createResultToast：没有视口（toast 返回 false）时退回平台通知，且只报一次', () => {
