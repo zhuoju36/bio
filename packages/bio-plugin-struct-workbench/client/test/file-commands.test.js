@@ -1421,9 +1421,15 @@ test('导出 DXF：对话框默认值 → 服务端 payload → 下载 bytes（b
   let handle = null
   const apiHarness = createApi({
     openDialog(options) {
+      // 与平台 DialogHandle 同形：P155 起动作按钮进 footer。
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('footer')
+      root.append(body, footer)
       handle = {
-        body: doc.createElement('div'),
-        root: doc.createElement('div'),
+        body,
+        footer,
+        root,
         close() {
           options.onClose?.()
         },
@@ -1443,7 +1449,7 @@ test('导出 DXF：对话框默认值 → 服务端 payload → 下载 bytes（b
   assert.ok(handle !== null, '导出命令应打开对话框')
 
   const confirm = collectElements(
-    handle.body,
+    handle.root,
     (element) => element.dataset?.dxfExportAction === 'dxf-export-confirm',
   )[0]
   assert.ok(confirm !== undefined, '对话框应有「导出 DXF」按钮')

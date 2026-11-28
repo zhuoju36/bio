@@ -22,6 +22,7 @@
  */
 
 import { t } from './i18n.js'
+import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 
 /** 工作台 → 视口：请求打开连接刚度对话框。`detail = { link, handled }`。 */
@@ -226,23 +227,20 @@ export function requestLinkEdit(view, link, targetWindow = defaultWindow()) {
  * 请求删除连接。**二次确认在这里做**（与荷载/工况删除同一约定：宿主有
  * `api.confirm` 就用它，否则退回 `globalThis.confirm`；两者都没有时按允许处理）。
  */
-export function requestLinkDelete(view, link, targetWindow = defaultWindow()) {
+export async function requestLinkDelete(view, link, targetWindow = defaultWindow()) {
   if (!canEditModel(view, 'tree-delete')) {
     notifyLocked(view, 'tree-delete')
     return false
   }
   const id = finiteNumber(link?.id)
   if (id === undefined || id <= 0) return false
-  let accepted = true
-  const confirm = resolveConfirm(view)
-  if (confirm !== undefined) {
-    // 确认框本身抛错（宿主实现缺陷）时**不删**：删除不可逆，宁可这次没删。
-    try {
-      accepted = confirm(t('workbench.link.delete-confirm', { id: String(id) })) === true
-    } catch {
-      accepted = false
-    }
-  }
+  // P155：确认统一走宿主消息对话框；拿不到确认能力时**不删**并报错。
+  const accepted = await requireConfirm(
+    view?.api,
+    resolveConfirm(view),
+    t('workbench.link.delete-confirm', { id: String(id) }),
+    { title: '删除连接', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+  )
   if (!accepted) return false
   if (
     targetWindow !== null &&
@@ -260,7 +258,6 @@ export function requestLinkDelete(view, link, targetWindow = defaultWindow()) {
 
 /** 宿主注入的 confirm 优先；没有就退回浏览器原生（与 case-tree 同一约定）。 */
 function resolveConfirm(view) {
-  if (typeof view?.api?.confirm === 'function') return view.api.confirm
-  if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
-  return undefined
+  // 旧的宿主注入（同步）优先；P155 起宿主通过 api.ui.confirm 提供统一消息对话框。
+  return resolveConfirmFrom(view?.api)
 }

@@ -292,10 +292,12 @@ test('对话框：曲线预览画在 SVG 上（常数水平线 / 简谐多极值
   const list = findByClass(record.root, 'tf-list-item')
   assert.equal(list.length, 3, '三个函数都列出来')
 
-  const select = (name) => {
+  // P155：切换函数要过一道异步"丢弃未应用修改？"确认，点完等一个微任务。
+  const select = async (name) => {
     const row = findByClass(record.root, 'tf-list-item').find((node) => node.textContent.includes(name))
     assert.ok(row, `列表里应有 ${name}`)
     row.dispatch('click')
+    await flush()
   }
   const curvePoints = () => {
     const polyline = findByTag(record.root, 'polyline')[0]
@@ -303,18 +305,18 @@ test('对话框：曲线预览画在 SVG 上（常数水平线 / 简谐多极值
     return polyline.getAttribute('points').split(' ').map((pair) => pair.split(',').map(Number))
   }
 
-  select('常数')
+  await select('常数')
   let points = curvePoints()
   assert.equal(points.length, 2, '常数是水平线（两点）')
   assert.equal(points[0][1], points[1][1], '水平线两端 y 相同')
 
-  select('正弦')
+  await select('正弦')
   points = curvePoints()
   assert.ok(points.length > 100)
   const ys = points.map((point) => point[1])
   assert.ok(Math.max(...ys) - Math.min(...ys) > 50, '简谐波形要有明显振幅')
 
-  select('表格')
+  await select('表格')
   points = curvePoints()
   assert.equal(points.length, 3, '表格按 3 个点连线')
 })

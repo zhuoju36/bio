@@ -135,9 +135,16 @@ function createHarness({ selected = [], exportResult, locked = false } = {}) {
   const api = {
     openDialog(options) {
       openOptions.push(options)
+      // 与平台 `DialogHandle` 同形：root 里有 body 与 footer，
+      // P155 起动作按钮进 footer，测试按 robot 检索要能找到它们。
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      root.append(body, footer)
       handle = {
-        body: doc.createElement('div'),
-        root: doc.createElement('div'),
+        body,
+        footer,
+        root,
         close() {
           options.onClose?.()
         },
@@ -195,7 +202,7 @@ test('对话框：默认「全部模型 / m / 按构件类型 / 含连接」，�
   const harness = createHarness()
   await flush(1)
   assert.equal(harness.openOptions[0].id, DXF_EXPORT_DIALOG_ID)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   assert.equal(byRole(body, 'dxf-export-scope')[0].value, 'all')
   assert.equal(byRole(body, 'dxf-export-units')[0].value, 'm')
   assert.equal(byRole(body, 'dxf-export-layer-mode')[0].value, 'kind')
@@ -216,7 +223,7 @@ test('对话框：默认「全部模型 / m / 按构件类型 / 含连接」，�
 test('对话框：导出 → 客户端收到 payload，下载拿到解码后的 DXF 字节', async () => {
   const harness = createHarness()
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byRole(body, 'dxf-export-units')[0].value = 'mm'
   byRole(body, 'dxf-export-layer-mode')[0].value = 'group'
   byRole(body, 'dxf-export-includeSupports')[0].checked = true
@@ -245,7 +252,7 @@ test('对话框：导出 → 客户端收到 payload，下载拿到解码后的 
 test('对话框：当前选中 → scope=selection + memberIds 升序', async () => {
   const harness = createHarness({ selected: [3, 1] })
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byRole(body, 'dxf-export-scope')[0].value = 'selection'
   byAction(body, 'dxf-export-confirm')[0].dispatch('click')
   await flush()
@@ -265,7 +272,7 @@ test('对话框：服务端拒绝 → 显示原文 + issues，不下载、不关
     },
   })
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   byAction(body, 'dxf-export-confirm')[0].dispatch('click')
   await flush()
 
@@ -287,7 +294,7 @@ test('对话框：服务端拒绝 → 显示原文 + issues，不下载、不关
 test('对话框：锁定态不拦导出（只读命令）', async () => {
   const harness = createHarness({ locked: true })
   await flush(1)
-  const body = harness.handle().body
+  const body = harness.handle().root // P155：动作在 footer，检索用整窗 root
   const confirm = byAction(body, 'dxf-export-confirm')[0]
   // 原生 button 的 disabled 缺省是 false；替身不初始化这个属性，只断言"没被禁用"。
   assert.notEqual(confirm.disabled, true)
@@ -316,9 +323,16 @@ test('对话框：下载函数缺失 / 抛错时不把导出说成成功', async
   let handle = null
   const api = {
     openDialog(options) {
+      // 与平台 `DialogHandle` 同形：root 里有 body 与 footer，
+      // P155 起动作按钮进 footer，测试按 robot 检索要能找到它们。
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('div')
+      root.append(body, footer)
       handle = {
-        body: doc.createElement('div'),
-        root: doc.createElement('div'),
+        body,
+        footer,
+        root,
         close() {
           options.onClose?.()
         },
@@ -335,14 +349,14 @@ test('对话框：下载函数缺失 / 抛错时不把导出说成成功', async
     },
   })
   await flush(1)
-  byAction(handle.body, 'dxf-export-confirm')[0].dispatch('click')
+  byAction(handle.root, 'dxf-export-confirm')[0].dispatch('click')
   await flush()
   assert.match(byRole(handle.body, 'dxf-export-error')[0].textContent, /下载失败/)
   // 下载失败不关窗：用户改完（或放弃）后取消，promise 才结束。
-  byAction(handle.body, 'dxf-export-cancel')[0].dispatch('click')
+  byAction(handle.root, 'dxf-export-cancel')[0].dispatch('click')
   const result = await done
   assert.equal(result.exported, false)
   // 第一个 harness 的取消，避免悬挂的 Promise。
-  byAction(harness.handle().body, 'dxf-export-cancel')[0].dispatch('click')
+  byAction(harness.handle().root, 'dxf-export-cancel')[0].dispatch('click')
   await harness.done
 })

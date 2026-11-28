@@ -36,6 +36,7 @@
 import { t } from './i18n.js'
 
 import { createDialogKit } from './load-editor-dialog.js'
+import { resolveConfirm } from './dialog-confirm.js'
 import { toSISurfaceLoad } from './units.js'
 
 /** 缺省轴网：X 三跨 6 m、Y 两跨 5 m——任务里的示例。 */
@@ -335,12 +336,8 @@ export function openGenerateDialog(api, options = {}) {
   const debounceMs = Number.isFinite(options.debounceMs)
     ? Math.max(0, Number(options.debounceMs))
     : DEFAULT_DEBOUNCE_MS
-  const confirmFn =
-    typeof options.confirm === 'function'
-      ? options.confirm
-      : typeof globalThis.confirm === 'function'
-        ? (message) => globalThis.confirm(message)
-        : undefined
+  // P155：确认统一走平台消息对话框（api.ui.confirm），不再退回浏览器原生。
+  const confirmFn = resolveConfirm(api, options.confirm)
 
   /** 可变的表单状态：输入框里是**字符串**（保留用户键入的原文，校验时才转数）。 */
   const state = {
@@ -374,8 +371,7 @@ export function openGenerateDialog(api, options = {}) {
   const handle = api.openDialog({
     id: DIALOG_ID,
     title: t('workbench.generate.title'),
-    width: 720,
-    height: 560,
+    size: 'wide',
     // 平台只支持"同步返回 false 阻止关闭"的守卫；确认用浏览器 confirm，
     // 是本仓库已有的"平台能力不新增依赖"口径。
     onBeforeClose: () => {
@@ -736,6 +732,10 @@ export function openGenerateDialog(api, options = {}) {
   root.append(summary)
 
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
+  // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
+  handle.focusInitial?.()
 
   /* ── footer ───────────────────────────────────────────── */
 

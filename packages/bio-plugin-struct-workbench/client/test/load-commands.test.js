@@ -37,6 +37,8 @@ function createApi({ openDialog } = {}) {
     notifications,
     statuses,
     api: {
+      // P155：删除确认走宿主消息对话框（api.ui.confirm），默认同意。
+      ui: { confirm: async () => true, prompt: async () => null },
       notify(message, kind = 'info') {
         notifications.push({ message, kind })
       },

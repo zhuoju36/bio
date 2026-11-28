@@ -42,7 +42,7 @@ import { tablePointsFromRows, tableRowsFromPoints } from './time-series-table.js
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const TIME_FUNCTION_DIALOG_ID = 'struct-workbench.definitions.time-function'
 
-const DIALOG_SIZE = { width: 880, height: 620 }
+const DIALOG_SIZE = { size: 'xwide' }
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg'
 
@@ -406,16 +406,16 @@ export function openTimeFunctionDialog(api, options = {}) {
     onClose: () => {
       closed = true
     },
-    onNew: () => {
-      if (!confirmDiscard()) return
+    onNew: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = blankTimeFunctionDraft()
       dirty = false
       renderForm()
       renderList()
     },
-    onCopy: () => {
-      if (!confirmDiscard()) return
+    onCopy: async () => {
+      if (!(await confirmDiscard())) return
       currentId = null
       draft = copyTimeFunctionDraft(draft)
       dirty = true
@@ -498,10 +498,17 @@ export function openTimeFunctionDialog(api, options = {}) {
 
   /* ── 交互 ─────────────────────────────────────────────── */
 
-  function confirmDiscard() {
+  async function confirmDiscard() {
     if (!dirty) return true
     if (frame.confirm === undefined) return true
-    return frame.confirm(t('workbench.time-function.discard')) === true
+    return (
+      (await frame.confirm(t('workbench.time-function.discard'), {
+        title: '未应用的修改',
+        detail: '继续会丢弃当前表单里的改动。',
+        confirmLabel: '丢弃修改',
+        tone: 'danger',
+      })) === true
+    )
   }
 
   for (const [field, entry] of fields) {
@@ -635,8 +642,11 @@ export function openTimeFunctionDialog(api, options = {}) {
         variant: 'ghost',
         onClick: () => {
           if (timeFunction?.id === currentId) return
-          if (!confirmDiscard()) return
-          selectFunction(timeFunction?.id)
+          // P155：确认是异步消息对话框，回调改成 async。
+          void (async () => {
+            if (!(await confirmDiscard())) return
+            selectFunction(timeFunction?.id)
+          })()
         },
       })
       row.element.value = String(timeFunction?.id ?? '')
@@ -735,7 +745,15 @@ export function openTimeFunctionDialog(api, options = {}) {
   async function removeCurrent() {
     if (currentId === null || saving) return
     const name = draft.name || `#${currentId}`
-    if (frame.confirm !== undefined && frame.confirm(t('workbench.time-function.delete-confirm', { name })) !== true) {
+    if (
+      frame.confirm !== undefined &&
+      (await frame.confirm(t('workbench.time-function.delete-confirm', { name }), {
+        title: '删除时程函数',
+        detail: '被时程荷载引用时服务端会拒绝并说明引用位置。可以用撤销恢复。',
+        confirmLabel: '删除',
+        tone: 'danger',
+      })) !== true
+    ) {
       return
     }
     saving = true

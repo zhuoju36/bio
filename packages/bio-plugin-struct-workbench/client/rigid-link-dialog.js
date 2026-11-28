@@ -27,6 +27,7 @@
 import { t } from './i18n.js'
 
 import { createDialogKit, ensureDialogFormStyles, messageOf } from './load-editor-dialog.js'
+import { resolveConfirm } from './dialog-confirm.js'
 import { nodeKey } from './nodes.js'
 import {
   RIGID_LINK_DOF_KEYS,
@@ -39,7 +40,7 @@ import {
 /** 对话框稳定 id（平台据此保证单实例 + 记忆位置）。 */
 export const RIGID_LINK_DIALOG_ID = 'struct-workbench.model.rigid-link'
 
-const DIALOG_SIZE = { width: 720, height: 560 }
+const DIALOG_SIZE = { size: 'wide' }
 
 /** 一个可选锚点：`{ key, label, point, kind }`。 */
 export function rigidLinkAnchors(document) {
@@ -191,14 +192,15 @@ export function openRigidLinkDialog(api, options = {}) {
     ...DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
-      const confirm =
-        typeof options.confirm === 'function'
-          ? options.confirm
-          : typeof api.confirm === 'function'
-            ? api.confirm
-            : undefined
+      // P155：确认统一走平台消息对话框（api.ui.confirm）；异步守卫由平台等待。
+      const confirm = resolveConfirm(api, options.confirm)
       if (confirm === undefined) return true
-      return confirm('刚性连接还没有保存，确定关闭？') === true
+      return confirm('刚性连接还没有保存，确定关闭？', {
+        title: '未保存的刚性连接',
+        detail: '关闭会丢弃这次编辑；已经保存的连接不受影响。',
+        confirmLabel: '放弃编辑',
+        tone: 'danger',
+      })
     },
     onClose: () => {
       closed = true
@@ -258,6 +260,12 @@ export function openRigidLinkDialog(api, options = {}) {
     statusLine,
   )
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕），Enter 提交简单表单。
+  handle.focusInitial?.()
+  handle.setOnSubmit?.(() => {
+    void save(true)
+  })
 
   const footer = doc.createElement('div')
   footer.className = 'bio-dialog-footer-actions'

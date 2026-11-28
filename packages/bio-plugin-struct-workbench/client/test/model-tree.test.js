@@ -38,6 +38,11 @@ function mountTree(store) {
   return { container, unmount }
 }
 
+/** 等一轮微任务（P155 起删除确认是异步消息对话框）。 */
+function flushTree() {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
 /** 按 dataset 找元素。 */
 function findElement(node, datasetKey, datasetValue) {
   return collectElements(node, (element) => element.dataset[datasetKey] === datasetValue)[0]
@@ -873,6 +878,8 @@ test('面板：点击 Link 行 → 选中并派发 bio:struct-link-edit（打开
   }
   try {
     const store = createWorkbenchStore()
+    // P155：确认走宿主 api.ui.confirm（统一消息对话框），不再用浏览器原生 confirm。
+    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
     store.setDocument(sampleDocumentWithLink())
     const { container, unmount } = mountTree(store)
     click(findElement(container, 'groupHeader', 'constraints'))
@@ -891,9 +898,8 @@ test('面板：点击 Link 行 → 选中并派发 bio:struct-link-edit（打开
   }
 })
 
-test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link-delete（不触发编辑）', () => {
+test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link-delete（不触发编辑）', async () => {
   const previousWindow = globalThis.window
-  const previousConfirm = globalThis.confirm
   const events = []
   const asked = []
   globalThis.window = {
@@ -902,12 +908,10 @@ test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link
       return true
     },
   }
-  globalThis.confirm = (message) => {
-    asked.push(message)
-    return true
-  }
   try {
     const store = createWorkbenchStore()
+    // P155：确认走宿主 api.ui.confirm（统一消息对话框），不再用浏览器原生 confirm。
+    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
     store.setDocument(sampleDocumentWithLink())
     const { container, unmount } = mountTree(store)
     click(findElement(container, 'groupHeader', 'constraints'))
@@ -915,6 +919,7 @@ test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link
     const action = collectElements(row, (element) => element.dataset.action === 'delete-link')[0]
     assert.ok(action, 'Link 行右侧应有删除动作')
     row.dispatch('click', { target: action, stopPropagation() {} })
+    await flushTree()
     assert.equal(asked.length, 1)
     assert.match(asked[0], /确定删除连接 #12/)
     const deletes = events.filter((event) => event.type === 'bio:struct-link-delete')
@@ -925,8 +930,6 @@ test('面板：点击行内「删除」→ 二次确认后派发 bio:struct-link
   } finally {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
-    if (previousConfirm === undefined) delete globalThis.confirm
-    else globalThis.confirm = previousConfirm
   }
 })
 
@@ -974,9 +977,8 @@ test('模型树：孤立节点进「节点」组（下标 0 合法），不冒�
   assert.equal(groupOf(model, 'nodes').count, nodes.length)
 })
 
-test('面板：点击支座行 → 选中支座；行内「删除」→ 二次确认后派发 bio:struct-support-delete', () => {
+test('面板：点击支座行 → 选中支座；行内「删除」→ 二次确认后派发 bio:struct-support-delete', async () => {
   const previousWindow = globalThis.window
-  const previousConfirm = globalThis.confirm
   const events = []
   const asked = []
   globalThis.window = {
@@ -985,12 +987,9 @@ test('面板：点击支座行 → 选中支座；行内「删除」→ 二次�
       return true
     },
   }
-  globalThis.confirm = (message) => {
-    asked.push(message)
-    return true
-  }
   try {
     const store = createWorkbenchStore()
+    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
     store.setDocument(sampleDocumentWithSupportsAndNodes())
     const { container, unmount } = mountTree(store)
     click(findElement(container, 'groupHeader', 'supports'))
@@ -1001,6 +1000,7 @@ test('面板：点击支座行 → 选中支座；行内「删除」→ 二次�
     const action = collectElements(row, (element) => element.dataset.action === 'delete-support')[0]
     assert.ok(action, '支座行右侧应有删除动作')
     row.dispatch('click', { target: action, stopPropagation() {} })
+    await flushTree()
     assert.equal(asked.length, 1)
     assert.match(asked[0], /确定删除支座 #21/)
     const deletes = events.filter((event) => event.type === 'bio:struct-support-delete')
@@ -1010,14 +1010,11 @@ test('面板：点击支座行 → 选中支座；行内「删除」→ 二次�
   } finally {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
-    if (previousConfirm === undefined) delete globalThis.confirm
-    else globalThis.confirm = previousConfirm
   }
 })
 
-test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（下标 0）', () => {
+test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 bio:struct-isolated-node-delete（下标 0）', async () => {
   const previousWindow = globalThis.window
-  const previousConfirm = globalThis.confirm
   const events = []
   const asked = []
   globalThis.window = {
@@ -1026,12 +1023,9 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
       return true
     },
   }
-  globalThis.confirm = (message) => {
-    asked.push(message)
-    return true
-  }
   try {
     const store = createWorkbenchStore()
+    store.setApi({ ui: { confirm: async (request) => (asked.push(request.message), true) } })
     store.setDocument(sampleDocumentWithSupportsAndNodes())
     const { container, unmount } = mountTree(store)
     click(findElement(container, 'groupHeader', 'nodes'))
@@ -1043,6 +1037,7 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
     const action = collectElements(rows[0], (element) => element.dataset.action === 'delete-isolated')[0]
     assert.ok(action, '孤立节点行右侧应有删除动作')
     rows[0].dispatch('click', { target: action, stopPropagation() {} })
+    await flushTree()
     assert.equal(asked.length, 1)
     assert.match(asked[0], /确定删除孤立节点 1/)
     const deletes = events.filter((event) => event.type === 'bio:struct-isolated-node-delete')
@@ -1052,8 +1047,6 @@ test('面板：点击孤立节点行 → 选中；行内「删除」→ 派发 b
   } finally {
     if (previousWindow === undefined) delete globalThis.window
     else globalThis.window = previousWindow
-    if (previousConfirm === undefined) delete globalThis.confirm
-    else globalThis.confirm = previousConfirm
   }
 })
 

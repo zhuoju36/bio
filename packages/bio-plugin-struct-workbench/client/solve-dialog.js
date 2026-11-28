@@ -690,8 +690,7 @@ export function openSolveDialog(api, options = {}) {
       title: record.projectName === ''
         ? t('workbench.solve.dialog.title-unnamed')
         : t('workbench.solve.dialog.title', { name: record.projectName }),
-      width: 760,
-      height: 520,
+      size: 'wide',
       modal: true,
       // 求解中永远不放行关闭；完成后正常关闭。按钮虽然已禁用，这里仍兜底
       //（脚本调用 handle.close / 平台 Esc 都走这条）。

@@ -92,6 +92,7 @@ import {
   surfaceCornerCountOf,
 } from './labels.js'
 import { isSolidIssueCode, solidIssueCodeText } from './solid-diagnostics.js'
+import { resolveConfirm } from './dialog-confirm.js'
 import { store as defaultStore } from './store.js'
 import { activeMemberIdSet, filterMembersByStage } from './stages.js'
 import { splitMaxAbsComponent } from './results.js'
@@ -2749,12 +2750,19 @@ function createTablesUi(repaint, store) {
         store?.api?.notify?.(message, 'info')
         return false
       }
-      const confirmFn =
-        typeof globalThis.confirm === 'function'
-          ? (message) => globalThis.confirm(message)
-          : undefined
-      if (confirmFn !== undefined && confirmFn(t('workbench.tables.confirm-delete-load', { description })) !== true)
+      // P155：确认走宿主消息对话框（api.ui.confirm），不再退回浏览器原生。
+      const confirmFn = resolveConfirm(store?.api)
+      if (
+        confirmFn !== undefined &&
+        (await confirmFn(t('workbench.tables.confirm-delete-load', { description }), {
+          title: '删除荷载',
+          detail: '可以用撤销恢复。',
+          confirmLabel: '删除',
+          tone: 'danger',
+        })) !== true
+      ) {
         return false
+      }
       const source = store?.source
       if (source === null || source === undefined || typeof source.saveLoad !== 'function') {
         store?.api?.notify?.(

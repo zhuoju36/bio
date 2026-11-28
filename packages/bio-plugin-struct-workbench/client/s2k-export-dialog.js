@@ -297,8 +297,7 @@ export function openS2kExportDialog(options = {}) {
     handle = api.openDialog({
       id: S2K_EXPORT_DIALOG_ID,
       title: t('workbench.s2kExport.title'),
-      width: 620,
-      height: 380,
+      size: 'standard',
       modal: false,
       onBeforeClose: () => !busy,
       onClose: () => finish({ exported: false, available: true }),
@@ -365,7 +364,9 @@ export function openS2kExportDialog(options = {}) {
   })
   actions.append(cancelButton, exportButton)
 
-  content.append(parameters, hint, excluded, lockedNotice, errorBox, status, actions)
+  // P155：动作进平台页脚（sticky），错误条提到正文顶部。
+  handle.footer.append(actions)
+  content.append(errorBox, parameters, hint, excluded, lockedNotice, status)
 
   function showError(message) {
     errorBox.textContent = message

@@ -159,26 +159,26 @@ test('requestLinkEdit：没有视口接住 → 返回 false 并提示原因（�
   assert.equal(requestLinkEdit(view, { id: 0 }, target), false)
 })
 
-test('requestLinkDelete：先二次确认；拒绝则不派发', () => {
+test('requestLinkDelete：先二次确认；拒绝则不派发', async () => {
   const target = fakeWindow()
   const asked = []
   const view = { api: { confirm: (message) => (asked.push(message), false) } }
-  assert.equal(requestLinkDelete(view, sampleLink(), target), false)
+  assert.equal(await requestLinkDelete(view, sampleLink(), target), false)
   assert.equal(asked.length, 1)
   assert.match(asked[0], /确定删除连接 #12/)
   assert.equal(target.events.length, 0)
 })
 
-test('requestLinkDelete：确认后派发 bio:struct-link-delete；接住返回 true', () => {
+test('requestLinkDelete：确认后派发 bio:struct-link-delete；接住返回 true', async () => {
   const target = fakeWindow()
   const view = { api: { confirm: () => true } }
-  assert.equal(requestLinkDelete(view, sampleLink(), target), true)
+  assert.equal(await requestLinkDelete(view, sampleLink(), target), true)
   assert.equal(target.events.length, 1)
   assert.equal(target.events[0].type, LINK_DELETE_EVENT)
   assert.deepEqual(target.events[0].detail.id, 12)
 })
 
-test('requestLinkDelete：没人接住 → 提示原因；确认抛错也不让界面崩', () => {
+test('requestLinkDelete：没人接住 → 提示原因；确认抛错也不让界面崩', async () => {
   const notices = []
   const view = {
     api: {
@@ -188,12 +188,12 @@ test('requestLinkDelete：没人接住 → 提示原因；确认抛错也不让�
       notify: (message, level) => notices.push({ message, level }),
     },
   }
-  assert.equal(requestLinkDelete(view, sampleLink(), fakeWindow()), false, '确认框抛错按"不删"处理')
+  assert.equal(await requestLinkDelete(view, sampleLink(), fakeWindow()), false, '确认框抛错按"不删"处理')
 
   const unhandled = fakeWindow({ handledBy: () => false })
   const view2 = {
     api: { confirm: () => true, notify: (message, level) => notices.push({ message, level }) },
   }
-  assert.equal(requestLinkDelete(view2, sampleLink(), unhandled), false)
+  assert.equal(await requestLinkDelete(view2, sampleLink(), unhandled), false)
   assert.match(notices.at(-1).message, /无法删除连接/)
 })

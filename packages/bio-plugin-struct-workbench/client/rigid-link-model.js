@@ -17,6 +17,7 @@
  */
 
 import { t } from './i18n.js'
+import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { nodeKey } from './nodes.js'
@@ -155,9 +156,8 @@ function defaultWindow() {
 }
 
 function resolveConfirm(view) {
-  if (typeof view?.api?.confirm === 'function') return view.api.confirm
-  if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
-  return undefined
+  // 旧的宿主注入（同步）优先；P155 起宿主通过 api.ui.confirm 提供统一消息对话框。
+  return resolveConfirmFrom(view?.api)
 }
 
 /** 当前数据源（`api.structWorkbench`）；没有就返回 undefined。 */
@@ -199,7 +199,7 @@ export function requestRigidLinkEdit(view, link, targetWindow = defaultWindow())
 }
 
 /** 删除一条刚性连接（模型树行右侧「删除」；二次确认）。 */
-export function requestRigidLinkDelete(view, link, targetWindow = defaultWindow()) {
+export async function requestRigidLinkDelete(view, link, targetWindow = defaultWindow()) {
   void targetWindow
   if (!canEditModel(view, 'tree-delete')) {
     try {
@@ -211,16 +211,14 @@ export function requestRigidLinkDelete(view, link, targetWindow = defaultWindow(
   }
   const id = typeof link?.id === 'number' ? link.id : undefined
   if (id === undefined || !Number.isInteger(id) || id <= 0) return false
-  const confirm = resolveConfirm(view)
-  if (confirm !== undefined) {
-    let accepted = false
-    try {
-      accepted = confirm(t('workbench.rigid-link.delete-confirm', { id: String(id) })) === true
-    } catch {
-      accepted = false
-    }
-    if (!accepted) return false
-  }
+  // P155：确认统一走宿主消息对话框；拿不到确认能力时**不删**并报错。
+  const accepted = await requireConfirm(
+    view?.api,
+    resolveConfirm(view),
+    t('workbench.rigid-link.delete-confirm', { id: String(id) }),
+    { title: '删除刚性连接', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+  )
+  if (!accepted) return false
   const source = sourceOf(view)
   if (source === undefined || typeof source.saveRigidLink !== 'function') {
     view?.api?.notify?.(

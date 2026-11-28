@@ -42,8 +42,7 @@ export const GROUP_DIALOG_IDS = Object.freeze({
 })
 
 /** 对话框缺省尺寸（CSS px）：单字段表单不需要两栏。 */
-const DIALOG_WIDTH = 460
-const DIALOG_HEIGHT = 320
+const DIALOG_SIZE = 'compact'
 
 /**
  * 编组预设色板（P7.3）。
@@ -176,8 +175,7 @@ async function openGroupDialog(api, options) {
     handle = api.openDialog({
       id: GROUP_DIALOG_IDS[options.mode],
       title: options.title,
-      width: DIALOG_WIDTH,
-      height: DIALOG_HEIGHT,
+      size: DIALOG_SIZE,
       // 关闭时把等待方放行（返回 undefined = 取消），调用方不会永远挂着。
       onClose: () => {
         if (settled) return
@@ -195,6 +193,12 @@ async function openGroupDialog(api, options) {
   const kit = createDialogKit(api, doc)
   const root = kit.element('div', `group-dialog-root group-dialog-${options.mode}`)
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕），Enter 提交简单表单。
+  handle.focusInitial?.()
+  handle.setOnSubmit?.(() => {
+    void submit()
+  })
 
   const lead = kit.element('p', 'group-dialog-lead', options.lead ?? '')
   root.append(lead)
