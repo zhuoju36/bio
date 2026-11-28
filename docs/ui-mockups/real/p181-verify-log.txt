@@ -1,0 +1,91 @@
+# P181 真机冒烟（B-rep 编辑 UI / M4）
+
+- 端口 5249；数据 /tmp/p181-arch-data；工作区 /tmp/p181-arch-workspace
+- 检查项：63/63 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3583547（端口 5249，数据 /tmp/p181-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5249
+PASS 演示服务与三维内核就绪：true
+PASS 命令存在：cad3d.brep.fillet
+PASS 命令存在：cad3d.brep.chamfer
+PASS 命令存在：cad3d.brep.shell
+PASS 命令存在：cad3d.brep.offset
+PASS 命令存在：cad3d.brep.thicken
+PASS 命令存在：cad3d.brep.section
+PASS 命令存在：cad3d.brep.toggle
+PASS 命令存在：cad3d.brep.clear
+PASS 第一个实体 id 为 body-1：body-1
+PASS 实体投影到页面坐标：{"x":721.7415851904791,"y":478.99968281858224}
+PASS 单选只选中 1 个实体
+PASS 单击实体不产生面选择（全部面口径）
+截图 /tmp/p181-01-body-selected.png
+PASS 圆角对话框有 radius 参数
+PASS 最近结果 kind=fillet：fillet
+PASS 圆角体积 0.975587：0.9755870138909416
+PASS 圆角 26 面：26
+PASS 圆角结果 valid：true
+PASS 圆角源实体保留并记录：body-1
+PASS 视口有 1 个 B-rep overlay：1
+PASS 面板显示结果类型「圆角」：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 圆角 | 体积 | 0.976 m³ | 面积 | 5.474 m² | 面数 | 26 面 | 有效 | 是 | 交线 | 104 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示体积 0.976 m³：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 圆角 | 体积 | 0.976 m³ | 面积 | 5.474 m² | 面数 | 26 面 | 有效 | 是 | 交线 | 104 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示 26 面：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 圆角 | 体积 | 0.976 m³ | 面积 | 5.474 m² | 面数 | 26 面 | 有效 | 是 | 交线 | 104 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示 valid=是：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 圆角 | 体积 | 0.976 m³ | 面积 | 5.474 m² | 面数 | 26 面 | 有效 | 是 | 交线 | 104 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 成功 notify 带 kind/brepId：圆角 brep-1：体积 0.976 m³、面积 5.474 m²、26 面、有效；交线 104 条。
+PASS 成功 notify 带 volume：圆角 brep-1：体积 0.976 m³、面积 5.474 m²、26 面、有效；交线 104 条。
+PASS 成功 notify 带 faceCount：圆角 brep-1：体积 0.976 m³、面积 5.474 m²、26 面、有效；交线 104 条。
+PASS 成功 notify 带 valid：圆角 brep-1：体积 0.976 m³、面积 5.474 m²、26 面、有效；交线 104 条。
+PASS 结果不替换源 body（仍是 1 个体）
+PASS 成功后默认显示「结果」
+截图 /tmp/p181-02-fillet.png
+PASS 最近结果 kind=chamfer：chamfer
+PASS 倒角体积 0.945333：0.9453333333333331
+PASS 倒角 26 面：26
+PASS 倒角结果 valid：true
+PASS 倒角后源实体仍保留
+截图 /tmp/p181-03-chamfer.png
+PASS 拾取到 B-Rep 面号（faceOfTriangle 映射）：2
+PASS 开口抽壳体积 0.2305：0.2304999999999999
+PASS 开口抽壳 11 面：11
+PASS 开口抽壳 valid：true
+截图 /tmp/p181-04-shell-open.png
+PASS 封闭空腔抽壳体积 0.271：0.27100000000000013
+PASS 封闭空腔抽壳 12 面：12
+PASS 封闭空腔抽壳 valid：true
+截图 /tmp/p181-05-shell-closed.png
+PASS 偏移体积 1.6984：1.6984365737320355
+PASS 偏移 26 面：26
+PASS 偏移结果 valid：true
+截图 /tmp/p181-06-offset.png
+PASS 加厚失败原文透传（不伪造结果）：thicken 需要面/壳体；该 id 是实体 body，请用 offset 加料
+PASS 加厚失败不产生假结果
+截图 /tmp/p181-07-thicken-error.png
+PASS API 创建第二个实体（x 偏移 0.5）：{"ok":true,"bodyId":"body-2","mass":{"volume":0.9999999999999998,"area":6,"centroid":[1,0.5,0.5],"bounds":{"min":[0.5,0,0],"max":[1.5,1,1]},
+PASS 截面对话框无参数（只确认 a/b）
+PASS 最近结果 kind=section：section
+PASS 截面没有体积（不补 0）：null
+PASS 截面 0 面（纯边）：0
+PASS 截面 valid：true
+PASS 截面 12 条交线：12
+PASS 视口只画当前选中的 1 个 B-rep 结果：1
+PASS 面板显示最近结果「截面」：B-rep 结果 | 6 | 最近结果 | brep-6 | 类型 | 截面 | 体积 | —（纯边/截面无体积） | 面积 | 0.000 m² | 面数 | 0 面 | 有效 | 是 | 交线 | 12 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+截图 /tmp/p181-08-section.png
+PASS 显示模式 result → both：both
+PASS 面板显示模式「源」：B-rep 结果 | 6 | 最近结果 | brep-6 | 类型 | 截面 | 体积 | —（纯边/截面无体积） | 面积 | 0.000 m² | 面数 | 0 面 | 有效 | 是 | 交线 | 12 条 |  | 显示：源；命令「切换显示源/结果」循环切换。
+截图 /tmp/p181-09-display-source.png
+PASS 清空后视口 overlay 归零
+PASS 清空后面板不再显示结果区
+PASS 清空成功 notify 数量：8.011 m²、26 面、有效；交线 96 条。 | 截面 brep-6：面积 0.000 m²、0 面、有效；交线 12 条。 | B-rep 显示模式：源+结果。 | B-rep 显示模式：源。 | 已清空 6 个 B-rep 结果。
+截图 /tmp/p181-10-cleared.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p181-arch-workspace；配置 /tmp/p181-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5249
+求解结果目录: /tmp/p181-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
