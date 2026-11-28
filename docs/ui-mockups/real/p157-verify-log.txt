@@ -1,5 +1,5 @@
-夹具 /home/zhuoju36/software-automation/bio-wt/p730/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p157-workspace/三层框架示例/project.json
-服务 PID=3346719 端口 5218
+夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p157-workspace/三层框架示例/project.json
+服务 PID=3354888 端口 5218
 PASS 求解全部工况成功：{"ok":true,"cases":["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]}
 PASS 结果含恒载/活载：["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]
 PASS Ribbon「视图」页有 3 个面显示选项：["struct.view.surface.wire","struct.view.surface.filled","struct.view.surface.hidden"]
@@ -13,8 +13,8 @@ PASS 夹具含板/墙（面构件）：12
 PASS Ribbon 切到填充后 store 字段随之更新
 PASS 填充模式：画面里出现填充面：12
 PASS 填充模式：不再画面轮廓批次：false
-PASS 切面模式不重建框架线框批次（uuid 不变）：d337dd20-4edc-49cb-ad96-21d2e819f95e / d337dd20-4edc-49cb-ad96-21d2e819f95e
-PASS 切面模式不重建节点批次（uuid 不变）：3f0d98da-5012-4abf-ae01-bfc5c692926e / 3f0d98da-5012-4abf-ae01-bfc5c692926e
+PASS 切面模式不重建框架线框批次（uuid 不变）：525f233b-55c9-4770-9b7a-458cd6352031 / 525f233b-55c9-4770-9b7a-458cd6352031
+PASS 切面模式不重建节点批次（uuid 不变）：534a3576-71ef-4738-af5d-d5155689d217 / 534a3576-71ef-4738-af5d-d5155689d217
 PASS 切面模式不触发求解请求：1 / 1
 PASS 填充与线框是不同画面：57872ada2477 / ce6efc8f9bbd
 PASS Ribbon 切到隐藏后 store 字段随之更新
@@ -51,12 +51,12 @@ PASS 原构形有填充面（恢复的是填充模式）：6
 PASS 恢复的原构形面是中性材质，不是位移云图：[{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"}]
 PASS 原构形面保持板的中性色 #6f93b5：["#6f93b5","#6f93b5","#6f93b5","#6f93b5","#6f93b5","#6f93b5"]
 PASS 再次关掉原构形恢复同一画面：2447181b866f / dc88101c05e4
-PASS 诊断给出第一个面的画布投影点：[412.8389480517959,369.76572081654]
+PASS 诊断给出第一个面的画布投影点：[412.83894805179614,369.7657208165396]
 PASS 填充模式：点击面内部可选中该面：selection=68 / plates=[68,69,70,71,72,73]
 PASS 设置「面显示」下拉与 Ribbon 同步（filled）：filled
 PASS 设置里改面显示写回 store
 PASS 设置改模式后 Ribbon 勾选态同步：{"wire":"false","filled":"false","hidden":"true"}
-PASS 隐藏模式也能给出面位置的投影点（诊断用）：[412.633074926249,369.18391292567327]
+PASS 隐藏模式也能给出面位置的投影点（诊断用）：[412.6330749262493,369.18391292567355]
 PASS 隐藏模式：同一位置点击不会选中面（面不可拾取）：selection=null
 PASS 隐藏模式：场景里没有面对象：0
 PASS localStorage 写入 surfaceDisplayMode=filled：{"displayMode":"wire","surfaceDisplayMode":"filled","showLoads":false,"showGravity":false,"showLabels":false,"showSupports":false,"showGrid":true,"colorMode":"default","pointerProfile":"rhino","deformationScaleMode":"auto","scale":1}

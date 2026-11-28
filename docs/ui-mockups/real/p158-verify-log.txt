@@ -1,10 +1,10 @@
 # P158 验收日志（右栏结果面板：只显示唯一选中的单个构件 / 结点）
 
 夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p158-workspace/三层框架示例/project.json
-服务 PID=3333144 端口 5219
+服务 PID=3355036 端口 5219
 PASS 无选中：只提示选一个构件或结点
 PASS 无选中：旧的极值 / 验算 / 模态 / 时程 UI 都不在：在模型树或视口中选中一个构件或节点查看结果
-求解完成：10 个静力工况，6 dof，424 ms
+求解完成：10 个静力工况，6 dof，418 ms
 PASS 结果已到达浏览器（run 存在、stale=false）
 PASS 结果含两条可切换的静力工况：屈曲参考,恒载,活载,温度,风X,风Y,组合1：1.2恒+1.4活,组合2：1.0恒+1.0风X,组合3：1.0恒+1.0风Y,组合4：1.2恒+1.4活+0.84风X
 PASS 快照带构件→单元映射（memberToElements）

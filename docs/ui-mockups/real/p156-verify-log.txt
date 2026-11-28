@@ -1,5 +1,5 @@
 夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p156-workspace/三层框架示例/project.json
-服务 PID=3304271 端口 5217
+服务 PID=3355335 端口 5217
 PASS 求解全部工况成功：{"ok":true,"cases":["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]}
 PASS 结果含恒载/活载：["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]
 {
