@@ -5,4 +5,5 @@ export type {
   GeoHistoryState,
   GeoStoreErrorCode,
   UpdateLayerPatch,
+  UpdateMeshPatch,
 } from './store.ts'

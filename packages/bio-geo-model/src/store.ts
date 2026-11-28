@@ -10,7 +10,9 @@
 
 import {
   cloneArchDocument,
+  decodeMeshDef,
   emptyArchDocument,
+  encodeMesh,
   findGeoObject,
   findLayer,
   hasGeoErrors,
@@ -33,6 +35,8 @@ import type {
   GeoLayerId,
   GeoLineDef,
   GeoLoftSurfaceDef,
+  GeoMeshDef,
+  GeoMeshInput,
   GeoObjectDef,
   GeoObjectId,
   GeoOffsetCurveDef,
@@ -151,6 +155,21 @@ export interface DeleteLayerOptions {
 }
 
 /**
+ * 网格更新补丁（P176）。
+ *
+ * 字段省略 = 保留原值；`positions`/`indices` 是**整体替换**，写闸门会重新编码
+ * 并按新长度校验。`normals` 显式传 `undefined` 表示删除法向：
+ *  - 省略且顶点数不变：保留原法向；
+ *  - 省略且顶点数变化：旧法向长度必然不匹配，自动丢弃（要法向就同时给）。
+ */
+export interface UpdateMeshPatch {
+  positions?: Float32Array
+  indices?: Uint32Array
+  normals?: Float32Array | undefined
+  style?: Partial<GeoStyle>
+}
+
+/**
  * 批量创建的单条输入：字段与 `POST /api/geo/objects` 的某个 spec **同形**。
  *
  * 与各 `createX` 方法的分工：这里只负责按 kind 组装定义、分配 id，几何/引用
@@ -248,6 +267,13 @@ export type GeoObjectCreateInput =
   | {
       readonly kind: 'patch-surface'
       readonly boundaries: readonly (readonly GeoObjectId[])[]
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'mesh'
+      readonly positions: Float32Array
+      readonly indices: Uint32Array
+      readonly normals?: Float32Array
       readonly style?: GeoStyle
     }
 
@@ -382,6 +408,11 @@ function buildCreateDefinition(
         { kind: 'patch-surface', id, layerId, boundaries: cloneRefLists(input.boundaries) },
         style,
       )
+    case 'mesh': {
+      // 网格只在文档里存 base64；这里重新编码一次，与 createMesh 走同一份实现。
+      const encoded = encodeMesh(input.positions, input.indices, input.normals)
+      return withStyle<GeoMeshDef>({ kind: 'mesh', id, layerId, ...encoded }, style)
+    }
   }
 }
 
@@ -486,6 +517,8 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
     case 'sweep-surface':
       return { ...object, layerId }
     case 'patch-surface':
+      return { ...object, layerId }
+    case 'mesh':
       return { ...object, layerId }
   }
 }
@@ -1515,6 +1548,58 @@ export class GeoStore {
       mergeStyle(target.style, patch.style),
     )
     this.#commit('更新偏移曲线', (document) => replaceObject(document, id, def))
+  }
+
+  // ─────────────────────── 三角网格（P176/M5b） ───────────────────────
+  //
+  // 文档里的网格是 base64 字节；这里收 TypedArray、写闸门前统一用 `encodeMesh`
+  // 重新编码，因此 `triangleCount` / `vertexCount` 永远由实际数组长度推出，
+  // 调用方伪造的计数不可能落进文档。一次公开写 = 一条 undo，校验失败零写入。
+
+  /** 新建网格；id 是 `ms-N`，共用 `counters.mesh`。 */
+  createMesh(input: GeoMeshInput, style?: GeoStyle): GeoObjectId {
+    const id = nextGeoObjectId('mesh', this.#document.counters)
+    const encoded = encodeMesh(input.positions, input.indices, input.normals)
+    const def = withStyle<GeoMeshDef>(
+      { kind: 'mesh', id, layerId: this.#document.currentLayerId, ...encoded },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建网格', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'mesh'),
+    }))
+    return id
+  }
+
+  /**
+   * 更新网格几何/样式：先解码现有 base64，再合并补丁、重新编码、全量校验。
+   *
+   * 语义见 {@link UpdateMeshPatch}；只改 style 时也应走这里，保证“一次公开写
+   * = 一条 undo”的口径与其它对象一致。
+   */
+  updateMesh(id: GeoObjectId, patch: UpdateMeshPatch): void {
+    const target = this.#require(id)
+    if (target.kind !== 'mesh') throw kindMismatch(id, '网格')
+    const decoded = decodeMeshDef(target)
+    const positions = patch.positions ?? decoded.positions
+    const indices = patch.indices ?? decoded.indices
+    const vertexCount = Math.floor(positions.length / 3)
+
+    let normals: Float32Array | undefined
+    if ('normals' in patch) {
+      normals = patch.normals
+    } else if (vertexCount === target.vertexCount) {
+      // 顶点数没变才保留原法向；变了旧法向长度必然不匹配，交给补丁决定。
+      normals = decoded.normals
+    }
+
+    const encoded = encodeMesh(positions, indices, normals)
+    const def = withStyle<GeoMeshDef>(
+      { kind: 'mesh', id, layerId: target.layerId, ...encoded },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新网格', (document) => replaceObject(document, id, def))
   }
 
   deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {

@@ -9,7 +9,7 @@
 /** 米制坐标（右手系，单位 m）。 */
 export type Vec3 = readonly [number, number, number]
 
-/** 形如 `pt-1` / `cv-1` / `sf-1`；前缀由对象类型决定。 */
+/** 形如 `pt-1` / `cv-1` / `sf-1` / `ms-1`；前缀由对象类型决定。 */
 export type GeoObjectId = string
 
 /** 形如 `ly-1`；图层编号与对象编号一样只增不减（见 `counters.layer`）。 */
@@ -18,7 +18,7 @@ export type GeoLayerId = string
 /**
  * 对象类型。线/折线/圆/弧/椭圆/样条都属于“曲线”，共用 `cv-` 前缀与
  * `counters.curve` 计数器；面（平面 + 拉伸/旋转/放样/扫掠/patch）都是 `sf-`，
- * 共用 `counters.surface` 计数器；点是 `pt-`。
+ * 共用 `counters.surface` 计数器；点是 `pt-`；三角网格是 `ms-`。
  */
 export type GeoObjectKind =
   | 'point'
@@ -36,6 +36,7 @@ export type GeoObjectKind =
   | 'loft-surface'
   | 'sweep-surface'
   | 'patch-surface'
+  | 'mesh'
 
 /**
  * 对象级样式：**覆盖**图层（ByLayer）而不是替代它。
@@ -292,6 +293,54 @@ export interface GeoPatchSurfaceDef {
   style?: GeoStyle
 }
 
+/**
+ * 单对象网格的解码字节上限（positions + indices + normals 之和）：16 MB。
+ *
+ * 文档/HTTP 以 base64 传输，膨胀约 4/3；限制的是**解码后**的字节数，因为
+ * 内存与渲染成本由解码结果决定。超限报 `geo-mesh-too-large`。
+ */
+export const GEO_MESH_MAX_BYTES = 16 * 1024 * 1024
+
+/**
+ * 三角网格文档对象（P176/M5b）：把 M5a 的 `MeshData` 存成可保存/撤销/图层化的
+ * 文档对象。
+ *
+ * 存储形态刻意用**小端 TypedArray 字节的 base64**，而不是数字数组：
+ *  - 三角网格动辄上万顶点，JSON 数字数组体积是二进制 base64 的 3–5 倍；
+ *  - base64 是字符串，能直接进现有 JSON 文档与 HTTP，不需要新的二进制帧；
+ *  - 端序固定为小端，Node 与浏览器解码结果一致（编解码见 `query.ts`）。
+ *
+ * `positions` 是 x,y,z 连续（顶点数 = 长度/3），`indices` 每 3 个一三角，
+ * `normals` 可选但给了就必须与顶点数匹配。网格**不引用任何其它对象**：
+ * `refsOf` 返回空数组，删除保护/级联对它没有下游。
+ */
+export interface GeoMeshDef {
+  kind: 'mesh'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  /** Float32Array 小端字节的 base64（x,y,z 连续）。 */
+  positionsBase64: string
+  /** Uint32Array 小端字节的 base64（每 3 个一三角）。 */
+  indicesBase64: string
+  /** Float32Array 小端字节，长度 = 顶点数*3；可缺省。 */
+  normalsBase64?: string
+  triangleCount: number
+  vertexCount: number
+  style?: GeoStyle
+}
+
+/**
+ * 存储/HTTP 边界之间传递的**解码后**网格。
+ *
+ * 文档里是 base64 字符串，写闸门与内核需要 TypedArray；两者在
+ * `encodeMesh` / `decodeMeshDef` 之间转换，避免每次操作都重新解析 JSON。
+ */
+export interface GeoMeshInput {
+  readonly positions: Float32Array
+  readonly indices: Uint32Array
+  readonly normals?: Float32Array
+}
+
 /** 曲线族：所有 `cv-` 对象。查询函数按 kind 分派，不要在这里做联合假设。 */
 export type GeoCurveDef =
   | GeoLineDef
@@ -370,7 +419,7 @@ export function isSurfaceKind(kind: GeoObjectKind): kind is GeoSurfaceKind {
   return GEO_SURFACE_KINDS.some((candidate) => candidate === kind)
 }
 
-export type GeoObjectDef = GeoPointDef | GeoCurveDef | GeoSurfaceObjectDef
+export type GeoObjectDef = GeoPointDef | GeoCurveDef | GeoSurfaceObjectDef | GeoMeshDef
 
 /**
  * 已用编号（每个类型独立）。删除对象/图层**不回收**编号，保存/重开后 id 必须稳定，
@@ -380,6 +429,8 @@ export interface GeoCounters {
   point: number
   curve: number
   surface: number
+  /** 网格对象数（`ms-N`，P176/M5b）；删除也不回收编号。 */
+  mesh: number
   /** 已创建的图层数；删除图层也不回退（`ly-N` 不复用）。 */
   layer: number
 }

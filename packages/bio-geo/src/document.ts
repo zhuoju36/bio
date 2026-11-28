@@ -2,8 +2,11 @@
  * 文档的构造、解析与克隆。解析只在**全量校验通过**后返回深拷贝：
  * 存储层和内核都依赖“拿到的文档一定合法”这个前提，因此这里不做静默修复。
  *
- * 版本迁移只发生在 `parseArchDocument`：v1（无图层）读入时补一个默认图层，
- * 返回值一律是 v2；写出（`serializeArchDocument`）因此永远是 v2。
+ * 版本迁移只发生在 `parseArchDocument`：
+ *  - v1（无图层）读入时补一个默认图层，返回值一律是 v2；
+ *  - P176 之前保存的 v2 文档没有 `counters.mesh`，打开时补 0（纯扩展字段，
+ *    不升版本）；
+ * 因此写出（`serializeArchDocument`）永远是完整的 v2。
  */
 
 import type {
@@ -11,6 +14,7 @@ import type {
   GeoExtrudeSurfaceDef,
   GeoLayerId,
   GeoLoftSurfaceDef,
+  GeoMeshDef,
   GeoObjectDef,
   GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
@@ -43,7 +47,7 @@ export function emptyArchDocument(): ArchDocument {
     tolerance: DEFAULT_TOLERANCE,
     layers: [defaultLayer()],
     currentLayerId: DEFAULT_LAYER_ID,
-    counters: { point: 0, curve: 0, surface: 0, layer: 1 },
+    counters: { point: 0, curve: 0, surface: 0, mesh: 0, layer: 1 },
     objects: [],
   }
 }
@@ -76,7 +80,7 @@ function migrateV1Document(value: Record<string, unknown>): unknown {
     : objectsValue
   const countersValue = value['counters']
   const counters = isRecord(countersValue)
-    ? { ...countersValue, layer: 1 }
+    ? { ...countersValue, layer: 1, mesh: 0 }
     : countersValue
   return {
     ...value,
@@ -86,6 +90,19 @@ function migrateV1Document(value: Record<string, unknown>): unknown {
     counters,
     objects,
   }
+}
+
+/**
+ * v2 文档的 `counters.mesh` 兜底（P176 之前保存的 v2 文档没有这个计数）。
+ *
+ * 只在**解析/打开**时补 0，不改变校验器的严格性：写闸门看到的仍是完整
+ * `GeoCounters`，老文档也能继续打开（网格编号从 1 开始）。
+ */
+function withMeshCounterDefault(value: unknown): unknown {
+  if (!isRecord(value)) return value
+  const counters = value['counters']
+  if (!isRecord(counters) || counters['mesh'] !== undefined) return value
+  return { ...value, counters: { ...counters, mesh: 0 } }
 }
 
 function versionIssue(version: unknown): GeoIssue {
@@ -110,7 +127,9 @@ export function parseArchDocument(
       return { ok: false, issues: [versionIssue(version)] }
     }
   }
-  const candidate = isRecord(value) && value['version'] === 1 ? migrateV1Document(value) : value
+  const candidate = withMeshCounterDefault(
+    isRecord(value) && value['version'] === 1 ? migrateV1Document(value) : value,
+  )
   const issues = validateArchDocument(candidate)
   if (hasGeoErrors(issues)) return { ok: false, issues }
   if (!isArchDocument(candidate)) {
@@ -371,6 +390,20 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
       }
       return style === undefined ? base : { ...base, style }
     }
+    case 'mesh': {
+      // base64 是不可变字符串，直接复制引用即可；normals 的“有无”语义要保留。
+      const base: GeoMeshDef = {
+        kind: 'mesh',
+        id: object.id,
+        layerId,
+        positionsBase64: object.positionsBase64,
+        indicesBase64: object.indicesBase64,
+        triangleCount: object.triangleCount,
+        vertexCount: object.vertexCount,
+      }
+      if (object.normalsBase64 !== undefined) base.normalsBase64 = object.normalsBase64
+      return style === undefined ? base : { ...base, style }
+    }
   }
 }
 
@@ -391,6 +424,7 @@ export function cloneArchDocument(document: ArchDocument): ArchDocument {
       point: document.counters.point,
       curve: document.counters.curve,
       surface: document.counters.surface,
+      mesh: document.counters.mesh,
       layer: document.counters.layer,
     },
   }
@@ -404,14 +438,17 @@ export function documentStats(document: ArchDocument): {
   points: number
   curves: number
   surfaces: number
+  meshes: number
   objects: number
   layers: number
 } {
   let points = 0
   let curves = 0
   let surfaces = 0
+  let meshes = 0
   for (const object of document.objects) {
     if (object.kind === 'point') points += 1
+    else if (object.kind === 'mesh') meshes += 1
     else if (isSurfaceKind(object.kind)) surfaces += 1
     else curves += 1
   }
@@ -419,6 +456,7 @@ export function documentStats(document: ArchDocument): {
     points,
     curves,
     surfaces,
+    meshes,
     objects: document.objects.length,
     layers: document.layers.length,
   }

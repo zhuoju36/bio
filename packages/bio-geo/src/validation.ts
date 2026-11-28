@@ -5,7 +5,8 @@
  */
 
 import type { GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
-import { isKernelCurveKind, KERNEL_CURVE_KINDS } from './types.ts'
+import { GEO_MESH_MAX_BYTES, isKernelCurveKind, KERNEL_CURVE_KINDS } from './types.ts'
+import { decodeBase64 } from './base64.ts'
 
 /**
  * 错误码词表。前四个 `geo-layer-last/current/in-use/not-found` 只由存储层的写闸门
@@ -50,6 +51,10 @@ export const GEO_ISSUE_CODES = [
   'geo-loft-surface-invalid',
   'geo-sweep-surface-invalid',
   'geo-patch-surface-invalid',
+  /** 网格 base64/长度/索引/计数不合法（HTTP 422，带 issues）。 */
+  'geo-mesh-invalid',
+  /** 单个网格解码后超过 16 MB 上限（HTTP 422）。 */
+  'geo-mesh-too-large',
 ] as const
 
 export type GeoIssueCode = (typeof GEO_ISSUE_CODES)[number]
@@ -62,7 +67,7 @@ export interface GeoIssue {
   objectId?: GeoObjectId
 }
 
-const ID_PATTERN = /^(pt|cv|sf)-[1-9]\d*$/
+const ID_PATTERN = /^(pt|cv|sf|ms)-[1-9]\d*$/
 const LAYER_ID_PATTERN = /^ly-[1-9]\d*$/
 /** 图层颜色只接受 `#RRGGBB`（不含 alpha）：主题 alpha 由渲染层决定，不写进文档。 */
 const LAYER_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/
@@ -70,8 +75,8 @@ const LAYER_NAME_MAX_LENGTH = 64
 /** 名称里的控制字符（含换行/制表）会破坏面板与导出格式，一律拒绝。 */
 const LAYER_NAME_CONTROL_PATTERN = /[\u0000-\u001F\u007F]/
 
-/** 所有曲线（含圆/弧/椭圆/样条）共用 `cv-` 前缀；面是 `sf-`，点是 `pt-`。 */
-const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
+/** 所有曲线（含圆/弧/椭圆/样条）共用 `cv-` 前缀；面是 `sf-`，点是 `pt-`，网格是 `ms-`。 */
+const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf' | 'ms'> = {
   point: 'pt',
   line: 'cv',
   polyline: 'cv',
@@ -87,6 +92,7 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
   'loft-surface': 'sf',
   'sweep-surface': 'sf',
   'patch-surface': 'sf',
+  mesh: 'ms',
 }
 
 const GEO_OBJECT_KINDS = [
@@ -105,9 +111,10 @@ const GEO_OBJECT_KINDS = [
   'loft-surface',
   'sweep-surface',
   'patch-surface',
+  'mesh',
 ] as const
 
-const COUNTER_KEYS = ['point', 'curve', 'surface', 'layer'] as const
+const COUNTER_KEYS = ['point', 'curve', 'surface', 'mesh', 'layer'] as const
 
 /** 文档自身容差非法时，退化判定仍需要一个可用值，否则会跟着一起抛错。 */
 const FALLBACK_TOLERANCE = 1e-6
@@ -518,6 +525,251 @@ function readRefArray(
   }
 }
 
+/** 网格计数（vertexCount / triangleCount）：非负整数，否则报 geo-mesh-invalid。 */
+function readMeshCount(
+  value: unknown,
+  label: string,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `${label} 必须是大于等于 0 的整数，实际是 ${String(value)}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** base64 字段必须是字符串；是否真能解码由 {@link decodeMeshBytes} 判断。 */
+function readMeshBase64Field(
+  value: unknown,
+  label: string,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): string | undefined {
+  if (typeof value !== 'string') {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `${label} 必须是 base64 字符串，实际是 ${typeof value}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/**
+ * 解码一份网格 base64；解不开或字节长度不是 4 的倍数时报 `geo-mesh-invalid`。
+ *
+ * 刻意不让非法字符被“跳过”：Node 的 `Buffer.from(..., 'base64')` 会静默忽略
+ * 非法字符，直接用它会让一份坏文档解出一个看似合法的小网格。
+ */
+function decodeMeshBytes(
+  text: string,
+  label: string,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): Uint8Array | undefined {
+  const bytes = decodeBase64(text)
+  if (bytes === undefined) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `${label} 不是合法 base64（只接受标准字母表，可选 '=' padding，不能有空白/换行）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (bytes.byteLength % 4 !== 0) {
+    pushIssue(
+      issues,
+      'geo-mesh-invalid',
+      `${label} 解码后 ${bytes.byteLength} 字节，不是 4 的倍数（Float32/Uint32 按 4 字节对齐）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return bytes
+}
+
+/**
+ * 网格对象校验（畸形输入不抛）。
+ *
+ * 逐项检查：base64 可解码 + 4 字节对齐、计数是非负整数、positions 长度 =
+ * vertexCount*3、indices 长度 = triangleCount*3 且每个索引 < vertexCount、
+ * normals 长度 = vertexCount*3、三份解码字节合计 ≤ 16 MB。
+ * 上限命中后提前返回：超大网格再逐索引扫描只会放大内存/CPU 代价。
+ */
+function validateMeshObject(
+  raw: Record<string, unknown>,
+  path: string,
+  objectId: GeoObjectId | undefined,
+  issues: GeoIssue[],
+): void {
+  const vertexCount = readMeshCount(
+    raw['vertexCount'],
+    'mesh.vertexCount',
+    `${path}.vertexCount`,
+    issues,
+    objectId,
+  )
+  const triangleCount = readMeshCount(
+    raw['triangleCount'],
+    'mesh.triangleCount',
+    `${path}.triangleCount`,
+    issues,
+    objectId,
+  )
+  const positionsText = readMeshBase64Field(
+    raw['positionsBase64'],
+    'mesh.positionsBase64',
+    `${path}.positionsBase64`,
+    issues,
+    objectId,
+  )
+  const indicesText = readMeshBase64Field(
+    raw['indicesBase64'],
+    'mesh.indicesBase64',
+    `${path}.indicesBase64`,
+    issues,
+    objectId,
+  )
+  let normalsText: string | undefined
+  if (raw['normalsBase64'] !== undefined) {
+    normalsText = readMeshBase64Field(
+      raw['normalsBase64'],
+      'mesh.normalsBase64',
+      `${path}.normalsBase64`,
+      issues,
+      objectId,
+    )
+  }
+
+  const positionsBytes =
+    positionsText === undefined
+      ? undefined
+      : decodeMeshBytes(
+          positionsText,
+          'mesh.positionsBase64',
+          `${path}.positionsBase64`,
+          issues,
+          objectId,
+        )
+  const indicesBytes =
+    indicesText === undefined
+      ? undefined
+      : decodeMeshBytes(
+          indicesText,
+          'mesh.indicesBase64',
+          `${path}.indicesBase64`,
+          issues,
+          objectId,
+        )
+  const normalsBytes =
+    normalsText === undefined
+      ? undefined
+      : decodeMeshBytes(
+          normalsText,
+          'mesh.normalsBase64',
+          `${path}.normalsBase64`,
+          issues,
+          objectId,
+        )
+
+  const totalBytes =
+    (positionsBytes?.byteLength ?? 0) +
+    (indicesBytes?.byteLength ?? 0) +
+    (normalsBytes?.byteLength ?? 0)
+  if (totalBytes > GEO_MESH_MAX_BYTES) {
+    pushIssue(
+      issues,
+      'geo-mesh-too-large',
+      `网格解码后 ${totalBytes} 字节超过单对象上限 ${GEO_MESH_MAX_BYTES} 字节` +
+        '（positions + indices + normals；请减面或拆成多个网格对象）',
+      path,
+      objectId,
+    )
+    return
+  }
+
+  if (positionsBytes !== undefined && vertexCount !== undefined) {
+    const actual = positionsBytes.byteLength / 4
+    const expected = vertexCount * 3
+    if (actual !== expected) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.positionsBase64 解码后有 ${actual} 个 Float32（${positionsBytes.byteLength} 字节），` +
+          `应等于 vertexCount*3 = ${expected}`,
+        `${path}.positionsBase64`,
+        objectId,
+      )
+    }
+  }
+
+  if (indicesBytes !== undefined && triangleCount !== undefined) {
+    const actual = indicesBytes.byteLength / 4
+    const expected = triangleCount * 3
+    if (actual !== expected) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.indicesBase64 解码后有 ${actual} 个 Uint32（${indicesBytes.byteLength} 字节），` +
+          `应等于 triangleCount*3 = ${expected}`,
+        `${path}.indicesBase64`,
+        objectId,
+      )
+    }
+  }
+
+  if (normalsBytes !== undefined && vertexCount !== undefined) {
+    const actual = normalsBytes.byteLength / 4
+    const expected = vertexCount * 3
+    if (actual !== expected) {
+      pushIssue(
+        issues,
+        'geo-mesh-invalid',
+        `mesh.normalsBase64 解码后有 ${actual} 个 Float32（${normalsBytes.byteLength} 字节），` +
+          `应等于 vertexCount*3 = ${expected}`,
+        `${path}.normalsBase64`,
+        objectId,
+      )
+    }
+  }
+
+  // 索引越界：只报第一条并带上下标，足够定位；逐条报会把一个坏网格刷成上千条 issue。
+  if (indicesBytes !== undefined && vertexCount !== undefined) {
+    const count = indicesBytes.byteLength / 4
+    const view = new DataView(indicesBytes.buffer, indicesBytes.byteOffset, indicesBytes.byteLength)
+    for (let index = 0; index < count; index += 1) {
+      const value = view.getUint32(index * 4, true)
+      if (value >= vertexCount) {
+        pushIssue(
+          issues,
+          'geo-mesh-invalid',
+          `mesh.indicesBase64 第 ${index} 个索引 ${value} 不小于 vertexCount ${vertexCount}；` +
+            '索引必须落在 [0, vertexCount)',
+          `${path}.indicesBase64`,
+          objectId,
+        )
+        break
+      }
+    }
+  }
+}
+
 interface LayerCollection {
   ids: Set<GeoLayerId>
 }
@@ -698,7 +950,7 @@ function collectObjects(
         'geo-object-kind-unknown',
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
           'circle / arc / ellipse / spline / trimmed-curve / offset-curve / ' +
-          'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface）',
+          'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface / mesh）',
         `${path}.kind`,
       )
     }
@@ -1261,6 +1513,11 @@ function collectObjects(
             seen,
           )
         }
+        break
+      }
+      case 'mesh': {
+        // 网格不引用其它对象：没有 refChecks/sourceChecks，几何字节在本函数里自校验。
+        validateMeshObject(raw, path, id, issues)
         break
       }
     }
