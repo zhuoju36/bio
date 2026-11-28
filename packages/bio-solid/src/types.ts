@@ -700,6 +700,45 @@ export type GeoBrepOp =
   | { kind: 'section'; bodyId: string; otherBodyId: string }
 
 /**
+ * 按平面修剪的保留侧。
+ *
+ * `positive` = 保留平面法向一侧（`dot(p - origin, normal) >= 0`）；
+ * `negative` = 保留反向一侧。用显式枚举而不是"把法向取反"：调用方要表达的
+ * 是"留哪边"，自己翻转法向容易把平面朝向和保留侧混在一起。
+ */
+export const GEO_TRIM_KEEP_SIDES = ['positive', 'negative'] as const
+export type GeoTrimKeepSide = (typeof GEO_TRIM_KEEP_SIDES)[number]
+
+/**
+ * 修剪平面：过 `origin`、法向 `normal`，按 `keepSide` 保留一侧。
+ *
+ * `normal` 不必归一化（内核会归一），但**不能是零向量**——零法向意味着裁切
+ * 方向未定义，属于参数错误（400），不能默认成某个方向。
+ */
+export interface GeoTrimPlane {
+  readonly origin: Vec3
+  readonly normal: Vec3
+  readonly keepSide: GeoTrimKeepSide
+}
+
+/**
+ * 曲面级 B-rep 操作种类（M3 收尾）：缝合与按平面修剪。
+ *
+ * 与 {@link GeoBrepOp} 分开：这两个操作不是"给 applyGeoBrep 传一个 op"，
+ * 而是独立方法（输入是 surface 数组 / 修剪平面），结果同样进 `brep-N`。
+ */
+export type GeoBrepSurfaceOpKind = 'sew' | 'trim'
+
+/**
+ * B-rep 结果种类。
+ *
+ * 前六种来自 {@link GeoBrepOp}（`applyGeoBrep`），后两种来自曲面级操作
+ * （{@link GeoBrepKernel.sewGeoSurfaces} / {@link GeoBrepKernel.trimGeoSurface}）。
+ * 结果共用 `brep-N` 命名空间，所以 `kind` 必须能区分来源。
+ */
+export type GeoBrepResultKind = GeoBrepOp['kind'] | GeoBrepSurfaceOpKind
+
+/**
  * B-rep 编辑结果。
  *
  * `volume` 只在结果有实体体积时给出（截面通常只有边，没有体积）；
@@ -711,7 +750,7 @@ export type GeoBrepOp =
 export interface GeoBrepResult {
   /** 新会话对象（`brep-N`）；源对象不受影响，需单独 dispose。 */
   brepId: string
-  kind: GeoBrepOp['kind']
+  kind: GeoBrepResultKind
   /** 实体体积（立方米）；面/边结果没有体积，省略。 */
   volume?: number
   /** 结果表面面积（平方米；纯边截面为 0）。 */
@@ -734,6 +773,33 @@ export interface GeoBrepResult {
  */
 export interface GeoBrepKernel {
   applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult>
+  /**
+   * 缝合多个曲面体（OCCT `BRepBuilderAPI_Sewing`）。
+   *
+   * - `surfaceIds` 必须是 **GeoSurfaceKernel** 的 `surface-N`：至少 2 个、
+   *   互不重复；不存在/已释放的 id 报 `solid-body-not-found`（404）。
+   * - `tolerance` 是缝合容差（米），缺省 1e-6（OCCT 默认）；必须有限且 > 0。
+   * - 共边的面会缝成**壳**；不共边的面也会被 sew 打包成一个复合体（不是壳，
+   *   但 `valid` 仍可能为 true）。契约只承诺"调用 OCCT 缝合并如实报告"，
+   *   调用方不能把"成功"当成"得到单一壳"——按 `faceCount` / `valid` 判断。
+   * - 源曲面保留；结果是新 `brep-N`，需单独 dispose。
+   */
+  sewGeoSurfaces(
+    surfaceIds: readonly GeoSurfaceId[],
+    tolerance?: number,
+  ): Promise<GeoBrepResult>
+  /**
+   * 按无限平面修剪一个曲面体，只保留 `plane.keepSide` 一侧。
+   *
+   * 实现是**精确 B-Rep 布尔交**（按平面定向的半空间盒 ∩ 源形状，盒边长取源
+   * 包围盒对角线的 2 倍），不是网格裁切或包围盒近似。平面把对象整块裁掉时
+   * 结果为空，报 `solid-operation-failed`（422），不返回 0 面积的成功结果。
+   * 源曲面保留；结果是新 `brep-N`，需单独 dispose。
+   */
+  trimGeoSurface(
+    surfaceId: GeoSurfaceId,
+    plane: GeoTrimPlane,
+  ): Promise<GeoBrepResult>
   tessellateGeoBrep(
     brepId: string,
     options?: TessellationOptions,
