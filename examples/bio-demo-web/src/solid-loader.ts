@@ -319,6 +319,21 @@ export interface OcctChamferMaker extends OcctShapeMaker {
 }
 
 /**
+ * `BRepBuilderAPI_Sewing`（M3 收尾：曲面缝合）。
+ *
+ * 本构建的构造器**只绑了 5 参形式** `(tolerance, option1..option4)`（spike
+ * 实测：0–4 参会抛 `BindingError: expected (5) parameters`），四个 option 是
+ * OCCT 默认值 `true` 的展开。`Perform` 也**必须**显式传进度指示器句柄
+ * （`Perform()` 0 参会抛 `expected 1 args`），空句柄
+ * `Handle_Message_ProgressIndicator_1()` 即可。
+ */
+export interface OcctSewingMaker extends OcctDeletable {
+  Add(shape: OcctShape): void
+  Perform(progress: OcctProgressHandle): void
+  SewedShape(): OcctShape
+}
+
+/**
  * `TopTools_ListOfShape`（开口面的闭合列表）。
  *
  * 本构建只绑了 `Append_1(shape)` 与 `Append_3(range)`；没有 `Append` 无后缀
@@ -422,6 +437,14 @@ export interface OcctModule {
   readonly FS: OcctFs
 
   readonly BRepPrimAPI_MakeBox_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
+  /**
+   * `BRepPrimAPI_MakeBox_4(gp_Ax2, dx, dy, dz)`（M3 收尾修剪的半空间盒）。
+   *
+   * 用带 `gp_Ax2` 的重载而不是 `_2(gp_Pnt, dx, dy, dz)`：修剪平面法向是
+   * 任意方向，盒必须按平面定向（局部 z 沿保留侧），全局轴对齐的盒切不出
+   * 斜平面。
+   */
+  readonly BRepPrimAPI_MakeBox_4: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
   readonly BRepPrimAPI_MakeCylinder_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
   readonly BRepPrimAPI_MakeCone_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
   readonly BRepPrimAPI_MakeSphere_1: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
@@ -429,6 +452,18 @@ export interface OcctModule {
   readonly BRepAlgoAPI_Fuse_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
   readonly BRepAlgoAPI_Cut_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
   readonly BRepAlgoAPI_Common_3: OcctConstructor<{ Shape(): OcctShape; IsDone?(): boolean } & OcctDeletable>
+
+  /**
+   * 曲面缝合（M3 收尾）。只有 5 参构造器；`Perform` 必须传进度句柄
+   * （见 {@link OcctSewingMaker}）。
+   */
+  readonly BRepBuilderAPI_Sewing: new (
+    tolerance: number,
+    option1: boolean,
+    option2: boolean,
+    option3: boolean,
+    option4: boolean,
+  ) => OcctSewingMaker
 
   readonly BRepBuilderAPI_Transform_2: OcctConstructor<{ Shape(): OcctShape } & OcctDeletable>
   /** 几何 shape（P169/M1b）：顶点 / 两点边 / 折线 wire / 平面面。 */

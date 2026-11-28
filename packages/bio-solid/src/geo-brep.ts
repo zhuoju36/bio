@@ -6,16 +6,26 @@
  * 非负整数、section 两边同一个对象）必须在进 OCCT 之前判掉，映射成
  * `solid-invalid-parameter`（HTTP 400）并带精确 `field`。
  *
- * 刻意**不**在这里判几何可行性（圆角半径是否大于构件、抽壳厚度是否穿透）：
- * 这些只有拿到 B-Rep 才能知道，失败时是 `solid-operation-failed`（422），
- * 不能把"内核做不了"错报成"用户参数非法"。
+ * 同一模块也放曲面级操作（M3 收尾）的校验：缝合的 surface id 列表与容差、
+ * 修剪的平面（原点/法向/保留侧）。它们与 `GeoBrepOp` 不是同一判别联合
+ * （方法签名不同），但错误口径完全一致，所以不另开文件。
+ *
+ * 刻意**不**在这里判几何可行性（圆角半径是否大于构件、抽壳厚度是否穿透、
+ * 平面是否真的与曲面相交）：这些只有拿到 B-Rep 才能知道，失败时是
+ * `solid-operation-failed`（422），不能把"内核做不了"错报成"用户参数非法"。
  *
  * 按 AGENTS §3.3：面对畸形输入只返回错误，绝不抛异常。
  */
 
 import { solidError } from './errors.ts'
-import { isFiniteNumber } from './geometry.ts'
-import type { GeoBrepOp, SolidKernelError } from './types.ts'
+import { isFiniteNumber, lengthVec3 } from './geometry.ts'
+import type {
+  GeoBrepOp,
+  GeoTrimKeepSide,
+  GeoTrimPlane,
+  SolidKernelError,
+  Vec3,
+} from './types.ts'
 
 /** `GeoBrepOp.kind` 的取值（错误信息与解析共用）。 */
 export const GEO_BREP_KINDS = [
@@ -188,4 +198,175 @@ export function parseGeoBrepOp(value: unknown): GeoBrepOpParseResult {
       'spec.kind',
     ),
   )
+}
+
+/* ───────────── 曲面级 B-rep 操作（M3 收尾）：缝合 / 修剪 ───────────── */
+
+/**
+ * 缝合的校验后形态。
+ *
+ * `tolerance` 只在调用方真的给出时出现（与 `exactOptionalPropertyTypes`
+ * 一致）；缺省值由 worker 填 OCCT 默认的 1e-6 m。
+ */
+export interface GeoBrepSewSpec {
+  readonly surfaceIds: readonly string[]
+  readonly tolerance?: number
+}
+
+/** 修剪的校验后形态。 */
+export interface GeoBrepTrimSpec {
+  readonly surfaceId: string
+  readonly plane: GeoTrimPlane
+}
+
+/** 缝合参数解析结果。 */
+export type GeoBrepSewParseResult =
+  | { readonly ok: true; readonly spec: GeoBrepSewSpec }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/** 修剪参数解析结果。 */
+export type GeoBrepTrimParseResult =
+  | { readonly ok: true; readonly spec: GeoBrepTrimSpec }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/** 三维点/向量：恰好 3 个有限数。 */
+function parseVec3(value: unknown, field: string): Parsed<Vec3> {
+  if (!Array.isArray(value) || value.length !== 3) {
+    return invalid(`${field} 必须是 [x,y,z] 三个有限数`, field)
+  }
+  const x = value[0]
+  const y = value[1]
+  const z = value[2]
+  if (!isFiniteNumber(x)) return invalid(`${field}[0] 必须是有限数`, `${field}[0]`)
+  if (!isFiniteNumber(y)) return invalid(`${field}[1] 必须是有限数`, `${field}[1]`)
+  if (!isFiniteNumber(z)) return invalid(`${field}[2] 必须是有限数`, `${field}[2]`)
+  return { ok: true, value: [x, y, z] }
+}
+
+/**
+ * 缝合的 surface id 列表：≥ 2 个、非空、不重复。
+ *
+ * 重复 id 没有几何意义（同一张面加两次会让 OCCT 的缝合结果不确定），按
+ * 参数错误拒掉，避免"看起来成功但只缝了一张面"。少于 2 个同理：缝合的
+ * 语义就是"把多张面接起来"，1 张面应该直接复用源曲面。
+ */
+function parseSewSurfaceIds(value: unknown): Parsed<readonly string[]> {
+  if (!Array.isArray(value)) {
+    return invalid('surfaceIds 必须是 surface id 数组', 'surfaceIds')
+  }
+  if (value.length < 2) {
+    return invalid(
+      `缝合至少需要 2 个曲面（当前 ${value.length} 个）；单张面请直接复用源曲面`,
+      'surfaceIds',
+    )
+  }
+  const surfaceIds: string[] = []
+  const seen = new Set<string>()
+  for (let index = 0; index < value.length; index += 1) {
+    const current = value[index]
+    if (typeof current !== 'string' || current.trim().length === 0) {
+      return invalid(
+        `surfaceIds[${index}] 必须是非空字符串（当前 ${String(current)}）`,
+        `surfaceIds[${index}]`,
+      )
+    }
+    if (seen.has(current)) {
+      return invalid(
+        `surfaceIds 不能重复（surfaceIds[${index}] = ${current}）`,
+        `surfaceIds[${index}]`,
+      )
+    }
+    seen.add(current)
+    surfaceIds.push(current)
+  }
+  return { ok: true, value: surfaceIds }
+}
+
+/** 缝合容差：可选；给出时必须有限且 > 0（米）。 */
+function parseSewTolerance(value: unknown): Parsed<number | undefined> {
+  if (value === undefined) return { ok: true, value: undefined }
+  if (!isFiniteNumber(value)) {
+    return invalid('tolerance 必须是有限数（米）', 'tolerance')
+  }
+  if (value <= 0) {
+    return invalid(`tolerance 必须大于 0（当前 ${value}）；缺省为 OCCT 的 1e-6 m`, 'tolerance')
+  }
+  return { ok: true, value }
+}
+
+/**
+ * 解析缝合参数（`{ surfaceIds, tolerance? }`）。
+ *
+ * 只校验结构；id 是否存在、这些面能不能缝成壳，由 worker 拿到 B-Rep 后判断。
+ */
+export function parseGeoBrepSew(value: unknown): GeoBrepSewParseResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return fail(
+      solidError('solid-invalid-parameter', '缝合参数必须是对象且带 surfaceIds', 'spec'),
+    )
+  }
+  const record = value as Record<string, unknown>
+  const surfaceIds = parseSewSurfaceIds(record.surfaceIds)
+  if (!surfaceIds.ok) return fail(surfaceIds.error)
+  const tolerance = parseSewTolerance(record.tolerance)
+  if (!tolerance.ok) return fail(tolerance.error)
+  if (tolerance.value === undefined) {
+    return { ok: true, spec: { surfaceIds: surfaceIds.value } }
+  }
+  return { ok: true, spec: { surfaceIds: surfaceIds.value, tolerance: tolerance.value } }
+}
+
+/** 保留侧：只接受契约里的两个枚举值（大小写/近义词都拒）。 */
+function parseKeepSide(value: unknown): Parsed<GeoTrimKeepSide> {
+  if (value === 'positive' || value === 'negative') {
+    return { ok: true, value }
+  }
+  return invalid(
+    `plane.keepSide 必须是 'positive' 或 'negative'（当前 ${String(value)}）`,
+    'plane.keepSide',
+  )
+}
+
+/**
+ * 解析修剪参数（`{ surfaceId, plane: { origin, normal, keepSide } }`）。
+ *
+ * 零法向是**参数错误**而不是内核失败：没有裁切方向就没有"保留侧"的定义，
+ * 不能替调用方猜一个。平面是否与曲面相交留给 OCCT（不相交且保留侧为空 → 422）。
+ */
+export function parseGeoBrepTrim(value: unknown): GeoBrepTrimParseResult {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return fail(
+      solidError('solid-invalid-parameter', '修剪参数必须是对象且带 surfaceId / plane', 'spec'),
+    )
+  }
+  const record = value as Record<string, unknown>
+  const surfaceId = parseId(record.surfaceId, 'surfaceId')
+  if (!surfaceId.ok) return fail(surfaceId.error)
+  const planeRaw = record.plane
+  if (planeRaw === null || typeof planeRaw !== 'object' || Array.isArray(planeRaw)) {
+    return fail(solidError('solid-invalid-parameter', 'plane 必须是对象', 'plane'))
+  }
+  const planeRecord = planeRaw as Record<string, unknown>
+  const origin = parseVec3(planeRecord.origin, 'plane.origin')
+  if (!origin.ok) return fail(origin.error)
+  const normal = parseVec3(planeRecord.normal, 'plane.normal')
+  if (!normal.ok) return fail(normal.error)
+  if (lengthVec3(normal.value) === 0) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'plane.normal 不能是零向量（裁切方向未定义）',
+        'plane.normal',
+      ),
+    )
+  }
+  const keepSide = parseKeepSide(planeRecord.keepSide)
+  if (!keepSide.ok) return fail(keepSide.error)
+  return {
+    ok: true,
+    spec: {
+      surfaceId: surfaceId.value,
+      plane: { origin: origin.value, normal: normal.value, keepSide: keepSide.value },
+    },
+  }
 }

@@ -64,6 +64,7 @@ import type {
   GeoSurfaceKernel,
   GeoSurfaceSpec,
   GeoSurfaceTessellation,
+  GeoTrimPlane,
   ImportFormat,
   ImportResult,
   IoFormat,
@@ -605,6 +606,23 @@ export class SolidKernelClient
 
   async applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult> {
     return this.#enqueue<GeoBrepResult>('brep-apply', { op })
+  }
+
+  async sewGeoSurfaces(
+    surfaceIds: readonly GeoSurfaceId[],
+    tolerance?: number,
+  ): Promise<GeoBrepResult> {
+    return this.#enqueue<GeoBrepResult>(
+      'brep-sew',
+      tolerance === undefined ? { surfaceIds } : { surfaceIds, tolerance },
+    )
+  }
+
+  async trimGeoSurface(
+    surfaceId: GeoSurfaceId,
+    plane: GeoTrimPlane,
+  ): Promise<GeoBrepResult> {
+    return this.#enqueue<GeoBrepResult>('brep-trim', { surfaceId, plane })
   }
 
   async tessellateGeoBrep(
