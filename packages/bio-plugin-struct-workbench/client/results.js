@@ -396,6 +396,9 @@ export function createResultsPanel(store) {
     group: 'results',
     order: 30,
     icon: '∑',
+    // P158 起本面板只渲染唯一选中构件/结点的结果；区域仍声明（别的插件可能
+    // 继续挂“配筋/对比”贡献），但「整体平衡校核」已迁到分析面板，避免在
+    // 无选择/多选时出现不属于当前目标的旧结果。
     regions: ['results.sections', 'results.columns'],
     store,
     // 面板不再有"当前曲线画哪个自由度"的界面状态：时程曲线已从本面板移除。
