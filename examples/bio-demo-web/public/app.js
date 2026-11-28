@@ -817,8 +817,8 @@ async function assemble() {
   api.profile = profile
 
   // AI 槽是外壳**常驻**的 38px 输入条（见 bio-ui 的 slotVisible 注释），不会因为
-  // 没有 AI 插件自动消失。arch-scheme 明确"不含 AI"：没有 ai 能力时显式隐藏，
-  // 否则界面会留一个点了没反应的输入框（看起来像 AI 插件坏了）。
+  // 没有 AI 插件自动消失。只有 ai 能力为 false 时才显式隐藏（例如插件 override
+  // 把 AI 禁用了）：否则界面会留一个点了没反应的输入框（看起来像 AI 插件坏了）。
   if (profile.capabilities?.ai !== true) shell.setSlotVisible('ai', false)
 
   const subtitle = document.querySelector('.bio-rail-subtitle')

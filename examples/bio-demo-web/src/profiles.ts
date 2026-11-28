@@ -8,7 +8,7 @@ import type { BioProfile } from '@zhuoju36/bio-core'
  *
  * CAD 基线 bundle **不再是每个 profile 的公共底座**：struct 只装结构工作台
  * 与 AI 助手（没有图纸视口、`cad.*` 工具、`/api/draft/*`），需要图纸编辑时
- * 切到 `cad-only`；`arch-scheme` 只装三维 CAD，连 2D 图纸与 AI 都没有。
+ * 切到 `cad-only`；`arch-scheme` 装三维 CAD 与 AI 助手，同样没有 2D 图纸。
  * 三个 profile 是**并列的**工作环境，不是"基线 + 专业"再分层。
  */
 
@@ -29,11 +29,12 @@ const CAD_BASELINE = {
 }
 
 /**
- * 三维 CAD（ADR-0054）：建筑方案 profile 的**唯一专业插件**。
+ * 三维 CAD（ADR-0054）：建筑方案 profile 的**专业插件**。
  *
  * 三维内核（OCCT wasm）与 `/api/solid/*` 由宿主/P8.0 提供；插件本身只负责
  * 主屏 three.js 视口与命令。这一层**故意只含一个 manifest**：建筑方案不做
- * 结构求解、不读 2D 图纸、不装 AI，装配报告里只有它。
+ * 结构求解、不读 2D 图纸。AI 助手由独立的 `AI_LAYER` 并列装配（P167），
+ * 不在这一层里——否则「装不装 AI」会被绑进三维 CAD 插件。
  *
  * 能力标签 `cad3d` 是应用层能力（profile-switch 的 CAPABILITY_PLUGIN 按它
  * 推导 `ProfileCapabilities.cad3d`），不是 `provides` 里的服务名。
@@ -197,17 +198,23 @@ export const CAD_ONLY_PROFILE: BioProfile = {
 }
 
 /**
- * 建筑方案：**只装三维 CAD**。
+ * 建筑方案：**三维 CAD + AI 助手**并列装配（P167）。
  *
- * 不含结构/CAD2D/AI：方案阶段要的是三维视口与实体交换，不是求解与图纸。
- * 将来若需要「结构反算/从实体提取轴网」，会作为**新的层**叠上来，而不是把
- * 结构插件塞进这个 profile（混合多插件不在 P8.1 范围内）。
+ * 为什么纳入 AI：方案阶段需要自然语言入口（提问、整理设计意图、后续工具面），
+ * 而 AI 插件对具体专业只有软依赖，没有工具时也能如实说明，不会消失或给假按钮。
+ *
+ * 但 AI **目前没有建筑专用工具**：P8.0 的三维内核虽已合并，`bio-plugin-cad3d`
+ * 还没有 AI 工具面（P168 另立）。因此面板只做对话 / 计划，工具为空时如实显示
+ * 「没有可调用的工具」，不伪造建模或计算能力。
+ *
+ * 结构 / CAD2D 仍然不装：方案阶段不做求解与二维图纸。将来若需要「结构反算 /
+ * 从实体提取轴网」，会作为**新的层**叠上来，而不是把结构插件塞进这个 profile。
  */
 export const ARCH_SCHEME_PROFILE: BioProfile = {
   id: 'arch-scheme',
   name: '建筑方案',
-  description: '建筑方案三维设计，只装三维 CAD 插件（不含结构 / CAD2D / AI）',
-  layers: [CAD3D_LAYER],
+  description: '建筑方案三维设计：三维 CAD + AI 助手；不含结构 / CAD2D',
+  layers: [AI_LAYER, CAD3D_LAYER],
 }
 
 /** 全部内置 profile。 */
