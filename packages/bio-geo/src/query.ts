@@ -18,6 +18,7 @@ import type {
   LayerDef,
   Vec3,
 } from './types.ts'
+import { isSurfaceKind } from './types.ts'
 
 const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   point: 'point',
@@ -28,6 +29,11 @@ const COUNTER_FIELD: Record<GeoObjectKind, keyof GeoCounters> = {
   ellipse: 'curve',
   spline: 'curve',
   'planar-surface': 'surface',
+  'extrude-surface': 'surface',
+  'revolve-surface': 'surface',
+  'loft-surface': 'surface',
+  'sweep-surface': 'surface',
+  'patch-surface': 'surface',
 }
 
 const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
@@ -39,6 +45,11 @@ const ID_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
   ellipse: 'cv',
   spline: 'cv',
   'planar-surface': 'sf',
+  'extrude-surface': 'sf',
+  'revolve-surface': 'sf',
+  'loft-surface': 'sf',
+  'sweep-surface': 'sf',
+  'patch-surface': 'sf',
 }
 
 const TWO_PI = Math.PI * 2
@@ -130,6 +141,17 @@ export function refsOf(object: GeoObjectDef): GeoObjectId[] {
       return [...object.fitPoints]
     case 'planar-surface':
       return [object.origin, object.u, object.v]
+    case 'extrude-surface':
+    case 'revolve-surface':
+      return [...object.profile]
+    case 'loft-surface':
+      return object.sections.flatMap((section) => [...section])
+    case 'sweep-surface':
+      // 扫掠体由轮廓沿路径生成；路径点是生成参数的来源，仍属于“被引用点”，
+      // 删除保护必须把它算进来，否则删掉路径点后曲面会留下悬空引用。
+      return [...object.profile, ...object.path]
+    case 'patch-surface':
+      return object.boundaries.flatMap((boundary) => [...boundary])
   }
 }
 
@@ -359,6 +381,12 @@ export function sampleCurve(
       return sampleSpline(document, def)
     case 'point':
     case 'planar-surface':
+    case 'extrude-surface':
+    case 'revolve-surface':
+    case 'loft-surface':
+    case 'sweep-surface':
+    case 'patch-surface':
+      // 曲面不是曲线：生成曲面的采样/网格化由内核（M3）负责，文档层不近似。
       return []
   }
 }
@@ -406,6 +434,11 @@ export function curveLength(document: ArchDocument, def: GeoObjectDef): number |
     }
     case 'point':
     case 'planar-surface':
+    case 'extrude-surface':
+    case 'revolve-surface':
+    case 'loft-surface':
+    case 'sweep-surface':
+    case 'patch-surface':
       return undefined
   }
 }
@@ -473,6 +506,148 @@ export function surfaceArea(document: ArchDocument, def: GeoObjectDef): number |
   return length(cross(subtract(uPoint, origin), subtract(vPoint, origin)))
 }
 
+/**
+ * 曲面的**控制点坐标**（不是生成后的曲面采样）。
+ *
+ * 返回形状按 kind 区分：
+ * - `planar-surface`：四角（origin、u、origin+u+v、v，与 `surfaceCorners` 同序）；
+ * - `extrude-surface` / `revolve-surface` / `sweep-surface`：`profile` 坐标
+ *   （扫掠**不含**路径点：路径是生成参数，不是轮廓）；
+ * - `loft-surface`：各截面坐标（`Vec3[][]`）；
+ * - `patch-surface`：各边界折线坐标（`Vec3[][]`）；
+ * - 非曲面 / 引用缺失：`undefined`。
+ *
+ * 曲面是否需要中间段、网格与精确 B-rep 由内核（M3）决定，文档层只解析引用，
+ * 因此这里不返回任何插值点。
+ */
+export function surfaceProfilePoints(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): Vec3[] | Vec3[][] | undefined {
+  switch (def.kind) {
+    case 'planar-surface': {
+      const corners = surfaceCorners(document, def)
+      return corners === undefined ? undefined : [...corners]
+    }
+    case 'extrude-surface':
+    case 'revolve-surface':
+    case 'sweep-surface':
+      return resolveRefs(document, def.profile)
+    case 'loft-surface':
+      return resolveRefLists(document, def.sections)
+    case 'patch-surface':
+      return resolveRefLists(document, def.boundaries)
+    case 'point':
+    case 'line':
+    case 'polyline':
+    case 'circle':
+    case 'arc':
+    case 'ellipse':
+    case 'spline':
+      return undefined
+  }
+}
+
+/** 与内核 `GeoSurfaceSpec` **结构相同**的纯对象（kernel kind 用 planar/extrude/…）。 */
+export type ResolvedGeoSurfaceSpec =
+  | { kind: 'planar'; points: readonly Vec3[] }
+  | { kind: 'extrude'; profile: readonly Vec3[]; vector: Vec3 }
+  | {
+      kind: 'revolve'
+      profile: readonly Vec3[]
+      axisOrigin: Vec3
+      axisDirection: Vec3
+      angle: number
+    }
+  | { kind: 'loft'; sections: readonly (readonly Vec3[])[] }
+  | { kind: 'sweep'; profile: readonly Vec3[]; path: readonly Vec3[] }
+  | { kind: 'patch'; boundaries: readonly (readonly Vec3[])[] }
+
+/**
+ * 文档曲面 → 内核 `GeoSurfaceSpec` 形状的解析结果，供 HTTP 与 UI 直接映射。
+ *
+ * `bio-geo` 不能 import `bio-solid`（依赖方向是 solid → geo），所以这里定义一份
+ * 结构等价类型而不是复用内核类型；两边字段一旦分叉，HTTP 映射测试会先报出来。
+ * 返回的数组与元组直接引用文档里的只读数据，调用方需要可写副本时自行复制。
+ */
+export function resolveSurfaceGeometry(
+  document: ArchDocument,
+  def: GeoObjectDef,
+): ResolvedGeoSurfaceSpec | undefined {
+  switch (def.kind) {
+    case 'planar-surface': {
+      const corners = surfaceCorners(document, def)
+      return corners === undefined ? undefined : { kind: 'planar', points: [...corners] }
+    }
+    case 'extrude-surface': {
+      const profile = resolveRefs(document, def.profile)
+      return profile === undefined ? undefined : { kind: 'extrude', profile, vector: def.vector }
+    }
+    case 'revolve-surface': {
+      const profile = resolveRefs(document, def.profile)
+      return profile === undefined
+        ? undefined
+        : {
+            kind: 'revolve',
+            profile,
+            axisOrigin: def.axisOrigin,
+            axisDirection: def.axisDirection,
+            angle: def.angle,
+          }
+    }
+    case 'loft-surface': {
+      const sections = resolveRefLists(document, def.sections)
+      return sections === undefined ? undefined : { kind: 'loft', sections }
+    }
+    case 'sweep-surface': {
+      const profile = resolveRefs(document, def.profile)
+      const path = resolveRefs(document, def.path)
+      return profile === undefined || path === undefined
+        ? undefined
+        : { kind: 'sweep', profile, path }
+    }
+    case 'patch-surface': {
+      const boundaries = resolveRefLists(document, def.boundaries)
+      return boundaries === undefined ? undefined : { kind: 'patch', boundaries }
+    }
+    case 'point':
+    case 'line':
+    case 'polyline':
+    case 'circle':
+    case 'arc':
+    case 'ellipse':
+    case 'spline':
+      return undefined
+  }
+}
+
+/** 按引用顺序解析点坐标；任一引用缺失就整体返回 undefined（不返回半份几何）。 */
+function resolveRefs(
+  document: ArchDocument,
+  refs: readonly GeoObjectId[],
+): Vec3[] | undefined {
+  const points: Vec3[] = []
+  for (const ref of refs) {
+    const point = resolvePoint(document, ref)
+    if (point === undefined) return undefined
+    points.push(point)
+  }
+  return points
+}
+
+function resolveRefLists(
+  document: ArchDocument,
+  lists: readonly (readonly GeoObjectId[])[],
+): Vec3[][] | undefined {
+  const resolved: Vec3[][] = []
+  for (const list of lists) {
+    const points = resolveRefs(document, list)
+    if (points === undefined) return undefined
+    resolved.push(points)
+  }
+  return resolved
+}
+
 function boundsOfObjects(
   document: ArchDocument,
   includeObject: (object: GeoObjectDef) => boolean,
@@ -499,7 +674,16 @@ function boundsOfObjects(
       include(object.point)
       continue
     }
-    // 面不采样：`sampleCurve` 对 planar-surface 返回空数组。
+    if (isSurfaceKind(object.kind)) {
+      // 曲面只纳入引用点（控制点网）：拉伸终点、旋转/扫掠/放样生成的中间段都是
+      // 内核几何，文档层不采样。这里是“取景范围”，不是精确 B-rep 包围盒——
+      // 精确值来自 M3 内核返回的 bounds。
+      for (const ref of refsOf(object)) {
+        const point = resolvePoint(document, ref)
+        if (point !== undefined) include(point)
+      }
+      continue
+    }
     for (const point of sampleCurve(document, object)) include(point)
   }
   if (!found) return undefined
@@ -507,10 +691,10 @@ function boundsOfObjects(
 }
 
 /**
- * 文档包围盒：**全部对象**（含隐藏/锁定图层），点 + 全部曲线。曲线用
- * `sampleCurve` 的顶点（圆/弧/椭圆/样条的极值不在引用点上，只看点会漏）。
- * 面暂不纳入——M1a 的口径是“点/曲线”，面的四角由点引用决定，等 M3 曲面生成
- * 时统一处理。
+ * 文档包围盒：**全部对象**（含隐藏/锁定图层），点 + 全部曲线。
+ * 曲线用 `sampleCurve` 的顶点（圆/弧/椭圆/样条的极值不在引用点上，只看点会漏）。
+ * 曲面纳入其**引用点**（轮廓/截面/边界/路径），不含拉伸终点与生成曲面的中间段；
+ * 精确曲面包围盒以 M3 内核的 `bounds` 为准。
  *
  * 保持“全部对象”的语义：保存、导出、缩放到全部内容都不能因为图层隐藏而漏掉
  * 数据；视口的“缩放到可见”用 `visibleDocumentBounds`。
