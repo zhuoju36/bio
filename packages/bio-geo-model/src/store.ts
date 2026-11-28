@@ -35,6 +35,7 @@ import type {
   GeoLoftSurfaceDef,
   GeoObjectDef,
   GeoObjectId,
+  GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
@@ -43,6 +44,7 @@ import type {
   GeoSplineDef,
   GeoStyle,
   GeoSweepSurfaceDef,
+  GeoTrimmedCurveDef,
   LayerDef,
   Vec3,
 } from '@zhuoju36/bio-geo'
@@ -233,6 +235,10 @@ function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
     case 'ellipse':
       return { ...object, layerId }
     case 'spline':
+      return { ...object, layerId }
+    case 'trimmed-curve':
+      return { ...object, layerId }
+    case 'offset-curve':
       return { ...object, layerId }
     case 'planar-surface':
       return { ...object, layerId }
@@ -1144,6 +1150,107 @@ export class GeoStore {
         ? { kind: 'spline', id, layerId: target.layerId, fitPoints, closed }
         : { kind: 'spline', id, layerId: target.layerId, fitPoints, closed, style }
     this.#commit('更新样条', (document) => replaceObject(document, id, def))
+  }
+
+  // ─────────────────── 文档曲线编辑（P173） ───────────────────
+  //
+  // 修剪/偏移曲线把内核结果落成可保存的文档对象：source 是另一条曲线，
+  // 语义（start/end 归一化参数、distance 正=外扩）与 M2b 内核完全一致。
+  // `update` 有意**不接受 source**：引用关系只在创建时确定，从结构上排除成环；
+  // 与内核一样，一次公开写 = 一条 undo，校验失败零写入。
+
+  createTrimmedCurve(
+    source: GeoObjectId,
+    start: number,
+    end: number,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('trimmed-curve', this.#document.counters)
+    const def = withStyle<GeoTrimmedCurveDef>(
+      {
+        kind: 'trimmed-curve',
+        id,
+        layerId: this.#document.currentLayerId,
+        source,
+        start,
+        end,
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建修剪曲线', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'trimmed-curve'),
+    }))
+    return id
+  }
+
+  /**
+   * 更新修剪参数/样式。`source` 不在 patch 里：改来源等于换一条曲线，而且可能
+   * 成环；要换来源请删掉重建（引用保护会让调用方先处理下游）。
+   */
+  updateTrimmedCurve(
+    id: GeoObjectId,
+    patch: { start?: number; end?: number; style?: Partial<GeoStyle> },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'trimmed-curve') throw kindMismatch(id, '修剪曲线')
+    const def = withStyle<GeoTrimmedCurveDef>(
+      {
+        kind: 'trimmed-curve',
+        id,
+        layerId: target.layerId,
+        source: target.source,
+        start: patch.start ?? target.start,
+        end: patch.end ?? target.end,
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新修剪曲线', (document) => replaceObject(document, id, def))
+  }
+
+  createOffsetCurve(
+    source: GeoObjectId,
+    distance: number,
+    style?: GeoStyle,
+  ): GeoObjectId {
+    const id = nextGeoObjectId('offset-curve', this.#document.counters)
+    const def = withStyle<GeoOffsetCurveDef>(
+      {
+        kind: 'offset-curve',
+        id,
+        layerId: this.#document.currentLayerId,
+        source,
+        distance,
+      },
+      mergeStyle(undefined, style),
+    )
+    this.#commit('创建偏移曲线', (document) => ({
+      ...document,
+      objects: [...document.objects, def],
+      counters: withCounterBumped(document.counters, 'offset-curve'),
+    }))
+    return id
+  }
+
+  /** 更新偏移距离/样式；`distance` 必须有限且非零（0 就是源曲线）。 */
+  updateOffsetCurve(
+    id: GeoObjectId,
+    patch: { distance?: number; style?: Partial<GeoStyle> },
+  ): void {
+    const target = this.#require(id)
+    if (target.kind !== 'offset-curve') throw kindMismatch(id, '偏移曲线')
+    const def = withStyle<GeoOffsetCurveDef>(
+      {
+        kind: 'offset-curve',
+        id,
+        layerId: target.layerId,
+        source: target.source,
+        distance: patch.distance ?? target.distance,
+      },
+      mergeStyle(target.style, patch.style),
+    )
+    this.#commit('更新偏移曲线', (document) => replaceObject(document, id, def))
   }
 
   deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {
