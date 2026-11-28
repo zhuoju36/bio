@@ -35,6 +35,14 @@ import type {
 } from '@zhuoju36/bio-geo'
 import { GeoStore, GeoStoreError } from '@zhuoju36/bio-geo-model'
 import type { CreateLayerInput, UpdateLayerPatch } from '@zhuoju36/bio-geo-model'
+import {
+  errorFromUnknown,
+  httpStatusOf,
+  parseGeoCurveOffsetDistance,
+  parseGeoCurveSpec,
+  parseGeoCurveTrimRange,
+} from '@zhuoju36/bio-solid'
+import type { GeoCurveKernel } from '@zhuoju36/bio-solid'
 
 /** 几何文档在 `DATA_DIR` 下的文件名（保存/打开共用，测试也按它定位）。 */
 export const GEO_DOCUMENT_FILENAME = 'arch-geo.json'
@@ -58,6 +66,11 @@ export interface GeoService {
   readonly store: GeoStore
   state(): GeoApiResponse
   create(body: unknown): GeoApiResponse
+  /**
+   * `POST /api/geo/objects/batch`：一次提交多个创建 spec，**只产生一条 undo**；
+   * 任一 spec 非法/引用的对象不存在时整批回滚（零写入）。
+   */
+  createBatch(body: unknown): GeoApiResponse
   update(body: unknown): GeoApiResponse
   /**
    * `GET /api/geo/surface-spec?objectId=sf-1`：把文档曲面的点引用解析成与内核
@@ -742,6 +755,44 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   }
 }
 
+/**
+ * 批量创建请求体：`{objects:[spec...]}`，每个 spec 与 `POST /api/geo/objects`
+ * 完全同形（含 style；`layerId` 仍按“新对象进当前层”拒绝）。
+ *
+ * 先整批解析、再一次性写入：任何一条形状非法都在这里回 400，`GeoStore` 连
+ * 不可变副本都不会构造；形状合法但几何/引用不合法时由写闸门的全量校验回 422。
+ * 两条路径都保证**零写入**，不会出现“前几条成功、后几条失败”的半批。
+ */
+function parseBatchBody(body: unknown): ParseResult<readonly CreateSpec[]> {
+  if (!isRecord(body)) return fail('请求体必须是 JSON 对象', 'body')
+  const unknownKey = firstUnknownKey(body, ['objects'])
+  if (unknownKey !== undefined) {
+    return fail(`批量创建不接受字段 ${unknownKey}；只接受 objects`, unknownKey)
+  }
+  const objects = body['objects']
+  if (!Array.isArray(objects)) {
+    return fail('objects 必须是创建规格数组', 'objects')
+  }
+  if (objects.length === 0) {
+    return fail('objects 不能是空数组（没有对象可创建）', 'objects')
+  }
+  const specs: CreateSpec[] = []
+  for (let index = 0; index < objects.length; index += 1) {
+    const parsed = parseCreateBody(objects[index])
+    if (!parsed.ok) {
+      // 字段路径重定基到数组位置：客户端能直接定位到 objects[2].radius，
+      // 而不是拿到一个看起来像单条创建的错误。
+      const prefix = `objects[${index}]`
+      return fail(
+        `${prefix}：${parsed.message}`,
+        parsed.field === undefined ? prefix : `${prefix}.${parsed.field}`,
+      )
+    }
+    specs.push(parsed.value)
+  }
+  return okay(specs)
+}
+
 function parseUpdatePatchFields(
   kind: GeoObjectKind,
   value: Record<string, unknown>,
@@ -1073,6 +1124,24 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     try {
       const id = createFromSpec(parsed.value)
       return { status: 200, body: { ok: true, ...snapshot(), id } }
+    } catch (error) {
+      return storeErrorResponse(error)
+    }
+  }
+
+  /**
+   * 批量创建（P174）：响应体是 `{ok, ids, document, history}`——`ids` 与请求
+   * `objects` 顺序一一对应，客户端据此选中第一段/全部交点。
+   *
+   * 与单条创建共用 `parseCreateBody`，不维护第二套字段白名单；写入走
+   * `GeoStore.createObjects`，它内部只 push 一条历史。
+   */
+  function createBatch(body: unknown): GeoApiResponse {
+    const parsed = parseBatchBody(body)
+    if (!parsed.ok) return badRequest(parsed.message, parsed.field)
+    try {
+      const ids = store.createObjects(parsed.value)
+      return { status: 200, body: { ok: true, ...snapshot(), ids } }
     } catch (error) {
       return storeErrorResponse(error)
     }
@@ -1649,6 +1718,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     store,
     state,
     create,
+    createBatch,
     update,
     surfaceSpec,
     curveSpec,
@@ -1663,5 +1733,217 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     reset,
     save,
     open,
+  }
+}
+
+
+/* ─────────────────── 曲线内核桥（P174/M2b） ───────────────────
+ *
+ * 文档层的 trimmed/offset 只是“源 + 参数”；求交必须在内核里执行。浏览器不直接
+ * 碰 OCCT，所以这里把 `GeoCurveKernel` 的五个方法映射成 HTTP：
+ *
+ * | 方法 + 路径 | 内核调用 |
+ * |---|---|
+ * | `POST /api/geo/curve` | `createGeoCurve`（请求体就是 GeoCurveSpec） |
+ * | `POST /api/geo/curve/trim` | `trimGeoCurve` |
+ * | `POST /api/geo/curve/offset` | `offsetGeoCurve` |
+ * | `POST /api/geo/curve/intersect` | `intersectGeoCurves` |
+ * | `POST /api/geo/curve/dispose` | `disposeGeoCurve` |
+ *
+ * 与 surface 路由同一定位：请求形状错误回 400 `geo-invalid-parameter`（客户端
+ * 按 code 分流），spec/参数语义复用 `bio-solid` 的解析器（与 worker 同一份），
+ * 内核错误（503/422）原样保留 `solid-*` code 与 message，不伪造结果。
+ */
+
+/** 请求形状/参数错误：400 `geo-invalid-parameter`（与文档路由同一错误码）。 */
+function curveBadRequest(message: string, field?: string): GeoApiResponse {
+  const error: Record<string, unknown> = { code: 'geo-invalid-parameter', message }
+  if (field !== undefined) error['field'] = field
+  return { status: 400, body: { ok: false, error } }
+}
+
+/** 内核错误 → HTTP 帧：code 决定状态码（503/422…），message 原样透出。 */
+function curveKernelFailure(error: unknown): GeoApiResponse {
+  const failure = errorFromUnknown(error, 'solid-operation-failed', '曲线内核操作失败')
+  return { status: httpStatusOf(failure.code), body: { ok: false, error: failure } }
+}
+
+/**
+ * 解析器给的是 worker 的 payload 路径（`spec.center`）；本路由的请求体**就是**
+ * spec，原样透出会让客户端去 body 里找一个不存在的 `spec` 键。
+ */
+function rebaseCurveSpecField(field: string | undefined): string | undefined {
+  if (field === undefined) return undefined
+  if (field === 'spec') return 'body'
+  return field.startsWith('spec.') ? field.slice('spec.'.length) : field
+}
+
+/** 非空字符串 id（curveId / a / b 共用）。 */
+function readCurveId(value: unknown, field: string): ParseResult<string> {
+  if (typeof value !== 'string' || value === '') {
+    return fail(`${field} 必须是非空字符串的曲线 id（例如 curve-1）`, field)
+  }
+  return okay(value)
+}
+
+/** 曲线内核服务：一个实例 = 一个 `GeoCurveKernel`（与实体/shape/曲面共用 worker）。 */
+export interface GeoCurveService {
+  create(body: unknown): Promise<GeoApiResponse>
+  trim(body: unknown): Promise<GeoApiResponse>
+  offset(body: unknown): Promise<GeoApiResponse>
+  intersect(body: unknown): Promise<GeoApiResponse>
+  dispose(body: unknown): Promise<GeoApiResponse>
+}
+
+/**
+ * 构造曲线内核服务。
+ *
+ * 不在客户端做“这条曲线能不能求交”的预判：`curve-spec` 已经把文档链解成内核
+ * 可执行的步骤，内核才是唯一知道样条/直线能不能参与求交的地方；预判只会制造
+ * 第二套口径。
+ */
+export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
+  async function create(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象（GeoCurveSpec）', 'body')
+    const parsed = parseGeoCurveSpec(body)
+    if (!parsed.ok) {
+      return curveBadRequest(parsed.error.message, rebaseCurveSpecField(parsed.error.field))
+    }
+    try {
+      return { status: 200, body: { ok: true, curve: await kernel.createGeoCurve(parsed.spec) } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
+  async function trim(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    const range = parseGeoCurveTrimRange(body['start'], body['end'])
+    if (!range.ok) return curveBadRequest(range.error.message, range.error.field)
+    try {
+      const segment = await kernel.trimGeoCurve(curveId.value, range.value.start, range.value.end)
+      return { status: 200, body: { ok: true, segment } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
+  async function offset(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    const distance = parseGeoCurveOffsetDistance(body['distance'])
+    if (!distance.ok) return curveBadRequest(distance.error.message, distance.error.field)
+    try {
+      const curve = await kernel.offsetGeoCurve(curveId.value, distance.value)
+      return { status: 200, body: { ok: true, curve } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
+  async function intersect(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const a = readCurveId(body['a'], 'a')
+    if (!a.ok) return curveBadRequest(a.message, a.field)
+    const b = readCurveId(body['b'], 'b')
+    if (!b.ok) return curveBadRequest(b.message, b.field)
+    try {
+      const intersections = await kernel.intersectGeoCurves(a.value, b.value)
+      return { status: 200, body: { ok: true, intersections } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
+  async function dispose(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    try {
+      // 与曲面一致：不存在时返回 false，dispose 幂等，不是错误。
+      return { status: 200, body: { ok: true, disposed: await kernel.disposeGeoCurve(curveId.value) } }
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+  }
+
+  return { create, trim, offset, intersect, dispose }
+}
+
+/** 曲线内核路由的基础路径。 */
+const CURVE_PATH = '/api/geo/curve'
+
+function curveUnknownRoute(message: string): GeoApiResponse {
+  return {
+    status: 404,
+    body: { ok: false, error: { code: 'geo-curve-unknown-route', message } },
+  }
+}
+
+export type GeoCurveAction = 'create' | 'trim' | 'offset' | 'intersect' | 'dispose'
+
+export type GeoCurveRoute =
+  | { readonly kind: 'action'; readonly action: GeoCurveAction }
+  | { readonly kind: 'response'; readonly response: GeoApiResponse }
+
+/**
+ * 路径 + 方法 → 动作或 404。
+ *
+ * 必须与 `GET /api/geo/curve-spec` 区分开：后者是**文档层只读查询**，路径不是
+ * `CURVE_PATH + '/'` 前缀，因此不会落进本路由。
+ */
+export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurveRoute {
+  if (method !== 'POST') {
+    return {
+      kind: 'response',
+      response: curveUnknownRoute(
+        `接口不存在：${method} ${pathname}。` +
+          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/dispose。',
+      ),
+    }
+  }
+  if (pathname === CURVE_PATH) return { kind: 'action', action: 'create' }
+  if (pathname.startsWith(`${CURVE_PATH}/`)) {
+    const action = pathname.slice(`${CURVE_PATH}/`.length)
+    if (action === 'trim' || action === 'offset' || action === 'intersect' || action === 'dispose') {
+      return { kind: 'action', action }
+    }
+    return {
+      kind: 'response',
+      response: curveUnknownRoute(
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/dispose。`,
+      ),
+    }
+  }
+  return {
+    kind: 'response',
+    response: curveUnknownRoute(`接口不存在：${method} ${pathname}。`),
+  }
+}
+
+/** action 名 → service 方法；未知 action 回 404（与 `resolveGeoCurveRoute` 双保险）。 */
+export async function dispatchGeoCurveAction(
+  service: GeoCurveService,
+  action: string,
+  body: unknown,
+): Promise<GeoApiResponse> {
+  switch (action) {
+    case 'create':
+      return service.create(body)
+    case 'trim':
+      return service.trim(body)
+    case 'offset':
+      return service.offset(body)
+    case 'intersect':
+      return service.intersect(body)
+    case 'dispose':
+      return service.dispose(body)
+    default:
+      return curveUnknownRoute(
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/dispose。`,
+      )
   }
 }

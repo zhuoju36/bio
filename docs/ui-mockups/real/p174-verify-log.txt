@@ -1,0 +1,66 @@
+# P174 真机验收（曲线编辑 UI：偏移/修剪/分割/求交）
+
+- 端口 5245；数据 /tmp/p174-arch-data
+- 检查项：54/54 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3547486（端口 5245，数据 /tmp/p174-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5245
+PASS 演示服务已启动且 /api/geo/state 可读：true
+PASS API 创建点 圆1圆心 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 弧起点 (-5,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 弧经过点 (-3,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 弧终点 (-1,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 样条点1 (2,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 样条点2 (3,1,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 样条点3 (4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 独立点 (0,5,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建点 圆2圆心 (1,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建圆1（r=2）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建三点弧：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建样条：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+PASS API 创建圆2（r=2，与圆1 相交）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"
+文档 id：{"circle1":"cv-1","circle2":"cv-4","arc":"cv-2","spline":"cv-3"}
+PASS HTTP 批量创建：objects/batch 返回 2 个 id：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS HTTP 批量创建：一次 undo 撤掉整批（回到 9 个点）：13
+PASS HTTP 批量创建：redo 恢复整批：{"canUndo":true,"canRedo":false,"depth":14,"undoLabel":"批量创建几何对象"}
+PASS 命令存在：cad3d.geo.curve-offset
+PASS 命令存在：cad3d.geo.curve-trim
+PASS 命令存在：cad3d.geo.curve-split
+PASS 命令存在：cad3d.geo.curve-intersect
+PASS 偏移命令在选中 1 条圆时启用
+PASS 偏移曲线 source = 圆1：cv-1
+PASS 偏移曲线 distance = 0.5：0.5
+PASS 成功后选中新偏移曲线：cv-5
+PASS 面板类型「偏移曲线」：选中对象 |  | ID | cv-5 | 类型 | 偏移曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-1 | 偏移距离 | 0.500 m | 长度（近似） | 15.701 m
+PASS 面板显示源曲线 id：选中对象 |  | ID | cv-5 | 类型 | 偏移曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-1 | 偏移距离 | 0.500 m | 长度（近似） | 15.701 m
+PASS 面板偏移距离 0.500 m：选中对象 |  | ID | cv-5 | 类型 | 偏移曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-1 | 偏移距离 | 0.500 m | 长度（近似） | 15.701 m
+PASS 面板标注长度（近似）：选中对象 |  | ID | cv-5 | 类型 | 偏移曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-1 | 偏移距离 | 0.500 m | 长度（近似） | 15.701 m
+截图 /tmp/p174-01-offset.png
+PASS 修剪区间 start=0.25 end=0.75：{"kind":"trimmed-curve","id":"cv-6","layerId":"ly-1","source":"cv-2","start":0.25,"end":0.75}
+PASS 面板类型「修剪曲线」：选中对象 |  | ID | cv-6 | 类型 | 修剪曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-2 | 起始参数 | 0.2500 | 结束参数 | 0.7500 | 长度（近似） | 3.140 m
+PASS 面板起始参数 0.2500：选中对象 |  | ID | cv-6 | 类型 | 修剪曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-2 | 起始参数 | 0.2500 | 结束参数 | 0.7500 | 长度（近似） | 3.140 m
+PASS 面板结束参数 0.7500：选中对象 |  | ID | cv-6 | 类型 | 修剪曲线 | 名称 | — | 图层 | 默认图层 | 可见 | 是 | 锁定 | 否 | 源曲线 | cv-2 | 起始参数 | 0.2500 | 结束参数 | 0.7500 | 长度（近似） | 3.140 m
+PASS 分割区间 = [0,0.25]/[0.25,0.5]/[0.5,1]：[[0,0.25],[0.25,0.5],[0.5,1]]
+PASS 分割只产生一条 undo：16 → 17
+PASS 分割后选中第一段：cv-7
+PASS undo 后历史深度回到分割前
+截图 /tmp/p174-02-trim-split.png
+PASS 求交命令在选中 2 条曲线时启用
+PASS 交点坐标 = (0.5, ±1.936492, 0)（round 1e-6）：[[0.5,-1.936492,0],[0.5,1.936492,0]]
+PASS 交点批量创建只产生一条 undo：17 → 18
+PASS 求交后选中两个交点：["pt-12","pt-13"]
+PASS 两个圆都进入曲线内核会话：[{"objectId":"cv-1","kind":"circle","definitionHash":"circle|[0,0,0]|[0,0,1]|2","curveId":"curve-1","hasCurve":true,"loading":false,"error":null,"errorCode":null},{"objectId":"cv-4","kind":"circle","definitionHash":"circle|[1,0,0]|[0,0,1]|2","curveId":"curve-2","hasCurve":true,"loading":false,"error":null,"errorCode":null}]
+PASS 曲线内核 curveId 就绪且无错误：[{"objectId":"cv-1","kind":"circle","definitionHash":"circle|[0,0,0]|[0,0,1]|2","curveId":"curve-1","hasCurve":true,"loading":false,"error":null,"errorCode":null},{"objectId":"cv-4","kind":"circle","definitionHash":"circle|[1,0,0]|[0,0,1]|2","curveId":"curve-2","hasCurve":true,"loading":false,"error":null,"errorCode":null}]
+截图 /tmp/p174-03-intersect.png
+PASS 无交点时提示「没有交点」
+PASS 无交点不写文档（对象数不变）：22
+PASS 无交点不产生 undo：18 → 18
+PASS 样条选中时偏移命令禁用
+PASS 禁用原因说明样条不支持偏移：样条曲线不支持偏移（内核 offset 只支持圆/弧/椭圆）。
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+PASS toast 无错误/重复提示：已创建偏移曲线 cv-5。 | 已创建修剪曲线 cv-6。 | 已创建 3 段修剪曲线（一条撤销）。 | 已创建 2 个交点。 | 没有交点
+PASS 文档最终有 1 条偏移曲线
+PASS 文档最终有 4 条修剪曲线（弧 1 + 圆分割 3）
+PASS 文档最终有 13 个点（9 原始 + 2 批量探针 + 2 交点）：13

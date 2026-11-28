@@ -14,13 +14,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  buildIntersectionPointPayloads,
   buildLoftPayload,
   buildPatchPayload,
+  buildSplitPayloads,
   buildSweepPayload,
   createGeoCommands,
   createGeoLayerCommands,
   createGeoPickController,
+  curveEditUnavailableReason,
   geoPointCount,
+  parseSplitParameters,
+  selectedCurveObjects,
   selectedObject,
   selectedObjectIds,
   targetLayer,
@@ -90,6 +95,10 @@ function makeActions(calls, overrides = {}) {
     startArc: action('startArc'),
     startEllipse: action('startEllipse'),
     startSpline: action('startSpline'),
+    curveOffset: action('curveOffset'),
+    curveTrim: action('curveTrim'),
+    curveSplit: action('curveSplit'),
+    curveIntersect: action('curveIntersect'),
     movePoint: action('movePoint'),
     deleteSelected: action('deleteSelected'),
     undo: action('undo'),
@@ -125,7 +134,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，二十个命令的 id/标题/顺序固定（P172 加剩余曲面）', () => {
+test('命令表：建模页「几何」组，二十四个命令的 id/标题/顺序固定（P174 加曲线编辑）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -143,6 +152,10 @@ test('命令表：建模页「几何」组，二十个命令的 id/标题/顺序
       ['cad3d.geo.arc', '弧', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.ellipse', '椭圆…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.spline', '样条', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-offset', '偏移曲线…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-trim', '修剪曲线…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-split', '分割曲线…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.curve-intersect', '求交…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.surface', '矩形面', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.extrude-surface', '拉伸面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.revolve-surface', '旋转面…', 'model', 'cad3d-geo', '几何'],
@@ -160,7 +173,10 @@ test('命令表：建模页「几何」组，二十个命令的 id/标题/顺序
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [10, 20, 30, 40, 50, 60, 70, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120, 130, 140, 150],
+    [
+      10, 20, 30, 40, 50, 60, 70, 71, 72, 73, 74, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120,
+      130, 140, 150,
+    ],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
@@ -1366,4 +1382,181 @@ test('分段拾取：跨段点到已用点且没有同坐标替代时立刻报�
   assert.equal(controller.isActive(), true, '报错后仍留在当前段，可继续换点')
   controller.cancel()
   controller.dispose()
+})
+
+/**
+ * 曲线编辑命令的测试文档：
+ *  - cv-1 圆、cv-2 弧、cv-3 样条、cv-4 直线；
+ *  - cv-5 = trim(cv-1)（基础曲线是圆，可偏移）；
+ *  - cv-6 = offset(cv-3)（基础曲线是样条，禁止偏移）。
+ *
+ * 坐标不是重点（命令只看 kind 与 source 链），但字段保持与文档结构一致。
+ */
+function makeCurveEditState(selectedIds, overrides = {}) {
+  const objects = [
+    { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+    { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
+    { kind: 'arc', id: 'cv-2', start: 'pt-1', through: 'pt-1', end: 'pt-1' },
+    { kind: 'spline', id: 'cv-3', fitPoints: ['pt-1', 'pt-1'], closed: false },
+    { kind: 'line', id: 'cv-4', start: 'pt-1', end: 'pt-1' },
+    { kind: 'trimmed-curve', id: 'cv-5', source: 'cv-1', start: 0, end: 0.5 },
+    { kind: 'offset-curve', id: 'cv-6', source: 'cv-3', distance: 0.5 },
+  ]
+  return makeState({
+    document: {
+      format: 'bio-arch',
+      version: 1,
+      units: 'm',
+      tolerance: 1e-6,
+      counters: { point: 1, curve: 6, surface: 0 },
+      objects,
+    },
+    selectedId: selectedIds[0] ?? null,
+    selectedIds,
+    objectCount: objects.length,
+    ...overrides,
+  })
+}
+
+test('曲线编辑命令：恰好 N 条曲线才启用，数量/类型/样条偏移各有可改原因', () => {
+  const command = harness()
+  const check = (id, state) => {
+    command.setState(state)
+    return command.byId(id)
+  }
+
+  // 未选中：三条 1 条门槛的命令都禁用，求交要求 2 条。
+  for (const [id, text] of [
+    ['cad3d.geo.curve-offset', '先选中 1 条曲线。'],
+    ['cad3d.geo.curve-trim', '先选中 1 条曲线。'],
+    ['cad3d.geo.curve-split', '先选中 1 条曲线。'],
+    ['cad3d.geo.curve-intersect', '先选中 2 条曲线。'],
+  ]) {
+    const entry = check(id, makeCurveEditState([]))
+    assert.equal(entry.enabled(), false, id)
+    assert.equal(entry.disabledReason(), text, id)
+  }
+
+  // 圆：偏移/修剪/分割都可用；spline 可以修剪/分割，但不能偏移。
+  assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-1'])).enabled(), true)
+  assert.equal(check('cad3d.geo.curve-trim', makeCurveEditState(['cv-3'])).enabled(), true)
+  assert.equal(check('cad3d.geo.curve-split', makeCurveEditState(['cv-3'])).enabled(), true)
+  const splineOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-3']))
+  assert.equal(splineOffset.enabled(), false)
+  assert.match(splineOffset.disabledReason(), /样条曲线不支持偏移/)
+
+  // 链式曲线回溯到最内层 base：trim(圆) 可偏移；offset(样条) 不可偏移。
+  assert.equal(check('cad3d.geo.curve-offset', makeCurveEditState(['cv-5'])).enabled(), true)
+  const chainedSpline = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-6']))
+  assert.equal(chainedSpline.enabled(), false)
+  assert.match(chainedSpline.disabledReason(), /样条曲线不支持偏移/)
+
+  // line 不能进内核链：偏移/修剪/分割/求交都禁用，原因指向 M2b 限制。
+  const lineOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-4']))
+  assert.equal(lineOffset.enabled(), false)
+  assert.match(lineOffset.disabledReason(), /精确直线\/折线曲线/)
+  const lineTrim = check('cad3d.geo.curve-trim', makeCurveEditState(['cv-4']))
+  assert.equal(lineTrim.enabled(), false)
+  assert.match(lineTrim.disabledReason(), /不能修剪/)
+
+  // 数量不对：2 条选中不能偏移；1 条选中不能求交。
+  const twoForOffset = check('cad3d.geo.curve-offset', makeCurveEditState(['cv-1', 'cv-2']))
+  assert.equal(twoForOffset.enabled(), false)
+  assert.match(twoForOffset.disabledReason(), /需要恰好 1 条曲线（当前选中 2 个对象）/)
+  const oneForIntersect = check(
+    'cad3d.geo.curve-intersect',
+    makeCurveEditState(['cv-1']),
+  )
+  assert.equal(oneForIntersect.enabled(), false)
+  assert.match(oneForIntersect.disabledReason(), /需要恰好 2 条曲线（当前选中 1 个对象）/)
+
+  // 求交：两条内核曲线可用；混入直线禁用并说明。
+  assert.equal(
+    check('cad3d.geo.curve-intersect', makeCurveEditState(['cv-1', 'cv-2'])).enabled(),
+    true,
+  )
+  const lineIntersect = check(
+    'cad3d.geo.curve-intersect',
+    makeCurveEditState(['cv-1', 'cv-4']),
+  )
+  assert.equal(lineIntersect.enabled(), false)
+  assert.match(lineIntersect.disabledReason(), /不能求交/)
+
+  // 选中非曲线对象（点）：类型原因优先于数量原因。
+  const pointSelected = check('cad3d.geo.curve-trim', makeCurveEditState(['pt-1']))
+  assert.equal(pointSelected.enabled(), false)
+  assert.match(pointSelected.disabledReason(), /不是曲线/)
+
+  // 曲线编辑命令共用同一套纯函数，selectedCurveObjects 与原因函数口径一致。
+  const state = makeCurveEditState(['cv-1', 'cv-3'])
+  assert.deepEqual(
+    selectedCurveObjects(state).map((object) => object.id),
+    ['cv-1', 'cv-3'],
+  )
+  assert.equal(curveEditUnavailableReason(state, 2, 'intersect'), null)
+  assert.match(curveEditUnavailableReason(state, 1, 'offset'), /需要恰好 1 条曲线/)
+})
+
+test('分割参数解析：逗号分隔、升序、0..1 内部、重复值去重', () => {
+  assert.deepEqual(parseSplitParameters('0.25,0.5'), { ok: true, parameters: [0.25, 0.5] })
+  assert.deepEqual(parseSplitParameters(' 0.2 , 0.2 , 0.8 '), {
+    ok: true,
+    parameters: [0.2, 0.8],
+  })
+  for (const [text, pattern] of [
+    ['', /不能为空/],
+    ['0.2,,0.5', /有空项/],
+    ['0.2,abc', /不是有效数字/],
+    ['0,0.5', /必须在 \(0,1\) 内/],
+    ['1,0.5', /必须在 \(0,1\) 内/],
+    ['0.5,0.25', /必须按升序/],
+  ]) {
+    const parsed = parseSplitParameters(text)
+    assert.equal(parsed.ok, false, text)
+    assert.match(parsed.message, pattern, text)
+  }
+})
+
+test('分割 payload：N 个参数 → N+1 段首尾相接，覆盖 [0,1]', () => {
+  const built = buildSplitPayloads('cv-1', [0.25, 0.5])
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.payloads, [
+    { kind: 'trimmed-curve', source: 'cv-1', start: 0, end: 0.25 },
+    { kind: 'trimmed-curve', source: 'cv-1', start: 0.25, end: 0.5 },
+    { kind: 'trimmed-curve', source: 'cv-1', start: 0.5, end: 1 },
+  ])
+  // 单点→2 段；重复值去重后仍 2 段。
+  assert.equal(buildSplitPayloads('cv-1', [0.5]).payloads.length, 2)
+  assert.deepEqual(
+    buildSplitPayloads('cv-1', [0.75, 0.25, 0.25]).payloads.map((payload) => [
+      payload.start,
+      payload.end,
+    ]),
+    [
+      [0, 0.25],
+      [0.25, 0.75],
+      [0.75, 1],
+    ],
+  )
+  // 源 id 缺失 / 空参数 / 越界参数都拒绝，不构造半批。
+  assert.equal(buildSplitPayloads('', [0.5]).ok, false)
+  assert.equal(buildSplitPayloads('cv-1', []).ok, false)
+  assert.equal(buildSplitPayloads('cv-1', [1.5]).ok, false)
+})
+
+test('交点 payload：坐标 round 到 1e-6 去重，无交点返回空数组', () => {
+  const built = buildIntersectionPointPayloads([
+    { point: [1.0000004, 2.0000004, -0.0000004], parameterA: 0.1, parameterB: 0.9 },
+    { point: [1, 2, 0], parameterA: 0.2, parameterB: 0.8 },
+    { point: [3, 4, 5] },
+    { point: [1, Number.NaN, 0] },
+    { nope: true },
+  ])
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.payloads, [
+    { kind: 'point', point: [1, 2, 0] },
+    { kind: 'point', point: [3, 4, 5] },
+  ])
+  assert.deepEqual(buildIntersectionPointPayloads([]), { ok: true, payloads: [] })
+  assert.deepEqual(buildIntersectionPointPayloads(null), { ok: true, payloads: [] })
 })
