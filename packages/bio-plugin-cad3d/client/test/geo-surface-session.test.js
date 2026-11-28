@@ -1,0 +1,443 @@
+/**
+ * 曲面内核会话测试（Node + mock fetch，不加载 three / DOM）。
+ *
+ * 钉住 P172/M3 的客户端契约：
+ *  - 每个曲面对象：GET surface-spec → POST surface（create）→ POST surface/tessellate；
+ *  - 几何签名没变时**零请求**（缓存命中）；点移动/参数变化才 dispose 旧面并重建；
+ *  - 删除对象、disposeAll、退出时释放内核面；
+ *  - 内核 503 / 422 / 网络错误的 message **原样**进状态，不伪造 mesh/面积；
+ *  - 平面面（planar-surface）也走同一条内核路径（surface-spec 支持）。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  createGeoSurfaceSession,
+  GEO_SURFACE_ENDPOINTS,
+} from '../geo-surface-session.js'
+
+const POINTS = [
+  { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+  { kind: 'point', id: 'pt-2', point: [4, 0, 0] },
+  { kind: 'point', id: 'pt-3', point: [4, 2, 0] },
+  { kind: 'point', id: 'pt-4', point: [0, 2, 0] },
+]
+
+function makeDocument(objects) {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: POINTS.length, curve: 0, surface: 4 },
+    objects: [...POINTS, ...objects],
+  }
+}
+
+const EXTRUDE = {
+  kind: 'extrude-surface',
+  id: 'sf-1',
+  profile: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+  vector: [0, 0, 2],
+}
+
+const REVOLVE = {
+  kind: 'revolve-surface',
+  id: 'sf-2',
+  profile: ['pt-1', 'pt-2', 'pt-3'],
+  axisOrigin: [0, 0, 0],
+  axisDirection: [0, 0, 1],
+  angle: Math.PI,
+}
+
+/** tessellate 的网格：4 顶点 2 三角形 + 一条边。 */
+const MESH = {
+  positions: [0, 0, 0, 4, 0, 0, 4, 2, 0, 0, 2, 0],
+  normals: [0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1],
+  indices: [0, 1, 2, 0, 2, 3],
+  faceOfTriangle: [0, 0],
+  edges: [{ points: [0, 0, 0, 4, 0, 0] }],
+}
+
+function response(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      if (body === undefined) throw new Error('no json')
+      return body
+    },
+  }
+}
+
+function pointAt(document, id) {
+  const object = document.objects.find((candidate) => candidate.id === id)
+  return object === undefined ? undefined : object.point
+}
+
+/** 文档对象 → 内核 spec（与 server `resolveSurfaceGeometry` 同口径，测试自带）。 */
+function specFor(document, objectId) {
+  const object = document.objects.find((candidate) => candidate.id === objectId)
+  if (object === undefined) return undefined
+  const profile = (ids) => ids.map((id) => pointAt(document, id))
+  switch (object.kind) {
+    case 'planar-surface':
+      return {
+        kind: 'planar',
+        points: [pointAt(document, object.origin), pointAt(document, object.u), pointAt(document, object.v)],
+      }
+    case 'extrude-surface':
+      return { kind: 'extrude', profile: profile(object.profile), vector: object.vector }
+    case 'revolve-surface':
+      return {
+        kind: 'revolve',
+        profile: profile(object.profile),
+        axisOrigin: object.axisOrigin,
+        axisDirection: object.axisDirection,
+        angle: object.angle,
+      }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * mock 内核：默认行为是一条完整可用的内核；测试用 overrides 覆盖单个端点。
+ *
+ * @param {object} initial 文档
+ * @param {{spec?:Function, create?:Function, tessellate?:Function, dispose?:Function}} [overrides]
+ */
+function makeHarness(initial, overrides = {}) {
+  let document = initial
+  const calls = []
+  let surfaceCounter = 0
+  const surfaces = new Map()
+
+  const defaults = {
+    [GEO_SURFACE_ENDPOINTS.spec]: ({ path }) => {
+      const objectId = new URL(`http://local${path}`).searchParams.get('objectId')
+      const spec = specFor(document, objectId)
+      if (spec === undefined) {
+        return response(404, {
+          ok: false,
+          error: { code: 'geo-not-found', message: `未找到几何对象 ${objectId}` },
+        })
+      }
+      return response(200, { ok: true, objectId, spec })
+    },
+    [GEO_SURFACE_ENDPOINTS.create]: ({ body }) => {
+      surfaceCounter += 1
+      const surfaceId = `surface-${surfaceCounter}`
+      surfaces.set(surfaceId, body)
+      return response(200, {
+        ok: true,
+        surface: {
+          surfaceId,
+          kind: body.kind,
+          area: body.kind === 'revolve' ? 12.5 : 40,
+          bounds: { min: [0, 0, 0], max: [4, 2, 2] },
+          faceCount: 6,
+        },
+      })
+    },
+    [GEO_SURFACE_ENDPOINTS.tessellate]: () =>
+      response(200, { ok: true, mesh: MESH, faceCount: 6 }),
+    [GEO_SURFACE_ENDPOINTS.dispose]: ({ body }) => {
+      surfaces.delete(body.surfaceId)
+      return response(200, { ok: true, disposed: true })
+    },
+  }
+
+  const fetchImpl = async (path, init = {}) => {
+    const method = init.method ?? 'GET'
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+    const call = { path, method, body }
+    calls.push(call)
+    const pathname = path.split('?')[0]
+    const handler = overrides[pathname] ?? defaults[pathname]
+    if (handler === undefined) {
+      return response(404, {
+        ok: false,
+        error: { code: 'geo-not-found', message: `没有 ${pathname}` },
+      })
+    }
+    return handler({ path, method, body, calls, document, surfaces })
+  }
+
+  const session = createGeoSurfaceSession({ fetchImpl })
+  return {
+    session,
+    calls,
+    setDocument(next) {
+      document = next
+    },
+    getDocument() {
+      return document
+    },
+    surfaces,
+    /** 请求序列（只留 method + pathname，断言更聚焦）。 */
+    sequence() {
+      return calls.map((call) => `${call.method} ${call.path.split('?')[0]}`)
+    },
+    setDocumentCalls() {
+      calls.length = 0
+    },
+  }
+}
+
+test('sync：spec → create → tessellate 请求序列，缓存 surfaceId/area/mesh', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  const result = await harness.session.sync(harness.getDocument())
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(harness.sequence(), [
+    `GET ${GEO_SURFACE_ENDPOINTS.spec}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.create}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.tessellate}`,
+  ])
+  // GET 带 objectId；create 请求体就是 surface-spec 返回的 spec。
+  assert.match(harness.calls[0].path, /objectId=sf-1/)
+  assert.deepEqual(harness.calls[1].body, {
+    kind: 'extrude',
+    profile: [
+      [0, 0, 0],
+      [4, 0, 0],
+      [4, 2, 0],
+      [0, 2, 0],
+    ],
+    vector: [0, 0, 2],
+  })
+  assert.deepEqual(harness.calls[2].body, { surfaceId: 'surface-1' })
+
+  const state = harness.session.state()
+  assert.equal(state.length, 1)
+  assert.equal(state[0].objectId, 'sf-1')
+  assert.equal(state[0].kind, 'extrude-surface')
+  assert.equal(state[0].surfaceId, 'surface-1')
+  assert.equal(state[0].area, 40)
+  assert.equal(state[0].loading, false)
+  assert.equal(state[0].error, null)
+  assert.equal(state[0].hasMesh, true)
+  assert.equal(state[0].mesh, undefined, 'state() 不暴露大数组 mesh')
+
+  const record = harness.session.get('sf-1')
+  assert.equal(record.mesh.positions.length, 12)
+  assert.deepEqual(record.mesh.indices, [0, 1, 2, 0, 2, 3])
+  assert.equal(record.mesh.edges.length, 1)
+  assert.equal(record.info.faceCount, 6)
+})
+
+test('缓存命中：同一份文档再次 sync 一个请求都不发', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  const document = harness.getDocument()
+  await harness.session.sync(document)
+  harness.setDocumentCalls()
+
+  const second = await harness.session.sync(document)
+  assert.equal(second.ok, true)
+  assert.deepEqual(harness.calls, [], '几何签名没变 → 零请求')
+  assert.equal(harness.session.state()[0].surfaceId, 'surface-1')
+  assert.equal(harness.session.state()[0].area, 40)
+})
+
+test('定义变化：引用点移动 → dispose 旧面后重建（surfaceId 更新）', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  await harness.session.sync(harness.getDocument())
+
+  // 移动 pt-2：引用它的拉伸轮廓改变，必须重建。
+  const moved = makeDocument([EXTRUDE])
+  moved.objects = moved.objects.map((object) =>
+    object.id === 'pt-2' ? { ...object, point: [5, 0, 0] } : object,
+  )
+  harness.setDocument(moved)
+  harness.setDocumentCalls()
+  await harness.session.sync(moved)
+
+  assert.deepEqual(harness.sequence(), [
+    `POST ${GEO_SURFACE_ENDPOINTS.dispose}`,
+    `GET ${GEO_SURFACE_ENDPOINTS.spec}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.create}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.tessellate}`,
+  ])
+  assert.deepEqual(harness.calls[0].body, { surfaceId: 'surface-1' })
+  assert.equal(harness.session.state()[0].surfaceId, 'surface-2')
+  assert.equal(harness.session.state()[0].area, 40)
+})
+
+test('删除对象：从文档移除曲面 → dispose 并清掉状态', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE, REVOLVE]))
+  await harness.session.sync(harness.getDocument())
+  assert.equal(harness.session.state().length, 2)
+
+  const withoutRevolve = makeDocument([EXTRUDE])
+  harness.setDocument(withoutRevolve)
+  harness.setDocumentCalls()
+  await harness.session.sync(withoutRevolve)
+
+  assert.deepEqual(harness.sequence(), [`POST ${GEO_SURFACE_ENDPOINTS.dispose}`])
+  assert.deepEqual(harness.calls[0].body, { surfaceId: 'surface-2' })
+  assert.deepEqual(
+    harness.session.state().map((record) => record.objectId),
+    ['sf-1'],
+  )
+})
+
+test('disposeAll：释放剩余曲面（插件卸载/新文档）', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE, REVOLVE]))
+  await harness.session.sync(harness.getDocument())
+  harness.setDocumentCalls()
+
+  const result = await harness.session.disposeAll()
+  assert.equal(result.ok, true)
+  assert.equal(result.disposed, 2)
+  assert.deepEqual(
+    harness.calls.map((call) => call.body.surfaceId).sort(),
+    ['surface-1', 'surface-2'],
+  )
+  assert.deepEqual(harness.session.state(), [])
+})
+
+test('spec 404：服务端原文进 error，不伪造 surfaceId/area/mesh', async () => {
+  const harness = makeHarness(makeDocument([{ ...EXTRUDE, id: 'sf-9' }]), {
+    [GEO_SURFACE_ENDPOINTS.spec]: () =>
+      response(404, {
+        ok: false,
+        error: { code: 'geo-not-found', message: '未找到几何对象 sf-9' },
+      }),
+  })
+  const result = await harness.session.sync(harness.getDocument())
+  assert.equal(result.ok, true, '单个曲面失败不影响对账本身')
+
+  const state = harness.session.state()[0]
+  assert.equal(state.objectId, 'sf-9')
+  assert.equal(state.surfaceId, null)
+  assert.equal(state.area, null)
+  assert.equal(state.loading, false)
+  assert.equal(state.error, '未找到几何对象 sf-9')
+  assert.equal(state.hasMesh, false)
+  assert.deepEqual(harness.sequence(), [`GET ${GEO_SURFACE_ENDPOINTS.spec}`])
+})
+
+test('create 503：错误原文进状态，不发 tessellate', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [GEO_SURFACE_ENDPOINTS.create]: () =>
+      response(503, {
+        ok: false,
+        error: { code: 'solid-unavailable', message: '曲面内核不可用：OCCT wasm 未加载' },
+      }),
+  })
+  await harness.session.sync(harness.getDocument())
+
+  const state = harness.session.state()[0]
+  assert.equal(state.error, '曲面内核不可用：OCCT wasm 未加载')
+  assert.equal(state.surfaceId, null)
+  assert.equal(state.area, null)
+  assert.equal(state.hasMesh, false)
+  assert.deepEqual(harness.sequence(), [
+    `GET ${GEO_SURFACE_ENDPOINTS.spec}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.create}`,
+  ])
+})
+
+test('tessellate 422：保留 create 的面积/info，mesh 为空、错误原文可见', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [GEO_SURFACE_ENDPOINTS.tessellate]: () =>
+      response(422, {
+        ok: false,
+        error: { code: 'solid-operation-failed', message: '网格化失败：面退化' },
+      }),
+  })
+  await harness.session.sync(harness.getDocument())
+
+  const state = harness.session.state()[0]
+  assert.equal(state.surfaceId, 'surface-1')
+  assert.equal(state.area, 40, 'create 已给面积，可以显示')
+  assert.equal(state.error, '网格化失败：面退化')
+  assert.equal(state.hasMesh, false)
+  assert.equal(harness.session.get('sf-1').mesh, null)
+})
+
+test('网络异常：带原文进 error，sync 不抛异常', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  const failing = createGeoSurfaceSession({
+    fetchImpl: async () => {
+      throw new Error('ECONNREFUSED 127.0.0.1:5241')
+    },
+  })
+  const result = await failing.sync(harness.getDocument())
+  assert.equal(result.ok, true)
+  assert.match(failing.state()[0].error, /ECONNREFUSED 127\.0\.0\.1:5241/)
+  assert.equal(failing.state()[0].hasMesh, false)
+})
+
+test('平面面也走内核；非曲面对象被忽略', async () => {
+  const planar = {
+    kind: 'planar-surface',
+    id: 'sf-p',
+    origin: 'pt-1',
+    u: 'pt-2',
+    v: 'pt-3',
+  }
+  const harness = makeHarness(makeDocument([planar, EXTRUDE]))
+  await harness.session.sync(harness.getDocument())
+
+  const state = harness.session.state()
+  assert.equal(state.length, 2, '点对象不进曲面会话')
+  const planarState = state.find((record) => record.objectId === 'sf-p')
+  assert.equal(planarState.kind, 'planar-surface')
+  assert.equal(planarState.surfaceId, 'surface-1')
+  assert.equal(planarState.area, 40)
+  const extrudeCalls = harness.calls.filter(
+    (call) => call.method === 'POST' && call.path === GEO_SURFACE_ENDPOINTS.create,
+  )
+  assert.equal(extrudeCalls.length, 2)
+  assert.equal(extrudeCalls[0].body.kind, 'planar')
+})
+
+test('retry：失败记录清签名后重新走同一文档', async () => {
+  let failing = true
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [GEO_SURFACE_ENDPOINTS.spec]: ({ path }) => {
+      if (failing) {
+        return response(503, {
+          ok: false,
+          error: { code: 'geo-disabled', message: '曲面内核正在启动' },
+        })
+      }
+      const objectId = new URL(`http://local${path}`).searchParams.get('objectId')
+      return response(200, { ok: true, objectId, spec: specFor(harness.getDocument(), objectId) })
+    },
+  })
+  await harness.session.sync(harness.getDocument())
+  assert.equal(harness.session.state()[0].error, '曲面内核正在启动')
+
+  harness.setDocumentCalls()
+  // 签名没变时普通 sync 不重试（避免请求风暴）。
+  await harness.session.sync(harness.getDocument())
+  assert.deepEqual(harness.calls, [])
+
+  failing = false
+  harness.setDocumentCalls()
+  await harness.session.retry()
+  assert.equal(harness.session.state()[0].surfaceId, 'surface-1')
+  assert.equal(harness.session.state()[0].error, null)
+  assert.equal(harness.calls.length, 3)
+})
+
+test('subscribe：状态变化通知订阅者；release 后不再通知', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  const emissions = []
+  const unsubscribe = harness.session.subscribe((states) => emissions.push(states.length))
+  await harness.session.sync(harness.getDocument())
+  assert.ok(emissions.length >= 2, '开始 loading 与完成各通知一次')
+  assert.equal(emissions[emissions.length - 1], 1)
+
+  unsubscribe()
+  const before = emissions.length
+  harness.session.release()
+  const result = await harness.session.sync(harness.getDocument())
+  assert.equal(result.ok, false)
+  assert.equal(emissions.length, before)
+  assert.deepEqual(harness.session.state(), [])
+})
