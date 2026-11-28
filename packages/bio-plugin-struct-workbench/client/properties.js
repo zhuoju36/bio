@@ -233,6 +233,39 @@ function markControlInvalid(element, invalid) {
   // 旧路径只留语义标记；红色边框由注入的 `[data-invalid="true"]` 规则给。
 }
 
+/** 端部释放的紧凑文本：`i: ry,rz · j: —`（空端写 —，不把"没释放"说成缺失）。 */
+function formatReleaseEnd(dofs) {
+  const list = Array.isArray(dofs) ? dofs : []
+  return list.length === 0 ? '—' : list.join(',')
+}
+
+/** 单根框架的端部释放行（只读；编辑在「指定」页）。 */
+function formatMemberReleases(member) {
+  const releases = memberReleaseDofs(member)
+  return t('workbench.properties.releases.value', {
+    i: formatReleaseEnd(releases.i),
+    j: formatReleaseEnd(releases.j),
+  })
+}
+
+/**
+ * 多选框架的**共同**释放：两端各自比较全部构件；不一致写"多个值"。
+ *
+ * 不把"多数构件"当成共同值：一次批量指定前，用户需要知道这 N 根现在
+ * 到底是不是同一个状态。
+ */
+function formatCommonReleases(members) {
+  const list = Array.isArray(members) ? members : []
+  const parts = []
+  for (const end of ['i', 'j']) {
+    const keys = new Set(
+      list.map((member) => formatReleaseEnd(memberReleaseDofs(member)[end])),
+    )
+    parts.push(`${end}: ${keys.size === 1 ? [...keys][0] : t('workbench.properties.segments.multi-different')}`)
+  }
+  return parts.join(' · ')
+}
+
 /**
  * 多选摘要：视口框选/Shift 追加后，属性面板不再假装只有一根。
  *
@@ -319,10 +352,10 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
     )
   }
 
-  // 端部释放：只显示**全部选中构件共同**的状态；部分选中用 indeterminate。
-  const releasesEdit = allFrameMembers
-    ? buildMemberReleasesEdit(view, members)
-    : undefined
+  // 端部释放：只显示**全部选中构件共同**的状态（不同写"多个值"）。
+  if (allFrameMembers) {
+    rows.push(row(t('workbench.properties.releases'), formatCommonReleases(members)))
+  }
 
   const count = memberIds.length + nodeIds.length
   return {
@@ -339,7 +372,7 @@ function buildMultiSelectionProperties(document, selectionSet, view) {
       nodes: nodeIds.length,
     }),
     rows,
-    ...(releasesEdit === undefined ? {} : { releasesEdit }),
+    guidance: memberIds.length + nodeIds.length > 0,
   }
 }
 
@@ -1308,567 +1341,16 @@ export function buildMemberOrientation(view, member) {
 }
 
 /** `dl` 行：值可能是很长的字符串，右对齐交给宿主样式。 */
-function renderRows(rows, orientation) {
+function renderRows(rows) {
   return h(
     'dl',
     // 第二列用 minmax(0,1fr)：默认的 `1fr` 其 min-width 是 auto（min-content），
-    // 长串（全局偏移预览、来源串）会把整张表撑出面板宽度，右边缘被裁掉。
+    // 长串（来源串、局部轴三行）会把整张表撑出面板宽度，右边缘被裁掉。
     { class: 'bio-kv', style: 'grid-template-columns:auto minmax(0,1fr)' },
-    ...rows.flatMap((item) => {
-      if (item.edit === undefined || orientation === undefined) {
-        return [h('dt', null, item.label), h('dd', null, item.value)]
-      }
-      if (item.edit === 'beta') return renderOrientationBetaRow(item, orientation)
-      return renderOrientationOffsetsRow(item, orientation)
-    }),
+    ...rows.flatMap((item) => [h('dt', null, item.label), h('dd', null, item.value)]),
   )
 }
 
-/**
- * β / 偏心行内编辑器的**控制器**（每次渲染一个）。
- *
- * 为什么不是"每个输入各自提交"：β 与两端偏心是同一组字段，逐格失焦提交会把
- * 用户"从 β 移到偏心"的中途状态当成一次保存。这里统一在**回车或「保存」**时
- * 提交整组；失败**不重绘**（用户输入原样保留，错误写在行内）。
- */
-function createOrientationController(orientation, view) {
-  const refs = { beta: null, i: [null, null, null], j: [null, null, null] }
-  const previews = { i: null, j: null }
-  let statusElement = null
-  let submitting = false
-
-  const orientationKeys = {
-    beta: 'workbench.properties.orientation.invalid-beta',
-    offset: 'workbench.properties.orientation.invalid-offset',
-    nonlinearBeta: 'workbench.properties.orientation.nonlinear-beta',
-    nonlinearOffsets: 'workbench.properties.orientation.nonlinear-offsets',
-    unchanged: 'workbench.properties.orientation.unchanged',
-    saved: 'workbench.properties.orientation.saved',
-  }
-
-  function setStatus(text, tone = 'info') {
-    applyStatus(statusElement, text, tone)
-  }
-
-  function markInvalid(element, invalid) {
-    markControlInvalid(element, invalid)
-  }
-
-  function clearInvalid() {
-    markInvalid(refs.beta, false)
-    for (const end of ['i', 'j']) {
-      for (const element of refs[end]) markInvalid(element, false)
-    }
-  }
-
-  /** 读输入框里的整组值（SI：β 弧度、偏心米）；空/非数字 → 具体字段的错误。 */
-  function readDraft() {
-    const beta = parseAngleInput(refs.beta === null ? '' : refs.beta.value)
-    if (beta === undefined) {
-      return { ok: false, field: 'beta', message: t(orientationKeys.beta) }
-    }
-    const local = { i: [], j: [] }
-    for (const end of ['i', 'j']) {
-      for (const [axisIndex, axis] of ['x', 'y', 'z'].entries()) {
-        const element = refs[end][axisIndex]
-        const value = parseMillimetreInput(element === null ? '' : element.value)
-        if (value === undefined) {
-          return {
-            ok: false,
-            field: `${end}-${axis}`,
-            message: t(orientationKeys.offset, { end, axis }),
-          }
-        }
-        local[end].push(value)
-      }
-    }
-    return { ok: true, beta, local }
-  }
-
-  /**
-   * 预览/提交用的局部系：**按草稿里的 β** 重算，而不是渲染时的旧 β。
-   *
-   * β 与偏心可以同一次保存：若用旧的 β 换算，用户会看到"β 改了、全局值却按旧
-   * 转角"的错位（实测 β 30°→90° 同改时偏移落在 30° 的方向上）。构件几何没变，
-   * 所以只替换 β 再走同一份 memberLocalFrame。
-   */
-  function draftFrame(draft) {
-    return memberLocalFrame({ ...orientation.member, beta: draft.beta })
-  }
-
-  /** 输入变化时刷新"换算后的全局值"预览（纯显示，不写文档）。 */
-  function updatePreview() {
-    if (orientation.frame === undefined) return
-    const draft = readDraft()
-    if (!draft.ok) return
-    const frame = draftFrame(draft)
-    if (frame === undefined) return
-    for (const end of ['i', 'j']) {
-      const target = previews[end]
-      if (target === null) continue
-      const global = localOffsetToGlobal(draft.local[end], frame)
-      target.textContent = global === undefined ? '—' : formatGlobalOffsetPreview(global)
-    }
-  }
-
-  function endIsZero(local, end) {
-    const components = local[end]
-    return isZeroOffset(components)
-  }
-
-  async function submit() {
-    if (submitting) return
-    // 锁定期间保存按钮仍然可点（禁用会让用户以为功能缺失），点下去说明原因。
-    if (!canEditModel(view, 'property-apply')) {
-      const message = blockedNotice('property-apply')
-      setStatus(message, 'error')
-      try {
-        view?.api?.notify?.(message, 'info')
-      } catch {
-        // 通知条不可用：行内状态已经写清原因。
-      }
-      return
-    }
-    clearInvalid()
-    const draft = readDraft()
-    if (!draft.ok) {
-      setStatus(draft.message, 'error')
-      if (draft.field === 'beta') markInvalid(refs.beta, true)
-      else {
-        const [end, axis] = draft.field.split('-')
-        const index = ['x', 'y', 'z'].indexOf(axis)
-        if (index >= 0) markInvalid(refs[end][index], true)
-      }
-      return
-    }
-
-    // 与校验器同一条边界：几何非线性（含弧长法）下共旋单元没有 Iyz 耦合、
-    // 也没有刚臂。提前拦住并说明原因，而不是让服务端写进去后文档变 error。
-    const analysisType = view?.document?.analysisConfig?.type
-    if (analysisType === 'nonlinear-static' || analysisType === 'arc-length') {
-      if (draft.beta !== 0) {
-        setStatus(t(orientationKeys.nonlinearBeta), 'error')
-        markInvalid(refs.beta, true)
-        return
-      }
-      if (!endIsZero(draft.local, 'i') || !endIsZero(draft.local, 'j')) {
-        setStatus(t(orientationKeys.nonlinearOffsets), 'error')
-        return
-      }
-    }
-
-    if (orientation.frame === undefined) {
-      setStatus(t('workbench.properties.orientation.unavailable'), 'error')
-      return
-    }
-    const frame = draftFrame(draft)
-    if (frame === undefined) {
-      setStatus(t('workbench.properties.orientation.unavailable'), 'error')
-      return
-    }
-
-    // 只提交**改过**的字段：没动的字段不重发，避免"改 β 也把 offsets 重算一遍"
-    // 与"零偏移"被写成显式数据（那会无意义地改变 inputHash）。
-    const patch = {}
-    const currentBeta =
-      typeof orientation.member?.beta === 'number' && Number.isFinite(orientation.member.beta)
-        ? orientation.member.beta
-        : 0
-    if (Math.abs(draft.beta - currentBeta) > 1e-12) patch.beta = draft.beta
-
-    const current = orientation.local
-    const offsetsChanged =
-      current === undefined ||
-      !['i', 'j'].every((end) =>
-        [0, 1, 2].every((index) => Math.abs(draft.local[end][index] - current[end][index]) <= 1e-12),
-      )
-    if (offsetsChanged) {
-      const zero = endIsZero(draft.local, 'i') && endIsZero(draft.local, 'j')
-      patch.offsets = zero
-        ? null
-        : {
-            i: localOffsetToGlobal(draft.local.i, frame),
-            j: localOffsetToGlobal(draft.local.j, frame),
-          }
-    }
-
-    if (Object.keys(patch).length === 0) {
-      setStatus(t(orientationKeys.unchanged), 'info')
-      return
-    }
-
-    submitting = true
-    try {
-      const result = await submitMemberOrientation(view, orientation.memberId, patch)
-      if (!result.ok) {
-        // 失败：保留输入、显示可操作原因（服务端 issues 的中文原文，一行一条）。
-        setStatus(result.error.message, 'error')
-        return
-      }
-      view?.ui?.rememberOrientation?.(
-        orientation.memberId,
-        draft.local,
-        view?.document?.guid,
-      )
-      setStatus(t(orientationKeys.saved), 'info')
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  /** 给一个输入框绑定初始值、回车提交、输入预览。 */
-  function bindInput(element, valueText) {
-    element.value = valueText
-    element.type = 'text'
-    element.setAttribute('inputmode', 'decimal')
-    element.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault?.()
-        submit()
-      }
-    })
-    element.addEventListener('input', () => {
-      updatePreview()
-      markInvalid(element, false)
-    })
-  }
-
-  return {
-    orientation,
-    submit,
-    bindBeta(element) {
-      refs.beta = element
-      bindInput(element, orientation.betaText)
-    },
-    bindOffset(end, axisIndex, element) {
-      const valueText =
-        orientation.member !== undefined && axisIndex >= 0
-          ? millimetreInputText(
-              orientation.local === undefined || orientation.local[end] === undefined
-                ? 0
-                : orientation.local[end][axisIndex],
-            )
-          : ''
-      refs[end][axisIndex] = element
-      bindInput(element, valueText)
-    },
-    bindPreview(end, element) {
-      previews[end] = element
-    },
-    bindStatus(element) {
-      statusElement = element
-    },
-  }
-}
-
-/** β 行：一个度数输入框。 */
-function renderOrientationBetaRow(item, controller) {
-  const orientation = controller.orientation
-  return [
-    h('dt', null, item.label),
-    h(
-      'dd',
-      { class: 'bio-orientation-cell', style: 'min-width:0' },
-      h(
-        'span',
-        {
-          class: 'bio-orientation-current',
-          style: ORIENTATION_CURRENT_STYLE,
-          title: t('workbench.properties.orientation.current-value'),
-          dataset: { role: 'orientation-beta-current' },
-        },
-        orientation.betaDisplay,
-      ),
-      h(
-        'span',
-        { class: 'bio-orientation-arrow', style: 'margin:0 4px;color:var(--bio-muted);font-size:11px' },
-        '→',
-      ),
-      h('input', {
-        class: 'bio-orientation-input',
-        style: ORIENTATION_INPUT_STYLE,
-        title: t('workbench.properties.orientation.beta-hint'),
-        dataset: { field: 'orientation-beta' },
-        ref: (element) => controller.bindBeta(element),
-      }),
-      orientation.unavailable === undefined
-        ? null
-        : h(
-            'span',
-            { class: 'bio-orientation-note', style: ORIENTATION_NOTE_STYLE },
-            orientation.unavailable,
-          ),
-    ),
-  ]
-}
-
-/** 偏心行：i / j 各 3 个 mm 输入框 + 换算后的全局值 + 保存。 */
-function renderOrientationOffsetsRow(item, controller) {
-  const orientation = controller.orientation
-  const axisLabels = [
-    t('workbench.properties.orientation.axis-x'),
-    t('workbench.properties.orientation.axis-y'),
-    t('workbench.properties.orientation.axis-z'),
-  ]
-  const endRow = (end) =>
-    h(
-      'div',
-      { class: 'bio-orientation-end', style: ORIENTATION_END_STYLE },
-      h('span', { class: 'bio-orientation-end-label' }, end),
-      ...axisLabels.flatMap((label, index) => [
-        h('span', { class: 'bio-orientation-axis', title: label }, ['x', 'y', 'z'][index]),
-        h('input', {
-          class: 'bio-orientation-input',
-          style: ORIENTATION_INPUT_STYLE,
-          title: label,
-          dataset: { field: `orientation-${end}-${['x', 'y', 'z'][index]}` },
-          ref: (element) => controller.bindOffset(end, index, element),
-        }),
-      ]),
-      h('span', { class: 'bio-orientation-unit' }, 'mm'),
-    )
-  const previewRow = (end) =>
-    h(
-      'div',
-      { class: 'bio-orientation-preview-row' },
-      h(
-        'span',
-        {
-          class: 'bio-orientation-preview',
-          style: ORIENTATION_PREVIEW_STYLE,
-          dataset: { role: `orientation-global-${end}` },
-          ref: (element) => controller.bindPreview(end, element),
-        },
-        orientation.globalPreview === undefined ? '—' : orientation.globalPreview[end],
-      ),
-    )
-
-  return [
-    h('dt', null, item.label),
-    h(
-      'dd',
-      { class: 'bio-orientation-cell', style: 'min-width:0;overflow-wrap:anywhere' },
-      h(
-        'div',
-        { class: 'bio-orientation-actions', style: ORIENTATION_ACTIONS_STYLE },
-        h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-orientation-save',
-            style: ORIENTATION_SAVE_STYLE,
-            dataset: { action: 'save-member-orientation' },
-            onClick: () => {
-              void controller.submit()
-            },
-          },
-          t('workbench.properties.orientation.save'),
-        ),
-        h('span', {
-          class: 'bio-orientation-status',
-          style: 'margin-left:6px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
-          dataset: { role: 'orientation-status' },
-          ref: (element) => controller.bindStatus(element),
-        }),
-      ),
-      h(
-        'div',
-        { class: 'bio-orientation-hint', style: ORIENTATION_HINT_STYLE },
-        t('workbench.properties.orientation.axes-hint'),
-      ),
-      endRow('i'),
-      previewRow('i'),
-      endRow('j'),
-      previewRow('j'),
-      orientation.nonlinearWarning === undefined
-        ? null
-        : h(
-            'div',
-            { class: 'bio-orientation-warning', dataset: { role: 'orientation-nonlinear' } },
-            orientation.nonlinearWarning,
-          ),
-      orientation.staleNote === undefined
-        ? null
-        : h(
-            'div',
-            { class: 'bio-orientation-note', dataset: { role: 'orientation-stale' } },
-            orientation.staleNote,
-          ),
-    ),
-  ]
-}
-
-/** 端部释放表格样式：窄、等宽数字，与面板其它属性的视觉密度一致。 */
-const RELEASES_TABLE_STYLE =
-  'width:100%;border-collapse:collapse;margin:4px 0 0;' +
-  'font:11.5px ui-sans-serif,system-ui,sans-serif;table-layout:fixed'
-const RELEASES_HEAD_STYLE =
-  'color:var(--bio-muted);font-weight:400;text-align:center;padding:2px 0;' +
-  'border-bottom:1px solid var(--bio-line)'
-const RELEASES_LABEL_STYLE =
-  'color:var(--bio-text-dim);padding:1px 4px 1px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
-const RELEASES_CELL_STYLE = 'text-align:center;padding:1px 0'
-const RELEASES_STATUS_STYLE =
-  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
-
-/**
- * 端部释放控制器的界面状态。
- *
- * 与 β / 偏心的控制器不同，这里**没有草稿**：复选框的勾选态就是文档态，
- * 点一下立刻走一次编辑命令（服务端成功后才 `refresh()`）。这样"看到的就是
- * 已保存的"，不会出现"勾了但没保存"的第二种状态。
- */
-function createReleasesController(edit, view) {
-  let submitting = false
-  let statusElement = null
-
-  function setStatus(text, tone = 'info') {
-    applyStatus(statusElement, text, tone)
-  }
-
-  async function toggle(end, dof) {
-    if (submitting) return
-    const cell = edit.ends?.[end]?.[dof]
-    if (cell === undefined) return
-    if (cell.disabled) {
-      const message = cell.title ?? blockedNotice('property-apply')
-      setStatus(message, 'error')
-      try {
-        view?.api?.notify?.(message, 'info')
-      } catch {
-        // 通知条不可用：行内状态已经写清原因。
-      }
-      return
-    }
-    if (!canEditModel(view, 'property-apply')) {
-      const message = blockedNotice('property-apply')
-      setStatus(message, 'error')
-      return
-    }
-    // 半选（多选部分释放）点一下 = 全部勾上；已全选则全部取消。
-    const target = cell.checked !== true
-    const updates = edit.members.map((member) => {
-      const ends = memberReleaseDofs(member)
-      const set = new Set(ends[end])
-      if (target) set.add(dof)
-      else set.delete(dof)
-      ends[end] = RELEASE_DOFS.filter((candidate) => set.has(candidate))
-      return { id: member.id, releases: releaseDocumentValue(ends) }
-    })
-
-    // 多选 = 一次用户动作：所有成员的请求共用同一个 historyGroup，服务端记
-    // **一步**。标签写明根数（`修改 3 根构件的端部释放`），撤销提示才准确。
-    const batch =
-      updates.length > 1
-        ? {
-            historyGroup: newHistoryGroup(),
-            historyLabel: t('workbench.properties.releases.history-many', {
-              count: updates.length,
-            }),
-          }
-        : undefined
-    submitting = true
-    try {
-      for (const update of updates) {
-        const result = await submitMemberReleases(view, update.id, update.releases, batch)
-        if (!result.ok) {
-          // 多选时前面几根可能已经写入：不谎称"全部失败"，只显示服务端原因。
-          setStatus(result.error.message, 'error')
-          return
-        }
-      }
-      setStatus(t('workbench.properties.releases.saved'), 'info')
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  return {
-    toggle,
-    bindStatus(element) {
-      statusElement = element
-    },
-  }
-}
-
-/**
- * 端部释放区块：两列（i / j 端）× 6 个复选框。
- *
- * 禁用态**保留控件**并给 tooltip（机构规则 / 模型锁）：复选框仍然可见，
- * 用户能看到"这一端为什么不能勾"，而不是猜功能是不是没做。
- */
-export function renderReleasesEditor(edit, view) {
-  if (edit === undefined || edit === null) return null
-  const controller = createReleasesController(edit, view)
-  const header = h(
-    'tr',
-    null,
-    h('th', { style: RELEASES_HEAD_STYLE }, ''),
-    h('th', { style: RELEASES_HEAD_STYLE }, t('workbench.properties.releases.end-i')),
-    h('th', { style: RELEASES_HEAD_STYLE }, t('workbench.properties.releases.end-j')),
-  )
-  const body = RELEASE_DOFS.map((dof) => {
-    const cells = ['i', 'j'].map((end) => {
-      const cell = edit.ends[end][dof]
-      return h(
-        'td',
-        { style: RELEASES_CELL_STYLE },
-        h('input', {
-          type: 'checkbox',
-          class: 'bio-release-checkbox',
-          checked: cell.checked === true,
-          indeterminate: cell.mixed === true,
-          disabled: cell.disabled === true,
-          title: typeof cell.title === 'string' ? cell.title : '',
-          dataset: { role: 'release-checkbox', end, dof },
-          onChange: () => controller.toggle(end, dof),
-        }),
-      )
-    })
-    return h(
-      'tr',
-      { dataset: { dof } },
-      h('td', { style: RELEASES_LABEL_STYLE }, t(`workbench.properties.releases.dof.${dof}`)),
-      ...cells,
-    )
-  })
-
-  return h(
-    'section',
-    { class: 'bio-properties-releases', dataset: { role: 'releases' } },
-    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.releases.title')),
-    h('p', { style: NOTE_STYLE }, t('workbench.properties.releases.hint')),
-    h(
-      'table',
-      { style: RELEASES_TABLE_STYLE, dataset: { role: 'releases-table' } },
-      h('thead', null, header),
-      h('tbody', null, ...body),
-    ),
-    h('p', {
-      style: RELEASES_STATUS_STYLE,
-      dataset: { role: 'release-status' },
-      ref: (element) => controller.bindStatus(element),
-    }),
-    edit.note === undefined
-      ? null
-      : h(
-          'p',
-          { class: 'bio-releases-note', dataset: { role: 'release-note' } },
-          edit.note,
-        ),
-  )
-}
-
-/* ───────────── 面行为（surface.behavior）编辑 ───────────── */
-
-/**
- * 面行为的可选值（顺序 = 下拉顺序）。
- *
- * 与 `DocumentMember.surface.behavior` 的枚举一一对应（shell / plate /
- * membrane / none）；不在这里另造缩写，避免"界面能选、文档不认"。
- */
 export const SURFACE_BEHAVIOR_OPTIONS = ['shell', 'plate', 'membrane', 'none']
 
 /** 把文档里的值收敛到可选项；未知值按缺省 shell（与 `surfaceBehaviorOf` 同义）。 */
@@ -2002,6 +1484,62 @@ export function buildSurfaceBehaviorEdit(view, member) {
  * 3 / 4 角点且坐标合法时给出；三角面的板 / 膜同样由内核自动生成结点局部基
  * （P4.2b），所以倾斜提示必须覆盖三角形。
  */
+/**
+ * 面行为区块的只读说明（派生契约 / 倾斜 / 三角面 / 服务端原文）。
+ *
+ * 编辑已迁到「指定」页，但这些**判断依据**必须留在属性面板：用户看到
+ * "只导荷"时要能确认它派生什么、倾斜面为什么允许、服务端为什么拒绝。
+ * 文案只引用真实来源（`buildSurfaceBehaviorEdit` 的 serverError / inclined /
+ * triangle），不在这里另造规则。
+ */
+function surfaceBehaviorNotices(edit) {
+  if (edit.serverError !== undefined) {
+    return [{ role: 'surface-behavior-server-detail', text: edit.serverError, error: true }]
+  }
+  if (edit.triangle === true) {
+    const notices = [
+      { role: 'surface-behavior-triangle', text: t('workbench.properties.surfaceBehavior.triangle'), error: false },
+    ]
+    if ((edit.value === 'plate' || edit.value === 'membrane') && edit.inclined === true) {
+      notices.push({
+        role: 'surface-behavior-inclined',
+        text: t('workbench.properties.surfaceBehavior.inclined'),
+        error: false,
+      })
+    }
+    return notices
+  }
+  if (edit.value === 'plate' || edit.value === 'membrane') {
+    const notices = [
+      {
+        role: 'surface-behavior-plate-membrane',
+        text: t('workbench.properties.surfaceBehavior.plate-membrane'),
+        error: false,
+      },
+    ]
+    if (edit.inclined === true) {
+      notices.push({
+        role: 'surface-behavior-inclined',
+        text: t('workbench.properties.surfaceBehavior.inclined'),
+        error: false,
+      })
+    }
+    return notices
+  }
+  if (edit.value === 'none') {
+    return [
+      {
+        role: 'surface-behavior-load-only',
+        text: t('workbench.properties.surfaceBehavior.load-only'),
+        error: false,
+      },
+    ]
+  }
+  return [
+    { role: 'surface-behavior-shell', text: t('workbench.properties.surfaceBehavior.shell'), error: false },
+  ]
+}
+
 export function surfaceOrientationInfo(member) {
   if (!isSurfaceKind(member?.kind)) return undefined
   const corners = Array.isArray(member?.corners) ? member.corners : []
@@ -2214,139 +1752,6 @@ export async function submitSectionThickness(view, edit, thicknessMetres) {
   return { ok: true, payload }
 }
 
-/** 面厚度输入框 / 应用按钮 / 行内状态的控制器（与面行为同一结构）。 */
-function createSurfaceThicknessController(edit, view) {
-  let inputElement = null
-  let statusElement = null
-  let submitting = false
-
-  function setStatus(text, tone = 'info') {
-    applyStatus(statusElement, text, tone)
-  }
-
-  function markInvalid(invalid) {
-    markControlInvalid(inputElement, invalid)
-  }
-
-  async function submit() {
-    if (submitting) return
-    // 锁定期间按钮仍可点：点下去说明原因，而不是让用户以为功能缺失。
-    if (!canEditModel(view, 'property-apply')) {
-      setStatus(blockedNotice('property-apply'), 'error')
-      return
-    }
-    if (edit.editable !== true) {
-      setStatus(edit.reason ?? t('workbench.properties.thickness.not-surface'), 'error')
-      return
-    }
-    // 输入框是 mm，文档存米。
-    const mm = parseDisplayNumber(inputElement === null ? '' : inputElement.value)
-    if (!Number.isFinite(mm) || mm <= 0) {
-      markInvalid(true)
-      setStatus(t('workbench.properties.thickness.invalid'), 'error')
-      return
-    }
-    markInvalid(false)
-    const metres = mm / 1000
-    if (edit.value !== undefined && Math.abs(edit.value - metres) < 1e-12) {
-      setStatus(t('workbench.properties.thickness.unchanged'), 'info')
-      return
-    }
-    submitting = true
-    try {
-      const result = await submitSectionThickness(view, edit, metres)
-      if (!result.ok) {
-        setStatus(result.error.message, 'error')
-        return
-      }
-      setStatus(
-        t('workbench.properties.thickness.saved', { value: String(millimetreText(metres)) }),
-        'info',
-      )
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  return {
-    edit,
-    submit,
-    bindInput(element) {
-      inputElement = element
-      if (element !== null) {
-        element.disabled = edit.locked === true || edit.editable !== true
-        element.value =
-          edit.value === undefined || edit.value === null
-            ? ''
-            : String(Number((edit.value * 1000).toPrecision(6)))
-      }
-    },
-    bindStatus(element) {
-      statusElement = element
-    },
-  }
-}
-
-const THICKNESS_ROW_STYLE =
-  'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0'
-const THICKNESS_STATUS_STYLE =
-  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
-const THICKNESS_NOTICE_STYLE =
-  'margin:4px 0 0;color:var(--bio-warn);font-size:11px;line-height:1.5;white-space:pre-wrap;' +
-  'word-break:break-word'
-
-/** 面厚度区块（vdom 路径）：输入框 mm + 应用 + 行内状态 + 不可编辑原因。 */
-export function renderSurfaceThicknessEditor(edit, view) {
-  if (edit === undefined || edit === null) return null
-  const controller = createSurfaceThicknessController(edit, view)
-  return h(
-    'section',
-    { class: 'bio-properties-surface-thickness', dataset: { role: 'surface-thickness' } },
-    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.thickness')),
-    h('p', { style: NOTE_STYLE }, t('workbench.properties.thickness.hint')),
-    h(
-      'div',
-      { style: THICKNESS_ROW_STYLE },
-      h('input', {
-        type: 'number',
-        step: 'any',
-        class: 'bio-surface-thickness-input',
-        dataset: { field: 'surface-thickness' },
-        disabled: edit.editable !== true || edit.locked === true,
-        ref: (element) => controller.bindInput(element),
-      }),
-      h('span', { class: 'bio-properties-unit' }, 'mm'),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-surface-thickness-apply',
-          dataset: { action: 'save-surface-thickness' },
-          onClick: () => controller.submit(),
-        },
-        t('workbench.properties.thickness.save'),
-      ),
-    ),
-    h('p', {
-      style: THICKNESS_STATUS_STYLE,
-      dataset: { role: 'surface-thickness-status' },
-      ref: (element) => controller.bindStatus(element),
-    }),
-    edit.reason === undefined
-      ? null
-      : h(
-          'p',
-          {
-            class: 'bio-surface-thickness-notice',
-            style: THICKNESS_NOTICE_STYLE,
-            dataset: { role: 'surface-thickness-notice' },
-          },
-          edit.reason,
-        ),
-  )
-}
-
 /**
  * `POST /api/struct/members { action:'update', id, member:{ surface:{ behavior } } }`。
  *
@@ -2425,326 +1830,7 @@ export async function submitMemberSurfaceBehavior(view, memberId, behavior) {
   return { ok: true, payload }
 }
 
-/**
- * 面行为区块的控制器：下拉 + 应用按钮 + 行内状态。
- *
- * 与细分段数同一结构（渲染时新建、不跨渲染持有 DOM 引用）：
- *  - 提交前检查模型锁与本地取值，不发请求；
- *  - 服务端 `edit()` 走既有命令栈（撤销 / 重做 / 文档事件 / 与求解互斥）；
- *  - 服务端写入后可能带回文档校验 error（`member-surface-*`）：响应 `ok:true`
- *    但 issues 里有对应 error 时按失败显示，不能让用户以为已经生效。
- */
-function createSurfaceBehaviorController(edit, view) {
-  let selectElement = null
-  let statusElement = null
-  let submitting = false
-
-  function setStatus(text, tone = 'info') {
-    applyStatus(statusElement, text, tone)
-  }
-
-  async function submit() {
-    if (submitting) return
-    if (!canEditModel(view, 'property-apply')) {
-      setStatus(blockedNotice('property-apply'), 'error')
-      return
-    }
-    const chosen = selectElement === null ? edit.value : selectElement.value
-    if (!SURFACE_BEHAVIOR_OPTIONS.includes(chosen)) {
-      setStatus(t('workbench.properties.surfaceBehavior.invalid'), 'error')
-      return
-    }
-    if (chosen === edit.value) {
-      setStatus(t('workbench.properties.surfaceBehavior.unchanged'), 'info')
-      return
-    }
-    submitting = true
-    try {
-      const result = await submitMemberSurfaceBehavior(view, edit.memberId, chosen)
-      if (!result.ok) {
-        setStatus(result.error.message, 'error')
-        return
-      }
-      const issues = Array.isArray(result.payload?.issues) ? result.payload.issues : []
-      const blocking = issues.find(
-        (candidate) =>
-          typeof candidate?.code === 'string' &&
-          candidate.code.startsWith('member-surface') &&
-          candidate?.severity === 'error',
-      )
-      if (blocking !== undefined) {
-        setStatus(String(blocking.message ?? ''), 'error')
-        view?.refresh?.()
-        return
-      }
-      setStatus(
-        t('workbench.properties.surfaceBehavior.saved', {
-          behavior: labelFor(SURFACE_BEHAVIOR_LABELS, chosen),
-        }),
-        'info',
-      )
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  return {
-    edit,
-    submit,
-    bindSelect(element) {
-      selectElement = element
-      element.value = edit.value
-      element.disabled = edit.locked === true
-      element.addEventListener('change', () => {
-        setStatus('', 'info')
-      })
-    },
-    bindStatus(element) {
-      statusElement = element
-    },
-  }
-}
-
-const SURFACE_BEHAVIOR_ROW_STYLE = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0'
-const SURFACE_BEHAVIOR_STATUS_STYLE =
-  'margin:4px 0 0;color:var(--bio-muted);font-size:11px;line-height:1.5;white-space:pre-wrap'
-const SURFACE_BEHAVIOR_NOTICE_STYLE =
-  'margin:4px 0 0;color:var(--bio-warn);font-size:11px;line-height:1.5;white-space:pre-wrap;' +
-  'word-break:break-word'
-
-/** 面行为区块：下拉 + 应用 + 行内状态 + "能不能算"的真实说明。 */
-export function renderSurfaceBehaviorEditor(edit, view) {
-  if (edit === undefined || edit === null) return null
-  const controller = createSurfaceBehaviorController(edit, view)
-  const options = (Array.isArray(edit.options) ? edit.options : SURFACE_BEHAVIOR_OPTIONS).map(
-    (behavior) => h('option', { value: behavior }, labelFor(SURFACE_BEHAVIOR_LABELS, behavior)),
-  )
-  // 下拉的当前值在 `ref` 里写：vdom 没有通用 value 属性（见 vdom.js 注释）。
-  const select = h(
-    'select',
-    {
-      class: 'bio-surface-behavior-select',
-      dataset: { field: 'member-surface-behavior' },
-      disabled: edit.locked === true,
-      ref: (element) => {
-        controller.bindSelect(element)
-      },
-    },
-    ...options,
-  )
-  const apply = h(
-    'button',
-    {
-      type: 'button',
-      class: 'bio-surface-behavior-apply',
-      dataset: { action: 'save-member-surface-behavior' },
-      onClick: () => controller.submit(),
-    },
-    t('workbench.properties.surfaceBehavior.save'),
-  )
-
-  // "能不能算"只引用真实来源：派生失败时显示**服务端原文**（倾斜面 / 非法
-  // 荷载 / 温度等），没有原文时只说明该行为的派生契约，不编造提示。
-  const notices = surfaceBehaviorNotices(edit)
-
-  return h(
-    'section',
-    { class: 'bio-properties-surface-behavior', dataset: { role: 'surface-behavior' } },
-    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.surfaceBehavior.title')),
-    h('p', { style: NOTE_STYLE }, t('workbench.properties.surfaceBehavior.hint')),
-    h('div', { style: SURFACE_BEHAVIOR_ROW_STYLE }, select, apply),
-    h('p', {
-      style: SURFACE_BEHAVIOR_STATUS_STYLE,
-      dataset: { role: 'surface-behavior-status' },
-      ref: (element) => controller.bindStatus(element),
-    }),
-    ...notices.map((notice) =>
-      h(
-        'p',
-        {
-          class: 'bio-surface-behavior-notice',
-          style: SURFACE_BEHAVIOR_NOTICE_STYLE,
-          dataset: { role: notice.role },
-        },
-        notice.text,
-      ),
-    ),
-  )
-}
-
-/**
- * 细分段数区块的控制器：输入框 + 应用按钮 + 行内状态。
- *
- * 与 β / 偏心的控制器同一结构（渲染时新建、不跨渲染持有 DOM 引用）：
- *  - 提交前检查模型锁与本地非法值（空 / 小数 / 越界），不发请求；
- *  - 服务端 `edit()` 走既有命令栈，撤销 / 文档事件 / 与求解互斥全部复用；
- *  - 服务端写入后可能带回文档校验 error（例如双向板虚面导荷冲突）：
- *    响应 `ok:true` 但 `issues` 里有 `member-segments-*` error 时按失败显示，
- *    不能让用户以为已经生效。
- */
-function createSegmentsController(edit, view) {
-  let inputElement = null
-  let statusElement = null
-  let submitting = false
-
-  function setStatus(text, tone = 'info') {
-    applyStatus(statusElement, text, tone)
-  }
-
-  function markInvalid(invalid) {
-    markControlInvalid(inputElement, invalid)
-  }
-
-  async function submit() {
-    if (submitting) return
-    // 锁定期间按钮仍可点：点下去说明原因，而不是让用户以为功能缺失。
-    if (!canEditModel(view, 'property-apply')) {
-      setStatus(blockedNotice('property-apply'), 'error')
-      return
-    }
-    if (edit.taper) {
-      setStatus(t('workbench.properties.segments.taper'), 'error')
-      return
-    }
-    const parsed = parseSegmentsInput(inputElement === null ? '' : inputElement.value)
-    if (parsed === undefined) {
-      markInvalid(true)
-      setStatus(t('workbench.properties.segments.invalid'), 'error')
-      return
-    }
-    markInvalid(false)
-    if (parsed === edit.value) {
-      // 1 与省略等价：文档里没有这个键时，输入 1 也算"没有改动"。
-      setStatus(t('workbench.properties.segments.unchanged'), 'info')
-      return
-    }
-    submitting = true
-    try {
-      const result = await submitMemberSegments(view, edit.memberId, parsed)
-      if (!result.ok) {
-        setStatus(result.error.message, 'error')
-        return
-      }
-      // 服务端可能已经写入但文档校验报告冲突（例如双向板虚面切分）。
-      // 取第一条与细分相关的 error 原文，按失败显示。
-      const issues = Array.isArray(result.payload?.issues) ? result.payload.issues : []
-      const blocking = issues.find(
-        (candidate) =>
-          typeof candidate?.code === 'string' &&
-          candidate.code.startsWith('member-segments') &&
-          candidate?.severity === 'error',
-      )
-      if (blocking !== undefined) {
-        setStatus(String(blocking.message ?? ''), 'error')
-        view?.refresh?.()
-        return
-      }
-      setStatus(t('workbench.properties.segments.saved'), 'info')
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  return {
-    edit,
-    submit,
-    bindInput(element) {
-      inputElement = element
-      element.value = String(edit.value)
-      element.type = 'text'
-      element.setAttribute('inputmode', 'numeric')
-      element.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter') {
-          event.preventDefault?.()
-          submit()
-        }
-      })
-      element.addEventListener('input', () => {
-        markInvalid(false)
-      })
-    },
-    bindStatus(element) {
-      statusElement = element
-    },
-  }
-}
-
-/** 细分段数输入：窄、等宽数字，与面板其它数值列同一视觉密度。 */
-const SEGMENTS_INPUT_STYLE =
-  'width:4.5ch;height:19px;margin:0 2px;padding:0 3px;border:1px solid var(--bio-line);border-radius:3px;' +
-  'background:var(--bio-control-bg);color:var(--bio-text);font:11.5px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:right'
-const SEGMENTS_ROW_STYLE = 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:4px 0 0'
-
-/** 构件级细分段数区块（只对 frame 出现；见 `buildMemberSegmentsEdit`）。 */
-export function renderSegmentsEditor(edit, view) {
-  if (edit === undefined || edit === null) return null
-  const controller = createSegmentsController(edit, view)
-  return h(
-    'section',
-    { class: 'bio-properties-segments', dataset: { role: 'segments' } },
-    h('h4', { style: SUBHEADING_STYLE }, t('workbench.properties.segments')),
-    h(
-      'div',
-      { class: 'bio-segments-row', style: SEGMENTS_ROW_STYLE },
-      h(
-        'span',
-        { class: 'bio-segments-current', style: ORIENTATION_CURRENT_STYLE },
-        t('workbench.properties.segments.unit', { count: String(edit.value) }),
-      ),
-      h('span', { style: 'color:var(--bio-muted);font-size:11px' }, '→'),
-      h('input', {
-        class: 'bio-segments-input',
-        style: SEGMENTS_INPUT_STYLE,
-        title: t('workbench.properties.segments.hint'),
-        dataset: { field: 'member-segments' },
-        ref: (element) => controller.bindInput(element),
-      }),
-      h('span', { style: 'color:var(--bio-text-dim);font-size:11.5px' }, t('workbench.properties.segments')),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-segments-save',
-          style: ORIENTATION_SAVE_STYLE,
-          dataset: { action: 'save-member-segments' },
-          onClick: () => {
-            void controller.submit()
-          },
-        },
-        t('workbench.properties.orientation.save'),
-      ),
-      h('span', {
-        class: 'bio-segments-status',
-        style: 'margin-left:4px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
-        dataset: { role: 'segments-status' },
-        ref: (element) => controller.bindStatus(element),
-      }),
-    ),
-    h('p', { style: ORIENTATION_HINT_STYLE }, t('workbench.properties.segments.hint')),
-    edit.taper
-      ? h(
-          'p',
-          { class: 'bio-segments-warning', dataset: { role: 'segments-taper' }, style: ORIENTATION_WARNING_STYLE },
-          t('workbench.properties.segments.taper'),
-        )
-      : null,
-  )
-}
-
-/**
- * 纯函数：视图状态 → 属性表数据。
- *
- * @returns {{ empty: boolean, message: string, title: string, rows: readonly
- *   { label: string, value: string }[] }}
- */
-/**
- * 属性面板「选择颜色…」：打开编组颜色对话框。
- *
- * 两条前置检查与编组命令同一口径：锁定时给出解锁路径（不打开一个存不进去的
- * 窗口），宿主没桥接 `saveGroup` 时说明缺什么端点。
- */
+/** 属性面板「选择颜色…」：打开编组颜色对话框（写文档走服务端编组命令）。 */
 function requestGroupColor(view, group) {
   if (!canEditModel(view, 'dialog-save')) {
     notifyBlocked(view, 'dialog-save')
@@ -2983,7 +2069,6 @@ export function buildProperties(view) {
                 typeof member.beta === 'number' && Number.isFinite(member.beta) ? member.beta : 0,
               )
             : '—',
-        edit: 'beta',
       })
       rows.push({
         label: t('workbench.offset'),
@@ -2991,7 +2076,6 @@ export function buildProperties(view) {
           orientation.unavailable === undefined && orientation.local !== undefined
             ? formatLocalOffsets(orientation.local)
             : '—',
-        edit: 'offsets',
       })
     }
     // 面的刚度行为：只对面显示，缺省 shell 也显式给出，便于用户区分
@@ -3016,6 +2100,11 @@ export function buildProperties(view) {
         ),
       )
     }
+    // 端部释放只读回显：属性面板不再有复选框，值仍必须看得到（用户改之前
+    // 先要确认现在是什么）。编辑在「指定 → 框架 → 端部释放…」。
+    if (isFrameMemberKind(member.kind)) {
+      rows.push(row(t('workbench.properties.releases'), formatMemberReleases(member)))
+    }
 
     // 紧凑形态的高频项：类型必须第一眼可见（术语 P2 的验收点）；细分段数 /
     // 面行为各有独立编辑区块，不再重复占一行。
@@ -3036,16 +2125,13 @@ export function buildProperties(view) {
       .filter((item) => item !== undefined)
     const moreRows = rows.filter((item) => !highLabels.includes(item.label))
 
-    // 端部释放：只对 frame 类构件出现（板 / 墙 / 基础没有这个入口）。
-    // 锁定态仍显示区块，但复选框禁用并给出可操作原因——藏起来会让用户
-    // 以为功能缺失（与模型锁"不删按钮"的既有语义一致）。
-    const releasesEdit = isFrameMemberKind(member.kind)
-      ? buildMemberReleasesEdit(view, [member])
-      : undefined
-
-    const surfaceBehaviorEdit = buildSurfaceBehaviorEdit(view, member)
     // 三角面的几何只读块（P6.2）：显示角点坐标 + 说明"几何编辑归 P6.3"。
     // 四角面保持原有行为（没有额外的只读块）。
+    const surfaceBehaviorEdit = buildSurfaceBehaviorEdit(view, member)
+    const surfaceNotes =
+      surfaceBehaviorEdit === undefined
+        ? undefined
+        : surfaceBehaviorNotices(surfaceBehaviorEdit).map((notice) => notice.text)
     const surfaceGeometry = buildSurfaceGeometryInfo(member)
     // 体块的能力边界与连接假定：UI 必须写清"实体无转动自由度、共结点是铰接"，
     // 不能让用户按刚接假定读结果。诊断来自同一份 documentIssues（服务端原文
@@ -3082,11 +2168,12 @@ export function buildProperties(view) {
       rows,
       highRows,
       moreRows,
-      ...(orientation === undefined ? {} : { orientationEdit: orientation }),
-      ...(segmentsEdit === undefined ? {} : { segmentsEdit }),
-      ...(releasesEdit === undefined ? {} : { releasesEdit }),
+      guidance: true,
+      // 只读数据也带上：对话框 / 测试要按同一口径读"当前值 / 选项 / 服务端原文"，
+      // 但它们不参与渲染、也没有任何提交路径。
       ...(surfaceBehaviorEdit === undefined ? {} : { surfaceBehaviorEdit }),
       ...(surfaceThicknessEdit === undefined ? {} : { surfaceThicknessEdit }),
+      ...(surfaceNotes === undefined ? {} : { surfaceNotes }),
       ...(surfaceGeometry === undefined || surfaceGeometry.triangle !== true
         ? {}
         : { surfaceGeometry }),
@@ -3190,15 +2277,23 @@ export function buildProperties(view) {
     if (support.settlement !== undefined) {
       rows.push(row(t('workbench.properties.support.settlement'), formatSixDof(support.settlement)))
     }
+    // 局部坐标轴只读回显：跟随全局时写明，自定义时逐行给出三行局部基。
+    // 编辑在「指定 → 节点 → 节点局部轴…」（写文档仍在同一端点）。
+    const axes = buildSupportAxes(support)
+    rows.push(
+      row(
+        t('workbench.properties.axes'),
+        axes.currentRows.length === 0
+          ? t('workbench.properties.axes.none')
+          : `${axes.currentLabel}  ${axes.currentRows.join(' / ')}`,
+      ),
+    )
     return {
       empty: false,
       message: '',
       title: t('workbench.properties.support-title', { id: String(support.id) }),
       rows,
-      // 六自由度复选框：勾选 = 固定该自由度；手动组合切换到 custom。
-      dofsEdit: buildSupportDofsEdit(support),
-      // 局部坐标轴编辑器：只读状态 + 方向/α 两种输入 + 应用/清除。
-      axesEdit: buildSupportAxes(support),
+      guidance: true,
     }
   }
 
@@ -3290,8 +2385,7 @@ export function buildProperties(view) {
       // `derive.ts` 必须只有一份实现。`undefined` = 快照读不到：不展示，
       // 也不假装"没有悬空端点"。
       warnings: linkWarnings(view?.warnings, link.id),
-      // 面板按钮只负责派发"打开刚度对话框"；写文档仍在视口插件（见 link-model.js）。
-      editLink: link,
+      guidance: true,
     }
   }
 
@@ -3502,555 +2596,6 @@ const ORIENTATION_WARNING_STYLE =
 const ORIENTATION_NOTE_STYLE =
   'margin:4px 0 0;color:var(--bio-text-dim);font-size:11px;line-height:1.5'
 
-/** 局部轴编辑器的样式（与 β/偏心行同一视觉密度：窄输入、等宽数字）。 */
-const SUPPORT_AXES_INPUT_STYLE =
-  'width:8ch;margin:0 2px 0 0;padding:1px 3px;border:1px solid var(--bio-line-hover);border-radius:3px;' +
-  'background:var(--bio-field);color:var(--bio-text);font:11px ui-monospace,monospace;'
-const SUPPORT_AXES_ROW_STYLE = 'display:flex;align-items:center;gap:2px;flex-wrap:wrap;margin:2px 0;'
-const SUPPORT_AXES_PREVIEW_STYLE =
-  'margin:4px 0 0;padding:4px 6px;border-radius:3px;background:var(--bio-surface);' +
-  'color:var(--bio-text-dim);font:11px ui-monospace,monospace;line-height:1.6;'
-const SUPPORT_AXES_BUTTON_STYLE =
-  'padding:2px 8px;border:1px solid var(--bio-accent-border);border-radius:3px;background:var(--bio-row);' +
-  'color:var(--bio-text);font-size:11px;cursor:pointer;'
-const SUPPORT_AXES_SECONDARY_STYLE =
-  SUPPORT_AXES_BUTTON_STYLE + 'margin-left:6px;background:var(--bio-field);color:var(--bio-text-dim);'
-
-/**
- * 支座局部轴编辑器的控制器（每次渲染一个）。
- *
- * 两种输入共享一个草稿：改方向 → 同步 α；改 α → 同步方向。**应用/清除都在
- * 点击时再判一次模型锁**（锁定期间零 fetch），失败不重绘、保留用户输入。
- */
-function createSupportAxesController(axesEdit, view) {
-  const refs = { direction: [null, null, null], alpha: null, preview: [null, null, null], status: null }
-  /** 草稿：默认就是文档里的轴；没有轴时 = 全局基（输入框初值）。 */
-  let draft = isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES
-  let draftValid = true
-  let submitting = false
-
-  function setStatus(text, tone = 'info') {
-    if (refs.status === null) return
-    if (typeof refs.status.setStatus === 'function') {
-      refs.status.setStatus(text, tone)
-      return
-    }
-    refs.status.textContent = text
-    refs.status.dataset.tone = tone
-  }
-
-  function markInvalid(element, invalid) {
-    markControlInvalid(element, invalid)
-  }
-
-  function clearInvalid() {
-    for (const element of refs.direction) markInvalid(element, false)
-    markInvalid(refs.alpha, false)
-  }
-
-  /** 只读预览：三行**按当前草稿**生成（与服务端校验器同一容差）。 */
-  function updatePreview() {
-    const rows = formatSupportAxesRows(draft)
-    for (const [index, element] of refs.preview.entries()) {
-      if (element === null) continue
-      element.textContent = rows === undefined ? '—' : rows[index]
-    }
-  }
-
-  function syncAlpha() {
-    if (refs.alpha === null) return
-    refs.alpha.value = supportAxesAlphaText(draft)
-  }
-
-  function syncDirection() {
-    const texts = supportAxesDirectionTexts(draft)
-    for (const [index, element] of refs.direction.entries()) {
-      if (element === null) continue
-      element.value = texts[index]
-    }
-  }
-
-  /** 读三个方向输入；空 / 非数字 / 零向量都给出具体原因。 */
-  function readDirectionDraft() {
-    const values = []
-    for (const [index, name] of AXIS_NAMES.entries()) {
-      const element = refs.direction[index]
-      const value = parseDisplayNumber(element === null ? '' : element.value)
-      if (value === undefined) {
-        return {
-          ok: false,
-          invalidIndex: index,
-          message: t('workbench.properties.axes.invalid-direction', { axis: name }),
-        }
-      }
-      values.push(value)
-    }
-    const axes = supportAxesFromDirection(values)
-    if (axes === undefined) {
-      return { ok: false, invalidIndex: -1, message: t('workbench.properties.axes.zero-direction') }
-    }
-    return { ok: true, axes }
-  }
-
-  function onDirectionInput() {
-    clearInvalid()
-    const parsed = readDirectionDraft()
-    if (!parsed.ok) {
-      draftValid = false
-      if (parsed.invalidIndex >= 0) markInvalid(refs.direction[parsed.invalidIndex], true)
-      setStatus(parsed.message, 'error')
-      return
-    }
-    draft = parsed.axes
-    draftValid = true
-    setStatus('')
-    syncAlpha()
-    updatePreview()
-  }
-
-  function onAlphaInput() {
-    clearInvalid()
-    const value = parseDisplayNumber(refs.alpha === null ? '' : refs.alpha.value)
-    if (value === undefined) {
-      draftValid = false
-      markInvalid(refs.alpha, true)
-      setStatus(t('workbench.properties.axes.invalid-alpha'), 'error')
-      return
-    }
-    const axes = supportAxesFromAlpha(value)
-    if (axes === undefined) {
-      draftValid = false
-      markInvalid(refs.alpha, true)
-      setStatus(t('workbench.properties.axes.invalid-alpha'), 'error')
-      return
-    }
-    draft = axes
-    draftValid = true
-    setStatus('')
-    syncDirection()
-    updatePreview()
-  }
-
-  /** 模型锁守卫：锁定期间给可读原因，返回 false（不重绘、不发请求）。 */
-  function guard() {
-    if (canEditModel(view, 'property-apply')) return true
-    const message = blockedNotice('property-apply')
-    setStatus(message, 'error')
-    try {
-      view?.api?.notify?.(message, 'info')
-    } catch {
-      // 通知条不可用：行内状态已写清原因。
-    }
-    return false
-  }
-
-  function bindInput(element, onInput) {
-    element.type = 'text'
-    element.setAttribute('inputmode', 'decimal')
-    element.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault?.()
-        void apply()
-      }
-    })
-    element.addEventListener('input', onInput)
-  }
-
-  async function apply() {
-    if (submitting) return
-    if (!guard()) return
-    if (!draftValid) {
-      setStatus(t('workbench.properties.axes.invalid-draft'), 'error')
-      return
-    }
-    // 与文档当前值（没有轴时按全局基）相同就不写：空写会压一个没有内容的
-    // 撤销步，也会让 inputHash / 结果无谓失效。
-    const base = isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES
-    if (supportAxesClose(draft, base)) {
-      setStatus(t('workbench.properties.axes.unchanged'), 'info')
-      return
-    }
-    submitting = true
-    try {
-      const result = await submitSupportAxes(view, axesEdit.supportId, { axes: draft })
-      if (!result.ok) {
-        setStatus(result.error.message, 'error')
-        return
-      }
-      setStatus(t('workbench.properties.axes.saved'), 'info')
-      // 视口的三轴箭头来自 /api/state；通知它重拉几何（不自动重算）。
-      broadcastGeometryChanged()
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  async function clear() {
-    if (submitting) return
-    if (!guard()) return
-    if (!axesEdit.hasAxes) {
-      setStatus(t('workbench.properties.axes.clear-noop'), 'info')
-      return
-    }
-    submitting = true
-    try {
-      // patch: { axes: null } —— 服务端按 patch 语义清除该可选字段，
-      // preset / fixed / springs / settlement 原样保留。
-      const result = await submitSupportAxes(view, axesEdit.supportId, { axes: null })
-      if (!result.ok) {
-        setStatus(result.error.message, 'error')
-        return
-      }
-      setStatus(t('workbench.properties.axes.cleared'), 'info')
-      broadcastGeometryChanged()
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  return {
-    apply,
-    clear,
-    bindDirection(index, element) {
-      refs.direction[index] = element
-      // 初值 = 文档当前轴（无轴时全局基），用户能直接看到"现在是什么"。
-      element.value = axesEdit.directionTexts[index]
-      bindInput(element, onDirectionInput)
-    },
-    bindAlpha(element) {
-      refs.alpha = element
-      element.value = axesEdit.alphaText
-      bindInput(element, onAlphaInput)
-    },
-    bindPreview(index, element) {
-      refs.preview[index] = element
-    },
-    bindStatus(element) {
-      refs.status = element
-    },
-  }
-}
-
-/** 支座选中时的「六自由度」区：六个可编辑复选框 + 应用按钮。 */
-function createSupportDofsController(dofsEdit, view) {
-  const refs = { inputs: [], status: null }
-  let submitting = false
-
-  function setStatus(text, tone = 'info') {
-    if (refs.status === null) return
-    if (typeof refs.status.setStatus === 'function') {
-      refs.status.setStatus(text, tone)
-      return
-    }
-    refs.status.textContent = text
-    refs.status.dataset.tone = tone
-  }
-
-  function readMask() {
-    let mask = 0
-    for (const [index, input] of refs.inputs.entries()) {
-      if (input?.checked === true) mask |= 1 << index
-    }
-    return mask
-  }
-
-  function guard() {
-    if (canEditModel(view, 'property-apply')) return true
-    const message = blockedNotice('property-apply')
-    setStatus(message, 'error')
-    try {
-      view?.api?.notify?.(message, 'info')
-    } catch {
-      // 通知条不可用：行内状态已写清原因。
-    }
-    return false
-  }
-
-  async function apply() {
-    if (submitting) return
-    if (!guard()) return
-    const mask = readMask()
-    if (mask === dofsEdit.mask) {
-      setStatus(t('workbench.properties.support.dofs-unchanged'), 'info')
-      return
-    }
-    // 空组合：没有固定位也没有弹簧 = 空支座；在发请求前给可读原因
-    //（服务端 support-custom-empty 也会拒绝，这里省一次往返）。
-    if (mask === 0 && dofsEdit.springDofs.length === 0) {
-      setStatus(t('workbench.properties.support.dofs-empty'), 'error')
-      return
-    }
-    // 勾回当前预设的默认组合时保留预设；否则显式切到 custom（文档层唯一例外：
-    // custom 的掩码就是意图，不需要与任何默认映射一致）。
-    const patch =
-      dofsEdit.presetDefault !== undefined && mask === dofsEdit.presetDefault
-        ? { fixed: mask }
-        : { preset: 'custom', fixed: mask }
-    submitting = true
-    try {
-      const result = await submitSupportPatch(view, dofsEdit.supportId, patch)
-      if (!result.ok) {
-        setStatus(result.error.message, 'error')
-        return
-      }
-      setStatus(t('workbench.properties.support.dofs-saved'), 'info')
-      // 3D 逐自由度符号来自 /api/state；通知视口重拉几何（不自动重算）。
-      broadcastGeometryChanged()
-      view?.refresh?.()
-    } finally {
-      submitting = false
-    }
-  }
-
-  return {
-    apply,
-    bindInput(index, element) {
-      refs.inputs[index] = element
-    },
-    bindStatus(element) {
-      refs.status = element
-    },
-  }
-}
-
-function renderSupportDofsEditor(dofsEdit, view) {
-  const controller = createSupportDofsController(dofsEdit, view)
-  const checks = dofsEdit.names.map((name, index) =>
-    h(
-      'label',
-      {
-        class: 'bio-support-dof-cell',
-        style:
-          'display:inline-flex;align-items:center;gap:3px;margin:0 8px 0 0;' +
-          'color:var(--bio-text);font-size:11px;line-height:1.5',
-      },
-      h('input', {
-        type: 'checkbox',
-        class: 'bio-support-dof-checkbox',
-        checked: ((dofsEdit.mask >> index) & 1) === 1,
-        dataset: { role: 'support-dof', dof: name },
-        ref: (element) => controller.bindInput(index, element),
-      }),
-      name,
-    ),
-  )
-  return h(
-    'section',
-    {
-      class: 'bio-support-dofs',
-      dataset: { role: 'support-dofs' },
-      style: 'margin-top:6px;padding-top:6px;border-top:1px solid var(--bio-line)',
-    },
-    h(
-      'p',
-      { style: 'margin:0 0 2px;color:var(--bio-text);font-size:12px;font-weight:600' },
-      dofsEdit.title,
-    ),
-    h('div', { style: 'display:flex;flex-wrap:wrap;align-items:center' }, ...checks),
-    h(
-      'p',
-      { style: 'margin:2px 0 0;color:var(--bio-text-dim);font-size:10.5px;line-height:1.4' },
-      dofsEdit.hint,
-    ),
-    dofsEdit.springSummary === ''
-      ? null
-      : h(
-          'p',
-          {
-            style: 'margin:2px 0 0;color:var(--bio-text);font-size:10.5px;line-height:1.4',
-            dataset: { role: 'support-spring-dofs' },
-          },
-          dofsEdit.springSummary,
-        ),
-    h(
-      'div',
-      { style: 'display:flex;align-items:center;margin-top:5px' },
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-support-dofs-apply',
-          style: SUPPORT_AXES_BUTTON_STYLE,
-          dataset: { action: 'apply-support-dofs' },
-          onClick: () => {
-            void controller.apply()
-          },
-        },
-        t('workbench.properties.support.dofs-apply'),
-      ),
-      h('span', {
-        class: 'bio-support-dofs-status',
-        style: 'margin-left:8px;font-size:11px;color:var(--bio-text-dim);white-space:pre-wrap',
-        dataset: { role: 'support-dofs-status' },
-        ref: (element) => controller.bindStatus(element),
-      }),
-    ),
-  )
-}
-
-/** 支座选中时的「局部坐标轴」区：当前状态 + 方向/α 输入 + 生成的三行 + 按钮。 */
-function renderSupportAxesEditor(axesEdit, view) {
-  const controller = createSupportAxesController(axesEdit, view)
-  const initialRows = formatSupportAxesRows(
-    isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES,
-  )
-  const directionRow = h(
-    'div',
-    { class: 'bio-support-axes-direction', style: SUPPORT_AXES_ROW_STYLE },
-    h(
-      'span',
-      { style: 'color:var(--bio-muted);font-size:10.5px;margin-right:4px' },
-      t('workbench.properties.axes.direction-label'),
-    ),
-    ...AXIS_NAMES.flatMap((name, index) => [
-      h('span', { class: 'bio-support-axes-axis', style: 'color:var(--bio-muted);font-size:11px;margin-right:2px' }, name),
-      h('input', {
-        class: 'bio-support-axes-input',
-        style: SUPPORT_AXES_INPUT_STYLE,
-        title: t('workbench.properties.axes.direction-hint'),
-        dataset: { field: `support-axes-${name}` },
-        ref: (element) => controller.bindDirection(index, element),
-      }),
-    ]),
-  )
-  const alphaRow = h(
-    'div',
-    { class: 'bio-support-axes-alpha', style: SUPPORT_AXES_ROW_STYLE },
-    h('span', { style: 'color:var(--bio-muted);font-size:11px;margin-right:2px' }, 'α'),
-    h('input', {
-      class: 'bio-support-axes-input',
-      style: SUPPORT_AXES_INPUT_STYLE,
-      title: t('workbench.properties.axes.alpha-hint'),
-      dataset: { field: 'support-axes-alpha' },
-      ref: (element) => controller.bindAlpha(element),
-    }),
-    h('span', { style: 'color:var(--bio-muted);font-size:11px' }, '°'),
-  )
-  const previewRows = AXIS_NAMES.map((name, index) =>
-    h(
-      'div',
-      {
-        dataset: { role: `axes-preview-${name}` },
-        class: 'bio-support-axes-preview-row',
-        ref: (element) => controller.bindPreview(index, element),
-      },
-      initialRows === undefined ? '—' : initialRows[index],
-    ),
-  )
-
-  return h(
-    'section',
-    {
-      class: 'bio-support-axes',
-      dataset: { role: 'support-axes' },
-      style: 'margin-top:6px;padding-top:6px;border-top:1px solid var(--bio-line)',
-    },
-    h(
-      'p',
-      { style: 'margin:0 0 2px;color:var(--bio-text);font-size:12px;font-weight:600' },
-      t('workbench.properties.axes.title'),
-    ),
-    // 属性面板分区体的 max-height 是 240px（生物外壳的堆叠布局），所以这里
-    // 刻意用紧凑行距：当前状态三行 + 输入 + 草稿三行 + 提示 + 按钮要**一屏**
-    // 放得下，否则用户滚动才看得到「应用 / 清除」。
-    h(
-      'div',
-      {
-        class: 'bio-support-axes-current',
-        dataset: { role: 'support-axes-current' },
-        style: 'color:var(--bio-text-dim);font-size:10.5px;line-height:1.3',
-      },
-      // 标签与第一行同一行排（面板分区体只有 240px 高，省一行就能让按钮进视野）。
-      h(
-        'div',
-        null,
-        h('span', { dataset: { role: 'axes-current-label' } }, axesEdit.currentLabel),
-        axesEdit.currentRows.length === 0 ? '' : `  ${axesEdit.currentRows[0]}`,
-      ),
-      ...axesEdit.currentRows.slice(1).map((line) =>
-        h(
-          'div',
-          {
-            class: 'bio-support-axes-current-row',
-            style: 'color:var(--bio-text-dim);font:10.5px ui-monospace,monospace;line-height:1.3',
-          },
-          line,
-        ),
-      ),
-      axesEdit.invalid
-        ? h(
-            'div',
-            { style: 'color:var(--bio-warn)', dataset: { role: 'axes-current-invalid' } },
-            t('workbench.properties.axes.invalid-stored'),
-          )
-        : null,
-    ),
-    directionRow,
-    alphaRow,
-    h(
-      'div',
-      {
-        style: 'margin:4px 0 1px;color:var(--bio-muted);font-size:10.5px;line-height:1.3',
-      },
-      t('workbench.properties.axes.generated-hint'),
-    ),
-    h(
-      'div',
-      {
-        class: 'bio-support-axes-preview',
-        style: SUPPORT_AXES_PREVIEW_STYLE + 'padding:3px 5px;font-size:10.5px;line-height:1.3',
-        dataset: { role: 'axes-preview' },
-      },
-      ...previewRows,
-    ),
-    h(
-      'p',
-      {
-        style: 'margin:3px 0 0;color:var(--bio-warn);font-size:10.5px;line-height:1.3',
-        dataset: { role: 'axes-linear-only' },
-      },
-      axesEdit.linearOnlyNote,
-    ),
-    h(
-      'div',
-      { class: 'bio-support-axes-actions', style: 'display:flex;align-items:center;margin-top:6px' },
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-support-axes-apply',
-          style: SUPPORT_AXES_BUTTON_STYLE,
-          dataset: { action: 'apply-support-axes' },
-          onClick: () => {
-            void controller.apply()
-          },
-        },
-        t('workbench.properties.axes.apply'),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          class: 'bio-support-axes-clear',
-          style: SUPPORT_AXES_SECONDARY_STYLE,
-          dataset: { action: 'clear-support-axes' },
-          onClick: () => {
-            void controller.clear()
-          },
-        },
-        t('workbench.properties.axes.clear'),
-      ),
-      h('span', {
-        class: 'bio-support-axes-status',
-        style: 'margin-left:8px;font-size:11px;color:var(--bio-muted);white-space:pre-wrap',
-        dataset: { role: 'axes-status' },
-        ref: (element) => controller.bindStatus(element),
-      }),
-    ),
-  )
-}
 
 /* ───────────────────── P2：bio-ui 原语渲染 ─────────────────────
  *
@@ -4336,54 +2881,6 @@ function spanLike(doc, tag, className, text) {
   return element
 }
 
-/** 读属性的状态适配器：控制器看到 `setStatus` 就不再写内联色。 */
-function createStatusAdapter(doc, role) {
-  const element = spanLike(doc, 'p', 'bio-properties-status')
-  element.hidden = true
-  if (role !== undefined) element.dataset.role = role
-  return {
-    element,
-    setStatus(text, tone = 'info') {
-      element.textContent = text
-      element.dataset.tone = tone
-      element.hidden = text === ''
-    },
-  }
-}
-
-/** 纯文本行（标题/提示/说明）；不使用内联样式。 */
-function textBlock(doc, tag, className, text, role) {
-  const element = spanLike(doc, tag, className, text)
-  if (role !== undefined) element.dataset.role = role
-  return element
-}
-
-/**
- * 数字输入：包在原语 TextInput 外面，把旧控制器需要的
- * `data-field` / `dataset.invalid` / `__bioSetInvalid` 挂到原生 `<input>` 上。
- *
- * 为什么还要 `dataset.invalid`：旧控制器与测试都以它为准；原语路径同时把
- * `invalid` 交给 TextInput（原语负责边框/焦点环），两条通道表达同一状态。
- */
-function createNumberInput(ui, doc, options) {
-  const input = ui.TextInput(
-    {
-      value: options.value,
-      className: options.wide === true ? 'bio-properties-input bio-properties-input-wide' : 'bio-properties-input',
-      ...(options.ariaLabel === undefined ? {} : { ariaLabel: options.ariaLabel }),
-    },
-    { doc },
-  )
-  const native = input.input
-  if (options.field !== undefined) native.dataset.field = options.field
-  if (options.title !== undefined) native.title = options.title
-  native.dataset.invalid = 'false'
-  native.__bioSetInvalid = (invalid) => {
-    input.update({ invalid })
-  }
-  return input
-}
-
 /** 原语按钮 + 保留旧测试/自动化依赖的 `data-action`。 */
 function createActionButton(ui, doc, options) {
   const button = ui.Button(
@@ -4446,334 +2943,6 @@ function buildCardBlock(ui, doc, className) {
 }
 
 /* ── β / 偏心（临时：控制器每次渲染新建，监听器闭包不能跨帧） ────── */
-
-function buildBetaRow(ui, doc, controller) {
-  const orientation = controller.orientation
-  const field = ui.Field(
-    {
-      label: 'β',
-      hint: t('workbench.properties.orientation.beta-hint'),
-    },
-    { doc },
-  )
-  const row = spanLike(doc, 'div', 'bio-properties-row')
-  const current = spanLike(
-    doc,
-    'span',
-    'bio-properties-current',
-    orientation.betaDisplay,
-  )
-  current.dataset.role = 'orientation-beta-current'
-  current.title = t('workbench.properties.orientation.current-value')
-  const arrow = spanLike(doc, 'span', 'bio-properties-arrow', '→')
-  const input = createNumberInput(ui, doc, {
-    field: 'orientation-beta',
-    title: t('workbench.properties.orientation.beta-hint'),
-    value: orientation.betaText,
-  })
-  controller.bindBeta(input.input)
-  row.append(current, arrow, input.element)
-  field.controlSlot.append(row)
-  if (orientation.unavailable !== undefined) {
-    field.controlSlot.append(
-      textBlock(doc, 'p', 'bio-properties-hint', orientation.unavailable),
-    )
-  }
-  return {
-    element: field.element,
-    destroy() {
-      input.destroy()
-      field.destroy()
-    },
-  }
-}
-
-function buildOffsetsRow(ui, doc, controller) {
-  const orientation = controller.orientation
-  const field = ui.Field(
-    {
-      label: t('workbench.offset'),
-      hint: t('workbench.properties.orientation.axes-hint'),
-    },
-    { doc },
-  )
-  const axisLabels = [
-    t('workbench.properties.orientation.axis-x'),
-    t('workbench.properties.orientation.axis-y'),
-    t('workbench.properties.orientation.axis-z'),
-  ]
-  const axisNames = ['x', 'y', 'z']
-
-  const inputs = []
-  const endRow = (end) => {
-    const row = spanLike(doc, 'div', 'bio-properties-row')
-    row.append(spanLike(doc, 'span', 'bio-properties-row-label', end))
-    for (const [index, axis] of axisNames.entries()) {
-      row.append(spanLike(doc, 'span', 'bio-properties-row-label', axis))
-      const input = createNumberInput(ui, doc, {
-        field: `orientation-${end}-${axis}`,
-        title: axisLabels[index],
-        value: '',
-      })
-      controller.bindOffset(end, index, input.input)
-      inputs.push(input)
-      row.append(input.element)
-    }
-    row.append(spanLike(doc, 'span', 'bio-properties-row-label', 'mm'))
-    return row
-  }
-  const previewRow = (end) => {
-    const row = spanLike(doc, 'div', 'bio-properties-preview')
-    row.dataset.role = `orientation-global-${end}`
-    row.textContent =
-      orientation.globalPreview === undefined ? '—' : orientation.globalPreview[end]
-    controller.bindPreview(end, row)
-    return row
-  }
-
-  field.controlSlot.append(endRow('i'), previewRow('i'), endRow('j'), previewRow('j'))
-
-  if (orientation.nonlinearWarning !== undefined) {
-    const warning = textBlock(
-      doc,
-      'p',
-      'bio-properties-warning-text',
-      orientation.nonlinearWarning,
-      'orientation-nonlinear',
-    )
-    field.controlSlot.append(warning)
-  }
-  if (orientation.staleNote !== undefined) {
-    field.controlSlot.append(
-      textBlock(doc, 'p', 'bio-properties-hint', orientation.staleNote, 'orientation-stale'),
-    )
-  }
-
-  const actions = spanLike(doc, 'div', 'bio-properties-actions')
-  const save = createActionButton(ui, doc, {
-    label: t('workbench.properties.orientation.save'),
-    action: 'save-member-orientation',
-    onClick: () => {
-      void controller.submit()
-    },
-  })
-  const status = createStatusAdapter(doc, 'orientation-status')
-  controller.bindStatus(status)
-  actions.append(save.element, status.element)
-  field.controlSlot.append(actions)
-
-  return {
-    element: field.element,
-    destroy() {
-      for (const input of inputs) input.destroy()
-      save.destroy()
-      field.destroy()
-    },
-  }
-}
-
-/* ── 支座六自由度（缓存：状态完全来自文档） ─────────────────── */
-
-function buildDofsBlock(ui, doc, dofsEdit, view) {
-  const checkboxRow = spanLike(doc, 'div', 'bio-properties-checkboxes')
-  const checkboxes = dofsEdit.names.map((name) =>
-    ui.Checkbox({ label: name, checked: false }, { doc }),
-  )
-  for (const [index, checkbox] of checkboxes.entries()) {
-    checkbox.input.dataset.role = 'support-dof'
-    checkbox.input.dataset.dof = dofsEdit.names[index]
-    checkboxRow.append(checkbox.element)
-  }
-
-  const spring = spanLike(doc, 'p', 'bio-properties-hint')
-  spring.dataset.role = 'support-spring-dofs'
-
-  const actions = spanLike(doc, 'div', 'bio-properties-actions')
-  const applyButton = createActionButton(ui, doc, {
-    label: t('workbench.properties.support.dofs-apply'),
-    action: 'apply-support-dofs',
-    onClick: () => {},
-  })
-  const status = createStatusAdapter(doc, 'support-dofs-status')
-  actions.append(applyButton.element, status.element)
-
-  const section = ui.Section({ title: '', description: '' }, { doc })
-  section.body.append(checkboxRow, spring, actions)
-
-  return {
-    element: section.element,
-    update(nextEdit, nextView) {
-      section.update({ title: nextEdit.title, description: nextEdit.hint })
-      const controller = createSupportDofsController(nextEdit, nextView)
-      for (const [index, checkbox] of checkboxes.entries()) {
-        checkbox.update({ checked: ((nextEdit.mask >> index) & 1) === 1 })
-        controller.bindInput(index, checkbox.input)
-      }
-      controller.bindStatus(status)
-      applyButton.update({
-        onClick: () => {
-          void controller.apply()
-        },
-      })
-      spring.textContent = nextEdit.springSummary
-      spring.hidden = nextEdit.springSummary === ''
-    },
-    destroy() {
-      for (const checkbox of checkboxes) checkbox.destroy()
-      applyButton.destroy()
-      section.destroy()
-    },
-  }
-}
-
-/* ── 端部释放（缓存：勾选态就是文档态） ─────────────────────── */
-
-function buildReleasesBlock(ui, doc, releasesEdit, view) {
-  const section = ui.Section({ title: '', description: '' }, { doc })
-  const table = spanLike(doc, 'table', 'bio-properties-releases-table')
-  table.dataset.role = 'releases-table'
-  const thead = doc.createElement('thead')
-  const headRow = doc.createElement('tr')
-  headRow.append(
-    spanLike(doc, 'th', ''),
-    spanLike(doc, 'th', '', t('workbench.properties.releases.end-i')),
-    spanLike(doc, 'th', '', t('workbench.properties.releases.end-j')),
-  )
-  thead.append(headRow)
-  const tbody = doc.createElement('tbody')
-  const cells = new Map()
-  for (const dof of RELEASE_DOFS) {
-    const row = doc.createElement('tr')
-    row.dataset.dof = dof
-    row.append(spanLike(doc, 'td', '', t(`workbench.properties.releases.dof.${dof}`)))
-    for (const end of ['i', 'j']) {
-      const td = spanLike(doc, 'td', '')
-      const checkbox = ui.Checkbox({ ariaLabel: `${end} ${dof}` }, { doc })
-      checkbox.input.dataset.role = 'release-checkbox'
-      checkbox.input.dataset.end = end
-      checkbox.input.dataset.dof = dof
-      td.append(checkbox.element)
-      row.append(td)
-      cells.set(`${end}:${dof}`, checkbox)
-    }
-    tbody.append(row)
-  }
-  table.append(thead, tbody)
-
-  const status = createStatusAdapter(doc, 'release-status')
-  const note = spanLike(doc, 'p', 'bio-properties-hint')
-  note.dataset.role = 'release-note'
-  section.body.append(table, status.element, note)
-
-  return {
-    element: section.element,
-    update(nextEdit, nextView) {
-      section.update({
-        title: t('workbench.properties.releases.title'),
-        description: t('workbench.properties.releases.hint'),
-      })
-      const controller = createReleasesController(nextEdit, nextView)
-      for (const [key, checkbox] of cells) {
-        const [end, dof] = key.split(':')
-        const cell = nextEdit.ends?.[end]?.[dof]
-        if (cell === undefined) continue
-        checkbox.update({
-          checked: cell.checked === true,
-          disabled: cell.disabled === true,
-          onChange: () => {
-            void controller.toggle(end, dof)
-          },
-        })
-        // 原语 Checkbox 没有 title 入参：禁用原因挂在原生 input 上（tooltip +
-        // 验收里的 getAttribute('title')），不影响勾选/禁用语义。
-        checkbox.input.title = typeof cell.title === 'string' ? cell.title : ''
-        // 多选时"部分释放"的第三种状态：原语没有 indeterminate 属性，
-        // 直接写原生 input（纯状态，不涉及样式）。
-        checkbox.input.indeterminate = cell.mixed === true
-      }
-      controller.bindStatus(status)
-      note.textContent = nextEdit.note ?? ''
-      note.hidden = nextEdit.note === undefined
-    },
-    destroy() {
-      for (const checkbox of cells.values()) checkbox.destroy()
-      section.destroy()
-    },
-  }
-}
-
-/* ── 面行为（临时） ───────────────────────────────────────── */
-
-function surfaceBehaviorNotices(edit) {
-  if (edit.serverError !== undefined) {
-    // 服务端派生原文**逐字**显示（倾斜面 / 非法荷载 / 温度），用户要看到
-    // 具体是哪条规则失败。只显示一条：把原文再包一层"当前文档不可派生"会让
-    // 同一段文字出现两遍，反而更难读。
-    return [
-      {
-        role: 'surface-behavior-server-detail',
-        text: edit.serverError,
-        error: true,
-      },
-    ]
-  }
-  // 三角面（P4.2b）：shell / plate / membrane 各有 3 结点单元；只导荷仍拒绝。
-  // 提示要写清"派生什么、倾斜是否允许、非线性用共旋、温度限制"，用户不必翻文档。
-  if (edit.triangle === true) {
-    const notices = [
-      {
-        role: 'surface-behavior-triangle',
-        text: t('workbench.properties.surfaceBehavior.triangle'),
-        error: false,
-      },
-    ]
-    if ((edit.value === 'plate' || edit.value === 'membrane') && edit.inclined === true) {
-      notices.push({
-        role: 'surface-behavior-inclined',
-        text: t('workbench.properties.surfaceBehavior.inclined'),
-        error: false,
-      })
-    }
-    return notices
-  }
-  // plate / membrane（P4.1 / P4.2）：能力提示 + 倾斜面自动局部基提示。
-  // 派生契约也写在区块 description（hint）里；失败时上面的 serverError 分支
-  // 显示派生 / 校验原文（翘曲面、非法荷载 / 温度、axes 互斥等）。
-  if (edit.value === 'plate' || edit.value === 'membrane') {
-    const notices = [
-      {
-        role: 'surface-behavior-plate-membrane',
-        text: t('workbench.properties.surfaceBehavior.plate-membrane'),
-        error: false,
-      },
-    ]
-    if (edit.inclined === true) {
-      notices.push({
-        role: 'surface-behavior-inclined',
-        text: t('workbench.properties.surfaceBehavior.inclined'),
-        error: false,
-      })
-    }
-    return notices
-  }
-  if (edit.value === 'none') {
-    return [
-      {
-        role: 'surface-behavior-load-only',
-        text: t('workbench.properties.surfaceBehavior.load-only'),
-        error: false,
-      },
-    ]
-  }
-  return [
-    {
-      role: 'surface-behavior-shell',
-      text: t('workbench.properties.surfaceBehavior.shell'),
-      error: false,
-    },
-  ]
-}
-
 /**
  * 三角面的只读几何块（P6.2）。
  *
@@ -4813,345 +2982,22 @@ function renderSurfaceGeometryBlock(geometry) {
   )
 }
 
-function buildSurfaceBehaviorBlock(ui, doc, edit, view) {
-  const controller = createSurfaceBehaviorController(edit, view)
-  const section = ui.Section(
-    {
-      title: t('workbench.properties.surfaceBehavior.title'),
-      description: t('workbench.properties.surfaceBehavior.hint'),
-    },
-    { doc },
-  )
-  const row = spanLike(doc, 'div', 'bio-properties-row')
-  const select = ui.Select(
-    {
-      options: (Array.isArray(edit.options) ? edit.options : SURFACE_BEHAVIOR_OPTIONS).map(
-        (behavior) => ({
-          value: behavior,
-          label: labelFor(SURFACE_BEHAVIOR_LABELS, behavior),
-        }),
-      ),
-      value: edit.value,
-      disabled: edit.locked === true,
-      className: 'bio-properties-select',
-    },
-    { doc },
-  )
-  select.element.dataset.field = 'member-surface-behavior'
-  const applyButton = createActionButton(ui, doc, {
-    label: t('workbench.properties.surfaceBehavior.save'),
-    action: 'save-member-surface-behavior',
-    onClick: () => {
-      void controller.submit()
-    },
-  })
-  controller.bindSelect(select.element)
-  row.append(select.element, applyButton.element)
-  const status = createStatusAdapter(doc, 'surface-behavior-status')
-  controller.bindStatus(status)
-  section.body.append(row, status.element)
-  for (const notice of surfaceBehaviorNotices(edit)) {
-    const element = textBlock(
-      doc,
-      'p',
-      notice.error ? 'bio-properties-notice is-error' : 'bio-properties-notice',
-      notice.text,
-      notice.role,
-    )
-    section.body.append(element)
-  }
-  return {
-    element: section.element,
-    destroy() {
-      select.destroy()
-      applyButton.destroy()
-      section.destroy()
-    },
-  }
-}
-
-/* ── 面厚度（临时） ───────────────────────────────────────── */
 
 /**
- * 面厚度区块（原语路径）：当前厚度 + mm 输入 + 应用 + 行内状态。
+ * 「去『指定』修改」：属性面板唯一的编辑入口。
  *
- * 输入框在"截面不是面截面"时也**画出来但禁用**，并在下方写明原因——静默
- * 不显示会让用户以为这个面没有厚度这回事；禁用而不解释则更糟（用户会反复
- * 点击找原因）。锁定态同理：禁用 + `blockedNotice` 的解锁路径。
+ * 面板本身**不写文档**（没有输入框 / 保存按钮）；这里只切功能区选项卡，
+ * 让用户到「指定」页按对象改属性。宿主没有功能区时给出可读说明，而不是
+ * 让按钮点了没反应。
  */
-function buildSurfaceThicknessBlock(ui, doc, edit, view) {
-  const controller = createSurfaceThicknessController(edit, view)
-  const section = ui.Section(
-    {
-      title: t('workbench.properties.thickness'),
-      description: t('workbench.properties.thickness.hint'),
-    },
-    { doc },
-  )
-  const row = spanLike(doc, 'div', 'bio-properties-row')
-  row.append(
-    spanLike(
-      doc,
-      'span',
-      'bio-properties-current',
-      edit.value === undefined ? '—' : `${millimetreText(edit.value)} mm`,
-    ),
-    spanLike(doc, 'span', 'bio-properties-arrow', '→'),
-  )
-  const input = createNumberInput(ui, doc, {
-    field: 'surface-thickness',
-    title: t('workbench.properties.thickness.hint'),
-    value:
-      edit.value === undefined || edit.value === null
-        ? ''
-        : String(Number((edit.value * 1000).toPrecision(6))),
-    wide: false,
-  })
-  controller.bindInput(input.input)
-  const save = createActionButton(ui, doc, {
-    label: t('workbench.properties.thickness.save'),
-    action: 'save-surface-thickness',
-    onClick: () => {
-      void controller.submit()
-    },
-  })
-  const status = createStatusAdapter(doc, 'surface-thickness-status')
-  controller.bindStatus(status)
-  row.append(
-    input.element,
-    spanLike(doc, 'span', 'bio-properties-row-label', 'mm'),
-    save.element,
-    status.element,
-  )
-  section.body.append(row)
-  if (edit.reason !== undefined) {
-    section.body.append(
-      textBlock(
-        doc,
-        'p',
-        'bio-properties-notice',
-        edit.reason,
-        'surface-thickness-notice',
-      ),
-    )
+export function gotoAssignTab(view) {
+  const ribbon = view?.api?.shell?.ribbon
+  if (ribbon !== null && typeof ribbon === 'object' && typeof ribbon.setActiveTab === 'function') {
+    ribbon.setActiveTab('assign')
+    return true
   }
-  return {
-    element: section.element,
-    destroy() {
-      input.destroy()
-      save.destroy()
-      section.destroy()
-    },
-  }
-}
-
-/* ── 细分段数（临时） ─────────────────────────────────────── */
-
-function buildSegmentsBlock(ui, doc, edit, view) {
-  const controller = createSegmentsController(edit, view)
-  const section = ui.Section(
-    {
-      title: t('workbench.properties.segments'),
-      description: t('workbench.properties.segments.hint'),
-    },
-    { doc },
-  )
-  const row = spanLike(doc, 'div', 'bio-properties-row')
-  row.append(
-    spanLike(
-      doc,
-      'span',
-      'bio-properties-current',
-      t('workbench.properties.segments.unit', { count: String(edit.value) }),
-    ),
-    spanLike(doc, 'span', 'bio-properties-arrow', '→'),
-  )
-  const input = createNumberInput(ui, doc, {
-    field: 'member-segments',
-    title: t('workbench.properties.segments.hint'),
-    value: String(edit.value),
-    wide: false,
-  })
-  controller.bindInput(input.input)
-  const save = createActionButton(ui, doc, {
-    label: t('workbench.properties.orientation.save'),
-    action: 'save-member-segments',
-    onClick: () => {
-      void controller.submit()
-    },
-  })
-  const status = createStatusAdapter(doc, 'segments-status')
-  controller.bindStatus(status)
-  row.append(
-    input.element,
-    spanLike(doc, 'span', 'bio-properties-row-label', t('workbench.properties.segments')),
-    save.element,
-    status.element,
-  )
-  section.body.append(row)
-  if (edit.taper) {
-    section.body.append(
-      textBlock(
-        doc,
-        'p',
-        'bio-properties-warning-text',
-        t('workbench.properties.segments.taper'),
-        'segments-taper',
-      ),
-    )
-  }
-  return {
-    element: section.element,
-    destroy() {
-      input.destroy()
-      save.destroy()
-      section.destroy()
-    },
-  }
-}
-
-/* ── 支座局部坐标轴（临时） ───────────────────────────────── */
-
-function buildAxesBlock(ui, doc, axesEdit, view) {
-  const controller = createSupportAxesController(axesEdit, view)
-  const section = ui.Section(
-    {
-      title: t('workbench.properties.axes.title'),
-      description: t('workbench.properties.axes.linear-only'),
-    },
-    { doc },
-  )
-
-  const current = spanLike(doc, 'div', 'bio-properties-axes-current')
-  current.dataset.role = 'support-axes-current'
-  const currentHead = spanLike(doc, 'div')
-  const currentLabel = spanLike(doc, 'span', '', axesEdit.currentLabel)
-  currentLabel.dataset.role = 'axes-current-label'
-  currentHead.append(
-    currentLabel,
-    doc.createTextNode(
-      axesEdit.currentRows.length === 0 ? '' : `  ${axesEdit.currentRows[0]}`,
-    ),
-  )
-  current.append(currentHead)
-  for (const line of axesEdit.currentRows.slice(1)) {
-    current.append(spanLike(doc, 'div', '', line))
-  }
-  if (axesEdit.invalid) {
-    current.append(
-      textBlock(
-        doc,
-        'div',
-        'bio-properties-notice',
-        t('workbench.properties.axes.invalid-stored'),
-        'axes-current-invalid',
-      ),
-    )
-  }
-
-  const directionRow = spanLike(doc, 'div', 'bio-properties-row')
-  directionRow.append(
-    spanLike(
-      doc,
-      'span',
-      'bio-properties-row-label',
-      t('workbench.properties.axes.direction-label'),
-    ),
-  )
-  const directionInputs = []
-  for (const [index, name] of AXIS_NAMES.entries()) {
-    directionRow.append(spanLike(doc, 'span', 'bio-properties-row-label', name))
-    const input = createNumberInput(ui, doc, {
-      field: `support-axes-${name}`,
-      title: t('workbench.properties.axes.direction-hint'),
-      value: axesEdit.directionTexts[index],
-    })
-    controller.bindDirection(index, input.input)
-    directionInputs.push(input)
-    directionRow.append(input.element)
-  }
-
-  const alphaRow = spanLike(doc, 'div', 'bio-properties-row')
-  alphaRow.append(spanLike(doc, 'span', 'bio-properties-row-label', 'α'))
-  const alphaInput = createNumberInput(ui, doc, {
-    field: 'support-axes-alpha',
-    title: t('workbench.properties.axes.alpha-hint'),
-    value: axesEdit.alphaText,
-  })
-  controller.bindAlpha(alphaInput.input)
-  alphaRow.append(
-    alphaInput.element,
-    spanLike(doc, 'span', 'bio-properties-row-label', '°'),
-  )
-
-  const preview = spanLike(doc, 'div', 'bio-properties-preview')
-  preview.dataset.role = 'axes-preview'
-  const initialRows = formatSupportAxesRows(
-    isValidSupportAxes(axesEdit.axes) ? axesEdit.axes : GLOBAL_AXES,
-  )
-  for (const [index, name] of AXIS_NAMES.entries()) {
-    const line = spanLike(
-      doc,
-      'div',
-      '',
-      initialRows === undefined ? '—' : initialRows[index],
-    )
-    line.dataset.role = `axes-preview-${name}`
-    controller.bindPreview(index, line)
-    preview.append(line)
-  }
-
-  const actions = spanLike(doc, 'div', 'bio-properties-actions')
-  const applyButton = createActionButton(ui, doc, {
-    label: t('workbench.properties.axes.apply'),
-    action: 'apply-support-axes',
-    onClick: () => {
-      void controller.apply()
-    },
-  })
-  const clearButton = createActionButton(ui, doc, {
-    label: t('workbench.properties.axes.clear'),
-    action: 'clear-support-axes',
-    variant: 'ghost',
-    onClick: () => {
-      void controller.clear()
-    },
-  })
-  const status = createStatusAdapter(doc, 'axes-status')
-  controller.bindStatus(status)
-  actions.append(applyButton.element, clearButton.element, status.element)
-
-  section.body.append(
-    current,
-    directionRow,
-    alphaRow,
-    textBlock(
-      doc,
-      'p',
-      'bio-properties-hint',
-      t('workbench.properties.axes.generated-hint'),
-    ),
-    preview,
-    textBlock(
-      doc,
-      'p',
-      'bio-properties-notice',
-      axesEdit.linearOnlyNote,
-      'axes-linear-only',
-    ),
-    actions,
-  )
-
-  return {
-    element: section.element,
-    destroy() {
-      for (const input of directionInputs) input.destroy()
-      alphaInput.destroy()
-      applyButton.destroy()
-      clearButton.destroy()
-      section.destroy()
-    },
-  }
+  view?.api?.notify?.(t('workbench.properties.goto-assign-unavailable'), 'info')
+  return false
 }
 
 /* ── 组合：原语版属性面板 ─────────────────────────────────── */
@@ -5163,11 +3009,6 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   const expanded = view?.ui?.moreExpanded === true
   const moreRows = properties.moreRows ?? []
   const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
-  const orientation =
-    properties.orientationEdit === undefined
-      ? undefined
-      : createOrientationController(properties.orientationEdit, view)
-
   const headerDescription =
     properties.title === t('workbench.properties.title')
       ? t('workbench.properties.readonly-hint')
@@ -5180,6 +3021,24 @@ function renderPropertiesWithPrimitives(view, ui, host) {
       (entry) => entry.update(t('workbench.properties.title'), headerDescription),
     ),
   ]
+
+  // 只读引导：有可指定的对象时给出唯一的编辑入口（切到「指定」页）。
+  if (properties.guidance === true) {
+    children.push(
+      cachedSlot(
+        host,
+        'goto-assign',
+        (doc) =>
+          createActionButton(ui, doc, {
+            label: t('workbench.properties.goto-assign'),
+            action: 'goto-assign',
+            variant: 'secondary',
+            onClick: () => {},
+          }),
+        (entry) => entry.update({ onClick: () => gotoAssignTab(view) }),
+      ),
+    )
+  }
 
   // 空态：Card（标题 + 因原因）；不再是一行灰色说明。
   if (properties.rows.length === 0 && properties.message !== '') {
@@ -5212,34 +3071,15 @@ function renderPropertiesWithPrimitives(view, ui, host) {
   }
 
 
-  // 六自由度：放在行列表之前（分区体只有 240px，放最后会被滚出视野）。
-  if (properties.dofsEdit !== undefined) {
-    const dofsEdit = properties.dofsEdit
+  for (const item of visibleRows) {
     children.push(
       cachedSlot(
         host,
-        `dofs:${String(dofsEdit.supportId)}`,
-        (doc) => buildDofsBlock(ui, doc, dofsEdit, view),
-        (entry) => entry.update(dofsEdit, view),
+        `row:${item.label}`,
+        (doc) => buildValueRow(ui, doc),
+        (entry) => entry.update(item.label, item.value),
       ),
     )
-  }
-
-  for (const item of visibleRows) {
-    if (item.edit === 'beta' && orientation !== undefined) {
-      children.push(ephemeralSlot(host, (doc) => buildBetaRow(ui, doc, orientation)))
-    } else if (item.edit === 'offsets' && orientation !== undefined) {
-      children.push(ephemeralSlot(host, (doc) => buildOffsetsRow(ui, doc, orientation)))
-    } else {
-      children.push(
-        cachedSlot(
-          host,
-          `row:${item.label}`,
-          (doc) => buildValueRow(ui, doc),
-          (entry) => entry.update(item.label, item.value),
-        ),
-      )
-    }
   }
 
   // 体块的连接假定 / 能力边界：纯文本提示（token 类，不占 Card 的整块高度）。
@@ -5262,73 +3102,11 @@ function renderPropertiesWithPrimitives(view, ui, host) {
       ),
     )
   }
-  if (properties.surfaceBehaviorEdit !== undefined) {
-    const edit = properties.surfaceBehaviorEdit
-    children.push(
-      ephemeralSlot(host, (doc) => buildSurfaceBehaviorBlock(ui, doc, edit, view)),
-    )
+  for (const note of Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []) {
+    children.push(h('p', { class: 'bio-properties-hint' }, note))
   }
-
   if (properties.surfaceGeometry !== undefined) {
     children.push(renderSurfaceGeometryBlock(properties.surfaceGeometry))
-  }
-
-  if (properties.surfaceThicknessEdit !== undefined) {
-    const edit = properties.surfaceThicknessEdit
-    children.push(
-      ephemeralSlot(host, (doc) => buildSurfaceThicknessBlock(ui, doc, edit, view)),
-    )
-  }
-
-  if (properties.segmentsEdit !== undefined) {
-    const edit = properties.segmentsEdit
-    children.push(ephemeralSlot(host, (doc) => buildSegmentsBlock(ui, doc, edit, view)))
-  }
-
-  if (properties.releasesEdit !== undefined) {
-    const edit = properties.releasesEdit
-    const key = `releases:${edit.members.map((member) => String(member.id)).join(',')}`
-    children.push(
-      cachedSlot(
-        host,
-        key,
-        (doc) => buildReleasesBlock(ui, doc, edit, view),
-        (entry) => entry.update(edit, view),
-      ),
-    )
-  }
-
-  if (properties.axesEdit !== undefined) {
-    const edit = properties.axesEdit
-    children.push(ephemeralSlot(host, (doc) => buildAxesBlock(ui, doc, edit, view)))
-  }
-
-  if (properties.editLink !== undefined) {
-    const link = properties.editLink
-    children.push(
-      cachedSlot(
-        host,
-        'edit-link',
-        (doc) => {
-          const button = createActionButton(ui, doc, {
-            label: t('workbench.link.edit-stiffness'),
-            action: 'edit-link',
-            className: 'bio-properties-edit-link',
-            onClick: () => {},
-          })
-          return {
-            element: button.element,
-            update(onClick) {
-              button.update({ onClick })
-            },
-            destroy() {
-              button.destroy()
-            },
-          }
-        },
-        (entry) => entry.update(() => requestLinkEdit(view, link)),
-      ),
-    )
   }
 
   if (properties.editRigidLink !== undefined) {
@@ -5485,11 +3263,6 @@ export function renderProperties(view) {
 
   // 紧凑形态只收"前 5 项"；展开把其余行插在下面，高频项始终在最上面。
   const visibleRows = highRows === undefined || highRows.length === 0 ? properties.rows : highRows
-  // β / 偏心是"一组字段一起提交"：每次渲染建一个控制器，供两行的输入框共享。
-  const orientationController =
-    properties.orientationEdit === undefined
-      ? undefined
-      : createOrientationController(properties.orientationEdit, view)
 
   return h(
     'section',
@@ -5522,12 +3295,22 @@ export function renderProperties(view) {
         `${warning.code}\n${warning.message}`,
       ),
     ),
-    // 支座的六自由度复选框放在行列表**之前**：属性面板分区体只有 240px 高，
-    // 放最后会被 scroll 截掉——用户看不到"可以直接勾"，等于入口不存在。
-    properties.dofsEdit === undefined
-      ? null
-      : renderSupportDofsEditor(properties.dofsEdit, view),
-    visibleRows.length === 0 ? null : renderRows(visibleRows, orientationController),
+    // 只读引导：属性面板不再有输入框，唯一的编辑入口是「指定」页。
+    properties.guidance === true
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: 'bio-properties-goto-assign',
+            dataset: { action: 'goto-assign' },
+            style: EDIT_LINK_STYLE,
+            title: t('workbench.properties.goto-assign-hint'),
+            onClick: () => gotoAssignTab(view),
+          },
+          t('workbench.properties.goto-assign'),
+        )
+      : null,
+    visibleRows.length === 0 ? null : renderRows(visibleRows),
     ...(Array.isArray(properties.solidNotes) ? properties.solidNotes : []).map((note) =>
       h('p', { class: 'bio-properties-hint' }, note),
     ),
@@ -5544,29 +3327,12 @@ export function renderProperties(view) {
         `${solidIssueCodeText(issue?.code)}\n${String(issue?.message ?? '')}`,
       ),
     ),
-    renderSurfaceBehaviorEditor(properties.surfaceBehaviorEdit, view),
+    ...(Array.isArray(properties.surfaceNotes) ? properties.surfaceNotes : []).map((note) =>
+      h('p', { class: 'bio-properties-hint' }, note),
+    ),
     properties.surfaceGeometry === undefined
       ? null
       : renderSurfaceGeometryBlock(properties.surfaceGeometry),
-    renderSurfaceThicknessEditor(properties.surfaceThicknessEdit, view),
-    renderSegmentsEditor(properties.segmentsEdit, view),
-    renderReleasesEditor(properties.releasesEdit, view),
-    properties.axesEdit === undefined
-      ? null
-      : renderSupportAxesEditor(properties.axesEdit, view),
-    properties.editLink === undefined
-      ? null
-      : h(
-          'button',
-          {
-            type: 'button',
-            class: 'bio-link-edit',
-            dataset: { action: 'edit-link' },
-            style: EDIT_LINK_STYLE,
-            onClick: () => requestLinkEdit(view, properties.editLink),
-          },
-          t('workbench.link.edit-stiffness'),
-        ),
     properties.editRigidLink === undefined
       ? null
       : h(
@@ -5611,7 +3377,7 @@ export function renderProperties(view) {
           'div',
           null,
           h('p', { style: SUBHEADING_STYLE }, t('workbench.properties.more')),
-          renderRows(moreRows, orientationController),
+          renderRows(moreRows),
         )
       : null,
     highRows === undefined || moreRows.length === 0

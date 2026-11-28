@@ -1,0 +1,248 @@
+/**
+ * 「指定」页命令契约：五组、顺序、选中过滤、空选 / 锁定禁用原因、run 打开哪个对话框。
+ *
+ * 这些是用户能看见的决策点：按钮在不在、灰不灰、为什么灰、点了开哪个窗口。
+ * 数据写入本身由对话框测试与 p137 真机验收覆盖。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  ASSIGN_TAB,
+  assignDisabledReason,
+  createAssignCommands,
+} from '../assign-commands.js'
+import { createStubDocument } from './dom-stub.js'
+import { sampleDocument } from './fixtures.js'
+
+const EXPECTED_COMMANDS = [
+  'struct.assign.node-axes',
+  'struct.assign.node-constraints',
+  'struct.assign.frame-section',
+  'struct.assign.frame-material',
+  'struct.assign.frame-releases',
+  'struct.assign.frame-orientation',
+  'struct.assign.frame-segments',
+  'struct.assign.link-stiffness',
+  'struct.assign.surface-section',
+  'struct.assign.surface-thickness',
+  'struct.assign.surface-behavior',
+  'struct.assign.surface-material',
+  'struct.assign.solid-material',
+  'struct.assign.solid-analysis-hint',
+]
+
+/** 一份用来测命令的文档：框架 + 面 + 体块 + 支座 + 连接。 */
+function commandDocument() {
+  const document = sampleDocument()
+  document.members = [
+    ...document.members,
+    {
+      id: 5,
+      kind: 'surface',
+      name: 'S1',
+      sectionId: 60,
+      materialId: 20,
+      corners: [
+        [0, 0, 4],
+        [6, 0, 4],
+        [6, 6, 4],
+        [0, 6, 4],
+      ],
+    },
+    {
+      id: 6,
+      kind: 'solid',
+      name: 'V1',
+      materialId: 20,
+      vertices: [
+        [0, 0, 0],
+        [1, 0, 0],
+        [1, 1, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+        [1, 0, 1],
+        [1, 1, 1],
+        [0, 1, 1],
+      ],
+    },
+  ]
+  document.surfaceSections = [{ id: 60, name: '面 150', params: { thickness: 0.15 } }]
+  document.supports = [
+    { id: 8, target: { kind: 'member-end', member: 1, end: 'i' }, preset: 'fixed' },
+  ]
+  document.links = [
+    {
+      id: 12,
+      positions: [
+        [6, 0, 4],
+        [6, 0, 3.999],
+      ],
+      stiffness: [0, 0, 1e6, 0, 0, 0],
+    },
+  ]
+  return document
+}
+
+function createStore({ document = commandDocument(), selection, selectionSet, ...overrides }) {
+  return {
+    state: {
+      document,
+      selection: selection ?? null,
+      selectionSet: selectionSet ?? { members: [], nodes: [] },
+      locked: false,
+      solving: false,
+      api: {},
+      ...overrides,
+    },
+    refresh() {},
+  }
+}
+
+function createApi() {
+  const opened = []
+  const messages = []
+  const doc = createStubDocument()
+  return {
+    opened,
+    messages,
+    doc,
+    openDialog(options) {
+      opened.push(options)
+      const root = doc.createElement('div')
+      const body = doc.createElement('div')
+      const footer = doc.createElement('footer')
+      root.append(body, footer)
+      return {
+        root,
+        body,
+        footer,
+        setDescription() {},
+        setError() {},
+        setBusy() {},
+        focusInitial() {},
+        setOnSubmit() {},
+        close() {},
+      }
+    },
+    notify(message) {
+      messages.push(message)
+    },
+  }
+}
+
+function commandsOf(store) {
+  const api = createApi()
+  const commands = createAssignCommands({ api, source: {}, store }).commands
+  const byId = new Map(commands.map((command) => [command.id, command]))
+  return { api, commands, byId }
+}
+
+test('指定页：注册 14 条命令，顺序与五组稳定不变', () => {
+  const { commands } = commandsOf(createStore({}))
+  assert.deepEqual(
+    commands.map((command) => command.id),
+    EXPECTED_COMMANDS,
+  )
+  for (const command of commands) {
+    assert.equal(command.tab, ASSIGN_TAB)
+    assert.ok(['assign.nodes', 'assign.frames', 'assign.links', 'assign.surfaces', 'assign.solids'].includes(command.group))
+  }
+  const groups = [...new Set(commands.map((command) => command.group))]
+  assert.deepEqual(groups, [
+    'assign.nodes',
+    'assign.frames',
+    'assign.links',
+    'assign.surfaces',
+    'assign.solids',
+  ])
+  assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '节点')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '框架')
+})
+
+test('指定页：空选时每条命令都禁用，并给出"先选择…"的可读原因', () => {
+  const { byId } = commandsOf(createStore({}))
+  for (const command of byId.values()) {
+    assert.equal(command.enabled(), false, `${command.id} 空选应禁用`)
+    const reason = command.disabledReason()
+    assert.equal(typeof reason, 'string')
+    assert.ok(reason.length > 0, `${command.id} 必须给禁用原因`)
+  }
+  assert.match(byId.get('struct.assign.frame-section').disabledReason(), /先选择框架构件/)
+  assert.match(byId.get('struct.assign.surface-section').disabledReason(), /先选择面构件/)
+  assert.match(byId.get('struct.assign.solid-material').disabledReason(), /先选择体块构件/)
+  assert.match(byId.get('struct.assign.node-axes').disabledReason(), /先选择节点/)
+  assert.match(byId.get('struct.assign.link-stiffness').disabledReason(), /先选择一条连接/)
+})
+
+test('指定页：选中框架只启用框架组，其它组仍禁用', () => {
+  const store = createStore({
+    selection: { kind: 'member', id: 3 },
+    selectionSet: { members: [3, 4], nodes: [] },
+  })
+  const { byId } = commandsOf(store)
+  for (const id of [
+    'struct.assign.frame-section',
+    'struct.assign.frame-material',
+    'struct.assign.frame-releases',
+    'struct.assign.frame-orientation',
+    'struct.assign.frame-segments',
+  ]) {
+    assert.equal(byId.get(id).enabled(), true, `${id} 应启用`)
+    assert.equal(byId.get(id).disabledReason(), '')
+  }
+  assert.equal(byId.get('struct.assign.surface-section').enabled(), false)
+  assert.equal(byId.get('struct.assign.solid-material').enabled(), false)
+  assert.equal(byId.get('struct.assign.node-axes').enabled(), false)
+})
+
+test('指定页：选中节点必须能解析到支座才启用节点组', () => {
+  const store = createStore({
+    selection: { kind: 'node', id: 1 },
+    selectionSet: { members: [], nodes: [1] },
+  })
+  const { byId } = commandsOf(store)
+  assert.equal(byId.get('struct.assign.node-axes').enabled(), true)
+  assert.equal(byId.get('struct.assign.node-constraints').enabled(), true)
+
+  const document = commandDocument()
+  document.supports = []
+  const noSupport = commandsOf(
+    createStore({ document, selection: { kind: 'node', id: 1 }, selectionSet: { members: [], nodes: [1] } }),
+  )
+  assert.equal(noSupport.byId.get('struct.assign.node-axes').enabled(), false)
+  assert.match(noSupport.byId.get('struct.assign.node-axes').disabledReason(), /没有支座/)
+})
+
+test('指定页：锁定 / 求解中禁用所有写命令，并给出解锁 / 等待原因', () => {
+  for (const overrides of [{ locked: true }, { solving: true }]) {
+    const store = createStore({
+      selection: { kind: 'member', id: 3 },
+      selectionSet: { members: [3], nodes: [] },
+      ...overrides,
+    })
+    const reason = assignDisabledReason(store, 'frame')
+    assert.ok(reason.length > 0)
+    assert.match(reason, /锁定|求解|结束/)
+  }
+})
+
+test('指定页：run 打开对应的对话框（快照选择后传入）', () => {
+  const store = createStore({
+    selection: { kind: 'member', id: 3 },
+    selectionSet: { members: [3], nodes: [] },
+  })
+  const { api, byId } = commandsOf(store)
+  byId.get('struct.assign.frame-section').run({})
+  assert.equal(api.opened.length, 1)
+  assert.equal(api.opened[0].id, 'struct.assign.frame-section')
+
+  byId.get('struct.assign.frame-orientation').run({})
+  assert.equal(api.opened[1].id, 'struct.assign.member-orientation')
+
+  // 锁定后 run 再次拦截：不打开任何新窗口，只给通知。
+  store.state.locked = true
+  byId.get('struct.assign.frame-section').run({})
+  assert.equal(api.opened.length, 2, '锁定态不得打开对话框')
+  assert.match(api.messages.at(-1), /锁定/)
+})

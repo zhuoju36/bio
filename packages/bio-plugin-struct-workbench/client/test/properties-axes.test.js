@@ -18,6 +18,7 @@ import {
   SUPPORT_EDIT_ENDPOINT,
   SUPPORT_PRESET_MASKS,
   buildProperties,
+  buildSupportAxes,
   formatSupportAxesRows,
   formatSupportDofs,
   isValidSupportAxes,
@@ -223,24 +224,44 @@ test('属性：选中支座显示锚点 / 预设 / 固定自由度 / 弹簧 / �
   assert.equal(valueOf(t('workbench.properties.support.settlement')), '0.001 / 0 / 0 / 0 / 0 / 0')
 })
 
-test('属性：跟随全局 / 自定义轴的当前状态文案与三行回显', () => {
+test('属性：支座局部轴只读回显——跟随全局 / 自定义三行', () => {
   const global = buildProperties({
     document: supportDocument(FIXED_SUPPORT),
     selection: { kind: 'support', id: 8 },
   })
-  assert.equal(global.axesEdit.hasAxes, false)
-  assert.equal(global.axesEdit.currentLabel, t('workbench.properties.axes.global'))
-  assert.deepEqual(global.axesEdit.currentRows, [])
+  const rowsOf = (properties) =>
+    properties.rows.find((row) => row.label === t('workbench.properties.axes'))?.value
+  assert.equal(rowsOf(global), t('workbench.properties.axes.none'))
 
   const custom = buildProperties({
     document: supportDocument({ ...FIXED_SUPPORT, axes: AXES_45 }),
     selection: { kind: 'support', id: 8 },
   })
-  assert.equal(custom.axesEdit.hasAxes, true)
-  assert.equal(custom.axesEdit.currentLabel, t('workbench.properties.axes.custom'))
-  assert.deepEqual(custom.axesEdit.currentRows, formatSupportAxesRows(AXES_45))
-  assert.deepEqual(custom.axesEdit.directionTexts, ['0.707107', '0.707107', '0'])
-  assert.equal(custom.axesEdit.alphaText, '45')
+  assert.match(rowsOf(custom) ?? '', /0\.7071/)
+  assert.match(rowsOf(custom) ?? '', /1\.0000|0\.7071/)
+
+  // 数据层（对话框复用）仍给方向 / α 的输入初值。
+  const edit = buildSupportAxes({ ...FIXED_SUPPORT, axes: AXES_45 })
+  assert.equal(edit.hasAxes, true)
+  assert.deepEqual(edit.currentRows, formatSupportAxesRows(AXES_45))
+  assert.deepEqual(edit.directionTexts, ['0.707107', '0.707107', '0'])
+  assert.equal(edit.alphaText, '45')
+  assert.equal(buildSupportAxes(FIXED_SUPPORT).hasAxes, false)
+})
+
+test('属性：支座面板没有任何输入控件 / 保存按钮（编辑在「指定」页）', () => {
+  for (const support of [FIXED_SUPPORT, { ...FIXED_SUPPORT, axes: AXES_45 }]) {
+    const view = { document: supportDocument(support), selection: { kind: 'support', id: 8 } }
+    const root = renderDom(renderProperties(view), createStubDocument())
+    const controls = collectElements(root, (element) => {
+      if (element.tagName === 'INPUT' || element.tagName === 'SELECT' || element.tagName === 'TEXTAREA') {
+        return true
+      }
+      return /^save-|^apply-|^clear-/.test(element.dataset?.action ?? '')
+    })
+    assert.equal(controls.length, 0, '支座面板不得有写控件')
+    assert.match(vnodeText(renderProperties(view)), /去「指定」修改/)
+  }
 })
 
 test('属性：支座已删除时明确说"不在当前文档中"', () => {
@@ -251,177 +272,20 @@ test('属性：支座已删除时明确说"不在当前文档中"', () => {
   assert.match(properties.message, /不在当前文档中/)
 })
 
-/* ─────────────────────────── 编辑器交互 ─────────────────────────── */
-
-/** 挂载属性面板，返回 DOM 替身与按 dataset.field / data-role 找元素的助手。 */
-function mountProperties(view) {
-  const document = createStubDocument()
-  const root = renderDom(renderProperties(view), document)
-  const byField = (field) =>
-    collectElements(root, (element) => element.dataset.field === field)[0]
-  const byRole = (role) =>
-    collectElements(root, (element) => element.dataset.role === role)[0]
-  const byAction = (action) =>
-    collectElements(root, (element) => element.dataset.action === action)[0]
-  return { root, byField, byRole, byAction }
-}
-
-/** 造一个只接受一次写请求的 fetch 替身。 */
-function createFetchStub(responseBody = { ok: true }) {
+test('支座局部轴闸门：submitSupportAxes 锁定态零请求（「指定」对话框复用）', async () => {
+  const { submitSupportAxes } = await import('../properties.js')
   const requests = []
-  const fetch = async (url, options) => {
-    requests.push({ url, body: JSON.parse(options.body) })
-    return {
-      ok: true,
-      status: 200,
-      json: async () => responseBody,
-    }
-  }
-  return { fetch, requests }
-}
-
-function editableView(document, extra = {}) {
-  const refreshes = []
   const view = {
-    document,
-    selection: { kind: 'support', id: 8 },
-    refresh: () => refreshes.push('refresh'),
-    refreshes,
-    ...extra,
-  }
-  return view
-}
-
-function typeInto(element, text) {
-  element.value = text
-  element.dispatch('input')
-}
-
-test('编辑器：改 α 同步方向输入与三行预览', () => {
-  const view = editableView(supportDocument(FIXED_SUPPORT))
-  const { byField, byRole } = mountProperties(view)
-  const alpha = byField('support-axes-alpha')
-  assert.ok(alpha, '应有 α 输入框')
-  typeInto(alpha, '45')
-  assert.equal(byField('support-axes-x').value, '0.707107')
-  assert.equal(byField('support-axes-y').value, '0.707107')
-  assert.equal(byField('support-axes-z').value, '0')
-  assert.match(byRole('axes-preview-x').textContent, /0\.7071/)
-  assert.match(byRole('axes-preview-y').textContent, /-0\.7071/)
-  assert.match(byRole('axes-preview-z').textContent, /1\.0000/)
-})
-
-test('编辑器：改方向同步 α（含 90° / 竖直输入清空 α）', () => {
-  const view = editableView(supportDocument(FIXED_SUPPORT))
-  const { byField } = mountProperties(view)
-  typeInto(byField('support-axes-x'), '0')
-  typeInto(byField('support-axes-y'), '1')
-  typeInto(byField('support-axes-z'), '0')
-  assert.equal(byField('support-axes-alpha').value, '90')
-
-  typeInto(byField('support-axes-x'), '0')
-  typeInto(byField('support-axes-y'), '0')
-  typeInto(byField('support-axes-z'), '1')
-  assert.equal(byField('support-axes-alpha').value, '')
-})
-
-test('编辑器：应用只发 patch {axes}，不夹带 preset / fixed', async () => {
-  const { fetch, requests } = createFetchStub()
-  const view = editableView(supportDocument(FIXED_SUPPORT), { api: { fetch } })
-  const { byField, byAction, byRole } = mountProperties(view)
-  typeInto(byField('support-axes-alpha'), '45')
-  byAction('apply-support-axes').dispatch('click')
-  await new Promise((resolve) => setImmediate(resolve))
-
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].url, SUPPORT_EDIT_ENDPOINT)
-  assert.deepEqual(requests[0].body.action, 'update')
-  assert.equal(requests[0].body.id, 8)
-  assert.deepEqual(Object.keys(requests[0].body.patch), ['axes'])
-  const axes = requests[0].body.patch.axes
-  close(axes.x[0], Math.SQRT1_2)
-  close(axes.x[1], Math.SQRT1_2)
-  close(axes.y[0], -Math.SQRT1_2)
-  close(axes.y[1], Math.SQRT1_2)
-  close(axes.z[2], 1)
-  assert.match(byRole('axes-status').textContent, /已保存局部轴/)
-  // 成功后按现有方式刷新文档 / 派生（与 β/偏心保存同一条路径）。
-  assert.deepEqual(view.refreshes, ['refresh'])
-})
-
-test('编辑器：清除发 patch {axes:null}', async () => {
-  const { fetch, requests } = createFetchStub()
-  const view = editableView(supportDocument({ ...FIXED_SUPPORT, axes: AXES_45 }), {
-    api: { fetch },
-  })
-  const { byAction } = mountProperties(view)
-  byAction('clear-support-axes').dispatch('click')
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(requests.length, 1)
-  assert.deepEqual(requests[0].body, { action: 'update', id: 8, patch: { axes: null } })
-})
-
-test('编辑器：零向量 / 非有限 / 空值不提交，给出可读原因', async () => {
-  const { fetch, requests } = createFetchStub()
-  const view = editableView(supportDocument(FIXED_SUPPORT), { api: { fetch } })
-  const { byField, byAction, byRole } = mountProperties(view)
-  for (const element of [
-    byField('support-axes-x'),
-    byField('support-axes-y'),
-    byField('support-axes-z'),
-  ]) {
-    typeInto(element, '0')
-  }
-  assert.match(byRole('axes-status').textContent, /零向量/)
-  byAction('apply-support-axes').dispatch('click')
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(requests.length, 0, '零向量不得发写请求')
-
-  typeInto(byField('support-axes-x'), 'abc')
-  typeInto(byField('support-axes-y'), '1')
-  typeInto(byField('support-axes-z'), '0')
-  assert.match(byRole('axes-status').textContent, /有限数值/)
-  byAction('apply-support-axes').dispatch('click')
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(requests.length, 0, '非有限输入不得发写请求')
-})
-
-test('编辑器：锁定态应用 / 清除都提示且零写请求', async () => {
-  const { fetch, requests } = createFetchStub()
-  const view = editableView(supportDocument({ ...FIXED_SUPPORT, axes: AXES_45 }), {
-    api: { fetch },
     locked: true,
-  })
-  const { byField, byAction, byRole } = mountProperties(view)
-  typeInto(byField('support-axes-alpha'), '30')
-  byAction('apply-support-axes').dispatch('click')
-  byAction('clear-support-axes').dispatch('click')
-  await new Promise((resolve) => setImmediate(resolve))
-  assert.equal(requests.length, 0, '锁定期间不得发出任何写请求')
-  assert.match(byRole('axes-status').textContent, /模型已锁定/)
-})
-
-test('编辑器：与当前值相同（跟随全局 + 默认输入）不写文档', async () => {
-  const { fetch, requests } = createFetchStub()
-  const view = editableView(supportDocument(FIXED_SUPPORT), { api: { fetch } })
-  const { byAction, byRole } = mountProperties(view)
-  byAction('apply-support-axes').dispatch('click')
-  await new Promise((resolve) => setImmediate(resolve))
+    api: {
+      fetch: async (url, options) => {
+        requests.push({ url, body: JSON.parse(options.body) })
+        return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      },
+    },
+  }
+  const result = await submitSupportAxes(view, 8, { axes: AXES_45 })
+  assert.equal(result.ok, false)
+  assert.equal(result.error.code, 'model-locked')
   assert.equal(requests.length, 0)
-  assert.match(byRole('axes-status').textContent, /相同/)
-})
-
-test('编辑器：挂载后区里写出"只支持线性静力"的提示', () => {
-  const view = editableView(supportDocument(FIXED_SUPPORT))
-  const { byField, byRole, root } = mountProperties(view)
-  // 输入框初值 = 文档当前轴（无轴时全局基），不是空框：否则"应用"会先判非法。
-  assert.equal(byField('support-axes-x').value, '1')
-  assert.equal(byField('support-axes-y').value, '0')
-  assert.equal(byField('support-axes-z').value, '0')
-  assert.equal(byField('support-axes-alpha').value, '0')
-  assert.match(byRole('axes-linear-only').textContent, /线性静力/)
-  assert.match(vnodeText(renderProperties(view)), /局部坐标轴/)
-  // 当前状态必须可见：跟随全局。
-  assert.match(byRole('axes-current-label').textContent, /跟随全局/)
-  assert.ok(root.childNodes.length > 0)
 })

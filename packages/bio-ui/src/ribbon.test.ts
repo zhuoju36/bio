@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { RIBBON_STYLES, createRibbon } from './ribbon.ts'
+import { PLATFORM_RIBBON_TABS, RIBBON_STYLES, createRibbon } from './ribbon.ts'
 import type {
   Ribbon,
   RibbonChoice,
@@ -990,6 +990,27 @@ test('功能区：off() 从 DOM 移除命令，重复注销无副作用，旧按
   button.dispatch('click')
   assert.equal(runs, 0)
   assert.equal(clicked.length, 0)
+})
+
+test('功能区：平台默认选项卡顺序 —— 指定（assign）在定义与荷载之间', () => {
+  // `docs/ribbon-assign-tab.md` §1：文件 → 建模 → 定义 → **指定** → 荷载 →
+  // 分析 → 结果 → 视图 → 工具。顺序是产品约定（Define → Assign → Loads），
+  // 不只是"存在"：用户按定义 → 指定 → 荷载的动线找命令。
+  const ids = PLATFORM_RIBBON_TABS.map((tab) => tab.id)
+  assert.deepEqual(ids, [
+    'file',
+    'model',
+    'define',
+    'assign',
+    'load',
+    'analysis',
+    'result',
+    'view',
+    'tools',
+  ])
+  const assign = PLATFORM_RIBBON_TABS.find((tab) => tab.id === 'assign')
+  const title = typeof assign?.title === 'function' ? assign.title() : assign?.title
+  assert.equal(title, '指定')
 })
 
 test('功能区：「文件」永远排第一，插件用更小的 order 也不能插到它前面', () => {
