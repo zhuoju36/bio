@@ -150,6 +150,241 @@ export interface DeleteLayerOptions {
   moveTo?: GeoLayerId
 }
 
+/**
+ * 批量创建的单条输入：字段与 `POST /api/geo/objects` 的某个 spec **同形**。
+ *
+ * 与各 `createX` 方法的分工：这里只负责按 kind 组装定义、分配 id，几何/引用
+ * 合法性统一交给 `#commit` 的全量校验。批量写要么全部成立，要么一条都不写——
+ * 不能因为第 5 条坏掉而让前 4 条留在文档里。
+ */
+export type GeoObjectCreateInput =
+  | { readonly kind: 'point'; readonly point: Vec3; readonly style?: GeoStyle }
+  | {
+      readonly kind: 'line'
+      readonly start: GeoObjectId
+      readonly end: GeoObjectId
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'polyline'
+      readonly points: readonly GeoObjectId[]
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'circle'
+      readonly center: GeoObjectId
+      readonly normal: Vec3
+      readonly radius: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'arc'
+      readonly start: GeoObjectId
+      readonly through: GeoObjectId
+      readonly end: GeoObjectId
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'ellipse'
+      readonly center: GeoObjectId
+      readonly normal: Vec3
+      readonly majorRadius: number
+      readonly minorRadius: number
+      readonly rotation: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'spline'
+      readonly fitPoints: readonly GeoObjectId[]
+      readonly closed: boolean
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'trimmed-curve'
+      readonly source: GeoObjectId
+      readonly start: number
+      readonly end: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'offset-curve'
+      readonly source: GeoObjectId
+      readonly distance: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'planar-surface'
+      readonly origin: GeoObjectId
+      readonly u: GeoObjectId
+      readonly v: GeoObjectId
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'extrude-surface'
+      readonly profile: readonly GeoObjectId[]
+      readonly vector: Vec3
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'revolve-surface'
+      readonly profile: readonly GeoObjectId[]
+      readonly axisOrigin: Vec3
+      readonly axisDirection: Vec3
+      readonly angle: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'loft-surface'
+      readonly sections: readonly (readonly GeoObjectId[])[]
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'sweep-surface'
+      readonly profile: readonly GeoObjectId[]
+      readonly path: readonly GeoObjectId[]
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'patch-surface'
+      readonly boundaries: readonly (readonly GeoObjectId[])[]
+      readonly style?: GeoStyle
+    }
+
+/**
+ * 单条创建输入 → 对象定义（批量创建的组装步骤）。
+ *
+ * 只做两件各 createX 方法也在做的事：按当前图层落 `layerId`、把外部数组/向量
+ * 复制成新数组（批量返回后调用方改自己的入参不能污染文档）。id 由调用方给，
+ * 因此同一批里能连续分配而不必反复读 `#document`。
+ */
+function buildCreateDefinition(
+  input: GeoObjectCreateInput,
+  id: GeoObjectId,
+  layerId: GeoLayerId,
+): GeoObjectDef {
+  const style = mergeStyle(undefined, input.style)
+  switch (input.kind) {
+    case 'point':
+      return withStyle<GeoPointDef>(
+        { kind: 'point', id, layerId, point: cloneVec(input.point) },
+        style,
+      )
+    case 'line':
+      return withStyle<GeoLineDef>(
+        { kind: 'line', id, layerId, start: input.start, end: input.end },
+        style,
+      )
+    case 'polyline':
+      return withStyle<GeoPolylineDef>(
+        { kind: 'polyline', id, layerId, points: cloneRefs(input.points), closed: input.closed },
+        style,
+      )
+    case 'circle':
+      return withStyle<GeoCircleDef>(
+        {
+          kind: 'circle',
+          id,
+          layerId,
+          center: input.center,
+          normal: cloneVec(input.normal),
+          radius: input.radius,
+        },
+        style,
+      )
+    case 'arc':
+      return withStyle<GeoArcDef>(
+        { kind: 'arc', id, layerId, start: input.start, through: input.through, end: input.end },
+        style,
+      )
+    case 'ellipse':
+      return withStyle<GeoEllipseDef>(
+        {
+          kind: 'ellipse',
+          id,
+          layerId,
+          center: input.center,
+          normal: cloneVec(input.normal),
+          majorRadius: input.majorRadius,
+          minorRadius: input.minorRadius,
+          rotation: input.rotation,
+        },
+        style,
+      )
+    case 'spline':
+      return withStyle<GeoSplineDef>(
+        {
+          kind: 'spline',
+          id,
+          layerId,
+          fitPoints: cloneRefs(input.fitPoints),
+          closed: input.closed,
+        },
+        style,
+      )
+    case 'trimmed-curve':
+      return withStyle<GeoTrimmedCurveDef>(
+        { kind: 'trimmed-curve', id, layerId, source: input.source, start: input.start, end: input.end },
+        style,
+      )
+    case 'offset-curve':
+      return withStyle<GeoOffsetCurveDef>(
+        { kind: 'offset-curve', id, layerId, source: input.source, distance: input.distance },
+        style,
+      )
+    case 'planar-surface':
+      return withStyle<GeoPlanarSurfaceDef>(
+        { kind: 'planar-surface', id, layerId, origin: input.origin, u: input.u, v: input.v },
+        style,
+      )
+    case 'extrude-surface':
+      return withStyle<GeoExtrudeSurfaceDef>(
+        {
+          kind: 'extrude-surface',
+          id,
+          layerId,
+          profile: cloneRefs(input.profile),
+          vector: cloneVec(input.vector),
+        },
+        style,
+      )
+    case 'revolve-surface':
+      return withStyle<GeoRevolveSurfaceDef>(
+        {
+          kind: 'revolve-surface',
+          id,
+          layerId,
+          profile: cloneRefs(input.profile),
+          axisOrigin: cloneVec(input.axisOrigin),
+          axisDirection: cloneVec(input.axisDirection),
+          angle: input.angle,
+        },
+        style,
+      )
+    case 'loft-surface':
+      return withStyle<GeoLoftSurfaceDef>(
+        { kind: 'loft-surface', id, layerId, sections: cloneRefLists(input.sections) },
+        style,
+      )
+    case 'sweep-surface':
+      return withStyle<GeoSweepSurfaceDef>(
+        {
+          kind: 'sweep-surface',
+          id,
+          layerId,
+          profile: cloneRefs(input.profile),
+          path: cloneRefs(input.path),
+        },
+        style,
+      )
+    case 'patch-surface':
+      return withStyle<GeoPatchSurfaceDef>(
+        { kind: 'patch-surface', id, layerId, boundaries: cloneRefLists(input.boundaries) },
+        style,
+      )
+  }
+}
+
 interface Snapshot {
   label: string
   document: ArchDocument
@@ -478,6 +713,35 @@ export class GeoStore {
   }
 
   // ─────────────────────────── 对象 ───────────────────────────
+
+  /**
+   * 批量创建：所有对象在**一次** `#commit` 里写入，因此只产生一条 undo。
+   *
+   * 入参按顺序分配 id（各自计数器连续递增，和逐条创建结果一致）；任一对象
+   * 不合法（缺引用、几何退化、trimmed/offset 的 source 类型不符…）时整批回滚：
+   * `#commit` 在不可变副本上全量校验，失败不触碰 `#document` 与历史栈。
+   *
+   * 空数组是幂等空操作：不产生“什么都没改”的撤销条目（与 `assignLayer` 同口径）。
+   */
+  createObjects(inputs: readonly GeoObjectCreateInput[]): GeoObjectId[] {
+    if (inputs.length === 0) return []
+    const layerId = this.#document.currentLayerId
+    let counters = this.#document.counters
+    const definitions: GeoObjectDef[] = []
+    const ids: GeoObjectId[] = []
+    for (const input of inputs) {
+      const id = nextGeoObjectId(input.kind, counters)
+      definitions.push(buildCreateDefinition(input, id, layerId))
+      ids.push(id)
+      counters = withCounterBumped(counters, input.kind)
+    }
+    this.#commit('批量创建几何对象', (document) => ({
+      ...document,
+      objects: [...document.objects, ...definitions],
+      counters,
+    }))
+    return ids
+  }
 
   createPoint(point: Vec3, style?: GeoStyle): GeoObjectId {
     const id = nextGeoObjectId('point', this.#document.counters)

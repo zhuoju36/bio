@@ -35,7 +35,14 @@ import {
 } from './geo-model.js'
 
 /** 需要用连续折线（`THREE.Line`）绘制的新曲线；直线/多段线保持 LineSegments。 */
-const SAMPLED_CURVE_KINDS = Object.freeze(['circle', 'arc', 'ellipse', 'spline'])
+const SAMPLED_CURVE_KINDS = Object.freeze([
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'trimmed-curve',
+  'offset-curve',
+])
 
 /** 覆盖层样式；只在拾取模式切换画布光标。 */
 export const GEO_VIEWPORT_STYLES = `

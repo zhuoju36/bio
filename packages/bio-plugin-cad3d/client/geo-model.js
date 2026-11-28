@@ -26,6 +26,8 @@ export const GEO_KIND_LABELS = Object.freeze({
   arc: '弧',
   ellipse: '椭圆',
   spline: '样条',
+  'trimmed-curve': '修剪曲线',
+  'offset-curve': '偏移曲线',
   'planar-surface': '矩形面',
   'extrude-surface': '拉伸面',
   'revolve-surface': '旋转面',
@@ -45,6 +47,22 @@ export const GEO_CURVE_KINDS = Object.freeze([
   'arc',
   'ellipse',
   'spline',
+  'trimmed-curve',
+  'offset-curve',
+])
+
+/**
+ * 可交给内核的曲线 kind：trimmed/offset 的 source 白名单，也是求交/分割的
+ * 可用范围。line/polyline 不在其中——M2b 没有精确直线/折线曲线（与
+ * `bio-geo` 的 `isKernelCurveKind` 同一口径）。
+ */
+export const GEO_KERNEL_CURVE_KINDS = Object.freeze([
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'trimmed-curve',
+  'offset-curve',
 ])
 
 /**
@@ -72,6 +90,8 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   arc: 1,
   ellipse: 1,
   spline: 1,
+  'trimmed-curve': 1,
+  'offset-curve': 1,
   'planar-surface': 2,
   'extrude-surface': 2,
   'revolve-surface': 2,
@@ -80,7 +100,7 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   'patch-surface': 2,
 })
 
-/** 面板分组：点 / 曲线（直线 + 多段线 + 圆/弧/椭圆/样条）/ 面（六种曲面）。 */
+/** 面板分组：点 / 曲线（八种）/ 面（六种曲面）。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
@@ -100,6 +120,9 @@ const MIN_ARC_SEGMENTS = 8
 
 /** 样条每两个拟合点之间至少 8 段细分（9 个采样点，含两端）。 */
 const SPLINE_SUBDIVISIONS = 8
+
+/** 来源链递归深度上限：合法文档无环，这里只兜底手改坏的文档（与 bio-geo 同值）。 */
+const CURVE_CHAIN_MAX_DEPTH = 32
 
 const TWO_PI = Math.PI * 2
 
@@ -784,13 +807,186 @@ function ellipseLength(majorRadius, minorRadius) {
   return Math.PI * (majorRadius + minorRadius) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)))
 }
 
+/* ── trimmed / offset 的采样近似（与 bio-geo query.ts 数值对齐） ── */
+
+/**
+ * 归一化参数切段：把 `[start, end]` 映射到采样折线的下标区间，端点线性插值。
+ *
+ * 这是**显示近似**：内核的归一化参数按曲线自身参数域归一，采样折线按顶点均分，
+ * 两者在圆/椭圆上足够接近，在非均匀的样条上有偏差——精确端点与长度以内核
+ * `trimGeoCurve` 的 B-Rep 结果为准（见 `geo-curve-session.js`）。
+ */
+function sampleCurveRange(points, start, end) {
+  if (!Array.isArray(points) || points.length < 2) return []
+  const lastIndex = points.length - 1
+  const from = clampUnit(start, 0) * lastIndex
+  const to = clampUnit(end, 1) * lastIndex
+  if (!(to > from)) return []
+  const sampled = []
+  const fromPoint = interpolateSample(points, from)
+  if (fromPoint === undefined) return []
+  sampled.push(fromPoint)
+  for (let index = Math.floor(from) + 1; index < to; index += 1) {
+    const point = points[index]
+    if (point !== undefined) sampled.push(point)
+  }
+  const toPoint = interpolateSample(points, to)
+  if (toPoint !== undefined) sampled.push(toPoint)
+  return sampled
+}
+
+function interpolateSample(points, position) {
+  const lastIndex = points.length - 1
+  const lower = Math.floor(position)
+  const upper = Math.min(lower + 1, lastIndex)
+  const from = points[lower]
+  if (from === undefined) return undefined
+  const to = points[upper]
+  if (to === undefined || upper === lower) return from
+  const t = position - lower
+  return [
+    from[0] + (to[0] - from[0]) * t,
+    from[1] + (to[1] - from[1]) * t,
+    from[2] + (to[2] - from[2]) * t,
+  ]
+}
+
+function clampUnit(value, fallback) {
+  if (!Number.isFinite(value)) return fallback
+  if (value < 0) return 0
+  if (value > 1) return 1
+  return value
+}
+
+/**
+ * 采样折线上的近似平面偏移。
+ *
+ * 方向 = `unit(tangent) × planeNormal`：对圆/椭圆（点按法向逆时针采样）这正好是
+ * 离心方向，因此“正 = 外扩”与内核 `offsetGeoCurve` 的符号一致。拿不到平面法向
+ * 时退回源采样——宁可少算距离，也不画一条方向任意的折线。
+ */
+function sampleOffsetPoints(points, distance, planeNormal) {
+  if (!Array.isArray(points) || points.length === 0) return []
+  if (!Number.isFinite(distance) || distance === 0 || planeNormal === undefined) {
+    return points.map((point) => point)
+  }
+  const offset = []
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    if (current === undefined) continue
+    const tangent = sampleTangent(points, index)
+    if (tangent === undefined) {
+      offset.push(current)
+      continue
+    }
+    const side = normalizeVector(cross(tangent, planeNormal))
+    if (side === undefined) {
+      offset.push(current)
+      continue
+    }
+    offset.push(add(current, scale(side, distance)))
+  }
+  return offset
+}
+
+/** 采样点处切线：中心差分；端点三点外推（与 bio-geo 同一算法，端点才不拧向一侧）。 */
+function sampleTangent(points, index) {
+  const current = points[index]
+  if (current === undefined) return undefined
+  const previous = points[index - 1]
+  const next = points[index + 1]
+  if (previous !== undefined && next !== undefined) {
+    return normalizeVector(subtract(next, previous))
+  }
+  if (previous === undefined && next !== undefined) {
+    const second = points[index + 2]
+    if (second !== undefined) {
+      return normalizeVector(subtract(scale(next, 4), add(scale(current, 3), second)))
+    }
+    return normalizeVector(subtract(next, current))
+  }
+  if (next === undefined && previous !== undefined) {
+    const secondLast = points[index - 2]
+    if (secondLast !== undefined) {
+      return normalizeVector(add(subtract(scale(current, 3), scale(previous, 4)), secondLast))
+    }
+    return normalizeVector(subtract(current, previous))
+  }
+  return undefined
+}
+
+/** 曲线所在平面的法向：圆/椭圆取字段，弧由三点定圆，样条用 Newell 法向。 */
+function curvePlaneNormal(document, def, depth = 0) {
+  if (depth > CURVE_CHAIN_MAX_DEPTH || !isRecord(def)) return undefined
+  switch (def.kind) {
+    case 'circle':
+    case 'ellipse':
+      return normalizeVector(vec(def.normal) ?? [0, 0, 0])
+    case 'arc': {
+      const geometry = arcGeometry(document, def)
+      return geometry === undefined ? undefined : geometry.normal
+    }
+    case 'spline': {
+      const fitPoints = splineFitPointsOf(document, def)
+      if (fitPoints === undefined || fitPoints.length < 3) return undefined
+      return newellNormal(fitPoints)
+    }
+    case 'trimmed-curve':
+    case 'offset-curve': {
+      const source = findObject(document, def.source)
+      return source === undefined ? undefined : curvePlaneNormal(document, source, depth + 1)
+    }
+    default:
+      return undefined
+  }
+}
+
+/** Newell 法：用多边形（按顺序 + 隐式闭合）估一个最佳拟合平面法向。 */
+function newellNormal(points) {
+  let x = 0
+  let y = 0
+  let z = 0
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index]
+    const next = points[(index + 1) % points.length]
+    if (current === undefined || next === undefined) continue
+    x += (current[1] - next[1]) * (current[2] + next[2])
+    y += (current[2] - next[2]) * (current[0] + next[0])
+    z += (current[0] - next[0]) * (current[1] + next[1])
+  }
+  return normalizeVector([x, y, z])
+}
+
+/**
+ * 来源链最内层 base 曲线 kind（trimmed/offset 逐层向上）。
+ *
+ * 与 `bio-geo` 的 `baseCurveKindOf` 同口径：面板/命令用它判断“这条曲线能不能
+ * 偏移”（内核 offset 只支持圆/弧/椭圆，样条/直线/折线会被文档层 422）。
+ */
+export function baseCurveKind(document, object) {
+  let current = object
+  const seen = new Set()
+  for (let depth = 0; depth <= CURVE_CHAIN_MAX_DEPTH; depth += 1) {
+    if (!isRecord(current) || typeof current.id !== 'string') return undefined
+    if (seen.has(current.id)) return undefined
+    seen.add(current.id)
+    if (current.kind === 'trimmed-curve' || current.kind === 'offset-curve') {
+      current = findObject(document, current.source)
+      continue
+    }
+    return current.kind
+  }
+  return undefined
+}
+
 /**
  * 曲线采样：返回折线与闭合标记，供包围盒、长度近似与（M2b 之前的）显示使用。
  *
  * - line/polyline：直接返回端点/顶点（闭合语义由 `closed` 字段单独表达）；
  * - circle/ellipse：缺省 64 段，points 长度 65（含重复的首点，便于直接画闭合环）；
  * - arc：按 sweep 分配段数，至少 8 段；
- * - spline：centripetal Catmull-Rom 过拟合点，每段 8 细分；closed 时首尾相接。
+ * - spline：centripetal Catmull-Rom 过拟合点，每段 8 细分；closed 时首尾相接；
+ * - trimmed/offset：先递归采样 source，再按归一化参数切段 / 沿曲线平面法向平移。
  *
  * `maxSegments` 只影响圆/弧/椭圆的段数（样条固定细分，避免长样条采样爆炸）。
  * 非曲线对象或引用缺失/数值非法时返回 `{points: [], closed: false}`，
@@ -802,8 +998,20 @@ function ellipseLength(majorRadius, minorRadius) {
  * @returns {{points: number[][], closed: boolean}}
  */
 export function sampleCurveObject(document, def, maxSegments) {
+  return sampleCurveObjectAt(document, def, maxSegments, 0)
+}
+
+/**
+ * 带深度的采样实现：trimmed/offset 需要递归 source（链式曲线）。
+ *
+ * 服务端 `sampleCurve` 只返回顶点数组；客户端额外需要 `closed` 决定是否补回边，
+ * 因此这里按 kind 单独给出闭合语义：trimmed 的段一律开放（内核 `trimGeoCurve`
+ * 的段语义），offset 继承源曲线的闭合性。
+ */
+function sampleCurveObjectAt(document, def, maxSegments, depth) {
   const empty = { points: [], closed: false }
   if (!isRecord(def)) return empty
+  if (depth > CURVE_CHAIN_MAX_DEPTH) return empty
   switch (def.kind) {
     case 'line': {
       const start = resolvePoint(document, def.start)
@@ -879,6 +1087,30 @@ export function sampleCurveObject(document, def, maxSegments) {
       if (points.length === 0) return empty
       return { points, closed: def.closed === true }
     }
+    case 'trimmed-curve': {
+      const source = findObject(document, def.source)
+      if (source === undefined) return empty
+      const points = sampleCurveRange(
+        sampleCurveObjectAt(document, source, maxSegments, depth + 1).points,
+        def.start,
+        def.end,
+      )
+      if (points.length === 0) return empty
+      // 内核的 trim 段是开放曲线（即使区间取满 [0,1] 也不当作闭合环）。
+      return { points, closed: false }
+    }
+    case 'offset-curve': {
+      const source = findObject(document, def.source)
+      if (source === undefined) return empty
+      const sampled = sampleCurveObjectAt(document, source, maxSegments, depth + 1)
+      const points = sampleOffsetPoints(
+        sampled.points,
+        def.distance,
+        curvePlaneNormal(document, source, depth + 1),
+      )
+      if (points.length === 0) return empty
+      return { points, closed: sampled.closed }
+    }
     default:
       return empty
   }
@@ -930,6 +1162,13 @@ export function curveLengthObject(document, def) {
       if (sampled.points.length < 2) return undefined
       return polylineLength(sampled.points, false)
     }
+    case 'trimmed-curve':
+    case 'offset-curve': {
+      // 显示/面板的长度按源链采样折线近似；精确值以内核 trim/offset 的 B-Rep 为准。
+      const sampled = sampleCurveObject(document, def)
+      if (sampled.points.length < 2) return undefined
+      return polylineLength(sampled.points, false)
+    }
     default:
       return undefined
   }
@@ -959,7 +1198,7 @@ export function closedCurveVertices(points, closed) {
  * 仍然列出它们（可见性是样式，不是删除）。引用缺失的对象直接跳过——服务端
  * 校验保证合法，但 UI 不应因为一份坏文档整片空白。
  *
- * `curves` 覆盖全部六种曲线（line/polyline/circle/arc/ellipse/spline），每条输出
+ * `curves` 覆盖全部八种曲线（含 trimmed/offset），每条输出
  * `segments`（采样折线顶点）与 `closed`；`lines`/`polylines` 保留原字段，
  * 供 P169 的既有消费者与测试继续使用（同一对象在两个数组里引用同一份数据）。
  *
@@ -1152,7 +1391,9 @@ export function objectCenter(document, id) {
     object.kind === 'circle' ||
     object.kind === 'arc' ||
     object.kind === 'ellipse' ||
-    object.kind === 'spline'
+    object.kind === 'spline' ||
+    object.kind === 'trimmed-curve' ||
+    object.kind === 'offset-curve'
   ) {
     return sampledCenter(sampleCurveObject(document, object).points)
   }
@@ -1195,7 +1436,9 @@ function averageOf(points) {
  *  - circle：`center` / `radius` / `normal` / `length`；
  *  - arc：`start` / `through` / `end` / `radius` / `sweep`（弧度）/ `length`；
  *  - ellipse：`center` / `majorRadius` / `minorRadius` / `rotation`（弧度）/ `length`；
- *  - spline：`fitPoints` / `fitPointCount` / `closed` / `length`。
+ *  - spline：`fitPoints` / `fitPointCount` / `closed` / `length`；
+ *  - trimmed-curve：`source` / `start` / `end` / `length`（近似）；
+ *  - offset-curve：`source` / `distance` / `length`（近似）。
  *
  * @returns {null | {
  *   id: string, kind: string, kindLabel: string, name: string, visible: boolean,
@@ -1292,6 +1535,19 @@ export function describeObject(document, id, extras = {}) {
     summary.fitPoints = fitPoints
     summary.fitPointCount = Array.isArray(object.fitPoints) ? object.fitPoints.length : 0
     summary.closed = object.closed === true
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
+  if (object.kind === 'trimmed-curve') {
+    summary.source = typeof object.source === 'string' ? object.source : ''
+    if (Number.isFinite(object.start)) summary.start = object.start
+    if (Number.isFinite(object.end)) summary.end = object.end
+    summary.length = curveLengthObject(document, object)
+    return summary
+  }
+  if (object.kind === 'offset-curve') {
+    summary.source = typeof object.source === 'string' ? object.source : ''
+    if (Number.isFinite(object.distance)) summary.distance = object.distance
     summary.length = curveLengthObject(document, object)
     return summary
   }
