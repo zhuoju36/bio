@@ -32,12 +32,11 @@ import { parentPort, workerData } from 'node:worker_threads'
 
 import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
 
-import { createSolveService } from './solve-service.ts'
+import { assertSolveSpecializations, createSolveService } from './solve-service.ts'
 import type { SolveService } from './solve-service.ts'
 import {
   SOLVE_WORKER_DOCUMENT_INVALID,
   SOLVE_WORKER_INPUT_INVALID,
-  SOLVE_WORKER_SPECIALIZATION_MISSING,
   SOLVE_WORKER_SOLVE_FAILED,
   SOLVE_WORKER_WASM_MISSING,
   parseSolveWorkerInput,
@@ -78,24 +77,6 @@ function postLog(entry: SolveLogEntry): void {
   }
 }
 
-/** 核对 worker 的特化与主线程一致；不一致时给出可操作的差异清单。 */
-function assertSpecializations(service: SolveService, required: readonly string[]): void {
-  const available = new Set(service.specializationIds)
-  const missing = required.filter((id) => !available.has(id))
-  if (missing.length === 0) return
-  throw Object.assign(
-    new Error(
-      `求解 worker 的装配缺少主线程声明的特化：${missing.join('、')}` +
-        `（worker 已登记：${service.specializationIds.join('、') || '（无）'}）。` +
-        '这会让 worker 的文档校验与主线程不一致（多出 group-kind-unknown / ' +
-        'specialization-missing 警告），不能把结果当作等价。' +
-        '请在 examples/bio-demo-web/src/solve-service.ts 的 SOLVE_WORKER_SPECIALIZATIONS ' +
-        '里补上对应特化的描述符（或从当前 profile 里移除该特化）。',
-    ),
-    { code: SOLVE_WORKER_SPECIALIZATION_MISSING },
-  )
-}
-
 async function main(): Promise<void> {
   const startedAt = performance.now()
   let input
@@ -109,7 +90,7 @@ async function main(): Promise<void> {
   let service: SolveService
   try {
     service = await createSolveService({ modulePath: input.femrsModule })
-    assertSpecializations(service, input.specializationIds)
+    assertSolveSpecializations(service, input.specializationIds)
   } catch (error) {
     const code =
       typeof (error as { code?: unknown }).code === 'string'

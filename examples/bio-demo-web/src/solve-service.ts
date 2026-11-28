@@ -41,6 +41,8 @@ import { MULTISTORY_SPECIALIZATION } from '@zhuoju36/bio-plugin-struct-multistor
 import { FemrsSolver, createNodeLoader } from '@zhuoju36/bio-struct-solver-femrs'
 import type { FemrsModule } from '@zhuoju36/bio-struct-solver-femrs'
 
+import { SOLVE_WORKER_SPECIALIZATION_MISSING } from './solve-worker-protocol.ts'
+
 /**
  * worker 会登记的特化。
  *
@@ -147,4 +149,35 @@ export async function createSolveService(options: {
   }
 
   return { service, specializationIds: specializations.list().map((spec) => spec.id), kernelVersion }
+}
+
+/**
+ * 核对求解环境的特化与主线程一致；不一致时给出可操作的差异清单。
+ *
+ * 为什么两种后端都要过这一关：`StructWorkbench.check()` 用特化注册表判定分组
+ * 种类（`group-kind-unknown`）与项目声明的特化是否已装配
+ * （`specialization-missing`）。求解环境少装一个特化，数字可能仍然一样，但
+ * 诊断与日志会不同——那不能叫"等价"。
+ *
+ * @param subject 错误消息里怎么称呼求解环境（`求解 worker` / `求解 sidecar`）。
+ */
+export function assertSolveSpecializations(
+  service: SolveService,
+  required: readonly string[],
+  subject = '求解 worker',
+): void {
+  const available = new Set(service.specializationIds)
+  const missing = required.filter((id) => !available.has(id))
+  if (missing.length === 0) return
+  throw Object.assign(
+    new Error(
+      `${subject} 的装配缺少主线程声明的特化：${missing.join('、')}` +
+        `（${subject} 已登记：${service.specializationIds.join('、') || '（无）'}）。` +
+        '这会让求解环境的文档校验与主线程不一致（多出 group-kind-unknown / ' +
+        'specialization-missing 警告），不能把结果当作等价。' +
+        '请在 examples/bio-demo-web/src/solve-service.ts 的 ' +
+        'SOLVE_WORKER_SPECIALIZATIONS 里补上对应特化的描述符（或从当前 profile 里移除该特化）。',
+    ),
+    { code: SOLVE_WORKER_SPECIALIZATION_MISSING },
+  )
 }

@@ -1,0 +1,104 @@
+# P164 验收日志（本地 Node sidecar 求解后端 / 阶段 A）
+
+夹具：三层框架示例（guid 1ydcPvT2L0tfHBu7$1_Ghd，10 个工况）
+
+── ① 启动 sidecar 服务（:5226）──
+PASS 启动日志确认 SOLVE_RUNTIME=sidecar 生效：[bio-demo] 求解运行时：sidecar（本地 Node 子进程，NDJSON / stdin-stdout）
+
+── ② 流式求解「恒载」「活载」──
+PASS 「恒载」流式求解返回 result 行：200，633 ms
+PASS 首行 start 带 solveId（取消入口）：solve-mx06lgl4-1
+PASS 求解日志逐条到达（≥5 行）：29 行
+PASS 日志含「开始求解」
+PASS 日志含「求解完成」
+PASS 「活载」流式求解返回 result 行
+sidecar 求解：恒载 633 ms、活载 575 ms；启动（子进程内）21 ms
+PASS 两个工况绑定同一个 inputHash（同一份输入）：bd153d6a
+PASS 两个工况合并在 1 个结果文件里：files=1
+PASS 结果路径 = <resultsRoot>/<guidSafe>/<inputHash>.bin.gz：/tmp/p164-data/struct-results/1ydcPvT2L0tfHBu7_1_Ghd/bd153d6a.bin.gz
+PASS 文件名就是 inputHash：bd153d6a.bin.gz
+结果文件：/tmp/p164-data/struct-results/1ydcPvT2L0tfHBu7_1_Ghd/bd153d6a.bin.gz（12615 字节）
+PASS 每次 sidecar 求解结束后没有残留子进程
+
+── ③ 求解中取消（space-truss）──
+PASS 取消用例拿到 solveId：solve-mx06lif5-3
+PASS 取消前 sidecar 子进程确实在运行：pid=3412102
+PASS POST /api/solve/cancel → 200 {ok:true}：200 {"ok":true,"solveId":"solve-mx06lif5-3"}
+PASS 取消后流内出现 cancelled 行
+PASS 取消后没有结果行（不把半截结果当成功）
+PASS 重复取消同一 solveId → 404（已经结束）：404
+PASS 取消后 sidecar 子进程退出（无孤儿）：pid=3412102
+
+── ④ 同目录重启，只打开项目不求解 ──
+PASS 停服务后没有孤儿 sidecar 进程
+PASS 重启后打开项目成功：200
+PASS 重启后 /api/struct/state 200：200
+PASS 重启后不求解也有 run：""
+PASS 恢复后两条工况都在：恒载,活载
+PASS 恢复的结果不过期
+
+── ⑤ UI：打开项目 → 求解 → 结果面板 / 视口 ──
+PASS 结果面板显示选中构件的结果：构件 #5 类型：框架 · 工况「恒载」 单元 #1 frame3d · local 分量 i 端 j 端 轴力 N -379.016 kN -356.951 kN 剪力 V_y 2.64194 kN 2.64194 kN 剪力 V_z 2
+PASS 视口 canvas 存在
+PASS 视口 canvas 有实际尺寸（不是 0×0）：1034×659
+截图 /home/zhuoju36/software-automation/bio-wt/p740/docs/ui-mockups/real/p164-sidecar-solve.png
+PASS 浏览器 console / pageerror 0 error
+PASS UI 求解结束后没有残留子进程
+
+── ⑥ 同输入 worker 对拍（:5227）──
+PASS 对拍服务确实运行在 worker 后端
+sidecar 关键数：{"inputHash":"bd153d6a","solverId":"femrs","dofs":6,"caseNames":["恒载"],"maxDisplacement":0.0009336178761228223,"firstReaction":2641.940824581873,"firstEndForce":379015.70250460034}
+worker  关键数：{"inputHash":"bd153d6a","solverId":"femrs","dofs":6,"caseNames":["恒载"],"maxDisplacement":0.0009336178761228223,"firstReaction":2641.940824581873,"firstEndForce":379015.70250460034}
+PASS 对拍：inputHash 相同：bd153d6a
+PASS 对拍：solverId 相同：femrs
+PASS 对拍：dofs 相同：6
+PASS 对拍：工况集合相同：["恒载"]
+PASS 对拍：最大位移相同：0.0009336178761228223 vs 0.0009336178761228223
+PASS 对拍：首个反力相同：2641.940824581873 vs 2641.940824581873
+PASS 对拍：首个端力相同：379015.70250460034 vs 379015.70250460034
+PASS worker 求解结束后没有子进程（threads 不是进程）
+PASS 收尾：没有残留 sidecar 子进程
+
+P164 验收：40/40 通过
+
+## 检查清单
+- [x] 启动日志确认 SOLVE_RUNTIME=sidecar 生效：[bio-demo] 求解运行时：sidecar（本地 Node 子进程，NDJSON / stdin-stdout）
+- [x] 「恒载」流式求解返回 result 行：200，633 ms
+- [x] 首行 start 带 solveId（取消入口）：solve-mx06lgl4-1
+- [x] 求解日志逐条到达（≥5 行）：29 行
+- [x] 日志含「开始求解」
+- [x] 日志含「求解完成」
+- [x] 「活载」流式求解返回 result 行
+- [x] 两个工况绑定同一个 inputHash（同一份输入）：bd153d6a
+- [x] 两个工况合并在 1 个结果文件里：files=1
+- [x] 结果路径 = <resultsRoot>/<guidSafe>/<inputHash>.bin.gz：/tmp/p164-data/struct-results/1ydcPvT2L0tfHBu7_1_Ghd/bd153d6a.bin.gz
+- [x] 文件名就是 inputHash：bd153d6a.bin.gz
+- [x] 每次 sidecar 求解结束后没有残留子进程
+- [x] 取消用例拿到 solveId：solve-mx06lif5-3
+- [x] 取消前 sidecar 子进程确实在运行：pid=3412102
+- [x] POST /api/solve/cancel → 200 {ok:true}：200 {"ok":true,"solveId":"solve-mx06lif5-3"}
+- [x] 取消后流内出现 cancelled 行
+- [x] 取消后没有结果行（不把半截结果当成功）
+- [x] 重复取消同一 solveId → 404（已经结束）：404
+- [x] 取消后 sidecar 子进程退出（无孤儿）：pid=3412102
+- [x] 停服务后没有孤儿 sidecar 进程
+- [x] 重启后打开项目成功：200
+- [x] 重启后 /api/struct/state 200：200
+- [x] 重启后不求解也有 run：""
+- [x] 恢复后两条工况都在：恒载,活载
+- [x] 恢复的结果不过期
+- [x] 结果面板显示选中构件的结果：构件 #5 类型：框架 · 工况「恒载」 单元 #1 frame3d · local 分量 i 端 j 端 轴力 N -379.016 kN -356.951 kN 剪力 V_y 2.64194 kN 2.64194 kN 剪力 V_z 2
+- [x] 视口 canvas 存在
+- [x] 视口 canvas 有实际尺寸（不是 0×0）：1034×659
+- [x] 浏览器 console / pageerror 0 error
+- [x] UI 求解结束后没有残留子进程
+- [x] 对拍服务确实运行在 worker 后端
+- [x] 对拍：inputHash 相同：bd153d6a
+- [x] 对拍：solverId 相同：femrs
+- [x] 对拍：dofs 相同：6
+- [x] 对拍：工况集合相同：["恒载"]
+- [x] 对拍：最大位移相同：0.0009336178761228223 vs 0.0009336178761228223
+- [x] 对拍：首个反力相同：2641.940824581873 vs 2641.940824581873
+- [x] 对拍：首个端力相同：379015.70250460034 vs 379015.70250460034
+- [x] worker 求解结束后没有子进程（threads 不是进程）
+- [x] 收尾：没有残留 sidecar 子进程
