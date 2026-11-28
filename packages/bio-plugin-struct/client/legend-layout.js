@@ -2,11 +2,17 @@
  * 色标（HTML 图例）的**布局纯函数**与渐变字符串（无 three、无 DOM）。
  *
  * 色标从"右下角横向条"改成"右边缘竖直条"后，"条放哪儿、多大、会不会压住
- * 右下角的视图立方体（gizmo）"就变成了必须被测试钉住的决策点：画布尺寸、
- * 窗口宽度（窄屏要缩短）、gizmo 尺寸任一变化都会改答案。把这些算术留在这里，
- * `viewport.js` 只负责把返回值写进 inline style —— 和 `box-select.js`、
- * `pointer-profile.js` 同一分层理由：视口依赖 three / 浏览器 API，Node 测试
- * import 不了，而"负坐标""压住 gizmo""窄屏和右栏重叠"恰恰是用户验收项。
+ * 别的浮动元素"就变成了必须被测试钉住的决策点：画布尺寸、窗口宽度（窄屏要
+ * 缩短）任一变化都会改答案。把这些算术留在这里，`viewport.js` 只负责把
+ * 返回值写进 inline style —— 和 `box-select.js`、`pointer-profile.js` 同一
+ * 分层理由：视口依赖 three / 浏览器 API，Node 测试 import 不了，而"负坐标"
+ * "越出画布""窄屏和右栏重叠"恰恰是用户验收项。
+ *
+ * ## P160：不再给右下角 gizmo 留位
+ *
+ * 三维坐标轴 gizmo 从右下角移到左上角（见 `gizmo-layout.js`），色标在右缘，
+ * 两者不再共享右下角，因此这里删掉了 `LEGEND_GIZMO_*` 与"条底必须高于
+ * gizmo 上沿"的预算。色标只需保证：不越出画布右缘、不越过下缘、窄屏缩短。
  *
  * ## 位置约定
  *
@@ -44,11 +50,6 @@ export const LEGEND_NARROW_WIDTH = 1200
 export const LEGEND_MIN_WIDTH = 400
 /** 画布低于此高度也按降级处理：竖条放不下 140px 时不再硬撑。 */
 export const LEGEND_MIN_HEIGHT = 260
-/** 右下角视图立方体的边长与它到画布右/下边缘的间距（与 `viewport.js` 一致）。 */
-export const LEGEND_GIZMO_SIZE = 92
-export const LEGEND_GIZMO_MARGIN = 14
-/** 色标与 gizmo 之间至少留的间隙（需求 ≥ 12px）。 */
-export const LEGEND_GIZMO_GAP = 12
 /** 标题/脚注可以向竖条左侧伸展的最大宽度（右对齐到色标块右缘）。 */
 export const LEGEND_LABEL_MAX_WIDTH = 200
 
@@ -56,6 +57,8 @@ export const LEGEND_LABEL_MAX_WIDTH = 200
 const LAYOUT = Object.freeze({
   /** 右侧留白：色标块不贴死画布边缘。 */
   right: 12,
+  /** 底部留白：竖条 + 脚注不越过画布下缘。 */
+  bottom: 12,
   /** 竖条与刻度列的水平间隙。 */
   tickGap: 8,
   /** 刻度列宽：`-123.456` / `+123.456` 这类最长刻度按 10px 等宽字约 52px。 */
@@ -63,7 +66,7 @@ const LAYOUT = Object.freeze({
   /** 标题区高度（10px / 1.3 两行 + 与条的间隙）。 */
   titleHeight: 32,
   titleGap: 6,
-  /** 脚注区高度（10px / 1.25 两行）：宁可预留，不让文字压住 gizmo。 */
+  /** 脚注区高度（10px / 1.25 两行）：宁可预留，不让文字压住下缘。 */
   noteHeight: 28,
   /** 色标块顶部最小留白。 */
   topMin: 12,
@@ -88,11 +91,9 @@ function nonNegative(value) {
  *   width?: number,
  *   height?: number,
  *   windowWidth?: number,
- *   gizmoSize?: number,
- *   gizmoMargin?: number,
- * }} [input] 画布（视口 wrapper）的 CSS 像素尺寸与右下角 gizmo 占位；`windowWidth`
- *   是整个窗口宽度，只有"窄窗口"判定用它（画布本身已经被左右栏吃掉一截，
- *   1600px 窗口下画布只剩 ~1000px，按画布宽判会把正常窗口误判成窄屏）。
+ * }} [input] 画布（视口 wrapper）的 CSS 像素尺寸；`windowWidth` 是整个窗口
+ *   宽度，只有"窄窗口"判定用它（画布本身已经被左右栏吃掉一截，1600px 窗口
+ *   下画布只剩 ~1000px，按画布宽判会把正常窗口误判成窄屏）。
  *   缺字段/坏值按默认值与 0 处理，不抛异常（布局函数被 resize 每帧调用）。
  * @returns {{
  *   left: number, top: number,
@@ -110,8 +111,6 @@ export function legendLayout(input) {
   const height = nonNegative(finiteOr(source.height, 0))
   // 窄窗口按整个窗口宽判定（调用方不传时退回画布宽，保持纯函数的旧行为）。
   const windowWidth = nonNegative(finiteOr(source.windowWidth, width))
-  const gizmoSize = nonNegative(finiteOr(source.gizmoSize, LEGEND_GIZMO_SIZE))
-  const gizmoMargin = nonNegative(finiteOr(source.gizmoMargin, LEGEND_GIZMO_MARGIN))
 
   const narrow = windowWidth < LEGEND_NARROW_WIDTH
   const degraded = width < LEGEND_MIN_WIDTH || height < LEGEND_MIN_HEIGHT
@@ -132,9 +131,8 @@ export function legendLayout(input) {
   // 标题/脚注允许**向左伸展**（右对齐到块右缘）：不越过右栏、也不出画布左缘。
   const labelWidth = Math.round(Math.min(LEGEND_LABEL_MAX_WIDTH, left + titleWidth))
 
-  // 纵向预算：整块（标题 + 条 + 脚注）必须落在 gizmo 上沿再往上 12px。
-  const gizmoTop = height - gizmoMargin - gizmoSize
-  const bottomLimit = gizmoTop - LEGEND_GIZMO_GAP
+  // 纵向预算：整块（标题 + 条 + 脚注）落在画布下缘留白之上。
+  const bottomLimit = height - LAYOUT.bottom
   const reserved = LAYOUT.titleHeight + LAYOUT.titleGap + LAYOUT.noteHeight
   const desiredBarHeight = narrow ? LEGEND_BAR_HEIGHT_NARROW : LEGEND_BAR_HEIGHT
   const maxBarHeight = nonNegative(bottomLimit - LAYOUT.topMin - reserved)

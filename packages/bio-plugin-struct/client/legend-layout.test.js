@@ -5,8 +5,8 @@
  *
  *  1. 常见画布（1600×900 左右）：条宽 18–22、条高 140–180，整块在画布内；
  *  2. 大值在上：`legendGradientCss` 必须是 `linear-gradient(to top, …)`；
- *  3. 不与右下角 gizmo 重叠：条的底边 + 12px 间隙 ≤ gizmo 上沿；
- *  4. 窄窗口（< 1200）：高度降到 120，仍不压 gizmo；
+ *  3. P160 后不再给右下角 gizmo 留位：坐标轴在左上角，色标贴右缘且不越下缘；
+ *  4. 窄窗口（< 1200）：高度降到 120；
  *  5. 极小画布（< 400 宽 / 很矮）：给降级值，**所有坐标 ≥ 0**、不抛异常；
  *  6. 畸形输入（缺字段 / NaN / Infinity / 负数 / null）：兜底为有限数。
  */
@@ -17,36 +17,22 @@ import {
   LEGEND_BAR_HEIGHT,
   LEGEND_BAR_HEIGHT_NARROW,
   LEGEND_BAR_WIDTH,
-  LEGEND_GIZMO_GAP,
-  LEGEND_GIZMO_MARGIN,
-  LEGEND_GIZMO_SIZE,
   legendGradientCss,
   legendLayout,
 } from './legend-layout.js'
 
-/** 竖条底边到 gizmo 上沿的净间隙（像素）。 */
-function gapToGizmo(layout, { height, gizmoSize, gizmoMargin }) {
-  return height - gizmoMargin - gizmoSize - layout.barBottom
-}
-
-/** 常见画布上的一条基线断言：尺寸、贴右、非负、不压 gizmo。 */
+/** 常见画布上的一条基线断言：尺寸、贴右、非负、不越下缘。 */
 function assertCommonLayout(layout, width, height, { barHeight }) {
   assert.ok(layout.barWidth >= 18 && layout.barWidth <= 22, `条宽越界：${layout.barWidth}`)
   assert.equal(layout.barHeight, barHeight)
   assert.equal(layout.tickSide, 'right', '刻度文字在条右侧')
   assert.ok(layout.left >= 0 && layout.top >= 0, '左/上坐标不能为负')
   assert.ok(layout.left + layout.barWidth <= width, '竖条不能越出画布右缘')
-  assert.ok(
-    layout.barBottom + LEGEND_GIZMO_GAP <=
-      height - LEGEND_GIZMO_MARGIN - LEGEND_GIZMO_SIZE,
-    `色标压住了 gizmo：条底 ${layout.barBottom}，gizmo 上沿 ${
-      height - LEGEND_GIZMO_MARGIN - LEGEND_GIZMO_SIZE
-    }`,
-  )
+  assert.ok(layout.barBottom <= height, `色标越过画布下缘：条底 ${layout.barBottom}`)
   assert.equal(layout.degraded, false)
 }
 
-test('常见画布 1600×900：竖条 20×164，贴右、刻度在右、不压 gizmo', () => {
+test('常见画布 1600×900：竖条 20×164，贴右、刻度在右、不越下缘', () => {
   const layout = legendLayout({ width: 1600, height: 900 })
   assertCommonLayout(layout, 1600, 900, { barHeight: LEGEND_BAR_HEIGHT })
   assert.equal(layout.barWidth, LEGEND_BAR_WIDTH)
@@ -57,25 +43,19 @@ test('常见画布 1600×900：竖条 20×164，贴右、刻度在右、不压 g
   )
   // 高度预算里给标题与脚注留了空间，标题不会压住条。
   assert.ok(layout.barTop >= layout.top + layout.titleHeight)
-  assert.ok(gapToGizmo(layout, {
-    height: 900,
-    gizmoSize: LEGEND_GIZMO_SIZE,
-    gizmoMargin: LEGEND_GIZMO_MARGIN,
-  }) >= 12)
 })
 
-test('常见画布 1366×768 与 1920×1080：尺寸不变、整块仍在画布内且不压 gizmo', () => {
+test('常见画布 1366×768 与 1920×1080：尺寸不变、整块仍在画布内', () => {
   for (const [width, height] of [
     [1366, 768],
     [1920, 1080],
   ]) {
     const layout = legendLayout({ width, height })
     assertCommonLayout(layout, width, height, { barHeight: LEGEND_BAR_HEIGHT })
-    assert.ok(layout.barBottom <= height)
   }
 })
 
-test('窄窗口 1000×700：条高降到 120，仍不压 gizmo', () => {
+test('窄窗口 1000×700：条高降到 120，仍在画布内', () => {
   const layout = legendLayout({ width: 1000, height: 700 })
   assertCommonLayout(layout, 1000, 700, { barHeight: LEGEND_BAR_HEIGHT_NARROW })
   assert.equal(layout.barWidth, 18, '窄窗口条宽 18px（仍在 18–22 内）')
@@ -119,6 +99,15 @@ test('大值在上：竖直色标的渐变方向固定为 to top', () => {
   assert.match(legendGradientCss(null), /^linear-gradient\(to top,/)
 })
 
+test('P160：色标只贴右缘，不再给右下角 gizmo 留位（gizmo 已移到左上）', () => {
+  // 同一画布高度下，色标不再被右下角 gizmo 挤短：164 能放下就用满。
+  const layout = legendLayout({ width: 1600, height: 900 })
+  assert.equal(layout.barHeight, LEGEND_BAR_HEIGHT)
+  // 竖直居中偏下，但整块不越过下缘；顶端仍留 12px。
+  assert.ok(layout.top >= 12)
+  assert.ok(layout.barBottom + 12 <= 900)
+})
+
 test('极小画布 320×200（< 400）：给降级值，所有坐标非负、不抛异常', () => {
   const layout = legendLayout({ width: 320, height: 200 })
   assert.equal(layout.degraded, true)
@@ -152,7 +141,7 @@ test('畸形输入：缺字段 / NaN / Infinity / 负数 / null 都兜底成有�
     {},
     { width: Number.NaN, height: Number.NaN },
     { width: Number.POSITIVE_INFINITY, height: -100 },
-    { width: '1600', height: '900', gizmoSize: 'x' },
+    { width: '1600', height: '900', windowWidth: 'x' },
   ]) {
     const layout = legendLayout(input)
     for (const [name, value] of Object.entries(layout)) {
