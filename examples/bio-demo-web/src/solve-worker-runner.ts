@@ -28,7 +28,7 @@
 
 import { Worker } from 'node:worker_threads'
 
-import type { AnalysisRun, SolveLogEntry } from '@zhuoju36/bio-plugin-struct-workbench'
+import type { AnalysisRun } from '@zhuoju36/bio-plugin-struct-workbench'
 
 import {
   SOLVE_CANCELLED,
@@ -39,40 +39,15 @@ import {
 } from './solve-worker-protocol.ts'
 import type { SolveWorkerInput, SolveWorkerMessage } from './solve-worker-protocol.ts'
 
-/** 带稳定 `code` 的 worker 失败；HTTP 层据此映射状态码与错误行。 */
-export class SolveWorkerError extends Error {
-  override readonly name = 'SolveWorkerError'
-  /** 稳定英文错误码（`solve-cancelled` / `solve-timeout` / `wasm-missing` …）。 */
-  readonly code: string
+import { SolveBackendError, nextSolveJobId } from './solve-backend.ts'
+import type { SolveBackendHooks, SolveBackendJob } from './solve-backend.ts'
 
-  constructor(code: string, message: string) {
-    super(message)
-    this.code = code
-  }
-}
-
-/** worker 侧观测回调：日志逐条转发；`ready` 只用于启动开销测量。 */
-export interface SolveWorkerHooks {
-  readonly onLog?: (entry: SolveLogEntry) => void
-  /** 环境就绪（内核已加载）。`loadMs` = 从 spawn 到 ready 的墙钟毫秒。 */
-  readonly onReady?: (info: { readonly loadMs: number }) => void
-}
-
-/** 一次在途求解。 */
-export interface SolveWorkerJob {
-  readonly solveId: string
-  /** 结果或失败；`code` 为 `solve-cancelled` 时表示被主动取消。 */
-  readonly promise: Promise<AnalysisRun>
-  /**
-   * 终止 worker 并以 `solve-cancelled` 结束本次请求。
-   *
-   * 返回的 Promise 在 worker 真的退出后 resolve；重复调用是幂等的。
-   * 已结束的请求返回 `false`（调用方据此回 404/409，而不是假装取消成功）。
-   */
-  cancel(reason?: string): Promise<boolean>
-  /** 是否仍在途（worker 未退出）。 */
-  readonly active: boolean
-}
+/**
+ * 兼容别名：P164 把错误 / job / hooks 的公共形状搬到了 `solve-backend.ts`，
+ * 本文件继续导出旧名字，已有引用与测试不需要改。
+ */
+export { SolveBackendError as SolveWorkerError }
+export type { SolveBackendHooks as SolveWorkerHooks, SolveBackendJob as SolveWorkerJob }
 
 /** 一次求解的登记条目（内部用：把退出 Promise、计时器与状态收在一起）。 */
 interface JobRecord {
@@ -84,13 +59,8 @@ interface JobRecord {
   timedOut: boolean
   cleanup: (() => void) | undefined
   /** 由 `start()` 在挂完监听后填入（Promise 执行器里引用 record 需要先有这个壳）。 */
-  job: SolveWorkerJob
-  readonly settle: (outcome: { run: AnalysisRun } | { error: SolveWorkerError }) => Promise<void>
-}
-
-/** `solveId`：稳定、可放进 URL、不暴露内部计数器起点。 */
-function nextSolveId(sequence: number): string {
-  return `solve-${Date.now().toString(36)}-${sequence.toString(36)}`
+  job: SolveBackendJob
+  readonly settle: (outcome: { run: AnalysisRun } | { error: SolveBackendError }) => Promise<void>
 }
 
 /** 任意异常 → 一行可读文本（`String` 对畸形对象可能抛，这里不冒险）。 */
@@ -136,7 +106,7 @@ export class SolveWorkerRegistry {
   }
 
   /** 按 id 找在途请求；未知 / 已结束返回 `undefined`。 */
-  get(solveId: string): SolveWorkerJob | undefined {
+  get(solveId: string): SolveBackendJob | undefined {
     return this.#jobs.get(solveId)?.job
   }
 
@@ -146,8 +116,8 @@ export class SolveWorkerRegistry {
    * 不在这里做"是否已有在途求解"的判断：那是 HTTP 层的并发语义（409 错误体
    * 只在 `solve-in-progress.ts` 里写一份），登记表只负责如实报告 `isRunning()`。
    */
-  start(input: SolveWorkerInput, hooks: SolveWorkerHooks = {}): SolveWorkerJob {
-    const solveId = nextSolveId(++this.#sequence)
+  start(input: SolveWorkerInput, hooks: SolveBackendHooks = {}): SolveBackendJob {
+    const solveId = nextSolveJobId(++this.#sequence)
     const worker = new Worker(this.#workerScript, { workerData: input })
     // 先挂 exit 监听：`terminate()` 之后再挂可能错过（exit 只发一次）。
     const exited = new Promise<number>((resolveExit) => {
@@ -155,7 +125,7 @@ export class SolveWorkerRegistry {
     })
     const spawnedAt = performance.now()
 
-    let settleRecord: ((outcome: { run: AnalysisRun } | { error: SolveWorkerError }) => void)
+    let settleRecord: ((outcome: { run: AnalysisRun } | { error: SolveBackendError }) => void)
       | undefined
     const promise = new Promise<AnalysisRun>((resolve, reject) => {
       settleRecord = (outcome) => {
@@ -172,7 +142,7 @@ export class SolveWorkerRegistry {
       cancelled: false,
       timedOut: false,
       cleanup: undefined,
-      job: undefined as unknown as SolveWorkerJob,
+      job: undefined as unknown as SolveBackendJob,
       settle: async (outcome) => {
         if (record.settled) return
         record.settled = true
@@ -188,7 +158,7 @@ export class SolveWorkerRegistry {
       if (record.settled) return
       record.timedOut = true
       void record.settle({
-        error: new SolveWorkerError(
+        error: new SolveBackendError(
           SOLVE_TIMEOUT,
           `求解超过 ${Math.round(this.#timeoutMs / 1000)} 秒仍未结束，已终止后台求解：` +
             '请求已释放，可以重新发起。若反复超时，请缩小模型规模或检查是否存在病态 / 极端的模型输入' +
@@ -227,7 +197,7 @@ export class SolveWorkerRegistry {
           void record.settle({ run: message.run })
           return
         case 'error':
-          void record.settle({ error: new SolveWorkerError(message.code, message.message) })
+          void record.settle({ error: new SolveBackendError(message.code, message.message) })
           return
       }
     })
@@ -235,7 +205,7 @@ export class SolveWorkerRegistry {
     worker.on('error', (error) => {
       if (record.settled) return
       void record.settle({
-        error: new SolveWorkerError(
+        error: new SolveBackendError(
           SOLVE_WORKER_START_FAILED,
           `求解 worker 启动/运行失败：${messageOf(error)}。` +
             '常见原因：worker 脚本无法加载（TypeScript 需要 Node ≥22.6 的类型剥离），' +
@@ -250,12 +220,12 @@ export class SolveWorkerRegistry {
       // 自己退出了（崩溃 / OOM / 被外部杀掉）。
       if (record.cancelled) {
         void record.settle({
-          error: new SolveWorkerError(SOLVE_CANCELLED, '求解已取消：后台 worker 已终止。'),
+          error: new SolveBackendError(SOLVE_CANCELLED, '求解已取消：后台 worker 已终止。'),
         })
         return
       }
       void record.settle({
-        error: new SolveWorkerError(
+        error: new SolveBackendError(
           record.timedOut ? SOLVE_TIMEOUT : SOLVE_WORKER_CRASHED,
           record.timedOut
             ? '求解超时：worker 已被终止。'
@@ -286,7 +256,7 @@ export class SolveWorkerRegistry {
     if (record === undefined || record.settled) return false
     record.cancelled = true
     await record.settle({
-      error: new SolveWorkerError(SOLVE_CANCELLED, reason),
+      error: new SolveBackendError(SOLVE_CANCELLED, reason),
     })
     return true
   }

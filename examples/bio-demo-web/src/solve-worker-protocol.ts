@@ -92,49 +92,54 @@ export const SOLVE_WORKER_START_FAILED = 'worker-start-failed'
  */
 export const SOLVE_WORKER_TIMEOUT_MS = 10 * 60 * 1000
 
-/** 运行时复核 `workerData`；畸形输入抛可操作错误（不 TypeError）。 */
-export function parseSolveWorkerInput(value: unknown): SolveWorkerInput {
+/**
+ * 运行时复核求解输入（worker 的 `workerData` / sidecar 的 JSON 请求）。
+ *
+ * @param subject 错误消息里怎么称呼求解环境（`求解 worker` / `求解 sidecar`）。
+ *   两种后端共用同一份形状校验，避免出现"sidecar 漏校验了 caseName"这类漂移。
+ */
+export function parseSolveWorkerInput(value: unknown, subject = '求解 worker'): SolveWorkerInput {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error(
-      '求解 worker 的 workerData 不是对象：主线程与 solve-worker.ts 的版本不一致？' +
-        '请重启演示服务；若仍失败，检查 server.ts 里 startSolveWorker 的入参。',
+      `${subject} 收到的输入不是对象：主线程与求解入口的版本不一致？` +
+        '请重启演示服务；若仍失败，检查 server.ts 里启动求解后端的入参。',
     )
   }
   const record = value as Record<string, unknown>
   const document = record['document']
   if (typeof document !== 'object' || document === null || Array.isArray(document)) {
     throw new Error(
-      '求解 worker 没有收到文档（workerData.document 不是对象）：' +
-        '主线程必须先解析出要算的文档再启动 worker。',
+      `${subject} 没有收到文档（document 不是对象）：` +
+        '主线程必须先解析出要算的文档再启动求解。',
     )
   }
   const workspaceId = record['workspaceId']
   if (typeof workspaceId !== 'string' || workspaceId === '') {
-    throw new Error('求解 worker 没有收到 workspaceId（非空字符串）：无法把日志归到某个工作区。')
+    throw new Error(`${subject} 没有收到 workspaceId（非空字符串）：无法把日志归到某个工作区。`)
   }
   const femrsModule = record['femrsModule']
   if (typeof femrsModule !== 'string' || femrsModule === '') {
     throw new Error(
-      '求解 worker 没有收到 femrsModule：主线程应传入 femrs.js 的绝对路径' +
+      `${subject} 没有收到 femrsModule：主线程应传入 femrs.js 的绝对路径` +
         '（或由 FEMRS_MODULE 指定）。',
     )
   }
   const caseName = record['caseName']
   if (caseName !== undefined && (typeof caseName !== 'string' || caseName === '')) {
-    throw new Error('求解 worker 收到的 caseName 必须是非空字符串或省略（当前是空串/非字符串）。')
+    throw new Error(`${subject} 收到的 caseName 必须是非空字符串或省略（当前是空串/非字符串）。`)
   }
   const rawIds = record['specializationIds']
   if (!Array.isArray(rawIds)) {
     throw new Error(
-      '求解 worker 收到的 specializationIds 必须是字符串数组：' +
-        '它用来核对 worker 的特化注册表与主线程一致。',
+      `${subject} 收到的 specializationIds 必须是字符串数组：` +
+        '它用来核对求解环境的特化注册表与主线程一致。',
     )
   }
   const specializationIds: string[] = []
   for (const id of rawIds as readonly unknown[]) {
     if (typeof id !== 'string' || id === '') {
       throw new Error(
-        '求解 worker 收到的 specializationIds 里有非字符串/空串项：' +
+        `${subject} 收到的 specializationIds 里有非字符串/空串项：` +
           '它应该是主线程特化注册表的 id 列表。',
       )
     }
