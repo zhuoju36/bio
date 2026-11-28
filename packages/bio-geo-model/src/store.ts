@@ -1,19 +1,26 @@
 /**
  * 建筑几何文档的**存储层**：所有写操作都按“构造新文档 → 全量校验 → 快照入栈”
  * 的顺序执行，校验不过就零写入。撤销栈保存的是完整文档快照，因此 undo/redo
- * 能还原 id、计数器与引用关系，而不需要为每种对象写反向操作。
+ * 能还原 id、计数器、图层与引用关系，而不需要为每种对象写反向操作。
+ *
+ * 图层语义按 Rhino：新建对象一律进入 `currentLayerId`；删除图层不删对象，
+ * 有对象时必须显式 `moveTo`，且当前层/最后一层受保护。一次公开写 = 一条 undo，
+ * 图层写与对象写共用同一套历史。
  */
 
 import {
   cloneArchDocument,
   emptyArchDocument,
   findGeoObject,
+  findLayer,
   hasGeoErrors,
   nextGeoObjectId,
+  nextLayerId,
   parseArchDocument,
   referrersOf,
   validateArchDocument,
   withCounterBumped,
+  withLayerCounterBumped,
 } from '@zhuoju36/bio-geo'
 import type {
   ArchDocument,
@@ -21,6 +28,8 @@ import type {
   GeoCircleDef,
   GeoEllipseDef,
   GeoIssue,
+  GeoIssueCode,
+  GeoLayerId,
   GeoLineDef,
   GeoObjectDef,
   GeoObjectId,
@@ -29,31 +38,72 @@ import type {
   GeoPolylineDef,
   GeoSplineDef,
   GeoStyle,
+  LayerDef,
   Vec3,
 } from '@zhuoju36/bio-geo'
 
+/**
+ * 存储层错误码。图层相关码前四个与 `geo-geo` 校验器共用词表：
+ * - `geo-layer-invalid` / `geo-layer-name-duplicate` / `geo-layer-ref-missing` /
+ *   `geo-layer-cycle`：文档校验不通过（HTTP 归 400/404，见 `geo-api.ts`）；
+ * - `geo-layer-last` / `geo-layer-current` / `geo-layer-in-use` / `geo-layer-not-found`：
+ *   只有写闸门才知道的操作上下文（HTTP 归 409/404）。
+ */
 export type GeoStoreErrorCode =
   | 'geo-not-found'
   | 'geo-in-use'
   | 'geo-invalid-document'
   /** 预留：M1 尚未实现锁定语义，等 UI 的锁定/解锁交互落地后再启用。 */
   | 'geo-locked'
+  | 'geo-layer-not-found'
+  | 'geo-layer-last'
+  | 'geo-layer-current'
+  | 'geo-layer-in-use'
+  | 'geo-layer-invalid'
+  | 'geo-layer-name-duplicate'
+  | 'geo-layer-ref-missing'
+  | 'geo-layer-cycle'
+
+/** 由文档校验器产生、但语义上属于“图层参数错误”的码。 */
+const LAYER_CONTRACT_CODES = [
+  'geo-layer-invalid',
+  'geo-layer-name-duplicate',
+  'geo-layer-ref-missing',
+  'geo-layer-cycle',
+] as const
+
+type LayerContractCode = (typeof LAYER_CONTRACT_CODES)[number]
+
+function isLayerContractCode(code: GeoIssueCode): code is LayerContractCode {
+  return LAYER_CONTRACT_CODES.some((candidate) => candidate === code)
+}
 
 export class GeoStoreError extends Error {
   readonly code: GeoStoreErrorCode
   readonly issues?: GeoIssue[]
   readonly referrers?: GeoObjectDef[]
+  /** 出错的图层 id（layer-not-found / last / current / in-use 都会带）。 */
+  readonly layerId?: GeoLayerId
+  /** `geo-layer-in-use` 时该层上的对象 id，客户端据此提示“先迁移哪些对象”。 */
+  readonly objectIds?: GeoObjectId[]
 
   constructor(
     code: GeoStoreErrorCode,
     message: string,
-    options?: { issues?: GeoIssue[]; referrers?: GeoObjectDef[] },
+    options?: {
+      issues?: GeoIssue[]
+      referrers?: GeoObjectDef[]
+      layerId?: GeoLayerId
+      objectIds?: GeoObjectId[]
+    },
   ) {
     super(message)
     this.name = 'GeoStoreError'
     this.code = code
     if (options?.issues !== undefined) this.issues = options.issues
     if (options?.referrers !== undefined) this.referrers = options.referrers
+    if (options?.layerId !== undefined) this.layerId = options.layerId
+    if (options?.objectIds !== undefined) this.objectIds = options.objectIds
   }
 }
 
@@ -63,6 +113,34 @@ export interface GeoHistoryState {
   undoLabel?: string
   redoLabel?: string
   depth: number
+}
+
+/** 新建图层的输入。`order` 缺省时追加到面板末尾（max(order) + 1）。 */
+export interface CreateLayerInput {
+  name: string
+  color?: string
+  visible?: boolean
+  locked?: boolean
+  parentId?: GeoLayerId
+  order?: number
+}
+
+/**
+ * 更新图层的补丁。字段缺省 = 不改；`color`/`parentId` 也**不支持清空**
+ * （P171 没有“恢复主题色/提升到根层”的 UI，等需要时再加显式 null 语义）。
+ */
+export interface UpdateLayerPatch {
+  name?: string
+  color?: string
+  visible?: boolean
+  locked?: boolean
+  parentId?: GeoLayerId
+  order?: number
+}
+
+export interface DeleteLayerOptions {
+  /** 把该层上的对象迁到这一层；缺省且有对象时报 `geo-layer-in-use`。 */
+  moveTo?: GeoLayerId
 }
 
 interface Snapshot {
@@ -114,6 +192,45 @@ function mergeStyle(
   return hasField ? merged : undefined
 }
 
+/**
+ * 换图层归属。对象定义是联合类型，逐个分支重建才能保持 `kind` 与其余字段的类型；
+ * 这里只改一个字段，用展开会被 `exactOptionalPropertyTypes` 卡住可选字段的语义。
+ */
+function withLayerId(object: GeoObjectDef, layerId: GeoLayerId): GeoObjectDef {
+  switch (object.kind) {
+    case 'point':
+      return { ...object, layerId }
+    case 'line':
+      return { ...object, layerId }
+    case 'polyline':
+      return { ...object, layerId }
+    case 'circle':
+      return { ...object, layerId }
+    case 'arc':
+      return { ...object, layerId }
+    case 'ellipse':
+      return { ...object, layerId }
+    case 'spline':
+      return { ...object, layerId }
+    case 'planar-surface':
+      return { ...object, layerId }
+  }
+}
+
+/** 重建图层定义（只改父引用），同样保持可选字段“不落键”。 */
+function withParentId(layer: LayerDef, parentId: GeoLayerId | undefined): LayerDef {
+  const next: LayerDef = {
+    id: layer.id,
+    name: layer.name,
+    visible: layer.visible,
+    locked: layer.locked,
+    order: layer.order,
+  }
+  if (layer.color !== undefined) next.color = layer.color
+  if (parentId !== undefined) next.parentId = parentId
+  return next
+}
+
 function validationMessage(prefix: string, issues: readonly GeoIssue[]): string {
   const errors = issues.filter((issue) => issue.severity === 'error')
   const first = errors[0]
@@ -134,6 +251,15 @@ function replaceObject(
     ...document,
     objects: document.objects.map((object) => (object.id === id ? replacement : object)),
   }
+}
+
+/** 面板顺序：追加到当前最大 order 之后；没有图层时从 0 开始。 */
+function nextLayerOrder(document: ArchDocument): number {
+  let max = -1
+  for (const layer of document.layers) {
+    if (layer.order > max) max = layer.order
+  }
+  return max + 1
 }
 
 export class GeoStore {
@@ -170,13 +296,164 @@ export class GeoStore {
     return state
   }
 
+  // ─────────────────────────── 图层 ───────────────────────────
+
+  createLayer(input: CreateLayerInput): GeoLayerId {
+    const id = nextLayerId(this.#document.counters)
+    // 先查父层：不存在时给 geo-layer-not-found（404），而不是让校验器报成
+    // geo-layer-ref-missing 这种“文档坏了”的错误。
+    if (input.parentId !== undefined) this.#requireLayer(input.parentId)
+    const layer: LayerDef = {
+      id,
+      name: input.name,
+      visible: input.visible ?? true,
+      locked: input.locked ?? false,
+      order: input.order ?? nextLayerOrder(this.#document),
+    }
+    if (input.color !== undefined) layer.color = input.color
+    if (input.parentId !== undefined) layer.parentId = input.parentId
+    this.#commit('创建图层', (document) => ({
+      ...document,
+      layers: [...document.layers, layer],
+      counters: withLayerCounterBumped(document.counters),
+    }))
+    return id
+  }
+
+  updateLayer(id: GeoLayerId, patch: UpdateLayerPatch): void {
+    const target = this.#requireLayer(id)
+    if (patch.parentId !== undefined) {
+      if (patch.parentId === id) {
+        throw new GeoStoreError('geo-layer-cycle', `图层 ${id} 不能把自己作为父图层`, {
+          layerId: id,
+        })
+      }
+      this.#requireLayer(patch.parentId)
+    }
+    const next: LayerDef = {
+      id: target.id,
+      name: patch.name ?? target.name,
+      visible: patch.visible ?? target.visible,
+      locked: patch.locked ?? target.locked,
+      order: patch.order ?? target.order,
+    }
+    const color = patch.color ?? target.color
+    if (color !== undefined) next.color = color
+    const parentId = patch.parentId ?? target.parentId
+    if (parentId !== undefined) next.parentId = parentId
+    // 跨层成环由 `#commit` 的全量校验兜住（geo-layer-cycle → 400）。
+    this.#commit('更新图层', (document) => ({
+      ...document,
+      layers: document.layers.map((layer) => (layer.id === id ? next : layer)),
+    }))
+  }
+
+  setCurrentLayer(id: GeoLayerId): void {
+    this.#requireLayer(id)
+    this.#commit('切换当前图层', (document) => ({ ...document, currentLayerId: id }))
+  }
+
+  /**
+   * 删除图层：不删对象。
+   *
+   * 规则顺序：最后一层 → 当前层 → 有对象没 moveTo。默认图层**没有**特殊保护，
+   * 同样受前两条约束。删除时把直接子层的 parentId 提升到被删层的父层（或根），
+   * 否则会留下悬空父引用、让整份文档校验失败。
+   */
+  deleteLayer(
+    id: GeoLayerId,
+    options?: DeleteLayerOptions,
+  ): { deleted: GeoLayerId; moved: GeoObjectId[] } {
+    const target = this.#requireLayer(id)
+    if (this.#document.layers.length <= 1) {
+      throw new GeoStoreError('geo-layer-last', `图层 ${id} 是文档中最后一个图层，不能删除`, {
+        layerId: id,
+      })
+    }
+    if (this.#document.currentLayerId === id) {
+      throw new GeoStoreError(
+        'geo-layer-current',
+        `图层 ${id} 是当前图层，不能删除；请先切换到其它图层`,
+        { layerId: id },
+      )
+    }
+    const moveTo = options?.moveTo
+    if (moveTo !== undefined) {
+      if (moveTo === id) {
+        throw new GeoStoreError('geo-layer-invalid', `moveTo 不能是被删除的图层 ${id}`, {
+          layerId: id,
+        })
+      }
+      this.#requireLayer(moveTo)
+    }
+    const moved = this.#document.objects
+      .filter((object) => object.layerId === id)
+      .map((object) => object.id)
+    if (moved.length > 0 && moveTo === undefined) {
+      throw new GeoStoreError(
+        'geo-layer-in-use',
+        `图层 ${id} 上还有 ${moved.length} 个对象（${moved.join(', ')}），不能删除；` +
+          '请用 moveTo 指定迁移图层，或先移动这些对象',
+        { layerId: id, objectIds: moved },
+      )
+    }
+    const movedSet = new Set(moved)
+    const parentId = target.parentId
+    this.#commit('删除图层', (document) => ({
+      ...document,
+      layers: document.layers
+        .filter((layer) => layer.id !== id)
+        .map((layer) => (layer.parentId === id ? withParentId(layer, parentId) : layer)),
+      objects:
+        moveTo === undefined
+          ? document.objects
+          : document.objects.map((object) =>
+              movedSet.has(object.id) ? withLayerId(object, moveTo) : object,
+            ),
+    }))
+    return { deleted: id, moved }
+  }
+
+  /**
+   * 批量改图层归属：一次 undo。返回去重后的对象 id（按入参顺序）。
+   * 空列表是幂等空操作——不产生“什么都没改”的撤销条目。
+   */
+  assignLayer(objectIds: readonly GeoObjectId[], layerId: GeoLayerId): GeoObjectId[] {
+    this.#requireLayer(layerId)
+    const assigned: GeoObjectId[] = []
+    const seen = new Set<GeoObjectId>()
+    for (const objectId of objectIds) {
+      this.#require(objectId)
+      if (seen.has(objectId)) continue
+      seen.add(objectId)
+      assigned.push(objectId)
+    }
+    if (assigned.length === 0) return []
+    const assignedSet = new Set(assigned)
+    this.#commit('移动对象到图层', (document) => ({
+      ...document,
+      objects: document.objects.map((object) =>
+        assignedSet.has(object.id) ? withLayerId(object, layerId) : object,
+      ),
+    }))
+    return assigned
+  }
+
+  // ─────────────────────────── 对象 ───────────────────────────
+
   createPoint(point: Vec3, style?: GeoStyle): GeoObjectId {
     const id = nextGeoObjectId('point', this.#document.counters)
     const normalized = mergeStyle(undefined, style)
     const def: GeoPointDef =
       normalized === undefined
-        ? { kind: 'point', id, point: cloneVec(point) }
-        : { kind: 'point', id, point: cloneVec(point), style: normalized }
+        ? { kind: 'point', id, layerId: this.#document.currentLayerId, point: cloneVec(point) }
+        : {
+            kind: 'point',
+            id,
+            layerId: this.#document.currentLayerId,
+            point: cloneVec(point),
+            style: normalized,
+          }
     this.#commit('创建点', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -195,8 +472,8 @@ export class GeoStore {
     const style = mergeStyle(target.style, patch.style)
     const def: GeoPointDef =
       style === undefined
-        ? { kind: 'point', id, point }
-        : { kind: 'point', id, point, style }
+        ? { kind: 'point', id, layerId: target.layerId, point }
+        : { kind: 'point', id, layerId: target.layerId, point, style }
     this.#commit('更新点', (document) => replaceObject(document, id, def))
   }
 
@@ -205,8 +482,15 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoLineDef =
       normalized === undefined
-        ? { kind: 'line', id, start, end }
-        : { kind: 'line', id, start, end, style: normalized }
+        ? { kind: 'line', id, layerId: this.#document.currentLayerId, start, end }
+        : {
+            kind: 'line',
+            id,
+            layerId: this.#document.currentLayerId,
+            start,
+            end,
+            style: normalized,
+          }
     this.#commit('创建线', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -226,8 +510,8 @@ export class GeoStore {
     const end = patch.end ?? target.end
     const def: GeoLineDef =
       style === undefined
-        ? { kind: 'line', id, start, end }
-        : { kind: 'line', id, start, end, style }
+        ? { kind: 'line', id, layerId: target.layerId, start, end }
+        : { kind: 'line', id, layerId: target.layerId, start, end, style }
     this.#commit('更新线', (document) => replaceObject(document, id, def))
   }
 
@@ -240,8 +524,21 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoPolylineDef =
       normalized === undefined
-        ? { kind: 'polyline', id, points: [...points], closed }
-        : { kind: 'polyline', id, points: [...points], closed, style: normalized }
+        ? {
+            kind: 'polyline',
+            id,
+            layerId: this.#document.currentLayerId,
+            points: [...points],
+            closed,
+          }
+        : {
+            kind: 'polyline',
+            id,
+            layerId: this.#document.currentLayerId,
+            points: [...points],
+            closed,
+            style: normalized,
+          }
     this.#commit('创建折线', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -261,8 +558,8 @@ export class GeoStore {
     const closed = patch.closed ?? target.closed
     const def: GeoPolylineDef =
       style === undefined
-        ? { kind: 'polyline', id, points, closed }
-        : { kind: 'polyline', id, points, closed, style }
+        ? { kind: 'polyline', id, layerId: target.layerId, points, closed }
+        : { kind: 'polyline', id, layerId: target.layerId, points, closed, style }
     this.#commit('更新折线', (document) => replaceObject(document, id, def))
   }
 
@@ -276,8 +573,23 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoPlanarSurfaceDef =
       normalized === undefined
-        ? { kind: 'planar-surface', id, origin, u, v }
-        : { kind: 'planar-surface', id, origin, u, v, style: normalized }
+        ? {
+            kind: 'planar-surface',
+            id,
+            layerId: this.#document.currentLayerId,
+            origin,
+            u,
+            v,
+          }
+        : {
+            kind: 'planar-surface',
+            id,
+            layerId: this.#document.currentLayerId,
+            origin,
+            u,
+            v,
+            style: normalized,
+          }
     this.#commit('创建面', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -303,8 +615,8 @@ export class GeoStore {
     const v = patch.v ?? target.v
     const def: GeoPlanarSurfaceDef =
       style === undefined
-        ? { kind: 'planar-surface', id, origin, u, v }
-        : { kind: 'planar-surface', id, origin, u, v, style }
+        ? { kind: 'planar-surface', id, layerId: target.layerId, origin, u, v }
+        : { kind: 'planar-surface', id, layerId: target.layerId, origin, u, v, style }
     this.#commit('更新面', (document) => replaceObject(document, id, def))
   }
 
@@ -318,8 +630,23 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoCircleDef =
       normalized === undefined
-        ? { kind: 'circle', id, center, normal: cloneVec(normal), radius }
-        : { kind: 'circle', id, center, normal: cloneVec(normal), radius, style: normalized }
+        ? {
+            kind: 'circle',
+            id,
+            layerId: this.#document.currentLayerId,
+            center,
+            normal: cloneVec(normal),
+            radius,
+          }
+        : {
+            kind: 'circle',
+            id,
+            layerId: this.#document.currentLayerId,
+            center,
+            normal: cloneVec(normal),
+            radius,
+            style: normalized,
+          }
     this.#commit('创建圆', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -340,8 +667,8 @@ export class GeoStore {
     const radius = patch.radius ?? target.radius
     const def: GeoCircleDef =
       style === undefined
-        ? { kind: 'circle', id, center, normal, radius }
-        : { kind: 'circle', id, center, normal, radius, style }
+        ? { kind: 'circle', id, layerId: target.layerId, center, normal, radius }
+        : { kind: 'circle', id, layerId: target.layerId, center, normal, radius, style }
     this.#commit('更新圆', (document) => replaceObject(document, id, def))
   }
 
@@ -355,8 +682,23 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoArcDef =
       normalized === undefined
-        ? { kind: 'arc', id, start, through, end }
-        : { kind: 'arc', id, start, through, end, style: normalized }
+        ? {
+            kind: 'arc',
+            id,
+            layerId: this.#document.currentLayerId,
+            start,
+            through,
+            end,
+          }
+        : {
+            kind: 'arc',
+            id,
+            layerId: this.#document.currentLayerId,
+            start,
+            through,
+            end,
+            style: normalized,
+          }
     this.#commit('创建弧', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -382,8 +724,8 @@ export class GeoStore {
     const end = patch.end ?? target.end
     const def: GeoArcDef =
       style === undefined
-        ? { kind: 'arc', id, start, through, end }
-        : { kind: 'arc', id, start, through, end, style }
+        ? { kind: 'arc', id, layerId: target.layerId, start, through, end }
+        : { kind: 'arc', id, layerId: target.layerId, start, through, end, style }
     this.#commit('更新弧', (document) => replaceObject(document, id, def))
   }
 
@@ -399,10 +741,20 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoEllipseDef =
       normalized === undefined
-        ? { kind: 'ellipse', id, center, normal: cloneVec(normal), majorRadius, minorRadius, rotation }
+        ? {
+            kind: 'ellipse',
+            id,
+            layerId: this.#document.currentLayerId,
+            center,
+            normal: cloneVec(normal),
+            majorRadius,
+            minorRadius,
+            rotation,
+          }
         : {
             kind: 'ellipse',
             id,
+            layerId: this.#document.currentLayerId,
             center,
             normal: cloneVec(normal),
             majorRadius,
@@ -439,8 +791,27 @@ export class GeoStore {
     const rotation = patch.rotation ?? target.rotation
     const def: GeoEllipseDef =
       style === undefined
-        ? { kind: 'ellipse', id, center, normal, majorRadius, minorRadius, rotation }
-        : { kind: 'ellipse', id, center, normal, majorRadius, minorRadius, rotation, style }
+        ? {
+            kind: 'ellipse',
+            id,
+            layerId: target.layerId,
+            center,
+            normal,
+            majorRadius,
+            minorRadius,
+            rotation,
+          }
+        : {
+            kind: 'ellipse',
+            id,
+            layerId: target.layerId,
+            center,
+            normal,
+            majorRadius,
+            minorRadius,
+            rotation,
+            style,
+          }
     this.#commit('更新椭圆', (document) => replaceObject(document, id, def))
   }
 
@@ -453,8 +824,21 @@ export class GeoStore {
     const normalized = mergeStyle(undefined, style)
     const def: GeoSplineDef =
       normalized === undefined
-        ? { kind: 'spline', id, fitPoints: [...fitPoints], closed }
-        : { kind: 'spline', id, fitPoints: [...fitPoints], closed, style: normalized }
+        ? {
+            kind: 'spline',
+            id,
+            layerId: this.#document.currentLayerId,
+            fitPoints: [...fitPoints],
+            closed,
+          }
+        : {
+            kind: 'spline',
+            id,
+            layerId: this.#document.currentLayerId,
+            fitPoints: [...fitPoints],
+            closed,
+            style: normalized,
+          }
     this.#commit('创建样条', (document) => ({
       ...document,
       objects: [...document.objects, def],
@@ -479,12 +863,13 @@ export class GeoStore {
     const closed = patch.closed ?? target.closed
     const def: GeoSplineDef =
       style === undefined
-        ? { kind: 'spline', id, fitPoints, closed }
-        : { kind: 'spline', id, fitPoints, closed, style }
+        ? { kind: 'spline', id, layerId: target.layerId, fitPoints, closed }
+        : { kind: 'spline', id, layerId: target.layerId, fitPoints, closed, style }
     this.#commit('更新样条', (document) => replaceObject(document, id, def))
   }
 
-  deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {    this.#require(id)
+  deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {
+    this.#require(id)
     const referrers = referrersOf(this.#document, id)
     const force = options?.force === true
     if (referrers.length > 0 && !force) {
@@ -505,6 +890,8 @@ export class GeoStore {
     return { deleted }
   }
 
+  // ─────────────────────────── 历史 / 持久化 ───────────────────────────
+
   undo(): void {
     const entry = this.#undoStack.pop()
     if (entry === undefined) return
@@ -520,7 +907,10 @@ export class GeoStore {
     this.#document = cloneArchDocument(entry.document)
   }
 
-  /** 载入文档：校验通过后替换并清空历史；load 本身不进入撤销栈。 */
+  /**
+   * 载入文档：校验通过后替换并清空历史；load 本身不进入撤销栈。
+   * v1 文档经 `parseArchDocument` 迁移为 v2 后载入（打开旧文件的兼容入口）。
+   */
   load(document: ArchDocument): void {
     const parsed = parseArchDocument(document)
     if (!parsed.ok) {
@@ -545,6 +935,14 @@ export class GeoStore {
     return object
   }
 
+  #requireLayer(id: GeoLayerId): LayerDef {
+    const layer = findLayer(this.#document, id)
+    if (layer === undefined) {
+      throw new GeoStoreError('geo-layer-not-found', `未找到图层 ${id}`, { layerId: id })
+    }
+    return layer
+  }
+
   /** 级联收集：引用者先删、被引用者后删；M1 引用图无环，但仍用 seen 防御。 */
   #collectCascade(id: GeoObjectId, deleted: GeoObjectId[]): void {
     if (deleted.includes(id)) return
@@ -557,11 +955,18 @@ export class GeoStore {
   /**
    * 写操作的唯一入口：先在不可变副本上构造，再整体校验；失败时
    * `#document` 与两个历史栈都未被触碰，保证零写入。
+   *
+   * 校验失败时把“图层字段类”问题翻译成具体错误码（HTTP 归 400/404），
+   * 其余归 `geo-invalid-document`（422）；这样一个入口就能同时服务对象写与图层写。
    */
   #commit(label: string, build: (document: ArchDocument) => ArchDocument): void {
     const next = build(this.#document)
     const issues = validateArchDocument(next)
     if (hasGeoErrors(issues)) {
+      for (const issue of issues) {
+        if (!isLayerContractCode(issue.code)) continue
+        throw new GeoStoreError(issue.code, issue.message, { issues })
+      }
       throw new GeoStoreError('geo-invalid-document', validationMessage(`${label}后文档`, issues), {
         issues,
       })
