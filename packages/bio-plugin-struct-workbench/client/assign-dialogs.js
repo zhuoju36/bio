@@ -38,6 +38,9 @@ import {
   GLOBAL_AXES,
   MEMBER_SEGMENTS_MAX,
   MEMBER_SEGMENTS_MIN,
+  TAPER_DEFAULT_SEGMENTS,
+  TAPER_MAX_SEGMENTS,
+  TAPER_MIN_SEGMENTS,
   RELEASE_DOFS,
   RELEASE_MECHANISM_DOFS,
   SURFACE_BEHAVIOR_OPTIONS,
@@ -71,6 +74,8 @@ import { SUPPORT_DOF_NAMES, SUPPORT_PRESET_MASKS } from './support-display.js'
 
 /** 对话框稳定 id：平台按 id 保证单实例 + 记忆位置。 */
 export const ASSIGN_DIALOG_IDS = Object.freeze({
+  nodeCoordinates: 'struct.assign.node-coordinates',
+  taper: 'struct.assign.frame-taper',
   releases: 'struct.assign.member-releases',
   orientation: 'struct.assign.member-orientation',
   segments: 'struct.assign.member-segments',
@@ -86,6 +91,9 @@ export const ASSIGN_DIALOG_IDS = Object.freeze({
 
 /** 批量构件编辑端点（一次事务 = 一步撤销；见 `membersBatchPatchRequest`）。 */
 export const MEMBER_BATCH_ENDPOINT = '/api/struct/members/batch-update'
+
+/** 节点编辑端点：`{ action:'move', from, delta }`（一次请求移动整簇坐标）。 */
+export const NODE_MOVE_ENDPOINT = '/api/struct/nodes'
 
 /** 连接编辑端点（与视口点画同一个；patch 只认 name / positions / stiffness）。 */
 export const LINK_ENDPOINT = '/api/struct/links'
@@ -219,6 +227,24 @@ export async function submitMemberUpdates(view, updates) {
     return { ok: false, issues: [], error: { code: 'empty', message: t('workbench.assign.empty-selection') } }
   }
   return postJson(view, MEMBER_BATCH_ENDPOINT, { updates: list })
+}
+
+/**
+ * 移动一个节点（joint，按坐标定位的坐标簇）。
+ *
+ * `from` 用打开对话框时的坐标快照；`delta = 新坐标 − 快照`。服务端
+ * `moveJoint` 会在一条命令里平移所有引用该坐标的对象（构件端点 / 角点 /
+ * 顶点 / Link / 刚性连接 / 孤立节点），并预检"移动后新出现的 error"。
+ */
+export async function submitNodeMove(view, from, delta) {
+  if (!Array.isArray(from) || from.length !== 3 || !Array.isArray(delta) || delta.length !== 3) {
+    return {
+      ok: false,
+      issues: [],
+      error: { code: 'node-point-invalid', message: t('workbench.assign.nodeCoordinates.invalid') },
+    }
+  }
+  return postJson(view, NODE_MOVE_ENDPOINT, { action: 'move', from, delta })
 }
 
 /** 连接刚度（6 个分量，全局坐标对角线；0 = 该分量不连接）。 */
@@ -1274,6 +1300,349 @@ function findSectionById(document, id) {
     if (found !== undefined) return found
   }
   return undefined
+}
+
+/* ─────────────────────────── 节点坐标（P166） ─────────────────────────── */
+
+/** 属性 / 对话框里的坐标文本：去掉浮点尾零，不写科学计数法之外的加工。 */
+function coordinateText(value) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? String(Number(value.toPrecision(12)))
+    : ''
+}
+
+/**
+ * 修改**一个节点**的绝对坐标（米）。
+ *
+ * 文档层没有结点实体：这里的「节点」是派生结点（`deriveNodes` 按 1e-6 m 合并的
+ * 坐标簇），写回时用 `POST /api/struct/nodes {action:'move', from, delta}`——
+ * 与视口拖动节点同一条服务端命令，一次请求平移该坐标上的全部引用，一步撤销。
+ *
+ * 只允许单选：绝对坐标对多个节点同时应用没有确定语义（每个节点原坐标不同，
+ * 同一个新 X 会把它们叠到一起）。命令层已禁用多选，这里再拒绝一次。
+ *
+ * @returns {Promise<object | undefined>}
+ */
+export async function openNodeCoordinatesAssignDialog(api, options = {}) {
+  const view = options.view
+  const node = options.node
+  const point = Array.isArray(node?.point) ? node.point.map((value) => Number(value)) : []
+  const nodeId = finiteId(node?.id)
+  if (nodeId === undefined || point.length !== 3 || point.some((value) => !Number.isFinite(value))) {
+    api?.notify?.(t('workbench.assign.nodeCoordinates.missing'), 'info')
+    return undefined
+  }
+  const origin = [point[0], point[1], point[2]]
+  return openAssignDialog(api, {
+    id: ASSIGN_DIALOG_IDS.nodeCoordinates,
+    title: t('workbench.assign.nodeCoordinates.title'),
+    description: t('workbench.assign.nodeCoordinates.description', {
+      id: String(nodeId),
+      x: coordinateText(origin[0]),
+      y: coordinateText(origin[1]),
+      z: coordinateText(origin[2]),
+    }),
+    confirmLabel: t('workbench.assign.apply'),
+    render: ({ kit, root }) => {
+      const axes = [
+        ['x', 'workbench.assign.nodeCoordinates.axis.x'],
+        ['y', 'workbench.assign.nodeCoordinates.axis.y'],
+        ['z', 'workbench.assign.nodeCoordinates.axis.z'],
+      ]
+      const inputs = axes.map(([axis, labelKey], index) => {
+        const input = kit.number({
+          value: coordinateText(origin[index]),
+          className: `assign-node-coordinate-${axis}`,
+        })
+        root.append(
+          kit.field({ label: t(labelKey), control: input, unit: 'm', row: true }).element,
+        )
+        return input
+      })
+      root.append(
+        kit.note('assign-node-coordinates-hint', t('workbench.assign.nodeCoordinates.hint')),
+      )
+      return {
+        validate() {
+          const next = inputs.map((input) => parseDisplayNumber(input.value))
+          if (next.some((value) => value === undefined)) {
+            return { ok: false, message: t('workbench.assign.nodeCoordinates.invalid') }
+          }
+          // 逐分量严格相等：没有改动时不发请求（零增量在服务端也不占撤销步）。
+          const unchanged = next.every((value, index) => value === origin[index])
+          return { ok: true, value: { point: next, unchanged } }
+        },
+        async submit({ point: next, unchanged }) {
+          if (unchanged) {
+            api.notify?.(t('workbench.assign.nodeCoordinates.unchanged'), 'info')
+            return { ok: true, payload: {} }
+          }
+          if (!canEditModel(view, 'dialog-save')) {
+            return { ok: false, message: blockedNotice('dialog-save') }
+          }
+          const delta = next.map((value, index) => value - origin[index])
+          const result = await submitNodeMove(view, origin, delta)
+          if (result.ok !== true) return result
+          api.notify?.(
+            t('workbench.assign.nodeCoordinates.done', {
+              id: String(nodeId),
+              x: coordinateText(next[0]),
+              y: coordinateText(next[1]),
+              z: coordinateText(next[2]),
+            }),
+            'info',
+          )
+          options.onChanged?.()
+          return { ok: true, payload: result.payload }
+        },
+      }
+    },
+  })
+}
+
+/* ─────────────────────────── 变截面（P166） ─────────────────────────── */
+
+/** 变截面细分份数输入 → 整数；空 / 小数 / 越界 → `undefined`（不夹到边界）。 */
+export function parseTaperSegmentsInput(text) {
+  if (typeof text !== 'string') return undefined
+  const trimmed = text.trim()
+  if (!/^[0-9]+$/.test(trimmed)) return undefined
+  const value = Number(trimmed)
+  if (!Number.isInteger(value)) return undefined
+  if (value < TAPER_MIN_SEGMENTS || value > TAPER_MAX_SEGMENTS) return undefined
+  return value
+}
+
+/** 框架截面下拉（id + 名称；尺寸不在这里重复，属性面板已有）。 */
+export function frameSectionOptionsOf(document) {
+  const sections = Array.isArray(document?.frameSections) ? document.frameSections : []
+  return sections.map((section) => ({
+    value: String(section.id),
+    label: `#${String(section.id)} ${String(section.name ?? '')}`.trim(),
+  }))
+}
+
+/** 变截面某个端点（at=0 / at=1）的桩号；缺失时按首末桩号兜底。 */
+function taperStationAt(taper, at) {
+  const stations = Array.isArray(taper?.stations) ? taper.stations : []
+  const exact = stations.find((station) => Number(station?.at) === at)
+  if (exact !== undefined) return exact
+  return at === 0 ? stations[0] : stations[stations.length - 1]
+}
+
+function taperKindText(kind) {
+  return kind === 'stepped'
+    ? t('workbench.assign.taper.kind.stepped')
+    : t('workbench.assign.taper.kind.linear')
+}
+
+/**
+ * 指定变截面（v1 只支持两端桩号：i 端 at=0、j 端 at=1）。
+ *
+ * 一次确认把**同一个** taper 补丁写到所有选中框架：服务端
+ * `membersBatchUpdateRequest` 用 `store.transaction` 合成一条命令，任一根校验
+ * 失败整批拒绝、零写入。清除变截面写 `{ taper:null, taperSegments:null }`，
+ * **不删除** `sectionId`——回到常截面时那个引用重新生效，删掉等于擅自改用户
+ * 的默认截面。
+ *
+ * 本期边界：对话框只给两端；文档层仍支持 ≥2 个任意桩号（s2k 导入）。多桩号
+ * 构件打开对话框时取 at=0 / at=1 两端作为初值，确认后会被改写成两端桩号。
+ *
+ * @returns {Promise<object | undefined>}
+ */
+export async function openFrameTaperAssignDialog(api, options = {}) {
+  const view = options.view
+  const members = Array.isArray(options.members) ? options.members : []
+  if (members.length === 0) {
+    api?.notify?.(t('workbench.assign.empty-selection'), 'info')
+    return undefined
+  }
+  const ids = members.map((member) => finiteId(member.id)).filter((id) => id !== undefined)
+  const document = options.document ?? view?.document
+  const choices = frameSectionOptionsOf(document)
+  const first = members[0]
+  const existing = first?.taper !== null && typeof first?.taper === 'object' ? first.taper : undefined
+  const iStation = taperStationAt(existing, 0)
+  const jStation = taperStationAt(existing, 1)
+  const choiceValues = new Set(choices.map((choice) => choice.value))
+  const pickSection = (station) => {
+    const id = finiteId(station?.sectionId)
+    if (id !== undefined && choiceValues.has(String(id))) return String(id)
+    const fallback = finiteId(first?.sectionId)
+    if (fallback !== undefined && choiceValues.has(String(fallback))) return String(fallback)
+    return choices[0]?.value
+  }
+  const initialI = pickSection(iStation)
+  const initialJ = pickSection(jStation)
+  const initialKind = existing?.kind === 'stepped' ? 'stepped' : 'linear'
+  const rawSegments = first?.taperSegments
+  const initialSegments =
+    typeof rawSegments === 'number' &&
+    Number.isInteger(rawSegments) &&
+    rawSegments >= TAPER_MIN_SEGMENTS &&
+    rawSegments <= TAPER_MAX_SEGMENTS
+      ? rawSegments
+      : TAPER_DEFAULT_SEGMENTS
+  const currentText =
+    existing === undefined
+      ? t('workbench.assign.taper.current-none', {
+          id: String(finiteId(first?.sectionId) ?? '—'),
+        })
+      : t('workbench.assign.taper.current-taper', {
+          i: String(finiteId(iStation?.sectionId) ?? '—'),
+          j: String(finiteId(jStation?.sectionId) ?? '—'),
+          kind: taperKindText(existing.kind),
+          segments: String(initialSegments),
+        })
+  return openAssignDialog(api, {
+    id: ASSIGN_DIALOG_IDS.taper,
+    title: t('workbench.assign.taper.title'),
+    description: lead('框架', ids.length, t('workbench.assign.taper.action')),
+    confirmLabel: t('workbench.assign.apply'),
+    render: ({ kit, root }) => {
+      if (choices.length === 0) {
+        root.append(kit.note('assign-taper-empty', t('workbench.assign.taper.none')))
+      }
+      const iSelect = kit.select({
+        options: choices,
+        value: initialI,
+        className: 'assign-taper-i',
+      })
+      iSelect.element.dataset.role = 'assign-taper-i'
+      const jSelect = kit.select({
+        options: choices,
+        value: initialJ,
+        className: 'assign-taper-j',
+      })
+      jSelect.element.dataset.role = 'assign-taper-j'
+      const kindSelect = kit.select({
+        options: [
+          { value: 'linear', label: t('workbench.assign.taper.kind.linear') },
+          { value: 'stepped', label: t('workbench.assign.taper.kind.stepped') },
+        ],
+        value: initialKind,
+        className: 'assign-taper-kind',
+      })
+      const segmentsInput = kit.number({
+        value: String(initialSegments),
+        className: 'assign-taper-segments',
+      })
+      root.append(
+        kit.field({ label: t('workbench.assign.taper.i-section'), control: iSelect, row: true })
+          .element,
+        kit.field({ label: t('workbench.assign.taper.j-section'), control: jSelect, row: true })
+          .element,
+        kit.field({ label: t('workbench.assign.taper.kind'), control: kindSelect, row: true })
+          .element,
+        kit.field({
+          label: t('workbench.assign.taper.segments'),
+          control: segmentsInput,
+          unit: t('workbench.assign.taper.segments-unit-label'),
+          row: true,
+        }).element,
+        kit.note(
+          'assign-taper-segments-hint',
+          t('workbench.assign.taper.segments-hint', {
+            min: TAPER_MIN_SEGMENTS,
+            max: TAPER_MAX_SEGMENTS,
+            default: TAPER_DEFAULT_SEGMENTS,
+          }),
+        ),
+        kit.note('assign-taper-current', currentText),
+        kit.note('assign-taper-hint', t('workbench.assign.taper.hint')),
+      )
+      const clearCheckbox = kit.checkbox({
+        label: t('workbench.assign.taper.clear'),
+        className: 'assign-taper-clear',
+      })
+      root.append(clearCheckbox.element)
+      const setControlsEnabled = (enabled) => {
+        for (const control of [iSelect, jSelect, kindSelect, segmentsInput]) {
+          control.setDisabled(!enabled)
+        }
+      }
+      clearCheckbox.native.addEventListener('change', () => {
+        setControlsEnabled(clearCheckbox.checked !== true)
+      })
+      return {
+        validate() {
+          if (clearCheckbox.checked === true) return { ok: true, value: { clear: true } }
+          if (choices.length === 0) {
+            return { ok: false, message: t('workbench.assign.taper.none') }
+          }
+          const i = finiteId(iSelect.value)
+          const j = finiteId(jSelect.value)
+          if (
+            i === undefined ||
+            j === undefined ||
+            !choices.some((choice) => choice.value === String(i)) ||
+            !choices.some((choice) => choice.value === String(j))
+          ) {
+            return { ok: false, message: t('workbench.assign.taper.invalid-section') }
+          }
+          const kind = kindSelect.value === 'stepped' ? 'stepped' : 'linear'
+          const segments = parseTaperSegmentsInput(segmentsInput.value)
+          if (segments === undefined) {
+            return {
+              ok: false,
+              message: t('workbench.assign.taper.invalid-segments', {
+                min: TAPER_MIN_SEGMENTS,
+                max: TAPER_MAX_SEGMENTS,
+              }),
+            }
+          }
+          return { ok: true, value: { clear: false, i, j, kind, segments } }
+        },
+        async submit(value) {
+          if (!canEditModel(view, 'dialog-save')) {
+            return { ok: false, message: blockedNotice('dialog-save') }
+          }
+          const patch =
+            value.clear === true
+              ? { taper: null, taperSegments: null }
+              : {
+                  taper: {
+                    kind: value.kind,
+                    stations: [
+                      { at: 0, sectionId: value.i },
+                      { at: 1, sectionId: value.j },
+                    ],
+                  },
+                  taperSegments: value.segments,
+                }
+          const result = await submitMemberBatch(view, ids, patch)
+          if (result.ok !== true) return result
+          // 写入成功但文档校验带回 error（例如与既有 segments 冲突）时按失败显示：
+          // 用户必须知道"看起来写进去了，但这份文档算不了"。
+          const issues = Array.isArray(result.payload?.issues) ? result.payload.issues : []
+          const blocking = issues.filter((candidate) => candidate?.severity === 'error')
+          if (blocking.length > 0) {
+            return {
+              ok: false,
+              message: blocking
+                .map((candidate) => String(candidate?.message ?? ''))
+                .filter((line) => line !== '')
+                .join('\n'),
+            }
+          }
+          api.notify?.(
+            value.clear === true
+              ? t('workbench.assign.taper.cleared', { count: ids.length })
+              : t('workbench.assign.taper.done', {
+                  count: ids.length,
+                  i: String(value.i),
+                  j: String(value.j),
+                  kind: taperKindText(value.kind),
+                  segments: String(value.segments),
+                }),
+            'info',
+          )
+          options.onChanged?.()
+          return { ok: true, payload: result.payload }
+        },
+      }
+    },
+  })
 }
 
 /* ─────────────────────────── 支座：局部轴 / 约束 ─────────────────────────── */

@@ -414,3 +414,102 @@ test('单选：表格逐行给属性，不受多选交集规则影响', () => {
   assert.equal(bodyRows.length, properties.tabs.geometry.length)
   assert.equal(table.textContent.includes('多种'), false)
 })
+
+test('变截面：几何页只读回显 i/j 截面 + 插值 + 份数；没有 taper 整行不出现', () => {
+  const document = sampleDocument()
+  document.members = document.members.map((member) =>
+    member.id === 1
+      ? {
+          ...member,
+          taper: {
+            kind: 'linear',
+            stations: [
+              { at: 0, sectionId: 10 },
+              { at: 1, sectionId: 11 },
+            ],
+          },
+          taperSegments: 4,
+        }
+      : member,
+  )
+  const withTaper = buildProperties({
+    document,
+    selection: { kind: 'member', id: 1 },
+  })
+  const row = withTaper.tabs.geometry.find(
+    (item) => item.label === t('workbench.properties.taper'),
+  )
+  assert.ok(row, '有 taper 时必须出现「变截面」行')
+  assert.match(row.value, /i #10 /)
+  assert.match(row.value, /j #11 /)
+  assert.match(row.value, /线性插值/)
+  assert.match(row.value, /4 段\/区间/)
+  assert.equal(
+    withTaper.tabs.physical.some((item) => item.label === t('workbench.properties.taper')),
+    false,
+    '变截面属于几何标签',
+  )
+
+  const withoutTaper = buildProperties({
+    document: sampleDocument(),
+    selection: { kind: 'member', id: 1 },
+  })
+  assert.equal(
+    withoutTaper.rows.some((item) => item.label === t('workbench.properties.taper')),
+    false,
+    '常截面构件不出现「变截面」行',
+  )
+})
+
+test('变截面多选：相同值给具体值、不同值「多种」、一端没有 taper 则整行隐藏', () => {
+  const tapered = (member, kind = 'linear') =>
+    member.id === 1 || member.id === 2
+      ? {
+          ...member,
+          taper: {
+            kind,
+            stations: [
+              { at: 0, sectionId: 10 },
+              { at: 1, sectionId: 11 },
+            ],
+          },
+          taperSegments: 4,
+        }
+      : member
+  const same = sampleDocument()
+  same.members = same.members.map((member) => tapered(member))
+  const sameProps = buildProperties({
+    document: same,
+    selection: { kind: 'member', id: 1 },
+    selectionSet: { members: [1, 2], nodes: [] },
+  })
+  const sameValue = sameProps.rows.find(
+    (item) => item.label === t('workbench.properties.taper'),
+  )?.value
+  assert.match(sameValue, /i #10 /)
+
+  const mixed = sampleDocument()
+  mixed.members = mixed.members.map((member) => tapered(member, member.id === 2 ? 'stepped' : 'linear'))
+  const mixedProps = buildProperties({
+    document: mixed,
+    selection: { kind: 'member', id: 1 },
+    selectionSet: { members: [1, 2], nodes: [] },
+  })
+  assert.equal(
+    mixedProps.rows.find((item) => item.label === t('workbench.properties.taper'))?.value,
+    t('workbench.properties.multi-value'),
+  )
+
+  const oneTapered = sampleDocument()
+  oneTapered.members = oneTapered.members.map((member) => tapered(member))
+  const hiddenProps = buildProperties({
+    document: oneTapered,
+    selection: { kind: 'member', id: 1 },
+    selectionSet: { members: [1, 3], nodes: [] },
+  })
+  assert.equal(
+    hiddenProps.rows.some((item) => item.label === t('workbench.properties.taper')),
+    false,
+    '交集里只在一根构件上存在的属性整行隐藏',
+  )
+})

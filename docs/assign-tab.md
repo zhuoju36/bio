@@ -26,11 +26,13 @@ i18n：中文「指定」/ 英文「Assign」（`packages/bio-i18n/src/messages.
 |---|---|---|
 | 节点 `assign.nodes` | 节点局部轴… | `struct.assign.node-axes` |
 | | 节点约束… | `struct.assign.node-constraints` |
+| | 节点坐标…（P166） | `struct.assign.node-coordinates` |
 | 框架 `assign.frames` | 截面… | `struct.assign.frame-section` |
 | | 材料… | `struct.assign.frame-material` |
 | | 端部释放… | `struct.assign.frame-releases` |
 | | 局部轴…（β + 端部偏心） | `struct.assign.frame-orientation` |
 | | 细分…（1–64） | `struct.assign.frame-segments` |
+| | 变截面…（P166） | `struct.assign.frame-taper` |
 | 连接 `assign.links` | 刚度…（Kx…Krz） | `struct.assign.link-stiffness` |
 | 面 `assign.surfaces` | 面截面… | `struct.assign.surface-section` |
 | | 厚度… | `struct.assign.surface-thickness` |
@@ -60,6 +62,8 @@ footer、错误条、Esc/Enter、处理中锁定）。打开时对选择取快�
 | 支座局部轴 / 约束 | 既有 `/api/struct/restraints` patch，多个支座共用一个 `historyGroup`（服务端合并成一步撤销） |
 | 面厚度 | 既有 `/api/struct/definitions/surface-section`（厚度是**截面定义**，同截面下的面一起变）；多截面共用 `historyGroup` |
 | 连接刚度 | `/api/struct/links { action:'update', patch:{ stiffness } }` |
+| 节点坐标（P166，单选） | `POST /api/struct/nodes { action:'move', from, delta }`：平移该坐标簇的全部引用，一步撤销 |
+| 变截面（P166，多选） | `POST /api/struct/members/batch-update { ids, member:{ taper, taperSegments } }`；清除写 `{taper:null,taperSegments:null}`，不删 `sectionId` |
 
 ### 1.4 属性面板只读（`properties.js`）
 
@@ -97,11 +101,12 @@ p137 的关键测量（详见 `docs/ui-mockups/real/p137-verify-log.txt`）：
 
 ## 3. 与设计稿的差异 / 边界（显式报告）
 
-1. **「节点坐标…」未实现**（设计稿标为"可选，后期"）：现有可复用的只有
-   三维变换对话框（`struct.model.transform`），它不是"按节点改数值坐标"的
-   入口；强行复用会把两套语义混在一起，留给后续任务。
-2. **「变截面…」未加入**：仓库当前没有 taper 的既有入口（设计稿条件为
-   "若已有入口则保留"），所以不造新入口。
+1. **「节点坐标…」已在 P166 实现**：单选派生结点、绝对米坐标，走
+   `nodes {action:'move'}`（与视口拖节点同一命令）；多选时显式禁用。见
+   [`node-coords-taper.md`](node-coords-taper.md)。
+2. **「变截面…」已在 P166 实现**：对话框 v1 只支持两端桩号（at=0 / at=1），
+   批量走 `members/batch-update` 一条事务；清除变截面不删除 `sectionId`。
+   见 [`node-coords-taper.md`](node-coords-taper.md)。
 3. **体块材料**要求体块文档带 `points`（首点 = vertices[0]、末点 =
    vertices[last]）。这是 `StructModelStore.#assertMemberDefinition` 的既有契约；
    本页没有绕过它，只在验收夹具里按契约给了锚点。
@@ -129,8 +134,8 @@ p137 的关键测量（详见 `docs/ui-mockups/real/p137-verify-log.txt`）：
 
 - 平台：`packages/bio-ui/src/ribbon.ts`、`ribbon.test.ts`；
   `packages/bio-i18n/src/messages.ts`、`messages.test.ts`
-- 工作台客户端：`assign-commands.js`、`assign-dialogs.js`、`index.js`、
-  `properties.js`、`messages.js`
+- 工作台客户端：`assign-commands.js`、`assign-dialogs.js`、`assign-icons.js`、
+  `index.js`、`properties.js`、`messages.js`
 - 服务端：`examples/bio-demo-web/server.ts`（新路由
   `/api/struct/members/batch-update`）、`src/struct-edit.ts`
   （`membersBatchPatchRequest`）、`src/struct-history.ts`（历史标签）

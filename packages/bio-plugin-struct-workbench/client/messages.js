@@ -708,6 +708,10 @@ export const workbenchMessages = {
     'workbench.properties.segments.taper':
       '该构件是变截面：变截面已按桩号自动分段，本期不支持再叠加细分段数。请先删除 taper。',
     'workbench.properties.segments.saved': '已保存。',
+    // ── 变截面（属性面板几何页只读回显）───────────────────────────────
+    'workbench.properties.taper': '变截面',
+    'workbench.properties.taper.value':
+      'i {iName} → j {jName} · {kind} · {segments} 段/区间',
     'workbench.properties.segments.unchanged': '没有改动。',
     'workbench.properties.segments.multi-different': '多个值',
     'workbench.properties.segments.multi-hint': '多选时只显示公共值，不在多选状态下编辑细分段数。',
@@ -2509,12 +2513,14 @@ export const workbenchMessages = {
     'workbench.assign.group.surfaces': '面',
     'workbench.assign.group.solids': '体块',
     'workbench.assign.command.node-axes': '局部轴…',
+    'workbench.assign.command.node-coordinates': '坐标…',
     'workbench.assign.command.node-constraints': '约束…',
     'workbench.assign.command.frame-section': '截面…',
     'workbench.assign.command.material': '材料…',
     'workbench.assign.command.releases': '释放…',
     'workbench.assign.command.orientation': '局部轴…',
     'workbench.assign.command.segments': '细分…',
+    'workbench.assign.command.taper': '变截面…',
     'workbench.assign.command.link-stiffness': '刚度…',
     'workbench.assign.command.surface-section': '截面…',
     'workbench.assign.command.thickness': '厚度…',
@@ -2530,6 +2536,11 @@ export const workbenchMessages = {
     'workbench.assign.disabled.surface': '先选择面构件。',
     'workbench.assign.disabled.solid': '先选择体块构件。',
     'workbench.assign.disabled.node': '先选择节点。',
+    'workbench.assign.disabled.node-coordinate': '先选择一个节点。',
+    'workbench.assign.disabled.node-coordinate-single':
+      '一次只能修改一个节点坐标：当前选了 {count} 个节点，请只保留一个。',
+    'workbench.assign.disabled.node-coordinate-missing':
+      '选中的节点不在当前几何里（可能已被删除，或文档刚被修改）：请重新选择。',
     'workbench.assign.disabled.node-support':
       '选中的节点没有支座：先在建模页给节点加支座，再指定局部轴 / 约束。',
     'workbench.assign.disabled.link': '先选择一条连接。',
@@ -2548,6 +2559,48 @@ export const workbenchMessages = {
     'workbench.assign.dialog-unavailable':
       '当前宿主没有对话框能力（api.openDialog 缺失），无法打开指定对话框。',
     'workbench.assign.dialog-failed': '打开指定对话框失败：{message}',
+
+    // 节点坐标（P166）
+    'workbench.assign.nodeCoordinates.title': '修改节点坐标',
+    'workbench.assign.nodeCoordinates.action': '按绝对坐标移动一个节点',
+    'workbench.assign.nodeCoordinates.description':
+      '已选节点 #{id}（当前 X {x} m · Y {y} m · Z {z} m），将按绝对坐标移动。',
+    'workbench.assign.nodeCoordinates.axis.x': 'X 坐标',
+    'workbench.assign.nodeCoordinates.axis.y': 'Y 坐标',
+    'workbench.assign.nodeCoordinates.axis.z': 'Z 坐标',
+    'workbench.assign.nodeCoordinates.hint':
+      '单位米（文档 SI）。移动一个节点会同时移动所有共享该坐标的构件端点、面角点、体块顶点、Link / 刚性连接端点与孤立节点；节点编号不变，也不会新增孤立节点。提交一次 = 一步撤销。',
+    'workbench.assign.nodeCoordinates.invalid': 'X / Y / Z 必须是有限的米数（可带小数）。',
+    'workbench.assign.nodeCoordinates.unchanged': '坐标没有变化，未写入文档。',
+    'workbench.assign.nodeCoordinates.done':
+      '节点 #{id} 已移动到 X {x} m · Y {y} m · Z {z} m（一步撤销）。',
+    'workbench.assign.nodeCoordinates.missing': '当前选择没有可修改的节点（可能已不在文档里）。',
+
+    // 变截面（P166）
+    'workbench.assign.taper.title': '指定变截面',
+    'workbench.assign.taper.action': '指定 i / j 端截面与插值方式',
+    'workbench.assign.taper.i-section': 'i 端截面',
+    'workbench.assign.taper.j-section': 'j 端截面',
+    'workbench.assign.taper.kind': '插值方式',
+    'workbench.assign.taper.kind.linear': '线性插值',
+    'workbench.assign.taper.kind.stepped': '阶梯（取下侧桩号）',
+    'workbench.assign.taper.segments': '每两桩号细分',
+    'workbench.assign.taper.segments-unit': '{count} 段',
+    'workbench.assign.taper.segments-unit-label': '段/区间',
+    'workbench.assign.taper.segments-hint':
+      '{min}–{max} 的整数（每两个桩号之间的细分份数）；缺省 {default}。',
+    'workbench.assign.taper.clear': '清除变截面（回到常截面 sectionId）',
+    'workbench.assign.taper.hint':
+      '变截面按 at=0（i 端）与 at=1（j 端）两个桩号定义；确认后 taper 生效并**覆盖**构件当前的 sectionId（不删除该引用，校验器会提示它不生效）。',
+    'workbench.assign.taper.none': '当前文档没有框架截面；请先在「定义」页新建框架截面。',
+    'workbench.assign.taper.invalid-section': 'i / j 端都必须选择一个存在的框架截面。',
+    'workbench.assign.taper.invalid-segments': '细分份数必须是 {min}–{max} 的整数。',
+    'workbench.assign.taper.current-none': '当前：常截面 #{id}',
+    'workbench.assign.taper.current-taper':
+      '当前：i #{i} → j #{j} · {kind} · {segments} 段/区间',
+    'workbench.assign.taper.done':
+      '已对 {count} 个框架指定变截面（i #{i} → j #{j}，{kind}，{segments} 段/区间）。',
+    'workbench.assign.taper.cleared': '已对 {count} 个框架清除变截面（回到常截面 sectionId）。',
 
     // 端部释放
     'workbench.assign.releases.title': '指定端部释放',
@@ -3336,6 +3389,10 @@ export const workbenchMessages = {
     'workbench.properties.segments.taper':
       'This member is tapered: the taper already subdivides it by stations, so adding subdivision segments is not supported yet. Remove the taper first.', // needs-review
     'workbench.properties.segments.saved': 'Saved.', // needs-review
+    // ── Variable section (read-only geometry row) ──────────────────────
+    'workbench.properties.taper': 'Variable section', // needs-review
+    'workbench.properties.taper.value':
+      'i {iName} → j {jName} · {kind} · {segments} segments/interval', // needs-review
     'workbench.properties.segments.unchanged': 'No changes.', // needs-review
     'workbench.properties.segments.multi-different': 'Multiple values', // needs-review
     'workbench.properties.segments.multi-hint': 'With multiple members selected only the common value is shown; editing is disabled.', // needs-review
@@ -5107,12 +5164,14 @@ export const workbenchMessages = {
     'workbench.assign.group.surfaces': 'Areas', // needs-review
     'workbench.assign.group.solids': 'Solids', // needs-review
     'workbench.assign.command.node-axes': 'Local axes…', // needs-review
+    'workbench.assign.command.node-coordinates': 'Coordinates…', // needs-review
     'workbench.assign.command.node-constraints': 'Restraints…', // needs-review
     'workbench.assign.command.frame-section': 'Section…', // needs-review
     'workbench.assign.command.material': 'Material…', // needs-review
     'workbench.assign.command.releases': 'Releases…', // needs-review
     'workbench.assign.command.orientation': 'Local axes…', // needs-review
     'workbench.assign.command.segments': 'Segments…', // needs-review
+    'workbench.assign.command.taper': 'Variable section…', // needs-review
     'workbench.assign.command.link-stiffness': 'Stiffness…', // needs-review
     'workbench.assign.command.surface-section': 'Area section…', // needs-review
     'workbench.assign.command.thickness': 'Thickness…', // needs-review
@@ -5128,6 +5187,11 @@ export const workbenchMessages = {
     'workbench.assign.disabled.surface': 'Select area members (slabs / walls) first.', // needs-review
     'workbench.assign.disabled.solid': 'Select solid members first.', // needs-review
     'workbench.assign.disabled.node': 'Select nodes first.', // needs-review
+    'workbench.assign.disabled.node-coordinate': 'Select one node first.', // needs-review
+    'workbench.assign.disabled.node-coordinate-single':
+      'Only one node coordinate can be edited at a time: {count} nodes are selected; keep exactly one.', // needs-review
+    'workbench.assign.disabled.node-coordinate-missing':
+      'The selected node is not in the current geometry (deleted, or the document just changed); select it again.', // needs-review
     'workbench.assign.disabled.node-support':
       'The selected nodes have no supports: add supports in the Model tab before assigning local axes / restraints.', // needs-review
     'workbench.assign.disabled.link': 'Select one link first.', // needs-review
@@ -5146,6 +5210,51 @@ export const workbenchMessages = {
     'workbench.assign.dialog-unavailable':
       'This host provides no dialog capability (api.openDialog missing); the assign dialog cannot open.', // needs-review
     'workbench.assign.dialog-failed': 'Cannot open the assign dialog: {message}', // needs-review
+
+    // Node coordinates (P166)
+    'workbench.assign.nodeCoordinates.title': 'Edit node coordinates', // needs-review
+    'workbench.assign.nodeCoordinates.action': 'move one node by absolute coordinates', // needs-review
+    'workbench.assign.nodeCoordinates.description':
+      'Node #{id} selected (currently X {x} m · Y {y} m · Z {z} m); it will move by absolute coordinates.', // needs-review
+    'workbench.assign.nodeCoordinates.axis.x': 'X coordinate', // needs-review
+    'workbench.assign.nodeCoordinates.axis.y': 'Y coordinate', // needs-review
+    'workbench.assign.nodeCoordinates.axis.z': 'Z coordinate', // needs-review
+    'workbench.assign.nodeCoordinates.hint':
+      'Units are metres (document SI). Moving one node moves every member endpoint, area corner, solid vertex, link / rigid-link endpoint and isolated node at that coordinate; node numbering is unchanged and no isolated node is added. One confirmation = one undo step.', // needs-review
+    'workbench.assign.nodeCoordinates.invalid': 'X / Y / Z must be finite metre values (decimals allowed).', // needs-review
+    'workbench.assign.nodeCoordinates.unchanged': 'Coordinates unchanged; nothing was written.', // needs-review
+    'workbench.assign.nodeCoordinates.done':
+      'Node #{id} moved to X {x} m · Y {y} m · Z {z} m (one undo step).', // needs-review
+    'workbench.assign.nodeCoordinates.missing':
+      'No editable node in the current selection (it may no longer be in the document).', // needs-review
+
+    // Variable section (P166)
+    'workbench.assign.taper.title': 'Assign variable section', // needs-review
+    'workbench.assign.taper.action': 'assign i / j end sections and interpolation', // needs-review
+    'workbench.assign.taper.i-section': 'End i section', // needs-review
+    'workbench.assign.taper.j-section': 'End j section', // needs-review
+    'workbench.assign.taper.kind': 'Interpolation', // needs-review
+    'workbench.assign.taper.kind.linear': 'Linear', // needs-review
+    'workbench.assign.taper.kind.stepped': 'Stepped (lower station)', // needs-review
+    'workbench.assign.taper.segments': 'Segments per station interval', // needs-review
+    'workbench.assign.taper.segments-unit': '{count} segments', // needs-review
+    'workbench.assign.taper.segments-unit-label': 'segments/interval', // needs-review
+    'workbench.assign.taper.segments-hint':
+      'Integer {min}–{max} (subdivisions between two stations); default {default}.', // needs-review
+    'workbench.assign.taper.clear': 'Clear variable section (back to constant sectionId)', // needs-review
+    'workbench.assign.taper.hint':
+      'The variable section is defined by stations at=0 (end i) and at=1 (end j); taper takes precedence over the member sectionId (the reference is kept but ignored, and the validator warns).', // needs-review
+    'workbench.assign.taper.none':
+      'This document has no frame sections; create one in the Define tab first.', // needs-review
+    'workbench.assign.taper.invalid-section': 'Both i and j must select an existing frame section.', // needs-review
+    'workbench.assign.taper.invalid-segments': 'Segments must be an integer {min}–{max}.', // needs-review
+    'workbench.assign.taper.current-none': 'Current: constant section #{id}', // needs-review
+    'workbench.assign.taper.current-taper':
+      'Current: i #{i} → j #{j} · {kind} · {segments} segments/interval', // needs-review
+    'workbench.assign.taper.done':
+      'Assigned variable section on {count} frames (i #{i} → j #{j}, {kind}, {segments} segments/interval).', // needs-review
+    'workbench.assign.taper.cleared':
+      'Cleared the variable section on {count} frames (back to constant sectionId).', // needs-review
 
     // End releases
     'workbench.assign.releases.title': 'Assign end releases', // needs-review

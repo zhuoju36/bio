@@ -62,6 +62,12 @@ import {
   NODE_SNAP_TOLERANCE,
   SUPPORT_AXES_TOLERANCE,
   SUPPORT_PRESETS,
+  TAPER_DEFAULT_SEGMENTS,
+  TAPER_KINDS,
+  TAPER_MAX_SEGMENTS,
+  TAPER_MIN_SEGMENTS,
+  TAPER_STATION_MAX,
+  TAPER_TOTAL_SEGMENTS_MAX,
   supportPresetFixed,
   StructSpecializationRegistry,
   DEFAULT_SURFACE_BEHAVIOR,
@@ -93,6 +99,7 @@ import type {
   MemberEnd,
   MemberEndOffsets,
   MemberKind,
+  MemberTaper,
   Point3,
   ProjectDocument,
   ReleaseDof,
@@ -100,6 +107,7 @@ import type {
   Support,
   SupportAxes,
   SupportPreset,
+  TaperStation,
 } from '@zhuoju36/bio-struct-analysis'
 import {
   collectMemberReferences,
@@ -707,6 +715,316 @@ function parseSegmentsField(
 }
 
 /**
+ * `taper`（变截面定义）的形状 / 适用范围校验。
+ *
+ * 与校验器 `validateProjectDocument` 同一组错误码与判据：
+ *  - 非框架 → `member-taper-not-applicable`（静默忽略会让用户以为变截面生效）；
+ *  - 不是对象 / 未知键 → `member-taper-invalid`；
+ *  - 插值方式未知 → `member-taper-kind-unknown`（不能把 stepped 当 linear）；
+ *  - 桩号不是数组 / 少于 2 个 → `member-taper-stations-invalid`；
+ *  - 桩号数超上限 → `member-taper-stations-too-many`；
+ *  - 桩号不是对象 → `member-taper-station-invalid`；
+ *  - `at` 非 [0,1] 有限数 → `member-taper-station-at-invalid`；
+ *  - 重复 `at` → `member-taper-station-at-duplicate`；
+ *  - 非严格升序 → `member-taper-stations-order`；
+ *  - `sectionId` 非法 / 不存在 → `member-taper-station-section-invalid` /
+ *    `frame-section-missing`；
+ *  - 首末桩号不是精确 0 / 1 → `member-taper-stations-endpoints`。
+ *
+ * `null` 表示显式清空（回到常截面 `sectionId`），交给调用方写成删除该键的补丁。
+ * 逐桩号检查不在第一个坏值处停下：一次列全才能让调用方一次改对；坏桩号之后
+ * 清空 `previousAt`，避免拿非法值继续比较产生派生噪音。
+ */
+function parseTaperField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  document: ProjectDocument,
+  issues: StructEditIssue[],
+): FieldOutcome<MemberTaper> {
+  if (!hasOwn(raw, 'taper')) return { kind: 'absent' }
+  const value = raw['taper']
+  if (value === null) return { kind: 'clear' }
+  const local: StructEditIssue[] = []
+  const fail = (): FieldOutcome<MemberTaper> => {
+    issues.push(...local)
+    return { kind: 'absent' }
+  }
+  if (kind !== undefined && !isFrameKind(kind)) {
+    local.push(
+      issue(
+        'member-taper-not-applicable',
+        `${memberLabel(id, kind)} 给出了 taper（变截面），但变截面只对框架有意义：` +
+          '面派生 shell4 / 只导荷、没有"沿杆长变截面"，体块按 vertices 给常刚度单元。' +
+          '静默忽略会让用户以为变截面已经生效，实际仍按常截面算。请把 kind 改成 frame，或删除 taper。',
+        'member.taper',
+      ),
+    )
+    return fail()
+  }
+  if (!isRecord(value)) {
+    local.push(
+      issue(
+        'member-taper-invalid',
+        `${memberLabel(id, kind)} 的 taper 必须是对象 { kind, stations }（或 null 清空），` +
+          `实际 ${describeValue(value)}。`,
+        'member.taper',
+      ),
+    )
+    return fail()
+  }
+  for (const key of Object.keys(value)) {
+    if (key === 'kind' || key === 'stations') continue
+    local.push(
+      issue(
+        'member-taper-invalid',
+        `${memberLabel(id, kind)} 的 taper 含未知键 ${JSON.stringify(key)}：只接受 kind / stations。`,
+        'member.taper',
+      ),
+    )
+  }
+
+  const taperKind: unknown = value['kind']
+  if (typeof taperKind !== 'string' || !(TAPER_KINDS as readonly string[]).includes(taperKind)) {
+    local.push(
+      issue(
+        'member-taper-kind-unknown',
+        `${memberLabel(id, kind)} 的 taper.kind=${describeValue(taperKind)} 不被识别；` +
+          `可用值：${TAPER_KINDS.join(' / ')}（linear：桩号间线性插值；stepped：取下侧桩号的截面）。` +
+          '不能把未知方式静默当成 linear——那会把阶梯截面算成渐变截面。',
+        'member.taper.kind',
+      ),
+    )
+  }
+
+  const rawStations: unknown = value['stations']
+  const stations: TaperStation[] = []
+  if (!Array.isArray(rawStations)) {
+    local.push(
+      issue(
+        'member-taper-stations-invalid',
+        `${memberLabel(id, kind)} 的 taper.stations 必须是数组（实际 ${describeValue(rawStations)}）：` +
+          `至少 2 个桩号，且必须包含 at=0（i 端）与 at=1（j 端）。`,
+        'member.taper.stations',
+      ),
+    )
+  } else if (rawStations.length < 2) {
+    local.push(
+      issue(
+        'member-taper-stations-invalid',
+        `${memberLabel(id, kind)} 的 taper.stations 只有 ${String(rawStations.length)} 个桩号，少于 2 个；` +
+          '变截面至少要给出两端（at=0 与 at=1）的截面。',
+        'member.taper.stations',
+      ),
+    )
+  } else if (rawStations.length > TAPER_STATION_MAX) {
+    local.push(
+      issue(
+        'member-taper-stations-too-many',
+        `${memberLabel(id, kind)} 的 taper.stations 有 ${String(rawStations.length)} 个桩号，` +
+          `超过上限 ${String(TAPER_STATION_MAX)} 个；总段数 =（桩号数 − 1）× 每两桩号份数，` +
+          '桩号过多会让单元数与自由度失去工程意义。变截面只需要在截面变化处给桩号。',
+        'member.taper.stations',
+      ),
+    )
+  } else {
+    let previousAt: number | undefined
+    for (const [index, station] of rawStations.entries()) {
+      const path = `member.taper.stations[${String(index)}]`
+      if (!isRecord(station)) {
+        local.push(
+          issue(
+            'member-taper-station-invalid',
+            `${memberLabel(id, kind)} 的 taper.stations[${String(index)}] 必须是桩号对象 { at, sectionId }，` +
+              `实际 ${describeValue(station)}。`,
+            path,
+          ),
+        )
+        previousAt = undefined
+        continue
+      }
+      const at: unknown = station['at']
+      const atValid =
+        typeof at === 'number' && Number.isFinite(at) && at >= 0 && at <= 1
+      if (!atValid) {
+        local.push(
+          issue(
+            'member-taper-station-at-invalid',
+            `${memberLabel(id, kind)} 的 taper.stations[${String(index)}].at=${describeValue(at)} 非法：` +
+              '必须是 [0, 1] 内的有限数（0 = i 端，1 = j 端）。NaN / Infinity 会让整根构件的截面失去意义，' +
+              '越界值只能靠外推取截面、端部没有这种依据。',
+            `${path}.at`,
+          ),
+        )
+        previousAt = undefined
+      } else {
+        const numericAt = at as number
+        if (previousAt !== undefined) {
+          if (numericAt === previousAt) {
+            local.push(
+              issue(
+                'member-taper-station-at-duplicate',
+                `${memberLabel(id, kind)} 的 ${path}.at=${String(numericAt)} 与前一个桩号重复；` +
+                  '同一位置有两个截面时"用哪一个"不确定，派生不做"取后一个"这类隐式规则。请合并成一个桩号。',
+                `${path}.at`,
+              ),
+            )
+          } else if (numericAt < previousAt) {
+            local.push(
+              issue(
+                'member-taper-stations-order',
+                `${memberLabel(id, kind)} 的 ${path}.at=${String(numericAt)} 小于前一个桩号 at=${String(previousAt)}；` +
+                  'stations 必须按 at 严格升序（沿 i→j 方向），否则分段会重叠或倒序。',
+                `${path}.at`,
+              ),
+            )
+          }
+        }
+        previousAt = numericAt
+      }
+
+      const stationSectionId: unknown = station['sectionId']
+      if (!isEntityId(stationSectionId)) {
+        local.push(
+          issue(
+            'member-taper-station-section-invalid',
+            `${memberLabel(id, kind)} 的 ${path}.sectionId=${describeValue(stationSectionId)} 不是正整数；` +
+              '桩号必须引用文档里已有的框架截面编号。',
+            `${path}.sectionId`,
+          ),
+        )
+      } else if (
+        !(Array.isArray(document.frameSections) ? document.frameSections : []).some(
+          (section) => section.id === stationSectionId,
+        )
+      ) {
+        const isSurfaceSection = (
+          Array.isArray(document.surfaceSections) ? document.surfaceSections : []
+        ).some((section) => section.id === stationSectionId)
+        local.push(
+          issue(
+            'frame-section-missing',
+            `${memberLabel(id, kind)} 的 ${path} 引用了不存在的框架截面 ${String(stationSectionId)}；` +
+              (isSurfaceSection
+                ? '该 id 是面截面（surfaceSections），变截面桩号只能引用框架截面（frameSections）。'
+                : '请先在框架截面定义中补上它，或把该桩号改引用到已有截面。'),
+            `${path}.sectionId`,
+          ),
+        )
+      } else if (atValid) {
+        stations.push({ at: at as number, sectionId: stationSectionId })
+      }
+    }
+
+    // 两端必须**精确**是 0 / 1：近似值会派生出一段极短的退化单元。
+    // 桩号自身有问题时跳过这条，避免一个坏值再派生两条端点噪音。
+    if (local.length === 0) {
+      const first = stations[0]
+      const last = stations[stations.length - 1]
+      if (first === undefined || last === undefined) {
+        local.push(
+          issue(
+            'member-taper-stations-invalid',
+            `${memberLabel(id, kind)} 的 taper.stations 解析后没有可用桩号；` +
+              '至少需要 at=0（i 端）与 at=1（j 端）两个截面。',
+            'member.taper.stations',
+          ),
+        )
+      } else if (first.at !== 0) {
+        local.push(
+          issue(
+            'member-taper-stations-endpoints',
+            `${memberLabel(id, kind)} 的 taper.stations 未包含 at=0（i 端）的桩号：首个桩号 at=${String(first.at)}。` +
+              '缺端部桩号时 i 端截面只能靠外推猜测，派生不替用户选一种外推规则；请补上 at=0 的桩号。',
+            'member.taper.stations[0].at',
+          ),
+        )
+      } else if (last.at !== 1) {
+        local.push(
+          issue(
+            'member-taper-stations-endpoints',
+            `${memberLabel(id, kind)} 的 taper.stations 未包含 at=1（j 端）的桩号：末个桩号 at=${String(last.at)}。` +
+              '缺端部桩号时 j 端截面只能靠外推猜测，派生不替用户选一种外推规则；请补上 at=1 的桩号。',
+            `member.taper.stations[${String(stations.length - 1)}].at`,
+          ),
+        )
+      }
+    }
+  }
+
+  if (local.length > 0) return fail()
+  // 断言安全性：上面的 include 检查已确认 taperKind 属于 TAPER_KINDS；
+  // 这里把 string 收窄到 TaperKind，不是绕过未知枚举检查。
+  return {
+    kind: 'value',
+    value: { kind: taperKind as MemberTaper['kind'], stations },
+  }
+}
+
+/**
+ * `taperSegments`（每两个桩号之间的细分份数）的形状 / 适用范围校验。
+ *
+ * - `null` 清空（回到缺省 `TAPER_DEFAULT_SEGMENTS`）；
+ * - 必须是 `[TAPER_MIN_SEGMENTS, TAPER_MAX_SEGMENTS]` 的整数；
+ * - 只对框架有意义，且**必须与 taper 同时存在**：没有变截面时这个字段不参与
+ *   任何计算，写进文档只会让用户以为细分生效。
+ */
+function parseTaperSegmentsField(
+  raw: Record<string, unknown>,
+  id: number | undefined,
+  kind: MemberKind | undefined,
+  taper: MemberTaper | undefined,
+  taperInvalid: boolean,
+  issues: StructEditIssue[],
+): FieldOutcome<number> {
+  if (!hasOwn(raw, 'taperSegments')) return { kind: 'absent' }
+  const value = raw['taperSegments']
+  if (value === null) return { kind: 'clear' }
+  if (kind !== undefined && !isFrameKind(kind)) {
+    issues.push(
+      issue(
+        'member-taper-segments-not-applicable',
+        `${memberLabel(id, kind)} 给出了 taperSegments（变截面细分份数），但该字段只对框架有意义；` +
+          '请删除 taperSegments，或把 kind 改成 frame。',
+        'member.taperSegments',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    value < TAPER_MIN_SEGMENTS ||
+    value > TAPER_MAX_SEGMENTS
+  ) {
+    issues.push(
+      issue(
+        'member-taper-segments-invalid',
+        `${memberLabel(id, kind)} 的 taperSegments=${describeValue(value)} 非法：` +
+          `必须是 ${String(TAPER_MIN_SEGMENTS)}–${String(TAPER_MAX_SEGMENTS)} 的整数` +
+          '（每两个桩号之间的细分份数）。0 / 负数 / 小数会让段数失去意义；' +
+          '不需要变截面细分时请删除该字段，或用 null 清空。',
+        'member.taperSegments',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  if (taper === undefined && !taperInvalid) {
+    issues.push(
+      issue(
+        'member-taper-segments-without-taper',
+        `${memberLabel(id, kind)} 给出了 taperSegments=${String(value)}，但没有 taper（变截面定义）：` +
+          '该字段只在变截面构件的细分上生效，当前不会参与任何计算。' +
+          '请同时给出 taper，或删除 taperSegments。',
+        'member.taperSegments',
+      ),
+    )
+    return { kind: 'absent' }
+  }
+  return { kind: 'value', value }
+}
+
+/**
  * `surface`（面刚度行为）的形状 / 适用范围校验。
  *
  * 只允许写在 `kind === 'surface'` 的构件上；`surface.behavior` 的取值是
@@ -1273,16 +1591,93 @@ function parseMemberUpdate(
   if (releasesField.kind === 'clear') patch.releases = undefined
   else if (releasesField.kind === 'value') patch.releases = releasesField.value
 
-  // segments 与变截面冲突用**改后**的 taper 判：本补丁不改 taper，直接读旧值。
+  // ── taper / taperSegments：变截面定义与细分份数 ─────────────────────
+  //
+  // 先解析 taper，再让 segments 的"与变截面冲突"规则读**改后**的有效值：
+  // 同一次补丁里写 taper 并清掉 segments 应当通过，反之亦然。taper 校验失败
+  // 时 taperInvalid=true，taperSegments 不再重复报"没有 taper"的派生噪音。
+  const taperField = parseTaperField(raw, previous.id, effectiveKind, document, issues)
+  let effectiveTaper: MemberTaper | undefined = previous.taper
+  if (taperField.kind === 'clear') {
+    patch.taper = undefined
+    effectiveTaper = undefined
+  } else if (taperField.kind === 'value') {
+    patch.taper = taperField.value
+    effectiveTaper = taperField.value
+  }
+  const taperInvalid =
+    hasOwn(raw, 'taper') && raw['taper'] !== null && taperField.kind === 'absent'
+  const taperSegmentsField = parseTaperSegmentsField(
+    raw,
+    previous.id,
+    effectiveKind,
+    effectiveTaper,
+    taperInvalid,
+    issues,
+  )
+  if (taperSegmentsField.kind === 'clear') patch.taperSegments = undefined
+  else if (taperSegmentsField.kind === 'value') patch.taperSegments = taperSegmentsField.value
+
+  // 总段数 =（桩号数 − 1）× 每两桩号份数。只改 taper / taperSegments 时检查，
+  // 避免对一份本来就不自洽的旧文档报派生噪音（文档 error 在入口已经拦下）。
+  if (
+    effectiveTaper !== undefined &&
+    (taperField.kind === 'value' || taperSegmentsField.kind !== 'absent')
+  ) {
+    const effectiveSegments =
+      taperSegmentsField.kind === 'value'
+        ? taperSegmentsField.value
+        : taperSegmentsField.kind === 'clear'
+          ? TAPER_DEFAULT_SEGMENTS
+          : (previous.taperSegments ?? TAPER_DEFAULT_SEGMENTS)
+    const totalSegments = (effectiveTaper.stations.length - 1) * effectiveSegments
+    if (
+      Number.isInteger(effectiveSegments) &&
+      effectiveSegments >= TAPER_MIN_SEGMENTS &&
+      totalSegments > TAPER_TOTAL_SEGMENTS_MAX
+    ) {
+      issues.push(
+        issue(
+          'member-taper-total-segments-exceeded',
+          `${memberLabel(previous.id, effectiveKind)} 的变截面细分总段数 ${String(totalSegments)}` +
+            `（（${String(effectiveTaper.stations.length)} 桩号 − 1）× ${String(effectiveSegments)} 份）` +
+            `超过上限 ${String(TAPER_TOTAL_SEGMENTS_MAX)} 段；每段都会派生一个单元与相应自由度，` +
+            '总段数失控会把"能不能算"退化成内存问题。请降低 taperSegments 或减少桩号。',
+          'member.taperSegments',
+        ),
+      )
+    }
+  }
+
+  // segments 与变截面冲突用**改后**的有效 taper 判。
   const segmentsField = parseSegmentsField(
     raw,
     previous.id,
     effectiveKind,
-    previous.taper,
+    effectiveTaper,
     issues,
   )
   if (segmentsField.kind === 'clear') patch.segments = undefined
   else if (segmentsField.kind === 'value') patch.segments = segmentsField.value
+  // 只改 taper（不给 segments）时，既有的 segments>1 同样会与变截面叠加。
+  // 给了 segments 的情况已由 `parseSegmentsField` 按有效 taper 判过，这里不重复。
+  if (
+    effectiveTaper !== undefined &&
+    segmentsField.kind === 'absent' &&
+    typeof previous.segments === 'number' &&
+    Number.isInteger(previous.segments) &&
+    previous.segments > 1
+  ) {
+    issues.push(
+      issue(
+        'member-segments-taper-conflict',
+        `${memberLabel(previous.id, effectiveKind)} 已有 segments=${String(previous.segments)}，` +
+          '又与本次写入的 taper（变截面）叠加：变截面已按桩号 + taperSegments 自动细分，' +
+          '本期不支持再叠加构件级细分。请先在同一补丁里清除 segments（写 segments:null），或删除 taper。',
+        'member.segments',
+      ),
+    )
+  }
 
   const surfaceField = parseSurfaceField(raw, previous.id, effectiveKind, issues)
   if (surfaceField.kind === 'clear') patch.surface = undefined
@@ -1528,8 +1923,8 @@ export function membersRequest(service: StructEditService, payload: unknown): St
  * 合法请求被拒，写多一个键会让不支持的字段被静默忽略（工具层要求"不支持的
  * 字段显式错误"）。两边放在同一文件里，改一处时另一处就在眼前。
  *
- * `taper` 不在其中：`parseMemberUpdate` 不处理变截面定义（文档层由导入 / 专门
- * 入口写），工具显式拒绝比静默丢弃安全。
+ * `taper` / `taperSegments` 在 P166 起纳入：两者只影响框架，且与 `segments`
+ * 的冲突规则、桩号引用校验都在 {@link parseMemberUpdate} 里统一处理。
  */
 export const MEMBER_UPDATE_FIELDS = [
   'kind',
@@ -1542,6 +1937,8 @@ export const MEMBER_UPDATE_FIELDS = [
   'releases',
   'segments',
   'surface',
+  'taper',
+  'taperSegments',
 ] as const
 
 /** 一个补丁对象里**不被支持**的字段名（按出现顺序；不是对象时返回空数组）。 */
@@ -1634,8 +2031,7 @@ export function membersBatchUpdateRequest(
       issue(
         'member-field-unsupported',
         `不支持的构件字段：${unknown.join('、')}。` +
-          `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}；` +
-          '变截面（taper）请走定义导入，不通过本端点修改。',
+          `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}。`,
         'member',
       ),
     ])
