@@ -821,6 +821,7 @@ export function createCaseTreePanel(store) {
   slot: 'right',
   group: 'analysis',
   order: 21,
+  regions: ['analysis.sections'],
   store,
   createUi(repaint, panelStore) {
     return createCaseTreeUi(repaint, panelStore)
