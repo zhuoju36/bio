@@ -339,13 +339,13 @@ function propertyView(overrides = {}) {
 
 /* ── 属性面板 ─────────────────────────────────────────────── */
 
-test('属性（原语路径）：行用 FormRow、编辑块用 Field，值不再走 .bio-kv', () => {
+test('属性（原语路径）：行用 FormRow，值只读，不再有编辑块', () => {
   const { fakeUi, view } = propertyView()
   const root = renderDom(renderProperties(view), createStubDocument())
 
   assert.ok(fakeUi.calls.includes('FormRow'), '普通属性行应使用 FormRow')
-  assert.ok(fakeUi.calls.includes('Field'), 'β / 偏心应使用 Field')
   assert.ok(fakeUi.calls.includes('Section'), '分区标题应使用 Section')
+  assert.equal(fakeUi.calls.includes('Field'), false, '只读面板不再有 Field 编辑块')
   assert.equal(collectElements(root, (element) => element.className === 'bio-kv').length, 0)
 
   const rows = collectElements(root, (element) =>
@@ -355,11 +355,17 @@ test('属性（原语路径）：行用 FormRow、编辑块用 Field，值不再
   assert.match(root.textContent, new RegExp(t('workbench.section')))
   assert.match(root.textContent, /KL-1 300×600 #10/)
   assert.match(root.textContent, /C30 #20/)
-  // β 的当前值与输入框都在 Field 里。
-  assert.ok(fieldElement(root, 'orientation-beta'), 'β 输入框应存在')
-  assert.ok(roleElement(root, 'orientation-beta-current'))
-  assert.ok(fieldElement(root, 'orientation-i-x'), '偏心输入框应存在')
+  // β / 偏心的值仍然可见，但只是文本（没有输入框）。
+  assert.match(root.textContent, /β/)
+  assert.match(root.textContent, /\d+°/)
+  assert.equal(collectElements(root, (element) => element.tagName === 'INPUT').length, 0)
+  assert.equal(
+    collectElements(root, (element) => element.dataset?.action === 'goto-assign').length,
+    1,
+    '只读面板必须给「去指定」引导',
+  )
 })
+
 
 test('属性（原语路径）：无选中时用 Card 空态，原因逐字显示', () => {
   const { fakeUi, view } = propertyView({ selection: null })
@@ -372,54 +378,27 @@ test('属性（原语路径）：无选中时用 Card 空态，原因逐字显�
   assert.ok(card, '应渲染空态卡')
 })
 
-test('属性（原语路径）：锁定态端部释放复选框禁用并带可操作原因', () => {
-  const { view } = propertyView({ locked: true })
-  const root = renderDom(renderProperties(view), createStubDocument())
-  const checkboxes = collectElements(
-    root,
-    (element) => element.dataset?.role === 'release-checkbox',
-  )
-  assert.equal(checkboxes.length, 12, '两端各 6 个自由度')
-  for (const checkbox of checkboxes) {
-    assert.equal(checkbox.disabled, true, '锁定态必须禁用')
-    assert.ok(String(checkbox.title).length > 0, '禁用必须说明原因')
+test('属性（原语路径）：只读——端部释放不再渲染复选框（锁定与否都一样）', () => {
+  for (const locked of [false, true]) {
+    const { view } = propertyView({ locked })
+    const root = renderDom(renderProperties(view), createStubDocument())
+    assert.equal(
+      collectElements(root, (element) => element.dataset?.role === 'release-checkbox').length,
+      0,
+      '只读面板不得有释放复选框',
+    )
   }
-  // 锁定原因也写在区块说明里（用户不必逐格悬停）。
-  const note = roleElement(root, 'release-note')
-  assert.match(note?.textContent ?? '', /锁定|lock/i)
 })
 
-test('属性（原语路径）：β 输入非法 → TextInput invalid + 行内错误，不发请求', async () => {
-  const fetchCalls = []
+
+test('属性（原语路径）：只读——没有任何 TextInput 写入口', () => {
   const fakeUi = createFakeUi()
-  const api = createTestApi(fakeUi, {
-    fetch: async (url, init) => {
-      fetchCalls.push({ url, init })
-      return { ok: true, status: 200, json: async () => ({ ok: true }) }
-    },
-  })
-  const ui = createPropertiesUi(() => {})
-  const view = {
-    document: sampleDocument(),
-    selection: { kind: 'member', id: 3 },
-    api,
-    ui,
-    refresh: () => {},
-  }
-  const root = renderDom(renderProperties(view), createStubDocument())
-  const beta = fieldElement(root, 'orientation-beta')
-  beta.value = '不是数字'
-  collectElements(
-    root,
-    (element) => element.dataset?.action === 'save-member-orientation',
-  )[0].dispatch('click')
-  await flush()
-  assert.equal(fetchCalls.length, 0, '本地校验失败不得发请求')
-  assert.equal(beta.dataset.invalid, 'true', 'TextInput 应进入 invalid 状态')
-  const status = roleElement(root, 'orientation-status')
-  assert.match(status.textContent, /β|角度/)
-  assert.equal(status.dataset.tone, 'error')
+  const { view } = propertyView()
+  const root = renderDom(renderProperties({ ...view, api: createTestApi(fakeUi) }), createStubDocument())
+  assert.equal(fakeUi.calls.includes('TextInput'), false, '只读面板不创建 TextInput')
+  assert.equal(collectElements(root, (element) => element.tagName === 'INPUT').length, 0)
 })
+
 
 test('属性（原语路径）：行句柄跨重绘复用（update 而不是重建 DOM）', () => {
   const { view } = propertyView()

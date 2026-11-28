@@ -271,7 +271,7 @@ test('构件表：面构件的截面列显示 t=150 mm', () => {
 
 /* ───────────────────────── 属性面板 ───────────────────────── */
 
-test('属性面板：面构件有厚度行，面截面可就地编辑（米 → mm 显示）', () => {
+test('属性面板：面构件有厚度行（米 → mm 显示），数据层仍给对话框当前值', () => {
   const view = { document: surfaceDocument(), selection: { kind: 'member', id: 60 } }
   const properties = buildProperties(view)
   const thicknessRow = properties.rows.find((item) => item.label === t('workbench.properties.thickness'))
@@ -298,7 +298,7 @@ test('属性面板：面构件引用框架截面时厚度行显示 —并说明�
   assert.match(properties.surfaceThicknessEdit.reason, /定义 → 截面/u)
 })
 
-test('属性面板：锁定态禁用厚度编辑并给出解锁说明', () => {
+test('属性面板：锁定态仍是只读展示（没有可禁用的输入框）', () => {
   const view = {
     document: surfaceDocument(),
     selection: { kind: 'member', id: 60 },
@@ -313,9 +313,12 @@ test('属性面板：锁定态禁用厚度编辑并给出解锁说明', () => {
   assert.match(edit.reason, /解锁/u)
   const properties = buildProperties(view)
   assert.equal(properties.surfaceThicknessEdit.locked, true)
+  const root = renderDom(renderProperties(view), createStubDocument())
+  assert.equal(findByClass(root, 'bio-surface-thickness-input').length, 0, '不得有厚度输入框')
+  assert.equal(findByClass(root, 'bio-properties-surface-thickness').length, 0, '不再渲染厚度编辑区块')
 })
 
-test('属性面板：框架构件没有厚度区块（厚度只对面有意义）', () => {
+test('属性面板：框架构件没有厚度行（厚度只对面有意义）', () => {
   const properties = buildProperties({ document: sampleDocument(), selection: { kind: 'member', id: 1 } })
   assert.equal(properties.surfaceThicknessEdit, undefined)
   assert.equal(
@@ -324,42 +327,17 @@ test('属性面板：框架构件没有厚度区块（厚度只对面有意义�
   )
 })
 
-test('属性面板渲染：厚度区块带 mm 输入与不可编辑原因；锁定态输入禁用', () => {
+test('属性面板渲染：厚度只读——没有 mm 输入，只有「去指定」引导', () => {
   const document = surfaceDocument()
   const root = renderDom(
     renderProperties({ document, selection: { kind: 'member', id: 60 } }),
     createStubDocument(),
   )
-  const block = findByClass(root, 'bio-properties-surface-thickness')[0]
-  assert.ok(block, '面构件应当渲染厚度区块')
-  const input = findByClass(block, 'bio-surface-thickness-input')[0]
-  assert.ok(input)
-  assert.equal(input.value, '150')
-  assert.equal(input.disabled, false)
-  assert.match(block.textContent, /膜刚度/u)
-
-  // 锁定态：输入禁用 + 原因写在区块里。
-  const lockedRoot = renderDom(
-    renderProperties({ document, selection: { kind: 'member', id: 60 }, locked: true }),
-    createStubDocument(),
+  assert.equal(findByClass(root, 'bio-properties-surface-thickness').length, 0)
+  assert.equal(findByClass(root, 'bio-surface-thickness-input').length, 0)
+  assert.equal(
+    findByClass(root, 'bio-properties-goto-assign').length,
+    1,
+    '面属性的编辑入口是「指定」页',
   )
-  const lockedBlock = findByClass(lockedRoot, 'bio-properties-surface-thickness')[0]
-  assert.equal(findByClass(lockedBlock, 'bio-surface-thickness-input')[0].disabled, true)
-  const notice = findByClass(lockedBlock, 'bio-surface-thickness-notice')[0]
-  assert.ok(notice, '禁用必须给出原因，而不是静默灰掉')
-  assert.match(notice.textContent, /解锁/u)
-
-  // 引用框架截面：输入禁用 + 指引去定义对话框。
-  const frameSectionDocument = surfaceDocument({
-    section: { id: 60, name: '梁截面', shape: 'rect', params: { b: 0.3, h: 0.6 } },
-    frameSection: true,
-  })
-  const frameRoot = renderDom(
-    renderProperties({ document: frameSectionDocument, selection: { kind: 'member', id: 60 } }),
-    createStubDocument(),
-  )
-  const frameBlock = findByClass(frameRoot, 'bio-properties-surface-thickness')[0]
-  assert.equal(findByClass(frameBlock, 'bio-surface-thickness-input')[0].disabled, true)
-  assert.match(findByClass(frameBlock, 'bio-surface-thickness-notice')[0].textContent, /定义 → 截面/u)
-  assert.equal(findByTag(frameBlock, 'input').length, 1)
 })
