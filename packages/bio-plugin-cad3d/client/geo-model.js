@@ -79,20 +79,152 @@ function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/** 是否是一份可绘制的几何文档（字段与 bio-geo 的 `ArchDocument` 一致）。 */
+/**
+ * 是否是一份可绘制的几何文档（字段与 bio-geo 的 `ArchDocument` 一致）。
+ *
+ * P171 起服务端只发 **v2**（带 `layers` / `currentLayerId`），因此 v2 还要求
+ * 图层列表非空且当前层 id 存在。v1 仍接受：它是没有图层的旧快照/旧脚本，
+ * 图层相关查询会按“全可见、未锁定、无层色”的缺省语义退化，不需要升级数据
+ * 才能只读打开。
+ */
 export function isArchDocument(value) {
+  if (!isRecord(value)) return false
+  if (value.format !== 'bio-arch' || value.units !== 'm' || !Array.isArray(value.objects)) {
+    return false
+  }
+  if (value.version === 1) return true
+  if (value.version !== 2) return false
   return (
-    isRecord(value) &&
-    value.format === 'bio-arch' &&
-    value.version === 1 &&
-    value.units === 'm' &&
-    Array.isArray(value.objects)
+    Array.isArray(value.layers) &&
+    value.layers.length > 0 &&
+    typeof value.currentLayerId === 'string' &&
+    value.currentLayerId !== ''
   )
 }
 
 /** 文档里的对象总数；没有文档时按 0（状态栏显示 0 而不是 NaN）。 */
 export function objectCount(document) {
   return isArchDocument(document) ? document.objects.length : 0
+}
+
+/* ── 图层（P171，与 bio-geo query.ts 的 ByLayer 语义对齐） ───────── */
+
+/**
+ * 文档里的图层列表。v1 文档没有图层，返回空数组而不是伪造“默认图层”：
+ * 面板/命令据此显示“未加载图层”，不会把一个并不存在于文档里的层写进协议。
+ */
+export function layersOf(document) {
+  if (!isArchDocument(document) || !Array.isArray(document.layers)) return []
+  return document.layers
+}
+
+/** 按 id 取图层；不存在/坏文档返回 undefined。 */
+export function findLayer(document, id) {
+  if (typeof id !== 'string' || id === '') return undefined
+  return layersOf(document).find((layer) => isRecord(layer) && layer.id === id)
+}
+
+/** 对象所属图层；v1 文档或坏引用返回 undefined。 */
+export function objectLayer(document, object) {
+  if (!isRecord(object)) return undefined
+  return findLayer(document, object.layerId)
+}
+
+/** 图层名称（对象列表/属性面板显示用）；拿不到时返回空串。 */
+export function layerNameOf(document, object) {
+  const layer = objectLayer(document, object)
+  return typeof layer?.name === 'string' ? layer.name : ''
+}
+
+/**
+ * ByLayer 求值（与 bio-geo `effectiveGeoStyle` 等价）：
+ * - visible = 图层可见 **且** 对象没有显式 `visible:false`；
+ * - locked  = 图层锁定 **或** 对象显式 `locked:true`；
+ * - color   = 对象颜色优先，其次图层颜色；都没有时不写键（交给主题）。
+ */
+export function effectiveGeoStyle(document, object) {
+  const layer = objectLayer(document, object)
+  const style = isRecord(object?.style) ? object.style : {}
+  const result = {
+    visible: (layer?.visible ?? true) && style.visible !== false,
+    locked: (layer?.locked ?? false) || style.locked === true,
+  }
+  const objectColor = typeof style.color === 'string' && style.color !== '' ? style.color : undefined
+  const layerColor =
+    typeof layer?.color === 'string' && layer.color !== '' ? layer.color : undefined
+  const color = objectColor ?? layerColor
+  if (color !== undefined) result.color = color
+  return result
+}
+
+/** ByLayer 可见性（隐藏层对象不画、不拾取）。 */
+export function isObjectVisible(document, object) {
+  return effectiveGeoStyle(document, object).visible
+}
+
+/** ByLayer 锁定（锁定层对象画出来，但不可拾取/编辑）。 */
+export function isObjectLocked(document, object) {
+  return effectiveGeoStyle(document, object).locked
+}
+
+/** 图层上的对象数（与 bio-geo `layerObjectCount` 口径一致，不看可见性）。 */
+export function layerObjectCount(document, layerId) {
+  if (!isArchDocument(document) || typeof layerId !== 'string' || layerId === '') return 0
+  return document.objects.filter((object) => object?.layerId === layerId).length
+}
+
+/** 文档的当前图层；v1/坏文档返回 undefined。 */
+export function currentLayer(document) {
+  if (!isArchDocument(document) || document.version !== 2) return undefined
+  return findLayer(document, document.currentLayerId)
+}
+
+/**
+ * 图层面板行：按 `order` 排序（同 order 保持文档顺序），带对象数与当前层标记。
+ *
+ * 面板只读这个结构，不再自己数对象——统计口径与 bio-geo 的
+ * `layerObjectCount` 保持一份实现。
+ */
+export function layerRows(document) {
+  const layers = layersOf(document)
+  const currentId = document?.currentLayerId
+  return layers
+    .map((layer, index) => ({
+      index,
+      layer,
+    }))
+    .sort((a, b) => {
+      const orderA = Number.isFinite(a.layer?.order) ? a.layer.order : a.index
+      const orderB = Number.isFinite(b.layer?.order) ? b.layer.order : b.index
+      return orderA === orderB ? a.index - b.index : orderA - orderB
+    })
+    .map(({ layer }) => {
+      const row = {
+        id: layer.id,
+        name: typeof layer.name === 'string' ? layer.name : '',
+        visible: layer.visible !== false,
+        locked: layer.locked === true,
+        order: Number.isFinite(layer.order) ? layer.order : 0,
+        count: layerObjectCount(document, layer.id),
+        current: layer.id === currentId,
+      }
+      if (typeof layer.color === 'string' && layer.color !== '') row.color = layer.color
+      return row
+    })
+}
+
+/** 按图层分组（保持文档顺序）；用于“层级视图”与统计测试。 */
+export function groupObjectsByLayer(document) {
+  if (!isArchDocument(document)) return []
+  const groups = new Map()
+  for (const layer of layersOf(document)) {
+    groups.set(layer.id, { id: layer.id, name: layer.name, objects: [] })
+  }
+  for (const object of document.objects) {
+    const group = groups.get(object?.layerId)
+    if (group !== undefined) group.objects.push(object)
+  }
+  return [...groups.values()]
 }
 
 function vec(value) {
@@ -559,9 +691,10 @@ export function closedCurveVertices(points, closed) {
 /**
  * 文档 → 绘制数据。
  *
- * 返回的每个条目都带 `visible`：视图层跳过隐藏对象，但对象列表仍然列出它们
- * （可见性是样式，不是删除）。引用缺失的对象直接跳过——服务端校验保证合法，
- * 但 UI 不应因为一份坏文档整片空白。
+ * 返回的每个条目都带 `visible` / `locked` / `layerId`（ByLayer 求值后的结果，
+ * 有颜色时还有 `color`）：视图层跳过隐藏对象、锁定对象只画不拾取；对象列表
+ * 仍然列出它们（可见性是样式，不是删除）。引用缺失的对象直接跳过——服务端
+ * 校验保证合法，但 UI 不应因为一份坏文档整片空白。
  *
  * `curves` 覆盖全部六种曲线（line/polyline/circle/arc/ellipse/spline），每条输出
  * `segments`（采样折线顶点）与 `closed`；`lines`/`polylines` 保留原字段，
@@ -583,13 +716,20 @@ export function buildDrawData(document) {
   for (const object of document.objects) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
     const style = isRecord(object.style) ? object.style : {}
-    const visible = style.visible !== false
+    const effective = effectiveGeoStyle(document, object)
+    const visible = effective.visible
+    const locked = effective.locked
     const name = typeof style.name === 'string' ? style.name : ''
+    const layerId = typeof object.layerId === 'string' ? object.layerId : ''
+    // ByLayer：对象颜色缺省用层色；都没有时不写键，视图层回落到主题色。
+    const color = effective.color
+    const common = { visible, locked, name, layerId }
+    if (color !== undefined) common.color = color
 
     if (object.kind === 'point') {
       const position = vec(object.point)
       if (position === undefined) continue
-      data.points.push({ id: object.id, kind: 'point', position, visible, name })
+      data.points.push({ id: object.id, kind: 'point', position, ...common })
       continue
     }
 
@@ -603,8 +743,7 @@ export function buildDrawData(document) {
         segments: sampled.points,
         closed: sampled.closed,
         length,
-        visible,
-        name,
+        ...common,
       })
 
       // P169 的既有消费者按 kind 分开读；同一份顶点不复制，避免两处采样。
@@ -616,8 +755,7 @@ export function buildDrawData(document) {
           end: sampled.points[1],
           vertices: sampled.points,
           length,
-          visible,
-          name,
+          ...common,
         })
       } else if (object.kind === 'polyline') {
         data.polylines.push({
@@ -626,8 +764,7 @@ export function buildDrawData(document) {
           vertices: sampled.points,
           closed: sampled.closed,
           length,
-          visible,
-          name,
+          ...common,
         })
       }
       continue
@@ -651,8 +788,7 @@ export function buildDrawData(document) {
           [corners[0], corners[2], corners[3]],
         ],
         area: surfaceArea(origin, uPoint, vPoint),
-        visible,
-        name,
+        ...common,
       })
     }
   }
@@ -661,10 +797,11 @@ export function buildDrawData(document) {
 }
 
 /**
- * 文档包围盒：点 + 全部曲线。
+ * 可见内容包围盒：点 + 全部曲线，**只统计 ByLayer 可见对象**（隐藏层/
+ * `visible:false` 的对象不参与），供“缩放到可见”与视口取景使用。
  *
  * 曲线用采样顶点（圆/弧/椭圆/样条的极值不在引用点上，只看点会漏）。
- * 面暂不纳入——与 bio-geo `documentBounds` 口径一致，面的四角由点引用决定。
+ * 面暂不纳入——与 bio-geo `visibleDocumentBounds` 口径一致。
  */
 export function collectBounds(document) {
   if (!isArchDocument(document)) return null
@@ -685,6 +822,7 @@ export function collectBounds(document) {
     if (point[2] > maxZ) maxZ = point[2]
   }
   for (const object of document.objects) {
+    if (!isObjectVisible(document, object)) continue
     if (object?.kind === 'point') {
       const point = vec(object.point)
       if (point !== undefined) include(point)
@@ -778,6 +916,7 @@ function averageOf(points) {
  *
  * @returns {null | {
  *   id: string, kind: string, kindLabel: string, name: string, visible: boolean,
+ *   locked: boolean, layerId: string, layerName: string, color?: string,
  *   position?: number[], start?: number[], through?: number[], end?: number[],
  *   center?: number[], normal?: number[]|null, radius?: number, sweep?: number,
  *   majorRadius?: number, minorRadius?: number, rotation?: number,
@@ -790,13 +929,19 @@ export function describeObject(document, id) {
   const object = findObject(document, id)
   if (object === undefined) return null
   const style = isRecord(object.style) ? object.style : {}
+  const effective = effectiveGeoStyle(document, object)
+  const layer = objectLayer(document, object)
   const summary = {
     id: object.id,
     kind: object.kind,
     kindLabel: GEO_KIND_LABELS[object.kind] ?? object.kind,
     name: typeof style.name === 'string' ? style.name : '',
-    visible: style.visible !== false,
+    visible: effective.visible,
+    locked: effective.locked,
+    layerId: typeof object.layerId === 'string' ? object.layerId : '',
+    layerName: typeof layer?.name === 'string' ? layer.name : '',
   }
+  if (effective.color !== undefined) summary.color = effective.color
   if (object.kind === 'point') {
     const position = vec(object.point)
     if (position !== undefined) summary.position = position
@@ -981,7 +1126,7 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
   const project = (position) => projectPointToScreen(position, viewProjection, width, height)
 
   for (const point of data.points) {
-    if (!point.visible) continue
+    if (!point.visible || point.locked) continue
     const screen = project(point.position)
     if (screen === null) continue
     const d = Math.hypot(pointer.x - screen.x, pointer.y - screen.y)
@@ -1001,11 +1146,11 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
   }
 
   for (const curve of data.curves) {
-    if (!curve.visible) continue
+    if (!curve.visible || curve.locked) continue
     considerSegments(curve.id, curve.kind, closedCurveVertices(curve.segments, curve.closed))
   }
   for (const surface of data.surfaces) {
-    if (!surface.visible) continue
+    if (!surface.visible || surface.locked) continue
     const projected = surface.corners.map(project)
     if (projected.some((corner) => corner === null)) continue
     const inside = surface.triangles.some((triangle) => {

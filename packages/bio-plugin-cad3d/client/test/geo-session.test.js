@@ -618,3 +618,266 @@ test('delete 409：曲线引用者（圆/弧/椭圆/样条）都显示中文类�
   assert.match(result.message, /cv-4（道路中心线）/)
   assert.equal(session.getState().document.objects.length, 11, '失败不改变文档')
 })
+
+
+/* ─────────────────────── P171 图层（会话） ─────────────────────── */
+
+/** v2 文档：两个可见图层 + 两个点，用于当前层/改归属/多选。 */
+function layerDocument(overrides = {}) {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '墙体', color: '#FF8800', visible: true, locked: false, order: 1 },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 2, curve: 0, surface: 0, layer: 2 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [1, 2, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [3, 4, 0] },
+    ],
+    ...overrides,
+  }
+}
+
+function layerState() {
+  return { ok: true, document: layerDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }
+}
+
+const LAYER_HISTORY = { canUndo: true, canRedo: false, depth: 1, undoLabel: '创建图层' }
+
+test('createLayer：POST /api/geo/layers，成功选中新层并替换文档', async () => {
+  const created = layerDocument()
+  created.layers = [...created.layers, { id: 'ly-3', name: '门窗', visible: true, locked: false, order: 2 }]
+  created.counters = { ...created.counters, layer: 3 }
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layers]: () =>
+      response(200, { ok: true, id: 'ly-3', document: created, history: LAYER_HISTORY }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+
+  const result = await session.createLayer({ name: '门窗', color: '#00AAFF' })
+  assert.equal(result.ok, true)
+  assert.equal(result.id, 'ly-3')
+  assert.equal(calls[1].path, '/api/geo/layers')
+  assert.equal(calls[1].method, 'POST')
+  assert.deepEqual(calls[1].body, { name: '门窗', color: '#00AAFF' })
+  assert.equal(session.getState().document.layers.length, 3)
+  assert.equal(session.getState().selectedLayerId, 'ly-3')
+  assert.equal(session.getState().history.canUndo, true)
+})
+
+test('updateLayer：POST /api/geo/layers/update {id, patch}', async () => {
+  const hidden = layerDocument()
+  hidden.layers = hidden.layers.map((layer) =>
+    layer.id === 'ly-2' ? { ...layer, visible: false } : layer,
+  )
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerUpdate]: () =>
+      response(200, { ok: true, document: hidden, history: LAYER_HISTORY }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.updateLayer('ly-2', { visible: false })
+  assert.equal(result.ok, true)
+  assert.equal(calls[1].path, '/api/geo/layers/update')
+  assert.deepEqual(calls[1].body, { id: 'ly-2', patch: { visible: false } })
+  assert.equal(session.getState().document.layers[1].visible, false)
+})
+
+test('deleteLayer：moveTo 原样进 body，成功返回 deleted/moved', async () => {
+  const remaining = layerDocument()
+  remaining.layers = remaining.layers.filter((layer) => layer.id !== 'ly-2')
+  remaining.counters = { ...remaining.counters, layer: 2 }
+  remaining.objects = remaining.objects.map((object) => ({ ...object, layerId: 'ly-1' }))
+  remaining.currentLayerId = 'ly-1'
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerDelete]: () =>
+      response(200, {
+        ok: true,
+        deleted: 'ly-2',
+        moved: ['pt-2'],
+        document: remaining,
+        history: LAYER_HISTORY,
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.deleteLayer('ly-2', { moveTo: 'ly-1' })
+  assert.equal(result.ok, true)
+  assert.equal(result.deleted, 'ly-2')
+  assert.deepEqual(result.moved, ['pt-2'])
+  assert.equal(calls[1].path, '/api/geo/layers/delete')
+  assert.deepEqual(calls[1].body, { id: 'ly-2', moveTo: 'ly-1' })
+  assert.equal(session.getState().document.layers.length, 1)
+})
+
+test('deleteLayer 409 geo-layer-current：原文与 layerId 保留，文档不变', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerDelete]: () =>
+      response(409, {
+        ok: false,
+        error: {
+          code: 'geo-layer-current',
+          layerId: 'ly-1',
+          message: '图层 ly-1 是当前图层，不能删除；请先切换到其它图层',
+        },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.deleteLayer('ly-1')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-layer-current')
+  assert.equal(result.layerId, 'ly-1')
+  assert.match(result.message, /是当前图层/)
+  assert.equal(calls.length, 2)
+  assert.equal(session.getState().document.layers.length, 2, '失败零写入')
+})
+
+test('deleteLayer 409 geo-layer-in-use：objectIds 透传并补全原文', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerDelete]: () =>
+      response(409, {
+        ok: false,
+        error: {
+          code: 'geo-layer-in-use',
+          layerId: 'ly-2',
+          objectIds: ['pt-2'],
+          message: '图层 ly-2 上还有 1 个对象，不能删除',
+        },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.deleteLayer('ly-2')
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.objectIds, ['pt-2'])
+  assert.match(result.message, /图层 ly-2 上还有 1 个对象/, '服务端原文保留')
+  assert.match(result.message, /pt-2/, 'objectIds 列进原文')
+  assert.equal(session.getState().document.layers.length, 2)
+})
+
+test('setCurrentLayer：POST /api/geo/layers/current，当前层更新', async () => {
+  const switched = layerDocument({ currentLayerId: 'ly-2' })
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerCurrent]: () =>
+      response(200, { ok: true, document: switched, history: LAYER_HISTORY }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.setCurrentLayer('ly-2')
+  assert.equal(result.ok, true)
+  assert.equal(calls[1].path, '/api/geo/layers/current')
+  assert.deepEqual(calls[1].body, { id: 'ly-2' })
+  assert.equal(session.getState().document.currentLayerId, 'ly-2')
+})
+
+test('assignLayer：POST /api/geo/layers/assign {ids, layerId}，归属更新且选择保持', async () => {
+  const moved = layerDocument()
+  moved.objects = moved.objects.map((object) =>
+    object.id === 'pt-1' ? { ...object, layerId: 'ly-2' } : object,
+  )
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerAssign]: () =>
+      response(200, { ok: true, ids: ['pt-1'], document: moved, history: LAYER_HISTORY }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+  const result = await session.assignLayer(['pt-1'], 'ly-2')
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.ids, ['pt-1'])
+  assert.equal(calls[1].path, '/api/geo/layers/assign')
+  assert.deepEqual(calls[1].body, { ids: ['pt-1'], layerId: 'ly-2' })
+  assert.equal(session.getState().document.objects[0].layerId, 'ly-2')
+  assert.equal(session.getState().selectedId, 'pt-1')
+  // 空 ids 零请求。
+  const empty = await session.assignLayer([], 'ly-2')
+  assert.equal(empty.ok, false)
+  assert.equal(calls.length, 2)
+})
+
+test('图层写操作：未加载直接拒绝且零请求', async () => {
+  const { fetchImpl, calls } = mockFetch({})
+  const session = createGeoSession({ fetchImpl })
+  for (const result of [
+    await session.createLayer({ name: '墙体' }),
+    await session.updateLayer('ly-1', { name: 'x' }),
+    await session.deleteLayer('ly-1'),
+    await session.setCurrentLayer('ly-1'),
+    await session.assignLayer(['pt-1'], 'ly-1'),
+  ]) {
+    assert.equal(result.ok, false)
+    assert.equal(result.code, 'geo-not-loaded')
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('隐藏/锁定后清掉选择：图层改为隐藏时 selectedId 归零', async () => {
+  const hidden = layerDocument()
+  hidden.layers = hidden.layers.map((layer) =>
+    layer.id === 'ly-1' ? { ...layer, visible: false } : layer,
+  )
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+    [GEO_ENDPOINTS.layerUpdate]: () =>
+      response(200, { ok: true, document: hidden, history: LAYER_HISTORY }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+  assert.equal(session.getState().selectedId, 'pt-1')
+  const result = await session.updateLayer('ly-1', { visible: false })
+  assert.equal(result.ok, true)
+  assert.equal(session.getState().selectedId, null)
+  assert.deepEqual(session.getState().selectedIds, [])
+  // 锁定同理。
+  session.select('pt-1')
+  assert.equal(session.getState().selectedId, null, '隐藏状态下不可选中')
+})
+
+test('多选：selectMany/toggleSelect 维护主选择与 selectedIds', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.selectMany(['pt-1', 'pt-2'])
+  assert.deepEqual(session.getState().selectedIds, ['pt-1', 'pt-2'])
+  assert.equal(session.getState().selectedId, 'pt-1')
+  session.toggleSelect('pt-1')
+  assert.deepEqual(session.getState().selectedIds, ['pt-2'])
+  assert.equal(session.getState().selectedId, 'pt-2')
+  session.toggleSelect('pt-1')
+  assert.deepEqual(session.getState().selectedIds, ['pt-2', 'pt-1'])
+  session.select('pt-1')
+  assert.deepEqual(session.getState().selectedIds, ['pt-1'])
+  // 不存在的 id 不会进入选择。
+  session.selectMany(['pt-1', 'pt-9'])
+  assert.deepEqual(session.getState().selectedIds, ['pt-1'])
+})
+
+test('selectLayer：选中图层供 rename/color/delete 使用，无效 id 清空', async () => {
+  const { fetchImpl } = mockFetch({
+    [GEO_ENDPOINTS.state]: () => response(200, layerState()),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  assert.equal(session.getState().selectedLayerId, null)
+  session.selectLayer('ly-2')
+  assert.equal(session.getState().selectedLayerId, 'ly-2')
+  session.selectLayer('ly-9')
+  assert.equal(session.getState().selectedLayerId, null)
+})

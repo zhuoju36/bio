@@ -17,14 +17,23 @@
  */
 
 import { createCad3dCommands } from './commands.js'
-import { createGeoCommands, createGeoPickController, selectedObject } from './geo-commands.js'
+import {
+  createGeoCommands,
+  createGeoLayerCommands,
+  createGeoPickController,
+  selectedObject,
+} from './geo-commands.js'
 import {
   GEO_DIALOG_STYLES,
+  openAssignLayerDialog,
   openCircleDialog,
   openEllipseDialog,
+  openLayerEditDialog,
+  openLayerNewDialog,
   openMovePointDialog,
   openPointDialog,
 } from './geo-dialogs.js'
+import { currentLayer, layerRows } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { createGeoSession } from './geo-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
@@ -210,6 +219,58 @@ export default {
       geoOverlay = null
     }
 
+    /**
+     * 图层命令/面板共用的动作。目标层 = 面板选中的层，其次当前层：
+     * 点名传入 `layerId`（面板行按钮）时优先用它，命令未传参数时走同一套回退。
+     */
+    function resolveLayerId(explicit) {
+      if (typeof explicit === 'string' && explicit !== '') return explicit
+      const state = geoSession.getState()
+      if (state.selectedLayerId !== null) return state.selectedLayerId
+      return currentLayer(state.document)?.id ?? null
+    }
+
+    function layerNameById(id) {
+      const layers = geoSession.getState().document?.layers
+      const layer = Array.isArray(layers) ? layers.find((item) => item?.id === id) : undefined
+      return typeof layer?.name === 'string' && layer.name !== '' ? layer.name : id
+    }
+
+    const layerActions = {
+      newLayer: () => openLayerNewDialog(api, { session: geoSession }),
+      renameLayer: (layerId) => {
+        const id = resolveLayerId(layerId)
+        if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
+        return openLayerEditDialog(api, { session: geoSession, layerId: id, mode: 'rename' })
+      },
+      colorLayer: (layerId) => {
+        const id = resolveLayerId(layerId)
+        if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
+        return openLayerEditDialog(api, { session: geoSession, layerId: id, mode: 'color' })
+      },
+      deleteLayer: async (layerId) => {
+        const id = resolveLayerId(layerId)
+        if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
+        const result = await geoSession.deleteLayer(id)
+        if (!result.ok) return result
+        const moved =
+          Array.isArray(result.moved) && result.moved.length > 0
+            ? `，已迁移 ${result.moved.length} 个对象`
+            : ''
+        notify(`已删除图层 ${result.deleted ?? id}${moved}。`, 'info')
+        return result
+      },
+      setCurrentLayer: async () => {
+        const id = resolveLayerId()
+        if (id === null) return { ok: false, message: '先在图层面板选择一个图层。' }
+        const result = await geoSession.setCurrentLayer(id)
+        if (!result.ok) return result
+        notify(`当前图层已切换到 ${layerNameById(id)}。`, 'info')
+        return result
+      },
+      assignLayer: () => openAssignLayerDialog(api, { session: geoSession }),
+    }
+
     const panel = createSolidViewportPanel(session, {
       onViewChange: (next) => {
         view = next
@@ -230,7 +291,15 @@ export default {
       },
     })
 
-    const geoPanel = createGeoObjectsPanel(geoSession)
+    const geoPanel = createGeoObjectsPanel(geoSession, {
+      notify,
+      actions: {
+        newLayer: layerActions.newLayer,
+        renameLayer: layerActions.renameLayer,
+        colorLayer: layerActions.colorLayer,
+        assignSelected: layerActions.assignLayer,
+      },
+    })
     const disposers = [api.registerPanel(panel), api.registerPanel(geoPanel)]
     if (typeof api.injectStylesOnce === 'function') {
       const styles = [
@@ -346,7 +415,18 @@ export default {
       },
     })
 
-    const commands = [...solidCommands, ...geoCommands]
+    /**
+     * 图层命令（建模页「图层」组）：与几何命令分开，既有 15 条几何命令的
+     * id/顺序保持不变。失败原文由命令包装器 notify；成功提示在这里补。
+     */
+    const layerCommands = createGeoLayerCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: layerActions,
+    })
+
+    const commands = [...solidCommands, ...geoCommands, ...layerCommands]
 
     if (typeof api.registerRibbonCommand === 'function') {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
@@ -415,17 +495,52 @@ export default {
       })
     }
 
+    /**
+     * 图层状态项：「图层：<当前层名>」。
+     *
+     * 只读展示（没有 onClick）：切层/改名的入口在图层面板与「图层」组，
+     * 状态栏不该再复制一套交互。未加载时显示 muted 的「图层：未加载」。
+     */
+    let layerStatusHandle = null
+    if (typeof api.registerStatusItem === 'function') {
+      layerStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-layer',
+        commandId: 'cad3d.geo.layer-status',
+        text: () => {
+          const state = geoSession.getState()
+          if (!state.loaded) return '图层：未加载'
+          const layer = currentLayer(state.document)
+          return `图层：${layer?.name ?? '—'}`
+        },
+        title: () => {
+          const state = geoSession.getState()
+          if (!state.loaded) return '几何文档尚未加载（点击「几何 · 未加载」重试）'
+          const layer = currentLayer(state.document)
+          if (layer === undefined) return '当前文档没有图层信息'
+          const count = layerRows(state.document).length
+          return `当前图层 ${layer.name}（${layer.id}）；文档共 ${count} 个图层`
+        },
+        tone: () => (geoSession.getState().loaded ? 'ok' : 'muted'),
+        order: 62,
+        enabled: () => true,
+      })
+    }
+
     const unsubscribeGeo = geoSession.subscribe(() => {
       geoStatusHandle?.update?.()
+      layerStatusHandle?.update?.()
       api.refreshRibbon?.()
     })
 
     /**
      * 验收/脚本调试钩子（与 `window.__draftTools` 同类，保留在客户端）：
-     *  - `state()`   当前几何会话快照（document/history/selectedId/loaded）；
+     *  - `state()`   当前几何会话快照（document/history/selectedId/selectedIds）；
      *  - `select(id)` 选中对象（null 清空）；
      *  - `project(id)` 用当前相机把对象中心投到**页面 CSS 坐标**，失败 null；
-     *  - `session`   会话本体，供验收直接调 load/create/undo…
+     *  - `layers()` 图层面板行（id/name/count/current/visible/locked/color，P171）；
+     *  - `currentLayer()` 当前图层定义（没有图层时 null）；
+     *  - `selectLayer(id)` 在图层面板里选中某层（rename/color/delete 的目标）；
+     *  - `session`   会话本体，供验收直接调 load/create/undo/layer-*。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -434,6 +549,9 @@ export default {
         return geoSession.getState().selectedId
       },
       project: (id) => (geoOverlay === null ? null : geoOverlay.project(id)),
+      layers: () => layerRows(geoSession.getState().document),
+      currentLayer: () => currentLayer(geoSession.getState().document) ?? null,
+      selectLayer: (id) => geoSession.selectLayer(typeof id === 'string' ? id : null),
       session: geoSession,
     }
     globalThis.__cad3dGeo = debugHook
@@ -452,6 +570,7 @@ export default {
       detachGeoOverlay()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
+      layerStatusHandle?.dispose?.()
       geoSession.release()
       session.release()
       stepFileInput?.remove()

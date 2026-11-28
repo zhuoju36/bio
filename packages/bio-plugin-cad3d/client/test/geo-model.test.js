@@ -19,14 +19,24 @@ import {
   buildDrawData,
   closedCurveVertices,
   collectBounds,
+  currentLayer,
   curveLengthObject,
   describeObject,
+  effectiveGeoStyle,
+  findLayer,
   formatAngleDegrees,
   formatArea,
   formatLength,
   formatNumber,
   formatVec3,
   groupObjects,
+  groupObjectsByLayer,
+  isArchDocument,
+  isObjectLocked,
+  isObjectVisible,
+  layerObjectCount,
+  layerRows,
+  layersOf,
   objectCenter,
   objectCount,
   pickByPriority,
@@ -691,4 +701,216 @@ test('屏幕拾取：曲线按折线参与线拾取，优先于面、低于点',
   const onBoth = pickInScreenSpace(withLine, ORTHO, WIDTH, HEIGHT, { x: 120, y: 50 })
   assert.equal(onBoth.kind, 'circle')
   assert.equal(onBoth.distance, 0)
+})
+
+
+/* ─────────────────────── P171 图层（文档 v2） ─────────────────────── */
+
+/**
+ * v2 文档：4 个图层覆盖可见/隐藏/锁定/层色，对象分属四层。
+ * 对象顺序沿用 `makeDocument`：pt-1…pt-5、cv-1、cv-2、sf-1。
+ */
+function makeLayerDocument() {
+  const base = makeDocument()
+  const layerIds = ['ly-1', 'ly-2', 'ly-3', 'ly-4', 'ly-1', 'ly-1', 'ly-2', 'ly-1']
+  return {
+    ...base,
+    version: 2,
+    layers: [
+      { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '墙体', color: '#FF8800', visible: true, locked: false, order: 1 },
+      { id: 'ly-3', name: '参考', color: '#00AAFF', visible: false, locked: false, order: 2 },
+      { id: 'ly-4', name: '锁定层', visible: true, locked: true, order: 3 },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 5, curve: 2, surface: 1, layer: 4 },
+    objects: base.objects.map((object, index) => ({ ...object, layerId: layerIds[index] })),
+  }
+}
+
+test('文档守卫：v2 需要 layers/currentLayerId，v1 作为旧快照继续可读', () => {
+  const document = makeLayerDocument()
+  assert.equal(isArchDocument(document), true)
+  assert.equal(isArchDocument(makeDocument()), true, 'v1 旧快照仍可只读打开')
+  assert.equal(isArchDocument({ ...document, layers: [] }), false, 'v2 至少一层')
+  assert.equal(isArchDocument({ ...document, currentLayerId: '' }), false, 'v2 必须有当前层')
+  assert.equal(isArchDocument({ ...document, version: 3 }), false, '未知版本拒绝')
+})
+
+test('图层查询：findLayer / currentLayer / layerObjectCount / layersOf', () => {
+  const document = makeLayerDocument()
+  assert.equal(layersOf(document).length, 4)
+  assert.equal(findLayer(document, 'ly-2').name, '墙体')
+  assert.equal(findLayer(document, 'ly-9'), undefined)
+  assert.equal(currentLayer(document).name, '默认图层')
+  assert.equal(layerObjectCount(document, 'ly-1'), 4)
+  assert.equal(layerObjectCount(document, 'ly-2'), 2)
+  assert.equal(layerObjectCount(document, 'ly-3'), 1)
+  assert.equal(layerObjectCount(document, 'ly-9'), 0)
+  // v1 没有图层：查询退化为空/未定义，不伪造图层。
+  assert.deepEqual(layersOf(makeDocument()), [])
+  assert.equal(currentLayer(makeDocument()), undefined)
+})
+
+test('layerRows：按 order 排序、带对象数与当前层标记、层色可选', () => {
+  const rows = layerRows(makeLayerDocument())
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['ly-1', 'ly-2', 'ly-3', 'ly-4'],
+  )
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ['默认图层', '墙体', '参考', '锁定层'],
+  )
+  assert.deepEqual(
+    rows.map((row) => row.count),
+    [4, 2, 1, 1],
+  )
+  assert.deepEqual(
+    rows.map((row) => row.current),
+    [true, false, false, false],
+  )
+  assert.equal(rows[1].color, '#FF8800')
+  assert.equal(rows[0].color, undefined, '无层色时不写键（继承主题）')
+  assert.equal(rows[3].locked, true)
+  assert.equal(rows[2].visible, false)
+})
+
+test('ByLayer：隐藏层对象 visible=false，锁定层对象 locked=true 但仍可见', () => {
+  const document = makeLayerDocument()
+  const pt1 = document.objects.find((object) => object.id === 'pt-1')
+  const pt2 = document.objects.find((object) => object.id === 'pt-2')
+  const pt3 = document.objects.find((object) => object.id === 'pt-3')
+  const pt4 = document.objects.find((object) => object.id === 'pt-4')
+
+  assert.equal(effectiveGeoStyle(document, pt3).visible, false)
+  assert.equal(isObjectVisible(document, pt3), false)
+  assert.equal(isObjectVisible(document, pt2), true)
+  assert.equal(effectiveGeoStyle(document, pt4).locked, true)
+  assert.equal(isObjectLocked(document, pt4), true)
+  assert.equal(isObjectLocked(document, pt2), false)
+  // 可见性/锁定都通过 draw data 暴露给视图层。
+  const data = buildDrawData(document)
+  const drawPt3 = data.points.find((point) => point.id === 'pt-3')
+  const drawPt4 = data.points.find((point) => point.id === 'pt-4')
+  assert.equal(drawPt3.visible, false)
+  assert.equal(drawPt4.visible, true)
+  assert.equal(drawPt4.locked, true)
+  assert.equal(drawPt3.layerId, 'ly-3')
+})
+
+test('ByLayer 颜色：对象色 > 层色 > 主题；对象 visible:false 进一步隐藏', () => {
+  const document = makeLayerDocument()
+  const data = buildDrawData(document)
+  const pt2 = data.points.find((point) => point.id === 'pt-2')
+  assert.equal(pt2.color, '#FF8800', 'pt-2 在带色层上')
+  const cv2 = data.curves.find((curve) => curve.id === 'cv-2')
+  assert.equal(cv2.color, '#FF8800')
+  assert.equal('color' in data.points.find((point) => point.id === 'pt-1'), false)
+
+  document.objects = document.objects.map((object) =>
+    object.id === 'pt-1' ? { ...object, style: { color: '#123456', visible: false } } : object,
+  )
+  const styled = buildDrawData(document)
+  const pt1 = styled.points.find((point) => point.id === 'pt-1')
+  assert.equal(pt1.color, '#123456', '对象色覆盖层色')
+  assert.equal(pt1.visible, false)
+  assert.equal(describeObject(document, 'pt-1').color, '#123456')
+
+  const hiddenLayerObject = document.objects.find((object) => object.id === 'pt-3')
+  const forcedVisible = { ...hiddenLayerObject, style: { visible: true } }
+  assert.equal(
+    effectiveGeoStyle(document, forcedVisible).visible,
+    false,
+    '图层隐藏不能被对象 visible:true 打开',
+  )
+})
+
+test('describeObject：图层归属/层名/锁定状态进入属性摘要', () => {
+  const document = makeLayerDocument()
+  const pt2 = describeObject(document, 'pt-2')
+  assert.equal(pt2.layerId, 'ly-2')
+  assert.equal(pt2.layerName, '墙体')
+  assert.equal(pt2.locked, false)
+  assert.equal(pt2.color, '#FF8800')
+
+  const pt3 = describeObject(document, 'pt-3')
+  assert.equal(pt3.visible, false)
+  assert.equal(pt3.layerName, '参考')
+  const pt4 = describeObject(document, 'pt-4')
+  assert.equal(pt4.locked, true)
+  assert.equal(pt4.visible, true)
+  // v1 没有图层：layerName 为空串，面板显示 ——
+  assert.equal(describeObject(makeDocument(), 'pt-1').layerName, '')
+})
+
+test('groupObjectsByLayer：按文档图层顺序分组，未归属对象不混入', () => {
+  const groups = groupObjectsByLayer(makeLayerDocument())
+  assert.deepEqual(
+    groups.map((group) => [group.id, group.name, group.objects.length]),
+    [
+      ['ly-1', '默认图层', 4],
+      ['ly-2', '墙体', 2],
+      ['ly-3', '参考', 1],
+      ['ly-4', '锁定层', 1],
+    ],
+  )
+  assert.deepEqual(
+    groups[0].objects.map((object) => object.id),
+    ['pt-1', 'pt-5', 'cv-1', 'sf-1'],
+  )
+  assert.deepEqual(groupObjectsByLayer(null), [])
+})
+
+test('可见包围盒：排除隐藏层对象，锁定但可见的对象仍计入', () => {
+  const document = {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '可见', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '隐藏', visible: false, locked: false, order: 1 },
+      { id: 'ly-3', name: '锁定', visible: true, locked: true, order: 2 },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 3, curve: 0, surface: 0, layer: 3 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-2', point: [10, 10, 10] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-3', point: [5, 5, 5] },
+    ],
+  }
+  assert.deepEqual(collectBounds(document), { min: [0, 0, 0], max: [5, 5, 5] })
+  // 全部隐藏时没有可见内容，返回 null（视口不会缩放到一个假包围盒）。
+  const allHidden = document.objects.map((object) => ({ ...object, layerId: 'ly-2' }))
+  assert.equal(collectBounds({ ...document, objects: allHidden }), null)
+})
+
+test('屏幕空间拾取：隐藏层/锁定层对象都点不中', () => {
+  const document = {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '可见', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '隐藏', visible: false, locked: false, order: 1 },
+      { id: 'ly-3', name: '锁定', visible: true, locked: true, order: 2 },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 3, curve: 0, surface: 0, layer: 3 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-2', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-3', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [2, 0, 0] },
+    ],
+  }
+  assert.equal(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 100, y: 50 }), null)
+  assert.equal(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 110, y: 50 }), null)
+  assert.deepEqual(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 120, y: 50 }), {
+    id: 'pt-3',
+    kind: 'point',
+    distance: 0,
+  })
 })
