@@ -29,6 +29,12 @@ importers:
       '@zhuoju36/bio-draft':
         specifier: workspace:*
         version: link:../../packages/bio-draft
+      '@zhuoju36/bio-geo':
+        specifier: workspace:*
+        version: link:../../packages/bio-geo
+      '@zhuoju36/bio-geo-model':
+        specifier: workspace:*
+        version: link:../../packages/bio-geo-model
       '@zhuoju36/bio-host':
         specifier: workspace:*
         version: link:../../packages/bio-host
