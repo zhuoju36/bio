@@ -23,8 +23,9 @@ import { notifyInfo } from './info.js'
 import { RESULT_FORCE_VIEWS } from './loads.js'
 import { COLOR_MODES } from './model-color.js'
 import { POINTER_PROFILES } from './pointer-profile.js'
+import { SURFACE_DISPLAY_MODES, surfaceDisplayPath } from './surface-display.js'
 import { store } from './store.js'
-import { displayModeLabel } from './view-commands.js'
+import { displayModeLabel, surfaceDisplayModeLabel } from './view-commands.js'
 
 /**
  * 可切换的结果视图；顺序与 Ribbon / 视口一致。
@@ -95,6 +96,33 @@ export const displaySettings = {
       label: '显示模式（快捷键 M）',
       hint: t('struct.settings.modeHelp'),
       control: modeSelect.element,
+    })
+
+    // ── 面显示模式（P157）────────────────────────────────
+    // 与上面的工作模式（点线/实体）**独立**：框架怎么画是一件事，面画不画
+    // 是另一件事。选项顺序 = 默认在前，文案与 Ribbon 同源（i18n）。
+    const surfaceSelect = Select({
+      id: 'bio-struct-surface-mode',
+      options: SURFACE_DISPLAY_MODES.map((value) => ({
+        value,
+        label: surfaceDisplayModeLabel(value),
+      })),
+      value: surfaceDisplayPath(store.surfaceDisplayMode),
+      onChange: (value) => {
+        store.setSurfaceDisplayMode(value)
+        // 非法值被 store 忽略时不要播报"已切换"；只有真的落库才回执。
+        if (store.surfaceDisplayMode === value) {
+          notifyInfo(t('struct.view.surfaceMode.toast', { mode: surfaceDisplayModeLabel(value) }))
+        }
+      },
+    })
+    surfaceSelect.element.title =
+      '线框只画板/墙轮廓；填充画面（变形图按位移着色）；隐藏不画面，数据仍在。'
+    handles.push(surfaceSelect)
+    const surface = FormRow({
+      label: t('struct.settings.surfaceMode'),
+      hint: t('struct.settings.surfaceModeHelp'),
+      control: surfaceSelect.element,
     })
 
     // ── 鼠标交互 profile ─────────────────────────────────
@@ -221,7 +249,14 @@ export const displaySettings = {
       control: viewSelect.element,
     })
 
-    const rows = [mode, pointer, ...toggles.map((entry) => entry.row), colorMode, view]
+    const rows = [
+      mode,
+      surface,
+      pointer,
+      ...toggles.map((entry) => entry.row),
+      colorMode,
+      view,
+    ]
     const card = Card({ children: rows.map((row) => row.element) })
     container.append(card.element)
 
@@ -229,6 +264,9 @@ export const displaySettings = {
       for (const entry of toggles) entry.sync()
       if (modeSelect.element.value !== store.displayMode) {
         modeSelect.update({ value: store.displayMode })
+      }
+      if (surfaceSelect.element.value !== surfaceDisplayPath(store.surfaceDisplayMode)) {
+        surfaceSelect.update({ value: surfaceDisplayPath(store.surfaceDisplayMode) })
       }
       if (colorModeSelect.element.value !== store.colorMode) {
         colorModeSelect.update({ value: store.colorMode })
