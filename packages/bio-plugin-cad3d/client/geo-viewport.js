@@ -8,6 +8,9 @@
  *  - 圆/弧/椭圆/样条：`THREE.Line` 绘制采样折线，闭合曲线首尾相连，
  *    选中高亮与直线同一套材质逻辑（P170/M2a）；
  *  - 矩形面：两个三角形的 `THREE.Mesh`（DoubleSide、半透明）+ 边界线；
+ *  - 生成曲面（P172/M3）：网格来自 `geo-surface-session.js` 的内核
+ *    tessellate（positions/normals/indices + edges），同样半透明 + 边界线，
+ *    与平面面共用拾取优先级；内核还没就绪时**不画**，状态由面板显示；
  *  - 拾取：Raycaster 命中后整理成 `{id, kind, distance}`，交给 `pickByPriority`
  *    统一执行「点 > 线 > 面」；阈值按相机距离换算成屏幕像素；
  *  - 空白点击：`onPick(null)`，由命令层决定清空选择。
@@ -108,6 +111,7 @@ function pointMaterial(color, size) {
  *   onPick?: (hit: {id:string, kind:string, distance:number}|null) => void,
  *   onDoubleClick?: () => void,
  *   onKeyDown?: (event: KeyboardEvent) => void,
+ *   surfaceSession?: {subscribe: Function, get: Function},
  * }} [options]
  * @returns {{
  *   dispose: () => void,
@@ -122,6 +126,8 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   const camera = view?.camera
   const renderer = view?.renderer
   const element = view?.domElement ?? renderer?.domElement
+  /** 生成曲面的内核网格会话（P172）；测试/无内核环境下可以为空。 */
+  const surfaceSession = options.surfaceSession ?? null
   if (scene === undefined || camera === undefined || element === undefined) {
     return {
       dispose() {},
@@ -298,6 +304,67 @@ export function createGeoViewportOverlay(session, view, options = {}) {
     root.add(outline)
   }
 
+  /**
+   * 生成曲面的内核网格：`positions/normals/indices` 直接进 BufferGeometry，
+   * `edges` 单独画一条 LineSegments（可选边界线，不参与拾取）。
+   *
+   * 用 MeshBasicMaterial 而不是 Standard：覆盖层没有自己的灯光，
+   * 依赖场景灯光会让曲面在切换视图时变黑；半透明 + token 色已经够读。
+   */
+  function addSurfaceMesh(definition, mesh, selected) {
+    if (mesh === null || typeof mesh !== 'object') return
+    if (!Array.isArray(mesh.positions) || !Array.isArray(mesh.indices)) return
+    if (mesh.indices.length === 0) return
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(mesh.positions, 3))
+    if (Array.isArray(mesh.normals) && mesh.normals.length === mesh.positions.length) {
+      geometry.setAttribute('normal', new THREE.Float32BufferAttribute(mesh.normals, 3))
+    } else {
+      geometry.computeVertexNormals()
+    }
+    geometry.setIndex(mesh.indices)
+    const base = colorFromDefinition(definition, colors.surface)
+    const material = new THREE.MeshBasicMaterial({
+      color: selected ? colors.selected : base,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: selected ? 0.55 : 0.3,
+      depthWrite: false,
+    })
+    const object = new THREE.Mesh(geometry, material)
+    object.renderOrder = 0
+    object.userData.geoId = definition.id
+    object.userData.geoKind = definition.kind
+    track(geometry, material)
+    root.add(object)
+    pickables.push(object)
+    if (definition.locked === true) lockedIds.add(definition.id)
+
+    // 边界线：内核 tessellate 给的 B-Rep 边（扁平坐标），帮助在半透明面上
+    // 读出曲面范围；不着色、不参与拾取。
+    const edgePositions = []
+    if (Array.isArray(mesh.edges)) {
+      for (const edge of mesh.edges) {
+        if (!Array.isArray(edge?.points)) continue
+        for (let index = 0; index + 2 < edge.points.length; index += 3) {
+          edgePositions.push(edge.points[index], edge.points[index + 1], edge.points[index + 2])
+        }
+      }
+    }
+    if (edgePositions.length < 6) return
+    const edgeGeometry = new THREE.BufferGeometry()
+    edgeGeometry.setAttribute('position', new THREE.Float32BufferAttribute(edgePositions, 3))
+    const edgeMaterial = new THREE.LineBasicMaterial({
+      color: selected ? colors.selected : base,
+      transparent: true,
+      opacity: selected ? 0.95 : 0.55,
+    })
+    const outline = new THREE.LineSegments(edgeGeometry, edgeMaterial)
+    outline.renderOrder = 1
+    track(edgeGeometry, edgeMaterial)
+    root.add(outline)
+  }
+
   /** 把会话快照同步成覆盖层对象；M1a 对象数量小，整层重建最简单也最稳。 */
   function rebuild(snapshot) {
     if (disposed) return
@@ -312,6 +379,13 @@ export function createGeoViewportOverlay(session, view, options = {}) {
 
     for (const surface of data.surfaces) {
       if (!surface.visible) continue
+      if (surface.kind !== 'planar-surface') {
+        // 生成曲面：文档层只给元数据，网格在内核会话里；未就绪时不画（不伪造）。
+        const record = surfaceSession?.get?.(surface.id)
+        if (record === undefined || record.mesh === null) continue
+        addSurfaceMesh(surface, record.mesh, surface.id === selectedId)
+        continue
+      }
       addSurface(surface, surface.id === selectedId)
     }
     for (const line of data.lines) {
@@ -441,6 +515,11 @@ export function createGeoViewportOverlay(session, view, options = {}) {
   element.addEventListener('keydown', onKeyDown)
 
   const unsubscribe = session.subscribe(rebuild)
+  // 内核网格异步就绪/更新时单独重绘：几何会话不会因为 mesh 变化而 emit。
+  const unsubscribeSurface =
+    typeof surfaceSession?.subscribe === 'function'
+      ? surfaceSession.subscribe(() => rebuild(session.getState()))
+      : () => {}
   rebuild(session.getState())
 
   const removeBoundsProvider = view.addBoundsProvider?.(() =>
@@ -453,6 +532,7 @@ export function createGeoViewportOverlay(session, view, options = {}) {
       if (disposed) return
       disposed = true
       unsubscribe()
+      unsubscribeSurface()
       element.removeEventListener('pointerdown', onPointerDown)
       element.removeEventListener('pointerup', onPointerUp)
       element.removeEventListener('dblclick', onDoubleClick)

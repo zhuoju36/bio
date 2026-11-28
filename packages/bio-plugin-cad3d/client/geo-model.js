@@ -27,6 +27,11 @@ export const GEO_KIND_LABELS = Object.freeze({
   ellipse: '椭圆',
   spline: '样条',
   'planar-surface': '矩形面',
+  'extrude-surface': '拉伸面',
+  'revolve-surface': '旋转面',
+  'loft-surface': '放样面',
+  'sweep-surface': '扫掠面',
+  'patch-surface': '补面',
 })
 
 /**
@@ -42,6 +47,22 @@ export const GEO_CURVE_KINDS = Object.freeze([
   'spline',
 ])
 
+/**
+ * 曲面族：`sf-` 前缀的六种对象。
+ *
+ * 平面面（`planar-surface`）由三个点引用精确三角化；五种生成曲面
+ * （拉伸/旋转/放样/扫掠/patch）的显示网格来自 M3 内核
+ * （`geo-surface-session.js`），这里只负责文档侧的类型/引用/属性。
+ */
+export const GEO_SURFACE_KINDS = Object.freeze([
+  'planar-surface',
+  'extrude-surface',
+  'revolve-surface',
+  'loft-surface',
+  'sweep-surface',
+  'patch-surface',
+])
+
 /** 拾取优先级：点 > 线/曲线 > 面（数字小的先赢）。 */
 export const GEO_PICK_PRIORITY = Object.freeze({
   point: 0,
@@ -52,14 +73,24 @@ export const GEO_PICK_PRIORITY = Object.freeze({
   ellipse: 1,
   spline: 1,
   'planar-surface': 2,
+  'extrude-surface': 2,
+  'revolve-surface': 2,
+  'loft-surface': 2,
+  'sweep-surface': 2,
+  'patch-surface': 2,
 })
 
-/** 面板分组：点 / 曲线（直线 + 多段线 + 圆/弧/椭圆/样条）/ 面。 */
+/** 面板分组：点 / 曲线（直线 + 多段线 + 圆/弧/椭圆/样条）/ 面（六种曲面）。 */
 export const GEO_GROUPS = Object.freeze([
   { key: 'points', title: '点', kinds: ['point'] },
   { key: 'curves', title: '曲线', kinds: [...GEO_CURVE_KINDS] },
-  { key: 'surfaces', title: '面', kinds: ['planar-surface'] },
+  { key: 'surfaces', title: '面', kinds: [...GEO_SURFACE_KINDS] },
 ])
+
+/** 对象是否属于曲面族（与服务端 `isSurfaceKind` 同一份清单）。 */
+export function isSurfaceObject(object) {
+  return isRecord(object) && GEO_SURFACE_KINDS.includes(object.kind)
+}
 
 /** 圆/椭圆的缺省采样段数：与 bio-geo `DEFAULT_CURVE_SEGMENTS` 一致。 */
 const DEFAULT_CURVE_SEGMENTS = 64
@@ -298,6 +329,188 @@ function resolvePoint(document, id) {
 export function findObject(document, id) {
   if (!isArchDocument(document)) return undefined
   return document.objects.find((object) => object?.id === id)
+}
+
+/* ── 曲面引用解析（P172：文档侧，不含内核） ───────────────────── */
+
+function resolvePointRefs(document, ids) {
+  if (!Array.isArray(ids)) return null
+  const points = []
+  for (const id of ids) {
+    const point = resolvePoint(document, id)
+    if (point === undefined) return null
+    points.push(point)
+  }
+  return points
+}
+
+/**
+ * 曲面对象的**几何引用解析**：把 `pt-` 引用换成坐标，覆盖六种曲面 kind。
+ *
+ * 返回结构与 `GET /api/geo/surface-spec` 的内核 spec 同源（只是文档层先解析），
+ * 供定义签名、对象中心与属性摘要共用；任何引用点缺失/坐标非法返回 null——
+ * 坏文档不能让面板或视口抛异常，由服务端 `surface-spec` 报可读错误。
+ *
+ * @param {object} document
+ * @param {object} object
+ * @returns {null | {
+ *   kind: 'planar-surface', origin: number[], u: number[], v: number[]
+ * } | {
+ *   kind: 'extrude-surface', profile: number[][], vector: number[]
+ * } | {
+ *   kind: 'revolve-surface', profile: number[][], axisOrigin: number[],
+ *   axisDirection: number[], angle: number
+ * } | {
+ *   kind: 'loft-surface', sections: number[][][]
+ * } | {
+ *   kind: 'sweep-surface', profile: number[][], path: number[][]
+ * } | {
+ *   kind: 'patch-surface', boundaries: number[][][]
+ * }}
+ */
+export function surfaceGeometryOf(document, object) {
+  if (!isRecord(object)) return null
+  switch (object.kind) {
+    case 'planar-surface': {
+      const origin = resolvePoint(document, object.origin)
+      const u = resolvePoint(document, object.u)
+      const v = resolvePoint(document, object.v)
+      if (origin === undefined || u === undefined || v === undefined) return null
+      return { kind: object.kind, origin, u, v }
+    }
+    case 'extrude-surface': {
+      const profile = resolvePointRefs(document, object.profile)
+      const vector = vec(object.vector)
+      if (profile === null || vector === undefined) return null
+      return { kind: object.kind, profile, vector }
+    }
+    case 'revolve-surface': {
+      const profile = resolvePointRefs(document, object.profile)
+      const axisOrigin = vec(object.axisOrigin)
+      const axisDirection = vec(object.axisDirection)
+      if (profile === null || axisOrigin === undefined || axisDirection === undefined) return null
+      if (!Number.isFinite(object.angle)) return null
+      return {
+        kind: object.kind,
+        profile,
+        axisOrigin,
+        axisDirection,
+        angle: object.angle,
+      }
+    }
+    case 'loft-surface': {
+      if (!Array.isArray(object.sections)) return null
+      const sections = []
+      for (const section of object.sections) {
+        const points = resolvePointRefs(document, section)
+        if (points === null) return null
+        sections.push(points)
+      }
+      return { kind: object.kind, sections }
+    }
+    case 'sweep-surface': {
+      const profile = resolvePointRefs(document, object.profile)
+      const path = resolvePointRefs(document, object.path)
+      if (profile === null || path === null) return null
+      return { kind: object.kind, profile, path }
+    }
+    case 'patch-surface': {
+      if (!Array.isArray(object.boundaries)) return null
+      const boundaries = []
+      for (const boundary of object.boundaries) {
+        const points = resolvePointRefs(document, boundary)
+        if (points === null) return null
+        boundaries.push(points)
+      }
+      return { kind: object.kind, boundaries }
+    }
+    default:
+      return null
+  }
+}
+
+/**
+ * 曲面对象的轮廓点数（面板「轮廓点数」；平面面按 3 个引用点算）。
+ * 放样/patch 有多个环，按所有环的点数求和——面板同时显示环数才完整，
+ * 这里只负责可数的总数。
+ */
+export function surfaceProfileCount(object) {
+  if (!isRecord(object)) return 0
+  switch (object.kind) {
+    case 'planar-surface':
+      return 3
+    case 'extrude-surface':
+    case 'revolve-surface':
+    case 'sweep-surface':
+      return Array.isArray(object.profile) ? object.profile.length : 0
+    case 'loft-surface':
+      return Array.isArray(object.sections)
+        ? object.sections.reduce(
+            (total, section) => total + (Array.isArray(section) ? section.length : 0),
+            0,
+          )
+        : 0
+    case 'patch-surface':
+      return Array.isArray(object.boundaries)
+        ? object.boundaries.reduce(
+            (total, boundary) => total + (Array.isArray(boundary) ? boundary.length : 0),
+            0,
+          )
+        : 0
+    default:
+      return 0
+  }
+}
+
+/**
+ * 曲面定义签名：引用点移动/参数变化都会改变它。
+ *
+ * `geo-surface-session` 用它判断"只重建变化的曲面"，避免每个会话事件都
+ * 重新 POST create/tessellate；签名只看几何（不含 style/name/layer），
+ * 改颜色/改名不需要重建内核。
+ */
+export function surfaceDefinitionSignature(document, object) {
+  const geometry = surfaceGeometryOf(document, object)
+  if (geometry === null) return 'incomplete'
+  return JSON.stringify(geometry)
+}
+
+/** 曲面几何引用扁平成点数组（对象中心/包围盒用）。 */
+function surfaceGeometryPoints(geometry) {
+  switch (geometry.kind) {
+    case 'planar-surface':
+      return [geometry.origin, geometry.u, geometry.v]
+    case 'extrude-surface':
+    case 'revolve-surface':
+      return geometry.profile
+    case 'loft-surface':
+      return geometry.sections.flat()
+    case 'sweep-surface':
+      return [...geometry.profile, ...geometry.path]
+    case 'patch-surface':
+      return geometry.boundaries.flat()
+    default:
+      return []
+  }
+}
+
+function boundsOfPoints(points) {
+  if (!Array.isArray(points) || points.length === 0) return null
+  let minX = Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let maxZ = -Infinity
+  for (const point of points) {
+    if (point[0] < minX) minX = point[0]
+    if (point[1] < minY) minY = point[1]
+    if (point[2] < minZ) minZ = point[2]
+    if (point[0] > maxX) maxX = point[0]
+    if (point[1] > maxY) maxY = point[1]
+    if (point[2] > maxZ) maxZ = point[2]
+  }
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
 }
 
 /* ── 曲线采样（与 bio-geo query.ts 数值对齐） ─────────────────── */
@@ -790,6 +1003,18 @@ export function buildDrawData(document) {
         area: surfaceArea(origin, uPoint, vPoint),
         ...common,
       })
+      continue
+    }
+
+    // 五种生成曲面：显示网格来自内核（P172），文档层只给元数据；
+    // 视口按 `kind` 区分"平面三角形"与"内核 mesh"两条绘制路径。
+    if (isSurfaceObject(object)) {
+      data.surfaces.push({
+        id: object.id,
+        kind: object.kind,
+        profileCount: surfaceProfileCount(object),
+        ...common,
+      })
     }
   }
 
@@ -889,6 +1114,14 @@ export function objectCenter(document, id) {
     const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
     return averageOf([origin, uPoint, add(origin, diagonal), vPoint])
   }
+  if (isSurfaceObject(object)) {
+    // 生成曲面没有单一"自身坐标"：用引用点（轮廓/截面/路径/边界）的平均中心，
+    // 至少保证 `project(id)` 落在曲面的可见区域内。
+    const geometry = surfaceGeometryOf(document, object)
+    if (geometry === null) return null
+    const points = surfaceGeometryPoints(geometry)
+    return points.length === 0 ? null : averageOf(points)
+  }
   return null
 }
 
@@ -925,7 +1158,7 @@ function averageOf(points) {
  *   vertexCount?: number,
  * }}
  */
-export function describeObject(document, id) {
+export function describeObject(document, id, extras = {}) {
   const object = findObject(document, id)
   if (object === undefined) return null
   const style = isRecord(object.style) ? object.style : {}
@@ -1023,6 +1256,45 @@ export function describeObject(document, id) {
       summary.area = surfaceArea(origin, uPoint, vPoint)
     }
   }
+  if (isSurfaceObject(object)) {
+    summary.profileCount = surfaceProfileCount(object)
+    const geometry = surfaceGeometryOf(document, object)
+    if (geometry !== null) {
+      const localBounds = boundsOfPoints(surfaceGeometryPoints(geometry))
+      if (localBounds !== null) summary.bounds = localBounds
+    }
+    // 内核面积/包围盒由 `geo-surface-session.js` 提供（第二参数）：面板不 fetch，
+    // 未就绪时如实返回状态，绝不把"0"或模型估计值伪装成内核结果。
+    const surfaceInfo = isRecord(extras) && isRecord(extras.surface) ? extras.surface : undefined
+    if (surfaceInfo !== undefined) {
+      const surfaceId =
+        typeof surfaceInfo.surfaceId === 'string' && surfaceInfo.surfaceId !== ''
+          ? surfaceInfo.surfaceId
+          : null
+      const error =
+        typeof surfaceInfo.error === 'string' && surfaceInfo.error.trim() !== ''
+          ? surfaceInfo.error
+          : null
+      summary.surfaceStatus =
+        error !== null ? 'error' : surfaceInfo.loading === true ? 'loading' : surfaceId !== null ? 'ready' : 'idle'
+      if (surfaceId !== null) summary.surfaceId = surfaceId
+      if (error !== null) summary.surfaceError = error
+      if (Number.isFinite(surfaceInfo.area)) {
+        summary.area = surfaceInfo.area
+        summary.areaSource = 'kernel'
+      }
+      const info = isRecord(surfaceInfo.info) ? surfaceInfo.info : undefined
+      const kernelBounds = isRecord(info?.bounds) ? info.bounds : undefined
+      if (
+        kernelBounds !== undefined &&
+        Array.isArray(kernelBounds.min) &&
+        Array.isArray(kernelBounds.max)
+      ) {
+        summary.kernelBounds = { min: [...kernelBounds.min], max: [...kernelBounds.max] }
+      }
+      if (Number.isFinite(surfaceInfo.faceCount)) summary.faceCount = surfaceInfo.faceCount
+    }
+  }
   return summary
 }
 
@@ -1041,7 +1313,7 @@ export function groupObjects(document) {
     if (!isRecord(object) || typeof object.id !== 'string') continue
     if (object.kind === 'point') groups.points.push(object)
     else if (GEO_CURVE_KINDS.includes(object.kind)) groups.curves.push(object)
-    else if (object.kind === 'planar-surface') groups.surfaces.push(object)
+    else if (isSurfaceObject(object)) groups.surfaces.push(object)
   }
   return groups
 }
@@ -1151,6 +1423,9 @@ export function pickInScreenSpace(document, viewProjection, width, height, point
   }
   for (const surface of data.surfaces) {
     if (!surface.visible || surface.locked) continue
+    // 生成曲面（拉伸/旋转/…）的显示网格在内核里，屏幕空间拾取没有三角形；
+    // 真机视口用 Raycaster 命中 mesh，这里跳过它们而不是抛异常。
+    if (!Array.isArray(surface.corners) || !Array.isArray(surface.triangles)) continue
     const projected = surface.corners.map(project)
     if (projected.some((corner) => corner === null)) continue
     const inside = surface.triangles.some((triangle) => {

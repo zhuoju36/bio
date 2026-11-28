@@ -81,6 +81,8 @@ function makeActions(calls, overrides = {}) {
     startLine: action('startLine'),
     startPolyline: action('startPolyline'),
     startSurface: action('startSurface'),
+    startExtrudeSurface: action('startExtrudeSurface'),
+    startRevolveSurface: action('startRevolveSurface'),
     startCircle: action('startCircle'),
     startArc: action('startArc'),
     startEllipse: action('startEllipse'),
@@ -120,7 +122,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，十五个命令的 id/标题/顺序固定', () => {
+test('命令表：建模页「几何」组，十七个命令的 id/标题/顺序固定（P172 加拉伸/旋转面）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -139,6 +141,8 @@ test('命令表：建模页「几何」组，十五个命令的 id/标题/顺序
       ['cad3d.geo.ellipse', '椭圆…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.spline', '样条', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.surface', '矩形面', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.extrude-surface', '拉伸面…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.revolve-surface', '旋转面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.move', '移动点…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.delete', '删除', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.undo', '撤销', 'model', 'cad3d-geo', '几何'],
@@ -150,7 +154,7 @@ test('命令表：建模页「几何」组，十五个命令的 id/标题/顺序
   )
   assert.deepEqual(
     commands.map((command) => command.order),
-    [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150],
+    [10, 20, 30, 40, 50, 60, 70, 80, 85, 86, 90, 100, 110, 120, 130, 140, 150],
   )
   assert.ok(
     commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
@@ -198,6 +202,8 @@ test('点数为 0：只能建点/保存/打开/新建；曲线/面/移动/删除
     ['cad3d.geo.ellipse', /1 个点/],
     ['cad3d.geo.spline', /2 个点/],
     ['cad3d.geo.surface', /3 个点/],
+    ['cad3d.geo.extrude-surface', /3 个点/],
+    ['cad3d.geo.revolve-surface', /3 个点/],
   ]) {
     assert.equal(byId(id).enabled(), false, id)
     assert.match(byId(id).disabledReason(), reason, id)
@@ -232,6 +238,8 @@ test('点数门槛：1 点可圆/椭圆，2 点可线/多段线/样条，3 点�
   setState({ document: makeDocument(3), objectCount: 3 })
   assert.equal(byId('cad3d.geo.arc').enabled(), true)
   assert.equal(byId('cad3d.geo.surface').enabled(), true)
+  assert.equal(byId('cad3d.geo.extrude-surface').enabled(), true)
+  assert.equal(byId('cad3d.geo.revolve-surface').enabled(), true)
 })
 
 test('移动点：只有选中点对象才启用；选线/面禁用', () => {
@@ -765,4 +773,138 @@ test('锁定层：点数量不计入、移动/删除命令禁用并给出锁定�
   assert.match(byId('cad3d.geo.move').disabledReason(), /锁定图层/)
   assert.equal(byId('cad3d.geo.delete').enabled(), false)
   assert.match(byId('cad3d.geo.delete').disabledReason(), /锁定图层/)
+})
+
+/* ─────────────── P172：拉伸面/旋转面命令与轮廓拾取 ─────────────── */
+
+test('曲面命令：至少 3 个点才启用，禁用原因为同一句话', () => {
+  const { byId, setState } = harness({
+    document: makeDocument(2),
+    objectCount: 2,
+  })
+  for (const id of ['cad3d.geo.extrude-surface', 'cad3d.geo.revolve-surface']) {
+    assert.equal(byId(id).enabled(), false, id)
+    assert.match(byId(id).disabledReason(), /3 个点/, id)
+  }
+
+  setState({ document: makeDocument(3), objectCount: 3 })
+  assert.equal(byId('cad3d.geo.extrude-surface').enabled(), true)
+  assert.equal(byId('cad3d.geo.revolve-surface').enabled(), true)
+  assert.equal(byId('cad3d.geo.extrude-surface').disabledReason(), '')
+  assert.equal(byId('cad3d.geo.revolve-surface').disabledReason(), '')
+})
+
+test('轮廓拾取：≥3 点后 Enter/双击结束，交给参数对话框且控制器不发 create', async () => {
+  const state = makeState({ document: makeDocument(4), objectCount: 4 })
+  const created = []
+  const opened = []
+  const session = {
+    getState: () => state,
+    select: () => null,
+    getSelectedId: () => null,
+    create: async (payload) => {
+      created.push(payload)
+      return { ok: true, id: 'sf-1' }
+    },
+  }
+  const controller = createGeoPickController({
+    session,
+    notify: () => {},
+    dialogs: {
+      extrudeSurface: async (profile) => {
+        opened.push({ kind: 'extrude', profile })
+        return { ok: true }
+      },
+      revolveSurface: async (profile) => {
+        opened.push({ kind: 'revolve', profile })
+        return { ok: true }
+      },
+    },
+  })
+
+  const started = controller.startExtrudeSurface()
+  assert.equal(started.ok, true)
+  assert.equal(controller.getMode(), 'extrude-surface')
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  controller.handlePick({ id: 'pt-2', kind: 'point' })
+  controller.handlePick({ id: 'pt-3', kind: 'point' })
+  assert.deepEqual(controller.getPicked(), ['pt-1', 'pt-2', 'pt-3'])
+  const ended = await controller.handleDoubleClick()
+  assert.equal(ended.ok, true)
+  assert.deepEqual(opened[0], { kind: 'extrude', profile: ['pt-1', 'pt-2', 'pt-3'] })
+  assert.equal(controller.isActive(), false)
+
+  const revolve = controller.startRevolveSurface()
+  assert.equal(revolve.ok, true)
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  controller.handlePick({ id: 'pt-2', kind: 'point' })
+  controller.handlePick({ id: 'pt-3', kind: 'point' })
+  controller.handlePick({ id: 'pt-4', kind: 'point' })
+  const revolveEnded = await controller.endSurfaceProfile()
+  assert.equal(revolveEnded.ok, true)
+  assert.deepEqual(opened[1], { kind: 'revolve', profile: ['pt-1', 'pt-2', 'pt-3', 'pt-4'] })
+  assert.deepEqual(created, [], '轮廓拾取器只负责拾取，创建请求由对话框发')
+
+  // 双击的第二次点击落在同一个末点：静默忽略，不弹重复点错误。
+  controller.startExtrudeSurface()
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  const duplicate = controller.handlePick({ id: 'pt-1', kind: 'point' })
+  assert.equal(duplicate.duplicate, true)
+  controller.cancel()
+})
+
+test('轮廓拾取：不足 3 点结束只给警告并保留拾取模式', async () => {
+  const state = makeState({ document: makeDocument(3), objectCount: 3 })
+  const notified = []
+  const opened = []
+  const controller = createGeoPickController({
+    session: {
+      getState: () => state,
+      select: () => null,
+      getSelectedId: () => null,
+      create: async () => ({ ok: true }),
+    },
+    notify: (message, kind) => notified.push({ message, kind }),
+    dialogs: {
+      extrudeSurface: async (profile) => {
+        opened.push(profile)
+        return { ok: true }
+      },
+    },
+  })
+
+  controller.startExtrudeSurface()
+  controller.handlePick({ id: 'pt-1', kind: 'point' })
+  controller.handlePick({ id: 'pt-2', kind: 'point' })
+  const ended = await controller.endSurfaceProfile()
+  assert.equal(ended.ok, false)
+  assert.match(ended.message, /3 个轮廓点/)
+  assert.equal(controller.isActive(), true, '不足 3 点不应结束拾取')
+  assert.deepEqual(opened, [])
+  assert.match(notified[0].message, /3 个轮廓点/)
+  assert.equal(notified[0].kind, 'warn')
+
+  // 补第 3 点后可以正常结束。
+  controller.handlePick({ id: 'pt-3', kind: 'point' })
+  const done = await controller.endSurfaceProfile()
+  assert.equal(done.ok, true)
+  assert.deepEqual(opened, [['pt-1', 'pt-2', 'pt-3']])
+})
+
+test('轮廓拾取：点对象不足 3 个时 start 直接拒绝', () => {
+  const controller = createGeoPickController({
+    session: {
+      getState: () => makeState({ document: makeDocument(2), objectCount: 2 }),
+      select: () => null,
+      create: async () => ({ ok: true }),
+    },
+    notify: () => {},
+  })
+  const extrude = controller.startExtrudeSurface()
+  assert.equal(extrude.ok, false)
+  assert.match(extrude.message, /至少需要 3 个点对象/)
+  assert.equal(controller.isActive(), false)
+  const revolve = controller.startRevolveSurface()
+  assert.equal(revolve.ok, false)
+  assert.match(revolve.message, /至少需要 3 个点对象/)
 })

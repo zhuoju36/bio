@@ -12,6 +12,7 @@
 
 import {
   GEO_KIND_LABELS,
+  GEO_SURFACE_KINDS,
   describeObject,
   formatAngleDegrees,
   formatArea,
@@ -32,7 +33,17 @@ const ROW_ICONS = Object.freeze({
   ellipse: '⬭',
   spline: '∿',
   'planar-surface': '▭',
+  'extrude-surface': '▥',
+  'revolve-surface': '◎',
+  'loft-surface': '▤',
+  'sweep-surface': '⌁',
+  'patch-surface': '⬠',
 })
+
+/** 生成曲面：显示网格与面积来自内核（P172），平面面仍走文档三角化。 */
+function isGeneratedSurfaceKind(kind) {
+  return GEO_SURFACE_KINDS.includes(kind) && kind !== 'planar-surface'
+}
 
 /** 面板稳定 id（`<plugin-id>.<name>`）。 */
 export const GEO_OBJECTS_PANEL_ID = 'bio-plugin-cad3d.geo-objects'
@@ -345,6 +356,16 @@ function setText(element, text) {
   element.textContent = text
 }
 
+/**
+ * 曲面面积文案：内核给了面积才显示数字；加载中/失败/未同步统一显示「未就绪」，
+ * 避免把「0.000 m²」或文档三角化的近似值误当成内核结果。
+ */
+function surfaceAreaText(summary) {
+  if (Number.isFinite(summary.area)) return formatArea(summary.area)
+  if (summary.surfaceStatus === 'loading') return '未就绪（加载中…）'
+  return '未就绪'
+}
+
 function makeRow(doc, document, definition) {
   const row = doc.createElement('button')
   row.type = 'button'
@@ -458,6 +479,26 @@ function appendProps(doc, root, summary) {
     if (Array.isArray(summary.normal)) {
       add('法向', `(${formatVec3(summary.normal)})`)
     }
+  } else if (isGeneratedSurfaceKind(summary.kind)) {
+    // 生成曲面（P172）：轮廓点数/面积来自文档引用与内核 info；内核未就绪时
+    // 显示「未就绪」而不是 0 或模型估计值。
+    add('轮廓点数', `${summary.profileCount ?? 0} 个`)
+    add('面积', surfaceAreaText(summary))
+    if (Number.isFinite(summary.faceCount)) add('内核面数', String(summary.faceCount))
+    if (typeof summary.surfaceId === 'string') add('内核曲面', summary.surfaceId)
+    // 包围盒只用内核 B-Rep 的 bounds：生成曲面的引用点包围盒不含扫掠/旋转后的
+    // 范围，拿来显示会误导，未就绪时如实写「未就绪」。
+    const bounds = summary.kernelBounds
+    if (
+      bounds !== undefined &&
+      Array.isArray(bounds.min) &&
+      Array.isArray(bounds.max)
+    ) {
+      add('包围盒', `(${formatVec3(bounds.min)}) ~ (${formatVec3(bounds.max)}) m`)
+    } else {
+      add('包围盒', '未就绪')
+    }
+    if (typeof summary.surfaceError === 'string') add('内核错误', summary.surfaceError)
   }
 
   root.append(list)
@@ -487,6 +528,7 @@ function appendPropsHint(doc, root) {
  * @param {object} session `createGeoSession` 返回值
  * @param {{
  *   notify?: (message:string, kind?:string)=>void,
+ *   surfaceSession?: {getInfo?: Function, subscribe?: Function},
  *   actions?: {
  *     newLayer?: () => object,
  *     renameLayer?: (layerId:string) => object,
@@ -498,6 +540,11 @@ function appendPropsHint(doc, root) {
 export function createGeoObjectsPanel(session, options = {}) {
   const actions = options.actions !== null && typeof options.actions === 'object' ? options.actions : {}
   const notify = typeof options.notify === 'function' ? options.notify : () => {}
+  /** 曲面内核状态（P172）：面积/包围盒/未就绪由它提供，面板自己不 fetch。 */
+  const surfaceSession =
+    options.surfaceSession !== null && typeof options.surfaceSession === 'object'
+      ? options.surfaceSession
+      : null
 
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
   function runAction(name, ...args) {
@@ -824,8 +871,15 @@ export function createGeoObjectsPanel(session, options = {}) {
           scroll.append(empty)
         }
 
+        const selectedId = state.selectedId
+        const surfaceInfo =
+          selectedId === null || typeof surfaceSession?.getInfo !== 'function'
+            ? undefined
+            : surfaceSession.getInfo(selectedId)
         const summary =
-          state.selectedId === null ? null : describeObject(state.document, state.selectedId)
+          selectedId === null
+            ? null
+            : describeObject(state.document, selectedId, { surface: surfaceInfo })
         if (summary === null) {
           appendPropsHint(doc, props)
         } else {
@@ -834,10 +888,16 @@ export function createGeoObjectsPanel(session, options = {}) {
       }
 
       const unsubscribe = session.subscribe(render)
+      // 内核网格/面积异步就绪时属性区要自动从「未就绪」变成面积数字。
+      const unsubscribeSurface =
+        typeof surfaceSession?.subscribe === 'function'
+          ? surfaceSession.subscribe(render)
+          : () => {}
       render()
 
       return () => {
         unsubscribe()
+        unsubscribeSurface()
         root.remove()
       }
     },

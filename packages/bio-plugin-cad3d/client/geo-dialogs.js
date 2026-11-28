@@ -32,6 +32,12 @@ export const GEO_ELLIPSE_DIALOG_ID = 'bio-plugin-cad3d.geo.ellipse'
 /** 移动点对话框稳定 id。 */
 export const GEO_MOVE_POINT_DIALOG_ID = 'bio-plugin-cad3d.geo.move-point'
 
+/** 拉伸曲面对话框稳定 id（P172/M3）。 */
+export const GEO_EXTRUDE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.extrude-surface'
+
+/** 旋转曲面对话框稳定 id（P172/M3）。 */
+export const GEO_REVOLVE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.revolve-surface'
+
 /** 新建图层对话框稳定 id。 */
 export const GEO_LAYER_NEW_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-new'
 
@@ -560,6 +566,161 @@ export function openEllipseDialog(api, options = {}) {
       api.notify?.(`已创建椭圆${created}。`, 'info')
     },
     actionText: '创建椭圆',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 曲面创建对话框（P172/M3） ─────────────────────── */
+
+/** 轮廓点 id 列表校验：至少 3 个、去重、非空字符串。 */
+function normalizeProfile(profile) {
+  if (!Array.isArray(profile)) return null
+  const ids = []
+  for (const id of profile) {
+    if (typeof id !== 'string' || id === '' || ids.includes(id)) return null
+    ids.push(id)
+  }
+  return ids.length >= 3 ? ids : null
+}
+
+/**
+ * 打开「拉伸面」对话框：轮廓已在命令层连续点选（≥3 点），这里只输入
+ * 拉伸向量 dx/dy/dz（米）。
+ *
+ * 向量长度为 0 时内联报错、**零请求**；服务端还有自己的容差校验，
+ * 客户端这一条只是把注定失败的 400 提前成一句可改的提示。
+ *
+ * @param {object} api
+ * @param {{ session: object, profile: string[] }} options
+ */
+export function openExtrudeSurfaceDialog(api, options = {}) {
+  const profile = normalizeProfile(options.profile)
+  if (profile === null) {
+    const message = '创建拉伸面需要先拾取至少 3 个不重复的点作为闭合轮廓。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+
+  const shell = openDialogShell(api, {
+    id: GEO_EXTRUDE_SURFACE_DIALOG_ID,
+    title: '拉伸面',
+    description: `轮廓 ${profile.length} 个点，输入拉伸向量，单位米（m）。`,
+    dialogKind: 'extrude-surface',
+    actionText: '创建拉伸面',
+    hintText: `轮廓：${profile.join('、')}（按点选顺序闭合）。向量长度必须大于 0。`,
+    fields: [
+      { key: 'dx', label: 'X 分量（m）', param: 'dx', value: '0' },
+      { key: 'dy', label: 'Y 分量（m）', param: 'dy', value: '0' },
+      { key: 'dz', label: 'Z 分量（m）', param: 'dz', value: '1' },
+    ],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'dx', label: 'X 分量（m）' },
+      { key: 'dy', label: 'Y 分量（m）' },
+      { key: 'dz', label: 'Z 分量（m）' },
+    ],
+    validate: (values) =>
+      Math.hypot(values.dx, values.dy, values.dz) > 0
+        ? null
+        : { message: '拉伸向量长度必须大于 0（dx/dy/dz 不能全为 0）。', index: 2 },
+    perform: (values) =>
+      options.session.create({
+        kind: 'extrude-surface',
+        profile: [...profile],
+        vector: [values.dx, values.dy, values.dz],
+      }),
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建拉伸面${created}。`, 'info')
+    },
+    actionText: '创建拉伸面',
+    submitText: '创建',
+    busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「旋转面」对话框：轮廓已在命令层连续点选（≥3 点），这里输入
+ * 旋转轴 origin/方向与角度（度）。文档存弧度，对话框按建筑习惯用度。
+ *
+ * @param {object} api
+ * @param {{ session: object, profile: string[] }} options
+ */
+export function openRevolveSurfaceDialog(api, options = {}) {
+  const profile = normalizeProfile(options.profile)
+  if (profile === null) {
+    const message = '创建旋转面需要先拾取至少 3 个不重复的点作为闭合轮廓。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+
+  const shell = openDialogShell(api, {
+    id: GEO_REVOLVE_SURFACE_DIALOG_ID,
+    title: '旋转面',
+    description: `轮廓 ${profile.length} 个点，输入旋转轴与角度（°）。`,
+    dialogKind: 'revolve-surface',
+    actionText: '创建旋转面',
+    hintText: `轮廓：${profile.join('、')}（按点选顺序闭合）。方向向量不能为零，角度在 (0, 360]。`,
+    fields: [
+      { key: 'ox', label: '轴原点 X（m）', param: 'ox', value: '0' },
+      { key: 'oy', label: '轴原点 Y（m）', param: 'oy', value: '0' },
+      { key: 'oz', label: '轴原点 Z（m）', param: 'oz', value: '0' },
+      { key: 'dx', label: '方向 X', param: 'dx', value: '0' },
+      { key: 'dy', label: '方向 Y', param: 'dy', value: '0' },
+      { key: 'dz', label: '方向 Z', param: 'dz', value: '1' },
+      { key: 'angle', label: '角度（°）', param: 'angle', value: '360' },
+    ],
+    submitText: '创建',
+    busyText: '创建中…',
+    session: options.session,
+    requireMethod: 'create',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      { key: 'ox', label: '轴原点 X（m）' },
+      { key: 'oy', label: '轴原点 Y（m）' },
+      { key: 'oz', label: '轴原点 Z（m）' },
+      { key: 'dx', label: '方向 X' },
+      { key: 'dy', label: '方向 Y' },
+      { key: 'dz', label: '方向 Z' },
+      { key: 'angle', label: '角度（°）' },
+    ],
+    validate: (values) => {
+      if (!(Math.hypot(values.dx, values.dy, values.dz) > 0)) {
+        return { message: '旋转轴方向向量不能为零（dx/dy/dz 不能全为 0）。', index: 3 }
+      }
+      if (!(values.angle > 0) || values.angle > 360) {
+        return { message: '旋转角必须在 (0, 360] 度之间（360 表示整圈）。', index: 6 }
+      }
+      return null
+    },
+    perform: (values) =>
+      options.session.create({
+        kind: 'revolve-surface',
+        profile: [...profile],
+        axisOrigin: [values.ox, values.oy, values.oz],
+        axisDirection: [values.dx, values.dy, values.dz],
+        angle: (values.angle * Math.PI) / 180,
+      }),
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      api.notify?.(`已创建旋转面${created}。`, 'info')
+    },
+    actionText: '创建旋转面',
     submitText: '创建',
     busyText: '创建中…',
   })

@@ -45,6 +45,9 @@ import {
   projectPointToScreen,
   sampleCurveObject,
   surfaceArea,
+  surfaceDefinitionSignature,
+  surfaceGeometryOf,
+  surfaceProfileCount,
 } from '../geo-model.js'
 
 /**
@@ -913,4 +916,204 @@ test('屏幕空间拾取：隐藏层/锁定层对象都点不中', () => {
     kind: 'point',
     distance: 0,
   })
+})
+
+
+/* ─────────────── P172：生成曲面的绘制/属性摘要 ─────────────── */
+
+function makeSurfaceKindsDocument() {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '曲面层', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '隐藏层', visible: false, locked: false, order: 1 },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 4, curve: 0, surface: 2, layer: 2 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [4, 0, 0] },
+      { kind: 'point', id: 'pt-3', layerId: 'ly-1', point: [4, 2, 0] },
+      { kind: 'point', id: 'pt-4', layerId: 'ly-1', point: [0, 2, 0] },
+      {
+        kind: 'extrude-surface',
+        id: 'sf-1',
+        layerId: 'ly-1',
+        profile: ['pt-1', 'pt-2', 'pt-3', 'pt-4'],
+        vector: [0, 0, 2],
+      },
+      {
+        kind: 'revolve-surface',
+        id: 'sf-2',
+        layerId: 'ly-2',
+        profile: ['pt-1', 'pt-2', 'pt-3'],
+        axisOrigin: [0, 0, 0],
+        axisDirection: [0, 0, 1],
+        angle: Math.PI,
+      },
+    ],
+  }
+}
+
+test('生成曲面：绘制数据带 kind/profileCount/图层，分组进入曲面族', () => {
+  const document = makeSurfaceKindsDocument()
+  const data = buildDrawData(document)
+
+  assert.equal(data.points.length, 4)
+  assert.equal(data.surfaces.length, 2)
+  const extrude = data.surfaces.find((surface) => surface.id === 'sf-1')
+  const revolve = data.surfaces.find((surface) => surface.id === 'sf-2')
+  assert.equal(extrude.kind, 'extrude-surface')
+  assert.equal(extrude.profileCount, 4)
+  assert.equal(extrude.layerId, 'ly-1')
+  assert.equal(extrude.visible, true)
+  assert.equal(extrude.locked, false)
+  assert.equal(revolve.kind, 'revolve-surface')
+  assert.equal(revolve.profileCount, 3)
+  assert.equal(revolve.visible, false, '隐藏层的曲面照常进入绘制数据，但 visible=false')
+  assert.equal(extrude.triangles, undefined, '生成曲面的网格在内核，不在文档层伪造三角形')
+
+  const groups = groupObjects(document)
+  assert.equal(groups.surfaces.length, 2)
+  assert.deepEqual(
+    groups.surfaces.map((object) => object.kind),
+    ['extrude-surface', 'revolve-surface'],
+  )
+
+  // 类型名进标签表，面板行/属性显示中文而不显示 raw kind。
+  assert.equal(GEO_KIND_LABELS['extrude-surface'], '拉伸面')
+  assert.equal(GEO_KIND_LABELS['revolve-surface'], '旋转面')
+  assert.equal(GEO_KIND_LABELS['loft-surface'], '放样面')
+  assert.equal(GEO_KIND_LABELS['sweep-surface'], '扫掠面')
+  assert.equal(GEO_KIND_LABELS['patch-surface'], '补面')
+})
+
+test('生成曲面属性：轮廓点数、内核面积/包围盒、未就绪与错误原文', () => {
+  const document = makeSurfaceKindsDocument()
+  const bare = describeObject(document, 'sf-1')
+  assert.equal(bare.profileCount, 4)
+  assert.equal(bare.layerName, '曲面层')
+  assert.equal(bare.area, undefined, '没有内核 info 时不伪造面积')
+  assert.deepEqual(bare.bounds, { min: [0, 0, 0], max: [4, 2, 0] })
+
+  const loading = describeObject(document, 'sf-1', {
+    surface: { loading: true, surfaceId: null, area: null, error: null },
+  })
+  assert.equal(loading.surfaceStatus, 'loading')
+  assert.equal(loading.area, undefined)
+
+  const ready = describeObject(document, 'sf-1', {
+    surface: {
+      surfaceId: 'surface-7',
+      area: 40.0004,
+      loading: false,
+      error: null,
+      faceCount: 6,
+      info: { bounds: { min: [0, 0, 0], max: [4, 2, 2] }, faceCount: 6 },
+    },
+  })
+  assert.equal(ready.surfaceStatus, 'ready')
+  assert.equal(ready.surfaceId, 'surface-7')
+  assert.equal(ready.area, 40.0004)
+  assert.equal(ready.areaSource, 'kernel')
+  assert.equal(ready.faceCount, 6)
+  assert.deepEqual(ready.kernelBounds, { min: [0, 0, 0], max: [4, 2, 2] })
+
+  const failed = describeObject(document, 'sf-2', {
+    surface: { loading: false, surfaceId: null, error: '曲面内核不可用：HTTP 503' },
+  })
+  assert.equal(failed.surfaceStatus, 'error')
+  assert.equal(failed.surfaceError, '曲面内核不可用：HTTP 503')
+  assert.equal(failed.area, undefined)
+})
+
+test('曲面定义签名：点移动/参数变化会变，改样式不变', () => {
+  const document = makeSurfaceKindsDocument()
+  const base = surfaceDefinitionSignature(document, document.objects[4])
+  assert.equal(typeof base, 'string')
+  assert.equal(surfaceDefinitionSignature(document, document.objects[4]), base)
+
+  const moved = makeSurfaceKindsDocument()
+  moved.objects[1] = { ...moved.objects[1], point: [5, 0, 0] }
+  assert.notEqual(surfaceDefinitionSignature(moved, moved.objects[4]), base, '引用点移动必须重建')
+
+  const changedVector = makeSurfaceKindsDocument()
+  changedVector.objects[4] = { ...changedVector.objects[4], vector: [0, 0, 3] }
+  assert.notEqual(surfaceDefinitionSignature(changedVector, changedVector.objects[4]), base)
+
+  const restyled = makeSurfaceKindsDocument()
+  restyled.objects[4] = { ...restyled.objects[4], style: { color: '#123456' } }
+  assert.equal(surfaceDefinitionSignature(restyled, restyled.objects[4]), base, '颜色不进几何签名')
+
+  // 引用缺失时签名是 'incomplete'，且不抛异常。
+  const broken = makeSurfaceKindsDocument()
+  broken.objects[4] = { ...broken.objects[4], profile: ['pt-1', 'pt-missing', 'pt-3'] }
+  assert.equal(surfaceDefinitionSignature(broken, broken.objects[4]), 'incomplete')
+  assert.equal(surfaceGeometryOf(broken, broken.objects[4]), null)
+})
+
+test('曲面对象中心：生成曲面用引用点平均（project 的落点）', () => {
+  const document = makeSurfaceKindsDocument()
+  assert.deepEqual(objectCenter(document, 'sf-1'), [2, 1, 0])
+  assert.deepEqual(objectCenter(document, 'sf-2'), [8 / 3, 2 / 3, 0])
+})
+
+test('曲面轮廓点数：平面 3 / 拉伸 4 / 放样与 patch 按环求和', () => {
+  assert.equal(
+    surfaceProfileCount({ kind: 'planar-surface', origin: 'a', u: 'b', v: 'c' }),
+    3,
+  )
+  assert.equal(
+    surfaceProfileCount({ kind: 'extrude-surface', profile: ['a', 'b', 'c', 'd'], vector: [0, 0, 1] }),
+    4,
+  )
+  assert.equal(
+    surfaceProfileCount({
+      kind: 'loft-surface',
+      sections: [
+        ['a', 'b', 'c'],
+        ['d', 'e', 'f'],
+      ],
+    }),
+    6,
+  )
+  assert.equal(
+    surfaceProfileCount({
+      kind: 'sweep-surface',
+      profile: ['a', 'b', 'c'],
+      path: ['d', 'e'],
+    }),
+    3,
+  )
+  assert.equal(
+    surfaceProfileCount({
+      kind: 'patch-surface',
+      boundaries: [
+        ['a', 'b'],
+        ['c', 'd'],
+        ['e', 'f'],
+        ['g', 'h'],
+      ],
+    }),
+    8,
+  )
+  assert.equal(surfaceProfileCount(null), 0)
+})
+
+test('隐藏/锁定图层：曲面可见性与锁定状态进入绘制数据与属性摘要', () => {
+  const document = makeSurfaceKindsDocument()
+  const data = buildDrawData(document)
+  const hidden = data.surfaces.find((surface) => surface.id === 'sf-2')
+  assert.equal(hidden.visible, false)
+  assert.equal(describeObject(document, 'sf-2').visible, false)
+
+  // 锁定层：可见但不可选；属性摘要要如实带 locked。
+  document.layers[0] = { ...document.layers[0], locked: true }
+  const locked = buildDrawData(document).surfaces.find((surface) => surface.id === 'sf-1')
+  assert.equal(locked.visible, true)
+  assert.equal(locked.locked, true)
+  assert.equal(describeObject(document, 'sf-1').locked, true)
 })
