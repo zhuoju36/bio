@@ -295,16 +295,21 @@ try {
   await page.selectOption('select.bio-workspace-select', { label: WORKSPACE_NAME })
   const workspaceId = await page.locator('select.bio-workspace-select').inputValue()
   await projectState.catch(() => {})
-  await page.waitForSelector('.bio-viewport-hud', { timeout: 60_000 })
-  // 工作区文档真的被打开（HUD 非空 + 接口里是这份夹具）；不假定 HUD 文案。
+  // 工作区文档真的被打开：P160 删除了左上角 HUD，改为等 store 里几何到达。
   await page.waitForFunction(
-    () => (document.querySelector('.bio-viewport-hud')?.textContent ?? '').trim() !== '',
+    async () => {
+      const { store } = await import('/plugins/bio-plugin-struct/store.js')
+      return store.geometry !== null
+    },
     null,
     { timeout: 120_000 },
   )
   await wait(800)
-  const hudText = await page.locator('.bio-viewport-hud').first().textContent()
-  note(`工作区 id=${workspaceId}；HUD：${(hudText ?? '').replace(/\s+/g, ' ').slice(0, 120)}`)
+  const geometrySummary = await page.evaluate(async () => {
+    const { store } = await import('/plugins/bio-plugin-struct/store.js')
+    return { members: store.geometry?.members?.length ?? 0, nodes: store.geometry?.nodes?.length ?? 0 }
+  })
+  note(`工作区 id=${workspaceId}；几何：${geometrySummary.members} 根构件 / ${geometrySummary.nodes} 个结点`)
   const openedDoc = await getJson('/api/struct/state')
   expect(
     openedDoc?.document?.loadCases?.length >= 2,
