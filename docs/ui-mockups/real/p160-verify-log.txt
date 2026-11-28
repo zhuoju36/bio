@@ -1,5 +1,5 @@
-夹具 /home/zhuoju36/software-automation/bio-wt/p734/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p160-workspace/三层框架示例/project.json
-服务 PID=3388418 端口 5222
+夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p160-workspace/三层框架示例/project.json
+服务 PID=3396154 端口 5222
 工作区已打开，几何已就绪
 PASS 结果页按钮文案是「原始」：原始 | 变形 | 振型 | 步▾ | 自适应（自动计算）▾ | 位移矢量长度▾ | 显示原始 | 弯矩 M_y | 弯矩 M_z | 剪力 V_y | 剪力 V_z | 轴力 N | 扭矩 T | 应力 | 轴向应力 | y 向剪应力 | z 向剪应力 | 冯米斯应力 | 结果表 | 报告… | 工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）▾
 PASS 结果页没有「原始模型/原始构架」按钮：原始 | 变形 | 振型 | 步▾ | 自适应（自动计算）▾ | 位移矢量长度▾ | 显示原始 | 弯矩 M_y | 弯矩 M_z | 剪力 V_y | 剪力 V_z | 轴力 N | 扭矩 T | 应力 | 轴向应力 | y 向剪应力 | z 向剪应力 | 冯米斯应力 | 结果表 | 报告… | 工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）▾

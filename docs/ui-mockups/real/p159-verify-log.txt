@@ -1,7 +1,7 @@
 # P159 验收日志（底栏 3 标签 + 结果表仅概览）
 
-夹具 /home/zhuoju36/software-automation/bio-wt/p733/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p159-workspace/三层框架示例/project.json
-服务 PID=3366921 端口 5221
+夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p159-workspace/三层框架示例/project.json
+服务 PID=3396448 端口 5221
 PASS 底栏正好 3 个标签，顺序 结果表 / 校验问题 / 消息：结果表 | 校验问题 | 消息
 PASS 默认活动标签是结果表：results
 PASS 没有构件表标签
@@ -10,7 +10,7 @@ PASS 结果表没有分量选择按钮（data-component）
 PASS 底栏按钮里没有概览/位移/轴力/剪力/扭矩/弯矩/实体应力：结果表 | 校验问题 | 消息
 PASS 未求解：结果表显示「尚未求解」空态
 截图 p159-01-tabs.png
-求解完成：10 个静力工况，6 dof，427 ms
+求解完成：10 个静力工况，6 dof，472 ms
 PASS 概览列头保持 工况 / 最大位移 / 位置 / 最大弯矩 / 位置 / 支座反力：工况 | 最大位移 | 位置 | 最大弯矩 | 位置 | 支座反力
 PASS 结果含恒载 / 活载两条工况：屈曲参考,恒载,活载,温度,风X,风Y,组合1：1.2恒+1.4活,组合2：1.0恒+1.0风X,组合3：1.0恒+1.0风Y,组合4：1.2恒+1.4活+0.84风X
 PASS 概览有恒载行：["","屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X",""]
@@ -26,7 +26,7 @@ PASS 校验问题表有表头或明确空态：结果表 校验问题 消息 没
 PASS 点结果视图「弯矩 M_z」不把底栏切回结果表：issues
 PASS 点结果视图后仍然没有分量选择器
 PASS 切到消息标签
-PASS 消息表有表头或明确空态：结果表 校验问题 消息 最近 6 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。 时间 事件 说明 14:19:21 struct
+PASS 消息表有表头或明确空态：结果表 校验问题 消息 最近 6 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。 时间 事件 说明 14:45:11 struct
 截图 p159-03-issues-messages.png
 F10 后底栏可见：false
 PASS Ribbon「结果表」命令重新打开已折叠的底栏
@@ -66,7 +66,7 @@ P159 验收：34/34 通过
 - [x] 点结果视图「弯矩 M_z」不把底栏切回结果表：issues
 - [x] 点结果视图后仍然没有分量选择器
 - [x] 切到消息标签
-- [x] 消息表有表头或明确空态：结果表 校验问题 消息 最近 6 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。 时间 事件 说明 14:19:21 struct
+- [x] 消息表有表头或明确空态：结果表 校验问题 消息 最近 6 条（最多保留 50 条）。事件来自 /api/struct/events（SSE），只记录 struct/* 两条。 时间 事件 说明 14:45:11 struct
 - [x] Ribbon「结果表」命令重新打开已折叠的底栏
 - [x] Ribbon「结果表」命令选中结果表：results
 - [x] TABLE_TAB_SPECS 只有三个 id：results,issues,messages

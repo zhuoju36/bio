@@ -1,7 +1,7 @@
 # P161 验收日志（AI 入口去掉项目名 + 状态栏模型单位）
 
-夹具 /home/zhuoju36/software-automation/bio-wt/p735/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p161-workspace/三层框架示例/project.json
-服务 PID=3372304 端口 5223
+夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p161-workspace/三层框架示例/project.json
+服务 PID=3396301 端口 5223
 PASS 上下文抽屉的「工作区」行保留项目名（只收入口，不动抽屉）：本轮上下文 工作区 三层框架示例 当前选择 无 单位 m · kN 派生 default/v30 最近结果 — 分析禁令 无 模型锁 未锁定 可调用工具（客户端 0 · 服务端 30） struct.get_document struct.run struct.check str
 AI 入口 chip：["m·kN"]
 PASS AI 入口 chip 行不含项目/工作区名：["m·kN"]
@@ -12,7 +12,7 @@ PASS 启动时单位状态项恰好一条：1
 PASS 状态文本不复述单位（单位由独立状态项表达，不重复）：尚未求解
 PASS 锁定后单位状态项仍在且文案不变
 PASS 解锁后单位状态项仍在
-求解完成：10 个静力工况，6 dof，393 ms
+求解完成：10 个静力工况，6 dof，404 ms
 PASS 求解结果已到达浏览器
 PASS 求解后单位状态项仍在（未因状态刷新被替换/重复）
 PASS 结果含可切换的恒载/活载：屈曲参考,恒载,活载,温度,风X,风Y,组合1：1.2恒+1.4活,组合2：1.0恒+1.0风X,组合3：1.0恒+1.0风Y,组合4：1.2恒+1.4活+0.84风X
