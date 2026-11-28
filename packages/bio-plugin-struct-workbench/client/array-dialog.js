@@ -245,6 +245,7 @@ export function openArrayDialog(api, options = {}) {
       title: t('workbench.array.title'),
       description: t('workbench.array.dialog-hint'),
       size: 'wide',
+      height: 520,
       onClose: () => {
         settled = true
         if (previewTimer !== null) {

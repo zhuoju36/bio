@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test'
 
 import {
   DIALOG_DEFAULT_HEIGHT,
+  fitDialogGeometry,
   DIALOG_DEFAULT_WIDTH,
   DIALOG_MIN_VISIBLE,
   DIALOG_SIZES,
@@ -552,8 +553,10 @@ test('对话框：浏览器窗口变小时夹进视口，并更新 layout store'
   assert.ok(geometry !== undefined)
   assert.equal(geometry.width, 400, '宽度要缩到视口内')
   assert.equal(geometry.height, 300, '高度要缩到视口内')
-  assert.equal(geometry.left, 400 - DIALOG_MIN_VISIBLE)
-  assert.equal(geometry.top, 300 - DIALOG_MIN_VISIBLE)
+  // P155：视口变小不是用户意图，窗口要**完整**放回视口（不再只留 40px 标题栏），
+  // 否则右侧字段和页脚按钮会被裁掉。
+  assert.equal(geometry.left, 0)
+  assert.equal(geometry.top, 0)
   assert.equal(stub(handle.root).style.getPropertyValue('width'), '400px')
 })
 
@@ -1262,4 +1265,33 @@ test('对话框 P155：onBeforeClose Promise resolve false 时保持打开', asy
   await Promise.resolve()
   assert.deepEqual([...listDialogs()], ['async-guard-no'])
   assert.equal(stub(handle.root).classList.contains('is-busy'), false, '答复后解除处理中')
+})
+
+test('对话框 P155：视口变小时窗口完整回到视口（fitDialogGeometry 纯函数）', () => {
+  const fitted = fitDialogGeometry(
+    { left: 900, top: 600, width: 900, height: 660 },
+    { width: 1024, height: 768 },
+  )
+  assert.equal(fitted.width, 900)
+  assert.equal(fitted.height, 660)
+  assert.equal(fitted.left, 124, '右边缘贴住视口（1024-900）')
+  assert.equal(fitted.top, 108, '下边缘贴住视口（768-660）')
+
+  // 比视口还大的窗口：缩到视口（至少 DIALOG_MIN_SIZE）。
+  const shrunk = fitDialogGeometry(
+    { left: 50, top: 50, width: 1600, height: 1200 },
+    { width: 1024, height: 768 },
+  )
+  assert.equal(shrunk.width, 1024)
+  assert.equal(shrunk.height, 768)
+  assert.equal(shrunk.left, 0)
+  assert.equal(shrunk.top, 0)
+
+  // 畸形输入不抛：退回最小尺寸 / 默认视口。
+  const broken = fitDialogGeometry(
+    { left: Number.NaN, top: Number.POSITIVE_INFINITY, width: -1, height: Number.NaN },
+    { width: Number.NaN, height: 0 },
+  )
+  assert.ok(Number.isFinite(broken.left) && Number.isFinite(broken.top))
+  assert.ok(broken.width >= 200 && broken.height >= 160)
 })

@@ -1,0 +1,182 @@
+截图 p155-01-transform.png
+  对话框 struct-workbench.model.transform｜522×462（bio-dialog--standard）｜标题「移动 / 旋转选中对象」
+  说明：一条命令 = 一步撤销。支座 / 节点荷载锚在构件端，随构件自动跟随；组的节点引用会同步重写；现有求解结果将标记过期。
+  页脚按钮（左→右）：取消 | 应用(primary)
+  页脚可见=true｜header=44px｜正文 scrollH=371/clientH=371 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-02-array.png
+  对话框 struct-workbench.model.array｜722×522（bio-dialog--wide）｜标题「阵列选中构件」
+  说明：每份副本都是完整的复制（新 id）；整批一条命令 = 一步撤销。
+  页脚按钮（左→右）：取消 | 阵列(primary)[禁用]
+  页脚可见=true｜header=44px｜正文 scrollH=431/clientH=431 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-03-mirror.png
+  对话框 struct-workbench.model.mirror｜522×522（bio-dialog--standard）｜标题「镜像复制选中对象」
+  说明：镜像只是复制方式：副本拿新 id、原件不动；框架交换 i/j（端部释放 / 偏心跟着换端）、面反转角点序；实体内镜像会被
+  页脚按钮（左→右）：取消 | 镜像复制(primary)[禁用]
+  页脚可见=true｜header=44px｜正文 scrollH=431/clientH=431 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-04-clone.png
+  对话框 struct-workbench.model.clone｜522×462（bio-dialog--standard）｜标题「复制选中对象」
+  说明：新对象获得新 id，原件不动；一条命令 = 一步撤销。
+  页脚按钮（左→右）：取消 | 复制(primary)[禁用]
+  页脚可见=true｜header=44px｜正文 scrollH=399/clientH=371 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-05-generate.png
+  对话框 struct-workbench.generate-frame｜722×602（bio-dialog--wide）｜标题「轴网生成」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 生成(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=514/clientH=514 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-06-group.png
+  对话框 struct.group.create｜402×342（bio-dialog--compact）｜标题「新建编组」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 创建(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=254/clientH=254 scrollW=400/clientW=400
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-07-group-batch.png
+  对话框 struct.group.batch-assign｜522×482（bio-dialog--standard）｜标题「按组赋值」
+  说明：（无）
+  页脚按钮（左→右）：取消 | workbench.group.batch-confirm(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=394/clientH=394 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-08-case.png
+  对话框 struct-workbench.case｜722×722（bio-dialog--wide）｜标题「新建荷载工况」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用[禁用] | 确定(primary)[禁用]
+  页脚可见=true｜header=41px｜正文 scrollH=634/clientH=634 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-09-combination.png
+  对话框 struct-workbench.combination｜722×522（bio-dialog--wide）｜标题「新建荷载组合」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用[禁用] | 确定(primary)[禁用]
+  页脚可见=true｜header=41px｜正文 scrollH=434/clientH=434 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-10-definitions-material.png
+  对话框 struct-workbench.definitions.material｜722×802（bio-dialog--wide）｜标题「定义材料」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用 | 确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=714/clientH=714 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-10b-definitions-material-narrow.png
+  窄屏 1024×768｜对话框 722×678｜≤ 92vw=true｜≤ 88vh=true
+
+截图 p155-11-definitions-section.png
+  对话框 struct-workbench.definitions.frame-section｜902×822（bio-dialog--xwide）｜标题「定义框架截面」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用 | 确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=734/clientH=734 scrollW=900/clientW=900
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-12-mass-source.png
+  对话框 struct-workbench.definitions.mass-source｜902×662（bio-dialog--xwide）｜标题「定义质量源」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用 | 确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=574/clientH=574 scrollW=900/clientW=900
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-13-time-function.png
+  对话框 struct-workbench.definitions.time-function｜902×662（bio-dialog--xwide）｜标题「定义时程函数」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用 | 确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=574/clientH=574 scrollW=900/clientW=900
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-14-load-editor.png
+  对话框 struct-workbench.loads.apply.frame｜722×562（bio-dialog--wide）｜标题「框架荷载」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 应用[禁用] | 确定(primary)[禁用]
+  页脚可见=true｜header=41px｜正文 scrollH=474/clientH=474 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-14b-load-editor-narrow.png
+  窄屏 1024×768｜对话框 722×562｜≤ 92vw=true｜≤ 88vh=true
+
+截图 p155-15-rigid-link.png
+  对话框 struct-workbench.model.rigid-link｜722×522（bio-dialog--wide）｜标题「新建刚性连接」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=434/clientH=434 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-16-dxf-export.png
+  对话框 struct-workbench.dxf-export｜522×442（bio-dialog--standard）｜标题「导出 DXF（结构模型 → 二维图纸）」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 导出 DXF(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=354/clientH=354 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-17-dxf-import.png
+  对话框 struct-workbench.dxf-import｜902×662（bio-dialog--xwide）｜标题「导入 DXF（线 → 框架 / 连接；区域 → 面）」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 预览 | 确认导入(primary)[禁用]
+  页脚可见=true｜header=41px｜正文 scrollH=574/clientH=574 scrollW=900/clientW=900
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-18-s2k-export.png
+  对话框 struct-workbench.s2k-export｜522×442（bio-dialog--standard）｜标题「导出 SAP2000 (.s2k)」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 导出 .s2k(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=354/clientH=354 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-19-s2k-import.png
+  对话框 struct-workbench.s2k-import｜902×662（bio-dialog--xwide）｜标题「导入 SAP2000 (.s2k)」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 预览 | 确认导入（替换当前模型）(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=574/clientH=574 scrollW=900/clientW=900
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-20-solve-running.png
+  求解日志（求解中）｜modal=true｜档位=bio-dialog--wide｜求解器 待定 · 2 个工况 · 开始 11:25:06求解中…求解进行中，完成后自动解锁；要中途停止请点「取消求解」。
+
+截图 p155-20-solve-done.png
+  对话框 struct.solve.log｜722×562（bio-dialog--wide）｜标题「分析运行 — 对话框审查」
+  说明：（无）
+  页脚按钮（左→右）：取消求解 | 复制日志 | 查看问题 | 查看结果(primary) | 关闭
+  页脚可见=true｜header=41px｜正文 scrollH=474/clientH=474 scrollW=720/clientW=720
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-21-unlock.png
+  对话框 struct.model.unlock-confirm｜522×402（bio-dialog--standard）｜标题「解锁模型」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 解锁并删除结果(danger)
+  页脚可见=true｜header=41px｜正文 scrollH=314/clientH=314 scrollW=520/clientW=520
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-22-settings.png
+  设置抽屉（.bio-settings-panel）｜role=dialog / aria-modal=true / 标题+副标题 / 页脚「完成」在右
+
+截图 p155-23-plugin-manager.png
+  插件管理：section 标题「插件管理」；卡片标题=[]（要求不重复分区标题）
+
+截图 p155-24-confirm-plugin-toggle.png
+  对话框 bio-ui.message.confirm｜402×342（bio-dialog--compact）｜标题「禁用插件」
+  说明：（无）
+  页脚按钮（左→右）：保持不变 | 禁用并刷新(danger)
+  页脚可见=true｜header=41px｜正文 scrollH=254/clientH=254 scrollW=400/clientW=400
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-25-prompt-combination-generator.png
+  对话框 bio-ui.message.prompt｜402×342（bio-dialog--compact）｜标题「生成荷载组合」
+  说明：（无）
+  页脚按钮（左→右）：取消 | 确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=254/clientH=254 scrollW=400/clientW=400
+  横向页面滚动=false｜错误条=无｜状态条=无
+
+截图 p155-26-alert-profile-switch.png
+  对话框 bio-ui.message.alert｜402×342（bio-dialog--compact）｜标题「切换专业失败」
+  说明：（无）
+  页脚按钮（左→右）：确定(primary)
+  页脚可见=true｜header=41px｜正文 scrollH=254/clientH=254 scrollW=400/clientW=400
+  横向页面滚动=false｜错误条=无｜状态条=无

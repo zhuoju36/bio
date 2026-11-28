@@ -225,7 +225,8 @@ export function openMirrorDialog(api, options = {}) {
       id: MIRROR_DIALOG_ID,
       title: t('workbench.mirror.title'),
       description: t('workbench.mirror.dialog-hint'),
-      size: 'wide',
+      size: 'standard',
+      height: 520,
       onClose: () => {
         settled = true
         if (previewTimer !== null) {

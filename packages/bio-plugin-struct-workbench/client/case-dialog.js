@@ -52,6 +52,7 @@
  */
 
 import { t } from './i18n.js'
+import { resolveConfirm } from './dialog-confirm.js'
 
 import {
   createDialogKit,
@@ -2760,21 +2761,24 @@ export function openCaseDialog(api, options = {}) {
           label: t('workbench.case.legacy.clear'),
           className: 'case-legacy-clear',
           onClick: () => {
-            const confirmFn =
-              typeof options.confirm === 'function'
-                ? options.confirm
-                : typeof globalThis.confirm === 'function'
-                  ? (message) => globalThis.confirm(message)
-                  : undefined
-            if (
-              confirmFn !== undefined &&
-              confirmFn(t('workbench.case.legacy.clear-confirm')) !== true
-            ) {
-              return
-            }
-            draft.params.legacyCleared = true
-            renderParams()
-            refresh()
+            // P155：确认走宿主统一消息对话框（api.ui.confirm），不再用浏览器原生。
+            void (async () => {
+              const confirmFn = resolveConfirm(api, options.confirm)
+              if (
+                confirmFn !== undefined &&
+                (await confirmFn(t('workbench.case.legacy.clear-confirm'), {
+                  title: '清除旧版阶段参数',
+                  detail: '清除后该工况的阶段参数按新结构重填；可以用撤销恢复。',
+                  confirmLabel: '清除',
+                  tone: 'danger',
+                })) !== true
+              ) {
+                return
+              }
+              draft.params.legacyCleared = true
+              renderParams()
+              refresh()
+            })()
           },
         })
         block.body.append(clearButton.element)
@@ -3838,9 +3842,16 @@ export function openCaseDialog(api, options = {}) {
     }
     paintTimeLoadErrors(errors)
     for (const editor of tableEditors) editor.repaint()
-    const first = errors[0]
-    errorLine.element.hidden = first === undefined
-    errorLine.update(first === undefined ? '' : first.message, 'error')
+    // P155：字段错误只就地显示一次。汇总条只放"没有就地图红"的错误
+    // （跨字段 / 阶段卡片 / 时程表之外的整体问题），避免名称框下面红一次、
+    // 底部再红一次。
+    // 只有 name / type 有"字段下的一行字"（setError）；其它字段只有红框，
+    // 汇总条是唯一的文字说明，不能一并隐藏。这样名称错误不会出现两次，
+    // 而模态阶数这类参数错误仍然有一句话可读。
+    const paintedFields = new Set(['name', 'type'])
+    const summaryError = errors.find((error) => !paintedFields.has(error.field))
+    errorLine.element.hidden = summaryError === undefined
+    errorLine.update(summaryError?.message ?? '', 'error')
     errorLine.element.title = errors.map((error) => error.message).join('\n')
     const enabled = !saving && errors.length === 0
     applyButton.setDisabled(!enabled)

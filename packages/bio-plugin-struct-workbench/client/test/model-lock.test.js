@@ -134,11 +134,15 @@ function createDialogApi() {
     setStatus: (text) => statuses.push(text),
     shell: { ribbon: { refresh: () => (refreshes += 1) } },
     openDialog(options) {
+      // 与平台 DialogHandle 同形：P155 起动作按钮进 footer。
+      const root = document.createElement('div')
       const body = document.createElement('div')
       const footer = document.createElement('div')
+      root.append(body, footer)
       let closed = false
       const handle = {
         options,
+        root,
         body,
         footer,
         setTitleSuffix() {},
@@ -1070,8 +1074,8 @@ test('解锁（有结果）：确认框列出结果；取消 → 仍锁定、结
   const text = dialog.body.textContent
   assert.ok(text.includes('恒载'), `正文要列出删哪条工况：${text}`)
   assert.ok(text.includes('不可撤销'), `正文必须写明不可撤销：${text}`)
-  const cancel = findByClass(dialog.body, 'bio-unlock-cancel')[0]
-  const confirm = findByClass(dialog.body, 'bio-unlock-confirm')[0]
+  const cancel = findByClass(dialog.root, 'bio-unlock-cancel')[0]
+  const confirm = findByClass(dialog.root, 'bio-unlock-confirm')[0]
   assert.ok(cancel, '必须有取消按钮')
   assert.ok(confirm, '必须有确认按钮')
 
@@ -1096,7 +1100,7 @@ test('解锁（有结果）：确认 → 服务端清结果、重读快照、广
 
   const command = createModelLockCommand({ store, api, targetWindow: win })
   const pending = command.run()
-  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  click(findByClass(dialogs[0].root, 'bio-unlock-confirm')[0])
   await pending
 
   assert.equal(source.calls.clear, 1, '确认后必须调清结果接口')
@@ -1126,7 +1130,7 @@ test('解锁（有结果）：服务端清失败 → 保持锁定、结果不动
 
   const command = createModelLockCommand({ store, api, targetWindow: win })
   const pending = command.run()
-  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  click(findByClass(dialogs[0].root, 'bio-unlock-confirm')[0])
   await pending
 
   assert.equal(store.state.locked, true, '结果没删掉，锁必须还在')
@@ -1154,7 +1158,7 @@ test('解锁（有结果）：清结果成功但解锁失败 → 不回滚结果
 
   const command = createModelLockCommand({ store, api, targetWindow: win })
   const pending = command.run()
-  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  click(findByClass(dialogs[0].root, 'bio-unlock-confirm')[0])
   await pending
 
   // 结果确实被删了：不回滚，也不把本地锁改成 false。
@@ -1202,7 +1206,7 @@ test('解锁（有结果）：宿主没有清结果接口 → 保持锁定并指
 
   const command = createModelLockCommand({ store, api, targetWindow: win })
   const pending = command.run()
-  click(findByClass(dialogs[0].body, 'bio-unlock-confirm')[0])
+  click(findByClass(dialogs[0].root, 'bio-unlock-confirm')[0])
   await pending
   assert.equal(store.state.locked, true)
   assert.ok(api.notifications.at(-1).message.includes('/api/struct/results/clear'))

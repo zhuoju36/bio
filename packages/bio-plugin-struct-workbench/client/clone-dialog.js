@@ -206,7 +206,8 @@ export function openCloneDialog(api, options = {}) {
       id: CLONE_DIALOG_ID,
       title: t('workbench.clone.title'),
       description: t('workbench.clone.dialog-hint'),
-      size: 'wide',
+      size: 'standard',
+      height: 460,
       onClose: () => {
         settled = true
         if (previewTimer !== null) {

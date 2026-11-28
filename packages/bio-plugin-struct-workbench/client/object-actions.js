@@ -6,13 +6,13 @@
  * 这与 `link-model.js` 的「删除连接」完全同构：窗口事件 + `detail.handled`
  * 回答"有没有视口接住"——没装视口时如实提示，不假装删掉了。
  *
- * 二次确认沿用与连接删除同一约定：宿主有 `api.confirm` 就用它，否则退回
- * `globalThis.confirm`；两者都没有时按允许处理（测试替身/嵌入式宿主）。
+ * 二次确认沿用与连接删除同一约定：走宿主的统一消息对话框
+ * （`api.ui.confirm`，P155）；拿不到确认能力时**拒绝删除并报错**。
  */
 
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
-import { requireConfirm } from './dialog-confirm.js'
+import { requireConfirm, resolveConfirm as resolveConfirmFrom } from './dialog-confirm.js'
 
 /** 工作台 → 视口：删除一个支座。`detail = { id, handled }`。 */
 export const SUPPORT_DELETE_EVENT = 'bio:struct-support-delete'
@@ -28,11 +28,12 @@ function defaultWindow() {
   return typeof globalThis === 'object' ? globalThis.window : undefined
 }
 
-/** 宿主注入的 confirm 优先；没有就退回浏览器原生（与 link-model 同一约定）。 */
+/**
+ * 宿主注入的 confirm（P155：`api.ui.confirm` 统一消息对话框；旧的同步
+ * `api.confirm` 仍兼容）。**不再退回浏览器原生 confirm。**
+ */
 function resolveConfirm(view) {
-  if (typeof view?.api?.confirm === 'function') return view.api.confirm
-  if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
-  return undefined
+  return resolveConfirmFrom(view?.api)
 }
 
 async function confirmOrAllow(view, message, options) {

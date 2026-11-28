@@ -459,7 +459,9 @@ test('施加荷载：数值非法 → 红框 + 中文错误 + 提交禁用；改
   const apply = byClass(record.footer, 'load-apply')
   value.value = ''
   value.dispatch('input')
-  assert.match(byClass(record.root, 'load-error').textContent, /数值必须是有限数/)
+  // P155：字段错误只就地显示一次；汇总条不再重复同一条字段错误。
+  assert.match(record.root.textContent, /数值必须是有限数/)
+  assert.equal(byClass(record.root, 'load-error').textContent, '')
   assert.equal(apply.disabled, true)
   assert.match(value.className, /is-invalid/)
 
