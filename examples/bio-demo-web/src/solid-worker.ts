@@ -32,18 +32,29 @@ import { parentPort, workerData } from 'node:worker_threads'
 
 import {
   SOLID_MAX_IMPORT_BYTES,
+  crossVec3,
+  dotVec3,
   errorFromUnknown,
   isFiniteNumber,
+  lengthVec3,
   normalizeVec3,
+  parseGeoCurveSpec,
   parseGeoShapeSpec,
   parseGeoSurfaceSpec,
   resolveTessellationOptions,
   solidError,
+  subtractVec3,
   validateMesh,
   writeStlAscii,
 } from '@zhuoju36/bio-solid'
 import type {
   BooleanOp,
+  GeoCurveInfo,
+  GeoCurveKind,
+  GeoCurveProjection,
+  GeoCurveSpec,
+  GeoCurveTessellation,
+  GeoCurveTessellationOptions,
   GeoShapeInfo,
   GeoShapeKind,
   GeoShapeRayHit,
@@ -71,6 +82,7 @@ import {
   loadOcct,
 } from './solid-loader.ts'
 import type {
+  OcctCurveHandle,
   OcctLoadResult,
   OcctModule,
   OcctPoint,
@@ -106,6 +118,26 @@ interface StoredGeoSurface {
   readonly kind: GeoSurfaceKind
 }
 
+/**
+ * 一条精确曲线：同时持有 Geom 句柄（投影用）与 B-Rep 边（长度/包围盒/采样用）。
+ *
+ * 两者都引用同一份几何：句柄让我们能用 `GeomAPI_ProjectPointOnCurve` 拿到
+ * 解析最近点，边让 `BRepGProp` / `BRepBndLib` / `BRepAdaptor_Curve` 直接工作。
+ * `firstParameter` / `lastParameter` 在建曲线时从 Geom 对象取一次，用于把
+ * 投影参数归一化到 `[0,1]`。
+ */
+interface StoredGeoCurve {
+  readonly curve: OcctCurveHandle
+  readonly edge: OcctShape
+  readonly kind: GeoCurveKind
+  readonly firstParameter: number
+  readonly lastParameter: number
+  readonly closed: boolean
+  /** 特征半径：圆/弧为半径，椭圆为长半轴（chord → 分段数换算用）。 */
+  readonly radius: number
+  readonly length: number
+}
+
 const bodies = new Map<string, OcctShape>()
 /**
  * 几何 shape 与 body **分开**命名空间：`shape-N` 不会和 `body-N` 撞号，
@@ -119,12 +151,15 @@ const geoShapes = new Map<string, StoredGeoShape>()
  * 所以不能复用 `bodies`——否则 `dispose` 会在两个契约之间串味。
  */
 const geoSurfaces = new Map<string, StoredGeoSurface>()
+/** 精确曲线独立命名空间：`curve-N`。 */
+const geoCurves = new Map<string, StoredGeoCurve>()
 let loaded: OcctLoadResult | null = null
 let initError: SolidKernelError | null = null
 let initPromise: Promise<OcctLoadResult> | null = null
 let sequence = 0
 let geoSequence = 0
 let surfaceSequence = 0
+let curveSequence = 0
 let fileSequence = 0
 
 /* ─────────────────────────── 初始化 ─────────────────────────── */
@@ -1781,6 +1816,544 @@ function opSurfaceDispose(payload: unknown): unknown {
   return { disposed: true }
 }
 
+/* ─────────────────── 精确曲线（P170/M2b） ─────────────────── */
+
+/** 曲线默认分段数：圆/椭圆 64，弧 32（半圆至少 8 段的要求在此之上）。 */
+const DEFAULT_CURVE_SEGMENTS: Record<GeoCurveKind, number> = {
+  circle: 64,
+  ellipse: 64,
+  arc: 32,
+}
+/** 最少分段：闭合曲线至少 3 段，弧至少 8 段（契约要求）。 */
+const MIN_CURVE_SEGMENTS: Record<GeoCurveKind, number> = { circle: 3, ellipse: 3, arc: 8 }
+const MAX_CURVE_SEGMENTS = 4096
+
+/**
+ * 曲线平面的 X 方向（`gp_Ax2` 的第三参）。
+ *
+ * 约定 `rotation = 0` 时长轴沿**全局 X 在法平面上的投影**；法向接近 ±X 时
+ * 改用全局 Y 作为参考，避免投影退化成零向量。`rotation` 再绕法向旋转这个
+ * 基准方向——这样 +Z 平面上 rotation=0 的椭圆长轴就是 +X，与 bio-geo 的
+ * `ellipseParams` 口径一致。
+ */
+function curvePlaneXDirection(normal: Vec3, rotation: number): Vec3 {
+  const reference: Vec3 = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]
+  const projection = dotVec3(reference, normal)
+  const inPlane: Vec3 = [
+    reference[0] - normal[0] * projection,
+    reference[1] - normal[1] * projection,
+    reference[2] - normal[2] * projection,
+  ]
+  const x0 = normalizeVec3(inPlane)
+  if (x0 === null) return [1, 0, 0]
+  const y0 = crossVec3(normal, x0)
+  const cos = Math.cos(rotation)
+  const sin = Math.sin(rotation)
+  return (
+    normalizeVec3([
+      x0[0] * cos + y0[0] * sin,
+      x0[1] * cos + y0[1] * sin,
+      x0[2] * cos + y0[2] * sin,
+    ]) ?? x0
+  )
+}
+
+/** 三点外接圆半径（纯 JS；chord → 分段数换算需要）。 */
+function circumradius(start: Vec3, through: Vec3, end: Vec3): number {
+  const firstEdge = subtractVec3(through, start)
+  const secondEdge = subtractVec3(end, start)
+  const thirdEdge = subtractVec3(end, through)
+  const doubleArea = lengthVec3(crossVec3(firstEdge, secondEdge))
+  if (!(doubleArea > 0)) return 1
+  const radius =
+    (lengthVec3(firstEdge) * lengthVec3(thirdEdge) * lengthVec3(secondEdge)) / (2 * doubleArea)
+  return isFiniteNumber(radius) && radius > 0 ? radius : 1
+}
+
+/**
+ * 椭圆周长（参数积分）。
+ *
+ * `x = a·cos t, y = b·sin t` 时周长 = `∫₀^{2π} sqrt(a²sin²t + b²cos²t) dt`。
+ * 被积函数是光滑周期函数，复合梯形（Euler–Maclaurin）收敛极快，4096 段已到
+ * 双精度。
+ *
+ * 为什么不直接用 `BRepGProp.LinearProperties`：实测 OCCT 对闭合椭圆边的线性
+ * 积分偏高 **0.13%**（a=3,b=1.5 时 14.551759 vs 真值 14.532672），达不到
+ * 契约「椭圆长度与 Ramanujan 误差 < 0.1%」的要求；圆/弧的 GProp 结果则是
+ * 精确的（4π / 2π 到双精度），所以只有椭圆走解析积分。
+ */
+function ellipsePerimeter(majorRadius: number, minorRadius: number): number {
+  const segments = 4096
+  const step = (2 * Math.PI) / segments
+  let sum = 0.5 * (minorRadius + minorRadius) // t=0 与 t=2π 的被积函数都是 b
+  for (let index = 1; index < segments; index += 1) {
+    const angle = step * index
+    sum += Math.hypot(majorRadius * Math.sin(angle), minorRadius * Math.cos(angle))
+  }
+  return sum * step
+}
+
+/** 边的 B-Rep 精确长度（GProp 线性积分，米）。 */
+function linearLengthOf(oc: OcctModule, edge: OcctShape): number {
+  const props = new oc.GProp_GProps_1()
+  try {
+    oc.BRepGProp.LinearProperties(edge, props, false, false)
+    const length = props.Mass()
+    if (!isFiniteNumber(length) || length < 0) {
+      throw solidError(
+        'solid-operation-failed',
+        `曲线长度不是有限非负数：${String(length)}`,
+      )
+    }
+    return length
+  } finally {
+    safeDelete(props)
+  }
+}
+
+/**
+ * 把 OCCT 取回的曲线句柄落成可存活的 `StoredGeoCurve`。
+ *
+ * `valueHandle` 在 finally 里释放；`raw` 由它借出（不删除），
+ * `Handle_Geom_Curve_2(raw)` 会加一次引用，随后 B-Rep 边再持一份，
+ * 所以句柄与边都活着时裸对象不会悬空。
+ */
+function finishGeoCurve(
+  oc: OcctModule,
+  valueHandle: OcctCurveHandle,
+  kind: GeoCurveKind,
+  closed: boolean,
+  radius: number,
+  lengthOverride?: number,
+): StoredGeoCurve {
+  try {
+    if (valueHandle.IsNull()) {
+      throw solidError('solid-operation-failed', 'OCCT 返回了空曲线句柄（参数可能退化）')
+    }
+    const raw = valueHandle.get()
+    const firstParameter = raw.FirstParameter()
+    const lastParameter = raw.LastParameter()
+    if (
+      !isFiniteNumber(firstParameter) ||
+      !isFiniteNumber(lastParameter) ||
+      !(lastParameter > firstParameter)
+    ) {
+      throw solidError(
+        'solid-operation-failed',
+        `曲线参数区间非法：[${String(firstParameter)}, ${String(lastParameter)}]`,
+      )
+    }
+    const curve = new oc.Handle_Geom_Curve_2(raw)
+    try {
+      const maker = new oc.BRepBuilderAPI_MakeEdge_24(curve)
+      try {
+        const edge = maker.Edge()
+        if (edge.IsNull()) {
+          safeDelete(edge)
+          throw solidError('solid-operation-failed', 'BRepBuilderAPI_MakeEdge 返回了空边')
+        }
+        try {
+          const length = lengthOverride ?? linearLengthOf(oc, edge)
+          return {
+            curve,
+            edge,
+            kind,
+            firstParameter,
+            lastParameter,
+            closed,
+            radius,
+            length,
+          }
+        } catch (error) {
+          safeDelete(edge)
+          throw error
+        }
+      } finally {
+        safeDelete(maker)
+      }
+    } catch (error) {
+      safeDelete(curve)
+      throw error
+    }
+  } finally {
+    safeDelete(valueHandle)
+  }
+}
+
+function makeGeoCurve(oc: OcctModule, spec: GeoCurveSpec): StoredGeoCurve {
+  switch (spec.kind) {
+    case 'circle': {
+      const point = new oc.gp_Pnt_3(spec.center[0], spec.center[1], spec.center[2])
+      const normal = new oc.gp_Dir_4(spec.normal[0], spec.normal[1], spec.normal[2])
+      try {
+        const axis = new oc.gp_Ax2_3(point, normal)
+        try {
+          const maker = new oc.GC_MakeCircle_2(axis, spec.radius)
+          try {
+            if (!maker.IsDone()) {
+              throw solidError(
+                'solid-operation-failed',
+                `GC_MakeCircle 失败（r=${spec.radius}，法向可能共线退化）`,
+              )
+            }
+            return finishGeoCurve(oc, maker.Value(), 'circle', true, spec.radius)
+          } finally {
+            safeDelete(maker)
+          }
+        } finally {
+          safeDelete(axis)
+        }
+      } finally {
+        safeDelete(normal)
+        safeDelete(point)
+      }
+    }
+    case 'ellipse': {
+      const xDirection = curvePlaneXDirection(spec.normal, spec.rotation)
+      const point = new oc.gp_Pnt_3(spec.center[0], spec.center[1], spec.center[2])
+      const normal = new oc.gp_Dir_4(spec.normal[0], spec.normal[1], spec.normal[2])
+      const xAxis = new oc.gp_Dir_4(xDirection[0], xDirection[1], xDirection[2])
+      try {
+        const axis = new oc.gp_Ax2_2(point, normal, xAxis)
+        try {
+          const maker = new oc.GC_MakeEllipse_2(
+            axis,
+            spec.majorRadius,
+            spec.minorRadius,
+          )
+          try {
+            if (!maker.IsDone()) {
+              throw solidError(
+                'solid-operation-failed',
+                `GC_MakeEllipse 失败（major=${spec.majorRadius}, minor=${spec.minorRadius}）`,
+              )
+            }
+            return finishGeoCurve(
+              oc,
+              maker.Value(),
+              'ellipse',
+              true,
+              spec.majorRadius,
+              ellipsePerimeter(spec.majorRadius, spec.minorRadius),
+            )
+          } finally {
+            safeDelete(maker)
+          }
+        } finally {
+          safeDelete(axis)
+        }
+      } finally {
+        safeDelete(xAxis)
+        safeDelete(normal)
+        safeDelete(point)
+      }
+    }
+    case 'arc': {
+      const start = new oc.gp_Pnt_3(spec.start[0], spec.start[1], spec.start[2])
+      const through = new oc.gp_Pnt_3(spec.through[0], spec.through[1], spec.through[2])
+      const end = new oc.gp_Pnt_3(spec.end[0], spec.end[1], spec.end[2])
+      try {
+        // `GC_MakeArcOfCircle_4` 是三点重载（_1.._3 是 gp_Circ 重载，_5 是 点+切矢）。
+        const maker = new oc.GC_MakeArcOfCircle_4(start, through, end)
+        try {
+          if (!maker.IsDone()) {
+            throw solidError(
+              'solid-operation-failed',
+              'GC_MakeArcOfCircle 失败（三点可能共线或重合）',
+            )
+          }
+          return finishGeoCurve(
+            oc,
+            maker.Value(),
+            'arc',
+            false,
+            circumradius(spec.start, spec.through, spec.end),
+          )
+        } finally {
+          safeDelete(maker)
+        }
+      } finally {
+        safeDelete(end)
+        safeDelete(through)
+        safeDelete(start)
+      }
+    }
+  }
+}
+
+/**
+ * 解析采样参数并换算分段数。
+ *
+ * - 缺省：圆/椭圆 64、弧 32；
+ * - `segments` 显式给定且优先；
+ * - 只给 `chord` 时按矢高换算：圆 `r(1-cos(π/n))`、弧 `r(1-cos(sweep/2n))`。
+ *   这是**保守近似**（椭圆用长半轴当特征半径），保证折线偏差不超过 chord。
+ */
+function resolveCurveTessellation(
+  options: GeoCurveTessellationOptions | undefined,
+  kind: GeoCurveKind,
+  radius: number,
+  firstParameter: number,
+  lastParameter: number,
+): number {
+  const minimum = MIN_CURVE_SEGMENTS[kind]
+  if (options === undefined) return DEFAULT_CURVE_SEGMENTS[kind]
+  if (options.segments !== undefined) {
+    const segments = options.segments
+    if (
+      !Number.isInteger(segments) ||
+      segments < minimum ||
+      segments > MAX_CURVE_SEGMENTS
+    ) {
+      throw solidError(
+        'solid-invalid-parameter',
+        `options.segments 必须是 ${minimum}..${MAX_CURVE_SEGMENTS} 的整数（当前 ${String(segments)}）`,
+        'options.segments',
+      )
+    }
+    return segments
+  }
+  const chord = options.chord
+  if (chord === undefined) return DEFAULT_CURVE_SEGMENTS[kind]
+  if (!isFiniteNumber(chord) || chord <= 0) {
+    throw solidError(
+      'solid-invalid-parameter',
+      'options.chord 必须是有限正数（米）',
+      'options.chord',
+    )
+  }
+  const cosine = Math.min(1, Math.max(-1, 1 - chord / radius))
+  const halfAngle = Math.acos(cosine)
+  const sweep = Math.abs(lastParameter - firstParameter)
+  const required =
+    kind === 'arc'
+      ? sweep / (2 * Math.max(halfAngle, 1e-12))
+      : Math.PI / Math.max(halfAngle, 1e-12)
+  const rounded = Math.ceil(required)
+  return Math.min(MAX_CURVE_SEGMENTS, Math.max(minimum, rounded))
+}
+
+/**
+ * 曲线采样。
+ *
+ * 参数 `u` 在 `[FirstParameter, LastParameter]` 上均匀取值，点由
+ * `BRepAdaptor_Curve.Value(u)` 给出——对圆/弧就是均匀角度，对椭圆是偏近点角。
+ * 闭合曲线取 `segments` 个点（不含重复首点），开放曲线取 `segments + 1`
+ * 个点（含首尾）。
+ */
+function tessellateGeoCurve(
+  oc: OcctModule,
+  entry: StoredGeoCurve,
+  options: GeoCurveTessellationOptions | undefined,
+): GeoCurveTessellation {
+  const segments = resolveCurveTessellation(
+    options,
+    entry.kind,
+    entry.radius,
+    entry.firstParameter,
+    entry.lastParameter,
+  )
+  const adaptor = new oc.BRepAdaptor_Curve_2(entry.edge)
+  try {
+    const first = adaptor.FirstParameter()
+    const last = adaptor.LastParameter()
+    if (!isFiniteNumber(first) || !isFiniteNumber(last) || !(last > first)) {
+      throw solidError(
+        'solid-operation-failed',
+        `采样时曲线参数区间非法：[${String(first)}, ${String(last)}]`,
+      )
+    }
+    const count = entry.closed ? segments : segments + 1
+    const points: Vec3[] = []
+    for (let index = 0; index < count; index += 1) {
+      const parameter = first + ((last - first) * index) / segments
+      const point = adaptor.Value(parameter)
+      try {
+        points.push([point.X(), point.Y(), point.Z()])
+      } finally {
+        safeDelete(point)
+      }
+    }
+    return { points, closed: entry.closed, length: entry.length }
+  } finally {
+    safeDelete(adaptor)
+  }
+}
+
+function pointDistance(a: Vec3, b: Vec3): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+}
+
+/**
+ * 点到曲线的最近点投影。
+ *
+ * 两个 OCCT 语义坑：
+ *
+ *  1. `GeomAPI_ProjectPointOnCurve` 求的是**距离函数的驻点**，当最小值落在
+ *     开区间端点（例如点位于圆弧下方，最近点只能是弧端点）时，它可能只返回
+ *     区间内部的驻点（甚至是极大值点）。所以这里额外比较两个端点，取真正
+ *     最近的一个。
+ *  2. 圆上点、轴线上点这类"最近点不唯一"或"驻点退化"的输入，OCCT 可能返回
+ *     `NbPoints() = 0`；契约允许 `null`，但端点比较能给出一个确定的最近点，
+ *     更符合调用方预期。
+ *
+ * `parameter` 按 `[FirstParameter, LastParameter]` 线性归一化到 `[0,1]`。
+ */
+function projectPointToGeoCurve(
+  oc: OcctModule,
+  entry: StoredGeoCurve,
+  target: Vec3,
+): GeoCurveProjection | null {
+  // 端点候选：距离函数在闭区间上的最小值一定在"驻点 ∪ 端点"里。
+  const adaptor = new oc.BRepAdaptor_Curve_2(entry.edge)
+  let startPoint: Vec3
+  let endPoint: Vec3
+  try {
+    const start = adaptor.Value(entry.firstParameter)
+    const end = adaptor.Value(entry.lastParameter)
+    try {
+      startPoint = [start.X(), start.Y(), start.Z()]
+      endPoint = [end.X(), end.Y(), end.Z()]
+    } finally {
+      safeDelete(end)
+      safeDelete(start)
+    }
+  } finally {
+    safeDelete(adaptor)
+  }
+  const startDistance = pointDistance(target, startPoint)
+  const endDistance = pointDistance(target, endPoint)
+  let best: GeoCurveProjection =
+    startDistance <= endDistance
+      ? { point: startPoint, distance: startDistance, parameter: 0 }
+      : { point: endPoint, distance: endDistance, parameter: 1 }
+
+  const point = new oc.gp_Pnt_3(target[0], target[1], target[2])
+  try {
+    const projector = new oc.GeomAPI_ProjectPointOnCurve_3(
+      point,
+      entry.curve,
+      entry.firstParameter,
+      entry.lastParameter,
+    )
+    try {
+      const count = projector.NbPoints()
+      if (!isFiniteNumber(count) || count <= 0) return best
+      const nearest = projector.NearestPoint()
+      try {
+        const distance = projector.LowerDistance()
+        const rawParameter = projector.LowerDistanceParameter()
+        if (isFiniteNumber(distance) && isFiniteNumber(rawParameter)) {
+          const span = entry.lastParameter - entry.firstParameter
+          const normalized = span > 0 ? (rawParameter - entry.firstParameter) / span : 0
+          // 只有严格更近才替换：同距时保留端点能让参数落在 0/1，口径更直观。
+          if (distance < best.distance - 1e-12) {
+            best = {
+              point: [nearest.X(), nearest.Y(), nearest.Z()],
+              distance,
+              parameter: Math.min(1, Math.max(0, normalized)),
+            }
+          }
+        }
+      } finally {
+        safeDelete(nearest)
+      }
+      return best
+    } finally {
+      safeDelete(projector)
+    }
+  } finally {
+    safeDelete(point)
+  }
+}
+
+function disposeStoredCurve(entry: StoredGeoCurve): void {
+  safeDelete(entry.curve)
+  safeDelete(entry.edge)
+}
+
+function registerGeoCurve(entry: StoredGeoCurve): string {
+  if (geoCurves.size >= maxBodies) {
+    disposeStoredCurve(entry)
+    throw solidError(
+      'solid-memory-limit',
+      `curve 数已达上限 ${maxBodies}；请 disposeGeoCurve 不再需要的对象。`,
+    )
+  }
+  try {
+    guardHeap()
+  } catch (error) {
+    disposeStoredCurve(entry)
+    throw error
+  }
+  curveSequence += 1
+  const curveId = `curve-${curveSequence}`
+  geoCurves.set(curveId, entry)
+  return curveId
+}
+
+function geoCurveEntry(curveId: string): StoredGeoCurve {
+  const entry = geoCurves.get(curveId)
+  if (entry === undefined) {
+    throw solidError(
+      'solid-body-not-found',
+      `曲线不存在或已 dispose：${curveId}`,
+      'curveId',
+    )
+  }
+  return entry
+}
+
+function opGeoCurveCreate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const parsed = parseGeoCurveSpec(record.spec)
+  if (!parsed.ok) throw parsed.error
+  const entry = makeGeoCurve(oc, parsed.spec)
+  const curveId = registerGeoCurve(entry)
+  try {
+    const info: GeoCurveInfo = {
+      curveId,
+      kind: entry.kind,
+      length: entry.length,
+      bounds: boundsOf(oc, entry.edge, false),
+    }
+    return info
+  } catch (error) {
+    geoCurves.delete(curveId)
+    disposeStoredCurve(entry)
+    throw error
+  }
+}
+
+function opGeoCurveTessellate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  const options =
+    record.options === undefined
+      ? undefined
+      : (requireRecord(record.options, 'options') as GeoCurveTessellationOptions)
+  return tessellateGeoCurve(oc, entry, options)
+}
+
+function opGeoCurveProject(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurveEntry(curveId)
+  const point = asVec3(record.point, 'point')
+  return projectPointToGeoCurve(oc, entry, point)
+}
+
+function opGeoCurveDispose(payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const curveId = requireString(record, 'curveId')
+  const entry = geoCurves.get(curveId)
+  if (entry === undefined) return { disposed: false }
+  geoCurves.delete(curveId)
+  disposeStoredCurve(entry)
+  return { disposed: true }
+}
+
 /* ─────────────────────────── 分发 ─────────────────────────── */
 
 async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
@@ -1821,6 +2394,14 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opSurfaceTessellate(oc, request.payload)
     case 'surface-dispose':
       return opSurfaceDispose(request.payload)
+    case 'geo-curve-create':
+      return opGeoCurveCreate(oc, request.payload)
+    case 'geo-curve-tessellate':
+      return opGeoCurveTessellate(oc, request.payload)
+    case 'geo-curve-project':
+      return opGeoCurveProject(oc, request.payload)
+    case 'geo-curve-dispose':
+      return opGeoCurveDispose(request.payload)
   }
 }
 
