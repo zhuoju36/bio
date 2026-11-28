@@ -18,6 +18,7 @@ import {
   SURFACE_BEHAVIOR_OPTIONS,
   buildProperties,
   buildSurfaceBehaviorEdit,
+  createPropertiesUi,
   renderProperties,
   submitMemberSurfaceBehavior,
 } from '../properties.js'
@@ -69,6 +70,13 @@ function solidDocument() {
       : member,
   )
   return document
+}
+
+/** 切到「物理」标签的视图：面行为 / 体块诊断都在物理页。 */
+function physicalView(view) {
+  const ui = createPropertiesUi(() => {})
+  ui.setActiveTab('physical')
+  return { ...view, ui }
 }
 
 function selectOf(root) {
@@ -171,7 +179,7 @@ test('面行为：服务端派生原文（指向本构件）逐字显示（只�
   const properties = buildProperties(view)
   assert.match(properties.surfaceBehaviorEdit.serverError, /inclined-surface-requires-p4-2/)
   assert.match((properties.surfaceNotes ?? []).join(' '), /inclined-surface-requires-p4-2/)
-  assert.match(vnodeText(renderProperties(view)), /inclined-surface-requires-p4-2/)
+  assert.match(vnodeText(renderProperties(physicalView(view))), /inclined-surface-requires-p4-2/)
 })
 
 
@@ -243,9 +251,11 @@ test('体块属性：单元类型 / 顶点数 / 截面不适用 / 铰接与 P5.2
   assert.equal(vertexRows.length, 8)
   assert.equal(vertexRows[0].value, '(0, 0, 0)')
   assert.equal(
-    properties.highRows.some((item) => item.label === t('workbench.properties.solid.vertex', { index: '1' })),
-    false,
-    '8 个顶点不能挤进高频项',
+    properties.tabs.geometry.some(
+      (item) => item.label === t('workbench.properties.solid.vertex', { index: '1' }),
+    ),
+    true,
+    '顶点坐标属于「几何」标签',
   )
   // 连接假定必须写清"铰接"，能力边界写清 P5.2 暂不支持项。
   assert.ok(properties.solidNotes.some((note) => note.includes('铰接')))
@@ -260,7 +270,10 @@ test('体块属性：单元类型 / 顶点数 / 截面不适用 / 铰接与 P5.2
     false,
   )
 
-  const root = renderDom(renderProperties({ document, selection: { kind: 'member', id: 3 } }), createStubDocument())
+  const root = renderDom(
+    renderProperties(physicalView({ document, selection: { kind: 'member', id: 3 } })),
+    createStubDocument(),
+  )
   const text = collectElements(root, () => true)
     .map((element) => element.textContent ?? '')
     .join('\n')
@@ -312,7 +325,7 @@ test('体块属性：solid-* / member-vertices-* 诊断码显示人话名与服�
   // 文档校验 2 条 + 模型级派生 warning 1 条；别的构件与重复项都不显示。
   assert.equal(properties.solidIssues.length, 3)
   assert.equal(properties.solidIssues[0].code, 'solid-density-missing')
-  const root = renderDom(renderProperties(view), createStubDocument())
+  const root = renderDom(renderProperties(physicalView(view)), createStubDocument())
   const codes = collectElements(root, (element) => element.dataset?.code !== undefined).map(
     (element) => `${element.dataset.code}\n${element.textContent}`,
   )
