@@ -17,8 +17,14 @@
  */
 
 import { createCad3dCommands } from './commands.js'
-import { createGeoCommands, createGeoPickController } from './geo-commands.js'
-import { GEO_DIALOG_STYLES, openPointDialog } from './geo-dialogs.js'
+import { createGeoCommands, createGeoPickController, selectedObject } from './geo-commands.js'
+import {
+  GEO_DIALOG_STYLES,
+  openCircleDialog,
+  openEllipseDialog,
+  openMovePointDialog,
+  openPointDialog,
+} from './geo-dialogs.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { createGeoSession } from './geo-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
@@ -192,6 +198,11 @@ export default {
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       getViewport: () => geoOverlay,
+      // 圆/椭圆拾取 1 个中心点后打开参数对话框；对话框直接拿同一份会话发请求。
+      dialogs: {
+        circle: (centerId) => openCircleDialog(api, { session: geoSession, centerId }),
+        ellipse: (centerId) => openEllipseDialog(api, { session: geoSession, centerId }),
+      },
     })
 
     function detachGeoOverlay() {
@@ -301,6 +312,18 @@ export default {
         startLine: () => pickController.startLine(),
         startPolyline: () => pickController.startPolyline(),
         startSurface: () => pickController.startSurface(),
+        startCircle: () => pickController.startCircle(),
+        startArc: () => pickController.startArc(),
+        startEllipse: () => pickController.startEllipse(),
+        startSpline: () => pickController.startSpline(),
+        movePoint: () => {
+          const state = geoSession.getState()
+          const target = selectedObject(state)
+          if (target === undefined || target.kind !== 'point') {
+            return { ok: false, message: '先选中一个点对象。' }
+          }
+          return openMovePointDialog(api, { session: geoSession, id: target.id })
+        },
         deleteSelected: async () => {
           const id = geoSession.getSelectedId()
           if (id === null) return { ok: false, message: '先选择一个几何对象。' }
