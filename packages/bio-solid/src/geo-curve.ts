@@ -20,11 +20,25 @@ import {
 import type { GeoCurveSpec, SolidKernelError, Vec3 } from './types.ts'
 
 /** `GeoCurveSpec.kind` 的取值（错误信息与解析共用）。 */
-export const GEO_CURVE_KINDS = ['circle', 'arc', 'ellipse'] as const
+export const GEO_CURVE_KINDS = ['circle', 'arc', 'ellipse', 'spline'] as const
+
+/**
+ * 拟合点上限。
+ *
+ * `GeomAPI_PointsToBSpline` 的时间/内存随点数增长，而拟合点不是控制点：
+ * 上千个点既超出 UI 能拾取的量级，也会让一次请求把单线程 worker 卡住。
+ * 超限直接报 400，而不是让用户等到超时（超时会杀 worker）。
+ */
+export const SPLINE_MAX_FIT_POINTS = 1024
 
 /** 解析结果：成功给出规范化后的 spec，失败给出契约错误。 */
 export type GeoCurveSpecParseResult =
   | { readonly ok: true; readonly spec: GeoCurveSpec }
+  | { readonly ok: false; readonly error: SolidKernelError }
+
+/** 单个标量/列表参数的解析结果（分割点、修剪区间、偏移距离共用）。 */
+export type GeoCurveParametersParseResult<T> =
+  | { readonly ok: true; readonly value: T }
   | { readonly ok: false; readonly error: SolidKernelError }
 
 type Parsed<T> =
@@ -189,6 +203,84 @@ export function parseGeoCurveSpec(value: unknown): GeoCurveSpecParseResult {
     }
   }
 
+  if (kind === 'spline') {
+    const closed = record.closed
+    if (typeof closed !== 'boolean') {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          'closed 必须是布尔值（开放样条写 false）',
+          'spec.closed',
+        ),
+      )
+    }
+    const rawFitPoints = record.fitPoints
+    if (!Array.isArray(rawFitPoints)) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          'fitPoints 必须是 [x,y,z] 数组（按顺序，不含重复首点）',
+          'spec.fitPoints',
+        ),
+      )
+    }
+    const minimum = closed ? 3 : 2
+    if (rawFitPoints.length < minimum) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `${closed ? '闭合' : '开放'}样条至少需要 ${minimum} 个拟合点（当前 ${rawFitPoints.length}）`,
+          'spec.fitPoints',
+        ),
+      )
+    }
+    if (rawFitPoints.length > SPLINE_MAX_FIT_POINTS) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `拟合点最多 ${SPLINE_MAX_FIT_POINTS} 个（当前 ${rawFitPoints.length}）；` +
+            '再多的点会显著拖慢单线程内核，请先在客户端抽稀。',
+          'spec.fitPoints',
+        ),
+      )
+    }
+    const fitPoints: Vec3[] = []
+    for (let index = 0; index < rawFitPoints.length; index += 1) {
+      const point = parseVec3(rawFitPoints[index], `spec.fitPoints[${index}]`)
+      if (!point.ok) return fail(point.error)
+      fitPoints.push(point.value)
+    }
+    // 相邻重合点会让 OCCT 的逼近矩阵退化（与三点弧"三点互不重合"同一判据）。
+    for (let index = 1; index < fitPoints.length; index += 1) {
+      const previous = fitPoints[index - 1]
+      const current = fitPoints[index]
+      if (previous !== undefined && current !== undefined && samePoint(previous, current)) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            `fitPoints[${index}] 与上一点重合；重合点会让样条逼近退化`,
+            `spec.fitPoints[${index}]`,
+          ),
+        )
+      }
+    }
+    // 闭合样条由内核在末尾补一次首点；调用方重复给首点等于"多绕一圈"。
+    if (closed) {
+      const first = fitPoints[0]
+      const last = fitPoints[fitPoints.length - 1]
+      if (first !== undefined && last !== undefined && samePoint(first, last)) {
+        return fail(
+          solidError(
+            'solid-invalid-parameter',
+            '闭合样条的 fitPoints 不要重复首点（内核会自己闭合）',
+            `spec.fitPoints[${fitPoints.length - 1}]`,
+          ),
+        )
+      }
+    }
+    return { ok: true, spec: { kind: 'spline', fitPoints, closed } }
+  }
+
   return fail(
     solidError(
       'solid-invalid-parameter',
@@ -196,4 +288,118 @@ export function parseGeoCurveSpec(value: unknown): GeoCurveSpecParseResult {
       'spec.kind',
     ),
   )
+}
+
+/** 归一化参数：有限数且落在闭区间 `[0,1]`。 */
+function parseUnitParameter(value: unknown, field: string): Parsed<number> {
+  if (!isFiniteNumber(value)) return invalid(`${field} 必须是有限数`, field)
+  if (value < 0 || value > 1) {
+    return invalid(`${field} 必须落在 [0,1]（归一化参数，当前 ${value}）`, field)
+  }
+  return { ok: true, value }
+}
+
+/**
+ * 解析 `splitGeoCurve` 的内部分割点。
+ *
+ * 规则：非空、每项落在 `(0,1)`、**严格升序**。升序不是风格问题——段是按
+ * 相邻两个分割点构造的，乱序会让后面构造出 `U1 > U2` 的空段或方向翻转的段。
+ */
+export function parseGeoCurveSplitParameters(
+  value: unknown,
+): GeoCurveParametersParseResult<readonly number[]> {
+  if (!Array.isArray(value)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'parameters 必须是归一化分割点数组（至少 1 个）',
+        'parameters',
+      ),
+    )
+  }
+  if (value.length === 0) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'parameters 至少要有 1 个内部分割点（切 2 段）；要取整条曲线请直接使用源 curveId',
+        'parameters',
+      ),
+    )
+  }
+  const parameters: number[] = []
+  let previous = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const parsed = parseUnitParameter(value[index], `parameters[${index}]`)
+    if (!parsed.ok) return fail(parsed.error)
+    if (!(parsed.value > 0 && parsed.value < 1)) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `parameters[${index}] 必须是 (0,1) 的内部点（0 与 1 是曲线端点）`,
+          `parameters[${index}]`,
+        ),
+      )
+    }
+    if (!(parsed.value > previous)) {
+      return fail(
+        solidError(
+          'solid-invalid-parameter',
+          `parameters 必须严格升序：parameters[${index}]=${parsed.value} 不大于前一项 ${previous}`,
+          `parameters[${index}]`,
+        ),
+      )
+    }
+    previous = parsed.value
+    parameters.push(parsed.value)
+  }
+  return { ok: true, value: parameters }
+}
+
+/**
+ * 解析 `trimGeoCurve` 的归一化区间。
+ *
+ * 允许 `start = 0` / `end = 1`（整段或贴端点的段），但必须 `start < end`。
+ */
+export function parseGeoCurveTrimRange(
+  start: unknown,
+  end: unknown,
+): GeoCurveParametersParseResult<{ readonly start: number; readonly end: number }> {
+  const from = parseUnitParameter(start, 'start')
+  if (!from.ok) return fail(from.error)
+  const to = parseUnitParameter(end, 'end')
+  if (!to.ok) return fail(to.error)
+  if (!(to.value > from.value)) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        `end 必须大于 start（当前 start=${from.value}, end=${to.value}）`,
+        'end',
+      ),
+    )
+  }
+  return { ok: true, value: { start: from.value, end: to.value } }
+}
+
+/**
+ * 解析 `offsetGeoCurve` 的偏移距离。
+ *
+ * 0 被拒：零偏移在几何上就是源曲线，静默返回一份新 id 会让调用方以为
+ * 偏移生效了（尤其是 UI 把 0 当成"没填"时）。
+ */
+export function parseGeoCurveOffsetDistance(
+  value: unknown,
+): GeoCurveParametersParseResult<number> {
+  if (!isFiniteNumber(value)) {
+    return fail(solidError('solid-invalid-parameter', 'distance 必须是有限数（米）', 'distance'))
+  }
+  if (value === 0) {
+    return fail(
+      solidError(
+        'solid-invalid-parameter',
+        'distance 不能为 0（零偏移就是源曲线）；请给非零距离或直接用源 curveId',
+        'distance',
+      ),
+    )
+  }
+  return { ok: true, value }
 }

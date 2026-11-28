@@ -9,7 +9,13 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { parseGeoCurveSpec } from './geo-curve.ts'
+import {
+  parseGeoCurveOffsetDistance,
+  parseGeoCurveSpec,
+  parseGeoCurveSplitParameters,
+  parseGeoCurveTrimRange,
+} from './geo-curve.ts'
+import type { GeoCurveParametersParseResult } from './geo-curve.ts'
 import { isSolidKernelError } from './errors.ts'
 import type { SolidKernelError } from './types.ts'
 
@@ -99,7 +105,7 @@ describe('parseGeoCurveSpec', () => {
     expectError(null, 'spec')
     expectError([], 'spec')
     expectError({}, 'spec.kind')
-    expectError({ kind: 'spline', points: [] }, 'spec.kind')
+    expectError({ kind: 'hyperbola', fitPoints: [] }, 'spec.kind')
     expectError({ kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1] }, 'spec.radius')
     expectError({ kind: 'arc', start: [0, 0, 0] }, 'spec.through')
   })
@@ -175,5 +181,156 @@ describe('parseGeoCurveSpec', () => {
     expectError({ ...base, majorRadius: 1, minorRadius: 2 }, 'spec.majorRadius')
     expectError({ ...base, rotation: Number.NaN }, 'spec.rotation')
     expectError({ ...base, normal: [0, 0, 0] }, 'spec.normal')
+  })
+})
+
+describe('parseGeoCurveSpec：样条（P170/M2b 曲线编辑）', () => {
+  test('open 2/3 点：点原样保留、closed 保留、多余字段被过滤', () => {
+    const two = expectOk({ kind: 'spline', fitPoints: [[0, 0, 0], [3, 4, 0]], closed: false })
+    assert.deepEqual(two.spec, {
+      kind: 'spline',
+      fitPoints: [[0, 0, 0], [3, 4, 0]],
+      closed: false,
+    })
+    const three = expectOk({
+      kind: 'spline',
+      fitPoints: [[0, 0, 0], [1, 1, 0], [2, 0, 0]],
+      closed: false,
+      extra: 'ignored',
+    })
+    assert.equal(three.spec.kind, 'spline')
+    assert.equal(three.spec.kind === 'spline' && 'extra' in three.spec, false)
+    assert.deepEqual(
+      three.spec.kind === 'spline' ? three.spec.fitPoints : null,
+      [[0, 0, 0], [1, 1, 0], [2, 0, 0]],
+    )
+  })
+
+  test('closed 3 点：合法；首点不重复', () => {
+    const parsed = expectOk({
+      kind: 'spline',
+      fitPoints: [[0, 0, 0], [2, 0, 0], [0, 2, 0]],
+      closed: true,
+    })
+    assert.equal(parsed.spec.kind, 'spline')
+    assert.equal(parsed.spec.kind === 'spline' ? parsed.spec.closed : null, true)
+  })
+
+  test('closed 缺失/非布尔：报 spec.closed（不默认成 false）', () => {
+    expectError({ kind: 'spline', fitPoints: [[0, 0, 0], [1, 0, 0]] }, 'spec.closed')
+    expectError(
+      { kind: 'spline', fitPoints: [[0, 0, 0], [1, 0, 0]], closed: 'false' },
+      'spec.closed',
+    )
+  })
+
+  test('点数不足：open 1 点、closed 2 点都拒', () => {
+    expectError({ kind: 'spline', fitPoints: [[0, 0, 0]], closed: false }, 'spec.fitPoints')
+    expectError(
+      { kind: 'spline', fitPoints: [[0, 0, 0], [1, 0, 0]], closed: true },
+      'spec.fitPoints',
+    )
+  })
+
+  test('fitPoints 非法：非数组 / 非三元组 / NaN / 相邻重合 / 闭合重复首点', () => {
+    expectError({ kind: 'spline', fitPoints: null, closed: false }, 'spec.fitPoints')
+    expectError(
+      { kind: 'spline', fitPoints: [[0, 0, 0], [1, 0]], closed: false },
+      'spec.fitPoints[1]',
+    )
+    expectError(
+      { kind: 'spline', fitPoints: [[0, 0, 0], [1, Number.NaN, 0]], closed: false },
+      'spec.fitPoints[1][1]',
+    )
+    expectError(
+      { kind: 'spline', fitPoints: [[0, 0, 0], [0, 0, 0], [1, 1, 0]], closed: false },
+      'spec.fitPoints[1]',
+    )
+    expectError(
+      {
+        kind: 'spline',
+        fitPoints: [[0, 0, 0], [1, 1, 0], [2, 0, 0], [0, 0, 0]],
+        closed: true,
+      },
+      'spec.fitPoints[3]',
+    )
+  })
+
+  test('点数超过上限：报 spec.fitPoints（不把 worker 拖到超时）', () => {
+    const tooMany = Array.from({ length: 1025 }, (_, index) => [index, 0, 0])
+    const error = expectError(
+      { kind: 'spline', fitPoints: tooMany, closed: false },
+      'spec.fitPoints',
+    )
+    assert.match(error.message, /1024/)
+  })
+
+  test('畸形输入不抛异常：null 字段 / 代理值都走错误分支', () => {
+    for (const value of [
+      { kind: 'spline', fitPoints: undefined, closed: false },
+      { kind: 'spline', fitPoints: [[0, 0, 0]], closed: true },
+      { kind: 'spline' },
+    ]) {
+      const parsed = parseGeoCurveSpec(value)
+      assert.equal(parsed.ok, false)
+      if (!parsed.ok) assert.equal(parsed.error.code, 'solid-invalid-parameter')
+    }
+  })
+})
+
+describe('编辑参数校验（split / trim / offset）', () => {
+  function expectParametersError(
+    parsed: GeoCurveParametersParseResult<unknown>,
+    field: string,
+  ): void {
+    assert.equal(parsed.ok, false)
+    if (parsed.ok) return
+    assert.equal(parsed.error.code, 'solid-invalid-parameter')
+    assert.equal(parsed.error.field, field, JSON.stringify(parsed.error))
+  }
+
+  test('split：合法分割点原样返回（升序、内部点）', () => {
+    const parsed = parseGeoCurveSplitParameters([0.25, 0.5, 0.75])
+    assert.equal(parsed.ok, true)
+    if (parsed.ok) assert.deepEqual([...parsed.value], [0.25, 0.5, 0.75])
+  })
+
+  test('split：非数组 / 空 / 端点 / 越界 / 非有限 / 乱序 / 重复都拒', () => {
+    expectParametersError(parseGeoCurveSplitParameters(null), 'parameters')
+    expectParametersError(parseGeoCurveSplitParameters('0.5'), 'parameters')
+    expectParametersError(parseGeoCurveSplitParameters([]), 'parameters')
+    expectParametersError(parseGeoCurveSplitParameters([0]), 'parameters[0]')
+    expectParametersError(parseGeoCurveSplitParameters([1]), 'parameters[0]')
+    expectParametersError(parseGeoCurveSplitParameters([0.5, 1.2]), 'parameters[1]')
+    expectParametersError(parseGeoCurveSplitParameters([0.5, Number.NaN]), 'parameters[1]')
+    expectParametersError(parseGeoCurveSplitParameters([0.75, 0.25]), 'parameters[1]')
+    expectParametersError(parseGeoCurveSplitParameters([0.5, 0.5]), 'parameters[1]')
+  })
+
+  test('trim：start/end 合法；相等/倒序/越界都拒', () => {
+    const parsed = parseGeoCurveTrimRange(0.25, 0.75)
+    assert.equal(parsed.ok, true)
+    if (parsed.ok) assert.deepEqual(parsed.value, { start: 0.25, end: 0.75 })
+    const edge = parseGeoCurveTrimRange(0, 1)
+    assert.equal(edge.ok, true)
+    expectParametersError(parseGeoCurveTrimRange(0.5, 0.5), 'end')
+    expectParametersError(parseGeoCurveTrimRange(0.75, 0.25), 'end')
+    expectParametersError(parseGeoCurveTrimRange(-0.1, 0.5), 'start')
+    expectParametersError(parseGeoCurveTrimRange(0.1, 1.1), 'end')
+    expectParametersError(parseGeoCurveTrimRange(Number.NaN, 0.5), 'start')
+    expectParametersError(parseGeoCurveTrimRange(0, null), 'end')
+  })
+
+  test('offset：非零有限数通过；0 / 非有限 / 字符串拒', () => {
+    const positive = parseGeoCurveOffsetDistance(0.5)
+    assert.equal(positive.ok, true)
+    if (positive.ok) assert.equal(positive.value, 0.5)
+    const negative = parseGeoCurveOffsetDistance(-0.5)
+    assert.equal(negative.ok, true)
+    expectParametersError(parseGeoCurveOffsetDistance(0), 'distance')
+    expectParametersError(parseGeoCurveOffsetDistance(Number.NaN), 'distance')
+    expectParametersError(parseGeoCurveOffsetDistance(Number.POSITIVE_INFINITY), 'distance')
+    expectParametersError(parseGeoCurveOffsetDistance('0.5'), 'distance')
+    expectParametersError(parseGeoCurveOffsetDistance(undefined), 'distance')
   })
 })
