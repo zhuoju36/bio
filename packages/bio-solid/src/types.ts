@@ -396,6 +396,84 @@ export interface GeoShapeKernel {
   disposeGeoShape(shapeId: GeoShapeId): Promise<boolean>
 }
 
+/* ─────────────────────── 几何曲面（M3） ─────────────────────── */
+
+/**
+ * 曲面体种类。
+ *
+ * 与 {@link GeoShapeKind} 的区别：shape 是草图层的一根线/一张面；曲面是
+ * "由一张或多张 B-Rep 面组成的壳体/实体"（拉伸、旋转、放样、扫掠、patch），
+ * 带面积、包围盒与网格化。M3 只做构造与显示，不参与布尔/射线拾取/IO。
+ */
+export type GeoSurfaceKind = 'planar' | 'extrude' | 'revolve' | 'loft' | 'sweep' | 'patch'
+
+/**
+ * 构造曲面的参数（判别联合）。
+ *
+ * 全部坐标/单位是 SI 米，角度是弧度。多边形按顺序给点、**不重复首点**
+ * （内核自动补闭合段）；`loft` 的每个截面点数必须一致（内核对齐边数）；
+ * `patch` 的 4 条边界折线按环顺序给出、首尾相接，每条至少 2 点。
+ *
+ * 拉伸/旋转/扫掠的轮廓用闭合多边形（内部先建平面面再扫），所以结果通常是
+ * 带端盖的实体；`loft` 的结果是壳体（是否封口由 spec 表达力之外的实现决定）。
+ */
+export type GeoSurfaceSpec =
+  | { kind: 'planar'; points: readonly Vec3[] }
+  | { kind: 'extrude'; profile: readonly Vec3[]; vector: Vec3 }
+  | {
+      kind: 'revolve'
+      profile: readonly Vec3[]
+      axisOrigin: Vec3
+      axisDirection: Vec3
+      angle: number
+    }
+  | { kind: 'loft'; sections: readonly (readonly Vec3[])[] }
+  | { kind: 'sweep'; profile: readonly Vec3[]; path: readonly Vec3[] }
+  | { kind: 'patch'; boundaries: readonly (readonly Vec3[])[] }
+
+/**
+ * 内核会话里的曲面 id。
+ *
+ * 与 {@link BodyId} / {@link GeoShapeId} 分开命名空间（实现用 `surface-N`），
+ * 把 body/shape 的 id 传给曲面操作会得到 `solid-body-not-found`。
+ */
+export type GeoSurfaceId = string
+
+/** 曲面的基本信息（建面时返回）。 */
+export interface GeoSurfaceInfo {
+  surfaceId: GeoSurfaceId
+  kind: GeoSurfaceKind
+  /** B-Rep 精确表面积（平方米，GProp 积分，不受网格容差影响）。 */
+  area: number
+  bounds: SolidBBox
+  /** B-Rep 面数（壳/实体可能多张面）。 */
+  faceCount: number
+}
+
+/** 曲面的网格化结果。 */
+export interface GeoSurfaceTessellation {
+  mesh: MeshData
+  faceCount: number
+}
+
+/**
+ * 几何曲面内核（SPI）。
+ *
+ * 独立于 {@link SolidKernel} 与 {@link GeoShapeKernel}：现有 body/shape 契约
+ * 不因 M3 改变。实现必须保证：
+ * - `createGeoSurface` 失败时不留下半成品；
+ * - `disposeGeoSurface` 幂等，不存在时返回 `false`；
+ * - 不存在（或已释放）的曲面一律 `solid-body-not-found`，message 带 surfaceId。
+ */
+export interface GeoSurfaceKernel {
+  createGeoSurface(spec: GeoSurfaceSpec): Promise<GeoSurfaceInfo>
+  disposeGeoSurface(surfaceId: GeoSurfaceId): Promise<boolean>
+  tessellateGeoSurface(
+    surfaceId: GeoSurfaceId,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation>
+}
+
 /**
  * 内核工厂（SPI）。
  *

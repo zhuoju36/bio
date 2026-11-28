@@ -36,6 +36,7 @@ import {
   isFiniteNumber,
   normalizeVec3,
   parseGeoShapeSpec,
+  parseGeoSurfaceSpec,
   resolveTessellationOptions,
   solidError,
   validateMesh,
@@ -48,6 +49,10 @@ import type {
   GeoShapeRayHit,
   GeoShapeSpec,
   GeoShapeTessellation,
+  GeoSurfaceInfo,
+  GeoSurfaceKind,
+  GeoSurfaceSpec,
+  GeoSurfaceTessellation,
   ImportFormat,
   IoFormat,
   MassProperties,
@@ -96,6 +101,11 @@ interface StoredGeoShape {
   readonly kind: GeoShapeKind
 }
 
+interface StoredGeoSurface {
+  readonly shape: OcctShape
+  readonly kind: GeoSurfaceKind
+}
+
 const bodies = new Map<string, OcctShape>()
 /**
  * 几何 shape 与 body **分开**命名空间：`shape-N` 不会和 `body-N` 撞号，
@@ -103,11 +113,18 @@ const bodies = new Map<string, OcctShape>()
  * 而不是误操作另一个对象。
  */
 const geoShapes = new Map<string, StoredGeoShape>()
+/**
+ * 几何曲面（M3）再开一个 `surface-N` 命名空间。拉伸/旋转/放样/扫掠/patch
+ * 的结果可能是实体（带端盖），但它们是"曲面体"语义，不参与 body 的布尔/IO，
+ * 所以不能复用 `bodies`——否则 `dispose` 会在两个契约之间串味。
+ */
+const geoSurfaces = new Map<string, StoredGeoSurface>()
 let loaded: OcctLoadResult | null = null
 let initError: SolidKernelError | null = null
 let initPromise: Promise<OcctLoadResult> | null = null
 let sequence = 0
 let geoSequence = 0
+let surfaceSequence = 0
 let fileSequence = 0
 
 /* ─────────────────────────── 初始化 ─────────────────────────── */
@@ -1463,6 +1480,307 @@ function opGeoDispose(payload: unknown): unknown {
   return { disposed: true }
 }
 
+/* ─────────────────── 几何曲面（M3） ─────────────────── */
+
+/** 闭合多边形 → 平面面（拉伸/旋转/扫掠的轮廓都先变成面，结果带端盖）。 */
+function makeProfileFace(oc: OcctModule, points: readonly Vec3[]): OcctShape {
+  const wire = makeWireShape(oc, points, true)
+  try {
+    const maker = new oc.BRepBuilderAPI_MakeFace_15(wire, false)
+    try {
+      const face = maker.Face()
+      if (face.IsNull()) {
+        safeDelete(face)
+        throw solidError('solid-operation-failed', '轮廓面为空（点可能退化或自交）')
+      }
+      return face
+    } finally {
+      safeDelete(maker)
+    }
+  } finally {
+    safeDelete(wire)
+  }
+}
+
+/**
+ * 取构造器的结果。
+ *
+ * OCCT 的 `Shape()` 在 `IsDone() === false` 时也可能返回一个空壳，所以先查
+ * 完成标志再查空；两者都失败时报 422（输入合法但内核做不出来），而不是 400。
+ */
+function shapeOfMaker(
+  maker: { Shape(): OcctShape; IsDone(): boolean },
+  label: string,
+): OcctShape {
+  if (!maker.IsDone()) {
+    throw solidError('solid-operation-failed', `${label}构造未完成（输入可能退化或自交）`)
+  }
+  const shape = maker.Shape()
+  if (shape.IsNull()) {
+    safeDelete(shape)
+    throw solidError('solid-operation-failed', `${label}构造返回了空形状`)
+  }
+  return shape
+}
+
+function makeExtrudeSurface(
+  oc: OcctModule,
+  profile: readonly Vec3[],
+  vector: Vec3,
+): OcctShape {
+  const face = makeProfileFace(oc, profile)
+  const vec = new oc.gp_Vec_4(vector[0], vector[1], vector[2])
+  const maker = new oc.BRepPrimAPI_MakePrism_1(face, vec, false, true)
+  try {
+    return shapeOfMaker(maker, '拉伸')
+  } finally {
+    safeDelete(maker)
+    safeDelete(vec)
+    safeDelete(face)
+  }
+}
+
+function makeRevolveSurface(
+  oc: OcctModule,
+  spec: Extract<GeoSurfaceSpec, { kind: 'revolve' }>,
+): OcctShape {
+  const face = makeProfileFace(oc, spec.profile)
+  const origin = new oc.gp_Pnt_3(spec.axisOrigin[0], spec.axisOrigin[1], spec.axisOrigin[2])
+  const dir = new oc.gp_Dir_4(
+    spec.axisDirection[0],
+    spec.axisDirection[1],
+    spec.axisDirection[2],
+  )
+  const axis = new oc.gp_Ax1_2(origin, dir)
+  const maker = new oc.BRepPrimAPI_MakeRevol_2(face, axis, spec.angle)
+  try {
+    return shapeOfMaker(maker, '旋转')
+  } finally {
+    safeDelete(maker)
+    safeDelete(axis)
+    safeDelete(dir)
+    safeDelete(origin)
+    safeDelete(face)
+  }
+}
+
+function makeLoftSurface(
+  oc: OcctModule,
+  sections: readonly (readonly Vec3[])[],
+): OcctShape {
+  // 3 参是 OCCT 默认值 `(isSolid=false, ruled=false, pres3d=1e-6)` 的展开：
+  // 该绑定没有默认参数，少传会 BindingError（spike 实测）。
+  const maker = new oc.BRepOffsetAPI_ThruSections(false, false, 1e-6)
+  const wires: OcctWire[] = []
+  try {
+    for (const section of sections) {
+      const wire = makeWireShape(oc, section, true)
+      wires.push(wire)
+      maker.AddWire(wire)
+    }
+    maker.CheckCompatibility(true)
+    maker.Build()
+    return shapeOfMaker(maker, '放样')
+  } finally {
+    for (const wire of wires) safeDelete(wire)
+    safeDelete(maker)
+  }
+}
+
+function makeSweepSurface(
+  oc: OcctModule,
+  profile: readonly Vec3[],
+  path: readonly Vec3[],
+): OcctShape {
+  const face = makeProfileFace(oc, profile)
+  const spine = makeWireShape(oc, path, false)
+  // `MakePipe_1(spine, profile)` 是 2 参重载；4 参重载叫 `_2`（spike 实测）。
+  const maker = new oc.BRepOffsetAPI_MakePipe_1(spine, face)
+  try {
+    return shapeOfMaker(maker, '扫掠')
+  } finally {
+    safeDelete(maker)
+    safeDelete(spine)
+    safeDelete(face)
+  }
+}
+
+/**
+ * 四条边界折线 → 一张填充面（`BRepOffsetAPI_MakeFilling`）。
+ *
+ * 每条边界按折线逐段建边，全部以 `GeomAbs_C0` 约束加入；折线首尾相接由
+ * `parseGeoSurfaceSpec` 之外的 OCCT 容差负责（不相接时 Build 失败 → 422）。
+ * 10 个构造参数是 OCCT 默认值的展开（embind 无默认参数，spike 实测）。
+ */
+function makePatchSurface(
+  oc: OcctModule,
+  boundaries: readonly (readonly Vec3[])[],
+): OcctShape {
+  const maker = new oc.BRepOffsetAPI_MakeFilling(
+    3, // Degree
+    15, // NbPtsOnCur
+    2, // NbIter
+    false, // Anisotropie
+    1e-5, // Tol2d
+    1e-4, // Tol3d
+    0.01, // TolAng
+    0.1, // TolCurv
+    8, // MaxDeg
+    9, // MaxSegments
+  )
+  try {
+    for (const boundary of boundaries) {
+      for (let index = 1; index < boundary.length; index += 1) {
+        const previous = boundary[index - 1]
+        const current = boundary[index]
+        if (previous === undefined || current === undefined) continue
+        const edge = makeEdgeShape(oc, previous, current)
+        try {
+          // 该绑定需要显式第三参 `isBound`；两参调用会 BindingError（spike）。
+          maker.Add_1(edge, oc.GeomAbs_Shape.GeomAbs_C0, true)
+        } finally {
+          safeDelete(edge)
+        }
+      }
+    }
+    maker.Build()
+    return shapeOfMaker(maker, 'patch')
+  } finally {
+    safeDelete(maker)
+  }
+}
+
+function makeGeoSurface(oc: OcctModule, spec: GeoSurfaceSpec): OcctShape {
+  switch (spec.kind) {
+    case 'planar':
+      return makeProfileFace(oc, spec.points)
+    case 'extrude':
+      return makeExtrudeSurface(oc, spec.profile, spec.vector)
+    case 'revolve':
+      return makeRevolveSurface(oc, spec)
+    case 'loft':
+      return makeLoftSurface(oc, spec.sections)
+    case 'sweep':
+      return makeSweepSurface(oc, spec.profile, spec.path)
+    case 'patch':
+      return makePatchSurface(oc, spec.boundaries)
+  }
+}
+
+function registerGeoSurface(shape: OcctShape, kind: GeoSurfaceKind): string {
+  if (shape.IsNull()) {
+    safeDelete(shape)
+    throw solidError('solid-operation-failed', '内核返回了空曲面')
+  }
+  if (geoSurfaces.size >= maxBodies) {
+    safeDelete(shape)
+    throw solidError(
+      'solid-memory-limit',
+      `surface 数已达上限 ${maxBodies}；请 disposeGeoSurface 不再需要的对象。`,
+    )
+  }
+  try {
+    guardHeap()
+  } catch (error) {
+    safeDelete(shape)
+    throw error
+  }
+  surfaceSequence += 1
+  const surfaceId = `surface-${surfaceSequence}`
+  geoSurfaces.set(surfaceId, { shape, kind })
+  return surfaceId
+}
+
+function geoSurfaceEntry(surfaceId: string): StoredGeoSurface {
+  const entry = geoSurfaces.get(surfaceId)
+  if (entry === undefined) {
+    throw solidError(
+      'solid-body-not-found',
+      `surface 不存在或已 dispose：${surfaceId}`,
+      'surfaceId',
+    )
+  }
+  return entry
+}
+
+/**
+ * 曲面信息。
+ *
+ * 面积用 `BRepGProp.SurfaceProperties_1` 的精确积分（不读网格），与 shape 的
+ * face 口径一致；faceCount 从拓扑探索器数，壳/实体可能是多张面。build 后
+ * 没有三角化，包围盒必须 `useTriangulation=false`（否则会拿到空盒）。
+ */
+function geoSurfaceInfoOf(
+  oc: OcctModule,
+  shape: OcctShape,
+  kind: GeoSurfaceKind,
+  surfaceId: string,
+): GeoSurfaceInfo {
+  // patch 的填充面是 B-spline，`BRepBndLib` 按控制点算出的盒会比裁剪后的
+  // 实际面大（实测 4×2 的方形 patch 报出 [-0.2,4.2]×[-0.1,2.1]）。先按
+  // 默认容差网格化，再用网格节点求盒；节点在裁剪面上，盒才不会误导 UI 取景。
+  if (kind === 'patch') {
+    const mesher = new oc.BRepMesh_IncrementalMesh_2(shape, 0.005, false, 0.5, false)
+    safeDelete(mesher)
+  }
+  const bounds = boundsOf(oc, shape, kind === 'patch')
+  const faceCount = faceCountOf(oc, shape)
+  if (faceCount <= 0) {
+    throw solidError(
+      'solid-operation-failed',
+      `曲面 ${surfaceId} 没有 B-Rep 面（构造可能退化）`,
+    )
+  }
+  const props = new oc.GProp_GProps_1()
+  try {
+    oc.BRepGProp.SurfaceProperties_1(shape, props, false, false)
+    const area = props.Mass()
+    if (!isFiniteNumber(area) || area <= 0) {
+      throw solidError(
+        'solid-operation-failed',
+        `曲面 ${surfaceId} 的面积不是有限正数：${String(area)}`,
+      )
+    }
+    return { surfaceId, kind, area, bounds, faceCount }
+  } finally {
+    safeDelete(props)
+  }
+}
+
+function opSurfaceCreate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const parsed = parseGeoSurfaceSpec(record.spec)
+  if (!parsed.ok) throw parsed.error
+  const shape = makeGeoSurface(oc, parsed.spec)
+  const surfaceId = registerGeoSurface(shape, parsed.spec.kind)
+  try {
+    return geoSurfaceInfoOf(oc, shape, parsed.spec.kind, surfaceId)
+  } catch (error) {
+    geoSurfaces.delete(surfaceId)
+    safeDelete(shape)
+    throw error
+  }
+}
+
+function opSurfaceTessellate(oc: OcctModule, payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const surfaceId = requireString(record, 'surfaceId')
+  const entry = geoSurfaceEntry(surfaceId)
+  const options = record.options === undefined ? undefined : (record.options as TessellationOptions)
+  const result = tessellateShape(oc, entry.shape, options)
+  return { mesh: result.mesh, faceCount: result.faceCount } satisfies GeoSurfaceTessellation
+}
+
+function opSurfaceDispose(payload: unknown): unknown {
+  const record = requireRecord(payload, 'payload')
+  const surfaceId = requireString(record, 'surfaceId')
+  const entry = geoSurfaces.get(surfaceId)
+  if (entry === undefined) return { disposed: false }
+  geoSurfaces.delete(surfaceId)
+  safeDelete(entry.shape)
+  return { disposed: true }
+}
+
 /* ─────────────────────────── 分发 ─────────────────────────── */
 
 async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
@@ -1497,6 +1815,12 @@ async function dispatch(request: SolidWorkerRequest): Promise<unknown> {
       return opGeoRaycast(oc, request.payload)
     case 'geo-dispose':
       return opGeoDispose(request.payload)
+    case 'surface-create':
+      return opSurfaceCreate(oc, request.payload)
+    case 'surface-tessellate':
+      return opSurfaceTessellate(oc, request.payload)
+    case 'surface-dispose':
+      return opSurfaceDispose(request.payload)
   }
 }
 
