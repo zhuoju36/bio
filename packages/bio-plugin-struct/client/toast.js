@@ -16,13 +16,24 @@
  *
  * ## 时序（默认值即契约）
  *
- * `show()` → 立刻可见（opacity 1）→ 保持 `holdMs`（1200ms）→ 开始淡出
- * （opacity 0，由视口上的 `transition: opacity 180ms` 完成）→ 再过 `fadeMs`
- * （200ms）→ `display:none`。`fadeMs` 必须 ≥ CSS 过渡时长，否则会在透明度
- * 还没走完时把元素摘掉（看起来像闪一下）。
+ * `show()` → 立刻可见（opacity 1）→ 保持 `TOAST_HOLD_MS`（3600ms）→ 开始淡出
+ * （opacity 0，由视口上的 `transition: opacity 250ms` 完成）→ 再过
+ * `TOAST_FADE_MS`（250ms）→ `display:none`。`fadeMs` 必须 ≥ CSS 过渡时长，
+ * 否则会在透明度还没走完时把元素摘掉（看起来像闪一下）。
+ *
+ * P160 用户反馈「消息停留太短，看不清」：hold 从 1200ms 提到 3600ms。
+ * 时长只在这里定义一次——调用方不得自己 setTimeout 收起 toast。
  *
  * 连续 `show()` **重置**计时并替换文本：不排队、不叠加——结果视图连点 5 次
  * 只应看到最后一条。空串 / 非字符串消息忽略，且**不打断**正在显示的旧消息。
+ *
+ * ## 严重程度（tone）
+ *
+ * `show(message, tone)` 的 `tone` 只接受 `info | warn | error`（缺省 / 非法值
+ * 一律按 info）。它写到 `dataset.tone`，配色由 `bio-ui/src/styles.ts` 的
+ * `.bio-vtoast[data-tone=...]` 用 `--bio-ok / --bio-warn / --bio-error-text`
+ * 三个 token 给出：绿 = 普通回执、黄 = 降级/需要注意、红 = 失败。这里不写
+ * 色值——UI 规范 §9 要求颜色只来自 token。
  *
  * ## 注入式
  *
@@ -36,6 +47,23 @@
  * 用户可控文本永远走 `textContent`，不存在注入路径。
  */
 
+/** 保持时长（ms）。用户反馈 1200ms 太短；契约下限 3200，这里取 3600。 */
+export const TOAST_HOLD_MS = 3600
+/** 淡出等待（ms）：必须 ≥ `.bio-vtoast` 的 CSS opacity 过渡 250ms。 */
+export const TOAST_FADE_MS = 250
+/** 允许的严重程度；未知值一律回落到 info。 */
+export const TOAST_TONES = Object.freeze(['info', 'warn', 'error'])
+
+/**
+ * 把任意输入规范成合法 tone（不改写调用方数据，只用于显示）。
+ *
+ * @param {unknown} tone
+ * @returns {'info'|'warn'|'error'}
+ */
+export function normalizeTone(tone) {
+  return tone === 'warn' || tone === 'error' ? tone : 'info'
+}
+
 /**
  * 创建一个 toast 实例。
  *
@@ -46,13 +74,16 @@
  *   timers?: { setTimeout?: Function, clearTimeout?: Function },
  * }} [options]
  * @returns {{
- *   show: (message: string) => boolean,
+ *   show: (message: string, tone?: 'info'|'warn'|'error') => boolean,
  *   hide: () => void,
  *   destroy: () => void,
  *   readonly visible: boolean,
  * }}
  */
-export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) {
+export function createToast(
+  host,
+  { holdMs = TOAST_HOLD_MS, fadeMs = TOAST_FADE_MS, timers } = {},
+) {
   if (
     host === null ||
     typeof host !== 'object' ||
@@ -84,6 +115,11 @@ export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) 
     if (host.dataset !== undefined && host.dataset !== null) host.dataset.state = state
   }
 
+  /** 严重程度也写到 dataset：验收脚本据此断言，颜色由 CSS token 规则给。 */
+  const setTone = (tone) => {
+    if (host.dataset !== undefined && host.dataset !== null) host.dataset.tone = tone
+  }
+
   const clearTimers = () => {
     if (holdTimer !== null) {
       clearTimer(holdTimer)
@@ -103,7 +139,7 @@ export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) 
     setState('idle')
   }
 
-  const show = (message) => {
+  const show = (message, tone = 'info') => {
     if (destroyed) return false
     // 空内容没有可读信息，也不能把正在显示的旧消息顶掉（忽略 ≠ 清空）。
     if (typeof message !== 'string' || message.trim() === '') return false
@@ -113,6 +149,7 @@ export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) 
     host.textContent = message
     shown = true
     setState('shown')
+    setTone(normalizeTone(tone))
 
     // display:none → block 与 opacity 0 → 1 若在同一次样式重算里提交，
     // 浏览器会跳过过渡（看起来是"突然出现"）。先读一次布局宽度，把
@@ -181,19 +218,20 @@ export function createToast(host, { holdMs = 1200, fadeMs = 200, timers } = {}) 
  * 这里。
  *
  * @param {{
- *   toast: (message: string) => boolean,
- *   notify?: (message: string) => void,
+ *   toast: (message: string, tone?: 'info'|'warn'|'error') => boolean,
+ *   notify?: (message: string, tone?: 'info'|'warn'|'error') => void,
  * }} options
- * @returns {(message: string) => boolean} 是否由 toast 承接
+ * @returns {(message: string, tone?: 'info'|'warn'|'error') => boolean} 是否由 toast 承接
  */
 export function createResultToast({ toast, notify } = {}) {
   if (typeof toast !== 'function') {
     throw new Error('createResultToast requires viewportCommands.toast')
   }
   const fallback = typeof notify === 'function' ? notify : () => {}
-  return (message) => {
-    if (toast(message) === true) return true
-    fallback(message)
+  return (message, tone = 'info') => {
+    const resolved = normalizeTone(tone)
+    if (toast(message, resolved) === true) return true
+    fallback(message, resolved)
     return false
   }
 }

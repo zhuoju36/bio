@@ -16,7 +16,7 @@
  *  ⑤ 显示模式 / 缩放 / 工作平面 → 顶部回执（不再占用带「取消 Esc」的提示条）；
  *  ⑥ 点画命令（建构件）→ 底部 `.bio-vhint` 提示条仍出现，且**不**出现 toast
  *     （证明"有下一步"和"只是回执"的边界没被统一成一条通道）；
- *  ⑦ toast 自动消失（1.2s 保持 + 0.2s 淡出），不阻断后续操作。
+ *  ⑦ toast 自动消失（P160：3.6s 保持 + 0.25s 淡出），不阻断后续操作。
  *
  * 截图 p139-01…04；日志 `p139-verify-log.txt`。
  */
@@ -237,7 +237,7 @@ async function waitToast(page, needle, timeoutMs = 5000) {
 }
 
 /** 等 toast 完全消失（display:none）。 */
-async function waitToastGone(page, timeoutMs = 4000) {
+async function waitToastGone(page, timeoutMs = 6000) {
   const started = Date.now()
   while (Date.now() - started < timeoutMs) {
     if ((await toastState(page)).visible !== true) return

@@ -170,6 +170,7 @@ test('结果表：宿主切换成功时宣布成功；没有入口时提示用�
   assert.match(unavailable.run(), /请在底栏点「结果表」/)
 })
 
+
 test('无可用结果时切结果视图：不再报告「结果视图：X」（不盖掉 store 的求解指路 toast）', () => {
   const store = createStore('none')
   store.hasAvailableResult = () => false
@@ -265,13 +266,13 @@ test('原始构形开关：勾选态读 store，点击切换并回执（默认�
     report: (message) => reports.push(message),
   }).find((command) => command.id === 'struct.result.undeformed')
   assert.equal(undeformed.checked(), false, '默认不叠加原始构形')
-  assert.equal(undeformed.run(), '已显示原始构形')
+  assert.equal(undeformed.run(), '已显示原始')
   assert.deepEqual(store.calls, ['undeformed:true'])
   assert.equal(undeformed.checked(), true)
-  assert.equal(undeformed.run(), '已隐藏原始构形，只看变形图')
+  assert.equal(undeformed.run(), '已隐藏原始，只看变形图')
   assert.deepEqual(store.calls, ['undeformed:true', 'undeformed:false'])
   assert.equal(undeformed.checked(), false)
-  assert.deepEqual(reports, ['已显示原始构形', '已隐藏原始构形，只看变形图'])
+  assert.deepEqual(reports, ['已显示原始', '已隐藏原始，只看变形图'])
 })
 
 

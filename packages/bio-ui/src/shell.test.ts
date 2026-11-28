@@ -2612,3 +2612,58 @@ test('状态项：切语言时重新求值文案与 tooltip（函数式，不需
     shell.destroy()
   }
 })
+
+// ── 平台提示：语义类 + 停留时长（P160） ────────────────────────
+
+test('notify：info/warn/error 三类语义 class，停留 4200ms、淡出 240ms', () => {
+  const { root, shell } = createHarness()
+  const originalSetTimeout = globalThis.setTimeout
+  const scheduled: Array<{ fn: () => void; ms: number }> = []
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    scheduled.push({ fn, ms })
+    return scheduled.length
+  }) as typeof globalThis.setTimeout
+  try {
+    shell.notify('普通消息')
+    shell.notify('降级提示', 'warn')
+    shell.notify('明确失败', 'error')
+
+    assert.deepEqual(
+      scheduled.map((entry) => entry.ms),
+      [4200, 4200, 4200],
+      '三条提示都必须是 4200ms 保持（用户反馈 2600ms 太短）',
+    )
+    const toasts = byClass(root, 'bio-toast')
+    assert.deepEqual(
+      toasts.map((toast) => toast.className),
+      ['bio-toast bio-toast-info', 'bio-toast bio-toast-warn', 'bio-toast bio-toast-error'],
+    )
+
+    // 到期 → 加 is-leaving，并再排一个 240ms 的移除计时器。
+    scheduled[0]!.fn()
+    assert.equal(toasts[0]!.classList.contains('is-leaving'), true)
+    assert.deepEqual(scheduled.map((entry) => entry.ms).slice(-1), [240])
+    scheduled[3]!.fn()
+    assert.equal(toasts[0]!.parentNode, null, '240ms 后从 DOM 移除')
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+  }
+})
+
+test('notify：未知 kind 落回 info（不产生没有样式的 class）', () => {
+  const { root, shell } = createHarness()
+  const originalSetTimeout = globalThis.setTimeout
+  const scheduled: Array<() => void> = []
+  globalThis.setTimeout = ((fn: () => void) => {
+    scheduled.push(fn)
+    return scheduled.length
+  }) as typeof globalThis.setTimeout
+  try {
+    shell.notify('怪 kind', 'fatal' as 'info')
+  } finally {
+    globalThis.setTimeout = originalSetTimeout
+  }
+  const toasts = byClass(root, 'bio-toast')
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0]!.className, 'bio-toast bio-toast-info', '未知 kind 一律当 info')
+})

@@ -258,8 +258,14 @@ const deformationChecked = (page) =>
     return check !== null && check.classList.contains('is-on')
   })
 
-const hudText = (page) =>
-  page.evaluate(() => document.querySelector('.bio-viewport-hud')?.textContent ?? '')
+const colorbarState = (page) =>
+  page.evaluate(() => {
+    const bar = document.querySelector('.bio-viewport-colorbar')
+    return {
+      display: bar === null ? 'none' : getComputedStyle(bar).display,
+      text: bar?.textContent ?? '',
+    }
+  })
 
 const platformToasts = (page) =>
   page.locator('.bio-toast').evaluateAll((nodes) => nodes.map((node) => node.textContent ?? ''))
@@ -317,8 +323,8 @@ try {
   await waitUntil(async () => (await solveDialogVisible(page)) === false, '求解对话框自动关闭', 120_000)
   await waitUntil(async () => (await activeTab(page)) === 'result', '功能区自动切到「结果」页', 30_000)
   await waitUntil(async () => (await deformationChecked(page)) === true, '结果视图命令勾选「变形」', 30_000)
-  const hud = await hudText(page)
-  expect(/变形/.test(hud), '画布 HUD 显示变形图例', hud.slice(0, 120))
+  const bar = await colorbarState(page)
+  expect(bar.display === 'block' && /位移/.test(bar.text), '画布色标显示变形位移色阶（P160 后无 HUD）', JSON.stringify(bar).slice(0, 160))
   expect(Boolean((await structState(BASE))?.run), '服务端已登记本次结果')
   expect(
     (await platformToasts(page)).filter((text) => /求解完成/.test(text)).length === 0,
@@ -339,7 +345,7 @@ try {
   expect((await solveDialogVisible(warnPage)) === true, '有 warning：求解对话框保留')
   expect((await activeTab(warnPage)) !== 'result', '有 warning：不自动切「结果」页')
   expect((await deformationChecked(warnPage)) === false, '有 warning：不自动切变形视图')
-  expect(/变形/.test(await hudText(warnPage)) === false, '有 warning：画布不显示变形图例')
+  expect((await colorbarState(warnPage)).display !== 'block', '有 warning：画布不显示变形色标')
   expect(
     /警告/.test((await warnPage.locator('.bio-solve-summary').textContent()) ?? ''),
     '有 warning：对话框摘要写明警告',

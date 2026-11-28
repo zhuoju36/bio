@@ -9,11 +9,13 @@
  *   ① 加载一个演示工作区（1 材料 / 2 框架截面 / 1 面截面 / 3 个**无颜色**
  *      显式分组），确认文档计数；
  *   ② 设置 → 显示 → 着色方式依次选 默认 / 按材料 / 按截面 / 按对象类型 /
- *      按分组：断言 store 同源的 HUD `data-color-mode`、图例标题、条目与色块数，
- *      并用同一份 `model-color.js` 复算 `modelColorMap` 的颜色数量（>0，默认=0）；
+ *      按分组：断言 store 的 `colorMode` 与设置下拉同源，并用同一份
+ *      `model-color.js` 复算 `modelColorMap` 的颜色数量（>0，默认=0）。
+ *      P160 删除了左上角 HUD 图例，所以这里额外断言 `.bio-viewport-hud` 不存在；
+ *      颜色语义由图例改为模型本身的顶点色表达，仍由截图留证。
  *   ③ 按分组：三个组都出现颜色（不再是"无色组=没效果"），颜色互不相同；
- *   ④ 切到结果视图（变形）：模型色图例消失但着色方式保留；切回原始模型后
- *      图例恢复、方式仍是"按分组"；
+ *   ④ 切到结果视图（变形）：模型色让位给结果色阶，但着色方式保留；切回原始
+ *      后方式仍是"按分组"（不再有 HUD 图例可断言）；
  *   ⑤ 截图 p153-01…05；控制台 0 非预期 error、无意外 4xx/5xx。
  *
  * 服务用 `/tmp/p153-*` 隔离，退出即清理；端口 5214（可用 BIO_P153_PORT 覆盖）。
@@ -202,9 +204,11 @@ try {
   await page.selectOption('select.bio-workspace-select', { label: WORKSPACE_NAME })
   const workspaceId = await page.locator('select.bio-workspace-select').inputValue()
   await projectState.catch(() => {})
-  await page.waitForSelector('.bio-viewport-hud', { timeout: 60_000 })
   await page.waitForFunction(
-    () => (document.querySelector('.bio-viewport-hud')?.textContent ?? '').includes('原始构架'),
+    async () => {
+      const { store } = await import('/plugins/bio-plugin-struct/store.js')
+      return store.geometry !== null
+    },
     null,
     { timeout: 120_000 },
   )
@@ -254,17 +258,12 @@ try {
     await page.locator('.bio-settings-close').click()
     await wait(250)
   }
-  const readHud = () =>
-    page.evaluate(() => {
-      const hud = document.querySelector('.bio-viewport-hud')
-      if (hud === null) return null
-      const dots = [...hud.querySelectorAll('[data-legend-role="model-color"]')]
+  const readState = () =>
+    page.evaluate(async () => {
+      const { store } = await import('/plugins/bio-plugin-struct/store.js')
       return {
-        text: hud.textContent ?? '',
-        colorMode: hud.dataset.colorMode ?? '',
-        legendCount: Number(hud.dataset.colorLegendCount ?? '0'),
-        dotCount: dots.length,
-        dotColors: dots.map((dot) => getComputedStyle(dot).backgroundColor),
+        colorMode: store.colorMode ?? '',
+        hudPresent: document.querySelector('.bio-viewport-hud') !== null,
       }
     })
 
@@ -276,42 +275,29 @@ try {
     const selected = await page.locator('#bio-struct-color-mode').inputValue()
     expect(selected === mode, `设置下拉：选择 ${mode} 后回读一致`, selected)
     await closeSettings()
-    await page.waitForFunction(
-      (expected) => document.querySelector('.bio-viewport-hud')?.dataset.colorMode === expected,
-      mode,
-      { timeout: 30_000 },
-    )
     await wait(700)
-    const hud = await readHud()
-    expect(hud !== null, `${mode}：读到 HUD`)
-    expect(hud?.colorMode === mode, `${mode}：HUD 着色方式与设置同源`, String(hud?.colorMode))
+    const current = await readState()
+    expect(current.colorMode === mode, `${mode}：store 着色方式与设置同源`, String(current.colorMode))
+    expect(current.hudPresent === false, `${mode}：左上角不再有 HUD 图例（P160）`)
 
     const map = modelColorMap(document, mode, geometry)
     modeCounts[mode] = { colors: map.colors.size, legend: map.legend.length }
     if (mode === 'default') {
       expect(map.colors.size === 0 && map.legend.length === 0, 'default：不着色、无图例')
-      expect(!hud?.text.includes('着色'), 'default：HUD 不出现模型色图例', hud?.text.slice(0, 160))
-      expect(hud?.dotCount === 0, 'default：模型色图例 0 个色块', String(hud?.dotCount))
     } else {
       expect(map.colors.size > 0, `${mode}：modelColorMap 颜色数量 > 0`, String(map.colors.size))
-      expect(hud?.text.includes(title), `${mode}：HUD 图例标题「${title}」`, hud?.text.slice(0, 200))
-      expect(
-        hud?.legendCount === map.legend.length,
-        `${mode}：图例条目数与 modelColorMap 一致`,
-        `${hud?.legendCount} / ${map.legend.length}`,
-      )
-      expect(
-        hud?.dotCount === Math.min(map.legend.length, 8),
-        `${mode}：色块数 = 图例条目（最多 8 条）`,
-        `${hud?.dotCount} / ${Math.min(map.legend.length, 8)}`,
-      )
+      expect(map.legend.length > 0, `${mode}：modelColorMap 图例条目 > 0`, String(map.legend.length))
       if (sample !== null) {
-        expect(hud?.text.includes(sample), `${mode}：HUD 出现条目「${sample}」`, hud?.text.slice(0, 240))
+        expect(
+          map.legend.some((entry) => entry.name.includes(sample) || sample.includes(entry.name)),
+          `${mode}：modelColorMap 含条目「${sample}」`,
+          map.legend.map((entry) => entry.name).join(' / '),
+        )
       }
     }
     await page.screenshot({ path: resolve(HERE, `p153-0${MODES.indexOf(MODES.find((m) => m[0] === mode)) + 1}-${mode}.png`) })
     note(
-      `  ${mode}：colors=${map.colors.size}，legend=${map.legend.length}，HUD 色块=${hud?.dotCount}，` +
+      `  ${mode}：colors=${map.colors.size}，legend=${map.legend.length}，` +
         `条目=${map.legend.map((entry) => `${entry.name}(${entry.memberCount + (entry.linkCount ?? 0)})`).join(' / ') || '无'}`,
     )
   }
@@ -345,21 +331,15 @@ try {
   await activateTab('结果')
   await clickCommand('struct.result.deformation')
   await wait(600)
-  const inResult = await readHud()
-  expect(inResult?.colorMode === 'group', '结果视图：着色方式仍然是 group（未被清掉）', String(inResult?.colorMode))
-  expect(inResult?.dotCount === 0, '结果视图：模型色图例消失（结果色阶优先）', String(inResult?.dotCount))
-  expect(
-    !(inResult?.text.includes('按组着色') && inResult?.text.includes('首段组')),
-    '结果视图：HUD 不叠加模型色图例',
-    inResult?.text.slice(0, 200),
-  )
+  const inResult = await readState()
+  expect(inResult.colorMode === 'group', '结果视图：着色方式仍然是 group（未被清掉）', String(inResult.colorMode))
+  expect(inResult.hudPresent === false, '结果视图：左上角没有 HUD 图例可叠加')
 
   await clickCommand('struct.result.none')
   await wait(800)
-  const back = await readHud()
-  expect(back?.colorMode === 'group', '切回原始模型：着色方式保留 group', String(back?.colorMode))
-  expect(back?.legendCount === 3 && back?.dotCount === 3, '切回原始模型：按分组图例恢复', `${back?.legendCount}/${back?.dotCount}`)
-  expect(back?.text.includes('首段组'), '切回原始模型：图例条目仍在', back?.text.slice(0, 200))
+  const back = await readState()
+  expect(back.colorMode === 'group', '切回原始：着色方式保留 group', String(back.colorMode))
+  expect(back.hudPresent === false, '切回原始：仍无 HUD 图例（P160 删除）')
   await page.screenshot({ path: resolve(HERE, 'p153-06-result-view-color-modes.png') })
 
   const unexpectedConsole = consoleErrors.filter(

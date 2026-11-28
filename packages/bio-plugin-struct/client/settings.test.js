@@ -151,7 +151,7 @@ test('显示开关：勾选/取消都回执一句（名词取词条，不是硬�
 
     const undeformed = view.checkboxes[TOGGLE_INDEX.undeformed]
     undeformed.toggle(true)
-    assert.equal(shown[7], '已显示原始构形')
+    assert.equal(shown[7], '已显示原始')
     assert.equal(shown.length, 8, '每次开关只回执一条（不重复、不叠加）')
   } finally {
     view.dispose()

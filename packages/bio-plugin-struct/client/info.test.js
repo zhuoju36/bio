@@ -57,6 +57,41 @@ test('installInfoNotice + notifyInfo：注入出口后消息原样送达', () =>
   assert.deepEqual(shown, ['已显示支座'])
 })
 
+test('notifyInfo：tone 默认 info，warn / error 原样送达出口；未知值回落 info', () => {
+  reset()
+  const shown = []
+  installInfoNotice((message, tone) => shown.push(`${tone}:${message}`))
+  assert.equal(notifyInfo('普通回执'), true)
+  assert.equal(notifyInfo('降级提示', 'warn'), true)
+  assert.equal(notifyInfo('失败', 'error'), true)
+  assert.equal(notifyInfo('坏 tone', 'fatal'), true)
+  assert.deepEqual(shown, [
+    'info:普通回执',
+    'warn:降级提示',
+    'error:失败',
+    'info:坏 tone',
+  ])
+})
+
+test('handleStructInfo：detail.tone 透传；畸形 tone 回落 info 且不抛', () => {
+  reset()
+  const shown = []
+  installInfoNotice((message, tone) => shown.push(`${tone}:${message}`))
+  for (const [tone, expected] of [
+    [undefined, 'info'],
+    ['warn', 'warn'],
+    ['error', 'error'],
+    ['fatal', 'info'],
+    [42, 'info'],
+    [{}, 'info'],
+  ]) {
+    const detail = { message: '模型已锁定', handled: false, tone }
+    assert.equal(handleStructInfo({ detail }), true)
+    assert.equal(detail.handled, true)
+    assert.equal(shown.at(-1), `${expected}:模型已锁定`, `tone=${JSON.stringify(tone)}`)
+  }
+})
+
 test('notifyInfo：空串 / 非字符串忽略，出口不被调用', () => {
   reset()
   const shown = []

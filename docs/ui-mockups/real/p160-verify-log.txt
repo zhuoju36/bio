@@ -1,0 +1,74 @@
+夹具 /home/zhuoju36/software-automation/bio-wt/p734/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p160-workspace/三层框架示例/project.json
+服务 PID=3388418 端口 5222
+工作区已打开，几何已就绪
+PASS 结果页按钮文案是「原始」：原始 | 变形 | 振型 | 步▾ | 自适应（自动计算）▾ | 位移矢量长度▾ | 显示原始 | 弯矩 M_y | 弯矩 M_z | 剪力 V_y | 剪力 V_z | 轴力 N | 扭矩 T | 应力 | 轴向应力 | y 向剪应力 | z 向剪应力 | 冯米斯应力 | 结果表 | 报告… | 工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）▾
+PASS 结果页没有「原始模型/原始构架」按钮：原始 | 变形 | 振型 | 步▾ | 自适应（自动计算）▾ | 位移矢量长度▾ | 显示原始 | 弯矩 M_y | 弯矩 M_z | 剪力 V_y | 剪力 V_z | 轴力 N | 扭矩 T | 应力 | 轴向应力 | y 向剪应力 | z 向剪应力 | 冯米斯应力 | 结果表 | 报告… | 工况 / 组合（只列**已完成且有结果**的工况：未完成 / 未运行的工况不在这里，请到右栏「工况树」查看状态与原因）▾
+PASS 结果页有 struct.result.none 按钮
+PASS 结果视图 none 的 toast 是「结果视图：原始」：结果视图：原始
+PASS none toast 不出现「原始模型」：结果视图：原始
+PASS 变形开关按钮文案含「显示原始」：显示原始
+PASS 变形开关按钮不再写「原始构形」：显示原始
+PASS 设置下拉含「原始（不显示结果）」：点线（默认，适合大模型） | 实体（按真实截面尺寸） | 线框 | 填充 | 隐藏 | Rhino 习惯（左键拖=框选，右键拖=旋转） | 旧方案（左键拖=旋转，右键=菜单） | 默认（按框架/面） | 按材料 | 按截面 | 按对象类型 | 按分组 | 原始（不显示结果） | 变形 | 弯矩 M_y | 弯矩 M_z | 剪力 V_y | 剪力 V_z | 轴力 N | 扭矩 T | 应力 / 利用率 | 框架应力（按截面应力分量着色） | 振型
+PASS 设置下拉没有「原始模型/原始构架」：点线（默认，适合大模型） | 实体（按真实截面尺寸） | 线框 | 填充 | 隐藏 | Rhino 习惯（左键拖=框选，右键拖=旋转） | 旧方案（左键拖=旋转，右键=菜单） | 默认（按框架/面） | 按材料 | 按截面 | 按对象类型 | 按分组 | 原始（不显示结果） | 变形 | 弯矩 M_y | 弯矩 M_z | 剪力 V_y | 剪力 V_z | 轴力 N | 扭矩 T | 应力 / 利用率 | 框架应力（按截面应力分量着色） | 振型
+PASS 设置开关标题是「显示原始（与变形图叠加）」
+PASS 设置页不再出现「原始构形」
+PASS 页面 DOM 不出现「原始模型」
+PASS 页面 DOM 不出现「原始构架」
+PASS 左上角 `.bio-viewport-hud` 已删除：0
+PASS 视口诊断快照可读
+PASS 诊断包含 gizmo 落点
+PASS 诊断含画布尺寸：1034×659
+PASS gizmo 上边距在 10–14px：14
+PASS gizmo 左边距在 10–14px：14
+PASS gizmo 在画面左上 25% 内：top=14/659，left=14/1034
+PASS WebGL 视口原点换算回左上角：y=553，size=92，top=14，height=659
+PASS 坐标轴不在右下角：bottom=106
+gizmo CSS left=14 top=14 size=92；WebGL x=14 y=553
+SHOT p160-01-original.png
+SHOT p160-02-axes-top-left.png
+PASS 视口 info 回执被承接
+PASS 视口 info toast 文案：P160 info 视口回执
+PASS 视口 info dataset.tone=info：info
+PASS 视口 info 颜色为绿：rgb(93, 211, 158)
+  视口 info：P160 info 视口回执；color=rgb(93, 211, 158)；tone=info
+PASS 视口 info 在 2.5s 仍可见：{"text":"P160 info 视口回执","tone":"info","color":"rgb(93, 211, 158)","display":"block","opacity":"1"}
+PASS 视口 info 在 4.5s 后已隐藏：{"text":"P160 info 视口回执","tone":"info","color":"rgb(93, 211, 158)","display":"none","opacity":"0"}
+PASS 视口 warn 回执被承接
+PASS 视口 warn toast 文案：P160 warn 视口回执
+PASS 视口 warn dataset.tone=warn：warn
+PASS 视口 warn 颜色为黄：rgb(255, 180, 84)
+  视口 warn：P160 warn 视口回执；color=rgb(255, 180, 84)；tone=warn
+PASS 视口 warn 在 2.5s 仍可见：{"text":"P160 warn 视口回执","tone":"warn","color":"rgb(255, 180, 84)","display":"block","opacity":"1"}
+PASS 视口 warn 在 4.5s 后已隐藏：{"text":"P160 warn 视口回执","tone":"warn","color":"rgb(255, 180, 84)","display":"none","opacity":"0"}
+PASS 视口 error 回执被承接
+PASS 视口 error toast 文案：P160 error 视口回执
+PASS 视口 error dataset.tone=error：error
+PASS 视口 error 颜色为红：rgb(255, 215, 215)
+  视口 error：P160 error 视口回执；color=rgb(255, 215, 215)；tone=error
+PASS 视口 error 在 2.5s 仍可见：{"text":"P160 error 视口回执","tone":"error","color":"rgb(255, 215, 215)","display":"block","opacity":"1"}
+PASS 视口 error 在 4.5s 后已隐藏：{"text":"P160 error 视口回执","tone":"error","color":"rgb(255, 215, 215)","display":"none","opacity":"0"}
+PASS 平台 info toast 文案：P160 info 平台回执
+PASS 平台 info class 正确：bio-toast bio-toast-info
+PASS 平台 info 颜色为绿：rgb(93, 211, 158)
+  平台 info：P160 info 平台回执；color=rgb(93, 211, 158)；class=bio-toast bio-toast-info
+PASS 平台 info 在 2.5s 仍可见：1
+PASS 平台 info 在 4.5s 后已隐藏：0
+PASS 平台 warn toast 文案：P160 warn 平台回执
+PASS 平台 warn class 正确：bio-toast bio-toast-warn
+PASS 平台 warn 颜色为黄：rgb(255, 180, 84)
+  平台 warn：P160 warn 平台回执；color=rgb(255, 180, 84)；class=bio-toast bio-toast-warn
+PASS 平台 warn 在 2.5s 仍可见：1
+PASS 平台 warn 在 4.5s 后已隐藏：0
+PASS 平台 error toast 文案：P160 error 平台回执
+PASS 平台 error class 正确：bio-toast bio-toast-error
+PASS 平台 error 颜色为红：rgb(255, 215, 215)
+  平台 error：P160 error 平台回执；color=rgb(255, 215, 215)；class=bio-toast bio-toast-error
+PASS 平台 error 在 2.5s 仍可见：1
+PASS 平台 error 在 4.5s 后已隐藏：0
+SHOT p160-03-toast-info-warn-error.png
+PASS 浏览器控制台 0 非预期 error
+
+合计：56/56 PASS
+
+FAILED:
+（无）
