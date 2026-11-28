@@ -109,6 +109,15 @@ function mockFetch(options = {}) {
         ],
       })
     }
+    if (path === GEO_CURVE_ENDPOINTS.project) {
+      if (options.projectError !== undefined) return options.projectError
+      const projection =
+        options.projection === undefined
+          ? { point: [2, 0, 0], distance: 1, parameter: 0.25 }
+          : options.projection
+      // null 表示服务端返回了缺字段的坏结果（只有 ok:true，没有投影字段）。
+      return response(200, projection === null ? { ok: true } : { ok: true, ...projection })
+    }
     if (path === GEO_CURVE_ENDPOINTS.dispose) {
       return response(200, { ok: true, disposed: true })
     }
@@ -337,4 +346,73 @@ test('curveDefinitionSignature：点移动/trim 参数变化会变，line 返回
   const changedTrim = makeDocument([0, 0, 0], 0.75).objects.find((object) => object.id === 'cv-2')
   assert.notEqual(curveDefinitionSignature(makeDocument([0, 0, 0], 0.75), changedTrim), trimmedSignature)
   assert.equal(curveDefinitionSignature(document, { kind: 'line', id: 'cv-9' }), null)
+})
+
+test('投影：base 复用、请求体 {curveId,point}、坏结果/内核错误不伪造投影', async () => {
+  const mock = mockFetch()
+  const session = createGeoCurveSession({ fetchImpl: mock.fetchImpl })
+  await session.sync(makeDocument())
+
+  const projected = await session.projectPointToCurve('cv-1', [3, 0, 0])
+  assert.equal(projected.ok, true)
+  assert.deepEqual(projected.projection, { point: [2, 0, 0], distance: 1, parameter: 0.25 })
+  assert.equal(projected.curveId, 'curve-1')
+  // 顺序：curve-spec → 建 base → POST /project；请求体是内核 curveId + 目标点。
+  assert.deepEqual(mock.paths(), [
+    `${GEO_CURVE_ENDPOINTS.spec}?objectId=cv-1`,
+    GEO_CURVE_ENDPOINTS.create,
+    GEO_CURVE_ENDPOINTS.project,
+  ])
+  assert.deepEqual(mock.calls[2].body, { curveId: 'curve-1', point: [3, 0, 0] })
+
+  // 同一曲线再投影：命中定义缓存，只发 project，不重建 base。
+  const again = await session.projectPointToCurve('cv-1', [0, 3, 0])
+  assert.equal(again.ok, true)
+  assert.equal(
+    mock.calls.filter((call) => call.path === GEO_CURVE_ENDPOINTS.create).length,
+    1,
+  )
+
+  // line/polyline 不可内核化：可操作原因，且不发任何请求。
+  const withLine = makeDocument()
+  withLine.objects.push({ kind: 'line', id: 'cv-9', start: 'pt-1', end: 'pt-1' })
+  await session.sync(withLine)
+  const requestsBefore = mock.calls.length
+  const line = await session.projectPointToCurve('cv-9', [0, 0, 0])
+  assert.equal(line.ok, false)
+  assert.equal(line.code, 'curve-not-kernelizable')
+  assert.match(line.message, /精确直线\/折线曲线/)
+  assert.equal(mock.calls.length, requestsBefore)
+
+  // 参数错误：坏坐标/缺 id/未知对象都直接失败，不伪造结果。
+  const badPoint = await session.projectPointToCurve('cv-1', [0, Number.NaN, 0])
+  assert.equal(badPoint.code, 'curve-invalid-parameter')
+  const missing = await session.projectPointToCurve('cv-99', [0, 0, 0])
+  assert.equal(missing.code, 'curve-not-found')
+})
+
+test('投影：内核 422 原文透出；坏响应判 curve-invalid-response', async () => {
+  const failed = createGeoCurveSession({
+    fetchImpl: mockFetch({
+      projectError: response(422, {
+        ok: false,
+        error: { code: 'solid-operation-failed', message: 'GeomAPI_ProjectPointOnCurve 失败' },
+      }),
+    }).fetchImpl,
+  })
+  await failed.sync(makeDocument())
+  const failure = await failed.projectPointToCurve('cv-1', [0, 0, 0])
+  assert.equal(failure.ok, false)
+  assert.equal(failure.code, 'solid-operation-failed')
+  assert.equal(failure.message, 'GeomAPI_ProjectPointOnCurve 失败')
+  assert.equal(failure.projection, undefined)
+
+  const broken = createGeoCurveSession({
+    fetchImpl: mockFetch({ projection: { point: [1, 2, 3], distance: 0 } }).fetchImpl,
+  })
+  await broken.sync(makeDocument())
+  const invalid = await broken.projectPointToCurve('cv-1', [0, 0, 0])
+  assert.equal(invalid.ok, false)
+  assert.equal(invalid.code, 'curve-invalid-response')
+  assert.match(invalid.message, /投影结果不完整/)
 })
