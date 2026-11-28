@@ -86,6 +86,8 @@ function makeApi() {
       opened.push({ options, handle, root, body, footer, isClosed: () => closed })
       return handle
     },
+    // P155：确认走宿主消息对话框（api.ui.confirm），不再用浏览器原生 confirm。
+    ui: { confirm: async () => true },
     notify: (message, kind) => notifications.push({ message, kind }),
     setStatus: (text) => statuses.push(text),
   }
@@ -119,7 +121,6 @@ function flush() {
 
 afterEach(() => {
   delete globalThis.window
-  delete globalThis.confirm
 })
 
 /* ─────────────────────────── 纯函数 ─────────────────────────── */
@@ -379,7 +380,6 @@ test('面板：右键展开动作行，「删除结果」调 deleteCaseResult �
 
 test('面板：右键「删除工况」走 saveCase remove（服务端负责引用保护）', async () => {
   const { container, source } = await mountTree()
-  globalThis.confirm = () => true
   nodeRow(container, t('workbench.dead')).dispatch('contextmenu', { preventDefault() {} })
   findByClass(container, 'bio-case-delete')[0].dispatch('click')
   await flush()

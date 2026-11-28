@@ -262,9 +262,14 @@ function createHarness({ locked = false, reportOf: inventoryReport = undefined }
   const doc = createStubDocument()
   const openOptions = []
   let onClose = null
+  const dialogRoot = doc.createElement('div')
+  const dialogBody = doc.createElement('div')
+  const dialogFooter = doc.createElement('div')
+  dialogRoot.append(dialogBody, dialogFooter)
   const handle = {
-    body: doc.createElement('div'),
-    root: doc.createElement('div'),
+    body: dialogBody,
+    footer: dialogFooter,
+    root: dialogRoot,
     close() {
       if (typeof onClose === 'function') onClose()
     },
@@ -369,11 +374,11 @@ test('对话框：选文件 → 读出图层表 → 设置目标 → 预览 → 
   section.dispatch('change')
 
   // 预览：确认按钮此前是禁用的。
-  const confirm = byDxfAction(handle.body, 'dxf-confirm')[0]
+  const confirm = byDxfAction(handle.root, 'dxf-confirm')[0]
   assert.equal(confirm.disabled, true, '还没预览时不能确认导入')
-  const preview = byDxfAction(handle.body, 'dxf-preview')[0]
+  const preview = byDxfAction(handle.root, 'dxf-preview')[0]
   preview.dispatch('click')
-  await waitFor(() => byDxfAction(handle.body, 'dxf-confirm')[0].disabled === false, '预览后可确认')
+  await waitFor(() => byDxfAction(handle.root, 'dxf-confirm')[0].disabled === false, '预览后可确认')
   const previewCall = calls[calls.length - 1]
   assert.equal(previewCall.action, 'preview')
   assert.deepEqual(previewCall.rules.layers['BEAM'], { target: 'frame', zOffset: 4, sectionId: 4 })
@@ -418,11 +423,11 @@ test('对话框：目标下拉包含「面」，且单位按 $INSUNITS 预填（
   // 用户手动改单位后，再预览不会被图纸变量覆盖回去。
   units.value = 'cm'
   units.dispatch('change')
-  const preview = byDxfAction(handle.body, 'dxf-preview')[0]
+  const preview = byDxfAction(handle.root, 'dxf-preview')[0]
   preview.dispatch('click')
-  await waitFor(() => byDxfAction(handle.body, 'dxf-confirm')[0].disabled === false, '预览后可确认')
+  await waitFor(() => byDxfAction(handle.root, 'dxf-confirm')[0].disabled === false, '预览后可确认')
   assert.equal(units.value, 'cm', '用户改过的单位不被覆盖')
-  byDxfAction(handle.body, 'dxf-cancel')[0].dispatch('click')
+  byDxfAction(handle.root, 'dxf-cancel')[0].dispatch('click')
   await done
 })
 
@@ -433,16 +438,16 @@ test('对话框：改参数后必须重新预览（防"看到的数字不是要�
   fileInput.files = [FILE]
   fileInput.dispatch('change')
   await waitFor(() => byRole(handle.body, 'dxf-target').length === 2, '图层表出现')
-  const preview = byDxfAction(handle.body, 'dxf-preview')[0]
+  const preview = byDxfAction(handle.root, 'dxf-preview')[0]
   preview.dispatch('click')
-  await waitFor(() => byDxfAction(handle.body, 'dxf-confirm')[0].disabled === false, '预览后可确认')
+  await waitFor(() => byDxfAction(handle.root, 'dxf-confirm')[0].disabled === false, '预览后可确认')
   const snap = byRole(handle.body, 'dxf-snap')[0]
   snap.value = '2'
   snap.dispatch('input')
-  assert.equal(byDxfAction(handle.body, 'dxf-confirm')[0].disabled, true, '改了参数必须重新预览')
+  assert.equal(byDxfAction(handle.root, 'dxf-confirm')[0].disabled, true, '改了参数必须重新预览')
   assert.match(byRole(handle.body, 'dxf-status')[0].textContent, /重新「预览」/)
   // 取消收尾。
-  byDxfAction(handle.body, 'dxf-cancel')[0].dispatch('click')
+  byDxfAction(handle.root, 'dxf-cancel')[0].dispatch('click')
   const result = await done
   assert.equal(result.imported, false)
 })
@@ -453,26 +458,31 @@ test('对话框：锁定态给出原因并禁用确认导入', async () => {
   const error = byRole(handle.body, 'dxf-error')[0]
   assert.equal(error.hidden, false)
   assert.match(error.textContent, /已锁定/)
-  assert.equal(byDxfAction(handle.body, 'dxf-confirm')[0].disabled, true)
+  assert.equal(byDxfAction(handle.root, 'dxf-confirm')[0].disabled, true)
 
   const fileInput = byRole(handle.body, 'dxf-file')[0]
   fileInput.files = [FILE]
   fileInput.dispatch('change')
   await waitFor(() => byRole(handle.body, 'dxf-target').length === 2, '图层表出现')
-  const preview = byDxfAction(handle.body, 'dxf-preview')[0]
+  const preview = byDxfAction(handle.root, 'dxf-preview')[0]
   preview.dispatch('click')
   await flush()
-  assert.equal(byDxfAction(handle.body, 'dxf-confirm')[0].disabled, true, '锁定态即使预览过也不能导入')
-  byDxfAction(handle.body, 'dxf-cancel')[0].dispatch('click')
+  assert.equal(byDxfAction(handle.root, 'dxf-confirm')[0].disabled, true, '锁定态即使预览过也不能导入')
+  byDxfAction(handle.root, 'dxf-cancel')[0].dispatch('click')
   await done
 })
 
 test('对话框：服务端拒绝时显示可读错误（含 issues），不静默', async () => {
   const doc = createStubDocument()
   let onClose = null
+  const dialogRoot = doc.createElement('div')
+  const dialogBody = doc.createElement('div')
+  const dialogFooter = doc.createElement('div')
+  dialogRoot.append(dialogBody, dialogFooter)
   const handle = {
-    body: doc.createElement('div'),
-    root: doc.createElement('div'),
+    body: dialogBody,
+    footer: dialogFooter,
+    root: dialogRoot,
     close() {
       if (typeof onClose === 'function') onClose()
     },
@@ -501,7 +511,7 @@ test('对话框：服务端拒绝时显示可读错误（含 issues），不静�
   const error = byRole(handle.body, 'dxf-error')[0]
   assert.match(error.textContent, /模型已锁定/)
   assert.match(error.textContent, /解锁后重试/)
-  byDxfAction(handle.body, 'dxf-cancel')[0].dispatch('click')
+  byDxfAction(handle.root, 'dxf-cancel')[0].dispatch('click')
   const result = await done
   assert.equal(result.imported, false)
 })

@@ -378,6 +378,11 @@ export const workbenchMessages = {
     // ── 对话框底部（平台 dialog.* 之外的补充） ─────────────────────────
     'workbench.dialog.saving': '保存中…',
     'workbench.dialog.submitting': '提交中…',
+    'workbench.dialog.confirm-title': '请确认',
+    'workbench.load.generate-prompt-title': '生成荷载组合',
+    'workbench.load.generate-prompt-label': '组合生成器',
+    'workbench.dialog.no-confirm': '宿主没有提供确认对话框（api.ui.confirm），本次操作已取消。',
+    'workbench.dialog.no-confirm-close': '宿主没有提供确认对话框（api.ui.confirm），已直接关闭；未应用的修改会丢失。',
     'workbench.dialog.generate': '生成',
     'workbench.section.preview-title': '截面形状预览',
     'workbench.section.preview-placeholder': '参数不全，暂不预览',
@@ -2741,6 +2746,11 @@ export const workbenchMessages = {
 
     'workbench.dialog.saving': 'Saving…', // needs-review
     'workbench.dialog.submitting': 'Submitting…', // needs-review
+    'workbench.dialog.confirm-title': 'Please confirm', // needs-review
+    'workbench.load.generate-prompt-title': 'Generate load combinations', // needs-review
+    'workbench.load.generate-prompt-label': 'Combination generator', // needs-review
+    'workbench.dialog.no-confirm': 'The host provides no confirmation dialog (api.ui.confirm); the action was cancelled.', // needs-review
+    'workbench.dialog.no-confirm-close': 'The host provides no confirmation dialog (api.ui.confirm); the window was closed and unsaved edits were discarded.', // needs-review
     'workbench.dialog.generate': 'Generate', // needs-review
     'workbench.section.preview-title': 'Section shape preview', // needs-review
     'workbench.section.preview-placeholder': 'Incomplete parameters — no preview', // needs-review

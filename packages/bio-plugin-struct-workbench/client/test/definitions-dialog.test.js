@@ -280,8 +280,9 @@ test('材料对话框：打开后按当前定义填表（E 显示为 GPa），�
   const handle = openMaterialDialog(api, { source })
   assert.equal(host.opened.length, 1)
   assert.equal(host.opened[0].options.title, '定义材料')
-  assert.equal(host.opened[0].options.width, 720)
-  assert.equal(host.opened[0].options.height, 520)
+  // P155：尺寸改为档位（wide=720×600），不再由调用方各写一个 px 宽度。
+  assert.equal(host.opened[0].options.size, 'wide')
+  assert.equal(host.opened[0].options.width, undefined)
   assert.equal(handle, host.opened[0].handle)
 
   await flush()
@@ -367,6 +368,9 @@ test('材料对话框：新建 → 名称/E 填好后「确定」保存并关窗
   await flush()
 
   byClass(handle.root, 'defs-new').dispatch('click')
+  // P155：新建要过一道异步"丢弃未应用修改？"确认（没有 dirty 时立即放行，
+  // 但 handler 是 async），所以等一个微任务再断言。
+  await flush()
   assert.equal(byClass(handle.root, 'defs-name').value, '')
   typeInto(byClass(handle.root, 'defs-name'), 'C50')
   typeInto(byClass(handle.root, 'defs-E'), '34.5')
@@ -645,6 +649,7 @@ test('截面对话框：polygon 等需要额外数据的形状明确说明不能
   const rows = findByClass(handle.root, 'defs-list-item')
   assert.equal(rows.length, 3)
   rows[2].dispatch('click')
+  await flush()
   assert.match(handle.root.textContent, /需要轮廓\/分区数据，不能在本对话框里编辑/)
   assert.equal(byClass(handle.footer, 'defs-confirm').disabled, true)
 })

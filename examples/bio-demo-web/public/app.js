@@ -32,6 +32,9 @@ import {
   closeDialog,
   loadClientPlugins,
   openDialog,
+  confirmDialog,
+  promptDialog,
+  alertDialog,
 } from '/vendor/bio-ui/index.js'
 
 import { subscribeLocale, t } from '@zhuoju36/bio-i18n'
@@ -86,6 +89,9 @@ const api = {
   //
   // 为什么用同一个对象而不是逐个转发：原语集合就是 `UiPrimitives`（13 个），
   // 插件按名取用；新增原语时这里自动跟随，不会出现"宿主转发了、插件没跟上"。
+  // 原语 + 统一消息对话框：插件用 `api.ui.confirm/prompt/alert`，不再落
+  // 浏览器原生弹窗（P155）。原生弹窗是浏览器 chrome，跟随不了深色主题，
+  // 按钮顺序还随系统变。
   ui: {
     Button,
     IconButton,
@@ -100,6 +106,9 @@ const api = {
     FormRow,
     Toolbar,
     Spacer,
+    confirm: confirmDialog,
+    prompt: promptDialog,
+    alert: alertDialog,
   },
   registerPanel: (panel) => shell.registerPanel(panel),
   registerRegionContribution: (contribution) => shell.registerRegionContribution(contribution),
@@ -635,9 +644,15 @@ function openProfileSwitchDialog({ api, shell, profile }) {
     if (profileSwitchState.switching) return
     // 二次确认只针对"真的可能丢东西"的情况：状态栏的 `● 未保存` 同源标记。
     if (documentDirty) {
-      const confirmed = typeof window.confirm === 'function'
-        ? window.confirm(PROFILE_SWITCH_UNSAVED_CONFIRM)
-        : false
+      // P155：统一消息对话框（模态、深色主题、红色主操作），不再用浏览器原生 confirm。
+      const confirmed = await confirmDialog({
+        title: '切换专业',
+        message: PROFILE_SWITCH_UNSAVED_CONFIRM,
+        detail: '切换后界面会按新专业重新装配；未保存的文档改动会丢失。',
+        confirmLabel: '放弃修改并切换',
+        cancelLabel: '留在当前专业',
+        tone: 'danger',
+      })
       if (!confirmed) {
         status.textContent = '已取消切换：当前专业与项目保持不变。'
         return

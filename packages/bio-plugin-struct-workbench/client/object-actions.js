@@ -12,6 +12,7 @@
 
 import { t } from './i18n.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
+import { requireConfirm } from './dialog-confirm.js'
 
 /** 工作台 → 视口：删除一个支座。`detail = { id, handled }`。 */
 export const SUPPORT_DELETE_EVENT = 'bio:struct-support-delete'
@@ -34,15 +35,9 @@ function resolveConfirm(view) {
   return undefined
 }
 
-function confirmOrAllow(view, message) {
-  const confirm = resolveConfirm(view)
-  if (confirm === undefined) return true
-  try {
-    return confirm(message) === true
-  } catch {
-    // 确认框本身抛错（宿主实现缺陷）时**不删**：删除不可逆，宁可这次没删。
-    return false
-  }
+async function confirmOrAllow(view, message, options) {
+  // P155：统一走宿主消息对话框；拿不到确认能力时**不删**并报错。
+  return requireConfirm(view?.api, resolveConfirm(view), message, options)
 }
 
 /** 模型锁：树里的删除按钮可点，点下去说明原因；锁定期间不发任何写请求。 */
@@ -75,11 +70,20 @@ function dispatch(targetWindow, eventName, detail) {
  *
  * @returns {boolean} 是否被视口接住并执行
  */
-export function requestSupportDelete(view, support, targetWindow = defaultWindow()) {
+export async function requestSupportDelete(view, support, targetWindow = defaultWindow()) {
   if (refuseWhenLocked(view, 'tree-delete')) return false
   const id = finiteNumber(support?.id)
   if (id === undefined || id <= 0 || !Number.isInteger(id)) return false
-  if (!confirmOrAllow(view, t('workbench.support.delete-confirm', { id: String(id) }))) return false
+  if (
+    !(await confirmOrAllow(view, t('workbench.support.delete-confirm', { id: String(id) }), {
+      title: '删除支座',
+      detail: '可以用撤销恢复。',
+      confirmLabel: '删除',
+      tone: 'danger',
+    }))
+  ) {
+    return false
+  }
   const detail = { id, handled: false }
   if (dispatch(targetWindow, SUPPORT_DELETE_EVENT, detail)) return true
   view?.api?.notify?.(t('workbench.support.delete-unavailable'), 'error')
@@ -94,15 +98,16 @@ export function requestSupportDelete(view, support, targetWindow = defaultWindow
  * @param {{index?: unknown}} item 树行条目的 `index`（`isolatedNodes` 下标）
  * @returns {boolean} 是否被视口接住并执行
  */
-export function requestIsolatedNodeDelete(view, item, targetWindow = defaultWindow()) {
+export async function requestIsolatedNodeDelete(view, item, targetWindow = defaultWindow()) {
   if (refuseWhenLocked(view, 'tree-delete')) return false
   const index = finiteNumber(item?.index)
   if (index === undefined || index < 0 || !Number.isInteger(index)) return false
   if (
-    !confirmOrAllow(
+    !(await confirmOrAllow(
       view,
       t('workbench.isolated.delete-confirm', { index: String(index + 1) }),
-    )
+      { title: '删除孤立节点', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+    ))
   ) {
     return false
   }

@@ -437,8 +437,7 @@ export function openS2kImportDialog(options = {}) {
     handle = api.openDialog({
       id: S2K_IMPORT_DIALOG_ID,
       title: t('workbench.s2k.title'),
-      width: 900,
-      height: 620,
+      size: 'xwide',
       modal: false,
       onBeforeClose: () => !busy,
       onClose: () => finish({ imported: false, available: true }),
@@ -518,7 +517,9 @@ export function openS2kImportDialog(options = {}) {
   })
   actions.append(cancelButton, previewButton, confirmButton)
 
-  content.append(warning, fileRow, hint, lockedNotice, status, errorBox, reportBox, actions)
+  // P155：动作进平台页脚（sticky）；错误条提到正文顶部。
+  handle.footer.append(actions)
+  content.append(errorBox, warning, fileRow, hint, lockedNotice, status, reportBox)
 
   const locked = store?.state?.locked === true
   lockedNotice.hidden = !locked

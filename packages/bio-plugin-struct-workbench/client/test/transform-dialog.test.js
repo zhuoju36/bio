@@ -339,7 +339,8 @@ test('对话框：打开即预演（previewTransform 带 targets），并显示�
 
   const handle = openTransformDialog(api, { source, store })
   assert.equal(host.opened.length, 1)
-  assert.equal(host.opened[0].options.width, 720)
+  // P155：尺寸改为档位（wide=720×600），宽度仍从档位解析为 720。
+  assert.equal(host.opened[0].options.size, 'wide')
   await flush(0)
   assert.equal(calls.preview.length, 1)
   assert.deepEqual(calls.preview[0].targets, { memberIds: [3] })

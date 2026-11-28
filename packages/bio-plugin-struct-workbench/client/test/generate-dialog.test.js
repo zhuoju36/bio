@@ -142,8 +142,9 @@ test('打开即预演：参数默认 X 3 跨 6 m / Y 2 跨 5 m / 3 层，且请�
   const handle = openGenerateDialog(api, { source, debounceMs: 20 })
   assert.equal(host.opened.length, 1)
   assert.equal(host.opened[0].options.title, translate('zh-CN', 'workbench.generate.title'))
-  assert.equal(host.opened[0].options.width, 720)
-  assert.equal(host.opened[0].options.height, 560)
+  // P155：尺寸改为档位（wide=720×600）。
+  assert.equal(host.opened[0].options.size, 'wide')
+  assert.equal(host.opened[0].options.width, undefined)
 
   // 防抖期间不发请求。
   assert.equal(calls.preview.length, 0)

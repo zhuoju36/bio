@@ -397,8 +397,8 @@ export function openTransformDialog(api, options = {}) {
     handle = api.openDialog({
       id: TRANSFORM_DIALOG_ID,
       title: t('workbench.transform.title'),
-      width: 720,
-      height: 640,
+      description: t('workbench.transform.dialog-hint'),
+      size: 'wide',
       onClose: () => {
         settled = true
         if (previewTimer !== null) {
@@ -567,9 +567,12 @@ export function openTransformDialog(api, options = {}) {
   warningsLine.hidden = true
   const errorLine = kit.note('transform-error', '', 'error')
   errorLine.hidden = true
-  root.append(kit.note('transform-hint', t('workbench.transform.dialog-hint')))
   root.append(impact, warningsLine, errorLine)
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕）。几何/生成类多字段表单
+  // 不绑 Enter 提交——误按一次就移动/生成，代价太大。
+  handle.focusInitial?.()
 
   /* ── footer ─────────────────────────────────────────────────── */
   const footer = doc.createElement('div')

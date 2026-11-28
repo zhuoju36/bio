@@ -46,6 +46,7 @@ import { t } from './i18n.js'
 import { guardModelEdit } from './model-lock.js'
 
 import { openPatternDialog } from './load-editor-dialog.js'
+import { requireConfirm } from './dialog-confirm.js'
 
 /** 定义页：荷载样式与生成组合归到这里（与材料/截面/工况/组合同一页）。 */
 const DEFINE_TAB = 'define'
@@ -194,11 +195,18 @@ export function createLoadCommands({
   const dialogFns = {
     openPatternDialog: dialogs?.openPatternDialog ?? openPatternDialog,
   }
+  // P155：输入框统一走平台消息对话框（api.ui.prompt），不再退回浏览器原生 prompt。
   const promptFn =
     typeof promptOption === 'function'
       ? promptOption
-      : typeof globalThis.prompt === 'function'
-        ? (message, initial) => globalThis.prompt(message, initial)
+      : typeof api?.ui?.prompt === 'function'
+        ? async (message, initial) =>
+            api.ui.prompt({
+              title: t('workbench.load.generate-prompt-title'),
+              label: t('workbench.load.generate-prompt-label'),
+              message,
+              value: initial,
+            })
         : undefined
 
   let generating = false
@@ -338,7 +346,7 @@ export function createLoadCommands({
       if (generators !== undefined) {
         chosen = await askGeneratorInDialog(generators)
       } else if (promptFn !== undefined) {
-        const answer = promptFn(
+        const answer = await promptFn(
           t('workbench.load.generate-no-list'),
           'gb50068-auto',
         )
@@ -399,12 +407,19 @@ export function createLoadCommands({
       notify(t('workbench.load.delete-no-api'), 'error')
       return false
     }
-    if (typeof globalThis.confirm === 'function') {
-      const text = t('workbench.load.delete-confirm', {
-        pattern: String(selected.patternId),
-        index: String(selected.loadIndex + 1),
-      })
-      if (globalThis.confirm(text) !== true) return false
+    // P155：确认统一走宿主消息对话框；拿不到能力时**不删**并报错。
+    if (
+      !(await requireConfirm(
+        api,
+        undefined,
+        t('workbench.load.delete-confirm', {
+          pattern: String(selected.patternId),
+          index: String(selected.loadIndex + 1),
+        }),
+        { title: '删除荷载', detail: '可以用撤销恢复。', confirmLabel: '删除', tone: 'danger' },
+      ))
+    ) {
+      return false
     }
 
     let result

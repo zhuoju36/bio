@@ -62,6 +62,7 @@
  */
 
 import { t } from './i18n.js'
+import { resolveConfirm } from './dialog-confirm.js'
 
 import { memberKindLabel, sectionLabel } from './labels.js'
 import { memberAnchorPoints, nodeKey } from './nodes.js'
@@ -128,8 +129,8 @@ export function applyDialogIdFor(type) {
 }
 
 /** 施加荷载窗口尺寸（任务书要求 560×420）。 */
-const APPLY_DIALOG_SIZE = { width: 560, height: 420 }
-const SIMPLE_DIALOG_SIZE = { width: 460, height: 360 }
+const APPLY_DIALOG_SIZE = { size: 'wide' }
+const SIMPLE_DIALOG_SIZE = { size: 'standard' }
 
 /**
  * 荷载类型（与文档层 `Load['kind']` 一一对应）。
@@ -1043,12 +1044,13 @@ export function messageOf(error) {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 宿主没注入 confirm 时的缺省行为：问不了就当"允许"（与其余对话框一致）。 */
-export function resolveConfirm(fn) {
-  if (typeof fn === 'function') return fn
-  if (typeof globalThis.confirm === 'function') return (message) => globalThis.confirm(message)
-  return undefined
-}
+/**
+ * 确认能力（P155 起统一走平台消息对话框，不再退回浏览器原生 confirm）。
+ *
+ * 保留这个转发导出：combination / rigid-link 等对话框从这里拿 helper，
+ * 直接 re-export `dialog-confirm.js` 的实现，避免两份语义。
+ */
+export { resolveConfirm }
 
 /** 从 api / options 里找一个数据源（与 definitions-dialog 同一约定）。 */
 export function resolveSource(api, options) {
@@ -2507,7 +2509,7 @@ export function openLoadEditorDialog(api, options = {}) {
     return undefined
   }
 
-  const confirm = resolveConfirm(options.confirm)
+  const confirm = resolveConfirm(api, options.confirm)
   const initialPatternId =
     options.initial?.patternId ??
     (Array.isArray(document_.patterns) ? document_.patterns[0]?.id : undefined) ??
@@ -2591,8 +2593,9 @@ export function openLoadEditorDialog(api, options = {}) {
     ...APPLY_DIALOG_SIZE,
     onBeforeClose: () => {
       if (!dirty || closed) return true
+      // P155：确认对话框是异步的；onBeforeClose 接受 boolean | Promise<boolean>。
       if (confirm === undefined) return true
-      return confirm(t('workbench.loads.confirm-close')) === true
+      return confirm(t('workbench.loads.confirm-close'))
     },
     onClose: () => {
       closed = true
@@ -3762,7 +3765,7 @@ export function openPatternDialog(api, options = {}) {
     )
     return undefined
   }
-  const confirm = resolveConfirm(options.confirm)
+  const confirm = resolveConfirm(api, options.confirm)
   const existing = options.pattern
   const copy = options.copyOf
   const base = existing ?? copy
@@ -3919,7 +3922,17 @@ export function openPatternDialog(api, options = {}) {
   async function remove() {
     if (editingId === null || saving) return
     const def = definition()
-    if (confirm !== undefined && confirm(`确定删除荷载样式「${def.name}」？`) !== true) return
+    if (
+      confirm !== undefined &&
+      (await confirm(`确定删除荷载样式「${def.name}」？`, {
+        title: '删除荷载样式',
+        tone: 'danger',
+        confirmLabel: '删除',
+        detail: '可以用撤销恢复；被工况引用时服务端会拒绝并说明引用位置。',
+      })) !== true
+    ) {
+      return
+    }
     saving = true
     footerError.textContent = ''
     refresh()
@@ -3967,7 +3980,7 @@ export function openPatternDialog(api, options = {}) {
  */
 function openReferenceDialog(api, options) {
   const source = options.source
-  const confirm = resolveConfirm(options.confirm)
+  const confirm = resolveConfirm(api, options.confirm)
   const existing = options.existing
   let editingId = typeof existing?.id === 'number' ? existing.id : null
   let saving = false
@@ -4150,7 +4163,15 @@ function openReferenceDialog(api, options) {
 
   async function remove() {
     if (editingId === null || saving) return
-    if (confirm !== undefined && confirm(`确定删除${options.noun}「${nameInput.value.trim()}」？`) !== true) {
+    if (
+      confirm !== undefined &&
+      (await confirm(`确定删除${options.noun}「${nameInput.value.trim()}」？`, {
+        title: `删除${options.noun}`,
+        tone: 'danger',
+        confirmLabel: '删除',
+        detail: '可以用撤销恢复；被引用时服务端会拒绝并说明引用位置。',
+      })) !== true
+    ) {
       return
     }
     saving = true

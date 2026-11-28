@@ -2163,10 +2163,10 @@ export function openCaseDialog(api, options = {}) {
       editingName === undefined
         ? t('workbench.case.dialog.new-title')
         : t('workbench.case.dialog.edit-title', { name: editingName }),
-    width: 680,
+    size: 'wide',
     // 阶段结构化编辑器一张卡片就有名称 / 两个 id 列表 / 两个编组多选 /
-    // 荷载行 / 预览；560 只够看一个阶段，用户会以为"只有一个阶段"。给足高度，
-    // 仍然可滚动（长阶段序列不受影响）。
+    // 荷载行 / 预览；wide 档的 600 只够看一个阶段，用户会以为"只有一个阶段"。
+    // 给足高度，仍然可滚动（长阶段序列不受影响）。
     height: 720,
     onClose: () => {},
   })
