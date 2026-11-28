@@ -33,11 +33,13 @@ test('指定页每条命令都有 SVG 图标，且不是"标题首字"占位', (
 const EXPECTED_COMMANDS = [
   'struct.assign.node-axes',
   'struct.assign.node-constraints',
+  'struct.assign.node-coordinates',
   'struct.assign.frame-section',
   'struct.assign.frame-material',
   'struct.assign.frame-releases',
   'struct.assign.frame-orientation',
   'struct.assign.frame-segments',
+  'struct.assign.frame-taper',
   'struct.assign.link-stiffness',
   'struct.assign.surface-section',
   'struct.assign.surface-thickness',
@@ -153,7 +155,7 @@ function commandsOf(store) {
   return { api, commands, byId }
 }
 
-test('指定页：注册 14 条命令，顺序与五组稳定不变', () => {
+test('指定页：注册 16 条命令，顺序与五组稳定不变', () => {
   const { commands } = commandsOf(createStore({}))
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -172,7 +174,12 @@ test('指定页：注册 14 条命令，顺序与五组稳定不变', () => {
     'assign.solids',
   ])
   assert.equal(commands.find((command) => command.id === 'struct.assign.node-axes').groupLabel(), '节点')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').groupLabel(), '节点')
   assert.equal(commands.find((command) => command.id === 'struct.assign.frame-section').groupLabel(), '框架')
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').groupLabel(), '框架')
+  // 节点坐标排在局部轴 / 约束之后（order 12），变截面排在细分之后（order 25）。
+  assert.equal(commands.find((command) => command.id === 'struct.assign.node-coordinates').order, 12)
+  assert.equal(commands.find((command) => command.id === 'struct.assign.frame-taper').order, 25)
 })
 
 test('指定页：空选时每条命令都禁用，并给出"先选择…"的可读原因', () => {
@@ -260,4 +267,47 @@ test('指定页：run 打开对应的对话框（快照选择后传入）', () =
   byId.get('struct.assign.frame-section').run({})
   assert.equal(api.opened.length, 2, '锁定态不得打开对话框')
   assert.match(api.messages.at(-1), /锁定/)
+})
+
+test('节点坐标：恰好一个节点才启用；多选禁用并说明"一次只能改一个"', () => {
+  const single = commandsOf(
+    createStore({ selection: { kind: 'node', id: 1 }, selectionSet: { members: [], nodes: [1] } }),
+  )
+  assert.equal(single.byId.get('struct.assign.node-coordinates').enabled(), true)
+  assert.equal(single.byId.get('struct.assign.node-coordinates').disabledReason(), '')
+
+  const multi = commandsOf(
+    createStore({ selectionSet: { members: [], nodes: [1, 2] } }),
+  )
+  assert.equal(multi.byId.get('struct.assign.node-coordinates').enabled(), false)
+  assert.match(multi.byId.get('struct.assign.node-coordinates').disabledReason(), /一次只能修改一个节点坐标/)
+
+  const empty = commandsOf(createStore({}))
+  assert.equal(empty.byId.get('struct.assign.node-coordinates').enabled(), false)
+  assert.match(empty.byId.get('struct.assign.node-coordinates').disabledReason(), /先选择一个节点/)
+})
+
+test('节点坐标：run 打开对话框并传入派生结点快照（含坐标）', () => {
+  const store = createStore({
+    selection: { kind: 'node', id: 1 },
+    selectionSet: { members: [], nodes: [1] },
+  })
+  const { api, byId } = commandsOf(store)
+  byId.get('struct.assign.node-coordinates').run({})
+  assert.equal(api.opened.length, 1)
+  assert.equal(api.opened[0].id, 'struct.assign.node-coordinates')
+})
+
+test('变截面：选中框架启用（含混选面时仍只对框架生效），空选禁用', () => {
+  const store = createStore({
+    selection: { kind: 'member', id: 3 },
+    selectionSet: { members: [3, 5], nodes: [] },
+  })
+  const { byId } = commandsOf(store)
+  assert.equal(byId.get('struct.assign.frame-taper').enabled(), true)
+  assert.equal(byId.get('struct.assign.frame-taper').disabledReason(), '')
+
+  const empty = commandsOf(createStore({}))
+  assert.equal(empty.byId.get('struct.assign.frame-taper').enabled(), false)
+  assert.match(empty.byId.get('struct.assign.frame-taper').disabledReason(), /先选择框架构件/)
 })

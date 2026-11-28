@@ -1127,6 +1127,16 @@ export async function submitMemberSegments(view, memberId, segments) {
 export const MEMBER_SEGMENTS_MIN = 1
 export const MEMBER_SEGMENTS_MAX = 64
 
+/**
+ * 变截面细分份数的合法区间与缺省值（与文档契约 `TAPER_*_SEGMENTS` 同值）。
+ *
+ * 客户端镜像这三个常量只用于对话框的行内提示与初值；真正的范围校验在服务端
+ * `parseMemberUpdate`（越界 / 小数会被拒绝，不会静默夹到边界）。
+ */
+export const TAPER_MIN_SEGMENTS = 1
+export const TAPER_MAX_SEGMENTS = 64
+export const TAPER_DEFAULT_SEGMENTS = 4
+
 /** 输入框文本 → 细分段数；非整数 / 越界 / 空值 → `undefined`（不猜 0 或 1）。 */
 export function parseSegmentsInput(text) {
   if (typeof text !== 'string') return undefined
@@ -1147,6 +1157,58 @@ function effectiveSegments(member) {
     value <= MEMBER_SEGMENTS_MAX
     ? value
     : 1
+}
+
+/** 变截面构件当前生效的 taperSegments（缺失 / 非法 → 文档缺省 4）。 */
+function effectiveTaperSegments(member) {
+  const value = member?.taperSegments
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= TAPER_MIN_SEGMENTS &&
+    value <= TAPER_MAX_SEGMENTS
+    ? value
+    : TAPER_DEFAULT_SEGMENTS
+}
+
+/** 变截面某个端点（at=0 / at=1）的桩号；缺失时按首末桩号兜底显示。 */
+function taperStationAt(taper, at) {
+  const stations = Array.isArray(taper?.stations) ? taper.stations : []
+  const exact = stations.find((station) => finiteNumber(station?.at) === at)
+  if (exact !== undefined) return exact
+  return at === 0 ? stations[0] : stations[stations.length - 1]
+}
+
+/**
+ * 变截面在属性面板「几何」页的只读回显。
+ *
+ * 文案只给**端点桩号**（i / j）与插值方式、每两桩号份数：本期对话框只支持
+ * 两端桩号，文档里若有多桩号（导入的 s2k），这里仍如实显示 i/j 两端，不假装
+ * 只有两段。没有 taper 时返回 `undefined`——常截面构件不出现这一行。
+ */
+export function formatMemberTaperValue(member, document) {
+  const taper = member?.taper
+  if (taper === null || typeof taper !== 'object') return undefined
+  const sectionText = (sectionId) => {
+    const id = finiteNumber(sectionId)
+    if (id === undefined) return '—'
+    const section = findDocumentById(document, 'frameSections', id)
+    if (section === undefined) return `#${String(id)}${t('workbench.not-in-document')}`
+    return `#${String(id)} ${String(section.name ?? t('workbench.unnamed-section'))}`
+  }
+  const iStation = taperStationAt(taper, 0)
+  const jStation = taperStationAt(taper, 1)
+  const kind =
+    taper.kind === 'stepped'
+      ? t('workbench.assign.taper.kind.stepped')
+      : taper.kind === 'linear'
+        ? t('workbench.assign.taper.kind.linear')
+        : String(taper.kind ?? '—')
+  return t('workbench.properties.taper.value', {
+    iName: sectionText(iStation?.sectionId),
+    jName: sectionText(jStation?.sectionId),
+    kind,
+    segments: String(effectiveTaperSegments(member)),
+  })
 }
 
 /**
@@ -2622,6 +2684,13 @@ function buildPropertiesCore(view) {
           t('workbench.properties.segments.unit', { count: String(segmentsEdit.value) }),
         ),
       )
+    }
+    // 变截面只读回显：几何页（label 稳定，多选按既有交集规则得到「多种」/隐藏）。
+    const taperValue = isFrameMemberKind(member.kind)
+      ? formatMemberTaperValue(member, document)
+      : undefined
+    if (taperValue !== undefined) {
+      rows.push(row(t('workbench.properties.taper'), taperValue))
     }
     // 端部释放只读回显：属性面板不再有复选框，值仍必须看得到（用户改之前
     // 先要确认现在是什么）。编辑在「指定 → 框架 → 端部释放…」。

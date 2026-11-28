@@ -7,7 +7,7 @@
 - `kind` 分三类：`frame`（两点梁柱支撑）、`surface`（面）、`solid`（体块）。梁/柱/墙/板是特化角色，不是 kind。
 - frame 几何在 `points`（两个端点）；面/体块的角点/顶点在其它字段，AI 工具面暂不新建。
 - 截面与材料用 `sectionId` / `materialId` 正整数引用；引用必须指向当前文档里存在的定义。
-- 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为。变截面（taper）不通过构件端点字段修改，走定义导入。
+- 可选字段：`name`、`beta`（截面绕杆轴转角）、端部释放、细分段数、面行为、变截面（`taper` + `taperSegments`）。变截面只对 frame 有意义，与 `sectionId` 同时给出时以 taper 为准（校验器给 warning，引用不删除）。
 
 ## 2. 新建（`struct.add_member`）
 
@@ -25,6 +25,7 @@
 - 单根用 `struct.update_member`；多根应用**同一补丁**用 `struct.update_members`（一次一步历史）。
 - 每根坐标不同时不能用 `struct.update_members`；整体/节点移动用 `translate_members` / `move_joint`。
 - 不支持的字段会显式拒绝并列出可用字段（`member-field-unsupported`），不要换字段名硬试。
+- 变截面写 `taper:{kind:'linear'|'stepped',stations:[{at:0,sectionId},{at:1,sectionId}]}`（至少 2 个桩号、严格升序、必须精确含 0 与 1）；`taperSegments` 是 1–64 的整数且必须与 taper 同时存在。清除写 `taper:null` 与 `taperSegments:null`，不要删 `sectionId`。
 - 把字段改成原值通常不记历史；不要据此判断“调用没生效”。
 
 ## 4. 删除（`struct.delete_members`）

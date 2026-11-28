@@ -16,10 +16,12 @@ import { test } from 'node:test'
 
 import {
   ASSIGN_DIALOG_IDS,
+  openFrameTaperAssignDialog,
   openLinkStiffnessAssignDialog,
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
+  openNodeCoordinatesAssignDialog,
   openSupportAxesAssignDialog,
   openSupportConstraintsAssignDialog,
   openSurfaceBehaviorAssignDialog,
@@ -448,4 +450,236 @@ test('对话框：锁定态确认 → 零写请求，给出解锁路径', async 
   await confirmDialog(host)
   assert.equal(requests.length, 0)
   assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /锁定/)
+})
+
+/* ─────────────────────────── 节点坐标（P166） ─────────────────────────── */
+
+test('节点坐标对话框：改 X +0.5 m → 一条 move 请求（from 快照 + delta）', async () => {
+  const document = sampleDocument()
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openNodeCoordinatesAssignDialog(api, {
+    view,
+    node: { id: 1, point: [0, 0, 0] },
+    onChanged: () => {},
+  })
+  const root = host.last().handle.root
+  assert.match(host.last().state.description, /当前 X 0 m · Y 0 m · Z 0 m/)
+  assert.equal(byClass(root, 'assign-node-coordinate-x').value, '0')
+  byClass(root, 'assign-node-coordinate-x').value = '0.5'
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/nodes')
+  assert.deepEqual(requests[0].body, { action: 'move', from: [0, 0, 0], delta: [0.5, 0, 0] })
+  assert.equal(host.last().isClosed(), true)
+  assert.match(notices.at(-1), /节点 #1 已移动/)
+})
+
+test('节点坐标对话框：坐标没变 → 零请求、直接成功关闭', async () => {
+  const document = sampleDocument()
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openNodeCoordinatesAssignDialog(api, {
+    view,
+    node: { id: 1, point: [1.5, -2, 3.25] },
+  })
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 0, '坐标没变不得发请求')
+  assert.equal(host.last().isClosed(), true)
+  assert.match(notices.at(-1), /没有变化/)
+})
+
+test('节点坐标对话框：空 / 非数输入 → 行内错误、零请求、不关窗', async () => {
+  const document = sampleDocument()
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openNodeCoordinatesAssignDialog(api, { view, node: { id: 1, point: [0, 0, 0] } })
+  const root = host.last().handle.root
+  byClass(root, 'assign-node-coordinate-y').value = ''
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /有限的米数/)
+})
+
+test('节点坐标对话框：服务端拒绝原文显示、不关窗、不刷新', async () => {
+  const document = sampleDocument()
+  const { fetch } = createFetch(() => ({
+    ok: false,
+    status: 400,
+    json: async () => ({
+      ok: false,
+      issues: [{ message: '节点 (0, 0, 0) 移动后会产生零长度构件，已整条拒绝。' }],
+    }),
+  }))
+  let changed = 0
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openNodeCoordinatesAssignDialog(api, {
+    view,
+    node: { id: 1, point: [0, 0, 0] },
+    onChanged: () => (changed += 1),
+  })
+  byClass(host.last().handle.root, 'assign-node-coordinate-z').value = '1'
+  await confirmDialog(host)
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /零长度构件/)
+  assert.equal(changed, 0)
+})
+
+test('节点坐标对话框：锁定态确认 → 零写请求，给出解锁路径', async () => {
+  const document = sampleDocument()
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch }, locked: true })
+  void openNodeCoordinatesAssignDialog(api, { view, node: { id: 1, point: [0, 0, 0] } })
+  byClass(host.last().handle.root, 'assign-node-coordinate-x').value = '1'
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.match(byClass(host.last().handle.root, 'assign-dialog-error').textContent, /锁定/)
+})
+
+/* ─────────────────────────── 变截面（P166） ─────────────────────────── */
+
+test('变截面对话框：i/j 不同截面 + stepped + 8 段 → 一条批量补丁', async () => {
+  const document = sampleDocument()
+  const members = document.members.filter((member) => member.id === 3 || member.id === 4)
+  const { fetch, requests } = createFetch()
+  const { api, host, notices } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openFrameTaperAssignDialog(api, { view, document, members })
+  const root = host.last().handle.root
+  assert.match(host.last().state.description, /2 个框架/)
+  assert.equal(byClass(root, 'assign-taper-i').value, '10')
+  assert.equal(byClass(root, 'assign-taper-j').value, '10')
+  assert.equal(byClass(root, 'assign-taper-kind').value, 'linear')
+  assert.equal(byClass(root, 'assign-taper-segments').value, '4')
+  byClass(root, 'assign-taper-j').value = '11'
+  byClass(root, 'assign-taper-kind').value = 'stepped'
+  byClass(root, 'assign-taper-segments').value = '8'
+  await confirmDialog(host)
+  await dialog
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/api/struct/members/batch-update')
+  assert.deepEqual(requests[0].body, {
+    ids: [3, 4],
+    member: {
+      taper: {
+        kind: 'stepped',
+        stations: [
+          { at: 0, sectionId: 10 },
+          { at: 1, sectionId: 11 },
+        ],
+      },
+      taperSegments: 8,
+    },
+  })
+  assert.equal(host.last().isClosed(), true)
+  assert.match(notices.at(-1), /已对 2 个框架指定变截面/)
+})
+
+test('变截面对话框：已有 taper 时回显两端截面 / 插值 / 份数', () => {
+  const document = sampleDocument()
+  const member = {
+    ...document.members[2],
+    taper: {
+      kind: 'stepped',
+      stations: [
+        { at: 0, sectionId: 11 },
+        { at: 1, sectionId: 10 },
+      ],
+    },
+    taperSegments: 2,
+  }
+  const { api, host } = createApi(createStubDocument())
+  void openFrameTaperAssignDialog(api, {
+    view: viewOf(document),
+    document,
+    members: [member],
+  })
+  const root = host.last().handle.root
+  assert.equal(byClass(root, 'assign-taper-i').value, '11')
+  assert.equal(byClass(root, 'assign-taper-j').value, '10')
+  assert.equal(byClass(root, 'assign-taper-kind').value, 'stepped')
+  assert.equal(byClass(root, 'assign-taper-segments').value, '2')
+  assert.match(byClass(root, 'assign-taper-current').textContent, /i #11 → j #10/)
+})
+
+test('变截面对话框：清除 → taper / taperSegments 都写 null（不删 sectionId）', async () => {
+  const document = sampleDocument()
+  const members = [document.members[2]]
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  const dialog = openFrameTaperAssignDialog(api, { view, document, members })
+  const root = host.last().handle.root
+  byClass(root, 'assign-taper-clear').checked = true
+  await confirmDialog(host)
+  await dialog
+  assert.deepEqual(requests[0].body, {
+    ids: [3],
+    member: { taper: null, taperSegments: null },
+  })
+  assert.equal(Object.hasOwn(requests[0].body.member, 'sectionId'), false)
+})
+
+test('变截面对话框：非法份数 / 没有框架截面 → 本地拦下、零请求', async () => {
+  const document = sampleDocument()
+  const members = [document.members[2]]
+  const { fetch, requests } = createFetch()
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openFrameTaperAssignDialog(api, { view, document, members })
+  const root = host.last().handle.root
+  byClass(root, 'assign-taper-segments').value = '0'
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.equal(host.last().isClosed(), false)
+  assert.match(byClass(root, 'assign-dialog-error').textContent, /细分份数必须是 1–64/)
+
+  const empty = sampleDocument()
+  empty.frameSections = []
+  void openFrameTaperAssignDialog(api, {
+    view: viewOf(empty, { fetchBox: { fetch } }),
+    document: empty,
+    members: [empty.members[2]],
+  })
+  assert.match(byClass(host.last().handle.root, 'assign-taper-empty').textContent, /没有框架截面/)
+  await confirmDialog(host)
+  assert.equal(requests.length, 0)
+  assert.equal(host.last().isClosed(), false)
+})
+
+test('变截面对话框：服务端拒绝原文显示（批量原子性由解析器测试覆盖）', async () => {
+  const document = sampleDocument()
+  const members = document.members.filter((member) => member.id === 3 || member.id === 4)
+  const { fetch } = createFetch(() => ({
+    ok: false,
+    status: 400,
+    json: async () => ({
+      ok: false,
+      issues: [{ message: '构件 4 的 taper.stations 未包含 at=1，整批拒绝。' }],
+    }),
+  }))
+  let changed = 0
+  const { api, host } = createApi(createStubDocument())
+  const view = viewOf(document, { fetchBox: { fetch } })
+  void openFrameTaperAssignDialog(api, {
+    view,
+    document,
+    members,
+    onChanged: () => (changed += 1),
+  })
+  await confirmDialog(host)
+  assert.equal(host.last().isClosed(), false)
+  assert.match(
+    byClass(host.last().handle.root, 'assign-dialog-error').textContent,
+    /未包含 at=1/,
+  )
+  assert.equal(changed, 0)
 })
