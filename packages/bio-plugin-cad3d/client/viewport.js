@@ -520,6 +520,35 @@ export function createSolidViewportPanel(session, options = {}) {
         scheduleRender()
       }
 
+      /**
+       * 标准视图（M7）：把相机放到 target 的某个方向上，距离保持不变。
+       *
+       * 顶视图时相机沿 -Z 看，`camera.up` 必须换成 +Y（否则与视线共线，
+       * lookAt 会退化）；其它视图恢复平台约定的 +Z 向上。
+       */
+      function setView(name) {
+        const directions = {
+          top: [0, 0, 1],
+          front: [0, -1, 0],
+          right: [1, 0, 0],
+          iso: [0.8, -0.8, 0.65],
+        }
+        const direction = directions[name]
+        if (direction === undefined) return null
+        const target = controls.target.clone()
+        const distance = Math.max(camera.position.distanceTo(target), 0.5)
+        camera.up.set(...(name === 'top' ? [0, 1, 0] : [0, 0, 1]))
+        camera.position.copy(
+          target
+            .clone()
+            .add(new THREE.Vector3(...direction).normalize().multiplyScalar(distance)),
+        )
+        camera.lookAt(target)
+        controls.update()
+        scheduleRender()
+        return name
+      }
+
       function resize() {
         const width = container.clientWidth || root.clientWidth || 800
         const height = container.clientHeight || root.clientHeight || 600
@@ -658,6 +687,14 @@ export function createSolidViewportPanel(session, options = {}) {
 
       const view = {
         fit,
+        /** 顶/前/右/等轴标准视图；未知名字返回 null。 */
+        setView,
+        /** 当前相机状态（验收脚本判断标准视图是否生效）。 */
+        cameraState: () => ({
+          position: camera.position.toArray(),
+          target: controls.target.toArray(),
+          up: camera.up.toArray(),
+        }),
         isMounted: () => true,
         /** 屏幕坐标拾取实体；返回 `{bodyId, faceId, triangleIndex, distance}` 或 null。 */
         pickBody: pickBodyAt,

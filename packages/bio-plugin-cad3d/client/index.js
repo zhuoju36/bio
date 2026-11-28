@@ -73,6 +73,7 @@ import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
 import { invertSelection, selectableObjectIds } from './geo-select.js'
+import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
@@ -231,6 +232,11 @@ export default {
     const session = createSolidSession({ notify })
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
+    /**
+     * 捕捉开关（M7）：端点/中点/中心 + 网格吸附。纯客户端偏好，不进 /api/geo；
+     * 状态栏、命令与视口共用这一个实例（`geo-snap.js` 的 createSnapSettings）。
+     */
+    const snapSettings = createSnapSettings()
     /**
      * 曲面内核会话（P172/M3）：文档曲面 → /api/geo/surface* 的 mesh/面积缓存。
      * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
@@ -416,9 +422,37 @@ export default {
      *  - Shift：追加（已选中则保持）；
      *  - 空白：清空（框选由视口的拖拽路径自己处理，不走这里）。
      */
+    /** 捕捉命中点没有对应点对象时（中点/中心/网格）：在该坐标建一个构造点。 */
+    let snapCreating = false
+    async function createSnapPointAndPick(hit) {
+      if (snapCreating) return
+      const point = hit?.snap?.point
+      if (!Array.isArray(point) || point.length < 3) {
+        notify('捕捉点坐标无效，无法创建构造点。', 'error')
+        return
+      }
+      snapCreating = true
+      try {
+        const created = await geoSession.create({ kind: 'point', point })
+        if (!created.ok) {
+          notify(created.message, 'error')
+          return
+        }
+        notify(`已在${snapLabel(hit.snap.type)}创建构造点 ${created.id}。`, 'info')
+        pickController.handlePick({ id: created.id, kind: 'point' })
+      } finally {
+        snapCreating = false
+      }
+    }
+
     function handleGeoPick(hit, modifiers = {}) {
       // 拾取模式下点选的是“构造点”，选择语义交给控制器；锁定对象的提示也由它给出。
       if (pickController.isActive() || (hit !== null && hit.locked === true)) {
+        // 捕捉命中但没有点对象：先建构造点再重放这次拾取（不伪造“已选中”）。
+        if (hit !== null && hit.kind === 'snap' && typeof hit.id !== 'string') {
+          void createSnapPointAndPick(hit)
+          return
+        }
         pickController.handlePick(hit)
         return
       }
@@ -441,6 +475,8 @@ export default {
      * 框选结果（视口只负责“命中哪些 id”）：无修饰键 = 替换选择；
      * Ctrl/⌘ 或 Shift = 追加到当前选择。提示里带模式与数量（Rhino 命令行的口径）。
      */
+    /** 框选一次性提示的定时器（视口窄条，不堆 toast）。 */
+    let boxHintTimer = null
     function handleBoxSelect(ids, modifiers = {}, mode = 'window') {
       const list = Array.isArray(ids)
         ? ids.filter((id) => typeof id === 'string' && id !== '')
@@ -450,7 +486,14 @@ export default {
       const next = additive ? [...current, ...list.filter((id) => !current.includes(id))] : list
       geoSession.selectMany(next)
       const label = mode === 'crossing' ? '交叉选择' : '窗口选择'
-      notify(`${label}：${list.length} 个对象（当前选中 ${next.length} 个）。`, 'info')
+      // 选择数量已经有状态栏/面板两处常驻显示；框选提示只进视口窄条，避免
+      // 每次拖拽都堆一条 toast 把右栏盖住（真人复核时很挡视线）。
+      geoOverlay?.setHint?.(`${label}：${list.length} 个对象（当前选中 ${next.length} 个）`)
+      if (boxHintTimer !== null) clearTimeout(boxHintTimer)
+      boxHintTimer = setTimeout(() => {
+        boxHintTimer = null
+        geoOverlay?.setHint?.('')
+      }, 1600)
       return { ok: true, ids: list, selected: next }
     }
 
@@ -480,6 +523,8 @@ export default {
           onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
           // Gumball 轴拖拽松手：实时预览已结束，这里提交一次批量更新。
           onTransformCommit: (request) => handleGumballCommit(request),
+          // 捕捉状态：视口只读（开关/网格间距由命令切换）。
+          snap: snapSettings,
           onKeyDown: (event) => {
             // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令。
             if (event.key === 'Escape' && !pickController.isActive()) {
@@ -1298,10 +1343,53 @@ export default {
       rotate: () => openTransformDialogFor('rotate'),
       scale: () => openTransformDialogFor('scale'),
       copy: () => openTransformDialogFor('copy'),
+      toggleSnap: () => {
+        const state = snapSettings.toggle()
+        notify(
+          `捕捉已${state.enabled ? '开启' : '关闭'}（网格 ${state.gridSize} m）。`,
+          'info',
+        )
+        return { ok: true, ...state }
+      },
+      cycleGridSize: () => {
+        const state = snapSettings.cycleGridSize()
+        notify(`网格捕捉间距：${state.gridSize} m。`, 'info')
+        return { ok: true, ...state }
+      },
+      zoomExtents: () => {
+        if (view === null || typeof view.fit !== 'function') {
+          return { ok: false, message: '三维视口尚未就绪。' }
+        }
+        view.fit()
+        notify('已缩放到全部可见对象。', 'info')
+        return { ok: true }
+      },
+      viewTop: () => setStandardView('top'),
+      viewFront: () => setStandardView('front'),
+      viewRight: () => setStandardView('right'),
     }
+
+    /** 标准视图：视口按 target（当前取景中心）换观察方向，距离不变。 */
+    function setStandardView(name) {
+      if (view === null || typeof view.setView !== 'function') {
+        return { ok: false, message: '三维视口尚未就绪。' }
+      }
+      const applied = view.setView(name)
+      if (applied === null) return { ok: false, message: `未知的视图：${name}。` }
+      notify(`已切换到${STANDARD_VIEW_LABELS[name]}。`, 'info')
+      return { ok: true, view: applied }
+    }
+
+    const STANDARD_VIEW_LABELS = Object.freeze({
+      top: '顶视图',
+      front: '前视图',
+      right: '右视图',
+    })
 
     const editCommands = createGeoEditCommands({
       getState: () => geoSession.getState(),
+      getView: () => view,
+      getSnap: () => snapSettings,
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
       actions: editActions,
@@ -1445,6 +1533,34 @@ export default {
       })
     }
 
+    /**
+     * 捕捉状态项：「捕捉：开 / 关」。
+     *
+     * 只读展示（切换入口是命令 `cad3d.snap.toggle` 与状态栏点击都行——这里给
+     * 点击切换，因为它是全局偏好、不需要选对象）；title 里有网格间距说明。
+     */
+    let snapStatusHandle = null
+    if (typeof api.registerStatusItem === 'function') {
+      snapStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-snap',
+        commandId: 'cad3d.snap.toggle',
+        text: () => snapSettings.get().text,
+        title: () => `${snapSettings.get().detail}（点击切换；命令「网格间距」切 1/0.1 m）`,
+        tone: () => (snapSettings.get().enabled ? 'ok' : 'muted'),
+        order: 64,
+        enabled: () => true,
+        onClick: () => {
+          const state = snapSettings.toggle()
+          notify(`捕捉已${state.enabled ? '开启' : '关闭'}（网格 ${state.gridSize} m）。`, 'info')
+          api.refreshRibbon?.()
+        },
+      })
+    }
+    const unsubscribeSnap = snapSettings.subscribe(() => {
+      snapStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -1488,7 +1604,10 @@ export default {
      *  - `selectionSummary()` 选中数量与类型（与状态栏/面板同一份统计）；
      *  - `selectInRect(drag, modifiers)` 用当前相机跑一次框选（验收不必算投影）；
      *  - `gumball()` 当前 Gumball 状态（中心/三轴屏幕端点/尺寸，页面 CSS 坐标）；
-     *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）。
+     *  - `gumballHitAt(x,y)` 用页面坐标探测 Gumball 手柄命中（'x'/'y'/'z'/'screen'）；
+     *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
+     *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
+     *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -1539,6 +1658,14 @@ export default {
       gumball: () => (geoOverlay === null ? null : geoOverlay.gumballInfo?.() ?? null),
       gumballHitAt: (x, y) =>
         geoOverlay === null ? null : geoOverlay.gumballHitAt?.(x, y) ?? null,
+      // M7 捕捉/视图：验收脚本读标记、开关与相机姿态。
+      snapState: () => snapSettings.get(),
+      snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
+      snapProbe: (x, y) => (geoOverlay === null ? null : geoOverlay.snapProbe?.(x, y) ?? null),
+      toggleSnap: () => editActions.toggleSnap(),
+      zoomExtents: () => editActions.zoomExtents(),
+      cameraState: () => (view === null ? null : view.cameraState?.() ?? null),
+      setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
       transform: (op) => applyTransformOp(geoSession.getSelectedIds(), op),
       copySelection: (delta) => applyCopy(geoSession.getSelectedIds(), delta ?? [1, 0, 0]),
       solidState: () => session.getState(),
@@ -1562,7 +1689,9 @@ export default {
       unsubscribe()
       unsubscribeGeo()
       unsubscribeBrep()
+      unsubscribeSnap()
       pickController.dispose()
+      if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       detachGeoOverlay()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
       void surfaceSession.disposeAll()
@@ -1577,7 +1706,9 @@ export default {
       geoStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()
       selectionStatusHandle?.dispose?.()
+      snapStatusHandle?.dispose?.()
       geoSession.release()
+      snapSettings.release()
       session.release()
       stepFileInput?.remove()
       meshFileInput?.remove()

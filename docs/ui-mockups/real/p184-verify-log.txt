@@ -1,0 +1,106 @@
+# P184 真机冒烟（M7 框选/多选、Gumball、变换、捕捉、缩放全图）
+
+- 端口 5252；数据 /tmp/p184-acc-data；工作区 /tmp/p184-acc-workspace
+- 夹具：API 建 4 点 + 线 + 圆 + 单位立方体网格（7 对象）
+- 检查项：79/79 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3601810（端口 5252，数据 /tmp/p184-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5252
+PASS 演示服务已启动且 /api/geo/state 可读：200
+PASS API 批量创建点/线/圆/网格：200
+PASS 夹具 7 个对象（4 点 + 线 + 圆 + 网格）：7
+PASS 夹具含网格对象：point,point,point,point,line,circle,mesh
+PASS update/batch 一次提交两条 patch：200
+PASS 批量更新只增加一条历史：depth=2（base 1）
+PASS 批量更新历史标签：批量更新几何对象
+PASS 一条 undo 还原整批坐标：{"kind":"point","id":"pt-4","layerId":"ly-1","point":[10,0,0]}
+PASS 批量更新未知 id → 404：404
+PASS 批量更新几何非法 → 422：422
+PASS 批量更新失败零写入（历史与坐标都不变）：depth=1
+PASS 命令存在：cad3d.edit.select-all
+PASS 命令存在：cad3d.edit.select-invert
+PASS 命令存在：cad3d.edit.select-none
+PASS 命令存在：cad3d.edit.move
+PASS 命令存在：cad3d.edit.rotate
+PASS 命令存在：cad3d.edit.scale
+PASS 命令存在：cad3d.edit.copy
+PASS 命令存在：cad3d.snap.toggle
+PASS 命令存在：cad3d.snap.grid
+PASS 命令存在：cad3d.view.zoom-extents
+PASS 命令存在：cad3d.view.top
+PASS 命令存在：cad3d.view.front
+PASS 命令存在：cad3d.view.right
+PASS 单击选中直线 cv-1：["cv-1"]
+PASS Ctrl 切换后包含 pt-1：["cv-1","pt-1"]
+PASS 选择摘要「2 点 · 1 直线」：{"count":3,"parts":[{"kind":"point","label":"点","count":2},{"kind":"line","label":"直线","count":1}],"text":"2 点 · 1 直线"}
+PASS 状态栏显示选中数量 3：profile arch-scheme · 客户端插件 2 · 能力 cad3d + ai | 三维内核未就绪 | 几何 · 7 对象 | 图层：默认图层 | 选中 3（2 点 · 1 直线） | 捕捉：开 | 左栏 | 右栏 | 底栏
+PASS 右栏面板显示选中数量：选中 3（2 点 · 1 直线）
+截图 /tmp/p184-01-select.png
+PASS 状态栏显示「选择：无」
+PASS 全选可见未锁定对象（7）：7
+PASS 反选只包含可见未锁定对象（6）：["pt-2","pt-3","pt-4","cv-1","cv-2","ms-1"]
+PASS 拖拽时显示半透明选择矩形
+PASS 窗口选择（左→右）包含线与两个端点：["pt-1","pt-2","cv-1"]
+截图 /tmp/p184-02-box.png
+PASS 右→左拖拽时矩形进入交叉样式：bio-cad3d-box is-crossing
+PASS 交叉选择（右→左）包含圆：["pt-3","cv-2"]
+PASS 交叉选择不包含远处的直线
+PASS 选择操作不改历史：1
+PASS 移动对话框字段 dx/dy/dz：dx,dy,dz
+PASS 移动结果坐标 (5, 2, 0.5)：[5,2,0.5]
+PASS 移动的撤销标签
+截图 /tmp/p184-03-move.png
+PASS 一条 undo 还原移动
+PASS 旋转对话框字段 angle
+PASS 旋转 90° 后 pt-2 ≈ (2, 2)：[2,2,0]
+PASS 旋转 90° 后 pt-1 ≈ (2, -2)：[2,-2,0]
+PASS 一条 undo 还原旋转
+PASS 缩放对话框字段 scale
+PASS 缩放 2 倍后 pt-2 = 6：[6,0,0]
+PASS 缩放 2 倍后 pt-1 = -2
+PASS 复制新增 1 个点对象（7→8）：8
+PASS 复制只增加一条历史：2
+PASS 副本坐标 (1,0,0)：{"kind":"point","id":"pt-5","layerId":"ly-1","point":[1,0,0]}
+PASS 复制后选中副本：["pt-5"]
+截图 /tmp/p184-04-copy.png
+PASS 一条 undo 撤销整次复制
+PASS 选中对象时显示 Gumball
+PASS Gumball 三轴端点可取
+截图 /tmp/p184-05-gumball.png
+PASS Gumball 只沿 Z 轴移动：[4,0,0.494575642]
+PASS Gumball 的撤销标签
+PASS 一条 undo 还原 Gumball 拖拽
+PASS 无选择时不显示 Gumball
+PASS 捕捉标记文字「端点」：{"type":"endpoint","label":"端点","point":[0,0,0],"objectId":"pt-1","page":{"x":642.4999999999999,"y":527.5}}
+PASS 端点捕捉带对象 id
+PASS 视口显示小方框 + 类型文字
+PASS 状态栏显示「捕捉：开」
+截图 /tmp/p184-06-snap.png
+PASS 捕捉候选含中点：{"type":"midpoint","point":[2,0,0],"screen":{"x":820.8645716832292,"y":494.8202322285349,"depth":7.761987632841466},"page":{"x":820.8645716832292,"y":616.8202322285349},"distance":199.47938318809105}
+PASS 捕捉标记文字「中点」
+PASS 关闭捕捉后无标记
+PASS 状态栏显示「捕捉：关」
+PASS 中点自动建构造点并创建直线（7→9）：9
+PASS 新直线存在：{"kind":"line","id":"cv-3","layerId":"ly-1","start":"pt-1","end":"pt-5"}
+PASS 中点构造点坐标与捕捉点一致：[2,0,0]
+PASS 两条 undo 回到 7 个对象
+PASS 顶视图：相机在 +Z 上方、up=+Y：{"position":[0,-0.000008746427839767534,9.246427842263573],"target":[0,0,0.5],"up":[0,1,0]}
+PASS 前视图：相机在 −Y 侧、up=+Z：{"position":[0,-8.746427842267943,0.5],"target":[0,0,0.5],"up":[0,0,1]}
+PASS 右视图：相机在 +X 侧：{"position":[8.746427842267943,-5.355642430503362e-16,0.5000000000000006],"target":[0,0,0.5],"up":[0,0,1]}
+截图 /tmp/p184-08-views.png
+PASS 缩放全图后所有对象投影落在视口内：[{"id":"pt-1","projected":{"x":456.39359199172964,"y":475.20150429660754}},{"id":"pt-2","projected":{"x":511.21552321716854,"y":504.86125563405125}},{"id":"pt-3","projected":{"x":508.44453818754045,"y":455.0109899762647}},{"id":"pt-4","projected":{"x":606.5430520101786,"y":556.4353380571398}},{"id":"cv-1","projected":{"x":483.0302249170269,"y":489.61245063453015}},{"id":"cv-2","projected":{"x":508.44453818754045,"y":455.0109899762647}},{"id":"ms-1","projected":{"x":836.4442712470824,"y":656.3206507877429}}]
+截图 /tmp/p184-07-zoom.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+PASS 收尾历史回到基准深度：1
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p184-acc-workspace；配置 /tmp/p184-acc-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5252
+求解结果目录: /tmp/p184-acc-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
