@@ -74,7 +74,7 @@ export const DEFAULT_SYSTEM_PROMPT = [
 
 /** 没有工具可调用时的固定说明。面板与 agent 用同一句话，避免两处措辞漂移。 */
 export const NO_TOOLS_TEXT =
-  '当前 profile 没有可调用的工具：AI 不能替你改模型，也不会假装能算。请在装配里启用 CAD 或 struct-tools 工具插件。'
+  '当前 profile 没有可调用的工具：AI 不能替你改模型，也不会假装能算。请先给当前专业接入工具插件。'
 
 /** 工具影响面的取值，与 `bio-core` 的 `ToolImpact` 一致。 */
 export const IMPACTS = ['read', 'reversible', 'irreversible']
