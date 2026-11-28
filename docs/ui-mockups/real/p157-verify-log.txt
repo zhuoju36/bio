@@ -1,0 +1,67 @@
+夹具 /home/zhuoju36/software-automation/bio-wt/p730/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p157-workspace/三层框架示例/project.json
+服务 PID=3346719 端口 5218
+PASS 求解全部工况成功：{"ok":true,"cases":["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]}
+PASS 结果含恒载/活载：["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]
+PASS Ribbon「视图」页有 3 个面显示选项：["struct.view.surface.wire","struct.view.surface.filled","struct.view.surface.hidden"]
+PASS 三选项 id 与顺序：线框 / 填充 / 隐藏：["struct.view.surface.wire","struct.view.surface.filled","struct.view.surface.hidden"]
+PASS 三个按钮文案是线框/填充/隐藏：线框/填充/隐藏
+PASS 默认面显示模式 = wire（线框）：wire
+PASS 默认勾选态只在「线框」上：[["struct.view.surface.wire","true"],["struct.view.surface.filled","false"],["struct.view.surface.hidden","false"]]
+PASS 线框模式：面有轮廓批次：true
+PASS 线框模式：没有填充面：0
+PASS 夹具含板/墙（面构件）：12
+PASS Ribbon 切到填充后 store 字段随之更新
+PASS 填充模式：画面里出现填充面：12
+PASS 填充模式：不再画面轮廓批次：false
+PASS 切面模式不重建框架线框批次（uuid 不变）：d337dd20-4edc-49cb-ad96-21d2e819f95e / d337dd20-4edc-49cb-ad96-21d2e819f95e
+PASS 切面模式不重建节点批次（uuid 不变）：3f0d98da-5012-4abf-ae01-bfc5c692926e / 3f0d98da-5012-4abf-ae01-bfc5c692926e
+PASS 切面模式不触发求解请求：1 / 1
+PASS 填充与线框是不同画面：57872ada2477 / ce6efc8f9bbd
+PASS Ribbon 切到隐藏后 store 字段随之更新
+PASS 隐藏模式：画面里没有任何面对象（面/轮廓都无）：0
+PASS 隐藏模式：无填充面、无轮廓批次
+PASS 隐藏模式：面不在可拾取集合里：[]
+PASS 隐藏与填充是不同画面：06fea1ab6b1d / ce6efc8f9bbd
+PASS 隐藏模式也不触发求解请求：1 / 1
+PASS 回到线框：轮廓批次恢复、填充面消失
+PASS 回到线框画面与初始线框一致（无残留）：57872ada2477 / 57872ada2477
+PASS 线框模式仍不触发求解请求
+PASS 已切到变形视图
+PASS 变形图 + 填充：画出了变形后的填充面：12
+PASS 变形图：线框面 → 填充面画面改变：96aee8d4182b / dc88101c05e4
+PASS 变形图着色模式 = |u|：magnitude
+PASS 变形填充面有 4 个角点值
+PASS 变形填充面顶点色 = 与框架同一 range/mode 的纯函数复算值：0.1654,0.6097,0.5705 / 0.1654,0.6097,0.5705
+PASS 变形填充面不是整面单色（按位移渐变）：3
+PASS 每块变形面都有顶点色
+PASS 填充面建在位移后角点上（角点位移 = |u| × 放大倍数）：[[0.176641,0.176641],[0.291509,0.291509],[0.470139,0.470139],[0.291509,0.291509]]
+PASS 同一块变形面只画一次（不重复叠面）：[68,69,70,71,72,73,74,75,76,77,78,79]
+PASS 变形图默认隐藏原构形面（只留变形面）：false
+PASS 换工况（恒载 → 活载）变形填充面画面改变：dc88101c05e4 / 62fa4e8ba1b6
+PASS 换工况后顶点色随之改变（同一块面）
+PASS 换工况后色阶范围或角点位移值改变：0.0009336178761228223 / 0.0001778793319865533
+PASS 切回恒载恢复同一张变形填充画面：dc88101c05e4 / dc88101c05e4
+PASS showUndeformed=false：变形填充面仍在：12
+PASS showUndeformed=false：原构形面隐藏
+PASS 非变形面不用顶点点色（没有假的应力云图）：[{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"}]
+PASS showUndeformed=true：变形填充面没有重复叠加：12 / 12
+PASS showUndeformed=true：原构形面恢复显示
+PASS 显示原构形开关改变画面：dc88101c05e4 / 2447181b866f
+PASS 原构形有填充面（恢复的是填充模式）：6
+PASS 恢复的原构形面是中性材质，不是位移云图：[{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"},{"vertexColors":false,"color":"#6f93b5"}]
+PASS 原构形面保持板的中性色 #6f93b5：["#6f93b5","#6f93b5","#6f93b5","#6f93b5","#6f93b5","#6f93b5"]
+PASS 再次关掉原构形恢复同一画面：2447181b866f / dc88101c05e4
+PASS 诊断给出第一个面的画布投影点：[412.8389480517959,369.76572081654]
+PASS 填充模式：点击面内部可选中该面：selection=68 / plates=[68,69,70,71,72,73]
+PASS 设置「面显示」下拉与 Ribbon 同步（filled）：filled
+PASS 设置里改面显示写回 store
+PASS 设置改模式后 Ribbon 勾选态同步：{"wire":"false","filled":"false","hidden":"true"}
+PASS 隐藏模式也能给出面位置的投影点（诊断用）：[412.633074926249,369.18391292567327]
+PASS 隐藏模式：同一位置点击不会选中面（面不可拾取）：selection=null
+PASS 隐藏模式：场景里没有面对象：0
+PASS localStorage 写入 surfaceDisplayMode=filled：{"displayMode":"wire","surfaceDisplayMode":"filled","showLoads":false,"showGravity":false,"showLabels":false,"showSupports":false,"showGrid":true,"colorMode":"default","pointerProfile":"rhino","deformationScaleMode":"auto","scale":1}
+PASS 刷新页面后从偏好恢复 filled：filled
+PASS 刷新后 Ribbon 勾选态恢复填充：{"wire":"false","filled":"true","hidden":"false"}
+PASS 浏览器控制台 0 非预期 error
+
+合计：63/63 PASS
