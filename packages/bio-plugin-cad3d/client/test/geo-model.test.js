@@ -16,6 +16,7 @@ import { test } from 'node:test'
 
 import {
   GEO_KIND_LABELS,
+  buildDeleteLayerPayload,
   buildDrawData,
   closedCurveVertices,
   collectBounds,
@@ -34,6 +35,7 @@ import {
   isArchDocument,
   isObjectLocked,
   isObjectVisible,
+  layerDeleteTargets,
   layerObjectCount,
   layerRows,
   layersOf,
@@ -777,6 +779,72 @@ test('layerRows：按 order 排序、带对象数与当前层标记、层色可�
   assert.equal(rows[0].color, undefined, '无层色时不写键（继承主题）')
   assert.equal(rows[3].locked, true)
   assert.equal(rows[2].visible, false)
+})
+
+test('layerDeleteTargets：排除被删层自身、按 order 排序、只返回 id/name/count', () => {
+  const rows = layerRows(makeLayerDocument())
+  const targets = layerDeleteTargets(rows, 'ly-2')
+  assert.deepEqual(
+    targets.map((target) => target.id),
+    ['ly-1', 'ly-3', 'ly-4'],
+  )
+  assert.deepEqual(
+    targets.map((target) => target.name),
+    ['默认图层', '参考', '锁定层'],
+  )
+  assert.deepEqual(
+    targets.map((target) => target.count),
+    [4, 1, 1],
+  )
+  assert.equal('order' in targets[0], false, '对话框只拿 id/name/count')
+  // 乱序输入仍按 order 输出，而不是按数组顺序。
+  assert.deepEqual(
+    layerDeleteTargets(
+      [
+        { id: 'ly-b', name: 'B', count: 2, order: 2 },
+        { id: 'ly-a', name: 'A', count: 1, order: 1 },
+        { id: 'ly-x', name: 'X', count: 5, order: 0 },
+      ],
+      'ly-x',
+    ).map((target) => target.id),
+    ['ly-a', 'ly-b'],
+  )
+  assert.deepEqual(layerDeleteTargets([], 'ly-1'), [])
+  // 畸形条目跳过而不是抛异常；缺 count 当作 0。
+  assert.deepEqual(layerDeleteTargets([null, { id: '' }, { id: 'ly-x' }], 'ly-1'), [
+    { id: 'ly-x', name: '', count: 0 },
+  ])
+})
+
+test('buildDeleteLayerPayload：空层不带 moveTo，有对象必须给且不能指向自身', () => {
+  assert.deepEqual(buildDeleteLayerPayload({ id: 'ly-2', count: 0 }, 'ly-1'), {
+    ok: true,
+    payload: { id: 'ly-2' },
+  })
+  assert.deepEqual(buildDeleteLayerPayload({ id: 'ly-2', count: 0 }), {
+    ok: true,
+    payload: { id: 'ly-2' },
+  })
+  // 空层即使传了 moveTo 也不带：服务端不需要这条语义。
+  assert.deepEqual(buildDeleteLayerPayload({ id: 'ly-2', count: 0 }, 'ly-2'), {
+    ok: true,
+    payload: { id: 'ly-2' },
+  })
+  assert.deepEqual(buildDeleteLayerPayload({ id: 'ly-2', count: 3 }, 'ly-1'), {
+    ok: true,
+    payload: { id: 'ly-2', moveTo: 'ly-1' },
+  })
+  const missing = buildDeleteLayerPayload({ id: 'ly-2', count: 3 })
+  assert.equal(missing.ok, false)
+  assert.match(missing.message, /3 个对象/)
+  const same = buildDeleteLayerPayload({ id: 'ly-2', count: 3 }, 'ly-2')
+  assert.equal(same.ok, false)
+  assert.match(same.message, /迁移目标/)
+  assert.equal(buildDeleteLayerPayload({ id: 'ly-2', count: 3 }, '   ').ok, false)
+  assert.equal(buildDeleteLayerPayload({ id: 'ly-2', count: 3 }, 42).ok, false)
+  assert.equal(buildDeleteLayerPayload({ id: 'ly-2', count: Number.NaN }, 'ly-1').payload.moveTo, undefined)
+  assert.equal(buildDeleteLayerPayload({ id: '' }, 'ly-1').ok, false)
+  assert.equal(buildDeleteLayerPayload(null, 'ly-1').ok, false)
 })
 
 test('ByLayer：隐藏层对象 visible=false，锁定层对象 locked=true 但仍可见', () => {

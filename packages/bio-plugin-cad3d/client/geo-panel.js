@@ -533,6 +533,7 @@ function appendPropsHint(doc, root) {
  *     newLayer?: () => object,
  *     renameLayer?: (layerId:string) => object,
  *     colorLayer?: (layerId:string) => object,
+ *     deleteLayer?: (layerId:string) => object,
  *     assignSelected?: () => object,
  *   },
  * }} [options]
@@ -625,23 +626,9 @@ export function createGeoObjectsPanel(session, options = {}) {
         if (!result.ok) notify(result.message, 'error')
       }
 
-      async function removeLayer(layer) {
-        if (typeof session.deleteLayer !== 'function') {
-          notify('几何会话尚未就绪，无法删除图层。', 'error')
-          return
-        }
-        // 不自动 moveTo、也不关按钮：当前层/最后一层/在用层的 409 原文要直接
-        // 给用户看（含 objectIds），“为什么删不掉”比一个灰按钮更有用。
-        const result = await session.deleteLayer(layer.id)
-        if (!result.ok) {
-          notify(result.message, 'error')
-          return
-        }
-        const moved =
-          Array.isArray(result.moved) && result.moved.length > 0
-            ? `，已迁移 ${result.moved.length} 个对象`
-            : ''
-        notify(`已删除图层 ${result.deleted ?? layer.id}${moved}。`, 'info')
+      function removeLayer(layer) {
+        // 删除统一走对话框：层上有对象时由用户选迁移目标层，409 只是第二道闸门。
+        runAction('deleteLayer', layer.id)
       }
 
       async function makeCurrent(layer) {
