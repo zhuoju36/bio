@@ -8,7 +8,7 @@
  * 另外覆盖三处曾经直接读 `member.points` 的界面入口：
  *  - 派生结点表（模型树"节点"组 / 属性面板的节点归属）；
  *  - 支座锚点（结点上的支座标记）；
- *  - 荷载目标 / 构件表（`endpointPointOf`、`memberLength`）。
+ *  - 荷载目标（`endpointPointOf`）。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -17,7 +17,6 @@ import { memberAnchorPoints as contractAnchorPoints } from '@zhuoju36/bio-struct
 
 import { endpointAnchorsAt, endpointPointOf } from '../load-target.js'
 import { deriveNodes, memberAnchorPoints, memberPoints } from '../nodes.js'
-import { memberLength } from '../tables.js'
 
 const HEX_CUBE = [
   [0, 0, 0],
@@ -129,11 +128,4 @@ test('荷载目标：缺 points 的体块端点可解析（不抛异常，锚点
   // 畸形 / 缺 points 的非体块：读不到就返回 undefined，不抛异常。
   assert.equal(endpointPointOf({ id: 9, kind: 'solid' }, 'i'), undefined)
   assert.equal(endpointPointOf({ id: 10, kind: 'frame' }, 'j'), undefined)
-})
-
-test('构件表长度列：体块显示 —（对角线不是杆长）', () => {
-  assert.equal(memberLength(SOLID_NO_POINTS), undefined)
-  assert.equal(memberLength({ id: 2, kind: 'solid', vertices: TET }), undefined)
-  // 框架仍按锚点算长度。
-  assert.equal(memberLength({ id: 3, kind: 'frame', points: [[0, 0, 0], [0, 0, 3]] }), 3)
 })

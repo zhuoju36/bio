@@ -803,47 +803,13 @@ export const SHOW_TABLE_TAB_EVENT = 'bio:struct-show-table-tab'
 export const RESULT_TABLE_TAB = 'results'
 
 /**
- * 结果视图 → 结果表分量 的跨包通道。
+ * 「切到某个结果视图」的跨包事件名。
  *
- * 结果视图命令在本包、结果表在 `bio-plugin-struct-workbench`（两个客户端插件
- * 互不依赖，用窗口事件，与 {@link SHOW_TABLE_TAB_EVENT} 同一套契约）：
- * 命令侧派发 `{ component }`，对方**真的切了**才把 `detail.handled` 置 true。
- *
- * `stress` / `mode` 没有对应的表格分量，不派发——表格保持用户当前选择。
+ * 工作台在求解成功后派发 `{ view }`，本包监听后切画布（见 `result-view.js`）。
+ * P159 起**不再**用它把底栏结果表切到某个分量：底栏结果表只有概览，结果视图
+ * 与表格之间没有联动。
  */
 export const RESULT_VIEW_EVENT = 'bio:struct-result-view'
-
-/** 结果视图 → 结果表分量（缺省 = 该视图不联动表格）。 */
-export const RESULT_VIEW_COMPONENTS = Object.freeze({
-  deformation: 'displacement',
-  momentY: 'M_y',
-  momentZ: 'M_z',
-  shearY: 'V_y',
-  shearZ: 'V_z',
-  axial: 'N',
-  torsion: 'T',
-})
-
-/**
- * 请求结果表切到某个分量。
- *
- * @param {string} component
- * @param {EventTarget|undefined|null} target 缺省 `globalThis`
- * @returns {boolean} 是否真的切了；没有监听器时为 false
- */
-export function requestResultView(component, target = globalThis) {
-  if (target === null || target === undefined || typeof target.dispatchEvent !== 'function') {
-    return false
-  }
-  if (typeof CustomEvent !== 'function') return false
-  const detail = { component, handled: false }
-  try {
-    target.dispatchEvent(new CustomEvent(RESULT_VIEW_EVENT, { detail }))
-  } catch {
-    return false
-  }
-  return detail.handled === true
-}
 
 /**
  * 请求把底栏切到某个标签。
@@ -959,11 +925,7 @@ export function createResultCommands({
         // 框架应力按分量拆按钮：先写分量再切视图，首次取数与首帧着色都用对分量。
         if (component !== undefined) store.setFrameStressComponent?.(component)
         store.setResultView(view)
-        // 结果表跟随视图切分量。矩阵外的视图（none / stress / mode）不派发：
-        // 「原始模型」尤其不能清空用户当前的分量——它只是"不看结果"，不是"换
-        // 一个结果分量"。target 必须用注入的那个（否则单测/宿主都拿不到事件）。
-        const tableComponent = RESULT_VIEW_COMPONENTS[view]
-        if (tableComponent !== undefined) requestResultView(tableComponent, target)
+        // P159：底栏结果表只有概览，结果视图不再联动表格分量。
         return available ? say(`结果视图：${t(titleKey)}`) : ''
       },
     }),

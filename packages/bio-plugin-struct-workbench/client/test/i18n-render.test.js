@@ -16,12 +16,7 @@ import { buildModelTree, modelTreePanel } from '../model-tree.js'
 import { buildProperties, propertiesPanel } from '../properties.js'
 import { resultsPanel } from '../results.js'
 import { buildSelectedResult } from '../selected-result.js'
-import {
-  RESULT_COMPONENT_OPTIONS,
-  buildComponentResultTable,
-  buildMemberTable,
-  tablesPanel,
-} from '../tables.js'
+import { buildResultTable, tablesPanel } from '../tables.js'
 import { axisTitleOf, buildTimeHistoryView, locateDof } from '../time-history-view.js'
 import {
   sampleDocument,
@@ -118,20 +113,22 @@ test('英文渲染：属性面板的字段名与标题', () => {
   })
 })
 
-test('英文渲染：表格表头（单位与分量符号不翻译）', () => {
+test('英文渲染：结果表概览表头（单位 / 结点编号不翻译）', () => {
   inEnglish(() => {
-    const table = buildMemberTable({ document: sampleDocument() })
-    const labels = table.columns.map((column) => column.label)
-    assert.deepEqual(labels, [
-      en('workbench.id'),
-      en('workbench.type'),
-      en('workbench.tables.col.element'),
-      en('workbench.section'),
-      en('workbench.material'),
-      'β',
-      'L / m',
-      en('workbench.status'),
-    ])
+    const table = buildResultTable({ document: sampleDocument(), run: sampleRunWithEndForces() })
+    assert.deepEqual(
+      table.columns.map((column) => column.label),
+      [
+        en('workbench.case'),
+        en('workbench.max-displacement'),
+        en('workbench.location'),
+        en('workbench.max-bending-moment'),
+        en('workbench.location'),
+        en('workbench.support-reactions'),
+      ],
+    )
+    assert.match(table.rows[0].cells[1].text, /mm$/, '位移单位 mm 不翻译')
+    assert.match(table.rows[0].cells[3].text, /kN·m$/, '弯矩单位 kN·m 不翻译')
   })
 })
 
@@ -224,42 +221,5 @@ test('英文错误外壳翻译，内核诊断码 / 服务端原文原样保留',
     )
     // 内核诊断码不是词条：任何语言下都不会被"翻译"成别的字符串。
     assert.ok(!JSON.stringify(translate('en-US', 'workbench.results.solve-failed')).includes('矩阵'))
-  })
-})
-
-test('英文渲染：结果表按分量视图的分量标签与列头（符号 / 单位不翻译）', () => {
-  inEnglish(() => {
-    // 分量标签逐个来自 catalog 的英文（缺词条会回退中文，这里能抓出来）。
-    for (const option of RESULT_COMPONENT_OPTIONS) {
-      assert.equal(t(option.key), en(option.key), `分量 ${option.id} 的英文来自词条`)
-    }
-    // 工程符号 N / V_y / M_z 在英文标签里原样保留。
-    assert.ok(en('workbench.component.axial').includes('N'))
-    assert.ok(en('workbench.component.shear-y').includes('V_y'))
-    assert.ok(en('workbench.component.moment-z').includes('M_z'))
-
-    const table = buildComponentResultTable(
-      {
-        document: sampleDocument(),
-        run: sampleRunWithEndForces(),
-        stale: false,
-        memberToElements: sampleMemberToElements(),
-      },
-      'N',
-    )
-    assert.deepEqual(
-      table.columns.map((column) => column.label),
-      [
-        en('workbench.tables.col.member'),
-        en('workbench.case'),
-        en('workbench.tables.col.end'),
-        en('workbench.tables.col.value'),
-        en('workbench.tables.col.unit'),
-      ],
-    )
-    // 单位 kN / kN·m / mm 与端号 i / j 是符号，不翻译。
-    const row = table.rows[0]
-    assert.equal(row.cells[4].text, 'kN')
-    assert.equal(row.cells[2].text, 'i')
   })
 })
