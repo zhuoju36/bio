@@ -422,8 +422,7 @@ export function openDxfExportDialog(options = {}) {
     handle = api.openDialog({
       id: DXF_EXPORT_DIALOG_ID,
       title: t('workbench.dxfExport.title'),
-      width: 620,
-      height: 360,
+      size: 'standard',
       modal: false,
       onBeforeClose: () => !busy,
       onClose: () => finish({ exported: false, available: true }),
@@ -544,7 +543,10 @@ export function openDxfExportDialog(options = {}) {
   })
   actions.append(cancelButton, exportButton)
 
-  content.append(parameters, checks, hint, selectionHint, errorBox, status, actions)
+  // P155：动作按钮进**平台页脚**（flex 布局天然 sticky，正文滚动时按钮不动），
+  // 错误条提到正文顶部——错误在视口外等于没报。
+  handle.footer.append(actions)
+  content.append(errorBox, parameters, checks, hint, selectionHint, status)
 
   function showError(message) {
     errorBox.textContent = message

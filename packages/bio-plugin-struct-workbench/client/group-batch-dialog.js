@@ -136,8 +136,8 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
     handle = api.openDialog({
       id: GROUP_BATCH_DIALOG_ID,
       title: t('workbench.group.batch-title'),
-      width: 520,
-      height: 440,
+      size: 'standard',
+      height: 480,
       onClose: () => {
         if (settled) return
         settled = true
@@ -153,6 +153,12 @@ export async function openGroupBatchAssignDialog(api, options = {}) {
   const kit = createDialogKit(api, doc)
   const root = kit.element('div', 'group-batch-root')
   handle.body.append(root)
+
+  // P155：焦点给正文第一个输入（不是标题栏的 ✕），Enter 提交简单表单。
+  handle.focusInitial?.()
+  handle.setOnSubmit?.(() => {
+    void submit()
+  })
   root.append(kit.element('p', 'group-dialog-lead', t('workbench.group.batch-lead')))
 
   const status = kit.element('p', 'group-dialog-status')

@@ -140,9 +140,23 @@ function el(tag, className = '', text = undefined) {
   return element
 }
 
-/** 生成一整套原语替身；测试把 `{ doc, ui }` 交给 section.render。 */
-export function createSettingsTestUi() {
+/**
+ * 生成一整套原语替身；测试把 `{ doc, ui }` 交给 section.render。
+ *
+ * P155：设置分区也通过 `ui.confirm/prompt/alert` 走 bio-ui 的统一消息对话框。
+ * 替身把每次确认的**请求对象**记到 `dialogs`（测试按 `message`/`tone` 断言），
+ * `confirm: () => false` 可模拟"用户取消"。
+ */
+export function createSettingsTestUi(options = {}) {
   const doc = new TestDocument()
+  const dialogs = []
+  const confirm =
+    typeof options.confirm === 'function'
+      ? options.confirm
+      : async (request) => {
+          dialogs.push(request)
+          return options.answer !== false
+        }
 
   const Button = (props) => {
     const element = el('button', 'bio-ui-btn')
@@ -426,7 +440,11 @@ export function createSettingsTestUi() {
 
   return {
     doc,
+    dialogs,
     ui: {
+      confirm,
+      prompt: async () => null,
+      alert: async () => {},
       Button,
       Card,
       Checkbox,

@@ -48,6 +48,7 @@
  */
 
 import { t } from './i18n.js'
+import { requireConfirm } from './dialog-confirm.js'
 import { blockedNotice, canEditModel } from './model-lock.js'
 import { CASE_TYPE_LABELS, openCaseDialog } from './case-dialog.js'
 import { openCombinationDialog } from './combination-dialog.js'
@@ -343,11 +344,14 @@ function notifyError(view, message) {
   view?.api?.notify?.(message, 'error')
 }
 
-/** 默认确认：有 `globalThis.confirm` 就问，没有就允许（与荷载面板同一约定）。 */
-function confirmAction(view, message) {
-  if (typeof view?.api?.confirm === 'function') return view.api.confirm(message) === true
-  if (typeof globalThis.confirm === 'function') return globalThis.confirm(message) === true
-  return true
+/**
+ * 删除前的确认（P155）：统一走宿主消息对话框（`api.ui.confirm`）。
+ *
+ * 拿不到确认能力时**拒绝**删除并报错——删除工况/组合是不可逆的文档改动，
+ * 不能把"宿主没实现确认"当成"用户同意"。
+ */
+async function confirmAction(view, message, options) {
+  return requireConfirm(view?.api, undefined, message, options)
 }
 
 /** 写成功后重读快照并重画（SSE 也会来一次，但不等它）。 */
@@ -411,7 +415,14 @@ async function removeCase(view, name) {
     notifyError(view, blockedNotice('tree-delete'))
     return
   }
-  if (!confirmAction(view, t('workbench.case-tree.confirm-delete-case', { name }))) {
+  if (
+    !(await confirmAction(view, t('workbench.case-tree.confirm-delete-case', { name }), {
+      title: '删除工况',
+      detail: '被组合引用时服务端会拒绝并给出引用清单。可以用撤销恢复。',
+      confirmLabel: '删除',
+      tone: 'danger',
+    }))
+  ) {
     return
   }
   const source = view?.source
@@ -440,7 +451,16 @@ async function removeCombination(view, name) {
     notifyError(view, blockedNotice('tree-delete'))
     return
   }
-  if (!confirmAction(view, t('workbench.case-tree.confirm-delete-combination', { name }))) return
+  if (
+    !(await confirmAction(view, t('workbench.case-tree.confirm-delete-combination', { name }), {
+      title: '删除荷载组合',
+      detail: '可以用撤销恢复。',
+      confirmLabel: '删除',
+      tone: 'danger',
+    }))
+  ) {
+    return
+  }
   const source = view?.source
   if (source === null || source === undefined || typeof source.saveCombination !== 'function') {
     notifyError(view, t('workbench.case-tree.delete-combination-unsupported'))

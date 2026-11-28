@@ -35,6 +35,7 @@ import type { ConfigDescribe } from '@zhuoju36/bio-core'
 import type { ConfigFormHandle, ConfigFormOptions } from './config-form.ts'
 import type { LocaleStore } from './i18n.ts'
 import type { UiPrimitives } from './primitives.ts'
+import type { MessageDialogApi } from './message-dialogs.ts'
 import type { ShellLayoutStore } from './layout.ts'
 import type { Ribbon, RibbonCommand, RibbonTabSpec } from './ribbon.ts'
 
@@ -245,7 +246,7 @@ export type SettingsSectionGroup = 'interface' | 'model' | 'plugins' | 'project'
  * 直接 import 这些 JS（没有 `/vendor/...`）。注入后同一份代码在浏览器与
  * 单测里都能装配（单测传替身即可）。
  */
-export interface SettingsUi extends UiPrimitives {
+export interface SettingsUi extends UiPrimitives, MessageDialogApi {
   renderConfigForm(
     container: HTMLElement,
     schema: ConfigDescribe,

@@ -37,6 +37,8 @@ function createApi({ openDialog } = {}) {
     notifications,
     statuses,
     api: {
+      // P155：删除确认走宿主消息对话框（api.ui.confirm），默认同意。
+      ui: { confirm: async () => true, prompt: async () => null },
       notify(message, kind = 'info') {
         notifications.push({ message, kind })
       },
@@ -535,9 +537,11 @@ test('生成组合：有生成器清单时用非模态对话框下拉，确认�
   const doc = createStubDocument()
   const dialogs = []
   const openDialog = (options) => {
-    const body = doc.createElement('div')
+    // 与平台 DialogHandle 同形：root 包含 body 与 footer（P155 动作在 footer）。
     const root = doc.createElement('div')
+    const body = doc.createElement('div')
     const footer = doc.createElement('div')
+    root.append(body, footer)
     const handle = {
       options,
       body,
@@ -577,8 +581,9 @@ test('生成组合：有生成器清单时用非模态对话框下拉，确认�
   )
   assert.equal(selects.length, 1)
   selects[0].value = 'custom'
+  // P155：动作按钮进 footer（与其它对话框一致），所以按整窗检索。
   const confirm = collectElements(
-    dialogs[0].body,
+    dialogs[0].root,
     (element) => element.className.includes('bio-generate-combinations-confirm'),
   )[0]
   assert.ok(confirm !== undefined)

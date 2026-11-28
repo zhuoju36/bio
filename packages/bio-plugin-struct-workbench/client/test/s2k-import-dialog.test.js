@@ -138,9 +138,14 @@ function createHarness({ locked = false, applyResponse = undefined } = {}) {
   const doc = createStubDocument()
   const openOptions = []
   let onClose = null
+  const dialogRoot = doc.createElement('div')
+  const dialogBody = doc.createElement('div')
+  const dialogFooter = doc.createElement('div')
+  dialogRoot.append(dialogBody, dialogFooter)
   const handle = {
-    body: doc.createElement('div'),
-    root: doc.createElement('div'),
+    body: dialogBody,
+    footer: dialogFooter,
+    root: dialogRoot,
     close() {
       if (typeof onClose === 'function') onClose()
     },
@@ -213,11 +218,11 @@ test('对话框：选文件后自动预览，显示计数 / 单位 / 未导入�
 
   const fileInput = byRole(handle.body, 's2k-file')[0]
   assert.ok(fileInput !== undefined)
-  assert.equal(byAction(handle.body, 's2k-confirm')[0].disabled, true, '选文件前不能确认')
+  assert.equal(byAction(handle.root, 's2k-confirm')[0].disabled, true, '选文件前不能确认')
 
   fileInput.files = [FILE]
   fileInput.dispatch('change')
-  await waitFor(() => byAction(handle.body, 's2k-confirm')[0].disabled === false, '自动预览完成')
+  await waitFor(() => byAction(handle.root, 's2k-confirm')[0].disabled === false, '自动预览完成')
 
   assert.equal(calls.length, 1)
   assert.equal(calls[0].action, 'preview')
@@ -231,7 +236,7 @@ test('对话框：选文件后自动预览，显示计数 / 单位 / 未导入�
   assert.match(report.textContent, /工况本期不导入/)
   assert.match(report.textContent, /示例：D/)
 
-  byAction(handle.body, 's2k-confirm')[0].dispatch('click')
+  byAction(handle.root, 's2k-confirm')[0].dispatch('click')
   const result = await done
   assert.equal(result.imported, true)
   assert.equal(result.available, true)
@@ -246,15 +251,15 @@ test('对话框：锁定态可预览、确认禁用并说明解锁路径', async
   const lockedNotice = byRole(handle.body, 's2k-locked')[0]
   assert.equal(lockedNotice.hidden, false)
   assert.match(lockedNotice.textContent, /已锁定/)
-  assert.equal(byAction(handle.body, 's2k-confirm')[0].disabled, true)
+  assert.equal(byAction(handle.root, 's2k-confirm')[0].disabled, true)
 
   const fileInput = byRole(handle.body, 's2k-file')[0]
   fileInput.files = [FILE]
   fileInput.dispatch('change')
-  await waitFor(() => calls.length === 1 && byAction(handle.body, 's2k-preview')[0].disabled === false, '预览完成')
-  assert.equal(byAction(handle.body, 's2k-confirm')[0].disabled, true, '锁定态确认始终禁用')
+  await waitFor(() => calls.length === 1 && byAction(handle.root, 's2k-preview')[0].disabled === false, '预览完成')
+  assert.equal(byAction(handle.root, 's2k-confirm')[0].disabled, true, '锁定态确认始终禁用')
 
-  byAction(handle.body, 's2k-cancel')[0].dispatch('click')
+  byAction(handle.root, 's2k-cancel')[0].dispatch('click')
   const result = await done
   assert.equal(result.imported, false)
 })
@@ -267,11 +272,11 @@ test('对话框：apply 失败显示服务端原文，不关窗', async () => {
   const fileInput = byRole(handle.body, 's2k-file')[0]
   fileInput.files = [FILE]
   fileInput.dispatch('change')
-  await waitFor(() => byAction(handle.body, 's2k-confirm')[0].disabled === false, '预览完成')
-  byAction(handle.body, 's2k-confirm')[0].dispatch('click')
+  await waitFor(() => byAction(handle.root, 's2k-confirm')[0].disabled === false, '预览完成')
+  byAction(handle.root, 's2k-confirm')[0].dispatch('click')
   await waitFor(() => byRole(handle.body, 's2k-error')[0].hidden === false, '错误显示')
   assert.match(byRole(handle.body, 's2k-error')[0].textContent, /模型已锁定/)
-  byAction(handle.body, 's2k-cancel')[0].dispatch('click')
+  byAction(handle.root, 's2k-cancel')[0].dispatch('click')
   const result = await done
   assert.equal(result.imported, false)
 })

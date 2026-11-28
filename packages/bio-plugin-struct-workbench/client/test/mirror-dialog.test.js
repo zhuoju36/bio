@@ -230,7 +230,8 @@ test('镜像对话框：打开即算预览（X=0 快捷平面），应用 = mirr
   })
   assert.match(handle.body.textContent, /选中：1 个构件、0 条连接/)
   assert.match(handle.body.textContent, /将新建 1 构件、1 支座、3 荷载条目/)
-  assert.match(handle.body.textContent, /镜像只是复制方式/)
+  // P155：说明从正文末尾挪到窗口标题下的 description（不再和正文重复）。
+  assert.match(host.last().options.description, /镜像只是复制方式/)
 
   byClass(host.last().root, 'mirror-apply').dispatch('click')
   await flush(0)
