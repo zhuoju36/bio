@@ -16,16 +16,24 @@ import { test } from 'node:test'
 import {
   buildIntersectionPointPayloads,
   buildLoftPayload,
+  buildMeshBooleanPayload,
   buildPatchPayload,
   buildSplitPayloads,
   buildSweepPayload,
   createGeoCommands,
   createGeoLayerCommands,
+  createGeoMeshCommands,
   createGeoPickController,
   curveEditUnavailableReason,
   geoPointCount,
+  meshSelectionReason,
+  parseMeshBooleanOp,
+  parseMeshExportFormat,
+  parseMeshSimplifyRatio,
   parseSplitParameters,
   selectedCurveObjects,
+  selectedMeshObjects,
+  selectedMeshesInDocumentOrder,
   selectedObject,
   selectedObjectIds,
   targetLayer,
@@ -1559,4 +1567,197 @@ test('交点 payload：坐标 round 到 1e-6 去重，无交点返回空数组',
   ])
   assert.deepEqual(buildIntersectionPointPayloads([]), { ok: true, payloads: [] })
   assert.deepEqual(buildIntersectionPointPayloads(null), { ok: true, payloads: [] })
+})
+
+
+/* ─────────────────── 网格命令（P176/M5b） ─────────────────── */
+
+function makeMeshObject(id, triangleCount = 12) {
+  return {
+    kind: 'mesh',
+    id,
+    layerId: 'ly-1',
+    positionsBase64: '',
+    indicesBase64: '',
+    triangleCount,
+    vertexCount: 8,
+  }
+}
+
+function makeMeshDocument() {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 0, mesh: 2, layer: 1 },
+    objects: [
+      makeMeshObject('ms-1'),
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      makeMeshObject('ms-2', 8),
+    ],
+  }
+}
+
+function meshHarness(selectedIds = []) {
+  const calls = []
+  const notified = []
+  const refreshed = []
+  let state = makeState({ document: makeMeshDocument(), selectedId: selectedIds[0] ?? null, selectedIds })
+  const action = (name) => async () => {
+    calls.push(name)
+    return { ok: true }
+  }
+  const commands = createGeoMeshCommands({
+    getState: () => state,
+    notify: (message, kind) => notified.push({ message, kind }),
+    refreshRibbon: () => refreshed.push(1),
+    actions: {
+      importMesh: action('importMesh'),
+      booleanMeshes: action('booleanMeshes'),
+      simplifyMesh: action('simplifyMesh'),
+      repairMesh: action('repairMesh'),
+      measureMesh: action('measureMesh'),
+      exportMesh: action('exportMesh'),
+    },
+  })
+  return {
+    commands,
+    calls,
+    notified,
+    refreshed,
+    setState: (next) => {
+      state = { ...state, ...next }
+    },
+    byId: (id) => commands.find((command) => command.id === id),
+  }
+}
+
+test('网格命令表：六个固定 id/标题/组/顺序，未加载/忙一律禁用', () => {
+  const { commands } = meshHarness()
+  assert.deepEqual(
+    commands.map((command) => [
+      command.id,
+      command.title,
+      command.tab,
+      command.group,
+      command.groupLabel,
+    ]),
+    [
+      ['cad3d.geo.mesh-import', '导入网格…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-boolean', '网格布尔…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-simplify', '减面…', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-repair', '修复网格', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-measure', '测量网格', 'model', 'cad3d-geo-mesh', '网格'],
+      ['cad3d.geo.mesh-export', '导出网格…', 'model', 'cad3d-geo-mesh', '网格'],
+    ],
+  )
+  assert.deepEqual(
+    commands.map((command) => command.order),
+    [300, 310, 320, 330, 340, 350],
+  )
+  assert.ok(
+    commands.every((command) => typeof command.icon === 'string' && command.icon.includes('<svg')),
+  )
+  const idle = meshHarness()
+  idle.setState({ loaded: false, document: null })
+  for (const command of idle.commands) {
+    assert.equal(command.enabled(), false, command.id)
+    assert.match(command.disabledReason(), /尚未加载/, command.id)
+  }
+  const busy = meshHarness(['ms-1'])
+  busy.setState({ busy: true })
+  for (const command of busy.commands) {
+    assert.equal(command.enabled(), false, command.id)
+    assert.match(command.disabledReason(), /正在执行/, command.id)
+  }
+})
+
+test('网格选择原因：数量与类型不足都给可改文案', () => {
+  const empty = makeState({ document: makeMeshDocument() })
+  assert.equal(meshSelectionReason(empty, 1), '先选中 1 个网格。')
+  assert.equal(meshSelectionReason(empty, 2), '先选中 2 个网格。')
+  const one = makeState({
+    document: makeMeshDocument(),
+    selectedId: 'ms-1',
+    selectedIds: ['ms-1'],
+  })
+  assert.equal(meshSelectionReason(one, 1), null)
+  assert.match(meshSelectionReason(one, 2), /需要恰好 2 个网格（当前选中 1 个对象）/)
+  const wrongKind = makeState({
+    document: makeMeshDocument(),
+    selectedId: 'pt-1',
+    selectedIds: ['pt-1'],
+  })
+  assert.match(meshSelectionReason(wrongKind, 1), /是点，不是网格/)
+  const two = makeState({
+    document: makeMeshDocument(),
+    selectedId: 'ms-2',
+    selectedIds: ['ms-2', 'ms-1'],
+  })
+  assert.equal(meshSelectionReason(two, 2), null)
+  assert.deepEqual(
+    selectedMeshesInDocumentOrder(two).map((object) => object.id),
+    ['ms-1', 'ms-2'],
+    '布尔 a/b 按对象列表顺序，不按点选先后',
+  )
+  assert.deepEqual(
+    selectedMeshObjects(two).map((object) => object.id),
+    ['ms-2', 'ms-1'],
+    '选择顺序仍在 selectedMeshObjects 里保留',
+  )
+})
+
+test('网格命令启用：布尔恰 2、其余恰 1；运行转给注入动作', async () => {
+  const one = meshHarness(['ms-1'])
+  assert.equal(one.byId('cad3d.geo.mesh-boolean').enabled(), false)
+  assert.match(one.byId('cad3d.geo.mesh-boolean').disabledReason(), /需要恰好 2 个网格/)
+  for (const id of [
+    'cad3d.geo.mesh-simplify',
+    'cad3d.geo.mesh-repair',
+    'cad3d.geo.mesh-measure',
+    'cad3d.geo.mesh-export',
+  ]) {
+    assert.equal(one.byId(id).enabled(), true, id)
+  }
+  assert.equal(one.byId('cad3d.geo.mesh-import').enabled(), true)
+
+  const two = meshHarness(['ms-1', 'ms-2'])
+  assert.equal(two.byId('cad3d.geo.mesh-boolean').enabled(), true)
+  assert.match(two.byId('cad3d.geo.mesh-simplify').disabledReason(), /需要恰好 1 个网格/)
+
+  await two.byId('cad3d.geo.mesh-boolean').run()
+  await two.byId('cad3d.geo.mesh-simplify').run()
+  await two.byId('cad3d.geo.mesh-import').run()
+  assert.deepEqual(two.calls, ['booleanMeshes', 'simplifyMesh', 'importMesh'])
+  assert.equal(two.refreshed.length, 3)
+})
+
+test('网格 payload/参数：布尔 op 白名单、减面 0.05–0.95、导出三格式', () => {
+  const built = buildMeshBooleanPayload('ms-1', 'ms-2', 'union')
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.payload, { a: 'ms-1', b: 'ms-2', op: 'union' })
+  assert.deepEqual(buildMeshBooleanPayload('ms-1', 'ms-2', 'difference').payload, {
+    a: 'ms-1',
+    b: 'ms-2',
+    op: 'difference',
+  })
+  assert.equal(buildMeshBooleanPayload('ms-1', 'ms-1', 'union').ok, false)
+  assert.match(buildMeshBooleanPayload('ms-1', 'ms-2', 'xor').message, /未知的布尔运算/)
+  assert.equal(buildMeshBooleanPayload('', 'ms-2', 'union').ok, false)
+
+  assert.equal(parseMeshBooleanOp('intersection'), 'intersection')
+  assert.equal(parseMeshBooleanOp('xor'), undefined)
+  assert.equal(parseMeshExportFormat('ply'), 'ply')
+  assert.equal(parseMeshExportFormat('step'), undefined)
+
+  assert.deepEqual(parseMeshSimplifyRatio('0.5'), { ok: true, value: 0.5 })
+  assert.deepEqual(parseMeshSimplifyRatio('0.05'), { ok: true, value: 0.05 })
+  assert.deepEqual(parseMeshSimplifyRatio('0.95'), { ok: true, value: 0.95 })
+  assert.match(parseMeshSimplifyRatio('0.04').message, /0\.05–0\.95/)
+  assert.match(parseMeshSimplifyRatio('0.96').message, /0\.05–0\.95/)
+  assert.match(parseMeshSimplifyRatio('').message, /不能为空/)
+  assert.match(parseMeshSimplifyRatio('abc').message, /不是有效数字/)
 })

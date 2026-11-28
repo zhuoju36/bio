@@ -1,0 +1,522 @@
+/**
+ * 网格内核会话测试（Node + mock fetch，不加载 three / DOM）。
+ *
+ * 钉住 P176/M5b 的客户端契约：
+ *  - 文档网格 → POST /api/mesh（按几何签名缓存，重复操作零请求）；
+ *  - 布尔：两个文档网格建内核对象 → /api/mesh/boolean → read → 写文档；
+ *  - 减面：simplify → read → /api/geo/update 替换原对象；
+ *  - 修复：只有焊缝/去退化/翻面才更新文档；边界边只是统计；
+ *  - 测量/导出原样返回内核数字/文件名；503/400/422 的 message 原文进结果；
+ *  - 删除对象/换文档 dispose 内核网格；所有操作串行执行。
+ */
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { encodeMeshGeometry } from '../geo-model.js'
+import {
+  GEO_MESH_ENDPOINTS,
+  createGeoMeshSession,
+  meshFormatFromFilename,
+} from '../geo-mesh-session.js'
+
+const CUBE_POSITIONS = [
+  0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0,
+  0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+]
+const CUBE_INDICES = [
+  0, 2, 1, 0, 3, 2,
+  4, 5, 6, 4, 6, 7,
+  0, 1, 5, 0, 5, 4,
+  3, 7, 6, 3, 6, 2,
+  0, 4, 7, 0, 7, 3,
+  1, 2, 6, 1, 6, 5,
+]
+
+function cubeEncoded(offsetX = 0) {
+  const positions = Float32Array.from(CUBE_POSITIONS)
+  if (offsetX !== 0) {
+    for (let index = 0; index < positions.length; index += 3) positions[index] += offsetX
+  }
+  return encodeMeshGeometry(positions, Uint32Array.from(CUBE_INDICES))
+}
+
+function cubeMesh(id, offsetX = 0) {
+  return { kind: 'mesh', id, layerId: 'ly-1', ...cubeEncoded(offsetX), style: { name: id } }
+}
+
+function makeDocument(objects) {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [{ id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 }],
+    currentLayerId: 'ly-1',
+    counters: { point: 0, curve: 0, surface: 0, mesh: objects.length, layer: 1 },
+    objects,
+  }
+}
+
+function response(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return body
+    },
+  }
+}
+
+function infoOf(meshId, extra = {}) {
+  return {
+    meshId,
+    vertexCount: 8,
+    triangleCount: 12,
+    volume: 1,
+    area: 6,
+    manifold: true,
+    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+    ...extra,
+  }
+}
+
+/** 把内核网格的 base64 payload 还原成 `/api/mesh/read` 返回的数组形态。 */
+function readPayload(payload) {
+  const positions = Buffer.from(payload.positionsBase64, 'base64')
+  const indices = Buffer.from(payload.indicesBase64, 'base64')
+  const positionValues = []
+  for (let index = 0; index + 3 < positions.length; index += 4) {
+    positionValues.push(positions.readFloatLE(index))
+  }
+  const indexValues = []
+  for (let index = 0; index + 3 < indices.length; index += 4) {
+    indexValues.push(indices.readUInt32LE(index))
+  }
+  const normalValues = []
+  if (typeof payload.normalsBase64 === 'string') {
+    const normalBytes = Buffer.from(payload.normalsBase64, 'base64')
+    for (let index = 0; index + 3 < normalBytes.length; index += 4) {
+      normalValues.push(normalBytes.readFloatLE(index))
+    }
+  }
+  const mesh = {
+    positions: positionValues,
+    indices: indexValues,
+    faceOfTriangle: [],
+    edges: [],
+  }
+  if (normalValues.length > 0) mesh.normals = normalValues
+  return mesh
+}
+
+function makeFakeGeoSession() {
+  const calls = []
+  let selected = null
+  let counter = 0
+  return {
+    calls,
+    get selected() {
+      return selected
+    },
+    async create(payload) {
+      calls.push({ method: 'create', payload })
+      counter += 1
+      const id = `ms-${9 + counter}`
+      selected = id
+      return { ok: true, id }
+    },
+    async update(id, patch) {
+      calls.push({ method: 'update', id, patch })
+      return { ok: true, id }
+    },
+    select(id) {
+      selected = id
+      return id
+    },
+  }
+}
+
+/**
+ * mock 内核：默认是一条完整可用的内核；`overrides[path]` 覆盖单个端点。
+ * 返回的 `calls` 记录每个请求的 path/payload，断言请求序列与请求体。
+ */
+function makeHarness({ document, geoSession, overrides = {} } = {}) {
+  const calls = []
+  const meshes = new Map()
+  let meshCounter = 0
+  let repairStats = { weldedVertices: 2, removedTriangles: 1, flippedTriangles: 0, boundaryEdges: 0, nonManifoldEdges: 0 }
+
+  function nextMesh(payload) {
+    meshCounter += 1
+    const meshId = `mesh-${meshCounter}`
+    meshes.set(meshId, payload ?? cubeEncoded())
+    return meshId
+  }
+
+  const handlers = {
+    [GEO_MESH_ENDPOINTS.create]: ({ payload }) => {
+      const meshId = nextMesh({
+        positionsBase64: payload.positionsBase64,
+        indicesBase64: payload.indicesBase64,
+        ...(payload.normalsBase64 === undefined ? {} : { normalsBase64: payload.normalsBase64 }),
+      })
+      return { status: 200, body: { ok: true, info: infoOf(meshId) } }
+    },
+    [GEO_MESH_ENDPOINTS.boolean]: ({ payload }) => {
+      const meshId = nextMesh({
+        positionsBase64: meshes.get(payload.a).positionsBase64,
+        indicesBase64: meshes.get(payload.a).indicesBase64,
+      })
+      return { status: 200, body: { ok: true, info: infoOf(meshId, { volume: 1.5, area: 8 }) } }
+    },
+    [GEO_MESH_ENDPOINTS.simplify]: ({ payload }) => {
+      const meshId = nextMesh({
+        positionsBase64: meshes.get(payload.meshId).positionsBase64,
+        indicesBase64: meshes.get(payload.meshId).indicesBase64,
+      })
+      return {
+        status: 200,
+        body: { ok: true, info: infoOf(meshId, { triangleCount: 6 }) },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.repair]: () => {
+      const meshId = nextMesh(cubeEncoded())
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          result: { meshId, info: infoOf(meshId), ...repairStats },
+        },
+      }
+    },
+    [GEO_MESH_ENDPOINTS.measure]: ({ payload }) => ({
+      status: 200,
+      body: {
+        ok: true,
+        measure: {
+          volume: payload.meshId === 'mesh-2' ? 2.5 : 1,
+          area: 6,
+          triangleCount: 12,
+          manifold: true,
+          bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+        },
+      },
+    }),
+    [GEO_MESH_ENDPOINTS.export]: ({ payload }) => ({
+      status: 200,
+      body: {
+        ok: true,
+        filename: `${payload.meshId}.${payload.format}`,
+        bytesBase64: 'T0JKOg==',
+      },
+    }),
+    [GEO_MESH_ENDPOINTS.import]: () => {
+      const meshId = nextMesh(cubeEncoded())
+      return { status: 200, body: { ok: true, info: infoOf(meshId) } }
+    },
+    [GEO_MESH_ENDPOINTS.read]: ({ payload }) => ({
+      status: 200,
+      body: { ok: true, mesh: readPayload(meshes.get(payload.meshId)) },
+    }),
+    [GEO_MESH_ENDPOINTS.dispose]: ({ payload }) => {
+      meshes.delete(payload.meshId)
+      return { status: 200, body: { ok: true, disposed: true } }
+    },
+  }
+
+  const fetchImpl = async (path, init) => {
+    const payload = init?.body === undefined ? undefined : JSON.parse(init.body)
+    calls.push({ path, payload })
+    const handler = overrides[path] ?? handlers[path]
+    if (typeof handler !== 'function') throw new Error(`unexpected fetch ${path}`)
+    const result = await handler({ path, payload })
+    return response(result.status, result.body)
+  }
+
+  const session = createGeoMeshSession({ fetchImpl, geoSession })
+  return {
+    session,
+    calls,
+    meshes,
+    setRepairStats: (next) => {
+      repairStats = { ...repairStats, ...next }
+    },
+    callsTo: (path) => calls.filter((call) => call.path === path),
+  }
+}
+
+test('布尔：两个文档网格建内核对象 → boolean → read → 写文档，结果网格被释放', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 0.5)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const result = await session.booleanToDocument('ms-1', 'ms-2', 'union')
+  assert.equal(result.ok, true)
+  assert.equal(result.id, 'ms-10')
+  assert.equal(result.op, 'union')
+  assert.deepEqual(result.sources, ['ms-1', 'ms-2'])
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.create).length, 2, '两个输入各建一次内核网格')
+  const booleanCall = harness.callsTo(GEO_MESH_ENDPOINTS.boolean)[0]
+  assert.deepEqual(booleanCall.payload, { op: 'union', a: 'mesh-1', b: 'mesh-2' })
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.read).length, 1)
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.dispose)[0].payload.meshId, 'mesh-3')
+  assert.equal(harness.meshes.has('mesh-3'), false, '结果网格读完后释放')
+  assert.equal(harness.meshes.has('mesh-1'), true, '输入内核网格保留（文档对象还在）')
+  assert.equal(geo.calls.filter((call) => call.method === 'create').length, 1)
+  assert.equal(geo.calls[0].payload.kind, 'mesh')
+  assert.equal(typeof geo.calls[0].payload.positionsBase64, 'string')
+  assert.equal(geo.selected, 'ms-10', '成功后选中新对象')
+  // 输入对象仍在同一份文档里：布尔不删输入。
+  assert.equal(document.objects.filter((object) => object.kind === 'mesh').length, 2)
+})
+
+test('缓存：同一网格重复测量只建一次内核网格；measure 数字进 state', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const first = await session.measureObject('ms-1')
+  assert.equal(first.ok, true)
+  assert.equal(first.measure.volume, 1)
+  const second = await session.measureObject('ms-1')
+  assert.equal(second.ok, true)
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.create).length, 1, '第二次命中定义缓存')
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.measure).length, 2)
+  const state = session.state().find((record) => record.objectId === 'ms-1')
+  assert.equal(state.meshId, 'mesh-1')
+  assert.equal(state.loading, false)
+  assert.equal(state.error, null)
+  assert.equal(state.measure.volume, 1)
+  assert.equal(state.hasMesh, true)
+  assert.equal(session.getMeasure('ms-1').area, 6)
+})
+
+test('减面：simplify → read → /api/geo/update 替换原对象，并选中原 id', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const result = await session.simplifyToDocument('ms-1', 0.5)
+  assert.equal(result.ok, true)
+  assert.equal(result.id, 'ms-1')
+  assert.equal(result.triangleCount, 6)
+  assert.equal(result.beforeTriangleCount, 12)
+  const simplifyCall = harness.callsTo(GEO_MESH_ENDPOINTS.simplify)[0]
+  assert.deepEqual(simplifyCall.payload, { meshId: 'mesh-1', targetRatio: 0.5 })
+  assert.equal(harness.callsTo(GEO_MESH_ENDPOINTS.dispose)[0].payload.meshId, 'mesh-2')
+  const update = geo.calls.find((call) => call.method === 'update')
+  assert.equal(update.id, 'ms-1')
+  assert.equal(typeof update.patch.positionsBase64, 'string')
+  assert.equal(typeof update.patch.indicesBase64, 'string')
+  assert.equal(geo.selected, 'ms-1', '减面后仍选中原对象')
+  // 越界比例在客户端先拒绝，零请求。
+  const callsBefore = harness.calls.length
+  const rejected = await session.simplifyToDocument('ms-1', 1.5)
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.message, /\(0,1\]/)
+  assert.equal(harness.calls.length, callsBefore)
+})
+
+test('修复：焊缝/去退化/翻面才更新文档；无变化只报告数字', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const changedHarness = makeHarness({ document, geoSession: geo })
+  await changedHarness.session.sync(document)
+  const changed = await changedHarness.session.repairToDocument('ms-1')
+  assert.equal(changed.ok, true)
+  assert.equal(changed.changed, true)
+  assert.equal(changed.result.weldedVertices, 2)
+  assert.equal(changed.result.removedTriangles, 1)
+  assert.equal(geo.calls.filter((call) => call.method === 'update').length, 1)
+  assert.equal(changedHarness.callsTo(GEO_MESH_ENDPOINTS.dispose)[0].payload.meshId, 'mesh-2')
+
+  const unchangedGeo = makeFakeGeoSession()
+  const unchangedHarness = makeHarness({
+    document: makeDocument([cubeMesh('ms-1')]),
+    geoSession: unchangedGeo,
+  })
+  unchangedHarness.setRepairStats({
+    weldedVertices: 0,
+    removedTriangles: 0,
+    flippedTriangles: 0,
+    boundaryEdges: 3,
+    nonManifoldEdges: 2,
+  })
+  await unchangedHarness.session.sync(makeDocument([cubeMesh('ms-1')]))
+  const unchanged = await unchangedHarness.session.repairToDocument('ms-1')
+  assert.equal(unchanged.ok, true)
+  assert.equal(unchanged.changed, false)
+  assert.equal(unchanged.result.boundaryEdges, 3)
+  assert.equal(unchanged.result.nonManifoldEdges, 2)
+  assert.equal(unchangedGeo.calls.filter((call) => call.method === 'update').length, 0)
+  assert.equal(unchangedHarness.callsTo(GEO_MESH_ENDPOINTS.dispose).length, 1, '结果网格仍要释放')
+})
+
+test('导入：扩展名决定格式；未知扩展名零请求；成功后写文档并选中', async () => {
+  assert.equal(meshFormatFromFilename('cube.obj'), 'obj')
+  assert.equal(meshFormatFromFilename('CUBE.STL'), 'stl')
+  assert.equal(meshFormatFromFilename('a.b.ply'), 'ply')
+  assert.equal(meshFormatFromFilename('cube.step'), undefined)
+  assert.equal(meshFormatFromFilename('cube'), undefined)
+
+  const document = makeDocument([])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const result = await session.importFileToDocument({
+    name: 'cube.obj',
+    dataBase64: 'T0JKOg==',
+  })
+  assert.equal(result.ok, true)
+  assert.equal(result.format, 'obj')
+  assert.equal(result.id, 'ms-10')
+  const importCall = harness.callsTo(GEO_MESH_ENDPOINTS.import)[0]
+  assert.deepEqual(importCall.payload, { format: 'obj', bytesBase64: 'T0JKOg==' })
+  assert.equal(geo.selected, 'ms-10')
+
+  const callsBefore = harness.calls.length
+  const rejected = await session.importFileToDocument({
+    name: 'cube.step',
+    dataBase64: 'T0JKOg==',
+  })
+  assert.equal(rejected.ok, false)
+  assert.match(rejected.message, /只支持 \.obj \/ \.stl \/ \.ply/)
+  assert.equal(harness.calls.length, callsBefore, '未知扩展名不发请求')
+  const empty = await session.importFileToDocument({ name: 'cube.obj', dataBase64: '' })
+  assert.equal(empty.ok, false)
+})
+
+test('导出：返回内核文件名与 base64 字节；格式白名单与 422 原文', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const result = await session.exportObject('ms-1', 'obj')
+  assert.equal(result.ok, true)
+  assert.equal(result.filename, 'mesh-1.obj')
+  assert.equal(result.bytesBase64, 'T0JKOg==')
+  const exportCall = harness.callsTo(GEO_MESH_ENDPOINTS.export)[0]
+  assert.deepEqual(exportCall.payload, { meshId: 'mesh-1', format: 'obj' })
+
+  const callsBefore = harness.calls.length
+  const invalid = await session.exportObject('ms-1', 'step')
+  assert.equal(invalid.ok, false)
+  assert.match(invalid.message, /不支持的网格格式/)
+  assert.equal(harness.calls.length, callsBefore, '非法格式零请求')
+
+  const failingDocument = makeDocument([cubeMesh('ms-1')])
+  const failing = makeHarness({
+    document: failingDocument,
+    geoSession: makeFakeGeoSession(),
+    overrides: {
+      [GEO_MESH_ENDPOINTS.export]: () => ({
+        status: 422,
+        body: {
+          ok: false,
+          error: { code: 'mesh-operation-failed', message: '导出失败：网格为空' },
+        },
+      }),
+    },
+  })
+  await failing.session.sync(failingDocument)
+  const failed = await failing.session.exportObject('ms-1', 'obj')
+  assert.equal(failed.ok, false)
+  assert.equal(failed.code, 'mesh-operation-failed')
+  assert.equal(failed.message, '导出失败：网格为空', '服务端 message 原样透出')
+  assert.equal(failed.status, 422)
+})
+
+test('内核错误：503 与 400 的 message 原样进结果/状态，不伪造网格', async () => {
+  const document = makeDocument([cubeMesh('ms-1')])
+  const harness = makeHarness({
+    document,
+    geoSession: makeFakeGeoSession(),
+    overrides: {
+      [GEO_MESH_ENDPOINTS.create]: () => ({
+        status: 503,
+        body: {
+          ok: false,
+          error: { code: 'mesh-unavailable', message: '网格内核不可用：wasm 装载失败' },
+        },
+      }),
+    },
+  })
+  const session = harness.session
+  await session.sync(document)
+  const result = await session.measureObject('ms-1')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'mesh-unavailable')
+  assert.equal(result.message, '网格内核不可用：wasm 装载失败')
+  const record = session.state().find((state) => state.objectId === 'ms-1')
+  assert.equal(record.meshId, null)
+  assert.equal(record.error, '网格内核不可用：wasm 装载失败')
+  assert.equal(record.hasMesh, false)
+
+  const badDocument = makeDocument([cubeMesh('ms-1')])
+  const bad = makeHarness({
+    document: badDocument,
+    geoSession: makeFakeGeoSession(),
+    overrides: {
+      [GEO_MESH_ENDPOINTS.create]: () => ({
+        status: 400,
+        body: {
+          ok: false,
+          error: {
+            code: 'mesh-invalid-parameter',
+            message: 'positionsBase64 不是合法 base64',
+            field: 'positionsBase64',
+          },
+        },
+      }),
+    },
+  })
+  await bad.session.sync(badDocument)
+  const rejected = await bad.session.measureObject('ms-1')
+  assert.equal(rejected.ok, false)
+  assert.equal(rejected.field, 'positionsBase64')
+  assert.equal(rejected.message, 'positionsBase64 不是合法 base64')
+})
+
+test('对账：删除对象后 dispose 内核网格；两次操作按到达顺序串行', async () => {
+  const document = makeDocument([cubeMesh('ms-1'), cubeMesh('ms-2', 0.5)])
+  const geo = makeFakeGeoSession()
+  const harness = makeHarness({ document, geoSession: geo })
+  const session = harness.session
+  await session.sync(document)
+
+  const [first, second] = await Promise.all([
+    session.measureObject('ms-1'),
+    session.measureObject('ms-2'),
+  ])
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  assert.deepEqual(
+    harness.calls.map((call) => call.path),
+    [
+      GEO_MESH_ENDPOINTS.create,
+      GEO_MESH_ENDPOINTS.measure,
+      GEO_MESH_ENDPOINTS.create,
+      GEO_MESH_ENDPOINTS.measure,
+    ],
+    '第二个操作等第一个完成后才开始',
+  )
+  assert.equal(session.state().length, 2)
+
+  const nextDocument = makeDocument([cubeMesh('ms-2', 0.5)])
+  await session.sync(nextDocument)
+  assert.equal(session.state().some((record) => record.objectId === 'ms-1'), false)
+  const disposed = harness.callsTo(GEO_MESH_ENDPOINTS.dispose).map((call) => call.payload.meshId)
+  assert.ok(disposed.includes('mesh-1'), '删除对象的内核网格被释放')
+  assert.equal(session.state().some((record) => record.objectId === 'ms-2'), true)
+})

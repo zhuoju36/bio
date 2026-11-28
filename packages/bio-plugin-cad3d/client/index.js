@@ -21,9 +21,13 @@ import {
   buildIntersectionPointPayloads,
   createGeoCommands,
   createGeoLayerCommands,
+  createGeoMeshCommands,
   createGeoPickController,
   curveEditUnavailableReason,
+  meshSelectionReason,
   selectedCurveObjects,
+  selectedMeshObjects,
+  selectedMeshesInDocumentOrder,
   selectedObject,
 } from './geo-commands.js'
 import {
@@ -38,13 +42,22 @@ import {
   openExtrudeSurfaceDialog,
   openLayerEditDialog,
   openLayerNewDialog,
+  openMeshBooleanDialog,
+  openMeshExportDialog,
+  openMeshSimplifyDialog,
   openMovePointDialog,
   openPointDialog,
   openRevolveSurfaceDialog,
 } from './geo-dialogs.js'
-import { currentLayer, layerRows } from './geo-model.js'
+import {
+  currentLayer,
+  formatArea,
+  formatVolume,
+  layerRows,
+} from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
+import { createGeoMeshSession } from './geo-mesh-session.js'
 import { createGeoSession } from './geo-session.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
@@ -128,7 +141,7 @@ async function readSelectedFile(input) {
  *    不依赖 headless 下 file chooser 的 cancel 行为。若没有预先选文件，
  *    才 `click()` 打开选择框并等 change/cancel。
  */
-function pickStepFile(doc, input) {
+function pickFile(doc, input) {
   if (doc === null || input === null) {
     return Promise.resolve({ error: new Error('当前环境没有文件选择能力') })
   }
@@ -163,13 +176,13 @@ function readFileAsBase64(file) {
 }
 
 /** 浏览器下载（base64 或纯文本）；调用方负责把失败原文显示出来。 */
-function downloadFile(doc, fileName, { dataBase64, text }) {
+function downloadFile(doc, fileName, { dataBase64, text, mime }) {
   let blob
   if (typeof dataBase64 === 'string' && dataBase64 !== '') {
     const binary = atob(dataBase64)
     const bytes = new Uint8Array(binary.length)
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
-    blob = new Blob([bytes], { type: 'application/step' })
+    blob = new Blob([bytes], { type: typeof mime === 'string' && mime !== '' ? mime : 'application/step' })
   } else {
     blob = new Blob([typeof text === 'string' ? text : ''], { type: 'text/plain' })
   }
@@ -206,8 +219,13 @@ export default {
      * 求交按需 ensure；文档变化/删除对象/卸载时 dispose 旧内核曲线。
      */
     const curveSession = createGeoCurveSession()
+    /**
+     * 网格内核会话（P176/M5b）：文档网格 → /api/mesh 的内核对象；
+     * 布尔/减面/修复/测量/导出都经它串行执行，换文档/删除对象时 dispose。
+     */
+    const meshSession = createGeoMeshSession({ geoSession })
 
-    /** 常驻隐藏文件框；面板/插件卸载时移除。见 pickStepFile 注释。 */
+    /** 常驻隐藏文件框（STEP）；面板/插件卸载时移除。见 pickFile 注释。 */
     let stepFileInput = null
     if (doc !== null && typeof doc.createElement === 'function') {
       stepFileInput = doc.createElement('input')
@@ -216,6 +234,17 @@ export default {
       stepFileInput.className = 'bio-cad3d-file'
       stepFileInput.setAttribute('data-role', 'cad3d-step-file')
       doc.body.append(stepFileInput)
+    }
+
+    /** 网格导入的常驻隐藏文件框（.obj/.stl/.ply）；与 STEP 分开，互不抢文件。 */
+    let meshFileInput = null
+    if (doc !== null && typeof doc.createElement === 'function') {
+      meshFileInput = doc.createElement('input')
+      meshFileInput.type = 'file'
+      meshFileInput.accept = '.obj,.stl,.ply,.OBJ,.STL,.PLY'
+      meshFileInput.className = 'bio-cad3d-file'
+      meshFileInput.setAttribute('data-role', 'cad3d-mesh-file')
+      doc.body.append(meshFileInput)
     }
 
     /** 当前主屏视口（面板重挂时替换）；命令只拿这个惰性取值器。 */
@@ -322,6 +351,8 @@ export default {
       notify,
       // 曲面属性区的面积/包围盒/未就绪状态（P172）。
       surfaceSession,
+      // 网格属性区的内核测量/流形状态（P176/M5b）。
+      meshSession,
       actions: {
         newLayer: layerActions.newLayer,
         renameLayer: layerActions.renameLayer,
@@ -372,7 +403,7 @@ export default {
             }
             return session.importStep(preselected)
           }
-          const file = await pickStepFile(doc, stepFileInput)
+          const file = await pickFile(doc, stepFileInput)
           if (file === null) return { ok: true, cancelled: true }
           if (file.error !== undefined) {
             return { ok: false, message: file.error instanceof Error ? file.error.message : String(file.error) }
@@ -517,7 +548,119 @@ export default {
       actions: layerActions,
     })
 
-    const commands = [...solidCommands, ...geoCommands, ...layerCommands]
+    /**
+     * 网格命令（建模页「网格」组，P176/M5b）。
+     *
+     * 命令层只做“选择是否够/类型对不对”，参数由对话框收，内核流程由
+     * `meshSession` 串行执行；失败原文由命令包装器 notify，不在这里加工。
+     */
+    function meshEditTargets(required) {
+      const state = geoSession.getState()
+      const reason = meshSelectionReason(state, required)
+      if (reason !== null) return { error: reason }
+      return {
+        objects: selectedMeshObjects(state),
+        ordered: selectedMeshesInDocumentOrder(state),
+      }
+    }
+
+    const meshActions = {
+      importMesh: async () => {
+        // 验收/脚本可以预先 setInputFiles：已有文件时直接导入，不再打开选择框。
+        const preselected = await readSelectedFile(meshFileInput ?? undefined)
+        const file = preselected ?? (await pickFile(doc, meshFileInput))
+        if (file === null) return { ok: true, cancelled: true }
+        if (file.error !== undefined) {
+          return {
+            ok: false,
+            message:
+              file.error instanceof Error ? file.error.message : String(file.error),
+          }
+        }
+        const result = await meshSession.importFileToDocument(file)
+        if (!result.ok) return result
+        const triangles = Number.isFinite(result.info?.triangleCount)
+          ? `（${result.info.triangleCount} 三角）`
+          : ''
+        notify(`已导入网格 ${result.id}${triangles}。`, 'info')
+        return result
+      },
+      booleanMeshes: async () => {
+        const target = meshEditTargets(2)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const [first, second] = target.ordered
+        return openMeshBooleanDialog(api, {
+          meshSession,
+          meshes: [
+            { id: first.id, label: `${first.triangleCount ?? '?'} 三角` },
+            { id: second.id, label: `${second.triangleCount ?? '?'} 三角` },
+          ],
+        })
+      },
+      simplifyMesh: async () => {
+        const target = meshEditTargets(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        return openMeshSimplifyDialog(api, {
+          meshSession,
+          objectId: object.id,
+          triangleCount: object.triangleCount,
+        })
+      },
+      repairMesh: async () => {
+        const target = meshEditTargets(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        const result = await meshSession.repairToDocument(object.id)
+        if (!result.ok) return result
+        const stats = result.result
+        notify(
+          `网格修复 ${object.id}：焊接 ${stats.weldedVertices} 顶点、` +
+            `移除 ${stats.removedTriangles} 退化三角、翻转 ${stats.flippedTriangles} 三角、` +
+            `非流形边 ${stats.nonManifoldEdges}；${result.changed ? '文档已更新' : '几何无变化'}。`,
+          'info',
+        )
+        return result
+      },
+      measureMesh: async () => {
+        const target = meshEditTargets(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        const result = await meshSession.measureObject(object.id)
+        if (!result.ok) return result
+        const measure = result.measure
+        notify(
+          `网格测量 ${object.id}：体积 ${formatVolume(measure.volume)}、` +
+            `面积 ${formatArea(measure.area)}、三角 ${measure.triangleCount}、` +
+            `${measure.manifold === true ? '流形' : '非流形'}。`,
+          'info',
+        )
+        return result
+      },
+      exportMesh: async () => {
+        const target = meshEditTargets(1)
+        if (target.error !== undefined) return { ok: false, message: target.error }
+        const object = target.objects[0]
+        return openMeshExportDialog(api, {
+          meshSession,
+          objectId: object.id,
+          download: (result) =>
+            downloadFile(doc, result.filename, {
+              dataBase64: result.bytesBase64,
+              mime: 'application/octet-stream',
+            }),
+        })
+      },
+    }
+
+    const meshCommands = createGeoMeshCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: meshActions,
+    })
+
+    const commands = [...solidCommands, ...geoCommands, ...layerCommands, ...meshCommands]
 
     if (typeof api.registerRibbonCommand === 'function') {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
@@ -626,6 +769,8 @@ export default {
       void surfaceSession.sync(geoSession.getState().document)
       // P174：曲线内核只对“被求交用到”的对象建曲线；这里负责删除/定义变化的清理。
       void curveSession.sync(geoSession.getState().document)
+      // P176：网格内核只对“做过布尔/减面/修复/测量/导出”的对象建网格；这里负责清理。
+      void meshSession.sync(geoSession.getState().document)
     })
 
     /**
@@ -637,8 +782,10 @@ export default {
      *  - `currentLayer()` 当前图层定义（没有图层时 null）；
      *  - `selectLayer(id)` 在图层面板里选中某层（rename/color/delete 的目标）；
      *  - `surfaceState()` 每个曲面对象的内核会话状态（surfaceId/area/loading/error，P172）；
+     *  - `meshState()` 每个已建内核网格对象的状态（meshId/loading/error/measure，P176/M5b）；
      *  - `session`   会话本体，供验收直接调 load/create/undo/layer-*；
-     *  - `surfaceSession` 曲面内核对账会话（验收可 `await sync(doc)` / `retry()`）。
+     *  - `surfaceSession` 曲面内核对账会话（验收可 `await sync(doc)` / `retry()`）；
+     *  - `meshSession` 网格内核会话（布尔/减面/修复/测量/导出，验收可直接 await）。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -652,9 +799,11 @@ export default {
       selectLayer: (id) => geoSession.selectLayer(typeof id === 'string' ? id : null),
       surfaceState: () => surfaceSession.state(),
       curveState: () => curveSession.state(),
+      meshState: () => meshSession.state(),
       session: geoSession,
       surfaceSession,
       curveSession,
+      meshSession,
     }
     globalThis.__cad3dGeo = debugHook
 
@@ -675,12 +824,15 @@ export default {
       surfaceSession.release()
       void curveSession.disposeAll()
       curveSession.release()
+      void meshSession.disposeAll()
+      meshSession.release()
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()
       geoSession.release()
       session.release()
       stepFileInput?.remove()
+      meshFileInput?.remove()
       if (globalThis.__cad3dGeo === debugHook) delete globalThis.__cad3dGeo
       for (const dispose of disposers) dispose()
     }
