@@ -35,6 +35,7 @@
  */
 
 import { createAnalysisCommands } from './analysis-commands.js'
+import { createAssignCommands } from './assign-commands.js'
 import { createCaseCommands } from './case-commands.js'
 import { openCaseDialog } from './case-dialog.js'
 import { caseTreePanel, RUN_CASE_EVENT } from './case-tree.js'
@@ -889,6 +890,14 @@ export const workbenchClient = {
     registerDefinitionCommands(api, source, disposers)
     registerCaseDefinitionCommands(api, source, disposers)
     registerApplyLoadCommands(api, source, disposers)
+
+    // 「指定」页（P7.3.2）：节点 / 框架 / 连接 / 面 / 体块五组属性指定。
+    // 命令只处理**当前选择**；右栏属性面板已改为只读（编辑全部迁到这里，
+    // 见 `docs/ribbon-assign-tab.md`）。
+    const assignCommands = createAssignCommands({ api, source, store })
+    registerRibbonCommands(api, assignCommands.commands, { label: '指定', disposers })
+    disposers.push(assignCommands.dispose)
+
     const groupCommands = createGroupCommands({ api, source, store })
     registerRibbonCommands(api, groupCommands.commands, { label: '编组', disposers })
     disposers.push(groupCommands.dispose)
