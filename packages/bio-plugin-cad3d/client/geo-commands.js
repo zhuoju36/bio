@@ -4,10 +4,10 @@
  * 命令表是**纯描述符**：`enabled` / `disabledReason` 只看会话快照，验收脚本
  * 可以直接调用；真正的动作由 `index.js` 注入（对话框、拾取、HTTP）。
  *
- * 拾取模式（直线 / 多段线 / 矩形面 / 圆 / 弧 / 椭圆 / 样条）也在这里，因为它和
- * 命令的"可用性"共用同一套点数量规则：命令说"至少需要 3 个点"，控制器就只接受
- * 点对象，并在点数不足时给出同一句话。视口只负责把点中的对象交给
- * {@link createGeoPickController}，不判断命令语义。
+ * 拾取模式（直线 / 多段线 / 矩形面 / 圆 / 弧 / 椭圆 / 样条 / 拉伸/旋转/放样/
+ * 扫掠/补面）也在这里，因为它和命令的"可用性"共用同一套点数量规则：命令说
+ * "至少需要 3 个点"，控制器就只接受点对象，并在点数不足时给出同一句话。视口
+ * 只负责把点中的对象交给 {@link createGeoPickController}，不判断命令语义。
  *
  * 拾取规则：
  *  - 只接受 `kind === 'point'` 的命中，否则提示「请点选点对象」；
@@ -15,11 +15,20 @@
  *  - 直线/弧/矩形面达到点数立刻提交，服务端错误原文显示；
  *  - 圆/椭圆：点选 1 个点（圆心/中心）后**打开参数对话框**，由对话框发创建请求
  *    （半径/半轴是数值，不能靠点选给出）；
- *  - 双击结束多段线/样条时，第二次点击会落在同一个点上——同一个末点重复出现时
+ *  - 放样/扫掠/四边补面：**分段点选**，进入下段/段间提示写「第 n/N 段…」，
+ *    Esc 取消整条命令；最后一段结束时组装请求体（`build*Payload`）并提交；
+ *  - 双击结束连续点选时，第二次点击会落在同一个点上——同一个末点重复出现时
  *    静默忽略，避免"双击结束"先弹一条重复点错误。
  */
 
-import { GEO_KIND_LABELS, currentLayer, effectiveGeoStyle, findLayer, layersOf } from './geo-model.js'
+import {
+  GEO_KIND_LABELS,
+  currentLayer,
+  distance,
+  effectiveGeoStyle,
+  findLayer,
+  layersOf,
+} from './geo-model.js'
 
 /** 拾取模式 → 中文名（点数不足时拼进同一句话）。 */
 const MODE_LABELS = Object.freeze({
@@ -28,6 +37,9 @@ const MODE_LABELS = Object.freeze({
   surface: '矩形面',
   'extrude-surface': '拉伸面',
   'revolve-surface': '旋转面',
+  'loft-surface': '放样面',
+  'sweep-surface': '扫掠面',
+  'patch-surface': '四边补面',
   circle: '圆',
   arc: '弧',
   ellipse: '椭圆',
@@ -54,6 +66,9 @@ const ICONS = {
   surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
   extrude: svg('<path d="M4 15l4-8h9l-4 8H4z"/><path d="M8 7v8M17 7v8M4 15l3-2M17 7l-3 2"/>'),
   revolve: svg('<path d="M12 3v18"/><path d="M7 7c4-2 8-2 10 0M7 17c4 2 8 2 10 0"/><path d="M17 5l2 2-2 2M17 15l2 2-2 2"/>'),
+  loft: svg('<path d="M4 8h8l4 3H8L4 8z"/><path d="M4 8v10h8v-7M12 8l4 3v10l-4-3M8 18l4 3 4-3"/>'),
+  sweep: svg('<path d="M3 17c4-1 5-9 9-9s5 6 9 5"/><path d="M8 13l-2 4 4 1M16 8l3-1 1 4"/>'),
+  patch: svg('<path d="M4 18c2-8 6-12 16-14"/><path d="M4 18c6 1 12 0 16-14"/><path d="M12 3v15"/>'),
   delete: svg('<path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/><path d="M10 11v6M14 11v6"/>'),
   undo: svg('<path d="M9 7L4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 0 12h-2"/>'),
   redo: svg('<path d="M15 7l5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0 0 12h2"/>'),
@@ -78,10 +93,39 @@ const POINT_COUNT_NEEDED = Object.freeze({
   surface: 3,
   'extrude-surface': 3,
   'revolve-surface': 3,
+  // 剩余曲面（P172/M3 第二批）按"两段/两段/四段"的最小点数给门槛：
+  // loft 两截面各 ≥3、sweep 轮廓 ≥3 + 路径 ≥2、patch 四条边界各 ≥2。
+  'loft-surface': 6,
+  'sweep-surface': 5,
+  'patch-surface': 8,
   circle: 1,
   arc: 3,
   ellipse: 1,
   spline: 2,
+})
+
+/**
+ * 分段拾取规格（P172/M3 第二批）：每段一个点序列，段末 Enter/双击结束。
+ *
+ * v1 只做最小可用形态：loft 固定两截面；sweep 轮廓+路径；patch 恰好四条边界。
+ * `minPoints` 与服务端校验、命令启用门槛保持同一口径。
+ */
+const SEGMENT_SPECS = Object.freeze({
+  'loft-surface': {
+    count: 2,
+    minPoints: [3, 3],
+    labels: ['第 1 个截面', '第 2 个截面'],
+  },
+  'sweep-surface': {
+    count: 2,
+    minPoints: [3, 2],
+    labels: ['闭合轮廓', '路径'],
+  },
+  'patch-surface': {
+    count: 4,
+    minPoints: [2, 2, 2, 2],
+    labels: ['第 1 条边界', '第 2 条边界', '第 3 条边界', '第 4 条边界'],
+  },
 })
 
 function pointObjects(state) {
@@ -90,12 +134,168 @@ function pointObjects(state) {
   return objects.filter((object) => object?.kind === 'point')
 }
 
+/** 点对象坐标（`[x,y,z]`，缺字段/非有限数时 undefined）。 */
+function pointPositionOf(object) {
+  const point = object?.point
+  if (!Array.isArray(point) || point.length < 3) return undefined
+  if (!point.slice(0, 3).every((value) => Number.isFinite(value))) return undefined
+  return [point[0], point[1], point[2]]
+}
+
+/**
+ * 找一个**坐标重合、尚未被本命令使用**的点。
+ *
+ * 为什么需要：patch 的相邻边界在坐标上必须相接，但文档不允许跨边界复用点 id，
+ * 因此用户要在同一个角点建两个点。两点的屏幕位置完全重合，射线拾取永远只会返回
+ * 其中一个；第二次点到同一个 id 时，这里换成同坐标的另一个未用点，patch 才能
+ * 用鼠标完成（否则第二条边界一开始就报重复点）。loft 同理：两截面若重合，也应
+ * 换用另一个点。
+ *
+ * 只换"已在前序段使用"的点；同一段内重复仍按重复点报错，避免双击被悄悄改成
+ * 追加一个重合点。
+ */
+function findCoincidentUnusedPoint(state, id, used) {
+  const document = state?.document
+  const objects = Array.isArray(document?.objects) ? document.objects : []
+  const anchor = pointPositionOf(objects.find((object) => object?.id === id))
+  if (anchor === undefined) return null
+  const tolerance =
+    Number.isFinite(document?.tolerance) && document.tolerance > 0 ? document.tolerance : 1e-6
+  for (const object of objects) {
+    if (object?.kind !== 'point' || object.id === id || used.has(object.id)) continue
+    const candidate = pointPositionOf(object)
+    if (candidate === undefined) continue
+    const style = effectiveGeoStyle(document, object)
+    if (!style.visible || style.locked) continue
+    if (distance(anchor, candidate) <= tolerance) return object.id
+  }
+  return null
+}
+
 /** 当前文档里**可点选**的点数量（隐藏/锁定层的点不参与，命令可用性与拾取提示共用）。 */
 export function geoPointCount(state) {
   return pointObjects(state).filter((object) => {
     const style = effectiveGeoStyle(state?.document, object)
     return style.visible && !style.locked
   }).length
+}
+
+/**
+ * 一段点引用（截面/轮廓/边界）的校验：非数组、空段、点数不足、段内重复。
+ *
+ * 纯函数、不抛异常：UI 和测试都直接调它，坏输入要返回可读原因而不是 TypeError。
+ */
+function readPointSegment(value, label, minimum) {
+  if (!Array.isArray(value)) {
+    return { ok: false, message: `${label}必须是点引用数组。` }
+  }
+  if (value.length === 0) {
+    return { ok: false, message: `${label}不能为空。` }
+  }
+  if (value.length < minimum) {
+    return { ok: false, message: `${label}至少需要 ${minimum} 个点（当前 ${value.length} 个）。` }
+  }
+  const ids = []
+  const seen = new Set()
+  for (const id of value) {
+    if (typeof id !== 'string' || id === '') {
+      return { ok: false, message: `${label}包含无效的点引用。` }
+    }
+    if (seen.has(id)) {
+      return { ok: false, message: `${label}里点 ${id} 重复。` }
+    }
+    seen.add(id)
+    ids.push(id)
+  }
+  return { ok: true, ids, seen }
+}
+
+/**
+ * 放样面创建请求体：v1 固定两截面（文档/内核都支持更多，但 UI 先只做两段）。
+ *
+ * 服务端同一次 loft 内不允许点 id 跨截面复用（M3 不做共享边拓扑），这里先按同一
+ * 口径拦下，避免发一条必然 400 的请求；两截面点数必须一致（按顺序一一对应）。
+ *
+ * @param {string[]} sectionA 第 1 个截面点 id
+ * @param {string[]} sectionB 第 2 个截面点 id
+ * @returns {{ok:true, payload:{kind:'loft-surface', sections:string[][]}} | {ok:false, message:string}}
+ */
+export function buildLoftPayload(sectionA, sectionB) {
+  const first = readPointSegment(sectionA, '第 1 个截面', 3)
+  if (!first.ok) return first
+  const second = readPointSegment(sectionB, '第 2 个截面', 3)
+  if (!second.ok) return second
+  const reused = second.ids.find((id) => first.seen.has(id))
+  if (reused !== undefined) {
+    return {
+      ok: false,
+      message: `两个截面不能复用同一个点 ${reused}；请为第 2 个截面另建点。`,
+    }
+  }
+  if (first.ids.length !== second.ids.length) {
+    return {
+      ok: false,
+      message:
+        `两个截面的点数必须一致（第 1 个 ${first.ids.length} 点，` +
+        `第 2 个 ${second.ids.length} 点）。`,
+    }
+  }
+  return { ok: true, payload: { kind: 'loft-surface', sections: [first.ids, second.ids] } }
+}
+
+/**
+ * 扫掠面创建请求体：闭合轮廓（≥3）沿路径（≥2）扫出。
+ *
+ * 轮廓与路径各自去重，但**允许交叉复用**同一个点（服务端语义如此：两者是独立的
+ * 点序列，没有拓扑含义），因此这里不查跨数组重复。
+ *
+ * @param {string[]} profile 轮廓点 id
+ * @param {string[]} path 路径点 id
+ * @returns {{ok:true, payload:{kind:'sweep-surface', profile:string[], path:string[]}} | {ok:false, message:string}}
+ */
+export function buildSweepPayload(profile, path) {
+  const outline = readPointSegment(profile, '扫掠轮廓', 3)
+  if (!outline.ok) return outline
+  const spine = readPointSegment(path, '扫掠路径', 2)
+  if (!spine.ok) return spine
+  return {
+    ok: true,
+    payload: { kind: 'sweep-surface', profile: outline.ids, path: spine.ids },
+  }
+}
+
+/**
+ * 四边补面创建请求体：恰好 4 条边界折线，每条 ≥2 点。
+ *
+ * 服务端要求四条边界之间点 id 互不重复（M3 的 patch 不做修剪/共享边，相邻边界的
+ * 共享角点要另建 point）。相邻边界在**坐标**上重合即可，填充由内核按容差闭合。
+ *
+ * @param {string[][]} boundaries 4 条边界的点 id
+ * @returns {{ok:true, payload:{kind:'patch-surface', boundaries:string[][]}} | {ok:false, message:string}}
+ */
+export function buildPatchPayload(boundaries) {
+  if (!Array.isArray(boundaries)) {
+    return { ok: false, message: '四边补面需要 4 条边界折线（点引用数组的数组）。' }
+  }
+  if (boundaries.length !== 4) {
+    return { ok: false, message: `四边补面需要恰好 4 条边界（当前 ${boundaries.length} 条）。` }
+  }
+  const used = new Set()
+  const result = []
+  for (let index = 0; index < boundaries.length; index += 1) {
+    const segment = readPointSegment(boundaries[index], `第 ${index + 1} 条边界`, 2)
+    if (!segment.ok) return segment
+    const reused = segment.ids.find((id) => used.has(id))
+    if (reused !== undefined) {
+      return {
+        ok: false,
+        message: `第 ${index + 1} 条边界复用了已使用的点 ${reused}；请另建点。`,
+      }
+    }
+    for (const id of segment.ids) used.add(id)
+    result.push(segment.ids)
+  }
+  return { ok: true, payload: { kind: 'patch-surface', boundaries: result } }
 }
 
 /** 当前选中的对象定义；没有选择/对象不存在时 undefined。 */
@@ -175,6 +375,9 @@ function baseStateReason(state) {
  *   startSurface: () => object,
  *   startExtrudeSurface: () => object,
  *   startRevolveSurface: () => object,
+ *   startLoftSurface: () => object,
+ *   startSweepSurface: () => object,
+ *   startPatchSurface: () => object,
  *   startCircle: () => object,
  *   startArc: () => object,
  *   startEllipse: () => object,
@@ -301,6 +504,44 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
         extraEnabled: (state) => geoPointCount(state) >= 3,
         extraReason: () => '至少需要 3 个点对象才能创建旋转面（闭合轮廓）。',
         hint: '连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入轴与角度（°）',
+      },
+    ),
+    // 剩余曲面（P172/M3 第二批）：都是"分段拾取、每段 Enter/双击结束"，
+    // 参数全部来自点引用，因此不需要参数对话框。
+    command(
+      'cad3d.geo.loft-surface',
+      '放样面…',
+      87,
+      'loft',
+      () => actions.startLoftSurface(),
+      {
+        extraEnabled: (state) => geoPointCount(state) >= 6,
+        extraReason: () => '至少需要 6 个点对象才能创建放样面（两个截面各 ≥3 点）。',
+        hint: 'v1 只支持两截面：第 1 段点选截面 1（≥3 点）→ Enter，再点选截面 2',
+      },
+    ),
+    command(
+      'cad3d.geo.sweep-surface',
+      '扫掠面…',
+      88,
+      'sweep',
+      () => actions.startSweepSurface(),
+      {
+        extraEnabled: (state) => geoPointCount(state) >= 5,
+        extraReason: () => '至少需要 5 个点对象才能创建扫掠面（轮廓 ≥3 点、路径 ≥2 点）。',
+        hint: '第 1 段点选闭合轮廓（≥3 点）→ Enter，第 2 段点选路径（≥2 点）→ Enter',
+      },
+    ),
+    command(
+      'cad3d.geo.patch-surface',
+      '四边补面…',
+      89,
+      'patch',
+      () => actions.startPatchSurface(),
+      {
+        extraEnabled: (state) => geoPointCount(state) >= 8,
+        extraReason: () => '至少需要 8 个点对象才能创建四边补面（4 条边界各 ≥2 点）。',
+        hint: '分四段依次点选 4 条边界（每条 ≥2 点），每段 Enter / 双击结束',
       },
     ),
     command('cad3d.geo.move', '移动点…', 90, 'move', () => actions.movePoint(), {
@@ -514,7 +755,10 @@ export function createGeoPickController({
   }
 
   let mode = null
+  /** 当前段的点（未结束前）。 */
   let picked = []
+  /** 已结束的段（分段模式：放样截面/扫掠轮廓+路径/patch 四条边界）。 */
+  let segments = []
   let committing = false
   let listening = false
   let disposed = false
@@ -537,11 +781,32 @@ export function createGeoPickController({
     const wasActive = mode !== null
     mode = null
     picked = []
+    segments = []
     committing = false
     stopListening()
     setPicking(false)
     hint('')
     return wasActive
+  }
+
+  function segmentSpec() {
+    return mode === null ? undefined : SEGMENT_SPECS[mode]
+  }
+
+  function isSegmentedMode() {
+    return segmentSpec() !== undefined
+  }
+
+  /** 当前段提示（段号/点数门槛/结束方式）；段间切换时整句换成下一段。 */
+  function segmentHint() {
+    const spec = segmentSpec()
+    if (spec === undefined) return ''
+    const index = Math.min(segments.length, spec.count - 1)
+    return (
+      `${MODE_LABELS[mode]}（第 ${index + 1}/${spec.count} 段）：` +
+      `连续点选${spec.labels[index]}（≥${spec.minPoints[index]} 点），` +
+      'Enter / 双击结束本段（Esc 取消整条命令）'
+    )
   }
 
   function cancel() {
@@ -568,13 +833,16 @@ export function createGeoPickController({
     finish()
     mode = nextMode
     picked = []
+    segments = []
     committing = false
     setPicking(true)
     if (!listening) {
       listening = true
       globalThis.addEventListener?.('keydown', onKeyDown)
     }
-    if (nextMode === 'line') {
+    if (SEGMENT_SPECS[nextMode] !== undefined) {
+      hint(segmentHint())
+    } else if (nextMode === 'line') {
       hint('直线：点选起点，再点终点（Esc 取消）')
     } else if (nextMode === 'polyline') {
       hint('多段线：连续点选已有点，Enter / 双击结束（Esc 取消）')
@@ -615,6 +883,18 @@ export function createGeoPickController({
 
   function startRevolveSurface() {
     return begin('revolve-surface')
+  }
+
+  function startLoftSurface() {
+    return begin('loft-surface')
+  }
+
+  function startSweepSurface() {
+    return begin('sweep-surface')
+  }
+
+  function startPatchSurface() {
+    return begin('patch-surface')
   }
 
   function startCircle() {
@@ -715,11 +995,64 @@ export function createGeoPickController({
       mode === 'polyline' ||
       mode === 'spline' ||
       mode === 'extrude-surface' ||
-      mode === 'revolve-surface'
+      mode === 'revolve-surface' ||
+      isSegmentedMode()
     )
   }
 
+  /**
+   * 结束当前段（Enter / 双击）。
+   *
+   * 段内点数不足时**留在本段**继续点，不丢已选点；最后一段结束才组装请求体。
+   * 组装失败（两截面点数不一致、跨段复用点等）说明前序段的形状已经错了，
+   * 这里直接取消整条命令并把原因原文交给 notify——让用户从头重选，比卡在一个
+   * 无法修正的段里更清楚。
+   */
+  async function endSegment() {
+    const spec = segmentSpec()
+    if (spec === undefined) return { ok: false, message: '当前不在分段拾取模式。' }
+    const index = segments.length
+    const label = spec.labels[index]
+    const min = spec.minPoints[index]
+    if (picked.length < min) {
+      const message = `${label}至少需要 ${min} 个点（当前 ${picked.length} 个）。`
+      say(message, 'warn')
+      return { ok: false, message }
+    }
+    segments.push([...picked])
+    picked = []
+    if (segments.length < spec.count) {
+      hint(segmentHint())
+      refresh()
+      return { ok: true, segment: segments.length, segments: segments.map((item) => [...item]) }
+    }
+
+    let built
+    if (mode === 'loft-surface') {
+      built = buildLoftPayload(segments[0], segments[1])
+    } else if (mode === 'sweep-surface') {
+      built = buildSweepPayload(segments[0], segments[1])
+    } else {
+      built = buildPatchPayload(segments)
+    }
+    if (!built.ok) {
+      say(built.message, 'error')
+      finish()
+      refresh()
+      return built
+    }
+    return commit(built.payload, MODE_LABELS[mode])
+  }
+
   function progressText() {
+    if (isSegmentedMode()) {
+      const spec = segmentSpec()
+      const index = Math.min(segments.length, spec.count - 1)
+      return (
+        `第 ${index + 1}/${spec.count} 段：已选 ${picked.length} 个点` +
+        `（${spec.labels[index]}，≥${spec.minPoints[index]} 点后 Enter / 双击结束，Esc 取消）。`
+      )
+    }
     if (mode === 'line') {
       return picked.length === 1
         ? `已选起点 ${picked[0]}，请点选终点（Esc 取消）。`
@@ -770,13 +1103,32 @@ export function createGeoPickController({
       say('请点选点对象。', 'error')
       return { ok: false, message: '请点选点对象。' }
     }
-    const id = hit.id
-    if (picked.includes(id)) {
-      // 双击结束多段线/样条/轮廓拾取时，第二次点击必然落在同一个末点：
-      // 静默忽略，让随后的 dblclick 正常结束，而不是先弹一条"重复点"错误。
-      if (isContinuousMode() && picked[picked.length - 1] === id) {
-        return { ok: true, duplicate: true }
+    let id = hit.id
+    // 双击结束分段拾取时，第二次点击必然落在同一个末点：静默忽略，让随后的
+    // dblclick 正常结束，而不是先弹一条"重复点"错误。
+    if (isContinuousMode() && picked[picked.length - 1] === id) {
+      return { ok: true, duplicate: true }
+    }
+    // loft/patch 不允许跨段复用一个点 id，但 patch 的相邻边界必须在同一坐标相接，
+    // 用户只能在同一位置建两个点；屏幕重合导致拾取永远返回同一个 id，这里换成
+    // 同坐标的另一个未用点（详见 findCoincidentUnusedPoint 注释）。
+    if (isSegmentedMode() && (mode === 'loft-surface' || mode === 'patch-surface')) {
+      const usedBefore = new Set(segments.flat())
+      if (usedBefore.has(id)) {
+        const replacement = findCoincidentUnusedPoint(
+          session.getState(),
+          id,
+          new Set([...usedBefore, ...picked]),
+        )
+        if (replacement === null) {
+          const message = `点 ${id} 已被本命令使用，请换一个点。`
+          say(message, 'error')
+          return { ok: false, message: '重复点。' }
+        }
+        id = replacement
       }
+    }
+    if (picked.includes(id)) {
       say(`点 ${id} 已被选中，请换一个点。`, 'error')
       return { ok: false, message: '重复点。' }
     }
@@ -810,6 +1162,7 @@ export function createGeoPickController({
   /** 双击：连续点选模式把双击当"结束"；其余模式忽略。 */
   function handleDoubleClick() {
     if (committing) return { ok: false }
+    if (isSegmentedMode()) return endSegment()
     if (mode === 'polyline') return endPolyline()
     if (mode === 'spline') return endSpline()
     if (mode === 'extrude-surface' || mode === 'revolve-surface') return endSurfaceProfile()
@@ -865,11 +1218,13 @@ export function createGeoPickController({
     if (event.key === 'Enter' && isContinuousMode()) {
       event.preventDefault?.()
       event.stopPropagation?.()
-      void (mode === 'polyline'
-        ? endPolyline()
-        : mode === 'spline'
-          ? endSpline()
-          : endSurfaceProfile())
+      void (isSegmentedMode()
+        ? endSegment()
+        : mode === 'polyline'
+          ? endPolyline()
+          : mode === 'spline'
+            ? endSpline()
+            : endSurfaceProfile())
     }
   }
 
@@ -889,6 +1244,9 @@ export function createGeoPickController({
     startSurface,
     startExtrudeSurface,
     startRevolveSurface,
+    startLoftSurface,
+    startSweepSurface,
+    startPatchSurface,
     startCircle,
     startArc,
     startEllipse,
@@ -898,10 +1256,12 @@ export function createGeoPickController({
     endPolyline,
     endSpline,
     endSurfaceProfile,
+    endSegment,
     cancel,
     isActive,
     getMode: () => mode,
     getPicked: () => [...picked],
+    getSegments: () => segments.map((segment) => [...segment]),
     dispose,
   }
 }

@@ -401,6 +401,10 @@ export default {
         startSurface: () => pickController.startSurface(),
         startExtrudeSurface: () => pickController.startExtrudeSurface(),
         startRevolveSurface: () => pickController.startRevolveSurface(),
+        // 剩余曲面（P172/M3 第二批）：分段拾取，参数全部来自点引用。
+        startLoftSurface: () => pickController.startLoftSurface(),
+        startSweepSurface: () => pickController.startSweepSurface(),
+        startPatchSurface: () => pickController.startPatchSurface(),
         startCircle: () => pickController.startCircle(),
         startArc: () => pickController.startArc(),
         startEllipse: () => pickController.startEllipse(),
