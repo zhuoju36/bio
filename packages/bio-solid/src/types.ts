@@ -396,6 +396,117 @@ export interface GeoShapeKernel {
   disposeGeoShape(shapeId: GeoShapeId): Promise<boolean>
 }
 
+/* ─────────────────────── 几何曲线（P170/M2b） ─────────────────────── */
+
+/**
+ * 曲线种类。
+ *
+ * 与草图层 `GeoShapeSpec` 的折线不同：这里的曲线是**精确解析曲线**
+ * （圆 / 三点弧 / 椭圆），由 OCCT 的 `Geom_Circle`、`Geom_TrimmedCurve`、
+ * `Geom_Ellipse` 承载，长度来自精确积分而不是折线近似。
+ * 样条（NURBS）不在本期契约内。
+ */
+export type GeoCurveKind = 'circle' | 'arc' | 'ellipse'
+
+/**
+ * 建曲线参数（判别联合）。
+ *
+ * 坐标 SI（米）。约定：
+ * - `normal` 不必归一化，内核会归一；零向量非法；
+ * - `circle.radius` 必须 > 0；
+ * - `arc` 的三点按顺序给出（起点 / 经过点 / 终点），必须互不重合且不共线；
+ * - `ellipse.rotation` 是绕 `normal` 的弧度，0 表示长轴沿全局 X 在法平面上的投影；
+ *   OCCT 要求 `majorRadius >= minorRadius`（长轴不得短于短轴）。
+ */
+export type GeoCurveSpec =
+  | { kind: 'circle'; center: Vec3; normal: Vec3; radius: number }
+  | { kind: 'arc'; start: Vec3; through: Vec3; end: Vec3 }
+  | {
+      kind: 'ellipse'
+      center: Vec3
+      normal: Vec3
+      majorRadius: number
+      minorRadius: number
+      rotation: number
+    }
+
+/**
+ * 内核会话里的曲线 id（实现用 `curve-N`）。
+ *
+ * 与 `BodyId` / `GeoShapeId` 分开命名空间：把 body/shape 的 id 传进曲线操作
+ * 会得到 `solid-body-not-found`，而不是误操作另一个对象。
+ */
+export type GeoCurveId = string
+
+/** 曲线基本信息（建曲线时返回）。 */
+export interface GeoCurveInfo {
+  curveId: GeoCurveId
+  kind: GeoCurveKind
+  /**
+   * 精确长度（米）：圆/弧来自 B-Rep 线性积分（GProp），椭圆来自参数积分
+   * （OCCT 的 GProp 对椭圆边实测偏高 0.13%，达不到 0.1% 的校验口径）。
+   */
+  length: number
+  bounds: SolidBBox
+}
+
+/** 曲线采样参数。 */
+export interface GeoCurveTessellationOptions {
+  /** 分段数；圆/椭圆缺省 64，弧缺省 32。给定时优先于 `chord`。 */
+  segments?: number
+  /** 弦高（米）。只给 `chord` 时由内核换算成足够的分段数。 */
+  chord?: number
+}
+
+/**
+ * 曲线采样结果。
+ *
+ * `points` 是**有序**采样点（世界坐标，米），首尾**不重复**：
+ * - 闭合曲线（圆/椭圆）`closed=true`，`points` 不重复首点；
+ * - 开放曲线（弧）`closed=false`，包含两个端点。
+ */
+export interface GeoCurveTessellation {
+  points: Vec3[]
+  closed: boolean
+  /** 与 {@link GeoCurveInfo.length} 同口径的精确长度（米），不是折线长。 */
+  length: number
+}
+
+/**
+ * 投影点。
+ *
+ * `parameter` 归一化到 `[0,1]`：`0` 是曲线参数 `FirstParameter`，`1` 是
+ * `LastParameter`（闭合曲线的 0 与 1 是同一个点）。内核在 OCCT 的原始参数
+ * （圆/椭圆为角度弧度）上算出最近点后按该区间线性归一。
+ */
+export interface GeoCurveProjection {
+  point: Vec3
+  distance: number
+  parameter: number
+}
+
+/**
+ * 几何曲线内核（SPI）。
+ *
+ * 独立于 {@link SolidKernel} / {@link GeoShapeKernel}：曲线路径不碰实体布尔，
+ * 后续原生 sidecar 可以只实现本接口。实现必须保证：
+ * - `dispose` 幂等，不存在时返回 `false`；
+ * - 不存在（或已释放）的曲线一律 `solid-body-not-found`，message 带 curveId；
+ * - 非法 spec 一律 `solid-invalid-parameter` 且不破坏 worker。
+ */
+export interface GeoCurveKernel {
+  createGeoCurve(spec: GeoCurveSpec): Promise<GeoCurveInfo>
+  disposeGeoCurve(curveId: GeoCurveId): Promise<boolean>
+  tessellateGeoCurve(
+    curveId: GeoCurveId,
+    options?: GeoCurveTessellationOptions,
+  ): Promise<GeoCurveTessellation>
+  projectPointToGeoCurve(
+    curveId: GeoCurveId,
+    point: Vec3,
+  ): Promise<GeoCurveProjection | null>
+}
+
 /**
  * 内核工厂（SPI）。
  *
