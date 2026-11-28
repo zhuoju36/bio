@@ -913,6 +913,7 @@ export const workbenchMessages = {
     // ── 通用编组（P7.1 / ADR-0035）：显式成员集合 ───────────────────
     'workbench.group.groups': '编组',
     'workbench.group.command-create': '新建编组',
+    'workbench.group.batch-confirm': '应用',
     'workbench.group.command-rename': '重命名编组',
     'workbench.group.command-delete': '删除编组',
     'workbench.group.command-assign': '加入编组',
@@ -3260,6 +3261,7 @@ export const workbenchMessages = {
     // ── Generic explicit groups (P7.1 / ADR-0035) ──────────────────
     'workbench.group.groups': 'Groups', // needs-review
     'workbench.group.command-create': 'New group', // needs-review
+    'workbench.group.batch-confirm': 'Apply', // needs-review
     'workbench.group.command-rename': 'Rename group', // needs-review
     'workbench.group.command-delete': 'Delete group', // needs-review
     'workbench.group.command-assign': 'Add to group', // needs-review

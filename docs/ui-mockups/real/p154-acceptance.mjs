@@ -295,10 +295,6 @@ try {
       httpErrors.push(`${response.status()} ${response.request().method()} ${response.url()}`)
     }
   })
-  page.on('dialog', async (dialog) => {
-    dialogMessages.push(dialog.message())
-    await dialog.accept()
-  })
 
   await page.goto(BASE, { waitUntil: 'domcontentloaded', timeout: 60_000 })
   await page.waitForSelector('.bio-shell-ribbon', { timeout: 180_000 })
@@ -335,12 +331,12 @@ try {
   note('截图 p154-01-plugin-manager.png')
 
   // 禁用 AI：确认框 → 整页重载 → clientModules 不含 AI
-  const dialogBefore = dialogMessages.length
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 180_000 }),
-    aiSwitch.click(),
-  ])
-  const disableDialog = dialogMessages[dialogBefore] ?? ''
+  // P155 起确认框是统一 DOM 对话框（不再是原生 window.confirm）：
+  // 先点开关 → 等对话框 → 点「禁用并刷新」→ 等整页导航。
+  await aiSwitch.click()
+  const disableDialogEl = page.locator('.bio-dialog').filter({ hasText: '禁用插件' })
+  await disableDialogEl.waitFor({ timeout: 30_000 })
+  const disableDialog = await disableDialogEl.innerText()
   expect(
     disableDialog.includes('AI 助手') &&
       disableDialog.includes('重建运行时') &&
@@ -348,6 +344,9 @@ try {
     '禁用前确认框说明「重建运行时 + 关闭项目」',
     disableDialog.replace(/\n/g, ' / '),
   )
+  const disableNavigate = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 180_000 })
+  await disableDialogEl.getByRole('button', { name: '禁用并刷新' }).click()
+  await disableNavigate
   await page.waitForSelector('.bio-shell-ribbon', { timeout: 180_000 })
   await wait(800)
   const profileDisabled = await getJson('/api/profile')
@@ -366,17 +365,18 @@ try {
   note('截图 p154-02-ai-disabled.png')
 
   // 再启用回来
-  const dialogBeforeEnable = dialogMessages.length
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 180_000 }),
-    page.locator('[data-role="plugin-toggle"][data-plugin-id="bio-plugin-ai"]').click(),
-  ])
+  await page.locator('[data-role="plugin-toggle"][data-plugin-id="bio-plugin-ai"]').click()
+  const enableDialogEl = page.locator('.bio-dialog').filter({ hasText: '启用插件' })
+  await enableDialogEl.waitFor({ timeout: 30_000 })
+  const enableDialog = await enableDialogEl.innerText()
   expect(
-    (dialogMessages[dialogBeforeEnable] ?? '').includes('启用') &&
-      (dialogMessages[dialogBeforeEnable] ?? '').includes('AI 助手'),
+    enableDialog.includes('启用') && enableDialog.includes('AI 助手'),
     '启用前也弹确认（重建运行时会关闭项目）',
-    (dialogMessages[dialogBeforeEnable] ?? '').replace(/\n/g, ' / '),
+    enableDialog.replace(/\n/g, ' / '),
   )
+  const enableNavigate = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 180_000 })
+  await enableDialogEl.getByRole('button', { name: '启用并刷新' }).click()
+  await enableNavigate
   await page.waitForSelector('.bio-shell-ribbon', { timeout: 180_000 })
   await wait(800)
   const profileEnabled = await getJson('/api/profile')
