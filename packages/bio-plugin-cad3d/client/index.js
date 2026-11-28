@@ -25,17 +25,24 @@ import {
 import { BREP_DISPLAY_LABELS, createGeoBrepSession } from './geo-brep-session.js'
 import {
   buildIntersectionPointPayloads,
+  buildJoinScriptActions,
+  buildProjectPointPayload,
   createGeoCommands,
   createGeoLayerCommands,
   createGeoMeshCommands,
   createGeoPickController,
   curveEditUnavailableReason,
+  findCoincidentPoint,
+  joinPolylines,
+  joinUnavailableReason,
   meshSelectionReason,
+  projectToCurveTarget,
   selectedCurveObjects,
   selectedMeshObjects,
   selectedMeshesInDocumentOrder,
   selectedObject,
   selectedObjectIds,
+  selectedObjects,
 } from './geo-commands.js'
 import {
   CPLANE_PRESETS,
@@ -83,6 +90,7 @@ import {
   collectBounds,
   currentLayer,
   formatArea,
+  formatNumber,
   formatVolume,
   layerRows,
   selectionSummary,
@@ -1145,6 +1153,85 @@ export default {
           geoSession.selectMany(created.ids)
           notify(`已创建 ${created.ids.length} 个交点。`, 'info')
           return created
+        },
+        /**
+         * 连接（P190/M2b 收尾）：纯函数排链 → 一条脚本事务同时建 polyline 与
+         * 删除原线/折线。失败（分叉/断口/引用缺失）在写文档前就返回，零写入。
+         */
+        join: async () => {
+          const state = geoSession.getState()
+          const reason = joinUnavailableReason(state)
+          if (reason !== null) return { ok: false, message: reason }
+          const sources = selectedObjects(state)
+          const joined = joinPolylines(sources, state.document?.objects ?? [])
+          if (!joined.ok) return joined
+          const scripted = buildJoinScriptActions(
+            joined,
+            sources.map((object) => object.id),
+          )
+          if (!scripted.ok) return scripted
+          // 服务端事务：create 与 delete 同一条 undo；任一步失败零写入。
+          const result = await geoSession.script(scripted.actions)
+          if (!result.ok) return result
+          const id = result.ids[0]
+          if (typeof id === 'string') geoSession.select(id)
+          notify(
+            `已连接 ${sources.length} 条线为 1 条多段线（${joined.pointIds.length} 点，` +
+              `${joined.closed ? '闭合' : '开放'}）。`,
+            'info',
+          )
+          return {
+            ok: true,
+            id,
+            closed: joined.closed,
+            pointIds: joined.pointIds,
+          }
+        },
+        /**
+         * 点到曲线投影（P190/M2b 收尾）：curve-spec 建内核曲线 → 内核最近点 →
+         * 批量创建 1 个 point（一条 undo）。与已有点重合（<1e-6）时不重复建，
+         * 直接选中已有点；投影失败/无有效结果时不写文档。
+         */
+        projectToCurve: async () => {
+          const target = projectToCurveTarget(geoSession.getState())
+          if (!target.ok) return target
+          const projected = await curveSession.projectPointToCurve(
+            target.curve.id,
+            target.point.point,
+          )
+          if (!projected.ok) return projected
+          const built = buildProjectPointPayload(projected.projection)
+          if (!built.ok) return built
+          const summary =
+            `距离 ${formatNumber(built.distance)} m，` +
+            `参数 ${formatNumber(built.parameter, 4)}`
+          const existing = findCoincidentPoint(
+            geoSession.getState().document,
+            built.payload.point,
+          )
+          if (existing !== null) {
+            geoSession.select(existing.id)
+            notify(`投影点与已有点 ${existing.id} 重合（${summary}），已直接选中。`, 'info')
+            return {
+              ok: true,
+              id: existing.id,
+              reused: true,
+              distance: built.distance,
+              parameter: built.parameter,
+            }
+          }
+          const created = await geoSession.createBatch([built.payload])
+          if (!created.ok) return created
+          const id = created.ids[0]
+          if (typeof id === 'string') geoSession.select(id)
+          notify(`已投影到曲线 ${target.curve.id}（${summary}），创建点 ${String(id)}。`, 'info')
+          return {
+            ok: true,
+            id,
+            reused: false,
+            distance: built.distance,
+            parameter: built.parameter,
+          }
         },
         startCircle: () => pickController.startCircle(),
         startArc: () => pickController.startArc(),
