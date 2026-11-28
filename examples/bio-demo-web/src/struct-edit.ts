@@ -1695,6 +1695,148 @@ export function membersBatchUpdateRequest(
 }
 
 /**
+ * **同一次动作里给每根构件写不同的补丁**（「指定」页的批量属性指定）。
+ *
+ * 与 {@link membersBatchUpdateRequest} 的差别只在补丁来源：那条端点把**同一个**
+ * `member` 补丁应用到 `ids`，本端点接受 `updates: [{ id, member }, …]`。
+ *
+ * 为什么需要它：局部轴（β + 端部偏心）的界面输入是**局部坐标**，写进文档前要
+ * 按每根构件自己的局部系换算成全局偏移——同一组局部输入在不同朝向的构件上
+ * 对应不同的全局值，无法共用一个补丁。只要有一项按构件不同，就必须能一次事务
+ * 写入，否则"一次确认"会退化成 N 步撤销。
+ *
+ * 校验与单条 `update` 完全同一套（复用 `parseMemberUpdate`）；**全部校验通过才
+ * `edit()`**，任一失败整批拒绝、零写入、零撤销步。N 条 `updateMember` 包在
+ * `store.transaction` 里 = 一步撤销。
+ */
+export function membersBatchPatchRequest(
+  service: StructEditService,
+  payload: unknown,
+): StructEditResult {
+  if (!isRecord(payload)) {
+    return fail([issue('request-invalid', '请求体必须是 JSON 对象。', 'body')])
+  }
+  const raw = payload['updates']
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return fail([
+      issue(
+        'updates-invalid',
+        `批量指定需要非空 updates 数组（每项 { id, member }），实际 ${describeValue(raw)}。`,
+        'updates',
+      ),
+    ])
+  }
+
+  const current = currentDocument(service)
+  if (!current.ok) return current.result
+  const document = current.document
+  const documentErrors = documentErrorsOf(document)
+  if (documentErrors.length > 0) {
+    return fail([
+      issue(
+        'document-invalid',
+        `当前文档有 ${documentErrors.length} 个 error，批量指定会叠加在不自洽的模型上；` +
+          '请先修好（定义页 / 文件页的问题清单）。',
+        'document',
+      ),
+      ...documentErrors,
+    ])
+  }
+
+  const issues: StructEditIssue[] = []
+  const ids: number[] = []
+  const patches: MemberDefinitionPatch[] = []
+  for (const [index, entry] of raw.entries()) {
+    if (!isRecord(entry)) {
+      issues.push(
+        issue('update-invalid', `updates[${index}] 必须是对象 { id, member }。`, `updates[${index}]`),
+      )
+      continue
+    }
+    const id = entry['id']
+    if (!isEntityId(id)) {
+      issues.push(
+        issue(
+          'id-invalid',
+          `updates[${index}].id=${describeValue(id)} 不是正整数构件 id。`,
+          `updates[${index}].id`,
+        ),
+      )
+      continue
+    }
+    if (ids.includes(id)) {
+      issues.push(
+        issue(
+          'ids-duplicate',
+          `updates[${index}].id=${id} 与同一批的另一条重复：一次编辑里同一根构件只能出现一次。`,
+          `updates[${index}].id`,
+        ),
+      )
+      continue
+    }
+    const rawMember = entry['member']
+    if (!isRecord(rawMember)) {
+      issues.push(
+        issue(
+          'member-invalid',
+          `updates[${index}].member 必须是对象（如 {"segments":2}），实际 ${describeValue(rawMember)}。`,
+          `updates[${index}].member`,
+        ),
+      )
+      continue
+    }
+    const unknown = unknownMemberUpdateFields(rawMember)
+    if (unknown.length > 0) {
+      issues.push(
+        issue(
+          'member-field-unsupported',
+          `updates[${index}] 里不支持的构件字段：${unknown.join('、')}。` +
+            `可用字段：${MEMBER_UPDATE_FIELDS.join('、')}。`,
+          `updates[${index}].member`,
+        ),
+      )
+      continue
+    }
+    const previousMember = document.members.find((candidate) => candidate.id === id)
+    if (previousMember === undefined) {
+      issues.push(
+        issue(
+          'member-not-found',
+          `构件 id ${id} 不在当前文档中，可能已被删除。`,
+          `updates[${index}].id`,
+        ),
+      )
+      continue
+    }
+    const parsed = parseMemberUpdate(rawMember, document, previousMember)
+    if (!parsed.ok) {
+      for (const entryIssue of parsed.issues) {
+        issues.push({ ...entryIssue, field: `updates[${index}].member.${entryIssue.field ?? ''}` })
+      }
+      continue
+    }
+    ids.push(id)
+    patches.push(parsed.patch)
+  }
+  if (issues.length > 0) return fail(issues)
+
+  try {
+    service.edit((store) => {
+      store.transaction(`批量指定 ${ids.length} 个构件`, (transactionStore) => {
+        for (const [index, id] of ids.entries()) {
+          const patch = patches[index]
+          if (patch === undefined) continue
+          transactionStore.updateMember(id, patch, 'patch')
+        }
+      })
+    })
+  } catch (error) {
+    return fail([issue('members-update-failed', messageOf(error), 'updates')])
+  }
+  return { ok: true, action: 'update', ids, issues: documentIssuesAfter(service) }
+}
+
+/**
  * **按 id 批量删除构件**（AI 工具 `struct.delete_members` 的端点）。
  *
  * 与单条删除同一套引用守卫（`store.removeMember`）：默认**不级联**，有引用就

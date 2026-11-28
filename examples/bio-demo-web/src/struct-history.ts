@@ -525,6 +525,16 @@ export function describeOperation(
   switch (endpoint) {
     case '/api/struct/members':
       return membersLabel(action, record, previous)
+    // 「指定」页的批量属性指定：一次事务 / 一步撤销，标签写清"改了几根"。
+    // 两种请求形态（ids / updates）都按实际条目数记账；畸形请求退回笼统说法。
+    case '/api/struct/members/batch-update': {
+      const ids = Array.isArray(record?.['ids'])
+        ? record['ids']
+        : Array.isArray(record?.['updates'])
+          ? record['updates']
+          : []
+      return ids.length === 0 ? '批量指定构件属性' : `批量指定 ${ids.length} 个构件属性`
+    }
     case '/api/struct/nodes':
       return nodesLabel(action, record)
     case '/api/struct/restraints':
