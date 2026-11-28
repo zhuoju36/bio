@@ -441,3 +441,69 @@ test('subscribe：状态变化通知订阅者；release 后不再通知', async 
   assert.equal(emissions.length, before)
   assert.deepEqual(harness.session.state(), [])
 })
+
+test('ensure：按对象 id 建面并返回 surfaceId；签名没变时零请求', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  const first = await harness.session.ensure('sf-1', harness.getDocument())
+  assert.equal(first.ok, true)
+  assert.equal(first.objectId, 'sf-1')
+  assert.equal(first.surfaceId, 'surface-1')
+  assert.equal(first.area, 40)
+  assert.equal(first.faceCount, 6)
+  assert.equal(first.hasMesh, true)
+  assert.deepEqual(harness.sequence(), [
+    `GET ${GEO_SURFACE_ENDPOINTS.spec}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.create}`,
+    `POST ${GEO_SURFACE_ENDPOINTS.tessellate}`,
+  ])
+
+  harness.setDocumentCalls()
+  const second = await harness.session.ensure('sf-1', harness.getDocument())
+  assert.equal(second.ok, true)
+  assert.equal(second.surfaceId, 'surface-1')
+  assert.deepEqual(harness.calls, [], '同一份定义命中缓存')
+})
+
+test('ensure：不存在/非曲面/未加载文档都给可读原因，不伪造 surfaceId', async () => {
+  const harness = makeHarness(makeDocument([EXTRUDE]))
+  const missing = await harness.session.ensure('sf-999', harness.getDocument())
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'surface-not-found')
+  assert.match(missing.message, /未找到曲面对象 sf-999/)
+
+  const notSurface = await harness.session.ensure('pt-1', harness.getDocument())
+  assert.equal(notSurface.ok, false)
+  assert.equal(notSurface.code, 'surface-not-found')
+  assert.match(notSurface.message, /不是曲面/)
+
+  const noDocument = await harness.session.ensure('sf-1', null)
+  assert.equal(noDocument.ok, false)
+  assert.equal(noDocument.code, 'surface-not-found')
+  assert.deepEqual(harness.calls, [], '坏对象/坏文档不发请求')
+})
+
+test('ensure：上次失败后显式 ensure 会重试并恢复', async () => {
+  let failing = true
+  const harness = makeHarness(makeDocument([EXTRUDE]), {
+    [GEO_SURFACE_ENDPOINTS.spec]: ({ path }) => {
+      if (failing) {
+        return response(503, {
+          ok: false,
+          error: { code: 'geo-disabled', message: '曲面内核正在启动' },
+        })
+      }
+      const objectId = new URL(`http://local${path}`).searchParams.get('objectId')
+      return response(200, { ok: true, objectId, spec: specFor(harness.getDocument(), objectId) })
+    },
+  })
+  const failed = await harness.session.ensure('sf-1', harness.getDocument())
+  assert.equal(failed.ok, false)
+  assert.equal(failed.message, '曲面内核正在启动')
+
+  failing = false
+  harness.setDocumentCalls()
+  const retried = await harness.session.ensure('sf-1', harness.getDocument())
+  assert.equal(retried.ok, true)
+  assert.equal(retried.surfaceId, 'surface-1')
+  assert.equal(harness.calls.length, 3)
+})
