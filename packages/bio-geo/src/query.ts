@@ -11,9 +11,11 @@
 import type {
   ArchDocument,
   GeoCounters,
+  GeoLayerId,
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  LayerDef,
   Vec3,
 } from './types.ts'
 
@@ -52,6 +54,62 @@ const SPLINE_SUBDIVISIONS = 8
 
 export function findGeoObject(document: ArchDocument, id: GeoObjectId): GeoObjectDef | undefined {
   return document.objects.find((object) => object.id === id)
+}
+
+export function findLayer(document: ArchDocument, id: GeoLayerId): LayerDef | undefined {
+  return document.layers.find((layer) => layer.id === id)
+}
+
+/**
+ * 对象所属图层。合法文档里一定找得到；返回 `undefined` 而不是抛错，是因为查询
+ * 也用在“打开坏文档先看看”的只读路径上（校验器负责把缺失引用报出来）。
+ */
+export function objectLayer(document: ArchDocument, object: GeoObjectDef): LayerDef | undefined {
+  return findLayer(document, object.layerId)
+}
+
+/** ByLayer 的结果：图层是权威值，对象级样式只能在其之上收紧/覆盖颜色。 */
+export interface EffectiveGeoStyle {
+  visible: boolean
+  locked: boolean
+  /** 对象颜色优先；都没有时不写键，表示交给主题。 */
+  color?: string
+}
+
+/**
+ * ByLayer 求值：
+ * - visible = 图层可见 **且** 对象没有显式 `visible: false`（图层隐藏不可被对象“打开”）；
+ * - locked  = 图层锁定 **或** 对象显式 `locked: true`（对象可单独加锁）；
+ * - color   = 对象颜色优先，其次图层颜色；都没有 = 主题色。
+ *
+ * 图层缺失（坏文档）时按“可见、未锁定、无颜色”处理，避免只读路径崩掉。
+ */
+export function effectiveGeoStyle(
+  document: ArchDocument,
+  object: GeoObjectDef,
+): EffectiveGeoStyle {
+  const layer = objectLayer(document, object)
+  const style = object.style
+  const result: EffectiveGeoStyle = {
+    visible: (layer?.visible ?? true) && style?.visible !== false,
+    locked: (layer?.locked ?? false) || style?.locked === true,
+  }
+  const color = style?.color ?? layer?.color
+  if (color !== undefined) result.color = color
+  return result
+}
+
+export function isObjectVisible(document: ArchDocument, object: GeoObjectDef): boolean {
+  return effectiveGeoStyle(document, object).visible
+}
+
+export function isObjectLocked(document: ArchDocument, object: GeoObjectDef): boolean {
+  return effectiveGeoStyle(document, object).locked
+}
+
+/** 图层上的对象数（删除图层前的“是否在用”判定用，与可见性无关）。 */
+export function layerObjectCount(document: ArchDocument, layerId: GeoLayerId): number {
+  return document.objects.filter((object) => object.layerId === layerId).length
 }
 
 export function refsOf(object: GeoObjectDef): GeoObjectId[] {
@@ -415,13 +473,9 @@ export function surfaceArea(document: ArchDocument, def: GeoObjectDef): number |
   return length(cross(subtract(uPoint, origin), subtract(vPoint, origin)))
 }
 
-/**
- * 文档包围盒：点 + 全部曲线。曲线用 `sampleCurve` 的顶点（圆/弧/椭圆/样条
- * 的极值不在引用点上，只看点会漏）。面暂不纳入——M1a 的口径是“点/曲线”，
- * 面的四角由点引用决定，等 M3 曲面生成时统一处理。
- */
-export function documentBounds(
+function boundsOfObjects(
   document: ArchDocument,
+  includeObject: (object: GeoObjectDef) => boolean,
 ): { min: Vec3; max: Vec3 } | undefined {
   let minX = Infinity
   let minY = Infinity
@@ -440,6 +494,7 @@ export function documentBounds(
     if (point[2] > maxZ) maxZ = point[2]
   }
   for (const object of document.objects) {
+    if (!includeObject(object)) continue
     if (object.kind === 'point') {
       include(object.point)
       continue
@@ -449,6 +504,28 @@ export function documentBounds(
   }
   if (!found) return undefined
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
+}
+
+/**
+ * 文档包围盒：**全部对象**（含隐藏/锁定图层），点 + 全部曲线。曲线用
+ * `sampleCurve` 的顶点（圆/弧/椭圆/样条的极值不在引用点上，只看点会漏）。
+ * 面暂不纳入——M1a 的口径是“点/曲线”，面的四角由点引用决定，等 M3 曲面生成
+ * 时统一处理。
+ *
+ * 保持“全部对象”的语义：保存、导出、缩放到全部内容都不能因为图层隐藏而漏掉
+ * 数据；视口的“缩放到可见”用 `visibleDocumentBounds`。
+ */
+export function documentBounds(
+  document: ArchDocument,
+): { min: Vec3; max: Vec3 } | undefined {
+  return boundsOfObjects(document, () => true)
+}
+
+/** 只统计 ByLayer 可见对象（含对象级 `visible:false` 的排除），供视口缩放/取景用。 */
+export function visibleDocumentBounds(
+  document: ArchDocument,
+): { min: Vec3; max: Vec3 } | undefined {
+  return boundsOfObjects(document, (object) => isObjectVisible(document, object))
 }
 
 export function nextGeoObjectId(kind: GeoObjectKind, counters: GeoCounters): GeoObjectId {
@@ -462,9 +539,24 @@ export function withCounterBumped(counters: GeoCounters, kind: GeoObjectKind): G
     point: counters.point,
     curve: counters.curve,
     surface: counters.surface,
+    layer: counters.layer,
   }
   next[field] += 1
   return next
+}
+
+/** 新图层 id：与对象 id 同一套“计数器 + 1”，删除图层不回收编号。 */
+export function nextLayerId(counters: GeoCounters): GeoLayerId {
+  return `ly-${counters.layer + 1}`
+}
+
+export function withLayerCounterBumped(counters: GeoCounters): GeoCounters {
+  return {
+    point: counters.point,
+    curve: counters.curve,
+    surface: counters.surface,
+    layer: counters.layer + 1,
+  }
 }
 
 // ---------------------------------------------------------------------------

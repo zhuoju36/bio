@@ -5,6 +5,7 @@ export type {
   GeoCounters,
   GeoCurveDef,
   GeoEllipseDef,
+  GeoLayerId,
   GeoLineDef,
   GeoObjectDef,
   GeoObjectId,
@@ -14,6 +15,7 @@ export type {
   GeoPolylineDef,
   GeoSplineDef,
   GeoStyle,
+  LayerDef,
   Vec3,
 } from './types.ts'
 
@@ -36,10 +38,17 @@ export {
   curveBounds,
   curveLength,
   documentBounds,
+  effectiveGeoStyle,
   ellipseParams,
   findGeoObject,
+  findLayer,
+  isObjectLocked,
+  isObjectVisible,
+  layerObjectCount,
   lineEndpoints,
   nextGeoObjectId,
+  nextLayerId,
+  objectLayer,
   polylineLength,
   polylineVertices,
   referrersOf,
@@ -50,6 +59,8 @@ export {
   surfaceArea,
   surfaceCorners,
   surfaceNormal,
+  visibleDocumentBounds,
   withCounterBumped,
+  withLayerCounterBumped,
 } from './query.ts'
-export type { GeoArcGeometry, GeoEllipseParams } from './query.ts'
+export type { EffectiveGeoStyle, GeoArcGeometry, GeoEllipseParams } from './query.ts'

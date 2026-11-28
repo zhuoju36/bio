@@ -1,23 +1,42 @@
 /**
  * 文档的构造、解析与克隆。解析只在**全量校验通过**后返回深拷贝：
  * 存储层和内核都依赖“拿到的文档一定合法”这个前提，因此这里不做静默修复。
+ *
+ * 版本迁移只发生在 `parseArchDocument`：v1（无图层）读入时补一个默认图层，
+ * 返回值一律是 v2；写出（`serializeArchDocument`）因此永远是 v2。
  */
 
-import type { ArchDocument, GeoObjectDef, GeoStyle, Vec3 } from './types.ts'
+import type {
+  ArchDocument,
+  GeoLayerId,
+  GeoObjectDef,
+  GeoStyle,
+  LayerDef,
+  Vec3,
+} from './types.ts'
 import { hasGeoErrors, validateArchDocument } from './validation.ts'
 import type { GeoIssue } from './validation.ts'
 
 /** 米制默认容差：1e-6 m = 1 μm，远小于建筑构件精度、又能躲开浮点噪声。 */
 const DEFAULT_TOLERANCE = 1e-6
 
+/** 默认图层的 id：v1 迁移与空文档共用，保证两条路径得到同一份“最小合法文档”。 */
+const DEFAULT_LAYER_ID: GeoLayerId = 'ly-1'
+
+function defaultLayer(): LayerDef {
+  return { id: DEFAULT_LAYER_ID, name: '默认图层', visible: true, locked: false, order: 0 }
+}
+
 export function emptyArchDocument(): ArchDocument {
   return {
     format: 'bio-arch',
-    version: 1,
+    version: 2,
     units: 'm',
     tolerance: DEFAULT_TOLERANCE,
+    layers: [defaultLayer()],
+    currentLayerId: DEFAULT_LAYER_ID,
+    counters: { point: 0, curve: 0, surface: 0, layer: 1 },
     objects: [],
-    counters: { point: 0, curve: 0, surface: 0 },
   }
 }
 
@@ -29,12 +48,64 @@ export function isArchDocument(value: unknown): value is ArchDocument {
   return !hasGeoErrors(validateArchDocument(value))
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * v1 → v2：补默认图层、所有对象归入 `ly-1`、`counters.layer = 1`。
+ *
+ * 其余字段原样透传（包括缺失/畸形字段），交给校验器逐条报错——迁移只做
+ * “补结构”，不做静默修复；v1 里本来就坏的对象不该因为迁移而看起来正常。
+ * 保留原 point/curve/surface 计数，id 才能继续往后编。
+ */
+function migrateV1Document(value: Record<string, unknown>): unknown {
+  const objectsValue = value['objects']
+  const objects = Array.isArray(objectsValue)
+    ? objectsValue.map((object) =>
+        isRecord(object) ? { ...object, layerId: DEFAULT_LAYER_ID } : object,
+      )
+    : objectsValue
+  const countersValue = value['counters']
+  const counters = isRecord(countersValue)
+    ? { ...countersValue, layer: 1 }
+    : countersValue
+  return {
+    ...value,
+    version: 2,
+    layers: [defaultLayer()],
+    currentLayerId: DEFAULT_LAYER_ID,
+    counters,
+    objects,
+  }
+}
+
+function versionIssue(version: unknown): GeoIssue {
+  return {
+    code: 'geo-version-unsupported',
+    message: `不支持的文档版本：${String(version)}（只支持 1 与 2；v1 会迁移为 v2）`,
+    severity: 'error',
+    path: 'version',
+  }
+}
+
 export function parseArchDocument(
   value: unknown,
 ): { ok: true; document: ArchDocument } | { ok: false; issues: GeoIssue[] } {
-  const issues = validateArchDocument(value)
+  /*
+   * 版本判断必须先于校验：校验器只认识 v2，若把 v1 直接喂进去，用户拿到的会是
+   * 一串 v2 结构错误，而真正该做的是迁移。除 1/2 以外的版本一律拒绝。
+   */
+  if (isRecord(value)) {
+    const version = value['version']
+    if (version !== undefined && version !== 1 && version !== 2) {
+      return { ok: false, issues: [versionIssue(version)] }
+    }
+  }
+  const candidate = isRecord(value) && value['version'] === 1 ? migrateV1Document(value) : value
+  const issues = validateArchDocument(candidate)
   if (hasGeoErrors(issues)) return { ok: false, issues }
-  if (!isArchDocument(value)) {
+  if (!isArchDocument(candidate)) {
     // 理论上不可达；保留兜底是为了不在类型守卫失效时把坏数据放进来。
     return {
       ok: false,
@@ -43,7 +114,7 @@ export function parseArchDocument(
       ],
     }
   }
-  return { ok: true, document: cloneArchDocument(value) }
+  return { ok: true, document: cloneArchDocument(candidate) }
 }
 
 function cloneStyle(style: GeoStyle): GeoStyle {
@@ -57,25 +128,46 @@ function cloneStyle(style: GeoStyle): GeoStyle {
   return cloned
 }
 
+function cloneLayer(layer: LayerDef): LayerDef {
+  const cloned: LayerDef = {
+    id: layer.id,
+    name: layer.name,
+    visible: layer.visible,
+    locked: layer.locked,
+    order: layer.order,
+  }
+  if (layer.color !== undefined) cloned.color = layer.color
+  if (layer.parentId !== undefined) cloned.parentId = layer.parentId
+  return cloned
+}
+
 function cloneObject(object: GeoObjectDef): GeoObjectDef {
   const style = object.style === undefined ? undefined : cloneStyle(object.style)
+  const layerId = object.layerId
   switch (object.kind) {
     case 'point': {
       const point: Vec3 = [object.point[0], object.point[1], object.point[2]]
       return style === undefined
-        ? { kind: 'point', id: object.id, point }
-        : { kind: 'point', id: object.id, point, style }
+        ? { kind: 'point', id: object.id, layerId, point }
+        : { kind: 'point', id: object.id, layerId, point, style }
     }
     case 'line':
       return style === undefined
-        ? { kind: 'line', id: object.id, start: object.start, end: object.end }
-        : { kind: 'line', id: object.id, start: object.start, end: object.end, style }
+        ? { kind: 'line', id: object.id, layerId, start: object.start, end: object.end }
+        : { kind: 'line', id: object.id, layerId, start: object.start, end: object.end, style }
     case 'polyline':
       return style === undefined
-        ? { kind: 'polyline', id: object.id, points: [...object.points], closed: object.closed }
+        ? {
+            kind: 'polyline',
+            id: object.id,
+            layerId,
+            points: [...object.points],
+            closed: object.closed,
+          }
         : {
             kind: 'polyline',
             id: object.id,
+            layerId,
             points: [...object.points],
             closed: object.closed,
             style,
@@ -86,6 +178,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         ? {
             kind: 'circle',
             id: object.id,
+            layerId,
             center: object.center,
             normal,
             radius: object.radius,
@@ -93,6 +186,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         : {
             kind: 'circle',
             id: object.id,
+            layerId,
             center: object.center,
             normal,
             radius: object.radius,
@@ -104,6 +198,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         ? {
             kind: 'arc',
             id: object.id,
+            layerId,
             start: object.start,
             through: object.through,
             end: object.end,
@@ -111,6 +206,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         : {
             kind: 'arc',
             id: object.id,
+            layerId,
             start: object.start,
             through: object.through,
             end: object.end,
@@ -122,6 +218,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         ? {
             kind: 'ellipse',
             id: object.id,
+            layerId,
             center: object.center,
             normal,
             majorRadius: object.majorRadius,
@@ -131,6 +228,7 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         : {
             kind: 'ellipse',
             id: object.id,
+            layerId,
             center: object.center,
             normal,
             majorRadius: object.majorRadius,
@@ -144,22 +242,32 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
         ? {
             kind: 'spline',
             id: object.id,
+            layerId,
             fitPoints: [...object.fitPoints],
             closed: object.closed,
           }
         : {
             kind: 'spline',
             id: object.id,
+            layerId,
             fitPoints: [...object.fitPoints],
             closed: object.closed,
             style,
           }
     case 'planar-surface':
       return style === undefined
-        ? { kind: 'planar-surface', id: object.id, origin: object.origin, u: object.u, v: object.v }
+        ? {
+            kind: 'planar-surface',
+            id: object.id,
+            layerId,
+            origin: object.origin,
+            u: object.u,
+            v: object.v,
+          }
         : {
             kind: 'planar-surface',
             id: object.id,
+            layerId,
             origin: object.origin,
             u: object.u,
             v: object.v,
@@ -178,11 +286,14 @@ export function cloneArchDocument(document: ArchDocument): ArchDocument {
     version: document.version,
     units: document.units,
     tolerance: document.tolerance,
+    layers: document.layers.map(cloneLayer),
+    currentLayerId: document.currentLayerId,
     objects: document.objects.map(cloneObject),
     counters: {
       point: document.counters.point,
       curve: document.counters.curve,
       surface: document.counters.surface,
+      layer: document.counters.layer,
     },
   }
 }
@@ -196,6 +307,7 @@ export function documentStats(document: ArchDocument): {
   curves: number
   surfaces: number
   objects: number
+  layers: number
 } {
   let points = 0
   let curves = 0
@@ -205,5 +317,11 @@ export function documentStats(document: ArchDocument): {
     else if (object.kind === 'planar-surface') surfaces += 1
     else curves += 1
   }
-  return { points, curves, surfaces, objects: document.objects.length }
+  return {
+    points,
+    curves,
+    surfaces,
+    objects: document.objects.length,
+    layers: document.layers.length,
+  }
 }
