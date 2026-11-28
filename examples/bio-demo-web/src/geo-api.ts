@@ -19,6 +19,7 @@ import {
   findGeoObject,
   isSurfaceKind,
   parseArchDocument,
+  resolveCurveChain,
   resolveSurfaceGeometry,
   serializeArchDocument,
 } from '@zhuoju36/bio-geo'
@@ -63,6 +64,11 @@ export interface GeoService {
    * `GeoSurfaceSpec` 结构相同的纯对象，供 UI 调 `/api/geo/surface`。
    */
   surfaceSpec(objectId: string | null): GeoApiResponse
+  /**
+   * `GET /api/geo/curve-spec?objectId=cv-3`：把 trimmed/offset 的来源链解成
+   * 内核可直接执行的 spec + 步骤序列（base → trim → offset）。
+   */
+  curveSpec(objectId: string | null): GeoApiResponse
   remove(body: unknown): GeoApiResponse
   /** 新建图层（`POST /api/geo/layers`）；对象新建时归属当前层。 */
   createLayer(body: unknown): GeoApiResponse
@@ -89,6 +95,8 @@ const CREATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   arc: ['kind', 'start', 'through', 'end', 'style'],
   ellipse: ['kind', 'center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
   spline: ['kind', 'fitPoints', 'closed', 'style'],
+  'trimmed-curve': ['kind', 'source', 'start', 'end', 'style'],
+  'offset-curve': ['kind', 'source', 'distance', 'style'],
   'planar-surface': ['kind', 'origin', 'u', 'v', 'style'],
   'extrude-surface': ['kind', 'profile', 'vector', 'style'],
   'revolve-surface': ['kind', 'profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
@@ -106,6 +114,9 @@ const PATCH_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
   arc: ['start', 'through', 'end', 'style'],
   ellipse: ['center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
   spline: ['fitPoints', 'closed', 'style'],
+  // source 不在 patch 里：改来源等于换曲线且可能成环，只能删掉重建。
+  'trimmed-curve': ['start', 'end', 'style'],
+  'offset-curve': ['distance', 'style'],
   'planar-surface': ['origin', 'u', 'v', 'style'],
   'extrude-surface': ['profile', 'vector', 'style'],
   'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
@@ -137,6 +148,8 @@ const GEO_OBJECT_KINDS = [
   'arc',
   'ellipse',
   'spline',
+  'trimmed-curve',
+  'offset-curve',
   'planar-surface',
   'extrude-surface',
   'revolve-surface',
@@ -193,6 +206,19 @@ type CreateSpec =
       readonly style?: GeoStyle
     }
   | {
+      readonly kind: 'trimmed-curve'
+      readonly source: GeoObjectId
+      readonly start: number
+      readonly end: number
+      readonly style?: GeoStyle
+    }
+  | {
+      readonly kind: 'offset-curve'
+      readonly source: GeoObjectId
+      readonly distance: number
+      readonly style?: GeoStyle
+    }
+  | {
       readonly kind: 'planar-surface'
       readonly origin: GeoObjectId
       readonly u: GeoObjectId
@@ -245,6 +271,14 @@ interface UpdatePatch {
   minorRadius?: number
   rotation?: number
   fitPoints?: readonly GeoObjectId[]
+  /**
+   * trimmed-curve 的区间端点。不能沿用 `start`/`end`：line/arc 的同名字段是
+   * 点引用（string），合并进同一个 patch 包会让类型收窄变成运行期猜测。
+   */
+  trimStart?: number
+  trimEnd?: number
+  /** offset-curve 的带符号距离（米，正 = 外扩）。 */
+  offsetDistance?: number
   origin?: GeoObjectId
   u?: GeoObjectId
   v?: GeoObjectId
@@ -468,8 +502,8 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
   if (!isGeoObjectKind(kindValue)) {
     return fail(
       `kind 必须是 point / line / polyline / circle / arc / ellipse / spline / ` +
-        `planar-surface / extrude-surface / revolve-surface / loft-surface / ` +
-        `sweep-surface / patch-surface，实际是 ${String(kindValue)}`,
+        `trimmed-curve / offset-curve / planar-surface / extrude-surface / ` +
+        `revolve-surface / loft-surface / sweep-surface / patch-surface，实际是 ${String(kindValue)}`,
       'kind',
     )
   }
@@ -596,6 +630,32 @@ function parseCreateBody(body: unknown): ParseResult<CreateSpec> {
         style === undefined
           ? { kind, fitPoints: fitPoints.value, closed }
           : { kind, fitPoints: fitPoints.value, closed, style },
+      )
+    }
+    case 'trimmed-curve': {
+      const source = parseId(body['source'], 'source')
+      if (!source.ok) return source
+      // 只判“是不是有限数字”；[0,1] 与 start<end 属于内核/文档契约，交给
+      // bio-geo 校验器 → 422 带新错误码，避免 HTTP 与写闸门两套判据。
+      const start = parseNumber(body['start'], 'start')
+      if (!start.ok) return start
+      const end = parseNumber(body['end'], 'end')
+      if (!end.ok) return end
+      return okay(
+        style === undefined
+          ? { kind, source: source.value, start: start.value, end: end.value }
+          : { kind, source: source.value, start: start.value, end: end.value, style },
+      )
+    }
+    case 'offset-curve': {
+      const source = parseId(body['source'], 'source')
+      if (!source.ok) return source
+      const distance = parseNumber(body['distance'], 'distance')
+      if (!distance.ok) return distance
+      return okay(
+        style === undefined
+          ? { kind, source: source.value, distance: distance.value }
+          : { kind, source: source.value, distance: distance.value, style },
       )
     }
     case 'planar-surface': {
@@ -783,6 +843,26 @@ function parseUpdatePatchFields(
       }
       break
     }
+    case 'trimmed-curve': {
+      for (const [field, key] of [
+        ['start', 'trimStart'],
+        ['end', 'trimEnd'],
+      ] as const) {
+        if (value[field] === undefined) continue
+        const number = parseNumber(value[field], `patch.${field}`)
+        if (!number.ok) return number
+        patch[key] = number.value
+      }
+      break
+    }
+    case 'offset-curve': {
+      if (value['distance'] !== undefined) {
+        const distance = parseNumber(value['distance'], 'patch.distance')
+        if (!distance.ok) return distance
+        patch.offsetDistance = distance.value
+      }
+      break
+    }
     case 'planar-surface': {
       for (const field of ['origin', 'u', 'v'] as const) {
         if (value[field] === undefined) continue
@@ -962,6 +1042,10 @@ export function createGeoService(options: GeoApiOptions): GeoService {
         )
       case 'spline':
         return store.createSpline(spec.fitPoints, spec.closed, spec.style)
+      case 'trimmed-curve':
+        return store.createTrimmedCurve(spec.source, spec.start, spec.end, spec.style)
+      case 'offset-curve':
+        return store.createOffsetCurve(spec.source, spec.distance, spec.style)
       case 'planar-surface':
         return store.createPlanarSurface(spec.origin, spec.u, spec.v, spec.style)
       case 'extrude-surface':
@@ -1125,6 +1209,21 @@ export function createGeoService(options: GeoApiOptions): GeoService {
           store.updateSpline(object.id, target)
           break
         }
+        case 'trimmed-curve': {
+          const target: { start?: number; end?: number; style?: Partial<GeoStyle> } = {}
+          if (patch.trimStart !== undefined) target.start = patch.trimStart
+          if (patch.trimEnd !== undefined) target.end = patch.trimEnd
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateTrimmedCurve(object.id, target)
+          break
+        }
+        case 'offset-curve': {
+          const target: { distance?: number; style?: Partial<GeoStyle> } = {}
+          if (patch.offsetDistance !== undefined) target.distance = patch.offsetDistance
+          if (patch.style !== undefined) target.style = patch.style
+          store.updateOffsetCurve(object.id, target)
+          break
+        }
         case 'planar-surface': {
           const target: {
             origin?: GeoObjectId
@@ -1244,6 +1343,32 @@ export function createGeoService(options: GeoApiOptions): GeoService {
       }
     }
     return { status: 200, body: { ok: true, objectId, spec } }
+  }
+
+  /**
+   * 曲线链 spec（P173）：只读解析来源链，不调内核、不产对象。
+   *
+   * 成功体是 `{ok, objectId, steps}`：`steps[0]` 一定是 base 曲线坐标，后面按
+   * 从内到外的顺序是 trim/offset；UI 依次调 `createGeoCurve` → `trimGeoCurve` /
+   * `offsetGeoCurve` 即可得到内核曲线。缺参 400、未知对象 404；链不可解
+   * （line/polyline、坏引用）400，message 直接透出中文原因，客户端能提示改法。
+   */
+  function curveSpec(objectId: string | null): GeoApiResponse {
+    if (objectId === null || objectId === '') {
+      return badRequest('缺少 objectId 查询参数（形如 cv-3）', 'objectId')
+    }
+    const document = store.document
+    const object = findGeoObject(document, objectId)
+    if (object === undefined) {
+      return storeErrorResponse(
+        new GeoStoreError('geo-not-found', `未找到几何对象 ${objectId}`),
+      )
+    }
+    const resolved = resolveCurveChain(document, objectId)
+    if (!resolved.ok) {
+      return badRequest(`几何对象 ${objectId} 不能生成 curve spec：${resolved.reason}`, 'objectId')
+    }
+    return { status: 200, body: { ok: true, objectId, steps: resolved.steps } }
   }
 
   function remove(body: unknown): GeoApiResponse {
@@ -1526,6 +1651,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
     create,
     update,
     surfaceSpec,
+    curveSpec,
     remove,
     createLayer,
     updateLayer,

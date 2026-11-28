@@ -28,6 +28,8 @@ export type GeoObjectKind =
   | 'arc'
   | 'ellipse'
   | 'spline'
+  | 'trimmed-curve'
+  | 'offset-curve'
   | 'planar-surface'
   | 'extrude-surface'
   | 'revolve-surface'
@@ -165,6 +167,42 @@ export interface GeoSplineDef {
 }
 
 /**
+ * 修剪曲线：把内核的修剪结果落成**可保存的文档对象**。
+ *
+ * `source` 必须是“可内核化”的曲线（圆/弧/椭圆/样条，或另一条修剪/偏移曲线）。
+ * **不接受 line/polyline**：M2b 的内核没有精确直线/折线曲线，链式 spec 也换不出
+ * 内核能执行的 base；这类输入在校验阶段报 `geo-trimmed-curve-invalid` 并给出改法。
+ *
+ * `start` / `end` 是**归一化参数**（`0 <= start < end <= 1`），与内核
+ * `trimGeoCurve` 同口径。几何长度/端点的精确值以内核为准，文档层不重算。
+ */
+export interface GeoTrimmedCurveDef {
+  kind: 'trimmed-curve'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  source: GeoObjectId
+  start: number
+  end: number
+  style?: GeoStyle
+}
+
+/**
+ * 偏移曲线：把内核的平面偏移结果落成文档对象。`distance` 单位米、有限且非零：
+ * 正 = 离心/外扩（圆/弧/椭圆半径增大），负 = 向心/内缩，与内核 `offsetGeoCurve` 一致。
+ *
+ * 与 {@link GeoTrimmedCurveDef} 一样只接受可内核化的曲线作 source；偏移后的精确
+ * 长度/包围盒以内核为准，文档层只保存“源 + 距离”。
+ */
+export interface GeoOffsetCurveDef {
+  kind: 'offset-curve'
+  id: GeoObjectId
+  layerId: GeoLayerId
+  source: GeoObjectId
+  distance: number
+  style?: GeoStyle
+}
+
+/**
  * 平行四边形：origin、origin+u、origin+u+v、origin+v。
  * `u` / `v` 是**点引用**（向量 = 该点 − origin），不是向量本身。
  */
@@ -262,6 +300,39 @@ export type GeoCurveDef =
   | GeoArcDef
   | GeoEllipseDef
   | GeoSplineDef
+  | GeoTrimmedCurveDef
+  | GeoOffsetCurveDef
+
+/**
+ * 可被内核直接建出精确曲线的 kind，也是 trimmed/offset 的 source 白名单。
+ *
+ * `line` / `polyline` 不在其中：M2b 没有精确直线/折线曲线；把它们放进链里会让
+ * `resolveCurveChain` 走到一个内核接不住的 base，所以在文档层就拒掉。
+ */
+export type GeoKernelCurveKind =
+  | 'circle'
+  | 'arc'
+  | 'ellipse'
+  | 'spline'
+  | 'trimmed-curve'
+  | 'offset-curve'
+
+const GEO_KERNEL_CURVE_KINDS: readonly GeoKernelCurveKind[] = [
+  'circle',
+  'arc',
+  'ellipse',
+  'spline',
+  'trimmed-curve',
+  'offset-curve',
+]
+
+/** 可内核化 curve kind 的完整清单；校验器拼错误信息用（避免手写枚举漂移）。 */
+export const KERNEL_CURVE_KINDS: readonly GeoKernelCurveKind[] = GEO_KERNEL_CURVE_KINDS
+
+/** kind 是否能作为 trimmed/offset 的 source，或链式解出内核曲线 spec。 */
+export function isKernelCurveKind(kind: GeoObjectKind): kind is GeoKernelCurveKind {
+  return GEO_KERNEL_CURVE_KINDS.some((candidate) => candidate === kind)
+}
 
 /**
  * 曲面族：所有 `sf-` 对象。平面面与五种生成曲面共用 `counters.surface`。

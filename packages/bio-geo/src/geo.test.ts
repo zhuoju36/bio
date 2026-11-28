@@ -30,6 +30,7 @@ import {
   polylineVertices,
   referrersOf,
   refsOf,
+  resolveCurveChain,
   resolvePoint,
   resolveSurfaceGeometry,
   sampleCurve,
@@ -1684,3 +1685,291 @@ test('曲面校验：向量/轴/角度/结构约束；畸形输入不抛异常',
   }
 })
 
+/**
+ * 修剪/偏移链夹具：`offset(trim(circle))`。
+ *
+ * - cv-1：圆心 (0,0,0)、半径 2 的圆，法向 +Z；
+ * - cv-2：取圆的上半段 [0,0.5]（采样从 +X 轴按法向逆时针，故是 y ≥ 0 的半圆）；
+ * - cv-3：在 cv-2 基础上离心偏移 0.5（半径变 2.5）。
+ *
+ * `center` 可换，用来验证“移动 base 点后链上的 base 坐标跟随”。
+ */
+function chainDocument(center: Vec3 = [0, 0, 0]): ArchDocument {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    layers: [{ ...DEFAULT_LAYER }],
+    currentLayerId: 'ly-1',
+    units: 'm',
+    tolerance: 1e-6,
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: center },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+      {
+        kind: 'trimmed-curve',
+        id: 'cv-2',
+        layerId: 'ly-1',
+        source: 'cv-1',
+        start: 0,
+        end: 0.5,
+      },
+      { kind: 'offset-curve', id: 'cv-3', layerId: 'ly-1', source: 'cv-2', distance: 0.5 },
+    ],
+    counters: { point: 1, curve: 3, surface: 0, layer: 1 },
+  }
+}
+
+test('修剪/偏移曲线：合法链零错误、source 白名单、自引用/环与参数校验', () => {
+  const document = chainDocument()
+  assert.deepEqual(validateArchDocument(document), [])
+  assert.deepEqual(documentStats(document), {
+    points: 1,
+    curves: 3,
+    surfaces: 0,
+    objects: 4,
+    layers: 1,
+  })
+
+  const pointsOf = [
+    { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'pt-2', layerId: 'ly-1', point: [1, 0, 0] },
+  ]
+
+  // line/polyline 不是可内核化曲线：错误信息必须点明“内核没有精确直线/折线曲线”。
+  const lineSource = validateArchDocument(
+    withObjects([
+      ...pointsOf,
+      { kind: 'line', id: 'cv-1', layerId: 'ly-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
+    ]),
+  )
+  assert.ok(
+    lineSource.some(
+      (issue) => issue.code === 'geo-trimmed-curve-invalid' && issue.message.includes('内核没有精确直线曲线'),
+    ),
+    `期望可操作的 line source 错误，实际：${lineSource.map((issue) => issue.message).join(' | ')}`,
+  )
+  const polylineSource = validateArchDocument(
+    withObjects([
+      ...pointsOf,
+      { kind: 'polyline', id: 'cv-1', layerId: 'ly-1', points: ['pt-1', 'pt-2'], closed: false },
+      { kind: 'offset-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', distance: 0.5 },
+    ]),
+  )
+  assert.ok(
+    polylineSource.some(
+      (issue) => issue.code === 'geo-offset-curve-invalid' && issue.message.includes('折线'),
+    ),
+  )
+
+  // 引用缺失复用 geo-ref-missing。
+  expectCode(
+    withObjects([
+      { kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-9', start: 0, end: 0.5 },
+    ]),
+    'geo-ref-missing',
+  )
+
+  // 自引用与两步环都由本层拦掉，而不是让查询/内核死循环。
+  const selfReference = validateArchDocument(
+    withObjects([
+      { kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
+    ]),
+  )
+  assert.ok(
+    selfReference.some(
+      (issue) => issue.code === 'geo-trimmed-curve-invalid' && issue.message.includes('自引用'),
+    ),
+  )
+  const cycle = validateArchDocument(
+    withObjects([
+      { kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-2', start: 0, end: 0.5 },
+      { kind: 'offset-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-1', distance: 0.5 },
+    ]),
+  )
+  assert.ok(
+    cycle.some(
+      (issue) =>
+        issue.message.includes('成环') &&
+        (issue.code === 'geo-trimmed-curve-invalid' || issue.code === 'geo-offset-curve-invalid'),
+    ),
+    `期望来源链成环错误，实际：${cycle.map((issue) => issue.message).join(' | ')}`,
+  )
+  // 环只报一次，不会每个节点各报一条。
+  assert.equal(cycle.filter((issue) => issue.message.includes('成环')).length, 1)
+
+  // 归一化区间：start < end 且都落在 [0,1]。
+  for (const range of [
+    { start: 0.8, end: 0.2 },
+    { start: 0.5, end: 0.5 },
+    { start: -0.1, end: 0.5 },
+    { start: 0, end: 1.2 },
+    { start: Number.NaN, end: 0.5 },
+    { start: 0, end: Number.POSITIVE_INFINITY },
+  ]) {
+    expectCode(
+      withObjects([
+        { kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-1', ...range },
+      ]),
+      'geo-trimmed-curve-invalid',
+    )
+  }
+
+  // 偏移距离：有限且非零。
+  for (const distance of [0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    expectCode(
+      withObjects([
+        { kind: 'offset-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-1', distance },
+      ]),
+      'geo-offset-curve-invalid',
+    )
+  }
+
+  // 畸形输入（缺字段/null）只报问题、不抛异常。
+  const malformed: unknown[] = [
+    withObjects([{ kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1' }]),
+    withObjects([{ kind: 'offset-curve', id: 'cv-1', layerId: 'ly-1' }]),
+    withObjects([{ kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: null }]),
+  ]
+  for (const value of malformed) {
+    assert.doesNotThrow(() => validateArchDocument(value))
+    assert.ok(validateArchDocument(value).length > 0)
+  }
+})
+
+test('曲线链 spec：base 坐标 + 从内到外的 trim/offset，引用跟随', () => {
+  const document = chainDocument()
+  const resolution = resolveCurveChain(document, 'cv-3')
+  assert.deepEqual(resolution, {
+    ok: true,
+    steps: [
+      {
+        type: 'base',
+        spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 },
+      },
+      { type: 'trim', start: 0, end: 0.5 },
+      { type: 'offset', distance: 0.5 },
+    ],
+  })
+
+  // base 对象本身也能解：只有一步 base，UI 可直接 createGeoCurve。
+  const baseOnly = resolveCurveChain(document, 'cv-1')
+  assert.deepEqual(baseOnly, {
+    ok: true,
+    steps: [
+      { type: 'base', spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 } },
+    ],
+  })
+
+  // 移动 base 点：链上的 base 坐标立即跟随（引用不是快照）。
+  const moved = resolveCurveChain(chainDocument([3, 4, 0]), 'cv-3')
+  assert.ok(moved.ok)
+  const movedBase = moved.steps[0]
+  assert.ok(movedBase !== undefined && movedBase.type === 'base')
+  assert.deepEqual(movedBase.spec, {
+    kind: 'circle',
+    center: [3, 4, 0],
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+
+  // line 作为目标/链上节点：ok:false + 可操作的中文原因（不是空数组或抛错）。
+  const lineDocument = validDocument()
+  const lineResult = resolveCurveChain(lineDocument, 'cv-1')
+  assert.equal(lineResult.ok, false)
+  if (!lineResult.ok) assert.ok(lineResult.reason.includes('内核没有精确直线/折线曲线'))
+
+  // 缺失引用与环同样返回 ok:false。
+  const missing = resolveCurveChain(
+    {
+      ...document,
+      objects: document.objects.filter((object) => object.id !== 'cv-1'),
+    },
+    'cv-3',
+  )
+  assert.equal(missing.ok, false)
+  const cyclic: ArchDocument = {
+    ...document,
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'trimmed-curve', id: 'cv-2', layerId: 'ly-1', source: 'cv-3', start: 0, end: 0.5 },
+      { kind: 'offset-curve', id: 'cv-3', layerId: 'ly-1', source: 'cv-2', distance: 0.5 },
+    ],
+  }
+  const cycleResult = resolveCurveChain(cyclic, 'cv-3')
+  assert.equal(cycleResult.ok, false)
+  if (!cycleResult.ok) assert.ok(cycleResult.reason.includes('成环'))
+})
+
+test('修剪/偏移采样：切段/外扩的长度、包围盒与链式取景范围', () => {
+  const document = chainDocument()
+  const trimmed = findGeoObject(document, 'cv-2')
+  assert.ok(trimmed !== undefined)
+
+  // 半径 2 的圆取上半段 → 弧长 2π；64 段折线略短（显示近似）。
+  const trimmedLength = curveLength(document, trimmed)
+  assert.ok(trimmedLength !== undefined)
+  assert.ok(Math.abs(trimmedLength - 2 * Math.PI) < 0.01, `trimmed 长度 ${trimmedLength}`)
+  const trimmedBounds = curveBounds(document, trimmed)
+  assert.ok(trimmedBounds !== undefined)
+  assert.ok(Math.abs(trimmedBounds.min[1] - 0) < 0.01)
+  assert.ok(Math.abs(trimmedBounds.max[1] - 2) < 0.01)
+  assert.ok(Math.abs(trimmedBounds.min[0] + 2) < 0.01)
+  assert.ok(Math.abs(trimmedBounds.max[0] - 2) < 0.01)
+
+  // 再外扩 0.5 → 半径 2.5 的上半圆；链式采样把外扩部分也算进包围盒。
+  const offset = findGeoObject(document, 'cv-3')
+  assert.ok(offset !== undefined)
+  const offsetLength = curveLength(document, offset)
+  assert.ok(offsetLength !== undefined)
+  assert.ok(Math.abs(offsetLength - Math.PI * 2.5) < 0.02, `offset 长度 ${offsetLength}`)
+  const offsetBounds = curveBounds(document, offset)
+  assert.ok(offsetBounds !== undefined)
+  assert.ok(Math.abs(offsetBounds.max[1] - 2.5) < 0.01)
+  assert.ok(Math.abs(offsetBounds.max[0] - 2.5) < 0.01)
+  const bounds = documentBounds(document)
+  assert.ok(bounds !== undefined)
+  assert.ok(Math.abs(bounds.max[1] - 2.5) < 0.01, `docBounds.maxY ${bounds.max[1]}`)
+
+  // 内缩（负距离）：半径 1.5，包围盒相应变小。
+  const inwardDocument: ArchDocument = {
+    ...document,
+    objects: document.objects.map((object) =>
+      object.id === 'cv-3'
+        ? { kind: 'offset-curve', id: 'cv-3', layerId: 'ly-1', source: 'cv-2', distance: -0.5 }
+        : object,
+    ),
+  }
+  const inwardCurve = findGeoObject(inwardDocument, 'cv-3')
+  assert.ok(inwardCurve !== undefined)
+  const inwardBounds = curveBounds(inwardDocument, inwardCurve)
+  assert.ok(inwardBounds !== undefined)
+  assert.ok(Math.abs(inwardBounds.max[1] - 1.5) < 0.01, `内缩 maxY ${inwardBounds.max[1]}`)
+})
+
+test('修剪/偏移曲线克隆与序列化往返：链、参数与样式保持', () => {
+  const document = chainDocument()
+  const styled: ArchDocument = {
+    ...document,
+    objects: document.objects.map((object) =>
+      object.id === 'cv-3' ? { ...object, style: { color: '#112233' } } : object,
+    ),
+  }
+  assert.deepEqual(cloneArchDocument(styled), styled)
+
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(styled)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document, styled)
+  const resolution = resolveCurveChain(parsed.document, 'cv-3')
+  assert.equal(resolution.ok, true)
+
+  // 深拷贝：改克隆体上的 start 不影响原文档。
+  const clone = cloneArchDocument(styled)
+  const clonedTrim = findGeoObject(clone, 'cv-2')
+  assert.ok(clonedTrim !== undefined && clonedTrim.kind === 'trimmed-curve')
+  clonedTrim.start = 0.25
+  const originalTrim = findGeoObject(styled, 'cv-2')
+  assert.ok(originalTrim !== undefined && originalTrim.kind === 'trimmed-curve')
+  assert.equal(originalTrim.start, 0)
+})

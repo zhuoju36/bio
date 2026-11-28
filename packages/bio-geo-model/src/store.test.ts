@@ -14,6 +14,7 @@ import {
   isObjectVisible,
   lineEndpoints,
   parseArchDocument,
+  resolveCurveChain,
   resolveSurfaceGeometry,
   sampleCurve,
   serializeArchDocument,
@@ -1228,3 +1229,245 @@ test('生成曲面非法写入：向量/轴/角度/点数/重复引用零写入'
   assert.equal(store.history.depth, historyBefore.depth + 1)
 })
 
+test('修剪/偏移曲线：创建、更新、链式 spec、引用跟随与撤销', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const trimmed = store.createTrimmedCurve(circle, 0, 0.5)
+  const offset = store.createOffsetCurve(trimmed, 0.5)
+
+  // 与其他曲线共用 cv- 前缀与 counters.curve。
+  assert.equal(circle, 'cv-1')
+  assert.equal(trimmed, 'cv-2')
+  assert.equal(offset, 'cv-3')
+  assert.deepEqual(store.document.counters, { point: 1, curve: 3, surface: 0, layer: 1 })
+  assert.equal(store.history.depth, 4)
+  assert.equal(store.history.undoLabel, '创建偏移曲线')
+
+  // 链式 spec：base circle → trim → offset（从内到外）。
+  assert.deepEqual(resolveCurveChain(store.document, offset), {
+    ok: true,
+    steps: [
+      {
+        type: 'base',
+        spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 },
+      },
+      { type: 'trim', start: 0, end: 0.5 },
+      { type: 'offset', distance: 0.5 },
+    ],
+  })
+
+  // 更新只改 start/end/distance/style；每次一条 undo。
+  store.updateTrimmedCurve(trimmed, { start: 0.25, end: 0.75, style: { name: '上半段' } })
+  assert.equal(store.history.undoLabel, '更新修剪曲线')
+  store.updateOffsetCurve(offset, { distance: 1, style: { color: '#112233' } })
+  assert.equal(store.history.undoLabel, '更新偏移曲线')
+
+  const updated = resolveCurveChain(store.document, offset)
+  assert.deepEqual(updated, {
+    ok: true,
+    steps: [
+      {
+        type: 'base',
+        spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 },
+      },
+      { type: 'trim', start: 0.25, end: 0.75 },
+      { type: 'offset', distance: 1 },
+    ],
+  })
+  const trimmedDef = findGeoObject(store.document, trimmed)
+  assert.ok(trimmedDef !== undefined && trimmedDef.kind === 'trimmed-curve')
+  assert.deepEqual(trimmedDef.style, { name: '上半段' })
+  assert.equal(trimmedDef.source, circle)
+
+  // 移动 base 点：链上的 base 坐标立即跟随（引用不是快照）。
+  store.updatePoint(center, { point: [3, 4, 0] })
+  const moved = resolveCurveChain(store.document, offset)
+  assert.ok(moved.ok)
+  const movedBase = moved.steps[0]
+  assert.ok(movedBase !== undefined && movedBase.type === 'base')
+  assert.deepEqual(movedBase.spec, {
+    kind: 'circle',
+    center: [3, 4, 0],
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+
+  // undo 移动点 → 坐标回到旧值；redo 再跟随。
+  store.undo()
+  const reverted = resolveCurveChain(store.document, offset)
+  assert.ok(reverted.ok)
+  const revertedBase = reverted.steps[0]
+  assert.ok(revertedBase !== undefined && revertedBase.type === 'base')
+  assert.deepEqual(revertedBase.spec, {
+    kind: 'circle',
+    center: [0, 0, 0],
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+  store.redo()
+  const redone = resolveCurveChain(store.document, offset)
+  assert.ok(redone.ok)
+  const redoneBase = redone.steps[0]
+  assert.ok(redoneBase !== undefined && redoneBase.type === 'base')
+  assert.deepEqual(redoneBase.spec, {
+    kind: 'circle',
+    center: [3, 4, 0],
+    normal: [0, 0, 1],
+    radius: 2,
+  })
+})
+
+test('修剪/偏移曲线删除保护：被引用 409 带 referrers；force 级联一条撤销', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const trimmed = store.createTrimmedCurve(circle, 0, 0.5)
+  const offset = store.createOffsetCurve(trimmed, 0.5)
+  const depthBefore = store.history.depth
+  const documentBefore = serializeArchDocument(store.document)
+
+  // 删 trimmed：被 offset 引用 → 409 + referrers，零写入。
+  const trimmedError = expectStoreError(() => store.deleteObject(trimmed), 'geo-in-use')
+  assert.deepEqual(
+    trimmedError.referrers?.map((referrer) => referrer.id),
+    [offset],
+  )
+  // 删源圆：被 trimmed 引用 → 同样是 409。
+  const circleError = expectStoreError(() => store.deleteObject(circle), 'geo-in-use')
+  assert.deepEqual(
+    circleError.referrers?.map((referrer) => referrer.id),
+    [trimmed],
+  )
+  assert.equal(serializeArchDocument(store.document), documentBefore)
+  assert.equal(store.history.depth, depthBefore)
+
+  // force 级联：offset → trimmed → circle 一次删完，点保留，仍只有一条 undo。
+  const cascaded = store.deleteObject(circle, { force: true })
+  assert.deepEqual(new Set(cascaded.deleted), new Set([offset, trimmed, circle]))
+  assert.equal(store.document.objects.length, 1)
+  assert.equal(store.history.depth, depthBefore + 1)
+
+  store.undo()
+  assert.equal(store.document.objects.length, 4)
+  assert.equal(store.history.depth, depthBefore)
+  assert.equal(resolveCurveChain(store.document, offset).ok, true)
+})
+
+test('修剪/偏移曲线非法写入：line/polyline/缺失、自引用、参数与零写入', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([1, 0, 0])
+  const line = store.createLine(p1, p2)
+  const polyline = store.createPolyline([p1, p2], false)
+  const center = store.createPoint([0, 0, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+
+  // source 白名单：line/polyline 报具体曲线码，message 说明内核没有这种精确曲线。
+  const lineSource = expectStoreError(
+    () => store.createTrimmedCurve(line, 0, 0.5),
+    'geo-invalid-document',
+  )
+  assert.ok(
+    lineSource.issues?.some(
+      (issue) =>
+        issue.code === 'geo-trimmed-curve-invalid' && issue.message.includes('精确直线'),
+    ),
+  )
+  const polylineSource = expectStoreError(
+    () => store.createOffsetCurve(polyline, 0.5),
+    'geo-invalid-document',
+  )
+  assert.ok(
+    polylineSource.issues?.some(
+      (issue) =>
+        issue.code === 'geo-offset-curve-invalid' && issue.message.includes('折线'),
+    ),
+  )
+  // 引用缺失复用 geo-ref-missing。
+  const missing = expectStoreError(
+    () => store.createTrimmedCurve('cv-99', 0, 0.5),
+    'geo-invalid-document',
+  )
+  assert.ok(missing.issues?.some((issue) => issue.code === 'geo-ref-missing'))
+
+  const trimmed = store.createTrimmedCurve(circle, 0, 0.5)
+  const offset = store.createOffsetCurve(trimmed, 0.5)
+  const documentBefore = serializeArchDocument(store.document)
+  const historyBefore = store.history
+
+  const invalids: (() => void)[] = [
+    // 归一化区间：start < end 且都在 [0,1]
+    () => store.createTrimmedCurve(circle, 0.8, 0.2),
+    () => store.createTrimmedCurve(circle, 0.5, 0.5),
+    () => store.createTrimmedCurve(circle, -0.1, 0.5),
+    () => store.createTrimmedCurve(circle, 0, 1.1),
+    () => store.createTrimmedCurve(circle, Number.NaN, 0.5),
+    () => store.updateTrimmedCurve(trimmed, { start: 0.9, end: 0.1 }),
+    () => store.updateTrimmedCurve(trimmed, { end: Number.POSITIVE_INFINITY }),
+    // 偏移距离：有限且非零
+    () => store.createOffsetCurve(circle, 0),
+    () => store.createOffsetCurve(circle, Number.NaN),
+    () => store.createOffsetCurve(circle, Number.POSITIVE_INFINITY),
+    () => store.updateOffsetCurve(offset, { distance: 0 }),
+    () => store.updateOffsetCurve(offset, { distance: Number.NaN }),
+  ]
+  for (const action of invalids) {
+    expectStoreError(action, 'geo-invalid-document')
+  }
+  assert.equal(serializeArchDocument(store.document), documentBefore)
+  assert.deepEqual(store.history, historyBefore)
+
+  // 自引用只能在手改/打开文档时出现：load 必须整体拒绝（零写入）。
+  const selfDocument: ArchDocument = {
+    ...emptyArchDocument(),
+    objects: [
+      { kind: 'trimmed-curve', id: 'cv-1', layerId: 'ly-1', source: 'cv-1', start: 0, end: 0.5 },
+    ],
+    counters: { point: 0, curve: 1, surface: 0, layer: 1 },
+  }
+  const loadError = expectStoreError(() => store.load(selfDocument), 'geo-invalid-document')
+  assert.ok(
+    loadError.issues?.some((issue) => issue.code === 'geo-trimmed-curve-invalid'),
+  )
+  assert.equal(serializeArchDocument(store.document), documentBefore)
+})
+
+test('修剪/偏移曲线保存/重开：id、计数器、链与样式稳定', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const circle = store.createCircle(center, [0, 0, 1], 2)
+  const trimmed = store.createTrimmedCurve(circle, 0, 0.5)
+  const offset = store.createOffsetCurve(trimmed, 0.5, { color: '#112233' })
+  store.updateTrimmedCurve(trimmed, { start: 0.25 })
+
+  const parsed = parseArchDocument(JSON.parse(serializeArchDocument(store.document)))
+  assert.equal(parsed.ok, true)
+  if (!parsed.ok) return
+  assert.deepEqual(parsed.document, store.document)
+
+  const reopened = new GeoStore(parsed.document)
+  assert.deepEqual(reopened.document, store.document)
+  assert.deepEqual(reopened.document.counters, { point: 1, curve: 3, surface: 0, layer: 1 })
+  // 计数器继续往后编：重开不会复用已保存的 cv 编号。
+  assert.equal(reopened.createOffsetCurve(offset, 0.25), 'cv-4')
+
+  const reopenedOffset = findGeoObject(reopened.document, offset)
+  assert.ok(reopenedOffset !== undefined && reopenedOffset.kind === 'offset-curve')
+  assert.equal(reopenedOffset.source, trimmed)
+  assert.equal(reopenedOffset.distance, 0.5)
+  assert.deepEqual(reopenedOffset.style, { color: '#112233' })
+  const reopenedTrimmed = findGeoObject(reopened.document, trimmed)
+  assert.ok(reopenedTrimmed !== undefined && reopenedTrimmed.kind === 'trimmed-curve')
+  assert.equal(reopenedTrimmed.start, 0.25)
+
+  const chain = resolveCurveChain(reopened.document, offset)
+  assert.deepEqual(chain, {
+    ok: true,
+    steps: [
+      { type: 'base', spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 } },
+      { type: 'trim', start: 0.25, end: 0.5 },
+      { type: 'offset', distance: 0.5 },
+    ],
+  })
+})
