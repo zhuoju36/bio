@@ -83,6 +83,11 @@ const ICONS = {
     svg('<path d="M6 3h8l4 4v7H6V3z"/><path d="M14 3v4h4"/><path d="M12 11v7M9 15l3 3 3-3"/><path d="M4 21h16"/>'),
   'export-3dm':
     svg('<path d="M6 3h8l4 4v7H6V3z"/><path d="M14 3v4h4"/><path d="M12 18v-7M9 14l3-3 3 3"/><path d="M4 21h16"/>'),
+  // 脚本/AI（M8/P185）：`>_` 表示可执行脚本，星点表示 AI。
+  script:
+    svg('<path d="M9 7l-5 5 5 5"/><path d="M15 7l5 5-5 5"/><path d="M13 4l-2 16"/>'),
+  ai:
+    svg('<path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z"/><path d="M18 17l.8 2.2L21 20l-2.2.8L18 23l-.8-2.2L15 20l2.2-.8L18 17z"/>'),
   layer:
     svg('<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>'),
   rename:
@@ -831,6 +836,8 @@ export function buildIntersectionPointPayloads(intersections) {
  *   newDocument: () => Promise<object>,
  *   import3dm: () => Promise<object>,
  *   export3dm: () => Promise<object>,
+ *   scriptDialog: () => Promise<object>|object,
+ *   aiToolsDialog: () => Promise<object>|object,
  * }} options.actions
  */
 export function createGeoCommands({ getState, notify, refreshRibbon, actions }) {
@@ -1079,6 +1086,14 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
     command('cad3d.geo.export-3dm', '导出 3dm…', 170, 'export-3dm', () =>
       actions.export3dm(), {
       hint: '把当前几何文档导出为 3dm 文件（model.3dm）',
+    }),
+    // 脚本事务 + AI 工具（M8/P185）：与“新建/保存/3dm”同组，但打开的是 JSON
+    // 对话框；命令的 enable 只看会话是否 loaded/忙闲（与其它几何命令一致）。
+    command('cad3d.geo.script', '运行脚本…', 175, 'script', () => actions.scriptDialog(), {
+      hint: '一次提交 create/update/delete JSON 动作：原子执行，整次只产生一条撤销',
+    }),
+    command('cad3d.geo.ai-tools', 'AI 工具…', 180, 'ai', () => actions.aiToolsDialog(), {
+      hint: '按工具表调用几何 AI 工具：read 看摘要、create 建对象、删除需勾选确认',
     }),
   ]
 }

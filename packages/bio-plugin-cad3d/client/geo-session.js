@@ -51,6 +51,11 @@ export const GEO_ENDPOINTS = Object.freeze({
   /** 3dm 交换（M6/P183）：导入替换当前文档，导出当前文档。 */
   import3dm: '/api/geo/import-3dm',
   export3dm: '/api/geo/export-3dm',
+  /** 脚本事务（M8/P185）：{actions} 原子执行、一条 undo。 */
+  script: '/api/geo/script',
+  /** AI 工具表 / 调用（M8/P185）。 */
+  aiTools: '/api/geo/ai/tools',
+  aiCall: '/api/geo/ai/call',
 })
 
 const EMPTY_HISTORY = Object.freeze({ canUndo: false, canRedo: false, depth: 0 })
@@ -788,6 +793,96 @@ export function createGeoSession(options = {}) {
   }
 
   /**
+   * 脚本事务（M8/P185）：`POST /api/geo/script`，`{actions}` 整段原子执行。
+   *
+   * 成功响应带 `ids`（本次新建对象）与 `results`（逐动作触及的 id）；文档与
+   * 历史仍以响应里的整份 document 为准。任一动作失败时服务端零写入，这里只
+   * 透出原文并保持当前文档——不维护“半批已生效”的假状态。
+   *
+   * @param {object[]} actions 与 `/api/geo/script` 的 actions 同形
+   */
+  async function script(actions) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (!Array.isArray(actions) || actions.length === 0) {
+      return fail('脚本至少需要一个动作。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.script, { payload: { actions } })
+      if (!result.ok) return result
+      const applied = applyDocument(result.payload, { keepSelection: true })
+      if (!applied.ok) return applied
+      const ids = Array.isArray(result.payload.ids)
+        ? result.payload.ids.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      const results = Array.isArray(result.payload.results) ? result.payload.results : []
+      return { ok: true, ids, results, document: state.document, history: state.history }
+    })
+  }
+
+  /**
+   * `GET /api/geo/ai/tools`：AI 工具表（name/description/inputSchema/impact）。
+   *
+   * 只读，不改文档、不占忙闲；工具表是对话框的 select 数据源，服务端是唯一
+   * 事实来源（客户端不维护第二份工具清单）。
+   */
+  async function aiTools() {
+    if (!state.loaded) return fail('几何文档尚未加载。', 'geo-not-loaded')
+    const result = await requestJson(GEO_ENDPOINTS.aiTools, { method: 'GET' })
+    if (!result.ok) return result
+    const tools = Array.isArray(result.payload.tools)
+      ? result.payload.tools.filter(
+          (tool) =>
+            isRecord(tool) &&
+            typeof tool.name === 'string' &&
+            typeof tool.description === 'string' &&
+            typeof tool.impact === 'string' &&
+            isRecord(tool.inputSchema),
+        )
+      : []
+    return { ok: true, tools }
+  }
+
+  /**
+   * `POST /api/geo/ai/call`：`{tool,args,confirm}`。
+   *
+   * - read 工具不返回 document，状态保持当前文档；
+   * - create / destructive 成功时用响应整体替换文档（与其它写入口一致）；
+   * - destructive 未确认由服务端返回 409 `geo-confirm-required`，这里不拦截、
+   *   只把原文透出——确认是服务端的闸门，客户端不能用“没勾选就不发请求”绕过。
+   *
+   * @param {string} tool 工具表里的 name
+   * @param {object} args 工具参数 JSON
+   * @param {boolean} [confirm] destructive 工具必须为 true
+   */
+  async function aiCall(tool, args, confirm) {
+    const blocked = guardWrite()
+    if (blocked !== null) return blocked
+    if (typeof tool !== 'string' || tool === '') {
+      return fail('AI 调用需要工具名。', 'geo-invalid-parameter')
+    }
+    if (!isRecord(args)) {
+      return fail('AI 调用的 args 必须是 JSON 对象。', 'geo-invalid-parameter')
+    }
+    return withBusy(async () => {
+      const result = await requestJson(GEO_ENDPOINTS.aiCall, {
+        payload: { tool, args, confirm: confirm === true },
+      })
+      if (!result.ok) return result
+      if (isArchDocument(result.payload.document)) {
+        const applied = applyDocument(result.payload, { keepSelection: true })
+        if (!applied.ok) return applied
+      }
+      return {
+        ok: true,
+        ...result.payload,
+        document: state.document,
+        history: state.history,
+      }
+    })
+  }
+
+  /**
    * 设置当前选择（视口点选 / 列表点击共用）。无效/隐藏/锁定 id 按清空处理，
    * 避免属性面板展示一个用户点不中也编辑不了的幽灵对象。
    */
@@ -877,6 +972,10 @@ export function createGeoSession(options = {}) {
     // 3dm 交换（M6/P183）：导入替换文档、导出字节（下载由命令层做）。
     import3dm,
     export3dm,
+    // 脚本事务 + AI 工具（M8/P185）。
+    script,
+    aiTools,
+    aiCall,
     select,
     selectMany,
     toggleSelect,

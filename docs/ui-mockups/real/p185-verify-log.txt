@@ -1,0 +1,75 @@
+# P185 M8 AI 工具 + 脚本/批量 真机验收（2026-11-28T17:53:48.204Z）
+
+端口 5253；DATA_DIR /tmp/p185-acc-data；BIO_PROFILE=arch-scheme
+
+演示服务 PID=3611013（端口 5253，数据 /tmp/p185-acc-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5253
+PASS 演示服务已启动且 /api/geo/state 可读：200
+PASS GET /api/geo/ai/tools → 200
+PASS 工具表 ≥10 项：10
+PASS 工具表包含 10 个约定工具：all
+PASS 读工具 impact=read：read/read
+PASS 创建工具 impact=create
+PASS 删除工具 impact=destructive
+PASS create_point schema：object + required[point]
+PASS delete_objects schema：required[ids]
+PASS get_state：空文档 objectCount=0：{"objectCount":0,"byKind":{},"counters":{"point":0,"curve":0,"surface":0,"mesh":0,"layer":1},"layerCount":1,"currentLayerId":"ly-1"}
+PASS list_objects：空文档 point 计数=0：0
+PASS AI 建线 → 200：200
+PASS AI 建线返回 3 个 id（2 点 + 1 线）：["pt-1","pt-2","cv-1"]
+PASS AI 建线线长 = 5：5
+PASS AI 建线只产生一条 history：1
+PASS AI 建圆 → 200：200
+PASS AI 建圆 r = 2：2
+PASS AI 建圆圆心 = [10,0,0]：[10,0,0]
+PASS AI 建圆后 history.depth=2：2
+PASS AI 建 4 个轮廓点：["pt-4","pt-5","pt-6","pt-7"]
+PASS AI 建拉伸面 → 200：200
+PASS 拉伸面 profile 引用 4 个点：["pt-4","pt-5","pt-6","pt-7"]
+PASS 拉伸轮廓周长 = 10：10
+PASS 拉伸侧面积 = 40：40
+PASS 删除未确认 → 409：409
+PASS 删除未确认错误码 geo-confirm-required：geo-confirm-required
+PASS 409 原文列出将删 id 与数量：删除 1 个对象需要确认：cv-1。请在调用参数里传 confirm: true 后重试；未确认时不会写入文档。
+PASS 未确认时 cv-1 仍在文档中
+PASS 未确认删除不写历史：depth=7
+PASS 确认后删除 → 200：200
+PASS 确认删除返回 deleted=[cv-1]：["cv-1"]
+PASS 确认后 cv-1 已从文档移除
+PASS 确认删除只增加一条 history：8
+PASS 脚本事务 create+update+delete → 200：200
+PASS 脚本返回 3 个新建 id：["pt-8","pt-9","pt-10"]
+PASS 脚本 results 按动作顺序返回 create/update/delete：["create","update","delete"]
+PASS 脚本后：3 个新点存在、pt-2 已删除：{"createdPointIds":["pt-8","pt-9","pt-10"],"hasP2":false}
+PASS 脚本 update 生效：pt-1 = [1,1,0]：[1,1,0]
+PASS 脚本事务只产生一条 history：9
+PASS 脚本撤销标签 = 运行几何脚本：运行几何脚本
+PASS 一条 undo 还原删除与新建：{"hasP2":true,"createdPointIds":["pt-8","pt-9","pt-10"]}
+PASS 一条 undo 还原 update：pt-1 = [0,0,0]：[0,0,0]
+PASS undo 后 history.depth 回到脚本前：8
+PASS undo 后原有全部点都在：7 个点
+PASS 空 actions → 200、results=[]：[]
+PASS 空 actions 不产生历史：8
+PASS 脚本引用不存在 → 422：422
+PASS 脚本失败零写入（对象数与历史不变）：objects=9, depth=8
+PASS UI 命令存在：cad3d.geo.script
+PASS UI 命令存在：cad3d.geo.ai-tools
+PASS 脚本对话框有 textarea[data-geo-param=script]
+PASS 脚本对话框“填入示例”写入示例 JSON
+截图 /tmp/p185-01-script.png
+PASS UI 脚本示例生效：对象数 +3：12
+PASS UI 脚本成功 notify（含“脚本已执行”）：脚本已执行：新建 3 个对象（pt-8、pt-9、pt-10）；一条撤销（运行几何脚本）。
+PASS AI 工具对话框 select 选项数 = 工具表数量：10
+截图 /tmp/p185-02-ai-tools.png
+PASS UI AI 建点成功：[50,0,0]：{"kind":"point","id":"pt-11","layerId":"ly-1","point":[50,0,0]}
+PASS UI AI 创建 notify 含工具名：cad.create_point 完成：1 个对象（pt-11）。
+PASS UI 删除未确认显示服务端 409 原文：删除 1 个对象需要确认：pt-11。请在调用参数里传 confirm: true 后重试；未确认时不会写入文档。
+PASS UI 409 原文包含将删 id：删除 1 个对象需要确认：pt-11。请在调用参数里传 confirm: true 后重试；未确认时不会写入文档。
+PASS UI 删除未确认：对象仍在：13
+PASS UI 确认后对象已删除
+PASS UI 删除成功 notify 含工具名：cad.create_point 完成：1 个对象（pt-11）。 | cad.delete_objects 完成：1 个对象（pt-11）。
+控制台 error 2 条（预期 2）：[{"text":"Failed to load resource: the server responded with a status of 503 (Service Unavailable)","url":"http://127.0.0.1:5253/api/struct/state"},{"text":"Failed to load resource: the server responded with a status of 409 (Conflict)","url":"http://127.0.0.1:5253/api/geo/ai/call"}]
+PASS 控制台 0 非预期 error / 0 pageerror：{"console":[],"page":[]}
+断言：63 个，PASS 63，FAIL 0
+结果：通过
+服务端日志：6 行

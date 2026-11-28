@@ -959,6 +959,12 @@ function geoBodyResponse(action: string, body: unknown): GeoApiResponse | undefi
       return geoService.import3dm(body)
     case 'export-3dm':
       return geoService.export3dm()
+    // 脚本事务（M8/P185）：{actions:[...]}，原子执行、一条 undo。
+    case 'script':
+      return geoService.script(body)
+    // AI 工具调用（M8/P185）：{tool,args,confirm?}；destructive 未确认时 409。
+    case 'ai/call':
+      return geoService.aiCall(body)
     default:
       return undefined
   }
@@ -3423,6 +3429,13 @@ async function handleRequest(
         writeGeoApiResponse(response, geoService.state())
         return
       }
+      // AI 工具表（M8/P185）：只读，客户端对话框据此填 select；必须在下面的
+      // 通用 POST 分发与 404 之前消费掉（GET 请求不会命中 POST 分支，但早返回
+      // 能避免它落到“未知路由”的兜底）。
+      if (url.pathname === '/api/geo/ai/tools' && request.method === 'GET') {
+        writeGeoApiResponse(response, geoService.aiTools())
+        return
+      }
       // 曲面文档对象 → 内核 spec（P172）：只读查询，判定与响应体在 `src/geo-api.ts`。
       // `surface-spec` 与 `/api/geo/surface/*` 是两条路由（前者是文档层，后者是内核），
       // 必须在下面的 `shape` / `surface` 前缀分发之前消费掉。
@@ -3554,7 +3567,7 @@ async function handleRequest(
             `接口不存在：${url.pathname}。` +
             '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、' +
-            'import-3dm、export-3dm、' +
+            'import-3dm、export-3dm、script、ai/tools、ai/call、' +
             'curve、curve/trim、curve/offset、curve/intersect、curve/dispose、' +
             'undo、redo、save、open、new。',
         },
