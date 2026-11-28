@@ -4,27 +4,34 @@
  * 真机数字在 `solid-geo-kernel.integration.test.ts`；这里只锁两件容易漂移的
  * 契约：
  *
- *  1. worker 操作表必须同时包含 body / shape / surface 的操作（协议与 dispatch
- *     一一对应）；
- *  2. shape spec 的畸形输入在进 OCCT 前就被拒成 `solid-invalid-parameter`，
- *     且 HTTP 映射是 400（服务端后续接线直接用 `httpStatusOf`）。
+ *  1. worker 操作表必须同时包含 body / shape / surface / curve / brep 的操作
+ *     （协议与 dispatch 一一对应）；
+ *  2. shape / brep spec 的畸形输入在进 OCCT 前就被拒成
+ *     `solid-invalid-parameter`，且 HTTP 映射是 400（服务端后续接线直接用
+ *     `httpStatusOf`）。
  *
- * 另外用 `BIO_SOLID_DISABLE=1` 的客户端验证 `GeoShapeKernel` 五个方法与
- * `GeoSurfaceKernel` 三个方法确实接在同一个懒启动/错误通道上
+ * 另外用 `BIO_SOLID_DISABLE=1` 的客户端验证 `GeoShapeKernel` / `GeoSurfaceKernel` /
+ * `GeoBrepKernel` 的方法确实接在同一个懒启动/错误通道上
  * （不 spawn worker，跑得很快）。
  */
 
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { httpStatusOf, isSolidKernelError, parseGeoShapeSpec } from '@zhuoju36/bio-solid'
+import {
+  GEO_BREP_KINDS,
+  httpStatusOf,
+  isSolidKernelError,
+  parseGeoBrepOp,
+  parseGeoShapeSpec,
+} from '@zhuoju36/bio-solid'
 import type { GeoShapeSpec, GeoSurfaceSpec } from '@zhuoju36/bio-solid'
 
 import { SolidKernelClient } from './solid-kernel.ts'
 import { SOLID_WORKER_OPS } from './solid-worker-protocol.ts'
 
-describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线', () => {
-  test('操作表包含 body / 5 个 shape / 3 个 surface / 8 个 curve 操作，且无重复', () => {
+describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线 + B-rep 编辑', () => {
+  test('操作表包含 body / 5 个 shape / 3 个 surface / 8 个 curve / 3 个 brep 操作，且无重复', () => {
     for (const op of [
       'status',
       'create',
@@ -70,8 +77,71 @@ describe('worker 协议：body + 几何 shape + 几何曲面 + 精确曲线', ()
         `缺 curve op ${op}`,
       )
     }
+    for (const op of ['brep-apply', 'brep-tessellate', 'brep-dispose']) {
+      assert.equal((SOLID_WORKER_OPS as readonly string[]).includes(op), true, `缺 brep op ${op}`)
+    }
     assert.equal(new Set(SOLID_WORKER_OPS).size, SOLID_WORKER_OPS.length)
-    assert.equal(SOLID_WORKER_OPS.length, 25)
+    assert.equal(SOLID_WORKER_OPS.length, 28)
+  })
+
+  test('B-rep 操作种类与解析器一致，畸形参数矩阵在 worker 前被判 400', () => {
+    const malformed: readonly { readonly value: unknown; readonly field: string }[] = [
+      { value: { kind: 'fuse', bodyId: 'body-1' }, field: 'spec.kind' },
+      { value: { kind: 'fillet', radius: 0.1 }, field: 'bodyId' },
+      { value: { kind: 'fillet', bodyId: '', radius: 0.1 }, field: 'bodyId' },
+      { value: { kind: 'fillet', bodyId: 'body-1', radius: 0 }, field: 'radius' },
+      { value: { kind: 'fillet', bodyId: 'body-1', radius: Number.NaN }, field: 'radius' },
+      { value: { kind: 'chamfer', bodyId: 'body-1', distance: -1 }, field: 'distance' },
+      { value: { kind: 'shell', bodyId: 'body-1', thickness: 0 }, field: 'thickness' },
+      {
+        value: { kind: 'shell', bodyId: 'body-1', thickness: 0.05, faceIds: [1.5] },
+        field: 'faceIds[0]',
+      },
+      {
+        value: { kind: 'shell', bodyId: 'body-1', thickness: 0.05, faceIds: [-1] },
+        field: 'faceIds[0]',
+      },
+      {
+        value: { kind: 'shell', bodyId: 'body-1', thickness: 0.05, faceIds: [0, 0] },
+        field: 'faceIds[1]',
+      },
+      { value: { kind: 'offset', bodyId: 'body-1', distance: 0 }, field: 'distance' },
+      { value: { kind: 'thicken', bodyId: 'body-1', thickness: Infinity }, field: 'thickness' },
+      { value: { kind: 'section', bodyId: 'body-1' }, field: 'otherBodyId' },
+      { value: { kind: 'section', bodyId: 'body-1', otherBodyId: 'body-1' }, field: 'otherBodyId' },
+    ]
+    for (const { value, field } of malformed) {
+      const parsed = parseGeoBrepOp(value)
+      assert.equal(parsed.ok, false, `应拒绝 ${JSON.stringify(value)}`)
+      if (!parsed.ok) {
+        assert.equal(parsed.error.code, 'solid-invalid-parameter')
+        assert.equal(parsed.error.field, field)
+        assert.equal(httpStatusOf(parsed.error.code), 400)
+      }
+    }
+    const valid = parseGeoBrepOp({
+      kind: 'shell',
+      bodyId: 'body-1',
+      thickness: 0.05,
+      faceIds: [0, 2],
+    })
+    assert.equal(valid.ok, true)
+    if (valid.ok) {
+      assert.deepEqual(valid.spec, {
+        kind: 'shell',
+        bodyId: 'body-1',
+        thickness: 0.05,
+        faceIds: [0, 2],
+      })
+    }
+    assert.deepEqual([...GEO_BREP_KINDS], [
+      'fillet',
+      'chamfer',
+      'shell',
+      'offset',
+      'thicken',
+      'section',
+    ])
   })
 
   test('畸形 shape spec 在 worker 前被拒，HTTP 映射 400', () => {
@@ -115,6 +185,25 @@ describe('GeoShapeKernel 客户端通道（禁用 wasm，不 spawn worker）', (
       () => client.tessellateGeoShape('shape-1'),
       () => client.raycastGeoShape('shape-1', { origin: [0, 0, 0], direction: [0, 0, 1] }),
       () => client.disposeGeoShape('shape-1'),
+    ]
+    for (const call of calls) {
+      await assert.rejects(
+        call,
+        (error: unknown) =>
+          isSolidKernelError(error) && error.code === 'solid-kernel-unavailable',
+      )
+    }
+    await client.close()
+  })
+})
+
+describe('GeoBrepKernel 客户端通道（禁用 wasm，不 spawn worker）', () => {
+  test('三个方法都在懒启动失败时给 kernel-unavailable，而不是 TypeError', async () => {
+    const client = new SolidKernelClient({ disabled: true })
+    const calls = [
+      () => client.applyGeoBrep({ kind: 'fillet', bodyId: 'body-1', radius: 0.1 }),
+      () => client.tessellateGeoBrep('brep-1'),
+      () => client.disposeGeoBrep('brep-1'),
     ]
     for (const call of calls) {
       await assert.rejects(

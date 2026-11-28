@@ -41,6 +41,9 @@ import type {
   CreateBodyResult,
   CreateBodySpec,
   ExportResult,
+  GeoBrepKernel,
+  GeoBrepOp,
+  GeoBrepResult,
   GeoCurveId,
   GeoCurveInfo,
   GeoCurveIntersection,
@@ -135,7 +138,7 @@ type Startup = {
  * 独立）。`SolidKernelClientFactory` 才实现 `SolidKernelFactory`。
  */
 export class SolidKernelClient
-  implements SolidKernel, GeoShapeKernel, GeoSurfaceKernel, GeoCurveKernel
+  implements SolidKernel, GeoShapeKernel, GeoSurfaceKernel, GeoCurveKernel, GeoBrepKernel
 {
   readonly #options: ResolvedSolidKernelClientOptions
   readonly #pending = new Map<number, Pending>()
@@ -596,6 +599,27 @@ export class SolidKernelClient
 
   async offsetGeoCurve(curveId: GeoCurveId, distance: number): Promise<GeoCurveInfo> {
     return this.#enqueue<GeoCurveInfo>('geo-curve-offset', { curveId, distance })
+  }
+
+  /* ─────────────────── GeoBrepKernel（M4） ─────────────────── */
+
+  async applyGeoBrep(op: GeoBrepOp): Promise<GeoBrepResult> {
+    return this.#enqueue<GeoBrepResult>('brep-apply', { op })
+  }
+
+  async tessellateGeoBrep(
+    brepId: string,
+    options?: TessellationOptions,
+  ): Promise<GeoSurfaceTessellation> {
+    return this.#enqueue<GeoSurfaceTessellation>(
+      'brep-tessellate',
+      options === undefined ? { brepId } : { brepId, options },
+    )
+  }
+
+  async disposeGeoBrep(brepId: string): Promise<boolean> {
+    const result = await this.#enqueue<{ disposed: boolean }>('brep-dispose', { brepId })
+    return result.disposed
   }
 }
 

@@ -14,6 +14,7 @@
 
 import type {
   BooleanOp,
+  GeoBrepOp,
   GeoCurveSpec,
   GeoCurveTessellationOptions,
   GeoShapeSpec,
@@ -59,6 +60,10 @@ export const SOLID_WORKER_OPS = [
   'geo-curve-split',
   'geo-curve-trim',
   'geo-curve-offset',
+  // B-rep 编辑（M4）：圆角/倒角/抽壳/偏移/加厚/截面，结果进 `brep-N` 命名空间。
+  'brep-apply',
+  'brep-tessellate',
+  'brep-dispose',
 ] as const
 
 /** 操作名。 */
@@ -245,6 +250,22 @@ export interface OffsetGeoCurvePayload {
   readonly curveId: string
   /** 带符号偏移距离（米，正 = 离心方向；不能为 0）。 */
   readonly distance: number
+}
+
+/* ───────────── B-rep 编辑（M4）───────────── */
+
+export interface ApplyGeoBrepPayload {
+  /** 已由主线程按 `GeoBrepOp` 传入；worker 仍用 `parseGeoBrepOp` 复核。 */
+  readonly op: GeoBrepOp
+}
+
+export interface TessellateGeoBrepPayload {
+  readonly brepId: string
+  readonly options?: TessellationOptions
+}
+
+export interface DisposeGeoBrepPayload {
+  readonly brepId: string
 }
 
 /** worker 内部失败时携带的稳定错误码（测试断言用）。 */
