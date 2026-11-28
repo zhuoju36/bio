@@ -156,6 +156,23 @@ try {
   const back = await hash()
   expect(back === rows['恒载'].momentY.hash, '切回恒载弯矩视图恢复原画面', `${back} / ${rows['恒载'].momentY.hash}`)
 
+  // 变形视图的“原始构形”叠加：关掉时必须只剩变形曲线；线框模式下
+  // 原始线框不在 groups.members，而在 wireObjects 批次（P156 用户实测“直线+曲线”）。
+  const setUndeformed = async (value) => {
+    await page.evaluate(async (value) => {
+      const { store } = await import('/plugins/bio-plugin-struct/store.js')
+      store.setShowUndeformed(value)
+    }, value)
+    await wait(900)
+  }
+  await set('恒载', 'deformation')
+  await setUndeformed(false)
+  const noGhost = await hash()
+  await setUndeformed(true)
+  const withGhost = await hash()
+  expect(noGhost !== withGhost, '变形视图：原始构形叠加开关真的改变画面（线框模式）', `${noGhost} / ${withGhost}`)
+  await setUndeformed(false)
+
   expect(errors.length === 0, '浏览器控制台 0 非预期 error', errors.slice(0, 3).join(' | '))
 } catch (error) {
   exitCode = 1

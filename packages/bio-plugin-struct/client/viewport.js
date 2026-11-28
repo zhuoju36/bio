@@ -3288,6 +3288,10 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       const hidePlates = (deformationHidden || modeHidden) && !store.showUndeformed
       groups.members.visible = !hideOriginal
       groups.plates.visible = !hidePlates
+      // 线框模式下原始模型不在 groups.members 里，而在 wireObjects 批次里：
+      // 只改 groups 会留下“直线 + 变形曲线”两套线（P156 用户实测）。
+      if (wireObjects.members !== null) wireObjects.members.object.visible = !hideOriginal
+      if (wireObjects.plates !== null) wireObjects.plates.object.visible = !hidePlates
     }
 
     // ── 选中 ───────────────────────────────────────────────

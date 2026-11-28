@@ -1,5 +1,5 @@
 夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p156-workspace/三层框架示例/project.json
-服务 PID=3299781 端口 5217
+服务 PID=3304271 端口 5217
 PASS 求解全部工况成功：{"ok":true,"cases":["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]}
 PASS 结果含恒载/活载：["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]
 {
@@ -76,6 +76,7 @@ PASS deformation：恒载 ↔ 活载画面更新：c5922832b66b / eb42625b6a68
 PASS momentY：恒载 ↔ 活载画面更新：73c4e8b39c6b / aab7f00fa4c9
 PASS frameStress：恒载 ↔ 活载画面更新：5fb97c69ce86 / d54d96303915
 PASS 切回恒载弯矩视图恢复原画面：73c4e8b39c6b / 73c4e8b39c6b
+PASS 变形视图：原始构形叠加开关真的改变画面（线框模式）：c5922832b66b / 6ed18081d892
 PASS 浏览器控制台 0 非预期 error
 
-合计：15/15 PASS
+合计：16/16 PASS
