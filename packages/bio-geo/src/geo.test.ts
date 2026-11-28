@@ -32,7 +32,7 @@ import {
   validateArchDocument,
   withCounterBumped,
 } from './index.ts'
-import type { ArchDocument, GeoIssueCode } from './index.ts'
+import type { ArchDocument, GeoIssueCode, Vec3 } from './index.ts'
 
 function validDocument(): ArchDocument {
   return {
