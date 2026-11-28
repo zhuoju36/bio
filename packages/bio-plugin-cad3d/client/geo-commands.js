@@ -4,20 +4,33 @@
  * 命令表是**纯描述符**：`enabled` / `disabledReason` 只看会话快照，验收脚本
  * 可以直接调用；真正的动作由 `index.js` 注入（对话框、拾取、HTTP）。
  *
- * 拾取模式（直线 / 多段线 / 矩形面）也在这里，因为它和命令的"可用性"共用
- * 同一套点数量规则：命令说"至少需要 3 个点"，控制器就只接受点对象，
- * 并在点数不足时给出同一句话。视口只负责把点中的对象交给
+ * 拾取模式（直线 / 多段线 / 矩形面 / 圆 / 弧 / 椭圆 / 样条）也在这里，因为它和
+ * 命令的"可用性"共用同一套点数量规则：命令说"至少需要 3 个点"，控制器就只接受
+ * 点对象，并在点数不足时给出同一句话。视口只负责把点中的对象交给
  * {@link createGeoPickController}，不判断命令语义。
  *
  * 拾取规则：
  *  - 只接受 `kind === 'point'` 的命中，否则提示「请点选点对象」；
- *  - 多段线连续点选，Enter / 双击结束（≥2 点），Esc 取消；
- *  - 直线/矩形面达到点数立刻提交，服务端错误原文显示；
- *  - 双击结束多段线时，第二次点击会落在同一个点上——同一个末点重复出现时
+ *  - 多段线/样条连续点选，Enter / 双击结束（≥2 点），Esc 取消；
+ *  - 直线/弧/矩形面达到点数立刻提交，服务端错误原文显示；
+ *  - 圆/椭圆：点选 1 个点（圆心/中心）后**打开参数对话框**，由对话框发创建请求
+ *    （半径/半轴是数值，不能靠点选给出）；
+ *  - 双击结束多段线/样条时，第二次点击会落在同一个点上——同一个末点重复出现时
  *    静默忽略，避免"双击结束"先弹一条重复点错误。
  */
 
 import { GEO_KIND_LABELS } from './geo-model.js'
+
+/** 拾取模式 → 中文名（点数不足时拼进同一句话）。 */
+const MODE_LABELS = Object.freeze({
+  line: '直线',
+  polyline: '多段线',
+  surface: '矩形面',
+  circle: '圆',
+  arc: '弧',
+  ellipse: '椭圆',
+  spline: '样条',
+})
 
 function svg(body) {
   return (
@@ -31,6 +44,11 @@ const ICONS = {
   point: svg('<circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/>'),
   line: svg('<path d="M5 19L19 5"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="5" r="2"/>'),
   polyline: svg('<path d="M4 18l5-9 5 5 6-8"/><circle cx="4" cy="18" r="1.6"/><circle cx="9" cy="9" r="1.6"/><circle cx="14" cy="14" r="1.6"/><circle cx="20" cy="6" r="1.6"/>'),
+  circle: svg('<circle cx="12" cy="12" r="7"/>'),
+  arc: svg('<path d="M4 17a9 9 0 0 1 16 0"/><circle cx="4" cy="17" r="1.8"/><circle cx="20" cy="17" r="1.8"/>'),
+  ellipse: svg('<ellipse cx="12" cy="12" rx="8" ry="5"/>'),
+  spline: svg('<path d="M3 17c3-9 5 3 9-3s5 4 9-1"/>'),
+  move: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
   delete: svg('<path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/><path d="M10 11v6M14 11v6"/>'),
   undo: svg('<path d="M9 7L4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 0 12h-2"/>'),
@@ -44,6 +62,10 @@ const POINT_COUNT_NEEDED = Object.freeze({
   line: 2,
   polyline: 2,
   surface: 3,
+  circle: 1,
+  arc: 3,
+  ellipse: 1,
+  spline: 2,
 })
 
 function pointObjects(state) {
@@ -55,6 +77,20 @@ function pointObjects(state) {
 /** 当前文档里的点数量（命令可用性与拾取提示共用）。 */
 export function geoPointCount(state) {
   return pointObjects(state).length
+}
+
+/** 当前选中的对象定义；没有选择/对象不存在时 undefined。 */
+export function selectedObject(state) {
+  const id = state?.selectedId
+  if (typeof id !== 'string' || id === '') return undefined
+  const objects = state?.document?.objects
+  if (!Array.isArray(objects)) return undefined
+  return objects.find((object) => object?.id === id)
+}
+
+/** 当前选中的是否是一个点对象（「移动点」命令的启用条件）。 */
+function hasSelectedPoint(state) {
+  return selectedObject(state)?.kind === 'point'
 }
 
 function baseStateReason(state) {
@@ -78,6 +114,11 @@ function baseStateReason(state) {
  *   startLine: () => object,
  *   startPolyline: () => object,
  *   startSurface: () => object,
+ *   startCircle: () => object,
+ *   startArc: () => object,
+ *   startEllipse: () => object,
+ *   startSpline: () => object,
+ *   movePoint: () => Promise<object>,
  *   deleteSelected: () => Promise<object>,
  *   undo: () => Promise<object>,
  *   redo: () => Promise<object>,
@@ -150,31 +191,56 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       extraReason: () => '至少需要 2 个点对象才能创建多段线。',
       hint: '连续点选已有点，Enter / 双击结束',
     }),
-    command('cad3d.geo.surface', '矩形面', 40, 'surface', () => actions.startSurface(), {
+    command('cad3d.geo.circle', '圆…', 40, 'circle', () => actions.startCircle(), {
+      extraEnabled: (state) => geoPointCount(state) >= 1,
+      extraReason: () => '至少需要 1 个点对象才能创建圆（圆心必须是已有点）。',
+      hint: '点选圆心后输入半径（m）；M2a 固定在 XY 平面',
+    }),
+    command('cad3d.geo.arc', '弧', 50, 'arc', () => actions.startArc(), {
+      extraEnabled: (state) => geoPointCount(state) >= 3,
+      extraReason: () => '至少需要 3 个点对象才能创建弧（起点/经过点/终点）。',
+      hint: '依次点选起点、经过点、终点',
+    }),
+    command('cad3d.geo.ellipse', '椭圆…', 60, 'ellipse', () => actions.startEllipse(), {
+      extraEnabled: (state) => geoPointCount(state) >= 1,
+      extraReason: () => '至少需要 1 个点对象才能创建椭圆（中心必须是已有点）。',
+      hint: '点选中心后输入长/短半轴（m）与旋转角（°）',
+    }),
+    command('cad3d.geo.spline', '样条', 70, 'spline', () => actions.startSpline(), {
+      extraEnabled: (state) => geoPointCount(state) >= 2,
+      extraReason: () => '至少需要 2 个点对象才能创建样条。',
+      hint: '连续点选拟合点，Enter / 双击结束（≥2 点）',
+    }),
+    command('cad3d.geo.surface', '矩形面', 80, 'surface', () => actions.startSurface(), {
       extraEnabled: (state) => geoPointCount(state) >= 3,
       extraReason: () => '至少需要 3 个点对象才能创建矩形面。',
       hint: '依次点选 origin / u 方向点 / v 方向点',
     }),
-    command('cad3d.geo.delete', '删除', 50, 'delete', () => actions.deleteSelected(), {
+    command('cad3d.geo.move', '移动点…', 90, 'move', () => actions.movePoint(), {
+      extraEnabled: (state) => hasSelectedPoint(state),
+      extraReason: () => '先选中一个点对象。',
+      hint: '输入移动后的绝对坐标（m）；引用它的对象自动跟随',
+    }),
+    command('cad3d.geo.delete', '删除', 100, 'delete', () => actions.deleteSelected(), {
       extraEnabled: (state) => typeof state?.selectedId === 'string' && state.selectedId !== '',
       extraReason: () => '先选择一个几何对象。',
       hint: '删除当前选择；被引用时先删引用者',
     }),
-    command('cad3d.geo.undo', '撤销', 60, 'undo', () => actions.undo(), {
+    command('cad3d.geo.undo', '撤销', 110, 'undo', () => actions.undo(), {
       extraEnabled: (state) => state?.history?.canUndo === true,
       extraReason: () => '没有可撤销的几何操作。',
     }),
-    command('cad3d.geo.redo', '重做', 70, 'redo', () => actions.redo(), {
+    command('cad3d.geo.redo', '重做', 120, 'redo', () => actions.redo(), {
       extraEnabled: (state) => state?.history?.canRedo === true,
       extraReason: () => '没有可重做的几何操作。',
     }),
-    command('cad3d.geo.save', '保存', 80, 'save', () => actions.save(), {
+    command('cad3d.geo.save', '保存', 130, 'save', () => actions.save(), {
       hint: '把几何文档保存到服务端数据目录',
     }),
-    command('cad3d.geo.open', '打开', 90, 'open', () => actions.open(), {
+    command('cad3d.geo.open', '打开', 140, 'open', () => actions.open(), {
       hint: '读取上次保存的几何文档',
     }),
-    command('cad3d.geo.new', '新建', 100, 'new', () => actions.newDocument(), {
+    command('cad3d.geo.new', '新建', 150, 'new', () => actions.newDocument(), {
       hint: '新建空几何文档（清空撤销历史）',
     }),
   ]
@@ -193,11 +259,20 @@ function isEditableTarget(target) {
  * @param {(message:string, kind?:string)=>void} options.notify
  * @param {() => void} [options.refreshRibbon]
  * @param {() => object|null} [options.getViewport] 当前视口（有 `setPicking` 时切换十字光标）
+ * @param {{circle?: (centerId:string)=>object, ellipse?: (centerId:string)=>object}} [options.dialogs]
+ *   圆/椭圆的参数对话框（拾取中心点后调用；index.js 注入，测试可 mock）
  */
-export function createGeoPickController({ session, notify, refreshRibbon, getViewport } = {}) {
+export function createGeoPickController({
+  session,
+  notify,
+  refreshRibbon,
+  getViewport,
+  dialogs,
+} = {}) {
   const say = typeof notify === 'function' ? notify : () => {}
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
   const viewport = typeof getViewport === 'function' ? getViewport : () => null
+  const dialogActions = dialogs !== null && typeof dialogs === 'object' ? dialogs : {}
   // 命令提示写视口窄条（不堆 toast）；错误与结果仍走 notify。
   const hint = (text) => {
     try {
@@ -253,7 +328,7 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
     const needed = POINT_COUNT_NEEDED[nextMode]
     const available = geoPointCount(state)
     if (available < needed) {
-      const label = nextMode === 'surface' ? '矩形面' : nextMode === 'line' ? '直线' : '多段线'
+      const label = MODE_LABELS[nextMode] ?? '几何对象'
       return {
         ok: false,
         message: `创建${label}至少需要 ${needed} 个点对象，当前只有 ${available} 个。`,
@@ -272,8 +347,16 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
       hint('直线：点选起点，再点终点（Esc 取消）')
     } else if (nextMode === 'polyline') {
       hint('多段线：连续点选已有点，Enter / 双击结束（Esc 取消）')
-    } else {
+    } else if (nextMode === 'surface') {
       hint('矩形面：依次点选 origin、u 方向点、v 方向点（Esc 取消）')
+    } else if (nextMode === 'circle') {
+      hint('圆：点选已有点作圆心（Esc 取消）')
+    } else if (nextMode === 'ellipse') {
+      hint('椭圆：点选已有点作中心（Esc 取消）')
+    } else if (nextMode === 'arc') {
+      hint('弧：依次点选起点、经过点、终点（Esc 取消）')
+    } else {
+      hint('样条：连续点选已有点，Enter / 双击结束（Esc 取消）')
     }
     refresh()
     return { ok: true, mode }
@@ -289,6 +372,22 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
 
   function startSurface() {
     return begin('surface')
+  }
+
+  function startCircle() {
+    return begin('circle')
+  }
+
+  function startArc() {
+    return begin('arc')
+  }
+
+  function startEllipse() {
+    return begin('ellipse')
+  }
+
+  function startSpline() {
+    return begin('spline')
   }
 
   async function commit(payload, label) {
@@ -315,6 +414,32 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
     return result
   }
 
+  /**
+   * 圆/椭圆的中心点已拾取：结束拾取模式，把 centerId 交给参数对话框。
+   *
+   * 创建请求由对话框提交（半径/半轴只能输入），控制器只负责拾取与提示，
+   * 不在两个地方各发一次请求。
+   */
+  async function openCenterDialog(kind, centerId) {
+    const opener = dialogActions[kind]
+    finish()
+    if (typeof opener !== 'function') {
+      const message = `当前环境没有${MODE_LABELS[kind]}参数对话框。`
+      say(message, 'error')
+      refresh()
+      return { ok: false, message }
+    }
+    let result
+    try {
+      result = await opener(centerId)
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    if (result?.ok === false) say(result.message ?? `无法打开${MODE_LABELS[kind]}对话框。`, 'error')
+    refresh()
+    return result ?? { ok: true }
+  }
+
   function progressText() {
     if (mode === 'line') {
       return picked.length === 1
@@ -326,6 +451,15 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
       if (picked.length === 2) return `已选 origin ${picked[0]}、u ${picked[1]}，请点选 v 方向点（还差 1 个）。`
       return '请点选矩形面的三个点。'
     }
+    if (mode === 'arc') {
+      if (picked.length === 1) return `已选起点 ${picked[0]}，请点选经过点。`
+      if (picked.length === 2) {
+        return `已选起点 ${picked[0]}、经过点 ${picked[1]}，请点选终点（还差 1 个）。`
+      }
+      return '请依次点选弧的起点、经过点、终点。'
+    }
+    if (mode === 'circle') return '请点选已有点作圆心（Esc 取消）。'
+    if (mode === 'ellipse') return '请点选已有点作中心（Esc 取消）。'
     return `已选 ${picked.length} 个点；Enter 或双击结束，Esc 取消。`
   }
 
@@ -349,9 +483,11 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
     }
     const id = hit.id
     if (picked.includes(id)) {
-      // 双击结束多段线时，第二次点击必然落在同一个末点：静默忽略，
+      // 双击结束多段线/样条时，第二次点击必然落在同一个末点：静默忽略，
       // 让随后的 dblclick 正常结束，而不是先弹一条"重复点"错误。
-      if (mode === 'polyline' && picked[picked.length - 1] === id) return { ok: true, duplicate: true }
+      if ((mode === 'polyline' || mode === 'spline') && picked[picked.length - 1] === id) {
+        return { ok: true, duplicate: true }
+      }
       say(`点 ${id} 已被选中，请换一个点。`, 'error')
       return { ok: false, message: '重复点。' }
     }
@@ -360,20 +496,34 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
     if (mode === 'line' && picked.length === 2) {
       return commit({ kind: 'line', start: picked[0], end: picked[1] }, '直线')
     }
+    if (mode === 'arc' && picked.length === 3) {
+      return commit(
+        { kind: 'arc', start: picked[0], through: picked[1], end: picked[2] },
+        '弧',
+      )
+    }
     if (mode === 'surface' && picked.length === 3) {
       return commit(
         { kind: 'planar-surface', origin: picked[0], u: picked[1], v: picked[2] },
         '矩形面',
       )
     }
+    if (mode === 'circle' && picked.length === 1) {
+      return openCenterDialog('circle', picked[0])
+    }
+    if (mode === 'ellipse' && picked.length === 1) {
+      return openCenterDialog('ellipse', picked[0])
+    }
     hint(progressText())
     return { ok: true, picked: [...picked] }
   }
 
-  /** 双击：只有多段线把双击当"结束"。 */
+  /** 双击：多段线/样条把双击当"结束"；其余模式忽略。 */
   function handleDoubleClick() {
-    if (mode !== 'polyline' || committing) return { ok: false }
-    return endPolyline()
+    if (committing) return { ok: false }
+    if (mode === 'polyline') return endPolyline()
+    if (mode === 'spline') return endSpline()
+    return { ok: false }
   }
 
   function endPolyline() {
@@ -383,6 +533,16 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
       return { ok: false, message: '多段线至少需要 2 个点。' }
     }
     return commit({ kind: 'polyline', points: [...picked], closed: false }, '多段线')
+  }
+
+  function endSpline() {
+    if (mode !== 'spline') return { ok: false, message: '当前不在样条拾取模式。' }
+    if (picked.length < 2) {
+      say('样条至少需要 2 个点。', 'warn')
+      return { ok: false, message: '样条至少需要 2 个点。' }
+    }
+    // 命令只创建开放样条；闭合样条留给后续 UI（契约为 closed:false）。
+    return commit({ kind: 'spline', fitPoints: [...picked], closed: false }, '样条')
   }
 
   function onKeyDown(event) {
@@ -395,10 +555,10 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
       cancel()
       return
     }
-    if (event.key === 'Enter' && mode === 'polyline') {
+    if (event.key === 'Enter' && (mode === 'polyline' || mode === 'spline')) {
       event.preventDefault?.()
       event.stopPropagation?.()
-      void endPolyline()
+      void (mode === 'polyline' ? endPolyline() : endSpline())
     }
   }
 
@@ -416,9 +576,14 @@ export function createGeoPickController({ session, notify, refreshRibbon, getVie
     startLine,
     startPolyline,
     startSurface,
+    startCircle,
+    startArc,
+    startEllipse,
+    startSpline,
     handlePick,
     handleDoubleClick,
     endPolyline,
+    endSpline,
     cancel,
     isActive,
     getMode: () => mode,
