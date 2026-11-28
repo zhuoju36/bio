@@ -218,7 +218,7 @@ export function createAssignCommands({ api, source, store }) {
       // 指定页的命令名较长（端部释放/面截面/节点约束…）；small 按钮会把
       // 标签截成“端部释…”并只剩一个汉字图标（P137 视觉复核）。large 让
       // 图标+完整标签都可见，14 条命令在 1600px 内仍能排下。
-      size: 'large',
+      size: 'small',
       enabled: enabledFor(store, spec.kind),
       disabledReason: disabledReasonFor(store, spec.kind),
       run: run(spec.kind, spec.open),
@@ -240,7 +240,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.node-constraints',
     group: GROUPS.nodes,
     groupKey: 'nodes',
-    order: 20,
+    order: 11,
     kind: 'node',
     open: (options) => openSupportConstraintsAssignDialog(api, options),
   })
@@ -251,7 +251,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.frame-section',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 10,
+    order: 20,
     kind: 'frame',
     open: (options) => openFrameSectionAssignDialog(api, options),
   })
@@ -260,7 +260,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.material',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 20,
+    order: 21,
     kind: 'frame',
     open: (options) =>
       openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.frame') }),
@@ -270,7 +270,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.releases',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 30,
+    order: 22,
     kind: 'frame',
     open: (options) => openMemberReleasesAssignDialog(api, options),
   })
@@ -279,7 +279,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.orientation',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 40,
+    order: 23,
     kind: 'frame',
     open: (options) => openMemberOrientationAssignDialog(api, options),
   })
@@ -288,7 +288,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.segments',
     group: GROUPS.frames,
     groupKey: 'frames',
-    order: 50,
+    order: 24,
     kind: 'frame',
     open: (options) => openMemberSegmentsAssignDialog(api, options),
   })
@@ -299,7 +299,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.link-stiffness',
     group: GROUPS.links,
     groupKey: 'links',
-    order: 10,
+    order: 30,
     kind: 'link',
     open: (options) => openLinkStiffnessAssignDialog(api, options),
   })
@@ -310,7 +310,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.surface-section',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 10,
+    order: 40,
     kind: 'surface',
     open: (options) => openSurfaceSectionAssignDialog(api, options),
   })
@@ -319,7 +319,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.thickness',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 20,
+    order: 41,
     kind: 'surface',
     open: (options) => openSurfaceThicknessAssignDialog(api, options),
   })
@@ -328,7 +328,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.surface-behavior',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 30,
+    order: 42,
     kind: 'surface',
     open: (options) => openSurfaceBehaviorAssignDialog(api, options),
   })
@@ -337,7 +337,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.material',
     group: GROUPS.surfaces,
     groupKey: 'surfaces',
-    order: 40,
+    order: 43,
     kind: 'surface',
     open: (options) =>
       openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.surface') }),
@@ -349,7 +349,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.material',
     group: GROUPS.solids,
     groupKey: 'solids',
-    order: 10,
+    order: 50,
     kind: 'solid',
     open: (options) =>
       openMaterialAssignDialog(api, { ...options, kindLabel: t('workbench.assign.kind.solid') }),
@@ -359,7 +359,7 @@ export function createAssignCommands({ api, source, store }) {
     titleKey: 'workbench.assign.command.solid-hint',
     group: GROUPS.solids,
     groupKey: 'solids',
-    order: 20,
+    order: 51,
     kind: 'solid',
     open: (options) => {
       void openSolidAnalysisHint(api, options)
