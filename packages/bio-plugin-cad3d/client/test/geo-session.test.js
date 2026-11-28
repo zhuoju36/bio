@@ -966,3 +966,123 @@ test('createBatch：服务端 422 原文透出，文档与选择保持原状', a
   assert.equal(session.getState().objectCount, before.objectCount)
   assert.equal(session.getState().history.depth, 0)
 })
+
+/* ───────────────────── 3dm 交换（M6/P183） ───────────────────── */
+
+function twoLayerDocument() {
+  return {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '结构', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 1, curve: 1, surface: 0, mesh: 0, layer: 2 },
+    objects: [
+      { kind: 'point', id: 'pt-1', layerId: 'ly-1', point: [0, 0, 0] },
+      { kind: 'circle', id: 'cv-1', layerId: 'ly-2', center: 'pt-1', normal: [0, 0, 1], radius: 1 },
+    ],
+  }
+}
+
+test('import3dm：POST /import-3dm 带 {bytesBase64}，成功后替换文档、清选择与历史', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.import3dm]: () =>
+      response(200, {
+        ok: true,
+        document: twoLayerDocument(),
+        history: { canUndo: false, canRedo: false, depth: 0 },
+        warnings: ['样条 1 以控制点写入 3dm', '', 42],
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  session.select('pt-1')
+  assert.equal(session.getState().selectedId, 'pt-1')
+
+  const result = await session.import3dm('AAECAwQ=')
+  assert.equal(result.ok, true)
+  assert.equal(calls[1].path, '/api/geo/import-3dm')
+  assert.equal(calls[1].method, 'POST')
+  assert.deepEqual(calls[1].body, { bytesBase64: 'AAECAwQ=' })
+  assert.deepEqual(result.warnings, ['样条 1 以控制点写入 3dm'], '只保留可读字符串')
+  assert.equal(session.getState().document.layers.length, 2)
+  assert.equal(session.getState().objectCount, 2)
+  assert.equal(session.getState().selectedId, null, '换文档后旧选择必须清空')
+  assert.equal(session.getState().history.depth, 0)
+})
+
+test('import3dm：未加载也能导入；坏文件 400 原文透出且保留当前文档', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.import3dm]: () =>
+      response(400, {
+        ok: false,
+        error: { code: 'geo-3dm-invalid', message: '不是有效的 3dm 文件', field: 'bytesBase64' },
+      }),
+  })
+  const session = createGeoSession({ fetchImpl })
+  assert.equal(session.getState().loaded, false)
+
+  const result = await session.import3dm('!!!')
+  assert.equal(result.ok, false)
+  assert.equal(result.code, 'geo-3dm-invalid')
+  assert.match(result.message, /不是有效的 3dm/)
+  assert.equal(session.getState().loaded, false)
+  assert.equal(session.getState().document, null)
+  assert.equal(calls.length, 1)
+
+  // 空 base64 在客户端先拒绝，不发注定 400 的请求。
+  const empty = await session.import3dm('')
+  assert.equal(empty.ok, false)
+  assert.equal(empty.code, 'geo-invalid-parameter')
+  assert.equal(calls.length, 1)
+})
+
+test('export3dm：POST /export-3dm 返回文件名/字节/warnings；未加载不发请求', async () => {
+  const { fetchImpl, calls } = mockFetch({
+    [GEO_ENDPOINTS.state]: () =>
+      response(200, { ok: true, document: twoLayerDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+    [GEO_ENDPOINTS.export3dm]: () =>
+      response(200, {
+        ok: true,
+        filename: 'model.3dm',
+        bytesBase64: 'AAECAwQ=',
+        warnings: ['样条 1 以控制点写入 3dm'],
+      }),
+  })
+  const unloaded = createGeoSession({ fetchImpl })
+  const blocked = await unloaded.export3dm()
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.code, 'geo-not-loaded')
+  assert.equal(calls.length, 0, '未加载时零请求')
+
+  const session = createGeoSession({ fetchImpl })
+  await session.load()
+  const result = await session.export3dm()
+  assert.equal(result.ok, true)
+  assert.equal(result.filename, 'model.3dm')
+  assert.equal(result.bytesBase64, 'AAECAwQ=')
+  assert.deepEqual(result.warnings, ['样条 1 以控制点写入 3dm'])
+  assert.equal(session.getState().objectCount, 2, '导出不改文档')
+  assert.equal(calls[1].path, '/api/geo/export-3dm')
+  assert.equal(calls[1].method, 'POST')
+  assert.equal(calls[1].body, undefined)
+
+  // 响应缺字节按非法响应处理，不下载 0 字节文件。
+  const emptySession = createGeoSession({
+    fetchImpl: mockFetch({
+      [GEO_ENDPOINTS.state]: () =>
+        response(200, { ok: true, document: pointDocument(), history: { canUndo: false, canRedo: false, depth: 0 } }),
+      [GEO_ENDPOINTS.export3dm]: () => response(200, { ok: true, filename: 'model.3dm' }),
+    }).fetchImpl,
+  })
+  await emptySession.load()
+  const missingBytes = await emptySession.export3dm()
+  assert.equal(missingBytes.ok, false)
+  assert.equal(missingBytes.code, 'geo-invalid-response')
+})
