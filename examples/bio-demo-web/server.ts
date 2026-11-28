@@ -3456,8 +3456,9 @@ async function handleRequest(
         return
       }
       // 曲线内核（P174/M2b）：POST /api/geo/curve、/trim、/offset、/intersect、
-      // /dispose。与 surface 同构：路径/方法判定在纯函数 `resolveGeoCurveRoute`，
-      // 体校验与内核错误映射在 `src/geo-api.ts`，这里只读 body 并写帧。
+      // /project、/dispose。与 surface 同构：路径/方法判定在纯函数
+      // `resolveGeoCurveRoute`，体校验与内核错误映射在 `src/geo-api.ts`，
+      // 这里只读 body 并写帧。
       // 注意 `curve-spec`（上面）不匹配 `/api/geo/curve/` 前缀，两者不会混。
       if (url.pathname === '/api/geo/curve' || url.pathname.startsWith('/api/geo/curve/')) {
         const route = resolveGeoCurveRoute(request.method ?? 'GET', url.pathname)
@@ -3568,7 +3569,7 @@ async function handleRequest(
             '/api/geo/* 只提供 state、surface-spec、curve-spec、objects、objects/batch、update、update/batch、delete、' +
             'layers、layers/update、layers/delete、layers/current、layers/assign、' +
             'import-3dm、export-3dm、script、ai/tools、ai/call、' +
-            'curve、curve/trim、curve/offset、curve/intersect、curve/dispose、' +
+            'curve、curve/trim、curve/offset、curve/intersect、curve/project、curve/dispose、' +
             'undo、redo、save、open、new。',
         },
       })

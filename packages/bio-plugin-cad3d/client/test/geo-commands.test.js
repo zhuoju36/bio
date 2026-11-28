@@ -15,9 +15,11 @@ import { test } from 'node:test'
 
 import {
   buildIntersectionPointPayloads,
+  buildJoinScriptActions,
   buildLoftPayload,
   buildMeshBooleanPayload,
   buildPatchPayload,
+  buildProjectPointPayload,
   buildSplitPayloads,
   buildSweepPayload,
   createGeoCommands,
@@ -25,12 +27,17 @@ import {
   createGeoMeshCommands,
   createGeoPickController,
   curveEditUnavailableReason,
+  findCoincidentPoint,
   geoPointCount,
+  joinPolylines,
+  joinUnavailableReason,
   meshSelectionReason,
   parseMeshBooleanOp,
   parseMeshExportFormat,
   parseMeshSimplifyRatio,
   parseSplitParameters,
+  projectToCurveTarget,
+  projectToCurveUnavailableReason,
   selectedCurveObjects,
   selectedMeshObjects,
   selectedMeshesInDocumentOrder,
@@ -107,6 +114,8 @@ function makeActions(calls, overrides = {}) {
     curveTrim: action('curveTrim'),
     curveSplit: action('curveSplit'),
     curveIntersect: action('curveIntersect'),
+    join: action('join'),
+    projectToCurve: action('projectToCurve'),
     movePoint: action('movePoint'),
     deleteSelected: action('deleteSelected'),
     undo: action('undo'),
@@ -146,7 +155,7 @@ function harness(overrides = {}) {
   }
 }
 
-test('命令表：建模页「几何」组，二十八个命令的 id/标题/顺序固定（P185 加脚本/AI）', () => {
+test('命令表：建模页「几何」组，三十个命令的 id/标题/顺序固定（P190 加连接/投影）', () => {
   const { commands } = harness()
   assert.deepEqual(
     commands.map((command) => [
@@ -168,6 +177,8 @@ test('命令表：建模页「几何」组，二十八个命令的 id/标题/顺
       ['cad3d.geo.curve-trim', '修剪曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-split', '分割曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.curve-intersect', '求交…', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.join', '连接', 'model', 'cad3d-geo', '几何'],
+      ['cad3d.geo.project-to-curve', '投影到曲线…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.surface', '矩形面', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.extrude-surface', '拉伸面…', 'model', 'cad3d-geo', '几何'],
       ['cad3d.geo.revolve-surface', '旋转面…', 'model', 'cad3d-geo', '几何'],
@@ -190,8 +201,8 @@ test('命令表：建模页「几何」组，二十八个命令的 id/标题/顺
   assert.deepEqual(
     commands.map((command) => command.order),
     [
-      10, 20, 30, 40, 50, 60, 70, 71, 72, 73, 74, 80, 85, 86, 87, 88, 89, 90, 100, 110, 120,
-      130, 140, 150, 160, 170, 175, 180,
+      10, 20, 30, 40, 50, 60, 70, 71, 72, 73, 74, 75, 76, 80, 85, 86, 87, 88, 89, 90, 100,
+      110, 120, 130, 140, 150, 160, 170, 175, 180,
     ],
   )
   assert.ok(
@@ -1798,4 +1809,385 @@ test('3dm 交换命令：导入/导出调用 action；失败原文由命令包�
     { message: '不是有效的 3dm 文件', kind: 'error' },
     { message: '导出 3dm 失败：编码器未就绪', kind: 'error' },
   ])
+})
+
+/* ─────────────────── 点到曲线投影 / 连接（P190/M2b 收尾） ─────────────────── */
+
+/** P190 文档底稿：5 个点、3 条直线、2 条多段线（开放/闭合）、1 圆、1 平面面。 */
+function makeP190Document() {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 5, curve: 6, surface: 1 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [5, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [5, 5, 0] },
+      { kind: 'point', id: 'pt-4', point: [0, 5, 0] },
+      { kind: 'point', id: 'pt-5', point: [10, 0, 0] },
+      { kind: 'line', id: 'ln-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'ln-2', start: 'pt-2', end: 'pt-3' },
+      { kind: 'line', id: 'ln-3', start: 'pt-1', end: 'pt-4' },
+      { kind: 'polyline', id: 'pl-1', points: ['pt-1', 'pt-2', 'pt-3'], closed: false },
+      { kind: 'polyline', id: 'pl-2', points: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+      { kind: 'circle', id: 'cv-1', center: 'pt-5', normal: [0, 0, 1], radius: 2 },
+      { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-2', v: 'pt-4' },
+    ],
+  }
+}
+
+function makeP190State(selectedIds, document = makeP190Document()) {
+  return makeState({
+    document,
+    selectedId: selectedIds[0] ?? null,
+    selectedIds,
+    objectCount: document.objects.length,
+  })
+}
+
+test('投影门槛：恰 1 点 + 1 条内核曲线；类型/数量/锁定各有可改原因', () => {
+  // 数量：0 / 1 / 3 个对象。
+  assert.equal(projectToCurveUnavailableReason(makeP190State([])), '先选中 1 个点和 1 条曲线。')
+  assert.match(
+    projectToCurveUnavailableReason(makeP190State(['pt-1'])),
+    /需要恰好 2 个对象：1 个点 \+ 1 条曲线（当前选中 1 个对象）/,
+  )
+  assert.match(
+    projectToCurveUnavailableReason(makeP190State(['pt-1', 'pt-2', 'cv-1'])),
+    /当前选中 3 个对象/,
+  )
+
+  // 类型：2 个点 / 面 + 点；顺序不影响“点 + 曲线”的识别。
+  assert.match(
+    projectToCurveUnavailableReason(makeP190State(['pt-1', 'pt-2'])),
+    /当前选中了 2 个点/,
+  )
+  assert.match(
+    projectToCurveUnavailableReason(makeP190State(['pt-1', 'sf-1'])),
+    /不是曲线/,
+  )
+  const target = projectToCurveTarget(makeP190State(['cv-1', 'pt-1']))
+  assert.equal(target.ok, true)
+  assert.equal(target.point.id, 'pt-1')
+  assert.equal(target.curve.id, 'cv-1')
+
+  // line/polyline 不能进内核链：原因必须点明“内核没有精确直线/折线曲线”。
+  assert.match(
+    projectToCurveUnavailableReason(makeP190State(['pt-1', 'ln-1'])),
+    /M2b 内核没有精确直线\/折线曲线，不能投影/,
+  )
+  // 恰好 1 个点 + 1 条圆 → 可用。
+  assert.equal(projectToCurveUnavailableReason(makeP190State(['pt-1', 'cv-1'])), null)
+
+  // 锁定图层：点或曲线任一锁定都禁用（与曲线编辑命令同一口径）。
+  const lockedDocument = makeP190Document()
+  lockedDocument.objects.find((object) => object.id === 'cv-1').style = { locked: true }
+  assert.match(
+    projectToCurveUnavailableReason(makeP190State(['pt-1', 'cv-1'], lockedDocument)),
+    /在锁定图层上/,
+  )
+})
+
+test('投影 payload：只接受坐标/距离/参数三个有限值，坏结果不生成 spec', () => {
+  const built = buildProjectPointPayload({ point: [2, 0, 0], distance: 1, parameter: 0.25 })
+  assert.equal(built.ok, true)
+  assert.deepEqual(built.payload, { kind: 'point', point: [2, 0, 0] })
+  assert.equal(built.distance, 1)
+  assert.equal(built.parameter, 0.25)
+
+  for (const [label, value] of [
+    ['null', null],
+    ['缺坐标', { distance: 1, parameter: 0.5 }],
+    ['坐标不是数字', { point: [0, '1', 0], distance: 1, parameter: 0.5 }],
+    ['距离 NaN', { point: [0, 0, 0], distance: Number.NaN, parameter: 0.5 }],
+    ['缺参数', { point: [0, 0, 0], distance: 1 }],
+  ]) {
+    const result = buildProjectPointPayload(value)
+    assert.equal(result.ok, false, label)
+    assert.match(result.message, /未创建点/, label)
+  }
+})
+
+test('投影去重：<1e-6 命中已有点；恰好 1e-6 不合并；坏点跳过', () => {
+  const document = makeP190Document()
+  assert.equal(findCoincidentPoint(document, [0, 0, 0]).id, 'pt-1')
+  // 0.0000005 m < 1e-6 → 吸到 pt-2。
+  const close = findCoincidentPoint(document, [5.0000005, 0, 0])
+  assert.equal(close.id, 'pt-2')
+  assert.ok(close.distance > 0 && close.distance < 1e-6)
+  // 严格小于：恰好 1e-6 不合并（避免把边界上的两个点静默合成一个）。
+  assert.equal(findCoincidentPoint(document, [5.000001, 0, 0]), null)
+  // 文档里的坏点不会让判重抛异常/误判。
+  const dirty = {
+    objects: [
+      { kind: 'point', id: 'pt-bad', point: null },
+      { kind: 'point', id: 'pt-nan', point: [Number.NaN, 0, 0] },
+      { kind: 'point', id: 'pt-ok', point: [1, 2, 3] },
+    ],
+  }
+  assert.equal(findCoincidentPoint(dirty, [1, 2, 3]).id, 'pt-ok')
+  assert.equal(findCoincidentPoint(dirty, [0, 0, 0]), null)
+  assert.equal(findCoincidentPoint(null, [0, 0, 0]), null)
+})
+
+test('连接排链：共端点两线、反向、选择顺序无关、内部顶点保留', () => {
+  const document = makeP190Document()
+  const points = document.objects
+  const line = (id) => document.objects.find((object) => object.id === id)
+
+  // ① 共端点两线 → 三点开放链。
+  const open = joinPolylines([line('ln-1'), line('ln-2')], points)
+  assert.equal(open.ok, true)
+  assert.deepEqual(open.pointIds, ['pt-1', 'pt-2', 'pt-3'])
+  assert.equal(open.closed, false)
+
+  // ② 第二条反向（ln2 端点顺序换过来）仍可连。
+  const reversed = [
+    line('ln-1'),
+    { kind: 'line', id: 'ln-2r', start: 'pt-3', end: 'pt-2' },
+  ]
+  assert.deepEqual(joinPolylines(reversed, points).pointIds, ['pt-1', 'pt-2', 'pt-3'])
+
+  // ③ 选择顺序反过来：链方向随之翻转，但仍是同一条三点链。
+  const flipped = joinPolylines([line('ln-2'), line('ln-1')], points)
+  assert.deepEqual(flipped.pointIds, ['pt-3', 'pt-2', 'pt-1'])
+
+  // ④ 多段线 + 直线：内部顶点按链顺序保留（pl-1 = pt-1→pt-2→pt-3）。
+  const mixedChain = joinPolylines(
+    [line('pl-1'), { kind: 'line', id: 'ln-9', start: 'pt-3', end: 'pt-4' }],
+    points,
+  )
+  assert.deepEqual(mixedChain.pointIds, ['pt-1', 'pt-2', 'pt-3', 'pt-4'])
+  assert.equal(mixedChain.closed, false)
+})
+
+test('连接闭环：三条线围成三角形 → closed=true 且不重复首点', () => {
+  const document = makeP190Document()
+  const points = document.objects
+  const triangle = [
+    { kind: 'line', id: 'ln-a', start: 'pt-1', end: 'pt-2' },
+    { kind: 'line', id: 'ln-b', start: 'pt-2', end: 'pt-3' },
+    { kind: 'line', id: 'ln-c', start: 'pt-3', end: 'pt-1' },
+  ]
+  const joined = joinPolylines(triangle, points)
+  assert.equal(joined.ok, true)
+  assert.equal(joined.closed, true)
+  assert.deepEqual(joined.pointIds, ['pt-1', 'pt-2', 'pt-3'])
+})
+
+test('连接容差：共端点不同点 id（≤1e-6）合并后取代表点', () => {
+  const points = [
+    { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'pt-2', point: [5, 0, 0] },
+    { kind: 'point', id: 'pt-6', point: [5.0000005, 0, 0] },
+    { kind: 'point', id: 'pt-3', point: [5, 5, 0] },
+  ]
+  const joined = joinPolylines(
+    [
+      { kind: 'line', id: 'ln-1', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'ln-2', start: 'pt-6', end: 'pt-3' },
+    ],
+    points,
+  )
+  assert.equal(joined.ok, true)
+  // 代表点取最早出现的 pt-2；几何差 5e-7 m 在容差内。
+  assert.deepEqual(joined.pointIds, ['pt-1', 'pt-2', 'pt-3'])
+})
+
+test('连接错误：断口列出最近端点距离、分叉、T 形、闭合折线、自重合', () => {
+  const document = makeP190Document()
+  const points = document.objects
+
+  // 两条互不相连的线 → 4 个自由端点，最近距离 5 m。
+  const gap = joinPolylines(
+    [
+      { kind: 'line', id: 'ln-a', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'ln-b', start: 'pt-3', end: 'pt-4' },
+    ],
+    points,
+  )
+  assert.equal(gap.ok, false)
+  assert.equal(gap.code, 'join-gap')
+  assert.match(gap.message, /4 个自由端点/)
+  assert.match(gap.message, /最近的两个自由端点相距 5\.000 m/)
+
+  // 三条线共用 pt-1 → 分叉，说明条数与最近端点距离。
+  const branch = joinPolylines(
+    [
+      { kind: 'line', id: 'ln-a', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'ln-b', start: 'pt-1', end: 'pt-3' },
+      { kind: 'line', id: 'ln-c', start: 'pt-1', end: 'pt-4' },
+    ],
+    points,
+  )
+  assert.equal(branch.ok, false)
+  assert.equal(branch.code, 'join-branch')
+  assert.match(branch.message, /有 3 条线相连（分叉）/)
+  assert.match(branch.message, /最近的两个自由端点相距/)
+
+  // 线端点落在多段线中间 → T 形连接。
+  const tJunction = joinPolylines(
+    [
+      { kind: 'polyline', id: 'pl-a', points: ['pt-1', 'pt-2', 'pt-3'], closed: false },
+      { kind: 'line', id: 'ln-a', start: 'pt-4', end: 'pt-2' },
+    ],
+    points,
+  )
+  assert.equal(tJunction.ok, false)
+  assert.match(tJunction.message, /T 形连接/)
+
+  // 闭合多段线没有自由端点。
+  const closedPolyline = joinPolylines(
+    [
+      { kind: 'polyline', id: 'pl-a', points: ['pt-1', 'pt-2', 'pt-3'], closed: true },
+      { kind: 'line', id: 'ln-a', start: 'pt-1', end: 'pt-4' },
+    ],
+    points,
+  )
+  assert.equal(closedPolyline.ok, false)
+  assert.match(closedPolyline.message, /是闭合的，没有自由端点/)
+
+  // 开放折线首尾同坐标（不同 id）→ 本身构成闭环；另一条线不与它接触。
+  const loopPoints = [
+    ...points,
+    { kind: 'point', id: 'pt-6', point: [0, 0, 0] },
+  ]
+  const selfLoop = joinPolylines(
+    [
+      { kind: 'polyline', id: 'pl-loop', points: ['pt-1', 'pt-2', 'pt-6'], closed: false },
+      { kind: 'line', id: 'ln-a', start: 'pt-4', end: 'pt-5' },
+    ],
+    loopPoints,
+  )
+  assert.equal(selfLoop.ok, false)
+  assert.equal(selfLoop.code, 'join-self-loop')
+  assert.match(selfLoop.message, /本身构成闭环/)
+})
+
+test('连接错误：数量/类型/点数不足/重复边/多闭环/缺引用都给可读原因', () => {
+  const document = makeP190Document()
+  const points = document.objects
+  const line = (id) => document.objects.find((object) => object.id === id)
+
+  assert.equal(joinPolylines([line('ln-1')], points).code, 'join-too-few')
+  assert.equal(joinPolylines(null, points).code, 'join-too-few')
+  assert.equal(joinPolylines([line('ln-1'), line('cv-1')], points).code, 'join-kind')
+  assert.match(joinPolylines([line('ln-1'), line('cv-1')], points).message, /连接只支持直线\/多段线/)
+
+  // 两条线共享两个端点 = 同一段重复线段，去重后不足 3 点。
+  const duplicate = joinPolylines(
+    [
+      { kind: 'line', id: 'ln-a', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'ln-b', start: 'pt-2', end: 'pt-1' },
+    ],
+    points,
+  )
+  assert.equal(duplicate.ok, false)
+  assert.equal(duplicate.code, 'join-too-short')
+  assert.match(duplicate.message, /至少需要 3 个点/)
+
+  // 两个独立三角形（顶点不共享）：各自闭环但互不连通。
+  const twoLoopPoints = [
+    { kind: 'point', id: 'a-1', point: [0, 0, 0] },
+    { kind: 'point', id: 'a-2', point: [5, 0, 0] },
+    { kind: 'point', id: 'a-3', point: [5, 5, 0] },
+    { kind: 'point', id: 'b-1', point: [20, 0, 0] },
+    { kind: 'point', id: 'b-2', point: [25, 0, 0] },
+    { kind: 'point', id: 'b-3', point: [25, 5, 0] },
+  ]
+  const twoLoops = [
+    { kind: 'line', id: 'a1', start: 'a-1', end: 'a-2' },
+    { kind: 'line', id: 'a2', start: 'a-2', end: 'a-3' },
+    { kind: 'line', id: 'a3', start: 'a-3', end: 'a-1' },
+    { kind: 'line', id: 'b1', start: 'b-1', end: 'b-2' },
+    { kind: 'line', id: 'b2', start: 'b-2', end: 'b-3' },
+    { kind: 'line', id: 'b3', start: 'b-3', end: 'b-1' },
+  ]
+  const disconnected = joinPolylines(twoLoops, twoLoopPoints)
+  assert.equal(disconnected.ok, false)
+  assert.equal(disconnected.code, 'join-disconnected')
+  assert.match(disconnected.message, /没有连成一条链/)
+
+  // 点引用缺失（点数组里没有 pt-9）。
+  const missing = joinPolylines(
+    [
+      { kind: 'line', id: 'ln-a', start: 'pt-9', end: 'pt-2' },
+      { kind: 'line', id: 'ln-b', start: 'pt-2', end: 'pt-3' },
+    ],
+    points,
+  )
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'join-missing-point')
+  assert.match(missing.message, /pt-9 不存在或坐标非法/)
+})
+
+test('连接事务：先 create polyline 再 delete 源线，一条 undo 的动作形状固定', () => {
+  const document = makeP190Document()
+  const joined = joinPolylines(
+    [
+      document.objects.find((object) => object.id === 'ln-1'),
+      document.objects.find((object) => object.id === 'ln-2'),
+    ],
+    document.objects,
+  )
+  const built = buildJoinScriptActions(joined, ['ln-1', 'ln-2'])
+  assert.equal(built.ok, true)
+  // create 必须排在 delete 之前：失败时靠事务回滚，不能先删掉源线。
+  assert.deepEqual(built.actions, [
+    {
+      op: 'create',
+      objects: [{ kind: 'polyline', points: ['pt-1', 'pt-2', 'pt-3'], closed: false }],
+    },
+    { op: 'delete', ids: ['ln-1', 'ln-2'] },
+  ])
+
+  // 闭环时 closed=true。
+  const closedTriangle = joinPolylines(
+    [
+      { kind: 'line', id: 'a', start: 'pt-1', end: 'pt-2' },
+      { kind: 'line', id: 'b', start: 'pt-2', end: 'pt-3' },
+      { kind: 'line', id: 'c', start: 'pt-3', end: 'pt-1' },
+    ],
+    document.objects,
+  )
+  assert.equal(
+    buildJoinScriptActions(closedTriangle, ['a', 'b', 'c']).actions[0].objects[0].closed,
+    true,
+  )
+
+  // 失败输入：无效 joined / 少于 2 条源对象 / 点不足，一律不返回动作。
+  assert.equal(buildJoinScriptActions({ ok: false }, ['ln-1', 'ln-2']).ok, false)
+  assert.equal(buildJoinScriptActions(joined, ['ln-1']).ok, false)
+  assert.equal(buildJoinScriptActions({ ok: true, pointIds: ['pt-1', 'pt-2'] }, ['a', 'b']).ok, false)
+})
+
+test('投影/连接命令：启用条件与注入动作一致（不弹对话框）', async () => {
+  const document = makeP190Document()
+  const state = makeP190State(['pt-1', 'cv-1'], document)
+  const harnessed = harness(state)
+  assert.equal(harnessed.byId('cad3d.geo.project-to-curve').enabled(), true)
+  await harnessed.byId('cad3d.geo.project-to-curve').run()
+  assert.deepEqual(harnessed.calls, ['projectToCurve'])
+
+  const joinState = makeP190State(['ln-1', 'ln-2'], document)
+  const joined = harness(joinState)
+  assert.equal(joined.byId('cad3d.geo.join').enabled(), true)
+  await joined.byId('cad3d.geo.join').run()
+  assert.deepEqual(joined.calls, ['join'])
+
+  // 不支持类型：命令禁用，原因原文可读。
+  const lineState = makeP190State(['pt-1', 'ln-1'], document)
+  const disabled = harness(lineState)
+  assert.equal(disabled.byId('cad3d.geo.project-to-curve').enabled(), false)
+  assert.match(disabled.byId('cad3d.geo.project-to-curve').disabledReason(), /精确直线\/折线曲线/)
+
+  const circleState = makeP190State(['ln-1', 'cv-1'], document)
+  const circleHarness = harness(circleState)
+  assert.equal(circleHarness.byId('cad3d.geo.join').enabled(), false)
+  assert.match(circleHarness.byId('cad3d.geo.join').disabledReason(), /内核无精确 join/)
+
+  assert.equal(joinUnavailableReason(makeP190State(['ln-1'], document)), '连接至少需要 2 条直线/多段线（当前选中 1 个对象）。')
+  assert.equal(joinUnavailableReason(makeP190State([])), '先选中至少 2 条直线/多段线。')
 })

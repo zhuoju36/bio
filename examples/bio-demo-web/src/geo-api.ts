@@ -2793,6 +2793,7 @@ export function createGeoService(options: GeoApiOptions): GeoService {
  * | `POST /api/geo/curve/trim` | `trimGeoCurve` |
  * | `POST /api/geo/curve/offset` | `offsetGeoCurve` |
  * | `POST /api/geo/curve/intersect` | `intersectGeoCurves` |
+ * | `POST /api/geo/curve/project` | `projectPointToGeoCurve` |
  * | `POST /api/geo/curve/dispose` | `disposeGeoCurve` |
  *
  * 与 surface 路由同一定位：请求形状错误回 400 `geo-invalid-parameter`（客户端
@@ -2831,12 +2832,40 @@ function readCurveId(value: unknown, field: string): ParseResult<string> {
   return okay(value)
 }
 
+/**
+ * 内核投影结果 → 三个有限字段（否则 null）。
+ *
+ * 内核/worker 版本不匹配时可能给出坏形状；这里只接受能安全交给客户端的值，
+ * 让路由报 422，而不是把 NaN 写进文档坐标。parameter 是归一化参数，内核浮点
+ * 误差可能给出 -1e-16 / 1.0000000000000002，夹紧后再返回。
+ */
+function normalizeCurveProjection(
+  value: unknown,
+): { readonly point: Vec3; readonly distance: number; readonly parameter: number } | null {
+  if (!isRecord(value)) return null
+  const point = value['point']
+  if (!isVec3(point)) return null
+  const distance = value['distance']
+  const parameter = value['parameter']
+  if (typeof distance !== 'number' || !Number.isFinite(distance)) return null
+  if (typeof parameter !== 'number' || !Number.isFinite(parameter)) return null
+  return { point, distance, parameter: Math.min(1, Math.max(0, parameter)) }
+}
+
 /** 曲线内核服务：一个实例 = 一个 `GeoCurveKernel`（与实体/shape/曲面共用 worker）。 */
 export interface GeoCurveService {
   create(body: unknown): Promise<GeoApiResponse>
   trim(body: unknown): Promise<GeoApiResponse>
   offset(body: unknown): Promise<GeoApiResponse>
   intersect(body: unknown): Promise<GeoApiResponse>
+  /**
+   * `POST /api/geo/curve/project`：`{curveId, point:[x,y,z]}` → 最近点投影。
+   *
+   * 成功体 `{ok, point, distance, parameter}`（与 `GeoCurveProjection` 同字段）；
+   * 曲线不存在由内核的 `solid-body-not-found` 映射成 404，内核返回 null 或
+   * 操作失败映射成 422。请求形状错误仍是 400（与其它曲线路由同一口径）。
+   */
+  project(body: unknown): Promise<GeoApiResponse>
   dispose(body: unknown): Promise<GeoApiResponse>
 }
 
@@ -2903,6 +2932,63 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
+  /**
+   * 点到曲线投影（P190/M2b 收尾）：`{curveId, point:[x,y,z]}`。
+   *
+   * 内核 `projectPointToGeoCurve` 的 `null` 是**正常契约**（例如最近点不唯一/退化），
+   * 但 UI 侧需要一个可解释的失败，因此映射成 422 而不是 200 空壳；曲线不存在
+   * 由内核抛 `solid-body-not-found` → 404。响应把 `GeoCurveProjection` 摊平到
+   * body（`point/distance/parameter`），客户端不必再解一层 `projection` 键。
+   */
+  async function project(body: unknown): Promise<GeoApiResponse> {
+    if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
+    const unknownKey = firstUnknownKey(body, ['curveId', 'point'])
+    if (unknownKey !== undefined) {
+      return curveBadRequest(
+        `投影请求不接受字段 ${unknownKey}；只接受 curveId, point`,
+        unknownKey,
+      )
+    }
+    const curveId = readCurveId(body['curveId'], 'curveId')
+    if (!curveId.ok) return curveBadRequest(curveId.message, curveId.field)
+    // 这里只判“是不是三个有限数字”；点是否在曲线附近不是错误——最近点投影
+    // 对任意点都有定义（U 值/参数由内核归一化）。
+    const point = parseVec3(body['point'], 'point')
+    if (!point.ok) return curveBadRequest(point.message, point.field)
+    let projection: unknown
+    try {
+      projection = await kernel.projectPointToGeoCurve(curveId.value, point.value)
+    } catch (error) {
+      return curveKernelFailure(error)
+    }
+    if (projection === null || projection === undefined) {
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: {
+            code: 'solid-operation-failed',
+            message: `曲线 ${curveId.value} 上找不到投影点（内核未返回最近点）。`,
+          },
+        },
+      }
+    }
+    const normalized = normalizeCurveProjection(projection)
+    if (normalized === null) {
+      return {
+        status: 422,
+        body: {
+          ok: false,
+          error: {
+            code: 'solid-operation-failed',
+            message: `曲线 ${curveId.value} 的投影结果不完整（缺坐标/距离/参数）。`,
+          },
+        },
+      }
+    }
+    return { status: 200, body: { ok: true, ...normalized } }
+  }
+
   async function dispose(body: unknown): Promise<GeoApiResponse> {
     if (!isRecord(body)) return curveBadRequest('请求体必须是 JSON 对象', 'body')
     const curveId = readCurveId(body['curveId'], 'curveId')
@@ -2915,7 +3001,7 @@ export function createGeoCurveService(kernel: GeoCurveKernel): GeoCurveService {
     }
   }
 
-  return { create, trim, offset, intersect, dispose }
+  return { create, trim, offset, intersect, project, dispose }
 }
 
 /** 曲线内核路由的基础路径。 */
@@ -2928,7 +3014,13 @@ function curveUnknownRoute(message: string): GeoApiResponse {
   }
 }
 
-export type GeoCurveAction = 'create' | 'trim' | 'offset' | 'intersect' | 'dispose'
+export type GeoCurveAction =
+  | 'create'
+  | 'trim'
+  | 'offset'
+  | 'intersect'
+  | 'project'
+  | 'dispose'
 
 export type GeoCurveRoute =
   | { readonly kind: 'action'; readonly action: GeoCurveAction }
@@ -2946,20 +3038,26 @@ export function resolveGeoCurveRoute(method: string, pathname: string): GeoCurve
       kind: 'response',
       response: curveUnknownRoute(
         `接口不存在：${method} ${pathname}。` +
-          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/dispose。',
+          '曲线内核路由只接受 POST /api/geo/curve、/trim、/offset、/intersect、/project、/dispose。',
       ),
     }
   }
   if (pathname === CURVE_PATH) return { kind: 'action', action: 'create' }
   if (pathname.startsWith(`${CURVE_PATH}/`)) {
     const action = pathname.slice(`${CURVE_PATH}/`.length)
-    if (action === 'trim' || action === 'offset' || action === 'intersect' || action === 'dispose') {
+    if (
+      action === 'trim' ||
+      action === 'offset' ||
+      action === 'intersect' ||
+      action === 'project' ||
+      action === 'dispose'
+    ) {
       return { kind: 'action', action }
     }
     return {
       kind: 'response',
       response: curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/dispose。`,
       ),
     }
   }
@@ -2984,11 +3082,13 @@ export async function dispatchGeoCurveAction(
       return service.offset(body)
     case 'intersect':
       return service.intersect(body)
+    case 'project':
+      return service.project(body)
     case 'dispose':
       return service.dispose(body)
     default:
       return curveUnknownRoute(
-        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/dispose。`,
+        `未知的曲线内核操作：${action}。只提供 POST /api/geo/curve、/trim、/offset、/intersect、/project、/dispose。`,
       )
   }
 }
