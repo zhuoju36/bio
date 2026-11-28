@@ -64,6 +64,7 @@ import {
   layerRows,
 } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
+import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
 import { createGeoSession } from './geo-session.js'
@@ -258,6 +259,23 @@ export default {
       meshFileInput.className = 'bio-cad3d-file'
       meshFileInput.setAttribute('data-role', 'cad3d-mesh-file')
       doc.body.append(meshFileInput)
+    }
+
+    /**
+     * 3dm 导入的常驻隐藏文件框（M6/P183）。
+     *
+     * 单独一个 input 而不是复用网格/STEP：三者的 `accept` 与“导入后做什么”
+     * 都不同（3dm 是整份文档替换，网格是追加对象），共用一个框会让用户刚
+     * 选完 OBJ 又出现在 3dm 命令的文件选择框里。
+     */
+    let threeDmFileInput = null
+    if (doc !== null && typeof doc.createElement === 'function') {
+      threeDmFileInput = doc.createElement('input')
+      threeDmFileInput.type = 'file'
+      threeDmFileInput.accept = '.3dm,.3DM'
+      threeDmFileInput.className = 'bio-cad3d-file'
+      threeDmFileInput.setAttribute('data-role', 'cad3d-3dm-file')
+      doc.body.append(threeDmFileInput)
     }
 
     /** 当前主屏视口（面板重挂时替换）；命令只拿这个惰性取值器。 */
@@ -500,6 +518,17 @@ export default {
       return { objects: selectedCurveObjects(state) }
     }
 
+    /**
+     * 3dm 交换的告警提示（P183）：只弹首条 + 剩余条数。
+     *
+     * 逐条弹 toast 会让一次导入盖住视口；首条通常已经能说明“哪类对象没进来”
+     * （例如“NurbsCurve 以控制点近似导入为样条”），完整清单仍在响应里。
+     */
+    function notifyThreeDmWarnings(warnings) {
+      const message = threeDmWarningMessage(warnings)
+      if (message !== null) notify(message, 'warn')
+    }
+
     const geoCommands = createGeoCommands({
       getState: () => geoSession.getState(),
       notify,
@@ -590,6 +619,55 @@ export default {
         },
         open: () => geoSession.open(),
         newDocument: () => geoSession.newDocument(),
+        /**
+         * 3dm 导入（P183）：与 STEP/网格导入一样读隐藏 input。
+         *
+         * 验收/脚本可以先 `setInputFiles`：已有文件时直接导入，不依赖 headless
+         * 下文件选择框的行为。导入成功即整份文档替换（服务端已清历史），
+         * 面板/视口由 `geoSession` 的变更事件刷新；这里只补一条摘要 + 首条告警。
+         */
+        import3dm: async () => {
+          const preselected = await readSelectedFile(threeDmFileInput ?? undefined)
+          const file = preselected ?? (await pickFile(doc, threeDmFileInput))
+          if (file === null) return { ok: true, cancelled: true }
+          if (file.error !== undefined) {
+            return {
+              ok: false,
+              message:
+                file.error instanceof Error ? file.error.message : String(file.error),
+            }
+          }
+          if (typeof file.dataBase64 !== 'string' || file.dataBase64 === '') {
+            return {
+              ok: false,
+              message: `读取 3dm 文件「${file.name}」失败：内容为空。`,
+            }
+          }
+          const result = await geoSession.import3dm(file.dataBase64)
+          if (!result.ok) return result
+          notify(threeDmImportSummary(result.document), 'info')
+          notifyThreeDmWarnings(result.warnings)
+          return result
+        },
+        /** 3dm 导出（P183）：字节交给 Blob 下载，文件名用服务端返回的 model.3dm。 */
+        export3dm: async () => {
+          const result = await geoSession.export3dm()
+          if (!result.ok) return result
+          try {
+            downloadFile(doc, result.filename, {
+              dataBase64: result.bytesBase64,
+              mime: 'application/octet-stream',
+            })
+          } catch (error) {
+            return {
+              ok: false,
+              message: `下载 3dm 文件失败：${error instanceof Error ? error.message : String(error)}`,
+            }
+          }
+          notify(`已导出 3dm：${result.filename}。`, 'info')
+          notifyThreeDmWarnings(result.warnings)
+          return result
+        },
       },
     })
 
@@ -1152,6 +1230,7 @@ export default {
       session.release()
       stepFileInput?.remove()
       meshFileInput?.remove()
+      threeDmFileInput?.remove()
       if (globalThis.__cad3dGeo === debugHook) delete globalThis.__cad3dGeo
       for (const dispose of disposers) dispose()
     }
