@@ -78,6 +78,12 @@
     },
     {
       "path": "packages/bio-geo-model"
+    },
+    {
+      "path": "packages/bio-mesh"
+    },
+    {
+      "path": "packages/bio-mesh-manifold"
     }
   ]
 }

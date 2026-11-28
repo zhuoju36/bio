@@ -1,0 +1,62 @@
+/**
+ * `@zhuoju36/bio-mesh` —— 网格内核契约与纯函数（M5a / P173）。
+ *
+ * 与 `bio-solid` 同一定位：**零运行时依赖**，只有类型、纯函数与 SPI；具体内核
+ * （manifold-3d wasm / 原生布尔库）通过 {@link MeshKernel} 注入，换后端不改上层。
+ *
+ * 边界：
+ * - 不 import three / wasm / DOM / Node 内置模块；
+ * - 字节只在 import/export 的 `Uint8Array` 上出现，base64 由 HTTP 层处理；
+ * - 错误是值（`{code,message,field?}`），不是 `Error` 子类。
+ */
+export * from './types.ts'
+export {
+  errorFromUnknown,
+  httpStatusOf,
+  isMeshKernelError,
+  meshError,
+  messageOf,
+} from './errors.ts'
+export { MESH_ISSUE_CODES, validateMeshData } from './validate.ts'
+export type { MeshIssue, MeshIssueCode } from './validate.ts'
+export {
+  collectEdgeUses,
+  computeArea,
+  computeBounds,
+  computeCenter,
+  computeTriangleArea,
+  computeVertexNormals,
+  computeVolume,
+  countBoundaryEdges,
+  countNonManifoldEdges,
+  isFiniteNumber,
+  isManifold,
+  readVertex,
+} from './geometry.ts'
+export type { EdgeUse } from './geometry.ts'
+export {
+  cloneMesh,
+  compactMesh,
+  orientTriangles,
+  removeDegenerateTriangles,
+  repairMesh,
+  weldVertices,
+} from './repair.ts'
+export type {
+  DegenerateResult,
+  OrientResult,
+  RepairMeshResult,
+  RepairStats,
+  WeldResult,
+} from './repair.ts'
+export {
+  buildMeshData,
+  decodeText,
+  encodeText,
+  parseObj,
+  parsePly,
+  parseStl,
+  writeObj,
+  writePly,
+  writeStlAscii,
+} from './io.ts'

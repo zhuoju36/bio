@@ -1,0 +1,405 @@
+/**
+ * `bio-mesh` 的 manifold-3d wasm 适配。
+ *
+ * 架构位置：`bio-mesh` 只有契约与纯函数；需要真正做 CSG 的地方由本包提供。
+ * 上层（cad3d 插件 / HTTP / 测试）只依赖 `MeshKernel`，不 import `manifold-3d`。
+ *
+ * 为什么每个操作都重新建立 Manifold：
+ *
+ *  - wasm 对象不在 JS 堆里，必须手动 `delete()`；把 Manifold 对象长期挂在会话里
+ *    一旦某次操作抛异常就会泄漏；
+ *  - 会话只存 `MeshData`（TypedArray，可结构化克隆），布尔/减面时从它重建
+ *    Manifold，成功与否都不会让会话进入半损坏状态。
+ *
+ * 非流形输入的处理原则（AGENTS §7 不静默降级）：
+ * 先 weld + 去退化 + 统一朝向，**仍然非流形就报 `mesh-not-manifold`**，不把
+ * 非流形塞给 manifold 让它产生不可解释的结果。
+ *
+ * 许可：`manifold-3d`（Apache-2.0）与 `meshoptimizer`（MIT）见 README。
+ */
+
+import Module from 'manifold-3d'
+import type { Manifold as ManifoldObject, ManifoldToplevel } from 'manifold-3d'
+import { MeshoptSimplifier } from 'meshoptimizer'
+import {
+  MESH_BOOLEAN_OPS,
+  MESH_FORMATS,
+  buildMeshData,
+  cloneMesh,
+  compactMesh,
+  computeArea,
+  computeBounds,
+  computeVolume,
+  decodeText,
+  encodeText,
+  errorFromUnknown,
+  isManifold,
+  isMeshKernelError,
+  meshError,
+  orientTriangles,
+  parseObj,
+  parsePly,
+  parseStl,
+  removeDegenerateTriangles,
+  repairMesh,
+  validateMeshData,
+  weldVertices,
+  writeObj,
+  writePly,
+  writeStlAscii,
+} from '@zhuoju36/bio-mesh'
+import type {
+  MeshBooleanOp,
+  MeshData,
+  MeshExportResult,
+  MeshFormat,
+  MeshId,
+  MeshInfo,
+  MeshKernel,
+  MeshMeasure,
+  MeshRepairResult,
+  SimplifyOptions,
+} from '@zhuoju36/bio-mesh'
+
+/** 实现标识（写进溯源；版本与 package.json 的精确锁定一致）。 */
+const KERNEL_VERSION = 'manifold-3d@3.5.5 + meshoptimizer@1.3.0'
+
+/** 减面缺省目标比例：减半。 */
+const DEFAULT_TARGET_RATIO = 0.5
+
+/** 减面缺省相对误差上界：1%。 */
+const DEFAULT_TARGET_ERROR = 0.01
+
+/**
+ * manifold-3d wasm 网格内核。
+ *
+ * 会话里只存 `MeshData`；id 形如 `mesh-0`，dispose 前唯一。`create` 是异步的
+ * （装载/编译 wasm），之后所有方法都是 Promise 以保持 SPI 一致（未来可换
+ * worker/原生 sidecar）。
+ */
+export class ManifoldMeshKernel implements MeshKernel {
+  readonly version = KERNEL_VERSION
+  private readonly wasm: ManifoldToplevel
+  private readonly meshes = new Map<MeshId, MeshData>()
+  private nextId = 0
+  private closed = false
+
+  private constructor(wasm: ManifoldToplevel) {
+    this.wasm = wasm
+  }
+
+  /** 装载 wasm 并等待 meshoptimizer 就绪。 */
+  static async create(): Promise<ManifoldMeshKernel> {
+    const wasm = await Module()
+    wasm.setup()
+    await MeshoptSimplifier.ready
+    return new ManifoldMeshKernel(wasm)
+  }
+
+  async createMesh(mesh: MeshData): Promise<MeshInfo> {
+    this.ensureOpen()
+    this.assertValidMesh(mesh)
+    return this.storeMesh(cloneMesh(mesh))
+  }
+
+  async boolean(op: MeshBooleanOp, a: MeshId, b: MeshId): Promise<MeshInfo> {
+    this.ensureOpen()
+    if (!(MESH_BOOLEAN_OPS as readonly string[]).includes(op)) {
+      throw meshError('mesh-invalid-parameter', `未知布尔运算：${String(op)}`, 'op')
+    }
+    const sourceA = this.getMesh(a)
+    const sourceB = this.getMesh(b)
+    const left = this.toManifold(sourceA, a)
+    try {
+      const right = this.toManifold(sourceB, b)
+      try {
+        const result = this.applyBoolean(op, left, right)
+        let mesh: MeshData
+        try {
+          mesh = this.fromManifold(result)
+        } finally {
+          result.delete()
+        }
+        return this.storeMesh(mesh)
+      } finally {
+        right.delete()
+      }
+    } finally {
+      left.delete()
+    }
+  }
+
+  async simplify(id: MeshId, options: SimplifyOptions): Promise<MeshInfo> {
+    this.ensureOpen()
+    const mesh = this.getMesh(id)
+    const targetRatio = options.targetRatio ?? (options.targetError === undefined ? undefined : DEFAULT_TARGET_RATIO)
+    const targetError = options.targetError ?? DEFAULT_TARGET_ERROR
+    if (targetRatio === undefined) {
+      throw meshError(
+        'mesh-invalid-parameter',
+        'simplify 至少需要 targetRatio 或 targetError',
+        'options',
+      )
+    }
+    if (!Number.isFinite(targetRatio) || targetRatio <= 0 || targetRatio > 1) {
+      throw meshError('mesh-invalid-parameter', 'targetRatio 必须在 (0,1] 内', 'targetRatio')
+    }
+    if (!Number.isFinite(targetError) || targetError < 0) {
+      throw meshError('mesh-invalid-parameter', 'targetError 必须是有限非负数', 'targetError')
+    }
+    const normalized = this.normalizeMesh(mesh, id)
+    const triangleCount = normalized.indices.length / 3
+    if (triangleCount === 0) {
+      throw meshError('mesh-invalid-parameter', '空网格无法减面', 'meshId')
+    }
+    const targetTriangleCount = Math.max(
+      1,
+      Math.min(triangleCount, Math.round(triangleCount * targetRatio)),
+    )
+    let simplifiedIndices: Uint32Array
+    try {
+      const [result] = MeshoptSimplifier.simplify(
+        normalized.indices,
+        normalized.positions,
+        3,
+        targetTriangleCount * 3,
+        targetError,
+        ['LockBorder'],
+      )
+      simplifiedIndices = new Uint32Array(result)
+    } catch (error) {
+      throw errorFromUnknown(error, 'mesh-operation-failed', '减面失败', 'meshId')
+    }
+    if (simplifiedIndices.length === 0) {
+      throw meshError('mesh-operation-failed', '减面结果为空', 'meshId')
+    }
+    const simplified = compactMesh(buildMeshData(normalized.positions, simplifiedIndices))
+    return this.storeMesh(simplified)
+  }
+
+  async repair(id: MeshId): Promise<MeshRepairResult> {
+    this.ensureOpen()
+    const repaired = repairMesh(this.getMesh(id))
+    const info = this.storeMesh(repaired.mesh)
+    return {
+      meshId: info.meshId,
+      info,
+      weldedVertices: repaired.stats.weldedVertices,
+      removedTriangles: repaired.stats.removedTriangles,
+      flippedTriangles: repaired.stats.flippedTriangles,
+      boundaryEdges: repaired.stats.boundaryEdges,
+      nonManifoldEdges: repaired.stats.nonManifoldEdges,
+      manifold: repaired.stats.manifold,
+    }
+  }
+
+  async measure(id: MeshId): Promise<MeshMeasure> {
+    this.ensureOpen()
+    const mesh = this.getMesh(id)
+    const manifold = isManifold(mesh)
+    return {
+      // 非流形/开放网格没有可定义的"内外"，不返回一个看起来像体积的数。
+      volume: manifold ? Math.abs(computeVolume(mesh)) : 0,
+      area: computeArea(mesh),
+      triangleCount: mesh.indices.length / 3,
+      bounds: computeBounds(mesh),
+      manifold,
+    }
+  }
+
+  async readMesh(id: MeshId): Promise<MeshData> {
+    this.ensureOpen()
+    // 深拷贝：会话数据是内核状态，调用方不得直接改。
+    return cloneMesh(this.getMesh(id))
+  }
+
+  async exportMesh(id: MeshId, format: MeshFormat): Promise<MeshExportResult> {
+    this.ensureOpen()
+    if (!(MESH_FORMATS as readonly string[]).includes(format)) {
+      throw meshError(
+        'mesh-unsupported-format',
+        `不支持的网格格式：${String(format)}；可选 ${MESH_FORMATS.join(' / ')}`,
+        'format',
+      )
+    }
+    const mesh = this.getMesh(id)
+    let text: string
+    switch (format) {
+      case 'obj':
+        text = writeObj(mesh)
+        break
+      case 'stl':
+        text = writeStlAscii(mesh, id)
+        break
+      case 'ply':
+        text = writePly(mesh)
+        break
+    }
+    return { bytes: encodeText(text), filename: `${id}.${format}` }
+  }
+
+  async importMesh(format: MeshFormat, bytes: Uint8Array): Promise<MeshInfo> {
+    this.ensureOpen()
+    if (!(MESH_FORMATS as readonly string[]).includes(format)) {
+      throw meshError(
+        'mesh-unsupported-format',
+        `不支持的网格格式：${String(format)}；可选 ${MESH_FORMATS.join(' / ')}`,
+        'format',
+      )
+    }
+    if (!(bytes instanceof Uint8Array)) {
+      throw meshError('mesh-invalid-parameter', '导入字节必须是 Uint8Array', 'bytes')
+    }
+    try {
+      const parsed =
+        format === 'obj'
+          ? parseObj(decodeText(bytes))
+          : format === 'stl'
+            ? parseStl(bytes)
+            : parsePly(bytes)
+      // STL 没有拓扑，解析结果是按面展开的 3×三角形数个顶点；进会话前焊接，
+      // 否则 info.manifold 会把一个完好的实体报成"非流形"。OBJ/PLY 自带索引，
+      // 保持原样（焊接可能误合并贴在一起的两个壳）。
+      const mesh = format === 'stl' ? removeDegenerateTriangles(weldVertices(parsed).mesh).mesh : parsed
+      return this.createMesh(mesh)
+    } catch (error) {
+      if (isMeshKernelError(error)) throw error
+      throw errorFromUnknown(error, 'mesh-operation-failed', `导入 ${format} 失败`, 'bytes')
+    }
+  }
+
+  async disposeMesh(id: MeshId): Promise<boolean> {
+    this.ensureOpen()
+    return this.meshes.delete(id)
+  }
+
+  async close(): Promise<void> {
+    this.closed = true
+    this.meshes.clear()
+  }
+
+  /* ─────────────────────────── 内部实现 ─────────────────────────── */
+
+  private ensureOpen(): void {
+    if (this.closed) {
+      throw meshError('mesh-operation-failed', '网格内核已关闭', 'kernel')
+    }
+  }
+
+  private assertValidMesh(mesh: MeshData): void {
+    const issues = validateMeshData(mesh)
+    const first = issues[0]
+    if (first !== undefined) {
+      throw meshError('mesh-invalid-parameter', first.message, first.field)
+    }
+  }
+
+  private getMesh(id: MeshId): MeshData {
+    const mesh = this.meshes.get(id)
+    if (mesh === undefined) {
+      throw meshError('mesh-not-found', `网格 ${id} 不存在或已 dispose`, 'meshId')
+    }
+    return mesh
+  }
+
+  private storeMesh(mesh: MeshData): MeshInfo {
+    this.assertValidMesh(mesh)
+    const id: MeshId = `mesh-${this.nextId}`
+    this.nextId += 1
+    this.meshes.set(id, mesh)
+    return this.infoOf(id, mesh)
+  }
+
+  private infoOf(id: MeshId, mesh: MeshData): MeshInfo {
+    const manifold = isManifold(mesh)
+    return {
+      meshId: id,
+      vertexCount: mesh.positions.length / 3,
+      triangleCount: mesh.indices.length / 3,
+      bounds: computeBounds(mesh),
+      volume: manifold ? Math.abs(computeVolume(mesh)) : 0,
+      area: computeArea(mesh),
+      manifold,
+    }
+  }
+
+  private applyBoolean(op: MeshBooleanOp, a: ManifoldObject, b: ManifoldObject): ManifoldObject {
+    try {
+      switch (op) {
+        case 'union':
+          return a.add(b)
+        case 'difference':
+          return a.subtract(b)
+        case 'intersection':
+          return a.intersect(b)
+      }
+    } catch (error) {
+      throw errorFromUnknown(error, 'mesh-operation-failed', `布尔 ${op} 失败`, 'meshId')
+    }
+  }
+
+  /**
+   * MeshData → Manifold。
+   *
+   * 先 weld/去退化/定向；仍非流形则拒绝。体积为负的输入（整体朝内）由
+   * `orientTriangles` 翻到外侧；如果仍有分量体积为负，manifold 会拒收，错误
+   * 归一化成 `mesh-not-manifold`。
+   */
+  private toManifold(mesh: MeshData, id: MeshId): ManifoldObject {
+    const normalized = this.normalizeMesh(mesh, id)
+    const meshClass = this.wasm.Mesh
+    const manifoldMesh = new meshClass({
+      numProp: 3,
+      vertProperties: normalized.positions,
+      triVerts: normalized.indices,
+    })
+    try {
+      return this.wasm.Manifold.ofMesh(manifoldMesh)
+    } catch (error) {
+      throw meshError(
+        'mesh-not-manifold',
+        `网格 ${id} 不是 manifold-3d 可接受的闭合流形：${errorFromUnknown(error).message}`,
+        'meshId',
+      )
+    }
+  }
+
+  private normalizeMesh(mesh: MeshData, id: MeshId): MeshData {
+    const welded = weldVertices(mesh)
+    const cleaned = removeDegenerateTriangles(welded.mesh)
+    if (cleaned.mesh.indices.length === 0) {
+      throw meshError('mesh-not-manifold', `网格 ${id} 没有有效三角形`, 'meshId')
+    }
+    const oriented = orientTriangles(cleaned.mesh)
+    if (!isManifold(oriented.mesh)) {
+      throw meshError(
+        'mesh-not-manifold',
+        `网格 ${id} 不是闭合流形（每条边需恰好 2 个面且朝向一致）`,
+        'meshId',
+      )
+    }
+    return oriented.mesh
+  }
+
+  private fromManifold(result: ManifoldObject): MeshData {
+    const mesh = result.getMesh()
+    const propertyStride = mesh.numProp
+    if (propertyStride < 3) {
+      throw meshError('mesh-operation-failed', `manifold 结果属性数 ${propertyStride} < 3`)
+    }
+    const vertexCount = Math.floor(mesh.vertProperties.length / propertyStride)
+    const positions = new Float32Array(vertexCount * 3)
+    for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+      const base = vertex * propertyStride
+      positions[vertex * 3] = mesh.vertProperties[base] ?? 0
+      positions[vertex * 3 + 1] = mesh.vertProperties[base + 1] ?? 0
+      positions[vertex * 3 + 2] = mesh.vertProperties[base + 2] ?? 0
+    }
+    return buildMeshData(positions, mesh.triVerts)
+  }
+}
+
+/** 创建一个 manifold-3d 网格内核（wasm 装载失败时以原始错误拒绝）。 */
+export async function createManifoldMeshKernel(): Promise<MeshKernel> {
+  return ManifoldMeshKernel.create()
+}
