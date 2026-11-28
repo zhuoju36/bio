@@ -299,6 +299,30 @@ const MEMBER_PATCH_PARAM = {
       minimum: 1,
       description: '细分段数（1 = 不细分，写入时会归一成缺省）',
     },
+    taper: {
+      type: 'object' as const,
+      properties: {
+        kind: { type: 'string' as const, enum: ['linear', 'stepped'], description: '桩号间插值方式' },
+        stations: {
+          type: 'array' as const,
+          items: {
+            type: 'object' as const,
+            properties: {
+              at: { type: 'number' as const, description: '归一化位置 [0,1]（0 = i 端，1 = j 端）' },
+              sectionId: { type: 'number' as const, integer: true, description: '该桩号引用的框架截面 id' },
+            },
+          },
+          description: '至少 2 个桩号，按 at 严格升序，必须同时含 0 与 1',
+        },
+      },
+      description: '变截面定义 { kind, stations }；只对框架有意义，null 清空',
+    },
+    taperSegments: {
+      type: 'number' as const,
+      integer: true,
+      minimum: 1,
+      description: '每两个桩号之间的细分份数（1–64；必须与 taper 同时存在）',
+    },
     releases: {
       type: 'object' as const,
       properties: {
@@ -776,8 +800,7 @@ function updateMemberTool(deps: StructEditToolDeps): ToolDescriptor {
       const unknown = unknownMemberUpdateFields(args.member)
       if (unknown.length > 0) {
         throw new ToolDomainError(
-          `不支持的构件字段：${unknown.join('、')}。可用字段：${MEMBER_UPDATE_FIELDS.join('、')}；` +
-            '变截面（taper）请走定义导入，不通过本工具修改。',
+          `不支持的构件字段：${unknown.join('、')}。可用字段：${MEMBER_UPDATE_FIELDS.join('、')}。`,
         )
       }
       const fields = Object.keys(args.member)

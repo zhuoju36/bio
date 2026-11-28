@@ -16,13 +16,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { newGuid } from '@zhuoju36/bio-core'
-import { CONVENTIONS, FORMAT_VERSION, SUPPORT_PRESET_FIXED } from '@zhuoju36/bio-struct-analysis'
+import {
+  CONVENTIONS,
+  FORMAT_VERSION,
+  SUPPORT_PRESET_FIXED,
+  TAPER_MAX_SEGMENTS,
+  TAPER_STATION_MAX,
+} from '@zhuoju36/bio-struct-analysis'
 import type { Point3, ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructModelStore } from '@zhuoju36/bio-struct-model'
 
 import {
   memberReferencesRequest,
   membersBatchPatchRequest,
+  membersBatchUpdateRequest,
   membersRequest,
   nodesRequest,
   restraintsRequest,
@@ -1358,8 +1365,422 @@ test('批量指定：重复 id / 未知字段 / 空 updates 都明确报错', ()
     'ids-duplicate',
   )
   expectFailure(
-    membersBatchPatchRequest(service, { updates: [{ id: 1, member: { taper: {} } }] }),
+    membersBatchPatchRequest(service, { updates: [{ id: 1, member: { bogus: 1 } }] }),
     'member-field-unsupported',
   )
   expectFailure(membersBatchPatchRequest(service, { updates: [] }), 'updates-invalid')
+})
+
+/* ─────────────── 变截面：P166 解析器矩阵与批量原子性 ─────────────── */
+
+/** 两根梁 + 两个框架截面：用于变截面"i / j 不同截面"的用例。 */
+function taperDocument(overrides: Partial<ProjectDocument> = {}): ProjectDocument {
+  const document = twoMemberDocument()
+  return {
+    ...document,
+    frameSections: [
+      SECTION,
+      { id: 2, name: '400×800', shape: 'rect', params: { b: 0.4, h: 0.8 } },
+    ],
+    ...overrides,
+  }
+}
+
+const VALID_TAPER = {
+  kind: 'linear',
+  stations: [
+    { at: 0, sectionId: 1 },
+    { at: 1, sectionId: 2 },
+  ],
+} as const
+
+test('变截面 update：写入 taper + taperSegments，一次撤销回退（sectionId 保留）', () => {
+  const { service, store } = createHarness(taperDocument())
+  const sizeBefore = store.commands.size
+  const result = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { taper: VALID_TAPER, taperSegments: 4 },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  const written = store.get(1)
+  assert.equal(written?.taper?.kind, 'linear')
+  assert.deepEqual(written?.taper?.stations, [
+    { at: 0, sectionId: 1 },
+    { at: 1, sectionId: 2 },
+  ])
+  assert.equal(written?.taperSegments, 4)
+  assert.equal(written?.sectionId, SECTION.id, '不删除 sectionId：清除 taper 后它重新生效')
+  assert.equal(store.commands.size, sizeBefore + 1, '一次写入 = 一步撤销')
+
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(1)?.taper, undefined)
+  assert.equal(store.get(1)?.taperSegments, undefined)
+})
+
+test('变截面 update：taper=null 与 taperSegments=null 都删除字段', () => {
+  const { service, store } = createHarness(taperDocument())
+  const seeded = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { taper: VALID_TAPER, taperSegments: 8 },
+  })
+  assert.equal(seeded.ok, true)
+  const cleared = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { taper: null, taperSegments: null },
+  })
+  assert.equal(cleared.ok, true, cleared.ok ? '' : JSON.stringify(cleared.issues))
+  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'taper'), false)
+  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'taperSegments'), false)
+  assert.equal(store.get(1)?.sectionId, SECTION.id)
+})
+
+test('变截面 update：缺 0 / 1 端点、重复 at、倒序各自拒绝且文档不变', () => {
+  const cases: readonly { member: object; code: string }[] = [
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0.2, sectionId: 1 },
+            { at: 1, sectionId: 2 },
+          ],
+        },
+      },
+      code: 'member-taper-stations-endpoints',
+    },
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 0, sectionId: 2 },
+          ],
+        },
+      },
+      code: 'member-taper-station-at-duplicate',
+    },
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0.5, sectionId: 1 },
+            { at: 0.2, sectionId: 2 },
+          ],
+        },
+      },
+      code: 'member-taper-stations-order',
+    },
+  ]
+  for (const entry of cases) {
+    const { service, store } = createHarness(taperDocument())
+    const before = store.snapshot()
+    expectFailure(
+      membersRequest(service, { action: 'update', id: 1, member: entry.member }),
+      entry.code,
+    )
+    assert.deepEqual(store.snapshot(), before, `${entry.code} 失败不得写文档`)
+  }
+})
+
+test('变截面 update：未知截面 / 面截面 / 非框架 / 未知插值都拒绝', () => {
+  const cases: readonly { document?: ProjectDocument; member: object; code: string }[] = [
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 1, sectionId: 999 },
+          ],
+        },
+      },
+      code: 'frame-section-missing',
+    },
+    {
+      document: taperDocument({
+        surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
+        nextId: 100,
+      }),
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 1, sectionId: 60 },
+          ],
+        },
+      },
+      code: 'frame-section-missing',
+    },
+    {
+      member: {
+        taper: {
+          kind: 'parabolic',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 1, sectionId: 2 },
+          ],
+        },
+      },
+      code: 'member-taper-kind-unknown',
+    },
+  ]
+  for (const entry of cases) {
+    const { service } = createHarness(entry.document ?? taperDocument())
+    expectFailure(
+      membersRequest(service, { action: 'update', id: 1, member: entry.member }),
+      entry.code,
+    )
+  }
+  // 非框架构件（面）不能写 taper。
+  const surfaceDoc = baseDocument({
+    members: [
+      {
+        id: 1,
+        kind: 'surface',
+        sectionId: 60,
+        materialId: C30.id,
+        points: [
+          [0, 0, 0],
+          [6, 6, 0],
+        ],
+        corners: [
+          [0, 0, 0],
+          [6, 0, 0],
+          [6, 6, 0],
+          [0, 6, 0],
+        ],
+      },
+    ],
+    surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
+    nextId: 100,
+  })
+  const { service } = createHarness(surfaceDoc)
+  expectFailure(
+    membersRequest(service, { action: 'update', id: 1, member: { taper: VALID_TAPER } }),
+    'member-taper-not-applicable',
+  )
+})
+
+test('变截面 update：taperSegments 越界 / 没有 taper 都拒绝', () => {
+  for (const value of [0, 1.5, 65, -2]) {
+    const { service, store } = createHarness(taperDocument())
+    const before = store.snapshot()
+    expectFailure(
+      membersRequest(service, {
+        action: 'update',
+        id: 1,
+        member: { taper: VALID_TAPER, taperSegments: value },
+      }),
+      'member-taper-segments-invalid',
+    )
+    assert.deepEqual(store.snapshot(), before)
+  }
+  const { service } = createHarness(taperDocument())
+  expectFailure(
+    membersRequest(service, { action: 'update', id: 1, member: { taperSegments: 4 } }),
+    'member-taper-segments-without-taper',
+  )
+  // 同一次补丁里显式清空 taper 又给份数 → 仍然没有 taper，拒绝。
+  expectFailure(
+    membersRequest(service, {
+      action: 'update',
+      id: 1,
+      member: { taper: null, taperSegments: 4 },
+    }),
+    'member-taper-segments-without-taper',
+  )
+})
+
+test('变截面 update：与既有 segments>1 叠加 → 拒绝；同补丁清 segments 则通过', () => {
+  const first = membersRequest(createHarness(taperDocument()).service, {
+    action: 'update',
+    id: 1,
+    member: { segments: 2 },
+  })
+  assert.equal(first.ok, true)
+
+  const { service, store } = createHarness(taperDocument())
+  const seeded = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { segments: 2 },
+  })
+  assert.equal(seeded.ok, true)
+  expectFailure(
+    membersRequest(service, { action: 'update', id: 1, member: { taper: VALID_TAPER } }),
+    'member-segments-taper-conflict',
+  )
+  const both = membersRequest(service, {
+    action: 'update',
+    id: 1,
+    member: { taper: VALID_TAPER, segments: null },
+  })
+  assert.equal(both.ok, true, both.ok ? '' : JSON.stringify(both.issues))
+  assert.equal(Object.hasOwn(store.get(1) ?? {}, 'segments'), false)
+})
+
+test('变截面 batch-update：同一补丁写入 2 根框架 = 一步事务；撤一次全部回退', () => {
+  const { service, store } = createHarness(taperDocument())
+  const sizeBefore = store.commands.size
+  const result = membersBatchUpdateRequest(service, {
+    ids: [1, 2],
+    member: { taper: VALID_TAPER, taperSegments: 4 },
+  })
+  assert.equal(result.ok, true, result.ok ? '' : JSON.stringify(result.issues))
+  assert.equal(store.get(1)?.taper?.kind, 'linear')
+  assert.equal(store.get(2)?.taperSegments, 4)
+  assert.equal(store.commands.size, sizeBefore + 1, '整批只占一个撤销步')
+  assert.equal(store.undo(), true)
+  assert.equal(store.get(1)?.taper, undefined)
+  assert.equal(store.get(2)?.taper, undefined)
+})
+
+test('变截面 batch-update：任一构件非法 → 整批拒绝、零写入', () => {
+  const { service, store } = createHarness(taperDocument())
+  const before = store.snapshot()
+  expectFailure(
+    membersBatchUpdateRequest(service, {
+      ids: [1, 2],
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 1, sectionId: 2 },
+          ],
+        },
+        taperSegments: 3,
+        segments: 2,
+      },
+    }),
+    'member-segments-taper-conflict',
+  )
+  assert.deepEqual(store.snapshot(), before, '失败不得写一半')
+})
+
+test('变截面 batch-update：面构件与非框架混批 → member-taper-not-applicable', () => {
+  const document = taperDocument()
+  const withSurface: ProjectDocument = {
+    ...document,
+    members: [
+      ...document.members,
+      {
+        id: 3,
+        kind: 'surface',
+        sectionId: 60,
+        materialId: C30.id,
+        points: [
+          [0, 0, 4],
+          [6, 6, 4],
+        ],
+        corners: [
+          [0, 0, 4],
+          [6, 0, 4],
+          [6, 6, 4],
+          [0, 6, 4],
+        ],
+      },
+    ],
+    surfaceSections: [{ id: 60, name: '板', params: { thickness: 0.15 } }],
+    nextId: 100,
+  }
+  const { service } = createHarness(withSurface)
+  expectFailure(
+    membersBatchUpdateRequest(service, {
+      ids: [1, 3],
+      member: { taper: VALID_TAPER, taperSegments: 4 },
+    }),
+    'member-taper-not-applicable',
+  )
+})
+
+test('变截面 update：畸形桩号（NaN at / 字符串 sectionId / 非对象）逐条报错不抛异常', () => {
+  const cases: readonly { member: object; code: string }[] = [
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: Number.NaN, sectionId: 2 },
+          ],
+        },
+      },
+      code: 'member-taper-station-at-invalid',
+    },
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            { at: 1, sectionId: '2' },
+          ],
+        },
+      },
+      code: 'member-taper-station-section-invalid',
+    },
+    {
+      member: {
+        taper: {
+          kind: 'linear',
+          stations: [
+            { at: 0, sectionId: 1 },
+            null,
+          ],
+        },
+      },
+      code: 'member-taper-station-invalid',
+    },
+    { member: { taper: { kind: 'linear', stations: 'nope' } }, code: 'member-taper-stations-invalid' },
+    { member: { taper: { kind: 'linear', stations: [{ at: 0, sectionId: 1 }] } }, code: 'member-taper-stations-invalid' },
+    { member: { taper: { kind: 'linear', stations: [], extra: true } }, code: 'member-taper-invalid' },
+  ]
+  for (const entry of cases) {
+    const { service, store } = createHarness(taperDocument())
+    const before = store.snapshot()
+    expectFailure(
+      membersRequest(service, { action: 'update', id: 1, member: entry.member }),
+      entry.code,
+    )
+    assert.deepEqual(store.snapshot(), before, `${entry.code} 失败不得写文档`)
+  }
+})
+
+test('变截面 update：桩号数 / 总段数超过保护上限 → 明确拒绝', () => {
+  const manyStations = Array.from({ length: TAPER_STATION_MAX + 1 }, (_, index) => ({
+    at: index / TAPER_STATION_MAX,
+    sectionId: 1,
+  }))
+  const { service: tooManyService } = createHarness(taperDocument())
+  expectFailure(
+    membersRequest(tooManyService, {
+      action: 'update',
+      id: 1,
+      member: { taper: { kind: 'linear', stations: manyStations } },
+    }),
+    'member-taper-stations-too-many',
+  )
+
+  const maxStations = Array.from({ length: TAPER_STATION_MAX }, (_, index) => ({
+    at: index / (TAPER_STATION_MAX - 1),
+    sectionId: 1,
+  }))
+  const { service: totalService, store: totalStore } = createHarness(taperDocument())
+  const before = totalStore.snapshot()
+  expectFailure(
+    membersRequest(totalService, {
+      action: 'update',
+      id: 1,
+      member: { taper: { kind: 'linear', stations: maxStations }, taperSegments: TAPER_MAX_SEGMENTS },
+    }),
+    'member-taper-total-segments-exceeded',
+  )
+  assert.deepEqual(totalStore.snapshot(), before)
 })
