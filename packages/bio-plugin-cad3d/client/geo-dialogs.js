@@ -112,6 +112,9 @@ const AXES = Object.freeze([
   { key: 'z', label: 'Z（m）', index: 2 },
 ])
 
+/** 对话框当前是否打开（平台按 id 单实例；重复命令只提层，不重复挂表单）。 */
+let pointDialogOpen = false
+
 /** 解析一个坐标输入：空/非数字返回 undefined（不把空值当 0）。 */
 export function parseCoordinate(text) {
   if (typeof text !== 'string') return undefined
