@@ -609,7 +609,7 @@ function normalizeVector(vector) {
  * 优先拿 +Y 当参考轴，法向接近 ±Y 时改用 +X。规则与 bio-geo `planeBasis`
  * 完全一致——同一文档反复读取必须得到同一组采样点，否则客户端会闪。
  */
-function planeBasis(normal) {
+export function planeBasis(normal) {
   const n = normalizeVector(normal)
   if (n === undefined) return { u: [1, 0, 0], v: [0, 1, 0] }
   const reference = Math.abs(n[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]
@@ -662,7 +662,7 @@ function sampleEllipsePoints(center, normal, majorRadius, minorRadius, rotation,
  * 3. 浮点噪声下若 through 不落在 (0, sweep)，翻转法向重算。
  * 退化输入（三点共线/重合）返回 undefined，由服务端校验负责报错。
  */
-function arcGeometry(document, def) {
+export function arcGeometry(document, def) {
   if (def.kind !== 'arc') return undefined
   const start = resolvePoint(document, def.start)
   const through = resolvePoint(document, def.through)
@@ -1663,6 +1663,61 @@ export function collectBounds(document) {
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
 }
 
+/**
+ * 单个对象的**折线轮廓**（点/曲线/面/网格）：框选、捕捉候选与选中包围盒共用。
+ *
+ * - 点：单点、不闭合；
+ * - 八种曲线：采样折线 + 闭合标记（圆/椭圆/闭合样条是真闭合）；
+ * - 平面面：四个角点、闭合；
+ * - 生成曲面：引用点（文档层只有控制点，真正的曲面网格在内核里）；
+ * - 网格：包围盒 8 个角点——不逐顶点返回，大网格每次框选都投影全部顶点会卡，
+ *   而“窗口/交叉选择”用包围盒判定已经够用（见 geo-select.js 的说明）。
+ *
+ * 引用缺失/坏字段返回 null：调用方（框选/捕捉）跳过这个对象，不抛异常。
+ *
+ * @returns {{points: number[][], closed: boolean}|null}
+ */
+export function objectOutline(document, object) {
+  if (!isRecord(object)) return null
+  if (object.kind === 'point') {
+    const position = vec(object.point)
+    return position === undefined ? null : { points: [position], closed: false }
+  }
+  if (GEO_CURVE_KINDS.includes(object.kind)) {
+    const sampled = sampleCurveObject(document, object)
+    if (sampled.points.length === 0) return null
+    return { points: sampled.points, closed: sampled.closed === true }
+  }
+  if (object.kind === 'planar-surface') {
+    const origin = resolvePoint(document, object.origin)
+    const uPoint = resolvePoint(document, object.u)
+    const vPoint = resolvePoint(document, object.v)
+    if (origin === undefined || uPoint === undefined || vPoint === undefined) return null
+    const diagonal = add(subtract(uPoint, origin), subtract(vPoint, origin))
+    return { points: [origin, uPoint, add(origin, diagonal), vPoint], closed: true }
+  }
+  if (isSurfaceObject(object)) {
+    const geometry = surfaceGeometryOf(document, object)
+    if (geometry === null) return null
+    const points = surfaceGeometryPoints(geometry)
+    return points.length === 0 ? null : { points, closed: false }
+  }
+  if (object.kind === 'mesh') {
+    const bounds = meshBoundsOf(object)
+    if (bounds === undefined) return null
+    const [minX, minY, minZ] = bounds.min
+    const [maxX, maxY, maxZ] = bounds.max
+    const points = []
+    for (const x of [minX, maxX]) {
+      for (const y of [minY, maxY]) {
+        for (const z of [minZ, maxZ]) points.push([x, y, z])
+      }
+    }
+    return { points, closed: false }
+  }
+  return null
+}
+
 /** 采样点的包围盒中心（曲线没有单一"自身坐标"，用极值中心最稳定）。 */
 function sampledCenter(points) {
   if (!Array.isArray(points) || points.length === 0) return null
@@ -1980,6 +2035,42 @@ function surfaceNormalFrom(origin, uPoint, vPoint) {
   const length = lengthOf(normal)
   if (!(length > 0)) return null
   return [normal[0] / length, normal[1] / length, normal[2] / length]
+}
+
+/**
+ * 选中摘要：数量 + 按类型统计的文案（`2 点 · 1 圆`）。
+ *
+ * 面板标题与状态栏共用一份实现：类型顺序固定为分组顺序（点 → 曲线 → 面 →
+ * 网格），而不是用户点选顺序，避免同一批选择在两处显示不同的排列。不存在的
+ * id 跳过（undo/删对象后选择可能短暂落后于文档）。
+ *
+ * @returns {{count:number, parts:Array<{kind:string,label:string,count:number}>, text:string}}
+ */
+export function selectionSummary(document, ids) {
+  const parts = []
+  if (!isArchDocument(document) || !Array.isArray(ids) || ids.length === 0) {
+    return { count: 0, parts, text: '' }
+  }
+  const counts = new Map()
+  const seen = new Set()
+  let count = 0
+  for (const id of ids) {
+    if (typeof id !== 'string' || id === '' || seen.has(id)) continue
+    seen.add(id)
+    const object = findObject(document, id)
+    if (object === undefined) continue
+    count += 1
+    counts.set(object.kind, (counts.get(object.kind) ?? 0) + 1)
+  }
+  for (const group of GEO_GROUPS) {
+    for (const kind of group.kinds) {
+      const value = counts.get(kind)
+      if (value === undefined || value === 0) continue
+      parts.push({ kind, label: GEO_KIND_LABELS[kind] ?? kind, count: value })
+    }
+  }
+  const text = parts.map((part) => `${part.count} ${part.label}`).join(' · ')
+  return { count, parts, text }
 }
 
 /** 按点 / 曲线 / 面分组（对象列表用），保持文档内顺序。 */

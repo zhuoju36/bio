@@ -89,6 +89,14 @@ export const GEO_LAYER_EDIT_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-edit'
 /** 移到图层对话框稳定 id。 */
 export const GEO_ASSIGN_LAYER_DIALOG_ID = 'bio-plugin-cad3d.geo.assign-layer'
 
+/** M7 变换对话框稳定 id（四种操作各一个窗口，避免互相顶掉已填参数）。 */
+export const GEO_TRANSFORM_DIALOG_IDS = Object.freeze({
+  move: 'bio-plugin-cad3d.geo.transform-move',
+  rotate: 'bio-plugin-cad3d.geo.transform-rotate',
+  scale: 'bio-plugin-cad3d.geo.transform-scale',
+  copy: 'bio-plugin-cad3d.geo.transform-copy',
+})
+
 /** 删除图层对话框稳定 id（P171 体验补齐：有对象时先选迁移目标层）。 */
 export const GEO_LAYER_DELETE_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-delete'
 
@@ -1456,6 +1464,88 @@ export function openMovePointDialog(api, options = {}) {
     actionText: '移动点',
     submitText: '移动',
     busyText: '移动中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────────── 变换对话框（M7） ─────────────────────────── */
+
+/**
+ * 打开「移动 / 旋转 / 缩放 / 复制」对话框。
+ *
+ * 四个命令共用这套外壳：字段、校验与提交动作由 `index.js` 注入（它才知道
+ * 选中集与批量写入口），这里只负责参数收集、内联报错与“失败不关窗”。
+ *
+ * 提交成功才关窗；服务端 422（例如移动后曲线退化）原文留在窗口错误条，用户
+ * 改个值就能重试。真正的写操作是**一次批量 update / 批量 create**（一条 undo），
+ * 对话框不自己拼 HTTP 请求。
+ *
+ * @param {object} api
+ * @param {{
+ *   kind: 'move'|'rotate'|'scale'|'copy',
+ *   title: string,
+ *   description: string,
+ *   hintText: string,
+ *   fields: Array<{key:string,label:string,param?:string,value:string,inputMode?:string,parse?:Function,hint?:string}>,
+ *   validate?: (values:object)=>({message:string,index?:number}|null),
+ *   perform: (values:object)=>Promise<object>,
+ *   onSuccess?: (result:object)=>void,
+ *   submitText?: string,
+ *   busyText?: string,
+ *   actionText?: string,
+ *   session: object,
+ * }} options
+ */
+export function openTransformDialog(api, options = {}) {
+  const kind = Object.keys(GEO_TRANSFORM_DIALOG_IDS).includes(options.kind) ? options.kind : ''
+  if (kind === '') {
+    const message = `未知的变换类型：${String(options.kind)}。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const fields = Array.isArray(options.fields) ? options.fields : []
+  if (fields.length === 0) {
+    const message = '变换对话框缺少参数字段。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  if (typeof options.perform !== 'function') {
+    const message = '变换对话框缺少提交动作。'
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const submitText = typeof options.submitText === 'string' ? options.submitText : '应用'
+  const busyText = typeof options.busyText === 'string' ? options.busyText : `${submitText}中…`
+  const shell = openDialogShell(api, {
+    id: GEO_TRANSFORM_DIALOG_IDS[kind],
+    title: options.title,
+    description: options.description,
+    dialogKind: `transform-${kind}`,
+    actionText: options.actionText ?? '变换',
+    hintText: options.hintText ?? '',
+    fields,
+    submitText,
+    busyText,
+    session: options.session,
+    // 复制是批量 create，其余是批量 update；会话缺方法时直接给可读原因。
+    requireMethod: kind === 'copy' ? 'createBatch' : 'updateBatch',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: fields.map((field) => ({
+      key: field.key,
+      label: field.label,
+      ...(field.parse === undefined ? {} : { parse: field.parse }),
+      ...(field.hint === undefined ? {} : { hint: field.hint }),
+    })),
+    validate: options.validate,
+    perform: options.perform,
+    onSuccess: options.onSuccess,
+    actionText: options.actionText ?? '变换',
+    submitText,
+    busyText,
   })
   return { ok: true, opened: true }
 }

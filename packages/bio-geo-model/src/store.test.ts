@@ -1652,3 +1652,158 @@ test('网格：删除/图层/保存重开/批量创建与 v2 文档兼容', () =
   assert.equal(migrated.document.counters.mesh, 0)
   assert.equal(migrated.document.version, 2)
 })
+
+test('批量更新：一次提交一条 undo，引用跟随，undo 全量还原', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([3, 4, 0])
+  const p3 = store.createPoint([0, 2, 0])
+  const line = store.createLine(p1, p2)
+  const circle = store.createCircle(p3, [0, 0, 1], 2)
+  const depthBefore = store.history.depth
+
+  const updated = store.updateObjects([
+    { id: p1, patch: { point: [1, 1, 0] } },
+    { id: p2, patch: { point: [4, 5, 0] } },
+    { id: p3, patch: { point: [1, 3, 0] } },
+    { id: circle, patch: { radius: 2.5 } },
+  ])
+  assert.deepEqual(updated, [p1, p2, p3, circle])
+  // 是一批、不是四条历史。
+  assert.equal(store.history.depth, depthBefore + 1)
+  assert.equal(store.history.undoLabel, '批量更新几何对象')
+  assert.equal(store.history.canRedo, false)
+
+  // 引用跟随：线的端点与新坐标一致；圆半径落到文档。
+  const lineDef = findGeoObject(store.document, line)
+  assert.ok(lineDef !== undefined && lineDef.kind === 'line')
+  assert.deepEqual(lineEndpoints(store.document, lineDef), {
+    start: [1, 1, 0],
+    end: [4, 5, 0],
+  })
+  const circleDef = findGeoObject(store.document, circle)
+  assert.ok(circleDef !== undefined && circleDef.kind === 'circle')
+  assert.equal(circleDef.radius, 2.5)
+
+  // 一条 undo 把整批还原（点、线、圆一起回到批前）。
+  store.undo()
+  assert.equal(store.history.depth, depthBefore)
+  const restoredLine = findGeoObject(store.document, line)
+  assert.ok(restoredLine !== undefined && restoredLine.kind === 'line')
+  assert.deepEqual(lineEndpoints(store.document, restoredLine), {
+    start: [0, 0, 0],
+    end: [3, 4, 0],
+  })
+  const restoredCircle = findGeoObject(store.document, circle)
+  assert.ok(restoredCircle !== undefined && restoredCircle.kind === 'circle')
+  assert.equal(restoredCircle.radius, 2)
+  // redo 恢复整批。
+  store.redo()
+  const redoneCircle = findGeoObject(store.document, circle)
+  assert.ok(redoneCircle !== undefined && redoneCircle.kind === 'circle')
+  assert.equal(redoneCircle.radius, 2.5)
+})
+
+test('批量更新：空数组不产生历史；同一点重复出现只允许一次', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const depth = store.history.depth
+  assert.deepEqual(store.updateObjects([]), [])
+  assert.equal(store.history.depth, depth, '空批不开新历史')
+
+  // 同一 id 两条补丁：不知道该以哪条为准，直接拒绝（避免“后写覆盖”的隐式规则）。
+  const error = expectStoreError(
+    () =>
+      store.updateObjects([
+        { id: p1, patch: { point: [1, 0, 0] } },
+        { id: p1, patch: { point: [2, 0, 0] } },
+      ]),
+    'geo-invalid-patch',
+  )
+  assert.ok(error.message.includes(p1))
+  assert.equal(store.history.depth, depth, '被拒绝的批量零写入（历史不变）')
+  const def = findGeoObject(store.document, p1)
+  assert.ok(def !== undefined && def.kind === 'point')
+  assert.deepEqual(def.point, [0, 0, 0])
+})
+
+test('批量更新：未知 id / 字段与 kind 不符 / 几何非法都整批零写入', () => {
+  const store = new GeoStore()
+  const p1 = store.createPoint([0, 0, 0])
+  const p2 = store.createPoint([2, 0, 0])
+  const p3 = store.createPoint([0, 2, 0])
+  const line = store.createLine(p1, p2)
+  store.createArc(p1, p3, p2)
+  const depth = store.history.depth
+
+  expectStoreError(
+    () =>
+      store.updateObjects([
+        { id: p1, patch: { point: [9, 9, 9] } },
+        { id: 'pt-99', patch: { point: [0, 0, 0] } },
+      ]),
+    'geo-not-found',
+  )
+
+  // 线的补丁里只有 point：该 kind 没有这个字段 → 报错，而不是静默忽略。
+  expectStoreError(
+    () => store.updateObjects([{ id: line, patch: { point: [1, 1, 1] } }]),
+    'geo-invalid-patch',
+  )
+
+  // 字段形状合法但几何非法：把弧的经过点、终点都移到起点上（共线/重合）→
+  // 写闸门的全量校验拒绝整批，前面合法的点移动也不许留下。
+  const arc = store.document.objects.find((object) => object.kind === 'arc')
+  assert.ok(arc !== undefined && arc.kind === 'arc')
+  expectStoreError(
+    () =>
+      store.updateObjects([
+        { id: p1, patch: { point: [1, 0, 0] } },
+        { id: arc.through, patch: { point: [1, 0, 0] } },
+        { id: arc.end, patch: { point: [1, 0, 0] } },
+      ]),
+    'geo-invalid-document',
+  )
+
+  assert.equal(store.history.depth, depth, '三次失败都没有新增历史')
+  const def = findGeoObject(store.document, p1)
+  assert.ok(def !== undefined && def.kind === 'point')
+  assert.deepEqual(def.point, [0, 0, 0], '失败批次里的点移动没有落盘')
+})
+
+test('批量更新：混合 kind 的补丁按各自规则合并（曲线/曲面/网格）', () => {
+  const store = new GeoStore()
+  const center = store.createPoint([0, 0, 0])
+  const through = store.createPoint([1, 1, 0])
+  const end = store.createPoint([2, 0, 0])
+  const spare = store.createPoint([0, 3, 0])
+  const arc = store.createArc(center, through, end)
+  const circle = store.createCircle(center, [0, 0, 1], 1)
+  const surface = store.createPlanarSurface(center, through, end)
+  const cube = cubeGeometry()
+  const mesh = store.createMesh(cube)
+
+  const shifted = new Float32Array(cube.positions)
+  for (let index = 0; index < shifted.length; index += 3) {
+    shifted[index] = (shifted[index] ?? 0) + 10
+  }
+  store.updateObjects([
+    { id: arc, patch: { start: spare } },
+    { id: circle, patch: { normal: [0, 0, -1], rotation: 0 } },
+    { id: surface, patch: { origin: spare } },
+    { id: mesh, patch: { positions: shifted } },
+  ])
+  const arcDef = findGeoObject(store.document, arc)
+  assert.ok(arcDef !== undefined && arcDef.kind === 'arc')
+  assert.equal(arcDef.start, spare)
+  const circleDef = findGeoObject(store.document, circle)
+  assert.ok(circleDef !== undefined && circleDef.kind === 'circle')
+  assert.deepEqual(circleDef.normal, [0, 0, -1])
+  const surfaceDef = findGeoObject(store.document, surface)
+  assert.ok(surfaceDef !== undefined && surfaceDef.kind === 'planar-surface')
+  assert.equal(surfaceDef.origin, spare)
+  const meshDef = findGeoObject(store.document, mesh)
+  assert.ok(meshDef !== undefined && meshDef.kind === 'mesh')
+  const positions = decodeMeshDef(meshDef).positions
+  assert.equal(positions[0], 10, '网格顶点整体平移了 10')
+})

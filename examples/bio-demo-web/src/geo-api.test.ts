@@ -2513,3 +2513,177 @@ test('3dm HTTP：坏文件 400 geo-3dm-invalid、请求形状 400，均零写入
   assert.equal(serializeArchDocument(documentOf(service.state())), before)
   assert.deepEqual(historyOf(service.state()), historyBefore)
 })
+
+test('批量更新 HTTP：update/batch 一条 undo，引用跟随，undo 一次全还原', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [3, 4, 0])
+  const center = createPoint(service, [0, 2, 0])
+  const line = createdId(service.create({ kind: 'line', start: p1, end: p2 }))
+  const circle = createdId(
+    service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 }),
+  )
+  const depthBefore = historyOf(service.state()).depth
+
+  const batch = service.updateBatch({
+    patches: [
+      { id: p1, patch: { point: [1, 1, 0] } },
+      { id: p2, patch: { point: [4, 5, 0] } },
+      { id: center, patch: { point: [1, 3, 0] } },
+      { id: circle, patch: { radius: 2.5 } },
+    ],
+  })
+  assert.equal(batch.status, 200)
+  assert.equal(batch.body['ok'], true)
+  // ids 与 patches 顺序一一对应，客户端据此保持选择/定位。
+  assert.deepEqual(batch.body['ids'], [p1, p2, center, circle])
+  assert.equal(historyOf(batch).depth, depthBefore + 1)
+  assert.equal(historyOf(batch).undoLabel, '批量更新几何对象')
+  assert.equal(historyOf(batch).canRedo, false)
+  assert.deepEqual(resolvePoint(documentOf(batch), p1), [1, 1, 0])
+  assert.deepEqual(resolvePoint(documentOf(batch), center), [1, 3, 0])
+  const lineObject = objectOf(documentOf(batch), line)
+  assert.ok(lineObject.kind === 'line')
+  assert.deepEqual(lineEndpoints(documentOf(batch), lineObject), {
+    start: [1, 1, 0],
+    end: [4, 5, 0],
+  })
+  const circleObject = objectOf(documentOf(batch), circle)
+  assert.ok(circleObject.kind === 'circle')
+  assert.equal(circleObject.radius, 2.5)
+
+  // 一条 undo 把整批还原；redo 再整批恢复。
+  const undone = service.undo()
+  assert.equal(historyOf(undone).depth, depthBefore)
+  assert.deepEqual(resolvePoint(documentOf(undone), p1), [0, 0, 0])
+  assert.deepEqual(resolvePoint(documentOf(undone), center), [0, 2, 0])
+  const undoneLine = objectOf(documentOf(undone), line)
+  assert.ok(undoneLine.kind === 'line')
+  assert.deepEqual(lineEndpoints(documentOf(undone), undoneLine), {
+    start: [0, 0, 0],
+    end: [3, 4, 0],
+  })
+  const redone = service.redo()
+  assert.deepEqual(resolvePoint(documentOf(redone), p1), [1, 1, 0])
+  assert.equal(historyOf(redone).depth, depthBefore + 1)
+})
+
+test('批量更新 HTTP：形状/未知 id/重复 id/未知字段都整批零写入', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [2, 0, 0])
+  const line = createdId(service.create({ kind: 'line', start: p1, end: p2 }))
+  const depth = historyOf(service.state()).depth
+
+  // 顶层形状：非对象 / 未知字段 / patches 不是数组 / 空数组。
+  assert.equal(service.updateBatch(null).status, 400)
+  assert.equal(service.updateBatch([]).status, 400)
+  const extra = service.updateBatch({ patches: [], extra: true })
+  assert.equal(extra.status, 400)
+  assert.equal(errorOf(extra).field, 'extra')
+  const notArray = service.updateBatch({ patches: 'nope' })
+  assert.equal(notArray.status, 400)
+  assert.equal(errorOf(notArray).field, 'patches')
+  const empty = service.updateBatch({ patches: [] })
+  assert.equal(empty.status, 400)
+  assert.equal(errorOf(empty).field, 'patches')
+
+  // 条目形状：字段路径重定基到 patches[i]。
+  const malformed = service.updateBatch({
+    patches: [{ id: p1, patch: { point: [1, 0, 0] } }, { id: p2, patch: { point: [1, 2] } }],
+  })
+  assert.equal(malformed.status, 400)
+  assert.equal(errorOf(malformed).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(malformed).field, 'patches[1].patch.point')
+  const unknownField = service.updateBatch({
+    patches: [{ id: p1, patch: { colour: '#fff' } }],
+  })
+  assert.equal(unknownField.status, 400)
+  assert.equal(errorOf(unknownField).field, 'patches[0].patch.colour')
+  const missingId = service.updateBatch({ patches: [{ patch: { point: [0, 0, 0] } }] })
+  assert.equal(missingId.status, 400)
+  assert.equal(errorOf(missingId).field, 'patches[0].id')
+  const crossKind = service.updateBatch({
+    patches: [{ id: line, patch: { point: [1, 1, 1] } }],
+  })
+  assert.equal(crossKind.status, 400)
+  assert.equal(errorOf(crossKind).field, 'patches[0].patch.point')
+  const idInPatch = service.updateBatch({
+    patches: [{ id: p1, patch: { id: 'pt-9' } }],
+  })
+  assert.equal(idInPatch.status, 400)
+
+  // 未知对象 404；同批重复 id 400；两者都不落盘。
+  const unknown = service.updateBatch({
+    patches: [
+      { id: p1, patch: { point: [9, 9, 9] } },
+      { id: 'pt-99', patch: { point: [0, 0, 0] } },
+    ],
+  })
+  assert.equal(unknown.status, 404)
+  assert.equal(errorOf(unknown).code, 'geo-not-found')
+  const duplicate = service.updateBatch({
+    patches: [
+      { id: p1, patch: { point: [1, 0, 0] } },
+      { id: p1, patch: { point: [2, 0, 0] } },
+    ],
+  })
+  assert.equal(duplicate.status, 400)
+  assert.equal(errorOf(duplicate).field, 'patches[1].id')
+
+  // 几何非法（把线的两端移到同一点）→ 422，整批零写入。
+  const degenerate = service.updateBatch({
+    patches: [
+      { id: p1, patch: { point: [1, 0, 0] } },
+      { id: p2, patch: { point: [1, 0, 0] } },
+    ],
+  })
+  assert.equal(degenerate.status, 422)
+  assert.equal(errorOf(degenerate).code, 'geo-invalid-document')
+  assert.ok((errorOf(degenerate).issues ?? []).some((issue) => issue.severity === 'error'))
+
+  assert.equal(historyOf(service.state()).depth, depth, '所有失败都没有新增历史')
+  assert.deepEqual(resolvePoint(documentOf(service.state()), p1), [0, 0, 0])
+  assert.deepEqual(resolvePoint(documentOf(service.state()), p2), [2, 0, 0])
+})
+
+test('批量更新 HTTP：网格 base64 只给 positions 时与现有 indices 合并重编码', () => {
+  const { service } = makeService()
+  // 单位立方体（12 三角）：与 store 测试同一份几何。
+  const positions = new Float32Array([
+    0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1,
+  ])
+  const indices = new Uint32Array([
+    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6,
+    3, 0, 4, 3, 4, 7,
+  ])
+  const encoded = encodeMesh(positions, indices)
+  const mesh = createdId(
+    service.create({
+      kind: 'mesh',
+      positionsBase64: encoded.positionsBase64,
+      indicesBase64: encoded.indicesBase64,
+    }),
+  )
+  const shifted = new Float32Array(positions)
+  for (let index = 0; index < shifted.length; index += 1) {
+    shifted[index] = (shifted[index] ?? 0) + 10
+  }
+  const shiftedBytes = new Uint8Array(shifted.length * 4)
+  const view = new DataView(shiftedBytes.buffer)
+  for (let index = 0; index < shifted.length; index += 1) {
+    view.setFloat32(index * 4, shifted[index] ?? 0, true)
+  }
+  const shiftedBase64 = Buffer.from(shiftedBytes).toString('base64')
+  const updated = service.updateBatch({
+    patches: [{ id: mesh, patch: { positionsBase64: shiftedBase64 } }],
+  })
+  assert.equal(updated.status, 200)
+  const meshObject = objectOf(documentOf(updated), mesh)
+  assert.ok(meshObject.kind === 'mesh')
+  const decodedMesh = decodeMeshDef(meshObject)
+  assert.equal(decodedMesh.positions[0], 10)
+  // 只给 positions 时 indices 保持原样（合并语义，不是清空）。
+  assert.deepEqual([...decodedMesh.indices], [...indices])
+  assert.equal(historyOf(updated).undoLabel, '批量更新几何对象')
+})

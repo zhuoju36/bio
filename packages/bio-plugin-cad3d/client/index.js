@@ -35,7 +35,9 @@ import {
   selectedMeshObjects,
   selectedMeshesInDocumentOrder,
   selectedObject,
+  selectedObjectIds,
 } from './geo-commands.js'
+import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
 import {
   GEO_DIALOG_STYLES,
   openAssignLayerDialog,
@@ -56,21 +58,33 @@ import {
   openMovePointDialog,
   openPointDialog,
   openRevolveSurfaceDialog,
+  openTransformDialog,
+  parseCoordinate,
 } from './geo-dialogs.js'
 import {
   currentLayer,
   formatArea,
   formatVolume,
   layerRows,
+  selectionSummary,
 } from './geo-model.js'
 import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
 import { threeDmImportSummary, threeDmWarningMessage } from './geo-3dm.js'
 import { createGeoCurveSession } from './geo-curve-session.js'
 import { createGeoMeshSession } from './geo-mesh-session.js'
+import { invertSelection, selectableObjectIds } from './geo-select.js'
+import { createSnapSettings, snapLabel } from './geo-snap.js'
 import { createGeoSession } from './geo-session.js'
 import { createGeoSurfaceSession } from './geo-surface-session.js'
 import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
 import { createSolidSession } from './session.js'
+import {
+  buildCopyPayload,
+  buildTransformPatches,
+  describeTransform,
+  normalizeTransformOp,
+  selectionCenter,
+} from './geo-transform.js'
 import { formatKernelStatusText, kernelStatusTone } from './solid-api.js'
 import { createSolidViewportPanel } from './viewport.js'
 
@@ -218,6 +232,11 @@ export default {
     const session = createSolidSession({ notify })
     /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
     const geoSession = createGeoSession({ notify })
+    /**
+     * 捕捉开关（M7）：端点/中点/中心 + 网格吸附。纯客户端偏好，不进 /api/geo；
+     * 状态栏、命令与视口共用这一个实例（`geo-snap.js` 的 createSnapSettings）。
+     */
+    const snapSettings = createSnapSettings()
     /**
      * 曲面内核会话（P172/M3）：文档曲面 → /api/geo/surface* 的 mesh/面积缓存。
      * 视口与面板共享同一份状态；内核 503 只进状态，不伪造几何。
@@ -395,6 +414,98 @@ export default {
       if (!result.ok) notify(result.message, 'error')
     }
 
+    /**
+     * 视口几何拾取：命令拾取优先；否则按修饰键决定选择语义。
+     *
+     *  - 单击：替换选择；
+     *  - Ctrl/⌘：切换该对象（多选）；
+     *  - Shift：追加（已选中则保持）；
+     *  - 空白：清空（框选由视口的拖拽路径自己处理，不走这里）。
+     */
+    /** 捕捉命中点没有对应点对象时（中点/中心/网格）：在该坐标建一个构造点。 */
+    let snapCreating = false
+    async function createSnapPointAndPick(hit) {
+      if (snapCreating) return
+      const point = hit?.snap?.point
+      if (!Array.isArray(point) || point.length < 3) {
+        notify('捕捉点坐标无效，无法创建构造点。', 'error')
+        return
+      }
+      snapCreating = true
+      try {
+        const created = await geoSession.create({ kind: 'point', point })
+        if (!created.ok) {
+          notify(created.message, 'error')
+          return
+        }
+        notify(`已在${snapLabel(hit.snap.type)}创建构造点 ${created.id}。`, 'info')
+        pickController.handlePick({ id: created.id, kind: 'point' })
+      } finally {
+        snapCreating = false
+      }
+    }
+
+    function handleGeoPick(hit, modifiers = {}) {
+      // 拾取模式下点选的是“构造点”，选择语义交给控制器；锁定对象的提示也由它给出。
+      if (pickController.isActive() || (hit !== null && hit.locked === true)) {
+        // 捕捉命中但没有点对象：先建构造点再重放这次拾取（不伪造“已选中”）。
+        if (hit !== null && hit.kind === 'snap' && typeof hit.id !== 'string') {
+          void createSnapPointAndPick(hit)
+          return
+        }
+        pickController.handlePick(hit)
+        return
+      }
+      if (hit === null || hit === undefined || typeof hit.id !== 'string') {
+        geoSession.select(null)
+        return
+      }
+      if (modifiers.additive === true) {
+        geoSession.toggleSelect(hit.id)
+        return
+      }
+      if (modifiers.append === true) {
+        geoSession.appendSelect(hit.id)
+        return
+      }
+      geoSession.select(hit.id)
+    }
+
+    /**
+     * 框选结果（视口只负责“命中哪些 id”）：无修饰键 = 替换选择；
+     * Ctrl/⌘ 或 Shift = 追加到当前选择。提示里带模式与数量（Rhino 命令行的口径）。
+     */
+    /** 框选一次性提示的定时器（视口窄条，不堆 toast）。 */
+    let boxHintTimer = null
+    function handleBoxSelect(ids, modifiers = {}, mode = 'window') {
+      const list = Array.isArray(ids)
+        ? ids.filter((id) => typeof id === 'string' && id !== '')
+        : []
+      const current = geoSession.getSelectedIds()
+      const additive = modifiers.additive === true || modifiers.append === true
+      const next = additive ? [...current, ...list.filter((id) => !current.includes(id))] : list
+      geoSession.selectMany(next)
+      const label = mode === 'crossing' ? '交叉选择' : '窗口选择'
+      // 选择数量已经有状态栏/面板两处常驻显示；框选提示只进视口窄条，避免
+      // 每次拖拽都堆一条 toast 把右栏盖住（真人复核时很挡视线）。
+      geoOverlay?.setHint?.(`${label}：${list.length} 个对象（当前选中 ${next.length} 个）`)
+      if (boxHintTimer !== null) clearTimeout(boxHintTimer)
+      boxHintTimer = setTimeout(() => {
+        boxHintTimer = null
+        geoOverlay?.setHint?.('')
+      }, 1600)
+      return { ok: true, ids: list, selected: next }
+    }
+
+    /** Gumball 松手：一次平移 = 一次批量 update（一条 undo）。 */
+    function handleGumballCommit(request) {
+      const ids =
+        request !== null && typeof request === 'object' && Array.isArray(request.ids) && request.ids.length > 0
+          ? request.ids
+          : geoSession.getSelectedIds()
+      return applyTransformOp(ids, request?.op)
+    }
+
     const panel = createSolidViewportPanel(session, {
       brepSession,
       onBodyPick: handleBodyPick,
@@ -406,8 +517,14 @@ export default {
           // 内核曲面网格（P172）：视口订阅它的就绪/更新事件重绘。
           surfaceSession,
           // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
-          onPick: (hit) => pickController.handlePick(hit),
+          onPick: (hit, modifiers) => handleGeoPick(hit, modifiers),
           onDoubleClick: () => pickController.handleDoubleClick(),
+          // 框选：视口在空白拖拽结束时给出命中的 id 与窗口/交叉模式。
+          onBoxSelect: (ids, modifiers, mode) => handleBoxSelect(ids, modifiers, mode),
+          // Gumball 轴拖拽松手：实时预览已结束，这里提交一次批量更新。
+          onTransformCommit: (request) => handleGumballCommit(request),
+          // 捕捉状态：视口只读（开关/网格间距由命令切换）。
+          snap: snapSettings,
           onKeyDown: (event) => {
             // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令。
             if (event.key === 'Escape' && !pickController.isActive()) {
@@ -1017,12 +1134,274 @@ export default {
       actions: brepActions,
     })
 
+    /* ──────────────── 选择 / 批量变换 / 复制（M7） ──────────────── */
+
+    /**
+     * 一次变换：纯函数把“选中集 + 变换”翻译成整批补丁 → 一次批量 update。
+     *
+     * 一条 undo 由服务端 `update/batch` 保证；这里只在成功后提示移动/旋转/缩放
+     * 了多少对象。选择保留（对象 id 不变），用户可以连续操作。
+     */
+    async function applyTransformOp(ids, rawOp) {
+      const normalized = normalizeTransformOp(rawOp)
+      if (!normalized.ok) return normalized
+      const state = geoSession.getState()
+      const built = buildTransformPatches(state.document, ids, normalized.op)
+      if (!built.ok) return built
+      const result = await geoSession.updateBatch(built.patches)
+      if (!result.ok) return result
+      notify(describeTransform(normalized.op, built), 'info')
+      return { ok: true, ids: result.ids, patches: built.patches, count: built.selectedCount }
+    }
+
+    /**
+     * 一次复制：整批 create（一条 undo），副本选中。
+     *
+     * 副本里的线/圆引用的是**新点**，而 create 契约不接受客户端 id，所以提交前
+     * 按计数器预测新 id（`buildCopyPayload`）。响应回来后逐项核对：不一致说明
+     * 文档在提交期间被其它写入改过（并发标签页/脚本），此时立刻 undo 并报错，
+     * 而不是留下引用错对象的副本。
+     */
+    async function applyCopy(ids, delta) {
+      const state = geoSession.getState()
+      const built = buildCopyPayload(state.document, ids, delta)
+      if (!built.ok) return built
+      const created = await geoSession.createBatch(built.payloads)
+      if (!created.ok) return created
+      const mismatch =
+        created.ids.length !== built.expectedIds.length ||
+        created.ids.some((id, index) => id !== built.expectedIds[index])
+      if (mismatch) {
+        await geoSession.undo()
+        return {
+          ok: false,
+          message:
+            '复制期间文档被其它操作修改（新对象 id 与预测不一致），已撤销本次复制，请重试。',
+        }
+      }
+      const copies = built.selectedCopyIds.filter(
+        (id) => typeof id === 'string' && id !== '',
+      )
+      if (copies.length > 0) geoSession.selectMany(copies)
+      notify(`已复制 ${copies.length} 个对象，副本已选中（进入当前图层）。`, 'info')
+      return { ok: true, ids: copies, payloadCount: built.payloads.length }
+    }
+
+    /** 移动/复制的偏移字段（米）。 */
+    const DELTA_FIELDS = Object.freeze([
+      { key: 'dx', label: 'dx（m）', param: 'dx', value: '0' },
+      { key: 'dy', label: 'dy（m）', param: 'dy', value: '0' },
+      { key: 'dz', label: 'dz（m）', param: 'dz', value: '0' },
+    ])
+
+    /** 缩放系数：解析成 > 0 的有限数，否则由表单内联报错（零请求）。 */
+    function parsePositiveFactor(text) {
+      const value = parseCoordinate(text)
+      return value !== undefined && value > 0 ? value : undefined
+    }
+
+    /** 对话框描述里的选择摘要（数量 + 类型）。 */
+    function selectionText(ids) {
+      const summary = selectionSummary(geoSession.getState().document, ids)
+      return summary.count === 0 ? '当前选择' : `选中 ${summary.count} 个对象（${summary.text}）`
+    }
+
+    /** 变换命令的当前目标；不可用时返回命令层同一句原因。 */
+    function transformTargets() {
+      const state = geoSession.getState()
+      const reason = transformSelectionReason(state)
+      if (reason !== null) return { error: reason }
+      return { ids: selectedObjectIds(state) }
+    }
+
+    /**
+     * 打开移动/旋转/缩放/复制对话框：目标在选择时刻固定，避免对话框打开期间
+     * 改选导致“提示 A、实际变换 B”。提交时仍会重新校验对象是否还在。
+     */
+    function openTransformDialogFor(kind) {
+      const target = transformTargets()
+      if (target.error !== undefined) return { ok: false, message: target.error }
+      const ids = [...target.ids]
+      const text = selectionText(ids)
+      if (kind === 'move') {
+        return openTransformDialog(api, {
+          session: geoSession,
+          kind,
+          title: '移动',
+          description: `${text}：输入偏移 dx/dy/dz（米）。`,
+          hintText:
+            `${text}。移动的是被引用的点对象（曲线/面自动跟随）；` +
+            '提交一次批量更新 = 一条撤销。',
+          fields: DELTA_FIELDS,
+          perform: (values) =>
+            applyTransformOp(ids, { kind: 'move', delta: [values.dx, values.dy, values.dz] }),
+          submitText: '移动',
+          busyText: '移动中…',
+          actionText: '移动',
+        })
+      }
+      if (kind === 'rotate') {
+        return openTransformDialog(api, {
+          session: geoSession,
+          kind,
+          title: '旋转',
+          description: `${text}：绕世界 Z 轴、选中包围盒中心旋转。`,
+          hintText:
+            `${text}。旋转轴固定为世界 Z（Z 向上），中心是选中包围盒中心；` +
+            '角度单位度，提交一次批量更新 = 一条撤销。',
+          fields: [{ key: 'angle', label: '角度（°）', param: 'angle', value: '90' }],
+          perform: (values) => {
+            const state = geoSession.getState()
+            const center = selectionCenter(state.document, ids)
+            if (center === null) {
+              return { ok: false, message: '选中的对象已不存在，无法计算旋转中心。' }
+            }
+            return applyTransformOp(ids, {
+              kind: 'rotate',
+              angle: (values.angle * Math.PI) / 180,
+              axis: [0, 0, 1],
+              center,
+            })
+          },
+          submitText: '旋转',
+          busyText: '旋转中…',
+          actionText: '旋转',
+        })
+      }
+      if (kind === 'scale') {
+        return openTransformDialog(api, {
+          session: geoSession,
+          kind,
+          title: '缩放',
+          description: `${text}：以选中包围盒中心等比缩放。`,
+          hintText:
+            `${text}。以选中包围盒中心等比缩放；系数必须大于 0；` +
+            '提交一次批量更新 = 一条撤销（圆半径/椭圆半轴/网格顶点都会缩放）。',
+          fields: [
+            {
+              key: 'factor',
+              label: '缩放系数',
+              param: 'scale',
+              value: '2',
+              parse: parsePositiveFactor,
+              hint: '大于 0 的小数',
+            },
+          ],
+          perform: (values) => {
+            const state = geoSession.getState()
+            const center = selectionCenter(state.document, ids)
+            if (center === null) {
+              return { ok: false, message: '选中的对象已不存在，无法计算缩放中心。' }
+            }
+            return applyTransformOp(ids, { kind: 'scale', factor: values.factor, center })
+          },
+          submitText: '缩放',
+          busyText: '缩放中…',
+          actionText: '缩放',
+        })
+      }
+      // 复制：默认偏移 1 m，副本与原对象错开，用户能立刻看到结果。
+      return openTransformDialog(api, {
+        session: geoSession,
+        kind: 'copy',
+        title: '复制',
+        description: `${text}：复制并偏移 dx/dy/dz（米）。`,
+        hintText:
+          `${text}。会为副本新建点对象（线/圆的坐标来自点引用），` +
+          '一次批量创建 = 一条撤销；副本进入当前图层并被选中。',
+        fields: DELTA_FIELDS.map((field, index) =>
+          index === 0 ? { ...field, value: '1' } : field,
+        ),
+        perform: (values) => applyCopy(ids, [values.dx, values.dy, values.dz]),
+        submitText: '复制',
+        busyText: '复制中…',
+        actionText: '复制',
+      })
+    }
+
+    const editActions = {
+      selectAll: () => {
+        const state = geoSession.getState()
+        const ids = selectableObjectIds(state.document)
+        geoSession.selectMany(ids)
+        notify(`已全选 ${ids.length} 个对象。`, 'info')
+        return { ok: true, ids, count: ids.length }
+      },
+      selectInvert: () => {
+        const state = geoSession.getState()
+        const ids = invertSelection(state.document, state.selectedIds)
+        geoSession.selectMany(ids)
+        notify(`已反选：${ids.length} 个对象。`, 'info')
+        return { ok: true, ids, count: ids.length }
+      },
+      selectNone: () => {
+        geoSession.select(null)
+        notify('已清空选择。', 'info')
+        return { ok: true }
+      },
+      move: () => openTransformDialogFor('move'),
+      rotate: () => openTransformDialogFor('rotate'),
+      scale: () => openTransformDialogFor('scale'),
+      copy: () => openTransformDialogFor('copy'),
+      toggleSnap: () => {
+        const state = snapSettings.toggle()
+        notify(
+          `捕捉已${state.enabled ? '开启' : '关闭'}（网格 ${state.gridSize} m）。`,
+          'info',
+        )
+        return { ok: true, ...state }
+      },
+      cycleGridSize: () => {
+        const state = snapSettings.cycleGridSize()
+        notify(`网格捕捉间距：${state.gridSize} m。`, 'info')
+        return { ok: true, ...state }
+      },
+      zoomExtents: () => {
+        if (view === null || typeof view.fit !== 'function') {
+          return { ok: false, message: '三维视口尚未就绪。' }
+        }
+        view.fit()
+        notify('已缩放到全部可见对象。', 'info')
+        return { ok: true }
+      },
+      viewTop: () => setStandardView('top'),
+      viewFront: () => setStandardView('front'),
+      viewRight: () => setStandardView('right'),
+    }
+
+    /** 标准视图：视口按 target（当前取景中心）换观察方向，距离不变。 */
+    function setStandardView(name) {
+      if (view === null || typeof view.setView !== 'function') {
+        return { ok: false, message: '三维视口尚未就绪。' }
+      }
+      const applied = view.setView(name)
+      if (applied === null) return { ok: false, message: `未知的视图：${name}。` }
+      notify(`已切换到${STANDARD_VIEW_LABELS[name]}。`, 'info')
+      return { ok: true, view: applied }
+    }
+
+    const STANDARD_VIEW_LABELS = Object.freeze({
+      top: '顶视图',
+      front: '前视图',
+      right: '右视图',
+    })
+
+    const editCommands = createGeoEditCommands({
+      getState: () => geoSession.getState(),
+      getView: () => view,
+      getSnap: () => snapSettings,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: editActions,
+    })
+
     const commands = [
       ...solidCommands,
       ...geoCommands,
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
+      ...editCommands,
     ]
 
     if (typeof api.registerRibbonCommand === 'function') {
@@ -1123,6 +1502,65 @@ export default {
       })
     }
 
+    /**
+     * 选择状态项：「选中 N（2 点 · 1 圆）」。
+     *
+     * 数量与类型来自 `selectionSummary`（与右栏面板共用一份统计口径）；未选中时
+     * 显示 muted 的「选择：无」，title 里给出鼠标操作提示。只读展示，不挂 onClick。
+     */
+    let selectionStatusHandle = null
+    if (typeof api.registerStatusItem === 'function') {
+      const summaryNow = () => {
+        const state = geoSession.getState()
+        return selectionSummary(state.document, state.selectedIds)
+      }
+      selectionStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-selection',
+        commandId: 'cad3d.geo.selection-status',
+        text: () => {
+          const summary = summaryNow()
+          return summary.count === 0 ? '选择：无' : `选中 ${summary.count}（${summary.text}）`
+        },
+        title: () => {
+          const summary = summaryNow()
+          return summary.count === 0
+            ? '单击选择；Ctrl/⌘ 切换、Shift 追加；空白处左→右窗口选择、右→左交叉选择'
+            : `已选 ${summary.count} 个：${summary.text}；Ctrl 切换、Shift 追加、Esc 清空`
+        },
+        tone: () => (summaryNow().count > 0 ? 'ok' : 'muted'),
+        order: 63,
+        enabled: () => true,
+      })
+    }
+
+    /**
+     * 捕捉状态项：「捕捉：开 / 关」。
+     *
+     * 只读展示（切换入口是命令 `cad3d.snap.toggle` 与状态栏点击都行——这里给
+     * 点击切换，因为它是全局偏好、不需要选对象）；title 里有网格间距说明。
+     */
+    let snapStatusHandle = null
+    if (typeof api.registerStatusItem === 'function') {
+      snapStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-snap',
+        commandId: 'cad3d.snap.toggle',
+        text: () => snapSettings.get().text,
+        title: () => `${snapSettings.get().detail}（点击切换；命令「网格间距」切 1/0.1 m）`,
+        tone: () => (snapSettings.get().enabled ? 'ok' : 'muted'),
+        order: 64,
+        enabled: () => true,
+        onClick: () => {
+          const state = snapSettings.toggle()
+          notify(`捕捉已${state.enabled ? '开启' : '关闭'}（网格 ${state.gridSize} m）。`, 'info')
+          api.refreshRibbon?.()
+        },
+      })
+    }
+    const unsubscribeSnap = snapSettings.subscribe(() => {
+      snapStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -1131,6 +1569,7 @@ export default {
     const unsubscribeGeo = geoSession.subscribe(() => {
       geoStatusHandle?.update?.()
       layerStatusHandle?.update?.()
+      selectionStatusHandle?.update?.()
       api.refreshRibbon?.()
       // P172：文档变化 → 曲面内核对账。签名没变时零请求；删除对象/换文档会
       // dispose 旧内核面，避免 worker 里堆积已删除曲面的网格资源。
@@ -1160,7 +1599,15 @@ export default {
      *  - `solidSession` 实体会话（body/选择/内核状态）；
      *  - `surfaceSession` 曲面内核对账会话（验收可 `await sync(doc)` / `retry()`）；
      *  - `meshSession` 网格内核会话（布尔/减面/修复/测量/导出，验收可直接 await）；
-     *  - `brepSession` B-rep 编辑会话（apply/tessellate/dispose/clearAll）。
+     *  - `brepSession` B-rep 编辑会话（apply/tessellate/dispose/clearAll）；
+     *  - `selectAll()/selectInvert()/selectNone()/selectMany(ids)` 选择命令（M7）；
+     *  - `selectionSummary()` 选中数量与类型（与状态栏/面板同一份统计）；
+     *  - `selectInRect(drag, modifiers)` 用当前相机跑一次框选（验收不必算投影）；
+     *  - `gumball()` 当前 Gumball 状态（中心/三轴屏幕端点/尺寸，页面 CSS 坐标）；
+     *  - `gumballHitAt(x,y)` 用页面坐标探测 Gumball 手柄命中（'x'/'y'/'z'/'screen'）；
+     *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
+     *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
+     *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图。
      */
     const debugHook = {
       state: () => geoSession.getState(),
@@ -1191,6 +1638,36 @@ export default {
       pickBodyAt: (x, y) => (view === null ? null : view.pickBody?.(x, y) ?? null),
       projectBody: (id) => (view === null ? null : view.projectBody?.(id) ?? null),
       brepObjectCount: () => (view === null ? 0 : view.brepObjectCount?.() ?? 0),
+      // M7 选择/变换：验收脚本可直接驱动这些入口（也可用真实鼠标事件）。
+      selectedIds: () => geoSession.getSelectedIds(),
+      selectionSummary: () => {
+        const state = geoSession.getState()
+        return selectionSummary(state.document, state.selectedIds)
+      },
+      selectMany: (ids) => geoSession.selectMany(Array.isArray(ids) ? ids : []),
+      selectAll: () => editActions.selectAll(),
+      selectInvert: () => editActions.selectInvert(),
+      selectNone: () => editActions.selectNone(),
+      selectInRect: (drag, modifiers) =>
+        geoOverlay === null
+          ? { ok: false, message: '三维视口尚未就绪。' }
+          : geoOverlay.selectByRect?.(drag, modifiers) ?? {
+              ok: false,
+              message: '当前视口不支持框选。',
+            },
+      gumball: () => (geoOverlay === null ? null : geoOverlay.gumballInfo?.() ?? null),
+      gumballHitAt: (x, y) =>
+        geoOverlay === null ? null : geoOverlay.gumballHitAt?.(x, y) ?? null,
+      // M7 捕捉/视图：验收脚本读标记、开关与相机姿态。
+      snapState: () => snapSettings.get(),
+      snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
+      snapProbe: (x, y) => (geoOverlay === null ? null : geoOverlay.snapProbe?.(x, y) ?? null),
+      toggleSnap: () => editActions.toggleSnap(),
+      zoomExtents: () => editActions.zoomExtents(),
+      cameraState: () => (view === null ? null : view.cameraState?.() ?? null),
+      setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
+      transform: (op) => applyTransformOp(geoSession.getSelectedIds(), op),
+      copySelection: (delta) => applyCopy(geoSession.getSelectedIds(), delta ?? [1, 0, 0]),
       solidState: () => session.getState(),
       session: geoSession,
       solidSession: session,
@@ -1212,7 +1689,9 @@ export default {
       unsubscribe()
       unsubscribeGeo()
       unsubscribeBrep()
+      unsubscribeSnap()
       pickController.dispose()
+      if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       detachGeoOverlay()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
       void surfaceSession.disposeAll()
@@ -1226,7 +1705,10 @@ export default {
       statusHandle?.dispose?.()
       geoStatusHandle?.dispose?.()
       layerStatusHandle?.dispose?.()
+      selectionStatusHandle?.dispose?.()
+      snapStatusHandle?.dispose?.()
       geoSession.release()
+      snapSettings.release()
       session.release()
       stepFileInput?.remove()
       meshFileInput?.remove()
