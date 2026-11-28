@@ -39,6 +39,7 @@ import type {
   GeoMeshInput,
   GeoObjectDef,
   GeoObjectId,
+  GeoObjectKind,
   GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
@@ -64,6 +65,8 @@ export type GeoStoreErrorCode =
   | 'geo-not-found'
   | 'geo-in-use'
   | 'geo-invalid-document'
+  /** 批量更新的补丁与该对象 kind 不符（没有可更新字段 / id 重复）。 */
+  | 'geo-invalid-patch'
   /** 预留：M1 尚未实现锁定语义，等 UI 的锁定/解锁交互落地后再启用。 */
   | 'geo-locked'
   | 'geo-layer-not-found'
@@ -167,6 +170,61 @@ export interface UpdateMeshPatch {
   indices?: Uint32Array
   normals?: Float32Array | undefined
   style?: Partial<GeoStyle>
+}
+
+/**
+ * 批量更新的单条补丁：字段是所有 kind 字段的**并集**，按对象自身 kind 取用。
+ *
+ * 为什么不做成按 kind 收窄的联合：HTTP 契约是 `{id, patch}`（`kind` 由服务端
+ * 按文档查出来），客户端不需要也不应该再报一次 kind；这里用一张字段并集就能
+ * 让同一份补丁结构穿过 HTTP → store，而“哪些字段属于这个 kind”由各 kind 的
+ * builder 决定（补丁里只要有一个该 kind 的字段就算有效）。
+ *
+ * 冲突字段用别名区分（与 `geo-api` 的 patch 口径一致）：
+ *  - `start` / `end` 是点引用（line/arc）；trimmed-curve 的归一化参数用
+ *    `trimStart` / `trimEnd`；
+ *  - offset-curve 的带符号距离用 `offsetDistance`；
+ *  - 网格几何直接收 TypedArray（由调用方把 base64 解码/合并好）。
+ */
+export interface GeoObjectUpdatePatch {
+  point?: Vec3
+  start?: GeoObjectId
+  through?: GeoObjectId
+  end?: GeoObjectId
+  points?: readonly GeoObjectId[]
+  closed?: boolean
+  center?: GeoObjectId
+  normal?: Vec3
+  radius?: number
+  majorRadius?: number
+  minorRadius?: number
+  rotation?: number
+  fitPoints?: readonly GeoObjectId[]
+  trimStart?: number
+  trimEnd?: number
+  offsetDistance?: number
+  origin?: GeoObjectId
+  u?: GeoObjectId
+  v?: GeoObjectId
+  profile?: readonly GeoObjectId[]
+  vector?: Vec3
+  axisOrigin?: Vec3
+  axisDirection?: Vec3
+  angle?: number
+  sections?: readonly (readonly GeoObjectId[])[]
+  path?: readonly GeoObjectId[]
+  boundaries?: readonly (readonly GeoObjectId[])[]
+  positions?: Float32Array
+  indices?: Uint32Array
+  /** 显式 `undefined`（键存在）表示删除法向；键不存在表示按顶点数规则保留。 */
+  normals?: Float32Array | undefined
+  style?: Partial<GeoStyle>
+}
+
+/** 批量更新的一条：对象 id + 该对象的补丁。 */
+export interface GeoObjectUpdate {
+  readonly id: GeoObjectId
+  readonly patch: GeoObjectUpdatePatch
 }
 
 /**
@@ -559,6 +617,396 @@ function replaceObject(
   }
 }
 
+/* ─────────────────── 补丁 → 新定义（单条与批量更新共用） ───────────────────
+ *
+ * 每个 builder 只做“拿目标对象 + 合并补丁字段 → 重建完整定义”，**不提交**；
+ * 提交由调用方决定是单条 `#commit`（撤销标签精确到 kind）还是批量一次
+ * `#commit`（M7：一次变换 = 一条 undo）。这样两条路径不可能出现“字段合并
+ * 规则不一样”的漂移。
+ */
+
+function pointDefOf(target: GeoPointDef, patch: { point?: Vec3; style?: Partial<GeoStyle> }): GeoPointDef {
+  const point = patch.point === undefined ? target.point : cloneVec(patch.point)
+  return withStyle<GeoPointDef>(
+    { kind: 'point', id: target.id, layerId: target.layerId, point },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function lineDefOf(
+  target: GeoLineDef,
+  patch: { start?: GeoObjectId; end?: GeoObjectId; style?: Partial<GeoStyle> },
+): GeoLineDef {
+  const start = patch.start ?? target.start
+  const end = patch.end ?? target.end
+  return withStyle<GeoLineDef>(
+    { kind: 'line', id: target.id, layerId: target.layerId, start, end },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function polylineDefOf(
+  target: GeoPolylineDef,
+  patch: { points?: readonly GeoObjectId[]; closed?: boolean; style?: Partial<GeoStyle> },
+): GeoPolylineDef {
+  const points = patch.points === undefined ? target.points : [...patch.points]
+  const closed = patch.closed ?? target.closed
+  return withStyle<GeoPolylineDef>(
+    { kind: 'polyline', id: target.id, layerId: target.layerId, points, closed },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function circleDefOf(
+  target: GeoCircleDef,
+  patch: { center?: GeoObjectId; normal?: Vec3; radius?: number; style?: Partial<GeoStyle> },
+): GeoCircleDef {
+  const center = patch.center ?? target.center
+  const normal = patch.normal === undefined ? target.normal : cloneVec(patch.normal)
+  const radius = patch.radius ?? target.radius
+  return withStyle<GeoCircleDef>(
+    { kind: 'circle', id: target.id, layerId: target.layerId, center, normal, radius },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function arcDefOf(
+  target: GeoArcDef,
+  patch: {
+    start?: GeoObjectId
+    through?: GeoObjectId
+    end?: GeoObjectId
+    style?: Partial<GeoStyle>
+  },
+): GeoArcDef {
+  const start = patch.start ?? target.start
+  const through = patch.through ?? target.through
+  const end = patch.end ?? target.end
+  return withStyle<GeoArcDef>(
+    { kind: 'arc', id: target.id, layerId: target.layerId, start, through, end },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function ellipseDefOf(
+  target: GeoEllipseDef,
+  patch: {
+    center?: GeoObjectId
+    normal?: Vec3
+    majorRadius?: number
+    minorRadius?: number
+    rotation?: number
+    style?: Partial<GeoStyle>
+  },
+): GeoEllipseDef {
+  return withStyle<GeoEllipseDef>(
+    {
+      kind: 'ellipse',
+      id: target.id,
+      layerId: target.layerId,
+      center: patch.center ?? target.center,
+      normal: patch.normal === undefined ? target.normal : cloneVec(patch.normal),
+      majorRadius: patch.majorRadius ?? target.majorRadius,
+      minorRadius: patch.minorRadius ?? target.minorRadius,
+      rotation: patch.rotation ?? target.rotation,
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function splineDefOf(
+  target: GeoSplineDef,
+  patch: {
+    fitPoints?: readonly GeoObjectId[]
+    closed?: boolean
+    style?: Partial<GeoStyle>
+  },
+): GeoSplineDef {
+  const fitPoints = patch.fitPoints === undefined ? target.fitPoints : [...patch.fitPoints]
+  return withStyle<GeoSplineDef>(
+    {
+      kind: 'spline',
+      id: target.id,
+      layerId: target.layerId,
+      fitPoints,
+      closed: patch.closed ?? target.closed,
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function trimmedCurveDefOf(
+  target: GeoTrimmedCurveDef,
+  patch: { start?: number; end?: number; style?: Partial<GeoStyle> },
+): GeoTrimmedCurveDef {
+  return withStyle<GeoTrimmedCurveDef>(
+    {
+      kind: 'trimmed-curve',
+      id: target.id,
+      layerId: target.layerId,
+      source: target.source,
+      start: patch.start ?? target.start,
+      end: patch.end ?? target.end,
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function offsetCurveDefOf(
+  target: GeoOffsetCurveDef,
+  patch: { distance?: number; style?: Partial<GeoStyle> },
+): GeoOffsetCurveDef {
+  return withStyle<GeoOffsetCurveDef>(
+    {
+      kind: 'offset-curve',
+      id: target.id,
+      layerId: target.layerId,
+      source: target.source,
+      distance: patch.distance ?? target.distance,
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function planarSurfaceDefOf(
+  target: GeoPlanarSurfaceDef,
+  patch: { origin?: GeoObjectId; u?: GeoObjectId; v?: GeoObjectId; style?: Partial<GeoStyle> },
+): GeoPlanarSurfaceDef {
+  return withStyle<GeoPlanarSurfaceDef>(
+    {
+      kind: 'planar-surface',
+      id: target.id,
+      layerId: target.layerId,
+      origin: patch.origin ?? target.origin,
+      u: patch.u ?? target.u,
+      v: patch.v ?? target.v,
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function extrudeSurfaceDefOf(
+  target: GeoExtrudeSurfaceDef,
+  patch: { profile?: readonly GeoObjectId[]; vector?: Vec3; style?: Partial<GeoStyle> },
+): GeoExtrudeSurfaceDef {
+  return withStyle<GeoExtrudeSurfaceDef>(
+    {
+      kind: 'extrude-surface',
+      id: target.id,
+      layerId: target.layerId,
+      profile: patch.profile === undefined ? target.profile : cloneRefs(patch.profile),
+      vector: patch.vector === undefined ? target.vector : cloneVec(patch.vector),
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function revolveSurfaceDefOf(
+  target: GeoRevolveSurfaceDef,
+  patch: {
+    profile?: readonly GeoObjectId[]
+    axisOrigin?: Vec3
+    axisDirection?: Vec3
+    angle?: number
+    style?: Partial<GeoStyle>
+  },
+): GeoRevolveSurfaceDef {
+  return withStyle<GeoRevolveSurfaceDef>(
+    {
+      kind: 'revolve-surface',
+      id: target.id,
+      layerId: target.layerId,
+      profile: patch.profile === undefined ? target.profile : cloneRefs(patch.profile),
+      axisOrigin: patch.axisOrigin === undefined ? target.axisOrigin : cloneVec(patch.axisOrigin),
+      axisDirection:
+        patch.axisDirection === undefined ? target.axisDirection : cloneVec(patch.axisDirection),
+      angle: patch.angle ?? target.angle,
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function loftSurfaceDefOf(
+  target: GeoLoftSurfaceDef,
+  patch: { sections?: readonly (readonly GeoObjectId[])[]; style?: Partial<GeoStyle> },
+): GeoLoftSurfaceDef {
+  return withStyle<GeoLoftSurfaceDef>(
+    {
+      kind: 'loft-surface',
+      id: target.id,
+      layerId: target.layerId,
+      sections:
+        patch.sections === undefined ? target.sections : cloneRefLists(patch.sections),
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function sweepSurfaceDefOf(
+  target: GeoSweepSurfaceDef,
+  patch: {
+    profile?: readonly GeoObjectId[]
+    path?: readonly GeoObjectId[]
+    style?: Partial<GeoStyle>
+  },
+): GeoSweepSurfaceDef {
+  return withStyle<GeoSweepSurfaceDef>(
+    {
+      kind: 'sweep-surface',
+      id: target.id,
+      layerId: target.layerId,
+      profile: patch.profile === undefined ? target.profile : cloneRefs(patch.profile),
+      path: patch.path === undefined ? target.path : cloneRefs(patch.path),
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function patchSurfaceDefOf(
+  target: GeoPatchSurfaceDef,
+  patch: { boundaries?: readonly (readonly GeoObjectId[])[]; style?: Partial<GeoStyle> },
+): GeoPatchSurfaceDef {
+  return withStyle<GeoPatchSurfaceDef>(
+    {
+      kind: 'patch-surface',
+      id: target.id,
+      layerId: target.layerId,
+      boundaries:
+        patch.boundaries === undefined ? target.boundaries : cloneRefLists(patch.boundaries),
+    },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+function meshDefOf(target: GeoMeshDef, patch: UpdateMeshPatch): GeoMeshDef {
+  const decoded = decodeMeshDef(target)
+  const positions = patch.positions ?? decoded.positions
+  const indices = patch.indices ?? decoded.indices
+  const vertexCount = Math.floor(positions.length / 3)
+
+  let normals: Float32Array | undefined
+  if ('normals' in patch) {
+    normals = patch.normals
+  } else if (vertexCount === target.vertexCount) {
+    // 顶点数没变才保留原法向；变了旧法向长度必然不匹配，交给补丁决定。
+    normals = decoded.normals
+  }
+
+  const encoded = encodeMesh(positions, indices, normals)
+  return withStyle<GeoMeshDef>(
+    { kind: 'mesh', id: target.id, layerId: target.layerId, ...encoded },
+    mergeStyle(target.style, patch.style),
+  )
+}
+
+/**
+ * 补丁里“属于该 kind”的字段清单（键名与 {@link GeoObjectUpdatePatch} 一致）。
+ * 用来拒绝“对线应用 point 字段”这类调用方错误，而不是静默忽略。
+ */
+const UPDATE_FIELDS: Readonly<Record<GeoObjectKind, readonly string[]>> = {
+  point: ['point', 'style'],
+  line: ['start', 'end', 'style'],
+  polyline: ['points', 'closed', 'style'],
+  circle: ['center', 'normal', 'radius', 'style'],
+  arc: ['start', 'through', 'end', 'style'],
+  ellipse: ['center', 'normal', 'majorRadius', 'minorRadius', 'rotation', 'style'],
+  spline: ['fitPoints', 'closed', 'style'],
+  'trimmed-curve': ['trimStart', 'trimEnd', 'style'],
+  'offset-curve': ['offsetDistance', 'style'],
+  'planar-surface': ['origin', 'u', 'v', 'style'],
+  'extrude-surface': ['profile', 'vector', 'style'],
+  'revolve-surface': ['profile', 'axisOrigin', 'axisDirection', 'angle', 'style'],
+  'loft-surface': ['sections', 'style'],
+  'sweep-surface': ['profile', 'path', 'style'],
+  'patch-surface': ['boundaries', 'style'],
+  mesh: ['positions', 'indices', 'normals', 'style'],
+}
+
+/** 补丁是否至少给出一个该 kind 的字段；`normals` 显式 undefined 也算。 */
+function hasApplicableField(kind: GeoObjectKind, patch: GeoObjectUpdatePatch): boolean {
+  for (const field of UPDATE_FIELDS[kind]) {
+    if (field === 'normals') {
+      if ('normals' in patch) return true
+      continue
+    }
+    if ((patch as Record<string, unknown>)[field] !== undefined) return true
+  }
+  return false
+}
+
+/**
+ * 按目标 kind 把并集补丁写成完整定义。调用方必须先用 `hasApplicableField`
+ * 检查过（否则这里返回的是“字段全都没变”的同值定义）。
+ */
+function updateDefOf(target: GeoObjectDef, patch: GeoObjectUpdatePatch): GeoObjectDef {
+  switch (target.kind) {
+    case 'point':
+      return pointDefOf(target, patch)
+    case 'line':
+      return lineDefOf(target, patch)
+    case 'polyline':
+      return polylineDefOf(target, patch)
+    case 'circle':
+      return circleDefOf(target, patch)
+    case 'arc':
+      return arcDefOf(target, patch)
+    case 'ellipse':
+      return ellipseDefOf(target, patch)
+    case 'spline':
+      return splineDefOf(target, patch)
+    case 'trimmed-curve':
+      return trimmedCurveDefOf(target, {
+        ...(patch.trimStart === undefined ? {} : { start: patch.trimStart }),
+        ...(patch.trimEnd === undefined ? {} : { end: patch.trimEnd }),
+        ...(patch.style === undefined ? {} : { style: patch.style }),
+      })
+    case 'offset-curve':
+      return offsetCurveDefOf(target, {
+        ...(patch.offsetDistance === undefined ? {} : { distance: patch.offsetDistance }),
+        ...(patch.style === undefined ? {} : { style: patch.style }),
+      })
+    case 'planar-surface':
+      return planarSurfaceDefOf(target, patch)
+    case 'extrude-surface':
+      return extrudeSurfaceDefOf(target, patch)
+    case 'revolve-surface':
+      return revolveSurfaceDefOf(target, patch)
+    case 'loft-surface':
+      return loftSurfaceDefOf(target, patch)
+    case 'sweep-surface':
+      return sweepSurfaceDefOf(target, patch)
+    case 'patch-surface':
+      return patchSurfaceDefOf(target, patch)
+    case 'mesh':
+      return meshDefOf(target, {
+        ...(patch.positions === undefined ? {} : { positions: patch.positions }),
+        ...(patch.indices === undefined ? {} : { indices: patch.indices }),
+        ...('normals' in patch ? { normals: patch.normals } : {}),
+        ...(patch.style === undefined ? {} : { style: patch.style }),
+      })
+  }
+}
+
+/** 单条更新的撤销标签：批量路径用统一标签，单条路径保持“更新<类型>”。 */
+export const UPDATE_LABELS: Readonly<Record<GeoObjectKind, string>> = {
+  point: '更新点',
+  line: '更新线',
+  polyline: '更新折线',
+  circle: '更新圆',
+  arc: '更新弧',
+  ellipse: '更新椭圆',
+  spline: '更新样条',
+  'trimmed-curve': '更新修剪曲线',
+  'offset-curve': '更新偏移曲线',
+  'planar-surface': '更新面',
+  'extrude-surface': '更新拉伸曲面',
+  'revolve-surface': '更新旋转曲面',
+  'loft-surface': '更新放样曲面',
+  'sweep-surface': '更新扫掠曲面',
+  'patch-surface': '更新 patch 曲面',
+  mesh: '更新网格',
+}
+
 /** 面板顺序：追加到当前最大 order 之后；没有图层时从 0 开始。 */
 function nextLayerOrder(document: ArchDocument): number {
   let max = -1
@@ -803,13 +1251,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'point') throw kindMismatch(id, '点')
-    const point = patch.point === undefined ? target.point : cloneVec(patch.point)
-    const style = mergeStyle(target.style, patch.style)
-    const def: GeoPointDef =
-      style === undefined
-        ? { kind: 'point', id, layerId: target.layerId, point }
-        : { kind: 'point', id, layerId: target.layerId, point, style }
-    this.#commit('更新点', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.point, (document) =>
+      replaceObject(document, id, pointDefOf(target, patch)),
+    )
   }
 
   createLine(start: GeoObjectId, end: GeoObjectId, style?: GeoStyle): GeoObjectId {
@@ -840,14 +1284,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'line') throw kindMismatch(id, '线')
-    const style = mergeStyle(target.style, patch.style)
-    const start = patch.start ?? target.start
-    const end = patch.end ?? target.end
-    const def: GeoLineDef =
-      style === undefined
-        ? { kind: 'line', id, layerId: target.layerId, start, end }
-        : { kind: 'line', id, layerId: target.layerId, start, end, style }
-    this.#commit('更新线', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.line, (document) =>
+      replaceObject(document, id, lineDefOf(target, patch)),
+    )
   }
 
   createPolyline(
@@ -888,14 +1327,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'polyline') throw kindMismatch(id, '折线')
-    const style = mergeStyle(target.style, patch.style)
-    const points = patch.points === undefined ? target.points : [...patch.points]
-    const closed = patch.closed ?? target.closed
-    const def: GeoPolylineDef =
-      style === undefined
-        ? { kind: 'polyline', id, layerId: target.layerId, points, closed }
-        : { kind: 'polyline', id, layerId: target.layerId, points, closed, style }
-    this.#commit('更新折线', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.polyline, (document) =>
+      replaceObject(document, id, polylineDefOf(target, patch)),
+    )
   }
 
   createPlanarSurface(
@@ -944,15 +1378,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'planar-surface') throw kindMismatch(id, '平面')
-    const style = mergeStyle(target.style, patch.style)
-    const origin = patch.origin ?? target.origin
-    const u = patch.u ?? target.u
-    const v = patch.v ?? target.v
-    const def: GeoPlanarSurfaceDef =
-      style === undefined
-        ? { kind: 'planar-surface', id, layerId: target.layerId, origin, u, v }
-        : { kind: 'planar-surface', id, layerId: target.layerId, origin, u, v, style }
-    this.#commit('更新面', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS['planar-surface'], (document) =>
+      replaceObject(document, id, planarSurfaceDefOf(target, patch)),
+    )
   }
 
   // ─────────────────────── 生成曲面（P172） ───────────────────────
@@ -995,17 +1423,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'extrude-surface') throw kindMismatch(id, '拉伸曲面')
-    const def = withStyle<GeoExtrudeSurfaceDef>(
-      {
-        kind: 'extrude-surface',
-        id,
-        layerId: target.layerId,
-        profile: patch.profile === undefined ? cloneRefs(target.profile) : cloneRefs(patch.profile),
-        vector: patch.vector === undefined ? target.vector : cloneVec(patch.vector),
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['extrude-surface'], (document) =>
+      replaceObject(document, id, extrudeSurfaceDefOf(target, patch)),
     )
-    this.#commit('更新拉伸曲面', (document) => replaceObject(document, id, def))
   }
 
   createRevolveSurface(
@@ -1048,20 +1468,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'revolve-surface') throw kindMismatch(id, '旋转曲面')
-    const def = withStyle<GeoRevolveSurfaceDef>(
-      {
-        kind: 'revolve-surface',
-        id,
-        layerId: target.layerId,
-        profile: patch.profile === undefined ? cloneRefs(target.profile) : cloneRefs(patch.profile),
-        axisOrigin: patch.axisOrigin === undefined ? target.axisOrigin : cloneVec(patch.axisOrigin),
-        axisDirection:
-          patch.axisDirection === undefined ? target.axisDirection : cloneVec(patch.axisDirection),
-        angle: patch.angle ?? target.angle,
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['revolve-surface'], (document) =>
+      replaceObject(document, id, revolveSurfaceDefOf(target, patch)),
     )
-    this.#commit('更新旋转曲面', (document) => replaceObject(document, id, def))
   }
 
   createLoftSurface(
@@ -1095,17 +1504,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'loft-surface') throw kindMismatch(id, '放样曲面')
-    const def = withStyle<GeoLoftSurfaceDef>(
-      {
-        kind: 'loft-surface',
-        id,
-        layerId: target.layerId,
-        sections:
-          patch.sections === undefined ? cloneRefLists(target.sections) : cloneRefLists(patch.sections),
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['loft-surface'], (document) =>
+      replaceObject(document, id, loftSurfaceDefOf(target, patch)),
     )
-    this.#commit('更新放样曲面', (document) => replaceObject(document, id, def))
   }
 
   createSweepSurface(
@@ -1142,17 +1543,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'sweep-surface') throw kindMismatch(id, '扫掠曲面')
-    const def = withStyle<GeoSweepSurfaceDef>(
-      {
-        kind: 'sweep-surface',
-        id,
-        layerId: target.layerId,
-        profile: patch.profile === undefined ? cloneRefs(target.profile) : cloneRefs(patch.profile),
-        path: patch.path === undefined ? cloneRefs(target.path) : cloneRefs(patch.path),
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['sweep-surface'], (document) =>
+      replaceObject(document, id, sweepSurfaceDefOf(target, patch)),
     )
-    this.#commit('更新扫掠曲面', (document) => replaceObject(document, id, def))
   }
 
   createPatchSurface(
@@ -1186,19 +1579,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'patch-surface') throw kindMismatch(id, 'patch 曲面')
-    const def = withStyle<GeoPatchSurfaceDef>(
-      {
-        kind: 'patch-surface',
-        id,
-        layerId: target.layerId,
-        boundaries:
-          patch.boundaries === undefined
-            ? cloneRefLists(target.boundaries)
-            : cloneRefLists(patch.boundaries),
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['patch-surface'], (document) =>
+      replaceObject(document, id, patchSurfaceDefOf(target, patch)),
     )
-    this.#commit('更新 patch 曲面', (document) => replaceObject(document, id, def))
   }
 
   createCircle(
@@ -1242,15 +1625,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'circle') throw kindMismatch(id, '圆')
-    const style = mergeStyle(target.style, patch.style)
-    const center = patch.center ?? target.center
-    const normal = patch.normal === undefined ? target.normal : cloneVec(patch.normal)
-    const radius = patch.radius ?? target.radius
-    const def: GeoCircleDef =
-      style === undefined
-        ? { kind: 'circle', id, layerId: target.layerId, center, normal, radius }
-        : { kind: 'circle', id, layerId: target.layerId, center, normal, radius, style }
-    this.#commit('更新圆', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.circle, (document) =>
+      replaceObject(document, id, circleDefOf(target, patch)),
+    )
   }
 
   createArc(
@@ -1299,15 +1676,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'arc') throw kindMismatch(id, '弧')
-    const style = mergeStyle(target.style, patch.style)
-    const start = patch.start ?? target.start
-    const through = patch.through ?? target.through
-    const end = patch.end ?? target.end
-    const def: GeoArcDef =
-      style === undefined
-        ? { kind: 'arc', id, layerId: target.layerId, start, through, end }
-        : { kind: 'arc', id, layerId: target.layerId, start, through, end, style }
-    this.#commit('更新弧', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.arc, (document) =>
+      replaceObject(document, id, arcDefOf(target, patch)),
+    )
   }
 
   createEllipse(
@@ -1364,36 +1735,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'ellipse') throw kindMismatch(id, '椭圆')
-    const style = mergeStyle(target.style, patch.style)
-    const center = patch.center ?? target.center
-    const normal = patch.normal === undefined ? target.normal : cloneVec(patch.normal)
-    const majorRadius = patch.majorRadius ?? target.majorRadius
-    const minorRadius = patch.minorRadius ?? target.minorRadius
-    const rotation = patch.rotation ?? target.rotation
-    const def: GeoEllipseDef =
-      style === undefined
-        ? {
-            kind: 'ellipse',
-            id,
-            layerId: target.layerId,
-            center,
-            normal,
-            majorRadius,
-            minorRadius,
-            rotation,
-          }
-        : {
-            kind: 'ellipse',
-            id,
-            layerId: target.layerId,
-            center,
-            normal,
-            majorRadius,
-            minorRadius,
-            rotation,
-            style,
-          }
-    this.#commit('更新椭圆', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.ellipse, (document) =>
+      replaceObject(document, id, ellipseDefOf(target, patch)),
+    )
   }
 
   createSpline(
@@ -1438,15 +1782,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'spline') throw kindMismatch(id, '样条')
-    const style = mergeStyle(target.style, patch.style)
-    const fitPoints =
-      patch.fitPoints === undefined ? target.fitPoints : [...patch.fitPoints]
-    const closed = patch.closed ?? target.closed
-    const def: GeoSplineDef =
-      style === undefined
-        ? { kind: 'spline', id, layerId: target.layerId, fitPoints, closed }
-        : { kind: 'spline', id, layerId: target.layerId, fitPoints, closed, style }
-    this.#commit('更新样条', (document) => replaceObject(document, id, def))
+    this.#commit(UPDATE_LABELS.spline, (document) =>
+      replaceObject(document, id, splineDefOf(target, patch)),
+    )
   }
 
   // ─────────────────── 文档曲线编辑（P173） ───────────────────
@@ -1492,18 +1830,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'trimmed-curve') throw kindMismatch(id, '修剪曲线')
-    const def = withStyle<GeoTrimmedCurveDef>(
-      {
-        kind: 'trimmed-curve',
-        id,
-        layerId: target.layerId,
-        source: target.source,
-        start: patch.start ?? target.start,
-        end: patch.end ?? target.end,
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['trimmed-curve'], (document) =>
+      replaceObject(document, id, trimmedCurveDefOf(target, patch)),
     )
-    this.#commit('更新修剪曲线', (document) => replaceObject(document, id, def))
   }
 
   createOffsetCurve(
@@ -1537,17 +1866,9 @@ export class GeoStore {
   ): void {
     const target = this.#require(id)
     if (target.kind !== 'offset-curve') throw kindMismatch(id, '偏移曲线')
-    const def = withStyle<GeoOffsetCurveDef>(
-      {
-        kind: 'offset-curve',
-        id,
-        layerId: target.layerId,
-        source: target.source,
-        distance: patch.distance ?? target.distance,
-      },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS['offset-curve'], (document) =>
+      replaceObject(document, id, offsetCurveDefOf(target, patch)),
     )
-    this.#commit('更新偏移曲线', (document) => replaceObject(document, id, def))
   }
 
   // ─────────────────────── 三角网格（P176/M5b） ───────────────────────
@@ -1581,25 +1902,57 @@ export class GeoStore {
   updateMesh(id: GeoObjectId, patch: UpdateMeshPatch): void {
     const target = this.#require(id)
     if (target.kind !== 'mesh') throw kindMismatch(id, '网格')
-    const decoded = decodeMeshDef(target)
-    const positions = patch.positions ?? decoded.positions
-    const indices = patch.indices ?? decoded.indices
-    const vertexCount = Math.floor(positions.length / 3)
-
-    let normals: Float32Array | undefined
-    if ('normals' in patch) {
-      normals = patch.normals
-    } else if (vertexCount === target.vertexCount) {
-      // 顶点数没变才保留原法向；变了旧法向长度必然不匹配，交给补丁决定。
-      normals = decoded.normals
-    }
-
-    const encoded = encodeMesh(positions, indices, normals)
-    const def = withStyle<GeoMeshDef>(
-      { kind: 'mesh', id, layerId: target.layerId, ...encoded },
-      mergeStyle(target.style, patch.style),
+    this.#commit(UPDATE_LABELS.mesh, (document) =>
+      replaceObject(document, id, meshDefOf(target, patch)),
     )
-    this.#commit('更新网格', (document) => replaceObject(document, id, def))
+  }
+
+  /**
+   * 批量更新（M7）：所有补丁在**一次** `#commit` 里写入，因此一次变换 =
+   * 一条 undo（与批量创建同一口径）。
+   *
+   * - 先在当前文档上把每条补丁建成完整定义（不写），再一次性替换；补丁之间
+   *   互不影响，同一个引用点被多条补丁同时改动也只落一次；
+   * - 任一 id 不存在、补丁与对象 kind 不符、补丁没有任何该 kind 的字段时整批
+   *   拒绝（`geo-not-found` / `geo-invalid-patch`），文档与历史零写入；
+   * - 空数组直接返回空：不产生“什么都没改”的撤销条目（与 `createObjects`、
+   *   `assignLayer` 同口径）；
+   * - 全量校验仍由 `#commit` 执行：移动点导致引用它的曲线退化时整批回滚，
+   *   不会留下“点移了、线还是旧的”半批状态。
+   *
+   * @param updates 每条 `{id, patch}`，patch 字段见 {@link GeoObjectUpdatePatch}
+   * @param label 撤销标签（默认“批量更新几何对象”；单条更新传“更新<类型>”）
+   * @returns 实际写入的对象 id（按入参顺序）
+   */
+  updateObjects(updates: readonly GeoObjectUpdate[], label = '批量更新几何对象'): GeoObjectId[] {
+    if (updates.length === 0) return []
+    const seen = new Set<GeoObjectId>()
+    const replacements: GeoObjectDef[] = []
+    const ids: GeoObjectId[] = []
+    for (const update of updates) {
+      if (seen.has(update.id)) {
+        throw new GeoStoreError(
+          'geo-invalid-patch',
+          `批量更新里对象 ${update.id} 出现了多次；同一对象请合并成一条补丁`,
+        )
+      }
+      seen.add(update.id)
+      const target = this.#require(update.id)
+      if (!hasApplicableField(target.kind, update.patch)) {
+        throw new GeoStoreError(
+          'geo-invalid-patch',
+          `对象 ${update.id}（${target.kind}）的补丁没有任何可更新字段`,
+        )
+      }
+      replacements.push(updateDefOf(target, update.patch))
+      ids.push(update.id)
+    }
+    const replacementMap = new Map(replacements.map((object) => [object.id, object]))
+    this.#commit(label, (document) => ({
+      ...document,
+      objects: document.objects.map((object) => replacementMap.get(object.id) ?? object),
+    }))
+    return ids
   }
 
   deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {
