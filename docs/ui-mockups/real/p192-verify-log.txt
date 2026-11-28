@@ -1,0 +1,95 @@
+# P192 真机冒烟（曲面缝合 / 按平面修剪 UI / M3 收尾）
+
+- 端口 5259；数据 /tmp/p192-arch-data；工作区 /tmp/p192-arch-workspace
+- 检查项：69/69 PASS；FAIL 0
+- 运行：完成
+
+演示服务 PID=3670873（端口 5259，数据 /tmp/p192-arch-data）
+SERVER bio 最小 UI 已启动: http://127.0.0.1:5259
+PASS 演示服务与三维内核就绪：true
+PASS API 创建点 (0,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (0,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (4,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (8,0,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (4,2,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (0,3,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (4,3,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 创建点 (0,7,0)：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS 点 id 齐全（9 个）：pt-1,pt-2,pt-3,pt-4,pt-5,pt-6,pt-7,pt-8,pt-9
+PASS API 创建平面曲面 pt-1/pt-2/pt-3：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建平面曲面 pt-4/pt-5/pt-6：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS API 创建平面曲面 pt-7/pt-8/pt-9：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS 两个 4×2 曲面 id 为 sf-1/sf-2：sf-1,sf-2
+PASS 4×4 曲面 id 为 sf-3：sf-3
+PASS 曲面内核对象就绪（surfaceId + 网格）
+PASS 命令存在：cad3d.surface.sew
+PASS 命令存在：cad3d.surface.trim
+PASS 命令存在：cad3d.brep.toggle
+PASS 命令存在：cad3d.brep.clear
+PASS 未选缝合原因：先选中至少 2 个曲面（拉伸/旋转/放样/扫掠/补面/矩形面）。
+PASS 未选修剪原因：先选中 1 个曲面（拉伸/旋转/放样/扫掠/补面/矩形面）。
+PASS 缝合数量原因：缝合至少需要 2 个曲面（当前选中 1 个）。
+PASS 修剪在恰好 1 个曲面时可启用
+PASS 缝合类型原因：只接受曲面对象；选中的 pt-1 不是曲面（kind=point）。
+PASS 修剪数量原因：修剪需要恰好 1 个曲面（当前选中 2 个）。
+截图 /tmp/p192-01-sew-selected.png
+PASS 缝合结果 kind=sew：sew
+PASS 缝合 area=16.000：16
+PASS 缝合 faceCount=2：2
+PASS 缝合结果 valid：true
+PASS 曲面缝合没有体积（不补 0）：null
+PASS 视口绘制缝合结果 overlay
+PASS 面板显示类型「缝合曲面」：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 缝合曲面 | 体积 | —（面/边结果无体积） | 面积 | 16.000 m² | 面数 | 2 面 | 有效 | 是 | 交线 | 8 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示 area 16.000 m²：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 缝合曲面 | 体积 | —（面/边结果无体积） | 面积 | 16.000 m² | 面数 | 2 面 | 有效 | 是 | 交线 | 8 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示 2 面：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 缝合曲面 | 体积 | —（面/边结果无体积） | 面积 | 16.000 m² | 面数 | 2 面 | 有效 | 是 | 交线 | 8 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示 valid=是：B-rep 结果 | 1 | 最近结果 | brep-1 | 类型 | 缝合曲面 | 体积 | —（面/边结果无体积） | 面积 | 16.000 m² | 面数 | 2 面 | 有效 | 是 | 交线 | 8 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 成功 notify 带 area：缝合曲面 brep-1：面积 16.000 m²、2 面、有效。
+PASS 成功 notify 带面数/有效：缝合曲面 brep-1：面积 16.000 m²、2 面、有效。
+PASS 缝合不修改源文档（仍 12 个对象）
+截图 /tmp/p192-02-sew.png
+PASS CPlane 法向 +X：[1,0,0]
+CPlane：{"origin":[2,0,0],"normal":[1,0,0]}（setCPlane={"ok":true,"cplane":{"name":"自定义","origin":[2,0,0],"xAxis":[0,1,0],"yAxis":[0,0,1],"normal":[1,0,0],"label":"自定义"}}）
+PASS 修剪对话框有 offset 参数
+PASS trim keepSide 只有 positive/negative 两项
+截图 /tmp/p192-03-trim-dialog.png
+PASS 越界偏移给出内联原文：平面偏移必须在 ±50 m 以内。
+PASS 越界时对话框保持打开
+PASS 越界不产生结果
+PASS 修剪结果 kind=trim：trim
+PASS 正值侧 area=8.000：8
+PASS 正值侧 faceCount=1：1
+PASS 正值侧 valid：true
+PASS 视口绘制修剪结果 overlay
+PASS 面板显示类型「修剪曲面」：B-rep 结果 | 2 | 最近结果 | brep-2 | 类型 | 修剪曲面 | 体积 | —（面/边结果无体积） | 面积 | 8.000 m² | 面数 | 1 面 | 有效 | 是 | 交线 | 4 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 面板显示 area 8.000 m²：B-rep 结果 | 2 | 最近结果 | brep-2 | 类型 | 修剪曲面 | 体积 | —（面/边结果无体积） | 面积 | 8.000 m² | 面数 | 1 面 | 有效 | 是 | 交线 | 4 条 |  | 显示：结果；命令「切换显示源/结果」循环切换。
+PASS 修剪 notify 带 area：缝合曲面 brep-1：面积 16.000 m²、2 面、有效。 | 已缩放到全部可见对象。 | 修剪曲面 brep-2：面积 8.000 m²、1 面、有效。
+截图 /tmp/p192-04-trim-positive.png
+PASS API 删除 4×4 曲面（重建前置）：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默
+PASS API 重建 4×4 曲面：{"ok":true,"document":{"format":"bio-arch","version":2,"units":"m","tolerance":0.000001,"layers":[{"id":"ly-1","name":"默认图层","visible":true,
+PASS 重建得到新的曲面 id：sf-4
+PASS 负值侧 kind=trim：trim
+PASS 负值侧 area=8.000：7.999999999999999
+PASS 负值侧 faceCount=1：1
+PASS 负值侧 valid：true
+PASS 视口绘制负值侧结果 overlay
+截图 /tmp/p192-05-trim-negative.png
+PASS 显示模式 result → both：both
+截图 /tmp/p192-06-display-both.png
+PASS 清空后视口 overlay 归零
+PASS 清空后面板不再显示结果区
+PASS 清空 notify 数量（缝合+两次修剪）：面积 8.000 m²、1 面、有效。 | 已缩放到全部可见对象。 | 修剪曲面 brep-3：面积 8.000 m²、1 面、有效。 | 已缩放到全部可见对象。 | B-rep 显示模式：源+结果。 | 已清空 3 个 B-rep 结果。
+PASS 清空后 brep tessellate 404（内核已释放）：404 {"ok":false,"error":{"code":"solid-body-not-found","message":"brep 不存在或已 dispose：brep-1","field":"brepId"}}
+截图 /tmp/p192-07-cleared.png
+PASS 页面无 pageerror：[]
+PASS 控制台无非预期 error：[]
+
+FAILED:
+
+服务端日志末尾：
+[bio-demo] 工作区根 1 个；默认根 /tmp/p192-arch-workspace；配置 /tmp/p192-arch-data/workspace-roots.json
+[bio-demo] 求解运行时：worker（worker_threads，femrs wasm）
+bio 最小 UI 已启动: http://127.0.0.1:5259
+求解结果目录: /tmp/p192-arch-data/struct-results
+profile: arch-scheme（建筑方案）；来源 env（BIO_PROFILE > DATA_DIR/active-profile.json > struct）
+装配: bio-plugin-ai, bio-plugin-cad3d
