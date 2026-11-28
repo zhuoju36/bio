@@ -26,6 +26,8 @@ const MODE_LABELS = Object.freeze({
   line: '直线',
   polyline: '多段线',
   surface: '矩形面',
+  'extrude-surface': '拉伸面',
+  'revolve-surface': '旋转面',
   circle: '圆',
   arc: '弧',
   ellipse: '椭圆',
@@ -50,6 +52,8 @@ const ICONS = {
   spline: svg('<path d="M3 17c3-9 5 3 9-3s5 4 9-1"/>'),
   move: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   surface: svg('<path d="M4 16l4-9 12 3-4 9-12-3z"/><path d="M8 7l12 3M4 16l12 3"/>'),
+  extrude: svg('<path d="M4 15l4-8h9l-4 8H4z"/><path d="M8 7v8M17 7v8M4 15l3-2M17 7l-3 2"/>'),
+  revolve: svg('<path d="M12 3v18"/><path d="M7 7c4-2 8-2 10 0M7 17c4 2 8 2 10 0"/><path d="M17 5l2 2-2 2M17 15l2 2-2 2"/>'),
   delete: svg('<path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13"/><path d="M10 11v6M14 11v6"/>'),
   undo: svg('<path d="M9 7L4 12l5 5"/><path d="M4 12h9a6 6 0 0 1 0 12h-2"/>'),
   redo: svg('<path d="M15 7l5 5-5 5"/><path d="M20 12h-9a6 6 0 0 0 0 12h2"/>'),
@@ -72,6 +76,8 @@ const POINT_COUNT_NEEDED = Object.freeze({
   line: 2,
   polyline: 2,
   surface: 3,
+  'extrude-surface': 3,
+  'revolve-surface': 3,
   circle: 1,
   arc: 3,
   ellipse: 1,
@@ -167,6 +173,8 @@ function baseStateReason(state) {
  *   startLine: () => object,
  *   startPolyline: () => object,
  *   startSurface: () => object,
+ *   startExtrudeSurface: () => object,
+ *   startRevolveSurface: () => object,
  *   startCircle: () => object,
  *   startArc: () => object,
  *   startEllipse: () => object,
@@ -269,6 +277,32 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       extraReason: () => '至少需要 3 个点对象才能创建矩形面。',
       hint: '依次点选 origin / u 方向点 / v 方向点',
     }),
+    // 生成曲面（P172/M3）：先连续点选闭合轮廓，再在对话框里给向量/轴参数。
+    // 轮廓拾取与矩形面共用"点对象"门槛，但结束条件是 Enter/双击且 ≥3 点。
+    command(
+      'cad3d.geo.extrude-surface',
+      '拉伸面…',
+      85,
+      'extrude',
+      () => actions.startExtrudeSurface(),
+      {
+        extraEnabled: (state) => geoPointCount(state) >= 3,
+        extraReason: () => '至少需要 3 个点对象才能创建拉伸面（闭合轮廓）。',
+        hint: '连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入 dx/dy/dz（m）',
+      },
+    ),
+    command(
+      'cad3d.geo.revolve-surface',
+      '旋转面…',
+      86,
+      'revolve',
+      () => actions.startRevolveSurface(),
+      {
+        extraEnabled: (state) => geoPointCount(state) >= 3,
+        extraReason: () => '至少需要 3 个点对象才能创建旋转面（闭合轮廓）。',
+        hint: '连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入轴与角度（°）',
+      },
+    ),
     command('cad3d.geo.move', '移动点…', 90, 'move', () => actions.movePoint(), {
       extraEnabled: (state) => hasSelectedPoint(state),
       extraReason: (state) =>
@@ -451,8 +485,13 @@ function isEditableTarget(target) {
  * @param {(message:string, kind?:string)=>void} options.notify
  * @param {() => void} [options.refreshRibbon]
  * @param {() => object|null} [options.getViewport] 当前视口（有 `setPicking` 时切换十字光标）
- * @param {{circle?: (centerId:string)=>object, ellipse?: (centerId:string)=>object}} [options.dialogs]
- *   圆/椭圆的参数对话框（拾取中心点后调用；index.js 注入，测试可 mock）
+ * @param {{
+ *   circle?: (centerId:string)=>object,
+ *   ellipse?: (centerId:string)=>object,
+ *   extrudeSurface?: (profile:string[])=>object,
+ *   revolveSurface?: (profile:string[])=>object,
+ * }} [options.dialogs]
+ *   参数对话框（拾取中心点/轮廓后调用；index.js 注入，测试可 mock）
  */
 export function createGeoPickController({
   session,
@@ -541,6 +580,10 @@ export function createGeoPickController({
       hint('多段线：连续点选已有点，Enter / 双击结束（Esc 取消）')
     } else if (nextMode === 'surface') {
       hint('矩形面：依次点选 origin、u 方向点、v 方向点（Esc 取消）')
+    } else if (nextMode === 'extrude-surface') {
+      hint('拉伸面：连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入向量（Esc 取消）')
+    } else if (nextMode === 'revolve-surface') {
+      hint('旋转面：连续点选闭合轮廓（≥3 点），Enter / 双击结束后输入轴与角度（Esc 取消）')
     } else if (nextMode === 'circle') {
       hint('圆：点选已有点作圆心（Esc 取消）')
     } else if (nextMode === 'ellipse') {
@@ -564,6 +607,14 @@ export function createGeoPickController({
 
   function startSurface() {
     return begin('surface')
+  }
+
+  function startExtrudeSurface() {
+    return begin('extrude-surface')
+  }
+
+  function startRevolveSurface() {
+    return begin('revolve-surface')
   }
 
   function startCircle() {
@@ -632,6 +683,42 @@ export function createGeoPickController({
     return result ?? { ok: true }
   }
 
+  /**
+   * 闭合轮廓已点选完成（≥3 点）：结束拾取，把轮廓 id 交给向量/轴参数对话框。
+   *
+   * 与圆/椭圆同一分工：控制器只负责拾取与提示，创建请求由对话框提交一次，
+   * 不在两个地方各发一遍。
+   */
+  async function openProfileDialog(kind, profile) {
+    const opener = dialogActions[kind === 'extrude-surface' ? 'extrudeSurface' : 'revolveSurface']
+    finish()
+    if (typeof opener !== 'function') {
+      const message = `当前环境没有${MODE_LABELS[kind]}参数对话框。`
+      say(message, 'error')
+      refresh()
+      return { ok: false, message }
+    }
+    let result
+    try {
+      result = await opener([...profile])
+    } catch (error) {
+      result = { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+    if (result?.ok === false) say(result.message ?? `无法打开${MODE_LABELS[kind]}对话框。`, 'error')
+    refresh()
+    return result ?? { ok: true }
+  }
+
+  /** 连续点选、Enter/双击结束的模式（多段线/样条/曲面轮廓）。 */
+  function isContinuousMode() {
+    return (
+      mode === 'polyline' ||
+      mode === 'spline' ||
+      mode === 'extrude-surface' ||
+      mode === 'revolve-surface'
+    )
+  }
+
   function progressText() {
     if (mode === 'line') {
       return picked.length === 1
@@ -649,6 +736,9 @@ export function createGeoPickController({
         return `已选起点 ${picked[0]}、经过点 ${picked[1]}，请点选终点（还差 1 个）。`
       }
       return '请依次点选弧的起点、经过点、终点。'
+    }
+    if (mode === 'extrude-surface' || mode === 'revolve-surface') {
+      return `已选 ${picked.length} 个轮廓点；≥3 点后 Enter 或双击结束，Esc 取消。`
     }
     if (mode === 'circle') return '请点选已有点作圆心（Esc 取消）。'
     if (mode === 'ellipse') return '请点选已有点作中心（Esc 取消）。'
@@ -682,9 +772,9 @@ export function createGeoPickController({
     }
     const id = hit.id
     if (picked.includes(id)) {
-      // 双击结束多段线/样条时，第二次点击必然落在同一个末点：静默忽略，
-      // 让随后的 dblclick 正常结束，而不是先弹一条"重复点"错误。
-      if ((mode === 'polyline' || mode === 'spline') && picked[picked.length - 1] === id) {
+      // 双击结束多段线/样条/轮廓拾取时，第二次点击必然落在同一个末点：
+      // 静默忽略，让随后的 dblclick 正常结束，而不是先弹一条"重复点"错误。
+      if (isContinuousMode() && picked[picked.length - 1] === id) {
         return { ok: true, duplicate: true }
       }
       say(`点 ${id} 已被选中，请换一个点。`, 'error')
@@ -717,11 +807,12 @@ export function createGeoPickController({
     return { ok: true, picked: [...picked] }
   }
 
-  /** 双击：多段线/样条把双击当"结束"；其余模式忽略。 */
+  /** 双击：连续点选模式把双击当"结束"；其余模式忽略。 */
   function handleDoubleClick() {
     if (committing) return { ok: false }
     if (mode === 'polyline') return endPolyline()
     if (mode === 'spline') return endSpline()
+    if (mode === 'extrude-surface' || mode === 'revolve-surface') return endSurfaceProfile()
     return { ok: false }
   }
 
@@ -744,6 +835,23 @@ export function createGeoPickController({
     return commit({ kind: 'spline', fitPoints: [...picked], closed: false }, '样条')
   }
 
+  /**
+   * 结束曲面轮廓拾取（Enter / 双击）：≥3 点才打开参数对话框；
+   * 不足 3 点时留在拾取模式，用户还能继续点，不用重新开始整条命令。
+   */
+  function endSurfaceProfile() {
+    if (mode !== 'extrude-surface' && mode !== 'revolve-surface') {
+      return { ok: false, message: '当前不在曲面轮廓拾取模式。' }
+    }
+    const label = MODE_LABELS[mode]
+    if (picked.length < 3) {
+      const message = `${label}至少需要 3 个轮廓点（当前 ${picked.length} 个）。`
+      say(message, 'warn')
+      return { ok: false, message }
+    }
+    return openProfileDialog(mode, [...picked])
+  }
+
   function onKeyDown(event) {
     if (mode === null) return
     if (event?.defaultPrevented === true) return
@@ -754,10 +862,14 @@ export function createGeoPickController({
       cancel()
       return
     }
-    if (event.key === 'Enter' && (mode === 'polyline' || mode === 'spline')) {
+    if (event.key === 'Enter' && isContinuousMode()) {
       event.preventDefault?.()
       event.stopPropagation?.()
-      void (mode === 'polyline' ? endPolyline() : endSpline())
+      void (mode === 'polyline'
+        ? endPolyline()
+        : mode === 'spline'
+          ? endSpline()
+          : endSurfaceProfile())
     }
   }
 
@@ -775,6 +887,8 @@ export function createGeoPickController({
     startLine,
     startPolyline,
     startSurface,
+    startExtrudeSurface,
+    startRevolveSurface,
     startCircle,
     startArc,
     startEllipse,
@@ -783,6 +897,7 @@ export function createGeoPickController({
     handleDoubleClick,
     endPolyline,
     endSpline,
+    endSurfaceProfile,
     cancel,
     isActive,
     getMode: () => mode,
