@@ -8,6 +8,7 @@
  *                                   POST /api/geo/curve/trim     （重放 trim）
  *                                   POST /api/geo/curve/offset   （重放 offset）
  *                                   POST /api/geo/curve/intersect（求交）
+ *                                   POST /api/geo/curve/project  （点到曲线投影）
  *                                   POST /api/geo/curve/dispose  （删除对象/卸载）
  * ```
  *
@@ -34,6 +35,7 @@ export const GEO_CURVE_ENDPOINTS = Object.freeze({
   trim: '/api/geo/curve/trim',
   offset: '/api/geo/curve/offset',
   intersect: '/api/geo/curve/intersect',
+  project: '/api/geo/curve/project',
   dispose: '/api/geo/curve/dispose',
 })
 
@@ -218,6 +220,20 @@ function normalizeIntersections(value) {
     intersections.push(intersection)
   }
   return intersections
+}
+
+/**
+ * 投影结果的形态校验：`{point:[x,y,z], distance, parameter}` 三个有限值。
+ *
+ * 内核/服务端版本不匹配时不能把 NaN 或缺失参数当成投影点交给命令层，因此
+ * 任一项不合法就整体判失败（`curve-invalid-response`），由命令提示重试。
+ */
+function normalizeProjection(payload) {
+  if (!isRecord(payload) || !Array.isArray(payload.point) || payload.point.length < 3) return null
+  const [x, y, z] = payload.point
+  if (![x, y, z].every((coordinate) => Number.isFinite(coordinate))) return null
+  if (!Number.isFinite(payload.distance) || !Number.isFinite(payload.parameter)) return null
+  return { point: [x, y, z], distance: payload.distance, parameter: payload.parameter }
 }
 
 /** 对外可见的状态（不含 chainIds 等内部字段）。 */
@@ -580,6 +596,57 @@ export function createGeoCurveSession(options = {}) {
     })
   }
 
+  /**
+   * 点到曲线投影（P190/M2b 收尾）：先 `ensureInDocument` 把文档曲线变成内核
+   * curveId（复用 base 缓存），再 `POST /api/geo/curve/project`。
+   *
+   * 返回 `{ok:true, projection:{point,distance,parameter}, curveId}`；内核失败
+   * （503/422/网络）原样返回 `{ok:false, code, message}`。**不写文档**——创建
+   * 投影点由命令层决定（含与已有点的 1e-6 去重）。
+   */
+  function projectPointToCurve(objectId, point) {
+    return queue(async () => {
+      const document = lastDocument
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+      if (!isArchDocument(document)) return fail('几何文档尚未加载。', 'curve-not-loaded')
+      if (typeof objectId !== 'string' || objectId === '') {
+        return fail('投影需要曲线的对象 id。', 'curve-invalid-parameter')
+      }
+      if (
+        !Array.isArray(point) ||
+        point.length < 3 ||
+        !point.slice(0, 3).every((coordinate) => Number.isFinite(coordinate))
+      ) {
+        return fail('投影需要一个三维坐标 [x, y, z]（米）。', 'curve-invalid-parameter')
+      }
+      const object = findObject(document, objectId)
+      if (object === undefined) return fail(`未找到几何对象 ${objectId}。`, 'curve-not-found')
+      if (!GEO_KERNEL_CURVE_KINDS.includes(object.kind)) {
+        return fail(
+          `曲线 ${object.id} 是 ${object.kind}：内核没有精确直线/折线曲线（M2b），不能投影。`,
+          'curve-not-kernelizable',
+        )
+      }
+
+      const ensured = await ensureInDocument(document, object)
+      if (!ensured.ok) return ensured
+      if (released) return fail('曲线内核会话已释放。', 'curve-released')
+
+      const result = await requestJson(GEO_CURVE_ENDPOINTS.project, {
+        payload: { curveId: ensured.curveId, point: [point[0], point[1], point[2]] },
+      })
+      if (!result.ok) return result
+      const projection = normalizeProjection(result.payload)
+      if (projection === null) {
+        return fail(
+          '曲线内核返回的投影结果不完整（缺坐标/距离/参数）。',
+          'curve-invalid-response',
+        )
+      }
+      return { ok: true, projection, curveId: ensured.curveId }
+    })
+  }
+
   async function run(document) {
     lastDocument = document
     if (released) return fail('曲线内核会话已释放。', 'curve-released')
@@ -604,8 +671,8 @@ export function createGeoCurveSession(options = {}) {
   /**
    * 与文档对账：删除已消失/定义已变的缓存与内核曲线。
    *
-   * 不预热：只有被求交（`intersectObjects`）用到的曲线才会 `ensure` 建内核对象。
-   * 连续调用按顺序串行执行，最后一个快照决定最终状态。
+   * 不预热：只有被求交/投影（`intersectObjects` / `projectPointToCurve`）用到的
+   * 曲线才会 `ensure` 建内核对象。连续调用按顺序串行执行，最后一个快照决定最终状态。
    */
   function sync(document) {
     const task = chain.then(() => run(document))
@@ -661,6 +728,7 @@ export function createGeoCurveSession(options = {}) {
     sync,
     retry,
     intersectObjects,
+    projectPointToCurve,
     disposeAll,
     release,
     endpoints: GEO_CURVE_ENDPOINTS,

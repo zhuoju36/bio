@@ -30,6 +30,7 @@ import {
   distance,
   effectiveGeoStyle,
   findLayer,
+  formatNumber,
   layersOf,
 } from './geo-model.js'
 
@@ -106,6 +107,11 @@ const ICONS = {
     svg('<path d="M4 18c4-1 6-6 8-6s4 5 8 6"/><path d="M12 4v6M9 8l3 3 3-3"/>'),
   'curve-intersect':
     svg('<circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/><path d="M12 8.2v7.6"/>'),
+  // M2b 收尾：连接（两条线段在端点对接成一条折线）与投影（点落到曲线上）。
+  join:
+    svg('<path d="M3 17l6-9 4 5 4-6 4 7"/><circle cx="3" cy="17" r="1.6"/><circle cx="9" cy="8" r="1.6"/><circle cx="17" cy="7" r="1.6"/><circle cx="21" cy="14" r="1.6"/>'),
+  'curve-project':
+    svg('<path d="M4 19c5-1 8-7 16-11"/><circle cx="10" cy="5" r="2"/><path d="M10 7v7" stroke-dasharray="2 2"/><circle cx="10" cy="15" r="1.6" fill="currentColor" stroke="none"/>'),
   'mesh-import':
     svg('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/><path d="M12 3v4"/>'),
   'mesh-boolean':
@@ -806,6 +812,525 @@ export function buildIntersectionPointPayloads(intersections) {
   return { ok: true, payloads }
 }
 
+/* ─────────────────── 点到曲线投影（P190/M2b 收尾） ─────────────────── */
+
+/**
+ * 投影点与已有点的判重容差（米）。
+ *
+ * 任务口径是“严格小于 1e-6 视为同一点”：视觉/文档容差在这个量级，等于容差
+ * 仍算两个点，避免把刚好处在边界上的两个点静默合并。
+ */
+export const PROJECT_COINCIDENCE_TOLERANCE = 1e-6
+
+/** 连接端点判合容差（米）：距离 **≤** 1e-6 视为同一端点（任务口径）。 */
+export const JOIN_TOLERANCE = 1e-6
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** 三个有限数字的坐标；形状不合法返回 null（坏文档不能抛异常）。 */
+function finiteVec3(value) {
+  if (!Array.isArray(value) || value.length < 3) return null
+  const coordinates = []
+  for (let index = 0; index < 3; index += 1) {
+    const component = value[index]
+    if (typeof component !== 'number' || !Number.isFinite(component)) return null
+    coordinates.push(component)
+  }
+  return coordinates
+}
+
+function formatPoint(coordinates) {
+  return `[${coordinates.map((component) => formatNumber(component)).join(', ')}]`
+}
+
+/**
+ * 投影命令的目标：恰好 1 个点 + 1 条内核可建曲线。
+ *
+ * 返回 `{ok:true, point, curve}` 或 `{ok:false, message}`；命令的 enabled 与
+ * 动作共用这一份判定，避免“按钮能点但点了报另一个错”。line/polyline 在
+ * `curve-spec` 里就解不出内核曲线，所以这里提前禁用并说明原因。
+ */
+export function projectToCurveTarget(state) {
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (ids.length !== 2) {
+    return {
+      ok: false,
+      message:
+        ids.length === 0
+          ? '先选中 1 个点和 1 条曲线。'
+          : `需要恰好 2 个对象：1 个点 + 1 条曲线（当前选中 ${ids.length} 个对象）。`,
+    }
+  }
+  if (objects.length !== 2) {
+    return { ok: false, message: '选中的对象已不存在，请重新选择。' }
+  }
+  const points = objects.filter((object) => object.kind === 'point')
+  const curves = objects.filter((object) => GEO_CURVE_KINDS.includes(object.kind))
+  if (points.length === 0) {
+    const other = objects[0]
+    return {
+      ok: false,
+      message:
+        `选中的 ${other.id} 是${GEO_KIND_LABELS[other.kind] ?? other.kind}，不是点；` +
+        '投影需要 1 个点对象作为待投影点。',
+    }
+  }
+  if (curves.length === 0) {
+    if (points.length === 2) {
+      return { ok: false, message: '需要 1 个点 + 1 条曲线；当前选中了 2 个点。' }
+    }
+    const other = objects.find((object) => object.kind !== 'point')
+    return {
+      ok: false,
+      message:
+        `选中的 ${other.id} 是${GEO_KIND_LABELS[other.kind] ?? other.kind}，不是曲线；` +
+        '投影需要 1 条曲线。',
+    }
+  }
+  const point = points[0]
+  const curve = curves[0]
+  for (const object of [point, curve]) {
+    if (!isEditableObject(state, object)) {
+      return { ok: false, message: `选中的 ${object.id} 在锁定图层上，不能编辑。` }
+    }
+  }
+  if (!GEO_KERNEL_CURVE_KINDS.includes(curve.kind)) {
+    return {
+      ok: false,
+      message:
+        `选中的 ${curve.id} 是${GEO_KIND_LABELS[curve.kind] ?? curve.kind}：` +
+        'M2b 内核没有精确直线/折线曲线，不能投影；' +
+        '请改用圆/弧/椭圆/样条（或它们的修剪/偏移结果）。',
+    }
+  }
+  return { ok: true, point, curve }
+}
+
+/** 投影命令为什么不可用；可用时返回 null（文案直接进 disabledReason）。 */
+export function projectToCurveUnavailableReason(state) {
+  const target = projectToCurveTarget(state)
+  return target.ok ? null : target.message
+}
+
+/**
+ * 内核投影结果 → 批量 point 创建 spec。
+ *
+ * `point` 原样保留内核坐标（不 round）：去重由 {@link findCoincidentPoint} 按
+ * 1e-6 容差做，round 反而会把两个本来可区分的点压到同一格。形状不合法时
+ * 返回失败，让命令不写文档（不能带 NaN 进 payload）。
+ */
+export function buildProjectPointPayload(projection) {
+  if (!isPlainObject(projection)) {
+    return { ok: false, message: '内核没有返回投影结果；未创建点。' }
+  }
+  const point = finiteVec3(projection.point)
+  if (point === null) {
+    return { ok: false, message: '投影结果缺少三维坐标；未创建点。' }
+  }
+  const distanceValue = projection.distance
+  const parameterValue = projection.parameter
+  if (typeof distanceValue !== 'number' || !Number.isFinite(distanceValue)) {
+    return { ok: false, message: '投影结果缺少有效的距离；未创建点。' }
+  }
+  if (typeof parameterValue !== 'number' || !Number.isFinite(parameterValue)) {
+    return { ok: false, message: '投影结果缺少有效的曲线参数；未创建点。' }
+  }
+  return {
+    ok: true,
+    payload: { kind: 'point', point },
+    distance: distanceValue,
+    parameter: parameterValue,
+  }
+}
+
+/**
+ * 找到与给定坐标重合的已有点（距离 **<** 1e-6）。
+ *
+ * 返回 `{id, distance}`；没有时 null。文档里的坏点（缺坐标/NaN）直接跳过——
+ * 一个坏点不能让整个投影命令抛异常。
+ */
+export function findCoincidentPoint(
+  document,
+  point,
+  tolerance = PROJECT_COINCIDENCE_TOLERANCE,
+) {
+  const coordinates = finiteVec3(point)
+  if (coordinates === null) return null
+  const objects = document?.objects
+  if (!Array.isArray(objects)) return null
+  for (const object of objects) {
+    if (!isPlainObject(object) || object.kind !== 'point' || typeof object.id !== 'string') continue
+    const candidate = finiteVec3(object.point)
+    if (candidate === null) continue
+    const gap = distance(candidate, coordinates)
+    if (gap < tolerance) return { id: object.id, distance: gap }
+  }
+  return null
+}
+
+/* ─────────────────── 连接直线/多段线（P190/M2b 收尾） ─────────────────── */
+
+function joinFailure(message, code) {
+  return { ok: false, message, code }
+}
+
+/** 并查集：把距离 ≤ 容差的端点出现合并成同一个顶点。 */
+function createUnionFind(size) {
+  const parent = Array.from({ length: size }, (_, index) => index)
+
+  function find(index) {
+    let root = index
+    while (parent[root] !== root) root = parent[root]
+    let current = index
+    while (parent[current] !== root) {
+      const next = parent[current]
+      parent[current] = root
+      current = next
+    }
+    return root
+  }
+
+  function union(a, b) {
+    const rootA = find(a)
+    const rootB = find(b)
+    if (rootA !== rootB) parent[rootB] = rootA
+  }
+
+  return { find, union }
+}
+
+/** 给定若干聚类，找坐标最近的一对（错误文案里的“最近端点距离”）；不足 2 个 null。 */
+function nearestClusterPair(clusters, indices) {
+  if (indices.length < 2) return null
+  let best = null
+  for (let first = 0; first < indices.length; first += 1) {
+    for (let second = first + 1; second < indices.length; second += 1) {
+      const a = clusters[indices[first]]
+      const b = clusters[indices[second]]
+      const gap = distance(a.point, b.point)
+      if (best === null || gap < best.distance) best = { distance: gap, a: a, b: b }
+    }
+  }
+  return best
+}
+
+/**
+ * 把选中的直线/多段线按端点（距离 ≤ 1e-6）连成一条单链。
+ *
+ * 纯函数：只读 `defs`（选中的对象定义，按选择顺序）与 `points`（点对象数组，
+ * 用来解析点引用坐标），**不写文档**。成功返回链顺序上的点引用与 closed：
+ *
+ * ```
+ * { ok:true, pointIds:[pt-1, pt-2, pt-3], points:[[...]], closed:false }
+ * ```
+ *
+ * 失败返回 `{ok:false, code, message}`，message 是可操作的：
+ *  - 分叉（同一端点 >2 条线 / 端点落在另一条折线中间）说明位置与条数；
+ *  - 断口说明自由端点数与**最近的两个自由端点距离**；
+ *  - 闭合折线/首尾自重合/点数不足/引用缺失分别给原因。
+ *
+ * 方向翻转与链排序都在这里完成：调用方只需按 `pointIds` 顺序建一条 polyline，
+ * 闭合时 `closed=true` 且**不重复首点**（bio-geo 的闭合折线自动首尾相接）。
+ */
+export function joinPolylines(defs, points) {
+  if (!Array.isArray(defs) || defs.length < 2) {
+    return joinFailure('连接至少需要 2 条直线/多段线。', 'join-too-few')
+  }
+  const pointCoordinates = new Map()
+  if (Array.isArray(points)) {
+    for (const object of points) {
+      if (!isPlainObject(object) || object.kind !== 'point' || typeof object.id !== 'string') continue
+      const coordinates = finiteVec3(object.point)
+      if (coordinates !== null) pointCoordinates.set(object.id, coordinates)
+    }
+  }
+
+  // 1. 解析每条边的顶点（line = [start,end]，polyline = points 顺序）。
+  const edges = []
+  for (const def of defs) {
+    if (!isPlainObject(def) || typeof def.id !== 'string' || def.id === '') {
+      return joinFailure('连接需要完整的对象定义（缺 id）。', 'join-invalid-input')
+    }
+    if (def.kind !== 'line' && def.kind !== 'polyline') {
+      return joinFailure(
+        `对象 ${def.id} 是${GEO_KIND_LABELS[def.kind] ?? String(def.kind)}，` +
+          '连接只支持直线/多段线；圆/弧/椭圆/样条没有端点链（内核无精确 join）。',
+        'join-kind',
+      )
+    }
+    let vertexIds
+    if (def.kind === 'line') {
+      if (typeof def.start !== 'string' || typeof def.end !== 'string') {
+        return joinFailure(`直线 ${def.id} 缺少起点/终点引用。`, 'join-invalid-input')
+      }
+      vertexIds = [def.start, def.end]
+    } else {
+      if (def.closed === true) {
+        return joinFailure(
+          `多段线 ${def.id} 是闭合的，没有自由端点，不能与其它对象连接。`,
+          'join-closed',
+        )
+      }
+      if (!Array.isArray(def.points) || def.points.length < 2) {
+        return joinFailure(`多段线 ${def.id} 的点引用不足（至少 2 个）。`, 'join-invalid-input')
+      }
+      vertexIds = def.points
+    }
+    const vertices = []
+    for (const pointId of vertexIds) {
+      const coordinates = typeof pointId === 'string' ? pointCoordinates.get(pointId) : undefined
+      if (coordinates === undefined) {
+        return joinFailure(
+          `对象 ${def.id} 引用的点 ${String(pointId)} 不存在或坐标非法；连接前的文档不完整。`,
+          'join-missing-point',
+        )
+      }
+      vertices.push({ id: pointId, point: coordinates })
+    }
+    edges.push({ id: def.id, vertices })
+  }
+
+  // 2. 端点出现（每条边两个）→ 按容差聚类。
+  const occurrences = []
+  for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+    const vertices = edges[edgeIndex].vertices
+    occurrences.push({
+      edgeIndex,
+      point: vertices[0].point,
+      pointId: vertices[0].id,
+    })
+    const last = vertices[vertices.length - 1]
+    occurrences.push({ edgeIndex, point: last.point, pointId: last.id })
+  }
+  const unionFind = createUnionFind(occurrences.length)
+  for (let first = 0; first < occurrences.length; first += 1) {
+    for (let second = first + 1; second < occurrences.length; second += 1) {
+      if (distance(occurrences[first].point, occurrences[second].point) <= JOIN_TOLERANCE) {
+        unionFind.union(first, second)
+      }
+    }
+  }
+
+  // 3. T 形连接：端点落在另一条多段线的**内部**顶点上，连起来必然分叉。
+  for (let edgeIndex = 0; edgeIndex < edges.length; edgeIndex += 1) {
+    const vertices = edges[edgeIndex].vertices
+    if (vertices.length <= 2) continue
+    for (let vertexIndex = 1; vertexIndex < vertices.length - 1; vertexIndex += 1) {
+      const internal = vertices[vertexIndex]
+      for (const occurrence of occurrences) {
+        if (occurrence.edgeIndex === edgeIndex) continue
+        if (distance(occurrence.point, internal.point) <= JOIN_TOLERANCE) {
+          return joinFailure(
+            `端点 ${formatPoint(occurrence.point)} 落在多段线 ${edges[edgeIndex].id} 的中间` +
+              '（T 形连接），连接会产生分叉；请先拆分该多段线或改用端点。',
+            'join-branch',
+          )
+        }
+      }
+    }
+  }
+
+  // 4. 端点聚类编号（代表点取该聚类里最早出现的点引用）。
+  const clusterIndexByRoot = new Map()
+  const clusters = []
+  const occurrenceCluster = new Array(occurrences.length)
+  for (let index = 0; index < occurrences.length; index += 1) {
+    const root = unionFind.find(index)
+    let clusterIndex = clusterIndexByRoot.get(root)
+    if (clusterIndex === undefined) {
+      clusterIndex = clusters.length
+      clusterIndexByRoot.set(root, clusterIndex)
+      clusters.push({ point: occurrences[index].point, pointId: occurrences[index].pointId })
+    }
+    occurrenceCluster[index] = clusterIndex
+  }
+
+  const edgeEnds = edges.map((edge, edgeIndex) => ({
+    edgeIndex,
+    a: occurrenceCluster[2 * edgeIndex],
+    b: occurrenceCluster[2 * edgeIndex + 1],
+    id: edge.id,
+  }))
+  for (const ends of edgeEnds) {
+    if (ends.a === ends.b) {
+      return joinFailure(
+        `对象 ${ends.id} 的首尾端点在容差内重合（本身构成闭环），不能参与连接。`,
+        'join-self-loop',
+      )
+    }
+  }
+
+  // 5. 度数检查：>2 分叉；自由端点 >2 断口；=0 闭环。
+  const adjacency = clusters.map(() => [])
+  for (const ends of edgeEnds) {
+    // fromA 表示“从这条边原始顺序的起点 a 出发”，遍历时据此决定是否翻转。
+    adjacency[ends.a].push({ edgeIndex: ends.edgeIndex, fromA: true, to: ends.b })
+    adjacency[ends.b].push({ edgeIndex: ends.edgeIndex, fromA: false, to: ends.a })
+  }
+  const looseClusters = []
+  let branchCluster = -1
+  for (let index = 0; index < adjacency.length; index += 1) {
+    if (adjacency[index].length === 1) looseClusters.push(index)
+    if (adjacency[index].length > 2 && branchCluster < 0) branchCluster = index
+  }
+  const nearestLoose = nearestClusterPair(clusters, looseClusters)
+  const looseDistanceText =
+    nearestLoose === null
+      ? ''
+      : `最近的两个自由端点相距 ${formatNumber(nearestLoose.distance)} m。`
+  if (branchCluster >= 0) {
+    return joinFailure(
+      `端点 ${formatPoint(clusters[branchCluster].point)} 有 ${adjacency[branchCluster].length} 条线相连（分叉），` +
+        '无法连成单链；请先删除多余的线或拆分它们。' +
+        looseDistanceText,
+      'join-branch',
+    )
+  }
+  if (looseClusters.length !== 0 && looseClusters.length !== 2) {
+    return joinFailure(
+      `无法连成一条链：有 ${looseClusters.length} 个自由端点（断口）。` +
+        `${looseDistanceText}请把端点对上（距离 ≤1e-6 m）或删除多余对象。`,
+      'join-gap',
+    )
+  }
+
+  // 6. 沿边遍历。开放链从自由端点出发；闭环从第一个顶点出发。
+  const startCluster = looseClusters.length === 2 ? looseClusters[0] : 0
+  const usedEdges = new Set()
+  const chain = [
+    { id: clusters[startCluster].pointId, point: clusters[startCluster].point, cluster: startCluster },
+  ]
+  let current = startCluster
+  while (true) {
+    const step = adjacency[current].find((entry) => !usedEdges.has(entry.edgeIndex))
+    if (step === undefined) break
+    usedEdges.add(step.edgeIndex)
+    const vertices = edges[step.edgeIndex].vertices
+    const oriented = step.fromA ? vertices : [...vertices].reverse()
+    // 只补内部顶点：首顶点是上一轮已入链的当前顶点，末顶点由下一轮入链。
+    for (let index = 1; index < oriented.length - 1; index += 1) {
+      chain.push({ id: oriented[index].id, point: oriented[index].point, cluster: -1 })
+    }
+    current = step.to
+    chain.push({ id: clusters[current].pointId, point: clusters[current].point, cluster: current })
+  }
+
+  if (usedEdges.size !== edges.length) {
+    return joinFailure(
+      '选中的对象没有连成一条链（存在互相独立的段或闭环）；请检查断口后重选。',
+      'join-disconnected',
+    )
+  }
+
+  // 7. 闭环：首尾落在同一聚类时去掉重复尾点；closed 折线由 bio-geo 自动闭合。
+  let closed = false
+  if (chain.length > 1 && chain[chain.length - 1].cluster === chain[0].cluster) {
+    chain.pop()
+    closed = true
+  }
+  const pointIds = chain.map((entry) => entry.id)
+  if (new Set(pointIds).size !== pointIds.length) {
+    return joinFailure('连接结果里有重复点引用，无法生成多段线。', 'join-duplicate-vertex')
+  }
+  if (pointIds.length < 3) {
+    return joinFailure(
+      `连接结果只有 ${pointIds.length} 个不重合的点；多段线至少需要 3 个点` +
+        '（两条线首尾同时重合只是重复线段）。',
+      'join-too-short',
+    )
+  }
+  return {
+    ok: true,
+    pointIds,
+    points: chain.map((entry) => entry.point),
+    closed,
+  }
+}
+
+/**
+ * 连接 → `POST /api/geo/script` 的原子动作：**先 create 新 polyline，再 delete
+ * 原线/折线**（同一事务 = 一条 undo）。
+ *
+ * 先建后删的顺序让失败时（例如源线仍被别的对象引用 → 409 `geo-in-use`）整段
+ * 回滚，不会出现“线删了、折线没建”的半成品；点对象不在删除列表里，因此保留。
+ */
+export function buildJoinScriptActions(joined, sourceIds) {
+  if (!isPlainObject(joined) || joined.ok !== true) {
+    return { ok: false, message: '连接结果无效；未写入文档。' }
+  }
+  if (!Array.isArray(joined.pointIds) || joined.pointIds.length < 3) {
+    return { ok: false, message: '连接结果至少需要 3 个点；未写入文档。' }
+  }
+  const pointIds = []
+  for (const pointId of joined.pointIds) {
+    if (typeof pointId !== 'string' || pointId === '') {
+      return { ok: false, message: '连接结果里的点引用不合法；未写入文档。' }
+    }
+    pointIds.push(pointId)
+  }
+  if (new Set(pointIds).size !== pointIds.length) {
+    return { ok: false, message: '连接结果里的点引用重复；未写入文档。' }
+  }
+  if (!Array.isArray(sourceIds) || sourceIds.length < 2) {
+    return { ok: false, message: '连接至少需要 2 条源对象；未写入文档。' }
+  }
+  const ids = []
+  for (const id of sourceIds) {
+    if (typeof id !== 'string' || id === '') {
+      return { ok: false, message: '连接源对象 id 不合法；未写入文档。' }
+    }
+    if (!ids.includes(id)) ids.push(id)
+  }
+  if (ids.length < 2) {
+    return { ok: false, message: '连接至少需要 2 条不同的源对象；未写入文档。' }
+  }
+  return {
+    ok: true,
+    actions: [
+      {
+        op: 'create',
+        objects: [{ kind: 'polyline', points: pointIds, closed: joined.closed === true }],
+      },
+      { op: 'delete', ids },
+    ],
+  }
+}
+
+/**
+ * 连接命令为什么不可用；可用时返回 null。
+ *
+ * 只允许 line/polyline：生成物是一条折线，圆/弧/椭圆/样条不能折线化后再声称
+ * “连接”（内核也没有精确 join），因此选中它们时明确报原因而不是静默转换。
+ */
+export function joinUnavailableReason(state) {
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (ids.length === 0) return '先选中至少 2 条直线/多段线。'
+  if (ids.length < 2) {
+    return `连接至少需要 2 条直线/多段线（当前选中 ${ids.length} 个对象）。`
+  }
+  if (objects.length !== ids.length) return '选中的对象已不存在，请重新选择。'
+  for (const object of objects) {
+    if (object.kind !== 'line' && object.kind !== 'polyline') {
+      const label = GEO_KIND_LABELS[object.kind] ?? object.kind
+      if (GEO_CURVE_KINDS.includes(object.kind)) {
+        return (
+          `选中的 ${object.id} 是${label}：连接只支持直线/多段线，` +
+          '圆/弧/椭圆/样条没有端点链（内核无精确 join）。'
+        )
+      }
+      return `选中的 ${object.id} 是${label}，不是直线/多段线；连接只支持直线/多段线。`
+    }
+    if (!isEditableObject(state, object)) {
+      return `选中的 ${object.id} 在锁定图层上，不能连接。`
+    }
+  }
+  return null
+}
+
 /**
  * 构造几何命令表（建模页「几何」组）。
  *
@@ -827,6 +1352,8 @@ export function buildIntersectionPointPayloads(intersections) {
  *   startArc: () => object,
  *   startEllipse: () => object,
  *   startSpline: () => object,
+ *   join: () => Promise<object>,
+ *   projectToCurve: () => Promise<object>,
  *   movePoint: () => Promise<object>,
  *   deleteSelected: () => Promise<object>,
  *   undo: () => Promise<object>,
@@ -972,6 +1499,24 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
         extraEnabled: (state) => curveEditUnavailableReason(state, 2, 'intersect') === null,
         extraReason: (state) => curveEditUnavailableReason(state, 2, 'intersect') ?? '',
         hint: '选中 2 条曲线，用内核精确求交；交点批量创建为点对象（一条撤销）',
+      },
+    ),
+    // M2b 收尾（P190）：连接与点到曲线投影。两者都是“选中即执行”，不弹参数框。
+    command('cad3d.geo.join', '连接', 75, 'join', () => actions.join(), {
+      extraEnabled: (state) => joinUnavailableReason(state) === null,
+      extraReason: (state) => joinUnavailableReason(state) ?? '',
+      hint: '选中 ≥2 条直线/多段线，按端点（≤1e-6 m）连成一条多段线；一条撤销',
+    }),
+    command(
+      'cad3d.geo.project-to-curve',
+      '投影到曲线…',
+      76,
+      'curve-project',
+      () => actions.projectToCurve(),
+      {
+        extraEnabled: (state) => projectToCurveUnavailableReason(state) === null,
+        extraReason: (state) => projectToCurveUnavailableReason(state) ?? '',
+        hint: '选中 1 个点 + 1 条圆/弧/椭圆/样条，按最近点投影并创建点（一条撤销）',
       },
     ),
     command('cad3d.geo.surface', '矩形面', 80, 'surface', () => actions.startSurface(), {
