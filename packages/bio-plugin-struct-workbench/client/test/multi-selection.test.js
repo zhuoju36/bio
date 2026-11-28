@@ -11,7 +11,6 @@ import { test } from 'node:test'
 
 import { buildModelTree, flattenModelTree, renderModelTree } from '../model-tree.js'
 import { buildProperties } from '../properties.js'
-import { buildMemberTable } from '../tables.js'
 import { vnodeText } from './dom-stub.js'
 import { sampleDocument } from './fixtures.js'
 
@@ -105,22 +104,4 @@ test('模型树：单选同样没有摘要行（选区数据仍保留）', () =>
   }
   assert.equal('summary' in buildModelTree(view), false)
   assert.doesNotMatch(vnodeText(renderModelTree(view)), /已选|共 \d+ 根构件/)
-})
-
-test('构件表：note 说明多选规模，行仍只高亮主选中', () => {
-  const table = buildMemberTable(
-    {
-      document,
-      selection: { kind: 'member', id: 3 },
-      selectionSet: { members: [1, 2, 3], nodes: [] },
-    },
-    { start: 0, end: 10 },
-  )
-  assert.match(table.note, /已选 3 根构件/)
-  // `rows` 是惰性数组，元素就是行对象（不是下标）。
-  const rows = table.rows.map((row) => row)
-  const selected = rows.filter((row) => row?.selected === true)
-  assert.equal(selected.length, 1, '只高亮主选中一行')
-  assert.equal(selected[0].kind, 'member')
-  assert.equal(selected[0].cells[0].text, '#3')
 })

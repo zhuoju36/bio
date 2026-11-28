@@ -19,7 +19,6 @@ import { buildProperties } from '../properties.js'
 import { createGroupCommands } from '../group-commands.js'
 import { createModelTreePanel, buildModelTree } from '../model-tree.js'
 import { createWorkbenchStore } from '../store.js'
-import { buildMemberTable } from '../tables.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { createTestDialogUi } from './dialog-ui-stub.js'
 import { sampleDocument } from './fixtures.js'
@@ -188,7 +187,7 @@ test('模型树：组行选中态跟着 groupFilter（按 id 重画不丢高亮�
   assert.equal(groups.items.find((item) => item.id === 51)?.selected, false)
 })
 
-test('面板：点编组行触发 store.selectGroup（选中成员 + 过滤构件表）', () => {
+test('面板：点编组行触发 store.selectGroup（选中成员 + 写入编组过滤）', () => {
   const store = createWorkbenchStore()
   store.setDocument(documentWithMembers())
   const document = createStubDocument({ clientHeight: 900 })
@@ -212,36 +211,6 @@ test('面板：点编组行触发 store.selectGroup（选中成员 + 过滤构�
   assert.deepEqual(store.state.selectionSet.members, [1, 2])
   assert.deepEqual(store.state.groupFilter, { id: 50 })
   unmount()
-})
-
-/* ────────────────────── 3. 构件表过滤 ────────────────────── */
-
-test('构件表：groupFilter 只列该组成员，并暴露过滤态给底栏', () => {
-  const table = buildMemberTable({
-    document: documentWithMembers(),
-    groupFilter: { id: 50 },
-  })
-  assert.equal(table.rowCount, 2)
-  assert.deepEqual(table.groupFilter, { id: 50 })
-  assert.equal(table.indexOfMember(1) >= 0, true)
-  assert.equal(table.indexOfMember(3), -1, '北组成员不在南组过滤里')
-  assert.deepEqual(
-    [...Array(table.rowCount).keys()].map((index) => table.rowAt(index).id),
-    [1, 2],
-  )
-})
-
-test('构件表：空编组给出可操作空态（不是"文档里没有构件"）', () => {
-  const table = buildMemberTable({
-    document: documentWithMembers(),
-    groupFilter: { id: 51 },
-  })
-  assert.equal(table.rowCount, 1)
-  const empty = buildMemberTable({
-    document: { ...documentWithMembers(), members: [] },
-    groupFilter: { id: 51 },
-  })
-  assert.match(empty.empty?.title ?? '', /没有成员/)
 })
 
 /* ────────────────────── 4. 属性面板 ────────────────────── */

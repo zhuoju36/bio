@@ -60,13 +60,11 @@ import { createGroupCommands } from './group-commands.js'
 import { createTransformCommands } from './transform-commands.js'
 import { modelTreePanel } from './model-tree.js'
 import { propertiesPanel } from './properties.js'
-import { createResultViewLink } from './result-view-link.js'
 import { resultsPanel } from './results.js'
 import { store } from './store.js'
 import {
   RESULT_TABLE_TAB,
   SHOW_TABLE_TAB_EVENT,
-  showResultComponent,
   showTablesTab,
   tablesPanel,
 } from './tables.js'
@@ -837,21 +835,6 @@ export const workbenchClient = {
     // 界面语言切换后重画面板：面板文案在渲染时读 `t()`，但没有别的触发点。
     // 平台切 tab/功能区时不会通知插件；这条订阅让模型树/属性/结果面板一起换语言。
     disposers.push(subscribeLocale(() => store.repaint()))
-
-    // 结果视图 → 结果表分量的**单向联动**（见 `result-view-link.js` 文件头）：
-    // 正式通道是窗口事件 `bio:struct-result-view`；结构插件当前还没派发它，
-    // 所以同时用功能区点击委托兜住（读 `data-command`，不按标题文字猜），
-    // 不越界改 `bio-plugin-struct`。没有功能区根节点时只保留事件通道。
-    const resultViewLink = createResultViewLink({
-      ribbonRoot: api?.shell?.ribbon?.root,
-      targetWindow: typeof window === 'undefined' ? undefined : window,
-      onChange: (component) => {
-        // 面板没挂载时返回 false：结果视图本身已经切成功了，表格只是没打开，
-        // 不弹提示（与 `struct.result.table` 命令的分工不同）。
-        showResultComponent(component)
-      },
-    })
-    disposers.push(() => resultViewLink.dispose())
 
     const resolvedSource = resolveSource(api)
     if (resolvedSource === undefined) {

@@ -25,7 +25,6 @@ import {
   isResultComponent,
   readEndForceTable,
 } from '../results-components.js'
-import { componentValueText } from '../tables.js'
 
 /** 造一张 CSR 端力表：`[{elementId, values, basis?, type?}]` → 表对象。 */
 function endForceTable(segments) {
@@ -177,18 +176,6 @@ test('位移分量：按工况给平动峰值（构件/端为 null），转角�
   const noDofs = componentExtremesReport(caseResult, new Map(), 'displacement')
   assert.deepEqual(noDofs.rows, [])
   assert.match(noDofs.problem, /自由度/)
-})
-
-test('单位换算：N → kN、N·m → kN·m、m → mm（3 位有效数字 + 残差归零）', () => {
-  assert.equal(componentValueText(90000, 'N'), '90')
-  assert.equal(componentValueText(48190, 'M_z'), '48.2')
-  assert.equal(componentValueText(-0.000075, 'displacement'), '-0.075')
-  assert.equal(componentValueText(0.0012, 'displacement'), '1.2')
-  // 2.9e-11 N 是求解残差：显示 0.000，不显示 2.9e-14 kN（阈值按 SI 判定）。
-  assert.equal(componentValueText(2.9e-11, 'N'), '0.000')
-  assert.equal(componentValueText(NaN, 'N'), 'NaN')
-  assert.equal(componentValueText(Infinity, 'N'), 'Infinity')
-  assert.equal(componentValueText(undefined, 'N'), '—')
 })
 
 test('缺数据：不给 0，返回空数组 + 明确原因（不抛）', () => {

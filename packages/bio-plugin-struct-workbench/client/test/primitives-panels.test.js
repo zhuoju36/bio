@@ -469,7 +469,7 @@ test('底栏（原语路径）：标签是 Button，点击切换 dataset.tab；�
     container,
     (element) => element.dataset?.tab !== undefined && element.tagName === 'BUTTON',
   )
-  assert.equal(tabs.length, 5, '五个标签')
+  assert.equal(tabs.length, 3, '三个标签')
   for (const tab of tabs) assert.equal(tab.tagName, 'BUTTON', '标签应是原语 Button')
   // 为兼容既有自动化/测试选择器，标签同时保留 `bio-table-tab` 类；
   // 这里按 tagName 区分原语 Button 与旧 div 标签。
@@ -497,7 +497,7 @@ test('底栏（无 api.ui）：退回旧的 div 标签（兼容旧宿主）', ()
     typeof element.className === 'string' &&
     element.className.split(/\s+/).includes('bio-table-tab'),
   )
-  assert.equal(legacyTabs.length, 5)
+  assert.equal(legacyTabs.length, 3)
   assert.equal(
     collectElements(container, (element) => element.dataset?.tab !== undefined && element.tagName === 'BUTTON')
       .length,
