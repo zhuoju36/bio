@@ -32,6 +32,8 @@ const ROW_ICONS = Object.freeze({
   arc: '◠',
   ellipse: '⬭',
   spline: '∿',
+  'trimmed-curve': '✂',
+  'offset-curve': '⇥',
   'planar-surface': '▭',
   'extrude-surface': '▥',
   'revolve-surface': '◎',
@@ -470,6 +472,17 @@ function appendProps(doc, root, summary) {
     add('拟合点', `${summary.fitPointCount ?? 0} 个`)
     add('闭合', summary.closed === true ? '是' : '否')
     add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'trimmed-curve') {
+    add('源曲线', summary.source === undefined || summary.source === '' ? '—' : summary.source)
+    add('起始参数', summary.start === undefined ? '—' : formatNumber(summary.start, 4))
+    add('结束参数', summary.end === undefined ? '—' : formatNumber(summary.end, 4))
+    // 采样近似值：精确端点/长度以内核 trimGeoCurve 的 B-Rep 结果为准。
+    add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'offset-curve') {
+    add('源曲线', summary.source === undefined || summary.source === '' ? '—' : summary.source)
+    add('偏移距离', summary.distance === undefined ? '—' : formatLength(summary.distance))
+    // 采样近似值：精确长度以内核 offsetGeoCurve 的 B-Rep 结果为准。
+    add('长度（近似）', summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'planar-surface') {
     if (Array.isArray(summary.corners)) {
       add('角点', `${summary.corners.length} 个`)
