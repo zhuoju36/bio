@@ -227,6 +227,44 @@ export interface GeoObjectUpdate {
   readonly patch: GeoObjectUpdatePatch
 }
 
+/* ─────────────────────────── 脚本事务（M8/P185） ─────────────────────────── */
+
+/**
+ * 脚本事务的一个动作。三种 op 对应脚本路由 `POST /api/geo/script` 的
+ * `actions` 数组：
+ *
+ *  - `create`：对象规格与 `createObjects` 同形（id/计数器/当前图层由 store
+ *    分配，字段白名单在 HTTP 层）；
+ *  - `update`：与 `updateObjects` 同形（同一对象出现两次仍报 invalid-patch）；
+ *  - `delete`：仅 id 列表，复用单条删除的引用保护（被删集合内部互相引用不算
+ *    “仍被引用”，否则同一事务里删点+删线永远不可能成立）。
+ *
+ * 事务是**顺序试算**的：后一个动作看见前一个动作的结果。这样脚本可以先建点、
+ * 再用这些 id 建线/面——所有动作仍只在最后一次 `#commit` 里落盘。
+ */
+export type GeoTransactionAction =
+  | { readonly op: 'create'; readonly objects: readonly GeoObjectCreateInput[] }
+  | { readonly op: 'update'; readonly patches: readonly GeoObjectUpdate[] }
+  | { readonly op: 'delete'; readonly ids: readonly GeoObjectId[] }
+
+export type GeoTransactionOp = GeoTransactionAction['op']
+
+/**
+ * 一个动作的执行结果。`ids` 是该动作实际触及的对象 id：
+ * create 是新建的 id、update 是改动的 id、delete 是真正删掉的 id。
+ * 空动作（empty array）保留一条 `{op, ids: []}`，便于调用方按入参顺序对账。
+ */
+export interface GeoTransactionActionResult {
+  readonly op: GeoTransactionOp
+  readonly ids: readonly GeoObjectId[]
+}
+
+/** 事务结果：`ids` 只汇总 create 的新建对象；`results` 与入参动作一一对应。 */
+export interface GeoTransactionResult {
+  readonly ids: readonly GeoObjectId[]
+  readonly results: readonly GeoTransactionActionResult[]
+}
+
 /**
  * 批量创建的单条输入：字段与 `POST /api/geo/objects` 的某个 spec **同形**。
  *
@@ -1203,10 +1241,18 @@ export class GeoStore {
    * `#commit` 在不可变副本上全量校验，失败不触碰 `#document` 与历史栈。
    *
    * 空数组是幂等空操作：不产生“什么都没改”的撤销条目（与 `assignLayer` 同口径）。
+   *
+   * @param options.layerId 目标图层（缺省 = 当前图层）。M8 的 AI 创建工具用它把
+   *   一组点+曲线/曲面落进指定层；整批仍只有一条 undo，不走“先建再 assignLayer”
+   *   的两条历史。
    */
-  createObjects(inputs: readonly GeoObjectCreateInput[]): GeoObjectId[] {
+  createObjects(
+    inputs: readonly GeoObjectCreateInput[],
+    options?: { readonly layerId?: GeoLayerId },
+  ): GeoObjectId[] {
     if (inputs.length === 0) return []
-    const layerId = this.#document.currentLayerId
+    if (options?.layerId !== undefined) this.#requireLayer(options.layerId)
+    const layerId = options?.layerId ?? this.#document.currentLayerId
     let counters = this.#document.counters
     const definitions: GeoObjectDef[] = []
     const ids: GeoObjectId[] = []
@@ -1953,6 +1999,151 @@ export class GeoStore {
       objects: document.objects.map((object) => replacementMap.get(object.id) ?? object),
     }))
     return ids
+  }
+
+  /**
+   * 脚本事务（M8/P185）：把 create / update / delete 串成**一次**写入。
+   *
+   * 为什么要顺序试算而不是逐动作调现有方法：现有每个公开写都会立刻 `#commit`
+   * 并压一条 undo；脚本要求“任一动作失败零写入、整次只有一条 undo”。这里先在
+   * 一份局部文档上按顺序应用动作，全部成功后才把最终文档交给唯一一次 `#commit`
+   * 做全量校验与快照。
+   *
+   * 关键语义：
+   *  - 动作按顺序看见前一个动作的结果：先建点、再用新点 id 建线；
+   *  - create 复用 `createObjects` 的 id 分配/字段组装/当前图层规则；
+   *  - update 复用 `updateObjects` 的补丁合并与重复 id 校验；
+   *  - delete 复用删除保护：引用者不在同一删除集合里就报 `geo-in-use`；
+   *  - 空 actions / 只有空动作时不写文档、不产生历史（与 `createObjects([])`
+   *    同口径）；“建了又删”会推进计数器，因此仍是一条真实撤销。
+   */
+  runTransaction(actions: readonly GeoTransactionAction[]): GeoTransactionResult {
+    if (actions.length === 0) return { ids: [], results: [] }
+
+    let document = this.#document
+    const created: GeoObjectId[] = []
+    const results: GeoTransactionActionResult[] = []
+
+    for (const action of actions) {
+      switch (action.op) {
+        case 'create': {
+          if (action.objects.length === 0) {
+            results.push({ op: 'create', ids: [] })
+            break
+          }
+          const layerId = document.currentLayerId
+          let counters = document.counters
+          const definitions: GeoObjectDef[] = []
+          const ids: GeoObjectId[] = []
+          for (const input of action.objects) {
+            const id = nextGeoObjectId(input.kind, counters)
+            definitions.push(buildCreateDefinition(input, id, layerId))
+            ids.push(id)
+            counters = withCounterBumped(counters, input.kind)
+          }
+          document = {
+            ...document,
+            objects: [...document.objects, ...definitions],
+            counters,
+          }
+          created.push(...ids)
+          results.push({ op: 'create', ids })
+          break
+        }
+        case 'update': {
+          if (action.patches.length === 0) {
+            results.push({ op: 'update', ids: [] })
+            break
+          }
+          const byId = new Map(document.objects.map((object) => [object.id, object]))
+          const seen = new Set<GeoObjectId>()
+          const replacements = new Map<GeoObjectId, GeoObjectDef>()
+          const ids: GeoObjectId[] = []
+          for (const update of action.patches) {
+            if (seen.has(update.id)) {
+              throw new GeoStoreError(
+                'geo-invalid-patch',
+                `脚本 update 里对象 ${update.id} 出现了多次；同一对象请合并成一条补丁`,
+              )
+            }
+            seen.add(update.id)
+            const target = byId.get(update.id)
+            if (target === undefined) {
+              throw new GeoStoreError('geo-not-found', `未找到几何对象 ${update.id}`)
+            }
+            if (!hasApplicableField(target.kind, update.patch)) {
+              throw new GeoStoreError(
+                'geo-invalid-patch',
+                `对象 ${update.id}（${target.kind}）的补丁没有任何可更新字段`,
+              )
+            }
+            replacements.set(update.id, updateDefOf(target, update.patch))
+            ids.push(update.id)
+          }
+          document = {
+            ...document,
+            objects: document.objects.map(
+              (object) => replacements.get(object.id) ?? object,
+            ),
+          }
+          results.push({ op: 'update', ids })
+          break
+        }
+        case 'delete': {
+          const deduped: GeoObjectId[] = []
+          const seen = new Set<GeoObjectId>()
+          for (const id of action.ids) {
+            if (seen.has(id)) continue
+            seen.add(id)
+            deduped.push(id)
+          }
+          if (deduped.length === 0) {
+            results.push({ op: 'delete', ids: [] })
+            break
+          }
+          const existing = new Set(document.objects.map((object) => object.id))
+          for (const id of deduped) {
+            if (!existing.has(id)) {
+              throw new GeoStoreError('geo-not-found', `未找到几何对象 ${id}`)
+            }
+          }
+          const removeSet = new Set(deduped)
+          for (const id of deduped) {
+            // 同一删除集合内部互相引用不算“仍被引用”：一次脚本删点+删线必须成立。
+            const referrers = referrersOf(document, id).filter(
+              (referrer) => !removeSet.has(referrer.id),
+            )
+            if (referrers.length > 0) {
+              throw new GeoStoreError(
+                'geo-in-use',
+                `几何对象 ${id} 仍被 ${referrers.length} 个对象引用，不能删除；` +
+                  '请在同一脚本里一并删除引用它的对象',
+                { referrers },
+              )
+            }
+          }
+          document = {
+            ...document,
+            objects: document.objects.filter((object) => !removeSet.has(object.id)),
+          }
+          results.push({ op: 'delete', ids: deduped })
+          break
+        }
+        default: {
+          const unknown: never = action
+          throw new GeoStoreError(
+            'geo-invalid-patch',
+            `未知的脚本动作：${JSON.stringify(unknown)}`,
+          )
+        }
+      }
+    }
+
+    // 只有全部动作都是空动作时 document 才会仍是同一对象；此时不写快照。
+    if (document === this.#document) return { ids: [], results }
+    const next = document
+    this.#commit('运行几何脚本', () => next)
+    return { ids: created, results }
   }
 
   deleteObject(id: GeoObjectId, options?: { force?: boolean }): { deleted: GeoObjectId[] } {
