@@ -228,10 +228,13 @@ test('事件：struct/document-changed 后模型树重渲染（重新读源）',
   assert.doesNotMatch(container.textContent, /B2 悬空/)
 })
 
-test('事件：struct/result-changed 后结果面板显示新数值', () => {
+test('事件：struct/result-changed 后结果面板显示选中结点的新数值', () => {
   const state = createWorkbenchStore()
   const source = createFakeSource({ document: sampleDocument(), run: sampleRun() })
   state.connect(source)
+  // P158：结果面板只显示唯一选中目标；这里选结点 1（uZ = -0.075 mm）。
+  state.select({ kind: 'node', id: 1 })
+  state.setResultCase('恒载')
   const { container } = mountPanel(createResultsPanel(state))
   assert.match(container.textContent, /0\.075 mm/)
   assert.match(container.textContent, /90 kN/)
@@ -255,6 +258,8 @@ test('事件：文档变更导致结果过期后，结果面板只显示过期�
     checkSpecs: sampleSpecs(),
   })
   state.connect(source)
+  state.select({ kind: 'node', id: 1 })
+  state.setResultCase('恒载')
   const { container } = mountPanel(createResultsPanel(state))
   assert.match(container.textContent, /0\.075 mm/)
 
@@ -264,7 +269,13 @@ test('事件：文档变更导致结果过期后，结果面板只显示过期�
   const text = container.textContent
   assert.match(text, /结果已过期/)
   assert.match(text, /模型已改，点「求解」（F5）重算/)
-  assert.equal(/\d/.test(text.replaceAll('F5', '')), false, `过期面板不能出现任何数字：${text}`)
+  // "#1" 是目标编号，不是结果；除此之外不许出现任何结果数字。
+  assert.equal(
+    /\d/.test(text.replaceAll('F5', '').replace(/#\d+/g, '')),
+    false,
+    `过期面板不能出现任何结果数字：${text}`,
+  )
+  assert.doesNotMatch(text, /mm|kN|rad|规范验算/)
 })
 
 test('事件：store.connect 同时订阅三条事件，卸载后解除订阅', () => {
@@ -286,12 +297,17 @@ test('事件：没有事件桥时宿主可直接 applyEvent（同一套处理）
   const state = createWorkbenchStore()
   state.setDocument(sampleDocument())
   state.setResult(sampleRun(), { stale: false })
+  state.select({ kind: 'node', id: 1 })
+  state.setResultCase('恒载')
   const { container } = mountPanel(createResultsPanel(state))
   assert.match(container.textContent, /0\.075 mm/)
 
   state.applyEvent(STRUCT_EVENTS.documentChanged, { invalidated: ['result'] })
   assert.match(container.textContent, /结果已过期/)
-  assert.equal(/\d/.test(container.textContent.replaceAll('F5', '')), false)
+  assert.equal(
+    /\d/.test(container.textContent.replaceAll('F5', '').replace(/#\d+/g, '')),
+    false,
+  )
 })
 
 test('面板：卸载后事件不再触发重渲染（不会操作已移除的 DOM）', () => {
