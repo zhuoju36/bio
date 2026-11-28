@@ -1,5 +1,5 @@
 /**
- * P144 真机验收：**建筑方案 profile（arch-scheme）只装三维 CAD**。
+ * P144/P167 真机验收：**建筑方案 profile（arch-scheme）= 三维 CAD + AI 助手**。
  *
  * 用法（仓库根目录；先 `pnpm run build`）：
  *
@@ -7,10 +7,13 @@
  *
  * 自起演示服务（独立端口 5204 + 隔离 /tmp 数据/工作区），真实 HTTP + Playwright：
  *
- *  ① `/api/profile` 列出 arch-scheme；切过去后装配报告只有 `bio-plugin-cad3d`
- *     （无 struct / CAD2D / AI 插件），能力表只有 `cad3d:true`；
- *  ② 页面只有三维 CAD 面板（无结构树 / 结果 / 2D 图纸视口），主屏有 canvas；
+ *  ① `/api/profile` 列出 arch-scheme；切过去后装配报告恰为
+ *     `['bio-plugin-ai','bio-plugin-cad3d']`，能力表 `ai:true` 且只有 `cad3d`；
+ *     `GET /api/ai/status` = 200 且**没有 reason**（证明走「已装配 AI」分支）；
  *     旧 `/api/struct/*`、`/api/draft` 在 arch-scheme 下明确 503；
+ *  ② 页面有 AI 助手面板、AI 常驻条可见（不再隐藏），三维 CAD 面板与 canvas
+ *     挂载；无结构树 / 结果 / 2D 图纸视口。AI 尚未接入建筑/三维工具，必须
+ *     **如实显示「没有可调用的工具」**（诚实空态，不给假按钮）；
  *  ③ 内核可用（P8.0 已合并）时：UI 创建立方体 → 网格/画布像素变化、体积≈1；
  *     创建圆柱、布尔差（如实现）体积减小；导出 STEP 可下载；状态栏显示体数；
  *  ④ 内核未就绪（503 / `/api/solid/*` 尚未合并即 404）时：**明确 SKIP 内核
@@ -18,8 +21,8 @@
  *     视口仍是空网格（不把"未就绪"当通过）；
  *  ⑤ 删除全部 → 画布回到空网格；非法 STEP 的错误在界面上显示服务端原文。
  *
- * 截图 p144-01…04。内核由 P8.0 分支提供；本分支允许 SKIP ③⑤ 中依赖内核的
- * 断言，但 ①② 的装配/UI 必须真机通过。
+ * 截图 p144-01…05（05 = 建筑方案整页，含 AI 条）。本机内核可用，期望
+ * 0 FAIL、0 SKIP；若内核偶发未就绪导致 SKIP，日志里如实记录，不能当通过。
  */
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -340,45 +343,77 @@ try {
   expect(after.json?.profile?.id === 'arch-scheme', '切换后 profile = arch-scheme', String(after.json?.profile?.id))
   expect(after.json?.profile?.name === '建筑方案', 'profile 名称 = 建筑方案', String(after.json?.profile?.name))
   expect(
-    JSON.stringify(after.json?.plugins ?? []) === JSON.stringify(['bio-plugin-cad3d']),
-    '装配报告只有 bio-plugin-cad3d（无 struct / CAD / AI）',
+    JSON.stringify(after.json?.plugins ?? []) ===
+      JSON.stringify(['bio-plugin-ai', 'bio-plugin-cad3d']),
+    '装配报告恰为 bio-plugin-ai + bio-plugin-cad3d（顺序以服务端为准）',
     JSON.stringify(after.json?.plugins),
   )
   expect(
     JSON.stringify((after.json?.clientModules ?? []).map((item) => item.id)) ===
-      JSON.stringify(['bio-plugin-cad3d']),
-    '客户端模块只有三维 CAD',
+      JSON.stringify(['bio-plugin-ai', 'bio-plugin-cad3d']),
+    '客户端模块恰为 AI + 三维 CAD',
     JSON.stringify((after.json?.clientModules ?? []).map((item) => item.id)),
   )
   expect(
     JSON.stringify(after.json?.capabilities) ===
-      JSON.stringify({ cad: false, cad3d: true, struct: false, structAnalysis: false, ai: false }),
-    '能力表只有 cad3d',
+      JSON.stringify({ cad: false, cad3d: true, struct: false, structAnalysis: false, ai: true }),
+    '能力表为 cad3d + ai（无 cad / struct）',
     JSON.stringify(after.json?.capabilities),
   )
+
+  // AI 路由：走的是「已装配 AI」分支。没有 Key 时 configured=false 是预期，
+  // 但**不能**出现 reason（那是「没装配 AI 插件」分支的字段）。
+  const aiStatus = await getJson('/api/ai/status')
+  const aiStatusBody =
+    aiStatus.json !== null && typeof aiStatus.json === 'object' ? aiStatus.json : {}
+  expect(aiStatus.status === 200, 'arch-scheme 下 GET /api/ai/status = 200', String(aiStatus.status))
+  expect(
+    !Object.prototype.hasOwnProperty.call(aiStatusBody, 'reason'),
+    'AI status 不含 reason（已装配 AI 分支，而不是没有装配 AI 插件）',
+    JSON.stringify(aiStatusBody),
+  )
+  expect(
+    aiStatusBody.provider !== null && aiStatusBody.provider !== undefined,
+    'AI status provider 非 null',
+    String(aiStatusBody.provider),
+  )
+  expect(typeof aiStatusBody.configured === 'boolean', 'AI status configured 为布尔', String(aiStatusBody.configured))
 
   const oldStructState = await getJson('/api/struct/state')
   expect(oldStructState.status === 503, 'arch-scheme 下 /api/struct/state = 503', String(oldStructState.status))
   const oldDraft = await getJson('/api/draft')
   expect(oldDraft.status === 503, 'arch-scheme 下 /api/draft = 503（无 CAD2D）', String(oldDraft.status))
   const tools = await getJson('/api/tools')
-  const structTools = (Array.isArray(tools.json?.tools) ? tools.json.tools : []).filter(
+  const toolList = Array.isArray(tools.json?.tools) ? tools.json.tools : []
+  const structTools = toolList.filter(
     (tool) => typeof tool?.name === 'string' && tool.name.startsWith('struct.'),
   )
+  expect(toolList.length === 0, 'arch-scheme 下 /api/tools 总数为 0（没有任何工具）', String(toolList.length))
   expect(structTools.length === 0, 'arch-scheme 下 /api/tools 不含 struct 工具', String(structTools.length))
 
-  /* ───────── ② 页面只有三维 CAD 面板 ───────── */
+  /* ───────── ② 页面：三维 CAD 面板 + AI 助手（诚实空态） ───────── */
   expect((await page.title()).includes('建筑方案'), '页面标题含「建筑方案」', await page.title())
+  await page.waitForSelector('.bio-ai-assistant', { timeout: 180_000 })
   expect((await page.locator('.bio-cad3d-viewport').count()) === 1, '三维 CAD 视口面板恰好一个')
   expect((await page.locator('canvas.bio-cad3d-canvas').count()) === 1, '主屏有三维 canvas')
   expect((await page.locator('.bio-viewport').count()) === 0, '没有结构工作台视口面板')
-  expect((await page.locator('.bio-ai-assistant').count()) === 0, '没有 AI 助手面板')
-  expect((await page.locator('.bio-slot-ai.is-hidden').count()) === 1, '没有 AI 能力时 AI 常驻条隐藏')
+  expect((await page.locator('.bio-ai-assistant').count()) === 1, 'AI 助手面板恰好一个')
+  expect(
+    (await page.locator('.bio-slot-ai.is-hidden').count()) === 0,
+    'AI 常驻条可见（能力 ai:true 后不再隐藏）',
+  )
+  const aiBarText = ((await page.locator('.bio-ai-assistant').innerText()) ?? '').trim()
+  expect(
+    aiBarText.includes('没有可调用的工具'),
+    'AI 条如实显示「没有可调用的工具」（建筑/三维工具尚未接入）',
+    aiBarText.replace(/\n/g, ' | ').slice(0, 160),
+  )
 
   expect((await page.locator('[data-command^="struct."]').count()) === 0, '功能区没有 struct.* 命令')
   expect((await page.locator('[data-command^="cad."]').count()) === 0, '功能区没有 CAD2D 命令')
   expect((await page.locator('.bio-draft').count()) === 0, '没有 2D 图纸面板')
   await shot(page, 'p144-02-arch-viewport.png')
+  await shot(page, 'p144-05-ai-bar.png')
 
   /* ───────── ③/④ 内核状态：可用则做真断言，否则明确 SKIP ───────── */
   const kernel = await getJson('/api/solid/status')

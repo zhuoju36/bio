@@ -52,7 +52,7 @@ function tempModule(t: { after: (fn: () => void) => void }): {
 
 test('profileNeedsCad：struct / arch-scheme 不需要 CAD，cad-only 需要', () => {
   assert.equal(profileNeedsCad(STRUCT_PROFILE), false)
-  // arch-scheme 只装三维 CAD：不要求 draft-io，也不受 DRAFT_MODULE 预检影响。
+  // arch-scheme 装 AI + 三维 CAD、不装 CAD2D：不要求 draft-io，也不受 DRAFT_MODULE 预检影响。
   assert.equal(profileNeedsCad(ARCH_SCHEME_PROFILE), false)
   assert.equal(profileNeedsCad(CAD_ONLY_PROFILE), true)
 })

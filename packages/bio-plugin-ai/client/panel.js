@@ -14,7 +14,7 @@
  * 没有遮罩、不抢焦点的焦点陷阱，用户仍然可以点画布。
  *
  * 决策逻辑全在 `agent.js`——这里不判断"该调哪个工具"，也不编造结果。
- * 没有工具时（CAD 未装配 / struct 工具未接入）如实说"没有可调用的工具"，
+ * 没有工具时（例如工具插件未装配）如实说"没有可调用的工具"，
  * 不给假按钮、不假装能算。
  */
 
@@ -842,7 +842,7 @@ export function createAssistantPanel(options = {}) {
         }
         if (catalog.length === 0) {
           contextPane.append(
-            el('p', 'bio-ai-ctx-warn', '当前 profile 没有可调用的工具：CAD 未装配 / struct 工具尚未接入。AI 不会假装能算。'),
+            el('p', 'bio-ai-ctx-warn', '当前 profile 还没有可调用的工具。AI 只能对话，不会假装能建模或计算。'),
           )
         } else {
           const list = el('div', 'bio-ai-tools')

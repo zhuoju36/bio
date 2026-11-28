@@ -63,7 +63,7 @@ AI在BiO架构设计中是一等公民，作为常驻的入口，并定义工具
 | 荷载 | 样式 → 工况 → 组合三层（与 SAP2000 同构）；面荷载、温度、预应力、支座沉降 |
 | 结果 | 位移、反力、端力（六分量，含局部轴口径说明）、内力图（跨间线荷载按解析分布）、变形、施工阶段累计/增量 |
 | 界面 | 三栏 + 底栏表格 + AI 条；默认**点线**显示（构件 1 个 draw call、结点 1 个）；工作平面（CPlane）与楼层锁定 |
-| 三维 CAD | OCCT wasm 实体内核（拉伸 / 布尔 / 网格 / STEP 导入导出）+ three.js 视口；`arch-scheme` 建筑方案 profile 只装三维 CAD |
+| 三维 CAD | OCCT wasm 实体内核（拉伸 / 布尔 / 网格 / STEP 导入导出）+ three.js 视口；`arch-scheme` 建筑方案 profile 装三维 CAD + AI 助手 |
 | 数值纪律 | 每个特性都有解析解/基准/独立路径对拍；缺数据显式报错，不静默零 |
 
 > 路线图详见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §8。
