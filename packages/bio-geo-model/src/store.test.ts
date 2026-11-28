@@ -211,6 +211,46 @@ test('load 校验、替换与清空历史', () => {
   assert.equal(store.document.objects.length, 1)
 })
 
+test('replaceDocument：导入结果整体替换、清历史；非法文档零写入', () => {
+  const store = new GeoStore()
+  store.createPoint([0, 0, 0])
+  assert.equal(store.history.depth, 1)
+
+  // 一份“导入结果”：两层父子关系 + 一个对象，计数器与内容一致。
+  const imported: ArchDocument = {
+    format: 'bio-arch',
+    version: 2,
+    units: 'm',
+    tolerance: 1e-6,
+    layers: [
+      { id: 'ly-1', name: '结构', color: '#FF8000', visible: true, locked: false, order: 0 },
+      { id: 'ly-2', name: '梁', visible: true, locked: false, order: 1, parentId: 'ly-1' },
+    ],
+    currentLayerId: 'ly-1',
+    counters: { point: 1, curve: 0, surface: 0, mesh: 0, layer: 2 },
+    objects: [{ kind: 'point', id: 'pt-1', layerId: 'ly-2', point: [1, 2, 3] }],
+  }
+  store.replaceDocument(imported)
+  assert.equal(store.document.layers.length, 2)
+  assert.equal(store.document.layers[1]?.parentId, 'ly-1')
+  assert.equal(store.document.objects.length, 1)
+  assert.equal(store.document.counters.layer, 2)
+  assert.equal(store.history.depth, 0)
+  assert.equal(store.history.canUndo, false)
+  assert.equal(store.history.canRedo, false)
+
+  // 替换不是一条可撤销的编辑：undo 不能把替换前的旧文档找回来。
+  store.undo()
+  assert.equal(store.document.objects.length, 1)
+  assert.equal(store.document.layers.length, 2)
+
+  const before = serializeArchDocument(store.document)
+  const bad = { ...imported, layers: [] } as unknown as ArchDocument
+  expectStoreError(() => store.replaceDocument(bad), 'geo-invalid-document')
+  assert.equal(serializeArchDocument(store.document), before)
+  assert.equal(store.history.depth, 0)
+})
+
 test('序列化 → parse → 新 store：id/计数器/引用稳定', () => {
   const store = new GeoStore()
   const p1 = store.createPoint([0, 0, 0], { name: 'A', color: '#ff8800' })
