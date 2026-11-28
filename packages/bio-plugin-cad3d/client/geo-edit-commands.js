@@ -1,5 +1,5 @@
 /**
- * 编辑命令表（M7）：选择集合 + 批量变换。
+ * 编辑命令表（M7）：选择集合 + 批量变换 + 捕捉开关 + 视图。
  *
  * 与 `geo-commands.js`（建模/创建）、`geo-layer-commands`（图层）分开：
  * 这一组只关心“选什么、怎么变换、怎么取景”，不创建对象、不改图层归属。
@@ -15,6 +15,10 @@
  * | `cad3d.edit.rotate` | 旋转…（绕 Z/选中中心） | 同上 |
  * | `cad3d.edit.scale` | 缩放…（选中中心） | 同上 |
  * | `cad3d.edit.copy` | 复制…（偏移 dx/dy/dz） | 同上 |
+ * | `cad3d.snap.toggle` | 捕捉开关 | 几何文档已加载（没有对象就没有几何候选） |
+ * | `cad3d.snap.grid` | 切换网格间距 1 m ↔ 0.1 m | 同上 |
+ * | `cad3d.view.zoom-extents` | 缩放全图 | 视口已挂载 |
+ * | `cad3d.view.top/front/right` | 顶/前/右标准视图 | 视口已挂载 |
  *
  * “变换后选择规则”：move/rotate/scale 保留选择（对象 id 不变，可以连续操作），
  * copy 选中副本（与原对象区分开）；两边都在成功提示里说明。
@@ -45,6 +49,11 @@ const ICONS = {
     svg('<path d="M4 20L20 4"/><path d="M4 14v6h6"/><path d="M20 10V4h-6"/>'),
   copy:
     svg('<rect x="4" y="4" width="11" height="11"/><path d="M9 20h11V9"/><path d="M13 15h4M15 13v4"/>'),
+  snapshot:
+    svg('<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><circle cx="12" cy="12" r="4"/>'),
+  'view-top': svg('<path d="M4 8l8-4 8 4-8 4-8-4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M12 12v8"/>'),
+  'view-front': svg('<path d="M4 6h16v12H4z"/><path d="M4 6l4-2h12l-4 2M20 6v12l-4 2M4 18l4 2"/>'),
+  'view-right': svg('<path d="M8 5l8-2 4 3-8 2-4-3z"/><path d="M8 5v14l8 2V7M20 6v14l-8 2"/>'),
 }
 
 /** 编辑命令的统一状态门槛：忙/未加载。 */
@@ -97,6 +106,8 @@ export function clearSelectionReason(state) {
  *
  * @param {object} options
  * @param {() => object} options.getState 几何会话快照
+ * @param {() => object|null} [options.getView] 当前视口（`fit`/`setView`）
+ * @param {() => object} [options.getSnap] 捕捉状态（`get`/`toggle`/`cycleGridSize`）
  * @param {(message:string, kind?:string)=>void} options.notify
  * @param {() => void} [options.refreshRibbon]
  * @param {{
@@ -107,16 +118,26 @@ export function clearSelectionReason(state) {
  *   rotate: () => Promise<object>|object,
  *   scale: () => Promise<object>|object,
  *   copy: () => Promise<object>|object,
+ *   toggleSnap: () => object,
+ *   cycleGridSize: () => object,
+ *   zoomExtents: () => object,
+ *   viewTop: () => object,
+ *   viewFront: () => object,
+ *   viewRight: () => object,
  * }} options.actions
  */
 export function createGeoEditCommands({
   getState,
+  getView,
+  getSnap,
   notify,
   refreshRibbon,
   actions,
 }) {
   const report = typeof notify === 'function' ? notify : () => {}
   const refresh = typeof refreshRibbon === 'function' ? refreshRibbon : () => {}
+  const view = typeof getView === 'function' ? getView : () => null
+  const snap = typeof getSnap === 'function' ? getSnap : () => null
 
   async function run(action) {
     try {
@@ -162,6 +183,27 @@ export function createGeoEditCommands({
       },
       run: () => run(action),
       ...(options.hint === undefined ? {} : { hint: options.hint }),
+    }
+  }
+
+  /** 视图命令：门槛是“视口已挂载”，与几何文档是否加载无关（空文档也能取景）。 */
+  function viewCommand(id, title, order, icon, action, hint) {
+    return {
+      id,
+      title,
+      tab: 'model',
+      group: 'cad3d-view',
+      groupLabel: '视图',
+      order,
+      size: 'small',
+      icon: ICONS[icon],
+      enabled: () => {
+        const current = view()
+        return current !== null && typeof current?.fit === 'function'
+      },
+      disabledReason: () => (view() === null ? '三维视口尚未就绪。' : ''),
+      run: () => run(action),
+      ...(hint === undefined ? {} : { hint }),
     }
   }
 
@@ -223,5 +265,37 @@ export function createGeoEditCommands({
       extraReason: (state) => transformSelectionReason(state) ?? '',
       hint: '复制选中对象并偏移 dx/dy/dz（m），一次批量创建 = 一条 undo；副本被选中',
     }),
+    // 捕捉：状态唯一事实来源在 `geo-snap.js` 的 createSnapSettings；命令只切换。
+    command('cad3d.snap.toggle', '捕捉开关', 570, 'snapshot', () => actions.toggleSnap(), {
+      hint: '端点/中点/中心捕捉 + 网格吸附；状态栏显示「捕捉：开/关」',
+    }),
+    command('cad3d.snap.grid', '网格间距', 575, 'snapshot', () => actions.cycleGridSize(), {
+      hint: '网格捕捉间距在 1 m 与 0.1 m 之间切换（状态栏提示当前值）',
+    }),
+    viewCommand(
+      'cad3d.view.zoom-extents',
+      '缩放全图',
+      600,
+      'snapshot',
+      () => actions.zoomExtents(),
+      '按可见对象包围盒取景（等价于视口的“适应窗口”）',
+    ),
+    viewCommand('cad3d.view.top', '顶视图', 610, 'view-top', () => actions.viewTop(), '从 +Z 俯视'),
+    viewCommand(
+      'cad3d.view.front',
+      '前视图',
+      620,
+      'view-front',
+      () => actions.viewFront(),
+      '从 −Y 看 XZ 平面',
+    ),
+    viewCommand(
+      'cad3d.view.right',
+      '右视图',
+      630,
+      'view-right',
+      () => actions.viewRight(),
+      '从 +X 看 YZ 平面',
+    ),
   ]
 }

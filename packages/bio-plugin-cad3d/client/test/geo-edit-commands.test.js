@@ -52,6 +52,9 @@ function makeCommands(state, overrides = {}) {
   const notices = []
   const commands = createGeoEditCommands({
     getState: () => state,
+    // 视口/捕捉用最薄的桩：命令表只判断 `fit` 是否存在、状态由动作返回。
+    getView: () => (overrides.view === undefined ? { fit() {} } : overrides.view),
+    getSnap: () => overrides.snap ?? { get: () => ({ enabled: true, gridSize: 1 }) },
     notify: (message, kind) => notices.push({ message, kind }),
     refreshRibbon: () => calls.push('refresh'),
     actions: {
@@ -74,6 +77,24 @@ function makeCommands(state, overrides = {}) {
       rotate: () => ({ ok: true }),
       scale: () => ({ ok: true }),
       copy: () => ({ ok: true }),
+      toggleSnap: () => {
+        calls.push('toggleSnap')
+        return { ok: true, enabled: false }
+      },
+      cycleGridSize: () => {
+        calls.push('cycleGridSize')
+        return { ok: true, gridSize: 0.1 }
+      },
+      zoomExtents: () => {
+        calls.push('zoomExtents')
+        return { ok: true }
+      },
+      viewTop: () => {
+        calls.push('viewTop')
+        return { ok: true }
+      },
+      viewFront: () => ({ ok: true }),
+      viewRight: () => ({ ok: true }),
     },
   })
   return { commands, calls, notices }
@@ -85,7 +106,7 @@ function commandOf(commands, id) {
   return command
 }
 
-test('命令清单：7 条编辑命令、同组、顺序稳定', () => {
+test('命令清单：编辑 7 条 + 捕捉 2 条 + 视图 4 条，分组与顺序稳定', () => {
   const { commands } = makeCommands(makeState())
   assert.deepEqual(
     commands.map((command) => command.id),
@@ -97,20 +118,55 @@ test('命令清单：7 条编辑命令、同组、顺序稳定', () => {
       'cad3d.edit.rotate',
       'cad3d.edit.scale',
       'cad3d.edit.copy',
+      'cad3d.snap.toggle',
+      'cad3d.snap.grid',
+      'cad3d.view.zoom-extents',
+      'cad3d.view.top',
+      'cad3d.view.front',
+      'cad3d.view.right',
     ],
   )
   for (const command of commands) {
     assert.equal(command.tab, 'model')
-    assert.equal(command.group, 'cad3d-edit')
-    assert.equal(command.groupLabel, '编辑')
     assert.equal(typeof command.icon, 'string')
     assert.ok(command.icon.includes('<svg'))
     assert.equal(typeof command.run, 'function')
   }
   assert.deepEqual(
     commands.map((command) => command.order),
-    [500, 510, 520, 530, 540, 550, 560],
+    [500, 510, 520, 530, 540, 550, 560, 570, 575, 600, 610, 620, 630],
   )
+  assert.deepEqual(
+    commands.filter((command) => command.group === 'cad3d-view').map((command) => command.id),
+    ['cad3d.view.zoom-extents', 'cad3d.view.top', 'cad3d.view.front', 'cad3d.view.right'],
+  )
+  for (const command of commands) {
+    assert.equal(command.groupLabel, command.group === 'cad3d-view' ? '视图' : '编辑')
+  }
+})
+
+test('捕捉/视图命令：开关动作被调用、视口未挂载时视图命令禁用', async () => {
+  const state = makeState()
+  const { commands, calls } = makeCommands(state)
+  const toggle = commandOf(commands, 'cad3d.snap.toggle')
+  const grid = commandOf(commands, 'cad3d.snap.grid')
+  assert.equal(toggle.enabled(), true)
+  await toggle.run()
+  await grid.run()
+  assert.ok(calls.includes('toggleSnap') && calls.includes('cycleGridSize'))
+
+  // 视口未挂载：四条视图命令都禁用，并说明原因。
+  const noView = makeCommands(state, { view: null })
+  for (const id of ['cad3d.view.zoom-extents', 'cad3d.view.top', 'cad3d.view.front', 'cad3d.view.right']) {
+    const command = commandOf(noView.commands, id)
+    assert.equal(command.enabled(), false)
+    assert.equal(command.disabledReason(), '三维视口尚未就绪。')
+  }
+  // 视口挂载后可用；点击会调对应的视图动作。
+  const zoom = commandOf(commands, 'cad3d.view.zoom-extents')
+  assert.equal(zoom.enabled(), true)
+  await commandOf(commands, 'cad3d.view.top').run()
+  assert.ok(calls.includes('viewTop'))
 })
 
 test('启用规则：空文档/未加载/忙/无选择各给可操作原因', () => {
@@ -173,12 +229,14 @@ test('命令 enabled/disabledReason 与纯函数一致，并能在运行时切�
   assert.equal(move.enabled(), true)
   assert.equal(move.disabledReason(), '')
 
-  // 忙：全部禁用并显示忙原因。
+  // 忙：编辑/捕捉命令全部禁用并显示忙原因；视图命令只受“视口是否挂载”影响
+  // （取景不动文档，忙时也应该能缩放看结果）。
   state.busy = true
-  for (const command of commands) {
+  for (const command of commands.filter((item) => item.group !== 'cad3d-view')) {
     assert.equal(command.enabled(), false)
     assert.equal(command.disabledReason(), '正在执行几何操作，请稍候。')
   }
+  assert.equal(commandOf(commands, 'cad3d.view.zoom-extents').enabled(), true)
   state.busy = false
 
   // 全选动作真的被调用，且成功后刷新功能区。
