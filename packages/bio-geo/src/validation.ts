@@ -5,6 +5,7 @@
  */
 
 import type { GeoLayerId, GeoObjectId, GeoObjectKind, Vec3 } from './types.ts'
+import { isKernelCurveKind, KERNEL_CURVE_KINDS } from './types.ts'
 
 /**
  * 错误码词表。前四个 `geo-layer-last/current/in-use/not-found` 只由存储层的写闸门
@@ -42,6 +43,8 @@ export const GEO_ISSUE_CODES = [
   'geo-arc-invalid',
   'geo-ellipse-invalid',
   'geo-spline-invalid',
+  'geo-trimmed-curve-invalid',
+  'geo-offset-curve-invalid',
   'geo-extrude-surface-invalid',
   'geo-revolve-surface-invalid',
   'geo-loft-surface-invalid',
@@ -76,6 +79,8 @@ const KIND_PREFIX: Record<GeoObjectKind, 'pt' | 'cv' | 'sf'> = {
   arc: 'cv',
   ellipse: 'cv',
   spline: 'cv',
+  'trimmed-curve': 'cv',
+  'offset-curve': 'cv',
   'planar-surface': 'sf',
   'extrude-surface': 'sf',
   'revolve-surface': 'sf',
@@ -93,6 +98,8 @@ const GEO_OBJECT_KINDS = [
   'arc',
   'ellipse',
   'spline',
+  'trimmed-curve',
+  'offset-curve',
   'extrude-surface',
   'revolve-surface',
   'loft-surface',
@@ -197,6 +204,27 @@ interface SurfaceCheck {
   objectId: GeoObjectId | undefined
 }
 
+/**
+ * trimmed/offset 的 source 引用。
+ *
+ * 与 {@link RefCheck} 分开：点引用只接受 `point`，而 source 接受一组 curve kind；
+ * 错误码也属于具体曲线类型（`geo-trimmed-curve-invalid` / `geo-offset-curve-invalid`），
+ * 不能借用点的 `geo-ref-kind-invalid`。
+ */
+interface CurveSourceCheck {
+  source: GeoObjectId
+  path: string
+  objectId: GeoObjectId | undefined
+  code: 'geo-trimmed-curve-invalid' | 'geo-offset-curve-invalid'
+}
+
+/** source 链上的一条边（id → source）；成环检测只需要这一个映射。 */
+interface CurveSourceLink {
+  source: GeoObjectId
+  path: string
+  code: 'geo-trimmed-curve-invalid' | 'geo-offset-curve-invalid'
+}
+
 interface ObjectCollection {
   /** 第一次出现的 id → kind；重复 id 保留首个定义，避免引用解析结果随输入顺序漂移。 */
   kinds: Map<GeoObjectId, GeoObjectKind>
@@ -205,6 +233,9 @@ interface ObjectCollection {
   lineChecks: LineCheck[]
   arcChecks: ArcCheck[]
   surfaceChecks: SurfaceCheck[]
+  curveSourceChecks: CurveSourceCheck[]
+  /** trimmed/offset 的 id → source；按第一次出现的定义登记，供环检测向上走。 */
+  curveSourceLinks: Map<GeoObjectId, CurveSourceLink>
 }
 
 function emptyCollection(): ObjectCollection {
@@ -215,6 +246,8 @@ function emptyCollection(): ObjectCollection {
     lineChecks: [],
     arcChecks: [],
     surfaceChecks: [],
+    curveSourceChecks: [],
+    curveSourceLinks: new Map(),
   }
 }
 
@@ -349,6 +382,90 @@ function readAngle(
     return undefined
   }
   return value
+}
+
+/**
+ * 归一化参数（修剪区间端点）：有限数且落在闭区间 `[0,1]`。
+ *
+ * 端点只能落在 `[0,1]`：内核 `parseGeoCurveTrimRange` 同样是硬约束，文档层放进去
+ * 只会在调内核时变成一次 400，不如在写闸门就问清楚。
+ */
+function readUnitParameter(
+  value: unknown,
+  path: string,
+  code: GeoIssueCode,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+  label: string,
+): number | undefined {
+  if (!isFiniteNumber(value)) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 必须是 [0,1] 内的有限归一化参数，实际是 ${String(value)}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (value < 0 || value > 1) {
+    pushIssue(
+      issues,
+      code,
+      `${label} 必须落在 [0,1]（归一化参数，当前 ${value}；0/1 是曲线两端）`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** 偏移距离：有限且非零（0 就是源曲线，静默接受会让调用方以为偏移生效）。 */
+function readOffsetDistance(
+  value: unknown,
+  path: string,
+  issues: GeoIssue[],
+  objectId: GeoObjectId | undefined,
+): number | undefined {
+  if (!isFiniteNumber(value)) {
+    pushIssue(
+      issues,
+      'geo-offset-curve-invalid',
+      `偏移距离 distance 必须是有限数字（米），实际是 ${String(value)}`,
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  if (value === 0) {
+    pushIssue(
+      issues,
+      'geo-offset-curve-invalid',
+      '偏移距离 distance 不能为 0（零偏移就是源曲线）；请给非零距离或直接引用源曲线',
+      path,
+      objectId,
+    )
+    return undefined
+  }
+  return value
+}
+
+/** source 类型不符时的可操作文案：line/polyline 要明确说“内核没有这种精确曲线”。 */
+function curveSourceKindMessage(
+  label: string,
+  source: GeoObjectId,
+  kind: GeoObjectKind,
+): string {
+  const allowed = KERNEL_CURVE_KINDS.join(' / ')
+  if (kind === 'line' || kind === 'polyline') {
+    const chinese = kind === 'line' ? '直线' : '折线'
+    return (
+      `${label} 的 source ${source} 是 ${kind}：内核没有精确${chinese}曲线（M2b 不做），` +
+      `无法生成 curve spec；source 只能引用 ${allowed}，请改用圆/弧/椭圆/样条作为源`
+    )
+  }
+  return `${label} 的 source ${source} 是 ${kind}，不是可内核化的曲线；只能引用 ${allowed}`
 }
 
 /**
@@ -580,8 +697,8 @@ function collectObjects(
         issues,
         'geo-object-kind-unknown',
         `未知对象类型：${String(kindValue)}（支持 point / line / polyline / planar-surface / ` +
-          'circle / arc / ellipse / spline / extrude-surface / revolve-surface / ' +
-          'loft-surface / sweep-surface / patch-surface）',
+          'circle / arc / ellipse / spline / trimmed-curve / offset-curve / ' +
+          'extrude-surface / revolve-surface / loft-surface / sweep-surface / patch-surface）',
         `${path}.kind`,
       )
     }
@@ -871,6 +988,91 @@ function collectObjects(
         }
         break
       }
+      case 'trimmed-curve': {
+        const source = readRef(raw['source'], `${path}.source`, issues, id)
+        if (source !== undefined) {
+          collection.curveSourceChecks.push({
+            source,
+            path: `${path}.source`,
+            objectId: id,
+            code: 'geo-trimmed-curve-invalid',
+          })
+        }
+        const start = readUnitParameter(
+          raw['start'],
+          `${path}.start`,
+          'geo-trimmed-curve-invalid',
+          issues,
+          id,
+          'trimmed-curve.start',
+        )
+        const end = readUnitParameter(
+          raw['end'],
+          `${path}.end`,
+          'geo-trimmed-curve-invalid',
+          issues,
+          id,
+          'trimmed-curve.end',
+        )
+        if (start !== undefined && end !== undefined && !(end > start)) {
+          pushIssue(
+            issues,
+            'geo-trimmed-curve-invalid',
+            `trimmed-curve 的 end 必须大于 start（当前 start=${start}, end=${end}；` +
+              '区间是归一化参数 [0,1]）',
+            `${path}.end`,
+            id,
+          )
+        }
+        if (source !== undefined && id !== undefined) {
+          if (source === id) {
+            pushIssue(
+              issues,
+              'geo-trimmed-curve-invalid',
+              `trimmed-curve ${id} 不能把自己作为 source（会形成自引用环）`,
+              `${path}.source`,
+              id,
+            )
+          } else if (!collection.curveSourceLinks.has(id)) {
+            collection.curveSourceLinks.set(id, {
+              source,
+              path: `${path}.source`,
+              code: 'geo-trimmed-curve-invalid',
+            })
+          }
+        }
+        break
+      }
+      case 'offset-curve': {
+        const source = readRef(raw['source'], `${path}.source`, issues, id)
+        if (source !== undefined) {
+          collection.curveSourceChecks.push({
+            source,
+            path: `${path}.source`,
+            objectId: id,
+            code: 'geo-offset-curve-invalid',
+          })
+        }
+        readOffsetDistance(raw['distance'], `${path}.distance`, issues, id)
+        if (source !== undefined && id !== undefined) {
+          if (source === id) {
+            pushIssue(
+              issues,
+              'geo-offset-curve-invalid',
+              `offset-curve ${id} 不能把自己作为 source（会形成自引用环）`,
+              `${path}.source`,
+              id,
+            )
+          } else if (!collection.curveSourceLinks.has(id)) {
+            collection.curveSourceLinks.set(id, {
+              source,
+              path: `${path}.source`,
+              code: 'geo-offset-curve-invalid',
+            })
+          }
+        }
+        break
+      }
       case 'planar-surface': {
         const origin = readRef(raw['origin'], `${path}.origin`, issues, id)
         const u = readRef(raw['u'], `${path}.u`, issues, id)
@@ -1084,6 +1286,71 @@ function validateRefs(collection: ObjectCollection, issues: GeoIssue[]): void {
   }
 }
 
+/**
+ * trimmed/offset 的 source 校验：存在、可内核化、无环。
+ *
+ * 存在性复用 `geo-ref-missing`（客户端只要知道“引用的对象没了”）；类型不符走
+ * 具体曲线码，因为 line/polyline 的修法与“引用写错 id”完全不同（内核没有精确
+ * 直线/折线曲线），错误信息必须给出可操作改法。
+ */
+function validateCurveSources(collection: ObjectCollection, issues: GeoIssue[]): void {
+  for (const check of collection.curveSourceChecks) {
+    const kind = collection.kinds.get(check.source)
+    if (kind === undefined) {
+      pushIssue(
+        issues,
+        'geo-ref-missing',
+        `引用 ${check.source} 在文档中不存在`,
+        check.path,
+        check.objectId,
+      )
+      continue
+    }
+    if (!isKernelCurveKind(kind)) {
+      const label = check.code === 'geo-trimmed-curve-invalid' ? 'trimmed-curve' : 'offset-curve'
+      pushIssue(
+        issues,
+        check.code,
+        curveSourceKindMessage(label, check.source, kind),
+        check.path,
+        check.objectId,
+      )
+    }
+  }
+
+  /*
+   * 成环检测：source 只可能指向更内层的曲线，合法文档的引用图是一棵森林。
+   * 从每个 trimmed/offset 向上走，撞到已检查节点就停；撞回本次路径说明成环。
+   * 同一个环只报一次（`checked` 收掉整条访问路径），否则环里每个节点各报一条。
+   */
+  const checked = new Set<GeoObjectId>()
+  for (const [id, link] of collection.curveSourceLinks) {
+    let current: GeoObjectId | undefined = id
+    const trail: GeoObjectId[] = []
+    const inTrail = new Set<GeoObjectId>()
+    while (current !== undefined) {
+      if (checked.has(current)) break
+      if (inTrail.has(current)) {
+        const cycleStart = trail.indexOf(current)
+        const cycle = [...trail.slice(cycleStart), current]
+        const cycleLink = collection.curveSourceLinks.get(current) ?? link
+        pushIssue(
+          issues,
+          cycleLink.code,
+          `曲线来源链成环：${cycle.join(' → ')}；trimmed/offset 只能引用更内层的曲线`,
+          cycleLink.path,
+          current,
+        )
+        break
+      }
+      inTrail.add(current)
+      trail.push(current)
+      current = collection.curveSourceLinks.get(current)?.source
+    }
+    for (const visited of trail) checked.add(visited)
+  }
+}
+
 function vectorBetween(from: Vec3, to: Vec3): Vec3 {
   return [to[0] - from[0], to[1] - from[1], to[2] - from[2]]
 }
@@ -1265,6 +1532,7 @@ function validateDocument(value: unknown): GeoIssue[] {
   }
 
   validateRefs(collection, issues)
+  validateCurveSources(collection, issues)
   validateGeometry(collection, tolerance, issues)
   return issues
 }

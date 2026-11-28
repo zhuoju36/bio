@@ -12,10 +12,12 @@ import type {
   GeoLayerId,
   GeoLoftSurfaceDef,
   GeoObjectDef,
+  GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
   GeoRevolveSurfaceDef,
   GeoStyle,
   GeoSweepSurfaceDef,
+  GeoTrimmedCurveDef,
   LayerDef,
   Vec3,
 } from './types.ts'
@@ -279,6 +281,27 @@ function cloneObject(object: GeoObjectDef): GeoObjectDef {
             closed: object.closed,
             style,
           }
+    case 'trimmed-curve': {
+      const base: GeoTrimmedCurveDef = {
+        kind: 'trimmed-curve',
+        id: object.id,
+        layerId,
+        source: object.source,
+        start: object.start,
+        end: object.end,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
+    case 'offset-curve': {
+      const base: GeoOffsetCurveDef = {
+        kind: 'offset-curve',
+        id: object.id,
+        layerId,
+        source: object.source,
+        distance: object.distance,
+      }
+      return style === undefined ? base : { ...base, style }
+    }
     case 'planar-surface':
       return style === undefined
         ? {

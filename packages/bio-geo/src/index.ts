@@ -12,6 +12,7 @@ export type {
   GeoObjectDef,
   GeoObjectId,
   GeoObjectKind,
+  GeoOffsetCurveDef,
   GeoPatchSurfaceDef,
   GeoPlanarSurfaceDef,
   GeoPointDef,
@@ -22,6 +23,7 @@ export type {
   GeoSurfaceKind,
   GeoSurfaceObjectDef,
   GeoSweepSurfaceDef,
+  GeoTrimmedCurveDef,
   LayerDef,
   Vec3,
 } from './types.ts'
@@ -62,6 +64,7 @@ export {
   polylineVertices,
   referrersOf,
   refsOf,
+  resolveCurveChain,
   resolvePoint,
   resolveSurfaceGeometry,
   sampleCurve,
@@ -77,6 +80,9 @@ export {
 export type {
   EffectiveGeoStyle,
   GeoArcGeometry,
+  GeoCurveBaseSpec,
+  GeoCurveChainResolution,
+  GeoCurveChainStep,
   GeoEllipseParams,
   ResolvedGeoSurfaceSpec,
 } from './query.ts'

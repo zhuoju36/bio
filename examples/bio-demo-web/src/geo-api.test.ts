@@ -1651,3 +1651,244 @@ test('曲面删除保护、保存/打开与 surface-spec 恢复', () => {
   assert.equal(createdId(next), 'sf-6')
 })
 
+test('曲线链 HTTP：trim/offset 创建、curve-spec 顺序、引用跟随与更新', () => {
+  const { service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const circle = createdId(
+    service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 2 }),
+  )
+  const trimmedResponse = service.create({
+    kind: 'trimmed-curve',
+    source: circle,
+    start: 0,
+    end: 0.5,
+  })
+  assert.equal(trimmedResponse.status, 200)
+  const trimmed = createdId(trimmedResponse)
+  const offsetResponse = service.create({
+    kind: 'offset-curve',
+    source: trimmed,
+    distance: 0.5,
+  })
+  assert.equal(offsetResponse.status, 200)
+  const offset = createdId(offsetResponse)
+  assert.equal(circle, 'cv-1')
+  assert.equal(trimmed, 'cv-2')
+  assert.equal(offset, 'cv-3')
+  assert.deepEqual(documentOf(offsetResponse).counters, {
+    point: 1,
+    curve: 3,
+    surface: 0,
+    layer: 1,
+  })
+  assert.equal(historyOf(offsetResponse).undoLabel, '创建偏移曲线')
+
+  // curve-spec：base 坐标 + 从内到外的 trim/offset，字段与内核 GeoCurveSpec 同构。
+  const spec = service.curveSpec(offset)
+  assert.equal(spec.status, 200)
+  assert.equal(spec.body['ok'], true)
+  assert.equal(spec.body['objectId'], offset)
+  assert.deepEqual(spec.body['steps'], [
+    { type: 'base', spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 } },
+    { type: 'trim', start: 0, end: 0.5 },
+    { type: 'offset', distance: 0.5 },
+  ])
+  // base 曲线本身只有一步 base，UI 可直接 createGeoCurve。
+  const baseSpec = service.curveSpec(circle)
+  assert.equal(baseSpec.status, 200)
+  assert.deepEqual(baseSpec.body['steps'], [
+    { type: 'base', spec: { kind: 'circle', center: [0, 0, 0], normal: [0, 0, 1], radius: 2 } },
+  ])
+  assert.doesNotThrow(() => JSON.stringify(spec.body))
+
+  // 移动被引用的 base 点：curve-spec 立即返回新坐标（引用跟随，不是缓存）。
+  assert.equal(service.update({ id: center, patch: { point: [3, 4, 0] } }).status, 200)
+  const movedSpec = service.curveSpec(offset)
+  assert.equal(movedSpec.status, 200)
+  const movedSteps = movedSpec.body['steps'] as { type: string; spec?: unknown }[]
+  assert.deepEqual(movedSteps[0], {
+    type: 'base',
+    spec: { kind: 'circle', center: [3, 4, 0], normal: [0, 0, 1], radius: 2 },
+  })
+
+  // 更新只接受 start/end/distance/style；source 不可改（结构上避免成环）。
+  const trimmedUpdated = service.update({
+    id: trimmed,
+    patch: { start: 0.25, end: 0.75, style: { name: '上半段' } },
+  })
+  assert.equal(trimmedUpdated.status, 200)
+  assert.equal(historyOf(trimmedUpdated).undoLabel, '更新修剪曲线')
+  const offsetUpdated = service.update({ id: offset, patch: { distance: 1 } })
+  assert.equal(offsetUpdated.status, 200)
+  assert.equal(historyOf(offsetUpdated).undoLabel, '更新偏移曲线')
+  const updatedSpec = service.curveSpec(offset)
+  assert.deepEqual(updatedSpec.body['steps'], [
+    { type: 'base', spec: { kind: 'circle', center: [3, 4, 0], normal: [0, 0, 1], radius: 2 } },
+    { type: 'trim', start: 0.25, end: 0.75 },
+    { type: 'offset', distance: 1 },
+  ])
+
+  const sourcePatch = service.update({ id: offset, patch: { source: trimmed } })
+  assert.equal(sourcePatch.status, 400)
+  assert.equal(errorOf(sourcePatch).field, 'patch.source')
+  const crossKindPatch = service.update({ id: offset, patch: { start: 0.1 } })
+  assert.equal(crossKindPatch.status, 400)
+  assert.equal(errorOf(crossKindPatch).field, 'patch.start')
+  const unknownPatch = service.update({ id: offset, patch: { distance: 0.5, colour: '#fff' } })
+  assert.equal(unknownPatch.status, 400)
+  assert.equal(errorOf(unknownPatch).field, 'patch.colour')
+})
+
+test('曲线链 HTTP 错误：缺参 400、未知对象 404、line 目标 400、非法参数 422', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 0, 0])
+  const line = createdId(service.create({ kind: 'line', start: p1, end: p2 }))
+  const circle = createdId(
+    service.create({ kind: 'circle', center: p1, normal: [0, 0, 1], radius: 2 }),
+  )
+
+  // 查询参数：缺参/空串 400，未知对象 404，line 目标 400 且原因可操作。
+  for (const value of [null, '']) {
+    const missing = service.curveSpec(value)
+    assert.equal(missing.status, 400)
+    assert.equal(errorOf(missing).field, 'objectId')
+  }
+  const unknown = service.curveSpec('cv-99')
+  assert.equal(unknown.status, 404)
+  assert.equal(errorOf(unknown).code, 'geo-not-found')
+  const lineSpec = service.curveSpec(line)
+  assert.equal(lineSpec.status, 400)
+  assert.ok(errorOf(lineSpec).message.includes('内核没有精确直线/折线曲线'))
+
+  // 字段形状（缺字段/类型错/多余字段）→ 400，HTTP 层就停住。
+  const missingStart = service.create({ kind: 'trimmed-curve', source: circle, end: 0.5 })
+  assert.equal(missingStart.status, 400)
+  assert.equal(errorOf(missingStart).field, 'start')
+  const badStart = service.create({
+    kind: 'trimmed-curve',
+    source: circle,
+    start: '0',
+    end: 0.5,
+  })
+  assert.equal(badStart.status, 400)
+  assert.equal(errorOf(badStart).field, 'start')
+  const badDistance = service.create({ kind: 'offset-curve', source: circle, distance: '1' })
+  assert.equal(badDistance.status, 400)
+  assert.equal(errorOf(badDistance).field, 'distance')
+  const extraField = service.create({
+    kind: 'trimmed-curve',
+    source: circle,
+    start: 0,
+    end: 0.5,
+    distance: 1,
+  })
+  assert.equal(extraField.status, 400)
+  assert.equal(errorOf(extraField).field, 'distance')
+
+  // 几何/引用约束交给写闸门：422 且 issues 带具体曲线码。
+  const lineSource = service.create({
+    kind: 'trimmed-curve',
+    source: line,
+    start: 0,
+    end: 0.5,
+  })
+  assert.equal(lineSource.status, 422)
+  assert.ok(
+    (errorOf(lineSource).issues ?? []).some(
+      (issue) =>
+        issue.code === 'geo-trimmed-curve-invalid' && issue.message.includes('精确直线'),
+    ),
+  )
+  const emptyRange = service.create({
+    kind: 'trimmed-curve',
+    source: circle,
+    start: 0.8,
+    end: 0.2,
+  })
+  assert.equal(emptyRange.status, 422)
+  assert.ok(
+    (errorOf(emptyRange).issues ?? []).some(
+      (issue) => issue.code === 'geo-trimmed-curve-invalid',
+    ),
+  )
+  const zeroDistance = service.create({
+    kind: 'offset-curve',
+    source: circle,
+    distance: 0,
+  })
+  assert.equal(zeroDistance.status, 422)
+  assert.ok(
+    (errorOf(zeroDistance).issues ?? []).some(
+      (issue) => issue.code === 'geo-offset-curve-invalid',
+    ),
+  )
+  const missingRef = service.create({
+    kind: 'trimmed-curve',
+    source: 'cv-99',
+    start: 0,
+    end: 0.5,
+  })
+  assert.equal(missingRef.status, 422)
+  assert.ok(
+    (errorOf(missingRef).issues ?? []).some((issue) => issue.code === 'geo-ref-missing'),
+  )
+})
+
+test('曲线链删除 409/force 级联与保存/打开恢复', () => {
+  const { dir, service } = makeService()
+  const center = createPoint(service, [0, 0, 0])
+  const circle = createdId(
+    service.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 2 }),
+  )
+  const trimmed = createdId(
+    service.create({ kind: 'trimmed-curve', source: circle, start: 0, end: 0.5 }),
+  )
+  const offset = createdId(
+    service.create({ kind: 'offset-curve', source: trimmed, distance: 0.5 }),
+  )
+  const depthBefore = historyOf(service.state()).depth
+
+  // 删除被引用的源曲线 → 409 + referrers，零写入。
+  const blocked = service.remove({ id: circle })
+  assert.equal(blocked.status, 409)
+  assert.equal(errorOf(blocked).code, 'geo-in-use')
+  assert.deepEqual(
+    (errorOf(blocked).referrers ?? []).map((referrer) => referrer.id),
+    [trimmed],
+  )
+  assert.equal(historyOf(service.state()).depth, depthBefore)
+  assert.equal(documentOf(service.state()).objects.length, 4)
+
+  // 保存后 force 级联删除：offset → trimmed → circle，一条 undo。
+  assert.equal(service.save().status, 200)
+  assert.equal(service.save().body['path'], join(dir, GEO_DOCUMENT_FILENAME))
+  const forced = service.remove({ id: circle, force: true })
+  assert.equal(forced.status, 200)
+  assert.deepEqual(
+    new Set(forced.body['deleted'] as string[]),
+    new Set([offset, trimmed, circle]),
+  )
+  assert.equal(documentOf(forced).objects.length, 1)
+  assert.equal(historyOf(forced).depth, depthBefore + 1)
+
+  // 打开保存的文件：链、id 与计数器都恢复（open 清历史）。
+  const opened = service.open()
+  assert.equal(opened.status, 200)
+  assert.equal(historyOf(opened).depth, 0)
+  assert.deepEqual(documentOf(opened).counters, {
+    point: 1,
+    curve: 3,
+    surface: 0,
+    layer: 1,
+  })
+  const restored = service.curveSpec(offset)
+  assert.equal(restored.status, 200)
+  assert.equal((restored.body['steps'] as unknown[]).length, 3)
+
+  // 新实例（模拟重启）打开同一文件：计数器继续往后编，id 不复用。
+  const reopened = createGeoService({ dataDir: dir })
+  assert.equal(reopened.open().status, 200)
+  const next = reopened.create({ kind: 'offset-curve', source: offset, distance: -0.5 })
+  assert.equal(createdId(next), 'cv-4')
+})
