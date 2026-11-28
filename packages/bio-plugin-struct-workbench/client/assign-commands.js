@@ -24,11 +24,13 @@ import { t } from './i18n.js'
 import { ASSIGN_ICONS } from './assign-icons.js'
 import {
   openFrameSectionAssignDialog,
+  openFrameTaperAssignDialog,
   openLinkStiffnessAssignDialog,
   openMaterialAssignDialog,
   openMemberOrientationAssignDialog,
   openMemberReleasesAssignDialog,
   openMemberSegmentsAssignDialog,
+  openNodeCoordinatesAssignDialog,
   openSolidAnalysisHint,
   openSupportAxesAssignDialog,
   openSupportConstraintsAssignDialog,
@@ -114,6 +116,11 @@ export function assignSelectionOf(store) {
     supports() {
       return supportsOfNodes(document, nodeIds, nodesOf())
     },
+    /** 已选且**能解析到当前派生结点**的节点；用于"一次只能改一个坐标"的判定。 */
+    selectedNodes() {
+      const wanted = new Set(nodeIds)
+      return nodesOf().filter((node) => wanted.has(node.id))
+    },
     get nodes() {
       return nodesOf()
     },
@@ -147,6 +154,18 @@ export function assignDisabledReason(store, kind) {
   } else if (kind === 'node') {
     if (selection.nodeIds.length === 0) return t('workbench.assign.disabled.node')
     if (selection.supports().length === 0) return t('workbench.assign.disabled.node-support')
+  } else if (kind === 'node-coordinate') {
+    // 绝对坐标只对**一个**节点有确定语义：多选时同一个新坐标会把多个节点叠到
+    // 一起，因此命令直接禁用，而不是打开对话框再逐节点尝试。
+    if (selection.nodeIds.length === 0) return t('workbench.assign.disabled.node-coordinate')
+    if (selection.nodeIds.length > 1) {
+      return t('workbench.assign.disabled.node-coordinate-single', {
+        count: String(selection.nodeIds.length),
+      })
+    }
+    if (selection.selectedNodes().length !== 1) {
+      return t('workbench.assign.disabled.node-coordinate-missing')
+    }
   } else if (kind === 'link') {
     if (selection.link === undefined) return t('workbench.assign.disabled.link')
   }
@@ -200,6 +219,10 @@ export function createAssignCommands({ api, source, store }) {
       open({ ...options, supports: selection.supports(), nodes: selection.nodes })
       return
     }
+    if (kind === 'node-coordinate') {
+      open({ ...options, node: selection.selectedNodes()[0] })
+      return
+    }
     if (kind === 'link') {
       open({ ...options, link: selection.link })
       return
@@ -218,7 +241,7 @@ export function createAssignCommands({ api, source, store }) {
       order: spec.order,
       // 指定页的命令名较长（端部释放/面截面/节点约束…）；small 按钮会把
       // 标签截成“端部释…”并只剩一个汉字图标（P137 视觉复核）。large 让
-      // 图标+完整标签都可见，14 条命令在 1600px 内仍能排下。
+      // 图标+完整标签都可见，16 条命令在 1600px 内仍能排下。
       size: 'small',
       icon: spec.icon,
       enabled: enabledFor(store, spec.kind),
@@ -247,6 +270,16 @@ export function createAssignCommands({ api, source, store }) {
     icon: ASSIGN_ICONS.nodeConstraints,
     kind: 'node',
     open: (options) => openSupportConstraintsAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.node-coordinates',
+    titleKey: 'workbench.assign.command.node-coordinates',
+    group: GROUPS.nodes,
+    groupKey: 'nodes',
+    order: 12,
+    icon: ASSIGN_ICONS.nodeCoordinates,
+    kind: 'node-coordinate',
+    open: (options) => openNodeCoordinatesAssignDialog(api, options),
   })
 
   /* ── 框架 ─────────────────────────────────────────────────────── */
@@ -300,6 +333,16 @@ export function createAssignCommands({ api, source, store }) {
     icon: ASSIGN_ICONS.segments,
     kind: 'frame',
     open: (options) => openMemberSegmentsAssignDialog(api, options),
+  })
+  add({
+    id: 'struct.assign.frame-taper',
+    titleKey: 'workbench.assign.command.taper',
+    group: GROUPS.frames,
+    groupKey: 'frames',
+    order: 25,
+    icon: ASSIGN_ICONS.variableSection,
+    kind: 'frame',
+    open: (options) => openFrameTaperAssignDialog(api, options),
   })
 
   /* ── 连接 ─────────────────────────────────────────────────────── */
