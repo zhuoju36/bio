@@ -319,6 +319,83 @@ export interface SolidKernel {
   close(): Promise<void>
 }
 
+/* ─────────────────────── 几何 shape（P169/M1b） ─────────────────────── */
+
+/**
+ * 轻量几何 shape 的种类。
+ *
+ * 与 body 的区别：body 是封闭实体（体积/布尔/IO），shape 是草图层的一根线、
+ * 一个点或一张面。M1b 只需要"建出来、网格化、射线拾取、释放"，不参与布尔。
+ */
+export type GeoShapeKind = 'vertex' | 'edge' | 'polyline' | 'face'
+
+/**
+ * 建 shape 的参数（判别联合）。
+ *
+ * 坐标为 SI 米。`face` 是**共面**多边形，点按顺序给出、不重复首点；
+ * `polyline` 的 `closed` 为真时由内核补闭合段，调用方同样不要重复首点。
+ */
+export type GeoShapeSpec =
+  | { kind: 'vertex'; point: Vec3 }
+  | { kind: 'edge'; start: Vec3; end: Vec3 }
+  | { kind: 'polyline'; points: readonly Vec3[]; closed: boolean }
+  | { kind: 'face'; points: readonly Vec3[] }
+
+/**
+ * 内核会话里的几何 shape id。
+ *
+ * 与 {@link BodyId} 分开命名空间（实际实现用 `shape-N`），避免调用方把
+ * body 的 id 传给 shape 操作时得到"看起来成功"的错配。
+ */
+export type GeoShapeId = string
+
+/** shape 的基本信息（建/更新时返回）。 */
+export interface GeoShapeInfo {
+  shapeId: GeoShapeId
+  kind: GeoShapeKind
+  bounds: SolidBBox
+  /** vertex/edge/wire 0；face 1。 */
+  faceCount: number
+  /** edge/wire 的 GProp 长度（米）。 */
+  length?: number
+  /** face 的面积（平方米）。 */
+  area?: number
+}
+
+/** shape 的网格化结果。 */
+export interface GeoShapeTessellation {
+  mesh: MeshData
+  faceCount: number
+}
+
+/** shape 的射线命中（`distance` 口径与 {@link RayHit} 相同）。 */
+export interface GeoShapeRayHit {
+  faceId: number
+  point: Vec3
+  distance: number
+  normal?: Vec3
+}
+
+/**
+ * 几何 shape 内核（SPI）。
+ *
+ * 独立于 {@link SolidKernel}：body 契约不因 M1b 改变，后续原生 sidecar 可以
+ * 只实现本接口而不碰实体路径。实现必须保证：
+ * - `update` 先建新 shape，失败时不破坏旧 shape；
+ * - `dispose` 幂等，不存在时返回 `false`；
+ * - 不存在（或已释放）的 shape 一律 `solid-body-not-found`，message 带 shapeId。
+ */
+export interface GeoShapeKernel {
+  createGeoShape(spec: GeoShapeSpec): Promise<GeoShapeInfo>
+  updateGeoShape(shapeId: GeoShapeId, spec: GeoShapeSpec): Promise<GeoShapeInfo>
+  tessellateGeoShape(
+    shapeId: GeoShapeId,
+    options?: TessellationOptions,
+  ): Promise<GeoShapeTessellation>
+  raycastGeoShape(shapeId: GeoShapeId, ray: SolidRay): Promise<GeoShapeRayHit | null>
+  disposeGeoShape(shapeId: GeoShapeId): Promise<boolean>
+}
+
 /**
  * 内核工厂（SPI）。
  *
