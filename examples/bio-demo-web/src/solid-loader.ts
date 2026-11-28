@@ -300,6 +300,78 @@ export interface OcctFillingMaker extends OcctShapeMaker {
   Build(): void
 }
 
+/**
+ * `BRepFilletAPI_MakeFillet` / `BRepFilletAPI_MakeChamfer`（M4）。
+ *
+ * 本构建的 `Add` 重载后缀（spike 实测）：`Add_2(radius, edge)` 是两个圆角
+ * 都用的形式；`Add_3(radius1, radius2, edge)` 是变半径圆角。这里只声明 v1
+ * 需要的等半径形式，选边能力留给以后的 edgeId 契约。
+ */
+export interface OcctFilletMaker extends OcctShapeMaker {
+  Add_2(radius: number, edge: OcctEdge): void
+  Build(): void
+}
+
+/** 倒角构造器：`Add_2(distance, edge)`；`Add_3` 是 (d1, d2, edge, face)。 */
+export interface OcctChamferMaker extends OcctShapeMaker {
+  Add_2(distance: number, edge: OcctEdge): void
+  Build(): void
+}
+
+/**
+ * `TopTools_ListOfShape`（开口面的闭合列表）。
+ *
+ * 本构建只绑了 `Append_1(shape)` 与 `Append_3(range)`；没有 `Append` 无后缀
+ * 方法，也没有迭代器。我们只需要"追加面"，所以只声明 `Append_1` / `Size`。
+ */
+export interface OcctShapeList extends OcctDeletable {
+  Append_1(shape: OcctShape): void
+  Size(): number
+}
+
+/**
+ * `BRepOffsetAPI_MakeThickSolid`（抽壳/加厚）。
+ *
+ * 基类没有可访问构造器，必须用子类 `BRepOffsetAPI_MakeThickSolid_1()`（零参）
+ * 再调方法；`MakeThickSolidByJoin` 的 9 个参数是 OCCT 默认值的展开（embind
+ * 没有默认参数）：`(S, ClosingFaces, Offset, Tol, Mode, Intersection,
+ * SelfInter, Join, RemoveIntEdges)`。
+ *
+ * `MakeThickSolidBySimple` 在本构建上对**实体**会返回不可读的 `Shape()`
+ * （spike 抛裸指针值），对**面**正常；实现只把它用于加厚面。
+ */
+export interface OcctThickSolidMaker extends OcctShapeMaker {
+  MakeThickSolidBySimple(shape: OcctShape, offset: number): void
+  MakeThickSolidByJoin(
+    shape: OcctShape,
+    closingFaces: OcctShapeList,
+    offset: number,
+    tolerance: number,
+    mode: OcctEnumValue,
+    intersection: boolean,
+    selfIntersection: boolean,
+    join: OcctEnumValue,
+    removeInternalEdges: boolean,
+  ): void
+  Build(): void
+}
+
+/** `BRepOffsetAPI_MakeOffsetShape`（偏移）。基类无构造器，用 `_1()` 零参子类。 */
+export interface OcctOffsetShapeMaker extends OcctShapeMaker {
+  PerformBySimple(shape: OcctShape, offset: number): void
+  PerformByJoin(
+    shape: OcctShape,
+    offset: number,
+    tolerance: number,
+    mode: OcctEnumValue,
+    intersection: boolean,
+    selfIntersection: boolean,
+    join: OcctEnumValue,
+    removeInternalEdges: boolean,
+  ): void
+  Build(): void
+}
+
 /** `BRepMesh_IncrementalMesh`。 */
 export interface OcctMesher extends OcctDeletable {
   IsDone(): boolean
@@ -482,6 +554,33 @@ export interface OcctModule {
     maxDeg: number,
     maxSegments: number,
   ) => OcctFillingMaker
+  /**
+   * B-rep 编辑（M4）的构造器。embind 重载后缀按**头文件顺序**，不是按
+   * "常用优先"——以下签名全部是 spike 实测（传错参数量会抛 BindingError）：
+   * - `BRepFilletAPI_MakeFillet(shape, ChFi3d_FilletShape)`：**2 参**
+   *   （OCCT 头文件里 `FShape` 有默认值，但这个构建没绑默认参数）；
+   * - `BRepFilletAPI_MakeChamfer(shape)`：1 参；
+   * - `BRepOffsetAPI_MakeThickSolid` / `MakeOffsetShape` 的**基类没有构造器**，
+   *   只能用 `_1()`（零参）；
+   * - `TopTools_ListOfShape` 基类也没有构造器，用 `TopTools_ListOfShape_1()`。
+   */
+  readonly BRepFilletAPI_MakeFillet: new (
+    shape: OcctShape,
+    filletShape: OcctEnumValue,
+  ) => OcctFilletMaker
+  readonly BRepFilletAPI_MakeChamfer: new (shape: OcctShape) => OcctChamferMaker
+  readonly BRepOffsetAPI_MakeThickSolid_1: new () => OcctThickSolidMaker
+  readonly BRepOffsetAPI_MakeOffsetShape_1: new () => OcctOffsetShapeMaker
+  readonly TopTools_ListOfShape_1: new () => OcctShapeList
+  readonly ChFi3d_FilletShape: {
+    readonly ChFi3d_Rational: OcctEnumValue
+  }
+  readonly BRepOffset_Mode: {
+    readonly BRepOffset_Skin: OcctEnumValue
+  }
+  readonly GeomAbs_JoinType: {
+    readonly GeomAbs_Arc: OcctEnumValue
+  }
   /** `_2` 是三参重载 `(shape, toFind, toAvoid)`；见 {@link OcctExplorerConstructor}。 */
   readonly TopExp_Explorer_2: OcctExplorerConstructor
   readonly TopLoc_Location_1: OcctConstructor<OcctLocation>
