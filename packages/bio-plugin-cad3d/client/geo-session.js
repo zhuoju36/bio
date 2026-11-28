@@ -304,7 +304,17 @@ export function createGeoSession(options = {}) {
   /**
    * 创建对象。
    *
-   * 请求体直接由调用方给（point / line / polyline / planar-surface 四种），
+   * 请求体直接由调用方给，与 `POST /api/geo/objects` 的字段白名单一一对应
+   * （P170/M2a 起含曲线族；服务端拒绝多余字段，客户端不再维护第二份白名单）：
+   *  - `{kind:'point', point:[x,y,z]}`；
+   *  - `{kind:'line', start, end}`；
+   *  - `{kind:'polyline', points:[...], closed}`；
+   *  - `{kind:'circle', center, normal:[x,y,z], radius}`；
+   *  - `{kind:'arc', start, through, end}`；
+   *  - `{kind:'ellipse', center, normal, majorRadius, minorRadius, rotation}`（rotation 弧度）；
+   *  - `{kind:'spline', fitPoints:[...], closed}`；
+   *  - `{kind:'planar-surface', origin, u, v}`。
+   *
    * 成功后就地选中服务端返回的新 id；响应缺 id 时用"写入前后差集"兜底。
    */
   async function create(payload) {
@@ -340,7 +350,14 @@ export function createGeoSession(options = {}) {
     return found
   }
 
-  /** `POST /api/geo/update`：patch 只带要改的字段（如 `{ point:[x,y,z] }`）。 */
+  /**
+   * `POST /api/geo/update`：patch 只带要改的字段。
+   *
+   * 移动点用 `{ point:[x,y,z] }`；曲线族按 kind 传各自字段（circle：
+   * center/normal/radius；arc：start/through/end；ellipse：center/normal/
+   * majorRadius/minorRadius/rotation；spline：fitPoints/closed），
+   * 白名单由服务端按 kind 校验，前端只负责把值原样送过去。
+   */
   async function update(id, patch) {
     const blocked = guardWrite()
     if (blocked !== null) return blocked

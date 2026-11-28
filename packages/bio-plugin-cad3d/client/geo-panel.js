@@ -13,11 +13,24 @@
 import {
   GEO_KIND_LABELS,
   describeObject,
+  formatAngleDegrees,
   formatArea,
   formatLength,
   formatVec3,
   groupObjects,
 } from './geo-model.js'
+
+/** 列表中每种对象的行图标（纯文本，不引图标库；颜色仍来自 token）。 */
+const ROW_ICONS = Object.freeze({
+  point: '●',
+  line: '／',
+  polyline: '⌇',
+  circle: '○',
+  arc: '◠',
+  ellipse: '⬭',
+  spline: '∿',
+  'planar-surface': '▭',
+})
 
 /** 面板稳定 id（`<plugin-id>.<name>`）。 */
 export const GEO_OBJECTS_PANEL_ID = 'bio-plugin-cad3d.geo-objects'
@@ -119,6 +132,11 @@ export const GEO_PANEL_STYLES = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.bio-geo-row-kind {
+  flex: none;
+  color: var(--bio-muted);
+  font-size: var(--bio-font-xs);
+}
 .bio-geo-row-name {
   margin-left: auto;
   max-width: 45%;
@@ -178,14 +196,22 @@ function makeRow(doc, definition) {
 
   const icon = doc.createElement('span')
   icon.className = 'bio-geo-row-icon'
-  icon.textContent = definition.kind === 'point' ? '●' : definition.kind === 'planar-surface' ? '▭' : '／'
+  icon.textContent = ROW_ICONS[definition.kind] ?? '／'
   icon.setAttribute('aria-hidden', 'true')
 
   const label = doc.createElement('span')
   label.className = 'bio-geo-row-label'
   setText(label, definition.id)
 
-  row.append(icon, label)
+  // 曲线族都叫 cv-N，只有图标不够分辨"圆/弧/椭圆/样条"；类型名同时进 DOM
+  // 属性（脚本可读）与可见文本（人可读）。
+  const kindLabel = GEO_KIND_LABELS[definition.kind] ?? definition.kind
+  row.setAttribute('data-geo-kind-label', kindLabel)
+  const kind = doc.createElement('span')
+  kind.className = 'bio-geo-row-kind'
+  setText(kind, kindLabel)
+
+  row.append(icon, label, kind)
 
   const style = definition.style !== null && typeof definition.style === 'object' ? definition.style : {}
   if (typeof style.name === 'string' && style.name.trim() !== '') {
@@ -228,6 +254,27 @@ function appendProps(doc, root, summary) {
     add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'polyline') {
     add('顶点', `${summary.vertexCount ?? 0} 个`)
+    add('闭合', summary.closed === true ? '是' : '否')
+    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'circle') {
+    add('中心', summary.center === undefined ? '—' : `(${formatVec3(summary.center)}) m`)
+    add('半径', summary.radius === undefined ? '—' : formatLength(summary.radius))
+    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'arc') {
+    add('起点', summary.start === undefined ? '—' : `(${formatVec3(summary.start)}) m`)
+    add('经过点', summary.through === undefined ? '—' : `(${formatVec3(summary.through)}) m`)
+    add('终点', summary.end === undefined ? '—' : `(${formatVec3(summary.end)}) m`)
+    add('半径', summary.radius === undefined ? '—' : formatLength(summary.radius))
+    add('圆心角', summary.sweep === undefined ? '—' : formatAngleDegrees(summary.sweep))
+    add('弧长', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'ellipse') {
+    add('中心', summary.center === undefined ? '—' : `(${formatVec3(summary.center)}) m`)
+    add('长半轴', summary.majorRadius === undefined ? '—' : formatLength(summary.majorRadius))
+    add('短半轴', summary.minorRadius === undefined ? '—' : formatLength(summary.minorRadius))
+    add('旋转角', summary.rotation === undefined ? '—' : formatAngleDegrees(summary.rotation))
+    add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
+  } else if (summary.kind === 'spline') {
+    add('拟合点', `${summary.fitPointCount ?? 0} 个`)
     add('闭合', summary.closed === true ? '是' : '否')
     add('长度', summary.length === undefined ? '—' : formatLength(summary.length))
   } else if (summary.kind === 'planar-surface') {

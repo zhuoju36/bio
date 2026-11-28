@@ -4,7 +4,10 @@
  * 钉住四类**验收数字的来源**：
  *  - 文档 → 绘制数据：点位置、线端点、折线顶点、矩形面 4 角 + 2 三角形；
  *  - 长度/面积/包围盒：5 m 直线、3+4+5=12 m 折线、16 m² 矩形面；
- *  - 拾取优先级：点 > 线 > 面，同优先级看距离；
+ *  - 曲线族（P170/M2a）：圆/三点弧/椭圆/样条的采样段数与长度必须与
+ *    `bio-geo` 的 `sampleCurve`/`curveLength` 数值一致（圆周 4π、
+ *    半圆弧 π、椭圆 Ramanujan、样条过拟合点）；
+ *  - 拾取优先级：点 > 线/曲线 > 面，同优先级看距离；
  *  - 屏幕投影与屏幕空间拾取：点叠在面上时选点、点在面上时选线/面。
  */
 
@@ -14,8 +17,11 @@ import { test } from 'node:test'
 import {
   GEO_KIND_LABELS,
   buildDrawData,
+  closedCurveVertices,
   collectBounds,
+  curveLengthObject,
   describeObject,
+  formatAngleDegrees,
   formatArea,
   formatLength,
   formatNumber,
@@ -27,6 +33,7 @@ import {
   pickInScreenSpace,
   polylineLength,
   projectPointToScreen,
+  sampleCurveObject,
   surfaceArea,
 } from '../geo-model.js'
 
@@ -57,8 +64,7 @@ function makeDocument() {
   }
 }
 
-/** 只包含一个矩形面的文档：用于验证"面本身的屏幕拾取"。 */
-function makeSurfaceOnlyDocument() {
+/** 只包含一个矩形面的文档：用于验证"面本身的屏幕拾取"。 */function makeSurfaceOnlyDocument() {
   return {
     format: 'bio-arch',
     version: 1,
@@ -83,6 +89,69 @@ const EMPTY_DOCUMENT = {
   objects: [],
 }
 
+/**
+ * 曲线族文档（与 `packages/bio-geo/src/geo.test.ts` 的 curveDocument 同坐标）：
+ *  - cv-1 圆：中心 pt-1、法向 [0,0,2]（非单位，读取时归一）、半径 2 → 周长 4π；
+ *  - cv-2 三点弧：pt-2(1,0) → pt-3(0,1) → pt-4(-1,0)，半径 1、sweep π；
+ *  - cv-3 椭圆：中心 pt-1、长短半轴 4/2、rotation 0 → Ramanujan 19.37689643226017；
+ *  - cv-4 样条：拟合点 pt-5/6/7 共线 y=1 → 长度 2（过点且不过冲）。
+ */
+function makeCurveDocument() {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 7, curve: 4, surface: 0 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [1, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [0, 1, 0] },
+      { kind: 'point', id: 'pt-4', point: [-1, 0, 0] },
+      { kind: 'point', id: 'pt-5', point: [2, 1, 0] },
+      { kind: 'point', id: 'pt-6', point: [3, 1, 0] },
+      { kind: 'point', id: 'pt-7', point: [4, 1, 0] },
+      { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 2], radius: 2 },
+      { kind: 'arc', id: 'cv-2', start: 'pt-2', through: 'pt-3', end: 'pt-4' },
+      {
+        kind: 'ellipse',
+        id: 'cv-3',
+        center: 'pt-1',
+        normal: [0, 0, 1],
+        majorRadius: 4,
+        minorRadius: 2,
+        rotation: 0,
+      },
+      { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6', 'pt-7'], closed: false },
+    ],
+  }
+}
+
+/** 圆 + 矩形面（两者在屏幕上重叠）：验证曲线拾取优先于面。 */
+function makeCurveOverSurfaceDocument() {
+  return {
+    format: 'bio-arch',
+    version: 1,
+    units: 'm',
+    tolerance: 1e-6,
+    counters: { point: 3, curve: 1, surface: 1 },
+    objects: [
+      { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+      { kind: 'point', id: 'pt-2', point: [4, 0, 0] },
+      { kind: 'point', id: 'pt-3', point: [0, 4, 0] },
+      { kind: 'circle', id: 'cv-1', center: 'pt-1', normal: [0, 0, 1], radius: 2 },
+      { kind: 'planar-surface', id: 'sf-1', origin: 'pt-1', u: 'pt-2', v: 'pt-3' },
+    ],
+  }
+}
+
+function closeTo(actual, expected, tolerance = 1e-9) {
+  assert.ok(
+    Math.abs(actual - expected) <= tolerance,
+    `期望 ${expected} ± ${tolerance}，实际 ${actual}`,
+  )
+}
+
 /** x/y 各缩放 0.1 的正交投影；z 轴不参与（w=1）。 */
 const ORTHO = [0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 0.1, 0, 0, 0, 0, 1]
 /** 屏幕 200×100 时的对应关系：世界 (0,0) → (100,50)，(3,0) → (130,50)。 */
@@ -94,13 +163,26 @@ test('空文档：绘制数据全空、包围盒 null、对象数 0', () => {
   assert.deepEqual(data.points, [])
   assert.deepEqual(data.lines, [])
   assert.deepEqual(data.polylines, [])
+  assert.deepEqual(data.curves, [])
   assert.deepEqual(data.surfaces, [])
   assert.equal(collectBounds(EMPTY_DOCUMENT), null)
   assert.equal(objectCount(EMPTY_DOCUMENT), 0)
   assert.deepEqual(groupObjects(EMPTY_DOCUMENT), { points: [], curves: [], surfaces: [] })
   // 非法输入不抛异常，按空文档处理。
-  assert.deepEqual(buildDrawData(null), { points: [], lines: [], polylines: [], surfaces: [] })
+  assert.deepEqual(buildDrawData(null), {
+    points: [],
+    lines: [],
+    polylines: [],
+    curves: [],
+    surfaces: [],
+  })
   assert.equal(objectCount(undefined), 0)
+  // 非法采样输入返回空，而不是 NaN 点。
+  assert.deepEqual(sampleCurveObject(EMPTY_DOCUMENT, { kind: 'circle' }), {
+    points: [],
+    closed: false,
+  })
+  assert.deepEqual(sampleCurveObject(null, null), { points: [], closed: false })
 })
 
 test('绘制数据：点/线/折线/面的位置、长度、4 角与 2 三角形', () => {
@@ -296,4 +378,317 @@ test('显示格式：3 位小数、负零归零、单位后缀', () => {
   assert.equal(formatLength(12), '12.000 m')
   assert.equal(formatArea(8), '8.000 m²')
   assert.equal(formatVec3([1.5, -2, 0]), '1.500, -2.000, 0.000')
+  assert.equal(formatAngleDegrees(Math.PI), '180.000°')
+  assert.equal(formatAngleDegrees(Number.NaN), '—')
+})
+
+/* ── P170/M2a 曲线族：采样、长度、摘要、拾取 ─────────────────── */
+
+test('圆：64 段（65 点）、法向归一、周长 = 2πr = 12.566370614', () => {
+  const document = makeCurveDocument()
+  const circle = document.objects[7]
+  const sampled = sampleCurveObject(document, circle)
+
+  assert.equal(sampled.closed, true)
+  assert.equal(sampled.points.length, 65, '64 段闭合曲线含重复首点 = 65 点')
+  for (const point of sampled.points) closeTo(Math.hypot(point[0], point[1]), 2)
+  // 法向 [0,0,2] 归一后仍是 +Z：0° 从 +X 开始，与 bio-geo 的正交基一致。
+  assert.deepEqual(sampled.points[0], [2, 0, 0])
+  closeTo(sampled.points[16][0], 0)
+  closeTo(sampled.points[16][1], 2)
+
+  assert.equal(curveLengthObject(document, circle), 4 * Math.PI)
+  assert.equal(curveLengthObject(document, circle).toFixed(9), '12.566370614')
+
+  // maxSegments 只影响段数，闭合与半径语义不变。
+  const coarse = sampleCurveObject(document, circle, 8)
+  assert.equal(coarse.points.length, 9)
+  assert.deepEqual(coarse.points[0], [2, 0, 0])
+
+  assert.deepEqual(closedCurveVertices(sampled.points, true), sampled.points)
+  assert.deepEqual(closedCurveVertices([[0, 0, 0], [1, 0, 0]], true), [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, 0, 0],
+  ])
+  assert.deepEqual(closedCurveVertices([], true), [])
+})
+
+test('三点弧：外心/半径/sweep，方向经过 through，弧长 = r·sweep = π', () => {
+  const document = makeCurveDocument()
+  const arc = document.objects[8]
+  const sampled = sampleCurveObject(document, arc)
+
+  assert.equal(sampled.closed, false)
+  // 半圆弧 sceil(0.5 × 64) = 32 段，含首尾 33 点（≥ 8 段的契约下限）。
+  assert.equal(sampled.points.length, 33)
+  assert.deepEqual(sampled.points[0], [1, 0, 0])
+  const end = sampled.points[sampled.points.length - 1]
+  closeTo(end[0], -1)
+  closeTo(end[1], 0)
+  // through 在弧上：采样中间点应与 (0,1,0) 同向（y 最大处）。
+  let highest = sampled.points[0]
+  for (const point of sampled.points) if (point[1] > highest[1]) highest = point
+  closeTo(highest[0], 0)
+  closeTo(highest[1], 1)
+
+  closeTo(curveLengthObject(document, arc), Math.PI)
+  const summary = describeObject(document, 'cv-2')
+  closeTo(summary.radius, 1)
+  closeTo(summary.sweep, Math.PI)
+  assert.deepEqual(summary.center.map((value) => Math.round(value)), [0, 0, 0])
+  assert.deepEqual(summary.start, [1, 0, 0])
+  assert.deepEqual(summary.through, [0, 1, 0])
+  assert.deepEqual(summary.end, [-1, 0, 0])
+  closeTo(summary.length, Math.PI)
+})
+
+test('椭圆：64 段、自动正交基 + rotation、Ramanujan 长度', () => {
+  const document = makeCurveDocument()
+  const ellipse = document.objects[9]
+  const sampled = sampleCurveObject(document, ellipse)
+  assert.equal(sampled.closed, true)
+  assert.equal(sampled.points.length, 65)
+  assert.deepEqual(sampled.points[0], [4, 0, 0])
+  closeTo(sampled.points[16][0], 0)
+  closeTo(sampled.points[16][1], 2)
+
+  const bounds = collectBounds(document)
+  closeTo(bounds.min[0], -4)
+  closeTo(bounds.max[0], 4)
+  closeTo(bounds.min[1], -2)
+  closeTo(bounds.max[1], 2)
+
+  closeTo(curveLengthObject(document, ellipse), 19.37689643226017)
+  const summary = describeObject(document, 'cv-3')
+  assert.equal(summary.majorRadius, 4)
+  assert.equal(summary.minorRadius, 2)
+  assert.equal(summary.rotation, 0)
+  closeTo(summary.length, 19.37689643226017)
+
+  // rotation 弧度：绕法向转 90° 后长轴沿 Y。
+  const rotated = {
+    ...document,
+    objects: document.objects.map((object) =>
+      object.id === 'cv-3' ? { ...object, rotation: Math.PI / 2 } : object,
+    ),
+  }
+  const rotatedSample = sampleCurveObject(rotated, rotated.objects[9])
+  closeTo(rotatedSample.points[0][0], 0)
+  closeTo(rotatedSample.points[0][1], 4)
+})
+
+test('样条：centripetal Catmull-Rom 过拟合点，每段 8 细分，长度 = 折线长度', () => {
+  const document = makeCurveDocument()
+  const spline = document.objects[10]
+  const sampled = sampleCurveObject(document, spline)
+
+  assert.equal(sampled.closed, false)
+  // 2 段 × 8 细分 + 首点 = 17 点。
+  assert.equal(sampled.points.length, 17)
+  assert.deepEqual(sampled.points[0], [2, 1, 0])
+  assert.deepEqual(sampled.points[sampled.points.length - 1], [4, 1, 0])
+  // 中间拟合点必须精确落在采样序列里（Catmull-Rom 的插值性质）。
+  assert.ok(sampled.points.some((point) => point[0] === 3 && point[1] === 1))
+  for (const point of sampled.points) closeTo(point[1], 1)
+  closeTo(curveLengthObject(document, spline), 2)
+
+  const summary = describeObject(document, 'cv-4')
+  assert.equal(summary.fitPointCount, 3)
+  assert.equal(summary.closed, false)
+  assert.deepEqual(summary.fitPoints, [
+    [2, 1, 0],
+    [3, 1, 0],
+    [4, 1, 0],
+  ])
+  closeTo(summary.length, 2)
+})
+
+test('闭合样条：首尾相接、闭合语义为 true，且至少 3 个拟合点', () => {
+  const base = makeCurveDocument()
+  const closedDocument = {
+    ...base,
+    objects: base.objects.map((object) =>
+      object.id === 'cv-4' ? { ...object, closed: true } : object,
+    ),
+  }
+  const sampled = sampleCurveObject(closedDocument, closedDocument.objects[10])
+  assert.equal(sampled.closed, true)
+  // 3 段 × 8 细分 + 首点 = 25 点，末点回到首点。
+  assert.equal(sampled.points.length, 25)
+  assert.deepEqual(sampled.points[sampled.points.length - 1], sampled.points[0])
+
+  // 只有 2 个拟合点无法闭合：返回空，避免 UI 画一条退化曲线。
+  const twoPointClosed = {
+    ...base,
+    objects: [
+      ...base.objects.filter((object) => object.id !== 'cv-4'),
+      { kind: 'spline', id: 'cv-4', fitPoints: ['pt-5', 'pt-6'], closed: true },
+    ],
+  }
+  assert.deepEqual(sampleCurveObject(twoPointClosed, twoPointClosed.objects[10]), {
+    points: [],
+    closed: false,
+  })
+})
+
+test('曲线引用缺失/退化：采样返回空，长度 undefined，不抛异常', () => {
+  const document = makeDocument()
+  // 缺少 center 的圆、缺少 fitPoints 的样条、非法 normal 的椭圆。
+  const brokenCircle = { kind: 'circle', id: 'cv-9', center: 'pt-404', normal: [0, 0, 1], radius: 1 }
+  const brokenSpline = { kind: 'spline', id: 'cv-8', fitPoints: ['pt-1'], closed: false }
+  const brokenEllipse = {
+    kind: 'ellipse',
+    id: 'cv-7',
+    center: 'pt-1',
+    normal: [0, 0, 0],
+    majorRadius: 2,
+    minorRadius: 1,
+    rotation: 0,
+  }
+  assert.deepEqual(sampleCurveObject(document, brokenCircle), { points: [], closed: false })
+  assert.deepEqual(sampleCurveObject(document, brokenSpline), { points: [], closed: false })
+  assert.deepEqual(sampleCurveObject(document, brokenEllipse), { points: [], closed: false })
+  assert.equal(curveLengthObject(document, brokenCircle), undefined)
+  assert.equal(curveLengthObject(document, brokenSpline), undefined)
+  assert.equal(curveLengthObject(document, brokenEllipse), undefined)
+
+  // 三点共线（pt-1/pt-4/pt-9 都在 X 轴上）定不出圆：弧按退化处理。
+  const collinearArc = { kind: 'arc', id: 'cv-6', start: 'pt-1', through: 'pt-4', end: 'pt-9' }
+  const collinearDocument = {
+    ...document,
+    objects: [
+      ...document.objects,
+      { kind: 'point', id: 'pt-9', point: [6, 0, 0] },
+      collinearArc,
+    ],
+  }
+  assert.deepEqual(sampleCurveObject(collinearDocument, collinearArc), {
+    points: [],
+    closed: false,
+  })
+  assert.equal(curveLengthObject(collinearDocument, collinearArc), undefined)
+})
+
+test('绘制数据：curves 输出 segments/closed/length，line/polyline 旧字段保留', () => {
+  const document = makeCurveDocument()
+  const data = buildDrawData(document)
+
+  assert.deepEqual(
+    data.curves.map((curve) => [curve.kind, curve.segments.length, curve.closed]),
+    [
+      ['circle', 65, true],
+      ['arc', 33, false],
+      ['ellipse', 65, true],
+      ['spline', 17, false],
+    ],
+  )
+  closeTo(data.curves[0].length, 4 * Math.PI)
+  assert.deepEqual(data.curves[0].segments[0], [2, 0, 0])
+
+  // 旧文档仍经 lines/polylines 暴露同一份顶点，P169 消费者不受影响。
+  const legacy = buildDrawData(makeDocument())
+  assert.equal(legacy.lines.length, 1)
+  assert.equal(legacy.curves.length, 2)
+  assert.equal(legacy.curves[0].kind, 'line')
+  assert.equal(legacy.curves[0].segments.length, 2)
+  assert.equal(legacy.curves[1].closed, false)
+  assert.deepEqual(legacy.curves[1].segments, legacy.polylines[0].vertices)
+
+  // 隐藏曲线仍在 curves 里，但 visible=false。
+  const hiddenDocument = {
+    ...document,
+    objects: document.objects.map((object) =>
+      object.id === 'cv-1' ? { ...object, style: { visible: false, name: '参考圆' } } : object,
+    ),
+  }
+  const hidden = buildDrawData(hiddenDocument)
+  assert.equal(hidden.curves[0].visible, false)
+  assert.equal(hidden.curves[0].name, '参考圆')
+})
+
+test('曲线包围盒与对象中心：极值来自采样，中心用包围盒中心', () => {
+  const document = makeCurveDocument()
+  assert.deepEqual(collectBounds(document), { min: [-4, -2, 0], max: [4, 2, 0] })
+  assert.deepEqual(objectCenter(document, 'cv-1'), [0, 0, 0])
+  assert.deepEqual(objectCenter(document, 'cv-2'), [0, 0.5, 0])
+  assert.deepEqual(objectCenter(document, 'cv-3'), [0, 0, 0])
+  assert.deepEqual(objectCenter(document, 'cv-4'), [3, 1, 0])
+  // 缺失引用 → null，调试钩子 project() 不会返回假坐标。
+  assert.equal(objectCenter(document, 'cv-404'), null)
+})
+
+test('曲线属性摘要：圆/弧/椭圆/样条的中文类型与面板字段', () => {
+  assert.equal(GEO_KIND_LABELS.circle, '圆')
+  assert.equal(GEO_KIND_LABELS.arc, '弧')
+  assert.equal(GEO_KIND_LABELS.ellipse, '椭圆')
+  assert.equal(GEO_KIND_LABELS.spline, '样条')
+
+  const document = makeCurveDocument()
+  const circle = describeObject(document, 'cv-1')
+  assert.equal(circle.kindLabel, '圆')
+  assert.deepEqual(circle.center, [0, 0, 0])
+  assert.equal(circle.radius, 2)
+  assert.deepEqual(circle.normal, [0, 0, 1])
+  assert.equal(circle.length, 4 * Math.PI)
+
+  const ellipse = describeObject(document, 'cv-3')
+  assert.equal(ellipse.kindLabel, '椭圆')
+  assert.deepEqual(ellipse.center, [0, 0, 0])
+  assert.equal(ellipse.majorRadius, 4)
+  assert.equal(ellipse.minorRadius, 2)
+
+  const spline = describeObject(document, 'cv-4')
+  assert.equal(spline.kindLabel, '样条')
+  assert.equal(spline.fitPointCount, 3)
+  assert.equal(spline.closed, false)
+
+  // 两条退化曲线：仍能返回摘要（面板不至于空白），但缺几何字段。
+  const brokenDocument = {
+    ...document,
+    objects: [
+      ...document.objects,
+      { kind: 'circle', id: 'cv-9', center: 'pt-404', normal: [0, 0, 1], radius: 1 },
+    ],
+  }
+  const broken = describeObject(brokenDocument, 'cv-9')
+  assert.equal(broken.center, undefined)
+  assert.equal(broken.length, undefined)
+})
+
+test('屏幕拾取：曲线按折线参与线拾取，优先于面、低于点', () => {
+  const document = makeCurveOverSurfaceDocument()
+  // 世界 (2,0) → 屏幕 (120,50)：落在圆上、且在矩形面内 → 圆赢（曲线优先于面）。
+  assert.deepEqual(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 120, y: 50 }), {
+    id: 'cv-1',
+    kind: 'circle',
+    distance: 0,
+  })
+  // 世界 (3,3) → 屏幕 (130,35)：在面内、离圆远 → 面。
+  assert.deepEqual(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 130, y: 35 }), {
+    id: 'sf-1',
+    kind: 'planar-surface',
+    distance: 0,
+  })
+  // 点叠在圆外接点以外的空白处：点仍然最高。世界 (0,0) → 屏幕 (100,50) = pt-1。
+  assert.deepEqual(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 100, y: 50 }), {
+    id: 'pt-1',
+    kind: 'point',
+    distance: 0,
+  })
+  // 空白：圆外、面外。
+  assert.equal(pickInScreenSpace(document, ORTHO, WIDTH, HEIGHT, { x: 190, y: 90 }), null)
+
+  // 曲线与曲线同优先级时按距离近者赢：屏幕 (120,50) 同时靠近圆的 0° 点与
+  // 圆弧采样点（若存在）；构造一条与圆同点的直线，距离相同则先入者保留。
+  const withLine = {
+    ...document,
+    objects: [
+      ...document.objects,
+      { kind: 'line', id: 'cv-2', start: 'pt-1', end: 'pt-2' },
+    ],
+  }
+  const onBoth = pickInScreenSpace(withLine, ORTHO, WIDTH, HEIGHT, { x: 120, y: 50 })
+  assert.equal(onBoth.kind, 'circle')
+  assert.equal(onBoth.distance, 0)
 })
