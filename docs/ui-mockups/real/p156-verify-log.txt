@@ -1,0 +1,81 @@
+夹具 /home/zhuoju36/software-automation/bio/examples/bio-demo-web/examples/three-story-frame.project.json → /tmp/p156-workspace/三层框架示例/project.json
+服务 PID=3299781 端口 5217
+PASS 求解全部工况成功：{"ok":true,"cases":["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]}
+PASS 结果含恒载/活载：["屈曲参考","恒载","活载","温度","风X","风Y","组合1：1.2恒+1.4活","组合2：1.0恒+1.0风X","组合3：1.0恒+1.0风Y","组合4：1.2恒+1.4活+0.84风X"]
+{
+  "恒载": {
+    "none": {
+      "hash": "5509b6d6e107",
+      "caseName": "恒载",
+      "view": "none",
+      "frameStressCase": null,
+      "frameStressCount": null
+    },
+    "deformation": {
+      "hash": "c5922832b66b",
+      "caseName": "恒载",
+      "view": "deformation",
+      "frameStressCase": null,
+      "frameStressCount": null
+    },
+    "momentY": {
+      "hash": "73c4e8b39c6b",
+      "caseName": "恒载",
+      "view": "momentY",
+      "frameStressCase": null,
+      "frameStressCount": null
+    },
+    "frameStress": {
+      "hash": "5fb97c69ce86",
+      "caseName": "恒载",
+      "view": "frameStress",
+      "frameStressCase": "恒载",
+      "frameStressCount": 63
+    }
+  },
+  "活载": {
+    "none": {
+      "hash": "df58d23f5ac4",
+      "caseName": "活载",
+      "view": "none",
+      "frameStressCase": "活载",
+      "frameStressCount": 63
+    },
+    "deformation": {
+      "hash": "eb42625b6a68",
+      "caseName": "活载",
+      "view": "deformation",
+      "frameStressCase": null,
+      "frameStressCount": null
+    },
+    "momentY": {
+      "hash": "aab7f00fa4c9",
+      "caseName": "活载",
+      "view": "momentY",
+      "frameStressCase": null,
+      "frameStressCount": null
+    },
+    "frameStress": {
+      "hash": "d54d96303915",
+      "caseName": "活载",
+      "view": "frameStress",
+      "frameStressCase": "活载",
+      "frameStressCount": 63
+    }
+  }
+}
+PASS 恒载：原始 → 位移画面更新：5509b6d6e107 / c5922832b66b
+PASS 恒载：位移 → 框架内力画面更新：c5922832b66b / 73c4e8b39c6b
+PASS 恒载：框架内力 → 框架应力画面更新：73c4e8b39c6b / 5fb97c69ce86
+PASS 恒载：框架应力数据属于当前工况：恒载 / 63
+PASS 活载：原始 → 位移画面更新：df58d23f5ac4 / eb42625b6a68
+PASS 活载：位移 → 框架内力画面更新：eb42625b6a68 / aab7f00fa4c9
+PASS 活载：框架内力 → 框架应力画面更新：aab7f00fa4c9 / d54d96303915
+PASS 活载：框架应力数据属于当前工况：活载 / 63
+PASS deformation：恒载 ↔ 活载画面更新：c5922832b66b / eb42625b6a68
+PASS momentY：恒载 ↔ 活载画面更新：73c4e8b39c6b / aab7f00fa4c9
+PASS frameStress：恒载 ↔ 活载画面更新：5fb97c69ce86 / d54d96303915
+PASS 切回恒载弯矩视图恢复原画面：73c4e8b39c6b / 73c4e8b39c6b
+PASS 浏览器控制台 0 非预期 error
+
+合计：15/15 PASS

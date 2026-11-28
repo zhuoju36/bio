@@ -6636,6 +6636,11 @@ export const viewportPanel = createViewportPanel(function mount(container) {
           if (
             solutionChanged ||
             caseChanged ||
+            // 视图本身切换（原始→变形→内力→框架应力）必须重建结果层：
+            // 这段是没有 geometry/document 重建的快速路径，之前漏了
+            // viewChanged，导致同工况只切视图时画面停在上一张图（P156）。
+            // 框架应力另有一次异步 frameStressChanged 补画，但变形/内力是同步的。
+            viewChanged ||
             scaleChanged ||
             contourChanged ||
             frameStressChanged ||
