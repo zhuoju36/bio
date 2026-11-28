@@ -1,0 +1,746 @@
+/**
+ * B-rep 编辑内核会话（P181/M4）：**body → /api/solid/brep → 结果网格**。
+ *
+ * ```
+ * 源实体（/api/solid） ── POST /api/solid/brep              （圆角/倒角/抽壳/偏移/加厚/截面）
+ *                        POST /api/solid/brep/tessellate    （取显示网格 + faceOfTriangle/边线）
+ *                        POST /api/solid/brep/dispose       （清空结果/卸载）
+ * ```
+ *
+ * 为什么单独成会话（而不是塞进视口或命令）：
+ *  - 请求顺序、缓存、错误映射要能在 Node 里用 mock fetch 单测，不加载 three/DOM；
+ *  - 结果**不替换源 body**：brep 是独立命名空间（`brep-N`），源仍保留在
+ *    `session.js` 的体列表里，视口可切换显示源/结果；
+ *  - 内核错误（400/404/422/503）的 message 原样进结果，绝不伪造体积/面数。
+ *
+ * 与 `/api/solid/tessellate` 的区别：B-rep 结果可能是**纯边**（section：
+ * positions/indices 为空、只有 edges），所以这里用独立的归一化函数，
+ * 不套"必须至少 3 个顶点"的 body 网格校验。
+ *
+ * 本文件不 import three、不碰 DOM。
+ */
+
+/** B-rep 内核端点（与 `examples/bio-demo-web/src/geo-brep-api.ts` 的 M4 路由一致）。 */
+export const GEO_BREP_ENDPOINTS = Object.freeze({
+  apply: '/api/solid/brep',
+  tessellate: '/api/solid/brep/tessellate',
+  dispose: '/api/solid/brep/dispose',
+})
+
+/** 六种 B-rep 编辑（内核 `GeoBrepOp['kind']`）。 */
+export const BREP_KINDS = Object.freeze([
+  'fillet',
+  'chamfer',
+  'shell',
+  'offset',
+  'thicken',
+  'section',
+])
+
+/** 面板/通知用的中文名；命令标题不从这里取（命令表要稳定）。 */
+export const BREP_KIND_LABELS = Object.freeze({
+  fillet: '圆角',
+  chamfer: '倒角',
+  shell: '抽壳',
+  offset: '偏移体',
+  thicken: '加厚',
+  section: '截面',
+})
+
+/** 显示模式：只看结果 / 源+结果 / 只看源。 */
+export const BREP_DISPLAY_MODES = Object.freeze(['result', 'both', 'source'])
+
+export const BREP_DISPLAY_LABELS = Object.freeze({
+  result: '结果',
+  both: '源+结果',
+  source: '源',
+})
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function messageOf(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function fail(message, code = 'brep-request-failed', extra = {}) {
+  return { ok: false, code, message, ...extra }
+}
+
+/**
+ * 三角形下标 → B-Rep 面号（`tessellate.faceOfTriangle` 同口径）。
+ *
+ * 返回 `null` 表示"这个三角形没有面号"（缺字段/越界/非整数），调用方应当
+ * 当作没点中面，而不是回落到 0——0 是一个合法的面。
+ */
+export function faceIdOfTriangle(faceOfTriangle, triangleIndex) {
+  if (faceOfTriangle === null || faceOfTriangle === undefined) return null
+  if (typeof faceOfTriangle.length !== 'number') return null
+  if (!Number.isInteger(triangleIndex) || triangleIndex < 0) return null
+  if (triangleIndex >= faceOfTriangle.length) return null
+  const value = faceOfTriangle[triangleIndex]
+  return Number.isInteger(value) && value >= 0 ? value : null
+}
+
+/** 面号集合 → 命中的三角形下标（视口高亮选中面时用；纯函数便于单测）。 */
+export function trianglesOfFaces(faceOfTriangle, faceIds) {
+  if (faceOfTriangle === null || faceOfTriangle === undefined) return []
+  if (typeof faceOfTriangle.length !== 'number') return []
+  const wanted = new Set(
+    (Array.isArray(faceIds) ? faceIds : []).filter(
+      (faceId) => Number.isInteger(faceId) && faceId >= 0,
+    ),
+  )
+  if (wanted.size === 0) return []
+  const triangles = []
+  for (let index = 0; index < faceOfTriangle.length; index += 1) {
+    if (wanted.has(faceOfTriangle[index])) triangles.push(index)
+  }
+  return triangles
+}
+
+/**
+ * 归一化抽壳的 faceIds：去重、升序、只接受非负整数。
+ *
+ * `null`/空数组表示"不指定面"＝封闭空腔（内核口径），不是错误。
+ */
+export function normalizeFaceIds(faceIds) {
+  if (faceIds === null || faceIds === undefined) {
+    return { ok: true, faceIds: null }
+  }
+  if (!Array.isArray(faceIds)) {
+    return fail('抽壳的 faceIds 必须是面号数组。', 'brep-invalid-parameter', { field: 'faceIds' })
+  }
+  const unique = []
+  for (const value of faceIds) {
+    if (!Number.isInteger(value) || value < 0) {
+      return fail(
+        `抽壳的 faceIds 必须是非负整数（收到 ${String(value)}）。`,
+        'brep-invalid-parameter',
+        { field: 'faceIds' },
+      )
+    }
+    if (!unique.includes(value)) unique.push(value)
+  }
+  unique.sort((a, b) => a - b)
+  return { ok: true, faceIds: unique.length === 0 ? null : unique }
+}
+
+/**
+ * 校验并规范化一个 B-rep op。
+ *
+ * 本地只拦"不可能被内核接受"的形态（未知 kind、缺 id、非正参数）；几何
+ * 能不能做出来交给内核——这里不替内核猜结果，失败时服务端 message 才是
+ * 用户看到的原文。
+ */
+export function validateBrepOp(op) {
+  if (!isRecord(op)) {
+    return fail('B-rep 操作必须是对象（GeoBrepOp）。', 'brep-invalid-parameter', { field: 'body' })
+  }
+  const kind = op.kind
+  if (!BREP_KINDS.includes(kind)) {
+    return fail(
+      `未知的 B-rep 操作「${String(kind)}」；只支持 ${BREP_KINDS.join(' / ')}。`,
+      'brep-invalid-parameter',
+      { field: 'kind' },
+    )
+  }
+  const bodyId = op.bodyId
+  if (
+    (typeof bodyId !== 'string' && typeof bodyId !== 'number') ||
+    String(bodyId) === ''
+  ) {
+    return fail('B-rep 操作缺少 bodyId。', 'brep-invalid-parameter', { field: 'bodyId' })
+  }
+  const positive = (value, field, label) => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) {
+      return fail(`${label}必须是大于 0 的有限数。`, 'brep-invalid-parameter', { field })
+    }
+    return null
+  }
+  const positiveField = (field, label) => {
+    const problem = positive(op[field], field, label)
+    if (problem !== null) return problem
+    return null
+  }
+  const normalized = { kind, bodyId }
+  if (kind === 'fillet') {
+    const problem = positiveField('radius', '圆角半径')
+    if (problem !== null) return problem
+    normalized.radius = op.radius
+  } else if (kind === 'chamfer') {
+    const problem = positiveField('distance', '倒角距离')
+    if (problem !== null) return problem
+    normalized.distance = op.distance
+  } else if (kind === 'shell') {
+    const problem = positiveField('thickness', '抽壳壁厚')
+    if (problem !== null) return problem
+    normalized.thickness = op.thickness
+    const faceIds = normalizeFaceIds(op.faceIds)
+    if (!faceIds.ok) return faceIds
+    // 空数组＝封闭空腔：连 faceIds 字段都不发，避免两种"没有面"的口径。
+    if (faceIds.faceIds !== null) normalized.faceIds = faceIds.faceIds
+  } else if (kind === 'offset') {
+    if (typeof op.distance !== 'number' || !Number.isFinite(op.distance) || op.distance === 0) {
+      return fail('偏移距离必须是非零有限数。', 'brep-invalid-parameter', { field: 'distance' })
+    }
+    normalized.distance = op.distance
+  } else if (kind === 'thicken') {
+    const problem = positiveField('thickness', '加厚厚度')
+    if (problem !== null) return problem
+    normalized.thickness = op.thickness
+  } else {
+    const otherBodyId = op.otherBodyId
+    if (
+      (typeof otherBodyId !== 'string' && typeof otherBodyId !== 'number') ||
+      String(otherBodyId) === ''
+    ) {
+      return fail('截面操作缺少 otherBodyId。', 'brep-invalid-parameter', { field: 'otherBodyId' })
+    }
+    if (String(otherBodyId) === String(bodyId)) {
+      return fail('截面的两个实体不能是同一个。', 'brep-invalid-parameter', { field: 'otherBodyId' })
+    }
+    normalized.otherBodyId = otherBodyId
+  }
+  return { ok: true, op: normalized }
+}
+
+/**
+ * 非 2xx / `{ok:false}` → 带原文的失败（与 surface/mesh 会话同一族错误口径）。
+ */
+function failureFromResponse(status, body) {
+  const error = isRecord(body) && isRecord(body.error) ? body.error : {}
+  const code =
+    typeof error.code === 'string' && error.code !== ''
+      ? error.code
+      : status > 0
+        ? `brep-http-${status}`
+        : 'brep-request-failed'
+  let message =
+    typeof error.message === 'string' && error.message.trim() !== '' ? error.message.trim() : ''
+  if (message === '') {
+    message =
+      status >= 500
+        ? `B-rep 内核暂时不可用（HTTP ${status}）。`
+        : status > 0
+          ? `B-rep 内核请求失败（HTTP ${status}）。`
+          : 'B-rep 内核请求失败。'
+  }
+  const result = { ok: false, code, message, status }
+  if (typeof error.field === 'string' && error.field !== '') result.field = error.field
+  return result
+}
+
+/**
+ * 边线对象/数组 → `LineSegments` 可直接消费的扁平线段坐标。
+ *
+ * 内核给的是 `{points:[x0,y0,z0, x1,y1,z1, …]}`（一条边可能是多段折线），
+ * three 的 `LineSegments` 要的是"每两个点一段"，所以折线要展开成相邻点对。
+ * 认不出的边跳过，不让一条坏边拖垮整个结果（截面没有面、边就是全部内容）。
+ */
+export function flattenBrepEdges(edges) {
+  if (!Array.isArray(edges)) return { segments: new Float32Array(0), edgeCount: 0 }
+  const segments = []
+  let edgeCount = 0
+  for (const edge of edges) {
+    const points = isRecord(edge) ? edge.points : edge
+    if (!Array.isArray(points)) continue
+    if (points.length < 6 || points.length % 3 !== 0) continue
+    if (!points.every((value) => typeof value === 'number' && Number.isFinite(value))) continue
+    edgeCount += 1
+    for (let index = 0; index + 5 < points.length; index += 3) {
+      segments.push(
+        points[index],
+        points[index + 1],
+        points[index + 2],
+        points[index + 3],
+        points[index + 4],
+        points[index + 5],
+      )
+    }
+  }
+  return { segments: Float32Array.from(segments), edgeCount }
+}
+
+/**
+ * 校验并归一化 `POST /api/solid/brep/tessellate` 的响应。
+ *
+ * 与 body 网格校验的关键差别：允许 `positions/indices` 为空（截面只有边），
+ * 但"既没有三角形也没有边"仍是坏响应。`faceOfTriangle` 用于面选择。
+ *
+ * @returns {{ok:true, mesh:{positions:Float32Array,normals:Float32Array|null,indices:Uint32Array|null,faceOfTriangle:Uint32Array|null,edges:Float32Array}, faceCount:number|null, triangleCount:number, edgeCount:number} | {ok:false,code:string,message:string}}
+ */
+export function normalizeBrepTessellation(payload) {
+  if (!isRecord(payload)) {
+    return fail('B-rep 网格响应不是对象。', 'brep-invalid-response')
+  }
+  if (payload.ok !== true) {
+    return failureFromResponse(200, payload)
+  }
+  const mesh = payload.mesh
+  if (!isRecord(mesh)) return fail('B-rep 网格响应缺少 mesh。', 'brep-invalid-response')
+  if (!Array.isArray(mesh.positions)) {
+    return fail('mesh.positions 不是数组。', 'brep-invalid-response')
+  }
+  if (
+    mesh.positions.length % 3 !== 0 ||
+    !mesh.positions.every((value) => typeof value === 'number' && Number.isFinite(value))
+  ) {
+    return fail('mesh.positions 不是有限数字三元组。', 'brep-invalid-response')
+  }
+  const vertexCount = mesh.positions.length / 3
+
+  let normals = null
+  if (Array.isArray(mesh.normals) && mesh.normals.length === mesh.positions.length) {
+    if (mesh.normals.every((value) => typeof value === 'number' && Number.isFinite(value))) {
+      normals = Float32Array.from(mesh.normals)
+    }
+  }
+
+  let indices = null
+  if (mesh.indices !== undefined && mesh.indices !== null) {
+    if (!Array.isArray(mesh.indices) || mesh.indices.length % 3 !== 0) {
+      return fail('mesh.indices 必须是三元组索引数组。', 'brep-invalid-response')
+    }
+    if (
+      mesh.indices.some(
+        (value) => !Number.isInteger(value) || value < 0 || value >= vertexCount,
+      )
+    ) {
+      return fail('mesh.indices 超出顶点范围。', 'brep-invalid-response')
+    }
+    indices = Uint32Array.from(mesh.indices)
+  }
+  const triangleCount = indices === null ? 0 : indices.length / 3
+
+  const faceCount =
+    typeof payload.faceCount === 'number' && Number.isFinite(payload.faceCount)
+      ? payload.faceCount
+      : null
+  let faceOfTriangle = null
+  if (Array.isArray(mesh.faceOfTriangle)) {
+    if (
+      mesh.faceOfTriangle.length !== triangleCount ||
+      mesh.faceOfTriangle.some(
+        (value) =>
+          !Number.isInteger(value) ||
+          value < 0 ||
+          (faceCount !== null && value >= faceCount),
+      )
+    ) {
+      return fail('mesh.faceOfTriangle 与三角形数/面数不一致。', 'brep-invalid-response')
+    }
+    faceOfTriangle = Uint32Array.from(mesh.faceOfTriangle)
+  }
+
+  const edges = flattenBrepEdges(mesh.edges)
+  if (triangleCount === 0 && edges.edgeCount === 0) {
+    return fail('B-rep 结果既没有三角形也没有边线。', 'brep-invalid-response')
+  }
+
+  return {
+    ok: true,
+    mesh: {
+      positions: Float32Array.from(mesh.positions),
+      normals,
+      indices,
+      faceOfTriangle,
+      edges: edges.segments,
+    },
+    faceCount,
+    triangleCount,
+    edgeCount: edges.edgeCount,
+  }
+}
+
+/** `GeoBrepResult` 的形态校验：brepId 是后续操作的入口，缺了就当坏响应。 */
+function normalizeBrepResult(value) {
+  if (!isRecord(value)) return null
+  if (typeof value.brepId !== 'string' || value.brepId === '') return null
+  if (!BREP_KINDS.includes(value.kind)) return null
+  if (typeof value.area !== 'number' || !Number.isFinite(value.area)) return null
+  if (!Number.isInteger(value.faceCount) || value.faceCount < 0) return null
+  if (typeof value.valid !== 'boolean') return null
+  if (
+    !isRecord(value.bounds) ||
+    !Array.isArray(value.bounds.min) ||
+    !Array.isArray(value.bounds.max) ||
+    value.bounds.min.length < 3 ||
+    value.bounds.max.length < 3 ||
+    !value.bounds.min.slice(0, 3).every((item) => typeof item === 'number' && Number.isFinite(item)) ||
+    !value.bounds.max.slice(0, 3).every((item) => typeof item === 'number' && Number.isFinite(item))
+  ) {
+    return null
+  }
+  const result = {
+    brepId: value.brepId,
+    kind: value.kind,
+    area: value.area,
+    bounds: { min: value.bounds.min.slice(0, 3), max: value.bounds.max.slice(0, 3) },
+    faceCount: value.faceCount,
+    valid: value.valid,
+  }
+  if (typeof value.volume === 'number' && Number.isFinite(value.volume)) {
+    result.volume = value.volume
+  }
+  return result
+}
+
+/** 对外可见的结果（不含大数组 mesh；视口/调试钩子按需要再 `get`）。 */
+function publicRecord(record) {
+  return {
+    brepId: record.brepId,
+    kind: record.kind,
+    volume: Number.isFinite(record.volume) ? record.volume : null,
+    area: record.area,
+    faceCount: record.faceCount,
+    valid: record.valid,
+    bounds: record.bounds,
+    sourceBodyId: record.sourceBodyId,
+    sourceBodyIds: [...record.sourceBodyIds],
+    loading: record.loading === true,
+    selected: record.selected === true,
+    hasMesh: record.mesh !== null,
+    triangleCount: record.triangleCount,
+    edgeCount: record.edgeCount,
+    meshError: record.meshError,
+  }
+}
+
+/**
+ * 创建 B-rep 编辑会话。
+ *
+ * @param {object} [options]
+ * @param {(path:string, init?:object)=>Promise<Response>} [options.fetchImpl]
+ * @param {(state:object)=>void} [options.onChange] 每次状态变化回调（测试用）
+ */
+export function createGeoBrepSession(options = {}) {
+  const fetchImpl =
+    typeof options.fetchImpl === 'function'
+      ? options.fetchImpl
+      : (path, init) => globalThis.fetch(path, init)
+  const listeners = new Set()
+  /** brepId → 记录；mesh 是大数组，对外 state 只给 publicRecord。 */
+  const records = new Map()
+  /** 结果顺序（先做的在前；面板显示"最近"用最后一项）。 */
+  let order = []
+  /** 串行化所有内核操作：连点命令/apply 后立刻 tessellate 都按到达顺序执行。 */
+  let chain = Promise.resolve()
+  let released = false
+
+  const ui = {
+    displayMode: 'both',
+    selectedBrepId: null,
+    lastError: null,
+  }
+
+  function emit() {
+    const value = state()
+    for (const listener of listeners) {
+      try {
+        listener(value)
+      } catch (error) {
+        // 一个订阅者（视口/面板）出错不能拖垮会话。
+        console.warn('[bio-plugin-cad3d] B-rep 会话订阅者失败', error)
+      }
+    }
+    options.onChange?.(value)
+  }
+
+  function subscribe(listener) {
+    if (typeof listener !== 'function') return () => {}
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+
+  function state() {
+    return {
+      results: order
+        .map((brepId) => records.get(brepId))
+        .filter((record) => record !== undefined)
+        .map(publicRecord),
+      displayMode: ui.displayMode,
+      selectedBrepId: ui.selectedBrepId,
+      lastError: ui.lastError,
+    }
+  }
+
+  function get(brepId) {
+    return records.get(String(brepId))
+  }
+
+  function lastResult() {
+    const id = order.at(-1)
+    const record = id === undefined ? undefined : records.get(id)
+    return record === undefined ? null : publicRecord(record)
+  }
+
+  function setLastError(message) {
+    ui.lastError = typeof message === 'string' && message !== '' ? message : null
+  }
+
+  function requestJson(path, payload) {
+    return (async () => {
+      let response
+      try {
+        response = await fetchImpl(path, {
+          method: 'POST',
+          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+      } catch (error) {
+        return fail(`B-rep 内核请求失败：${messageOf(error)}`, 'brep-network-error')
+      }
+      let body = null
+      try {
+        body = await response.json()
+      } catch {
+        body = null
+      }
+      if (!response.ok) return failureFromResponse(response.status, body)
+      if (!isRecord(body) || body.ok !== true) return failureFromResponse(response.status, body)
+      return { ok: true, payload: body }
+    })()
+  }
+
+  function queue(task) {
+    const runTask = chain.then(task, task)
+    chain = runTask.then(
+      () => undefined,
+      () => undefined,
+    )
+    return runTask
+  }
+
+  function apply(op) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      const validated = validateBrepOp(op)
+      if (!validated.ok) {
+        setLastError(validated.message)
+        emit()
+        return validated
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.apply, validated.op)
+      if (!response.ok) {
+        setLastError(response.message)
+        emit()
+        return response
+      }
+      const result = normalizeBrepResult(response.payload.result)
+      if (result === null) {
+        const message = 'B-rep 内核返回的结果无法识别（缺 brepId/kind/area/faceCount/valid）。'
+        setLastError(message)
+        emit()
+        return fail(message, 'brep-invalid-response')
+      }
+
+      const previous = records.get(result.brepId)
+      const record = {
+        brepId: result.brepId,
+        kind: result.kind,
+        volume: Number.isFinite(result.volume) ? result.volume : null,
+        area: result.area,
+        bounds: result.bounds,
+        faceCount: result.faceCount,
+        valid: result.valid,
+        sourceBodyId: validated.op.bodyId,
+        sourceBodyIds:
+          validated.op.kind === 'section'
+            ? [validated.op.bodyId, validated.op.otherBodyId]
+            : [validated.op.bodyId],
+        mesh: previous?.mesh ?? null,
+        triangleCount: previous?.triangleCount ?? null,
+        edgeCount: previous?.edgeCount ?? null,
+        meshError: previous?.meshError ?? null,
+        loading: false,
+        selected: ui.selectedBrepId === result.brepId,
+      }
+      if (previous === undefined) order = [...order, result.brepId]
+      records.set(result.brepId, record)
+      setLastError(null)
+      // 刚做完的操作结果就是用户想看的：选中它，并默认切到「结果」，
+      // 源保留为半透明参考。历史结果仍在列表里，但视口只画当前选中的一个
+      // ——多个结果几何叠在同一位置会互相遮挡，看不出是哪次编辑的结果。
+      ui.selectedBrepId = result.brepId
+      ui.displayMode = 'result'
+      emit()
+      return { ok: true, brepId: result.brepId, result, record: publicRecord(record) }
+    })
+  }
+
+  /**
+   * 取结果网格（`faceOfTriangle` / `edges` 用于面选择与显示）。
+   *
+   * 成功一次就缓存：同一结果的视口重绘/面板查询不再发请求。失败的网格
+   * 不缓存，`force:true` 可重试；失败原文写进 `meshError`，结果本身保留。
+   */
+  function tessellate(brepId, request = {}) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepId !== 'string' || brepId === '') {
+        return fail('网格化需要非空的 brepId。', 'brep-invalid-parameter', { field: 'brepId' })
+      }
+      const record = records.get(brepId)
+      if (record !== undefined && record.mesh !== null && request.force !== true) {
+        return {
+          ok: true,
+          mesh: record.mesh,
+          faceCount: record.faceCount,
+          triangleCount: record.triangleCount,
+          edgeCount: record.edgeCount,
+          cached: true,
+        }
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.tessellate, { brepId })
+      if (!response.ok) {
+        if (record !== undefined) {
+          record.loading = false
+          record.meshError = response.message
+          emit()
+        }
+        setLastError(response.message)
+        return response
+      }
+      const normalized = normalizeBrepTessellation(response.payload)
+      if (!normalized.ok) {
+        if (record !== undefined) {
+          record.loading = false
+          record.meshError = normalized.message
+          emit()
+        }
+        setLastError(normalized.message)
+        return normalized
+      }
+      if (record !== undefined) {
+        record.mesh = normalized.mesh
+        record.triangleCount = normalized.triangleCount
+        record.edgeCount = normalized.edgeCount
+        record.meshError = null
+        record.loading = false
+        emit()
+      }
+      return {
+        ok: true,
+        mesh: normalized.mesh,
+        faceCount: normalized.faceCount ?? record?.faceCount ?? null,
+        triangleCount: normalized.triangleCount,
+        edgeCount: normalized.edgeCount,
+      }
+    })
+  }
+
+  function dispose(brepId) {
+    return queue(async () => {
+      if (released) return fail('B-rep 会话已释放。', 'brep-released')
+      if (typeof brepId !== 'string' || brepId === '') {
+        return fail('释放需要非空的 brepId。', 'brep-invalid-parameter', { field: 'brepId' })
+      }
+      const response = await requestJson(GEO_BREP_ENDPOINTS.dispose, { brepId })
+      if (!response.ok) {
+        setLastError(response.message)
+        return response
+      }
+      records.delete(brepId)
+      order = order.filter((id) => id !== brepId)
+      if (ui.selectedBrepId === brepId) ui.selectedBrepId = null
+      emit()
+      return { ok: true, brepId, disposed: response.payload.disposed !== false }
+    })
+  }
+
+  /**
+   * 清空全部结果（命令 `cad3d.brep.clear` / 卸载）。
+   *
+   * 与 `session.deleteAll` 同一取舍：即使某个 dispose 失败，本地结果列表也
+   * 照样清空（否则用户无法继续），返回**第一条服务端原文**；内核里残留的
+   * brep 会在下次操作/内核重启时消失，不在这里掩饰。
+   */
+  function clearAll() {
+    // 先同步快照：plugin 卸载时是 `disposeAll()` 后立刻 `release()`，队列任务
+    // 要到下一次微任务才跑；若那时再读 `order`，release 已经把它清空，内核里
+    // 的结果就永远没人 dispose 了。
+    const pending = [...order]
+    return queue(async () => {
+      const problems = []
+      for (const brepId of pending) {
+        const response = await requestJson(GEO_BREP_ENDPOINTS.dispose, { brepId })
+        if (!response.ok) problems.push(response.message)
+        records.delete(brepId)
+      }
+      const removed = new Set(pending)
+      order = order.filter((brepId) => !removed.has(brepId))
+      if (ui.selectedBrepId !== null && removed.has(ui.selectedBrepId)) {
+        ui.selectedBrepId = null
+      }
+      setLastError(problems.length > 0 ? problems[0] : null)
+      emit()
+      if (problems.length > 0) {
+        return fail(problems[0], 'brep-dispose-failed', { cleared: pending.length })
+      }
+      return { ok: true, cleared: pending.length }
+    })
+  }
+
+  function select(brepId) {
+    if (brepId === null || brepId === undefined) {
+      ui.selectedBrepId = null
+      emit()
+      return { ok: true, selectedBrepId: null }
+    }
+    const key = String(brepId)
+    if (!records.has(key)) {
+      return fail(`未找到 B-rep 结果 ${key}。`, 'brep-not-found')
+    }
+    ui.selectedBrepId = key
+    emit()
+    return { ok: true, selectedBrepId: key }
+  }
+
+  function setDisplayMode(mode) {
+    if (!BREP_DISPLAY_MODES.includes(mode)) {
+      return fail(
+        `未知的显示模式「${String(mode)}」；只支持 ${BREP_DISPLAY_MODES.join(' / ')}。`,
+        'brep-invalid-parameter',
+      )
+    }
+    ui.displayMode = mode
+    emit()
+    return { ok: true, displayMode: mode }
+  }
+
+  function cycleDisplayMode() {
+    const index = BREP_DISPLAY_MODES.indexOf(ui.displayMode)
+    const next = BREP_DISPLAY_MODES[(index + 1) % BREP_DISPLAY_MODES.length]
+    ui.displayMode = next
+    emit()
+    return next
+  }
+
+  function release() {
+    released = true
+    listeners.clear()
+    records.clear()
+    order = []
+  }
+
+  return {
+    subscribe,
+    state,
+    get,
+    lastResult,
+    apply,
+    tessellate,
+    dispose,
+    clearAll,
+    disposeAll: clearAll,
+    select,
+    setDisplayMode,
+    cycleDisplayMode,
+    release,
+    endpoints: GEO_BREP_ENDPOINTS,
+  }
+}

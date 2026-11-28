@@ -116,6 +116,18 @@ test('网格校验：错字段只报原因、不抛异常', () => {
   }
 })
 
+test('网格校验：faceOfTriangle 保留为 Uint32Array（shell 面选择用）', () => {
+  const result = normalizeTessellation(tessellation({ faceOfTriangle: [0] }))
+  assert.equal(result.ok, true)
+  assert.ok(result.mesh.faceOfTriangle instanceof Uint32Array)
+  assert.deepEqual([...result.mesh.faceOfTriangle], [0])
+  const missing = normalizeTessellation(tessellation())
+  assert.equal(missing.mesh.faceOfTriangle, null)
+  const bad = normalizeTessellation(tessellation({ faceOfTriangle: [1], faceCount: 1 }))
+  assert.equal(bad.ok, false)
+  assert.match(bad.message, /faceOfTriangle/)
+})
+
 test('网格校验：没有法线/索引时保留 null（显式 null 与缺字段同义）', () => {
   for (const [normals, indices] of [
     [undefined, undefined],
