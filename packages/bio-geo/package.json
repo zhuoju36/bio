@@ -1,0 +1,22 @@
+{
+  "name": "@zhuoju36/bio-geo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "三维几何对象层契约：ArchDocument 数据结构、校验、查询与纯几何计算（零依赖）",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
+  }
+}

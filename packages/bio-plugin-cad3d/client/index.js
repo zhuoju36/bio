@@ -1,21 +1,27 @@
 /**
  * 三维 CAD 插件的**客户端装配**。
  *
- * 只有三件事：
+ * 三件事：
  *  1. 主屏 one panel（`bio-plugin-cad3d.viewport`）；
- *  2. 三维建模 / 视图 / 交换三组命令（`commands.js` 只给描述符）；
- *  3. 状态栏常驻项「三维内核 · N 体 · X MB」；未就绪显示 muted 的
- *     「三维内核未就绪」，点击重试 `/api/solid/status`。
+ *  2. 三维建模 / 视图 / 交换命令（`commands.js`）+ P169 几何命令
+ *     （`geo-commands.js`，建模页「几何」组）；
+ *  3. 状态栏常驻项「三维内核 · N 体 · X MB」与「几何 · N 对象」。
  *
- * 数据全部经 `session.js` 走 `/api/solid/*`（P8.0 契约）。本插件**不碰**
- * `/api/solid/*` 的服务端实现，也不修改 `/api/struct/*` / `/api/draft/*`：
- * profile 只负责装配与 UI。
+ * 另加右栏几何对象面板（`geo-panel.js`）与视口几何覆盖层
+ * （`geo-viewport.js`）；几何文档的读写全部经 `geo-session.js` 走
+ * `/api/geo/*`（P169 M1a 契约），本插件不碰服务端实现。
  *
  * 内核未就绪（503 / 端点缺失）时：视口仍显示网格背景，命令禁用并给出
  * 原文原因，状态项提供重试入口；**不伪造几何**，也不阻塞整个 profile。
+ * 几何文档不可用时同样只禁用几何命令，三维内核状态不受影响。
  */
 
 import { createCad3dCommands } from './commands.js'
+import { createGeoCommands, createGeoPickController } from './geo-commands.js'
+import { GEO_DIALOG_STYLES, openPointDialog } from './geo-dialogs.js'
+import { GEO_PANEL_STYLES, createGeoObjectsPanel } from './geo-panel.js'
+import { createGeoSession } from './geo-session.js'
+import { GEO_VIEWPORT_STYLES, createGeoViewportOverlay } from './geo-viewport.js'
 import { createSolidSession } from './session.js'
 import { formatKernelStatusText, kernelStatusTone } from './solid-api.js'
 import { createSolidViewportPanel } from './viewport.js'
@@ -162,6 +168,8 @@ export default {
     const notify = (message, kind = 'error') => api.notify?.(message, kind)
 
     const session = createSolidSession({ notify })
+    /** 几何文档会话：/api/geo/* 的客户端状态 + 选择（面板/视口/命令共享）。 */
+    const geoSession = createGeoSession({ notify })
 
     /** 常驻隐藏文件框；面板/插件卸载时移除。见 pickStepFile 注释。 */
     let stepFileInput = null
@@ -176,19 +184,57 @@ export default {
 
     /** 当前主屏视口（面板重挂时替换）；命令只拿这个惰性取值器。 */
     let view = null
+    /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
+    let geoOverlay = null
+
+    const pickController = createGeoPickController({
+      session: geoSession,
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      getViewport: () => geoOverlay,
+    })
+
+    function detachGeoOverlay() {
+      geoOverlay?.dispose()
+      geoOverlay = null
+    }
+
     const panel = createSolidViewportPanel(session, {
       onViewChange: (next) => {
         view = next
+        detachGeoOverlay()
+        if (next === null) return
+        geoOverlay = createGeoViewportOverlay(geoSession, next, {
+          // 拾取控制器统一决定"选择"还是"命令拾取"；视口不判断命令语义。
+          onPick: (hit) => pickController.handlePick(hit),
+          onDoubleClick: () => pickController.handleDoubleClick(),
+          onKeyDown: (event) => {
+            // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令。
+            if (event.key === 'Escape' && !pickController.isActive()) {
+              event.preventDefault?.()
+              geoSession.select(null)
+            }
+          },
+        })
       },
     })
 
-    const disposers = [api.registerPanel(panel)]
+    const geoPanel = createGeoObjectsPanel(geoSession)
+    const disposers = [api.registerPanel(panel), api.registerPanel(geoPanel)]
     if (typeof api.injectStylesOnce === 'function') {
-      const offStyles = api.injectStylesOnce('bio-plugin-cad3d.viewport', STYLES)
-      if (typeof offStyles === 'function') disposers.push(offStyles)
+      const styles = [
+        ['bio-plugin-cad3d.viewport', STYLES],
+        ['bio-plugin-cad3d.geo-viewport', GEO_VIEWPORT_STYLES],
+        ['bio-plugin-cad3d.geo-panel', GEO_PANEL_STYLES],
+        ['bio-plugin-cad3d.geo-dialog', GEO_DIALOG_STYLES],
+      ]
+      for (const [id, css] of styles) {
+        const offStyles = api.injectStylesOnce(id, css)
+        if (typeof offStyles === 'function') disposers.push(offStyles)
+      }
     }
 
-    const commands = createCad3dCommands({
+    const solidCommands = createCad3dCommands({
       getState: () => session.getState(),
       notify,
       refreshRibbon: () => api.refreshRibbon?.(),
@@ -239,6 +285,46 @@ export default {
       },
     })
 
+    /**
+     * 几何命令（建模页「几何」组）。
+     *
+     * 删除的 409 引用者文案由 `geoSession.remove` 统一补全；这里只补一条
+     * "已删除"成功提示。保存成功后同样提示服务端返回的路径（保存失败原文
+     * 由命令包装器 notify）。
+     */
+    const geoCommands = createGeoCommands({
+      getState: () => geoSession.getState(),
+      notify,
+      refreshRibbon: () => api.refreshRibbon?.(),
+      actions: {
+        pointDialog: () => openPointDialog(api, { session: geoSession }),
+        startLine: () => pickController.startLine(),
+        startPolyline: () => pickController.startPolyline(),
+        startSurface: () => pickController.startSurface(),
+        deleteSelected: async () => {
+          const id = geoSession.getSelectedId()
+          if (id === null) return { ok: false, message: '先选择一个几何对象。' }
+          const result = await geoSession.remove(id)
+          if (!result.ok) return result
+          notify(`已删除 ${result.deleted ?? id}。`, 'info')
+          return result
+        },
+        undo: () => geoSession.undo(),
+        redo: () => geoSession.redo(),
+        save: async () => {
+          const result = await geoSession.save()
+          if (!result.ok) return result
+          const path = result.path === '' ? 'arch-geo.json' : result.path
+          notify(`几何文档已保存：${path}`, 'info')
+          return result
+        },
+        open: () => geoSession.open(),
+        newDocument: () => geoSession.newDocument(),
+      },
+    })
+
+    const commands = [...solidCommands, ...geoCommands]
+
     if (typeof api.registerRibbonCommand === 'function') {
       for (const command of commands) disposers.push(api.registerRibbonCommand(command))
     } else {
@@ -273,16 +359,80 @@ export default {
       api.refreshRibbon?.()
     })
 
+    /**
+     * 几何状态项：「几何 · N 对象」。
+     *
+     * 未加载时显示 muted 的「几何 · 未加载」，点击重试 `/api/geo/state`；
+     * 已加载时点击也重新读一次（脚本/多入口改文档后刷新画面），选择保持不变。
+     */
+    let geoStatusHandle = null
+    if (typeof api.registerStatusItem === 'function') {
+      geoStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-status',
+        commandId: 'cad3d.geo.status',
+        text: () => {
+          const state = geoSession.getState()
+          return state.loaded ? `几何 · ${state.objectCount} 对象` : '几何 · 未加载'
+        },
+        title: () => {
+          const state = geoSession.getState()
+          if (!state.loaded) {
+            return state.lastError === null
+              ? '几何文档尚未加载（点击读取）'
+              : `几何文档未加载：${state.lastError}（点击重试）`
+          }
+          return `几何对象 ${state.objectCount} 个（点击刷新状态）`
+        },
+        tone: () => (geoSession.getState().loaded ? 'ok' : 'muted'),
+        order: 61,
+        enabled: () => geoSession.getState().busy !== true,
+        onClick: () => {
+          void geoSession.load()
+        },
+      })
+    }
+
+    const unsubscribeGeo = geoSession.subscribe(() => {
+      geoStatusHandle?.update?.()
+      api.refreshRibbon?.()
+    })
+
+    /**
+     * 验收/脚本调试钩子（与 `window.__draftTools` 同类，保留在客户端）：
+     *  - `state()`   当前几何会话快照（document/history/selectedId/loaded）；
+     *  - `select(id)` 选中对象（null 清空）；
+     *  - `project(id)` 用当前相机把对象中心投到**页面 CSS 坐标**，失败 null；
+     *  - `session`   会话本体，供验收直接调 load/create/undo…
+     */
+    const debugHook = {
+      state: () => geoSession.getState(),
+      select: (id) => {
+        geoSession.select(typeof id === 'string' ? id : null)
+        return geoSession.getState().selectedId
+      },
+      project: (id) => (geoOverlay === null ? null : geoOverlay.project(id)),
+      session: geoSession,
+    }
+    globalThis.__cad3dGeo = debugHook
+
     // 首屏：读状态；可用时把内核里已有的 body 拉回网格（刷新页面后恢复画面）。
     void session.refreshStatus().then((result) => {
       if (result.ok) void session.syncExistingBodies()
     })
+    // 几何文档首屏读取（失败保留原文，状态项可点击重试）。
+    void geoSession.load()
 
     return () => {
       unsubscribe()
+      unsubscribeGeo()
+      pickController.dispose()
+      detachGeoOverlay()
       statusHandle?.dispose?.()
+      geoStatusHandle?.dispose?.()
+      geoSession.release()
       session.release()
       stepFileInput?.remove()
+      if (globalThis.__cad3dGeo === debugHook) delete globalThis.__cad3dGeo
       for (const dispose of disposers) dispose()
     }
   },
