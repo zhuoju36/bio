@@ -63,7 +63,12 @@ import {
 import type { BenchPresetId } from './src/bench.ts'
 import { generateRequest, previewGenerationRequest } from './src/generate-endpoint.ts'
 import type { GenerateRequestBody } from './src/generate-endpoint.ts'
-import { createGeoService } from './src/geo-api.ts'
+import {
+  createGeoCurveService,
+  createGeoService,
+  dispatchGeoCurveAction,
+  resolveGeoCurveRoute,
+} from './src/geo-api.ts'
 import type { GeoApiResponse } from './src/geo-api.ts'
 import {
   createGeoShapeService,
@@ -445,6 +450,12 @@ const geoShapeService = createGeoShapeService(solidKernel)
  * 本文件只做读 body / 写帧。
  */
 const geoSurfaceService = createGeoSurfaceService(solidKernel)
+/**
+ * 曲线内核服务（P174/M2b）：trimmed/offset 的求交要真正调 OCCT，而文档层只
+ * 保存“源 + 参数”。与 shape/surface 共用同一个 worker；请求校验、错误映射与
+ * 路由判定在 `src/geo-api.ts`（纯函数，可单测），本文件只做读 body / 写帧。
+ */
+const geoCurveService = createGeoCurveService(solidKernel)
 /** 验收/运维用重启端点，只在显式打开时存在（生产不暴露）。 */
 const SOLID_DEV_ENDPOINTS = process.env['BIO_SOLID_DEV_ENDPOINTS'] === '1'
 /**
@@ -3291,6 +3302,25 @@ async function handleRequest(
           response,
           geoService.curveSpec(url.searchParams.get('objectId')),
         )
+        return
+      }
+      // 曲线内核（P174/M2b）：POST /api/geo/curve、/trim、/offset、/intersect、
+      // /dispose。与 surface 同构：路径/方法判定在纯函数 `resolveGeoCurveRoute`，
+      // 体校验与内核错误映射在 `src/geo-api.ts`，这里只读 body 并写帧。
+      // 注意 `curve-spec`（上面）不匹配 `/api/geo/curve/` 前缀，两者不会混。
+      if (url.pathname === '/api/geo/curve' || url.pathname.startsWith('/api/geo/curve/')) {
+        const route = resolveGeoCurveRoute(request.method ?? 'GET', url.pathname)
+        if (route.kind === 'response') {
+          json(response, route.response.status, route.response.body)
+          return
+        }
+        const parsed = await readGeoActionBody(request)
+        if (!parsed.ok) {
+          json(response, parsed.response.status, parsed.response.body)
+          return
+        }
+        const result = await dispatchGeoCurveAction(geoCurveService, route.action, parsed.body)
+        json(response, result.status, result.body)
         return
       }
       // 三维几何 shape（P170/M1b）：与 body 路由并列，但请求判定全在

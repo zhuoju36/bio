@@ -22,7 +22,10 @@
  */
 
 import {
+  GEO_CURVE_KINDS,
+  GEO_KERNEL_CURVE_KINDS,
   GEO_KIND_LABELS,
+  baseCurveKind,
   currentLayer,
   distance,
   effectiveGeoStyle,
@@ -85,6 +88,14 @@ const ICONS = {
     svg('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>'),
   assign:
     svg('<path d="M3 7h7l2 2h9v10H3V7z"/><path d="M3 12h18"/><path d="M12 4v8M9 9l3 3 3-3"/>'),
+  'curve-offset':
+    svg('<path d="M5 19a10 10 0 0 1 14 0"/><path d="M2 19a13 13 0 0 1 20 0"/><path d="M12 6v3"/>'),
+  'curve-trim':
+    svg('<path d="M4 18c4-1 6-6 8-6s4 5 8 6"/><path d="M5 5l6 6M19 5l-6 6"/><circle cx="12" cy="13" r="1.4" fill="currentColor" stroke="none"/>'),
+  'curve-split':
+    svg('<path d="M4 18c4-1 6-6 8-6s4 5 8 6"/><path d="M12 4v6M9 8l3 3 3-3"/>'),
+  'curve-intersect':
+    svg('<circle cx="9" cy="12" r="5"/><circle cx="15" cy="12" r="5"/><path d="M12 8.2v7.6"/>'),
 }
 
 const POINT_COUNT_NEEDED = Object.freeze({
@@ -316,6 +327,18 @@ export function selectedObjectIds(state) {
   return typeof id === 'string' && id !== '' ? [id] : []
 }
 
+/** 当前全部选中的对象定义（按选择顺序；找不到的 id 跳过）。 */
+export function selectedObjects(state) {
+  const objects = state?.document?.objects
+  if (!Array.isArray(objects)) return []
+  const result = []
+  for (const id of selectedObjectIds(state)) {
+    const object = objects.find((candidate) => candidate?.id === id)
+    if (object !== undefined) result.push(object)
+  }
+  return result
+}
+
 /** 对象是否可编辑：ByLayer 可见且未锁定（锁定层/对象不允许移动/删除）。 */
 export function isEditableObject(state, object) {
   if (object === undefined || object === null) return false
@@ -359,6 +382,168 @@ function baseStateReason(state) {
     return '几何文档尚未加载。'
   }
   return ''
+}
+
+/**
+ * 曲线编辑命令为什么不可用；可用时返回 null。
+ *
+ * 「恰好 N 条曲线」是三条命令（偏移/修剪/分割）与求交共同的启用条件，差异只在
+ * `mode` 给出的**可内核化**门槛：
+ *  - offset：内核 offset 只支持圆/弧/椭圆，样条/直线/折线即使文档层能存也会 422；
+ *  - trim/split：内核支持圆/弧/椭圆/样条（trimmed/offset 链回溯到 base 判断）；
+ *  - intersect：两条都必须是内核可建曲线的 kind。
+ *
+ * 返回的文案直接进 `disabledReason`，解释“差在哪、怎么改”，不是泛泛的“不可用”。
+ */
+export function curveEditUnavailableReason(state, required, mode) {
+  const ids = selectedObjectIds(state)
+  const objects = selectedObjects(state)
+  if (ids.length !== required) {
+    return ids.length === 0
+      ? `先选中 ${required} 条曲线。`
+      : `需要恰好 ${required} 条曲线（当前选中 ${ids.length} 个对象）。`
+  }
+  if (objects.length !== required) return '选中的对象已不存在，请重新选择。'
+  for (const object of objects) {
+    if (!GEO_CURVE_KINDS.includes(object.kind)) {
+      return `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}，不是曲线；请只选曲线。`
+    }
+    if (!isEditableObject(state, object)) {
+      return `选中的 ${object.id} 在锁定图层上，不能编辑。`
+    }
+  }
+  for (const object of objects) {
+    if (GEO_KERNEL_CURVE_KINDS.includes(object.kind)) continue
+    const verb = mode === 'offset' ? '偏移' : mode === 'intersect' ? '求交' : '修剪'
+    return (
+      `选中的 ${object.id} 是${GEO_KIND_LABELS[object.kind] ?? object.kind}：` +
+      `M2b 内核没有精确直线/折线曲线，不能${verb}。`
+    )
+  }
+  if (mode === 'offset') {
+    for (const object of objects) {
+      const baseKind = baseCurveKind(state.document, object)
+      if (baseKind === 'spline') {
+        return '样条曲线不支持偏移（内核 offset 只支持圆/弧/椭圆）。'
+      }
+      if (baseKind !== 'circle' && baseKind !== 'arc' && baseKind !== 'ellipse') {
+        return `曲线 ${object.id} 的基础曲线不是圆/弧/椭圆，不能偏移。`
+      }
+    }
+  }
+  return null
+}
+
+/** 选中对象里的曲线（按选择顺序），供命令/对话框取源对象。 */
+export function selectedCurveObjects(state) {
+  return selectedObjects(state).filter((object) => GEO_CURVE_KINDS.includes(object.kind))
+}
+
+/** 分割参数文本：「0.25,0.5」→ 升序去重后的内部分割点；不可解析时给可改文案。 */
+export function parseSplitParameters(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return { ok: false, message: '分割参数不能为空；请填逗号分隔的归一化参数，例如 0.25,0.5。' }
+  }
+  const raw = text.split(',').map((part) => part.trim())
+  const values = []
+  for (const part of raw) {
+    if (part === '') {
+      return { ok: false, message: '分割参数里有空项；请用逗号分隔，例如 0.25,0.5。' }
+    }
+    const value = Number(part)
+    if (!Number.isFinite(value)) {
+      return { ok: false, message: `分割参数「${part}」不是有效数字。` }
+    }
+    if (!(value > 0 && value < 1)) {
+      return {
+        ok: false,
+        message: `分割参数必须在 (0,1) 内（0 与 1 是曲线端点），当前 ${part}。`,
+      }
+    }
+    values.push(value)
+  }
+  const parameters = []
+  for (const value of values) {
+    if (!parameters.includes(value)) parameters.push(value)
+  }
+  for (let index = 1; index < parameters.length; index += 1) {
+    if (!(parameters[index] > parameters[index - 1])) {
+      return {
+        ok: false,
+        message:
+          '分割参数必须按升序给出（重复值会去重）；' +
+          `当前第 ${index + 1} 个 ${parameters[index]} 不大于前一个 ${parameters[index - 1]}。`,
+      }
+    }
+  }
+  return { ok: true, parameters }
+}
+
+/**
+ * 分割曲线 → N+1 个 trimmed-curve 创建 spec（区间首尾相接，覆盖 [0,1]）。
+ *
+ * 批量创建由调用方走 `POST /api/geo/objects/batch`：一次提交 = 一条 undo，
+ * 成功后选中第一段。
+ */
+export function buildSplitPayloads(sourceId, parameters) {
+  if (typeof sourceId !== 'string' || sourceId === '') {
+    return { ok: false, message: '分割曲线需要源曲线 id。' }
+  }
+  if (!Array.isArray(parameters) || parameters.length === 0) {
+    return { ok: false, message: '分割曲线至少需要 1 个内部分割点（切 2 段）。' }
+  }
+  const values = []
+  for (const value of parameters) {
+    if (!Number.isFinite(value) || !(value > 0 && value < 1)) {
+      return {
+        ok: false,
+        message: `分割参数必须在 (0,1) 内，当前 ${String(value)}。`,
+      }
+    }
+    if (!values.includes(value)) values.push(value)
+  }
+  values.sort((a, b) => a - b)
+  const boundaries = [0, ...values, 1]
+  const payloads = []
+  for (let index = 0; index < boundaries.length - 1; index += 1) {
+    payloads.push({
+      kind: 'trimmed-curve',
+      source: sourceId,
+      start: boundaries[index],
+      end: boundaries[index + 1],
+    })
+  }
+  return { ok: true, payloads }
+}
+
+/** 坐标按 1e-6 取整（交点去重口径）；避免 -0 进入序列化。 */
+function roundPointCoordinate(value) {
+  const rounded = Math.round(value * 1e6) / 1e6
+  return rounded === 0 ? 0 : rounded
+}
+
+/**
+ * 内核交点 → 批量 point 创建 spec：round 到 1e-6 后按坐标去重。
+ *
+ * 去重只合并“同一位置”的交点（两条曲线在容差内重复报告），不跨不同位置合并。
+ * 无交点时返回空数组，命令据此提示「没有交点」且不写文档。
+ */
+export function buildIntersectionPointPayloads(intersections) {
+  if (!Array.isArray(intersections)) return { ok: true, payloads: [] }
+  const payloads = []
+  const seen = new Set()
+  for (const intersection of intersections) {
+    const point = intersection?.point
+    if (!Array.isArray(point) || point.length < 3) continue
+    const coordinates = point.slice(0, 3).map((value) => Number(value))
+    if (!coordinates.every((value) => Number.isFinite(value))) continue
+    const rounded = coordinates.map(roundPointCoordinate)
+    const key = rounded.join(',')
+    if (seen.has(key)) continue
+    seen.add(key)
+    payloads.push({ kind: 'point', point: rounded })
+  }
+  return { ok: true, payloads }
 }
 
 /**
@@ -475,6 +660,56 @@ export function createGeoCommands({ getState, notify, refreshRibbon, actions }) 
       extraReason: () => '至少需要 2 个点对象才能创建样条。',
       hint: '连续点选拟合点，Enter / 双击结束（≥2 点）',
     }),
+    // 曲线编辑（P174/M2b）：都是“选中曲线后给参数”，不再点选新点。
+    // 偏移/修剪/分割恰好 1 条，求交恰好 2 条；spline 偏移在客户端先禁用（内核 422）。
+    command(
+      'cad3d.geo.curve-offset',
+      '偏移曲线…',
+      71,
+      'curve-offset',
+      () => actions.curveOffset(),
+      {
+        extraEnabled: (state) => curveEditUnavailableReason(state, 1, 'offset') === null,
+        extraReason: (state) => curveEditUnavailableReason(state, 1, 'offset') ?? '',
+        hint: '选中 1 条圆/弧/椭圆，输入偏移距离（m，正=外扩、负=内缩）；样条不支持',
+      },
+    ),
+    command(
+      'cad3d.geo.curve-trim',
+      '修剪曲线…',
+      72,
+      'curve-trim',
+      () => actions.curveTrim(),
+      {
+        extraEnabled: (state) => curveEditUnavailableReason(state, 1, 'trim') === null,
+        extraReason: (state) => curveEditUnavailableReason(state, 1, 'trim') ?? '',
+        hint: '选中 1 条曲线，输入归一化区间 start/end（0..1，start<end）',
+      },
+    ),
+    command(
+      'cad3d.geo.curve-split',
+      '分割曲线…',
+      73,
+      'curve-split',
+      () => actions.curveSplit(),
+      {
+        extraEnabled: (state) => curveEditUnavailableReason(state, 1, 'split') === null,
+        extraReason: (state) => curveEditUnavailableReason(state, 1, 'split') ?? '',
+        hint: '选中 1 条曲线，输入逗号分隔的内部分割点（如 0.25,0.5）；一次创建 N+1 段',
+      },
+    ),
+    command(
+      'cad3d.geo.curve-intersect',
+      '求交…',
+      74,
+      'curve-intersect',
+      () => actions.curveIntersect(),
+      {
+        extraEnabled: (state) => curveEditUnavailableReason(state, 2, 'intersect') === null,
+        extraReason: (state) => curveEditUnavailableReason(state, 2, 'intersect') ?? '',
+        hint: '选中 2 条曲线，用内核精确求交；交点批量创建为点对象（一条撤销）',
+      },
+    ),
     command('cad3d.geo.surface', '矩形面', 80, 'surface', () => actions.startSurface(), {
       extraEnabled: (state) => geoPointCount(state) >= 3,
       extraReason: () => '至少需要 3 个点对象才能创建矩形面。',
