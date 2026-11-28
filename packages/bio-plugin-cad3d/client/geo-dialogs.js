@@ -20,6 +20,9 @@
 
 import {
   buildSplitPayloads,
+  parseMeshBooleanOp,
+  parseMeshExportFormat,
+  parseMeshSimplifyRatio,
   parseSplitParameters,
 } from './geo-commands.js'
 import {
@@ -57,6 +60,15 @@ export const GEO_EXTRUDE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.extrude-surfa
 
 /** 旋转曲面对话框稳定 id（P172/M3）。 */
 export const GEO_REVOLVE_SURFACE_DIALOG_ID = 'bio-plugin-cad3d.geo.revolve-surface'
+
+/** 网格布尔对话框稳定 id（P176/M5b）。 */
+export const GEO_MESH_BOOLEAN_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-boolean'
+
+/** 网格减面对话框稳定 id。 */
+export const GEO_MESH_SIMPLIFY_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-simplify'
+
+/** 网格导出对话框稳定 id。 */
+export const GEO_MESH_EXPORT_DIALOG_ID = 'bio-plugin-cad3d.geo.mesh-export'
 
 /** 新建图层对话框稳定 id。 */
 export const GEO_LAYER_NEW_DIALOG_ID = 'bio-plugin-cad3d.geo.layer-new'
@@ -802,6 +814,266 @@ export function openCurveSplitDialog(api, options = {}) {
     actionText: '分割曲线',
     submitText: '创建',
     busyText: '创建中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/* ─────────────────────── 网格对话框（P176/M5b） ─────────────────────── */
+
+/** 网格对话框的公共前置检查：对象 id 与网格会话能力。 */
+function requireMeshTarget(api, options, actionText) {
+  const objectId = typeof options.objectId === 'string' ? options.objectId : ''
+  if (objectId === '') {
+    const message = `${actionText}需要先选中一个网格对象。`
+    api?.notify?.(message, 'error')
+    return { failure: { ok: false, message } }
+  }
+  return { objectId }
+}
+
+/**
+ * 打开「网格布尔」对话框：恰选两个网格，a/b 的顺序由命令层按对象列表排好。
+ *
+ * 运算结果由内核产出**新**网格并写文档；输入对象保留。成功提示里带结果 id，
+ * 对话框不自己选对象（`booleanToDocument` 会选中新对象）。
+ *
+ * @param {object} api
+ * @param {{
+ *   meshSession: object,
+ *   meshes: Array<{id:string, label?:string}>,
+ * }} options
+ */
+export function openMeshBooleanDialog(api, options = {}) {
+  const meshes = Array.isArray(options.meshes)
+    ? options.meshes.filter((mesh) => typeof mesh?.id === 'string' && mesh.id !== '')
+    : []
+  if (meshes.length !== 2) {
+    const message = `网格布尔需要恰好 2 个网格（当前 ${meshes.length} 个）。`
+    api?.notify?.(message, 'error')
+    return { ok: false, message }
+  }
+  const [first, second] = meshes
+  const labelOf = (mesh) =>
+    typeof mesh.label === 'string' && mesh.label !== '' ? `${mesh.id}（${mesh.label}）` : mesh.id
+
+  const shell = openDialogShell(api, {
+    id: GEO_MESH_BOOLEAN_DIALOG_ID,
+    title: '网格布尔',
+    description: `a = ${labelOf(first)}，b = ${labelOf(second)}；顺序按对象列表。`,
+    dialogKind: 'mesh-boolean',
+    actionText: '网格布尔',
+    hintText:
+      `a：${labelOf(first)}；b：${labelOf(second)}。` +
+      '并集 union / 差集 difference（a − b）/ 交集 intersection；输入对象保留，结果创建为新网格。',
+    fields: [
+      {
+        key: 'op',
+        label: '布尔运算',
+        param: 'op',
+        control: 'select',
+        value: 'union',
+        options: [
+          { value: 'union', label: '并集 union' },
+          { value: 'difference', label: '差集 difference（a − b）' },
+          { value: 'intersection', label: '交集 intersection' },
+        ],
+      },
+    ],
+    submitText: '执行',
+    busyText: '计算中…',
+    session: options.meshSession,
+    requireMethod: 'booleanToDocument',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'op',
+        label: '布尔运算',
+        parse: (text) => parseMeshBooleanOp(text),
+        hint: 'union / difference / intersection',
+      },
+    ],
+    validate: (values) =>
+      parseMeshBooleanOp(values.op) === undefined
+        ? { message: '请选择有效的布尔运算。', index: 0 }
+        : null,
+    perform: (values) =>
+      options.meshSession.booleanToDocument(first.id, second.id, values.op),
+    onSuccess: (result) => {
+      const created = typeof result.id === 'string' && result.id !== '' ? ` ${result.id}` : ''
+      const triangles = Number.isFinite(result.info?.triangleCount)
+        ? `（${result.info.triangleCount} 三角）`
+        : ''
+      api.notify?.(`已创建网格布尔结果${created}${triangles}。`, 'info')
+    },
+    actionText: '网格布尔',
+    submitText: '执行',
+    busyText: '计算中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「减面」对话框：目标三角数比例 0.05–0.95（0.5 = 减半）。
+ *
+ * 结果替换原对象（一条 undo）；越界比例在客户端先拦下、零请求。
+ *
+ * @param {object} api
+ * @param {{ meshSession: object, objectId: string, triangleCount?: number }} options
+ */
+export function openMeshSimplifyDialog(api, options = {}) {
+  const target = requireMeshTarget(api, options, '减面')
+  if (target.failure !== undefined) return target.failure
+  const objectId = target.objectId
+  const triangleText = Number.isFinite(options.triangleCount)
+    ? `当前 ${options.triangleCount} 个三角。`
+    : ''
+
+  const shell = openDialogShell(api, {
+    id: GEO_MESH_SIMPLIFY_DIALOG_ID,
+    title: '减面',
+    description: `对象 ${objectId}：把三角数减到目标比例。${triangleText}`,
+    dialogKind: 'mesh-simplify',
+    actionText: '减面',
+    hintText:
+      `对象：${objectId}。${triangleText}` +
+      '比例 0.05–0.95（0.5 = 三角数减半）；结果直接替换原对象，可用一次撤销恢复。',
+    fields: [
+      {
+        key: 'ratio',
+        label: '目标比例（0.05–0.95）',
+        param: 'ratio',
+        value: '0.5',
+      },
+    ],
+    submitText: '减面',
+    busyText: '减面中…',
+    session: options.meshSession,
+    requireMethod: 'simplifyToDocument',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'ratio',
+        label: '目标比例（0.05–0.95）',
+        // parse 返回数字或 undefined；范围/空值文案由 validate 统一给，避免
+        // 通用解析器先报一句“不是有效数字”把真正的范围原因盖掉。
+        parse: (text) => {
+          if (typeof text !== 'string' || text.trim() === '') return undefined
+          const value = Number(text.trim())
+          return Number.isFinite(value) ? value : undefined
+        },
+        hint: '0.05–0.95 之间的小数',
+      },
+    ],
+    validate: (values) => {
+      const parsed = parseMeshSimplifyRatio(String(values.ratio))
+      return parsed.ok ? null : { message: parsed.message, index: 0 }
+    },
+    perform: (values) => options.meshSession.simplifyToDocument(objectId, values.ratio),
+    onSuccess: (result) => {
+      const before = Number.isFinite(result.beforeTriangleCount)
+        ? `${result.beforeTriangleCount} → `
+        : ''
+      const after = Number.isFinite(result.triangleCount)
+        ? `${result.triangleCount} 三角`
+        : '完成'
+      api.notify?.(`已减面：${before}${after}。`, 'info')
+    },
+    actionText: '减面',
+    submitText: '减面',
+    busyText: '减面中…',
+  })
+  return { ok: true, opened: true }
+}
+
+/**
+ * 打开「导出网格」对话框：选择 obj / stl / ply。
+ *
+ * 内核返回的文件名与字节都原样使用：下载动作由 `options.download` 注入
+ * （`index.js` 负责 Blob/`<a download>`），对话框只做参数与错误显示。
+ *
+ * @param {object} api
+ * @param {{
+ *   meshSession: object,
+ *   objectId: string,
+ *   download?: (result: object) => void,
+ * }} options
+ */
+export function openMeshExportDialog(api, options = {}) {
+  const target = requireMeshTarget(api, options, '导出网格')
+  if (target.failure !== undefined) return target.failure
+  const objectId = target.objectId
+
+  const shell = openDialogShell(api, {
+    id: GEO_MESH_EXPORT_DIALOG_ID,
+    title: '导出网格',
+    description: `对象 ${objectId}：选择交换格式后下载（文件名由内核返回）。`,
+    dialogKind: 'mesh-export',
+    actionText: '导出网格',
+    hintText: `对象：${objectId}。OBJ / STL / PLY 都是三角网格；STL 不含拓扑。`,
+    fields: [
+      {
+        key: 'format',
+        label: '格式',
+        param: 'format',
+        control: 'select',
+        value: 'obj',
+        options: [
+          { value: 'obj', label: 'OBJ' },
+          { value: 'stl', label: 'STL' },
+          { value: 'ply', label: 'PLY' },
+        ],
+      },
+    ],
+    submitText: '导出',
+    busyText: '导出中…',
+    session: options.meshSession,
+    requireMethod: 'exportObject',
+  })
+  if (shell.failure !== undefined) return shell.failure
+  if (shell.focused !== undefined) return shell.focused
+
+  wireForm(api, shell, {
+    fields: [
+      {
+        key: 'format',
+        label: '格式',
+        parse: (text) => parseMeshExportFormat(text),
+        hint: 'obj / stl / ply',
+      },
+    ],
+    validate: (values) =>
+      parseMeshExportFormat(values.format) === undefined
+        ? { message: '请选择有效的网格格式。', index: 0 }
+        : null,
+    perform: async (values) => {
+      const result = await options.meshSession.exportObject(objectId, values.format)
+      if (!result.ok) return result
+      if (typeof options.download === 'function') {
+        try {
+          options.download(result)
+        } catch (error) {
+          return {
+            ok: false,
+            message: `下载网格失败：${error instanceof Error ? error.message : String(error)}`,
+          }
+        }
+      }
+      return result
+    },
+    onSuccess: (result) => {
+      api.notify?.(`已导出网格：${result.filename}`, 'info')
+    },
+    actionText: '导出网格',
+    submitText: '导出',
+    busyText: '导出中…',
   })
   return { ok: true, opened: true }
 }
