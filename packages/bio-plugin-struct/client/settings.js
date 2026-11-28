@@ -156,7 +156,7 @@ export const displaySettings = {
       {
         get: () => store.showUndeformed,
         set: (checked) => store.setShowUndeformed(checked),
-        label: '显示原始构形（与变形图叠加）',
+        label: '显示原始（与变形图叠加）',
         hint: t('struct.settings.undeformedHelp'),
         nounKey: 'struct.view.noun.undeformed',
       },

@@ -218,12 +218,12 @@ try {
 
   /* ── ② 原始构形开关（默认关） ── */
   const undeformed = page.locator('[data-command="struct.result.undeformed"]').first()
-  expect((await undeformed.getAttribute('aria-pressed')) !== 'true', '原始构形默认未勾选（变形视图不叠加原构架）')
+  expect((await undeformed.getAttribute('aria-pressed')) !== 'true', '显示原始默认未勾选（变形视图不叠加原构架）')
   await undeformed.click()
   await wait(600)
   expect((await undeformed.getAttribute('aria-pressed')) === 'true', '点开后勾选')
   const undeformedToast = (await page.locator('[class*="toast"], .bio-toast').allInnerTexts()).join(' | ')
-  expect(undeformedToast.includes('已显示原始构形'), '原始构形开关有回执', undeformedToast.slice(-60))
+  expect(undeformedToast.includes('已显示原始'), '原始构形开关有回执', undeformedToast.slice(-60))
   expect((await storeState()).showUndeformed === true, 'store.showUndeformed = true')
   await page.screenshot({ path: resolve(HERE, 'p147-02-undeformed-on.png') })
   await undeformed.click()
