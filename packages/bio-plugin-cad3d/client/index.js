@@ -37,6 +37,21 @@ import {
   selectedObject,
   selectedObjectIds,
 } from './geo-commands.js'
+import {
+  CPLANE_PRESETS,
+  WORLD_CPLANE,
+  cplaneLabel,
+  cplaneStatusText,
+  normalizeCPlane,
+} from './geo-cplane.js'
+import { createGeoCPlaneCommands } from './geo-cplane-commands.js'
+import {
+  COMMANDLINE_ALIASES,
+  commandCandidates,
+  createCommandHistory,
+  formatCommandHelp,
+  parseCommandLine,
+} from './geo-commandline.js'
 import { createGeoEditCommands, transformSelectionReason } from './geo-edit-commands.js'
 import {
   GEO_DIALOG_STYLES,
@@ -139,6 +154,45 @@ const STYLES = `
 .bio-cad3d-file {
   display: none;
 }
+/* 命令行（M7）：键盘唤起后贴视口底部，等宽字体让问号列表的别名列对齐。 */
+.bio-cad3d-commandline {
+  position: absolute;
+  left: var(--bio-space-3);
+  right: var(--bio-space-3);
+  bottom: var(--bio-space-3);
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: var(--bio-space-1);
+  padding: var(--bio-space-1) var(--bio-space-2);
+  border: 1px solid var(--bio-accent);
+  border-radius: var(--bio-radius-sm);
+  background: var(--bio-panel);
+  color: var(--bio-text);
+  box-shadow: 0 4px 18px var(--bio-shadow);
+}
+.bio-cad3d-commandline[hidden] {
+  display: none;
+}
+.bio-cad3d-commandline-output {
+  max-height: 40vh;
+  overflow: auto;
+  margin: 0;
+  color: var(--bio-muted);
+  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre;
+}
+.bio-cad3d-commandline-output[hidden] {
+  display: none;
+}
+.bio-cad3d-commandline-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--bio-text);
+  font: var(--bio-font-xs) / 1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 `
 
 /** 读当前已选中的文件；没有文件时返回 null（不弹选择框）。 */
@@ -223,6 +277,163 @@ function downloadFile(doc, fileName, { dataBase64, text, mime }) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+/**
+ * 命令行输入条（M7）。
+ *
+ * 为什么是视口内的浮层而不是独立面板：命令行的价值是“随时唤出、不抢空间”，
+ * 挂在视口 root 里让位置随视口面板走，不需要在宿主布局里加一个 slot。
+ *
+ * 交互口径与 Rhino 一致：
+ *  - 反引号 / 冒号唤起，Esc 关闭，Enter 执行；
+ *  - ↑/↓ 翻历史（只翻本次会话，不落盘）；
+ *  - `?` 列命令、`?co` 按前缀过滤；
+ *  - 执行成功即关闭，把键盘还给视口；未知/禁用留在打开状态让用户改。
+ *
+ * `run` 由 `index.js` 注入（执行已注册命令描述符），本函数不 import 命令层。
+ *
+ * @param {Document} doc
+ * @param {{ run?: (text:string) => {ok:boolean, output?:string, close?:boolean} }} [options]
+ */
+function createGeoCommandLine(doc, options = {}) {
+  const run = typeof options.run === 'function' ? options.run : () => ({ ok: true, close: true })
+  const history = createCommandHistory()
+
+  const element = doc.createElement('div')
+  element.className = 'bio-cad3d-commandline'
+  // 容器与输入框分开标记：验收脚本按 `cad3d-commandline` 找的是**可输入**元素。
+  element.setAttribute('data-role', 'cad3d-commandline-bar')
+  element.hidden = true
+
+  const output = doc.createElement('div')
+  output.className = 'bio-cad3d-commandline-output'
+  output.setAttribute('role', 'status')
+  output.hidden = true
+
+  const input = doc.createElement('input')
+  input.type = 'text'
+  input.className = 'bio-cad3d-commandline-input'
+  input.setAttribute('data-role', 'cad3d-commandline')
+  input.setAttribute('aria-label', '命令行')
+  input.placeholder = '输入命令，? 查看列表'
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  element.append(output, input)
+
+  function setOutput(text) {
+    const value = typeof text === 'string' ? text : ''
+    output.textContent = value
+    output.hidden = value === ''
+  }
+
+  function isOpen() {
+    return element.hidden !== true
+  }
+
+  function open() {
+    element.hidden = false
+    setOutput('')
+    input.value = ''
+    history.reset()
+    try {
+      input.focus({ preventScroll: true })
+    } catch {
+      input.focus()
+    }
+    return true
+  }
+
+  function close() {
+    element.hidden = true
+    setOutput('')
+    input.value = ''
+    input.blur()
+    return true
+  }
+
+  /** 执行当前输入；结果决定是否关闭（未知/禁用/列表保持打开）。 */
+  function submit() {
+    const value = input.value
+    const result = run(value) ?? { ok: true, close: true }
+    // 空白输入不记历史（`run` 会返回 close:false，输入框保持打开）。
+    history.push(value)
+    input.value = ''
+    setOutput(result.output)
+    if (result.close === true) {
+      close()
+    } else {
+      input.focus()
+    }
+    return result
+  }
+
+  function onInputKeyDown(event) {
+    // 中文输入法组合中：Enter 是选词，不是执行。
+    if (event.isComposing === true) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      submit()
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+      return
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      const value = event.key === 'ArrowUp' ? history.previous() : history.next()
+      input.value = value ?? ''
+    }
+  }
+
+  /** 焦点在输入框/下拉/contenteditable 时不抢快捷键（对话框里的冒号是正文）。 */
+  function isEditableTarget(target) {
+    if (target === null || typeof target !== 'object') return false
+    const tag = typeof target.tagName === 'string' ? target.tagName.toLowerCase() : ''
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true
+    return target.isContentEditable === true
+  }
+
+  function onDocumentKeyDown(event) {
+    if (event.defaultPrevented === true) return
+    if (event.ctrlKey === true || event.metaKey === true || event.altKey === true) return
+    if (event.key !== '\u0060' && event.key !== ':') return
+    if (element.contains(event.target)) return
+    if (isEditableTarget(event.target)) return
+    event.preventDefault()
+    event.stopPropagation()
+    open()
+  }
+
+  input.addEventListener('keydown', onInputKeyDown)
+  doc.addEventListener('keydown', onDocumentKeyDown)
+
+  return {
+    element,
+    input,
+    /** 挂到当前视口 root；面板重挂时重复调用即可（不重建 DOM）。 */
+    attach(parent) {
+      if (parent === null || parent === undefined) return false
+      if (element.parentElement === parent) return true
+      parent.append(element)
+      return true
+    },
+    open,
+    close,
+    isOpen,
+    submit,
+    history: () => history.entries(),
+    dispose() {
+      doc.removeEventListener('keydown', onDocumentKeyDown)
+      input.removeEventListener('keydown', onInputKeyDown)
+      element.remove()
+    },
+  }
+}
+
 export default {
   id: 'bio-plugin-cad3d',
   apply(api) {
@@ -303,6 +514,15 @@ export default {
     let view = null
     /** 几何覆盖层（挂在当前视口上；视口重挂时先释放再重建）。 */
     let geoOverlay = null
+    /**
+     * 工作平面（M7）：命令/状态栏/视口共用一份状态。
+     *
+     * 视口重挂（面板换位置/DOM 重建）时 overlay 会重新创建，所以平面不能只存在
+     * overlay 里——先用 `activeCPlane` 记住，创建时再传进去。
+     */
+    let activeCPlane = normalizeCPlane(WORLD_CPLANE)
+    /** 「工作平面：…」状态项句柄（只读展示）。 */
+    let cplaneStatusHandle = null
 
     const pickController = createGeoPickController({
       session: geoSession,
@@ -324,6 +544,46 @@ export default {
     function detachGeoOverlay() {
       geoOverlay?.dispose()
       geoOverlay = null
+    }
+
+    /* ── 工作平面（M7） ─────────────────────────────────────── */
+
+    /**
+     * 应用工作平面：状态先落 `activeCPlane`，再交给已挂载的视口重建网格。
+     *
+     * 视口未就绪时仍返回 ok——平面是客户端状态，面板重挂后创建 overlay 会带着
+     * `activeCPlane` 一起生效；这里不把“暂时没有视口”说成失败。
+     */
+    function applyCPlane(plane) {
+      const normalized = normalizeCPlane(plane)
+      activeCPlane = normalized
+      geoOverlay?.setCPlane?.(normalized)
+      cplaneStatusHandle?.update?.()
+      api.refreshRibbon?.()
+      return {
+        ok: true,
+        cplane: { ...normalized, label: cplaneLabel(normalized) },
+      }
+    }
+
+    /** 切到预设平面（命令入口）；成功提示与状态项更新都在这里统一做。 */
+    function setCPlanePreset(key) {
+      const preset = CPLANE_PRESETS[key]
+      if (preset === undefined) {
+        return { ok: false, message: `未知的工作平面：${key}。` }
+      }
+      const applied = applyCPlane(preset)
+      notify(`工作平面已切换：${cplaneLabel(activeCPlane)}。`, 'info')
+      return applied
+    }
+
+    const cplaneActions = {
+      world: () => setCPlanePreset('world'),
+      top: () => setCPlanePreset('top'),
+      front: () => setCPlanePreset('front'),
+      right: () => setCPlanePreset('right'),
+      // 重置 = 回到默认 World XY（与 Rhino 的「重设工作平面」同一语义）。
+      reset: () => setCPlanePreset('world'),
     }
 
     /**
@@ -508,6 +768,17 @@ export default {
       return applyTransformOp(ids, request?.op)
     }
 
+    /**
+     * 命令行（M7）：DOM 只建一次，视口重挂时 attach 到新 root。
+     *
+     * `submitCommandLine` 在下方（命令注册之后）声明；这里只是把输入回调接上，
+     * 用户真正敲命令时注册表已经就绪。
+     */
+    const commandLine =
+      doc === null
+        ? null
+        : createGeoCommandLine(doc, { run: (text) => submitCommandLine(text) })
+
     const panel = createSolidViewportPanel(session, {
       brepSession,
       onBodyPick: handleBodyPick,
@@ -527,6 +798,8 @@ export default {
           onTransformCommit: (request) => handleGumballCommit(request),
           // 捕捉状态：视口只读（开关/网格间距由命令切换）。
           snap: snapSettings,
+          // 工作平面：带着当前状态创建，视口重挂不丢 CPlane。
+          cplane: activeCPlane,
           onKeyDown: (event) => {
             // 未在拾取模式时，Esc 清空选择；拾取模式的 Esc 由控制器取消命令。
             if (event.key === 'Escape' && !pickController.isActive()) {
@@ -535,6 +808,8 @@ export default {
             }
           },
         })
+        // 命令行浮层挂在视口 root 上（视口重挂时重新接上，不重建 DOM）。
+        commandLine?.attach?.(next.domElement?.parentElement ?? null)
       },
     })
 
@@ -1401,9 +1676,15 @@ export default {
       actions: editActions,
     })
 
+    const cplaneCommands = createGeoCPlaneCommands({
+      notify,
+      actions: cplaneActions,
+    })
+
     const commands = [
       ...solidCommands,
       ...geoCommands,
+      ...cplaneCommands,
       ...layerCommands,
       ...meshCommands,
       ...brepCommands,
@@ -1415,6 +1696,83 @@ export default {
     } else {
       // 老宿主没有功能区：视口与状态栏仍可用，但用户看不到建模入口。
       notify('当前宿主没有功能区（registerRibbonCommand），三维命令无法注册。', 'error')
+    }
+
+    /* ── 命令行执行（M7） ──────────────────────────────────── */
+
+    const commandRegistry = new Map(commands.map((command) => [command.id, command]))
+    /** 有别名（或只读状态）的命令才进 `?` 列表；全部 60+ 条会淹没常用项。 */
+    const COMMANDLINE_CATALOG_IDS = new Set(Object.values(COMMANDLINE_ALIASES))
+
+    function commandLineCatalog() {
+      return [
+        ...commands
+          .filter((command) => COMMANDLINE_CATALOG_IDS.has(command.id))
+          .map((command) => ({ id: command.id, title: command.title })),
+        { id: 'cad3d.cplane.status', title: '工作平面' },
+      ]
+    }
+
+    /**
+     * 命令行执行：解析 → 找**已注册命令描述符** → 用它的 `run`。
+     *
+     * 与功能区按钮走同一条路径：`enabled()`/`disabledReason()` 都复用，命令行
+     * 因此不会绕过禁用条件，也不另外实现一套动作（不伪造宿主能力）。
+     *
+     * @returns {{ok:boolean, output:string, close:boolean}}
+     */
+    function submitCommandLine(raw) {
+      const parsed = parseCommandLine(raw)
+      if (parsed.kind === 'empty') {
+        return { ok: true, output: '', close: false }
+      }
+      if (parsed.kind === 'help') {
+        return {
+          ok: true,
+          output: formatCommandHelp(commandCandidates(parsed.query, commandLineCatalog())),
+          close: false,
+        }
+      }
+      if (parsed.kind === 'unknown') {
+        notify(parsed.message, 'warn')
+        return { ok: false, output: parsed.message, close: false }
+      }
+      // 只读状态命令：报当前工作平面，不“执行”任何动作。
+      if (parsed.commandId === 'cad3d.cplane.status') {
+        return { ok: true, output: cplaneStatusText(activeCPlane), close: false }
+      }
+      const command = commandRegistry.get(parsed.commandId)
+      if (command === undefined) {
+        const message = `命令「${parsed.token}」未注册，当前宿主不可用。`
+        notify(message, 'warn')
+        return { ok: false, output: message, close: false }
+      }
+      if (typeof command.enabled === 'function' && command.enabled() === false) {
+        const reason =
+          typeof command.disabledReason === 'function' ? command.disabledReason() : ''
+        const message =
+          typeof reason === 'string' && reason !== ''
+            ? reason
+            : `「${command.title}」当前不可用。`
+        notify(message, 'warn')
+        return { ok: false, output: message, close: false }
+      }
+      const title =
+        typeof command.title === 'string' ? command.title.replace(/…+$/, '') : parsed.token
+      try {
+        const result = command.run()
+        // 命令的 `run` 是 async：失败原文由命令层 notify，这里只兜住未处理的拒绝。
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
+          result.catch((error) =>
+            notify(error instanceof Error ? error.message : String(error), 'error'),
+          )
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        notify(message, 'error')
+        return { ok: false, output: message, close: false }
+      }
+      return { ok: true, output: `已执行：${title}`, close: true }
     }
 
     /** 状态栏常驻项：文案/颜色是函数，会话变化后只需 handle.update()。 */
@@ -1567,6 +1925,25 @@ export default {
       api.refreshRibbon?.()
     })
 
+    /**
+     * 工作平面状态项：「工作平面：World XY / Top / Front / Right / 自定义」。
+     *
+     * 只读展示（不挂 onClick）：切换入口是「工作平面」命令组与命令行 `cp`，
+     * 状态栏不复制第二套交互。切换时 `applyCPlane` 主动 update 一次。
+     */
+    if (typeof api.registerStatusItem === 'function') {
+      cplaneStatusHandle = api.registerStatusItem({
+        id: 'bio-plugin-cad3d.geo-cplane',
+        commandId: 'cad3d.cplane.status',
+        text: () => cplaneStatusText(activeCPlane),
+        title: () =>
+          `${cplaneStatusText(activeCPlane)}；命令「World XY / Top / Front / Right / 重置平面」切换`,
+        tone: () => 'muted',
+        order: 65,
+        enabled: () => true,
+      })
+    }
+
     /** B-rep 结果变化（新增/清空/显示模式）后功能区要重算 toggle/clear 的启用态。 */
     const unsubscribeBrep = brepSession.subscribe(() => {
       api.refreshRibbon?.()
@@ -1613,6 +1990,8 @@ export default {
      *  - `gumballHitAt(x,y)` 用页面坐标探测 Gumball 手柄命中（'x'/'y'/'z'/'screen'）；
      *  - `transform(op)` / `copySelection(delta)` 直接跑一次批量变换/复制（一条 undo）；
      *  - `snapState()` / `snapInfo()` / `snapProbe(x,y)` 捕捉开关、当前标记与候选屏幕位置；
+     *  - `cplane()` / `setCPlane(plane)` / `cplanePreset(name)` 工作平面状态与切换（M7）；
+     *  - `commandLine` 命令行控制（open/close/isOpen/run/history，M7）；
      *  - `zoomExtents()` / `setView(name)` / `cameraState()` 取景与标准视图。
      */
     const debugHook = {
@@ -1669,6 +2048,22 @@ export default {
       snapInfo: () => (geoOverlay === null ? null : geoOverlay.snapInfo?.() ?? null),
       snapProbe: (x, y) => (geoOverlay === null ? null : geoOverlay.snapProbe?.(x, y) ?? null),
       toggleSnap: () => editActions.toggleSnap(),
+      // M7 工作平面：验收脚本可读当前平面，或直接切预设/自定义平面。
+      cplane: () => ({
+        ...activeCPlane,
+        label: cplaneLabel(activeCPlane),
+        text: cplaneStatusText(activeCPlane),
+        viewport: geoOverlay?.getCPlane?.() ?? null,
+      }),
+      setCPlane: (plane) => applyCPlane(plane),
+      cplanePreset: (name) => setCPlanePreset(name),
+      commandLine: {
+        open: () => commandLine?.open?.() ?? false,
+        close: () => commandLine?.close?.() ?? false,
+        isOpen: () => commandLine?.isOpen?.() ?? false,
+        run: (text) => submitCommandLine(text),
+        history: () => commandLine?.history?.() ?? [],
+      },
       zoomExtents: () => editActions.zoomExtents(),
       cameraState: () => (view === null ? null : view.cameraState?.() ?? null),
       setView: (name) => (view === null ? null : view.setView?.(name) ?? null),
@@ -1699,6 +2094,7 @@ export default {
       pickController.dispose()
       if (boxHintTimer !== null) clearTimeout(boxHintTimer)
       detachGeoOverlay()
+      commandLine?.dispose?.()
       // 退出/切换 profile：把内核里本会话创建的曲面/曲线/B-rep 结果还回去，再结束会话。
       void surfaceSession.disposeAll()
       surfaceSession.release()
@@ -1713,6 +2109,7 @@ export default {
       layerStatusHandle?.dispose?.()
       selectionStatusHandle?.dispose?.()
       snapStatusHandle?.dispose?.()
+      cplaneStatusHandle?.dispose?.()
       geoSession.release()
       snapSettings.release()
       session.release()

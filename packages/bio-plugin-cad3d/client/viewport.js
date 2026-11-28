@@ -2,7 +2,8 @@
  * 三维 CAD 的**主屏视口**（three.js）。
  *
  * - Z 向上（平台坐标约定，与结构视口一致）；透视相机 + OrbitControls；
- * - 深色背景 + XY 平面网格 + 环境光/方向光；
+ * - 深色背景 + 环境光/方向光；工作平面网格由几何覆盖层（geo-viewport）按
+ *   当前 CPlane 绘制，视口本身不再固定画世界 XY 网格；
  * - 只画会话里**内核返回的网格**：没有网格就空网格背景，不在客户端造几何；
  * - 内核未就绪时左上角说明原因（服务端原文），命令由功能区禁用；
  * - 按需渲染：OrbitControls `change`、尺寸变化、会话更新才画一帧。
@@ -120,11 +121,6 @@ export function createSolidViewportPanel(session, options = {}) {
       const fillLight = new THREE.DirectionalLight(0x9ec4e8, 0.7)
       fillLight.position.set(-8, 6, 4)
       scene.add(keyLight, keyLight.target, fillLight, fillLight.target)
-
-      // GridHelper 默认在 XZ 平面；绕 X 轴转 90° 后落在 XY 平面（Z 向上）。
-      const grid = new THREE.GridHelper(20, 20, 0x35506a, 0x22303c)
-      grid.rotation.x = Math.PI / 2
-      scene.add(grid)
 
       /** bodyKey → { object, meshObject, body, geometry, material, edgeGeometry, edgeMaterial }。 */
       const entries = new Map()
@@ -744,8 +740,6 @@ export function createSolidViewportPanel(session, options = {}) {
         clearFaceHighlight()
         scene.remove(resultsGroup)
         boundsProviders.clear()
-        grid.geometry.dispose()
-        grid.material.dispose()
         renderer.dispose()
         root.remove()
         options.onViewChange?.(null)
