@@ -60,6 +60,10 @@ interface ErrorView {
   field?: string
   referrers?: readonly ReferrerView[]
   issues?: readonly IssueView[]
+  /** 图层错误：出错的层 id。 */
+  layerId?: string
+  /** `geo-layer-in-use`：该层上的对象 id。 */
+  objectIds?: readonly string[]
 }
 
 const tempDirs: string[] = []
@@ -122,10 +126,14 @@ test('初始 state：空文档、计数器归零、历史为空、可 JSON 序�
   assert.equal(response.body['ok'], true)
   const document = documentOf(response)
   assert.equal(document.format, 'bio-arch')
-  assert.equal(document.version, 1)
+  assert.equal(document.version, 2)
   assert.equal(document.units, 'm')
   assert.equal(document.objects.length, 0)
-  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0 })
+  assert.deepEqual(document.layers, [
+    { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
+  ])
+  assert.equal(document.currentLayerId, 'ly-1')
+  assert.deepEqual(document.counters, { point: 0, curve: 0, surface: 0, layer: 1 })
   const history = historyOf(response)
   assert.deepEqual(history, { canUndo: false, canRedo: false, depth: 0 })
   // 历史随响应下发，必须能直接 JSON.stringify（客户端不做额外转换）。
@@ -185,7 +193,7 @@ test('创建点/线/折线/面：id 前缀、几何长度面积、计数器各�
 
   const document = documentOf(surfaceResponse)
   assert.equal(document.objects.length, 7)
-  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1 })
+  assert.deepEqual(document.counters, { point: 4, curve: 2, surface: 1, layer: 1 })
   assert.equal(historyOf(surfaceResponse).depth, 7)
   assert.equal(historyOf(surfaceResponse).undoLabel, '创建面')
 })
@@ -399,7 +407,7 @@ test('new：空文档 + 清历史；id 计数器重新从 1 开始', () => {
   const reset = service.reset()
   assert.equal(reset.status, 200)
   assert.equal(documentOf(reset).objects.length, 0)
-  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0 })
+  assert.deepEqual(documentOf(reset).counters, { point: 0, curve: 0, surface: 0, layer: 1 })
   assert.deepEqual(historyOf(reset), { canUndo: false, canRedo: false, depth: 0 })
   assert.equal(createPoint(service, [0, 0, 0]), 'pt-1')
 })
@@ -430,7 +438,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const parsed = onDisk as ArchDocument
   assert.equal(parsed.format, 'bio-arch')
   assert.equal(parsed.objects.length, 6)
-  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1 })
+  assert.deepEqual(parsed.counters, { point: 3, curve: 2, surface: 1, layer: 1 })
 
   const savedDocument = JSON.stringify(documentOf(saved))
 
@@ -448,7 +456,7 @@ test('保存 → 修改 → 打开：恢复 id/计数器/引用并清历史', ()
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 3, curve: 2, surface: 1, layer: 1 })
   const nextPoint = reopened.create({ kind: 'point', point: [7, 7, 7] })
   assert.equal(createdId(nextPoint), 'pt-4')
 })
@@ -500,7 +508,7 @@ test('打开失败：文件不存在 404；坏 JSON / 校验失败 422 且带 is
   assert.ok((badJsonError.issues ?? []).length > 0)
 
   // JSON 合法但文档不合法（缺 units / counters / objects）→ 仍走 422 + issues。
-  writeFileSync(documentPath, JSON.stringify({ format: 'bio-arch', version: 1 }), 'utf8')
+  writeFileSync(documentPath, JSON.stringify({ format: 'bio-arch', version: 2 }), 'utf8')
   const badDocument = service.open()
   assert.equal(badDocument.status, 422)
   const badDocumentError = errorOf(badDocument)
@@ -624,7 +632,7 @@ test('创建曲线族：圆/三点弧/椭圆/样条，长度从 state 计算', (
 
   const document = documentOf(splineResponse)
   assert.equal(document.objects.length, 11)
-  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0 })
+  assert.deepEqual(document.counters, { point: 7, curve: 4, surface: 0, layer: 1 })
   assert.equal(historyOf(splineResponse).depth, 11)
   assert.equal(historyOf(splineResponse).undoLabel, '创建样条')
 })
@@ -805,7 +813,7 @@ test('曲线 undo/redo 与 save/open：id、计数器、引用稳定', () => {
   const secondOpen = reopened.open()
   assert.equal(secondOpen.status, 200)
   assert.equal(JSON.stringify(documentOf(secondOpen)), savedDocument)
-  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0 })
+  assert.deepEqual(documentOf(secondOpen).counters, { point: 4, curve: 4, surface: 0, layer: 1 })
   const next = reopened.create({ kind: 'circle', center, normal: [0, 0, 1], radius: 1 })
   assert.equal(createdId(next), 'cv-5')
 })
@@ -876,4 +884,331 @@ test('曲线创建：缺字段 400、几何不合法 422（闭合折线 2 点也
 
   // 以上全部零写入：只有两个点。
   assert.equal(documentOf(service.state()).objects.length, 2)
+})
+
+/** 响应里的图层列表（`document.layers` 来自 GeoStore 深拷贝）。 */
+function layersOf(response: GeoApiResponse): readonly {
+  id: string
+  name: string
+  color?: string
+  visible: boolean
+  locked: boolean
+  order: number
+  parentId?: string
+}[] {
+  return documentOf(response).layers
+}
+
+function layerOf(response: GeoApiResponse, id: string): ReturnType<typeof layersOf>[number] {
+  const layer = layersOf(response).find((entry) => entry.id === id)
+  assert.ok(layer !== undefined, `document 应包含图层 ${id}`)
+  return layer
+}
+
+test('图层路由：创建/改色/隐藏/锁定/切换当前层，新对象进入当前层', () => {
+  const { service } = makeService()
+  const created = service.createLayer({ name: '墙体', color: '#112233' })
+  assert.equal(created.status, 200)
+  assert.equal(created.body['ok'], true)
+  assert.equal(createdId(created), 'ly-2')
+  assert.equal(layersOf(created).length, 2)
+  assert.deepEqual(layerOf(created, 'ly-2'), {
+    id: 'ly-2',
+    name: '墙体',
+    color: '#112233',
+    visible: true,
+    locked: false,
+    order: 1,
+  })
+  assert.equal(historyOf(created).undoLabel, '创建图层')
+  assert.equal(historyOf(created).depth, 1)
+
+  // 当前层仍是默认层：新对象进 ly-1。
+  const beforeSwitch = createPoint(service, [0, 0, 0])
+  assert.equal(objectOf(documentOf(service.state()), beforeSwitch).layerId, 'ly-1')
+
+  const switched = service.setCurrentLayer({ id: 'ly-2' })
+  assert.equal(switched.status, 200)
+  assert.equal(documentOf(switched).currentLayerId, 'ly-2')
+  assert.equal(historyOf(switched).undoLabel, '切换当前图层')
+  const afterSwitch = createPoint(service, [1, 0, 0])
+  assert.equal(objectOf(documentOf(service.state()), afterSwitch).layerId, 'ly-2')
+
+  const updated = service.updateLayer({
+    id: 'ly-2',
+    patch: { name: '承重墙', color: '#AABBCC', visible: false, locked: true, order: 4 },
+  })
+  assert.equal(updated.status, 200)
+  assert.equal(historyOf(updated).undoLabel, '更新图层')
+  assert.deepEqual(layerOf(updated, 'ly-2'), {
+    id: 'ly-2',
+    name: '承重墙',
+    color: '#AABBCC',
+    visible: false,
+    locked: true,
+    order: 4,
+  })
+  // 每条写一条 undo：update → 切层后建点 → 切层 → 建层 逐条回退。
+  const undoneUpdate = service.undo()
+  assert.deepEqual(layerOf(undoneUpdate, 'ly-2'), {
+    id: 'ly-2',
+    name: '墙体',
+    color: '#112233',
+    visible: true,
+    locked: false,
+    order: 1,
+  })
+  assert.equal(documentOf(service.undo()).objects.length, 1)
+  const undoneSwitch = service.undo()
+  assert.equal(documentOf(undoneSwitch).currentLayerId, 'ly-1')
+  // 再撤一次“创建点”，最后撤“创建图层”才回到只有默认层。
+  assert.equal(documentOf(service.undo()).objects.length, 0)
+  const undoneCreate = service.undo()
+  assert.equal(layersOf(undoneCreate).length, 1)
+  assert.equal(historyOf(undoneCreate).canRedo, true)
+})
+
+test('图层参数错误：未知字段 / 空名 / 重名 / 颜色 / 父层不存在 / 成环 → 400|404', () => {
+  const { service } = makeService()
+  // 字段白名单与类型。
+  const extra = service.createLayer({ name: '墙体', foo: 1 })
+  assert.equal(extra.status, 400)
+  assert.equal(errorOf(extra).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(extra).field, 'foo')
+  const missingName = service.createLayer({})
+  assert.equal(missingName.status, 400)
+  assert.equal(errorOf(missingName).field, 'name')
+  const badVisible = service.createLayer({ name: '墙体', visible: 'yes' })
+  assert.equal(badVisible.status, 400)
+  assert.equal(errorOf(badVisible).field, 'visible')
+  const badOrder = service.createLayer({ name: '墙体', order: '1' })
+  assert.equal(badOrder.status, 400)
+  assert.equal(errorOf(badOrder).field, 'order')
+
+  // 文档校验层面的错误：空名/超长/颜色格式 → 400 geo-layer-invalid。
+  const emptyName = service.createLayer({ name: '' })
+  assert.equal(emptyName.status, 400)
+  assert.equal(errorOf(emptyName).field, 'name')
+  const longName = service.createLayer({ name: 'x'.repeat(65) })
+  assert.equal(longName.status, 400)
+  assert.equal(errorOf(longName).code, 'geo-layer-invalid')
+  const badColor = service.createLayer({ name: '墙体', color: '#fff' })
+  assert.equal(badColor.status, 400)
+  assert.equal(errorOf(badColor).code, 'geo-layer-invalid')
+
+  // 重名（不区分大小写）→ 400 geo-layer-name-duplicate。
+  assert.equal(service.createLayer({ name: 'Wall' }).status, 200)
+  const duplicate = service.createLayer({ name: 'WALL' })
+  assert.equal(duplicate.status, 400)
+  assert.equal(errorOf(duplicate).code, 'geo-layer-name-duplicate')
+
+  // 父层不存在 → 404 geo-layer-not-found；成环 → 400 geo-layer-cycle。
+  const missingParent = service.createLayer({ name: '楼板', parentId: 'ly-9' })
+  assert.equal(missingParent.status, 404)
+  assert.equal(errorOf(missingParent).code, 'geo-layer-not-found')
+  assert.equal(errorOf(missingParent).layerId, 'ly-9')
+  const layerA = createdId(service.createLayer({ name: 'A' }))
+  const layerB = createdId(service.createLayer({ name: 'B', parentId: layerA }))
+  assert.equal(service.updateLayer({ id: layerA, patch: { parentId: layerB } }).status, 400)
+  const cycle = service.updateLayer({ id: layerA, patch: { parentId: layerB } })
+  assert.equal(errorOf(cycle).code, 'geo-layer-cycle')
+
+  // 未知层：update/current/delete/assign 都是 404；patch 字段白名单。
+  for (const response of [
+    service.updateLayer({ id: 'ly-9', patch: { name: 'x' } }),
+    service.setCurrentLayer({ id: 'ly-9' }),
+    service.deleteLayer({ id: 'ly-9' }),
+    service.assignLayer({ ids: ['pt-1'], layerId: 'ly-9' }),
+  ]) {
+    assert.equal(response.status, 404)
+    assert.equal(errorOf(response).code, 'geo-layer-not-found')
+  }
+  const unknownPatch = service.updateLayer({ id: 'ly-1', patch: { color: '#112233', foo: 1 } })
+  assert.equal(unknownPatch.status, 400)
+  assert.equal(errorOf(unknownPatch).field, 'patch.foo')
+  // 所有失败的写零落盘：只有 Wall/A/B 三层。
+  assert.equal(layersOf(service.state()).length, 4)
+  assert.equal(historyOf(service.state()).depth, 3)
+})
+
+test('删除图层：last/current 409、in-use 409 带 objectIds、moveTo 迁移一条 undo', () => {
+  const { service } = makeService()
+  // 只有默认层：最后一层优先报 last（同时它也是当前层）。
+  const last = service.deleteLayer({ id: 'ly-1' })
+  assert.equal(last.status, 409)
+  assert.equal(errorOf(last).code, 'geo-layer-last')
+  assert.equal(errorOf(last).layerId, 'ly-1')
+
+  const wall = createdId(service.createLayer({ name: '墙体' }))
+  // 默认层仍是当前层。
+  const current = service.deleteLayer({ id: 'ly-1' })
+  assert.equal(current.status, 409)
+  assert.equal(errorOf(current).code, 'geo-layer-current')
+
+  // 墙体上放对象；切走当前层后删墙体 → in-use 带对象 id。
+  assert.equal(service.setCurrentLayer({ id: wall }).status, 200)
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 0, 0])
+  assert.equal(service.setCurrentLayer({ id: 'ly-1' }).status, 200)
+  const inUse = service.deleteLayer({ id: wall })
+  assert.equal(inUse.status, 409)
+  const inUseError = errorOf(inUse)
+  assert.equal(inUseError.code, 'geo-layer-in-use')
+  assert.equal(inUseError.layerId, wall)
+  assert.deepEqual(inUseError.objectIds, [p1, p2])
+  assert.ok(inUseError.message.includes(wall))
+
+  // moveTo 不存在 → 404；moveTo 自己 → 400。
+  const missingMoveTo = service.deleteLayer({ id: wall, moveTo: 'ly-9' })
+  assert.equal(missingMoveTo.status, 404)
+  assert.equal(errorOf(missingMoveTo).code, 'geo-layer-not-found')
+  const selfMoveTo = service.deleteLayer({ id: wall, moveTo: wall })
+  assert.equal(selfMoveTo.status, 400)
+  assert.equal(errorOf(selfMoveTo).code, 'geo-layer-invalid')
+
+  const depthBefore = historyOf(service.state()).depth
+  const deleted = service.deleteLayer({ id: wall, moveTo: 'ly-1' })
+  assert.equal(deleted.status, 200)
+  assert.equal(deleted.body['deleted'], wall)
+  assert.deepEqual(deleted.body['moved'], [p1, p2])
+  assert.equal(documentOf(deleted).layers.length, 1)
+  assert.equal(objectOf(documentOf(deleted), p1).layerId, 'ly-1')
+  // 一条 undo：先移对象再删层，不会出现“对象悬空”的中间态。
+  assert.equal(historyOf(deleted).depth, depthBefore + 1)
+  const undone = service.undo()
+  assert.equal(layersOf(undone).length, 2)
+  assert.equal(objectOf(documentOf(undone), p1).layerId, wall)
+
+  // 删除一个空层不需要 moveTo（撤销后墙体又带对象了，这里另建空层）。
+  const emptyLayer = createdId(service.createLayer({ name: '空层' }))
+  const empty = service.deleteLayer({ id: emptyLayer })
+  assert.equal(empty.status, 200)
+  assert.deepEqual(empty.body['moved'], [])
+})
+
+test('assign：对象批量改层一条 undo；未知对象 404；layerId 参数形状 400', () => {
+  const { service } = makeService()
+  const p1 = createPoint(service, [0, 0, 0])
+  const p2 = createPoint(service, [1, 0, 0])
+  const line = createdId(service.create({ kind: 'line', start: p1, end: p2 }))
+  const wall = createdId(service.createLayer({ name: '墙体' }))
+
+  const depthBefore = historyOf(service.state()).depth
+  const assigned = service.assignLayer({ ids: [p1, line, p1], layerId: wall })
+  assert.equal(assigned.status, 200)
+  assert.deepEqual(assigned.body['ids'], [p1, line])
+  assert.equal(objectOf(documentOf(assigned), p1).layerId, wall)
+  assert.equal(objectOf(documentOf(assigned), line).layerId, wall)
+  assert.equal(objectOf(documentOf(assigned), p2).layerId, 'ly-1')
+  assert.equal(historyOf(assigned).depth, depthBefore + 1)
+
+  const undone = service.undo()
+  assert.equal(objectOf(documentOf(undone), p1).layerId, 'ly-1')
+
+  const unknownObject = service.assignLayer({ ids: ['pt-99'], layerId: wall })
+  assert.equal(unknownObject.status, 404)
+  assert.equal(errorOf(unknownObject).code, 'geo-not-found')
+  const badIds = service.assignLayer({ ids: 'pt-1', layerId: wall })
+  assert.equal(badIds.status, 400)
+  assert.equal(errorOf(badIds).field, 'ids')
+  const missingLayer = service.assignLayer({ ids: [p1] })
+  assert.equal(missingLayer.status, 400)
+  assert.equal(errorOf(missingLayer).field, 'layerId')
+  // 空数组是幂等空操作。
+  const depthNow = historyOf(service.state()).depth
+  assert.deepEqual(service.assignLayer({ ids: [], layerId: wall }).body['ids'], [])
+  assert.equal(historyOf(service.state()).depth, depthNow)
+})
+
+test('对象创建/更新不接受 layerId：显式 400 指向 layers/assign', () => {
+  const { service } = makeService()
+  const created = service.create({ kind: 'point', point: [0, 0, 0], layerId: 'ly-1' })
+  assert.equal(created.status, 400)
+  assert.equal(errorOf(created).code, 'geo-invalid-parameter')
+  assert.equal(errorOf(created).field, 'layerId')
+  assert.ok(errorOf(created).message.includes('layers/assign'))
+  // 创建仍然只进当前层（此处默认层）。
+  const p1 = createPoint(service, [0, 0, 0])
+  const updated = service.update({ id: p1, patch: { layerId: 'ly-1' } })
+  assert.equal(updated.status, 400)
+  assert.equal(errorOf(updated).field, 'patch.layerId')
+  assert.ok(errorOf(updated).message.includes('layers/assign'))
+  // 被拒的请求零写入。
+  assert.equal(documentOf(service.state()).objects.length, 1)
+  assert.equal(historyOf(service.state()).depth, 1)
+})
+
+test('图层保存/打开：v2 原样往返；v1 文档打开时迁移为 v2 并只写 v2', () => {
+  const { dir, service } = makeService()
+  const wall = createdId(service.createLayer({ name: '墙体', color: '#112233' }))
+  service.setCurrentLayer({ id: wall })
+  const p1 = createPoint(service, [0, 0, 0])
+  const saved = service.save()
+  assert.equal(saved.status, 200)
+  const savedDocument = JSON.stringify(documentOf(saved))
+  assert.equal(objectOf(documentOf(saved), p1).layerId, wall)
+
+  const onDisk = JSON.parse(readFileSync(join(dir, GEO_DOCUMENT_FILENAME), 'utf8')) as {
+    version: number
+    layers: unknown[]
+    currentLayerId: string
+    objects: { layerId: string }[]
+    counters: Record<string, number>
+  }
+  assert.equal(onDisk.version, 2)
+  assert.equal(onDisk.layers.length, 2)
+  assert.equal(onDisk.currentLayerId, wall)
+  assert.equal(onDisk.objects[0]?.layerId, wall)
+  assert.equal(onDisk.counters['layer'], 2)
+
+  // 删层后再打开：恢复保存时的图层结构。
+  service.setCurrentLayer({ id: 'ly-1' })
+  assert.equal(service.deleteLayer({ id: wall, moveTo: 'ly-1' }).status, 200)
+  const opened = service.open()
+  assert.equal(opened.status, 200)
+  assert.equal(JSON.stringify(documentOf(opened)), savedDocument)
+  assert.equal(historyOf(opened).depth, 0)
+
+  // 新实例打开同一文件：图层/归属/计数器都保留，新对象继续进当前层。
+  const reopened = createGeoService({ dataDir: dir })
+  const secondOpen = reopened.open()
+  assert.equal(secondOpen.status, 200)
+  assert.equal(layersOf(secondOpen).length, 2)
+  assert.equal(documentOf(secondOpen).currentLayerId, wall)
+  const next = reopened.create({ kind: 'point', point: [9, 9, 9] })
+  assert.equal(objectOf(documentOf(next), createdId(next)).layerId, wall)
+
+  // v1 文档：打开时创建默认层、所有对象归 ly-1、保留原计数；保存写回 v2。
+  const v1Path = join(dir, GEO_DOCUMENT_FILENAME)
+  writeFileSync(
+    v1Path,
+    JSON.stringify({
+      format: 'bio-arch',
+      version: 1,
+      units: 'm',
+      tolerance: 1e-6,
+      objects: [
+        { kind: 'point', id: 'pt-1', point: [0, 0, 0] },
+        { kind: 'point', id: 'pt-2', point: [3, 4, 0] },
+        { kind: 'line', id: 'cv-1', start: 'pt-1', end: 'pt-2' },
+      ],
+      counters: { point: 2, curve: 1, surface: 0 },
+    }),
+    'utf8',
+  )
+  const migrated = service.open()
+  assert.equal(migrated.status, 200)
+  const migratedDocument = documentOf(migrated)
+  assert.equal(migratedDocument.version, 2)
+  assert.deepEqual(migratedDocument.layers, [
+    { id: 'ly-1', name: '默认图层', visible: true, locked: false, order: 0 },
+  ])
+  assert.equal(migratedDocument.currentLayerId, 'ly-1')
+  assert.deepEqual(migratedDocument.counters, { point: 2, curve: 1, surface: 0, layer: 1 })
+  assert.ok(migratedDocument.objects.every((object) => object.layerId === 'ly-1'))
+  assert.equal(historyOf(migrated).depth, 0)
+
+  assert.equal(service.save().status, 200)
+  const rewritten = JSON.parse(readFileSync(v1Path, 'utf8')) as { version: number }
+  assert.equal(rewritten.version, 2)
 })
