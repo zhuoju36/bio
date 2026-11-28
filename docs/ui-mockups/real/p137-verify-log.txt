@@ -1,4 +1,4 @@
-演示服务 PID=3397777（端口 5220，数据 /tmp/p137-data）
+演示服务 PID=3398008（端口 5220，数据 /tmp/p137-data）
 SERVER bio 最小 UI 已启动: http://127.0.0.1:5220
 演示服务已启动：http://127.0.0.1:5220/
 PASS 夹具：五种对象文档严格打开：{"ok":true,"mode":"strict","analysisBlocked":false,"issues":[],"documentIssues":[]}
