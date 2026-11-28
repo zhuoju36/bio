@@ -499,44 +499,43 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
   }
 
   /**
-   * 工作平面：等价 `W` 循环（世界 XY → XZ → YZ）。
+   * 工作平面（P163）：建模页独立「工作平面」组，三个小按钮直接选 XY / YZ / ZX。
    *
-   * ## 状态显示在**标题**里（2026-11-23 调整）
-   *
-   * 画布上方的工具条与工作平面下拉已删除（用户裁决：视图/工作平面在 Ribbon
-   * 设置即可，不在中间画布重复）。所以按钮标题就是唯一的状态显示：
-   * `工作平面：世界 XY（Z = 3.000）` / `工作平面：世界 XZ（立面）`。每次
-   * `createViewCommands` 都现读 `viewport.workplaneLabel()`，标题一变注册器
-   * 就重注册；平面变化由 `index.js` 订阅 `viewportCommands.onWorkplaneChange`
-   * 触发 sync。
-   *
-   * 不做 Ribbon 内嵌下拉：功能区是平台机制（`bio-ui`），插件拿不到"在按钮
-   * 下方弹菜单"的能力；循环 + 标题/提示条回报当前平面，效果与 W 一致，也不
-   * 引入新的跨包依赖。需要任意标高时后续由命令族补（当前只保留 W 循环）。
+   * 从「视图」页移出：工作平面决定建模落点，不属于"看模型"的显示偏好。
+   * 三个按钮互斥勾选（`checked` 读视口当前轴），不再保留循环按钮；键盘 W
+   * 仍由视口自己的快捷键处理，与这三个入口写同一份 `applyWorkplane`。
    */
-  const workPlane = {
-    id: 'struct.view.work-plane',
-    title: () =>
-      workplaneTitle(
-        typeof viewport.workplaneLabel === 'function' ? viewport.workplaneLabel() : null,
-      ),
-    tab: VIEW_TAB,
-    group: 'view',
-    groupLabel: () => t('struct.group.view'),
-    order: 24,
+  const workplaneButton = (axis, label, order, hintKey) => ({
+    id: `struct.model.workplane.${axis}`,
+    title: label,
+    tab: 'model',
+    group: 'workplane',
+    groupLabel: () => t('struct.group.workplane'),
+    order,
     size: 'small',
     icon: ICONS.plane,
-    shortcut: 'W',
+    checked: () =>
+      typeof viewport.workplaneAxis === 'function' && viewport.workplaneAxis() === axis,
     run() {
-      const label = viewport.cycleWorkplane()
-      const mounted = typeof label === 'string' && label !== ''
+      const labelText = viewport.setWorkplane(axis)
       return say(
-        mounted ? t('struct.view.workplane', { label }) : t('struct.view.workplane.not-mounted'),
-        mounted ? 'info' : 'warn',
+        typeof labelText === 'string' && labelText !== ''
+          ? t('struct.view.workplane', { label: labelText })
+          : t('struct.view.workplane.not-mounted'),
+        typeof labelText === 'string' && labelText !== '' ? 'info' : 'warn',
+
       )
     },
-  }
+    hint: t(hintKey),
+  })
 
+  const workplaneXy = workplaneButton('xy', 'XY', 10, 'struct.workplane.hint.xy')
+  const workplaneYz = workplaneButton('yz', 'YZ', 20, 'struct.workplane.hint.yz')
+  // 用户要求的标签是 ZX；视口内部轴名是 xz（世界 XZ）。
+  const workplaneZx = {
+    ...workplaneButton('xz', 'ZX', 30, 'struct.workplane.hint.zx'),
+    id: 'struct.model.workplane.zx',
+  }
   /**
    * 面的三种显示模式（P157）：线框 / 填充 / 隐藏，互斥勾选。
    *
@@ -629,7 +628,9 @@ export function createViewCommands({ store, viewport, report = () => {} } = {}) 
     elevation,
     plan,
     zoomFit,
-    workPlane,
+    workplaneXy,
+    workplaneYz,
+    workplaneZx,
     // 面显示（P157，组 `surface`，order 30–32）：互斥勾选，独立于框架显示模式。
     // 放在「视图」组之后：组序由组内最小 order 决定，30 > 24。
     surfaceWire,

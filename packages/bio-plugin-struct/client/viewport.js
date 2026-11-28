@@ -337,6 +337,18 @@ export const viewportCommands = {
   cycleWorkplane() {
     return activeViewportCommands?.cycleWorkplane() ?? null
   },
+  /**
+   * 直接切到指定工作平面（P163：建模页三个小按钮）。
+   * @param {'xy'|'xz'|'yz'} axis
+   * @returns {string|null} 切换后的界面名；非法/未挂载 null
+   */
+  setWorkplane(axis) {
+    return activeViewportCommands?.setWorkplane(axis) ?? null
+  },
+  /** @returns {'xy'|'xz'|'yz'|null} 当前工作平面轴；没有视口时 null */
+  workplaneAxis() {
+    return activeViewportCommands?.workplaneAxis() ?? null
+  },
   /** @returns {string|null} 当前工作平面名（不含“工作平面：”前缀）；没有视口时 null */
   workplaneLabel() {
     return activeViewportCommands?.workplaneLabel() ?? null
@@ -6863,6 +6875,12 @@ export const viewportPanel = createViewportPanel(function mount(container) {
       preset: (preset) => applyPreset(preset),
       fit: () => fitToView('all', true),
       cycleWorkplane: () => cycleWorkplane(),
+      setWorkplane: (axis) => {
+        if (axis !== 'xy' && axis !== 'xz' && axis !== 'yz') return null
+        applyWorkplane({ axis })
+        return workplaneLabel()
+      },
+      workplaneAxis: () => workplaneState.axis,
       workplaneLabel: () => workplaneLabel(),
       prompt,
       toast: (message, tone) => toastView.show(message, tone),
