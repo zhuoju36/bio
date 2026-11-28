@@ -24,6 +24,7 @@ import {
   layerNameOf,
   layerRows,
 } from './geo-model.js'
+import { BREP_DISPLAY_LABELS, BREP_KIND_LABELS } from './geo-brep-session.js'
 
 /** 列表中每种对象的行图标（纯文本，不引图标库；颜色仍来自 token）。 */
 const ROW_ICONS = Object.freeze({
@@ -541,6 +542,79 @@ function appendProps(doc, root, summary) {
   root.append(list)
 }
 
+/**
+ * B-rep 结果区（P181/M4）：只显示**最近一次**结果的 kind/volume/area/
+ * faceCount/valid 与显示模式；历史结果留在 `brepState()` 里给脚本/调试查。
+ *
+ * 不在这里放操作按钮：切换显示/清空是功能区命令，面板只做只读汇报。
+ */
+function appendBrepResults(doc, root, brepState) {
+  if (brepState === null || brepState === undefined) return
+  const results = Array.isArray(brepState.results) ? brepState.results : []
+  if (results.length === 0) return
+  const latest = results.at(-1)
+  const section = doc.createElement('div')
+  section.className = 'bio-geo-group'
+  section.setAttribute('data-role', 'brep-results')
+  section.setAttribute('data-brep-count', String(results.length))
+
+  const heading = doc.createElement('div')
+  heading.className = 'bio-geo-group-title'
+  const title = doc.createElement('span')
+  setText(title, 'B-rep 结果')
+  const count = doc.createElement('span')
+  count.className = 'bio-geo-group-count'
+  setText(count, String(results.length))
+  heading.append(title, count)
+  section.append(heading)
+
+  const list = doc.createElement('dl')
+  list.className = 'bio-geo-props-list'
+  const add = (key, value, attribute) => {
+    const dt = doc.createElement('dt')
+    setText(dt, key)
+    const dd = doc.createElement('dd')
+    setText(dd, value)
+    if (attribute !== undefined) dd.setAttribute(attribute, value)
+    list.append(dt, dd)
+  }
+  add('最近结果', latest.brepId)
+  add('类型', BREP_KIND_LABELS[latest.kind] ?? latest.kind, 'data-brep-kind')
+  add(
+    '体积',
+    Number.isFinite(latest.volume) ? formatVolume(latest.volume) : '—（纯边/截面无体积）',
+    'data-brep-volume',
+  )
+  add(
+    '面积',
+    Number.isFinite(latest.area) ? formatArea(latest.area) : '—',
+    'data-brep-area',
+  )
+  add(
+    '面数',
+    Number.isInteger(latest.faceCount) ? `${latest.faceCount} 面` : '—',
+    'data-brep-face-count',
+  )
+  add('有效', latest.valid === true ? '是' : '否', 'data-brep-valid')
+  if (Number.isFinite(latest.edgeCount) && latest.edgeCount > 0) {
+    add('交线', `${latest.edgeCount} 条`)
+  }
+  if (typeof latest.meshError === 'string' && latest.meshError !== '') {
+    add('网格错误', latest.meshError)
+  }
+  section.append(list)
+
+  const mode = doc.createElement('p')
+  mode.className = 'bio-geo-props-hint'
+  setText(
+    mode,
+    `显示：${BREP_DISPLAY_LABELS[brepState.displayMode] ?? brepState.displayMode}；` +
+      '命令「切换显示源/结果」循环切换。',
+  )
+  section.append(mode)
+  root.append(section)
+}
+
 function appendPropsHint(doc, root) {
   const title = doc.createElement('p')
   title.className = 'bio-geo-props-title'
@@ -566,6 +640,8 @@ function appendPropsHint(doc, root) {
  * @param {{
  *   notify?: (message:string, kind?:string)=>void,
  *   surfaceSession?: {getInfo?: Function, subscribe?: Function},
+ *   meshSession?: {getInfo?: Function, subscribe?: Function},
+ *   brepSession?: {state?: Function, subscribe?: Function},
  *   actions?: {
  *     newLayer?: () => object,
  *     renameLayer?: (layerId:string) => object,
@@ -587,6 +663,11 @@ export function createGeoObjectsPanel(session, options = {}) {
   const meshSession =
     options.meshSession !== null && typeof options.meshSession === 'object'
       ? options.meshSession
+      : null
+  /** B-rep 结果（P181/M4）：最近结果的 kind/volume/area/faceCount/valid。 */
+  const brepSession =
+    options.brepSession !== null && typeof options.brepSession === 'object'
+      ? options.brepSession
       : null
 
   /** 对话框型动作的统一入口：缺能力给可读原因，抛错原文进 toast。 */
@@ -845,6 +926,9 @@ export function createGeoObjectsPanel(session, options = {}) {
 
         scroll.textContent = ''
         props.textContent = ''
+        // B-rep 结果与几何文档相互独立（实体在 /api/solid 里），未加载文档也照常显示。
+        const brepState =
+          typeof brepSession?.state === 'function' ? brepSession.state() : null
 
         if (!state.loaded) {
           const empty = doc.createElement('p')
@@ -859,6 +943,7 @@ export function createGeoObjectsPanel(session, options = {}) {
           )
           scroll.append(empty)
           appendPropsHint(doc, props)
+          appendBrepResults(doc, props, brepState)
           return
         }
 
@@ -944,6 +1029,7 @@ export function createGeoObjectsPanel(session, options = {}) {
         } else {
           appendProps(doc, props, summary)
         }
+        appendBrepResults(doc, props, brepState)
       }
 
       const unsubscribe = session.subscribe(render)
@@ -955,12 +1041,16 @@ export function createGeoObjectsPanel(session, options = {}) {
       // 网格测量/内核错误异步变化时，属性区自动从「—」变成数字。
       const unsubscribeMesh =
         typeof meshSession?.subscribe === 'function' ? meshSession.subscribe(render) : () => {}
+      // B-rep 结果/显示模式变化时属性区跟着更新。
+      const unsubscribeBrep =
+        typeof brepSession?.subscribe === 'function' ? brepSession.subscribe(render) : () => {}
       render()
 
       return () => {
         unsubscribe()
         unsubscribeSurface()
         unsubscribeMesh()
+        unsubscribeBrep()
         root.remove()
       }
     },
