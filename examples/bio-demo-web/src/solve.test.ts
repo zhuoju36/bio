@@ -25,10 +25,7 @@ import {
 } from '@zhuoju36/bio-struct-analysis'
 import type { ProjectDocument } from '@zhuoju36/bio-struct-analysis'
 import { StructWorkbench } from '@zhuoju36/bio-plugin-struct-workbench'
-import {
-  buildMemberTable,
-  summarizeMemberForcesAcrossCases,
-} from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
+import { summarizeMemberForcesAcrossCases } from '@zhuoju36/bio-plugin-struct-workbench/client/tables.js'
 
 import { buildWorkspace } from './model.ts'
 import { solveRequest } from './solve.ts'
@@ -495,11 +492,11 @@ test(
  *
  * 用例走**真实链路**（文档 → 派生 → femrs → `/api/solve` 序列化），
  * 再用客户端真实的 `summarizeMemberForcesAcrossCases` 汇总（六个分量
- * 各自取绝对值最大），并断言构件表**不再**渲染这些内力列——内力归
- * 结果表（审计条目 ④），聚合规则由本文件上半段的 forcesOf 钉住。
+ * 各自取绝对值最大）。P159 之后底栏不再渲染构件表/六列内力，这两个纯聚合
+ * 函数仍用于本用例钉住局部轴口径。
  */
 test(
-  '真机：portal-frame 梁的竖弯在 M_y（Mz=0），柱的竖弯在 M_z（My=0）；构件表不再重复内力列',
+  '真机：portal-frame 梁的竖弯在 M_y（Mz=0），柱的竖弯在 M_z（My=0）',
   { skip: FEMRS_SKIP },
   async (t) => {
     if (FEMRS_PATH === undefined) {
@@ -551,25 +548,6 @@ test(
       assert.equal(forces.My, 0, `柱 ${memberId} 的 M_y 应为 0`)
       t.diagnostic(`柱 #${memberId}: M_y=${forces.My} M_z=${forces.Mz} V_y=${forces.Vy} V_z=${forces.Vz}`)
     }
-
-    // 构件表按审计条目 ④ 去掉六类内力列：内力归结果表。这里断言表格
-    // 只剩几何/属性/状态列，防止六列被加回来造成"同一个数字两处"。
-    const table = buildMemberTable({
-      document: workspace.document,
-      run: { result: { cases } },
-      stale: false,
-      memberToElements,
-      documentIssues: [],
-      selection: null,
-      currentStageId: null,
-    })
-    const labels = table.columns.map((column: { label: string }) => column.label)
-    // P5.1 起多一列「单元 / 顶点」：体块显示 hex8/tet4 + 顶点数，其它构件 —。
-    assert.deepEqual(labels, ['编号', '类型', '单元 / 顶点', '截面', '材料', 'β', 'L / m', '状态'])
-    assert.ok(
-      !labels.some((label: string) => /kN/.test(label)),
-      '构件表不应再有内力列',
-    )
   },
 )
 

@@ -18,7 +18,6 @@ import {
   VIEWPORT_SELECT_EVENT,
   createWorkbenchStore,
 } from '../store.js'
-import { buildMemberTable, createTablesPanel, definitionFilterOf } from '../tables.js'
 import { collectElements, createStubDocument } from './dom-stub.js'
 import { createFakeSource, sampleDocument } from './fixtures.js'
 
@@ -41,13 +40,6 @@ function mountTree(store) {
   )[0]
   assert.ok(expandAll, '标题行应有「全部展开」按钮')
   expandAll.dispatch('click')
-  return { container, unmount }
-}
-
-function mountTables(store) {
-  const stub = createStubDocument()
-  const container = stub.createElement('div')
-  const unmount = createTablesPanel(store).mount(container, { workspaceId: null, flash() {} })
   return { container, unmount }
 }
 
@@ -310,76 +302,7 @@ test('模型树：零引用定义的 title 只写使用状态', () => {
   assert.equal(title, '200×400 · 未被引用')
 })
 
-/* ───────────────────────── 构件表过滤条 ───────────────────────── */
-
-test('构件表：定义过滤只留引用构件；过滤条出现→清除后恢复全部', () => {
-  const store = createWorkbenchStore()
-  store.setDocument(sampleDocument())
-  store.selectDefinition('section', 10)
-  assert.deepEqual(definitionFilterOf(store.state), { kind: 'section', id: 10 })
-
-  const { container, unmount } = mountTables(store)
-  try {
-    const memberRows = () =>
-      collectElements(container, (element) => element.dataset.rowKind === 'member')
-    assert.equal(memberRows().length, 3, '构件表只剩引用截面 10 的三根')
-    assert.deepEqual(
-      memberRows().map((row) => row.dataset.rowId),
-      ['1', '2', '3'],
-    )
-    assert.match(container.textContent, /过滤中：截面 300×600（3 根）/)
-
-    // 「清除」只撤过滤、不动选择（画布仍高亮那三根）。
-    collectElements(
-      container,
-      (element) => element.dataset.action === 'clear-definition-filter',
-    )[0].dispatch('click')
-    assert.equal(store.state.definitionFilter, null)
-    assert.deepEqual(store.state.selectionSet, { members: [1, 2, 3], nodes: [] })
-    assert.doesNotMatch(container.textContent, /过滤中：/)
-    assert.equal(memberRows().length, 4, '清除后构件表恢复全部四根')
-
-    // 非过滤态不出现过滤条（不白占底栏高度）。
-    assert.equal(
-      collectElements(container, (element) => element.className === 'bio-table-definition-filter')
-        .length,
-      0,
-    )
-  } finally {
-    unmount()
-  }
-})
-
-test('构件表：材料过滤按 materialId 走，标签是材料名', () => {
-  const store = createWorkbenchStore()
-  store.setDocument(sampleDocument())
-  store.selectDefinition('material', 20)
-  const { container, unmount } = mountTables(store)
-  try {
-    assert.match(container.textContent, /过滤中：材料 C30（4 根）/)
-    const rows = collectElements(container, (element) => element.dataset.rowKind === 'member')
-    assert.deepEqual(
-      rows.map((row) => row.dataset.rowId),
-      ['1', '2', '3', '4'],
-    )
-  } finally {
-    unmount()
-  }
-})
-
-test('构件表：定义过滤与阶段过滤取交集；表模型带过滤态', () => {
-  const document = sampleDocument({
-    documentStages: [{ id: 70, name: '柱施工', activates: [1, 2], loads: [] }],
-  })
-  const table = buildMemberTable({
-    document,
-    currentStageId: 70,
-    definitionFilter: { kind: 'section', id: 10 },
-  })
-  assert.equal(table.rowCount, 2, '阶段 70 只激活柱 1/2，二者都引用截面 10')
-  assert.deepEqual(table.definitionFilter, { kind: 'section', id: 10 })
-  assert.equal(table.rows[0].cells[0].text, '#1')
-})
+/* ───────────────────── 定义过滤：畸形输入不写坏状态 ───────────────────── */
 
 test('定义过滤：畸形输入不抛异常、不写坏状态', () => {
   const store = createWorkbenchStore()
@@ -389,14 +312,4 @@ test('定义过滤：畸形输入不抛异常、不写坏状态', () => {
   assert.deepEqual(store.selectDefinition('section', -1), { ok: false, count: 0 })
   assert.deepEqual(store.selectDefinition('section', Number.NaN), { ok: false, count: 0 })
   assert.equal(store.state.definitionFilter, null)
-  // 外部传入的畸形过滤态：构件表按"不过滤"处理（不是 0 行）。
-  assert.equal(definitionFilterOf({ definitionFilter: { kind: 'frame', id: 1 } }), null)
-  assert.equal(definitionFilterOf({ definitionFilter: { kind: 'section', id: Number.NaN } }), null)
-  assert.equal(definitionFilterOf({ definitionFilter: null }), null)
-  const table = buildMemberTable({
-    document: sampleDocument(),
-    definitionFilter: { kind: 'section', id: Number.NaN },
-  })
-  assert.equal(table.rowCount, 4)
-  assert.equal(table.definitionFilter, null)
 })
